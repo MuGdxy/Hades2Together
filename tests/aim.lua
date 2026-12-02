@@ -10,7 +10,9 @@ local function loader()
   local modules = {}
   function environment.import(path)
     if not modules[path] then
-      modules[path] = assert(loadfile(root .. "/src/" .. path, "t", environment))()
+      -- test/... is the test package (tools/testpkg, D029).
+      local file = path:match("^test/(.*)$")
+      modules[path] = assert(loadfile(file and (root .. "/tools/testpkg/" .. file) or (root .. "/src/" .. path), "t", environment))()
     end
     return modules[path]
   end
@@ -22,9 +24,11 @@ local Aim = env.import("hack/aim.lua")
 local Host = env.import("hack/host_input.lua")
 local Guest = env.import("hack/guest_input.lua")
 local Gate = env.import("hack/guest_gate.lua")
+local GateStatus = env.import("hack/guest_gate_status.lua")
 local Input = env.import("client/input.lua")
 local Messages = env.import("protocol/messages.lua")
 local Own = env.import("client/own_seat.lua")
+local OwnInput = env.import("test/own_input.lua")
 
 local failures, passed = 0, 0
 local function test(name, fn)
@@ -150,7 +154,7 @@ test("guest gate: only the runtime UseMouse=false passes, counted", function()
   eq(state.config.UseMouse, 1)
   eq(state.configRefused.UseMouse, 1)
   local lines = {}
-  Gate.lines(state, g, lines)
+  GateStatus.lines(state, g, lines)
   local text = table.concat(lines, "\n")
   assert(text:find("runtime=UseMouse:1", 1, true), text)
 end)
@@ -236,10 +240,10 @@ test("input CLI: trailing aim <degrees> gives aim axes", function()
 end)
 
 test("own seat command: optional 5th field is the aim in degrees", function()
-  local c = assert(Own.parseCommand("12\n0.1 0 2 0.35 270\n0 0 0 0.2\n"))
+  local c = assert(OwnInput.parseCommand("12\n0.1 0 2 0.35 270\n0 0 0 0.2\n"))
   eq(c.segments[1].aimX, 0); eq(c.segments[1].aimY, 1)
   eq(c.segments[2].aimX, 0); eq(c.segments[2].aimY, 0)
-  local bad = Own.parseCommand("12\n0 0 2 0.35 up\n")
+  local bad = OwnInput.parseCommand("12\n0 0 2 0.35 up\n")
   eq(bad, nil)
 end)
 

@@ -4,7 +4,7 @@
 
 测试在仓库根目录执行 `python tests/all.py`，离线 Lua 总套件是 `lua tests/run.lua`。这一套测试必须在每个阶段结束后仍然通过。
 
-每个新增阶段随功能交付独立的 CLI 准备命令，直接建立本阶段前置条件，无需游玩或完成上一阶段。写明如何继续操作同一环境，以及权威如何读回就绪条件。准备环境和验证功能结果分别执行。当前命令见[独立开发场景](stage-setup.md)。
+每个新增阶段随功能交付 CLI 前态命令（[testing.md](testing.md)：前态只用 CLI 写入或检查点恢复）。
 
 状态标记：已完成、部分完成、未开始。证据指向仓库内的文件或文档。
 
@@ -12,9 +12,9 @@
 
 已完成。
 
-协议、席位、队伍、死亡、血量放大、祝福归属、权威循环和假世界可以不启动游戏就跑通。
+协议、席位、TCP 与各机制的原版适配可以不启动游戏就跑通（旧的假世界、权威循环与缩放规则已在 D060-1 删除）。
 
-- 离线可跑通：`tests/run.lua`、`tests/fake.lua`、`src/authority/`、`src/protocol/`、`src/net/`。
+- 离线可跑通：`python tests/all.py`（`tests/run.lua` 等）。
 - 插件被 Hell2Modding 加载并挂钩子：`src/main.lua`、`src/hack/game.lua`。
 
 ## 阶段 1：本地开发控制与权威引擎适配
@@ -33,10 +33,10 @@
 
 部分完成。
 
-- 权威进程中的 4 个英雄单位各接收对应客户端的操作：已完成。`BindHero`、`PushInput` 在 `src/hack/game.lua`，席 2–4 的原生输入见 `src/hack/guest_input.lua`，首席采样器见 `native/host-input/README.md`，实机结果见 [four-player-run.md](four-player-run.md)。
-- 对同一个敌人 id 的伤害落在同一条血上：已完成。原生遭遇的敌人只有一条血，四席弹体命中记录见 [four-player-run.md](four-player-run.md)「实机结果」，`ReadActors` 见 `tests/read_actors.lua`。
-- 敌人的目标列表里可以出现这 4 个单位：部分完成。倒地席位的目标过滤在 `src/hack/primary_down.lua`（`Down.target`）。接口 `SetAggroTargets` 没有在 `src/hack/game.lua` 实现，四席同为目标未单独验证。
-- 镜头能框住存活的英雄：未开始。`SetCamera` 只有 `tests/fake.lua`。
+- 权威进程中的 4 个英雄单位各接收对应客户端的操作：已完成。`BindHero`、`PushInput` 在 `src/hack/game.lua`，席 2–4 的原生输入见 `src/hack/guest_input.lua`，首席采样器见 `native/host-input/README.md`，实机结果见 trio 实机（[trio.md](trio.md)）。
+- 对同一个敌人 id 的伤害落在同一条血上：已完成。原生遭遇的敌人只有一条血，四席弹体命中记录见 trio 实机（[trio.md](trio.md)；旧的四人流程文档随 stage 系统删除），`ReadActors` 见 `tests/read_actors.lua`。
+- 敌人的目标列表里可以出现这 4 个单位：部分完成。倒地席位的目标过滤在 `src/hack/primary_down.lua`（`Down.target`）。D047 第 1 条的敌人选目标由 P5 实现（旧 hack 接口已删除）。
+- 镜头能框住存活的英雄：未开始（D047 第 4 条，P5）。
 - 新增的游戏调用只在 `src/hack/game.lua`：部分满足。席位相关钩子拆在 `src/hack/*.lua` 各模块，由 `game.lua` 装配，见 [modules.md](modules.md)。
 - 离线测试通过：`tests/run.lua`。
 
@@ -44,9 +44,9 @@
 
 部分完成。
 
-- 传输：已完成。一个 `serve` 加四个独立 `play` 进程在 localhost 通过 TCP 运行，输入归属、完整快照与裁决、拒绝规则、断开重连见 [network.md](network.md)，`tests/net_smoke.py`。
-- 客户端呈现权威世界：未开始。访客目前是 CLI 终端；`play` 只发送输入，并在本地世界给同伴画名牌（`src/client/play.lua`、`src/hack/nameplates.lua`）。`SuppressLocalSim`、`ApplySnapshot` 没有真实实现。原因见 [blockers.md](blockers.md)。
-- 四个客户端的原生攻击由对应权威角色执行：已完成，同一实机记录，见 [four-player-run.md](four-player-run.md)。
+- 传输：已完成。一个 `serve` 加独立 `play` 进程经 TCP 运行，只接受视图连接，见 [network.md](network.md)、`tests/hub_party.lua`、`tests/netfix.lua`。
+- 客户端呈现权威世界：已完成。访客视图（木偶 + 本席预测），见 [guest-view.md](guest-view.md)。
+- 四个客户端的原生攻击由对应权威角色执行：已完成，同一实机记录，见 trio 实机（[trio.md](trio.md)）。
 
 ## 阶段 3：跑起来的规则
 
@@ -54,17 +54,17 @@
 
 - 一人倒下时其他人能继续打同一只怪：已完成。倒地同夜 1 HP 复活见 `src/hack/primary_down.lua`、`src/hack/world_night.lua`。
 - 全灭返营：已完成，同上两个文件。结束由原版处理，权威循环只观察。
-- 一次祝福只发给指定的那个席位：已完成。`src/hack/guest_boon.lua`、`src/hack/stock_boon.lua`、`src/client/boon_menu.lua`，实机结果见 [four-player-run.md](four-player-run.md)，规则见 [room-rewards.md](room-rewards.md)。
-- 十字路口共享任务、分席钱包、花园、私有进度档：已完成。[private-crossroads.md](private-crossroads.md)、`src/hack/hub_wallet.lua`、`src/hack/hub_garden.lua`、`src/hack/crossroads_profile.lua`。
-- 开门、选路线与守卫战役：独立场景与工具已有，见 [campaign-route.md](campaign-route.md)、[campaign-guardians.md](campaign-guardians.md)；整局连续通关未验收。
+- 一次祝福只发给指定的那个席位：已完成。`src/hack/guest_boon.lua`、`src/hack/stock_boon.lua`，访客经权威 CLI 选择（ImGui “My rewards” 已删除），实机结果见 trio 实机（[trio.md](trio.md)），规则见 [room-rewards.md](room-rewards.md)。
+- 十字路口共享任务、分席钱包、花园、私有进度档：已删除（D060-1），由 perseat 按 D058 重做。
+- 开门、选路线与守卫战役：旧的 stage/campaign 系统已删除（D050），由 M0 跳转清单与 milestone 前态原语（[milestone.md](milestone.md)）取代；整局连续通关未验收。
 
 ## 阶段 4：专用服务器
 
-部分完成。同一套 `serve`，玩家席为 0。后台继续模拟由启动参数 `/RequireFocusToUpdate=false` 满足（`tools/party/host.ps1`、`tools/stages/stage.ps1`），`SetFocusTick` 因此未实现，目前不需要。
+部分完成。同一套 `serve`，玩家席为 0。后台继续模拟由启动参数 `/RequireFocusToUpdate=false` 满足（`tools/dual/dual.ps1`、`tools/trio/trio.ps1`），`SetFocusTick` 因此未实现，目前不需要。
 
-- 权威进程没有本地玩家席，客人仍能打同一只怪：已完成。四个独立 CLI 连接一个 `serve` 游戏共同清场，见 [four-player-run.md](four-player-run.md)「实机结果」。
+- 权威进程没有本地玩家席，客人仍能打同一只怪：已完成。四个独立 CLI 连接一个 `serve` 游戏共同清场，见 trio 实机（[trio.md](trio.md)；旧的四人流程文档随 stage 系统删除）。
 - 权威窗口在后台时，客人的输入仍被结算：已完成，同一实机流程在后台窗口下运行，启动参数见上。
-- 断线的名字回到原来的席位：已完成。[architecture.md](architecture.md)「席位」，`tests/net_smoke.py`。
+- 断线的名字回到原来的席位：已完成。[architecture.md](architecture.md)「席位」，`tests/hub_party.lua reconnect`。
 - 没有显卡的专用机器：不支持，`serve` 仍需要窗口和 D3D12 设备。
 
 ## 阶段 5：手感

@@ -14,41 +14,37 @@
 
 | 角色 | 含义 |
 | --- | --- |
-| `serve+play` | 这台机器是权威，同时自己占 1 号席。这是主机玩家。 |
+| `serve+play` | 这台机器是权威，同时自己占 1 号席。只剩 dual 测试在用（D060-5：产品只用专用服务器 + 对等访客，P3 去掉）。 |
 | `serve` | 这台机器是权威，本机玩家席为 0。这是专用服务器。 |
-| `play` | 独立客户端进程读取自己的玩家输入、发送操作并按快照呈现。 |
+| `play` | 访客进程：发送输入、进房就绪与投票，按 snap2 呈现权威世界（访客视图）。 |
 
-`serve` 仍然要启动 `Hades2.exe`，并创建窗口和 D3D12 设备。没有显卡的机器不能当权威。窗口在后台继续模拟靠启动参数 `/RequireFocusToUpdate=false`（`tools/party/host.ps1`），所以 hack 接口里的 `SetFocusTick` 在 `src/hack/game.lua` 未实现，目前不需要。
+`serve` 仍然要启动 `Hades2.exe`，并创建窗口和 D3D12 设备。没有显卡的机器不能当权威。窗口在后台继续模拟靠启动参数 `/RequireFocusToUpdate=false`（`tools/dual/dual.ps1`、`tools/trio/trio.ps1`）。
 
-客人进程不跑遭遇、不掷怪物、不裁定命中。命中以权威快照为准。目前访客是 CLI 终端，只发送输入，不呈现权威世界；`ApplySnapshot`、`SuppressLocalSim` 同样只在 `fake.lua` 实现，见 [当前卡点](blockers.md)。
+客人进程不跑遭遇、不掷怪物、不裁定命中，只呈现权威快照（[访客视图](guest-view.md)，门禁见 D040）。
 
 ## 一条数据怎么走
 
 ```
-客人输入
-  -> net（Input 意图）
-  -> authority 按连接分配的席位验证输入并指定 tick
-  -> authority.step
-  -> gameplay 产出命令
-  -> hack 在权威进程里调用游戏
-  -> hack.ReadActors
-  -> net（Snapshot / Event）
-  -> 客人 hack.ApplySnapshot
+访客输入
+  -> net（in，带 seq；roomReady；exitVote）
+  -> authority/server.lua 按连接的席位验证，Game:SubmitInput / ExitVote（与 CLI 同一函数）
+  -> 原版采样器驱动该席原生英雄，原版规则在唯一的权威世界里运行
+  -> Game:ReadActors 投影
+  -> net（snap2 状态 + ev2 装饰，见 view-protocol.md）
+  -> 访客 client/view.lua 插值、按原版数据推导动画，木偶呈现
 ```
 
-`gameplay` 只看见事件和命令。它不读 `CurrentRun`，不包游戏函数。
+规则由原版游戏本身执行（R6），H2T 只做席位、输入、投影与少量 D 系列规则（屏障、投票、席位上下文）。测试专用代码在测试包里，不进发行包（D029，见 [模块](modules.md)）。
 
-权威循环 `src/authority/loop.lua` 只转发输入并观察原版状态，不再产生遭遇血量缩放、轮流分配掉落或倒地命令；原版规则由游戏本身执行，每人的奖励按席位发放。战役和守卫阶段测试专用的权威代码（逐阶段直杀、遭遇清场、倒地幸存者代用）不在发行模组里，见 [阶段测试](stage-setup.md#原版战役)（D029）。
+网络席位属于权威会话。原版脚本使用单个 `CurrentRun.Hero`，此前调查记录了本地玩家数组长度为 2。四个网络席位已映射到接受原生输入的权威角色，见 [三实例](trio.md)、`src/hack/guest_input.lua`、`src/hack/guest_transition.lua`。需要当前英雄上下文的调用由适配层处理。
 
-网络席位属于权威会话。原版脚本使用单个 `CurrentRun.Hero`，此前调查记录了本地玩家数组长度为 2。四个网络席位已映射到接受原生输入的权威角色，见 [四人实机流程](four-player-run.md)、`src/hack/guest_input.lua`、`src/hack/guest_transition.lua`。需要当前英雄上下文的调用由适配层处理。
-
-每次同步发送同一个权威 tick 的完整状态，包括该范围内的全部英雄及敌人记录。客户端用更新的快照整体替换视图，快照里缺席的对象随即消失；重新连接收到一份快照即可重建视图。角色的动作、阶段及动作实例标识由引擎在能读取时随角色状态提供。呈现端应保留同一动作实例的动画进度。玩家按键是输入意图，裁决事件供通知使用。
+每一步发送同一个权威 tick 的完整 snap2（分片时每片重复房间、ack、hud、names），访客整体替换视图；重连收到一份即可重建。见 [view-protocol.md](view-protocol.md)。
 
 ## 玩家输入和游戏接口
 
 客户端将本地玩家动作或摇杆状态编码为 `Input`。权威和本地 CLI 回放通过 `Engine.PushInput` 提交玩家操作。原生接口的解析和参数转换集中在 `src/hack/game.lua`。输入应走游戏用于实际玩家的通道，由游戏执行输入屏蔽、状态检查、移动、转向、碰撞和动画。遇到当前游戏接口无法提交的输入或席位，返回明确的错误。首席走虚拟手柄采样器（`native/host-input/README.md`），其余席位走各自绑定的原生 Unit（`src/hack/guest_input.lua`）。
 
-测试房间启动等没有玩家输入入口的开发操作，可以通过 `hack` 调用已有的原生操作，遵守该操作要求的状态和存档限制。演出移动可以在屏蔽玩家输入时运行。它、直接写坐标和指定动画都不作为玩家输入回放。测试使用的 `tests/fake.lua` 只提供离线替身，不进入发行模组。
+测试房间启动等没有玩家输入入口的开发操作，可以通过 `hack` 调用已有的原生操作，遵守该操作要求的状态和存档限制。演出移动可以在屏蔽玩家输入时运行。它、直接写坐标和指定动画都不作为玩家输入回放。这类测试前态命令（`env kill-all`、`enter`）在测试包里，不进入发行模组（D029，见 [模块](modules.md)）。
 
 ## 席位
 

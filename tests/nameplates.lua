@@ -1,6 +1,4 @@
 local Nameplates = import("hack/nameplates.lua")
-local Messages = import("protocol/messages.lua")
-local Connection = import("client/connection.lua")
 
 local function viewport(g, objects)
   local nextId = 2000000
@@ -130,120 +128,6 @@ local function run(test, eq)
     eq(rows[2], "nameplate seat=2 actor=10002 target=10002 label=103 arrow=none name=访客 B")
   end)
 
-  for seat = 2, 4 do
-    test("play welcome seat " .. seat .. " replaces its legacy self label and arrow with one gold pointer", function()
-      local g, localId = {}, 777
-      local room = { Name = "Hub_Main" }
-      local remote = { name = room.Name, id = 3, leaving = false, exitsUnlocked = false }
-      local heroes = { hero(1, "Nyx Moon"), hero(2, "Iris Fox"), hero(3, "Orion-3"), hero(4, "渡鸦 丁") }
-      local connection = setmetatable({ tick = 0 }, Connection)
-      assert(connection:accept(Messages.welcome(seat, 4)))
-      assert(connection:accept(Messages.snapshot(1, heroes, {}, remote)))
-      local own = heroes[seat]
-      local objects = { [localId] = { X = 80, Y = 180 },
-        [101] = { spawned = true, text = own.displayName, parent = localId },
-        [102] = { spawned = true, animation = "CodexButton_Down", parent = localId } }
-      viewport(g, objects)
-      -- Simulate the viewport state retained during a hot reload from 2287113.
-      local state = { bySeat = { [seat] = {
-        actor = own.id, binding = localId, name = own.displayName,
-        own = true, arrowOnly = false, label = 101, arrow = 102, remoteRoom = remote.id,
-      } } }
-      local function refresh()
-        local snapshot = connection.snapshot
-        Nameplates.update(state, g, room, snapshot.heroes, connection.playerId, localId, snapshot.room)
-      end
-      refresh()
-      eq(objects[101], nil)
-      eq(objects[102], nil)
-      local arrow = state.bySeat[seat].arrow
-      refresh()
-      eq(state.bySeat[seat].arrow, arrow)
-      local rows = {}
-      Nameplates.write(state, heroes, rows)
-      eq(#rows, 4)
-      for i, h in ipairs(heroes) do
-        local p = state.bySeat[i]
-        if i == seat then
-          eq(p.label, nil)
-          pointer(objects[p.arrow], localId)
-          eq(rows[i], ("nameplate seat=%d actor=%d target=%d label=none arrow=%d name=%s"):format(
-            seat, h.id, localId, p.arrow, h.displayName))
-        else
-          eq(p.arrow, nil)
-          eq(objects[p.label].text, h.displayName)
-          eq(objects[p.label].parent, p.replica)
-          eq(objects[p.replica].GrannyModel, "Melinoe_Mesh")
-        end
-      end
-    end)
-  end
-
-  test("play draws authoritative peer deltas in its own viewport, with room-scoped recovery", function()
-    local g, state, objects = {}, {}, { [777] = { X = 80, Y = 180 } }
-    local room, remote = { Name = "Hub_Main" }, { name = "Hub_Main", id = 3 }
-    local peers = { hero(1, "甲"), hero(2, "乙") }
-    viewport(g, objects)
-    local localId = 777
-    local function refresh() Nameplates.update(state, g, room, peers, 2, localId, remote) end
-    refresh()
-    local guest = state.bySeat[2]
-    eq(guest.label, nil)
-    pointer(objects[guest.arrow], 777)
-    local first = state.bySeat[1]
-    eq(first.arrow, nil)
-    local avatar = objects[first.replica]
-    eq(avatar.GrannyModel, "Melinoe_Mesh")
-    eq(avatar.X, 70)
-    eq(avatar.Y, 80)
-    peers[1] = hero(1, "甲")
-    peers[1].x, peers[1].facing = 15, 120
-    refresh()
-    eq(avatar.animation, "MelinoeRun")
-    eq(avatar.angle, 120)
-    eq(avatar.X, 75)
-    refresh() -- Re-reading the same packet must not interrupt a run animation.
-    eq(avatar.animation, "MelinoeRun")
-    local label = first.label
-    objects[first.replica] = nil
-    refresh()
-    eq(objects[label], nil)
-    eq(objects[first.label].parent, first.replica)
-    label = first.label
-    peers[1].displayName = "Host renamed"
-    peers[2].displayName = "Guest renamed"
-    refresh()
-    eq(objects[label], nil)
-    eq(objects[state.bySeat[1].label].text, "Host renamed")
-    eq(state.bySeat[2].label, nil)
-    pointer(objects[state.bySeat[2].arrow], 777)
-    local previousArrow = state.bySeat[2].arrow
-    localId = 778
-    objects[localId] = { X = 80, Y = 180 }
-    refresh()
-    eq(objects[previousArrow], nil)
-    pointer(objects[state.bySeat[2].arrow], 778)
-    previousArrow = state.bySeat[2].arrow
-    peers[2] = nil -- Our downed authority actor can disappear before its peers.
-    refresh()
-    eq(state.bySeat[2], nil)
-    eq(objects[previousArrow], nil)
-    eq(objects[state.bySeat[1].replica].X, 75)
-    label = state.bySeat[1].label
-    remote.id = 4
-    refresh()
-    eq(state.bySeat[1], nil)
-    eq(objects[label], nil)
-    peers[2] = hero(2, "乙")
-    refresh()
-    previousArrow = state.bySeat[2].arrow
-    pointer(objects[previousArrow], 778)
-    remote.name = "F_Combat01"
-    refresh()
-    eq(next(state.bySeat), nil)
-    eq(objects[previousArrow], nil)
-  end)
-
   test("partial native creation retires blank objects and retries labels and the local arrow", function()
     local g, state, objects = {}, {}, { [10001] = { X = 0, Y = 0 } }
     local heroes = { hero(1, "Mel") }
@@ -276,22 +160,6 @@ local function run(test, eq)
     g.SetAnimation = animation
     refresh(1)
     pointer(objects[p.arrow], 10001)
-  end)
-
-  test("named snapshots keep one seat and actor per login while accepting legacy entries", function()
-    local function accepts(a, b)
-      local client = setmetatable({ tick = 0 }, Connection)
-      assert(client:accept(Messages.welcome(1, 4)))
-      return client:accept(Messages.snapshot(1, { a, b }, {}))
-    end
-    assert(accepts(hero(1, "我"), hero(2, "友")))
-    assert(accepts({ id = 1 }, { id = 2 }))
-    assert(not accepts(hero(1, "我"), hero(1, "友")))
-    assert(not accepts(hero(1, "我"), hero(2, "我")))
-    local peer = hero(2, "友")
-    peer.id = 10001
-    assert(not accepts(hero(1, "我"), peer))
-    assert(not accepts(hero(1, "我"), hero(2, "bad\nname")))
   end)
 end
 

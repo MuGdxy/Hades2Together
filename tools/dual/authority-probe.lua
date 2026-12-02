@@ -40,7 +40,7 @@ do
 
   function Server:step(inputTick)
     local result, err = stockStep(self, inputTick)
-    local snapshot = result and result.snapshot
+    local snapshot = result and result.actors
     if snapshot then
       local now = self.clock()
       for _, hero in ipairs(snapshot.heroes or {}) do
@@ -641,11 +641,11 @@ do
       if not ok then write("dual-enter-status.txt", "failed reason=" .. tostring(failure):gsub("%c", " "):sub(1, 160)) end
       ok, failure = pcall(stateChannel, self)
       if not ok then write("dual-state-error.txt", tostring(failure):gsub("%c", " "):sub(1, 300)) end
-      if d.request and result and result.snapshot then
-        ok, failure = pcall(advance, self, result.snapshot)
+      if d.request and result and result.actors then
+        ok, failure = pcall(advance, self, result.actors)
         if not ok and d.request then fail(self, tostring(failure):gsub("%c", " "):sub(1, 160)) end
       end
-      local snapshot = result and result.snapshot
+      local snapshot = result and result.actors
       local reset = d.reset.request
       if reset and not reset.reported then
         ok, failure = pcall(ResetModule.update, d.reset, rom.game, self.game, snapshot, self.clock())

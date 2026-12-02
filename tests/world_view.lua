@@ -444,7 +444,10 @@ local function liveServer(allowWatch)
   function game:ReadActors()
     local heroes = {}
     for seat, slot in pairs(self.session.slots) do
-      if slot.connected then heroes[#heroes + 1] = hero(40 + seat, seat) end
+      if slot.connected then
+        heroes[#heroes + 1] = hero(40 + seat, seat)
+        heroes[#heroes].displayName = slot.name -- as Game:ReadHeroes (appendHero)
+      end
     end
     return { heroes = heroes, enemies = { enemy(50) }, room = { id = 2, name = "F_Combat01", exitsUnlocked = false, leaving = false } }
   end
@@ -485,7 +488,7 @@ test("a watch connection takes no seat and four players keep seats 1-4", functio
   eq(watch:read()[1].watch, true, "watch welcome")
   local players = {}
   for index = 1, 4 do
-    players[index] = api.connect(Messages.hello("P" .. index, nil, index == 2 and 2 or nil))
+    players[index] = api.connect(Messages.hello("P" .. index, nil, 2))
     server:step()
   end
   for index = 1, 4 do
@@ -495,19 +498,24 @@ test("a watch connection takes no seat and four players keep seats 1-4", functio
   end
   eq(Session.count(server.session), 4)
   server:step()
-  -- v2 player gets snap + snap2; v1 player only snap; the watcher gets snap + snap2.
-  eq(kinds(players[1]:read()), "snap")
+  -- Every player and the watcher get snap2 only (no v1 snapshot), with the seat names.
   local v2 = players[2]:read()
-  eq(kinds(v2), "snap,snap2")
-  eq(Messages.validSnap2(v2[2]), true, "player snap2 valid")
+  eq(kinds(players[1]:read()), "snap2")
+  eq(kinds(v2), "snap2")
+  eq(Messages.validSnap2(v2[1]), true, "player snap2 valid")
+  eq(table.concat(v2[1].names, ","), "P1,P2,P3,P4", "seat names")
   local watched = watch:read()
   eq(#watched >= 4, true, "watcher received the earlier steps too")
   eq(watched[#watched].t, "snap2")
   eq(#watched[#watched].ents, 5, "four heroes and one enemy")
   -- A fifth player is still refused: the watcher does not free or take capacity.
-  local fifth = api.connect(Messages.hello("P5"))
+  local fifth = api.connect(Messages.hello("P5", nil, 2))
   server:step()
   eq(fifth:read()[1].reason, "full")
+  -- A connection that does not declare view 2 is refused.
+  local legacy = api.connect(Messages.hello("Old"))
+  server:step()
+  eq(legacy:read()[1].reason, "invalid hello, protocol or view (view 2 required)")
 end)
 
 test("a watch connection that sends input is refused and closed", function()
@@ -546,13 +554,13 @@ test("ev2 is sent once to view peers, ui only to its seat, ack in client numberi
     ev = { k = "ui", s = 2, kind = "boon", op = "2/1/1", opts = { "PoseidonWeaponBoon" } } }
   server:step()
   local a, b, w = p1:read(), p2:read(), watch:read()
-  eq(kinds(a), "snap,snap2,ev2")
-  eq(#a[3].list, 1, "seat 1 does not see seat 2's menu")
-  eq(a[3].list[1].k, "anim")
-  eq(#b[3].list, 2)
-  eq(b[3].list[2].k, "ui")
-  eq(b[2].ack[2], 41, "ack follows the native receipt")
-  eq(#w[3].list, 2, "watcher keeps every seat's events")
+  eq(kinds(a), "snap2,ev2")
+  eq(#a[2].list, 1, "seat 1 does not see seat 2's menu")
+  eq(a[2].list[1].k, "anim")
+  eq(#b[2].list, 2)
+  eq(b[2].list[2].k, "ui")
+  eq(b[1].ack[2], 41, "ack follows the native receipt")
+  eq(#w[2].list, 2, "watcher keeps every seat's events")
 end)
 
 print(("world_view: %d passed, %d failed"):format(passed, failures))

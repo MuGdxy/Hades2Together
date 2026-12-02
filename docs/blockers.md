@@ -4,9 +4,7 @@
 
 ## 访客呈现
 
-访客是 CLI 终端，不呈现权威世界。`play` 只发送输入，并在本地世界给同伴画名牌（`src/client/play.lua`、`src/hack/nameplates.lua`）。`SuppressLocalSim`、`ApplySnapshot` 在 `src/hack/game.lua` 没有实现，只有 `tests/fake.lua` 有。
-
-主要阻塞是无宿主的原版模型无法创建（决定 D010）。原生工厂 `AnimationManager::Create`（RVA `0x25ba80`）允许部分动画没有宿主，`ModelAnimation::Init`（RVA `0x2715c0`）在宿主为空时跳过挂接，但仍调用 `CreateResources`。它在加载模型资源前直接解引用宿主的模型字段（RVA `0x2719df`），素材配置无法绕过。已检查的原版 Ghost 会生成世界对象，Lua FX 句柄经过浮点转换而有精度损失，GUI 动画和缩略图入口分别使用屏幕坐标或消费已有绘制记录，Granny 子模型依赖已有父模型。未构建或试运行呈现探针。
+访客呈现已由访客视图解决（木偶 + 本席预测，[guest-view.md](guest-view.md)）。以下是早先的调查记录：无宿主的原版模型无法创建（决定 D010）。原生工厂 `AnimationManager::Create`（RVA `0x25ba80`）允许部分动画没有宿主，`ModelAnimation::Init`（RVA `0x2715c0`）在宿主为空时跳过挂接，但仍调用 `CreateResources`。它在加载模型资源前直接解引用宿主的模型字段（RVA `0x2719df`），素材配置无法绕过。已检查的原版 Ghost 会生成世界对象，Lua FX 句柄经过浮点转换而有精度损失，GUI 动画和缩略图入口分别使用屏幕坐标或消费已有绘制记录，Granny 子模型依赖已有父模型。未构建或试运行呈现探针。
 
 动画片段和时间可以只读观察（`F_Combat01` 探针中英雄 `Melinoe_Staff_Idle`、Brawler `Enemy_Brawler_Move` 的时间推进已验证），但稳定的播放实例代号、语义动作和客户端实际播放均未验证。
 
@@ -20,18 +18,17 @@
 
 ## Steam 邀请与跨机联机
 
-Steam 好友邀请未验证。四条 TCP 连接只在本机回环实测；`tools/party/prepare.ps1 -Address` 与私有进度档的 `H2T_PROFILE_BIND_ADDRESS` 可指定局域网地址，跨机未实测。身份认证未做，名字只用于重连和归属。`serve` 仍需要窗口和 D3D12 设备，没有显卡的机器不能当权威。
+Steam 好友邀请未验证。TCP 连接只在本机回环实测；`config.bindAddress`/`serverAddress` 可指定局域网地址，跨机未实测。身份认证未做，名字只用于重连和归属。`serve` 仍需要窗口和 D3D12 设备，没有显卡的机器不能当权威。
 
 ## 已解决
 
-- 标题画面无法派发命令：玩家快捷方式和 `tools/party/host.ps1` 用 `/DirectLoad=F_Combat02 /DirectLoadShell=false` 直接进图，见 [cli.md](cli.md)。
+- 标题画面无法派发命令：玩家快捷方式与 dual/trio 用 `/DirectLoad=... /DirectLoadShell=false` 直接进图，见 [cli.md](cli.md)。
 - 原生移动输入：席 2–4 见 `src/hack/guest_input.lua`，首席走虚拟手柄采样器，见 `native/host-input/README.md`。
-- 多席位原生角色生命周期：`native/host-input/private-player.hpp`、`secondary-owner.hpp`，流程见 [four-player-run.md](four-player-run.md)。
-- 后台模拟：启动参数 `/RequireFocusToUpdate=false`（`tools/stages/stage.ps1`、`tools/party/host.ps1`、`tools/party/guest.ps1`、`tools/profile-control.ps1`）。`SetFocusTick` 因此未实现，目前不需要。标题画面不触发 Lua 更新只针对标题画面，直接进图正常。
+- 多席位原生角色生命周期：`native/host-input/private-player.hpp`、`secondary-owner.hpp`，实机见 [trio.md](trio.md)。
+- 后台模拟：启动参数 `/RequireFocusToUpdate=false`（`tools/dual/dual.ps1`、`tools/trio/trio.ps1`）。`SetFocusTick` 因此未实现，目前不需要。标题画面不触发 Lua 更新只针对标题画面，直接进图正常。
 - 换房重新绑定：`src/hack/guest_transition.lua`。
 - 倒地同夜复活与全灭返营：`src/hack/primary_down.lua`、`src/hack/world_night.lua`。
 - 各席领取各自祝福：`src/hack/guest_boon.lua`。
-- 十字路口共享任务、分席钱包、花园、私有进度档：[private-crossroads.md](private-crossroads.md)。
 - 默认房 `F_Test` 缺少 `map_text`、会回退到会写存档的 `F_Opening01`：改用已有地图的房间并加 `/AllowSaveLoad=false`，见 [cli.md](cli.md)。
 
 ## 开发约定

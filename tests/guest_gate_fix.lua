@@ -17,6 +17,7 @@ end
 
 local env = loader()
 local Gate = env.import("hack/guest_gate.lua")
+local GateStatus = env.import("hack/guest_gate_status.lua")
 local Puppet = env.import("hack/puppet.lua")
 local View = env.import("client/view.lua")
 
@@ -71,14 +72,15 @@ test("a hot reload keeps the first installation order and the guard", function()
   Gate.install(state, g, "RoomLogic.lua")
   local first = state.startRoomInstalledSeq
   g.StartRoom(g.CurrentRun, g.CurrentRun.CurrentRoom)
-  local Fresh = loader().import("hack/guest_gate.lua")
+  local fresh = loader()
+  local Fresh, FreshStatus = fresh.import("hack/guest_gate.lua"), fresh.import("hack/guest_gate_status.lua")
   Gate.uninstall(state, g)
   eq(g.SessionState.BlockSpawns, nil, "restored during the reload gap")
   Fresh.install(state, g, "reload")
   eq(state.startRoomInstalledSeq, first, "first installation kept")
   eq(g.SessionState.BlockSpawns, true, "guard back after the reinstall")
   local lines = {}
-  Fresh.lines(state, g, lines)
+  FreshStatus.lines(state, g, lines)
   assert(table.concat(lines, "\n"):find("installedBeforeStartRoom=true", 1, true))
   Fresh.uninstall(state, g)
   eq(g.SessionState.BlockSpawns, nil)
@@ -90,16 +92,21 @@ test("follow builds a minimal room: no CreateRoom, no RNG, no run counter", func
   local g = stockGame()
   local state = Gate.new()
   Gate.install(state, g, "test")
-  local creations = Gate.hash(g.CurrentRun.RoomCreations)
+  local function counts(t)
+    local keys = {}
+    for k, v in pairs(t) do keys[#keys + 1] = tostring(k) .. "=" .. tostring(v) end
+    table.sort(keys)
+    return table.concat(keys, ",")
+  end
+  local creations = counts(g.CurrentRun.RoomCreations)
   eq(Gate.follow(state, g, "F_Combat01"), "loading")
   eq(g.calls.CreateRoom, nil)
   eq(g.calls.RandomChance, nil)
-  eq(Gate.hash(g.CurrentRun.RoomCreations), creations)
+  eq(counts(g.CurrentRun.RoomCreations), creations)
   local room = g.CurrentRun.CurrentRoom
   eq(room.Name, "F_Combat01"); eq(room.Encounter.Name, "H2TGuestView"); eq(room.HeroStartPoint, 510)
   eq(room.RoomCreations, nil)
   eq(g.calls.LoadMap, 1, "stock LoadMap body")
-  eq(state.body.LoadMap, 1)
   eq(state.rejected.LoadMap, nil)
   -- OnAnyLoad -> guest StartRoom; then the same name is not loaded again.
   g.StartRoom(g.CurrentRun, room)
@@ -141,14 +148,13 @@ test("platform, load-path and interaction entries are refused and counted", func
   eq(g.calls.CheckQuestStatus, nil); eq(g.calls.UnlockAchievement, nil); eq(g.calls.SacrificeHealth, nil)
   eq(g.calls.UseLoot, nil); eq(g.calls.RunEventsGeneric, nil)
   local lines = {}
-  Gate.lines(state, g, lines)
+  GateStatus.lines(state, g, lines)
   local text = table.concat(lines, "\n")
   assert(text:find("gatePlatform UnlockAchievement=1", 1, true), text)
   assert(text:find("CheckQuestStatus=1", 1, true), text)
   assert(text:find("RunEventsGeneric=1", 1, true), text)
   assert(text:find("gateInteract RecordUse=0 UseLoot=1", 1, true), text)
   assert(text:find("SacrificeHealth=1", 1, true), text)
-  assert(text:find("gateBody none", 1, true), text)
 end)
 
 test("a set-up obstacle keeps its look only and leaves every registry", function()
@@ -174,45 +180,26 @@ end)
 
 -- ------------------------------------------------------ persistent state ----
 
-test("DoPatches runs during the process bootstrap only, UpdateTimers never", function()
+-- D040: in-memory GameState changes are no failure. DoPatches (save migration
+-- in memory) and UpdateTimers (GameState/run clocks; RunLogic.lua:2602-2690:
+-- its only presentations are TimedBuffKeepsake, ChaosTimeCurse and the biome
+-- timer, none of which a guest's local run has) run as stock; what D040 counts
+-- (persistence, platform) stays at zero.
+test("DoPatches and UpdateTimers run as stock in memory; persistence and platform stay zero", function()
   local g = stockGame()
   g.DoPatches = function() g.GameState.Patched = (g.GameState.Patched or 0) + 1 end
   g.UpdateTimers = function(dt) g.GameState.TotalTime = (g.GameState.TotalTime or 0) + dt end
   local state = Gate.new()
   Gate.install(state, g, "test")
-  g.DoPatches() -- first load, before the guest StartRoom
-  eq(g.GameState.Patched, 1)
+  g.DoPatches()
   g.StartRoom(g.CurrentRun, g.CurrentRun.CurrentRoom)
-  g.DoPatches() -- a later map load
+  g.DoPatches()
   g.UpdateTimers(0.016)
-  eq(g.GameState.Patched, 1)
-  eq(g.GameState.TotalTime, nil)
-  eq(state.rejected.DoPatches, 1); eq(state.rejected.UpdateTimers, 1)
-  eq(state.body.DoPatches, 1)
-  eq(#Gate.audit(state, g), 0)
-end)
-
-test("the state digest names a changed GameState key and ignores the listed exceptions", function()
-  local g = stockGame()
-  g.GameState.Cycle = { }
-  g.GameState.Cycle.self = g.GameState.Cycle -- cycles hash by visit index
-  local state = Gate.new()
-  Gate.install(state, g, "test")
-  g.StartRoom(g.CurrentRun, g.CurrentRun.CurrentRoom)
-  eq(#Gate.audit(state, g), 0)
-  g.CurrentRun.Hero.Health = 12 -- local hero host: exception
-  g.CurrentRun.CurrentRoom = { Name = "Other" } -- follow record: exception
-  g.MapState = { ActiveObstacles = { [1] = {} } } -- per-map table: exception
-  eq(#Gate.audit(state, g), 0)
-  g.GameState.QuestStatus.Q = "Complete"
-  g.CurrentRun.RoomCreations.F_Combat01 = 3
-  local diff = Gate.audit(state, g)
-  eq(table.concat(diff, ","), "CurrentRun.RoomCreations,GameState.QuestStatus")
-  local lines = {}
-  Gate.lines(state, g, lines)
-  assert(table.concat(lines, "\n"):find("equal=false", 1, true))
-  eq(Gate.hash({ a = 1, b = { 2, 3 } }), Gate.hash({ b = { 2, 3 }, a = 1 }), "key order")
-  if Gate.hash({ a = 1 }) == Gate.hash({ a = "1" }) then error("type not hashed") end
+  eq(g.GameState.Patched, 2)
+  eq(g.GameState.TotalTime, 0.016)
+  eq(state.rejected.DoPatches, nil); eq(state.rejected.UpdateTimers, nil)
+  eq(GateStatus.total(state, Gate.PERSIST), 0)
+  eq(GateStatus.total(state, Gate.PLATFORM), 0)
 end)
 
 -- ----------------------------------------------------------------- view ----
@@ -386,9 +373,12 @@ end
 test("seat labels: one name label per peer hero puppet, the seat arrow on the local hero, rebuilt per instance", function()
   local g, view = labelWorld(), View.new()
   local names = { "Host", "Guest Two", "Third" }
+  -- The seat names arrive in snap2 (names: seat -> name or false).
   local function frame(tick, inst, ents, now, who)
-    View.snapshot(view, snap(tick, tick * 0.05, inst, "A", ents), tick * 0.05)
-    View.update(view, g, now, 2, 40000, "A", who or names)
+    local msg = snap(tick, tick * 0.05, inst, "A", ents)
+    msg.names = who or names
+    View.snapshot(view, msg, tick * 0.05)
+    View.update(view, g, now, 2, 40000, "A")
   end
   local ents = { heroEnt("1:3", 1, 100, 100), heroEnt("1:4", 2, 1, 2), heroEnt("1:5", 3, 300, 300) }
   for i = 1, 3 do frame(i, 1, ents, 0.2) end
@@ -433,7 +423,7 @@ test("seat labels: one name label per peer hero puppet, the seat arrow on the lo
   local g2, view2 = labelWorld(), View.new()
   for i = 1, 3 do
     View.snapshot(view2, snap(i, i * 0.05, 1, "A", ents), i * 0.05)
-    View.update(view2, g2, 0.2, 2, 40000, "A", {})
+    View.update(view2, g2, 0.2, 2, 40000, "A")
   end
   eq(#labels(g2), 0)
 end)

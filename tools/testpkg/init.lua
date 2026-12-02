@@ -1,0 +1,40 @@
+-- Test package entry (D029). tools/dual/plugin.ps1 copies tools/testpkg/*.lua
+-- into the staged plugin as test/*.lua and sets config.testPackage = true;
+-- src/reload.lua then imports this module with every candidate and calls
+-- install on the candidate's modules (a hot reload installs it again on the
+-- fresh copies). The release mod (thunderstore.toml copies only src/) has no
+-- test/ directory and never sets config.testPackage.
+--
+-- What it adds (the CLI and the control page keep their commands, D037):
+--   authority: Game:KillAll / KillAllReceipt, Game:Enter / CheckEnter and the
+--              console commands env kill-all and enter [map] (test/authority.lua);
+--   guest:     the own-input.txt CLI script for the own seat (test/own_input.lua).
+
+local Authority = import("test/authority.lua")
+local OwnInput = import("test/own_input.lua")
+local Console = import("dev/console.lua")
+local Session = import("protocol/session.lua")
+
+local TestPackage = {}
+
+-- candidate: the reload candidate (Game, Menu, Session, and Play on a play client).
+function TestPackage.install(candidate)
+  local Game = candidate.Game
+  for name, method in pairs(Authority.methods) do Game[name] = method end
+  -- A queued enter runs before each step, as the control pump did before D029.
+  local step = Game.Step
+  function Game:Step(...)
+    if self.session and Session.isAuthority(self.session) then
+      local ok, err = pcall(self.UpdateEnter, self, os.clock())
+      if not ok then self.enterResult = "failed " .. tostring(err):gsub("%c", " ") end
+    end
+    return step(self, ...)
+  end
+  Game.SubmitLocalPad = OwnInput.submitLocalPad
+  Console.extend("env", Authority.env)
+  Console.extend("enter", Authority.enter)
+  if candidate.Play then candidate.Play.scriptSample = OwnInput.playSample end
+  return true
+end
+
+return TestPackage

@@ -23,12 +23,14 @@ else
   -- role and ports, stays as the process started).
   local ok, fresh = pcall(import, "config.lua")
   if ok and type(fresh) == "table" then
-    for _, key in ipairs({ "exitVoteSeconds", "roomSyncTimeout", "followTimeout", "peerSilentSeconds" }) do config[key] = fresh[key] end
+    for _, key in ipairs({ "exitVoteSeconds", "roomSyncTimeout", "followTimeout", "peerSilentSeconds", "diagnostics" }) do
+      config[key] = fresh[key]
+    end
   end
 end
 
 -- Give both the bootstrap hook and the adopted Game the same persistent state.
-if not hubRoomObservation and (config.observerSnapshots or config.role ~= "play") then
+if not hubRoomObservation and config.role ~= "play" then
   hubRoomObservation = {}
 end
 

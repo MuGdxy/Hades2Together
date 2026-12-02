@@ -21,7 +21,7 @@ local function snap(tick, exits, extra)
   return Messages.snap2(tick, tick / 20, room(exits), { 0, 0 }, ents, hud)
 end
 local messages = {
-  Messages.snapshot(10, {}, {}, nil),
+  { t = "welcome", protocol = 1, watch = true },
   snap(10, false, { { k = "3:2", id = 50, c = "unit", n = "Brawler", hp = 255, mhp = 255 } }),
   Messages.ev2(11, {
     { k = "anim", e = "3:2", clip = "Enemy_Brawler_MeleePreAttack" },
@@ -54,7 +54,7 @@ local function expect(pattern)
 end
 expect("header version=2 seat=2 startTick=10 maxPlayers=2")
 expect("frames=4 durationMs=200 ticks=10%.%.12 invalid=0")
-expect("messages ev2=1 snap=1 snap2=2")
+expect("messages ev2=1 snap2=2 welcome=1")
 expect("entities hero=1 unit=1 obj=2 proj=0")
 expect("door 3:3 id=557401 states=locked@10,unlocked@12")
 expect("loot 3:4 id=600 n=ApolloUpgrade firstTick=12")

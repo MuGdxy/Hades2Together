@@ -1,4 +1,4 @@
--- Private to each game viewport. Snapshot object IDs belong to the authority.
+-- Seat labels: a name over another seat's hero, an arrow over the own one.
 local Messages = import("protocol/messages.lua")
 local Nameplates = {}
 local group = "Combat_UI_World"
@@ -7,12 +7,8 @@ local function present(g, id)
   return type(id) == "number" and id > 0 and g.IdExists({ Id = id }) == true
 end
 
-local function finite(value)
-  return type(value) == "number" and math.abs(value) < math.huge
-end
-
 local function erase(g, plate)
-  for _, key in ipairs({ "arrow", "label", "replica" }) do
+  for _, key in ipairs({ "arrow", "label" }) do
     local id = plate[key]
     if present(g, id) then g.Destroy({ Id = id }) end
     plate[key] = nil
@@ -53,69 +49,13 @@ local function addArrow(g, target)
   end)
 end
 
--- Graphical play clients have one local input hero. The other seats are drawn
--- with stock artwork on decorative obstacles; they never join a gameplay team.
-local function placePeer(g, plate, hero, x, y)
-  if not present(g, plate.replica) then
-    erase(g, plate) -- The engine may have removed the parent before its label.
-    plate.replica = spawn(g, { Name = "BlankObstacle", Group = "Standing", LocationX = x, LocationY = y }, function(id)
-      g.SetThingProperty({ DestinationId = id, Property = "GrannyModel", Value = "Melinoe_Mesh" })
-      g.SetScale({ Id = id, Fraction = 0.7 })
-    end)
-    if not plate.replica then return end
-    plate.x, plate.y, plate.facing, plate.moving = nil, nil, nil, nil
-    plate.sample, plate.worldX, plate.worldY = nil, nil, nil
-  end
-  local moved = plate.x ~= x or plate.y ~= y
-  if moved then
-    g.Teleport({ Id = plate.replica, OffsetX = x, OffsetY = y })
-    plate.x, plate.y = x, y
-  end
-  if hero ~= plate.sample then
-    local moving = plate.worldX ~= nil and (hero.x ~= plate.worldX or hero.y ~= plate.worldY)
-    if plate.moving ~= moving then
-      g.SetAnimation({ DestinationId = plate.replica, Name = moving and "MelinoeRun" or "MelinoeIdle" })
-      plate.moving = moving
-    end
-    plate.sample, plate.worldX, plate.worldY = hero, hero.x, hero.y
-  end
-  if finite(hero.facing) and hero.facing ~= plate.facing then
-    g.SetAngle({ Id = plate.replica, Angle = hero.facing })
-    plate.facing = hero.facing
-  end
-  return plate.replica
-end
-
 local function identified(hero)
   return hero.playerId and Messages.validTick(hero.id) and hero.id > 0 and hero.connected == true
-    and Messages.validPlayerName(hero.displayName) and finite(hero.x) and finite(hero.y)
+    and Messages.validPlayerName(hero.displayName)
 end
 
--- The peer positions use the same world-space offset as the local input hero.
--- If our authority actor goes down, retain that offset only in this room/seat.
-local function clientOrigin(state, g, room, heroes, viewer, localHeroId)
-  local origin = state.origin
-  if not origin or origin.instance ~= room.id or origin.viewer ~= viewer or origin.localHeroId ~= localHeroId then
-    origin = { instance = room.id, viewer = viewer, localHeroId = localHeroId }
-    state.origin = origin
-  end
-  for _, hero in ipairs(heroes) do
-    if hero.playerId == viewer and identified(hero) then
-      local point = g.GetLocation({ Id = localHeroId })
-      if point and finite(point.X) and finite(point.Y) then
-        origin.x, origin.y = point.X - hero.x, point.Y - hero.y
-      else
-        origin.x, origin.y = nil, nil
-      end
-      break
-    end
-  end
-  return origin
-end
-
-local function draw(g, plate, hero, origin)
-  local target = plate.binding or placePeer(g, plate, hero, hero.x + origin.x, hero.y + origin.y)
-  if not target then return end
+local function draw(g, plate, hero)
+  local target = plate.binding
   if plate.arrowOnly then
     if not present(g, plate.arrow) then
       plate.arrow = nil
@@ -127,42 +67,32 @@ local function draw(g, plate, hero, origin)
   end
 end
 
-function Nameplates.update(state, g, room, heroes, viewer, localHeroId, remoteRoom)
+-- The authority window (serve+play): a label over every other seat's real
+-- hero and an arrow over the viewer's own. A guest window labels its puppets
+-- instead (hack/puppet.lua).
+function Nameplates.update(state, g, room, heroes, viewer, localHeroId)
   if type(g.CreateTextBox) ~= "function" or type(g.IdExists) ~= "function" then return end
   local load = g.SessionState and g.SessionState.MapLoads
   -- Scene unload destroys native obstacles. Do not destroy an old numeric ID
   -- after a load: the new scene may already have assigned it to another object.
   if not state.bySeat or state.load ~= load or state.mapState ~= g.SessionMapState then
-    state.bySeat, state.load, state.mapState, state.origin = {}, load, g.SessionMapState, nil
+    state.bySeat, state.load, state.mapState = {}, load, g.SessionMapState
   end
   local active = room and not room.Leaving and present(g, localHeroId)
-  local origin
-  if remoteRoom then active = active and viewer and remoteRoom.name == room.Name and not remoteRoom.leaving end
-  if remoteRoom and active then
-    origin = clientOrigin(state, g, remoteRoom, heroes, viewer, localHeroId)
-    active = origin.x ~= nil
-  else
-    state.origin = nil
-  end
   local seen = {}
   local failure
   for _, h in ipairs(active and heroes or {}) do
     local seat = h.playerId
-    if h.alive == true and identified(h) and (remoteRoom or present(g, h.id)) then
+    if h.alive == true and identified(h) and present(g, h.id) then
       seen[seat] = true
       local own = seat == viewer
-      local binding = h.id
-      if remoteRoom then binding = own and localHeroId or nil end
-      local instance = remoteRoom and remoteRoom.id
       local p = state.bySeat[seat]
-      -- The old play viewport kept arrowOnly=false on its local name and arrow.
-      if not p or p.actor ~= h.id or p.binding ~= binding or p.remoteRoom ~= instance or p.name ~= h.displayName
-        or (p.arrowOnly == true) ~= own then
+      if not p or p.actor ~= h.id or p.binding ~= h.id or p.name ~= h.displayName or (p.arrowOnly == true) ~= own then
         if p then erase(g, p) end
-        p = { actor = h.id, binding = binding, name = h.displayName, arrowOnly = own, remoteRoom = instance }
+        p = { actor = h.id, binding = h.id, name = h.displayName, arrowOnly = own }
         state.bySeat[seat] = p
       end
-      local ok, reason = pcall(draw, g, p, h, origin)
+      local ok, reason = pcall(draw, g, p, h)
       if not ok then failure = failure or reason end
     end
   end
@@ -179,7 +109,7 @@ function Nameplates.write(state, heroes, lines)
     if p and (p.label or p.arrowOnly and p.arrow) and hero.alive and hero.connected
       and p.name == hero.displayName and p.actor == hero.id then
       lines[#lines + 1] = ("nameplate seat=%d actor=%d target=%d label=%s arrow=%s name=%s"):format(
-        hero.playerId, p.actor, p.binding or p.replica, tostring(p.label or "none"), tostring(p.arrow or "none"), p.name)
+        hero.playerId, p.actor, p.binding, tostring(p.label or "none"), tostring(p.arrow or "none"), p.name)
     end
   end
 end

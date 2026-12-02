@@ -12,15 +12,14 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools" / "trace"))
 import trace as tracetool  # noqa: E402
 
-HEROES = [{"id": 40211, "playerId": 1, "displayName": "Host", "connected": True, "alive": True, "x": 0, "y": 0},
-          {"id": 40212, "playerId": 2, "displayName": "Guest Two", "connected": True, "alive": True, "x": 0, "y": 0}]
-
-
-def snap2():
-    return {"t": "snap2", "v": 2, "tick": 10, "time": 1.0, "room": {"name": "A", "inst": 1, "exits": False, "combat": False},
+def snap2(names=None):
+    snap = {"t": "snap2", "v": 2, "tick": 10, "time": 1.0, "room": {"name": "A", "inst": 1, "exits": False, "combat": False},
             "ack": [0, 0], "hud": [False, False],
             "ents": [{"k": "1:3", "c": "hero", "n": "_PlayerUnit", "s": 1, "x": 5.0, "y": 6.0},
                      {"k": "1:4", "c": "hero", "n": "_PlayerUnit", "s": 2, "x": 1.0, "y": 2.0}]}
+    if names:
+        snap["names"] = names
+    return snap
 
 
 def status(peer_label, own_label):
@@ -48,8 +47,7 @@ class TraceLabelCheck(unittest.TestCase):
     def run_check(self, text, with_names=True):
         with tempfile.TemporaryDirectory() as tmp:
             trace = Path(tmp) / "t.h2ttrace"
-            records = [(0, {"t": "snap", "tick": 10, "heroes": HEROES, "enemies": []})] if with_names else []
-            records.append((0, snap2()))
+            records = [(0, snap2(["Host", "Guest Two"] if with_names else None))]
             tracetool.write_trace(trace, 2, 10, 2, records)
             path = Path(tmp) / "status.txt"
             path.write_text(text, encoding="utf-8")
@@ -80,7 +78,7 @@ class TraceLabelCheck(unittest.TestCase):
     def test_trace_without_names(self):
         code, result = self.run_check(status("", ""), with_names=False)
         self.assertEqual(code, 0, result["failures"])
-        self.assertEqual(result["labels"], "no v1 snap names in the trace")
+        self.assertEqual(result["labels"], "no snap2 names in the trace")
 
 
 if __name__ == "__main__":

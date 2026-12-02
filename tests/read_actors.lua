@@ -65,33 +65,8 @@ assert(first.enemies[1].id == 12 and first.enemies[1].kind == "Brawler")
 assert(first.enemies[1].x == 12.5 and first.enemies[1].y == -2 and first.enemies[1].hp == 6)
 assert(first.enemies[2].id == 21 and first.enemies[2].facing == nil)
 assert(first.enemies[1].action == nil and first.enemies[1].phase == nil and first.enemies[1].actionInstance == nil)
--- A reserved guest remains a stock world actor while its connection is down.
+-- An unbound guest seat hero: a boon granted to seat 1 never reaches it.
 local guest = unit(1000002, 24, 30)
-names[guest.ObjectId], alive[guest.ObjectId] = "_PlayerUnit", true
-game.SessionState = { MapLoads = 1 }
-environment.rom.data = { h2t_guest_actor = function() return { id = guest.ObjectId, load = 1, actor = guest } end }
-capture.session.slots[2].connected = false
-local offline = capture:ReadActors()
-assert(offline.heroes[2].id == guest.ObjectId and offline.heroes[2].hp == 24)
-guest.Health = 19
-local oldLocation = game.GetLocation
-game.GetLocation = function(args)
-  if args.Id == guest.ObjectId then return { X = 11, Y = 22 } end
-  return oldLocation(args)
-end
-local later = capture:ReadActors()
-local received = assert(Codec.decode(Codec.encode(Messages.snapshot(2, later.heroes, later.enemies))))
-assert(received.heroes[2].id == guest.ObjectId and received.heroes[2].hp == 19 and received.heroes[2].x == 11)
-hero.Health = nil
-local onlyGuest = capture:ReadActors()
-local dense = assert(Codec.decode(Codec.encode(Messages.snapshot(3, onlyGuest.heroes, onlyGuest.enemies))))
-assert(#dense.heroes == 1 and dense.heroes[1].id == guest.ObjectId)
-hero.Health = 30
-capture.session.slots[2].connected = true
-assert(capture:ReadActors().heroes[2].y == 22)
-game.SessionState.MapLoads = 2
-assert(capture:ReadActors().heroes[2] == nil)
-environment.rom.data, game.SessionState, game.GetLocation = nil, nil, oldLocation
 
 -- Drive the normal Game API over a modeled published owner; the native callback
 -- replay separately exercises the original reader boundary and receipt latch.
@@ -303,15 +278,13 @@ do
     masks[seq] = buttons
     return true
   end
-  local script = environment.import("dev/inputs.lua").parse("5 0.5 0 0.001", Session.capacity(session))
-  controller:BeginPlayback(script)
   controller:Step(0.05, 1)
-  assert(controller.playing and controller.playTime==0 and #samples==0)
+  assert(#samples==0)
   update()
   controller:Step(0.05, 2)
-  assert(controller:BindHero(5)==905 and samples[1]==0.5 and controller.playStarted and controller.playTime==0)
-  controller:Step(0.05, 3)
-  assert(not controller.playing and samples[2]==0)
+  assert(controller:BindHero(5)==905)
+  assert(controller:SubmitInput(2, 5, { moveX=0.5 }) and samples[1]==0.5)
+  assert(controller:SubmitInput(3, 5, {}) and samples[2]==0)
   assert(controller:BindHero(2)==900 and controller:ReadActors().heroes[3].id==905)
   assert(equips["5/14"] == fifth and controller:SubmitInput(4, 5, { buttons=2 }) and controller:SubmitInput(5, 5, { buttons=0 }))
   assert(masks[3]==2 and masks[4]==0)
@@ -321,13 +294,13 @@ do
   environment.rom.data, game.SessionState, game.SessionMapState = nil, nil, nil
 end
 
-local encoded = Codec.encode(Messages.snapshot(1, first.heroes, first.enemies))
+local encoded = Codec.encode({ heroes = first.heroes, enemies = first.enemies })
 local restored = assert(Codec.decode(encoded))
 assert(restored.heroes[1].id == 40000 and restored.enemies[2].id == 21)
 
 team[1], team[2] = team[2], team[1]
 local reordered = capture:ReadActors()
-assert(Codec.encode(Messages.snapshot(1, reordered.heroes, reordered.enemies)) == encoded)
+assert(Codec.encode({ heroes = reordered.heroes, enemies = reordered.enemies }) == encoded)
 
 hero.Health = 0
 hero.IsDead = true
@@ -370,7 +343,6 @@ assert(#opened.exits == 2 and opened.exits[1].id == 41 and opened.exits[2].id ==
 assert(opened.exits[1].readyToUse and opened.exits[1].inUse and opened.exits[1].destination == "F_Combat02")
 assert(not opened.exits[2].readyToUse and not opened.exits[2].inUse and opened.exits[2].destination == nil)
 assert(opened.participants == nil and opened.rewards == nil)
-assert(environment.import("protocol/room.lua").valid(opened))
 
 combat.Completed = true
 room.ExitsUnlocked = true
@@ -410,7 +382,6 @@ assert(capture:ReadActors().room == nil)
 capture:OnMap("F_Combat01")
 local unavailableExits = assert(capture:ReadActors().room)
 assert(unavailableExits.id == 3 and unavailableExits.exits == nil)
-assert(environment.import("protocol/room.lua").valid(unavailableExits))
 
 local rewardEncounter = { Name = "HealthRestore" }
 local rewardRoom = {
@@ -450,7 +421,6 @@ local spawned = assert(beforeCompletion.rewards[1])
 assert(beforeCompletion.encounter == nil and spawned.encounterId == 1 and spawned.id == 1)
 assert(spawned.kind == "PoseidonUpgrade" and spawned.objectId == offer.ObjectId)
 assert(spawned.claims == nil and beforeCompletion.participants == nil)
-assert(environment.import("protocol/room.lua").valid(beforeCompletion))
 rewardEncounter.Completed = true
 local afterCompletion = capture:ReadActors().room
 assert(afterCompletion.encounter.completed and afterCompletion.encounter.id == spawned.encounterId)
@@ -689,15 +659,13 @@ do
   end
   game.MapState.RoomRequiredObjects[offer.ObjectId], game.LootObjects[offer.ObjectId] = nil, nil
   local roomView = capture:ReadActors().room
-  local wire = assert(Codec.decode(Codec.encode(Messages.snapshot(4, {}, {}, roomView))))
+  local wire = assert(Codec.decode(Codec.encode({ room = roomView })))
   local received = wire.room.rewards[1]
-  assert(environment.import("protocol/room.lua").valid(wire.room))
   assert(received.id == spawned.id and received.encounterId == spawned.encounterId and received.objectId == nil)
   assert(#received.claims == 1 and received.claims[1].state == "consumed"
     and received.claims[1].playerId == 1 and received.claims[1].choice == data.Name)
   local line = environment.import("dev/bridge.lua").claimLines(capture:RoomRewards())[1]
   assert(line:find("seat=1 state=consumed choice=PoseidonWeaponBoon", 1, true))
-  assert(environment.import("dev/observer_status.lua").format(wire):find(line, 1, true))
   capture.session.slots[2].name = "Guest"
   local path = tmpname()
   local console = environment.import("dev/console.lua").new(capture.session)

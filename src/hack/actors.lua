@@ -1,0 +1,308 @@
+-- The authority projection of the loaded room: heroes, enemies, room view
+-- (exits, encounter, rewards and their per-seat claims) and the snap2/ev2
+-- source (hack/world_view.lua). Part of the Game class (hack/game.lua).
+
+local GuestInput = import("hack/guest_input.lua")
+local HubRoom = import("hack/hub_room.lua")
+local PrimaryDown = import("hack/primary_down.lua")
+local Boon = import("gameplay/boon.lua")
+local StockBoon = import("hack/stock_boon.lua")
+local Messages = import("protocol/messages.lua")
+local Session = import("protocol/session.lua")
+local WorldView = import("hack/world_view.lua")
+local Util = import("hack/game_util.lua")
+local gameCall = Util.gameCall
+local finite = Util.finite
+local stockName = Util.stockName
+local stockId = Util.stockId
+local activeEnemy = Util.activeEnemy
+local roomInstance = Util.roomInstance
+
+local Part = { methods = {} }
+local Game = Part.methods
+
+function Game:HeroId()
+  local run = rom and rom.game.CurrentRun
+  if type(run) ~= "table" or type(run.Hero) ~= "table" then
+    return nil
+  end
+  return run.Hero.ObjectId
+end
+
+local function readExits(map)
+  if type(map) ~= "table" or type(map.OfferedExitDoors) ~= "table" then
+    return nil
+  end
+  local exits = {}
+  for id, door in pairs(map.OfferedExitDoors) do
+    if stockId(id) and type(door) == "table" and door.ObjectId == id then
+      local ok, exists = gameCall("IdExists", { Id = id })
+      if not ok or type(exists) ~= "boolean" then
+        return nil
+      end
+      if exists then
+        local destination = type(door.Room) == "table" and door.Room.Name
+        exits[#exits + 1] = {
+          id = id, readyToUse = door.ReadyToUse == true, inUse = door.InUse == true,
+          destination = stockName(destination) and destination or nil,
+        }
+      end
+    end
+  end
+  table.sort(exits, function(a, b) return a.id < b.id end)
+  return exits
+end
+
+local function readAnchoredReward(game, room, encounter, drop)
+  local map = game.MapState
+  local point
+  if encounter.Name == "HealthRestore" then
+    point = room.SpawnRewardOnId
+  elseif drop and drop.encounter == encounter then
+    point = drop.point
+  end
+  if not stockId(point) or type(map) ~= "table" or type(map.RewardPointsUsed) ~= "table"
+    or type(map.RoomRequiredObjects) ~= "table" then
+    return nil
+  end
+  local id = map.RewardPointsUsed[point]
+  if not stockId(id) then
+    return nil
+  end
+  local reward = map.RoomRequiredObjects[id]
+  if encounter.Name ~= "HealthRestore" and reward ~= drop.source then return end
+  if type(reward) ~= "table" or reward.ObjectId ~= id
+    or reward.SpawnPointId ~= nil or not stockName(reward.Name) then
+    return nil
+  end
+  -- Store kit placement also writes RewardPointsUsed. Require the original
+  -- object registered as required loot or a free stock room consumable.
+  local loot = type(game.LootObjects) == "table" and game.LootObjects[id] == reward
+  local consumable = type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id] == reward
+  if loot == consumable then
+    return nil
+  end
+  if consumable and (reward.IgnorePurchase ~= true or reward.PurchaseRequirements ~= nil) then
+    return nil
+  end
+  local args = { Id = id }
+  local found, exists = gameCall("IdExists", args)
+  if not found or exists ~= true then
+    return nil
+  end
+  local useRead, useable = gameCall("IsUseable", args)
+  if not useRead or useable ~= true then
+    return nil
+  end
+  local nameRead, name = gameCall("GetName", args)
+  if nameRead and name == reward.Name then
+    return reward, point
+  end
+end
+
+local function projectOptions(roomId, reward, claim, menu)
+  if claim.state == "consumed" then return end
+  for _, option in ipairs(claim.options or {}) do
+    local round = menu and menu.buttons[option] and menu.round or StockBoon.guestGrantRound(reward, claim.playerId, option)
+    if round then
+      if not claim.grantOptions then
+        claim.opportunity = table.concat({ roomId, reward.id, round }, "/")
+        claim.grantOptions, claim.grantOption = {}, option
+      end
+      claim.grantOptions[#claim.grantOptions + 1] = option
+      -- Existing single-option clients can still pick their original weapon boon.
+      if option == "PoseidonWeaponBoon" then claim.grantOption = option end
+    end
+  end
+end
+
+local function readRoom(self, game, room, rewardsOnly)
+  local load = self:LoadedRoom(room)
+  if not load then return nil end
+  local view = {
+    id = roomInstance(self, load), name = load.name,
+    leaving = room.Leaving == true, exitsUnlocked = room.ExitsUnlocked == true,
+  }
+  if HubRoom.isMap(game, load.name) then return view end
+  if not rewardsOnly then view.exits = readExits(game.MapState) end
+  local visibleReward
+  local encounter = room.Encounter
+  if type(encounter) == "table" and stockName(encounter.Name) then
+    local reward, point = readAnchoredReward(game, room, encounter, load.encounterDrop)
+    local hasCompletion = type(encounter.Completed) == "boolean"
+    local id = load.encounters[encounter]
+    if not id and (hasCompletion or reward) then
+      load.encounterSerial = load.encounterSerial + 1
+      id = load.encounterSerial
+      load.encounters[encounter] = id
+    end
+    if hasCompletion then
+      view.encounter = { id = id, name = encounter.Name, completed = encounter.Completed }
+    end
+    if reward then
+      load.offers = load.offers or {}
+      local offerId = load.offers[reward]
+      local firstObservation = offerId == nil
+      if firstObservation then
+        load.offerSerial = (load.offerSerial or 0) + 1
+        offerId = load.offerSerial
+        load.offers[reward] = offerId
+      end
+      if StockBoon.isBoonLoot(game, reward) and game.LootObjects and game.LootObjects[reward.ObjectId] == reward then
+        if not load.boonOffer or load.boonOffer.source ~= reward or load.boonOffer.encounter ~= encounter then
+          load.boonOffer = { source = reward, objectId = reward.ObjectId, encounter = encounter,
+            id = offerId, encounterId = id, point = encounter.Name ~= "HealthRestore" and point or nil }
+          if firstObservation then StockBoon.openGuests(self, game, load) end
+        end
+      end
+      visibleReward = { id = offerId, encounterId = id, objectId = reward.ObjectId, kind = reward.Name }
+      if not rewardsOnly then
+        local x, y = self:location(reward.ObjectId)
+        if finite(x) and finite(y) then visibleReward.x, visibleReward.y = x, y end
+        if game.SessionMapState then
+          local target = game.SessionMapState.ActiveUseTarget
+          visibleReward.hostUseTarget = type(target) == "table" and target.ObjectId == reward.ObjectId
+        end
+      end
+    end
+  end
+  -- Link a visible offer retained across reload before projecting each receipt.
+  if self.session and Session.isAuthority(self.session) then StockBoon.reward(load) end
+  for _, receipt in ipairs(load.boonClaims or {}) do
+    local available, hostOffer = StockBoon.readOptions(self, game, load, receipt)
+    local menu = hostOffer and StockBoon.hostMenu(self, game, hostOffer)
+    local claims = Boon.claims(receipt, not available)
+    if #claims > 0 then
+      if available then
+        for _, claim in ipairs(claims) do
+          projectOptions(view.id, receipt, claim, claim.playerId == self.hostSeat and menu)
+        end
+      end
+      local row = { id = receipt.id, kind = receipt.kind, encounterId = receipt.encounterId, claims = claims }
+      if visibleReward and visibleReward.id == row.id then
+        row.x, row.y, row.hostUseTarget = visibleReward.x, visibleReward.y, visibleReward.hostUseTarget
+        row.objectId, visibleReward = visibleReward.objectId, nil
+      end
+      view.rewards = view.rewards or {}
+      view.rewards[#view.rewards + 1] = row
+    end
+  end
+  if visibleReward then
+    view.rewards = view.rewards or {}
+    view.rewards[#view.rewards + 1] = visibleReward
+  end
+  return view
+end
+
+local function readActor(self, unit, ignoreRunDeath)
+  if type(unit) ~= "table" then
+    return nil
+  end
+  local id, hp, maxHp = unit.ObjectId, unit.Health, unit.MaxHealth
+  if not finite(id) or id <= 0 or id % 1 ~= 0
+      or not finite(hp) or hp < 0 or not finite(maxHp) or maxHp <= 0 then
+    return nil
+  end
+
+  local args = { Id = id }
+  local nameRead, kind = gameCall("GetName", args)
+  local lifeRead, alive = gameCall("IsAlive", args)
+  local x, y = self:location(id)
+  if not nameRead or type(kind) ~= "string" or kind == "" or not lifeRead
+      or type(alive) ~= "boolean" or not finite(x) or not finite(y) then
+    return nil
+  end
+  local facingRead, facing = gameCall("GetAngle", args)
+  return {
+    id = id, kind = kind, x = x, y = y, hp = hp, maxHp = maxHp,
+    alive = alive and (ignoreRunDeath or not unit.IsDead),
+    facing = facingRead and finite(facing) and facing or nil,
+  }
+end
+
+local function appendHero(game, heroes, unit, seat, slot, ignoreRunDeath)
+  local actor = readActor(game, unit, ignoreRunDeath)
+  if actor then
+    actor.heldBoons = StockBoon.readHeld(unit)
+    actor.playerId = seat
+    if slot then
+      actor.connected = slot.connected
+      if Messages.validPlayerName(slot.name) then actor.displayName = slot.name end
+    end
+    heroes[#heroes + 1] = actor
+    return actor
+  end
+end
+
+-- The local roster can have a native id pending attachment. Record verified
+-- bindings separately when requested, even if health/position is unavailable.
+function Game:ReadHeroes(boundIds)
+  local heroes = {}
+  local game = rom and rom.game
+  local room = self:ActiveRoom(game)
+  if not room then return heroes end
+  local run = game.CurrentRun
+  local slots = self.session and self.session.slots
+  local host = slots and slots[self.hostSeat]
+  if boundIds and host and run.Hero then boundIds[self.hostSeat] = run.Hero.ObjectId end
+  local primary = appendHero(self, heroes, run.Hero, host and self.hostSeat, host, HubRoom.isMap(game, room.Name))
+  if primary and PrimaryDown.active(self, game) then primary.hp, primary.alive = 0, false end
+
+  -- The guest seats of the authority's session (a play client has none).
+  if not self.session or not Session.isAuthority(self.session) then return heroes end
+  local states = GuestInput.states(self)
+  for _, seat in ipairs(GuestInput.seats(self.hostSeat, self.session.slots)) do
+    local state = states[seat]
+    if state and state.session == self.session and state.slot == slots[seat] then
+      local unit = self:BoundGuestUnit(seat)
+      if boundIds and unit then boundIds[seat] = unit.ObjectId end
+      appendHero(self, heroes, unit, seat, state.slot)
+    end
+  end
+  return heroes
+end
+
+function Game:ReadActors()
+  local actors = { heroes = self:ReadHeroes(), enemies = {} }
+  local game = rom and rom.game
+  local room = self:ActiveRoom(game)
+  if not room then return actors end
+  actors.room = readRoom(self, game, room, false)
+  if HubRoom.isMap(game, room.Name) then return actors end
+  local activeEnemies = game.ActiveEnemies
+  local teamRead, teamIds = gameCall("GetIds", { Name = "EnemyTeam" })
+  if type(activeEnemies) ~= "table" or not teamRead or type(teamIds) ~= "table" then
+    return actors
+  end
+  local seen = {}
+  local heroId = self:HeroId()
+  for _, id in ipairs(teamIds) do
+    if finite(id) and not seen[id] and id ~= heroId then
+      seen[id] = true
+      local unit = activeEnemy(activeEnemies, id)
+      if unit then
+        local enemy = readActor(self, unit)
+        if enemy and enemy.alive then
+          actors.enemies[#actors.enemies + 1] = enemy
+        end
+      end
+    end
+  end
+  table.sort(actors.enemies, function(a, b) return a.id < b.id end)
+  return actors
+end
+
+-- Snapshot v2 for view = 2 connections (authority only). The first call
+-- installs the Lua event wrappers; WorldView.drain(self) takes their events.
+function Game:ViewSnapshot(actors, tick, ack)
+  if not self.session or not Session.isAuthority(self.session) then return nil end
+  return WorldView.snapshot(self, rom.game, actors, tick, Session.capacity(self.session), ack)
+end
+
+function Game:ViewEvents()
+  return WorldView.drain(self)
+end
+
+Part.readRoom = readRoom
+
+return Part

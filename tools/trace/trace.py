@@ -629,12 +629,11 @@ def check_own(args) -> int:
 
 
 def seat_names(records, tick):
-    """Display names by seat from the newest v1 snap at or before tick (what the guest labels show)."""
+    """Display names by seat from the newest snap2 at or before tick (what the guest labels show)."""
     names = {}
     for _, _, msg in records:
-        if msg.get("t") == "snap" and msg.get("tick", 0) <= tick:
-            names = {h["playerId"]: h["displayName"] for h in msg.get("heroes", [])
-                     if h.get("playerId") and isinstance(h.get("displayName"), str)}
+        if msg.get("t") == "snap2" and msg.get("tick", 0) <= tick and isinstance(msg.get("names"), list):
+            names = {seat: name for seat, name in enumerate(msg["names"], 1) if isinstance(name, str)}
     return names
 
 
@@ -812,7 +811,7 @@ def check(args) -> int:
     own, own_failures = own_check(status)
     failures.extend(own_failures)
     result = {"present": status.get("present"), "sources": sources, "ownSeat": own, "renderTime": render_time, "renderTick": render_tick, "snapshotTick": current["tick"], "rows": rows,
-              "labels": labels if names else "no v1 snap names in the trace",
+              "labels": labels if names else "no snap2 names in the trace",
               "projectiles": projectiles, "isolation": isolated, "worst": round(worst, 4), "failures": failures,
               "pass": not failures}
     print(json.dumps(result, indent=2))

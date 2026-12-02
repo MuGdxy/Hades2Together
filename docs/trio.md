@@ -5,8 +5,8 @@
 | 实例 | 角色 | 席位 | 端口 |
 | --- | --- | --- | --- |
 | `server` | `serve`，本机不坐人 | — | 监听 TCP 27780 |
-| `guest1` | `play`，`guestView = true`，名 `Guest1` | 席 1 | 经延迟中转 27781 |
-| `guest2` | `play`，`guestView = true`，名 `Guest2` | 席 2 | 经延迟中转 27782 |
+| `guest1` | `play`（访客视图），名 `Guest1` | 席 1 | 经延迟中转 27781 |
+| `guest2` | `play`（访客视图），名 `Guest2` | 席 2 | 经延迟中转 27782 |
 
 两名访客都只经网络提交输入，都走本席预测、门禁和访客视图（D040），地位对等。席号按加入顺序分配（`Session.join`），所以启动时先等 `guest1` 拿到席 1 再启动 `guest2`；席位按名字保留，单个访客重启后取回原席。
 
@@ -53,6 +53,10 @@
 ```
 
 `status` 和控制页显示当前持锁者、分支/提交、开始时间、已持有秒数，以及 `build.json`，便于看清现在跑的是谁的代码。
+
+### 换分支布局（插件同步是镜像）
+
+`reload`、`run` 和 `prepare` 用 `tools/dual/plugin.ps1` 的 `Write-DualPluginFiles` 同步插件：先删掉包清单里没有的 `.lua` 文件和因此变空的目录（例如别的分支留下的 `test/init.lua`、`ready.lua`），再写入有变化的文件；非 Lua 文件（安装带的 `manifest.json`）保留。同步改到了协调器 `src/reload.lua`（`main.lua` 缓存它，热更新换不掉）时，`trio reload`/`run` 自动把三实例停掉再按新文件启动，返回 `state = restarted`（`run` 视同成功）；`dual reload` 返回 `restart-required`，需 `dual stop` + `dual start`。离线测试 `tests/dual_fastloop.ps1` 来回切换两种布局。
 
 ### 锁的时限、延长与到点提醒
 

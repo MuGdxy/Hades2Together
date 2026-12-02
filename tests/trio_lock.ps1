@@ -216,7 +216,7 @@ try {
     Stop-Process -Id $w1.pid -Force -ErrorAction SilentlyContinue
     $env:H2T_TRIO_NO_WATCH = '1'
 
-    # 4. Package roles (D048): server serve, guests play + guest view, one relay port each.
+    # 4. Package roles (D048): server serve, guests play (always a guest view), one relay port each.
     . "$repo/tools/dual/plugin.ps1"
     $configs = @{}
     foreach ($name in 'server', 'guest1', 'guest2', 'authority', 'guest') {
@@ -229,8 +229,9 @@ try {
     $over = [Text.Encoding]::UTF8.GetString((Get-DualPluginFiles $repo 'server' 27780 $true 'test' ([ordered]@{ exitVoteSeconds = 2.5; roomSyncTimeout = 7 }))['config.lua'])
     Check ($over -match 'config.exitVoteSeconds = 2.5\n' -and $over -match 'config.roomSyncTimeout = 7\n') 'server: config overrides (trio config set)'
     Check ($configs.server -match 'config.role = "serve"\n' -and $configs.server -match 'allowWatch = true' -and $configs.server -match 'playerPort = 27780') 'server: serve, allowWatch, 27780'
-    Check ($configs.guest1 -match 'role = "play"' -and $configs.guest1 -match 'playerName = "Guest1"' -and $configs.guest1 -match 'playerPort = 27781' -and $configs.guest1 -match 'guestView = true') 'guest1: play, Guest1, relay 27781, guest view'
-    Check ($configs.guest2 -match 'playerName = "Guest2"' -and $configs.guest2 -match 'playerPort = 27782' -and $configs.guest2 -match 'guestView = true') 'guest2: Guest2, relay 27782, guest view'
+    Check ($configs.guest1 -match 'role = "play"' -and $configs.guest1 -match 'playerName = "Guest1"' -and $configs.guest1 -match 'playerPort = 27781' -and $configs.guest1 -notmatch 'guestView') 'guest1: play, Guest1, relay 27781 (every play client is a guest view)'
+    Check ($configs.guest2 -match 'playerName = "Guest2"' -and $configs.guest2 -match 'playerPort = 27782' -and $configs.guest2 -notmatch 'guestView') 'guest2: Guest2, relay 27782'
+    Check ($configs.server -match 'config.testPackage = true' -and $configs.guest1 -match 'config.testPackage = true' -and $configs.guest1 -match 'config.diagnostics = true') 'test package and diagnostics on (D029; the release has neither)'
     Check ($configs.authority -match 'role = "serve\+play"' -and $configs.guest -match 'playerPort = 27781') 'dual roles unchanged'
     . "$repo/tools/trio/trio.ps1"
     $tiles = Get-TrioLayout

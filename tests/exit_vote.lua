@@ -33,6 +33,7 @@ local Game = env.import("hack/game.lua")
 local Connection = env.import("client/connection.lua")
 local View = env.import("client/view.lua")
 local Gate = env.import("hack/guest_gate.lua")
+local GateStatus = env.import("hack/guest_gate_status.lua")
 local ExitPrompt = env.import("client/exit_prompt.lua")
 local Console = env.import("dev/console.lua")
 
@@ -421,9 +422,9 @@ test("(a) guest seat 2 starts, host confirms through the control queue: go at on
   eq(g.components[prompt.ids.timer].text:match("^Time left %d+ s$") ~= nil, true)
   -- The host's CLI: exit confirm 1 through the console and the control callback.
   local console = Console.new(game.session)
-  local reply = Console.execute(console, "exit confirm 1 req=abc", nil, nil, nil, nil, nil, function(words)
+  local reply = Console.execute(console, "exit confirm 1 req=abc", { command = function(words)
     if words[1] == "exit" then return game:ExitVoteCommand(words) end
-  end)
+  end })
   eq(reply:match("^OK exit confirm seat=1 status=go req=abc"), "OK exit confirm seat=1 status=go req=abc", reply)
   eq(list(g.doorUses), "300", "stock AttemptUseDoor ran once with the voted door")
   eq(#g.teleports, 0, "no teleport on go")
@@ -581,7 +582,7 @@ test("guest gate: a local door use stays refused and becomes exitVote start; the
   local msg = Codec.decode(frames_[1]:sub(5))
   eq(msg.op, "start"); eq(msg.door, 300)
   local lines = {}
-  Gate.lines(state, gg, lines)
+  GateStatus.lines(state, gg, lines)
   local line
   for _, l in ipairs(lines) do if l:find("^gateExitVote ") then line = l end end
   eq(line, "gateExitVote exitVoteFromDoor=1 sent=1 failed=0 last=start_door=300")
@@ -618,12 +619,12 @@ test("guest prompt: view shows room.exit with stock text boxes and counts down l
   gg.SpawnObstacle = function() nextId = nextId + 1; comps[nextId] = {}; return nextId end
   gg.SpawnUnit = gg.SpawnObstacle
   local tick = 0
-  local function snap(exit)
+  local function snap(exit, names)
     tick = tick + 1
     push(Messages.snap2(tick, tick * 0.05, { name = "F_Combat01", inst = 7, exits = true, combat = false,
       sync = "running", wait = {}, exit = exit }, { 0, 0 },
       { { k = "7:1", c = "hero", s = 1, x = 50, y = 60 }, { k = "7:2", c = "hero", s = 2, x = 100, y = 200 } },
-      { false, false }))
+      { false, false }, names or { "Host", "Guest" }))
   end
   local exit = { id = 4, door = 300, to = "F_Combat02", reward = "ZeusUpgrade", initiator = 1, t0 = 100, deadline = 130,
     left = 25, votes = { "confirm", "pending" } }
@@ -631,17 +632,17 @@ test("guest prompt: view shows room.exit with stock text boxes and counts down l
   local function step(names)
     advance(0.05)
     assert(client:poll())
-    local follow = View.update(view, gg, now(), 2, 40000, gg.CurrentRun.CurrentRoom.Name, names)
+    local follow = View.update(view, gg, now(), 2, 40000, gg.CurrentRun.CurrentRoom.Name)
     if follow then gg.CurrentRun.CurrentRoom = { Name = follow, H2TGuestView = true, H2TGuestStarted = true } end
   end
-  for _ = 1, 8 do snap(exit); step({ "Host", "Guest" }) end
+  for _ = 1, 8 do snap(exit); step() end
   local p = view.exitPrompt
   eq(p.shown, true)
   eq(comps[p.ids.title].text, "Exit vote by Host: door 300 -> F_Combat02 (ZeusUpgrade)")
   eq(comps[p.ids.votes].text, "Host confirmed | Guest (you) undecided")
   eq(comps[p.ids.timer].text, "Time left 25 s")
   advance(3.2)
-  View.update(view, gg, now(), 2, 40000, "F_Combat01", { "Host", "Guest" })
+  View.update(view, gg, now(), 2, 40000, "F_Combat01")
   eq(comps[p.ids.timer].text, "Time left 22 s", "counts down from the snapshot's arrival")
   -- The prompt's Confirm button calls the same function as the CLI.
   local pressed = {}
@@ -705,7 +706,7 @@ test("guest door: unlocked exit gets a minimal use table; local Use sends exitVo
   local function step()
     advance(0.05)
     assert(client:poll())
-    local follow = View.update(view, gg, now(), 2, 40000, gg.CurrentRun.CurrentRoom.Name, {})
+    local follow = View.update(view, gg, now(), 2, 40000, gg.CurrentRun.CurrentRoom.Name)
     if follow then gg.CurrentRun.CurrentRoom = { Name = follow, H2TGuestView = true, H2TGuestStarted = true } end
   end
   for _ = 1, 8 do snap("locked"); step() end
@@ -725,7 +726,7 @@ test("guest door: unlocked exit gets a minimal use table; local Use sends exitVo
   eq(state.rejected.RecordUse, nil, "RecordUse not even attempted")
   eq(state.rejected.AttemptUseDoor, nil); eq(state.rejected.RunEventsGeneric or 0, before, "no refusal counted")
   local lines = {}
-  Gate.lines(state, gg, lines)
+  GateStatus.lines(state, gg, lines)
   View.lines(view, gg, lines)
   local text = table.concat(lines, "\n")
   eq(text:match("gateExitVote exitVoteFromDoor=1 sent=1 failed=0 last=start_door=300") ~= nil, true, text)

@@ -7,6 +7,7 @@ local function importModule(path)
   }, { __index = _G })))()
 end
 local Gate = importModule("hack/guest_gate.lua")
+local GateStatus = importModule("hack/guest_gate_status.lua")
 local View = importModule("client/view.lua")
 local Puppet = importModule("hack/puppet.lua")
 local failed = 0
@@ -77,7 +78,7 @@ check("restored BlockSpawns", nil, g.SessionState.BlockSpawns)
 check("restored BlockHeroDeath", nil, g.SessionState.BlockHeroDeath)
 Gate.install(state, g, "reload")
 local lines = {}
-Gate.lines(state, g, lines)
+GateStatus.lines(state, g, lines)
 check("first installation order after reload", true, table.concat(lines):find("installedBeforeStartRoom=true", 1, true) ~= nil)
 
 -- Normal room transition. At t=0.11, rendering trails the newest sample.
