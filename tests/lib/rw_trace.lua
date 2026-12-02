@@ -180,7 +180,7 @@ local function sorted(set)
 end
 
 -- Class (D070) and the serializability reason (D071) from the write set.
-local function classOf(writes)
+local function classOf(writes, reads)
   local world, exclusive = {}, {}
   for _, w in ipairs(writes) do
     local home = w.part == "derived" and w.of or w.part
@@ -192,7 +192,21 @@ local function classOf(writes)
   if #exclusive > 0 then
     return 3, "写不可交换的世界键（" .. table.concat(exclusive, "、") .. "）：并行时靠读版本校验或租约排出冲突顺序，冲突者拒绝并走原版回退，因而等价于按提交顺序的串行执行"
   elseif #world > 0 then
-    return 2, "世界写入只用可交换算子（" .. table.concat(world, "、") .. "）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区"
+    local serial = "世界写入只用可交换算子（" .. table.concat(world, "、") .. "）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区"
+    -- A read of a world key the action also writes is fine for an increment
+    -- ((x or 0) + 1) but not for a gate (x == nil then do it once): the
+    -- trace cannot tell them apart, so the reason names them.
+    local readWritten = {}
+    local readSet = {}
+    for _, r in ipairs(reads or {}) do readSet[r.table .. "." .. r.key] = true end
+    for _, w in ipairs(writes) do
+      local home = w.part == "derived" and w.of or w.part
+      if home == "world" and readSet[w.table .. "." .. w.key] then readWritten[#readWritten + 1] = w.table .. "." .. w.key end
+    end
+    if #readWritten > 0 then
+      serial = serial .. "。前提：对 " .. table.concat(readWritten, "、") .. " 的读只用于增量；若读作门槛（未用过才执行），则不可交换，应归 3 类"
+    end
+    return 2, serial
   end
   return 1, "写集只在本席个人分区（及本席英雄）：与他席行为的写集不相交，任意交错等价于串行"
 end
@@ -234,7 +248,7 @@ function Trace.document(T, source, extra)
       return out
     end
     local reads, writes = items(a.reads), items(a.writes)
-    local class, serial = classOf(writes)
+    local class, serial = classOf(writes, reads)
     doc.actions[#doc.actions + 1] = { name = info.name, label = info.label, desc = info.desc, area = info.area,
       segment = info.map, map = info.map, where = info.where, class = class, serial = serial, why = serial,
       reads = reads, writes = writes, error = a.error }

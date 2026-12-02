@@ -217,9 +217,9 @@
         }
       ],
       "segment": "I_Boss01",
-      "serial": "世界写入只用可交换算子（GameState.Resources.HadesSpearPoints:sum、GameState.LifetimeResourcesGained.HadesSpearPoints:sum、CurrentRun.ResourcesGained.HadesSpearPoints:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区",
+      "serial": "世界写入只用可交换算子（GameState.Resources.HadesSpearPoints:sum、GameState.LifetimeResourcesGained.HadesSpearPoints:sum、CurrentRun.ResourcesGained.HadesSpearPoints:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区。前提：对 GameState.Resources.HadesSpearPoints、GameState.LifetimeResourcesGained.HadesSpearPoints、CurrentRun.ResourcesGained.HadesSpearPoints 的读只用于增量；若读作门槛（未用过才执行），则不可交换，应归 3 类",
       "where": "PresentationBiomeI.lua:1156",
-      "why": "世界写入只用可交换算子（GameState.Resources.HadesSpearPoints:sum、GameState.LifetimeResourcesGained.HadesSpearPoints:sum、CurrentRun.ResourcesGained.HadesSpearPoints:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区",
+      "why": "世界写入只用可交换算子（GameState.Resources.HadesSpearPoints:sum、GameState.LifetimeResourcesGained.HadesSpearPoints:sum、CurrentRun.ResourcesGained.HadesSpearPoints:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区。前提：对 GameState.Resources.HadesSpearPoints、GameState.LifetimeResourcesGained.HadesSpearPoints、CurrentRun.ResourcesGained.HadesSpearPoints 的读只用于增量；若读作门槛（未用过才执行），则不可交换，应归 3 类",
       "writes": [
         {
           "key": "HadesSpearPoints",
@@ -330,9 +330,9 @@
         }
       ],
       "segment": "F_Boss01",
-      "serial": "世界写入只用可交换算子（CurrentRun.ConsumableRecord.MixerFBossDrop:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区",
+      "serial": "世界写入只用可交换算子（CurrentRun.ConsumableRecord.MixerFBossDrop:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区。前提：对 CurrentRun.ConsumableRecord.MixerFBossDrop 的读只用于增量；若读作门槛（未用过才执行），则不可交换，应归 3 类",
       "where": "InteractLogic.lua:979 UseConsumableItem",
-      "why": "世界写入只用可交换算子（CurrentRun.ConsumableRecord.MixerFBossDrop:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区",
+      "why": "世界写入只用可交换算子（CurrentRun.ConsumableRecord.MixerFBossDrop:sum）：增量按算子归约与顺序无关，任意交错等价于某个串行顺序；其余写入只落在本席个人分区。前提：对 CurrentRun.ConsumableRecord.MixerFBossDrop 的读只用于增量；若读作门槛（未用过才执行），则不可交换，应归 3 类",
       "writes": [
         {
           "key": "MixerFBossDrop",

@@ -114,11 +114,11 @@ GameState.RandomBountyClearStreak	*	world	exclusive		BountyLogic.lua:473	随机�
 GameState.RandomBountyHighestClearStreak	*	world	max		BountyLogic.lua:475	随机试炼最高连胜（取最大）；单调值取最大，任意顺序结果相同	global	
 GameState.QuestsViewed	*	world	once		BountyLogic.lua:316	命运之书已看（主线门槛读它，M0 4.3）；一次性置值，重复写幂等	global	
 GameState.QuestsCompleted	*	world	once		PatchLogic.lua:48	命运之书已领（世界写入，D068-3）；一次性置值，重复写幂等	global	
-GameState.QuestStatus	*	world	exclusive		QuestLogLogic.lua:222	任务状态（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.QuestStatus	*	world	exclusive		QuestLogLogic.lua:222	任务状态 nil→Unlocked→CashedOut（QuestLogLogic.lua:616/222）；CashedOut 同时发奖（每席一份，D060-2），重复领取会重复发奖，故为互斥：领奖走申请（D068-3）；不可交换：需读版本校验或租约（D070-3）	global	
 GameState.QuestsUpdated	*	world	union		QuestLogLogic.lua:750	任务更新标记（集合并）；集合并，任意顺序结果相同	global	
 GameState.GardenPlots	*	world	exclusive		GardenLogic.lua:6	花园地块世界一份（D068-4），同一地块只一人操作；不可交换：需读版本校验或租约（D070-3）	map:Hub_Main	
-GameState.GardenLastSeedPlanted	*	world	exclusive		GardenLogic.lua:124	最近种下的种子（世界）；不可交换：需读版本校验或租约（D070-3）	map:Hub_Main	
-GameState.Flags	*	world	exclusive		RunLogic.lua:211	剧情标记（世界）；不可交换：需读版本校验或租约（D070-3）	global	
+GameState.GardenLastSeedPlanted	*	personal			GardenLogic.lua:124	种植界面的默认种子（GardenLogic.lua:124 写，ResourceLogic.lua:448 只作本席界面初选且查本席钱包）	personal	
+GameState.Flags	*	world	once		RunLogic.lua:211	标记表：原版所有写入都是 Flags.X = true（置真不撤销）；一次性置值，重复写幂等	global	
 GameState.GamePhase	*	world	exclusive		DeathLoopLogic.lua:144	剧情阶段（世界）；不可交换：需读版本校验或租约（D070-3）	global	
 GameState.GamePhaseRunsRemaining	*	world	exclusive		DeathLoopLogic.lua:141	剧情阶段剩余夜数（世界）；不可交换：需读版本校验或租约（D070-3）	global	
 GameState.StoryResetCount	*	world	sum		RunLogic.lua:309	剧情重置次数（增量相加）；增量相加，任意顺序结果相同	global	
@@ -299,6 +299,7 @@ CurrentRun.WeaponsUnlocked	ToolPickaxe	world	once		CombatLogic.lua:4721	工具�
 CurrentRun.WeaponsUnlocked	ToolPickaxe2	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
 CurrentRun.WeaponsUnlocked	ToolShovel	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
 CurrentRun.WeaponsUnlocked	ToolShovel2	world	once		CombatLogic.lua:4721	工具解锁算世界（D058-5），武器与形态解锁随席；一次性置值，重复写幂等	global	
+CurrentRun.NextHeroStartPoint	*	personal			DeathLoopLogic.lua:293	本席下一张图的出生点（DeathLoopLogic.lua:293 Hub 内换图写，HubPresentation.lua:4243 读）：Hub 内换图是个人行为（D067/D068）	personal	
 CurrentRun.ConsumableRecord	*	world	sum		InteractLogic.lua:976	本夜消耗品使用次数（InteractLogic.lua:976 计数，增量相加）；增量相加，任意顺序结果相同	global	
 CurrentRun.TriggerRecord	*	world	sum		RoomLogic.lua:4522	本夜触发次数（计数）；增量相加，任意顺序结果相同	global	
 CurrentRun.UseRecord	*	world	sum		InteractLogic.lua:296	本夜物件使用次数（RecordUse 计数）；增量相加，任意顺序结果相同	global	

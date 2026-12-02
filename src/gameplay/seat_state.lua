@@ -179,11 +179,11 @@ local ROWS = {
   { "RandomBountyHighestClearStreak", W, "max", "随机试炼最高连胜（取最大）" },
   { "QuestsViewed", W, "once", "命运之书已看（主线门槛读它，M0 4.3）" },
   { "QuestsCompleted", W, "once", "命运之书已领（世界写入，D068-3）" },
-  { "QuestStatus", W, "exclusive", "任务状态（世界）" },
+  { "QuestStatus", W, "exclusive", "任务状态 nil→Unlocked→CashedOut（QuestLogLogic.lua:616/222）；CashedOut 同时发奖（每席一份，D060-2），重复领取会重复发奖，故为互斥：领奖走申请（D068-3）" },
   { "QuestsUpdated", W, "union", "任务更新标记（集合并）" },
   { "GardenPlots", W, "exclusive", "花园地块世界一份（D068-4），同一地块只一人操作" },
-  { "GardenLastSeedPlanted", W, "exclusive", "最近种下的种子（世界）" },
-  { "Flags", W, "exclusive", "剧情标记（世界）" },
+  { "GardenLastSeedPlanted", P, nil, "种植界面的默认种子（GardenLogic.lua:124 写，ResourceLogic.lua:448 只作本席界面初选且查本席钱包）" },
+  { "Flags", W, "once", "标记表：原版所有写入都是 Flags.X = true（置真不撤销）" },
   { "GamePhase", W, "exclusive", "剧情阶段（世界）" },
   { "GamePhaseRunsRemaining", W, "exclusive", "剧情阶段剩余夜数（世界）" },
   { "StoryResetCount", W, "sum", "剧情重置次数（增量相加）" },
@@ -360,6 +360,11 @@ local RUN_ROWS = {
   { "WeaponsUnlocked", "tools" },
 }
 
+-- Personal keys of the night without a GameState record.
+local RUN_PERSONAL = {
+  { "NextHeroStartPoint", "本席下一张图的出生点（DeathLoopLogic.lua:293 Hub 内换图写，HubPresentation.lua:4243 读）：Hub 内换图是个人行为（D067/D068）" },
+}
+
 -- World records of the night whose writes commute (D070): retail writes
 -- them as `(x[k] or 0) + n` (counts) or `x[k] = true` (marks); found by the
 -- tracer (tools/research/seat_trace.lua). Every other CurrentRun key is
@@ -399,6 +404,10 @@ for _, r in ipairs(RUN_ROWS) do
     or (r[1] == "ResourcesSpent" and SeatState.GAME.LifetimeResourcesSpent), "run row without a GameState row " .. r[1])
   SeatState.RUN[r[1]] = { table = "CurrentRun", key = r[1], part = P, split = r[2],
     why = "本夜的 " .. base.key .. "（随 GameState 同名记录）" }
+  table.insert(SeatState.ORDER.CurrentRun, r[1])
+end
+for _, r in ipairs(RUN_PERSONAL) do
+  SeatState.RUN[r[1]] = { table = "CurrentRun", key = r[1], part = P, why = r[2] }
   table.insert(SeatState.ORDER.CurrentRun, r[1])
 end
 for _, r in ipairs(RUN_WORLD) do
@@ -605,7 +614,7 @@ end
 -- are reached only by their seat; world keys by everyone (global) unless
 -- they stand on one map (the garden plots of Hub_Main: DeathLoopData.lua:4083
 -- HubGardenPlot in Hub_Main's obstacles).
-SeatState.REACH = { GardenPlots = "map:Hub_Main", GardenLastSeedPlanted = "map:Hub_Main" }
+SeatState.REACH = { GardenPlots = "map:Hub_Main" }
 function SeatState.reach(row)
   if row.part == "display" then return "display" end
   if home(row) == P then return "personal" end
