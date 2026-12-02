@@ -95,7 +95,8 @@ function Game:H2TSaveDigests()
     if P.players[id] then out.players[id] = SeatState.digest(Personal.partition(P, g, seat).GameState) end
   end
   for id, player in pairs(P.players) do
-    if not out.players[id] then
+    -- a placeholder (a seat nobody has named) is not saved (Personal.isPlaceholder)
+    if not out.players[id] and not Personal.isPlaceholder(P, id) then
       local gs = {}
       for _, key in ipairs(Personal.GAME_KEYS) do gs[key] = player.GameState[key] end
       out.players[id] = SeatState.digest(SeatState.extract(gs, nil).GameState)

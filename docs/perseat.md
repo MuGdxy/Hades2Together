@@ -146,10 +146,14 @@ drop（boss kill → 两席各 +1）等 p5use 合入后跑（lead 决定 (a)）�
 - **恢复**：每个权威进程一次，在第一次席位上下文刷新时读最新的已校验存档，世界与各玩家个人分区摘要逐项校验，`g.GameState` 换为存档的 GameState，接入时取回玩家（`importSave`）。本夜（`run`、`map`）已写进文件但尚未恢复：需要按存档的房间载图（检查点恢复 `tools/dual/reset.lua` 的做法），是下一步，届时把检查点恢复提升进 src 统一用这一份。
 - **读回**：`h2tsave status`（`h2tSave saves= seq= bytes= map= world= players=<身份>:<摘要> error= restore= restoreFrom= restoreSeq= dir=`，也在 `status.txt`）、`h2tsave digests`（此刻存的话世界与各玩家的摘要）、`h2tsave now [map]`。
 - 根源：引擎存档在测试环境不可用、在发行版会写房主真实存档且只认单玩家——**原版机制不支持**多人个人状态；由权威自己在同一时机写自有存储，不依赖引擎路径。
-- 测试 `tests/h2t_save.lua`：原版 `RequestSave` 触发写入且原版请求照常；保存的摘要 = 当时；不留临时文件、保留上一份；`Saved Games` 路径拒绝；“重启”（新世界）后恢复，世界与两位玩家摘要相等、世界升级与装备回来、只恢复一次；最新文件损坏时用上一份。
+- **默认关闭**：代码里 `h2tSaveEnabled`/`h2tSaveRestore` 缺省为关，只有产品配置 `src/config.lua` 打开。离线测试用自己的 config 表建权威，原来会在原版 `RequestSave` 处把存档写进用户 profile 的 `Hades2Together`，后面的测试再从中恢复出陈旧的 GameState（合入 p5use 后的全套测试里 seat_context/seat_hero/seat_fields/dialogue_stock 因此失败）。
+- **占位玩家不存档**：还没人报出名字的席位（权威启动时的原版单位席、hello 之前）以占位身份 `seat<n>` 运行，原版照常读写它的值，但它不属于任何人：不存档、不算摘要、也不作为新玩家的拷贝来源（`Personal.isPlaceholder`）。第 3 次实机读回里重启后多出 `seat1`/`seat2` 两个玩家，由此发现。
+- 测试 `tests/h2t_save.lua`（7 项）：原版 `RequestSave` 触发写入且原版请求照常；保存的摘要 = 当时；不留临时文件、保留上一份；配置没打开时不写也不读；占位玩家不存档；`Saved Games` 路径拒绝；“重启”（新世界）后恢复，世界与两位玩家摘要相等、世界升级与装备回来、只恢复一次；最新文件损坏时用上一份。
+- **实机**（`live-perseat.ps1 -Only h2tsave`，视频 key `perseat/h2tsave`）：第 1 次 `perseat-20261202-104748` 世界摘要不符（拿存档后换房、重启后的“此刻”比，改为比存档时刻与恢复时刻）；第 2 次被第 2 套残留录像挡住，未执行；第 3 次 `perseat-h2tsave3`（第 1 套，9cd0091）9 项读回全部通过：换房存档 seq=1、map=F_Combat01，文件的世界摘要 `7ff87a953fd43b17` 与两位玩家摘要等于存档时刻权威的值，目录在包内；`trio stop` + `trio recover` 后从 `.cur` 恢复 seq=1，恢复时世界摘要 = 存档的，各玩家摘要 = 存档的，钱包 11/22，isolation compare 退出码 0。该次录像整段黑屏（录像工具 `notBlack=false`），已报告。
 
 ## 9. 根源判断与待办
 
 - **需求矛盾**：无。D063-3（对白记录世界一份）已被 D068-1 修订为非主线按席，本分区按 D068-1。
 - **实现**：个人字段按玩家身份存、与 P4 同一切换点；世界条目随持有者移动（第二段第 5 项，取代转发元表）；没有补丁式特例。
-- 待办：boss 掉落两席各 +1 的实机（等 p5use）；H2T 存档恢复本夜（按存档房间载图，与检查点恢复统一）。
+- boss 掉落两席各 +1：p5use run22 实测通过（lead 定为完成）。
+- 待办：H2T 存档恢复本夜（按存档房间载图，与检查点恢复统一）。

@@ -112,6 +112,29 @@ check("off unless the config turns it on: a harness's own config writes and read
   config.h2tSaveEnabled, config.h2tSaveRestore = true, true
 end)
 
+check("a seat nobody has named plays as a placeholder that is not saved or copied from", function()
+  -- seat 2 as at an authority start before its player's hello: bound, unnamed
+  -- (a named seat stays named, Personal.bind)
+  as(1, function() end)
+  P.seatId[2] = nil
+  as(2, g.AddResource, "MetaCurrency", 5, "Test")
+  as(1, function() end)
+  assert(P.players.seat2, "the placeholder plays")
+  eq(Personal.isPlaceholder(P, "seat2"), true, "placeholder")
+  local r = assert(game:H2TSave("F_Combat02"))
+  eq(r.digests.players.seat2, nil, "not saved")
+  eq(r.live.players.seat2, nil, "not digested")
+  eq(r.digests.players.Alice ~= nil and r.digests.players.Bob ~= nil, true, "the named players are")
+  -- the hello names seat 2 Carol: a new player copies a named player, never the placeholder
+  Ctx.refresh(s, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Carol" })
+  as(2, function() end)
+  eq(P.players.Carol.from, "Alice", "Carol copies Alice")
+  eq(Personal.isPlaceholder(P, "Bob"), false, "a named player is not one")
+  -- back to Bob in seat 2 for the restart below
+  as(1, function() end)
+  P.seatId[2] = "Bob"
+end)
+
 check("a path under Saved Games is refused", function()
   eq((Save.pathAllowed("C:\\Users\\someone\\Saved Games\\Hades II\\h2tsave.cur")), false, "Saved Games")
   eq((Save.pathAllowed("C:/Users/someone/saved games/x")), false, "any case, any slash")
