@@ -101,7 +101,7 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 ### trio reset safe（原版依据）
 
-权威：`tools/dual/reset.lua`（复制为 `dual_reset.lua`）在原版 `LoadMap(F_Reprieve01)` 的 `OnPreThingCreation` 第一句 `RandomInit()`（`RoomLogic.lua:136`）里把 `GameState`、`CurrentRun` 置空、`NextSeeds[1]` 清掉。随后原版处理器发现 `GameState == nil`，走 `StartNewGame(map)` → `StartNewRun`（`RunLogic.lua:312`），然后 `OnAnyLoad` → `StartRoom`，与 `/DirectLoad=F_Reprieve01` 启动走的是同一条路径。进房仍经 D036 屏障，访客按原有 `Gate.follow` 跟进安全房。
+权威：`tools/dual/reset.lua`（复制为 `dual_reset.lua`）在原版 `LoadMap(F_Reprieve01)` 的 `OnPreThingCreation` 第一句 `RandomInit()`（`RoomLogic.lua:136`）里把 `GameState`、`CurrentRun` 置空、`NextSeeds[1]` 清掉。随后原版处理器发现 `GameState == nil`，走 `StartNewGame(map)` → `StartNewRun`（`RunLogic.lua:312`），然后 `OnAnyLoad` → `StartRoom`，与 `/DirectLoad=F_Reprieve01` 启动走的是同一条路径。进房仍经 D036 屏障，访客按原有 `Gate.follow` 跟进安全房。在原版 `StartNewRun` 建 `F_Reprieve01` 之前，`tools/dual/night.lua` 用原版函数把这一夜从 `F_Opening01` 走到它（`derived=walked:N`，docs/milestone.md §1“合法的 RoomHistory 桩”）：之后原版门选房、选遭遇都是合法的一夜。所以它与刚 `trio start` 的冷启动（没走过）在指纹上差 `depth`、`history`，指纹比对把这两项算作允许的差异（每次走的路是随机的原版路径）。
 
 一并清掉（测试探针做，不加 src 入口）：god（全部关闭）、进行中的 `trio enter`、命中探针计数（`Hits.clear`）、`Game.killAllRequest`（测试包的 `env kill-all`）、`Game.roomSync`（下次进房新建）、`Game.exitVote`（D039，`Game:ExitVoteState` 下次新建 `ExitVote.new()`）。按新 run 自然清零的：主英雄 HP 与祝福（新 `CurrentRun.Hero`），访客席 HP 与祝福（都在该席随 run 保存的英雄表上，`SeatContext.seatHero` 按 run 表身份索引，D047 P2），`world_view` 实体键（按房间实例重置）。访客：本席脚本停止（写只有 id 的 `own-input.txt`），探针 `reset` 命令清零视图计数（`received`、`played`、事件、偏差、呈现计数）和本席统计（`Own.resetStats`）；木偶与缓冲在换房时已按原逻辑重建。门禁计数不改（它们是 D040 的证据），`trio fingerprint` 给出相对 reset 结束时基线的增量 `sinceReset`。
 
@@ -109,7 +109,7 @@ Steam 客户端未运行时，`Hades2.exe` 会以退出码 53 退出，并以 `s
 
 原版只在 `LeaveRoom` 末尾 `RequestSave({ StartNextMap = 下一房 })`（`RoomLogic.lua:4403`，此时已选定下一房、遭遇、`RandomSetNextInitSeed`）和 `UnlockRoomExits` 时存档；读档时 `OnAnyLoad` 要么 `StartRoom`（重打遭遇），要么 `RestoreUnlockRoomExits`（直接开门）。“清场后、奖励未拾取”不是原版可恢复的状态。所以：
 
-- 权威探针包装 `RequestSave`，每次带 `StartNextMap` 的调用都留一份 `CurrentRun`、`GameState`（保持共享引用与环的深拷贝）、`NextSeeds[1]`、各访客席的英雄表（祝福、HP、魔力，D047 P2）——即原版检查点的内容加上访客席的英雄；
+- 权威探针在 `RequestSave` 上挂钩（`src/hack/hooks.lua` 注册表，主人 `test.reset`），每次带 `StartNextMap` 的调用都留一份 `CurrentRun`、`GameState`（保持共享引用与环的深拷贝）、`NextSeeds[1]`、各访客席的英雄表（祝福、HP、魔力，D047 P2）——即原版检查点的内容加上访客席的英雄；
 - `trio checkpoint save <名>` 把“当前房间的进房检查点”存为该名；当前房间遭遇已完成则阶段为 `cleared`，否则 `start`；出口已解锁时拒绝；
 - `trio reset <名>`：在 `RandomInit` 换入检查点的副本（每次重新复制，检查点本身不变）后跑原版 `LoadMap` → `StartRoom`；`cleared` 阶段再每 0.5 s 调一次 `Game:KillAll`（原版 `Kill`）直到遭遇完成、奖励出现在房间里且出口仍锁着，然后报告就绪。
 

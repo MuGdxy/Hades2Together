@@ -136,11 +136,16 @@ do
   -- The night's room records of a CLI-built night (tools/dual/night.lua, doorfid).
   local okNight, NightModule = pcall(import, "dual_night.lua")
   if not okNight or type(NightModule) ~= "table" then NightModule = nil end
+  -- The exit door types of each room's map (generated from Content/Maps/bin, night_doors_gen.lua).
+  local okDoors, NightDoors = pcall(import, "dual_night_doors.lua")
+  if NightModule and okDoors and type(NightDoors) == "table" then NightModule.DOORS = NightDoors end
   -- Before a test door's room is made (enter, door): a night without its route opening
   -- gets the stock walk in front of its history, so the stock doors after it choose legally.
-  local function nightForEnter(g, map)
+  local function nightForEnter(g, map, request)
     if not NightModule or type(g.CurrentRun) ~= "table" then return "none" end
     local ok, status = pcall(NightModule.forEnter, g, g.CurrentRun, map)
+    -- Traits the walked encounters gave (the surface curse): granted when the room has loaded.
+    if ok and request and type(status) == "table" then request.nightTraits = status.traits end
     return ok and NightModule.text(status) or ("error:" .. tostring(status):gsub("%s", "_"):sub(1, 160))
   end
   -- The room behind a test door as the stock door offer makes it (Night.doorRoom:
@@ -524,7 +529,7 @@ do
         if type(door) == "table" and door.ObjectId == id and (not pick or id < pick.ObjectId) then pick = door end
       end
       if not pick then return end
-      request.night = nightForEnter(g, request.map)
+      request.night = nightForEnter(g, request.map, request)
       pick.Room = doorRoom(g, request.map)
       local d = dualState(server)
       if d.nextLoot then
@@ -538,6 +543,7 @@ do
       g.thread(g.LeaveRoom, run, pick)
     elseif request.phase == "leaving" then
       if snapshot.room and snapshot.room.name == request.map then
+        if request.nightTraits and NightModule then pcall(NightModule.grantTraits, g, request.nightTraits) end
         finish(server, ("loaded map=%s from=%s door=%d requestTick=%d loadedTick=%d roomId=%d night=%s"):format(
           request.map, request.from, request.door, request.tick, server.tick, snapshot.room.id, tostring(request.night)))
       elseif os.clock() - request.at > 60 then
@@ -599,6 +605,11 @@ do
     add("exitsUnlocked", room and room.ExitsUnlocked == true or false)
     add("encounter", encounter and encounter.Name or "none")
     add("encounterDone", encounter and encounter.Completed == true or false)
+    -- Fields rooms: reward cages total/started/done (test package Game:CageProgress).
+    local cages = type(game.CageProgress) == "function" and game:CageProgress() or nil
+    add("cages", cages and ("%d/%d/%d"):format(cages.total, cages.started, cages.done) or "none")
+    -- Room-required units outside the encounter (Ephyra's soul pylon): the exits wait for them.
+    add("requiredUnits", type(game.RequiredUnits) == "function" and game:RequiredUnits() or "none")
     add("rewards", snapshot and snapshot.room and snapshot.room.rewards and #snapshot.room.rewards or 0)
     add("depth", type(run) == "table" and run.RunDepthCache or "none")
     add("history", type(run) == "table" and type(run.RoomHistory) == "table" and #run.RoomHistory or "none")
