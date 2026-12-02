@@ -639,6 +639,8 @@ do
     -- Resident state schema id and hot reloads refused for a changed schema (src/reload.lua).
     add("schema", reload.schema or "none")
     add("refused", reload.refused or 0)
+    -- D040 screenshot guard (src/hack/shot_guard.lua): armed:<why> | off:<why>.
+    add("shotGuard", reload.shotGuard or "none")
     add("room", room and room.Name or "none")
     add("roomId", snapshot and snapshot.room and snapshot.room.id or "none")
     local seats = {}

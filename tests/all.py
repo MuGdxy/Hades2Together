@@ -79,6 +79,7 @@ MANIFEST: list[Test] = [
         [["{py}", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"]],
     ),
     lua("hooks"),
+    lua("shot_guard", label="lua/shot_guard (D040: engine screenshots refused through the loader byte patch)"),
     lua("seat_guards"),
     lua("camera", label="lua/camera (D047 P5 frame-all: fit, authority and guest windows)"),
     lua("boon_command"),
@@ -163,6 +164,12 @@ MANIFEST: list[Test] = [
         "powershell/trio_health",
         "offline",
         [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_health.ps1"]],
+        needs=("windows",),
+    ),
+    Test(
+        "powershell/trio_savedgames",
+        "offline",
+        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_savedgames.ps1"]],
         needs=("windows",),
     ),
     Test(

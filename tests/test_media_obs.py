@@ -249,5 +249,73 @@ class SentinelLaunchTests(unittest.TestCase):
             obs.wait_obs(0.05)
 
 
+class UniqueTitleTests(unittest.TestCase):
+    """Each role binds its own window by its unique title "Hades II [<set>-<name>]"; no window of
+    another set is ever renamed (multitrio: perseat, shotiso and p5use recordings were blocked by
+    cross-set retitling, 2026-12-02)."""
+
+    def setUp(self):
+        self.patched = {}
+        self.renamed = []
+        self.patch("set_title", lambda hwnd, title: self.renamed.append((hwnd, title)))
+        self.patch("process_image", lambda pid: "C:/x/Hades2.exe")
+        import time as real_time
+        self.patch("time", type("T", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(real_time.time)}))
+        self.old_instance = (obs.INSTANCE, obs.NAME, obs.OBS_PORT)
+
+    def patch(self, name, value):
+        self.patched[name] = getattr(obs, name)
+        setattr(obs, name, value)
+
+    def tearDown(self):
+        for name, value in self.patched.items():
+            setattr(obs, name, value)
+        obs.INSTANCE, obs.NAME, obs.OBS_PORT = self.old_instance
+
+    def test_titles(self):
+        self.assertTrue(obs.is_game_title("Hades II"))
+        self.assertTrue(obs.is_game_title("Hades II [2-guest1]"))
+        self.assertFalse(obs.is_game_title("Hades II H2T-hold"))
+        self.assertFalse(obs.is_game_title("Hades II Already Running"))
+        obs.configure(2)
+        self.assertEqual((obs.unique_title("authority"), obs.unique_title("guest"), obs.unique_title("guest2")),
+                         ("Hades II [2-server]", "Hades II [2-guest1]", "Hades II [2-guest2]"))
+        self.assertEqual((obs.NAME, obs.OBS_PORT), ("H2T-2", 4456))
+
+    def test_own_window_already_unique_is_not_renamed(self):
+        self.patch("list_windows", lambda pid: [{"hwnd": 7, "title": "Hades II [1-guest1]", "class": "c", "width": 1, "height": 1},
+                                                {"hwnd": 8, "title": "Hell2Modding", "class": "c", "width": 1, "height": 1}])
+        w = obs.game_window(46524, "guest")
+        self.assertEqual((w["hwnd"], w["title"], self.renamed), (7, "Hades II [1-guest1]", []))
+
+    def test_own_window_with_the_stock_title_gets_its_unique_title(self):
+        self.patch("list_windows", lambda pid: [{"hwnd": 9, "title": "Hades II", "class": "c", "width": 1, "height": 1}])
+        w = obs.game_window(46524, "guest2")
+        self.assertEqual((w["title"], self.renamed), ("Hades II [1-guest2]", [(9, "Hades II [1-guest2]")]))
+
+    def test_setup_binds_each_role_by_its_title_and_renames_nothing(self):
+        created = []
+
+        class Fake:
+            def call(self, kind, data=None, allow_fail=False):
+                if kind == "GetSceneList":
+                    return {"scenes": [{"sceneName": obs.NAME}]}
+                if kind == "GetInputList":
+                    return {"inputs": []}
+                if kind == "CreateInput":
+                    created.append(data["inputSettings"]["window"])
+                    return {"sceneItemId": len(created)}
+                if kind == "GetSceneItemTransform":
+                    return {"sceneItemTransform": {"sourceWidth": 960, "sourceHeight": 540}}
+                return {}
+        windows = {role: {"hwnd": 100 + i, "pid": 10 + i, "class": "c", "exe": "Hades2.exe", "title": obs.unique_title(role)}
+                   for i, role in enumerate(("guest", "guest2", "authority"))}
+        items = obs.setup_scene(Fake(), "trio", windows)
+        self.assertEqual(len(items), 3)
+        self.assertEqual(sorted(c.split(":")[0] for c in created),
+                         ["Hades II [1-guest1]", "Hades II [1-guest2]", "Hades II [1-server]"])
+        self.assertEqual(self.renamed, [])
+
+
 if __name__ == "__main__":
     unittest.main()
