@@ -776,6 +776,30 @@ test("vow altar lease: the local use asks for it; granted, retail's screen opens
   assert(line:find("gateShrine asked=2 granted=1 denied=1 closed=1 refused=1 open=false", 1, true), line)
 end)
 
+test("world clock: a local hub event's time passage asks the authority; the guest's plots, cauldron and mailbox do not tick here", function()
+  local claims, ran = {}, {}
+  local gg = { GardenTimeTick = function() ran[#ran + 1] = "garden" end, CookTimeTick = function() ran[#ran + 1] = "cook" end,
+    MailboxTimeTick = function() ran[#ran + 1] = "mailbox" end }
+  -- Retail's own caller (HubPresentation.lua:1269 TimePassesPresentation) calls the clock functions.
+  gg.TimePasses = function(n) gg.GardenTimeTick({ Ticks = n, UpdatePlotPresentation = true }); gg.CookTimeTick({ Ticks = n }) end
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  gs.hubClaim = function(kind, target, arg) claims[#claims + 1] = table.concat({ kind, target, arg }, ":"); return true end
+  gg.TimePasses(10)
+  eq(#claims, 0, "puppet mode: refused"); eq(#ran, 0)
+  Gate.setMode(gs, gg, "local")
+  gg.TimePasses(10)
+  gg.MailboxTimeTick()
+  eq(table.concat(claims, ","), "time:10:GardenTimeTick,time:10:CookTimeTick,time:1:MailboxTimeTick", "time claims")
+  eq(#ran, 0, "no local tick: time passes once, on the authority")
+  assert(Messages.validHubClaim(Messages.hubClaim(1, "time", 10, "GardenTimeTick")))
+  assert(not Messages.validHubClaim(Messages.hubClaim(1, "time", 10)), "a time claim names its clock function")
+  local out, line = {}, nil
+  Status.lines(gs, gg, out)
+  for _, l in ipairs(out) do if l:find("^gateClock ") then line = l end end
+  assert(line:find("gateClock asked=3 refused=2", 1, true), line)
+end)
+
 test("vow altar lease on the guest: no sync check while it holds the lease; the close's answer ends it", function()
   local st = HubLocal.new()
   local sent = {}

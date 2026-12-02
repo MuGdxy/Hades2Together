@@ -2,7 +2,7 @@
 
 由 `tools/research/talk_effects.py` 扫本机原版脚本生成（`--check` 防漂移）。私聊在该席访客本地播放；句中函数按它改什么分四类：**L** 本地（演出或只写本席记录）、**A** 权威（房间/英雄/世界，`talkEffect`）、**exit** NPC 离场（每个在线席都聊过才执行）、**menu** 交互界面（字段 NPC 的选项菜单，本段不支持，访客拒绝并计数）。
 
-合计：L 141，A 22，exit 14，menu 6（共 183 个函数名）。
+合计：L 137，A 26，exit 14，menu 6（共 183 个函数名）。
 
 | 函数 | 类 | 依据 | 引用次数 |
 | --- | --- | --- | --- |
@@ -22,7 +22,7 @@
 | `BathHouseEndPresentation` | L | presentation only (HubPresentation.lua:1115) | 48 |
 | `BathHouseQuipPresentation` | L | presentation only (HubPresentation.lua:1103) | 55 |
 | `BathHouseStartPresentation` | L | presentation only (HubPresentation.lua:1044) | 31 |
-| `BecomingCloserPresentation` | L | presentation only (HubPresentation.lua:1945) | 29 |
+| `BecomingCloserPresentation` | A | via CookTimeTick: writes world GameState.CookStatus (through cookStatus) (GhostAdminLogic.lua:702) | 29 |
 | `BedroomToChronosSanctumPresentation` | L | presentation only (PresentationBiomeI.lua:1323) | 2 |
 | `BoonInteractPresentation` | L | presentation only (RoomPresentation.lua:1942) | 2142 |
 | `CatFamiliarReaction` | L | presentation only (EventPresentation.lua:2247) | 1 |
@@ -84,7 +84,7 @@
 | `HoundFamiliarReaction` | L | presentation only (FamiliarPresentation.lua:755) | 3 |
 | `HugPersephone` | L | presentation only (InteractPresentation.lua:362) | 1 |
 | `HugZagreus` | L | presentation only (InteractPresentation.lua:290) | 1 |
-| `HypnosDream01EndPresentation` | L | presentation only (HubPresentation.lua:3137) | 3 |
+| `HypnosDream01EndPresentation` | A | via CookTimeTick: writes world GameState.CookStatus (through cookStatus) (GhostAdminLogic.lua:702) | 3 |
 | `HypnosDream01StartPresentation` | A | sets up a gameplay unit (HubPresentation.lua:2888) | 3 |
 | `HypnosDream02StartPresentation` | A | sets up a gameplay unit (HubPresentation.lua:3003) | 2 |
 | `HypnosDream03StartPresentation` | A | sets up a gameplay unit (HubPresentation.lua:3088) | 1 |
@@ -96,7 +96,7 @@
 | `LearnedSageReaction` | L | presentation only (HubPresentation.lua:5343) | 2 |
 | `LegendaryAspectPresentation` | L | presentation only (RoomPresentation.lua:2148) | 12 |
 | `LightRangedSalute` | L | presentation only (InteractPresentation.lua:251) | 11 |
-| `LoungeRevelryPresentation` | L | presentation only (HubPresentation.lua:1562) | 31 |
+| `LoungeRevelryPresentation` | A | via CookTimeTick: writes world GameState.CookStatus (through cookStatus) (GhostAdminLogic.lua:702) | 31 |
 | `MagicWordPresentation` | L | presentation only (EventPresentation.lua:2180) | 4 |
 | `MajorQuestCompletedPresentation` | A | via CheckQuestStatus: writes world GameState.QuestStatus (QuestLogLogic.lua:586) | 4 |
 | `MaxedRelationshipPresentation` | L | presentation only (GiftPresentation.lua:105) | 33 |
@@ -177,7 +177,7 @@
 | `SwapAnimations` | L | presentation only (EventPresentation.lua:3765) | 1 |
 | `TavernaEndPresentation` | L | presentation only (HubPresentation.lua:1232) | 34 |
 | `TavernaStartPresentation` | A | via OdysseusAtTaverna: via CheckDistanceTriggerThread: via CheckDistanceTrigger: writes world GameState.TriggerRecord (RoomLogic.lua:4556) | 29 |
-| `TimePassesPresentation` | L | presentation only (HubPresentation.lua:1269) | 93 |
+| `TimePassesPresentation` | A | via CookTimeTick: writes world GameState.CookStatus (through cookStatus) (GhostAdminLogic.lua:702) | 93 |
 | `TwinsEntrancePresentation` | L | presentation only (PresentationBiomeI.lua:2278) | 1 |
 | `UnSummonAthena` | L | presentation only (PresentationBiomeF.lua:548) | 1 |
 | `UnSummonNeoChronos` | L | presentation only (PresentationBiomeI.lua:2528) | 2 |

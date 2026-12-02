@@ -637,7 +637,9 @@ end
 -- every empty plot too (retail's multi-plant button).
 -- shrine: the vow altar's lease (§1.3 (b)); shrineClose: its end, with the
 -- holder's screen actions (acts), executed on the authority as one commit.
-Messages.HUB_CLAIM_KINDS = set("harvest", "plant", "shrine", "shrineClose")
+-- time: a time passage the seat's local retail asked for (hack/world_clock.lua;
+-- target = ticks, arg = the retail clock function).
+Messages.HUB_CLAIM_KINDS = set("harvest", "plant", "shrine", "shrineClose", "time")
 Messages.SHRINE_ACTS = set("up", "down", "reset")
 Messages.SHRINE_ACTS_MAX = 64
 function Messages.validShrineActs(acts)
@@ -659,7 +661,7 @@ function Messages.validHubClaim(msg)
   return type(msg) == "table" and msg.t == "hubClaim" and onlyKeys(msg, set("t", "id", "kind", "target", "arg", "multi", "acts")) and isId(msg.id)
     and Messages.HUB_CLAIM_KINDS[msg.kind] == true and isId(msg.target)
     and (msg.arg == nil or Messages.validResourceName(msg.arg)) and (msg.multi == nil or msg.multi == true)
-    and (msg.kind ~= "plant" or msg.arg ~= nil)
+    and ((msg.kind ~= "plant" and msg.kind ~= "time") or msg.arg ~= nil)
     and ((msg.kind == "shrineClose") == (msg.acts ~= nil)) and (msg.acts == nil or Messages.validShrineActs(msg.acts))
 end
 function Messages.hubClaimResult(id, ok, why, v)

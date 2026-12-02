@@ -215,7 +215,8 @@ end
 
 -- World write requests (hub H5, §1.3 (a)): retail's data part runs on the
 -- authority; in local mode the use becomes a claim (route below).
-Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed", "HandleGhostAdminPurchase", "UseShrineObject" }
+Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed", "HandleGhostAdminPurchase", "UseShrineObject",
+  "GardenTimeTick", "CookTimeTick", "MailboxTimeTick" }
 -- Hooked for the local mode's sync checks only (main story gift tiers, H7);
 -- any other call of them passes to retail in local mode.
 Gate.LOCAL_SYNC_HOOKS = { "GiveGift", "ShrineScreenRankUp", "ShrineScreenRankDown", "ShrineLogicResetAll", "CloseShrineUpgradeScreen" }
@@ -613,6 +614,29 @@ function route.UseShrineObject(state, g, usee, args)
   if ok then c.asked, c.asking, c.last = c.asked + 1, true, "asked" else c.refused, c.last = c.refused + 1, tostring(why) end
   return nil
 end
+
+-- The world clock (hack/world_clock.lua): time passes once for the team, on
+-- the authority. A local hub event that passes time (its line function calls
+-- retail's clock functions) asks for the ticks; the plots, the cauldron and
+-- the mailboxes come back with the answer's commit. Never a local write.
+-- Puppet mode: refused (the authority runs the night).
+local function clock(name)
+  return function(state, g, args)
+    count(state, name)
+    state.clock = state.clock or { asked = 0, refused = 0 }
+    local c = state.clock
+    local ticks = type(args) == "table" and tonumber(args.Ticks) or 1
+    if state.mode ~= "local" then c.refused = c.refused + 1; return nil end
+    local send = state.hubClaim
+    if type(send) ~= "function" or not ticks or ticks < 1 then c.refused, c.last = c.refused + 1, "no client or ticks"; return nil end
+    local ok, why = send("time", math.floor(ticks), name)
+    if ok then c.asked, c.last = c.asked + 1, name .. ":" .. math.floor(ticks) else c.refused, c.last = c.refused + 1, tostring(why) end
+    return nil
+  end
+end
+route.GardenTimeTick = clock("GardenTimeTick")
+route.CookTimeTick = clock("CookTimeTick")
+route.MailboxTimeTick = clock("MailboxTimeTick")
 
 -- Observed in local mode before retail runs (they pass on): the lease's actions.
 Gate.LOCAL_OBSERVE = {}

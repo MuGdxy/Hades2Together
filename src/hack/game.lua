@@ -42,6 +42,7 @@ Game.PARTS = {
   "hack/seat_uplink.lua", -- a seat's personal state changes from its guest (H4), the per-seat outbox
   "hack/hub_claim.lua", -- world write requests from the local Crossroads (H5)
   "hack/hub_talk.lua", -- main story dialogue as a sync point in the local Crossroads (H7)
+  "hack/world_clock.lua", -- retail's time passage on the authority only, the mailbox per seat
   "hack/aggro.lua", -- enemy target choice among seats (D047 P5)
   "hack/seat_use.lua", -- a seat's use of anything in the room (D047 P5, D062, D061-1)
   "hack/reward_kinds.lua", -- room reward kinds decided per seat (lead 1B: PerfectClear, challenge switch)

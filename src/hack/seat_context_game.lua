@@ -65,6 +65,8 @@ function Game:InstallHooks()
       { "SetupHeroObject", function(nextFn, ...) return self:ObserveHeroSetup(nextFn, ...) end },
     },
     hubLocal = self:HubLocalHooks(),
+    -- Time passage: the mailbox ticks for every seat (hack/world_clock.lua).
+    worldClock = self:WorldClockHooks(),
     -- Dialogue as state, initiator advance, choice vote (D056/D057, hack/dialogue.lua).
     talk = self:TalkHooks(),
     -- Retail input blocks per seat, class C all-seats entries (combat-risk M1, hack/seat_block.lua).

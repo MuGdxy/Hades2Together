@@ -15,6 +15,7 @@
 -- (the plot is no longer ready: retail does nothing).
 
 local Messages = import("protocol/messages.lua")
+local Clock = import("hack/world_clock.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -210,6 +211,23 @@ KINDS.shrineClose = {
   end,
 }
 
+-- Time passes once for the team, on the authority (hack/world_clock.lua):
+-- retail's clock function; every seat gets the world and its own partition
+-- (the mailbox is each seat's).
+KINDS.time = {
+  judge = function(g, target, arg)
+    if not Clock.NAMES[arg] then return nil, "not a clock function: " .. tostring(arg) end
+    if target > Clock.MAX_TICKS then return nil, "ticks " .. target .. " above " .. Clock.MAX_TICKS end
+    return { name = arg, ticks = target }
+  end,
+  run = function(self, g, seat, obj, done, claim)
+    local ok, why = self:WorldClockTick(seat, obj.name, obj.ticks)
+    if not ok then claim.why = why end
+    done()
+  end,
+  parts = { claimant = "all", others = "all" },
+}
+
 Part.KINDS = KINDS
 
 function Game:HubClaimState()
@@ -233,6 +251,11 @@ local function answer(self, claim, ok, why, now)
   local parts = ok and KINDS[claim.kind] and KINDS[claim.kind].parts or nil
   local info = { kind = "reinstall", part = parts and parts.claimant or (ok and "all" or "world"), map = map }
   local v = self:MirrorCommit(claim.seat, info, now)
+  if ok and parts and parts.others then
+    for _, seat in ipairs(self:OnlineSeats()) do
+      if seat ~= claim.seat then self:MirrorCommit(seat, { kind = "reinstall", part = parts.others, map = map }, now) end
+    end
+  end
   if ok and not parts then
     -- The other local seats: the world part (their retail sees the plot harvested).
     for _, seat in ipairs(self:OnlineSeats()) do

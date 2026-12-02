@@ -30,6 +30,7 @@ local Personal = env.import("hack/seat_personal.lua")
 local Session = env.import("protocol/session.lua")
 local Claim = env.import("hack/hub_claim.lua")
 local Buy = env.import("hack/world_purchase.lua")
+local Clock = env.import("hack/world_clock.lua")
 
 local passed, failed = 0, 0
 local function eq(a, b, what) if a ~= b then error(("%s: expected %s, got %s"):format(what, tostring(b), tostring(a)), 2) end end
@@ -93,7 +94,8 @@ Ctx.refresh(s, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "A
 
 local sent, commits = {}, {}
 local P = s.personal
-local game = setmetatable({ session = Session.new("serve") }, { __index = function(_, k) return Claim.methods[k] or Buy.methods[k] end })
+local game = setmetatable({ session = Session.new("serve") }, { __index = function(_, k) return Claim.methods[k] or Buy.methods[k]
+  or Clock.methods[k] end })
 function game:SeatContext() return s end
 function game:SeatHero(seat) return heroes[seat] end
 function game:OnlineSeats() return { 1, 2 } end
@@ -329,6 +331,81 @@ check("the vow altar's lease: one holder; a second seat is refused; the close ru
   game:HubClaim(2, { id = 3, kind = "shrine", target = 589694 }, 6)
   eq(sent[#sent].seat, 2); eq(sent[#sent].msg.ok, true)
   game.OnlineSeats = function() return { 1, 2 } end
+end)
+
+-- ---- the world clock (hack/world_clock.lua; serialcheck 2026-12-02) --------------------------
+local MAILBOX = 900001
+local function mailbox(seat)
+  local t = P.parked and Personal.value(P, g, seat, "GameState", "MailboxStatus")
+    or Ctx.scoped(s, g.CurrentRun, heroes[seat], function() return g.GameState.MailboxStatus end)
+  return t and t[MAILBOX] and t[MAILBOX].TimeRemaining
+end
+local function setMailbox(seat, n)
+  Personal.applyOps(P, g, seat, { { op = "set", path = { "GameState", "MailboxStatus", MAILBOX }, value = { TimeRemaining = n } } })
+end
+local function growing()
+  local out = {}
+  for _, id in ipairs({ 558335, 558337 }) do
+    g.GameState.GardenPlots[id] = { ObjectId = id, SeedName = "SeedMystery", GrowTimeRemaining = 5, ReadyForHarvest = false }
+  end
+  g.GameState.GardenPlots[558336] = { ObjectId = 558336, SeedName = "SeedMystery", GrowTimeRemaining = 2, ReadyForHarvest = false }
+  return out
+end
+local function plots()
+  local out = {}
+  for _, id in ipairs({ 558335, 558336, 558337 }) do
+    local p = g.GameState.GardenPlots[id]
+    out[#out + 1] = id .. ":" .. tostring(p.GrowTimeRemaining) .. ":" .. tostring(p.ReadyForHarvest)
+  end
+  return table.concat(out, ",")
+end
+
+check("a time claim: retail's GardenTimeTick once on the authority, the plots as retail's own tick; every seat gets the commit", function()
+  -- Retail's own: one player's tick of 3 from the same plots.
+  local restore = freshWorld()
+  g.GameState.GardenPlots = {}
+  growing()
+  g.GardenTimeTick({ Ticks = 3 })
+  local reference = plots()
+  restore()
+  g.GameState.GardenPlots = {}
+  growing()
+  sent, commits = {}, {}
+  game:HubClaim(1, { id = 20, kind = "time", target = 3, arg = "GardenTimeTick" }, 1)
+  eq(sent[1].msg.ok, true, tostring(sent[1].msg.why))
+  eq(plots(), reference, "the plots as retail's own tick, once")
+  eq(reference, "558335:2:false,558336:0:true,558337:2:false")
+  eq(table.concat(commits, ","), "1:reinstall:all,2:reinstall:all", "every seat: the world and its own mailbox")
+  sent = {}
+  game:HubClaim(2, { id = 21, kind = "time", target = 3, arg = "Kill" }, 2)
+  eq(sent[1].msg.ok, false, "only retail's clock functions")
+  game:HubClaim(2, { id = 22, kind = "time", target = 65, arg = "GardenTimeTick" }, 3)
+  eq(sent[2].msg.ok, false, "a bounded tick count")
+  eq(plots(), reference, "nothing ticked by the refused claims")
+end)
+
+check("the mailbox is each seat's: retail's night GamePhaseTick ticks every online seat's mailbox once, the garden once", function()
+  if P.parked then Personal.unpark(P, g, 1) end
+  setMailbox(1, 4); setMailbox(2, 6)
+  g.GameState.GardenPlots = {}
+  growing()
+  -- The authority's hook (hack/world_clock.lua WorldClockHooks) around retail MailboxTimeTick.
+  local retailMailbox = g.MailboxTimeTick
+  g.MailboxTimeTick = function(...) return game:WorldClockMailbox(retailMailbox, ...) end
+  g.GamePhaseTick()
+  g.MailboxTimeTick = retailMailbox
+  eq(mailbox(1), 3, "seat 1's mailbox ticked once"); eq(mailbox(2), 5, "seat 2's mailbox ticked once")
+  eq(plots(), "558335:4:false,558336:1:false,558337:4:false", "the garden ticked once")
+  -- In local mode (parked) too, through the time claim.
+  Personal.park(P, g)
+  g.MailboxTimeTick = function(...) return game:WorldClockMailbox(retailMailbox, ...) end
+  sent, commits = {}, {}
+  game:HubClaim(2, { id = 23, kind = "time", target = 2, arg = "MailboxTimeTick" }, 4)
+  g.MailboxTimeTick = retailMailbox
+  eq(sent[1].msg.ok, true, tostring(sent[1].msg.why))
+  eq(mailbox(1), 1); eq(mailbox(2), 3)
+  eq(P.parked, true, "parked again")
+  assert(game:WorldClockLines()[1]:find("mailboxSeats=2", 1, true), game:WorldClockLines()[1])
 end)
 
 print(("hub_claim_stock: %d passed, %d failed"):format(passed, failed))

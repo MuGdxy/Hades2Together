@@ -639,6 +639,48 @@ Section 'h7buy' {
 }
 
 # ---- the night's end: all seats down -> the hub in local mode (down task, D061-3/D084-3; lead 2026-12-02) ----
+# ---- The world clock (serialcheck 2026-12-02): time passes once, on the authority ----
+Section 'clock' {
+    $plot = $Plot; $grow = 8; $ticks = 3
+    Note "## clock pre-state: both guests local in Hub_Main; plot $plot planted, $grow ticks to grow"
+    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05',
+        '--set', 'GameState.WorldUpgradesViewed.WorldUpgradeGarden=true', '--set', 'GameState.WorldUpgrades.WorldUpgradeGarden=true',
+        '--set', 'GameState.WorldUpgradesAdded.WorldUpgradeGarden=true', '--set', "GameState.GardenPlots[$plot]={}",
+        '--set', "GameState.GardenPlots[$plot].SeedName=SeedMystery", '--set', "GameState.GardenPlots[$plot].OutcomeKey=1",
+        '--set', "GameState.GardenPlots[$plot].GrowTimeRemaining=$grow", '--set', "GameState.GardenPlots[$plot].ReadyForHarvest=false")
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
+    $null = WaitCheck 1 { param($c) $c.checks -ge 2 } 60
+    $null = WaitCheck 2 { param($c) $c.checks -ge 2 } 60
+    function PlotLeft([int]$Seat) { $r = (Trio @('hub', 'get', "$Seat", "GardenPlots.$plot.GrowTimeRemaining")).reply; if ("$r" -cmatch 'value=(\S+)') { return $Matches[1] }; return "$r" }
+    $a0 = Read-State @("GameState.GardenPlots[$plot].GrowTimeRemaining")
+    $p1, $p2 = (PlotLeft 1), (PlotLeft 2)
+
+    Note "## clock a: both seats stay in their local Crossroads (retail single player: no time passes by staying)"
+    Start-Sleep -Seconds 15
+    $a1 = Read-State @("GameState.GardenPlots[$plot].GrowTimeRemaining")
+    $q1, $q2 = (PlotLeft 1), (PlotLeft 2)
+    $w1 = ServerLine 'worldClock'
+    $ok = @((Check ("$($a0["GameState.GardenPlots[$plot].GrowTimeRemaining"])" -ceq "$grow" -and $p1 -ceq "$grow" -and $p2 -ceq "$grow") "clock pre: the plot has $grow ticks to grow everywhere (authority $($a0["GameState.GardenPlots[$plot].GrowTimeRemaining"]), G1 $p1, G2 $p2)"),
+        (Check ("$($a1["GameState.GardenPlots[$plot].GrowTimeRemaining"])" -ceq "$grow" -and $q1 -ceq "$grow" -and $q2 -ceq "$grow" -and $w1 -cmatch 'calls=0 ') "clock a: 15 s later still $grow everywhere, no clock call ($w1; G1 $q1, G2 $q2)"))
+    Row 'clock-a 世界时钟：停留不走时' "两访客本地 Hub_Main；地块 $plot 剩 $grow" '两席各自停留 15 s' ("权威 $($a1["GameState.GardenPlots[$plot].GrowTimeRemaining"])；G1 $q1；G2 $q2；$w1") (@($ok) -notcontains $false)
+
+    Note "## clock b: seat 1's local hub event passes $ticks ticks (the call its line function makes): once, on the authority"
+    $t = Trio @('hub', 'tick', '1', 'GardenTimeTick', "$ticks")
+    $want = $grow - $ticks
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    do { $r1, $r2 = (PlotLeft 1), (PlotLeft 2); if ($r1 -ceq "$want" -and $r2 -ceq "$want") { break }; Start-Sleep -Milliseconds 300 } while ([DateTime]::UtcNow -lt $until)
+    Start-Sleep -Seconds 3
+    $r1, $r2 = (PlotLeft 1), (PlotLeft 2)
+    $a2 = Read-State @("GameState.GardenPlots[$plot].GrowTimeRemaining")
+    $w2 = ServerLine 'worldClock'
+    $k1, $k2 = (GuestLine 1 'gateClock '), (GuestLine 2 'gateClock ')
+    $ok = @((Check ("$($a2["GameState.GardenPlots[$plot].GrowTimeRemaining"])" -ceq "$want") "clock b: the authority's plot $grow -> $want (retail's single-player tick of $ticks)"),
+        (Check ($r1 -ceq "$want" -and $r2 -ceq "$want") "clock b: both guests read $want (G1 $r1, G2 $r2)"),
+        (Check ($w2 -cmatch 'calls=1 ' -and $w2 -cmatch "GardenTimeTick=$ticks ") "clock b: one clock call of $ticks ticks ($w2)"),
+        (Check ((Field $k1 'asked') -ceq '1' -and (Field $k2 'asked') -ceq '0') "clock b: asked by seat 1 only, no local tick ($k1; $k2)"))
+    Row 'clock-b 世界时钟：一次走时' "地块 $plot 剩 $grow" "席1 本地事件走时 $ticks（trio hub tick 1 GardenTimeTick $ticks：本地门禁转为时间申请）（$($t.reply)）" ("权威 $($a2["GameState.GardenPlots[$plot].GrowTimeRemaining"])；G1 $r1；G2 $r2；$w2；G1 $k1；G2 $k2") (@($ok) -notcontains $false)
+}
+
 # ---- H5 (vow altar lease): one writer of the vows; the close's actions run on the authority (§1.3 (b)) ----
 Section 'h5shrine' {
     $vow = 'EnemyDamageShrineUpgrade'; $altar = '589694'

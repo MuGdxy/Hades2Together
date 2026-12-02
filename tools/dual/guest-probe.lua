@@ -398,6 +398,15 @@ do
       local ok, why = pcall(g.GardenPlantSeed, { Args = { PlantTarget = plot } }, { ResourceData = data }, {})
       return reply((ok and "ok" or ("err " .. tostring(why))) .. " plant=" .. plantId .. " seed=" .. seed)
     end
+    -- <id> tick <GardenTimeTick|CookTimeTick|MailboxTimeTick> <n>: the call a hub event's
+    -- line function makes when time passes (HubPresentation.lua:1279 TimePassesPresentation),
+    -- through the guest gate (a time claim in local mode).
+    local tickFn, tickN = line:match("^%d+ tick (%a+TimeTick) (%d+)$")
+    if tickFn then
+      if type(g[tickFn]) ~= "function" then return reply("err no " .. tickFn) end
+      local ok, why = pcall(g.thread, g[tickFn], { Ticks = tonumber(tickN), UpdatePlotPresentation = true, UpdatePresentation = true })
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " tick=" .. tickFn .. ":" .. tickN)
+    end
     -- <id> shrine up|down <Vow> | shrine reset | shrine close: the open vow altar screen's
     -- buttons as retail presses them (ShrineLogic.lua: the item under the cursor is
     -- screen.SelectedItem; ShrineScreenRankUp/Down, ShrineLogicResetAll, CloseShrineUpgradeScreen).

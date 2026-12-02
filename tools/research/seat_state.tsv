@@ -202,7 +202,7 @@ GameState.QuestsViewed	*	world	once		BountyLogic.lua:316	命运之书已看（�
 GameState.QuestsCompleted	*	world	once		PatchLogic.lua:48	命运之书已领（世界写入，D068-3）；一次性置值，重复写幂等	global	
 GameState.QuestStatus	*	world	exclusive		QuestLogLogic.lua:222	任务状态 nil→Unlocked→CashedOut（QuestLogLogic.lua:616/222）；CashedOut 同时发奖（每席一份，D060-2），重复领取会重复发奖，故为互斥：领奖走申请（D068-3）；不可交换：需读版本校验或租约（D070-3）	global	
 GameState.QuestsUpdated	*	world	union		QuestLogLogic.lua:750	任务更新标记（集合并）；集合并，任意顺序结果相同	global	
-GameState.GardenPlots	*	world	exclusive		GardenLogic.lua:6	花园地块世界一份（D068-4），同一地块只一人操作；不可交换：需读版本校验或租约（D070-3）	map:Hub_Main	
+GameState.GardenPlots	*	world	exclusive		GardenLogic.lua:6	花园地块世界一份（D068-4），同一地块只一人操作；不可交换：需读版本校验或租约（D070-3）	global	
 GameState.GardenLastSeedPlanted	*	personal			GardenLogic.lua:124	种植界面的默认种子（GardenLogic.lua:124 写，ResourceLogic.lua:448 只作本席界面初选且查本席钱包）	personal	
 GameState.Flags	*	world	once		RunLogic.lua:211	标记表：原版所有写入都是 Flags.X = true（置真不撤销）；一次性置值，重复写幂等	global	
 GameState.GamePhase	*	world	exclusive		DeathLoopLogic.lua:144	剧情阶段（世界）；不可交换：需读版本校验或租约（D070-3）	global	
