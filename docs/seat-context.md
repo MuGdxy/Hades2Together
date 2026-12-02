@@ -957,7 +957,7 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 | --- | --- | --- |
 | share | 本房的 loot 奖励：祝福、锤子（WeaponUpgrade）、石榴（StackUpgrade） | 打开该席自己的份额（`reward take`），`reward choose` 授予（D078：服务器不开原版选择界面） |
 | door | 出口门 | 发起/加入 D039 投票 |
-| vote | 跨图或开夜的使用（D061-1）：船舵 `ShipsSteeringWheel*`（`OnUseEvents UseShipWheel*`）、`UseEscapeDoor`、`DeathAreaSwitchRoom`、`UseDreamRunDoor` | 发起/加入同一个 D039 投票；通过或到点时由发起者在其上下文里跑原版使用（`Game:VoteTargetCheck`，`CarryExitVote`） |
+| vote | 跨图或开夜的使用（D061-1）：船舵 `ShipsSteeringWheel*`（`OnUseEvents UseShipWheel*`）、`UseEscapeDoor`、`DeathAreaSwitchRoom`、`UseDreamRunDoor` | 发起/加入同一个 D039 投票；通过或到点时由发起者在其上下文里跑原版使用（`Game:VoteTargetCheck`，`CarryExitVote`）。船舵只在原版提供时算（`MapState.ShipWheels[id].ReadyToUse`，`ShipsEncounterSetup` 设；进房时中央船舵默认可用、到该函数才关，那一刻不是选择，run19） |
 | pickup | 房间必需的免费消耗品（D062，`UseConsumableItem`） | 每席一份，见 12.3 |
 | loot | 其余 loot（商店、额外奖励） | 拒绝：它的原版使用会在服务器上开选择界面（D078） |
 | object | 其余一切：床、镜、笼、`EndRunBoon`、釜、NPC（`UseNPC`）、商店物品 | 一次，在使用者上下文里跑原版 |
