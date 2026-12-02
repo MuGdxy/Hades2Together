@@ -31,6 +31,9 @@
 --       (text) or GameState.TextLinesChoiceRecord[<TextLines>] = <value> (choice),
 --       written into that seat's partition through perseat's one write entry
 --       Game:SeatPersonalApply (a world path is refused there).
+--       TODO(perseat, lead 2026-12-02): a transition; once trio state set takes
+--       --seat for personal paths (through SeatPersonalApply), delete this and
+--       use state set --seat in tools/trio/live-dialog.ps1.
 --   npc bring <seat> <NPC>
 --       the stock Teleport of the seat's hero next to the NPC (within the
 --       stock use reach), so the seat's use reaches it.
