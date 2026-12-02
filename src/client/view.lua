@@ -18,6 +18,8 @@ local Puppet = import("hack/puppet.lua")
 local Present = import("client/present.lua")
 local Gate = import("hack/guest_gate.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
+local WalletHud = import("client/wallet_hud.lua")
+local SeatWallet = import("gameplay/seat_wallet.lua")
 local DialogueView = import("client/dialogue_view.lua")
 
 local function finite(value)
@@ -168,6 +170,8 @@ function View.snapshot(view, msg, now)
     view.ownConfig = { s = own.s, v = own.v, cfg = cfg }
     view.ownConfigs = (view.ownConfigs or 0) + (own.cfg and 1 or 0)
   end
+  -- The own seat's wallet (gameplay/seat_wallet.lua, perseat): newest version wins.
+  if own and own.wal then view.ownWallet = SeatWallet.receive(view.ownWallet, own.wal, own.s) end
   if msg.room and view.highInst and msg.room.inst < view.highInst then drop(view, "staleInst"); return nil end
   msg = assemble(view, msg)
   if not msg then return true end
@@ -656,6 +660,9 @@ update = function(view, g, now, seat, heroId, localRoom)
   view.exitPrompt = view.exitPrompt or ExitPrompt.new()
   local names = View.names(newest)
   ExitPrompt.update(view.exitPrompt, g, newest.room.exit, seat, now, view.newestAt, names)
+  -- The own seat's wallet (perseat, rule 9): this window's resources and HUD line.
+  view.walletHud = view.walletHud or WalletHud.new()
+  WalletHud.update(view.walletHud, g, view.ownWallet)
   -- Dialogue (D056) and its choice vote (D057): the newest room.dlg state.
   view.talkView = view.talkView or DialogueView.new()
   DialogueView.update(view.talkView, g, newest.room.dlg, seat, now, view.newestAt, names)
@@ -737,6 +744,7 @@ function View.lines(view, g, lines)
     tostring(sent.door or "none"), tostring(sent.ok), sent.reason and (tostring(sent.reason):gsub("%s", "_")) or "none",
     sent.at) or "exitSent none"
   ExitPrompt.lines(view.exitPrompt, g, lines)
+  WalletHud.lines(view.walletHud, g, view.ownWallet, lines)
   -- D056/D057: the dialogue state of the newest snapshot, the last request sent and the guest's dialogue view.
   local talk = view.talkSent
   lines[#lines + 1] = talk and ("talkSent n=%d op=%s k=%s ok=%s reason=%s at=%.3f"):format(talk.n, talk.op,

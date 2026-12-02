@@ -237,6 +237,7 @@ test("on-screen text in src comes from the text table or player names", function
     -- when it has no key) and the gathering prompt lines (Text.get).
     ["client/dialogue_view.lua"] = { RawText = 2 },
     ["hack/nameplates.lua"] = { RawText = 1 },
+    ["client/wallet_hud.lua"] = { RawText = 1 }, -- Text.get("wallet.title", ...)
   }
   local command = package.config:sub(1, 1) == "\\" and 'dir /s /b "src\\*.lua"' or 'find src -name "*.lua"'
   local pipe = assert(io.popen(command))

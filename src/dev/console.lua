@@ -114,6 +114,7 @@ function Console.execute(console, line, handlers)
       .. " | exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status"
       .. " | talk use <seat> [npc] | talk advance <seat> | talk vote <seat> <k> | talk status"
       .. " | seatctx on|off|status|clear|integrity [seat] | seatctx representative lowest-live|<seat>"
+      .. " | wallet [seat] [resource ...] | wallet set <seat> <resource> <n> (test package)"
       .. " | boon <seat> <room/reward/round> <option> (scoped form of reward choose) | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
       .. "; player remove marks the seat offline; player add with the same name reconnects it"
   end
@@ -142,6 +143,12 @@ function Console.execute(console, line, handlers)
   -- D047 seat context switch and readback (Game:SeatContextCommand).
   if head == "seatctx" then
     if not Session.isAuthority(session) or not handlers.command then return "ERR seatctx requires local authority" end
+    return handlers.command(words)
+  end
+
+  -- perseat: each seat's wallet and the world inventory (Game:WalletCommand).
+  if head == "wallet" and not Console.extensions.wallet then
+    if not Session.isAuthority(session) or not handlers.command then return "ERR wallet requires local authority" end
     return handlers.command(words)
   end
 

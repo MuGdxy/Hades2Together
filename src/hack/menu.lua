@@ -81,6 +81,7 @@ function Menu.pump(control, game)
     command = function(words)
       if words[1] == "exit" then return game:ExitVoteCommand(words) end
       if words[1] == "seatctx" then return game:SeatContextCommand(words) end
+      if words[1] == "wallet" then return game:WalletCommand(words) end
       if words[1] == "talk" then return game:TalkCommand(words) end
       return game:RewardCommand(words)
     end,
