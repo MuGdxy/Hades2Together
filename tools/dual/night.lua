@@ -262,6 +262,48 @@ end
 
 -- LeaveRoom's encounter choice for the next room (RoomLogic.lua:4376-4383),
 -- then the stock completion records (RoomLogic.lua:1925-1927).
+-- The door's cage rewards of a Fields room (MaxCageRewards; DoUnlockRoomExits
+-- RoomLogic.lua:3933-3985): how many the room being left offers
+-- (MinDoorCageRewards..MaxDoorCageRewards, SelectFieldsDoorCageCount), each
+-- reward chosen by the stock ChooseRoomReward/SetupRoomReward. The room's
+-- StartRoom spawns them (SpawnRewardCages RoomLogic.lua:5683-5689 indexes
+-- room.CageRewards: a room made without its door stops the game there).
+function Night.cageRewards(g, run, from, room)
+  if room.MaxCageRewards == nil then return end
+  local fromData = type(from) == "table" and dataOf(g, from) or nil
+  if fromData and fromData.MinDoorCageRewards ~= nil and fromData.MaxDoorCageRewards ~= nil then
+    from.MaxDoorCageRewards = math.min(fromData.MaxDoorCageRewards, room.MaxCageRewards)
+    if from.MaxDoorDepthChanceTable then
+      from.NumDoorCageRewards = g.SelectFieldsDoorCageCount(run, from)
+    else
+      from.NumDoorCageRewards = g.RandomInt(from.MinDoorCageRewards or fromData.MinDoorCageRewards, from.MaxDoorCageRewards)
+    end
+  end
+  local chosen, cages = {}, {}
+  room.CageRewards = cages
+  for _ = 1, (type(from) == "table" and from.NumDoorCageRewards) or 2 do
+    local cage = g.DeepCopyTable(room)
+    cage.NeedsReward, cage.NoReward = true, false
+    cage.ChosenRewardType = g.ChooseRoomReward(run, cage, cage.RewardStoreName, chosen)
+    g.SetupRoomReward(run, cage, chosen, { IgnoreForceLootName = cage.IgnoreForceLootName })
+    local reward = { RewardType = cage.ChosenRewardType, ForceLootName = cage.ForceLootName }
+    table.insert(chosen, reward)
+    table.insert(cages, reward)
+  end
+end
+
+-- LeaveRoom's encounters of the cage rewards (RoomLogic.lua:4384-4389).
+local function cageEncounters(g, run, room, status)
+  local args = { LegalEncounters = g.ObstacleData.FieldsRewardCage.LegalEncounters }
+  for _, reward in ipairs(room.CageRewards or {}) do
+    if reward.Encounter == nil then
+      if status and not hasEncounter(g, run, room, args) then status.noEncounter = status.noEncounter + 1; return end
+      reward.Encounter = g.ChooseEncounter(run, room, args)
+      g.RecordEncounter(run, reward.Encounter)
+    end
+  end
+end
+
 local function playEncounters(g, run, room, status)
   if room.Encounter == nil and room.Encounters == nil then
     if room.MultipleEncountersData ~= nil then
@@ -275,7 +317,11 @@ local function playEncounters(g, run, room, status)
       g.RecordEncounter(run, room.Encounter)
     end
   end
+  cageEncounters(g, run, room, status)
   local list = room.Encounters or { room.Encounter }
+  for _, reward in ipairs(room.CageRewards or {}) do
+    if reward.Encounter then list[#list + 1] = reward.Encounter end
+  end
   for _, encounter in ipairs(list) do
     -- StartEncounter's records (RoomLogic.lua:1896-1902): room eligibility reads
     -- BiomeEncounterDepth (e.g. F_Combat05 needs >= 5).
@@ -360,6 +406,7 @@ local function nextRoom(g, run, from)
   if room.ChosenRewardType ~= nil then
     g.SetupRoomReward(run, room, {}, { IgnoreForceLootName = room.IgnoreForceLootName })
   end
+  Night.cageRewards(g, run, from, room)
   return room
 end
 
@@ -427,12 +474,15 @@ end
 -- so encounters that require the room's reward (H_Bridge01's BridgeShop:
 -- RequireRoomReward Shop) could not be chosen and the boot would stop at the
 -- same assert.
+-- (Fields rooms also get the door's cage rewards, Night.cageRewards, and their encounters.)
 function Night.createLikeDoor(g, create, data, args)
   args = args or {}
   local skip = args.SkipChooseEncounter
   args.SkipChooseEncounter = true
+  local from = g.CurrentRun.CurrentRoom
   local room = create(data, args)
   args.SkipChooseEncounter = skip
+  Night.cageRewards(g, g.CurrentRun, from, room)
   if not skip and room.Encounter == nil and room.Encounters == nil then
     if room.MultipleEncountersData ~= nil then
       g.SetupRoomMultipleEncountersData(room)
@@ -441,6 +491,18 @@ function Night.createLikeDoor(g, create, data, args)
       g.RecordEncounter(g.CurrentRun, room.Encounter)
     end
   end
+  if not skip then cageEncounters(g, g.CurrentRun, room) end
+  return room
+end
+
+-- The room behind a test door (enter/door <map>) as the stock door offer
+-- makes it (DoUnlockRoomExits): CreateRoom without the encounter (the stock
+-- LeaveRoom chooses it after recording the room left, RoomLogic.lua:4376),
+-- with its reward and a Fields room's cage rewards.
+function Night.doorRoom(g, map)
+  local run = g.CurrentRun
+  local room = g.CreateRoom(g.RoomData[map], { SkipChooseEncounter = true })
+  Night.cageRewards(g, run, run.CurrentRoom, room)
   return room
 end
 

@@ -141,6 +141,12 @@ do
     local ok, status = pcall(NightModule.forEnter, g, g.CurrentRun, map)
     return ok and NightModule.text(status) or ("error:" .. tostring(status):gsub("%s", "_"):sub(1, 160))
   end
+  -- The room behind a test door as the stock door offer makes it (Night.doorRoom:
+  -- the stock LeaveRoom chooses its encounter; Fields rooms get their cage rewards).
+  local function doorRoom(g, map)
+    if NightModule then return NightModule.doorRoom(g, map) end
+    return g.CreateRoom(g.RoomData[map])
+  end
   local milestone = root .. "milestone\\"
 
   local function readFile(path)
@@ -395,7 +401,7 @@ do
           night = nightForEnter(g, doorMap)
           for id, door in pairs(g.MapState.OfferedExitDoors) do
             if type(door) == "table" and door.ObjectId == id then
-              door.Room = g.CreateRoom(g.RoomData[doorMap])
+              door.Room = doorRoom(g, doorMap)
               ids[#ids + 1] = tostring(id)
             end
           end
@@ -503,7 +509,7 @@ do
       end
       if not pick then return end
       request.night = nightForEnter(g, request.map)
-      pick.Room = g.CreateRoom(g.RoomData[request.map])
+      pick.Room = doorRoom(g, request.map)
       local d = dualState(server)
       if d.nextLoot then
         -- loot <LootName>: the room's reward is that god's boon (RewardLogic reads these).

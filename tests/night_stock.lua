@@ -70,6 +70,14 @@ local function leaveRoom(door)
       g.RecordEncounter(run, nextRoom.Encounter)
     end
   end
+  for _, reward in ipairs(nextRoom.CageRewards or {}) do
+    reward.Encounter = g.ChooseEncounter(run, nextRoom, { LegalEncounters = g.ObstacleData.FieldsRewardCage.LegalEncounters })
+    g.RecordEncounter(run, reward.Encounter)
+  end
+  -- StartRoom of a Fields room spawns its cages (SpawnRewardCages indexes CageRewards).
+  if nextRoom.MaxCageRewards ~= nil and type(nextRoom.CageRewards) ~= "table" then
+    error("Fields room " .. nextRoom.Name .. " without CageRewards (SpawnRewardCages RoomLogic.lua:5689)")
+  end
   run.CurrentRoom = nextRoom
   g.RandomSetNextInitSeed()
   g.RandomInit()
@@ -92,6 +100,7 @@ local function offerDoors(n)
       g.SetupRoomReward(run, door.Room, chosen, { Door = door })
       table.insert(chosen, { RewardType = door.Room.ChosenRewardType, ForceLootName = door.Room.ForceLootName })
     end
+    Night.cageRewards(g, run, room, door.Room)
   end
   return doors
 end
@@ -128,8 +137,12 @@ end
 -- CreateRoom(RoomData[map]), then the stock LeaveRoom.
 local function enter(map, opts)
   local status
-  if not (opts and opts.old) then status = Night.forEnter(g, g.CurrentRun, map) end
-  leaveRoom({ ObjectId = 600, Room = g.CreateRoom(g.RoomData[map]) })
+  if opts and opts.old then
+    leaveRoom({ ObjectId = 600, Room = g.CreateRoom(g.RoomData[map]) })
+    return
+  end
+  status = Night.forEnter(g, g.CurrentRun, map)
+  leaveRoom({ ObjectId = 600, Room = Night.doorRoom(g, map) })
   return status
 end
 
@@ -248,6 +261,7 @@ for _, preset in ipairs({ "P0", "P1", "P2" }) do
           #run.RoomHistory, tostring(run.RunDepthCache), tostring(run.BiomeDepthCache), tostring(run.EnteredBiomes),
           tostring(run.CurrentRoom.Encounter and run.CurrentRoom.Encounter.Name)))
         check(tostring(request.derived):match("^" .. want) ~= nil, label .. " night " .. want .. " (" .. tostring(request.derived) .. ")")
+        check(run.CurrentRoom.MaxCageRewards == nil or type(run.CurrentRoom.CageRewards) == "table", label .. " Fields room has its cage rewards")
         if want == "walked" then
           local first = g.RoomData[run.RoomHistory[1].Name]
           check(first.Starting and first.RoomSetName == "F", label .. " history starts at the F opening")

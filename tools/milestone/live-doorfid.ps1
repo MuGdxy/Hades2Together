@@ -58,7 +58,7 @@ function ExitAndRead([string]$Edge, [string]$From, [string]$PreText) {
     $v = Read-State @('map', 'CurrentRun.CurrentRoom.Encounter.Name', 'CurrentRun.CurrentRoom.Starting', 'CurrentRun.RoomHistory[1].Name',
         'CurrentRun.RunDepthCache', 'CurrentRun.BiomeDepthCache', 'CurrentRun.EnteredBiomes', 'GameState.UseRecord.ApolloUpgrade')
     $map = $v.map
-    $null = Trio @('wait', 'guests=' + $map, '--timeout', '60') -Soft
+    $null = Trio @('wait', "guests=$map", '--timeout', '60') -Soft
     $null = Trio @('wait', 'barrier=running', '--timeout', '30') -Soft
     Start-Sleep -Seconds 3   # the guests' view draws the new room's puppets (status every 0.2 s)
     $g = Guests
@@ -120,7 +120,7 @@ try {
         Record "doorfid-$edge" {
             Note "`n## $edge reset new $room --preset P2 -> stock door"
             $r = Trio @('reset', 'new', $room, '--preset', 'P2')
-            $null = Trio @('wait', 'guests=' + $room, '--timeout', '60')
+            $null = Trio @('wait', "guests=$room", '--timeout', '60')
             $reset = ServerFile 'dual-reset-status.txt'
             # CLI pre-state: the room's reward is an Apollo boon (D035: the CLI names the reward and clears the room).
             $null = Trio @('state', 'set', 'CurrentRun.CurrentRoom.ChosenRewardType=Boon', 'CurrentRun.CurrentRoom.ForceLootName=ApolloUpgrade')
