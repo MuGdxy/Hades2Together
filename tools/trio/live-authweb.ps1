@@ -50,7 +50,7 @@ function Until([scriptblock]$Test, [int]$Seconds = 25) {
     return $false
 }
 
-function Invoke-Http([string]$Method, [string]$Url, [string]$Body = $null, [hashtable]$Headers = @{}) {
+function Invoke-Http([string]$Method, [string]$Url, [object]$Body = $null, [hashtable]$Headers = @{}) {
     $req = [System.Net.HttpWebRequest]::Create($Url)
     $req.Method = $Method
     $req.Timeout = 10000
@@ -60,8 +60,8 @@ function Invoke-Http([string]$Method, [string]$Url, [string]$Body = $null, [hash
         elseif ($k -ieq 'Origin') { $req.Headers.Add('Origin', $Headers[$k]) }
         else { $req.Headers.Add($k, $Headers[$k]) }
     }
-    if ($null -ne $Body) {
-        $bytes = [Text.Encoding]::UTF8.GetBytes($Body)
+    if ($Method -ceq 'POST' -and $null -ne $Body) {
+        $bytes = [Text.Encoding]::UTF8.GetBytes([string]$Body)
         $req.ContentLength = $bytes.Length
         $s = $req.GetRequestStream()
         $s.Write($bytes, 0, $bytes.Length)
