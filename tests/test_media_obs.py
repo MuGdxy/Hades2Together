@@ -391,5 +391,37 @@ class BlackSpanTests(unittest.TestCase):
     def test_black_to_the_end(self):
         self.assertEqual(obs.black_spans([6.0, 0.0, 0.0]), [[1, 3]])
 
+
+class ReadyTests(unittest.TestCase):
+    """record start waits while OBS answers 207 NotReady (just launched), with a timeout."""
+
+    def setUp(self):
+        self.old_time = obs.time
+        import time as real_time
+        obs.time = type("T", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(real_time.time)})
+
+    def tearDown(self):
+        obs.time = self.old_time
+
+    def fake(self, replies):
+        class Fake:
+            def call(self, kind, data=None, allow_fail=False):
+                return replies.pop(0) if replies else {"outputActive": False}
+        return Fake()
+
+    def test_not_ready_then_ready(self):
+        replies = [{"_error": {"code": 207}}, {"_error": {"code": 207}}, {"outputActive": False}]
+        obs.wait_ready(self.fake(replies), 5)
+        self.assertEqual(replies, [])
+
+    def test_other_error_is_raised(self):
+        with self.assertRaisesRegex(obs.ObsError, "not ready .*: 600"):
+            obs.wait_ready(self.fake([{"_error": {"code": 600, "comment": "x"}}]), 5)
+
+    def test_timeout(self):
+        replies = [{"_error": {"code": 207}}] * 1000
+        with self.assertRaisesRegex(obs.ObsError, "not ready after 0 s: 207"):
+            obs.wait_ready(self.fake(list(replies)), 0)
+
 if __name__ == "__main__":
     unittest.main()

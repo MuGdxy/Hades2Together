@@ -533,6 +533,21 @@ def wait_obs(deadline_s: float = 60.0) -> Obs:
                    f"OBS windows: {'; '.join(titles) or 'none'}")
 
 
+def wait_ready(obs: "Obs", timeout_s: float = 30.0) -> None:
+    """obs-websocket answers the handshake before OBS can take requests: until then every request
+    returns 207 NotReady (down: record start right after a record stop that closed OBS). Poll a
+    cheap request until it is accepted; 207 past the timeout is an error."""
+    end = time.time() + timeout_s
+    while True:
+        reply = obs.call("GetRecordStatus", allow_fail=True)
+        error = reply.get("_error") if isinstance(reply, dict) else None
+        if not error:
+            return
+        if error.get("code") != 207 or time.time() >= end:
+            raise ObsError(f"OBS on port {OBS_PORT} is not ready after {timeout_s:.0f} s: {error.get('code')} {error.get('comment', '')}")
+        time.sleep(0.5)
+
+
 def close_obs(pid: int, timeout_s: float = 30.0) -> str:
     """Ask OBS to exit (WM_CLOSE to its top-level windows); kill only as a last resort."""
     proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -740,6 +755,7 @@ def cmd_start(args) -> dict:
         write_state(state_path, state)
         obs = wait_obs()
     try:
+        wait_ready(obs)
         check_h2t(obs)
         if obs.call("GetRecordStatus")["outputActive"]:
             raise ObsError("OBS is already recording")
