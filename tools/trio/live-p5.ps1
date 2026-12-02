@@ -33,8 +33,18 @@ function SharedRead([string]$Path) {
     throw "$Path stayed busy for 1 s"
 }
 function ServerStatus { SharedRead "$trioRoot\server\profile\Hades2Together\status.txt" }
-function Line([string]$Head) { return @((ServerStatus) -split "`n" | Where-Object { $_ -cmatch "\A$Head " })[0] }
-function Lines([string]$Head) { return @((ServerStatus) -split "`n" | Where-Object { $_ -cmatch "\A$Head " }) }
+# The game rewrites status.txt several times a second and a read can catch it
+# half written: a row that should be there is read again for up to 2 s.
+function Lines([string]$Head) {
+    $deadline = (Get-Date).AddSeconds(2)
+    do {
+        $rows = @((ServerStatus) -split "`n" | Where-Object { $_ -cmatch "\A$Head " })
+        if ($rows.Count) { return $rows }
+        Start-Sleep -Milliseconds 100
+    } while ((Get-Date) -lt $deadline)
+    return @()
+}
+function Line([string]$Head) { return @(Lines $Head)[0] }
 function Fingerprint { $t = SharedRead "$trioRoot\server\profile\Hades2Together\dual-fingerprint.txt"; return [ordered]@{ enemies = Field $t 'enemies'; room = Field $t 'room' } }
 function UseCount([string]$Object) {
     $path = "GameState.UseRecord.$Object"
