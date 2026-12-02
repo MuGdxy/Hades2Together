@@ -173,7 +173,7 @@ function Game:OwnConfigLine()
     tostring(s.v or "none"), tostring(s.appliedV or "none"), tostring(s.match or "none"), tostring(cfg.w or "none"),
     tostring(weapon or "none"), #traits > 0 and table.concat(traits, ",") or "none",
     #localTraits > 0 and table.concat(localTraits, ",") or "none",
-    #s.excluded > 0 and table.concat(s.excluded, ",") or "none", #dropped > 0 and table.concat(dropped, ",") or "none",
+    #s.excluded > 0 and (table.concat(s.excluded, ","):gsub("%s", "_")) or "none", #dropped > 0 and table.concat(dropped, ",") or "none",
     s.applied, s.checks, s.weapons, s.added, s.removed, s.failed, tostring(s.waiting or "none"):gsub("%s", "_"),
     #s.errors > 0 and table.concat(s.errors, ";") or "none")
 end
