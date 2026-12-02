@@ -28,14 +28,21 @@ function ServerFile([string]$Name) {
     $path = "$package\server\profile\Hades2Together\$Name"
     if (Test-Path -LiteralPath $path) { return ([IO.File]::ReadAllText($path)).Trim() } else { return '' }
 }
-# Puppets drawn by a guest's view (view-status.txt, config.diagnostics).
-function Puppets([string]$Guest) {
+# A guest's view as it draws it (view-status.txt, config.diagnostics; docs/testing.md rule 9):
+# puppets drawn, viewGuard errors (cumulative), own-seat error now and its threshold.
+function GuestView([string]$Guest) {
     $path = "$package\$Guest\profile\Hades2Together\view-status.txt"
     $text = if (Test-Path -LiteralPath $path) { [IO.File]::ReadAllText($path) } else { '' }
-    $line = @($text -split "`r?`n" | Where-Object { $_.StartsWith('puppets count=', [StringComparison]::Ordinal) })[0]
-    if ($line -and $line -cmatch 'count=([0-9]+)') { return [int]$Matches[1] }
-    return -1
+    $lines = @($text -split "`r?`n")
+    function Num([string]$Prefix, [string]$Name) {
+        $line = @($lines | Where-Object { $_.StartsWith($Prefix, [StringComparison]::Ordinal) })[0]
+        if ($line -and $line -cmatch "(?:\A| )$Name=(-?[0-9.]+)") { return [double]$Matches[1] }
+        return $null
+    }
+    return [ordered]@{ puppets = Num 'puppets count=' 'count'; errors = Num 'viewGuard ' 'errors'
+        errNow = Num 'ownSeat ' 'errNow'; threshold = Num 'ownSeat ' 'threshold' }
 }
+function Puppets([string]$Guest) { $p = (GuestView $Guest).puppets; if ($null -eq $p) { return -1 }; return [int]$p }
 
 # The reward on the floor taken by seat 1, the first offered boon chosen; exits unlock.
 function Claim {
@@ -56,6 +63,7 @@ function Claim {
 
 # The action: D039 exit vote through the stock door; then the post-state readback.
 function ExitAndRead([string]$Edge, [string]$From, [string]$PreText) {
+    $view0 = @{ guest1 = GuestView 'guest1'; guest2 = GuestView 'guest2' }
     $start = Trio @('exit', '1', 'start')
     $null = Trio @('exit', '2', 'confirm')
     $at = if ([string]$start.reply -cmatch ' at=([0-9.]+)') { $Matches[1] } else { throw "no at= in $($start.reply)" }
@@ -67,18 +75,30 @@ function ExitAndRead([string]$Edge, [string]$From, [string]$PreText) {
     $map = $v.map
     $null = Trio @('wait', "guests=$map", '--timeout', '60') -Soft
     $null = Trio @('wait', 'barrier=running', '--timeout', '30') -Soft
+    # Both seats at rest (own-seat error is measured at rest), then the view draws the new room.
+    $null = Trio @('wait', 'idle', '1', '--timeout', '30') -Soft
+    $null = Trio @('wait', 'idle', '2', '--timeout', '30') -Soft
     Start-Sleep -Seconds 3   # the guests' view draws the new room's puppets (status every 0.2 s)
     $g = Guests
     $p1, $p2 = (Puppets 'guest1'), (Puppets 'guest2')
+    $view = @{}; $viewText = @()
+    foreach ($guest in 'guest1', 'guest2') {
+        $v1 = GuestView $guest
+        $view[$guest] = [ordered]@{ errorsDelta = $v1.errors - $view0[$guest].errors; errNow = $v1.errNow; threshold = $v1.threshold }
+        $viewText += "$guest viewGuard+$($view[$guest].errorsDelta) ownErr=$($v1.errNow)/$($v1.threshold)"
+    }
+    $overThreshold = @('guest1', 'guest2' | Where-Object { $null -eq $view[$_].errNow -or $null -eq $view[$_].threshold -or $view[$_].errNow -gt $view[$_].threshold })
     $ok = @((Check ($null -ne $moved -and $map -cne $From) "$Edge server left $From for $map (no stock assert on the way)"),
         (Check ($v['CurrentRun.CurrentRoom.Encounter.Name'] -cne 'nil' -and $v['CurrentRun.CurrentRoom.Encounter.Name']) "$Edge encounter chosen by the stock LeaveRoom ($($v['CurrentRun.CurrentRoom.Encounter.Name']))"),
         (Check ($map -cnotmatch '\A(F|N)_Opening0[0-9]\z') "$Edge the door did not lead back to the night's opening ($map)"),
         (Check ($v['CurrentRun.RoomHistory[1].Name'] -cmatch '\AF_Opening0[0-9]\z') "$Edge the night starts at the F opening ($($v['CurrentRun.RoomHistory[1].Name']))"),
         (Check ($g.guest1 -cmatch "room=$map/$map" -and $g.guest2 -cmatch "room=$map/$map") "$Edge both guests followed into $map"),
-        (Check ($p1 -gt 0 -and $p2 -gt 0) "$Edge puppets drawn (guest1=$p1 guest2=$p2)")) -notcontains $false
+        (Check ($p1 -gt 0 -and $p2 -gt 0) "$Edge puppets drawn (guest1=$p1 guest2=$p2)"),
+        (Check ($view.guest1.errorsDelta -eq 0 -and $view.guest2.errorsDelta -eq 0) "$Edge guest views: no new viewGuard errors ($($viewText -join '; '))"),
+        (Check ($overThreshold.Count -eq 0) "$Edge own-seat error within threshold ($($viewText -join '; '))")) -notcontains $false
     Row $Edge $PreText 'trio exit 1 start; trio exit 2 confirm (D039 vote, stock door)' ("server map=$map encounter=$($v['CurrentRun.CurrentRoom.Encounter.Name']) " +
         "history[1]=$($v['CurrentRun.RoomHistory[1].Name']) depth=$($v['CurrentRun.RunDepthCache'])/$($v['CurrentRun.BiomeDepthCache']) EnteredBiomes=$($v['CurrentRun.EnteredBiomes']); " +
-        "G1 $($g.guest1) puppets=$p1; G2 $($g.guest2) puppets=$p2") $ok
+        "G1 $($g.guest1) puppets=$p1 $($viewText[0]); G2 $($g.guest2) puppets=$p2 $($viewText[1])") $ok
 }
 
 function Record([string]$Label, [scriptblock]$Body) {
