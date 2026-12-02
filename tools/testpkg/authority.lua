@@ -381,25 +381,37 @@ function Game:TestTrait(seat, op, name, rarity)
   return traitList(hero)
 end
 
+-- A trailing req=<token> (the trio control channel) is echoed at the end of the reply.
+local function request(words)
+  local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
+  local out = {}
+  for i = 1, req and #words - 1 or #words do out[i] = words[i] end
+  return out, req and (" req=" .. req) or ""
+end
+
 function Authority.weapon(console, words, handlers)
+  local tail
+  words, tail = request(words)
   local game, seat = handlers.game, tonumber(words[2])
-  if #words ~= 3 or not seat or not SeatConfig.validName(words[3]) then return "ERR usage: weapon <seat> <WeaponName>" end
-  if not Session.isAuthority(console.session) or not game then return "ERR weapon requires local authority" end
+  if #words ~= 3 or not seat or not SeatConfig.validName(words[3]) then return "ERR usage: weapon <seat> <WeaponName>" .. tail end
+  if not Session.isAuthority(console.session) or not game then return "ERR weapon requires local authority" .. tail end
   local ok, weapon, traits = pcall(game.TestWeapon, game, seat, words[3])
-  if not ok or not weapon then return "ERR weapon " .. tostring(traits or weapon):gsub("%s", "_") end
-  return ("OK weapon seat=%d weapon=%s traits=%s"):format(seat, weapon, traits)
+  if not ok or not weapon then return "ERR weapon " .. (tostring(traits or weapon):gsub("%s", "_")) .. tail end
+  return ("OK weapon seat=%d weapon=%s traits=%s%s"):format(seat, weapon, traits, tail)
 end
 
 function Authority.trait(console, words, handlers)
+  local tail
+  words, tail = request(words)
   local game, seat, op, name, rarity = handlers.game, tonumber(words[2]), words[3], words[4], words[5]
   if not seat or (op ~= "add" and op ~= "remove") or not SeatConfig.validName(name)
     or (rarity and (op ~= "add" or not SeatConfig.validName(rarity))) or #words > 5 then
-    return "ERR usage: trait <seat> add <TraitName> [Rarity] | remove <TraitName>"
+    return "ERR usage: trait <seat> add <TraitName> [Rarity] | remove <TraitName>" .. tail
   end
-  if not Session.isAuthority(console.session) or not game then return "ERR trait requires local authority" end
+  if not Session.isAuthority(console.session) or not game then return "ERR trait requires local authority" .. tail end
   local ok, weapon, traits = pcall(game.TestTrait, game, seat, op, name, rarity)
-  if not ok or not weapon then return "ERR trait " .. tostring(traits or weapon):gsub("%s", "_") end
-  return ("OK trait seat=%d %s %s weapon=%s traits=%s"):format(seat, op, name, weapon, traits)
+  if not ok or not weapon then return "ERR trait " .. (tostring(traits or weapon):gsub("%s", "_")) .. tail end
+  return ("OK trait seat=%d %s %s weapon=%s traits=%s%s"):format(seat, op, name, weapon, traits, tail)
 end
 
 -- Before each Game:Step: a queued enter starts, a running one is checked.

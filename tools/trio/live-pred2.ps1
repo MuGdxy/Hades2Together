@@ -63,6 +63,7 @@ function Readback([string]$Phase, [int]$Seat) {
         localTraits = $guest.ownConfig.localTraits; authorityTraits = $guest.ownConfig.traits; excluded = $guest.ownConfig.excluded
         setupDropped = $guest.ownConfig.setupDropped; configErrors = $guest.ownConfig.errors
         inputEdges = $server["inputEdges$Seat"]
+        raw = ((Get-Content -LiteralPath "$package\guest$Seat\profile\Hades2Together\view-status.txt") -match '\A(own|gate|viewLocal)')
     }
     $results[$Phase] = $row
     [IO.File]::WriteAllText("$Out\readback-$Phase.json", ($row | ConvertTo-Json -Depth 4))

@@ -67,14 +67,14 @@ function Own.resetStats(own, run)
   own.localLatency, own.ackLatency, own.authLatency = {}, {}, {}
   own.starts = {}
   -- Actions of this run (pred2 readback): weapon fires of the local hero
-  -- (deltas of the stock run's WeaponsFiredRecord) and of the seat's hero on
+  -- (engine OnWeaponFired, Game:LocalWeaponFires) and of the seat's hero on
   -- the authority (snap2 act ph = fire, one per (w, t0)); snaps = new
   -- snapshots seen.
   own.localFires, own.authFires, own.authFireSeen, own.snapsSeen = {}, {}, {}, 0
 end
 
--- Local weapon fires since the last call: record is the local run's stock
--- WeaponsFiredRecord (Game:LocalWeaponFires, called by client/guest.lua).
+-- Local weapon fires since the last call: record holds the local hero's
+-- cumulative fires by weapon (Game:LocalWeaponFires, called by client/guest.lua).
 function Own.localActions(own, record)
   if type(record) ~= "table" then return end
   local seen = own.firedSeen or {}

@@ -41,11 +41,28 @@ function Game:LocalHeroFacing()
   return Aim.facing(rom.game, self:HeroId())
 end
 
--- The local run's stock fire counts by weapon (CombatLogic.lua:3196), for
--- the own seat's action readback (Own.localActions).
+-- The local hero's weapon fires by weapon name, for the own seat's action
+-- readback (Own.localActions): an engine OnWeaponFired trigger of its own,
+-- registered once per process (the stock handler, CombatLogic.lua:3142, can
+-- stop before it counts WeaponsFiredRecord on a guest). The counts live on
+-- the Game instance, which a hot reload keeps.
 function Game:LocalWeaponFires()
-  local run = rom.game.CurrentRun
-  return type(run) == "table" and run.WeaponsFiredRecord or nil
+  local g = rom.game
+  self.localFireCounts = self.localFireCounts or {}
+  if not self.localFireTrigger and type(g.OnWeaponFired) == "function" then
+    self.localFireTrigger = true
+    local game = self
+    g.OnWeaponFired({ function(args)
+      local run = rom.game.CurrentRun
+      local hero = type(run) == "table" and run.Hero or nil
+      local owner = type(args) == "table" and args.OwnerTable or nil
+      if type(hero) == "table" and type(owner) == "table" and (owner == hero or owner.ObjectId == hero.ObjectId)
+          and type(args.name) == "string" then
+        game.localFireCounts[args.name] = (game.localFireCounts[args.name] or 0) + 1
+      end
+    end })
+  end
+  return self.localFireCounts
 end
 
 -- Own seat HUD (client/own_seat.lua): shows the authority hud[seat] on the
