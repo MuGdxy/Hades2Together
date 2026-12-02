@@ -18,7 +18,6 @@ function Menu.new(session)
 end
 
 function Menu.publish(control, game, state)
-  local killAllLine = Bridge.killAllLine(game:KillAllReceipt())
   local claims = Bridge.claimLines(game:RoomRewards())
   local boundIds = {}
   local heroes = game:ReadHeroes(boundIds)
@@ -30,11 +29,14 @@ function Menu.publish(control, game, state)
     if control.results then
       report:write(table.concat(control.results, "\n") .. "\n")
     end
-    if killAllLine then report:write(killAllLine .. "\n") end
     report:write(("night=%s generation=%s room=%s roomGeneration=%s\n"):format(
       night.phase, night.generation or "none", night.room or "none", night.roomGeneration or "none"))
     report:write(night.roomId and ("room=%s id=%d\n"):format(night.room, night.roomId) or "room=unavailable\n")
     report:write(game:BodyReport() .. "\n")
+    -- Lines of an installed test package (D029: env kill-all and enter receipts).
+    if type(game.TestStatusLines) == "function" then
+      for _, line in ipairs(game:TestStatusLines()) do report:write(line .. "\n") end
+    end
     -- Room-entry barrier (D036): authority only.
     if Session.isAuthority(game.session) then report:write(game:RoomSyncLine() .. "\n") end
     -- Player connections (authority/server.lua Server:netLines).
@@ -69,7 +71,7 @@ function Menu.pump(control, game)
   local results = Bridge.sync(console, control.commandsPath, {
     input = function(playerId, state) return game:SubmitInput(tick, playerId, state) end,
     boon = function(seat, room, reward, round, choice) return game:ClaimBoon(seat, room, reward, round, choice) end,
-    killAll = function() return game:KillAll() end,
+    game = game,
     command = function(words)
       if words[1] == "exit" then return game:ExitVoteCommand(words) end
       if words[1] == "seatctx" then return game:SeatContextCommand(words) end
@@ -80,12 +82,6 @@ function Menu.pump(control, game)
     control.results = results
   end
   local now = os.clock()
-  game:CheckEnter(now)
-  if console.enterMap then
-    if game:Enter(console.enterMap, now) then
-      console.enterMap = nil
-    end
-  end
   local dt = 0
   if control.lastClock then
     dt = now - control.lastClock

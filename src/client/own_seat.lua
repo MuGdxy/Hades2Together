@@ -14,9 +14,9 @@
 --   is open, local control is blocked (stock AddInputBlock) and the hero is put
 --   on the authority position of every new snapshot; released when both end.
 -- * HUD: the local hero's Health/MaxHealth/Mana/MaxMana show hud[seat].
--- * CLI: a command file holds a script of input segments; the same sample is
---   submitted to the local stock pad sampler (hack/host_input.lua) and sent to
---   the authority with its seq.
+-- * CLI (test package, test/own_input.lua): a script of input segments; the
+--   same sample is submitted to the local stock pad sampler
+--   (hack/host_input.lua) and sent to the authority with its seq.
 --
 -- The functions without `g` are pure and tested offline (tests/own_seat.lua).
 
@@ -241,81 +241,6 @@ end
 function Own.hudValues(hud)
   if type(hud) ~= "table" or not finite(hud.hp) or not finite(hud.mhp) then return nil end
   return { hp = hud.hp, mhp = hud.mhp, mp = finite(hud.mp) and hud.mp or 0, mmp = finite(hud.mmp) and hud.mmp or 0 }
-end
-
------------------------------------------------------------------ CLI input ----
--- Command file (<USERPROFILE>\Hades2Together\own-input.txt, written by
--- `h2t.ps1 view input|script`): first line `<id>`, then one segment per line
--- `<moveX> <moveY> <buttons> <seconds> [<aimDegrees>]` (the aim: D044,
--- hack/aim.lua, stock angle frame). A new id replaces the running script;
--- `<id>` alone (no segments) stops it.
-function Own.parseCommand(text)
-  if type(text) ~= "string" then return nil end
-  local lines = {}
-  for line in text:gmatch("[^\r\n]+") do
-    if line:match("%S") then lines[#lines + 1] = line end
-  end
-  local id = tonumber(lines[1] and lines[1]:match("^%s*(%d+)%s*$"))
-  if not id then return nil end
-  local segments = {}
-  for i = 2, #lines do
-    local x, y, b, s, a = lines[i]:match("^%s*(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s*(%S*)%s*$")
-    x, y, b, s = tonumber(x), tonumber(y), tonumber(b), tonumber(s)
-    local aimX, aimY = 0, 0
-    if a and a ~= "" then aimX, aimY = Aim.axes(tonumber(a)) end
-    if not (x and y and b and s and aimX) or math.abs(x) > 1 or math.abs(y) > 1 or s < 0 or s > 600
-        or b < 0 or b ~= math.floor(b) or (b > 3 and b ~= 16) then
-      return nil, "bad segment line " .. i
-    end
-    segments[#segments + 1] = { moveX = x, moveY = y, buttons = b, seconds = s, aimX = aimX, aimY = aimY }
-  end
-  return { id = id, segments = segments }
-end
-
--- Reads the command file at most every 0.1 s; starts a script with a new id.
-function Own.poll(own, now, path)
-  if now < (own.nextPoll or 0) then return end
-  own.nextPoll = now + 0.1
-  local file = io.open(path, "rb")
-  if not file then return end
-  local text = file:read("*a")
-  file:close()
-  local command, err = Own.parseCommand(text)
-  if not command then
-    own.commandError = err
-    return
-  end
-  if command.id == own.commandId then return end
-  own.commandError = nil
-  Own.start(own, command, now)
-  return true
-end
-
-function Own.start(own, command, now)
-  own.commandId = command.id
-  own.segments, own.segment, own.segmentAt = command.segments, 1, now
-  if #command.segments == 0 then own.segments = nil end
-  Own.resetStats(own, command.id)
-  own.lastInputAt, own.scriptStart = now, now
-end
-
--- The scripted sample for now, or nil once the script is over (then once a
--- neutral sample so the authority and the local pad release).
-function Own.sample(own, now)
-  local segments = own.segments
-  if not segments then return nil end
-  local seg = segments[own.segment]
-  while seg and now - own.segmentAt >= seg.seconds do
-    own.segmentAt = own.segmentAt + seg.seconds
-    own.segment = own.segment + 1
-    seg = segments[own.segment]
-    own.segmentStarted = nil
-  end
-  if not seg then
-    own.segments, own.scriptEnd = nil, now
-    return { moveX = 0, moveY = 0, buttons = 0 }, true
-  end
-  return seg
 end
 
 ---------------------------------------------------------------- engine side ----

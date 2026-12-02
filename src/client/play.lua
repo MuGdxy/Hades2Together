@@ -41,7 +41,8 @@ function Play:step(game, menuOpen)
       -- A missing local hero/control reader releases the last held sample.
       local state, unavailable
       local own = self.own
-      local scripted = own and self:ownSample(now, menuOpen)
+      -- A test package's CLI script sample (D029, Play.scriptSample), else the local controls.
+      local scripted = own and self.scriptSample and self:scriptSample(now, menuOpen)
       if scripted then
         state = scripted
       elseif not menuOpen then
@@ -68,17 +69,6 @@ function Play:step(game, menuOpen)
     self.connection, self.retryAt, self.sentSeq = "retrying", now + 1, 0
     if failure ~= "closed" or not self.reason then self.reason = failure end
   end
-end
-
--- Guest view: the CLI script sample for this step (nil: the local controls).
--- The same sample goes to the local stock pad sampler (Game:SubmitLocalPad)
--- and, with its seq, to the authority.
-function Play:ownSample(now, menuOpen)
-  local own = self.own
-  Own.poll(own, now, (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\own-input.txt")
-  local sample = Own.sample(own, now)
-  if sample and menuOpen then sample = { moveX = 0, moveY = 0, buttons = 0 } end
-  return sample
 end
 
 function Play:ownSent(game, now, state, scripted)

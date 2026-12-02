@@ -51,15 +51,13 @@ local function candidateRuntime()
   local required = {
     ["hack/menu.lua"] = { "new", "pump", "publish" },
     ["hack/nameplates.lua"] = { "update", "write" },
-    ["hack/game.lua"] = { "new", "Install", "OnMap", "CheckEnter",
-      "Enter", "PushInput", "SubmitInput", "UpdateInputOwner", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
+    ["hack/game.lua"] = { "new", "Install", "OnMap", "PushInput", "SubmitInput", "UpdateInputOwner", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
       "NightStatus",
       "SelectBoon", "GrantGuestBoon", "ClaimGuestBoon", "ClaimBoon", "ObserveTraitGrant", "ApplyGuestSplash",
-      "KillAll", "KillAllReceipt",
       "RewardCommand", "ObserveHeroSetup", "InstallHubObserver", "GuestCombatRun",
       -- Called by the wrappers the stock globals keep across a reload.
       "InstallPrimaryDown", "ObservePrimaryDown" },
-    ["dev/bridge.lua"] = { "controlRoot", "sync", "statusText", "claimLines", "actorLine", "killAllLine" },
+    ["dev/bridge.lua"] = { "controlRoot", "sync", "statusText", "claimLines", "actorLine" },
     ["dev/console.lua"] = { "new", "execute" },
     ["protocol/session.lua"] = { "new", "join", "count", "drop", "isAuthority" },
   }
@@ -102,6 +100,13 @@ local function candidateRuntime()
       assert(type(candidate.Server.live) == "function" and type(candidate.Server.step) == "function",
         "authority/server.lua is missing live or step")
     end
+  end
+  -- The test package (D029, docs/testing.md): only a staged test plugin has
+  -- test/ and config.testPackage; it extends the candidate's modules.
+  if config.testPackage then
+    candidate.TestPackage = env.import("test/init.lua")
+    assert(type(candidate.TestPackage.install) == "function", "test/init.lua is missing install")
+    candidate.TestPackage.install(candidate)
   end
   return candidate
 end

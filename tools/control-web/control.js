@@ -38,7 +38,7 @@ function readStatus(status) {
   const map = body.match(/(?:^| )map=(\S+)/)?.[1];
   const committedRoom = fields(lines.find((line) => line.startsWith("room=")) || "");
   const night = fields(lines.find((line) => line.startsWith("night=")) || "");
-  const hostStatus = body.match(/\bhostInput=(.*?)(?= appliedSeq=| enter=| map=| \d+:|$)/)?.[1];
+  const hostStatus = body.match(/\bhostInput=(.*?)(?= appliedSeq=| map=| \d+:|$)/)?.[1];
   const guests = players.map((player) => {
     const prefix = " " + player.seat + ":" + player.name + ":";
     const start = body.indexOf(prefix);
@@ -79,7 +79,7 @@ function readStatus(status) {
       !/^OK (role=|none$|\d+:)/.test(line)).map((line) => line.replace(
       /^claim reward=(\d+) kind=(\S+) seat=(\d+) state=consumed choice=(.+)$/,
       "席 $3 已领取 $4（$2，奖励 $1）")).concat(
-      [...body.matchAll(/ (enter)=(.*?)(?= enter=| map=| \d+:|$)/g)].map(([, key, result]) => key + "=" + result)),
+      lines.filter((line) => line.startsWith("enter="))),
     queued: lines.some((line) => line.startsWith("queue=")) };
 }
 

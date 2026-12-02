@@ -18,14 +18,6 @@ function Bridge.applyLines(console, lines, handlers)
   return results
 end
 
-function Bridge.killAllLine(receipt)
-  if not receipt then return end
-  return string.format("%s env kill-all request=%d state=%s room=%s targets=%d completed=%d skipped=%d pending=%d failed=%d canceled=%d%s",
-    receipt.state == "failed" and "ERR" or "OK", receipt.id, receipt.state, receipt.room,
-    receipt.total, receipt.completed, receipt.skipped, receipt.pending, receipt.failed, receipt.canceled,
-    receipt.reason and (" reason=" .. receipt.reason) or "")
-end
-
 function Bridge.statusText(console)
   return Console.execute(console, "status") .. "\n" .. Console.execute(console, "players") .. "\n"
 end

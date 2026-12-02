@@ -1,3 +1,4 @@
+-- Test helper (D029: not part of the release mod).
 -- Two in-memory endpoints. What one sends, the other drains.
 -- TCP uses the same send/drain shape.
 

@@ -1,3 +1,4 @@
+-- Test helper (D029: not part of the release mod).
 local Transport = {}
 
 function Transport.check(impl)

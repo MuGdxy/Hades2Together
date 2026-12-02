@@ -1,5 +1,7 @@
+-- test/... is the test package (tools/testpkg, D029), staged next to src/.
 local function readSource(root, name)
-  local file = assert(io.open(root .. "/src/" .. name, "rb"))
+  local test = name:match("^test/(.*)$")
+  local file = assert(io.open(test and (root .. "/tools/testpkg/" .. test) or (root .. "/src/" .. name), "rb"))
   local source = assert(file:read("*a"))
   file:close()
   return source
@@ -9,7 +11,9 @@ local function mockLoader(root)
   local mock = { edits = {}, frames = {}, imports = {}, maps = {}, warnings = {},
     info = {}, polls = 0, clock = 0, entered = {}, inputs = {}, forbiddenCalls = {},
     locations = {}, threads = {}, allowSave = false }
+  -- A staged test plugin (tools/dual/plugin.ps1): the test package is installed.
   mock.edits["config.lua"] = readSource(root, "config.lua"):gsub("playerPort = 27780", "playerPort = false")
+    :gsub("enabled = true,", "enabled = true, testPackage = true,")
   local controlPath = "mock-home\\Hades2Together\\"
   local commandsPath = controlPath .. "commands.txt"
   local statusPath = controlPath .. "status.txt"
@@ -619,7 +623,7 @@ return function(root, test, eq, viewport)
     eq(#mod.threads, 1)
     assert(coroutine.resume(mod.threads[1]))
     local ready = mod:poll(2)
-    assert(ready:find("hero=99:x=12:y=34 enter=ready F_Test", 1, true), ready)
+    assert(ready:find("hero=99:x=12:y=34", 1, true) and ready:find("enter=ready F_Test", 1, true), ready)
     eq(#mod.entered, 1)
   end)
 

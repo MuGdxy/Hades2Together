@@ -1,0 +1,337 @@
+-- Test package (D029; installed by tools/dual/plugin.ps1 as test/authority.lua,
+-- never part of the release mod): authority pre-state commands for tests.
+--   env kill-all   the stock Kill of every hostile of the loaded room (D035)
+--   enter <map>    direct load of F_Test or F_Combat01 into a process without
+--                  a run (/AllowSaveLoad=false)
+-- The console and control page keep the same commands (D037); test/init.lua
+-- registers them and adds these methods to Game.
+
+local Session = import("protocol/session.lua")
+local Messages = import("protocol/messages.lua")
+local GuestInput = import("hack/guest_input.lua")
+
+local Authority = {}
+local Game = {}
+Authority.methods = Game
+
+local TEST_MAPS = { F_Test = true, F_Combat01 = true }
+local MAIN_HUB = "Hub_Main"
+local ENTER_TIMEOUT = 20
+
+local function gameCall(name, args)
+  local fn = rom and rom.game[name]
+  if type(fn) ~= "function" then return nil end
+  return pcall(fn, args)
+end
+
+local function stockName(value)
+  return type(value) == "string" and #value > 0 and #value <= 128 and not value:find("%c")
+end
+
+local function stockId(value)
+  return Messages.validTick(value) and value > 0
+end
+
+local function activeEnemy(activeEnemies, id)
+  local unit = activeEnemies[id]
+  if type(unit) == "table" and unit.ObjectId == id and not unit.IsDead then return unit end
+end
+
+local function killRoom(self)
+  local g = rom.game
+  local room = self:ActiveRoom(g)
+  local load = room and self:LoadedRoom(room)
+  local run = g.CurrentRun
+  local hero = run and run.Hero
+  if not load or room.Leaving or load.mapState.HandlingDeath or self.enterRequest
+    or (g.CurrentHubRoom or run.CurrentRoom) ~= room or not stockName(room.Name)
+    or type(room.Kills) ~= "table" or type(room.ActiveEncounters) ~= "table"
+    or type(g.ActiveEnemies) ~= "table" or type(g.MapState) ~= "table"
+    or type(hero) ~= "table" or not stockId(hero.ObjectId) then return end
+  return { load = load, run = run, hero = hero, heroId = hero.ObjectId, map = g.MapState, enemies = g.ActiveEnemies,
+    attacker = hero, attackerId = hero.ObjectId }, room
+end
+
+local function killWorld(self)
+  local world, room = killRoom(self)
+  if not world then return end
+  local ok, alive = gameCall("IsAlive", { Id = world.heroId })
+  if ok and alive == true and self:PrimaryAlive(room, world.hero) then return world end
+end
+
+local function sameKillRoom(self, world)
+  local g = rom.game
+  local load, room = world.load, world.load.room
+  return self.roomLoad == load and self.map == load.name and not self.enterRequest
+    and g.CurrentRun == world.run and world.run.Hero == world.hero and world.hero.ObjectId == world.heroId
+    and (room.Name == MAIN_HUB or not world.hero.IsDead)
+    and (g.CurrentHubRoom or world.run.CurrentRoom) == room and not room.Leaving
+    and g.SessionState and g.SessionState.MapLoads == load.generation
+    and g.SessionMapState == load.mapState and load.mapState.DeferredObstacleInitializationFinished == true
+    and not load.mapState.HandlingDeath and g.MapState == world.map and g.ActiveEnemies == world.enemies
+end
+
+local function groupIds(name)
+  local ok, ids = gameCall("GetIds", { Name = name })
+  if not ok or type(ids) ~= "table" then return end
+  local members = {}
+  for _, id in ipairs(ids) do
+    if stockId(id) then members[id] = true end
+  end
+  return members
+end
+
+local function killTarget(self, world, id, unit, stockBoss)
+  if not unit or unit == world.hero or id == world.heroId or unit.Charmed or unit.AlwaysTraitor
+    or unit.TrainingTarget or not stockName(unit.Name) or unit.Name:match("^NPC_") then return false end
+  for _, group in ipairs(unit.Groups or {}) do
+    if group == "HeroTeam" or group == "NPCs" and not stockBoss or group == "Summons" then return false end
+  end
+  local states = GuestInput.states(self)
+  for _, seat in ipairs(GuestInput.seats(self.hostSeat, self.session.slots, states)) do
+    local state = states[seat]
+    if state and state.room == world.load.room and state.load == world.load.generation
+      and (state.id == id or state.actor == unit) then return false end
+    local guest = GuestInput.actor(rom.data, seat)
+    if guest and guest.load == world.load.generation and (guest.id == id or guest.actor == unit) then return false end
+  end
+  local args = { Id = id }
+  local existsRead, exists = gameCall("IdExists", args)
+  if not existsRead or type(exists) ~= "boolean" then return nil, "cannot read enemy existence" end
+  if not exists then return false end
+  local nameRead, name = gameCall("GetName", args)
+  local aliveRead, alive = gameCall("IsAlive", args)
+  local charmRead, charmed = gameCall("IsCharmed", args)
+  if not nameRead or not stockName(name) or not aliveRead or type(alive) ~= "boolean"
+    or not charmRead or type(charmed) ~= "boolean" then return nil, "cannot verify live enemy identity or allegiance" end
+  return name == unit.Name and alive and not charmed
+end
+
+local function settleKill(request, outcome, reason)
+  if request.pending == 0 then return end
+  request.pending = request.pending - 1
+  request[outcome] = request[outcome] + 1
+  request.reason = request.reason or reason
+end
+
+local function killTargets(self, world)
+  local members, heroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
+  if not members or not heroes then return nil, "cannot read EnemyTeam or HeroTeam" end
+  local targets = {}
+  for id in pairs(members) do
+    local unit = not heroes[id] and activeEnemy(world.enemies, id)
+    local eligible, reason = killTarget(self, world, id, unit, false)
+    if eligible == nil then return nil, reason .. " id=" .. id end
+    if eligible then targets[#targets + 1] = { id = id, unit = unit } end
+  end
+  table.sort(targets, function(a, b) return a.id < b.id end)
+  return targets
+end
+
+function Game:KillAll()
+  if not self.session or not Session.isAuthority(self.session) then return nil, "requires local authority" end
+  local prior = self:KillAllReceipt()
+  if prior and prior.pending > 0 then return nil, "request=" .. prior.id .. " still scheduled" end
+  local g = rom.game
+  local schedule, kill = g.thread, g.Kill
+  if type(schedule) ~= "function" or type(kill) ~= "function" then return nil, "stock Kill or scheduler unavailable" end
+  local world = killWorld(self)
+  if not world then return nil, "wait for a loaded room and live hero" end
+  local targets, reason = killTargets(self, world)
+  if not targets then return nil, reason end
+  local request = { id = prior and prior.id + 1 or 1, room = world.load.name,
+    total = #targets, pending = #targets, completed = 0, skipped = 0, failed = 0, canceled = 0, world = world }
+  self.killAllRequest = request
+
+  -- Stock thread starts immediately and retains a coroutine when Kill yields.
+  -- Schedule from the fixed snapshot because even its first resume can change ActiveEnemies.
+  for _, target in ipairs(targets) do
+    local ok = pcall(schedule, function()
+      if request.pending == 0 then return end
+      if not sameKillRoom(self, world) then
+        settleKill(request, "canceled", "room changed or became unavailable")
+        return
+      end
+      local team, currentHeroes = groupIds("EnemyTeam"), groupIds("HeroTeam")
+      if not team or not currentHeroes then
+        settleKill(request, "failed", "cannot re-read EnemyTeam or HeroTeam")
+        return
+      end
+      if not team[target.id] or currentHeroes[target.id] or activeEnemy(world.enemies, target.id) ~= target.unit then
+        settleKill(request, "skipped")
+        return
+      end
+      local eligible, reason = killTarget(self, world, target.id, target.unit, false)
+      if eligible == nil then
+        settleKill(request, "failed", reason .. " id=" .. target.id)
+        return
+      end
+      if not eligible then
+        settleKill(request, "skipped")
+        return
+      end
+      -- Preserve the stock victim's presentation identity and body-retention flag.
+      local returned, err = pcall(kill, target.unit, { triggeredById = target.id, SkipDestroy = target.unit.SkipDestroy })
+      -- A receipt can retire this scope while a suspended stock call drains.
+      if request.pending == 0 then return end
+      if returned then
+        settleKill(request, "completed")
+      else
+        local detail = tostring(err):gsub("%c", " "):sub(1, 200)
+        settleKill(request, "failed", "stock Kill failed id=" .. target.id .. " " .. detail)
+      end
+    end)
+    if not ok then settleKill(request, "failed", "stock scheduler failed id=" .. target.id) end
+  end
+  return request.id
+end
+
+function Game:KillAllReceipt()
+  local request = self.killAllRequest
+  if not request then return end
+  if request.pending > 0 and not sameKillRoom(self, request.world) then
+    request.canceled = request.canceled + request.pending
+    request.pending = 0
+    request.reason = request.reason or "room changed before stock Kill returned"
+  end
+  if request.pending == 0 then request.world = nil end
+  local state = "completed"
+  if request.pending > 0 then
+    state = "scheduled"
+  elseif request.failed + request.canceled > 0 then
+    state = "failed"
+  elseif request.total == 0 then
+    state = "empty"
+  end
+  return { id = request.id, room = request.room, total = request.total, pending = request.pending,
+    completed = request.completed, skipped = request.skipped, failed = request.failed, canceled = request.canceled,
+    reason = request.reason, state = state }
+end
+
+
+function Game:FinishEnter(result)
+  self.enterRequest = nil
+  self.enterResult = result
+end
+
+function Game:CheckEnter(now)
+  local request = self.enterRequest
+  if not request then
+    return
+  end
+  if request.error then
+    self:FinishEnter("failed " .. request.error .. "; restart the game if the room did not finish loading")
+  elseif request.done and self:IsRoomReady(request.map) then
+    self:FinishEnter("ready " .. request.map)
+  elseif now >= request.deadline and not request.timedOut then
+    -- The engine may still own a suspended LoadMap coroutine.
+    request.timedOut = true
+    self.enterResult = "failed " .. request.map .. " did not finish loading; restart with /AllowSaveLoad=false"
+  end
+end
+
+function Game:IsRoomReady(mapName)
+  local room = self:ActiveRoom(rom.game)
+  if not room or room.Name ~= mapName or room.Leaving
+    or (self.map and not self:LoadedRoom(room)) then return false end
+  local hero = self:HeroId()
+  return stockId(hero) and self:location(hero) ~= nil
+end
+
+function Game:Enter(mapName, now)
+  if not TEST_MAPS[mapName] then
+    self.enterResult = "failed unsupported map " .. tostring(mapName) .. "; use enter F_Test or enter F_Combat01"
+    return true
+  end
+  if self.enterRequest then
+    return true
+  end
+  local g = rom.game
+  if type(g.LoadMap) ~= "function" or type(g.thread) ~= "function"
+      or type(g.StartNewGame) ~= "function" or type(g.RoomData) ~= "table" then
+    self.enterResult = "waiting for game scripts"
+    return false
+  end
+  local room = g.RoomData[mapName]
+  local saveOptionRead, allowSave = gameCall("GetConfigOptionValue", { Name = "AllowSaveLoad" })
+  local mapPath = rom.paths.Content() .. "/Maps/" .. mapName .. ".map_text"
+  local mapFile = io.open(mapPath, "rb")
+  if mapFile then
+    mapFile:close()
+  end
+  if not room or room.GameStart or not mapFile then
+    self.enterResult = "failed " .. mapName .. " is unavailable for direct load; use packaged F_Combat01"
+  elseif not saveOptionRead or allowSave ~= false then
+    self.enterResult = "failed restart with /AllowSaveLoad=false"
+  elseif self:IsRoomReady(mapName) then
+    self.enterResult = "ready " .. mapName
+  elseif g.GameState ~= nil or g.CurrentRun ~= nil then
+    self.enterResult = "failed a run is already active; restart with /AllowSaveLoad=false"
+  else
+    local request = { map = mapName, deadline = now + ENTER_TIMEOUT }
+    self.enterRequest = request
+    self.enterResult = "loading " .. mapName
+    local ok, err = pcall(g.thread, function()
+      -- RoomLogic's direct-load path creates a fresh run during PreThingCreation.
+      -- LoadMap yields twice, so use the game's coroutine scheduler.
+      local loaded, loadError = pcall(g.LoadMap, { Name = mapName })
+      if not loaded then
+        request.error = tostring(loadError)
+        gameCall("RemoveInputBlock", { Name = "LoadMap" })
+      end
+      request.done = loaded
+    end)
+    if not ok then
+      request.error = tostring(err)
+    end
+    self:CheckEnter(now)
+  end
+  return true
+end
+
+
+-- Status lines for status.txt (hack/menu.lua writes every Game:TestStatusLines line).
+function Game:TestStatusLines()
+  local lines = {}
+  local receipt = self:KillAllReceipt()
+  if receipt then
+    lines[#lines + 1] = string.format("%s env kill-all request=%d state=%s room=%s targets=%d completed=%d skipped=%d pending=%d failed=%d canceled=%d%s",
+      receipt.state == "failed" and "ERR" or "OK", receipt.id, receipt.state, receipt.room,
+      receipt.total, receipt.completed, receipt.skipped, receipt.pending, receipt.failed, receipt.canceled,
+      receipt.reason and (" reason=" .. receipt.reason) or "")
+  end
+  if self.enterResult then
+    local readyMap = self.enterResult:match("^ready (%S+)$")
+    if not readyMap or self:IsRoomReady(readyMap) then
+      lines[#lines + 1] = "enter=" .. self.enterResult:gsub("%c+", " ")
+    end
+  end
+  return lines
+end
+
+-- Console: env kill-all | enter [map] (the same lines as before D029).
+function Authority.env(console, words, handlers)
+  if #words ~= 2 or words[2] ~= "kill-all" then return "ERR usage: env kill-all" end
+  local game = handlers.game
+  if not Session.isAuthority(console.session) or not game then return "ERR env kill-all requires local authority" end
+  local request, reason = game:KillAll()
+  if not request then return "ERR env kill-all " .. reason end
+  return "OK env kill-all accepted request=" .. request
+end
+
+function Authority.enter(console, words, handlers)
+  local mapName = words[2] or "F_Test"
+  if #words > 2 or not mapName:match("^[%w_]+$") then
+    return "ERR bad map; use enter F_Test"
+  end
+  if handlers.game then handlers.game.enterMap = mapName end
+  return "OK enter " .. mapName
+end
+
+-- Before each Game:Step: a queued enter starts, a running one is checked.
+function Game:UpdateEnter(now)
+  self:CheckEnter(now)
+  if self.enterMap and self:Enter(self.enterMap, now) then self.enterMap = nil end
+end
+
+return Authority

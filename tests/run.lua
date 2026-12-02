@@ -58,8 +58,8 @@ local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local Codec = import("protocol/codec.lua")
 local Game = import("hack/game.lua").new()
-local Loopback = import("net/loopback.lua")
-local Transport = import("net/transport.lua")
+local Loopback = dofile(root .. "/tests/lib/loopback.lua")
+local Transport = dofile(root .. "/tests/lib/transport.lua")
 local Input = import("client/input.lua")
 local Console = import("dev/console.lua")
 local Bridge = import("dev/bridge.lua")
@@ -140,11 +140,17 @@ test("dev console keeps an offline player's seat for their name", function()
   eq(session.slots[2], original)
   eq(session.slots[2].connectionGeneration, 2)
   eq(Console.execute(console, "player remove 9"), "ERR not found")
-  eq(Console.execute(console, "enter"), "OK enter F_Test")
-  eq(console.enterMap, "F_Test")
-  eq(Console.execute(console, "enter F_Combat01"), "OK enter F_Combat01")
+  -- enter is a test package command (D029): unknown to the release console.
+  eq(Console.execute(console, "enter"), "ERR unknown command")
+  local Authority = dofile(root .. "/tools/testpkg/authority.lua")
+  Console.extend("enter", Authority.enter)
+  local target = {}
+  eq(Console.execute(console, "enter", { game = target }), "OK enter F_Test")
+  eq(target.enterMap, "F_Test")
+  eq(Console.execute(console, "enter F_Combat01", { game = target }), "OK enter F_Combat01")
   eq(Console.execute(console, "enter Bad-Map"), "ERR bad map; use enter F_Test")
   eq(Console.execute(console, "enter F_Test extra"), "ERR bad map; use enter F_Test")
+  Console.extensions.enter = nil
   eq(Console.execute(console, "nope"), "ERR unknown command")
   local status = Console.execute(console, "status")
   eq(status:find("role=serve+play", 1, true) ~= nil, true)
@@ -256,6 +262,32 @@ test("rules modules do not touch the game", function()
   end
   if seen < 10 then
     error("expected to scan the src tree, saw " .. tostring(seen))
+  end
+end)
+
+-- D029: the release package (src/, thunderstore.toml) carries no test entry
+-- point; they live in the test package (tools/testpkg, staged as test/*.lua).
+test("the release package has no test package code", function()
+  local command
+  if package.config:sub(1, 1) == "\\" then
+    command = 'dir /s /b "' .. root .. '\\src\\*.lua"'
+  else
+    command = 'find "' .. root .. '/src" -name "*.lua"'
+  end
+  local pipe = assert(io.popen(command))
+  local listed = pipe:read("*a")
+  pipe:close()
+  local tokens = { "own-input.txt", "function Game:KillAll", "function Game:Enter", "F_Test", "inputs.txt",
+    "function Game:SubmitLocalPad", "observerSnapshots", "stageName" }
+  for path in listed:gmatch("[^\r\n]+") do
+    local relative = path:gsub("\\", "/"):match("src/(.+)$")
+    assert(not relative:match("^test/"), relative .. " belongs to the test package")
+    local file = assert(io.open(path, "rb"))
+    local source = file:read("*a")
+    file:close()
+    for _, token in ipairs(tokens) do
+      if source:find(token, 1, true) then error(relative .. " contains " .. token) end
+    end
   end
 end)
 

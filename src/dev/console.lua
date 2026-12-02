@@ -5,6 +5,15 @@ local Session = import("protocol/session.lua")
 
 local Console = {}
 
+-- Commands a package adds (the test package's env and enter, D029):
+-- head -> function(console, words, handlers) returning the reply line. A
+-- reload imports this module again, so the table starts empty each time.
+Console.extensions = {}
+
+function Console.extend(head, fn)
+  Console.extensions[head] = fn
+end
+
 local function tokens(line)
   local out = {}
   for word in line:gmatch("%S+") do
@@ -79,7 +88,8 @@ local function submitSample(words, submitInput, maxPlayers)
 end
 
 -- handlers (all optional): input(seat, sample), boon(seat, room, reward,
--- round, choice), killAll(), command(words) for reward/exit/seatctx.
+-- round, choice), command(words) for reward/exit/seatctx, game (the Game the
+-- control queue serves, for Console.extensions).
 function Console.execute(console, line, handlers)
   handlers = handlers or {}
   if type(line) ~= "string" then
@@ -99,7 +109,7 @@ function Console.execute(console, line, handlers)
 
   if head == "help" then
     return "OK commands: help | status | players | player add [name] | player remove <slot|name> | enter [map]"
-      .. " | env kill-all"
+      .. " | env kill-all (test package)"
       .. " | reward list <seat> | reward take <seat> <rewardId> | reward choose <seat> <option>"
       .. " | exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status"
       .. " | seatctx on|off|status|clear|integrity [seat] | seatctx representative lowest-live|<seat>"
@@ -109,14 +119,6 @@ function Console.execute(console, line, handlers)
 
   if head == "input" then
     return submitSample(words, handlers.input, Session.capacity(session))
-  end
-
-  if head == "env" then
-    if #words ~= 2 or words[2] ~= "kill-all" then return "ERR usage: env kill-all" end
-    if not Session.isAuthority(session) or not handlers.killAll then return "ERR env kill-all requires local authority" end
-    local request, reason = handlers.killAll()
-    if not request then return "ERR env kill-all " .. reason end
-    return "OK env kill-all accepted request=" .. request
   end
 
   if head == "reward" then
@@ -149,15 +151,6 @@ function Console.execute(console, line, handlers)
     local request = "boon seat=" .. seat .. " opportunity=" .. words[3] .. " option=" .. words[4]
     if not id then return "ERR " .. request .. " " .. tostring(reason) end
     return "OK " .. request .. " instance=" .. id
-  end
-
-  if head == "enter" then
-    local mapName = words[2] or "F_Test"
-    if #words > 2 or not mapName:match("^[%w_]+$") then
-      return "ERR bad map; use enter F_Test"
-    end
-    console.enterMap = mapName
-    return "OK enter " .. mapName
   end
 
   if head == "status" then
@@ -201,6 +194,8 @@ function Console.execute(console, line, handlers)
     return string.format("OK offline %d %s", slot, name)
   end
 
+  local extension = Console.extensions[head]
+  if extension then return extension(console, words, handlers) end
   return "ERR unknown command"
 end
 

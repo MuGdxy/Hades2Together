@@ -2,7 +2,7 @@ return function(test, eq)
   local Codec = import("protocol/codec.lua")
   local Messages = import("protocol/messages.lua")
   local Tcp = import("net/tcp.lua")
-  local Transport = import("net/transport.lua")
+  local Transport = dofile("tests/lib/transport.lua")
 
   local function stub()
     local socket = { incoming = "", sent = "", sendLimit = math.huge }

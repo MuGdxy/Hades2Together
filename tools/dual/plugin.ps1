@@ -29,7 +29,7 @@ function Get-DualPluginReplace([string]$Text, [string]$Pattern, [string]$Replace
 function Get-DualBuild([string]$Repo) {
     $commit = (& git -C $Repo rev-parse HEAD 2>$null)
     if (!$commit) { $commit = 'unknown' }
-    $dirty = (& git -C $Repo status --porcelain -- src tools/dual tools/milestone/state.lua tools/milestone/persist.lua tools/trace/view-probe.lua 2>$null)
+    $dirty = (& git -C $Repo status --porcelain -- src tools/dual tools/testpkg tools/milestone/state.lua tools/milestone/persist.lua tools/trace/view-probe.lua 2>$null)
     if ($dirty) { $commit = "$commit+dirty" }
     return $commit
 }
@@ -56,6 +56,12 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
         "config.playerPort = $port`nconfig.bindAddress = `"127.0.0.1`"`nconfig.serverAddress = `"127.0.0.1`"`nreturn config`n"
     # The authority accepts the seatless trace recorder (tools/trace).
     if ($authority) { $config = $config.Replace("return config`n", "config.allowWatch = true`nreturn config`n") }
+    # The test package (D029, tools/testpkg -> test/*.lua): env kill-all, enter and
+    # the own-input.txt CLI. The release mod (thunderstore.toml copies src/ only) has neither.
+    $config = $config.Replace("return config`n", "config.testPackage = true`nreturn config`n")
+    foreach ($file in Get-ChildItem -LiteralPath "$Repo/tools/testpkg" -Filter '*.lua' -File) {
+        $files["test/$($file.Name)"] = [IO.File]::ReadAllBytes($file.FullName)
+    }
     $settings = [ordered]@{}
     if ($spec.Config) { foreach ($key in $spec.Config.Keys) { $settings[$key] = $spec.Config[$key] } }
     if ($Overrides -and $authority) { foreach ($key in @($Overrides.Keys)) { $settings[$key] = $Overrides[$key] } }
