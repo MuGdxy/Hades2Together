@@ -132,6 +132,9 @@ exit 5
     $r = Invoke-Trio @('reload', '--owner', 'h12', '--expect', '10m')
     Check ((((Steps) -join ' | ') -cmatch 'record stop left \(stale\)') -and [bool](@($r.json.recovered) -cmatch '\Atake: record-stale: label=left')) "reload --owner take stops a stale recording ($(((Steps) -join ' | ')))"
     $null = Invoke-Trio @('release', '--owner', 'h12')
+    # The real stop path (not the fake one) needs the recorder at trio.ps1's script scope (live reclife run 1: "Invoke-RecordPython is not recognized").
+    $loaded = & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ". '$repo\tools\trio\trio.ps1'; function Probe { [bool](Get-Command Invoke-RecordPython -ErrorAction SilentlyContinue) }; Probe"
+    Check ("$loaded" -ceq 'True') "Invoke-RecordPython is visible to Stop-TrioRecording ($loaded)"
 } finally {
     Remove-Item -LiteralPath $store -Recurse -Force -ErrorAction SilentlyContinue
 }

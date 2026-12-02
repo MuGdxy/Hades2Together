@@ -9,6 +9,7 @@
 . "$PSScriptRoot/../dual/dual.ps1"
 . "$PSScriptRoot/lock.ps1"
 . "$PSScriptRoot/pool.ps1"
+. "$PSScriptRoot/../media/record.ps1"   # recording life (Stop-TrioRecording) needs it at script scope
 . "$PSScriptRoot/page.ps1"
 . "$PSScriptRoot/wait.ps1"
 . "$PSScriptRoot/state.ps1"
@@ -715,7 +716,6 @@ function Invoke-TrioResetRecovering($Info, [string]$Target, $Result, [string]$Wh
 # recording whose token is not the new holder's (record-stale, in recovered).
 # Per set: media\record-state.json (set 1) or record-state-<n>.json.
 function Get-TrioRecordState {
-    . "$PSScriptRoot/../media/record.ps1"
     $instance = Get-TrioPoolIndex (Get-TrioStore)
     if (!$instance) { $instance = 1 }
     return [ordered]@{ instance = $instance; path = Join-Path (Get-RecordStore) $(if ($instance -gt 1) { "record-state-$instance.json" } else { 'record-state.json' }) }
