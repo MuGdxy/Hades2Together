@@ -16,6 +16,43 @@ local perfectClear = arg[3] == "perfect-clear" or arg[3] == "perfect-clear-all"
 -- "challenge" / "challenge-all": an opened PerfectClear challenge switch (lead 1B).
 local challenge = arg[3] == "challenge" or arg[3] == "challenge-all"
 
+-- Hang dump (flaky, lead 2026-12-02): one run of "ApolloUpgrade first-run" hung
+-- once under a heavy parallel load and never again in 660 runs. If a run loops,
+-- this guard (protection only, 90 s; a run takes about 0.5 s) prints where it is
+-- (Lua traceback), the RNG seed and this process's hash order, then fails.
+-- A run blocked outside Lua (no instructions) is caught by tests/all.py instead.
+local hangGuard, hangSeed, hangStarted = tonumber(os.getenv("H2T_HANG_GUARD") or "") or 90, nil, os.time()
+local function hashOrder()
+  local keys = {}
+  for k in pairs({ ApolloUpgrade = 1, PoseidonUpgrade = 1, MaxHealthDrop = 1, StackUpgrade = 1, ApolloWeaponBoon = 1, ApolloSprintBoon = 1, ApolloManaBoon = 1 }) do
+    keys[#keys + 1] = k
+  end
+  return table.concat(keys, ",")
+end
+local rawSethook, rawCreate = debug.sethook, coroutine.create
+local hangEvery = 10000 -- instructions between two looks at the clock
+local function watch()
+  if os.time() - hangStarted < hangGuard then return end
+  io.stdout:write(("HANG reward_cli %s %s: running %d s; rng seed now %s; hash order %s\n%s\n"):format(
+    tostring(arg[2]), tostring(arg[3]), os.time() - hangStarted, tostring(hangSeed and hangSeed()), hashOrder(),
+    debug.traceback("hang guard", 2)))
+  io.stdout:flush()
+  os.exit(3)
+end
+-- Hooks are per coroutine, and retail setupDebugHooks (Main.lua 234-243) clears the
+-- caller's hook with debug.sethook() on every thread(): keep the guard on the main
+-- thread and on every coroutine (test only).
+debug.sethook = function(...)
+  if select("#", ...) == 0 then return rawSethook(watch, "", hangEvery) end
+  return rawSethook(...)
+end
+coroutine.create = function(fn)
+  local co = rawCreate(fn)
+  rawSethook(co, watch, "", hangEvery)
+  return co
+end
+rawSethook(watch, "", hangEvery)
+
 local function read(path)
   local file = assert(io.open(path, "rb"))
   local text = file:read("*a")
@@ -175,6 +212,7 @@ local spawnPoint = spawn("SpawnPoint")
 g.GetClosest = function() return spawnPoint end
 -- Deterministic engine RNG object (Lua's stock helpers call rng:Random(low, high)).
 local seed = pool == "PoseidonUpgrade" and 17 or 5
+hangSeed = function() return seed end
 local rng = { Random = function(_, low, high)
   seed = (seed * 48271) % 2147483647
   local n = (seed - 1) / 2147483646
@@ -259,6 +297,15 @@ local function advance(seconds)
     clock = clock + 0.05
     g.update(clock, clock)
   end
+end
+
+-- The room's one required object (the reward retail placed). Asserted to be
+-- the only one: with several, "the last pairs entry" would depend on hash order.
+local function onlyRequiredObject()
+  local found, count = nil, 0
+  for _, object in pairs(g.MapState.RoomRequiredObjects) do found, count = object, count + 1 end
+  assert(count == 1, "expected exactly one room required object, got " .. count)
+  return found
 end
 
 -- lead 1B: an opened PerfectClear challenge switch (retail HandleChallengeLoot)
@@ -414,8 +461,7 @@ if perfectClear then
   g.thread(g.SpawnPerfectClearRoomReward, encounter)
   advance(1)
   encounter.Completed = true
-  local reward
-  for _, object in pairs(g.MapState.RoomRequiredObjects) do reward = object end
+  local reward = onlyRequiredObject()
   local kindLines = table.concat(game:RewardKindLines(), "\n")
   print(kindLines)
   local function healsOf(unit)
@@ -512,8 +558,7 @@ advance(1)
 encounter.Completed = true
 
 -- ---- list / take / choose for the primary seat --------------------------------
-local reward
-for id, object in pairs(g.MapState.RoomRequiredObjects) do reward = object end
+local reward = onlyRequiredObject()
 assert(reward and reward.Name == pool, "stock SpawnRoomReward did not place " .. pool)
 local listed = cli("reward list 1")
 assert(listed:find("reward id=" .. reward.ObjectId .. " type=" .. (isBoon and "boon" or "consumable") .. " name=" .. pool, 1, true))

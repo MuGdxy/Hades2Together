@@ -10,16 +10,17 @@ $utf8 = New-Object Text.UTF8Encoding $false
 $lines = [IO.File]::ReadAllLines((Join-Path $Out 'live.md'), $utf8)
 $zh = @{ L1 = '克洛诺斯 1→2 换阶段：全员传送到新场地、全员无敌与冻结'; L2 = '波吕斐摩斯抓取席 2：只封席 2，席 1 照常移动'
     L3 = '赫卡忒变形席 2：变形只作用于席 2'; L4 = '雾发射器：任一席在雾内即可被打，全员离开才恢复无敌'
-    L5 = '克洛诺斯减速：两席都减速，访客本席预测按倍率推进'; L6 = '提丰假死：全员变形，任一席在圈内推进占点' }
+    L5 = '克洛诺斯减速：两席都减速，访客本席预测按倍率推进'; L6 = '提丰假死：全员变形，任一席在圈内推进占点'
+    D6 = '诊断：誓约提丰头的伤害——席 1、席 2、无攻击者倍率都是 1，命中护盾（克洛诺斯战旗）吃掉整次攻击' }
 $rows = @{}; $videos = [ordered]@{}
 foreach ($line in $lines) {
-    if ($line -cmatch '\A(ok   |\*\*FAIL\*\* )(L\d) (.*)\z') {
+    if ($line -cmatch '\A(ok   |\*\*FAIL\*\* )([LD]\d) (.*)\z') {
         $item = $Matches[2]; $ok = $Matches[1].StartsWith('ok'); $rest = $Matches[3]
         $what, $detail = $rest -split ' \| ', 2
         if (!$rows[$item]) { $rows[$item] = New-Object Collections.ArrayList }
         [void]$rows[$item].Add([ordered]@{ phase = $item; edge = "$item $what"; post = "$detail"; ok = $ok })
     }
-    if ($line -cmatch '"file":\s+"([^"]*/bossmp-(L\d)-[^"]*\.mp4)"') { $videos[$Matches[2]] = $Matches[1] }
+    if ($line -cmatch '"file":\s+"([^"]*/bossmp-([LD]\d)-[^"]*\.mp4)"') { $videos[$Matches[2]] = $Matches[1] }
 }
 $sha = (& git -C $Repo rev-parse --short HEAD)
 foreach ($item in $videos.Keys) {

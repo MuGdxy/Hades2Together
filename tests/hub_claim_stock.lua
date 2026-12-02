@@ -39,10 +39,20 @@ local function check(name, fn)
   if ok then passed = passed + 1; print("ok   " .. name) else failed = failed + 1; print("FAIL " .. name .. "\n" .. tostring(err)) end
 end
 
--- A seed and one of its outcomes from the retail garden data.
+-- A seed and one of its outcomes from the retail garden data: the first in
+-- sorted key order, so every run picks the same one (pairs order changes per
+-- process).
+local function sortedKeys(t)
+  local keys = {}
+  for k in pairs(t) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  return keys
+end
 local seedName, outcomeKey, outcome
-for name, seed in pairs(g.GardenData.Seeds) do
-  for key, o in pairs(seed.RandomOutcomes or {}) do
+for _, name in ipairs(sortedKeys(g.GardenData.Seeds)) do
+  local outcomes = g.GardenData.Seeds[name].RandomOutcomes or {}
+  for _, key in ipairs(sortedKeys(outcomes)) do
+    local o = outcomes[key]
     if o.AddResources and next(o.AddResources) then seedName, outcomeKey, outcome = name, key, o; break end
   end
   if seedName then break end

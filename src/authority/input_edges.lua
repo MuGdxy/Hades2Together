@@ -14,8 +14,14 @@
 -- * take: the sample to submit this step. Queued samples with the same
 --   buttons collapse to the newest (movement keeps flowing); a change of
 --   buttons waits until the native receipt shows the previous change was
---   sampled (WAIT seconds at most), so every state lasts at least one stock
---   batch;
+--   sampled, so every state lasts at least one stock batch. D079: the
+--   receipt is the only release; a wait longer than WAIT seconds is counted
+--   once (timeouts) and goes on (it never counts as sampled). The sampler's
+--   own reset is the other release (lead, flaky): a receipt that goes back
+--   (the native sampler restarted, e.g. a map change) or Edges.reset (the
+--   sampler rebuilt) means the new sampler has seen none of the queued
+--   intermediate states: they are dropped (expired edges), the newest sample
+--   stays, the wait ends, counted once in resets. No time criterion;
 -- * submitted: records the transition the caller just submitted.
 --
 -- Pure (tested in tests/input_edges.lua).
@@ -23,13 +29,13 @@
 local Actions = import("protocol/actions.lua")
 
 local Edges = {
-  WAIT = 0.5, -- seconds a transition waits for its receipt (the native lease)
+  WAIT = 0.5, -- seconds after which a transition still waiting for its receipt is counted (timeouts); it keeps waiting
   MAX_QUEUE = 64,
 }
 
 function Edges.stats()
   return { frames = 0, taps = 0, expanded = 0, collapsed = 0, submitted = 0, waits = 0, timeouts = 0,
-    dropped = 0, presses = 0, unsupported = {} }
+    resets = 0, expired = 0, dropped = 0, presses = 0, unsupported = {} }
 end
 
 function Edges.new(stats)
@@ -108,15 +114,38 @@ function Edges.push(e, frame, supported)
   end
 end
 
+-- The sampler was reset or rebuilt: the queued intermediate states (edges the
+-- old sampler never took) are expired; the newest sample stays and the wait
+-- for the old sampler's receipt ends. Counted once per reset.
+function Edges.reset(e)
+  local queue = e.queue
+  if #queue > 1 then
+    e.stats.expired = (e.stats.expired or 0) + #queue - 1
+    e.queue = { queue[#queue] }
+  end
+  e.wait = nil
+  e.stats.resets = (e.stats.resets or 0) + 1
+end
+
 -- The sample to submit now, or nil. applied: the native receipt (the
--- authority's own sequence) or nil when the seat has none.
+-- authority's own sequence) or nil when the seat has none. A receipt lower
+-- than the last one seen is the sampler's reset (Edges.reset).
 function Edges.take(e, applied, now)
+  if type(applied) == "number" then
+    if e.lastApplied ~= nil and applied < e.lastApplied then Edges.reset(e) end
+    e.lastApplied = applied
+  end
   local queue = e.queue
   if #queue == 0 then return nil end
   local wait = e.wait
   if wait then
-    if applied ~= nil and applied < wait.internal and now - wait.at < Edges.WAIT then
-      -- Still unsampled: only the same buttons may replace it.
+    if applied ~= nil and applied < wait.internal then
+      -- Still unsampled: only the same buttons may replace it. Past WAIT the
+      -- wait is reported once; only the receipt ends it.
+      if not wait.reported and now - wait.at >= Edges.WAIT then
+        wait.reported = true
+        e.stats.timeouts = e.stats.timeouts + 1
+      end
       local last
       while queue[1] and queue[1].buttons == e.emitted do
         if last then e.stats.collapsed = e.stats.collapsed + 1 end
@@ -125,7 +154,6 @@ function Edges.take(e, applied, now)
       if not last then e.stats.waits = e.stats.waits + 1 end
       return last
     end
-    if applied ~= nil and applied < wait.internal then e.stats.timeouts = e.stats.timeouts + 1 end
     e.wait = nil
   end
   local first = table.remove(queue, 1)
@@ -149,9 +177,9 @@ function Edges.line(seat, stats)
   local names = {}
   for name, n in pairs(stats.unsupported) do names[#names + 1] = name .. ":" .. n end
   table.sort(names)
-  return ("inputEdges seat=%d frames=%d taps=%d presses=%d expanded=%d collapsed=%d submitted=%d waits=%d timeouts=%d dropped=%d unsupported=%s"):format(
+  return ("inputEdges seat=%d frames=%d taps=%d presses=%d expanded=%d collapsed=%d submitted=%d waits=%d timeouts=%d resets=%d expired=%d dropped=%d unsupported=%s"):format(
     seat, stats.frames, stats.taps, stats.presses, stats.expanded, stats.collapsed, stats.submitted, stats.waits,
-    stats.timeouts, stats.dropped, #names > 0 and table.concat(names, ",") or "none")
+    stats.timeouts, stats.resets or 0, stats.expired or 0, stats.dropped, #names > 0 and table.concat(names, ",") or "none")
 end
 
 return Edges

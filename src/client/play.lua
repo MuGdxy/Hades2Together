@@ -3,6 +3,7 @@ local View = import("client/view.lua")
 local Own = import("client/own_seat.lua")
 local Edges = import("authority/input_edges.lua")
 local Actions = import("protocol/actions.lua")
+local ClosureFile = import("client/closure_file.lua")
 
 local Play = {}
 Play.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live play client
@@ -23,8 +24,11 @@ function Play:step(game, menuOpen)
   if not self.client then
     self.reason = nil
     self.client, failure = Connection.connect(self.socket, self.config.playerPort,
-      self.config.playerName, self.config.serverAddress, true, self.view)
-    self.connection, self.welcomeBy = "connecting", now + 4
+      self.config.playerName, self.config.serverAddress, true, self.view, self.config.connectSeconds)
+    -- D079 guard: the welcome ends the connect; a server that never sends one fails after welcomeSeconds.
+    local welcome = self.config.welcomeSeconds
+    if type(welcome) ~= "number" or welcome ~= welcome or welcome <= 0 then welcome = 20 end
+    self.connection, self.welcomeBy = "connecting", now + welcome
     self.connects = (self.connects or 0) + 1
     -- Audit B #4: seq numbers restart with the new connection; the own seat
     -- reconciles from this connection's first ack on.
@@ -39,6 +43,8 @@ function Play:step(game, menuOpen)
     for _, item in ipairs(items or {}) do
       if item.kind == "error" then self.reason = item.msg.reason end
     end
+    -- D088: the closure the authority sent on leave (before a close drops the client).
+    self:closureStep(now)
     if not failure and self.client.playerId then
       if not self.seat and self.report then
         self.report(("joined name=%s seat=%d"):format(self.config.playerName, self.client.playerId))
@@ -78,6 +84,10 @@ function Play:step(game, menuOpen)
         local kept, why = self.client:keepStream(mark)
         if kept == nil and why then failure = why end
       end
+    elseif not failure and self.client.queued then
+      -- D087: the authority holds this new identity until the team is at the
+      -- crossroads; it seats it then (no welcome timeout while held).
+      self.connection, self.reason = "queued", "queued:" .. self.client.queued
     elseif not failure and now >= self.welcomeBy then
       failure = "welcome timeout"
     end
@@ -88,8 +98,68 @@ function Play:step(game, menuOpen)
     self.client, self.seat = nil, nil
     self.sentButtons = nil
     self.connection, self.retryAt, self.sentSeq = "retrying", now + 1, 0
+    -- D088: after a leave the window stays away until Play:rejoin.
+    if self.left then self.connection, self.retryAt = "left", math.huge end
     if failure ~= "closed" or not self.reason then self.reason = failure end
   end
+end
+
+-- D088: the player's own closure (client/closure_file.lua). After the welcome
+-- the window brings its pending closure once; the authority's receipt marks the
+-- file adopted. On leave the authority sends the seat's closure; it is written
+-- to the file. Readback: self.closure (view-status closure line).
+function Play:closureStep(now)
+  local client = self.client
+  if not client then return end
+  local name = self.config.playerName
+  local st = self.closure or { state = "none" }
+  self.closure = st
+  if client.playerId and not client.closureOffered then
+    client.closureOffered = true
+    local text, doc = ClosureFile.pending(name)
+    if text then
+      self.closureSerial = (self.closureSerial or 0) + 1
+      local parts = client:sendClosure(text, self.closureSerial)
+      st.state, st.id, st.bytes, st.digest, st.at = parts and "sent" or "send-failed", self.closureSerial, #text, doc.digest, now
+    else
+      st.pending = doc -- why there is nothing to bring (none, digest mismatch ...)
+    end
+  end
+  local ack = client.closureAck
+  if ack then
+    client.closureAck = nil
+    st.ack = ack
+    if ack.result == "adopted" then
+      local ok = ClosureFile.adopted(name)
+      st.state = ok and "adopted" or "adopt-rename-failed"
+    else
+      st.state = "refused"
+    end
+  end
+  local text = client.closureText
+  if text then
+    client.closureText = nil
+    local written, why = ClosureFile.write(name, text)
+    st.state = written and "written" or "write-failed"
+    st.written, st.why, st.at = written, why, now
+  end
+end
+
+-- D088: leave the session carrying this player's closure (the CLI and a
+-- leave button call this). The authority answers with the closure and ends
+-- the connection; the window does not reconnect until Play:rejoin.
+function Play:leave()
+  if not (self.client and self.client.playerId) then return nil, "not joined" end
+  local ok, why = self.client:sendLeave()
+  if not ok then return nil, why end
+  self.left = true
+  return true
+end
+
+function Play:rejoin()
+  self.left = nil
+  if self.connection == "left" then self.connection, self.retryAt = "retrying", 0 end
+  return true
 end
 
 function Play:ownSent(game, now, state, scripted)

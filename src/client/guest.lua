@@ -62,6 +62,9 @@ function Guest.frame(state, ctx)
   if play.view.puppets.report ~= ctx.puppetReport then play.view.puppets.report = ctx.puppetReport end
   -- Audit B #9: a follow that loads too long fails, is reported and retried.
   if gateState then
+    -- Hidden local spawns of an earlier frame are destroyed now (D079: by frame, not by a wait).
+    local framed, frameFailure = pcall(m.Gate.frame, gateState, g)
+    if not framed then ctx.log.warning("[Hades2Together] guest gate frame: " .. tostring(frameFailure)) end
     local watched, failure = pcall(m.Gate.watchFollow, gateState, g, now, ctx.config.followTimeout)
     if not watched then ctx.log.warning("[Hades2Together] guest view follow watch: " .. tostring(failure)) end
   end
@@ -150,6 +153,16 @@ function Guest.publish(state, ctx)
   local play, m = ctx.play, ctx.modules
   local extra = { "connection=" .. tostring(play.connection) .. " seat=" .. tostring(play.seat),
     ("guestPipeline generation=%s migrations=%d"):format(tostring(state.generation), state.migrations or 0) }
+  -- D088: the player's own closure file (client/closure_file.lua, Play:closureStep).
+  local c = play.closure
+  if c then
+    local w, a = c.written, c.ack
+    extra[#extra + 1] = ("closureFile state=%s sentId=%s sentBytes=%s sentDigest=%s ack=%s path=%s bytes=%s digest=%s keys=%s dir=%s why=%s"):format(
+      tostring(c.state), tostring(c.id or "none"), tostring(c.bytes or "none"), tostring(c.digest or "none"),
+      a and ("%s:applied=%d:refused=%d:dropped=%d"):format(a.result, a.applied, a.refused, a.dropped) or "none",
+      tostring(w and w.path or "none"):gsub("%s", "_"), tostring(w and w.bytes or "none"), tostring(w and w.digest or "none"),
+      tostring(w and w.keys or "none"), tostring(w and w.dir or "none"), tostring(c.why or c.pending or "none"):gsub("%s", "_"))
+  end
   if play.view.hub then pcall(HubLocal.lines, play.view.hub, ctx.g, extra) end
   if state.viewError then
     extra[#extra + 1] = "viewError=" .. tostring(state.viewError):gsub("%c", " "):sub(1, 200)

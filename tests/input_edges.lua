@@ -101,12 +101,48 @@ test("a transition waits for the native receipt of the previous one", function()
   -- A new frame with the same buttons as the waiting press may replace it.
   local up = Edges.take(e, 7, 0.1)
   eq(up.buttons, 0, "after the receipt the release goes")
-  -- No receipt for WAIT seconds: the queue moves on and counts it.
+  -- D079: no receipt for WAIT seconds is counted once, and the wait goes on:
+  -- the next change is submitted only after the receipt, however late.
   Edges.submitted(e, up, 8, 0.1)
   Edges.push(e, frame(2, A1, nil), Actions.NATIVE_SECONDARY)
   eq(Edges.take(e, 7, 0.2), nil)
-  eq(Edges.take(e, 7, 0.1 + Edges.WAIT + 0.01).buttons, A1)
+  eq(Edges.take(e, 7, 0.1 + Edges.WAIT + 0.01), nil, "past WAIT: still waiting")
   eq(e.stats.timeouts, 1)
+  eq(Edges.take(e, 7, 0.1 + 10 * Edges.WAIT), nil, "still waiting much later")
+  eq(e.stats.timeouts, 1, "counted once per wait")
+  eq(Edges.take(e, 8, 0.1 + 10 * Edges.WAIT + 0.05).buttons, A1, "the receipt releases it")
+end)
+
+-- lead (flaky): a receipt that never comes is ended by the sampler's own reset,
+-- not by time: a receipt lower than the last one (the native sampler restarted)
+-- drops the expired intermediate states and releases the queue, counted once.
+test("a receipt that goes back (sampler reset) releases the queue and drops expired edges", function()
+  local e = Edges.new()
+  Edges.push(e, frame(1, 0, taps({ Attack2 = 1 })), Actions.NATIVE_SECONDARY)
+  local down = Edges.take(e, 40, 0)
+  eq(down.buttons, A2)
+  Edges.submitted(e, down, 41, 0)
+  -- The old sampler never confirms 41; more transitions queue up behind it.
+  Edges.push(e, frame(2, A1, taps({ Attack1 = 1 })), Actions.NATIVE_SECONDARY)
+  local queued = #e.queue
+  eq(queued > 1, true, "transitions queued behind the wait")
+  eq(Edges.take(e, 40, 100), nil, "still waiting, however long")
+  eq(e.stats.resets, 0)
+  -- The sampler restarted (map change): its receipts start again from 0.
+  local released = Edges.take(e, 0, 100.05)
+  eq(released ~= nil, true, "the queue is released")
+  eq(released.buttons, A1, "the newest sample, the held state")
+  eq(e.stats.resets, 1); eq(e.stats.expired, queued - 1)
+  eq(e.wait, nil)
+  -- Counted once per reset: a steady receipt afterwards resets nothing.
+  Edges.submitted(e, released, 1, 100.05)
+  eq(Edges.take(e, 1, 100.1), nil)
+  eq(e.stats.resets, 1)
+  -- Edges.reset (the sampler rebuilt) does the same without a receipt.
+  Edges.push(e, frame(3, 0, nil), Actions.NATIVE_SECONDARY)
+  Edges.reset(e)
+  eq(e.stats.resets, 2); eq(Edges.take(e, 1, 100.2).buttons, 0)
+  eq(Edges.line(2, e.stats):match("resets=(%d+) expired=(%d+)"), "2")
 end)
 
 test("buttons without a native sampler are stripped and counted by name", function()

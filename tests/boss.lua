@@ -34,6 +34,8 @@ local function fakeGame()
   function g.Damage(victim, args)
     g.calls[#g.calls + 1] = args
     if victim.InvulnerableFlags and next(victim.InvulnerableFlags) then return end
+    -- retail ProcessHealthBuffer: a hit shield takes the whole hit (CombatLogic.lua:1647)
+    if (victim.HitShields or 0) > 0 then victim.HitShields = victim.HitShields - 1; return end
     local amount = math.floor(args.DamageAmount * (args.AttackerTable and g.multiplier or 1) + 0.5)
     if victim.AIEndHealthThreshold then
       local remaining = victim.Health - victim.MaxHealth * victim.AIEndHealthThreshold + 1
@@ -292,6 +294,18 @@ do
   eq(field(has(rows, "^weapon "), "forced"), "ChronosUltimate", "readback")
   ok, summary = Boss.command(g, { "boss", "weapon", "NoSuchWeapon" }, { state = state })
   eq(ok, false, "unknown weapon refused"); eq(summary, "no retail weapon NoSuchWeapon")
+end
+
+-- bossmp D6: a hit shield (Chronos' battle standards on the vow Typhon) takes one whole hit; the probe
+-- counts it and hits again instead of reading "blocked".
+do
+  local g = fakeGame()
+  local head = unit(g, 800, "TyphonHead", 65000, { AIStages = hecateStages, AIStageActive = 1, AIEndHealthThreshold = 0.66, HitShields = 2 })
+  local ok, summary, rows = Boss.command(g, { "boss", "hp", "60000" }, {})
+  assert(ok, summary)
+  local d = has(rows, "^damage ")
+  eq(field(d, "shields"), "2", "two shields spent"); eq(head.Health, 60000, "then the hit landed")
+  eq(field(d, "stop"), "reached", "not blocked")
 end
 
 -- The guest view probe that writes view-boss.txt compiles (it is spliced into

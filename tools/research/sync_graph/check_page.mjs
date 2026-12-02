@@ -12,6 +12,8 @@ const g = JSON.parse(readFileSync(join(dir, "graph.json"), "utf8"));
 const N = new Map();
 for (const n of g.nodes) { if (N.has(n.id)) errs.push(`duplicate node ${n.id}`); N.set(n.id, n); }
 const ENDS = { read: ["state", "action"], write: ["action", "state"], barrier: ["sync", "action"], conflict: ["action", "action"], fence: ["action", "action"] };
+// D076: edges named by an out_of_bounds_write violation are the finding, not a malformed graph
+const OOB = new Set((g.violations || []).filter(v => v.kind === "out_of_bounds_write").flatMap(v => v.edges || []));
 const W = new Map([...N.values()].filter(n => n.kind === "action").map(n => [n.id, []]));
 for (const e of g.edges) {
   const a = N.get(e.from), b = N.get(e.to);
@@ -22,7 +24,7 @@ for (const e of g.edges) {
   if (e.kind === "write" && b.layer !== "display") W.get(a.id).push(b);
   if (e.kind === "read" || e.kind === "write") {
     const [act, st] = e.kind === "read" ? [b, a] : [a, b];
-    if (st.reach?.startsWith("map:") && act.segment !== st.reach.slice(4)) errs.push(`edge ${e.id}: ${st.id} reachable only in ${st.reach.slice(4)}, action in ${act.segment}`);
+    if (st.reach?.startsWith("map:") && act.segment !== st.reach.slice(4) && !OOB.has(e.id)) errs.push(`edge ${e.id}: ${st.id} reachable only in ${st.reach.slice(4)}, action in ${act.segment}`);
   }
 }
 for (const [id, ws] of W) {

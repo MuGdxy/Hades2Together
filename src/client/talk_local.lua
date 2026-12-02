@@ -148,6 +148,10 @@ end
 -- choices: DisplayTextLine 1056-1063 would have destroyed them), the screen's
 -- close and the stock releases of PlayTextLines (296-302). Nothing of the
 -- dialogue stays on screen.
+-- Kept by D079 (lead 2026-12-02): retail game time, not a completion test. Stock
+-- CloseDialogScreen waits waitUnmodified(0.1) + waitUnmodified(0.2) after the
+-- _Out/_Exit animations (NarrativeLogic.lua 266-282); the same fixed presentation
+-- length keeps the stock look (docs/testing.md appendix).
 TalkLocal.CLOSE_WAIT = 0.3
 function TalkLocal.closeScreen(st, g)
   local screen = type(g.ActiveScreens) == "table" and g.ActiveScreens.Dialog or nil

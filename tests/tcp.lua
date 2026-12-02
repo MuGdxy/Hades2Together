@@ -32,6 +32,33 @@ return function(test, eq)
     return socket
   end
 
+  -- D079: the connect guard comes from config.connectSeconds (default 10 s, was 2 s).
+  test("a background connect is bounded by the configured guard, not by 2 s", function()
+    local function api(at)
+      local made = {}
+      return {
+        gettime = function() return at end,
+        tcp = function()
+          local socket = { settimeouts = {} }
+          function socket:settimeout(t) self.settimeouts[#self.settimeouts + 1] = t; return true end
+          function socket:connect() return nil, "timeout" end
+          function socket:close() self.closed = true end
+          function socket:receive() return nil, "timeout", "" end
+          function socket:send(data) return #data end
+          made[#made + 1] = socket
+          return socket
+        end,
+      }, made
+    end
+    local a = api(100)
+    local stream = assert(Tcp.connect(a, 1, "127.0.0.1", true))
+    eq(stream.connectBy, 100 + Tcp.CONNECT_SECONDS, "default guard")
+    eq(Tcp.CONNECT_SECONDS >= 10, true)
+    local b = api(100)
+    eq(assert(Tcp.connect(b, 1, "127.0.0.1", true, 25)).connectBy, 125, "configured guard")
+    eq(Tcp.connectSeconds(-1), Tcp.CONNECT_SECONDS); eq(Tcp.connectSeconds(0 / 0), Tcp.CONNECT_SECONDS)
+  end)
+
   test("TCP preserves split headers and bodies and partial writes", function()
     local sender, receiver = stub(), stub()
     local tx, rx = assert(Tcp.attach(sender)), assert(Tcp.attach(receiver))

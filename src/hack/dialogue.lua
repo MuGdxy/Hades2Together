@@ -60,6 +60,7 @@ local Effects = import("gameplay/talk_effects.lua")
 local TalkLines = import("gameplay/talk_lines.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local Personal = import("hack/seat_personal.lua")
+local TaskAlias = import("hack/task_alias.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -223,7 +224,7 @@ function Game:TalkHooks()
         local owners, tasks, events, seatEvents = self.talkOwner, self.talkSharedTasks, self.talkSharedBy, self.talkEvents
         -- The stock scheduler pools its coroutines (Main.lua getCoroutine): the
         -- mark lasts while this task's function runs, not the coroutine's life.
-        return nextFn(function(...)
+        return nextFn(TaskAlias.wrap(function(...)
           local co = coroutine.running()
           if seat and owners then owners[co] = seat end
           if event and seatEvents then seatEvents[co] = true end
@@ -236,7 +237,7 @@ function Game:TalkHooks()
           if sharedBy and events and events[co] == sharedBy then events[co] = nil end
           if not results[1] then error(results[2], 0) end
           return table.unpack(results, 2, results.n)
-        end, ...)
+        end, fn), ...)
       end
       return nextFn(fn, ...)
     end },
@@ -318,6 +319,9 @@ function Game:TalkGatherReasons(npc)
   for seat in pairs(self.session and self.session.slots or {}) do
     if not on[seat] then reasons[seat] = "offline"
     elseif t and Dialogue.localOpen(t, seat) then reasons[seat] = "talking"
+    -- The remembrance (hack/flashback.lua, D061-8): a watcher is held and
+    -- hidden and already watches the actor's scene; it is with the team.
+    elseif type(self.FlashbackHolds) == "function" and self:FlashbackHolds(seat) then reasons[seat] = "ok"
     elseif not self:SeatInUseReach(seat, npc) then reasons[seat] = "far"
     else reasons[seat] = "ok" end
   end
@@ -438,6 +442,18 @@ function Game:TalkPlay(original, source, textLines, args, ...)
   local t = self:TalkState()
   local seat = self:TalkActionSeat()
   local mainline = self:TalkMainlineDialogue(textLines.Name)
+  -- A main story dialogue a seat's use starts in another task of its own
+  -- (retail threads it: live story run F2, young Melinoe in the remembrance,
+  -- talkUse started=false) has no recorded user; the seat context carries
+  -- the user's hero into that task, so its seat is the initiator (D047-3).
+  -- Without a subject the task hero is the representative's: the same as below.
+  -- In the remembrance only the actor acts (D061-8, hack/flashback.lua): its
+  -- story lines are the actor's whichever task plays them.
+  if seat == nil and mainline then
+    local fb = type(self.Flashback) == "function" and self:Flashback() or nil
+    if fb then seat = fb.by
+    elseif type(self.SeatOfHero) == "function" then seat = self:SeatOfHero(SeatContext.taskHero(rom.game)) end
+  end
   local sharedSeat = self:TalkSharedBy()
   if seat and not mainline and not sharedSeat and online(self)[seat] and type(source) == "table" then
     return self:TalkRemote(seat, source, textLines, args)
@@ -560,6 +576,7 @@ function Game:TalkRunEffect(seat, fn, occurrence, source, call)
     end
     return f(source, occurrence.args)
   end
+  TaskAlias.wrap(body, f)
   local ok = pcall(function()
     if hero and SeatContext.active(ctx) and run and run.Hero ~= hero then
       SeatContext.scoped(ctx, run, hero, g.thread, body)

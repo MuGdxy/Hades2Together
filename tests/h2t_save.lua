@@ -178,5 +178,19 @@ check("a damaged newest file: the previous one is used", function()
   Ctx.setMode(s3, g, "off", reg3); Hooks.uninstall(reg3, g)
 end)
 
+check("a save of the old format (h2t-graph 1, digests in the writer's locale order) is refused as such", function()
+  local f = assert(io.open(dir .. "\\h2tsave.prev", "rb")); local text = f:read("*a"); f:close()
+  local old = text:gsub("^h2t%-graph 2\n", "h2t-graph 1\n", 1)
+  for _, which in ipairs({ "cur", "prev" }) do
+    local out = assert(io.open(dir .. "\\h2tsave." .. which, "wb")); out:write(old); out:close()
+  end
+  local game4, s4, reg4 = boot()
+  game4.refresh()
+  eq(game4.h2tRestore.result, "none", "nothing restored")
+  assert(tostring(game4.h2tRestore.reason):find("cur: old format (h2t-graph 1", 1, true), game4.h2tRestore.reason)
+  assert(tostring(game4.h2tRestore.reason):find("prev: old format (h2t-graph 1", 1, true), game4.h2tRestore.reason)
+  Ctx.setMode(s4, g, "off", reg4); Hooks.uninstall(reg4, g)
+end)
+
 print(("h2t_save: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

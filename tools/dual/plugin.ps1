@@ -110,42 +110,82 @@ function Get-DualPluginFiles([string]$Repo, [string]$Name, [int]$PlayerPort, [bo
 # layout must not leave, e.g., test/init.lua or ready.lua behind). Files that
 # are not Lua (the installed manifest.json) stay. Returns the relative paths
 # written, dual_build.lua last; a deleted path is listed as "-<path>" before them.
-function Write-DualPluginFiles([string]$Plugin, $Files) {
+function Write-DualPluginFiles([string]$Plugin, $Files, [scriptblock]$OnStep = $null) {
     $written = @()
     $null = New-Item -ItemType Directory -Path $Plugin -Force
     $root = (Get-Item -LiteralPath $Plugin).FullName.TrimEnd([char]92, [char]47)
-    $keep = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($relative in @($Files.Keys)) { $null = $keep.Add($relative.Replace([char]92, [char]47)) }
-    foreach ($file in @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter '*.lua')) {
-        $relative = $file.FullName.Substring($root.Length + 1).Replace([char]92, [char]47)
-        if (!$keep.Contains($relative)) {
-            Remove-Item -LiteralPath $file.FullName -Force
-            $written += "-$relative"
+    # The sync is atomic for the loader (scale: three "reload failed" on a half-synced package,
+    # e.g. hack/game.lua importing hack/seat_world.lua not written yet): sync.hold (its os.time)
+    # makes every loader rerun of main.lua during the sync a no-op ("Lua reload deferred");
+    # the hold goes away once every file is in place, and dual_build.lua is written after
+    # that, so exactly one rerun loads the complete package. $OnStep { param($Step) } is
+    # called after each file operation (tests/dual_sync.ps1 plays the loader there).
+    $hold = Join-Path $root 'sync.hold'
+    [IO.File]::WriteAllText($hold, "$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())")
+    try {
+        if ($OnStep) { & $OnStep 'hold' }
+        # The loader reruns the main.lua on disk, so which main.lua is there during the sync
+        # decides whether a rerun waits. A package whose main.lua knows the hold puts it in right
+        # after the hold, before any delete or write: every later rerun waits, even when the
+        # package being replaced comes from a branch whose main.lua does not know the hold. A
+        # package whose main.lua does not know it (an older branch) puts it in last, just before
+        # the hold goes away: the main.lua on disk until then is the old one, and when the new one
+        # reruns, every other file is already in place.
+        $mainKnowsHold = $Files.Contains('main.lua') -and [Text.Encoding]::UTF8.GetString([byte[]]$Files['main.lua']).Contains('sync.hold')
+        if ($mainKnowsHold -and (Write-DualPluginFile $Plugin 'main.lua' $Files['main.lua'])) {
+            $written += 'main.lua'
+            if ($OnStep) { & $OnStep 'main.lua' }
         }
-    }
-    foreach ($dir in @(Get-ChildItem -LiteralPath $root -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending)) {
-        if (!(Get-ChildItem -LiteralPath $dir.FullName -Force)) { Remove-Item -LiteralPath $dir.FullName -Force }
-    }
-    # New files first: the loader reruns main.lua as soon as a watched file
-    # changes, so a changed module that imports a new one (e.g. ui/text.lua)
-    # must find it already there. dual_build.lua stays last.
-    $keys = @($Files.Keys)
-    $fresh = @($keys | Where-Object { $_ -cne 'dual_build.lua' -and !(Test-Path -LiteralPath (Join-Path $Plugin $_) -PathType Leaf) })
-    $order = @($fresh) + @($keys | Where-Object { $fresh -cnotcontains $_ -and $_ -cne 'dual_build.lua' }) + @($keys | Where-Object { $_ -ceq 'dual_build.lua' })
-    foreach ($relative in $order) {
-        $target = Join-Path $Plugin $relative
-        $bytes = $Files[$relative]
-        if (Test-Path -LiteralPath $target -PathType Leaf) {
-            $old = [IO.File]::ReadAllBytes($target)
-            if ($old.Length -eq $bytes.Length -and [Linq.Enumerable]::SequenceEqual([byte[]]$old, [byte[]]$bytes)) { continue }
+        $keep = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($relative in @($Files.Keys)) { $null = $keep.Add($relative.Replace([char]92, [char]47)) }
+        foreach ($file in @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter '*.lua')) {
+            $relative = $file.FullName.Substring($root.Length + 1).Replace([char]92, [char]47)
+            if (!$keep.Contains($relative)) {
+                Remove-Item -LiteralPath $file.FullName -Force
+                $written += "-$relative"
+                if ($OnStep) { & $OnStep "-$relative" }
+            }
         }
-        $null = New-Item -ItemType Directory -Path (Split-Path $target -Parent) -Force
-        [IO.File]::WriteAllBytes($target, $bytes)
-        # The loader watches last-write times.
-        [IO.File]::SetLastWriteTimeUtc($target, [DateTime]::UtcNow)
-        $written += $relative
+        foreach ($dir in @(Get-ChildItem -LiteralPath $root -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending)) {
+            if (!(Get-ChildItem -LiteralPath $dir.FullName -Force)) { Remove-Item -LiteralPath $dir.FullName -Force }
+        }
+        # New files first (kept from before the hold: a loader that ignores the hold still
+        # finds an imported module that is new). dual_build.lua stays last, after the hold.
+        $keys = @($Files.Keys)
+        $fresh = @($keys | Where-Object { $_ -cne 'dual_build.lua' -and !(Test-Path -LiteralPath (Join-Path $Plugin $_) -PathType Leaf) })
+        $order = @($fresh | Where-Object { $_ -cne 'main.lua' }) + @($keys | Where-Object { $fresh -cnotcontains $_ -and $_ -cne 'dual_build.lua' -and $_ -cne 'main.lua' })
+        foreach ($relative in $order) {
+            if (Write-DualPluginFile $Plugin $relative $Files[$relative]) {
+                $written += $relative
+                if ($OnStep) { & $OnStep $relative }
+            }
+        }
+        if ($Files.Contains('main.lua') -and !$mainKnowsHold -and (Write-DualPluginFile $Plugin 'main.lua' $Files['main.lua'])) {
+            $written += 'main.lua'
+            if ($OnStep) { & $OnStep 'main.lua' }
+        }
+    } finally {
+        Remove-Item -LiteralPath $hold -Force -ErrorAction SilentlyContinue
+    }
+    if ($OnStep) { & $OnStep 'unhold' }
+    if ($Files.Contains('dual_build.lua') -and (Write-DualPluginFile $Plugin 'dual_build.lua' $Files['dual_build.lua'])) {
+        $written += 'dual_build.lua'
+        if ($OnStep) { & $OnStep 'dual_build.lua' }
     }
     return $written
+}
+
+# Writes one file when its bytes differ; $true when written. The loader watches last-write times.
+function Write-DualPluginFile([string]$Plugin, [string]$Relative, [byte[]]$Bytes) {
+    $target = Join-Path $Plugin $Relative
+    if (Test-Path -LiteralPath $target -PathType Leaf) {
+        $old = [IO.File]::ReadAllBytes($target)
+        if ($old.Length -eq $Bytes.Length -and [Linq.Enumerable]::SequenceEqual([byte[]]$old, [byte[]]$Bytes)) { return $false }
+    }
+    $null = New-Item -ItemType Directory -Path (Split-Path $target -Parent) -Force
+    [IO.File]::WriteAllBytes($target, $Bytes)
+    [IO.File]::SetLastWriteTimeUtc($target, [DateTime]::UtcNow)
+    return $true
 }
 
 # src/reload.lua is the coordinator the loaded plugin keeps across a hot reload

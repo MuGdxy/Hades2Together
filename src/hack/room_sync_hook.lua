@@ -37,6 +37,11 @@ function Game:RoomSyncLine()
 end
 
 -- A guest's roomReady (Server:poll, arrival time now).
+-- The player server closed (Server:close): a held room start goes on at once.
+function Game:RoomSyncClosed(now)
+  if self.roomSync then RoomSync.closed(self.roomSync, now) end
+end
+
 function Game:RoomSyncReady(seat, inst, now)
   local sync = self:RoomSync()
   local counted, why = RoomSync.ready(sync, seat, inst, now)
@@ -59,7 +64,7 @@ function Game:HoldRoomStart(room)
   if not clock or not Session.isAuthority(self.session) or type(g.wait) ~= "function"
     or not co or main then return end
   local sync = self:RoomSync()
-  RoomSync.hold(sync, room, clock(), sync.tick, config and config.roomSyncTimeout)
+  RoomSync.hold(sync, room, clock(), sync.tick, config and config.roomSyncTimeout, config and config.roomSyncIdleSeconds)
   sync.seen = clock() -- the server step that follows refreshes it
   while RoomSync.holding(sync, clock()) do g.wait(0.001, "H2TRoomSync") end
   RoomSync.released(sync, clock(), sync.tick)

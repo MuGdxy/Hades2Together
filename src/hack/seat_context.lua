@@ -120,9 +120,12 @@ local function originalOf(s, g)
   return function(name) return Hooks.original(s.registry or Hooks.new(), g, name) end
 end
 
--- Every assignment of CurrentRun.Hero by the seat context goes through here:
--- while the context is on, the per-seat world fields (D047 P4) go with it.
--- Off (or a run that is no longer the game's) it is the bare assignment.
+-- The one switch point: every change of seat by the seat context goes
+-- through here; while the context is on, the per-seat world fields (D047 P4)
+-- and the seat's personal partition (perseat) go with the hero. Off (or a run
+-- that is no longer the game's) it is the bare assignment. The only bare
+-- assignments elsewhere put back a hero that a foreign write displaced: the
+-- world still holds that hero's fields and partition, nothing is to switch.
 local function setHero(s, run, hero)
   local g = s.g
   if g and s.fields and s.mode == "on" and s.installed and run == g.CurrentRun and hero ~= nil then
@@ -277,7 +280,7 @@ local function scopedAs(s, run, hero, world, f, ...)
   if run.Hero ~= hero then
     bump(s, "foreignWrite")
     s.last = "CurrentRun.Hero assigned inside a seat scope"
-    run.Hero = hero -- the world's per-seat fields are still hero's
+    run.Hero = hero -- a repair, not a switch: the world's per-seat fields and partition are still hero's
   end
   if previous ~= hero then setHero(s, run, previous) end
   if not results[1] then fail(s, results[2], isGuest(s, hero)) end
@@ -386,7 +389,7 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
       bump(s, "foreignWrite")
       s.last = "CurrentRun.Hero assigned inside a seat task"
       at = want
-      run.Hero = want -- the world's per-seat fields are still want's
+      run.Hero = want -- a repair, not a switch: the world's per-seat fields and partition are still want's
     end
   end
   s.ctxOf[co] = at
@@ -411,7 +414,10 @@ function Ctx.retask(s, g, hero)
     or not isSeatHero(s, hero) then return false end
   s.retasked = s.retasked or setmetatable({}, { __mode = "k" })
   if run.Hero ~= hero then bump(s, "retask") end
-  run.Hero = hero
+  -- through the switch point (serialcheck L2 trace: a bare assignment left the
+  -- previous target's fields and partition in place, and a thread the task
+  -- started in the same slice wrote seat 1's voice records into seat 2's)
+  setHero(s, run, hero)
   local co = coroutine.running()
   s.retasked[co] = hero
   s.worldOf[co] = nil -- the task has a subject now (its target)

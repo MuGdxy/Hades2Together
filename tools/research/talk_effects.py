@@ -69,6 +69,15 @@ GS_ASSIGN_RE = re.compile(r"\bGameState\.([A-Za-z0-9_]+)[\w\.\[\]\"']*\s*=[^=]")
 # CookTimeTick: the world clock; hub, serialcheck 2026-12-02).
 GS_ALIAS_RE = re.compile(r"\bfor\s+\w+\s*,\s*(\w+)\s+in\s+i?pairs\(\s*GameState\.([A-Za-z0-9_]+)\s*\)"
                          r"|\blocal\s+(\w+)\s*=\s*GameState\.([A-Za-z0-9_]+)\b")
+# Session flags of the run that gameplay and the save read (not presentation):
+# InFlashback gates the Crossroads save (DeathLoopLogic.lua:309) and the codex
+# (CodexLogic.lua:55, 984); InDreamSequence the dream run; the Block* flags and
+# UnlimitedMana/SafeMode the hero's damage, death, spawns and mana. A line
+# function that sets one starts or ends a story mode (live story run F2:
+# Flashback03MemoryPresentation -> MelBackToBedroomPresentation ends the
+# remembrance and was skipped as presentation on the authority).
+SESSION_FLAGS = ("InFlashback", "InDreamSequence", "BlockSpawns", "BlockHeroDeath", "BlockHeroDamage", "UnlimitedMana", "SafeMode")
+SS_ASSIGN_RE = re.compile(r"\bSessionState\.([A-Za-z0-9_]+)\s*=[^=]")
 DEPTH = 4
 
 
@@ -109,6 +118,9 @@ def direct(body, worlds):
     for sink, why in WORLD_SINKS.items():
         if re.search(r"\b" + sink + r"\s*\(", body):
             return "A", why
+    for m in SS_ASSIGN_RE.finditer(body):
+        if m.group(1) in SESSION_FLAGS:
+            return "A", f"sets the session flag SessionState.{m.group(1)}"
     for m in GS_ASSIGN_RE.finditer(body):
         # Music bookkeeping (MusicRecord, MusicEndRecord ...) is the window's own audio: presentation.
         if m.group(1) in worlds and not m.group(1).startswith("Music"):

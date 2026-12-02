@@ -246,6 +246,12 @@ test("rules modules do not touch the game", function()
     ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/camera.lua"] = true, -- D047 P5
     ["hack/seat_world.lua"] = true, -- world events on every seat (D081, bossmp)
     ["hack/reward_kinds.lua"] = true, -- lead 1B: reward kinds decided per seat
+    ["hack/enemy_scale.lua"] = true, -- D058-7: enemy health/damage by the online count
+    ["hack/closure_link.lua"] = true, -- D088: players carry their own closure in and out
+    -- The story scenes (M0 G11-G13, docs/story.md): Game parts, and the guest window's
+    -- presentation of the remembrance and the credits on its own hero (retail functions).
+    ["hack/quest_log.lua"] = true, ["hack/flashback.lua"] = true, ["hack/credits.lua"] = true,
+    ["client/story_view.lua"] = true,
     -- The guest's local private dialogue (D075) runs the stock narrative in its own process.
     ["client/talk_local.lua"] = true,
     -- The Crossroads local mode (D068): the hub state of the run, sent and installed.

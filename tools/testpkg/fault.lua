@@ -24,11 +24,30 @@ function Fault.scheduleScriptError(g, seconds)
   return true
 end
 
--- Console: fault scripterror [req=<id>]
+-- flaky (D079): `fault stall <seconds>` blocks this instance's game thread for
+-- that long (a busy loop on the wall clock, os.time: whole seconds), the way a
+-- loaded machine or a long map load stalls the authority. Nothing else runs
+-- meanwhile: no server step, no scheduler thread. Capped at 20 s.
+Fault.STALL_MAX = 20
+function Fault.stall(seconds, clock)
+  clock = clock or os.time
+  local started = clock()
+  local spins = 0
+  while clock() - started < seconds do spins = spins + 1 end
+  return clock() - started, spins
+end
+
+-- Console: fault scripterror [req=<id>] | fault stall <seconds> [req=<id>]
 function Fault.fault(console, words, handlers)
   local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
   local tail = req and (" req=" .. req) or ""
-  if not (words[2] == "scripterror" and #words == (req and 3 or 2)) then return "ERR usage: fault scripterror" .. tail end
+  if words[2] == "stall" and #words == (req and 4 or 3) then
+    local seconds = tonumber(words[3])
+    if not seconds or seconds <= 0 or seconds > Fault.STALL_MAX then return "ERR usage: fault stall <1-" .. Fault.STALL_MAX .. ">" .. tail end
+    local stalled = Fault.stall(seconds)
+    return ("OK fault stall seconds=%d at=%d"):format(stalled, os.time()) .. tail
+  end
+  if not (words[2] == "scripterror" and #words == (req and 3 or 2)) then return "ERR usage: fault scripterror | fault stall <seconds>" .. tail end
   local ok, why = Fault.scheduleScriptError(rom.game)
   if not ok then return "ERR fault " .. tostring(why) .. tail end
   return "OK fault scripterror scheduled" .. tail

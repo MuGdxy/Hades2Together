@@ -14,6 +14,7 @@ local Session = import("protocol/session.lua")
 local Personal = import("hack/seat_personal.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local SeatWallet = import("gameplay/seat_wallet.lua")
+local HubRoom = import("hack/hub_room.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -75,6 +76,12 @@ function Game:InstallHooks()
     seatWorld = self:SeatWorldHooks(),
     -- Team views and the world purchase route (perseat, hack/world_purchase.lua).
     perseat = self:PerseatHooks(),
+    -- Enemy health/damage by the online count (D058-7, hack/enemy_scale.lua).
+    scale = self:EnemyScaleHooks(),
+    -- The story scenes (M0 G11-G13): the Fated List's buttons, the remembrance, the end credits.
+    questLog = self:QuestLogHooks(),
+    flashback = self:FlashbackHooks(),
+    credits = self:CreditsHooks(),
   }, HOOKED_ELSEWHERE)
   local s = self:SeatContext()
   if s.installed then SeatContext.install(s, g, reg) end
@@ -227,6 +234,26 @@ function Game:RefreshSeatContext()
     if type(slot.name) == "string" then identities[seat] = slot.name end
   end
   SeatContext.refresh(s, rom.game, self:StockSeat(), bound, online, identities)
+end
+
+-- D087: the facts Session.admit decides a hello by. known: the host world
+-- has the identity on record (a player of the D083 restore or of the save,
+-- not a placeholder seat); hub: the authority is at the crossroads; fresh: a
+-- brand-new world (no H2T restore, no identity imported from the save, no H2T
+-- save written by this authority yet: the first arrivals form the team);
+-- loading: no world yet.
+function Game:JoinFacts(name)
+  local g = rom.game
+  if type(g.GameState) ~= "table" then return { loading = true } end
+  -- The restore is decided once, before anyone is admitted on a world it would replace.
+  if type(self.H2TSaveRestoreOnce) == "function" then pcall(self.H2TSaveRestoreOnce, self) end
+  local s = self:SeatContext()
+  local P = s and s.personal
+  local known = P and P.players and P.players[name] ~= nil and not Personal.isPlaceholder(P, name) or false
+  local restored = self.h2tRestore and self.h2tRestore.result == "restored"
+  local imported = P and P.n and (P.n.imported or 0) > 0
+  return { known = known, hub = HubRoom.isMap(g, self.map),
+    fresh = not restored and not imported and (self.h2tSaveCount or 0) == 0 }
 end
 
 -- Each seated slot's wallet (perseat, hack/seat_personal.lua): its own
