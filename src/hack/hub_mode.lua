@@ -582,7 +582,14 @@ function Game:HubDepartStepExecute(now)
   local fn = d.kind == "dream" and g.UseDreamRunDoor or g.UseEscapeDoor
   if type(fn) ~= "function" then d.state, d.why = "failed", "no stock " .. d.kind .. " door function"; return end
   d.used = true
-  g.thread(fn, obj, obj.OnUsedFunctionArgs or {})
+  -- In the initiator's context (§4: the authority executes in the initiator's
+  -- context). Live run 18: run at rest, retail's StartOver input block was
+  -- left on the stock seat (seatInputBlock 1:stock:StartOver) and seat 2's
+  -- unit did not appear in the new night's room.
+  local args = obj.OnUsedFunctionArgs or {}
+  if type(self.ThreadInSeatContext) ~= "function" or not self:ThreadInSeatContext(d.initiator, fn, obj, args) then
+    g.thread(fn, obj, args)
+  end
 end
 
 -- Each step: an open merge whose waiting seat went offline completes without it.

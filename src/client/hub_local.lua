@@ -188,11 +188,17 @@ end
 -- (GardenLogic.lua:1 SetupGardenPlot: OverwriteTableKeys from
 -- GameState.GardenPlots, the plot object becomes the GameState entry again,
 -- its plant spawned when seeded); the old plant object goes first.
-local function refreshGarden(g)
+local function refreshGarden(g, oldPlots)
   if type(g.SetupGardenPlot) ~= "function" then return 0 end
   local n = 0
-  for _, obj in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do
-    if type(obj) == "table" and obj.OnUsedFunctionName == "UseGardenPlot" and obj.ObjectId then
+  -- The plot objects: on the map's active obstacles, or (live run 18: not there
+  -- on the guests) the set-up GameState.GardenPlots entries of the old world.
+  local objs, seen = {}, {}
+  for _, obj in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do objs[#objs + 1] = obj end
+  for _, obj in pairs(type(oldPlots) == "table" and oldPlots or {}) do objs[#objs + 1] = obj end
+  for _, obj in ipairs(objs) do
+    if type(obj) == "table" and obj.OnUsedFunctionName == "UseGardenPlot" and obj.ObjectId and not seen[obj.ObjectId] then
+      seen[obj.ObjectId] = true
       if obj.PlantId and type(g.Destroy) == "function" then pcall(g.Destroy, { Id = obj.PlantId }) end
       obj.PlantId, obj.SeedName, obj.ReadyForHarvest = nil, nil, nil
       local ok = pcall(g.SetupGardenPlot, obj, obj.SetupGameStateRequirements and {} or nil)
@@ -222,6 +228,7 @@ function HubLocal.reinstall(st, g)
   if part ~= "personal" and st.worldBase then
     pendingWorld = WorldMerge.ops(st.worldBase, WorldMerge.snapshot(g.GameState))
   end
+  local oldPlots = g.GameState.GardenPlots
   for key, value in pairs(ready.value.GameState or {}) do replaceKey("GameState", g.GameState, key, value, part) end
   if part ~= "world" and type(g.CurrentRun) == "table" then
     -- The night's personal keys (the world part of CurrentRun is not reinstalled while local).
@@ -236,7 +243,7 @@ function HubLocal.reinstall(st, g)
     st.rebased = (st.rebased or 0) + #(pending or {})
   end
   if part ~= "personal" then
-    local okG, n = pcall(refreshGarden, g)
+    local okG, n = pcall(refreshGarden, g, oldPlots)
     if okG then st.refreshed = (st.refreshed or 0) + n end
   end
   -- The world now is the authority's (with every seat's increments reduced):

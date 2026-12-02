@@ -719,6 +719,21 @@ test("claim: a local harvest becomes a claim (retail's debounce first); planting
   assert(Messages.validHubClaimResult(Messages.hubClaimResult(1, false, "not planted", 4)))
 end)
 
+test("claim: after a world reinstall the guest sets its garden plots up again from the new world (retail SetupGardenPlot)", function()
+  local setups, destroyed = {}, {}
+  local newWorld = { [558335] = { SeedName = nil, ReadyForHarvest = false } }
+  local plot = { ObjectId = 558335, OnUsedFunctionName = "UseGardenPlot", SeedName = "SeedMystery", ReadyForHarvest = true, PlantId = 77 }
+  local gg = { GameState = { GardenPlots = { [558335] = plot } }, MapState = { ActiveObstacles = {} },
+    Destroy = function(a) destroyed[#destroyed + 1] = a.Id end,
+    SetupGardenPlot = function(p)
+      for k, v in pairs(newWorld[p.ObjectId] or {}) do p[k] = v end
+      setups[#setups + 1] = p.ObjectId
+    end }
+  eq(HubLocal.refreshGarden(gg, gg.GameState.GardenPlots), 1, "the plot (a GardenPlots entry, not an active obstacle) set up again")
+  eq(destroyed[1], 77, "its old plant destroyed first"); eq(setups[1], 558335)
+  eq(plot.SeedName, nil); eq(plot.ReadyForHarvest, false, "the new world's values")
+end)
+
 -- ---- presence relay (H3, D073 display data) ---------------------------------------------
 test("presence: the authority relays the other seats' newest positions, only when changed", function()
   local g, game = authority()
