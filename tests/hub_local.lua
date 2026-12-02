@@ -269,7 +269,7 @@ test("authority: streams while not in the hub, commits the entry state before St
   local rolls = 0
   g.GetNextBiomeStateName = function() rolls = rolls + 1; return "BiomeState" .. rolls end
   local ran = false
-  game:ObserveDeathLoop(function()
+  game:ObserveHubEntry(function()
     ran = true
     g.GameState.BiomeVisits = { Hub = 1 }
     g.CurrentHubRoom = g.HubRoomData.Hub_Main
@@ -308,6 +308,43 @@ test("authority: streams while not in the hub, commits the entry state before St
   local streamLines = 0
   for _, line in ipairs(game:HubLocalLines()) do if line:match("^hubStream ") then streamLines = streamLines + 1 end end
   eq(streamLines, 2, "one stream line per seat")
+end)
+
+test("authority: a hub map without StartDeathLoop (Flashback_Hub_Main) is entered at its DeathAreaRoomTransition; once per load; a hub switch is no entry", function()
+  local g, game = authority()
+  env.rom.game = g
+  env.config.hubStreamPeriod = 0
+  g.HubRoomData.Flashback_Hub_Main = { Name = "Flashback_Hub_Main" }
+  local guest = HubLocal.new()
+  local now = 0
+  local function step(n)
+    for _ = 1, n do
+      now = now + 0.05
+      for _, msg in ipairs(game:HubStreamStep(1, 1, now, 1)) do assert(HubLocal.receive(guest, msg, now) ~= false) end
+    end
+  end
+  step(5)
+  -- Retail's map load (RoomLogic.lua:248-254): no OnLoadEvents, DeathAreaRoomTransition directly.
+  g.SessionState.MapLoads = 7
+  g.hubRoom = g.HubRoomData.Flashback_Hub_Main
+  local ran = 0
+  game:ObserveHubEntry(function() ran = ran + 1; g.CurrentHubRoom = g.HubRoomData.Flashback_Hub_Main end, g.HubRoomData.Flashback_Hub_Main)
+  eq(ran, 1)
+  step(30)
+  eq(guest.ready and guest.ready.head.kind, "entry", "an entry commit")
+  eq(guest.ready.head.map, "Flashback_Hub_Main")
+  assert(game:HubLocalLines()[1]:find("entries=1 entryMap=Flashback_Hub_Main", 1, true), game:HubLocalLines()[1])
+  -- Hub_Main's load: StartDeathLoop, then its own DeathAreaRoomTransition: one entry.
+  g.CurrentHubRoom = nil
+  g.SessionState.MapLoads = 8
+  game:ObserveHubEntry(function()
+    game:ObserveHubEntry(function() g.CurrentHubRoom = g.HubRoomData.Hub_Main end, g.HubRoomData.Hub_Main)
+  end, g.HubRoomData.Hub_Main)
+  assert(game:HubLocalLines()[1]:find("entries=2 entryMap=Hub_Main", 1, true), game:HubLocalLines()[1])
+  -- A hub door to another hub map (DeathAreaSwitchRoom -> its load): a hub room is set, no entry.
+  g.SessionState.MapLoads = 9
+  game:ObserveHubEntry(function() g.CurrentHubRoom = g.HubRoomData.Hub_PreRun end, g.HubRoomData.Hub_PreRun)
+  assert(game:HubLocalLines()[1]:find("entries=2 ", 1, true), game:HubLocalLines()[1])
 end)
 
 test("mirror (puppet mode): a commit of kind mirror puts the seat's state in memory, no map load; the local hero stays", function()

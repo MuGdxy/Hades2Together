@@ -837,7 +837,8 @@ Section 'flashback' {
     Note "guest 2: $(LocalText $a2) | $(GuestLine 2 'hubStream ') | $($wv2.line)"
     $ok = @((Check ($e1.mode -ceq 'view' -and $e2.mode -ceq 'view') "flashback pre: both guests follow the combat room (G1 $($e1.mode), G2 $($e2.mode))"),
         (Check ((Field $d 'ended') -cmatch '\A2:') "flashback: the night ended as seat 2 ($d)"),
-        (Check ($hl -cmatch 'mode=local' -and $hl -cmatch 'map=Flashback_Hub_Main') "flashback: the authority is in Flashback_Hub_Main, local mode ($hl)"),
+        (Check ($hl -cmatch 'mode=local' -and $hl -cmatch 'map=Flashback_Hub_Main' -and $hl -cmatch 'entryMap=Flashback_Hub_Main') "flashback: the authority is in Flashback_Hub_Main, local mode, entered there ($hl)"),
+        (Check ($a1.kind -ceq 'entry' -and $a2.kind -ceq 'entry') "flashback: both guests installed the entry state (G1 $($a1.kind), G2 $($a2.kind); live run 45: a resume only, no entry)"),
         (Check ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local' -and $a1.localHub -ceq 'Flashback_Hub_Main' -and $a2.localHub -ceq 'Flashback_Hub_Main') "flashback: both guests in local mode in their own Flashback_Hub_Main (G1 $(LocalText $a1); G2 $(LocalText $a2))"),
         (Check ([int](Field $p1 'drawn') -gt 0 -and [int](Field $p2 'drawn') -gt 0) "flashback: each guest draws the other seat ($p1; $p2)"),
         (Check ($wv1.errors -eq $vg1.errors -and $wv1.held -eq $vg1.held -and $wv2.errors -eq $vg2.errors -and $wv2.held -eq $vg2.held -and $wv1.drops -ceq $vg1.drops -and $wv2.drops -ceq $vg2.drops) "flashback: viewGuard unchanged (G1 $($vg1.line) -> $($wv1.line); G2 $($vg2.line) -> $($wv2.line))"))

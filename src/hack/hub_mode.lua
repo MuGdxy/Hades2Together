@@ -231,17 +231,26 @@ function Game:HubParkStep(localMode)
   end
 end
 
--- Registry hook (owner "hubLocal"): the retail StartDeathLoop of a hub load
--- (DeathLoopLogic.lua:268-287, the hub's OnLoadEvents after a death). The
--- state before it runs is the hub's entry state: committed now for every
--- streaming seat (the guests run the same StartDeathLoop themselves), after
--- the authority decided the hub load's random world values.
-function Game:ObserveDeathLoop(nextFn, source, args, ...)
+-- Registry hooks (owner "hubLocal"): the first retail step of a hub map load
+-- from outside the Crossroads (no hub room yet: a night's StartOver cleared
+-- it, DeathLoopLogic.lua:570). Retail's map load runs the hub's OnLoadEvents
+-- when it has them (Hub_Main: StartDeathLoop, DeathLoopLogic.lua:268) and
+-- DeathAreaRoomTransition otherwise (RoomLogic.lua:248-254: Flashback_Hub_Main,
+-- the first-death Crossroads; scale report: no entry was committed there);
+-- StartDeathLoop calls DeathAreaRoomTransition too. The state before that first
+-- step is the hub's entry state: committed now for every streaming seat (the
+-- guests run the same steps themselves), after the authority decided the hub
+-- load's random world values. Once per map load.
+function Game:ObserveHubEntry(nextFn, source, args, ...)
   local g = rom.game
   local st = self:HubLocalState()
+  local load = g.SessionState and g.SessionState.MapLoads
+  if g.CurrentHubRoom ~= nil or (load ~= nil and st.entryLoad == load) then return nextFn(source, args, ...) end
+  st.entryLoad = load
   local session = sessionNames(g)
   local now = self.roomSyncClock and self.roomSyncClock() or os.clock()
   st.entries = st.entries + 1
+  st.entryMap = type(source) == "table" and source.Name or nil
   -- The hub is entered: from here the authority's process is nobody's.
   pcall(self.HubParkStep, self, true)
   if type(g.GameState) == "table" then
@@ -261,7 +270,10 @@ function Game:ObserveDeathLoop(nextFn, source, args, ...)
 end
 
 function Game:HubLocalHooks()
-  return { { "StartDeathLoop", function(nextFn, ...) return self:ObserveDeathLoop(nextFn, ...) end } }
+  return {
+    { "StartDeathLoop", function(nextFn, ...) return self:ObserveHubEntry(nextFn, ...) end },
+    { "DeathAreaRoomTransition", function(nextFn, ...) return self:ObserveHubEntry(nextFn, ...) end },
+  }
 end
 
 -- Once per server step and seated view connection: the next scan step, a
@@ -661,8 +673,8 @@ function Game:HubLocalLines()
   local mode, map = self:HubMode()
   local rate = budgets()
   local P = self.seatContext and self.seatContext.personal
-  local lines = { ("hubLocal mode=%s map=%s entries=%d errors=%d error=%s decided=%d lastDecided=%s parked=%s parks=%d unparks=%d"):format(tostring(mode or "view"),
-    tostring(map or "none"), st.entries, st.errors, st.lastError and tostring(st.lastError):gsub("%s", "_"):sub(1, 120) or "none",
+  local lines = { ("hubLocal mode=%s map=%s entries=%d entryMap=%s errors=%d error=%s decided=%d lastDecided=%s parked=%s parks=%d unparks=%d"):format(tostring(mode or "view"),
+    tostring(map or "none"), st.entries, tostring(st.entryMap or "none"), st.errors, st.lastError and tostring(st.lastError):gsub("%s", "_"):sub(1, 120) or "none",
     st.decided or 0, st.lastDecided and tostring(st.lastDecided):gsub("%s", "_"):sub(1, 80) or "none",
     tostring(P ~= nil and P.parked == true), st.parks or 0, st.unparks or 0) }
   local seats = {}
