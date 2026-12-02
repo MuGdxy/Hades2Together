@@ -603,10 +603,15 @@ function View.update(view, g, now, seat, heroId, localRoom)
     view.heldOnError = (view.heldOnError or 0) + 1
     return
   end
-  local ok, result = pcall(update, view, g, now, seat, heroId, localRoom)
+  -- The traceback of a failing frame (an engine error such as "Optional has no
+  -- value" names no Lua line): viewErrorTrace in the status, the log once per message.
+  local trace = type(debug) == "table" and debug.traceback or function(message) return message end
+  local ok, result = xpcall(update, function(message) return { message = message, trace = trace(tostring(message), 2) } end,
+    view, g, now, seat, heroId, localRoom)
   if ok then return result end
   view.errorTick, view.errors = newest and newest.tick, (view.errors or 0) + 1
-  error(result, 0)
+  view.errorTrace = result.trace
+  error(result.message, 0)
 end
 
 -- Seat display names of a snapshot (snap2 names: seat -> name or false).

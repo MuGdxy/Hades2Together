@@ -89,12 +89,27 @@ local function mockLoader(root)
       end
       debug.upvaluejoin(fn, index, function() return private end, 1)
     end } },
+    -- Like Hell2Modding: rom.log.* finds the calling plugin through the calling
+    -- function's _ENV (sol::this_environment). A Lua closure that names no
+    -- global has no _ENV upvalue, and the live loader then raises "Optional has
+    -- no value" (purge-1 regression: the guest's puppet report closure).
     log = {
-      info = function(line) mock.info[#mock.info + 1] = line end,
-      warning = function(line) mock.warnings[#mock.warnings + 1] = line end,
+      info = function(line) mock.requireEnv(); mock.info[#mock.info + 1] = line end,
+      warning = function(line) mock.requireEnv(); mock.warnings[#mock.warnings + 1] = line end,
       error = error,
     },
   }
+  function mock.requireEnv()
+    local caller = debug.getinfo(3, "f")
+    local fn = caller and caller.func
+    for index = 1, math.huge do
+      local name = fn and debug.getupvalue(fn, index)
+      if not name then break end
+      if name == "_ENV" then return end
+    end
+    mock.envlessLogs = (mock.envlessLogs or 0) + 1
+    error("Optional has no value", 2)
+  end
   mock.rom = public.rom
   mock.public = public
   public.io = { open = function(path, mode)
@@ -238,6 +253,13 @@ return function(root, test, eq, viewport)
       guest.game.CurrentRun = { Hero = { ObjectId = 777 }, CurrentRoom = { Name = "F_Combat01" } }
       local objects = { [777] = { X = 80, Y = 100 } }
       viewport(guest.game, objects)
+      -- The view aligns the local hero to its authority position (View.align);
+      -- every other move must be of an object the view spawned.
+      local viewTeleport = guest.game.Teleport
+      guest.game.Teleport = function(args)
+        if args.Id ~= 777 then return viewTeleport(args) end
+        objects[777].X, objects[777].Y, objects[777].aligned = args.OffsetX, args.OffsetY, true
+      end
       guest.game.IsControlDown = function(args) return args.Name == "Right" or args.Name == "Attack2" end
       guest:reload()
       local function untilSeen(predicate)
@@ -271,6 +293,20 @@ return function(root, test, eq, viewport)
       local names = View.names(primaryView.snaps[#primaryView.snaps])
       eq(names[1], primaryName)
       eq(names[2], "Remote")
+      -- Cold start, first frames of the guest pipeline (client/guest.lua): the
+      -- peer's hero becomes a puppet, its log calls reach the loader with an
+      -- _ENV, and no frame of the view fails (purge-1 regression).
+      local function puppetDrawn()
+        for _, obj in pairs(objects) do
+          if obj.spawned and obj.GrannyModel == "Melinoe_Mesh" then return true end
+        end
+      end
+      untilSeen(puppetDrawn)
+      eq(objects[777].aligned, true)
+      eq(guest.envlessLogs, nil, "every guest log call has an _ENV")
+      for _, line in ipairs(guest.warnings) do
+        assert(not line:find("guest view", 1, true), "guest view frame failed: " .. line)
+      end
       guest.game.IsControlDown = function() return false end
       untilSeen(function() return host.inputs[#host.inputs].frame.moveX == 0 end)
       eq(host.inputs[#host.inputs].frame.buttons, 0)
