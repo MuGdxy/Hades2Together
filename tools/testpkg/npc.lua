@@ -9,7 +9,9 @@
 --       does), then the stock SetNextInteractLines (RoomLogic.lua:3650) and
 --       SetAvailableUseText (3640): the NPC's next conversation is this one,
 --       so a higher-priority line is excluded. An ineligible line is refused
---       with the stock first failed requirement.
+--       with the stock first failed requirement. With a seat (D075: an NPC's
+--       next lines are per seat) the line is queued for that seat's use only
+--       (Game:UseNpc puts it in place when that seat uses the NPC).
 --   npc spawn <NPC> [seat] [variant]
 --       the stock way a script brings an NPC into a room (ShrineLogic.lua:755
 --       SpawnErisForCurse): its package (LoadPackages, Content/Packages/<Name>),
@@ -18,6 +20,11 @@
 --       NemesisRandomEvent, EncounterData_Story.lua:1972, which holds that
 --       variant's InteractTextLineSets), SpawnUnit next to the seat's hero
 --       (seat 1 by default), SetupUnit.
+--   npc play <NPC> <TextLines>
+--       a room event's dialogue (D075 shared route, lead ③): the stock
+--       PlayTextLines(npc, lines) started in a stock task no seat's action
+--       owns, as an encounter or room event starts one. Any *TextLineSets of
+--       the NPC.
 --   npc bring <seat> <NPC>
 --       the stock Teleport of the seat's hero next to the NPC (within the
 --       stock use reach), so the seat's use reaches it.
@@ -82,6 +89,12 @@ function Game:TestNpcQueue(target, linesName, seat)
   if not eligible then
     return nil, "not eligible (stock IsTextLineEligible): " .. tostring(args.FirstFailedRequirement or "GameStateRequirements")
   end
+  if seat then
+    -- D075: the NPC's next lines are per seat; Game:UseNpc gives these to that seat's use.
+    npc.H2TQueued = npc.H2TQueued or {}
+    npc.H2TQueued[seat] = lines
+    return npc
+  end
   npc.NextInteractLines = nil
   g.SetNextInteractLines(npc, lines)
   if type(g.SetAvailableUseText) == "function" then pcall(g.SetAvailableUseText, npc) end
@@ -138,6 +151,8 @@ function Game:TestNpcSpawn(name, seat, variant)
   end
   local unit = g.DeepCopyTable(data)
   if variantData then g.OverwriteSelf(unit, variantData) end
+  -- The guest that plays a private dialogue with it builds the same speaker (talkLocal var).
+  unit.H2TVariant = variant
   unit.ObjectId = g.SpawnUnit({ Name = data.Name, Group = "Standing", DestinationId = heroId, OffsetX = 160, OffsetY = 0 })
   if type(unit.ObjectId) ~= "number" or unit.ObjectId <= 0 then return nil, "SpawnUnit failed" end
   g.SetupUnit(unit, g.CurrentRun)
@@ -145,6 +160,22 @@ function Game:TestNpcSpawn(name, seat, variant)
     pcall(g.SetGoalAngle, { Id = unit.ObjectId, Angle = 180, CompleteAngle = true })
   end
   return unit
+end
+
+function Game:TestNpcPlay(target, linesName)
+  local g = rom.game
+  local npc = self:TestFindNpc(target)
+  if not npc then return nil, "no npc " .. tostring(target) .. " in this room" end
+  local lines
+  for key, sets in pairs(npc) do
+    if type(key) == "string" and key:match("TextLineSets$") and type(sets) == "table" and type(sets[linesName]) == "table" then
+      lines = sets[linesName]
+    end
+  end
+  if not lines then return nil, "npc " .. npc.Name .. " has no text lines " .. linesName end
+  if type(g.thread) ~= "function" or type(g.PlayTextLines) ~= "function" then return nil, "stock narrative unavailable" end
+  g.thread(g.PlayTextLines, npc, lines)
+  return npc
 end
 
 function Game:TestNpcBring(seat, target)
@@ -198,7 +229,7 @@ function Npc.npc(console, words, handlers)
   local tail
   words, tail = request(words)
   local game = handlers.game
-  local usage = "ERR usage: npc queue <NPC> <TextLines> [seat] | npc spawn <NPC> [seat] [variant] | npc bring <seat> <NPC> | npc list" .. tail
+  local usage = "ERR usage: npc queue <NPC> <TextLines> [seat] | npc spawn <NPC> [seat] [variant] | npc play <NPC> <TextLines> | npc bring <seat> <NPC> | npc list" .. tail
   if not Session.isAuthority(console.session) or not game then return "ERR npc requires local authority" .. tail end
   local verb = words[2]
   if verb == "list" and #words == 2 then
@@ -214,8 +245,11 @@ function Npc.npc(console, words, handlers)
     and (#words == 4 or tonumber(words[5])) then
     local ok, npc, why = pcall(game.TestNpcQueue, game, words[3], words[4], tonumber(words[5] or ""))
     if not ok or not npc then return "ERR npc queue " .. (tostring(why or npc):gsub("%s", "_")) .. tail end
-    return ("OK npc queue npc=%s id=%d lines=%s next=%s%s"):format(npc.Name, npc.ObjectId, words[4],
-      tostring(npc.NextInteractLines and npc.NextInteractLines.Name), tail)
+    local queued = {}
+    for s, l in pairs(type(npc.H2TQueued) == "table" and npc.H2TQueued or {}) do queued[#queued + 1] = s .. ":" .. tostring(l.Name) end
+    table.sort(queued)
+    return ("OK npc queue npc=%s id=%d lines=%s next=%s queued=%s%s"):format(npc.Name, npc.ObjectId, words[4],
+      tostring(npc.NextInteractLines and npc.NextInteractLines.Name), #queued > 0 and table.concat(queued, ",") or "none", tail)
   end
   if verb == "spawn" and (#words >= 3 and #words <= 5) and valid(words[3]) and (#words < 5 or valid(words[5])) then
     local seat = tonumber(words[4] or "1")
@@ -223,6 +257,11 @@ function Npc.npc(console, words, handlers)
     local ok, unit, why = pcall(game.TestNpcSpawn, game, words[3], seat, words[5])
     if not ok or not unit then return "ERR npc spawn " .. (tostring(why or unit):gsub("%s", "_")) .. tail end
     return ("OK npc spawn npc=%s id=%d seat=%d variant=%s%s"):format(unit.Name, unit.ObjectId, seat, tostring(words[5] or "none"), tail)
+  end
+  if verb == "play" and #words == 4 and valid(words[3]) and valid(words[4]) then
+    local ok, npc, why = pcall(game.TestNpcPlay, game, words[3], words[4])
+    if not ok or not npc then return "ERR npc play " .. (tostring(why or npc):gsub("%s", "_")) .. tail end
+    return ("OK npc play npc=%s id=%d lines=%s%s"):format(npc.Name, npc.ObjectId, words[4], tail)
   end
   if verb == "bring" and #words == 4 and tonumber(words[3]) and valid(words[4]) then
     local seat = tonumber(words[3])

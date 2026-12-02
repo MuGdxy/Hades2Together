@@ -170,9 +170,15 @@ function Game:SeatContext()
   if not self.seatContext then
     self.seatContext = SeatContext.new(config and config.seatContext or "off",
       config and config.seatContextRepresentative or "lowest-live")
-    -- perseat: the dialog task's test marks count as main story lines for the
-    -- partition too (a marked line's record is world, D066/D068-1).
+  end
+  -- perseat: the dialog task's test marks count as main story lines for the
+  -- partition too (a marked line's record is world, D066/D068-1). Registered for
+  -- each imported gameplay/seat_state.lua: a hot reload imports a fresh one (no
+  -- source) while this seat context lives on (dialog live run 27: a marked
+  -- choice's record went into the talker's partition).
+  if SeatState.h2tMainlineGame ~= self then
     local game = self
+    SeatState.h2tMainlineGame = self
     SeatState.setMainlineMarks(function() return game.talkMainlineTest end)
   end
   self.seatContext.module = SeatContext

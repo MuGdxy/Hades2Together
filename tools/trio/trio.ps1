@@ -1161,7 +1161,8 @@ function Invoke-TrioAction([string[]]$Words) {
         'talk' {
             # trio talk <seat> use [npc]: the seat's Use on an NPC (Game:SeatUse, the stock OnUsed/UseNPC in the
             # seat's context) through the server's control queue. trio talk <seat> advance|choose <k>|vote <k>:
-            # that seat's guest Client:talk (guest-probe.lua talk.txt), then the authority's answer (talkRequest).
+            # that seat's guest Client:talk (guest-probe.lua talk.txt): its private dialogue's stock line on the
+            # guest (D075, reply to=local), else the shared dialogue on the authority (its answer: talkRequest).
             # trio talk status: the server's dialogue lines (D056/D057, docs/dialogue.md).
             # trio talk mainline <TextLines> on|off | trio talk mainline clear: test pre-state (D063), a choice
             # treated as main story (voted) or not, over gameplay/mainline_choices.lua (test package).
@@ -1206,6 +1207,10 @@ function Invoke-TrioAction([string[]]$Words) {
             }
             if (!$reply) { throw "trio talk: no reply from guest$seat within 5 s." }
             if ($reply -cmatch "\A$id err ") { throw "trio talk: $reply" }
+            # D075: the input went to this seat's private dialogue on its own guest; the authority has no part in it.
+            if ($reply -cmatch ' to=local ') {
+                return [ordered]@{ seat = $seat; op = $op; k = $(if ($Words.Count -eq 4) { [int]$Words[3] } else { $null }); guest = $reply; to = 'local' }
+            }
             # The authority's answer: this seat's talkRequest count goes up (D053: poll with a timeout).
             $deadline = [DateTime]::UtcNow.AddSeconds(5)
             do {
@@ -1220,14 +1225,16 @@ function Invoke-TrioAction([string[]]$Words) {
             return $result
         }
         'npc' {
-            # trio npc queue <NPC> <TextLines> | spawn <NPC> [seat] | bring <seat> <NPC> | list: dialogue pre-states
+            # trio npc queue <NPC> <TextLines> [seat] | spawn <NPC> [seat] [variant] | play <NPC> <TextLines> (a room
+            # event's dialogue, D075 shared route) | bring <seat> <NPC> | list: dialogue pre-states and actions
             # (test package, tools/testpkg/npc.lua; D035: the stock IsTextLineEligible decides a queue).
             $name = '\A[A-Za-z0-9_]{1,64}\z'
             $ok = ($Words.Count -eq 2 -and $Words[1] -ceq 'list') -or
                 ($Words.Count -in 4, 5 -and $Words[1] -ceq 'queue' -and $Words[2] -cmatch $name -and $Words[3] -cmatch $name -and ($Words.Count -eq 4 -or $Words[4] -cin '1', '2')) -or
                 ($Words.Count -in 3, 4, 5 -and $Words[1] -ceq 'spawn' -and $Words[2] -cmatch $name -and ($Words.Count -eq 3 -or $Words[3] -cin '1', '2') -and ($Words.Count -lt 5 -or $Words[4] -cmatch $name)) -or
+                ($Words.Count -eq 4 -and $Words[1] -ceq 'play' -and $Words[2] -cmatch $name -and $Words[3] -cmatch $name) -or
                 ($Words.Count -eq 4 -and $Words[1] -ceq 'bring' -and $Words[2] -cin '1', '2' -and $Words[3] -cmatch $name)
-            if (!$ok) { throw 'Use trio npc queue <NPC> <TextLines> [seat] | spawn <NPC> [seat] [variant] | bring <1|2> <NPC> | list.' }
+            if (!$ok) { throw 'Use trio npc queue <NPC> <TextLines> [seat] | spawn <NPC> [seat] [variant] | play <NPC> <TextLines> | bring <1|2> <NPC> | list.' }
             $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
             if (!$reply.ok) { throw "trio npc: $($reply.header)" }
             return $reply

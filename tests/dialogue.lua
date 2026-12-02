@@ -1,13 +1,14 @@
--- Dialogue as state (D056) and the choice vote (D057): the pure state machine
--- (authority/dialogue.lua), the protocol (talk message, snap2 room.dlg,
--- hud.blk, the guest send whitelist), the authority path (real hack/game.lua
--- + authority/server.lua with a modeled stock narrative: a seat's NPC use,
--- initiator-only advance, the vote over the wire, delivery to the stock
--- waiter once, input blocked while a dialogue plays), and the guest window
--- (client/dialogue_view.lua through client/view.lua, Client:talk).
+-- Dialogue (D075 three routes, D078 no display on the authority, D079 auto
+-- lines): the pure state machine (authority/dialogue.lua), the protocol
+-- (talk, room.dlg, talkLocal/talkEffect/talkDone/seatDelta/seatCommit/
+-- seatAck, the guest send whitelist), the authority path (real hack/game.lua
+-- + authority/server.lua with a modeled stock narrative: a seat's private
+-- dialogue handed to its guest, its records and effects; a shared dialogue
+-- as data with the display switch; the vote; the gathering), and the guest
+-- (client/dialogue_view.lua, client/talk_local.lua behind the real gate,
+-- Client).
 --   texlua tests/dialogue.lua
--- Runs without a game or luasocket. The real stock flow (Main.lua scheduler,
--- NarrativeLogic.lua, InteractLogic.lua) is tests/dialogue_stock.lua.
+-- Runs without a game or luasocket. The real stock flow is tests/dialogue_stock.lua.
 
 local logs = {}
 local g
@@ -68,202 +69,156 @@ local LINE = { speaker = "NPC_Test_01", key = "Test_0001", portrait = "Portrait_
 local CHOICE = { key = "Choice_TestPrompt", narration = true, choices = { "Choice_TestDecline", "Choice_TestAccept" },
   wait = "choice" }
 
-local function choiceLine(talker, mainline, now)
+local function choiceLine(by, mainline, now)
   local d = Dialogue.new()
-  Dialogue.start(d, talker, "TestChoice01", "NPC_Test_01", now or 100, 1)
-  Dialogue.showLine(d, talker, CHOICE, now or 100, 2, 30, mainline)
+  Dialogue.start(d, by, "TestChoice01", "NPC_Test_01", now or 100, 1, mainline)
+  Dialogue.showLine(d, CHOICE, now or 100, 2, 30, mainline)
   return d
 end
 
-local function line(d, seat) return Dialogue.session(d, seat).line end
+local function line(d) return d.shared.line end
 
 -- ------------------------------------------------------------ pure state
-test("D063: each seat has its own session; only the talker advances; one delivery", function()
+test("shared dialogue: only its initiator advances (offline: the representative); one delivery", function()
   local d = Dialogue.new()
   Dialogue.start(d, 2, "TestTalk01", "NPC_Test_01", 100, 1)
   eq(Dialogue.advance(d, 2, { 1, 2 }), nil, "no line yet")
-  Dialogue.showLine(d, 2, LINE, 100, 2, 30)
+  Dialogue.showLine(d, LINE, 100, 2, 30)
   local ok, why = Dialogue.advance(d, 1, { 1, 2 })
   eq(ok, nil); eq(why, "seat 1 has no dialogue line", "seat 1 does not move seat 2's dialogue")
   eq(Dialogue.advance(d, 2, { 1, 2 }), "advance")
   eq(Dialogue.advance(d, 2, { 1, 2 }), "pending", "a repeated press waits for the same delivery")
   local taken = Dialogue.take(d)
-  eq(#taken, 1); eq(taken[1].kind, "advance"); eq(taken[1].seat, 2)
+  eq(#taken, 1); eq(taken[1].kind, "advance")
   Dialogue.delivered(d, taken[1], 101, 3)
   eq(#Dialogue.take(d), 0, "delivered once")
-  eq(Dialogue.playing(d, 2), true); eq(Dialogue.playing(d, 1), false)
+  Dialogue.lineDone(d, 101, 3)
+  Dialogue.showLine(d, LINE, 101, 3, 30)
+  eq(Dialogue.advance(d, 1, { 1 }), "advance", "seat 2 offline: seat 1 (lowest online) acts")
+  Dialogue.finish(d, 102, 4)
+  eq(Dialogue.playing(d), false)
 end)
 
-test("D063: two seats talk at once, each line moves on its own", function()
-  local d = Dialogue.new()
-  Dialogue.start(d, 1, "TalkA", "NPC_A", 100, 1)
-  Dialogue.start(d, 2, "TalkB", "NPC_B", 100, 1)
-  Dialogue.showLine(d, 1, LINE, 100, 2, 30)
-  Dialogue.showLine(d, 2, LINE, 100, 2, 30)
-  eq(Dialogue.advance(d, 1, { 1, 2 }), "advance")
-  local taken = Dialogue.take(d)
-  eq(#taken, 1); eq(taken[1].seat, 1, "only seat 1's line")
-  eq(line(d, 2).advanced, nil)
-  local view = Dialogue.view(d, 100, 2)
-  eq(#view, 2); eq(view[1].by, 1); eq(view[2].by, 2); eq(view[1].name, "TalkA")
-  Dialogue.finish(d, 1, 101, 3)
-  eq(Dialogue.playing(d, 1), false); eq(Dialogue.playing(d, 2), true); eq(#Dialogue.view(d, 101, 2), 1)
-end)
-
-test("the talker offline: the representative seat (lowest online) acts for it", function()
-  local d = Dialogue.new()
-  Dialogue.start(d, 2, "TestTalk01", nil, 100, 1)
-  Dialogue.showLine(d, 2, LINE, 100, 2, 30)
-  eq(Dialogue.advance(d, 1, { 1 }), "advance")
-end)
-
-test("D063: a choice that is not main story is the talker's own; no vote", function()
+test("shared choice that is not main story: the initiator chooses; others refused", function()
   local d = choiceLine(2, false)
-  eq(line(d, 2).vote, nil, "no vote")
+  eq(line(d).vote, nil, "no vote")
   local ok, why = Dialogue.vote(d, 1, 1, { 1, 2 }, 101, 3)
   eq(ok, nil); eq(why, "seat 1 has no choice to make")
   eq(Dialogue.vote(d, 2, 2, { 1, 2 }, 101, 3), "decided")
-  eq(line(d, 2).result, 2); eq(line(d, 2).reason, "talker choice")
+  eq(line(d).result, 2); eq(line(d).reason, "talker choice")
   eq(Dialogue.take(d)[1].k, 2)
   ok, why = Dialogue.vote(d, 2, 1, { 1, 2 }, 102, 4)
   eq(ok, nil); eq(why, "already decided (option 2)")
 end)
 
-test("main story choice: every online seat voted -> majority at once", function()
+test("main story vote (D057): majority, tie -> initiator, deadline, silence -> initiator, offline", function()
   local d = choiceLine(1, true)
   eq(Dialogue.vote(d, 2, 2, { 1, 2, 3 }, 101, 3), "voted")
   eq(Dialogue.vote(d, 3, 2, { 1, 2, 3 }, 101, 3), "voted")
   eq(Dialogue.vote(d, 1, 1, { 1, 2, 3 }, 102, 4), "decided")
-  eq(line(d, 1).result, 2); eq(line(d, 1).reason, "majority")
-end)
-
-test("main story choice: a tie takes the talker's vote", function()
-  local d = choiceLine(2, true)
+  eq(line(d).result, 2); eq(line(d).reason, "majority")
+  d = choiceLine(2, true)
   Dialogue.vote(d, 1, 1, { 1, 2 }, 101, 3)
   eq(Dialogue.vote(d, 2, 2, { 1, 2 }, 101, 3), "decided")
-  eq(line(d, 2).result, 2); eq(line(d, 2).reason, "tie talker")
-end)
-
-test("main story choice: the deadline takes the votes cast (one seat silent)", function()
-  local d = choiceLine(2, true)
-  eq(Dialogue.vote(d, 1, 1, { 1, 2 }, 101, 3), "voted")
+  eq(line(d).reason, "tie talker")
+  d = choiceLine(2, true)
+  Dialogue.vote(d, 1, 1, { 1, 2 }, 101, 3)
   Dialogue.update(d, { 1, 2 }, 129.9, 4)
-  eq(line(d, 2).result, nil, "before the deadline")
+  eq(line(d).result, nil, "before the deadline")
   Dialogue.update(d, { 1, 2 }, 130, 5)
-  eq(line(d, 2).result, 1); eq(line(d, 2).reason, "deadline majority")
-end)
-
-test("main story choice: no vote by the deadline -> the talker decides; others refused", function()
-  local d = choiceLine(2, true)
+  eq(line(d).reason, "deadline majority")
+  d = choiceLine(2, true)
   Dialogue.update(d, { 1, 2 }, 130, 5)
-  eq(line(d, 2).vote.waitTalker, true)
-  eq(Dialogue.view(d, 131, 2)[1].vote.dec, 2, "snap2 names the deciding seat")
+  eq(Dialogue.view(d, 131, 2, { 1, 2 }).vote.dec, 2, "snap2 names the deciding seat")
   local ok, why = Dialogue.vote(d, 1, 1, { 1, 2 }, 131, 6)
   eq(ok, nil); eq(why, "time is up: seat 2 decides")
-  eq(Dialogue.vote(d, 2, 1, { 1, 2 }, 140, 7), "decided")
-  eq(line(d, 2).reason, "talker")
-end)
-
-test("main story choice: talker offline -> the representative decides; offline votes cleared", function()
-  local d = choiceLine(2, true)
+  eq(Dialogue.vote(d, 2, 1, { 1, 2 }, 140, 7), "decided"); eq(line(d).reason, "talker")
+  d = choiceLine(2, true)
   Dialogue.update(d, { 1, 3 }, 130, 5)
-  local ok, why = Dialogue.vote(d, 3, 1, { 1, 3 }, 131, 6)
-  eq(ok, nil); eq(why, "time is up: seat 1 decides")
-  eq(Dialogue.vote(d, 1, 2, { 1, 3 }, 131, 6), "decided")
+  ok, why = Dialogue.vote(d, 3, 1, { 1, 3 }, 131, 6)
+  eq(why, "time is up: seat 1 decides", "initiator offline: the representative")
   d = choiceLine(1, true)
-  ok, why = Dialogue.vote(d, 3, 1, { 1, 2 }, 101, 3)
-  eq(ok, nil); eq(why, "seat 3 is offline")
   Dialogue.vote(d, 2, 1, { 1, 2 }, 101, 3)
   Dialogue.update(d, { 1 }, 102, 4)
-  eq(line(d, 1).vote.votes[2], nil); eq(line(d, 1).vote.dropped, 1)
-  eq(Dialogue.vote(d, 1, 2, { 1 }, 103, 5), "decided")
-  d = choiceLine(1, true)
-  ok, why = Dialogue.vote(d, 1, 3, { 1 }, 101, 3)
-  eq(ok, nil); eq(why, "no option 3 (1-2)")
+  eq(line(d).vote.votes[2], nil); eq(line(d).vote.dropped, 1, "an offline seat's vote is cleared")
+  ok, why = Dialogue.vote(d, 1, 3, { 1 }, 103, 5)
+  eq(why, "no option 3 (1-2)")
 end)
 
-test("D064: a shared dialogue blocks every seat, the view marks it", function()
+test("local calls: one open call per seat, ended once; not in room.dlg", function()
   local d = Dialogue.new()
-  Dialogue.start(d, 2, "HecateGift08", "NPC_Hecate_01", 100, 1, true)
-  eq(Dialogue.sharedPlaying(d), true)
-  eq(Dialogue.view(d, 100, 2)[1].sh, true)
-  Dialogue.finish(d, 2, 101, 2)
-  eq(Dialogue.sharedPlaying(d), false)
+  local a = Dialogue.localStart(d, 2, "TalkA", "NPC_A", 500, 100, 1)
+  local b = Dialogue.localStart(d, 1, "TalkB", "NPC_B", 501, 100, 1)
+  eq(Dialogue.localOpen(d, 2), a); eq(Dialogue.localOpen(d, 1), b)
+  eq(Dialogue.view(d, 100, 2, { 1, 2 }), nil, "a private dialogue is not drawn by others")
+  Dialogue.localEffect(d, a, "NPCRewardDrop", "A", "ran")
+  Dialogue.localEnd(d, a, "done", 101, 2)
+  Dialogue.localEnd(d, a, "aborted", 102, 3)
+  eq(a.state, "done", "ended once"); eq(Dialogue.localOpen(d, 2), nil); eq(Dialogue.localCall(d, a.id), a)
+  local lines = Dialogue.lines(d, 102, 2)
+  eq(lines[1]:match("^talk phase=playing shared=none local=1 "), "talk phase=playing shared=none local=1 ")
+  local row
+  for _, l in ipairs(lines) do if l:find("^talkLocal id=" .. a.id) then row = l end end
+  eq(row:find("seat=2 name=TalkA source=NPC_A npc=500 state=done", 1, true) ~= nil, true, row)
+  eq(row:find("effects=NPCRewardDrop:A:ran", 1, true) ~= nil, true, row)
 end)
 
-test("view and status lines", function()
-  local d = choiceLine(2, true)
-  Dialogue.vote(d, 1, 1, { 1, 2 }, 105, 3)
-  local view = Dialogue.view(d, 110, 3)[1]
-  eq(view.name, "TestChoice01"); eq(view.by, 2); eq(view.src, "NPC_Test_01"); eq(view.n, 1)
-  eq(view.wait, "choice"); eq(list(view.ch), "Choice_TestDecline,Choice_TestAccept"); eq(view.nar, true)
-  eq(list(view.vote.votes), "1,0,-1"); eq(view.vote.left, 20)
+test("view: the shared line; an auto line names its reporting seat (initiator, else the representative)", function()
+  local d = Dialogue.new()
+  Dialogue.start(d, 2, "BossIntro01", "NPC_Test_01", 100, 1)
+  Dialogue.showLine(d, { key = "Test_0001", wait = "advance", auto = true }, 100, 2, 30)
+  local view = Dialogue.view(d, 100, 2, { 1, 2 })
+  eq(view.sh, true); eq(view.au, true); eq(view.ad, 2)
+  eq(Dialogue.view(d, 100, 2, { 1 }).ad, 1, "initiator offline: the representative reports")
   eq(Messages.validDialogue(view), true)
-  local lines = Dialogue.lines(d, 110, 3)
-  eq(lines[1]:match("^talk phase=playing seats=2 serial=1 lines=1"), "talk phase=playing seats=2 serial=1 lines=1")
-  eq(lines[3]:find("talkLine seat=2 n=1 wait=choice", 1, true) ~= nil, true, lines[3])
-  eq(lines[3]:find("mainline=true", 1, true) ~= nil, true)
-  eq(lines[3]:find("votes=1:1,2:0,3:-1", 1, true) ~= nil, true)
-  Dialogue.lineDone(d, 2, 111, 4)
-  Dialogue.finish(d, 2, 112, 5)
-  eq(Dialogue.view(d, 112, 3), nil, "no dialogue: no room.dlg")
 end)
 
 -- ------------------------------------------------------------ protocol
-test("protocol: talk message, room.dlg list, hud.blk, the send whitelist", function()
+test("protocol: talk, room.dlg, D075 local messages, the send whitelist", function()
   eq(Messages.validTalk(Messages.talk("advance")), true)
   eq(Messages.validTalk(Messages.talk("vote", 2)), true)
   eq(Messages.validTalk(Messages.talk("vote")), false, "vote needs k")
-  eq(Messages.validTalk(Messages.talk("advance", 1)), false, "advance takes no k")
   eq(Messages.validTalk(Messages.talk("vote", 9)), false, "at most 8 options")
   eq(Messages.validTalk({ t = "talk", op = "vote", k = 1, seat = 2 }), false, "the transport supplies the seat")
-  eq(Messages.validTalk(Messages.talk("use")), false, "use is not a guest talk op")
-  local dlg = { id = 1, name = "TestChoice01", by = 2, n = 1, key = "Choice_TestPrompt", nar = true, wait = "choice",
+  local dlg = { id = 1, name = "TestChoice01", by = 2, n = 1, key = "Choice_TestPrompt", nar = true, wait = "choice", sh = true,
     ch = { "Choice_TestDecline", "Choice_TestAccept" }, vote = { left = 3.5, votes = { 1, 0 } } }
-  local other = { id = 2, name = "TestTalk01", by = 1, n = 1, key = "Test_0001", wait = "advance" }
-  local snap = Messages.snap2(10, 1.5, { name = "F_Story01", inst = 3, exits = false, combat = false, dlg = { other, dlg } },
+  local snap = Messages.snap2(10, 1.5, { name = "F_Story01", inst = 3, exits = false, combat = false, dlg = dlg },
     { 0, 0 }, {}, { { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = { "talk" } }, false }, { "Guest1", false })
   eq(Messages.validSnap2(snap), true)
-  local decoded = assert(Codec.decode(Codec.encode(snap)))
-  eq(Messages.validSnap2(decoded), true, "codec round trip")
-  eq(decoded.room.dlg[2].ch[2], "Choice_TestAccept")
+  eq(Messages.validSnap2(assert(Codec.decode(Codec.encode(snap)))), true, "codec round trip")
   local function with(key, value)
     local copy = {}
     for k, v in pairs(dlg) do copy[k] = v end
     copy[key] = value
-    snap.room.dlg = { other, copy }
+    snap.room.dlg = copy
     return Messages.validSnap2(snap)
   end
-  eq(with("raw", "Hello there."), true, "raw text")
   eq(with("raw", "bad\nline"), false, "no control characters")
   eq(with("ch", {}), false, "a choice line has options")
-  eq(with("wait", "advance"), false, "options only on a choice line")
-  eq(with("vote", { left = 1, votes = { 3, 0 } }), false, "vote within the options")
-  eq(with("vote", { left = 1, votes = { 1, -1 }, res = 2, dec = 1 }), true)
-  eq(with("sh", true), true, "shared"); eq(with("sh", false), false, "sh is only ever true")
-  eq(with("key", "has space"), false, "stock help text key")
+  eq(with("au", true), true); eq(with("ad", 1), true); eq(with("au", false), false, "au is only ever true")
   eq(with("extra", 1), false, "unknown field")
-  snap.room.dlg = dlg
-  eq(Messages.validSnap2(snap), false, "room.dlg is a list")
-  snap.room.dlg = {}
-  eq(Messages.validSnap2(snap), false, "an empty list is left out instead")
   snap.room.dlg = { dlg }
-  snap.hud[1].blk = false
-  eq(Messages.validSnap2(snap), false, "blk is a list of reasons")
-  snap.hud[1].blk = {}
-  eq(Messages.validSnap2(snap), false, "an empty list is left out instead")
-  snap.hud[1].blk = { "talk", "stock:PolyphemusPlayerGrab" }
-  eq(Messages.validSnap2(snap), true, "talk and a retail block (P7)")
-  snap.hud[1].bmv = true
-  eq(Messages.validSnap2(snap), true, "bmv: the seat may still move")
-  snap.hud[1].bmv = false
-  eq(Messages.validSnap2(snap), false, "bmv is only ever true")
-  snap.hud[1].blk, snap.hud[1].bmv = nil, true
-  eq(Messages.validSnap2(snap), false, "bmv only with blk")
-  snap.hud[1].bmv = nil
-  snap.hud[1].blk = { "bad reason" }
-  eq(Messages.validSnap2(snap), false, "a reason is a name")
-  eq(Connection.SEND.talk, "choice", "whitelisted as a choice")
+  eq(Messages.validSnap2(snap), false, "room.dlg is the one shared dialogue")
+  -- D075 local private dialogue.
+  eq(Messages.validTalkLocal(Messages.talkLocal(3, "TestTalk01", 500, "NPC_Test_01", nil, 0)), true)
+  eq(Messages.validTalkLocal(Messages.talkLocal(3, "bad name", 500, "NPC_Test_01", nil, 0)), false)
+  eq(Messages.validTalkEffect(Messages.talkEffect(3, "NPCRewardDrop", 1)), true)
+  eq(Messages.validTalkEffect(Messages.talkEffect(3, "NPCRewardDrop", 0)), false, "occurrence from 1")
+  eq(Messages.validTalkDone(Messages.talkDone(3, 1, true)), true)
+  eq(Messages.validTalkDone(Messages.talkDone(3, 1, "yes")), false)
+  local ops = { { op = "set", path = { "GameState", "TextLinesRecord", "TestTalk01" }, value = true },
+    { op = "del", path = { "CurrentRun", "SpeechRecord", "x" } } }
+  eq(Messages.validSeatDelta(Messages.seatDelta(1, 0, 1, 1, ops)), true)
+  eq(Messages.validSeatDelta(Messages.seatDelta(2, 0, 1, 1, ops)), false, "v is base + 1")
+  eq(Messages.validSeatDelta(Messages.seatDelta(1, 0, 1, 1, { { op = "set", path = { "Map State", "X" }, value = 1 } })), false,
+    "a stock name as root")
+  eq(Messages.validSeatDelta(Messages.seatDelta(1, 0, 1, 1, { { op = "set", path = { "GameState", "X" }, value = print } })), false,
+    "plain data only")
+  eq(Messages.validSeatCommit(Messages.seatCommit(1, 0, "0123abcd0123abcd")), true)
+  eq(Messages.validSeatCommit(Messages.seatCommit(1, 0, "not hex")), false)
+  eq(Messages.validSeatAck(Messages.seatAck(4, true, "base_0_is_not_v4")), true)
+  eq(Connection.SEND.talk, "choice"); eq(Connection.SEND.seatDelta, "dialogue"); eq(Connection.SEND.talkDone, "dialogue")
+  eq(Connection.SEND.talkLocal, nil, "the guest never sends talkLocal")
 end)
 
 -- --------------------------------------------------- authority (live)
@@ -329,19 +284,23 @@ local function socketApi()
 end
 
 -- Modeled stock narrative (NarrativeLogic.lua shape): PlayTextLines records
--- the textLines (356), sets PlayingTextLines (243/302) and shows each line
--- through the global DisplayTextLine, which waits for NarrativeLineNextInput
--- or, with Choices, for NarrativeLineChoiceInput and reads the chosen
--- component from NotifyResultsTable (985-1009), then plays the choice branch.
--- UseNPC plays the NPC's NextInteractLines (InteractLogic.lua 61-140).
+-- the textLines (356), opens its screen (OnScreenOpened 245) and plays its
+-- lines through PlayTextLine, which calls each line's Pre/PostLine function
+-- (CallFunctionName 491/535) around the global DisplayTextLine; the stock
+-- DisplayTextLine waits for NarrativeLineNextInput or, with Choices, for
+-- NarrativeLineChoiceInput, reads the chosen component from
+-- NotifyResultsTable, writes the choice record and plays the branch
+-- (985-1009, 1069-1072). UseNPC (InteractLogic.lua 61-160) plays the NPC's
+-- NextInteractLines, then its own post part.
 local function stockGame()
   local stock = { ActiveEnemies = {}, LootObjects = {}, _worldTime = 10, NotifyResultsTable = {}, listeners = {},
-    PlayingTextLines = false, effects = {}, records = {}, uses = {},
+    PlayingTextLines = false, effects = {}, records = {}, uses = {}, screens = 0, displayed = 0, drops = {}, exits = 0,
+    anims = 0, invulnerable = {}, afterUse = 0,
     positions = { [40000] = { X = 0, Y = 0 }, [40002] = { X = 100, Y = 0 }, [500] = { X = 150, Y = 0 } } }
   stock.GameState = { TextLinesRecord = {}, TextLinesChoiceRecord = {} }
   stock.MapState = { ActiveObstacles = {}, OfferedExitDoors = {} }
   stock.CurrentRun = { Hero = { ObjectId = 40000, Name = "PlayerUnit" }, CurrentRoom = { Name = "F_Story01", ActiveEncounters = {} },
-    TextLinesRecord = {} }
+    TextLinesRecord = {}, TextLinesChoiceRecord = {} }
   for _, name in ipairs(WorldView.WRAPPED) do stock[name] = function() end end
   function stock.GetLocation(args)
     local p = stock.positions[args.Id]
@@ -351,7 +310,6 @@ local function stockGame()
   function stock.OnProjectileCreation() end
   function stock.OnProjectileDeath() end
   function stock.HasDisplayName() return true end
-  -- Main.lua waitUntil: a global, so H2T's per-seat event names apply.
   function stock.waitUntil(event)
     stock.listeners[event] = coroutine.running()
     coroutine.yield()
@@ -363,7 +321,6 @@ local function stockGame()
     stock.listeners[event] = nil
     if co then assert(coroutine.resume(co)) end
   end
-  -- Main.lua wait: the task yields; frames60 resumes it on the next frame.
   stock.waiting = {}
   function stock.wait()
     stock.waiting[#stock.waiting + 1] = coroutine.running()
@@ -377,54 +334,92 @@ local function stockGame()
   function stock.RecordUse(id, name) stock.uses[#stock.uses + 1] = name end
   function stock.RunEventsGeneric() end
   function stock.IsGameStateEligible() return true end
+  function stock.SetNextInteractLines(unit, lines) unit.NextInteractLines = lines end
+  function stock.CheckAvailableTextLines(npc) stock.rechecks = (stock.rechecks or 0) + 1 end
+  function stock.SetPlayerInvulnerable(flag) stock.invulnerable[stock.CurrentRun.Hero.ObjectId] = flag end
+  function stock.SetPlayerVulnerable() stock.invulnerable[stock.CurrentRun.Hero.ObjectId] = nil end
+  function stock.OnScreenOpened() stock.screens = stock.screens + 1 end
+  function stock.OnScreenCloseStarted() end
+  function stock.OnScreenCloseFinished() end
+  function stock.HideCombatUI() end
+  function stock.ShowCombatUI() end
   function stock.DisplayTextLine(screen, source, line, parentLine)
+    stock.displayed = stock.displayed + 1
+    local selected
     if line.Choices then
       screen.ChoiceIds = {}
       for k in ipairs(line.Choices) do screen.ChoiceIds[k] = 7000 + k end
       waitUntil("NarrativeLineChoiceInput")
-      local k = stock.NotifyResultsTable.NarrativeLineChoiceInput - 7000
-      local choice = line.Choices[k]
-      stock.GameState.TextLinesChoiceRecord[parentLine.Name] = choice.ChoiceText
-      for _, sub in ipairs(choice) do stock.DisplayTextLine(screen, source, sub, line) end
+      selected = line.Choices[stock.NotifyResultsTable.NarrativeLineChoiceInput - 7000]
+      stock.CurrentRun.TextLinesChoiceRecord[parentLine.Name] = selected.ChoiceText
+      stock.GameState.TextLinesChoiceRecord[parentLine.Name] = selected.ChoiceText
     elseif not line.SkipDialogue then
       waitUntil("NarrativeLineNextInput")
     end
-    if line.PostLineFunctionName then stock[line.PostLineFunctionName](source) end
+    if selected then
+      selected.Name = parentLine.Name .. selected.ChoiceText
+      stock.PlayTextLine(screen, selected, line, line, source, { SkipRecords = true })
+    end
+    return true
+  end
+  function stock.PlayTextLine(screen, textLines, parentLine, _, source)
+    for _, l in ipairs(textLines) do
+      if l.PreLineFunctionName then stock.CallFunctionName(l.PreLineFunctionName, source, l.PreLineFunctionArgs, l) end
+      stock.DisplayTextLine(screen, source, l, textLines)
+      if l.PostLineFunctionName then stock.CallFunctionName(l.PostLineFunctionName, source, l.PostLineFunctionArgs, textLines, screen) end
+    end
     return true
   end
   function stock.PlayTextLines(source, textLines)
-    -- Stock 227-230: a dialogue while one plays is queued (H2T keeps other seats' out of this).
     if stock.PlayingTextLines then stock.queued = (stock.queued or 0) + 1; return end
     stock.PlayingTextLines = true
     stock.GameState.TextLinesRecord[textLines.Name] = true
     stock.CurrentRun.TextLinesRecord[textLines.Name] = true
     stock.records[#stock.records + 1] = textLines.Name
     local screen = {}
-    for _, line in ipairs(textLines) do stock.DisplayTextLine(screen, source, line, textLines) end
+    stock.OnScreenOpened(screen)
+    stock.PlayTextLine(screen, textLines, nil, nil, source)
+    stock.OnScreenCloseStarted(screen)
+    if textLines.EndFunctionName then stock.CallFunctionName(textLines.EndFunctionName, source, textLines.EndFunctionArgs) end
     stock.PlayingTextLines = false
   end
   function stock.UseNPC(npc, args, user)
     stock.usedBy = user
+    if npc.NextInteractLines == nil then return end
     local lines = npc.NextInteractLines
+    stock.PlayTextLines(npc, lines)
     npc.NextInteractLines = nil
-    if lines then stock.PlayTextLines(npc, lines) end
+    stock.afterUse = stock.afterUse + 1 -- the post part (CheckAvailableTextLines, UseNPCPostTextLines ...)
+  end
+  -- Line functions: A (a room object), L (presentation), exit (the NPC leaves).
+  function stock.NPCRewardDrop(source, args)
+    stock.drops[#stock.drops + 1] = (args and args.Name or "drop") .. "@" .. tostring(stock.CurrentRun.Hero.ObjectId)
+  end
+  function stock.PlayCharacterAnim() stock.anims = stock.anims + 1 end
+  function stock.ArtemisExitPresentation(source)
+    stock.exits = stock.exits + 1
+    stock.ActiveEnemies[source.ObjectId] = nil
   end
   function stock.TestDecline() stock.effects[#stock.effects + 1] = "decline" end
   function stock.TestAccept() stock.effects[#stock.effects + 1] = "accept" end
   local npc = { Name = "NPC_Test_01", ObjectId = 500, OnUsedFunctionName = "UseNPC", Portrait = "Portrait_Test_01",
     InteractTextLineSets = {
       TestTalk01 = { Name = "TestTalk01",
-        { Cue = "/VO/Test_0001", Text = "Hello." },
+        { Cue = "/VO/Test_0001", Text = "Hello.", PreLineFunctionName = "PlayCharacterAnim" },
         { Cue = "/VO/Test_0002", Text = "Second." } },
+      TestDrop01 = { Name = "TestDrop01",
+        { Cue = "/VO/Test_0003", Text = "Take this.", PostLineFunctionName = "NPCRewardDrop", PostLineFunctionArgs = { Name = "HealDrop" } } },
+      TestExit01 = { Name = "TestExit01",
+        { Cue = "/VO/Test_0004", Text = "Bye.", PostLineFunctionName = "ArtemisExitPresentation" } },
       TestChoice01 = { Name = "TestChoice01",
         { Text = "Choice_TestPrompt", IgnoreRawText = true, IsNarration = true, Choices = {
           { ChoiceText = "Choice_TestDecline", { Cue = "/VO/Mel_0001", UsePlayerSource = true, Text = "No.", PostLineFunctionName = "TestDecline" } },
           { ChoiceText = "Choice_TestAccept", { Cue = "/VO/Mel_0002", UsePlayerSource = true, Text = "Yes.", PostLineFunctionName = "TestAccept" } },
         } } },
+      TestAuto01 = { Name = "TestAuto01", { Cue = "/VO/Test_0005", Text = "Listen.", AutoAdvance = true } },
     } }
   stock.ActiveEnemies[500] = npc
   stock.npc = npc
-  -- A second NPC next to seat 1's hero (D063: two seats talk at once).
   local npc2 = { Name = "NPC_Test_02", ObjectId = 501, OnUsedFunctionName = "UseNPC", Portrait = "Portrait_Test_02",
     InteractTextLineSets = { OtherTalk01 = { Name = "OtherTalk01",
       { Cue = "/VO/Other_0001", Text = "Hi." }, { Cue = "/VO/Other_0002", Text = "Bye." } } } }
@@ -459,7 +454,27 @@ local function authority()
   function game:ViewSnapshot(actors, tick, ack) return WorldView.snapshot(self, g, actors, tick, 2, ack) end
   local server = assert(Server.live(api, 27780, game))
   game.roomSyncClock = api.gettime
-  -- The dialogue hooks through the registry (hack/hooks.lua), as Game:InstallHooks syncs them.
+  -- perseat's one write entry (hack/seat_personal.lua, its own tests): a double
+  -- that writes the ops into the live tables and counts them.
+  game.personalOps = {}
+  function game:SeatPersonalApply(seat, ops)
+    local n, refused = 0, 0
+    for _, op in ipairs(ops) do
+      local root = op.path[1] == "GameState" and g.GameState or op.path[1] == "CurrentRun" and g.CurrentRun or nil
+      if root then
+        local top, k = op.path[2], op.path[3]
+        if k == nil then root[top] = op.op == "set" and op.value or nil
+        else root[top] = type(root[top]) == "table" and root[top] or {}; root[top][k] = op.op == "set" and op.value or nil end
+        n = n + 1
+        self.personalOps[#self.personalOps + 1] = seat .. ":" .. table.concat(op.path, ".")
+      else
+        refused = refused + 1
+      end
+    end
+    local list = {}
+    for i = 1, refused do list[i] = "path: not a partition root" end
+    return { applied = n, refused = list, version = #self.personalOps, digest = "00000000" }
+  end
   env.import("hack/hooks.lua").sync(game:Hooks(), g, "talk", game:TalkHooks())
   return server, api, game
 end
@@ -483,16 +498,17 @@ local function frames60(server, api, game, count)
   end
 end
 
-local function lastSnap2(conn)
-  local last
-  for _, msg in ipairs(conn:read()) do if msg.t == "snap2" then last = msg end end
-  return last
-end
-
-local function errors(conn)
-  local out = {}
-  for _, msg in ipairs(conn:read()) do if msg.t == "error" then out[#out + 1] = msg.reason end end
-  return table.concat(out, ";")
+-- Every message of the connection since the last read, split by kind.
+local function inbox(conn)
+  local out = { snap = nil, errors = {}, all = {} }
+  for _, msg in ipairs(conn:read()) do
+    out.all[#out.all + 1] = msg
+    if msg.t == "snap2" then out.snap = msg
+    elseif msg.t == "error" then out.errors[#out.errors + 1] = msg.reason
+    else out[msg.t] = out[msg.t] or {}; table.insert(out[msg.t], msg) end
+  end
+  out.err = table.concat(out.errors, ";")
+  return out
 end
 
 local function joined(server, api, name)
@@ -504,18 +520,21 @@ local function joined(server, api, name)
   return conn
 end
 
-local function words(line)
+local function send(conn, ...)
+  for _, msg in ipairs({ ... }) do conn.incoming = conn.incoming .. frame(msg) end
+end
+
+local function words(text)
   local out = {}
-  for w in line:gmatch("%S+") do out[#out + 1] = w end
+  for w in text:gmatch("%S+") do out[#out + 1] = w end
   return out
 end
 
-local function queue(game, name, npc)
+local function queue(game, name, npc, seat)
   local Npc = env.import("test/npc.lua")
   for k, f in pairs(Npc.methods) do game[k] = f end
   g.IsTextLineEligible = function() return true end
-  g.SetNextInteractLines = function(unit, lines) unit.NextInteractLines = lines end
-  local unit, why = game:TestNpcQueue(npc or "NPC_Test_01", name)
+  local unit, why = game:TestNpcQueue(npc or "NPC_Test_01", name, seat)
   assert(unit, why)
   return unit
 end
@@ -529,289 +548,408 @@ local function twoSeats()
   return server, api, game, p1, p2
 end
 
-test("D063: seat 2 talks on its own: only seat 2 is blocked; seat 1's advance is refused", function()
-  local server, api, game, p1, p2 = twoSeats()
-  queue(game, "TestTalk01")
-  local reply = game:TalkCommand(words("talk use 2 NPC_Test_01"))
-  eq(reply:match("^OK talk use seat=2 status=npc NPC_Test_01 started"), "OK talk use seat=2 status=npc NPC_Test_01 started", reply)
-  eq(g.usedBy.ObjectId, 40002, "UseNPC user is seat 2's hero")
-  eq(list(g.uses), "NPC_Test_01", "stock RecordUse once")
-  eq(list(g.records), "TestTalk01", "TextLinesRecord written once")
-  eq(Dialogue.session(game.talk, 2).current.talker, 2)
-  eq(g.HasWaitUntil("NarrativeLineNextInput#2"), true, "seat 2's line waits under its own event")
-  frames60(server, api, game, 3)
-  for _, conn in ipairs({ p1, p2 }) do
-    local snap = lastSnap2(conn)
-    local dlg = snap.room.dlg
-    eq(#dlg, 1); eq(dlg[1].by, 2); eq(dlg[1].name, "TestTalk01"); eq(dlg[1].key, "Test_0001"); eq(dlg[1].pt, "Portrait_Test_01")
-    eq(snap.hud[1].blk, nil, "seat 1 is not blocked (D063)"); eq(table.concat(snap.hud[2].blk, ","), "talk", "seat 2 is")
+-- The guest's end of a private dialogue (what client/talk_local.lua sends).
+local function guestEnds(conn, call, base, ops, played)
+  local SeatState = env.import("gameplay/seat_state.lua")
+  local v = base
+  if ops and #ops > 0 then
+    v = base + 1
+    for _, part in ipairs(SeatState.chunk(ops, { version = v, base = base })) do
+      send(conn, Messages.seatDelta(part.v, part.base, part.i, part.n, part.ops))
+    end
+    send(conn, Messages.seatCommit(v, base, SeatState.digest(ops)))
   end
-  eq(game:SeatInputBlock(1), nil); eq(game:SeatInputBlock(2).reasons.talk, true)
-  eq(game:SeatInputBlockLine(), "seatInputBlock 2:talk neutralInputs=0")
-  -- Seat 1 moves freely; seat 2's input is neutral.
+  send(conn, Messages.talkDone(call, v, played ~= false))
+  return v
+end
+
+-- The seat context's scope for a synchronous call (hack/seat_context.lua
+-- Ctx.scoped: CurrentRun.Hero is the seat's hero for the call), as on the
+-- live authority (config.seatContext on).
+local function seatScope()
+  local SeatContext = env.import("hack/seat_context.lua")
+  local active, scoped = SeatContext.active, SeatContext.scoped
+  SeatContext.active = function() return true end
+  SeatContext.scoped = function(_, run, hero, f, ...)
+    local previous = run.Hero
+    run.Hero = hero
+    local results = table.pack(pcall(f, ...))
+    run.Hero = previous
+    if not results[1] then error(results[2], 0) end
+    return table.unpack(results, 2, results.n)
+  end
+  return function() SeatContext.active, SeatContext.scoped = active, scoped end
+end
+
+local function recordOps(name)
+  return { { op = "set", path = { "GameState", "TextLinesRecord", name }, value = true },
+    { op = "set", path = { "CurrentRun", "TextLinesRecord", name }, value = true } }
+end
+
+test("D075 local: seat 2's private dialogue is handed to its guest; the authority plays nothing and waits", function()
+  local restore = seatScope()
+  local server, api, game, p1, p2 = twoSeats()
+  queue(game, "TestTalk01", nil, 2)
+  local reply = game:TalkCommand(words("talk use 2 NPC_Test_01"))
+  eq(reply:match("^OK talk use seat=2 status=npc NPC_Test_01 local"), "OK talk use seat=2 status=npc NPC_Test_01 local", reply)
+  eq(g.usedBy.ObjectId, 40002, "UseNPC user is seat 2's hero")
+  eq(list(g.records), "", "no stock PlayTextLines on the authority")
+  eq(g.screens, 0); eq(g.anims, 0, "no presentation on the authority")
+  eq(g.afterUse, 0, "the stock UseNPC task waits for the guest")
+  eq(game.talk.open[2].name, "TestTalk01")
+  eq(g.invulnerable[40002], "PlayTextLines", "the talker's hero as stock 218-219")
+  frames60(server, api, game, 3)
+  local in2, in1 = inbox(p2), inbox(p1)
+  eq(#in2.talkLocal, 1); eq(in1.talkLocal, nil, "only the talker's guest")
+  local msg = in2.talkLocal[1]
+  eq(msg.name, "TestTalk01"); eq(msg.npc, 500); eq(msg.src, "NPC_Test_01"); eq(msg.pv, 0)
+  eq(in2.snap.room.dlg, nil, "no shared dialogue: nothing drawn by the others")
+  eq(list(in2.snap.hud[2].blk), "talk", "seat 2 is blocked"); eq(in2.snap.hud[1].blk, nil, "seat 1 moves freely")
   game:SubmitInput(1, 1, { moveX = 1, moveY = 0, buttons = 1 })
   eq(game.submitted[#game.submitted].moveX, 1)
   game:SubmitInput(1, 2, { moveX = 1, moveY = 0, buttons = 1 })
-  eq(game.submitted[#game.submitted].moveX, 0)
-  p1.incoming = frame(Messages.talk("advance"))
+  eq(game.submitted[#game.submitted].moveX, 0, "seat 2's input neutral")
+  -- The guest played it and sends its records, then its end.
+  guestEnds(p2, msg.id, 0, recordOps("TestTalk01"))
   frames60(server, api, game, 3)
-  eq(errors(p1), "talk advance: seat 1 has no dialogue line")
-  p2.incoming = frame(Messages.talk("advance"))
-  frames60(server, api, game, 3)
-  eq(Dialogue.session(game.talk, 2).line.n, 2, "line 2")
-  p2.incoming = frame(Messages.talk("advance"))
-  frames60(server, api, game, 3)
-  eq(Dialogue.playing(game.talk, 2), false, "dialogue over")
-  eq(g.PlayingTextLines, false)
-  local snap = lastSnap2(p2)
-  eq(snap.room.dlg, nil); eq(snap.hud[2].blk, nil, "input unblocked")
-  eq(list(g.records), "TestTalk01", "recorded once")
+  in2 = inbox(p2)
+  eq(in2.err, "", in2.err)
+  eq(#in2.seatAck, 1); eq(in2.seatAck[1].v, 1); eq(in2.seatAck[1].resend, nil)
+  eq(g.GameState.TextLinesRecord.TestTalk01, true, "the records applied (live state until perseat)")
+  eq(g.afterUse, 1, "the stock UseNPC post part ran after the guest's end")
+  eq(g.invulnerable[40002], nil); eq(g.ActiveEnemies[500] ~= nil, true)
+  eq(game.talk.open[2], nil); eq(Dialogue.localCall(game.talk, msg.id).state, "done")
+  eq(in2.snap.hud[2].blk, nil, "unblocked")
+  local row
+  for _, l in ipairs(game:TalkLines()) do if l:find("^talkPersonal seat=2") then row = l end end
+  eq(row:find("talkPersonal seat=2 v=1 applied=2 rejected=0 resends=0", 1, true) ~= nil, true, row)
+  restore()
 end)
 
-test("D063: two seats talk at once; each advance moves only its own line", function()
+test("D075 local: two seats talk at once, each with its own call; records reach each seat's state", function()
   local server, api, game, p1, p2 = twoSeats()
-  queue(game, "TestTalk01")
-  queue(game, "OtherTalk01", "NPC_Test_02")
+  queue(game, "TestTalk01", nil, 2)
+  queue(game, "OtherTalk01", "NPC_Test_02", 1)
   assert(game:SeatUse(2, "NPC_Test_01"))
   assert(game:SeatUse(1, "NPC_Test_02"))
-  eq(g.queued, nil, "seat 1's dialogue was not queued behind seat 2's")
-  eq(list(g.records), "TestTalk01,OtherTalk01")
-  eq(g.PlayingTextLines, true)
   frames60(server, api, game, 3)
-  local dlg = lastSnap2(p1).room.dlg
-  eq(#dlg, 2); eq(dlg[1].by, 1); eq(dlg[1].name, "OtherTalk01"); eq(dlg[2].by, 2); eq(dlg[2].name, "TestTalk01")
-  p1.incoming = frame(Messages.talk("advance"))
+  local a, b = inbox(p1).talkLocal[1], inbox(p2).talkLocal[1]
+  eq(a.name, "OtherTalk01"); eq(b.name, "TestTalk01")
+  eq(game:SeatInputBlockLine():match("^seatInputBlock 1:talk,2:talk"), "seatInputBlock 1:talk,2:talk")
+  guestEnds(p1, a.id, 0, recordOps("OtherTalk01"))
   frames60(server, api, game, 3)
-  eq(Dialogue.session(game.talk, 1).line.n, 2, "seat 1 on line 2")
-  eq(Dialogue.session(game.talk, 2).line.n, 1, "seat 2 still on line 1")
-  p1.incoming = frame(Messages.talk("advance"))
+  eq(game.talk.open[1], nil); eq(game.talk.open[2] ~= nil, true, "seat 2 still talks")
+  guestEnds(p2, b.id, 0, recordOps("TestTalk01"))
   frames60(server, api, game, 3)
-  eq(Dialogue.playing(game.talk, 1), false); eq(Dialogue.playing(game.talk, 2), true)
-  eq(g.PlayingTextLines, true, "seat 2 still talks")
-  eq(#lastSnap2(p2).room.dlg, 1)
-  p2.incoming = frame(Messages.talk("advance"))
-  frames60(server, api, game, 3)
-  p2.incoming = frame(Messages.talk("advance"))
-  frames60(server, api, game, 3)
-  eq(Dialogue.anyPlaying(game.talk), false)
+  eq(game.talk.open[2], nil); eq(g.afterUse, 2)
+  eq(game:TalkPersonal(1).v, 1); eq(game:TalkPersonal(2).v, 1)
 end)
 
-test("D063: a choice that is not main story: the talker chooses at once, once; seat 1 refused", function()
+test("D075 local: personal records only; a world path is refused and counted; a wrong base is sent back", function()
   local server, api, game, p1, p2 = twoSeats()
-  queue(game, "TestChoice01")
-  assert(game:SeatUse(2))
-  frames60(server, api, game, 3)
-  local dlg = lastSnap2(p1).room.dlg[1]
-  eq(dlg.wait, "choice"); eq(dlg.vote, nil, "no vote")
-  p1.incoming = frame(Messages.talk("vote", 1))
-  frames60(server, api, game, 3)
-  eq(errors(p1), "talk vote: seat 1 has no choice to make")
-  p2.incoming = frame(Messages.talk("vote", 2))
-  frames60(server, api, game, 3)
-  eq(g.GameState.TextLinesChoiceRecord.TestChoice01, "Choice_TestAccept")
-  eq(Dialogue.session(game.talk, 2).lastLine.reason, "talker choice")
-  p2.incoming = frame(Messages.talk("advance"))
-  frames60(server, api, game, 3)
-  eq(list(g.effects), "accept", "the result took effect once")
-end)
-
-local function toVote()
-  local server, api, game, p1, p2 = twoSeats()
-  game.talkMainlineTest = { TestChoice01 = true } -- test pre-state: a main story choice
-  queue(game, "TestChoice01")
-  assert(game:SeatUse(2))
-  frames60(server, api, game, 3)
-  local dlg = lastSnap2(p1).room.dlg[1]
-  eq(dlg.wait, "choice"); eq(list(dlg.ch), "Choice_TestDecline,Choice_TestAccept"); eq(list(dlg.vote.votes), "0,0")
-  p2:read()
-  return server, api, game, p1, p2
-end
-
-test("main story choice: two different votes are a tie -> the talker's (seat 2) option, delivered once", function()
-  local server, api, game, p1, p2 = toVote()
-  p1.incoming = frame(Messages.talk("vote", 1))
-  frames60(server, api, game, 3)
-  eq(list(lastSnap2(p2).room.dlg[1].vote.votes), "1,0")
-  p2.incoming = frame(Messages.talk("vote", 2))
-  frames60(server, api, game, 3)
-  eq(g.GameState.TextLinesChoiceRecord.TestChoice01, "Choice_TestAccept")
-  eq(Dialogue.session(game.talk, 2).lastLine.reason, "tie talker")
-  eq(Dialogue.session(game.talk, 2).line.key, "Mel_0002")
-  p2.incoming = frame(Messages.talk("advance"))
-  frames60(server, api, game, 3)
-  eq(list(g.effects), "accept", "the result took effect once")
-  eq(game.talk.counts.deliveredChoice, 1)
-end)
-
-test("main story choice: the same vote -> majority", function()
-  local server, api, game, p1, p2 = toVote()
-  p1.incoming = frame(Messages.talk("vote", 1))
-  p2.incoming = frame(Messages.talk("vote", 1))
-  frames60(server, api, game, 3)
-  eq(g.GameState.TextLinesChoiceRecord.TestChoice01, "Choice_TestDecline")
-  eq(Dialogue.session(game.talk, 2).lastLine.reason, "majority")
-end)
-
-test("main story choice: one seat silent -> the deadline takes the votes cast", function()
-  local server, api, game, p1, p2 = toVote()
-  p1.incoming = frame(Messages.talk("vote", 1))
-  frames60(server, api, game, 3)
-  eq(g.GameState.TextLinesChoiceRecord.TestChoice01, nil, "waits for seat 2 or the deadline")
-  frames60(server, api, game, 60 * 30)
-  eq(g.GameState.TextLinesChoiceRecord.TestChoice01, "Choice_TestDecline")
-  eq(Dialogue.session(game.talk, 2).lastLine.reason, "deadline majority")
-end)
-
-test("main story choice: nobody votes -> after the deadline the talker decides; seat 1 refused", function()
-  local server, api, game, p1, p2 = toVote()
-  frames60(server, api, game, 60 * 31)
-  eq(lastSnap2(p1).room.dlg[1].vote.dec, 2)
-  p1.incoming = frame(Messages.talk("vote", 1))
-  frames60(server, api, game, 3)
-  eq(errors(p1), "talk vote: time is up: seat 2 decides")
-  p2.incoming = frame(Messages.talk("vote", 2))
-  frames60(server, api, game, 3)
-  eq(g.GameState.TextLinesChoiceRecord.TestChoice01, "Choice_TestAccept")
-  eq(Dialogue.session(game.talk, 2).lastLine.reason, "talker")
-end)
-
-test("main story choice: an offline seat does not take part", function()
-  local server, api, game, p1, p2 = toVote()
-  p1:close()
-  frames60(server, api, game, 6)
-  eq(list(lastSnap2(p2).room.dlg[1].vote.votes), "-1,0", "seat 1 offline")
-  p2.incoming = frame(Messages.talk("vote", 1))
-  frames60(server, api, game, 3)
-  eq(g.GameState.TextLinesChoiceRecord.TestChoice01, "Choice_TestDecline", "seat 2 alone decides at once")
-end)
-
-test("a decided choice waits for the stock listener (input delay) and is delivered once", function()
-  local server, api, game = toVote()
-  local event = "NarrativeLineChoiceInput#2"
-  local listener = g.listeners[event]
-  g.listeners[event] = nil -- the stock line is not listening yet
-  eq(game:Talk(1, "vote", 2, "cli") ~= nil, true)
-  eq(game:Talk(2, "vote", 2, "cli"), "decided")
-  frames60(server, api, game, 3)
-  eq(Dialogue.session(game.talk, 2).pending.waiting > 0, true)
-  eq(g.GameState.TextLinesChoiceRecord.TestChoice01, nil)
-  g.listeners[event] = listener
-  frames60(server, api, game, 1)
-  eq(g.GameState.TextLinesChoiceRecord.TestChoice01, "Choice_TestAccept")
-  frames60(server, api, game, 3)
-  eq(game.talk.counts.deliveredChoice, 1)
-end)
-
-test("D064: a shared dialogue blocks and shows to every seat; only its talker moves it", function()
-  local server, api, game, p1, p2 = twoSeats()
-  queue(game, "TestTalk01")
-  game:RunSharedDialogue(2, function() assert(game:SeatUse(2, "NPC_Test_01")) end)
-  frames60(server, api, game, 3)
-  local snap = lastSnap2(p1)
-  eq(snap.room.dlg[1].sh, true); eq(table.concat(snap.hud[1].blk, ","), "talk"); eq(table.concat(snap.hud[2].blk, ","), "talk")
-  eq(DialogueView.pick(snap.room.dlg, 1).name, "TestTalk01", "seat 1's window draws it")
-  p1.incoming = frame(Messages.talk("advance"))
-  frames60(server, api, game, 3)
-  eq(errors(p1), "talk advance: seat 1 has no dialogue line")
-end)
-
-test("D066: a main story dialogue gathers the team (talking, far) and then plays shared", function()
-  local server, api, game, p1, p2 = twoSeats()
-  game.talkMainlineTest = { TestTalk01 = true }
-  queue(game, "TestTalk01")
-  queue(game, "OtherTalk01", "NPC_Test_02")
-  assert(game:SeatUse(1, "NPC_Test_02")) -- seat 1 talks privately
-  local reply = game:TalkCommand(words("talk use 2 NPC_Test_01"))
-  eq(reply:match("^OK talk use seat=2 status=npc NPC_Test_01 gathering"), "OK talk use seat=2 status=npc NPC_Test_01 gathering", reply)
-  eq(list(g.records), "OtherTalk01", "the main story dialogue has not started")
-  frames60(server, api, game, 3)
-  local gat = lastSnap2(p1).room.gat
-  eq(gat.by, 2); eq(gat.npc, "NPC_Test_01"); eq(gat.name, "TestTalk01"); eq(list(gat.wait), "talking,ok")
-  eq(Messages.validGather(gat), true)
-  -- Seat 1 ends its own dialogue but is far from the NPC.
-  g.positions[40000] = { X = -1000, Y = 0 }
-  p1.incoming = frame(Messages.talk("advance"))
-  frames60(server, api, game, 3)
-  p1.incoming = frame(Messages.talk("advance"))
-  frames60(server, api, game, 3)
-  frames60(server, api, game, 3) -- the next update recomputes the gathering
-  local farGat = lastSnap2(p2).room.gat
-  eq(list(farGat.wait), "far,ok")
-  local texts = DialogueView.gatherTexts(farGat, 2, { "Guest1", "Guest2" })
-  eq(table.concat(texts, " / "), "Waiting for everyone online to gather / Guest1: too far away", "the talker's window")
-  texts = DialogueView.gatherTexts(farGat, 1, { "Guest1", "Guest2" })
-  eq(table.concat(texts, " / "), "Guest2 is waiting for everyone to gather: go to NPC_Test_01", "another seat's window")
-  -- Seat 1 comes near: the dialogue plays, shared.
-  g.positions[40000] = { X = 100, Y = 0 }
-  frames60(server, api, game, 6)
-  local snap = lastSnap2(p1)
-  eq(snap.room.gat, nil, "gathered")
-  eq(#snap.room.dlg, 1); eq(snap.room.dlg[1].by, 2); eq(snap.room.dlg[1].sh, true)
-  eq(table.concat(snap.hud[1].blk, ","), "talk"); eq(table.concat(snap.hud[2].blk, ","), "talk")
-  eq(list(g.records), "OtherTalk01,TestTalk01")
-  eq(game.talk.counts.gathered, 1)
-  local lines = game:TalkLines()
-  local row
-  for _, l in ipairs(lines) do if l:find("^talkGather ") then row = l end end
-  eq(row:find("talkGather active=false", 1, true) ~= nil and row:find("result=ready", 1, true) ~= nil, true, row)
-end)
-
-test("D066: only the talker cancels a gathering; the line goes back to its NPC", function()
-  local server, api, game, p1, p2 = twoSeats()
-  game.talkMainlineTest = { TestTalk01 = true }
-  local npc = queue(game, "TestTalk01")
-  g.positions[40000] = { X = -1000, Y = 0 } -- seat 1 far
+  queue(game, "TestTalk01", nil, 2)
   assert(game:SeatUse(2, "NPC_Test_01"))
   frames60(server, api, game, 3)
-  eq(list(lastSnap2(p1).room.gat.wait), "far,ok")
-  p1.incoming = frame(Messages.talk("cancel"))
+  local msg = inbox(p2).talkLocal[1]
+  -- A version on top of a base the authority does not have.
+  send(p2, Messages.seatDelta(6, 5, 1, 1, recordOps("TestTalk01")))
   frames60(server, api, game, 3)
-  eq(errors(p1), "talk cancel: only the talker (seat 2) cancels")
-  p2.incoming = frame(Messages.talk("cancel"))
-  frames60(server, api, game, 6)
-  eq(lastSnap2(p2).room.gat, nil)
-  eq(list(g.records), "", "the dialogue never played")
-  eq(npc.NextInteractLines and npc.NextInteractLines.Name, "TestTalk01", "the line is back on its NPC")
-  eq(game.talk.counts.gatherCancelled, 1); eq(game.talk.counts.restored, 1)
+  local in2 = inbox(p2)
+  eq(in2.seatAck[1].resend, true); eq(in2.seatAck[1].v, 0)
+  eq(in2.err:find("base 5 is not the seat's version 0", 1, true) ~= nil, true, in2.err)
+  local ops = recordOps("TestTalk01")
+  ops[#ops + 1] = { op = "set", path = { "GameState", "Flags", "TestFlag" }, value = true } -- world (once)
+  ops[#ops + 1] = { op = "set", path = { "MapState", "TestKey" }, value = 1 } -- not a partition root
+  guestEnds(p2, msg.id, 0, ops)
+  frames60(server, api, game, 3)
+  eq(g.GameState.TextLinesRecord.TestTalk01, true)
+  eq(g.GameState.Flags, nil, "a world write is a request, not a personal delta")
+  eq(game:TalkPersonal(2).rejected, 2); eq(g.MapState.TestKey, nil, "a non-partition root is refused too")
+  -- A done for records never committed is refused.
+  local SeatState = env.import("gameplay/seat_state.lua")
+  eq(SeatState.classify("GameState.TextLinesRecord", "TestTalk01"), "personal")
 end)
 
-test("D066: seat 2 offline during a main story event: not awaited; on its return the event is handed over once, no resource taken", function()
+test("D075 local: A effects run on the authority in the seat's context once; L or unknown refused", function()
+  local restore = seatScope()
   local server, api, game, p1, p2 = twoSeats()
-  game.talkMainlineTest = { TestTalk01 = true }
-  g.GameState.Resources = { Money = 100, GiftPoints = 3 }
-  local written = {}
-  -- perseat's per-seat write (stand-in): called once per missed event when the seat returns.
-  function game:TalkMainlinePerSeatWrite(seat, event) written[#written + 1] = seat .. ":" .. event.name end
-  queue(game, "TestTalk01")
+  queue(game, "TestDrop01", nil, 2)
+  assert(game:SeatUse(2, "NPC_Test_01"))
+  frames60(server, api, game, 3)
+  local msg = inbox(p2).talkLocal[1]
+  send(p2, Messages.talkEffect(msg.id, "NPCRewardDrop", 1))
+  frames60(server, api, game, 3)
+  eq(list(g.drops), "HealDrop@40002", "the stock function, its stock args, as seat 2")
+  send(p2, Messages.talkEffect(msg.id, "NPCRewardDrop", 1), Messages.talkEffect(msg.id, "NPCRewardDrop", 2),
+    Messages.talkEffect(msg.id, "PlayCharacterAnim", 1))
+  frames60(server, api, game, 3)
+  local in2 = inbox(p2)
+  eq(in2.err, "talkEffect: NPCRewardDrop#1 already ran;talkEffect: NPCRewardDrop #2 is not in TestDrop01;"
+    .. "talkEffect: PlayCharacterAnim is L, not run by the authority")
+  eq(#g.drops, 1, "once")
+  send(p1, Messages.talkEffect(msg.id, "NPCRewardDrop", 1))
+  frames60(server, api, game, 3)
+  eq(inbox(p1).err, "talkEffect: no open dialogue " .. msg.id, "another seat's call")
+  guestEnds(p2, msg.id, 0, recordOps("TestDrop01"))
+  frames60(server, api, game, 3)
+  local row
+  for _, l in ipairs(game:TalkLines()) do if l:find("^talkLocal id=" .. msg.id) then row = l end end
+  eq(row:find("effects=NPCRewardDrop:A:ran,NPCRewardDrop:A:repeated,NPCRewardDrop:A:refused,PlayCharacterAnim:L:refused", 1, true) ~= nil,
+    true, row)
+  restore()
+end)
+
+test("D075 lead ②: an NPC exit waits until every online seat has talked with it; an offline seat is not awaited", function()
+  local server, api, game, p1, p2 = twoSeats()
+  queue(game, "TestExit01", nil, 2)
+  assert(game:SeatUse(2, "NPC_Test_01"))
+  frames60(server, api, game, 3)
+  local msg = inbox(p2).talkLocal[1]
+  send(p2, Messages.talkEffect(msg.id, "ArtemisExitPresentation", 1))
+  guestEnds(p2, msg.id, 0, recordOps("TestExit01"))
+  frames60(server, api, game, 3)
+  eq(g.exits, 0, "seat 1 has not talked with it: the NPC stays")
+  eq(g.ActiveEnemies[500] ~= nil, true)
+  local row
+  for _, l in ipairs(game:TalkLines()) do if l:find("^talkNpc id=500") then row = l end end
+  eq(row, "talkNpc id=500 name=NPC_Test_01 talked=2 exitsWaiting=ArtemisExitPresentation@2")
+  -- Seat 1 talks with it too: the exit runs.
+  queue(game, "TestTalk01", nil, 1)
+  assert(game:SeatUse(1, "NPC_Test_01"))
+  frames60(server, api, game, 3)
+  local m1 = inbox(p1).talkLocal[1]
+  guestEnds(p1, m1.id, 0, recordOps("TestTalk01"))
+  frames60(server, api, game, 3)
+  eq(g.exits, 1, "every online seat talked: the NPC leaves, once")
+  -- Offline: a second NPC's exit with seat 1 gone runs at once.
+  local npc2 = g.npc2
+  npc2.InteractTextLineSets.TestExit02 = { Name = "TestExit02", { Cue = "/VO/X", Text = "Bye.", PostLineFunctionName = "ArtemisExitPresentation" } }
+  queue(game, "TestExit02", "NPC_Test_02", 2)
+  g.positions[501] = { X = 100, Y = 30 }
+  p1:close()
+  frames60(server, api, game, 6)
+  assert(game:SeatUse(2, "NPC_Test_02"))
+  frames60(server, api, game, 3)
+  local m2 = inbox(p2).talkLocal[1]
+  send(p2, Messages.talkEffect(m2.id, "ArtemisExitPresentation", 1))
+  guestEnds(p2, m2.id, 1, recordOps("TestExit02"))
+  frames60(server, api, game, 3)
+  eq(g.exits, 2, "seat 1 offline is not awaited")
+end)
+
+test("D075 local: the talker's guest drops: the call is given up, the stock task goes on", function()
+  local server, api, game, p1, p2 = twoSeats()
+  queue(game, "TestTalk01", nil, 2)
+  assert(game:SeatUse(2, "NPC_Test_01"))
+  frames60(server, api, game, 3)
+  local msg = inbox(p2).talkLocal[1]
   p2:close()
   frames60(server, api, game, 6)
-  eq(game:TalkCommand(words("talk use 1 NPC_Test_01")):match("status=npc NPC_Test_01 %a+"), "status=npc NPC_Test_01 started",
-    "seat 2 offline is not awaited: no gathering")
-  eq(Dialogue.session(game.talk, 1).current.shared, true, "a main story dialogue plays shared")
-  p1.incoming = frame(Messages.talk("advance"))
+  eq(Dialogue.localCall(game.talk, msg.id).state, "aborted"); eq(Dialogue.localCall(game.talk, msg.id).why, "offline")
+  eq(g.afterUse, 1, "the stock UseNPC task ended")
+  eq(g.invulnerable[40002], nil)
+end)
+
+-- Shared: a dialogue no seat's action started (a room event) plays on the authority as data.
+local function roomEvent(game, name, npc)
+  g.thread(function() g.PlayTextLines(npc or g.npc, (npc or g.npc).InteractTextLineSets[name]) end)
+end
+
+test("D078 shared: a room event dialogue plays on the authority as data only; every window draws it", function()
+  local server, api, game, p1, p2 = twoSeats()
+  roomEvent(game, "TestTalk01")
+  eq(list(g.records), "TestTalk01", "the stock PlayTextLines ran for its records")
+  eq(g.screens, 0, "no dialogue screen on the authority (switch off)")
+  eq(g.displayed, 0, "the stock DisplayTextLine did not draw")
+  eq(g.anims, 0, "the L line function was skipped"); eq(game.talk.counts.presentSkipped, 1)
   frames60(server, api, game, 3)
-  p1.incoming = frame(Messages.talk("advance"))
+  local in1, in2 = inbox(p1), inbox(p2)
+  for _, snap in ipairs({ in1.snap, in2.snap }) do
+    eq(snap.room.dlg.name, "TestTalk01"); eq(snap.room.dlg.by, 1, "the representative seat initiates")
+    eq(snap.room.dlg.sh, true); eq(snap.room.dlg.key, "Test_0001")
+    eq(list(snap.hud[1].blk), "talk"); eq(list(snap.hud[2].blk), "talk", "every seat blocked")
+  end
+  send(p2, Messages.talk("advance"))
   frames60(server, api, game, 3)
-  eq(Dialogue.anyPlaying(game.talk), false)
+  eq(inbox(p2).err, "talk advance: seat 2 has no dialogue line")
+  send(p1, Messages.talk("advance"))
+  frames60(server, api, game, 3)
+  eq(game.talk.shared.line.n, 2)
+  send(p1, Messages.talk("advance"))
+  frames60(server, api, game, 3)
+  eq(Dialogue.playing(game.talk), false)
+  -- Lead D075 ③: a non main story shared dialogue is heard by every online seat.
   local event = game.talk.mainline[1]
-  eq(event.name, "TestTalk01"); eq(list(event.present), "1"); eq(list(event.absent), "2")
-  eq(list(event.records), "TextLinesRecord.TestTalk01"); eq(event.applied[2], nil)
-  -- Seat 2 takes its seat again.
-  local back = joined(server, api, "Guest2")
+  eq(event.kind, "shared"); eq(list(event.present), "1,2"); eq(event.applied[1] ~= nil and event.applied[2] ~= nil, true)
+end)
+
+test("D078 switch: with authorityPresentation the stock display runs on the authority; the state is the same", function()
+  local results = {}
+  for _, present in ipairs({ false, true }) do
+    env.config.authorityPresentation = present
+    local server, api, game, p1, p2 = twoSeats()
+    game.talkMainlineTest = { TestChoice01 = false }
+    roomEvent(game, "TestChoice01")
+    frames60(server, api, game, 3)
+    eq(inbox(p1).snap.room.dlg.wait, "choice")
+    send(p1, Messages.talk("vote", 2))
+    frames60(server, api, game, 3)
+    send(p1, Messages.talk("advance"))
+    frames60(server, api, game, 3)
+    eq(Dialogue.playing(game.talk), false)
+    results[#results + 1] = ("%s %s %s %s"):format(tostring(g.GameState.TextLinesChoiceRecord.TestChoice01),
+      tostring(g.CurrentRun.TextLinesChoiceRecord.TestChoice01), tostring(g.GameState.TextLinesRecord.TestChoice01), list(g.effects))
+    eq(g.displayed > 0, present, "the stock DisplayTextLine draws only with the switch on")
+    eq(g.screens > 0, present)
+  end
+  env.config.authorityPresentation = false
+  eq(results[1], "Choice_TestAccept Choice_TestAccept true accept")
+  eq(results[2], results[1], "the same world state either way")
+end)
+
+test("D079 auto line: the reporting window's advance moves it; initiator offline -> the representative; silent -> timeout", function()
+  local server, api, game, p1, p2 = twoSeats()
+  game:RunSharedDialogue(2, function() roomEvent(game, "TestAuto01") end)
   frames60(server, api, game, 3)
-  eq(list(written), "2:TestTalk01", "handed over once")
-  eq(event.applied[2] ~= nil, true); eq(game.talk.counts.catchUp, 1)
-  eq(g.GameState.TextLinesRecord.TestTalk01, true, "the world record is there")
-  eq(g.GameState.Resources.Money, 100); eq(g.GameState.Resources.GiftPoints, 3, "no resource taken")
+  local dlg = inbox(p1).snap.room.dlg
+  eq(dlg.au, true); eq(dlg.ad, 2, "the initiator reports")
+  send(p2, Messages.talk("advance"))
+  frames60(server, api, game, 3)
+  eq(Dialogue.playing(game.talk), false); eq(game.talk.shared.lastLine.advanced, 2)
+  -- Initiator offline: the representative (seat 1) reports.
+  game:RunSharedDialogue(2, function() roomEvent(game, "TestAuto01") end)
+  p2:close()
   frames60(server, api, game, 6)
-  eq(list(written), "2:TestTalk01", "not twice")
-  local row
-  for _, l in ipairs(game:TalkLines()) do if l:find("^talkMainline ") then row = l end end
-  eq(row:find("present=1 absent=2 records=TextLinesRecord.TestTalk01", 1, true) ~= nil, true, row)
+  eq(inbox(p1).snap.room.dlg.ad, 1)
+  send(p1, Messages.talk("advance"))
+  frames60(server, api, game, 3)
+  eq(game.talk.shared.lastLine.advanced, 1)
+  -- Nobody reports: only the timeout guard (config.talkAutoTimeout), no presentation time on the authority.
+  env.config.talkAutoTimeout = 2
+  roomEvent(game, "TestAuto01")
+  frames60(server, api, game, 60)
+  eq(Dialogue.playing(game.talk), true, "1 s: still waiting")
+  frames60(server, api, game, 66)
+  eq(Dialogue.playing(game.talk), false); eq(game.talk.shared.lastLine.advanced, "auto-timeout")
+  eq(game.talk.counts["auto-timeout"], 1)
+  env.config.talkAutoTimeout = nil
+end)
+
+test("main story vote on a shared dialogue: tie -> the initiator's option, choice record and branch once", function()
+  local server, api, game, p1, p2 = twoSeats()
+  game.talkMainlineTest = { TestChoice01 = true }
+  game:RunSharedDialogue(2, function() roomEvent(game, "TestChoice01") end)
+  frames60(server, api, game, 3)
+  eq(list(inbox(p1).snap.room.dlg.vote.votes), "0,0")
+  send(p1, Messages.talk("vote", 1))
+  send(p2, Messages.talk("vote", 2))
+  frames60(server, api, game, 3)
+  eq(g.GameState.TextLinesChoiceRecord.TestChoice01, "Choice_TestAccept"); eq(game.talk.shared.lastLine.reason, "tie talker")
+  eq(game.talk.shared.line.key, "Mel_0002", "the branch line")
+  send(p2, Messages.talk("advance"))
+  frames60(server, api, game, 3)
+  eq(list(g.effects), "accept", "the branch's state function ran once"); eq(game.talk.counts.deliveredChoice, 1)
+end)
+
+test("D066: a main story dialogue started at an NPC gathers (talking, far), then plays shared", function()
+  local server, api, game, p1, p2 = twoSeats()
+  game.talkMainlineTest = { TestTalk01 = true }
+  queue(game, "TestTalk01", nil, 2)
+  queue(game, "OtherTalk01", "NPC_Test_02", 1)
+  assert(game:SeatUse(1, "NPC_Test_02")) -- seat 1 talks privately on its guest
+  frames60(server, api, game, 3)
+  local m1 = inbox(p1).talkLocal[1]
+  local reply = game:TalkCommand(words("talk use 2 NPC_Test_01"))
+  eq(reply:match("^OK talk use seat=2 status=npc NPC_Test_01 gathering"), "OK talk use seat=2 status=npc NPC_Test_01 gathering", reply)
+  frames60(server, api, game, 3)
+  local gat = inbox(p1).snap.room.gat
+  eq(gat.by, 2); eq(list(gat.wait), "talking,ok"); eq(Messages.validGather(gat), true)
+  g.positions[40000] = { X = -1000, Y = 0 }
+  guestEnds(p1, m1.id, 0, recordOps("OtherTalk01"))
+  frames60(server, api, game, 6)
+  eq(list(inbox(p2).snap.room.gat.wait), "far,ok")
+  g.positions[40000] = { X = 100, Y = 0 }
+  frames60(server, api, game, 6)
+  local snap = inbox(p1).snap
+  eq(snap.room.gat, nil, "gathered"); eq(snap.room.dlg.by, 2); eq(snap.room.dlg.name, "TestTalk01")
+  eq(list(snap.hud[1].blk), "talk"); eq(list(snap.hud[2].blk), "talk")
+  eq(list(g.records), "TestTalk01", "played on the authority (shared)")
+  eq(game.talk.counts.gathered, 1)
+end)
+
+test("D066: only the initiator cancels a gathering; the line goes back to its NPC", function()
+  local server, api, game, p1, p2 = twoSeats()
+  game.talkMainlineTest = { TestTalk01 = true }
+  local npc = queue(game, "TestTalk01", nil, 2)
+  g.positions[40000] = { X = -1000, Y = 0 }
+  assert(game:SeatUse(2, "NPC_Test_01"))
+  frames60(server, api, game, 3)
+  send(p1, Messages.talk("cancel"))
+  frames60(server, api, game, 3)
+  eq(inbox(p1).err, "talk cancel: only the talker (seat 2) cancels")
+  send(p2, Messages.talk("cancel"))
+  frames60(server, api, game, 6)
+  eq(inbox(p2).snap.room.gat, nil); eq(list(g.records), "", "never played")
+  eq(npc.NextInteractLines and npc.NextInteractLines.Name, "TestTalk01", "the line is back on its NPC")
+end)
+
+test("D066 + lead ③: a seat offline during a shared dialogue gets its records once on return; no resource taken", function()
+  local server, api, game, p1, p2 = twoSeats()
+  g.GameState.Resources = { Money = 100 }
+  p2:close()
+  frames60(server, api, game, 6)
+  roomEvent(game, "TestTalk01")
+  send(p1, Messages.talk("advance"))
+  frames60(server, api, game, 3)
+  send(p1, Messages.talk("advance"))
+  frames60(server, api, game, 3)
+  local event = game.talk.mainline[1]
+  eq(list(event.present), "1"); eq(list(event.absent), "2"); eq(event.applied[2], nil)
+  local back = joined(server, api, "Guest2")
+  frames60(server, api, game, 6)
+  eq(event.applied[2] ~= nil, true); eq(game.talk.counts.catchUp, 1)
+  eq(g.GameState.Resources.Money, 100, "no resource taken")
+  frames60(server, api, game, 6)
+  eq(game.talk.counts.catchUp, 1, "not twice")
   back:read()
 end)
 
-test("console: use out of reach, any rostered seat (no host seat), status", function()
+test("a map load ends the dialogues of the map left (p5use 9fdf00d): local call, shared, gather", function()
+  local server, api, game, p1, p2 = twoSeats()
+  g.SessionState = { MapLoads = 4 }
+  queue(game, "TestTalk01", nil, 2)
+  assert(game:SeatUse(2, "NPC_Test_01"))
+  roomEvent(game, "OtherTalk01", g.npc2)
+  frames60(server, api, game, 3)
+  eq(game.talk.open[2] ~= nil, true); eq(Dialogue.playing(game.talk), true)
+  eq(game:TalkBlocks(1), true); eq(game:TalkBlocks(2), true)
+  g.SessionState.MapLoads = 5 -- a reset / room change: stock drops those tasks
+  frames60(server, api, game, 3)
+  eq(game.talk.open[2], nil, "the local call ended"); eq(Dialogue.playing(game.talk), false, "the shared one ended")
+  eq(game.talk.counts.mapEnded, 2); eq(game:TalkBlocks(1), false); eq(game:TalkBlocks(2), false, "nobody blocked in the next room")
+  -- A format change of the talk state is a resident state schema change (hot reload refused, src/reload.lua).
+  eq(Dialogue.STATE_SCHEMA, 2)
+end)
+
+test("guest: a map load ends this window's private dialogue (talkDone played=false)", function()
+  local TalkLocal = env.import("client/talk_local.lua")
+  local gg = { SessionState = { MapLoads = 2 }, GameState = {}, CurrentRun = {}, EnemyData = { NPC_Test_01 = { Name = "NPC_Test_01",
+    InteractTextLineSets = { T = { Name = "T", { Cue = "/VO/X", Text = "x" } } } } } }
+  function gg.DeepCopyTable(t) local o = {} for k, v in pairs(t) do o[k] = v end return o end
+  function gg.thread(fn) local co = coroutine.create(fn); assert(coroutine.resume(co)) end
+  function gg.PlayTextLines() coroutine.yield() end -- waits forever (its map goes)
+  local st, out = TalkLocal.new(), {}
+  local function send(msg) out[#out + 1] = msg; return true end
+  TalkLocal.receive(st, Messages.talkLocal(4, "T", 500, "NPC_Test_01", nil, 0))
+  TalkLocal.frame(st, gg, send, nil, nil, { byKey = { a = { authorityId = 500, id = 77 } } })
+  eq(st.current.state, "playing")
+  gg.SessionState.MapLoads = 3
+  TalkLocal.frame(st, gg, send, nil, nil, {})
+  TalkLocal.frame(st, gg, send, nil, nil, {})
+  eq(st.current, nil); eq(out[#out].t, "talkDone"); eq(out[#out].played, false); eq(out[#out].why, "map")
+end)
+
+test("console: out of reach, roster, status", function()
   local server, api, game = twoSeats()
   queue(game, "TestTalk01")
   g.positions[500] = { X = 5000, Y = 0 }
@@ -821,146 +959,204 @@ test("console: use out of reach, any rostered seat (no host seat), status", func
   eq(game:TalkCommand(words("talk advance 2 req=x")):match("^[^\n]*"), "ERR talk advance seat=2 seat 2 has no dialogue line req=x")
   eq(game:TalkCommand(words("talk advance 3")), "ERR talk advance seat=3 is not in the roster")
   eq(game:TalkCommand(words("talk status")):match("^OK talk status"), "OK talk status")
-  eq(game:TalkCommand(words("talk frob 1")):match("^ERR usage"), "ERR usage")
 end)
 
 -- ---------------------------------------------------------------- guest
-test("guest window: room.dlg drawn with stock screen calls, vote line, buttons call Client:talk", function()
+local function guestScreen()
   local nextId, comps = 5000, {}
   local gg = {
-    ScreenCenterX = 960, ScreenCenterY = 540,
+    ScreenCenterX = 960, ScreenCenterY = 540, speech = {}, threads = {},
     CreateScreenObstacle = function(args) nextId = nextId + 1; comps[nextId] = { args = args }; return nextId end,
     CreateTextBox = function(args) comps[args.Id].text = args.Text or args.RawText; comps[args.Id].raw = args.RawText end,
     DestroyTextBox = function(args) comps[args.Id].text = nil end,
     Destroy = function(args) comps[args.Id] = nil end,
     SetAnimation = function(args) comps[args.DestinationId].anim = args.Name end,
     LoadPackages = function(args) comps.package = args.Name end,
-    PlayTextLines = function() error("the guest never runs the stock narrative") end,
+    PlayTextLines = function() error("a shared dialogue is drawn, not run, on a guest") end,
+    StopSound = function() end,
   }
   gg.IdExists = function(args) return comps[args.Id] ~= nil end
+  function gg.PlaySpeechCue(cue) gg.speech[#gg.speech + 1] = cue; return 900 + #gg.speech end
+  function gg.waitUntil(event) gg.waitingFor = event; gg.waitCo = coroutine.running(); coroutine.yield() end
+  function gg.wait(s) gg.waitingFor = "wait " .. s; gg.waitCo = coroutine.running(); coroutine.yield() end
+  function gg.thread(fn) local co = coroutine.create(fn); assert(coroutine.resume(co)) end
+  function gg.finish() local co = gg.waitCo; gg.waitCo = nil; assert(coroutine.resume(co)) end
+  return gg, comps
+end
+
+test("guest window: the shared dialogue drawn by keys with its voice; vote line; buttons call Client:talk", function()
+  local gg, comps = guestScreen()
   local state = DialogueView.new()
   local dlg = { id = 1, name = "TestTalk01", by = 2, n = 1, key = "Test_0001", sp = "NPC_Test_01", pt = "Portrait_Test_01",
-    wait = "advance" }
+    wait = "advance", sh = true }
   DialogueView.update(state, gg, dlg, 1, 10, 10, { "Guest1", "Guest2" })
-  eq(state.shown, true)
+  eq(state.shown, true); eq(state.mode, "shared")
   eq(comps[state.ids.portrait].anim, "Portrait_Test_01"); eq(comps.package, "Test")
-  eq(comps[state.ids.box].args.Name, "DialogueSpeechBubble")
-  eq(comps[state.ids.nameplate].text, "NPC_Test_01"); eq(comps[state.ids.box].text, "Test_0001")
-  -- Same line again: nothing rebuilt; the next line replaces the components.
+  eq(comps[state.ids.box].args.Name, "DialogueSpeechBubble"); eq(comps[state.ids.box].text, "Test_0001")
+  eq(list(gg.speech), "/VO/Test_0001", "the line's stock voice plays in this window")
   local created = state.created
   DialogueView.update(state, gg, dlg, 1, 11, 10, {})
-  eq(state.created, created)
-  local choice = { id = 1, name = "TestTalk01", by = 2, n = 2, key = "Choice_TestPrompt", nar = true, wait = "choice",
+  eq(state.created, created, "same line: nothing rebuilt"); eq(#gg.speech, 1, "nor replayed")
+  local choice = { id = 1, name = "TestTalk01", by = 2, n = 2, key = "Choice_TestPrompt", nar = true, wait = "choice", sh = true,
     ch = { "Choice_TestDecline", "Choice_TestAccept" }, vote = { left = 20, votes = { 1, 0 } } }
   DialogueView.update(state, gg, choice, 1, 12, 12, { "Guest1", "Guest2" })
-  eq(state.ids.portrait, nil, "narration: no portrait")
   eq(comps[state.ids.box].args.Name, "NarrationBubble")
-  eq(comps[state.ids.choice1].text, "Choice_TestDecline"); eq(comps[state.ids.choice2].text, "Choice_TestAccept")
   eq(comps[state.ids.vote].raw, "Guest1 (you) chose 1 | Guest2 undecided -- 20 s left")
   DialogueView.update(state, gg, choice, 1, 17.5, 12, { "Guest1", "Guest2" })
   eq(comps[state.ids.vote].raw, "Guest1 (you) chose 1 | Guest2 undecided -- 15 s left", "counts down locally")
-  -- A narration line with a portrait and its own box animation (the Nemesis
-  -- choice line, live run 4): the stock NarrationBubble obstacle plays the box
-  -- animation, the portrait stays.
-  local romance = { id = 2, name = "NemesisBecomingCloserGetFreeItem01", by = 2, n = 2, key = "Choice_NemesisBecomingCloser01",
-    pt = "Portrait_Nemesis_Averted_01", box = "NarrationBubbleRomance", nar = true, wait = "choice",
-    ch = { "Choice_NemesisDecline", "Choice_NemesisAccept" }, vote = { left = 20, votes = { 0, 0 } } }
-  DialogueView.update(state, gg, romance, 1, 13, 13, {})
-  eq(state.shown, true)
-  eq(comps[state.ids.box].args.Name, "NarrationBubble"); eq(comps[state.ids.box].anim, "NarrationBubbleRomance")
-  eq(comps[state.ids.portrait].anim, "Portrait_Nemesis_Averted_01"); eq(state.ids.nameplate, nil)
-  eq(comps[state.ids.box].text, "Choice_NemesisBecomingCloser01")
-  DialogueView.update(state, gg, choice, 1, 17.5, 12, { "Guest1", "Guest2" })
-  local lines = {}
-  DialogueView.lines(state, gg, lines)
-  eq(lines[1]:find("id=1 n=2 name=TestTalk01 by=2 wait=choice key=Choice_TestPrompt", 1, true) ~= nil, true, lines[1])
-  eq(#lines >= 5, true)
-  -- Buttons: the given function (Client:talk) with the option.
   local calls = {}
   local ui = { Begin = function() return true end, End = function() end, TextUnformatted = function() end,
     Button = function(label) return label:find("^2%.") ~= nil end }
   DialogueView.draw(state, ui, function(op, k) calls[#calls + 1] = op .. ":" .. tostring(k); return true end)
-  eq(list(calls), "vote:2")
-  -- An advance line: only the initiator sees Continue.
+  eq(list(calls), "vote:2", "a main story vote: every seat votes")
   DialogueView.update(state, gg, dlg, 1, 20, 20, {})
   calls = {}
   ui.Button = function() return true end
-  DialogueView.draw(state, ui, function(op, k) calls[#calls + 1] = op; return true end)
-  eq(#calls, 0, "seat 1 is not the initiator")
-  state.seat = 2
-  DialogueView.draw(state, ui, function(op, k) calls[#calls + 1] = op; return true end)
-  eq(list(calls), "advance")
-  -- No dialogue: everything goes.
+  DialogueView.draw(state, ui, function(op) calls[#calls + 1] = op; return true end)
+  eq(#calls, 0, "only the initiator advances")
   DialogueView.update(state, gg, nil, 1, 21, 21, {})
   eq(next(state.ids), nil); eq(state.shown, false)
   for id in pairs(comps) do if type(id) == "number" then error("component left " .. id) end end
+  eq(DialogueView.text("talk.vote.left", 3), "3 s left", "H2T text by key (ui/strings.lua)")
 end)
 
-test("D063 guest: each window draws its own dialogue; another seat's only when shared or a main story vote is open", function()
-  local mine = { id = 1, name = "A", by = 1, n = 1, key = "K1", wait = "advance" }
-  local theirs = { id = 2, name = "B", by = 2, n = 1, key = "K2", wait = "advance" }
-  local d, why = DialogueView.pick({ mine, theirs }, 1)
-  eq(d.name, "A"); eq(why, "own")
-  eq(DialogueView.pick({ theirs }, 1), nil, "another seat's plain dialogue is not drawn")
-  local vote = { id = 3, name = "C", by = 2, n = 2, key = "K3", wait = "choice", ch = { "X", "Y" }, vote = { left = 5, votes = { 0, 0 } } }
-  d, why = DialogueView.pick({ vote }, 1)
-  eq(d.name, "C"); eq(why, "vote")
-  local shared = { id = 4, name = "D", by = 2, n = 1, key = "K4", wait = "advance", sh = true }
-  d, why = DialogueView.pick({ shared }, 1)
-  eq(d.name, "D"); eq(why, "shared")
-  -- The talker's own non-main-story choice: option buttons only for the talker.
-  local own = { id = 5, name = "E", by = 2, n = 1, key = "K5", wait = "choice", ch = { "X", "Y" } }
+test("D079 guest: the reporting window plays an auto line and reports its end; a takeover replays it", function()
+  local gg = guestScreen()
   local state = DialogueView.new()
-  state.dlg, state.seat = own, 1
-  local calls = {}
-  local ui = { Begin = function() return true end, End = function() end, TextUnformatted = function() end,
-    Button = function() return true end }
-  DialogueView.draw(state, ui, function(op, k) calls[#calls + 1] = op; return true end)
-  eq(#calls, 0, "seat 1 does not choose seat 2's option")
-  state.seat = 2
-  DialogueView.draw(state, ui, function(op, k) calls[#calls + 1] = op .. ":" .. k; return true end)
-  eq(list(calls), "vote:1,vote:2")
-  eq(DialogueView.text("talk.vote.left", 3), "3 s left", "H2T text by key (ui/strings.lua, en without the stock GetLanguage)")
+  local sent = {}
+  local talk = function(op) sent[#sent + 1] = op; return true end
+  local auto = { id = 4, name = "TestAuto01", by = 2, n = 1, key = "Test_0005", wait = "advance", sh = true, au = true, ad = 2 }
+  DialogueView.update(state, gg, auto, 1, 10, 10, {}, talk)
+  eq(gg.waitingFor, nil, "seat 1 is not the reporter"); eq(#sent, 0)
+  local s2 = DialogueView.new()
+  DialogueView.update(s2, gg, auto, 2, 10, 10, {}, talk)
+  eq(gg.waitingFor, "/VO/Test_0005", "the stock way: wait for the voice cue (AutoAdvanceNarration 1103-1110)")
+  gg.finish()
+  eq(list(sent), "advance"); eq(s2.autoReports, 1)
+  -- Seat 2 goes offline mid-line: seat 1 becomes the reporter, plays the line again and reports.
+  auto.ad = 1
+  DialogueView.update(state, gg, auto, 1, 11, 11, {}, talk)
+  eq(state.takeovers, 1); eq(gg.speech[#gg.speech], "/VO/Test_0005")
+  gg.finish()
+  eq(list(sent), "advance,advance")
+  local lines = {}
+  DialogueView.lines(state, gg, lines)
+  local row
+  for _, l in ipairs(lines) do if l:find("^talkViewVoice") then row = l end end
+  eq(row:find("talkViewVoice auto=true reporter=1", 1, true) ~= nil and row:find("takeovers=1", 1, true) ~= nil, true, row)
 end)
 
-test("guest: Client:talk sends the whitelisted talk message; hud.blk pauses the local hero", function()
+-- A guest's own stock narrative (the shape of NarrativeLogic.lua) behind the real guest gate.
+local function guestStock()
+  local gg = { GameState = { TextLinesRecord = {}, Flags = {} }, CurrentRun = { TextLinesRecord = {}, Hero = { ObjectId = 7 } },
+    played = {}, drops = 0, menus = 0, threads = {} }
+  gg.EnemyData = { NPC_Test_01 = { Name = "NPC_Test_01", Portrait = "Portrait_Test_01", InteractTextLineSets = {
+    TestDrop01 = { Name = "TestDrop01",
+      { Cue = "/VO/Test_0003", Text = "Take this.", PostLineFunctionName = "NPCRewardDrop", PostLineFunctionArgs = { Name = "HealDrop" } },
+      { Cue = "/VO/Test_0006", Text = "Pick one.", PostLineFunctionName = "IcarusBenefitChoice" } } } } }
+  function gg.DeepCopyTable(t)
+    local function copy(v) if type(v) ~= "table" then return v end local o = {} for k, x in pairs(v) do o[k] = copy(x) end return o end
+    return copy(t)
+  end
+  function gg.thread(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)) end
+  function gg.CallFunctionName(name, ...) return gg[name](...) end
+  function gg.PlayTextLine(screen, textLines, parentLine, _, source)
+    gg.CurrentRun.TextLinesRecord[textLines.Name] = true
+    gg.GameState.TextLinesRecord[textLines.Name] = true
+    for _, l in ipairs(textLines) do
+      gg.played[#gg.played + 1] = l.Cue
+      if l.PostLineFunctionName then gg.CallFunctionName(l.PostLineFunctionName, source, l.PostLineFunctionArgs, textLines, screen) end
+    end
+  end
+  function gg.PlayTextLines(source, textLines)
+    gg.speaker = source.ObjectId
+    gg.PlayTextLine({}, textLines, nil, nil, source)
+  end
+  function gg.NPCRewardDrop() gg.drops = gg.drops + 1 end
+  function gg.IcarusBenefitChoice() gg.menus = gg.menus + 1 end
+  return gg
+end
+
+test("D075 guest: a private dialogue plays with the stock narrative here; A effects go up, records go up as a delta", function()
+  local TalkLocal = env.import("client/talk_local.lua")
+  local SeatState = env.import("gameplay/seat_state.lua")
+  local gg = guestStock()
+  local gate = Gate.new()
+  Gate.install(gate, gg, "test")
+  -- Outside the private dialogue the guest gate refuses the stock narrative (D040).
+  eq(gg.PlayTextLines({ ObjectId = 1 }, { Name = "X" }), nil); eq(gate.rejected.PlayTextLines, 1)
+  local st = TalkLocal.new()
+  local out = {}
+  local function send(msg) out[#out + 1] = msg; return true end
+  local puppets = { byKey = { ["7:9"] = { authorityId = 500, id = 4242 } } }
+  TalkLocal.receive(st, Messages.talkLocal(3, "TestDrop01", 500, "NPC_Test_01", nil, 4))
+  TalkLocal.frame(st, gg, send, Gate, gate, puppets)
+  eq(list(gg.played), "/VO/Test_0003,/VO/Test_0006", "the stock narrative ran here")
+  eq(gg.speaker, 4242, "the NPC's puppet speaks")
+  eq(gate.talkAllowed.PlayTextLines, 1, "passed in the dialogue task only")
+  eq(gg.drops, 0, "the A function did not run here"); eq(gg.menus, 0, "a menu function is refused")
+  eq(out[1].t, "talkEffect"); eq(out[1].fn, "NPCRewardDrop"); eq(out[1].occ, 1); eq(out[1].id, 3)
+  TalkLocal.frame(st, gg, send, Gate, gate, puppets)
+  local kinds = {}
+  for _, msg in ipairs(out) do kinds[#kinds + 1] = msg.t end
+  eq(list(kinds), "talkEffect,seatDelta,seatCommit,talkDone")
+  local delta, commit, done = out[2], out[3], out[4]
+  eq(delta.base, 4); eq(delta.v, 5, "on the authority's version (pv)")
+  eq(Messages.validSeatDelta(delta), true); eq(Messages.validSeatCommit(commit), true); eq(Messages.validTalkDone(done), true)
+  local paths = {}
+  for _, op in ipairs(delta.ops) do paths[#paths + 1] = table.concat(op.path, ".") end
+  table.sort(paths)
+  eq(list(paths), "CurrentRun.TextLinesRecord.TestDrop01,GameState.TextLinesRecord.TestDrop01")
+  eq(commit.digest, SeatState.digest(delta.ops)); eq(done.v, 5); eq(done.played, true)
+  eq(gate.talkTask, nil, "the gate closed again")
+  eq(gg.PlayTextLines({ ObjectId = 1 }, { Name = "Y" }), nil); eq(gate.rejected.PlayTextLines, 2)
+  TalkLocal.receive(st, Messages.seatAck(5))
+  eq(st.v, 5)
+  local lines = {}
+  TalkLocal.lines(st, lines)
+  eq(lines[1]:find("talkLocalView v=5 acked=5 playing=false id=3 name=TestDrop01 npc=500 speaker=4242 state=sent played=true ops=2 commitV=5", 1, true) ~= nil,
+    true, lines[1])
+  eq(lines[1]:find("effects=NPCRewardDrop:A:sent,IcarusBenefitChoice:menu:refused", 1, true) ~= nil, true, lines[1])
+  -- The authority asks for a resend on its version.
+  TalkLocal.receive(st, Messages.seatAck(2, true, "base_4_is_not_v2"))
+  out = {}
+  TalkLocal.frame(st, gg, send, Gate, gate, puppets)
+  eq(out[1].base, 2); eq(out[#out].t, "talkDone"); eq(out[#out].v, 3)
+  Gate.uninstall(gate, gg)
+end)
+
+test("guest: Client:talk and the D075 sends are whitelisted; talkLocal reaches the runner; hud.blk pauses", function()
   local sent = {}
   local api = { gettime = function() return 50 end }
-  local inbox = ""
+  local inboxBytes = ""
   api.tcp = function()
     return { settimeout = function() return 1 end, connect = function() return 1 end,
       send = function(_, bytes) sent[#sent + 1] = bytes; return #bytes end, close = function() end,
       receive = function(_, n)
-        if #inbox == 0 then return nil, "timeout", "" end
-        local take = inbox:sub(1, n); inbox = inbox:sub(#take + 1)
+        if #inboxBytes == 0 then return nil, "timeout", "" end
+        local take = inboxBytes:sub(1, n); inboxBytes = inboxBytes:sub(#take + 1)
         if #take < n then return nil, "timeout", take end
         return take
       end }
   end
   local view = View.new()
-  eq(type(view.talkView), "table", "View.new has the dialogue view")
+  eq(type(view.talkView), "table"); eq(type(view.talkLocal), "table")
   local client = assert(Connection.connect(api, 27780, "Guest", "127.0.0.1", false, view))
-  local bytes = Codec.encode({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 2 })
-  inbox = header(#bytes) .. bytes
+  inboxBytes = frame({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 2 })
   assert(client:poll())
   eq(view.talk("choose", 2), true, "choose is vote")
-  eq(view.talk("vote", 9), nil, "invalid")
   local msg = Codec.decode(sent[#sent]:sub(5))
   eq(msg.t, "talk"); eq(msg.op, "vote"); eq(msg.k, 2)
-  eq(client.sent.allowed.talk, 1)
-  eq(view.talkSent.n, 1, "an invalid request is not sent")
-  -- Own seat: hud.blk pauses at the authority position.
+  eq(client:sendLocal(Messages.talkDone(3, 0, true)), true)
+  eq(Codec.decode(sent[#sent]:sub(5)).t, "talkDone"); eq(client.sent.allowed.talkDone, 1)
+  inboxBytes = frame(Messages.talkLocal(9, "TestTalk01", 500, "NPC_Test_01", nil, 0))
+  assert(client:poll())
+  eq(#view.talkLocal.queue, 1, "queued for the runner")
   local own = Own.new()
   local snap = { tick = 5, ents = { { k = "7:1", c = "hero", s = 2, x = 10, y = 20 } }, ack = { 0, 3 },
     hud = { false, { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = { "talk" } } } }
   local action = Own.reconcile(own, snap, 2, 1, false)
-  eq(action.kind, "pause"); eq(own.pausedBy, "blocked"); eq(action.x, 10)
-end)
-
-test("guest gate: the stock narrative is refused on a guest (D040)", function()
-  local found = {}
-  for _, name in ipairs(Gate.REJECT) do found[name] = true end
-  eq(found.PlayTextLines, true); eq(found.PlayTextLine, true)
+  eq(action.kind, "pause"); eq(own.pausedBy, "blocked")
 end)
 
 print(("%d passed, %d failed"):format(passed, failures))
