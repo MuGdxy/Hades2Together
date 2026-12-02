@@ -24,13 +24,13 @@ $trioRoot = ([IO.File]::ReadAllText("$store\package\trio.json") | ConvertFrom-Js
 function ServerStatus { return [IO.File]::ReadAllText("$trioRoot\server\profile\Hades2Together\status.txt") }
 # The bodies line (dev/status.lua): one field per seat, the same for every seat.
 function Body([int]$Seat) {
-    $line = ((ServerStatus) -split "`n" | Where-Object { $_ -cmatch '\Abodies ' })[0]
+    $line = @((ServerStatus) -split "`n" | Where-Object { $_ -cmatch '\Abodies ' })[0]
     if ($line -cmatch "(?:\A|\s)$Seat`:(\S+):(\S+) id=(\d+):x=(-?\d+):y=(-?\d+)") {
         return [ordered]@{ name = $Matches[1]; input = $Matches[2]; id = $Matches[3]; x = [int]$Matches[4]; y = [int]$Matches[5]; line = $line }
     }
     return [ordered]@{ line = $line }
 }
-function Line([string]$Head) { return ((ServerStatus) -split "`n" | Where-Object { $_ -cmatch "\A$Head " })[0] }
+function Line([string]$Head) { return @((ServerStatus) -split "`n" | Where-Object { $_ -cmatch "\A$Head " })[0] }
 function SeatRow($H, [int]$Seat) { if ($Seat -eq 1) { return $H.primary } else { return $H.seat2 } }
 function Count([string]$Row) { $t = Field $Row 'traits'; if (!$t -or $t -ceq 'none') { return 0 } else { return @($t -split ',').Count } }
 $mirror = [ordered]@{}
@@ -69,16 +69,17 @@ try {
         if (!$otherShare) { Fail "R$seat`: seat $other's share is not available after seat $seat claimed first" }
         if ((SeatRow $post $seat) -cnotmatch $pick) { Fail "R$seat`: seat $seat does not hold $pick" }
 
-        # ---- X: exit vote start from this seat (exits are unlocked), then cancel --------
-        Note "`n## X$seat seat $seat starts the exit vote`npre: exits unlocked (R$seat post)"
+        # ---- X: exit vote started by this seat; the other seat stays silent ------------
+        # (trio's test config exitVoteSeconds=1: the vote times out, D039 rule 5 gathers
+        # every online hero at the door and the stock door use runs).
+        Note "`n## X$seat seat $seat starts the exit vote, seat $other silent`npre: exits unlocked (R$seat post)"
         $null = Trio @('exit', "$seat", 'start')
-        $null = Trio @('wait', 'vote=voting', '--timeout', '10')
-        $vote = Line 'exitVote'
-        $initiator = Field $vote 'initiator'
-        Note "X$seat vote: $vote"
-        $null = Trio @('exit', "$seat", 'cancel')
-        $void = Trio @('wait', 'exit=void', '--timeout', '10')
-        $mirror["X$seat"] = "initiator=$initiator result=void"
+        $null = Trio @('wait', 'exit=timeout', '--timeout', '15')
+        $last = Line 'exitLast'
+        Note "X$seat exitLast: $last"
+        $initiator = Field $last 'initiator'
+        $null = Trio @('wait', 'barrier=running', '--timeout', '60')
+        $mirror["X$seat"] = "initiator=$initiator result=$(Field $last 'result') teleported=$((Field $last 'teleport') -cmatch '1:.*2:')"
         if ($initiator -cne "$seat") { Fail "X$seat`: initiator $initiator, expected $seat" }
     }
 
