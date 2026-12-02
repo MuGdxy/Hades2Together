@@ -739,6 +739,21 @@ do
     return result, err
   end
 end
+-- Window language (test-only, D065, docs/trio.md): stock SetLanguage / readback
+-- through lang-set.txt / lang-status.txt (dual_lang.lua).
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local Lang = import("dual_lang.lua")
+  local okText, Text = pcall(import, "ui/text.lua")
+  local langStep = Server.step
+  local lang = Lang.new()
+
+  function Server:step(inputTick)
+    local result, err = langStep(self, inputTick)
+    pcall(Lang.step, lang, rom.game, root, os.clock(), okText and Text or nil)
+    return result, err
+  end
+end
 -- Seat context probe (test-only, docs/research/seat-context.md): dual_seatctx.lua
 -- switches CurrentRun.Hero at the retail dispatch/resume boundaries.
 -- Commands: dual-seatctx.txt (one per line, see the module); results appended
