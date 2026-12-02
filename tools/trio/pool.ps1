@@ -30,6 +30,48 @@ $script:TrioPoolLimitPercent = 60
 # low: each active set is counted at least at this cost (lead, multitrio: set 3
 # was let in while the main set restarted).
 $script:TrioPoolDefaultSet = [ordered]@{ residentMB = 5600; commitMB = 21200; gpuMB = 14600; cpuPercent = 6.5 }
+# Floors per render setting (render.json, below): measured with tools/trio/measure.ps1
+# (one instance x 3 plus the relays, page and watcher of a set). An unknown setting
+# uses the native floor (the most conservative).
+$script:TrioPoolFloors = @{
+    'native/native' = $script:TrioPoolDefaultSet
+    # 960x540 (2026-12-02, measure.ps1): one instance 1419 MB GPU, 3494 MB commit, 1567-1640 MB
+    # resident (720p packages, 1181 MB loaded instead of 2562); x3 plus the set's relays/page/watcher.
+    '960x540/960x540' = [ordered]@{ residentMB = 5600; commitMB = 11300; gpuMB = 4400; cpuPercent = 6.5 }
+}
+
+# --------------------------------------------------------------- render ----
+# Render settings of the trio instances (multitrio stage 2): the stock engine
+# config fields X/Y (render resolution) and WindowX/WindowY (window size), given
+# as launch options /X=<w> /Y=<h> /WindowX=<w> /WindowY=<h> (the stock option
+# parser takes any config field as /<Field>=<value>, OptionSet.cpp logs
+# "argument: ..."; GlobalSettingsWin.sjson stores the same fields). At a low
+# resolution the engine itself loads the 720p packages ("Using 720p packages
+# because IsLowResolution() is true 960x540", Hades II.log), which is where most
+# of the GPU memory and commit goes. Rendering only: the game logic and its
+# coordinates do not depend on the window resolution. One setting for every set
+# of the pool: <pool base>\render.json { server, guest } = "<w>x<h>" | "native".
+$script:TrioRenderDefault = [ordered]@{ server = 'native'; guest = 'native' }
+
+function Get-TrioRender {
+    $render = [ordered]@{}
+    foreach ($k in $script:TrioRenderDefault.Keys) { $render[$k] = $script:TrioRenderDefault[$k] }
+    $saved = Read-TrioLockFile (Join-Path (Get-TrioPoolBase) 'render.json')
+    if ($saved) { foreach ($k in @($render.Keys)) { if ($saved.$k) { $render[$k] = "$($saved.$k)" } } }
+    return $render
+}
+
+function Get-TrioRenderKey { $r = Get-TrioRender; return "$($r.server)/$($r.guest)" }
+
+function Test-TrioRenderValue([string]$Value) { return $Value -ceq 'native' -or ($Value -cmatch '\A(\d{3,4})x(\d{3,4})\z' -and [int]$Matches[1] -ge 320 -and [int]$Matches[2] -ge 180) }
+
+# The launch options of one instance (server | guest1 | guest2).
+function Get-TrioRenderOptions([string]$Name) {
+    $value = (Get-TrioRender)[$(if ($Name -ceq 'server') { 'server' } else { 'guest' })]
+    if ($value -ceq 'native' -or $value -cnotmatch '\A(\d+)x(\d+)\z') { return @() }
+    $w = $Matches[1]; $h = $Matches[2]
+    return @("/X=$w", "/Y=$h", "/WindowX=$w", "/WindowY=$h")
+}
 $script:TrioPoolNames = 'server', 'guest1', 'guest2'
 
 # The pool base: the main set's store (H2T_TRIO_POOL, default %USERPROFILE%\Hades2Together\trio-shared).
@@ -194,9 +236,14 @@ function Get-TrioResourceSample {
 function Get-TrioPoolCostPath { return Join-Path (Get-TrioPoolBase) 'pool-cost.json' }
 
 # The highest stable cost of a full set seen so far (resident, commit, GPU), kept across runs.
+# Kept per render setting: a set at another resolution costs differently.
 function Update-TrioPoolCeiling($Sample) {
     $path = Get-TrioPoolCostPath
-    $old = Read-TrioLockFile $path
+    $key = Get-TrioRenderKey
+    $all = Read-TrioLockFile $path
+    $table = [ordered]@{}
+    if ($all -and $all.byRender) { foreach ($p in $all.byRender.PSObject.Properties) { $table[$p.Name] = $p.Value } }
+    $old = $table[$key]
     $ceiling = [ordered]@{ residentMB = 0.0; commitMB = 0.0; gpuMB = 0.0 }
     if ($old) { foreach ($k in @($ceiling.Keys)) { $ceiling[$k] = [double]$old.$k } }
     $changed = $false
@@ -204,7 +251,7 @@ function Update-TrioPoolCeiling($Sample) {
         if ($p.Name -ceq '0' -or [int]$p.Value.games -ne 3) { continue }
         foreach ($k in @($ceiling.Keys)) { if ([double]$p.Value.$k -gt $ceiling[$k]) { $ceiling[$k] = [Math]::Round([double]$p.Value.$k, 1); $changed = $true } }
     }
-    if ($changed) { $ceiling.at = $Sample.at; Write-TrioJsonFile $path $ceiling }
+    if ($changed) { $ceiling.at = $Sample.at; $table[$key] = $ceiling; Write-TrioJsonFile $path ([ordered]@{ byRender = $table }) }
     return $ceiling
 }
 
@@ -212,9 +259,12 @@ function Update-TrioPoolCeiling($Sample) {
 # ceiling seen (pool-cost.json) and the mean of the full sets running now.
 function Get-TrioPoolSetCost($Sample) {
     $cost = [ordered]@{}
-    foreach ($k in $script:TrioPoolDefaultSet.Keys) { $cost[$k] = [double]$script:TrioPoolDefaultSet[$k] }
-    $sources = @('floor')
-    $seen = Read-TrioLockFile (Get-TrioPoolCostPath)
+    $key = Get-TrioRenderKey
+    $floor = if ($script:TrioPoolFloors.ContainsKey($key)) { $script:TrioPoolFloors[$key] } else { $script:TrioPoolFloors['native/native'] }
+    foreach ($k in $script:TrioPoolDefaultSet.Keys) { $cost[$k] = [double]$floor[$k] }
+    $sources = @("floor $key")
+    $all = Read-TrioLockFile (Get-TrioPoolCostPath)
+    $seen = if ($all -and $all.byRender) { $all.byRender.$key } else { $null }
     if ($seen) {
         foreach ($k in 'residentMB', 'commitMB', 'gpuMB') { if ([double]$seen.$k -gt $cost[$k]) { $cost[$k] = [double]$seen.$k; $sources += "ceiling $k" } }
     }
@@ -226,6 +276,7 @@ function Get-TrioPoolSetCost($Sample) {
         if ($mean -gt $cost[$k]) { $cost[$k] = $mean; $sources += "running $k" }
     }
     $cost.source = $sources -join ', '
+    $cost.render = $key
     return $cost
 }
 
