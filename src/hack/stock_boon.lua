@@ -107,25 +107,25 @@ function Stock.seatGrantRound(reward, seat, option)
   end
 end
 
--- The share record of an opportunity (gameplay/shares.lua, share "boon"), created for the
+-- The share record of an opportunity (gameplay/shares.lua, share "loot"), created for the
 -- visible offer on first use.
 function Stock.reward(load, id)
   local offer = load.boonOffer
   if id and (not offer or offer.id ~= id) then
-    for _, reward in ipairs(Shares.list(load, "boon")) do
+    for _, reward in ipairs(Shares.list(load, "loot")) do
       if reward.id == id then return reward end
     end
     return
   end
   if not offer then return end
   if offer.reward then return offer.reward end
-  for _, prior in ipairs(Shares.list(load, "boon")) do
+  for _, prior in ipairs(Shares.list(load, "loot")) do
     if prior.id == offer.id and prior.encounterId == offer.encounterId then
       offer.reward = prior
       return prior
     end
   end
-  offer.reward = Shares.new(load, "boon", offer.source, { id = offer.id, encounterId = offer.encounterId })
+  offer.reward = Shares.new(load, "loot", offer.source, { id = offer.id, encounterId = offer.encounterId })
   return offer.reward
 end
 

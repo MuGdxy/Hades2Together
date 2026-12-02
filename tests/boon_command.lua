@@ -33,7 +33,7 @@ local roll = { options = { "PoseidonWeaponBoon", name, "PoseidonCastBoon" },
 local load = game.roomLoad
 load.id = 7
 -- The opportunity's share record (gameplay/shares.lua), as StockBoon.reward makes it.
-local reward = env.import("gameplay/shares.lua").new(load, "boon", source, { id = 2, encounterId = 1, shares = {
+local reward = env.import("gameplay/shares.lua").new(load, "loot", source, { id = 2, encounterId = 1, shares = {
   [3] = { slot = session.slots[3], unit = unit, actorId = 300, round = 4, rolls = { [4] = roll } }
 } })
 load.boonOffer = { id = 2, source = source, objectId = 90, encounter = room.Encounter, reward = reward }

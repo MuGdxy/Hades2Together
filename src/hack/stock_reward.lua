@@ -93,7 +93,7 @@ end
 local function seatShares(game, g, load, seat)
   StockBoon.share(game, g, load, seat)
   local shares = {}
-  local claims = load and Shares.list(load, "boon") or {}
+  local claims = load and Shares.list(load, "loot") or {}
   for i = #claims, 1, -1 do
     local reward = claims[i]
     local member = reward.shares and reward.shares[seat]

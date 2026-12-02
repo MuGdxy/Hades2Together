@@ -4,11 +4,11 @@
 --
 -- One record per reward the room drops, kept on the loaded room
 -- (load.shares). Every seat has its own share of it; retail rolls and grants
--- each share in that seat's context (hack/stock_boon.lua for a boon,
--- hack/seat_use.lua for every other reward). Fields every record has:
---   share       "boon" (a god's boon: per-seat options and receipt,
---               gameplay/boon.lua) | "pickup" (any other room reward: hammer,
---               pom, consumables)
+-- each share in that seat's context (hack/stock_boon.lua for loot,
+-- hack/seat_use.lua for consumables). Fields every record has:
+--   share       "loot" (a boon, hammer or pom: per-seat options and receipt,
+--               gameplay/boon.lua, chosen with `reward choose`) | "pickup"
+--               (a consumable room reward)
 --   kind        the retail reward name (ApolloUpgrade, WeaponUpgrade,
 --               MaxHealthDrop ...)
 --   id          the record id (a boon's opportunity id, the room-scoped

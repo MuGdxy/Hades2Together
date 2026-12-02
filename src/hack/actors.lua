@@ -168,7 +168,7 @@ local function readRoom(self, game, room, rewardsOnly)
   end
   -- Link a visible offer retained across reload before projecting each receipt.
   if self.session and Session.isAuthority(self.session) then StockBoon.reward(load) end
-  for _, receipt in ipairs(Shares.list(load, "boon")) do
+  for _, receipt in ipairs(Shares.list(load, "loot")) do
     local available = StockBoon.readOptions(self, game, load, receipt)
     local claims = Boon.claims(receipt, not available)
     if #claims > 0 then

@@ -684,8 +684,8 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 
 - **loot（祝福、锤子、石榴，lead 决定、D078）**：与祝福同一份额：在该席上下文里用原版 `SetTraitsOnLoot`（私有随机流）抽该席自己的选项，`reward choose` 用原版授予——祝福与锤子 `AddTraitToHero`，石榴（`StackOnly`）`IncreaseTraitLevel` 升该席自己持有的特质（UpgradeChoiceLogic.lua:958-962）。服务器不开 `OpenUpgradeChoiceMenu`；选择界面由各席窗口呈现（guestui）。原来服务器侧的“未跟踪原版菜单 + 按按钮”路径与 `RespawnAfterUse` 留副本的做法删除。
 - **消耗品（`UseConsumableItem`）**：非最后一席在一个原地生成的不可见替身（`BlankObstacle`）上跑原版使用：原版的 `UseableOff`/`Destroy`/`RoomRequiredObjects[替身]` 落在替身上，真物件不动；第一位领取者先把真物件移出 `RoomRequiredObjects`，原版自己的 `CheckRoomExitsReady` 随即解锁出口。最后一席在真物件上跑，原版移除它。
-- **一套份额记录**（lead 决定，`src/gameplay/shares.lua`）：祝福与非祝福奖励都是 `load.shares` 里的一条记录：`share=boon|pickup`、`kind=<原版奖励名>`、`seats[席].consumed`、`order`（领取顺序）、`firstClaim`（做世界部分的第一位）、`byId`（跟着原版留下的副本）。祝福的抽取与回执（`gameplay/boon.lua`、`hack/stock_boon.lua`）与非祝福的领取（`hack/seat_use.lua`）都只读写它；原来的 `load.boonClaims`、`useShares` 删除。每席不同奖励种类（PerfectClear 等）由 p4 在它上面加 `seats[席].kind`。
-- 读回：`share share=boon|pickup kind=… id=… first=<原物件> object=<现物件> taken=<领取顺序> firstClaim=… copies=… stands=<物件是否还在>`；`reward list` 的非祝福行带 `taken=… state=available|taken`；再领读回 `already-taken`。
+- **一套份额记录**（lead 决定，`src/gameplay/shares.lua`）：每个房间奖励都是 `load.shares` 里的一条记录：`share=loot|pickup`（loot = 祝福、锤子、石榴；pickup = 消耗品）、`kind=<原版奖励名>`、`seats[席].consumed`、`order`（领取顺序）、`firstClaim`（做世界部分的第一位）、`byId`（物件 id → 记录）。loot 的抽取与回执（`gameplay/boon.lua`、`hack/stock_boon.lua`）与消耗品的领取（`hack/seat_use.lua`）都只读写它；原来的 `load.boonClaims`、`useShares` 删除。每席不同奖励种类（PerfectClear 等）由 p4 在它上面加 `seats[席].kind`。
+- 读回：`share share=loot|pickup kind=… id=… object=<物件> taken=<领取顺序> firstClaim=… stands=<物件是否还在>`；`reward list` 的非祝福行带 `taken=… state=available|taken`；再领读回 `already-taken`。
 - 资源类消耗品写的是原版钱包 `GameState.Resources`，每席钱包属 perseat 任务。
 
 ### 12.4 过场主角与输入阻断（D047-3）
