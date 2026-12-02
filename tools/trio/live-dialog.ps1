@@ -54,7 +54,11 @@ function Trio([string[]]$Words, [switch]$MayFail) {
     Note ("``trio $($Words -join ' ')``  exit=$code`n``````json`n$($shown.Trim())`n``````")
     if ($code -and !$MayFail) { throw "trio $($Words -join ' ') failed: $shown" }
     if ($MayFail) { return [ordered]@{ code = $code; text = $text } }
-    try { return $text | ConvertFrom-Json } catch { return $text }
+    try { return $text | ConvertFrom-Json } catch {}
+    # stderr is merged: progress lines (e.g. trio lock's "waiting ...") precede the reply's JSON object.
+    $at = $text.IndexOf("`n{")
+    if ($at -ge 0) { try { return $text.Substring($at + 1) | ConvertFrom-Json } catch {} }
+    return $text
 }
 $package = Join-Path ($(if ($env:H2T_TRIO_ROOT) { $env:H2T_TRIO_ROOT } else { "$env:USERPROFILE\Hades2Together\trio-shared" })) 'package'
 $guests = @('guest1', 'guest2')
@@ -274,6 +278,7 @@ $config0 = $null
 $held = Trio @('reload', '--owner', $Owner, '--expect', $Expect, '--wait', "$Wait")
 # multitrio: the pool may place the hold on any idle set; every later trio command
 # of this script (child processes) and the package path go to that set's store.
+if (!$held.store) { throw "trio reload gave no store of the held set: $held" }
 if ($held.store) {
     $env:H2T_TRIO_ROOT = $held.store
     $package = Join-Path $held.store 'package'
