@@ -1112,7 +1112,7 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 
 ### 14.7 实机读回（trio，`tools/trio/live-down.ps1`）
 
-`.	ools\h2t.ps1 trio run --owner down --expect 25m --wait 1800 --cmd "& .	ools	rio\live-down.ps1 -Out <dir> -Publish"`。致死只用 CLI（`trio hp <席> 1` + `trio hurt <席> 5`，房间已 `env clear`）；进有敌人的房间时 `god all on`（规则 1）。最终 run4（22046b5，68 项全过，视频 key `down/stock`、`down/revive`、`down/offline`、`down/wipe`）：
+`.\tools\h2t.ps1 trio run --owner down --expect 25m --wait 1800 --cmd "& .\tools\trio\live-down.ps1 -Out <dir> -Publish"`。致死只用 CLI（`trio hp <席> 1` + `trio hurt <席> 5`，房间已 `env clear`）；进有敌人的房间时 `god all on`（规则 1）。最终 run4（22046b5，68 项全过，视频 key `down/stock`、`down/revive`、`down/offline`、`down/wipe`）：
 
 | 阶段 | 前态 | 动作 | 后态读回（权威 + 两访客） |
 | --- | --- | --- | --- |
