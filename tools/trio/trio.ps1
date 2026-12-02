@@ -665,6 +665,9 @@ function Invoke-TrioAction([string[]]$Words) {
                 # cages, each opened by its stock use (env cage) and cleared by killing its encounter's
                 # waves; the passive main encounter does not hold the exits (ExitsDontRequireCompleted).
                 $opened = 0
+                # O ship rooms (fingerprint wheel=<id>): a later stage waits for the ship's wheel; its
+                # retail use (env wheel, as the representative seat) starts the stage, then its waves are killed.
+                $wheels = 0
                 while ([DateTime]::UtcNow -lt $deadline) {
                     $fp = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
                     $cages = if ($fp.cages -and $fp.cages -cmatch '\A(\d+)/(\d+)/(\d+)\z') { @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) } else { $null }
@@ -673,10 +676,11 @@ function Invoke-TrioAction([string[]]$Words) {
                     } elseif ($fp.encounterDone -ceq 'true' -and (!$fp.requiredKill -or $fp.requiredKill -ceq '0') -and
                         (!$fp.requiredUnits -or $fp.requiredUnits -cin '0', 'none')) {
                         # Also no required kill or room-required unit left (Ephyra's soul pylon, a room spawn).
-                        return [ordered]@{ cleared = $true; killAll = $kills; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room }
+                        return [ordered]@{ cleared = $true; killAll = $kills; wheels = $wheels; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room }
                     }
                     $line = "env kill-all"
-                    if ($cages -and $cages[1] -le $cages[2]) { $line = "env cage"; $opened++ } else { $kills++ }
+                    if ($fp.wheel -and $fp.wheel -cne 'none') { $line = "env wheel"; $wheels++ }
+                    elseif ($cages -and $cages[1] -le $cages[2]) { $line = "env cage"; $opened++ } else { $kills++ }
                     $path = "$(Get-TrioProfile $info 'server')\commands.txt"
                     $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
                     try { $bytes = [Text.Encoding]::ASCII.GetBytes("$line`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
@@ -686,9 +690,9 @@ function Invoke-TrioAction([string[]]$Words) {
                     do {
                         Start-Sleep -Milliseconds 100
                         $now = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
-                    } while ([DateTime]::UtcNow -lt $until -and $now.encounterDone -cne 'true' -and $now.enemies -eq $enemies -and $now.cages -ceq $fp.cages)
+                    } while ([DateTime]::UtcNow -lt $until -and $now.encounterDone -cne 'true' -and $now.enemies -eq $enemies -and $now.cages -ceq $fp.cages -and $now.wheel -ceq $fp.wheel)
                 }
-                throw "trio env clear: encounter not completed after 60 s and $kills kill-all, $opened cages opened (room=$($fp.room) enemies=$($fp.enemies) cages=$($fp.cages))."
+                throw "trio env clear: encounter not completed after 60 s and $kills kill-all, $opened cages opened, $wheels wheel uses (room=$($fp.room) enemies=$($fp.enemies) cages=$($fp.cages))."
             }
             if ($Words.Count -eq 2 -and $Words[1] -ceq 'keep-one') {
                 # Pre-state "one enemy" (D047 P5 aggro): the stock kill of every enemy but the one with the most health.

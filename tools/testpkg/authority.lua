@@ -407,11 +407,24 @@ function Game:TestStatusLines()
   return lines
 end
 
--- Console: env kill-all | env cage | enter [map] (the same lines as before D029).
+-- Console: env kill-all | env keep-one | env cage | env wheel | enter [map] (the same lines as before D029).
 function Authority.env(console, words, handlers)
   local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
   local n = req and #words - 1 or #words
   local tail = req and (" req=" .. req) or ""
+  if n == 2 and words[2] == "wheel" then
+    -- O ship rooms (D061-1, lead request): the next stage waits for the ship's
+    -- wheel (ShipsEncounterSetup, RoomLogic.lua:1375-1442). The retail wheel use
+    -- as the representative seat, the same function a decided vote runs
+    -- (Game:RunVoteUse); a CLI pre-state, so no vote.
+    local game = handlers.game
+    if not Session.isAuthority(console.session) or not game then return "ERR env wheel requires local authority" .. tail end
+    local id = game:ShipWheel()
+    if not id then return "ERR env wheel no useable ship wheel" .. tail end
+    local task, why = game:RunVoteUse(game:RepresentativeSeat(), id)
+    if not task then return "ERR env wheel " .. tostring(why) .. tail end
+    return "OK env wheel used=" .. id .. " seat=" .. task.seat .. " task=" .. task.serial .. tail
+  end
   if n == 2 and words[2] == "cage" then
     local game = handlers.game
     if not Session.isAuthority(console.session) or not game then return "ERR env cage requires local authority" .. tail end
@@ -420,7 +433,7 @@ function Authority.env(console, words, handlers)
     return "OK env cage opened=" .. id .. tail
   end
   if n ~= 2 or (words[2] ~= "kill-all" and words[2] ~= "keep-one") then
-    return "ERR usage: env kill-all | env keep-one | env cage" .. tail
+    return "ERR usage: env kill-all | env keep-one | env cage | env wheel" .. tail
   end
   local game = handlers.game
   if not Session.isAuthority(console.session) or not game then return "ERR env " .. words[2] .. " requires local authority" .. tail end

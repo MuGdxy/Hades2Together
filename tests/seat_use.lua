@@ -241,6 +241,29 @@ check("D061-1 ship's wheel: a use starts the cross-room vote; the decision runs 
   assert(exitLines:find("initiator=2", 1, true) and exitLines:find("result=go", 1, true), exitLines)
 end)
 
+check("env wheel (test package): the room's useable wheel through Game:RunVoteUse as the representative seat", function()
+  local ran = {}
+  local forward = g.UseShipWheelForward
+  g.UseShipWheelForward = function(wheel) ran[#ran + 1] = g.CurrentRun.Hero; return forward(wheel) end
+  local wheel = obstacle("ShipsSteeringWheel", 400, { OnUseEvents = { { FunctionName = "UseShipWheelForward" } } })
+  local testEnv = setmetatable({ rom = env.rom, config = env.config }, { __index = env })
+  local testModules = {}
+  function testEnv.import(path)
+    local file = path:match("^test/(.*)$")
+    if not file then return env.import(path) end
+    if not testModules[path] then testModules[path] = assert(loadfile("tools/testpkg/" .. file, "t", testEnv))() end
+    return testModules[path]
+  end
+  local Authority = testEnv.import("test/authority.lua")
+  local reply = Authority.env({ session = session }, { "env", "wheel", "req=w1" }, { game = game })
+  assert(reply:match("^OK env wheel used=" .. wheel.ObjectId .. " seat=1 task=%d+ req=w1$"), reply)
+  for _ = 1, 10 do tick(0.1) end
+  eq(ran[1], host, "the retail wheel ran as the representative seat (1)")
+  reply = Authority.env({ session = session }, { "env", "wheel" }, { game = game })
+  eq(reply, "ERR env wheel no useable ship wheel", "no wheel left")
+  g.UseShipWheelForward = forward
+end)
+
 check("NPC: the retail UseNPC runs in the user's context", function()
   local talked = {}
   g.UseNPC = function(npc, args, user) talked[#talked + 1] = { hero = g.CurrentRun.Hero, user = user } end

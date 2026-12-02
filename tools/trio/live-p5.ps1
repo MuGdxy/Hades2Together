@@ -13,6 +13,7 @@
 #               post: every window's camera holds both seats (ids, fits, zoom)
 #   P  D062     pre: loot MaxHealthDrop|WeaponUpgrade + enter + env clear; action: use <seat> <id>;
 #               post: the seat's own grant, the object stays until the other seat took its own
+#   O  ship room: reset new O_Combat01 -> env clear (wheel stages) -> claim -> exit vote -> next room, guests follow
 #   X  NPC, Fields cage, ship's wheel (vote): reset new I_PostBoss01 / H_Combat01 / O_Combat01; use <seat> <object>
 #   W  world    pre: reset new I_PostBoss01; action: use <seat> <object>; post: retail use
 #               record, ran as that seat, the other seat frozen during the presentation
@@ -46,7 +47,7 @@ function Lines([string]$Head) {
     return @()
 }
 function Line([string]$Head) { return @(Lines $Head)[0] }
-function Fingerprint { $t = SharedRead "$trioRoot\server\profile\Hades2Together\dual-fingerprint.txt"; return [ordered]@{ enemies = Field $t 'enemies'; room = Field $t 'room' } }
+function Fingerprint { $t = SharedRead "$trioRoot\server\profile\Hades2Together\dual-fingerprint.txt"; return [ordered]@{ enemies = Field $t 'enemies'; room = Field $t 'room'; wheel = Field $t 'wheel'; encounter = Field $t 'encounter' } }
 function UseCount([string]$Object) {
     $path = "GameState.UseRecord.$Object"
     $v = (Trio @('state', 'get', $path)).values.$path
@@ -273,14 +274,16 @@ try {
         }
         CheckGuests 'X2'
 
-        Note "`n## X3 ship's wheel (D061-1)`npre: reset new O_Combat01; action: use 1 <wheel> (starts the cross-room vote), seat 2 confirms"
+        Note "`n## X3 ship's wheel (D061-1)`npre: reset new O_Combat01, its first stage killed (env kill-all) until the next stage waits for the wheel; action: use 1 <wheel> (starts the cross-room vote), seat 2 confirms"
         $null = Trio @('reset', 'new', 'O_Combat01')
         $null = Trio @('god', 'all', 'lock')
+        $waits = Until { if ((Fingerprint).wheel -cmatch '\A\d+\z') { $true } else { $null = Trio @('env', 'kill-all'); $false } } 40
         $wheel = UseRow 1 'kind=vote'
-        Note "X3 wheel: $wheel"
-        if (!$wheel) { Fail 'X3: no useable ship wheel (kind=vote) in O_Combat01' } else {
+        Note "X3 pre: fingerprint wheel=$((Fingerprint).wheel) encounter=$((Fingerprint).encounter) | $wheel"
+        if (!$waits -or !$wheel) { Fail 'X3: no stage of O_Combat01 waited for the ship wheel' } else {
             $wheelId = Field $wheel 'id'
             $prev = Field (Line 'exitLast') 'id'
+            $enemies0 = [int]((Fingerprint).enemies)
             $r = Trio @('use', '1', "$wheelId")
             Note "X3 use: $($r.header)"
             if ($r.header -cnotmatch 'vote (started|joined)') { Fail "X3: the wheel did not start a vote ($($r.header))" }
@@ -288,11 +291,44 @@ try {
             $decided = Until { (Field (Line 'exitLast') 'id') -cne $prev } 10
             $last = Line 'exitLast'
             $task = TaskDone 1 'vote' 'ShipsSteeringWheel\w*'
-            Note "X3 after: $last | task: $task"
+            $spawned = Until { [int]((Fingerprint).enemies) -gt $enemies0 } 20
+            Note "X3 after: $last | task: $task | enemies $enemies0 -> $((Fingerprint).enemies) wheel=$((Fingerprint).wheel)"
             if (!$decided -or (Field $last 'initiator') -cne '1' -or (Field $last 'result') -cnotmatch '\A(go|timeout)\z') { Fail "X3: no go/timeout decision by seat 1's vote ($last)" }
             if (!$task -or $task -cmatch 'ok=false') { Fail "X3: the retail wheel use did not run as seat 1 ($task)" }
+            if (!$spawned) { Fail 'X3: the wheel did not start the next stage (no new enemies)' }
         }
         CheckGuests 'X3'
+    }
+
+    if (Want 'O') {
+        # ---- O: a ship room cleared through env clear (wheel stages), then left through its door --------
+        Note "`n## O ship room`npre: reset new O_Combat01, env clear (kills, the ship wheel's stages through env wheel); seat 1 claims the reward (met); action: exit 1 start, exit 2 confirm"
+        $null = Trio @('reset', 'new', 'O_Combat01')
+        $null = Trio @('god', 'all', 'lock')
+        $clear = Trio @('env', 'clear')
+        Note "O env clear: $($clear | ConvertTo-Json -Compress)"
+        if ([int]$clear.wheels -lt 1) { Fail "O: env clear used no ship wheel ($($clear | ConvertTo-Json -Compress))" }
+        $id = (Trio @('wait', 'reward', '--timeout', '30')).value
+        $row = @((Rows (Trio @('reward', 'list', '1'))) | Where-Object { $_ -cmatch "reward id=$id " })[0]
+        $god = Field $row 'name'
+        if ($row -cmatch 'type=boon') { $null = Trio @('met', $god) }
+        Note "O reward: $row"
+        if ($row -cmatch 'type=boon') { $null = Claim 1 @() @() } else { $null = Trio @('use', '1', "$id") }
+        $null = Trio @('wait', 'door=unlocked', '--timeout', '20')
+        $prev = Field (Line 'exitLast') 'id'
+        $null = Trio @('exit', '1', 'start')
+        $null = Trio @('exit', '2', 'confirm')
+        $decided = Until { (Field (Line 'exitLast') 'id') -cne $prev } 10
+        $arrived = Until { (Field (Line 'exitLast') 'arrived') -cnotin $null, '', 'none' } 60
+        $last = Line 'exitLast'
+        Note "O exit: $last"
+        if (!$decided -or (Field $last 'result') -cnotmatch '\A(go|timeout)\z' -or !$arrived) { Fail "O: the exit vote did not take the seats out of the ship room ($last)" }
+        $null = Trio @('wait', 'barrier=running', '--timeout', '60')
+        $room = (Fingerprint).room
+        $follow = Until { $g1 = GuestLine 1 'view'; $g2 = GuestLine 2 'view'; (Field $g1 'room') -ceq $room -and (Field $g2 'room') -ceq $room } 30
+        Note "O arrived: server room=$room | guest1 $(GuestLine 1 'view') | guest2 $(GuestLine 2 'view')"
+        if ($room -ceq 'O_Combat01' -or !$follow) { Fail "O: the guests did not follow into the next room ($room)" }
+        CheckGuests 'O'
     }
 
     $null = Trio @('godkeep', 'off')

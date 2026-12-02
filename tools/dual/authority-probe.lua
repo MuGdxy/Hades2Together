@@ -617,6 +617,8 @@ do
     -- Fields rooms: reward cages total/started/done (test package Game:CageProgress).
     local cages = type(game.CageProgress) == "function" and game:CageProgress() or nil
     add("cages", cages and ("%d/%d/%d"):format(cages.total, cages.started, cages.done) or "none")
+    -- O ship rooms: the useable ship's wheel the next stage waits for (Game:ShipWheel, D061-1).
+    add("wheel", type(game.ShipWheel) == "function" and game:ShipWheel() or "none")
     -- Room-required units outside the encounter (Ephyra's soul pylon): the exits wait for them.
     add("requiredUnits", type(game.RequiredUnits) == "function" and game:RequiredUnits() or "none")
     add("rewards", snapshot and snapshot.room and snapshot.room.rewards and #snapshot.room.rewards or 0)
