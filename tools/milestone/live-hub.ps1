@@ -329,6 +329,9 @@ Section 'h35' {
     $sw = Trio @('hub', 'switch', '1', 'Hub_PreRun')
     $until = [DateTime]::UtcNow.AddSeconds(30)
     do { $pos = ServerLine 'hubPositions'; if ($pos -cmatch '(\A| )1:Hub_PreRun:') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    # ... and guest 1's own Hub_PreRun is loaded (its doors set up): the way back needs its door
+    # (serialcheck final run: the switch back found no door to Hub_Main yet)
+    $null = WaitPeer 'guest1' { param($s) $s.localHub -ceq 'Hub_PreRun' } 30
     $w0 = NumOrZero ((Trio @('state', 'get', 'GameState.Resources.MixerShadow')).values.'GameState.Resources.MixerShadow')
     $m1, $m2 = (Field (GuestLine 1 'hubMerge ') 'merges'), (Field (GuestLine 2 'hubMerge ') 'merges')
     # Each guest adds to the value it holds now: seat 1's +2 can already have been reduced and

@@ -25,11 +25,18 @@ import serialcheck as sc  # noqa: E402
 import sync_graph as sg  # noqa: E402
 
 RUNS_DIR = HERE / "serialcheck_runs"
-# run, Chinese label, expected violation kinds (live run 6, 2026-12-02, docs/research/serialcheck.md §6)
+# run, Chinese label, expected violation kinds (docs/research/serialcheck.md §6, §7)
 RUNS = [
     ("p2", "两席领不同神：席 1 阿波罗，换房后席 2 宙斯、席 1 另一个宙斯", []),
     ("L2", "波吕斐摩斯抓取席 2：只封席 2，席 1 照常移动", []),
     ("fault", "故意违例：关掉个人分区切换后席 2 领宙斯", ["out_of_bounds_write"]),
+    # hub (second part): server + both guests' traces (tools/trio/live-serialcheck-hub.ps1)
+    ("hub-h5", "hub H5 世界申请：席 1 收获、两席并发收获同一地块（一个批准一个拒绝）、席 1 种植", []),
+    # GameState.GardenPlots is read on every map load (PatchLogic.lua:52) but marked reachable on
+    # Hub_Main only: a real violation kept until hub widens its reach (lead, 2026-12-02)
+    ("hub-h35", "hub H3.5 汇合同步点：两席分处两图各加世界库存，席 1 走进席 2 的图", ["out_of_bounds_write"]),
+    ("hub-fcommit", "故意违例：访客 1 关掉提交标记校验，读到未提交版本的地块", ["uncommitted_visible"]),
+    ("hub-fclaims", "故意违例：两访客关掉申请，各自本地收获同一地块", ["cycle", "out_of_bounds_write"]),
 ]
 
 

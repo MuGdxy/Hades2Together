@@ -1660,9 +1660,13 @@ function Invoke-TrioAction([string[]]$Words) {
                 $dst = Join-Path $dir 'serialtrace-authority.json'
                 Copy-Item -LiteralPath $src -Destination $dst -Force
                 $out = [ordered]@{ serialtrace = $reply.header; file = $dst }
-                # Each guest that has a trace (on since this run): its dump next to the server's.
+                # Each guest whose trace is this run's (the same run= as the server's; a guest keeps
+                # its last trace after off - the final run copied an older run's): its dump next to the server's.
+                $run = if ($reply.header -cmatch ' run=(\S*)') { $Matches[1] } else { '' }
                 foreach ($seat in 1, 2) {
                     try { $g = Send-TrioSerialTrace $seat 'dump' } catch { $out["guest$seat"] = "$_"; continue }
+                    $grun = if ($g -cmatch ' run=(\S*)') { $Matches[1] } else { $null }
+                    if ($grun -cne $run) { $out["guest$seat"] = "skipped: run=$grun is not this run ($run)"; continue }
                     if ($g -cmatch '\AOK serialtrace dump path=(\S+)') {
                         $gdst = Join-Path $dir "serialtrace-guest$seat.json"
                         Copy-Item -LiteralPath $Matches[1] -Destination $gdst -Force

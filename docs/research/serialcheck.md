@@ -8,6 +8,15 @@ D071 的正确性标准是可串行化：多人并行执行的结果必须等于
 - 席位作用域：每次 `SeatContext.scoped`（`InSeatContext`、祝福抽取与授予、席位 use、世界购买、敌人选目标、伤害作用域……），以及在这种作用域里起的线程；
 - 任务：在席位上下文里开始的原版任务（引擎触发或 `thread()`，席位上下文在 `resume` 处切换的那些：敌人 AI、抓取、出口解锁……），`where = task:trigger|task:thread`。
 
+- 访客（hub 本地模式，`serialtrace guest <席> on`）：本地模式期间开始的每个原版任务（经访客门禁的注册表挂 `resume`），席位为本席；每个上行批次（`SeatUplink.send`）是一个 `Uplink.send` 行为，写集即它发出的个人与可交换增量操作。
+- 权威的 hub 部分：申请的判定（`HubClaim.judge:<kind>`，按到达顺序读地块）、上行的归约（`Uplink.apply`：该席的个人操作与可交换增量，提交位置 +1，事件 `uplink {seat, v, pos}`）。
+
+**行为的身份**：行为按它运行的原版函数命名。H2T 把原版函数包一层再交给 `thread()`/席位作用域的地方（`ThreadInSeatContext` 的个人保持、对话的任务标记与对白行函数、全员入口标记、hub 申请的收获/种植任务）在包装处用 `hack/task_alias.lua` 的 `TaskAlias.wrap(wrapper, inner)` 显式声明；记录器只查这张表，查不到就用 debug 名（`文件:行`），不猜。新增的包装点漏了声明，按名字找行为的测试会直接失败。
+
+**事件参数**：引擎触发（`dispatch`）的 `triggerArgs` 与原版 `Damage(victim, args)` 的 `args` 是为这次事件新建的参数，处理函数会改它（`OnUnitCollision` 写 `AttackerName`）、传给它起的线程；它们不是状态，不算“参数表被改写”的盲区（第 1 段 L2 的 372/422 大多是这类）。
+
+**静默**：一个函数连续 50 个行为都没读写任何键（访客载图时成千个 `OnSpawn` 触发），之后不再给它开片段（计 `quiet`）；没读写的行为不占上限、不进转储（计 `emptyActions`）。
+
 行为在 `wait` 之后的后续片段、它再起的线程都算同一个行为。席位 = 作用域/任务的英雄所属席（没有主语的世界任务算代表席）；段 = 当时的房间（D072）。长时间运行的任务（AI、跟随循环）只记前 `slices` 个片段（默认 100），之后不再记录，标 `long`。
 
 **片段（slice）**：行为不让出地运行的一段。行为开始或其协程恢复时打开，在下一次 `wait`/`waitUnmodified`/`waitUntil`、开始嵌套行为或线程、行为结束时关闭。同一时刻最多一个片段打开（Lua 单协程），所有记录只在片段打开期间发生，片段外原版与 H2T 看到的都是真表。
@@ -24,9 +33,11 @@ D071 的正确性标准是可串行化：多人并行执行的结果必须等于
 
 **个人键的属主**：行为片段内 `GameState` 里装的是哪一席的个人分区（`seat_personal` 的 `P.owner`）。正常时等于行为的席；`serialtrace fault personal on` 关掉个人分区切换后，席 2 的行为会写到席 1 的分区里（第 5 节的故意违例）。
 
-**版本**：每个键记住最后写它的行为（`authority#<id>`）或 `init`；读到/覆盖的值若不是该写者留下的（片段外的未追踪代码改过），记一个 `ext:<n>` 版本（没有写者的版本）。整表读记 `pos:<P>`：权威的提交位置 P（每个有写入的片段关闭时 +1）。访客的轨迹可以用 `ver:<席>:<v>`（权威给该席串流的版本 v，经权威的 `publish` 事件换成位置）。
+**版本**：每个键记住最后写它的行为（`<进程>#<id>`）或 `init`；读到/覆盖的值若不是该写者留下的（片段外的未追踪代码改过），记一个 `ext:<n>` 版本（没有写者的版本）。整表读记 `pos:<P>`：权威的提交位置 P（每个有写入的片段关闭时 +1）。访客的读以它装入的版本为底：`ver:<席>:<v>`（权威给该席串流/提交的版本 v；权威在每次版本关闭与提交时记 `publish {seat, v, pos, committed}`，开轨迹时把已串流的版本记为位置 0）。访客装入（install/reinstall/mirror）时重置键的写者，但尚未上行的本地写保留（reinstall 会把它们重放在新状态上）。访客本地行为随下一个上行批次提交：`commit = upl:<席>:<v>`，经权威的 `uplink` 事件换成位置；检查器把权威 `Uplink.apply` 对某键的写当作访客该批次写的提交（同一版本线，不是并行的两个版本）。
 
-**同步点**：权威换房时记一个 `barrier` 事件（`RoomEnd:<旧房>`，段 `[旧, 新]`，D067）。
+**故意违例开关（测试用）**：`fault personal on`（权威：关掉个人分区切换）；`fault commit on`（访客：不等提交标记就装入串流完的版本，D074 的提交校验关掉，装入事件记 `committed=false`，之后读到的该版本键带 `uncommitted`）；`fault claims on`（访客：收获不再转为申请，访客自己跑原版 `UseGardenPlot`，本地直接写互斥地块，D069-2 的申请关掉）。
+
+**同步点**：权威换房时记一个 `barrier` 事件（`RoomEnd:<旧房>`，段 `[旧, 新]`，D067）；hub 汇合完成（`hubMergeDone`）记 `HubMerge#<id>`（D072）。段：hub 里为所在图（`CurrentHubRoom`，访客载图期间取已提交状态的图），否则为当前房间。
 
 **截断**：每段最多记 `cap` 个行为（默认 2000），其余计入 `truncated`；`include=`/`exclude=` 按行为名（Lua 模式）过滤。开销读回：`slices`、`ms`、`maxMs`（`serialtrace status`）。
 
@@ -53,6 +64,8 @@ trio serialtrace status                # actions pos slices ms maxMs truncated s
 trio serialtrace dump <目录>           # 服务器写 serialtrace-authority.json 并拷到 <目录>
 trio serialtrace fault personal on|off # 测试用故意违例：关掉个人分区切换
 trio serialtrace off                   # 卸钩子
+trio serialtrace guest <1|2> on [..] | pause | resume | status | off | fault commit|claims on|off   # 访客（经测试探针）
+# dump <目录> 同时转储有轨迹的访客：serialtrace-guest<席>.json
 ```
 
 ## 2. 轨迹文件

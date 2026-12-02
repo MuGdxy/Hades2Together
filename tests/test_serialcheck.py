@@ -295,11 +295,14 @@ class LiveRunsTest(unittest.TestCase):
             self.assertEqual(errors, [])
             self.assertEqual(sg.validate(graph), [])
             self.assertFalse(graph["meta"]["sample"])
-            kinds = [v["kind"] for v in graph["violations"]]
-            self.assertEqual(kinds, ["out_of_bounds_write"])
+            kinds = sorted({v["kind"] for v in graph["violations"]})
+            self.assertEqual(kinds, ["cycle", "out_of_bounds_write", "uncommitted_visible"])
+            hosts = {s.split(":")[0] for v in graph["violations"] for step in v["trace"] for s in [str(step.get("host", ""))]}
+            self.assertIn("guest", hosts)  # the hub runs' violations come from the guests' traces
             names = {n["name"] for n in graph["nodes"] if n["kind"] == "action"}
             self.assertTrue(any(n.startswith("L2/") for n in names))
             self.assertTrue(any(n.startswith("p2/") for n in names))
+            self.assertTrue(any(n.startswith("hub-h5/") for n in names))
             self.assertIn("读集不完整", (Path(tmp) / "L2-report.md").read_text(encoding="utf-8"))
             out = Path(tmp) / "site"
             self.assertEqual(page.main(["--site", str(out)]), 0)
