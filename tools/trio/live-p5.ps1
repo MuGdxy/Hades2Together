@@ -85,7 +85,7 @@ try {
     $null = Trio @('godkeep', 'on')
     $script:guestErrors0 = @{ 1 = (GuestView 1).errors; 2 = (GuestView 2).errors }
 
-    if (Want 'A' -or Want 'C') {
+    if ((Want 'A') -or (Want 'C')) {
         # ---- A: enemy target choice (80/20) -----------------------------------------
         Note "`n## A enemy targets`npre: enter F_Combat01, god lock, env keep-one (one enemy)"
         EnterRoom 'F_Combat01'
