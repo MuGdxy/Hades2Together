@@ -996,6 +996,37 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio trait: $($reply.header)" }
             return [ordered]@{ trait = $reply.header }
         }
+        'burn' {
+            # trio burn <seat> <stacks> [<seat> <stacks> ...] | burn read: retail ApplyBurn on the n-th
+            # required-kill enemy in that seat's context, all in one step; read: their BurnEffect stacks (P4).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -ceq 'read') -or ($Words.Count -ge 3 -and $Words.Count % 2 -eq 1)
+            for ($i = 1; $ok -and $Words[1] -cne 'read' -and $i -lt $Words.Count; $i += 2) {
+                $ok = $Words[$i] -cin '1', '2' -and $Words[$i + 1] -cmatch '\A[1-9][0-9]{0,2}\z'
+            }
+            if (!$ok) { throw 'Use trio burn <1|2> <stacks> [<1|2> <stacks> ...] | trio burn read.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio burn: $($reply.header)" }
+            return [ordered]@{ burn = $reply.header }
+        }
+        'mana' {
+            # trio mana <seat> <delta> [<seat> <delta> ...]: retail ManaDelta per seat in its context, one step (P4).
+            $ok = $Words.Count -ge 3 -and $Words.Count % 2 -eq 1
+            for ($i = 1; $ok -and $i -lt $Words.Count; $i += 2) {
+                $ok = $Words[$i] -cin '1', '2' -and $Words[$i + 1] -cmatch '\A-?[0-9]{1,3}\z'
+            }
+            if (!$ok) { throw 'Use trio mana <1|2> <delta> [<1|2> <delta> ...].' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio mana: $($reply.header)" }
+            return [ordered]@{ mana = $reply.header }
+        }
+        'seatfield' {
+            # trio seatfield <seat> <key> <true|false|nil|number>: test pre-state, a per-seat world field (P4).
+            if ($Words.Count -ne 4 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_.]{1,80}\z' -or
+                $Words[3] -cnotmatch '\A(true|false|nil|-?[0-9]{1,6}(\.[0-9]+)?)\z') { throw 'Use trio seatfield <1|2> <key> <true|false|nil|number>.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio seatfield: $($reply.header)" }
+            return [ordered]@{ seatfield = $reply.header }
+        }
         'god' {
             if ($Words.Count -ne 3 -or $Words[1] -cnotmatch '\A(all|[12])\z' -or $Words[2] -cnotin 'on', 'off', 'lock') { throw 'Use trio god <1|2|all> on|off|lock.' }
             $info = Get-TrioInfo

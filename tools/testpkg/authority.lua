@@ -500,6 +500,135 @@ function Authority.trait(console, words, handlers)
   return ("OK trait seat=%d %s %s weapon=%s traits=%s%s"):format(seat, op, name, weapon, traits, tail)
 end
 
+-- Test-only (P4 item 4): retail ApplyBurn (PowersLogic.lua:2443) on enemies,
+-- each in its seat's context, all in this one call. pairs = { {seat, stacks}, ... };
+-- the n-th pair burns the n-th live required-kill enemy (by id). The burned
+-- enemies are remembered for Game:TestBurnRead.
+function Game:TestBurn(pairs_)
+  local g = rom.game
+  local run = g.CurrentRun
+  local enemies = {}
+  for id, enemy in pairs(g.RequiredKillEnemies or {}) do
+    if type(enemy) == "table" and not enemy.IsDead and type(id) == "number" then enemies[#enemies + 1] = enemy end
+  end
+  table.sort(enemies, function(a, b) return a.ObjectId < b.ObjectId end)
+  if #enemies < #pairs_ then return nil, ("%d enemies for %d burns"):format(#enemies, #pairs_) end
+  local out = {}
+  self.testBurned = {}
+  for i, pair in ipairs(pairs_) do
+    local hero, enemy = seatHero(self, pair[1]), enemies[i]
+    if type(hero) ~= "table" then return nil, "seat " .. pair[1] .. " has no hero" end
+    local ok, err = pcall(SeatContext.scoped, self:SeatContext(), run, hero, g.ApplyBurn, enemy,
+      { EffectName = "BurnEffect", NumStacks = pair[2] })
+    if not ok then return nil, tostring(err):gsub("%s+", " "):sub(1, 160) end
+    self.testBurned[#self.testBurned + 1] = { seat = pair[1], enemy = enemy }
+    out[#out + 1] = ("seat%d:enemy=%d"):format(pair[1], enemy.ObjectId)
+  end
+  return table.concat(out, " ")
+end
+
+-- Each burned enemy's BurnEffect stacks now: "seat1:enemy=<id>:stacks=<n> ...".
+function Game:TestBurnRead()
+  local out = {}
+  for _, row in ipairs(self.testBurned or {}) do
+    local effects = row.enemy.ActiveEffects
+    out[#out + 1] = ("seat%d:enemy=%d:stacks=%s:dead=%s"):format(row.seat, row.enemy.ObjectId,
+      tostring(type(effects) == "table" and effects.BurnEffect or 0), tostring(row.enemy.IsDead == true))
+  end
+  return #out > 0 and table.concat(out, " ") or "none"
+end
+
+-- Test-only pre-state (P4): a per-seat world field written in that seat's
+-- context (CurrentRun.Hero = its hero, so the world holds its values).
+-- value: true | false | nil | a number.
+function Game:TestSeatField(seat, key, text)
+  local g = rom.game
+  local Fields = import("hack/seat_fields.lua")
+  local i = Fields.index(key)
+  if not i then return nil, "unknown per-seat field " .. key end
+  local spec = Fields.LIST[i]
+  if spec[1] == "local" then return nil, "file-level locals are not written here" end
+  local value
+  if text == "true" then value = true elseif text == "false" then value = false
+  elseif text == "nil" then value = nil else value = tonumber(text) end
+  if value == nil and text ~= "nil" then return nil, "value must be true, false, nil or a number" end
+  local hero = seatHero(self, seat)
+  if type(hero) ~= "table" then return nil, "seat " .. seat .. " has no hero" end
+  local run = g.CurrentRun
+  SeatContext.scoped(self:SeatContext(), run, hero, function()
+    local box = Fields.containers(g)[spec[1]]
+    if box then box[spec[2]] = value end
+  end)
+  return ("seat=%d %s.%s=%s"):format(seat, spec[1], spec[2], tostring(value))
+end
+
+-- Test-only (P4 item 2): retail ManaDelta (ManaLogic.lua:203) on each seat,
+-- in its context, all in this one call: a spend kills that hero's
+-- "ManaRegenInterval" thread and starts its ManaRegen. pairs = { {seat, delta}, ... }.
+function Game:TestMana(pairs_)
+  local g = rom.game
+  local run = g.CurrentRun
+  local out = {}
+  for _, pair in ipairs(pairs_) do
+    local hero = seatHero(self, pair[1])
+    if type(hero) ~= "table" then return nil, "seat " .. pair[1] .. " has no hero" end
+    local before = hero.Mana
+    local ok, err = pcall(SeatContext.scoped, self:SeatContext(), run, hero, g.ManaDelta, pair[2])
+    if not ok then return nil, tostring(err):gsub("%s+", " "):sub(1, 160) end
+    out[#out + 1] = ("seat%d:mana=%s->%s/%s"):format(pair[1], tostring(before), tostring(hero.Mana), tostring(hero.MaxMana))
+  end
+  return table.concat(out, " ")
+end
+
+function Authority.mana(console, words, handlers)
+  local tail
+  words, tail = request(words)
+  local game = handlers.game
+  if not Session.isAuthority(console.session) or not game then return "ERR mana requires local authority" .. tail end
+  local pairs_ = {}
+  for i = 2, #words, 2 do
+    local seat, delta = tonumber(words[i]), tonumber(words[i + 1] or "")
+    if not seat or not delta then return "ERR usage: mana <seat> <delta> [<seat> <delta> ...]" .. tail end
+    pairs_[#pairs_ + 1] = { seat, delta }
+  end
+  if #pairs_ == 0 then return "ERR usage: mana <seat> <delta> [<seat> <delta> ...]" .. tail end
+  local result, why = game:TestMana(pairs_)
+  if not result then return "ERR mana " .. tostring(why):gsub("%s", "_") .. tail end
+  return "OK mana " .. result .. tail
+end
+
+function Authority.burn(console, words, handlers)
+  local tail
+  words, tail = request(words)
+  local game = handlers.game
+  if not Session.isAuthority(console.session) or not game then return "ERR burn requires local authority" .. tail end
+  if words[2] == "read" and #words == 2 then return "OK burn " .. game:TestBurnRead() .. tail end
+  local pairs_ = {}
+  for i = 2, #words, 2 do
+    local seat, stacks = tonumber(words[i]), tonumber(words[i + 1] or "")
+    if not seat or not stacks then return "ERR usage: burn <seat> <stacks> [<seat> <stacks> ...] | burn read" .. tail end
+    pairs_[#pairs_ + 1] = { seat, stacks }
+  end
+  if #pairs_ == 0 then return "ERR usage: burn <seat> <stacks> [<seat> <stacks> ...] | burn read" .. tail end
+  local result, why = game:TestBurn(pairs_)
+  if not result then return "ERR burn " .. tostring(why):gsub("%s", "_") .. tail end
+  return "OK burn " .. result .. tail
+end
+
+function Authority.seatfield(console, words, handlers)
+  local tail
+  words, tail = request(words)
+  local game = handlers.game
+  local seat = tonumber(words[2] or "")
+  if #words ~= 4 or not seat or not words[3]:match("^[%w_.]+$") then
+    return "ERR usage: seatfield <seat> <key> <true|false|nil|number>" .. tail
+  end
+  if not Session.isAuthority(console.session) or not game then return "ERR seatfield requires local authority" .. tail end
+  local result, why = game:TestSeatField(seat, words[3], words[4])
+  if not result then return "ERR seatfield " .. tostring(why):gsub("%s", "_") .. tail end
+  return "OK seatfield " .. result .. tail
+end
+
 -- Before each Game:Step: a queued enter starts, a running one is checked.
 function Game:UpdateEnter(now)
   self:CheckEnter(now)

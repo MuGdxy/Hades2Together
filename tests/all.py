@@ -179,6 +179,8 @@ MANIFEST: list[Test] = [
     lua("dialogue_stock", SCRIPTS, label="lua/dialogue_stock (D056/D057 on the retail narrative and scheduler)"),
     lua("seat_hero", SCRIPTS, label="lua/seat_hero (D047 P2 seat hero: retail setup, roll, grant, room change)"),
     lua("seat_fields", SCRIPTS, label="lua/seat_fields (D047 P4 per-seat world fields: retail iframe sum, surface curse, room reset)"),
+    Test("py/seat_fields_check (D047 P4: every candidate field, local and thread tag classified)", "local",
+         [["{py}", "tests/seat_fields_check.py", SCRIPTS]]),
     lua("stock_hub_source", SCRIPTS),
     lua("stock_seat_down", SCRIPTS),
     lua("challenge_guest_gate", SCRIPTS),
