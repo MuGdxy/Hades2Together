@@ -168,9 +168,8 @@ end
 function Game:SeatBlockSubject()
   local s = self.seatContext
   local g = rom.game
-  local run = g and g.CurrentRun
-  local hero = type(run) == "table" and run.Hero or nil
-  if type(s) ~= "table" or hero == nil or run ~= s.run then return nil end
+  local hero = SeatContext.taskHero(g)
+  if type(s) ~= "table" or hero == nil or g.CurrentRun ~= s.run then return nil end
   return s.seatOf[hero]
 end
 

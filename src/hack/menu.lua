@@ -53,8 +53,7 @@ function Menu.publish(control, game, state)
     end
     -- Retail input blocks per seat (combat-risk M1, hack/seat_block.lua).
     if Session.isAuthority(game.session) and game.SeatBlockLines then
-      for _, line in ipairs(game:SeatBlockLines()) do report:write(line .. "
-") end
+      for _, line in ipairs(game:SeatBlockLines()) do report:write(line .. "\n") end
     end
     -- Cross-room exit vote (D039): authority only.
     if Session.isAuthority(game.session) then
