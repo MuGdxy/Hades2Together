@@ -16,7 +16,8 @@ milestone（D059）的每条边 = 前态 + 一个原版动作 + 带超时轮询�
   - `RoomHistory` 与 `RunDepthCache`/`BiomeDepthCache`（原版 `UpdateRunHistoryCache` 按 `RoomHistory` 算）；`RoomCountCache`/`BiomeRoomCountCache`/`RoomCreations`、`RoomsEntered`（本夜与终身）；`EncountersOccurredCache`/`EncountersCompletedCache`/`EncountersDepthCache`（本夜与终身）、`BiomeEncounterDepth`/`EncounterDepth`、`BiomeRewardsSpawned`。
   - `CurrentRun.EnteredBiomes`：原版只在 `BiomeStartRoom` 加一（RoomLogic.lua:1280-1281），走过的区首房各加一：F 区战斗房/守卫房 1、G 2、H 3、I 4；N–Q 同理。读它的原版：守卫难度 `IsBossDifficultyShrineUpgradeActive`（ShrineLogic.lua:939-963，0 时守卫变成誓约 EM 版本，见 §7）、守卫后的元升级掉落（CombatLogic.lua:3953）、梦境区等级（RoomLogic.lua:3295、DreamRunLogic.lua:73）。
   - `CurrentRun.BiomeVisitOrder`：区首房的 `RoomSetName`（RoomLogic.lua:1282）；`CurrentRun.BiomesReached`：每个房间的 `RoomSetName`（RoomLogic.lua:1082-1085，同时终身 `GameState.BiomeVisits` 加一）。`BiomesReached.F` 决定结算记冥界还是地表（`RecordRunCleared` RunLogic.lua:2090、`OpenRunClearScreen` RunClearLogic.lua:16-22）。
-  - 不走：目标是路线第一区的起始房（`F_Opening01`、`N_Opening01`：就是原版开局，`derived=opening:0`）；路线外的房间（Chaos 等，`offroute`）；`reset safe`（仍是裸冷启动，与刚 dual start 等价；它的第一次 `enter`/`door` 补，见下）。
+  - 不走：目标是路线第一区的起始房（`F_Opening01`、`N_Opening01`：就是原版开局，`derived=opening:0`）；路线外的房间（Chaos 等，`offroute`，见下节“缺口”）。`reset safe` 就是 `reset new F_Reprieve01`，同样走（doorfid 第二段）；刚 `trio start`/`recover` 的冷启动仍是裸的一夜，`trio run` 取锁后总先 `reset safe`。
+  - 本夜给英雄的特性：走过的遭遇里原版 `AddTraitToHeroSource` 给的（地表开局 `OpeningGeneratedN` 的诅咒 `SurfacePenalty`，有 `WorldUpgradeSurfacePenaltyCure` 时不给），走的时候只记下（`derived=...:traits=SurfacePenalty`），房间载完、英雄在场后用原版 `AddTraitToHero` 加上（读回 `granted=SurfacePenalty`）。在写本夜记录时英雄单位还不存在，加诅咒会立刻对英雄 `Damage`。
 - 读回：`dual-reset-status.txt` 一行 `ready id=… target=new map=… preset=P0>P1-pre>P1 writes=N written=N derived=walked:12`（结果:走过的房间数，`:gated` 见下节，`:noEncounter=n` 是选不出遭遇而不记遭遇的走过房间数）；两名访客跟随并对齐（同 `trio reset`）。
 - 原版只有 `F_Opening01` 带 `GameStart = true`；直载其他地图时原版置 `GameState.IllegalConversationModification = true`（RoomLogic.lua:150-153），只影响存盘（`RequestSave` 跳过，RunLogic.lua:2718），trio 本来就关存档。
 
@@ -30,9 +31,10 @@ milestone（D059）的每条边 = 前态 + 一个原版动作 + 带超时轮询�
 | --- | --- |
 | 路径起点 | 路线第一区的起始房，按 `ChooseStartingRoom` 的选法（RunLogic.lua:535-559：`Starting` 且合格，强制优先），原版 `CreateRoom` 建（带奖励） |
 | 每一步 | 当前房的一扇出口门，同 `DoUnlockRoomExits`（RoomLogic.lua:3906-3960）：`RandomSynchronize`、`ChooseNextRoomData`、`CreateRoom`（不选遭遇、不选奖励）、`ChooseNextRewardStore` + `ChooseRoomReward` + `SetupRoomReward`；H 区（Fields）房还有门给的笼中奖励（3933-3985，`MinDoorCageRewards..MaxDoorCageRewards`，`Night.cageRewards`） |
-| 跨区 | `NextRoomSet` 通向别的区的房间（`F_PostBoss01`→G 等）出口是下一区的起始房。这由地图上的门决定，不在 RoomData 里：只看脚本，旧区的 `BiomeDepthCache` 还会让 `G_PreBoss01`（`ForceAtBiomeDepthMin` 8）、`G_MiniBoss03` 也被强制 |
+| 门 | 房间地图里实际有的出口门（`tools/dual/night_doors.lua`，由 `night_doors_gen.lua` 从 `Content/Maps/bin/<房>.thing_bin` 里继承 `ExitDoor` 的 ObstacleData 类型生成），每扇门按它的原版字段：`ForceRoomName`（+`AvailableRequirements`：埃费拉守卫门 `EphyraExitBossDoor` 要 `SpawnRecord.SoulPylon>=6`）、`ReturnToPreviousRoom`/`ReturnToPreviousRoomName`（埃费拉的房回枢纽，AttemptUseDoor RoomLogic.lua:826-860；没有可回的房时用门本来的房）、`ChooseRoomArgs`（`N_SubRoomDoor` 的 `ForceNextRoomSet N_SubRooms`，奥林匹斯室内/室外门的 `OutdoorRequiresIndoorTag`/`RequireTags`）、房间的 `PredeterminedDoorRooms`（按地图门 id 固定的房：`N_Hub` 的门到 `N_Combat01-22`，3905-3906；门 id 是地图的，所以同一类门取它通向的那组里本夜还没进过的固定房，用过的门本夜关闭）。走一步时在这些门里抽一扇（原版 RNG） |
+| 载图 | 每间房载图时原版 `DoPatches`（OnPreThingCreation，RoomLogic.lua:139 → PatchLogic.lua:687-689）以新房为当前房重算 `UpdateRunHistoryCache`：带 `NextRoomSet` 的房（起始房、PostBoss 房）深度为 1，所以它的门给的是下一区的首房（`G_Intro` `ForceAtBiomeDepthMin 0`；`Q_Intro` `ForceAtBiomeDepth 1`，原版注释“Typhon assume[s] the preceding room has a biome depth of 1”，DeathLoopData.lua:7067），`G_PreBoss01`（`ForceAtBiomeDepthMin 8`）、各小守卫房不合格。第一段文档写的“跨区出口一律到下一区起始房、由地图门决定”是推断，读地图与脚本核实后不对：地图门没有指定房间（`PostBossDoor`、`OceanusExitDoor`、`H_PostBossDoor` 都只继承 `ExitDoor`），决定性的是这次载图重算；已改为原版重算，删掉了那条规则 |
 | 停在哪 | 目标房第一次能被原版门选中的位置（`Night.offered`：同 `ChooseNextRoomData` 的候选——链接房、`NextRoomSet`、`IsRoomEligible`、`IsRoomForced`，按几率强制的算“可能”，必定强制的房间会挤掉其他房） |
-| 每间房的记录 | 进房 = `StartRoom` 的记录（RoomLogic.lua:1080-1087、1280-1283，房间的 `RunOverrides`，`StartUnthreadedEvents` 里只写记录的 `EndBiomeRecords`、`InitClockworkGoalReward`）；遭遇 = `LeaveRoom` 的 `ChooseEncounter`+`RecordEncounter`（4376-4383）、`StartEncounter` 的计数（1896-1902，`F_Combat05` 要 `BiomeEncounterDepth>=5`）、完成（1925-1927）；奖励出现（`SpawnRoomReward`：`BiomeRewardsSpawned`，钟表目标 `SpawnClockworkGoalReward`）；离开 = `RoomHistory` 插入 + `UpdateRunHistoryCache`（4372-4374）。每间房换种子同 `LeaveRoom`（`RandomSetNextInitSeed`/`RandomInit`） |
+| 每间房的记录 | 进房 = `StartRoom` 的记录（RoomLogic.lua:1080-1087、1280-1283，房间的 `RunOverrides`，`StartUnthreadedEvents` 里只写记录的 `EndBiomeRecords`、`InitClockworkGoalReward`，以及只留下计数的生成：埃费拉战斗房的 `SpawnSoulPylon` 记 `SpawnRecord.SoulPylon`，SetupUnit RoomLogic.lua:3284-3285）；回到的房（枢纽）出口已解锁，载图走 `RestoreUnlockRoomExits` 不走 `StartRoom`（OnAnyLoad 236-239），只重算深度；遭遇 = `LeaveRoom` 的 `ChooseEncounter`+`RecordEncounter`（4376-4383）、`StartEncounter` 的计数（1896-1902，`F_Combat05` 要 `BiomeEncounterDepth>=5`）、完成（1925-1927）；奖励出现（`SpawnRoomReward`：`BiomeRewardsSpawned`，钟表目标 `SpawnClockworkGoalReward`）；离开 = `RoomHistory` 插入 + `UpdateRunHistoryCache`（4372-4374）。每间房换种子同 `LeaveRoom`（`RandomSetNextInitSeed`/`RandomInit`） |
 | 不包括 | 拿奖励（英雄的祝福、资源是测试自己的前态）、地图、演出、对话、商店货架 |
 
 两点处理（状态里有标记）：
@@ -45,7 +47,7 @@ milestone（D059）的每条边 = 前态 + 一个原版动作 + 带超时轮询�
 **enter/door**（`Night.forEnter`，`trio enter`/`trio door` 在建门后房间之前调用，`dual-enter-status.txt`/`dual-door-status.txt` 末尾 `night=`）：
 
 - 这一夜从路线起始房开始（`RoomHistory[1]`，历史为空时是当前房）：不动记录。目标房能被当前房的原版门选中记 `kept`，否则 `jump`（CLI 跳房，如 `F_Combat03` 进 `F_PreBoss01`；记录照旧，不补中间的房）。
-- 这一夜没有起始房（`reset safe`、刚 dual start、它们的检查点）：把同样的路径插在已有历史**前面**，走到“当前房的原版门能选中目标房”为止，`walked`；之后原版 `LeaveRoom` 把当前房接在后面。例：`reset safe` → `enter F_Combat01` 得 `RoomHistory = F_Opening01, F_Reprieve01`，深度 3/2。
+- 这一夜没有起始房（刚 `trio start`/`recover`、旧版本留下的检查点）：把同样的路径插在已有历史**前面**，走到“当前房的原版门能选中目标房”为止，`walked`；之后原版 `LeaveRoom` 把当前房接在后面。例：刚启动 → `enter F_Combat01` 得 `RoomHistory = F_Opening01, F_Reprieve01`，深度 3/2。
 
 实机（2026-12-02，常驻 trio，`tools/milestone/live-doorfid.ps1`，提交 7fa1fbd，视频见 h2t-videos 页 task `doorfid`）：
 
@@ -56,7 +58,21 @@ milestone（D059）的每条边 = 前态 + 一个原版动作 + 带超时轮询�
 | G 直载 | `reset new G_Combat03 --preset P2`（`walked:20`，深度 21/7，`EnteredBiomes=2`） | 同上 | `G_MiniBoss01`，`MiniBossWaterUnit`；木偶 38/38，+0，0/96 |
 | H 直载 | `reset new H_MiniBoss01 --preset P2`（`walked:27`，深度 28/3，`EnteredBiomes=3`） | 同上 | `H_Bridge01`（原版在 H 区两间战斗房后强制的桥），`Story_Echo_01`；木偶 3/3，+0，0/96 |
 
-H 区战斗房（`H_Combat*`）是 Fields 房：被动遭遇靠笼中奖励推进，`trio env clear` 逐波 `Kill` 做不出“已清场”前态（实机第 2 轮），H 的直载出门实机用 `H_MiniBoss01`；Fields 房的出门在离线 `night_stock` 里覆盖。
+H 区战斗房（`H_Combat*`）是 Fields 房：被动遭遇靠笼中奖励推进，第一段时 `trio env clear` 只逐波 `Kill`，做不出“已清场”前态（实机第 2 轮），所以上表 H 用的是 `H_MiniBoss01`。第二段给 `env clear` 加了开笼（下段），Fields 房出门的实机见“第二段实机”。
+
+**Fields 房的清场前态**（`trio env clear`，doorfid 第二段）：H 区战斗房的奖励在笼子里（每个 `CurrentRoom.CageRewards` 一个 `FieldsRewardCage`，SpawnRewardCages RoomLogic.lua:5683-5705）；被动主遭遇有 `ExitsDontRequireCompleted`，不挡出口；笼子的原版使用（`OnUsedFunctionName StartFieldsEncounter`，EncounterLogic.lua:2890-2945）开它的遭遇，清完奖励才能拿，全部笼中奖励拿完出口才开（CheckRoomExitsReady 3100-3131）。`env clear` 在有笼子的房里交替：测试包 `env cage` 用原版 `StartFieldsEncounter` 开下一个未开的笼子（同一时间只开一个，原版也拒绝并行），原版 `Kill` 逐波清它的遭遇，直到每个笼子的遭遇都完成；服务器指纹 `cages=<总数>/<已开>/<已完成>`。离线 `tests/env_cage.lua`。
+
+### 缺口（路线外的房间，暂不实现）
+
+桩只走两条路线（冥界 F→G→H→I，地表 N→O→P→Q，含埃费拉的小房间 `N_SubRooms`）。以下房间直载时 `derived=offroute`，不补本夜记录：
+
+| 房间 | 进入方式（原版） | 用到它们的 M0 跳转 |
+| --- | --- | --- |
+| 混沌（`Chaos_*`，RoomDataChaos.lua） | 秘密门（`SecretDoorRequirements`，`ChaosUnlocked`、`NoRecentChaosEncounter`，RoomData.lua:495-514），`ChooseNextRoomData(ForceNextRoomSet = "Chaos")`（RoomLogic.lua:4875） | 4.7（混沌门，材料来源）；11.6 混沌噩梦对白链（`ChaosAboutChronosNightmare01/_B` 及其前置） |
+| 异常（`Anomaly`，RoomDataAnomaly.lua） | 房间的 `DoAnomalies` 让门的目的地换成 Anomaly 组（RunLogic.lua:847-851） | M0 没有直接依赖的边 |
+| 梦境夜（`Dream_*`，RoomDataDream.lua） | 十字路口的梦境门（`UseDreamRunDoor`，`IsDreamRun`、`BiomeDepthCache = 1` 的 RunOverrides，DeathLoopData.lua:7050-7068） | M0 没有直接依赖的边（2.13/6.3 的 `DreamBed01` 在 `I_PostBoss01`，是路线内的房） |
+
+要支持时：混沌与异常是“路线内某间房 + 一扇特殊门”，桩先走到那间路线房，再按那扇门的原版选法进；梦境夜要从梦境门的 `RunOverrides` 起一条单独的路线。
 
 为什么不强制目的地或跳过断言：原版门之后的每一次选房、选遭遇都按这些记录走，补齐记录之后用的就是原版自己的选择。离线验证见 §5 `tests/night_stock.lua`。
 
@@ -126,7 +142,7 @@ M0 表里用到而原来没有的条件，逐个列出：
 
 - `tests/milestone_state.lua`：路径/值解析、每条不变量的接受与拒绝（含整体回滚）、RunHistory 规整与缓存重算、预设链与坏预设、dump 与基底差分的往返、`State.command` 四个命令、检查点文件格式往返。
 - `tests/dual_reset.lua`：`reset new` 拒绝 Hub/未知地图/违背不变量的预设（不载图）、写入落在原版 `StartNewRun` 两侧（`CreateRoom` 已看到 `GameState` 写入）、本夜记录在目标房 `CreateRoom` 之前写（`Night.forNew`）、走过之后按门的顺序建房、`reset safe` 不走、检查点写文件后在新的服务器状态（重启）里按名读回并恢复（含访客席英雄按席号映射）。
-- `tests/night_stock.lua`（local 层，`tests/lib/stock_world.lua` 按引擎的 Import 顺序载入整个已安装原版脚本，引擎函数是空替身）：① 修复前的 CLI 一夜（`reset safe` + 旧 `enter` + 阿波罗用过）原版门全部撞 `No encounters available for F_Opening01`；② `reset safe` + `enter F_Combat01/05/12` 走出合法前缀；③ P0/P1/P2 × 23 类直载房（F/G/H/I 的起始、战斗、`F_Reprieve01`、小守卫、商店、PreBoss、守卫、PostBoss、区首房、`H_Bridge01`、I 区钟表房）：`RoomHistory[1]` 是 F 起始房、深度来自 `RoomHistory`、`EnteredBiomes` 与之前各区的 `BiomesReached` 对；④ 检查点 + `enter`；每种前态从原版门出门 N 次（每次两扇门，再往后走 2 间），断言不撞原版断言、门后不是本区起始房；走的过程不调原版 `wait`、不起游戏线程。
+- `tests/night_stock.lua`（local 层，`tests/lib/stock_world.lua` 按引擎的 Import 顺序载入整个已安装原版脚本，引擎函数是空替身；出门用 `night_doors.lua` 的地图门）：① 修复前的 CLI 一夜（刚启动 + 旧 `enter` + 阿波罗用过）原版门全部撞 `No encounters available for F_Opening01`；② 刚启动 + `enter F_Combat01/05/12` 走出合法前缀；②b `reset safe` 走桩 + `enter`；③ P0/P1/P2 × 44 类直载房（F/G/H/I 与 N/O/P/Q 的起始、战斗、`F_Reprieve01`、小守卫、商店、PreBoss、守卫、PostBoss、区首房、`H_Bridge01`、I 区钟表房、埃费拉枢纽，地表的诅咒与六座灵塔）：`RoomHistory[1]` 是 F 起始房、深度来自 `RoomHistory`、`EnteredBiomes` 与之前各区的 `BiomesReached` 对；④ 检查点 + `enter`；每种前态从原版门出门 N 次（每次两扇门，再往后走 2 间），断言不撞原版断言、门后不是本区起始房；走的过程不调原版 `wait`、不起游戏线程。
 - `tests/milestone_presets_stock.lua`（local 层，读已安装原版脚本）：预设里所有名字都有原版定义。
 - `tests/trio_milestone.ps1`：CLI 侧（见 `docs/trio.md`）。
 
