@@ -244,7 +244,7 @@ end
 function Game:UseSeats()
   local seats = {}
   for seat, slot in pairs(self.session and self.session.slots or {}) do
-    if slot.connected and self:SeatHero(seat) then seats[#seats + 1] = seat end
+    if Session.slotOnline(slot) and self:SeatHero(seat) then seats[#seats + 1] = seat end
   end
   table.sort(seats)
   return seats

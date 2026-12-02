@@ -179,10 +179,10 @@ end)
 check("a down or offline seat is never a candidate; a damaged enemy outside its AI task is scoped, not retasked", function()
   local e = enemy(900)
   strike(1, e)
-  session.slots[1].connected = false
+  Session.release(session, 1)
   game:RefreshSeatContext()
   for _ = 1, 20 do eq(stock.GetTargetId(e, {}), guest.ObjectId, "seat 1 offline: seat 2") end
-  session.slots[1].connected = true
+  Session.join(session, "Seat1")
   game:RefreshSeatContext()
   guest.Health = 0
   for _ = 1, 20 do eq(stock.GetTargetId(e, {}), host.ObjectId, "seat 2 at 0 HP: seat 1") end

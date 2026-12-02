@@ -76,7 +76,7 @@ function Game:AggroCandidates()
   local g = rom.game
   local live, targetable = {}, {}
   for seat, slot in pairs(self.session and self.session.slots or {}) do
-    local hero = slot.connected and self:SeatHero(seat)
+    local hero = Session.slotOnline(slot) and self:SeatHero(seat)
     if type(hero) == "table" and hero.ObjectId and SeatContext.live(hero) and not self:SeatIsDown(seat) then
       live[#live + 1] = seat
       if empty(hero.UntargetableFlags) then targetable[#targetable + 1] = seat end

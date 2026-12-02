@@ -22,6 +22,7 @@ local Tcp = {
   MAX_PENDING = 8 * 1024 * 1024,
   LATEST = { snap2 = true },
 }
+Tcp.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): live streams (Tcp.adopt migrates older copies)
 local Stream = {}
 Stream.__index = Stream
 Tcp.Stream = Stream

@@ -26,6 +26,7 @@ for _, method in ipairs({ "active", "kill", "killHero", "damage", "health",
 end
 
 local Game = {}
+Game.STATE_SCHEMA = 2 -- resident state schema (src/reload.lua): the Game instance and its parts' fields; 2: room reward shares are gameplay/shares.lua records (load.shares; load.boonClaims and its receipt shape gone, D047 P5)
 
 -- The parts of the class, by responsibility.
 Game.PARTS = {
@@ -61,6 +62,14 @@ function Game.new(session)
     guestBoonSeed = os.time and os.time() or math.floor(os.clock() * 1000000),
     installed = false,
   }, { __index = Game })
+end
+
+-- D080: the online seats (online or suspect presence, protocol/presence.lua),
+-- sorted. Every consumer (representative, votes, gatherings, the dialogue
+-- reporter, the save guard) reads this one state. A play client's Game has
+-- no session: nobody.
+function Game:OnlineSeats()
+  return self.session and Session.onlineSeats(self.session) or {}
 end
 
 function Game:location(id)

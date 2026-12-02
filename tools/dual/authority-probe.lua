@@ -228,7 +228,7 @@ do
   local okBuild, build = pcall(import, "dual_build.lua")
   if not okBuild or type(build) ~= "table" then build = {} end
   -- Bumped when the probe's status format changes (dual reload readback).
-  local PROBE_REV = 1
+  local PROBE_REV = 2 -- 2: schema/refused (src/reload.lua resident state schema)
   local probeStep = Server.step
 
   local function write(name, line)
@@ -624,6 +624,9 @@ do
     add("reload", reload.generation or "none")
     add("reloadAt", reload.at or "none")
     add("rebound", (reload.rebound or "") ~= "" and reload.rebound or "none")
+    -- Resident state schema id and hot reloads refused for a changed schema (src/reload.lua).
+    add("schema", reload.schema or "none")
+    add("refused", reload.refused or 0)
     add("room", room and room.Name or "none")
     add("roomId", snapshot and snapshot.room and snapshot.room.id or "none")
     local seats = {}
@@ -686,6 +689,8 @@ do
     -- Configurable durations in effect (src/config.lua, refreshed by a reload).
     add("exitVoteSeconds", type(config) == "table" and config.exitVoteSeconds or "default")
     add("roomSyncTimeout", type(config) == "table" and config.roomSyncTimeout or "default")
+    add("presenceSuspectSeconds", type(config) == "table" and config.presenceSuspectSeconds or "default")
+    add("presenceOfflineSeconds", type(config) == "table" and config.presenceOfflineSeconds or "default")
     return "fp " .. table.concat(parts, " ")
   end
 

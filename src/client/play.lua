@@ -5,6 +5,7 @@ local Edges = import("authority/input_edges.lua")
 local Actions = import("protocol/actions.lua")
 
 local Play = {}
+Play.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live play client
 Play.__index = Play
 
 function Play.new(socket, config, report)
@@ -30,7 +31,10 @@ function Play:step(game, menuOpen)
     Own.reconnect(self.own)
   end
   if self.client then
-    local items
+    -- D080: every step of a joined connection sends at least one upstream
+    -- frame (Client:keepStream below), whatever this step does otherwise.
+    local mark = self.client:streamMark()
+    local items, inputError
     items, failure = self.client:poll()
     for _, item in ipairs(items or {}) do
       if item.kind == "error" then self.reason = item.msg.reason end
@@ -48,7 +52,10 @@ function Play:step(game, menuOpen)
       if scripted then
         state = scripted
       elseif not menuOpen then
-        state, unavailable = game:ReadLocalInput()
+        -- A failing control read sends the released sample and is raised
+        -- after the step's frame went out (the stream never stops on it).
+        local readOk, read, why = pcall(game.ReadLocalInput, game)
+        if readOk then state, unavailable = read, why else inputError = read end
       elseif game.localControls then
         -- Presses made in the local overlay menu are not gameplay input.
         game.localControls.taps = nil
@@ -63,9 +70,14 @@ function Play:step(game, menuOpen)
         self.report(("sent_input seat=%d seq=%d buttons=%d"):format(self.seat, self.sentSeq, buttons))
       end
       if ok then self.sentButtons = buttons end
+      if not failure then
+        local kept, why = self.client:keepStream(mark)
+        if kept == nil and why then failure = why end
+      end
     elseif not failure and now >= self.welcomeBy then
       failure = "welcome timeout"
     end
+    if inputError and not failure then error(inputError, 0) end
   end
   if failure then
     if self.client then self.client:close() end

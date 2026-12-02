@@ -223,7 +223,7 @@ local function appendHero(game, heroes, unit, seat, slot, ignoreRunDeath)
     actor.heldBoons = StockBoon.readHeld(unit)
     actor.playerId = seat
     if slot then
-      actor.connected = slot.connected
+      actor.connected = Session.slotOnline(slot)
       if Messages.validPlayerName(slot.name) then actor.displayName = slot.name end
     end
     heroes[#heroes + 1] = actor
