@@ -300,7 +300,7 @@ end
 
 function Game:SubmitInput(tick, playerId, state)
   local slot = self.session.slots[playerId]
-  if not slot or not slot.connected then
+  if not slot or not Session.slotOnline(slot) then
     return false, "seat " .. playerId .. " is disconnected"
   end
   -- Audit B #5: while the authority blocks the seat (Game:SeatInputBlock), its

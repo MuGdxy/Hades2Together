@@ -25,7 +25,7 @@ function Game:StockSeat()
   if self.stockSeat and slots[self.stockSeat] then return self.stockSeat end
   local first
   for seat, slot in pairs(slots) do
-    if slot.connected and (not first or seat < first) then first = seat end
+    if Session.slotOnline(slot) and (not first or seat < first) then first = seat end
   end
   self.stockSeat = first
   return first

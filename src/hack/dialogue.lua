@@ -52,7 +52,7 @@ end
 
 -- The lowest online seat (no host seat, D049).
 local function lowestOnline(self)
-  return self:ExitVoteOnline()[1]
+  return self:OnlineSeats()[1]
 end
 
 -- What the stock DisplayTextLine shows for `line` (NarrativeLogic.lua 655-703,
@@ -212,7 +212,7 @@ end
 function Game:TalkGatherReasons(npc)
   local reasons = {}
   local online = {}
-  for _, seat in ipairs(self:ExitVoteOnline()) do online[seat] = true end
+  for _, seat in ipairs(self:OnlineSeats()) do online[seat] = true end
   for seat in pairs(self.session and self.session.slots or {}) do
     if not online[seat] then reasons[seat] = "offline"
     elseif self.talk and Dialogue.playing(self.talk, seat) then reasons[seat] = "talking"
@@ -232,7 +232,7 @@ function Game:TalkMainlineEventStart(seat, textLinesName)
   local t = self:TalkState()
   t.mainline = t.mainline or {}
   local online, present, absent = {}, {}, {}
-  for _, s in ipairs(self:ExitVoteOnline()) do online[s] = true end
+  for _, s in ipairs(self:OnlineSeats()) do online[s] = true end
   for s in pairs(self.session and self.session.slots or {}) do
     if online[s] then present[#present + 1] = s else absent[#absent + 1] = s end
   end
@@ -419,7 +419,7 @@ function Game:UpdateTalk()
   if not t then return end
   -- D066: seats back online get the main story events they missed.
   local online = {}
-  for _, s in ipairs(self:ExitVoteOnline()) do online[s] = true end
+  for _, s in ipairs(self:OnlineSeats()) do online[s] = true end
   for s in pairs(online) do
     if t.onlinePrev and not t.onlinePrev[s] then self:TalkMainlineCatchUp(s) end
   end
@@ -440,7 +440,7 @@ function Game:UpdateTalk()
     end
   end
   if Dialogue.anyPlaying(t) then
-    Dialogue.update(t, self:ExitVoteOnline(), clock(self), tick(self))
+    Dialogue.update(t, self:OnlineSeats(), clock(self), tick(self))
     -- "Some seat talks" for the stock readers of PlayingTextLines (a seat's stock end set it false).
     if self.roomSyncClock then rom.game.PlayingTextLines = true end
   end
@@ -454,11 +454,11 @@ function Game:Talk(seat, op, k, source)
   local now, tk = clock(self), tick(self)
   local status, why
   if op == "advance" then
-    status, why = Dialogue.advance(t, seat, self:ExitVoteOnline())
+    status, why = Dialogue.advance(t, seat, self:OnlineSeats())
   elseif op == "cancel" then
     status, why = Dialogue.gatherCancel(t, seat, now, tk)
   elseif op == "vote" or op == "choose" then
-    status, why = Dialogue.vote(t, seat, k, self:ExitVoteOnline(), now, tk)
+    status, why = Dialogue.vote(t, seat, k, self:OnlineSeats(), now, tk)
   else
     why = "unknown op " .. tostring(op)
   end

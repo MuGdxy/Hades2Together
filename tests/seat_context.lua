@@ -498,11 +498,11 @@ assert(console("seatctx representative lowest-live"):match("^OK"))
 eq(seen[1], "rep2=guest", "numeric representative applies")
 eq(stock.CurrentRun.Hero, host, "rest value = the representative (seat 1 again)")
 -- A disconnected seat is not live: seat 1 offline makes seat 2 the representative.
-session.slots[1].connected = false
+Session.release(session, 1)
 game:RefreshSeatContext()
 eq(s.repSeat, 2, "an offline seat is not the representative")
 eq(stock.CurrentRun.Hero, guest, "rest value follows the representative")
-session.slots[1].connected = true
+Session.join(session, "Host")
 game:RefreshSeatContext()
 eq(s.repSeat, 1, "seat 1 back online")
 

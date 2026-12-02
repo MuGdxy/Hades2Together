@@ -34,6 +34,7 @@ local Own = {
   TURN = 20, -- degrees; config.ownTurnThreshold: facing errors above it turn the local hero
   BLOCK = "H2TOwnSeat",
 }
+Own.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the own seat state (Own.migrate fills new fields)
 
 local function finite(v) return type(v) == "number" and v == v and math.abs(v) < math.huge end
 
