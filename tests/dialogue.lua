@@ -836,6 +836,42 @@ test("D079 auto line: the reporting window's advance moves it; initiator offline
   env.config.talkAutoTimeout = nil
 end)
 
+test("D085: a main story dialogue in a seat's event (the night's end) plays shared, that seat initiates, nobody gathers", function()
+  local server, api, game, p1, p2 = twoSeats()
+  game.talkMainlineTest = { TestTalk01 = true }
+  -- Seat 1 is the representative; the night ends as seat 2 (hack/down.lua endNight).
+  game:RunSeatEvent(2, function() roomEvent(game, "TestTalk01") end)
+  frames60(server, api, game, 3)
+  local in1, in2 = inbox(p1), inbox(p2)
+  for _, snap in ipairs({ in1.snap, in2.snap }) do
+    eq(snap.room.gat, nil, "no gathering (a room event)")
+    eq(snap.room.dlg.name, "TestTalk01"); eq(snap.room.dlg.by, 2, "the event's seat initiates")
+  end
+  eq(in1.talkLocal, nil); eq(in2.talkLocal, nil, "not a private dialogue")
+  eq(game.talk.counts.gathered, nil)
+  send(p1, Messages.talk("advance"))
+  frames60(server, api, game, 3)
+  eq(inbox(p1).err, "talk advance: seat 1 has no dialogue line")
+  send(p2, Messages.talk("advance")); frames60(server, api, game, 3)
+  send(p2, Messages.talk("advance")); frames60(server, api, game, 3)
+  eq(Dialogue.playing(game.talk), false)
+  local event = game.talk.mainline[1]
+  eq(event.talker, 2); eq(list(event.present), "1,2", "every online seat heard it")
+  eq(game.talkUser, nil); eq(game.talkEventUser, nil, "the marks end with the event")
+end)
+
+test("D085: a non main story dialogue in a seat's event is that seat's own: local on its guest", function()
+  local restore = seatScope()
+  local server, api, game, p1, p2 = twoSeats()
+  game:RunSeatEvent(2, function() roomEvent(game, "TestTalk01") end)
+  frames60(server, api, game, 3)
+  local in1, in2 = inbox(p1), inbox(p2)
+  eq(#in2.talkLocal, 1); eq(in2.talkLocal[1].name, "TestTalk01"); eq(in1.talkLocal, nil, "only the event seat's guest")
+  eq(in1.snap.room.dlg, nil, "nothing shared")
+  eq(list(g.records), "", "the authority plays nothing")
+  restore()
+end)
+
 test("main story vote on a shared dialogue: tie -> the initiator's option, choice record and branch once", function()
   local server, api, game, p1, p2 = twoSeats()
   game.talkMainlineTest = { TestChoice01 = true }

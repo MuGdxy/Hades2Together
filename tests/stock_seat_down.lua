@@ -268,11 +268,16 @@ for _, last in ipairs({ 2, 1 }) do
   local game, stock = t.game, t.stock
   local unit = { t.hero, t.guest }
   local first = 3 - last
+  -- D085: the night's end runs as that seat's event (hack/dialogue.lua RunSeatEvent).
+  local eventSeat, runSeatEvent = nil, game.RunSeatEvent
+  assert(type(runSeatEvent) == "function", "the game has dialog's RunSeatEvent")
+  game.RunSeatEvent = function(self, seat, ...) eventSeat = seat; return runSeatEvent(self, seat, ...) end
   t.damage(unit[first])
   assert(game:SeatIsDown(first) and not stock.ends)
   t.damage(unit[last])
   t.pump()
   assert(stock.ends == 1 and stock.protagonist == unit[last], "the last down seat is the night's hero")
+  assert(eventSeat == last, "the night's end is the last down seat's event: " .. tostring(eventSeat))
   assert(not stock.destroyed and stock.lastKill.Killed)
   assert(has(game:DownLine(), "ended=" .. last .. ":all-down killHero=1 killHeroAs=" .. last), game:DownLine())
   assert(not game:SeatIsDown(1) and not game:SeatIsDown(2), "the night's end clears every down record")

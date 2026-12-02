@@ -34,6 +34,8 @@
 
 ## 集合（D066）
 
+**席位事件**（D085，`Game:RunSeatEvent`）：一夜以某席结束（down 的 `killHeroAs`）时，原版死亡演出整个任务及其派生任务都算该席的动作，标记随任务跨 wait 传递（与 Use 的 `talkOwner` 同一套）。其中的主线句（Moros 的 `DeathPresentationTextLineSets`：MorosGrantsQuestLog 等）走共享，发起者是该席，不集合——这是房间事件，没有 NPC 可走近；非主线句是该席自己的，走私聊路线，在该席访客上播放。
+
 由某席对 NPC 的 Use 发起的主线对白先集合：每步按席重算原因 `talking`（该席有一次打开的本地私聊）、`far`（不在该 NPC 的原版交互距离内，`Game:SeatInUseReach`）、`ok`、`offline`（不计、不阻塞）；全部在线席 `ok` 后共享播放。发起者可取消（`trio talk <席> cancel`），原版不播，这句用原版 `SetNextInteractLines` 放回该 NPC。提示按角色（lang 键 `talk.gather.initiator.title/.talking/.far`、`talk.gather.other`）。同一时间只有一个集合。
 
 ## 文本（D065）

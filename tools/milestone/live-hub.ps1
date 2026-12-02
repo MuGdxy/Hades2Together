@@ -639,6 +639,59 @@ Section 'h7buy' {
 }
 
 # ---- the night's end: all seats down -> the hub in local mode (down task, D061-3/D084-3; lead 2026-12-02) ----
+# ---- D085: the night's end plays Moros's main story lines (DeathPresentation's
+# DoomAppearancePresentation, RoomPresentation.lua:1631, 1676-1711) as a shared
+# dialogue whose initiator is the night's hero (killHeroAs), gathering no one ----
+function ServerLines([string]$Word) {
+    return @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith("$Word ", [StringComparison]::Ordinal) })
+}
+Section 'nightquest' {
+    $lines = 'MorosGrantsQuestLog'
+    Note "## nightquest pre-state: F_Combat02 cleared (puppet mode); the world has the quest log (WorldUpgradeQuestLog), $lines not heard"
+    $null = Trio @('reset', 'new', 'F_Combat02', '--preset', 'P1-pre')
+    $null = Trio @('wait', 'guests=F_Combat02', '--timeout', '60')
+    $null = Trio @('god', 'all', 'lock'); $null = Trio @('godkeep', 'off')
+    $null = Trio @('env', 'clear'); $null = Trio @('god', 'all', 'off')
+    $null = Trio @('hp', '1', 'max'); $null = Trio @('hp', '2', 'max')
+    $null = Trio @('state', 'set', 'GameState.WorldUpgrades.WorldUpgradeQuestLog=true', 'GameState.WorldUpgradesAdded.WorldUpgradeQuestLog=true', "GameState.TextLinesRecord.$lines=nil")
+    $pre = Read-State @('GameState.WorldUpgradesAdded.WorldUpgradeQuestLog', "GameState.TextLinesRecord.$lines")
+    $e1, $e2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+
+    Note "## nightquest: seat 1 down, then seat 2 takes lethal damage: the night ends as seat 2; its death presentation reaches Moros"
+    $null = Trio @('hp', '1', '1'); $null = Trio @('hurt', '1', '5')
+    $until = [DateTime]::UtcNow.AddSeconds(10)
+    do { $d = ServerLine 'down'; if ((Field $d 'seats') -cmatch '(\A|,)1:down') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $null = Trio @('hp', '2', '1')
+    $h = Trio @('hurt', '2', '5')
+    # The shared line on both puppet windows; only seat 2 (the initiator) advances it.
+    $s1 = $null; $s2 = $null; $adv = 0; $gat = $null; $refused = $null
+    $until = [DateTime]::UtcNow.AddSeconds(120)
+    do {
+        $hl = ServerLine 'hubLocal'; if ($hl -cmatch 'mode=local') { break }
+        $v1, $v2 = (GuestLine 1 'talkView '), (GuestLine 2 'talkView ')
+        $gl = ServerLine 'talkGather'; if ($gl -cmatch 'active=true') { $gat = $gl }
+        if ((Field $v2 'shown') -ceq 'true' -and (Field $v2 'name') -ceq $lines) {
+            if (-not $s1) { $s1, $s2 = $v1, $v2; $refused = (Trio @('talk', '1', 'advance') -Soft) }
+            $null = Trio @('talk', '2', 'advance') -Soft; $adv++
+        }
+        Start-Sleep -Milliseconds 400
+    } while ([DateTime]::UtcNow -lt $until)
+    $d = ServerLine 'down'
+    $until = [DateTime]::UtcNow.AddSeconds(60)
+    do { $a1, $a2 = (GuestLocal 'guest1'), (GuestLocal 'guest2'); if ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local') { break }; Start-Sleep -Milliseconds 300 } while ([DateTime]::UtcNow -lt $until)
+    $ev = @(ServerLines 'talkMainline' | Where-Object { $_ -cmatch "name=$lines " })[0]
+    $r1, $r2 = (Trio @('hub', 'get', '1', "TextLinesRecord.$lines")).reply, (Trio @('hub', 'get', '2', "TextLinesRecord.$lines")).reply
+    $ok = @((Check ($e1.mode -ceq 'view' -and $e2.mode -ceq 'view' -and $pre['GameState.WorldUpgradesAdded.WorldUpgradeQuestLog'] -ieq 'true' -and $pre["GameState.TextLinesRecord.$lines"] -inotmatch 'true') "nightquest pre: both guests follow the combat room; quest log added, $lines not heard (G1 $($e1.mode), G2 $($e2.mode); $($pre['GameState.WorldUpgradesAdded.WorldUpgradeQuestLog']) / $($pre["GameState.TextLinesRecord.$lines"]))"),
+        (Check ((Field $d 'ended') -ceq '2:all-down' -and (Field $d 'killHeroAs') -ceq '2') "nightquest: the night ended as seat 2 ($d)"),
+        (Check ((Field $s1 'shown') -ceq 'true' -and (Field $s1 'name') -ceq $lines -and (Field $s1 'by') -ceq '2' -and (Field $s2 'by') -ceq '2') "nightquest: both windows drew $lines, initiator seat 2 ($s1; $s2)"),
+        (Check (-not $gat) "nightquest: nobody was gathered ($gat)"),
+        (Check ($ev -cmatch 'talker=2 ' -and $ev -cmatch 'present=1,2 ') "nightquest: the main story event: talker 2, heard by seats 1 and 2 ($ev)"),
+        (Check ($a1.mode -ceq 'local' -and $a2.mode -ceq 'local' -and $a1.localHub -ceq 'Hub_Main' -and $a2.localHub -ceq 'Hub_Main') "nightquest: then both guests in their own Crossroads (G1 $(LocalText $a1); G2 $(LocalText $a2))"),
+        (Check ("$r1" -cmatch 'value=true' -and "$r2" -cmatch 'value=true') "nightquest: both guests hold the record ($r1; $r2)"))
+    Note "seat 1's advance while seat 2 initiates: $($refused.result) $($refused.reply)"
+    Row '回营主线句（D085）' "F_Combat02（木偶模式），世界已有 WorldUpgradeQuestLog，$lines 未播" "席1 倒地、席2 受致死（$($h.result)）→ 原版死亡演出到 Moros；席2 推进 $adv 次" ("$d；G1 $s1；G2 $s2；集合 $(if ($gat) { $gat } else { '无' })；$ev；之后 G1 $(LocalText $a1)、G2 $(LocalText $a2)；记录 $r1 / $r2") (@($ok) -notcontains $false)
+}
+
 Section 'night' {
     Note "## night pre-state: F_Combat02 cleared (puppet mode), both seats standing at full health"
     $null = Trio @('reset', 'new', 'F_Combat02', '--preset', 'P1-pre')

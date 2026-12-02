@@ -241,6 +241,12 @@ local function endNight(game, stock, seat, hero, args, reason)
     -- The seat context is off (tasks carry no context): a scope for the call.
     return SeatContext.scoped(s, run, hero, game.RetailKill, game, hero, args)
   end
+  -- D085: the night's end is that seat's event: a dialogue its presentation
+  -- plays (Moros's main story lines) has it as initiator, gathering no one; a
+  -- non main story one is its own (hack/dialogue.lua Game:RunSeatEvent).
+  if seat and type(game.RunSeatEvent) == "function" then
+    return game:RunSeatEvent(seat, SeatContext.scoped, s, run, hero, stock.thread, kill)
+  end
   SeatContext.scoped(s, run, hero, stock.thread, kill)
 end
 

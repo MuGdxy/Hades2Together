@@ -93,6 +93,7 @@ D069（用户，联机总则）：访客与权威协同。
 
 ### 2.1 何时切
 
+- **回营对白**（D085，lead 2026-12-02 定为 (a)）：各席在本地跑原版回营演出，死亡数据是同一份（入口提交带的是权威的 CurrentRun，死因、凶手都在 `killHeroAs` 席上下文里写下）。自动播放的主线句只出现在原版死亡演出里：Moros 的 `DeathPresentationTextLineSets`，即 `RoomPresentation.lua` 1631、1676-1711 的 `DoomAppearancePresentation`。死亡演出在权威上以 `killHeroAs` 席运行，down 的 `endNight` 用 `Game:RunSeatEvent(killHeroAs, …)` 把它标为该席事件，于是主线句共享播放、发起者 = killHeroAs、不集合；非主线句在该席访客上私聊播放。Hub 里其余的主线句都是 NPC 交互句（`InteractTextLineSets`，走 §4 主线对话同步点）；回营时访客本地播放的非主线句各席本地。实机段 `live-hub.ps1 -Only nightquest`。
 - **进本地**：权威进入 Hub 且没有同步点在进行时。具体是：一夜结束 `KillHero` → `LoadMap(Hub_Main)`（T3）之后；Hub 里的同步点结束后；加入或重连到一个处于 Hub 的会话时。权威在 snap2 的房间字段上标 `mode = "local"`，同时开始发本地模式的数据（§3）。
 - **回木偶**：同步点开始时（§4 第 3 步）；出发（`UseEscapeDoor` 是同步点，执行后进入新一夜的第一间房，本来就是木偶模式）。
 
