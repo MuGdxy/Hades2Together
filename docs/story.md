@@ -113,3 +113,19 @@ F2 前两次失败的根源（都在根源处修了）：
 
 1. 第 1 次：这句主线对白开始于原版另起的任务，没有记下使用者，对白归给了代表席（席 1，被冻结的观看者），席 2 推进被拒（`seat_2_has_no_dialogue_line`）。修正（`hack/dialogue.lua`）：没有记录使用者的主线对白，在回忆中归扮演者（D061-8 只有扮演者行动），否则归当前任务英雄的席（席位上下文跨 `thread` 带着它，D047-3）。
 2. 第 2 次：对白结束了但回忆没结束。生成的台词函数表把 `Flashback03MemoryPresentation` 判成“只演出”，权威在共享对白里跳过了它，而它调 `MelBackToBedroomPresentation` 结束回忆（写 `SessionState.InFlashback`、换回英雄、传送）。修正（生成器 `tools/research/talk_effects.py`，第 3 类“实现”）：写本夜会话标志（`InFlashback`、`InDreamSequence`、`Block*`、`UnlimitedMana`、`SafeMode`，存档与玩法会读）的台词函数是状态函数；重新生成后只有它和 `HypnosDream01EndPresentation`（结束梦境）改判为 A，单元测试锁定。
+
+### 片尾（`-Only credits`，视频 story/credits）
+
+| 边 | 前态 | 动作 | 后态（读回） |
+| --- | --- | --- | --- |
+| C1 10.1 开始 | `reset new EndCredits01 --preset P2 --set GameState.TextLinesRecord.HecateHideAndSeekIntro01=true` | 进房（`Story_EndCredits`）→ 推进 `TrueEndingFinale01`（`trio talk advance`） | `trio wait credits=scroll` 三端满足；`TrueEndingFinale01=true`；权威 `credits ph=scroll hidden=1,2`；两窗口 `local=scrolling ownHidden=true`；木偶 2/2，viewGuard +0 |
+| C2 10.2 结束 | C1 后态（滚动中） | 等原版 `CreditsScrollEnded` 与歌曲（`trio wait credits=done`，超时保护 1200 s） | `credits=done` 三端满足（两窗口当前片尾 `local=ended spawned=694/694`）；`PlayedTrueEnding`、`ReachedTrueEnding`、雕像化妆品都为 true；权威 `scrollSeconds=336.87 expected=331.53 spawned=694 due=694`，`gameEl=336.87 wallEl=527.72`；权威与两访客回到 `Hub_Main`（访客进本地模式） |
+
+D078 判据：权威每条都在时间表的游戏时刻出现（`spawned == due`）；总长比时间表多 5.3 s（694 次等待，平均每次 7.7 ms），这是引擎在等待到点后的下一帧才恢复任务、误差逐次累积，小于一帧/次。所以检查是“全部条目出现，且差不超过每次等待一帧”，不是 1 s。
+
+C2 前两次失败的根源：
+
+1. 第 1 次：超时保护 480 s 太短。诊断（`creditsprobe`）见 §3：权威游戏时间只有墙钟的约 0.58 倍，片尾按墙钟要约 530 s。
+2. 第 2 次：一夜结束后原版载入了 `Flashback_Hub_Main`。不是缺陷：原版按数据选死亡后的图，`Flashback01Unlocked`（`HecateHideAndSeekIntro01` 没说过、本夜到过 `F_Boss01`、完成过 ≥2 夜）成立时进第一次回忆。CLI 造的一夜走过 `F_Boss01`，而 P2 预设没有这句早就说过的对白；前态补上（真结局在它之后很久）。同时发现 `reset` 没有清会话里的故事模式标志：`InFlashback` 从之前中断的回忆一直留着。冷启动的 `SessionState`（RoomLogic.lua:109）没有它们，`reset` 现在清 `InFlashback`、`InDreamSequence`（`tools/dual/reset.lua`，`tests/dual_reset.lua` 锁定），不动 H2T 自己的 `MapLoads`。
+
+第 3 次通过时，最后一项“每个窗口的滚动跑完”读到的是上一轮留下的 `storyCreditsLast`（访客回到十字路口本地模式后本房的记录仍是当前记录）；已改为按 C1 的房间实例读本房的记录（当前或最后一条）。本轮的真实证据是 `credits=done` 条件本身：两窗口本房 `local=ended 694/694`。
