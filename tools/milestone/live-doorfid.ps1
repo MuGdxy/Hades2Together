@@ -11,7 +11,9 @@
 #       reward written as an Apollo boon (CLI pre-state), env clear, seat 1
 #       claims. H_Combat04 is a Fields room: env clear opens every reward cage
 #       (env cage, stock StartFieldsEncounter) and seat 1 takes every cage reward.
-#       N_Combat01 leaves through Ephyra's return door back to the hub.
+#       N_Combat01 leaves through Ephyra's return door back to the hub. O uses
+#       O_MiniBoss01: O_Combat rooms are ship rooms whose encounters go on through
+#       the ship wheel's stock use (env clear does not build that pre-state yet).
 # Run inside the lock (it reloads this checkout first):
 #   .\tools\h2t.ps1 trio run --owner doorfid --expect 30m --cmd "& .\tools\milestone\live-doorfid.ps1 -Out <dir>"
 # Output: <Out>\live.md, <Out>\readbacks.json, <Out>\videos.json (one recording per edge).
@@ -52,7 +54,10 @@ function ClaimAll {
     $null = Trio @('wait', 'reward', '--timeout', '60')
     for ($i = 0; $i -lt 8; $i++) {
         $rows = Rows (Trio @('reward', 'list', '1'))
-        $row = @($rows | Where-Object { $_ -cmatch '\Areward id=\d+ ' -and $_ -cmatch ' useable=true' -and $_ -cmatch ' required=true' })[0]
+        # Two row forms: a shared reward per seat ("share=seat1 round=1 state=available"),
+        # else the room's object ("useable=true required=true").
+        $row = @($rows | Where-Object { $_ -cmatch '\Areward id=\d+ ' -and (($_ -cmatch ' share=seat1 ' -and $_ -cmatch ' state=available') -or
+            ($_ -cmatch ' useable=true' -and $_ -cmatch ' required=true')) })[0]
         if (!$row) { break }
         $id = if ($row -cmatch '\Areward id=(\d+) ') { $Matches[1] }
         $type = if ($row -cmatch ' type=(\w+)') { $Matches[1] }
@@ -164,7 +169,7 @@ try {
 
     # ---- F/G/H: direct-loaded combat rooms -----------------------------------------
     # H_Combat04 is a Fields room: no room reward (its rewards wait in cages; env clear opens them).
-    foreach ($case in @(@('F', 'F_Combat05'), @('G', 'G_Combat03'), @('H', 'H_Combat04'), @('N', 'N_Combat01'), @('O', 'O_Combat01'))) {
+    foreach ($case in @(@('F', 'F_Combat05'), @('G', 'G_Combat03'), @('H', 'H_Combat04'), @('N', 'N_Combat01'), @('O', 'O_MiniBoss01'))) {
         $edge, $room = $case[0], $case[1]
         if ($Only.Count -and $Only -cnotcontains $edge) { continue }
         Record "doorfid-$edge" {
