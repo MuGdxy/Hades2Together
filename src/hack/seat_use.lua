@@ -1,0 +1,434 @@
+-- A seat's use of anything in the room (D047 P5, M0 G6; D037: the CLI `use`,
+-- the seat window's Use press and a retail use all reach Game:SeatUse).
+-- Part of the Game class (hack/game.lua). Authority only.
+--
+-- Retail has one player: the engine's use event runs the OnUsed handler
+-- (InteractLogic.lua:303-353: RecordUse, OnUseEvents, OnUsedGameStateRequirements,
+-- DisableOnUse, then CallFunctionName(usee.OnUsedFunctionName, usee, args,
+-- user)) with CurrentRun.Hero as the user. Here a seat uses an object and the
+-- same handler body runs as a retail task in that seat's context (D047-3: the
+-- user is the subject of everything it starts, presentations included):
+--
+--   share     the room's tracked boon drop: the seat's own share
+--             (hack/stock_reward.lua take; D001/D025/D049)
+--   door      an offered exit door: starts or joins the exit vote (D039)
+--   vote      a use that leaves the room or changes the night for everyone
+--             (D061-1: the ship's wheel, the Crossroads run and room doors):
+--             starts or joins the same vote; a go or timeout runs the
+--             retail use as the initiator (hack/exit_door.lua)
+--   share     (also) a hammer or pom room reward: the same per-seat share as a
+--             boon (D062, D078: rolled and granted by retail in the seat's
+--             context, chosen with `reward choose`; no retail menu opens on
+--             the authority)
+--   pickup    a non-loot room reward (D062: consumables): one per seat, each
+--             granted by retail in that seat's context; the object stays until
+--             every online seat took its own
+--   loot      any other loot (shop, bonus): refused -- its retail use opens a
+--             choice menu on the authority (D078: the authority shows nothing)
+--   npc       an NPC (UseNPC): the dialogue's Game:UseNpc (hack/dialogue.lua:
+--             its talk session, D066 gathering) around the same retail use
+--   object    anything else with a retail use (bed, mirror, cage,
+--             EndRunBoon, cauldron ...): once, in the user's context
+--
+-- While a seat's use runs a retail presentation that freezes "the player"
+-- (FreezePlayerUnit / an input block), every seat is frozen: its input is
+-- neutral (Game:SeatInputBlock reason "cutscene", hack/input_route.lua), so the
+-- others hold still and watch the initiator's presentation (D047-3).
+
+local SeatContext = import("hack/seat_context.lua")
+local Session = import("protocol/session.lua")
+local StockBoon = import("hack/stock_boon.lua")
+local Shares = import("gameplay/shares.lua")
+local Util = import("hack/game_util.lua")
+local stockId = Util.stockId
+
+local Part = { methods = {} }
+local Game = Part.methods
+
+-- Reach of a Use press when the object names no InteractDistance (200, the
+-- common value in ObstacleData.lua).
+Part.USE_REACH = 200
+
+-- Uses that leave the room or start the night for everyone (D061-1): the
+-- ship's wheel (OnUseEvents UseShipWheel*, PresentationBiomeO.lua:880-940),
+-- the Crossroads run door and room doors (UseEscapeDoor, DeathAreaSwitchRoom).
+Part.VOTE_EVENTS = { UseShipWheelForward = true, UseShipWheelLeft = true, UseShipWheelRight = true }
+Part.VOTE_FUNCTIONS = { UseEscapeDoor = true, DeathAreaSwitchRoom = true, UseDreamRunDoor = true }
+
+local function isVote(object)
+  if Part.VOTE_FUNCTIONS[object.OnUsedFunctionName] then return true end
+  for _, event in ipairs(type(object.OnUseEvents) == "table" and object.OnUseEvents or {}) do
+    if type(event) == "table" and Part.VOTE_EVENTS[event.FunctionName] then return true end
+  end
+  return false
+end
+
+local function hasUse(object)
+  return type(object) == "table" and (type(object.OnUsedFunctionName) == "string" or type(object.OnUseEvents) == "table")
+end
+
+local function costly(object)
+  for _, amount in pairs(type(object.ResourceCosts) == "table" and object.ResourceCosts or {}) do
+    if type(amount) == "number" and amount > 0 then return true end
+  end
+  return false
+end
+
+local function currentLoad(self, g)
+  local run = g.CurrentRun
+  return run and run.CurrentRoom and self:LoadedRoom(run.CurrentRoom)
+end
+
+-- What `object` is to a seat's use (see the header), or nil.
+function Game:UseKind(object, load)
+  local g = rom.game
+  local map = g.MapState or {}
+  local id = object.ObjectId
+  local offer = load and StockBoon.current(g, load)
+  if offer and offer.objectId == id then return "share" end
+  if type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors[id] == object then return "door" end
+  if isVote(object) then return "vote" end
+  if object.OnUsedFunctionName == "UseNPC" then return "npc" end
+  local loot = type(g.LootObjects) == "table" and g.LootObjects[id] == object
+  local required = type(map.RoomRequiredObjects) == "table" and map.RoomRequiredObjects[id] == object
+  local record = load and Shares.find(load, id)
+  if loot or object.OnUsedFunctionName == "UseLoot" then return "loot" end
+  if (record and record.share == "pickup") or (required and object.OnUsedFunctionName == "UseConsumableItem" and not costly(object)) then
+    return "pickup"
+  end
+  return "object"
+end
+
+-- Every object of this room a seat could use now: retail world objects
+-- (MapState.ActiveObstacles), loot (LootObjects) and NPCs (ActiveEnemies)
+-- with a retail use, useable by the engine; offered exit doors.
+function Game:UseCandidates(load)
+  local g = rom.game
+  local rows, seen = {}, {}
+  local function consider(id, object)
+    if seen[id] or not stockId(id) or not hasUse(object) or object.ObjectId ~= id then return end
+    if object.IsDead and object.UnuseableWhenDead then return end
+    if g.IdExists({ Id = id }) ~= true then return end
+    seen[id] = true
+    local kind = self:UseKind(object, load)
+    if kind == "door" and not self:ExitDoorCheck(id) then return end
+    if kind == "vote" and not self:VoteTargetCheck(id) then return end
+    if kind ~= "share" and kind ~= "door" and g.IsUseable({ Id = id }) ~= true then return end
+    rows[#rows + 1] = { id = id, object = object, name = object.Name, kind = kind }
+  end
+  local map = g.MapState or {}
+  for id, object in pairs(type(map.ActiveObstacles) == "table" and map.ActiveObstacles or {}) do consider(id, object) end
+  for id, object in pairs(type(g.LootObjects) == "table" and g.LootObjects or {}) do consider(id, object) end
+  for id, object in pairs(type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}) do
+    if object.OnUsedFunctionName == "UseNPC" then consider(id, object) end
+  end
+  for id, door in pairs(type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors or {}) do consider(id, door) end
+  table.sort(rows, function(a, b) return a.id < b.id end)
+  return rows
+end
+
+local function reachOf(object)
+  return object.InteractDistance or (type(object.NextInteractLines) == "table" and object.NextInteractLines.InteractDistance)
+    or Part.USE_REACH
+end
+
+-- The one "in reach" test (a Use press, D066 gathering): the seat's hero is
+-- within the object's retail interaction distance. Returns in-reach, the
+-- distance and the reach (nil distance: no location).
+function Game:SeatInUseReach(seat, object)
+  local hero = self:SeatHero(seat)
+  if type(hero) ~= "table" or not hero.ObjectId or type(object) ~= "table" or not object.ObjectId then return false end
+  local x, y = self:location(hero.ObjectId)
+  local ox, oy = self:location(object.ObjectId)
+  local reach = reachOf(object)
+  if not x or not ox then return false, nil, reach end
+  local distance = math.sqrt((ox - x) ^ 2 + (oy - y) ^ 2)
+  return distance <= reach, distance, reach
+end
+
+-- The seat's target: `target` an object id or a retail name (the closest of
+-- that name, reach not checked), or nil: the closest useable thing in reach
+-- (a Use press). filter(row): only candidates it accepts (an NPC use).
+function Game:UseTarget(seat, target, load, filter)
+  local hero = self:SeatHero(seat)
+  if type(hero) ~= "table" or not hero.ObjectId then return nil, "seat " .. tostring(seat) .. " has no hero here" end
+  local x, y = self:location(hero.ObjectId)
+  if not x then return nil, "seat hero has no location" end
+  local best, bestDistance, named
+  for _, row in ipairs(self:UseCandidates(load)) do
+    if (target == nil or target == row.id or target == row.name) and (filter == nil or filter(row)) then
+      named = row
+      local ox, oy = self:location(row.id)
+      local distance = ox and math.sqrt((ox - x) ^ 2 + (oy - y) ^ 2) or math.huge
+      if (target ~= nil or distance <= reachOf(row.object)) and (not bestDistance or distance < bestDistance) then
+        best, bestDistance = row, distance
+      end
+    end
+  end
+  if best then
+    best.distance = bestDistance
+    return best
+  end
+  if target == nil then return nil, "nothing to use in reach" end
+  return nil, named and "not useable" or ("no useable " .. tostring(target) .. " in this room")
+end
+
+-- The retail OnUsed handler body (InteractLogic.lua:303-353) for `usee` with
+-- `user` (the seat's hero) as the engine passes it; runs inside a retail task.
+local function stockUse(g, usee, user, done, prelude)
+  local ok, err = pcall(function()
+    if prelude then prelude() end
+    if usee.UnuseableWhenDead and usee.IsDead then return end
+    if not usee.ManualRecordUse and usee.ObjectId ~= nil then g.RecordUse(usee.ObjectId, usee.Name) end
+    if g.SessionMapState and g.SessionMapState.SprintActive and g.SessionMapState.WaitUntilAutoSprintInput then
+      g.EndAutoSprint({ Halt = true, EndWeapon = true })
+    end
+    g.RunEventsGeneric(usee.OnUseEvents, usee)
+    if usee.OnUsedGameStateRequirements == nil or g.IsGameStateEligible(usee, usee.OnUsedGameStateRequirements) then
+      if usee.DisableOnUse then g.UseableOff({ Id = usee.ObjectId }) end
+      if usee.UseSound ~= nil then g.PlaySound({ Name = usee.UseSound, Id = usee.ObjectId }) end
+      if usee.ShakeSelf ~= nil then g.Shake({ Id = usee.ObjectId, Distance = 2, Speed = 300, Duration = 0.15 }) end
+      if usee.OnUsedVoiceLines ~= nil then g.thread(g.PlayVoiceLines, usee.OnUsedVoiceLines, true) end
+      if usee.OnUsedGlobalVoiceLines ~= nil and g.GlobalVoiceLines then
+        g.thread(g.PlayVoiceLines, g.GlobalVoiceLines[usee.OnUsedGlobalVoiceLines], true)
+      end
+      if usee.OnUsedFunctionName ~= nil then
+        g.CallFunctionName(usee.OnUsedFunctionName, usee, usee.OnUsedFunctionArgs, user)
+      end
+      if usee.NotifyName ~= nil then g.notifyExistingWaiters(usee.NotifyName) end
+    elseif usee.OnUsedFailedPresentation ~= nil then
+      g.CallFunctionName(usee.OnUsedFailedPresentation, usee, usee.OnUsedFailedPresentationArgs, user)
+    end
+  end)
+  if done then done(ok, err) end
+  if not ok then error(err, 0) end
+end
+Part.stockUse = stockUse
+
+-- The retail use of `object` by `seat` as a retail task in the seat's
+-- context (started inside the seat's scope, the task keeps that context).
+-- The task is tracked (Game:CutsceneBlock, the use rows) until it returns.
+-- `prelude` (optional) runs first in the same task (an NPC's per-seat lines).
+function Game:RunStockUse(seat, object, kind, usee, prelude)
+  local g = rom.game
+  local hero = self:SeatHero(seat)
+  local run = g.CurrentRun
+  if type(hero) ~= "table" or type(run) ~= "table" then return nil, "no run or seat hero" end
+  if type(g.thread) ~= "function" or type(g.CallFunctionName) ~= "function" then return nil, "retail thread unavailable" end
+  local st = self:UseState()
+  st.serial = st.serial + 1
+  local task = { serial = st.serial, seat = seat, name = object.Name, id = object.ObjectId, kind = kind, running = true,
+    started = self:UseClock() }
+  st.tasks[#st.tasks + 1] = task
+  while #st.tasks > 8 do table.remove(st.tasks, 1) end
+  local function done(ok, err)
+    task.running, task.ok, task.ended = false, ok, self:UseClock()
+    if not ok then task.error = tostring(err):gsub("%s+", " "):sub(1, 160) end
+  end
+  local s = self:SeatContext()
+  -- Only an active seat context keeps a task's hero across its yields (resume
+  -- hooks); scoping without it would run the first slice as the seat and the
+  -- rest as the stock hero (a dialogue's SetPlayerVulnerable on the wrong hero).
+  if SeatContext.active(s) and run.Hero ~= hero then
+    SeatContext.scoped(s, run, hero, g.thread, stockUse, g, usee or object, hero, done, prelude)
+  else
+    g.thread(stockUse, g, usee or object, hero, done, prelude)
+  end
+  return task
+end
+
+function Game:UseState()
+  self.useState = self.useState or { serial = 0, tasks = {}, requests = {} }
+  return self.useState
+end
+
+function Game:UseClock()
+  return self.roomSyncClock and self.roomSyncClock() or os.clock()
+end
+
+-- Online seats with a hero here (the seats a pickup waits for).
+function Game:UseSeats()
+  local seats = {}
+  for seat, slot in pairs(self.session and self.session.slots or {}) do
+    if Session.slotOnline(slot) and self:SeatHero(seat) then seats[#seats + 1] = seat end
+  end
+  table.sort(seats)
+  return seats
+end
+
+-- D062: `seat` takes its own copy of a consumable room reward (UseConsumableItem).
+-- Retail grants it in the seat's context. The seats before the last run the
+-- retail use on a stand-in: an invisible obstacle on the spot takes the use's
+-- removal (UseableOff, Destroy); the first claim also releases the room's
+-- requirement, so retail's own CheckRoomExitsReady unlocks the exits. The
+-- last seat takes the object itself (retail removes it). Loot rewards
+-- (boon, hammer, pom) are shares (hack/stock_boon.lua).
+function Game:UsePickup(seat, row, load)
+  local g = rom.game
+  local object = row.object
+  -- The reward's share record (gameplay/shares.lua).
+  local record = Shares.find(load, object.ObjectId) or Shares.new(load, "pickup", object, { id = object.ObjectId })
+  if Shares.taken(record, seat) then return nil, "already-taken seat=" .. seat end
+  local hero = self:SeatHero(seat)
+  if not hero or hero.IsDead or self:SeatIsDown(seat) then return nil, "hero is down" end
+  if g.AreScreensActive() then return nil, "a retail screen is open" end
+  local waiting = Shares.waiting(record, self:UseSeats(), seat)
+  local last = #waiting == 0
+  local first = record.firstClaim == nil
+  local map = g.MapState
+  local usee = object
+  if not last then
+    local ok, stand = pcall(g.SpawnObstacle, { Name = "BlankObstacle", DestinationId = object.ObjectId, Group = "Standing" })
+    if not ok or not stockId(stand) then return nil, "no stand-in for the retail use" end
+    usee = {}
+    for key, value in pairs(object) do usee[key] = value end
+    usee.ObjectId = stand
+    if first and type(map) == "table" and type(map.RoomRequiredObjects) == "table" then
+      map.RoomRequiredObjects[object.ObjectId] = nil
+    end
+  end
+  Shares.claim(record, seat, object.Name)
+  local task, why = self:RunStockUse(seat, object, "pickup", usee)
+  if not task then
+    Shares.unclaim(record, seat)
+    return nil, why
+  end
+  return ("pickup name=%s handler=%s seat=%d %s waiting=%s"):format(tostring(object.Name),
+    tostring(object.OnUsedFunctionName), seat, last and "last" or "kept",
+    #waiting > 0 and table.concat(waiting, ",") or "none")
+end
+
+-- A seat's use (D037: the CLI `use`, the seat window's Use press and the
+-- reward CLI all end here). target: nil (Use press), an object id or name.
+-- Returns what it did, or nil and why.
+function Game:SeatUse(seat, target)
+  local g = rom.game
+  if not self.session or not Session.isAuthority(self.session) then return nil, "requires the authority" end
+  if not self.session.slots[seat] then return nil, "seat " .. tostring(seat) .. " is not in the roster" end
+  local load = currentLoad(self, g) or nil
+  local row, why = self:UseTarget(seat, target, load)
+  local st = self:UseState()
+  local result
+  if row then
+    if row.kind == "share" then
+      local StockReward = import("hack/stock_reward.lua")
+      local taken, reason = StockReward.take(self, seat, row.id)
+      result, why = taken and ("share " .. taken) or nil, reason
+    elseif row.kind == "door" or row.kind == "vote" then
+      local status, reason = self:ExitVote(seat, "start", row.id, "use")
+      result, why = status and (row.kind .. " " .. status) or nil, reason
+    elseif row.kind == "npc" then
+      -- NPC dialogue (D056/D057/D063/D066, hack/dialogue.lua): its talk session
+      -- around the one retail OnUsed (Game:RunStockUse).
+      local status, reason = self:UseNpc(seat, row.object)
+      result, why = status and ("npc " .. tostring(row.name) .. " " .. status) or nil, reason
+    elseif row.kind == "loot" then
+      why = "loot outside the room's reward: its retail use opens a choice menu on the authority (D078)"
+    elseif row.kind == "pickup" then
+      if not load then
+        why = "no loaded room"
+      else
+        result, why = self:UsePickup(seat, row, load)
+      end
+    else
+      if self:SeatIsDown(seat) then
+        why = "hero is down"
+      else
+        local task, reason = self:RunStockUse(seat, row.object, "object")
+        result, why = task and ("object name=" .. tostring(row.name) .. " started task=" .. task.serial) or nil, reason
+      end
+    end
+  end
+  st.requests[seat] = { target = tostring(target or "press"), id = row and row.id, name = row and row.name,
+    kind = row and row.kind, result = result, why = not result and why or nil, at = self:UseClock(),
+    n = ((st.requests[seat] and st.requests[seat].n) or 0) + 1 }
+  return result, why
+end
+
+-- Presentation freeze (D047-3): a seat's use task runs and retail, in that
+-- task, stopped or held the user (FreezePlayerUnit, an input block: recorded
+-- for the user's seat since P7, Game:SeatStockBlocks, hack/seat_block.lua).
+-- Then every seat holds still (reason cutscene of Game:SeatInputBlock).
+-- Returns frozen and the running task.
+function Game:CutsceneBlock()
+  local st = self.useState
+  if not st then return false end
+  local running
+  for _, task in ipairs(st.tasks) do
+    if task.running and task.kind ~= "pickup" then running = task end
+  end
+  if not running then return false end
+  local block = type(self.SeatStockBlocks) == "function" and self:SeatStockBlocks(running.seat)
+  return block ~= nil and (block.stop or block.move) == true, running
+end
+
+function Game:UseLines()
+  local st = self.useState
+  local lines = {}
+  if not st then return { "use tasks=0 frozen=false by=none" } end
+  local frozen, by = self:CutsceneBlock()
+  lines[1] = ("use tasks=%d frozen=%s by=%s"):format(st.serial, tostring(frozen),
+    by and (by.seat .. ":" .. tostring(by.name)) or "none")
+  for _, task in ipairs(st.tasks) do
+    lines[#lines + 1] = ("useTask n=%d seat=%d kind=%s name=%s id=%s running=%s ok=%s error=%s"):format(task.serial,
+      task.seat, task.kind, tostring(task.name), tostring(task.id), tostring(task.running), tostring(task.ok),
+      task.error and task.error:gsub("%s", "_") or "none")
+  end
+  local seats = {}
+  for seat in pairs(st.requests) do seats[#seats + 1] = seat end
+  table.sort(seats)
+  for _, seat in ipairs(seats) do
+    local r = st.requests[seat]
+    lines[#lines + 1] = ("useRequest seat=%d n=%d target=%s id=%s name=%s kind=%s result=%s why=%s"):format(seat, r.n,
+      r.target, tostring(r.id), tostring(r.name), tostring(r.kind), r.result and r.result:gsub("%s", "_") or "none",
+      r.why and tostring(r.why):gsub("%s", "_") or "none")
+  end
+  local g = rom.game
+  local load = g.CurrentRun and currentLoad(self, g)
+  -- Every room reward's per-seat shares, boons and pickups alike (gameplay/shares.lua).
+  for _, record in ipairs(load and Shares.list(load) or {}) do
+    local alive = record.object and stockId(record.object.ObjectId) and g.IdExists({ Id = record.object.ObjectId }) == true
+    lines[#lines + 1] = Shares.row(record, alive)
+  end
+  return lines
+end
+
+-- Console: use <seat> [<object id>|<retail name>] [req=<token>]. Without a
+-- target: what the seat's Use press would use. `use list <seat>`: the
+-- candidates with their kind and distance.
+function Game:UseCommand(words)
+  local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
+  local n = req and #words - 1 or #words
+  local tail = req and (" req=" .. req) or ""
+  local usage = "ERR usage: use <seat> [objectId|name] | use list <seat>" .. tail
+  if words[2] == "list" then
+    local seat = n == 3 and tonumber((words[3] or ""):match("^[1-9]%d*$") or "")
+    if not seat then return usage end
+    local g = rom.game
+    local load = currentLoad(self, g) or nil
+    local hero = self:SeatHero(seat)
+    local hx, hy
+    if hero and hero.ObjectId then hx, hy = self:location(hero.ObjectId) end
+    local out = { "OK use list seat=" .. seat .. tail }
+    for _, row in ipairs(self:UseCandidates(load)) do
+      local x, y = self:location(row.id)
+      local distance = (x and hx) and ("%.0f"):format(math.sqrt((x - hx) ^ 2 + (y - hy) ^ 2)) or "unknown"
+      out[#out + 1] = ("  object id=%d name=%s kind=%s handler=%s distance=%s reach=%s"):format(row.id, tostring(row.name),
+        row.kind, tostring(row.object.OnUsedFunctionName or "events"), distance, tostring(reachOf(row.object)))
+    end
+    return table.concat(out, "\n")
+  end
+  local seat = tonumber((words[2] or ""):match("^[1-9]%d*$") or "")
+  if not seat or (n ~= 2 and n ~= 3) then return usage end
+  local target
+  if n == 3 then
+    if #words[3] > 128 or not words[3]:match("^[%w_]+$") then return usage end
+    target = tonumber(words[3]:match("^%d+$") or "") or words[3]
+  end
+  local result, why = self:SeatUse(seat, target)
+  local request = "use seat=" .. seat .. " target=" .. tostring(target or "press")
+  if not result then return "ERR " .. request .. " " .. tostring(why) .. tail end
+  return "OK " .. request .. " " .. result .. tail
+end
+
+return Part

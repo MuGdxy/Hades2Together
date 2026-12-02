@@ -88,26 +88,53 @@ function Puppets([int]$Seat) { return "$((Guest-Line $Seat 'puppets').count)" }
 function Kill-Boss {
     $null = Push-LastStage $g
     $null = Trio @('boss', 'kill', '--unit', $g.boss, '--timeout', '20')
-    $null = Trio @('wait', 'boss', 'completed', '==', 'true', '--unit', $g.boss, '--timeout', '90') -Soft
+    $null = Advance-Until @('boss', 'completed', '==', 'true', '--unit', $g.boss)
     $null = Trio @('wait', 'reward', '--timeout', '60') -Soft
     $list = Trio @('reward', 'list', '1')
     $rows = @($list.rows) -join '; '
     if ($rows -cmatch "reward id=(\d+)[^;]*$($g.drop)") { return $Matches[1] }
     throw "no $($g.drop) on the floor: $rows"
 }
+# Pre-state (testing.md rule 2): no dialogue stands between the CLI steps. The boss's
+# intro (HecateBossFirstAppearance, on a checkpoint saved before its record) and its outro
+# (HecateKillPresentation's PlayTextLines of BossOutroTextLineSets, which the encounter's
+# completion waits behind) are shared dialogues that wait for their initiator's Continue
+# (D079: no time moves them); the intro starts a moment after the guests appear (run 19).
+# Until `$Words` (a trio wait) holds, a playing dialogue is advanced by CLI.
+function Advance-Until([string[]]$Words, [int]$Seconds = 90) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    do {
+        if (Trio (@('wait') + $Words + @('--timeout', '3')) -Soft) { return $true }
+        $talk = Trio @('wait', 'talk=playing', '--timeout', '1') -Soft
+        $stock = Trio @('wait', 'dialogue=playing', '--timeout', '1') -Soft
+        if ($talk -or $stock) {
+            $null = Trio @('talk', 'status') -Soft
+            foreach ($seat in 1, 2) { $null = Trio @('talk', "$seat", 'advance') -Soft }
+        }
+    } while ((Get-Date) -lt $deadline)
+    $null = Trio @('talk', 'status') -Soft
+    return $false
+}
+function Skip-Dialogue { $null = Advance-Until @('boss', 'stage', '>=', '1', '--unit', $g.boss) }
+
 function Enter-Boss {
     $r = Trio @('reset', $g.cp) -Soft
     if (!$r) {
         Note "checkpoint $($g.cp) missing: reset new $($g.pre) --preset P2, enter $($g.map), save it"
-        $null = Trio @('reset', 'new', $g.pre, '--preset', 'P2')
+        # Pre-state excludes the boss intro line (testing.md rule 2): Hecate's first appearance
+        # (HecateBossFirstAppearance) waits for its talker's Continue and holds BossIntro, so the
+        # stock seat's sampler never binds and seat 2's unit never spawns (p5use diagnosis).
+        $null = Trio @('reset', 'new', $g.pre, '--preset', 'P2', '--set', 'GameState.TextLinesRecord.HecateBossFirstAppearance=true')
         $null = Trio @('wait', "guests=$($g.pre)", '--timeout', '60')
         $null = Trio @('god', 'all', 'lock')
         $null = Trio @('enter', $g.map)
         $null = Trio @('wait', "guests=$($g.map)", '--timeout', '60')
+        Skip-Dialogue
         Wait-Fight $g
         $null = Trio @('checkpoint', 'save', $g.cp)
     } else {
         $null = Trio @('wait', "guests=$($g.map)", '--timeout', '60')
+        Skip-Dialogue
         Wait-Fight $g
     }
     $null = Trio @('god', 'all', 'lock')

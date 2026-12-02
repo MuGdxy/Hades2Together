@@ -307,6 +307,7 @@ local function stockGame()
     return p and { X = p.X, Y = p.Y } or nil
   end
   function stock.IdExists() return true end
+  function stock.IsUseable() return true end
   function stock.OnProjectileCreation() end
   function stock.OnProjectileDeath() end
   function stock.HasDisplayName() return true end
@@ -943,10 +944,21 @@ test("guest: a map load ends this window's private dialogue (talkDone played=fal
   TalkLocal.receive(st, Messages.talkLocal(4, "T", 500, "NPC_Test_01", nil, 0))
   TalkLocal.frame(st, gg, send, nil, nil, { byKey = { a = { authorityId = 500, id = 77 } } })
   eq(st.current.state, "playing")
+  -- The stock dialogue screen is open (the line was showing) when the map goes.
+  local anims, destroyed, closed = {}, {}, 0
+  gg.ActiveScreens = { Dialog = { Name = "Dialog", CurrentPortrait = "Portrait_Test_01", PortraitId = 11, BackgroundId = 12,
+    NameplateId = 13, ChoiceIds = { 14 }, LeakedIds = { 15 } } }
+  function gg.SetAnimation(args) anims[#anims + 1] = args.DestinationId .. ":" .. args.Name end
+  function gg.Destroy(args) for _, id in ipairs(args.Ids or { args.Id }) do destroyed[#destroyed + 1] = id end end
+  function gg.OnScreenCloseFinished(screen) closed = closed + 1; gg.ActiveScreens[screen.Name] = nil end
   gg.SessionState.MapLoads = 3
   TalkLocal.frame(st, gg, send, nil, nil, {})
   TalkLocal.frame(st, gg, send, nil, nil, {})
   eq(st.current, nil); eq(out[#out].t, "talkDone"); eq(out[#out].played, false); eq(out[#out].why, "map")
+  -- The stock close (NarrativeLogic.lua 262-303): the portrait's _Exit, every component destroyed, the screen closed.
+  eq(list(anims), "11:Portrait_Test_01_Exit")
+  table.sort(destroyed); eq(list(destroyed), "11,12,13,14,15")
+  eq(closed, 1); eq(gg.ActiveScreens.Dialog, nil); eq(st.screenClosed, 1)
 end)
 
 test("console: out of reach, roster, status", function()
@@ -955,10 +967,12 @@ test("console: out of reach, roster, status", function()
   g.positions[500] = { X = 5000, Y = 0 }
   g.positions[501] = { X = -5000, Y = 0 }
   eq(game:TalkCommand(words("talk use 2")):match("^ERR talk use seat=2 nothing to use in reach"), "ERR talk use seat=2 nothing to use in reach")
-  eq(game:TalkCommand(words("talk use 2 NPC_Test_01")):match("^ERR [^\n]*out of reach"), "ERR talk use seat=2 npc NPC_Test_01 is out of reach")
   eq(game:TalkCommand(words("talk advance 2 req=x")):match("^[^\n]*"), "ERR talk advance seat=2 seat 2 has no dialogue line req=x")
   eq(game:TalkCommand(words("talk advance 3")), "ERR talk advance seat=3 is not in the roster")
   eq(game:TalkCommand(words("talk status")):match("^OK talk status"), "OK talk status")
+  eq(game:TalkCommand(words("talk frob 1")):match("^ERR usage"), "ERR usage")
+  -- An explicit target is not reach-checked (Game:UseTarget, lead decision); a press is.
+  eq(game:TalkCommand(words("talk use 2 NPC_Test_01")):match("^OK talk use seat=2 status=npc NPC_Test_01 %a+"), "OK talk use seat=2 status=npc NPC_Test_01 local")
 end)
 
 -- ---------------------------------------------------------------- guest
@@ -991,7 +1005,8 @@ test("guest window: the shared dialogue drawn by keys with its voice; vote line;
     wait = "advance", sh = true }
   DialogueView.update(state, gg, dlg, 1, 10, 10, { "Guest1", "Guest2" })
   eq(state.shown, true); eq(state.mode, "shared")
-  eq(comps[state.ids.portrait].anim, "Portrait_Test_01"); eq(comps.package, "Test")
+  local portraitId = state.portrait.id
+  eq(comps[portraitId].anim, "Portrait_Test_01"); eq(comps.package, "Test")
   eq(comps[state.ids.box].args.Name, "DialogueSpeechBubble"); eq(comps[state.ids.box].text, "Test_0001")
   eq(list(gg.speech), "/VO/Test_0001", "the line's stock voice plays in this window")
   local created = state.created
@@ -1000,6 +1015,7 @@ test("guest window: the shared dialogue drawn by keys with its voice; vote line;
   local choice = { id = 1, name = "TestTalk01", by = 2, n = 2, key = "Choice_TestPrompt", nar = true, wait = "choice", sh = true,
     ch = { "Choice_TestDecline", "Choice_TestAccept" }, vote = { left = 20, votes = { 1, 0 } } }
   DialogueView.update(state, gg, choice, 1, 12, 12, { "Guest1", "Guest2" })
+  eq(state.portrait.id, portraitId, "one portrait for the dialogue (stock): a line without one keeps it")
   eq(comps[state.ids.box].args.Name, "NarrationBubble")
   eq(comps[state.ids.vote].raw, "Guest1 (you) chose 1 | Guest2 undecided -- 20 s left")
   DialogueView.update(state, gg, choice, 1, 17.5, 12, { "Guest1", "Guest2" })
@@ -1014,9 +1030,32 @@ test("guest window: the shared dialogue drawn by keys with its voice; vote line;
   ui.Button = function() return true end
   DialogueView.draw(state, ui, function(op) calls[#calls + 1] = op; return true end)
   eq(#calls, 0, "only the initiator advances")
+  -- The end: the stock close of the portrait (its _Exit animation, PORTRAIT_EXIT, Destroy); nothing left (run 29 video).
   DialogueView.update(state, gg, nil, 1, 21, 21, {})
   eq(next(state.ids), nil); eq(state.shown, false)
+  eq(comps[portraitId].anim, "Portrait_Test_01_Exit", "the portrait plays its _Exit first")
+  DialogueView.update(state, gg, nil, 1, 21.2, 21, {})
+  eq(comps[portraitId] ~= nil, true, "still exiting")
+  DialogueView.update(state, gg, nil, 1, 21.31, 21, {})
   for id in pairs(comps) do if type(id) == "number" then error("component left " .. id) end end
+  local lines = {}
+  DialogueView.lines(state, gg, lines)
+  local row
+  for _, l in ipairs(lines) do if l:find("^talkViewParts ") then row = l end end
+  eq(row, "talkViewParts alive=0 portrait=none exits=1 dying=0")
+  -- A portrait change inside one dialogue: _Exit, then the new portrait after PORTRAIT_EXIT (stock 737-738).
+  local a = { id = 5, name = "T", by = 1, n = 1, key = "K1", pt = "Portrait_A_01", wait = "advance", sh = true }
+  local b = { id = 5, name = "T", by = 1, n = 2, key = "K2", pt = "Portrait_B_01", wait = "advance", sh = true }
+  DialogueView.update(state, gg, a, 1, 30, 30, {})
+  local pid = state.portrait.id
+  DialogueView.update(state, gg, b, 1, 31, 31, {})
+  eq(comps[pid].anim, "Portrait_A_01_Exit")
+  DialogueView.update(state, gg, b, 1, 31.31, 31, {})
+  eq(comps[pid].anim, "Portrait_B_01", "the same obstacle, the new portrait")
+  -- An interruption (the dialogue gone from room.dlg: another map, a reset) closes the same way.
+  DialogueView.update(state, gg, nil, 1, 32, 32, {})
+  DialogueView.update(state, gg, nil, 1, 32.4, 32, {})
+  for id in pairs(comps) do if type(id) == "number" then error("component left after an interruption " .. id) end end
   eq(DialogueView.text("talk.vote.left", 3), "3 s left", "H2T text by key (ui/strings.lua)")
 end)
 
@@ -1114,6 +1153,8 @@ test("D075 guest: a private dialogue plays with the stock narrative here; A effe
   eq(st.v, 5)
   local lines = {}
   TalkLocal.lines(st, lines)
+  eq(lines[1], "talkLocalScreen open=false portrait=none closedAfterInterrupt=0", "no stock dialogue screen left")
+  table.remove(lines, 1)
   eq(lines[1]:find("talkLocalView v=5 acked=5 playing=false id=3 name=TestDrop01 npc=500 speaker=4242 state=sent played=true ops=2 commitV=5", 1, true) ~= nil,
     true, lines[1])
   eq(lines[1]:find("effects=NPCRewardDrop:A:sent,IcarusBenefitChoice:menu:refused", 1, true) ~= nil, true, lines[1])

@@ -15,6 +15,11 @@
 #       action: trio burn 1 20 2 20 (retail ApplyBurn on two enemies, each in its seat's context)
 #       post: seat 1's enemy loses stacks, seat 2's enemy gains (the burn's tick task reads its
 #       applier's ReverseBurn; a world value would make both gain) (lead item 4)
+#   R1  pre: trio seatfield NumRerolls 1:4 2:1
+#       action: trio rerolls 1 -1 2 3 (retail AddRerolls per seat, one step)
+#       post: 3 / 4 (a shared count would read 7)
+#   R2  after S2's new night: each seat's NumRerolls equals its own hero's
+#       GetTotalHeroTraitValue("RerollCount") (RunLogic.lua:489, per seat)
 #   S2  pre: a real surface night: reset new N_Opening01 --preset P2 (retail OpeningGeneratedN,
 #       whose last event is AddTraitToHeroSource SurfacePenalty), god lock; seat 1 takes the room's
 #       boon (the encounter waits for that pickup), neither seat cursed
@@ -123,6 +128,16 @@ try {
     $null = Trio @('seatfield', '2', 'ReverseBurn', 'nil')
     CheckGuests 'B post' $null
 
+    # ---- R1: reroll counts per seat (perseat handoff, P4 rework) --------------------------
+    Note "`n## R1 two seats change their reroll counts in one step`npre: seatfield NumRerolls 1:4 2:1; action: trio rerolls 1 -1 2 3"
+    $null = Trio @('seatfield', '1', 'NumRerolls', '4')
+    $null = Trio @('seatfield', '2', 'NumRerolls', '1')
+    $pre = (Trio @('rerolls', 'read')).rerolls
+    Note "R1 pre: $pre"
+    $r = (Trio @('rerolls', '1', '-1', '2', '3')).rerolls
+    Note "R1 result: $r (a shared count would read 7 for both)"
+    if ($r -cnotmatch 'seat1:rerolls=3:' -or $r -cnotmatch 'seat2:rerolls=4:') { Fail "R1: reroll counts are not 3 / 4 ($r)" }
+
     # ---- S2: the surface opening's curse for every seat (lead, D061-4) --------------------
     Note "`n## S2 surface night: the opening encounter curses every seat`npre: reset new N_Opening01 --preset P2, god lock; action: env clear"
     $null = Trio @('reset', 'new', 'N_Opening01', '--preset', 'P2')
@@ -131,6 +146,13 @@ try {
     $null = Trio @('god', 'all', 'lock')
     $deadline = (Get-Date).AddSeconds(20)
     do { Start-Sleep -Milliseconds 500; $rows = Heroes 'S2 pre' } while ((Get-Date) -lt $deadline -and !$rows.seat2)
+    # R2: the new night's reroll count of each seat is its own hero's retail start value
+    # (RunLogic.lua:489 for the hero StartNewRun ran as; the seat context for the other seat).
+    $read = (Trio @('rerolls', 'read')).rerolls
+    Note "R2 new night: $read"
+    foreach ($seat in 1, 2) {
+        if ($read -cnotmatch "seat$seat`:rerolls=([0-9.]+):total=([0-9.]+)" -or $Matches[1] -ne $Matches[2]) { Fail "R2: seat $seat's reroll count is not its own hero's total ($read)" }
+    }
     # The opening encounter's first event is SpawnRoomReward { WaitUntilPickup = true }
     # (EncounterData_Opening.lua:28): it starts once the room's boon is taken.
     $id = (Trio @('wait', 'reward', '--timeout', '30')).value

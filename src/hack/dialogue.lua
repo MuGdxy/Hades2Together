@@ -262,21 +262,6 @@ function Game:TalkMainlineDialogue(textLinesName)
   return Mainline.dialogues[textLinesName] == true or Mainline.gifts[textLinesName] ~= nil
 end
 
--- The one "in reach" test of a seat's Use (p5use hack/seat_use.lua exports
--- Game:SeatInUseReach; until it is merged, the same rule here; merging p5use
--- keeps its function and drops this one). Returns in-reach, distance, reach.
-function Game:SeatInUseReach(seat, object)
-  local hero = self:SeatHero(seat)
-  if type(hero) ~= "table" or not hero.ObjectId or type(object) ~= "table" or not object.ObjectId then return false end
-  local x, y = self:location(hero.ObjectId)
-  local ox, oy = self:location(object.ObjectId)
-  local reach = object.InteractDistance or (type(object.NextInteractLines) == "table" and object.NextInteractLines.InteractDistance)
-    or Part.USE_REACH
-  if not x or not ox then return false, nil, reach end
-  local distance = math.sqrt((ox - x) ^ 2 + (oy - y) ^ 2)
-  return distance <= reach, distance, reach
-end
-
 -- D066: why each seat is awaited by the gathering at `npc` (ok | talking | far | offline).
 function Game:TalkGatherReasons(npc)
   local reasons = {}
@@ -859,31 +844,15 @@ function Game:TalkGatherView(maxPlayers)
   return Dialogue.gatherView(self:TalkState(), maxPlayers)
 end
 
--- The stock NPCs of the loaded room a seat can use (stock OnUsedFunctionName
--- UseNPC, NPCData.lua NPC_Neutral), nearest first within reach.
+-- The stock NPC a seat's use picks (lead decision: Game:UseTarget is the one
+-- target choice, hack/seat_use.lua): `target` an id or retail name (no reach
+-- check), or nil: the closest NPC in reach. Returns the NPC or nil and why.
 function Game:TalkNpc(seat, target)
   local g = rom.game
-  local hero = self:SeatHero(seat)
-  if type(hero) ~= "table" or not hero.ObjectId then return nil, "seat " .. tostring(seat) .. " has no hero here" end
-  local x, y = self:location(hero.ObjectId)
-  if not x then return nil, "seat hero has no location" end
-  local best, bestDistance, named
-  for id, unit in pairs(type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}) do
-    if type(unit) == "table" and unit.ObjectId == id and unit.OnUsedFunctionName == "UseNPC"
-      and (target == nil or target == id or target == unit.Name) then
-      named = unit
-      local ox, oy = self:location(id)
-      if ox then
-        local distance = math.sqrt((ox - x) ^ 2 + (oy - y) ^ 2)
-        local reach = unit.InteractDistance or (unit.NextInteractLines and unit.NextInteractLines.InteractDistance)
-          or Part.USE_REACH
-        if distance <= reach and (not bestDistance or distance < bestDistance) then best, bestDistance = unit, distance end
-      end
-    end
-  end
-  if best then return best, bestDistance end
-  if named and target ~= nil then return nil, "npc " .. tostring(named.Name) .. " is out of reach of seat " .. tostring(seat) end
-  return nil, target and ("no npc " .. tostring(target) .. " in this room") or "no npc in reach"
+  local load = g.CurrentRun and g.CurrentRun.CurrentRoom and self:LoadedRoom(g.CurrentRun.CurrentRoom) or nil
+  local row, why = self:UseTarget(seat, target, load, function(r) return r.object.OnUsedFunctionName == "UseNPC" end)
+  if not row then return nil, why end
+  return row.object, row.distance
 end
 
 -- The stock OnUsed handler for an NPC (InteractLogic.lua 303-353: RecordUse,
@@ -899,8 +868,9 @@ function Game:UseNpc(seat, npc)
   local hero = self:SeatHero(seat)
   if type(run) ~= "table" or type(hero) ~= "table" then return nil, "no run or seat hero" end
   if self.talk and Dialogue.localOpen(self.talk, seat) then return nil, "seat " .. seat .. " is in a dialogue" end
-  if type(g.thread) ~= "function" or type(g.CallFunctionName) ~= "function" then return nil, "stock thread unavailable" end
-  local function onUsed()
+  -- The NPC's next lines are the seat's, chosen inside the use's task before
+  -- the retail OnUsed body (Game:RunStockUse `prelude`).
+  local function prelude()
     local queued = type(npc.H2TQueued) == "table" and npc.H2TQueued[seat]
     if queued then
       npc.H2TQueued[seat] = nil
@@ -909,27 +879,18 @@ function Game:UseNpc(seat, npc)
     elseif npc.NextInteractLines == nil and type(g.CheckAvailableTextLines) == "function" then
       pcall(g.CheckAvailableTextLines, npc)
     end
-    if not npc.ManualRecordUse and npc.ObjectId ~= nil and type(g.RecordUse) == "function" then g.RecordUse(npc.ObjectId, npc.Name) end
-    if type(g.RunEventsGeneric) == "function" then g.RunEventsGeneric(npc.OnUseEvents, npc) end
-    if npc.OnUsedGameStateRequirements == nil or g.IsGameStateEligible(npc, npc.OnUsedGameStateRequirements) then
-      if npc.UseSound ~= nil then g.PlaySound({ Name = npc.UseSound, Id = npc.ObjectId }) end
-      if npc.OnUsedFunctionName ~= nil then g.CallFunctionName(npc.OnUsedFunctionName, npc, npc.OnUsedFunctionArgs, hero) end
-      if npc.NotifyName ~= nil then g.notifyExistingWaiters(npc.NotifyName) end
-    elseif npc.OnUsedFailedPresentation ~= nil then
-      g.CallFunctionName(npc.OnUsedFailedPresentation, npc, npc.OnUsedFailedPresentationArgs, hero)
-    end
   end
   local t = self:TalkState()
   local before = t.serial
-  local s = self:SeatContext()
+  -- The retail OnUsed body (and the eligibility checks of UseNPC / PlayTextLines,
+  -- D064) in the seat's context: Game:RunStockUse, the one implementation
+  -- (hack/seat_use.lua; lead decision). talkUser marks the task as the seat's
+  -- action (the thread hook above).
   self.talkOwner = self.talkOwner or setmetatable({}, { __mode = "k" })
   self.talkUser = seat
   local ok, err = pcall(function()
-    if SeatContext.active(s) and run.Hero ~= hero then
-      SeatContext.scoped(s, run, hero, g.thread, onUsed)
-    else
-      g.thread(onUsed)
-    end
+    local task, why = self:RunStockUse(seat, npc, "npc", nil, prelude)
+    if not task then error(why, 0) end
   end)
   self.talkUser = nil
   t.lastUse = { seat = seat, npc = npc.Name, id = npc.ObjectId, ok = ok, error = not ok and tostring(err) or nil,

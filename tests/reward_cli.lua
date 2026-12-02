@@ -212,7 +212,7 @@ g.LootObjects, g.ActiveEnemies, g.ActiveScreens, g.ScreenAnchors = {}, {}, {}, {
 local native = { h2t_guest_capacity = true, h2t_guest_actor = function(seat)
   if seat == 2 then return { actor = guest, id = guest.ObjectId, load = 1 } end
 end }
-local env = setmetatable({ rom = { game = g, data = native, log = { warning = print } } }, { __index = _G })
+local env = setmetatable({ config = { seatContext = "on" }, rom = { game = g, data = native, log = { warning = print } } }, { __index = _G })
 local modules = {}
 function env.import(path)
   if not modules[path] then modules[path] = assert(loadfile("src/" .. path, "t", env))() end
@@ -228,6 +228,10 @@ game.guestInputs = { [2] = { session = session, slot = session.slots[2], hero = 
   actor = guest, id = guest.ObjectId } }
 assert(game:BoundGuestUnit(2) == guest)
 game:Install()
+-- The seat context is on as in the game (config seatContext = "on"): a seat's
+-- use is a retail task that keeps the seat's hero across its waits.
+game:RefreshSeatContext()
+assert(env.import("hack/seat_context.lua").active(game:SeatContext()), "seat context on")
 local console = Console.new(session)
 local function cli(line)
   local reply = Console.execute(console, line, { command = function(words) return game:RewardCommand(words) end })
@@ -268,20 +272,36 @@ print("exits ready before take: false")
 assert(cli("reward take 1 " .. reward.ObjectId):match("^OK reward take"))
 advance(3)
 if not isBoon then
-  -- Room consumable: the stock UseConsumableItem applies to the primary hero,
-  -- clears the required object and unlocks the exits; it has no per-seat share.
-  local trait = host.TraitDictionary.RoomRewardMaxHealthTrait
-  trait = trait and trait[1]
+  -- Room consumable, one per seat (D062): the retail UseConsumableItem runs in
+  -- the taking seat's context; the first take releases the room's requirement
+  -- (retail's own CheckRoomExitsReady unlocks the exits) while the object
+  -- stays for the other seat, whose take removes it.
+  local function maxHealthTrait(unit)
+    local list = unit.TraitDictionary and unit.TraitDictionary.RoomRewardMaxHealthTrait
+    return list and list[1]
+  end
+  local trait = maxHealthTrait(host)
   assert(pool ~= "MaxHealthDrop" or (trait and trait.PropertyChanges[1].ChangeValue == lootData.AddMaxHealth),
-    "MaxHealthDrop trait missing on the primary hero")
-  assert(g.MapState.RoomRequiredObjects[reward.ObjectId] == nil and not g.IdExists({ Id = reward.ObjectId }))
+    "MaxHealthDrop trait missing on seat 1's hero")
+  assert(pool ~= "MaxHealthDrop" or maxHealthTrait(guest) == nil, "seat 2 got seat 1's consumable")
+  assert(g.MapState.RoomRequiredObjects[reward.ObjectId] == nil, "the first take releases the requirement")
+  assert(g.IdExists({ Id = reward.ObjectId }) and g.IsUseable({ Id = reward.ObjectId }), "the object stays for seat 2")
   assert(g.CheckRoomExitsReady(room) == true and room.ExitsUnlocked == true)
   advance(3)
   assert(unlocked == 1 and door.ReadyToUse == true)
-  assert(cli("reward take 2 " .. reward.ObjectId):match("^ERR "), "a taken consumable taken again by seat 2")
-  assert(cli("reward take 1 " .. reward.ObjectId):match("^ERR "), "consumable taken twice")
-  print(("reward-cli %s: stock UseConsumableItem on the taking seat's hero (%s); exits unlocked; repeats refused")
-    :format(pool, trait and ("RoomRewardMaxHealthTrait +" .. trait.PropertyChanges[1].ChangeValue) or "no trait"))
+  assert(cli("reward take 1 " .. reward.ObjectId):match("^ERR .*already%-taken"), "seat 1 took the consumable twice")
+  assert(cli("reward take 2 " .. reward.ObjectId):match("^OK reward take"), "seat 2 takes its own")
+  advance(3)
+  local guestTrait = maxHealthTrait(guest)
+  assert(pool ~= "MaxHealthDrop" or (guestTrait and guestTrait.PropertyChanges[1].ChangeValue == lootData.AddMaxHealth),
+    "MaxHealthDrop trait missing on seat 2's hero")
+  assert(pool ~= "MaxHealthDrop" or #host.Traits == 1, "seat 1 got a second consumable")
+  assert(not g.IdExists({ Id = reward.ObjectId }), "the last seat's take removes the object")
+  assert(cli("reward take 2 " .. reward.ObjectId):match("^ERR "), "consumable taken twice by seat 2")
+  assert(unlocked == 1, "exits unlocked once")
+  print(("reward-cli %s: one per seat (D062): seat 1 %s, seat 2 %s; first take unlocked the exits; the last take removed it; repeats refused")
+    :format(pool, trait and ("+" .. trait.PropertyChanges[1].ChangeValue) or "no trait",
+      guestTrait and ("+" .. guestTrait.PropertyChanges[1].ChangeValue) or "no trait"))
   return
 end
 -- Every seat the same (P3, D049): seat 1 opened its own share; no retail

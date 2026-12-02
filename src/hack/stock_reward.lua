@@ -26,8 +26,8 @@
 -- the stock OnUsed body in the taking seat's context, and a retail menu it
 -- opens answers that seat.
 local Session = import("protocol/session.lua")
-local SeatContext = import("hack/seat_context.lua")
 local StockBoon = import("hack/stock_boon.lua")
+local Shares = import("gameplay/shares.lua")
 local Reward = {}
 
 local function seatOf(game, seat)
@@ -55,14 +55,18 @@ end
 
 -- Stock pickup objects in this room: required room objects and loot with a
 -- stock use handler that the engine still has.
-local function pickups(g)
+local function pickups(g, load)
   local map, rows, seen = g.MapState or {}, {}, {}
   local function consider(id, object)
     if seen[id] or type(object) ~= "table" or object.ObjectId ~= id or type(object.Name) ~= "string"
       or type(object.OnUsedFunctionName) ~= "string" then return end
     local loot = type(g.LootObjects) == "table" and g.LootObjects[id] == object
     local consumable = type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id] == object
+    local shared = Shares.find(load, id) ~= nil
     if not loot and not consumable then return end
+    if not shared and not loot and not (type(map.RoomRequiredObjects) == "table" and map.RoomRequiredObjects[id] == object) then
+      return
+    end
     if g.IdExists({ Id = id }) ~= true then return end
     seen[id] = true
     rows[#rows + 1] = { id = id, object = object, name = object.Name,
@@ -72,28 +76,15 @@ local function pickups(g)
   end
   for id, object in pairs(type(map.RoomRequiredObjects) == "table" and map.RoomRequiredObjects or {}) do consider(id, object) end
   for id, object in pairs(type(g.LootObjects) == "table" and g.LootObjects or {}) do consider(id, object) end
-  table.sort(rows, function(a, b) return a.id < b.id end)
-  return rows
-end
-
--- The stock boon menu currently open, if any.
-local function openMenu(g)
-  local screen = g.ScreenAnchors and g.ScreenAnchors.ChoiceScreen
-  if type(screen) == "table" and g.ActiveScreens and g.ActiveScreens[screen.Name] == screen and screen.KeepOpen
-    and not screen.ChoiceMade then return screen end
-end
-
-local function menuRows(g, screen)
-  local rows = {}
-  local items = screen.Source and screen.Source.UpgradeOptions or {}
-  for _, button in ipairs(screen.UpgradeButtons or {}) do
-    local data = button.Data
-    if type(data) == "table" and type(data.Name) == "string" then
-      local item = items[button.Index]
-      rows[#rows + 1] = { name = data.Name, rarity = data.Rarity, button = button,
-        blocked = (item and item.Blocked) and true or false, replaces = data.TraitToReplace }
+  -- A non-boon room reward some seats took stays for the others (D062,
+  -- hack/seat_use.lua); it no longer holds the room.
+  for _, record in ipairs(Shares.list(load, "pickup")) do
+    local object = record.object
+    if object and map.ActiveObstacles and map.ActiveObstacles[object.ObjectId] == object then
+      consider(object.ObjectId, object)
     end
   end
+  table.sort(rows, function(a, b) return a.id < b.id end)
   return rows
 end
 
@@ -102,7 +93,7 @@ end
 local function seatShares(game, g, load, seat)
   StockBoon.share(game, g, load, seat)
   local shares = {}
-  local claims = load and load.boonClaims or {}
+  local claims = load and Shares.list(load, "loot") or {}
   for i = #claims, 1, -1 do
     local reward = claims[i]
     local member = reward.shares and reward.shares[seat]
@@ -140,8 +131,9 @@ function Reward.list(game, seat)
   for _, share in ipairs(seatShares(game, g, load, seat)) do
     local entry, member = share.entry, share.member
     local state = entry and entry.consumed and "consumed" or member.taken and "open" or "available"
-    add(("reward id=%s type=boon name=%s share=seat%d round=%d state=%s%s"):format(
-      tostring(share.objectId or ("offer" .. share.reward.id)), tostring(share.reward.kind), seat, member.round,
+    add(("reward id=%s type=%s name=%s share=seat%d round=%d state=%s%s"):format(
+      tostring(share.objectId or ("offer" .. share.reward.id)),
+      StockBoon.isBoonLoot(g, { Name = share.reward.kind }) and "boon" or "loot", tostring(share.reward.kind), seat, member.round,
       state, entry and entry.consumed and (" choice=" .. entry.consumed) or ""))
     if member.taken and not (entry and entry.consumed) then
       local roll = member.rolls[member.round]
@@ -152,21 +144,14 @@ function Reward.list(game, seat)
       end
     end
   end
-  for _, row in ipairs(pickups(g)) do
+  for _, row in ipairs(pickups(g, load)) do
     if not tracked(g, load, row.id) then
-      add(("reward id=%d type=%s name=%s useable=%s required=%s cost=%s"):format(row.id, row.kind, row.name,
-        tostring(row.useable), tostring(row.required), tostring(row.cost)))
-    end
-  end
-  local screen = openMenu(g)
-  if screen and game.stockMenuSeat == seat then
-    -- input=ready once the stock HandleScreenInput waits on this screen and
-    -- input is allowed (a press before that is not taken: menu opening).
-    local ready = g.HasWaitUntil("ScreenInput" .. screen.Name) and g.IsInputAllowed({})
-    add("menu source=" .. tostring(screen.Source and screen.Source.Name) .. " input=" .. (ready and "ready" or "waiting"))
-    for _, row in ipairs(menuRows(g, screen)) do
-      add(("option name=%s rarity=%s%s%s"):format(row.name, tostring(row.rarity),
-        row.blocked and " blocked=true" or "", row.replaces and (" replaces=" .. tostring(row.replaces)) or ""))
+      local share = Shares.find(load, row.id)
+      local taken = {}
+      for _, other in ipairs(share and share.order or {}) do taken[#taken + 1] = other end
+      add(("reward id=%d type=%s name=%s useable=%s required=%s cost=%s taken=%s state=%s"):format(row.id, row.kind, row.name,
+        tostring(row.useable), tostring(row.required), tostring(row.cost), #taken > 0 and table.concat(taken, ",") or "none",
+        share and Shares.taken(share, seat) and "taken" or "available"))
     end
   end
   for _, held in ipairs(StockBoon.readHeld(unit) or {}) do
@@ -174,28 +159,6 @@ function Reward.list(game, seat)
   end
   local header = ("seat=%d room=%s hero=%d"):format(seat, tostring(load.id), unit.ObjectId)
   return header, lines
-end
-
--- The stock OnUsed handler body (InteractLogic.lua:303-353) for one object,
--- with the seat's hero as user. Runs inside a stock thread: UseLoot waits on
--- its presentation and the choice menu.
-local function stockUse(g, usee, user)
-  if usee.UnuseableWhenDead and usee.IsDead then return end
-  if not usee.ManualRecordUse and usee.ObjectId ~= nil then g.RecordUse(usee.ObjectId, usee.Name) end
-  if g.SessionMapState and g.SessionMapState.SprintActive and g.SessionMapState.WaitUntilAutoSprintInput then
-    g.EndAutoSprint({ Halt = true, EndWeapon = true })
-  end
-  g.RunEventsGeneric(usee.OnUseEvents, usee)
-  if usee.OnUsedGameStateRequirements == nil or g.IsGameStateEligible(usee, usee.OnUsedGameStateRequirements) then
-    if usee.DisableOnUse then g.UseableOff({ Id = usee.ObjectId }) end
-    if usee.UseSound ~= nil then g.PlaySound({ Name = usee.UseSound, Id = usee.ObjectId }) end
-    if usee.OnUsedFunctionName ~= nil then
-      g.CallFunctionName(usee.OnUsedFunctionName, usee, usee.OnUsedFunctionArgs, user)
-    end
-    if usee.NotifyName ~= nil then g.notifyExistingWaiters(usee.NotifyName) end
-  elseif usee.OnUsedFailedPresentation ~= nil then
-    g.CallFunctionName(usee.OnUsedFailedPresentation, usee, usee.OnUsedFailedPresentationArgs, user)
-  end
 end
 
 function Reward.take(game, seat, id)
@@ -217,19 +180,21 @@ function Reward.take(game, seat, id)
     end
   end
   local target
-  for _, row in ipairs(pickups(g)) do if row.id == id and not tracked(g, load, id) then target = row end end
+  for _, row in ipairs(pickups(g, load)) do if row.id == id and not tracked(g, load, id) then target = row end end
   if not target then return nil, "no reward " .. tostring(id) .. " for seat " .. seat end
+  local share = Shares.find(load, id)
+  if share and Shares.taken(share, seat) then return nil, "already-taken seat=" .. seat end
   if not target.useable then return nil, "stock object is not useable (already taken?)" end
   if unit.IsDead or game:SeatIsDown(seat) then return nil, "hero is down" end
-  if g.AreScreensActive() then return nil, "a stock screen is open" end
   if type(g[target.object.OnUsedFunctionName]) ~= "function" then
     return nil, "unknown stock handler " .. target.object.OnUsedFunctionName
   end
-  -- The stock OnUsed body as a retail task of the taking seat: started inside
-  -- that seat's scope, the task keeps that context (hack/seat_context.lua).
-  game.stockMenuSeat = seat
-  SeatContext.scoped(game:SeatContext(), g.CurrentRun, unit, g.thread, stockUse, g, target.object, unit)
-  return ("started handler=%s name=%s type=%s"):format(target.object.OnUsedFunctionName, target.name, target.kind)
+  -- The same function as the seat's Use (hack/seat_use.lua): a non-boon room
+  -- reward is one per seat (D062), any other pickup is the taker's; the
+  -- retail OnUsed body runs as a retail task in the seat's context.
+  local result, why = game:SeatUse(seat, id)
+  if not result then return nil, why end
+  return ("started handler=%s name=%s type=%s %s"):format(target.object.OnUsedFunctionName, target.name, target.kind, result)
 end
 
 function Reward.choose(game, seat, option)
@@ -248,21 +213,6 @@ function Reward.choose(game, seat, option)
       local round = StockBoon.seatGrantRound(share.reward, seat, option)
       if round then return game:ClaimBoon(seat, load.id, share.reward.id, round, option) end
     end
-  end
-  -- An untracked stock menu (hammer, pom, bonus loot ...) this seat opened:
-  -- the same button press as the stock screen input.
-  local screen = openMenu(g)
-  if screen and game.stockMenuSeat == seat then
-    local row
-    for _, candidate in ipairs(menuRows(g, screen)) do
-      if candidate.name == option and not candidate.blocked then row = candidate end
-    end
-    if not row then return nil, "option " .. option .. " is not on the open menu" end
-    local button = row.button
-    if button.OnPressedFunctionName == nil or not button.Id or g.IsUseable({ Id = button.Id }) ~= true
-      or not g.HasWaitUntil("ScreenInput" .. screen.Name) then return nil, "stock menu is not accepting input" end
-    StockBoon.pressButton(g, screen, button.Id)
-    return nil, "stock selection dispatched; grant not confirmed", true
   end
   for _, share in ipairs(shares) do
     if share.entry and share.entry.consumed then return nil, "already-taken choice=" .. share.entry.consumed end

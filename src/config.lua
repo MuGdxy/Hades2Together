@@ -47,6 +47,9 @@ return {
   seatContext = "on",
   -- Context of Lua tasks with no subject (D049): "lowest-live" or a seat number.
   seatContextRepresentative = "lowest-live",
+  -- D047 P5 enemy targets (hack/aggro.lua): the chance an enemy picks the seat
+  -- that last damaged it at a decision; otherwise another live seat, uniformly.
+  aggroLastAttacker = 0.8,
   -- D078 (debug switch): the authority shows nothing at run time; true runs the
   -- stock display of a shared dialogue on the authority window too (its
   -- dialogue box, screen, line presentation functions). World state is the
