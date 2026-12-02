@@ -85,6 +85,7 @@ function Sample([string]$Guest) {
         sent = Line 'talkSent '; own = Line 'ownSeat '; puppets = Num (Line 'puppets count=') 'count'
         errors = Num (Line 'viewGuard ') 'errors'; gate = Line 'gateRejected '
         local = Line 'talkLocalView '; voice = Line 'talkViewVoice '; gateTalk = Line 'gateTalk '
+        viewParts = Line 'talkViewParts '; localScreen = Line 'talkLocalScreen '
     }
 }
 function ShowGuest($S) {
@@ -126,7 +127,23 @@ function SetVote([double]$Seconds) {
 $videos = @()
 # D042: every phase is recorded. A recorder failure (shared OBS) does not hide
 # the phase's readbacks: it is a failed check of its own and the phase goes on.
+# Frames cut from the phase's video at marked moments (attachments: the readbacks decide).
+$script:marks = @()
+function Mark([string]$Name) {
+    if ($script:recording -and $script:recordStart) {
+        $script:marks += [ordered]@{ phase = $script:recording; name = $Name; at = ([DateTime]::UtcNow - $script:recordStart).TotalSeconds }
+    }
+}
+# D078/lead (run 29 video): after a dialogue ends, nothing of it stays in a guest window (readbacks; frames attached).
+function NothingLeft([string]$Phase, [string]$What) {
+    Start-Sleep -Milliseconds 800 # the stock portrait _Exit wait (0.3 s) and a status write
+    foreach ($g in $guests) {
+        $s = Sample $g
+        Check $Phase "$g has nothing of the $What dialogue left (talkViewParts alive=0, stock dialogue screen closed)" ((Field $s.viewParts 'alive') -ceq '0' -and (Field $s.localScreen 'open') -ceq 'false') "$($s.viewParts) | $($s.localScreen)"
+    }
+}
 function StartRecord([string]$Phase) {
+    $script:recordStart = [DateTime]::UtcNow
     $r = Trio @('record', 'start', "$Label-$Phase") -MayFail
     if ($r.code) { Check $Phase 'recording started (D042)' $false (($r.text -replace '\s+', ' ').Substring(0, [Math]::Min(160, $r.text.Length))); return }
     $script:recording = $Phase
@@ -138,6 +155,16 @@ function StopRecord() {
     $file = $null
     try { $file = ($r.text | ConvertFrom-Json).file } catch { }
     $script:videos += [ordered]@{ phase = $phase; file = $file }
+    # The marked frames of this phase (attachments, judged by the readbacks).
+    if ($file -and (Test-Path -LiteralPath $file)) {
+        $dir = "$Out\frames"
+        $null = New-Item -ItemType Directory -Path $dir -Force
+        foreach ($m in @($script:marks | Where-Object { $_.phase -ceq $phase })) {
+            $png = "$dir\$phase-$($m.name).png"
+            & ffmpeg -v error -y -ss ([Math]::Max(0, $m.at)).ToString([Globalization.CultureInfo]::InvariantCulture) -i $file -frames:v 1 $png 2>$null
+            if (Test-Path -LiteralPath $png) { Note "frame ``$png`` ($($m.name), $([Math]::Round($m.at, 1)) s)" }
+        }
+    }
 }
 
 $Choice = 'NemesisBecomingCloserGetFreeItem01'
@@ -258,6 +285,7 @@ try {
         $before = @{}; foreach ($g in $guests) { $before[$g] = Sample $g }
         $p0 = Personal 2
         StartRecord $phase
+        Mark 'before'
         $use = Trio @('talk', '2', 'use', $n)
         Check $phase 'seat 2''s use hands the dialogue to its guest' ($use.header -cmatch 'status=npc NPC_Nemesis_01 local') "$($use.header)"
         $null = Trio @('wait', 'talklocal', '2', 'open', '--timeout', '10')
@@ -293,6 +321,8 @@ try {
         Check $phase 'guest2: sent and acknowledged' ((Field $s2.local 'state') -ceq 'sent' -and [int](Field $s2.local 'ops') -gt 0 -and (Field $s2.local 'acked') -ceq (Field $s2.local 'commitV')) "$($s2.local)"
         Check $phase 'guest2 gate closed after the dialogue' ((Field $s2.gateTalk 'active') -ceq 'false') "$($s2.gateTalk)"
         Check $phase 'no seat blocked at the end' ((BlockLine) -cmatch '\AseatInputBlock none ') (BlockLine)
+        NothingLeft $phase 'private'
+        Mark 'after'
         StopRecord
     }
     if ($phaseList -contains 'effect') {
@@ -354,6 +384,7 @@ try {
         $n = SpawnNpc 1
         $before = @{}; foreach ($g in $guests) { $before[$g] = Sample $g }
         StartRecord $phase
+        Mark 'before'
         $null = Trio @('npc', 'play', $n, 'NemesisAboutWaiting01')
         $null = Trio @('wait', 'talkseat', '1', 'advance', '--timeout', '15')
         $cur = TalkLine 'talkCurrent'
@@ -374,6 +405,8 @@ try {
             Start-Sleep -Milliseconds 500
         }
         $null = Trio @('wait', 'talk=idle', '--timeout', '10')
+        NothingLeft $phase 'shared'
+        Mark 'after'
         $ev = @(ServerTalk | Where-Object { $_ -cmatch '\AtalkMainline id=\d+ name=NemesisAboutWaiting01 kind=shared ' })[-1]
         Note "server ``$ev``"
         Check $phase 'records written for every online seat (lead ③)' ((Field $ev 'present') -ceq '1,2' -and (Field $ev 'applied') -cmatch '\A1@\d+,2@\d+\z' -and (Field $ev 'records') -cmatch 'TextLinesRecord.NemesisAboutWaiting01') "$ev"
@@ -410,6 +443,7 @@ try {
         WaitView 'guest2' 3
         $null = Trio @('talk', '2', 'advance')
         $null = Trio @('wait', 'talk=idle', '--timeout', '20')
+        NothingLeft $phase 'voted'
         $rec = @(ServerTalk | Where-Object { $_ -cmatch "\AtalkRecord id=\d+ seat=2 kind=shared name=$Choice " })[-1]
         Note "server ``$rec``"
         Check $phase "TextLinesChoiceRecord.$Choice is world: every seat reads the decided option" ((Field $rec 'choice') -ceq 'world:Choice_NemesisDecline') "$rec"
@@ -461,6 +495,7 @@ try {
         $null = Trio @('wait', 'talkline', '1', '2', '--timeout', '15')
         $null = Trio @('talk', '1', 'advance')
         $null = Trio @('wait', 'talk=idle', '--timeout', '20')
+        NothingLeft $phase 'gathered'
         $rec = @(ServerTalk | Where-Object { $_ -cmatch '\AtalkRecord id=\d+ seat=1 kind=shared name=NemesisFirstMeeting ' })[-1]
         Note "server ``$rec``"
         Check $phase 'TextLinesRecord.NemesisFirstMeeting (main story, world): every seat reads it' ((Field $rec 'text') -ceq 'world:true') "$rec"
@@ -510,7 +545,7 @@ try {
             $status = if ($bad) { "失败 $bad/$($phaseRows.Count) 项" } else { "通过 $($phaseRows.Count) 项" }
             & python "C:\Users\81946\Projects\GenesisSimEngine\agent-server\data\tmp\Es3xLA5-iG7B\site\h2t-videos\publish.py" --video $v.file `
                 --title "对话 $($v.phase)：$($zh[$v.phase])，$status" --desc "D075 私聊本地播放、D078 权威不做显示、D057 主线投票、D066 集合，trio 实机，阶段 $($v.phase)（tools/trio/live-dialog.ps1）。前态全用 CLI 写入（reset new F_Story01、npc spawn/queue/play、teleport、talk mainline），一个动作，读回服务器与两个访客窗口。" `
-                --task dialog --readbacks $rb --commit $sha 2>&1 | ForEach-Object { Note "publish: $_" }
+                --task dialog --key "dialog-$($v.phase)" --readbacks $rb --commit $sha 2>&1 | ForEach-Object { Note "publish: $_" }
         }
     }
 }
