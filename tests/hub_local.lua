@@ -329,8 +329,19 @@ test("sync check: consistent -> ok; a corrupt personal or world key -> mismatch,
   assert(lines[3]:match("^hubCheck checks=%d+ reinstalls=2 "), lines[3])
   local server = game:HubLocalLines()
   assert(server[#server]:match("^hubCheck seat=1 .* personal=1 world=1 "), server[#server])
-  env.config.hubCheckTicks = nil
+  -- Report mode (the default before H4): a personal difference stays local; a
+  -- world difference in the same check is still repaired, and only the world
+  -- part is replaced (live run 7: the personal mismatch hid the world one).
   env.config.hubCheckPersonal = nil
+  gg.GameState.Resources.MetaCurrency = 50 -- the seat's own local play
+  gg.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade = 4
+  local worldBefore, personalBefore = c.world, c.personal
+  for _ = 1, 30 do frame() end
+  assert(c.world > worldBefore, "world mismatch counted with a personal one")
+  assert(c.personal > personalBefore, "personal mismatch reported")
+  eq(gg.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade, 1, "world repaired")
+  eq(gg.GameState.Resources.MetaCurrency, 50, "the seat's local personal value kept")
+  env.config.hubCheckTicks = nil
 end)
 
 -- ---- presence relay (H3, D073 display data) ---------------------------------------------

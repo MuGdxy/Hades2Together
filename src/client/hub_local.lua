@@ -98,11 +98,32 @@ function HubLocal.check(st, g, tick)
   send(st, Messages.hubCheck(tick, st.installedId, personal, world, HubLocal.keyDigests(personalPart, worldPart)))
 end
 
--- A reinstall commit while local: the partitions put in memory (top-level
--- keys assigned in place; the local map and its objects stay).
+-- Whether a committed GameState key (or one entry of a split table) belongs
+-- to the partition a reinstall replaces.
+local function inPart(part, key, entry)
+  if part == "all" or part == nil then return true end
+  local home = SeatState.classify("GameState." .. tostring(key), entry)
+  if home == "derived" then return false end
+  return (home == "world") == (part == "world")
+end
+
+-- A reinstall commit while local: the partition the authority found
+-- different is put in memory (top-level keys assigned in place; for a split
+-- table only its entries of that partition; the local map and its objects
+-- stay). The other partition keeps the seat's local values.
 function HubLocal.reinstall(st, g)
   local ready = st.ready
-  for key, value in pairs(ready.value.GameState or {}) do g.GameState[key] = value end
+  local part = ready.head.part or "all"
+  for key, value in pairs(ready.value.GameState or {}) do
+    local _, _, row = SeatState.classify("GameState." .. tostring(key))
+    if part ~= "all" and row and row.split and type(value) == "table" and type(g.GameState[key]) == "table" then
+      local live = g.GameState[key]
+      for k in pairs(live) do if inPart(part, key, k) and value[k] == nil then live[k] = nil end end
+      for k, v in pairs(value) do if inPart(part, key, k) then live[k] = v end end
+    elseif inPart(part, key) then
+      g.GameState[key] = value
+    end
+  end
   st.installedId, st.installedSerial = ready.id, ready.serial
   st.reinstalls = st.reinstalls + 1
   send(st, Messages.hubAck(ready.id))
@@ -160,7 +181,7 @@ local function tryCommit(st)
   st.commits = st.commits + 1
   -- serial: every commit is its own event (a reinstall may commit the same version again).
   st.ready = { id = commit.v, serial = st.commits, head = { kind = commit.kind, map = commit.map, current = commit.current,
-    previous = commit.previous }, value = value }
+    previous = commit.previous, part = commit.part }, value = value }
   st.commitAt = st.now
 end
 

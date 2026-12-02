@@ -265,8 +265,10 @@ function Game:HubCheck(seat, conn, msg, now)
     return true, "pending"
   end
   local personal, world, personalPart, worldPart = self:HubDigests(seat)
-  local part
-  if personal ~= msg.personal then part = "personal" elseif world ~= msg.world then part = "world" end
+  -- The two parts are judged independently (live run 7: a personal mismatch,
+  -- normal before H4, hid a world mismatch that needed its repair).
+  local personalBad, worldBad = personal ~= msg.personal, world ~= msg.world
+  local part = (personalBad and worldBad) and "both" or (personalBad and "personal") or (worldBad and "world") or nil
   c.last = { tick = msg.tick, v = msg.v, part = part or "ok" }
   -- The keys that differ (the guest sent its per-key digests).
   if part and type(msg.keys) == "table" then
@@ -282,13 +284,18 @@ function Game:HubCheck(seat, conn, msg, now)
   -- of its personal partition is the one it installed: a personal mismatch is
   -- the seat's own local play (voice lines, its next start point), not a fault.
   -- It is reported, and repaired only when config.hubCheckPersonal == "repair".
-  local repair = part == "world" or (type(config) == "table" and config.hubCheckPersonal == "repair")
+  local repairPersonal = personalBad and type(config) == "table" and config.hubCheckPersonal == "repair"
   if part then
-    c.mismatches, c[part] = c.mismatches + 1, c[part] + 1
+    c.mismatches = c.mismatches + 1
+    if personalBad then c.personal = c.personal + 1 end
+    if worldBad then c.world = c.world + 1 end
     local mode, map = self:HubMode()
+    -- Which part the guest replaces in memory: only what is repaired.
+    local repair = (worldBad and repairPersonal) and "all" or (worldBad and "world") or (repairPersonal and "personal") or nil
     if mode == "local" and repair then
       local session = sessionNames(rom.game)
-      commitNow(self, seat, conn, { kind = "reinstall", map = map, current = session.current or map, previous = session.previous }, now)
+      commitNow(self, seat, conn, { kind = "reinstall", part = repair, map = map, current = session.current or map,
+        previous = session.previous }, now)
     end
   end
   return part == nil, part
