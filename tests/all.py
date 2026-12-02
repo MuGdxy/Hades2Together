@@ -80,6 +80,7 @@ MANIFEST: list[Test] = [
     ),
     lua("hooks"),
     lua("seat_guards"),
+    lua("camera", label="lua/camera (D047 P5 frame-all: fit, authority and guest windows)"),
     lua("boon_command"),
     lua("held_boons"),
     lua("hub_party", "room", label="lua/hub_party room"),

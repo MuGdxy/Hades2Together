@@ -18,6 +18,8 @@ local Puppet = import("hack/puppet.lua")
 local Present = import("client/present.lua")
 local Gate = import("hack/guest_gate.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
+local Camera = import("gameplay/camera.lua")
+local CameraWindow = import("hack/camera.lua")
 
 local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -701,6 +703,10 @@ update = function(view, g, now, seat, heroId, localRoom)
     end
   end
   Puppet.sweep(puppets, g)
+  -- D047 P5 frame-all: this window's camera holds its own hero and the other live seats.
+  view.camera = view.camera or Camera.new()
+  local okCamera, errCamera = pcall(CameraWindow.guest, view.camera, g, heroId, seat, a, puppets, localRoom, now)
+  if not okCamera then view.camera.error = tostring(errCamera) end
   View.damageNumbers(view, g, view.presentTick, heroId)
   local queue = view.events
   while queue[1] and queue[1].tick <= view.renderTick do
@@ -730,6 +736,7 @@ function View.lines(view, g, lines)
     tostring(sent.door or "none"), tostring(sent.ok), sent.reason and (tostring(sent.reason):gsub("%s", "_")) or "none",
     sent.at) or "exitSent none"
   ExitPrompt.lines(view.exitPrompt, g, lines)
+  lines[#lines + 1] = Camera.line(view.camera or Camera.new(), "camera")
   Puppet.doorLines(view.puppets, lines)
   local counts = {}
   for kind, count in pairs(view.eventCounts) do counts[#counts + 1] = kind .. "=" .. count end
