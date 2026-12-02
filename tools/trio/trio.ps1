@@ -1563,6 +1563,31 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio bossmp: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
+        'serialtrace' {
+            # trio serialtrace on [run=<label>] [cap=<n>] [include=<pattern>] [exclude=<pattern>] | off | status |
+            # fault personal on|off | dump <dir>: the runtime execution trace for tools/research/serialcheck.py
+            # (D076; test package tools/testpkg/serialtrace.lua). dump writes the server's trace and copies it
+            # to <dir>\serialtrace-authority.json.
+            $info = Get-TrioInfo
+            if ($Words.Count -eq 3 -and $Words[1] -ceq 'dump') {
+                $dir = [IO.Path]::GetFullPath($Words[2])
+                New-Item -ItemType Directory -Force -Path $dir | Out-Null
+                $src = "$(Get-TrioProfile $info 'server')\serialtrace-authority.json"
+                if ($src -cmatch '\s') { throw "trio serialtrace dump: the server profile path has a space ($src)" }
+                $reply = Invoke-TrioControl $info "serialtrace dump $src" 30000
+                if (!$reply.ok) { throw "trio serialtrace: $($reply.header)" }
+                $dst = Join-Path $dir 'serialtrace-authority.json'
+                Copy-Item -LiteralPath $src -Destination $dst -Force
+                return [ordered]@{ serialtrace = $reply.header; file = $dst }
+            }
+            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'off', 'status') -or
+                ($Words.Count -eq 4 -and $Words[1] -ceq 'fault' -and $Words[2] -ceq 'personal' -and $Words[3] -cin 'on', 'off') -or
+                ($Words.Count -ge 2 -and $Words[1] -ceq 'on' -and @($Words | Select-Object -Skip 2 | Where-Object { $_ -cnotmatch '\A(run|cap|include|exclude)=[A-Za-z0-9_.%^$*+?:\-]{1,64}\z' }).Count -eq 0)
+            if (!$ok) { throw 'Use trio serialtrace on [run=<label>] [cap=<n>] [include=<pattern>] [exclude=<pattern>] | off | status | fault personal on|off | dump <dir>.' }
+            $reply = Invoke-TrioControl $info ($Words -join ' ') 10000
+            if (!$reply.ok) { throw "trio serialtrace: $($reply.header)" }
+            return [ordered]@{ serialtrace = $reply.header }
+        }
         'seatfield' {
             # trio seatfield <seat> <key> <true|false|nil|number>: test pre-state, a per-seat world field (P4).
             if ($Words.Count -ne 4 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_.]{1,80}\z' -or

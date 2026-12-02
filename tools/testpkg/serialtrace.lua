@@ -1,0 +1,906 @@
+-- Runtime execution trace for the serializability checker (D076; test
+-- package only; docs/research/serialcheck.md). Off unless `serialtrace on`.
+--
+-- An action is one seat's piece of retail work the authority runs in that
+-- seat's context: every SeatContext.scoped call (InSeatContext, a boon draw
+-- and grant, a seat use, a world purchase, an enemy's choice of target, a
+-- damage scope ...) and every thread started in such a scope (the task's
+-- later slices after its waits belong to the same action, and so do threads
+-- it starts). For each action the trace keeps its seat, segment (the room),
+-- the keys it read with the version it saw and the keys it wrote with the
+-- version it overwrote, at the partition's "table + key" grain
+-- (gameplay/seat_state.lua), and the authority's commit position.
+--
+-- A slice is the part of an action that runs without yielding: it opens when
+-- the action starts or its task resumes and closes at its next wait (wait,
+-- waitUnmodified, waitUntil), when it starts a nested action or thread, and
+-- at its end. Only one slice is open at a time (Lua runs one coroutine), and
+-- only while it is open:
+--   reads   g.GameState and g.CurrentRun are proxies: the top level, and the
+--           first level of hash tables (GameState.X[k]); a first-level table
+--           that is an array, CurrentRun.CurrentRoom and the other tables of
+--           units are read at the "X *" grain; deeper reads count as a read
+--           of their first-level key. Units' ActiveEffects (the seat heroes,
+--           the active enemies) are proxies too (effect keys, D071 supplement).
+--   writes  each top-level key the slice touched is copied (encoded) at its
+--           first touch and compared when the slice closes (key grain for
+--           hash tables, else the whole key); effect writes are recorded by
+--           the ActiveEffects proxies. A table argument of the action that is
+--           an entry of GameState/CurrentRun (a garden plot) touches its key.
+-- Blind spots (the checker lists such actions as "read set incomplete"):
+--   * tables reached through a reference taken before the slice that the
+--     argument scan does not find (an upvalue, a table argument not in
+--     GameState/CurrentRun): flagged `args`;
+--   * other units' fields than ActiveEffects (health, position): a unit
+--     argument other than the acting seat's own hero is flagged `unit`;
+--   * the acting hero's own fields other than ActiveEffects (personal: they
+--     cannot order two seats, so they are not flagged);
+--   * globals outside GameState/CurrentRun (MapState, SessionState: not in
+--     the partition) are not traced.
+-- Versions: every key remembers the action that last wrote it ("authority#id")
+-- or "init"; a read or write that finds a value no traced action wrote gets
+-- an "ext:<n>" version (written by untraced code). A whole-table read of a
+-- hash table records the commit position it saw ("pos:<P>"). The position
+-- counts the slices that wrote something.
+--
+-- Console: serialtrace on [run=<label>] [cap=<n>] [include=<pattern>] [exclude=<pattern>]
+--          | off | status | dump [<file>] | clear | fault personal on|off
+-- cap: actions recorded per segment (default 2000; the rest are counted as
+-- truncated). fault personal on: the seat context no longer swaps the
+-- personal partition (test-only, the deliberate violation of the checker's
+-- live proof: a seat's actions write another seat's personal keys).
+local SeatState = import("gameplay/seat_state.lua")
+local Hooks = import("hack/hooks.lua")
+local SeatContext = import("hack/seat_context.lua")
+local Personal = import("hack/seat_personal.lua")
+local Session = import("protocol/session.lua")
+local Fields = import("hack/seat_fields.lua")
+-- the recorder's own partition lookups (not the paused wrappers below)
+local classifyRow, reachOf = SeatState.classify, SeatState.reach
+
+local ST = { methods = {} }
+local OWNER = "test.serialtrace"
+ST.FORMAT = "h2t-serialtrace"
+
+-- ---------------------------------------------------------------- encoding
+
+local function keyLess(a, b)
+  local ta, tb = type(a), type(b)
+  if ta ~= tb then return ta < tb end
+  if ta == "number" or ta == "string" then return a < b end
+  return tostring(a) < tostring(b)
+end
+
+-- Content encoding for change detection: depth-capped, units by id, cycles cut.
+local function enc(v, depth, seen, out)
+  local t = type(v)
+  if t == "table" then
+    local id = rawget(v, "ObjectId")
+    if type(id) == "number" and depth > 0 then out[#out + 1] = "u" .. id; return end
+    if depth >= 6 or seen[v] then out[#out + 1] = "~"; return end
+    seen[v] = true
+    local keys = {}
+    for k in next, v do keys[#keys + 1] = k end
+    table.sort(keys, keyLess)
+    out[#out + 1] = "{"
+    for _, k in ipairs(keys) do
+      enc(k, depth + 1, seen, out)
+      out[#out + 1] = "="
+      enc(rawget(v, k), depth + 1, seen, out)
+      out[#out + 1] = ";"
+    end
+    out[#out + 1] = "}"
+    seen[v] = nil
+  elseif t == "string" then out[#out + 1] = ("s%d:%s"):format(#v, v)
+  elseif t == "number" then out[#out + 1] = ("n%.17g"):format(v)
+  elseif t == "boolean" then out[#out + 1] = v and "T" or "F"
+  elseif t == "nil" then out[#out + 1] = "-"
+  else out[#out + 1] = "?" .. t end
+end
+local function encode(v)
+  local out = {}
+  enc(v, 0, {}, out)
+  return table.concat(out)
+end
+ST.encode = encode
+
+-- A JSON-able summary of a value for the trace (the checker tests union/max/once forms).
+local function summary(v)
+  local t = type(v)
+  if t == "number" or t == "boolean" then return v end
+  if t == "string" then return #v > 60 and (v:sub(1, 57) .. "...") or v end
+  if t == "table" then
+    local id = rawget(v, "ObjectId")
+    if type(id) == "number" then return "unit#" .. id end
+    local keys, n = {}, 0
+    for k, x in next, v do
+      n = n + 1
+      if x and #keys < 60 then keys[#keys + 1] = tostring(k) end
+    end
+    table.sort(keys)
+    return { keys = keys, n = n }
+  end
+  if t == "nil" then return nil end
+  return "<" .. t .. ">"
+end
+
+-- ---------------------------------------------------------------- JSON
+
+local function jsonStr(s)
+  return '"' .. s:gsub('[%c"\\]', function(c)
+    if c == '"' then return '\\"' elseif c == "\\" then return "\\\\" elseif c == "\n" then return "\\n" end
+    return ("\\u%04x"):format(c:byte())
+  end) .. '"'
+end
+local function isArray(t)
+  local n = 0
+  for _ in pairs(t) do n = n + 1 end
+  for i = 1, n do if t[i] == nil then return false end end
+  return true, n
+end
+local function json(v, out)
+  local t = type(v)
+  if t == "nil" then out[#out + 1] = "null"
+  elseif t == "boolean" then out[#out + 1] = tostring(v)
+  elseif t == "number" then
+    if v ~= v or v == math.huge or v == -math.huge then out[#out + 1] = "null"
+    elseif v == math.floor(v) and math.abs(v) < 2 ^ 53 then out[#out + 1] = ("%d"):format(v)
+    else out[#out + 1] = ("%.17g"):format(v) end
+  elseif t == "string" then out[#out + 1] = jsonStr(v)
+  elseif t == "table" then
+    local arr, n = isArray(v)
+    if arr and (n > 0 or getmetatable(v) == ST.ARRAY) then
+      out[#out + 1] = "["
+      for i = 1, n do if i > 1 then out[#out + 1] = "," end json(v[i], out) end
+      out[#out + 1] = "]"
+    elseif arr and n == 0 then out[#out + 1] = "{}"
+    else
+      local keys = {}
+      for k in pairs(v) do keys[#keys + 1] = tostring(k) end
+      table.sort(keys)
+      out[#out + 1] = "{"
+      for i, k in ipairs(keys) do
+        if i > 1 then out[#out + 1] = "," end
+        out[#out + 1] = jsonStr(k) .. ":"
+        json(v[k], out)
+      end
+      out[#out + 1] = "}"
+    end
+  else out[#out + 1] = jsonStr("<" .. t .. ">") end
+end
+ST.ARRAY = {}
+local function array(t) return setmetatable(t or {}, ST.ARRAY) end
+function ST.json(v)
+  local out = {}
+  json(v, out)
+  return table.concat(out)
+end
+
+-- ---------------------------------------------------------------- state
+
+function ST.new(host, seat)
+  return {
+    on = false, host = host or "authority", seat = seat, run = "", cfg = { cap = 2000 },
+    actions = {}, events = {}, pos = 0, nextId = 0,
+    lastWriter = {}, lastEnc = {}, extN = {},
+    frames = setmetatable({}, { __mode = "k" }), open = nil,
+    proxies = setmetatable({}, { __mode = "k" }), reals = setmetatable({}, { __mode = "k" }),
+    grain = {}, segCount = {}, truncated = {}, segment = nil,
+    stats = { slices = 0, ms = 0, maxMs = 0, actions = 0 }, names = nil,
+  }
+end
+
+local function realOf(T, v) return type(v) == "table" and T.reals[v] or v end
+
+local function sidOf(tbl, key, owner) return tbl .. "\0" .. tostring(key) .. "\0" .. tostring(owner or "") end
+
+-- partition info of an item (SeatState.classify, the same rule as tests/lib/rw_trace.lua)
+local function classify(item, segment)
+  if item.kind == "effect" then
+    if item.table:match("^Hero%.") then item.part, item.reach = "personal", "personal"
+    else item.part, item.merge, item.reach = "world", "exclusive", segment and ("map:" .. segment) or "global" end
+    return item
+  end
+  local key = item.key ~= "*" and item.key or nil
+  local part, merge, row = classifyRow(item.table, key)
+  if not part then part, merge, row = classifyRow(item.table:match("^(%a+%.[%w_]+)") or item.table, nil) end
+  if part == "derived" then item.part, item.of = "derived", merge
+  else item.part, item.merge = part or "world", merge end
+  local home = part == "derived" and merge or item.part
+  if home == "world" and not item.merge and item.part ~= "derived" then item.merge = "exclusive" end
+  item.reach = row and reachOf(row) or "global"
+  if home == "personal" then item.reach = "personal" end
+  if item.reach == "display" then item.layer, item.reach = "display", "personal" end
+  return item
+end
+
+local function ref(T, a) return T.host .. "#" .. a.id end
+
+-- The version a key has now: its last traced writer, or ext:<n> when the
+-- value (cur, encoded) is not what that writer left.
+local function versionOf(T, sid, cur)
+  local last = T.lastEnc[sid]
+  if cur ~= nil then
+    if last == nil then T.lastEnc[sid] = cur
+    elseif last ~= cur then
+      local n = (T.extN[sid] or 0) + 1
+      T.extN[sid] = n
+      T.lastWriter[sid] = "ext:" .. n
+      T.lastEnc[sid] = cur
+    end
+  end
+  return T.lastWriter[sid] or "init"
+end
+
+local function recording(T)
+  local f = T.open
+  return f ~= nil and not f.a.skip and coroutine.running() == f.co and f
+end
+
+local function readItem(T, f, tbl, key, cur, extra)
+  local a = f.a
+  local owner = extra and extra.owner
+  local kind = extra and extra.kind
+  if kind == nil then
+    local part = classify({ table = tbl, key = key }).part
+    if part == "personal" or part == "derived" then owner = a.owner end
+  end
+  local sid = sidOf(tbl, key, owner)
+  if a.reads[sid] or a.writes[sid] then return end
+  local saw
+  if extra and extra.pos then saw = "pos:" .. T.pos else saw = versionOf(T, sid, cur) end
+  local item = classify({ table = tbl, key = tostring(key), kind = kind, owner = owner, saw = saw }, a.segment)
+  if item.part == "personal" or item.part == "derived" then item.owner = owner end
+  a.reads[sid] = item
+  a.order[#a.order + 1] = item
+end
+
+local function writeItem(T, f, tbl, key, oldEnc, newEnc, old, new, extra)
+  local a = f.a
+  local owner = extra and extra.owner
+  local kind = extra and extra.kind
+  if kind == nil then
+    local part = classify({ table = tbl, key = tostring(key) }).part
+    if part == "personal" or part == "derived" then owner = a.owner end
+  end
+  local sid = sidOf(tbl, key, owner)
+  local item = a.writes[sid]
+  if not item then
+    item = classify({ table = tbl, key = tostring(key), kind = kind, owner = owner, base = versionOf(T, sid, oldEnc), old = old }, a.segment)
+    if item.part == "personal" or item.part == "derived" then item.owner = owner end
+    a.writes[sid] = item
+    a.order[#a.order + 1] = item
+  end
+  item.new = new
+  f.wrote = true
+  f.written[#f.written + 1] = item
+  T.lastWriter[sid] = ref(T, a)
+  T.lastEnc[sid] = newEnc
+end
+
+-- ---------------------------------------------------------------- proxies
+
+-- A first-level table is traced key by key unless it is an array (a list
+-- retail table.inserts into: Lua 5.2's table functions are raw, so a list is
+-- never proxied) or a unit or the room. An empty table is diffed key by key
+-- but not proxied (it could become a list): a read of it is a whole-table read.
+local function keyGrain(v) return rawget(v, 1) == nil end
+local function proxiable(v) return rawget(v, 1) == nil and next(v) ~= nil end
+
+-- The snapshot of top-level key `top` of root `root` (first touch in the slice).
+local function touch(T, f, rootName, real, k)
+  local tbl = rootName .. "." .. tostring(k)
+  local snap = f.touched[tbl]
+  if snap then return snap, tbl end
+  local v = real[k]
+  if rootName == "CurrentRun" and k == "Hero" then return nil, tbl end
+  snap = { root = real, key = k, value = v }
+  if type(v) == "table" then
+    local grain = T.grain[tbl]
+    if grain == nil then
+      local unit = type(rawget(v, "ObjectId")) == "number"
+      grain = (not unit and not (rootName == "CurrentRun" and k == "CurrentRoom") and keyGrain(v)) and "key" or "*"
+      T.grain[tbl] = grain
+    end
+    snap.grain = grain
+    if grain == "key" then
+      snap.enc, snap.sum = {}, {}
+      for ek, ev in next, v do snap.enc[ek] = encode(ev); snap.sum[ek] = summary(ev) end
+    else
+      snap.enc, snap.sum = encode(v), summary(v)
+    end
+  else
+    snap.grain = "scalar"
+    snap.enc, snap.sum = encode(v), summary(v)
+  end
+  f.touched[tbl] = snap
+  f.touchOrder[#f.touchOrder + 1] = tbl
+  -- every later slice of the action copies it too: the action may keep a
+  -- reference across its waits (a local, a table argument)
+  local pins = f.a.pins
+  if not pins[tbl] then pins[tbl] = true; pins[#pins + 1] = { rootName, real, k } end
+  return snap, tbl
+end
+
+local proxyOf
+
+local function firstLevel(T, real, tbl)
+  local p = T.proxies[real]
+  if p then return p end
+  p = setmetatable({}, {
+    __index = function(_, k)
+      local v = real[k]
+      local f = recording(T)
+      if f then
+        local snap = f.touched[tbl]
+        readItem(T, f, tbl, k, snap and snap.value == real and snap.enc[k] or encode(v))
+      end
+      return v
+    end,
+    __newindex = function(_, k, v)
+      local f = recording(T)
+      v = realOf(T, v)
+      if f and not (f.touched[tbl] and f.touched[tbl].value == real) then
+        -- a proxy kept from an earlier slice: no first-touch copy, record the write itself
+        local old = real[k]
+        real[k] = v
+        local oe, ne = encode(old), encode(v)
+        if oe ~= ne then writeItem(T, f, tbl, k, oe, ne, summary(old), summary(v)) end
+        return
+      end
+      real[k] = v
+    end,
+    __pairs = function()
+      local f = recording(T)
+      if f then readItem(T, f, tbl, "*", nil, { pos = true }) end
+      return next, real, nil
+    end,
+    __ipairs = function() return ipairs(real) end,
+    __len = function() return #real end,
+  })
+  T.proxies[real], T.reals[p] = p, real
+  return p
+end
+
+proxyOf = function(T, real, rootName)
+  local p = T.proxies[real]
+  if p then return p end
+  p = setmetatable({}, {
+    __index = function(_, k)
+      local f = recording(T)
+      local v = real[k]
+      if not f then return v end
+      local snap, tbl = touch(T, f, rootName, real, k)
+      if not snap then return v end -- CurrentRun.Hero: the unit's effects are their own proxies
+      if snap.grain == "key" and type(v) == "table" and snap.value == v then
+        if proxiable(v) then return firstLevel(T, v, tbl) end
+        readItem(T, f, tbl, "*", nil, { pos = true })
+        return v
+      end
+      readItem(T, f, tbl, "*", snap.value == v and snap.enc or encode(v))
+      return v
+    end,
+    __newindex = function(_, k, v)
+      local f = recording(T)
+      if f then touch(T, f, rootName, real, k) end
+      real[k] = realOf(T, v)
+    end,
+    __pairs = function()
+      local f = recording(T)
+      if f then f.a.partial.iterRoot = true end
+      return next, real, nil
+    end,
+    __len = function() return #real end,
+  })
+  T.proxies[real], T.reals[p] = p, real
+  return p
+end
+
+-- ActiveEffects of a unit: key-level reads and writes (effect keys).
+local function effectProxy(T, real, tbl, owner)
+  local p = setmetatable({}, {
+    __index = function(_, k)
+      local v = real[k]
+      local f = recording(T)
+      if f then readItem(T, f, tbl, k, encode(v), { kind = "effect", owner = owner }) end
+      return v
+    end,
+    __newindex = function(_, k, v)
+      local f = recording(T)
+      local old = real[k]
+      v = realOf(T, v)
+      real[k] = v
+      if f then
+        local oe, ne = encode(old), encode(v)
+        if oe ~= ne then writeItem(T, f, tbl, k, oe, ne, summary(old), summary(v), { kind = "effect", owner = owner }) end
+      end
+    end,
+    __pairs = function()
+      local f = recording(T)
+      if f then readItem(T, f, tbl, "*", nil, { kind = "effect", owner = owner, pos = true }) end
+      return next, real, nil
+    end,
+    __len = function() return #real end,
+  })
+  T.reals[p] = real
+  return p
+end
+
+-- ---------------------------------------------------------------- slices
+
+local function units(T)
+  local g, out = rom.game, {}
+  local s = T.game and T.game.seatContext
+  if s then
+    if type(s.stock) == "table" then out[#out + 1] = { s.stock, "Hero.ActiveEffects", s.stockSeat } end
+    for hero, seat in pairs(s.seatOf or {}) do
+      if hero ~= s.stock then out[#out + 1] = { hero, "Hero.ActiveEffects", seat } end
+    end
+  end
+  for id, unit in pairs(type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}) do
+    if type(unit) == "table" then
+      out[#out + 1] = { unit, ("Unit.%s#%s.ActiveEffects"):format(tostring(rawget(unit, "Name")), tostring(id)), nil }
+    end
+  end
+  return out
+end
+
+local function install(T)
+  local g = rom.game
+  T.saved = { GameState = g.GameState, CurrentRun = g.CurrentRun, next = rawget(g, "next") }
+  if type(g.GameState) == "table" then g.GameState = proxyOf(T, g.GameState, "GameState") end
+  if type(g.CurrentRun) == "table" then g.CurrentRun = proxyOf(T, g.CurrentRun, "CurrentRun") end
+  local rawNext = next
+  g.next = function(t, k)
+    local real = T.reals[t]
+    if not real then return rawNext(t, k) end
+    if k == nil then
+      local mt = getmetatable(t)
+      if mt and mt.__pairs then mt.__pairs() end
+    end
+    return rawNext(real, k)
+  end
+end
+
+local function uninstall(T)
+  local g, saved = rom.game, T.saved
+  if not saved then return end
+  if T.reals[g.GameState] then g.GameState = saved.GameState end
+  if T.reals[g.CurrentRun] then g.CurrentRun = saved.CurrentRun end
+  g.next = saved.next
+  T.saved = nil
+end
+
+local function openSlice(T, f)
+  assert(T.open == nil, "serialtrace: a slice is already open")
+  f.t0 = os.clock()
+  f.touched, f.touchOrder, f.written, f.wrote, f.swapped = {}, {}, {}, false, {}
+  T.open = f
+  if f.a.skip then return end
+  install(T)
+  for _, u in ipairs(units(T)) do
+    local unit, tbl, owner = u[1], u[2], u[3]
+    local ae = rawget(unit, "ActiveEffects")
+    if type(ae) == "table" and not T.reals[ae] then
+      local p = effectProxy(T, ae, tbl, owner)
+      rawset(unit, "ActiveEffects", p)
+      f.swapped[#f.swapped + 1] = { unit, p, ae }
+    end
+  end
+  local pins = f.a.pins
+  for i = 1, #pins do touch(T, f, pins[i][1], pins[i][2], pins[i][3]) end
+end
+
+local function closeSlice(T, f)
+  if T.open ~= f then return end
+  T.open = nil
+  if f.a.skip then return end
+  for _, sw in ipairs(f.swapped) do
+    if rawget(sw[1], "ActiveEffects") == sw[2] then rawset(sw[1], "ActiveEffects", sw[3]) end
+  end
+  uninstall(T)
+  -- writes: the touched keys, compared with their first-touch copies
+  for _, tbl in ipairs(f.touchOrder) do
+    local snap = f.touched[tbl]
+    local now = snap.root[snap.key]
+    if snap.grain == "key" then
+      local seen, nilEnc = {}, encode(nil)
+      if type(now) == "table" then
+        for k, v in next, now do
+          seen[k] = true
+          local e, oe = encode(v), snap.enc[k] or nilEnc
+          if oe ~= e then writeItem(T, f, tbl, k, oe, e, snap.sum[k], summary(v)) end
+        end
+      end
+      for k, oe in pairs(snap.enc) do
+        if not seen[k] then writeItem(T, f, tbl, k, oe, nilEnc, snap.sum[k], nil) end
+      end
+    else
+      local e = encode(now)
+      local oe = type(snap.enc) == "string" and snap.enc or encode(snap.value)
+      if e ~= oe then writeItem(T, f, tbl, "*", oe, e, type(snap.enc) == "string" and snap.sum or summary(snap.value), summary(now)) end
+    end
+  end
+  if f.lateTouch then f.a.partial.args = true end
+  if f.wrote then
+    T.pos = T.pos + 1
+    for _, item in ipairs(f.written) do item.pos = item.pos or T.pos end
+    f.a.pos = T.pos
+  end
+  local ms = (os.clock() - f.t0) * 1000
+  local st = T.stats
+  st.slices, st.ms = st.slices + 1, st.ms + ms
+  if ms > st.maxMs then st.maxMs = ms end
+end
+
+-- ---------------------------------------------------------------- actions
+
+local function nameOf(T, fn)
+  if not T.names then
+    local g, names = rom.game, {}
+    for k, v in pairs(g) do if type(v) == "function" and type(k) == "string" then names[v] = k end end
+    local reg = T.game and T.game.Hooks and T.game:Hooks()
+    if reg then
+      for k in pairs(names) do
+        local name = names[k]
+        local orig = Hooks.original(reg, g, name)
+        if orig and not names[orig] then names[orig] = name end
+      end
+    end
+    T.names = names
+  end
+  local n = T.names[fn]
+  if n then return n end
+  local info = debug.getinfo(fn, "S")
+  return info and ((info.short_src or "?"):match("([^/\\]+)$") or "?") .. ":" .. tostring(info.linedefined) or "?"
+end
+
+local function roomName()
+  local run = rom.game.CurrentRun
+  local room = type(run) == "table" and run.CurrentRoom
+  return type(room) == "table" and room.Name or "none"
+end
+
+-- Index of the entries of GameState/CurrentRun (two levels), for table arguments.
+local function argIndex(T)
+  local g, idx = rom.game, {}
+  for _, rootName in ipairs({ "GameState", "CurrentRun" }) do
+    local root = realOf(T, g[rootName])
+    if type(root) == "table" then
+      for k, v in next, root do
+        if type(v) == "table" and not (rootName == "CurrentRun" and k == "Hero") then
+          idx[v] = { rootName, k, nil, root }
+          if type(rawget(v, "ObjectId")) ~= "number" then
+            for k2, v2 in next, v do if type(v2) == "table" then idx[v2] = idx[v2] or { rootName, k, k2, root } end end
+          end
+        end
+      end
+    end
+  end
+  return idx
+end
+
+local function scanArgs(T, f, args, n)
+  local idx
+  local s = T.game and T.game.seatContext
+  for i = 1, n do
+    local v = realOf(T, args[i])
+    if type(v) == "table" then
+      local id = rawget(v, "ObjectId")
+      if type(id) == "number" then
+        local own = s and (s.seatOf and s.seatOf[v] or (v == s.stock and s.stockSeat))
+        if own ~= f.a.seat then f.a.partial.unit = true end
+      else
+        idx = idx or argIndex(T)
+        local at = idx[v]
+        if at then
+          local rootName, k, k2, root = at[1], at[2], at[3], at[4]
+          local snap, tbl = touch(T, f, rootName, root, k)
+          if snap and snap.grain == "key" and k2 ~= nil then readItem(T, f, tbl, k2, snap.enc[k2] or encode(nil))
+          elseif snap and snap.grain == "key" then readItem(T, f, tbl, "*", nil, { pos = true })
+          elseif snap then readItem(T, f, tbl, "*", snap.enc) end
+        elseif next(v) ~= nil then
+          f.a.partial.args = true
+        end
+      end
+    end
+  end
+end
+
+local function beginAction(T, fn, seat, where)
+  local seg = roomName()
+  if T.segment ~= seg then
+    if T.segment ~= nil then
+      T.events[#T.events + 1] = { ev = "barrier", name = "RoomEnd:" .. T.segment, label = "换房（房间结束同步点）",
+        desc = ("权威换房：%s → %s（D067 战斗房结束是同步点）"):format(T.segment, seg), segments = array({ T.segment, seg }), pos = T.pos }
+    end
+    T.segment = seg
+  end
+  T.nextId = T.nextId + 1
+  local name = nameOf(T, fn)
+  local a = { id = T.nextId, name = name, seat = seat, segment = seg, where = where, reads = {}, writes = {}, order = {}, partial = {},
+    pins = {} }
+  local cfg = T.cfg
+  if (cfg.include and not name:match(cfg.include)) or (cfg.exclude and name:match(cfg.exclude)) then
+    a.skip = true
+  elseif (T.segCount[seg] or 0) >= cfg.cap then
+    a.skip = true
+    T.truncated[seg] = (T.truncated[seg] or 0) + 1
+  else
+    T.segCount[seg] = (T.segCount[seg] or 0) + 1
+    T.actions[#T.actions + 1] = a
+    T.stats.actions = T.stats.actions + 1
+  end
+  return a
+end
+
+-- The seat whose personal partition GameState holds now (inside the action's context).
+local function personalOwner(T, seat)
+  local s = T.game and T.game.seatContext
+  local P = s and s.personal
+  if P and P.attached then return P.owner end
+  return seat
+end
+
+local function pushFrame(T, f)
+  local stack = T.frames[f.co]
+  if not stack then stack = {}; T.frames[f.co] = stack end
+  stack[#stack + 1] = f
+end
+local function popFrame(T, f)
+  local stack = T.frames[f.co]
+  if stack and stack[#stack] == f then stack[#stack] = nil end
+  if stack and #stack == 0 then T.frames[f.co] = nil end
+end
+
+local function runAction(T, a, fn, ...)
+  local f = { a = a, co = coroutine.running() }
+  pushFrame(T, f)
+  if a.owner == nil then a.owner = personalOwner(T, a.seat) end
+  openSlice(T, f)
+  if not a.skip then
+    local n = select("#", ...)
+    local ok, err = pcall(scanArgs, T, f, { ... }, n)
+    if not ok then a.partial.scan = tostring(err) end
+  end
+  local results = table.pack(pcall(fn, ...))
+  closeSlice(T, f)
+  popFrame(T, f)
+  if not results[1] then error(results[2], 0) end
+  return table.unpack(results, 2, results.n)
+end
+
+-- ---------------------------------------------------------------- hooks
+
+local function isThread(T, f)
+  local g = rom.game
+  if f == g.thread then return true end
+  local reg = T.game and T.game:Hooks()
+  return reg ~= nil and f == Hooks.original(reg, g, "thread")
+end
+
+local function scopedHook(T, orig)
+  return function(s, run, hero, f, ...)
+    if not T.on then return orig(s, run, hero, f, ...) end
+    run, hero = realOf(T, run), realOf(T, hero)
+    local outer = T.open
+    if outer then closeSlice(T, outer) end
+    local seat = s and s.seatOf and (s.seatOf[hero] or (hero == s.stock and s.stockSeat)) or nil
+    local info = debug.getinfo(2, "Sl")
+    local where = info and (((info.short_src or "?"):match("([^/\\]+)$") or "?") .. ":" .. tostring(info.currentline)) or ""
+    local results
+    if isThread(T, f) and type((...)) == "function" then
+      local fn = (...)
+      local a = beginAction(T, fn, seat, where)
+      local wrapped = function(...) return runAction(T, a, fn, ...) end
+      results = table.pack(pcall(orig, s, run, hero, f, wrapped, select(2, ...)))
+    else
+      local a = beginAction(T, f, seat, where)
+      results = table.pack(pcall(orig, s, run, hero, function(...) return runAction(T, a, f, ...) end, ...))
+    end
+    if outer then openSlice(T, outer) end
+    if not results[1] then error(results[2], 0) end
+    return table.unpack(results, 2, results.n)
+  end
+end
+
+local function waitHook(T)
+  return function(nextFn, ...)
+    local f = T.open
+    if not (T.on and f and f.co == coroutine.running()) then return nextFn(...) end
+    closeSlice(T, f)
+    local results = table.pack(nextFn(...))
+    openSlice(T, f)
+    return table.unpack(results, 1, results.n)
+  end
+end
+
+local function threadHook(T)
+  return function(nextFn, fn, ...)
+    local parent = T.open
+    if not (T.on and parent and parent.co == coroutine.running()) or type(fn) ~= "function" then return nextFn(fn, ...) end
+    local a = parent.a
+    closeSlice(T, parent)
+    local child = function(...)
+      local f = { a = a, co = coroutine.running() }
+      pushFrame(T, f)
+      openSlice(T, f)
+      local results = table.pack(pcall(fn, ...))
+      closeSlice(T, f)
+      popFrame(T, f)
+      if not results[1] then error(results[2], 0) end
+      return table.unpack(results, 2, results.n)
+    end
+    local results = table.pack(pcall(nextFn, child, ...))
+    openSlice(T, parent)
+    if not results[1] then error(results[2], 0) end
+    return table.unpack(results, 2, results.n)
+  end
+end
+
+-- H2T's own bookkeeping modules compare g.GameState / g.CurrentRun by identity
+-- (Personal.attach, the field switch) and walk tables with raw next: while one
+-- of their functions runs inside an action the slice is paused (closed and
+-- reopened), so they always see the real tables. Their writes are H2T's, not
+-- the action's retail writes.
+local PAUSED = { { "SeatState", SeatState }, { "Personal", Personal }, { "Fields", Fields }, { "SeatContext", SeatContext } }
+local function pauseModules(T)
+  T.pausedFns = {}
+  for _, m in ipairs(PAUSED) do
+    local module = m[2]
+    for name, fn in pairs(module) do
+      if type(fn) == "function" and not (module == SeatContext and name == "scoped") then
+        T.pausedFns[#T.pausedFns + 1] = { module, name, fn }
+        module[name] = function(...)
+          local f = T.open
+          if not (f and f.co == coroutine.running()) then return fn(...) end
+          closeSlice(T, f)
+          local results = table.pack(pcall(fn, ...))
+          openSlice(T, f)
+          if not results[1] then error(results[2], 0) end
+          return table.unpack(results, 2, results.n)
+        end
+      end
+    end
+  end
+end
+local function unpauseModules(T)
+  for _, e in ipairs(T.pausedFns or {}) do e[1][e[2]] = e[3] end
+  T.pausedFns = nil
+end
+
+local function hookAll(T)
+  local game, g = T.game, rom.game
+  local reg = game:Hooks()
+  Hooks.sync(reg, g, OWNER, {
+    { "wait", waitHook(T), 1 }, { "waitUnmodified", waitHook(T), 1 }, { "waitUntil", waitHook(T), 1 },
+    { "thread", threadHook(T), 1 },
+  })
+  if not T.scopedOrig then
+    T.scopedOrig = SeatContext.scoped
+    T.scopedModule = SeatContext
+    SeatContext.scoped = scopedHook(T, T.scopedOrig)
+  end
+  pauseModules(T)
+end
+
+local function unhookAll(T)
+  local game, g = T.game, rom.game
+  Hooks.sync(game:Hooks(), g, OWNER, {})
+  unpauseModules(T)
+  if T.scopedOrig then
+    T.scopedModule.scoped = T.scopedOrig
+    T.scopedOrig, T.scopedModule = nil, nil
+  end
+  if T.open then closeSlice(T, T.open) end
+  uninstall(T)
+end
+
+-- fault personal: the seat context's personal swap off (test-only deliberate violation)
+local function setPersonalFault(T, on)
+  if on and not T.personalOrig then
+    T.personalOrig = Personal.switch
+    Personal.switch = function() end
+  elseif not on and T.personalOrig then
+    Personal.switch = T.personalOrig
+    T.personalOrig = nil
+  end
+end
+
+-- ---------------------------------------------------------------- document
+
+function ST.document(T)
+  local doc = { format = ST.FORMAT, version = 1, host = T.host, seat = T.seat, run = T.run,
+    source = ("serialtrace %s run=%s"):format(T.host, T.run), actions = array(), events = array(),
+    truncated = T.truncated, stats = T.stats, cap = T.cfg.cap }
+  for _, a in ipairs(T.actions) do
+    local reads, writes = array(), array()
+    for _, item in ipairs(a.order) do
+      local out = { table = item.table, key = item.key, part = item.part, merge = item.merge, reach = item.reach,
+        layer = item.layer, kind = item.kind, owner = item.owner, pos = item.pos }
+      if a.reads[sidOf(item.table, item.key, item.owner)] == item then
+        out.saw = item.saw
+        reads[#reads + 1] = out
+      else
+        out.base, out.old, out.new = item.base, item.old, item.new
+        writes[#writes + 1] = out
+      end
+    end
+    local partial = array()
+    for k in pairs(a.partial) do partial[#partial + 1] = k end
+    table.sort(partial)
+    doc.actions[#doc.actions + 1] = { id = a.id, seq = a.id, name = a.name, seat = a.seat, segment = a.segment,
+      where = a.where, pos = a.pos, owner = a.owner, partial = partial, reads = reads, writes = writes }
+  end
+  for _, e in ipairs(T.events) do doc.events[#doc.events + 1] = e end
+  return doc
+end
+
+function ST.statusLine(T)
+  local tr = 0
+  for _, n in pairs(T.truncated) do tr = tr + n end
+  return ("serialtrace on=%s host=%s run=%s actions=%d pos=%d slices=%d ms=%.1f maxMs=%.2f truncated=%d segment=%s personalFault=%s open=%s"):format(
+    tostring(T.on), T.host, T.run, #T.actions, T.pos, T.stats.slices, T.stats.ms, T.stats.maxMs, tr,
+    tostring(T.segment), tostring(T.personalOrig ~= nil), tostring(T.open ~= nil))
+end
+
+-- ---------------------------------------------------------------- console
+
+function ST.methods:SerialTrace()
+  self.serialTrace = self.serialTrace or ST.new("authority")
+  self.serialTrace.game = self
+  return self.serialTrace
+end
+
+local function request(words)
+  local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
+  local out = {}
+  for i = 1, req and #words - 1 or #words do out[i] = words[i] end
+  return out, req and (" req=" .. req) or ""
+end
+
+function ST.console(console, words, handlers)
+  local tail
+  words, tail = request(words)
+  local game = handlers.game
+  if not Session.isAuthority(console.session) or not game then return "ERR serialtrace requires local authority" .. tail end
+  local T = game:SerialTrace()
+  local verb = words[2] or "status"
+  if verb == "on" then
+    local fresh = ST.new("authority")
+    fresh.game = game
+    for i = 3, #words do
+      local k, v = words[i]:match("^(%a+)=(.+)$")
+      if k == "cap" and tonumber(v) then fresh.cfg.cap = tonumber(v)
+      elseif k == "include" then fresh.cfg.include = v
+      elseif k == "exclude" then fresh.cfg.exclude = v
+      elseif k == "run" then fresh.run = v
+      else return "ERR usage: serialtrace on [run=<label>] [cap=<n>] [include=<pattern>] [exclude=<pattern>]" .. tail end
+    end
+    if T.on then unhookAll(T) end
+    fresh.personalOrig = T.personalOrig
+    game.serialTrace = fresh
+    fresh.on = true
+    hookAll(fresh)
+    return "OK " .. ST.statusLine(fresh) .. tail
+  elseif verb == "off" then
+    if T.on then unhookAll(T) end
+    T.on = false
+    return "OK " .. ST.statusLine(T) .. tail
+  elseif verb == "status" then
+    return "OK " .. ST.statusLine(T) .. tail
+  elseif verb == "dump" then
+    local path = words[3] or ((os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\serialtrace-authority.json")
+    local file, err = io.open(path, "w")
+    if not file then return "ERR serialtrace dump: " .. tostring(err) .. tail end
+    file:write(ST.json(ST.document(T)), "\n")
+    file:close()
+    return ("OK serialtrace dump path=%s actions=%d %s%s"):format(path, #T.actions, ST.statusLine(T), tail)
+  elseif verb == "fault" and words[3] == "personal" and (words[4] == "on" or words[4] == "off") then
+    setPersonalFault(T, words[4] == "on")
+    return "OK " .. ST.statusLine(T) .. tail
+  end
+  return "ERR usage: serialtrace on [run=..] [cap=..] [include=..] [exclude=..] | off | status | dump [<file>] | fault personal on|off" .. tail
+end
+
+return ST

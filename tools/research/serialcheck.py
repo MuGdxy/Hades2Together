@@ -53,6 +53,12 @@ COMMUTATIVE = ("sum", "union", "max", "once")
 AUTHORITY = "authority"
 INIT = "init"
 KIND_LABEL = sg.VIOLATION_KINDS
+PARTIAL_LABEL = {
+    "args": "经参数或早先取得的引用访问了追踪不到的表",
+    "unit": "读写了其他单位（非本席英雄）的 ActiveEffects 以外字段",
+    "iterRoot": "遍历了 GameState/CurrentRun 顶层",
+    "scan": "参数扫描出错",
+}
 
 
 class TraceError(ValueError):
@@ -81,12 +87,12 @@ def load_traces(paths: list[Path]) -> list[dict]:
 class Item:
     """One read or write of an action at the partition's table+key grain."""
     __slots__ = ("op", "table", "key", "part", "merge", "reach", "layer", "kind", "owner", "ref",
-                 "old", "new", "uncommitted", "action", "sid")
+                 "old", "new", "uncommitted", "action", "sid", "pos")
 
 
 class Action:
     __slots__ = ("gid", "host", "id", "seq", "name", "label", "seat", "segment", "room", "declared", "where",
-                 "pos", "commit_pos", "checked", "barrier", "reads", "writes", "result", "node")
+                 "pos", "commit_pos", "checked", "barrier", "reads", "writes", "result", "node", "partial")
 
 
 def item_info(partition: dict, it: dict) -> dict:
@@ -141,6 +147,7 @@ def load_actions(docs: list[dict], partition: dict) -> tuple[list[Action], dict]
             a.checked = bool(raw.get("checked"))
             a.barrier = raw.get("barrier")
             a.result = raw.get("result") or "ok"
+            a.partial = sorted(raw.get("partial") or [])
             commit = raw.get("commit")
             if host != AUTHORITY and commit is not None:
                 a.commit_pos = commit  # resolved below (a position, or "ver:<seat>:<v>")
@@ -155,6 +162,7 @@ def load_actions(docs: list[dict], partition: dict) -> tuple[list[Action], dict]
                     it.ref = r.get("saw" if op == "read" else "base", INIT)
                     it.old, it.new = r.get("old"), r.get("new")
                     it.uncommitted = bool(r.get("uncommitted"))
+                    it.pos = r.get("pos")
                     it.action = a
                     it.sid = state_key(it)
                     (a.reads if op == "read" else a.writes).append(it)
@@ -182,17 +190,24 @@ class Versions:
       "<host>#<id>"     the write of that action
       "pos:<P>"         the authority's state at commit position P
       "ver:<seat>:<v>"  version v the authority streamed to that seat (its
-                        publish event names the position)"""
+                        publish event names the position)
+      "ext:<n>"         a value no traced action wrote (untraced code changed
+                        it): a version without a writer
+    A whole-table read (key "*") of a table traced key by key reads every
+    key of it at the position it names."""
 
     def __init__(self, actions: list[Action], ctx: dict):
         self.ctx = ctx
         self.writes_of: dict[tuple[str, str], Item] = {}   # (gid, sid) -> write
         self.chain: dict[str, list[tuple[int, Item]]] = defaultdict(list)  # authority writes by pos
+        self.sids_of_table: dict[str, set] = defaultdict(set)
         for a in actions:
             for w in a.writes:
                 self.writes_of[(a.gid, w.sid)] = w
-                if a.host == AUTHORITY and a.pos is not None:
-                    self.chain[w.sid].append((a.pos, w))
+                self.sids_of_table[w.table].add(w.sid)
+                p = w.pos if w.pos is not None else a.pos
+                if a.host == AUTHORITY and p is not None:
+                    self.chain[w.sid].append((p, w))
         for lst in self.chain.values():
             lst.sort(key=lambda pw: pw[0])
         self.children: dict[object, list[Item]] = defaultdict(list)
@@ -225,6 +240,8 @@ class Versions:
         s = str(ref) if ref is not None else INIT
         if s == INIT:
             return (INIT, sid)
+        if s.startswith("ext:"):
+            return ("ext", sid, s)
         if "#" in s and not s.startswith(("pos:", "ver:")):
             w = self.writes_of.get((s, sid))
             if w is None:
@@ -256,6 +273,17 @@ def writer(v) -> Action | None:
     return v.action if isinstance(v, Item) else None
 
 
+def read_versions(V: Versions, r: Item) -> list[tuple[str, object]]:
+    """(sid, version) pairs a read saw: one, or for a whole-table read at a
+    position every key of the table written by anyone."""
+    out = [(r.sid, V.version(r.ref, r.sid))]
+    if r.key == "*" and str(r.ref).startswith(("pos:", "ver:")):
+        for sid in sorted(V.sids_of_table.get(r.table, ())):
+            if sid != r.sid and (r.part not in ("personal", "derived") or sid.endswith(f"@{r.owner}")):
+                out.append((sid, V.version(r.ref, sid)))
+    return out
+
+
 # ---------------------------------------------------------------- checks
 
 def precedence(actions: list[Action], V: Versions) -> dict[tuple[str, str], list[dict]]:
@@ -272,12 +300,12 @@ def precedence(actions: list[Action], V: Versions) -> dict[tuple[str, str], list
         for r in a.reads:
             if r.layer == "display" or r.sid in blind:
                 continue  # display data is not correctness; a commutative increment reads its own key
-            seen = V.version(r.ref, r.sid)
-            w0 = writer(seen)
-            if w0 is not None:
-                add(w0, a, "wr", r, f"{a.name} 读到 {w0.name} 写的版本")
-            for w in V.descendants(seen):
-                add(a, w.action, "rw", r, f"{a.name} 读的是 {w.action.name} 写之前的版本")
+            for _, seen in read_versions(V, r):
+                w0 = writer(seen)
+                if w0 is not None:
+                    add(w0, a, "wr", r, f"{a.name} 读到 {w0.name} 写的版本")
+                for w in V.descendants(seen):
+                    add(a, w.action, "rw", r, f"{a.name} 读的是 {w.action.name} 写之前的版本")
         for w in a.writes:
             if w.layer == "display":
                 continue
@@ -416,8 +444,9 @@ class Checker:
             for u, v in zip(cyc, cyc[1:] + cyc[:1]):
                 for e in edges[(u, v)][:2]:
                     a, b = by[u], by[v]
-                    it = next((x for x in (a.reads + a.writes) if x.sid == e["sid"]), None)
-                    jt = next((x for x in (b.reads + b.writes) if x.sid == e["sid"]), None)
+                    ua, vb = {"wr": ("writes", "reads"), "rw": ("reads", "writes"), "ww": ("writes", "writes")}[e["type"]]
+                    it = next((x for x in getattr(a, ua) if x.sid == e["sid"]), None)
+                    jt = next((x for x in getattr(b, vb) if x.sid == e["sid"]), None)
                     if it is not None:
                         trace.append(self.step(a, it.op, it, f"{e['type']}：{e['why']}"))
                         items.append(it)
@@ -431,6 +460,10 @@ class Checker:
 
     def check_bounds(self):
         for a in self.actions:
+            for r in a.reads:  # D073: the read set lies within reach too
+                if r.layer != "display" and r.reach.startswith("map:") and a.segment and r.reach[4:] != a.segment:
+                    why = f"读了 {r.table}.{r.key}，它只在 {r.reach[4:]} 可达，行为却在 {a.segment}（D073）"
+                    self.add("out_of_bounds_write", [a], [r], f"越界访问：{why}。", [self.step(a, "read", r, why)])
             for w in a.writes:
                 if w.layer == "display":
                     continue
@@ -461,8 +494,7 @@ class Checker:
             for r in a.reads:
                 if r.kind != "effect" or r.layer == "display":
                     continue
-                seen = self.V.version(r.ref, r.sid)
-                for w in self.V.descendants(seen):
+                for w in (x for _, seen in read_versions(self.V, r) for x in self.V.descendants(seen)):
                     b = w.action
                     if b is a or b.seat == a.seat or b.commit_pos is None or b.commit_pos >= a.commit_pos:
                         continue
@@ -560,11 +592,16 @@ def graph_trace(checker: Checker, run: str, source: str, coarse: int, label: str
         hosts = sorted({a.host for a in acts})
         positions = [a.pos for a in acts if a.pos is not None]
         nviol = sum(1 for v in checker.violations if any(x.node == a0.node for x in v["acts"]))
+        partial = sorted({p for a in acts for p in a.partial})
+        npartial = sum(1 for a in acts if a.partial)
         desc = (f"运行时轨迹（{run}{'：' + label if label else ''}）：席 {seat if seat is not None else '—'} 在 "
                 f"{', '.join(hosts)} 上执行 {len(acts)} 次"
                 + (f"，权威提交位置 {min(positions)}–{max(positions)}" if positions else "，未在权威提交")
-                + (f"，声明 {a0.declared} 类" if a0.declared else "") + "。")
+                + (f"，声明 {a0.declared} 类" if a0.declared else "") + "。"
+                + (f"读集不完整（{npartial} 次：{', '.join(PARTIAL_LABEL.get(p, p) for p in partial)}），"
+                   "盲区内的读不在冲突图里，无违例不代表这些读无冲突。" if partial else ""))
         serial = ("运行时检查（serialcheck，D076）：多版本冲突图中这些执行不在任何环上，"
+                  + ("（读集不完整，见说明）" if partial else "")
                   + ("且未发现越界写、漏屏障或未提交可见。" if not nviol else f"但涉及 {nviol} 条违例，见违例图层。")
                   + ("权威按提交位置串行执行，等价于该串行顺序。" if a0.host == AUTHORITY else
                      "本地执行，按读到的版本与提交位置排入串行顺序。"))
@@ -659,6 +696,14 @@ def report_md(run: str, docs: list[dict], checker: Checker, label: str = "") -> 
     lines.append("| --- | --- |")
     for k in ("cycle", "out_of_bounds_write", "missing_barrier", "uncommitted_visible"):
         lines.append(f"| {KIND_LABEL[k]} | {counts.get(k, 0)} |")
+    partial = [a for a in acts if a.partial]
+    lines.append("")
+    lines.append(f"读集不完整的行为（D076 盲区，不能据此断言无违例）：{len(partial)} / {len(acts)}")
+    by = defaultdict(int)
+    for a in partial:
+        by[(a.name, a.seat, ",".join(a.partial))] += 1
+    for (name, seat, why), n in sorted(by.items()):
+        lines.append(f"- {name}（席 {seat}）×{n}：{why}")
     for v in checker.violations:
         lines.append("")
         lines.append(f"- **{KIND_LABEL[v['kind']]}**：{v['desc']}")
@@ -696,7 +741,10 @@ def main(argv=None) -> int:
     ap.add_argument("--report", type=Path)
     ap.add_argument("--expect", default="", help="comma-separated violation kinds that must be found (and no other)")
     ap.add_argument("--coarse", type=int, default=12)
+    ap.add_argument("--dir", type=Path, help="the trace paths are relative to this directory")
     args = ap.parse_args(argv)
+    if args.dir:
+        args.traces = [args.dir / t for t in args.traces]
     try:
         partition = sg.load_partition(args.partition)
         docs, checker, trace_doc, vdoc = run_check(args.traces, args.run, partition, args.coarse, args.label)
