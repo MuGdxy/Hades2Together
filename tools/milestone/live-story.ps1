@@ -238,7 +238,7 @@ Section 'credits' {
 
     Note "## C2 (10.2) the scroll and the song run out: the true ending, Kill -> the Crossroads (SongDuration 306 s, the scroll's schedule)"
     $b = Baseline
-    $done = Trio @('wait', 'credits=done', '--timeout', '480') -Soft
+    $done = Trio @('wait', 'credits=done', '--timeout', '1200') -Soft
     $rowsDone = StoryRows
     $hub = Trio @('wait', 'map=Hub_Main', '--timeout', '120') -Soft
     $gh = Trio @('wait', 'guests=Hub_Main', '--timeout', '120') -Soft
@@ -251,7 +251,7 @@ Section 'credits' {
         (Check ([math]::Abs($sec - $exp) -lt 1.0) "C2 D078: the authority's scroll $sec s = the schedule $exp s (game time from data, not from drawing)"),
         (Check ([bool]$hub -and [bool]$gh) "C2 the server and both guests in Hub_Main ($($v.map); $(if ($gh) { $gh.value }))"),
         (Check ($l1 -cmatch 'local=ended' -and $l2 -cmatch 'local=ended') "C2 both windows' scroll ran to its end ($l1; $l2)")) -notcontains $false
-    Row 'C2 10.2 片尾结束' "C1 后态（滚动中）" "等原版 CreditsScrollEnded 与歌曲（trio wait credits=done，超时 480 s）" "$rowsDone；PlayedTrueEnding=$($v['CurrentRun.PlayedTrueEnding']) ReachedTrueEnding=$($v['GameState.ReachedTrueEnding']) 雕像=$($v['GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01'])；map=$($v.map)；访客1 $l1；访客2 $l2" $ok
+    Row 'C2 10.2 片尾结束' "C1 后态（滚动中）" "等原版 CreditsScrollEnded 与歌曲（trio wait credits=done，超时 1200 s，权威的游戏时间在滚动中约为墙钟的 0.58 倍）" "$rowsDone；PlayedTrueEnding=$($v['CurrentRun.PlayedTrueEnding']) ReachedTrueEnding=$($v['GameState.ReachedTrueEnding']) 雕像=$($v['GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01'])；map=$($v.map)；访客1 $l1；访客2 $l2" $ok
 }
 
 # ---- creditsprobe: the authority's scroll progress against game time and wall time (diagnosis) ----
