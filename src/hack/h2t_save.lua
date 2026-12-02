@@ -114,6 +114,9 @@ function Game:H2TSave(map)
   local allowed, why = Part.pathAllowed(f.cur)
   if not allowed then return nil, "refused " .. f.cur .. ": " .. why end
   local seq = ((self.h2tSave and self.h2tSave.seq) or 0) + 1
+  -- the same moment's digests computed the other way (live seat values, not
+  -- the export): the readback compares the two
+  local live = self:H2TSaveDigests()
   local text, digests
   -- In the retail unit's context with the save's own values in GameState and
   -- the players under the namespace (the same step as the engine save).
@@ -135,7 +138,7 @@ function Game:H2TSave(map)
   local players = 0
   for _ in pairs(digests.players) do players = players + 1 end
   self.h2tSave = { seq = seq, path = f.cur, bytes = #text, map = map, world = digests.world, players = players,
-    digests = digests, at = os.time() }
+    digests = digests, live = live, at = os.time() }
   return self.h2tSave
 end
 
@@ -186,21 +189,30 @@ function Game:H2TSaveRestoreOnce()
   local doc, from = self:H2TSaveRead()
   if not doc then self.h2tRestore = { result = "none", reason = from }; return end
   g.GameState = doc.gameState
+  -- the restored world's digest at once (retail and the session write the
+  -- world again right after: room records, joins)
+  local restoredWorld = worldDigest(g.GameState)
   local s = self:SeatContext()
   if s and s.personal then Personal.attach(s.personal, g) end -- imports the players (Personal.importSave)
-  self.h2tRestore = { result = "restored", from = from, seq = doc.seq, map = doc.map, digests = doc.digests }
+  self.h2tRestore = { result = "restored", from = from, seq = doc.seq, map = doc.map, digests = doc.digests,
+    world = restoredWorld }
 end
 
 function Game:H2TSaveLine()
   local last, r = self.h2tSave, self.h2tRestore
-  local players = {}
-  for id, d in pairs(last and last.digests and last.digests.players or {}) do players[#players + 1] = id .. ":" .. d end
-  table.sort(players)
-  return ("h2tSave saves=%d seq=%s bytes=%s map=%s world=%s players=%s error=%s restore=%s restoreFrom=%s restoreSeq=%s restoreReason=%s dir=%s"):format(
+  local function list(t)
+    local out = {}
+    for id, d in pairs(t or {}) do out[#out + 1] = id .. ":" .. d end
+    table.sort(out)
+    return #out > 0 and table.concat(out, ",") or "-"
+  end
+  return ("h2tSave saves=%d seq=%s bytes=%s map=%s world=%s players=%s liveWorld=%s livePlayers=%s error=%s restore=%s restoreFrom=%s restoreSeq=%s restoreWorld=%s restoreSavedWorld=%s restoreReason=%s dir=%s"):format(
     self.h2tSaveCount or 0, tostring(last and last.seq or "-"), tostring(last and last.bytes or "-"),
-    tostring(last and last.map or "-"), tostring(last and last.world or "-"), #players > 0 and table.concat(players, ",") or "-",
+    tostring(last and last.map or "-"), tostring(last and last.world or "-"), list(last and last.digests and last.digests.players),
+    tostring(last and last.live and last.live.world or "-"), list(last and last.live and last.live.players),
     self.h2tSaveError and self.h2tSaveError:gsub("%s", "_") or "none", tostring(r and r.result or "-"),
-    tostring(r and r.from or "-"), tostring(r and r.seq or "-"), r and r.reason and tostring(r.reason):gsub("%s", "_") or "-",
+    tostring(r and r.from or "-"), tostring(r and r.seq or "-"), tostring(r and r.world or "-"),
+    tostring(r and r.digests and r.digests.world or "-"), r and r.reason and tostring(r.reason):gsub("%s", "_") or "-",
     self:H2TSaveDir():gsub("%s", "_"))
 end
 

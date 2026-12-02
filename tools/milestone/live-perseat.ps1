@@ -253,8 +253,10 @@ try {
         $savedPlayers = @{}
         foreach ($pair in ("$($s1.players)" -split ',')) { if ($pair -cmatch '\A([^:]+):(\S+)\z') { $savedPlayers[$Matches[1]] = $Matches[2] } }
         $ok = @((Check ($s1.error -ceq 'none' -and $s1.map -ceq 'F_Combat01' -and $s1.seq -cmatch '\A\d+\z') "h2tsave write: saved at the room change (seq=$($s1.seq) map=$($s1.map) bytes=$($s1.bytes) error=$($s1.error))"),
-            (Check ($s1.world -ceq $d1.world) "h2tsave write: saved world digest = the authority's now ($($s1.world)/$($d1.world))"),
-            (Check ($savedPlayers.Count -ge 2 -and @($savedPlayers.Keys | Where-Object { $savedPlayers[$_] -cne $d1.players[$_] }).Count -eq 0) "h2tsave write: saved player digests = now ($($s1.players))"),
+            # at the save moment (the world moves on as soon as the next room loads): the file's
+            # digests = the authority's live state computed the other way (live seat values)
+            (Check ($s1.world -ceq $s1.liveWorld) "h2tsave write: the file's world digest = the authority's at the save ($($s1.world)/$($s1.liveWorld))"),
+            (Check ($savedPlayers.Count -ge 2 -and "$($s1.players)" -ceq "$($s1.livePlayers)") "h2tsave write: the file's player digests = the authority's at the save ($($s1.players) / $($s1.livePlayers))"),
             (Check ("$($s1.dir)" -cnotmatch '(?i)saved_games') "h2tsave write: the save directory is in the package ($($s1.dir))")) -notcontains $false
         Row 'h2tsave write' 'reset safe; wallets 11/22; seat 1 ZeusWeaponBoon, seat 2 ApolloWeaponBoon; WorldUpgradeToolsShop, WorldUpgradeGarden' 'trio enter F_Combat01 (stock LeaveRoom -> RequestSave)' ("$($s1.raw); digests now world=$($d1.world) players=$(($d1.players.GetEnumerator() | ForEach-Object { "$($_.Key):$($_.Value)" }) -join ',')") $ok
 
@@ -270,7 +272,7 @@ try {
         $cmp = (& python "$Repo\tools\trace\isolation.py" compare "$iso\before.json" "$iso\after.json" 2>&1 | Out-String)
         $isoCode = $LASTEXITCODE
         $ok = @((Check ($s2.restore -ceq 'restored' -and $s2.restoreSeq -ceq $s1.seq) "h2tsave restore: restored from the save (restore=$($s2.restore) from=$($s2.restoreFrom) seq=$($s2.restoreSeq), saved seq=$($s1.seq))"),
-            (Check ($d2.world -ceq $s1.world) "h2tsave restore: world digest = the save's ($($d2.world)/$($s1.world))"),
+            (Check ($s2.restoreWorld -ceq $s1.world -and $s2.restoreSavedWorld -ceq $s1.world) "h2tsave restore: the restored world's digest = the save's ($($s2.restoreWorld)/$($s1.world))"),
             (Check (@($savedPlayers.Keys | Where-Object { $savedPlayers[$_] -cne $d2.players[$_] }).Count -eq 0) "h2tsave restore: every player's digest = the save's"),
             (Check ((Amount $w2 1 'MetaCurrency') -eq 11 -and (Amount $w2 2 'MetaCurrency') -eq 22) "h2tsave restore: wallets 11 / 22"),
             (Check ($isoCode -eq 0) "isolation compare: the real save directory unchanged (exit $isoCode)")) -notcontains $false
