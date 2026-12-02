@@ -277,8 +277,10 @@ test("sync check: consistent -> ok; a corrupt personal or world key -> mismatch,
   env.rom.game = g
   env.config.hubStreamPeriod = 0
   env.config.hubCheckTicks = 10
+  env.config.hubCheckPersonal = "repair" -- the personal repair (H4 makes it the default)
   g.hubRoom, g.CurrentHubRoom = g.HubRoomData.Hub_Main, g.HubRoomData.Hub_Main
-  g.GameState.WorldUpgrades = { WorldUpgradeAltRunDoor = true } -- a world key
+  g.GameState.WorldUpgrades = { WorldUpgradeAltRunDoor = true } -- a commutative world key (once): not compared live
+  g.GameState.ShrineUpgrades = { EnemyDamageShrineUpgrade = 1 } -- an exclusive world key (the vows)
   -- The guest process: its own game table, the gate, the local mode.
   local gg = { HubRoomData = g.HubRoomData, SessionState = {}, thread = function(fn, ...) return fn(...) end,
     LoadMap = function() end, SetPlayerInvulnerable = function() end }
@@ -316,11 +318,11 @@ test("sync check: consistent -> ok; a corrupt personal or world key -> mismatch,
   for _ = 1, 20 do frame() end
   eq(c.mismatches, before, "consistent again")
   -- World key corrupted.
-  gg.GameState.WorldUpgrades.WorldUpgradeAltRunDoor = nil
+  gg.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade = 3
   for _ = 1, 30 do frame() end
   eq(c.world, 1, "world mismatch found once")
-  eq(table.concat(c.diff, ","), "W.WorldUpgrades", "the differing world key is named")
-  eq(gg.GameState.WorldUpgrades.WorldUpgradeAltRunDoor, true, "the authority's world value back")
+  eq(table.concat(c.diff, ","), "W.ShrineUpgrades", "the differing world key is named")
+  eq(gg.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade, 1, "the authority's world value back")
   eq(guest.reinstalls, 2, "second reinstall")
   local lines = {}
   HubLocal.lines(guest, gg, lines)
@@ -328,6 +330,7 @@ test("sync check: consistent -> ok; a corrupt personal or world key -> mismatch,
   local server = game:HubLocalLines()
   assert(server[#server]:match("^hubCheck seat=1 .* personal=1 world=1 "), server[#server])
   env.config.hubCheckTicks = nil
+  env.config.hubCheckPersonal = nil
 end)
 
 -- ---- presence relay (H3, D073 display data) ---------------------------------------------

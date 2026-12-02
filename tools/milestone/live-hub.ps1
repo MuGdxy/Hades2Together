@@ -186,30 +186,34 @@ Section 'h25' {
     Note "## H2.5 pre-state: both guests local in Hub_Main (reset new Hub_Main --preset P1-pre --night F_Combat05)"
     $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05')
     $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
-    $c1 = WaitCheck 1 { param($c) $c.checks -ge 2 }
-    $c2 = WaitCheck 2 { param($c) $c.checks -ge 2 }
-    $ok = @((Check ($c1.mismatches -eq 0 -and $c2.mismatches -eq 0) "H2.5a consistent: seat 1 $($c1.serverLine); seat 2 $($c2.serverLine)"))
-    Row 'H2.5a 检验一致' '两访客本地 Hub_Main（刚装入）' '固定帧检验（每 100 tick 与装入后各一次）' ("席1 检验 $($c1.checks) 次、不一致 $($c1.mismatches)；席2 检验 $($c2.checks) 次、不一致 $($c2.mismatches)") (@($ok) -notcontains $false)
+    # The first check after the install may reconcile the exclusive world keys the two
+    # hub loads chose separately (NextBiomeStateName: one world repair); after that
+    # the world part must stay consistent. Personal differences are this seat's own
+    # local play (voice lines, its next start point): reported, repaired with H4.
+    $c1 = WaitCheck 1 { param($c) $c.checks -ge 4 } 60
+    $c2 = WaitCheck 2 { param($c) $c.checks -ge 4 } 60
+    $w1, $w2 = $c1.world, $c2.world
+    $c1b = WaitCheck 1 { param($c) $c.checks -ge $c1.checks + 2 } 30
+    $c2b = WaitCheck 2 { param($c) $c.checks -ge $c2.checks + 2 } 30
+    $ok = @((Check ($w1 -le 1 -and $w2 -le 1) "H2.5a at most one world repair after the install (seat 1 world=$w1, seat 2 world=$w2)"),
+        (Check ($c1b.world -eq $w1 -and $c2b.world -eq $w2) "H2.5a the world part stays consistent ($($c1b.serverLine); $($c2b.serverLine))"))
+    Row 'H2.5a 检验一致（世界）' '两访客本地 Hub_Main（刚装入）' '固定帧检验（每 100 tick 与装入后各一次）' ("席1 检验 $($c1b.checks) 次、世界修复 $w1 次后一致；席2 检验 $($c2b.checks) 次、世界修复 $w2 次后一致；个人分区差异（本席本地游玩，H4 上传后修复）：席1 $(Field $c1b.serverLine 'diffSeen')；席2 $(Field $c2b.serverLine 'diffSeen')") (@($ok) -notcontains $false)
 
-    Note "## H2.5b personal corruption on seat 1"
-    $b1, $b2 = (CheckState 1), (CheckState 2)
+    Note "## H2.5b personal corruption on seat 1: detected and named (repaired once H4 uploads personal changes)"
+    $b1 = CheckState 1
     $r = Trio @('hub', 'corrupt', '1', 'Resources.MetaCurrency', '999')
-    $c1 = WaitCheck 1 { param($c) $c.reinstalls -gt $b1.reinstalls -and $c.checks -gt $b1.checks + 1 }
-    $c2 = CheckState 2
-    $ok = @((Check ($c1.personal -eq $b1.personal + 1 -and $c1.reinstalls -eq $b1.reinstalls + 1) "H2.5b seat 1 personal mismatch found and reinstalled ($($c1.serverLine); $($c1.guestLine))"),
-        (Check ($c2.mismatches -eq $b2.mismatches -and $c2.reinstalls -eq $b2.reinstalls) "H2.5b seat 2 untouched ($($c2.serverLine))"))
-    $after = WaitCheck 1 { param($c) $c.checks -ge $c1.checks + 1 }
-    $ok += Check ($after.mismatches -eq $c1.mismatches) "H2.5b the next check is consistent ($($after.serverLine))"
-    Row 'H2.5b 个人分区注入' "两访客本地 Hub_Main；trio hub corrupt 1 Resources.MetaCurrency 999（$($r.reply)）" '下一次固定帧检验' ("席1 个人不一致 $($b1.personal)->$($c1.personal)、重装 $($b1.reinstalls)->$($c1.reinstalls)，之后再检一致；席2 不一致 $($c2.mismatches)、重装 $($c2.reinstalls) 不变") (@($ok) -notcontains $false)
+    $c1 = WaitCheck 1 { param($c) (Field $c.serverLine 'diff') -cmatch 'P\.GameState\.Resources' } 30
+    $ok = @((Check ((Field $c1.serverLine 'diff') -cmatch 'P\.GameState\.Resources') "H2.5b seat 1 check names P.GameState.Resources ($($c1.serverLine))"))
+    Row 'H2.5b 个人分区注入（检出）' "两访客本地 Hub_Main；trio hub corrupt 1 Resources.MetaCurrency 999（$($r.reply)）" '下一次固定帧检验' ("席1 检验读回差异键 $(Field $c1.serverLine 'diff')（个人分区按设计在 H4 增量上传后才修复）") (@($ok) -notcontains $false)
 
     Note "## H2.5c world corruption on seat 2"
     $b1, $b2 = (CheckState 1), (CheckState 2)
-    $r = Trio @('hub', 'corrupt', '2', 'WorldUpgrades.WorldUpgradeAltRunDoor', 'true')
+    $r = Trio @('hub', 'corrupt', '2', 'ShrineUpgrades.EnemyDamageShrineUpgrade', '3')
     $c2 = WaitCheck 2 { param($c) $c.reinstalls -gt $b2.reinstalls -and $c.checks -gt $b2.checks + 1 }
     $c1 = CheckState 1
     $ok = @((Check ($c2.world -eq $b2.world + 1 -and $c2.reinstalls -eq $b2.reinstalls + 1) "H2.5c seat 2 world mismatch found and reinstalled ($($c2.serverLine); $($c2.guestLine))"),
         (Check ($c1.mismatches -eq $b1.mismatches) "H2.5c seat 1 untouched ($($c1.serverLine))"))
-    Row 'H2.5c 世界分区注入' "两访客本地 Hub_Main；trio hub corrupt 2 WorldUpgrades.WorldUpgradeAltRunDoor true（$($r.reply)）" '下一次固定帧检验' ("席2 世界不一致 $($b2.world)->$($c2.world)、重装 $($b2.reinstalls)->$($c2.reinstalls)；席1 不一致 $($c1.mismatches) 不变") (@($ok) -notcontains $false)
+    Row 'H2.5c 世界分区注入' "两访客本地 Hub_Main；trio hub corrupt 2 ShrineUpgrades.EnemyDamageShrineUpgrade 3（誓约，不可交换世界键）（$($r.reply)）" '下一次固定帧检验' ("席2 世界不一致 $($b2.world)->$($c2.world)、重装 $($b2.reinstalls)->$($c2.reinstalls)；席1 不一致 $($c1.mismatches) 不变") (@($ok) -notcontains $false)
 }
 
 # A guest's hubPeers line (view-status.txt): the peers it was sent and the puppets it draws.

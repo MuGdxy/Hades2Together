@@ -59,6 +59,20 @@ local function send(st, msg)
   if type(st.send) == "function" then pcall(st.send, msg) end
 end
 
+-- The world part the check compares (D069-3, D070): only exclusive world keys.
+-- A commutative world key (merge sum, max, union, once: GameState.TotalTime,
+-- BiomeVisits ...) grows in every process between merges by design (class 2);
+-- it agrees only after the authority's reduction, so its live value is not
+-- compared (hub live run 6: TotalTime differed at every check).
+function HubLocal.checkedWorld(gs)
+  local out = {}
+  for k, v in pairs(SeatState.worldOf(gs, nil).GameState or {}) do
+    local _, merge = SeatState.classify("GameState." .. tostring(k))
+    if merge == nil or merge == "exclusive" then out[k] = v end
+  end
+  return out
+end
+
 -- Per top-level key digests of a personal partition ({ GameState, CurrentRun })
 -- and of a world GameState partition (the names both sides use).
 function HubLocal.keyDigests(personal, world)
@@ -78,7 +92,7 @@ end
 function HubLocal.check(st, g, tick)
   if not st.installedId or type(g.GameState) ~= "table" then return end
   local personalPart = SeatState.extract(g.GameState, g.CurrentRun)
-  local worldPart = SeatState.worldOf(g.GameState, nil).GameState
+  local worldPart = HubLocal.checkedWorld(g.GameState)
   local personal, world = SeatState.digest(personalPart), SeatState.digest(worldPart)
   st.checks, st.lastCheck = st.checks + 1, tick
   send(st, Messages.hubCheck(tick, st.installedId, personal, world, HubLocal.keyDigests(personalPart, worldPart)))

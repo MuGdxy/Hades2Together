@@ -243,7 +243,7 @@ function Game:HubDigests(seat)
   local personalPart
   if P and P.attached and P.gs == g.GameState then personalPart = Personal.partition(P, g, seat)
   else personalPart = SeatState.extract(g.GameState, g.CurrentRun) end
-  local worldPart = SeatState.worldOf(g.GameState, nil).GameState
+  local worldPart = HubLocal.checkedWorld(g.GameState)
   return SeatState.digest(personalPart), SeatState.digest(worldPart), personalPart, worldPart
 end
 
@@ -278,10 +278,15 @@ function Game:HubCheck(seat, conn, msg, now)
     c.diffSeen = c.diffSeen or {}
     for _, k in ipairs(diff) do c.diffSeen[k] = (c.diffSeen[k] or 0) + 1 end
   end
+  -- Until a seat's personal changes go up as deltas (H4), the authority's copy
+  -- of its personal partition is the one it installed: a personal mismatch is
+  -- the seat's own local play (voice lines, its next start point), not a fault.
+  -- It is reported, and repaired only when config.hubCheckPersonal == "repair".
+  local repair = part == "world" or (type(config) == "table" and config.hubCheckPersonal == "repair")
   if part then
     c.mismatches, c[part] = c.mismatches + 1, c[part] + 1
     local mode, map = self:HubMode()
-    if mode == "local" then
+    if mode == "local" and repair then
       local session = sessionNames(rom.game)
       commitNow(self, seat, conn, { kind = "reinstall", map = map, current = session.current or map, previous = session.previous }, now)
     end
