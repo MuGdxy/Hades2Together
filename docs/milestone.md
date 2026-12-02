@@ -47,6 +47,17 @@ milestone（D059）的每条边 = 前态 + 一个原版动作 + 带超时轮询�
 - 这一夜从路线起始房开始（`RoomHistory[1]`，历史为空时是当前房）：不动记录。目标房能被当前房的原版门选中记 `kept`，否则 `jump`（CLI 跳房，如 `F_Combat03` 进 `F_PreBoss01`；记录照旧，不补中间的房）。
 - 这一夜没有起始房（`reset safe`、刚 dual start、它们的检查点）：把同样的路径插在已有历史**前面**，走到“当前房的原版门能选中目标房”为止，`walked`；之后原版 `LeaveRoom` 把当前房接在后面。例：`reset safe` → `enter F_Combat01` 得 `RoomHistory = F_Opening01, F_Reprieve01`，深度 3/2。
 
+实机（2026-12-02，常驻 trio，`tools/milestone/live-doorfid.ps1`，提交 7fa1fbd，视频见 h2t-videos 页 task `doorfid`）：
+
+| 边 | 前态 | 动作 | 后态读回（服务器 / 两访客） |
+| --- | --- | --- | --- |
+| D1（p3 run3/run4 那一夜） | `reset safe`；`loot ApolloUpgrade` + `enter F_Combat02`（`night=walked:2`，`RoomHistory[1]=F_Opening01`）；见过阿波罗；`env clear`；席 1 拿阿波罗祝福（`UseRecord.ApolloUpgrade` 已有） | 出门投票（席 1 发起、席 2 确认），原版门 | `F_Combat03`，遭遇 `GeneratedF`，无断言；两访客跟随，木偶 32/31，`viewGuard` +0，本席误差 0/96 |
+| F 直载 | `reset new F_Combat05 --preset P2`（`walked:4`，深度 5/4）；奖励写成阿波罗；清场；席 1 领取 | 同上 | `F_Combat07`，`ScreamerIntro`；木偶 25/25，+0，0/96 |
+| G 直载 | `reset new G_Combat03 --preset P2`（`walked:20`，深度 21/7，`EnteredBiomes=2`） | 同上 | `G_MiniBoss01`，`MiniBossWaterUnit`；木偶 38/38，+0，0/96 |
+| H 直载 | `reset new H_MiniBoss01 --preset P2`（`walked:27`，深度 28/3，`EnteredBiomes=3`） | 同上 | `H_Bridge01`（原版在 H 区两间战斗房后强制的桥），`Story_Echo_01`；木偶 3/3，+0，0/96 |
+
+H 区战斗房（`H_Combat*`）是 Fields 房：被动遭遇靠笼中奖励推进，`trio env clear` 逐波 `Kill` 做不出“已清场”前态（实机第 2 轮），H 的直载出门实机用 `H_MiniBoss01`；Fields 房的出门在离线 `night_stock` 里覆盖。
+
 为什么不强制目的地或跳过断言：原版门之后的每一次选房、选遭遇都按这些记录走，补齐记录之后用的就是原版自己的选择。离线验证见 §5 `tests/night_stock.lua`。
 
 ### 直载与原版进房是否等价（G17）
