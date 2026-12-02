@@ -105,7 +105,7 @@ function Get-TrioBossSuffix($Opts) {
 }
 
 function Invoke-TrioBossAction([string[]]$Words) {
-    $usage = 'Use trio boss status [--unit <sel>] | hp <n|p%> [--unit <sel>] [--seat 1|2] | phase <k> [--unit <sel>] [--seat 1|2] [--timeout s] | kill [--unit <sel>] [--seat 1|2] [--timeout s] | spawns [--unit <sel>] [--timeout s].'
+    $usage = 'Use trio boss status [--unit <sel>] | hp <n|p%> [--unit <sel>] [--seat 1|2] | phase <k> [--unit <sel>] [--seat 1|2] [--timeout s] | kill [--unit <sel>] [--seat 1|2] [--timeout s] | spawns [--unit <sel>] [--timeout s] | weapon <WeaponName> [--unit <sel>].'
     if ($Words.Count -lt 2) { throw $usage }
     $o = Get-TrioBossOptions $Words 2
     $suffix = Get-TrioBossSuffix $o
@@ -161,6 +161,13 @@ function Invoke-TrioBossAction([string[]]$Words) {
             $after = Get-TrioBossReadback $info $o.unit 5
             if (!$dead) { throw "trio boss kill: not dead within $timeout s: $(($now.units | ForEach-Object { "id=$($_.id) hp=$($_.hp) stage=$($_.stage) phase=$($_.phase) end=$($_.end)" }) -join '; ') damage: $(($r.damage | ForEach-Object { "stop=$($_.stop) after=$($_.after)" }) -join '; ')" }
             return [ordered]@{ action = "boss kill$suffix"; before = $before.units; damage = $r.damage; after = $after }
+        }
+        'weapon' {
+            # bossmp (combat-risk §5.1): the unit's next attack is that retail weapon (enemy.ForcedNextWeapon).
+            if ($o.rest.Count -ne 1 -or $o.seat -or $o.rest[0] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage }
+            $r = Invoke-TrioBossLine (Get-TrioInfo) "boss weapon $($o.rest[0])$suffix"
+            if (!$r.ok) { throw "trio boss weapon: $($r.reply)" }
+            return [ordered]@{ action = "boss weapon $($o.rest[0])$suffix"; reply = $r.reply; units = $r.units }
         }
         'spawns' {
             if ($o.rest.Count -or $o.seat) { throw $usage }

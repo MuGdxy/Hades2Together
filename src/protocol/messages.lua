@@ -192,7 +192,7 @@ local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "s
 local ACT_PHASES = set("charge", "fire", "recover", "spawn")
 Messages.ACT_PHASES = ACT_PHASES
 local ACT_FIELDS = set("w", "ph", "t0")
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat")
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "tm")
 -- Cross-room exit vote (D039, authority/exit_vote.lua): the prompt is state.
 local EXIT_FIELDS = set("id", "door", "to", "reward", "initiator", "t0", "deadline", "left", "votes", "res")
 local EXIT_VOTES = set("confirm", "cancel", "pending", "offline")
@@ -306,6 +306,9 @@ local function validRoom2(room)
     and optional(room.sync, function(v) return SYNC_STATES[v] == true end)
     and optional(room.wait, function(v) return denseArray(v, VIEW_LIMITS.seats, isSeat) end)
     and (room.wait == nil or room.sync ~= nil)
+    -- bossmp M4: the world time scale of the seats' units (retail player
+    -- slows x simulation speed), only while it is below 1.
+    and optional(room.tm, function(v) return finiteNumber(v) and v >= 0 and v < 1 end)
 end
 
 local function validHud(value)

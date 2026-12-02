@@ -35,6 +35,7 @@ Game.PARTS = {
   "hack/seat_bind.lua", -- guest seat units and seat heroes
   "hack/input_route.lua", -- seat input, input ownership, D044 control mode
   "hack/seat_block.lua", -- retail input blocks per seat (combat-risk M1/R2)
+  "hack/seat_world.lua", -- world events on every seat: hero primitives, distance notifications, time scale (D081, M3/M4/M5)
   "hack/reward.lua", -- reward CLI, boon claims, reward observation
   "hack/exit_door.lua", -- cross-room exit vote (D039)
   "hack/aggro.lua", -- enemy target choice among seats (D047 P5)
@@ -103,7 +104,11 @@ function Game:Step(dt, tick)
   HostInput.checkOwner(self)
   GuestInput.check(self)
   Down.update(self, rom.game)
-  if self.session and Session.isAuthority(self.session) then self:RefreshSeatContext() end
+  if self.session and Session.isAuthority(self.session) then
+    self:RefreshSeatContext()
+    local ok, err = pcall(self.UpdateSeatTimeScale, self)
+    if not ok then rom.log.warning("[H2T-time] " .. tostring(err)) end
+  end
 end
 
 function Game:OnMap(name)

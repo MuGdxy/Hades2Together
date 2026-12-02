@@ -145,6 +145,13 @@ test("v2 validation rejects injected resource names, bad keys and sparse seat ar
   local function snapWith(e) return Messages.snap2(1, 0, nil, { 0 }, { e }, { false }) end
   local good = { k = "1:1", c = "unit", n = "Brawler" }
   eq(Messages.validSnap2(snapWith(good)), true, "baseline")
+  -- bossmp M4: room.tm, the seats' time scale, only in [0, 1).
+  local function roomWith(tm)
+    return Messages.snap2(1, 0, { name = "I_Boss01", inst = 5, exits = false, combat = true, tm = tm }, { 0 }, {}, { false })
+  end
+  eq(Messages.validSnap2(roomWith(0.3)), true, "room.tm 0.3")
+  eq(Messages.validSnap2(roomWith(nil)), true, "no room.tm")
+  for _, bad in ipairs({ 1, 1.5, -0.1, 0 / 0, "0.3" }) do eq(Messages.validSnap2(roomWith(bad)), false, "room.tm " .. tostring(bad)) end
   for _, bad in ipairs({ "Brawler Elite", "a.b", "x;y", "../Maps", "", string.rep("a", 65), "Sp\nawn", 7 }) do
     eq(Messages.validSnap2(snapWith({ k = "1:1", c = "unit", n = bad })), false, "entity n " .. tostring(bad))
     eq(Messages.validEv2(Messages.ev2(1, { { k = "anim", e = "1:1", clip = bad } })), false, "clip " .. tostring(bad))

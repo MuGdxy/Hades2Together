@@ -1541,6 +1541,28 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio seatblock: $($reply.header)" }
             return [ordered]@{ seatblock = $reply.header }
         }
+        'effect' {
+            # trio effect <seat> <EffectName> --from <unit>: retail ApplyEffect with the retail data (test package, bossmp).
+            if ($Words.Count -ne 5 -or $Words[1] -cnotmatch '\A[1-4]\z' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z' -or
+                $Words[3] -cne '--from' -or $Words[4] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio effect <seat> <EffectName> --from <unit name|id>.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio effect: $($reply.header)" }
+            return [ordered]@{ effect = $reply.header }
+        }
+        'bossmp' {
+            # trio bossmp status | heroteam <multiplier> | notify within|outside <distance> <timeout>: world events on every
+            # seat (D081; test package tools/testpkg/bossmp.lua): per-seat rows, native probes.
+            $ok = ($Words.Count -eq 1) -or ($Words.Count -eq 2 -and $Words[1] -ceq 'status') -or
+                ($Words.Count -eq 3 -and $Words[1] -ceq 'where' -and $Words[2] -cmatch '\A[A-Za-z0-9_:]{1,64}\z') -or
+                ($Words.Count -eq 3 -and $Words[1] -ceq 'heroteam' -and $Words[2] -cmatch '\A[0-9](\.[0-9]{1,3})?\z') -or
+                ($Words.Count -eq 5 -and $Words[1] -ceq 'notify' -and $Words[2] -cin 'within', 'outside' -and $Words[3] -cmatch '\A[0-9]{1,5}\z' -and
+                    $Words[4] -cmatch '\A[0-9]{1,3}(\.[0-9]{1,3})?\z')
+            if (!$ok) { throw 'Use trio bossmp status | where <object> | heroteam <multiplier> | notify within|outside <distance> <timeout>.' }
+            $line = if ($Words.Count -eq 1) { 'bossmp status' } else { $Words -join ' ' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) $line 5000
+            if (!$reply.ok) { throw "trio bossmp: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
         'seatfield' {
             # trio seatfield <seat> <key> <true|false|nil|number>: test pre-state, a per-seat world field (P4).
             if ($Words.Count -ne 4 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_.]{1,80}\z' -or
@@ -1584,9 +1606,12 @@ function Invoke-TrioAction([string[]]$Words) {
             return $reply
         }
         'aggro' {
-            # trio aggro status|clear|seed <n>: enemy target choice among seats (D047 P5, hack/aggro.lua).
-            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'status', 'clear') -or ($Words.Count -eq 3 -and $Words[1] -ceq 'seed' -and $Words[2] -cmatch '\A\d{1,9}\z')
-            if (!$ok) { throw 'Use trio aggro status|clear|seed <n>.' }
+            # trio aggro status|clear|seed <n>: enemy target choice among seats (D047 P5, hack/aggro.lua);
+            # trio aggro force <enemy name|id> <seat> | force off: test package pre-state (bossmp, tools/testpkg/bossmp.lua).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'status', 'clear') -or ($Words.Count -eq 3 -and $Words[1] -ceq 'seed' -and $Words[2] -cmatch '\A\d{1,9}\z') -or
+                ($Words.Count -eq 3 -and $Words[1] -ceq 'force' -and $Words[2] -ceq 'off') -or
+                ($Words.Count -eq 4 -and $Words[1] -ceq 'force' -and $Words[2] -cmatch '\A[A-Za-z0-9_]{1,64}\z' -and $Words[3] -cmatch '\A[1-4]\z')
+            if (!$ok) { throw 'Use trio aggro status|clear|seed <n> | force <enemy> <seat> | force off.' }
             $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
             if (!$reply.ok) { throw "trio aggro: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
