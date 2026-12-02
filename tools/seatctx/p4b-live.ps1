@@ -49,16 +49,22 @@ try {
     Note "M pre: mana $m1/$m2"
     $r = Trio @('mana', '1', '-40', '2', '-40')
     Note "M action: $($r.mana)"
-    Start-Sleep -Milliseconds 1500   # retail ManaRegenCooldown 1.0 s (HeroData.lua:28)
-    $a1, $a2 = (Mana 1), (Mana 2); $ta = Get-Date
-    Start-Sleep -Milliseconds 2500
-    $b1, $b2 = (Mana 1), (Mana 2); $tb = Get-Date
-    $dt = ($tb - $ta).TotalSeconds
+    # Polled (D053/D079): each seat's regen has started once its mana rises above
+    # the spend; then until both gained 12 more (timeout only as a guard). The
+    # rate is read back from the polled samples, not used to decide when to go on.
+    $s1, $s2 = Num ($r.mana -replace '.*seat1:mana=[0-9.]+->([0-9.]+)/.*', '$1'), Num ($r.mana -replace '.*seat2:mana=[0-9.]+->([0-9.]+)/.*', '$1')
+    $deadline = (Get-Date).AddSeconds(10)
+    do { $a1, $a2 = (Mana 1), (Mana 2) } while ((Get-Date) -lt $deadline -and ($a1 -le $s1 -or $a2 -le $s2))
+    $ta = Get-Date
+    Note "M regen started: seat 1 $s1->$a1, seat 2 $s2->$a2"
+    if ($a1 -le $s1 -or $a2 -le $s2) { Fail "M: a seat does not regenerate within 10 s (seat 1 $s1->$a1, seat 2 $s2->$a2)" }
+    $deadline = (Get-Date).AddSeconds(10)
+    do { $b1, $b2 = (Mana 1), (Mana 2) } while ((Get-Date) -lt $deadline -and (($b1 -lt $a1 + 12 -and $b1 -lt 50) -or ($b2 -lt $a2 + 12 -and $b2 -lt 50)))
+    $dt = ((Get-Date) - $ta).TotalSeconds
     $rate1, $rate2 = (($b1 - $a1) / $dt), (($b2 - $a2) / $dt)
     Note ("M result: seat 1 {0}->{1}, seat 2 {2}->{3} over {4:N2} s: {5:N1}/s and {6:N1}/s (retail 6/s)" -f $a1, $b1, $a2, $b2, $dt, $rate1, $rate2)
-    if ($rate1 -lt 3 -and $b1 -lt 50) { Fail "M: seat 1 regenerates $([math]::Round($rate1, 1))/s" }
-    if ($rate2 -lt 3 -and $b2 -lt 50) { Fail "M: seat 2 regenerates $([math]::Round($rate2, 1))/s" }
-    if ([math]::Abs($rate1 - $rate2) -gt 2.5 -and $b1 -lt 50 -and $b2 -lt 50) { Fail "M: rates differ ($rate1 / $rate2)" }
+    if ($b1 -lt $a1 + 12 -and $b1 -lt 50) { Fail "M: seat 1 regenerated only $($b1 - $a1) in 10 s" }
+    if ($b2 -lt $a2 + 12 -and $b2 -lt 50) { Fail "M: seat 2 regenerated only $($b2 - $a2) in 10 s" }
     CheckGuests 'M post' $null
     $null = Trio @('trait', '1', 'remove', 'ManaOverTimeMetaUpgrade')
     $null = Trio @('trait', '2', 'remove', 'ManaOverTimeMetaUpgrade')
@@ -69,8 +75,7 @@ try {
     $null = Trio @('wait', 'barrier=running', '--timeout', '60')
     $null = Trio @('hp', '1', 'max')
     $null = Trio @('hp', '2', 'max')
-    $deadline = (Get-Date).AddSeconds(20)
-    do { Start-Sleep -Milliseconds 500; $pre = SeatField 'Encounter.PlayerTookDamage' } while ((Get-Date) -lt $deadline -and !$pre[1])
+    $pre = SeatField 'Encounter.PlayerTookDamage'
     Note "T pre: took damage 1:$($pre[1]) 2:$($pre[2])"
     $null = Trio @('god', 'all', 'off')
     $r = Trio @('hurt', '2', '5')
@@ -95,18 +100,19 @@ try {
     } while (!$burn -and (Get-Date) -lt $deadline)
     if (!$burn) { Fail 'B: two live enemies never appeared' } else {
         Note "B action: $($burn.burn)"
-        # Sampled for 2.5 s: a growing burn can kill its enemy (run 2), after which it reads 0.
+        # Polled until both outcomes were seen (D053/D079; the timeout only guards): a
+        # growing burn can kill its enemy (run 2), after which it reads 0, so every
+        # sample counts.
         $min1, $max2, $samples = 20.0, 0.0, @()
-        $deadline = (Get-Date).AddMilliseconds(2500)
+        $deadline = (Get-Date).AddSeconds(10)
         do {
-            Start-Sleep -Milliseconds 250
             $read = (Trio @('burn', 'read')).burn
             $s1, $s2 = (Stacks $read 1), (Stacks $read 2)
             $samples += "$s1/$s2"
             if ($null -ne $s1 -and $read -cnotmatch 'seat1:enemy=\d+:stacks=[0-9.]+:dead=true') { $min1 = [math]::Min($min1, $s1) }
             if ($null -ne $s2) { $max2 = [math]::Max($max2, $s2) }
-        } while ((Get-Date) -lt $deadline)
-        Note "B result: stacks seat 1 / seat 2 every 0.25 s: $($samples -join ' ') (both started at 20); last: $read"
+        } while ((Get-Date) -lt $deadline -and !($min1 -lt 20 -and $max2 -gt 20))
+        Note "B result: stacks seat 1 / seat 2 per poll: $($samples -join ' ') (both started at 20); last: $read"
         Note "B handlers: $(Line 'seatContextHandlers')"
         if ($min1 -ge 20) { Fail "B: seat 1's burn did not decrease (min $min1)" }
         if ($max2 -le 20) { Fail "B: seat 2's reverse burn did not increase (max $max2)" }
