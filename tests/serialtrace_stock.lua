@@ -117,7 +117,7 @@ local host, guest = hero(40000), hero(1000002)
 local room = { Name = "Hub_Main", Encounter = { Name = "BossTest", InProgress = true }, ZoomFraction = 1.0, LastStandsUsed = {} }
 local run = { Hero = host, CurrentRoom = room, ExpiredKeepsakes = {} }
 stock.CurrentRun = run
-stock.GameState = { Resources = { MetaCurrency = 10 }, GardenPlots = { [7] = { SeedName = "Seed", ReadyForHarvest = true }, [8] = { SeedName = nil } }, TextLinesRecord = { LineA = true }, Flags = {} }
+stock.GameState = { Resources = { MetaCurrency = 10 }, GardenPlots = { [7] = { ObjectId = 7, SeedName = "Seed", ReadyForHarvest = true }, [8] = { SeedName = nil } }, TextLinesRecord = { LineA = true }, Flags = {} }
 stock.SessionState = { MapLoads = 1, GameplaySlows = {}, PlayerGameplaySlows = {} }
 local function newMap()
   return setmetatable({ RequirementChecksThisFrame = 0, SecondaryEffectsThisFrame = 0, ElapsedTimeMultiplierIgnores = {},
@@ -458,6 +458,17 @@ test("actions that touch nothing take no room under the cap and are not dumped (
   eq(doc.emptyActions, 5, "the empty ones counted")
   game:InSeatContext(2, stock.H2TTestFlag, "overCap")
   eq(T.truncated.Hub_Main, 1, "the cap counts the non-empty actions")
+  cmd("serialtrace off")
+end)
+
+test("a function whose last 50 actions touched nothing is not traced any more (live hub run 2: OnSpawn floods)", function()
+  cmd("serialtrace on run=quiet")
+  local T = game:SerialTrace()
+  for _ = 1, 60 do game:InSeatContext(1, stock.H2TTestNothing) end
+  eq(T.quiet.H2TTestNothing, true, "quiet")
+  eq(T.stats.quiet, 10, "the 10 after the 50th skipped")
+  game:InSeatContext(1, stock.H2TTestFlag, "notQuiet")
+  eq(T.actions[#T.actions].name, "H2TTestFlag", "other functions still traced")
   cmd("serialtrace off")
 end)
 

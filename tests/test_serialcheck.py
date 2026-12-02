@@ -223,6 +223,29 @@ class SerialCheckTest(unittest.TestCase):
         with self.assertRaises(sc.TraceError):  # a writer ref must name a write
             self.check(trace("authority", [act(1, "Y", 1, pos=1, reads=[rd("CurrentRun", "X", saw="authority#7")])]))
 
+    def test_uplink_reduction_is_the_batch_committed(self):
+        # H3.5 shape: guest 1 writes its personal key and a commutative increment locally,
+        # sends them up (batch committed at pos 2); guest 1 later reads the reduced state
+        # (ver at pos 3). No cycle: the reduction is the batch's write, not a rival version.
+        au = trace("authority", [
+            act(1, "Uplink.apply", 2, pos=1, writes=[wr("GameState.Resources", "MixerShadow", base="init", merge="sum", part="world")]),
+            act(2, "Uplink.apply", 1, pos=2, writes=[wr("GameState.Resources", "MetaCurrency", base="init", owner=1),
+                                                     wr("GameState.Resources", "MixerShadow", base="authority#1", merge="sum", part="world")])],
+            events=[{"ev": "publish", "seat": 1, "v": 1, "pos": 0}, {"ev": "publish", "seat": 1, "v": 2, "pos": 2},
+                    {"ev": "uplink", "seat": 1, "v": 1, "pos": 2}])
+        g1 = trace("guest:1", [
+            act(1, "Load", 1, commit="upl:1:1", reads=[rd("GameState.Resources", "MixerShadow", saw="ver:1:1", merge="sum", part="world")],
+                writes=[wr("GameState.Resources", "MetaCurrency", base="ver:1:1", owner=1)]),
+            act(2, "Uplink.send", 1, commit="upl:1:1", writes=[wr("GameState.Resources", "MetaCurrency", base="guest:1#1", owner=1),
+                                                                  wr("GameState.Resources", "MixerShadow", base="ver:1:1", merge="sum", part="world")]),
+            act(3, "Load", 1, reads=[rd("GameState.Resources", "MetaCurrency", saw="ver:1:2", owner=1),
+                                     rd("GameState.Resources", "MixerShadow", saw="ver:1:2", merge="sum", part="world")]),
+        ], seat=1)
+        c, _, _ = self.check(au, g1)
+        self.assertEqual(self.kinds(c), [])
+        apply1 = next(a for a in c.actions if a.gid == "authority#2")
+        self.assertEqual(next(w for w in apply1.writes if w.key == "MetaCurrency").ref, "guest:1#2")
+
     def test_guest_uplink_commit_and_local_exclusive_harvests(self):
         # H5 with the claim switched off: both guests harvest the plot locally from the
         # version they hold (an exclusive write without a request): out of bounds, and a cycle

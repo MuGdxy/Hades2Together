@@ -219,13 +219,24 @@ class Versions:
                     self.chain[w.sid].append((p, w))
         for lst in self.chain.values():
             lst.sort(key=lambda pw: pw[0])
+        for a in actions:  # commit positions of guest actions
+            if a.host != AUTHORITY and a.commit_pos is not None:
+                a.commit_pos = self.position(a.commit_pos)
+        # A guest's uplink batch (Uplink.send) and the authority's reduction of it
+        # (Uplink.apply at the batch's commit position) carry the same ops: the
+        # authority's write of a key is that batch's write committed, a child of it.
+        sends = {(a.seat, a.commit_pos): a for a in actions
+                 if a.host != AUTHORITY and a.name == "Uplink.send" and a.commit_pos is not None}
+        for a in actions:
+            if a.host == AUTHORITY and a.name == "Uplink.apply" and a.pos is not None:
+                g = sends.get((a.seat, a.pos))
+                for w in a.writes if g else ():
+                    if (g.gid, w.sid) in self.writes_of:
+                        w.ref = g.gid
         self.children: dict[object, list[Item]] = defaultdict(list)
         for a in actions:
             for w in a.writes:
                 self.children[self.version(w.ref, w.sid, w)].append(w)
-        for a in actions:  # commit positions of guest actions
-            if a.host != AUTHORITY and a.commit_pos is not None:
-                a.commit_pos = self.position(a.commit_pos)
 
     def position(self, ref) -> int | None:
         if isinstance(ref, int):

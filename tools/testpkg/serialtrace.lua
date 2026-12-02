@@ -65,6 +65,7 @@ local classifyRow, reachOf = SeatState.classify, SeatState.reach
 local ST = { methods = {} }
 local OWNER = "test.serialtrace"
 ST.FORMAT = "h2t-serialtrace"
+ST.QUIET = 50 -- consecutive empty actions after which a function is not traced any more
 
 -- ---------------------------------------------------------------- encoding
 
@@ -191,7 +192,7 @@ function ST.new(host, seat)
   return {
     on = false, host = host or "authority", seat = seat, run = "", cfg = { cap = 2000 },
     actions = {}, events = {}, pos = 0, nextId = 0,
-    lastWriter = {}, lastEnc = {}, extN = {}, fakeV = {}, wrapped = {},
+    lastWriter = {}, lastEnc = {}, extN = {}, fakeV = {}, wrapped = {}, byRef = {}, quiet = {}, emptyRun = {},
     frames = setmetatable({}, { __mode = "k" }), open = nil, childFns = setmetatable({}, { __mode = "k" }),
     eventArgs = setmetatable({}, { __mode = "k" }),
     proxies = setmetatable({}, { __mode = "k" }), reals = setmetatable({}, { __mode = "k" }),
@@ -720,31 +721,31 @@ local function scanArgs(T, f, args, n)
   local s = T.game and T.game.seatContext
   for i = 1, n do
     local v = realOf(T, args[i])
-    if type(v) == "table" then
+    if type(v) == "table" and v ~= rom.game then
+      idx = idx or argIndex(T)
+      local at = idx[v]
       local id = rawget(v, "ObjectId")
-      if type(id) == "number" then
+      if at then
+        -- an entry of GameState/CurrentRun (a garden plot is a map object with an
+        -- ObjectId and its GameState.GardenPlots entry at once; live hub run 2)
+        local rootName, k, k2, root = at[1], at[2], at[3], at[4]
+        local snap, tbl = touch(T, f, rootName, root, k)
+        if snap and snap.grain == "key" and k2 ~= nil then readItem(T, f, tbl, k2, entryBefore(T, f, snap, tbl, k2))
+        elseif snap and snap.grain == "key" then readItem(T, f, tbl, "*", nil, { pos = true })
+        elseif snap then readItem(T, f, tbl, "*", snap.enc) end
+      elseif type(id) == "number" then
         -- another seat's hero or an enemy: its fields other than ActiveEffects are not traced
         local own = s and (s.seatOf and s.seatOf[v] or (v == s.stock and s.stockSeat))
         local enemies = rom.game.ActiveEnemies
         if (own ~= nil and own ~= f.a.seat) or (type(enemies) == "table" and enemies[id] == v) then f.a.partial.unit = true end
-      elseif v ~= rom.game and T.eventArgs[v] then
+      elseif T.eventArgs[v] then
         T.stats.eventArgs = (T.stats.eventArgs or 0) + 1
-      elseif v ~= rom.game then
-        idx = idx or argIndex(T)
-        local at = idx[v]
-        if at then
-          local rootName, k, k2, root = at[1], at[2], at[3], at[4]
-          local snap, tbl = touch(T, f, rootName, root, k)
-          if snap and snap.grain == "key" and k2 ~= nil then readItem(T, f, tbl, k2, entryBefore(T, f, snap, tbl, k2))
-          elseif snap and snap.grain == "key" then readItem(T, f, tbl, "*", nil, { pos = true })
-          elseif snap then readItem(T, f, tbl, "*", snap.enc) end
-        elseif next(v) ~= nil then
-          -- not state of the partition, or state reached by a path we do not trace: a write
-          -- into it by the action's end makes the action's sets incomplete (static data never changes)
-          local snaps = f.a.argSnaps
-          if not snaps then snaps = {}; f.a.argSnaps = snaps end
-          snaps[#snaps + 1] = { v, encode(v) }
-        end
+      elseif next(v) ~= nil then
+        -- not state of the partition, or state reached by a path we do not trace: a write
+        -- into it by the action's end makes the action's sets incomplete (static data never changes)
+        local snaps = f.a.argSnaps
+        if not snaps then snaps = {}; f.a.argSnaps = snaps end
+        snaps[#snaps + 1] = { v, encode(v) }
       end
     end
   end
@@ -766,6 +767,11 @@ local function beginAction(T, fn, seat, where)
   local cfg = T.cfg
   if not T.on or (cfg.include and not name:match(cfg.include)) or (cfg.exclude and name:match(cfg.exclude)) then
     a.skip = true
+  elseif T.quiet[name] then
+    -- a function whose last QUIET actions touched nothing (OnSpawn on a map load:
+    -- thousands; live hub run 2 stalled guest 1): no more slices for it
+    a.skip = true
+    T.stats.quiet = (T.stats.quiet or 0) + 1
   elseif (T.segCount[seg] or 0) >= cfg.cap or #T.actions >= 50000 then
     a.skip = true
     T.truncated[seg] = (T.truncated[seg] or 0) + 1
@@ -775,6 +781,7 @@ local function beginAction(T, fn, seat, where)
     -- hub run 1: 2010 of them) neither take the room of real actions nor
     -- appear in the dump
     T.actions[#T.actions + 1] = a
+    T.byRef[ref(T, a)] = a
     T.stats.actions = T.stats.actions + 1
   end
   return a
@@ -813,6 +820,14 @@ local function runAction(T, a, fn, ...)
   local results = table.pack(pcall(fn, ...))
   closeSlice(T, f)
   popFrame(T, f)
+  if not a.skip and a.name then
+    if a.counted or next(a.partial) ~= nil then T.emptyRun[a.name] = 0
+    else
+      local n = (T.emptyRun[a.name] or 0) + 1
+      T.emptyRun[a.name] = n
+      if n >= ST.QUIET then T.quiet[a.name] = true end
+    end
+  end
   for _, snap in ipairs(a.argSnaps or {}) do
     if encode(snap[1]) ~= snap[2] then a.partial.args = true end
   end
@@ -1152,7 +1167,14 @@ local function hookHubGuest(T)
         local results = table.pack(orig(st, ...))
         if T.on and T.hooked and ready and st == T.hub then
           T.base = ("ver:%d:%d"):format(T.seat, ready.id)
-          T.lastWriter, T.lastEnc, T.extN = {}, {}, {}
+          -- local writes not sent up yet stay this seat's own (HubLocal.reinstall rebases
+          -- them onto the installed state): their writers are kept
+          local keep = {}
+          for sid, r in pairs(T.lastWriter) do
+            local la = T.byRef[r]
+            if la and la.commit == nil then keep[sid] = r end
+          end
+          T.lastWriter, T.lastEnc, T.extN = keep, {}, {}
           T.uncommitted = T.fakeV[ready.id] == true
           T.events[#T.events + 1] = { ev = "install", kind = name, v = ready.id, part = ready.head and ready.head.part,
             committed = not T.uncommitted, after = #T.actions }
@@ -1244,6 +1266,15 @@ local function hookAll(T)
     return true
   end
   hookHubAuthority(T)
+  -- the versions already streamed to each seat are the state at position 0
+  local hub = game.HubLocalState and game:HubLocalState()
+  for seat, e in pairs(hub and hub.streams or {}) do
+    local st = e.stream or {}
+    local vs = {}
+    for v in pairs(st.versions or {}) do vs[#vs + 1] = v end
+    if st.v then vs[#vs + 1] = st.v end
+    for _, v in ipairs(vs) do T.events[#T.events + 1] = { ev = "publish", seat = seat, v = v, pos = 0, committed = true } end
+  end
   local reg = game:Hooks()
   Hooks.sync(reg, g, OWNER, {
     { "wait", waitHook(T), 1 }, { "waitUnmodified", waitHook(T), 1 }, { "waitUntil", waitHook(T), 1 },
@@ -1436,6 +1467,8 @@ function ST.guestCommand(play, words)
   return command(T, words, function()
     local nt = ST.new("guest:" .. tostring(seat), seat)
     nt.play, nt.hub = play, play.view and play.view.hub
+    local id = nt.hub and (nt.hub.installedId or nt.hub.mirrorId)
+    if id then nt.base = ("ver:%d:%d"):format(seat, id) end
     return nt
   end, function(nt) play.serialTrace = nt end, "", PROFILE .. "serialtrace-guest" .. tostring(seat) .. ".json")
 end
