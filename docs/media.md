@@ -25,4 +25,4 @@
 
 ## 两个同名窗口
 
-两个实例的窗口标题、窗口类和 exe 名都相同（`Hades II`、`Hades2.exe`），OBS 的窗口捕获按这三项匹配，分不出来。建源时把另一个实例的窗口临时改名（`WM_SETTEXT`，`Hades II H2T-hold`），新源绑定到唯一的 `Hades II` 窗口并出现画面后立即改回。已绑定的窗口捕获保留窗口句柄，之后标题相同也不会换绑；实例重启后需要重新 `record start`。改名只改标题文字，不发送输入。捕获方式为 Windows Graphics Capture（`method=2`），窗口被遮挡也能录。
+每个 trio 实例由本套启动时把自己的窗口改成唯一标题 `Hades II [<套号>-<实例>]`（`tools/dual/dual.ps1` `Start-DualInstance -Title`；平铺时补上），所以各套各实例的标题互不相同。录像按 pid 找到本套的三个窗口（标题是 `Hades II` 或 `Hades II [..]`；还是原版标题时只给它自己改上唯一标题），窗口捕获按唯一标题绑定（title:class:exe，优先匹配标题），从不改别的套的窗口。改名只改标题文字，不发送输入。捕获方式为 Windows Graphics Capture（`method=2`），窗口被遮挡也能录。第 N 套用第 N 个 OBS 进程（`--multi --websocket_port 4455+N−1`，集合/配置 `H2T-N`），两套可同时录（`docs/trio.md` 多套 trio）。

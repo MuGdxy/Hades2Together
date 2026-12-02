@@ -88,9 +88,15 @@ function Get-TrioLayout {
 function Get-TrioGameWindow($Info, [string]$Name) {
     $process = Get-DualProcess $Info $Name
     if (!$process) { return $null }
-    $game = @(Get-DualWindows $process.Id | Where-Object { $_.Title -eq 'Hades II' })
+    $game = @(Get-DualWindows $process.Id | Where-Object { Test-DualGameTitle $_.Title })
     if ($game.Count -ne 1) { return $null }
     return $game[0]
+}
+
+# The unique title of an instance's window: "Hades II [<set>-<name>]" (set 1 outside the pool).
+function Get-TrioWindowTitle([string]$Name) {
+    $set = Get-TrioPoolIndex (Get-TrioStore)
+    return "Hades II [$(if ($set) { $set } else { 1 })-$Name]"
 }
 
 function Set-TrioTiles($Info) {
@@ -101,6 +107,8 @@ function Set-TrioTiles($Info) {
         if (!$window) { $placed[$name] = 'no game window'; continue }
         $t = $tiles[$name]
         [H2TDualWindow]::Fit([IntPtr]$window.Handle, $t.X, $t.Y, $t.Width, $t.Height)
+        # Its own window only (an instance started before the unique titles gets it here).
+        if ($window.Title -cne (Get-TrioWindowTitle $name)) { $null = [H2TDualTitle]::Set([IntPtr]$window.Handle, (Get-TrioWindowTitle $name)) }
         $null = Set-DualMousePassthrough $window.Handle $true
         $placed[$name] = [ordered]@{ tile = $t; window = Get-DualWindowState $window.Handle; mouse = (Get-DualMouseState $window.Handle).passthrough }
     }
@@ -294,12 +302,12 @@ function Start-TrioLocked($Info) {
             $process = Get-DualProcess $Info $guest
             if ($process) { $process.Kill(); $null = $process.WaitForExit(10000); $started += "stopped:$guest=$($process.Id)" }
         }
-        $started += (Start-DualInstance $Info 'server' $tiles.server)
+        $started += (Start-TrioInstance $Info 'server' $tiles.server)
     }
     foreach ($guest in $script:TrioGuests) {
         $null = Start-TrioProxy $Info $guest
         if (!(Get-DualProcess $Info $guest)) {
-            $started += (Start-DualInstance $Info $guest $tiles[$guest])
+            $started += (Start-TrioInstance $Info $guest $tiles[$guest])
             $null = Wait-TrioSeat $Info $guest
         }
     }
@@ -308,6 +316,29 @@ function Start-TrioLocked($Info) {
     $watch = Start-TrioLockWatch (Get-TrioStore)
     Write-TrioEvent $Info "start freeMB=$($memory.freeMB) started=$(@($started | ForEach-Object { if ($_ -is [string]) { $_ } else { "$($_.name)=$($_.pid)" } }) -join ',')"
     return [ordered]@{ state = 'running'; memoryBefore = $memory; started = $started; web = $web; lockWatch = $watch; tiles = Set-TrioTiles $Info }
+}
+
+# One instance with the pool's render settings (pool.ps1 Get-TrioRenderOptions) and its
+# unique window title; launch.txt records the options it started with.
+function Start-TrioInstance($Info, [string]$Name, $Tile) {
+    $options = @(Get-TrioRenderOptions $Name)
+    $row = Start-DualInstance $Info $Name $Tile $options (Get-TrioWindowTitle $Name)
+    [IO.File]::WriteAllText("$($Info.Root)\$Name\launch.txt", ($options -join ' '))
+    $row.options = $options -join ' '
+    return $row
+}
+
+# Instances that run with other render options than configured (launch.txt): name -> "had -> wants".
+function Get-TrioRenderDrift($Info) {
+    $drift = [ordered]@{}
+    foreach ($name in $script:TrioNames) {
+        if (!(Get-DualProcess $Info $name)) { continue }
+        $had = Read-DualText "$($Info.Root)\$name\launch.txt"
+        if ($null -eq $had) { $had = '' }
+        $wants = (@(Get-TrioRenderOptions $name)) -join ' '
+        if ($had -cne $wants) { $drift[$name] = "'$had' -> '$wants'" }
+    }
+    return $drift
 }
 
 function Stop-Trio($Info) {
@@ -624,6 +655,9 @@ function Get-TrioUnhealthy($Info) {
         $age = (Get-DualInstanceStatus $Info $name).heartbeatAgeSeconds
         if ($null -ne $age -and $age -gt 20) { return "$name heartbeat $age s old (game thread stopped)" }
     }
+    # The render settings changed (trio config render): the next take restarts on them.
+    $drift = Get-TrioRenderDrift $Info
+    if ($drift.Count) { return "render settings changed ($(@($drift.Keys | ForEach-Object { "$_ $($drift[$_])" }) -join '; '))" }
     foreach ($guest in $script:TrioGuests) {
         if (!(Test-TrioSeatUp $Info $guest)) { return "$guest not at seat $($script:TrioSeat[$guest]) (roster=$((Get-TrioRoster $Info).facts.roster))" }
     }
@@ -1130,6 +1164,18 @@ function Invoke-TrioAction([string[]]$Words) {
         'config' {
             if ($Words.Count -eq 1) { return Get-TrioConfigView (Get-TrioInfo) }
             # trio config language <lang> [server|guest1|guest2|all] (D065, lang.ps1).
+            # trio config render [server|guest|all <WxH|native>] (pool.ps1): the render settings of
+            # every set; instances running with others restart at their set's next take.
+            if ($Words[1] -ceq 'render') {
+                if ($Words.Count -eq 2) { return [ordered]@{ render = Get-TrioRender; key = Get-TrioRenderKey; options = [ordered]@{ server = (Get-TrioRenderOptions 'server') -join ' '; guest = (Get-TrioRenderOptions 'guest1') -join ' ' }; drift = Get-TrioRenderDrift (Get-TrioInfo) } }
+                if ($Words.Count -ne 4 -or $Words[2] -cnotin 'server', 'guest', 'all' -or !(Test-TrioRenderValue $Words[3])) { throw 'Use trio config render [server|guest|all <WxH|native>] (e.g. 960x540).' }
+                $render = Get-TrioRender
+                foreach ($k in @($(if ($Words[2] -ceq 'all') { 'server', 'guest' } else { $Words[2] }))) { $render[$k] = $Words[3] }
+                $null = [IO.Directory]::CreateDirectory((Get-TrioPoolBase))
+                Write-TrioJsonFile (Join-Path (Get-TrioPoolBase) 'render.json') $render
+                Write-TrioPoolEvent "render $($render.server)/$($render.guest)"
+                return [ordered]@{ render = $render; note = 'Running instances with other settings restart at their set''s next take (health check: render settings changed).' }
+            }
             if ($Words[1] -ceq 'language') {
                 if ($Words.Count -notin 3, 4) { throw 'Use trio config language <lang> [server|guest1|guest2|all].' }
                 return Set-TrioLanguage (Get-TrioInfo) $Words[2] $(if ($Words.Count -eq 4) { $Words[3] } else { 'all' })

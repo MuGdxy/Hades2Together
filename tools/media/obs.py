@@ -19,9 +19,9 @@ Several trio sets (docs/trio.md, D082): ``--instance N`` (N > 1) records set N
 with its own OBS process (``--multi --websocket_port 4455+N-1``) and its own
 collection/profile/scene ``H2T-N``, so two sets record at the same time. The
 global files are backed up by the first OBS this tool launches and restored
-by whichever stop leaves no OBS running. Binding a window capture also
-retitles the other sets' game windows (all are "Hades II"); setups of
-different instances take turns (a lock file next to the state files).
+by whichever stop leaves no OBS running. Each instance's window carries
+the unique title "Hades II [<set>-<name>]" (given by its own set at start);
+a recording binds its own set's windows by that title only.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -272,85 +273,45 @@ def list_windows(pid: int) -> list[dict]:
     return rows
 
 
-def set_title(hwnd: int, title: str, patience_s: float = 20.0) -> None:
-    # A game window of another trio set that is starting or loading does not
-    # answer for a few seconds (shotiso live runs 2 and 3: the other set's
-    # server booting at that moment); retry until patience_s before failing.
+def set_title(hwnd: int, title: str) -> None:
     result = ctypes.c_size_t()
     user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPCWSTR,
                                            wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
-    end = time.time() + patience_s
-    while True:
-        if user32.SendMessageTimeoutW(hwnd, 0x000C, 0, title, 0x0002, 2000, ctypes.byref(result)):  # WM_SETTEXT
-            return
-        if not user32.IsWindow(hwnd) or time.time() >= end:
-            raise ObsError(f"cannot set the title of window {hwnd}")
-        time.sleep(0.5)
+    if not user32.SendMessageTimeoutW(hwnd, 0x000C, 0, title, 0x0002, 2000, ctypes.byref(result)):  # WM_SETTEXT
+        raise ObsError(f"cannot set the title of window {hwnd}")
 
 
-def hold_title(role: str) -> str:
-    return f"{GAME_TITLE} H2T-{role}"
+# Each trio instance gives its own window the unique title "Hades II [<set>-<name>]" when
+# its set starts it (tools/dual/dual.ps1 Start-DualInstance, multitrio): OBS binds each
+# role by that title and this tool never renames a window of another set.
+ROLE_NAMES = {"authority": "server", "guest": "guest1", "guest2": "guest2"}
+
+
+def unique_title(role: str) -> str:
+    return f"{GAME_TITLE} [{INSTANCE}-{ROLE_NAMES[role]}]"
+
+
+def is_game_title(title: str) -> bool:
+    """The game window: stock 'Hades II' or a unique 'Hades II [<set>-<name>]'."""
+    return title == GAME_TITLE or bool(re.fullmatch(r"Hades II \[[^\]]+\]", title))
 
 
 def game_window(pid: int, role: str) -> dict:
+    """The game window of this process (matched by pid). An instance of this set that still has
+    another title (started before the unique titles) gets its unique title here: its own window only."""
     image = process_image(pid)
     if not image or Path(image).name.lower() != GAME_EXE.lower():
         raise ObsError(f"PID {pid} is not {GAME_EXE} ({image or 'not running'})")
-    # Another set's recorder may hold this window ("... H2T-hold") while it binds its own
-    # (shotiso live run 4); only the HWND, class and exe matter here, binding is under SetupLock.
-    windows = [w for w in list_windows(pid) if w["title"] in (GAME_TITLE, hold_title(role), hold_title("hold"))]
+    windows = [w for w in list_windows(pid) if is_game_title(w["title"])]
     if len(windows) != 1:
         raise ObsError(f"PID {pid}: expected one '{GAME_TITLE}' window, found {[w['title'] for w in list_windows(pid)]}")
-    return {**windows[0], "pid": pid, "exe": image}
-
-
-def other_game_windows(exclude: set[int]) -> list[dict]:
-    """'Hades II' windows of Hades2.exe processes not in exclude (the other trio sets)."""
-    rows = []
-    proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-    def visit(hwnd, _):
-        owner = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-        if owner.value not in exclude and user32.IsWindowVisible(hwnd):
-            title = ctypes.create_unicode_buffer(256)
-            user32.GetWindowTextW(hwnd, title, 256)
-            if title.value == GAME_TITLE:
-                rows.append({"hwnd": int(hwnd), "pid": owner.value})
-        return True
-
-    user32.EnumWindows(proto(visit), 0)
-    return [r for r in rows if Path(process_image(r["pid"])).name.lower() == GAME_EXE.lower()]
-
-
-class SetupLock:
-    """Window binding of different instances takes turns (each retitles windows the other binds)."""
-
-    def __init__(self, folder: Path, timeout_s: float = 120.0):
-        self.path = folder / "obs-setup.lock"
-        self.timeout_s = timeout_s
-
-    def __enter__(self):
-        end = time.time() + self.timeout_s
-        while True:
-            try:
-                fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                os.write(fd, f"{os.getpid()} {INSTANCE}".encode())
-                os.close(fd)
-                return self
-            except FileExistsError:
-                try:
-                    if time.time() - self.path.stat().st_mtime > self.timeout_s:  # a crashed setup
-                        self.path.unlink(missing_ok=True)
-                        continue
-                except OSError:
-                    continue
-                if time.time() > end:
-                    raise ObsError(f"another OBS instance has been binding windows for {self.timeout_s:.0f} s ({self.path})")
-                time.sleep(0.2)
-
-    def __exit__(self, *exc):
-        self.path.unlink(missing_ok=True)
+    window = dict(windows[0])
+    title = unique_title(role)
+    if window["title"] != title:
+        set_title(window["hwnd"], title)
+        window["retitled"] = window["title"]
+        window["title"] = title
+    return {**window, "pid": pid, "exe": image}
 
 
 def window_spec(title: str, cls: str, exe: str) -> str:
@@ -678,42 +639,29 @@ def setup_scene(obs: Obs, layout: str, windows: dict) -> list[dict]:
         if name in existing:
             obs.call("RemoveInput", {"inputName": name})
     time.sleep(0.3)
-    # Both game windows are titled "Hades II" (same class and exe), which OBS
-    # cannot tell apart. Retitle each other window while a source binds to
-    # its window; a bound window_capture keeps its HWND afterwards.
+    # Every role binds its own window by its unique title (title:class:exe, priority = title).
     items = []
-    # The game windows of the other trio sets are "Hades II" too: held during every bind.
-    others = other_game_windows({w["pid"] for w in windows.values()})
     for role, cell in cells.items():
         window = windows[role]
-        held = [w for r, w in windows.items() if r != role] + others
-        for w in held:
-            set_title(w["hwnd"], hold_title("hold"))
-        try:
-            set_title(window["hwnd"], GAME_TITLE)
-            settings = {"window": window_spec(GAME_TITLE, window["class"], Path(window["exe"]).name),
-                        "method": 2, "priority": 1, "client_area": True, "cursor": False, "capture_audio": False}
-            created = obs.call("CreateInput", {"sceneName": NAME, "inputName": INPUTS[role],
-                                               "inputKind": "window_capture", "inputSettings": settings,
-                                               "sceneItemEnabled": True})
-            item_id = created["sceneItemId"]
-            end = time.time() + 15
-            size = (0, 0)
-            while time.time() < end:
-                t = obs.call("GetSceneItemTransform", {"sceneName": NAME, "sceneItemId": item_id})["sceneItemTransform"]
-                size = (int(t["sourceWidth"]), int(t["sourceHeight"]))
-                if size[0] > 0 and size[1] > 0:
-                    break
-                time.sleep(0.25)
-            if not size[0]:
-                raise ObsError(f"window capture of the {role} window (PID {window['pid']}) stayed empty for 15 s")
-            time.sleep(1.0)  # let the capture settle on this HWND before the titles change back
-        finally:
-            for w in held:
-                set_title(w["hwnd"], GAME_TITLE)
+        settings = {"window": window_spec(window["title"], window["class"], Path(window["exe"]).name),
+                    "method": 2, "priority": 1, "client_area": True, "cursor": False, "capture_audio": False}
+        created = obs.call("CreateInput", {"sceneName": NAME, "inputName": INPUTS[role],
+                                           "inputKind": "window_capture", "inputSettings": settings,
+                                           "sceneItemEnabled": True})
+        item_id = created["sceneItemId"]
+        end = time.time() + 15
+        size = (0, 0)
+        while time.time() < end:
+            t = obs.call("GetSceneItemTransform", {"sceneName": NAME, "sceneItemId": item_id})["sceneItemTransform"]
+            size = (int(t["sourceWidth"]), int(t["sourceHeight"]))
+            if size[0] > 0 and size[1] > 0:
+                break
+            time.sleep(0.25)
+        if not size[0]:
+            raise ObsError(f"window capture of the {role} window '{window['title']}' (PID {window['pid']}) stayed empty for 15 s")
         obs.call("SetSceneItemTransform", {"sceneName": NAME, "sceneItemId": item_id,
                                            "sceneItemTransform": fit(cell, *size)})
-        items.append({"role": role, "input": INPUTS[role], "sceneItemId": item_id, "pid": window["pid"],
+        items.append({"role": role, "input": INPUTS[role], "sceneItemId": item_id, "pid": window["pid"], "title": window["title"],
                       "hwnd": window["hwnd"], "source": list(size), "cell": list(cell)})
     return items
 
@@ -736,10 +684,6 @@ def cmd_start(args) -> dict:
         if not pids[role]:
             raise ObsError(f"layout {args.layout} needs the {role} instance; it is not running")
         windows[role] = game_window(pids[role], role)
-    # Release the other instance's window too, so OBS only sees distinct titles.
-    for role, pid in pids.items():
-        if pid and role not in windows:
-            windows[role] = game_window(pid, role)
     out_dir = str(Path(args.out).resolve())
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     state = {"recording": False, "label": args.label, "layout": args.layout, "outDir": out_dir,
@@ -766,8 +710,7 @@ def cmd_start(args) -> dict:
         check_h2t(obs)
         if obs.call("GetRecordStatus")["outputActive"]:
             raise ObsError("OBS is already recording")
-        with SetupLock(state_path.parent):
-            items = setup_scene(obs, args.layout, windows)
+        items = setup_scene(obs, args.layout, windows)
         obs.call("SetProfileParameter", {"parameterCategory": "Output", "parameterName": "FilenameFormatting",
                                          "parameterValue": f"{args.label}-%CCYY-%MM-%DD_%hh-%mm-%ss"})
         obs.call("SetRecordDirectory", {"recordDirectory": out_dir})
