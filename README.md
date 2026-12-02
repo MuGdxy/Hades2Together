@@ -6,7 +6,7 @@
 
 一台不坐人的权威进程（`serve`）运行唯一的原版世界；每个玩家是一个访客进程（`play`），用自己的窗口看权威世界（木偶 + 本席预测），只向权威发输入、进房就绪和跨图投票。进房屏障（D036）、跨图投票（D039）、席位上下文（D047）、每席祝福已在三实例（trio）实机验收。见 [访客视图](docs/guest-view.md)、[三实例](docs/trio.md)、[测试原则](docs/testing.md)。
 
-**每席资源（perseat）落地前，发行版只支持关存档联机**（启动参数 `/AllowSaveLoad=false`，D060-3）：十字路口的旧分席经济已删除，访客暂时没有自己的资源和付费操作；访客选祝福暂时只走权威 CLI（`reward choose`）。
+**每席资源（perseat）落地前，发行版只支持关存档联机**（启动参数 `/AllowSaveLoad=false`，D060-3）。开着存档也能接入输入，但有任何席在线时权威拒绝写存档（存档守卫，读回 `saveGuard refused ... reason=seats-online`，见 [席位上下文](docs/seat-context.md#104-存档守卫审计-a-x3d060-3)）。十字路口的旧分席经济已删除，访客暂时没有自己的资源和付费操作；访客选祝福暂时只走权威 CLI（`reward choose`）。
 
 还不能做的：Steam 好友邀请与跨机联机未验收。见 [当前卡点](docs/blockers.md)。
 

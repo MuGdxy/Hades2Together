@@ -77,11 +77,11 @@ stock.SetupHeroObject(preRun)
 local actors = authority:ReadActors()
 assert(actors.room and actors.room.name == preRun.Name,
   "Hub_PreRun stock setup completed but authority room is missing")
-assert(actors.heroes[1].alive and authority:InputOwner() == session.slots[1])
+assert(actors.heroes[1].alive and authority:PadOwner() == session.slots[1])
 local prepId = actors.room.id
 onLoad({ name = main.Name }) -- Late notification from the prior room.
 onLoad({ name = preRun.Name })
-assert(authority:ReadActors().room.id == prepId and authority:PrimaryAlive(preRun, hero))
+assert(authority:ReadActors().room.id == prepId and authority:HeroStands(preRun, hero))
 expect("hub", nil, preRun.Name, 2)
 local ready = statusText()
 assert(ready:find("\nnight=hub generation=none room=Hub_PreRun roomGeneration=2\n", 1, true))

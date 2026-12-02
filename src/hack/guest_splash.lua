@@ -1,6 +1,7 @@
 -- PlayerUnit damage uses the retail damage thread. Retail dispatches the
 -- hero's traits for its hero/summons; each guest owns its own trait instances.
 local GuestInput = import("hack/guest_input.lua")
+local SeatContext = import("hack/seat_context.lua")
 local Splash = {}
 local effects = setmetatable({}, { __mode = "k" })
 
@@ -62,11 +63,12 @@ local function applyTrait(g, victim, unit, seat, args, trait)
 end
 
 function Splash.apply(game, g, victim, unit, args)
-  if not unit.Traits or not unit.TraitDictionary or not g.CurrentRun or not g.CurrentRun.Hero then return end
+  local current = SeatContext.taskHero(g)
+  if not unit.Traits or not unit.TraitDictionary or not current then return end
   if args.SkipOnDamagedPowers or args.EffectName or not args.ProjectileId or args.AttackerTable ~= unit
     or args.AttackerId ~= unit.ObjectId or args.Victim ~= victim or not victim.TriggersOnDamageEffects
     or not g.ActiveEnemies or g.ActiveEnemies[victim.ObjectId] ~= victim
-    or unit.Traits == g.CurrentRun.Hero.Traits or unit.TraitDictionary == g.CurrentRun.Hero.TraitDictionary
+    or unit.Traits == current.Traits or unit.TraitDictionary == current.TraitDictionary
     or g.Contains(g.MapState.SpellSummons, unit) then return end
   for seat, state in pairs(GuestInput.states(game)) do
     if state.actor == unit and state.session == game.session and state.slot and state.slot == game.session.slots[seat]

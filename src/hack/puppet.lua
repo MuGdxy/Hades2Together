@@ -22,6 +22,7 @@
 -- destroys them all; a new local map load forgets them (the scene unload
 -- already destroyed the Things and their ids may be reused).
 
+local SeatContext = import("hack/seat_context.lua")
 local Nameplates = import("hack/nameplates.lua")
 
 local Puppet = {}
@@ -710,7 +711,7 @@ end
 
 -- The local stock hero (this seat's own character) and the local map.
 function Puppet.localLines(g, lines)
-  local hero = g.CurrentRun and g.CurrentRun.Hero
+  local hero = SeatContext.taskHero(g)
   if hero then
     local x, y = location(g, hero.ObjectId)
     lines[#lines + 1] = ("localHero id=%s hp=%s maxHp=%s x=%s y=%s"):format(tostring(hero.ObjectId),

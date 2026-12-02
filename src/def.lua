@@ -1,7 +1,7 @@
 ---@meta MuGdxy-Hades2Together
 local public = {}
 
----Chalk config for this plugin. `role` is `serve`, `serve+play`, or `play`.
+---Chalk config for this plugin. `role` is `serve` or `play`.
 ---@type table
 public.config = nil
 

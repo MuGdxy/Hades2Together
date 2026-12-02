@@ -3,7 +3,7 @@
 
 local GuestInput = import("hack/guest_input.lua")
 local WorldNight = import("hack/world_night.lua")
-local PrimaryDown = import("hack/primary_down.lua")
+local Down = import("hack/down.lua")
 local Util = import("hack/game_util.lua")
 local stockId = Util.stockId
 local roomInstance = Util.roomInstance
@@ -28,37 +28,39 @@ local function positionText(self, id)
   return string.format(":x=%d:y=%d", math.floor(x), math.floor(y))
 end
 
+-- One field per roster seat, the same for every seat (D049):
+-- <seat>:<name>:<input channel status> [id=<unit>:x=..:y=..] [appliedSeq=..]
+-- [down] [stock] (stock: the retail player unit is this seat's), then the
+-- representative and the save guard.
 function Game:BodyReport()
-  local heroId = self:BindHero(self.hostSeat)
-  local parts = { "bodies hero=" .. (heroId and tostring(heroId) .. positionText(self, heroId) or "absent") }
-  if PrimaryDown.active(self, rom.game) then parts[#parts + 1] = "primary=down" end
-  if self.hostInput then
-    parts[#parts + 1] = "hostInput=" .. (self.hostInput.failure or self.hostInput.phase)
-    if heroId and self.hostInput.applied then
-      parts[#parts + 1] = "appliedSeq=" .. self.hostInput.applied
-    end
-  end
+  local parts = { "bodies" }
   local room = self:ActiveRoom(rom.game)
   local map = room and room.Name or self.map
-  if map then
-    parts[#parts + 1] = "map=" .. map
-  end
-  for _, playerId in ipairs(GuestInput.seats(self.hostSeat, self.session and self.session.slots)) do
-    local slot = self.session and self.session.slots[playerId]
-    local guest = GuestInput.states(self)[playerId]
-    if slot and guest then
-      local unit = self:BoundGuestUnit(playerId)
-      local position = unit and (" id=" .. unit.ObjectId .. positionText(self, unit.ObjectId)) or ""
-      local receipt = unit and guest.sequence and (" appliedSeq=" .. guest.sequence) or ""
-      local idle = unit and not slot.connected and guest.offlineBatch and (" offlineBatch=" .. guest.offlineBatch) or ""
-      local binding = unit and (" load=" .. guest.load .. " publication=" .. guest.publication) or ""
-      local staff = unit and guest.staffStatus and (" staff=" .. guest.staffStatus) or ""
-      parts[#parts + 1] = playerId .. ":" .. slot.name .. ":" .. (guest.reason or "pending") .. position .. receipt .. idle .. binding .. staff
-    elseif slot and slot.connected then
-      local pending = GuestInput.supports(rom.data, playerId)
-      parts[#parts + 1] = playerId .. ":" .. slot.name .. (pending and ":awaiting room owner" or ":unsupported")
+  if map then parts[#parts + 1] = "map=" .. map end
+  local slots = self.session and self.session.slots or {}
+  local seats = {}
+  for seat in pairs(slots) do seats[#seats + 1] = seat end
+  table.sort(seats)
+  local stockSeat = self:StockSeat()
+  for _, seat in ipairs(seats) do
+    local slot = slots[seat]
+    local hero = self:SeatHero(seat)
+    local field = seat .. ":" .. slot.name .. ":" .. tostring(self:InputStatus(seat)):gsub("%s", "_")
+    if hero and hero.ObjectId then field = field .. " id=" .. hero.ObjectId .. positionText(self, hero.ObjectId) end
+    local applied = self:InputApplied(seat)
+    if hero and applied then field = field .. " appliedSeq=" .. applied end
+    local guest = GuestInput.states(self)[seat]
+    if guest and hero and not slot.connected and guest.offlineBatch then field = field .. " offlineBatch=" .. guest.offlineBatch end
+    if guest and hero and guest.load and guest.publication then
+      field = field .. " load=" .. guest.load .. " publication=" .. guest.publication
     end
+    if guest and hero and guest.staffStatus then field = field .. " staff=" .. guest.staffStatus end
+    if hero and Down.active(self, rom.game, hero) then field = field .. " down" end
+    if seat == stockSeat then field = field .. " stock" end
+    parts[#parts + 1] = field
   end
+  parts[#parts + 1] = "representative=" .. tostring(self:RepresentativeSeat() or "none")
+  parts[#parts + 1] = self:SaveGuardLine()
   return table.concat(parts, " ")
 end
 

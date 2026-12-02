@@ -148,7 +148,7 @@ for _, callbackFirst in ipairs({ true, false }) do
   local game, stock, session, state, hero, guest, room, pump, enter, damage = fixture()
   stock.lastStand = true
   damage()
-  assert(hero.Health == 15 and not hero.IsDead and not game.primaryDown and not stock.ends)
+  assert(hero.Health == 15 and not hero.IsDead and not game:SeatIsDown(1) and not stock.ends)
   damage()
   assert(hero.Health == 0 and not hero.IsDead and not stock.ends)
   stock.Heal(hero)
@@ -156,7 +156,11 @@ for _, callbackFirst in ipairs({ true, false }) do
   local primary = game:ReadHeroes()[1]
   assert(primary.hp == 0 and primary.maxHp == 40 and not primary.alive)
   assert(game:NightStatus().phase == "active" and game:GuestCombatRun(room) == stock.CurrentRun)
-  assert(not game:PrimaryAlive(room, hero) and game:BodyReport():find("primary=down", 1, true))
+  assert(not game:HeroStands(room, hero) and game:BodyReport():find(" down stock", 1, true))
+  -- D047-2/D049: the representative skips the down seat (seat 2's fixture
+  -- hero is not retail-ready, so no seat qualifies here).
+  game:RefreshSeatContext()
+  assert(game:RepresentativeSeat() ~= 1, "representative while seat 1 is down")
   assert(not game:PushInput(1, Input.frame(1, 1, { moveX = 1 }, 1)))
 
   session.slots[2].connected = false
@@ -180,7 +184,7 @@ for _, callbackFirst in ipairs({ true, false }) do
   enter(nextRoom, callbackFirst)
   primary = game:ReadHeroes()[1]
   assert(primary.hp == 1 and primary.maxHp == 40 and primary.alive and #primary.heldBoons == 1)
-  assert(not game.primaryDown and game:NightStatus().generation == 1 and guest.Health == 17)
+  assert(not game:SeatIsDown(1) and game:NightStatus().generation == 1 and guest.Health == 17)
   hero.Health = 12
   stock.SetupHeroObject(nextRoom)
   game:OnMap(nextRoom.Name)
@@ -204,29 +208,29 @@ end
 do
   local game, stock, session, _, hero, _, _, _, _, damage = fixture()
   damage()
-  assert(game.primaryDown)
+  assert(game:SeatIsDown(1))
   stock.KillHero(hero, {}) -- Direct story path while the team is continuing.
-  assert(stock.ends == 1 and not game.primaryDown and game:NightStatus().phase == "retired")
+  assert(stock.ends == 1 and not game:SeatIsDown(1) and game:NightStatus().phase == "retired")
 
   game, stock, session, _, hero, _, _, _, _, damage = fixture()
   Session.drop(session, 2)
   damage()
-  assert(stock.ends == 1 and not game.primaryDown, "solo lethal diverged from stock")
+  assert(stock.ends == 1 and not game:SeatIsDown(1), "solo lethal diverged from stock")
 
   game, stock, session, _, hero, _, _, _, _, damage = fixture()
   damage()
-  assert(game.primaryDown, "regular lethal should allow team continuation")
+  assert(game:SeatIsDown(1), "regular lethal should allow team continuation")
   damage({ IgnoreLastStand = true })
-  assert(stock.ends == 1 and not game.primaryDown, "forced damage diverged from stock")
+  assert(stock.ends == 1 and not game:SeatIsDown(1), "forced damage diverged from stock")
 end
 
 do
-  local down = env.import("hack/primary_down.lua")
+  local down = env.import("hack/down.lua")
   local observer = down.heroSetup
   down.heroSetup = nil
   local ok, err = pcall(assert(loadfile("src/hack/game.lua", "t", env)))
-  assert(not ok and err:find("hack/primary_down.lua is missing heroSetup", 1, true))
+  assert(not ok and err:find("hack/down.lua is missing heroSetup", 1, true))
   down.heroSetup = observer
 end
 
-print("primary down: stock Death Defiance and exit dispatch, both load orders, and one wipe passed")
+print("seat down: stock Death Defiance and exit dispatch, both load orders, and one wipe passed")

@@ -2,6 +2,7 @@
 -- for its own seat, its position and facing, and the own seat HUD
 -- (client/own_seat.lua). Part of the Game class (hack/game.lua).
 
+local SeatContext = import("hack/seat_context.lua")
 local HostInput = import("hack/host_input.lua")
 local Aim = import("hack/aim.lua")
 local Util = import("hack/game_util.lua")
@@ -55,7 +56,7 @@ end
 -- path runs. Returns the local readback and the number of writes.
 function Game:ApplyOwnHud(values)
   local g = rom.game
-  local hero = g.CurrentRun and g.CurrentRun.Hero
+  local hero = SeatContext.taskHero(g)
   if type(hero) ~= "table" then return nil, 0 end
   local writes = 0
   if hero.Health ~= values.hp or hero.MaxHealth ~= values.mhp then

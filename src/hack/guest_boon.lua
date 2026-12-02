@@ -1,4 +1,4 @@
--- A guest seat's share of a boon opportunity (D001/D025: every seat its own
+-- A seat's share of a boon opportunity (D001/D025: every seat its own
 -- roll, claimed once), drawn and granted by retail functions in that seat's
 -- context (D047 P2): CurrentRun.Hero is the seat's hero table while retail
 -- runs, so every lookup, requirement, rarity bonus, exchange and grant side
@@ -16,10 +16,10 @@
 --
 -- The draw uses a private random stream (Guest.stream) in place of the world
 -- RNG, so a seat's roll is its own and leaves the world sequence untouched.
--- Not taken for a guest (world or presentation parts of the menu): the
--- banning shrine's BannedTraits, LogUpgradeChoice, CurrentRun.PickedTraits,
--- GameState.LootPickups, codex unlocks, double boon/reward chances, the menu
--- presentation and exit unlock (the primary's object owns them).
+-- Not taken per seat (world or presentation parts of the menu): the banning
+-- shrine's BannedTraits, LogUpgradeChoice, CurrentRun.PickedTraits, codex
+-- unlocks, double boon/reward chances and the menu presentation. The world
+-- part of the first claim (exit unlock, LootPickups) is hack/stock_boon.lua's.
 local SeatContext = import("hack/seat_context.lua")
 local Guest = {}
 
@@ -77,7 +77,7 @@ end
 
 -- CreateUpgradeChoiceButton's trait data for one row, CurrentRun.Hero = the seat.
 local function buttonData(g, loot, item)
-  local hero = g.CurrentRun.Hero
+  local hero = SeatContext.taskHero(g)
   local data = g.GetProcessedTraitData({ Unit = hero, TraitName = item.ItemName, Rarity = item.Rarity })
   local stackNum = 0
   if not data.BlockStacking and g.IsGodTrait(item.ItemName) and not loot.IgnoreStackBoost then
@@ -147,9 +147,7 @@ end
 -- The seat's roll for one opportunity and round, or { reason = ... }.
 -- `unit` is the seat's hero table; previous is the roll being rerolled.
 function Guest.roll(game, g, run, offer, unit, salt, room, seat, round, previous)
-  local scene = offer.scene
-  local random = scene and Guest.stream(scene.seed, 0, 0, seat, round)
-    or Guest.stream(salt, room, offer.id, seat, round)
+  local random = Guest.stream(salt, room, offer.id, seat, round)
   local s = game:SeatContext()
   local ok, result = pcall(SeatContext.scoped, s, run, unit, withRng, g, seatRng(random), draw, g, offer.source, previous)
   if ok then return result end

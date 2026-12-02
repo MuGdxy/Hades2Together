@@ -26,8 +26,10 @@ end
 local host = { ObjectId = 40000, Health = 30 }
 local guest = { ObjectId = 1000001, Health = 25 }
 g.CurrentRun = { Hero = host }
-local game = { hostSeat = 1, session = { slots = { [1] = {}, [2] = {} } } }
+local game = { session = { slots = { [1] = {}, [2] = {} } } }
 function game:BoundGuestUnit(seat) return seat == 2 and guest or nil end
+-- No host seat: every seat's hero through Game:SeatHero (seat 1 has the stock unit).
+function game:SeatHero(seat) if seat == 1 then return host end return self:BoundGuestUnit(seat) end
 
 local state = God.new()
 eq(God.line(state, g, game), "seat1=off:30 seat2=off:25")

@@ -19,6 +19,7 @@
 -- stock paths saves or calls the platform; the gate counters prove it live
 -- (gatePersist/gatePlatform), the gate test offline (tests/own_config.lua).
 
+local SeatContext = import("hack/seat_context.lua")
 local Config = import("gameplay/seat_config.lua")
 
 local Part = { methods = {} }
@@ -33,19 +34,9 @@ function Game:SeatConfigs(maxPlayers)
   local primary = g.WeaponSets and g.WeaponSets.HeroPrimaryWeapons
   local out = {}
   for seat = 1, maxPlayers do
-    local hero
-    if seat == self.hostSeat then
-      hero = type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil
-    elseif type(self.BoundGuestUnit) == "function" then
-      local ok, unit = pcall(self.BoundGuestUnit, self, seat)
-      if ok then hero = unit end
-    end
-    -- A seat context scope may have the guest's table as CurrentRun.Hero;
-    -- the first seat's table is the primary hero then (hack/seat_context.lua).
-    if seat == self.hostSeat and type(self.PrimaryHero) == "function" then
-      local ok, primaryHero = pcall(self.PrimaryHero, self)
-      if ok and type(primaryHero) == "table" then hero = primaryHero end
-    end
+    -- Every seat's hero the same way (no host seat), whatever the task context.
+    local ok, hero = pcall(self.SeatHero, self, seat)
+    if not ok then hero = nil end
     local cfg = Config.read(hero, primary)
     if cfg then out[seat] = cfg end
   end
@@ -65,8 +56,7 @@ end
 
 -- Rebuilds the local hero of g from cfg. Returns the number of changes.
 function Part.apply(state, g, cfg)
-  local run = g.CurrentRun
-  local hero = type(run) == "table" and run.Hero or nil
+  local hero = SeatContext.taskHero(g)
   if type(hero) ~= "table" or type(hero.ObjectId) ~= "number" then return nil, "no local hero" end
   local changes = 0
   local primary = g.WeaponSets and g.WeaponSets.HeroPrimaryWeapons
@@ -119,8 +109,7 @@ end
 
 -- The local hero against cfg: "match" or what still differs.
 function Part.compare(g, cfg)
-  local run = g.CurrentRun
-  local hero = type(run) == "table" and run.Hero or nil
+  local hero = SeatContext.taskHero(g)
   if type(hero) ~= "table" then return "no hero" end
   local diffs = {}
   local current = Config.primaryWeapon(hero, g.WeaponSets and g.WeaponSets.HeroPrimaryWeapons)
@@ -140,7 +129,7 @@ function Game:UpdateOwnConfig(own, now, ready)
   if type(own) ~= "table" or type(own.cfg) ~= "table" then return end
   state.v, state.cfg = own.v, own.cfg
   if not ready then return end
-  local hero = rom.game.CurrentRun and rom.game.CurrentRun.Hero
+  local hero = SeatContext.taskHero(rom.game)
   local due = own.v ~= state.appliedV or hero ~= state.hero or now >= (state.nextCheck or 0)
   if not due then return end
   state.nextCheck = now + Part.CHECK
@@ -160,7 +149,7 @@ function Game:OwnConfigLine()
   local traits = {}
   for _, t in ipairs(cfg.tr or {}) do traits[#traits + 1] = ("%s:%s:%d"):format(t.n, t.r or "-", t.l or 1) end
   local localTraits = {}
-  local hero = rom.game.CurrentRun and rom.game.CurrentRun.Hero
+  local hero = SeatContext.taskHero(rom.game)
   for _, t in ipairs(type(hero) == "table" and type(hero.Traits) == "table" and hero.Traits or {}) do
     localTraits[#localTraits + 1] = ("%s:%s:%d"):format(tostring(t.Name), tostring(t.Rarity or "-"), t.StackNum or 1)
   end

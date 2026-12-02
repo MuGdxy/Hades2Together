@@ -42,21 +42,14 @@ local function finite(v) return type(v) == "number" and v == v and math.abs(v) <
 -- The seat whose hero unit has this object id, or 0.
 function Hits.seatOf(game, g, attackerId)
   if type(attackerId) ~= "number" or type(game) ~= "table" then return 0 end
-  local host = game.hostSeat or 1
-  -- The primary hero table, not the running task's seat (seat context, D047).
-  local hero
-  if type(game.PrimaryHero) == "function" then
-    local ok, primary = pcall(game.PrimaryHero, game)
-    if ok then hero = primary end
-  end
-  if hero == nil then hero = type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil end
-  if type(hero) == "table" and hero.ObjectId == attackerId then return host end
+  -- Every seat the same way (no host seat): the seat's hero in this room,
+  -- not the running task's (seat context, D047).
   local seats = {}
   for seat in pairs(game.session and game.session.slots or {}) do seats[#seats + 1] = seat end
   table.sort(seats)
   for _, seat in ipairs(seats) do
-    if seat ~= host and type(game.BoundGuestUnit) == "function" then
-      local ok, unit = pcall(game.BoundGuestUnit, game, seat)
+    if type(game.SeatHero) == "function" then
+      local ok, unit = pcall(game.SeatHero, game, seat)
       if ok and type(unit) == "table" and unit.ObjectId == attackerId then return seat end
     end
   end

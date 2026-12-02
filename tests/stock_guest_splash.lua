@@ -75,8 +75,10 @@ function env.import(path)
   return modules[path]
 end
 local Session = env.import("protocol/session.lua")
-local session = Session.new("serve+play")
-local game = env.import("hack/game.lua").new(session, 1)
+local session = Session.new("serve")
+-- Seat 1 (the retail player unit's seat, host) joins first.
+assert(Session.join(session, "Host") == 1)
+local game = env.import("hack/game.lua").new(session)
 game.guestInputs = {}
 for seat, unit in pairs(units) do
   assert(Session.join(session, "Guest" .. seat, seat))

@@ -1009,7 +1009,7 @@ function Invoke-TrioAction([string[]]$Words) {
             # trio net <1|2> [drop | pause <seconds>] (test-only, audit B #3/#4). Polls the readback (D053):
             # drop  -> the guest joined again on a new connection whose input the server's ack reports;
             # pause -> the guest read nothing and the server wrote nothing to it for <seconds>, then it caught up.
-            $usage = 'Use trio net <1|2> [drop | pause <seconds>].'
+            $usage = 'Use trio net <1|2> [drop | leave | rejoin | pause <seconds>].'
             if ($Words.Count -lt 2 -or $Words[1] -cnotin '1', '2') { throw $usage }
             $seat = [int]$Words[1]
             $info = Get-TrioInfo
@@ -1028,6 +1028,23 @@ function Invoke-TrioAction([string[]]$Words) {
                 } while (!$met -and [DateTime]::UtcNow -lt $deadline)
                 if (!$met) { throw "trio net drop: seat $seat not rejoined with a new-connection ack within 20 s: $($now | ConvertTo-Json -Depth 4 -Compress)" }
                 return [ordered]@{ action = 'drop'; ms = [int]([DateTime]::UtcNow - $began).TotalMilliseconds; reply = $reply; before = $before; after = $now }
+            }
+            if ($Words.Count -eq 3 -and $Words[2] -cin 'leave', 'rejoin') {
+                # leave: the guest closes its connection and does not reconnect (its seat stays in the
+                # roster, offline) until rejoin; polls until the server has no connection for the seat
+                # (leave) or the guest joined again with a new-connection ack (rejoin), 20 s.
+                $verb = $Words[2]
+                $reply = Send-TrioNet $info $seat $verb
+                $deadline = $began.AddSeconds(20)
+                do {
+                    Start-Sleep -Milliseconds 100
+                    $now = Read-TrioNet $info $seat
+                    $g = $now.guest; $sv = $now.server
+                    $met = if ($verb -ceq 'leave') { $g.connection -cne 'joined' -and !$sv }
+                        else { $g.connection -ceq 'joined' -and $sv -and $sv.ackConn -eq $sv.conn }
+                } while (!$met -and [DateTime]::UtcNow -lt $deadline)
+                if (!$met) { throw "trio net $verb`: seat $seat not settled within 20 s: $($now | ConvertTo-Json -Depth 4 -Compress)" }
+                return [ordered]@{ action = $verb; ms = [int]([DateTime]::UtcNow - $began).TotalMilliseconds; reply = $reply; before = $before; after = $now }
             }
             if ($Words.Count -eq 4 -and $Words[2] -ceq 'pause' -and $Words[3] -cmatch '\A\d{1,2}(\.\d+)?\z') {
                 $seconds = [double]::Parse($Words[3], [Globalization.CultureInfo]::InvariantCulture)

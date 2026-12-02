@@ -72,7 +72,7 @@ local guest = unit(1000002, 24, 30)
 -- replay separately exercises the original reader boundary and receipt latch.
 do
   local Session = environment.import("protocol/session.lua")
-  local session = Session.new("serve+play")
+  local session = Session.new("serve")
   Session.join(session, "host")
   Session.join(session, "guest")
   local controller = environment.import("hack/game.lua").new(session)
@@ -151,7 +151,7 @@ do
     hero=hero, id=hero.ObjectId, load=7, bound=true, connectionGeneration=1, lastToken=1, token=1,
     native={ h2t_active_disconnect=function() hostDisconnects=hostDisconnects+1 return true end } }
   controller:Step(0, 2)
-  assert(hostDisconnects == 1 and controller.hostInput.phase == "host actor unavailable"
+  assert(hostDisconnects == 1 and controller.hostInput.phase == "stock unit unavailable"
     and controller.hostInput.bound and not controller.hostInput.failure)
   assert(send() and controller:BindHero(2) == 900)
   hero.IsDead = nil
@@ -452,233 +452,9 @@ assert(observedConsumable.id == 3 and observedConsumable.encounterId == spawned.
 assert(observedConsumable.kind == "MaxHealthDrop" and observedConsumable.objectId == offer.ObjectId)
 assert(observedConsumable.claims == nil)
 
--- Replay the ordinary stock choice argument/return contract on the archived
--- Poseidon offer. The grant and actor are the game boundary in this fixture.
-do
-  capture.session.role = "serve+play"
-  capture.session.slots[1] = { name = "Mel", connected = true }
-  game.LootObjects[offer.ObjectId], game.MapState.RoomRequiredObjects[offer.ObjectId] = offer, offer
-  game.MapState.ActiveObstacles[offer.ObjectId] = nil
-  nativeName = offer.Name
-  local data = { Name = "PoseidonWeaponBoon" }
-  hero.Traits, hero.TraitDictionary, hero.BoonData = {}, {}, {}
-  offer.GodLoot = true
-  game.ScreenData = { UpgradeChoice = { MaxChoices = 3 } }
-  local function trait(name) return { Type = "Trait", ItemName = name } end
-  local stock = setmetatable({
-    CurrentRun = game.CurrentRun, ScreenData = game.ScreenData, Import = function() end,
-    LootData = { PoseidonUpgrade = offer }, GameState = { Flags = {} },
-    TraitData = { PoseidonCastBoon = { Slot = "Ranged" }, [data.Name] = { Slot = "Melee" },
-      PoseidonSpecialBoon = { Slot = "Secondary" } },
-    IsFateValid = function() return false end,
-  }, { __index = _G })
-  if arg[1] then
-    for _, name in ipairs({ "UtilityLogic", "TraitLogic", "UpgradeChoiceLogic" }) do
-      assert(loadfile(arg[1] .. "/" .. name .. ".lua", "t", stock))()
-    end
-    offer.PriorityUpgrades = { "PoseidonCastBoon", data.Name, "PoseidonSpecialBoon" }
-    stock.TraitRarityData = { BoonRarityRollOrder = {}, RarityValues = { Common = 1 } }
-    stock.MetaUpgradeData = { BanUnpickedBoonsShrineUpgrade = { ChangeValue = 0 } }
-    stock.IsRarityForcedCommon = function() return true end
-    stock.IsGameStateEligible = function() return false end
-    stock.IsTraitEligible = function() return true end
-    stock.SetTraitsOnLoot(offer)
-    game.CalcNumLootChoices = stock.CalcNumLootChoices
-  else
-    offer.UpgradeOptions = { trait("PoseidonCastBoon"), trait(data.Name), trait("PoseidonSpecialBoon") }
-    game.CalcNumLootChoices = function() return hero.Traits[1] and 2 or 3 end
-  end
-  local roomId = capture.roomLoad.id
-  local first = capture:RoomRewards()[1]
-  assert(first.id == spawned.id and #first.claims == 1 and #first.claims[1].options == 3)
-  assert(not capture:SelectBoon(roomId, spawned.id, 2, data.Name))
-  assert(capture:SelectBoon(roomId, spawned.id, 1, data.Name))
-  hero.Traits[1] = { RestrictBoonChoices = true }
-  assert(not capture:SelectBoon(roomId, spawned.id, 1, data.Name))
-  assert(capture:RoomRewards()[1].claims == nil)
-  local screen = { Name = "UpgradeChoice", Source = offer, ChoiceMade = true }
-  game.ActiveScreens, game.ScreenAnchors = { UpgradeChoice = screen }, { ChoiceScreen = screen }
-  game.CurrentLootData = offer
-  if arg[1] then
-    stock.GetGlobalRng = function() return { Random = function() return 1 end } end
-    stock.CreateUpgradeChoiceButton = function() coroutine.yield("after stock draw and sort") end
-    local ok, boundary = coroutine.resume(coroutine.create(stock.CreateBoonLootButtons), screen, offer)
-    assert(ok and boundary == "after stock draw and sort", tostring(boundary))
-    assert(offer.UpgradeOptions[3].ItemName == "PoseidonCastBoon")
-    assert(screen.BlockedIndexes[1] == nil and screen.BlockedIndexes[2] == 3)
-  else
-    screen.BlockedIndexes = { [2] = 3 }
-  end
-  assert(capture:RoomRewards()[1].claims == nil) -- indexed row still awaiting its stock lock
-  offer.UpgradeOptions[3].Blocked = true -- CreateUpgradeChoiceButton's write to the sorted row
-  assert(#capture:RoomRewards()[1].claims[1].options == 2)
-  assert(not capture:SelectBoon(roomId, spawned.id, 1, offer.UpgradeOptions[3].ItemName))
-  game.ScreenAnchors, game.ActiveScreens = {}, {}
-  assert(capture:SelectBoon(roomId, spawned.id, 1, data.Name))
-  offer.UpgradeOptions = { trait(data.Name), trait("PoseidonSpecialBoon"), trait("PoseidonCastBoon") }
-  assert(not capture:SelectBoon(roomId, spawned.id, 1, data.Name)) -- reroll, before next snapshot
-  assert(capture:RoomRewards()[1].claims == nil)
-  hero.Traits, screen.BlockedIndexes = {}, {}
-  local previousRoll = assert(capture:SelectBoon(roomId, spawned.id, 1, data.Name))
-  offer.UpgradeOptions = { { Type = "Trait", ItemName = data.Name } }
-  assert(capture:RoomRewards()[1].claims[1].state == "eligible")
-  assert(assert(capture:SelectBoon(roomId, spawned.id, 1, data.Name)) ~= previousRoll)
-  local button = { Index = 1, Screen = screen, LootData = offer, Data = data, Type = "Trait",
-    OnPressedFunctionName = "HandleUpgradeChoiceSelection" }
-  screen.UpgradeButtons = { button }
-  game.ActiveScreens, game.ScreenAnchors = { UpgradeChoice = screen }, { ChoiceScreen = screen }
-  game.CurrentLootData, useable = offer, false
-  local args = { FromLoot = true, PreProcessedForDisplay = true, TraitData = data }
-  local insert, stockGrant = false, nil
-  function game.AddTraitData(recipient, selected, callArgs)
-    if stockGrant then return stockGrant(recipient, selected, callArgs) end
-    local trait = { Id = "original-trait-id", Name = selected.Name }
-    if insert then table.insert(recipient.Traits, trait) end
-    return trait, nil, "stock return"
-  end
-  hero.Traits = {}
-  capture:Install()
-  local wrapped = game.AddTraitData
-  capture:Install()
-  assert(game.AddTraitData == wrapped)
-  local oldMeta = getmetatable(capture)
-  local reloadCalls = 0
-  local updated = setmetatable({ ObserveTraitGrant = function(...)
-    reloadCalls = reloadCalls + 1
-    return oldMeta.__index.ObserveTraitGrant(...)
-  end }, oldMeta)
-  setmetatable(capture, { __index = updated })
-  game.AddTraitData(hero, data, args)
-  assert(reloadCalls == 1 and game.AddTraitData == wrapped)
-  setmetatable(capture, oldMeta)
-  assert(capture:RoomRewards()[1].claims[1].state == "eligible") -- grant returned without an owned instance
-  insert = true
-  game.AddTraitData({ ObjectId = 123, Traits = {} }, data, args)
-  button.LootData = replacement -- same ID and name, different original object
-  game.AddTraitData(hero, data, args)
-  assert(capture:RoomRewards()[1].claims[1].state == "eligible")
-  hero.Traits, button.LootData = {}, offer
-  -- Reuse the authority catalogue after removing the presentation objects.
-  game.ScreenAnchors, game.ActiveScreens = {}, {}
-  assert(not capture:SelectBoon(roomId + 1, spawned.id, 1, data.Name))
-  assert(not capture:SelectBoon(roomId, spawned.id, 1, "NotOffered"))
-  capture.session.slots[1].connected = false
-  assert(not capture:SelectBoon(roomId, spawned.id, 1, data.Name))
-  capture.session.slots[1].connected = true
-  local intent = assert(capture:SelectBoon(roomId, spawned.id, 1, data.Name))
-  local waiting = capture:RoomRewards()[1].claims[1]
-  assert(waiting.state == "claiming" and waiting.selected == data.Name and waiting.choice == nil)
-  assert(capture:SelectBoon(roomId, spawned.id, 1, data.Name) == intent)
-  game.MapState.RoomRequiredObjects[offer.ObjectId] = replacement
-  assert(not capture:SelectBoon(roomId, spawned.id, 1, data.Name))
-  game.MapState.RoomRequiredObjects[offer.ObjectId] = offer
-  game.ActiveScreens, game.ScreenAnchors = { UpgradeChoice = screen }, { ChoiceScreen = screen }
-  if arg[1] then
-    -- Use the installed game's Lua for the selection, grant, insertion and return.
-    -- Engine/UI calls are doubles. Pause at LogUpgradeChoice after the grant.
-    environment.import("gameplay/boon.lua").cancel(capture.roomLoad.boonOffer.reward, intent)
-    setmetatable(game, { __index = _G })
-    local onUsed
-    game.OnUsed = function(event) onUsed = event[1] end
-    for _, event in ipairs({ "OnPreThingCreation", "OnAnyLoad", "OnMenuOpened", "OnMenuCloseFinished",
-      "OnActiveUseTarget", "OnActiveUseTargetLost", "OnMouseOver", "OnMouseOff" }) do game[event] = function() end end
-    for _, module in ipairs({ "Main", "UILogic", "TraitLogic", "UpgradeChoiceLogic", "InteractLogic" }) do
-      assert(loadfile(arg[1] .. "/" .. module .. ".lua", "t", game))()
-    end
-    stockGrant, game.AddTraitData = game.AddTraitData, wrapped
-    game.GameState = { TraitsTaken = {} }
-    game.TraitData = { [data.Name] = {} }
-    local stockThread = game.thread
-    for _, name in ipairs({ "EquipReferencedWeapons", "thread", "RemoveStoreItemPin",
-      "UpdateHeroTraitDictionary", "ProcessHeroTraitChanges", "CheckActivatedTraits",
-      "ClampSprintSpeed", "MergeWeaponDataOverride", "RecordUse", "RunEventsGeneric",
-      "AddInputBlock", "RemoveInputBlock", "SetPlayerInvulnerable", "AddPlayerImmuneToForce",
-      "PlayInteractAnimation", "AddTimerBlock", "RemoveTimerBlock", "GodLootPickupPresentation",
-      "LootPickupPresentation", "UseableOff" }) do game[name] = function() end end
-    game.DeepCopyTable = function(t)
-      local copy = {}
-      for k, v in pairs(t) do copy[k] = v end
-      return copy
-    end
-    game.AreTraitsIdentical = function() return false end
-    game.HeroHasTrait = function() return false end
-    game.GetTraitUniqueId = function() return "fixture-unique-id" end
-    local logged
-    game.LogUpgradeChoice = function(clicked) logged = clicked; game.waitUnmodified(1) end
-
-    -- Stand in for the screen layout and the native notify registration. The
-    -- original Lua screen coroutine waits, resolves the button and grants.
-    game.ActiveScreens, screen.ChoiceMade = {}, nil
-    game.AreScreensActive = function() return next(game.ActiveScreens) ~= nil end
-    game.HasResourceCost = function(cost) assert(cost == nil); return false end
-    game.ShallowCopyTable = game.DeepCopyTable
-    hero.IsDead, hero.UntargetableFlags, guest.Traits = false, {}, {}
-    game.CurrentRun.LootTypeHistory, game.CurrentRun.LootBiomeRecord = {}, {}
-    offer.OnUsedFunctionName = "UseLoot"
-    game.CallFunctionName = function(name, ...)
-      assert(name == "UseLoot" or name == "HandleUpgradeChoiceSelection")
-      return game[name](...)
-    end
-    local event = "ScreenInput" .. screen.Name
-    button.Id, screen.Components = 9876, { Upgrade = button }
-    local nativeWait
-    game.NotifyOnInteractOrControlPressed = function(args)
-      assert(args.Notify == event and args.Ids[1] == button.Id); nativeWait = true
-    end
-    game.CancelNotify = function(args) assert(nativeWait and args.Name == event); nativeWait = false end
-    local isUseable = game.IsUseable
-    game.IsUseable = function(args)
-      if args.Id == button.Id then return true end
-      return isUseable(args)
-    end
-    game.IsInputAllowed = function() return true end
-    game.DebugPrint = function(args) error(args.Text) end
-    game.OpenUpgradeChoiceMenu = function(...)
-      local source, menuArgs = ...
-      assert(select("#", ...) == 2 and source == offer and next(menuArgs) == nil)
-      game.ActiveScreens[screen.Name] = screen
-      game.HandleScreenInput(screen)
-    end
-    stockThread(onUsed, { TriggeredByTable = offer, UserTable = hero })
-    assert(nativeWait and game.HasWaitUntil(event))
-    local offerView = capture:RoomRewards()[1].claims[1]
-    local _, _, oldRound = Messages.boonScope(offerView.opportunity)
-    assert(oldRound and offerView.grantOption == data.Name)
-    capture.session.slots[1].connectionGeneration = 2
-    assert(not capture:ClaimBoon(1, roomId, spawned.id, oldRound, data.Name) and nativeWait)
-    assert(not capture:ClaimBoon(1, roomId, spawned.id, oldRound + 1, data.Name))
-    local _, _, round = Messages.boonScope(capture:RoomRewards()[1].claims[1].opportunity)
-    assert(round > oldRound and not capture:ClaimBoon(1, roomId, spawned.id, round, "NotOffered"))
-    assert(capture:ClaimBoon(1, roomId, spawned.id, round, data.Name) == "fixture-unique-id")
-    assert(logged == button and not nativeWait and not game.HasWaitUntil(event))
-    assert(hero.Traits[1].Name == data.Name and hero.Traits[1].Id == "fixture-unique-id")
-    assert(next(guest.Traits) == nil)
-  else
-    local result, gap, last = game.AddTraitData(hero, data, args)
-    assert(result == hero.Traits[1] and gap == nil and last == "stock return")
-  end
-  game.MapState.RoomRequiredObjects[offer.ObjectId], game.LootObjects[offer.ObjectId] = nil, nil
-  local roomView = capture:ReadActors().room
-  local wire = assert(Codec.decode(Codec.encode({ room = roomView })))
-  local received = wire.room.rewards[1]
-  assert(received.id == spawned.id and received.encounterId == spawned.encounterId and received.objectId == nil)
-  assert(#received.claims == 1 and received.claims[1].state == "consumed"
-    and received.claims[1].playerId == 1 and received.claims[1].choice == data.Name)
-  local line = environment.import("dev/bridge.lua").claimLines(capture:RoomRewards())[1]
-  assert(line:find("seat=1 state=consumed choice=PoseidonWeaponBoon", 1, true))
-  capture.session.slots[2].name = "Guest"
-  local path = tmpname()
-  local console = environment.import("dev/console.lua").new(capture.session)
-  environment.import("hack/menu.lua").publish({ console = console, statusPath = path }, capture, "polling")
-  local report = assert(io.open(path, "rb"))
-  local status = report:read("*a")
-  report:close()
-  os.remove(path)
-  assert(status:find(line, 1, true))
-  game.SessionState.MapLoads = 5
-  capture:OnMap(rewardRoom.Name)
-  assert(capture:RoomRewards() == nil)
-end
+-- The retail choice menu on the authority (the former first seat's stock
+-- menu path) is gone (P3, D049): every seat claims its own share, rolled and
+-- granted by retail in its context: tests/reward_cli.lua and tests/seat_hero.lua.
 
 -- Replay the three coincident guest positions from room 1, TCP tick 19.
 do
@@ -812,7 +588,7 @@ do
   end
   local originalGame = environment.rom.game
   environment.rom.game = g
-  local adapter = environment.import("hack/game.lua").new(environment.import("protocol/session.lua").new("serve+play"), 1)
+  local adapter = environment.import("hack/game.lua").new(environment.import("protocol/session.lua").new("serve"), 1)
   adapter:OnMap(room.Name)
   adapter:Install()
   map.RewardPointsUsed[40000] = 912

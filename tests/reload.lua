@@ -14,6 +14,8 @@ local function mockLoader(root)
   -- A staged test plugin (tools/dual/plugin.ps1): the test package is installed.
   mock.edits["config.lua"] = readSource(root, "config.lua"):gsub("playerPort = 27780", "playerPort = false")
     :gsub("enabled = true,", "enabled = true, testPackage = true,")
+    -- The authority (a dedicated server, D049); seat 1 is the first player to join.
+    :gsub('role = "play"', 'role = "serve"')
   local controlPath = "mock-home\\Hades2Together\\"
   local commandsPath = controlPath .. "commands.txt"
   local statusPath = controlPath .. "status.txt"
@@ -180,7 +182,13 @@ local function mockLoader(root)
     return files[statusPath] or ""
   end
 
+  -- The first player (seat 1, "Player") joins with the first queued
+  -- commands, as a play process would; the authority itself sits nobody.
   function mock:queue(text)
+    if not self.seated and not self.noSeat then
+      self.seated = true
+      text = "player add Player\n" .. text
+    end
     files[commandsPath] = text
   end
 
@@ -415,7 +423,7 @@ return function(root, test, eq, viewport)
 
     -- Edits of two parts of the Game class: the status lines and the map load.
     mod.edits["dev/status.lua"] = readSource(root, "dev/status.lua")
-      :gsub('"bodies hero="', '"bodies updated hero="')
+      :gsub('{ "bodies" }', '{ "bodies updated" }')
       :gsub('return table.concat%(parts, " "%)', 'return table.concat(parts, " ") .. " map=" .. tostring(self.map)')
     mod.edits["hack/game.lua"] = readSource(root, "hack/game.lua"):gsub("self.map = name", 'self.map = name .. "-updated"')
     mod:queue("player add Guest\ninput 2 0 -1\n")
@@ -429,7 +437,7 @@ return function(root, test, eq, viewport)
     eq(mod.info[#mod.info], "[Hades2Together] Lua reloaded generation=2 rebound=")
 
     local updated = mod:poll(0.0625)
-    assert(updated:find("bodies updated hero=99", 1, true), updated)
+    assert(updated:find("bodies updated", 1, true) and updated:find("id=99", 1, true), updated)
     assert(updated:find("OK rejoined 2 Guest", 1, true), updated)
     eq(mod.observedGame, mod.observedGame)
     eq(#mod.inputs, 2)
@@ -525,6 +533,8 @@ return function(root, test, eq, viewport)
       end,
     }
     mod:reload()
+    mod:queue("") -- seat 1 joins first (the stock seat)
+    mod:poll(0)
     mod:queue("input 1 1 0\n")
     assert(mod:poll(0):find("ERR input unsupported waiting for stock pad recognition", 1, true))
     trace = { outcome = "complete", stock_same = true, owner_same = true,
@@ -535,13 +545,13 @@ return function(root, test, eq, viewport)
     local report = mod:poll(0.04)
     assert(report:find("OK input 1", 1, true))
     assert(report:find("seat 2 has no native player input slot", 1, true))
-    assert(report:find("ERR input unsupported host sampler supports", 1, true))
+    assert(report:find("ERR input unsupported pad sampler supports", 1, true))
     for i, value in ipairs({1, 2, 0.8, 0, 0, 0, 2}) do eq(submitted[1][i], value) end
     mod.game.IsInputAllowed = function() return false end
     mod:queue("input 1 0 0\nplayer remove 1\nplayer add Other\ninput 1 1 0\n")
     local offline = mod:poll(0.06)
     assert(offline:find("OK offline 1 Player\nOK joined 3 Other\nERR input seat 1 is disconnected", 1, true), offline)
-    assert(mod:poll(0.08):find("hostInput=offline", 1, true))
+    assert(mod:poll(0.08):find("1:Player:offline", 1, true))
     for i, value in ipairs({1, 4, 0, 0, 0, 0, 0}) do eq(submitted[2][i], value) end
     eq(#submitted, 2)
     mod.game.IsInputAllowed = function() return true end
@@ -559,7 +569,8 @@ return function(root, test, eq, viewport)
     eq(submitted[4][1], 3)
     eq(submitted[4][3], -1)
     mod.game.CurrentRun.Hero = { ObjectId = 92 }
-    assert(mod:poll(0.18):find("host owner changed", 1, true))
+    local changed = mod:poll(0.18)
+    assert(changed:find("1:Player:pad_owner_changed", 1, true), changed)
     eq(table.concat(calls, ","), "install,arm,bind,connect1,clear1,disconnect1," ..
       "connect2,clear2,disconnect2,connect3,clear3,revoke")
   end)
@@ -571,7 +582,7 @@ return function(root, test, eq, viewport)
     mod:reload()
     mod:queue("input 1 0 0 Attack1\nplayer add P2\ninput 2 0 1\n")
     local unsupported = mod:poll(0)
-    assert(unsupported:find("hero=99:x=12:y=34", 1, true), unsupported)
+    assert(unsupported:find("1:Player:waiting_for_room id=99:x=12:y=34", 1, true), unsupported)
     assert(unsupported:find("ERR input unsupported the retail Lua API cannot submit native player movement", 1, true), unsupported)
     assert(unsupported:find("ERR input unsupported seat 2 has no native player input slot", 1, true), unsupported)
     assert(unsupported:find("2:P2:unsupported", 1, true), unsupported)
@@ -666,7 +677,7 @@ return function(root, test, eq, viewport)
     eq(#mod.threads, 1)
     assert(coroutine.resume(mod.threads[1]))
     local ready = mod:poll(2)
-    assert(ready:find("hero=99:x=12:y=34", 1, true) and ready:find("enter=ready F_Test", 1, true), ready)
+    assert(ready:find("id=99:x=12:y=34", 1, true) and ready:find("enter=ready F_Test", 1, true), ready)
     eq(#mod.entered, 1)
   end)
 

@@ -1,4 +1,4 @@
-# tools/dual fast loop: fingerprint comparison and the plugin sync of dual reload.
+# tools/dual fast loop (trio shared): fingerprint comparison and the plugin sync of reload.
 $ErrorActionPreference = 'Stop'
 $script:DualNames = 'authority', 'guest'
 . "$PSScriptRoot/../tools/dual/mutex.ps1"
@@ -69,7 +69,7 @@ try {
 $repo = (Get-Item "$PSScriptRoot/..").FullName
 $plugin = Join-Path ([IO.Path]::GetTempPath()) ("h2t-fastloop-" + [Guid]::NewGuid().ToString('N'))
 try {
-    $files = Get-DualPluginFiles $repo 'authority' 27780 $true 'test-build'
+    $files = Get-DualPluginFiles $repo 'server' 27780 $true 'test-build'
     Assert-True (@($files.Keys)[-1] -ceq 'dual_build.lua') 'build stamp last'
     foreach ($name in 'dual_god.lua', 'dual_hits.lua', 'dual_reset.lua', 'config.lua', 'authority/server.lua', 'reload.lua') {
         Assert-True $files.Contains($name) "staged $name"
@@ -79,9 +79,9 @@ try {
     $first = @(Write-DualPluginFiles $plugin $files)
     Assert-True ($first.Count -eq $files.Count) 'first sync writes everything'
     Start-Sleep -Milliseconds 20
-    $again = @(Write-DualPluginFiles $plugin (Get-DualPluginFiles $repo 'authority' 27780 $true 'test-build'))
+    $again = @(Write-DualPluginFiles $plugin (Get-DualPluginFiles $repo 'server' 27780 $true 'test-build'))
     Assert-True ($again.Count -eq 1 -and $again[0] -ceq 'dual_build.lua') "second sync: $($again -join ',')"
-    $changed = Get-DualPluginFiles $repo 'authority' 27780 $true 'test-build'
+    $changed = Get-DualPluginFiles $repo 'server' 27780 $true 'test-build'
     $changed['hack/world_view.lua'] = [Text.Encoding]::UTF8.GetBytes('-- changed')
     $third = @(Write-DualPluginFiles $plugin $changed)
     Assert-True ($third -ccontains 'hack/world_view.lua' -and $third.Count -eq 2) "changed file: $($third -join ',')"
@@ -90,7 +90,7 @@ try {
     # layout with ready.lua and no test/. Every switch leaves exactly the
     # package's Lua files; non-Lua files of the install stay.
     [IO.File]::WriteAllText((Join-Path $plugin 'manifest.json'), '{}')
-    $layoutA = Get-DualPluginFiles $repo 'authority' 27780 $true 'layout-a'
+    $layoutA = Get-DualPluginFiles $repo 'server' 27780 $true 'layout-a'
     Assert-True ($layoutA.Contains('test/init.lua') -and $layoutA.Contains('test/authority.lua')) 'layout A stages the test package'
     $layoutB = [ordered]@{}
     foreach ($key in @($layoutA.Keys)) { if ($key -cnotlike 'test/*' -and $key -cne 'migrate.lua') { $layoutB[$key] = $layoutA[$key] } }
@@ -115,7 +115,7 @@ try {
     Assert-True (($lua -join ',') -ceq ($expected -join ',')) 'back to A: the plugin holds exactly the package'
     $same = @(Write-DualPluginFiles $plugin $layoutA)
     Assert-True ($same.Count -eq 0 -and !(Test-DualCoordinatorChanged ([ordered]@{ authority = $same }))) 'same layout again: nothing written, no restart'
-    $guest = Get-DualPluginFiles $repo 'guest' 27780 $true 'test-build'
+    $guest = Get-DualPluginFiles $repo 'guest1' 27780 $true 'test-build'
     Assert-True (!$guest.Contains('dual_reset.lua')) 'guest has no authority helpers'
     Assert-True ([Text.Encoding]::UTF8.GetString($guest['config.lua']).Contains('config.playerPort = 27781')) 'guest uses the relay port'
 } finally {

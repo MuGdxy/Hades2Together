@@ -27,7 +27,8 @@ function Heroes([string]$Tag) {
     $r = Trio @('seatctx', 'integrity')
     $rows = Rows $r
     $run = @($rows | Where-Object { $_ -cmatch '\Arun ' })[0]
-    $primary = @($rows | Where-Object { $_ -cmatch '\Aprimary ' })[0]
+    # Seat 1 holds the retail player unit (the stock seat; no host seat since P3).
+    $primary = @($rows | Where-Object { $_ -cmatch '\Astock seat1 ' })[0]
     $seat2 = @($rows | Where-Object { $_ -cmatch '\Aseat2 ' })[0]
     $keys = @($rows | Where-Object { $_ -cmatch '\Akeys ' })[0]
     Note "readback $Tag`: $run | primary: $primary | seat2: $seat2 | $keys"
