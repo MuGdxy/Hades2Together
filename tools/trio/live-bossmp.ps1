@@ -464,9 +464,12 @@ try {
         $grew = Until { [double](StateValue $cp) -ge $v0 + 3 } 15 1000
         Check 'L6' 'post: seat 2 alone in the circle advances the capture point (Any/All with the Timeout tick)' $grew "progress $v0 -> $(StateValue $cp) | $where | $(Line 'seatWorld')"
         $null = Trio @('teleport', '2', 'near', 'TyphonHead', '1800')
+        # Retail TrackChronosPolymorphChallengeProgressReal (EncounterLogic.lua:2660-2710) only waits outside the
+        # circle (no decrement, unlike the anomaly's TrackCapturePointChallengeProgressReal): with every seat
+        # out the progress holds (run 15 read 23 -> 23 over 10 s).
         $v2 = [double](StateValue $cp)
-        $fell = Until { [double](StateValue $cp) -lt $v2 } 10 1000
-        Check 'L6' 'post: every seat out: the progress falls back' $fell "progress $v2 -> $(StateValue $cp)"
+        $moved = Until { [double](StateValue $cp) -ne $v2 } 6 1000
+        Check 'L6' 'post: every seat out: the progress holds (retail: no tick outside)' (!$moved) "progress $v2 -> $(StateValue $cp)"
         GuestRule9 'L6'
         $null = Trio @('aggro', 'force', 'off')
         StopRecord
