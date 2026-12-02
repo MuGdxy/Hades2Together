@@ -205,6 +205,12 @@ test("seat 2 uses the NPC: retail UseNPC/PlayTextLines in seat 2's context, init
   frames(30)
   eq(game.talk.line.n, 1); eq(game.talk.line.key, "Test_0001"); eq(game.talk.line.speaker, "NPC_Test_01")
   eq(stock.HasWaitUntil("NarrativeLineNextInput"), true, "the stock line waits for input")
+  -- The authority's own AutoAdvanceNarration setting does not move the line
+  -- (live run 2): the stock thread runs (cue nil: it would notify at once) and is skipped.
+  stock.thread(stock.AutoAdvanceNarration, {}, npc, nil)
+  frames(5)
+  eq(game.talk.line.n, 1, "still line 1 after the stock auto-advance")
+  eq(game.talk.counts.autoSkipped, 1)
   local view = game:TalkView(2)
   eq(Messages.validDialogue(view), true)
   eq(view.by, 2); eq(view.wait, "advance"); eq(view.pt, "Portrait_Test_01")

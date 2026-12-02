@@ -18,6 +18,7 @@
 | 离线席位 | 不参与；掉线席的票清除，重连后是“未投” | D022 |
 | 对话中的输入 | 对话进行时所有席的输入在权威上是中性的（不动、不出招，原版对它唯一的玩家同样 `AddInputBlock("PlayTextLines")`），snap2 `hud[席].blk = true`，访客本地英雄停在权威位置（审计 B #5） | D056、审计 B #5 |
 | choose 与 vote | 同义，都是本席投票 | — |
+| 原版“自动推进对白”设置 | 有玩家服务器时，权威窗口自己的 `AutoAdvanceNarration` 设置不推进对白（它不是任何席的选择；实机 run 2 服务器 profile 开着它，第 1 行语音一结束就自己跳过）；脚本标了 `AutoAdvance` 的行照原版自动推进。计数 `talk counts=autoSkipped:n` | D057-1，NarrativeLogic.lua:977-978、1103 |
 
 ## 原版依据（Steam v1.143476 `Content/Scripts`）
 
@@ -32,7 +33,7 @@
 | 文件 | 内容 |
 | --- | --- |
 | `src/authority/dialogue.lua` | 纯状态机：`start`/`finish`（一次 `PlayTextLines`）、`showLine`/`lineDone`（一次 `DisplayTextLine`；分支行从选项行里面显示时（NarrativeLogic.lua:1072），选项行即结束）、`advance`、`vote`、`update`（每步：在线席、时钟）、`take`/`delivered`（把决定交给原版等待者一次）、`view`（snap2 `room.dlg`）、`lines`。 |
-| `src/hack/dialogue.lua` | Game 部件：包装全局 `PlayTextLines`、`DisplayTextLine`（只记录，原样调用原版）；`Game:Talk(席, op, k, 来源)` 是唯一入口（访客 `talk` 消息、控制队列、权威窗口按钮）；`DeliverTalk`：原版行确实在等（`HasWaitUntil`）才通知——推进 `notifyExistingWaiters("NarrativeLineNextInput")`，选项先写 `NotifyResultsTable.NarrativeLineChoiceInput = screen.ChoiceIds[k]`；`TalkBlocks`/`TalkView`；`SeatUse`（P3 的同名函数，这里只有 NPC 分支，合并时收敛到 P3）→ `TalkNpc`（触及范围：NPC 的 `InteractDistance`，否则 200）→ `UseNpc`（原版 `OnUsed` 的 NPC 部分，在该席上下文里用原版 `thread` 跑）；`TalkCommand`、`TalkLines`、`DrawTalk`。 |
+| `src/hack/dialogue.lua` | Game 部件：包装全局 `PlayTextLines`、`DisplayTextLine`（只记录，原样调用原版）；`Game:Talk(席, op, k, 来源)` 是唯一入口（访客 `talk` 消息、控制队列、权威窗口按钮）；`DeliverTalk`：原版行确实在等（`HasWaitUntil`）才通知——推进 `notifyExistingWaiters("NarrativeLineNextInput")`，选项先写 `NotifyResultsTable.NarrativeLineChoiceInput = screen.ChoiceIds[k]`；`TalkAutoAdvance`（包装原版 `AutoAdvanceNarration`，见规则表）；`TalkBlocks`/`TalkView`；`SeatUse`（P3 的同名函数，这里只有 NPC 分支，合并时收敛到 P3）→ `TalkNpc`（触及范围：NPC 的 `InteractDistance`，否则 200）→ `UseNpc`（原版 `OnUsed` 的 NPC 部分，在该席上下文里用原版 `thread` 跑）；`TalkCommand`、`TalkLines`、`DrawTalk`。 |
 | `src/hack/world_view.lua` | snap2 `room.dlg`、`hud[席].blk`。 |
 | `src/hack/input_route.lua` | `SubmitInput`：`TalkBlocks` 时提交中性输入（计数 `talkBlockedInputs`）。 |
 | `src/authority/server.lua` | 访客消息 `talk` 入队，下一步以连接的席位调 `Game:Talk`；拒绝回 `error "talk <op>: <原因>"`。 |

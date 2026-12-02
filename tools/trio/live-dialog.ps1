@@ -219,7 +219,7 @@ try {
         Check $phase 'server neutral inputs counted' ((Num (TalkLine 'talkStock') 'blockedInputs') -gt 0) (TalkLine 'talkStock')
         # Seat 1 advance refused; seat 2 advance moves on.
         $r1 = Trio @('talk', '1', 'advance') -MayFail
-        Check $phase 'seat 1 advance refused' ($r1.code -ne 0 -and $r1.text -cmatch 'only the initiator') ($r1.text -replace '\s+', ' ').Substring(0, [Math]::Min(200, $r1.text.Length))
+        Check $phase 'seat 1 advance refused' ($r1.code -ne 0 -and $r1.text -cmatch 'only.the.initiator') ($r1.text -replace '\s+', ' ').Substring(0, [Math]::Min(200, $r1.text.Length))
         $null = Trio @('talk', '2', 'advance')
         $null = Trio @('wait', 'talkline=2', '--timeout', '15')
         $null = GuestsShow $phase 2 $before
@@ -275,7 +275,7 @@ try {
         Note "server ``$line``"
         Check $phase 'deadline passed with no vote: initiator decides' ((Field $line 'waitInitiator') -ceq 'true') (Field $line 'waitInitiator')
         $r1 = Trio @('talk', '1', 'vote', '2') -MayFail
-        Check $phase 'seat 1 vote refused after the deadline' ($r1.code -ne 0 -and $r1.text -cmatch 'seat 2 decides') ($r1.text -replace '\s+', ' ').Substring(0, [Math]::Min(200, $r1.text.Length))
+        Check $phase 'seat 1 vote refused after the deadline' ($r1.code -ne 0 -and $r1.text -cmatch 'seat.2.decides') ($r1.text -replace '\s+', ' ').Substring(0, [Math]::Min(200, $r1.text.Length))
         $null = Trio @('talk', '2', 'vote', '1')
         FinishChoice $phase $prep 1 'initiator'
         StopRecord

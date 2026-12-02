@@ -107,6 +107,9 @@ function Part.lineInfo(g, source, line, parentLine)
   else
     info.wait = "advance"
   end
+  -- A line the script itself advances (line.AutoAdvance, 977-978); the
+  -- player setting AutoAdvanceNarration is not the line's.
+  info.auto = line.AutoAdvance == true or nil
   return info
 end
 
@@ -118,6 +121,15 @@ function Game:InstallDialogue()
     self.talkPlayHook = true
     -- Reload replaces this instance's methods while the wrapper stays installed.
     g.PlayTextLines = function(...) return self:TalkPlay(original, ...) end
+  end
+  -- The authority window's own player setting AutoAdvanceNarration
+  -- (NarrativeLogic.lua:977-978 starts AutoAdvanceNarration for it) would move
+  -- every line on without its initiator (D057-1; live run 2: the server
+  -- profile has it on). With a player server only the line's own AutoAdvance runs.
+  if not self.talkAutoHook and type(g.AutoAdvanceNarration) == "function" then
+    local original = g.AutoAdvanceNarration
+    self.talkAutoHook = true
+    g.AutoAdvanceNarration = function(...) return self:TalkAutoAdvance(original, ...) end
   end
   if not self.talkLineHook and type(g.DisplayTextLine) == "function" then
     local original = g.DisplayTextLine
@@ -140,6 +152,19 @@ function Game:TalkPlay(original, source, textLines, args, ...)
   if t.current == mine then Dialogue.finish(t, clock(self), tick(self)) end
   if not results[1] then error(results[2], 0) end
   return table.unpack(results, 2, results.n)
+end
+
+-- The stock AutoAdvanceNarration thread of the current line: runs for a line
+-- the script marks AutoAdvance, or without a player server (stock single
+-- player); otherwise the line waits for its initiator (counted autoSkipped).
+function Game:TalkAutoAdvance(original, ...)
+  local t = self.talk
+  local line = t and t.line
+  if self.roomSyncClock and t and t.current and not (line and line.auto) then
+    t.counts.autoSkipped = (t.counts.autoSkipped or 0) + 1
+    return
+  end
+  return original(...)
 end
 
 -- The stock DisplayTextLine: one line on screen until it is advanced/chosen.
@@ -329,8 +354,10 @@ function Game:TalkLines()
       p.waiting or 0, p.failed and p.failed:gsub("%s", "_") or "none")
   end
   local g = rom.game
-  lines[#lines + 1] = ("talkStock playing=%s hooks=%s,%s blockedInputs=%d"):format(tostring(g.PlayingTextLines == true),
-    tostring(self.talkPlayHook == true), tostring(self.talkLineHook == true), self.talkBlockedInputs or 0)
+  local function waiting(event) return type(g.HasWaitUntil) == "function" and g.HasWaitUntil(event) == true end
+  lines[#lines + 1] = ("talkStock playing=%s hooks=%s,%s blockedInputs=%d waitNext=%s waitChoice=%s"):format(
+    tostring(g.PlayingTextLines == true), tostring(self.talkPlayHook == true), tostring(self.talkLineHook == true),
+    self.talkBlockedInputs or 0, tostring(waiting(NEXT)), tostring(waiting(CHOICE)))
   return lines
 end
 

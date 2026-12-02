@@ -80,7 +80,8 @@ function Dialogue.showLine(d, info, now, tick, duration)
   cur.n = cur.n + 1
   d.lines = d.lines + 1
   local line = { n = cur.n, speaker = info.speaker, key = info.key, raw = info.raw, portrait = info.portrait,
-    box = info.box, narration = info.narration, choices = info.choices, wait = info.wait, shownAt = now, shownTick = tick }
+    box = info.box, narration = info.narration, choices = info.choices, wait = info.wait, auto = info.auto,
+    shownAt = now, shownTick = tick }
   if line.wait == "choice" then
     line.vote = { t0 = now, deadline = now + (duration or Dialogue.DURATION), votes = {} }
   end
