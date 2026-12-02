@@ -1,0 +1,57 @@
+{
+ "source": "graphview 示例违例（虚构轨迹，仅演示 D076 违例图层的显示；serialcheck 产出后替换）",
+ "sample": true,
+ "violations": [
+  {
+   "id": "violation:sample-1",
+   "kind": "cycle",
+   "nodes": [
+    "Garden.plant",
+    "Garden.harvest"
+   ],
+   "edges": [
+    "conflict:Garden.harvest:Garden.plant"
+   ],
+   "desc": "示例：席 1 种植与席 2 收获同一地块，两次提交都没有经过读版本校验/租约，冲突图里出现 席1.种植 → 席2.收获 → 席1.种植 的环，不可串行化。",
+   "trace": [
+    {
+     "seq": 1,
+     "tick": 1200,
+     "seat": 1,
+     "action": "Garden.plant",
+     "op": "read",
+     "key": "GameState.GardenPlots.558301",
+     "version": 7
+    },
+    {
+     "seq": 2,
+     "tick": 1201,
+     "seat": 2,
+     "action": "Garden.harvest",
+     "op": "read",
+     "key": "GameState.GardenPlots.558301",
+     "version": 7
+    },
+    {
+     "seq": 3,
+     "tick": 1203,
+     "seat": 1,
+     "action": "Garden.plant",
+     "op": "commit",
+     "key": "GameState.GardenPlots.558301",
+     "version": 8
+    },
+    {
+     "seq": 4,
+     "tick": 1204,
+     "seat": 2,
+     "action": "Garden.harvest",
+     "op": "commit",
+     "key": "GameState.GardenPlots.558301",
+     "version": 8,
+     "note": "读的是版本 7，本应被拒"
+    }
+   ]
+  }
+ ]
+}

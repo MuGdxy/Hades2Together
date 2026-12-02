@@ -1,4 +1,4 @@
-# 同步计算图：数据格式、导出与展示页（D070–D073）
+# 同步计算图：数据格式、导出与展示页（D070–D076）
 
 D070：每个玩家行为是计算图上的一个节点，读集 R / 写集 W 落在状态分区的“表+键”上，按写集分类。D071：正确性标准是可串行化——多人并行执行的结果等于所有行为在权威上按某个串行顺序执行的结果；一个行为写下、其后行为读取并受影响的状态是写后读依赖（fence）。D072：计算图按图（房间/地图）分段，段间是同步点（战斗房结束、跨图汇合、主线 NPC）。D073：只有可达集合相交才需要同步；每个状态键标可达范围，显示数据（可见性）另成图层，不进正确性判定。本文定义 `graph.json` 的格式、导出工具 `tools/research/sync_graph.py` 的输入，以及展示页 `graph.html`。
 
@@ -23,8 +23,8 @@ D070：每个玩家行为是计算图上的一个节点，读集 R / 写集 W �
           "sources": [{"source", "sample", "actions", "barriers", "fences"}],
           "partition": {"path", "rows", "sample"},
           "segments": [{"id", "label", "desc", "source", "sample", "actions"}],
-          "counts": {"action", "state", "sync", "edges"}},
- "nodes": [...], "edges": [...]}
+          "counts": {"action", "state", "sync", "edges", "violations"}},
+ "nodes": [...], "edges": [...], "violations": [...]}
 ```
 
 ### 2.1 节点
@@ -53,6 +53,14 @@ state 节点粒度是“表+键”；键过多时按表聚合（`key = "*"`）�
 
 读写边另有 `layer`（与状态一致）。校验：`reach = map:X` 的状态只能被 `segment = X` 的行为读写（D073）。
 
+### 2.3 违例（D076，serialcheck 运行时检查）
+
+`violations[]`：`{id, kind, nodes, edges, desc, trace, source, sample}`。
+
+- `kind`：`cycle`（冲突图成环，不可串行化）、`out_of_bounds_write`（越界写：写了 R/W 集或可达范围之外的键）、`missing_barrier`（漏屏障）、`uncommitted_visible`（未提交可见）、`other`。
+- `nodes`：图里的节点 id（输入里可以只写 action 名，导出时补成 `action:<名>`）；`edges`：图里的边 id。都必须存在，否则导出失败。
+- `trace`：执行轨迹，数组；每步是对象（页面按列显示，常用列 `seq, tick, seat, action, op, table, key, version, value, note`，`action` 会链接到行为节点）或字符串。
+
 ## 3. 输入
 
 ### 3.1 分区表（perseat：`tools/research/seat_state.tsv`）
@@ -76,8 +84,12 @@ TSV，表头：`table, key, part, merge, of, where, why`，可选 `reach, layer,
               "writes": [{"table": "GameState.TextLinesRecord", "key": "*", "part": "personal", "note": "…"}]}],
  "barriers": [{"name": "Depart", "label": "出发", "desc": "…", "where": "D068-3",
                "segments": ["Hub_PreRun", "Run.FirstRoom"], "actions": ["EscapeDoor"]}],
- "fences": [{"from": "Demo.ApplyVulnerable", "to": "Demo.ReadVulnerable", "table": "Unit.Brawler.ActiveEffects", "key": "Vulnerable", "note": "可省"}]}
+ "fences": [{"from": "Demo.ApplyVulnerable", "to": "Demo.ReadVulnerable", "table": "Unit.Brawler.ActiveEffects", "key": "Vulnerable", "note": "可省"}],
+ "violations": [{"kind": "cycle", "nodes": ["Garden.plant", "Garden.harvest"], "edges": ["conflict:Garden.harvest:Garden.plant"],
+                 "desc": "…", "trace": [{"seq": 1, "seat": 1, "action": "Garden.plant", "op": "read", "key": "…", "version": 7}]}]}
 ```
+
+serialcheck 也可以单独给违例文件 `{"source", "sample", "violations": [...]}`，用 `--violations <文件>` 传入（可多个）。
 
 - 每项的 `part`/`merge`/`reach`/`layer`/`kind` 可省，省略时按分区表补；查不到为 `unknown`。
 - `class` 可省；给了就必须与写集算出的一致，否则导出失败。
@@ -94,7 +106,7 @@ python tools/research/sync_graph.py --site <展示页目录>
 # 真实数据（perseat 分区表与追踪结果；hub 的 A–E 结果出来后再加一个 --trace，
 # 不再需要的样例 trace 去掉即可）
 python tools/research/sync_graph.py --partition tools/research/seat_state.tsv \
-    --trace tools/research/seat_trace.json --trace <hub A–E 结果.json> --site <展示页目录>
+    --trace tools/research/seat_trace.json --trace <hub A–E 结果.json>     [--violations <serialcheck 违例.json>] --site <展示页目录>
 
 # 自检（不需要浏览器）
 python tools/research/sync_graph.py --check <展示页目录>/graph.json
@@ -103,7 +115,7 @@ node tools/research/sync_graph/check_page.mjs <展示页目录>
 
 `--site` 写 `<目录>/graph.json` 并把 `tools/research/sync_graph/graph.html` 拷过去；`--out <文件>` 只写 JSON。当前展示页目录：`agent-server/data/tmp/Es3xLA5-iG7B/site/h2t-videos/`（页面地址 `/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/graph.html`）。
 
-当前展示页（2026-12-02）用的是 perseat 的 `seat_state.tsv` + `seat_trace.json`（h2t-perseat 分支，真实追踪）再加本目录的 Hub 样例 trace（每个节点标“样例”）。
+当前展示页（2026-12-02）用的是 perseat 的 `seat_state.tsv` + `seat_trace.json`（h2t-perseat 分支，真实追踪）再加本目录的 Hub 样例 trace（每个节点标“样例”）和一条虚构的示例违例 `sample_violations.json`（只演示违例图层，serialcheck 产出后换掉）。
 
 样例输入在 `tools/research/sync_graph/`：`sample_partition.tsv`、`sample_trace.json`（据 `hub-two-maps.md` A–E 与 `hub-local.md` §1.2，原版出处为本机 Steam v1.143476 `Content/Scripts`），未经追踪器验证，样例里的分区与合并算子是待 perseat 定的建议。
 
@@ -111,10 +123,11 @@ node tools/research/sync_graph/check_page.mjs <展示页目录>
 
 - 三列分层布局：同步点 | 行为（按段分框，段内按分类排序）| 状态（按分区：个人、派生、世界·可交换、世界·互斥、未分类、显示数据）。隔开两段的同步点画在两段之间，带一条虚线边界。手写 SVG，无外部依赖，浅色/深色跟随系统。
 - 颜色与形状：行为为圆角框，按 1/2/3 类着色；状态：个人为圆、世界为菱形（可交换蓝、互斥橙）、未分类为红方块；同步点为六边形。边：读虚线、写实线（颜色同目标状态）、屏障点线、冲突红色虚弧线、写后读依赖粉色实弧线。只能在某张图到达的状态在标签后标“仅 <图>”。
+- 违例（D076）：工具栏“违例（N）”按钮高亮全部违例节点与边（红色描边）；总览列出违例；点违例看说明、涉及的节点/边和执行轨迹表；涉及违例的节点/边面板里也列出违例。
 - 过滤：段、分类、分区、边种类；“显示数据图层”开关（默认关）；搜索（行为名、表、键、出处、说明）；“突出冲突”只突出冲突边、写后读依赖边与两端。
 - 点击节点、边或段标题，右侧面板显示：描述、原版出处、所在段、分类理由、可串行化理由（D071）、读集/写集（含合并算子、可达范围与每条边的说明）、所属同步点、冲突、写后读依赖；段面板列出边界同步点与段内行为。面板里的链接可跳到相关节点/边；地址栏 `#<id>` 可直接分享选中项。
 
 ## 6. 测试
 
-- `tests/test_sync_graph.py`（随 `python tests/all.py` 的 python/unittest）：分类规则、声明分类不符被拒、边两端存在且种类正确、屏障指向不存在的行为被拒、冲突边（写-写、读-写，可交换键不产生）、缺 serial 标记、校验器发现篡改、分区表 world 缺 merge 被拒、父表回退与标量两种写法、显示数据不影响分类与冲突（含 perseat 的 display 写法）、图内可达键被别段行为读写被拒、段按同步点链排序、fence 边、样例 CLI 导出 + `--check`。
-- `check_page.mjs`：graph.json 一致性（含显示层排除、图内可达）、页面脚本可编译、无外部 URL、脚本用到的元素 id 都存在。
+- `tests/test_sync_graph.py`（随 `python tests/all.py` 的 python/unittest）：分类规则、声明分类不符被拒、边两端存在且种类正确、屏障指向不存在的行为被拒、冲突边（写-写、读-写，可交换键不产生）、缺 serial 标记、校验器发现篡改、分区表 world 缺 merge 被拒、父表回退与标量两种写法、显示数据不影响分类与冲突（含 perseat 的 display 写法）、图内可达键被别段行为读写被拒、段按同步点链排序、fence 边、违例（种类、节点/边存在、desc 必填）、样例 CLI 导出 + `--check`。
+- `check_page.mjs`：graph.json 一致性（含显示层排除、图内可达、违例引用）、页面脚本可编译、无外部 URL、脚本用到的元素 id 都存在。

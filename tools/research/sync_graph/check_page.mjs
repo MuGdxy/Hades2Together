@@ -1,6 +1,7 @@
 // Browser-free self-check of the graph page: node check_page.mjs <dir with graph.html + graph.json>
 // - graph.json: unique ids, every edge's ends exist with the right kinds, action class = write-set rule
 //   (display layer excluded), map-reach states only touched from their segment (D073)
+// - violations (D076): known kind, nodes/edges exist, desc and trace present
 // - graph.html: inline script compiles, no external URLs (no CDN), every element id the script uses exists
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -30,6 +31,14 @@ for (const [id, ws] of W) {
   if (N.get(id).class !== cls) errs.push(`${id}: class ${N.get(id).class}, write set gives ${cls}`);
   if (!N.get(id).serial) errs.push(`${id}: no serial reason`);
 }
+const EIDS = new Set(g.edges.map(e => e.id));
+const VK = ["cycle", "out_of_bounds_write", "missing_barrier", "uncommitted_visible", "other"];
+for (const v of g.violations || []) {
+  if (!VK.includes(v.kind)) errs.push(`${v.id}: violation kind ${v.kind}`);
+  for (const n of v.nodes || []) if (!N.has(n)) errs.push(`${v.id}: node ${n} missing`);
+  for (const e of v.edges || []) if (!EIDS.has(e)) errs.push(`${v.id}: edge ${e} missing`);
+  if (!v.desc || !Array.isArray(v.trace)) errs.push(`${v.id}: desc/trace`);
+}
 for (const n of N.values()) for (const f of ["label", "desc"]) if (typeof n[f] !== "string") errs.push(`${n.id}: ${f}`);
 
 const html = readFileSync(join(dir, "graph.html"), "utf8");
@@ -50,5 +59,5 @@ if (o2 !== c2) errs.push(`markup: ${o2} opening vs ${c2} closing container tags`
 const c = g.meta?.counts || {};
 for (const e of errs) console.log("ERROR", e);
 console.log(`${dir}: ${errs.length ? errs.length + " errors" : "OK"} (${c.action} actions, ${c.state} states, ${c.sync} sync, ${g.edges.length} edges, ` +
-  `${g.edges.filter(e => e.kind === "conflict").length} conflict, sample=${!!g.meta?.sample}; scripts=${scripts.length}, opens/closes=${opens}/${closes})`);
+  `${g.edges.filter(e => e.kind === "conflict").length} conflict, ${(g.violations || []).length} violations, sample=${!!g.meta?.sample}; scripts=${scripts.length}, opens/closes=${opens}/${closes})`);
 process.exit(errs.length ? 1 : 0);

@@ -11,7 +11,11 @@ Inputs (format: docs/research/sync-graph.md):
                one row per table+key, key '*' is the table default; lookup
                falls back table+key -> table+* -> parent table+* ...
   --trace      one or more trace files (perseat's R/W tracer, hub's A-E
-               interactions): {"source", "segments", "actions", "barriers", "fences"}.
+               interactions): {"source", "segments", "actions", "barriers", "fences",
+               "violations"}.
+  --violations serialcheck output (D076): {"source", "violations": [{kind, nodes,
+               edges, desc, trace}]}; kinds: cycle, out_of_bounds_write,
+               missing_barrier, uncommitted_visible, other.
 Without --partition the sample table next to this file is used; without
 --trace the hand-annotated sample trace is (tools/research/sync_graph/);
 nodes and edges from the sample trace are marked sample=true.
@@ -65,6 +69,14 @@ MERGE_LABEL = {
     "once": "一次性标记（once）", "exclusive": "互斥（exclusive）",
 }
 PENDING_SERIAL = "待补：缺少可串行化理由（D071）"
+# D076 serialcheck: runtime violations found on an execution trace
+VIOLATION_KINDS = {
+    "cycle": "冲突图成环（不可串行化）",
+    "out_of_bounds_write": "越界写（写了 R/W 集或可达范围之外的键）",
+    "missing_barrier": "漏屏障（该经同步点的行为没经过）",
+    "uncommitted_visible": "未提交可见（读到了未提交的写入）",
+    "other": "其他",
+}
 
 
 class GraphError(ValueError):
@@ -297,10 +309,27 @@ def build(partition: dict, traces: list[dict], sample: bool = False) -> dict:
         "nodes": list(nodes.values()),
         "edges": edges,
     }
+    graph["violations"] = []
+    for trace in traces:
+        for v in trace.get("violations", []):
+            add_violation(graph, v, trace.get("source") or "未注明来源", sample or bool(trace.get("sample")))
+    graph["meta"]["counts"]["violations"] = len(graph["violations"])
     errors = validate(graph)
     if errors:
         raise GraphError("\n".join(errors))
     return graph
+
+
+def add_violation(graph: dict, v: dict, src: str, sample: bool = False) -> None:
+    """Append one D076 violation; nodes may be action names or node ids, edges are edge ids."""
+    graph["violations"].append({
+        "id": v.get("id") or f"violation:{len(graph['violations']) + 1}",
+        "kind": v.get("kind", "other"),
+        "nodes": [n if ":" in n else f"action:{n}" for n in v.get("nodes", [])],
+        "edges": list(v.get("edges", [])),
+        "desc": v.get("desc", ""), "trace": list(v.get("trace", [])),
+        "source": v.get("source") or src, "sample": bool(v.get("sample", sample)),
+    })
 
 
 def order_segments(segs: list, syncs: list) -> list:
@@ -485,6 +514,24 @@ def validate(graph: dict) -> list[str]:
         want = class_of(wpm)
         if by_id[aid].get("class") != want:
             errs.append(f"{aid}: class {by_id[aid].get('class')} but write set gives {want}")
+    vids = set()
+    for v in graph.get("violations", []):
+        vid = v.get("id")
+        if not vid or vid in vids:
+            errs.append(f"violation id missing or duplicate: {vid!r}")
+        vids.add(vid)
+        if v.get("kind") not in VIOLATION_KINDS:
+            errs.append(f"{vid}: kind {v.get('kind')!r} not in {tuple(VIOLATION_KINDS)}")
+        for n in v.get("nodes", []):
+            if n not in by_id:
+                errs.append(f"{vid}: node {n} not in graph")
+        for e in v.get("edges", []):
+            if e not in eids:
+                errs.append(f"{vid}: edge {e} not in graph")
+        if not v.get("desc"):
+            errs.append(f"{vid}: desc missing")
+        if not isinstance(v.get("trace"), list):
+            errs.append(f"{vid}: trace must be a list")
     return errs
 
 
@@ -494,6 +541,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--partition", type=Path)
     ap.add_argument("--trace", type=Path, action="append", default=[])
+    ap.add_argument("--violations", type=Path, action="append", default=[],
+                    help="serialcheck output {source, violations: [...]} (D076)")
     ap.add_argument("--out", type=Path, default=Path("graph.json"))
     ap.add_argument("--site", type=Path, help="write graph.json and copy graph.html into this page directory")
     ap.add_argument("--check", type=Path, help="validate an existing graph.json and exit")
@@ -507,7 +556,9 @@ def main(argv=None) -> int:
     try:
         partition = load_partition(args.partition or SAMPLE_PARTITION)
         traces = [json.loads(p.read_text(encoding="utf-8")) for p in (args.trace or [SAMPLE_TRACE])]
-        graph = build(partition, traces, sample=not args.trace)
+        extra = [json.loads(p.read_text(encoding="utf-8")) for p in args.violations]
+        extra = [{"source": v.get("source", ""), "sample": v.get("sample", False), "violations": v.get("violations", [])} for v in extra]
+        graph = build(partition, traces + extra, sample=not args.trace)
         graph["meta"]["partition"] = {
             "path": args.partition.as_posix() if args.partition else "tools/research/sync_graph/sample_partition.tsv",
             "rows": len(partition), "sample": not args.partition}

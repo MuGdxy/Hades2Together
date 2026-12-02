@@ -194,6 +194,21 @@ class SyncGraphTest(unittest.TestCase):
         with self.assertRaises(sg.GraphError):
             sg.build(self.part, [tr])
 
+    def test_violations_layer(self):
+        tr = {"source": "t", "actions": [action("w1", writes=[("G.Plot", "1")]), action("w2", writes=[("G.Plot", "1")])],
+              "violations": [{"kind": "cycle", "nodes": ["w1", "action:w2"], "edges": ["conflict:w1:w2"],
+                              "desc": "环", "trace": [{"seq": 1, "seat": 1, "action": "w1", "op": "commit"}]}]}
+        g = sg.build(self.part, [tr])
+        v = g["violations"]
+        self.assertEqual([(x["id"], x["kind"], x["nodes"]) for x in v],
+                         [("violation:1", "cycle", ["action:w1", "action:w2"])])
+        self.assertEqual(g["meta"]["counts"]["violations"], 1)
+        for bad in ({"kind": "nope"}, {"edges": ["conflict:x:y"]}, {"nodes": ["ghost"]}, {"desc": ""}):
+            t2 = copy.deepcopy(tr)
+            t2["violations"][0].update(bad)
+            with self.assertRaises(sg.GraphError):
+                sg.build(self.part, [t2])
+
     def test_sample_cli(self):
         out = Path(self.tmp.name) / "graph.json"
         r = subprocess.run([sys.executable, str(ROOT / "tools/research/sync_graph.py"), "--out", str(out)],
