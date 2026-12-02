@@ -215,7 +215,8 @@ end
 
 -- World write requests (hub H5, §1.3 (a)): retail's data part runs on the
 -- authority; in local mode the use becomes a claim (route below).
-Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed", "HandleGhostAdminPurchase" }
+Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed", "HandleGhostAdminPurchase", "CashOutQuest",
+  "QuestScreenShowDescription" }
 -- Hooked for the local mode's sync checks only (main story gift tiers, H7);
 -- any other call of them passes to retail in local mode.
 Gate.LOCAL_SYNC_HOOKS = { "GiveGift" }
@@ -586,6 +587,50 @@ function route.GardenPlantSeed(state, g, screen, button, args)
   if ok then c.plant, c.last = (c.plant or 0) + 1, "plant plot=" .. plot.ObjectId .. " seed=" .. seed
   else c.refused, c.last = c.refused + 1, tostring(why) end
   if type(g.CloseInventoryScreen) == "function" then pcall(g.CloseInventoryScreen, screen, button) end
+  return nil
+end
+
+-- The Fated List on the local screen (M0 G11; the authority's Game:QuestLog,
+-- hack/quest_log.lua). Selecting an entry (retail QuestScreenShowDescription,
+-- QuestPresentation.lua:43-113) shows it as retail does and, the first time,
+-- asks the authority to record the view (QuestsViewed is world; the local
+-- write is replaced by the answer's commit). Cashing out (retail
+-- CashOutQuest, QuestLogLogic.lua:211) is the authority's: the status once
+-- and a reward for every seat (D060-2); here only the button's own retail
+-- reaction (no second press, the flash stops), the reward and the status
+-- arrive with the answer's commit. Puppet mode: refused (D040).
+local function questClaim(state, op, name)
+  state.questClaims = state.questClaims or { view = 0, cashout = 0, refused = 0 }
+  local c = state.questClaims
+  local send = state.hubClaim
+  if type(send) ~= "function" or type(name) ~= "string" then c.refused, c.last = c.refused + 1, "no client"; return nil end
+  local ok, why = send("quest", name, op)
+  if ok then c[op], c.last = c[op] + 1, op .. " " .. name else c.refused, c.last = c.refused + 1, tostring(why) end
+  return ok
+end
+
+function route.QuestScreenShowDescription(state, g, button, ...)
+  count(state, "QuestScreenShowDescription")
+  if state.mode ~= "local" then return nil end
+  local data = type(button) == "table" and button.Data or nil
+  local first = type(data) == "table" and type(g.GameState) == "table" and not (g.GameState.QuestsViewed or {})[data.Name]
+  local results = table.pack(original(state, g, "QuestScreenShowDescription")(button, ...))
+  if first then questClaim(state, "view", data.Name) end
+  return table.unpack(results, 1, results.n)
+end
+
+function route.CashOutQuest(state, g, screen, button)
+  count(state, "CashOutQuest")
+  if state.mode ~= "local" then return nil end
+  local data = type(button) == "table" and button.Data or nil
+  if type(data) ~= "table" then return nil end
+  -- retail's own guard (QuestLogLogic.lua:214-216), on this window's world
+  if data.CompleteGameStateRequirements ~= nil and not g.IsGameStateEligible(data, data.CompleteGameStateRequirements) then return nil end
+  if (g.GameState.QuestStatus or {})[data.Name] == "CashedOut" then return nil end
+  if questClaim(state, "cashout", data.Name) then
+    button.OnPressedFunctionName = nil
+    if type(g.StopFlashing) == "function" then pcall(g.StopFlashing, { Id = button.Id }) end
+  end
   return nil
 end
 

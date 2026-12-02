@@ -96,6 +96,10 @@ function Status.lines(state, g, lines)
   local fromDoor = state.exitFromDoor
   lines[#lines + 1] = ("gateExitVote exitVoteFromDoor=%d sent=%d failed=%d last=%s"):format(fromDoor.uses, fromDoor.sent,
     fromDoor.failed, fromDoor.last and (tostring(fromDoor.last):gsub("%s", "_")) or "none")
+  -- The Fated List on the local screen (M0 G11): the claims it sent.
+  local quest = state.questClaims or { view = 0, cashout = 0, refused = 0 }
+  lines[#lines + 1] = ("gateQuest view=%d cashout=%d refused=%d last=%s"):format(quest.view, quest.cashout, quest.refused,
+    quest.last and (tostring(quest.last):gsub("%s", "_")) or "none")
   local session = g.SessionState
   lines[#lines + 1] = ("gateSession BlockSpawns=%s BlockHeroDeath=%s"):format(
     tostring(type(session) == "table" and session.BlockSpawns), tostring(type(session) == "table" and session.BlockHeroDeath))

@@ -26,6 +26,7 @@ local SeatWallet = import("gameplay/seat_wallet.lua")
 local DialogueView = import("client/dialogue_view.lua")
 local TalkLocal = import("client/talk_local.lua")
 local SeatUplink = import("client/seat_uplink.lua")
+local StoryView = import("client/story_view.lua")
 
 local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -680,6 +681,7 @@ update = function(view, g, now, seat, heroId, localRoom)
   view.walletHud = view.walletHud or WalletHud.new()
   WalletHud.update(view.walletHud, g, view.ownWallet)
   -- Dialogue (D056) and its choice vote (D057): the newest room.dlg state.
+  view.story = view.story or StoryView.new()
   view.talkView = view.talkView or DialogueView.new()
   DialogueView.update(view.talkView, g, newest.room.dlg, seat, now, view.newestAt, names, view.talk)
   -- D066: the gathering prompt of a main story dialogue.
@@ -721,7 +723,9 @@ update = function(view, g, now, seat, heroId, localRoom)
         Puppet.place(puppets, g, p, x, y, angle)
         if ent.c == "obj" then Puppet.objectState(puppets, g, p, ent.st) end
         if ent.c == "hero" then Puppet.label(puppets, g, p, names[ent.s]) end
-        if ent.c == "hero" or ent.c == "unit" then present(view, g, p, ent) end
+        -- The story scenes (M0 G12/G13): a hero puppet in a form or hidden.
+        local storyDrawn = ent.c == "hero" and StoryView.puppet(view.story, g, p, ent, a.room)
+        if (ent.c == "hero" or ent.c == "unit") and not storyDrawn then present(view, g, p, ent) end
         local pending = view.pendingClip and view.pendingClip[ent.k]
         if pending then
           view.pendingClip[ent.k] = nil
@@ -731,9 +735,12 @@ update = function(view, g, now, seat, heroId, localRoom)
     end
   end
   Puppet.sweep(puppets, g)
+  -- The story scenes (M0 G12/G13): this window's own hero and the credits' scroll.
+  StoryView.update(view.story, g, a.room, seat, heroId)
   -- D047 P5 frame-all: this window's camera holds its own hero and the other live seats.
   view.camera = view.camera or Camera.new()
-  local okCamera, errCamera = pcall(CameraWindow.guest, view.camera, g, heroId, seat, a, puppets, localRoom, now)
+  local okCamera, errCamera = pcall(CameraWindow.guest, view.camera, g, heroId, seat, a, puppets, localRoom, now,
+    StoryView.camera(view.story, a.room, seat))
   if not okCamera then view.camera.error = tostring(errCamera) end
   View.damageNumbers(view, g, view.presentTick, heroId)
   local queue = view.events
@@ -764,6 +771,7 @@ function View.lines(view, g, lines)
     tostring(sent.door or "none"), tostring(sent.ok), sent.reason and (tostring(sent.reason):gsub("%s", "_")) or "none",
     sent.at) or "exitSent none"
   ExitPrompt.lines(view.exitPrompt, g, lines)
+  StoryView.lines(view.story or StoryView.new(), g, lines, view.puppets)
   lines[#lines + 1] = Camera.line(view.camera or Camera.new(), "camera")
   WalletHud.lines(view.walletHud, g, view.ownWallet, lines)
   -- D056/D057: the dialogue state of the newest snapshot, the last request sent and the guest's dialogue view.

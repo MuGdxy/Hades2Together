@@ -46,6 +46,11 @@
 | `src/client/wallet_hud.lua` | 访客 | 本席钱包的 HUD 一行（只显示，D073）。 |
 | `src/hack/world_purchase.lua` | 权威 | 世界购买：在线各席确认、各付原价、世界效果一次、产物每付款席/世界一份；持有类条件与“买得起”的团队视图（perseat 第二段，D058-2/D061-6/D061-7）。 |
 | `src/hack/team_gift.lua` | 权威 | 送礼按席；主线档送礼为团队事件，离线席上线补写送礼记录（perseat 第二段，D064/D066）。 |
+| `src/hack/quest_log.lua` | 权威 | 命运之书：查看与领奖是世界写入，在该席上下文按原版判定；奖励每个在线席一份、离线席写分区；完成按团队判定（M0 G11，D060-2/D068-3，[story](story.md)）。 |
+| `src/hack/flashback.lua` | 权威 | 回忆房：发起者在其上下文里跑原版 `SetupFlashback03` 扮演克洛诺斯，其余席隐藏冻结，原版结束后显形到身旁（M0 G12，D061-8）。 |
+| `src/hack/credits.lua` | 权威 | 片尾：阶段进快照（`room.cr`），每席英雄隐藏，滚动时长按时间表读回（M0 G13，D078）；`story status` 读回。 |
+| `src/gameplay/credits_time.lua` | 共用 | 片尾时间表：按原版 `SpawnCredit` 的等待从 `CreditsData` 算出每条的开始时刻与总长。 |
+| `src/client/story_view.lua` | 访客 | 回忆的换装/隐藏/镜头与片尾的场景、原版 `SpawnCredit` 滚动，按 `room.fb`/`room.cr` 呈现。 |
 | `src/hack/room_track.lua` | 游戏进程 | 每次地图加载跟踪的原版房间（战斗房与 Hub）。 |
 | `src/hack/actors.lua` | 权威 | 英雄、敌人、房间（出口、遭遇、奖励与每席认领）的投影，snap2 来源。 |
 | `src/hack/seat_bind.lua` | 权威 | 绑定层（P3）：原版单位属于哪一席（`StockSeat`）、`SeatHero(seat)`、`SeatWorld`；访客席原生单位、出生点、法杖、该 run 的席位英雄表。 |

@@ -420,6 +420,36 @@ do
       local ok, why = pcall(g.HandleGhostAdminPurchase, {}, { Data = data })
       return reply((ok and "ok" or ("err " .. tostring(why))) .. " buy=" .. buyItem)
     end
+    -- <id> quest open|close|view <Quest>|cashout <Quest>: the guest's own Fated List
+    -- (M0 G11) driven through retail's screen functions, the ones its buttons call
+    -- (D037): OpenQuestLogScreen (UseQuestLog's screen), MouseOverQuest on an entry
+    -- (-> QuestScreenShowDescription), CashOutQuest on an entry, CloseQuestLogScreen.
+    -- The guest gate turns the view and the cash out into claims (quest:<name>).
+    local questOp, questName = line:match("^%d+ quest (%a+) ?([%w_]*)$")
+    if questOp then
+      local screen = type(g.ScreenAnchors) == "table" and g.ScreenAnchors.QuestLogScreen or nil
+      local open = type(screen) == "table" and type(g.IsScreenOpen) == "function" and g.IsScreenOpen("QuestLog")
+      if questOp == "open" then
+        if open then return reply("ok quest open=already") end
+        local ok, why = pcall(g.thread, g.OpenQuestLogScreen)
+        return reply((ok and "ok" or ("err " .. tostring(why))) .. " quest open")
+      end
+      if not open then return reply("err quest " .. questOp .. ": the Fated List is not open") end
+      if questOp == "close" then
+        local ok, why = pcall(g.thread, g.CloseQuestLogScreen, screen)
+        return reply((ok and "ok" or ("err " .. tostring(why))) .. " quest close")
+      end
+      local button
+      for _, c in pairs(screen.Components or {}) do
+        if type(c) == "table" and type(c.Data) == "table" and c.Data.Name == questName and c.Screen == screen then button = c end
+      end
+      if not button then return reply("err quest " .. questOp .. ": no entry " .. tostring(questName) .. " on the list") end
+      local fn = questOp == "view" and g.MouseOverQuest or questOp == "cashout" and g.CashOutQuest or nil
+      if not fn then return reply("err quest op " .. questOp) end
+      local ok, why
+      if questOp == "view" then ok, why = pcall(g.thread, fn, button) else ok, why = pcall(g.thread, fn, screen, button) end
+      return reply((ok and "ok" or ("err " .. tostring(why))) .. " quest " .. questOp .. "=" .. questName)
+    end
     -- <id> near <UnitName>: this guest's local hero next to that unit (an NPC of this Crossroads).
     -- <id> talk <NpcName> <TextLines>: that NPC's line set played here as retail's UseNPC
     -- would (PlayTextLines(npc, lines)); the guest gate decides what a local play becomes (H7).
