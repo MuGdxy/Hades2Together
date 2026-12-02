@@ -1,4 +1,4 @@
-"""Build the synchronisation compute graph (D070/D071) as graph.json.
+"""Build the synchronisation compute graph (D070-D073) as graph.json.
 
 Usage:
     python tools/research/sync_graph.py [--partition <seat_state.tsv>]
@@ -8,24 +8,28 @@ Usage:
 
 Inputs (format: docs/research/sync-graph.md):
   --partition  the partition table (perseat: tools/research/seat_state.tsv);
-               one row per table+key, key '*' is the table default.
+               one row per table+key, key '*' is the table default; lookup
+               falls back table+key -> table+* -> parent table+* ...
   --trace      one or more trace files (perseat's R/W tracer, hub's A-E
-               interactions): {"source", "actions": [...], "barriers": [...]}.
-With neither given, the hand-annotated sample next to this file is used
-(tools/research/sync_graph/sample_partition.tsv + sample_trace.json) and
-every node and edge is marked sample=true.
+               interactions): {"source", "segments", "actions", "barriers", "fences"}.
+Without --partition the sample table next to this file is used; without
+--trace the hand-annotated sample trace is (tools/research/sync_graph/);
+nodes and edges from the sample trace are marked sample=true.
 
 --site <dir> writes <dir>/graph.json and copies the page graph.html next to it.
 --check validates an existing graph.json and exits non-zero on errors.
 
 Output: graph.json with nodes (action/state/sync) and edges
-(read/write/barrier/conflict); every action's class is derived from its
-write set and validated:
-  all writes personal/derived           -> 1
-  some world write, none exclusive      -> 2
+(read/write/barrier/conflict/fence). Every action's class is derived from
+the correctness-layer part of its write set and validated (D070):
+  all writes personal/derived            -> 1
+  some world write, none exclusive       -> 2
   some exclusive (or unclassified) write -> 3
-Conflict edges join two actions that touch the same exclusive (or
-unclassified) world state, at least one of them writing it (D071).
+Conflict edges join two actions that reach the same exclusive (or
+unclassified) world state, at least one writing it (D071). Segments are
+maps/rooms; sync points separate them (D072). Each state carries its reach
+(personal / map:<map> / global); display-layer data (D073 visibility) is
+kept apart and never affects class or conflicts.
 """
 from __future__ import annotations
 
@@ -45,14 +49,15 @@ PAGE = HERE / "sync_graph" / "graph.html"
 
 PARTS = ("personal", "world", "derived", "unknown")
 MERGES = ("sum", "union", "max", "once", "exclusive")
-COMMUTATIVE = ("sum", "union", "max", "once")
+LAYERS = ("", "display")
 NODE_KINDS = ("action", "state", "sync")
-EDGE_KINDS = ("read", "write", "barrier", "conflict")
+EDGE_KINDS = ("read", "write", "barrier", "conflict", "fence")
 EDGE_ENDS = {
     "read": ("state", "action"),
     "write": ("action", "state"),
     "barrier": ("sync", "action"),
     "conflict": ("action", "action"),
+    "fence": ("action", "action"),
 }
 PART_LABEL = {"personal": "本席个人", "world": "世界", "derived": "派生", "unknown": "未分类"}
 MERGE_LABEL = {
@@ -66,16 +71,34 @@ class GraphError(ValueError):
     pass
 
 
+def reach_ok(r: str) -> bool:
+    return r in ("personal", "global") or (r.startswith("map:") and len(r) > 4)
+
+
+def reach_label(r: str) -> str:
+    if r == "personal":
+        return "本席个人"
+    if r == "global":
+        return "全局世界"
+    return f"图内（{r[4:]}）"
+
+
 # ---------------------------------------------------------------- inputs
 
 def load_partition(path: Path) -> dict[tuple[str, str], dict]:
-    """Rows keyed by (table, key); key '*' is the table default."""
+    """Rows keyed by (table, key); key '*' is the table default.
+    Optional columns: reach (personal|map:<map>|global), layer (display), kind (state|effect)."""
     rows: dict[tuple[str, str], dict] = {}
     with open(path, encoding="utf-8", newline="") as f:
         for i, row in enumerate(csv.DictReader(f, delimiter="\t"), start=2):
-            table, key = (row.get("table") or "").strip(), (row.get("key") or "").strip() or "*"
-            part = (row.get("part") or "").strip()
-            merge = (row.get("merge") or "").strip()
+            def get(k):
+                return (row.get(k) or "").strip()
+            table, key = normalize(get("table"), get("key") or "*")
+            part, merge, reach, layer = get("part"), get("merge"), get("reach"), get("layer")
+            if part == "display" or reach == "display":  # perseat's spelling of D073 display data
+                layer = "display"
+                part = "personal" if part == "display" else part  # only the seat itself writes its display data
+                reach = "personal" if reach == "display" else reach
             if not table:
                 continue
             if part not in PARTS:
@@ -84,17 +107,32 @@ def load_partition(path: Path) -> dict[tuple[str, str], dict]:
                 raise GraphError(f"{path}:{i}: world key {table}.{key} needs merge in {MERGES}")
             if part != "world" and merge:
                 raise GraphError(f"{path}:{i}: {part} key {table}.{key} must not have a merge")
+            if reach and not reach_ok(reach):
+                raise GraphError(f"{path}:{i}: reach {reach!r}")
+            if layer not in LAYERS:
+                raise GraphError(f"{path}:{i}: layer {layer!r}")
             rows[(table, key)] = {
-                "part": part, "merge": merge or None,
-                "of": (row.get("of") or "").strip(),
-                "where": (row.get("where") or "").strip(),
-                "why": (row.get("why") or "").strip(),
+                "part": part, "merge": merge or None, "of": get("of"), "where": get("where"),
+                "why": get("why"), "reach": reach, "layer": layer, "kind": get("kind"),
             }
     return rows
 
 
+def normalize(table: str, key: str) -> tuple[str, str]:
+    """A top-level scalar is written GameState.X / * (perseat's convention)."""
+    if table and "." not in table and key != "*":
+        return f"{table}.{key}", "*"
+    return table, key
+
+
 def resolve(partition: dict, table: str, key: str) -> dict | None:
-    return partition.get((table, key)) or partition.get((table, "*"))
+    """table+key, then table+*, then each parent table's *."""
+    row = partition.get((table, key))
+    t = table
+    while row is None and t:
+        row = partition.get((t, "*"))
+        t = t.rpartition(".")[0]
+    return row
 
 
 def state_id(table: str, key: str) -> str:
@@ -102,7 +140,7 @@ def state_id(table: str, key: str) -> str:
 
 
 def class_of(parts_merges: list[tuple[str, str | None]]) -> int:
-    """D070: class from the write set's (part, merge) pairs."""
+    """D070: class from the write set's (part, merge) pairs (correctness layer only)."""
     world = [(p, m) for p, m in parts_merges if p in ("world", "unknown")]
     if not world:
         return 1
@@ -112,6 +150,8 @@ def class_of(parts_merges: list[tuple[str, str | None]]) -> int:
 
 
 def is_exclusive(node: dict) -> bool:
+    if node.get("layer") == "display":
+        return False
     return node.get("partition") == "unknown" or (
         node.get("partition") == "world" and node.get("merge") == "exclusive")
 
@@ -122,16 +162,34 @@ def build(partition: dict, traces: list[dict], sample: bool = False) -> dict:
     nodes: dict[str, dict] = {}
     edges: list[dict] = []
     sources = []
+    segments: dict[str, dict] = {}
 
-    def state_node(table: str, key: str, item: dict, area: str) -> dict:
+    def segment(name, label="", desc="", src="", tsample=False):
+        if not name:
+            return
+        seg = segments.setdefault(name, {"id": name, "label": name, "desc": "", "source": src, "sample": tsample})
+        if label and seg["label"] == name:  # the first trace that names a segment keeps its label
+            seg["label"] = label
+        if desc and not seg["desc"]:
+            seg["desc"] = desc
+
+    def state_node(table, key, item, tsample):
         sid = state_id(table, key)
-        row = resolve(partition, table, key)
-        part = item.get("part") or (row["part"] if row else "unknown")
-        merge = item.get("merge") or (row["merge"] if row else None)
+        row = resolve(partition, table, key) or {}
+        item = dict(item)
+        if item.get("part") == "display" or item.get("reach") == "display":
+            item["layer"] = "display"
+            item["part"] = "personal" if item.get("part") in ("display", None) else item["part"]
+            item["reach"] = "personal" if item.get("reach") in ("display", None) else item["reach"]
+        part = item.get("part") or row.get("part") or "unknown"
+        merge = item.get("merge") or row.get("merge")
         if part == "world" and not merge:
             merge = "exclusive"  # a world key without a declared merge is not commutative
         if part != "world":
             merge = None
+        reach = item.get("reach") or row.get("reach") or ("personal" if part in ("personal", "derived") else "global")
+        layer = item.get("layer") or row.get("layer") or ""
+        skind = item.get("kind") or row.get("kind") or "state"
         node = nodes.get(sid)
         if node is None:
             if row:
@@ -141,61 +199,54 @@ def build(partition: dict, traces: list[dict], sample: bool = False) -> dict:
             node = nodes[sid] = {
                 "id": sid, "kind": "state",
                 "label": key if key != "*" else table.split(".")[-1],
-                "table": table, "key": key,
-                "desc": desc,
-                "partition": part, "merge": merge,
-                "where": (row or {}).get("where", ""),
-                "of": (row or {}).get("of", ""),
-                "areas": [], "source": "分区表" if row else "未分类",
-                "sample": sample,
+                "table": table, "key": key, "desc": desc,
+                "partition": part, "merge": merge, "reach": reach, "layer": layer, "state_kind": skind,
+                "where": row.get("where", ""), "of": row.get("of", ""),
+                "source": "分区表" if row else "未分类", "sample": tsample,
             }
-        elif node["partition"] != part or node["merge"] != merge:
-            raise GraphError(f"{sid}: conflicting partition {node['partition']}/{node['merge']} vs {part}/{merge}")
-        if area not in node["areas"]:
-            node["areas"].append(area)
+        else:
+            old = (node["partition"], node["merge"], node["reach"], node["layer"])
+            if old != (part, merge, reach, layer):
+                raise GraphError(f"{sid}: conflicting partition/merge/reach/layer {old} vs {(part, merge, reach, layer)}")
         return node
 
-    action_names: dict[str, str] = {}
     for trace in traces:
         src = trace.get("source") or "未注明来源"
         tsample = sample or bool(trace.get("sample"))
         sources.append({"source": src, "sample": tsample,
                         "actions": len(trace.get("actions", [])),
-                        "barriers": len(trace.get("barriers", []))})
+                        "barriers": len(trace.get("barriers", [])),
+                        "fences": len(trace.get("fences", []))})
+        for s in trace.get("segments", []):
+            segment(s["name"], s.get("label", ""), s.get("desc", ""), src, tsample)
         for a in trace.get("actions", []):
             name = a["name"]
             aid = f"action:{name}"
             if aid in nodes:
                 raise GraphError(f"duplicate action {name}")
-            area = a.get("area") or "unknown"
+            seg = a.get("segment", "")
+            segment(seg, src=src, tsample=tsample)
             wpm = []
-            node = {
+            node = nodes[aid] = {
                 "id": aid, "kind": "action", "name": name,
-                "label": a.get("label") or name,
-                "desc": a.get("desc", ""),
-                "where": a.get("where", ""),
-                "area": area, "group": a.get("group", ""),
+                "label": a.get("label") or name, "desc": a.get("desc", ""), "where": a.get("where", ""),
+                "area": a.get("area") or "unknown", "segment": seg, "group": a.get("group", ""),
                 "why": a.get("why", ""),
-                "serial": a.get("serial") or PENDING_SERIAL,
-                "serial_pending": not a.get("serial"),
+                "serial": a.get("serial") or PENDING_SERIAL, "serial_pending": not a.get("serial"),
                 "source": src, "sample": tsample,
             }
-            nodes[aid] = node
-            action_names[name] = aid
             for kind in ("read", "write"):
                 for it in a.get(kind + "s", []):
-                    table, key = it["table"], it.get("key") or "*"
-                    st = state_node(table, key, it, area)
-                    if kind == "write":
+                    table, key = normalize(it["table"], it.get("key") or "*")
+                    st = state_node(table, key, it, tsample)
+                    if kind == "write" and st["layer"] != "display":
                         wpm.append((st["partition"], st["merge"]))
-                    eid = f"{kind}:{name}:{table}.{key}"
                     edges.append({
-                        "id": eid, "kind": kind,
+                        "id": f"{kind}:{name}:{table}.{key}", "kind": kind,
                         "from": st["id"] if kind == "read" else aid,
                         "to": aid if kind == "read" else st["id"],
                         "desc": edge_desc(kind, it, st),
-                        "merge": st["merge"],
-                        "sample": tsample,
+                        "merge": st["merge"], "layer": st["layer"], "sample": tsample,
                     })
             cls = class_of(wpm)
             declared = a.get("class")
@@ -205,25 +256,41 @@ def build(partition: dict, traces: list[dict], sample: bool = False) -> dict:
             node["class_reason"] = class_reason(cls, wpm)
         for b in trace.get("barriers", []):
             sid = f"sync:{b['name']}"
+            segs = list(b.get("segments", []))
+            for s in segs:
+                segment(s, src=src, tsample=tsample)
             node = nodes.setdefault(sid, {
                 "id": sid, "kind": "sync", "name": b["name"],
                 "label": b.get("label") or b["name"], "desc": b.get("desc", ""),
-                "where": b.get("where", ""), "source": src, "sample": tsample,
+                "where": b.get("where", ""), "segments": segs, "source": src, "sample": tsample,
             })
             for an in b.get("actions", []):
                 edges.append({"id": f"barrier:{b['name']}:{an}", "kind": "barrier",
                               "from": sid, "to": f"action:{an}",
                               "desc": f"“{node['label']}”屏障：此行为在同步点内由权威执行（或其结果在此被归约），屏障前后的所有行为按屏障排序。",
-                              "merge": None, "sample": tsample})
+                              "merge": None, "layer": "", "sample": tsample})
+        for fz in trace.get("fences", []):
+            table, key = normalize(fz["table"], fz.get("key") or "*")
+            edges.append({
+                "id": f"fence:{fz['from']}:{fz['to']}:{table}.{key}", "kind": "fence",
+                "from": f"action:{fz['from']}", "to": f"action:{fz['to']}",
+                "desc": fz.get("note") or (f"写后读依赖（屏障点）：{fz['from']} 写下 {table}.{key}，{fz['to']} 随后读它且结果受其影响，"
+                                           "二者必须按此先后执行（D071 补充）。"),
+                "merge": None, "layer": "", "table": table, "key": key, "sample": tsample,
+            })
 
     edges.extend(conflict_edges(nodes, edges))
+    seg_list = order_segments(list(segments.values()), [n for n in nodes.values() if n["kind"] == "sync"])
+    for s in seg_list:
+        s["actions"] = sum(1 for n in nodes.values() if n["kind"] == "action" and n["segment"] == s["id"])
     graph = {
-        "version": 1,
+        "version": 2,
         "meta": {
-            "title": "同步计算图（D070/D071）",
+            "title": "同步计算图（D070–D073）",
             "generated": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-            "sample": sample or any(s["sample"] for s in sources),
+            "sample": any(s["sample"] for s in sources),
             "sources": sources,
+            "segments": seg_list,
             "counts": {k: sum(1 for n in nodes.values() if n["kind"] == k) for k in NODE_KINDS}
             | {"edges": len(edges)},
         },
@@ -236,12 +303,42 @@ def build(partition: dict, traces: list[dict], sample: bool = False) -> dict:
     return graph
 
 
+def order_segments(segs: list, syncs: list) -> list:
+    """D072: a sync point listing [A, B] puts B right after A; otherwise input order."""
+    after: dict[str, list] = {}
+    for n in syncs:
+        ss = n.get("segments", [])
+        for a, b in zip(ss, ss[1:]):
+            after.setdefault(a, []).append(b)
+    has_pred = {b for v in after.values() for b in v}
+    by_id = {s["id"]: s for s in segs}
+    out, seen = [], set()
+
+    def walk(sid):
+        while sid in by_id and sid not in seen:
+            seen.add(sid)
+            out.append(by_id[sid])
+            nxt = [b for b in after.get(sid, []) if b not in seen]
+            for b in nxt[1:]:
+                walk(b)
+            sid = nxt[0] if nxt else None
+
+    for s in segs:  # chain heads first, in input order
+        if s["id"] not in has_pred:
+            walk(s["id"])
+    for s in segs:  # then anything left (cycles)
+        walk(s["id"])
+    return out
+
+
 def edge_desc(kind: str, item: dict, st: dict) -> str:
     what = item.get("note") or ("读" if kind == "read" else "写") + f" {st['table']}.{st['key']}"
     part = st["partition"]
+    if st["layer"] == "display":
+        return f"{what}。显示数据（D073 可见性）：只影响别人看到什么，可最终一致，不参与分类与冲突判定。"
     if kind == "read":
         if is_exclusive(st):
-            tail = "读的是互斥世界键：与他席对此键的写构成读-写冲突，提交时需校验读版本（或持租约）。"
+            tail = "读的是互斥世界键：与能到达此键的他席写构成读-写冲突，提交时需校验读版本（或持租约）。"
         elif part == "world":
             tail = f"读可交换世界键（{MERGE_LABEL[st['merge']]}）：并发写只会单调合并，读到较旧值相当于串行在那次写之前。"
         else:
@@ -255,7 +352,7 @@ def edge_desc(kind: str, item: dict, st: dict) -> str:
             tail = "写互斥世界键 → 3 类（需读版本校验或租约）。"
         else:
             tail = f"写世界键，合并为{MERGE_LABEL[st['merge']]}，可交换 → 至少 2 类。"
-    return f"{what}。{tail}"
+    return f"{what}。{tail}可达范围：{reach_label(st['reach'])}。"
 
 
 def class_reason(cls: int, wpm: list) -> str:
@@ -268,7 +365,7 @@ def class_reason(cls: int, wpm: list) -> str:
 
 
 def conflict_edges(nodes: dict, edges: list) -> list:
-    """D071: action pairs touching the same exclusive world state, one writing it."""
+    """D071/D073: action pairs reaching the same exclusive world state, one writing it."""
     touch: dict[str, dict[str, set]] = {}
     for e in edges:
         if e["kind"] == "read":
@@ -280,7 +377,7 @@ def conflict_edges(nodes: dict, edges: list) -> list:
         if not is_exclusive(nodes[st]):
             continue
         touch.setdefault(act, {}).setdefault(st, set()).add(e["kind"])
-    for act, m in touch.items():  # same action on two seats
+    for act, m in touch.items():  # the same action on two seats
         selfc = sorted(st for st, ks in m.items() if "write" in ks)
         if selfc:
             nodes[act]["self_conflict"] = selfc
@@ -295,11 +392,11 @@ def conflict_edges(nodes: dict, edges: list) -> list:
                 items.append((st, "读-写"))
         if not items:
             continue
-        keys = "；".join(f"{nodes[s]['table']}.{nodes[s]['key']}（{t}）" for s, t in items)
+        keys = "；".join(f"{nodes[s]['table']}.{nodes[s]['key']}（{t}，{reach_label(nodes[s]['reach'])}）" for s, t in items)
         out.append({
             "id": f"conflict:{a[7:]}:{b[7:]}", "kind": "conflict", "from": a, "to": b,
-            "desc": f"两个行为在互斥世界键上冲突：{keys}。可串行化要求它们按读版本校验/租约排出先后，不能各自本地直接生效。",
-            "merge": "exclusive", "states": [s for s, _ in items],
+            "desc": f"两个行为能到达同一互斥世界键并冲突：{keys}。可串行化要求它们按读版本校验/租约排出先后，不能各自本地直接生效。",
+            "merge": "exclusive", "layer": "", "states": [s for s, _ in items],
             "types": sorted({t for _, t in items}),
             "sample": nodes[a].get("sample") or nodes[b].get("sample"),
         })
@@ -314,6 +411,7 @@ def validate(graph: dict) -> list[str]:
     edges = graph.get("edges")
     if not isinstance(nodes, list) or not isinstance(edges, list):
         return ["graph needs nodes[] and edges[]"]
+    segs = {s.get("id") for s in graph.get("meta", {}).get("segments", [])}
     by_id = {}
     for n in nodes:
         nid = n.get("id")
@@ -335,6 +433,8 @@ def validate(graph: dict) -> list[str]:
                 errs.append(f"{nid}: area missing")
             if not n.get("serial"):
                 errs.append(f"{nid}: serial missing")
+            if n.get("segment") and n["segment"] not in segs:
+                errs.append(f"{nid}: segment {n['segment']!r} not in meta.segments")
         elif kind == "state":
             p, m = n.get("partition"), n.get("merge")
             if p not in PARTS:
@@ -343,6 +443,14 @@ def validate(graph: dict) -> list[str]:
                 errs.append(f"{nid}: world state needs merge, got {m!r}")
             if p != "world" and m is not None:
                 errs.append(f"{nid}: {p} state must not have merge")
+            if not reach_ok(n.get("reach", "")):
+                errs.append(f"{nid}: reach {n.get('reach')!r}")
+            if n.get("layer", "") not in LAYERS:
+                errs.append(f"{nid}: layer {n.get('layer')!r}")
+        elif kind == "sync":
+            for s in n.get("segments", []):
+                if s not in segs:
+                    errs.append(f"{nid}: segment {s!r} not in meta.segments")
     writes: dict[str, list] = {n["id"]: [] for n in nodes if n.get("kind") == "action"}
     eids = set()
     for e in edges:
@@ -360,12 +468,19 @@ def validate(graph: dict) -> list[str]:
             continue
         if (a["kind"], b["kind"]) != EDGE_ENDS[kind]:
             errs.append(f"{eid}: {kind} edge joins {a['kind']}->{b['kind']}")
+            continue
         if not isinstance(e.get("desc"), str) or not e["desc"]:
             errs.append(f"{eid}: desc missing")
-        if kind == "write":
-            writes[a["id"]].append((b.get("partition"), b.get("merge")))
-            if e.get("merge") != b.get("merge"):
-                errs.append(f"{eid}: merge {e.get('merge')!r} != state merge {b.get('merge')!r}")
+        if kind in ("read", "write"):
+            act, st = (b, a) if kind == "read" else (a, b)
+            r = st.get("reach", "")
+            if r.startswith("map:") and act.get("segment") != r[4:]:
+                errs.append(f"{eid}: {st['id']} is reachable only in {r[4:]}, "
+                            f"but {act['id']} is in segment {act.get('segment')!r} (D073)")
+            if e.get("merge") != st.get("merge"):
+                errs.append(f"{eid}: merge {e.get('merge')!r} != state merge {st.get('merge')!r}")
+            if kind == "write" and st.get("layer") != "display":
+                writes[act["id"]].append((st.get("partition"), st.get("merge")))
     for aid, wpm in writes.items():
         want = class_of(wpm)
         if by_id[aid].get("class") != want:
@@ -389,11 +504,13 @@ def main(argv=None) -> int:
             print("ERROR", e)
         print(f"{args.check}: {'OK' if not errs else f'{len(errs)} errors'}")
         return 1 if errs else 0
-    sample = not args.partition and not args.trace
-    partition = load_partition(args.partition or SAMPLE_PARTITION)
-    traces = [json.loads(p.read_text(encoding="utf-8")) for p in (args.trace or [SAMPLE_TRACE])]
     try:
-        graph = build(partition, traces, sample=sample)
+        partition = load_partition(args.partition or SAMPLE_PARTITION)
+        traces = [json.loads(p.read_text(encoding="utf-8")) for p in (args.trace or [SAMPLE_TRACE])]
+        graph = build(partition, traces, sample=not args.trace)
+        graph["meta"]["partition"] = {
+            "path": args.partition.as_posix() if args.partition else "tools/research/sync_graph/sample_partition.tsv",
+            "rows": len(partition), "sample": not args.partition}
     except GraphError as e:
         print(f"ERROR {e}", file=sys.stderr)
         return 1

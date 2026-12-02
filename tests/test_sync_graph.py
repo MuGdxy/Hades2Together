@@ -133,6 +133,67 @@ class SyncGraphTest(unittest.TestCase):
         with self.assertRaises(sg.GraphError):
             sg.load_partition(p)
 
+    def test_lookup_falls_back_to_parent_and_scalar_spelling(self):
+        g = self.graph([
+            action("a", writes=[("R.Sub.Deep", "k")]),   # R * derived
+            action("b", writes=[("G", "Special")]),       # G.Special * exclusive
+            action("c", writes=[("G.Special", "*")]),     # same state, perseat spelling
+        ])
+        node = {n["id"]: n for n in g["nodes"]}
+        self.assertEqual(node["state:R.Sub.Deep.k"]["partition"], "derived")
+        self.assertIn("state:G.Special.*", node)
+        self.assertNotIn("state:G.Special", node)
+        self.assertEqual((self.cls(g, "a"), self.cls(g, "b"), self.cls(g, "c")), (1, 3, 3))
+
+    def test_display_layer_ignored_for_class_and_conflict(self):
+        mine = {"table": "Disp.Pos", "key": "*", "part": "display", "reach": "display"}
+        a = action("walk1", writes=[("G.Count", "k")])
+        a["writes"].append(mine)
+        b = action("walk2", reads=[("G.Mine", "x")])
+        b["writes"] = [dict(mine)]
+        g = self.graph([a, b])
+        st = next(n for n in g["nodes"] if n["id"] == "state:Disp.Pos.*")
+        self.assertEqual((st["layer"], st["partition"], st["reach"]), ("display", "personal", "personal"))
+        self.assertEqual((self.cls(g, "walk1"), self.cls(g, "walk2")), (2, 1))
+        self.assertFalse([e for e in g["edges"] if e["kind"] == "conflict"])
+        p = Path(self.tmp.name) / "disp.tsv"
+        p.write_text("table\tkey\tpart\tmerge\treach\tlayer\nD.Seat\tpos\tdisplay\t\tdisplay\tdisplay\n", encoding="utf-8")
+        row = sg.load_partition(p)[("D.Seat", "pos")]
+        self.assertEqual((row["part"], row["layer"], row["reach"]), ("personal", "display", "personal"))
+
+    def test_map_reach_only_from_its_segment(self):
+        plot = {"table": "G.Plot", "key": "1", "reach": "map:Hub_Main"}
+        a = action("plant", segment="Hub_Main")
+        a["writes"] = [plot]
+        self.assertEqual(sg.validate(self.graph([a])), [])
+        b = action("far", segment="Hub_PreRun")
+        b["reads"] = [dict(plot)]
+        with self.assertRaises(sg.GraphError) as cm:
+            self.graph([a, b])
+        self.assertIn("D073", str(cm.exception))
+
+    def test_segments_ordered_by_sync_chain(self):
+        tr = {"source": "t",
+              "segments": [{"name": "C", "label": "丙"}, {"name": "B"}, {"name": "A", "label": "甲"}],
+              "actions": [action("x", segment="A"), action("y", segment="B"), action("z", segment="C")],
+              "barriers": [{"name": "s1", "segments": ["A", "B"], "actions": ["x"]},
+                           {"name": "s2", "segments": ["B", "C"], "actions": ["y"]}]}
+        g = sg.build(self.part, [tr])
+        self.assertEqual([s["id"] for s in g["meta"]["segments"]], ["A", "B", "C"])
+        self.assertEqual(g["meta"]["segments"][0]["label"], "甲")
+        sync = next(n for n in g["nodes"] if n["id"] == "sync:s1")
+        self.assertEqual(sync["segments"], ["A", "B"])
+
+    def test_fence_edges(self):
+        tr = {"source": "t", "actions": [action("w"), action("r")],
+              "fences": [{"from": "w", "to": "r", "table": "Unit.X.ActiveEffects", "key": "Vulnerable"}]}
+        g = sg.build(self.part, [tr])
+        f = [e for e in g["edges"] if e["kind"] == "fence"]
+        self.assertEqual([(e["from"], e["to"], e["key"]) for e in f], [("action:w", "action:r", "Vulnerable")])
+        tr["fences"][0]["to"] = "nope"
+        with self.assertRaises(sg.GraphError):
+            sg.build(self.part, [tr])
+
     def test_sample_cli(self):
         out = Path(self.tmp.name) / "graph.json"
         r = subprocess.run([sys.executable, str(ROOT / "tools/research/sync_graph.py"), "--out", str(out)],

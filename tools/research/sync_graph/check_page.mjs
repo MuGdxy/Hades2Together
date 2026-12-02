@@ -1,5 +1,6 @@
 // Browser-free self-check of the graph page: node check_page.mjs <dir with graph.html + graph.json>
 // - graph.json: unique ids, every edge's ends exist with the right kinds, action class = write-set rule
+//   (display layer excluded), map-reach states only touched from their segment (D073)
 // - graph.html: inline script compiles, no external URLs (no CDN), every element id the script uses exists
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -9,7 +10,7 @@ const errs = [];
 const g = JSON.parse(readFileSync(join(dir, "graph.json"), "utf8"));
 const N = new Map();
 for (const n of g.nodes) { if (N.has(n.id)) errs.push(`duplicate node ${n.id}`); N.set(n.id, n); }
-const ENDS = { read: ["state", "action"], write: ["action", "state"], barrier: ["sync", "action"], conflict: ["action", "action"] };
+const ENDS = { read: ["state", "action"], write: ["action", "state"], barrier: ["sync", "action"], conflict: ["action", "action"], fence: ["action", "action"] };
 const W = new Map([...N.values()].filter(n => n.kind === "action").map(n => [n.id, []]));
 for (const e of g.edges) {
   const a = N.get(e.from), b = N.get(e.to);
@@ -17,7 +18,11 @@ for (const e of g.edges) {
   const want = ENDS[e.kind];
   if (!want || a.kind !== want[0] || b.kind !== want[1]) errs.push(`edge ${e.id}: ${e.kind} ${a.kind}->${b.kind}`);
   if (!e.desc) errs.push(`edge ${e.id}: no desc`);
-  if (e.kind === "write") W.get(a.id).push(b);
+  if (e.kind === "write" && b.layer !== "display") W.get(a.id).push(b);
+  if (e.kind === "read" || e.kind === "write") {
+    const [act, st] = e.kind === "read" ? [b, a] : [a, b];
+    if (st.reach?.startsWith("map:") && act.segment !== st.reach.slice(4)) errs.push(`edge ${e.id}: ${st.id} reachable only in ${st.reach.slice(4)}, action in ${act.segment}`);
+  }
 }
 for (const [id, ws] of W) {
   const world = ws.filter(s => s.partition === "world" || s.partition === "unknown");
