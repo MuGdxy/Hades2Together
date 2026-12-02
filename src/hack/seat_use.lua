@@ -31,6 +31,7 @@
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local StockBoon = import("hack/stock_boon.lua")
+local Shares = import("gameplay/shares.lua")
 local Util = import("hack/game_util.lua")
 local stockId = Util.stockId
 
@@ -82,8 +83,8 @@ function Game:UseKind(object, load)
   if isVote(object) then return "vote" end
   local loot = type(g.LootObjects) == "table" and g.LootObjects[id] == object
   local required = type(map.RoomRequiredObjects) == "table" and map.RoomRequiredObjects[id] == object
-  local record = load and load.useShares and load.useShares.byId[id]
-  if record or ((loot or (required and object.OnUsedFunctionName == "UseConsumableItem")) and not costly(object)
+  local record = load and Shares.find(load, id)
+  if (record and record.share == "pickup") or ((loot or (required and object.OnUsedFunctionName == "UseConsumableItem")) and not costly(object)
     and not StockBoon.isBoonLoot(g, object)) then
     return "pickup"
   end
@@ -230,22 +231,6 @@ function Game:UseClock()
   return self.roomSyncClock and self.roomSyncClock() or os.clock()
 end
 
--- D062: the per-seat record of a non-boon room reward (load.useShares). The
--- record follows the reward across the copies retail leaves for the next
--- seat; byId maps each copy's object id to it.
-local function shareRecord(load, object)
-  load.useShares = load.useShares or { byId = {}, list = {} }
-  local shares = load.useShares
-  local record = shares.byId[object.ObjectId]
-  if not record then
-    record = { name = object.Name, firstId = object.ObjectId, object = object, taken = {}, order = {},
-      respawn = object.RespawnAfterUse }
-    shares.byId[object.ObjectId] = record
-    shares.list[#shares.list + 1] = record
-  end
-  return record
-end
-
 -- Online seats with a hero here (the seats a pickup waits for).
 function Game:UseSeats()
   local seats = {}
@@ -273,17 +258,16 @@ end
 function Game:UsePickup(seat, row, load)
   local g = rom.game
   local object = row.object
-  local record = shareRecord(load, object)
-  if record.taken[seat] then return nil, "already-taken seat=" .. seat end
+  -- The reward's share record (gameplay/shares.lua), following retail's copies.
+  local record = Shares.find(load, object.ObjectId)
+    or Shares.new(load, "pickup", object, { id = object.ObjectId, respawn = object.RespawnAfterUse })
+  if Shares.taken(record, seat) then return nil, "already-taken seat=" .. seat end
   local hero = self:SeatHero(seat)
   if not hero or hero.IsDead or self:SeatIsDown(seat) then return nil, "hero is down" end
   if g.AreScreensActive() then return nil, "a retail screen is open" end
-  local waiting = {}
-  for _, other in ipairs(self:UseSeats()) do
-    if other ~= seat and not record.taken[other] then waiting[#waiting + 1] = other end
-  end
+  local waiting = Shares.waiting(record, self:UseSeats(), seat)
   local last = #waiting == 0
-  local first = next(record.taken) == nil
+  local first = record.firstClaim == nil
   local map = g.MapState
   local usee = object
   if object.OnUsedFunctionName == "UseLoot" then
@@ -299,16 +283,13 @@ function Game:UsePickup(seat, row, load)
       map.RoomRequiredObjects[object.ObjectId] = nil
     end
   end
-  record.taken[seat] = true
-  record.order[#record.order + 1] = seat
+  Shares.claim(record, seat, object.Name)
   self.stockMenuSeat = seat
   local task, why = self:RunStockUse(seat, object, "pickup", usee)
   if not task then
-    record.taken[seat] = nil
-    table.remove(record.order)
+    Shares.unclaim(record, seat)
     return nil, why
   end
-  record.last = ("seat=%d %s%s"):format(seat, last and "last" or "kept", first and " first" or "")
   return ("pickup name=%s handler=%s seat=%d %s waiting=%s"):format(tostring(object.Name),
     tostring(object.OnUsedFunctionName), seat, last and "last" or "kept",
     #waiting > 0 and table.concat(waiting, ",") or "none")
@@ -321,16 +302,14 @@ function Game:UseCreateLoot(nextFn, args, ...)
   local loot = result[1]
   local g = rom.game
   local load = g.CurrentRun and currentLoad(self, g)
-  local shares = load and load.useShares
-  if shares and type(args) == "table" and type(loot) == "table" and stockId(loot.ObjectId) then
-    for _, record in ipairs(shares.list) do
+  if load and type(args) == "table" and type(loot) == "table" and stockId(loot.ObjectId) then
+    for _, record in ipairs(Shares.list(load, "pickup")) do
       if record.pendingCopy and record.pendingCopy == args.LootData then
-        record.pendingCopy, record.object = nil, loot
-        shares.byId[loot.ObjectId] = record
+        record.pendingCopy = nil
+        Shares.adopt(load, record, loot)
         loot.RespawnAfterUse = record.respawn
         local map = g.MapState
         if type(map) == "table" and type(map.RoomRequiredObjects) == "table" then map.RoomRequiredObjects[loot.ObjectId] = nil end
-        record.copies = (record.copies or 0) + 1
       end
     end
   end
@@ -457,11 +436,10 @@ function Game:UseLines()
   end
   local g = rom.game
   local load = g.CurrentRun and currentLoad(self, g)
-  for _, record in ipairs(load and load.useShares and load.useShares.list or {}) do
+  -- Every room reward's per-seat shares, boons and pickups alike (gameplay/shares.lua).
+  for _, record in ipairs(load and Shares.list(load) or {}) do
     local alive = record.object and stockId(record.object.ObjectId) and g.IdExists({ Id = record.object.ObjectId }) == true
-    lines[#lines + 1] = ("useShare name=%s first=%s id=%s taken=%s copies=%d stands=%s last=%s"):format(record.name,
-      tostring(record.firstId), tostring(record.object and record.object.ObjectId), #record.order > 0 and table.concat(record.order, ",") or "none",
-      record.copies or 0, tostring(alive), tostring(record.last or "none"):gsub("%s", "_"))
+    lines[#lines + 1] = Shares.row(record, alive)
   end
   return lines
 end

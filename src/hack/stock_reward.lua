@@ -27,6 +27,7 @@
 -- opens answers that seat.
 local Session = import("protocol/session.lua")
 local StockBoon = import("hack/stock_boon.lua")
+local Shares = import("gameplay/shares.lua")
 local Reward = {}
 
 local function seatOf(game, seat)
@@ -61,7 +62,7 @@ local function pickups(g, load)
       or type(object.OnUsedFunctionName) ~= "string" then return end
     local loot = type(g.LootObjects) == "table" and g.LootObjects[id] == object
     local consumable = type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id] == object
-    local shared = load and load.useShares and load.useShares.byId[id] ~= nil
+    local shared = Shares.find(load, id) ~= nil
     if not loot and not consumable then return end
     if not shared and not loot and not (type(map.RoomRequiredObjects) == "table" and map.RoomRequiredObjects[id] == object) then
       return
@@ -77,7 +78,7 @@ local function pickups(g, load)
   for id, object in pairs(type(g.LootObjects) == "table" and g.LootObjects or {}) do consider(id, object) end
   -- A non-boon room reward some seats took stays for the others (D062,
   -- hack/seat_use.lua); it no longer holds the room.
-  for _, record in ipairs(load and load.useShares and load.useShares.list or {}) do
+  for _, record in ipairs(Shares.list(load, "pickup")) do
     local object = record.object
     if object and map.ActiveObstacles and map.ActiveObstacles[object.ObjectId] == object then
       consider(object.ObjectId, object)
@@ -113,7 +114,7 @@ end
 local function seatShares(game, g, load, seat)
   StockBoon.share(game, g, load, seat)
   local shares = {}
-  local claims = load and load.boonClaims or {}
+  local claims = load and Shares.list(load, "boon") or {}
   for i = #claims, 1, -1 do
     local reward = claims[i]
     local member = reward.shares and reward.shares[seat]
@@ -165,12 +166,12 @@ function Reward.list(game, seat)
   end
   for _, row in ipairs(pickups(g, load)) do
     if not tracked(g, load, row.id) then
-      local share = load.useShares and load.useShares.byId[row.id]
+      local share = Shares.find(load, row.id)
       local taken = {}
       for _, other in ipairs(share and share.order or {}) do taken[#taken + 1] = other end
       add(("reward id=%d type=%s name=%s useable=%s required=%s cost=%s taken=%s state=%s"):format(row.id, row.kind, row.name,
         tostring(row.useable), tostring(row.required), tostring(row.cost), #taken > 0 and table.concat(taken, ",") or "none",
-        share and share.taken[seat] and "taken" or "available"))
+        share and Shares.taken(share, seat) and "taken" or "available"))
     end
   end
   local screen = openMenu(g)
@@ -212,8 +213,8 @@ function Reward.take(game, seat, id)
   local target
   for _, row in ipairs(pickups(g, load)) do if row.id == id and not tracked(g, load, id) then target = row end end
   if not target then return nil, "no reward " .. tostring(id) .. " for seat " .. seat end
-  local share = load.useShares and load.useShares.byId[id]
-  if share and share.taken[seat] then return nil, "already-taken seat=" .. seat end
+  local share = Shares.find(load, id)
+  if share and Shares.taken(share, seat) then return nil, "already-taken seat=" .. seat end
   if not target.useable then return nil, "stock object is not useable (already taken?)" end
   if unit.IsDead or game:SeatIsDown(seat) then return nil, "hero is down" end
   if type(g[target.object.OnUsedFunctionName]) ~= "function" then

@@ -195,7 +195,8 @@ check("D062 loot (hammer, pom ...): each seat gets its own retail pickup; retail
   for _ = 1, 5 do tick(0.1) end
   eq(#menus, 1, "seat 1's retail menu")
   eq(menus[1].hero, host, "seat 1's menu in its context")
-  local record = game.roomLoad.useShares.byId[first.ObjectId]
+  local record = modules["gameplay/shares.lua"].find(game.roomLoad, first.ObjectId)
+  eq(record.share, "pickup", "one share record kind")
   local copy = record.object
   assert(copy ~= first and copy.ObjectId ~= first.ObjectId, "retail left a copy")
   eq(record.copies, 1, "one copy")
@@ -210,7 +211,8 @@ check("D062 loot (hammer, pom ...): each seat gets its own retail pickup; retail
   eq(menus[2].hero, guest, "seat 2's menu in its context")
   eq(record.copies, 1, "the last seat leaves no copy")
   local lines = table.concat(game:UseLines(), "\n")
-  assert(lines:find("useShare name=WeaponUpgrade first=" .. first.ObjectId .. " id=" .. copy.ObjectId .. " taken=1,2 copies=1", 1, true), lines)
+  assert(lines:find("share share=pickup kind=WeaponUpgrade id=" .. first.ObjectId .. " first=" .. first.ObjectId .. " object=" .. copy.ObjectId
+    .. " taken=1,2 firstClaim=1 copies=1", 1, true), lines)
 end)
 
 check("D061-1 ship's wheel: a use starts the cross-room vote; the decision runs the retail wheel as the initiator", function()

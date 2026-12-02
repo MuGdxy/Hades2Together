@@ -15,6 +15,7 @@
 -- leave; the object stays until every online seat has claimed its share
 -- (or the room is left), then it is destroyed (DestroyOnPickup).
 local Boon = import("gameplay/boon.lua")
+local Shares = import("gameplay/shares.lua")
 local GuestBoon = import("hack/guest_boon.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
@@ -92,27 +93,25 @@ function Stock.seatGrantRound(reward, seat, option)
   end
 end
 
--- The receipt record of an opportunity (load.boonClaims), created for the
+-- The share record of an opportunity (gameplay/shares.lua, share "boon"), created for the
 -- visible offer on first use.
 function Stock.reward(load, id)
   local offer = load.boonOffer
   if id and (not offer or offer.id ~= id) then
-    for _, reward in ipairs(load.boonClaims or {}) do
+    for _, reward in ipairs(Shares.list(load, "boon")) do
       if reward.id == id then return reward end
     end
     return
   end
   if not offer then return end
   if offer.reward then return offer.reward end
-  load.boonClaims = load.boonClaims or {}
-  for _, prior in ipairs(load.boonClaims) do
+  for _, prior in ipairs(Shares.list(load, "boon")) do
     if prior.id == offer.id and prior.encounterId == offer.encounterId then
       offer.reward = prior
       return prior
     end
   end
-  offer.reward = { id = offer.id, kind = offer.source.Name, encounterId = offer.encounterId }
-  load.boonClaims[#load.boonClaims + 1] = offer.reward
+  offer.reward = Shares.new(load, "boon", offer.source, { id = offer.id, encounterId = offer.encounterId })
   return offer.reward
 end
 
@@ -209,8 +208,7 @@ end
 -- The world part of the retail choice (UpgradeChoiceLogic.lua:1028-1066),
 -- once per opportunity, run as the representative (class C); then the exit
 -- check as retail does it after the choice.
-local function firstClaim(game, g, load, offer, reward, seat)
-  reward.firstClaim = seat
+local function firstClaim(game, g, load, offer, reward)
   local source, map = offer.source, g.MapState
   if map and map.RoomRequiredObjects then map.RoomRequiredObjects[source.ObjectId] = nil end
   if source.LastRewardEligible then
@@ -287,8 +285,8 @@ function Stock.grantSeat(game, roomId, rewardId, seat, selection)
   if checked and confirmed then
     entry.grantedSelection, entry.rarity = selection, trait.Rarity
     if offer then
-      if not reward.firstClaim then
-        local ok, err = pcall(firstClaim, game, g, load, offer, reward, seat)
+      if Shares.claim(reward, seat, trait.Name) then
+        local ok, err = pcall(firstClaim, game, g, load, offer, reward)
         if not ok then reward.worldError = tostring(err):gsub("%s+", " "):sub(1, 160) end
       end
       pcall(allClaimed, game, g, offer, reward)
