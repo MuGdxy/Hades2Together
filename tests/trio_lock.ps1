@@ -222,8 +222,8 @@ try {
     foreach ($name in 'server', 'guest1', 'guest2', 'authority', 'guest') {
         $files = Get-DualPluginFiles $repo $name 27780 $true 'test'
         $configs[$name] = [Text.Encoding]::UTF8.GetString($files['config.lua'])
-        if ($name -cin 'server', 'authority') { Check ($files.Contains('dual_god.lua') -and $files.Contains('dual_reset.lua')) "$name gets the authority helpers" }
-        else { Check (!$files.Contains('dual_god.lua')) "$name has no authority helpers" }
+        if ($name -cin 'server', 'authority') { Check ($files.Contains('dual_god.lua') -and $files.Contains('dual_reset.lua') -and $files.Contains('dual_state.lua') -and $files.Contains('dual_persist.lua')) "$name gets the authority helpers" }
+        else { Check (!$files.Contains('dual_god.lua') -and !$files.Contains('dual_state.lua') -and !$files.Contains('dual_persist.lua')) "$name has no authority helpers" }
     }
     Check ($configs.server -match 'config.exitVoteSeconds = 1\n' -and $configs.guest1 -notmatch 'config.exitVoteSeconds = ') 'server: test exit vote 1 s'
     $over = [Text.Encoding]::UTF8.GetString((Get-DualPluginFiles $repo 'server' 27780 $true 'test' ([ordered]@{ exitVoteSeconds = 2.5; roomSyncTimeout = 7 }))['config.lua'])

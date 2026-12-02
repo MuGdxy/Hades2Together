@@ -14,6 +14,16 @@
 #   seat-ready <seat>     the barrier has that seat's roomReady (roomSync ready=<seat>@...)
 #   exit=<go|void|timeout> a new exit vote decision with that result (exitLast)
 #   idle <seat>           guest: own-seat script ended and the seat is steady
+# Milestone conditions (M0 G14, docs/milestone.md; server state through `trio state get`):
+#   textline=<name>       GameState.TextLinesRecord[name] is true (the stock records it when the line starts)
+#   upgrade=<name>        GameState.WorldUpgrades[name] is true
+#   resource <seat> <name> <op> <n>   that seat's wallet; seat 1 = GameState.Resources (the stock
+#                         hero's) until per-seat wallets exist (perseat), other seats are refused
+#   field <path> <op> <value>         any GameState / CurrentRun field (ops == != >= <= > <)
+#   map=<name>            the server's current map, hub rooms included (CurrentHubRoom first)
+#   guests=<map>          both guests on that map: local room, view room, aligned instance
+#   credits=done|rolling|none   EndCreditsExitTimer marked the true ending / EndCredits01 / neither
+#   vote=<phase>          the server's exit vote phase (idle | voting)
 
 function Read-TrioServerStatus($Info) {
     $text = Read-DualText "$(Get-TrioProfile $Info 'server')\status.txt"
@@ -49,7 +59,54 @@ function Invoke-TrioControl($Info, [string]$Line, [int]$TimeoutMs = 1500) {
     return [ordered]@{ ok = $false; header = 'no reply'; rows = @() }
 }
 
-function Test-TrioCondition($Info, [string]$Kind, [string]$Arg, $Start) {
+# One server state readback (path or view) as text: true, false, nil, a number, a name, {..}.
+function Get-TrioStateValue($Info, [string]$Path) {
+    $r = Invoke-TrioState $Info "get $Path" 2000
+    if (!$r.ok) { throw "trio state get $Path`: $($r.header)" }
+    return (ConvertFrom-TrioStateRows $r.rows)[$Path]
+}
+
+# value <op> expected; numbers compare as numbers, everything else as text (== and != only).
+# A missing record (nil) counts as 0 for a numeric comparison.
+function Test-TrioCompare([string]$Value, [string]$Op, [string]$Expected) {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $style = [Globalization.NumberStyles]::Float
+    $a = 0.0; $b = 0.0
+    $isNumber = [double]::TryParse($Expected, $style, $inv, [ref]$b)
+    $numeric = $isNumber -and ([double]::TryParse($Value, $style, $inv, [ref]$a) -or ($Value -ceq 'nil' -and $Op -cnotin '==', '!='))
+    if ($numeric) {
+        switch ($Op) { '==' { return $a -eq $b } '!=' { return $a -ne $b } '>=' { return $a -ge $b } '<=' { return $a -le $b } '>' { return $a -gt $b } '<' { return $a -lt $b } }
+    }
+    if ($Op -ceq '==') { return $Value -ceq $Expected }
+    if ($Op -ceq '!=') { return $Value -cne $Expected }
+    return $false
+}
+
+function Test-TrioCondition($Info, [string]$Kind, $Arg, $Start) {
+    switch -CaseSensitive ($Kind) {
+        'textline' { $v = Get-TrioStateValue $Info "GameState.TextLinesRecord.$Arg"; return @(($v -ceq 'true'), "TextLinesRecord.$Arg=$v") }
+        'upgrade' { $v = Get-TrioStateValue $Info "GameState.WorldUpgrades.$Arg"; return @(($v -ceq 'true'), "WorldUpgrades.$Arg=$v") }
+        'field' { $v = Get-TrioStateValue $Info $Arg[0]; return @((Test-TrioCompare $v $Arg[1] $Arg[2]), "$($Arg[0])=$v") }
+        'resource' {
+            $v = Get-TrioStateValue $Info "GameState.Resources.$($Arg[1])"
+            return @((Test-TrioCompare $v $Arg[2] $Arg[3]), "seat$($Arg[0]) $($Arg[1])=$v")
+        }
+        'map' { $v = Get-TrioStateValue $Info 'map'; return @(($v -ceq $Arg), "map=$v") }
+        'credits' { $v = Get-TrioStateValue $Info 'credits'; return @(($v -ceq $Arg), "credits=$v") }
+        'vote' {
+            $phase = [string](Read-TrioServerStatus $Info).exitVote.phase
+            return @(($phase -ceq $Arg), "exitVote phase=$phase")
+        }
+        'guests' {
+            $facts = @($script:TrioGuests | ForEach-Object { Get-TrioGuestFacts $Info $_ })
+            $on = @($facts | Where-Object { $_.localRoom -ceq $Arg -and $_.viewRoom -ceq $Arg -and $_.alignedInst -and $_.alignedInst -ceq $_.viewInst }).Count
+            return @(($on -eq $facts.Count), (($facts | ForEach-Object { "local=$($_.localRoom) view=$($_.viewRoom) inst=$($_.viewInst)/$($_.alignedInst)" }) -join '; '))
+        }
+    }
+    return Test-TrioServerCondition $Info $Kind $Arg $Start
+}
+
+function Test-TrioServerCondition($Info, [string]$Kind, [string]$Arg, $Start) {
     $fp = Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
     $st = Read-TrioServerStatus $Info
     switch -CaseSensitive ($Kind) {
@@ -108,14 +165,24 @@ function Invoke-TrioWait([string[]]$Words) {
         elseif ($Words[$i] -ceq '--after' -and $i + 1 -lt $Words.Count) { $after = [double]::Parse($Words[++$i], [Globalization.CultureInfo]::InvariantCulture) }
         else { $rest += $Words[$i] }
     }
-    $usage = 'Use trio wait room=<map> | barrier=<phase> | cleared | reward | menu <seat> | door=unlocked | dialogue=idle|playing | seat-ready <seat> | idle <seat> | exit=<go|void|timeout> [--after unixSeconds] [--timeout s].'
+    $usage = 'Use trio wait room=<map> | barrier=<phase> | cleared | reward | menu <seat> | door=unlocked | seat-ready <seat> | idle <seat> | exit=<go|void|timeout> [--after unixSeconds] ' +
+        '| textline=<name> | upgrade=<name> | map=<name> | guests=<map> | dialogue=idle|playing | credits=done|rolling|none | vote=<phase> | resource <seat> <name> <op> <n> | field <path> <op> <value> [--timeout s].'
     if (!$rest.Count -or $timeout -le 0 -or $timeout -gt 3600) { throw $usage }
     $kind = $null; $arg = $null
-    if ($rest[0] -cmatch '\A(room|barrier|door|exit|dialogue)=([A-Za-z0-9_]+)\z' -and $rest.Count -eq 1) { $kind = $Matches[1]; $arg = $Matches[2] }
+    $ops = '==', '!=', '>=', '<=', '>', '<'
+    if ($rest[0] -cmatch '\A(room|barrier|door|exit|textline|upgrade|map|guests|dialogue|credits|vote)=([A-Za-z0-9_]+)\z' -and $rest.Count -eq 1) { $kind = $Matches[1]; $arg = $Matches[2] }
+    elseif ($rest[0] -ceq 'field' -and $rest.Count -eq 4 -and $rest[1] -cmatch '\A(GameState|CurrentRun)[A-Za-z0-9_.\[\]"-]*\z' -and $ops -ccontains $rest[2] -and $rest[3] -cmatch '\A[A-Za-z0-9_.\-]+\z') {
+        $kind = 'field'; $arg = @($rest[1], $rest[2], $rest[3])
+    }
+    elseif ($rest[0] -ceq 'resource' -and $rest.Count -eq 5 -and $rest[2] -cmatch '\A[A-Za-z0-9_]+\z' -and $ops -ccontains $rest[3] -and $rest[4] -cmatch '\A-?\d+(\.\d+)?\z') {
+        # Per-seat wallets (D058) are the perseat task; until then only seat 1 has one: the stock GameState.Resources.
+        if ($rest[1] -cne '1') { throw "trio wait resource: seat $($rest[1]) has no wallet yet (per-seat wallets: perseat); seat 1 reads GameState.Resources." }
+        $kind = 'resource'; $arg = @($rest[1], $rest[2], $rest[3], $rest[4])
+    }
     elseif ($rest[0] -cin 'cleared', 'reward' -and $rest.Count -eq 1) { $kind = $rest[0] }
     elseif ($rest[0] -cin 'menu', 'seat-ready', 'idle' -and $rest.Count -eq 2 -and $rest[1] -cmatch '\A[1-4]\z') { $kind = $rest[0]; $arg = $rest[1] }
     if (!$kind -or ($kind -ceq 'door' -and $arg -cne 'unlocked') -or ($kind -ceq 'exit' -and $arg -cnotin 'go', 'void', 'timeout') -or
-        ($kind -ceq 'dialogue' -and $arg -cnotin 'idle', 'playing')) { throw $usage }
+        ($kind -ceq 'dialogue' -and $arg -cnotin 'idle', 'playing') -or ($kind -ceq 'credits' -and $arg -cnotin 'done', 'rolling', 'none')) { throw $usage }
     $info = Get-TrioInfo
     $st = Read-TrioServerStatus $info
     $start = @{ exitId = if ($st.exitLast) { $st.exitLast.id } else { $null }; after = $after }
