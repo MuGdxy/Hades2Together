@@ -65,6 +65,7 @@ Fields.LIST = {
   { "MapState", "BossShieldTriggers", 0, "RoomLogic.lua:334" },
   { "MapState", "TorchFireIndex", 1, "RoomLogic.lua:337" },
   { "MapState", "HexCooldownDodgeChance", 0, "RoomLogic.lua:339" },
+  { "MapState", "ExCastCount", 0, "RoomLogic.lua:335" },
   { "MapState", "HostilePolymorph", nil, "EffectLogic.lua:279" },
   { "MapState", "TransformArgs", nil, "SpellLogic.lua:1440" },
   { "MapState", "WeaponDataValues", nil, "WeaponLogic.lua:1363" },
@@ -190,6 +191,8 @@ Fields.LIST = {
   { "SessionMapState", "PoseidonSprintSpent", nil, "PowersLogic.lua:1897" },
   { "SessionMapState", "ShivaMaxStackPresentation", nil, "EffectLogic.lua:1232" },
   { "SessionMapState", "ReverseBurn", nil, "SpellLogic.lua:2471" },
+  { "SessionMapState", "SpellDodge", nil, "SpellLogic.lua:355" },
+  { "SessionMapState", "SpellSpeed", nil, "SpellLogic.lua:359" },
   { "SessionMapState", "DrinkCritVolleys", TABLE, "RoomLogic.lua:422" },
   { "SessionMapState", "LeapCritVolleys", TABLE, "RoomLogic.lua:431" },
   { "SessionMapState", "DrinkCritProjectileIds", TABLE, "RoomLogic.lua:423" },
@@ -284,6 +287,37 @@ end
 -- RestoreLastRoomKillBuff). Retail does it for the hero LeaveRoom runs as;
 -- the seat context does it for every other seat (Ctx.carryOnLeave).
 Fields.CARRY = { { from = "SessionMapState.TimedBuffStartTimes", to = "TimedBuffStartTimes", where = "RoomLogic.lua:4308" } }
+
+-- The retail functions H2T copies segment by segment or depends on the exact
+-- shape of (argument positions, upvalue names), with the digest of the
+-- source H2T was written against: sha256 of the function's lines (trailing
+-- blanks stripped) from `function <name>(` to the first column-0 `end`
+-- (a block `OnUsed{` to its column-0 `}`), first 16 hex digits.
+-- tools/research/seat_fields.py --check reports DRIFT when the installed
+-- scripts differ: compare that function with the H2T code named here.
+-- { file, function, digest, H2T code that follows it }
+Fields.RETAIL_BASIS = {
+  { "RoomLogic.lua", "SetupHeroObject", "a496e1d7db03a2a8", "seat_context roomSetup (P2: per-hero segments)" },
+  { "RoomLogic.lua", "StartRoom", "d519ccbf0a12f052", "seat_context roomSetup (P2: hero part of StartRoom)" },
+  { "RoomLogic.lua", "StartEncounterEffects", "a05df164188fd83e", "seat_context encounterStartForHero (§11.9)" },
+  { "RoomLogic.lua", "EndEncounterEffects", "efcf439bd43ab2b4", "seat_context encounterEndForHero (§11.9)" },
+  { "RoomLogic.lua", "LeaveRoom", "f9255a95cce6aab3", "seat_fields CARRY (§11.9: TimedBuffStartTimes into the next room)" },
+  { "TraitLogic.lua", "AddTraitToHeroSource", "a98415e15685241e", "seat_context HERO_EVENTS (§11.10: the grant after waits and presentation)" },
+  { "EventLogic.lua", "AwardContractTrait", "6ec2c229c00dcf3f", "seat_context HERO_EVENTS (§11.10: whole function per seat)" },
+  { "BiomeStateLogic.lua", "CheckBiomeStateStart", "7b507be9fe525971", "seat_context HERO_EVENTS (§11.10: the hero part of a biome start room)" },
+  { "CombatLogic.lua", "CheckInvulnerabilityFrameTrigger", "b56886d72e2709dc", "seat_fields LOCALS (upvalue recentHeroDamage)" },
+  { "InteractLogic.lua", "OnUsed{", "ec68acdca2df47f0", "stock_reward stockUse (the OnUsed handler body, D037)" },
+  { "Main.lua", "resume", "2e1b3a652bf7d64d", "seat_context onResume (the task switch point, its argument shape)" },
+  { "Main.lua", "dispatch", "493b712bef5c3a15", "seat_context detectDispatch (call shape: one argument after func)" },
+  { "Main.lua", "thread", "6686ddc5fa9c0b4c", "seat_context detectDispatch (call shape: five arguments after func)" },
+  { "Main.lua", "wait", "5f59c06526a9c7da", "seat_context onTag (tag is argument 2)" },
+  { "Main.lua", "waitUnmodified", "1429601aeffdf287", "seat_context onTag (tag is argument 2)" },
+  { "Main.lua", "SetElapsedTimeMultiplier", "15caeffef32b6073", "seat_context onTag (tag is argument 2)" },
+  { "Main.lua", "SetThreadWait", "08739bfe0b9f9075", "seat_context onTag (tag is argument 1)" },
+  { "Main.lua", "HasThread", "38f6b585202f8f65", "seat_context onTag (tag is argument 1)" },
+  { "Main.lua", "killTaggedThreads", "e3dbab672408b8cf", "seat_context onTag (tag is argument 1)" },
+  { "Main.lua", "hurryUpWaitingThreads", "157a02e569ee84b5", "seat_context onTag (tag is argument 1)" },
+}
 
 -- File-level locals: the retail function whose upvalue holds each.
 Fields.LOCALS = { recentHeroDamage = "CheckInvulnerabilityFrameTrigger" }
