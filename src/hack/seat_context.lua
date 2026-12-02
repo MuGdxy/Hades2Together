@@ -457,6 +457,63 @@ function Ctx.onEncounterStart(s, g, original, encounter, ...)
   return table.unpack(results, 1, results.n)
 end
 
+-- Encounter and room events (RunEventsGeneric over encounter / room data)
+-- that give something to "the hero": retail runs them once, for the hero of
+-- the task that runs the event. Each name maps to what every other online
+-- seat then gets, in its own context (the world part, waits and presentation
+-- stay with the one retail call). Found by scanning the event lists of
+-- EncounterData*/RoomData*/EncounterSets for functions whose body acts on
+-- CurrentRun.Hero (docs/seat-context.md §11.10).
+Ctx.HERO_EVENTS = {
+  -- TraitLogic.lua:457: waits, presentation, then AddTraitToHero(args) (the
+  -- surface curse of OpeningGeneratedN, EncounterData_Opening.lua:34).
+  AddTraitToHeroSource = function(g, hero, source, args)
+    local grant = {}
+    for k, v in pairs(type(args) == "table" and args or {}) do grant[k] = v end
+    grant.TraitData = nil
+    g.AddTraitToHero(grant)
+  end,
+  -- EventLogic.lua: AddTraitToHero({ TraitName = "InfernalContractBoon" }) (EncounterData_Boss.lua:1590).
+  AwardContractTrait = function(g, hero, ...) g.AwardContractTrait(...) end,
+  -- BiomeStateLogic.lua: the hero part of a biome start room: the old
+  -- biome-state traits off (RemoveAllBiomeStateTraits), the trait of the
+  -- state retail just chose on (CurrentRun.BiomeStateName).
+  CheckBiomeStateStart = function(g, hero, currentRoom)
+    if type(currentRoom) ~= "table" or not currentRoom.BiomeStartRoom then return end
+    g.RemoveAllBiomeStateTraits()
+    local name = g.CurrentRun.BiomeStateName
+    local data = name and g.BiomeStateData and g.BiomeStateData.BiomeStates and g.BiomeStateData.BiomeStates[name]
+    if data and data.TraitName then
+      g.AddTraitToHero({ TraitName = data.TraitName, SkipUIUpdate = true, SkipPriorityTray = true })
+    end
+    g.UpdateHeroTraitDictionary()
+  end,
+}
+
+function Ctx.onHeroEvent(s, g, name, original, ...)
+  local run = stockRun(g)
+  local ranAs = run and run.Hero
+  local results = table.pack(original(...))
+  -- (original can wait: the run and the seats are read again after it)
+  run = stockRun(g)
+  local perSeat = s.module.HERO_EVENTS[name]
+  if run and run == s.run and perSeat then
+    -- With the global name inside perSeat calling retail again (whole-function
+    -- events), the hook passes straight through: the guard flag below.
+    if s.heroEventDepth then return table.unpack(results, 1, results.n) end
+    s.heroEventDepth = true
+    for _, other in ipairs(otherSeats(s, ranAs)) do
+      local ok, err = pcall(Ctx.scoped, s, run, other.hero, perSeat, g, other.hero, ...)
+      bump(s, ok and "heroEventSeat" or "heroEventSeatError")
+      s.heroEvents = s.heroEvents or {}
+      s.heroEvents[name] = (s.heroEvents[name] or 0) + (ok and 1 or 0)
+      if not ok then s.last = name .. " seat" .. other.seat .. ": " .. tostring(err):gsub("%s+", " "):sub(1, 120) end
+    end
+    s.heroEventDepth = nil
+  end
+  return table.unpack(results, 1, results.n)
+end
+
 -- The retail player unit's per-room setup.
 function Ctx.onStockUnit(s, g, original, ...)
   return guarded(s, g, "stockGuard", s.stock, original, ...)
@@ -667,6 +724,12 @@ function Ctx.hooks(s, g)
     if s.mode ~= "on" then return nextFn(...) end
     return s.module.onEncounterStart(s, g, nextFn, ...)
   end }
+  for name, method in pairs(Ctx.HERO_EVENTS) do
+    specs[#specs + 1] = { name, function(nextFn, ...)
+      if s.mode ~= "on" then return nextFn(...) end
+      return s.module.onHeroEvent(s, g, name, nextFn, ...)
+    end }
+  end
   add(Ctx.STOCK_UNIT, "onStockUnit")
   add(Ctx.VIEW_REFRESH, "onView")
   add(Ctx.VIEW_EVENT, "onViewEvent")

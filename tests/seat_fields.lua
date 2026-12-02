@@ -25,7 +25,16 @@ stock.ToLookup = function(list)
 end
 stock._istool = function() return true end
 stock.GetConfigOptionValue = function() return false end
-for _, script in ipairs({ "UtilityLogic", "EventLogic", "WeaponSets", "WeaponLogic", "TraitLogic", "TraitData",
+-- Engine RNG leaves of RandomLogic.lua (a deterministic LCG per rng id, as tests/seat_hero.lua).
+local engineRng = {}
+stock.GetTime = function() return 1 end
+stock.randomseed = function(seed, id) engineRng[id] = math.abs(math.floor(tonumber(seed) or 1)) % 2147483647 + 1; return id end
+stock.random = function(id)
+  engineRng[id] = ((engineRng[id] or 1) * 48271) % 2147483647
+  return (engineRng[id] - 1) / 2147483646
+end
+stock.randomint = function(a, b, id) return a + math.floor(stock.random(id) * (b - a + 1)) end
+for _, script in ipairs({ "UtilityLogic", "RandomLogic", "UpgradeChoiceLogic", "EventLogic", "WeaponSets", "WeaponLogic", "TraitLogic", "TraitData",
     "CombatLogic", "PowersLogic", "RunLogic", "HeroData", "EnemyData", "EnemyData_Brawler", "UpgradeLogic",
     "ManaLogic", "ShrineLogic", "RoomLogic", "RequirementsLogic", "MetaUpgrades", "Main" }) do
   assert(loadfile(scripts .. "/" .. script .. ".lua", "t", stock))()
@@ -499,8 +508,53 @@ check("retail surface curse (D061-4): each seat's SurfaceHealthPenalty grows its
   eq(fieldsRow(1, "SurfacePenaltyCumulativeDamage") .. " " .. fieldsRow(2, "SurfacePenaltyCumulativeDamage"),
     "SurfacePenaltyCumulativeDamage=2 SurfacePenaltyCumulativeDamage=2", "each seat's cumulative")
   host.IsDead, guest.IsDead = true, true -- ends both loops (MetaUpgrades.lua:52)
-  tick(5.0)
+  tick(5.2) -- past the loops' 5 s wait (the scheduler resumes strictly after it)
   host.IsDead, guest.IsDead = nil, nil
+end)
+
+check("encounter grants to the hero (retail AddTraitToHeroSource, AwardContractTrait): every online seat gets its own", function()
+  for _, name in ipairs({ "TraitUIAdd", "TraitUIActivateTrait", "TraitUIRemove", "UpdateHealthUI", "UpdateManaMeterUI",
+      "ShowTraitUI", "CheckActivatedTraits", "SortPriorityTraits", "UpdateTraitNumber", "TraitUIUpdateText",
+      "HUDTraitAddedPresentation", "StartSurfacePenaltyPresentation" }) do
+    if rawget(stock, name) == nil then stock[name] = noop end
+  end
+  for _, name in ipairs({ "SurfacePenalty", "InfernalContractBoon" }) do
+    assert(stock.TraitData[name], "trait data " .. name)
+    stock.TraitData[name].Name = stock.TraitData[name].Name or name -- RunData names traits at boot
+  end
+  stock.CheckQuestStatus = stock.CheckQuestStatus or noop
+  stock.GameState.TraitsTaken = stock.GameState.TraitsTaken or {}
+  stock.CurrentRun.PickedTraits = stock.CurrentRun.PickedTraits or {}
+  for _, hero in ipairs({ host, guest }) do
+    hero.Health, hero.IsDead = 30, nil
+    inScope(hero, function() stock.CurrentRun.SurfacePenaltyCumulativeDamage = nil end)
+  end
+  -- The encounter's event task (EncounterData_Opening.lua:34), started for the representative.
+  stock.thread(stock.AddTraitToHeroSource, nil, { TraitName = "SurfacePenalty" })
+  tick(0.05)
+  eq(host.TraitDictionary.SurfacePenalty ~= nil, true, "seat 1 holds the curse (retail)")
+  eq(guest.TraitDictionary.SurfacePenalty ~= nil, true, "seat 2 holds its own curse")
+  tick(0.2)
+  eq(fieldsRow(1, "SurfacePenaltyCumulativeDamage") .. " " .. fieldsRow(2, "SurfacePenaltyCumulativeDamage"),
+    "SurfacePenaltyCumulativeDamage=1 SurfacePenaltyCumulativeDamage=1", "each seat's curse runs in its own context")
+  stock.thread(stock.AwardContractTrait)
+  tick(0.05)
+  eq(host.TraitDictionary.InfernalContractBoon ~= nil and guest.TraitDictionary.InfernalContractBoon ~= nil, true,
+    "the boss contract boon for both seats")
+  assert(Ctx.lines(s)[2]:find("heroEventSeat=2", 1, true), Ctx.lines(s)[2])
+  host.IsDead, guest.IsDead = true, true -- end both curse loops
+  tick(5.2)
+  for _, hero in ipairs({ host, guest }) do
+    inScope(hero, function()
+      for i = #hero.Traits, 1, -1 do
+        local name = hero.Traits[i].Name
+        if name == "SurfacePenalty" or name == "InfernalContractBoon" then table.remove(hero.Traits, i) end
+      end
+      hero.TraitDictionary.SurfacePenalty, hero.TraitDictionary.InfernalContractBoon = nil, nil -- fixture cleanup
+      stock.CurrentRun.SurfacePenaltyCumulativeDamage = nil
+    end)
+    hero.IsDead, hero.Health = nil, 30
+  end
 end)
 
 check("hot reload: the hooks stay one layer, the per-seat values stay", function()
