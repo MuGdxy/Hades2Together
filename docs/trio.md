@@ -85,7 +85,35 @@
 | 守卫拒绝 | 3 个 Hades 在跑，第 2 套未准备 | `trio pool add --setup <exe>` | `started=false`，`commit: predicted 39911MB of capacity 44801MB = 89.1% > 60%`、`gpu: predicted 26047MB of capacity 30426MB = 85.6% > 60%`；之后仍 3 个 Hades，第 2 套未准备 |
 | 第二个 owner | 主套被持有 | `trio run --owner multitrio-b`（不带 `--trio`） | 立即失败：`trio is held by multitrio (...); resource guard refuses one more trio set ...`（同上数值） |
 
-所以在 60% 规则下本机目前只能常驻一套，瓶颈是显存与提交；别的程序释放资源后，同样的命令会准备并启动第 2 套。
+所以在原生设置、60% 规则下本机只能常驻一套，瓶颈是显存与提交。第二段（下节）降低每实例占用后可常驻两套。
+
+### 实例渲染设置（第二段，`trio config render`）
+
+原版引擎配置字段可作启动参数 `/<字段>=<值>`（`OptionSet.cpp` 记 `argument: ...`，与 `/Windowed=true` 同一机制；字段名见 `Hades2.exe` 配置表，用户档案里同名字段在 `GlobalSettingsWin.sjson`，D040 不动它）。逐项实测（`tools/trio/measure.ps1`：trio-shared-2 的一个 server 实例，进 F_Reprieve01 稳定后采样 GPU Dedicated、Private Bytes、工作集）：
+
+| 设置 | 视口 | 包 | 显存 | 提交 | 驻留 |
+| --- | --- | --- | --- | --- | --- |
+| 原生（无参数） | 3840x2160 | 1080p（加载 2562 MB） | 4322 MB | 6330 MB | 1600 MB |
+| `/X=1280 /Y=720 /WindowX=1280 /WindowY=720` | 1280x720 | 720p | 1497 | 3559 | 1635 |
+| `/X=960 /Y=540 /WindowX=960 /WindowY=540` | 960x540 | 720p（1181 MB） | 1419 | 3494 | 1567 |
+| `/X=640 /Y=360 ...` | 640x360 | 720p | 1325 | 3397 | 1608 |
+| `/AutoDetectLowResAssets=false /UseLowResAssets=true` | 3840x2160 | 720p | 2946 | 4952 | 1605 |
+| `/GraphicsQualityPreset=GraphicsQualityPreset_Low`、`/UseLowResAssets=true`（单独）、`/FpsLimit=30`、`/Resolution=1280x720` | 不变 | 不变 | ≈4300 | ≈6300 | — |
+
+低分辨率时引擎自己改用 720p 包（日志 `Using 720p packages because IsLowResolution() is true 960x540`），这是显存与提交的大头。画质预设被 `AutoDetectDetailPreset` 覆盖（日志仍 `Set GraphicsQualityPreset: GraphicsQualityPreset_High`）；它在原版脚本里只用于 `CombatPresentation.lua:2330` 的镜头缩放夹紧（表现层）。帧率上限不影响内存。
+
+选定：服务器与访客都用 960x540（与录像格子同大），池内各套一致，`<池根>\render.json`：`trio config render [server|guest|all <WxH|native>]`。启动时作为 `/X /Y /WindowX /WindowY` 传给每个实例并记进 `<实例>\launch.txt`；设置改了以后，该套下次取锁的健康检查报 `render settings changed` 并按新设置重启。守卫的每套下限按渲染设置取（960x540：驻留 5.6 GB、提交 11.3 GB、显存 4.4 GB；未测过的设置用原生下限），`pool-cost.json` 的历史最大也按渲染设置分开记。
+
+逻辑不受影响的读回（2026-12-02，`3b95caa`，视频“实例降耗对照”两段）：主套在原生与 960x540 下各跑一遍 `tools/seatctx/p7-live.ps1`，9 项结果相同（N1–N3、A1/A2/R1/R2、C、C release：相同的席位被封、相同的席位移动，位移量在正常范围内波动），钩子表与不变量（leak/foreignWrite/caught/error 0）相同。960x540 下主套三实例合计显存 4.3 GB、提交 10.9 GB（原生约 13 GB、19–21 GB）。
+
+### 两套同时（2026-12-02，`87b47e2`，视频“两个 owner 同时实机”两段）
+
+| 测试 | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| 守卫 | 960x540，只有主套 | `trio pool status` | 再开一套：提交 47.7%、显存 28.6% → 允许 |
+| 放到第 2 套 | 主套由 multitrio-a 持有 | `trio run --owner multitrio-b`（不带 `--trio`） | `placed = new set 2 (start; guard allowed)`，第 2 套启动（端口 27790），7 项读回 ok |
+| 同时录像 | 两套都在运行 | 两个 owner 同时 `trio run --trio 1` / `--trio 2`，跑 `tools/trio/live-twosets.ps1`（会合点：等对方录像开始） | 两段录像 11:40:28/11:40:29 开始，各约 26 s，两个 OBS 进程（4455/H2T、4456/H2T-2），绑定的窗口为 `Hades II [1-*]` 与 `Hades II [2-*]`；两边进房屏障放行、两访客跟随、原版清场、隔离计数 0；用户 OBS 文件未变 |
+| 两套常驻 | 两套都在运行 | `trio pool status` | 本项目：提交 48.2%、显存 28.6%、驻留 34.8%、CPU 18.3%，都在 60% 以内；再开第 3 套的预测是提交 72%，被拒绝 |
 
 ## 接手与释放（所有实现者的实机读回都这样做）
 
