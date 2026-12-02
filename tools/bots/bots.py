@@ -1,4 +1,4 @@
-"""Test-only duo bots for the dual package (docs/bots.md).
+"""Test-only duo bots for the resident trio (docs/bots.md, docs/trio.md).
 
     python tools/bots/bots.py start [--seats 1,2] [--seconds N]   # background run
     python tools/bots/bots.py status                              # JSON
@@ -6,18 +6,16 @@
     python tools/bots/bots.py run [--seats 1,2] [--seconds N]     # foreground (start uses this)
 
 Perception: a seatless watch connection to the authority (hello view = 2,
-watch = true; the dual authority has allowWatch). Each step assigns every
+watch = true; the trio server has allowWatch). Each step assigns every
 present seat an enemy (policy.assign) and turns it into a stock input
-(policy.decide):
-  seat 1: lines `input 1 <x> <y> [Attack2]` appended to the authority's
-          commands.txt (the queue `h2t.ps1 input` writes, as tools/trace/fight.lua);
-  seat 2: the guest's own seat CLI file own-input.txt (src/client/own_seat.lua),
-          replaced every 0.1 s with a new id and one 0.35 s segment, so the same
-          sample drives the guest's local hero (stock pad sampler) and goes with
-          its seq to the authority.
+(policy.decide), written to that seat's guest's own seat CLI file
+own-input.txt (src/client/own_seat.lua; seat 1 = guest1, seat 2 = guest2),
+replaced every 0.1 s with a new id and one 0.35 s segment, so the same sample
+drives the guest's local hero (stock pad sampler) and goes with its seq to
+the authority.
 Hits per seat come from the authority probe's dual-hits.tsv (stock
 DamageEnemy, triggerArgs.AttackerId -> seat; tools/dual/hits.lua); ev2 `dmg`
-totals are kept as a cross-check. Local fires of seat 2 come from the guest
+totals are kept as a cross-check. Local fires of each seat come from its guest
 probe's dual-probe-state.txt (CurrentRun.WeaponsFiredRecord, padSeq/padApplied).
 Aim: every ev2 `proj` owned by a seat hero is compared with the direction
 to that seat's target and with the aim the seat sent (AimTally,
@@ -25,15 +23,12 @@ aim-<run>.jsonl). D044: both instances hold stock UseMouse false in memory
 (src/hack/aim.lua); `--aim off` (default) sends pad samples without aim (the
 hero faces its stick), `--aim target` sends `aim <degrees>` toward the target
 with every sample, and `--skew D` turns the attack-mode stick D degrees away
-from the target so the move direction differs from the aim. The guest
-probe's dual-ownfire.tsv (local fires of seat 2 with the local facing) is
-paired with the authority's seat 2 projectiles (`aim.seats.2.local`).
+from the target so the move direction differs from the aim. Each guest
+probe's dual-ownfire.tsv (local fires with the local facing) is paired with
+the authority's projectiles of that seat (`aim.seats.<n>.local`).
 `--mouse` is accepted and ignored (the old test-only UseMouse switch).
-No window input, no GUI.
-
-Trio package (H2T_BOTS_PACKAGE=trio, `h2t.ps1 trio bots ...`, docs/trio.md):
-a dedicated server and two guests; both seats go through their guest's own
-seat file (seat 1 = guest1, seat 2 = guest2), both get local-fire pairing.
+No window input, no GUI. Run through `h2t.ps1 trio bots ...` (the dual
+package of the earlier topology is gone: D060-5, D062-2).
 """
 
 from __future__ import annotations
@@ -61,7 +56,6 @@ _spec.loader.exec_module(_codec)
 STEP = 0.05          # control loop period (20 Hz)
 GUEST_PERIOD = 0.1   # own-input.txt rewrite period (Own.poll reads every 0.1 s)
 GUEST_SEGMENT = 0.35 # each rewrite holds its sample this long (covers a late poll)
-HOST_REFRESH = 0.5   # seat 1: resend an unchanged sample this often
 TIMELINE_PERIOD = 1.0
 STATE_PERIOD = 0.25
 
@@ -74,72 +68,29 @@ def trio_store() -> Path:
 
 
 def bots_dir() -> Path:
-    default = (trio_store() / "bots") if os.environ.get("H2T_BOTS_PACKAGE") == "trio" else \
-        Path(os.environ["USERPROFILE"]) / "Hades2Together" / "bots"
-    path = Path(os.environ.get("H2T_BOTS_DIR") or default)
+    path = Path(os.environ.get("H2T_BOTS_DIR") or (trio_store() / "bots"))
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
-def dual_info() -> dict:
-    if os.environ.get("H2T_BOTS_PACKAGE") == "trio":
-        root = trio_store() / "package"
-        if not (root / "trio.json").exists():
-            raise SystemExit("No trio package. Run h2t.ps1 trio prepare first.")
-        info = json.loads((root / "trio.json").read_text(encoding="utf-8-sig"))
-        host, _, port = str(info.get("Endpoint") or "127.0.0.1:27780").partition(":")
-
-        def profile(name):
-            return root / name / "profile" / "Hades2Together"
-        return {"root": root, "host": host or "127.0.0.1", "port": int(port or 27780), "package": "trio",
-                "authority": profile("server"), "guest": profile("guest2"), "guestView": True,
-                "seatDirs": {1: profile("guest1"), 2: profile("guest2")}}
-    store = Path(os.environ.get("H2T_DUAL_ROOT") or Path(os.environ["USERPROFILE"]) / "Hades2Together" / "dual")
-    pointer = store / "current.txt"
-    if not pointer.exists():
-        raise SystemExit("No dual package. Run h2t.ps1 dual prepare first.")
-    root = Path(pointer.read_text(encoding="utf-8-sig").strip())
-    info = json.loads((root / "dual.json").read_text(encoding="utf-8-sig"))
+def trio_info() -> dict:
+    root = trio_store() / "package"
+    if not (root / "trio.json").exists():
+        raise SystemExit("No trio package. Run h2t.ps1 trio prepare first.")
+    info = json.loads((root / "trio.json").read_text(encoding="utf-8-sig"))
     host, _, port = str(info.get("Endpoint") or "127.0.0.1:27780").partition(":")
-    return {
-        "root": root,
-        "host": host or "127.0.0.1",
-        "port": int(port or 27780),
-        "authority": root / "authority" / "profile" / "Hades2Together",
-        "guest": root / "guest" / "profile" / "Hades2Together",
-        "guestView": bool(info.get("GuestView")),
-        "package": "dual",
-        "seatDirs": {2: root / "guest" / "profile" / "Hades2Together"},
-    }
+
+    def profile(name):
+        return root / name / "profile" / "Hades2Together"
+    return {"root": root, "host": host or "127.0.0.1", "port": int(port or 27780), "package": "trio",
+            "authority": profile("server"), "seatDirs": {1: profile("guest1"), 2: profile("guest2")}}
 
 
 # ---------------------------------------------------------------- outputs ----
 
 
-class HostOutput:
-    """Seat 1: the authority command queue (commands.txt, Bridge.sync)."""
-
-    def __init__(self, control: Path, seat: int = 1):
-        self.path, self.seat = control / "commands.txt", seat
-        self.last, self.sent_at, self.lines = None, -1.0, 0
-
-    def send(self, mx: float, my: float, buttons: int, now: float, force: bool = False, aim=None):
-        line = host_line(self.seat, mx, my, buttons, aim)
-        if not force and line == self.last and now - self.sent_at < HOST_REFRESH:
-            return
-        with open(self.path, "ab") as f:
-            f.write(line.encode("ascii") + b"\n")
-        self.last, self.sent_at, self.lines = line, now, self.lines + 1
-
-
-def host_line(seat: int, mx: float, my: float, buttons: int, aim=None) -> str:
-    action = " Attack2" if buttons & 2 else (" Attack1" if buttons & 1 else "")
-    tail = "" if aim is None else f" aim {aim:.1f}"
-    return f"input {seat} {mx:.3f} {my:.3f}{action}{tail}"
-
-
 class GuestOutput:
-    """Seat 2: the guest's own seat command file (own-input.txt, Own.poll)."""
+    """A seat's guest's own seat command file (own-input.txt, Own.poll)."""
 
     def __init__(self, control: Path):
         self.path = control / "own-input.txt"
@@ -511,7 +462,7 @@ def write_json(path: Path, value):
 
 def run(args) -> int:
     seats_wanted = parse_seats(args.seats)
-    info = dual_info()
+    info = trio_info()
     out_dir = bots_dir()
     run_id = time.strftime("%Y%m%d-%H%M%S")
     state_path, timeline_path = out_dir / "state.json", out_dir / f"timeline-{run_id}.jsonl"
@@ -525,13 +476,8 @@ def run(args) -> int:
     outputs = {}
     seat_dirs = info["seatDirs"]
     for s in seats:
-        if s in seat_dirs:
-            if not info["guestView"]:
-                raise SystemExit(f"seat {s} needs a guest view package (dual prepare ... guestview)")
-            outputs[s] = GuestOutput(seat_dirs[s])
-        else:
-            outputs[s] = HostOutput(info["authority"], s)
-    guest_seats = [s for s in seats if s in seat_dirs]
+        outputs[s] = GuestOutput(seat_dirs[s])
+    guest_seats = list(seats)
     hits_tail = Tail(info["authority"] / "dual-hits.tsv")
     probe_paths = {s: seat_dirs[s] / "dual-probe-state.txt" for s in guest_seats}
     probe_starts = {s: read_fields(path) for s, path in probe_paths.items()}
@@ -540,7 +486,7 @@ def run(args) -> int:
     aim_path = out_dir / f"aim-{run_id}.jsonl"
     aim_state = {"authority": info["authority"] / "dual-aim-state.txt"}
     for s in guest_seats:
-        aim_state["guest" if info["package"] == "dual" else f"guest{s}"] = seat_dirs[s] / "dual-aim-state.txt"
+        aim_state[f"guest{s}"] = seat_dirs[s] / "dual-aim-state.txt"
     mouse_before = {k: read_fields(v).get("useMouse") for k, v in aim_state.items()}
     fires_tails = {s: Tail(seat_dirs[s] / "dual-ownfire.tsv") for s in guest_seats}
     watch = Watch(info["host"], info["port"])

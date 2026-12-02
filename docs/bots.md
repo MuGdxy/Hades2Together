@@ -5,14 +5,16 @@
 ```powershell
 .\tools\h2t.ps1 trio god all on
 .\tools\h2t.ps1 trio enter F_Combat01
-.\tools\h2t.ps1 bots start [--seats 1,2] [--seconds N] [--aim off|target] [--skew D] [--no-aim-gate]   # 后台运行，默认 1,2 与 120 s，最多 1200 s
-.\tools\h2t.ps1 bots status    # 每席目标、距离、模式、出招次数与最近出招时刻、命中/伤害/击杀
-.\tools\h2t.ps1 bots stop
+.\tools\h2t.ps1 trio bots start [--seats 1,2] [--seconds N] [--aim off|target] [--skew D] [--no-aim-gate]   # 后台运行，默认 1,2 与 120 s，最多 1200 s
+.\tools\h2t.ps1 trio bots status    # 每席目标、距离、模式、出招次数与最近出招时刻、命中/伤害/击杀
+.\tools\h2t.ps1 trio bots stop
 ```
 
-控制页“两席自动打怪（测试工具）”面板的 开始 / 状态 / 停止 调用同一后端（`GET /api/bots`，`POST /api/bots/action?op=start&seats=1,2&seconds=N | op=stop`）。
+只在常驻三实例上运行（D062-2：随双实例拓扑一起删除了 `h2t.ps1 bots` 与控制页的 bots 面板）。每席写各自访客的 `own-input.txt`（席 1 = guest1，席 2 = guest2）。
 
-运行目录 `%USERPROFILE%\Hades2Together\bots\`（`H2T_BOTS_DIR` 可改）：`state.json`（每 0.25 s）、`timeline-<run>.jsonl`（每 1 s 一行，最后一行是 `final`）、`bots.log`、`bots.pid`。双实例包用 `H2T_DUAL_ROOT` 指定时，bots 读同一个包。结束条件：到时、`bots stop`、或清场（见过 `room.combat = true` 之后 `combat = false` 且没有存活敌人持续 2 s，`reason = cleared`）。结束时席 1 发一次全零输入，席 2 写只有 id 的命令（原版脚本停止并释放）。
+运行目录 `<trio 根>\bots\`（`H2T_BOTS_DIR` 可改）：`state.json`（每 0.25 s）、`timeline-<run>.jsonl`（每 1 s 一行，最后一行是 `final`）、`bots.log`、`bots.pid`。结束条件：到时、`bots stop`、或清场（见过 `room.combat = true` 之后 `combat = false` 且没有存活敌人持续 2 s，`reason = cleared`）。结束时每席写只有 id 的命令（原版脚本停止并释放）。
+
+下面的实机记录里的 `dual ...` 命令属于已删除的双实例拓扑（P3），只作历史记录。
 
 ## 感知
 

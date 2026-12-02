@@ -1,6 +1,6 @@
-# Test-only backend for `h2t.ps1 bots` and the control page bots panel
-# (docs/bots.md). Dot-source this file; Invoke-BotsAction returns the parsed
-# JSON of tools/bots/bots.py (start | status | stop).
+# Test-only backend of `h2t.ps1 trio bots` (docs/bots.md, docs/trio.md).
+# Dot-source this file; Invoke-BotsAction returns the parsed JSON of
+# tools/bots/bots.py (start | status | stop).
 
 function Invoke-BotsAction([string[]]$Words) {
     $python = (Get-Command python.exe -ErrorAction Stop).Source
@@ -15,7 +15,7 @@ function Invoke-BotsAction([string[]]$Words) {
             elseif ($Words[$i] -ceq '--aim' -and $i + 1 -lt $Words.Count -and $Words[$i + 1] -cin 'off', 'target') { $aim = $Words[++$i] }
             elseif ($Words[$i] -ceq '--skew' -and $i + 1 -lt $Words.Count -and $Words[$i + 1] -cmatch '\A-?[0-9]{1,3}(\.[0-9]+)?\z') { $skew = $Words[++$i] }
             elseif ($Words[$i] -ceq '--no-aim-gate') { $gate = $false }
-            else { throw 'usage: h2t.ps1 bots start [--seats 1,2] [--seconds N] [--aim off|target] [--skew D] [--no-aim-gate]' }
+            else { throw 'usage: h2t.ps1 trio bots start [--seats 1,2] [--seconds N] [--aim off|target] [--skew D] [--no-aim-gate]' }
         }
         if ($seats -cnotmatch '\A[12](,[12])?\z') { throw 'seats must be 1, 2 or 1,2.' }
         if ($seconds -cnotmatch '\A[1-9][0-9]{0,3}\z' -or [int]$seconds -gt 1200) { throw 'seconds must be 1-1200.' }
@@ -24,7 +24,7 @@ function Invoke-BotsAction([string[]]$Words) {
     } elseif ($op -cin 'status', 'stop' -and $Words.Count -eq 1) {
         $arguments = @($op)
     } else {
-        throw 'usage: h2t.ps1 bots start [--seats 1,2] [--seconds N] [--aim off|target] [--skew D] [--no-aim-gate] | status | stop'
+        throw 'usage: h2t.ps1 trio bots start [--seats 1,2] [--seconds N] [--aim off|target] [--skew D] [--no-aim-gate] | status | stop'
     }
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'

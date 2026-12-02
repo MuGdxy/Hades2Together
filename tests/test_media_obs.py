@@ -103,7 +103,8 @@ class FrameTests(unittest.TestCase):
     def test_layouts_cover_canvas(self):
         for name, (canvas, cells) in obs.LAYOUTS.items():
             self.assertEqual(sum(w * h for _, _, w, h in cells.values()), canvas[0] * canvas[1], name)
-        self.assertEqual(list(obs.LAYOUTS["dual"][1]), ["authority", "guest"])
+        self.assertEqual(sorted(obs.LAYOUTS), ["trio"])
+        self.assertEqual(sorted(obs.LAYOUTS["trio"][1]), ["authority", "guest", "guest2"])
 
     def test_config_files_name_h2t(self):
         ini = obs.profile_ini(r"C:\rec", (1920, 540))

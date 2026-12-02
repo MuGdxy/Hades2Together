@@ -219,7 +219,7 @@ function Game:SeatContextLines()
 end
 
 -- Console: seatctx on|off|status | seatctx representative lowest-live|<seat>
--- | seatctx clear | seatctx integrity [seat] [req=<token>].
+-- | seatctx clear | seatctx integrity [seat] | seatctx fields [seat] [key ...] [req=<token>].
 function Game:SeatContextCommand(words)
   local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
   local n = req and #words - 1 or #words
@@ -266,13 +266,33 @@ function Game:SeatContextCommand(words)
       end
     end
     return table.concat(out, "\n")
+  elseif verb == "fields" and n >= 2 then
+    -- Per-seat world fields (D047 P4): seatctx fields [seat] [key ...]. One row
+    -- per seat: the named fields, or every field not at retail's start value.
+    local g = rom.game
+    local seats, keys = {}, nil
+    local onlySeat = tonumber(words[3] or "")
+    for i = onlySeat and 4 or 3, n do keys = keys or {}; keys[#keys + 1] = words[i] end
+    local stockSeat = self:StockSeat()
+    if stockSeat then seats[#seats + 1] = stockSeat end
+    for seat in pairs(GuestInput.states(self)) do if seat ~= stockSeat then seats[#seats + 1] = seat end end
+    table.sort(seats)
+    local out = { "OK seatctx fields" .. tail }
+    for _, seat in ipairs(seats) do
+      if not onlySeat or onlySeat == seat then
+        local hero = self:SeatHero(seat)
+        out[#out + 1] = "  seat" .. seat .. " " .. (hero and SeatContext.fieldsOf(s, g, hero, keys) or "unbound")
+      end
+    end
+    out[#out + 1] = "  " .. SeatContext.lines(s)[#SeatContext.lines(s)]
+    return table.concat(out, "\n")
   elseif verb == "representative" and n == 3 then
     local ok, why = SeatContext.setRepresentative(s, words[3])
     if not ok then return reply("ERR seatctx representative " .. tostring(why)) end
     self:RefreshSeatContext()
     return reply("OK seatctx representative " .. words[3])
   end
-  return "ERR usage: seatctx on | off | status | clear | integrity [seat] | representative lowest-live|<seat>" .. tail
+  return "ERR usage: seatctx on | off | status | clear | integrity [seat] | fields [seat] [key ...] | representative lowest-live|<seat>" .. tail
 end
 
 

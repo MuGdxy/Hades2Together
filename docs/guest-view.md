@@ -231,21 +231,13 @@ D040 复审修复 R2：就绪标记按房间实例记录。`Gate.follow` 每次�
 
 ```powershell
 # 实机用常驻三实例（docs/trio.md）：trio enter <map> 让服务器换房，两名访客自动跟随。
-# （P3 删除了双实例拓扑；下面读本机访客包的 view status/capture/check/input 仍找双实例包，三实例下用 trio 的对应命令。）
 .\tools\h2t.ps1 view synth <out|目录> --origin X,Y --door-id N [--scenario main|static|clips]
-.\tools\h2t.ps1 view replay <trace>      # 假权威：监听 playerPort，收 hello 后合成 welcome，按时间戳发记录
-.\tools\h2t.ps1 view status              # 门禁计数、登记表、木偶（键/id/位置/片段）、插值延迟、本席偏差、出口门
-.\tools\h2t.ps1 view capture <label>     # 访客窗口截图 + 同刻状态副本
-.\tools\h2t.ps1 view check <trace>       # 读回位置与轨迹（同一渲染时刻）的误差；状态里有 ownSeat 时也做本席断言
-.\tools\h2t.ps1 view check [own]         # 只做本席断言（不需要轨迹）
-.\tools\h2t.ps1 view input <x> <y> [buttons] [seconds] [aim <角度>]   # 本席一段输入：本地虚拟手柄 + 发给权威（buttons：0-3、16 或 Attack1+Attack2/Use；aim：原版角度，90 向上，D044）
-.\tools\h2t.ps1 view input stop
-.\tools\h2t.ps1 view script tools\dual\own-script-30s.txt   # 每行 x y buttons seconds，按顺序执行（固定 30 秒脚本）
-.\tools\h2t.ps1 view anim <k> <clip> [Key=Value ...]   # 测试：对木偶带额外参数 SetAnimation（seek 试验）
-.\tools\h2t.ps1 view stop
+.\tools\h2t.ps1 view check <trace> <view-status.txt>   # 读回位置与轨迹（同一渲染时刻）的误差；状态里有 ownSeat 时也做本席断言
+.\tools\h2t.ps1 view check own <view-status.txt>       # 只做本席断言（不需要轨迹）
+.\tools\h2t.ps1 trio input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <角度>]   # 本席一段输入（写该席访客的 own-input.txt）
 ```
 
-控制页“访客视图回放（测试工具）”面板：回放轨迹 / 状态 / 截图（“状态”另显示本席预测，只读：位置、误差、修正次数、HUD 两边的值、输入延迟），调用同一后端（`GET /api/view`、`POST /api/view/action?op=replay&trace=…|op=capture&label=…`）。
+`view-status.txt` 是访客 profile 下的状态文件（三实例：`<trio 根>\guest<席>\profile\Hades2Together\view-status.txt`）。驱动双实例包访客的 `view replay|stop|status|capture|input|script|anim`、控制页“访客视图回放”面板与 `tools/dual/capture.ps1` 随双实例拓扑删除（P3、D062-2）；离线回放见下。
 
 回放走访客真实的 `tcp.lua` → `connection.lua` 路径；`tests/guest_trace.lua` 离线做同样的事（合成轨迹 → 帧字节 → 假 socket → `Client:poll` → `View.update`）。
 

@@ -63,6 +63,15 @@
 -- The save guard (RequestSave, SaveCheckpoint) is not a context switch and is
 -- installed by the Game whatever the mode (hack/seat_context_game.lua).
 --
+-- Per-seat world fields (P4, hack/seat_fields.lua): retail state of "the
+-- hero" kept outside the hero table (fields of CurrentRun, CurrentRoom,
+-- MapState, SessionMapState, SessionState, and CombatLogic's file-level
+-- recentHeroDamage) goes with CurrentRun.Hero: every assignment above is
+-- setHero, which takes the leaving hero's values out of the world and puts
+-- the arriving hero's in. The file-level local is swapped in the upvalue of
+-- the retail function under the hook chain (CheckInvulnerabilityFrameTrigger,
+-- hooked here, entry checks the world holds the running hero's values).
+--
 -- Invariants (counters in Ctx.line, all 0 in a correct run):
 --   leak          a seat hero other than the rest value in CurrentRun.Hero
 --                 outside every task and scope (repaired at the next refresh)
@@ -85,6 +94,7 @@
 -- passes one argument after func, thread() always passes five (arg1..arg5,
 -- nils included). With getinfo both are computed and a disagreement is counted.
 local Hooks = import("hack/hooks.lua")
+local Fields = import("hack/seat_fields.lua")
 local Ctx = {}
 
 Ctx.MODES = { off = true, on = true }
@@ -102,6 +112,23 @@ local SUBJECT_TABLES = { "Victim", "AttackerTable", "OwnerTable", "UserTable", "
 local SUBJECT_IDS = { "triggeredById", "AttackerId", "OwnerId" }
 
 local function bump(s, key, by) s.n[key] = (s.n[key] or 0) + (by or 1) end
+
+-- The retail function under the hook chain (a file-level local lives in its
+-- upvalues, hack/seat_fields.lua).
+local function originalOf(s, g)
+  return function(name) return Hooks.original(s.registry or Hooks.new(), g, name) end
+end
+
+-- Every assignment of CurrentRun.Hero by the seat context goes through here:
+-- while the context is on, the per-seat world fields (D047 P4) go with it.
+-- Off (or a run that is no longer the game's) it is the bare assignment.
+local function setHero(s, run, hero)
+  local g = s.g
+  if g and s.fields and s.mode == "on" and s.installed and run == g.CurrentRun and hero ~= nil then
+    Fields.switch(s.fields, g, run, hero, originalOf(s, g))
+  end
+  run.Hero = hero
+end
 
 local function validRepresentative(value)
   return value == "lowest-live" or (type(value) == "number" and value >= 1 and value == math.floor(value))
@@ -122,6 +149,8 @@ function Ctx.new(mode, representative)
     ctxOf = setmetatable({}, { __mode = "k" }),
     notReady = {}, seatInfo = {}, frames = 0, mainScopes = 0, maxFrames = 0,
     n = {}, byHandler = {}, last = nil,
+    -- P4: the per-seat world fields (hack/seat_fields.lua) that go with CurrentRun.Hero.
+    fields = Fields.new(),
   }
 end
 
@@ -200,7 +229,7 @@ function Ctx.scoped(s, run, hero, f, ...)
   local outermost = (s.scopeDepth or 0) == 0
   if outermost then s.scopeRest, s.scopeRun = previous, run end
   s.scopeDepth = (s.scopeDepth or 0) + 1
-  run.Hero = hero
+  if previous ~= hero then setHero(s, run, hero) end
   if main then s.mainScopes = s.mainScopes + 1 end
   local results = table.pack(pcall(f, ...))
   if main then s.mainScopes = s.mainScopes - 1 end
@@ -209,8 +238,9 @@ function Ctx.scoped(s, run, hero, f, ...)
   if run.Hero ~= hero then
     bump(s, "foreignWrite")
     s.last = "CurrentRun.Hero assigned inside a seat scope"
+    run.Hero = hero -- the world's per-seat fields are still hero's
   end
-  run.Hero = previous
+  if previous ~= hero then setHero(s, run, previous) end
   if not results[1] then fail(s, results[2], isGuest(s, hero)) end
   return table.unpack(results, 2, results.n)
 end
@@ -265,7 +295,7 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
     local info = s.seatInfo[s.seatOf[want]]
     if info then info.switches = info.switches + 1 end
   end
-  run.Hero = want
+  if want ~= previous then setHero(s, run, want) end
   s.frames = s.frames + 1
   if s.frames > s.maxFrames then s.maxFrames = s.frames end
   local results = table.pack(pcall(original, co, threads, func, ...))
@@ -280,10 +310,11 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
       bump(s, "foreignWrite")
       s.last = "CurrentRun.Hero assigned inside a seat task"
       at = want
+      run.Hero = want -- the world's per-seat fields are still want's
     end
   end
   s.ctxOf[co] = at
-  run.Hero = previous
+  if run.Hero ~= previous then setHero(s, run, previous) end
   if not results[1] then
     s.ctxOf[co] = nil
     fail(s, results[2], isGuest(s, want) or isGuest(s, at))
@@ -388,6 +419,22 @@ function Ctx.onTimers(s, g, original, elapsed, ...)
   end
 end
 
+-- Entry of a retail function that uses a per-seat file-level local: the
+-- world's per-seat values are the running hero's (a CurrentRun.Hero H2T did
+-- not set is adopted).
+function Ctx.onFieldEntry(s, g)
+  local run = stockRun(g)
+  if not run or not s.fields then return end
+  s.fields.n.entry = s.fields.n.entry + 1
+  setHero(s, run, run.Hero)
+end
+
+-- "key=value ..." of a seat hero's per-seat world fields (`keys` = names, or
+-- nil for every field not at retail's start value).
+function Ctx.fieldsOf(s, g, hero, keys)
+  return Fields.describe(s.fields, g, hero, keys, originalOf(s, g))
+end
+
 -- Which detector says this task start is an engine trigger. byCaller: the
 -- engine's dispatch is one of the callers above the hook (the registry's
 -- dispatcher and chain are tail calls in between).
@@ -458,6 +505,17 @@ function Ctx.hooks(s, g)
       return s.module.onTimers(s, g, nextFn, ...)
     end },
   }
+  -- P4: the retail functions that read and write a file-level local of
+  -- "the hero" (hack/seat_fields.lua LOCALS). The registry keeps the retail
+  -- original, whose upvalue the context swaps per seat; on entry the world
+  -- is made to hold the running hero's values.
+  for _, fnName in pairs(Fields.LOCALS) do
+    specs[#specs + 1] = { fnName, function(nextFn, ...)
+      if s.mode ~= "on" then return nextFn(...) end
+      s.module.onFieldEntry(s, g)
+      return nextFn(...)
+    end }
+  end
   local function add(names, method)
     for _, name in ipairs(names) do
       specs[#specs + 1] = { name, function(nextFn, ...)
@@ -482,6 +540,8 @@ function Ctx.install(s, g, reg)
     return false, "retail Main.lua/CombatLogic not loaded"
   end
   chooseDetector(s, g)
+  s.g = g
+  s.fields = s.fields or Fields.new()
   s.registry = reg or s.registry or Hooks.new()
   Hooks.sync(s.registry, g, "seatContext", Ctx.hooks(s, g))
   s.installed = true
@@ -502,7 +562,7 @@ function Ctx.repair(s, g)
   if run and run == s.run and s.rest and run.Hero ~= s.rest and isSeatHero(s, run.Hero) then
     bump(s, "leak")
     s.last = "seat hero left in CurrentRun.Hero at rest"
-    run.Hero = s.rest
+    setHero(s, run, s.rest)
   end
 end
 
@@ -675,6 +735,8 @@ Ctx.live = live
 -- the other seats bound in this room; online = { [seat] = true } for the
 -- connected seats.
 function Ctx.refresh(s, g, stockSeat, bound, online)
+  s.g = g
+  s.fields = s.fields or Fields.new()
   Ctx.repair(s, g)
   local run = stockRun(g)
   local seats, seatOf, idHero, notReady = {}, {}, {}, {}
@@ -732,7 +794,7 @@ function Ctx.refresh(s, g, stockSeat, bound, online)
   s.rep = repSeat and seats[repSeat] or s.stock
   -- Value at rest: the representative while the context is on.
   if run and Ctx.active(s) and s.rep then
-    run.Hero = s.rep
+    setHero(s, run, s.rep)
     s.rest = s.rep
   elseif run then
     s.rest = run.Hero
@@ -778,7 +840,8 @@ function Ctx.setMode(s, g, mode, reg)
     for co in pairs(s.ctxOf) do s.ctxOf[co] = nil end
     -- Off: retail's own value at rest, the stock hero.
     local run = stockRun(g)
-    if run and run == s.run and s.stock then run.Hero, s.rest = s.stock, s.stock end
+    -- (the world's per-seat fields back to the stock hero's while still on)
+    if run and run == s.run and s.stock then setHero(s, run, s.stock); s.rest = s.stock end
   end
   s.mode = mode
   return true
@@ -962,6 +1025,9 @@ function Ctx.lines(s)
   for k, v in pairs(s.byHandler) do handlers[#handlers + 1] = k .. "=" .. v end
   table.sort(handlers)
   out[#out + 1] = "seatContextHandlers " .. (#handlers > 0 and table.concat(handlers, ",") or "none")
+  local F = s.fields
+  local owner = F and F.owner and (s.seatOf[F.owner] or (F.owner == s.stock and s.stockSeat)) or nil
+  out[#out + 1] = s.g and Fields.line(F, s.g, originalOf(s, s.g), owner) or Fields.line(F, {}, nil, owner)
   return out
 end
 

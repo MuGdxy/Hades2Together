@@ -12,7 +12,7 @@
 
 为什么是新目录而不是扩展 `tools/dual`：dual 的每个命令都写死了 `authority`/`guest` 两个实例和“席 1 = 权威本机”，而 trio 是常驻、多任务共享、带锁和网页的另一种生命周期。trio 复用 dual 中按实例名参数化的部分（启动、互斥锁处理、窗口、插件暂存、重载/重置的读回函数），`tools/dual/plugin.ps1` 多了 `server`/`guest1`/`guest2` 三个角色，`prepare.ps1` 多了 `-Topology trio`。dual 的行为不变。
 
-服务器不坐人（D049）：原版玩家单位属于第一个入席的席位（通常是席 1，`docs/seat-context.md` §10.1，只是绑定事实）；每个窗口的镜头框住所有在线存活席（D047 P5，`docs/seat-context.md` §11.5，`trio camera` 读回三个窗口）。
+服务器不坐人（D049）：原版玩家单位属于第一个入席的席位（通常是席 1，`docs/seat-context.md` §10.1，只是绑定事实）；每个窗口的镜头框住所有在线存活席（D047 P5，`docs/seat-context.md` §12.5，`trio camera` 读回三个窗口）。
 
 ## 目录
 
@@ -89,12 +89,12 @@
 
 只读：`status`（三个 PID、角色、席号、tick 是否推进、窗口、鼠标穿透、build、锁、网页）、`attach`（同 status，附平铺方案）、`lock`、`fingerprint`、`isolation`、`parity [out.md]`。
 
-操作：`prepare [Setup.exe]`、`start`/`recover`、`stop`、`tile`、`reload --owner <task> --expect <时长>`、`release --owner <task>`、`lock extend --owner <task> --by <时长>`、`reset [safe|<checkpoint>]`、`reset new <map> [--preset <名>] [--set <path=value>]...`、`checkpoint save|forget|delete <name>`、`checkpoint list`、`state get|set|apply|dump ...`（milestone 前态原语，见 `docs/milestone.md`）、`boss status|hp|phase|kill|spawns ...`、`screen status|close runclear`（守卫阶段走原版 `Damage`、结算画面，见 `docs/milestone.md` §7）、`enter <map> [timeout]`、`input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <deg>]`（写对应访客的 `own-input.txt`，走它的本席路径）、`god <1|2|all> on|off|lock`、`hurt <1|2> <n>`（回读 `frame=` 无敌帧）、`strike <1|2> <n> [special]`（该席英雄对最近的必杀敌人一次原版 `Damage`，回读伤害与该席单位施加的效果、弹体）、`loot <LootName>|none`（下一次 `enter`/`door` 的房间奖励为该神祇的祝福，D035 前态）、`met <LootName>`（前态“本局已见过这位神”：写入原版拾取留下的 `UseRecord` 与该神全部 `PlayOnce` 拾取对话的 `TextLinesRecord`；原版闲聊要求本局 `UseRecord` 为空，所以拾取不再播对话；回读原版判定仍可播的对话数 `eligible`）、`godkeep on|off`（前态保护：`reset` 不撤 god，检查点恢复期间房间里的敌人照常行动时席位仍锁血）、`seatctx on|off|status|clear|integrity [seat]`（D047，`docs/seat-context.md`）、`latency <1|2|all> <rttMs> [jitterMs]`（每个访客一个中转，可分别设置）、`ready <1|2> normal|drop|delay <s>`、`net <1|2> [drop|pause <s>]`（见下“网络健壮性”）、`mouse [passthrough on|off]`、`bots start|status|stop ...`、`record start <label>|stop`。
+操作：`prepare [Setup.exe]`、`start`/`recover`、`stop`、`tile`、`reload --owner <task> --expect <时长>`、`release --owner <task>`、`lock extend --owner <task> --by <时长>`、`reset [safe|<checkpoint>]`、`reset new <map> [--preset <名>] [--set <path=value>]...`、`checkpoint save|forget|delete <name>`、`checkpoint list`、`state get|set|apply|dump ...`（milestone 前态原语，见 `docs/milestone.md`）、`boss status|hp|phase|kill|spawns ...`、`screen status|close runclear`（守卫阶段走原版 `Damage`、结算画面，见 `docs/milestone.md` §7）、`enter <map> [timeout]`、`input <1|2> <x> <y> [seconds] [Attack1|Attack2] [aim <deg>]`（写对应访客的 `own-input.txt`，走它的本席路径）、`god <1|2|all> on|off|lock`、`hurt <1|2> <n> [<1|2> <n> ...]`（同一服务器步内依次原版 `Damage`，回读每次的 `frame=` 无敌帧与各席 `recent=` 无敌帧累计，P4）、`strike <1|2> <n> [special]`（该席英雄对最近的必杀敌人一次原版 `Damage`，回读伤害与该席单位施加的效果、弹体）、`loot <LootName>|none`（下一次 `enter`/`door` 的房间奖励为该神祇的祝福，D035 前态）、`met <LootName>`（前态“本局已见过这位神”：写入原版拾取留下的 `UseRecord` 与该神全部 `PlayOnce` 拾取对话的 `TextLinesRecord`；原版闲聊要求本局 `UseRecord` 为空，所以拾取不再播对话；回读原版判定仍可播的对话数 `eligible`）、`godkeep on|off`（前态保护：`reset` 不撤 god，检查点恢复期间房间里的敌人照常行动时席位仍锁血）、`seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...]`（D047，`docs/seat-context.md`；`fields` 读回每席的世界表英雄字段，P4 §11）、`latency <1|2|all> <rttMs> [jitterMs]`（每个访客一个中转，可分别设置）、`ready <1|2> normal|drop|delay <s>`、`net <1|2> [drop|pause <s>]`（见下“网络健壮性”）、`mouse [passthrough on|off]`、`bots start|status|stop ...`、`record start <label>|stop`。
 
-- 前态与读回：`env clear`（原版逐波 kill-all 到遭遇完成）、`env kill-all`、`env keep-one`（原版 Kill 掉除生命最多的那个以外的所有敌人，P5 选目标前态；回读 `kept=<id>:<名>`）、`use <席> [对象id|名] | use list <席> | use status`（`Game:SeatUse`，与该席 Use 键同一函数，§11.2）、`aggro status|clear|seed <n>`（敌人选目标读回，§11.1）、`camera`（三窗口镜头，§11.5）、`reward list|take|choose <席> [...]`、`door <map>`（门后房间，D039 准备）、`exit <1|2> start|confirm|cancel`（经该席访客）、`moves <1|2|all> [n]`（两席同一移动脚本，测延迟）、`config [set <exitVoteSeconds|roomSyncTimeout> <秒> --owner <task> --expect <时长>]`（写配置后 reload，status/网页显示生效值；服务器包默认 `exitVoteSeconds = 1`）、`wait ...`（见下）。
+- 前态与读回：`env clear`（原版逐波 kill-all 到遭遇完成）、`env kill-all`、`env keep-one`（原版 Kill 掉除生命最多的那个以外的所有敌人，P5 选目标前态；回读 `kept=<id>:<名>`）、`use <席> [对象id|名] | use list <席> | use status`（`Game:SeatUse`，与该席 Use 键同一函数，§12.2）、`aggro status|clear|seed <n>`（敌人选目标读回，§12.1）、`camera`（三窗口镜头，§12.5）、`reward list|take|choose <席> [...]`、`door <map>`（门后房间，D039 准备）、`exit <1|2> start|confirm|cancel`（经该席访客）、`moves <1|2|all> [n]`（两席同一移动脚本，测延迟）、`config [set <exitVoteSeconds|roomSyncTimeout> <秒> --owner <task> --expect <时长>]`（写配置后 reload，status/网页显示生效值；服务器包默认 `exitVoteSeconds = 1`）、`wait ...`（见下）。
 - `reset` 与冷启动等价：GameState/CurrentRun 置空的同时把 hub 会话全局恢复为 `/DirectLoad` 冷启动值（`CurrentHubRoom`、`PreviousDeathAreaRoom` 为 nil，`BlockGameplayTimer` false），所以从 run 结束后的 Hub 也能 reset。
 - `enter` 等两名访客都在席后让服务器进房；返回服务器 `roomSync`（D036 屏障：两席各自 `ready=<seat>@<t>`）和每个访客自动跟随的结果。
-- `bots` 与 `h2t.ps1 bots` 同参数；trio 下两席都写各自访客的 `own-input.txt`，两席都做本地出招配对（`aim.seats.<s>.local`）。
+- `bots`（`docs/bots.md`）：两席都写各自访客的 `own-input.txt`，两席都做本地出招配对（`aim.seats.<s>.local`）。
 - `record start <label>` 用 OBS 三窗口布局 `trio`（1920×1080：上排两访客各 960×540，下方居中服务器 960×540）。
 
 ### 放置英雄（测试包，各任务共用）
@@ -184,9 +184,9 @@
 两名访客在客户端完全同构。服务器侧原来的 5 项席 1 特例，P3 的处理（`docs/seat-context.md` §10）：
 
 1. 输入路径：一条每席输入路由（`Game:InputChannel`），原版采样器只是“原版单位那一席的通道”；回执 `Game:InputApplied(seat)`。
-2. 敌人 AI 只瞄准 `CurrentRun.Hero`：P5 已改为在在线存活席中按 80/20 规则选目标（`docs/seat-context.md` §11.1）。原版单位那一席倒地不再特殊结束整局：倒地按席记录（`hack/down.lua`），全员倒地才走原版死亡。
+2. 敌人 AI 只瞄准 `CurrentRun.Hero`：P5 已改为在在线存活席中按 80/20 规则选目标（`docs/seat-context.md` §12.1）。原版单位那一席倒地不再特殊结束整局：倒地按席记录（`hack/down.lua`），全员倒地才走原版死亡。
 3. 奖励：每席同一路径（各自份额，第一次领取解锁出口，所有在线席领完物件才消失）。
 4. 伤害作用域：对任何席生效。
-5. 服务器镜头：P5 已改为框住全部在线存活席（§11.5）。
+5. 服务器镜头：P5 已改为框住全部在线存活席（§12.5）。
 
 实机对称读回见 `docs/seat-context.md` §10.8（`tools/seatctx/p3-live.ps1`）。
