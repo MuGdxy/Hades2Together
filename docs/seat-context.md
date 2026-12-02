@@ -698,7 +698,7 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 
 - 每个席位窗口的镜头框住所有在线存活席：本地英雄加其他存活席的英雄木偶。服务器窗口不做镜头（D078：权威不做显示）。原版调用：`LockCamera({ Ids = 各单位, Retarget = true })`（原版守卫开场同样一次框两个单位，EncounterLogic.lua:1949）与 `AdjustZoom`。
 - 缩放：从房间的 `ZoomFraction` 起，只在需要时拉远：缩放 f 时视野是 1920/f × 1080/f，每席离中心不超过半视野的 80%；最远 0.5（再远读回 `fits=false`）。一席时等同原版跟随。
-- 何时调用：席位集合变化、缩放变化 ≥0.03、换房（场景）或原版演出结束、每 3 s 一次（原版自己会重锁镜头）。原版在导演镜头时不碰：输入阻断、界面、对话、死亡演出、离房（`hold=`）。
+- 何时调用：只在状态变化时（D079，不按时间）：席位集合变化、缩放变化 ≥0.03、换房（场景）或原版演出结束（原版在这两处把镜头锁回自己的单位）。原版在导演镜头时不碰：输入阻断、界面、对话、死亡演出、离房（`hold=`）。
 - 读回：访客 `view-status.txt` 的 `camera mode=frame|follow ids=… seats=… center=… spread=… fraction=… base=… fits=… applied=… why=… hold=…`；`trio camera` 并排列出两个席位窗口。
 
 ### 12.6 测试

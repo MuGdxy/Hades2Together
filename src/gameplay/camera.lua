@@ -11,7 +11,7 @@
 -- Never closer than the room's zoom, never farther than MIN_FRACTION (then
 -- `fits` reads false).
 local Camera = { VIEW_W = 1920, VIEW_H = 1080, MARGIN = 0.8, MIN_FRACTION = 0.5,
-  ZOOM_STEP = 0.03, REFRESH = 3.0 }
+  ZOOM_STEP = 0.03 }
 
 -- points: { {x, y}, ... }; base: the room's zoom. Returns the fraction, the
 -- centre (x, y), the spread (largest |dx|, |dy| from the centre) and whether
@@ -52,15 +52,15 @@ local function key(ids)
 end
 Camera.key = key
 
--- Whether to apply now: the seat set changed, the zoom moved by ZOOM_STEP,
--- a map load or a presentation ended (`fresh`), or REFRESH seconds passed
--- (retail re-locks the camera on its own units). Returns why, or nil.
+-- Whether to apply now, on a change of state only (D079: never on elapsed
+-- time): the seat set changed, the zoom moved by ZOOM_STEP, or a map load /
+-- the end of a retail presentation (`fresh`: retail locked the camera on its
+-- own unit then). Returns why, or nil.
 function Camera.due(state, ids, fraction, now, fresh)
   local k = key(ids)
   if state.key ~= k then return "ids" end
   if fresh then return "fresh" end
   if not state.fraction or math.abs(state.fraction - fraction) >= Camera.ZOOM_STEP then return "zoom" end
-  if not state.at or now - state.at >= Camera.REFRESH then return "refresh" end
 end
 
 function Camera.new()

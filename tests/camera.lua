@@ -95,8 +95,8 @@ check("guest window: hands off while retail directs the camera; applies again wh
   eq(#out, 2, "applied again once the presentation ended")
   eq(out[1][2].Duration, 0, "fresh: at once")
   assert(out[2][2].Fraction < 0.95, "zoomed out to the spread " .. out[2][2].Fraction)
-  Window.guest(state, g, 7101, 2, snap, puppets, "F_Combat01", 1.2 + Camera.REFRESH + 0.1)
-  eq(#take(), 2, "periodic refresh")
+  Window.guest(state, g, 7101, 2, snap, puppets, "F_Combat01", 1000)
+  eq(#take(), 0, "no re-apply on elapsed time alone (D079)")
 end)
 
 check("guest window: own local hero and the other seats' live hero puppets", function()
