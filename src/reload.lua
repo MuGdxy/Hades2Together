@@ -13,6 +13,8 @@ local playerServer
 local playerClient
 local playerClock
 local playerError
+local webServer
+local webError
 local nextPlayerUpdate = 0
 local nextHudUpdate = 0
 local hudError
@@ -142,6 +144,12 @@ local function candidateRuntime()
         "authority/server.lua is missing live or step")
     end
   end
+  if config.role == "serve" then
+    candidate.AuthWeb = env.import("authority/web.lua")
+    for _, method in ipairs({ "listen", "adopt", "step", "close", "statusLine" }) do
+      assert(type(candidate.AuthWeb[method]) == "function", "authority/web.lua is missing " .. method)
+    end
+  end
   -- The test package (D029, docs/testing.md): only a staged test plugin has
   -- test/ and config.testPackage; it extends the candidate's modules.
   if config.testPackage then
@@ -193,6 +201,14 @@ local function frame()
     end
     playerError = not ok and result or nil
     if ok then hostActors = result end
+  end
+  if webServer then
+    local okWeb, errWeb = pcall(webServer.step, webServer, now)
+    if not okWeb and errWeb ~= webError then
+      rom.log.warning("[Hades2Together] authWeb failed: " .. tostring(errWeb))
+    end
+    webError = not okWeb and errWeb or nil
+    if control then control.authWebLine = webServer:statusLine() end
   end
   local ok, reason = pcall(updateHud, now, hostActors)
   if not ok and reason ~= hudError then rom.log.warning("[Hades2Together] nameplates: " .. tostring(reason)) end
@@ -305,6 +321,19 @@ local function rebind(previous, candidate)
     end
   end
   if playerServer then swap(playerServer, previous and previous.Server, candidate.Server, "server") end
+  if webServer and candidate.AuthWeb then
+    swap(webServer, previous and previous.AuthWeb, candidate.AuthWeb, "authWeb")
+    candidate.AuthWeb.adopt(webServer, {
+      game = gameState,
+      control = control,
+      server = playerServer,
+      config = config,
+      menu = candidate.Menu,
+      reloadInfo = pluginEnv.H2TReload,
+      pluginPath = _PLUGIN and _PLUGIN.plugins_mod_folder_path or nil,
+      clock = playerClock,
+    })
+  end
   if playerClient then
     swap(playerClient, previous and previous.Play, candidate.Play, "play")
     swap(playerClient.client, previous and previous.Client, candidate.Client, "client")
@@ -333,6 +362,61 @@ local function armShotGuard()
   end
   local line = "[Hades2Together] screenshot guard " .. shotGuard.text
   if shotGuard.armed then rom.log.info(line) else rom.log.warning(line) end
+end
+
+local function syncAuthWeb(isStartup)
+  if not active or not active.AuthWeb or config.role ~= "serve" then
+    if webServer then
+      webServer:close()
+      webServer = nil
+    end
+    if control then control.authWebLine = nil end
+    return
+  end
+  local hasSocket, socket = pcall(require, "socket")
+  if not hasSocket or type(socket) ~= "table" or type(socket.tcp) ~= "function" then
+    return
+  end
+  playerClock = playerClock or socket.gettime
+  local bind = config.webBind or "127.0.0.1"
+  local port = config.webPort
+  local wants = config.webEnabled == true and type(port) == "number"
+  if webServer then
+    if not wants or webServer.bind ~= tostring(bind) or webServer.requestedPort ~= port or webServer.state == "error" then
+      webServer:close()
+      webServer = nil
+    else
+      webServer.reloadInfo = pluginEnv.H2TReload
+      if control then control.authWebLine = webServer:statusLine() end
+      return
+    end
+  end
+  if not wants then
+    if control then
+      control.authWebLine = ("authWeb state=disabled bind=%s port=%s requests=0 errors=0"):format(
+        tostring(bind), tostring(port or "none"))
+    end
+    return
+  end
+  webServer = active.AuthWeb.listen(socket, {
+    game = gameState,
+    control = control,
+    server = playerServer,
+    config = config,
+    menu = active.Menu,
+    reloadInfo = pluginEnv.H2TReload,
+    pluginPath = _PLUGIN and _PLUGIN.plugins_mod_folder_path or nil,
+    clock = playerClock,
+  })
+  if control then control.authWebLine = webServer:statusLine() end
+  if webServer.state == "listening" then
+    rom.log.info(("[Hades2Together] authWeb listening http://%s:%s/"):format(webServer.bind, tostring(webServer:port())))
+  elseif webServer.state == "error" then
+    rom.log.warning(("[Hades2Together] authWeb listen failed (%s:%s): %s"):format(
+      webServer.bind, tostring(port), tostring(webServer.lastError)))
+  elseif isStartup then
+    rom.log.info("[Hades2Together] authWeb disabled")
+  end
 end
 
 function Reload.load()
@@ -399,6 +483,8 @@ function Reload.load()
       local started, err = pcall(startPlayers)
       if not started then rom.log.warning("[Hades2Together] player network startup failed: " .. tostring(err)) end
     end
+    local webOk, webErr = pcall(syncAuthWeb, true)
+    if not webOk then rom.log.warning("[Hades2Together] authWeb startup failed: " .. tostring(webErr)) end
     if not control then return end
     active.Menu.publish(control, gameState, "waiting for first game update")
     print("[Hades2Together] status " .. control.statusPath)
@@ -407,6 +493,8 @@ function Reload.load()
       gameState.session.role, tostring(config.devPort)
     ))
   elseif ok then
+    local webOk, webErr = pcall(syncAuthWeb, false)
+    if not webOk then rom.log.warning("[Hades2Together] authWeb reload failed: " .. tostring(webErr)) end
     rom.log.info(("[Hades2Together] Lua reloaded generation=%d rebound=%s"):format(generation,
       pluginEnv.H2TReload and pluginEnv.H2TReload.rebound or ""))
   end

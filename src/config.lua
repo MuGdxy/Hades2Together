@@ -46,6 +46,11 @@ return {
   presenceSuspectSeconds = 3,
   presenceOfflineSeconds = 10,
   devPort = 27779,
+  -- D055: built-in non-blocking HTTP status & ops panel on the authority (role == "serve").
+  -- play clients never listen. webPort = false disables it; webBind defaults to loopback.
+  webEnabled = true,
+  webBind = "127.0.0.1",
+  webPort = 27781,
   -- Guest diagnostics (view-status.txt: view, own seat, puppet and gate
   -- readbacks, every 0.25 s). Off in the release; the test package plugins
   -- (tools/dual/plugin.ps1) turn it on. A reload rereads it.

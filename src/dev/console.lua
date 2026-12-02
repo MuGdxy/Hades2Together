@@ -108,7 +108,7 @@ function Console.execute(console, line, handlers)
   local session = console.session
 
   if head == "help" then
-    return "OK commands: help | status | players | player add [name] | player remove <slot|name> | enter [map]"
+    return "OK commands: help | status | players | player list | player add [name] | player remove <slot|name> | config [key] | enter [map]"
       .. " | env kill-all (test package)"
       .. " | reward list <seat> | reward take <seat> <rewardId> | reward choose <seat> <option>"
       .. " | exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status"
@@ -220,11 +220,60 @@ function Console.execute(console, line, handlers)
     return "OK " .. roster(session)
   end
 
+  if head == "config" then
+    local reqCfg = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
+    local n = reqCfg and #words - 1 or #words
+    local tailCfg = reqCfg and (" req=" .. reqCfg) or ""
+    local cfg = type(handlers.config) == "table" and handlers.config or (type(config) == "table" and config or {})
+    local function fmtValue(v)
+      if type(v) == "table" then
+        local keys = {}
+        for k in pairs(v) do keys[#keys + 1] = tostring(k) end
+        table.sort(keys)
+        local parts = {}
+        for _, k in ipairs(keys) do
+          local item = v[k]
+          if type(item) == "table" then
+            local arr = {}
+            for i = 1, #item do arr[#arr + 1] = tostring(item[i]) end
+            parts[#parts + 1] = k .. "=" .. (#arr > 0 and table.concat(arr, ",") or "{}")
+          else
+            parts[#parts + 1] = k .. "=" .. tostring(item)
+          end
+        end
+        return table.concat(parts, ";")
+      end
+      return tostring(v)
+    end
+    if n == 1 then
+      local keys = {}
+      for k in pairs(cfg) do keys[#keys + 1] = tostring(k) end
+      table.sort(keys)
+      local out = { "OK config" .. tailCfg }
+      for _, k in ipairs(keys) do
+        out[#out + 1] = "  " .. k .. "=" .. fmtValue(cfg[k])
+      end
+      return table.concat(out, "\n")
+    end
+    if n == 2 and type(words[2]) == "string" and words[2]:match("^[A-Za-z_][%w_]*$") then
+      local val = cfg[words[2]]
+      if val == nil then
+        return "ERR unknown config key " .. words[2] .. tailCfg
+      end
+      return "OK config " .. words[2] .. "=" .. fmtValue(val) .. tailCfg
+    end
+    return "ERR usage: config [key]" .. tailCfg
+  end
+
   -- A trailing req=<id> (a test client's request id, tools/trio) is not part
   -- of the name; the reply carries it back.
   local req = head == "player" and words[#words] and words[#words]:match("^req=([%w_%-]+)$")
   if req then words[#words] = nil end
   local tail = req and (" req=" .. req) or ""
+
+  if head == "player" and words[2] == "list" and #words == 2 then
+    return "OK " .. roster(session) .. tail
+  end
 
   if head == "player" and words[2] == "add" then
     local name

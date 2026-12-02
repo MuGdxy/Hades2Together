@@ -101,6 +101,7 @@ MANIFEST: list[Test] = [
     lua("hub_party", "room", label="lua/hub_party room"),
     lua("hub_party", "seats", label="lua/hub_party seats", needs=("luasocket",)),
     lua("hub_party", "reconnect", label="lua/hub_party reconnect", needs=("luasocket",)),
+    lua("auth_web", label="lua/auth_web (D055 built-in non-blocking HTTP status & ops server)", needs=("luasocket",)),
     lua("local_input"),
     lua("guest_view"),
     lua("guest_gate_fix"),
