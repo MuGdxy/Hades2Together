@@ -295,8 +295,27 @@ function Personal.park(P, g)
   return true
 end
 
+-- A seat-context task while parked (a world purchase, a gift, a hub claim:
+-- the authority runs retail in one seat's context): park is lifted for the
+-- task (switch works again) and comes back when the last such task ends.
+-- The rest hero is seat 1's hero, so rest and a seat-1 task cannot be told
+-- apart by the hero: the tasks say so.
+function Personal.hold(P, g)
+  P.holds = (P.holds or 0) + 1
+  if P.parked then P.parked, P.parkSuspended = nil, true end
+end
+
+function Personal.release(P, g)
+  P.holds = math.max(0, (P.holds or 1) - 1)
+  if P.holds == 0 and P.parkSuspended then
+    P.parkSuspended = nil
+    Personal.park(P, g)
+  end
+end
+
 -- Ends park: `seat` (the rest seat) holds the live tables again.
 function Personal.unpark(P, g, seat)
+  if P.parkSuspended then P.parkSuspended = nil; return true end
   if not P.parked then return false end
   P.parked = nil
   P.n.unparks = (P.n.unparks or 0) + 1

@@ -376,6 +376,15 @@ test("park: the authority's own writes in local mode go into no seat; world entr
   -- A seat-context switch while parked does nothing.
   Personal.switch(P, g, 2)
   eq(P.owner, nil, "still parked")
+  -- A seat-context task (a world purchase, a claim) lifts park for its duration.
+  Personal.hold(P, g)
+  Personal.switch(P, g, 2)
+  eq(P.owner, 2, "the task's seat holds the live tables")
+  g.GameState.Resources.MetaCurrency = 9 -- seat 2 pays/gains in its own context
+  Personal.switch(P, g, 1) -- the task's scope ends: back to rest
+  Personal.release(P, g)
+  eq(P.parked, true, "parked again when the last task ends"); eq(P.owner, nil)
+  eq(Personal.value(P, g, 2, "GameState", "Resources").MetaCurrency, 9, "the task's write is seat 2's")
   eq(Personal.unpark(P, g, 1), true, "unparked")
   eq(P.owner, 1, "the rest seat holds the live tables again")
   eq(g.GameState.Resources.MetaCurrency, 5, "seat 1's wallet live")

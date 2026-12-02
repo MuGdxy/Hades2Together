@@ -222,6 +222,8 @@ function Game:HubParkStep(localMode)
   local P = s and s.personal
   if not P or not P.attached then return end
   local st = self:HubLocalState()
+  -- A seat-context task holds park lifted (Personal.hold) until it ends.
+  if (P.holds or 0) > 0 then return end
   if localMode and not P.parked then
     if Personal.park(P, rom.game) then st.parks = (st.parks or 0) + 1 end
   elseif not localMode and P.parked then

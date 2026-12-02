@@ -70,7 +70,14 @@ function Game:InSeatContext(seat, f, ...)
   local g = rom.game
   local hero = self:SeatHero(seat)
   if type(hero) ~= "table" then return nil end
-  return SeatContext.scoped(ctx(self), g.CurrentRun, hero, f, ...)
+  -- In the Crossroads local mode the authority's own tables are parked (no
+  -- seat): the task lifts it for its duration (hub; Personal.hold).
+  local P = ctx(self) and ctx(self).personal
+  if P then Personal.hold(P, g) end
+  local out = table.pack(pcall(SeatContext.scoped, ctx(self), g.CurrentRun, hero, f, ...))
+  if P then Personal.release(P, g) end
+  if not out[1] then error(out[2], 0) end
+  return table.unpack(out, 2, out.n)
 end
 
 -- A retail task started in seat `seat`'s context (it keeps that context
@@ -79,7 +86,23 @@ function Game:ThreadInSeatContext(seat, f, ...)
   local g = rom.game
   local hero = self:SeatHero(seat)
   if type(hero) ~= "table" then return false end
-  SeatContext.scoped(ctx(self), g.CurrentRun, hero, g.thread, f, ...)
+  -- Park lifted until the task ends (see InSeatContext).
+  local P = ctx(self) and ctx(self).personal
+  local task = f
+  if P then
+    Personal.hold(P, g)
+    task = function(...)
+      local out = table.pack(pcall(f, ...))
+      Personal.release(P, g)
+      if not out[1] then error(out[2], 0) end
+      return table.unpack(out, 2, out.n)
+    end
+  end
+  local ok, err = pcall(SeatContext.scoped, ctx(self), g.CurrentRun, hero, g.thread, task, ...)
+  if not ok then
+    if P then Personal.release(P, g) end
+    error(err, 0)
+  end
   return true
 end
 
