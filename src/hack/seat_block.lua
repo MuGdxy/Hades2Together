@@ -218,7 +218,9 @@ local function note(st, verb, key, target)
   -- task that only inherited the entry.
   if target == "all" and verb == "add" then
     local trace = debug and debug.traceback and debug.traceback("", 3) or ""
-    st.lastAll = st.last .. " " .. trace:gsub("%s+", " "):gsub("stack traceback:", ""):sub(1, 400)
+    local co = coroutine.running()
+    local wrapped = co and st.insideFunc and st.insideFunc[co] or "-"
+    st.lastAll = st.last .. " wrapped=" .. wrapped .. " " .. trace:gsub("%s+", " "):gsub("stack traceback:", ""):sub(1, 1500)
   end
 end
 Part.entryName = entryName
@@ -376,7 +378,14 @@ function Game:SeatBlockThread(nextFn, func, ...)
   if func == rom.game.SetAI then bump(st, "allThreadAi"); return nextFn(func, ...) end
   bump(st, "allThread")
   local name = entryName(st)
+  local where = "?"
+  if debug and debug.getinfo then
+    local info = debug.getinfo(func, "S")
+    where = ((info.short_src or "?"):match("([^/\\]+)$") or "?") .. ":" .. tostring(info.linedefined)
+  end
   local function inside(...)
+    st.insideFunc = st.insideFunc or setmetatable({}, { __mode = "k" })
+    st.insideFunc[coroutine.running()] = where
     enterAll(st, 1, name)
     local results = table.pack(pcall(func, ...))
     enterAll(st, -1)
