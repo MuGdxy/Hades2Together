@@ -8,11 +8,13 @@
 -- What it adds (the CLI and the control page keep their commands, D037):
 --   authority: Game:KillAll / KillAllReceipt, Game:Enter / CheckEnter and the
 --              console commands env kill-all and enter [map] (test/authority.lua);
+--              npc queue|spawn|bring|list (test/npc.lua, dialogue pre-states);
 --   guest:     the own-input.txt CLI script for the own seat (test/own_input.lua).
 --   shared:    teleport <seat> <x>,<y> | near <object> [dist] (test/teleport.lua).
 
 local Authority = import("test/authority.lua")
 local OwnInput = import("test/own_input.lua")
+local Npc = import("test/npc.lua")
 local Console = import("dev/console.lua")
 local Session = import("protocol/session.lua")
 local Teleport = import("test/teleport.lua")
@@ -24,6 +26,7 @@ function TestPackage.install(candidate)
   local Game = candidate.Game
   for name, method in pairs(Teleport.methods) do Game[name] = method end
   for name, method in pairs(Authority.methods) do Game[name] = method end
+  for name, method in pairs(Npc.methods) do Game[name] = method end
   -- A queued enter runs before each step, as the control pump did before D029.
   local step = Game.Step
   function Game:Step(...)
@@ -40,6 +43,11 @@ function TestPackage.install(candidate)
   Console.extend("weapon", Authority.weapon)
   Console.extend("trait", Authority.trait)
   Console.extend("wallet", Authority.wallet)
+  Console.extend("npc", Npc.npc)
+  Console.extend("mainline", Npc.mainline)
+  Console.extend("burn", Authority.burn)
+  Console.extend("mana", Authority.mana)
+  Console.extend("seatfield", Authority.seatfield)
   if candidate.Play then candidate.Play.scriptSample = OwnInput.playSample end
   return true
 end

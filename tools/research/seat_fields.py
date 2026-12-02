@@ -11,17 +11,24 @@ not switch those, so two seats would share them.
 Candidates:
   world  a field of MapState / SessionMapState / SessionState / CurrentRun /
          CurrentRun.CurrentRoom / its Encounter or ChallengeEncounter
-         with at least 4 code uses, at least 70% of them inside functions
+         with at least 4 code uses, at least 30% of them inside functions
          whose own hero references are mostly class A (hero_refs.py's
          classifier: the function handles one particular hero)
   local  a file-level `local` (not a function) that some function assigns
+  tag    a thread tag (the scheduler's thread name) with at least 2 uses, at
+         least 70% of them in class-A functions (scan_tags)
 
 Writes, next to this file unless --out is given:
   seat_fields.tsv   one row per candidate: field, uses, A uses, writes,
                     write sites and read sites (file:line:function)
-The hand classification (seat / world / pending, with reasons) is in
-docs/seat-context.md §11; the per-seat list the product swaps is
-src/hack/seat_fields.lua.
+
+    python tools/research/seat_fields.py --check [<Content/Scripts>]
+
+checks that every candidate is classified: per seat in the product
+(src/hack/seat_fields.lua: Fields.LIST, Fields.TAGS) or world / pending in
+seat_world.tsv. Exit 1 on an unclassified candidate (a new retail script or
+field), listed as UNCLASSIFIED. tests/all.py runs it (local tier).
+docs/seat-context.md §11 explains the classes.
 """
 import collections
 import os
@@ -111,30 +118,172 @@ def scan_locals(scripts):
     return found
 
 
+TAG_CALL = re.compile(r"(?<![\w.:])(wait|waitUnmodified|SetThreadWait|HasThread|killTaggedThreads|hurryUpWaitingThreads"
+                      r"|SetElapsedTimeMultiplier)\s*\(([^\n]*)")
+LOCAL_LITERAL = re.compile(r"^\s*local\s+(\w+)\s*=\s*\"(\w+)\"\s*$")
+DATA_THREAD = re.compile(r"(?<![\w])ThreadName\s*=\s*\"(\w+)\"")
+
+
+def split_args(text):
+    """Top-level comma-separated arguments of a call's argument text."""
+    out, depth, cur = [], 0, ""
+    for ch in text:
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            if depth == 0:
+                out.append(cur)
+                return [a.strip() for a in out]
+            depth -= 1
+        elif ch == "," and depth == 0:
+            out.append(cur)
+            cur = ""
+            continue
+        cur += ch
+    out.append(cur)
+    return [a.strip() for a in out]
+
+
+def scan_tags(scripts, fclass):
+    """Thread tags (the scheduler's thread names): string tags of wait /
+    waitUnmodified (2nd argument), SetElapsedTimeMultiplier (2nd) and
+    SetThreadWait / HasThread / killTaggedThreads / hurryUpWaitingThreads
+    (1st), a local assigned a literal in the same function resolved to it,
+    plus weapon data `ThreadName = "..."` (WeaponData*.lua, used by the
+    weapon's own functions)."""
+    uses = collections.defaultdict(lambda: {"n": 0, "A": 0, "sites": []})
+    for f in lua_files(scripts):
+        fn, local = "<top>", {}
+        for n, line in enumerate(open(os.path.join(scripts, f), encoding="utf-8", errors="replace"), 1):
+            m = FUNC.match(line)
+            if m:
+                fn, local = next(g for g in m.groups() if g), {}
+            code = line.split("--", 1)[0]
+            lm = LOCAL_LITERAL.match(code)
+            if lm:
+                local[lm.group(1)] = lm.group(2)
+            for call in TAG_CALL.finditer(code):
+                name, args = call.group(1), split_args(call.group(2))
+                index = 1 if name in ("wait", "waitUnmodified", "SetElapsedTimeMultiplier") else 0
+                if len(args) <= index:
+                    continue
+                arg = args[index]
+                lit = re.fullmatch(r'"(\w+)"', arg)
+                tag = lit.group(1) if lit else local.get(arg)
+                if not tag:
+                    continue
+                u = uses[tag]
+                u["n"] += 1
+                if fclass.get((f, fn)) == "A":
+                    u["A"] += 1
+                u["sites"].append(f"{f}:{n}:{fn}:{name}")
+        if f.startswith("WeaponData"):
+            for n, line in enumerate(open(os.path.join(scripts, f), encoding="utf-8", errors="replace"), 1):
+                for dm in DATA_THREAD.finditer(line.split("--", 1)[0]):
+                    if re.search(r"(AI|Spawner|DumbFire)ThreadName\s*=", line):
+                        continue
+                    u = uses[dm.group(1)]
+                    u["n"] += 1
+                    u["A"] += 1
+                    u["sites"].append(f"{f}:{n}:data:ThreadName")
+    return uses
+
+
+def candidates(scripts):
+    rows, digest = hero_refs.scan(scripts)
+    fclass = function_classes(rows)
+    uses = scan_world(scripts, fclass)
+    fields = [(k, u) for k, u in uses.items() if u["n"] >= 4 and u["A"] >= 0.3 * u["n"]]
+    fields.sort(key=lambda ku: (ku[0].split(".")[0], -ku[1]["n"], ku[0]))
+    tags = [(k, u) for k, u in scan_tags(scripts, fclass).items()
+            if (u["n"] >= 2 or any(":data:" in site for site in u["sites"])) and u["A"] >= 0.7 * u["n"]]
+    tags.sort(key=lambda ku: (-ku[1]["n"], ku[0]))
+    return fields, scan_locals(scripts), tags, digest
+
+
+# ------------------------------------------------------------ classification
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+PRODUCT = os.path.join(ROOT, "src", "hack", "seat_fields.lua")
+WORLD = os.path.join(HERE, "seat_world.tsv")
+CONTAINER = {"CurrentRoom": "CurrentRun.CurrentRoom", "Encounter": "CurrentRun.CurrentRoom.Encounter",
+             "ChallengeEncounter": "CurrentRun.CurrentRoom.ChallengeEncounter"}
+
+
+def classified(world_path=None):
+    """Per seat: the product lists (Fields.LIST containers/keys, Fields.TAGS);
+    world / pending: seat_world.tsv (kind, name, class, reason)."""
+    src = open(PRODUCT, encoding="utf-8").read()
+    seat = set()
+    for container, key in re.findall(r'\{ "(\w+)", "(\w+)", [^,]+, "[\w.]+:\d+"', src):
+        if container == "local":
+            seat.add("local:" + key)
+        else:
+            seat.add(CONTAINER.get(container, container) + "." + key)
+    block = re.search(r"Fields\.TAGS = \{(.*?)\n\}", src, re.S)
+    for tag in re.findall(r'"(\w+)"', block.group(1) if block else ""):
+        seat.add("tag:" + tag)
+    world = {}
+    for line in open(world_path or WORLD, encoding="utf-8"):
+        if line.startswith("#") or not line.strip():
+            continue
+        kind, name, cls, reason = line.rstrip("\n").split("\t", 3)
+        world[(name if kind == "field" else kind + ":" + name)] = (cls, reason)
+    return seat, world
+
+
+def check(scripts, world_path=None):
+    """Every candidate the scan finds must be classified (per seat in the
+    product, or world / pending in seat_world.tsv). New retail scripts or
+    fields show up here as unclassified."""
+    fields, locs, tags, digest = candidates(scripts)
+    seat, world = classified(world_path)
+    names = [k for k, _ in fields] + ["local:" + d.split(":local ")[1].split(" =")[0] for d, _, _ in locs] + \
+        ["tag:" + k for k, _ in tags]
+    unclassified = [n for n in names if n not in seat and n not in world]
+    both = [n for n in names if n in seat and n in world]
+    found = set(names)
+    by_hand = sorted(n for n in seat | set(world) if n not in found)
+    print(f"candidates={len(names)} fields={len(fields)} locals={len(locs)} tags={len(tags)} digest={digest[:16]}")
+    print(f"perSeat={len(seat)} worldOrPending={len(world)} notCandidates(kept by hand)={len(by_hand)}")
+    for n in by_hand:
+        print("  by hand: " + n)
+    for n in both:
+        print("CONFLICT (per seat and world): " + n)
+    for n in unclassified:
+        print("UNCLASSIFIED: " + n)
+    return 1 if unclassified or both else 0
+
+
 def main(argv):
     scripts = hero_refs.DEFAULT_SCRIPTS
-    out = os.path.dirname(os.path.abspath(__file__))
+    out = HERE
     args = list(argv)
+    mode, world_path = "write", None
     while args:
         a = args.pop(0)
         if a == "--out":
             out = args.pop(0)
+        elif a == "--check":
+            mode = "check"
+        elif a == "--world":
+            world_path = args.pop(0)
         else:
             scripts = a
-    rows, digest = hero_refs.scan(scripts)
-    fclass = function_classes(rows)
-    uses = scan_world(scripts, fclass)
-    cand = [(k, u) for k, u in uses.items() if u["n"] >= 4 and u["A"] >= 0.7 * u["n"]]
-    cand.sort(key=lambda ku: (ku[0].split(".")[0], -ku[1]["n"], ku[0]))
-    locs = scan_locals(scripts)
+    if mode == "check":
+        sys.exit(check(scripts, world_path))
+    fields, locs, tags, digest = candidates(scripts)
     with open(os.path.join(out, "seat_fields.tsv"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(f"# scripts digest {digest}\n")
         fh.write("kind\tfield\tuses\tA\twrites\twrite_sites\tread_sites\n")
-        for k, u in cand:
+        for k, u in fields:
             fh.write(f"world\t{k}\t{u['n']}\t{u['A']}\t{len(u['w'])}\t{' '.join(u['w'])}\t{' '.join(u['r'])}\n")
         for decl, w, r in locs:
             fh.write(f"local\t{decl}\t{len(w) + len(r)}\t-\t{len(w)}\t{' '.join(w)}\t{' '.join(r)}\n")
-    print(f"world={len(cand)} locals={len(locs)} digest={digest[:16]}")
+        for k, u in tags:
+            fh.write(f"tag\t{k}\t{u['n']}\t{u['A']}\t-\t{' '.join(u['sites'])}\t\n")
+    print(f"world={len(fields)} locals={len(locs)} tags={len(tags)} digest={digest[:16]}")
 
 
 if __name__ == "__main__":

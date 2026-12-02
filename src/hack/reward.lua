@@ -96,9 +96,11 @@ end
 
 -- A seat's Use (its input's Use press; D049: the same for every seat): the
 -- closest useable thing in reach, of its tracked boon drop (opens the seat's
--- share) and the room's offered exits (starts or joins the exit vote).
--- Returns what it did, or nil and why.
-function Game:SeatUse(seat)
+-- share), the room's offered exits (starts or joins the exit vote) and the
+-- room's stock NPCs (the stock OnUsed/UseNPC in the seat's context, D056/D057,
+-- hack/dialogue.lua). target (CLI `talk use <seat> <npc>`): only that NPC (id
+-- or stock name). Returns what it did, or nil and why.
+function Game:SeatUse(seat, target)
   local g = rom.game
   local hero = self:SeatHero(seat)
   if not hero or not hero.ObjectId then return nil, "seat has no hero here" end
@@ -111,14 +113,30 @@ function Game:SeatUse(seat)
     local distance = math.sqrt((ox - x) ^ 2 + (oy - y) ^ 2)
     if distance <= reach and (not bestDistance or distance < bestDistance) then best, bestDistance = { kind, id }, distance end
   end
-  local load = g.CurrentRun and self:LoadedRoom(g.CurrentRun.CurrentRoom)
-  local offer = load and StockBoon.current(g, load)
-  if offer then consider("loot", offer.objectId, offer.source.InteractDistance or USE_REACH) end
-  local map = g.MapState
-  for id, door in pairs(type(map) == "table" and type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors or {}) do
-    if self:ExitDoorCheck(id) then consider("door", id, door.InteractDistance or USE_REACH) end
+  if target ~= nil then
+    local npc, why = self:TalkNpc(seat, target)
+    if not npc then return nil, why end
+    best = { "npc", npc.ObjectId, npc }
+  else
+    local load = g.CurrentRun and self:LoadedRoom(g.CurrentRun.CurrentRoom)
+    local offer = load and StockBoon.current(g, load)
+    if offer then consider("loot", offer.objectId, offer.source.InteractDistance or USE_REACH) end
+    local map = g.MapState
+    for id, door in pairs(type(map) == "table" and type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors or {}) do
+      if self:ExitDoorCheck(id) then consider("door", id, door.InteractDistance or USE_REACH) end
+    end
+    local npc = self:TalkNpc(seat)
+    if npc then
+      local nearest = best
+      consider("npc", npc.ObjectId, math.huge)
+      if best ~= nearest then best[3] = npc end
+    end
   end
   if not best then return nil, "nothing to use in reach" end
+  if best[1] == "npc" then
+    local status, why = self:UseNpc(seat, best[3])
+    return status and ("npc " .. best[3].Name .. " " .. status) or nil, why
+  end
   if best[1] == "loot" then
     local result, why = StockReward.take(self, seat, best[2])
     return result and ("loot " .. result) or nil, why

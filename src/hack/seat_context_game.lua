@@ -62,6 +62,8 @@ function Game:InstallHooks()
     hubRoom = {
       { "SetupHeroObject", function(nextFn, ...) return self:ObserveHeroSetup(nextFn, ...) end },
     },
+    -- Dialogue as state, initiator advance, choice vote (D056/D057, hack/dialogue.lua).
+    talk = self:TalkHooks(),
   }, HOOKED_ELSEWHERE)
   local s = self:SeatContext()
   if s.installed then SeatContext.install(s, g, reg) end

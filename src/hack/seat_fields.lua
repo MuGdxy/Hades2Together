@@ -46,10 +46,17 @@ Fields.LIST = {
   { "CurrentRun", "LifestealUses", nil, "CombatLogic.lua:1100" },
   { "CurrentRun", "HasMoneyShield", nil, "CombatLogic.lua:1352" },
   { "CurrentRun", "DeathDefianceDamageBoonEligible", nil, "CombatLogic.lua:2212" },
+  { "CurrentRun", "PickedTraits", TABLE, "RunLogic.lua:367" },
+  { "CurrentRun", "BannedTraits", TABLE, "RunLogic.lua:369" },
   -- CurrentRun.CurrentRoom (one value per seat per room)
   { "CurrentRoom", "BloodDropCount", 0, "RunLogic.lua:585" },
   { "CurrentRoom", "BloodDropBonus", 0, "RunLogic.lua:586" },
   { "CurrentRoom", "UsedBlockDeath", nil, "CombatLogic.lua:2306" },
+  { "CurrentRoom", "TimedBuffStartTimes", nil, "RoomLogic.lua:4309" },
+  -- CurrentRun.CurrentRoom.Encounter / ChallengeEncounter (lead item 1A: "took damage" per seat)
+  { "Encounter", "PlayerTookDamage", nil, "CombatLogic.lua:1778" },
+  { "ChallengeEncounter", "PlayerTookDamage", nil, "CombatLogic.lua:1788" },
+  { "CurrentRoom", "InvisTargetId", nil, "PowersLogic.lua:5023" },
   -- MapState (MapStateInit, RoomLogic.lua:295)
   { "MapState", "WeaponCharge", TABLE, "RoomLogic.lua:343" },
   { "MapState", "HealthBufferSources", TABLE, "RoomLogic.lua:326" },
@@ -98,6 +105,17 @@ Fields.LIST = {
   { "MapState", "TimeSlowSpeedPropertyChanges", nil, "SpellLogic.lua:1369" },
   { "MapState", "MiasmaPropertyChanges", nil, "EffectLogic.lua:775" },
   { "MapState", "OverheatSpeedPropertyChanges", nil, "EffectLogic.lua:1307" },
+  { "MapState", "ManaChargeIndicatorIds", TABLE, "RoomLogic.lua:313" },
+  { "MapState", "ChargedManaWeapons", TABLE, "RoomLogic.lua:336" },
+  { "MapState", "CritVolleys", nil, "PowersLogic.lua:4136" },
+  { "MapState", "ManaChargeIndicatorData", nil, "CombatPresentation.lua:4351" },
+  { "MapState", "ShowManaChargeIndicator", nil, "CombatPresentation.lua:4348" },
+  { "MapState", "AdditionalMarkIds", nil, "WeaponLogic.lua:514" },
+  { "MapState", "AdditionalTargetIds", nil, "WeaponLogic.lua:513" },
+  { "MapState", "CastArmDisable", TABLE, "RoomLogic.lua:314" },
+  { "MapState", "TemporaryHealthBufferSources", TABLE, "RoomLogic.lua:344" },
+  { "MapState", "BloodDrops", TABLE, "RoomLogic.lua:317" },
+  { "MapState", "LastBlinkTimeUnmodified", 0, "RoomLogic.lua:338" },
   -- SessionMapState (SessionMapStateInit, RoomLogic.lua:356)
   { "SessionMapState", "OriginMarkers", TABLE, "RoomLogic.lua:362" },
   { "SessionMapState", "TorchOrbitIds", TABLE, "RoomLogic.lua:375" },
@@ -171,21 +189,131 @@ Fields.LIST = {
   { "SessionMapState", "PoseidonRegeneration", nil, "SpellLogic.lua:473" },
   { "SessionMapState", "PoseidonSprintSpent", nil, "PowersLogic.lua:1897" },
   { "SessionMapState", "ShivaMaxStackPresentation", nil, "EffectLogic.lua:1232" },
+  { "SessionMapState", "ReverseBurn", nil, "SpellLogic.lua:2471" },
+  { "SessionMapState", "DrinkCritVolleys", TABLE, "RoomLogic.lua:422" },
+  { "SessionMapState", "LeapCritVolleys", TABLE, "RoomLogic.lua:431" },
+  { "SessionMapState", "DrinkCritProjectileIds", TABLE, "RoomLogic.lua:423" },
+  { "SessionMapState", "LeapCritProjectileIds", TABLE, "RoomLogic.lua:432" },
+  { "SessionMapState", "ManaDropId", nil, "PowersLogic.lua:1957" },
+  { "SessionMapState", "DrinkDropId", nil, "PowersLogic.lua:2058" },
+  { "SessionMapState", "QueuedEnemies", nil, "WeaponLogic.lua:2382" },
+  { "SessionMapState", "ManaIndicatorCustomColor", nil, "WeaponLogic.lua:2531" },
+  { "SessionMapState", "ManaIndicatorCustomHSV", nil, "WeaponLogic.lua:2532" },
+  { "SessionMapState", "LastExMove", nil, "PowersLogic.lua:5828" },
+  { "SessionMapState", "CurrentExProjectile", nil, "PowersLogic.lua:5360" },
+  { "SessionMapState", "ReadiedMassiveAttacks", TABLE, "RoomLogic.lua:389" },
+  { "SessionMapState", "ArmCast", nil, "MetaUpgradeLogic.lua:322" },
+  { "SessionMapState", "SpellHealWindow", 0, "RoomLogic.lua:413" },
+  { "SessionMapState", "CurrentExAttachedProjectiles", nil, "PowersLogic.lua:5362" },
+  { "SessionMapState", "ThrowWeaponCharged", nil, "WeaponLogic.lua:1559" },
+  { "SessionMapState", "LifeOnKillRecord", TABLE, "RoomLogic.lua:414" },
+  { "SessionMapState", "ConsecutiveMissileHits", TABLE, "RoomLogic.lua:429" },
+  { "SessionMapState", "ConsecutiveMoonBeamHits", TABLE, "RoomLogic.lua:430" },
+  { "SessionMapState", "InvalidRepeatCastIds", nil, "PowersLogic.lua:4397" },
+  { "SessionMapState", "SuitChargedAttackIds", TABLE, "RoomLogic.lua:421" },
+  { "SessionMapState", "OverrideProjectileStartColor", nil, "SpellLogic.lua:1819" },
+  { "SessionMapState", "OverrideProjectileColorName", nil, "SpellLogic.lua:1821" },
+  { "SessionMapState", "OverrideProjectileColor", nil, "SpellLogic.lua:1820" },
+  { "SessionMapState", "CastAttachTriggered", nil, "MetaUpgradeLogic.lua:315" },
+  { "SessionMapState", "BulletCount", 1, "RoomLogic.lua:463" },
+  { "SessionMapState", "NextPoseidonManaActiveTime", nil, "PowersLogic.lua:1813" },
   -- SessionState (RoomLogic.lua:108, once per session)
   { "SessionState", "PropertyChangeList", propertyChangeList, "RoomLogic.lua:119" },
 }
 
+-- Thread tags of "the hero" (D047 P4, §11.8): the scheduler's thread names
+-- (Main.lua wait / SetThreadWait / HasThread / killTaggedThreads) that retail
+-- uses for one hero's threads (mana regen, weapon and hex timers). One name
+-- for the whole world means two seats share one thread slot: the second
+-- seat's ManaRegen finds the first seat's thread and returns (§9.8). While a
+-- seat hero runs, these tags get the seat as a suffix (Fields.seatTag).
+-- tools/research/seat_fields.py --check keeps this list complete.
+Fields.TAGS = {
+  "EncounterInvulnerabilityFalloff", "PoseidonRegeneration", "RepeatCastThread", "RepeatWeaponThread",
+  "IdleManaRegen", "ManaRegenInterval", "RepeatSpecialThread", "SupayAttackAutofire", "TorchRepeatDetonationThread",
+  "SupaySpecialAutofire", "ChargeInterval", "LaserHoldDuration", "ManaRegenStartup", "SpellTransformTimer",
+  "DashWeapon", "DropStoredAmmoHero", "MovingManaRegen", "PoisonGasThread", "PoseidonManaInterval",
+  "WeaponTimeSlow", "CastCircleRegen", "DaggerBlockShield", "DemeterSprintThread", "LaserHoldDurationFalloff",
+  "NoSuitTarget", "SpeedModifierFalloff", "TorchExEmpower", "SuitFireThread",
+}
+local TAGSET = {}
+for _, tag in ipairs(Fields.TAGS) do TAGSET[tag] = true end
+-- Tags built from a held trait's name: the trait itself (MassiveAttackSetup,
+-- RemoveHealthBufferOnDelay), <Trait>HUD (ActivateTraitAfterDelay),
+-- <Trait>Final (RemoveHealthBufferOnDelay).
+local TRAIT_TAG_SUFFIXES = { "", "HUD", "Final" }
+
+-- True when `tag` names one hero's thread for `hero`.
+function Fields.isSeatTag(hero, tag)
+  if type(tag) ~= "string" then return false end
+  if TAGSET[tag] then return true end
+  local traits = type(hero) == "table" and hero.TraitDictionary
+  if type(traits) ~= "table" then return false end
+  for _, suffix in ipairs(TRAIT_TAG_SUFFIXES) do
+    if suffix == "" then
+      if traits[tag] then return true end
+    elseif #tag > #suffix and tag:sub(-#suffix) == suffix and traits[tag:sub(1, -#suffix - 1)] then
+      return true
+    end
+  end
+  return false
+end
+
+function Fields.seatTag(tag, seat) return tag .. "@seat" .. seat end
+
+function Fields.baseTag(tag)
+  return type(tag) == "string" and tag:match("^(.-)@seat%d+$") or nil
+end
+
+-- Retail looks up SessionMapState.ElapsedTimeMultiplierIgnores by the
+-- thread's tag (Main.lua:189/325/351); keys are written with the base name.
+-- A per-seat tag reads its base name's entry.
+local IGNORES_META = { __index = function(t, key)
+  local base = Fields.baseTag(key)
+  if base then return rawget(t, base) end
+end }
+function Fields.ensureIgnores(g)
+  local map = type(g.SessionMapState) == "table" and g.SessionMapState or nil
+  local ignores = map and map.ElapsedTimeMultiplierIgnores
+  if type(ignores) == "table" and getmetatable(ignores) == nil then setmetatable(ignores, IGNORES_META) end
+end
+
+-- What retail LeaveRoom carries from "the hero's" state into the next room
+-- (RoomLogic.lua:4308-4309: SessionMapState.TimedBuffStartTimes ->
+-- nextRoom.TimedBuffStartTimes, read back by the hero's own
+-- RestoreLastRoomKillBuff). Retail does it for the hero LeaveRoom runs as;
+-- the seat context does it for every other seat (Ctx.carryOnLeave).
+Fields.CARRY = { { from = "SessionMapState.TimedBuffStartTimes", to = "TimedBuffStartTimes", where = "RoomLogic.lua:4308" } }
+
 -- File-level locals: the retail function whose upvalue holds each.
 Fields.LOCALS = { recentHeroDamage = "CheckInvulnerabilityFrameTrigger" }
 
-local CONTAINERS = { "CurrentRun", "CurrentRoom", "MapState", "SessionMapState", "SessionState", "local" }
+-- Every per-seat field of the current room also lives on the previous room
+-- (retail GetPreviousRoom, RunLogic.lua:1931): a seat's own setup that reads
+-- the room it just left (CarryOverBloodDropBonus, PowersLogic.lua:903) reads
+-- its own value there.
+do
+  local mirrors = {}
+  for _, spec in ipairs(Fields.LIST) do
+    if spec[1] == "CurrentRoom" then mirrors[#mirrors + 1] = { "PreviousRoom", spec[2], spec[3], spec[4] } end
+  end
+  for _, spec in ipairs(mirrors) do Fields.LIST[#Fields.LIST + 1] = spec end
+end
+
+local CONTAINERS = { "CurrentRun", "CurrentRoom", "PreviousRoom", "Encounter", "ChallengeEncounter", "MapState",
+  "SessionMapState", "SessionState", "local" }
+local NIL = {} -- a stored nil
+
+local function weakKeys() return setmetatable({}, { __mode = "k" }) end
 
 function Fields.new()
   return {
     owner = nil, set = nil, run = nil,
-    store = setmetatable({}, { __mode = "k" }),      -- hero -> { box = {container = table}, v = {i = value} }
-    upIndex = setmetatable({}, { __mode = "k" }),    -- retail function -> upvalue index | false
-    n = { swaps = 0, adopt = 0, reset = 0, entry = 0 },
+    -- hero -> { [container table] = { [key] = value (NIL for nil) } }: a
+    -- seat's value is tied to the container it was taken from.
+    store = weakKeys(),
+    upIndex = weakKeys(),    -- retail function -> upvalue index | false
+    n = { swaps = 0, adopt = 0, reset = 0, entry = 0, tags = 0, carried = 0 },
   }
 end
 
@@ -213,6 +341,14 @@ local function upvalue(F, fn, name)
   return index
 end
 
+local function previousRoom(g, run, room)
+  local ok, prev = false, nil
+  if type(g.GetPreviousRoom) == "function" and (g.CurrentHubRoom ~= nil or type(run.RoomHistory) == "table") then
+    ok, prev = pcall(g.GetPreviousRoom, run)
+  end
+  if ok and type(prev) == "table" and prev ~= room then return prev end
+end
+
 -- The current container tables. original(name) = the retail function under
 -- the hook chain (the "container" of a file-level local is that function).
 local function containers(g, original)
@@ -220,6 +356,9 @@ local function containers(g, original)
   local room = run and type(run.CurrentRoom) == "table" and run.CurrentRoom or nil
   local boxes = {
     CurrentRun = run, CurrentRoom = room,
+    PreviousRoom = run and previousRoom(g, run, room) or nil,
+    Encounter = room and type(room.Encounter) == "table" and room.Encounter or nil,
+    ChallengeEncounter = room and type(room.ChallengeEncounter) == "table" and room.ChallengeEncounter or nil,
     MapState = type(g.MapState) == "table" and g.MapState or nil,
     SessionMapState = type(g.SessionMapState) == "table" and g.SessionMapState or nil,
     SessionState = type(g.SessionState) == "table" and g.SessionState or nil,
@@ -231,6 +370,7 @@ local function containers(g, original)
   end
   return boxes
 end
+Fields.containers = containers
 
 local function boxOf(boxes, spec)
   if spec[1] == "local" then return boxes.locals[spec[2]] end
@@ -256,6 +396,23 @@ local function write(F, box, spec, value)
   box[spec[2]] = value
 end
 
+local function stored(F, hero, box, key)
+  local byBox = F.store[hero]
+  local values = byBox and byBox[box]
+  local value = values and values[key]
+  if value == nil then return nil, false end
+  if value == NIL then return nil, true end
+  return value, true
+end
+
+local function keep(F, hero, box, key, value)
+  local byBox = F.store[hero]
+  if not byBox then byBox = weakKeys(); F.store[hero] = byBox end
+  local values = byBox[box]
+  if not values then values = {}; byBox[box] = values end
+  if value == nil then values[key] = NIL else values[key] = value end
+end
+
 -- Moves the world's per-seat values from F.owner to `to`. Call with the
 -- CurrentRun.Hero H2T is about to set; `run` is g.CurrentRun.
 function Fields.switch(F, g, run, to, original)
@@ -269,21 +426,17 @@ function Fields.switch(F, g, run, to, original)
   if F.owner == to or to == nil then F.set = to; return end
   local boxes = containers(g, original)
   local from = F.owner
-  if from ~= nil then
-    local out = { box = {}, v = {} }
-    for i, spec in ipairs(Fields.LIST) do
-      local box = boxOf(boxes, spec)
-      if box then out.box[i], out.v[i] = box, read(F, box, spec) end
-    end
-    F.store[from] = out
+  for _, spec in ipairs(Fields.LIST) do
+    local box = boxOf(boxes, spec)
+    if box then keep(F, from, box, spec[2], read(F, box, spec)) end
   end
-  local stored = F.store[to]
   local reset = false
-  for i, spec in ipairs(Fields.LIST) do
+  for _, spec in ipairs(Fields.LIST) do
     local box = boxOf(boxes, spec)
     if box then
-      if stored and stored.box[i] == box then
-        write(F, box, spec, stored.v[i])
+      local value, found = stored(F, to, box, spec[2])
+      if found then
+        write(F, box, spec, value)
       else
         write(F, box, spec, initValue(spec[3]))
         reset = true
@@ -291,9 +444,16 @@ function Fields.switch(F, g, run, to, original)
     end
   end
   if reset then F.n.reset = F.n.reset + 1 end
-  F.store[to] = nil -- its values are in the world now
   F.owner, F.set = to, to
   F.n.swaps = F.n.swaps + 1
+end
+
+-- `hero`'s value of field `key` in container table `box`, kept for when
+-- that container is current (a room the hero is about to enter: the per-seat
+-- half of what retail writes into the next room for "the hero").
+function Fields.put(F, hero, box, key, value)
+  keep(F, hero, box, key, value)
+  F.n.carried = (F.n.carried or 0) + 1
 end
 
 -- The value `hero` has for field index i now: the world's while it owns the
@@ -304,8 +464,8 @@ function Fields.value(F, g, hero, i, original)
   local box = boxOf(containers(g, original), spec)
   if not box then return nil, false end
   if F == nil or F.owner == nil or hero == F.owner then return read(F or Fields.new(), box, spec), true end
-  local stored = F.store[hero]
-  if stored and stored.box[i] == box then return stored.v[i], true end
+  local value, found = stored(F, hero, box, spec[2])
+  if found then return value, true end
   return initValue(spec[3]), true
 end
 
@@ -353,11 +513,12 @@ function Fields.describe(F, g, hero, keys, original)
   local parts = {}
   local function add(i)
     local spec = Fields.LIST[i]
+    local label = (spec[1] == "PreviousRoom" or spec[1]:match("Encounter$")) and (spec[1] .. "." .. spec[2]) or spec[2]
     local value, present = Fields.value(F, g, hero, i, original)
     if not present then
-      if keys then parts[#parts + 1] = spec[2] .. "=-" end
+      if keys then parts[#parts + 1] = label .. "=-" end
     elseif keys or not isInit(value, spec[3]) then
-      parts[#parts + 1] = spec[2] .. "=" .. show(value):gsub("%s", "_")
+      parts[#parts + 1] = label .. "=" .. show(value):gsub("%s", "_")
     end
   end
   if keys then
@@ -379,8 +540,8 @@ function Fields.line(F, g, original, ownerSeat)
     if type(fn) == "function" and not upvalue(F, fn, name) then missing[#missing + 1] = name end
   end
   table.sort(missing)
-  return ("seatFields fields=%d owner=%s swaps=%d adopt=%d reset=%d entry=%d locals=%s"):format(#Fields.LIST,
-    tostring(ownerSeat or "-"), F.n.swaps, F.n.adopt, F.n.reset, F.n.entry,
+  return ("seatFields fields=%d tags=%d owner=%s swaps=%d adopt=%d reset=%d entry=%d seatTags=%d locals=%s"):format(
+    #Fields.LIST, #Fields.TAGS, tostring(ownerSeat or "-"), F.n.swaps, F.n.adopt, F.n.reset, F.n.entry, F.n.tags or 0,
     #missing > 0 and ("missing:" .. table.concat(missing, ",")) or "ok")
 end
 

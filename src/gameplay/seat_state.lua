@@ -62,6 +62,13 @@ function SeatState.setMainline(set)
   end
 end
 function SeatState.mainline() return mainline end
+-- The static list of the dialog task (gameplay/mainline_choices.lua
+-- `dialogues`: the lines M0's gates read). Its gift tiers stay personal:
+-- a main story gift's records are written into every seat (D064/D066 supplement).
+if type(import) == "function" then
+  local ok, list = pcall(import, "gameplay/mainline_choices.lua")
+  if ok and type(list) == "table" and type(list.dialogues) == "table" then SeatState.setMainline(list.dialogues) end
+end
 
 -- Split rules: entry key -> true when that entry is world.
 SeatState.SPLITS = {
