@@ -63,7 +63,13 @@ function ClaimAll {
         $type = if ($row -cmatch ' type=(\w+)') { $Matches[1] }
         $name = if ($row -cmatch ' name=(\w+)') { $Matches[1] }
         if ($type -ceq 'boon' -and $name) { $null = Trio @('met', $name) }
-        $null = Trio @('reward', 'take', '1', "$id")
+        # The boon menu closes a moment after the choice: a take refused while a stock screen is open is sent again.
+        $took = $null
+        for ($try = 1; $try -le 8 -and !$took; $try++) {
+            $took = Trio @('reward', 'take', '1', "$id") -Soft
+            if (!$took) { Start-Sleep -Milliseconds 700 }
+        }
+        if (!$took) { throw "reward take 1 $id refused 8 times" }
         if ($type -ceq 'boon') {
             $null = Trio @('wait', 'menu', '1', '--timeout', '10')
             $offered = @((Rows (Trio @('reward', 'list', '1'))) | ForEach-Object { if ($_ -cmatch '\Aoption name=(\w+)') { $Matches[1] } })
