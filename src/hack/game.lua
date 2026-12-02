@@ -41,6 +41,7 @@ Game.PARTS = {
   "hack/room_sync_hook.lua", -- room-entry barrier (D036)
   "hack/seat_context_game.lua", -- seat context (D047) and the seat damage patches
   "hack/world_purchase.lua", -- world purchases paid by every online seat, team views (perseat, D058-2/D061-6/D061-7)
+  "hack/team_gift.lua", -- gifts; main story gifts as team events, records for absent seats (perseat, D064/D066)
   "hack/seat_down.lua", -- downed primary (D026)
   "client/local_seat.lua", -- a play client's local hero
   "hack/own_config.lua", -- the seat's prediction configuration (export, local rebuild)
