@@ -165,8 +165,10 @@ function Game:H2TSaveRead()
   for _, which in ipairs({ "cur", "prev" }) do
     local text = readFile(f[which])
     if text then
-      local doc, err = Graph.decode(text)
-      if type(doc) ~= "table" or doc.kind ~= Part.KIND or doc.version ~= Part.VERSION or type(doc.gameState) ~= "table" then
+      local doc, err, version = Graph.decode(text)
+      if type(doc) == "table" and version ~= Graph.VERSION then
+        reasons[#reasons + 1] = which .. ": old format (h2t-graph " .. tostring(version) .. ": its digests followed the writer's locale)"
+      elseif type(doc) ~= "table" or doc.kind ~= Part.KIND or doc.version ~= Part.VERSION or type(doc.gameState) ~= "table" then
         reasons[#reasons + 1] = which .. ": " .. tostring(err or "not an h2tsave")
       else
         local digests = doc.digests or {}

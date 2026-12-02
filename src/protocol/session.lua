@@ -95,6 +95,25 @@ function Session.onlineSeats(session)
   return seats
 end
 
+-- D087 (user): who may take a seat now. A name the roster holds reconnects
+-- at any time; a new identity is seated only while the team is at the
+-- crossroads, or in a brand-new world (no H2T restore, no identity on record
+-- in the world, never saved: the first arrivals form the team). Otherwise it
+-- is held (queued) until one of these holds. facts (the authority's game):
+--   known   the host world has this identity on record (D083 restore, a save)
+--   hub     the authority is at the crossroads (Hub_Main / Hub_PreRun)
+--   fresh   a brand-new world
+--   loading the authority has no world yet
+-- Returns how ("known" | "hub" | "fresh-world") or nil and the queue reason.
+function Session.admit(session, name, facts)
+  facts = facts or {}
+  if Session.findSeat(session, name) or facts.known then return "known" end
+  if facts.loading then return nil, "loading" end
+  if facts.hub then return "hub" end
+  if facts.fresh then return "fresh-world" end
+  return nil, "night"
+end
+
 -- A seat stays with the name that took it, including across a disconnect.
 -- now: the clock of the join (presence since), optional.
 function Session.join(session, name, seatId, now)

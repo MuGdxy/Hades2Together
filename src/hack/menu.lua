@@ -41,6 +41,12 @@ function Menu.publish(control, game, state)
     if Session.isAuthority(game.session) then report:write(game:RoomSyncLine() .. "\n") end
     -- Down seats and the end of a night (hack/down.lua): authority only.
     if Session.isAuthority(game.session) then report:write(game:DownLine() .. "\n") end
+    -- Enemy difficulty by the online count (D058-7, hack/enemy_scale.lua): authority only.
+    if Session.isAuthority(game.session) and game.EnemyScaleLine then report:write(game:EnemyScaleLine() .. "\n") end
+    -- Players' closures in and out (D088, hack/closure_link.lua): authority only.
+    if Session.isAuthority(game.session) and game.ClosureLines then
+      for _, line in ipairs(game:ClosureLines()) do report:write(line .. "\n") end
+    end
     -- Player connections (authority/server.lua Server:netLines).
     for _, line in ipairs(type(game.netLines) == "table" and game.netLines or {}) do report:write(line .. "\n") end
     -- D044 control mode and aim facings (hack/aim.lua).
@@ -111,6 +117,8 @@ function Menu.pump(control, game)
       if words[1] == "gift" then return game:TeamGiftCommand(words) end
       if words[1] == "h2tsave" then return game:H2TSaveCommand(words) end
       if words[1] == "talk" then return game:TalkCommand(words) end
+      if words[1] == "scale" then return game:ScaleCommand(words) end
+      if words[1] == "clone" then return game:CloneCommand(words) end
       if words[1] == "questlog" then return game:QuestLogCommand(words) end
       if words[1] == "story" then return game:StoryCommand(words) end
       return game:RewardCommand(words)

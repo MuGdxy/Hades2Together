@@ -55,6 +55,8 @@ Game.PARTS = {
   "hack/credits.lua", -- the end credits as state, every seat hidden, the scroll against its schedule (M0 G13, D078)
   "hack/h2t_save.lua", -- the authority's own save at retail's autosave moments, restore on start (perseat, D083)
   "hack/seat_down.lua", -- down seats and the end of a night (D026, D061-3, D080)
+  "hack/closure_link.lua", -- players carry their own closure in and out, clone choice (D088)
+  "hack/enemy_scale.lua", -- enemy health/damage by the online count, locked per battle (D058-7, D086)
   "client/local_seat.lua", -- a play client's local hero
   "hack/own_config.lua", -- the seat's prediction configuration (export, local rebuild)
   "dev/status.lua", -- status lines

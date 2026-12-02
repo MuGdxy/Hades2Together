@@ -68,4 +68,16 @@ return {
   -- (the initiator, else the representative seat) before the authority moves
   -- it on (timeout guard, readback auto-timeout). Not a presentation time.
   talkAutoTimeout = 30,
+  -- D058-7 (user): enemy difficulty by the number of online players, a non-retail
+  -- rule applied on the authority to the retail data (hack/enemy_scale.lua,
+  -- docs/scale.md). Entry n is the factor for n online players (more players than
+  -- entries: the last entry). hp multiplies enemy and guardian health and armor;
+  -- damage multiplies their hits on heroes. D086: a battle's factor is fixed at its
+  -- start (the encounter start) and kept for every enemy of it; joins and leaves
+  -- during a battle change nothing. A reload rereads it (next battle).
+  scale = {
+    enabled = true,
+    hp = { 1.0, 1.5, 2.0, 2.5 },
+    damage = { 1.0, 1.0, 1.0, 1.0 },
+  },
 }

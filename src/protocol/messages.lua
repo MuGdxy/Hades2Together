@@ -48,6 +48,20 @@ function Messages.error(reason)
   return { t = "error", reason = reason }
 end
 
+-- D087: the authority holds a new identity's hello unseated while the team is
+-- in a night (new players are seated only at the crossroads); the connection
+-- stays open and the authority seats it (welcome) when that changes.
+Messages.QUEUE_REASONS = { night = true, loading = true }
+function Messages.queue(reason)
+  return { t = "queue", reason = reason }
+end
+
+function Messages.validQueue(msg)
+  if type(msg) ~= "table" or msg.t ~= "queue" or not Messages.QUEUE_REASONS[msg.reason] then return false end
+  for k in pairs(msg) do if k ~= "t" and k ~= "reason" then return false end end
+  return true
+end
+
 local function integer(value, min, max)
   return type(value) == "number" and value >= min and value <= max and value % 1 == 0
 end
@@ -168,6 +182,30 @@ local function set(...)
   for _, key in ipairs({ ... }) do out[key] = true end
   return out
 end
+
+-- D088: a player's personal closure (gameplay/closure.lua) in parts, both
+-- ways: the window sends the one it brings after its welcome; the authority
+-- sends the seat's on `leave`. closureAck: the authority adopted (or refused)
+-- the one the window brought.
+Messages.CLOSURE_PART_BYTES = 48 * 1024
+Messages.CLOSURE_MAX_PARTS = 64
+function Messages.closurePart(id, i, n, s) return { t = "closure", id = id, i = i, n = n, s = s } end
+function Messages.validClosurePart(msg)
+  return type(msg) == "table" and msg.t == "closure" and integer(msg.id, 1, 2^31) and integer(msg.n, 1, Messages.CLOSURE_MAX_PARTS)
+    and integer(msg.i, 1, msg.n) and type(msg.s) == "string" and #msg.s <= Messages.CLOSURE_PART_BYTES
+    and onlyKeys(msg, set("t", "id", "i", "n", "s"))
+end
+function Messages.closureAck(id, result, applied, refused, dropped)
+  return { t = "closureAck", id = id, result = result, applied = applied, refused = refused, dropped = dropped }
+end
+function Messages.validClosureAck(msg)
+  return type(msg) == "table" and msg.t == "closureAck" and integer(msg.id, 1, 2^31)
+    and (msg.result == "adopted" or msg.result == "refused") and integer(msg.applied, 0, 2^31)
+    and integer(msg.refused, 0, 2^31) and integer(msg.dropped, 0, 2^31)
+    and onlyKeys(msg, set("t", "id", "result", "applied", "refused", "dropped"))
+end
+function Messages.leave() return { t = "leave" } end
+function Messages.validLeave(msg) return type(msg) == "table" and msg.t == "leave" and onlyKeys(msg, set("t")) end
 
 local function denseArray(list, maxCount, item)
   if type(list) ~= "table" or #list > maxCount then return false end

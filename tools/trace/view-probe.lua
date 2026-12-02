@@ -119,10 +119,43 @@ do
     if file then file:write(text); file:close() end
   end
 
+  -- Every enemy unit in the view (D058-7 scale readback, docs/scale.md): the
+  -- unit entities of the newest snapshot with their health as this guest
+  -- holds it and their puppet, written to view-units.txt every 0.2 s:
+  --   viewUnits tick=<t> inst=<i> room=<map> count=<n> puppets=<n> errors=<n>
+  --   unit k=<key> id=<authority id> n=<name> hp=<hp> mhp=<max> al=<alive> puppet=<id|none>
+  local unitsNext, unitsLast = 0, nil
+  local function probeUnits(play, now)
+    if now < unitsNext then return end
+    unitsNext = now + 0.2
+    local view = play.view
+    local snap = view and view.snaps and view.snaps[#view.snaps]
+    local rows = {}
+    for _, ent in ipairs(snap and snap.ents or {}) do
+      if ent.c == "unit" then
+        local p = view.puppets and view.puppets.byKey[ent.k]
+        rows[#rows + 1] = ("unit k=%s id=%s n=%s hp=%s mhp=%s al=%s puppet=%s"):format(tostring(ent.k), tostring(ent.id), tostring(ent.n),
+          tostring(ent.hp), tostring(ent.mhp), tostring(ent.al ~= false), tostring(p and p.id or "none"))
+      end
+    end
+    table.sort(rows)
+    local puppets = 0
+    for _ in pairs(view and view.puppets and view.puppets.byKey or {}) do puppets = puppets + 1 end
+    local text = ("viewUnits tick=%s inst=%s room=%s count=%d puppets=%d errors=%d\n"):format(tostring(snap and snap.tick),
+      tostring(snap and snap.room and snap.room.inst), tostring(snap and snap.room and snap.room.name), #rows, puppets, view and view.errors or 0)
+      .. (#rows > 0 and (table.concat(rows, "\n") .. "\n") or "")
+    if text == unitsLast then return end
+    unitsLast = text
+    local file = io.open(probeRoot .. "view-units.txt", "w")
+    if file then file:write(text); file:close() end
+  end
+
   function Play:step(game, menuOpen)
     probeStep(self, game, menuOpen)
     local okBoss, errBoss = pcall(probeBoss, self, self.socket.gettime())
     if not okBoss then probeAppend("error	boss " .. tostring(errBoss)) end
+    local okUnits, errUnits = pcall(probeUnits, self, self.socket.gettime())
+    if not okUnits then probeAppend("error\tunits " .. tostring(errUnits)) end
     local okText, errText = pcall(probeText, self)
     if not okText then probeAppend("error\ttext " .. tostring(errText)) end
     local now = self.socket.gettime()

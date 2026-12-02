@@ -123,6 +123,7 @@ MANIFEST: list[Test] = [
     lua("room_sync"),
     lua("netfix"),
     lua("presence"),
+    lua("join_gate"),
     lua("exit_vote"),
     lua("hub_local"),
     lua("dialogue"),
@@ -263,6 +264,9 @@ MANIFEST: list[Test] = [
     lua("challenge_guest_gate_recheck", SCRIPTS),
     lua("guest_gate_retail", SCRIPTS),
     lua("own_config", SCRIPTS, label="lua/own_config (pred2 local rebuild, retail scripts, guest gate)"),
+    Test("lua/closure (D088: players carry their own closure in and out: strip, adopt, leave, clone, window file guard)", "local",
+         [[LUA, "tests/closure.lua", SCRIPTS, "{tmp}"]]),
+    lua("enemy_scale", SCRIPTS, label="lua/enemy_scale (D058-7/D086: enemy health/damage by the online count on retail SetupUnit, locked per battle)"),
 ]
 
 # Lua files in tests/ that are not tests of their own: loaded by another test.

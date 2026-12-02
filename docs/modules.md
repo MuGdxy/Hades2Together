@@ -28,13 +28,13 @@
 
 | 路径 | 进程 | 职责 |
 | --- | --- | --- |
-| `src/main.lua` | 全部 | Hell2Modding 入口：读配置，交给 `reload.lua`；热更新时重读可热改的配置键（`exitVoteSeconds`、`roomSyncTimeout`、`roomSyncIdleSeconds`、`followTimeout`、`presenceSuspectSeconds`、`presenceOfflineSeconds`、`connectSeconds`、`welcomeSeconds`、`diagnostics`）。 |
+| `src/main.lua` | 全部 | Hell2Modding 入口：读配置，交给 `reload.lua`；热更新时重读可热改的配置键（`exitVoteSeconds`、`roomSyncTimeout`、`roomSyncIdleSeconds`、`followTimeout`、`presenceSuspectSeconds`、`presenceOfflineSeconds`、`connectSeconds`、`welcomeSeconds`、`diagnostics`、`scale`）。 |
 | `src/reload.lua` | 全部 | 协调器：构建候选模块图并校验、门禁卸装、活对象换类（`rebind`）、每帧调度（控制队列、服务器网络步、权威窗口名牌、访客帧管线）。它本身不能热更新。；常驻状态格式检查（见下）。 |
-| `src/config.lua` | 全部 | 角色、端口、时长、`seatContext`、`diagnostics`（默认关）。 |
+| `src/config.lua` | 全部 | 角色、端口、时长、`seatContext`、`diagnostics`（默认关）、`scale`（D058-7 人数系数）。 |
 | `src/migrate.lua` | 全部 | 热更新的状态迁移：按新模块的 `new()` 补齐活状态缺的字段。 |
 | `src/protocol/` | 两边 | `messages.lua`（hello 必须 `view = 2`；snap2/ev2、roomReady、exitVote、talk）、`codec.lua`、`actions.lua`、`session.lua`（名册；每席的在线状态记录），`presence.lua`（在线状态机，D080：上行流最后到达 → online/suspect/offline）。 |
 | `src/net/tcp.lua` | 两边 | 长度前缀的非阻塞 TCP，最新状态优先的发送队列。 |
-| `src/authority/server.lua` | 权威 | 接入、分席、验证输入，每步把 `Game:ReadActors()` 投影成 snap2/ev2 发给每个视图连接（无 v1 快照）。 |
+| `src/authority/server.lua` | 权威 | 接入、分席（D087：新身份只在十字路口入座，一夜中挂起排队，`Session.admit`/`Game:JoinFacts`，读回 `join` 行）、验证输入，每步把 `Game:ReadActors()` 投影成 snap2/ev2 发给每个视图连接（无 v1 快照）。 |
 | `src/authority/room_sync.lua`、`exit_vote.lua`、`dialogue.lua` | 权威 | 进房屏障（D036）、跨图投票（D039）、对话状态与选项投票（D056/D057）的纯状态机。 |
 | `src/authority/input_edges.lua` | 权威（访客本地手柄同用） | 输入按下边沿队列：短按不丢、原生不支持的键去掉并计数（审计 B #2）。 |
 | `src/gameplay/seat_config.lua` | 两端 | 本席配置：读取、版本、访客本地建哪些特质（审计 B #1）。 |
@@ -67,6 +67,8 @@
 | `src/hack/dialogue.lua` | 权威 | 对话（D056/D057）：原版 `PlayTextLines`/`DisplayTextLine`/`AutoAdvanceNarration` 的钩子（注册表 owner `talk`）、发起者推进与投票交付、席位对 NPC 的 Use（`UseNpc`，由 `SeatUse` 调用）、snap2 `room.dlg`、对话中输入阻断。 |
 | `src/hack/room_sync_hook.lua` | 权威 | 在原版 StartRoom 里按屏障等待。 |
 | `src/hack/seat_context_game.lua` | 权威 | 原版包装注册表的登记（`InstallHooks`）、席位访问器（`StockHero`、`Representative`、`SeatOfHero`）、存档守卫、席位上下文（D047，`seat_context.lua`）的 Game 方法，及它让位的旧补丁（`seat_scope.lua`、`guest_splash.lua`，P6 删除）。 |
+| `src/gameplay/enemy_scale.lua`、`src/hack/enemy_scale.lua` | 权威 | 按在线人数缩放敌人血量/伤害（D058-7，`docs/scale.md`）：`config.scale` 系数表；原版 `SetupUnit` 血量段之前（`ApplyEnemyTraits` 之后，注册表 owner `scale`）乘血量数据；系数在每场战斗开始（原版 `StartEncounter`）时按在线人数锁定，本场敌人与召唤共用，战斗中不调整（D086）；`scale` 状态行与 `scale status`。 |
+| `src/gameplay/closure.lua`、`src/hack/closure_link.lua`、`src/client/closure_file.lua` | 两端 | 玩家带自己的个人闭包进出（D088，`docs/scale.md` §8）：闭包 = 个人分区（原版字段名）；离开时只交给该席窗口、窗口写自己的 H2T 闭包文件（唯一的访客持久化，拒绝 Saved Games）；加入时剔除世界/主线后经唯一写入口覆盖；`clone` 指定克隆来源。 |
 | `src/hack/seat_down.lua` | 权威 | 倒地与一夜结束（D026、D061-3、D080，规则在 `down.lua`，`docs/seat-context.md` §14）的注册表钩子与 `HeroStands`、`SeatIsDown`、`DownSeats`、`DownLine`。 |
 | `src/hack/shot_guard.lua` | 全部 | D040 截图守卫：插件首次加载时经加载器 `rom.memory` 字节补丁让 `App::RequestScreenshot` 直接返回（核对钉死的 Steam v1.143476 字节），引擎不再把报错截图写进真实 Saved Games；补丁对象由 `reload.lua` 持有（`docs/trio.md`“真实 Saved Games 守卫”）。 |
 | `src/hack/seat_world.lua` | 权威 | 世界事件作用于全员（D081，`docs/seat-context.md` §15）：全员入口内对上下文英雄的原语按席扇出（M5）、世界任务的距离通知改为任一席/全员（M3）、世界时间倍率给其他席单位并进 snap2 `room.tm`（M4）；注册表 owner `seatWorld`。 |
