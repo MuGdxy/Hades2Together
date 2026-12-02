@@ -63,12 +63,19 @@ function Push-LastStage($g) {
             $null = Trio @('wait', 'boss', 'stage', '>', "$($u.stage)", '--unit', $g.boss, '--timeout', '30') -Soft
             continue
         }
+        $stage = [int]$u.stage
+        if ($end -cmatch '\Arequirements:') {
+            # Scylla's "wait for all dead" stage keeps her invulnerable: kill the other band members (retail Damage).
+            $all = Trio @('boss', 'status', '--unit', 'all')
+            foreach ($other in @($all.server.units | Where-Object { $_.name -cne $g.boss -and $_.dead -cne 'true' })) { $null = Trio @('boss', 'kill', '--unit', $other.id) -Soft }
+            $null = Trio @('wait', 'boss', 'stage', '>', "$stage", '--unit', $g.boss, '--timeout', '30') -Soft
+            continue
+        }
         if ($u.invulnerable -cne 'none' -or $u.reachedEnd -ceq 'true') {
             # A transition is running (StagedAI): wait until the guardian is hittable again or the stage moved.
             $null = Trio @('wait', 'boss', 'invulnerable', '==', 'none', '--unit', $g.boss, '--timeout', '30') -Soft
             continue
         }
-        $stage = [int]$u.stage
         if ($end -cmatch '\Ahealth:') {
             $phaseArgs = @('boss', 'phase', "$($stage + 1)")
             # The band's first line is each member's own (Scylla --unit all); later lines are the main guardian's.
@@ -76,11 +83,6 @@ function Push-LastStage($g) {
             $null = Trio $phaseArgs
         } elseif ($end -cmatch '\Aspawned:') {
             $null = Trio @('boss', 'spawns', '--unit', $g.boss, '--timeout', '40')
-        } elseif ($end -cmatch '\Arequirements:') {
-            foreach ($other in @($rb.server.units | Where-Object { $_.name -cne $g.boss })) { $null = Trio @('boss', 'kill', '--unit', $other.id) -Soft }
-            $all = Trio @('boss', 'status', '--unit', 'all')
-            foreach ($other in @($all.server.units | Where-Object { $_.name -cne $g.boss -and $_.dead -cne 'true' })) { $null = Trio @('boss', 'kill', '--unit', $other.id) -Soft }
-            $null = Trio @('wait', 'boss', 'stage', '>', "$stage", '--unit', $g.boss, '--timeout', '30') -Soft
         } else {
             # A group line (Scylla's band) or no end: the retail moves on by itself.
             $null = Trio @('wait', 'boss', 'stage', '>', "$stage", '--unit', $g.boss, '--timeout', '30') -Soft
