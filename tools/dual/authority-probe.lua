@@ -288,7 +288,11 @@ do
         end)
         write("dual-met-status.txt", ok and result or ("failed " .. tostring(result):gsub("%c", " "):sub(1, 200)))
       elseif lootName then
+        -- A god's boon (LootData GodLoot), or any other room reward type the
+        -- retail SpawnRoomReward knows (WeaponUpgrade, StackUpgrade, a
+        -- ConsumableData drop such as MaxHealthDrop: D062 pre-state).
         local known = lootName == "none" or (type(g.LootData) == "table" and type(g.LootData[lootName]) == "table")
+          or (type(g.ConsumableData) == "table" and type(g.ConsumableData[lootName]) == "table")
         d.nextLoot = known and lootName ~= "none" and lootName or nil
         write("dual-loot-status.txt", known and ("loot next=%s tick=%d"):format(lootName, server.tick)
           or ("failed loot=%s reason=unknown"):format(lootName))
@@ -488,7 +492,12 @@ do
       local d = dualState(server)
       if d.nextLoot then
         -- loot <LootName>: the room's reward is that god's boon (RewardLogic reads these).
-        pick.Room.ChosenRewardType, pick.Room.ForceLootName = "Boon", d.nextLoot
+        local data = type(g.LootData) == "table" and g.LootData[d.nextLoot]
+        if type(data) == "table" and data.GodLoot then
+          pick.Room.ChosenRewardType, pick.Room.ForceLootName = "Boon", d.nextLoot
+        else
+          pick.Room.ChosenRewardType, pick.Room.ForceLootName = d.nextLoot, nil
+        end
         d.nextLoot = nil
       end
       request.phase, request.from, request.door = "leaving", room.Name, pick.ObjectId
