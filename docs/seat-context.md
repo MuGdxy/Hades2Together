@@ -818,7 +818,7 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 | --- | --- | --- | --- |
 | M 两席同时回魔 | `F_Combat02` 清场、god lock；两席 `trait add ManaOverTimeMetaUpgrade`（原版 `ManaRegenSetup`，每秒 6）、魔力满 | `trio mana 1 -40 2 -40`（同一步，各在自己上下文里原版 `ManaDelta`） | 两席同时回魔：run1 6.1/s 与 6.1/s，run2 5.7/s 与 6.1/s（线程名不分席时只有一席回魔，§11.6 对照组） |
 | T 受伤标志 | `F_Combat03` 遭遇进行中、god off、满血 | `trio hurt 2 5` | `Encounter.PlayerTookDamage` 席 1 nil、席 2 true；访客 HUD 30 / 25 |
-| B 反向灼烧 | 同房、god lock；`trio seatfield 2 ReverseBurn true`、席 1 nil | `trio burn 1 20 2 20`（同一步，各在自己上下文里原版 `ApplyBurn`） | run1：席 1 的敌人衰减到 0 层，席 2 的敌人增长到 269 层。灼烧任务由引擎的效果触发器开始，触发器指名了施加者，任务以施加者为上下文（读到施加者的 `ReverseBurn`） |
+| B 反向灼烧 | 同房、god lock；`trio seatfield 2 ReverseBurn true`、席 1 nil | `trio burn 1 20 2 20`（同一步，各在自己上下文里原版 `ApplyBurn`） | run1：席 1 的敌人衰减到 0 层，席 2 的敌人增长到 269 层；run3：席 2 的敌人 53→103→136 层后被灼烧打死。灼烧任务由引擎的效果触发器开始，触发器指名了施加者，任务以施加者为上下文（读到施加者的 `ReverseBurn`） |
 | S2 地表开局诅咒 | `reset new N_Opening01 --preset P2`（原版 `OpeningGeneratedN`）、god lock；席 1 领开局祝福（遭遇等这次拾取才开始，`WaitUntilPickup`）；两席都无诅咒 | `env clear` | 遭遇结束、原版 `AddTraitToHeroSource` 给席 1，钩子给席 2：两席都持有 `SurfacePenalty`（`heroEventSeat=1`），两席诅咒各自计数 1 / 1 |
 
 每项都读回两访客 `viewGuard errors` 增量 0 与 HUD（docs/testing.md 第 9 条）。
@@ -829,3 +829,4 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 | --- | --- | --- |
 | run1 `p4-20261202-061658` | M、T、B 通过；S2 失败 | 前态没先领开局祝福，遭遇不开始，`env clear` 超时 |
 | run2 `p4-20261202-063726` | M、T、S2 通过；B 失败 | 席 2 的敌人被增长的灼烧打死，2.5 s 后读到 0；改为每 0.25 s 采样 |
+| run3 `p4-20261202-065906` | **全部通过**（exit 0） | M 6.0/s 与 6.0/s；B 每 0.25 s：席 1 的敌人 0 层，席 2 的敌人 53→103→136 层后死亡；S2 两席都带诅咒、各计 1；不变量 `leak/foreignWrite/openAtRefresh/detectMismatch/caught/error` 全 0；存档目录一致 |
