@@ -858,6 +858,30 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 - **实机**（`tools/seatctx/p4c-live.ps1`，§11.15）：真实内容——前态解锁挑战开关咒语（`trio state set WorldUpgradeChallengeSwitchesExtra1`）、`trio enter` 走房间到区域深度 ≥ 5、`trio challenge perfectclear`（测试包：下一次 `enter` 的房间带原版房间标志 `ForcePerfectClearSwitch`）进 `F_Combat03`，原版 `HandleSecretSpawns` 生成开关；清房、席 1 领房间祝福、席 1 开始挑战、席 2 在挑战中受伤、清挑战；动作：席 2 开箱。
 - **仍属呈现的缺口**：受伤时原版把挑战目标标为失败（`MarkObjectiveFailed "PerfectClear"`）和开关上的安慰图标，是世界 HUD，各席看到的一样；每席目标状态属 D 类呈现。
 
+### 11.15 1B 实机读回（trio，`tools/seatctx/p4c-live.ps1`）
+
+`.\tools\h2t.ps1 trio run --owner p4 --expect 20m --cmd "& .\tools\seatctx\p4c-live.ps1 -Out <dir>"`。
+
+| 步 | 前态（CLI 造） / 动作 | 后态读回（第 6 轮） |
+| --- | --- | --- |
+| 前态 | `trio state set` 解锁 `WorldUpgradeChallengeSwitchesExtra1`；`trio enter` 走 F_Combat02/04/05/… 到区域深度 5；`trio challenge perfectclear`、`trio loot MaxHealthDrop`、`trio enter F_Combat03`；`trio trait 1 add ApolloWeaponBoon`；清房、席 1 领房间奖励；等开关 `ReadyToUse`（原版 `DoUnlockRoomExits` 在解锁演出后才设）；`trio use 1 <开关>` 开始挑战；`god 2 off` + `trio hurt 2 5`；反复 `env clear` 直到挑战 `Completed` | 原版 `HandleSecretSpawns` 生成 `PerfectClearChallengeSwitch_MaxHealth`（区域深度 6，遭遇 `PerfectClearChallengeF`）；`ChallengeEncounter.PlayerTookDamage` 席 1 false、席 2 true；开关 `ReadyToUse=true`；HP 55 / 25 |
+| O 开箱 | `trio use 2 <开关>`（席 2 开箱，原版 `UseChallengeSwitch` → `HandleChallengeLoot` 在其上下文） | `kinds=1:MaxHealthDrop,2:RoomRewardConsolationPrize drops=1:yes,2:none opener=2 runsAs=1 spawned=MaxHealthDrop:<id>:pickup`；份额行 `kinds=1:MaxHealthDrop,2:RoomRewardConsolationPrize`；席 2 的 `reward list` 行 `seatKind=RoomRewardConsolationPrize object=MaxHealthDrop`（本轮 5 % 的 `GiftDrop` 掉落没出） |
+| C2 | `trio reward take 2 <id>` | 席 2 HP 25→26（原版安慰奖在其上下文），席 1 不变，席 2 无新特质；`got=2:RoomRewardConsolationPrize stands=true` |
+| C1 | `trio reward take 1 <id>` | 席 1 HP 55→80（`MaxHealthDrop` +25，它是最后一份，拿物件本身）；`got=2:RoomRewardConsolationPrize,1:MaxHealthDrop stands=false` |
+
+每步读回两访客 `viewGuard errors` 增量 0 与 HUD（55/25 → 55/26 → 80/26，docs/testing.md 第 9 条）；不变量 `leak/foreignWrite/caught/error/openAtRefresh/detectMismatch` 全 0；存档目录一致。开关类型由房间种子决定，本前态两次都抽到最大生命型；宝石榴（loot 份额）的路径由离线 `lua/reward_cli StackUpgrade challenge` 覆盖。
+
+各轮（视频均已发布，task p4）：
+
+| 轮 | 结果 | 处理 |
+| --- | --- | --- |
+| 1 | 失败 | 前态改的是遭遇实例的事件表，原版 `StartEncounter` 跑共享 `EncounterData` 的；并查出 `SpawnPerfectClearRoomReward` 在正式数据里不可达 → lead：只离线验证，挑战开关走真实内容 |
+| 2 | 失败 | 脚本把 `trio state get` 的 JSON 结果当哈希表读 |
+| 3 | 失败 | 原版已生成开关；前态 `trio met` 无回读 → 改用消耗品房间奖励与 `trait add` |
+| 4 | 失败 | 只等了 `ExitsUnlocked`，开关的 `ReadyToUse` 更晚 |
+| 5 | 失败 | `env clear` 在挑战敌人生成前返回 → 清到原版标记完成为止 |
+| 6 | **全部通过**（exit 0） | 见上表 |
+
 ## 12. 每席输入封锁（P7，combat-risk M1/R2）
 
 模块 `src/hack/seat_block.lua`（Game 的一部分，只在权威端），注册表主人 `seatBlock`（优先级 70，在 `talk` 之内：对话任务的封锁先由对话路线拦下，记为该席的 talk）。
