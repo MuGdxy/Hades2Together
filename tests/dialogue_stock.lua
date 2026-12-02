@@ -102,6 +102,9 @@ local frozen = {}
 engineBlocks, engineFreezes = 0, 0
 stock.FreezePlayerUnit = function(flag) frozen[#frozen + 1] = stock.CurrentRun.Hero; engineFreezes = engineFreezes + 1 end
 stock.AddInputBlock = function(args) if args and args.Name == "PlayTextLines" then engineBlocks = engineBlocks + 1 end end
+-- UILogic.lua:599-611: the dialogue screen's OnScreenOpened freezes the engine player under the screen's name
+-- (live run 12: seat 1, the stock seat, stood still while seat 2 talked).
+stock.OnScreenOpened = function(screen, args) stock.FreezePlayerUnit(screen.Name, screen.FreezePlayerArgs) end
 stock.H2TTestDecline = function() effects[#effects + 1] = "decline" end
 stock.H2TTestAccept = function() effects[#effects + 1] = "accept" end
 -- A stock-shaped NPC (NPC_Neutral: OnUsedFunctionName UseNPC) with a plain

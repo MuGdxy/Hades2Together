@@ -300,7 +300,7 @@ function Invoke-TrioWait([string[]]$Words) {
     }
     if (!$kind -or ($kind -ceq 'door' -and $arg -cne 'unlocked') -or ($kind -ceq 'exit' -and $arg -cnotin 'go', 'void', 'timeout') -or
         ($kind -ceq 'dialogue' -and $arg -cnotin 'idle', 'playing') -or ($kind -ceq 'talk' -and $arg -cnotin 'idle', 'playing', 'advance', 'choice', 'decided') -or
-        ($kind -ceq 'talkline' -and $arg -cnotmatch '\A\d{1,5}\z') -or ($kind -ceq 'credits' -and $arg -cnotin 'done', 'rolling', 'none')) { throw $usage }
+        ($kind -ceq 'talkline' -and $arg -cnotmatch '\A(\d:)?\d{1,5}\z') -or ($kind -ceq 'credits' -and $arg -cnotin 'done', 'rolling', 'none')) { throw $usage }
     $info = Get-TrioInfo
     $st = Read-TrioServerStatus $info
     $start = @{ exitId = if ($st.exitLast) { $st.exitLast.id } else { $null }; after = $after }

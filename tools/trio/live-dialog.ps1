@@ -92,7 +92,7 @@ function ServerTalk() {
     $deadline = [DateTime]::UtcNow.AddSeconds(2)
     do {
         $text = ReadShared "$package\server\profile\Hades2Together\status.txt"
-        $lines = @($text -split "`r?`n" | Where-Object { $_ -cmatch '\Atalk' })
+        $lines = @($text -split "`r?`n" | Where-Object { $_ -cmatch '\A(talk|seatInputBlock )' })
         if (@($lines | Where-Object { $_ -cmatch '\AtalkStock ' }).Count) { return $lines }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)

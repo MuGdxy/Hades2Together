@@ -117,19 +117,24 @@ end
 --                      dialogue task wait under <event>#<seat>, so advancing
 --                      or choosing wakes that seat's line only.
 --   AddInputBlock, RemoveInputBlock, FreezePlayerUnit, UnfreezePlayerUnit
---                      with the flag PlayTextLines: engine-wide (the one
---                      engine player's controls) and would stop every seat;
---                      with a player server the talker is blocked through
---                      Game:SeatInputBlock (reason talk) instead.
+--                      called in a dialogue task (any flag: PlayTextLines, the
+--                      dialogue screen's "Dialog", line functions): engine-wide
+--                      (the one engine player's controls) and would stop the
+--                      stock seat whoever talks; with a player server the
+--                      talker is blocked through Game:SeatInputBlock (reason talk).
 --   AutoAdvanceNarration  the authority's own player setting would move every
 --                      line on without its talker (live run 2: the server
 --                      profile has it on); only a line the script marks
 --                      AutoAdvance advances by itself, for its seat.
 -- Without a player server (stock single player) every hook passes through.
 function Game:TalkHooks()
-  local function flagged(args, flag) return (type(args) == "table" and args.Name or args) == flag end
+  -- Every engine-wide freeze or input block of a dialogue task (PlayTextLines' own
+  -- "PlayTextLines", the dialogue screen's OnScreenOpened FreezePlayerUnit("Dialog"),
+  -- UILogic.lua:611, and whatever its line functions add) stops the one engine
+  -- player, i.e. the stock seat, whoever talks (live run 12). The talker is
+  -- blocked through SeatInputBlock instead.
   local function block(nextFn, name, args, ...)
-    if self.roomSyncClock and flagged(args, "PlayTextLines") and self:TalkTaskSeat() then
+    if self.roomSyncClock and self:TalkTaskSeat() then
       local t = self:TalkState()
       t.counts["engineBlockSkipped"] = (t.counts["engineBlockSkipped"] or 0) + 1
       return
