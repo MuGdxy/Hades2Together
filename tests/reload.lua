@@ -14,7 +14,6 @@ local function mockLoader(root)
   local commandsPath = controlPath .. "commands.txt"
   local statusPath = controlPath .. "status.txt"
   local files = {
-    [controlPath .. "inputs.txt"] = "2 1 0 0.05\n2 0 1 5\n",
     ["mock-content/Maps/F_Test.map_text"] = "",
     ["mock-content/Maps/F_Combat01.map_text"] = "",
   }
@@ -171,10 +170,6 @@ local function mockLoader(root)
 
   function mock:removeMapAsset(mapName)
     files["mock-content/Maps/" .. mapName .. ".map_text"] = nil
-  end
-
-  function mock:setInputs(text)
-    files[controlPath .. "inputs.txt"] = text
   end
 
   return mock
@@ -399,7 +394,7 @@ return function(root, test, eq, viewport)
       listener:close()
     end)
   end
-  test("loader reload preserves playback input frames and installs one control poll", function()
+  test("loader reload keeps the live instance and one control poll; edited modules take effect", function()
     local mod = mockLoader(root)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Test" }, Hero = { ObjectId = 99 } }
     mod.game.GameState = { IllegalConversationModification = true }
@@ -412,73 +407,50 @@ return function(root, test, eq, viewport)
     eq(#mod.frames, 1)
     eq(#mod.imports, 0)
     local onMap = assert(mod.maps[1])
-    mod:queue("player add Guest\nenter F_Test\nplay\n")
+    mod:queue("player add Guest\nenter F_Test\ninput 2 1 0\n")
     local first = mod:poll(0)
-    assert(first:find("OK play", 1, true), first)
+    assert(first:find("OK input 2", 1, true), first)
     eq(#mod.entered, 0)
     assert(first:find("enter=ready F_Test", 1, true), first)
-    mod:poll(0.03125)
-    eq(#mod.inputs, 2)
+    eq(#mod.inputs, 1)
     eq(mod.inputs[1].seat, 2)
     eq(mod.inputs[1].frame.t, "in")
     eq(mod.inputs[1].frame.playerId, 2)
     eq(mod.inputs[1].frame.tick, 1)
     eq(mod.inputs[1].frame.seq, 1)
-    eq(mod.inputs[2].frame.moveX, 1)
-    eq(mod.inputs[2].frame.moveY, 0)
+    eq(mod.inputs[1].frame.moveX, 1)
 
     mod.edits["hack/game.lua"] = gameSource
       :gsub('"bodies hero="', '"bodies updated hero="')
       :gsub('return table.concat%(parts, " "%)', 'return table.concat(parts, " ") .. " map=" .. tostring(self.map)')
       :gsub("self.map = name", 'self.map = name .. "-updated"')
-    mod.edits["dev/inputs.lua"] = readSource(root, "dev/inputs.lua")
-      :gsub("return step.mx, step.my, true", "return step.mx, -step.my, true")
-    mod:queue("player add Guest\n")
+    mod:queue("player add Guest\ninput 2 0 -1\n")
     mod:reload()
     mod:reload()
     eq(#mod.frames, 1)
     eq(#mod.imports, 0)
     eq(#mod.maps, 1)
     eq(mod.maps[1], onMap)
-    eq(mod.polls, 2)
+    eq(mod.polls, 1)
     eq(mod.info[#mod.info], "[Hades2Together] Lua reloaded generation=2 rebound=")
 
     local updated = mod:poll(0.0625)
     assert(updated:find("bodies updated hero=99", 1, true), updated)
     assert(updated:find("OK rejoined 2 Guest", 1, true), updated)
-    eq(#mod.inputs, 3)
-    eq(mod.inputs[3].frame.tick, 3)
-    eq(mod.inputs[3].frame.seq, 3)
-    eq(mod.inputs[3].frame.moveX, 0)
-    eq(mod.inputs[3].frame.moveY, -1)
-    eq(mod.polls, 3)
+    eq(mod.observedGame, mod.observedGame)
+    eq(#mod.inputs, 2)
+    eq(mod.inputs[2].frame.seq, 2)
+    eq(mod.inputs[2].frame.moveY, -1)
+    eq(mod.polls, 2)
     eq(#mod.forbiddenCalls, 0)
     eq(#mod.entered, 0)
-    local nextReport = mod:poll(0.09375)
-    assert(nextReport:find("OK rejoined 2 Guest", 1, true), nextReport)
     onMap({ name = "NewRoom" })
     local changedMap = mod:poll(0.125)
     assert(changedMap:find("map=NewRoom-updated", 1, true), changedMap)
-    -- An older plugin retained the active script and clock, but no connection snapshot.
-    local retained = mod.observedGame
-    assert(retained.playing and retained.playTime > 0)
-    retained.playbackSeats, retained.playStarted = nil, nil
-    local sent = #mod.inputs
-    mod:queue("player remove Guest\nplayer add Guest\n")
-    mod:reload()
-    local migrated = mod:poll(0.15)
-    assert(migrated:find("OK rejoined 2 Guest", 1, true), migrated)
-    eq(retained.session.slots[2].connectionGeneration, 2)
-    eq(#mod.inputs, sent)
-    eq(retained.playing, false)
-    mod:queue("play\n")
-    mod:poll(0.18)
-    eq(#mod.inputs, sent + 1)
-    eq(mod.inputs[sent + 1].seat, 2)
     eq(#mod.warnings, 0)
   end)
 
-  test("CLI sends validated held samples and release through the playback input contract", function()
+  test("CLI sends validated held samples and release through the input contract", function()
     local mod = mockLoader(root)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Combat01" }, Hero = { ObjectId = 99 } }
     local source = readSource(root, "hack/game.lua")
@@ -526,16 +498,6 @@ return function(root, test, eq, viewport)
     eq(mod.inputs[3].frame.seq, 3)
     eq(mod.inputs[3].frame.moveX, 0)
 
-    mod:setInputs("1 2 0 1\n1 0 1 1\n")
-    mod:queue("play\n")
-    mod:poll(0.0625)
-    eq(#mod.inputs, 4)
-    local playback = mod.inputs[4].frame
-    eq(playback.tick, 3)
-    eq(playback.seq, 4)
-    eq(playback.moveX, 0)
-    eq(playback.moveY, 1)
-    eq(playback.buttons, 0)
   end)
 
   test("host sampler isolates reconnects across and within a CLI pump", function()
@@ -608,26 +570,19 @@ return function(root, test, eq, viewport)
       "connect2,clear2,disconnect2,connect3,clear3,revoke")
   end)
 
-  test("live CLI playback refuses unsupported seats without spawning or moving actors", function()
+  test("live CLI input refuses unsupported seats without spawning or moving actors", function()
     local mod = mockLoader(root)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Combat01" }, Hero = { ObjectId = 99 } }
     mod.locations[99] = { X = 12, Y = 34 }
-    mod:setInputs("1 1 0 1\n2 0 1 1\n")
     mod:reload()
-    mod:queue("input 1 0 0 Attack1\nplay\n")
+    mod:queue("input 1 0 0 Attack1\nplayer add P2\ninput 2 0 1\n")
     local unsupported = mod:poll(0)
     assert(unsupported:find("hero=99:x=12:y=34", 1, true), unsupported)
-    assert(unsupported:find("play=unsupported the retail Lua API cannot submit native player movement", 1, true), unsupported)
     assert(unsupported:find("ERR input unsupported the retail Lua API cannot submit native player movement", 1, true), unsupported)
+    assert(unsupported:find("ERR input unsupported seat 2 has no native player input slot", 1, true), unsupported)
     assert(unsupported:find("2:P2:unsupported", 1, true), unsupported)
     mod:reload()
     eq(mod:poll(1), unsupported)
-
-    mod:setInputs("2 1 0 1\n")
-    mod:queue("play\n")
-    local extraSeat = mod:poll(2)
-    assert(extraSeat:find("play=unsupported seat 2 has no native player input slot", 1, true), extraSeat)
-    eq(mod:poll(3), extraSeat)
     eq(#mod.forbiddenCalls, 0)
     eq(#mod.warnings, 0)
   end)

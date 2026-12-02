@@ -44,14 +44,6 @@ function Add-ControlCommand([string]$Line, [string]$Path = $commandsPath) {
     }
 }
 
-function Initialize-Playback {
-    $sample = Join-Path (Split-Path $PSScriptRoot -Parent) "control\inputs.txt"
-    $dest = Join-Path $control "inputs.txt"
-    if (-not (Test-Path -LiteralPath $dest) -and (Test-Path -LiteralPath $sample)) {
-        Copy-Item -LiteralPath $sample -Destination $dest
-    }
-}
-
 function Test-MapName([string]$Name) {
     return $Name -cmatch '^[A-Za-z0-9_]+\z'
 }
@@ -270,7 +262,7 @@ if ($Command -and $Command.Count -gt 0) {
         }
         exit 0
     }
-    if ($head -in 'input', 'play', 'enter', 'player' -and (Get-ReadOnlyMode (Get-ControlStatus))) {
+    if ($head -in 'input', 'enter', 'player' -and (Get-ReadOnlyMode (Get-ControlStatus))) {
         Write-Error "The current observer or play client is read-only."
         exit 2
     }
@@ -344,12 +336,6 @@ if ($Command -and $Command.Count -gt 0) {
         $line = "input " + ($Command[1..($Command.Count - 1)] -join " ")
         Add-ControlCommand $line
         Write-Output "queued $line"
-        exit 0
-    }
-    if ($head -eq "play") {
-        Initialize-Playback
-        Add-ControlCommand "play"
-        Write-Output "queued play"
         exit 0
     }
     if ($head -eq "enter") {
@@ -487,9 +473,6 @@ function Get-WebCommand($Request) {
             $map = [string]$query['map']
             if (-not $map) { $map = 'F_Test' }
             if (Test-MapName $map) { return "enter $map" }
-        }
-        '/api/play' {
-            return 'play'
         }
         '/api/player/add' {
             $name = ([string]$query['name']).Trim()
@@ -811,7 +794,7 @@ try {
                 }
             } elseif ($path -cin @('/api/record', '/api/record/action')) {
                 Send-RecordResponse $context $address
-            } elseif ($path -in '/api/player/add', '/api/player/remove', '/api/input', '/api/enter', '/api/play', '/api/boon', '/api/env/kill-all') {
+            } elseif ($path -in '/api/player/add', '/api/player/remove', '/api/input', '/api/enter', '/api/boon', '/api/env/kill-all') {
                 $snapshot = Get-ControlStatus
                 if ($request.HttpMethod -ne 'POST') {
                     $context.Response.Headers['Allow'] = 'POST'

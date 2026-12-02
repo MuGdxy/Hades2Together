@@ -14,7 +14,6 @@ local StockBoon = import("hack/stock_boon.lua")
 local StockReward = import("hack/stock_reward.lua")
 local Actions = import("protocol/actions.lua")
 local Input = import("client/input.lua")
-local Inputs = import("dev/inputs.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local WorldView = import("hack/world_view.lua")
@@ -1444,32 +1443,6 @@ function Game:Enter(mapName, now)
   return true
 end
 
-local function playbackSeats(session, script)
-  local seats = {}
-  for id, steps in pairs(script.steps) do
-    local slot = session.slots[id]
-    if slot and slot.connected and #steps > 0 then
-      seats[#seats + 1] = { id=id, slot=slot, generation=slot.connectionGeneration or 1 }
-    end
-  end
-  table.sort(seats, function(a, b) return a.id < b.id end)
-  return seats
-end
-
-local function sameConnection(session, member)
-  local slot = session.slots[member.id]
-  return slot == member.slot and slot.connected and (slot.connectionGeneration or 1) == member.generation
-end
-
-function Game:BeginPlayback(script)
-  self.script = script
-  self.playbackSeats = playbackSeats(self.session, script)
-  self.playStarted = false
-  self.playing = true
-  self.playTime = 0
-  self.playResult = nil
-end
-
 function Game:Step(dt, tick)
   if self.worldView then WorldView.adopt(self, rom.game) end
   if self.session and Session.isAuthority(self.session) then
@@ -1483,50 +1456,7 @@ function Game:Step(dt, tick)
   GuestInput.check(self)
   PrimaryDown.update(self, rom.game)
   if self.session and Session.isAuthority(self.session) then self:RefreshSeatContext() end
-  if not self.playing or not self.script then
-    return
-  end
-  if not self:HeroId() then
-    self.playResult = "waiting for hero; run enter"
-    return
-  end
-
-  if not self.playStarted then
-    -- Menu may have just reserved a new logical seat. Start its script clock
-    -- only once the original owner has completed the neutral handshake.
-    for _, member in ipairs(self.playbackSeats) do
-      if sameConnection(self.session, member) and member.id ~= self.hostSeat
-          and GuestInput.supports(rom.data, member.id) then
-        local state = GuestInput.states(self)[member.id]
-        if not state or not state.ready then
-          self.playResult = "seat " .. member.id .. ": " ..
-            ((state and state.reason) or "waiting for room owner")
-          return
-        end
-      end
-    end
-    self.playStarted = true
-    dt = 0 -- The preceding interval elapsed before this playback was ready.
-  end
-  self.playTime = (self.playTime or 0) + math.max(0, math.min(dt, 0.05))
-  local active = false
-  for _, member in ipairs(self.playbackSeats) do
-    local playerId = member.id
-    if sameConnection(self.session, member) then
-      local mx, my, hasStep = Inputs.stick(self.script, playerId, self.playTime)
-      local accepted, reason = self:SubmitInput(tick, playerId, { moveX = mx, moveY = my })
-      if not accepted then
-        self.playing = false
-        self.playResult = reason
-        return
-      end
-      active = active or hasStep
-    end
-  end
-  self.playing = active == true
-  self.playResult = self.playing and "running" or "finished"
 end
-
 local function positionText(self, id)
   local x, y = self:location(id)
   if x == nil then
@@ -1550,9 +1480,6 @@ function Game:BodyReport()
     if not readyMap or self:IsRoomReady(readyMap) then
       parts[#parts + 1] = "enter=" .. self.enterResult:gsub("[\r\n]+", " ")
     end
-  end
-  if self.playResult then
-    parts[#parts + 1] = "play=" .. self.playResult
   end
   local room = self:ActiveRoom(rom.game)
   local map = room and room.Name or self.map

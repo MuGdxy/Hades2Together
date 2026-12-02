@@ -98,7 +98,7 @@ function Console.execute(console, line, handlers)
   local session = console.session
 
   if head == "help" then
-    return "OK commands: help | status | players | player add [name] | player remove <slot|name> | enter [map] | play"
+    return "OK commands: help | status | players | player add [name] | player remove <slot|name> | enter [map]"
       .. " | env kill-all"
       .. " | reward list <seat> | reward take <seat> <rewardId> | reward choose <seat> <option>"
       .. " | exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status"
@@ -149,11 +149,6 @@ function Console.execute(console, line, handlers)
     local request = "boon seat=" .. seat .. " opportunity=" .. words[3] .. " option=" .. words[4]
     if not id then return "ERR " .. request .. " " .. tostring(reason) end
     return "OK " .. request .. " instance=" .. id
-  end
-
-  if head == "play" then
-    console.play = true
-    return "OK play"
   end
 
   if head == "enter" then

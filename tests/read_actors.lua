@@ -278,15 +278,13 @@ do
     masks[seq] = buttons
     return true
   end
-  local script = environment.import("dev/inputs.lua").parse("5 0.5 0 0.001", Session.capacity(session))
-  controller:BeginPlayback(script)
   controller:Step(0.05, 1)
-  assert(controller.playing and controller.playTime==0 and #samples==0)
+  assert(#samples==0)
   update()
   controller:Step(0.05, 2)
-  assert(controller:BindHero(5)==905 and samples[1]==0.5 and controller.playStarted and controller.playTime==0)
-  controller:Step(0.05, 3)
-  assert(not controller.playing and samples[2]==0)
+  assert(controller:BindHero(5)==905)
+  assert(controller:SubmitInput(2, 5, { moveX=0.5 }) and samples[1]==0.5)
+  assert(controller:SubmitInput(3, 5, {}) and samples[2]==0)
   assert(controller:BindHero(2)==900 and controller:ReadActors().heroes[3].id==905)
   assert(equips["5/14"] == fifth and controller:SubmitInput(4, 5, { buttons=2 }) and controller:SubmitInput(5, 5, { buttons=0 }))
   assert(masks[3]==2 and masks[4]==0)

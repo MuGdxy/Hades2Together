@@ -50,14 +50,13 @@ local function candidateRuntime()
     ["hack/menu.lua"] = { "new", "pump", "publish" },
     ["hack/nameplates.lua"] = { "update", "write" },
     ["hack/game.lua"] = { "new", "Install", "OnMap", "CheckEnter",
-      "Enter", "BeginPlayback", "PushInput", "SubmitInput", "UpdateInputOwner", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
+      "Enter", "PushInput", "SubmitInput", "UpdateInputOwner", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
       "NightStatus",
       "SelectBoon", "GrantGuestBoon", "ClaimGuestBoon", "ClaimBoon", "ObserveTraitGrant", "ApplyGuestSplash",
       "KillAll", "KillAllReceipt",
       "RewardCommand" },
     ["dev/bridge.lua"] = { "controlRoot", "sync", "statusText", "claimLines", "actorLine", "killAllLine" },
     ["dev/console.lua"] = { "new", "execute" },
-    ["dev/inputs.lua"] = { "parse", "stick" },
     ["protocol/session.lua"] = { "new", "join", "count", "drop", "isAuthority" },
   }
   for path, methods in pairs(required) do

@@ -38,7 +38,7 @@ function readStatus(status) {
   const map = body.match(/(?:^| )map=(\S+)/)?.[1];
   const committedRoom = fields(lines.find((line) => line.startsWith("room=")) || "");
   const night = fields(lines.find((line) => line.startsWith("night=")) || "");
-  const hostStatus = body.match(/\bhostInput=(.*?)(?= appliedSeq=| enter=| play=| map=| \d+:|$)/)?.[1];
+  const hostStatus = body.match(/\bhostInput=(.*?)(?= appliedSeq=| enter=| map=| \d+:|$)/)?.[1];
   const guests = players.map((player) => {
     const prefix = " " + player.seat + ":" + player.name + ":";
     const start = body.indexOf(prefix);
@@ -79,7 +79,7 @@ function readStatus(status) {
       !/^OK (role=|none$|\d+:)/.test(line)).map((line) => line.replace(
       /^claim reward=(\d+) kind=(\S+) seat=(\d+) state=consumed choice=(.+)$/,
       "席 $3 已领取 $4（$2，奖励 $1）")).concat(
-      [...body.matchAll(/ (enter|play)=(.*?)(?= enter=| play=| map=| \d+:|$)/g)].map(([, key, result]) => key + "=" + result)),
+      [...body.matchAll(/ (enter)=(.*?)(?= enter=| map=| \d+:|$)/g)].map(([, key, result]) => key + "=" + result)),
     queued: lines.some((line) => line.startsWith("queue=")) };
 }
 
@@ -319,7 +319,6 @@ $("gameCommands").addEventListener("submit", (event) => {
   event.preventDefault();
   send("enter", { map: $("map").value });
 });
-$("play").addEventListener("click", () => send("play"));
 $("killAll").addEventListener("click", () => send("env/kill-all"));
 refresh();
 setInterval(() => { if (!$("live").hidden) refresh(); }, 1000);
