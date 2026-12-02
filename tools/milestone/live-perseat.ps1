@@ -88,22 +88,23 @@ function Puppets([int]$Seat) { return "$((Guest-Line $Seat 'puppets').count)" }
 function Kill-Boss {
     $null = Push-LastStage $g
     $null = Trio @('boss', 'kill', '--unit', $g.boss, '--timeout', '20')
-    $null = Trio @('wait', 'boss', 'completed', '==', 'true', '--unit', $g.boss, '--timeout', '90') -Soft
+    $null = Advance-Until @('boss', 'completed', '==', 'true', '--unit', $g.boss)
     $null = Trio @('wait', 'reward', '--timeout', '60') -Soft
     $list = Trio @('reward', 'list', '1')
     $rows = @($list.rows) -join '; '
     if ($rows -cmatch "reward id=(\d+)[^;]*$($g.drop)") { return $Matches[1] }
     throw "no $($g.drop) on the floor: $rows"
 }
-# Pre-state (testing.md rule 2): the fight is awaited with no dialogue in the way. The boss
-# intro (HecateBossFirstAppearance) is a shared room-event dialogue that waits for its
-# initiator's Continue (D079: no time moves it); a checkpoint saved before its record was
-# set still plays it, and it starts a moment after the guests appear (run 19). Until the
-# boss's first stage starts, a playing dialogue is advanced by CLI.
-function Skip-Dialogue {
-    $deadline = (Get-Date).AddSeconds(90)
+# Pre-state (testing.md rule 2): no dialogue stands between the CLI steps. The boss's
+# intro (HecateBossFirstAppearance, on a checkpoint saved before its record) and its outro
+# (HecateKillPresentation's PlayTextLines of BossOutroTextLineSets, which the encounter's
+# completion waits behind) are shared dialogues that wait for their initiator's Continue
+# (D079: no time moves them); the intro starts a moment after the guests appear (run 19).
+# Until `$Words` (a trio wait) holds, a playing dialogue is advanced by CLI.
+function Advance-Until([string[]]$Words, [int]$Seconds = 90) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
     do {
-        if (Trio @('wait', 'boss', 'stage', '>=', '1', '--unit', $g.boss, '--timeout', '3') -Soft) { return }
+        if (Trio (@('wait') + $Words + @('--timeout', '3')) -Soft) { return $true }
         $talk = Trio @('wait', 'talk=playing', '--timeout', '1') -Soft
         $stock = Trio @('wait', 'dialogue=playing', '--timeout', '1') -Soft
         if ($talk -or $stock) {
@@ -112,7 +113,9 @@ function Skip-Dialogue {
         }
     } while ((Get-Date) -lt $deadline)
     $null = Trio @('talk', 'status') -Soft
+    return $false
 }
+function Skip-Dialogue { $null = Advance-Until @('boss', 'stage', '>=', '1', '--unit', $g.boss) }
 
 function Enter-Boss {
     $r = Trio @('reset', $g.cp) -Soft
