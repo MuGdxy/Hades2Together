@@ -418,6 +418,60 @@ function Personal.setResource(P, g, seat, name, amount)
   return SeatState.SPLITS.resources.world(name) and "world" or "seat"
 end
 
+-- "personal" | "world" for a path root.keys (the partition, by table + key).
+function Personal.classifyPath(root, keys)
+  local part, mergeOrOf = SeatState.classify(root .. "." .. tostring(keys[1]), keys[2])
+  if part == "derived" then part = mergeOrOf end
+  return part == "personal" and "personal" or "world"
+end
+
+-- The seat's whole view as retail sees it in that seat's context: shallow
+-- copies of GameState and CurrentRun with the seat's personal values (split
+-- tables merged with the world entries).
+function Personal.view(P, g, seat)
+  local out = {}
+  for _, root in ipairs({ "GameState", "CurrentRun" }) do
+    local live = liveRootOf(g, root)
+    if type(live) == "table" then
+      local t = {}
+      for k, v in pairs(live) do t[k] = v end
+      for _, key in ipairs(root == "GameState" and GAME_KEYS or RUN_KEYS) do
+        local v = Personal.value(P, g, seat, root, key)
+        if splitOf(root, key) and type(v) == "table" and P.owner ~= seat then
+          local merged = {}
+          for k, x in pairs(v) do merged[k] = x end
+          for k, x in pairs(worldEntries(g, root, key)) do merged[k] = x end
+          v = merged
+        end
+        t[key] = v
+      end
+      out[root] = t
+    end
+  end
+  return out.GameState, out.CurrentRun
+end
+
+-- The partition adapter of the milestone state commands (trio state
+-- set|get|apply|dump --seat n; tools/milestone/state.lua io.partition): a
+-- personal path is read and written in one seat's partition, the write
+-- through the one write entry (Game:SeatPersonalApply, applyFn).
+function Personal.stateIO(P, g, applyFn)
+  return {
+    classify = function(root, keys) return Personal.classifyPath(root, keys) end,
+    value = function(seat, root, keys)
+      local t = Personal.value(P, g, seat, root, keys[1])
+      for i = 2, #keys do
+        if type(t) ~= "table" then return nil end
+        t = t[keys[i]]
+      end
+      return t
+    end,
+    apply = function(seat, ops) return applyFn(seat, ops) end,
+    view = function(seat) return Personal.view(P, g, seat) end,
+    personalKeys = function() return GAME_KEYS end,
+  }
+end
+
 -- Where each player's state came from (template | the copied identity).
 function Personal.origins(P)
   local out = {}

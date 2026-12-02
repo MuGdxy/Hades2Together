@@ -528,7 +528,19 @@ do
         elseif not StateModule then
           ok, summary, rows = false, "no dual_state.lua", {}
         else
+          -- perseat: personal paths belong to one seat's partition (trio state ... --seat n).
+          local partition
+          local game = server.game
+          if game and type(game.SeatContext) == "function" then
+            local okPersonal, Personal = pcall(import, "hack/seat_personal.lua")
+            local sc = game:SeatContext()
+            if okPersonal and type(Personal) == "table" and type(Personal.stateIO) == "function" and sc and sc.mode == "on"
+              and sc.installed and sc.personal and sc.personal.attached then
+              partition = Personal.stateIO(sc.personal, rom.game, function(seat, ops) return game:SeatPersonalApply(seat, ops) end)
+            end
+          end
           local called, a, b, c = pcall(StateModule.command, rom.game, w, {
+            partition = partition,
             readPreset = readPreset,
             writeDump = function(name, dump) return writeFile(milestone .. "dumps\\" .. name .. ".lua", dump) end,
             now = function() return os.date("!%Y-%m-%dT%H:%M:%SZ") end,
