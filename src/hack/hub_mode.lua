@@ -274,12 +274,15 @@ function Game:HubStreamStep(seat, conn, now, dt)
   local stream = self:HubStreamOf(seat, conn)
   local rate, cpu, period = budgets()
   local mode, map = self:HubMode()
-  self:HubParkStep(mode == "local")
+  local departing = st.depart and st.depart.state == "executing"
+  self:HubParkStep(mode == "local" and not departing)
   if st.mergesOpen and next(st.mergesOpen) then self:HubMergeStep(now) end
   if st.depart and st.depart.state == "gathering" then self:HubDepartStep(now) end
+  if departing then self:HubDepartStepExecute(now) end
   local load = g.SessionState and g.SessionState.MapLoads
   local commit = st.commits[seat]
-  if mode == "local" and (not commit or commit.load ~= load or commit.conn ~= conn) then
+  -- (Not while the departure runs: the authority's own way to the door is not the guests' map.)
+  if mode == "local" and not departing and (not commit or commit.load ~= load or commit.conn ~= conn) then
     local session = sessionNames(g)
     commitNow(self, seat, conn, { kind = "resume", map = map, current = session.current or map, previous = session.previous }, now)
   elseif not stream.commit then
@@ -399,11 +402,12 @@ end
 -- that version; the guest releases its input once it holds it. A seat that
 -- goes offline (presence, D080) leaves the merge; nothing waits on a time
 -- (D079).
-function Game:HubMergeStart(map, seats, now)
+function Game:HubMergeStart(map, seats, now, kind)
   local st = self:HubLocalState()
   st.mergeSerial = (st.mergeSerial or 0) + 1
   table.sort(seats)
-  local rec = { id = st.mergeSerial, map = map, seats = seats, ready = {}, done = {}, dropped = {}, state = "open", started = now }
+  local rec = { id = st.mergeSerial, map = map, seats = seats, ready = {}, done = {}, dropped = {}, state = "open", started = now,
+    kind = kind or "merge" }
   st.mergesOpen = st.mergesOpen or {}
   st.mergesOpen[rec.id] = rec
   st.mergeLog = st.mergeLog or {}
@@ -423,6 +427,15 @@ local function mergeTry(self, rec, now)
     else
       rec.dropped[s] = true
     end
+  end
+  if rec.kind == "depart" then
+    -- Every seat's increments are on the authority: the departure runs; the
+    -- guests keep holding their input until the new night's room ends local mode.
+    rec.state, rec.ms = "done", math.floor(((now or 0) - (rec.started or 0)) * 1000 + 0.5)
+    st.mergesOpen[rec.id] = nil
+    st.mergesDone = (st.mergesDone or 0) + 1
+    self:HubDepartExecute(now)
+    return true
   end
   local g = rom.game
   local session = sessionNames(g)
@@ -501,7 +514,70 @@ function Game:HubDepartStep(now)
   if all then
     d.state, d.gatheredAt = "gathered", now
     d.gatherMs = math.floor(((now or 0) - (d.started or 0)) * 1000 + 0.5)
+    -- Every seat's increments go up first (the merge flush, input held), then it runs.
+    if not (type(config) == "table" and config.hubDepartRun == false) then
+      d.state = "flush"
+      d.merge = self:HubMergeStart(d.map, self:OnlineSeats(), now, "depart")
+    end
   end
+end
+
+-- The departure on the authority (D078: data and the stock functions only):
+-- the rest seat holds the live tables again (unpark: the stock departure in
+-- the same context as outside the Crossroads), the authority goes to the
+-- door's map through the stock hub door if it is not there, and uses the door
+-- (stock UseEscapeDoor / UseDreamRunDoor -> StartOver -> the new night). The
+-- new night's first room is not a hub map: local mode ends there and the
+-- guests follow it (puppet mode).
+local function findObstacle(g, test)
+  for id, obj in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do
+    if test(id, obj) then return id, obj end
+  end
+end
+
+function Game:HubDepartExecute(now)
+  local st = self:HubLocalState()
+  local d = st.depart
+  if not d then return end
+  local g = rom.game
+  d.state = "executing"
+  local s = self.seatContext
+  if s and s.personal and s.personal.parked then
+    if Personal.unpark(s.personal, g, s.stockSeat) then st.unparks = (st.unparks or 0) + 1 end
+  end
+  self:HubDepartStepExecute(now)
+end
+
+function Game:HubDepartStepExecute(now)
+  local st = self:HubLocalState()
+  local d = st.depart
+  if not d or d.state ~= "executing" then return end
+  local g = rom.game
+  local room = self:ActiveRoom(g)
+  if not room or not HubRoom.isMap(g, room.Name) then
+    d.state, d.doneAt = "done", now
+    d.ms = math.floor(((now or 0) - (d.started or 0)) * 1000 + 0.5)
+    d.room = room and room.Name
+    return
+  end
+  if d.used then return end
+  if room.Name ~= d.map then
+    if d.switching == room.Name then return end
+    local _, door = findObstacle(g, function(_, obj)
+      local args = obj.OnUsedFunctionArgs
+      return obj.OnUsedFunctionName == "DeathAreaSwitchRoom" and type(args) == "table" and args.Name == d.map
+    end)
+    if not door then d.state, d.why = "failed", "no hub door from " .. room.Name .. " to " .. d.map; return end
+    d.switching = room.Name
+    g.thread(g.DeathAreaSwitchRoom, door, door.OnUsedFunctionArgs)
+    return
+  end
+  local obj = g.MapState and g.MapState.ActiveObstacles and g.MapState.ActiveObstacles[d.door]
+  if not obj then return end -- the map's objects are still being set up
+  local fn = d.kind == "dream" and g.UseDreamRunDoor or g.UseEscapeDoor
+  if type(fn) ~= "function" then d.state, d.why = "failed", "no stock " .. d.kind .. " door function"; return end
+  d.used = true
+  g.thread(fn, obj, obj.OnUsedFunctionArgs or {})
 end
 
 -- Each step: an open merge whose waiting seat went offline completes without it.
@@ -581,9 +657,10 @@ function Game:HubLocalLines()
     for _, seat in ipairs(seats) do
       if d.reasons[seat] == "ok" then ok[#ok + 1] = tostring(seat) else missing[#missing + 1] = seat .. ":" .. d.reasons[seat] end
     end
-    lines[#lines + 1] = ("hubDepart id=%d kind=%s door=%d map=%s initiator=%d state=%s ok=%s missing=%s gatherMs=%s why=%s"):format(d.id, d.kind,
+    lines[#lines + 1] = ("hubDepart id=%d kind=%s door=%d map=%s initiator=%d state=%s ok=%s missing=%s gatherMs=%s merge=%s used=%s room=%s ms=%s why=%s"):format(d.id, d.kind,
       d.door, d.map, d.initiator, d.state, #ok > 0 and table.concat(ok, ",") or "none", #missing > 0 and table.concat(missing, ",") or "none",
-      tostring(d.gatherMs or "none"), tostring(d.why or "none"):gsub("%s", "_"))
+      tostring(d.gatherMs or "none"), tostring(d.merge or "none"), tostring(d.used == true), tostring(d.room or "none"), tostring(d.ms or "none"),
+      tostring(d.why or "none"):gsub("%s", "_"))
   end
   return lines
 end

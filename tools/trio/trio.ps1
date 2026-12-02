@@ -1014,12 +1014,16 @@ function Invoke-TrioAction([string[]]$Words) {
             #   trio hub corrupt <1|2> <GameState path> <value>  the guest changes its local GameState in memory
             #                                                   (the sync check must find and repair it, D069-3)
             #   trio hub get <1|2> <GameState path>             reads the guest's local GameState value
+            #   trio hub goto <1|2> escape                      the guest's local hero to the departure door
+            #   trio hub depart <1|2>                           ... and its local use of the door (a departure request, H6)
             #   trio hub teleport <1|2> <x> <y>                 the guest's local hero (its position is local, D068)
             #   trio hub switch <1|2> <map>                     the guest's local retail hub door to <map>
-            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
-            if ($Words.Count -lt 4 -or $Words[2] -cnotin '1', '2') { throw $usage }
+            $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub goto <1|2> escape | hub depart <1|2> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
+            if ($Words.Count -lt 3 -or $Words[2] -cnotin '1', '2') { throw $usage }
             switch -CaseSensitive ($Words[1]) {
                 'corrupt' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z' -or $Words[4] -cnotmatch '\A(-?[0-9.]+|true|false|nil)\z') { throw $usage } }
+                'goto' { if ($Words.Count -ne 4 -or $Words[3] -cne 'escape') { throw $usage } }
+                'depart' { if ($Words.Count -ne 3) { throw $usage } }
                 'get' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z') { throw $usage } }
                 'teleport' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A-?[0-9.]+\z' -or $Words[4] -cnotmatch '\A-?[0-9.]+\z') { throw $usage } }
                 'switch' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
@@ -1027,7 +1031,7 @@ function Invoke-TrioAction([string[]]$Words) {
             }
             $profile = Get-TrioProfile (Get-TrioInfo) "guest$($Words[2])"
             $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-            [IO.File]::WriteAllText("$profile\hub-test.txt", "$id $($Words[1]) $(($Words | Select-Object -Skip 3) -join ' ')`n")
+            [IO.File]::WriteAllText("$profile\hub-test.txt", ("$id $($Words[1]) $(($Words | Select-Object -Skip 3) -join ' ')").TrimEnd() + "`n")
             $deadline = [DateTime]::UtcNow.AddSeconds(5)
             while ([DateTime]::UtcNow -lt $deadline) {
                 $reply = Read-DualText "$profile\hub-test-reply.txt"

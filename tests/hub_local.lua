@@ -616,6 +616,7 @@ end)
 test("departure: the authority gathers every online seat at the door (map, reach, not busy); an offline seat is not awaited", function()
   local g, game = authority()
   env.rom.game = g
+  env.config.hubDepartRun = false -- the gathering only (the run is the next test)
   g.hubRoom = g.HubRoomData.Hub_PreRun
   game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
   game:HubPosition(1, Messages.hubPos("Hub_PreRun", 100, 200, 0), 1)
@@ -641,6 +642,46 @@ test("departure: the authority gathers every online seat at the door (map, reach
   Session.release(game.session, 2, "closed", 5)
   game:HubDepart(1, Messages.hubDepart("escape", 391400, "Hub_PreRun", 100, 200, 250), 6)
   assert(line():match("state=gathered ok=1 missing=none"), line())
+  env.config.hubDepartRun = nil
+end)
+
+test("departure: gathered -> every seat's increments up (input held) -> the authority goes to the door's map and uses the stock door", function()
+  local g, game = authority()
+  env.rom.game = g
+  g.hubRoom = g.HubRoomData.Hub_Main -- the authority stays where the last sync point was (D068 rule 6)
+  game.OnlineSeats = function(self) return Session.onlineSeats(self.session) end
+  local calls = {}
+  g.thread = function(fn, ...) return fn(...) end
+  g.MapState = { ActiveObstacles = { [391697] = { OnUsedFunctionName = "DeathAreaSwitchRoom", OnUsedFunctionArgs = { Name = "Hub_PreRun" } } } }
+  g.DeathAreaSwitchRoom = function(door, args)
+    calls[#calls + 1] = "switch:" .. args.Name
+    g.hubRoom = g.HubRoomData[args.Name]
+    g.SessionState.MapLoads = g.SessionState.MapLoads + 1
+    g.MapState = { ActiveObstacles = { [391400] = { OnUsedFunctionName = "UseEscapeDoor", OnUsedFunctionArgs = { Door = true } } } }
+  end
+  g.UseEscapeDoor = function(door, args)
+    calls[#calls + 1] = "escape:" .. tostring(args.Door)
+    g.hubRoom = { Name = "F_Opening01" } -- StartOver: the new night's first room
+  end
+  game:HubPosition(1, Messages.hubPos("Hub_PreRun", 100, 200, 0), 1)
+  game:HubPosition(2, Messages.hubPos("Hub_PreRun", 120, 200, 0), 1)
+  eq(game:HubDepart(1, Messages.hubDepart("escape", 391400, "Hub_PreRun", 100, 200, 250), 1), "opened")
+  local st = game:HubLocalState()
+  eq(st.depart.state, "flush", "gathered: the increments go up first")
+  local reqs = {}
+  for seat = 1, 2 do for _, msg in ipairs(game:TakeSeatMessages(seat) or {}) do if msg.t == "hubMergeReq" then reqs[seat] = msg.id end end end
+  assert(reqs[1] and reqs[2], "both seats asked to send their increments and hold")
+  game:HubMergeReady(1, Messages.hubMergeReady(reqs[1], 0), 2)
+  eq(#calls, 0, "waits for every online seat")
+  game:HubMergeReady(2, Messages.hubMergeReady(reqs[2], 0), 2)
+  eq(table.concat(calls, ","), "switch:Hub_PreRun", "the authority goes to the door's map through the stock hub door")
+  for t = 3, 6 do game:HubStreamStep(1, 1, t, 0.05) end
+  eq(table.concat(calls, ","), "switch:Hub_PreRun,escape:true", "then uses the stock departure door once, with its args")
+  eq(game:HubMode(), nil, "the new night's room: local mode ends")
+  game:HubStreamStep(1, 1, 7, 0.05)
+  eq(st.depart.state, "done"); eq(st.depart.room, "F_Opening01")
+  local resumed = st.commits[1] and st.commits[1].kind == "resume" and st.commits[1].load == g.SessionState.MapLoads
+  eq(resumed == true, false, "the authority's own way to the door made no resume commit to the guests")
 end)
 
 -- ---- presence relay (H3, D073 display data) ---------------------------------------------

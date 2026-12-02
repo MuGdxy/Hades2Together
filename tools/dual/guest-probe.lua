@@ -336,6 +336,25 @@ do
       local p = g.GetLocation({ Id = hero.ObjectId })
       return reply((ok and "ok" or ("err " .. tostring(err))) .. (" x=%s y=%s"):format(tostring(p and p.X), tostring(p and p.Y)))
     end
+    -- <id> goto escape: this guest's local hero to the departure door (Teleport to it).
+    -- <id> depart: the same, then the door's own use as a Use press runs it
+    -- (OnUsedFunctionName UseEscapeDoor; the guest gate turns it into the
+    -- departure request in local mode, H6).
+    local verb = line:match("^%d+ (goto) escape$") or line:match("^%d+ (depart)$")
+    if verb then
+      local hero = g.CurrentRun and g.CurrentRun.Hero
+      local doorId, door
+      for objId, obj in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do
+        if obj.OnUsedFunctionName == "UseEscapeDoor" then doorId, door = objId, obj end
+      end
+      if not door then return reply("err no departure door on this map") end
+      if not hero or not hero.ObjectId then return reply("err no local hero") end
+      local ok, err = pcall(g.Teleport, { Id = hero.ObjectId, DestinationId = doorId })
+      if not ok then return reply("err teleport " .. tostring(err)) end
+      if verb == "goto" then return reply("ok door=" .. tostring(doorId)) end
+      local used, why = pcall(g.thread, g[door.OnUsedFunctionName], door, door.OnUsedFunctionArgs or {})
+      return reply((used and "ok" or ("err " .. tostring(why))) .. " door=" .. tostring(doorId))
+    end
     -- <id> switch <map>: the local retail hub door to that map (DeathAreaSwitchRoom), as a Use press would run it.
     local map = line:match("^%d+ switch ([%w_]+)$")
     if map then

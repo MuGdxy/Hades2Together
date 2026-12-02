@@ -341,6 +341,45 @@ Section 'h35' {
     Row 'H3.5a 汇合同步点' "两访客本地；席1 在 Hub_PreRun、席2 在 Hub_Main；分开时各自本地加世界可交换键 Resources.MixerShadow（世界库存，sum）：席1 +2、席2 +3（$($r1.reply)；$($r2.reply)）" 'trio hub switch 1 Hub_Main（席1 本地走进席2 所在的图）' ("权威 $merge；权威 MixerShadow $w0 -> $w；访客读回 $v1 / $v2；访客 $g1 / $g2；上行 $u1 / $u2；互相可见 drawn=$(Field $peers1 'drawn')/$(Field $peers2 'drawn')；席1 下一次检验世界一致") (@($ok) -notcontains $false)
 }
 
+# ---- H6: the departure sync point (docs/research/hub-local.md §4, §6 H6) ----
+function DepartLine() { return StatusLine 'server' 'status.txt' 'hubDepart ' }
+Section 'h6' {
+    Note "## H6 pre-state: both guests local in Hub_Main"
+    $null = Trio @('reset', 'new', 'Hub_Main', '--preset', 'P1-pre', '--night', 'F_Combat05')
+    $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
+    $null = WaitCheck 1 { param($c) $c.checks -ge 2 } 60
+    $null = WaitCheck 2 { param($c) $c.checks -ge 2 } 60
+
+    Note "## H6a seat 1 goes to Hub_PreRun and uses the departure door; seat 2 is still in Hub_Main"
+    $null = Trio @('hub', 'switch', '1', 'Hub_PreRun')
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $pos = ServerLine 'hubPositions'; if ($pos -cmatch '(\A| )1:Hub_PreRun:') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $d1 = Trio @('hub', 'depart', '1')
+    $until = [DateTime]::UtcNow.AddSeconds(20)
+    do { $dl = DepartLine; if ($dl -cmatch 'state=gathering' -and $dl -cmatch 'missing=2:map') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $l1, $l2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+    $ok = @((Check ($dl -cmatch 'state=gathering' -and $dl -cmatch 'initiator=1 ' -and $dl -cmatch 'ok=1 ' -and $dl -cmatch 'missing=2:map') "H6a gathering: seat 1 at the door, seat 2 on another map ($dl)"),
+        (Check ($l1.mode -ceq 'local' -and $l2.mode -ceq 'local') "H6a both guests still in local mode (G1 $($l1.mode), G2 $($l2.mode))"))
+    Row 'H6a 出发：集合' "两访客本地 Hub_Main；席1 换到 Hub_PreRun（trio hub switch 1 Hub_PreRun）" "席1 本地用出发门（trio hub depart 1：原版 UseEscapeDoor 被本地门禁转为出发请求）（$($d1.reply)）" ("权威 $dl；两访客仍是本地模式") (@($ok) -notcontains $false)
+
+    Note "## H6b seat 2 comes to the door: gathered -> increments up -> the authority departs -> the new night"
+    $null = Trio @('hub', 'switch', '2', 'Hub_PreRun')
+    $until = [DateTime]::UtcNow.AddSeconds(30)
+    do { $pos = ServerLine 'hubPositions'; if ($pos -cmatch '(\A| )2:Hub_PreRun:') { break }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $until)
+    $g2 = Trio @('hub', 'goto', '2', 'escape')
+    $until = [DateTime]::UtcNow.AddSeconds(60)
+    do { $dl = DepartLine; if ($dl -cmatch 'state=(done|failed|cancelled)') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $until)
+    $room = Field $dl 'room'
+    $w = Trio @('wait', "guests=$room", '--timeout', '60') -Soft
+    $l1, $l2 = (GuestLocal 'guest1'), (GuestLocal 'guest2')
+    $mergeLine = @((ProfileFile 'server' 'status.txt') -split "`r?`n" | Where-Object { $_.StartsWith('hubMerge ', [StringComparison]::Ordinal) })[-1]
+    $ok = @((Check ($dl -cmatch 'state=done' -and $dl -cmatch 'used=true' -and $room -and $room -cnotmatch '\AHub_') "H6b the authority used the departure door and is in the new night's room ($dl)"),
+        (Check ($mergeLine -cmatch 'seats=1,2 ' -and $mergeLine -cmatch 'state=done') "H6b both seats' increments went up first ($mergeLine)"),
+        (Check ($l1.mode -ceq 'view' -and $l2.mode -ceq 'view' -and $l1.gateMode -ceq 'view' -and $l2.gateMode -ceq 'view') "H6b both guests back in puppet mode, gate default deny (G1 $(LocalText $l1); G2 $(LocalText $l2))"),
+        (Check ($w -and $w.met) "H6b both guests follow the new night's room $room ($($w.value))"))
+    Row 'H6b 出发：执行' 'H6a 的后态（集合中，席2 在 Hub_Main）' "席2 本地换到 Hub_PreRun 并到门旁（trio hub switch 2 Hub_PreRun；trio hub goto 2 escape）（$($g2.reply)）" ("权威 $dl；$mergeLine；访客跟随 $($w.value)；G1 $(LocalText $l1)；G2 $(LocalText $l2)") (@($ok) -notcontains $false)
+}
+
 # ---- H3: presence relay (docs/research/hub-local.md §3, §6 H3; D073 display data) ----
 Section 'h3' {
     Note "## H3 pre-state: both guests local in Hub_Main"
