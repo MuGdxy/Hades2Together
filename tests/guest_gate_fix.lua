@@ -112,13 +112,15 @@ test("follow builds a minimal room: no CreateRoom, no RNG, no run counter", func
   g.StartRoom(g.CurrentRun, room)
   eq(Gate.follow(state, g, "F_Combat01"), "already")
   eq(g.calls.LoadMap, 1)
-  -- A hub map has no RoomData: the minimal room comes from HubRoomData.
-  eq(Gate.follow(state, g, "Hub_Main"), "loading")
-  eq(g.CurrentRun.CurrentRoom.Name, "Hub_Main")
+  -- A hub map is never followed as a puppet room (D068: the Crossroads runs in
+  -- local mode, client/hub_local.lua); a minimal room with a hub name stops the
+  -- game thread in the retail DoPatches (PatchLogic.lua:738, hub live run 3).
+  eq(Gate.follow(state, g, "Hub_Main"), "hub map")
+  eq(g.CurrentRun.CurrentRoom.Name, "F_Combat01", "the room record is untouched")
   eq(Gate.follow(state, g, "Nowhere"), "cannot follow to Nowhere")
   -- Any other LoadMap is refused and counted.
   g.LoadMap({ Name = "Hub_PreRun" })
-  eq(g.calls.LoadMap, 2)
+  eq(g.calls.LoadMap, 1, "only the F_Combat01 follow reached the stock LoadMap")
   eq(state.rejected.LoadMap, 1)
 end)
 

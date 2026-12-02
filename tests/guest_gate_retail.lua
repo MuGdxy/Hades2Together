@@ -242,7 +242,9 @@ do
   -- Any other entry into a retail original lands in body.
   hook(body, watched, { LoadMap = true, RunEventsGeneric = true, UpdateTimers = true })
   session(g, function(name)
-    check("follow " .. name, "loading", Gate.follow(state, g, name))
+    -- A hub map is not followed as a puppet room (D068 local mode; PatchLogic.lua:738,
+    -- hub live run 3): the session still drives the hub load path below by OnAnyLoad.
+    check("follow " .. name, g.HubRoomData[name] and "hub map" or "loading", Gate.follow(state, g, name))
   end)
   debug.sethook()
   local after = snapshot(g)
@@ -276,8 +278,9 @@ do
   check("SetRichPresence refused", 1, state.rejected.SetRichPresence)
   check("AchievementsUnlocked untouched", nil, next(g.GameState.AchievementsUnlocked))
   -- Map changes.
-  check("engine map loads = follows", 2, engine.LoadMapInternal)
-  check("last engine map load is the followed hub", "Hub_Main", engine.lastMap)
+  check("engine map loads = follows (the hub map refused)", 1, engine.LoadMapInternal)
+  check("last engine map load is the followed room", "F_Combat01", engine.lastMap)
+  check("hub map follow refused and counted", 1, state.hubRefused)
   check("non-follow LoadMap refused", 1, state.rejected.LoadMap)
   check("DeathAreaSwitchRoom refused", 1, state.rejected.DeathAreaSwitchRoom)
   -- Interaction and health.

@@ -13,6 +13,10 @@
 -- * Pause: while the authority has the seat down (hud hp <= 0), blocks the
 --   seat's input (hud.blk: a dialogue, a presentation) or a local menu is open, local control is blocked (stock AddInputBlock) and the hero is put
 --   on the authority position of every new snapshot; released when both end.
+-- * Time scale (bossmp M4): the local hero runs at the authority's world
+--   time scale for the seats' units (snap2 room.tm: Chronos' time slow, a
+--   simulation slow-down; 1 without it), set on the stock unit with the
+--   engine's ElapsedTimeMultiplier as retail does for HeroTeam.
 -- * HUD: the local hero's Health/MaxHealth/Mana/MaxMana show hud[seat].
 -- * CLI (test package, test/own_input.lua): a script of input segments; the
 --   same sample is submitted to the local stock pad sampler
@@ -337,6 +341,27 @@ local function block(own, g, on)
   if on then own.paused = own.paused + 1 end
 end
 
+-- The time scale of the newest snapshot (room.tm, 1 without), pure.
+function Own.timeScale(snap)
+  local room = type(snap) == "table" and snap.room or nil
+  local tm = type(room) == "table" and tonumber(room.tm) or nil
+  if tm and tm == tm and tm >= 0 and tm < 1 then return tm end
+  return 1
+end
+
+-- Puts the local hero at the snapshot's time scale when it (or the hero) changed.
+local function applyTimeScale(own, g, heroId, snap)
+  local tm = Own.timeScale(snap)
+  if own.timeScaleValue == tm and own.timeScaleHero == heroId then return end
+  if type(g.SetThingProperty) ~= "function" then return end
+  local ok = pcall(g.SetThingProperty, { Property = "ElapsedTimeMultiplier", Value = tm, ValueChangeType = "Absolute",
+    DataValue = false, DestinationId = heroId })
+  if ok then
+    own.timeScaleValue, own.timeScaleHero = tm, heroId
+    own.timeScaleApplied = (own.timeScaleApplied or 0) + 1
+  end
+end
+
 -- HUD: hands hud[seat] to the writer (Game:ApplyOwnHud), which shows it on
 -- the local hero and returns the local readback and the number of writes.
 function Own.applyHud(own, hud, writer)
@@ -350,8 +375,8 @@ end
 
 -- Per draw frame after View.update. snap is the newest whole snapshot of the
 -- current room (nil while none), heroId the local hero, hudWriter the HUD
--- writer (Game:ApplyOwnHud). g gives only GetLocation, Teleport and the input
--- block functions.
+-- writer (Game:ApplyOwnHud). g gives only GetLocation, Teleport, the input
+-- block functions and SetThingProperty (the time scale).
 function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
   local dt = own.lastFrame and math.max(0, now - own.lastFrame) or 0
   own.lastFrame = now
@@ -382,6 +407,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
   end
   if snap and snap ~= own.snap then
     own.snap = snap
+    applyTimeScale(own, g, heroId, snap)
     local ent, hud, ack = Own.authority(snap, seat)
     own.snapsSeen = own.snapsSeen + 1
     Own.authActions(own, ent)
@@ -493,6 +519,7 @@ function Own.lines(own, now, lines)
     Own.actionPresence(own.localFires, own.authFires), actions, own.snapsSeen,
     pad and pad.taps or 0, pad and pad.expanded or 0, pad and pad.waits or 0,
     #unsupported > 0 and table.concat(unsupported, ",") or "none")
+  lines[#lines + 1] = ("ownTimeScale value=%s applied=%d"):format(tostring(own.timeScaleValue or 1), own.timeScaleApplied or 0)
 end
 
 return Own

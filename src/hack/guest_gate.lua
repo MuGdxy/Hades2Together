@@ -166,6 +166,66 @@ Gate.INTERACT = {
   "CheckAutoSprint", -- WeaponLogic.lua:118 GameState.SprintAutoHoldDetected, SetConfigOption
 }
 
+-- The Crossroads local mode (D068, docs/research/hub-local.md §2.4, §5.1):
+-- the guest runs its own Crossroads with the retail scripts. Every target
+-- passes to retail except these, which stay refused (or routed) as in puppet
+-- mode: zero persistence and zero platform calls (D040 invariants 1 and 2),
+-- the runtime-only SetConfigOption filter, and the sync points (D068: they
+-- run on the authority; the departure doors become a sync request in H6).
+Gate.SYNC_ENTRIES = { "UseEscapeDoor", "UseDreamRunDoor" }
+-- Main story lines (D066) are the team's: in local mode the seat's retail
+-- choice of them becomes a sync request (hub H7, §4) instead of a local play.
+local Mainline = import("gameplay/mainline_choices.lua")
+function Gate.localMainline(state, textLines)
+  local name = type(textLines) == "table" and textLines.Name or nil
+  if type(name) ~= "string" then return false end
+  if type(state.isMainlineTest) == "function" then
+    local marked = state.isMainlineTest(name)
+    if marked ~= nil then return marked end
+  end
+  return Mainline.dialogues[name] == true or Mainline.gifts[name] ~= nil
+end
+
+-- Main story gift tiers (perseat team_gift: the gate tiers and the tiers before them).
+local mainlineGift = {}
+for tier, before in pairs(Mainline.gifts or {}) do
+  mainlineGift[tier] = true
+  for _, earlier in ipairs(before) do mainlineGift[earlier] = true end
+end
+function Gate.localMainlineGift(state, textLines)
+  local name = type(textLines) == "table" and textLines.Name or nil
+  if type(name) ~= "string" then return false end
+  if type(state.isMainlineTest) == "function" then
+    local marked = state.isMainlineTest(name)
+    if marked ~= nil then return marked end
+  end
+  return mainlineGift[name] == true
+end
+
+function Gate.talkSync(state, g, source, textLines)
+  state.talkSync = state.talkSync or { sent = 0, failed = 0 }
+  local c = state.talkSync
+  local send = state.hubTalk
+  local npc = type(source) == "table" and source.Name or nil
+  if type(send) ~= "function" or type(npc) ~= "string" then c.failed, c.last = c.failed + 1, "no client or npc"; return nil end
+  local ok, why = send(npc, textLines.Name)
+  if ok then c.sent, c.last = c.sent + 1, npc .. ":" .. textLines.Name else c.failed, c.last = c.failed + 1, tostring(why) end
+  return nil
+end
+
+-- World write requests (hub H5, §1.3 (a)): retail's data part runs on the
+-- authority; in local mode the use becomes a claim (route below).
+Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed", "HandleGhostAdminPurchase" }
+-- Hooked for the local mode's sync checks only (main story gift tiers, H7);
+-- any other call of them passes to retail in local mode.
+Gate.LOCAL_SYNC_HOOKS = { "GiveGift" }
+function Gate.localKept(name)
+  for _, list in ipairs({ Gate.PERSIST, Gate.PLATFORM, Gate.SYNC_ENTRIES, Gate.LOCAL_CLAIMS }) do
+    for _, kept in ipairs(list) do if kept == name then return true end end
+  end
+  return false
+end
+
 -- Routed entries: replaced by a guest version (see route below).
 Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition", "RunEventsGeneric",
   "SetupObstacle", "LoadMap", "SetConfigOption", "SpawnObstacle", "SpawnUnit" }
@@ -174,7 +234,8 @@ function Gate.new()
   return { installed = false, hooks = Hooks.new(), rejected = {}, seq = 0,
     startRoom = 0, failures = {}, log = {}, follows = 0, refusedLoads = {},
     config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {},
-    startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0 }
+    startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0,
+    mode = "view", modes = { ["local"] = 0, view = 0 }, localPassed = 0 }
 end
 
 -- A state made by an earlier release (hot reload) lacks the newer fields:
@@ -360,6 +421,23 @@ end
 local function original(state, g, name)
   return Hooks.original(state.hooks, g, name)
 end
+Gate.original = original
+
+-- Puppet mode ("view", default deny) or the Crossroads local mode ("local",
+-- Gate.localKept). Entering local mode gives the session back the spawn and
+-- hero-death flags the guest guard set (the retail Crossroads runs its own
+-- NPCs and spawns); the next puppet room sets them again (heroGuard).
+function Gate.setMode(state, g, mode)
+  Gate.migrate(state)
+  if state.mode == mode then return end
+  state.mode = mode
+  state.modes[mode] = (state.modes[mode] or 0) + 1
+  event(state, "mode " .. mode)
+  local saved = state.sessionSaved
+  if mode == "local" and saved and saved.table == g.SessionState then
+    for _, flag in ipairs(SESSION_FLAGS) do g.SessionState[flag] = saved[flag] end
+  end
+end
 
 
 local function hubRecord(g, source)
@@ -433,6 +511,99 @@ end
 function route.SetupObstacle(state, g, obstacle)
   count(state, "SetupObstacle")
   obstacleLook(state, g, obstacle)
+end
+
+-- The departure doors (D068 sync point, hub H6). In local mode the guest's
+-- own Crossroads reaches them; the stock function (StartOver, a new night)
+-- runs on the authority only, so the use becomes a departure request through
+-- state.hubDepart (Client:sendLocal). Elsewhere they stay refused.
+Gate.DEPART_REACH = 200
+function Gate.departFromDoor(state, g, usee, kind)
+  state.depart = state.depart or { uses = 0, sent = 0, failed = 0 }
+  local counts = state.depart
+  counts.uses = counts.uses + 1
+  local send, id = state.hubDepart, type(usee) == "table" and usee.ObjectId or nil
+  local map = type(g.CurrentHubRoom) == "table" and g.CurrentHubRoom.Name or nil
+  local p = id and type(g.GetLocation) == "function" and g.GetLocation({ Id = id }) or nil
+  local x, y = p and (p.X or p.x), p and (p.Y or p.y)
+  if state.mode ~= "local" or type(send) ~= "function" or not id or not map or type(x) ~= "number" or type(y) ~= "number" then
+    counts.failed, counts.last = counts.failed + 1, state.mode ~= "local" and "not local" or (type(send) ~= "function" and "no client" or "no door")
+    return nil, counts.last
+  end
+  local reach = type(usee.InteractDistance) == "number" and usee.InteractDistance or Gate.DEPART_REACH
+  local ok, why = send(kind, id, map, x, y, reach)
+  if ok then counts.sent, counts.last = counts.sent + 1, ("%s door=%d map=%s"):format(kind, id, map)
+  else counts.failed, counts.last = counts.failed + 1, tostring(why) end
+  return ok, why
+end
+
+function route.UseEscapeDoor(state, g, usee)
+  count(state, "UseEscapeDoor")
+  return Gate.departFromDoor(state, g, usee, "escape")
+end
+
+function route.UseDreamRunDoor(state, g, usee)
+  count(state, "UseDreamRunDoor")
+  return Gate.departFromDoor(state, g, usee, "dream")
+end
+
+-- A garden plot use (GardenLogic.lua:15). In local mode: a plot ready for
+-- harvest becomes a harvest claim (retail's press debounce CheckCooldown
+-- first, as retail does); planting stays refused until its claim exists
+-- (counted); any other plot state does nothing in retail either. Puppet mode:
+-- refused (D040).
+function route.UseGardenPlot(state, g, plot, args, user)
+  count(state, "UseGardenPlot")
+  state.claimsFromUse = state.claimsFromUse or { harvest = 0, refused = 0 }
+  local c = state.claimsFromUse
+  if state.mode ~= "local" or type(plot) ~= "table" then c.refused = c.refused + 1; return nil end
+  -- An empty plot: retail opens the inventory screen (local UI); the seed
+  -- chosen there becomes a plant claim (route.GardenPlantSeed).
+  if plot.SeedName == nil then return original(state, g, "UseGardenPlot")(plot, args, user) end
+  if not plot.ReadyForHarvest then return nil end
+  if type(g.CheckCooldown) == "function" and not g.CheckCooldown("UsedGardenPlot", 0.75) then return nil end
+  local send = state.hubClaim
+  if type(send) ~= "function" or type(plot.ObjectId) ~= "number" then c.refused, c.last = c.refused + 1, "no client"; return nil end
+  local ok, why = send("harvest", plot.ObjectId)
+  if ok then c.harvest, c.last = c.harvest + 1, "harvest plot=" .. plot.ObjectId else c.refused, c.last = c.refused + 1, tostring(why) end
+  return nil
+end
+
+-- The seed chosen on the local inventory screen (GardenLogic.lua:74
+-- GardenPlantSeed: plot writes, seed spent). In local mode it becomes a plant
+-- claim; the local screen closes as retail would (local UI); the plot and the
+-- wallet come with the answer's commit. Puppet mode: refused (D040).
+function route.GardenPlantSeed(state, g, screen, button, args)
+  count(state, "GardenPlantSeed")
+  state.claimsFromUse = state.claimsFromUse or { harvest = 0, refused = 0 }
+  local c = state.claimsFromUse
+  local plot = type(screen) == "table" and type(screen.Args) == "table" and screen.Args.PlantTarget or nil
+  local seed = type(button) == "table" and type(button.ResourceData) == "table" and button.ResourceData.Name or nil
+  if state.mode ~= "local" or type(plot) ~= "table" or type(seed) ~= "string" then c.refused = c.refused + 1; return nil end
+  local send = state.hubClaim
+  if type(send) ~= "function" or type(plot.ObjectId) ~= "number" then c.refused, c.last = c.refused + 1, "no client"; return nil end
+  local ok, why = send("plant", plot.ObjectId, seed, type(args) == "table" and args.MultiPlant == true or nil)
+  if ok then c.plant, c.last = (c.plant or 0) + 1, "plant plot=" .. plot.ObjectId .. " seed=" .. seed
+  else c.refused, c.last = c.refused + 1, tostring(why) end
+  if type(g.CloseInventoryScreen) == "function" then pcall(g.CloseInventoryScreen, screen, button) end
+  return nil
+end
+
+-- A cauldron purchase on the local screen (retail HandleGhostAdminPurchase,
+-- GhostAdminLogic.lua): a world purchase is the team's (perseat D061-6, hub
+-- H7): in local mode it becomes a purchase start; every online seat
+-- confirms and pays its own price on the authority. Puppet mode: refused.
+function route.HandleGhostAdminPurchase(state, g, screen, button)
+  count(state, "HandleGhostAdminPurchase")
+  state.buys = state.buys or { sent = 0, refused = 0 }
+  local c = state.buys
+  local item = type(button) == "table" and type(button.Data) == "table" and button.Data.Name or nil
+  if state.mode ~= "local" or type(item) ~= "string" then c.refused = c.refused + 1; return nil end
+  local send = state.hubBuy
+  if type(send) ~= "function" then c.refused, c.last = c.refused + 1, "no client"; return nil end
+  local ok, why = send("start", item)
+  if ok then c.sent, c.last = c.sent + 1, "start " .. item else c.refused, c.last = c.refused + 1, tostring(why) end
+  return nil
 end
 
 -- SetConfigOption: only Gate.CONFIG_RUNTIME names reach the engine.
@@ -576,6 +747,35 @@ local function hookFor(state, g, name)
       if type(args) == "table" and (name == "SpawnObstacle" or name == "SpawnUnit") then args.H2TView = nil end
       return nextFn(...)
     end
+    -- A main story gift tier is the team's (retail GiveGift(target, resource, amount, lines)).
+    if state.mode == "local" and name == "GiveGift" then
+      local target, resource, amount, textLines = ...
+      if Gate.localMainlineGift(state, textLines) then
+        count(state, "GiveGift")
+        state.giftSync = state.giftSync or { sent = 0, failed = 0 }
+        local c, send = state.giftSync, state.hubGift
+        if type(send) == "function" and type(target) == "table" and type(target.Name) == "string" and type(resource) == "string" then
+          local ok, why = send(target.Name, resource, tonumber(amount) or 1, textLines.Name)
+          if ok then c.sent, c.last = c.sent + 1, target.Name .. ":" .. textLines.Name else c.failed, c.last = c.failed + 1, tostring(why) end
+        else
+          c.failed, c.last = c.failed + 1, "no client or target"
+        end
+        return nil
+      end
+    end
+    if state.mode == "local" and name == "PlayTextLines" then
+      local source, textLines = ...
+      if Gate.localMainline(state, textLines) then
+        count(state, "PlayTextLines")
+        return Gate.talkSync(state, g, source, textLines)
+      end
+    end
+    if state.mode == "local" and not Gate.localKept(name) and name ~= "SetConfigOption" then
+      local args = ...
+      if type(args) == "table" and (name == "SpawnObstacle" or name == "SpawnUnit") then args.H2TView = nil end
+      state.localPassed = (state.localPassed or 0) + 1
+      return nextFn(...)
+    end
     -- D075: this seat's private dialogue task (client/talk_local.lua) runs the stock narrative.
     if narrative and state.talkTask ~= nil and coroutine.running() == state.talkTask then
       state.talkAllowed = state.talkAllowed or {}
@@ -592,7 +792,7 @@ end
 local function targets()
   local names, seen = {}, {}
   for _, list in ipairs({ Gate.ROUTED, Gate.REJECT, Gate.LOAD_REJECT, Gate.PLATFORM, Gate.INTERACT, Gate.PERSIST,
-    Gate.LOCAL_SPAWN }) do
+    Gate.LOCAL_SPAWN, Gate.SYNC_ENTRIES, Gate.LOCAL_CLAIMS, Gate.LOCAL_SYNC_HOOKS }) do
     for _, name in ipairs(list) do
       if not seen[name] then names[#names + 1], seen[name] = name, true end
     end
@@ -671,6 +871,15 @@ end
 function Gate.follow(state, g, name, now)
   if state.following then return "loading" end
   if not state.installed then return "gate off" end
+  -- A hub map is never followed as a puppet room (D068: the Crossroads runs in
+  -- local mode, client/hub_local.lua). The minimal room record would become
+  -- CurrentRun.CurrentRoom with a hub name, and the retail DoPatches of the
+  -- load indexes RoomData[CurrentRoom.Name] (PatchLogic.lua:738): a script
+  -- error that stops the game thread (live run 3 of the hub task).
+  if type(g.HubRoomData) == "table" and g.HubRoomData[name] ~= nil then
+    state.hubRefused = (state.hubRefused or 0) + 1
+    return "hub map"
+  end
   Gate.migrate(state) -- a state from an earlier release (hot reload)
   local run = g.CurrentRun
   -- Already there: the record of this gate's own follow, not yet bound to an

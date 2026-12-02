@@ -237,8 +237,10 @@ function Test-TrioCondition($Info, [string]$Kind, $Arg, $Start) {
         }
         'guests' {
             $facts = @($script:TrioGuests | ForEach-Object { Get-TrioGuestFacts $Info $_ })
-            $on = @($facts | Where-Object { $_.localRoom -ceq $Arg -and $_.viewRoom -ceq $Arg -and $_.alignedInst -and $_.alignedInst -ceq $_.viewInst }).Count
-            return @(($on -eq $facts.Count), (($facts | ForEach-Object { "local=$($_.localRoom) view=$($_.viewRoom) inst=$($_.viewInst)/$($_.alignedInst)" }) -join '; '))
+            # A guest in the Crossroads local mode (D068) is on the map its own hub load reached.
+            $on = @($facts | Where-Object { ($_.localRoom -ceq $Arg -and $_.viewRoom -ceq $Arg -and $_.alignedInst -and $_.alignedInst -ceq $_.viewInst) -or
+                ($_.hubMode -ceq 'local' -and $_.hubLocalMap -ceq $Arg) }).Count
+            return @(($on -eq $facts.Count), (($facts | ForEach-Object { "local=$($_.localRoom) view=$($_.viewRoom) inst=$($_.viewInst)/$($_.alignedInst) hub=$($_.hubMode):$($_.hubLocalMap)" }) -join '; '))
         }
     }
     return Test-TrioServerCondition $Info $Kind $Arg $Start

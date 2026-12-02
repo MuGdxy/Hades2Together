@@ -9,7 +9,7 @@
 | 包 | 内容 | 谁装 |
 | --- | --- | --- |
 | 发行包 `src/` | 下表各模块 | 玩家（Thunderstore） |
-| 测试包 `tools/testpkg/*.lua` → 插件内 `test/*.lua` | `test/authority.lua`：`env kill-all`（原版 Kill 清场）、`enter F_Test|F_Combat01`（无 run 直接进图）及其状态行；`test/own_input.lua`：访客 `own-input.txt` CLI 脚本输入（`trio input`）；`test/npc.lua`：对话前态 `npc queue|spawn|bring|list`（`docs/dialogue.md`）；`test/init.lua` 把它们装到候选模块上 | `tools/dual/plugin.ps1`（dual/trio 的 prepare 与 reload），同时写 `config.testPackage = true`、`config.diagnostics = true` |
+| 测试包 `tools/testpkg/*.lua` → 插件内 `test/*.lua` | `test/authority.lua`：`env kill-all`（原版 Kill 清场）、`enter F_Test|F_Combat01`（无 run 直接进图）及其状态行；`test/own_input.lua`：访客 `own-input.txt` CLI 脚本输入（`trio input`）；`test/npc.lua`：对话前态 `npc queue|spawn|bring|list`（`docs/dialogue.md`）；`test/bossmp.lua`：`aggro force`、`effect`、`bossmp status|heroteam|notify`（`docs/seat-context.md` §15）；`test/init.lua` 把它们装到候选模块上 | `tools/dual/plugin.ps1`（dual/trio 的 prepare 与 reload），同时写 `config.testPackage = true`、`config.diagnostics = true` |
 | 测试探针 | `tools/dual/authority-probe.lua`、`guest-probe.lua`、`tools/trace/view-probe.lua` 插在暂存副本的 `server.lua`/`play.lua` 末尾；`dual_god.lua`、`dual_hits.lua`、`dual_reset.lua`、`dual_seatctx.lua`、`dual_aim.lua`、`tools/milestone/*` | 同上 |
 | 离线测试辅助 | `tests/lib/loopback.lua`、`tests/lib/transport.lua` | 只在 `tests/` 里 |
 
@@ -52,11 +52,18 @@
 | `src/hack/input_route.lua` | 两边 | 本机设备采样、每席一条输入路由（`InputChannel`：原版单位那一席进 `host_input.lua`，其他席进 `guest_input.lua`）、回执、`Use`→`SeatUse`、`PadOwner`、D044 控制模式。 |
 | `src/hack/reward.lua` | 权威 | 奖励 CLI 后端（D037）、每席祝福选择与认领（同一路径）、`SeatUse`、原版奖励观察与 `UseLoot` 钩子。 |
 | `src/hack/exit_door.lua` | 权威 | 跨图投票接线（任何席的 CLI、门的使用者）与权威窗口提示（只显示）。 |
+| `src/hack/hub_mode.lua` | 权威 | 十字路口本地模式（D068，`docs/research/hub-local.md`）：Hub 里给每席发一次要装入的状态（死亡回营时取原版 `StartDeathLoop` 之前的状态），snap2 标 `room.mode = "local"`。 |
+| `src/client/hub_local.lua` | 访客 | 十字路口本地模式：收持续串流（D074），提交标记到达后在内存里装入并按原版 Hub 加载路径载自己的图；固定帧检验（D069-3）前先把本席个人增量经上行发出、等回执；位置中转与他席木偶（H3）；房间不再是本地模式时回木偶模式。 |
+| `src/gameplay/world_merge.lua` | 两端 | 可交换世界键（D070 第 2 类：sum/max/union/once，按 perseat 分区表的合并算子；GameState 与本夜 CurrentRun 两个根，CurrentRoom 下的嵌套键不算）的快照、增量算子操作（add/max/union/once）与按算子归约；排他世界键不走这里（申请，D069-2）。纯数据。 |
+| `src/hack/hub_claim.lua` | 权威 | 十字路口的世界申请（H5，hub-local §1.3 (a)）：按到达顺序逐个服务，原版判定后在申请席上下文里跑原版函数，申请席收世界 + 个人重装、他席收世界重装，回 `hubClaimResult`；被拒回原因。种类表 `KINDS`（现有 `harvest`）。状态行 `hubClaim served= denied= failed= queued= last=`。 |
+| `src/hack/seat_uplink.lua` | 权威 | 每席个人增量的唯一接收端（H4、D075 共用）：按席版本收 `seatDelta` 分片与 `seatCommit`，组装、摘要校验、逐路径只收个人分区（世界路径拒收计数），经 perseat 的 `Game:SeatPersonalApply` 写入，回 `seatAck`（重发时给出权威版本）；每席发件箱 `SeatSend`/`TakeSeatMessages`。状态行 `seatUplink seat=`。 |
+| `src/client/seat_uplink.lua` | 访客 | 本席个人增量的唯一发送端：私聊记录（`client/talk_local.lua`）与十字路口本地游玩（`client/hub_local.lua`）共用一个版本计数；一次只有一个版本在途，重发回执时在权威版本上重建同一组增量（同一基版本只重建一次）。视图状态行 `seatUplink v=`。 |
 | `src/hack/dialogue.lua` | 权威 | 对话（D056/D057）：原版 `PlayTextLines`/`DisplayTextLine`/`AutoAdvanceNarration` 的钩子（注册表 owner `talk`）、发起者推进与投票交付、席位对 NPC 的 Use（`UseNpc`，由 `SeatUse` 调用）、snap2 `room.dlg`、对话中输入阻断。 |
 | `src/hack/room_sync_hook.lua` | 权威 | 在原版 StartRoom 里按屏障等待。 |
 | `src/hack/seat_context_game.lua` | 权威 | 原版包装注册表的登记（`InstallHooks`）、席位访问器（`StockHero`、`Representative`、`SeatOfHero`）、存档守卫、席位上下文（D047，`seat_context.lua`）的 Game 方法，及它让位的旧补丁（`seat_scope.lua`、`guest_splash.lua`，P6 删除）。 |
 | `src/hack/seat_down.lua` | 权威 | 倒地与一夜结束（D026、D061-3、D080，规则在 `down.lua`，`docs/seat-context.md` §14）的注册表钩子与 `HeroStands`、`SeatIsDown`、`DownSeats`、`DownLine`。 |
 | `src/hack/shot_guard.lua` | 全部 | D040 截图守卫：插件首次加载时经加载器 `rom.memory` 字节补丁让 `App::RequestScreenshot` 直接返回（核对钉死的 Steam v1.143476 字节），引擎不再把报错截图写进真实 Saved Games；补丁对象由 `reload.lua` 持有（`docs/trio.md`“真实 Saved Games 守卫”）。 |
+| `src/hack/seat_world.lua` | 权威 | 世界事件作用于全员（D081，`docs/seat-context.md` §15）：全员入口内对上下文英雄的原语按席扇出（M5）、世界任务的距离通知改为任一席/全员（M3）、世界时间倍率给其他席单位并进 snap2 `room.tm`（M4）；注册表 owner `seatWorld`。 |
 | `src/hack/hooks.lua` | 两边 | 原版函数包装注册表（审计 A X5）：每个原版全局一层、按优先级有序、可卸载、热更整体重建（`docs/seat-context.md` §10.2）。 |
 | `src/hack/game_util.lua` | 游戏进程 | 各部分共用的小工具。 |
 | `src/client/local_seat.lua` | 访客 | 本地英雄：本席手柄采样器、位置与朝向、本席 HUD。 |

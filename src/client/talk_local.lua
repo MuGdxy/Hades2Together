@@ -16,20 +16,27 @@
 -- gameplay/talk_lines.lua) and the authority runs it. menu functions (a field
 -- NPC's choice screen) are refused and counted (next stage).
 -- At the end the seat's personal state change (perseat
--- gameplay/seat_state.lua: extract before and after, diff, chunk) goes up as
--- seatDelta parts and a seatCommit, then talkDone with the version. The
--- authority answers seatAck (resend: build again on its version).
+-- gameplay/seat_state.lua: extract before and after, diff) goes up through
+-- the seat's one uplink (client/seat_uplink.lua: seatDelta parts and a
+-- seatCommit, seatAck back), then talkDone with the version.
 
 local SeatState = import("gameplay/seat_state.lua")
 local Effects = import("gameplay/talk_effects.lua")
 local TalkLines = import("gameplay/talk_lines.lua")
 local Hooks = import("hack/hooks.lua")
 local Messages = import("protocol/messages.lua")
+local SeatUplink = import("client/seat_uplink.lua")
 
-local TalkLocal = { MAX_BYTES = 4096 }
+local TalkLocal = {}
 
-function TalkLocal.new()
-  return { queue = {}, current = nil, last = nil, v = 0, counts = {}, hooks = nil, wrapped = false }
+-- uplink: the seat's one uplink (the view's, shared with the Crossroads local play).
+function TalkLocal.new(uplink)
+  return { queue = {}, current = nil, last = nil, counts = {}, hooks = nil, wrapped = false, uplink = uplink }
+end
+
+local function uplinkOf(st)
+  st.uplink = st.uplink or SeatUplink.new()
+  return st.uplink
 end
 
 local function bump(st, key)
@@ -44,14 +51,8 @@ function TalkLocal.receive(st, msg)
     return true
   end
   if msg.t == "seatAck" then
-    st.acked = msg.v
-    if msg.resend then
-      bump(st, "resend")
-      st.resendFrom = msg.v
-    elseif msg.v > st.v then
-      st.v = msg.v
-    end
-    return true
+    if msg.resend then bump(st, "resend") end
+    return SeatUplink.receive(uplinkOf(st), msg)
   end
   return false
 end
@@ -131,15 +132,9 @@ local function unwrap(st, g)
   st.wrappedNames, st.wrapped = nil, false
 end
 
--- The records this dialogue left, sent as one version on top of st.v.
+-- The records this dialogue left, sent as the seat's next version.
 local function sendRecords(st, call, send)
-  local base = st.v
-  local v = base + 1
-  for _, part in ipairs(SeatState.chunk(call.ops, { version = v, base = base, maxBytes = TalkLocal.MAX_BYTES })) do
-    send(Messages.seatDelta(part.v, part.base, part.i, part.n, part.ops))
-  end
-  send(Messages.seatCommit(v, base, SeatState.digest(call.ops)))
-  call.v = v
+  call.v = SeatUplink.send(uplinkOf(st), call.ops, send, "talk")
   bump(st, "commits")
 end
 
@@ -203,20 +198,20 @@ function TalkLocal.frame(st, g, send, Gate, gate, puppets)
     bump(st, "mapEnded")
     TalkLocal.closeScreen(st, g)
   end
-  if st.resendFrom and st.last and st.last.ops and #st.last.ops > 0 and st.last.state == "sent" then
-    st.v = st.resendFrom
-    st.resendFrom = nil
-    sendRecords(st, st.last, send)
+  local up = uplinkOf(st)
+  if up.resendFrom and up.inflight and up.inflight.owner == "talk" and st.last and st.last.state == "sent" then
+    st.last.v = SeatUplink.resend(up, send)
     send(Messages.talkDone(st.last.id, st.last.v, true))
   end
   local call = st.current
-  if call and call.state == "ended" then
+  -- The records wait for the seat's version in flight (a receipt, not a time).
+  if call and call.state == "ended" and SeatUplink.idle(up) then
     unwrap(st, g)
     if gate and Gate then Gate.allowTalk(gate, nil) end
     local after = SeatState.extract(g.GameState or {}, g.CurrentRun or {})
     call.ops = SeatState.diff(call.before, after)
     call.before = nil
-    if #call.ops > 0 then sendRecords(st, call, send) else call.v = st.v end
+    if #call.ops > 0 then sendRecords(st, call, send) else call.v = up.v end
     send(Messages.talkDone(call.id, call.v, call.played, call.why))
     call.state = "sent"
     st.current, st.last = nil, call
@@ -226,21 +221,21 @@ function TalkLocal.frame(st, g, send, Gate, gate, puppets)
   if call or #st.queue == 0 then return end
   local msg = table.remove(st.queue, 1)
   if type(g.thread) ~= "function" or type(g.PlayTextLines) ~= "function" then
-    send(Messages.talkDone(msg.id, st.v, false, "no_stock_narrative"))
+    send(Messages.talkDone(msg.id, up.v, false, "no_stock_narrative"))
     bump(st, "refused")
     return
   end
-  if msg.pv > st.v then st.v = msg.pv end
+  if msg.pv > up.v then up.v = msg.pv end
   local source = TalkLocal.source(g, msg, puppets)
   if msg.npc and not source.ObjectId then
     -- The NPC is not drawn here (no puppet yet): the stock narrative needs its speaker's object.
-    send(Messages.talkDone(msg.id, st.v, false, "no_npc_puppet"))
+    send(Messages.talkDone(msg.id, up.v, false, "no_npc_puppet"))
     bump(st, "refused")
     return
   end
   local lines = TalkLocal.findLines(g, source, msg.name)
   if not lines then
-    send(Messages.talkDone(msg.id, st.v, false, "no_text_lines_" .. msg.name))
+    send(Messages.talkDone(msg.id, up.v, false, "no_text_lines_" .. msg.name))
     bump(st, "refused")
     return
   end
@@ -317,7 +312,7 @@ function TalkLocal.lines(st, lines)
   lines[#lines + 1] = ("talkLocalScreen open=%s portrait=%s closedAfterInterrupt=%d"):format(tostring(screen ~= nil),
     tostring(screen and screen.CurrentPortrait or "none"), st and st.screenClosed or 0)
   lines[#lines + 1] = ("talkLocalView v=%d acked=%s playing=%s id=%s name=%s npc=%s speaker=%s state=%s played=%s ops=%s commitV=%s effects=%s inputs=%s counts=%s"):format(
-    st and st.v or 0, tostring(st and st.acked or "none"), tostring(st ~= nil and st.current ~= nil),
+    st and st.uplink and st.uplink.v or 0, tostring(st and st.uplink and st.uplink.acked or "none"), tostring(st ~= nil and st.current ~= nil),
     tostring(call and call.id or "none"), tostring(call and call.name or "none"), tostring(call and call.npc or "none"),
     tostring(call and call.speaker or "none"), tostring(call and call.state or "none"), tostring(call and call.played),
     tostring(call and call.ops and #call.ops or "none"), tostring(call and call.v or "none"),

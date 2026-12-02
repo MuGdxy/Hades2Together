@@ -575,6 +575,8 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
       combat = type(encounter) == "table" and encounter.completed == false, sync = sync, wait = wait }
     -- Cross-room exit vote (D039): the prompt is state (D041).
     if type(game.ExitVoteView) == "function" then view.exit = game:ExitVoteView(room.id, maxPlayers) end
+    -- The Crossroads local mode (D068): each seat runs its own Crossroads.
+    if type(game.HubMode) == "function" and game:HubMode() == "local" then view.mode = "local" end
     -- Dialogue (D056) and its choice vote (D057): state as well.
     if type(game.TalkView) == "function" then view.dlg = game:TalkView(maxPlayers) end
     -- D066: a main story dialogue waiting for the team to gather.
@@ -582,6 +584,8 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     -- The story scenes as state (M0 G12/G13): the remembrance and the end credits.
     if type(game.FlashbackView) == "function" then view.fb = game:FlashbackView() end
     if type(game.CreditsView) == "function" then view.cr = game:CreditsView() end
+    -- bossmp M4: the world time scale the seats' units run at (Chronos' time slow, sim speed).
+    if type(game.SeatTimeScaleView) == "function" then view.tm = game:SeatTimeScaleView() end
     local seen = {}
     local function add(e, id)
       ents[#ents + 1] = e

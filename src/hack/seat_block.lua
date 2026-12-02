@@ -145,6 +145,12 @@ function Game:SeatBlockState()
   return st
 end
 
+-- The all-seats entry the running code is inside (nil outside every one).
+function Game:SeatBlockEntryName()
+  if not self:SeatBlockInAll() then return nil end
+  return Part.entryName(self:SeatBlockState())
+end
+
 -- True while the running code is inside a class C all-seats entry (or a
 -- thread started inside one).
 function Game:SeatBlockInAll()
@@ -154,13 +160,25 @@ function Game:SeatBlockInAll()
   return (st.allCo[co] or 0) > 0
 end
 
-local function enterAll(st, by)
+-- name: the entry entered (readback of where an all-seats holding came from).
+local function enterAll(st, by, name)
   local co, main = coroutine.running()
-  if co == nil or main then st.allMain = st.allMain + by
+  st.allName = st.allName or setmetatable({}, { __mode = "k" })
+  if co == nil or main then
+    st.allMain = st.allMain + by
+    if by > 0 and st.allMain == 1 then st.allMainName = name end
   else
     local depth = (st.allCo[co] or 0) + by
     st.allCo[co] = depth > 0 and depth or nil
+    if by > 0 and depth == 1 then st.allName[co] = name elseif depth <= 0 then st.allName[co] = nil end
   end
+end
+
+-- The all-seats entry the running code is inside (for the readback).
+local function entryName(st)
+  local co, main = coroutine.running()
+  if co == nil or main then return st.allMainName end
+  return st.allName and st.allName[co]
 end
 
 -- The seat of the running task's hero (the seat context's subject), or nil
@@ -194,8 +212,18 @@ local function passing(st, fn, ...)
 end
 
 local function note(st, verb, key, target)
-  st.last = verb .. ":" .. key .. "@" .. tostring(target)
+  st.last = verb .. ":" .. key .. "@" .. tostring(target) .. (target == "all" and ("(" .. tostring(entryName(st)) .. ")") or "")
+  -- Where an all-seats holding came from (readback seatBlockLastAll): the
+  -- entry and the retail call stack, to tell a world presentation from a
+  -- task that only inherited the entry.
+  if target == "all" and verb == "add" then
+    local trace = debug and debug.traceback and debug.traceback("", 3) or ""
+    local co = coroutine.running()
+    local wrapped = co and st.insideFunc and st.insideFunc[co] or "-"
+    st.lastAll = st.last .. " wrapped=" .. wrapped .. " " .. trace:gsub("%s+", " "):gsub("stack traceback:", ""):sub(1, 1500)
+  end
 end
+Part.entryName = entryName
 
 -- AddInputBlock / RemoveInputBlock ({ Name = ... }).
 function Game:SeatInputBlockCall(nextFn, adding, args, ...)
@@ -212,7 +240,22 @@ function Game:SeatInputBlockCall(nextFn, adding, args, ...)
   end
   local target, inAll = self:SeatBlockTarget()
   local name = type(args) == "table" and args.Name or nil
-  if target == nil or name == nil then return nextFn(args, ...) end
+  if name == nil then return nextFn(args, ...) end
+  if target == nil then
+    -- A removal outside any seat's task still ends a seat's holding of that
+    -- name (the header's rule). Retail StartOver adds its block in the
+    -- departing seat's task, then StartNewRun makes a new CurrentRun and the
+    -- removal runs with no seat subject (DeathLoopLogic.lua:550-602; hub live
+    -- runs 18-19: seatInputBlock 1:stock:StartOver stayed and seat 2's unit
+    -- never appeared in the new night's first room).
+    local key = inputKey(name)
+    if not adding and heldAnywhere(st, key) then
+      bump(st, "removeNoSeat")
+      note(st, "remove", key, "none")
+      remove(st, key, nil, false, self:StockSeat())
+    end
+    return nextFn(args, ...)
+  end
   local key, stockSeat = inputKey(name), self:StockSeat()
   if adding then
     bump(st, inAll and "addAll" or "addSeat")
@@ -324,22 +367,50 @@ end
 -- A class C all-seats entry: every block call inside it (and in the threads
 -- it starts) goes to every seat.
 function Game:SeatBlockAllEntry(nextFn, ...)
+  return self:SeatBlockNamedEntry("entry", nextFn, ...)
+end
+
+function Game:SeatBlockNamedEntry(name, nextFn, ...)
   local st = self:SeatBlockState()
   bump(st, "allEntry")
-  enterAll(st, 1)
+  enterAll(st, 1, name)
   local results = table.pack(pcall(nextFn, ...))
   enterAll(st, -1)
   if not results[1] then error(results[2], 0) end
   return table.unpack(results, 2, results.n)
 end
 
--- thread(func, ...) inside an all-seats entry: the new task is inside it too.
+-- The functions an enemy's AI task starts with: retail SetupAI
+-- (RoomLogic.lua:3557) starts it as thread(StagedAI, enemy) for a staged
+-- guardian (3572) or thread(SetAI, name, enemy) otherwise (3581, 3586). Its
+-- source digest is in Fields.RETAIL_BASIS (drift check).
+Part.AI_TASKS = { "SetAI", "StagedAI" }
+
+-- thread(func, ...) inside an all-seats entry: the new task is inside it too,
+-- except an enemy's AI task (Part.AI_TASKS): the enemy is its own actor with
+-- its own subject (P5), not part of the presentation that woke it. Retail
+-- BossIntro (an all-seats entry) starts the guardian's AI
+-- (EncounterLogic.lua:1932 thread(SetupAI)); before this the whole fight ran
+-- "inside the entry" and a grab of seat 2 blocked every seat (bossmp live
+-- runs 1-5, L2; run 5's readback: wrapped=EnemyAILogic:5601, StagedAI).
 function Game:SeatBlockThread(nextFn, func, ...)
   local st = self.seatBlock
   if st == nil or type(func) ~= "function" or not self:SeatBlockInAll() then return nextFn(func, ...) end
+  local g = rom.game
+  for _, name in ipairs(Part.AI_TASKS) do
+    if func == g[name] then bump(st, "allThreadAi"); return nextFn(func, ...) end
+  end
   bump(st, "allThread")
+  local name = entryName(st)
+  local where = "?"
+  if debug and debug.getinfo then
+    local info = debug.getinfo(func, "S")
+    where = ((info.short_src or "?"):match("([^/\\]+)$") or "?") .. ":" .. tostring(info.linedefined)
+  end
   local function inside(...)
-    enterAll(st, 1)
+    st.insideFunc = st.insideFunc or setmetatable({}, { __mode = "k" })
+    st.insideFunc[coroutine.running()] = where
+    enterAll(st, 1, name)
     local results = table.pack(pcall(func, ...))
     enterAll(st, -1)
     if not results[1] then error(results[2], 0) end
@@ -382,7 +453,7 @@ function Game:SeatBlockHooks()
     { "thread", function(nextFn, ...) return self:SeatBlockThread(nextFn, ...) end },
   }
   for _, name in ipairs(Part.ALL_ENTRIES) do
-    specs[#specs + 1] = { name, function(nextFn, ...) return self:SeatBlockAllEntry(nextFn, ...) end }
+    specs[#specs + 1] = { name, function(nextFn, ...) return self:SeatBlockNamedEntry(name, nextFn, ...) end }
   end
   return specs
 end
@@ -420,6 +491,7 @@ function Game:SeatBlockLines()
   for _, key in ipairs(keys) do counts[#counts + 1] = key .. "=" .. st.n[key] end
   local lines = { ("seatBlock inAll=%s last=%s %s"):format(tostring(self:SeatBlockInAll()),
     st.last and st.last:gsub("%s", "_") or "none", table.concat(counts, " ")) }
+  if st.lastAll then lines[#lines + 1] = "seatBlockLastAll " .. st.lastAll end
   local function row(label, holding)
     local list = {}
     for key in pairs(holding) do list[#list + 1] = key end

@@ -50,11 +50,14 @@ function Status.lines(state, g, lines)
     .. " installedBeforeStartRoom=" .. tostring(state.startRoomInstalledSeq ~= nil
       and (state.firstStartRoomSeq == nil or state.startRoomInstalledSeq < state.firstStartRoomSeq))
   lines[#lines + 1] = ("gateHero id=%s hpAtStart=%s"):format(tostring(state.heroId), tostring(state.heroHp))
+  -- The Crossroads local mode (D068): entries passed to retail while local.
+  lines[#lines + 1] = ("gateMode mode=%s local=%d view=%d localPassed=%d"):format(tostring(state.mode),
+    state.modes["local"] or 0, state.modes.view or 0, state.localPassed or 0)
   local last = state.lastTimeout
-  lines[#lines + 1] = ("gateFollow follows=%d following=%s already=%d error=%s timeouts=%d lastTimeout=%s lateLoads=%d"):format(
+  lines[#lines + 1] = ("gateFollow follows=%d following=%s already=%d error=%s timeouts=%d lastTimeout=%s lateLoads=%d hubRefused=%d"):format(
     state.follows, tostring(state.following), state.alreadyThere or 0, tostring(state.followError):gsub("%s", "_"),
     state.followTimeouts or 0, last and ("%s@%.3f/%.1fs"):format(tostring(last.name), last.at, last.seconds) or "none",
-    state.lateLoads or 0)
+    state.lateLoads or 0, state.hubRefused or 0)
   lines[#lines + 1] = "gateRejected " .. counts(state, rejected, "rejected")
   local loadPath = { "HubOnLoadEvents", "DeathAreaRoomTransition", "RunEventsGeneric", "SetupObstacle", "LoadMap" }
   for _, name in ipairs(Gate.LOAD_REJECT) do loadPath[#loadPath + 1] = name end
