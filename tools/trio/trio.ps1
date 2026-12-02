@@ -1109,18 +1109,26 @@ function Invoke-TrioAction([string[]]$Words) {
                 # cages, each opened by its stock use (env cage) and cleared by killing its encounter's
                 # waves; the passive main encounter does not hold the exits (ExitsDontRequireCompleted).
                 $opened = 0
+                # O ship rooms (fingerprint wheel=<id>): a later stage waits for the ship's wheel; its
+                # retail use (env wheel, as the representative seat) starts the stage, then its waves are killed.
+                $wheels = 0
                 while ([DateTime]::UtcNow -lt $deadline) {
                     $fp = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
                     $cages = if ($fp.cages -and $fp.cages -cmatch '\A(\d+)/(\d+)/(\d+)\z') { @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) } else { $null }
                     if ($cages -and $cages[0] -gt 0) {
                         if ($cages[2] -ge $cages[0]) { return [ordered]@{ cleared = $true; killAll = $kills; cagesOpened = $opened; cages = $fp.cages; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room } }
-                    } elseif ($fp.encounterDone -ceq 'true' -and (!$fp.requiredKill -or $fp.requiredKill -ceq '0') -and
-                        (!$fp.requiredUnits -or $fp.requiredUnits -cin '0', 'none')) {
-                        # Also no required kill or room-required unit left (Ephyra's soul pylon, a room spawn).
-                        return [ordered]@{ cleared = $true; killAll = $kills; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room }
+                    } elseif ((!$fp.requiredKill -or $fp.requiredKill -ceq '0') -and
+                        (!$fp.requiredUnits -or $fp.requiredUnits -cin '0', 'none') -and (!$fp.wheel -or $fp.wheel -ceq 'none') -and
+                        ([int]$fp.rewards -gt 0 -or ($fp.encounterDone -ceq 'true' -and $fp.exitsUnlocked -ceq 'true'))) {
+                        # No required kill or room-required unit left (Ephyra's soul pylon, a room spawn), no
+                        # stage waiting for the ship's wheel, and the room's reward is up (or, without one, the
+                        # encounter is done and the exits unlocked). An O ship room's first stage completes with
+                        # neither; its wheel stage is marked complete only once its reward is taken (live run 7).
+                        return [ordered]@{ cleared = $true; killAll = $kills; wheels = $wheels; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room }
                     }
                     $line = "env kill-all"
-                    if ($cages -and $cages[1] -le $cages[2]) { $line = "env cage"; $opened++ } else { $kills++ }
+                    if ($fp.wheel -and $fp.wheel -cne 'none') { $line = "env wheel"; $wheels++ }
+                    elseif ($cages -and $cages[1] -le $cages[2]) { $line = "env cage"; $opened++ } else { $kills++ }
                     $path = "$(Get-TrioProfile $info 'server')\commands.txt"
                     $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
                     try { $bytes = [Text.Encoding]::ASCII.GetBytes("$line`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
@@ -1130,11 +1138,26 @@ function Invoke-TrioAction([string[]]$Words) {
                     do {
                         Start-Sleep -Milliseconds 100
                         $now = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
-                    } while ([DateTime]::UtcNow -lt $until -and $now.encounterDone -cne 'true' -and $now.enemies -eq $enemies -and $now.cages -ceq $fp.cages)
+                    } while ([DateTime]::UtcNow -lt $until -and $now.encounterDone -cne 'true' -and $now.enemies -eq $enemies -and $now.cages -ceq $fp.cages -and $now.wheel -ceq $fp.wheel)
                 }
-                throw "trio env clear: encounter not completed after 60 s and $kills kill-all, $opened cages opened (room=$($fp.room) enemies=$($fp.enemies) cages=$($fp.cages))."
+                throw "trio env clear: encounter not completed after 60 s and $kills kill-all, $opened cages opened, $wheels wheel uses (room=$($fp.room) enemies=$($fp.enemies) cages=$($fp.cages))."
             }
-            if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all | trio env clear.' }
+            if ($Words.Count -eq 2 -and $Words[1] -ceq 'keep-one') {
+                # Pre-state "one enemy" (D047 P5 aggro): the stock kill of every enemy but the one with the most health.
+                $info = Get-TrioInfo
+                $reply = Invoke-TrioControl $info 'env keep-one' 5000
+                if (!$reply.ok) { throw "trio env keep-one: $($reply.header)" }
+                $deadline = [DateTime]::UtcNow.AddSeconds(10)
+                do {
+                    Start-Sleep -Milliseconds 100
+                    $status = Read-DualText "$(Get-TrioProfile $info 'server')\status.txt"
+                    $receipt = ($status -split "\r?\n" | Where-Object { $_ -cmatch '\A(OK|ERR) env kill-all request=' } | Select-Object -Last 1)
+                } while ([DateTime]::UtcNow -lt $deadline -and ($receipt -cnotmatch 'state=(completed|failed|empty)'))
+                # empty: the kept enemy was the only one (nothing else to kill).
+                if ($receipt -cnotmatch 'state=(completed|empty)' -or $receipt -cnotmatch 'kept=(\d+):(\w+)') { throw "trio env keep-one: $receipt" }
+                return [ordered]@{ kept = [long]$Matches[1]; name = $Matches[2]; receipt = $receipt }
+            }
+            if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all | trio env clear | trio env keep-one.' }
             # The console takes no request token on this line: queue it; trio wait cleared reads the result.
             $path = "$(Get-TrioProfile (Get-TrioInfo) 'server')\commands.txt"
             $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
@@ -1537,6 +1560,44 @@ function Invoke-TrioAction([string[]]$Words) {
             } while (!$done -and [DateTime]::UtcNow -lt $deadline)
             if (!$done) { throw "trio god: the server did not report $($Words[2]) for seats $($seats -join ',') within 5 s (god=$god)." }
             return [ordered]@{ queued = "god $($Words[1]) $($Words[2])"; god = $god }
+        }
+        'use' {
+            # trio use <1|2> [objectId|name] | trio use list <1|2>: a seat's use of any room object (D047 P5,
+            # Game:SeatUse; without a target: what the seat's Use press uses). Read back with trio use status.
+            if ($Words.Count -eq 3 -and $Words[1] -ceq 'list' -and $Words[2] -cmatch '\A[1-4]\z') {
+                $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+                if (!$reply.ok) { throw "trio use list: $($reply.header)" }
+                return $reply
+            }
+            if ($Words.Count -eq 2 -and $Words[1] -ceq 'status') {
+                $status = Read-DualText "$(Get-TrioProfile (Get-TrioInfo) 'server')\status.txt"
+                return @($status -split "\r?\n" | Where-Object { $_ -cmatch '\A(use|useTask|useRequest|share) ' })
+            }
+            if ($Words.Count -notin 2, 3 -or $Words[1] -cnotmatch '\A[1-4]\z' -or ($Words.Count -eq 3 -and $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,128}\z')) {
+                throw 'Use trio use <seat> [objectId|name] | trio use list <seat> | trio use status.'
+            }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio use: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
+        'aggro' {
+            # trio aggro status|clear|seed <n>: enemy target choice among seats (D047 P5, hack/aggro.lua).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'status', 'clear') -or ($Words.Count -eq 3 -and $Words[1] -ceq 'seed' -and $Words[2] -cmatch '\A\d{1,9}\z')
+            if (!$ok) { throw 'Use trio aggro status|clear|seed <n>.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio aggro: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
+        'camera' {
+            # trio camera: each seat window's frame-all camera row (D047 P5, view-status.txt); the server window runs no camera (D078).
+            if ($Words.Count -ne 1) { throw 'Use trio camera.' }
+            $info = Get-TrioInfo
+            $out = [ordered]@{}
+            foreach ($guest in $script:TrioGuests) {
+                $view = Get-DualViewStatus $info $guest
+                $out[$guest] = if ($view -and $view.camera) { 'camera ' + (($view.camera.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ') } else { $null }
+            }
+            return $out
         }
         'seatctx' {
             # trio seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...]: the server's seat context (D047, docs/seat-context.md).

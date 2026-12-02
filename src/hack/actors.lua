@@ -7,6 +7,7 @@ local HubRoom = import("hack/hub_room.lua")
 local Down = import("hack/down.lua")
 local Boon = import("gameplay/boon.lua")
 local StockBoon = import("hack/stock_boon.lua")
+local Shares = import("gameplay/shares.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local WorldView = import("hack/world_view.lua")
@@ -147,7 +148,7 @@ local function readRoom(self, game, room, rewardsOnly)
         offerId = load.offerSerial
         load.offers[reward] = offerId
       end
-      if StockBoon.isBoonLoot(game, reward) and game.LootObjects and game.LootObjects[reward.ObjectId] == reward then
+      if StockBoon.isShareLoot(game, reward) and game.LootObjects and game.LootObjects[reward.ObjectId] == reward then
         if not load.boonOffer or load.boonOffer.source ~= reward or load.boonOffer.encounter ~= encounter then
           load.boonOffer = { source = reward, objectId = reward.ObjectId, encounter = encounter,
             id = offerId, encounterId = id, point = encounter.Name ~= "HealthRestore" and point or nil }
@@ -167,7 +168,7 @@ local function readRoom(self, game, room, rewardsOnly)
   end
   -- Link a visible offer retained across reload before projecting each receipt.
   if self.session and Session.isAuthority(self.session) then StockBoon.reward(load) end
-  for _, receipt in ipairs(load.boonClaims or {}) do
+  for _, receipt in ipairs(Shares.list(load, "loot")) do
     local available = StockBoon.readOptions(self, game, load, receipt)
     local claims = Boon.claims(receipt, not available)
     if #claims > 0 then

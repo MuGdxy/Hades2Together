@@ -307,6 +307,7 @@ local function stockGame()
     return p and { X = p.X, Y = p.Y } or nil
   end
   function stock.IdExists() return true end
+  function stock.IsUseable() return true end
   function stock.OnProjectileCreation() end
   function stock.OnProjectileDeath() end
   function stock.HasDisplayName() return true end
@@ -966,10 +967,12 @@ test("console: out of reach, roster, status", function()
   g.positions[500] = { X = 5000, Y = 0 }
   g.positions[501] = { X = -5000, Y = 0 }
   eq(game:TalkCommand(words("talk use 2")):match("^ERR talk use seat=2 nothing to use in reach"), "ERR talk use seat=2 nothing to use in reach")
-  eq(game:TalkCommand(words("talk use 2 NPC_Test_01")):match("^ERR [^\n]*out of reach"), "ERR talk use seat=2 npc NPC_Test_01 is out of reach")
   eq(game:TalkCommand(words("talk advance 2 req=x")):match("^[^\n]*"), "ERR talk advance seat=2 seat 2 has no dialogue line req=x")
   eq(game:TalkCommand(words("talk advance 3")), "ERR talk advance seat=3 is not in the roster")
   eq(game:TalkCommand(words("talk status")):match("^OK talk status"), "OK talk status")
+  eq(game:TalkCommand(words("talk frob 1")):match("^ERR usage"), "ERR usage")
+  -- An explicit target is not reach-checked (Game:UseTarget, lead decision); a press is.
+  eq(game:TalkCommand(words("talk use 2 NPC_Test_01")):match("^OK talk use seat=2 status=npc NPC_Test_01 %a+"), "OK talk use seat=2 status=npc NPC_Test_01 local")
 end)
 
 -- ---------------------------------------------------------------- guest

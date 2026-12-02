@@ -114,6 +114,7 @@ function Console.execute(console, line, handlers)
       .. " | exit start <seat> [door] | exit confirm <seat> | exit cancel <seat> | exit status"
       .. " | talk use <seat> [npc] | talk advance <seat> | talk vote <seat> <k> | talk status"
       .. " | seatctx on|off|status|clear|integrity [seat] | seatctx representative lowest-live|<seat>"
+      .. " | use <seat> [objectId|name] | use list <seat> | aggro status|clear|seed <n>"
       .. " | wallet [seat] [resource ...] | wallet set <seat> <resource> <n> (test package)"
       .. " | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status"
       .. " | boon <seat> <room/reward/round> <option> (scoped form of reward choose) | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
@@ -157,6 +158,18 @@ function Console.execute(console, line, handlers)
   -- perseat: each seat's wallet and the world inventory (Game:WalletCommand).
   if head == "wallet" and not Console.extensions.wallet then
     if not Session.isAuthority(session) or not handlers.command then return "ERR wallet requires local authority" end
+    return handlers.command(words)
+  end
+
+  -- D047 P5 a seat's use of any object (Game:UseCommand; the seat's Use press is the same function).
+  if head == "use" then
+    if not Session.isAuthority(session) or not handlers.command then return "ERR use requires local authority" end
+    return handlers.command(words)
+  end
+
+  -- D047 P5 enemy target choice readback (Game:AggroCommand).
+  if head == "aggro" then
+    if not Session.isAuthority(session) or not handlers.command then return "ERR aggro requires local authority" end
     return handlers.command(words)
   end
 

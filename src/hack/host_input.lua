@@ -127,7 +127,13 @@ function Host.update(game, native)
     state.phase = "waiting for stock pad recognition"
   elseif state.phase == "waiting for stock pad recognition" and trace.outcome == "complete"
       and trace.owner_same and trace.stock_same and trace.direct_neutral
-      and trace.sample_neutral and trace.handler_neutral and game:InputAllowed() then
+      and trace.sample_neutral and trace.handler_neutral then
+    -- Binding is the room's input ownership, not this seat's input state: the
+    -- native guest units of every other seat are created only after it
+    -- (active runtime room epoch, input_return). It does not wait for the
+    -- engine's IsInputAllowed (a boss intro's block): one seat's spawn never
+    -- waits on another seat's input (lead, p5use; root cause class 3). The
+    -- stock seat's input stays neutral through Game:SeatInputBlock (P7).
     -- The native lane of the retail pad: the stock seat on the authority, 1
     -- for a guest client's local pad (it has no roster).
     state.bound = native.h2t_active_bind(state.id, state.load, game:StockSeat() or 1)

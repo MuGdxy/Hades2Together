@@ -286,7 +286,7 @@ P2 完成后 `config.seatContext` 默认改为 `"on"`。理由：
 | 伤害作用域只对访客席 | 对任何席：受害者或攻击者是哪一席就切到哪一席（`seat_scope` 也一样，不再排除“首席”） |
 | `primary_down` 首席倒地 | `hack/down.lua` 按席记录（`game.seatDowns[seat]`）；对称倒地语义归 `down` 任务 |
 | 出门：只有席 1 能在服务器 CLI 投票，服务器窗口按钮代席 1 | 任何名册席都可用 CLI；原版门的使用按使用者的席位；服务器窗口提示只显示、不投票 |
-| 镜头、敌人选目标 | P5，未改 |
+| 镜头、敌人选目标 | P5：第 13 节 |
 
 原版单位那一席掉线（例如 `trio net 1 leave`）：它的单位留在世界里、不再接收输入；代表席位转给下一个在线存活席，静止值随之变化；进房屏障与出门投票只等在线席。**该单位在世界里应当保留、隐藏还是冻结，归 `down` 任务定义（掉线 ≠ 倒地）**。
 
@@ -304,7 +304,8 @@ P2 完成后 `config.seatContext` 默认改为 `"on"`。理由：
 | `hubRoom` | `SetupHeroObject` |
 | `seatScope`、`guestSplash` | `CalculateDamageMultipliers`、`CheckOnDamagedPowers`（P6 删除） |
 | `worldView` | `Damage`、`CreateProjectileFromUnit`、`SetAnimation` 等快照记录 |
-| `seatDown` | `Kill`、`KillHero`、`Damage`、`Heal`、`GetTargetId` |
+| `seatDown` | `Kill`、`KillHero`、`Damage`、`Heal`（`GetTargetId` 在 P5 交给 `aggro`） |
+| `aggro`（P5） | `SetAI`、`GetTargetId`、`Damage`、`IsAIActive` |
 | `gate`（访客进程，门禁状态里另一张注册表） | 门禁的全部目标 |
 
 - 注册表状态在 `Game` 实例上（访客在门禁状态里），热更后 `Game:Step` 发现类变了就整体重新登记（`Hooks.syncAll`：新代码没有的主人被移除），分发器不变，不叠层。
@@ -937,3 +938,105 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 | --- | --- | --- |
 | run1 `p7-20261202-082239` | 席 1、全员入口、引擎随席 1 都对；席 2 全部读回作废 | 席 2 被传送到墙边，探针一直往墙推，空闲时也不动；脚本改为先给每席找能走的方向 |
 | run2 `p7-20261202-091013`（合入 presence 之后的代码，三实例因 STATE_SCHEMA 重启） | **全部通过**（exit 0） | — |
+
+## 13. 选择型规则、每席 use、过场主角、镜头（D047 P5）
+
+### 13.1 敌人选目标（`src/gameplay/aggro.lua`、`src/hack/aggro.lua`）
+
+用户规则（问题图）：高概率攻击最近一次攻击它的席，低概率选其他人。实现：
+
+- **决策点** = 原版 `GetTargetId`（EnemyAILogic.lua:5372，各 AI 函数每轮调用一次）。候选 = 在线、英雄在本房、存活（未死、HP>0）、未被按住倒地、可被瞄准（`UntargetableFlags` 为空；都不可瞄准时取全部存活席）的席。
+- **选择**：只有一个候选 → 它；最近一次伤害它的席（`Damage` 钩子记录 `AttackerTable`/`AttackerId` 对应的席）是候选 → 概率 `config.aggroLastAttacker`（默认 0.8）选它，否则在其他候选中均匀选；没人打过它 → 最近的候选（原版 `GetClosest`）。随机数用私有 Park–Miller 流（D001/D025：不动世界随机序列），`aggro seed <n>` 可固定。
+- **AI 任务跟随目标**：`SetAI` 钩子标记“这个协程是该敌人的 AI 任务”（原版所有 AI 都以 `thread(SetAI, name, enemy)` 开始）。在该任务里做出的决策用 `Ctx.retask` 把任务的席位上下文设为所选席，跨 `wait` 保持到下一次决策，所以 AI 函数里 98 处 `CurrentRun.Hero` 读取（距离、角度、视线、`TargetPlayer`）都指向目标；不在 AI 任务里的调用（受伤敌人的 `OnDamagedFireProjectiles`，PowersLogic.lua:89）只在一次同步作用域里按所选席调用。`seatctx off` 时把原版返回的原版英雄 id 换成所选席的单位 id。
+- **全员倒地才停**：原版 `StagedAI`（每阶段开头 `CurrentRun.Hero.IsDead` 即停，5605）与 `IsAIActive`（5783）只看“那个英雄”。retask 过的 AI 任务在继续时若目标已不存活，交给存活的代表席（`aiFollowLive` 计数）；`IsAIActive` 在上下文是已死席而仍有存活席时以代表席询问（`activeLive`）。所以只要还有一席站着，守卫与普通敌人都不停；全员倒地（原版单位那一席最终走原版 `Kill`）才停。
+- `Down.target`（P3 的“倒地席改打最近存活席”）删除：倒地席本来就不是候选。
+- 读回（`status.txt`、`trio aggro status|clear|seed`）：`aggro p=0.80 decisions=… attacker=… other=… closest=… only=… scoped=… mapped=… activeLive=…`；每个敌人一行 `aggroEnemy id=… last=<最近攻击者席> hits=… decisions=… picks=<规则选择按席> targeted=<原版答案是该席单位的次数按席>`。
+
+### 13.2 每席 use（`src/hack/seat_use.lua`，M0 G6，D037）
+
+`Game:SeatUse(seat, target)` 是唯一入口：CLI `use <席> [对象id|原版名]`（`trio use`）、该席窗口的 Use 键（输入帧 Use 位 → `PushInput` → `SeatUse(seat)`）、`reward take` 都走它。`target` 为空 = 按键：该席英雄 `InteractDistance`（缺省 200）内最近的可用对象；显式目标不看距离。候选：`MapState.ActiveObstacles`、`LootObjects`、`ActiveEnemies` 里有原版用法（`OnUsedFunctionName` 或 `OnUseEvents`）且引擎 `IsUseable` 的对象，加上可用的出口门。`use list <席>` 列出候选、种类与距离。
+
+| 种类 | 对象 | 做什么 |
+| --- | --- | --- |
+| share | 本房的 loot 奖励：祝福、锤子（WeaponUpgrade）、石榴（StackUpgrade） | 打开该席自己的份额（`reward take`），`reward choose` 授予（D078：服务器不开原版选择界面） |
+| door | 出口门 | 发起/加入 D039 投票 |
+| vote | 跨图或开夜的使用（D061-1）：船舵 `ShipsSteeringWheel*`（`OnUseEvents UseShipWheel*`）、`UseEscapeDoor`、`DeathAreaSwitchRoom`、`UseDreamRunDoor` | 发起/加入同一个 D039 投票；通过或到点时由发起者在其上下文里跑原版使用（`Game:VoteTargetCheck`，`CarryExitVote`）。船舵只在原版提供时算（`MapState.ShipWheels[id].ReadyToUse`，`ShipsEncounterSetup` 设；进房时中央船舵默认可用、到该函数才关，那一刻不是选择，run19） |
+| pickup | 房间必需的免费消耗品（D062，`UseConsumableItem`） | 每席一份，见 12.3 |
+| loot | 其余 loot（商店、额外奖励） | 拒绝：它的原版使用会在服务器上开选择界面（D078） |
+| object | 其余一切：床、镜、笼、`EndRunBoon`、釜、NPC（`UseNPC`）、商店物品 | 一次，在使用者上下文里跑原版 |
+
+原版 `OnUsed` 处理体（InteractLogic.lua:303-353：RecordUse、OnUseEvents、OnUsedGameStateRequirements、DisableOnUse、UseSound、语音、`CallFunctionName(OnUsedFunctionName, usee, args, user)`、NotifyName）只有一份实现 `Game:RunStockUse(seat, object, kind)`：在该席作用域里 `thread` 起原版任务，任务保持该席上下文（D047-3：使用者是它引出的一切的主语，演出也是）。任务被记录（`useTask … running ok error`）。dialog 的 NPC 分支合并时收敛到它（lead 决定）。
+
+### 13.3 非祝福奖励每席一份（D062）
+
+每份由原版在该席上下文授予；物件留到所有在线席都领完：
+
+- **loot（祝福、锤子、石榴，lead 决定、D078）**：与祝福同一份额：在该席上下文里用原版 `SetTraitsOnLoot`（私有随机流）抽该席自己的选项，`reward choose` 用原版授予——祝福与锤子 `AddTraitToHero`，石榴（`StackOnly`）`IncreaseTraitLevel` 升该席自己持有的特质（UpgradeChoiceLogic.lua:958-962）。服务器不开 `OpenUpgradeChoiceMenu`；选择界面由各席窗口呈现（guestui）。原来服务器侧的“未跟踪原版菜单 + 按按钮”路径与 `RespawnAfterUse` 留副本的做法删除。
+- **消耗品（`UseConsumableItem`）**：非最后一席在一个原地生成的不可见替身（`BlankObstacle`）上跑原版使用：原版的 `UseableOff`/`Destroy`/`RoomRequiredObjects[替身]` 落在替身上，真物件不动；第一位领取者先把真物件移出 `RoomRequiredObjects`，原版自己的 `CheckRoomExitsReady` 随即解锁出口。最后一席在真物件上跑，原版移除它。
+- **一套份额记录**（lead 决定，`src/gameplay/shares.lua`）：每个房间奖励都是 `load.shares` 里的一条记录：`share=loot|pickup`（loot = 祝福、锤子、石榴；pickup = 消耗品）、`kind=<原版奖励名>`、`seats[席].consumed`、`order`（领取顺序）、`firstClaim`（做世界部分的第一位）、`byId`（物件 id → 记录）。loot 的抽取与回执（`gameplay/boon.lua`、`hack/stock_boon.lua`）与消耗品的领取（`hack/seat_use.lua`）都只读写它；原来的 `load.boonClaims`、`useShares` 删除。每席不同奖励种类（PerfectClear 等）由 p4 在它上面加 `seats[席].kind`。
+- 读回：`share share=loot|pickup kind=… id=… object=<物件> taken=<领取顺序> firstClaim=… stands=<物件是否还在>`；`reward list` 的非祝福行带 `taken=… state=available|taken`；再领读回 `already-taken`。
+- 资源类消耗品写的是原版钱包 `GameState.Resources`，每席钱包属 perseat 任务。
+
+### 13.4 过场主角与输入阻断（D047-3）
+
+- 主语：原版使用、对话在使用者上下文里跑，演出（`FreezePlayerUnit`、镜头、动画）以发起席为主角；无主语的任务仍取代表席（P3）。
+- 其他席冻结：唯一的每席输入阻断 `Game:SeatInputBlock(seat)`（`hack/input_route.lua`，与 dialog 合并后的一个函数，lead 决定，审计 B #5）→ `{ reasons = {talk=…, cutscene=<席:对象>}, first }`。`cutscene`（`Game:CutsceneBlock`，`hack/seat_use.lua`）：某席的使用任务在跑，且原版在这个任务里把使用者停住或定住（P7 起记到该席：`Game:SeatStockBlocks(席).stop/move`，§12.6）时，所有席都被阻断；`talk`：对话（dialog）。`SubmitInput` 只查它（输入置为中性）；snap2 的 `hud[seat].blk` 把它带给访客，访客的本席预测据此暂停（`ownSeat pausedBy=blocked`）。
+- 读回：`use tasks=… frozen=<是否阻断> by=<席:对象>`；`seatInputBlock <席:原因+…> neutralInputs=…`。
+
+### 13.5 镜头 frame-all（`src/gameplay/camera.lua`、`src/hack/camera.lua`）
+
+- 每个席位窗口的镜头框住所有在线存活席：本地英雄加其他存活席的英雄木偶。服务器窗口不做镜头（D078：权威不做显示）。原版调用：`LockCamera({ Ids = 各单位, Retarget = true })`（原版守卫开场同样一次框两个单位，EncounterLogic.lua:1949）与 `AdjustZoom`。
+- 缩放：从房间的 `ZoomFraction` 起，只在需要时拉远：缩放 f 时视野是 1920/f × 1080/f，每席离中心不超过半视野的 80%；最远 0.5（再远读回 `fits=false`）。一席时等同原版跟随。
+- 何时调用：只在状态变化时（D079，不按时间）：席位集合变化、缩放变化 ≥0.03、换房（场景）或原版演出结束（原版在这两处把镜头锁回自己的单位）。原版在导演镜头时不碰：输入阻断、界面、对话、死亡演出、离房（`hold=`）。
+- 读回：访客 `view-status.txt` 的 `camera mode=frame|follow ids=… seats=… center=… spread=… fraction=… base=… fits=… applied=… why=… hold=…`；`trio camera` 并排列出两个席位窗口。
+
+### 13.6 测试
+
+离线：`tests/aggro.lua`（原版 Main/EnemyAILogic：固定种子下 80/20 与其余均匀、AI 任务跨 wait 保持目标、离线/倒地席不是候选、非 AI 调用只作用域、StagedAI 在目标死后继续、全员死亡才停、钩子单层）；`tests/seat_use.lua`（原版 InteractLogic/RoomLogic/PresentationBiomeO：世界对象在使用者上下文、演出期间每席阻断并进 snap2、按键取范围内最近、锤子每席一份与副本不占房、船舵走投票后以发起者跑原版、NPC）；`tests/reward_cli.lua MaxHealthDrop`（原版消耗品每席一份、首领解锁、末领移除）；`tests/camera.lua`；`tests/own_seat.lua`（`blk` 只停本席）。
+
+实机：`tools/trio/live-p5.ps1`（见 §13.7）。
+
+### 13.7 实机读回（trio，`tools/trio/live-p5.ps1`）
+
+`.\tools\h2t.ps1 trio run --owner p5use --expect 30m --cmd "& .\tools\trio\live-p5.ps1 -Out <dir>"`（`-Only A,C,P,W,X,O` 只跑某几段）。每项“前态（CLI 造）→ 一个动作 → 带超时轮询的后态读回”，并读回两访客的呈现（木偶数 > 0、`viewGuard errors` 增量 0，`docs/testing.md` 第 9 条）。最终代码上（合入 dialog 第二段、perseat 一二段、P7、multitrio 二段之后，build b5f60a6）run21 全部各段通过（视频 key `p5/all`，`p5use-20261202-120826-921271.mp4`）；此前 run10/run11（a6af0fb/c78eb97，合并 dialog 第二段之前）也全部通过。下表数值取 run21：
+
+| 测试 | 前态 | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| A1 选目标 | F_Combat01，`god all lock`，`env keep-one`（只剩 Brawler），`strike 2 1` | 敌人自己的 AI 做 50 次决策（轮询 `aggroEnemy decisions`） | `last=2`，席 2 占 34/50 = 0.68（规则 p=0.80，阈值 ≥0.60；N=50 时误判 < 0.1%，N=20 时约 1%：run19 读到 11/20） |
+| A2 翻转 | A1 后态，`strike 1 1` | 同上 | `last=1`，席 1 占 35/50 = 0.70 |
+| C 镜头 | 席 2 `teleport 2 near seat:1 200` | `teleport 2 near seat:1 2000` | 两访客窗口都 `mode=frame ids=<本地英雄,他席木偶> spread=1000,0 fraction=0.768 base=0.800 fits=true why=zoom`；服务器窗口不做镜头（D078） |
+| P1 生命上限每席一份 | `loot MaxHealthDrop` + `enter F_Combat02`、`env clear` | `use 1 <物件>`；再 `use 2 <物件>` | 席 1 后：席 1 MaxHealth 30→55、席 2 仍 30、`share share=pickup … taken=1 firstClaim=1 stands=true`、`door=unlocked`；席 2 后：席 2 55、`taken=1,2 stands=false`；再领 `ERR` |
+| P2 锤子每席一份（D078） | `loot WeaponUpgrade` + `enter F_Combat03`、`env clear` | `use 1 <物件>` → `wait menu 1`（选项行）→ `reward choose 1`；`use 2 <物件>` → … | `share share=loot kind=WeaponUpgrade`：席 1 得自己的锤子特质（run11 StaffExHealTrait），服务器不开选择界面，`door=unlocked`；席 2 自己抽、自己选；`taken=1,2 stands=false` |
+| W1 床 | `reset new I_PostBoss01` | `use 2 DreamBed01` | `UseRecord.DreamBed01` 0→1；`use frozen=true by=2:DreamBed01`；两访客 `ownSeat pausedBy=blocked:cutscene` |
+| W2 镜 | 同上 | `use 1 NightMirror01` | `UseRecord.NightMirror01` 0→1；`frozen=true by=1:NightMirror01`；两访客 `pausedBy=blocked:cutscene` |
+| X1 NPC | `reset new I_PostBoss01`（`HecateBossFirstAppearance` 记录已设），两席 `teleport` 到 NPC 旁（D066 集合） | `use 1 NPC_Zagreus_Past_01` | dialog 第二段的行 `talkCurrent seat=1 name=ZagreusPastFirstMeeting shared=true mainline=true`；任务 `useTask seat=1 kind=npc` |
+| X2 笼 | `reset new H_Combat01`（门建房，笼奖励） | `use 2 <FieldsRewardCage>` | 原版 `StartFieldsEncounter` 以席 2 运行，新敌人出现 |
+| X3 船舵投票（D061-1） | `reset new O_Combat01`，`env kill-all` 到原版提供船舵（指纹 `wheel=<id>`：`MapState.ShipWheels[id].ReadyToUse`，run21 为 `ShipsSteeringWheelLeft`，kind=vote） | `use 1 <船舵>`，`exit 2 confirm` | `exitLast door=<船舵> initiator=1 result=go reason=all_confirmed`；`useTask seat=1 kind=vote`（原版船舵以席 1 运行），新一段敌人出现 |
+| O 船房清场出门 | `reset new O_Combat01`，`env clear`（`wheels=1 killAll=14`），席 1 领奖励（祝福则 `met` 后 take/choose，消耗品则 use） | `exit 1 start`，`exit 2 confirm` | `result=go`，到下一房（O_Combat05 / O_Combat07）；两访客视图跟随，`viewGuard` 增量 0 |
+| 结束 | — | — | `leak/foreignWrite/caught/error/openAtRefresh/detectMismatch=0`；`Damage=seatContext>worldView>aggro>seatDown`、`GetTargetId=aggro`，每名一层；真实存档目录 `isolation.py compare` exit 0 |
+
+过程中的失败轮（视频均已发布，task `p5use`）：
+
+| 轮 | 结果 | 发现与处理（根源分类，D046） |
+| --- | --- | --- |
+| run1 | 前态失败 | 只有一个敌人时 `env keep-one` 回 `state=empty`，脚本误判（测试工具） |
+| run2 | 读回缺行 | 读 `status.txt` 撞上游戏改写（测试工具：2 s 内重读） |
+| run3 | C、W 读回失败 | 镜头段用走动分开两席，违反第 8 条（改用 `trio teleport`）；访客暂停读回过早（改轮询） |
+| run4 | 通过（A/C/P/W） | — |
+| run5 | X3 失败 | O_Combat01 进房时没有船舵：原版只在第二段 `ShipsEncounterSetup` 打开（前态改为先清第一段） |
+| run6 | O 失败 | `env clear` 把第一段完成判为清场；run7 又因船舵段遭遇要等奖励被领才标记完成而超时 → 判据改为“无必杀、无等船舵、奖励已出现（或遭遇完成且出口解锁）” |
+| run8、run9 | 全部通过 | run9 为合入 lang/hub 之后的复验 |
+| run10、run11 | 全部通过 | D078（锤子/石榴改为份额、服务器不做镜头与选择界面）、D079（镜头只按状态）、`share=loot` 之后 |
+| run18 | P5 各段通过 | 合入 perseat/P7 后；perseat 掉落行前态失败：首领开场句等“继续”挡住 BossIntro，原版单位那一席的采样器等 `IsInputAllowed` 不绑定，席 2 单位不生成（第 3 类，315d65f 解耦） |
+| run19 | A2、X3 失败 | 合入 dialog 第二段后。A2 11/20（N=20 统计误判，改 N=50）；X3 进房瞬间中央船舵默认可用、`ShipsEncounterSetup` 尚未关掉，被当成投票目标（第 3 类，改为只认 `MapState.ShipWheels[id].ReadyToUse`，6762885）；perseat 开场句检查过早 |
+| run20 | 未开始 | 另一套 trio 的 Hades 被当成外来进程；合入 multitrio 后录像改标题失败（基础设施，multitrio 已修） |
+| run21 | 全部通过 | b5f60a6；perseat 掉落行：击杀后首领结局对话等“继续”，遭遇完成在它之后（前态脚本在等待时推进，a56d790） |
+| run22 | perseat take、drop 通过 | a56d790：take 席 1 MixerFBoss 3→4、席 2 仍 7（两访客 HUD 一致）；drop 击杀后两席各领一份，两钱包 0→1（视频 key `perseat/drop`） |
+
+尚未覆盖或已知局限：
+
+- 镜（`TimeMirrorPresentation`）与床打开的是原版界面/长演出，使用任务一直 `running=true`，期间全员冻结；服务器不坐人，界面由谁、在哪个窗口关属访客界面任务（与 D061-2 结算画面同类，根源第 2 类：原版界面只有一个玩家）。
+- 釜、矛、`EndRunBoon`、Hub 门在 Hub 里，`reset new` 不能进 Hub（G4 hub 任务）；它们走同一 `RunStockUse`（object）或投票（`UseEscapeDoor`、`DeathAreaSwitchRoom`），只有离线覆盖。
+- 船舵段之间若有奖励（O 区多段房），`env clear` 停在段奖励出现处（这正是“清场”的读回条件），之后要先领奖才会有下一段船舵。
+- 锤子/石榴的选择界面（以及祝福的）在各席窗口呈现，属 guestui；现在用 `reward choose`。商店等房间奖励以外的 loot 的 use 被拒（D078）。
+- 资源类消耗品写原版钱包 `GameState.Resources`，每席钱包属 perseat。

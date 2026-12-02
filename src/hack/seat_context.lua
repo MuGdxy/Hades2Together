@@ -176,6 +176,7 @@ local function isSeatHero(s, hero) return hero ~= nil and (hero == s.stock or s.
 local function live(hero)
   return type(hero) == "table" and not hero.IsDead and (type(hero.Health) ~= "number" or hero.Health > 0)
 end
+Ctx.live = live
 
 local function inMain()
   local _, main = coroutine.running()
@@ -292,6 +293,16 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
       bump(s, "staleContext") -- that seat's hero left (room change, new run)
       saved = nil
     end
+    -- An enemy AI task follows its target (Ctx.retask, P5): a target that is
+    -- no longer live (dead, down) hands the task to the live representative,
+    -- so retail's "cut on hero death" checks (StagedAI, IsAIActive) only fire
+    -- once every seat is down.
+    local target = s.retasked and s.retasked[co]
+    if saved ~= nil and target == saved and not Ctx.live(saved) and s.rep and s.rep ~= saved and Ctx.live(s.rep) then
+      bump(s, "aiFollowLive")
+      saved = s.rep
+      s.retasked[co] = saved
+    end
     want = saved or representativeHero(s, run)
     if want ~= previous then bump(s, isGuest(s, want) and "resumeToGuest" or "resumeToStock") end
     local info = s.seatInfo[s.seatOf[want]]
@@ -304,7 +315,9 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
   s.frames = s.frames - 1
   local at = run.Hero
   if at ~= want then
-    if isSeatHero(s, at) then
+    if isSeatHero(s, at) and s.retasked and s.retasked[co] == at then
+      -- the task's own retarget (Ctx.retask): its context from now on
+    elseif isSeatHero(s, at) then
       bump(s, "scopeAcrossYield") -- a scope open at the yield, or closed after it
     else
       bump(s, "foreignWrite")
@@ -320,6 +333,23 @@ function Ctx.onResume(s, g, original, fromDispatch, co, threads, func, ...)
     fail(s, results[2], isGuest(s, want) or isGuest(s, at))
   end
   return table.unpack(results, 2, results.n)
+end
+
+-- An enemy AI task's retarget (D047 P5, hack/aggro.lua): from here on the
+-- running task's context is `hero` (retail GetTargetId and every later read
+-- of CurrentRun.Hero in the task, across its waits, see that seat), until
+-- its next retarget. Only directly in a task: inside a synchronous scope, on
+-- the main thread, or for a hero the context does not handle it returns
+-- false and the caller scopes the one call instead.
+function Ctx.retask(s, g, hero)
+  local run = stockRun(g)
+  if not Ctx.active(s) or not run or inMain() or (s.scopeDepth or 0) > 0 or s.frames <= 0
+    or not isSeatHero(s, hero) then return false end
+  s.retasked = s.retasked or setmetatable({}, { __mode = "k" })
+  if run.Hero ~= hero then bump(s, "retask") end
+  run.Hero = hero
+  s.retasked[coroutine.running()] = hero
+  return true
 end
 
 function Ctx.onDamage(s, g, original, victim, args, ...)

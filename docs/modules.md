@@ -19,7 +19,7 @@
 
 热更新只换类，活对象（席位记录、服务器连接、流、视图、本席、门禁、Game 实例）留在进程里。新旧代码必须能互读这些对象，否则热更新后每帧报错（presence 第 2、3 轮实机：别的分支热更新到 `slot.presence` 席位上，读 `slot.connected` 每帧抛错）。
 
-- 持有常驻对象的模块声明 `STATE_SCHEMA = <整数>`（现有：`protocol/session.lua` = 2，`authority/server.lua`、`net/tcp.lua`、`client/play.lua`、`client/connection.lua`、`client/view.lua`、`client/own_seat.lua`、`client/guest.lua`、`hack/guest_gate.lua`、`hack/game.lua` = 1；`authority/dialogue.lua` = 2：对话状态 game.talk，D075 第二段换了格式）。**改了常驻对象的格式、新旧代码不能互读时，把该模块的版本加一**；只是新增字段、由 `migrate` 补齐的不用改。
+- 持有常驻对象的模块声明 `STATE_SCHEMA = <整数>`（现有：`protocol/session.lua` = 2，`authority/server.lua`、`net/tcp.lua`、`client/play.lua`、`client/connection.lua`、`client/view.lua`、`client/own_seat.lua`、`client/guest.lua`、`hack/guest_gate.lua` = 1；`authority/dialogue.lua` = 2：对话状态 game.talk，D075 第二段换了格式；`hack/game.lua` = 2：P5 的房间奖励份额记录）。**改了常驻对象的格式、新旧代码不能互读时，把该模块的版本加一**；只是新增字段、由 `migrate` 补齐的不用改。
 - 协调器 `src/reload.lua` 把候选模块图里所有声明汇总成摘要（`路径=版本` 排序拼接，状态行用 8 位短 id），与正在运行的摘要不同就**拒绝这次热更新**：保留正在运行的一份，日志 `Lua reload refused: resident state schema changed (...)`，`H2TReload.refused` 加一（探针写 `schema=`、`refused=`）。只有重启能装入这些文件。
 - `trio reload`/`trio run` 看到任一实例的 `refused` 增加就立刻停止并重启三实例（`state = restarted`，`note` 说明原因）；`dual reload` 回 `restart-required`。机制出现之前的构建摘要为空，协调器文件不同时照旧由 `Test-DualCoordinatorChanged` 重启。
 - 离线测试：`tests/reload.lua`（拒绝、计数、保留运行的一份、改回后照常热更新、摘要格式），`tests/trio_presence.ps1`（拒绝 → 重启，接受 → 不重启）。

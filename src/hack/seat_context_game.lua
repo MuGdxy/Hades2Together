@@ -59,6 +59,7 @@ function Game:InstallHooks()
       { "AttemptUseDoor", function(nextFn, ...) return self:InterceptDoorUse(nextFn, ...) end },
     },
     reward = self:RewardHooks(),
+    aggro = self:AggroHooks(),
     hubRoom = {
       { "SetupHeroObject", function(nextFn, ...) return self:ObserveHeroSetup(nextFn, ...) end },
     },

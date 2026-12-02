@@ -29,8 +29,7 @@ end
 -- Registry hooks (owner "seatDown", Game:InstallHooks).
 function Game:SeatDownHooks()
   local specs = {}
-  for name, kind in pairs({ Kill = "kill", KillHero = "killHero", Damage = "damage", Heal = "health",
-      GetTargetId = "target" }) do
+  for name, kind in pairs({ Kill = "kill", KillHero = "killHero", Damage = "damage", Heal = "health" }) do
     specs[#specs + 1] = { name, function(nextFn, ...) return Down[kind](self, rom.game, nextFn, ...) end }
   end
   return specs
