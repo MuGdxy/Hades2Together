@@ -177,6 +177,20 @@ function BlockLine() { return TalkLine 'seatInputBlock' }
 function LocalCall([int]$Seat) { return @(ServerTalk | Where-Object { $_ -cmatch "\AtalkLocal id=\d+ seat=$Seat " })[-1] }
 function NpcRow([string]$Id) { return @(ServerTalk | Where-Object { $_ -cmatch "\AtalkNpc id=$Id " })[0] }
 function Personal([int]$Seat) { return @(ServerTalk | Where-Object { $_ -cmatch "\AtalkPersonal seat=$Seat " })[0] }
+# D053: wait (state, not time) until every guest draws a puppet of that NPC (the speaker of a private dialogue).
+function WaitNpcPuppet([string]$Name, [int]$Seconds = 10) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
+    do {
+        $all = $true
+        foreach ($g in $guests) {
+            $text = ReadShared "$package\$g\profile\Hades2Togetheriew-status.txt"
+            if ($text -cnotmatch "(?m)^puppet k=\S+ c=unit n=$Name") { $all = $false }
+        }
+        if ($all) { return $true }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $deadline)
+    return $false
+}
 function NpcPresent([string]$Id) {
     $r = Trio @('npc', 'list')
     return [bool](@($r.rows | Where-Object { $_ -is [string] -and $_ -cmatch " id=$Id " }).Count)
@@ -211,6 +225,7 @@ function PrepareChoice([string]$Phase) {
     # The choice line is in the stock NemesisRandomEvent variant (EncounterData_Story.lua:1972).
     $id = SpawnNpc 2 'NemesisRandomEvent'
     $null = Trio @('npc', 'queue', $id, $Choice, '2')
+    Check $Phase 'every guest draws the NPC' (WaitNpcPuppet 'NPC_Nemesis_01') 'puppet'
     $before = @{}; foreach ($g in $guests) { $before[$g] = Sample $g }
     return [ordered]@{ id = $id; before = $before; pickups = (Pickups) }
 }
@@ -238,6 +253,7 @@ try {
         $null = Trio @('reset', 'new', 'F_Story01')
         $n = SpawnNpc 2
         $null = Trio @('npc', 'queue', $n, 'NemesisFirstMeeting', '2')
+        Check $phase 'every guest draws the NPC (its puppet speaks the private dialogue)' (WaitNpcPuppet 'NPC_Nemesis_01') 'puppet'
         $before = @{}; foreach ($g in $guests) { $before[$g] = Sample $g }
         $p0 = Personal 2
         StartRecord $phase
@@ -307,6 +323,7 @@ try {
         $null = Trio @('npc', 'queue', $h, 'HeraclesFieldAboutWitches01', '1')
         $null = Trio @('teleport', '1', 'near', $h, '120')
         $null = Trio @('teleport', '2', 'near', $h, '100')
+        Check $phase 'every guest draws Heracles' (WaitNpcPuppet 'NPC_Heracles_01') 'puppet'
         StartRecord $phase
         $null = Trio @('talk', '2', 'use', $h)
         Check $phase 'seat 2''s dialogue ended' (AdvanceLocal 2) "$(LocalCall 2)"
@@ -403,6 +420,7 @@ try {
         $null = Trio @('teleport', '2', 'near', $m, '900')
         $p = SpawnNpc 2
         $null = Trio @('npc', 'queue', $p, 'NemesisAboutWaiting01', '2')
+        Check $phase 'every guest draws the NPCs' (WaitNpcPuppet 'NPC_Nemesis_01') 'puppet'
         $before = @{}; foreach ($g in $guests) { $before[$g] = Sample $g }
         StartRecord $phase
         $null = Trio @('talk', '2', 'use', $p)
