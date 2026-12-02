@@ -34,6 +34,7 @@ local Input = env.import("client/input.lua")
 local Own = env.import("client/own_seat.lua")
 local Play = env.import("client/play.lua")
 local Gate = env.import("hack/guest_gate.lua")
+local GateStatus = env.import("hack/guest_gate_status.lua")
 local RoomSync = env.import("authority/room_sync.lua")
 
 local failures, passed = 0, 0
@@ -514,7 +515,7 @@ test("B9: a follow that does not return times out, is reported and retried", fun
   eq(state.followTimeouts, 1)
   eq(gg.calls.RemoveInputBlock ~= nil, true, "the stock LoadMap input block removed")
   local lines = {}
-  Gate.lines(state, gg, lines)
+  GateStatus.lines(state, gg, lines)
   local text = table.concat(lines, "\n")
   eq(text:match("gateFollow follows=1 following=nil already=%d+ error=timeout_F_Combat01_after_20.0s timeouts=1 lastTimeout=F_Combat01@120.000/20.0s") ~= nil,
     true, text)

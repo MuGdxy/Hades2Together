@@ -1,0 +1,106 @@
+-- Status lines of the guest gate (hack/guest_gate.lua) for view-status.txt,
+-- written only with config.diagnostics (D060-6; the test packages turn it
+-- on): refusal counts per entry list, the follow, spawns, the session flags,
+-- the local registries and the gate's event log.
+
+local Gate = import("hack/guest_gate.lua")
+
+local Status = {}
+
+-- Local registries that must hold no unit: no local enemy, no puppet.
+function Status.registries(g)
+  local result = {}
+  for _, name in ipairs({ "ActiveEnemies", "RequiredKillEnemies" }) do
+    local ids = {}
+    for id in pairs(type(g[name]) == "table" and g[name] or {}) do ids[#ids + 1] = id end
+    table.sort(ids)
+    result[name] = ids
+  end
+  local map = g.MapState
+  for _, name in ipairs({ "RoomRequiredObjects", "ActiveObstacles" }) do
+    local ids = {}
+    for id in pairs(type(map) == "table" and type(map[name]) == "table" and map[name] or {}) do ids[#ids + 1] = id end
+    table.sort(ids, function(a, b) return tostring(a) < tostring(b) end)
+    result[name] = ids
+  end
+  return result
+end
+
+local function counts(state, names, field)
+  local out = {}
+  for _, name in ipairs(names) do out[#out + 1] = ("%s=%d"):format(name, state[field][name] or 0) end
+  return table.concat(out, " ")
+end
+
+-- Refusals over a list of entry names (each name counted once).
+function Status.total(state, names)
+  local n = 0
+  for _, name in ipairs(names) do n = n + ((state.rejected or {})[name] or 0) end
+  return n
+end
+
+function Status.lines(state, g, lines)
+  Gate.migrate(state)
+  local rejected = {}
+  for _, name in ipairs(Gate.REJECT) do rejected[#rejected + 1] = name end
+  rejected[#rejected + 1] = "RestoreUnlockRoomExits"
+  lines[#lines + 1] = "gate installed=" .. tostring(state.installed) .. " startRoom=" .. state.startRoom
+    .. " startRoomInstalledSeq=" .. tostring(state.startRoomInstalledSeq)
+    .. " firstStartRoomSeq=" .. tostring(state.firstStartRoomSeq)
+    .. " installedBeforeStartRoom=" .. tostring(state.startRoomInstalledSeq ~= nil
+      and (state.firstStartRoomSeq == nil or state.startRoomInstalledSeq < state.firstStartRoomSeq))
+  lines[#lines + 1] = ("gateHero id=%s hpAtStart=%s"):format(tostring(state.heroId), tostring(state.heroHp))
+  local last = state.lastTimeout
+  lines[#lines + 1] = ("gateFollow follows=%d following=%s already=%d error=%s timeouts=%d lastTimeout=%s lateLoads=%d"):format(
+    state.follows, tostring(state.following), state.alreadyThere or 0, tostring(state.followError):gsub("%s", "_"),
+    state.followTimeouts or 0, last and ("%s@%.3f/%.1fs"):format(tostring(last.name), last.at, last.seconds) or "none",
+    state.lateLoads or 0)
+  lines[#lines + 1] = "gateRejected " .. counts(state, rejected, "rejected")
+  local loadPath = { "HubOnLoadEvents", "DeathAreaRoomTransition", "RunEventsGeneric", "SetupObstacle", "LoadMap" }
+  for _, name in ipairs(Gate.LOAD_REJECT) do loadPath[#loadPath + 1] = name end
+  lines[#lines + 1] = "gateLoadPath " .. counts(state, loadPath, "rejected")
+    .. " purged=" .. (state.purged or 0)
+    .. " refusedMaps=" .. (#state.refusedLoads > 0 and table.concat(state.refusedLoads, ",") or "none")
+  lines[#lines + 1] = "gatePlatform " .. counts(state, Gate.PLATFORM, "rejected")
+    .. " total=" .. Status.total(state, Gate.PLATFORM)
+  -- D040: attempts refused (the stock body never ran); total must stay 0 in
+  -- a guest session that only presents (an attempt is refused, never written).
+  lines[#lines + 1] = "gatePersist " .. counts(state, Gate.PERSIST, "rejected")
+    .. " total=" .. Status.total(state, Gate.PERSIST)
+  local config, refusedConfig = {}, {}
+  for name, n in pairs(state.config or {}) do config[#config + 1] = name .. ":" .. n end
+  for name, n in pairs(state.configRefused or {}) do refusedConfig[#refusedConfig + 1] = name .. ":" .. n end
+  table.sort(config); table.sort(refusedConfig)
+  lines[#lines + 1] = ("gateConfig runtime=%s refused=%s"):format(#config > 0 and table.concat(config, ",") or "none",
+    #refusedConfig > 0 and table.concat(refusedConfig, ",") or "none")
+  local live = {}
+  for id, spawn in pairs(state.localSpawned or {}) do live[#live + 1] = id .. ":" .. spawn.name end
+  table.sort(live)
+  local spawns = state.spawns or {}
+  lines[#lines + 1] = ("gateLocal %s view=%d passed=%d hidden=%d destroyed=%d hiddenLive=%s"):format(
+    counts(state, Gate.LOCAL_SPAWN, "rejected") .. " " .. counts(state, Gate.SPAWN_WATCH, "rejected"),
+    spawns.view or 0, spawns.passed or 0, spawns.hidden or 0, spawns.destroyed or 0,
+    #live > 0 and table.concat(live, ",") or "none")
+  lines[#lines + 1] = ("gateStart failed=%d error=%s migrated=%d"):format(state.startFailed or 0,
+    state.startError and tostring(state.startError):gsub("%s", "_") or "none", state.migrated or 0)
+  lines[#lines + 1] = "gateInteract " .. counts(state, Gate.INTERACT, "rejected")
+  local fromDoor = state.exitFromDoor
+  lines[#lines + 1] = ("gateExitVote exitVoteFromDoor=%d sent=%d failed=%d last=%s"):format(fromDoor.uses, fromDoor.sent,
+    fromDoor.failed, fromDoor.last and (tostring(fromDoor.last):gsub("%s", "_")) or "none")
+  local session = g.SessionState
+  lines[#lines + 1] = ("gateSession BlockSpawns=%s BlockHeroDeath=%s"):format(
+    tostring(type(session) == "table" and session.BlockSpawns), tostring(type(session) == "table" and session.BlockHeroDeath))
+  local registries = Status.registries(g)
+  for _, name in ipairs({ "ActiveEnemies", "RequiredKillEnemies", "RoomRequiredObjects", "ActiveObstacles" }) do
+    local ids = {}
+    for _, id in ipairs(registries[name]) do ids[#ids + 1] = tostring(id) end
+    lines[#lines + 1] = ("registry %s count=%d ids=%s"):format(name, #ids, #ids > 0 and table.concat(ids, ",") or "none")
+  end
+  local failures = {}
+  for name, reason in pairs(state.failures) do failures[#failures + 1] = name .. ":" .. reason end
+  table.sort(failures)
+  if #failures > 0 then lines[#lines + 1] = "gateStepFailures " .. table.concat(failures, " | ") end
+  for _, line in ipairs(state.log) do lines[#lines + 1] = "gateLog " .. line end
+end
+
+return Status

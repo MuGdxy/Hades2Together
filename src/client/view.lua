@@ -846,10 +846,10 @@ function View.localLines(view, g, gateState, lines)
 end
 
 -- Optional gate state is the module in hack/guest_gate.lua.
-function View.publish(path, view, g, gate, gateState, extra)
+function View.publish(path, view, g, gateStatus, gateState, extra)
   local lines = { ("view=2 utc=%.3f"):format(os.time()) }
   for _, line in ipairs(extra or {}) do lines[#lines + 1] = line end
-  if gate and gateState then gate.lines(gateState, g, lines) end
+  if gateStatus and gateState then gateStatus.lines(gateState, g, lines) end
   Puppet.localLines(g, lines)
   if view then View.lines(view, g, lines) end
   local ok, err = pcall(View.localLines, view, g, gateState, lines)

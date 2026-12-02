@@ -3,10 +3,10 @@
 -- A guest window only presents the authority's world. Its own copy of the
 -- stock game must not start encounters, grant rewards, unlock exits, complete
 -- prophecies, unlock achievements, touch the platform, change maps on its own
--- or write saves. With config.guestView on a play client this module
+-- or write saves. On every play client this module
 --   * routes the whole map load path (RoomLogic.lua OnAnyLoad) to a whitelist:
---     map, local hero host, camera, input and resources (Gate.LOAD_PATH below
---     is the keep/refuse table). StartRoom, RestoreUnlockRoomExits and the
+--     map, local hero host, camera, input and resources (docs/guest-view.md
+--     has the keep/refuse tables). StartRoom, RestoreUnlockRoomExits and the
 --     Hub entries (hub OnLoadEvents, DeathAreaRoomTransition) all lead to
 --     Gate.startRoom; SetupObstacle keeps only its look (no Lua binding, no
 --     registry); LoadMap only runs for Gate.follow;
@@ -17,15 +17,14 @@
 --     the engine spawns are watched (Gate.SPAWN_WATCH);
 --   * D040: the acceptance invariants are zero persistence (Gate.PERSIST),
 --     zero platform calls (Gate.PLATFORM) and display only from the
---     authority (Gate.LOCAL_SPAWN, Gate.SPAWN_WATCH, view.lua viewLocal); the
---     in-memory state digest (gateHash) is a diagnostic;
---   * counts every call of a stock body made through the gate (state.body):
---     while the gate is on only the allowed paths of Gate.ALLOWED appear;
+--     authority (Gate.LOCAL_SPAWN, Gate.SPAWN_WATCH, view.lua viewLocal).
+--     In-memory GameState changes of the local stock code are no failure;
 --   * restores every original function and the session flags it set on
---     uninstall (guest view off, hot reload).
+--     uninstall (hot reload).
 -- Every wrapper is installed as soon as the stock script defines its target
 -- (Gate.install is idempotent and also runs after each script import), so the
--- load path is routed before OnAnyLoad first runs.
+-- load path is routed before OnAnyLoad first runs. The status lines are in
+-- hack/guest_gate_status.lua (config.diagnostics).
 
 local Gate = {}
 
@@ -46,49 +45,6 @@ Gate.REJECT = {
   "DamageHero", -- CombatLogic.lua:1730 the local hero never takes local damage
 }
 
--- The map load path, RoomLogic.lua OnAnyLoad (174-257), in call order. keep
--- = runs as stock; route = replaced by the guest version; refuse = refused
--- and counted. The functions named in `wrap` are what the gate installs.
-Gate.LOAD_PATH = {
-  { line = "RoomLogic.lua:128-145 (OnPreThingCreation)", keep = "keep", what = "MapLoads, RandomInit, "
-      .. "GameStateInit, RunStateInit, SessionMapStateInit, SetupMap, NarrativeInit, CodexInit, ResetUI",
-    why = "process/session init that only fills missing defaults" },
-  { line = "RoomLogic.lua:140", keep = "route", what = "DoPatches",
-    wrap = "DoPatches", why = "save migration: allowed only before the first guest StartRoom, then refused and counted" },
-  { line = "Main.lua:481 (every frame)", keep = "refuse", what = "UpdateTimers",
-    wrap = "UpdateTimers", why = "GameState.TotalTime/GameplayTime, run, biome and trait timers" },
-  { line = "RoomLogic.lua:178-179", keep = "keep", what = "AudioStateInit, MapStateInit",
-    why = "per-map audio and MapState tables (rebuilt on every load, not progress)" },
-  { line = "RoomLogic.lua:181-188", keep = "keep", what = "ActiveEnemies/RequiredKillEnemies/LootObjects reset",
-    why = "empties local registries" },
-  { line = "RoomLogic.lua:192-198", keep = "keep", what = "Validate* data checks",
-    why = "read-only data validation" },
-  { line = "RoomLogic.lua:203-205", keep = "refuse", what = "RunEventsGeneric(roomData.PreObstacleSetupEvents)",
-    wrap = "RunEventsGeneric", why = "room events (EventLogic.lua:21 calls any FunctionName)" },
-  { line = "RoomLogic.lua:207-217", keep = "route", what = "SetupObstacle of DeferredObstacleInitialization",
-    wrap = "SetupObstacle", why = "look only (Activate, texture, animation) + UseableOff; no AttachLua, "
-      .. "ActiveObstacles, RoomRequiredObjects or spawn-point registration (RunLogic.lua:2289-2324)" },
-  { line = "RoomLogic.lua:225", keep = "refuse", what = "CheckQuestStatus({ Silent = true })",
-    wrap = "CheckQuestStatus", why = "completes prophecies: GameState.QuestStatus/QuestsCompleted (QuestLogLogic.lua:586-627)" },
-  { line = "RoomLogic.lua:226", keep = "refuse", what = "thread(CheckProgressAchievements)",
-    wrap = "CheckProgressAchievements", why = "UnlockAchievement and GameState.AchievementsUnlocked (AchievementLogic.lua:1-34)" },
-  { line = "RoomLogic.lua:228-229", keep = "keep", what = "RemoveInputBlock/RemoveTimerBlock MapLoad",
-    why = "input" },
-  { line = "RoomLogic.lua:232", keep = "keep", what = "LoadCurrentRoomResources",
-    why = "resources (voice banks, packages) of the minimal guest room" },
-  { line = "RoomLogic.lua:233-237", keep = "route", what = "RestoreUnlockRoomExits / StartRoom",
-    wrap = "StartRoom", why = "Gate.startRoom (Gate.START_ROOM table)" },
-  { line = "RoomLogic.lua:150, 243", keep = "keep", what = "StartNewGame when no GameState exists",
-    why = "bootstrap of a process without a loaded save (/AllowSaveLoad=false): builds the in-memory "
-      .. "GameState before the first load; nothing is saved (saves are refused) and the digest baseline comes after" },
-  { line = "RoomLogic.lua:248-252", keep = "route", what = "hub OnLoadEvents (StartDeathLoop, HubPostBountyLoad, "
-      .. "HubPostDreamLoad, DeathAreaRoomTransition; DeathLoopData.lua:24, 5533)",
-    wrap = "RunEventsGeneric", why = "refused as a whole (counted HubOnLoadEvents); Gate.startRoom sets up the hub" },
-  { line = "RoomLogic.lua:253-254", keep = "route", what = "DeathAreaRoomTransition(hubRoomData)",
-    wrap = "DeathAreaRoomTransition", why = "RichPresence, RunEvents, AssignObstacles, triggers (DeathLoopLogic.lua:342-394); "
-      .. "Gate.startRoom instead" },
-}
-
 -- Further load-path entries refused and counted (reachable from the load
 -- path or the hub without going through the routes above).
 Gate.LOAD_REJECT = {
@@ -98,9 +54,6 @@ Gate.LOAD_REJECT = {
   "StartDeathLoop", -- DeathLoopLogic.lua:268 GameState.BiomeVisits.Hub, DeathAreaRoomTransition
   "HubPostBountyLoad", -- DeathLoopLogic.lua:398 RestorePackagedBountyGameState, RichPresence
   "HubPostDreamLoad", -- DeathLoopLogic.lua:453 RichPresence, hub events
-  -- Per frame (Main.lua:481): GameState.TotalTime/GameplayTime, run, biome and
-  -- trait timers (RunLogic.lua:2602-2640). Found by the live state digest.
-  "UpdateTimers",
 }
 
 -- Engine entries that reach Steam (found by listing every call of
@@ -178,7 +131,9 @@ Gate.SPAWN_WATCH = { "SpawnObstacle", "SpawnUnit" }
 -- SetupObstacle/SetupUnit, both refused here; these wrappers refuse the
 -- dispatch targets themselves as well.
 Gate.INTERACT = {
-  "RecordUse", -- InteractLogic.lua:292 GameState.UseRecord (OnUsed, 314-315)
+  -- InteractLogic.lua:292 writes CurrentRun.CurrentRoom.UseRecord, which the
+  -- minimal room of a follow does not have (it would raise in OnUsed).
+  "RecordUse",
   "UseLoot", -- InteractLogic.lua:621 boon pickup
   "UseConsumableItem", -- InteractLogic.lua:979 consumable, HealthCost (1071)
   "AttemptUseDoor", -- RoomLogic.lua:749 door use, HealthCost (810-812), LeaveRoom
@@ -193,34 +148,11 @@ Gate.INTERACT = {
 
 -- Routed entries: replaced by a guest version (see route below).
 Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition", "RunEventsGeneric",
-  "SetupObstacle", "LoadMap", "DoPatches", "SetConfigOption", "SpawnObstacle", "SpawnUnit" }
-
--- Stock bodies the gate calls while it is on. Everything else stays at 0.
-Gate.ALLOWED = {
-  LoadMap = "Gate.follow only",
-  RunEventsGeneric = "HeroData.SetupEvents of the local hero (SetupHeroObject, RoomLogic.lua:1748)",
-  DoPatches = "process bootstrap only: before the first guest StartRoom (the digest baseline)",
-}
-
--- Diagnostic (D040: reported, never a failure): GameState and every table
--- of the stock save list (SaveLogic.lua:1-15). Each exception is a local
--- presentation record the stock map load or the follow rewrites.
-Gate.SAVED = { "GameState", "StoredGameState", "CurrentRun", "MapState", "AudioState", "CurrentHubRoom",
-  "CodexStatus", "_worldTime", "_worldTimeUnmodified", "Revision", "RevisionFirstSave", "NextSeeds" }
-Gate.HASH_EXCEPTIONS = {
-  ["CurrentRun.CurrentRoom"] = "Gate.follow replaces it with the minimal room record of the followed map",
-  ["CurrentRun.Hero"] = "local hero host: SetupHeroObject sets ObjectId, weapons, mana and flags on every map load",
-  ["CurrentRun.TooltipHeroHealth"] = "HUD tooltip cache of the local hero host's health (HUDLogic.lua:341, 435)",
-  ["CurrentRun.TooltipHeroMaxHealth"] = "HUD tooltip cache of the local hero host's health (HUDLogic.lua:342, 436)",
-  MapState = "per-map runtime table, rebuilt by MapStateInit on every map load (RoomLogic.lua:179)",
-  AudioState = "per-map audio state, AudioStateInit (RoomLogic.lua:178)",
-  _worldTime = "game clock",
-  _worldTimeUnmodified = "game clock",
-}
+  "SetupObstacle", "LoadMap", "SetConfigOption", "SpawnObstacle", "SpawnUnit" }
 
 function Gate.new()
-  return { installed = false, originals = {}, wrappers = {}, rejected = {}, stock = {}, body = {}, seq = 0,
-    startRoom = 0, steps = {}, failures = {}, log = {}, follows = 0, refusedLoads = {},
+  return { installed = false, originals = {}, wrappers = {}, rejected = {}, seq = 0,
+    startRoom = 0, failures = {}, log = {}, follows = 0, refusedLoads = {},
     config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {},
     startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0 }
 end
@@ -277,76 +209,6 @@ end
 -- input routed to it).
 Gate.CRITICAL = { "SetupHeroObject", "SwitchActiveUnit" }
 
--- Stock StartRoom (Content/Scripts/RoomLogic.lua:1067-1342), section by
--- section. keep=true sections run here (with stock helpers); keep=false are
--- refused. Each reason is also the report table.
-Gate.START_ROOM = {
-  { line = "1069-1078", keep = false, what = "EncounterSpecificDataOverwrites, RunOverrides",
-    why = "encounter and run data belong to the authority" },
-  { line = "1080-1087", keep = false, what = "RunDepthCache, BiomesReached, GameState.BiomeVisits/RoomsEntered",
-    why = "persistent statistics (GameState) and run bookkeeping" },
-  { line = "1089-1094", keep = false, what = "dead-hero assert, RichPresence",
-    why = "Steam presence is not part of the presentation" },
-  { line = "1096-1106", keep = false, what = "run timer blocks, ForceNextRoom/ForceNextEncounter",
-    why = "run timer and room choice are authority state" },
-  { line = "1110-1112", keep = true, what = "CreateCameraWalls",
-    why = "camera" },
-  { line = "1114", keep = true, what = "AddInputBlock StartRoom (removed below)",
-    why = "input: hold controls while the hero is being set up" },
-  { line = "1115-1120", keep = true, what = "SetupHeroObject, ValidateMaxHealth/Mana on the first room",
-    why = "local hero host (weapons, HeroTeam, light); the only stock unit setup a guest runs" },
-  { line = "1122-1125", keep = false, what = "UpdateWeaponHistory",
-    why = "run history" },
-  { line = "1127", keep = true, what = "SwitchActiveUnit(hero)",
-    why = "input goes to the local hero" },
-  { line = "1129", keep = false, what = "SetupPreActivatedEnemies",
-    why = "would SetupUnit map-placed units into ActiveEnemies; also wrapped and counted" },
-  { line = "1130-1132", keep = true, what = "DisableRoomTraps (always, not only when the encounter asks)",
-    why = "no local hazard may act" },
-  { line = "1133", keep = false, what = "AssignObstacles",
-    why = "SetupObstacle of encounter obstacles (breakables, reward points); their state comes as obj" },
-  { line = "1135-1141", keep = true, what = "LoadSpawnPackages for the room encounters",
-    why = "resources only, so unit puppets of this room render" },
-  { line = "1142-1152", keep = false, what = "cage reward, bounty and familiar packages",
-    why = "not presented in this stage" },
-  { line = "1154-1161", keep = false, what = "HandleSecretSpawns, CheckChallengeSwitchItemValidity, StartRoomPreLoadBinks",
-    why = "spawns secret doors/switches by local RNG" },
-  { line = "1163-1167", keep = false, what = "RestoreObjectStates, GatherRoomPresentationObjects",
-    why = "run object state; presentation objects are not used" },
-  { line = "1169-1178", keep = false, what = "activate ExitDoors by RandomChance",
-    why = "which doors exist is authority state; the view activates doors named in obj records" },
-  { line = "1180", keep = false, what = "ChooseNextRewardStore",
-    why = "reward RNG" },
-  { line = "1182", keep = true, what = "FadeOut black (FadeIn in the camera section)",
-    why = "camera" },
-  { line = "1184-1193", keep = false, what = "elite attributes, weapon StartRoomEvents",
-    why = "encounter data and weapon RoomEvents" },
-  { line = "1195-1199", keep = false, what = "Start(Un)ThreadedEvents, GlobalRoomStartEvents, encounter StartRoom events",
-    why = "RoomEvents" },
-  { line = "1201-1202", keep = false, what = "ApplyTraitSetupFunctions StartRoom/EnterRoom",
-    why = "boons are not reproduced in this stage" },
-  { line = "1204", keep = true, what = "SetupRoomArt",
-    why = "map art (footsteps, animation swaps)" },
-  { line = "1206-1271", keep = false, what = "biome timer, keepsake uses, EnteredBiomes",
-    why = "run state and resources" },
-  { line = "1273", keep = true, what = "StartRoomPresentation reduced to camera: clamps, LockCamera(hero), HeroStartPoint, zoom, FadeIn",
-    why = "camera; entrance functions, music and voice lines are left out" },
-  { line = "1275-1276", keep = true, what = "RemoveInputBlock StartRoom",
-    why = "input" },
-  { line = "1278-1282", keep = false, what = "DistanceTriggers, GlobalRoomInputUnblockedEvents, RunEvents, RunTraitThreads, CheckAutoObjectiveSets",
-    why = "RoomEvents and trait threads" },
-  { line = "1282, 1305", keep = true, what = "UpdateWeaponMana, RefillMana",
-    why = "local hero mana so its stock attacks and casts work" },
-  { line = "1285-1287", keep = false, what = "Encounter SpawnDelay wait",
-    why = "encounter" },
-  { line = "1289-1292", keep = true, what = "ToggleCombatControl(CombatControlsDefaults), ShowCombatUI, CheckDashOverride",
-    why = "input: the local hero moves and attacks with stock controls" },
-  { line = "1294-1303", keep = false, what = "EncounterStartDistance wait",
-    why = "encounter trigger" },
-  { line = "1307-1341", keep = false, what = "StartEncounter loop, AllEncountersCompleted, CheckInspectPoints, UnlockRoomExits, PostCombatEvents",
-    why = "encounter, exits and RoomEvents" },
-}
-
 local SESSION_FLAGS = { "BlockSpawns", "BlockHeroDeath" }
 
 local function heroGuard(state, g, record)
@@ -393,10 +255,8 @@ function Gate.disarm(g, id)
   if type(g.LootObjects) == "table" then g.LootObjects[id] = nil end
 end
 
--- The digest of the persistent state is taken here the first time.
-local digest
-
--- The StartRoom of a guest. Only the keep=true sections of Gate.START_ROOM.
+-- The StartRoom of a guest: only the sections of the stock StartRoom
+-- (RoomLogic.lua:1067-1342) docs/guest-view.md lists as kept.
 -- hub: the HubRoomData record when the load took the hub path.
 function Gate.startRoom(state, g, run, room, hub)
   state.startRoom = state.startRoom + 1
@@ -404,10 +264,6 @@ function Gate.startRoom(state, g, run, room, hub)
   local name = hub and (hub.Name or state.following or (room and room.Name)) or (room and room.Name)
   local seq = event(state, ("GuestStartRoom room=%s%s"):format(tostring(name), hub and " hub" or ""))
   if not state.firstStartRoomSeq then state.firstStartRoomSeq = seq end
-  if not state.hashBaseline then
-    state.hashBaseline, state.hashCurrent = digest(g), nil
-    state.hashBaselineSeq = seq
-  end
   room = room or {}
   local roomData = hub or (g.RoomData and g.RoomData[room.Name]) or room
   if room.CameraWalls and not hub then call(state, g, "CreateCameraWalls", {}) end
@@ -478,7 +334,6 @@ function Gate.startRoom(state, g, run, room, hub)
     state.startError = nil
     event(state, "GuestStartRoom done")
   end
-  Gate.audit(state, g)
 end
 
 local function count(state, name)
@@ -489,10 +344,8 @@ local function count(state, name)
   end
 end
 
--- The stock body, counted (state.body). While the gate is on only the paths
--- of Gate.ALLOWED reach it.
+-- The stock body of a routed entry (the local hero's SetupEvents only).
 local function stock(state, name, ...)
-  state.body[name] = (state.body[name] or 0) + 1
   return state.originals[name](...)
 end
 
@@ -567,15 +420,6 @@ end
 function route.SetupObstacle(state, g, obstacle)
   count(state, "SetupObstacle")
   obstacleLook(state, g, obstacle)
-end
-
--- Stock OnPreThingCreation (RoomLogic.lua:140) migrates GameState on every
--- map load (PatchLogic.lua: caches, Patched* flags, meta upgrade layout).
--- Only the bootstrap of this process may do that; after the first guest
--- StartRoom the state is the session baseline and stays as it is.
-function route.DoPatches(state, g, ...)
-  if not state.hashBaseline then return stock(state, "DoPatches", ...) end
-  count(state, "DoPatches")
 end
 
 -- SetConfigOption: only Gate.CONFIG_RUNTIME names reach the engine.
@@ -714,7 +558,6 @@ local function wrap(state, g, name, original)
   local extra = refuse[name]
   return function(...)
     if not state.installed then
-      state.stock[name] = (state.stock[name] or 0) + 1
       local args = ...
       if type(args) == "table" and (name == "SpawnObstacle" or name == "SpawnUnit") then args.H2TView = nil end
       return original(...)
@@ -838,7 +681,6 @@ function Gate.follow(state, g, name, now)
   event(state, "follow LoadMap " .. name)
   run.CurrentRoom = room
   local started, err = pcall(g.thread, function()
-    state.body.LoadMap = (state.body.LoadMap or 0) + 1
     local ok, err = pcall(load, { Name = name })
     if state.followToken ~= token then
       state.lateLoads = (state.lateLoads or 0) + 1
@@ -916,216 +758,6 @@ function Gate.stale(g, name, inst, stream)
   if type(room) ~= "table" or room.Name ~= name or room.H2TGuestStarted == nil then return false end
   if room.H2TGuestView == true and room.H2TGuestInst == nil then return false end -- the view binds it
   return room.H2TGuestInst ~= inst or room.H2TGuestStream ~= stream
-end
-
--- Local registries that must hold no unit: no local enemy, no puppet.
-function Gate.registries(g)
-  local result = {}
-  for _, name in ipairs({ "ActiveEnemies", "RequiredKillEnemies" }) do
-    local ids = {}
-    for id in pairs(type(g[name]) == "table" and g[name] or {}) do ids[#ids + 1] = id end
-    table.sort(ids)
-    result[name] = ids
-  end
-  local map = g.MapState
-  for _, name in ipairs({ "RoomRequiredObjects", "ActiveObstacles" }) do
-    local ids = {}
-    for id in pairs(type(map) == "table" and type(map[name]) == "table" and map[name] or {}) do ids[#ids + 1] = id end
-    table.sort(ids, function(a, b) return tostring(a) < tostring(b) end)
-    result[name] = ids
-  end
-  return result
-end
-
--- ------------------------------------------------------ persistent state ----
-
--- 32-bit polynomial hash over a canonical walk: keys sorted by type and
--- value, cycles and shared tables by first-visit index, functions and
--- userdata by type only.
-local function mix(h, text)
-  for i = 1, #text do h = (h * 31 + text:byte(i)) % 4294967296 end
-  return h
-end
-
-local function atom(value)
-  local kind = type(value)
-  if kind == "string" then return "s" .. #value .. ":" .. value end
-  if kind == "number" then return "n" .. string.format("%.17g", value) end
-  if kind == "boolean" then return value and "T" or "F" end
-  if kind == "nil" then return "N" end
-  return kind:sub(1, 1)
-end
-
-local function keyOrder(a, b)
-  local ta, tb = type(a), type(b)
-  if ta ~= tb then return ta < tb end
-  if ta == "number" or ta == "string" then return a < b end
-  if ta == "boolean" then return (a and 1 or 0) < (b and 1 or 0) end
-  return false
-end
-
-local function walk(value, h, seen)
-  if type(value) ~= "table" then return mix(h, atom(value)) end
-  if seen[value] then return mix(h, "r" .. seen[value]) end
-  seen.n = seen.n + 1
-  seen[value] = seen.n
-  local keys = {}
-  for key in pairs(value) do keys[#keys + 1] = key end
-  table.sort(keys, keyOrder)
-  h = mix(h, "{")
-  for _, key in ipairs(keys) do
-    h = walk(key, h, seen)
-    h = walk(value[key], h, seen)
-  end
-  return mix(h, "}")
-end
-
-function Gate.hash(value)
-  return walk(value, 7, { n = 0 })
-end
-
--- Digest of every saved table, per first-level key (so a difference names
--- the key), minus Gate.HASH_EXCEPTIONS.
-digest = function(g)
-  local parts = {}
-  for _, name in ipairs(Gate.SAVED) do
-    if not Gate.HASH_EXCEPTIONS[name] then
-      local value = g[name]
-      if type(value) == "table" then
-        parts[name] = "table"
-        for key, child in pairs(value) do
-          local path = name .. "." .. tostring(key)
-          if not Gate.HASH_EXCEPTIONS[path] then parts[path] = Gate.hash(child) end
-        end
-      else
-        parts[name] = Gate.hash(value)
-      end
-    end
-  end
-  return parts
-end
-Gate.digest = digest
-
--- Compares the persistent state with the baseline of the first guest
--- StartRoom. Returns the sorted list of differing paths.
-function Gate.audit(state, g)
-  if not state.hashBaseline then return nil end
-  local started = os.clock()
-  local current = digest(g)
-  local diff = {}
-  for path, value in pairs(current) do
-    if state.hashBaseline[path] ~= value then diff[#diff + 1] = path end
-  end
-  for path in pairs(state.hashBaseline) do
-    if current[path] == nil then diff[#diff + 1] = path end
-  end
-  table.sort(diff)
-  state.hashCurrent, state.hashDiff = current, diff
-  state.audits = (state.audits or 0) + 1
-  state.auditMs = (os.clock() - started) * 1000
-  return diff
-end
-
-local function total(parts)
-  local paths = {}
-  for path in pairs(parts or {}) do paths[#paths + 1] = path end
-  table.sort(paths)
-  local h = 7
-  for _, path in ipairs(paths) do h = mix(mix(h, path), tostring(parts[path])) end
-  return ("%08x"):format(h), #paths
-end
-
-local function counts(state, names, field)
-  local out = {}
-  for _, name in ipairs(names) do out[#out + 1] = ("%s=%d"):format(name, state[field][name] or 0) end
-  return table.concat(out, " ")
-end
-
--- Refusals over a list of entry names (each name counted once).
-function Gate.total(state, names)
-  local n = 0
-  for _, name in ipairs(names) do n = n + ((state.rejected or {})[name] or 0) end
-  return n
-end
-
-function Gate.lines(state, g, lines)
-  Gate.migrate(state)
-  local rejected = {}
-  for _, name in ipairs(Gate.REJECT) do rejected[#rejected + 1] = name end
-  rejected[#rejected + 1] = "RestoreUnlockRoomExits"
-  lines[#lines + 1] = "gate installed=" .. tostring(state.installed) .. " startRoom=" .. state.startRoom
-    .. " startRoomInstalledSeq=" .. tostring(state.startRoomInstalledSeq)
-    .. " firstStartRoomSeq=" .. tostring(state.firstStartRoomSeq)
-    .. " installedBeforeStartRoom=" .. tostring(state.startRoomInstalledSeq ~= nil
-      and (state.firstStartRoomSeq == nil or state.startRoomInstalledSeq < state.firstStartRoomSeq)
-      and (state.stock.StartRoom or 0) == 0)
-  lines[#lines + 1] = ("gateHero id=%s hpAtStart=%s"):format(tostring(state.heroId), tostring(state.heroHp))
-  local last = state.lastTimeout
-  lines[#lines + 1] = ("gateFollow follows=%d following=%s already=%d error=%s timeouts=%d lastTimeout=%s lateLoads=%d"):format(
-    state.follows, tostring(state.following), state.alreadyThere or 0, tostring(state.followError):gsub("%s", "_"),
-    state.followTimeouts or 0, last and ("%s@%.3f/%.1fs"):format(tostring(last.name), last.at, last.seconds) or "none",
-    state.lateLoads or 0)
-  lines[#lines + 1] = "gateRejected " .. counts(state, rejected, "rejected")
-  local loadPath = { "HubOnLoadEvents", "DeathAreaRoomTransition", "RunEventsGeneric", "SetupObstacle", "LoadMap", "DoPatches" }
-  for _, name in ipairs(Gate.LOAD_REJECT) do loadPath[#loadPath + 1] = name end
-  lines[#lines + 1] = "gateLoadPath " .. counts(state, loadPath, "rejected")
-    .. " purged=" .. (state.purged or 0)
-    .. " refusedMaps=" .. (#state.refusedLoads > 0 and table.concat(state.refusedLoads, ",") or "none")
-  lines[#lines + 1] = "gatePlatform " .. counts(state, Gate.PLATFORM, "rejected")
-    .. " total=" .. Gate.total(state, Gate.PLATFORM)
-  -- D040: attempts refused (the stock body never ran); total must stay 0 in
-  -- a guest session that only presents (an attempt is refused, never written).
-  lines[#lines + 1] = "gatePersist " .. counts(state, Gate.PERSIST, "rejected")
-    .. " total=" .. Gate.total(state, Gate.PERSIST)
-  local config, refusedConfig = {}, {}
-  for name, n in pairs(state.config or {}) do config[#config + 1] = name .. ":" .. n end
-  for name, n in pairs(state.configRefused or {}) do refusedConfig[#refusedConfig + 1] = name .. ":" .. n end
-  table.sort(config); table.sort(refusedConfig)
-  lines[#lines + 1] = ("gateConfig runtime=%s refused=%s"):format(#config > 0 and table.concat(config, ",") or "none",
-    #refusedConfig > 0 and table.concat(refusedConfig, ",") or "none")
-  local live = {}
-  for id, spawn in pairs(state.localSpawned or {}) do live[#live + 1] = id .. ":" .. spawn.name end
-  table.sort(live)
-  local spawns = state.spawns or {}
-  lines[#lines + 1] = ("gateLocal %s view=%d passed=%d hidden=%d destroyed=%d hiddenLive=%s"):format(
-    counts(state, Gate.LOCAL_SPAWN, "rejected") .. " " .. counts(state, Gate.SPAWN_WATCH, "rejected"),
-    spawns.view or 0, spawns.passed or 0, spawns.hidden or 0, spawns.destroyed or 0,
-    #live > 0 and table.concat(live, ",") or "none")
-  lines[#lines + 1] = ("gateStart failed=%d error=%s migrated=%d"):format(state.startFailed or 0,
-    state.startError and tostring(state.startError):gsub("%s", "_") or "none", state.migrated or 0)
-  lines[#lines + 1] = "gateInteract " .. counts(state, Gate.INTERACT, "rejected")
-  local fromDoor = state.exitFromDoor
-  lines[#lines + 1] = ("gateExitVote exitVoteFromDoor=%d sent=%d failed=%d last=%s"):format(fromDoor.uses, fromDoor.sent,
-    fromDoor.failed, fromDoor.last and (tostring(fromDoor.last):gsub("%s", "_")) or "none")
-  -- Stock bodies run through the gate (while on: only Gate.ALLOWED paths).
-  local bodies = {}
-  for name, n in pairs(state.body) do bodies[#bodies + 1] = ("%s=%d"):format(name, n) end
-  table.sort(bodies)
-  lines[#lines + 1] = "gateBody " .. (#bodies > 0 and table.concat(bodies, " ") or "none")
-  lines[#lines + 1] = "gateStock " .. counts(state, rejected, "stock")
-  local session = g.SessionState
-  lines[#lines + 1] = ("gateSession BlockSpawns=%s BlockHeroDeath=%s"):format(
-    tostring(type(session) == "table" and session.BlockSpawns), tostring(type(session) == "table" and session.BlockHeroDeath))
-  local base, paths = total(state.hashBaseline)
-  local current = state.hashCurrent and total(state.hashCurrent) or "none"
-  local diff = state.hashDiff or {}
-  -- D040: a diagnostic of the in-memory saved tables (the local hero runs stock
-  -- code that writes them); persistence is gatePersist and the file hashes.
-  lines[#lines + 1] = ("gateHash baseline=%s current=%s paths=%d equal=%s audits=%d ms=%.1f diff=%s role=diagnostic"):format(
-    state.hashBaseline and base or "none", current, state.hashBaseline and paths or 0,
-    tostring(state.hashBaseline ~= nil and state.hashCurrent ~= nil and #diff == 0), state.audits or 0,
-    state.auditMs or 0, #diff > 0 and table.concat(diff, ",", 1, math.min(#diff, 20)) or "none")
-  local registries = Gate.registries(g)
-  for _, name in ipairs({ "ActiveEnemies", "RequiredKillEnemies", "RoomRequiredObjects", "ActiveObstacles" }) do
-    local ids = {}
-    for _, id in ipairs(registries[name]) do ids[#ids + 1] = tostring(id) end
-    lines[#lines + 1] = ("registry %s count=%d ids=%s"):format(name, #ids, #ids > 0 and table.concat(ids, ",") or "none")
-  end
-  local failures = {}
-  for name, reason in pairs(state.failures) do failures[#failures + 1] = name .. ":" .. reason end
-  table.sort(failures)
-  if #failures > 0 then lines[#lines + 1] = "gateStepFailures " .. table.concat(failures, " | ") end
-  for _, line in ipairs(state.log) do lines[#lines + 1] = "gateLog " .. line end
 end
 
 return Gate

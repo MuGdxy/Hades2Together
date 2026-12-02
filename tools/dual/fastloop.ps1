@@ -62,11 +62,6 @@ function Get-DualFingerprint($Info) {
         $guest.puppets = $view.puppets.count
         $guest.ownSamples = $view.ownSeat.samples
         $guest.gateInstalled = $view.gate.installed
-        $guest.gateHashEqual = $view.gateHash.equal
-        # The audit's changed paths other than WeaponsFiredRecord, which the
-        # guest's own stock OnWeaponFired handler counts (diagnostic, D040 doc).
-        $other = @(($view.gateHash.diff -split ',') | Where-Object { $_ -and $_ -cne 'none' -and $_ -notmatch 'WeaponsFiredRecord' })
-        $guest.gateHashOther = if ($other.Count) { $other -join ',' } else { 'none' }
         $guest.viewLocalForeign = $view.viewLocal.foreign
         $guest.viewLocalSubset = $view.viewLocal.subset
         $guest.viewSendRefused = $view.viewSend.refused
@@ -230,12 +225,9 @@ function Invoke-DualCheckpoint($Info, [string[]]$Words) {
 #   reset                                    id of the last guest counter reset
 #   viewReceived, ownSamples, counters       cumulative since the process start
 #                                            (sinceReset carries the deltas)
-#   gateHashEqual                            the guest's stock fire handler counts
-#                                            WeaponsFiredRecord; gateHashOther (any
-#                                            other changed path) is compared
 $script:DualFingerprintAllowed = @{
     authority = @('reload', 'reloadAt', 'rebound', 'build', 'synced', 'probe', 'roomId', 'mapLoads', 'syncHolds', 'resets')
-    guest = @('reload', 'rebound', 'build', 'probe', 'reset', 'viewInst', 'alignedInst', 'viewReceived', 'ownSamples', 'counters', 'gateHashEqual')
+    guest = @('reload', 'rebound', 'build', 'probe', 'reset', 'viewInst', 'alignedInst', 'viewReceived', 'ownSamples', 'counters')
 }
 # After a fight the per-fight counts differ from round to round.
 $script:DualFingerprintCombat = @{ authority = @('hits', 'hurts'); guest = @() }

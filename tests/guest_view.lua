@@ -16,6 +16,7 @@ end
 
 local env = loader()
 local Gate = env.import("hack/guest_gate.lua")
+local GateStatus = env.import("hack/guest_gate_status.lua")
 local Puppet = env.import("hack/puppet.lua")
 local View = env.import("client/view.lua")
 local Connection = env.import("client/connection.lua")
@@ -116,7 +117,7 @@ test("gate wraps every stock entry, refuses and counts, and replaces StartRoom",
   if not (state.startRoomInstalledSeq < state.firstStartRoomSeq) then error("install after StartRoom") end
   local lines = {}
   g.ActiveEnemies, g.RequiredKillEnemies = {}, {}
-  Gate.lines(state, g, lines)
+  GateStatus.lines(state, g, lines)
   local text = table.concat(lines, "\n")
   assert(text:find("installedBeforeStartRoom=true", 1, true), text)
   assert(text:find("StartEncounter=1 SetupUnit=0 Kill=2", 1, true), text)

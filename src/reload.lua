@@ -23,7 +23,6 @@ local gateState
 -- rebound list names the live objects whose class changed to the new copy.
 local generation = 0
 local nextViewStatus = 0
-local nextGateAudit = 0
 local viewError
 local ownError
 
@@ -76,11 +75,13 @@ local function candidateRuntime()
   end
   if guestView() then
     candidate.Gate = env.import("hack/guest_gate.lua")
+    candidate.GateStatus = env.import("hack/guest_gate_status.lua")
     candidate.View = env.import("client/view.lua")
     candidate.Own = env.import("client/own_seat.lua")
-    for _, method in ipairs({ "new", "install", "uninstall", "lines" }) do
+    for _, method in ipairs({ "new", "install", "uninstall", "follow", "watchFollow" }) do
       assert(type(candidate.Gate[method]) == "function", "hack/guest_gate.lua is missing " .. method)
     end
+    assert(type(candidate.GateStatus.lines) == "function", "hack/guest_gate_status.lua is missing lines")
     for _, method in ipairs({ "update", "publish" }) do
       assert(type(candidate.View[method]) == "function", "client/view.lua is missing " .. method)
     end
@@ -193,12 +194,6 @@ local function frame()
       if not ownOk and ownErr ~= ownError then rom.log.warning("[Hades2Together] own seat: " .. tostring(ownErr)) end
       ownError = not ownOk and ownErr or nil
     end
-    if gateState and gateState.installed and not loading and now >= nextGateAudit and active.Gate.audit then
-      -- Persistent state against the baseline of the first guest StartRoom.
-      nextGateAudit = now + 5
-      local audited, failure = pcall(active.Gate.audit, gateState, g)
-      if not audited then rom.log.warning("[Hades2Together] guest gate audit: " .. tostring(failure)) end
-    end
     if config.diagnostics == true and now >= nextViewStatus then
       nextViewStatus = now + 0.25
       local extra = { "connection=" .. tostring(playerClient.connection) .. " seat=" .. tostring(playerClient.seat) }
@@ -208,7 +203,7 @@ local function frame()
         if ownError then extra[#extra + 1] = "ownError=" .. tostring(ownError):gsub("%c", " "):sub(1, 200) end
       end
       pcall(active.View.publish, (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\view-status.txt",
-        playerClient.view, g, active.Gate, gateState, extra)
+        playerClient.view, g, active.GateStatus, gateState, extra)
     end
   end
 end

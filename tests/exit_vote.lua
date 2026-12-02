@@ -33,6 +33,7 @@ local Game = env.import("hack/game.lua")
 local Connection = env.import("client/connection.lua")
 local View = env.import("client/view.lua")
 local Gate = env.import("hack/guest_gate.lua")
+local GateStatus = env.import("hack/guest_gate_status.lua")
 local ExitPrompt = env.import("client/exit_prompt.lua")
 local Console = env.import("dev/console.lua")
 
@@ -581,7 +582,7 @@ test("guest gate: a local door use stays refused and becomes exitVote start; the
   local msg = Codec.decode(frames_[1]:sub(5))
   eq(msg.op, "start"); eq(msg.door, 300)
   local lines = {}
-  Gate.lines(state, gg, lines)
+  GateStatus.lines(state, gg, lines)
   local line
   for _, l in ipairs(lines) do if l:find("^gateExitVote ") then line = l end end
   eq(line, "gateExitVote exitVoteFromDoor=1 sent=1 failed=0 last=start_door=300")
@@ -725,7 +726,7 @@ test("guest door: unlocked exit gets a minimal use table; local Use sends exitVo
   eq(state.rejected.RecordUse, nil, "RecordUse not even attempted")
   eq(state.rejected.AttemptUseDoor, nil); eq(state.rejected.RunEventsGeneric or 0, before, "no refusal counted")
   local lines = {}
-  Gate.lines(state, gg, lines)
+  GateStatus.lines(state, gg, lines)
   View.lines(view, gg, lines)
   local text = table.concat(lines, "\n")
   eq(text:match("gateExitVote exitVoteFromDoor=1 sent=1 failed=0 last=start_door=300") ~= nil, true, text)

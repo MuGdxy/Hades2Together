@@ -20,15 +20,50 @@
 
 ### StartRoom 保留/拒绝
 
-逐段理由见 `Gate.START_ROOM`（行号对应 `Content/Scripts/RoomLogic.lua` 1067–1342）。保留：CameraWalls、StartRoom 输入块、`SetupHeroObject`、`SwitchActiveUnit`、`DisableRoomTraps`、`LoadSpawnPackages`、FadeOut/FadeIn、`SetupRoomArt`、镜头（clamp、LockCamera 英雄、HeroStartPoint、缩放）、`UpdateWeaponMana`/`RefillMana`、`ToggleCombatControl`/`ShowCombatUI`/`CheckDashOverride`。另加：英雄 `SetPlayerInvulnerable("H2TGuest")`、`SessionState.BlockSpawns/BlockHeroDeath=true`、清空 `DeferredUnitInitialization`。其余（统计、计时、RNG、RoomEvents、遭遇、出口、奖励、PostCombatEvents）全部拒绝。
+`Gate.startRoom` 只运行原版 StartRoom（`Content/Scripts/RoomLogic.lua` 1067–1342）中下表保留的段。保留：CameraWalls、StartRoom 输入块、`SetupHeroObject`、`SwitchActiveUnit`、`DisableRoomTraps`、`LoadSpawnPackages`、FadeOut/FadeIn、`SetupRoomArt`、镜头（clamp、LockCamera 英雄、HeroStartPoint、缩放）、`UpdateWeaponMana`/`RefillMana`、`ToggleCombatControl`/`ShowCombatUI`/`CheckDashOverride`。另加：英雄 `SetPlayerInvulnerable("H2TGuest")`、`SessionState.BlockSpawns/BlockHeroDeath=true`、清空 `DeferredUnitInitialization`。其余（统计、计时、RNG、RoomEvents、遭遇、出口、奖励、PostCombatEvents）全部拒绝。
 
-### 地图加载路径保留/拒绝（`Gate.LOAD_PATH`，RoomLogic.lua OnAnyLoad 174–257）
+| RoomLogic.lua 行 | 内容 | 处理 | 理由 |
+| --- | --- | --- | --- |
+| 1069-1078 | EncounterSpecificDataOverwrites, RunOverrides | 拒绝 | encounter and run data belong to the authority |
+| 1080-1087 | RunDepthCache, BiomesReached, GameState.BiomeVisits/RoomsEntered | 拒绝 | persistent statistics (GameState) and run bookkeeping |
+| 1089-1094 | dead-hero assert, RichPresence | 拒绝 | Steam presence is not part of the presentation |
+| 1096-1106 | run timer blocks, ForceNextRoom/ForceNextEncounter | 拒绝 | run timer and room choice are authority state |
+| 1110-1112 | CreateCameraWalls | 保留 | camera |
+| 1114 | AddInputBlock StartRoom (removed below) | 保留 | input: hold controls while the hero is being set up |
+| 1115-1120 | SetupHeroObject, ValidateMaxHealth/Mana on the first room | 保留 | local hero host (weapons, HeroTeam, light); the only stock unit setup a guest runs |
+| 1122-1125 | UpdateWeaponHistory | 拒绝 | run history |
+| 1127 | SwitchActiveUnit(hero) | 保留 | input goes to the local hero |
+| 1129 | SetupPreActivatedEnemies | 拒绝 | would SetupUnit map-placed units into ActiveEnemies; also wrapped and counted |
+| 1130-1132 | DisableRoomTraps (always, not only when the encounter asks) | 保留 | no local hazard may act |
+| 1133 | AssignObstacles | 拒绝 | SetupObstacle of encounter obstacles (breakables, reward points); their state comes as obj |
+| 1135-1141 | LoadSpawnPackages for the room encounters | 保留 | resources only, so unit puppets of this room render |
+| 1142-1152 | cage reward, bounty and familiar packages | 拒绝 | not presented in this stage |
+| 1154-1161 | HandleSecretSpawns, CheckChallengeSwitchItemValidity, StartRoomPreLoadBinks | 拒绝 | spawns secret doors/switches by local RNG |
+| 1163-1167 | RestoreObjectStates, GatherRoomPresentationObjects | 拒绝 | run object state; presentation objects are not used |
+| 1169-1178 | activate ExitDoors by RandomChance | 拒绝 | which doors exist is authority state; the view activates doors named in obj records |
+| 1180 | ChooseNextRewardStore | 拒绝 | reward RNG |
+| 1182 | FadeOut black (FadeIn in the camera section) | 保留 | camera |
+| 1184-1193 | elite attributes, weapon StartRoomEvents | 拒绝 | encounter data and weapon RoomEvents |
+| 1195-1199 | Start(Un)ThreadedEvents, GlobalRoomStartEvents, encounter StartRoom events | 拒绝 | RoomEvents |
+| 1201-1202 | ApplyTraitSetupFunctions StartRoom/EnterRoom | 拒绝 | boons are not reproduced in this stage |
+| 1204 | SetupRoomArt | 保留 | map art (footsteps, animation swaps) |
+| 1206-1271 | biome timer, keepsake uses, EnteredBiomes | 拒绝 | run state and resources |
+| 1273 | StartRoomPresentation reduced to camera: clamps, LockCamera(hero), HeroStartPoint, zoom, FadeIn | 保留 | camera; entrance functions, music and voice lines are left out |
+| 1275-1276 | RemoveInputBlock StartRoom | 保留 | input |
+| 1278-1282 | DistanceTriggers, GlobalRoomInputUnblockedEvents, RunEvents, RunTraitThreads, CheckAutoObjectiveSets | 拒绝 | RoomEvents and trait threads |
+| 1282, 1305 | UpdateWeaponMana, RefillMana | 保留 | local hero mana so its stock attacks and casts work |
+| 1285-1287 | Encounter SpawnDelay wait | 拒绝 | encounter |
+| 1289-1292 | ToggleCombatControl(CombatControlsDefaults), ShowCombatUI, CheckDashOverride | 保留 | input: the local hero moves and attacks with stock controls |
+| 1294-1303 | EncounterStartDistance wait | 拒绝 | encounter trigger |
+| 1307-1341 | StartEncounter loop, AllEncountersCompleted, CheckInspectPoints, UnlockRoomExits, PostCombatEvents | 拒绝 | encounter, exits and RoomEvents |
+
+### 地图加载路径保留/拒绝（RoomLogic.lua OnAnyLoad 174–257）
 
 | 行 | 内容 | 处理 |
 | --- | --- | --- |
 | 128–145（OnPreThingCreation） | RandomInit、GameStateInit、RunStateInit、SessionMapStateInit、SetupMap、NarrativeInit、CodexInit | 保留（只补缺省值） |
-| 140 | `DoPatches`（存档迁移：缓存、Patched* 标志、MetaUpgrade 布局） | 只在首次访客 StartRoom（哈希基线）之前放行，之后拒绝并计数（实机发现：跟随换图时它改写了约 20 个 GameState 键） |
-| Main.lua:481（每帧） | `UpdateTimers` | 拒绝（实机发现：它推进 GameState.TotalTime/GameplayTime 以及 run、biome、trait 计时） |
+| 140 | `DoPatches`（存档迁移：缓存、Patched* 标志、MetaUpgrade 布局） | 保留（D040：只改内存；其中写配置的 `SetConfigOption(EasyModeIncremented)` 另被 `Gate.PERSIST` 拒绝） |
+| Main.lua:481（每帧） | `UpdateTimers` | 保留（D040：只推进内存中的 GameState/CurrentRun 计时。RunLogic.lua:2602–2690 里有画面的分支只有 TimedBuffKeepsake、ChaosTimeCurse 两个特质和 biome 计时器；访客本地英雄没有特质，`ActiveBiomeTimer` 由被拒绝的 StartRoom 计时段设置，所以都不会触发。pred2 若在本地英雄上重建该席特质，要重看这一条） |
 | 178–179 | AudioStateInit、MapStateInit | 保留（每张图重建的表） |
 | 181–198 | 清空本地登记表、Validate* | 保留 |
 | 203–205 | `RunEventsGeneric(PreObstacleSetupEvents)` | 拒绝（`RunEventsGeneric` 只放行本地英雄的 `HeroData.SetupEvents`） |
@@ -37,7 +72,7 @@
 | 226 | `CheckProgressAchievements` | 拒绝（成就解锁） |
 | 228–232 | 解除输入块、`LoadCurrentRoomResources` | 保留 |
 | 233–237 | `RestoreUnlockRoomExits` / `StartRoom` | 改走 `Gate.startRoom` |
-| 150, 243 | `StartNewGame`（没有 GameState 时） | 保留：进程没有读入存档（`/AllowSaveLoad=false`）时，它在内存中建立 GameState；保存一律被拒，哈希基线在它之后取（实机发现：拒绝它会在 RoomLogic.lua:152 报错） |
+| 150, 243 | `StartNewGame`（没有 GameState 时） | 保留：进程没有读入存档（`/AllowSaveLoad=false`）时，它在内存中建立 GameState；保存一律被拒（实机发现：拒绝它会在 RoomLogic.lua:152 报错） |
 | 248–252 | Hub `OnLoadEvents`（`StartDeathLoop` 等） | 整个列表拒绝（计数 `HubOnLoadEvents`），改走 `Gate.startRoom` 的 Hub 版本 |
 | 253–254 | `DeathAreaRoomTransition` | 计数后改走 `Gate.startRoom` 的 Hub 版本 |
 
@@ -51,11 +86,12 @@
 
 ### 状态行（view-status.txt）
 
+只在 `config.diagnostics = true` 时写（发行默认关，dual/trio 测试包打开，D060-6）；门禁的状态行在 `src/hack/guest_gate_status.lua`。
+
 - `gateRejected`：玩法入口拒绝次数，正常访客会话应全为 0。
 - `gateLoadPath`、`gatePlatform`、`gateInteract`：加载路径、平台、交互入口的拒绝次数。每次换图，`CheckQuestStatus`、`CheckProgressAchievements`、`SetupObstacle` 都会按预期计数。
-- `gateBody`：门禁转调原函数体的次数。门禁开启时只能出现 `Gate.ALLOWED` 里的路径，即 LoadMap（=follows）和 RunEventsGeneric（英雄 SetupEvents）。离线测试 `tests/guest_gate_retail.lua` 另用 debug 调用钩子统计原版函数对象被进入的次数，要求为 0。
+- 门禁转调原函数体：门禁开启时只有跟随的 LoadMap、本地英雄的 SetupEvents（RunEventsGeneric）和 UpdateTimers。离线测试 `tests/guest_gate_retail.lua` 用 debug 调用钩子统计其余原版函数对象被进入的次数，要求为 0。
 - `gateSession`：BlockSpawns 和 BlockHeroDeath 的当前值。卸载时恢复为门禁设置它们之前的值。
-- `gateHash`（`role=diagnostic`，D040 起只作诊断，不判失败）：对 `GameState` 和保存清单（SaveLogic.lua:1–15）中每张表，按第一层键做深度哈希。基线取自首次访客 StartRoom，之后每次 StartRoom 和每 5 s 复核一次。`equal=false` 时 `diff` 列出变化的路径。例外见 `Gate.HASH_EXCEPTIONS`：`CurrentRun.CurrentRoom`（跟随用的最小房间）、`CurrentRun.Hero` 与 `CurrentRun.TooltipHero*`（本地英雄宿主及其 HUD 缓存）、`MapState`、`AudioState`、`_worldTime*`。
 - `viewGuard`：tick 和实例高水位、等待换房的帧、本席无坐标的帧、绘制错误（同一帧只报一次）、丢帧原因（staleTick、staleInst、inconsistentParts、duplicateKey、frameTooLarge、lateEvents、lateParts）。
 
 ### 视图边界

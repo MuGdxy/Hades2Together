@@ -16,6 +16,7 @@ local function importModule(path)
   }, { __index = _G })))()
 end
 local Gate = importModule("hack/guest_gate.lua")
+local GateStatus = importModule("hack/guest_gate_status.lua")
 
 local failed, passed = 0, 0
 local function check(label, expected, actual)
@@ -53,7 +54,30 @@ end
 local SAVED = { DeferredObstacleInitialization = true, ActiveEnemies = true, RequiredKillEnemies = true,
   LootObjects = true, PreviousDeathAreaRoom = true, ActiveGroupAIs = true, SurroundEnemiesAttacking = true,
   CombatPresentationDeferredHealthBars = true }
-for _, name in ipairs(Gate.SAVED) do SAVED[name] = true end
+-- The stock save list (SaveLogic.lua:1-15).
+local SAVE_LIST = { "GameState", "StoredGameState", "CurrentRun", "MapState", "AudioState", "CurrentHubRoom",
+  "CodexStatus", "_worldTime", "_worldTimeUnmodified", "Revision", "RevisionFirstSave", "NextSeeds" }
+for _, name in ipairs(SAVE_LIST) do SAVED[name] = true end
+
+-- A canonical text of a value (sorted keys, cycles by first-visit index):
+-- the test's own comparison of saved tables before and after a session.
+local function canon(value, seen)
+  seen = seen or { n = 0 }
+  if type(value) ~= "table" then return type(value):sub(1, 1) .. tostring(value) end
+  if seen[value] then return "r" .. seen[value] end
+  seen.n = seen.n + 1
+  seen[value] = seen.n
+  local keys = {}
+  for key in pairs(value) do keys[#keys + 1] = key end
+  table.sort(keys, function(a, b)
+    if type(a) ~= type(b) then return type(a) < type(b) end
+    if type(a) == "number" or type(a) == "string" then return a < b end
+    return false
+  end)
+  local parts = {}
+  for _, key in ipairs(keys) do parts[#parts + 1] = canon(key, seen) .. "=" .. canon(value[key], seen) end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
 
 -- A fake engine around a set of retail functions. Returns g and the
 -- recording tables.
@@ -158,13 +182,13 @@ end
 
 local function snapshot(g)
   local out = {}
-  for _, name in ipairs(Gate.SAVED) do out[name] = Gate.hash(rawget(g, name)) end
+  for _, name in ipairs(SAVE_LIST) do out[name] = canon(rawget(g, name)) end
   return out
 end
 
 local function diff(a, b, skip)
   local names = {}
-  for _, name in ipairs(Gate.SAVED) do
+  for _, name in ipairs(SAVE_LIST) do
     if a[name] ~= b[name] and not (skip and skip[name]) then names[#names + 1] = name end
   end
   return table.concat(names, ",")
@@ -212,22 +236,21 @@ do
   local state = Gate.new()
   Gate.install(state, g, "test")
   local before = snapshot(g)
-  local creations = Gate.hash(g.CurrentRun.RoomCreations)
-  hook(body, watched, { LoadMap = true, RunEventsGeneric = true })
-  -- The gate's own allowed stock calls (Gate.ALLOWED) are counted in
-  -- state.body; any other entry into a retail original lands in body.
+  local creations = canon(g.CurrentRun.RoomCreations)
+  -- Retail originals the gate lets run: the follow's LoadMap, the local
+  -- hero's SetupEvents, and (D040: memory only) UpdateTimers.
+  -- Any other entry into a retail original lands in body.
+  hook(body, watched, { LoadMap = true, RunEventsGeneric = true, UpdateTimers = true })
   session(g, function(name)
     check("follow " .. name, "loading", Gate.follow(state, g, name))
   end)
   debug.sethook()
   local after = snapshot(g)
+  -- D040: in-memory changes are no failure; only GameState (clocks
+  -- only) and CurrentRun (the local hero host, the followed room) change.
   local skip = { MapState = true, AudioState = true }
-  check("GameState deep hash unchanged", before.GameState, after.GameState)
-  -- CurrentRun differs only in Gate.HASH_EXCEPTIONS paths (the audit below).
-  check("saved tables unchanged except CurrentRun, MapState, AudioState", "CurrentRun", diff(before, after, skip))
-  -- CurrentRun differs only in the listed exceptions.
-  check("audit against the first guest StartRoom baseline", 0, #Gate.audit(state, g))
-  check("run RoomCreations unchanged", creations, Gate.hash(g.CurrentRun.RoomCreations))
+  check("saved tables changed only in GameState and CurrentRun", "GameState,CurrentRun", diff(before, after, skip))
+  check("run RoomCreations unchanged", creations, canon(g.CurrentRun.RoomCreations))
   -- Load path.
   check("prophecy not completed", nil, g.GameState.QuestStatus.QuestEligible)
   check("CheckQuestStatus refused (3 map loads)", 3, state.rejected.CheckQuestStatus)
@@ -257,7 +280,6 @@ do
   check("last engine map load is the followed hub", "Hub_Main", engine.lastMap)
   check("non-follow LoadMap refused", 1, state.rejected.LoadMap)
   check("DeathAreaSwitchRoom refused", 1, state.rejected.DeathAreaSwitchRoom)
-  check("gate body LoadMap = follows", 2, state.body.LoadMap)
   -- Interaction and health.
   check("RecordUse refused", 1, state.rejected.RecordUse)
   check("UseRecord untouched", nil, next(g.GameState.UseRecord))
@@ -266,17 +288,17 @@ do
   check("hero HP", 30, g.CurrentRun.Hero.Health)
   check("CheckAutoSprint refused", 1, state.rejected.CheckAutoSprint)
   check("SprintAutoHoldDetected untouched", nil, g.GameState.SprintAutoHoldDetected)
-  check("UpdateTimers refused", 1, state.rejected.UpdateTimers)
-  check("GameState.TotalTime untouched", 0, g.GameState.TotalTime)
+  check("UpdateTimers runs as stock (memory-only clocks, D040)", nil, state.rejected.UpdateTimers)
+  check("GameState.TotalTime advanced by the frame", 0.5, g.GameState.TotalTime)
+  check("D040 persistence entries refused", 0, GateStatus.total(state, Gate.PERSIST))
   -- Body proof: no retail original was entered.
   local entered = {}
   for name, n in pairs(body) do entered[#entered + 1] = name .. "=" .. n end
   table.sort(entered)
   check("retail originals entered (call hook)", "", table.concat(entered, ","))
   local lines = {}
-  Gate.lines(state, g, lines)
+  GateStatus.lines(state, g, lines)
   local text = table.concat(lines, "\n")
-  check("status gateHash equal", true, text:find("gateHash baseline=%x+ current=%x+ paths=%d+ equal=true") ~= nil)
   check("status gateLoadPath line", true, text:find("gateLoadPath HubOnLoadEvents=1 DeathAreaRoomTransition=1", 1, true) ~= nil)
   check("status gateRejected all zero", true,
     text:find("gateRejected StartEncounter=0 SetupUnit=0 Kill=0 SpawnRoomReward=0 UnlockRoomExits=0 RequestSave=0 "

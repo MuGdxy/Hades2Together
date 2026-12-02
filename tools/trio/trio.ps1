@@ -398,7 +398,7 @@ function Get-TrioIsolation($Info) {
         if (!$view) { $rows[$guest] = $null; continue }
         $counters = Get-DualGuestCounters $view
         $row = [ordered]@{ counters = $counters; viewLocalForeign = $view.viewLocal.foreign; viewLocalSubset = $view.viewLocal.subset
-            viewSendRefused = $view.viewSend.refused; gateHashEqual = $view.gateHash.equal }
+            viewSendRefused = $view.viewSend.refused }
         $baseline = "$($Info.Root)\$guest-baseline.json"
         if (Test-Path -LiteralPath $baseline) {
             $b = [IO.File]::ReadAllText($baseline) | ConvertFrom-Json
