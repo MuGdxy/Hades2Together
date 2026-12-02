@@ -14,6 +14,8 @@ return {
   -- D039: seconds an exit vote waits for every seat before it times out
   -- (authority; a reload applies it to votes started afterwards).
   exitVoteSeconds = 30,
+  -- D061-2: seconds the run-clear screen waits after the first seat closes (nil = exitVoteSeconds).
+  runClearSeconds = nil,
   -- perseat: a pending world purchase (buy start) not confirmed by every online seat is cancelled after this (timeout protection, D079).
   worldBuySeconds = 60,
   -- perseat phase 2 item 6: allow the authority's save while seats are online, every player's personal

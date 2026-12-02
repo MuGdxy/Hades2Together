@@ -53,6 +53,7 @@ Game.PARTS = {
   "hack/quest_log.lua", -- the Fated List: view and cash out as world writes, a reward per seat (M0 G11, D060-2, D068-3)
   "hack/flashback.lua", -- the remembrance: the initiator plays Chronos, the others hidden and held (M0 G12, D061-8)
   "hack/credits.lua", -- the end credits as state, every seat hidden, the scroll against its schedule (M0 G13, D078)
+  "hack/run_clear.lua", -- per-seat run-clear screen (D061-2, D039 timer) and authority guestUi status
   "hack/h2t_save.lua", -- the authority's own save at retail's autosave moments, restore on start (perseat, D083)
   "hack/seat_down.lua", -- down seats and the end of a night (D026, D061-3, D080)
   "hack/closure_link.lua", -- players carry their own closure in and out, clone choice (D088)
@@ -106,6 +107,7 @@ function Game:Step(dt, tick)
     if ok then ok, err = pcall(self.UpdateExitPrompt, self) end
     if ok then ok, err = pcall(self.UpdateTalk, self) end
     if ok then ok, err = pcall(self.UpdateWorldBuy, self) end
+    if ok then ok, err = pcall(self.UpdateRunClear, self) end
     if not ok and err ~= self.exitVoteError then rom.log.warning("[H2T-exit] " .. tostring(err)) end
     self.exitVoteError = not ok and err or nil
   end

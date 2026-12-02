@@ -70,6 +70,7 @@ function Game:InstallHooks()
     questLog = self:QuestLogHooks(),
     flashback = self:FlashbackHooks(),
     credits = self:CreditsHooks(),
+    runClear = self:RunClearHooks(),
   }, HOOKED_ELSEWHERE)
   local s = self:SeatContext()
   if s.installed then SeatContext.install(s, g, reg) end

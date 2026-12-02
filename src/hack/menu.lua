@@ -85,6 +85,11 @@ function Menu.publish(control, game, state)
       for _, line in ipairs(game:TalkLines()) do report:write(line .. "\n") end
       -- The story scenes (M0 G11-G13): the Fated List, the remembrance, the end credits.
       for _, line in ipairs(game:StoryLines()) do report:write(line .. "\n") end
+      -- Per-seat run-clear screen (D061-2) and authority guestUi summary.
+      if game.RunClearLines then
+        for _, line in ipairs(game:RunClearLines()) do report:write(line .. "\n") end
+      end
+      if game.GuestUiLine then report:write(game:GuestUiLine() .. "\n") end
     end
     for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
     local plates = {}
@@ -109,6 +114,7 @@ function Menu.pump(control, game)
     game = game,
     command = function(words)
       if words[1] == "exit" then return game:ExitVoteCommand(words) end
+      if words[1] == "runclear" then return game:RunClearCommand(words) end
       if words[1] == "seatctx" then return game:SeatContextCommand(words) end
       if words[1] == "aggro" then return game:AggroCommand(words) end
       if words[1] == "use" then return game:UseCommand(words) end

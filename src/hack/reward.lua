@@ -23,6 +23,46 @@ Game.RewardChoose = StockReward.choose
 
 Game.RewardCommand = StockReward.command
 
+-- D037: the guest's `boon` network message enters the same StockReward.choose
+-- function as CLI `reward choose`.
+function Game:ChooseBoon(seat, choice, op)
+  return StockReward.choose(self, seat, choice, op)
+end
+
+-- Per-seat open boon/hammer/pom share as snap2 own.boon state (D041).
+function Game:SeatBoons(maxPlayers)
+  if not (self.session and Session.isAuthority(self.session)) then return {} end
+  local out = {}
+  for seat = 1, maxPlayers do
+    if self.session.slots[seat] then
+      local ok, boon = pcall(StockReward.openBoon, self, seat)
+      if ok and boon then out[seat] = boon end
+    end
+  end
+  return out
+end
+
+-- Records the latest confirmed reward grant for `seat` so the guest plays its
+-- local reward presentation once (snap2 own.gr, D040/D041).
+function Game:NoteSeatGrant(seat, loot, trait)
+  if type(seat) ~= "number" or type(loot) ~= "string" then return end
+  self.seatGrants = self.seatGrants or { serial = 0, bySeat = {} }
+  self.seatGrants.serial = self.seatGrants.serial + 1
+  local entry = { seq = self.seatGrants.serial, loot = loot }
+  if type(trait) == "string" then entry.n = trait end
+  self.seatGrants.bySeat[seat] = entry
+end
+
+function Game:SeatGrants(maxPlayers)
+  local bySeat = self.seatGrants and self.seatGrants.bySeat
+  if not bySeat then return {} end
+  local out = {}
+  for seat = 1, maxPlayers do
+    if bySeat[seat] then out[seat] = bySeat[seat] end
+  end
+  return out
+end
+
 -- Authority intent only. The caller supplies the authenticated seat; only a
 -- confirmed retail grant turns this selection into a consumed claim.
 function Game:SelectBoon(roomId, rewardId, seat, choice, round)

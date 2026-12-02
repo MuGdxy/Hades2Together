@@ -789,6 +789,27 @@ function Authority.seatfield(console, words, handlers)
   return "OK seatfield " .. result .. tail
 end
 
+-- Test pre-state: runclear open [underworld|surface|dream] opens the authority
+-- run-clear state directly (same RunClear state machine as OpenRunClearScreen);
+-- status and close delegate to Game:RunClearCommand.
+function Authority.runclear(console, words, handlers)
+  local game = handlers.game
+  if not Session.isAuthority(console.session) or not game then return "ERR runclear requires local authority" end
+  if words[2] == "open" then
+    local trimmed, tail = request(words)
+    local kind = trimmed[3]
+    if #trimmed > 3 or (kind ~= nil and kind ~= "underworld" and kind ~= "surface" and kind ~= "dream") then
+      return "ERR usage: runclear open [underworld|surface|dream]" .. tail
+    end
+    local cur, res = game:OpenRunClearState(kind)
+    if not cur then return "ERR runclear open " .. tostring(res) .. tail end
+    local out = { ("OK runclear open id=%d kind=%s result=%s"):format(cur.id, tostring(cur.kind), tostring(res or "open")) .. tail }
+    for _, line in ipairs(game:RunClearLines()) do out[#out + 1] = "  " .. line end
+    return table.concat(out, "\n")
+  end
+  return game:RunClearCommand(words)
+end
+
 -- Before each Game:Step: a queued enter starts, a running one is checked.
 function Game:UpdateEnter(now)
   self:CheckEnter(now)

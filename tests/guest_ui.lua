@@ -1,0 +1,729 @@
+-- Guest stock UI (guestui): protocol validation, authority run-clear state
+-- machine & boss bar snapshot reader, all 7 stock guest UI modules (exit vote,
+-- boss bar, shared dialogue buttons, boon menu + reconnect recovery + reward
+-- presentation, downed notice, per-seat run-clear screen, ImGui gated on H2M
+-- GUI), D037 same-function clicks, D065 window localization, and D040 zero
+-- persistence/platform invariant under the real guest gate.
+--   texlua tests/guest_ui.lua [Hades II/Content/Scripts]
+
+local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]guest_ui%.lua$") or "."
+local scriptsDir = arg and arg[1] or nil
+
+local logs = {}
+local env = setmetatable({
+  _PLUGIN = { plugins_mod_folder_path = root .. "/src" },
+  config = { exitVoteSeconds = 30, runClearSeconds = 30, diagnostics = true },
+  rom = {
+    log = {
+      info = function(t) logs[#logs + 1] = tostring(t) end,
+      warning = function(t) logs[#logs + 1] = "W " .. tostring(t) end,
+    },
+    data = {},
+  },
+}, { __index = _G })
+env._G = env
+
+local modules = {}
+function env.import(path)
+  if not modules[path] then
+    modules[path] = assert(loadfile(root .. "/src/" .. path, "t", env))()
+  end
+  return modules[path]
+end
+
+local Codec = env.import("protocol/codec.lua")
+local Messages = env.import("protocol/messages.lua")
+local Connection = env.import("client/connection.lua")
+local RunClear = env.import("authority/run_clear.lua")
+local WorldView = env.import("hack/world_view.lua")
+local ExitPrompt = env.import("client/exit_prompt.lua")
+local DialogueView = env.import("client/dialogue_view.lua")
+local BossBar = env.import("client/boss_bar.lua")
+local BoonMenu = env.import("client/boon_menu.lua")
+local RunClearView = env.import("client/run_clear_view.lua")
+local DownNotice = env.import("client/down_notice.lua")
+local GuestUi = env.import("client/guest_ui.lua")
+local View = env.import("client/view.lua")
+local Gate = env.import("hack/guest_gate.lua")
+local GateStatus = env.import("hack/guest_gate_status.lua")
+local Strings = env.import("ui/strings.lua")
+
+local failures, passed = 0, 0
+local function test(name, fn)
+  local ok, err = xpcall(fn, debug.traceback)
+  if ok then
+    passed = passed + 1
+    print("ok   " .. name)
+  else
+    failures = failures + 1
+    print("FAIL " .. name .. "\n" .. tostring(err))
+  end
+end
+
+local function eq(actual, expected, label)
+  if actual ~= expected then
+    error((label or "assert") .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual), 2)
+  end
+end
+
+local function inLanguage(lang, fn)
+  local before = env.GetLanguage
+  env.GetLanguage = lang and function() return lang end or nil
+  local ok, err = pcall(fn)
+  env.GetLanguage = before
+  if not ok then error(err, 0) end
+end
+
+-- Modeled stock engine surface for guest UI rendering + interactive clicks.
+local function mockGame(lang)
+  local nextId = 90000
+  local alive = {}
+  local texts = {}
+  local frames = {}
+  local sounds = {}
+  local shakes = 0
+  local colorGradings = {}
+  local anims = {}
+  local waiters = {}
+  local notifyResults = {}
+
+  local g = {
+    ScreenCenterX = 960,
+    ScreenCenterY = 540,
+    ScreenWidth = 1920,
+    ScreenHeight = 1080,
+    NotifyResultsTable = notifyResults,
+    SessionState = {},
+    SessionMapState = {},
+    GameState = {},
+    MapState = { ActiveObstacles = {}, RoomRequiredObjects = {} },
+    CurrentRun = {
+      Hero = { ObjectId = 40000, Health = 50, MaxHealth = 50, InvulnerableFlags = {} },
+      CurrentRoom = { Name = "F_Combat01" },
+      RoomHistory = {},
+      RoomCreations = {},
+    },
+    TraitData = {
+      ApolloWeaponBoon = { Icon = "Boon_Apollo_27" },
+      ApolloSpecialBoon = { Icon = "Boon_Apollo_28" },
+      ZeusWeaponBoon = { Icon = "Boon_Zeus_27" },
+    },
+    LootData = {
+      ApolloUpgrade = { Color = { 1, 0.85, 0.3, 1 }, LootColor = { 1, 0.85, 0.3, 1 } },
+    },
+    _alive = alive,
+    _texts = texts,
+    _frames = frames,
+    _sounds = sounds,
+    _anims = anims,
+    _colorGradings = colorGradings,
+    _waiters = waiters,
+  }
+
+  g.GetLanguage = function() return lang or "en" end
+  g.GetDisplayName = function(args)
+    local dict = {
+      en = {
+        Hecate_Full = "Headmistress Hecate",
+        ApolloUpgrade = "Apollo",
+        ApolloWeaponBoon = "Nova Strike",
+        ApolloSpecialBoon = "Nova Flourish",
+        ZeusWeaponBoon = "Heaven Strike",
+        ClearMessage_Default = "Night Conquered",
+        Choice_A = "Accept",
+        Choice_B = "Decline",
+        TestLine = "Greetings, Melinoe.",
+      },
+      ["zh-CN"] = {
+        Hecate_Full = "赫卡忒校长",
+        ApolloUpgrade = "阿波罗",
+        ApolloWeaponBoon = "新星打击",
+        ApolloSpecialBoon = "新星特技",
+        ZeusWeaponBoon = "天雷打击",
+        ClearMessage_Default = "黑夜已征服",
+        Choice_A = "接受",
+        Choice_B = "拒绝",
+        TestLine = "你好，墨利诺厄。",
+      },
+    }
+    local t = dict[g.GetLanguage()] or dict.en
+    return t[args and args.Text] or (args and args.Text) or ""
+  end
+
+  g.CreateScreenObstacle = function(args)
+    nextId = nextId + 1
+    alive[nextId] = { Name = args.Name, Animation = args.Animation, Group = args.Group, X = args.X, Y = args.Y }
+    return nextId
+  end
+  g.IdExists = function(args) return args and args.Id and alive[args.Id] ~= nil or false end
+  g.Destroy = function(args)
+    if not args then return end
+    if args.Id then alive[args.Id] = nil; texts[args.Id] = nil end
+    if type(args.Ids) == "table" then
+      for _, id in ipairs(args.Ids) do alive[id] = nil; texts[id] = nil end
+    end
+  end
+  g.CreateTextBox = function(args)
+    if args and args.Id then texts[args.Id] = args end
+  end
+  g.DestroyTextBox = function(args)
+    if args and args.Id then texts[args.Id] = nil end
+  end
+  g.SetScale = function() end
+  g.SetScaleX = function() end
+  g.SetScaleY = function() end
+  g.SetColor = function() end
+  g.SetAlpha = function() end
+  g.SetAnimation = function(args)
+    if args and args.DestinationId and alive[args.DestinationId] then
+      alive[args.DestinationId].Animation = args.Name
+    end
+  end
+  g.SetAnimationFrameTarget = function(args)
+    if args and args.DestinationId then frames[args.DestinationId] = args.Fraction end
+  end
+  g.UseableOn = function(args)
+    if args and args.Id and alive[args.Id] then alive[args.Id].useable = true end
+  end
+  g.PlaySound = function(args) sounds[#sounds + 1] = args and args.Name end
+  g.ShakeScreen = function() shakes = shakes + 1 end
+  g.AdjustColorGrading = function(args) colorGradings[#colorGradings + 1] = args and args.Name end
+  g.CreateAnimation = function(args) anims[#anims + 1] = args and args.Name end
+  g.GetLocation = function() return { X = 100, Y = 200 } end
+  g.GetIdsByType = function() return {} end
+
+  -- Synchronous coroutine scheduler for NotifyOnInteract / waitUntil.
+  g.thread = function(fn)
+    local co = coroutine.create(fn)
+    local ok, err = coroutine.resume(co)
+    if not ok then error(err) end
+  end
+  g.NotifyOnInteract = function(args)
+    if args and args.Notify then
+      waiters[args.Notify] = { ids = args.Ids }
+    end
+  end
+  g.waitUntil = function(notify)
+    local co = coroutine.running()
+    waiters[notify] = waiters[notify] or {}
+    waiters[notify].co = co
+    coroutine.yield()
+  end
+  g._triggerInteract = function(notify, hitId)
+    local w = waiters[notify]
+    if not w or not w.co then error("no waiter for " .. tostring(notify)) end
+    notifyResults[notify] = hitId
+    local co = w.co
+    w.co = nil
+    local ok, err = coroutine.resume(co)
+    if not ok then error(err) end
+  end
+  g._aliveCount = function()
+    local n = 0
+    for _ in pairs(alive) do n = n + 1 end
+    return n
+  end
+  g._shakes = function() return shakes end
+
+  -- Stub all Gate.PERSIST / Gate.PLATFORM / Gate.REJECT functions so Gate.install wraps them.
+  for _, list in ipairs({ Gate.REJECT, Gate.LOAD_REJECT, Gate.PLATFORM, Gate.PERSIST }) do
+    for _, fnName in ipairs(list) do
+      if g[fnName] == nil then g[fnName] = function() end end
+    end
+  end
+  g.SetConfigOption = function() end
+  g.LoadMap = function() end
+  g.SetupObstacle = function() end
+  g.RunEventsGeneric = function() end
+  g.StartRoom = function() end
+  g.RestoreUnlockRoomExits = function() end
+  g.SetPlayerInvulnerable = function() end
+  g.SetPlayerVulnerable = function() end
+  return g
+end
+
+-- Helper to mark local room bound for View.update (matches Gate.bind after follow).
+local function bindRoom(view, g, roomName, inst)
+  Gate.follow(g, roomName, inst, view.stream)
+  Gate.bind(g, roomName, inst, view.stream)
+end
+
+-- ------------------------------------------------------------------ 1. protocol
+test("protocol: room.boss, room.clear, own.boon, own.gr, boon & runClear messages + whitelist", function()
+  eq(Connection.SEND.boon, "choice")
+  eq(Connection.SEND.runClear, "choice")
+
+  local bm = Messages.boon("4/1/1", "ApolloWeaponBoon")
+  eq(Messages.validBoon(bm), true)
+  eq(Messages.validBoon(assert(Codec.decode(Codec.encode(bm)))), true, "boon codec")
+  eq(Messages.validBoon({ t = "boon", op = "bad op", choice = "ApolloWeaponBoon" }), false)
+  eq(Messages.validBoon({ t = "boon", op = "4/1/1", choice = "Nova Strike" }), false, "localized boon rejected")
+  eq(Messages.validBoon({ t = "boon", op = "4/1/1", choice = "ApolloWeaponBoon", seat = 2 }), false, "transport supplies seat")
+
+  local rcm = Messages.runClear("close")
+  eq(Messages.validRunClearMsg(rcm), true)
+  eq(Messages.validRunClearMsg(assert(Codec.decode(Codec.encode(rcm)))), true, "runClear codec")
+  eq(Messages.validRunClearMsg({ t = "runClear", op = "open" }), false)
+  eq(Messages.validRunClearMsg({ t = "runClear", op = "close", seat = 1 }), false)
+
+  local snap = Messages.snap2(12, 5.5, {
+    name = "F_Boss01", inst = 3, exits = false, combat = true, sync = "running",
+    boss = {
+      { id = 501, name = "Hecate_Full", hp = 1200, mhp = 2000, arm = 100, marm = 200, sh = 1, st = 2, sts = 3, ph = 2, phs = 2, inv = true },
+    },
+    clear = {
+      id = 1, kind = "underworld", msg = "ClearMessage_Default",
+      time = 640.25, shrine = 8, closed = { "closed", "open" }, left = 22.5,
+    },
+  }, { 1, 2 }, {}, { { hp = 50, mhp = 50, mp = 30, mmp = 30 }, { hp = 0, mhp = 50, mp = 0, mmp = 30 } }, { "P1", "P2" })
+  snap.own = {
+    s = 2, v = 3,
+    boon = {
+      op = "3/2/1", loot = "ApolloUpgrade",
+      opts = {
+        { n = "ApolloWeaponBoon", r = "Rare", l = 1 },
+        { n = "ApolloSpecialBoon", r = "Epic", l = 2, rep = "ZeusWeaponBoon" },
+      },
+    },
+    gr = { seq = 4, loot = "ApolloUpgrade", n = "ApolloWeaponBoon" },
+  }
+  eq(Messages.validSnap2(snap), true)
+  local rt = assert(Codec.decode(Codec.encode(snap)))
+  eq(Messages.validSnap2(rt), true, "snap2 codec round-trip")
+  eq(rt.room.boss[1].name, "Hecate_Full")
+  eq(rt.room.clear.closed[1], "closed")
+  eq(rt.own.boon.opts[2].rep, "ZeusWeaponBoon")
+  eq(rt.own.gr.seq, 4)
+
+  -- Reject malformed fields / localized strings.
+  snap.room.boss[1].name = "赫卡忒"
+  eq(Messages.validSnap2(snap), false, "localized boss name rejected")
+  snap.room.boss[1].name = "Hecate_Full"
+  snap.room.clear.kind = "unknown"
+  eq(Messages.validSnap2(snap), false, "unknown kind rejected")
+  snap.room.clear.kind = "underworld"
+  snap.own.boon.opts[1].n = "Nova Strike"
+  eq(Messages.validSnap2(snap), false, "localized boon name rejected")
+  snap.own.boon.opts[1].n = "ApolloWeaponBoon"
+  snap.own.gr.loot = "阿波罗"
+  eq(Messages.validSnap2(snap), false, "localized grant loot rejected")
+end)
+
+-- ---------------------------------------------------------- 2. run_clear state
+test("authority/run_clear: D061-2 per-seat close + D039 countdown starts on first close + offline non-blocking", function()
+  local rc = RunClear.new()
+  eq(rc.phase, "idle")
+
+  local cur = RunClear.open(rc, 9, {
+    kind = "underworld", msg = "ClearMessage_Default", time = 321.5, shrine = 6,
+  }, { 1, 2 }, 100, 10)
+  eq(rc.phase, "open")
+  eq(cur.deadline, nil, "no timer before first seat closes")
+  local v0 = RunClear.view(rc, 9, 105, 2)
+  eq(v0.left, nil)
+  eq(v0.closed[1], "open"); eq(v0.closed[2], "open")
+
+  -- Seat 1 closes -> timer starts at 110..140, seat 2 still open.
+  eq(RunClear.close(rc, 1, 9, { 1, 2 }, 110, 20, 30), "closed")
+  eq(rc.phase, "open", "seat 2 still reading")
+  eq(rc.current.deadline, 140)
+  local v1 = RunClear.view(rc, 9, 115, 2)
+  eq(v1.closed[1], "closed"); eq(v1.closed[2], "open"); eq(v1.left, 25)
+
+  -- Duplicate close from seat 1 is idempotent.
+  eq(RunClear.close(rc, 1, 9, { 1, 2 }, 116, 21, 30), "already")
+
+  -- Seat 2 closes -> finishes immediately.
+  eq(RunClear.close(rc, 2, 9, { 1, 2 }, 120, 25, 30), "all")
+  eq(rc.phase, "idle")
+  eq(rc.last.result, "all")
+  eq(RunClear.view(rc, 9, 121, 2), nil)
+
+  -- Timeout case.
+  RunClear.open(rc, 10, { kind = "surface", time = 400 }, { 1, 2 }, 200, 30)
+  eq(RunClear.close(rc, 2, 10, { 1, 2 }, 205, 31, 30), "closed")
+  eq(RunClear.update(rc, 10, { 1, 2 }, 234.9, 40), nil)
+  eq(RunClear.update(rc, 10, { 1, 2 }, 235.0, 41), "timeout")
+  eq(rc.phase, "idle")
+  eq(rc.last.result, "timeout")
+
+  -- Offline seat does not block.
+  RunClear.open(rc, 11, { kind = "underworld", time = 500 }, { 1 }, 300, 50)
+  eq(RunClear.close(rc, 1, 11, { 1 }, 301, 51, 30), "all", "only online seat closed -> immediate done")
+  eq(rc.last.result, "all")
+
+  -- Room change cancels cleanly.
+  RunClear.open(rc, 12, { kind = "dream", time = 600 }, { 1, 2 }, 400, 60)
+  eq(RunClear.update(rc, 13, { 1, 2 }, 402, 61), "room")
+  eq(rc.phase, "idle")
+  eq(rc.last.result, "room")
+end)
+
+-- --------------------------------------------------------- 3. WorldView boss
+test("world_view: readBossBars handles single boss, group boss bar, and dead removal", function()
+  -- Single boss + dead boss (omitted).
+  local g1 = {
+    CurrentRun = { CurrentRoom = { Name = "F_Boss01", Encounter = { Name = "BossHecate01" } } },
+    ActiveEnemies = {
+      [501] = { ObjectId = 501, Name = "Hecate", HealthBarTextId = "Hecate_Full", UseBossHealthBar = true,
+        Health = 1500, MaxHealth = 3000, HealthBuffer = 200, MaxHealthBuffer = 500, HitShields = 2,
+        InvulnerableFlags = { Phase = true }, AIStageActive = 2, AIStages = { {}, {}, {} }, CurrentPhase = 1, Phases = 2 },
+      [502] = { ObjectId = 502, Name = "DeadBoss", UseBossHealthBar = true, Health = 0, MaxHealth = 1000, IsDead = true },
+    },
+  }
+  local bars1 = WorldView.readBossBars(g1)
+  eq(#bars1, 1, "one live single boss")
+  eq(bars1[1].id, 501); eq(bars1[1].name, "Hecate_Full")
+  eq(bars1[1].hp, 1500); eq(bars1[1].mhp, 3000); eq(bars1[1].arm, 200); eq(bars1[1].marm, 500)
+  eq(bars1[1].sh, 2); eq(bars1[1].st, 2); eq(bars1[1].sts, 3); eq(bars1[1].ph, 1); eq(bars1[1].phs, 2); eq(bars1[1].inv, true)
+  eq(Messages.validBossBar(bars1[1]), true)
+
+  -- Scylla-style group boss bar.
+  local g2 = {
+    CurrentRun = { CurrentRoom = { Name = "G_Boss01", Encounter = {
+      Name = "BossScylla01", UseGroupHealthBar = true, GroupHealth = 1000, GroupMaxHealth = 2000,
+      HealthBarUnitIds = { 503, 504 },
+    } } },
+    EncounterData = { BossScylla01 = { HealthBarTextId = "Scylla_Group" } },
+    ActiveEnemies = {
+      [503] = { ObjectId = 503, Name = "Scylla", GroupHealthBarOwner = true, AIStageActive = 2, AIStages = { {}, {} } },
+      [504] = { ObjectId = 504, Name = "SirenKeytarist" },
+    },
+  }
+  local bars2 = WorldView.readBossBars(g2)
+  eq(#bars2, 1)
+  eq(bars2[1].name, "Scylla_Group"); eq(bars2[1].hp, 1000); eq(bars2[1].mhp, 2000); eq(bars2[1].grp, true)
+  eq(bars2[1].st, 2); eq(bars2[1].sts, 2)
+  eq(Messages.validBossBar(bars2[1]), true)
+end)
+
+-- ---------------------------------------------------------- 4. All 7 UI flows
+test("exit prompt: stock Confirm/Cancel buttons call Client:exitVote (D037) and clear on result", function()
+  local g = mockGame("zh-CN")
+  local calls = {}
+  local function exitVote(op) calls[#calls + 1] = op; return true end
+  local state = ExitPrompt.new()
+  local exit = { id = 1, door = 300, to = "F_Combat02", reward = "ApolloUpgrade", initiator = 1,
+    t0 = 10, deadline = 40, left = 30, votes = { "confirm", "pending" } }
+  inLanguage("zh-CN", function()
+    env.GetDisplayName = g.GetDisplayName
+    ExitPrompt.update(state, g, exit, 2, 10, 10, { "P1", "P2" }, exitVote)
+    eq(state.shown, true)
+    eq(state.buttons.confirm ~= nil, true)
+    eq(state.buttons.cancel ~= nil, true)
+    eq(g._texts[state.buttons.confirm].RawText, "确认")
+    -- Click Confirm through NotifyOnInteract waiter.
+    g._triggerInteract(state.notifyName, state.buttons.confirm)
+    eq(#calls, 1); eq(calls[1], "confirm")
+    -- Result arrives -> buttons removed.
+    exit.res = "go"
+    ExitPrompt.update(state, g, exit, 2, 11, 11, { "P1", "P2" }, exitVote)
+    eq(next(state.buttons), nil, "buttons cleared once decided")
+    -- Vote ends -> all obstacles destroyed.
+    ExitPrompt.update(state, g, nil, 2, 12, 12, { "P1", "P2" }, exitVote)
+    eq(g._aliveCount(), 0, "no leaked obstacles")
+    env.GetDisplayName = nil
+  end)
+end)
+
+test("boss bar: stock rendering, HP update, zh-CN & en subtitle, clean teardown", function()
+  for _, lang in ipairs({ "en", "zh-CN" }) do
+    local g = mockGame(lang)
+    local state = BossBar.new()
+    inLanguage(lang, function()
+      env.GetDisplayName = g.GetDisplayName
+      BossBar.update(state, g, {
+        { id = 501, name = "Hecate_Full", hp = 1500, mhp = 3000, ph = 2, phs = 3 },
+      }, 1)
+      eq(#state.order, 1)
+      local b = state.bars[501]
+      eq(g._texts[b.back].Text, "Hecate_Full", "uses stock Text localization key")
+      eq(g._frames[b.fill], 0.5, "fill animation frame = 1 - hp/mhp")
+      local sub = g._texts[b.sub].RawText
+      if lang == "zh-CN" then
+        eq(sub:find("阶段 2/3", 1, true) ~= nil, true, sub)
+      else
+        eq(sub:find("Phase 2/3", 1, true) ~= nil, true, sub)
+      end
+      -- Boss takes damage.
+      BossBar.update(state, g, {
+        { id = 501, name = "Hecate_Full", hp = 600, mhp = 3000, ph = 2, phs = 3 },
+      }, 1)
+      eq(math.abs(g._frames[b.fill] - 0.8) < 1e-6, true, "fill frame updated on hp drop")
+      eq(BossBar.summary(state), "Hecate_Full:600/3000:p2/3")
+      -- Boss leaves / room changes -> all obstacles destroyed.
+      BossBar.update(state, g, nil, 1)
+      eq(BossBar.summary(state), "none")
+      eq(g._aliveCount(), 0, "boss bar teardown leaked obstacles")
+      env.GetDisplayName = nil
+    end)
+  end
+end)
+
+test("dialogue view: stock Continue (initiator only) and Choice vote buttons call Client:talk (D037)", function()
+  local g = mockGame("zh-CN")
+  local calls = {}
+  local function talk(op, k) calls[#calls + 1] = { op = op, k = k }; return true end
+
+  inLanguage("zh-CN", function()
+    env.GetDisplayName = g.GetDisplayName
+    -- Advance line: seat 1 (initiator) gets Continue button; seat 2 does not.
+    local adv = { id = 1, name = "Intro01", by = 1, n = 1, key = "TestLine", wait = "advance", sh = true }
+    local s1 = DialogueView.new()
+    DialogueView.update(s1, g, adv, 1, 10, 10, { "P1", "P2" }, talk)
+    eq(s1.buttons.continue ~= nil, true, "initiator gets Continue button")
+    g._triggerInteract(s1.notifyName, s1.buttons.continue)
+    eq(#calls, 1); eq(calls[1].op, "advance")
+    DialogueView.update(s1, g, nil, 1, 11, 11, { "P1", "P2" }, talk)
+    eq(g._aliveCount(), 0)
+
+    local s2 = DialogueView.new()
+    DialogueView.update(s2, g, adv, 2, 10, 10, { "P1", "P2" }, talk)
+    eq(s2.buttons.continue, nil, "non-initiator has no Continue button")
+    DialogueView.update(s2, g, nil, 2, 11, 11, { "P1", "P2" }, talk)
+    eq(g._aliveCount(), 0)
+
+    -- Shared choice vote: both seats get clickable choice buttons.
+    local choice = { id = 2, name = "Choice01", by = 1, n = 1, key = "TestLine", nar = true, wait = "choice", sh = true,
+      ch = { "Choice_A", "Choice_B" }, vote = { left = 20, votes = { 0, 0 } } }
+    DialogueView.update(s2, g, choice, 2, 20, 20, { "P1", "P2" }, talk)
+    eq(s2.buttons.choice1 ~= nil, true)
+    eq(s2.buttons.choice2 ~= nil, true)
+    g._triggerInteract(s2.notifyName, s2.buttons.choice2)
+    eq(#calls, 2); eq(calls[2].op, "vote"); eq(calls[2].k, 2)
+    DialogueView.update(s2, g, nil, 2, 21, 21, { "P1", "P2" }, talk)
+    eq(g._aliveCount(), 0)
+    env.GetDisplayName = nil
+  end)
+end)
+
+test("boon menu: stock cards, D037 click -> Client:chooseBoon, split-snap stability, reconnect recovery, grant FX", function()
+  local g = mockGame("zh-CN")
+  local chosen = {}
+  local view = View.new()
+  view.chooseBoon = function(choice, op) chosen[#chosen + 1] = { choice = choice, op = op }; return true end
+
+  local boonOffer = {
+    op = "4/2/1", loot = "ApolloUpgrade",
+    opts = {
+      { n = "ApolloWeaponBoon", r = "Rare", l = 1 },
+      { n = "ApolloSpecialBoon", r = "Epic", l = 2, rep = "ZeusWeaponBoon" },
+    },
+  }
+  local snap1 = Messages.snap2(10, 1.0, { name = "F_Combat01", inst = 4, exits = true, combat = false },
+    { 0, 0 }, {}, { { hp = 50, mhp = 50, mp = 30, mmp = 30 }, { hp = 50, mhp = 50, mp = 30, mmp = 30 } }, { "P1", "P2" })
+  snap1.own = { s = 2, v = 1, boon = boonOffer }
+
+  inLanguage("zh-CN", function()
+    env.GetDisplayName = g.GetDisplayName
+    bindRoom(view, g, "F_Combat01", 4)
+    View.snapshot(view, snap1, 1.0, 2)
+    View.update(view, g, 1.5, 2, 40000, "F_Combat01")
+    eq(BoonMenu.isOpen(view.boonMenu), true)
+    eq(GuestUi.modalOpen(view), true)
+    eq(#view.boonMenu.buttons, 2)
+    eq(g._texts[view.boonMenu.buttons[1].id].Text, "ApolloWeaponBoon", "option name uses stock HelpText key")
+    eq(g._texts[view.boonMenu.ids.meta2].RawText:find("史诗", 1, true) ~= nil, true, "rarity localized in zh-CN")
+    eq(g._texts[view.boonMenu.ids.meta2].RawText:find("天雷打击", 1, true) ~= nil, true, "replace boon localized in zh-CN")
+
+    -- Split snap2 part 2 (no `own`) must NOT clear ownBoon.
+    local snapPart2 = Messages.snap2(10, 1.0, { name = "F_Combat01", inst = 4, exits = true, combat = false },
+      { 0, 0 }, {}, { { hp = 50, mhp = 50, mp = 30, mmp = 30 }, { hp = 50, mhp = 50, mp = 30, mmp = 30 } }, { "P1", "P2" })
+    snapPart2.part, snapPart2.parts = 2, 2
+    View.snapshot(view, snapPart2, 1.51, 2)
+    View.update(view, g, 1.6, 2, 40000, "F_Combat01")
+    eq(BoonMenu.isOpen(view.boonMenu), true, "split snap2 part 2 preserves boon menu")
+
+    -- Click card 2 via NotifyOnInteract -> Client:chooseBoon("ApolloSpecialBoon", "4/2/1").
+    g._triggerInteract(view.boonMenu.notifyName, view.boonMenu.buttons[2].id)
+    eq(#chosen, 1); eq(chosen[1].choice, "ApolloSpecialBoon"); eq(chosen[1].op, "4/2/1")
+
+    -- Reconnect recovery: View.reset tears down, fresh snap2 with own.boon reopens cleanly.
+    View.reset(view, g)
+    eq(BoonMenu.isOpen(view.boonMenu), false)
+    eq(g._aliveCount(), 0)
+    bindRoom(view, g, "F_Combat01", 4)
+    View.snapshot(view, snap1, 2.0, 2)
+    View.update(view, g, 2.5, 2, 40000, "F_Combat01")
+    eq(BoonMenu.isOpen(view.boonMenu), true, "boon menu restored from snap2 state after reconnect")
+
+    -- Authority grants boon: own.boon clears, own.gr seq=1 triggers local pure presentation FX once.
+    local snapGranted = Messages.snap2(11, 2.5, { name = "F_Combat01", inst = 4, exits = true, combat = false },
+      { 0, 0 }, {}, { { hp = 50, mhp = 50, mp = 30, mmp = 30 }, { hp = 50, mhp = 50, mp = 30, mmp = 30 } }, { "P1", "P2" })
+    snapGranted.own = { s = 2, v = 2, gr = { seq = 1, loot = "ApolloUpgrade", n = "ApolloSpecialBoon" } }
+    View.snapshot(view, snapGranted, 2.6, 2)
+    View.update(view, g, 3.0, 2, 40000, "F_Combat01")
+    eq(BoonMenu.isOpen(view.boonMenu), false)
+    eq(view.boonMenu.grantFxCount, 1)
+    eq(g._shakes(), 1)
+    -- Same seq on next tick must not replay FX.
+    View.snapshot(view, snapGranted, 3.1, 2)
+    View.update(view, g, 3.5, 2, 40000, "F_Combat01")
+    eq(view.boonMenu.grantFxCount, 1, "grant FX plays once per monotonic seq")
+    eq(g._aliveCount(), 0)
+    env.GetDisplayName = nil
+  end)
+end)
+
+test("downed notice & per-seat run-clear view + ImGui strictly gated on H2M GUI", function()
+  local g = mockGame("en")
+  local closes = 0
+  local view = View.new()
+  view.closeRunClear = function() closes = closes + 1; return true end
+
+  inLanguage("en", function()
+    env.GetDisplayName = g.GetDisplayName
+    bindRoom(view, g, "I_Boss01", 9)
+    -- Seat 2 downed + run clear open.
+    local snap = Messages.snap2(20, 10.0, {
+      name = "I_Boss01", inst = 9, exits = false, combat = false,
+      clear = { id = 1, kind = "underworld", msg = "ClearMessage_Default",
+        time = 125.0, shrine = 4, closed = { "open", "open" } },
+    }, { 0, 0 }, {}, { { hp = 50, mhp = 50, mp = 0, mmp = 0 }, { hp = 0, mhp = 50, mp = 0, mmp = 0 } }, { "P1", "P2" })
+    View.snapshot(view, snap, 10.0, 2)
+    View.update(view, g, 10.5, 2, 40000, "I_Boss01")
+    eq(view.downNotice.shown, true, "downed notice shown when own hp <= 0")
+    eq(view.runClear.phase, "open")
+    eq(GuestUi.modalOpen(view), true)
+
+    -- ImGui gated off when H2M GUI is closed.
+    local uiCalls = 0
+    local ui = {
+      Begin = function() uiCalls = uiCalls + 1; return true end,
+      End = function() uiCalls = uiCalls + 1 end,
+      TextUnformatted = function() uiCalls = uiCalls + 1 end,
+      Button = function() uiCalls = uiCalls + 1; return false end,
+    }
+    eq(GuestUi.draw(view, ui, {}, false), false)
+    eq(uiCalls, 0, "0 ImGui calls when H2M GUI closed")
+    eq(view.imguiDraws, 0)
+    local lineClosed = GuestUi.line(view, g)
+    eq(lineClosed:find("clear=open:1", 1, true) ~= nil, true, lineClosed)
+    eq(lineClosed:find("down=true", 1, true) ~= nil, true, lineClosed)
+    eq(lineClosed:find("imgui=0", 1, true) ~= nil, true, lineClosed)
+
+    -- ImGui draws only when H2M GUI is explicitly open.
+    eq(GuestUi.draw(view, ui, {}, true), true)
+    eq(uiCalls > 0, true)
+    eq(view.imguiDraws, 1)
+
+    -- Seat 2 clicks Close on run-clear screen -> calls Client:closeRunClear.
+    g._triggerInteract(view.runClear.notifyName, view.runClear.closeBtnId)
+    eq(closes, 1)
+
+    -- Authority marks seat 2 closed, seat 1 still open -> seat 2 transitions to compact waiting banner.
+    local snap2 = Messages.snap2(21, 11.0, {
+      name = "I_Boss01", inst = 9, exits = false, combat = false,
+      clear = { id = 1, kind = "underworld", msg = "ClearMessage_Default",
+        time = 125.0, shrine = 4, closed = { "open", "closed" }, left = 29 },
+    }, { 0, 0 }, {}, { { hp = 50, mhp = 50, mp = 0, mmp = 0 }, { hp = 1, mhp = 50, mp = 0, mmp = 0 } }, { "P1", "P2" })
+    View.snapshot(view, snap2, 11.0, 2)
+    View.update(view, g, 11.5, 2, 40000, "I_Boss01")
+    eq(view.downNotice.shown, false, "downed notice clears on revive")
+    eq(view.runClear.phase, "waiting")
+    eq(GuestUi.modalOpen(view), false, "waiting banner is non-modal")
+
+    -- All seats closed -> clear = nil -> zero leaked obstacles.
+    local snap3 = Messages.snap2(22, 12.0, {
+      name = "I_Boss01", inst = 9, exits = false, combat = false,
+    }, { 0, 0 }, {}, { { hp = 50, mhp = 50, mp = 0, mmp = 0 }, { hp = 1, mhp = 50, mp = 0, mmp = 0 } }, { "P1", "P2" })
+    View.snapshot(view, snap3, 12.0, 2)
+    View.update(view, g, 12.5, 2, 40000, "I_Boss01")
+    eq(view.runClear.phase, "none")
+    eq(g._aliveCount(), 0, "no leaked obstacles after run clear and revive")
+    env.GetDisplayName = nil
+  end)
+end)
+
+-- ---------------------------------------------------------- 5. Static ImGui audit
+test("static audit: all rom.gui.add_imgui sites in src/ are gated on rom.gui.is_open() and all Text.get keys exist", function()
+  local f = assert(io.open(root .. "/src/reload.lua", "rb"))
+  local src = f:read("*a"); f:close()
+  local pos = src:find("rom.gui.add_imgui", 1, true)
+  eq(pos ~= nil, true, "reload.lua registers add_imgui")
+  local block = src:sub(pos, pos + 400)
+  eq(block:find("rom.gui.is_open()", 1, true) ~= nil, true, "add_imgui gated on rom.gui.is_open()")
+
+  -- No other src/ file may call rom.gui.add_imgui.
+  local files = { "client/exit_prompt.lua", "client/dialogue_view.lua", "client/boss_bar.lua",
+    "client/boon_menu.lua", "client/run_clear_view.lua", "client/down_notice.lua", "client/guest_ui.lua" }
+  for _, rel in ipairs(files) do
+    local fh = assert(io.open(root .. "/src/" .. rel, "rb"))
+    local body = fh:read("*a"); fh:close()
+    eq(body:find("add_imgui", 1, true), nil, rel .. " must not register add_imgui directly")
+    for key in body:gmatch('Text%.get%("([%w%.]+)"') do
+      if not key:match("%.$") then
+        eq(Strings.en[key] ~= nil, true, rel .. " key missing in en: " .. key)
+        eq(Strings["zh-CN"][key] ~= nil, true, rel .. " key missing in zh-CN: " .. key)
+      end
+    end
+  end
+end)
+
+-- ---------------------------------------------------------- 6. D040 real Gate
+test("D040: all 7 guest UI flows under real guest_gate produce 0 persist, 0 platform, 0 rejected, 0 viewGuard errors", function()
+  local g = mockGame("zh-CN")
+  if scriptsDir then
+    local rcFile = io.open(scriptsDir .. "/RunClearLogic.lua", "rb")
+    eq(rcFile ~= nil, true, "installed RunClearLogic.lua readable")
+    if rcFile then rcFile:close() end
+  end
+  local gate = Gate.new()
+  Gate.install(gate, g, "load")
+
+  local view = View.new()
+  view.exitVote = function() return true end
+  view.talk = function() return true end
+  view.chooseBoon = function() return true end
+  view.closeRunClear = function() return true end
+
+  inLanguage("zh-CN", function()
+    env.GetDisplayName = g.GetDisplayName
+    bindRoom(view, g, "F_Boss01", 5)
+    local snap = Messages.snap2(30, 5.0, {
+      name = "F_Boss01", inst = 5, exits = true, combat = true,
+      exit = { id = 1, door = 300, to = "F_Combat02", reward = "ApolloUpgrade", initiator = 1, t0 = 5, deadline = 35, left = 30, votes = { "confirm", "pending" } },
+      dlg = { id = 2, name = "Choice01", by = 1, n = 1, key = "TestLine", nar = true, wait = "choice", sh = true,
+        ch = { "Choice_A", "Choice_B" }, vote = { left = 25, votes = { 0, 0 } } },
+      boss = { { id = 501, name = "Hecate_Full", hp = 1500, mhp = 3000, st = 1, sts = 3 } },
+      clear = { id = 1, kind = "underworld", msg = "ClearMessage_Default", time = 100, shrine = 2, closed = { "open", "open" } },
+    }, { 0, 0 }, {}, { { hp = 50, mhp = 50, mp = 0, mmp = 0 }, { hp = 0, mhp = 50, mp = 0, mmp = 0 } }, { "P1", "P2" })
+    snap.own = {
+      s = 2, v = 1,
+      boon = { op = "5/2/1", loot = "ApolloUpgrade", opts = { { n = "ApolloWeaponBoon", r = "Rare", l = 1 } } },
+      gr = { seq = 1, loot = "ApolloUpgrade", n = "ApolloWeaponBoon" },
+    }
+
+    View.snapshot(view, snap, 5.0, 2)
+    View.update(view, g, 5.5, 2, 40000, "F_Boss01")
+    -- Exercise interactive clicks on all four clickable surfaces.
+    g._triggerInteract(view.exitPrompt.notifyName, view.exitPrompt.buttons.confirm)
+    g._triggerInteract(view.talkView.notifyName, view.talkView.buttons.choice1)
+    g._triggerInteract(view.boonMenu.notifyName, view.boonMenu.buttons[1].id)
+    g._triggerInteract(view.runClear.notifyName, view.runClear.closeBtnId)
+
+    -- Tear down everything on room change.
+    View.reset(view, g)
+    env.GetDisplayName = nil
+  end)
+
+  eq(g._aliveCount(), 0, "all obstacles destroyed on View.reset")
+  eq(view.errors or 0, 0, "viewGuard errors")
+  eq(view.exitPrompt.errors, 0, "exitPrompt errors")
+  eq(view.talkView.errors, 0, "talkView errors")
+  eq(view.bossBar.errors, 0, "bossBar errors")
+  eq(view.boonMenu.errors, 0, "boonMenu errors")
+  eq(view.runClear.errors, 0, "runClear errors")
+  eq(view.downNotice.errors, 0, "downNotice errors")
+
+  local statusLines = {}
+  GateStatus.lines(gate, g, statusLines)
+  eq(GateStatus.total(gate, Gate.PERSIST), 0, "D040 gatePersist total == 0")
+  eq(GateStatus.total(gate, Gate.PLATFORM), 0, "D040 gatePlatform total == 0")
+  eq(GateStatus.total(gate, Gate.REJECT), 0, "D040 gateRejected total == 0")
+
+  Gate.uninstall(gate, g)
+end)
+
+print(("%d passed, %d failed"):format(passed, failures))
+if failures > 0 then os.exit(1) end

@@ -1238,6 +1238,57 @@ function Invoke-TrioAction([string[]]$Words) {
             }
             throw "trio exit: no reply from guest$($Words[1]) within 5 s."
         }
+        'runclear' {
+            # trio runclear status | open [underworld|surface|dream] | close <1|2>
+            $usage = 'Use trio runclear status | open [underworld|surface|dream] | close <1|2>.'
+            if ($Words.Count -lt 2) { throw $usage }
+            if ($Words[1] -ceq 'status' -and $Words.Count -eq 2) {
+                $reply = Invoke-TrioControl (Get-TrioInfo) 'runclear status' 30000
+                if (!$reply.ok) { throw "trio runclear: $($reply.header)" }
+                return $reply
+            }
+            if ($Words[1] -ceq 'open' -and $Words.Count -in 2, 3) {
+                $cmd = if ($Words.Count -eq 3) { "runclear open $($Words[2])" } else { 'runclear open' }
+                $reply = Invoke-TrioControl (Get-TrioInfo) $cmd 30000
+                if (!$reply.ok) { throw "trio runclear: $($reply.header)" }
+                return $reply
+            }
+            if ($Words[1] -ceq 'close' -and $Words.Count -eq 3 -and $Words[2] -cin '1', '2') {
+                $profile = Get-TrioProfile (Get-TrioInfo) "guest$($Words[2])"
+                $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                [IO.File]::WriteAllText("$profile\guestui-cmd.txt", "$id runclear close`n")
+                $deadline = [DateTime]::UtcNow.AddSeconds(5)
+                while ([DateTime]::UtcNow -lt $deadline) {
+                    $reply = Read-DualText "$profile\guestui-reply.txt"
+                    if ($reply -and $reply.StartsWith("$id ")) {
+                        if ($reply -cmatch "\A$id err ") { throw "trio runclear close: $reply" }
+                        return [ordered]@{ seat = [int]$Words[2]; reply = $reply }
+                    }
+                    Start-Sleep -Milliseconds 50
+                }
+                throw "trio runclear close: no reply from guest$($Words[2]) within 5 s."
+            }
+            throw $usage
+        }
+        'guestui' {
+            # trio guestui <1|2> boon <choice> [op] | runclear close | click exit|talk|boon|runclear ...
+            $usage = 'Use trio guestui <1|2> boon <choice> [op] | runclear close | click <target> [...].'
+            if ($Words.Count -lt 3 -or $Words[1] -cnotin '1', '2') { throw $usage }
+            $profile = Get-TrioProfile (Get-TrioInfo) "guest$($Words[1])"
+            $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $rest = ($Words[2..($Words.Count - 1)] -join ' ')
+            [IO.File]::WriteAllText("$profile\guestui-cmd.txt", "$id $rest`n")
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                $reply = Read-DualText "$profile\guestui-reply.txt"
+                if ($reply -and $reply.StartsWith("$id ")) {
+                    if ($reply -cmatch "\A$id err ") { throw "trio guestui: $reply" }
+                    return [ordered]@{ seat = [int]$Words[1]; reply = $reply }
+                }
+                Start-Sleep -Milliseconds 50
+            }
+            throw "trio guestui: no reply from guest$($Words[1]) within 5 s."
+        }
         'hub' {
             # Crossroads local mode test commands on a guest (test package, guest-probe.lua hub-test.txt):
             #   trio hub corrupt <1|2> <GameState path> <value>  the guest changes its local GameState in memory

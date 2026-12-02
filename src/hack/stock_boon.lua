@@ -321,7 +321,10 @@ function Stock.takeOwnKind(game, seat, load, offer)
   local g = rom.game
   local reward = offer and (offer.reward or Stock.reward(load))
   if not reward or not Shares.otherKind(reward, seat) then return nil, "no share of another kind" end
-  return game:UseOwnKind(seat, reward, offer.source, function() pcall(allClaimed, game, g, offer, reward) end)
+  return game:UseOwnKind(seat, reward, offer.source, function()
+    if type(game.NoteSeatGrant) == "function" then pcall(game.NoteSeatGrant, game, seat, Shares.kind(reward, seat)) end
+    pcall(allClaimed, game, g, offer, reward)
+  end)
 end
 
 -- Authority-only commit of the selection issued by Game:SelectBoon. The
@@ -378,6 +381,7 @@ function Stock.grantSeat(game, roomId, rewardId, seat, selection)
       end
       pcall(allClaimed, game, g, offer, reward)
     end
+    if type(game.NoteSeatGrant) == "function" then pcall(game.NoteSeatGrant, game, seat, reward.kind, trait.Name) end
     return instance
   end
   -- No receipt: take the trait back the retail way, in the same context.

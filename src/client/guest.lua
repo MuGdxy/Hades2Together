@@ -49,9 +49,11 @@ end
 function Guest.frame(state, ctx)
   if state.generation ~= ctx.generation then Guest.migrate(state, ctx) end
   local g, play, game, gateState, m, now = ctx.g, ctx.play, ctx.game, ctx.gateState, ctx.modules, ctx.now
+  local modalOpen = m.GuestUi and m.GuestUi.modalOpen(play.view) or false
+  local menuOpen = ctx.gui.is_open() or modalOpen
   if now >= state.nextNet then
     state.nextNet = now + Guest.NET_PERIOD
-    local ok, err = pcall(play.step, play, game, ctx.gui.is_open())
+    local ok, err = pcall(play.step, play, game, menuOpen)
     warn(ctx, state, "netError", "player network failed", ok, err)
   end
   local room = g.CurrentRun and g.CurrentRun.CurrentRoom
@@ -138,7 +140,8 @@ function Guest.frame(state, ctx)
     local newest = view.snaps[#view.snaps]
     local aligned = newest and not loading and room and newest.room.name == room.Name
       and view.alignedInst == newest.room.inst and newest or nil
-    local ownOk, ownErr = pcall(m.Own.frame, own, g, now, aligned, play.seat, game:HeroId(), ctx.gui.is_open(), view,
+    local ownOk, ownErr = pcall(m.Own.frame, own, g, now, aligned, play.seat, game:HeroId(),
+      ctx.gui.is_open() or (m.GuestUi and m.GuestUi.modalOpen(view) or false), view,
       function(values) return game:ApplyOwnHud(values) end)
     warn(ctx, state, "ownError", "own seat", ownOk, ownErr)
   end

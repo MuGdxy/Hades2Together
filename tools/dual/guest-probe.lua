@@ -732,4 +732,65 @@ do
     if out then out:write(id, " ", ok and tostring(text) or ("ERR " .. tostring(text)), "\n"); out:close() end
   end
 end
+-- Guest UI test probe (D037, guestui): `trio guestui <seat> ...` writes
+-- <USERPROFILE>\Hades2Together\guestui-cmd.txt:
+--   <id> boon <choice> [op]       calls Client:chooseBoon (same as BoonMenu button)
+--   <id> runclear close           calls Client:closeRunClear (same as RunClearView button)
+--   <id> click exit confirm|cancel
+--   <id> click talk advance|vote [k]
+--   <id> click boon <index>
+--   <id> click runclear
+-- and writes guestui-reply.txt: <id> ok|err ...
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local uiStep = Play.step
+  function Play:step(game, menuOpen)
+    uiStep(self, game, menuOpen)
+    local now = self.socket.gettime()
+    if now < (self.guestUiNext or 0) then return end
+    self.guestUiNext = now + 0.1
+    local file = io.open(root .. "guestui-cmd.txt", "r")
+    if not file then return end
+    local line = file:read("*l") or ""
+    file:close()
+    local words = {}
+    for w in line:gmatch("%S+") do words[#words + 1] = w end
+    local id = words[1]
+    if not id or id == self.guestUiId then return end
+    self.guestUiId = id
+    local function reply(text)
+      local out = io.open(root .. "guestui-reply.txt", "w")
+      if out then out:write(id, " ", text, "\n"); out:close() end
+    end
+    if self.connection ~= "joined" or not self.client then return reply("err seat not connected") end
+    local verb = words[2]
+    local ok, why
+    if verb == "boon" and words[3] then
+      ok, why = self.client:chooseBoon(words[3], words[4])
+    elseif verb == "runclear" and words[3] == "close" then
+      ok, why = self.client:closeRunClear()
+    elseif verb == "click" then
+      local kind = words[3]
+      if kind == "exit" and words[4] then
+        local ExitPrompt = import("client/exit_prompt.lua")
+        ok, why = ExitPrompt.click(self.view.exitPrompt, words[4], self.view.exitVote)
+      elseif kind == "talk" and words[4] then
+        local DialogueView = import("client/dialogue_view.lua")
+        ok, why = DialogueView.click(self.view.talkView, words[4], tonumber(words[5]), self.view.talk)
+      elseif kind == "boon" and tonumber(words[4]) then
+        local BoonMenu = import("client/boon_menu.lua")
+        ok, why = BoonMenu.click(self.view.boonMenu, tonumber(words[4]), self.view.chooseBoon)
+      elseif kind == "runclear" then
+        local RunClearView = import("client/run_clear_view.lua")
+        ok, why = RunClearView.clickClose(self.view.runClear, self.view.closeRunClear)
+      else
+        ok, why = nil, "unknown click target"
+      end
+    else
+      ok, why = nil, "unknown guestui verb"
+    end
+    reply((ok and "ok" or "err") .. (" seat=%s verb=%s"):format(tostring(self.seat), tostring(verb))
+      .. (ok and "" or (" reason=" .. tostring(why):gsub("%s", "_"))))
+  end
+end
 -- END tools/dual/guest-probe.lua

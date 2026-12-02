@@ -227,10 +227,46 @@ function Reward.take(game, seat, id)
   -- retail OnUsed body runs as a retail task in the seat's context.
   local result, why = game:SeatUse(seat, id)
   if not result then return nil, why end
+  if type(game.NoteSeatGrant) == "function" then pcall(game.NoteSeatGrant, game, seat, target.name) end
   return ("started handler=%s name=%s type=%s %s"):format(target.object.OnUsedFunctionName, target.name, target.kind, result)
 end
 
-function Reward.choose(game, seat, option)
+-- Open boon/hammer/pom share of `seat` in the current loaded room as snap2
+-- own.boon state (D041, guestui), or nil when none is open.
+function Reward.openBoon(game, seat)
+  local g = rom.game
+  local load = currentLoad(game, g)
+  if not load or load.room.Leaving then return nil end
+  for _, share in ipairs(seatShares(game, g, load, seat)) do
+    local entry, member = share.entry, share.member
+    if member.taken and not (entry and entry.consumed) then
+      local roll = member.rolls and member.rolls[member.round]
+      local options = roll and rollText(roll)
+      if options and #options > 0 then
+        local opts = {}
+        for _, name in ipairs(options) do
+          if #opts >= 8 then break end
+          local data = roll.data and roll.data[name]
+          local rarity = roll.rarities and roll.rarities[name] or (data and data.Rarity)
+          local level = data and type(data.StackNum) == "number" and data.StackNum >= 1 and math.floor(data.StackNum) or nil
+          local rep = data and type(data.TraitToReplace) == "string" and data.TraitToReplace or nil
+          opts[#opts + 1] = { n = name, r = rarity, l = level, rep = rep }
+        end
+        if #opts > 0 then
+          return {
+            op = ("%d/%d/%d"):format(load.id, share.reward.id, member.round),
+            loot = share.reward.kind,
+            stack = roll.loot and roll.loot.StackOnly == true or nil,
+            opts = opts,
+          }
+        end
+      end
+    end
+  end
+  return nil
+end
+
+function Reward.choose(game, seat, option, op)
   local unit, reason = seatOf(game, seat)
   if not unit then return nil, reason end
   local g = rom.game
@@ -240,13 +276,17 @@ function Reward.choose(game, seat, option)
   local shares = seatShares(game, g, load, seat)
   for _, share in ipairs(shares) do
     local entry = share.entry
+    local scope = ("%d/%d/%d"):format(load.id, share.reward.id, share.member.round)
     if entry and entry.consumed then
-      if entry.consumed == option then return nil, "already-taken choice=" .. entry.consumed end
-    elseif share.member.taken then
+      if entry.consumed == option and (op == nil or op == scope) then
+        return nil, "already-taken choice=" .. entry.consumed
+      end
+    elseif share.member.taken and (op == nil or op == scope) then
       local round = StockBoon.seatGrantRound(share.reward, seat, option)
       if round then return game:ClaimBoon(seat, load.id, share.reward.id, round, option) end
     end
   end
+  if op ~= nil then return nil, "stale or unavailable boon opportunity " .. tostring(op) end
   for _, share in ipairs(shares) do
     if share.entry and share.entry.consumed then return nil, "already-taken choice=" .. share.entry.consumed end
     if not share.member.taken then return nil, "take the reward first" end

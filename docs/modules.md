@@ -35,7 +35,7 @@
 | `src/protocol/` | 两边 | `messages.lua`（hello 必须 `view = 2`；snap2/ev2、roomReady、exitVote、talk）、`codec.lua`、`actions.lua`、`session.lua`（名册；每席的在线状态记录），`presence.lua`（在线状态机，D080：上行流最后到达 → online/suspect/offline）。 |
 | `src/net/tcp.lua` | 两边 | 长度前缀的非阻塞 TCP，最新状态优先的发送队列。 |
 | `src/authority/server.lua` | 权威 | 接入、分席（D087：新身份只在十字路口入座，一夜中挂起排队，`Session.admit`/`Game:JoinFacts`，读回 `join` 行）、验证输入，每步把 `Game:ReadActors()` 投影成 snap2/ev2 发给每个视图连接（无 v1 快照）。 |
-| `src/authority/room_sync.lua`、`exit_vote.lua`、`dialogue.lua` | 权威 | 进房屏障（D036）、跨图投票（D039）、对话状态与选项投票（D056/D057）的纯状态机。 |
+| `src/authority/room_sync.lua`、`exit_vote.lua`、`dialogue.lua`、`run_clear.lua` | 权威 | 进房屏障（D036）、跨图投票（D039）、对话状态与选项投票（D056/D057）、每席结算画面关闭（D061-2）的纯状态机。 |
 | `src/authority/input_edges.lua` | 权威（访客本地手柄同用） | 输入按下边沿队列：短按不丢、原生不支持的键去掉并计数（审计 B #2）。 |
 | `src/gameplay/seat_config.lua` | 两端 | 本席配置：读取、版本、访客本地建哪些特质（审计 B #1）。 |
 | `src/gameplay/seat_state.lua` | 两端 | 个人/世界/派生分区表（GameState 全部顶层键、CurrentRun 记录、分拆表的表+键规则、合并算子、可达性），extract/compose/diff/apply/chunk/commit/digest（perseat，`docs/perseat.md`）。 |
@@ -57,7 +57,7 @@
 | `src/hack/seat_bind.lua` | 权威 | 绑定层（P3）：原版单位属于哪一席（`StockSeat`）、`SeatHero(seat)`、`SeatWorld`；访客席原生单位、出生点、法杖、该 run 的席位英雄表。 |
 | `src/hack/input_route.lua` | 两边 | 本机设备采样、每席一条输入路由（`InputChannel`：原版单位那一席进 `host_input.lua`，其他席进 `guest_input.lua`）、回执、`Use`→`SeatUse`、`PadOwner`、D044 控制模式。 |
 | `src/hack/reward.lua` | 权威 | 奖励 CLI 后端（D037）、每席祝福选择与认领（同一路径）、`SeatUse`、原版奖励观察与 `UseLoot` 钩子。 |
-| `src/hack/exit_door.lua` | 权威 | 跨图投票接线（任何席的 CLI、门的使用者）与权威窗口提示（只显示）。 |
+| `src/hack/exit_door.lua`、`run_clear.lua` | 权威 | 跨图投票接线与权威窗口提示；原版 `OpenRunClearScreen` 接管（D061-2/D078/D079：权威跑原版记录与等待信号，状态进 `room.clear`，每席独立关闭）。 |
 | `src/hack/hub_mode.lua` | 权威 | 十字路口本地模式（D068，`docs/research/hub-local.md`）：Hub 里给每席发一次要装入的状态（死亡回营时取原版 `StartDeathLoop` 之前的状态），snap2 标 `room.mode = "local"`。 |
 | `src/client/hub_local.lua` | 访客 | 十字路口本地模式：收持续串流（D074），提交标记到达后在内存里装入并按原版 Hub 加载路径载自己的图；固定帧检验（D069-3）前先把本席个人增量经上行发出、等回执；位置中转与他席木偶（H3）；房间不再是本地模式时回木偶模式。 |
 | `src/gameplay/world_merge.lua` | 两端 | 可交换世界键（D070 第 2 类：sum/max/union/once，按 perseat 分区表的合并算子；GameState 与本夜 CurrentRun 两个根，CurrentRoom 下的嵌套键不算）的快照、增量算子操作（add/max/union/once）与按算子归约；排他世界键不走这里（申请，D069-2）。纯数据。 |
@@ -79,7 +79,7 @@
 | `src/dev/console.lua`、`bridge.lua`、`src/hack/menu.lua` | 权威 | 控制队列：`commands.txt` → 控制台 → Game；写 `status.txt`。 |
 | `src/client/play.lua`、`connection.lua` | 访客 | 连接、发送白名单（D040）、输入、roomReady、exitVote、talk。 |
 | `src/client/guest.lua` | 访客 | 访客帧管线（可热更新）：网络步、跟随看门狗、视图、本席、诊断文件。 |
-| `src/client/view.lua`、`present.lua`、`own_seat.lua`、`exit_prompt.lua`、`dialogue_view.lua`、`input.lua` | 访客 | snap2 插值与推导、本席预测、出门提示、对话界面与按钮、输入帧。 |
+| `src/client/view.lua`、`present.lua`、`own_seat.lua`、`exit_prompt.lua`、`dialogue_view.lua`、`boss_bar.lua`、`boon_menu.lua`、`run_clear_view.lua`、`down_notice.lua`、`guest_ui.lua`、`input.lua` | 访客 | snap2 插值与推导、本席预测、出门投票原版提示与按钮、共享对话原版继续/投票按钮、Boss 血条、祝福选择菜单与本地领奖演出、每席结算画面、倒地提示、ImGui 调试面板（仅 H2M GUI 打开时绘制）与 `guestUi` 汇总行、输入帧。 |
 | `src/hack/guest_gate.lua` | 访客 | 默认拒绝门禁（D040）；状态行在 `guest_gate_status.lua`（`config.diagnostics`）。 |
 | `src/hack/puppet.lua`、`nameplates.lua` | 访客 / 权威窗口 | 木偶；席位名牌与本席箭头。 |
 | `src/hack/world_view.lua` | 权威 | snap2/ev2 的原版事件与状态采集。 |

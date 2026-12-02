@@ -169,14 +169,20 @@ local function sampleSnap2()
   return { t = "snap2", v = Messages.VIEW, tick = 10, time = 1.5,
     room = { name = "F_Combat01", inst = 4, exits = true, combat = false, sync = "running", wait = { 1 },
       exit = { id = 1, door = 300, to = "F_Combat02", reward = "ZeusUpgrade", initiator = 1, t0 = 1, deadline = 2,
-        left = 1, votes = { "confirm", "pending" }, res = "go" } },
+        left = 1, votes = { "confirm", "pending" }, res = "go" },
+      boss = { { id = 501, name = "Hecate_Full", hp = 500, mhp = 1000, st = 1, sts = 3, ph = 2, phs = 2 } },
+      clear = { id = 1, kind = "underworld", msg = "ClearMessage_Default", time = 123.5, shrine = 4,
+        closed = { "open", "closed" }, left = 25 } },
     ack = { 1, 2 }, hud = { false, { hp = 1, mhp = 2, mp = 0, mmp = 0 } }, names = { "Guest1", "Guest2" },
     ents = {
       { k = "4:1", id = 7, c = "hero", n = "PlayerUnit", s = 1, x = 0, y = 0, act = { w = "WeaponStaffSwing", ph = "fire", t0 = 9 } },
       { k = "4:2", id = 8, c = "obj", n = "ZeusUpgrade", x = 0, y = 0, st = "present", sub = "loot" },
       { k = "4:p3", c = "proj", n = "StaffProjectile", o = "4:1", t0 = 9, x = 0, y = 0 },
     },
-    own = { s = 1, v = 1, cfg = { w = "WeaponStaffSwing", tr = { { n = "ZeusWeaponBoon", r = "Rare", l = 2 } } } } }
+    own = { s = 1, v = 1, cfg = { w = "WeaponStaffSwing", tr = { { n = "ZeusWeaponBoon", r = "Rare", l = 2 } } },
+      boon = { op = "4/1/1", loot = "ApolloUpgrade",
+        opts = { { n = "ApolloWeaponBoon", r = "Rare", l = 1, rep = "ZeusWeaponBoon" } } },
+      gr = { seq = 1, loot = "ApolloUpgrade", n = "ApolloWeaponBoon" } } }
 end
 
 local function sampleEv2()
@@ -232,10 +238,17 @@ test("on-screen text in src comes from the text table or player names", function
   -- Every stock text box with raw text and every ImGui label in src/ is listed
   -- here; a new one must take its text from ui/text.lua (or be a player name).
   local expected = {
-    ["client/exit_prompt.lua"] = { RawText = 1 },
+    -- Exit prompt: header/timer/votes lines and stock Confirm/Cancel button labels (Text.get).
+    ["client/exit_prompt.lua"] = { RawText = 2 },
     -- The dialogue view: the line text box (a stock key, or the line's stock raw text
-    -- when it has no key) and the gathering prompt lines (Text.get).
+    -- when it has no key) and the gathering/button prompt lines (Text.get).
     ["client/dialogue_view.lua"] = { RawText = 2 },
+    -- Stock guest UI modules (boss bar subtitle, boon menu title/cards/footer, run clear
+    -- summary/button, downed notice), all populated from ui/text.lua or stock Text keys.
+    ["client/boss_bar.lua"] = { RawText = 1 },
+    ["client/boon_menu.lua"] = { RawText = 3 },
+    ["client/run_clear_view.lua"] = { RawText = 1 },
+    ["client/down_notice.lua"] = { RawText = 1 },
     ["hack/nameplates.lua"] = { RawText = 1 },
     ["client/wallet_hud.lua"] = { RawText = 1 }, -- Text.get("wallet.title", ...)
   }
