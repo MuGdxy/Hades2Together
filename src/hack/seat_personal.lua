@@ -326,10 +326,15 @@ end
 -- lifted: a switch to another seat (the seat context restoring its rest hero
 -- between a task's waits; a guest seat has no hero on the authority in local
 -- mode) is ignored until the last task ends (hub live run 34).
+-- Nested tasks of different seats (a team gift charges the other seats
+-- while the giver's task runs; hub live run 37) stack their pins: the inner
+-- task's seat is live until it ends, then the outer one's again.
 function Personal.hold(P, g, seat)
   P.holds = (P.holds or 0) + 1
-  if P.parked then
-    P.parked, P.parkSuspended = nil, true
+  if P.parked then P.parked, P.parkSuspended = nil, true end
+  if P.parkSuspended then
+    P.pins = P.pins or {}
+    P.pins[#P.pins + 1] = P.pin or false
     if seat ~= nil then
       P.pin = nil
       Personal.switch(P, g, seat)
@@ -341,8 +346,13 @@ end
 function Personal.release(P, g)
   P.holds = math.max(0, (P.holds or 1) - 1)
   if P.holds == 0 and P.parkSuspended then
-    P.parkSuspended, P.pin = nil, nil
+    P.parkSuspended, P.pin, P.pins = nil, nil, nil
     Personal.park(P, g)
+  elseif P.parkSuspended and P.pins and #P.pins > 0 then
+    local outer = table.remove(P.pins)
+    P.pin = nil
+    if outer then Personal.switch(P, g, outer) end
+    P.pin = outer or nil
   end
 end
 

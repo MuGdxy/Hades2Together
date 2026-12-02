@@ -814,7 +814,7 @@ test("talk sync: gather by positions -> every seat holds and flushes -> dialog's
   local used
   game.UseNpc = function(self, seat, npc)
     used = { seat = seat, npc = npc.Name, gathered = self.talkGathered and self.talkGathered.seat }
-    self.talk = { shared = { current = { by = seat } } }
+    self.talk = { shared = { current = { by = seat } }, counts = { started = 1, finished = 0 } }
     return "started"
   end
   local commits = {}
@@ -838,7 +838,8 @@ test("talk sync: gather by positions -> every seat holds and flushes -> dialog's
   eq(used.gathered, 1, "its main story gathering is this one")
   game:HubTalkStep(4)
   eq(#commits, 0, "nothing committed while the dialogue plays")
-  game.talk.shared.current = nil -- the dialogue ended
+  game.talk.shared.current = nil -- the dialogue ended (dialog counts it finished)
+  game.talk.counts.finished = 1
   game:HubTalkStep(5)
   eq(table.concat(commits, ","), "1:reinstall:all,2:reinstall:all", "world and each seat's records to every seat")
   local done = {}

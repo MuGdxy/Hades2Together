@@ -108,10 +108,26 @@ function Game:HubTalkStep(now)
       d.merge = self:HubMergeStart(d.map, self:OnlineSeats(), now, "talk")
     end
   elseif d.state == "playing" then
+    -- Positive signals (live run 37: a dialogue that was never seen playing
+    -- left the sync point and the holds open): a talk is over when dialog
+    -- counted a shared dialogue finished since the execution (or the use
+    -- started none); a gift when every seat task it started has ended and no
+    -- dialogue plays.
     local t = self.talk
     local playing = t ~= nil and Dialogue.playing(t)
     if playing then d.seen = true end
-    if d.seen and not playing and not (t and t.gather) then self:HubTalkFinish(now) end
+    local counts = t and t.counts or {}
+    d.finished = (counts.finished or 0) - (d.finishedBefore or 0)
+    d.startedN = (counts.started or 0) - (d.startedBefore or 0)
+    local over
+    if d.gift then
+      local s = self.seatContext
+      local P = s and s.personal
+      over = not playing and (P == nil or (P.holds or 0) == 0)
+    else
+      over = not playing and not (t and t.gather) and (d.finished > 0 or (d.use ~= "started" and d.use ~= "gathering"))
+    end
+    if over then self:HubTalkFinish(now) end
   end
 end
 
@@ -123,6 +139,8 @@ function Game:HubTalkExecute(rec, now)
   d.rec = rec
   -- dialog's main story gathering is this one (Game:TalkGather reads it).
   self.talkGathered = { seat = d.initiator, npc = d.npc }
+  local counts = (self.talk and self.talk.counts) or {}
+  d.finishedBefore, d.startedBefore = counts.finished or 0, counts.started or 0
   local status, why
   if d.gift then
     local lines = type(d.npc.GiftTextLineSets) == "table" and d.npc.GiftTextLineSets[d.gift.lines] or nil
@@ -232,11 +250,12 @@ function Game:HubTalkLines(lines)
   for _, seat in ipairs(seats) do
     if d.reasons[seat] == "ok" then ok[#ok + 1] = tostring(seat) else missing[#missing + 1] = seat .. ":" .. d.reasons[seat] end
   end
-  lines[#lines + 1] = ("hubTalk served=%d refused=%d id=%s npc=%s lines=%s initiator=%s state=%s ok=%s missing=%s gatherMs=%s merge=%s use=%s ms=%s why=%s"):format(
+  lines[#lines + 1] = ("hubTalk served=%d refused=%d id=%s npc=%s lines=%s initiator=%s state=%s ok=%s missing=%s gatherMs=%s merge=%s use=%s talks=%s/%s ms=%s why=%s"):format(
     s.served, s.refused, tostring(d and d.id or "none"), tostring(d and d.name or "none"), tostring(d and d.lines or "none"),
     tostring(d and d.initiator or "none"), tostring(d and d.state or "none"), #ok > 0 and table.concat(ok, ",") or "none",
     #missing > 0 and table.concat(missing, ",") or "none", tostring(d and d.gatherMs or "none"), tostring(d and d.merge or "none"),
-    tostring(d and d.use or "none"), tostring(d and d.ms or "none"), tostring(d and d.why or "none"):gsub("%s", "_"))
+    tostring(d and d.use or "none"), tostring(d and d.startedN or "none"), tostring(d and d.finished or "none"),
+    tostring(d and d.ms or "none"), tostring(d and d.why or "none"):gsub("%s", "_"))
   local b = self.hubBuy
   local d = b and b.current
   lines[#lines + 1] = ("hubBuy done=%d item=%s initiator=%s state=%s merge=%s result=%s"):format(b and b.done or 0,

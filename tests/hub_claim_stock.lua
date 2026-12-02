@@ -223,5 +223,19 @@ check("local mode: a guest seat whose hub hero is not the seat context's still p
   eq(P.parked, true, "parked again"); eq(P.pin, nil, "no seat pinned after the tasks")
 end)
 
+check("nested seat tasks (a team gift charges seat 2 while the giver's seat-1 task runs) stack their pins", function()
+  if P.parked then Personal.unpark(P, g, 1) end
+  Personal.setResource(P, g, 1, "PlantFMoly", 3)
+  Personal.setResource(P, g, 2, "PlantFMoly", 3)
+  Personal.park(P, g)
+  Personal.hold(P, g, 1) -- the giver's task (still running)
+  game:InSeatContext(2, g.SpendResources, { PlantFMoly = 1 }, "test", { SkipQuestStatusCheck = true })
+  g.SpendResources({ PlantFMoly = 1 }, "test", { SkipQuestStatusCheck = true }) -- the giver pays, back in its own context
+  Personal.release(P, g)
+  eq(amount(1, "PlantFMoly"), 2, "seat 1 paid once")
+  eq(amount(2, "PlantFMoly"), 2, "seat 2 paid once, in its own wallet")
+  eq(P.parked, true); eq(P.pin, nil)
+end)
+
 print(("hub_claim_stock: %d passed, %d failed"):format(passed, failed))
 if failed > 0 then os.exit(1) end
