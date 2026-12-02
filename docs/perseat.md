@@ -61,7 +61,18 @@
 | take | 检查点 bossF，CLI 把赫卡忒推到末阶段并击杀（材料在地上），`wallet set 1 MixerFBoss N`、`wallet set 2 MixerFBoss M` | `reward take 1 <材料>` | 权威：席 1 N+1、席 2 仍 M；访客 1 HUD 显示 N+1、访客 2 显示 M，HUD 摘要 = 权威 walletDigest；木偶数 > 0、viewGuard errors 增量 0 |
 | drop（p5use 合入后） | bossF，读两席钱包 | `boss kill`，两席各领自己的份额 | 两席各 +1 |
 
-结果见第 8 节。
+结果：
+
+| 轮 | 结果 | 处理 |
+| --- | --- | --- |
+| run1 `perseat-20261202-072547` | 前态失败：推进脚本先判无敌，赫卡忒在召唤阶段一直无敌 | 改用 live-boss 的 `Push-LastStage`，抽成 `boss-common.ps1` |
+| run2 | 未开始（无视频）：trio 热更新超时 | presence 分支的常驻对象格式与他人代码互不兼容（presence 已修：`STATE_SCHEMA` 不同就重启） |
+| run3 `perseat-20261202-081141` | 前态推到末阶段后脚本缺 `Unit-Text` | 一并移入 `boss-common.ps1` |
+| run4 `perseat-20261202-082823` | 前态完成、`wallet` 读回正确；读回脚本解析覆盖席号 | 修解析；同时发现未持有世界的席每次读钱包复制一次模板（`wrapped=3904`），改为首次读时建一次（run6 为 88） |
+| run5 `perseat-20261202-085515` | 动作与钱包读回全部符合（3→4 / 7、两 HUD、摘要一致、viewGuard +0）；木偶数读回取错字段 | 改读访客 `view-status` 的 `puppets count=` |
+| run6 `perseat-20261202-090619` | **全部通过**：权威席 1 3→4、席 2 仍 7；访客 1 HUD「钱包：金币 6  余烬 4」、访客 2「钱包：余烬 7」，HUD 摘要 = 权威 walletDigest（a027ac47…/f2159b47…）；木偶 17/17；viewGuard +0/+0 | — |
+
+drop（boss kill → 两席各 +1）等 p5use 合入后跑（lead 决定 (a)）。
 
 ## 8. 根源判断与待办
 
