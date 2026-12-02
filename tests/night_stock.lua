@@ -9,6 +9,7 @@ local TRIALS = tonumber(arg[2]) or 12
 local g = dofile("tests/lib/stock_world.lua")(scripts)
 local Reset = assert(loadfile("tools/dual/reset.lua"))()
 local Night = assert(loadfile("tools/dual/night.lua"))()
+Night.DOORS = assert(loadfile("tools/dual/night_doors.lua"))()
 local State = assert(loadfile("tools/milestone/state.lua"))()
 
 -- In the game, enter runs the walk in the server step and reset new in the
@@ -60,6 +61,7 @@ end
 -- The stock LeaveRoom records (RoomLogic.lua:4372-4395) and the next map load.
 local function leaveRoom(door)
   local run, nextRoom = g.CurrentRun, door.Room
+  run.CurrentRoom.ExitsUnlocked = true
   table.insert(run.RoomHistory, run.CurrentRoom)
   g.UpdateRunHistoryCache(run, run.CurrentRoom)
   if nextRoom.Encounter == nil and nextRoom.Encounters == nil then
@@ -71,8 +73,10 @@ local function leaveRoom(door)
     end
   end
   for _, reward in ipairs(nextRoom.CageRewards or {}) do
-    reward.Encounter = g.ChooseEncounter(run, nextRoom, { LegalEncounters = g.ObstacleData.FieldsRewardCage.LegalEncounters })
-    g.RecordEncounter(run, reward.Encounter)
+    if reward.Encounter == nil then
+      reward.Encounter = g.ChooseEncounter(run, nextRoom, { LegalEncounters = g.ObstacleData.FieldsRewardCage.LegalEncounters })
+      g.RecordEncounter(run, reward.Encounter)
+    end
   end
   -- StartRoom of a Fields room spawns its cages (SpawnRewardCages indexes CageRewards).
   if nextRoom.MaxCageRewards ~= nil and type(nextRoom.CageRewards) ~= "table" then
@@ -81,26 +85,21 @@ local function leaveRoom(door)
   run.CurrentRoom = nextRoom
   g.RandomSetNextInitSeed()
   g.RandomInit()
-  startRoom()
+  g.UpdateRunHistoryCache(run) -- DoPatches at the map load (PatchLogic.lua:687-689)
+  -- A room returned to restores its unlocked exits instead of StartRoom (OnAnyLoad).
+  if not door.Back then startRoom() end
 end
--- The stock exit doors of the current room (DoUnlockRoomExits RoomLogic.lua:3871-3960).
-local function offerDoors(n)
+-- The stock exit doors of the current room: the door types of its map
+-- (Night.doors, tools/dual/night_doors.lua) and the room behind each as the
+-- stock door offer makes it (Night.roomBehind: return, fixed room, forced
+-- room or ChooseNextRoomData with the door's ChooseRoomArgs, reward, cages).
+local function offerDoors()
   local run, room = g.CurrentRun, g.CurrentRun.CurrentRoom
   g.RandomSynchronize()
-  local doors = {}
-  for i = 1, n do doors[i] = { ObjectId = 500 + i } end
-  local store = run.NextRewardStoreName or g.ChooseNextRewardStore(run)
-  local chosen = {}
+  local doors = Night.doors(g, run, room)
   for _, door in ipairs(doors) do
-    local data = g.ChooseNextRoomData(run, door.ChooseRoomArgs, doors)
-    door.Room = g.CreateRoom(data, { SkipChooseReward = true, SkipChooseEncounter = true, RoomOverrides = room.NextRoomOverrides })
-    door.Room.RewardStoreName = door.Room.ForcedRewardStore or store
-    door.Room.ChosenRewardType = g.ChooseRoomReward(run, door.Room, door.Room.RewardStoreName, chosen, { Door = door })
-    if door.Room.ChosenRewardType ~= nil then
-      g.SetupRoomReward(run, door.Room, chosen, { Door = door })
-      table.insert(chosen, { RewardType = door.Room.ChosenRewardType, ForceLootName = door.Room.ForceLootName })
-    end
-    Night.cageRewards(g, run, room, door.Room)
+    door.Room, door.Back = Night.roomBehind(g, run, room, door, doors)
+    if not door.Room then error("no room behind door " .. tostring(door.Name) .. " of " .. room.Name) end
   end
   return doors
 end
@@ -162,12 +161,12 @@ local function exits(label, depthChain)
     g.RandomInit()
     local ok, err = pcall(function()
       for step = 1, 1 + (depthChain or 0) do
-        local doors = offerDoors(2)
+        local doors = offerDoors()
         local snapshot = { copy(g.GameState), copy(g.CurrentRun) }
         for d, door in ipairs(doors) do
           local data = g.RoomData[door.Room.Name]
           if step == 1 then rooms[door.Room.Name] = (rooms[door.Room.Name] or 0) + 1 end
-          if data.Starting and (data.RoomSetName == "F" or data.RoomSetName == "N") then starts = starts + 1 end
+          if data.Starting and (data.RoomSetName == "F" or data.RoomSetName == "N") and not door.Back then starts = starts + 1 end
           if d < #doors then
             g.GameState, g.CurrentRun = copy(snapshot[1]), copy(snapshot[2])
             leaveRoom(door)
@@ -205,9 +204,43 @@ local function apolloUsed()
   g.CurrentRun.UseRecord.ApolloUpgrade = 1
 end
 
+-- ---- 0. every stock function the walk meets is classified ----------------------
+-- (tools/dual/night.lua START_EVENTS, ENCOUNTER_TRAITS): a new script version that
+-- adds a room-start function or an encounter trait fails here instead of being
+-- silently left out of the night's records.
+do
+  local unclassified, seen = {}, {}
+  for _, set in ipairs({ "F", "G", "H", "I", "N", "N_SubRooms", "O", "P", "Q" }) do
+    for _, name in ipairs(g.RoomSets[set] or {}) do
+      for _, event in ipairs(g.RoomData[name].StartUnthreadedEvents or {}) do
+        local fn = event.FunctionName
+        if fn and not Night.START_EVENTS[fn] and not seen[fn] then seen[fn] = true; unclassified[#unclassified + 1] = fn .. " (" .. name .. ")" end
+      end
+    end
+  end
+  for name, data in pairs(g.EncounterData) do
+    for _, event in ipairs(type(data) == "table" and data.UnthreadedEvents or {}) do
+      local trait = event.FunctionName == "AddTraitToHeroSource" and type(event.Args) == "table" and event.Args.TraitName
+      if trait and not Night.ENCOUNTER_TRAITS[trait] then unclassified[#unclassified + 1] = "trait " .. trait .. " (" .. name .. ")" end
+    end
+  end
+  table.sort(unclassified)
+  print("0. room-start functions and encounter traits classified: " .. (#unclassified == 0 and "all" or table.concat(unclassified, ", ")))
+  check(#unclassified == 0, "every room-start function and encounter trait is classified")
+end
+
 -- ---- 1. the p3 hang, reproduced without the fix --------------------------------
-print("1. reset safe + enter (no night records) + Apollo used: the stock door forces F_Opening01")
-resetNew("safe")
+-- A fresh start of the game (/DirectLoad F_Reprieve01, trio start/recover): the
+-- stock boot of a run without any night records (no reset ran).
+local function freshBoot()
+  seed = seed + 1
+  g.NextSeeds[1] = seed
+  g.GameState, g.CurrentRun = nil, nil
+  g.LoadMap({ Name = "F_Reprieve01" })
+end
+
+print("1. fresh start + enter (no night records) + Apollo used: the stock door forces F_Opening01")
+freshBoot()
 eq(g.CurrentRun.CurrentRoom.Name, "F_Reprieve01")
 enter("F_Combat01", { old = true })
 apolloUsed()
@@ -215,9 +248,9 @@ local failed, starts = exits("old enter F_Combat01")
 check(failed == TRIALS and starts > 0, "reproduced: every exit hits 'No encounters available for F_Opening01'")
 
 -- ---- 2. reset safe + enter with the night made legal --------------------------
-print("2. reset safe + enter <room> (Night.forEnter) + Apollo used")
+print("2. fresh start + enter <room> (Night.forEnter) + Apollo used")
 for _, map in ipairs({ "F_Combat01", "F_Combat05", "F_Combat12" }) do
-  resetNew("safe")
+  freshBoot()
   local status = enter(map)
   apolloUsed()
   local run = g.CurrentRun
@@ -237,6 +270,22 @@ for _, map in ipairs({ "F_Combat01", "F_Combat05", "F_Combat12" }) do
   check(#run.RoomHistory == before, map .. " second enter adds no rooms")
 end
 
+print("2b. reset safe (= reset new F_Reprieve01: walked) + enter + Apollo used")
+for _, map in ipairs({ "F_Combat01", "F_Combat12" }) do
+  local request = resetNew("safe")
+  local run = g.CurrentRun
+  check(tostring(request.derived):match("^walked") ~= nil, "reset safe walked (" .. tostring(request.derived) .. ")")
+  check(run.RoomHistory[1] and run.RoomHistory[1].Name:match("^F_Opening0%d$") ~= nil, "reset safe night starts at the F opening")
+  check(run.CurrentRoom.Name == "F_Reprieve01", "reset safe room")
+  local f = exits("reset safe", 2)
+  check(f == 0, "reset safe exits legal")
+  local status = enter(map)
+  apolloUsed()
+  check(status.result == "kept" or status.result == "jump", "reset safe + enter " .. map .. " keeps the night (" .. status.result .. ")")
+  f = exits("reset safe + enter " .. map, 2)
+  check(f == 0, "reset safe + enter " .. map .. " exits legal")
+end
+
 -- ---- 3. reset new <room class> for F/G/H/I, presets P0/P1/P2 ------------------
 print("3. reset new <room> (Night.forNew), then the stock exit door")
 local classes = {
@@ -246,8 +295,16 @@ local classes = {
   { "G_PreBoss01", "walked" }, { "G_Boss01", "walked" }, { "H_Intro", "walked" }, { "H_Combat01", "walked" },
   { "H_Bridge01", "walked" }, { "H_PreBoss01", "walked" }, { "H_Boss01", "walked" }, { "I_Intro", "walked" },
   { "I_Combat01", "walked" }, { "I_PreBoss01", "walked" }, { "I_Boss01", "walked" },
+  -- The surface route (N Ephyra hub with its pylons, O ships, P Olympus indoor/outdoor doors, Q Typhon).
+  { "N_Opening01", "opening" }, { "N_PreHub01", "walked" }, { "N_Hub", "walked" }, { "N_Combat01", "walked" },
+  { "N_MiniBoss01", "walked" }, { "N_PreBoss01", "walked" }, { "N_Boss01", "walked" }, { "N_PostBoss01", "walked" },
+  { "O_Intro", "walked" }, { "O_Combat01", "walked" }, { "O_MiniBoss01", "walked" }, { "O_PreBoss01", "walked" },
+  { "O_Boss01", "walked" }, { "P_Intro", "walked" }, { "P_Combat01", "walked" }, { "P_PreBoss01", "walked" },
+  { "P_Boss01", "walked" }, { "Q_Intro", "walked" }, { "Q_Combat01", "walked" }, { "Q_PreBoss01", "walked" },
+  { "Q_Boss01", "walked" },
 }
-local biomeIndex = { F = 1, G = 2, H = 3, I = 4 }
+local biomeIndex = { F = 1, G = 2, H = 3, I = 4, N = 1, O = 2, P = 3, Q = 4 }
+local routeOf = { F = "FGHI", G = "FGHI", H = "FGHI", I = "FGHI", N = "NOPQ", O = "NOPQ", P = "NOPQ", Q = "NOPQ" }
 for _, preset in ipairs({ "P0", "P1", "P2" }) do
   for _, class in ipairs(classes) do
     local map, want = class[1], class[2]
@@ -264,7 +321,8 @@ for _, preset in ipairs({ "P0", "P1", "P2" }) do
         check(run.CurrentRoom.MaxCageRewards == nil or type(run.CurrentRoom.CageRewards) == "table", label .. " Fields room has its cage rewards")
         if want == "walked" then
           local first = g.RoomData[run.RoomHistory[1].Name]
-          check(first.Starting and first.RoomSetName == "F", label .. " history starts at the F opening")
+          local route = routeOf[g.RoomData[map].RoomSetName]
+          check(first.Starting and first.RoomSetName == route:sub(1, 1), label .. " history starts at the route's opening (" .. first.Name .. ")")
           check(run.RunDepthCache == #run.RoomHistory + 1, label .. " RunDepthCache")
           local data = g.RoomData[map]
           local entered = biomeIndex[data.RoomSetName] - ((data.BiomeStartRoom and 1) or 0)
@@ -273,7 +331,19 @@ for _, preset in ipairs({ "P0", "P1", "P2" }) do
           check(entered >= 0, label)
           -- Every biome before is reached (BiomesReached.F: underworld clear records, RunLogic.lua:2090).
           for biome, index in pairs(biomeIndex) do
-            check((run.BiomesReached[biome] == true) == (index <= biomeIndex[data.RoomSetName]), label .. " BiomesReached." .. biome)
+            local onRoute = routeOf[biome] == route
+            check((run.BiomesReached[biome] == true) == (onRoute and index <= biomeIndex[data.RoomSetName]), label .. " BiomesReached." .. biome)
+          end
+          -- The surface curse: the surface opening's encounter adds it unless the cure is owned.
+          local opening = run.RoomHistory[1].Encounter
+          if route == "NOPQ" and opening and opening.Name == "OpeningGeneratedN" then
+            local noted = tostring(request.derived):find("traits=SurfacePenalty", 1, true) ~= nil
+            check(noted == not g.GameState.WorldUpgrades.WorldUpgradeSurfacePenaltyCure,
+              label .. " surface curse noted as the opening encounter gives it (" .. tostring(request.derived) .. ")")
+          end
+          -- Ephyra: the boss door opens at six pylons.
+          if route == "NOPQ" and (map:match("^N_PreBoss") or map:match("^N_Boss") or map:match("^N_PostBoss") or biomeIndex[data.RoomSetName] > 1) then
+            check((run.SpawnRecord.SoulPylon or 0) >= 6, label .. " Ephyra pylons " .. tostring(run.SpawnRecord.SoulPylon))
           end
           check(run.RoomsEntered[run.RoomHistory[1].Name] == 1 and g.GameState.RoomsEntered[run.RoomHistory[1].Name] >= 1,
             label .. " the opening is entered in the night and lifetime records")

@@ -8,7 +8,8 @@
 -- at boot and when it resumes a checkpoint:
 --   safe     GameState and CurrentRun become nil at the first statement of
 --            OnPreThingCreation (RandomInit), so the stock handler runs
---            StartNewGame(map) -> StartNewRun exactly as for /DirectLoad.
+--            StartNewGame(map) -> StartNewRun exactly as for /DirectLoad; the
+--            night is walked to F_Reprieve01 like reset new (below).
 --   new <map> [writes]
 --            the same cold boot into any RoomData map (M0 G1; safe is new
 --            F_Reprieve01). Preset writes (tools/milestone/state.lua, M0 G2)
@@ -210,6 +211,7 @@ function Reset.startNewRun(state, g, inner, ...)
       local ok, status = pcall(state.Night.forNew, g, g.CurrentRun, pending.map)
       derived = ok and state.Night.text(status) or ("error:" .. tostring(status))
       walked = ok and type(status) == "table" and #(g.CurrentRun.RoomHistory or {}) > 0
+      if ok and type(status) == "table" and state.request then state.request.nightTraits = status.traits end
     end
     if state.request then state.request.derived = derived end
   end
@@ -225,6 +227,11 @@ function Reset.startNewRun(state, g, inner, ...)
   local ok, run = pcall(inner, ...)
   if pending.map and g.CreateRoom ~= create then g.CreateRoom = create end
   if not ok then error(run, 0) end
+  -- The target's own map load recomputes the depth caches with it current
+  -- (DoPatches, Night.mapLoad); a cold boot ran DoPatches before the run existed.
+  if walked and state.Night and type(g.CurrentRun) == "table" and type(g.CurrentRun.CurrentRoom) == "table" then
+    state.Night.mapLoad(g, g.CurrentRun, g.CurrentRun.CurrentRoom)
+  end
   -- No CreateRoom ran: the room exists already, nothing to walk in front of it.
   if pending.map and not derivedDone and state.request then state.request.derived = "nocreate" end
   if pending.writes and #pending.writes > 0 then Reset.applyWrites(state, g, pending, "CurrentRun") end
@@ -466,10 +473,10 @@ function Reset.request(state, g, game, target, id, now, opts)
   end
   if type(g.LoadMap) ~= "function" or type(g.thread) ~= "function" then return nil, "stock LoadMap unavailable" end
   local room = currentRoom(g)
-  -- An explicit reset new walks the night to its map (Night.forNew); reset safe stays a bare cold boot
-  -- (the same as a fresh dual start; the first test door makes its night legal, Night.forEnter).
+  -- reset new and reset safe (= reset new F_Reprieve01) walk the night to their map (Night.forNew):
+  -- every CLI-built pre-state is a stock night (doorfid part 2).
   state.pending = checkpoint and { kind = "checkpoint", checkpoint = checkpoint }
-    or { kind = "new", writes = writes, map = hub and hub.night or (target == "new" and map or nil), hub = hub }
+    or { kind = "new", writes = writes, map = hub and hub.night or map, hub = hub }
   state.request = { id = id, target = target, map = map, phase = checkpoint and checkpoint.phase or "start",
     from = room and room.Name or "none", at = now, stage = "loading", preset = opts.preset,
     writes = writes and #writes or 0, fromFile = checkpoint and checkpoint.loaded or nil,
@@ -524,6 +531,12 @@ function Reset.update(state, g, game, snapshot, now)
     local released = sync and type(sync.startedAt) == "number" and sync.startedAt >= request.at and sync.phase ~= "waiting"
     if room and room.name == request.map and not room.leaving and released then
       request.roomId, request.timedOut = room.id, sync.timedOut == true
+      -- Traits the walked night's encounters gave (the surface curse), now that the hero exists.
+      if request.nightTraits and state.Night then
+        local ok, granted = pcall(state.Night.grantTraits, g, request.nightTraits)
+        request.granted = ok and table.concat(granted, "+") or ("error:" .. tostring(granted))
+        request.nightTraits = nil
+      end
       if request.phase == "cleared" then request.stage = "clearing" else return finish("ready") end
     end
     return
@@ -560,6 +573,7 @@ function Reset.line(state)
     r.reason and r.reason:gsub("%s", "_"):sub(1, 400) or "none", base) .. (r.timedOut and " barrierTimedOut=true" or "")
     .. (r.preset and (" preset=" .. r.preset) or "") .. (r.writes > 0 and (" writes=" .. r.writes .. " written=" .. tostring(r.written)) or "")
     .. (r.fromFile and " fromFile=true" or "") .. (r.derived and (" derived=" .. r.derived:gsub("%s", ",")) or "")
+    .. ((r.granted and r.granted ~= "") and (" granted=" .. r.granted) or "")
     .. (r.night and (" night=" .. r.night) or "") .. (r.hub and (" hub=" .. r.hub) or "")
 end
 

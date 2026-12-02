@@ -661,22 +661,34 @@ function Invoke-TrioAction([string[]]$Words) {
                 $begin = [DateTime]::UtcNow
                 $deadline = $begin.AddSeconds(60)
                 $kills = 0
+                # Fields rooms (fingerprint cages=<total>/<started>/<done>): the room's rewards wait in
+                # cages, each opened by its stock use (env cage) and cleared by killing its encounter's
+                # waves; the passive main encounter does not hold the exits (ExitsDontRequireCompleted).
+                $opened = 0
                 while ([DateTime]::UtcNow -lt $deadline) {
                     $fp = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
-                    if ($fp.encounterDone -ceq 'true') { return [ordered]@{ cleared = $true; killAll = $kills; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room } }
+                    $cages = if ($fp.cages -and $fp.cages -cmatch '\A(\d+)/(\d+)/(\d+)\z') { @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) } else { $null }
+                    if ($cages -and $cages[0] -gt 0) {
+                        if ($cages[2] -ge $cages[0]) { return [ordered]@{ cleared = $true; killAll = $kills; cagesOpened = $opened; cages = $fp.cages; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room } }
+                    } elseif ($fp.encounterDone -ceq 'true' -and (!$fp.requiredKill -or $fp.requiredKill -ceq '0') -and
+                        (!$fp.requiredUnits -or $fp.requiredUnits -cin '0', 'none')) {
+                        # Also no required kill or room-required unit left (Ephyra's soul pylon, a room spawn).
+                        return [ordered]@{ cleared = $true; killAll = $kills; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room }
+                    }
+                    $line = "env kill-all"
+                    if ($cages -and $cages[1] -le $cages[2]) { $line = "env cage"; $opened++ } else { $kills++ }
                     $path = "$(Get-TrioProfile $info 'server')\commands.txt"
                     $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
-                    try { $bytes = [Text.Encoding]::ASCII.GetBytes("env kill-all`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
-                    $kills++
+                    try { $bytes = [Text.Encoding]::ASCII.GetBytes("$line`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
                     # Next wave or completion: poll the fingerprint (written every 0.5 s) for up to 2 s.
                     $until = [DateTime]::UtcNow.AddSeconds(2)
                     $enemies = $fp.enemies
                     do {
                         Start-Sleep -Milliseconds 100
                         $now = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
-                    } while ([DateTime]::UtcNow -lt $until -and $now.encounterDone -cne 'true' -and $now.enemies -eq $enemies)
+                    } while ([DateTime]::UtcNow -lt $until -and $now.encounterDone -cne 'true' -and $now.enemies -eq $enemies -and $now.cages -ceq $fp.cages)
                 }
-                throw "trio env clear: encounter not completed after 60 s and $kills kill-all (room=$($fp.room) enemies=$($fp.enemies))."
+                throw "trio env clear: encounter not completed after 60 s and $kills kill-all, $opened cages opened (room=$($fp.room) enemies=$($fp.enemies) cages=$($fp.cages))."
             }
             if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all | trio env clear.' }
             # The console takes no request token on this line: queue it; trio wait cleared reads the result.
@@ -1049,6 +1061,43 @@ function Invoke-TrioAction([string[]]$Words) {
             $line = Read-DualText $path
             if ($line -cnotmatch '\Amet loot=') { throw "trio met: $line" }
             return [ordered]@{ met = $line }
+        }
+        'teleport' {
+            # trio teleport <seat> <x>,<y> | trio teleport <seat> near <object|id|seat:n> [dist]: the seat's hero
+            # placed by the stock Teleport on the server (testing.md rule 8, test package test/teleport.lua).
+            # Readback: the server's position, distance and SeatInUseReach; the seat's guest takes the jump as
+            # one own-seat correction (ownSeat snap count, local position at the authority's).
+            $ok = $Words.Count -ge 3 -and $Words[1] -cin '1', '2' -and (
+                ($Words.Count -eq 3 -and $Words[2] -cmatch '\A-?\d+(\.\d+)?,-?\d+(\.\d+)?\z') -or
+                ($Words.Count -in 4, 5 -and $Words[2] -ceq 'near' -and $Words[3] -cmatch '\A[A-Za-z0-9_:]{1,64}\z' -and
+                    ($Words.Count -eq 4 -or $Words[4] -cmatch '\A\d+(\.\d+)?\z')))
+            if (!$ok) { throw 'Use trio teleport <1|2> <x>,<y> | trio teleport <1|2> near <object|id|seat:n> [dist].' }
+            $info = Get-TrioInfo
+            $guest = "guest$($Words[1])"
+            $before = Get-DualViewStatus $info $guest
+            $snap0 = if ($before -and $before.ownSeat) { [int]$before.ownSeat.snap } else { $null }
+            $reply = Invoke-TrioControl $info ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio teleport: $($reply.header)" }
+            $fields = Read-DualFields ($reply.header -replace '\AOK teleport ', '')
+            $inv = [Globalization.CultureInfo]::InvariantCulture
+            $tx = [double]::Parse($fields.x, $inv); $ty = [double]::Parse($fields.y, $inv)
+            # D053: poll the guest until its own seat stands at the new authority position (or 5 s).
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            $own = $null; $arrived = $false
+            do {
+                Start-Sleep -Milliseconds 100
+                $view = Get-DualViewStatus $info $guest
+                $own = if ($view) { $view.ownSeat } else { $null }
+                if ($own -and $own.local -and $own.authority) {
+                    $l = $own.local -split ','; $a = $own.authority -split ','
+                    $near = [Math]::Abs([double]::Parse($a[0], $inv) - $tx) -lt 5 -and [Math]::Abs([double]::Parse($a[1], $inv) - $ty) -lt 5
+                    $local = [Math]::Abs([double]::Parse($l[0], $inv) - $tx) -lt 5 -and [Math]::Abs([double]::Parse($l[1], $inv) - $ty) -lt 5
+                    $arrived = $near -and $local
+                }
+            } while (!$arrived -and [DateTime]::UtcNow -lt $deadline)
+            return [ordered]@{ teleport = $reply.header; guest = [ordered]@{ seat = [int]$Words[1]; arrived = $arrived
+                    local = $own.local; authority = $own.authority; snapBefore = $snap0; snapAfter = $(if ($own) { [int]$own.snap } else { $null })
+                    errNow = $own.errNow; pausedBy = $own.pausedBy } }
         }
         'strike' {
             # trio strike <1|2> <amount> [special]: one stock Damage from that seat's hero on the nearest

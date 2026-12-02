@@ -15,6 +15,7 @@ local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
 local g = dofile("tests/lib/stock_world.lua")(scripts)
 local Reset = assert(loadfile("tools/dual/reset.lua"))()
 local Night = assert(loadfile("tools/dual/night.lua"))()
+Night.DOORS = assert(loadfile("tools/dual/night_doors.lua"))()
 local State = assert(loadfile("tools/milestone/state.lua"))()
 local Hub = assert(loadfile("tools/milestone/hub.lua"))()
 
@@ -100,16 +101,24 @@ local function leaves(value, prefix, out, seen, depth)
   if seen[value] then out[prefix] = "<ref " .. seen[value] .. ">"; return end
   seen[value] = prefix
   if depth > 8 then out[prefix] = "<deep>"; return end
-  for k, v in pairs(value) do
-    if type(k) == "string" or type(k) == "number" then leaves(v, prefix .. "." .. tostring(k), out, seen, depth + 1) end
+  -- Sorted, so a table reached by two paths is named by the same one in both worlds.
+  local keys = {}
+  for k in pairs(value) do
+    if type(k) == "string" or type(k) == "number" then keys[#keys + 1] = k end
   end
+  table.sort(keys, function(a, b)
+    if type(a) ~= type(b) then return type(a) == "number" end
+    return a < b
+  end)
+  for _, k in ipairs(keys) do leaves(value[k], prefix .. "." .. tostring(k), out, seen, depth + 1) end
 end
 -- Runtime-only fields (object ids of the loaded map, clocks), and the
--- requirements of room copies: the stock SetupRunData of every StartNewRun
--- appends RoomDataI's DebugOnly "Append" requirement to the room data again
--- (RoomDataI.lua:425-437), so a room copy differs by how many runs this
--- process started before it (stock and reset each start one).
-local IGNORE = { "%.ObjectId$", "Time$", "%.SessionId", "%.RunSeed", "^%.CurrentRun%.RoomHistory%.%d+%.GameStateRequirements%." }
+-- requirement definitions inside room copies: stock code writes into the
+-- shared data tables (SetupRunData of every StartNewRun appends RoomDataI's
+-- DebugOnly "Append" requirement again, RoomDataI.lua:425-437; requirement
+-- evaluation fills in FunctionArgs defaults), so a room copy differs by what
+-- this process ran before it was copied.
+local IGNORE = { "%.ObjectId$", "Time$", "%.SessionId", "%.RunSeed", "^%.CurrentRun%.RoomHistory%.%d+%..*Requirements%." }
 local function ignored(path)
   for _, p in ipairs(IGNORE) do if path:match(p) then return true end end
 end
