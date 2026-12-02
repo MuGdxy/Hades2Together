@@ -493,7 +493,7 @@ do
   h.LeaveRoom("F_Combat01", "GeneratedF")
   local phase, err, stored = Reset.save(s, h, "disk1")
   eq(phase, "start"); eq(err, nil); eq(stored, "file")
-  assert(files.disk1 and files.disk1:match("^h2t%-graph 1\n"), "written")
+  assert(files.disk1 and files.disk1:match("^h2t%-graph 2\n"), "written")
   -- Restart: a new server state and session with the same files; reset by name reads the file.
   local slot2b = { name = "Guest2" }
   hgame.session.slots = { [2] = slot2b }
