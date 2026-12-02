@@ -71,6 +71,7 @@ local positions = { [40000] = { X = 0, Y = 0 }, [1000002] = { X = 900, Y = 0 }, 
   [501] = { X = -100, Y = 0 } }
 stock.GetLocation = function(args) local p = positions[args.Id]; return p and { X = p.X, Y = p.Y } or nil end
 stock.IdExists = function() return true end
+stock.IsUseable = function() return true end -- engine double (Game:UseCandidates)
 stock.NarrativeInit()
 
 -- Retail-ready seat heroes (seat_context.lua Ctx.ready; P2 builds them so live).

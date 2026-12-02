@@ -84,7 +84,8 @@ do
   local calls, actor, clear, lastSeq = {}, nil, false, 0
   game.SessionState = { MapLoads = 7 }
   game.GetConfigOptionValue = function() return false end
-  game.IsInputAllowed = function() return true end
+  local engineInput = true -- the engine's IsInputAllowed (false: a retail input block, e.g. a boss intro)
+  game.IsInputAllowed = function() return engineInput end
   game.HeroData = { DefaultWeapon = "WeaponStaffSwing" }
   game.WeaponSets = { HeroWeaponSets = { WeaponStaffSwing = {
     "WeaponStaffSwing2", "WeaponStaffSwing3", "WeaponStaffSwing5", "WeaponStaffBall", "WeaponStaffDash" } } }
@@ -223,8 +224,14 @@ do
   controller:UpdateInputOwner()
   assert(controller.guestInputs[2] == nil)
   game.SessionMapState.DeferredObstacleInitializationFinished = true
+  -- The engine's input is blocked for the stock seat (a boss intro's
+  -- AddInputBlock): the stock pad still binds the room's input and seat 2's
+  -- unit is still created (lead, p5use: one seat's spawn never waits on
+  -- another seat's input state; its input stays neutral through SeatInputBlock).
+  engineInput = false
   controller:UpdateInputOwner()
   controller:UpdateInputOwner()
+  engineInput = true
   -- D047 P2: the seat keeps the run's hero table; the next room binds its new
   -- unit (publication 13) to the same table, as retail does for CurrentRun.Hero.
   assert(published and actor == oldActor and controller:BindHero(2) == 900)

@@ -44,7 +44,7 @@ for _, script in ipairs({ "UtilityLogic", "RandomLogic", "EventLogic", "WeaponSe
 end
 for _, script in ipairs({ "CombatLogic", "PowersLogic", "RunLogic",
     "HeroData", "EnemyData", "EnemyData_Brawler", "UpgradeLogic", "ManaLogic", "ShrineLogic", "UpgradeChoiceLogic",
-    "RoomLogic", "RequirementsLogic", "LootData_Apollo", "LootData_Zeus", "LootData_Poseidon", "Main" }) do
+    "RoomLogic", "RequirementsLogic", "CostumeLogic", "LootData", "LootData_Apollo", "LootData_Zeus", "LootData_Poseidon", "Main" }) do
   assert(loadfile(scripts .. "/" .. script .. ".lua", "t", stock))()
 end
 loading = false
@@ -352,6 +352,36 @@ eq(guest.TraitDictionary.PoseidonSpecialBoon[1], special, "second boon held")
 eq(guest.TraitDictionary.ApolloWeaponBoon[1], trait, "first boon still held")
 for i = propertiesBefore + 1, #properties do
   eq(properties[i].id, guest.ObjectId, "Poseidon property change on the guest unit")
+end
+-- A pom (StackUpgrade, StackOnly; D062, D078): the same per-seat share as a
+-- boon. Retail SetTraitsOnLoot in the seat's context offers traits the seat
+-- holds; the grant levels the seat's own trait (retail IncreaseTraitLevel).
+do
+  local pom = lootObject("StackUpgrade", 903)
+  assert(pom.StackOnly, "StackUpgrade is StackOnly")
+  pom.StackNum = pom.StackNum or 1
+  stock.PercentFormatNamesLookup = rawget(stock, "PercentFormatNamesLookup") or {} -- RunData boot lookup read by IncreaseTraitLevel
+  stock.MapState.TemporaryHealthBufferSources = stock.MapState.TemporaryHealthBufferSources or {} -- per map (RoomLogic.lua:344)
+  for _, hud in ipairs({ "TraitUIRemove", "TraitUIAdd" }) do -- HUD leaves (D class)
+    if type(rawget(stock, hud)) ~= "function" then stock[hud] = function() end end
+  end
+  local pomRoll = GuestBoon.roll(game, stock, run, { id = 3, source = pom }, guest, 4242, 3, 2, 1)
+  assert(not pomRoll.reason, tostring(pomRoll.reason))
+  for _, name in ipairs(pomRoll.options) do
+    assert(guest.TraitDictionary[name], "the pom offers only traits the seat holds: " .. name)
+  end
+  local name = pomRoll.options[1]
+  local held = guest.TraitDictionary[name][1]
+  local before = held.StackNum or 1
+  local hostBefore = host.TraitDictionary[name] and (host.TraitDictionary[name][1].StackNum or 1)
+  local leveled = assert(GuestBoon.grant(game, stock, run, guest, pomRoll, name, true, "h2t/pom/seat2"))
+  eq(leveled.Name, name, "the grant returns the leveled trait")
+  local now = guest.TraitDictionary[name][1]
+  eq(#guest.TraitDictionary[name], 1, "still one copy of the trait")
+  eq(now.StackNum, before + pom.StackNum, "retail IncreaseTraitLevel on seat 2's trait")
+  eq(host.TraitDictionary[name] and (host.TraitDictionary[name][1].StackNum or 1), hostBefore, "the primary's trait level unchanged")
+  eq(stock.CurrentRun.Hero, host, "rest value after the pom grant")
+  print(("pom: seat 2 offered %s; %s level %d -> %d"):format(table.concat(pomRoll.options, ","), name, before, now.StackNum))
 end
 -- On-hit: retail CheckOnDamagedPowers fires the seat's own Poseidon splash
 -- from its unit (RunData builds these lookups at boot).

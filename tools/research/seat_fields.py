@@ -298,11 +298,36 @@ def check(scripts, world_path=None):
         print("CONFLICT (per seat and world): " + n)
     for n in unclassified:
         print("UNCLASSIFIED: " + n)
+    hero_init = hero_init_fields(scripts)
+    broken = [(n, site) for n, site in hero_init if n not in seat]
+    print(f"hero-init rule: {len(hero_init)} fields assigned from a hero-trait accessor, {len(broken)} not per seat")
+    for n, site in broken:
+        print(f"RULE hero-init: {n} ({site}) is retail's value of the hero's traits and must be per seat")
     drifted = drift(scripts)
     print(f"retail basis={len(basis())} drift={len(drifted)}")
     for file, name, recorded, now, user in drifted:
         print(f"DRIFT: {file} {name} recorded {recorded} now {now}: compare with {user}")
-    return 1 if unclassified or both or drifted else 0
+    return 1 if unclassified or both or broken or drifted else 0
+
+
+HERO_ACCESSORS = ("GetTotalHeroTraitValue", "GetHeroTraitValues", "GetHeroTrait", "HasHeroTraitValue", "HeroHasTrait")
+ASSIGN = re.compile(r"(?<![\w.])(CurrentRun\.CurrentRoom|CurrentRun|MapState|SessionMapState|SessionState)\.(\w+)\s*=(?!=)(.*)")
+
+
+def hero_init_fields(scripts):
+    """Rule (lead, P4 rework): a world-table field that retail assigns, in one
+    statement, from a hero-trait accessor (CurrentRun.NumRerolls =
+    GetTotalHeroTraitValue("RerollCount")) holds a value of one hero and is
+    per seat whatever its use counts. [(field, first site)], sorted."""
+    found = {}
+    for f in lua_files(scripts):
+        for n, line in enumerate(open(os.path.join(scripts, f), encoding="utf-8", errors="replace"), 1):
+            m = ASSIGN.search(line.split("--", 1)[0])
+            if not m or not re.search(r"\b(" + "|".join(HERO_ACCESSORS) + r")\s*\(", m.group(3)):
+                continue
+            name = m.group(1) + "." + m.group(2)
+            found.setdefault(name, f"{f}:{n}")
+    return sorted(found.items())
 
 
 def main(argv):
@@ -318,6 +343,10 @@ def main(argv):
             mode = "check"
         elif a == "--world":
             world_path = args.pop(0)
+        elif a == "--product":
+            # a copy of src/hack/seat_fields.lua to check against (tests)
+            global PRODUCT
+            PRODUCT = args.pop(0)
         elif a == "--drift":
             mode = "drift"
         else:

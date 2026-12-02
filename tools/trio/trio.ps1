@@ -9,6 +9,7 @@
 . "$PSScriptRoot/../dual/dual.ps1"
 . "$PSScriptRoot/lock.ps1"
 . "$PSScriptRoot/pool.ps1"
+. "$PSScriptRoot/../media/record.ps1"   # recording life (Stop-TrioRecording) needs it at script scope
 . "$PSScriptRoot/page.ps1"
 . "$PSScriptRoot/wait.ps1"
 . "$PSScriptRoot/state.ps1"
@@ -711,6 +712,43 @@ function Invoke-TrioResetRecovering($Info, [string]$Target, $Result, [string]$Wh
 }
 
 # After taking the lock: an unhealthy trio is restarted before anything else.
+# ------------------------------------------------------- recording life ----
+# A recording belongs to the hold that started it (lead, multitrio: a run ended
+# without record stop and left set 2 "recording", so the next holder's record
+# start failed with "already recording"). trio record start writes the set's
+# current lock token into the recording state; trio run stops a recording of
+# its own token at its end (success, failure, error alike); every take stops a
+# recording whose token is not the new holder's (record-stale, in recovered).
+# Per set: media\record-state.json (set 1) or record-state-<n>.json.
+function Get-TrioRecordState {
+    $instance = Get-TrioPoolIndex (Get-TrioStore)
+    if (!$instance) { $instance = 1 }
+    return [ordered]@{ instance = $instance; path = Join-Path (Get-RecordStore) $(if ($instance -gt 1) { "record-state-$instance.json" } else { 'record-state.json' }) }
+}
+
+# $Mode stale: stop a recording whose lockToken is not $Token; own: stop one whose lockToken is $Token.
+function Stop-TrioRecording($Result, [string]$When, [string]$Token, [string]$Mode) {
+    # Offline tests touch a recording state only in their own media store.
+    if ((Test-TrioFake) -and !$env:H2T_MEDIA_ROOT) { return }
+    $rec = Get-TrioRecordState
+    $state = Read-TrioLockFile $rec.path
+    if (!$state -or !$state.recording) { return }
+    $mine = $state.lockToken -and $state.lockToken -ceq $Token
+    if (($Mode -ceq 'own' -and !$mine) -or ($Mode -ceq 'stale' -and $mine)) { return }
+    $what = "label=$($state.label) since=$($state.startedAt) token=$(if ($state.lockToken) { $state.lockToken.Substring(0, [Math]::Min(8, $state.lockToken.Length)) } else { 'none' })"
+    try {
+        if (Test-TrioFake) {
+            $state.recording = $false
+            Write-TrioJsonFile $rec.path $state
+            Add-TrioFakeStep "record stop $($state.label) ($Mode)"
+            $stopped = [ordered]@{ file = 'fake' }
+        } else { $stopped = Invoke-RecordPython @('stop', '--state', $rec.path, '--instance', "$($rec.instance)") }
+        $outcome = "stopped file=$($stopped.file)"
+    } catch { $outcome = "stop failed: $($_.Exception.Message)" }
+    if ($Mode -ceq 'stale') { Add-TrioRecovered $Result "$When`: record-stale: $what $outcome" }
+    else { $Result.recordStopped = "$what $outcome" }
+}
+
 function Invoke-TrioHealthCheck($Info, $Result, [string]$When) {
     $reason = Get-TrioUnhealthy $Info
     if (!$reason) { return $Info }
@@ -1015,6 +1053,7 @@ function Invoke-TrioRun([string[]]$Words) {
         $info = $null
         if ($fake) { Add-TrioFakeStep "take $owner" } else { $info = Get-TrioInfo }
         $info = Invoke-TrioHealthCheck $info $result 'start'
+        Stop-TrioRecording $result 'start' $lock.token 'stale'
         if (!$fake) {
             $result.reload = Invoke-TrioReload $info
             if ($result.reload.state -cnotin 'reloaded', 'restarted') { throw "trio reload $($result.reload.state): $($result.reload.log | ConvertTo-Json -Compress)" }
@@ -1027,6 +1066,8 @@ function Invoke-TrioRun([string[]]$Words) {
         $result.exitCode = $LASTEXITCODE
         $result.commandSeconds = [Math]::Round(([DateTime]::UtcNow - $begin).TotalSeconds, 1)
     } finally {
+        # A recording this run started and did not stop ends with the run.
+        try { Stop-TrioRecording $result 'end' $lock.token 'own' } catch { $result.recordStopError = $_.Exception.Message }
         # Always leave a clean trio: healthy (else restarted) and in the safe room.
         try {
             $info = if ($fake) { $null } else { Get-TrioInfo }
@@ -1073,18 +1114,26 @@ function Invoke-TrioAction([string[]]$Words) {
                 # cages, each opened by its stock use (env cage) and cleared by killing its encounter's
                 # waves; the passive main encounter does not hold the exits (ExitsDontRequireCompleted).
                 $opened = 0
+                # O ship rooms (fingerprint wheel=<id>): a later stage waits for the ship's wheel; its
+                # retail use (env wheel, as the representative seat) starts the stage, then its waves are killed.
+                $wheels = 0
                 while ([DateTime]::UtcNow -lt $deadline) {
                     $fp = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
                     $cages = if ($fp.cages -and $fp.cages -cmatch '\A(\d+)/(\d+)/(\d+)\z') { @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) } else { $null }
                     if ($cages -and $cages[0] -gt 0) {
                         if ($cages[2] -ge $cages[0]) { return [ordered]@{ cleared = $true; killAll = $kills; cagesOpened = $opened; cages = $fp.cages; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room } }
-                    } elseif ($fp.encounterDone -ceq 'true' -and (!$fp.requiredKill -or $fp.requiredKill -ceq '0') -and
-                        (!$fp.requiredUnits -or $fp.requiredUnits -cin '0', 'none')) {
-                        # Also no required kill or room-required unit left (Ephyra's soul pylon, a room spawn).
-                        return [ordered]@{ cleared = $true; killAll = $kills; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room }
+                    } elseif ((!$fp.requiredKill -or $fp.requiredKill -ceq '0') -and
+                        (!$fp.requiredUnits -or $fp.requiredUnits -cin '0', 'none') -and (!$fp.wheel -or $fp.wheel -ceq 'none') -and
+                        ([int]$fp.rewards -gt 0 -or ($fp.encounterDone -ceq 'true' -and $fp.exitsUnlocked -ceq 'true'))) {
+                        # No required kill or room-required unit left (Ephyra's soul pylon, a room spawn), no
+                        # stage waiting for the ship's wheel, and the room's reward is up (or, without one, the
+                        # encounter is done and the exits unlocked). An O ship room's first stage completes with
+                        # neither; its wheel stage is marked complete only once its reward is taken (live run 7).
+                        return [ordered]@{ cleared = $true; killAll = $kills; wheels = $wheels; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds; room = $fp.room }
                     }
                     $line = "env kill-all"
-                    if ($cages -and $cages[1] -le $cages[2]) { $line = "env cage"; $opened++ } else { $kills++ }
+                    if ($fp.wheel -and $fp.wheel -cne 'none') { $line = "env wheel"; $wheels++ }
+                    elseif ($cages -and $cages[1] -le $cages[2]) { $line = "env cage"; $opened++ } else { $kills++ }
                     $path = "$(Get-TrioProfile $info 'server')\commands.txt"
                     $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
                     try { $bytes = [Text.Encoding]::ASCII.GetBytes("$line`n"); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
@@ -1094,11 +1143,26 @@ function Invoke-TrioAction([string[]]$Words) {
                     do {
                         Start-Sleep -Milliseconds 100
                         $now = Read-DualFields ((Read-DualText "$(Get-TrioProfile $info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')
-                    } while ([DateTime]::UtcNow -lt $until -and $now.encounterDone -cne 'true' -and $now.enemies -eq $enemies -and $now.cages -ceq $fp.cages)
+                    } while ([DateTime]::UtcNow -lt $until -and $now.encounterDone -cne 'true' -and $now.enemies -eq $enemies -and $now.cages -ceq $fp.cages -and $now.wheel -ceq $fp.wheel)
                 }
-                throw "trio env clear: encounter not completed after 60 s and $kills kill-all, $opened cages opened (room=$($fp.room) enemies=$($fp.enemies) cages=$($fp.cages))."
+                throw "trio env clear: encounter not completed after 60 s and $kills kill-all, $opened cages opened, $wheels wheel uses (room=$($fp.room) enemies=$($fp.enemies) cages=$($fp.cages))."
             }
-            if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all | trio env clear.' }
+            if ($Words.Count -eq 2 -and $Words[1] -ceq 'keep-one') {
+                # Pre-state "one enemy" (D047 P5 aggro): the stock kill of every enemy but the one with the most health.
+                $info = Get-TrioInfo
+                $reply = Invoke-TrioControl $info 'env keep-one' 5000
+                if (!$reply.ok) { throw "trio env keep-one: $($reply.header)" }
+                $deadline = [DateTime]::UtcNow.AddSeconds(10)
+                do {
+                    Start-Sleep -Milliseconds 100
+                    $status = Read-DualText "$(Get-TrioProfile $info 'server')\status.txt"
+                    $receipt = ($status -split "\r?\n" | Where-Object { $_ -cmatch '\A(OK|ERR) env kill-all request=' } | Select-Object -Last 1)
+                } while ([DateTime]::UtcNow -lt $deadline -and ($receipt -cnotmatch 'state=(completed|failed|empty)'))
+                # empty: the kept enemy was the only one (nothing else to kill).
+                if ($receipt -cnotmatch 'state=(completed|empty)' -or $receipt -cnotmatch 'kept=(\d+):(\w+)') { throw "trio env keep-one: $receipt" }
+                return [ordered]@{ kept = [long]$Matches[1]; name = $Matches[2]; receipt = $receipt }
+            }
+            if ($Words.Count -ne 2 -or $Words[1] -cne 'kill-all') { throw 'Use trio env kill-all | trio env clear | trio env keep-one.' }
             # The console takes no request token on this line: queue it; trio wait cleared reads the result.
             $path = "$(Get-TrioProfile (Get-TrioInfo) 'server')\commands.txt"
             $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
@@ -1318,7 +1382,7 @@ function Invoke-TrioAction([string[]]$Words) {
             # Taking the lock checks the trio first (an unhealthy one is restarted, then reset safe after the reload).
             $health = [ordered]@{}
             $info = if (Test-TrioFake) { $null } else { Get-TrioInfo }
-            if ($taken) { $info = Invoke-TrioHealthCheck $info $health 'take' }
+            if ($taken) { $info = Invoke-TrioHealthCheck $info $health 'take'; Stop-TrioRecording $health 'take' $taken.token 'stale' }
             if (Test-TrioFake) {
                 # Offline tests (tests/trio_lock.ps1): no game, the reload just takes time.
                 [IO.File]::AppendAllText("$store\fake-steps.txt", "reload $owner $PID`r`n")
@@ -1479,6 +1543,18 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio burn: $($reply.header)" }
             return [ordered]@{ burn = $reply.header }
         }
+        'rerolls' {
+            # trio rerolls <seat> <amount> [<seat> <amount> ...] | rerolls read: retail AddRerolls per seat in its
+            # context, one step (a negative amount spends); read: each seat's NumRerolls and its own hero's total (P4).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -ceq 'read') -or ($Words.Count -ge 3 -and $Words.Count % 2 -eq 1)
+            for ($i = 1; $ok -and $Words[1] -cne 'read' -and $i -lt $Words.Count; $i += 2) {
+                $ok = $Words[$i] -cin '1', '2' -and $Words[$i + 1] -cmatch '\A-?[0-9]{1,2}\z'
+            }
+            if (!$ok) { throw 'Use trio rerolls <1|2> <amount> [<1|2> <amount> ...] | trio rerolls read.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio rerolls: $($reply.header)" }
+            return [ordered]@{ rerolls = $reply.header }
+        }
         'mana' {
             # trio mana <seat> <delta> [<seat> <delta> ...]: retail ManaDelta per seat in its context, one step (P4).
             $ok = $Words.Count -ge 3 -and $Words.Count % 2 -eq 1
@@ -1525,6 +1601,44 @@ function Invoke-TrioAction([string[]]$Words) {
             } while (!$done -and [DateTime]::UtcNow -lt $deadline)
             if (!$done) { throw "trio god: the server did not report $($Words[2]) for seats $($seats -join ',') within 5 s (god=$god)." }
             return [ordered]@{ queued = "god $($Words[1]) $($Words[2])"; god = $god }
+        }
+        'use' {
+            # trio use <1|2> [objectId|name] | trio use list <1|2>: a seat's use of any room object (D047 P5,
+            # Game:SeatUse; without a target: what the seat's Use press uses). Read back with trio use status.
+            if ($Words.Count -eq 3 -and $Words[1] -ceq 'list' -and $Words[2] -cmatch '\A[1-4]\z') {
+                $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+                if (!$reply.ok) { throw "trio use list: $($reply.header)" }
+                return $reply
+            }
+            if ($Words.Count -eq 2 -and $Words[1] -ceq 'status') {
+                $status = Read-DualText "$(Get-TrioProfile (Get-TrioInfo) 'server')\status.txt"
+                return @($status -split "\r?\n" | Where-Object { $_ -cmatch '\A(use|useTask|useRequest|share) ' })
+            }
+            if ($Words.Count -notin 2, 3 -or $Words[1] -cnotmatch '\A[1-4]\z' -or ($Words.Count -eq 3 -and $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,128}\z')) {
+                throw 'Use trio use <seat> [objectId|name] | trio use list <seat> | trio use status.'
+            }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio use: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
+        'aggro' {
+            # trio aggro status|clear|seed <n>: enemy target choice among seats (D047 P5, hack/aggro.lua).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -cin 'status', 'clear') -or ($Words.Count -eq 3 -and $Words[1] -ceq 'seed' -and $Words[2] -cmatch '\A\d{1,9}\z')
+            if (!$ok) { throw 'Use trio aggro status|clear|seed <n>.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio aggro: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
+        'camera' {
+            # trio camera: each seat window's frame-all camera row (D047 P5, view-status.txt); the server window runs no camera (D078).
+            if ($Words.Count -ne 1) { throw 'Use trio camera.' }
+            $info = Get-TrioInfo
+            $out = [ordered]@{}
+            foreach ($guest in $script:TrioGuests) {
+                $view = Get-DualViewStatus $info $guest
+                $out[$guest] = if ($view -and $view.camera) { 'camera ' + (($view.camera.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ') } else { $null }
+            }
+            return $out
         }
         'seatctx' {
             # trio seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...]: the server's seat context (D047, docs/seat-context.md).
@@ -1928,7 +2042,18 @@ function Invoke-TrioAction([string[]]$Words) {
                     $process = Get-DualProcess $info $pair[1]
                     if ($process) { $argList += @("--$($pair[0])-pid", "$($process.Id)") }
                 }
-                return Invoke-RecordPython $argList
+                $started = Invoke-RecordPython $argList
+                # The hold this recording belongs to (see Stop-TrioRecording).
+                $lock = Read-TrioLockFile (Get-TrioLockPath (Get-TrioStore))
+                $saved = Read-TrioLockFile $state
+                if ($saved) {
+                    $copy = [ordered]@{}
+                    foreach ($p in $saved.PSObject.Properties) { $copy[$p.Name] = $p.Value }
+                    $copy.lockToken = if ($lock) { $lock.token } else { $null }
+                    $copy.lockOwner = if ($lock) { $lock.owner } else { $null }
+                    Write-TrioJsonFile $state $copy
+                }
+                return $started
             }
             if ($Words.Count -eq 2 -and $Words[1] -ceq 'stop') { return Invoke-RecordPython @('stop', '--state', $state, '--instance', "$instance") }
             throw 'Use trio record start <label> | trio record stop.'

@@ -30,10 +30,14 @@
 -- function the CLI reaches (Client:talk on a guest, Game:Talk on the
 -- authority; D037).
 
-local DialogueView = { GROUP = "Combat_Menu", CHOICE_Y = 410, CHOICE_LINE = 38 }
+-- PORTRAIT_EXIT: the stock wait between a portrait's _Exit animation and the
+-- next portrait or its Destroy (NarrativeLogic.lua 737-738 PortraitExitWait 0.3,
+-- 266-282 the close: _Exit, waits, Destroy).
+local DialogueView = { GROUP = "Combat_Menu", CHOICE_Y = 410, CHOICE_LINE = 38, PORTRAIT_EXIT = 0.3 }
 
 function DialogueView.new()
-  return { ids = {}, texts = {}, packages = {}, created = 0, destroyed = 0, errors = 0, shownLines = 0 }
+  return { ids = {}, texts = {}, packages = {}, created = 0, destroyed = 0, errors = 0, shownLines = 0,
+    portrait = nil, portraitNext = nil, dying = {}, portraitExits = 0 }
 end
 
 local function present(g, id)
@@ -54,6 +58,70 @@ local function clear(state, g)
     end
   end
   state.ids, state.texts = {}, {}
+end
+
+-- The portrait, as the stock dialogue screen keeps it (NarrativeLogic.lua
+-- 731-770, 266-282): one obstacle for the whole dialogue whose animation is
+-- swapped; a different portrait first plays the old one's _Exit animation and
+-- the new one is set after PORTRAIT_EXIT; at the end (and on any interruption:
+-- the dialogue gone from room.dlg, another dialogue) it plays _Exit and is
+-- destroyed after PORTRAIT_EXIT. Destroying it without its _Exit left pieces of
+-- the portrait art on screen (lead, run 29 videos).
+local function portraitExit(state, g, now)
+  local p = state.portrait
+  state.portrait, state.portraitNext = nil, nil
+  if not p then return end
+  if present(g, p.id) then
+    pcall(g.SetAnimation, { DestinationId = p.id, Name = p.anim .. "_Exit" })
+    state.portraitExits = (state.portraitExits or 0) + 1
+  end
+  state.dying = state.dying or {}
+  state.dying[#state.dying + 1] = { id = p.id, at = now + DialogueView.PORTRAIT_EXIT }
+end
+
+local function portraitShow(state, g, dlg, now)
+  if state.portrait and state.portrait.dlg ~= dlg.id then portraitExit(state, g, now) end
+  if not dlg.pt then return end -- a line without a portrait keeps the current one (stock)
+  -- The portrait art is in the character's package (Content/Packages/<Name>.pkg,
+  -- Portrait_<Name>_...); the authority loaded it with its encounter.
+  local character = dlg.pt:match("^Portrait_(%a+)_")
+  if character and type(g.LoadPackages) == "function" and not state.packages[character] then
+    state.packages[character] = pcall(g.LoadPackages, { Name = character, IgnoreAssert = true }) and "loaded" or "failed"
+  end
+  local p = state.portrait
+  if p and present(g, p.id) then
+    if p.anim ~= dlg.pt then
+      g.SetAnimation({ DestinationId = p.id, Name = p.anim .. "_Exit" })
+      state.portraitExits = (state.portraitExits or 0) + 1
+      state.portraitNext = { anim = dlg.pt, at = now + DialogueView.PORTRAIT_EXIT }
+      p.anim = dlg.pt
+    end
+    return
+  end
+  local cx, cy = center(g)
+  local id = g.CreateScreenObstacle({ Name = "BlankObstacle", Group = DialogueView.GROUP, X = cx - 490, Y = cy + 105, H2TView = true })
+  if not present(g, id) then return end
+  state.created = state.created + 1
+  g.SetAnimation({ DestinationId = id, Name = dlg.pt })
+  state.portrait = { id = id, anim = dlg.pt, dlg = dlg.id }
+end
+
+-- Every frame: the pending portrait swap and the exiting portraits' Destroy.
+local function portraitTick(state, g, now)
+  local nextP, p = state.portraitNext, state.portrait
+  if nextP and now >= nextP.at then
+    state.portraitNext = nil
+    if p and present(g, p.id) then g.SetAnimation({ DestinationId = p.id, Name = nextP.anim }) end
+  end
+  local keep = {}
+  for _, d in ipairs(state.dying or {}) do
+    if now >= d.at then
+      if present(g, d.id) then g.Destroy({ Id = d.id }); state.destroyed = state.destroyed + 1 end
+    else
+      keep[#keep + 1] = d
+    end
+  end
+  state.dying = keep
 end
 
 local function obstacle(state, g, key, name, x, y)
@@ -135,18 +203,7 @@ end
 local function build(state, g, dlg, colors)
   local cx, cy = center(g)
   local narration = dlg.nar == true or dlg.pt == nil
-  local boxX = dlg.pt and 198 or 0
-  -- The portrait shows whenever the line has one, narration included (stock 724-799).
-  if dlg.pt then
-    -- The portrait art is in the character's package (Content/Packages/<Name>.pkg,
-    -- Portrait_<Name>_...); the authority loaded it with its encounter.
-    local character = dlg.pt:match("^Portrait_(%a+)_")
-    if character and type(g.LoadPackages) == "function" and not state.packages[character] then
-      state.packages[character] = pcall(g.LoadPackages, { Name = character, IgnoreAssert = true }) and "loaded" or "failed"
-    end
-    local id = obstacle(state, g, "portrait", "BlankObstacle", cx - 490, cy + 105)
-    if present(g, id) then g.SetAnimation({ DestinationId = id, Name = dlg.pt }) end
-  end
+  local boxX = (dlg.pt or state.portrait) and 198 or 0
   if narration then
     -- Stock 853-862: the NarrationBubble obstacle, the line's box animation played on it.
     local id = obstacle(state, g, "box", "NarrationBubble", cx + boxX, cy + 264)
@@ -214,8 +271,11 @@ function DialogueView.update(state, g, dlg, seat, now, receivedAt, names, talk)
   dlg, mode = DialogueView.pick(dlg, seat)
   state.dlg, state.seat, state.mode, state.talkers, state.names = dlg, seat, mode, dlg and { dlg.by } or {}, names
   state.packages = state.packages or {}
+  portraitTick(state, g, now)
   if not dlg or dlg.n == 0 or (dlg.key == nil and dlg.raw == nil) then
     if state.shown or next(state.ids) then clear(state, g) end
+    -- The end, or any interruption (another map, a dropped connection): the stock close of the portrait.
+    if not dlg then portraitExit(state, g, now) end
     state.shown, state.lineKey, state.left = false, nil, nil
     return
   end
@@ -235,6 +295,7 @@ function DialogueView.update(state, g, dlg, seat, now, receivedAt, names, talk)
       clear(state, g)
       state.lineKey = key
       state.shownLines = state.shownLines + 1
+      portraitShow(state, g, dlg, now)
       build(state, g, dlg, colors)
       voice(state, g, dlg, seat, now, talk)
     elseif dlg.au and dlg.ad == seat and state.autoKey ~= key .. "@" .. seat then
@@ -353,6 +414,15 @@ function DialogueView.lines(state, g, lines)
     state and state.left and ("%.1f"):format(state.left) or "none", state and state.shownLines or 0,
     state and state.created or 0, state and state.destroyed or 0, state and state.errors or 0,
     state and state.error and state.error:gsub("%s", "_"):sub(1, 120) or "none")
+  -- Every component of the shared dialogue this window still has (line parts,
+  -- the portrait and portraits still in their _Exit): 0 once a dialogue is over.
+  local alive = 0
+  for _, id in pairs(state and state.ids or {}) do if present(g, id) then alive = alive + 1 end end
+  local portrait = state and state.portrait
+  if portrait and present(g, portrait.id) then alive = alive + 1 end
+  for _, d in ipairs(state and state.dying or {}) do if present(g, d.id) then alive = alive + 1 end end
+  lines[#lines + 1] = ("talkViewParts alive=%d portrait=%s exits=%d dying=%d"):format(alive,
+    tostring(portrait and portrait.anim or "none"), state and state.portraitExits or 0, state and state.dying and #state.dying or 0)
   local auto = state and state.autoReported
   lines[#lines + 1] = ("talkViewVoice auto=%s reporter=%s calls=%d lastId=%s voices=%d speech=%s autoReports=%d takeovers=%d lastAuto=%s"):format(
     tostring(dlg and dlg.au == true), tostring(dlg and dlg.ad or "none"), state and state.voiceCalls or 0,

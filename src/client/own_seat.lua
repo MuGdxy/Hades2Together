@@ -10,8 +10,8 @@
 --   SMOOTH seconds; above it (or right after the authority damaged the seat,
 --   a possible knockback) the hero jumps by the error at once. Records after
 --   the ack are shifted by the same error so it is never applied twice.
--- * Pause: while the authority has the seat down (hud hp <= 0) or a local menu
---   is open, local control is blocked (stock AddInputBlock) and the hero is put
+-- * Pause: while the authority has the seat down (hud hp <= 0), blocks the
+--   seat's input (hud.blk: a dialogue, a presentation) or a local menu is open, local control is blocked (stock AddInputBlock) and the hero is put
 --   on the authority position of every new snapshot; released when both end.
 -- * HUD: the local hero's Health/MaxHealth/Mana/MaxMana show hud[seat].
 -- * CLI (test package, test/own_input.lua): a script of input segments; the

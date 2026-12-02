@@ -149,6 +149,7 @@ test("down (hud hp 0) and an open menu pause; old acks and missing records skip"
   eq(Own.reconcile(own, s, SEAT, 1).reason, "no authority position")
 end)
 
+
 test("percentiles use the nearest rank", function()
   local list = { 5, 1, 4, 2, 3, 10, 9, 8, 7, 6 }
   eq(Own.percentile(list, 0.5), 5); eq(Own.percentile(list, 0.95), 10); eq(Own.percentile(list, 1), 10)

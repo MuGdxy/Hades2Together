@@ -182,13 +182,6 @@ function Game:PadOwner()
   if slot then return slot, room, hero, load end
 end
 
--- The engine's IsInputAllowed (the retail unit's seat; hack/seat_block.lua
--- answers retail's own readers per seat). Only the stock pad's binding reads
--- it: the input channels read Game:SeatInputBlock.
-function Game:InputAllowed()
-  return self:EngineInputAllowed()
-end
-
 -- D044 (hack/aim.lua): an H2T session runs with stock UseMouse false in
 -- memory, so stock never aims at the system cursor. Authority: every
 -- UpdateInputOwner of a session; guest view: every UpdateLocalPad.
@@ -227,8 +220,11 @@ end
 -- hud[seat].blk and bmv when the seat may move (hack/world_view.lua), so the
 -- guest's local hero stands. Sources: talk (a dialogue plays, D056,
 -- hack/dialogue.lua); stock:<name or flag> (a retail input, move or control
--- block recorded for this seat or for every seat, hack/seat_block.lua). The
--- cutscene freeze (p5use SeatFrozen) joins here as reason cutscene.
+-- block recorded for this seat or for every seat, hack/seat_block.lua);
+-- cutscene (D047-3: a seat's use plays a retail presentation that stops or
+-- holds that seat, hack/seat_use.lua Game:CutsceneBlock: every seat holds
+-- still and watches). `first`: the leading reason (talk, cutscene, else a
+-- stock one).
 function Game:SeatInputBlock(seat)
   local reasons, stop, move, buttons
   if type(self.TalkBlocks) == "function" and self:TalkBlocks(seat) then
@@ -244,8 +240,21 @@ function Game:SeatInputBlock(seat)
     move = stock.move
     buttons = stock.buttons
   end
+  if type(self.CutsceneBlock) == "function" then
+    local frozen, by = self:CutsceneBlock()
+    if frozen then
+      reasons = reasons or {}
+      reasons.cutscene = by and (by.seat .. ":" .. tostring(by.name)) or true
+      stop = true
+    end
+  end
   if not reasons then return nil end
-  return { reasons = reasons, stop = stop or nil, move = (stop or move) or nil, buttons = not stop and buttons or nil }
+  local first = reasons.talk and "talk" or reasons.cutscene and "cutscene"
+  if not first then
+    for name in pairs(reasons) do if not first or name < first then first = name end end
+  end
+  return { reasons = reasons, stop = stop or nil, move = (stop or move) or nil, buttons = not stop and buttons or nil,
+    first = first }
 end
 
 -- A seat's input under its block: neutral when stopped; else movement zero

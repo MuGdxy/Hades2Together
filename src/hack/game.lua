@@ -20,13 +20,13 @@ local gameCall = Util.gameCall
 assert(HubRoom.name == "Hub_Main" and type(HubRoom.observe) == "function" and type(HubRoom.isMap) == "function",
   "hack/hub_room.lua is incomplete")
 assert(type(WorldNight.observe) == "function", "hack/world_night.lua is missing night observation")
-for _, method in ipairs({ "active", "kill", "killHero", "damage", "health", "target",
+for _, method in ipairs({ "active", "kill", "killHero", "damage", "health",
   "heroSetup", "confirm", "update" }) do
   assert(type(Down[method]) == "function", "hack/down.lua is missing " .. method)
 end
 
 local Game = {}
-Game.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the Game instance and its parts' fields
+Game.STATE_SCHEMA = 2 -- resident state schema (src/reload.lua): the Game instance and its parts' fields; 2: room reward shares are gameplay/shares.lua records (load.shares; load.boonClaims and its receipt shape gone, D047 P5)
 
 -- The parts of the class, by responsibility.
 Game.PARTS = {
@@ -40,6 +40,8 @@ Game.PARTS = {
   "hack/hub_mode.lua", -- the Crossroads local mode (D068): hub state for the seats
   "hack/seat_uplink.lua", -- a seat's personal state changes from its guest (H4), the per-seat outbox
   "hack/hub_claim.lua", -- world write requests from the local Crossroads (H5)
+  "hack/aggro.lua", -- enemy target choice among seats (D047 P5)
+  "hack/seat_use.lua", -- a seat's use of anything in the room (D047 P5, D062, D061-1)
   "hack/dialogue.lua", -- dialogue as state, initiator advance, choice vote, NPC use (D056/D057)
   "hack/room_sync_hook.lua", -- room-entry barrier (D036)
   "hack/seat_context_game.lua", -- seat context (D047) and the seat damage patches

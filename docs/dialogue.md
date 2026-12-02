@@ -29,7 +29,7 @@
 - 开关 `config.authorityPresentation`（默认 false，运行时）：关时共享任务里 `DisplayTextLine` 只做数据部分（行进 `room.dlg`，等发起者推进或决定的选项，选项记录按原版 1001–1002 写、分支按 1069–1072 播放），对话屏开关与战斗 UI（`OnScreenOpened`/`OnScreenCloseStarted`/`OnScreenCloseFinished`/`Hide`/`ShowCombatUI`/`AltAspectRatioFrames*`）跳过（计数 `displaySkipped`），只演出的 L 类句中函数跳过（`presentSkipped`）；开时（调试）权威窗口跑原版显示，选项经原版 `ChoiceIds` 交付。两种模式写的世界状态相同（离线测试比对）。
 - 发起者推进；发起者离线时代表席（最低在线席）推进。选项行：发起者选；主线选项（静态检查 `choice_gates.py` 或测试标记）走 D057 投票：全部在线席投完按多数、到点按已投多数、平票取发起者的票（再代表席、再最小编号）、到点无票等发起者一票（离线 → 代表席），离线席不参与；倒计时用 `config.exitVoteSeconds`。
 - 自动推进行（`AutoAdvance`，D079）：时长属于呈现。`room.dlg` 带 `au = true`、`ad = 上报席`（发起者，离线时代表席）；上报席的客户端用原版 `PlaySpeechCue` 播该行语音，按原版 `AutoAdvanceNarration` 的方式等它播完（`waitUntil(cue)`；`/EmptyCue` 的 3 秒也在客户端）后走 advance 同一路径上报；上报席换人时新上报席重新播放并上报。权威不计演出时长，只有超时保护 `config.talkAutoTimeout`（读回 `auto-timeout`）。
-- 每个窗口（`client/dialogue_view.lua`）按键画：头像、对话框/旁白框、名牌、文本、选项、投票行，并播放该行原版语音；ImGui 按钮（发起者的继续与选项；主线投票时所有席的选项）调 `Client:talk`。
+- 每个窗口（`client/dialogue_view.lua`）按键画：头像、对话框/旁白框、名牌、文本、选项、投票行，并播放该行原版语音。头像照原版对话屏：整段对话一个头像物件、换头像先播旧头像的 `_Exit`，0.3 s 后换新（NarrativeLogic.lua 737-738）；对话结束或任何中断（`room.dlg` 消失：换图、重置、断线）也先播 `_Exit`、0.3 s 后销毁（266-282）——直接销毁不播 `_Exit` 会在屏幕上留下头像的边缘贴图（用户在第 29 轮视频里看到）。访客私聊被换图中断时（原版任务随地图丢失、关闭代码没跑到），`TalkLocal.closeScreen` 照原版 262-303 关闭对话屏：美术 `_Out`/头像 `_Exit`、等待、销毁美术/头像/遗留组件/本行组件/选项，屏幕关闭与 PlayTextLines 的各项解除。读回 `talkViewParts alive=0`（本窗口对话组件全部消失）、`talkLocalScreen open=false`；ImGui 按钮（发起者的继续与选项；主线投票时所有席的选项）调 `Client:talk`。
 - 非主线共享对白的记录写入每个在线席的个人分区；台账记下当时的在线/离线席，离线席上线时补写一次，不扣资源。
 
 ## 集合（D066）
@@ -90,7 +90,7 @@ talkStock playing=false hooks=1111 blockedInputs=... waits=next
 seatInputBlock 2:talk neutralInputs=...
 ```
 
-访客 `view-status.txt`：`talkView shown= mode=own|shared ...`、`talkViewPart ...`、`talkViewVoice auto= reporter= voices= autoReports= takeovers= lastAuto=`、`talkLocalView v= acked= playing= id= name= npc= speaker= state=playing|sent played= ops= commitV= effects= inputs=`、`talkSent ... to=local|authority`；门禁 `gateTalk tasks= active= PlayTextLines= PlayTextLine=`。
+访客 `view-status.txt`：`talkView shown= mode=own|shared ...`、`talkViewPart ...`、`talkViewParts alive= portrait= exits= dying=`（对话组件仍存在的个数，结束后应为 0）、`talkLocalScreen open= portrait= closedAfterInterrupt=`（原版对话屏是否仍开着）、`talkViewVoice auto= reporter= voices= autoReports= takeovers= lastAuto=`、`talkLocalView v= acked= playing= id= name= npc= speaker= state=playing|sent played= ops= commitV= effects= inputs=`、`talkSent ... to=local|authority`；门禁 `gateTalk tasks= active= PlayTextLines= PlayTextLine=`。
 
 ## 离线测试
 

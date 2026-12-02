@@ -140,6 +140,50 @@ end
 
 -- Every frame on the guest: starts a queued dialogue, finishes a played one.
 -- send(msg) -> ok (Client:sendLocal); gate: the guest gate state.
+-- The stock close of the dialogue screen (NarrativeLogic.lua 262-303) for a
+-- private dialogue whose stock task ended without reaching it (a map load
+-- dropped the task): the context art's _Out and the portrait's _Exit, the
+-- stock wait, then Destroy of the art, the portrait, the leaked ids and the
+-- interrupted line's own components (BackgroundId, nameplates, prompt,
+-- choices: DisplayTextLine 1056-1063 would have destroyed them), the screen's
+-- close and the stock releases of PlayTextLines (296-302). Nothing of the
+-- dialogue stays on screen.
+TalkLocal.CLOSE_WAIT = 0.3
+function TalkLocal.closeScreen(st, g)
+  local screen = type(g.ActiveScreens) == "table" and g.ActiveScreens.Dialog or nil
+  local function call(name, ...) if type(g[name]) == "function" then pcall(g[name], ...) end end
+  if type(screen) == "table" then
+    if screen.CurrentContextArt ~= nil then call("SetAnimation", { DestinationId = screen.ContextArtId, Name = screen.CurrentContextArt .. "_Out" }) end
+    if screen.CurrentPortrait ~= nil then call("SetAnimation", { DestinationId = screen.PortraitId, Name = screen.CurrentPortrait .. "_Exit" }) end
+    local function finish()
+      local ids = {}
+      for _, field in ipairs({ "ContextArtId", "PortraitId", "BackgroundId", "NameplateId", "NameplateDescriptionId",
+        "PromptId", "DialogueGlowBackgroundId" }) do
+        if screen[field] ~= nil then ids[#ids + 1] = screen[field] end
+      end
+      for _, list in ipairs({ screen.LeakedIds, screen.ChoiceIds }) do
+        for _, id in ipairs(type(list) == "table" and list or {}) do ids[#ids + 1] = id end
+      end
+      if #ids > 0 then call("Destroy", { Ids = ids }) end
+      call("OnScreenCloseStarted", screen)
+      call("OnScreenCloseFinished", screen)
+      st.screenClosed = (st.screenClosed or 0) + 1
+    end
+    if type(g.thread) == "function" and type(g.wait) == "function" then
+      pcall(g.thread, function() g.wait(TalkLocal.CLOSE_WAIT); finish() end)
+    else
+      finish()
+    end
+  end
+  call("RemoveInputBlock", { Name = "PlayTextLines" })
+  call("UnfreezePlayerUnit", "PlayTextLines")
+  call("SetPlayerVulnerable", "PlayTextLines")
+  if type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and type(g.CurrentRun.Hero.UntargetableFlags) == "table" then
+    g.CurrentRun.Hero.UntargetableFlags.PlayTextLines = nil
+  end
+  g.PlayingTextLines = false
+end
+
 local function mapLoad(g)
   local state = g.SessionState
   return type(state) == "table" and state.MapLoads or nil
@@ -152,6 +196,7 @@ function TalkLocal.frame(st, g, send, Gate, gate, puppets)
   if playing and playing.state == "playing" and playing.load ~= nil and mapLoad(g) ~= nil and playing.load ~= mapLoad(g) then
     playing.state, playing.played, playing.why = "ended", false, "map"
     bump(st, "mapEnded")
+    TalkLocal.closeScreen(st, g)
   end
   local up = uplinkOf(st)
   if up.resendFrom and up.inflight and up.inflight.owner == "talk" and st.last and st.last.state == "sent" then
@@ -262,6 +307,10 @@ function TalkLocal.lines(st, lines)
   for k, n in pairs(st and st.counts or {}) do counts[#counts + 1] = k .. ":" .. n end
   table.sort(counts)
   local call = st and (st.current or st.last)
+  local g = rom and rom.game
+  local screen = g and type(g.ActiveScreens) == "table" and g.ActiveScreens.Dialog or nil
+  lines[#lines + 1] = ("talkLocalScreen open=%s portrait=%s closedAfterInterrupt=%d"):format(tostring(screen ~= nil),
+    tostring(screen and screen.CurrentPortrait or "none"), st and st.screenClosed or 0)
   lines[#lines + 1] = ("talkLocalView v=%d acked=%s playing=%s id=%s name=%s npc=%s speaker=%s state=%s played=%s ops=%s commitV=%s effects=%s inputs=%s counts=%s"):format(
     st and st.uplink and st.uplink.v or 0, tostring(st and st.uplink and st.uplink.acked or "none"), tostring(st ~= nil and st.current ~= nil),
     tostring(call and call.id or "none"), tostring(call and call.name or "none"), tostring(call and call.npc or "none"),

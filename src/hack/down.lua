@@ -130,26 +130,9 @@ function Down.damage(game, stock, original, victim, args, ...)
   return Down.health(game, stock, original, victim, args, ...)
 end
 
--- An enemy aimed at a down seat's hero turns to the closest standing seat.
--- (Choosing targets among seats is P5; this only keeps enemies off a body.)
-function Down.target(game, stock, original, enemy, ...)
-  local id = original(enemy, ...)
-  for seat, down in pairs(game.seatDowns or {}) do
-    if Down.active(game, stock, down.hero) and id == down.hero.ObjectId and enemy and stock.ActiveEnemies
-      and stock.ActiveEnemies[enemy.ObjectId] == enemy then
-      local candidates = {}
-      for other in pairs(game.session.slots) do
-        local hero = other ~= seat and standing(game, stock, other)
-        if hero then candidates[#candidates + 1] = hero.ObjectId end
-      end
-      if #candidates > 0 then
-        local closest = stock.GetClosest({ Id = enemy.ObjectId, DestinationIds = candidates })
-        if closest and closest > 0 then return closest end
-      end
-    end
-  end
-  return id
-end
+-- Enemies choose among the standing seats (hack/aggro.lua, D047 P5): a
+-- held-down seat is never a candidate, which replaces the old GetTargetId
+-- remap of a down hero.
 
 -- Retail SetupHeroObject in a new room for a held-down hero: confirm the room.
 function Down.heroSetup(game, stock, room)

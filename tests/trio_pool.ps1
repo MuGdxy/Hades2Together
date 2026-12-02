@@ -60,6 +60,15 @@ function Read-Job([string]$Tag) {
     if ($start -ge 0) { try { return $text.Substring($start) | ConvertFrom-Json } catch { } }
     return $null
 }
+# The text of a redirected stream of a finished job as one string (never $null or an empty
+# array: an empty file read too early made -replace yield @() and Check refuse it, P4 full run).
+function Read-JobText([string]$Path) {
+    for ($i = 0; $i -lt 50; $i++) {
+        if ((Test-Path -LiteralPath $Path) -and (Get-Item -LiteralPath $Path).Length -gt 0) { return [string][IO.File]::ReadAllText($Path) }
+        Start-Sleep -Milliseconds 100
+    }
+    return ''
+}
 function Steps([string]$Store) { if (Test-Path "$Store\fake-steps.txt") { return @(Get-Content "$Store\fake-steps.txt") } else { return @() } }
 function Clear-Steps { Remove-Item "$base\fake-steps.txt", "$base-2\fake-steps.txt", "$base-3\fake-steps.txt" -ErrorAction SilentlyContinue }
 function Wait-File([string]$Path, [int]$Seconds = 30) {
@@ -161,7 +170,8 @@ try {
     $null = $hold2.WaitForExit(30000); $null = $waiter.WaitForExit(60000)
     $w = Read-Job 'waiter'
     Check ($waiter.ExitCode -eq 0 -and $w.trio -eq 2) "the waiter took set 2 when it freed (code $($waiter.ExitCode), trio $($w.trio))"
-    Check (((Get-Content -Raw "$tmp\waiter.out.err") -replace '\s+', ' ') -cmatch 'waiting up to .* for any trio set') 'the waiter said whom it waits for'
+    $said = (Read-JobText "$tmp\waiter.out.err") -replace '\s+', ' '
+    Check ($said -cmatch 'waiting up to .* for any trio set') "the waiter said whom it waits for ($($said.Substring(0, [Math]::Min(160, $said.Length))))"
 
     # 5. Growth: set 2 stopped and the guard refuses -> no start, the refusal is read back.
     New-Item -ItemType File "$base-2\fake-stopped.txt" | Out-Null

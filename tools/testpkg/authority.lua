@@ -170,7 +170,9 @@ function Game:RequiredUnits()
   return n
 end
 
-function Game:KillAll()
+-- keep: "one" leaves the enemy with the most health standing (D047 P5
+-- aggro pre-state: one enemy in a combat room; ties: the lowest id).
+function Game:KillAll(keep)
   if not self.session or not Session.isAuthority(self.session) then return nil, "requires local authority" end
   local prior = self:KillAllReceipt()
   if prior and prior.pending > 0 then return nil, "request=" .. prior.id .. " still scheduled" end
@@ -181,7 +183,16 @@ function Game:KillAll()
   if not world then return nil, "wait for a loaded room and live hero" end
   local targets, reason = killTargets(self, world)
   if not targets then return nil, reason end
+  local kept
+  if keep == "one" and #targets > 0 then
+    local index = 1
+    for i, target in ipairs(targets) do
+      if (target.unit.MaxHealth or 0) > (targets[index].unit.MaxHealth or 0) then index = i end
+    end
+    kept = table.remove(targets, index)
+  end
   local request = { id = prior and prior.id + 1 or 1, room = world.load.name,
+    kept = kept and (kept.id .. ":" .. tostring(kept.unit.Name)) or nil,
     total = #targets, pending = #targets, completed = 0, skipped = 0, failed = 0, canceled = 0, world = world }
   self.killAllRequest = request
 
@@ -247,7 +258,7 @@ function Game:KillAllReceipt()
   end
   return { id = request.id, room = request.room, total = request.total, pending = request.pending,
     completed = request.completed, skipped = request.skipped, failed = request.failed, canceled = request.canceled,
-    reason = request.reason, state = state }
+    reason = request.reason, state = state, kept = request.kept }
 end
 
 
@@ -383,10 +394,10 @@ function Game:TestStatusLines()
   local lines = {}
   local receipt = self:KillAllReceipt()
   if receipt then
-    lines[#lines + 1] = string.format("%s env kill-all request=%d state=%s room=%s targets=%d completed=%d skipped=%d pending=%d failed=%d canceled=%d%s",
+    lines[#lines + 1] = string.format("%s env kill-all request=%d state=%s room=%s targets=%d completed=%d skipped=%d pending=%d failed=%d canceled=%d%s%s",
       receipt.state == "failed" and "ERR" or "OK", receipt.id, receipt.state, receipt.room,
       receipt.total, receipt.completed, receipt.skipped, receipt.pending, receipt.failed, receipt.canceled,
-      receipt.reason and (" reason=" .. receipt.reason) or "")
+      receipt.kept and (" kept=" .. receipt.kept) or "", receipt.reason and (" reason=" .. receipt.reason) or "")
   end
   if self.enterResult then
     local readyMap = self.enterResult:match("^ready (%S+)$")
@@ -397,21 +408,39 @@ function Game:TestStatusLines()
   return lines
 end
 
--- Console: env kill-all | env cage | enter [map] (the same lines as before D029).
+-- Console: env kill-all | env keep-one | env cage | env wheel | enter [map] (the same lines as before D029).
 function Authority.env(console, words, handlers)
-  if #words == 2 and words[2] == "cage" then
+  local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
+  local n = req and #words - 1 or #words
+  local tail = req and (" req=" .. req) or ""
+  if n == 2 and words[2] == "wheel" then
+    -- O ship rooms (D061-1, lead request): the next stage waits for the ship's
+    -- wheel (ShipsEncounterSetup, RoomLogic.lua:1375-1442). The retail wheel use
+    -- as the representative seat, the same function a decided vote runs
+    -- (Game:RunVoteUse); a CLI pre-state, so no vote.
     local game = handlers.game
-    if not Session.isAuthority(console.session) or not game then return "ERR env cage requires local authority" end
-    local id, reason = game:OpenCage()
-    if not id then return "ERR env cage " .. reason end
-    return "OK env cage opened=" .. id
+    if not Session.isAuthority(console.session) or not game then return "ERR env wheel requires local authority" .. tail end
+    local id = game:ShipWheel()
+    if not id then return "ERR env wheel no useable ship wheel" .. tail end
+    local task, why = game:RunVoteUse(game:RepresentativeSeat(), id)
+    if not task then return "ERR env wheel " .. tostring(why) .. tail end
+    return "OK env wheel used=" .. id .. " seat=" .. task.seat .. " task=" .. task.serial .. tail
   end
-  if #words ~= 2 or words[2] ~= "kill-all" then return "ERR usage: env kill-all | env cage" end
+  if n == 2 and words[2] == "cage" then
+    local game = handlers.game
+    if not Session.isAuthority(console.session) or not game then return "ERR env cage requires local authority" .. tail end
+    local id, reason = game:OpenCage()
+    if not id then return "ERR env cage " .. reason .. tail end
+    return "OK env cage opened=" .. id .. tail
+  end
+  if n ~= 2 or (words[2] ~= "kill-all" and words[2] ~= "keep-one") then
+    return "ERR usage: env kill-all | env keep-one | env cage | env wheel" .. tail
+  end
   local game = handlers.game
-  if not Session.isAuthority(console.session) or not game then return "ERR env kill-all requires local authority" end
-  local request, reason = game:KillAll()
-  if not request then return "ERR env kill-all " .. reason end
-  return "OK env kill-all accepted request=" .. request
+  if not Session.isAuthority(console.session) or not game then return "ERR env " .. words[2] .. " requires local authority" .. tail end
+  local request, reason = game:KillAll(words[2] == "keep-one" and "one" or nil)
+  if not request then return "ERR env " .. words[2] .. " " .. reason .. tail end
+  return "OK env " .. words[2] .. " accepted request=" .. request .. tail
 end
 
 function Authority.enter(console, words, handlers)
@@ -623,6 +652,57 @@ function Authority.mana(console, words, handlers)
   local result, why = game:TestMana(pairs_)
   if not result then return "ERR mana " .. tostring(why):gsub("%s", "_") .. tail end
   return "OK mana " .. result .. tail
+end
+
+-- Test-only (P4 rework): retail AddRerolls (ResourceLogic.lua:1073) on each
+-- seat, in its context, all in this one call (a negative amount spends).
+-- read: each seat's CurrentRun.NumRerolls and its own hero's retail start
+-- value GetTotalHeroTraitValue("RerollCount") (RunLogic.lua:489).
+function Game:TestRerolls(pairs_)
+  local g = rom.game
+  local run = g.CurrentRun
+  local Fields = import("hack/seat_fields.lua")
+  if pairs_ then
+    for _, pair in ipairs(pairs_) do
+      local hero = seatHero(self, pair[1])
+      if type(hero) ~= "table" then return nil, "seat " .. pair[1] .. " has no hero" end
+      local ok, err = pcall(SeatContext.scoped, self:SeatContext(), run, hero, g.AddRerolls, nil, { Amount = pair[2] })
+      if not ok then return nil, tostring(err):gsub("%s+", " "):sub(1, 160) end
+    end
+  end
+  local out = {}
+  for _, seat in ipairs({ 1, 2 }) do
+    local hero = seatHero(self, seat)
+    if type(hero) == "table" then
+      local value, total
+      SeatContext.scoped(self:SeatContext(), run, hero, function()
+        value, total = g.CurrentRun.NumRerolls, g.GetTotalHeroTraitValue("RerollCount")
+      end)
+      out[#out + 1] = ("seat%d:rerolls=%s:total=%s"):format(seat, Fields.show(value), Fields.show(total))
+    end
+  end
+  return table.concat(out, " ")
+end
+
+function Authority.rerolls(console, words, handlers)
+  local tail
+  words, tail = request(words)
+  local game = handlers.game
+  if not Session.isAuthority(console.session) or not game then return "ERR rerolls requires local authority" .. tail end
+  if words[2] == "read" and #words == 2 then
+    local result, why = game:TestRerolls(nil)
+    return result and ("OK rerolls " .. result .. tail) or ("ERR rerolls " .. tostring(why) .. tail)
+  end
+  local pairs_ = {}
+  for i = 2, #words, 2 do
+    local seat, amount = tonumber(words[i]), tonumber(words[i + 1] or "")
+    if not seat or not amount then return "ERR usage: rerolls <seat> <amount> [<seat> <amount> ...] | rerolls read" .. tail end
+    pairs_[#pairs_ + 1] = { seat, amount }
+  end
+  if #pairs_ == 0 then return "ERR usage: rerolls <seat> <amount> [<seat> <amount> ...] | rerolls read" .. tail end
+  local result, why = game:TestRerolls(pairs_)
+  if not result then return "ERR rerolls " .. tostring(why):gsub("%s", "_") .. tail end
+  return "OK rerolls " .. result .. tail
 end
 
 function Authority.burn(console, words, handlers)
