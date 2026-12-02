@@ -2,7 +2,7 @@
 
 由 `tools/research/talk_effects.py` 扫本机原版脚本生成（`--check` 防漂移）。私聊在该席访客本地播放；句中函数按它改什么分四类：**L** 本地（演出或只写本席记录）、**A** 权威（房间/英雄/世界，`talkEffect`）、**exit** NPC 离场（每个在线席都聊过才执行）、**menu** 交互界面（字段 NPC 的选项菜单，本段不支持，访客拒绝并计数）。
 
-合计：L 142，A 21，exit 14，menu 6（共 183 个函数名）。
+合计：L 141，A 22，exit 14，menu 6（共 183 个函数名）。
 
 | 函数 | 类 | 依据 | 引用次数 |
 | --- | --- | --- | --- |
@@ -106,7 +106,7 @@
 | `MuteSpeakerPermanent` | L | presentation only (PresentationBiomeO.lua:391) | 1 |
 | `NPCRewardDrop` | A | creates a consumable (InteractLogic.lua:455) | 26 |
 | `NPCRewardDropPostIntermission` | A | via NPCRewardDrop: creates a consumable (InteractLogic.lua:455) | 7 |
-| `NPCRewardDropPreProcess` | L | presentation only (InteractLogic.lua:439) | 32 |
+| `NPCRewardDropPreProcess` | A | writes its line data that a later line function reads: via NPCRewardDropPreProcessArgs: consumables.SelectedIndex (InteractLogic.lua:381) | 32 |
 | `NarcissusBenefitChoice` | menu | opens a choice screen (OpenUpgradeChoiceMenu) (EventLogic.lua:1012) | 98 |
 | `NemesisTeleportExitPresentation` | exit | the NPC leaves (EncounterPresentation.lua:1882) | 2 |
 | `NemesisTradeChoice` | L | presentation only (EventLogic.lua:1252) | 40 |

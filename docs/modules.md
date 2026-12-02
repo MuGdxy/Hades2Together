@@ -15,15 +15,24 @@
 
 命令与控制页对测试使用者不变（D037）：控制台用 `Console.extend` 接入包里的命令，控制队列把 Game 交给它们，`Menu.publish` 写 `Game:TestStatusLines()`，`Play.scriptSample` 给出 CLI 脚本样本。`tests/run.lua` 检查 `src/` 里没有这些入口。
 
+## 常驻状态格式（热更新边界）
+
+热更新只换类，活对象（席位记录、服务器连接、流、视图、本席、门禁、Game 实例）留在进程里。新旧代码必须能互读这些对象，否则热更新后每帧报错（presence 第 2、3 轮实机：别的分支热更新到 `slot.presence` 席位上，读 `slot.connected` 每帧抛错）。
+
+- 持有常驻对象的模块声明 `STATE_SCHEMA = <整数>`（现有：`protocol/session.lua` = 2，`authority/server.lua`、`net/tcp.lua`、`client/play.lua`、`client/connection.lua`、`client/view.lua`、`client/own_seat.lua`、`client/guest.lua`、`hack/guest_gate.lua`、`hack/game.lua` = 1；`authority/dialogue.lua` = 2：对话状态 game.talk，D075 第二段换了格式）。**改了常驻对象的格式、新旧代码不能互读时，把该模块的版本加一**；只是新增字段、由 `migrate` 补齐的不用改。
+- 协调器 `src/reload.lua` 把候选模块图里所有声明汇总成摘要（`路径=版本` 排序拼接，状态行用 8 位短 id），与正在运行的摘要不同就**拒绝这次热更新**：保留正在运行的一份，日志 `Lua reload refused: resident state schema changed (...)`，`H2TReload.refused` 加一（探针写 `schema=`、`refused=`）。只有重启能装入这些文件。
+- `trio reload`/`trio run` 看到任一实例的 `refused` 增加就立刻停止并重启三实例（`state = restarted`，`note` 说明原因）；`dual reload` 回 `restart-required`。机制出现之前的构建摘要为空，协调器文件不同时照旧由 `Test-DualCoordinatorChanged` 重启。
+- 离线测试：`tests/reload.lua`（拒绝、计数、保留运行的一份、改回后照常热更新、摘要格式），`tests/trio_presence.ps1`（拒绝 → 重启，接受 → 不重启）。
+
 ## 发行包模块
 
 | 路径 | 进程 | 职责 |
 | --- | --- | --- |
-| `src/main.lua` | 全部 | Hell2Modding 入口：读配置，交给 `reload.lua`；热更新时重读可热改的配置键（`exitVoteSeconds`、`roomSyncTimeout`、`followTimeout`、`peerSilentSeconds`、`diagnostics`）。 |
-| `src/reload.lua` | 全部 | 协调器：构建候选模块图并校验、门禁卸装、活对象换类（`rebind`）、每帧调度（控制队列、服务器网络步、权威窗口名牌、访客帧管线）。它本身不能热更新。 |
+| `src/main.lua` | 全部 | Hell2Modding 入口：读配置，交给 `reload.lua`；热更新时重读可热改的配置键（`exitVoteSeconds`、`roomSyncTimeout`、`followTimeout`、`presenceSuspectSeconds`、`presenceOfflineSeconds`、`diagnostics`）。 |
+| `src/reload.lua` | 全部 | 协调器：构建候选模块图并校验、门禁卸装、活对象换类（`rebind`）、每帧调度（控制队列、服务器网络步、权威窗口名牌、访客帧管线）。它本身不能热更新。；常驻状态格式检查（见下）。 |
 | `src/config.lua` | 全部 | 角色、端口、时长、`seatContext`、`diagnostics`（默认关）。 |
 | `src/migrate.lua` | 全部 | 热更新的状态迁移：按新模块的 `new()` 补齐活状态缺的字段。 |
-| `src/protocol/` | 两边 | `messages.lua`（hello 必须 `view = 2`；snap2/ev2、roomReady、exitVote、talk）、`codec.lua`、`actions.lua`、`session.lua`。 |
+| `src/protocol/` | 两边 | `messages.lua`（hello 必须 `view = 2`；snap2/ev2、roomReady、exitVote、talk）、`codec.lua`、`actions.lua`、`session.lua`（名册；每席的在线状态记录），`presence.lua`（在线状态机，D080：上行流最后到达 → online/suspect/offline）。 |
 | `src/net/tcp.lua` | 两边 | 长度前缀的非阻塞 TCP，最新状态优先的发送队列。 |
 | `src/authority/server.lua` | 权威 | 接入、分席、验证输入，每步把 `Game:ReadActors()` 投影成 snap2/ev2 发给每个视图连接（无 v1 快照）。 |
 | `src/authority/room_sync.lua`、`exit_vote.lua`、`dialogue.lua` | 权威 | 进房屏障（D036）、跨图投票（D039）、对话状态与选项投票（D056/D057）的纯状态机。 |

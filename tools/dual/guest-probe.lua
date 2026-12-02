@@ -22,7 +22,7 @@ do
   local okBuild, build = pcall(import, "dual_build.lua")
   if not okBuild or type(build) ~= "table" then build = {} end
   -- Bumped when the probe's status format changes (dual reload readback).
-  local PROBE_REV = 1
+  local PROBE_REV = 2 -- 2: schema/refused (src/reload.lua resident state schema)
 
   -- dual reset: the counters a fresh start begins with. The buffered stream,
   -- puppets and alignment stay (the room change already replaced them); the
@@ -182,14 +182,15 @@ do
           gateTotal = gateTotal + 1
           if rom.game[name] == chain.dispatcher then gateTop = gateTop + 1 end
         end
-        file:write(("connection=%s seat=%s sentSeq=%s lastRttMs=%s command=%s active=%s x=%s y=%s utc=%.3f fired=%d padSeq=%s padApplied=%s ownRun=%s probe=%d build=%s reload=%s reloadAt=%s rebound=%s reset=%s gateTop=%d/%d\n"):format(
+        file:write(("connection=%s seat=%s sentSeq=%s lastRttMs=%s command=%s active=%s x=%s y=%s utc=%.3f fired=%d padSeq=%s padApplied=%s ownRun=%s probe=%d build=%s reload=%s reloadAt=%s rebound=%s reset=%s gateTop=%d/%d schema=%s refused=%s\n"):format(
           tostring(self.connection), tostring(self.seat), tostring(self.sentSeq),
           probe.lastRtt and ("%.1f"):format(probe.lastRtt) or "none", tostring(probe.commandId),
           probe.mode and probe.mode.kind or "none", hero and ("%.1f"):format(hero.x) or "none",
           hero and ("%.1f"):format(hero.y) or "none", now, fired, tostring(own.padSeq or "none"),
           tostring(own.padApplied or "none"), tostring(own.commandId or "none"), PROBE_REV, tostring(build.commit or "none"),
           tostring(reload.generation or "none"), tostring(reload.at or "none"),
-          (reload.rebound or "") ~= "" and reload.rebound or "none", tostring(probe.resetId or "none"), gateTop, gateTotal))
+          (reload.rebound or "") ~= "" and reload.rebound or "none", tostring(probe.resetId or "none"), gateTop, gateTotal,
+          tostring(reload.schema or "none"), tostring(reload.refused or 0)))
         file:close()
       end
     end

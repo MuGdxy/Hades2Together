@@ -443,7 +443,7 @@ local function authority()
   function game:ReadActors()
     local heroes = {}
     for slotSeat, slot in pairs(self.session.slots) do
-      if slot.connected then heroes[#heroes + 1] = { id = slotSeat == 1 and 40000 or 40002, kind = "_PlayerUnit",
+      if Session.slotOnline(slot) then heroes[#heroes + 1] = { id = slotSeat == 1 and 40000 or 40002, kind = "_PlayerUnit",
         x = 1, y = 2, hp = 30, maxHp = 30, alive = true, playerId = slotSeat, facing = 0 } end
     end
     return { heroes = heroes, enemies = {},
@@ -466,7 +466,14 @@ local function frames60(server, api, game, count)
     local waiting = g.waiting
     g.waiting = {}
     for _, co in ipairs(waiting) do assert(coroutine.resume(co)) end
-    if server.frame % 3 == 0 then assert(server:step()) end
+    if server.frame % 3 == 0 then
+      -- D080: a joined guest streams one frame per network step (an `up`
+      -- when it has nothing else to send), so it stays online.
+      for _, conn in ipairs(api.streams or {}) do
+        if not conn.closed then conn.incoming = conn.incoming .. frame(Messages.up(0)) end
+      end
+      assert(server:step())
+    end
   end
 end
 
@@ -487,6 +494,8 @@ local function joined(server, api, name)
   local conn = api.connect(Messages.hello(name, nil, 2))
   assert(server:step())
   conn:read()
+  api.streams = api.streams or {}
+  api.streams[#api.streams + 1] = conn
   return conn
 end
 
@@ -884,7 +893,7 @@ test("D066 + lead ③: a seat offline during a shared dialogue gets its records 
   back:read()
 end)
 
-test("a map load ends the dialogues of the map left (p5use 9fdf00d): local call, shared, gather; an old-shape state is replaced", function()
+test("a map load ends the dialogues of the map left (p5use 9fdf00d): local call, shared, gather", function()
   local server, api, game, p1, p2 = twoSeats()
   g.SessionState = { MapLoads = 4 }
   queue(game, "TestTalk01", nil, 2)
@@ -897,11 +906,8 @@ test("a map load ends the dialogues of the map left (p5use 9fdf00d): local call,
   frames60(server, api, game, 3)
   eq(game.talk.open[2], nil, "the local call ended"); eq(Dialogue.playing(game.talk), false, "the shared one ended")
   eq(game.talk.counts.mapEnded, 2); eq(game:TalkBlocks(1), false); eq(game:TalkBlocks(2), false, "nobody blocked in the next room")
-  -- A state kept from stage 1's shape (per-seat sessions) over a hot reload.
-  game.talk = { serial = 3, lines = 1, counts = {}, sessions = { [2] = { current = { id = 3 } } } }
-  eq(game:TalkBlocks(2), false, "replaced, not misread")
-  eq(type(game.talk.shared), "table")
-  frames60(server, api, game, 3)
+  -- A format change of the talk state is a resident state schema change (hot reload refused, src/reload.lua).
+  eq(Dialogue.STATE_SCHEMA, 2)
 end)
 
 test("guest: a map load ends this window's private dialogue (talkDone played=false)", function()

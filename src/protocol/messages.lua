@@ -416,6 +416,19 @@ function Messages.validRoomReady(msg)
   return type(msg) == "table" and msg.t == "roomReady" and isId(msg.inst) and onlyKeys(msg, set("t", "inst"))
 end
 
+-- Guest -> authority (D080/D074): the minimal frame of the upstream stream.
+-- A play client sends at least one frame per network step; in a step with no
+-- other frame (no input in the Crossroads local mode, ...) it sends this one.
+-- tick: the newest snap2 tick the connection received (0 before the first).
+-- The authority only counts its arrival (seat presence).
+function Messages.up(tick)
+  return { t = "up", tick = tick }
+end
+
+function Messages.validUp(msg)
+  return type(msg) == "table" and msg.t == "up" and integer(msg.tick, 0, 9007199254740991) and onlyKeys(msg, set("t", "tick"))
+end
+
 -- Guest -> authority (D039): start an exit vote at a door (door optional:
 -- the authority picks the usable door), or confirm/cancel the running one.
 -- The transport supplies the seat.

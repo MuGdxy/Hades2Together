@@ -54,7 +54,7 @@ local function world()
   assert(Ctx.install(game:SeatContext(), g, game:Hooks()))
   game:InstallHooks()
   game:RefreshSeatContext()
-  return { g = g, game = game, host = host, guest = guest, run = run, seen = seen, session = session, env = env,
+  return { g = g, game = game, host = host, guest = guest, run = run, seen = seen, session = session, Session = Session, env = env,
     Hooks = env.import("hack/hooks.lua"), Ctx = Ctx }
 end
 
@@ -74,13 +74,13 @@ check("no host seat: the stock seat is the first joined, every seat answers thro
   eq(w.game:RepresentativeSeat(), 1, "representative: lowest online live seat")
   -- Seat 1 drops (no reconnect): the stock unit stays seat 1's, the
   -- representative and the value at rest move to seat 2.
-  w.session.slots[1].connected = false
+  w.Session.release(w.session, 1)
   w.game:RefreshSeatContext()
   eq(w.game:StockSeat(), 1, "a disconnect does not move the stock unit")
   eq(w.game:RepresentativeSeat(), 2, "representative after seat 1 dropped")
   eq(w.g.CurrentRun.Hero, w.guest, "value at rest = the representative")
   eq(w.game:StockHero(), w.host, "stock hero unchanged")
-  w.session.slots[1].connected = true
+  w.Session.join(w.session, "P1")
   w.game:RefreshSeatContext()
   eq(w.game:RepresentativeSeat(), 1, "seat 1 back")
   eq(w.g.CurrentRun.Hero, w.host, "rest back to seat 1")
@@ -109,7 +109,7 @@ check("C guards: night start/end, room change and patches run as the representat
   end)
   eq(take(seen), "StartNewRun=40000 LeaveRoom=40000 DoPatches=40000 EndRun=40000 StartRoom=40000 SetupHeroObject=40000",
     "inside seat 2's task: C entries as the representative (seat 1)")
-  w.session.slots[1].connected = false
+  w.Session.release(w.session, 1)
   w.game:RefreshSeatContext()
   g.StartNewRun(); g.LeaveRoom(); g.StartRoom(); g.SetupHeroObject()
   eq(take(seen), "StartNewRun=1000002 LeaveRoom=1000002 StartRoom=40000 SetupHeroObject=40000",
@@ -156,7 +156,7 @@ check("save guard: refused while any seat is online, read back; retail save when
   assert(w.game:SaveGuardLine():find("refused=1 allowed=0 last=refused_entry=SaveCheckpoint_reason=seats-online_seats=1,2", 1, true),
     w.game:SaveGuardLine())
   assert(w.game:BodyReport():find("saveGuard refused=1", 1, true))
-  w.session.slots[1].connected, w.session.slots[2].connected = false, false
+  w.Session.release(w.session, 1); w.Session.release(w.session, 2)
   g.SaveCheckpoint({})
   eq(g.saves, 1, "nobody online: the retail save")
   assert(w.game:SaveGuardLine():find("allowed=1 last=allowed_entry=SaveCheckpoint", 1, true), w.game:SaveGuardLine())

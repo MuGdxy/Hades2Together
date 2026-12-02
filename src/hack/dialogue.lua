@@ -74,17 +74,10 @@ Part.LOCAL_TIMEOUT = 600
 local NEXT = "NarrativeLineNextInput"
 local CHOICE = "NarrativeLineChoiceInput"
 
--- A state kept over a hot reload from an earlier shape (stage 1's per-seat
--- sessions) is replaced: its fields are not this module's.
--- TODO(presence STATE_SCHEMA, h2t-presence 8c04640): once presence is merged,
--- declare the talk state's schema version (stage 2 = +1) so a hot reload
--- across it is refused and trio restarts, and delete this shape check.
+-- The talk state's format is declared by authority/dialogue.lua STATE_SCHEMA
+-- (a hot reload across a format change is refused, trio restarts).
 function Game:TalkState()
-  local t = self.talk
-  if type(t) ~= "table" or type(t.shared) ~= "table" or type(t.open) ~= "table" or type(t.calls) ~= "table" then
-    self.talk = Dialogue.new()
-    self.talkSharedTasks = nil
-  end
+  self.talk = self.talk or Dialogue.new()
   return self.talk
 end
 
@@ -108,13 +101,13 @@ end
 
 local function online(self)
   local out = {}
-  for _, s in ipairs(self:ExitVoteOnline()) do out[s] = true end
+  for _, s in ipairs(self:OnlineSeats()) do out[s] = true end
   return out
 end
 
 -- The lowest online seat (no host seat, D049).
 local function lowestOnline(self)
-  return self:ExitVoteOnline()[1]
+  return self:OnlineSeats()[1]
 end
 
 -- What the stock DisplayTextLine shows for `line` (NarrativeLogic.lua 655-703,
@@ -822,7 +815,7 @@ function Game:UpdateTalk()
     end
   end
   if Dialogue.playing(t) then
-    Dialogue.update(t, self:ExitVoteOnline(), now, tick(self))
+    Dialogue.update(t, self:OnlineSeats(), now, tick(self))
     -- D079: an auto line whose reporting window stays silent: the timeout guard only.
     local line = t.shared.line
     if line and line.auto and not line.advanced and not t.shared.pending and now - line.shownAt >= Part.autoTimeout() then
@@ -841,11 +834,11 @@ function Game:Talk(seat, op, k, source)
   local now, tk = clock(self), tick(self)
   local status, why
   if op == "advance" then
-    status, why = Dialogue.advance(t, seat, self:ExitVoteOnline())
+    status, why = Dialogue.advance(t, seat, self:OnlineSeats())
   elseif op == "cancel" then
     status, why = Dialogue.gatherCancel(t, seat, now, tk)
   elseif op == "vote" or op == "choose" then
-    status, why = Dialogue.vote(t, seat, k, self:ExitVoteOnline(), now, tk)
+    status, why = Dialogue.vote(t, seat, k, self:OnlineSeats(), now, tk)
   else
     why = "unknown op " .. tostring(op)
   end
@@ -865,7 +858,7 @@ end
 
 function Game:TalkView(maxPlayers)
   if not self.talk then return nil end
-  return Dialogue.view(self:TalkState(), clock(self), maxPlayers, self:ExitVoteOnline())
+  return Dialogue.view(self:TalkState(), clock(self), maxPlayers, self:OnlineSeats())
 end
 
 -- snap2 room.gat (D066).

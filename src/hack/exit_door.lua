@@ -32,16 +32,6 @@ local function exitTick(self)
   return self.roomSync and self.roomSync.tick or 0
 end
 
--- D022: online = seats whose connection is up.
-function Game:ExitVoteOnline()
-  local seats = {}
-  for seat, slot in pairs(self.session and self.session.slots or {}) do
-    if slot.connected then seats[#seats + 1] = seat end
-  end
-  table.sort(seats)
-  return seats
-end
-
 -- The room instance id (same as snap2 room.inst), the stock room and its name.
 function Game:ExitVoteRoom()
   local room = self:ActiveRoom(rom.game)
@@ -105,13 +95,13 @@ function Game:ExitVote(seat, op, door, source)
   elseif op == "start" then
     if door == nil and not ev.vote then door, why = self:ExitDefaultDoor() end
     if door ~= nil or ev.vote then
-      status, why = ExitVote.start(ev, seat, door, inst, self:ExitVoteOnline(), now, tick, function(id)
+      status, why = ExitVote.start(ev, seat, door, inst, self:OnlineSeats(), now, tick, function(id)
         local usable, reason = self:ExitDoorCheck(id)
         return usable ~= nil, reason
       end, config and config.exitVoteSeconds)
     end
   else
-    status, why = ExitVote.cast(ev, seat, op, inst, self:ExitVoteOnline(), now, tick)
+    status, why = ExitVote.cast(ev, seat, op, inst, self:OnlineSeats(), now, tick)
   end
   ev.requests = ev.requests or {}
   ev.requests[seat] = { op = op, door = door, source = source or "cli", status = status, why = why, at = now, tick = tick,
@@ -125,7 +115,7 @@ end
 -- seat:distance list (distance from the door right after the teleport).
 function Game:GatherAtDoor(door)
   local g = rom.game
-  local seats = self:ExitVoteOnline()
+  local seats = self:OnlineSeats()
   local dx, dy = self:location(door.ObjectId)
   local parts = {}
   for index, seat in ipairs(seats) do
@@ -174,7 +164,7 @@ function Game:UpdateExitVote()
   local now, tick = exitClock(self), exitTick(self)
   ExitVote.arrived(ev, inst, name, now, tick)
   -- While a map loads there is no room: a running vote waits for the next one.
-  if inst then ExitVote.update(ev, inst, self:ExitVoteOnline(), now, tick) end
+  if inst then ExitVote.update(ev, inst, self:OnlineSeats(), now, tick) end
   self:CarryExitVote()
 end
 

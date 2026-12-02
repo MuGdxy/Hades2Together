@@ -30,6 +30,10 @@
 -- advance or choice to the stock waiter once (Dialogue.take).
 
 local Dialogue = { DURATION = 30, KEEP_CALLS = 8 }
+-- Resident state schema (src/reload.lua, docs/modules.md): the talk state kept on
+-- the Game instance (game.talk). 2: D075 stage 2 (one shared session, local
+-- calls) replaced stage 1's per-seat sessions; a hot reload across it is refused.
+Dialogue.STATE_SCHEMA = 2
 
 function Dialogue.new()
   return { serial = 0, lines = 0, counts = {}, shared = {}, calls = {}, open = {} }

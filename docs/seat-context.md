@@ -381,88 +381,97 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 
 原版把“那个英雄”的一部分状态放在英雄表之外：`CurrentRun`、`CurrentRun.CurrentRoom`、`MapState`、`SessionMapState`、`SessionState` 的字段，以及 `CombatLogic.lua:1904` 的文件级 `local recentHeroDamage`。只切换 `CurrentRun.Hero` 时两席共用它们。P4 让这些字段随 `CurrentRun.Hero` 一起换。模块 `src/hack/seat_fields.lua`，由 `seat_context.lua` 驱动。
 
-### 11.1 盘点方法
+### 11.1 盘点方法与分类检查
 
 `python tools/research/seat_fields.py`（约 3 秒，脚本摘要 `3bfc0b4f858fc28f…`，与 §1 相同）扫描已安装的 `Content/Scripts`（不含 `Debug`/`Test` 文件），写出 `tools/research/seat_fields.tsv`：每个候选一行，列出**全部**写入点和读取点（`文件:行:函数`）。
 
-- 世界表候选：上述五张表（含 `Encounter`/`ChallengeEncounter`）的字段，代码里至少用 4 次，且至少 70% 的使用在“自身英雄引用以 A 类为主”的函数里（A 类判定沿用 `hero_refs.py`，§1.1）。得 163 个。
+- 世界表候选：`CurrentRun`、`CurrentRun.CurrentRoom`（含 `Encounter`/`ChallengeEncounter`）、`MapState`、`SessionMapState`、`SessionState` 的字段，代码里至少用 4 次，且**至少 30%** 的使用在“自身英雄引用以 A 类为主”的函数里（A 类判定沿用 `hero_refs.py`，§1.1）。得 255 个。第一段用的是 70%（163 个）；第二段按 lead 第 6 项降到 30%，多出来的 92 个逐项分了类，其中 41 个随席（如 `MapState.ChargedManaWeapons`、`ManaChargeIndicatorIds`、按武器记的暴击齐射、`CurrentRun.PickedTraits`/`BannedTraits`）。
 - 文件级 local 候选：文件顶层的非函数 `local`，且有函数给它赋值。得 2 个：`recentHeroDamage`、`RandomLogic.lua:38 Randoms`。
-- 读源码补入（扫描阈值漏掉、但在英雄受伤路径上）：`CurrentRun.HasMoneyShield`、`CurrentRun.DeathDefianceDamageBoonEligible`、`CurrentRoom.BloodDropBonus`、`CurrentRoom.UsedBlockDeath`、`SessionMapState.TimedBuffStartTimes`，以及下面“待定”里的几项。
+- 线程名候选（§11.8）：调度器线程名，至少用 2 次（或武器数据里的 `ThreadName`）、至少 70% 在 A 类函数里；同一函数里先赋给 local 的字面量也算。得 29 个。
+- 读源码补入（不是候选、但在英雄受伤路径上）：`CurrentRun.HasMoneyShield`、`CurrentRun.DeathDefianceDamageBoonEligible`、`CurrentRoom.BloodDropBonus`、`CurrentRoom.UsedBlockDeath`，lead 第二段的 `Encounter.PlayerTookDamage`、`ChallengeEncounter.PlayerTookDamage`、`CurrentRoom.TimedBuffStartTimes`，第三段遭遇结束用到的 `MapState.ExCastCount`、`SessionMapState.SpellDodge`、`SpellSpeed`。
 
 分类规则：
 
-- **随席**：字段记的是某一个英雄的状态，读写它的原版函数都以 `CurrentRun.Hero` 为主语（该英雄的武器、受伤、祝福、海克斯、冲刺）。按武器名作键的表也随席：两席拿同一种武器时共用一格会互相覆盖。
-- **世界**：按弹体、齐射、敌人 id 作键的表（id 全局唯一，在谁的上下文里读写都对，随席反而要求每个读点都在施加者上下文里）；房间与遭遇数据；作用于整个世界的效果；C 类（档案、营地剧情）。
-- **待定**：语义依赖产品决定，或随席后某个读点的上下文正确性没有被证明。
+- **随席**：字段记的是某一个英雄的状态，读写它的原版函数都以 `CurrentRun.Hero` 为主语（该英雄的武器、受伤、祝福、海克斯、冲刺）。按武器名作键的表也随席：两席拿同一种武器时共用一格会互相覆盖。按 id 作键、但由该英雄的函数整表遍历或清空的表也随席。
+- **世界**：按弹体、齐射、敌人 id 作键、只按 id 读写的表（id 全局唯一，在谁的上下文里读写都对）；房间与遭遇数据；作用于整个世界的效果；C 类（档案、营地、本局统计）。
+- **待定**：语义依赖产品决定，或随席需要别的机制。
 
-结果：随席 130 项（扫描出的世界表字段 124 + 读源码补入 5 + `recentHeroDamage`），世界 38 项（世界表 37 + `Randoms`），待定 1 项（表内）加 3 项（表外，§11.4），另有 2 处已知边界。
+结果：随席 178 项（另加 5 项上一房镜像，§11.9）与 28 个线程名；世界 89 项；待定 1 项（`MapState.EquippedWeapons`，归 perseat/nativeinput）。
+
+**分类检查**（lead 第 6 项）：`python tools/research/seat_fields.py --check` 要求每个候选都已分类——随席在产品里（`src/hack/seat_fields.lua` 的 `Fields.LIST`、`Fields.TAGS`），世界/待定在 `tools/research/seat_world.tsv`（每行带理由）。原版脚本更新或新字段出现时，未分类项列为 `UNCLASSIFIED` 并退出 1。`tests/seat_fields_check.py`（`tests/all.py` 的 `py/seat_fields_check`，local 层）跑这个检查，并证明少了一行分类时检查会失败。
 
 ### 11.2 机制
 
-- **一处换**：`seat_context.lua` 里每一个给 `CurrentRun.Hero` 赋值的地方（任务开始/继续、`Damage` 同步作用域、C/D 守卫、静止值、`seatctx off`）都经 `setHero`。模式为 `on` 时，`Fields.switch` 先把世界里当前持有者（`owner`）的 130 个值取出来存给它，再把新英雄的值放进世界。所以一个任务从开始到 `wait`、再到继续，看到的始终是它那一席的值；另一席的任务在中间运行也只看到自己的值。
-- **按容器存**：每个值和它所在的容器表一起存（这一房的 `MapState`、这一局的 `CurrentRun`、`CombatLogic` 的这份原版函数）。换入时容器还是同一张表才放回存的值，否则放原版给这个容器的初值（`MapStateInit`、`SessionMapStateInit`、`RunStateInit`、建房的 `RunLogic.lua:585` 等，逐项见 §11.3）。效果就是原版的“换房重置”对每一席都成立：换房后每席从新房的初值开始，`CurrentRun` 上的字段跨房保留，新 run 全部重来。
+- **一处换**：`seat_context.lua` 里每一个给 `CurrentRun.Hero` 赋值的地方（任务开始/继续、`Damage` 同步作用域、C/D 守卫、静止值、`seatctx off`）都经 `setHero`。模式为 `on` 时，`Fields.switch` 先把世界里当前持有者（`owner`）的 180 个值取出来存给它，再把新英雄的值放进世界。所以一个任务从开始到 `wait`、再到继续，看到的始终是它那一席的值；另一席的任务在中间运行也只看到自己的值。
+- **按容器存**：每个值按“容器表 + 字段名”存（这一房的 `MapState`、这一局的 `CurrentRun`、这一房的遭遇表、`CombatLogic` 的这份原版函数）。换入时容器还是同一张表才放回存的值，否则放原版给这个容器的初值（`MapStateInit`、`SessionMapStateInit`、`RunStateInit`、建房的 `RunLogic.lua:585` 等，逐项见 §11.3）。效果就是原版的“换房重置”对每一席都成立：换房后每席从新房的初值开始，`CurrentRun` 上的字段跨房保留，新 run 全部重来。
 - **收养**：`CurrentRun.Hero` 被不是 H2T 的代码换掉（新 run、营地、检查点恢复）时，世界里的值算作那张新英雄表的（计 `adopt`）。
 - **文件级 local**：经包装注册表（§10.2）挂 `CheckInvulnerabilityFrameTrigger`（主人 `seatContext`）。注册表保存原版函数，`Hooks.original` 拿到它，用 `debug.getupvalue/setupvalue` 读写 `recentHeroDamage` 这个上值；钩子在函数入口确认世界里是正在运行的英雄的值（计 `entry`）。`wait` 之后的读写由 `resume` 处的换入换出覆盖。不改原版文件。
 - **关闭**：模式 `off`（或从未打开）时不换，行为与原版相同；`seatctx off` 先把世界换回原版单位那一席的值。
 
-成本：一次换出加换入约 45 µs（luatex 5.3，130 项）。按 §6 的实机切换频率（每秒约 30 次切换、每次两次换）估算，每秒约 3 ms、每帧约 0.02 ms。
+成本：一次换出加换入约 58 µs（luatex 5.3，180 项；第一段 130 项时约 45 µs）。按 §6 的实机切换频率（每秒约 30 次切换、每次两次换）估算，每秒约 3.5 ms、每帧约 0.025 ms。
 
-### 11.3 随席字段（130 项）
+### 11.3 随席字段（175 项）
 
-“使用”是 `seat_fields.tsv` 里的总次数和写/读次数，全部读写点见该文件；补入项标“读源码补入”。
+“使用”是 `seat_fields.tsv` 里的总次数和写/读次数，全部读写点见该文件；补入项标“读源码补入”。`CurrentRoom` 的 5 项另在上一房表上随席（§11.9），不重复列出。
 
 | 字段 | 原版出处（初值或首个写入） | 使用（写/读） | 理由 |
 | --- | --- | --- | --- |
-| `recentHeroDamage（文件级 local）` | `CombatLogic.lua:1904`，初值 `0` | 6（写 4，读 2） | 受击英雄的无敌帧伤害累计（`CheckInvulnerabilityFrameTrigger` 跨 `wait` 读写）；两席共用时一席的伤害会让另一席提前进无敌帧 |
-| `CurrentRun.SurfacePenaltyCumulativeDamage` | `MetaUpgrades.lua:50`，初值 `nil` | 5（写 2，读 3） | D061-4：地表诅咒对该英雄的累计伤害（`SurfaceHealthPenalty` 以 `CurrentRun.Hero` 为主语循环） |
-| `CurrentRun.TotalDamageTaken` | `RunLogic.lua:344`，初值 `0` | 10（写 3，读 7） | 该英雄本局的累计或资格（只在该英雄的受伤、祝福、海克斯路径里读写） |
-| `CurrentRun.SpellCharge` | `RunLogic.lua:431`，初值 `0` | 34（写 10，读 24） | 该英雄本局的累计或资格（只在该英雄的受伤、祝福、海克斯路径里读写） |
-| `CurrentRun.LifestealUses` | `CombatLogic.lua:1100`，初值 `nil` | 7（写 3，读 4） | 该英雄本局的累计或资格（只在该英雄的受伤、祝福、海克斯路径里读写） |
-| `CurrentRun.HasMoneyShield` | `CombatLogic.lua:1352`，初值 `nil` | —（读源码补入） | 该英雄本局的累计或资格（只在该英雄的受伤、祝福、海克斯路径里读写） |
-| `CurrentRun.DeathDefianceDamageBoonEligible` | `CombatLogic.lua:2212`，初值 `nil` | —（读源码补入） | 该英雄本局的累计或资格（只在该英雄的受伤、祝福、海克斯路径里读写） |
-| `CurrentRun.CurrentRoom.BloodDropCount` | `RunLogic.lua:585`，初值 `0` | 12（写 3，读 9） | 该英雄本房的计数或标志（`RunLogic.lua:585` 建房时给初值） |
-| `CurrentRun.CurrentRoom.BloodDropBonus` | `RunLogic.lua:586`，初值 `0` | —（读源码补入） | 该英雄本房的计数或标志（`RunLogic.lua:585` 建房时给初值） |
-| `CurrentRun.CurrentRoom.UsedBlockDeath` | `CombatLogic.lua:2306`，初值 `nil` | —（读源码补入） | 该英雄本房的计数或标志（`RunLogic.lua:585` 建房时给初值） |
+| `recentHeroDamage（文件级 local）` | `CombatLogic.lua:1904`，初值 `0` | 6（写 4，读 2） | 受击英雄的无敌帧伤害累计（`CheckInvulnerabilityFrameTrigger` 跨 `wait` 读写） |
+| `CurrentRun.SurfacePenaltyCumulativeDamage` | `MetaUpgrades.lua:50`，初值 `nil` | 5（写 2，读 3） | D061-4：地表诅咒对该英雄的累计伤害 |
+| `CurrentRun.TotalDamageTaken` | `RunLogic.lua:344`，初值 `0` | 10（写 3，读 7） | 该英雄本局的累计或资格 |
+| `CurrentRun.SpellCharge` | `RunLogic.lua:431`，初值 `0` | 34（写 10，读 24） | 该英雄本局的累计或资格 |
+| `CurrentRun.LifestealUses` | `CombatLogic.lua:1100`，初值 `nil` | 7（写 3，读 4） | 该英雄本局的累计或资格 |
+| `CurrentRun.HasMoneyShield` | `CombatLogic.lua:1352`，初值 `nil` | —（读源码补入） | 该英雄本局的累计或资格 |
+| `CurrentRun.DeathDefianceDamageBoonEligible` | `CombatLogic.lua:2212`，初值 `nil` | —（读源码补入） | 该英雄本局的累计或资格 |
+| `CurrentRun.PickedTraits` | `RunLogic.lua:367`，初值 `{}` | 4（写 2，读 2） | 该英雄选过/禁掉的祝福，决定它以后的祝福资格（`IsTraitEligible`） |
+| `CurrentRun.BannedTraits` | `RunLogic.lua:369`，初值 `{}` | 5（写 2，读 3） | 该英雄选过/禁掉的祝福，决定它以后的祝福资格（`IsTraitEligible`） |
+| `CurrentRun.CurrentRoom.BloodDropCount` | `RunLogic.lua:585`，初值 `0` | 12（写 3，读 9） | 该英雄本房的计数或标志（另在上一房镜像，§11.9） |
+| `CurrentRun.CurrentRoom.BloodDropBonus` | `RunLogic.lua:586`，初值 `0` | —（读源码补入） | 该英雄本房的计数或标志（另在上一房镜像，§11.9） |
+| `CurrentRun.CurrentRoom.UsedBlockDeath` | `CombatLogic.lua:2306`，初值 `nil` | —（读源码补入） | 该英雄本房的计数或标志（另在上一房镜像，§11.9） |
+| `CurrentRun.CurrentRoom.TimedBuffStartTimes` | `RoomLogic.lua:4309`，初值 `nil` | —（读源码补入） | 该英雄本房的计数或标志（另在上一房镜像，§11.9） |
+| `CurrentRun.CurrentRoom.Encounter.PlayerTookDamage` | `CombatLogic.lua:1778`，初值 `nil` | —（读源码补入） | lead 第二段第 1 项：本遭遇该英雄受过伤（`DamageHero` 只给受伤那席记） |
+| `CurrentRun.CurrentRoom.ChallengeEncounter.PlayerTookDamage` | `CombatLogic.lua:1788`，初值 `nil` | —（读源码补入） | lead 第二段第 1 项：本遭遇该英雄受过伤（`DamageHero` 只给受伤那席记） |
+| `CurrentRun.CurrentRoom.InvisTargetId` | `PowersLogic.lua:5023`，初值 `nil` | 6（写 2，读 4） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
 | `MapState.WeaponCharge` | `RoomLogic.lua:343`，初值 `{}` | 42（写 7，读 35） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
-| `MapState.HealthBufferSources` | `RoomLogic.lua:326`，初值 `{}` | 20（写 8，读 12） | 该英雄的护甲来源（`AddHealthBuffer` 作用于 `CurrentRun.Hero`） |
+| `MapState.HealthBufferSources` | `RoomLogic.lua:326`，初值 `{}` | 20（写 8，读 12） | 该英雄的一次性状态、计数或进行中标志 |
 | `MapState.HeroNotStopsProjectile` | `RoomLogic.lua:312`，初值 `{}` | 4（写 3，读 1） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
-| `MapState.SprintShields` | `RoomLogic.lua:333`，初值 `0` | 8（写 3，读 5） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.BossShieldTriggers` | `RoomLogic.lua:334`，初值 `0` | 7（写 3，读 4） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.TorchFireIndex` | `RoomLogic.lua:337`，初值 `1` | 6（写 4，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
+| `MapState.SprintShields` | `RoomLogic.lua:333`，初值 `0` | 8（写 3，读 5） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.BossShieldTriggers` | `RoomLogic.lua:334`，初值 `0` | 7（写 3，读 4） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.TorchFireIndex` | `RoomLogic.lua:337`，初值 `1` | 6（写 4，读 2） | 该英雄的一次性状态、计数或进行中标志 |
 | `MapState.HexCooldownDodgeChance` | `RoomLogic.lua:339`，初值 `0` | 4（写 2，读 2） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
-| `MapState.HostilePolymorph` | `EffectLogic.lua:279`，初值 `nil` | 40（写 6，读 34） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.TransformArgs` | `SpellLogic.lua:1440`，初值 `nil` | 32（写 10，读 22） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
+| `MapState.HostilePolymorph` | `EffectLogic.lua:279`，初值 `nil` | 40（写 6，读 34） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.TransformArgs` | `SpellLogic.lua:1440`，初值 `nil` | 32（写 10，读 22） | 该英雄的一次性状态、计数或进行中标志 |
 | `MapState.WeaponDataValues` | `WeaponLogic.lua:1363`，初值 `nil` | 18（写 6，读 12） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
 | `MapState.ProjectileDataValues` | `WeaponLogic.lua:1391`，初值 `nil` | 15（写 6，读 9） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
 | `MapState.ExRelativeProjectileProperties` | `WeaponLogic.lua:1377`，初值 `nil` | 11（写 5，读 6） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
-| `MapState.BlinkDropTrail` | `EventPresentation.lua:2704`，初值 `nil` | 15（写 5，读 10） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `MapState.AttachedBallProjectileId` | `PowersLogic.lua:6200`，初值 `nil` | 12（写 2，读 10） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `MapState.LeapCritCharges` | `SpellLogic.lua:2266`，初值 `nil` | 12（写 3，读 9） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.MarkedDaggerTargetId` | `WeaponLogic.lua:489`，初值 `nil` | 12（写 1，读 11） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `MapState.AttachedStormProjectileIds` | `PowersLogic.lua:3023`，初值 `nil` | 11（写 5，读 6） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `MapState.AttachedStormProjectileId` | `WeaponLogic.lua:239`，初值 `nil` | 7（写 1，读 6） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `MapState.AttachedStormTargetId` | `PowersLogic.lua:6203`，初值 `nil` | 8（写 2，读 6） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `MapState.CastStorms` | `PowersLogic.lua:2958`，初值 `nil` | 10（写 3，读 7） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `MapState.SprintStorms` | `PowersLogic.lua:3008`，初值 `nil` | 6（写 3，读 3） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `MapState.LavaProjectiles` | `PowersLogic.lua:1919`，初值 `nil` | 6（写 3，读 3） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `MapState.DaggerBlockShieldActive` | `PowersLogic.lua:4107`，初值 `nil` | 9（写 4，读 5） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.DaggerCharges` | `CombatLogic.lua:3598`，初值 `nil` | 9（写 3，读 6） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.DaggerCharging` | `WeaponLogic.lua:477`，初值 `nil` | 5（写 3，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.MarkDaggerEnemyId` | `WeaponLogic.lua:485`，初值 `nil` | 9（写 4，读 5） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.MarkedTargetId` | `WeaponLogic.lua:2274`，初值 `nil` | 9（写 1，读 8） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `MapState.MarkEnemyId` | `WeaponLogic.lua:2269`，初值 `nil` | 4（写 3，读 1） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.ThrowWeaponInterval` | `PowersLogic.lua:5297`，初值 `nil` | 9（写 5，读 4） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
+| `MapState.BlinkDropTrail` | `EventPresentation.lua:2704`，初值 `nil` | 15（写 5，读 10） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.AttachedBallProjectileId` | `PowersLogic.lua:6200`，初值 `nil` | 12（写 2，读 10） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.LeapCritCharges` | `SpellLogic.lua:2266`，初值 `nil` | 12（写 3，读 9） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.MarkedDaggerTargetId` | `WeaponLogic.lua:489`，初值 `nil` | 12（写 1，读 11） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.AttachedStormProjectileIds` | `PowersLogic.lua:3023`，初值 `nil` | 11（写 5，读 6） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.AttachedStormProjectileId` | `WeaponLogic.lua:239`，初值 `nil` | 7（写 1，读 6） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.AttachedStormTargetId` | `PowersLogic.lua:6203`，初值 `nil` | 8（写 2，读 6） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.CastStorms` | `PowersLogic.lua:2958`，初值 `nil` | 10（写 3，读 7） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.SprintStorms` | `PowersLogic.lua:3008`，初值 `nil` | 6（写 3，读 3） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.LavaProjectiles` | `PowersLogic.lua:1919`，初值 `nil` | 6（写 3，读 3） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.DaggerBlockShieldActive` | `PowersLogic.lua:4107`，初值 `nil` | 9（写 4，读 5） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.DaggerCharges` | `CombatLogic.lua:3598`，初值 `nil` | 9（写 3，读 6） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.DaggerCharging` | `WeaponLogic.lua:477`，初值 `nil` | 5（写 3，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.MarkDaggerEnemyId` | `WeaponLogic.lua:485`，初值 `nil` | 9（写 4，读 5） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.MarkedTargetId` | `WeaponLogic.lua:2274`，初值 `nil` | 9（写 1，读 8） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.MarkEnemyId` | `WeaponLogic.lua:2269`，初值 `nil` | 4（写 3，读 1） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.ThrowWeaponInterval` | `PowersLogic.lua:5297`，初值 `nil` | 9（写 5，读 4） | 该英雄的一次性状态、计数或进行中标志 |
 | `MapState.PlayerAlphaFlags` | `EventPresentation.lua:3140`，初值 `nil` | 8（写 4，读 4） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
-| `MapState.SprintShieldFx` | `PowersLogic.lua:3141`，初值 `nil` | 7（写 1，读 6） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `MapState.SprintShieldTrait` | `PowersLogic.lua:3140`，初值 `nil` | 4（写 1，读 3） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.BossShieldFx` | `RoomLogic.lua:2835`，初值 `nil` | 6（写 1，读 5） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `MapState.CrowdCharmedEnemy` | `PowersLogic.lua:3371`，初值 `nil` | 7（写 2，读 5） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.UsedBlockDeath` | `CombatLogic.lua:2305`，初值 `nil` | 7（写 2，读 5） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.ClearCastWeapons` | `EffectLogic.lua:651`，初值 `nil` | 5（写 2，读 3） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.ClearCastPrimed` | `PowersLogic.lua:1824`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.FrenzyHits` | `PowersLogic.lua:6686`，初值 `nil` | 5（写 1，读 4） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.LobCharge` | `WeaponLogic.lua:1643`，初值 `nil` | 5（写 2，读 3） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `MapState.SpellFireOnRelease` | `SpellLogic.lua:1685`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
+| `MapState.SprintShieldFx` | `PowersLogic.lua:3141`，初值 `nil` | 7（写 1，读 6） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.SprintShieldTrait` | `PowersLogic.lua:3140`，初值 `nil` | 4（写 1，读 3） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.BossShieldFx` | `RoomLogic.lua:2835`，初值 `nil` | 6（写 1，读 5） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.CrowdCharmedEnemy` | `PowersLogic.lua:3371`，初值 `nil` | 7（写 2，读 5） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.UsedBlockDeath` | `CombatLogic.lua:2305`，初值 `nil` | 7（写 2，读 5） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.ClearCastWeapons` | `EffectLogic.lua:651`，初值 `nil` | 5（写 2，读 3） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.ClearCastPrimed` | `PowersLogic.lua:1824`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.FrenzyHits` | `PowersLogic.lua:6686`，初值 `nil` | 5（写 1，读 4） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.LobCharge` | `WeaponLogic.lua:1643`，初值 `nil` | 5（写 2，读 3） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.SpellFireOnRelease` | `SpellLogic.lua:1685`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
 | `MapState.FrenzyPropertyChanges` | `EffectLogic.lua:1394`，初值 `nil` | 5（写 1，读 4） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
 | `MapState.HexMoveSpeedPropertyChanges` | `SpellLogic.lua:363`，初值 `nil` | 5（写 1，读 4） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
 | `MapState.HexSpeedPropertyChanges` | `SpellLogic.lua:2131`，初值 `nil` | 5（写 1，读 4） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
@@ -470,17 +479,28 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 | `MapState.TimeSlowSpeedPropertyChanges` | `SpellLogic.lua:1369`，初值 `nil` | 5（写 1，读 4） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
 | `MapState.MiasmaPropertyChanges` | `EffectLogic.lua:775`，初值 `nil` | 4（写 1，读 3） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
 | `MapState.OverheatSpeedPropertyChanges` | `EffectLogic.lua:1307`，初值 `nil` | 4（写 1，读 3） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
+| `MapState.ManaChargeIndicatorIds` | `RoomLogic.lua:313`，初值 `{}` | 73（写 3，读 70） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.ChargedManaWeapons` | `RoomLogic.lua:336`，初值 `{}` | 24（写 7，读 17） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
+| `MapState.CritVolleys` | `PowersLogic.lua:4136`，初值 `nil` | 13（写 5，读 8） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
+| `MapState.ManaChargeIndicatorData` | `CombatPresentation.lua:4351`，初值 `nil` | 12（写 1，读 11） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.ShowManaChargeIndicator` | `CombatPresentation.lua:4348`，初值 `nil` | 9（写 6，读 3） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.AdditionalMarkIds` | `WeaponLogic.lua:514`，初值 `nil` | 11（写 4，读 7） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.AdditionalTargetIds` | `WeaponLogic.lua:513`，初值 `nil` | 9（写 5，读 4） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.CastArmDisable` | `RoomLogic.lua:314`，初值 `{}` | 6（写 3，读 3） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
+| `MapState.TemporaryHealthBufferSources` | `RoomLogic.lua:344`，初值 `{}` | 6（写 4，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `MapState.BloodDrops` | `RoomLogic.lua:317`，初值 `{}` | 6（写 4，读 2） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `MapState.LastBlinkTimeUnmodified` | `RoomLogic.lua:338`，初值 `0` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
 | `SessionMapState.OriginMarkers` | `RoomLogic.lua:362`，初值 `{}` | 33（写 10，读 23） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
-| `SessionMapState.TorchOrbitIds` | `RoomLogic.lua:375`，初值 `{}` | 15（写 6，读 9） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `SessionMapState.LobLock` | `RoomLogic.lua:377`，初值 `{}` | 5（写 3，读 2） | 该英雄的武器锁层（加/去时按“空则解锁”判断） |
+| `SessionMapState.TorchOrbitIds` | `RoomLogic.lua:375`，初值 `{}` | 15（写 6，读 9） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.LobLock` | `RoomLogic.lua:377`，初值 `{}` | 5（写 3，读 2） | 该英雄的武器锁层 |
 | `SessionMapState.SpecialLock` | `RoomLogic.lua:378`，初值 `{}` | 7（写 4，读 3） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
-| `SessionMapState.BlinkLock` | `RoomLogic.lua:379`，初值 `{}` | 5（写 3，读 2） | 该英雄的武器锁层（加/去时按“空则解锁”判断） |
-| `SessionMapState.CastLock` | `RoomLogic.lua:380`，初值 `{}` | 5（写 3，读 2） | 该英雄的武器锁层（加/去时按“空则解锁”判断） |
-| `SessionMapState.SuitLock` | `RoomLogic.lua:381`，初值 `{}` | 5（写 3，读 2） | 该英雄的武器锁层（加/去时按“空则解锁”判断） |
+| `SessionMapState.BlinkLock` | `RoomLogic.lua:379`，初值 `{}` | 5（写 3，读 2） | 该英雄的武器锁层 |
+| `SessionMapState.CastLock` | `RoomLogic.lua:380`，初值 `{}` | 5（写 3，读 2） | 该英雄的武器锁层 |
+| `SessionMapState.SuitLock` | `RoomLogic.lua:381`，初值 `{}` | 5（写 3，读 2） | 该英雄的武器锁层 |
 | `SessionMapState.ChargeStageManaSpend` | `RoomLogic.lua:382`，初值 `{}` | 8（写 5，读 3） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
-| `SessionMapState.TimedBuff` | `RoomLogic.lua:387`，初值 `0` | 7（写 3，读 4） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.TimedBuffStartTimes` | `RoomLogic.lua:388`，初值 `{}` | —（读源码补入） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.SpellMultiuseCount` | `RoomLogic.lua:391`，初值 `0` | 8（写 4，读 4） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
+| `SessionMapState.TimedBuff` | `RoomLogic.lua:387`，初值 `0` | 7（写 3，读 4） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.TimedBuffStartTimes` | `RoomLogic.lua:388`，初值 `{}` | 5（写 3，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.SpellMultiuseCount` | `RoomLogic.lua:391`，初值 `0` | 8（写 4，读 4） | 该英雄的一次性状态、计数或进行中标志 |
 | `SessionMapState.BlockWeaponFailedToFire` | `RoomLogic.lua:411`，初值 `{}` | 10（写 9，读 1） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
 | `SessionMapState.DifferentOmegaVolleys` | `RoomLogic.lua:419`，初值 `{}` | 24（写 9，读 15） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
 | `SessionMapState.DifferentOmegaProjectileIds` | `RoomLogic.lua:420`，初值 `{}` | 28（写 16，读 12） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
@@ -489,64 +509,92 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 | `SessionMapState.HitSimSlowOverride` | `RoomLogic.lua:428`，初值 `{}` | 7（写 3，读 4） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
 | `SessionMapState.SprintBonusVolleys` | `RoomLogic.lua:434`，初值 `{}` | 16（写 10，读 6） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
 | `SessionMapState.BlockStagedCharge` | `RoomLogic.lua:438`，初值 `{}` | 10（写 8，读 2） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
-| `SessionMapState.AutoMagnetizeIds` | `RoomLogic.lua:441`，初值 `{}` | 7（写 3，读 4） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
+| `SessionMapState.AutoMagnetizeIds` | `RoomLogic.lua:441`，初值 `{}` | 7（写 3，读 4） | 按 id 作键，但由该英雄的函数整表遍历或清空 |
 | `SessionMapState.DarkSide` | `RoomLogic.lua:445`，初值 `{}` | 5（写 3，读 2） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
 | `SessionMapState.MapSpeedMultiplier` | `RoomLogic.lua:451`，初值 `1` | 23（写 11，读 12） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
-| `SessionMapState.TempArmorPresentation` | `RoomLogic.lua:457`，初值 `{}` | 6（写 3，读 3） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `SessionMapState.TempArmorPresentationOut` | `RoomLogic.lua:458`，初值 `{}` | 5（写 4，读 1） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `SessionMapState.SprintActive` | `WeaponLogic.lua:101`，初值 `nil` | 22（写 5，读 17） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.SprintStartTime` | `WeaponLogic.lua:104`，初值 `nil` | 7（写 1，读 6） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.SprintStartEventsFired` | `WeaponLogic.lua:103`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.SprintSoundId` | `PowersLogic.lua:1884`，初值 `nil` | 8（写 3，读 5） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `SessionMapState.SprintWeaponSoundId` | `WeaponLogic.lua:107`，初值 `nil` | 8（写 3，读 5） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `SessionMapState.SprintBonusCharge` | `MetaUpgradeLogic.lua:691`，初值 `nil` | 8（写 4，读 4） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.WaitUntilAutoSprintInput` | `WeaponLogic.lua:207`，初值 `nil` | 9（写 3，读 6） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.EndAutoSprintThread` | `WeaponLogic.lua:163`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.TargetedEnemies` | `WeaponLogic.lua:2563`，初值 `nil` | 26（写 6，读 20） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.BlockSpellCharge` | `SpellLogic.lua:770`，初值 `nil` | 19（写 17，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.DrinkCritCharges` | `PowersLogic.lua:2103`，初值 `nil` | 14（写 4，读 10） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.DaggerCritTicks` | `PowersLogic.lua:4162`，初值 `nil` | 12（写 2，读 10） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `SessionMapState.SpellWorldReadyFx` | `SpellLogic.lua:586`，初值 `nil` | 12（写 6，读 6） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `SessionMapState.LaserSpellDown` | `SpellLogic.lua:1868`，初值 `nil` | 11（写 3，读 8） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.LaserHitTargets` | `SpellLogic.lua:1831`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.SuitCost` | `WeaponLogic.lua:2567`，初值 `nil` | 10（写 4，读 6） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.SuitBlockGraphic` | `WeaponLogic.lua:2496`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.CancelSuitExBlinkForce` | `WeaponLogic.lua:297`，初值 `nil` | 4（写 3，读 1） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.ExistingMissileTargetId` | `WeaponLogic.lua:2404`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.SupaySoundId` | `PowersLogic.lua:6616`，初值 `nil` | 10（写 4，读 6） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `SessionMapState.EmpoweredEx` | `WeaponLogic.lua:1860`，初值 `nil` | 8（写 2，读 6） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.TorchExSpecial` | `WeaponLogic.lua:1909`，初值 `nil` | 5（写 3，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.TorchPrimaryCacheDirty` | `TraitLogic.lua:604`，初值 `nil` | 6（写 5，读 1） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.TorchSpecialCacheDirty` | `TraitLogic.lua:603`，初值 `nil` | 4（写 3，读 1） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.CauseOfDeathOverride` | `KeepsakeLogic.lua:465`，初值 `nil` | 7（写 2，读 5） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.BlockDeathCauseOfDeath` | `CombatLogic.lua:2321`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.BlockDeathCauseOfDeathDisplay` | `CombatLogic.lua:2322`，初值 `nil` | 5（写 4，读 1） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.LastHeroDamage` | `SpellLogic.lua:2411`，初值 `nil` | 7（写 1，读 6） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
+| `SessionMapState.TempArmorPresentation` | `RoomLogic.lua:457`，初值 `{}` | 6（写 3，读 3） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.TempArmorPresentationOut` | `RoomLogic.lua:458`，初值 `{}` | 5（写 4，读 1） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.SprintActive` | `WeaponLogic.lua:101`，初值 `nil` | 22（写 5，读 17） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.SprintStartTime` | `WeaponLogic.lua:104`，初值 `nil` | 7（写 1，读 6） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.SprintStartEventsFired` | `WeaponLogic.lua:103`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.SprintSoundId` | `PowersLogic.lua:1884`，初值 `nil` | 8（写 3，读 5） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.SprintWeaponSoundId` | `WeaponLogic.lua:107`，初值 `nil` | 8（写 3，读 5） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.SprintBonusCharge` | `MetaUpgradeLogic.lua:691`，初值 `nil` | 8（写 4，读 4） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.WaitUntilAutoSprintInput` | `WeaponLogic.lua:207`，初值 `nil` | 9（写 3，读 6） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.EndAutoSprintThread` | `WeaponLogic.lua:163`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.TargetedEnemies` | `WeaponLogic.lua:2563`，初值 `nil` | 26（写 6，读 20） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.BlockSpellCharge` | `SpellLogic.lua:770`，初值 `nil` | 19（写 17，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.DrinkCritCharges` | `PowersLogic.lua:2103`，初值 `nil` | 14（写 4，读 10） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.DaggerCritTicks` | `PowersLogic.lua:4162`，初值 `nil` | 12（写 2，读 10） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.SpellWorldReadyFx` | `SpellLogic.lua:586`，初值 `nil` | 12（写 6，读 6） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.LaserSpellDown` | `SpellLogic.lua:1868`，初值 `nil` | 11（写 3，读 8） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.LaserHitTargets` | `SpellLogic.lua:1831`，初值 `nil` | 4（写 2，读 2） | 按 id 作键，但由该英雄的函数整表遍历或清空 |
+| `SessionMapState.SuitCost` | `WeaponLogic.lua:2567`，初值 `nil` | 10（写 4，读 6） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.SuitBlockGraphic` | `WeaponLogic.lua:2496`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.CancelSuitExBlinkForce` | `WeaponLogic.lua:297`，初值 `nil` | 4（写 3，读 1） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.ExistingMissileTargetId` | `WeaponLogic.lua:2404`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.SupaySoundId` | `PowersLogic.lua:6616`，初值 `nil` | 10（写 4，读 6） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.EmpoweredEx` | `WeaponLogic.lua:1860`，初值 `nil` | 8（写 2，读 6） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.TorchExSpecial` | `WeaponLogic.lua:1909`，初值 `nil` | 5（写 3，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.TorchPrimaryCacheDirty` | `TraitLogic.lua:604`，初值 `nil` | 6（写 5，读 1） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.TorchSpecialCacheDirty` | `TraitLogic.lua:603`，初值 `nil` | 4（写 3，读 1） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.CauseOfDeathOverride` | `KeepsakeLogic.lua:465`，初值 `nil` | 7（写 2，读 5） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.BlockDeathCauseOfDeath` | `CombatLogic.lua:2321`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.BlockDeathCauseOfDeathDisplay` | `CombatLogic.lua:2322`，初值 `nil` | 5（写 4，读 1） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.LastHeroDamage` | `SpellLogic.lua:2411`，初值 `nil` | 7（写 1，读 6） | 该英雄的一次性状态、计数或进行中标志 |
 | `SessionMapState.LastSpeedChange` | `PowersLogic.lua:1098`，初值 `nil` | 7（写 2，读 5） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
-| `SessionMapState.MagnetismMultiplier` | `WeaponLogic.lua:1648`，初值 `nil` | 7（写 2，读 5） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.SpellInProgress` | `SpellLogic.lua:1786`，初值 `nil` | 7（写 4，读 3） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.SpellUsed` | `SpellLogic.lua:389`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
+| `SessionMapState.MagnetismMultiplier` | `WeaponLogic.lua:1648`，初值 `nil` | 7（写 2，读 5） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.SpellInProgress` | `SpellLogic.lua:1786`，初值 `nil` | 7（写 4，读 3） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.SpellUsed` | `SpellLogic.lua:389`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
 | `SessionMapState.InsideCastSpeedPropertyChanges` | `PowersLogic.lua:514`，初值 `nil` | 6（写 1，读 5） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
-| `SessionMapState.LastCastProjectileId` | `MetaUpgradeLogic.lua:313`，初值 `nil` | 6（写 1，读 5） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `SessionMapState.LastCastProjectileVolley` | `MetaUpgradeLogic.lua:314`，初值 `nil` | 4（写 1，读 3） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `SessionMapState.LastHestiaProjectileId` | `PowersLogic.lua:1660`，初值 `nil` | 4（写 1，读 3） | 挂在该英雄单位上的弹体、障碍物、音效或特效句柄，以及它的上限队列 |
-| `SessionMapState.DeactivatePerfectDamageBonus` | `PowersLogic.lua:5228`，初值 `nil` | 5（写 3，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.LowHealthPresentation` | `EventPresentation.lua:452`，初值 `nil` | 5（写 2，读 3） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.ValidEffects` | `SpellLogic.lua:667`，初值 `nil` | 5（写 2，读 3） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.ActiveSkullImpulse` | `PowersLogic.lua:5287`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.ThrowWeaponDeferred` | `WeaponLogic.lua:1614`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.CumulativeManaRegen` | `PowersLogic.lua:6695`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.NextPerfectChargeTimeStart` | `WeaponLogic.lua:1813`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.NextPerfectChargeTimeEnd` | `WeaponLogic.lua:1814`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.OlympianBoonCountBoost` | `PowersLogic.lua:3133`，初值 `nil` | 4（写 1，读 3） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.PoseidonRegeneration` | `SpellLogic.lua:473`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.PoseidonSprintSpent` | `PowersLogic.lua:1897`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
-| `SessionMapState.ShivaMaxStackPresentation` | `EffectLogic.lua:1232`，初值 `nil` | 4（写 3，读 1） | 该英雄的一次性状态、计数或进行中标志（只在处理该英雄事件的原版函数里读写） |
+| `SessionMapState.LastCastProjectileId` | `MetaUpgradeLogic.lua:313`，初值 `nil` | 6（写 1，读 5） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.LastCastProjectileVolley` | `MetaUpgradeLogic.lua:314`，初值 `nil` | 4（写 1，读 3） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.LastHestiaProjectileId` | `PowersLogic.lua:1660`，初值 `nil` | 4（写 1，读 3） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.DeactivatePerfectDamageBonus` | `PowersLogic.lua:5228`，初值 `nil` | 5（写 3，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.LowHealthPresentation` | `EventPresentation.lua:452`，初值 `nil` | 5（写 2，读 3） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.ValidEffects` | `SpellLogic.lua:667`，初值 `nil` | 5（写 2，读 3） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.ActiveSkullImpulse` | `PowersLogic.lua:5287`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.ThrowWeaponDeferred` | `WeaponLogic.lua:1614`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.CumulativeManaRegen` | `PowersLogic.lua:6695`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.NextPerfectChargeTimeStart` | `WeaponLogic.lua:1813`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.NextPerfectChargeTimeEnd` | `WeaponLogic.lua:1814`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.OlympianBoonCountBoost` | `PowersLogic.lua:3133`，初值 `nil` | 4（写 1，读 3） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.PoseidonRegeneration` | `SpellLogic.lua:473`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.PoseidonSprintSpent` | `PowersLogic.lua:1897`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.ShivaMaxStackPresentation` | `EffectLogic.lua:1232`，初值 `nil` | 4（写 3，读 1） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.ReverseBurn` | `SpellLogic.lua:2471`，初值 `nil` | 4（写 2，读 2） | 该英雄海克斯的反向灼烧；读点 `HandleBurnTicks` 在施加者的灼烧任务里（§11.12 实机核实） |
+| `SessionMapState.DrinkCritVolleys` | `RoomLogic.lua:422`，初值 `{}` | 18（写 8，读 10） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
+| `SessionMapState.LeapCritVolleys` | `RoomLogic.lua:431`，初值 `{}` | 18（写 8，读 10） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
+| `SessionMapState.DrinkCritProjectileIds` | `RoomLogic.lua:423`，初值 `{}` | 11（写 5，读 6） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
+| `SessionMapState.LeapCritProjectileIds` | `RoomLogic.lua:432`，初值 `{}` | 11（写 5，读 6） | 按武器名记的该英雄武器状态；两席同武器时共用一格会互相覆盖 |
+| `SessionMapState.ManaDropId` | `PowersLogic.lua:1957`，初值 `nil` | 17（写 6，读 11） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.DrinkDropId` | `PowersLogic.lua:2058`，初值 `nil` | 17（写 6，读 11） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.QueuedEnemies` | `WeaponLogic.lua:2382`，初值 `nil` | 13（写 5，读 8） | 按 id 作键，但由该英雄的函数整表遍历或清空 |
+| `SessionMapState.ManaIndicatorCustomColor` | `WeaponLogic.lua:2531`，初值 `nil` | 12（写 5，读 7） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.ManaIndicatorCustomHSV` | `WeaponLogic.lua:2532`，初值 `nil` | 12（写 5，读 7） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.LastExMove` | `PowersLogic.lua:5828`，初值 `nil` | 12（写 5，读 7） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.CurrentExProjectile` | `PowersLogic.lua:5360`，初值 `nil` | 12（写 3，读 9） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.ReadiedMassiveAttacks` | `RoomLogic.lua:389`，初值 `{}` | 9（写 3，读 6） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.ArmCast` | `MetaUpgradeLogic.lua:322`，初值 `nil` | 9（写 3，读 6） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.SpellHealWindow` | `RoomLogic.lua:413`，初值 `0` | 9（写 5，读 4） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.CurrentExAttachedProjectiles` | `PowersLogic.lua:5362`，初值 `nil` | 7（写 4，读 3） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.ThrowWeaponCharged` | `WeaponLogic.lua:1559`，初值 `nil` | 6（写 2，读 4） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.LifeOnKillRecord` | `RoomLogic.lua:414`，初值 `{}` | 6（写 2，读 4） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.ConsecutiveMissileHits` | `RoomLogic.lua:429`，初值 `{}` | 5（写 3，读 2） | 按 id 作键，但由该英雄的函数整表遍历或清空 |
+| `SessionMapState.ConsecutiveMoonBeamHits` | `RoomLogic.lua:430`，初值 `{}` | 5（写 3，读 2） | 按 id 作键，但由该英雄的函数整表遍历或清空 |
+| `SessionMapState.InvalidRepeatCastIds` | `PowersLogic.lua:4397`，初值 `nil` | 5（写 3，读 2） | 按 id 作键，但由该英雄的函数整表遍历或清空 |
+| `SessionMapState.SuitChargedAttackIds` | `RoomLogic.lua:421`，初值 `{}` | 5（写 3，读 2） | 按 id 作键，但由该英雄的函数整表遍历或清空 |
+| `SessionMapState.OverrideProjectileStartColor` | `SpellLogic.lua:1819`，初值 `nil` | 4（写 2，读 2） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.OverrideProjectileColorName` | `SpellLogic.lua:1821`，初值 `nil` | 4（写 2，读 2） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.OverrideProjectileColor` | `SpellLogic.lua:1820`，初值 `nil` | 4（写 2，读 2） | 挂在该英雄单位上的弹体、障碍物、指示器、音效或特效句柄 |
+| `SessionMapState.CastAttachTriggered` | `MetaUpgradeLogic.lua:315`，初值 `nil` | 4（写 3，读 1） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.BulletCount` | `RoomLogic.lua:463`，初值 `1` | 4（写 3，读 1） | 该英雄的一次性状态、计数或进行中标志 |
+| `SessionMapState.NextPoseidonManaActiveTime` | `PowersLogic.lua:1813`，初值 `nil` | 4（写 2，读 2） | 该英雄的一次性状态、计数或进行中标志 |
 | `SessionState.PropertyChangeList` | `RoomLogic.lua:119`，初值 `{ WeaponChanges = {}, ProjectileChanges = {}, EffectChanges = {} }` | 33（写 3，读 30） | 施加在 `CurrentRun.Hero` 单位上的属性变化或标志，撤销时按它还原 |
 
-### 11.4 世界与待定
+### 11.4 世界与待定（`tools/research/seat_world.tsv`）
 
-| 字段 | 原版出处（首个写入） | 使用（写/读） | 分类 | 理由 |
+| 项 | 原版出处 | 使用（写/读） | 分类 | 理由 |
 | --- | --- | --- | --- | --- |
 | `CurrentRun.CurrentRoom.Encounter.BossKillPresentation` | `CombatPresentation.lua:2637` | 41（写 20，读 21） | 世界 | 守卫击杀演出的遭遇状态 |
 | `CurrentRun.CurrentRoom.ChallengeEncounter.InProgress` | `CombatLogic.lua:1787（只读）` | 8（写 0，读 8） | 世界 | 遭遇数据，只读 |
@@ -586,24 +634,67 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 | `SessionState.EarlyDetonationProjectileIds` | `CombatLogic.lua:3726` | 5（写 3，读 2） | 世界 | 按弹体 id 记 |
 | `SessionState.FreeSeekProjectileIds` | `RoomLogic.lua:117` | 5（写 3，读 2） | 世界 | 按弹体 id 记 |
 | `SessionState.BlinkChargeDuration` | `HubPresentation.lua:3254` | 4（写 2，读 2） | 世界 | 营地固定冲刺演出（C 类剧情） |
-| `SessionMapState.ReverseBurn` | `SpellLogic.lua:2471` | 4（写 2，读 2） | 待定 | 海克斯状态，但读点 `HandleBurnTicks` 在敌人灼烧效果的任务里：随席要求该任务带施加者的上下文，须实机核实 |
-| `Randoms`（RandomLogic.lua:38 文件级 local） | `RandomLogic.lua:54 RandomInit` | 6（写 1） | 世界 | 世界随机序列；每席的独立随机已有私有随机流（D001/D025，§9.3） |
+| `Randoms（文件级 local）` | `RandomLogic.lua:54 RandomInit` | 6（写 1） | 世界 | 世界随机序列（RandomLogic.lua:38）；每席的独立随机已有私有随机流（D001/D025） |
+| `PolyphemusBoulderManager（线程名）` | `EncounterLogic.lua:1495:OnAllEnemiesDead` | 2 | 世界 | 遭遇的落石管理线程（RoomLogic.lua:5460），遭遇结束时由 OnAllEnemiesDead 设置 |
+| `SessionMapState.MarkImages` | `CombatLogic.lua:3361` | 22（写 9，读 13） | 世界 | 按敌人 id 记的标记图像，敌人清理时移除 |
+| `SessionMapState.ElapsedTimeMultiplierIgnores` | `CombatLogic.lua:4621` | 22（写 19，读 3） | 世界 | 调度器按线程名查的表；随席线程名经元表映射回基名（§11.8） |
+| `MapState.AggroedUnits` | `CombatLogic.lua:4060` | 20（写 4，读 16） | 世界 | 按敌人 id 记 |
+| `SessionMapState.LockCameraMotion` | `CombatPresentation.lua:1624` | 16（写 3，读 13） | 世界 | 镜头锁（D 类镜头，归 P5） |
+| `SessionMapState.AmmoVolleys` | `PowersLogic.lua:4538` | 15（写 5，读 10） | 世界 | 按齐射 id 记 |
+| `SessionMapState.WeaponsDisabled` | `UILogic.lua:569` | 15（写 1，读 14） | 世界 | 界面打开时整体禁用武器（UILogic DisableWeapons） |
+| `SessionMapState.SkipEncounterIds` | `EventPresentation.lua:3239` | 13（写 2，读 11） | 世界 | 跳过遭遇的演出物件 |
+| `SessionMapState.DestroyRequests` | `CombatLogic.lua:3314` | 12（写 8，读 4） | 世界 | 待销毁物件 id 队列 |
+| `SessionMapState.HandlingDeath` | `DeathLoopLogic.lua:51` | 11（写 2，读 9） | 世界 | 原版死亡流程进行中（KillHero，C 类；每席倒地由 down.lua 处理） |
+| `CurrentRun.ActiveBounty` | `RunLogic.lua:457` | 36（写 1，读 35） | 世界 | 本局悬赏（C 类） |
+| `CurrentRun.Cleared` | `DeathLoopLogic.lua:231` | 30（写 4，读 26） | 世界 | 本局通关（C 类） |
+| `CurrentRun.BountyCleared` | `BountyPresentation.lua:147` | 10（写 2，读 8） | 世界 | 悬赏通关（C 类） |
+| `CurrentRun.PlayedTrueEnding` | `PresentationBiomeI.lua:2465` | 5（写 2，读 3） | 世界 | 真结局（C 类剧情） |
+| `MapState.WeaponKits` | `WeaponShopLogic.lua:979` | 10（写 2，读 8） | 世界 | 营地武器台物件 |
+| `SessionMapState.FirstHitRecord` | `CombatLogic.lua:3182` | 9（写 5，读 4） | 世界 | 按齐射/弹体 id 记 |
+| `SessionMapState.CastAttachedProjectiles` | `MetaUpgradeLogic.lua:312` | 9（写 3，读 6） | 世界 | 按弹体 id 记 |
+| `SessionMapState.OccupiedSpawnPoints` | `PowersLogic.lua:1958` | 9（写 5，读 4） | 世界 | 被掉落物占用的刷新点（世界） |
+| `CurrentRun.CurrentRoom.Encounter.InProgress` | `CombatLogic.lua:1777（只读）` | 8（写 0，读 8） | 世界 | 遭遇是否进行中 |
+| `SessionMapState.InfiniteDeathDefiance` | `PresentationBiomeI.lua:876` | 8（写 1，读 7） | 世界 | 守卫阶段给所有英雄的无限抵死（PresentationBiomeI.lua:876） |
+| `SessionMapState.ManaUrnIds` | `PowersLogic.lua:5066` | 8（写 2，读 6） | 世界 | 按召唤物 id 记 |
+| `CurrentRun.DamageTakenFromRecord` | `CombatLogic.lua:1820` | 7（写 3，读 4） | 世界 | 本局统计（结算画面，C/D）；每席统计归 perseat |
+| `MapState.TauntTargetIds` | `CombatLogic.lua:2856` | 7（写 4，读 3） | 世界 | 按敌人 id 记 |
+| `CurrentRun.ResourcesGained` | `ResourceLogic.lua:28` | 7（写 2，读 5） | 世界 | 本局资源统计；每席资源归 perseat（D058） |
+| `CurrentRun.CurrentRoom.SpentRerolls` | `InteractLogic.lua:1330` | 7（写 2，读 5） | 世界 | 本房重掷花费；每席资源归 perseat（D058） |
+| `CurrentRun.BlockedKeepsakes` | `KeepsakeLogic.lua:1207` | 7（写 4，读 3） | 世界 | 档案信物（C 类）；访客局外成长归 perseat |
+| `SessionMapState.ExSwordRecord` | `PowersLogic.lua:2343` | 7（写 4，读 3） | 世界 | 按敌人 id 记 |
+| `CurrentRun.CurrentRoom.TempHealth` | `CombatLogic.lua:1397` | 6（写 1，读 5） | 世界 | lead 决定：暂按世界；脚本里找不到授予点 |
+| `SessionMapState.PresentationQueue` | `CombatLogic.lua:1536` | 6（写 4，读 2） | 世界 | 每帧演出队列 |
+| `MapState.GroupHealthWaiters` | `EnemyAILogic.lua:5623` | 6（写 3，读 3） | 世界 | 按敌人 id 记 |
+| `MapState.ProjectileSounds` | `CombatLogic.lua:3703` | 6（写 3，读 3） | 世界 | 按弹体 id 记 |
+| `CurrentRun.CurrentRoom.SpawnThreads` | `DeathLoopLogic.lua:13` | 6（写 4，读 2） | 世界 | 遭遇刷怪线程名 |
+| `CurrentRun.SpecialInteractRecord` | `GiftLogic.lua:145` | 6（写 2，读 4） | 世界 | 本局互动统计（C 类） |
+| `CurrentRun.CurrentRoom.Encounter.RewardsToRestore` | `GiftLogic.lua:40` | 6（写 3，读 3） | 世界 | 遭遇数据 |
+| `SessionState.PoseidonExCastTarget` | `PowersLogic.lua:6173` | 6（写 3，读 3） | 世界 | 按弹体 id 记 |
+| `CurrentRun.CurrentRoom.Encounter.ActiveEnemyCap` | `PowersLogic.lua:1158` | 6（写 2，读 4） | 世界 | 遭遇数据 |
+| `SessionMapState.TimeSlowSoundId` | `SpellLogic.lua:1244` | 5（写 1，读 4） | 世界 | 世界时停的循环音效（与 TimeSlowActive 同属世界） |
+| `MapState.OilPuddleIds` | `EnemyAILogic.lua:6506` | 5（写 2，读 3） | 世界 | 地图油池物件 |
+| `CurrentRun.CurrentRoom.Encounter.EncounterType` | `EventPresentation.lua:3706（只读）` | 5（写 0，读 5） | 世界 | 遭遇数据 |
+| `CurrentRun.CurrentRoom.Encounter.GroupHealth` | `CombatLogic.lua:1583（只读）` | 4（写 0，读 4） | 世界 | 遭遇数据 |
+| `SessionMapState.ActiveGiftableUseTarget` | `UILogic.lua:232` | 4（写 2，读 2） | 世界 | 当前可送礼的使用目标（界面/交互，B/D 类，归 P5） |
+| `CurrentRun.WeaponsFiredRecord` | `CombatLogic.lua:3196` | 4（写 2，读 2） | 世界 | 本局统计（C 类） |
+| `CurrentRun.CurrentRoom.BiomeStartRoom` | `EncounterLogic.lua:428（只读）` | 4（写 0，读 4） | 世界 | 房间数据 |
+| `CurrentRun.PoseidonDoubleRewardCount` | `EventPresentation.lua:3198` | 4（写 2，读 2） | 世界 | 本局统计 |
+| `CurrentRun.HealthRecord` | `HealthLogic.lua:77` | 4（写 2，读 2） | 世界 | 本局统计 |
+| `CurrentRun.ActualHealthRecord` | `HealthLogic.lua:78` | 4（写 2，读 2） | 世界 | 本局统计 |
+| `SessionMapState.SprintBonusProjectiles` | `MetaUpgradeLogic.lua:677` | 4（写 4，读 0） | 世界 | 按弹体 id 记 |
+| `CurrentRun.CurrentRoom.HighValueBreakableIds` | `RoomLogic.lua:2552` | 4（写 2，读 2） | 世界 | 房间可破坏物 |
+| `CurrentRun.CurrentRoom.Encounter.HoldKillPresentationForUnitDeaths` | `PresentationBiomeH.lua:6（只读）` | 4（写 0，读 4） | 世界 | 遭遇数据 |
+| `SessionMapState.FiredChillKill` | `RoomLogic.lua:415` | 4（写 2，读 2） | 世界 | 按敌人 id 记 |
+| `MapState.EquippedWeapons` | `CombatLogic.lua:2417` | 62（写 18，读 44） | 待定 | 原版只在给原版单位装备武器时填（EquipPlayerWeapon，UpgradeLogic.lua:815）；访客席的武器由原生装备（P2），随席需要每席武器装备（D058-4）。两席现在拿同一把法杖，共用这张表结果正确 |
 
-表外的待定项与已知边界：
-
-| 项 | 原版位置 | 分类 | 理由 |
-| --- | --- | --- | --- |
-| `Encounter.PlayerTookDamage`、`ChallengeEncounter.PlayerTookDamage` | `CombatLogic.lua:1778/1788` 写，`RewardLogic.lua:463`、`EncounterLogic.lua:1500`、`EventLogic.lua:511/531` 读 | 待定 | “本遭遇无伤”奖励与挑战是按队还是按席：产品决定。现在任一席受伤都记在共享的遭遇上 |
-| `CurrentRun.CurrentRoom.TempHealth` | `CombatLogic.lua:1397` 减，`RoomLogic.lua:4163` 结算 | 待定 | 写入来自数据，脚本里找不到授予点；没有证据确定它属于哪一席 |
-| 命名线程 `ManaRegenStartup`、`ManaRegenInterval`、`SpeedModifierFalloff` | `ManaLogic.lua:307-357`、`CombatLogic.lua:147` | 待定 | 不是字段，是调度器的线程名（`SetThreadWait`、`HasThread`、`killTaggedThreads`）。两席同时回魔时后启动的一席会因同名线程已在而返回（§9.8）。要每席一套名字，需要在这几个调度函数上按席加前缀，属于另一种机制 |
-| 跨房携带 | `CarryOverBloodDropBonus` 读 `prevRoom.BloodDropCount`（`PowersLogic.lua:910`），`LeaveRoom` 把 `SessionMapState.TimedBuffStartTimes` 抄到下一房（`RoomLogic.lua:4308`） | 边界 | 字段本身随席；但读上一房、写下一房的这一步在代表席位的上下文里运行一次（`LeaveRoom` 是 C 守卫），其他席的这两项不跨房 |
-| 遭遇开始的每英雄部分 | `StartEncounterEffects`（`RoomLogic.lua:2799/2834`：重置 `SpellUsed`、设置 `BossShieldTriggers`） | 边界 | 字段随席；该函数只以代表席位运行一次，其他席不在遭遇开始时重置/设置。归每英雄的遭遇钩子（后续阶段） |
+第一段表外的待定项，第二段已按 lead 决定处理：`PlayerTookDamage` 随席（§11.10），命名线程随席（§11.8），跨房携带与遭遇开始的每英雄部分对每席各执行一次（§11.9），`ReverseBurn` 随席并实机核实（§11.12），`CurrentRoom.TempHealth` 按世界（lead 第 5 项：脚本里找不到授予点，暂按世界）。
 
 ### 11.5 读回
 
 - `h2t.ps1 seatctx fields [seat] [key ...]`、`trio seatctx fields ...`：每席一行，列出点名的字段，不点名时列出不在原版初值的字段；末行是状态行。
-- 状态行（`seatctx status`、`status.txt`）：`seatFields fields=130 owner=<世界当前属于哪一席> swaps=<换的次数> adopt=<收养> reset=<换入时按新容器给初值的次数> entry=<文件级 local 的函数入口> locals=ok|missing:<名字>`。`locals=missing` 表示原版函数里找不到该上值（脚本改版），此时该项不换。
+- 状态行（`seatctx status`、`status.txt`）：`seatFields fields=180 tags=28 owner=<世界当前属于哪一席> swaps=<换的次数> adopt=<收养> reset=<换入时按新容器给初值的次数> entry=<文件级 local 的函数入口> seatTags=<按席改名的调度调用> locals=ok|missing:<名字>`；`seatContextCounters` 里另有 `encounterStartSeat`、`heroEventSeat`（§11.9、§11.10）。`locals=missing` 表示原版函数里找不到该上值（脚本改版），此时该项不换。
 - `trio hurt <席> <n> [<席> <n> ...]`：同一服务器步内依次原版 `Damage`，每次回读 `before/after/frame`，最后回读各席 `recent=`（`recentHeroDamage`）。
+- 测试包（D029）：`trio mana <席> <差> [...]`（该席上下文里原版 `ManaDelta`，同一步）、`trio burn <席> <层> [...] | burn read`（第 n 对在第 n 个必杀敌人上、该席上下文里原版 `ApplyBurn`；读回各敌人 `BurnEffect` 层数）、`trio seatfield <席> <字段> <true|false|nil|数>`（在该席上下文里写一个随席字段，前态用）。
 
 ### 11.6 离线验收
 
@@ -621,6 +712,15 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 | 关闭 | `seatctx off` 后世界回到原版单位那一席的值、不再换；再 `on` 时另一席的值还在 |
 | 原版地表诅咒 | 两席各在自己上下文里启动原版 `SurfaceHealthPenalty`：每跳各自累计 1、2，伤害 2、3（共享时为 2/3 与 4/5） |
 | 热更 | 重装钩子 5 次仍一层，存的值不丢 |
+| 原版回魔（§11.8） | 两席在各自上下文里花魔，原版 `ManaRegen` 同时跑：两席各 +6（2.05 s）；对照组（线程名不分席）席 2 +0 |
+| 线程名规则 | 列出的名字、持有特质的 `<特质>`/`<特质>HUD`/`<特质>Final` 随席；世界名不变；`ElapsedTimeMultiplierIgnores` 带后缀的名字读到基名的项 |
+| 受伤标志（§11.10） | 原版 `DamageHero` 只给受伤那席记 `Encounter`/`ChallengeEncounter.PlayerTookDamage` |
+| 上一房（§11.9） | 两席各在原版 `CarryOverBloodDropBonus` 里读到自己上一房的 `BloodDropCount`（3 与 7），并各自清零 |
+| 换房携带 | `LeaveRoom` 前其他席的 `TimedBuffStartTimes` 进入它自己的下一房值 |
+| 遭遇开始 | 原版 `StartEncounterEffects` 一次，另一席在自己上下文里跑每英雄部分：两席 `HitShields`、`SpellUsed` 都重置，席 2 的特质 `OnEncounterStartFunction` 只为席 2 运行一次 |
+| 遭遇结束（§11.9） | 原版 `EndEncounterEffects` 一次（席 1），席 2 的每英雄部分在它上下文里：两席各自的“按遭遇计次”特质用完被移除；只有持有海克斯闪避增益的席 2 被撤回闪避；两席 `ExCastCount` 归零；`encounterEndSeat=1` |
+| 漂移检测（§11.13） | `--check` 对 20 个依据函数逐个比对摘要，全部一致；复制的原版脚本里给 `EndEncounterEffects` 加一行，`--drift` 报出该函数并退出 1 |
+| 遭遇给英雄的授予（§11.10） | 原版 `AddTraitToHeroSource SurfacePenalty` 在席 1 的任务里运行一次：两席都持有诅咒、各自累计；`AwardContractTrait`：两席都得契约 |
 | 不变量 | `leak/foreignWrite/openAtRefresh/caught/error` 全 0 |
 
 ### 11.7 实机读回（trio，`tools/seatctx/p4-live.ps1`）
@@ -647,3 +747,97 @@ grep -rnE "CurrentRun\.Hero|run\.Hero" src --include=*.lua | grep -v "^src/hack/
 | run3 `p4-20261202-053702` | 数据全部符合（S：3/3、HP 23/23） | 期望值一行 PowerShell 逗号优先级错误，脚本中止 |
 | run4 `p4-20261202-054257` | 游戏读回全部通过 | 末尾读 `status.txt` 的钩子行恰逢写入、读到空行；改为重试 |
 | run5 `p4-20261202-054603` | **全部通过**（exit 0） | — |
+
+### 11.8 线程名随席（lead 第二段第 2 项）
+
+根源（第 2 类）：原版调度器用一个线程名（tag）标识“那个英雄”的线程，全世界只有一个名字空间。两席同时回魔时，后一席的 `ManaRegen` 看到 `ManaRegenStartup` 已有线程就返回（`ManaLogic.lua:307`），只有一席回魔（§9.8）。
+
+机制：`seatContext` 经注册表挂调度器的七个取线程名的函数——`wait`、`waitUnmodified`、`SetElapsedTimeMultiplier`（第 2 个参数），`SetThreadWait`、`HasThread`、`killTaggedThreads`、`hurryUpWaitingThreads`（第 1 个参数）。正在运行的是席位英雄、且名字是英雄线程名时，名字加上 `@seat<n>`。所以同一席的等待、查询、终止互相对得上，两席互不干扰；世界线程（敌人 AI、遭遇、房间线程）名字不变。
+
+英雄线程名：
+- `Fields.TAGS`（扫描得到的 29 个候选里 28 个；`PolyphemusBoulderManager` 是遭遇线程，归世界）：
+
+| 线程名 | 使用 | 首个使用 |
+| --- | --- | --- |
+| `EncounterInvulnerabilityFalloff` | 11 | `EffectLogic.lua:62` EncounterInvulnerableFalloffWarning |
+| `PoseidonRegeneration` | 9 | `SpellLogic.lua:486` PotionPoseidonDrops |
+| `RepeatCastThread` | 7 | `PowersLogic.lua:4239` DropOriginMarker |
+| `RepeatWeaponThread` | 7 | `PowersLogic.lua:4262` DropOriginMarker |
+| `IdleManaRegen` | 6 | `ManaLogic.lua:444` IdleManaRegen |
+| `ManaRegenInterval` | 6 | `ManaLogic.lua:245` ManaDelta |
+| `RepeatSpecialThread` | 6 | `PowersLogic.lua:4250` DropOriginMarker |
+| `SupayAttackAutofire` | 6 | `PowersLogic.lua:6323` TorchPrimaryAutofire |
+| `TorchRepeatDetonationThread` | 6 | `PowersLogic.lua:5365` HandleAttachRecord |
+| `SupaySpecialAutofire` | 5 | `PowersLogic.lua:6483` TorchSpecialAutofire |
+| `ChargeInterval` | 4 | `SpellLogic.lua:2642` SpellRegen |
+| `LaserHoldDuration` | 4 | `SpellLogic.lua:1890` LaserSpellForceRelease |
+| `ManaRegenStartup` | 4 | `KeepsakeLogic.lua:519` ManaOverTimeRefund |
+| `SpellTransformTimer` | 4 | `SpellLogic.lua:1502` SpellTransform |
+| `DashWeapon` | 3 | `WeaponLogic.lua:236` CheckDashManeuverEnd |
+| `DropStoredAmmoHero` | 3 | `CombatLogic.lua:5252` DropStoredAmmoHero |
+| `MovingManaRegen` | 3 | `ManaLogic.lua:426` MovingManaRegen |
+| `PoisonGasThread` | 3 | `CombatPresentation.lua:3088` HitBySmokeTrapWeaponPresentation |
+| `PoseidonManaInterval` | 3 | `PowersLogic.lua:1807` PoseidonIntermittentClearCast |
+| `WeaponTimeSlow` | 3 | `CombatLogic.lua:4915` EndWeaponSlowMotion |
+| `CastCircleRegen` | 2 | `ManaLogic.lua:405` CastCircleManaRegen |
+| `DaggerBlockShield` | 2 | `EventPresentation.lua:2861` DaggerBlockActivePresentation |
+| `DemeterSprintThread` | 2 | `PowersLogic.lua:3012` DemeterSprintBlast |
+| `LaserHoldDurationFalloff` | 2 | `SpellLogic.lua:1863` LaserSpellFire |
+| `NoSuitTarget` | 2 | `WeaponLogic.lua:2665` SuitSeekThread |
+| `SpeedModifierFalloff` | 2 | `CombatLogic.lua:147` RecordSpeedModifier |
+| `TorchExEmpower` | 2 | `WeaponLogic.lua:1853` TorchExEmpowerSetup |
+| `SuitFireThread` | 1 | `WeaponData_Suit.lua:365` data |
+
+- 由该英雄持有的特质名构成的名字：`<特质>`（`MassiveAttackSetup`、`RemoveHealthBufferOnDelay`）、`<特质>HUD`（`ActivateTraitAfterDelay`）、`<特质>Final`。
+- `SessionMapState.ElapsedTimeMultiplierIgnores` 的键由原版用基名写入，表上加元表：带后缀的名字读到基名的项（`Fields.ensureIgnores`）。
+
+离线：§11.6“原版回魔”“线程名规则”。实机：§11.12 M。
+
+### 11.9 上一房、换房携带、遭遇开始（lead 第二段第 3 项）
+
+根源（第 2 类）：原版有几处在一次世界步骤里替“那个英雄”做事，只对一个英雄执行。
+
+- **上一房**：`CurrentRoom` 的随席字段同时在原版 `GetPreviousRoom(CurrentRun)` 的表上随席（自动生成 5 项镜像）。每席自己的房间初始化（P2 的 `roomSetup` 跑 `StartRoom` 上下文的特质设置）里，原版 `CarryOverBloodDropBonus`（`PowersLogic.lua:903`）读到的是这一席上一房的 `BloodDropCount`。
+- **换房携带**：`LeaveRoom`（代表席守卫）在调用原版前，把其他每个在线席自己的 `SessionMapState.TimedBuffStartTimes` 放进它对 `door.Room` 的值（`Fields.CARRY`，即 `RoomLogic.lua:4308` 的每英雄那一半）；新房里该席自己的 `RestoreLastRoomKillBuff` 读到它。
+- **遭遇开始**：原版 `StartEncounterEffects` 照常运行一次（遭遇开始时间、跳过遭遇的演出、使魔、`EncounterStart` 通知），以正在运行的英雄为主语；然后它的每英雄部分（`RoomLogic.lua:2798-2866`：`HitShields`、`SpellUsed`、特质的遭遇开始武器/效果/函数、守卫护盾、守卫预伤）对其他每个在线席在该席上下文里各执行一次（`Ctx.encounterStartForHero`，与 P2 `roomSetup` 同样按段复刻）。法术提示演出是 D 类，不重复。计数 `encounterStartSeat`。
+
+- **遭遇结束**（第三段）：原版 `EndEncounterEffects`（`RoomLogic.lua:2869`）照常运行一次；它的每英雄部分（激光按住的清理、清该英雄的 `MiasmaSlow` 与 `KillDamageBonus`、`UpdateHeroTraitDictionary`、`ExCastCount`、海克斯闪避/移速增益的撤回、特质的遭遇结束函数、守卫护盾与按守卫/按遭遇计的次数、衰减类信物值、到期特质的移除、`CheckChamberTraits`、结束海克斯变身、`UsedBlockDeath`）对其他每个在线席在该席上下文里各执行一次（`Ctx.encounterEndForHero`，计 `encounterEndSeat`）。留给那一次原版调用的：召唤物与魔力瓮清理、协助弹体、典籍、使魔事件、档案信物的进度（`AdvanceKeepsake` 写 `GameState`，C 类）、`EncounterOverride`；HUD（`TraitUIUpdateText`、`RecreateLifePips`、`EncounterEndPresentation`、信物到期演出）是 D 类，由该席自己的窗口显示。为此 `MapState.ExCastCount`、`SessionMapState.SpellDodge`/`SpellSpeed` 补入随席（每局用不到 4 次，扫描门槛以下）。
+
+### 11.10 受伤标志随席，遭遇/房间给英雄的授予对每席各一份
+
+- **受伤标志**（lead 第二段第 1 项 A）：`Encounter.PlayerTookDamage`、`ChallengeEncounter.PlayerTookDamage` 随席（容器是这一房的遭遇表）。原版 `DamageHero` 只在受伤那席的上下文里写。读这两个标志决定奖励种类的地方（`SpawnPerfectClearRoomReward`、`HandleChallengeLoot`）每席求值一次、写入每席份额，等 p5use 把房间奖励份额收敛为一套后做（lead 决定，第 1 项 B）；挑战开关的 `LootDrops` 资源每席一份归 perseat（第 1 项 C）。
+- **遭遇/房间给英雄的授予**（lead 追加，D061-4）：原版遭遇/房间事件表里有 3 个函数替“那个英雄”授予东西，只在运行事件的任务的英雄上执行一次：`AddTraitToHeroSource`（地表开局 `OpeningGeneratedN` 的诅咒 `SurfacePenalty`，`EncounterData_Opening.lua:34`）、`AwardContractTrait`（守卫遭遇的 `InfernalContractBoon`，`EncounterData_Boss.lua:1590`）、`CheckBiomeStateStart`（区域起始房的区域状态特质，`RoomDataF.lua:801`、`RoomDataN.lua:372`）。`seatContext` 挂这三个函数（`Ctx.HERO_EVENTS`）：原版照常运行一次；之后其他每个在线席在自己上下文里得到自己那份——`AddTraitToHero(args)`（等待与演出只播一次）、整个 `AwardContractTrait`、区域状态的每英雄部分（去掉旧区域状态特质、加上原版刚选的那个）。计数 `heroEventSeat`。这 3 个是扫描事件表（`EncounterData*`、`RoomData*`、`EncounterSets` 里的 `FunctionName`）、找函数体作用于 `CurrentRun.Hero` 的结果；其余命中的（`KillHero`、`SetupHeroForEnding`、`SpawnRoomReward`、`TriggerPostBossEvents` 等）属 C 类或奖励份额。
+
+### 11.11 仍待定
+
+- `MapState.EquippedWeapons`：原版只在给原版单位装备武器时填（`EquipPlayerWeapon`，`UpgradeLogic.lua:815`）；访客席的武器由原生装备（P2）。随席需要每席武器装备（D058-4）；现在两席拿同一把法杖，共用这张表结果正确。
+
+### 11.13 原版漂移检测（第三段，第 3 类根源的防护）
+
+H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`、`encounterEndForHero`、`HERO_EVENTS` 的每席部分、`Fields.CARRY`、`stock_reward` 的 `OnUsed` 处理体），或依赖原版函数的精确形状（调度器线程名的参数位置、`resume`/`dispatch`/`thread` 的调用形状、`recentHeroDamage` 这个上值名）。原版脚本改版后这些地方不会报错，只会悄悄与原版不一致。
+
+`Fields.RETAIL_BASIS`（`src/hack/seat_fields.lua`）逐项记下所依据的原版函数（文件、函数名、源码摘要：从 `function <名>(` 到第一个行首 `end` 的各行去掉行尾空白后的 sha256 前 16 位；`OnUsed{` 这类块到第一个行首 `}`）和跟随它的 H2T 代码。`python tools/research/seat_fields.py --check` 逐个重算摘要，不一致时报 `DRIFT: <文件> <函数> recorded <旧> now <新>: compare with <H2T 代码>` 并退出 1（`--drift <scripts>` 只跑这一部分）。对照原版改动、改好 H2T 代码后，把新摘要写回 `RETAIL_BASIS`。
+
+`tests/seat_fields_check.py`（`py/seat_fields_check`）证明：已安装脚本 20 项一致；复制的脚本里改动一个函数时，检查点名该函数并失败。
+
+### 11.12 第二段实机读回（trio，`tools/seatctx/p4b-live.ps1`）
+
+`.\tools\h2t.ps1 trio run --owner p4 --expect 15m --cmd "& .\tools\seatctx\p4b-live.ps1 -Out <dir>"`。
+
+| 测试 | 前态（CLI 造） | 动作 | 后态读回 |
+| --- | --- | --- | --- |
+| M 两席同时回魔 | `F_Combat02` 清场、god lock；两席 `trait add ManaOverTimeMetaUpgrade`（原版 `ManaRegenSetup`，每秒 6）、魔力满 | `trio mana 1 -40 2 -40`（同一步，各在自己上下文里原版 `ManaDelta`） | 两席同时回魔：run1 6.1/s 与 6.1/s，run2 5.7/s 与 6.1/s（线程名不分席时只有一席回魔，§11.6 对照组） |
+| T 受伤标志 | `F_Combat03` 遭遇进行中、god off、满血 | `trio hurt 2 5` | `Encounter.PlayerTookDamage` 席 1 nil、席 2 true；访客 HUD 30 / 25 |
+| B 反向灼烧 | 同房、god lock；`trio seatfield 2 ReverseBurn true`、席 1 nil | `trio burn 1 20 2 20`（同一步，各在自己上下文里原版 `ApplyBurn`） | run1：席 1 的敌人衰减到 0 层，席 2 的敌人增长到 269 层；run3：席 2 的敌人 53→103→136 层后被灼烧打死。灼烧任务由引擎的效果触发器开始，触发器指名了施加者，任务以施加者为上下文（读到施加者的 `ReverseBurn`） |
+| S2 地表开局诅咒 | `reset new N_Opening01 --preset P2`（原版 `OpeningGeneratedN`）、god lock；席 1 领开局祝福（遭遇等这次拾取才开始，`WaitUntilPickup`）；两席都无诅咒 | `env clear` | 遭遇结束、原版 `AddTraitToHeroSource` 给席 1，钩子给席 2：两席都持有 `SurfacePenalty`（`heroEventSeat=1`），两席诅咒各自计数 1 / 1 |
+
+每项都读回两访客 `viewGuard errors` 增量 0 与 HUD（docs/testing.md 第 9 条）。
+
+各轮（视频均已发布）：
+
+| 轮 | 结果 | 处理 |
+| --- | --- | --- |
+| run1 `p4-20261202-061658` | M、T、B 通过；S2 失败 | 前态没先领开局祝福，遭遇不开始，`env clear` 超时 |
+| run2 `p4-20261202-063726` | M、T、S2 通过；B 失败 | 席 2 的敌人被增长的灼烧打死，2.5 s 后读到 0；改为每 0.25 s 采样 |
+| run3 `p4-20261202-065906` | **全部通过**（exit 0） | M 6.0/s 与 6.0/s；B 每 0.25 s：席 1 的敌人 0 层，席 2 的敌人 53→103→136 层后死亡；S2 两席都带诅咒、各计 1；不变量 `leak/foreignWrite/openAtRefresh/detectMismatch/caught/error` 全 0；存档目录一致 |
+| 第三段 run1（视频 p4 第三段） | **全部通过**（exit 0） | 读回全部改为轮询（D079）。M 两席各 4.3/s（“回魔开始”轮询的解析写错，窗口含原版 1 s 冷却，已修）；B 席 1 的敌人 20→4、席 2 的 20→36；S2 两席都带诅咒；每次清场的遭遇结束 `encounterEndSeat=2`（原版一次 + 席 2 的每英雄部分），不变量 0 |

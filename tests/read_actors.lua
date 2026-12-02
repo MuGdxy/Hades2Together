@@ -55,7 +55,7 @@ local game = {
   end,
 }
 environment.rom = { game = game }
-local capture = environment.import("hack/game.lua").new({ slots = { [2] = { connected = true } } })
+local capture = environment.import("hack/game.lua").new({ slots = { [2] = environment.import("protocol/session.lua").newSlot("Guest") } })
 local Codec = environment.import("protocol/codec.lua")
 local Messages = environment.import("protocol/messages.lua")
 
@@ -232,7 +232,7 @@ do
   actor.Health, actor.MaxHealth = 30, 30
   assert(controller:ReadActors().heroes[2].hp == 30)
   assert(controller:BodyReport():find("load=8 publication=13", 1, true))
-  assert(session.slots[2] == slot and not slot.connected and slot.connectionGeneration == generation)
+  assert(session.slots[2] == slot and not Session.slotOnline(slot) and slot.connectionGeneration == generation)
   assert(controller.guestInputs[2].reason == "offline" and not send())
   native.h2t_guest_connection = function(load, pub, token, online)
     assert(load == 8 and pub == 13 and token == generation + 1 and online)
@@ -484,7 +484,7 @@ do
   local joining = {room=room,load=1}
   local controller = environment.import("hack/game.lua").new()
   controller.guestInputs = {
-    [2]={room=room,load=1,id=1000002,slot={connected=false}},
+    [2]={room=room,load=1,id=1000002,slot=(function() local Session = environment.import("protocol/session.lua"); local slot = Session.newSlot("Guest"); environment.import("protocol/presence.lua").leave(slot.presence, "closed"); return slot end)()},
     [3]={room=room,load=1,pendingSpawn=13}, [4]=joining,
   }
   assert(controller:GuestSpawnPoint(40000, joining) == 15)
@@ -529,7 +529,7 @@ do
     points[args.Id], names[args.Id] = nil, nil
   end
   local function guest(seat, id)
-    return {room=room,load=2,id=id,seatId=seat,slot={connected=true,connectionGeneration=1}}
+    return {room=room,load=2,id=id,seatId=seat,slot=environment.import("protocol/session.lua").newSlot("Guest")}
   end
   local b,c,d = guest(2,1000001), guest(3,1000002), guest(4)
   controller.guestInputs = { [2]=b, [3]=c, [4]=d }

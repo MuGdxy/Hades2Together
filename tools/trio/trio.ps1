@@ -13,6 +13,7 @@
 . "$PSScriptRoot/state.ps1"
 . "$PSScriptRoot/boss.ps1"
 . "$PSScriptRoot/lang.ps1"
+. "$PSScriptRoot/presence.ps1"
 
 $script:TrioNames = 'server', 'guest1', 'guest2'
 $script:TrioGuests = 'guest1', 'guest2'
@@ -342,7 +343,20 @@ function Invoke-TrioReload($Info) {
             guest1 = $after.guest1.reload -cmatch '\A\d+\z' -and $after.guest1.reload -ne $before.guest1.reload
             guest2 = $after.guest2.reload -cmatch '\A\d+\z' -and $after.guest2.reload -ne $before.guest2.reload
         }
-    } while ([DateTime]::UtcNow -lt $deadline -and !($done.server -and $done.guest1 -and $done.guest2))
+        # The running copy refused the files: the resident state schema changed (src/reload.lua).
+        $refused = @($script:TrioNames | Where-Object { (ConvertTo-TrioCount $after[$_].refused) -gt (ConvertTo-TrioCount $before[$_].refused) })
+    } while ([DateTime]::UtcNow -lt $deadline -and !($done.server -and $done.guest1 -and $done.guest2) -and !$refused.Count)
+    if ($refused.Count) {
+        $result.refused = [ordered]@{}
+        foreach ($name in $refused) { $result.refused[$name] = "schema $($after[$name].schema) refused=$($after[$name].refused)" }
+        $result.stop = Stop-Trio $Info
+        $result.start = Start-Trio (Get-TrioInfo)
+        $result.state = 'restarted'
+        $result.note = 'resident state schema changed (src/reload.lua STATE_SCHEMA): the running copies refused the hot reload; the three instances were started again on the synced files.'
+        $result.ms = [int]([DateTime]::UtcNow - $started).TotalMilliseconds
+        Write-TrioEvent $Info "reload restarted (schema) build=$build branch=$($git.branch) refused=$($refused -join ',') ms=$($result.ms)"
+        return $result
+    }
     $result.ms = [int]([DateTime]::UtcNow - $started).TotalMilliseconds
     $result.reload = [ordered]@{}
     foreach ($name in $script:TrioNames) { $result.reload[$name] = "$($before[$name].reload)->$($after[$name].reload)" }
@@ -475,7 +489,7 @@ function Get-TrioFingerprint($Info) {
 # Configurable durations of the server (D039/D036): <store>\config.json holds
 # the test overrides on top of the package defaults (exitVoteSeconds = 1);
 # trio config set writes it and reloads (src/main.lua rereads these keys).
-$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout')
+$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout', 'presenceSuspectSeconds', 'presenceOfflineSeconds')
 
 function Get-TrioConfig {
     $path = Join-Path (Get-TrioStore) 'config.json'
@@ -996,6 +1010,37 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio trait: $($reply.header)" }
             return [ordered]@{ trait = $reply.header }
         }
+        'burn' {
+            # trio burn <seat> <stacks> [<seat> <stacks> ...] | burn read: retail ApplyBurn on the n-th
+            # required-kill enemy in that seat's context, all in one step; read: their BurnEffect stacks (P4).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -ceq 'read') -or ($Words.Count -ge 3 -and $Words.Count % 2 -eq 1)
+            for ($i = 1; $ok -and $Words[1] -cne 'read' -and $i -lt $Words.Count; $i += 2) {
+                $ok = $Words[$i] -cin '1', '2' -and $Words[$i + 1] -cmatch '\A[1-9][0-9]{0,2}\z'
+            }
+            if (!$ok) { throw 'Use trio burn <1|2> <stacks> [<1|2> <stacks> ...] | trio burn read.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio burn: $($reply.header)" }
+            return [ordered]@{ burn = $reply.header }
+        }
+        'mana' {
+            # trio mana <seat> <delta> [<seat> <delta> ...]: retail ManaDelta per seat in its context, one step (P4).
+            $ok = $Words.Count -ge 3 -and $Words.Count % 2 -eq 1
+            for ($i = 1; $ok -and $i -lt $Words.Count; $i += 2) {
+                $ok = $Words[$i] -cin '1', '2' -and $Words[$i + 1] -cmatch '\A-?[0-9]{1,3}\z'
+            }
+            if (!$ok) { throw 'Use trio mana <1|2> <delta> [<1|2> <delta> ...].' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio mana: $($reply.header)" }
+            return [ordered]@{ mana = $reply.header }
+        }
+        'seatfield' {
+            # trio seatfield <seat> <key> <true|false|nil|number>: test pre-state, a per-seat world field (P4).
+            if ($Words.Count -ne 4 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_.]{1,80}\z' -or
+                $Words[3] -cnotmatch '\A(true|false|nil|-?[0-9]{1,6}(\.[0-9]+)?)\z') { throw 'Use trio seatfield <1|2> <key> <true|false|nil|number>.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio seatfield: $($reply.header)" }
+            return [ordered]@{ seatfield = $reply.header }
+        }
         'god' {
             if ($Words.Count -ne 3 -or $Words[1] -cnotmatch '\A(all|[12])\z' -or $Words[2] -cnotin 'on', 'off', 'lock') { throw 'Use trio god <1|2|all> on|off|lock.' }
             $info = Get-TrioInfo
@@ -1315,6 +1360,16 @@ function Invoke-TrioAction([string[]]$Words) {
                     stallId = "$stallId"; before = $before; lastPaused = $during; after = $now }
             }
             throw $usage
+        }
+        'presence' {
+            # trio presence [<seat>] (D080): the server's presence rows, read-only.
+            if ($Words.Count -gt 2 -or ($Words.Count -eq 2 -and $Words[1] -cnotmatch '\A[1-4]\z')) { throw 'Use trio presence [<seat>].' }
+            return Get-TrioPresenceView (Get-TrioInfo) $(if ($Words.Count -eq 2) { [int]$Words[1] } else { 0 })
+        }
+        'crash' {
+            # trio crash <1|2> freeze|resume|kill (D080, test-only, presence.ps1).
+            if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotin 'freeze', 'resume', 'kill') { throw 'Use trio crash <1|2> freeze|resume|kill.' }
+            return Invoke-TrioCrash (Get-TrioInfo) ([int]$Words[1]) $Words[2]
         }
         'mouse' {
             if (!($Words.Count -eq 1 -or ($Words.Count -eq 3 -and $Words[1] -ceq 'passthrough' -and $Words[2] -cin 'on', 'off'))) { throw 'Use trio mouse [passthrough on|off].' }
