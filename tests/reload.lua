@@ -7,6 +7,32 @@ local function readSource(root, name)
   return source
 end
 
+-- The loader's rom.memory over a pinned Hades2.exe image (src/hack/shot_guard.lua):
+-- the screenshot guard arms; mock.memoryPatches counts the byte patches.
+local function pinnedMemory(root, mock)
+  local ShotGuard = assert(loadfile(root .. "/src/hack/shot_guard.lua", "t", setmetatable({}, { __index = _G })))()
+  local image = {}
+  for i, byte in ipairs(ShotGuard.PROLOGUE) do image[ShotGuard.TARGET + i - 1] = byte end
+  for _, call in ipairs(ShotGuard.CALLERS) do
+    local rel = ShotGuard.TARGET - (call + 5) + 0x100000000
+    image[call] = 0xe8
+    for i = 1, 4 do image[call + i] = rel % 256; rel = math.floor(rel / 256) end
+  end
+  mock.image, mock.memoryPatches = image, 0
+  local Pointer = {}
+  Pointer.__index = Pointer
+  local function at(address) return setmetatable({ address = address }, Pointer) end
+  function Pointer:add(offset) return at(self.address + offset) end
+  function Pointer:is_null() return false end
+  function Pointer:get_byte() return image[self.address] or 0 end
+  function Pointer:patch_byte(value)
+    local address, original = self.address, image[self.address]
+    mock.memoryPatches = mock.memoryPatches + 1
+    return { apply = function() image[address] = value end, restore = function() image[address] = original end }
+  end
+  return { get_module_base_address = function() return at(0) end }
+end
+
 local function mockLoader(root)
   local mock = { edits = {}, frames = {}, imports = {}, maps = {}, warnings = {},
     info = {}, polls = 0, clock = 0, entered = {}, inputs = {}, forbiddenCalls = {},
@@ -112,6 +138,7 @@ local function mockLoader(root)
     mock.envlessLogs = (mock.envlessLogs or 0) + 1
     error("Optional has no value", 2)
   end
+  public.rom.memory = pinnedMemory(root, mock)
   mock.rom = public.rom
   mock.public = public
   public.io = { open = function(path, mode)
@@ -681,6 +708,31 @@ return function(root, test, eq, viewport)
     eq(mod.info[#mod.info], "[Hades2Together] Lua reloaded generation=2 rebound=")
     eq(mod.private.H2TReload.refused, 1)
     eq(#mod.warnings, 1)
+  end)
+
+  test("the screenshot guard is armed once per process before the first load and survives hot reloads (D040, shotiso)", function()
+    local mod = mockLoader(root)
+    mod:reload()
+    eq(mod.private.H2TReload.shotGuard, "armed:patched")
+    eq(mod.memoryPatches, 1)
+    eq(mod.image[0x64860], 0xc3, "App::RequestScreenshot returns at once")
+    eq(mod.info[1], "[Hades2Together] screenshot guard armed:patched", "logged first, before the game scripts")
+    eq(#mod.warnings, 0)
+    for round = 1, 2 do
+      mod:reload()
+      eq(mod.info[#mod.info], ("[Hades2Together] Lua reloaded generation=%d rebound="):format(round))
+      eq(mod.memoryPatches, 1, "no second patch")
+      eq(mod.private.H2TReload.shotGuard, "armed:patched", "still published")
+    end
+    collectgarbage("collect")
+    eq(mod.image[0x64860], 0xc3, "the coordinator keeps the patch")
+    -- Another game build: not armed, one warning, nothing patched.
+    local other = mockLoader(root)
+    other.image[0x64861] = 0x90
+    other:reload()
+    eq(other.memoryPatches, 0)
+    eq(other.private.H2TReload.shotGuard, "off:unpinned_build:_prologue+1=0x90")
+    eq(other.warnings[1], "[Hades2Together] screenshot guard off:unpinned_build:_prologue+1=0x90")
   end)
 
   test("the resident state schema digest lists every declaration, sorted", function()

@@ -12,6 +12,7 @@
 --   guest:     the own-input.txt CLI script for the own seat (test/own_input.lua).
 --   shared:    teleport <seat> <x>,<y> | near <object> [dist] (test/teleport.lua).
 --   authority: seatblock ... (test/seat_block.lua, per-seat retail input blocks, P7).
+--   authority: fault scripterror (test/fault.lua, one stock script error, shotiso).
 
 local Authority = import("test/authority.lua")
 local OwnInput = import("test/own_input.lua")
@@ -20,6 +21,7 @@ local Console = import("dev/console.lua")
 local Session = import("protocol/session.lua")
 local Teleport = import("test/teleport.lua")
 local SeatBlockProbe = import("test/seat_block.lua")
+local Fault = import("test/fault.lua")
 
 local TestPackage = {}
 
@@ -53,6 +55,7 @@ function TestPackage.install(candidate)
   Console.extend("mana", Authority.mana)
   Console.extend("seatfield", Authority.seatfield)
   Console.extend("seatblock", SeatBlockProbe.seatblock)
+  Console.extend("fault", Fault.fault)
   if candidate.Play then candidate.Play.scriptSample = OwnInput.playSample end
   return true
 end
