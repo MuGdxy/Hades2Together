@@ -54,7 +54,7 @@ function UnitText($u) { if (!$u) { return 'none' }; return "$($u.name)#$($u.id) 
 function GuestOk($r, [string]$Guest) { return [bool]$r.guests.$Guest.match }
 function GuestText($r) { return (@('guest1', 'guest2') | ForEach-Object { "$_ match=$($r.guests.$_.match) puppets=$($r.guests.$_.puppets) errors=$($r.guests.$_.errors)" }) -join '; ' }
 function AllAt($r, [double]$K) {
-    $us = Units $r
+    $us = @(Units $r)  # one unit: a function returns it unrolled (no .Count in PowerShell 5.1)
     return $us.Count -gt 0 -and @($us | Where-Object { !(Close $_.k $K 0.0001) -or !(Close $_.maxHp ((D $_.base) * $K) 0.01) }).Count -eq 0
 }
 function Wallets {
@@ -71,18 +71,22 @@ function Wallets {
 }
 
 # The guardian's intro dialogue (shared, BossIntro input block) holds the fight until its
-# talker advances it; dialogue is not under test here (rule 2), so the pre-state advances it
-# by CLI (trio talk <seat> advance, the talker's own path) until no dialogue plays.
-function Skip-Talk([int]$Max = 20) {
-    for ($i = 0; $i -lt $Max; $i++) {
+# talker advances it; dialogue is not under test here (rule 2), so the pre-state advances
+# every line that waits for its talker by CLI (trio talk <seat> advance, the talker's own
+# path), polling until the guardian is in stage >= 1 and no dialogue plays (D053: the
+# timeout is a guard; the intro may start a moment after the load).
+function Start-Fight([string]$Boss, [int]$Seconds = 90) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
+    do {
         $t = Trio @('talk', 'status')
         $phase = @($t.rows | Where-Object { $_ -cmatch '\Atalk phase=' }) | Select-Object -First 1
-        if ($phase -cnotmatch 'phase=(playing|choice|advance)') { Note "dialogue idle: $phase"; return }
         $line = @($t.rows | Where-Object { $_ -cmatch '\AtalkLine ' }) | Select-Object -First 1
-        if ($line -cmatch 'seat=(\d+) .*wait=advance') { $null = Trio @('talk', $Matches[1], 'advance') -Soft }
-        else { Start-Sleep -Milliseconds 300 }
-    }
-    Note "Skip-Talk: dialogue still playing after $Max steps"
+        if ($line -cmatch 'seat=(\d+) .*wait=advance') { $null = Trio @('talk', $Matches[1], 'advance') -Soft; continue }
+        $u = Main-Unit (Trio @('boss', 'status', '--unit', $Boss) -Soft) $Boss
+        if ($u -and $u.stage -cmatch '\A\d+\z' -and [int]$u.stage -ge 1 -and $phase -cmatch 'phase=idle') { Note "fight started: $(Unit-Text $u); $phase"; return }
+        Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Start-Fight: $Boss not in a fight within $Seconds s (last: $phase; $line)"
 }
 
 $script:video = $null
@@ -96,7 +100,7 @@ try {
     # ---- A: enemies of a combat room -------------------------------------------------------------
     Note "`n## A1 enter`npre: reset safe, both seats online; action: trio enter F_Combat01"
     $null = Trio @('enter', 'F_Combat01')
-    $r = Scale { param($r) (Units $r).Count -gt 0 -and $r.server.fields.online -ceq '2' -and $r.match } 30
+    $r = Scale { param($r) @(Units $r).Count -gt 0 -and $r.server.fields.online -ceq '2' -and $r.match } 30
     $ok = $r.server.fields.online -ceq '2' -and (AllAt $r 1.5) -and @(Units $r | Where-Object { !(Close $_.hp $_.maxHp) }).Count -eq 0 -and $r.match
     Row 'A1 进战斗房（2 席在线）' '重置到安全房，两席在线' 'trio enter F_Combat01' "$($r.server.line); $((Units $r | ForEach-Object { UnitText $_ }) -join ', '); $(GuestText $r)" $ok
     $null = Check $ok 'A1: every enemy maxHp = base x 1.5 at full health, both guests hold the same mhp'
@@ -154,7 +158,7 @@ try {
     Note "`n## B1 guardian`npre: none; action: reset new F_Boss01 --preset P2 (the fight starts)"
     $null = Trio @('reset', 'new', 'F_Boss01', '--preset', 'P2')
     $null = Trio @('wait', 'guests=F_Boss01', '--timeout', '60')
-    Skip-Talk
+    Start-Fight 'Hecate'
     Wait-Fight $g
     $null = Trio @('god', 'all', 'on')
     $b = Trio @('boss', 'status', '--unit', 'Hecate')
