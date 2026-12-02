@@ -51,7 +51,12 @@ function Push-LastStage($g) {
         $u = Main-Unit $rb $g.boss
         $end = [string]$u.end
         $last = $end -ceq 'health:0' -and !($u.phases -cmatch '\A\d+\z' -and [int]$u.phase -lt [int]$u.phases)
-        if ($last) { Note "last stage reached: $(Unit-Text $u)"; return $u }
+        if ($last -and $u.invulnerable -ceq 'none') { Note "last stage reached: $(Unit-Text $u)"; return $u }
+        if ($last) {
+            # The last stage's TransitionFunction (BossStageTransition) is still running: wait until hittable.
+            $null = Trio @('wait', 'boss', 'invulnerable', '==', 'none', '--unit', $g.boss, '--timeout', '30') -Soft
+            continue
+        }
         if ($end -cmatch '\Aspawned:' -and $u.reachedEnd -cne 'true') {
             # A summon stage keeps the guardian invulnerable until its spawned encounter completes.
             $null = Trio @('boss', 'spawns', '--unit', $g.boss, '--timeout', '40')
