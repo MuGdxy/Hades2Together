@@ -429,7 +429,9 @@ end
 -- Authority -> guest: version v is visible (the sync point). kind: entry (a
 -- death load: the guest runs the retail StartDeathLoop) or resume (as after a
 -- hub door); map: the hub map to load; current/previous: the hub session.
-Messages.HUB_KINDS = set("entry", "resume")
+-- reinstall: the fixed-frame sync check (D069-3) found a partition differing
+-- from the authority's: the guest replaces it in memory, no map load.
+Messages.HUB_KINDS = set("entry", "resume", "reinstall")
 function Messages.hubCommit(v, digest, kind, map, current, previous)
   return { t = "hubCommit", v = v, digest = digest, kind = kind, map = map, current = current, previous = previous }
 end
@@ -446,6 +448,17 @@ end
 -- integrity check (hubNack). The transport supplies the seat.
 function Messages.hubAck(v) return { t = "hubAck", v = v } end
 function Messages.hubNack(v) return { t = "hubNack", v = v } end
+-- Guest -> authority (D069-3): the digests of this seat's personal partition
+-- and of the world partition of its GameState at version v (the installed
+-- commit), at snap2 tick `tick`.
+function Messages.hubCheck(tick, v, personal, world)
+  return { t = "hubCheck", tick = tick, v = v, personal = personal, world = world }
+end
+function Messages.validHubCheck(msg)
+  return type(msg) == "table" and msg.t == "hubCheck" and onlyKeys(msg, set("t", "tick", "v", "personal", "world"))
+    and Messages.validTick(msg.tick) and isId(msg.v) and digestText(msg.personal) and digestText(msg.world)
+end
+
 function Messages.validHubReceipt(msg)
   return type(msg) == "table" and (msg.t == "hubAck" or msg.t == "hubNack") and onlyKeys(msg, set("t", "v")) and isId(msg.v)
 end

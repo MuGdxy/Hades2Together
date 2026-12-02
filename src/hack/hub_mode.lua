@@ -35,6 +35,7 @@ local Stream = import("authority/hub_stream.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
+local commitNow -- below (the stream's commit of one seat)
 
 function Game:HubLocalState()
   self.hubLocal = self.hubLocal or { streams = {}, entries = 0, errors = 0, commits = {} }
@@ -140,7 +141,19 @@ function Game:HubStreamOf(seat, conn)
 end
 
 -- A commit for a seat now (a consistent full version of this moment).
-local function commitNow(self, seat, conn, info, now)
+-- The one commit entry of the mirror (D074; lead: the local mirror is one
+-- mechanism, used by the Crossroads and by dialog's local private talk):
+-- a consistent full version of this seat's state now, made visible to the
+-- guest by a commit marker once its chunks are out. info = { kind, map,
+-- current, previous }. Returns the version or nil.
+function Game:MirrorCommit(seat, info, now)
+  local st = self:HubLocalState()
+  local entry = st.streams[seat]
+  if not entry then return nil, "seat " .. tostring(seat) .. " has no stream" end
+  return commitNow(self, seat, entry.conn, info, now or (self.roomSyncClock and self.roomSyncClock() or os.clock()))
+end
+
+function commitNow(self, seat, conn, info, now)
   local g = rom.game
   local stream = self:HubStreamOf(seat, conn)
   local names, encode = unitsOf(self, seat)
@@ -148,6 +161,7 @@ local function commitNow(self, seat, conn, info, now)
   local st = self:HubLocalState()
   if not ok then st.errors, st.lastError = st.errors + 1, "commit " .. seat .. ": " .. tostring(err); return end
   st.commits[seat] = { load = g.SessionState and g.SessionState.MapLoads, conn = conn, kind = info.kind }
+  return stream.v
 end
 
 -- Registry hook (owner "hubLocal"): the retail StartDeathLoop of a hub load
@@ -205,6 +219,52 @@ function Game:HubStreamStep(seat, conn, now, dt)
   return Stream.take(stream, math.max(1024, math.floor(rate * (dt or 0.05))), now)
 end
 
+-- The digests of a seat's partitions on the authority (D069-3): personal =
+-- the seat's personal partition (perseat), world = the world partition of
+-- GameState (the night's CurrentRun is not compared: the seat's local hero
+-- table legitimately differs).
+function Game:HubDigests(seat)
+  local g = rom.game
+  local s = self.seatContext
+  local P = s and s.personal
+  local personal
+  if P and P.attached and P.gs == g.GameState then personal = Personal.digest(P, g, seat)
+  else personal = SeatState.digest(SeatState.extract(g.GameState, g.CurrentRun)) end
+  return personal, SeatState.digest(SeatState.worldOf(g.GameState, nil).GameState)
+end
+
+-- A guest's fixed-frame sync check (D069-3). A partition that differs is
+-- reinstalled: a commit of the current state, kind reinstall (the guest
+-- replaces the partition in memory). Returns ok, part.
+function Game:HubCheck(seat, conn, msg, now)
+  local st = self:HubLocalState()
+  st.checks = st.checks or {}
+  local c = st.checks[seat] or { checks = 0, mismatches = 0, personal = 0, world = 0 }
+  st.checks[seat] = c
+  c.checks = c.checks + 1
+  -- A commit already on its way to the guest (or not yet acknowledged): the
+  -- check compares a state that is about to be replaced.
+  local stream = self:HubStreamOf(seat, conn)
+  if stream.commit or stream.pendingAck then
+    c.pending = (c.pending or 0) + 1
+    c.last = { tick = msg.tick, v = msg.v, part = "pending" }
+    return true, "pending"
+  end
+  local personal, world = self:HubDigests(seat)
+  local part
+  if personal ~= msg.personal then part = "personal" elseif world ~= msg.world then part = "world" end
+  c.last = { tick = msg.tick, v = msg.v, part = part or "ok" }
+  if part then
+    c.mismatches, c[part] = c.mismatches + 1, c[part] + 1
+    local mode, map = self:HubMode()
+    if mode == "local" then
+      local session = sessionNames(rom.game)
+      commitNow(self, seat, conn, { kind = "reinstall", map = map, current = session.current or map, previous = session.previous }, now)
+    end
+  end
+  return part == nil, part
+end
+
 -- A guest's receipt (hubAck: the version is visible; hubNack: its digest failed).
 function Game:HubStreamReceipt(seat, conn, kind, v, now)
   local stream = self:HubStreamOf(seat, conn)
@@ -225,6 +285,14 @@ function Game:HubLocalLines()
   for seat in pairs(st.streams) do seats[#seats + 1] = seat end
   table.sort(seats)
   for _, seat in ipairs(seats) do lines[#lines + 1] = Stream.line(st.streams[seat].stream, seat, rate) end
+  local checked = {}
+  for seat in pairs(st.checks or {}) do checked[#checked + 1] = seat end
+  table.sort(checked)
+  for _, seat in ipairs(checked) do
+    local c = st.checks[seat]
+    lines[#lines + 1] = ("hubCheck seat=%d checks=%d mismatches=%d personal=%d world=%d pending=%d last=%s"):format(seat, c.checks,
+      c.mismatches, c.personal, c.world, c.pending or 0, c.last and (c.last.tick .. ":" .. c.last.v .. ":" .. c.last.part) or "none")
+  end
   return lines
 end
 

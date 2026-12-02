@@ -150,6 +150,12 @@ end
 local function acceptRequest(server, peer, msg, maxPlayers, now)
   if msg.t == "roomReady" then return roomReady(server, peer, msg, now) end
   if msg.t == "hubAck" or msg.t == "hubNack" then return hubReceipt(server, peer, msg, now) end
+  if msg.t == "hubCheck" then
+    if not server.game or type(server.game.HubCheck) ~= "function" then return reject(peer, "hub check unavailable") end
+    if not Messages.validHubCheck(msg) then return reject(peer, "invalid hubCheck") end
+    server.game:HubCheck(peer.playerId, peer.conn, msg, now)
+    return
+  end
   if #peer.pending >= Server.MAX_REQUESTS then
     -- After a stall the newest samples replace the oldest unapplied one.
     local oldest

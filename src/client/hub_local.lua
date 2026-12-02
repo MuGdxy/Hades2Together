@@ -30,21 +30,56 @@
 local GraphCodec = import("protocol/graph_codec.lua")
 local Messages = import("protocol/messages.lua")
 local Stream = import("authority/hub_stream.lua")
+local SeatState = import("gameplay/seat_state.lua")
+
+-- Fixed-frame sync check (D069-3, docs/research/hub-local.md §3.1): every
+-- CHECK_TICKS snap2 ticks while local (config.hubCheckTicks), and once right
+-- after each install, the guest sends the digests of its personal partition
+-- and of its GameState's world partition; the authority compares and, on a
+-- mismatch, commits its state again (kind reinstall), which the guest puts
+-- in memory without a map load.
 
 local HubLocal = {}
+HubLocal.CHECK_TICKS = 100
 
 function HubLocal.new()
   return { mode = "view", installs = 0, leaves = 0, chunks = 0, bytes = 0, versions = 0, commits = 0, nacks = 0,
-    errors = 0, staged = {}, stagedV = 0 }
+    errors = 0, staged = {}, stagedV = 0, checks = 0, reinstalls = 0 }
+end
+
+-- The committed mirror (D074): the newest committed version and its state,
+-- for any consumer (the Crossroads install, dialog's local private talk).
+function HubLocal.committed(st)
+  local ready = st.ready
+  if ready then return ready.id, ready.value, ready.head end
+end
+
+local function send(st, msg)
+  if type(st.send) == "function" then pcall(st.send, msg) end
+end
+
+-- One sync check of the installed state (see CHECK_TICKS).
+function HubLocal.check(st, g, tick)
+  if not st.installedId or type(g.GameState) ~= "table" then return end
+  local personal = SeatState.digest(SeatState.extract(g.GameState, g.CurrentRun))
+  local world = SeatState.digest(SeatState.worldOf(g.GameState, nil).GameState)
+  st.checks, st.lastCheck = st.checks + 1, tick
+  send(st, Messages.hubCheck(tick, st.installedId, personal, world))
+end
+
+-- A reinstall commit while local: the partitions put in memory (top-level
+-- keys assigned in place; the local map and its objects stay).
+function HubLocal.reinstall(st, g)
+  local ready = st.ready
+  for key, value in pairs(ready.value.GameState or {}) do g.GameState[key] = value end
+  st.installedId, st.installedSerial = ready.id, ready.serial
+  st.reinstalls = st.reinstalls + 1
+  send(st, Messages.hubAck(ready.id))
 end
 
 -- A new connection: its stream starts from nothing.
 function HubLocal.resetStream(st)
   st.staged, st.stagedV, st.open, st.pendingCommit = {}, 0, nil, nil
-end
-
-local function send(st, msg)
-  if type(st.send) == "function" then pcall(st.send, msg) end
 end
 
 local function nack(st, v, why)
@@ -82,9 +117,10 @@ local function tryCommit(st)
   end
   local value, err = decode(st)
   if not value then return nack(st, commit.v, "commit " .. commit.v .. ": " .. tostring(err)) end
-  st.ready = { id = commit.v, head = { kind = commit.kind, map = commit.map, current = commit.current,
-    previous = commit.previous }, value = value }
   st.commits = st.commits + 1
+  -- serial: every commit is its own event (a reinstall may commit the same version again).
+  st.ready = { id = commit.v, serial = st.commits, head = { kind = commit.kind, map = commit.map, current = commit.current,
+    previous = commit.previous }, value = value }
   st.commitAt = st.now
 end
 
@@ -149,7 +185,7 @@ function HubLocal.install(st, g, Gate, gateState)
   -- a resume enters as after a hub door (DeathAreaRoomTransition).
   g.CurrentHubRoom, g.PreviousDeathAreaRoom = hubs[head.current], hubs[head.previous]
   load(g, Gate, gateState, head.map)
-  st.mode, st.installedId, st.map, st.kind = "local", ready.id, head.map, head.kind
+  st.mode, st.installedId, st.installedSerial, st.map, st.kind = "local", ready.id, ready.serial, head.map, head.kind
   st.installs = st.installs + 1
   send(st, Messages.hubAck(ready.id))
 end
@@ -157,7 +193,7 @@ end
 -- Back to puppet mode (gate default deny).
 function HubLocal.leave(st, g, Gate, gateState)
   Gate.setMode(gateState, g, "view")
-  st.mode, st.installedId = "view", nil
+  st.mode, st.installedId, st.installedSerial = "view", nil, nil
   st.leaves = st.leaves + 1
 end
 
@@ -166,13 +202,28 @@ end
 function HubLocal.frame(st, view, g, Gate, gateState)
   local newest = view.snaps[#view.snaps]
   local localRoom = newest and newest.room and newest.room.mode == "local"
-  if localRoom and st.ready and st.ready.id ~= st.installedId and gateState and gateState.installed
+  local fresh = st.ready and st.ready.serial ~= st.installedSerial
+  if localRoom and st.mode == "local" and fresh and st.ready.head.kind == "reinstall" then
+    local ok, err = pcall(HubLocal.reinstall, st, g)
+    if not ok then st.errors, st.error = st.errors + 1, "reinstall: " .. tostring(err) end
+  elseif localRoom and fresh and gateState and gateState.installed
     and not gateState.following then
     local ok, err = pcall(HubLocal.install, st, g, Gate, gateState)
     if not ok then st.errors, st.error = st.errors + 1, "install: " .. tostring(err) end
+    st.checkDue = true
   elseif newest and not localRoom and st.mode == "local" then
     local ok, err = pcall(HubLocal.leave, st, g, Gate, gateState)
     if not ok then st.errors, st.error = st.errors + 1, "leave: " .. tostring(err) end
+  end
+  if st.mode == "local" and newest and type(newest.tick) == "number" then
+    local every = type(config) == "table" and tonumber(config.hubCheckTicks) or HubLocal.CHECK_TICKS
+    local slot = math.floor(newest.tick / every)
+    if st.checkDue or (st.checkSlot and slot ~= st.checkSlot) then
+      st.checkDue = nil
+      local ok, err = pcall(HubLocal.check, st, g, newest.tick)
+      if not ok then st.errors, st.error = st.errors + 1, "check: " .. tostring(err) end
+    end
+    st.checkSlot = slot
   end
   return st.mode == "local"
 end
@@ -186,6 +237,7 @@ function HubLocal.lines(st, g, out)
   out[#out + 1] = ("hubStream v=%d committed=%s chunks=%d bytes=%d versions=%d commits=%d open=%s nacks=%d"):format(
     st.stagedV, tostring(st.ready and st.ready.id or "none"), st.chunks, st.bytes, st.versions, st.commits,
     st.open and (st.open.v .. ":" .. st.open.need) or "none", st.nacks)
+  out[#out + 1] = ("hubCheck checks=%d reinstalls=%d lastTick=%s"):format(st.checks, st.reinstalls, tostring(st.lastCheck or "none"))
 end
 
 return HubLocal

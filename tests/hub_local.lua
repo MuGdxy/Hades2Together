@@ -231,6 +231,63 @@ test("authority: streams while not in the hub, commits the entry state before St
   assert(#game:HubLocalLines() == 3, "mode line and one stream line per seat")
 end)
 
+-- ---- fixed-frame sync check (D069-3, H2.5) ---------------------------------------------
+test("sync check: consistent -> ok; a corrupt personal or world key -> mismatch, reinstall in memory, then consistent", function()
+  local g, game = authority()
+  env.rom.game = g
+  env.config.hubStreamPeriod = 0
+  env.config.hubCheckTicks = 10
+  g.hubRoom, g.CurrentHubRoom = g.HubRoomData.Hub_Main, g.HubRoomData.Hub_Main
+  g.GameState.WorldUpgrades = { WorldUpgradeAltRunDoor = true } -- a world key
+  -- The guest process: its own game table, the gate, the local mode.
+  local gg = { HubRoomData = g.HubRoomData, SessionState = {}, thread = function(fn, ...) return fn(...) end,
+    LoadMap = function() end, SetPlayerInvulnerable = function() end }
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  local guest = HubLocal.new()
+  local function step(now)
+    for _, msg in ipairs(game:HubStreamStep(1, 1, now, 1)) do assert(HubLocal.receive(guest, msg, now) ~= false) end
+  end
+  local tick = 0
+  local view = { snaps = {} }
+  guest.send = function(msg)
+    if msg.t == "hubCheck" then game:HubCheck(1, 1, msg, tick * 0.05)
+    elseif msg.t == "hubAck" then game:HubStreamReceipt(1, 1, "hubAck", msg.v, tick * 0.05) end
+  end
+  local function frame()
+    tick = tick + 1
+    view.snaps[1] = { tick = tick, room = { name = "Hub_Main", inst = 1, mode = "local" } }
+    step(tick * 0.05)
+    return HubLocal.frame(guest, view, gg, Gate, gs)
+  end
+  for _ = 1, 30 do frame() end
+  eq(guest.mode, "local", "installed")
+  local c = game:HubLocalState().checks[1]
+  assert(c and c.checks >= 2, "checked after install and every 10 ticks")
+  eq(c.mismatches, 0, "consistent")
+  -- Personal key corrupted on the guest (a wallet value).
+  gg.GameState.Resources.MetaCurrency = 999
+  for _ = 1, 30 do frame() end
+  eq(c.personal, 1, "personal mismatch found once")
+  eq(guest.reinstalls, 1, "reinstalled in memory")
+  eq(gg.GameState.Resources.MetaCurrency, 12, "the authority's value back")
+  local before = c.mismatches
+  for _ = 1, 20 do frame() end
+  eq(c.mismatches, before, "consistent again")
+  -- World key corrupted.
+  gg.GameState.WorldUpgrades.WorldUpgradeAltRunDoor = nil
+  for _ = 1, 30 do frame() end
+  eq(c.world, 1, "world mismatch found once")
+  eq(gg.GameState.WorldUpgrades.WorldUpgradeAltRunDoor, true, "the authority's world value back")
+  eq(guest.reinstalls, 2, "second reinstall")
+  local lines = {}
+  HubLocal.lines(guest, gg, lines)
+  assert(lines[3]:match("^hubCheck checks=%d+ reinstalls=2 "), lines[3])
+  local server = game:HubLocalLines()
+  assert(server[#server]:match("^hubCheck seat=1 .* personal=1 world=1 "), server[#server])
+  env.config.hubCheckTicks = nil
+end)
+
 -- ---- guest gate: local policy -------------------------------------------------------
 local function fakeGame()
   local g = { SessionState = { BlockSpawns = false, BlockHeroDeath = false }, calls = {} }

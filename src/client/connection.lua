@@ -14,7 +14,9 @@ Client.__index = Client
 -- counted (view status line viewSend).
 Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice",
   -- The Crossroads state stream receipts (D074, client/hub_local.lua).
-  hubAck = "ready", hubNack = "ready" }
+  hubAck = "ready", hubNack = "ready",
+  -- The fixed-frame sync check (D069-3, client/hub_local.lua).
+  hubCheck = "check" }
 
 -- Wraps stream:send with the whitelist and the per-type counts. The wrapper
 -- calls the send of the stream's current class (net/tcp.lua after a reload).
