@@ -71,11 +71,11 @@ local sites = {}
 for root, keys in pairs(found) do
   for key, e in pairs(keys) do sites[root .. "." .. key] = e.write or e.use end
 end
-local lines = { "table\tkey\tpart\tmerge\tof\twhere\twhy" }
+local lines = { "table\tkey\tpart\tmerge\tof\twhere\twhy\treach\tlayer" }
 local counts = { personal = 0, world = 0, derived = 0 }
 for _, row in ipairs(S.rows(sites)) do
-  lines[#lines + 1] = table.concat({ row.table, row.key, row.part, row.merge, row.of, row.where, row.why }, "\t")
-  if row.key == "*" and row.table:match("^GameState%.") then counts[row.part] = counts[row.part] + 1 end
+  lines[#lines + 1] = table.concat({ row.table, row.key, row.part, row.merge, row.of, row.where, row.why, row.reach, row.layer }, "\t")
+  if row.key == "*" and row.table:match("^GameState%.") and counts[row.part] then counts[row.part] = counts[row.part] + 1 end
 end
 local text = table.concat(lines, "\n") .. "\n"
 

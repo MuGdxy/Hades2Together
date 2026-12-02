@@ -220,6 +220,34 @@ check("serialization: extract / compose / encode / digest (D069-3)", function()
   eq(SeatState.digest(SeatState.extract(gs, nil).GameState), SeatState.digest(b.GameState), "extract(compose) = personal")
 end)
 
+check("streaming: versioned ops in parts, assembled in any order, published by the commit digest (D074)", function()
+  local v1 = Personal.partition(P, g, 2)
+  as(2, g.AddResource, "PlantFMoly", 3, "Test")
+  as(2, function() g.GameState.PrimaryWeaponName = "WeaponLob" end)
+  local v2 = Personal.partition(P, g, 2)
+  local ops = SeatState.diff(v1, v2)
+  assert(#ops >= 3, "ops for the wallet, the gain and the weapon: " .. #ops)
+  local parts = SeatState.chunk(ops, { version = 2, base = 1, maxBytes = 40 })
+  assert(#parts >= 2, "small parts: " .. #parts)
+  local mark = SeatState.commit(v2, 2, 1)
+  -- parts arrive out of order; one missing: nothing to publish
+  local shuffled = {}
+  for i = #parts, 2, -1 do shuffled[#shuffled + 1] = parts[i] end
+  local none, why = SeatState.assemble(shuffled)
+  eq(none, nil, "incomplete version")
+  assert(why:find("missing 1", 1, true), why)
+  shuffled[#shuffled + 1] = parts[1]
+  local got = assert(SeatState.assemble(shuffled))
+  local built = SeatState.apply(v1, got)
+  eq(SeatState.verify(built, mark), true, "digest of the assembled version = commit mark")
+  eq(built.GameState.Resources.PlantFMoly, 3, "built wallet")
+  -- a corrupted part fails the commit check
+  local bad = SeatState.apply(v1, got)
+  bad.GameState.Resources.PlantFMoly = 4
+  eq(SeatState.verify(bad, mark), false, "a wrong version is not published")
+  eq(#SeatState.diff(v2, v2), 0, "no ops between equal versions")
+end)
+
 check("readback line", function()
   local line = Personal.line(P)
   assert(line:find("attached=true", 1, true) and line:find("players=2", 1, true) and line:find("HadesSpearPoints=0", 1, true), line)

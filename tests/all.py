@@ -179,6 +179,8 @@ MANIFEST: list[Test] = [
     lua("seat_fields", SCRIPTS, label="lua/seat_fields (D047 P4 per-seat world fields: retail iframe sum, surface curse, room reset)"),
     lua("seat_personal", SCRIPTS, label="lua/seat_personal (perseat: wallets per seat, world inventory, drops per seat, identity, digest)"),
     Test("lua/seat_state_scan", "local", [[LUA, "tools/research/seat_state.lua", SCRIPTS, "--check"]]),
+    Test("lua/seat_trace (R/W tracer: wallet actions, classes, fence)", "local",
+         [[LUA, "tools/research/seat_trace.lua", SCRIPTS, "{tmp}/seat_trace.json", "--check"]]),
     lua("stock_hub_source", SCRIPTS),
     lua("stock_seat_down", SCRIPTS),
     lua("challenge_guest_gate", SCRIPTS),
