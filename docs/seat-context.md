@@ -1051,7 +1051,7 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 | --- | --- | --- |
 | 倒地 | 原版 `Damage` 致死调 `Kill`（`Killed`，不是 `IgnoreLastStand`/`CauseOfDeathOverride`），受害者是任一席英雄，在一夜的房间里（不是 Hub、不在死亡处理中，run 不是 `Cleared`/真结局/梦境），且另有一席**存活** | 该席倒下：英雄表保留（祝福、最大生命、武器），`Health = 0`，单位留在房间里呈惰性（§14.2）；不调原版 `Kill`/`KillHero`（lead A-Q7：不移除重建） |
 | 存活（D080） | 在线（`protocol/presence.lua`：online 或 suspect）且没有倒地记录；单位还没绑定的在线席（刚进房、刚重连）也算 | — |
-| 一夜结束 | 每个在线席都倒下：最后一个存活席受致死，或最后一个存活席掉线（每步检查）。至少要有一个在线席：没有人在线时本夜等待 | 在**最后倒下那一席**的上下文里放行原版 `Kill`，原版把它当“那个英雄”：`KillHero`、死亡演出、`KilledByName`/`CauseOfDeath`/`EndingHealth`、回营 `LoadMap`，读 `CurrentRun.Hero` 的判定都在该席上下文求值（D061-3）。从主线程（CLI、H2T 步进）触发时作为原版任务运行（死亡演出要 `wait`） |
+| 一夜结束 | 每个在线席都倒下：最后一个存活席受致死，或最后一个存活席掉线（每步检查）。至少要有一个在线席：没有人在线时本夜等待 | 在**最后倒下那一席**的上下文里放行原版 `Kill`（绕过倒地钩子），原版把它当“那个英雄”：`KillHero`、死亡演出、`KilledByName`/`CauseOfDeath`/`EndingHealth`、回营 `LoadMap`，读 `CurrentRun.Hero` 的判定都在该席上下文求值（D061-3）。它作为一个原版任务运行，任务在该席的作用域内发起，所以任务自己的上下文就是该席，跨死亡演出的 `wait` 保持；不在同步作用域里跨等待（实机 run3：作用域跨回营载图，关闭时写回已被 Hub 换掉的表，`foreignWrite=2`）。每夜一次（`downs.ending`），之后任何席的致死都被扣住 |
 | 强制死亡与原版脚本 | `IgnoreLastStand`、`CauseOfDeathOverride`，或 run 已 `Cleared`/真结局/梦境；原版脚本直接调 `KillHero`（剧情、片尾） | 照原版：`Kill` 在受害者自己的上下文里放行；任何原版 `KillHero` 都结束本夜并清掉全部倒地记录 |
 | 复活（D026） | 原版单位在新房间做 `SetupHeroObject`，上一房间 `Leaving`（经出口或 `LeaveRoom` 换房） | 每个倒地席 `Health = 1`，最大生命与祝福不变，记录清除。同一房间重载（检查点）保持倒地 |
 | 掉线 ≠ 倒地 | 该席在线状态 offline | 单位原地惰性（不受伤、不被选中、不阻挡、不接收输入），不倒地、不复活；换房后它在新房间的单位同样惰性；重连后原地恢复。离线席既不算存活也不算倒地（不阻止、也不构成全员倒地） |
@@ -1060,7 +1060,7 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 
 倒地或离线的席，单位用原版的每英雄标志助手在**该席上下文**里设置，所以作用于该席自己的英雄表与单位：`SetPlayerInvulnerable`（`InvulnerableFlags` + 引擎 `SetInvulnerable`）、`UntargetableFlags`（原版 `GetTargetId` 跳过此英雄）+ 引擎 `SetUntargetable`、`SetPlayerPhasing`（`CollideWithUnits` 关）、`Stop`。标志名统一为 `H2TInert`。原版 `SetupHeroObject`（原版单位）与 P2 的每房初始化（访客席）每房清空这些标志表，所以每步对照“应惰性”与“标志在、单位 id 未变”重新施加或撤销（D079：轮询状态，不按时间）。`Damage` 钩子对惰性席的非强制伤害直接返回，`Heal` 对倒地席返回（保持 0）。
 
-访客窗口按快照呈现：倒地席的英雄 `al=false`（`hack/actors.lua`），访客的推导得到原版死亡动作（`client/present.lua`，木偶 `cause=death`）；掉线席照常显示、不动。
+访客窗口按快照呈现：倒地席的英雄 `al=false`（`hack/actors.lua`）。原版英雄没有死亡动作（`HeroData` 无 `DeathAnimation`，原版的死亡是整屏演出），所以推导把不存活的英雄木偶**隐藏**（`client/present.lua` `rec.hidden`，`cause=down`；`client/view.lua` 设木偶透明度 0），状态恢复存活即显示（A-Q7 的“倒地/隐藏”取隐藏）。名牌保留在原位。掉线席照常显示、不动。
 
 ### 14.3 职责转移（问题图 hostdown=transfer）
 
@@ -1106,6 +1106,24 @@ H2T 有几处按段复刻原版代码（P2 `roomSetup`、`encounterStartForHero`
 
 `tests/seat_hero.lua` 第 7、8 段：生命随表跨房；席 2 在自己上下文致死且席 1 存活 → 席 2 倒下、原版 `Kill` 不运行、席 1 不变。
 
+`tests/seat_context.lua` 第 5a 段（原版调度器）：在某席作用域内发起的一夜结束任务跨等待以该席运行，该席离开后按代表席继续，`foreignWrite` 不变。
+
+`tests/present.lua`：不存活的英雄木偶隐藏（`cause=down`），恢复存活后显示。
+
 ### 14.7 实机读回（trio，`tools/trio/live-down.ps1`）
 
-（待填）
+`.	ools\h2t.ps1 trio run --owner down --expect 25m --wait 1800 --cmd "& .	ools	rio\live-down.ps1 -Out <dir> -Publish"`。致死只用 CLI（`trio hp <席> 1` + `trio hurt <席> 5`，房间已 `env clear`）；进有敌人的房间时 `god all on`（规则 1）。最终 run4（22046b5，68 项全过，视频 key `down/stock`、`down/revive`、`down/offline`、`down/wipe`）：
+
+| 阶段 | 前态 | 动作 | 后态读回（权威 + 两访客） |
+| --- | --- | --- | --- |
+| stock | F_Combat01 清场，god 关，席 1（原版单位）1 HP | `hurt 1 5` | `down seats=1:down,2:standing inert=1:down killHero=0`；席 1 `hp=0/30 dead=false` 祝福不变；房间不变、`handlingDeath=false`；代表席 2；席 1 输入 `stock unit unavailable`；访客 2 的席 1 木偶 `cause=down`（隐藏）；席 2 `input` 移动 dx=180 |
+| revive | 席 1 倒地 | `enter F_Combat02`（原版 `LeaveRoom`） | 席 1 `hp=1/30`、祝福保留，`revived=1 lastRevived=1`，代表席回 1 |
+| revive（访客席） | F_Combat02 清场，席 2 1 HP | `hurt 2 5` | 席 2 倒地，单位 id 不变（不销毁，A-Q7），`inert=2:down`，代表席 1，访客 1 的席 2 木偶 `cause=down`；`enter F_Combat03` 后席 2 `hp=1/30`、输入 `ready` |
+| offline | F_Combat02，席 1 领奖出口已开，两席满血 | `net 2 leave` | `seats=1:standing,2:offline inert=2:offline`，不倒地；单位原地、HP 不变；`hurt 2 5` 不掉血；席 1 单独 `exit 1 start` → `result=go`；F_Combat03 里席 2 的单位仍惰性、HP 不变、`revived` 不增；`net 2 rejoin` 后 `inert=none`、`2:standing`、输入 `ready` |
+| wipe | F_Combat02 清场，席 1 倒地，席 2 1 HP | `hurt 2 5` | `ended=2:all-down killHero=1 killHeroAs=2`（原版 `KillHero` 只跑一次，以最后倒下的席 2 为 `CurrentRun.Hero`；视频里死亡演出在席 2 的单位上）；权威回 `Hub_Main`；两访客仍 `joined`、`viewGuard` 增量 0 |
+
+每阶段两访客：木偶数 > 0、`viewGuard errors` 增量 0、本席误差在阈值内。结束：`leak=0 foreignWrite=0 caught=0 error=0 openAtRefresh=0 detectMismatch=0`；两访客隔离计数 0；真实存档目录 `isolation.py compare` exit 0。
+
+边界（hub 任务）：一夜结束后访客停在战斗房（木偶模式不跟随 Hub 图，`PatchLogic.lua:738`，hub 任务改为本地模式），权威 Hub 里说回营台词的是原版单位那一席。trio run 结束时健康检查因此重启实例（`guest1 not at seat 1`）。
+
+过程中的失败（视频已发布）：run1 木偶播受击动作（英雄无死亡动作 → 改为隐藏）、全灭后访客不进 Hub（边界）、之后 `reset safe` 超时；run2 脚本换房时 god 关、两席 1 HP 被敌人打死（违反规则 1，改为 god on 过房），一次 OBS 207 未就绪（重试）；run3 `foreignWrite=2`（见 §14.1 一夜结束）与脚本把累计计数当 0。
