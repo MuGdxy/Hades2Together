@@ -163,7 +163,7 @@ for _, callbackFirst in ipairs({ true, false }) do
   assert(game:RepresentativeSeat() ~= 1, "representative while seat 1 is down")
   assert(not game:PushInput(1, Input.frame(1, 1, { moveX = 1 }, 1)))
 
-  session.slots[2].connected = false
+  Session.release(session, 2)
   game:Step(0, 1)
   pump()
   assert(not stock.ends and hero.Health == 0, "the living offline body remains in the night")
@@ -199,7 +199,7 @@ do
   game:Step(0, 2)
   pump()
   assert(stock.ends == 1 and stock.lastKill.Killed and hero.IsDead and game:NightStatus().phase == "retired")
-  session.slots[2].connected = false
+  Session.release(session, 2)
   game:Step(0, 3)
   pump()
   assert(stock.ends == 1)

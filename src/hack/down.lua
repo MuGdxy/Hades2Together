@@ -58,7 +58,7 @@ end
 -- only seats whose player is online.
 local function standing(game, stock, seat, connected)
   local slot = game.session.slots[seat]
-  if not slot or (connected and not slot.connected) then return end
+  if not slot or (connected and not Session.slotOnline(slot)) then return end
   local hero = game:SeatHero(seat)
   if hero and not hero.IsDead and type(hero.Health) == "number" and hero.Health > 0
     and not Down.active(game, stock, hero) and stock.IsAlive({ Id = hero.ObjectId }) == true then

@@ -21,6 +21,7 @@ local HubLocal = env.import("client/hub_local.lua")
 local Gate = env.import("hack/guest_gate.lua")
 local HubMode = env.import("hack/hub_mode.lua").methods
 local Stream = env.import("authority/hub_stream.lua")
+local Session = env.import("protocol/session.lua")
 
 local failures, passed = 0, 0
 local function test(name, fn)
@@ -213,7 +214,7 @@ local function authority()
   g.GameState = { Resources = { MetaCurrency = 12 }, TextLinesRecord = { HecateFirstMeeting = true }, a = shared, b = shared }
   g.CurrentRun = { Hero = { IsDead = true, Traits = {}, ObjectId = 40000 }, CurrentRoom = { Name = "F_Combat05" }, RoomHistory = {} }
   g.CurrentRun.RoomHistory[1] = g.CurrentRun.CurrentRoom
-  local game = setmetatable({ session = { slots = { { connected = true }, { connected = true } } } }, { __index = HubMode })
+  local game = setmetatable({ session = { slots = { Session.newSlot("one", 0), Session.newSlot("two", 0) } } }, { __index = HubMode })
   game.ActiveRoom = function() return g.hubRoom end
   return g, game
 end
@@ -363,7 +364,7 @@ test("presence: the authority relays the other seats' newest positions, only whe
   m2 = assert(game:HubPeersFor(2), "a change is sent")
   eq(m2.peers[1].map, "Hub_PreRun", "the new map")
   eq(m2.peers[1].busy, "talk", "busy")
-  game.session.slots[1].connected = false
+  Session.release(game.session, 1, "closed", 3)
   game:HubPosition(2, Messages.hubPos("Hub_Main", 1, 1, 0), 3)
   eq(#game:HubPeersFor(2).peers, 0, "an offline seat is not relayed")
   assert(not Messages.validHubPos(Messages.hubPos("Hub_Main", 0 / 0, 1, 0)), "NaN refused")

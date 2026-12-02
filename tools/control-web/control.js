@@ -20,6 +20,16 @@ function heldBoonsText(hero) {
   }).join("、");
 }
 
+// D080 presence: state, the reason of its last change, the gap since the last upstream frame.
+const presenceStates = { online: "在线", suspect: "疑似掉线", offline: "离线 · 保留席位" };
+const presenceReasons = { joined: "入席", heartbeat: "心跳恢复", "heartbeat-timeout": "心跳超时", closed: "连接关闭",
+  "offline-msg": "离线指令" };
+function presenceText(p) {
+  return [presenceStates[p.state] || p.state, presenceReasons[p.reason] || p.reason,
+    p.gap !== "none" ? "距上次到达 " + Number(p.gap).toFixed(1) + " 秒" : undefined,
+    "最大间隔 " + Number(p.maxGap).toFixed(2) + " 秒", "转换 " + p.transitions + " 次"].filter(Boolean).join(" · ");
+}
+
 function aliveText(alive, hp) {
   if (alive === "true") return "是";
   if (alive === "false") return hp?.startsWith("0/") ? "本房倒地" : "否";
@@ -49,7 +59,11 @@ function readStatus(status) {
   const claims = lines.filter((line) => line.startsWith("claim reward=")).map(fields);
   const heroes = lines.filter((line) => line.startsWith("hero id=")).map(fields);
   const unbound = new Set(lines.filter((line) => line.startsWith("unbound seat=")).map((line) => fields(line).seat));
+  // D080: the one online state per seat (authority/server.lua presence lines).
+  const presence = new Map(lines.filter((line) => line.startsWith("presence seat=")).map(fields)
+    .map((entry) => [entry.seat, entry]));
   for (const player of players) {
+    player.presence = presence.get(player.seat);
     const row = seatRows.get(player);
     const actor = row?.match(/(?:^| )id=(\d+)(?::x=(-?\d+):y=(-?\d+))?/);
     const info = row ?? "";
@@ -92,8 +106,9 @@ function renderPlayers(status) {
   const cards = status.players.map((player) => {
     const card = node("article", "");
     card.className = "player";
-    const connection = node("span", player.connection === "up" ? "在线" : "离线 · 保留席位");
-    connection.className = player.connection;
+    const p = player.presence;
+    const connection = node("span", p ? presenceText(p) : (player.connection === "up" ? "在线" : "离线 · 保留席位"));
+    connection.className = p ? (p.state === "offline" ? "down" : p.state === "suspect" ? "suspect" : "up") : player.connection;
     card.append(node("h3", "席 " + player.seat + " · " + player.name), connection);
     const details = node("dl", "");
     for (const [label, value] of [

@@ -453,7 +453,7 @@ local function liveServer(allowWatch)
   function game:ReadActors()
     local heroes = {}
     for seat, slot in pairs(self.session.slots) do
-      if slot.connected then
+      if Session.slotOnline(slot) then
         heroes[#heroes + 1] = hero(40 + seat, seat)
         heroes[#heroes].displayName = slot.name -- as Game:ReadHeroes (appendHero)
       end

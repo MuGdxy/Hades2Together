@@ -82,7 +82,7 @@ end
 function Stock.seatGrantRound(reward, seat, option)
   local member = reward.shares and reward.shares[seat]
   local entry = reward.seats and reward.seats[seat]
-  if not grantDefinition(option) or not member or not entry or entry.slot ~= member.slot or not member.slot.connected
+  if not grantDefinition(option) or not member or not entry or entry.slot ~= member.slot or not Session.slotOnline(member.slot)
     or (entry.selected and entry.selected ~= option) or (entry.consumed and entry.consumed ~= option) then return end
   local roll = member.rolls[member.round]
   if roll and roll.rarities and roll.rarities[option] then
@@ -233,7 +233,7 @@ end
 local function allClaimed(game, g, offer, reward)
   for seat, slot in pairs(game.session.slots) do
     local entry = reward.seats and reward.seats[seat]
-    if slot.connected and game:SeatHero(seat) and not (entry and entry.consumed) then return false end
+    if Session.slotOnline(slot) and game:SeatHero(seat) and not (entry and entry.consumed) then return false end
   end
   offer.gone = true
   local source = offer.source
@@ -259,7 +259,7 @@ function Stock.grantSeat(game, roomId, rewardId, seat, selection)
   local function bound()
     return member and entry and reward.shares[seat] == member and reward.seats[seat] == entry
       and member.slot == session.slots[seat] and entry.slot == member.slot
-      and member.slot.connected and entry.actor == member.actorId and member.unit.ObjectId == member.actorId
+      and Session.slotOnline(member.slot) and entry.actor == member.actorId and member.unit.ObjectId == member.actorId
       and game:SeatHero(seat) == member.unit
   end
   if not bound() then return nil, "seat binding changed" end

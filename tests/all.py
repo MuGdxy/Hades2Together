@@ -106,6 +106,7 @@ MANIFEST: list[Test] = [
     lua("present", label="lua/present (repo only)"),
     lua("room_sync"),
     lua("netfix"),
+    lua("presence"),
     lua("exit_vote"),
     lua("hub_local"),
     lua("dialogue"),
@@ -126,6 +127,12 @@ MANIFEST: list[Test] = [
     # order-dependent comparison (lead: AllLinkedWeaponsCache failed about 1 in 3 runs).
     lua("hub_stock", SCRIPTS, label="lua/hub_stock (rerun 2: another hash order)"),
     lua("hub_stock", SCRIPTS, label="lua/hub_stock (rerun 3: another hash order)"),
+    Test(
+        "powershell/trio_presence",
+        "offline",
+        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_presence.ps1"]],
+        needs=("windows",),
+    ),
     Test(
         "powershell/trio_milestone",
         "offline",

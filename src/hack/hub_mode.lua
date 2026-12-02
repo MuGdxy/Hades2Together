@@ -33,6 +33,7 @@ local Personal = import("hack/seat_personal.lua")
 local HubRoom = import("hack/hub_room.lua")
 local Stream = import("authority/hub_stream.lua")
 local HubLocal = import("client/hub_local.lua")
+local Session = import("protocol/session.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -188,8 +189,7 @@ function Game:ObserveDeathLoop(nextFn, source, args, ...)
   local now = self.roomSyncClock and self.roomSyncClock() or os.clock()
   st.entries = st.entries + 1
   for seat, entry in pairs(st.streams) do
-    local slot = self.session and self.session.slots[seat]
-    if slot and slot.connected then
+    if self.session and Session.online(self.session, seat) then
       commitNow(self, seat, entry.conn, { kind = "entry", map = type(source) == "table" and source.Name or nil,
         current = session.current, previous = session.previous }, now)
     end
@@ -330,7 +330,7 @@ function Game:HubPeersFor(seat)
   local peers = {}
   for other, pos in pairs(st.positions) do
     local slot = self.session and self.session.slots[other]
-    if other ~= seat and slot and slot.connected then
+    if other ~= seat and Session.slotOnline(slot) then
       peers[#peers + 1] = { s = other, map = pos.map, x = pos.x, y = pos.y, a = pos.a, busy = pos.busy, name = slot.name }
     end
   end

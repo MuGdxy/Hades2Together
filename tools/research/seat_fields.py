@@ -27,10 +27,14 @@ Writes, next to this file unless --out is given:
 checks that every candidate is classified: per seat in the product
 (src/hack/seat_fields.lua: Fields.LIST, Fields.TAGS) or world / pending in
 seat_world.tsv. Exit 1 on an unclassified candidate (a new retail script or
-field), listed as UNCLASSIFIED. tests/all.py runs it (local tier).
+field), listed as UNCLASSIFIED; and that every retail function H2T copies
+or depends on (Fields.RETAIL_BASIS) still has the recorded source digest,
+listed as DRIFT otherwise (`--drift <scripts>` runs only that part).
+tests/all.py runs it (local tier).
 docs/seat-context.md §11 explains the classes.
 """
 import collections
+import hashlib
 import os
 import re
 import sys
@@ -233,6 +237,47 @@ def classified(world_path=None):
     return seat, world
 
 
+def retail_digest(scripts, file, name):
+    """sha256 (first 16 hex) of a retail function's source: `function <name>(`
+    to the first column-0 `end`, or a block `<name>` (e.g. `OnUsed{`) to the
+    first column-0 `}`; trailing blanks stripped. None when absent."""
+    path = os.path.join(scripts, file)
+    if not os.path.exists(path):
+        return None
+    lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
+    if name.endswith("{"):
+        start = next((i for i, l in enumerate(lines) if l.startswith(name)), None)
+        close = "}"
+    else:
+        start = next((i for i, l in enumerate(lines) if re.match(r"^function " + re.escape(name) + r"\s*\(", l)), None)
+        close = "end"
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].rstrip() == close), None)
+    if end is None:
+        return None
+    text = "\n".join(l.rstrip() for l in lines[start:end + 1])
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def basis():
+    """Fields.RETAIL_BASIS: (file, function, recorded digest, H2T code)."""
+    src = open(PRODUCT, encoding="utf-8").read()
+    block = re.search(r"Fields\.RETAIL_BASIS = \{(.*?)\n\}", src, re.S).group(1)
+    return re.findall(r'\{ "([\w.]+)", "([\w{]+)", "(\w+)", "([^"]*)" \}', block)
+
+
+def drift(scripts):
+    """Every Fields.RETAIL_BASIS entry against the installed scripts: the list
+    of (file, function, recorded, now, H2T code) that differ."""
+    out = []
+    for file, name, recorded, user in basis():
+        now = retail_digest(scripts, file, name)
+        if now != recorded:
+            out.append((file, name, recorded, now or "missing", user))
+    return out
+
+
 def check(scripts, world_path=None):
     """Every candidate the scan finds must be classified (per seat in the
     product, or world / pending in seat_world.tsv). New retail scripts or
@@ -253,7 +298,11 @@ def check(scripts, world_path=None):
         print("CONFLICT (per seat and world): " + n)
     for n in unclassified:
         print("UNCLASSIFIED: " + n)
-    return 1 if unclassified or both else 0
+    drifted = drift(scripts)
+    print(f"retail basis={len(basis())} drift={len(drifted)}")
+    for file, name, recorded, now, user in drifted:
+        print(f"DRIFT: {file} {name} recorded {recorded} now {now}: compare with {user}")
+    return 1 if unclassified or both or drifted else 0
 
 
 def main(argv):
@@ -269,10 +318,18 @@ def main(argv):
             mode = "check"
         elif a == "--world":
             world_path = args.pop(0)
+        elif a == "--drift":
+            mode = "drift"
         else:
             scripts = a
     if mode == "check":
         sys.exit(check(scripts, world_path))
+    if mode == "drift":
+        drifted = drift(scripts)
+        for file, name, recorded, now, user in drifted:
+            print(f"DRIFT: {file} {name} recorded {recorded} now {now}: compare with {user}")
+        print(f"drift={len(drifted)}")
+        sys.exit(1 if drifted else 0)
     fields, locs, tags, digest = candidates(scripts)
     with open(os.path.join(out, "seat_fields.tsv"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(f"# scripts digest {digest}\n")

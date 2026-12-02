@@ -463,6 +463,117 @@ function Ctx.onEncounterStart(s, g, original, encounter, ...)
   return table.unpack(results, 1, results.n)
 end
 
+-- The per-hero segments of retail EndEncounterEffects (RoomLogic.lua:2869),
+-- run with CurrentRun.Hero == hero. Left to the one retail call: the raise-
+-- dead and mana-urn cleanup, the assist projectiles, codex unlocks, the
+-- familiar's events, the keepsake chamber of the profile (AdvanceKeepsake,
+-- GameState: class C), EncounterOverride; and the HUD (TraitUIUpdateText,
+-- RecreateLifePips, EncounterEndPresentation and the keepsake expiry
+-- presentations: class D, the seat's own window shows its HUD).
+local function encounterEndForHero(g, hero, currentRun, currentRoom, currentEncounter)
+  if currentEncounter == nil or currentEncounter.EncounterType == "NonCombat" or currentEncounter.SkipEndEncounterEffects then
+    return                                                                                       -- 2870
+  end
+  local sms, ms = g.SessionMapState, g.MapState
+  if sms.LaserSpellDown then g.LaserHoldClear() end                                              -- 2873
+  g.ClearEffect({ Id = hero.ObjectId, Name = "MiasmaSlow" })                                     -- 2876
+  g.UpdateHeroTraitDictionary()
+  if currentEncounter == currentRoom.Encounter or currentEncounter == currentRoom.ChallengeEncounter
+    or currentEncounter == ms.EncounterOverride then                                             -- 2890
+    g.ClearEffect({ Id = hero.ObjectId, Name = "KillDamageBonus" })
+    ms.ExCastCount = 0
+    if sms.SpellDodge then
+      g.SetLifeProperty({ Property = "DodgeChance", Value = -g.GetTotalHeroTraitValue("HexUsedDodgeBuff"),
+        ValueChangeType = "Add", DestinationId = hero.ObjectId, DataValue = false })
+    end
+    if sms.SpellSpeed then
+      local totalMoveSpeedChange = g.GetTotalHeroTraitValue("HexUsedMoveSpeedBuff", { IsMultiplier = true })
+      if not g.IsEmpty(ms.HexMoveSpeedPropertyChanges) and totalMoveSpeedChange ~= 1 then
+        g.ApplyUnitPropertyChanges(hero, ms.HexMoveSpeedPropertyChanges, true, true)
+      end
+    end
+  end
+  if currentEncounter == currentRoom.Encounter or currentEncounter == ms.EncounterOverride then  -- 2928
+    local traitsToRemove = {}
+    local encounter = currentRun.CurrentRoom.Encounter
+    for _, trait in ipairs(hero.Traits or {}) do
+      if trait.EncounterEndFunctionName ~= nil then
+        g.thread(g.CallFunctionName, trait.EncounterEndFunctionName, trait, trait.EncounterEndFunctionArgs)
+      end
+      if encounter.EncounterType == "Boss" and not encounter.SkipBossTraits then
+        if trait.BossEncounterShieldHits and trait.BossShieldFx then
+          g.StopAnimation({ Name = trait.BossShieldFx, DestinationId = hero, IncludeCreatedAnimations = true })
+        end
+        if trait.UsesAsBosses then
+          trait.RemainingUses = trait.RemainingUses - 1
+          if trait.RemainingUses <= 0 then traitsToRemove[#traitsToRemove + 1] = trait end
+        end
+        if trait.Name == "LowHealthCritKeepsake" and g.IsTraitActive(trait) then
+          trait.CustomName = trait.ZeroBonusTrayText
+          g.ReduceTraitUses(trait, { Force = true })
+          trait.MaxHealthMultiplier = 1
+          trait.CapMaxHealth = -1
+          if trait.PropertyChanges and trait.PropertyChanges[1] then
+            g.ApplyUnitPropertyChange(hero, trait.PropertyChanges[1], true, true)
+            trait.PropertyChanges[1].ChangeValue = 1
+          end
+          g.ValidateMaxHealth()
+        end
+      end
+      if not currentRoom.IgnoreEncounterUses and trait.RemainingUses ~= nil and trait.UsesAsEncounters
+        and (not trait.UsesRequireSpawnMultiplier or (trait.UsesRequireSpawnMultiplier and not currentEncounter.BlockSpawnMultipliers)) then
+        if trait.HoldRemainingRooms ~= nil and trait.HoldRemainingRooms > 0 then
+          trait.HoldRemainingRooms = trait.HoldRemainingRooms - 1
+        else
+          trait.RemainingUses = trait.RemainingUses - 1
+          if trait.RemainingUses <= 0 then traitsToRemove[#traitsToRemove + 1] = trait end
+        end
+      end
+    end
+    if not currentRoom.SkipRoomsPerUpgrade then                                                  -- 2977
+      for _, traitData in ipairs(hero.Traits or {}) do
+        if traitData.CurrentKeepsakeDamageBonus and traitData.CurrentKeepsakeDamageBonus > 1 then
+          traitData.CurrentKeepsakeDamageBonus = traitData.CurrentKeepsakeDamageBonus - traitData.DecayRate
+          if traitData.CurrentKeepsakeDamageBonus <= 1 then
+            traitData.CustomTrayText = traitData.ZeroBonusTrayText
+            traitData.CurrentKeepsakeDamageBonus = 1
+            g.ReduceTraitUses(traitData, { Force = true })
+          end
+        end
+        if traitData.EscalatingKeepsakeValue then
+          traitData.EscalatingKeepsakeValue = traitData.EscalatingKeepsakeValue + traitData.EscalatingKeepsakeGrowthPerRoom
+        end
+        if traitData.EscalatingCostumeValue then
+          traitData.EscalatingCostumeValue = traitData.EscalatingCostumeValue + traitData.EscalatingCostumeValueGrowthPerRoom
+        end
+      end
+    end
+    for _, trait in ipairs(traitsToRemove) do g.RemoveTraitData(hero, trait) end                 -- 2997
+    if not currentRoom.SkipRoomsPerUpgrade then g.CheckChamberTraits() end
+    if ms.TransformArgs then g.EndSpellTransform() end                                           -- 3006
+    if ms.UsedBlockDeath then ms.UsedBlockDeath = nil end
+  end
+end
+Ctx.encounterEndForHero = encounterEndForHero
+
+-- Retail EndEncounterEffects runs once (as the running task's hero); its
+-- per-hero segments then run once for every other online seat.
+function Ctx.onEncounterEnd(s, g, original, currentRun, currentRoom, currentEncounter, ...)
+  local run = stockRun(g)
+  local ranAs = run and run.Hero
+  local results = table.pack(original(currentRun, currentRoom, currentEncounter, ...))
+  run = stockRun(g)
+  if run and run == s.run and type(currentRoom) == "table" then
+    for _, other in ipairs(otherSeats(s, ranAs)) do
+      local ok, err = pcall(Ctx.scoped, s, run, other.hero, encounterEndForHero, g, other.hero, currentRun or run,
+        currentRoom, currentEncounter)
+      bump(s, ok and "encounterEndSeat" or "encounterEndSeatError")
+      if not ok then s.last = "encounter end seat" .. other.seat .. ": " .. tostring(err):gsub("%s+", " "):sub(1, 120) end
+    end
+  end
+  return table.unpack(results, 1, results.n)
+end
+
 -- Encounter and room events (RunEventsGeneric over encounter / room data)
 -- that give something to "the hero": retail runs them once, for the hero of
 -- the task that runs the event. Each name maps to what every other online
@@ -729,6 +840,10 @@ function Ctx.hooks(s, g)
   specs[#specs + 1] = { "StartEncounterEffects", function(nextFn, ...)
     if s.mode ~= "on" then return nextFn(...) end
     return s.module.onEncounterStart(s, g, nextFn, ...)
+  end }
+  specs[#specs + 1] = { "EndEncounterEffects", function(nextFn, ...)
+    if s.mode ~= "on" then return nextFn(...) end
+    return s.module.onEncounterEnd(s, g, nextFn, ...)
   end }
   for name, method in pairs(Ctx.HERO_EVENTS) do
     specs[#specs + 1] = { name, function(nextFn, ...)
