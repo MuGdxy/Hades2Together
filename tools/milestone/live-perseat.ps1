@@ -9,7 +9,7 @@
 #          action: boss kill; post: both seats take their share, each wallet +1  [-Drop]
 # Run inside the lock:
 #   .\tools\h2t.ps1 trio run --owner perseat --expect 20m --cmd "& .\tools\milestone\live-perseat.ps1 -Out <dir>"
-param([string]$Out = "$env:TEMP\h2t-perseat", [int]$N = 3, [int]$M = 7, [switch]$Drop, [switch]$NoRecord)
+param([string]$Out = "$env:TEMP\h2t-perseat", [int]$N = 3, [int]$M = 7, [string[]]$Only = @('take'), [switch]$Drop, [switch]$NoRecord)
 $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -49,9 +49,10 @@ function Wallets {
     $out = @{}
     foreach ($row in @($r.rows)) {
         if ($row -cmatch '\Aseat(\d+) id=(\S+) owner=\S+ digest=(\S+) walletDigest=(\S+) (.*)\z') {
+            $seat = [int]$Matches[1]
             $w = @{ id = $Matches[2]; digest = $Matches[3]; walletDigest = $Matches[4]; text = $Matches[5] }
             foreach ($pair in ($Matches[5] -split ',')) { if ($pair -cmatch '\A(\w+)=([0-9.]+)\z') { $w[$Matches[1]] = [double]$Matches[2] } }
-            $out[[int]$Matches[1]] = $w
+            $out[$seat] = $w
         } elseif ($row -cmatch '\Ainventory (.*)\z') { $out.inventory = $Matches[1] }
         elseif ($row -cmatch '\AseatPersonal ') { $out.line = $row }
     }
@@ -81,10 +82,8 @@ function Wait-Hud([int]$Seat, [string]$Name, [double]$Amount, [int]$Seconds = 20
     return $h
 }
 function Guard([int]$Seat) { return [int]("0" + (Guest-Line $Seat 'viewGuard').errors) }
-function Puppets([int]$Seat) {
-    $fp = Trio @('fingerprint')
-    return "$($fp."guest$Seat".puppets)"
-}
+# The guest's drawn puppets (view-status `puppets count=`, rule 9).
+function Puppets([int]$Seat) { return "$((Guest-Line $Seat 'puppets').count)" }
 
 function Kill-Boss {
     $null = Push-LastStage $g
@@ -114,12 +113,13 @@ function Enter-Boss {
     $null = Trio @('god', 'all', 'lock')
 }
 
-$tag = 'perseat'
+$tag = "perseat-$($Only -join '')"
 if (!$NoRecord) { $null = Trio @('record', 'start', $tag) }
 try {
     $null = Trio @('godkeep', 'on')
     $null = Trio @('seatctx', 'status')
 
+    if ($Only -contains 'take') {
     # ---- take: one seat's pickup changes only its own wallet ------------------------------------
     Note "`n## take`npre: checkpoint $($g.cp), Hecate killed by CLI (drop on the floor), wallet set 1 $($g.resource) $N, wallet set 2 $($g.resource) $M; action: reward take 1 <drop>"
     Enter-Boss
@@ -146,6 +146,58 @@ try {
         (Check ($d1 -le 0 -and $d2 -le 0) "take: viewGuard errors +$d1 / +$d2")) -notcontains $false
     Row 'take' $pre "reward take 1 $dropId ($($t.header))" ("server seat1 $($g.resource)=$(Amount $after 1 $g.resource) seat2=$(Amount $after 2 $g.resource) inventory=$($after.inventory); " +
         "guest1 walletHud v=$($a1.v) digest=$($a1.digest) [$($a1.wallet)]; guest2 walletHud v=$($a2.v) digest=$($a2.digest) [$($a2.wallet)]; puppets $p1/$p2; viewGuard +$d1/+$d2; $($after.line)") $ok
+
+    }
+
+    if ($Only -contains 'buy') {
+        # ---- buy: a world purchase paid by every online seat (phase 2 item 1; D058-2/D061-7) --------
+        $item = 'WorldUpgradeToolsShop'; $res = 'PlantFMoly'
+        function Hud-Both { return @((Guest-Line 1 'walletHud'), (Guest-Line 2 'walletHud')) }
+        function Bought { return (Read-State @("GameState.WorldUpgrades.$item", "GameState.WorldUpgradesAdded.$item")) }
+        function Clear-Item { $null = Trio @('state', 'set', "GameState.WorldUpgrades.$item=nil", "GameState.WorldUpgradesAdded.$item=nil") }
+        $null = Trio @('reset', 'safe')
+        $null = Trio @('wait', 'guests=F_Reprieve01', '--timeout', '60') -Soft
+
+        Note "`n## buy short`npre: $item not bought, wallet set 1 $res 1, wallet set 2 $res 0; action: buy start 1 $item + buy confirm 2"
+        Clear-Item
+        $null = Trio @('wallet', 'set', '1', $res, '1'); $null = Trio @('wallet', 'set', '2', $res, '0')
+        $w0 = Wait-Wallets { param($w) (Amount $w 1 $res) -eq 1 -and (Amount $w 2 $res) -eq 0 } 10
+        $b0 = Bought
+        $guard1, $guard2 = (Guard 1), (Guard 2)
+        $null = Trio @('buy', 'start', '1', $item)
+        $c = Trio @('buy', 'confirm', '2')
+        $st = Trio @('buy', 'status')
+        $w1 = Wallets; $b1 = Bought
+        $h = Hud-Both
+        $ok = @((Check ("$($st.rows)" -cmatch 'last=refused item=WorldUpgradeToolsShop by=1 reason=short' -and "$($st.rows)" -cmatch 'shortfall=2:PlantFMoly:0/1') "buy short: refused with the shortfall ($($st.rows))"),
+            (Check ((Amount $w1 1 $res) -eq 1 -and (Amount $w1 2 $res) -eq 0) "buy short: nobody paid (seat1 $(Amount $w1 1 $res), seat2 $(Amount $w1 2 $res))"),
+            (Check ($b1["GameState.WorldUpgrades.$item"] -cnotmatch 'true') "buy short: $item not bought ($($b1["GameState.WorldUpgrades.$item"]))"),
+            (Check ($h[0].digest -ceq $w1[1].walletDigest -and $h[1].digest -ceq $w1[2].walletDigest) "buy short: guest HUDs show their wallets ($($h[0].text) / $($h[1].text))"),
+            (Check (((Guard 1) - $guard1) -le 0 -and ((Guard 2) - $guard2) -le 0) "buy short: viewGuard +0")) -notcontains $false
+        Row 'buy short' "$item not bought ($($b0["GameState.WorldUpgrades.$item"])); seat1 $res=$(Amount $w0 1 $res) seat2 $res=$(Amount $w0 2 $res)" "buy start 1 $item; buy confirm 2" ("$($st.rows); seat1 $res=$(Amount $w1 1 $res) seat2 $res=$(Amount $w1 2 $res); WorldUpgrades.$item=$($b1["GameState.WorldUpgrades.$item"]); HUD [$($h[0].wallet)] / [$($h[1].wallet)]") $ok
+
+        Note "`n## buy ok`npre: $item not bought, wallet set 1 $res 1, wallet set 2 $res 2; action: buy start 2 $item + buy confirm 1"
+        Clear-Item
+        $null = Trio @('wallet', 'set', '1', $res, '1'); $null = Trio @('wallet', 'set', '2', $res, '2')
+        $w0 = Wait-Wallets { param($w) (Amount $w 1 $res) -eq 1 -and (Amount $w 2 $res) -eq 2 } 10
+        $null = Trio @('buy', 'start', '2', $item)
+        $null = Trio @('buy', 'confirm', '1')
+        $deadline = [DateTime]::UtcNow.AddSeconds(20)
+        do { $b1 = Bought; if ($b1["GameState.WorldUpgrades.$item"] -cmatch 'true') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+        $st = Trio @('buy', 'status')
+        $w1 = Wait-Wallets { param($w) (Amount $w 1 $res) -eq 0 -and (Amount $w 2 $res) -eq 1 } 10
+        $b1 = Bought
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        do { $h = Hud-Both; if ($h[0].digest -ceq $w1[1].walletDigest -and $h[1].digest -ceq $w1[2].walletDigest) { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+        $p1, $p2 = (Puppets 1), (Puppets 2)
+        $ok = @((Check ("$($st.rows)" -cmatch 'last=done item=WorldUpgradeToolsShop by=2 reason=- paid=1,2') "buy ok: done, paid by 1 and 2 ($($st.rows))"),
+            (Check ((Amount $w1 1 $res) -eq 0 -and (Amount $w1 2 $res) -eq 1) "buy ok: each paid the price 1 (seat1 1->$(Amount $w1 1 $res), seat2 2->$(Amount $w1 2 $res))"),
+            (Check ($b1["GameState.WorldUpgrades.$item"] -cmatch 'true' -and $b1["GameState.WorldUpgradesAdded.$item"] -cmatch 'true') "buy ok: $item written once in the world"),
+            (Check ($h[0].digest -ceq $w1[1].walletDigest -and $h[1].digest -ceq $w1[2].walletDigest) "buy ok: guest HUDs follow ($($h[0].text) / $($h[1].text))"),
+            (Check ([int]("0" + $p1) -gt 0 -and [int]("0" + $p2) -gt 0) "buy ok: guests draw puppets ($p1, $p2)"),
+            (Check (((Guard 1) - $guard1) -le 0 -and ((Guard 2) - $guard2) -le 0) "buy ok: viewGuard +0")) -notcontains $false
+        Row 'buy ok' "$item not bought; seat1 $res=1 seat2 $res=2" "buy start 2 $item; buy confirm 1" ("$($st.rows); seat1 $res=$(Amount $w1 1 $res) seat2 $res=$(Amount $w1 2 $res); WorldUpgrades.$item=$($b1["GameState.WorldUpgrades.$item"]) Added=$($b1["GameState.WorldUpgradesAdded.$item"]); HUD [$($h[0].wallet)] / [$($h[1].wallet)]; puppets $p1/$p2") $ok
+    }
 
     if ($Drop) {
         # ---- drop: the boss material, one per seat (D058-3, needs p5use per-seat pickups) ------

@@ -141,6 +141,13 @@ local function hubReceipt(server, peer, msg, now)
   if not Messages.validHubReceipt(msg) then return reject(peer, "invalid " .. tostring(msg.t)) end
   server.game:HubStreamReceipt(peer.playerId, peer.conn, msg.t, msg.v, now)
 end
+-- D075 guest -> authority messages of a local private dialogue.
+local LOCAL_TALK = {
+  talkEffect = Messages.validTalkEffect,
+  talkDone = Messages.validTalkDone,
+  seatDelta = Messages.validSeatDelta,
+  seatCommit = Messages.validSeatCommit,
+}
 
 local function acceptRequest(server, peer, msg, maxPlayers, now)
   if msg.t == "roomReady" then return roomReady(server, peer, msg, now) end
@@ -182,6 +189,15 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
     if not server.game or type(server.game.Talk) ~= "function" then return reject(peer, "talk unavailable") end
     if not Messages.validTalk(msg) then return reject(peer, "invalid talk") end
     peer.pending[#peer.pending + 1] = Messages.talk(msg.op, msg.k)
+    return
+  end
+  -- D075 local private dialogue: its line effects, the seat's personal
+  -- records (perseat ops) and its end (hack/dialogue.lua Game:TalkLocalMessage).
+  local localCheck = LOCAL_TALK[msg.t]
+  if localCheck then
+    if not server.game or type(server.game.TalkLocalMessage) ~= "function" then return reject(peer, msg.t .. " unavailable") end
+    if not localCheck(msg) then return reject(peer, "invalid " .. msg.t) end
+    peer.pending[#peer.pending + 1] = msg
     return
   end
   if msg.t ~= "in" or not Messages.validInput(msg, maxPlayers) then
@@ -342,6 +358,9 @@ function Server:step(inputTick)
         -- D056/D057: the same authority function as the CLI and the host's buttons.
         local status, why = self.game:Talk(peer.playerId, request.op, request.k, "guest")
         if status == nil then reject(peer, "talk " .. request.op .. ": " .. tostring(why)) end
+      elseif LOCAL_TALK[request.t] then
+        local status, why = self.game:TalkLocalMessage(peer.playerId, request)
+        if status == nil then reject(peer, request.t .. ": " .. tostring(why)) end
       else
         Edges.push(edges, request, self:nativeButtons(peer.playerId))
       end
@@ -368,6 +387,9 @@ function Server:step(inputTick)
   -- authority window and test probes; only snap2/ev2 go on the wire.
   local result = { actors = actors, commands = {}, view = self:viewFrames(actors) }
   for _, peer in ipairs(self.peers) do
+    -- D075: the messages the game has for this seat's guest (talkLocal, seatAck).
+    local out = ownsSeat(self, peer) and type(self.game.TakeSeatMessages) == "function" and self.game:TakeSeatMessages(peer.playerId)
+    for _, msg in ipairs(out or {}) do peer.stream:send(msg.t, msg) end
     if (peer.watch and not peer.stream.closing) or ownsSeat(self, peer) then
       self:sendHubStream(peer, now)
       self:sendView(peer, result.view)

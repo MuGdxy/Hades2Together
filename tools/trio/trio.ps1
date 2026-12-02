@@ -1066,6 +1066,19 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio mana: $($reply.header)" }
             return [ordered]@{ mana = $reply.header }
         }
+        'seatblock' {
+            # trio seatblock status | <seat>|all add|remove <Name> | engine add|remove input|move|control <Name> | clear [seat]:
+            # per-seat retail input blocks (test package, P7; tools/testpkg/seat_block.lua).
+            $ok = ($Words.Count -eq 1) -or ($Words.Count -eq 2 -and $Words[1] -cin 'status', 'clear') -or
+                ($Words.Count -eq 3 -and $Words[1] -ceq 'clear' -and $Words[2] -cin '1', '2') -or
+                ($Words.Count -eq 4 -and $Words[1] -cin '1', '2', 'all' -and $Words[2] -cin 'add', 'remove' -and $Words[3] -cmatch '\A[A-Za-z0-9_]{1,64}\z') -or
+                ($Words.Count -eq 5 -and $Words[1] -ceq 'engine' -and $Words[2] -cin 'add', 'remove' -and $Words[3] -cin 'input', 'move', 'control' -and
+                    $Words[4] -cmatch '\A[A-Za-z0-9_]{1,64}\z')
+            if (!$ok) { throw 'Use trio seatblock status | <1|2|all> add|remove <Name> | engine add|remove input|move|control <Name> | clear [1|2].' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio seatblock: $($reply.header)" }
+            return [ordered]@{ seatblock = $reply.header }
+        }
         'seatfield' {
             # trio seatfield <seat> <key> <true|false|nil|number>: test pre-state, a per-seat world field (P4).
             if ($Words.Count -ne 4 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_.]{1,80}\z' -or
@@ -1110,6 +1123,27 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$reply.ok) { throw "trio wallet: $($reply.header) $($reply.rows -join '; ')" }
             return $reply
         }
+        'gift' {
+            # trio gift <seat> <npc> <resource> [amount] | gift status: a gift; a main story tier is a team event
+            # (every online seat pays, records for every seat; perseat phase 2, hack/team_gift.lua; D064/D066).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -ceq 'status') -or ($Words.Count -in 4, 5 -and $Words[1] -cmatch '\A[1-4]\z' -and
+                $Words[2] -cmatch '\A[A-Za-z0-9_]{1,64}\z' -and $Words[3] -cmatch '\A[A-Za-z0-9_]{1,64}\z' -and ($Words.Count -eq 4 -or $Words[4] -cmatch '\A[0-9]{1,4}\z'))
+            if (!$ok) { throw 'Use trio gift <seat> <npc> <resource> [amount] | gift status.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio gift: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
+        'buy' {
+            # trio buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status: a world purchase paid
+            # by every online seat (perseat phase 2, hack/world_purchase.lua; D058-2/D061-6/D061-7).
+            $ok = ($Words.Count -eq 2 -and $Words[1] -ceq 'status') -or
+                ($Words.Count -eq 3 -and $Words[1] -cin 'confirm', 'cancel' -and $Words[2] -cmatch '\A[1-4]\z') -or
+                ($Words.Count -eq 4 -and $Words[1] -ceq 'start' -and $Words[2] -cmatch '\A[1-4]\z' -and $Words[3] -cmatch '\A[A-Za-z0-9_]{1,64}\z')
+            if (!$ok) { throw 'Use trio buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status.' }
+            $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
+            if (!$reply.ok) { throw "trio buy: $($reply.header) $($reply.rows -join '; ')" }
+            return $reply
+        }
         'loot' {
             # trio loot <LootName>|none: the next enter/door room rewards that god's boon (D035 pre-state).
             if ($Words.Count -ne 2 -or $Words[1] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio loot <LootName>|none.' }
@@ -1151,7 +1185,8 @@ function Invoke-TrioAction([string[]]$Words) {
         'talk' {
             # trio talk <seat> use [npc]: the seat's Use on an NPC (Game:SeatUse, the stock OnUsed/UseNPC in the
             # seat's context) through the server's control queue. trio talk <seat> advance|choose <k>|vote <k>:
-            # that seat's guest Client:talk (guest-probe.lua talk.txt), then the authority's answer (talkRequest).
+            # that seat's guest Client:talk (guest-probe.lua talk.txt): its private dialogue's stock line on the
+            # guest (D075, reply to=local), else the shared dialogue on the authority (its answer: talkRequest).
             # trio talk status: the server's dialogue lines (D056/D057, docs/dialogue.md).
             # trio talk mainline <TextLines> on|off | trio talk mainline clear: test pre-state (D063), a choice
             # treated as main story (voted) or not, over gameplay/mainline_choices.lua (test package).
@@ -1196,6 +1231,10 @@ function Invoke-TrioAction([string[]]$Words) {
             }
             if (!$reply) { throw "trio talk: no reply from guest$seat within 5 s." }
             if ($reply -cmatch "\A$id err ") { throw "trio talk: $reply" }
+            # D075: the input went to this seat's private dialogue on its own guest; the authority has no part in it.
+            if ($reply -cmatch ' to=local ') {
+                return [ordered]@{ seat = $seat; op = $op; k = $(if ($Words.Count -eq 4) { [int]$Words[3] } else { $null }); guest = $reply; to = 'local' }
+            }
             # The authority's answer: this seat's talkRequest count goes up (D053: poll with a timeout).
             $deadline = [DateTime]::UtcNow.AddSeconds(5)
             do {
@@ -1210,14 +1249,16 @@ function Invoke-TrioAction([string[]]$Words) {
             return $result
         }
         'npc' {
-            # trio npc queue <NPC> <TextLines> | spawn <NPC> [seat] | bring <seat> <NPC> | list: dialogue pre-states
+            # trio npc queue <NPC> <TextLines> [seat] | spawn <NPC> [seat] [variant] | play <NPC> <TextLines> (a room
+            # event's dialogue, D075 shared route) | bring <seat> <NPC> | list: dialogue pre-states and actions
             # (test package, tools/testpkg/npc.lua; D035: the stock IsTextLineEligible decides a queue).
             $name = '\A[A-Za-z0-9_]{1,64}\z'
             $ok = ($Words.Count -eq 2 -and $Words[1] -ceq 'list') -or
                 ($Words.Count -in 4, 5 -and $Words[1] -ceq 'queue' -and $Words[2] -cmatch $name -and $Words[3] -cmatch $name -and ($Words.Count -eq 4 -or $Words[4] -cin '1', '2')) -or
                 ($Words.Count -in 3, 4, 5 -and $Words[1] -ceq 'spawn' -and $Words[2] -cmatch $name -and ($Words.Count -eq 3 -or $Words[3] -cin '1', '2') -and ($Words.Count -lt 5 -or $Words[4] -cmatch $name)) -or
+                ($Words.Count -eq 4 -and $Words[1] -ceq 'play' -and $Words[2] -cmatch $name -and $Words[3] -cmatch $name) -or
                 ($Words.Count -eq 4 -and $Words[1] -ceq 'bring' -and $Words[2] -cin '1', '2' -and $Words[3] -cmatch $name)
-            if (!$ok) { throw 'Use trio npc queue <NPC> <TextLines> [seat] | spawn <NPC> [seat] [variant] | bring <1|2> <NPC> | list.' }
+            if (!$ok) { throw 'Use trio npc queue <NPC> <TextLines> [seat] | spawn <NPC> [seat] [variant] | play <NPC> <TextLines> | bring <1|2> <NPC> | list.' }
             $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 5000
             if (!$reply.ok) { throw "trio npc: $($reply.header)" }
             return $reply
@@ -1454,7 +1495,7 @@ function Invoke-TrioAction([string[]]$Words) {
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | parity [out.md] | tile ' +
                 '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | boss status|hp|phase|kill|spawns ... | screen status|close runclear | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2|Attack3|Rush|Use|Shout...] [aim <deg>] | input <1|2> script <x>,<y>,<A+B|0>,<s>[,<aim>]... | weapon <1|2> <Weapon> | trait <1|2> add <Trait> [Rarity] | trait <1|2> remove <Trait> ' +
-                '| god <1|2|all> on|off|lock | hurt <1|2> <n> [<1|2> <n> ...] | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | talk <1|2> use [npc]|advance|cancel|choose <k>|vote <k> | talk status | talk mainline <TextLines> on|off|clear | npc queue <NPC> <TextLines> [seat]|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...] | wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n> | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
+                '| god <1|2|all> on|off|lock | hurt <1|2> <n> [<1|2> <n> ...] | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | talk <1|2> use [npc]|advance|cancel|choose <k>|vote <k> | talk status | talk mainline <TextLines> on|off|clear | npc queue <NPC> <TextLines> [seat]|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...] | wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n> | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
         }
     }
 }

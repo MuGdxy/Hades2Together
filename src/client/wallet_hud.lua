@@ -12,6 +12,8 @@ local Wallet = import("gameplay/seat_wallet.lua")
 local SeatState = import("gameplay/seat_state.lua")
 
 local Hud = { GROUP = "Combat_UI", X = 1880, Y = 980, MAX_ITEMS = 6 }
+-- Resident state schema (src/reload.lua): view.walletHud.
+Hud.STATE_SCHEMA = 1
 
 function Hud.new()
   return { shown = false, created = 0, errors = 0, applied = 0, v = nil, text = nil, id = nil }

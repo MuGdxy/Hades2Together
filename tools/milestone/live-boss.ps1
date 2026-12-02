@@ -28,7 +28,6 @@ $guardians = [ordered]@{
     I = @{ biomes = 4; map = 'I_Boss01'; pre = 'I_PreBoss01'; boss = 'Chronos'; encounter = 'BossChronos01'; drop = 'MixerIBossDrop'; resource = 'MixerIBoss'; cp = 'bossI'; line = ''; runclear = $true }
 }
 
-function Unit-Text($u) { if (!$u) { return 'none' }; return "$($u.name)#$($u.id) hp=$($u.hp)/$($u.maxHp) stage=$($u.stage)/$($u.stages) end=$($u.end) phase=$($u.phase)/$($u.phases) inv=$($u.invulnerable) dead=$($u.dead) spawned=$($u.spawnedEncounter):$($u.spawnedAlive)" }
 function Guest-Text($rb) {
     return (@('guest1', 'guest2') | ForEach-Object { $g = $rb.guests.$_; "$_ match=$($g.match) puppets=$($g.puppets) errors=$($g.errors) " + (($g.units | ForEach-Object { "$($_.n)#$($_.id) hp=$($_.hp)/$($_.mhp) al=$($_.al) puppet=$($_.puppet)" }) -join ',') }) -join '; '
 }

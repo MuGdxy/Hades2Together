@@ -87,6 +87,10 @@ function Status.lines(state, g, lines)
   lines[#lines + 1] = ("gateStart failed=%d error=%s migrated=%d"):format(state.startFailed or 0,
     state.startError and tostring(state.startError):gsub("%s", "_") or "none", state.migrated or 0)
   lines[#lines + 1] = "gateInteract " .. counts(state, Gate.INTERACT, "rejected")
+  -- D075: the stock narrative passed in this seat's private dialogue task.
+  local allowed = state.talkAllowed or {}
+  lines[#lines + 1] = ("gateTalk tasks=%d active=%s PlayTextLines=%d PlayTextLine=%d"):format(state.talkTasks or 0,
+    tostring(state.talkTask ~= nil), allowed.PlayTextLines or 0, allowed.PlayTextLine or 0)
   local fromDoor = state.exitFromDoor
   lines[#lines + 1] = ("gateExitVote exitVoteFromDoor=%d sent=%d failed=%d last=%s"):format(fromDoor.uses, fromDoor.sent,
     fromDoor.failed, fromDoor.last and (tostring(fromDoor.last):gsub("%s", "_")) or "none")

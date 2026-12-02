@@ -127,12 +127,23 @@ check("world inventory: a story key one seat gets is every seat's (D058-1)", fun
   local req = { { Path = { "GameState", "Resources", "HadesSpearPoints" }, Comparison = ">=", Value = 1 } }
   eq(as(2, g.IsGameStateEligible, {}, req), true, "retail requirement in seat 2's context")
   eq(as(2, g.HasResource, "HadesSpearPoints", 1), true, "HasResource in seat 2's context")
-  eq(rawget(as(1, function() return g.GameState.Resources end), "HadesSpearPoints"), nil, "not in seat 1's own table")
   eq(Personal.inventory(P, g).HadesSpearPoints, 1, "the world inventory holds it")
-  -- pairs over a wallet lists the world entries too (resource screens)
-  local seen = false
-  as(2, function() for k in pairs(g.GameState.Resources) do if k == "HadesSpearPoints" then seen = true end end end)
+  -- Phase 2 item 5: the live table is a plain retail table holding the world
+  -- entries, so pairs, raw next, IsEmpty and DeepCopyTable all see them.
+  local seen, rawSeen = false, false
+  as(2, function()
+    for k in pairs(g.GameState.Resources) do if k == "HadesSpearPoints" then seen = true end end
+    local k = nil
+    repeat k = next(g.GameState.Resources, k); if k == "HadesSpearPoints" then rawSeen = true end until k == nil
+  end)
   eq(seen, true, "pairs shows the inventory")
+  eq(rawSeen, true, "raw next shows the inventory")
+  eq(getmetatable(as(2, function() return g.GameState.Resources end)), nil, "no metatable on a seat's table")
+  eq(as(2, function() return g.DeepCopyTable(g.GameState.Resources).HadesSpearPoints end), 1, "DeepCopyTable keeps it")
+  -- the stored table of the seat not holding the world (seat 2; seat 1 holds
+  -- it at rest) has only its own entries
+  eq(P.owner, 1, "seat 1 holds the world at rest")
+  eq(Personal.playerOf(P, Personal.identity(P, 2), g).GameState.Resources.HadesSpearPoints, nil, "not in seat 2's stored table")
   as(2, g.SpendResource, "HadesSpearPoints", 1, "Test")
   eq(amount(1, "HadesSpearPoints"), 0, "spent once for everyone")
 end)
@@ -282,12 +293,88 @@ check("applyOps: a seat's local result applied on the authority; world paths ref
   eq(amount(1, "HadesSpearPoints"), 0, "the inventory untouched")
   eq(as(1, function() return g.GameState.WorldUpgrades.WorldUpgradeX end), nil, "world untouched")
   eq(r.digest, SeatState.digest(SeatState.extract(gs, run2)), "authority digest = the seat's local digest (D069-3)")
-  assert(Personal.line(P):find("applyRefused=2", 1, true), Personal.line(P))
+  assert(Personal.line(P, g):find("applyRefused=2", 1, true), Personal.line(P, g))
+end)
+
+check("item 5: a world entry is not lost through an IsEmpty gate or a whole-table copy", function()
+  -- WeaponsUnlocked: tools are world (D058-5). Seat 2 holds only ToolPickaxe
+  -- of its own table entries? none: its own weapons are personal, the tool world.
+  as(1, function() g.GameState.WeaponsUnlocked.ToolShovel = true end)
+  eq(as(2, function() return g.IsEmpty(g.GameState.WeaponsUnlocked) end), false, "IsEmpty in seat 2 sees the world tool")
+  local copy = as(2, function() return g.DeepCopyTable(g.GameState.WeaponsUnlocked) end)
+  eq(copy.ToolShovel, true, "a copy in seat 2 has it")
+  eq(copy.ToolPickaxe, true, "and the other world tool")
+end)
+
+check("D058-7: a player joining later copies an online player's personal state", function()
+  -- Carol joins seat 3 while Alice (1) and Bob (2) are online.
+  local carol = g.CreateNewHero(nil, { WeaponName = g.HeroData.DefaultWeapon })
+  carol.ObjectId = 1000003
+  Ctx.scoped(Ctx.new(), run, carol, g.UpdateHeroTraitDictionary)
+  Ctx.refresh(s, g, 1, { [2] = guest, [3] = carol }, { [1] = true, [2] = true, [3] = true },
+    { [1] = "Alice", [2] = "Bob", [3] = "Carol" })
+  hero[3] = carol
+  local from = Personal.playerOf(P, "Carol", g).from
+  assert(from == "Alice" or from == "Bob", "copied an online player: " .. tostring(from))
+  local src = from == "Alice" and 1 or 2
+  eq(amount(3, "MetaCurrency"), amount(src, "MetaCurrency"), "Carol's wallet = " .. from .. "'s")
+  eq(as(3, function() return g.GameState.PrimaryWeaponName end), as(src, function() return g.GameState.PrimaryWeaponName end), "and loadout")
+  -- a copy, not a share
+  as(3, g.AddResource, "MetaCurrency", 1000, "Test")
+  assert(amount(src, "MetaCurrency") < 1000, "the source's wallet is its own")
+  eq(Personal.playerOf(P, "Carol", g).from, from, "the same choice again")
+  refresh()
+end)
+
+check("save (item 6): players exported by identity, the save's own values in the retail fields; a load gives them back", function()
+  local digests, parts = {}, {}
+  for seat = 1, 2 do digests[seat] = Personal.digest(P, g, seat); parts[seat] = Personal.partition(P, g, seat) end
+  local liveWallet = g.GameState.Resources
+  local saved
+  -- the engine save: here a deep copy of what it would write
+  local function save()
+    saved = { GameState = g.DeepCopyTable(g.GameState), CurrentRun = g.DeepCopyTable(g.CurrentRun) }
+    return "saved"
+  end
+  eq(Ctx.scoped(s, run, host, Personal.saveWith, P, g, save), "saved", "save ran")
+  -- the save: retail fields = the save's own (template), players under the namespace
+  eq(saved.GameState.Resources.MetaCurrency, 100, "retail wallet in the save = the save's own")
+  local ns = saved.GameState[Personal.SAVE_KEY]
+  eq(ns and ns.version, 1, "namespace")
+  eq(ns.players.Alice.GameState.Resources.MetaCurrency, amount(1, "MetaCurrency"), "Alice's wallet saved")
+  eq(ns.players.Bob.GameState.Resources.MetaCurrency, amount(2, "MetaCurrency"), "Bob's wallet saved")
+  eq(ns.players.Bob.GameState.Resources.HadesSpearPoints, nil, "no world entry in a player")
+  eq(saved.GameState.Resources.HadesSpearPoints, 0, "the world inventory in the retail field")
+  -- the live state is back
+  eq(g.GameState[Personal.SAVE_KEY], nil, "no namespace in the live state")
+  eq(g.GameState.Resources, liveWallet, "the live wallet table is back")
+  for seat = 1, 2 do eq(Personal.digest(P, g, seat), digests[seat], "seat " .. seat .. " unchanged by the save") end
+  -- a load: a new world from the save; same identities online
+  local live = { GameState = g.GameState, CurrentRun = g.CurrentRun, s = s }
+  g.GameState, g.CurrentRun = g.DeepCopyTable(saved.GameState), g.DeepCopyTable(saved.CurrentRun)
+  g.CurrentRun.Hero = host
+  local s2, reg2 = Ctx.new("off"), Hooks.new()
+  assert(Ctx.setMode(s2, g, "on", reg2))
+  Ctx.refresh(s2, g, 1, { [2] = guest }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Bob" })
+  for seat = 1, 2 do
+    local d = Personal.digest(s2.personal, g, seat)
+    if d ~= digests[seat] then
+      for _, op in ipairs(SeatState.diff(parts[seat], Personal.partition(s2.personal, g, seat))) do
+        print("     diff seat" .. seat .. " " .. op.op .. " " .. table.concat(op.path, ".") .. " " .. SeatState.encode(op.value))
+      end
+    end
+    eq(d, digests[seat], "seat " .. seat .. " digest after the load")
+  end
+  eq(s2.personal.n.imported, 1, "imported")
+  eq(g.GameState[Personal.SAVE_KEY], nil, "namespace removed after the load")
+  Ctx.setMode(s2, g, "off", reg2)
+  Hooks.uninstall(reg2, g)
+  g.GameState, g.CurrentRun = live.GameState, live.CurrentRun
 end)
 
 check("readback line", function()
-  local line = Personal.line(P)
-  assert(line:find("attached=true", 1, true) and line:find("players=2", 1, true) and line:find("HadesSpearPoints=0", 1, true), line)
+  local line = Personal.line(P, g)
+  assert(line:find("attached=true", 1, true) and line:find("players=3", 1, true) and line:find("copied=", 1, true) and line:find("HadesSpearPoints=0", 1, true), line)
   print("     " .. line)
 end)
 

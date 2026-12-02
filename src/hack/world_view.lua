@@ -594,6 +594,8 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
       add(e, enemy.id)
       units[enemy.id] = e
     end
+    -- The room's NPCs (D075): units without health; a guest's private dialogue speaks through the puppet.
+    for _, npc in ipairs(actors.npcs or {}) do add(actorEntity(s, npc, "unit", time), npc.id) end
     -- D041 death as state: a unit that died (Damage to 0 hp or its stock
     -- DeathAnimation) and left ReadActors stays with al = false.
     s.dead, s.dying, s.lastUnits = s.dead or {}, s.dying or {}, s.lastUnits or {}
@@ -653,8 +655,17 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
   for seat = 1, maxPlayers do
     hud[seat] = heroes[seat] and hudFor(seatUnit(game, g, seat), heroes[seat]) or false
     -- Audit B #5: the authority blocks this seat's input (Game:SeatInputBlock): state, so
-    -- the guest's local hero stands still instead of being pulled back.
-    if hud[seat] and type(game.SeatInputBlock) == "function" and game:SeatInputBlock(seat) then hud[seat].blk = true end
+    -- the guest's local hero stands still instead of being pulled back. blk: every
+    -- reason (sorted); bmv: the seat may still move (only its attack controls are blocked).
+    local block = hud[seat] and type(game.SeatInputBlock) == "function" and game:SeatInputBlock(seat)
+    if block then
+      local reasons = {}
+      for name in pairs(block.reasons) do reasons[#reasons + 1] = name end
+      table.sort(reasons)
+      while #reasons > Messages.MAX_BLOCK_REASONS do reasons[#reasons] = nil end
+      hud[seat].blk = reasons
+      if not block.move then hud[seat].bmv = true end
+    end
     acks[seat] = ack and Messages.validTick(ack[seat]) and ack[seat] or 0
     local slot = slots[seat]
     local name = slot and slot.name or (heroes[seat] and heroes[seat].displayName)

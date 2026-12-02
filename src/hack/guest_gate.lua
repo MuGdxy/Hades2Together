@@ -48,12 +48,22 @@ Gate.REJECT = {
   "SetupPreActivatedEnemies", -- RoomLogic.lua:1635 map-placed units would be SetupUnit'ed
   "LeaveRoom", -- RoomLogic.lua:4159 door use: run history, next room, LoadMap
   "DamageHero", -- CombatLogic.lua:1730 the local hero never takes local damage
-  -- D056/D040: the dialogue is the authority's; the guest draws room.dlg
-  -- (client/dialogue_view.lua) and never runs the stock narrative, which
-  -- writes TextLinesRecord, NPCInteractions, SpeechRecord and runs line functions.
+  -- D075: the stock narrative runs on a guest only in this seat's private
+  -- dialogue task (Gate.allowTalk, client/talk_local.lua); a shared dialogue
+  -- is drawn from room.dlg (client/dialogue_view.lua).
   "PlayTextLines", -- NarrativeLogic.lua:190
   "PlayTextLine", -- NarrativeLogic.lua:350 TextLinesRecord 356-362
 }
+
+-- The Gate.REJECT entries passed in the private dialogue task (counted in
+-- state.talkAllowed); every other caller is still refused.
+Gate.LOCAL_TALK = { PlayTextLines = true, PlayTextLine = true }
+
+-- The task of this seat's private dialogue (nil: none).
+function Gate.allowTalk(state, co)
+  state.talkTask = co
+  if co then state.talkTasks = (state.talkTasks or 0) + 1 end
+end
 
 -- Further load-path entries refused and counted (reachable from the load
 -- path or the hub without going through the routes above).
@@ -591,6 +601,7 @@ end
 local function hookFor(state, g, name)
   local routed = route[name]
   local extra = refuse[name]
+  local narrative = Gate.LOCAL_TALK[name]
   return function(nextFn, ...)
     if not state.installed then
       local args = ...
@@ -601,6 +612,12 @@ local function hookFor(state, g, name)
       local args = ...
       if type(args) == "table" and (name == "SpawnObstacle" or name == "SpawnUnit") then args.H2TView = nil end
       state.localPassed = (state.localPassed or 0) + 1
+      return nextFn(...)
+    end
+    -- D075: this seat's private dialogue task (client/talk_local.lua) runs the stock narrative.
+    if narrative and state.talkTask ~= nil and coroutine.running() == state.talkTask then
+      state.talkAllowed = state.talkAllowed or {}
+      state.talkAllowed[name] = (state.talkAllowed[name] or 0) + 1
       return nextFn(...)
     end
     if routed then return routed(state, g, ...) end
