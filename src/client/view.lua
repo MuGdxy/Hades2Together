@@ -31,6 +31,7 @@ local BossBar = import("client/boss_bar.lua")
 local BoonMenu = import("client/boon_menu.lua")
 local RunClearView = import("client/run_clear_view.lua")
 local CutsceneView = import("client/cutscene_view.lua")
+local CutscenePlay = import("client/cutscene_play.lua")
 local DownNotice = import("client/down_notice.lua")
 local GuestUi = import("client/guest_ui.lua")
 
@@ -69,6 +70,7 @@ function View.new(reader)
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
     fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), damageText = View.newDamageText(),
     bossBar = BossBar.new(), boonMenu = BoonMenu.new(), runClear = RunClearView.new(), cutsceneView = CutsceneView.new(),
+    cutscenePlay = CutscenePlay.new(),
     downNotice = DownNotice.new(),
     imguiDraws = 0, speechPlayed = 0, hub = HubLocal.new() }
   -- The seat's one uplink (client/seat_uplink.lua), shared by its private dialogue and its Crossroads local play.
@@ -118,6 +120,7 @@ function View.reset(view, g)
     if view.bossBar then BossBar.clear(view.bossBar, g) end
     if view.boonMenu then BoonMenu.clear(view.boonMenu, g) end
     if view.runClear then RunClearView.clear(view.runClear, g) end
+    if view.cutscenePlay then CutscenePlay.cancel(view.cutscenePlay, g, "reset") end
     if view.cutsceneView then CutsceneView.clear(view.cutsceneView, g) end
     if view.downNotice then DownNotice.clear(view.downNotice, g) end
   end
@@ -734,9 +737,12 @@ update = function(view, g, now, seat, heroId, localRoom)
   -- Per-seat run-clear screen (D061-2, D039 timer).
   view.runClear = view.runClear or RunClearView.new()
   RunClearView.update(view.runClear, g, newest.room.clear, seat, now, view.newestAt, names, view.closeRunClear, newest.room.inst)
-  -- Locking cutscene / presentation global barrier (D093).
+  -- Locking cutscene / presentation global barrier (D093) + local replay (D095).
+  view.cutscenePlay = view.cutscenePlay or CutscenePlay.new()
+  CutscenePlay.update(view.cutscenePlay, g, newest.room.cut, seat, view.cutscene, newest.room.inst)
   view.cutsceneView = view.cutsceneView or CutsceneView.new()
-  CutsceneView.update(view.cutsceneView, g, newest.room.cut, seat, now, view.newestAt, names, view.cutscene, newest.room.inst)
+  CutsceneView.update(view.cutsceneView, g, newest.room.cut, seat, now, view.newestAt, names, view.cutscene, newest.room.inst,
+    function() CutscenePlay.cancel(view.cutscenePlay, g, "skipped") end)
   -- Own-seat downed status notice (D026/D061-3).
   view.downNotice = view.downNotice or DownNotice.new()
   DownNotice.update(view.downNotice, g, newest.hud and newest.hud[seat], newest.room.inst)
@@ -803,7 +809,7 @@ update = function(view, g, now, seat, heroId, localRoom)
   -- D047 P5 frame-all: this window's camera holds its own hero and the other live seats.
   view.camera = view.camera or Camera.new()
   local okCamera, errCamera = pcall(CameraWindow.guest, view.camera, g, heroId, seat, a, puppets, localRoom, now,
-    StoryView.camera(view.story, a.room, seat))
+    CutscenePlay.camera(view.cutscenePlay) or StoryView.camera(view.story, a.room, seat))
   if not okCamera then view.camera.error = tostring(errCamera) end
   View.damageNumbers(view, g, view.presentTick, heroId)
   local queue = view.events
@@ -839,6 +845,7 @@ function View.lines(view, g, lines)
   BoonMenu.lines(view.boonMenu, g, lines)
   RunClearView.lines(view.runClear, g, lines)
   CutsceneView.lines(view.cutsceneView, g, lines)
+  CutscenePlay.lines(view.cutscenePlay, lines)
   local cutSent = view.cutsceneSent
   lines[#lines + 1] = cutSent and ("cutsceneSent n=%d id=%s op=%s ok=%s reason=%s at=%.3f"):format(cutSent.n,
     tostring(cutSent.id or "none"), tostring(cutSent.op), tostring(cutSent.ok),

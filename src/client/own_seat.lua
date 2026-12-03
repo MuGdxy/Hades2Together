@@ -465,7 +465,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
     local action = Own.reconcile(own, snap, seat, now, menuOpen)
     own.lastAction = action.kind
     if action.kind == "pause" then
-      local mode = (action.reason == "blocked" and isCutsceneCombatOnly(hud, view)) and "combat" or "input"
+      local mode = ((action.reason == "blocked" or action.reason == "down") and isCutsceneCombatOnly(hud, view)) and "combat" or "input"
       block(own, g, mode)
       Own.clear(own)
       if x and (math.abs(x - action.x) > 0.5 or math.abs(y - action.y) > 0.5) then

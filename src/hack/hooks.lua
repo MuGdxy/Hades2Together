@@ -60,6 +60,7 @@ Hooks.PRIORITY = {
   seatWorld = 65,
   seatBlock = 70,
   seatDown = 90,
+  cutscenePlay = 5,
   gate = 10,
 }
 local DEFAULT_PRIORITY = 60

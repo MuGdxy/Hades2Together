@@ -814,6 +814,10 @@ do
     elseif verb == "runclear" and words[3] == "close" then
       ok, why = self.client:closeRunClear()
     elseif verb == "cutscene" and (words[3] == "skip" or words[3] == "done") then
+      if words[3] == "skip" and self.view and self.view.cutscenePlay then
+        local CutscenePlay = import("client/cutscene_play.lua")
+        pcall(CutscenePlay.cancel, self.view.cutscenePlay, rom and rom.game, "skipped")
+      end
       if words[4] and tonumber(words[4]) then
         ok, why = self.client:cutscene(tonumber(words[4]), words[3])
       else

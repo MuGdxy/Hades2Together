@@ -19,10 +19,20 @@ local Text = import("ui/text.lua")
 
 local CutsceneView = {
   GROUP = "Combat_Menu",
+  OVERLAY_GROUP = "Overlay",
   KNOWN_KINDS = {
     bossintro = "cutscene.kind.bossintro",
     phasetransition = "cutscene.kind.phasetransition",
     storycutscene = "cutscene.kind.storycutscene",
+    runintro = "cutscene.kind.runintro",
+    gameoutro = "cutscene.kind.gameoutro",
+    interstitial = "cutscene.kind.interstitial",
+    deathpresentation = "cutscene.kind.deathpresentation",
+    hubrespawn = "cutscene.kind.hubrespawn",
+    hubpostcredits = "cutscene.kind.hubpostcredits",
+    biomemap = "cutscene.kind.biomemap",
+    restorationillustration = "cutscene.kind.restorationillustration",
+    flashbackmemory = "cutscene.kind.flashbackmemory",
   },
 }
 
@@ -32,7 +42,7 @@ function CutsceneView.new()
   return {
     shown = false, phase = "none", cutId = nil, kind = nil, inst = nil,
     own = nil, watching = {}, ready = 0, total = 0, left = nil, cut = nil,
-    ids = {}, texts = {}, skipBtnId = nil,
+    ids = {}, texts = {}, coords = {}, skipBtnId = nil,
     waiterGen = 0, notifyName = nil,
     clicks = 0, created = 0, destroyed = 0, errors = 0,
   }
@@ -64,9 +74,10 @@ function CutsceneView.clear(state, g)
       state.destroyed = state.destroyed + 1
     end
   end
-  state.ids, state.texts, state.skipBtnId = {}, {}, nil
+  state.ids, state.texts, state.coords, state.skipBtnId = {}, {}, {}, nil
   state.shown, state.phase, state.cutId, state.kind = false, "none", nil, nil
   state.own, state.watching, state.ready, state.total, state.left, state.cut = nil, {}, 0, 0, nil, nil
+  state.onSkip = nil
 end
 
 local function seatLabel(names, s)
@@ -123,6 +134,7 @@ end
 function CutsceneView.clickSkip(state, call)
   if type(call) ~= "function" then return nil, "no cutscene callback" end
   if not (state and state.cutId) then return nil, "no active cutscene" end
+  if type(state.onSkip) == "function" then pcall(state.onSkip) end
   state.clicks = (state.clicks or 0) + 1
   return call(state.cutId, "skip")
 end
@@ -164,22 +176,34 @@ local function startWaiter(state, g, call)
 end
 
 local function setBox(state, g, key, x, y, text, opts)
+  local group = opts.group or CutsceneView.GROUP
+  local coord = ("%s:%s:%s"):format(tostring(x), tostring(y), tostring(group))
+  state.coords = state.coords or {}
   local id = state.ids[key]
-  if not present(g, id) then
-    id = g.CreateScreenObstacle({
-      Name = opts.name or "BlankObstacle",
-      Animation = opts.anim,
-      Group = CutsceneView.GROUP,
-      X = x, Y = y,
-      Scale = opts.scale,
-      H2TView = true,
-    })
-    if not present(g, id) then return nil end
-    state.ids[key], state.texts[key] = id, nil
-    state.created = state.created + 1
+  local alive = present(g, id)
+  if alive and state.texts[key] == text and state.coords[key] == coord then return id end
+  -- Recreate the obstacle when text or layout changes: in Hades II's engine,
+  -- calling DestroyTextBox + CreateTextBox on the same Id in the same frame can
+  -- drop the new text box when switching from watching -> waiting.
+  if alive then
+    if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = id }) end
+    g.Destroy({ Id = id })
+    state.destroyed = state.destroyed + 1
   end
-  if state.texts[key] == text then return id end
-  if state.texts[key] ~= nil and type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = id }) end
+  id = g.CreateScreenObstacle({
+    Name = opts.name or "BlankObstacle",
+    Animation = opts.anim,
+    Group = group,
+    X = x, Y = y,
+    Scale = opts.scale,
+    H2TView = true,
+  })
+  if not present(g, id) then
+    state.ids[key], state.texts[key], state.coords[key] = nil, nil, nil
+    return nil
+  end
+  state.ids[key], state.texts[key], state.coords[key] = id, text, coord
+  state.created = state.created + 1
   g.CreateTextBox({
     Id = id,
     RawText = text,
@@ -193,10 +217,9 @@ local function setBox(state, g, key, x, y, text, opts)
     OutlineColor = { 0.04, 0.07, 0.08, 1 },
     ShadowOffset = { 0, 2 },
     ShadowColor = { 0, 0, 0, 1 },
-    Group = CutsceneView.GROUP,
+    Group = group,
     AutoSetDataProperties = false,
   })
-  state.texts[key] = text
   return id
 end
 
@@ -214,7 +237,8 @@ local function clearSkipButton(state, g)
 end
 
 -- Once per frame from newest.room.cut.
-function CutsceneView.update(state, g, cut, seat, now, receivedAt, names, call, inst)
+-- Optional onSkip callback (D095): immediately cancels local CutscenePlay playback on skip.
+function CutsceneView.update(state, g, cut, seat, now, receivedAt, names, call, inst, onSkip)
   if state.inst ~= inst then
     CutsceneView.clear(state, g)
     state.inst = inst
@@ -229,6 +253,8 @@ function CutsceneView.update(state, g, cut, seat, now, receivedAt, names, call, 
   local info = CutsceneView.texts(cut, seat, names, left)
   local wantPhase = info.mine == "watching" and "watching"
     or ((info.mine == "skipped" or info.mine == "done") and #info.watching > 0 and "waiting" or "done")
+  local hasCue = type(cut.cue) == "table"
+  local allowSkip = not (hasCue and cut.cue.allowSkip == false)
 
   if state.cutId ~= cut.id then
     CutsceneView.clear(state, g)
@@ -240,6 +266,7 @@ function CutsceneView.update(state, g, cut, seat, now, receivedAt, names, call, 
   state.cut, state.cutId, state.kind = cut, cut.id, cut.kind
   state.own, state.watching, state.ready, state.total, state.left = info.mine, info.watching, info.ready, info.total, left
   state.phase = wantPhase
+  state.onSkip = type(onSkip) == "function" and onSkip or nil
 
   if type(g.CreateScreenObstacle) ~= "function" or type(g.CreateTextBox) ~= "function" then
     state.shown = false
@@ -249,13 +276,26 @@ function CutsceneView.update(state, g, cut, seat, now, receivedAt, names, call, 
 
   local ok, err = pcall(function()
     local cx = center(g)
-    setBox(state, g, "title", cx, 118, info.title, { size = 28, color = { 0.96, 0.98, 1, 1 } })
+    local group = hasCue and CutsceneView.OVERLAY_GROUP or CutsceneView.GROUP
+    -- While watching a full-screen local major cutscene (D095), tuck the skip
+    -- HUD into upper-right clear space so it never collides with RunIntro art,
+    -- DeathPresentation filigree/banner, DownNotice, or Hub respawn circle.
+    -- Once skipped (phase="waiting"), return to top-center for the waiting banner.
+    local sideOverlay = hasCue and wantPhase == "watching"
+    local screenW = type(g.ScreenWidth) == "number" and g.ScreenWidth or 1920
+    local x = sideOverlay and math.min(screenW - 260, cx + 680) or cx
+    local yTitle = sideOverlay and 200 or 118
+    local yStatus = sideOverlay and 232 or 156
+    local ySeats = sideOverlay and 260 or 192
+    local ySkip = sideOverlay and 308 or 248
+    setBox(state, g, "title", x, yTitle, info.title, { group = group, size = sideOverlay and 22 or 26, color = { 0.96, 0.98, 1, 1 } })
     local statusColor = wantPhase == "waiting" and { 1, 0.88, 0.35, 1 } or { 0.72, 0.96, 1, 1 }
-    setBox(state, g, "status", cx, 156, info.status, { size = 24, color = statusColor })
-    setBox(state, g, "seats", cx, 192, info.seats, { size = 20, color = { 0.92, 0.92, 0.96, 1 } })
-    if wantPhase == "watching" and type(call) == "function" then
+    setBox(state, g, "status", x, yStatus, info.status, { group = group, size = sideOverlay and 19 or 22, color = statusColor })
+    setBox(state, g, "seats", x, ySeats, info.seats, { group = group, size = sideOverlay and 16 or 18, color = { 0.92, 0.92, 0.96, 1 } })
+    if wantPhase == "watching" and allowSkip and type(call) == "function" then
       local needWaiter = not present(g, state.skipBtnId)
-      local btnId = setBox(state, g, "skipBtn", cx, 248, info.skip, {
+      local btnId = setBox(state, g, "skipBtn", x, ySkip, info.skip, {
+        group = group,
         name = "ContextualActionButton",
         anim = "NarrativeScreenButton_Confirm",
         scale = 0.78,

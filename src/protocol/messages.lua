@@ -248,10 +248,28 @@ local CLEAR_FIELDS = set("id", "kind", "time", "shrine", "msg", "left", "closed"
 local CLEAR_KINDS = set("underworld", "surface", "dream")
 local CLEAR_SEATS = set("open", "closed", "offline")
 Messages.RUN_CLEAR_OPS = set("close")
--- Locking cutscene / presentation global barrier (D093, authority/cutscene.lua).
-local CUT_FIELDS = set("id", "kind", "states", "left")
+-- Locking cutscene / presentation global barrier (D093, authority/cutscene.lua)
+-- and guest local major-cutscene replay cue (D095, client/cutscene_play.lua).
+local CUT_FIELDS = set("id", "kind", "states", "left", "cue")
 local CUT_STATES = set("watching", "done", "skipped")
 Messages.CUTSCENE_OPS = set("done", "skip")
+Messages.CUTSCENE_CUE_OPS = set(
+  "interstitial",
+  "death",
+  "hub_respawn",
+  "hub_post_credits",
+  "biome_map",
+  "restoration_illustration",
+  "flashback_memory"
+)
+local CUT_CUE_TABLES = set("RunIntroData", "GameOutroData", "QuestData", "RoomData", "HubRoomData", "ScreenData")
+local CUT_CUE_FIELDS = set(
+  "op", "tbl", "key", "idx", "allowSkip", "ignoreFrames",
+  "cleared", "trueEnding", "bountyCleared", "activeBounty", "dreamRun",
+  "roomSet", "encounter", "firstPlay", "biomeStart", "biomeEnd", "skipWait", "load"
+)
+local CUT_CUE_BOOLS = { "allowSkip", "ignoreFrames", "cleared", "trueEnding", "bountyCleared", "dreamRun", "firstPlay", "skipWait" }
+local CUT_CUE_NAMES = { "key", "activeBounty", "roomSet", "encounter", "biomeStart", "biomeEnd" }
 -- The story scenes (M0 G12/G13, docs/story.md): the remembrance (hack/flashback.lua:
 -- by = the seat playing the form, ph = on | back) and the end credits
 -- (hack/credits.lua: ph, el = scroll seconds so far, dur = the schedule's length).
@@ -404,11 +422,31 @@ function Messages.validRunClear(c)
     and denseArray(c.closed, VIEW_LIMITS.seats, function(v) return CLEAR_SEATS[v] == true end) and #c.closed >= 1
 end
 
+-- Major cutscene replay cue (D095): compact table pointing to read-only stock
+-- data plus whitelisted scalar flags (never large strings, tables, or functions).
+function Messages.validCutsceneCue(cue)
+  if type(cue) ~= "table" or not onlyKeys(cue, CUT_CUE_FIELDS)
+    or Messages.CUTSCENE_CUE_OPS[cue.op] ~= true
+    or not optional(cue.tbl, function(v) return CUT_CUE_TABLES[v] == true end)
+    or not optional(cue.idx, function(v) return integer(v, 1, 1000) end)
+    or not optional(cue.load, function(v) return integer(v, 0, 2 ^ 31) end) then
+    return false
+  end
+  for _, k in ipairs(CUT_CUE_BOOLS) do
+    if not optional(cue[k], isBoolean) then return false end
+  end
+  for _, k in ipairs(CUT_CUE_NAMES) do
+    if not optional(cue[k], Messages.validResourceName) then return false end
+  end
+  return true
+end
+
 -- Locking cutscene / presentation barrier state (D093, authority/cutscene.lua).
 function Messages.validCutsceneState(cut)
   if type(cut) ~= "table" or not onlyKeys(cut, CUT_FIELDS) or not isId(cut.id)
     or not Messages.validResourceName(cut.kind)
     or not (finiteNumber(cut.left) and cut.left >= 0)
+    or not optional(cut.cue, Messages.validCutsceneCue)
     or type(cut.states) ~= "table" then
     return false
   end

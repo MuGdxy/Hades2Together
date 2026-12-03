@@ -52,6 +52,13 @@ local function release(st, reason, now)
   return true
 end
 
+local function copyCue(cue)
+  if type(cue) ~= "table" then return nil end
+  local out = {}
+  for k, v in pairs(cue) do out[k] = v end
+  return out
+end
+
 function Cutscene.new()
   return {
     active = false,
@@ -59,6 +66,7 @@ function Cutscene.new()
     id = nil,
     kind = nil,
     inst = nil,
+    cue = nil,
     states = {},
     online = {},
     startedAt = nil,
@@ -77,7 +85,7 @@ end
 
 -- Starts a new cutscene barrier for `onlineSeats`. Returns id, active, reason.
 -- If no online seat is present, completes immediately with reason "no_guests".
-function Cutscene.start(st, kind, onlineSeats, now, timeout, inst)
+function Cutscene.start(st, kind, onlineSeats, now, timeout, inst, cue)
   if st.active then
     release(st, "replaced", now)
   end
@@ -91,6 +99,7 @@ function Cutscene.start(st, kind, onlineSeats, now, timeout, inst)
   st.id = st.serial
   st.kind = type(kind) == "string" and kind ~= "" and kind or "StoryCutscene"
   st.inst = inst
+  st.cue = copyCue(cue)
   st.online = seats
   st.states = states
   st.startedAt = now or 0
@@ -213,12 +222,14 @@ function Cutscene.wire(st, now, inst)
   local t = now or st.startedAt or 0
   local rem = (st.startedAt or t) + (st.timeout or Cutscene.TIMEOUT) - t
   local left = math.floor(math.max(0, rem) * 10 + 0.5) / 10
-  return {
+  local wire = {
     id = st.id,
     kind = st.kind,
     states = states,
     left = left,
   }
+  if st.cue then wire.cue = copyCue(st.cue) end
+  return wire
 end
 
 local function joinSeats(list)
@@ -228,10 +239,22 @@ local function joinSeats(list)
   return table.concat(parts, ",")
 end
 
+local function formatCue(cue)
+  if type(cue) ~= "table" or type(cue.op) ~= "string" then return "none" end
+  local parts = { cue.op }
+  if type(cue.tbl) == "string" then parts[#parts + 1] = cue.tbl end
+  if type(cue.key) == "string" then parts[#parts + 1] = cue.key
+  elseif type(cue.idx) == "number" then parts[#parts + 1] = tostring(cue.idx)
+  elseif type(cue.biomeStart) == "string" and type(cue.biomeEnd) == "string" then
+    parts[#parts + 1] = cue.biomeStart .. "_" .. cue.biomeEnd
+  end
+  return table.concat(parts, ":"):gsub("%s", "_")
+end
+
 -- Structured status line for authority status.txt.
 function Cutscene.line(st)
   if not st then
-    return "cutsceneBarrier active=false id=none kind=none watching=none done=none skipped=none missing=none reason=none holds=0"
+    return "cutsceneBarrier active=false id=none kind=none watching=none done=none skipped=none missing=none reason=none holds=0 cue=none"
   end
   local watching, done, skipped = {}, {}, {}
   local seats = {}
@@ -243,7 +266,7 @@ function Cutscene.line(st)
     elseif s == "done" then done[#done + 1] = seat
     elseif s == "skipped" then skipped[#skipped + 1] = seat end
   end
-  return ("cutsceneBarrier active=%s id=%s kind=%s watching=%s done=%s skipped=%s missing=%s reason=%s holds=%d"):format(
+  return ("cutsceneBarrier active=%s id=%s kind=%s watching=%s done=%s skipped=%s missing=%s reason=%s holds=%d cue=%s"):format(
     tostring(st.active == true),
     tostring(st.id or "none"),
     tostring(st.kind or "none"):gsub("%s", "_"),
@@ -252,7 +275,8 @@ function Cutscene.line(st)
     joinSeats(skipped),
     joinSeats(st.missing),
     tostring(st.reason or "none"):gsub("%s", "_"),
-    st.holds or 0)
+    st.holds or 0,
+    formatCue(st.cue))
 end
 
 return Cutscene

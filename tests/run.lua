@@ -252,6 +252,8 @@ test("rules modules do not touch the game", function()
     ["hack/quest_log.lua"] = true, ["hack/flashback.lua"] = true, ["hack/credits.lua"] = true,
     ["hack/authlean.lua"] = true, -- D078/D079: authority presentation slimming
     ["client/story_view.lua"] = true,
+    -- D095: guest local major-cutscene replay invokes stock presentation functions on g.
+    ["client/cutscene_play.lua"] = true,
     -- The guest's local private dialogue (D075) runs the stock narrative in its own process.
     ["client/talk_local.lua"] = true,
     -- The Crossroads local mode (D068): the hub state of the run, sent and installed.

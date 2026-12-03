@@ -36,16 +36,157 @@ Part.AUTO_CUTSCENES = {
   ZagreusDeathDefiancePresentation = "PhaseTransition",
 }
 
+local function validName(v)
+  return Messages.validResourceName(v) and v or nil
+end
+
+local function findInterstitialCue(g, data, args)
+  if type(data) ~= "table" then return nil end
+  local cue = {
+    op = "interstitial",
+    allowSkip = (type(args) == "table" and args.AllowSkip == false) and false or true,
+    ignoreFrames = (type(args) == "table" and args.IgnoreAltAspectRatioFrames == true) or nil,
+  }
+  local kind = "Interstitial"
+  if type(g.RunIntroData) == "table" then
+    for i, entry in ipairs(g.RunIntroData) do
+      if entry == data or (type(entry) == "table" and entry.Header ~= nil and entry.Header == data.Header) then
+        cue.tbl, cue.idx = "RunIntroData", i
+        cue.key = validName(entry.Header or data.Header)
+        kind = "RunIntro"
+        break
+      end
+    end
+  end
+  if not cue.tbl and type(g.GameOutroData) == "table" then
+    local byName = validName(data.Name)
+    if byName and g.GameOutroData[byName] ~= nil then
+      cue.tbl, cue.key, kind = "GameOutroData", byName, "GameOutro"
+    else
+      for k, entry in pairs(g.GameOutroData) do
+        if entry == data and validName(k) then
+          cue.tbl, cue.key, kind = "GameOutroData", k, "GameOutro"
+          break
+        end
+      end
+    end
+  end
+  if not cue.tbl and type(g.QuestData) == "table" then
+    for k, entry in pairs(g.QuestData) do
+      if type(entry) == "table" and entry.InterstitialData == data and validName(k) then
+        cue.tbl, cue.key = "QuestData", k
+        break
+      end
+    end
+  end
+  local est = (type(data.TextDelay) == "number" and data.TextDelay or 2.2)
+    + (type(data.FadeOutWait) == "number" and data.FadeOutWait or 5.0)
+    + (type(data.BackgroundAlphaFadeDuration) == "number" and data.BackgroundAlphaFadeDuration or 0.25)
+    + 6.0
+  return cue, kind, math.ceil(est + 30)
+end
+
+local function findDeathCue(g, currentRun)
+  local run = type(currentRun) == "table" and currentRun or (type(g.CurrentRun) == "table" and g.CurrentRun or nil)
+  local room = run and type(run.CurrentRoom) == "table" and run.CurrentRoom or nil
+  local enc = room and type(room.Encounter) == "table" and room.Encounter or nil
+  local gs = type(g.GameState) == "table" and g.GameState or nil
+  local cue = {
+    op = "death",
+    allowSkip = true,
+    cleared = run and run.Cleared == true or nil,
+    trueEnding = gs and gs.ReachedTrueEnding == true or nil,
+    bountyCleared = run and run.BountyCleared == true or nil,
+    activeBounty = run and validName(run.ActiveBounty) or nil,
+    dreamRun = run and run.IsDreamRun == true or nil,
+    roomSet = room and validName(room.RoomSetName) or nil,
+    encounter = enc and validName(enc.Name) or nil,
+  }
+  return cue, "DeathPresentation", 60
+end
+
+local function findHubRespawnCue(g, op, kind)
+  local firstPlay
+  if op == "hub_respawn" and type(g.GetCompletedRuns) == "function" then
+    local ok, runs = pcall(g.GetCompletedRuns)
+    if ok and type(runs) == "number" then firstPlay = runs < 1 end
+  end
+  local load = type(g.SessionState) == "table" and type(g.SessionState.MapLoads) == "number" and g.SessionState.MapLoads or nil
+  return {
+    op = op,
+    allowSkip = true,
+    firstPlay = firstPlay,
+    load = load,
+  }, kind, 60
+end
+
+local function findBiomeMapCue(g, source, args)
+  local roomName = validName(type(source) == "table" and source.Name or nil)
+    or validName(type(g.CurrentRun) == "table" and type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom.Name or nil)
+  local cue = {
+    op = "biome_map",
+    allowSkip = true,
+    biomeStart = type(args) == "table" and validName(args.BiomeStart) or nil,
+    biomeEnd = type(args) == "table" and validName(args.BiomeEnd) or nil,
+  }
+  if roomName and type(g.RoomData) == "table" and type(g.RoomData[roomName]) == "table" then
+    local events = g.RoomData[roomName].LeavePostPresentationEvents
+    if type(events) == "table" then
+      for i, ev in ipairs(events) do
+        if type(ev) == "table" and ev.FunctionName == "BiomeMapPresentation" then
+          cue.tbl, cue.key, cue.idx = "RoomData", roomName, i
+          break
+        end
+      end
+    end
+  end
+  return cue, "BiomeMap", 60
+end
+
+-- Retail major full-screen / return-to-hub cutscenes (D095): open the D093
+-- barrier and emit a compact cue AT START so guests replay the stock cutscene
+-- in parallel, then hold until every online seat reports done or skipped.
+Part.MAJOR_CUTSCENES = {
+  RunInterstitialPresentation = function(_, g, data, args)
+    return findInterstitialCue(g, data, args)
+  end,
+  DeathPresentation = function(_, g, currentRun)
+    return findDeathCue(g, currentRun)
+  end,
+  StartDeathLoopPresentation = function(_, g)
+    return findHubRespawnCue(g, "hub_respawn", "HubRespawn")
+  end,
+  HubPostCreditsStartPresentation = function(_, g)
+    return findHubRespawnCue(g, "hub_post_credits", "HubPostCredits")
+  end,
+  BiomeMapPresentation = function(_, g, source, args)
+    return findBiomeMapCue(g, source, args)
+  end,
+  DeathAreaRestorationIllustrationPresentation = function()
+    return { op = "restoration_illustration", allowSkip = true }, "RestorationIllustration", 90
+  end,
+  Flashback03MemoryPresentation = function()
+    return { op = "flashback_memory", allowSkip = true }, "FlashbackMemory", 120
+  end,
+  ShowMemorySequence = function()
+    return { op = "flashback_memory", allowSkip = true }, "FlashbackMemory", 120
+  end,
+}
+
 local function cutsceneClock(self)
   return self.roomSyncClock and self.roomSyncClock() or os.clock()
 end
 
-local function cutsceneTimeout(override)
+local function cutsceneTimeout(override, minDefault)
   if type(override) == "number" and override == override and override > 0 and override < math.huge then
     return override
   end
   local cfg = config and config.cutsceneTimeout
-  return Cutscene.timeout(cfg)
+  local base = Cutscene.timeout(cfg)
+  if type(minDefault) == "number" and minDefault > base and base >= Cutscene.TIMEOUT then
+    return minDefault
+  end
+  return base
 end
 
 local function currentInst(self)
@@ -206,9 +347,30 @@ local function releaseWorldLock(self, releasedId)
   notifyDone(g, releasedId)
 end
 
+local function allSkipped(st)
+  if not st or type(st.states) ~= "table" then return false end
+  local any = false
+  for _, s in pairs(st.states) do
+    any = true
+    if s ~= "skipped" then return false end
+  end
+  return any
+end
+
 local function finishIfReleased(self, st, wasActive, prevId)
   if wasActive and not st.active then
     releaseWorldLock(self, prevId)
+    -- If every online seat skipped an interstitial while the authority is still
+    -- playing its parallel RunInterstitialPresentation, fast-forward it cleanly.
+    local g = rom and rom.game
+    if type(g) == "table" and st.reason == "all_done" and st.cue and st.cue.op == "interstitial" and allSkipped(st) then
+      if type(g.SessionMapState) == "table" and g.SessionMapState.PlayingInterstitial then
+        g.SessionMapState.PlayingInterstitial = nil
+        if type(g.SetThreadWait) == "function" then pcall(g.SetThreadWait, "RunInterstitial", 0.01) end
+        if type(g.killTaggedThreads) == "function" then pcall(g.killTaggedThreads, "RunInterstitialVO") end
+        if type(g.StopSpeech) == "function" then pcall(g.StopSpeech, { Duration = 0.2 }) end
+      end
+    end
     if rom and rom.log and rom.log.info then
       pcall(rom.log.info, "[H2T-cutscene] " .. Cutscene.line(st))
     end
@@ -216,8 +378,9 @@ local function finishIfReleased(self, st, wasActive, prevId)
 end
 
 -- Starts a cutscene barrier (non-blocking; engages world lock immediately if active).
+-- Optional `cue` (D095) tells guests which stock major cutscene to replay locally.
 -- Returns id, active, reason.
-function Game:StartCutsceneBarrier(kind, timeout)
+function Game:StartCutsceneBarrier(kind, timeout, cue)
   if not self.session or not Session.isAuthority(self.session) then
     return nil, false, "requires local authority"
   end
@@ -225,13 +388,16 @@ function Game:StartCutsceneBarrier(kind, timeout)
   if not Messages.validResourceName(kind) then
     return nil, false, "invalid cutscene kind"
   end
+  if cue ~= nil and not Messages.validCutsceneCue(cue) then
+    return nil, false, "invalid cutscene cue"
+  end
   local st = self:CutsceneState()
   local wasActive, prevId = st.active, st.id
   if wasActive then
     releaseWorldLock(self, prevId)
   end
   local online = self:OnlineSeats()
-  local id, active, reason = Cutscene.start(st, kind, online, cutsceneClock(self), cutsceneTimeout(timeout), currentInst(self))
+  local id, active, reason = Cutscene.start(st, kind, online, cutsceneClock(self), cutsceneTimeout(timeout), currentInst(self), cue)
   if active then
     applyWorldLock(self)
     if rom and rom.log and rom.log.info then
@@ -243,17 +409,13 @@ function Game:StartCutsceneBarrier(kind, timeout)
   return id, active, reason
 end
 
--- Blocking hold inside a retail coroutine (BossIntro, phase transitions).
--- Solo / no online seats / no live player server: zero blocking.
-function Game:HoldCutsceneBarrier(kind, timeout)
+-- Waits inside a retail coroutine until barrier `id` releases.
+function Game:WaitCutsceneBarrier(id)
   local g = rom and rom.game
   local co, main = coroutine.running()
-  if not self.roomSyncClock or not self.session or not Session.isAuthority(self.session)
-    or type(g) ~= "table" or type(g.wait) ~= "function" or not co or main then
+  if not id or type(g) ~= "table" or type(g.wait) ~= "function" or not co or main then
     return nil
   end
-  local id, active = self:StartCutsceneBarrier(kind, timeout)
-  if not active then return nil end
   local st = self:CutsceneState()
   while st.active and st.id == id do
     if type(g.waitUntil) == "function" then
@@ -263,6 +425,20 @@ function Game:HoldCutsceneBarrier(kind, timeout)
     end
   end
   return st.reason
+end
+
+-- Blocking hold inside a retail coroutine (BossIntro, phase transitions).
+-- Solo / no online seats / no live player server: zero blocking.
+function Game:HoldCutsceneBarrier(kind, timeout, cue)
+  local g = rom and rom.game
+  local co, main = coroutine.running()
+  if not self.roomSyncClock or not self.session or not Session.isAuthority(self.session)
+    or type(g) ~= "table" or type(g.wait) ~= "function" or not co or main then
+    return nil
+  end
+  local id, active = self:StartCutsceneBarrier(kind, timeout, cue)
+  if not active then return nil end
+  return self:WaitCutsceneBarrier(id)
 end
 
 -- The one authority entry for a seat reporting cutscene done / skip (D037:
@@ -388,6 +564,44 @@ function Game:CutsceneAutoEntry(name, kind, nextFn, ...)
   return table.unpack(results, 2, results.n)
 end
 
+-- Wrapper for major full-screen / return-to-hub cutscenes (D095): opens the
+-- barrier and broadcasts `cue` BEFORE running the retail cutscene so guests
+-- replay it locally in parallel, then waits until all online seats report done
+-- or skipped before returning (e.g. before LoadMap / room exit). Nested calls
+-- (ShowRunIntro -> RunInterstitialPresentation, Flashback03MemoryPresentation
+-- -> ShowMemorySequence, DeathAreaRestorationPresentation -> Illustration) do
+-- not open a second barrier.
+function Game:CutsceneMajorEntry(name, buildCue, nextFn, ...)
+  local g = rom and rom.game
+  if not (self.session and Session.isAuthority(self.session) and self.roomSyncClock) then
+    return nextFn(...)
+  end
+  if (self.cutsceneMajorDepth or 0) > 0 or self:CutsceneBarrierActive() then
+    return nextFn(...)
+  end
+  local okCue, cue, kind, minTimeout = pcall(buildCue, self, g, ...)
+  if not okCue or type(cue) ~= "table" then
+    return nextFn(...)
+  end
+  local id, active = self:StartCutsceneBarrier(kind or name, cutsceneTimeout(nil, minTimeout), cue)
+  self.cutsceneMajorDepth = (self.cutsceneMajorDepth or 0) + 1
+  local results = table.pack(pcall(nextFn, ...))
+  self.cutsceneMajorDepth = math.max(0, (self.cutsceneMajorDepth or 1) - 1)
+  if not results[1] then
+    if active and self.cutsceneBarrier and self.cutsceneBarrier.id == id then
+      self:CutsceneAbandon("error")
+    end
+    error(results[2], 0)
+  end
+  if active then
+    local okWait, waitErr = pcall(self.WaitCutsceneBarrier, self, id)
+    if not okWait and rom and rom.log and rom.log.warning then
+      pcall(rom.log.warning, "[H2T-cutscene] major wait failed (" .. tostring(name) .. "): " .. tostring(waitErr))
+    end
+  end
+  return table.unpack(results, 2, results.n)
+end
+
 -- Registry hooks (owner "cutscene", priority 35 in hack/hooks.lua).
 function Game:CutsceneHooks()
   local specs = {
@@ -412,6 +626,15 @@ function Game:CutsceneHooks()
     local kind = Part.AUTO_CUTSCENES[name]
     specs[#specs + 1] = { name, function(nextFn, ...)
       return self:CutsceneAutoEntry(name, kind, nextFn, ...)
+    end }
+  end
+  local majorNames = {}
+  for name in pairs(Part.MAJOR_CUTSCENES) do majorNames[#majorNames + 1] = name end
+  table.sort(majorNames)
+  for _, name in ipairs(majorNames) do
+    local buildCue = Part.MAJOR_CUTSCENES[name]
+    specs[#specs + 1] = { name, function(nextFn, ...)
+      return self:CutsceneMajorEntry(name, buildCue, nextFn, ...)
     end }
   end
   return specs
