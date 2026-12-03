@@ -213,11 +213,25 @@ function Game:WorldBuyExecute()
     and not self:InSeatContext(p.initiator, g.IsGameStateEligible, data, data.PurchaseRequirements) then
     return finish(self, "refused", { reason = "requirements" })
   end
-  -- 2. every online seat pays the retail price in its own context
+  -- 2. every online seat pays personal resources in its own context; world-inventory
+  -- keys (e.g. MixerShadow, HadesSpearPoints) are shared across the team and spent once.
+  local personalCost, worldCost, hasPersonal, hasWorld = {}, {}, false, false
+  for res, amt in pairs(cost) do
+    if SeatState.SPLITS.resources.world(res) then
+      worldCost[res], hasWorld = amt, true
+    else
+      personalCost[res], hasPersonal = amt, true
+    end
+  end
   local paid = {}
   for _, seat in ipairs(seats) do
-    self:InSeatContext(seat, g.SpendResources, cost, p.item, { SkipQuestStatusCheck = true })
+    if hasPersonal then
+      self:InSeatContext(seat, g.SpendResources, personalCost, p.item, { SkipQuestStatusCheck = true })
+    end
     paid[#paid + 1] = seat
+  end
+  if hasWorld then
+    self:InSeatContext(p.initiator, g.SpendResources, worldCost, p.item, { SkipQuestStatusCheck = true })
   end
   local initiator = p.initiator
   local last = finish(self, "done", { paid = paid })

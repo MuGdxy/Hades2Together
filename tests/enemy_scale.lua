@@ -307,6 +307,25 @@ check("D086 units set up before the battle (pending) get its lock once at the ba
   eq(game:EnemyScale().applied, 1, "one pending unit applied")
 end)
 
+check("D086 group health bar set up before StartEncounter is recomputed after scaling pending units", function()
+  reset()
+  online = { 1, 2 }
+  local a = spawn("Scylla")
+  local b = spawn("SirenDrummer")
+  local c = spawn("SirenKeytarist")
+  local unscaledMax = a.MaxHealth + b.MaxHealth + c.MaxHealth
+  local enc = {
+    Name = "BossScylla01",
+    HealthBarUnitIds = { a.ObjectId, b.ObjectId, c.ObjectId },
+    GroupMaxHealth = unscaledMax,
+    GroupHealth = unscaledMax,
+  }
+  g.StartEncounter(g.CurrentRun, room, enc)
+  near(enc.GroupMaxHealth, unscaledMax * 1.5, "GroupMaxHealth scaled to sum of scaled band")
+  near(enc.GroupHealth, unscaledMax * 1.5, "GroupHealth matches scaled band")
+  near((a.MaxHealth * 0.5 + b.MaxHealth * 0.5 + c.MaxHealth * 0.5) / enc.GroupMaxHealth, 0.5, "50% band hits 0.500 group threshold")
+end)
+
 check("damage factor: a retail outgoing modifier on hero victims only, fixed per battle", function()
   reset({ scale = { hp = { 1, 1 }, damage = { 1, 2, 3 } } })
   step({ 1 })

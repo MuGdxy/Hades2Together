@@ -440,7 +440,8 @@ end
 function Game:TalkPlay(original, source, textLines, args, ...)
   if not self.roomSyncClock or type(textLines) ~= "table" then return original(source, textLines, args, ...) end
   local t = self:TalkState()
-  local seat = self:TalkActionSeat()
+  local actionSeat = self:TalkActionSeat()
+  local seat = actionSeat
   local mainline = self:TalkMainlineDialogue(textLines.Name)
   -- A main story dialogue a seat's use starts in another task of its own
   -- (retail threads it: live story run F2, young Melinoe in the remembrance,
@@ -455,14 +456,19 @@ function Game:TalkPlay(original, source, textLines, args, ...)
     elseif type(self.SeatOfHero) == "function" then seat = self:SeatOfHero(SeatContext.taskHero(rom.game)) end
   end
   local sharedSeat = self:TalkSharedBy()
-  if seat and not mainline and not sharedSeat and online(self)[seat] and type(source) == "table" then
-    return self:TalkRemote(seat, source, textLines, args)
+  if actionSeat and not mainline and not sharedSeat and online(self)[actionSeat] and type(source) == "table" then
+    return self:TalkRemote(actionSeat, source, textLines, args)
   end
   -- One shared dialogue at a time: a second one is queued by stock (its own 227-230).
   if Dialogue.playing(t) then return original(source, textLines, args, ...) end
   local by = sharedSeat or seat or self:RepresentativeSeat() or lowestOnline(self)
   if by == nil then return original(source, textLines, args, ...) end
-  if mainline and seat == by and type(source) == "table" and source.ObjectId and not self:TalkActionEvent() then
+  -- Only gather when an online seat started the mainline dialogue via an NPC
+  -- use (UseNPC, D066). Boss intros/outros (e.g. HecateBossOutro01 inside
+  -- HecateKillPresentation while inputs are blocked) have no actionSeat and
+  -- must never wait for players to walk within reach.
+  if mainline and actionSeat ~= nil and actionSeat == by and type(source) == "table" and source.ObjectId
+    and not self:TalkActionEvent() and source.OnUsedFunctionName == "UseNPC" then
     if not self:TalkGather(by, source, textLines) then return nil end
   end
   local event = self:TalkMainlineEventStart(by, name(textLines.Name) or "Unnamed",

@@ -605,6 +605,54 @@ eq(table.concat(seen, " "), "sg=guest sh=host sg1=guest", "shape detector")
 s.detect = "getinfo"
 
 ------------------------------------------------------------------------------
+-- 8b. SetupHeroForEnding (LeavePostPresentationEvents) runs after room.Leaving
+-- has retired guest units betweenRooms (bound={}), so it must still clear
+-- boons and restore HP on every persistent run hero in s.heroes.byKey.
+do
+  local endRun = stock.CurrentRun
+  local slot2 = { name = "Guest2" }
+  local gHero = { ObjectId = 1000001, Health = 12, MaxHealth = 30, Traits = { { Name = "ZeusWeaponBoon" } },
+    TraitDictionary = { ZeusWeaponBoon = { { Name = "ZeusWeaponBoon" } } } }
+  local prevHeroes = s.heroes
+  local prevSetup = stock.SetupHeroForEnding
+  local prevDict = stock.UpdateHeroTraitDictionary
+  stock.SetupHeroForEnding = function()
+    local h = stock.CurrentRun.Hero
+    h.PreDeathTraits = h.Traits
+    h.Traits = {}
+    h.OnFireWeapons = {}
+    h.SpeechParams.Chipmunk = nil
+    h.Health = h.MaxHealth
+  end
+  stock.UpdateHeroTraitDictionary = function()
+    local h = stock.CurrentRun.Hero
+    h.TraitDictionary = {}
+    for _, t in ipairs(h.Traits or {}) do h.TraitDictionary[t.Name] = { t } end
+  end
+  assert(Ctx.install(s, stock, s.registry))
+  endRun.Hero.SpeechParams = {}
+  endRun.Hero.Traits = { { Name = "ApolloWeaponBoon" } }
+  endRun.Hero.Health, endRun.Hero.MaxHealth = 10, 30
+  s.heroes = { run = endRun, byKey = { [slot2] = gHero }, fresh = {} }
+  -- Simulate room.Leaving: guest unit retired betweenRooms (bound empty).
+  Ctx.refresh(s, stock, 1, {}, { [1] = true, [2] = true })
+  stock.SetupHeroForEnding()
+  eq(#endRun.Hero.Traits, 0, "SetupHeroForEnding clears stock hero traits")
+  eq(endRun.Hero.Health, 30, "SetupHeroForEnding restores stock hero HP")
+  eq(#gHero.Traits, 0, "SetupHeroForEnding clears betweenRooms guest hero traits")
+  eq(gHero.TraitDictionary.ZeusWeaponBoon, nil, "SetupHeroForEnding updates guest TraitDictionary")
+  eq(gHero.Health, 30, "SetupHeroForEnding restores betweenRooms guest hero HP")
+  assert(type(gHero.PreDeathTraits) == "table" and gHero.PreDeathTraits[1].Name == "ZeusWeaponBoon",
+    "SetupHeroForEnding keeps guest PreDeathTraits")
+  -- Restore previous state for section 9.
+  s.heroes = prevHeroes
+  Ctx.refresh(s, stock, 1, { [2] = guest }, { [1] = true, [2] = true })
+  stock.SetupHeroForEnding = prevSetup
+  stock.UpdateHeroTraitDictionary = prevDict
+  assert(Ctx.install(s, stock, s.registry))
+end
+
+------------------------------------------------------------------------------
 -- 9. Off again: the wrappers pass through, nothing is counted.
 local counters = Ctx.line(s)
 local taskStarts = s.n.taskStart

@@ -302,5 +302,30 @@ check("console replies end their header line with the request token (trio contro
   assert(h == "OK gift status req=abc123", h)
 end)
 
+check("world-inventory cost (MixerShadow in WorldUpgradeAltRunDoor) is spent once across all online seats", function()
+  local item = "WorldUpgradeAltRunDoor"
+  offered(item)
+  g.GameState.WorldUpgradesAdded[item] = nil
+  g.GameState.WorldUpgrades[item] = nil
+  local cost = g.WorldUpgradeData[item].Cost
+  assert(cost.MixerShadow and cost.MixerShadow > 0, "WorldUpgradeAltRunDoor costs MixerShadow")
+  g.GameState.Resources.MixerShadow = cost.MixerShadow + 1
+  for seat = 1, 3 do
+    for res, n in pairs(cost) do
+      if res ~= "MixerShadow" then setWallet(seat, res, n + 2) end
+    end
+  end
+  assert(game:WorldBuy("start", 1, item))
+  assert(game:WorldBuy("confirm", 2))
+  local r = game:WorldBuy("confirm", 3)
+  eq(r.result, "done", "result")
+  eq(g.GameState.Resources.MixerShadow, 1, "world key MixerShadow spent once, not 3 times")
+  for seat = 1, 3 do
+    for res, n in pairs(cost) do
+      if res ~= "MixerShadow" then eq(amount(seat, res), 2, "seat " .. seat .. " paid " .. res .. " once") end
+    end
+  end
+end)
+
 print(("seat_world_buy: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

@@ -849,7 +849,8 @@ end
 -- target = ticks, arg = the retail clock function).
 -- quest: the Fated List (M0 G11, hack/quest_log.lua): target the quest's
 -- name, arg view | cashout.
-Messages.HUB_CLAIM_KINDS = set("harvest", "plant", "shrine", "shrineClose", "time", "quest")
+-- cook: finished cauldron recipe (UseCauldronCookComplete, target cauldron id).
+Messages.HUB_CLAIM_KINDS = set("harvest", "plant", "shrine", "shrineClose", "time", "quest", "cook")
 Messages.SHRINE_ACTS = set("up", "down", "reset")
 Messages.SHRINE_ACTS_MAX = 64
 Messages.QUEST_OPS = set("view", "cashout")

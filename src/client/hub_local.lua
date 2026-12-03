@@ -229,6 +229,47 @@ local function refreshGarden(g, oldPlots)
 end
 HubLocal.refreshGarden = refreshGarden
 
+-- Hub_Main's exit door to Hub_PreRun (391697, DeathLoopData.lua:4477-4505) is
+-- locked by BlockHubExitForNarrative when a key Hecate line is queued or
+-- WorldUpgradeTimeStop is affordable. After a mainline talk or cauldron buy
+-- finishes on the authority and its world state is reinstalled here, clear any
+-- now-recorded PlayOnce queued line on hub NPCs and unblock the door if its
+-- retail BlockHubExitForNarrative requirements no longer hold.
+local function refreshHubExit(g)
+  local obs = g.MapState and g.MapState.ActiveObstacles
+  local exitDoor = type(obs) == "table" and obs[391697]
+  if type(exitDoor) ~= "table" or exitDoor.BlockedByNarrative ~= true then return 0 end
+  local rec = g.GameState and g.GameState.TextLinesRecord
+  if type(rec) == "table" then
+    for _, unit in pairs(g.ActiveEnemies or {}) do
+      local nl = type(unit) == "table" and unit.NextInteractLines
+      if type(nl) == "table" and nl.PlayOnce and nl.Name and rec[nl.Name] then
+        unit.NextInteractLines = nil
+        if type(g.CheckAvailableTextLines) == "function" then pcall(g.CheckAvailableTextLines, unit) end
+      end
+    end
+  end
+  local stillBlocked = false
+  if type(exitDoor.SetupEvents) == "table" and type(g.IsGameStateEligible) == "function" then
+    for _, ev in ipairs(exitDoor.SetupEvents) do
+      if type(ev) == "table" and ev.FunctionName == "BlockHubExitForNarrative" and type(ev.GameStateRequirements) == "table" then
+        local ok, res = pcall(g.IsGameStateEligible, exitDoor, ev.GameStateRequirements)
+        if ok and res == true then stillBlocked = true end
+      end
+    end
+  end
+  if not stillBlocked then
+    if type(g.UnblockHubExitForNarrative) == "function" then
+      pcall(g.UnblockHubExitForNarrative)
+    else
+      exitDoor.BlockedByNarrative = false
+    end
+    return 1
+  end
+  return 0
+end
+HubLocal.refreshHubExit = refreshHubExit
+
 -- A reinstall commit while local: the partition the authority found
 -- different is put in memory (top-level keys assigned in place; for a split
 -- table only its entries of that partition; the local map and its objects
@@ -251,9 +292,10 @@ function HubLocal.reinstall(st, g)
   local oldPlots = g.GameState.GardenPlots
   for key, value in pairs(ready.value.GameState or {}) do replaceKey("GameState", g.GameState, key, value, part) end
   if part ~= "world" and type(g.CurrentRun) == "table" then
-    -- The night's personal keys (the world part of CurrentRun is not reinstalled while local).
+    -- The night's personal (and split mainline, when part == "all") keys;
+    -- the world-only part of CurrentRun is not reinstalled while local.
     local run = ready.value.CurrentRun or {}
-    for _, key in ipairs(SeatState.personalKeys("CurrentRun")) do replaceKey("CurrentRun", g.CurrentRun, key, run[key], "personal") end
+    for _, key in ipairs(SeatState.personalKeys("CurrentRun")) do replaceKey("CurrentRun", g.CurrentRun, key, run[key], part) end
   end
   -- The personal partition now is the authority's: the uplink builds on it,
   -- and the local writes since the check go on top of it (sent next).
@@ -265,6 +307,8 @@ function HubLocal.reinstall(st, g)
   if part ~= "personal" then
     local okG, n = pcall(refreshGarden, g, oldPlots)
     if okG then st.refreshed = (st.refreshed or 0) + n end
+    local okE, nE = pcall(refreshHubExit, g)
+    if okE then st.refreshed = (st.refreshed or 0) + nE end
   end
   -- The world now is the authority's (with every seat's increments reduced):
   -- the common world for the next increments; this seat's own increments not
@@ -404,10 +448,7 @@ local function decode(st)
   for name, text in pairs(st.staged) do
     local value, err = GraphCodec.decode(text)
     if type(value) ~= "table" then return nil, name .. ": " .. tostring(err) end
-    if name == "R" then
-      view.CurrentRun = view.CurrentRun or {}
-      for k, v in pairs(value.value) do view.CurrentRun[k] = v end
-    elseif name == "R$" then
+    if name == "R" or name == "R$" or name == "Rp" then
       view.CurrentRun = view.CurrentRun or {}
       for k, v in pairs(value.value) do view.CurrentRun[k] = v end
     elseif name:sub(1, 2) == "G." then view.GameState[name:sub(3)] = value.value end

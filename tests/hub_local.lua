@@ -909,6 +909,34 @@ test("claim: after a world reinstall the guest sets its garden plots up again fr
   eq(plot.SeedName, nil); eq(plot.ReadyForHarvest, false, "the new world's values")
 end)
 
+test("hub exit lock: after a world reinstall records HecateAboutChronosBossW01, door 391697 unblocks on the guest", function()
+  local unblocked, checked = 0, 0
+  local hecate = { Name = "NPC_Hecate_01", NextInteractLines = { Name = "HecateAboutChronosBossW01", PlayOnce = true } }
+  local door = {
+    ObjectId = 391697,
+    BlockedByNarrative = true,
+    SetupEvents = {
+      { FunctionName = "BlockHubExitForNarrative", GameStateRequirements = { queued = true } },
+    },
+  }
+  local gg = {
+    GameState = { TextLinesRecord = {} },
+    MapState = { ActiveObstacles = { [391697] = door } },
+    ActiveEnemies = { [10] = hecate },
+    CheckAvailableTextLines = function(u) checked = checked + 1 end,
+    IsGameStateEligible = function() return hecate.NextInteractLines ~= nil end,
+    UnblockHubExitForNarrative = function() door.BlockedByNarrative = false; unblocked = unblocked + 1 end,
+  }
+  eq(HubLocal.refreshHubExit(gg), 0, "still blocked before line is recorded")
+  eq(door.BlockedByNarrative, true)
+  gg.GameState.TextLinesRecord.HecateAboutChronosBossW01 = true
+  eq(HubLocal.refreshHubExit(gg), 1, "unblocked once line is recorded")
+  eq(hecate.NextInteractLines, nil, "stale PlayOnce queued line cleared")
+  eq(checked, 1, "CheckAvailableTextLines refreshed")
+  eq(unblocked, 1, "UnblockHubExitForNarrative called")
+  eq(door.BlockedByNarrative, false, "door 391697 unblocked")
+end)
+
 test("departure: a seat's retail block removed outside any seat's task (after StartNewRun) is cleared (p7 rule)", function()
   local SeatBlock = env.import("hack/seat_block.lua")
   local game = setmetatable({ session = Session.new("serve") }, { __index = SeatBlock.methods })
@@ -1567,6 +1595,90 @@ test("D089: SeatContext.refresh in Hub keeps stockHero (IsDead=true) as rest her
   Ctx.refresh(s, g, 1, { [2] = seat2Hero }, { [1] = true, [2] = true }, { [1] = "A", [2] = "B" })
   eq(s.repSeat, 2, "outside Hub, dead seat 1 falls back to live seat 2")
   eq(g.CurrentRun.Hero, seat2Hero, "outside Hub, rest hero switches to live seat 2")
+end)
+
+test("hub stream: reinstall (all/personal) and local scan skip world CurrentRun unit R and stream only G.* + Rp", function()
+  local g = {
+    GameState = { TextLinesRecord = {}, Resources = {}, RunHistory = {} },
+    CurrentRun = {
+      TextLinesRecord = {},
+      UseRecord = { NPC_Hecate_01 = 0 },
+      RoomHistory = { { Name = "I_Boss01", BigBlob = string.rep("x", 20000) } },
+      TotalTime = 1,
+    },
+    CurrentHubRoom = { Name = "Hub_Main" },
+    HubRoomData = { Hub_Main = { Name = "Hub_Main" } },
+    SessionState = { MapLoads = 10 },
+  }
+  local game = { session = { role = "serve", slots = { Session.newSlot("Guest1", 1) } }, seatContext = nil, ActiveRoom = function(_, gm) return gm.CurrentHubRoom end }
+  local HubMode = env.import("hack/hub_mode.lua")
+  for k, v in pairs(HubMode.methods) do game[k] = v end
+  local prevGame = env.rom.game
+  env.rom.game = g
+  local okRun, errRun = pcall(function()
+    -- Initial resume commit sends full state including R, R$, Rp.
+    local stream = game:HubStreamOf(1, 1)
+    local out = game:HubStreamStep(1, 1, 1.0, 1.0)
+    assert(stream.digests["R"] ~= nil, "initial resume populates R digest")
+    assert(stream.digests["Rp"] ~= nil, "initial resume populates Rp digest")
+    -- Drain the initial commit queue.
+    local st = HubLocal.new()
+    st.send = function() end
+    local t = 2.0
+    for _, m in ipairs(out) do HubLocal.receive(st, m, t) end
+    while stream.queue[1] or stream.commit do
+      t = t + 1.0
+      for _, m in ipairs(Stream.take(stream, 65536, t, 1.0)) do HubLocal.receive(st, m, t) end
+    end
+    assert(st.ready and st.ready.value.CurrentRun.RoomHistory[1].Name == "I_Boss01", "initial decode restores R + Rp")
+    st.mode, st.installedId, st.installedSerial = "local", st.ready.id, st.ready.serial
+    Stream.ack(stream, st.ready.id, t)
+    -- Mutate world CurrentRun (UseRecord + huge RoomHistory) AND mainline TextLinesRecord.
+    g.CurrentRun.UseRecord.NPC_Hecate_01 = 1
+    g.CurrentRun.RoomHistory[1].BigBlob = string.rep("y", 20000)
+    g.GameState.TextLinesRecord.HecateAboutChronosBossW01 = true
+    g.CurrentRun.TextLinesRecord.HecateAboutChronosBossW01 = true
+    -- Local scan must NOT re-stream R or remove R from digests.
+    t = t + 2.0
+    local scanMsgs = game:HubStreamStep(1, 1, t, 1.0)
+    assert(stream.digests["R"] ~= nil, "local partial scan preserves R digest")
+    for _, m in ipairs(scanMsgs) do
+      assert(m.unit ~= "R", "local scan must not stream world unit R")
+      HubLocal.receive(st, m, t)
+    end
+    -- Reinstall part="all" (as HubTalkFinish sends) must skip R and stream only G.* + Rp.
+    g.GameState.TextLinesRecord.HecateAboutHermes01 = true
+    g.CurrentRun.TextLinesRecord.HecateAboutHermes01 = true
+    local v = game:MirrorCommit(1, { kind = "reinstall", part = "all", map = "Hub_Main" }, t + 1)
+    assert(v ~= nil, "reinstall commit returned version")
+    assert(stream.digests["R"] ~= nil, "reinstall preserves R digest")
+    local bytesBefore = stream.sent
+    while stream.queue[1] or stream.commit do
+      t = t + 0.1
+      for _, m in ipairs(Stream.take(stream, 65536, t, 0.1)) do
+        assert(m.unit ~= "R", "reinstall must not stream world unit R")
+        HubLocal.receive(st, m, t)
+      end
+    end
+    assert((stream.sent - bytesBefore) < 4096, "reinstall bytes tiny without R: " .. tostring(stream.sent - bytesBefore))
+    assert(st.ready and st.ready.id == v, "guest received reinstall commit")
+    local guestG = {
+      GameState = { TextLinesRecord = {}, Resources = {}, RunHistory = {} },
+      CurrentRun = { TextLinesRecord = {} },
+      MapState = { ActiveObstacles = { [391697] = { ObjectId = 391697, BlockedByNarrative = true,
+        SetupEvents = { { FunctionName = "BlockHubExitForNarrative", GameStateRequirements = { { ok = false } } } } } } },
+      ActiveEnemies = { [1] = { Name = "NPC_Hecate_01", NextInteractLines = { Name = "HecateAboutChronosBossW01", PlayOnce = true } } },
+      IsGameStateEligible = function() return false end,
+      UnblockHubExitForNarrative = function() end,
+    }
+    guestG.UnblockHubExitForNarrative = function() guestG.MapState.ActiveObstacles[391697].BlockedByNarrative = false end
+    HubLocal.reinstall(st, guestG)
+    eq(guestG.GameState.TextLinesRecord.HecateAboutChronosBossW01, true, "reinstall delivers GameState mainline record")
+    eq(guestG.CurrentRun.TextLinesRecord.HecateAboutHermes01, true, "reinstall delivers CurrentRun personal record via Rp")
+    eq(guestG.MapState.ActiveObstacles[391697].BlockedByNarrative, false, "refreshHubExit unblocks door 391697")
+  end)
+  env.rom.game = prevGame
+  assert(okRun, errRun)
 end)
 
 print(("hub_local: %d passed, %d failed"):format(passed, failures))
