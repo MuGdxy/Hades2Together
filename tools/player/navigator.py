@@ -43,6 +43,21 @@ DIRECTION_HEADING_DEG: dict[str, float] = {
     "northeast": 315.0,
 }
 
+_DIAG = 0.7071067811865476
+RADAR_DIR_VECS: dict[str, tuple[float, float]] = {
+    "N": (0.0, -1.0),
+    "NE": (_DIAG, -_DIAG),
+    "E": (1.0, 0.0),
+    "SE": (_DIAG, _DIAG),
+    "S": (0.0, 1.0),
+    "SW": (-_DIAG, _DIAG),
+    "W": (-1.0, 0.0),
+    "NW": (-_DIAG, -_DIAG),
+}
+RADAR_DIR_RAD: dict[str, float] = {
+    k: math.atan2(v[1], v[0]) for k, v in RADAR_DIR_VECS.items()
+}
+
 
 def normalize_vec(dx: float, dy: float) -> tuple[float, float]:
     mag = math.hypot(dx, dy)
@@ -90,6 +105,9 @@ class LocalNavigator:
     EXPECTED_RUN_SPEED_PX_S: float = 280.0
     ETA_MOVE_WINDOW_SEC: float = 3.0
     DASH_BIT: int = 8
+    RADAR_TTL: float = 1.5
+    RADAR_BLOCKED_CELL_TTL: float = 6.0
+    RADAR_SECTOR_HALF_RAD: float = math.radians(34.0)
 
     room_key: str | None = None
     win_start_t: float | None = None
@@ -131,6 +149,12 @@ class LocalNavigator:
     move_samples: list[tuple[float, float, float, bool]] = field(default_factory=list)
     last_eta_move: float = 1.0
     dash_blocked_count: int = 0
+    # D107 live 8-direction nearbyClearance radar state
+    radar_blocked: set[str] = field(default_factory=set)
+    radar_open: set[str] = field(default_factory=set)
+    radar_free_dist: dict[str, float] = field(default_factory=dict)
+    radar_target_los: bool | None = None
+    radar_at: float = -10.0
 
     def _to_cell(self, x: float, y: float) -> tuple[int, int]:
         return int(math.floor(x / self.CELL_SIZE)), int(math.floor(y / self.CELL_SIZE))
@@ -173,6 +197,102 @@ class LocalNavigator:
         self.last_astar_path_len = 0
         self.move_samples.clear()
         self.last_eta_move = 1.0
+        self.radar_blocked.clear()
+        self.radar_open.clear()
+        self.radar_free_dist.clear()
+        self.radar_target_los = None
+        self.radar_at = -10.0
+
+    def ingest_radar(
+        self,
+        hx: float | None,
+        hy: float | None,
+        nearby_clearance: dict[str, Any] | None,
+        now: float,
+    ) -> None:
+        """D107: Consume 8-direction nearbyClearance radar and update live occupancy grid."""
+        if not isinstance(nearby_clearance, dict):
+            return
+        if not isinstance(hx, (int, float)) or not isinstance(hy, (int, float)):
+            return
+        hx_f, hy_f = float(hx), float(hy)
+        hero_cell = self._to_cell(hx_f, hy_f)
+        blk_in = {str(d).upper() for d in (nearby_clearance.get("blocked") or []) if str(d).upper() in RADAR_DIR_VECS}
+        opn_in = {str(d).upper() for d in (nearby_clearance.get("open") or []) if str(d).upper() in RADAR_DIR_VECS}
+        fdist_raw = nearby_clearance.get("freeDistPx") if isinstance(nearby_clearance.get("freeDistPx"), dict) else {}
+        fdist: dict[str, float] = {}
+        for k, v in fdist_raw.items():
+            ku = str(k).upper()
+            if ku in RADAR_DIR_VECS and isinstance(v, (int, float)):
+                fdist[ku] = float(v)
+                if float(v) < 220.0:
+                    blk_in.add(ku)
+                elif ku not in blk_in:
+                    opn_in.add(ku)
+        self.radar_blocked = blk_in
+        self.radar_open = opn_in - blk_in
+        self.radar_free_dist = fdist
+        los = nearby_clearance.get("targetProjectileLos")
+        self.radar_target_los = los if isinstance(los, bool) else None
+        self.radar_at = now
+
+        exp_blk = now + self.RADAR_BLOCKED_CELL_TTL
+        exp_free = now + self.FREE_CELL_TTL
+        for d in self.radar_blocked:
+            ux, uy = RADAR_DIR_VECS[d]
+            fd = fdist.get(d, 0.0)
+            probe_d = 95.0 if fd < 60.0 else 175.0
+            cell = self._to_cell(hx_f + ux * probe_d, hy_f + uy * probe_d)
+            if cell != hero_cell:
+                self.blocked_cells[cell] = max(self.blocked_cells.get(cell, 0.0), exp_blk)
+        for d in self.radar_open:
+            ux, uy = RADAR_DIR_VECS[d]
+            cell = self._to_cell(hx_f + ux * 100.0, hy_f + uy * 100.0)
+            self.free_cells[cell] = exp_free
+            if cell in self.blocked_cells and self.blocked_cells[cell] <= exp_blk + 0.1:
+                self.blocked_cells.pop(cell, None)
+
+    def _heading_radar_penalty(self, ang: float, now: float) -> float:
+        """Penalty for steering/dashing into radar-blocked directions; slight bonus for open directions."""
+        if (now - self.radar_at) > self.RADAR_TTL or (not self.radar_blocked and not self.radar_open):
+            return 0.0
+        pen = 0.0
+        for d, r_ang in RADAR_DIR_RAD.items():
+            diff = angle_diff_rad(ang, r_ang)
+            if diff <= self.RADAR_SECTOR_HALF_RAD:
+                w = 1.0 - 0.35 * (diff / self.RADAR_SECTOR_HALF_RAD)
+                if d in self.radar_blocked:
+                    fd = self.radar_free_dist.get(d, 0.0)
+                    pen += (26.0 if fd < 60.0 else 12.0) * w
+                elif d in self.radar_open:
+                    pen -= 1.2 * w
+        return pen
+
+    def best_open_strafe_dir(
+        self,
+        target_dx: float,
+        target_dy: float,
+        now: float,
+        strafe_sign: int = 1,
+    ) -> tuple[float, float] | None:
+        """Pick an open radar direction perpendicular to target vector (to clear stump/pillar projectile LOS)."""
+        if (now - self.radar_at) > self.RADAR_TTL or not self.radar_open:
+            return None
+        nx, ny = normalize_vec(target_dx, target_dy)
+        if abs(nx) < 1e-6 and abs(ny) < 1e-6:
+            return None
+        pref_x, pref_y = (-ny * strafe_sign, nx * strafe_sign)
+        best_d: str | None = None
+        best_score = -1e9
+        for d in self.radar_open:
+            ux, uy = RADAR_DIR_VECS[d]
+            perp_align = ux * pref_x + uy * pref_y
+            fwd_align = ux * nx + uy * ny
+            score = perp_align * 1.4 + (0.25 * fwd_align if fwd_align >= -0.2 else -0.5)
+            if score > best_score:
+                best_score = score
+                best_d = d
+        return RADAR_DIR_VECS[best_d] if best_d else None
 
     def sync_room(self, room_key: str) -> None:
         if room_key != self.room_key:
@@ -286,6 +406,9 @@ class LocalNavigator:
         self._prune(now)
         hx_f, hy_f = float(hx), float(hy)
         ang = math.atan2(ny, nx)
+        # D107: Strictly forbid dashing into any radar-blocked direction
+        if self._heading_radar_penalty(ang, now) >= 6.0:
+            return True
         if self._heading_taboo_penalty(ang, hx_f, hy_f, now) >= 4.0:
             return True
         for probe_d in (self.CELL_SIZE * 0.72, self.CELL_SIZE * 1.30):
@@ -339,6 +462,9 @@ class LocalNavigator:
             "blockedCellsCount": len(self.blocked_cells),
             "escapeAttempts": self.escape_count,
             "dashBlockedCount": self.dash_blocked_count,
+            "radarOpen": sorted(self.radar_open) if (now - self.radar_at) <= self.RADAR_TTL else [],
+            "radarBlocked": sorted(self.radar_blocked) if (now - self.radar_at) <= self.RADAR_TTL else [],
+            "targetProjectileLos": self.radar_target_los if (now - self.radar_at) <= self.RADAR_TTL else None,
             "blockedHeadingsDeg": [round(math.degrees(a) % 360.0, 1) for a, _, _, _ in self.blocked_headings[-6:]],
             "tabooSpots": [[round(sx, 1), round(sy, 1)] for sx, sy, _ in self.taboo_spots[-6:]],
             "recentTrail": [[x, y] for _, x, y in self.trail[-8:]],
@@ -571,9 +697,10 @@ class LocalNavigator:
         for deg in candidates_deg:
             cand = wrap_angle_rad(base_ang + math.radians(deg))
             taboo_pen = self._heading_taboo_penalty(cand, hx, hy, now)
+            radar_pen = self._heading_radar_penalty(cand, now)
             spot_pen = self._spot_probe_penalty(hx, hy, cand, now, probe_dist=145.0)
             turn_pen = (abs(deg) / 180.0) * 0.65
-            score = -taboo_pen - spot_pen - turn_pen
+            score = -taboo_pen - radar_pen - spot_pen - turn_pen
             if score > best_score:
                 best_score = score
                 best_ang = cand
@@ -626,14 +753,19 @@ class LocalNavigator:
             sx, sy = nx, ny
 
         cur_ang = math.atan2(sy, sx)
-        if self._heading_taboo_penalty(cur_ang, hx, hy, now) >= 4.0:
+        if (self._heading_taboo_penalty(cur_ang, hx, hy, now) + self._heading_radar_penalty(cur_ang, now)) >= 4.0:
             sign = self.escape_sign
             best_ang = cur_ang
             best_score = -1e9
             for deg in (0.0, 45.0 * sign, -45.0 * sign, 75.0 * sign, -75.0 * sign, 110.0 * sign, -110.0 * sign, 145.0 * sign, -145.0 * sign, 180.0):
                 cand = wrap_angle_rad(cur_ang + math.radians(deg))
                 align = math.cos(cand) * nx + math.sin(cand) * ny
-                score = align * 1.4 - self._heading_taboo_penalty(cand, hx, hy, now) - self._spot_probe_penalty(hx, hy, cand, now)
+                score = (
+                    align * 2.2
+                    - self._heading_taboo_penalty(cand, hx, hy, now)
+                    - self._heading_radar_penalty(cand, now)
+                    - self._spot_probe_penalty(hx, hy, cand, now)
+                )
                 if score > best_score:
                     best_score = score
                     best_ang = cand

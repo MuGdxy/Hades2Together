@@ -143,21 +143,121 @@ def _annotate_relative(items: list[dict[str, Any]], hx: float | None, hy: float 
     return out
 
 
+VIEWPORT_HALF_W = 1050.0
+VIEWPORT_HALF_H = 650.0
+IN_REACH_DIST = 180.0
+NEAR_DIST = 550.0
+
+# D107: Strictly strip internal enemy attack/skill/AI/cooldown fields (visible info only)
+FORBIDDEN_ENEMY_KEYS: frozenset[str] = frozenset({
+    "act",
+    "skills",
+    "attacks",
+    "aiState",
+    "ai_state",
+    "cooldowns",
+    "abilities",
+    "behavior",
+    "nextAttack",
+    "weapon",
+    "moveSet",
+})
+
+
+def _sanitize_enemy(e: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in e.items() if k not in FORBIDDEN_ENEMY_KEYS}
+
+
+def _in_viewport(
+    item: dict[str, Any],
+    cx: float | None,
+    cy: float | None,
+    half_w: float,
+    half_h: float,
+) -> bool:
+    if cx is None or cy is None:
+        return True
+    ix = item.get("useX") if isinstance(item.get("useX"), (int, float)) else item.get("x")
+    iy = item.get("useY") if isinstance(item.get("useY"), (int, float)) else item.get("y")
+    if not isinstance(ix, (int, float)) or not isinstance(iy, (int, float)):
+        return True
+    return abs(float(ix) - cx) <= half_w and abs(float(iy) - cy) <= half_h
+
+
+def _distance_tier(dist: float | None) -> str:
+    if dist is None:
+        return "visible"
+    if dist <= IN_REACH_DIST:
+        return "inReach"
+    if dist <= NEAR_DIST:
+        return "near"
+    return "visible"
+
+
+def _tier_interactables(
+    npcs: list[dict[str, Any]],
+    rewards: list[dict[str, Any]],
+    doors: list[dict[str, Any]],
+    shop_items: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    buckets: dict[str, list[dict[str, Any]]] = {"inReach": [], "near": [], "visible": []}
+    for kind, items in (("reward", rewards), ("door", doors), ("shop", shop_items), ("npc", npcs)):
+        for it in items:
+            eff_dist = it.get("useDist") if isinstance(it.get("useDist"), (int, float)) else it.get("dist")
+            tier = _distance_tier(float(eff_dist) if isinstance(eff_dist, (int, float)) else None)
+            it["tier"] = tier
+            entry: dict[str, Any] = {
+                "kind": kind,
+                "id": it.get("id"),
+                "key": it.get("key"),
+                "type": it.get("type"),
+                "state": it.get("state"),
+                "interactable": it.get("interactable", True),
+                "dist": eff_dist,
+                "dx": it.get("useDx", it.get("dx")),
+                "dy": it.get("useDy", it.get("dy")),
+                "angleDeg": it.get("useAngleDeg", it.get("angleDeg")),
+                "tier": tier,
+            }
+            if it.get("targetMap"):
+                entry["targetMap"] = it.get("targetMap")
+            if it.get("startingBiome"):
+                entry["startingBiome"] = it.get("startingBiome")
+            buckets[tier].append(entry)
+    for b in buckets.values():
+        b.sort(key=lambda r: (float(r.get("dist") or 999999.0), str(r.get("kind") or ""), str(r.get("id") or "")))
+    return buckets
+
+
 def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Transform raw guest-probe observation into pure-player relative perspective."""
+    """Transform raw guest-probe observation into D107 viewport-framed pure-player perspective."""
     hero = raw.get("hero") if isinstance(raw.get("hero"), dict) else None
     hx = float(hero["x"]) if hero and isinstance(hero.get("x"), (int, float)) else None
     hy = float(hero["y"]) if hero and isinstance(hero.get("y"), (int, float)) else None
 
-    enemies_all = _annotate_relative(raw.get("enemies") or [], hx, hy)
-    alive_enemies = [e for e in enemies_all if e.get("alive", True)]
+    vp_raw = raw.get("viewport") if isinstance(raw.get("viewport"), dict) else {}
+    cx = float(vp_raw["centerX"]) if isinstance(vp_raw.get("centerX"), (int, float)) else hx
+    cy = float(vp_raw["centerY"]) if isinstance(vp_raw.get("centerY"), (int, float)) else hy
+    half_w = float(vp_raw["halfW"]) if isinstance(vp_raw.get("halfW"), (int, float)) else VIEWPORT_HALF_W
+    half_h = float(vp_raw["halfH"]) if isinstance(vp_raw.get("halfH"), (int, float)) else VIEWPORT_HALF_H
+    viewport = {"centerX": cx, "centerY": cy, "halfW": half_w, "halfH": half_h}
+
+    enemies_all = [_sanitize_enemy(e) for e in _annotate_relative(raw.get("enemies") or [], hx, hy)]
+    alive_enemies = [
+        e for e in enemies_all
+        if e.get("alive", True) and _in_viewport(e, cx, cy, half_w, half_h)
+    ]
     allies = _annotate_relative(raw.get("allies") or [], hx, hy)
-    npcs = _annotate_relative(raw.get("npcs") or [], hx, hy)
-    rewards = _annotate_relative(raw.get("rewards") or [], hx, hy)
-    doors = _annotate_relative(raw.get("doors") or [], hx, hy)
-    shop_items = _annotate_relative(raw.get("shopItems") or [], hx, hy)
+    npcs = [n for n in _annotate_relative(raw.get("npcs") or [], hx, hy) if _in_viewport(n, cx, cy, half_w, half_h)]
+    rewards = [r for r in _annotate_relative(raw.get("rewards") or [], hx, hy) if _in_viewport(r, cx, cy, half_w, half_h)]
+    doors = [d for d in _annotate_relative(raw.get("doors") or [], hx, hy) if _in_viewport(d, cx, cy, half_w, half_h)]
+    shop_items = [s for s in _annotate_relative(raw.get("shopItems") or [], hx, hy) if _in_viewport(s, cx, cy, half_w, half_h)]
+    interactables = _tier_interactables(npcs, rewards, doors, shop_items)
     projectiles = _annotate_relative(
-        [p for p in (raw.get("projectiles") or []) if isinstance(p, dict) and p.get("hostile", True)],
+        [
+            p for p in (raw.get("projectiles") or [])
+            if isinstance(p, dict) and p.get("hostile", True) and _in_viewport(p, cx, cy, half_w, half_h)
+        ],
         hx,
         hy,
     )
@@ -177,12 +277,16 @@ def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | Non
             "hpPct": hp_pct,
             "mana": hero.get("mana"),
             "maxMana": hero.get("maxMana"),
+            "lastStands": hero.get("lastStands"),
             "weapon": hero.get("weapon"),
             "traits": hero.get("traits") or [],
             "alive": hero.get("alive", True),
             "blocked": hero.get("blocked"),
             "inputAllowed": hero.get("inputAllowed", True),
         }
+
+    nc_raw = raw.get("nearbyClearance")
+    nearby_clearance = nc_raw if isinstance(nc_raw, dict) else None
 
     modals = raw.get("modals") if isinstance(raw.get("modals"), dict) else {}
     view: dict[str, Any] = {
@@ -192,7 +296,9 @@ def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | Non
         "seat": raw.get("seat"),
         "tick": raw.get("tick"),
         "room": raw.get("room"),
+        "viewport": viewport,
         "hero": hero_summary,
+        "nearbyClearance": nearby_clearance,
         "wallet": raw.get("wallet") or {},
         "enemyCount": len(alive_enemies),
         "enemies": alive_enemies,
@@ -200,6 +306,7 @@ def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | Non
         "rewards": rewards,
         "doors": doors,
         "shopItems": shop_items,
+        "interactables": interactables,
         "allies": allies,
         "hostileProjectiles": projectiles,
         "bossBars": raw.get("bossBars") or [],
@@ -212,14 +319,61 @@ def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | Non
     return view
 
 
+def inspect_self(view: dict[str, Any]) -> dict[str, Any]:
+    """D107 read-only self-inspection snapshot for FastBrain / SlowBrain (own seat only)."""
+    hero = view.get("hero") if isinstance(view.get("hero"), dict) else {}
+    room = view.get("room") if isinstance(view.get("room"), dict) else {}
+    return {
+        "seat": view.get("seat"),
+        "connection": view.get("connection"),
+        "room": {
+            "name": room.get("name"),
+            "hubLocal": room.get("hubLocal"),
+            "encounterActive": room.get("encounterActive"),
+            "exitsUnlocked": room.get("exitsUnlocked"),
+        },
+        "hp": hero.get("hp"),
+        "maxHp": hero.get("maxHp"),
+        "hpPct": hero.get("hpPct"),
+        "mana": hero.get("mana"),
+        "maxMana": hero.get("maxMana"),
+        "lastStands": hero.get("lastStands"),
+        "weapon": hero.get("weapon"),
+        "traits": hero.get("traits") or [],
+        "wallet": view.get("wallet") or {},
+        "alive": hero.get("alive", True),
+        "blocked": hero.get("blocked"),
+        "nearbyClearance": view.get("nearbyClearance"),
+    }
+
+
+def _format_clearance_line(nc: dict[str, Any] | None) -> str | None:
+    if not isinstance(nc, dict):
+        return None
+    open_d = nc.get("open") or []
+    blk_d = nc.get("blocked") or []
+    los = nc.get("targetProjectileLos")
+    los_s = f" targetProjectileLos={los}" if los is not None else ""
+    return f"NearbyClearance: open={open_d} blocked={blk_d}{los_s}"
+
+
 def format_observe_text(view: dict[str, Any]) -> str:
-    """Compact pure-player text representation for terminal & LLM prompts."""
+    """Compact pure-player text representation for terminal & SlowBrain LLM prompts."""
     room = view.get("room") or {}
     hero = view.get("hero") or {}
     lines = [
         f"Seat {view.get('seat')} | Conn={view.get('connection')} | Room={room.get('name')} (hubLocal={room.get('hubLocal')}, inst={room.get('inst')}, combat={room.get('encounterActive')}, done={room.get('encounterDone')}, exitsUnlocked={room.get('exitsUnlocked')})",
-        f"Hero: HP={hero.get('hp')}/{hero.get('maxHp')} ({hero.get('hpPct')}) Mana={hero.get('mana')}/{hero.get('maxMana')} Weapon={hero.get('weapon')} Facing={hero.get('facing')} Alive={hero.get('alive')} Blocked={hero.get('blocked')}",
+        f"Hero: HP={hero.get('hp')}/{hero.get('maxHp')} ({hero.get('hpPct')}) Mana={hero.get('mana')}/{hero.get('maxMana')} LastStands={hero.get('lastStands')} Weapon={hero.get('weapon')} Facing={hero.get('facing')} Alive={hero.get('alive')} Blocked={hero.get('blocked')}",
     ]
+    traits = hero.get("traits") or []
+    if traits:
+        lines.append("Traits: " + ", ".join(
+            f"{t.get('name')}({t.get('rarity') or 'Common'},Lv{t.get('level') or 1})"
+            for t in traits[:10] if isinstance(t, dict)
+        ))
+    nc_line = _format_clearance_line(view.get("nearbyClearance"))
+    if nc_line:
+        lines.append(nc_line)
     allies = view.get("allies") or []
     if allies:
         lines.append("Allies: " + "; ".join(
@@ -231,27 +385,26 @@ def format_observe_text(view: dict[str, Any]) -> str:
         lines.append(f"Wallet: {wallet_str}")
     enemies = view.get("enemies") or []
     if enemies:
-        lines.append(f"Enemies ({len(enemies)}, sorted by dist):")
+        lines.append(f"Enemies ({len(enemies)}, visible in viewport):")
         for e in enemies[:8]:
-            act = e.get("act")
-            act_s = f" act={act.get('weapon')}/{act.get('phase')}" if isinstance(act, dict) and act.get("weapon") else ""
             lines.append(
-                f"  - {e.get('type')} dist={e.get('dist')} rel=({e.get('dx')},{e.get('dy')}) ang={e.get('angleDeg')} hp={e.get('hp')}/{e.get('maxHp')} arm={e.get('armor', 0)}{act_s}"
+                f"  - {e.get('type')} dist={e.get('dist')} rel=({e.get('dx')},{e.get('dy')}) ang={e.get('angleDeg')} hp={e.get('hp')}/{e.get('maxHp')} arm={e.get('armor', 0)}"
             )
     else:
         lines.append("Enemies: none")
-    rewards = view.get("rewards") or []
-    if rewards:
-        lines.append("Rewards: " + "; ".join(
-            f"{r.get('type')}(st={r.get('state')}, dist={r.get('dist')}, rel=({r.get('dx')},{r.get('dy')}), ang={r.get('angleDeg')})"
-            for r in rewards[:6]
-        ))
-    npcs = view.get("npcs") or []
-    if npcs:
-        lines.append("NPCs: " + "; ".join(
-            f"{n.get('type')}(dist={n.get('dist')}, rel=({n.get('dx')},{n.get('dy')}))"
-            for n in npcs[:6]
-        ))
+    inter = view.get("interactables")
+    if isinstance(inter, dict):
+        def _fmt_it(it: dict[str, Any]) -> str:
+            extra = ""
+            if it.get("targetMap"):
+                extra += f",to={it.get('targetMap')}"
+            if it.get("startingBiome"):
+                extra += f",biome={it.get('startingBiome')}"
+            return f"{it.get('kind')}:{it.get('type')}#{it.get('id')}(dist={it.get('dist')}{extra},rel=({it.get('dx')},{it.get('dy')}))"
+        for label, key in (("InReach(<=180px)", "inReach"), ("Near(180-550px)", "near"), ("Visible(>550px)", "visible")):
+            arr_it = inter.get(key) or []
+            if arr_it:
+                lines.append(f"{label}: " + "; ".join(_fmt_it(x) for x in arr_it[:6]))
     doors = view.get("doors") or []
     if doors:
         def _door_desc(d: dict[str, Any]) -> str:
@@ -260,7 +413,7 @@ def format_observe_text(view: dict[str, Any]) -> str:
                 extra += f", to={d.get('targetMap')}"
             if d.get("startingBiome"):
                 extra += f", biome={d.get('startingBiome')}"
-            return f"{d.get('type')}#{d.get('id')}(st={d.get('state')}{extra}, dist={d.get('useDist', d.get('dist'))}, rel=({d.get('useDx', d.get('dx'))},{d.get('useDy', d.get('dy'))}))"
+            return f"{d.get('type')}#{d.get('id')}(st={d.get('state')}{extra}, tier={d.get('tier', 'visible')}, dist={d.get('useDist', d.get('dist'))}, rel=({d.get('useDx', d.get('dx'))},{d.get('useDy', d.get('dy'))}))"
         lines.append("Doors: " + "; ".join(_door_desc(d) for d in doors[:6]))
     modals = view.get("modals") or {}
     if modals.get("roomIntroActive"):
@@ -284,6 +437,39 @@ def format_observe_text(view: dict[str, Any]) -> str:
             "RecentEvents: "
             + "; ".join(f"#{e.get('seq')} {e.get('kind')}:{e.get('summary')}" for e in game_events[-3:])
         )
+    return "\n".join(lines)
+
+
+def format_fast_observe_text(view: dict[str, Any]) -> str:
+    """D107 FastBrain view: minimal close-range sensing out of combat; viewport enemies + LOS in combat."""
+    room = view.get("room") or {}
+    hero = view.get("hero") or {}
+    lines = [
+        f"Room={room.get('name')} (hubLocal={room.get('hubLocal')}, combat={room.get('encounterActive')}) | Hero: HP={hero.get('hp')}/{hero.get('maxHp')} Facing={hero.get('facing')} Blocked={hero.get('blocked')}",
+    ]
+    nc = view.get("nearbyClearance")
+    nc_line = _format_clearance_line(nc)
+    if nc_line:
+        lines.append(nc_line)
+        if isinstance(nc, dict) and isinstance(nc.get("freeDistPx"), dict):
+            lines.append("FreeDistPx: " + json.dumps(nc["freeDistPx"], ensure_ascii=False))
+    inter = view.get("interactables") if isinstance(view.get("interactables"), dict) else {}
+    in_reach = inter.get("inReach") or []
+    near = inter.get("near") or []
+    if in_reach:
+        lines.append("InReach(<=180px): " + "; ".join(f"{x.get('kind')}:{x.get('type')}#{x.get('id')}(dist={x.get('dist')})" for x in in_reach[:4]))
+    if near:
+        lines.append("Near(180-550px): " + "; ".join(f"{x.get('kind')}:{x.get('type')}#{x.get('id')}(dist={x.get('dist')},rel=({x.get('dx')},{x.get('dy')}))" for x in near[:4]))
+    enemies = view.get("enemies") or []
+    if enemies:
+        lines.append(f"VisibleEnemies ({len(enemies)}):")
+        for e in enemies[:6]:
+            lines.append(
+                f"  - {e.get('type')} key={e.get('key')} dist={e.get('dist')} rel=({e.get('dx')},{e.get('dy')}) hp={e.get('hp')}/{e.get('maxHp')} arm={e.get('armor', 0)}"
+            )
+        projs = view.get("hostileProjectiles") or []
+        if projs:
+            lines.append(f"HostileProjectiles: {len(projs)} nearest dist={projs[0].get('dist')}")
     return "\n".join(lines)
 
 
@@ -540,6 +726,10 @@ class PlayerSeatClient:
         cid = self._next_id()
         return write_thought_file(self.profile_dir, text="", stance="clear", ttl=0.0, thought_id=cid)
 
+    def inspect_self(self) -> dict[str, Any]:
+        """D107 read-only self-inspection tool returning own HP/Mana/LastStands/Weapon/Traits/Wallet/Clearance."""
+        return inspect_self(self.observe(capture=False))
+
 
 def _reject_cheat_if_any(argv: list[str]) -> None:
     for token in argv:
@@ -566,6 +756,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_obs.add_argument("--capture", action="store_true", help="Also capture this guest's own window PNG")
     p_obs.add_argument("--out", default=None, help="Optional screenshot PNG path")
     p_obs.add_argument("--format", choices=("json", "text"), default="json")
+
+    sub.add_parser("inspect-self", help="Read-only self-inspection (HP/Mana/LastStands/Weapon/Traits/Wallet/Clearance)")
 
     p_shot = sub.add_parser("screenshot", help="Capture ONLY this guest seat's own game window PNG")
     p_shot.add_argument("--out", default=None)
@@ -656,6 +848,9 @@ def main(argv: list[str] | None = None) -> int:
             print(format_observe_text(view))
         else:
             print(json.dumps(view, ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "inspect-self":
+        print(json.dumps(client.inspect_self(), ensure_ascii=False, indent=2))
         return 0
     if args.cmd == "screenshot":
         res = client.capture_screenshot(

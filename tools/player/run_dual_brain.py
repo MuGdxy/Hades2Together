@@ -55,12 +55,14 @@ from blackboard import (  # noqa: E402
 )
 from cli import (  # noqa: E402
     BUTTON_BITS,
+    IN_REACH_DIST,
     PlayerSeatClient,
+    format_fast_observe_text,
     format_observe_text,
     normalize_vec,
     screen_angle_deg,
 )
-from navigator import LocalNavigator  # noqa: E402
+from navigator import DIRECTION_HEADING_DEG, LocalNavigator  # noqa: E402
 from skills import (  # noqa: E402
     DEFAULT_SKILLS_DIR,
     load_skills,
@@ -74,12 +76,16 @@ from voice_stream import VoiceFilterConfig, VoiceStreamThread  # noqa: E402
 TRIGGER_PRIORITY: dict[str, int] = {
     "boon_modal": 100,
     "hero_down": 98,
+    "last_stand_used": 96,
     "shop_modal": 95,
     "dialogue_open": 92,
     "door_choice": 90,
     "arrived_interact": 88,
     "urgent_voice": 85,
-    "hp_drop": 50,
+    "ally_down": 82,
+    "low_hp": 78,
+    "hp_drop": 62,
+    "ally_revived": 52,
     "reward_ready": 48,
     "voice_command": 45,
     "room_clear": 42,
@@ -91,11 +97,11 @@ TRIGGER_PRIORITY: dict[str, int] = {
     "stance_review": 10,
 }
 
-DECISION_TRIGGERS: frozenset[str] = frozenset({"boon_modal", "shop_modal", "dialogue_open", "door_choice", "arrived_interact", "urgent_voice", "hero_down"})
+DECISION_TRIGGERS: frozenset[str] = frozenset({"boon_modal", "shop_modal", "dialogue_open", "door_choice", "arrived_interact", "urgent_voice", "hero_down", "last_stand_used"})
 COMBAT_TRIGGERS: frozenset[str] = frozenset(
-    {"combat_start", "stance_review", "hp_drop", "voice_command", "hub_greet", "hub_prerun", "erebus_enter", "game_event", "room_clear", "reward_ready"}
+    {"combat_start", "stance_review", "hp_drop", "low_hp", "ally_down", "ally_revived", "voice_command", "hub_greet", "hub_prerun", "erebus_enter", "game_event", "room_clear", "reward_ready"}
 )
-CRITICAL_GAME_EVENTS: frozenset[str] = frozenset({"boon_open", "dialogue_open", "dialogue_line", "hero_down"})
+CRITICAL_GAME_EVENTS: frozenset[str] = frozenset({"boon_open", "dialogue_open", "dialogue_line", "hero_down", "last_stand_used", "low_hp", "ally_down"})
 EVENT_COALESCE_SEC: float = 0.35
 
 LOW_TIER_SLOW_TRIGGERS: frozenset[str] = frozenset({
@@ -109,6 +115,10 @@ LOW_TIER_SLOW_TRIGGERS: frozenset[str] = frozenset({
     "combat_start",
     "stance_review",
     "hp_drop",
+    "low_hp",
+    "last_stand_used",
+    "ally_down",
+    "ally_revived",
     "room_clear",
     "voice_command",
     "urgent_voice",
@@ -156,8 +166,8 @@ SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用
   "thought": "10~20个常用汉字，Gemini社区人设，不要用[]/【】/emoji/换行",
   "thoughtStance": "dodge_first | high_dps | balanced | decision",
   "buildGoal": "当前构筑方向",
-  "directFast": null 或 {"objective": "go_to_door | go_to_reward | go_to_npc | go_to_shop | combat | hold", "targetId": null, "targetKind": "door|reward|npc|shop", "stance": "dodge_first|high_dps|balanced", "reason": "指挥快脑的目标"},
-  "interact": null 或 {"targetId": null, "targetKind": "door | reward | npc | shop", "reason": "由慢脑亲自触发交互"},
+  "directFast": null 或 {"objective": "go_to_door | go_to_reward | go_to_npc | go_to_shop | explore | combat | hold", "exploreDirection": "se|sw|s|e|n|ne|nw|w", "targetId": null, "targetKind": "door|reward|npc|shop", "stance": "dodge_first|high_dps|balanced", "reason": "指挥快脑的目标或探索方位"},
+  "interact": null 或 {"targetId": null, "targetKind": "door | reward | npc | shop", "reason": "仅限 InReach(<=180px) 内对象由慢脑亲自触发交互"},
   "combatTactic": {
     "stance": "dodge_first | high_dps | balanced",
     "mode": "engage_and_kite | dodge_and_poke | rush_burst",
@@ -169,6 +179,8 @@ SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用
     "priorityTargets": [],
     "advice": "给快脑的一句简短建议"
   },
+  "combatPlan": null 或 {"stance": "dodge_first|high_dps|balanced", "preferredRangePx": 260, "primarySkill": "attack|special|cast", "targetPriority": "先清远程/先打残血/先破护甲", "tacticalNote": "结合本席武器、祝福与怪特点的一句战术要点"},
+  "inspectSelf": false,
   "boonDecision": null 或 {"opportunity": "...", "index": 1, "name": "BoonName", "reason": "简短理由"},
   "shopDecision": null 或 {"action": "buy" | "skip", "index": 1, "item": "ItemName", "reason": "简短理由"},
   "dialogueDecision": null 或 {"op": "advance" | "choose", "index": 1, "reason": "简短理由"},
@@ -177,7 +189,7 @@ SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用
 
 FAST_JSON_SCHEMA_FOOTER = """严格输出单个紧凑 JSON 对象（严禁调用任何工具、严禁按交互键 Use）：
 {
-  "tool": "navigate_to | steer_dir | combat_engage | dash | arrived",
+  "tool": "navigate_to | steer_dir | combat_engage | dash | arrived | inspect_self",
   "targetId": null,
   "targetPos": null,
   "steerDeg": null,
@@ -262,10 +274,23 @@ def build_slow_prompt(
         ]
     )
     if game_events:
-        ev_lines = [
-            f"#{e.get('seq')} {e.get('kind')}({e.get('room') or '-'}): {e.get('summary') or ''}"
-            for e in game_events[-6:]
-        ]
+        ev_lines = []
+        for e in game_events[-6:]:
+            base_line = f"#{e.get('seq')} {e.get('kind')}({e.get('room') or '-'}): {e.get('summary') or ''}"
+            edata = e.get("data") if isinstance(e.get("data"), dict) else None
+            if edata:
+                extras: list[str] = []
+                if edata.get("speakerName") and edata.get("text"):
+                    extras.append(f"台词[{edata['speakerName']}]: {edata['text']}")
+                elif edata.get("text"):
+                    extras.append(f"文本: {edata['text']}")
+                if isinstance(edata.get("choices"), list) and edata["choices"]:
+                    ch_s = ", ".join(f"[{c.get('index')}]{c.get('text')}" for c in edata["choices"][:6] if isinstance(c, dict))
+                    if ch_s:
+                        extras.append(f"选项: {ch_s}")
+                if extras:
+                    base_line += " | " + " ; ".join(extras)
+            ev_lines.append(base_line)
         parts.append("=== 游戏推送事件流 ===\n" + "\n".join(ev_lines))
     if duo_thoughts:
         parts.append(
@@ -295,8 +320,8 @@ def build_slow_prompt(
         parts.append("结合已解锁房门立即输出 doorDecision（doorId、reason），thoughtStance 设为 decision，直给 JSON!")
     elif trigger in ("hub_greet", "hub_prerun", "erebus_enter", "game_event", "room_clear", "reward_ready"):
         parts.append(
-            "极速1步结合最新游戏事件与哈迪斯2世界观，输出符合己方Gemini猫娘搭档人设的 10-18 字中文短互动（不要用[]/【】/emoji/茸），"
-            "并可在 directFast / interact 中下达前往下一扇门或掉落奖励的高层目标与交互授权，直给 JSON!"
+            "极速1步结合最新游戏事件与哈迪斯2世界观，输出符合己方Gemini猫娘搭档人设的 10-18 字中文短互动（不要用[]/【】/emoji/茸）："
+            "若目标已在 InReach(<=180px) 可输出 interact；若目标尚在视口外，请按世界观方位常识（十字路去备战区走东南 se，备战区去冥界门走西南 sw）在 directFast 中下达 exploreDirection 指挥快脑探索，直给 JSON!"
         )
     elif trigger in COMBAT_TRIGGERS:
         parts.append("战斗期极速决策：无需长篇分析，直接给出最合适的 stance（dodge_first/high_dps/balanced）和 10-20 字头顶短思考，直给 JSON!")
@@ -317,8 +342,10 @@ def apply_slow_decision(
         patch["buildGoal"] = decision["buildGoal"].strip()
 
     tactic_in = decision.get("combatTactic")
+    cplan_in = decision.get("combatPlan") if isinstance(decision.get("combatPlan"), dict) else None
     stance = normalize_stance(
-        (tactic_in or {}).get("stance") if isinstance(tactic_in, dict) else decision.get("stance")
+        (cplan_in or {}).get("stance")
+        or ((tactic_in or {}).get("stance") if isinstance(tactic_in, dict) else decision.get("stance"))
     )
     tactic_patch: dict[str, Any] = {"stance": stance}
     if isinstance(tactic_in, dict):
@@ -333,6 +360,20 @@ def apply_slow_decision(
                 tactic_patch[k] = tactic_in[k]
         if isinstance(tactic_in.get("priorityTargets"), list):
             tactic_patch["priorityTargets"] = [str(x) for x in tactic_in["priorityTargets"][:5]]
+    if cplan_in is not None:
+        cp_clean: dict[str, Any] = {"stance": stance}
+        if isinstance(cplan_in.get("preferredRangePx"), (int, float)):
+            pref_r = max(110.0, min(520.0, float(cplan_in["preferredRangePx"])))
+            cp_clean["preferredRangePx"] = round(pref_r, 1)
+            tactic_patch["keepDistance"] = round(pref_r, 1)
+        if isinstance(cplan_in.get("primarySkill"), str) and cplan_in["primarySkill"].strip():
+            cp_clean["primarySkill"] = cplan_in["primarySkill"].strip().lower()
+        if isinstance(cplan_in.get("targetPriority"), str) and cplan_in["targetPriority"].strip():
+            cp_clean["targetPriority"] = cplan_in["targetPriority"].strip()
+        if isinstance(cplan_in.get("tacticalNote"), str) and cplan_in["tacticalNote"].strip():
+            cp_clean["tacticalNote"] = cplan_in["tacticalNote"].strip()
+            tactic_patch.setdefault("advice", cp_clean["tacticalNote"])
+        patch["combatPlan"] = cp_clean
     if stance == "dodge_first":
         tactic_patch.setdefault("keepDistance", 285.0)
         tactic_patch.setdefault("retreatHpPct", 0.45)
@@ -390,7 +431,9 @@ def apply_slow_decision(
         patch["doorDecision"] = dict(decision["doorDecision"])
 
     if isinstance(decision.get("directFast"), dict):
-        patch["directFast"] = dict(decision["directFast"])
+        df_p = dict(decision["directFast"])
+        df_p["room"] = (view.get("room") or {}).get("name")
+        patch["directFast"] = df_p
 
     if isinstance(decision.get("interact"), dict):
         inter = dict(decision["interact"])
@@ -431,13 +474,17 @@ def build_fast_prompt(
     has_comparison_image: bool = False,
 ) -> str:
     tactic = plan.get("combatTactic") or {}
+    cur_room_f = (view.get("room") or {}).get("name")
+    raw_df = plan.get("directFast")
+    active_df = raw_df if (isinstance(raw_df, dict) and raw_df.get("room") in (None, cur_room_f)) else None
     parts = [
-        "=== 当前纯玩家观测 ===",
-        format_observe_text(view),
+        "=== D107 近身感知与障碍雷达（非战极简，战斗含视口可见敌人与弹道LOS，零怪物内部技能泄露） ===",
+        format_fast_observe_text(view),
         "=== 慢脑高层指挥（快脑仅执行移动/避障/战斗，严禁按交互键 Use） ===",
         json.dumps(
             {
-                "directFast": plan.get("directFast"),
+                "directFast": active_df,
+                "combatPlan": plan.get("combatPlan"),
                 "stance": tactic.get("stance", "balanced"),
                 "keepDistance": tactic.get("keepDistance", 235),
                 "retreatHpPct": tactic.get("retreatHpPct", 0.35),
@@ -447,15 +494,15 @@ def build_fast_prompt(
         ),
     ]
     if efficiency:
-        parts.append("=== 客观效率遥测（η_move / η_dmg / 障碍与轨迹） ===")
+        parts.append("=== 客观效率遥测（η_move / η_dmg / 8方向雷达与轨迹） ===")
         parts.append(json.dumps(efficiency, ensure_ascii=False))
     if has_comparison_image:
         parts.append(
-            "已附带左右拼合的 [t-3s | now] 双帧对比图（左=3秒前，右=现在）：若几乎未位移、顶到死角/药架/树桩或攻击打空气，请立刻输出 tool=steer_dir 与畅通绕行方向（绝不朝阻塞扇区 Dash）！"
+            "已附带左右拼合的 [t-3s | now] 双帧对比图（左=3秒前，右=现在）：若几乎未位移、顶到死角/蓝月灯柱/枯树/树桩或攻击打空气，请结合 NearbyClearance.open 立刻输出 tool=steer_dir 与畅通绕行方向（绝不朝 blocked 方向 Dash）！"
         )
     if voice_segments:
         parts.append("新语音线索: " + json.dumps(voice_segments[-2:], ensure_ascii=False))
-    parts.append("只输出紧凑 JSON（不调外部工具、严禁交互，到达目标旁请输出 tool=arrived）：")
+    parts.append("只输出紧凑 JSON（不调外部工具、严禁交互，到达 InReach(<=180px) 目标旁请输出 tool=arrived）：")
     return "\n".join(parts)
 
 
@@ -495,11 +542,12 @@ class MotorState:
 
 
 def stance_parameters(plan: dict[str, Any]) -> dict[str, Any]:
-    """Derive concrete motor combat parameters from slow brain's combatTactic.stance."""
+    """Derive concrete motor combat parameters from slow brain's combatTactic + D107 combatPlan."""
     tactic = plan.get("combatTactic") or {}
-    stance = normalize_stance(tactic.get("stance"))
+    cplan = plan.get("combatPlan") if isinstance(plan.get("combatPlan"), dict) else {}
+    stance = normalize_stance(cplan.get("stance") or tactic.get("stance"))
     if stance == "dodge_first":
-        return {
+        p: dict[str, Any] = {
             "stance": stance,
             "keep_dist": max(270.0, float(tactic.get("keepDistance") or 290.0)),
             "attack_enter": 440.0,
@@ -514,8 +562,8 @@ def stance_parameters(plan: dict[str, Any]) -> dict[str, Any]:
             "special_cooldown": 0.65,
             "prefer_special": 1.0,
         }
-    if stance == "high_dps":
-        return {
+    elif stance == "high_dps":
+        p = {
             "stance": stance,
             "keep_dist": min(200.0, float(tactic.get("keepDistance") or 185.0)),
             "attack_enter": 340.0,
@@ -530,21 +578,34 @@ def stance_parameters(plan: dict[str, Any]) -> dict[str, Any]:
             "special_cooldown": 0.85,
             "prefer_special": 0.0,
         }
-    return {
-        "stance": "balanced",
-        "keep_dist": max(225.0, float(tactic.get("keepDistance") or 240.0)),
-        "attack_enter": 400.0,
-        "melee_range": 245.0,
-        "dodge_proj_dist": 240.0,
-        "dodge_enemy_dist": 165.0,
-        "dash_cooldown": 0.58,
-        "press_sec": 0.16,
-        "release_sec": 0.18,
-        "retreat_hp": max(0.35, float(tactic.get("retreatHpPct") or 0.35)),
-        "cast_cooldown": 3.2,
-        "special_cooldown": 0.78,
-        "prefer_special": 0.5,
-    }
+    else:
+        p = {
+            "stance": "balanced",
+            "keep_dist": max(225.0, float(tactic.get("keepDistance") or 240.0)),
+            "attack_enter": 400.0,
+            "melee_range": 245.0,
+            "dodge_proj_dist": 240.0,
+            "dodge_enemy_dist": 165.0,
+            "dash_cooldown": 0.58,
+            "press_sec": 0.16,
+            "release_sec": 0.18,
+            "retreat_hp": max(0.35, float(tactic.get("retreatHpPct") or 0.35)),
+            "cast_cooldown": 3.2,
+            "special_cooldown": 0.78,
+            "prefer_special": 0.5,
+        }
+    # Apply D107 SlowBrain combatPlan overrides (preferredRangePx & primarySkill) generically
+    if isinstance(cplan.get("preferredRangePx"), (int, float)):
+        pref_r = max(110.0, min(520.0, float(cplan["preferredRangePx"])))
+        p["keep_dist"] = pref_r
+        p["attack_enter"] = max(p["attack_enter"], pref_r + 80.0)
+    primary_skill = str(cplan.get("primarySkill") or "").strip().lower()
+    p["primary_skill"] = primary_skill
+    if primary_skill == "special":
+        p["prefer_special"] = 0.95
+    elif primary_skill in ("attack", "primary"):
+        p["prefer_special"] = 0.10
+    return p
 
 
 def select_hub_target_door(room_name: str | None, doors: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -603,13 +664,44 @@ def _fast_intent_to_nav_override(fast_intent: dict[str, Any], now: float) -> dic
     return None
 
 
+def _is_target_in_reach(
+    view: dict[str, Any] | None,
+    kind: str,
+    target_id: Any = None,
+    target_dist: float | None = None,
+) -> bool:
+    """D107: SlowBrain `interact` is strictly restricted to interactables in `inReach` (<=180px)."""
+    if target_dist is not None and float(target_dist) > IN_REACH_DIST:
+        return False
+    if not isinstance(view, dict):
+        return target_dist is None or float(target_dist) <= IN_REACH_DIST
+    inter = view.get("interactables")
+    if not isinstance(inter, dict):
+        return target_dist is None or float(target_dist) <= IN_REACH_DIST
+    in_reach = inter.get("inReach") or []
+    for item in in_reach:
+        if not isinstance(item, dict):
+            continue
+        ik = str(item.get("kind") or "").strip().lower()
+        if target_id is not None and (str(item.get("id")) == str(target_id) or str(item.get("key")) == str(target_id)):
+            return True
+        if kind and ik == kind:
+            return True
+    return False
+
+
 def _slow_interact_authorized(
     plan: dict[str, Any],
     room_name: str,
     kind: str,
     target_id: Any = None,
+    *,
+    view: dict[str, Any] | None = None,
+    target_dist: float | None = None,
 ) -> bool:
-    """Check whether Slow Brain's `interact` (or matching `directFast`) authorized interacting in this room."""
+    """Check whether Slow Brain's `interact` authorized interacting with an `inReach` (<=180px) target in this room."""
+    if not _is_target_in_reach(view, kind, target_id=target_id, target_dist=target_dist):
+        return False
     inter = plan.get("interact")
     if isinstance(inter, dict):
         inter_room = inter.get("room")
@@ -624,6 +716,22 @@ def _slow_interact_authorized(
         if not ikind and iid is None:
             return True
     return False
+
+
+def _resolve_hub_explore_vec(room_name: str, plan: dict[str, Any]) -> tuple[float, float, str]:
+    """D107: Explore direction when target hub door is outside current viewport (SlowBrain lore -> cardinal vector)."""
+    df = plan.get("directFast") if isinstance(plan.get("directFast"), dict) else {}
+    if df.get("room") in (None, room_name):
+        raw_dir = str(df.get("exploreDirection") or df.get("direction") or "").strip().lower()
+        if raw_dir in DIRECTION_HEADING_DEG:
+            rad = math.radians(DIRECTION_HEADING_DEG[raw_dir])
+            return math.cos(rad), math.sin(rad), raw_dir
+    # Hades II Crossroads lore default cardinal direction when SlowBrain hasn't issued one yet:
+    # Hub_Main spawn pool -> southeast (SE) along main stone path past Cauldron to Hub_PreRun;
+    # Hub_PreRun entrance -> southwest (SW) past weapon circle to Underworld departure stairs.
+    default_dir = "se" if room_name == "Hub_Main" else "sw"
+    rad = math.radians(DIRECTION_HEADING_DEG[default_dir])
+    return math.cos(rad), math.sin(rad), default_dir
 
 
 def compute_motor_step(
@@ -647,6 +755,7 @@ def compute_motor_step(
     room = view.get("room") or {}
     room_key = f"{room.get('name') or room.get('localHub') or ''}:{room.get('inst') or 0}"
     ms.avoider.sync_room(room_key)
+    ms.avoider.ingest_radar(hero.get("x"), hero.get("y"), view.get("nearbyClearance"), now)
     fast_nav_override = _fast_intent_to_nav_override(fast_intent, now)
 
     if modals.get("roomIntroActive"):
@@ -705,15 +814,53 @@ def compute_motor_step(
 
         door = select_hub_target_door(rname, view.get("doors") or [])
         if door is None:
-            ms.avoider.reset_window()
-            ms.avoider.observe_pose(hero.get("x"), hero.get("y"), now, actively_navigating=False)
-            return {"type": "wait", "reason": "hub_waiting_door"}
+            # D107: Door is not yet inside camera viewport — explore along SlowBrain/lore cardinal direction
+            # guided in real time by 8-direction nearbyClearance obstacle radar until door enters viewport!
+            hx_hub, hy_hub = hero.get("x"), hero.get("y")
+            ex, ey, exp_dir = _resolve_hub_explore_vec(rname, plan)
+            if abs(hub_lane_bias) > 1e-4 and fast_nav_override is None:
+                bias = max(-0.32, min(0.32, float(hub_lane_bias)))
+                px, py = -ey, ex
+                ex, ey = normalize_vec(ex + px * bias, ey + py * bias)
+            ms.avoider.observe_pose(
+                hx_hub, hy_hub, now,
+                target_key=f"hub_explore:{rname}:{exp_dir}",
+                target_dist=None,
+                actively_navigating=True,
+            )
+            sx, sy, escaping, escape_started = ms.avoider.steer(
+                hx_hub, hy_hub, ex, ey, now,
+                nav_override=fast_nav_override,
+                allow_escape=True,
+            )
+            btn = 0
+            if escaping and escape_started and now - ms.last_dash_at >= 0.75:
+                cand_btn = ms.avoider.filter_dash(hx_hub, hy_hub, sx, sy, BUTTON_BITS["dash"], now)
+                if cand_btn & BUTTON_BITS["dash"]:
+                    ms.last_dash_at = now
+                    btn = cand_btn
+            return {
+                "type": "pad",
+                "moveX": sx,
+                "moveY": sy,
+                "buttons": btn,
+                "seconds": 0.28,
+                "aimDeg": screen_angle_deg(sx, sy),
+                "reason": "hub_unstuck_detour" if escaping else ("hub_run_to_prerun" if rname == "Hub_Main" else "hub_run_to_escape"),
+                "_navTarget": {
+                    "key": f"hub_explore:{rname}:{exp_dir}",
+                    "label": f"{rname}:explore_{exp_dir}",
+                    "x": None,
+                    "y": None,
+                    "dist": None,
+                },
+            }
 
         udx = float(door.get("useDx") if door.get("useDx") is not None else (door.get("dx") or 0.0))
         udy = float(door.get("useDy") if door.get("useDy") is not None else (door.get("dy") or 0.0))
         udist = float(door.get("useDist") if door.get("useDist") is not None else math.hypot(udx, udy))
         interact_r = float(door.get("interactDistance") or 250.0)
-        use_thresh = min(160.0, max(115.0, interact_r * 0.62))
+        use_thresh = min(IN_REACH_DIST, min(160.0, max(115.0, interact_r * 0.62)))
 
         hx_hub, hy_hub = hero.get("x"), hero.get("y")
         door_tx = door.get("useX") if door.get("useX") is not None else door.get("x")
@@ -726,7 +873,7 @@ def compute_motor_step(
             ms.hub_unstuck_count = 0
             ms.avoider.reset_window()
             ms.avoider.observe_pose(hx_hub, hy_hub, now, actively_navigating=False)
-            slow_ok = _slow_interact_authorized(plan, rname, "door", door.get("id"))
+            slow_ok = _slow_interact_authorized(plan, rname, "door", door.get("id"), view=view, target_dist=udist)
             if require_slow_interact and not slow_ok and not allow_interact_fallback:
                 return {
                     "type": "stop",
@@ -895,7 +1042,6 @@ def compute_motor_step(
 
         rep_x, rep_y = 0.0, 0.0
         crowded_count = 0
-        any_telegraph_close = False
         for e in enemies[:8]:
             ed = float(e.get("dist") or 9999.0)
             edx = float(e.get("dx") or 0.0)
@@ -906,8 +1052,6 @@ def compute_motor_step(
                 rep_y -= (edy / ed) * w
                 if ed <= sp["dodge_enemy_dist"] + 35.0:
                     crowded_count += 1
-            if isinstance(e.get("act"), dict) and e["act"].get("weapon") and ed <= sp["dodge_enemy_dist"] + 65.0:
-                any_telegraph_close = True
 
         projs = view.get("hostileProjectiles") or []
         close_proj = projs[0] if projs and float(projs[0].get("dist", 9999)) <= sp["dodge_proj_dist"] else None
@@ -950,9 +1094,9 @@ def compute_motor_step(
         if use_dash and (now - ms.last_dash_at >= sp["dash_cooldown"]):
             if close_proj is not None:
                 threat_dash = True
-            elif stance == "dodge_first" and (nearest_dist <= sp["dodge_enemy_dist"] or any_telegraph_close or low_hp):
+            elif stance == "dodge_first" and (nearest_dist <= sp["dodge_enemy_dist"] or low_hp):
                 threat_dash = True
-            elif stance == "balanced" and (nearest_dist <= sp["dodge_enemy_dist"] or any_telegraph_close or crowded_count >= 2 or low_hp):
+            elif stance == "balanced" and (nearest_dist <= sp["dodge_enemy_dist"] or crowded_count >= 2 or low_hp):
                 threat_dash = True
             elif stance == "high_dps" and (nearest_dist <= sp["dodge_enemy_dist"] or dist > 360.0):
                 if dist > 360.0 and nearest_dist > sp["dodge_enemy_dist"]:
@@ -1008,6 +1152,22 @@ def compute_motor_step(
                 "reason": f"kite_escape_{stance}" if escaping else f"kite_{stance}",
             }
 
+        # D107: If projectile line of sight to target is blocked by a stump/pillar, sidestep along an open radar sector
+        nc_combat = view.get("nearbyClearance") if isinstance(view.get("nearbyClearance"), dict) else None
+        if isinstance(nc_combat, dict) and nc_combat.get("targetProjectileLos") is False and dist > 130.0:
+            los_dir = ms.avoider.best_open_strafe_dir(dx, dy, now, strafe_sign=ms.strafe_sign)
+            lx, ly = los_dir if los_dir is not None else (px, py)
+            lx, ly, _, _ = ms.avoider.steer(hx, hy, lx, ly, now, nav_override=fast_nav_override, allow_escape=True)
+            return {
+                "type": "pad",
+                "moveX": lx,
+                "moveY": ly,
+                "buttons": 0,
+                "seconds": 0.22,
+                "aimDeg": aim_deg,
+                "reason": f"clear_los_{stance}",
+            }
+
         if dist > sp["attack_enter"]:
             ax, ay = normalize_vec(nx * 0.8 + px * 0.45 + rep_x * 0.5, ny * 0.8 + py * 0.45 + rep_y * 0.5)
             ms.avoider.observe_pose(
@@ -1041,11 +1201,17 @@ def compute_motor_step(
 
         if now >= ms.next_press and now >= ms.press_until:
             fast_atk = str(fast_intent.get("attackKind") or "").lower()
-            if use_special and (
-                dist > sp["melee_range"]
+            plan_skill = str(sp.get("primary_skill") or "").lower()
+            if plan_skill == "cast" and use_cast and (now - ms.last_cast_at >= sp["cast_cooldown"]) and dist <= 280.0:
+                chosen_btn = BUTTON_BITS["cast"]
+                ms.last_cast_at = now
+                ms.swing_count += 1
+            elif use_special and (
+                plan_skill == "special"
+                or dist > sp["melee_range"]
                 or sp["prefer_special"] >= 0.8
                 or (fast_atk == "special" and now - ms.last_special_at >= sp["special_cooldown"])
-                or (now - ms.last_special_at >= sp["special_cooldown"] and ms.swing_count % 2 == 1)
+                or (plan_skill not in ("attack", "primary") and now - ms.last_special_at >= sp["special_cooldown"] and ms.swing_count % 2 == 1)
             ):
                 chosen_btn = BUTTON_BITS["special"]
                 ms.last_special_at = now
@@ -1093,7 +1259,7 @@ def compute_motor_step(
             ms.avoider.reset_window()
             ms.avoider.observe_pose(hero.get("x"), hero.get("y"), now, actively_navigating=False)
             rname_cur = str(room.get("name") or "")
-            slow_ok = _slow_interact_authorized(plan, rname_cur, "reward", rew.get("key") or rew.get("id"))
+            slow_ok = _slow_interact_authorized(plan, rname_cur, "reward", rew.get("key") or rew.get("id"), view=view, target_dist=rdist)
             if require_slow_interact and not slow_ok and not allow_interact_fallback:
                 return {
                     "type": "stop",
@@ -1206,6 +1372,62 @@ def compute_motor_step(
     unlocked_doors = [d for d in (view.get("doors") or []) if d.get("interactable")]
     if isinstance(door_dec, dict) and door_dec.get("doorId") and unlocked_doors and fast_intent.get("intent") == "vote_door":
         return {"type": "door_vote", "op": "start", "doorId": int(door_dec["doorId"])}
+
+    # D107: Execute FastBrain `steer_dir`/`navigate_to` or SlowBrain `directFast.exploreDirection` in non-hub rooms
+    # when enemies/rewards are not yet inside viewport (guided smoothly by 8-direction nearbyClearance radar).
+    if not room.get("hubLocal") and not hero.get("blocked") and not modals.get("boon"):
+        hx_e, hy_e = hero.get("x"), hero.get("y")
+        df_e = plan.get("directFast") if isinstance(plan.get("directFast"), dict) else {}
+        cur_rn_e = room.get("name")
+        exp_dir_s = (
+            str(df_e.get("exploreDirection") or df_e.get("direction") or "").strip().lower()
+            if df_e.get("room") in (None, cur_rn_e)
+            else ""
+        )
+        ov_vec = ms.avoider.resolve_nav_override(fast_nav_override, hx_e, hy_e, now)
+        des_ex, des_ey = 0.0, 0.0
+        if ov_vec is not None:
+            des_ex, des_ey = ov_vec[0], ov_vec[1]
+        elif exp_dir_s in DIRECTION_HEADING_DEG:
+            rad_e = math.radians(DIRECTION_HEADING_DEG[exp_dir_s])
+            des_ex, des_ey = math.cos(rad_e), math.sin(rad_e)
+        if abs(des_ex) > 1e-4 or abs(des_ey) > 1e-4:
+            ms.avoider.observe_pose(hx_e, hy_e, now, target_key="dungeon:explore", actively_navigating=True)
+            sx, sy, escaping, _ = ms.avoider.steer(
+                hx_e, hy_e, des_ex, des_ey, now,
+                nav_override=fast_nav_override,
+                allow_escape=True,
+            )
+            return {
+                "type": "pad",
+                "moveX": sx,
+                "moveY": sy,
+                "buttons": 0,
+                "seconds": 0.26,
+                "aimDeg": screen_angle_deg(sx, sy),
+                "reason": "explore_room_detour" if escaping else "explore_room",
+            }
+        # In active coop combat with no enemies yet inside own viewport, regroup smoothly toward ally
+        ally_e = view.get("ally")
+        if (
+            room.get("inCombat")
+            and isinstance(ally_e, dict)
+            and ally_e.get("alive") is not False
+            and float(ally_e.get("dist") or 0.0) > 260.0
+        ):
+            adx, ady = normalize_vec(float(ally_e.get("dx") or 0.0), float(ally_e.get("dy") or 0.0))
+            if abs(adx) > 1e-4 or abs(ady) > 1e-4:
+                ms.avoider.observe_pose(hx_e, hy_e, now, target_key="dungeon:ally_regroup", actively_navigating=True)
+                sx, sy, escaping, _ = ms.avoider.steer(hx_e, hy_e, adx, ady, now, allow_escape=True)
+                return {
+                    "type": "pad",
+                    "moveX": sx,
+                    "moveY": sy,
+                    "buttons": 0,
+                    "seconds": 0.26,
+                    "aimDeg": screen_angle_deg(sx, sy),
+                    "reason": "combat_regroup_ally_detour" if escaping else "combat_regroup_ally",
+                }
 
     return {"type": "stop", "reason": "idle"}
 
@@ -1650,6 +1872,16 @@ class DualBrainRunner:
             return "dialogue_open"
         if kind == "hero_down":
             return "hero_down"
+        if kind == "last_stand_used":
+            return "last_stand_used"
+        if kind == "ally_down":
+            return "ally_down"
+        if kind == "ally_revived":
+            return "ally_revived"
+        if kind == "low_hp":
+            return "low_hp"
+        if kind == "hp_drop":
+            return "hp_drop"
         if kind == "reward_ready":
             return "reward_ready"
         if kind == "room_clear":
@@ -1881,6 +2113,11 @@ class DualBrainRunner:
                 if tool_name in ("interact", "use", "choose_boon", "buy_shop", "buy_item", "vote_door"):
                     tool_name = "arrived"
                     fdata["tool"] = "arrived"
+                elif tool_name == "inspect_self":
+                    try:
+                        self._last_self_inspect = self.client.inspect_self()
+                    except Exception:
+                        pass
                 dur = min(5.0, max(1.0, float(fdata.get("durationSec") or 2.5)))
                 fdata["_expiresAt"] = time.monotonic() + dur
                 with self._view_lock:
@@ -1981,6 +2218,8 @@ class DualBrainRunner:
                     last_room_name = room_name
                     arrived_since.clear()
                     arrived_triggered.clear()
+                    with self._view_lock:
+                        self._fast_intent = {}
                 is_hub_local = bool(room_info.get("hubLocal"))
                 hp_pct = hero.get("hpPct")
 

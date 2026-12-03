@@ -1063,7 +1063,6 @@ do
                 armor = bar and bar.arm or 0, maxArmor = bar and bar.marm or 0,
                 shields = bar and bar.sh or 0, invulnerable = bar and bar.inv == true or false,
                 alive = alive,
-                act = type(e.act) == "table" and { weapon = e.act.w, phase = e.act.ph, t0 = e.act.t0 } or nil,
               }
             else
               npcs[#npcs + 1] = {
@@ -1240,6 +1239,7 @@ do
       end
       local hp = localHero and isFinite(localHero.Health) and localHero.Health or 100
       local mhp = localHero and isFinite(localHero.MaxHealth) and localHero.MaxHealth or 100
+      local lastStands = localHero and type(localHero.LastStands) == "table" and #localHero.LastStands or 0
       heroObj = {
         seat = seat,
         key = "local_hero",
@@ -1248,6 +1248,7 @@ do
         hp = hp, maxHp = mhp,
         mana = localHero and isFinite(localHero.Mana) and localHero.Mana or 0,
         maxMana = localHero and isFinite(localHero.MaxMana) and localHero.MaxMana or 0,
+        lastStands = lastStands,
         weapon = weapon,
         traits = arr(traits),
         alive = true,
@@ -1258,6 +1259,7 @@ do
     elseif heroEnt or hud then
       local hp = hud and hud.hp or (heroEnt and heroEnt.hp) or nil
       local mhp = hud and hud.mhp or (heroEnt and heroEnt.mhp) or nil
+      local lastStands = (hud and isFinite(hud.ls) and hud.ls) or (hud and isFinite(hud.dd) and hud.dd) or nil
       heroObj = {
         seat = seat,
         key = heroKey,
@@ -1269,6 +1271,7 @@ do
         facing = heroEnt and heroEnt.a or own.authA,
         hp = hp, maxHp = mhp,
         mana = hud and hud.mp or 0, maxMana = hud and hud.mmp or 0,
+        lastStands = lastStands,
         weapon = weapon,
         traits = arr(traits),
         alive = not (type(hp) == "number" and hp <= 0) and (not heroEnt or heroEnt.al ~= false),
@@ -1313,16 +1316,71 @@ do
     for _, r in ipairs(rewards) do
       if r.interactable and r.key then rewKeys[r.key] = r end
     end
+    local function resolveCueText(cue)
+      if type(cue) ~= "string" or cue == "" then return nil end
+      local stripped = cue:gsub("^/VO/", "")
+      return displayNameOf(stripped) or displayNameOf(cue)
+    end
+    local function resolveSpeakerName(spKey, cue)
+      if type(spKey) == "string" and spKey ~= "" then
+        return displayNameOf(spKey) or spKey
+      end
+      if type(cue) == "string" and cue ~= "" then
+        local pref = cue:gsub("^/VO/", ""):match("^([A-Za-z]+)_")
+        if pref then
+          return displayNameOf("NPC_" .. pref .. "_01") or displayNameOf("Char_" .. pref) or displayNameOf(pref) or pref
+        end
+      end
+      return nil
+    end
+
     local dlgKey = nil
     local dlgSpeaker = nil
+    local dlgSpeakerName = nil
     local dlgLine = nil
-    if dlgModal then
-      if dlgModal.shared and type(dlgModal.data) == "table" then
-        dlgSpeaker = dlgModal.data.sp
-        dlgLine = dlgModal.data.n
-        dlgKey = tostring(dlgModal.data.id or "") .. ":" .. tostring(dlgModal.data.n or "") .. ":" .. tostring(dlgModal.data.key or dlgModal.data.raw or "")
+    local dlgText = nil
+    local dlgChoices = nil
+    local localPlayingDlg = (type(g) == "table" and g.PlayingTextLines == true)
+    if dlgModal or localPlayingDlg then
+      if dlgModal and dlgModal.shared and type(dlgModal.data) == "table" then
+        local d = dlgModal.data
+        dlgSpeaker = d.sp
+        dlgSpeakerName = resolveSpeakerName(d.sp, d.key)
+        dlgLine = d.n
+        dlgText = (type(d.key) == "string" and resolveCueText(d.key)) or (type(d.raw) == "string" and d.raw ~= "" and d.raw) or nil
+        if type(d.ch) == "table" and #d.ch > 0 then
+          dlgChoices = {}
+          for ci, ckey in ipairs(d.ch) do
+            dlgChoices[#dlgChoices + 1] = {
+              index = ci,
+              text = (type(ckey) == "string" and (displayNameOf(ckey) or ckey)) or tostring(ckey),
+            }
+          end
+        end
+        dlgKey = tostring(d.id or "") .. ":" .. tostring(d.n or "") .. ":" .. tostring(d.key or d.raw or "")
       else
-        dlgKey = "local_active"
+        local tl = (type(view.talkLocal) == "table" and type(view.talkLocal.active) == "table" and view.talkLocal.active) or nil
+        local curLine = (type(g) == "table" and type(g.CurrentRun) == "table" and type(g.CurrentRun.CurrentTextLine) == "table" and g.CurrentRun.CurrentTextLine)
+          or (type(g) == "table" and type(g.MapState) == "table" and type(g.MapState.CurrentTextLine) == "table" and g.MapState.CurrentTextLine)
+          or nil
+        dlgSpeaker = (curLine and (curLine.Speaker or curLine.SpeakerNameplateId)) or (tl and tl.npc) or nil
+        local curCue = (curLine and curLine.Cue) or nil
+        dlgSpeakerName = resolveSpeakerName(dlgSpeaker, curCue)
+        dlgLine = tl and tl.played or nil
+        dlgText = (curCue and resolveCueText(curCue))
+          or (curLine and type(curLine.Text) == "string" and (displayNameOf(curLine.Text) or curLine.Text))
+          or nil
+        if curLine and type(curLine.Choices) == "table" and #curLine.Choices > 0 then
+          dlgChoices = {}
+          for ci, ch in ipairs(curLine.Choices) do
+            local ck = type(ch) == "table" and (ch.ChoiceText or ch.Text or ch.Name) or ch
+            dlgChoices[#dlgChoices + 1] = {
+              index = ci,
+              text = (type(ck) == "string" and (displayNameOf(ck) or ck)) or tostring(ck),
+            }
+          end
+        end
+        dlgKey = "local:" .. tostring(tl and tl.id or "") .. ":" .. tostring(curCue or dlgText or "active")
       end
     end
     local boonKey = boonModal and tostring(boonModal.opportunity or boonModal.loot or "boon") or nil
@@ -1344,7 +1402,15 @@ do
     end
     if evState.init then
       if speechCue and (speechCount ~= prev.speechCount or speechCue ~= prev.speechCue) then
-        pushEvent("speech", "语音播报 " .. tostring(speechCue), { cue = speechCue, played = speechCount })
+        local spText = resolveCueText(speechCue)
+        local spName = resolveSpeakerName(nil, speechCue)
+        local spSummary = spText and ((spName and (spName .. ": ") or "") .. spText) or ("语音播报 " .. tostring(speechCue))
+        pushEvent("speech", spSummary, {
+          cue = speechCue,
+          played = speechCount,
+          speakerName = spName,
+          text = spText,
+        })
       end
       if bannerText and bannerText ~= prev.bannerText then
         pushEvent("banner", "区域横幅 " .. tostring(bannerText), {
@@ -1353,8 +1419,15 @@ do
       end
       if dlgKey and dlgKey ~= prev.dlgKey then
         local dk = prev.dlgKey == nil and "dialogue_open" or "dialogue_line"
-        pushEvent(dk, "对话 " .. tostring(dlgSpeaker or "NPC"), {
-          speaker = dlgSpeaker, lineIndex = dlgLine, shared = dlgModal.shared == true,
+        local who = dlgSpeakerName or dlgSpeaker or "NPC"
+        local dSummary = dlgText and (tostring(who) .. ": " .. tostring(dlgText)) or ("对话 " .. tostring(who))
+        pushEvent(dk, dSummary, {
+          speaker = dlgSpeaker,
+          speakerName = dlgSpeakerName or dlgSpeaker,
+          text = dlgText,
+          choices = dlgChoices and arr(dlgChoices) or nil,
+          lineIndex = dlgLine,
+          shared = (dlgModal and dlgModal.shared == true) or false,
         })
       end
       if boonKey and boonKey ~= prev.boonKey then
@@ -1399,6 +1472,51 @@ do
       if prev.heroAlive == true and heroAlive == false then
         pushEvent("hero_down", "角色倒地", { seat = seat })
       end
+      -- D107 self & ally health / survival state events pushed into unified events[] stream
+      local curHp = heroObj and isFinite(heroObj.hp) and heroObj.hp or nil
+      local curMaxHp = heroObj and isFinite(heroObj.maxHp) and heroObj.maxHp or nil
+      local curLs = heroObj and isFinite(heroObj.lastStands) and heroObj.lastStands or nil
+      if curHp and prev.heroHp and curHp < prev.heroHp and prev.roomName == curRoomName then
+        local delta = prev.heroHp - curHp
+        if delta >= 1 then
+          pushEvent("hp_drop", ("受到伤害 血量 %d->%d (-%d)"):format(math.floor(prev.heroHp), math.floor(curHp), math.floor(delta)), {
+            prevHp = prev.heroHp, hp = curHp, maxHp = curMaxHp, delta = delta,
+          })
+        end
+      end
+      local isLowHp = (curHp and curMaxHp and curMaxHp > 0 and (curHp / curMaxHp) <= 0.40) or false
+      if isLowHp and not prev.lowHp and not isLocalHub then
+        pushEvent("low_hp", ("低血量预警 %d/%d"):format(math.floor(curHp), math.floor(curMaxHp)), {
+          hp = curHp, maxHp = curMaxHp, hpPct = math.floor((curHp / curMaxHp) * 1000) / 1000,
+        })
+      end
+      if curLs and prev.lastStands and curLs < prev.lastStands and prev.roomName == curRoomName then
+        pushEvent("last_stand_used", ("触发死里逃生 剩余=%d"):format(math.floor(curLs)), {
+          prevLastStands = prev.lastStands, lastStands = curLs,
+        })
+      end
+      local prevAllies = type(prev.allyAlive) == "table" and prev.allyAlive or {}
+      local curAllies = {}
+      for _, al in ipairs(allies) do
+        if al.seat ~= nil then
+          local aAlive = al.alive ~= false
+          curAllies[al.seat] = aAlive
+          if prevAllies[al.seat] == true and aAlive == false then
+            pushEvent("ally_down", "队友席" .. tostring(al.seat) .. "倒地", { seat = al.seat })
+          elseif prevAllies[al.seat] == false and aAlive == true then
+            pushEvent("ally_revived", "队友席" .. tostring(al.seat) .. "复活", { seat = al.seat })
+          end
+        end
+      end
+      prev.allyAlive = curAllies
+      prev.lowHp = isLowHp
+    else
+      local curAllies = {}
+      for _, al in ipairs(allies) do
+        if al.seat ~= nil then curAllies[al.seat] = (al.alive ~= false) end
+      end
+      prev.allyAlive = curAllies
+      prev.lowHp = false
     end
 
     evState.init = true
@@ -1413,6 +1531,160 @@ do
     prev.rewardKeys = rewKeys
     prev.cutsceneLock = cutsceneLock
     prev.heroAlive = heroAlive
+    prev.heroHp = heroObj and isFinite(heroObj.hp) and heroObj.hp or nil
+    prev.lastStands = heroObj and isFinite(heroObj.lastStands) and heroObj.lastStands or nil
+
+    -- D107 camera viewport + 8-direction nearby obstacle radar + combat targetProjectileLos.
+    -- Exact screen viewport: uses H2T D047 P5 frame-all camera plan (cx, cy, fraction) in coop rooms
+    -- and local hero + room ZoomFraction in local Hub, matching the exact 1920x1080 rendered screen.
+    -- Strictly D040-clean: reuses 1 collisionless InvisibleTarget (Group="Scripting", H2TView=true),
+    -- automatically destroyed on room/MapLoads transition or disconnect; read-only LOS/blocked probes only.
+    local zoomFrac = 0.85
+    local camX = heroObj and isFinite(heroObj.x) and heroObj.x or nil
+    local camY = heroObj and isFinite(heroObj.y) and heroObj.y or nil
+    local camPlan = (not isLocalHub and type(view) == "table" and type(view.camera) == "table") and view.camera.plan or nil
+    if type(camPlan) == "table" and isFinite(camPlan.cx) and isFinite(camPlan.cy) then
+      camX = camPlan.cx
+      camY = camPlan.cy
+      if isFinite(camPlan.fraction) and camPlan.fraction > 0.2 then
+        zoomFrac = camPlan.fraction
+      end
+    elseif type(g) == "table" then
+      local roomZoom = (type(g.CurrentRun) == "table" and type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom.ZoomFraction)
+        or (type(g.RoomData) == "table" and curRoomName and type(g.RoomData[curRoomName]) == "table" and g.RoomData[curRoomName].ZoomFraction)
+      if isFinite(roomZoom) and roomZoom > 0.2 then
+        zoomFrac = roomZoom
+      end
+    end
+    local halfW = math.floor(960 / zoomFrac + 0.5)
+    local halfH = math.floor(540 / zoomFrac + 0.5)
+    local viewportObj = (isFinite(camX) and isFinite(camY)) and {
+      centerX = camX, centerY = camY, halfW = halfW, halfH = halfH, zoom = zoomFrac,
+    } or nil
+
+    local nearbyClearance = nil
+    local localHeroId = nil
+    if isLocalHub then
+      localHeroId = heroObj and heroObj.id or nil
+    else
+      localHeroId = (view and type(view.puppets) == "table" and view.puppets.ownHero)
+        or (type(g) == "table" and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero.ObjectId)
+        or nil
+    end
+    local curMapLoad = type(g) == "table" and type(g.SessionMapState) == "table" and g.SessionMapState.MapLoads or nil
+    local probeKey = tostring(curRoomName or "") .. ":" .. tostring(curInst or 0) .. ":" .. tostring(curMapLoad or 0)
+    local rp = play.radarProbe
+    local function destroyRadarProbe()
+      if type(rp) == "table" and type(rp.id) == "number" and rp.id > 0 and type(g) == "table" then
+        if type(g.IdExists) ~= "function" or g.IdExists({ Id = rp.id }) == true then
+          pcall(g.Destroy, { Id = rp.id })
+        end
+      end
+      play.radarProbe = nil
+      rp = nil
+    end
+
+    if play.connection ~= "joined" or not localHeroId or not heroObj or not isFinite(heroObj.x) or not isFinite(heroObj.y) then
+      destroyRadarProbe()
+    elseif type(g) == "table" and type(g.SpawnObstacle) == "function" and type(g.Teleport) == "function" then
+      if type(rp) == "table" and rp.key ~= probeKey then
+        destroyRadarProbe()
+      end
+      local probeId = type(rp) == "table" and rp.id or nil
+      local exists = type(probeId) == "number" and probeId > 0 and (type(g.IdExists) ~= "function" or g.IdExists({ Id = probeId }) == true)
+      if not exists then
+        local okSp, newId = pcall(g.SpawnObstacle, {
+          Name = "InvisibleTarget",
+          Group = "Scripting",
+          LocationX = heroObj.x,
+          LocationY = heroObj.y,
+          H2TView = true,
+        })
+        if okSp and type(newId) == "number" and newId > 0 then
+          probeId = newId
+          play.radarProbe = { id = probeId, key = probeKey }
+          rp = play.radarProbe
+        else
+          probeId = nil
+        end
+      end
+      if type(probeId) == "number" and probeId > 0 then
+        local diag = 0.70710678
+        local dirs = {
+          { "N",  0,    -1    },
+          { "NE", diag, -diag },
+          { "E",  1,     0    },
+          { "SE", diag,  diag },
+          { "S",  0,     1    },
+          { "SW", -diag, diag },
+          { "W",  -1,    0    },
+          { "NW", -diag, -diag },
+        }
+        local blockedDirs, openDirs, freeDistPx = {}, {}, {}
+        local hxR, hyR = heroObj.x, heroObj.y
+        local hasLosFn = type(g.HasLineOfSight) == "function"
+        local isBlkFn = type(g.IsLocationBlocked) == "function"
+        local function isPointBlocked(px, py)
+          local okTp = pcall(g.Teleport, { Id = probeId, OffsetX = px, OffsetY = py })
+          if not okTp then return false end
+          if isBlkFn then
+            local okB, blk = pcall(g.IsLocationBlocked, { Id = probeId, CheckUnits = false })
+            if okB and blk == true then return true end
+          end
+          if hasLosFn then
+            local okL, los = pcall(g.HasLineOfSight, { Id = localHeroId, DestinationId = probeId, StopsUnits = true })
+            if okL and los == false then return true end
+          end
+          return false
+        end
+        for _, spec in ipairs(dirs) do
+          local dname, ux, uy = spec[1], spec[2], spec[3]
+          if isPointBlocked(hxR + ux * 100, hyR + uy * 100) then
+            freeDistPx[dname] = 0
+            blockedDirs[#blockedDirs + 1] = dname
+          elseif isPointBlocked(hxR + ux * 220, hyR + uy * 220) then
+            freeDistPx[dname] = 100
+            blockedDirs[#blockedDirs + 1] = dname
+          else
+            freeDistPx[dname] = 220
+            openDirs[#openDirs + 1] = dname
+          end
+        end
+        -- Combat target projectile LOS (nearest alive enemy inside viewport)
+        local targetProjLos = nil
+        local targetKey = nil
+        if hasLosFn and #enemies > 0 then
+          local bestE, bestD2 = nil, 1e18
+          for _, en in ipairs(enemies) do
+            if en.alive and isFinite(en.x) and isFinite(en.y) then
+              local inVp = (not isFinite(camX)) or (math.abs(en.x - camX) <= halfW and math.abs(en.y - camY) <= halfH)
+              if inVp then
+                local d2 = (en.x - hxR) ^ 2 + (en.y - hyR) ^ 2
+                if d2 < bestD2 then bestD2, bestE = d2, en end
+              end
+            end
+          end
+          if bestE then
+            targetKey = bestE.key
+            local okTp = pcall(g.Teleport, { Id = probeId, OffsetX = bestE.x, OffsetY = bestE.y })
+            if okTp then
+              local okP, pLos = pcall(g.HasLineOfSight, { Id = localHeroId, DestinationId = probeId, StopsProjectiles = true })
+              if okP and type(pLos) == "boolean" then
+                targetProjLos = pLos
+              end
+            end
+          end
+        end
+        pcall(g.Teleport, { Id = probeId, OffsetX = hxR, OffsetY = hyR })
+        nearbyClearance = {
+          blocked = arr(blockedDirs),
+          open = arr(openDirs),
+          freeDistPx = freeDistPx,
+          targetProjectileLos = targetProjLos,
+          targetKey = targetKey,
+        }
+      end
+    end
 
     return {
       schema = 1,
@@ -1432,7 +1704,9 @@ do
         sync = room and room.sync or nil,
         timeScale = room and room.tm or 1,
       } or nil,
+      viewport = viewportObj,
       hero = heroObj,
+      nearbyClearance = nearbyClearance,
       wallet = next(wallet) ~= nil and wallet or { _jsonEmptyObject = true },
       allies = arr(allies),
       enemies = arr(enemies),

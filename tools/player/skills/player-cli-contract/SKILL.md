@@ -10,12 +10,14 @@ applies_to: [fast, slow]
 - 你的所有认知 **100% 来自本访客席位的只读视角**（`player-observe.json` 的相对位置/敌人/NPC/掉落物/门/弹窗/客观效率遥测 `η_move`、`η_dmg` + 必要时的本席窗口截图或 `t-3s vs now` 双帧对比图），绝不可假设或请求任何权威作弊能力（严禁 `god`、`kill-all`、`teleport`、`reward-take`、`state-set`）。
 - 你的所有输出均为**单个严格紧凑 JSON 对象**，严禁调用任何 CLI、文件或 shell 工具。
 
-## 2. D105 快慢双脑严格工具边界（硬性划分）
+## 2. D105/D107 快慢双脑严格工具边界与视口/雷达感知契约
+- **通用只读自检工具 `inspect_self`（双脑均可用，对应玩家 CLI `inspect-self`）**：
+  - 返回本席只读自身状态：当前血量/魔力/死里逃生（`lastStands`）、装备武器与形态、已获取祝福/锤子/信物/月相列表（`traits` 及稀有度与等级）、钱包资源（`wallet`）、房间与 8 方向 `nearbyClearance` 障碍雷达状态；在需要分析手上武器、构筑特性或受击/生存状态时随时调用，零任何修改副作用。
 - **快脑（`gemini-4-hydrogen-low`，全程常驻十字路/备战区/地牢）— 纯移动/避障/攻击/闪避，零交互副作用**：
-  - 仅可使用：`navigate_to`（导航至慢脑指定的目标 ID 或坐标）、`steer_dir`（按角度/方向持续绕行脱困，经通用 Navigator 避障且禁朝阻塞扇区 Dash）、`combat_engage` / `attack`、`dash`、`arrived`（抵达目标旁后原地回报到达）。
+  - 仅可使用：`navigate_to`、`steer_dir`（结合 `nearbyClearance` 8 方向雷达沿 `open` 方向平滑绕行，**彻底禁止朝 `blocked` 方向 Dash**）、`combat_engage` / `attack`、`dash`、`arrived`（抵达 `InReach(<=180px)` 目标旁后原地回报到达）、`inspect_self`（只读自检）。
+  - **非战极简感知 / 战斗视口感知**：非战斗时仅消费自身状态 + 8 方向 `nearbyClearance` 雷达 + 近身可交互物与慢脑目标；战斗中严格遵照慢脑 `combatPlan`（`preferredRangePx` / `primarySkill` / `targetPriority`），消费视口内可见怪物信息（位置/距离/血条/护甲/`targetProjectileLos`，**绝不含怪物内部攻击手段/技能表/AI 状态/冷却**），若 `targetProjectileLos=false` 则沿 `open` 方向侧移绕开树桩/柱子恢复射界。
   - **严禁快脑按交互键（`Use`）或触发任何祝福/购买/进门/对话事务**，杜绝误进门、误买、乱交互。
-  - 快脑自主消费客观效率遥测（`netDisplacementPx`、`η_move`、`η_dmg`、阻塞方向）与左右拼合的 `t-3s vs now` 双帧对比图，实时发现卡死角、顶树桩、打空气并调用 `steer_dir` / `navigate_to` 绕行脱困。
-- **慢脑（`gemini-4-neon-high`）— 长线战略 + 指挥快脑 + 全部交互与事务 API（不操心避障/卡死）**：
-  - 指挥快脑：`directFast`（下达高层目标 `go_to_door` / `go_to_reward` / `go_to_npc` / `go_to_shop` / `combat` / `hold` 与 `stance`，不直接推摇杆）。
-  - 交互与事务 API：`interact`（亲自触发门/NPC/奖励/釜交互）、`boonDecision`（祝福/锤子/石榴三选一）、`shopDecision`（商店/釜购买）、`dialogueDecision`（剧情对话选项）、`doorDecision`、`combatTactic` 与头顶中文 `thought` 气泡。
+- **慢脑（动态 `gemini-4-neon-low`/`medium`/`high`）— 长线战略 + 战斗分析 + 指挥快脑 + 全部交互与事务 API（不操心避障/卡死）**：
+  - 指挥快脑：`directFast`（`go_to_door` / `go_to_reward` / `go_to_npc` / `go_to_shop` / `explore` + `exploreDirection` / `combat` / `hold`）与战斗战术卡 `combatPlan`（`stance` / `preferredRangePx` / `primarySkill` / `targetPriority` / `tacticalNote`，结合手上武器+已拿祝福+视野内可见怪特点动态分析；收到 `hp_drop`/`low_hp`/`last_stand_used`/`ally_down` 等事件流推送时立即调整）。
+  - 交互与事务 API：`interact`（**仅允许作用于 `InReach(<=180px)` 内对象**，亲自触发门/NPC/奖励/釜交互）、`boonDecision`、`shopDecision`、`dialogueDecision`、`doorDecision`、`inspectSelf` 与头顶中文 `thought` 气泡。
 - 队友高分贝语音片段通过 `voice_index.jsonl` 经独立游标送达双脑，优先响应队友战术呼喊。

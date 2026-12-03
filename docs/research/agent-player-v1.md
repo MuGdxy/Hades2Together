@@ -164,6 +164,29 @@ V1 玩家 Agent 系统严格遵循 **纯玩家视角** 与 **D040 访客零持�
   - **双猫娘并肩实打清房（10 帧逐帧目视验片通过）**：双席于 `+80–81 s` 同步开战至 `+90.5 s` 满血无伤零作弊（`god=OFF`）清房，双方均明确触发 `combat_engage = 2`（席 1 `pad=358`，席 2 `pad=624, cmp=13`）；`t=86 s`（封面帧）可见席 1 法阵冰爆飘字 `50/26/20` 与席 2 冰霜特技斜向射线同帧命中，`t=88 s` 双重叠法阵，`t=90 s` 双线同射且墨渊实时吐槽「`(墨渊-均衡) 你普攻我特技双冰冻结，这下稳啦喵~`」，`t=92 s` 墨渊冰霜特技收掉最后一怪；全程零 `*` 缺字、`puppets=23, foreign=0, vg+0`，真实 `C:\Users\81946\Saved Games\Hades II`（13 个文件）前后比对 `equal = true`。
   - **实测 TPS（`tpsSummary`）**：快脑 `gemini-4-hydrogen-low` 共 `11,852 tokens / 78.92 tok/s`（席 1 `76.41 tok/s`，席 2 `81.39 tok/s`）；慢脑 `gemini-4-neon-low` 共 `9,034 tokens / 69.86 tok/s`（席 1 `64.68 tok/s`，席 2 `75.75 tok/s`），总计 `20,886 output tokens`。
 
+#### 4.6.2 Run 9（D107 8 方向近身障碍雷达、精确视口分层感知、`combatPlan`、`inspect_self` 与统一事件流终验）
+- **实装目标**：针对 Run 8 审片中「墨渊在十字路蓝月灯柱+枯树 V 型凹槽卡滞 25 s（总 `48.6 s`）」的唯一明显瑕疵，落地 D107 纯玩家近身障碍雷达与视口边界感知、慢脑主动武器/祝福分析（`combatPlan`）、只读自查工具（`inspect_self`）及自/队友血量与本地化台词事件流。
+- **核心架构落地**：
+  1. **8 方向近身障碍雷达 + 战斗弹道 LOS + 精确 D047 全员取景视口（`tools/dual/guest-probe.lua`、`tools/player/navigator.py`）**：
+     - 客机每房仅复用 1 个 `InvisibleTarget`（`Group = "Scripting"`, `H2TView = true`，切房/断连通过 `destroyRadarProbe()` 自动销毁，严格零 D040 `foreign` / `vgErrors` 污染），调用原版只读 `IsLocationBlocked({ CheckUnits = false })` + `HasLineOfSight({ StopsUnits = true })` 扫描 8 方向（`N/NE/E/SE/S/SW/W/NW`）两圈（`100 px / 220 px`），实时输出 `nearbyClearance: { blocked, open, freeDistPx, targetProjectileLos, targetKey }`；战斗态对视口内最近活敌额外做 `StopsProjectiles = true` 射界检测，且**严格不导出任何怪物内部动作/技能/AI/冷却字段**（彻底移除 `act` 并在 `cli.py` 以 `FORBIDDEN_ENEMY_KEYS` 兜底剥离）。
+     - 联机房精确读取 H2T D047 P5 全员取景相机 `view.camera.plan`（`cx, cy, fraction` -> `halfW = 960/fraction, halfH = 540/fraction`），本地 Hub 使用英雄位置与 `RoomData.ZoomFraction`，1:1 贴合玩家实际可见屏幕；`LocalNavigator.ingest_radar()` 将雷达阻塞方向实时写入占用栅格与 `filter_dash()`（严禁向雷达阻塞方向 Dash），射界受阻时触发顺畅侧移（`clear_los_*`）。
+  2. **视口过滤 + 距离分层交互与跨房作用域隔离（`tools/player/cli.py`、`tools/player/run_dual_brain.py`）**：
+     - 仅向快慢脑暴露当前视口内物体并按距离分层为 `inReach (<=180px)` / `near (180–550px)` / `visible (>550px)`；慢脑 `interact` 严格限制仅允许对 `inReach` 目标触发。
+     - 目标位于视口外时，慢脑基于 `hades2-world-lore/SKILL.md` 空间方位常识通过 `directFast.exploreDirection`（绑定 `room` 作用域、切房自动清空 `_fast_intent` 防跨房方向残留）指挥快脑/运动层结合 8 方向雷达探索；地牢内同步支持非 Hub `explore_room` 与战斗中无可见敌时的队友靠拢（`combat_regroup_ally`）。
+     - 非战快脑改为极简近身感知（`format_fast_observe_text`：自身状态 + 8 方向雷达 + `inReach`/`near` + 慢脑目标），战斗快脑叠加视口可见敌与 `targetProjectileLos`。
+  3. **Skill 优先的慢脑主动战术规划 `combatPlan` + 只读 `inspect_self` + 扩展统一事件流**：
+     - 在 `combat-tempo/SKILL.md`、`player-cli-contract/SKILL.md` 与 `hades2-world-lore/SKILL.md` 写入慢脑结合武器+已获 `Traits`+敌情输出结构化 `combatPlan`（`stance`/`preferredRangePx`/`primarySkill`/`targetPriority`/`tacticalNote`）的规范，运动层完全通用执行（零武器/敌人名硬编码）。
+     - 新增纯只读自查工具 `inspect_self`（`cli.inspect_self`、`PlayerSeatClient.inspect_self()`、`inspect-self` 子命令、快脑 `tool="inspect_self"`、慢脑 `inspectSelf`）。
+     - `guest-probe.lua` 统一 `events[]` 新增 `hp_drop`、`low_hp`、`last_stand_used`、`ally_down`、`ally_revived`，并为 `dialogue_open` / `dialogue_line` / `speech` 附带 `GetDisplayName` 本地化 `speakerName`、`text` 与 `choices: [{index, text}]`（无需轮询）。
+- **离线全量单测**：`tests/test_agent_player.py` 扩充至 **26/26 PASS**（job `EsI-sxUoprbf`，15.2 s，覆盖 8 方向雷达写入/禁撞墙 Dash/射界受阻侧移、视口过滤与 `inReach` 门禁、零敌方内部字段泄露、极简快脑观测、`combatPlan` 驱动射程与普攻/特技切换、`inspect_self`、血量/倒地事件 Steer、地牢 `explore_room` 及 `guest-probe.lua` 无 BOM 与 D040 探针断言）。
+- **实机验证成果（Run 9b `pNGKW3yIcDTr` + 终版 Run 9f `_bb2ZGPM97FQ`）**：
+  - **十字路 8 方向雷达避障实测提速 30.7 s**：Run 9b（`104.4 s`，PASS）中席 2 墨渊从 Run 8 的 `48.6 s` 降至 **`17.9 s`**（快脑实机连续按雷达输出 `SE受阻->S->SE->E`，席 1 `14.3 s`，双席零蓝月灯柱/枯树 V 槽卡死），同时通过 `t72/t76/t84` 逐帧抽检定位并修复了联机房全员取景相机视口同步（`view.camera.plan`）与跨房 `directFast` 作用域隔离。
+  - **终版旗舰录屏 Run 9f（job `_bb2ZGPM97FQ`，exit 0，全片 `138.9 s`，主流程 `131.88 s`）**：
+    - **已发布主展示视频（`--key agentplayer/showcase`）**：**`videos/agentplayer-20261203-224904-848972.mp4`**（`138.9 s`，`46.8 MB`，NVENC，`notBlack = true`，`rebinds = 0`）。
+    - **双席互补极速祝福 + `inspect_self` 实机调用 + 双猫并肩满血无伤清房**：席 1 星光选 `DemeterWeaponBoon`（冰霜打击，`boonDecisionE2ESec = 8.08 s`，`fbInt=0`，`combat_engage=1`）；席 2 墨渊实机调用 `inspect_self = 1` 并选 `DemeterSpecialBoon`（冰霜绝技，`boonDecisionE2ESec = 9.37 s`，`fbInt=0`，`combat_engage=1`）；双猫娘于 `t=118–123 s` 肩并肩在重叠法阵内以冰霜普攻+冰霜特技射线合火击杀并触发「环境击杀!」，**双席均以 `30/30` 满血无伤（`god=OFF`）极速清房**。
+    - **12 帧逐帧视觉质检（`t=10, 25, 98, 112, 118, 120, 121, 122, 123, 124, 126, 134 s`）全部通过**：`t=112 s` 双 D102 原版祝福卡并列、`t=120 s`（封面主图）星光槽 1 + 墨渊槽 2 互补点亮且双猫同框法阵+冰霜特技斜射+环境击杀、`t=121 s` 双猫集火飘字 `26` 与金币弹字 `+6 / +2`、全程零 `*` 缺字、D040 `puppets=22, foreign=0, vg+0`（实证 `H2TView=true` 雷达探针零泄露）、真实 `C:\Users\81946\Saved Games\Hades II`（13 文件）前后比对 `equal = true`。
+    - **实测 TPS（`tpsSummary`）**：快脑 `gemini-4-hydrogen-low` 共 `18,120 tokens / 95.72 tok/s`；慢脑 `gemini-4-neon-low` 共 `12,715 tokens / 74.28 tok/s`，总计 `30,835 output tokens`。
+
 ### 4.7 已知边界与后续方向
 - 常驻录音流 `tools/player/voice_stream.py` 在本机无物理麦克风或静音环境下自动静默降级并在黑板保持 0 误触发，dBFS 过滤、切段与 WAV 回环由离线单测完整覆盖；后续接入真实队伍语音后可直接由 `voice_index.jsonl` 实时唤醒快慢双脑。
 - 商店/釜购买决策已在慢脑 Prompt、黑板 `shopDecision` 字段、纯玩家运动执行器与 `tests/test_agent_player.py` 中完整建模并单测覆盖；实机录像聚焦「无作弊战斗清房 → 掉落物 `Use` → 慢脑看图祝福三选一 → 快脑领取」完整闭环。

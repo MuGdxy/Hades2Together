@@ -179,7 +179,15 @@ try {
         Start-Sleep -Milliseconds 250
     }
     Note "both guests ready in Hub_Main local mode (unblocked): $bothHubReady"
-    if (!$bothHubReady) { throw "Guests did not settle in Hub_Main local mode with unblocked input and hub doors" }
+    if (!$bothHubReady) {
+        try {
+            $d1 = [IO.File]::ReadAllText("$($info.Root)\guest1\profile\Hades2Together\player-observe.json", $utf8) | ConvertFrom-Json
+            $d2 = [IO.File]::ReadAllText("$($info.Root)\guest2\profile\Hades2Together\player-observe.json", $utf8) | ConvertFrom-Json
+            Note "hub-wait diag g1: room=$($d1.room.name)/hubLocal=$($d1.room.hubLocal) doors=$($d1.doors.Count) cutLock=$($d1.modals.cutsceneLock) cutPlay=$($d1.modals.cutscenePlayActive) inputAllowed=$($d1.hero.inputAllowed) blocked=$($d1.hero.blocked)"
+            Note "hub-wait diag g2: room=$($d2.room.name)/hubLocal=$($d2.room.hubLocal) doors=$($d2.doors.Count) cutLock=$($d2.modals.cutsceneLock) cutPlay=$($d2.modals.cutscenePlayActive) inputAllowed=$($d2.hero.inputAllowed) blocked=$($d2.hero.blocked)"
+        } catch {}
+        throw "Guests did not settle in Hub_Main local mode with unblocked input and hub doors"
+    }
 
     Start-Sleep -Seconds 1.0
     $g1_0 = Read-GuestState 1

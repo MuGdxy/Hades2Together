@@ -1698,6 +1698,248 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             self.assertIn(("boon_modal", agy_client.SLOW_MODEL_LOW), seen_models)
             self.assertGreaterEqual(summary["slowModelCounts"].get(agy_client.SLOW_MODEL_LOW, 0), 2)
 
+    def test_d107_radar_grid_ingestion_open_deflection_and_forbid_blocked_dash(self) -> None:
+        """D107: 8-dir nearbyClearance populates occupancy grid, deflects smoothly to open sectors, forbids dash into blocked dirs, and sidesteps on blocked projectile LOS."""
+        import navigator as nav_mod
+
+        nav = nav_mod.LocalNavigator()
+        nav.sync_room("Hub_Main:1")
+        radar = {
+            "blocked": ["E", "NE", "SE"],
+            "open": ["S", "SW", "W", "NW", "N"],
+            "freeDistPx": {"N": 220, "NE": 0, "E": 0, "SE": 100, "S": 220, "SW": 220, "W": 220, "NW": 220},
+            "targetProjectileLos": False,
+        }
+        nav.ingest_radar(500.0, 500.0, radar, now=1.0)
+        # Blocked directions must be written into live occupancy grid
+        self.assertGreaterEqual(len(nav.blocked_cells), 2)
+        self.assertIn(nav._to_cell(595.0, 500.0), nav.blocked_cells)
+
+        # Strictly forbid Dash into radar-blocked directions (E, NE, SE)
+        for dx, dy in ((1.0, 0.0), (0.707, -0.707), (0.707, 0.707)):
+            filtered = nav.filter_dash(500.0, 500.0, dx, dy, cli.BUTTON_BITS["dash"], now=1.1)
+            self.assertEqual(filtered & cli.BUTTON_BITS["dash"], 0, f"Dash must be blocked for radar-blocked vec ({dx},{dy})")
+        self.assertEqual(nav.dash_blocked_count, 3)
+
+        # Open direction (S) remains allowed for Dash
+        ok_dash = nav.filter_dash(500.0, 500.0, 0.0, 1.0, cli.BUTTON_BITS["dash"], now=1.1)
+        self.assertEqual(ok_dash & cli.BUTTON_BITS["dash"], cli.BUTTON_BITS["dash"])
+
+        # Steering east into blocked sector immediately deflects into open S/N direction without waiting for stall
+        sx, sy, escaping, _ = nav.steer(500.0, 500.0, 1.0, 0.0, now=1.1, allow_escape=True)
+        self.assertFalse(escaping)
+        self.assertGreater(abs(sy), 0.55, f"Expected immediate radar deflection away from blocked E, got ({sx:.2f},{sy:.2f})")
+
+        # Combat targetProjectileLos=False triggers smooth open-sector sidestep (`clear_los_*`)
+        ms = dual.MotorState()
+        combat_raw = {
+            "schema": 1, "connection": "joined", "seat": 1,
+            "room": {"name": "F_Combat01", "inst": 2, "hubLocal": False, "encounterActive": True},
+            "hero": {"seat": 1, "x": 500.0, "y": 500.0, "hp": 30, "maxHp": 30, "alive": True},
+            "nearbyClearance": radar,
+            "enemies": [{"key": "e1", "id": 10, "type": "Wretch", "x": 760.0, "y": 500.0, "hp": 40, "maxHp": 40, "alive": True}],
+            "rewards": [], "doors": [], "modals": {},
+        }
+        cview = cli.build_player_view(combat_raw)
+        step = dual.compute_motor_step(cview, {"combatTactic": {"stance": "balanced", "useDash": False, "useCast": False}}, {}, ms, now=1.2)
+        self.assertEqual(step["reason"], "clear_los_balanced")
+        self.assertGreater(abs(step["moveY"]), 0.5)
+
+    def test_d107_viewport_tiering_inreach_interact_guard_and_zero_enemy_attack_leak(self) -> None:
+        """D107: Viewport filtering, inReach/near/visible tiering, inReach-only SlowBrain interact, offscreen lore explore, and zero enemy attack/AI leak."""
+        raw = {
+            "schema": 1, "connection": "joined", "seat": 1,
+            "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+            "viewport": {"centerX": 1000.0, "centerY": 1000.0, "halfW": 1050.0, "halfH": 650.0},
+            "hero": {"seat": 1, "x": 1000.0, "y": 1000.0, "hp": 30, "maxHp": 30, "alive": True, "inputAllowed": True},
+            "nearbyClearance": {"blocked": ["N"], "open": ["SE", "S", "E"], "freeDistPx": {"N": 0, "SE": 220, "S": 220, "E": 220}},
+            "enemies": [
+                {
+                    "key": "e_vis", "id": 1, "type": "Wretch", "x": 1300.0, "y": 1000.0, "hp": 40, "maxHp": 40, "armor": 5, "alive": True,
+                    "act": {"weapon": "SecretSlam", "phase": "windup"}, "skills": ["Slam"], "aiState": "Charging", "cooldowns": {"slam": 1.2},
+                },
+                {"key": "e_far", "id": 2, "type": "OffscreenMob", "x": 3500.0, "y": 1000.0, "hp": 40, "maxHp": 40, "alive": True},
+            ],
+            "npcs": [{"key": "npc1", "id": 11, "type": "Hecate", "x": 1120.0, "y": 1000.0, "interactable": True}],  # 120px -> inReach
+            "shopItems": [{"key": "s1", "id": 22, "type": "Cauldron", "x": 1350.0, "y": 1000.0, "interactable": True}],  # 350px -> near
+            "rewards": [{"key": "r1", "id": 33, "type": "DemeterUpgrade", "state": "present", "x": 1800.0, "y": 1000.0, "interactable": True}],  # 800px -> visible
+            "doors": [{"key": "hubdoor:391697", "id": 391697, "type": "PreRunExit", "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "state": "unlocked", "x": 4500.0, "y": 4200.0, "useX": 4500.0, "useY": 4200.0, "interactable": True}],  # offscreen!
+            "modals": {},
+        }
+        view = cli.build_player_view(raw)
+        # 1. Viewport filters offscreen enemy & strictly strips internal attack/AI/cooldown keys
+        self.assertEqual(len(view["enemies"]), 1)
+        en = view["enemies"][0]
+        self.assertEqual(en["key"], "e_vis")
+        for forbidden in ("act", "skills", "attacks", "aiState", "cooldowns", "abilities", "behavior"):
+            self.assertNotIn(forbidden, en)
+        obs_txt = cli.format_observe_text(view)
+        fast_txt = cli.format_fast_observe_text(view)
+        self.assertNotIn("SecretSlam", obs_txt)
+        self.assertNotIn("SecretSlam", fast_txt)
+        self.assertIn("NearbyClearance:", fast_txt)
+
+        # 2. Interactables strictly tiered into inReach (<=180), near (180-550), visible (>550 inside viewport); offscreen door excluded
+        inter = view["interactables"]
+        self.assertEqual([x["id"] for x in inter["inReach"]], [11])
+        self.assertEqual([x["id"] for x in inter["near"]], [22])
+        self.assertEqual([x["id"] for x in inter["visible"]], [33])
+        self.assertEqual(view["doors"], [], "Offscreen door outside viewport must not appear in visible doors")
+
+        # 3. SlowBrain interact strictly allowed ONLY for inReach (<=180px)
+        plan_npc = {"interact": {"targetId": 11, "targetKind": "npc", "room": "Hub_Main"}}
+        plan_shop = {"interact": {"targetId": 22, "targetKind": "shop", "room": "Hub_Main"}}
+        plan_rew = {"interact": {"targetId": 33, "targetKind": "reward", "room": "Hub_Main"}}
+        self.assertTrue(dual._slow_interact_authorized(plan_npc, "Hub_Main", "npc", 11, view=view, target_dist=120.0))
+        self.assertFalse(dual._slow_interact_authorized(plan_shop, "Hub_Main", "shop", 22, view=view, target_dist=350.0))
+        self.assertFalse(dual._slow_interact_authorized(plan_rew, "Hub_Main", "reward", 33, view=view, target_dist=800.0))
+
+        # 4. When Hub_Main door is offscreen, Motor smoothly explores along SlowBrain's lore exploreDirection ("se")
+        raw_hub = dict(raw)
+        raw_hub["enemies"] = []
+        hub_view = cli.build_player_view(raw_hub)
+        ms = dual.MotorState()
+        act = dual.compute_motor_step(
+            hub_view,
+            {"directFast": {"objective": "explore", "exploreDirection": "se"}},
+            {},
+            ms,
+            now=1.0,
+            hub_greet_sec=0.0,
+            navigate_hub=True,
+        )
+        self.assertEqual(act["type"], "pad")
+        self.assertEqual(act["reason"], "hub_run_to_prerun")
+        self.assertGreater(act["moveX"], 0.4)
+        self.assertGreater(act["moveY"], 0.4)
+
+    def test_d107_combat_plan_inspect_self_and_hp_drop_event_stream(self) -> None:
+        """D107: SlowBrain combatPlan drives FastBrain range/skill, inspect_self returns read-only own state, and hp_drop/low_hp/last_stand_used/ally_down steer SlowBrain."""
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            obs = {
+                "schema": 1, "connection": "joined", "seat": 1, "tick": 20,
+                "room": {"name": "F_Combat01", "inst": 2, "hubLocal": False, "encounterActive": True},
+                "hero": {
+                    "seat": 1, "x": 500.0, "y": 500.0, "hp": 22, "maxHp": 30, "mana": 45, "maxMana": 50,
+                    "lastStands": 1, "weapon": "WeaponStaffSwing",
+                    "traits": [{"name": "DemeterSpecialBoon", "rarity": "Rare", "level": 1}],
+                    "alive": True, "inputAllowed": True,
+                },
+                "nearbyClearance": {"blocked": ["W"], "open": ["N", "E", "S"], "freeDistPx": {"W": 0, "N": 220, "E": 220, "S": 220}, "targetProjectileLos": True},
+                "wallet": {"Money": 35},
+                "enemies": [{"key": "e1", "id": 10, "type": "Wretch", "x": 760.0, "y": 500.0, "hp": 40, "maxHp": 40, "alive": True}],
+                "rewards": [], "doors": [], "modals": {},
+            }
+            (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+
+            # 1. Read-only inspect_self returns own HP/Mana/LastStands/Weapon/Traits/Wallet/Clearance
+            self_info = client.inspect_self()
+            self.assertEqual(self_info["seat"], 1)
+            self.assertEqual(self_info["hp"], 22)
+            self.assertEqual(self_info["lastStands"], 1)
+            self.assertEqual(self_info["weapon"], "WeaponStaffSwing")
+            self.assertEqual(self_info["traits"][0]["name"], "DemeterSpecialBoon")
+            self.assertEqual(self_info["wallet"]["Money"], 35)
+            self.assertEqual(self_info["nearbyClearance"]["blocked"], ["W"])
+
+            # 2. SlowBrain combatPlan switches FastBrain preferred range & primarySkill (special vs attack)
+            bb = client.blackboard
+            view = client.observe(capture=False)
+            updated = dual.apply_slow_decision(
+                bb,
+                {
+                    "thought": "拿到冰霜绝技啦，拉开340px用特技风筝喵!",
+                    "combatPlan": {
+                        "stance": "balanced",
+                        "preferredRangePx": 340,
+                        "primarySkill": "special",
+                        "targetPriority": "先清远程",
+                        "tacticalNote": "冰霜绝技拉中远距离冻结输出",
+                    },
+                },
+                view,
+                trigger="combat_start",
+            )
+            self.assertEqual(updated["combatPlan"]["preferredRangePx"], 340.0)
+            self.assertEqual(updated["combatPlan"]["primarySkill"], "special")
+            sp_spec = dual.stance_parameters(updated)
+            self.assertEqual(sp_spec["keep_dist"], 340.0)
+            self.assertEqual(sp_spec["primary_skill"], "special")
+            # At dist=260 (< 340 - 45 = 295), hero kites AND fires Special!
+            ms = dual.MotorState()
+            step_kite = dual.compute_motor_step(view, updated, {}, ms, now=2.0)
+            self.assertEqual(step_kite["reason"], "kite_balanced")
+            self.assertEqual(step_kite["buttons"], cli.BUTTON_BITS["special"])
+            # Now switch combatPlan to close-range attack (160px, primarySkill=attack) -> hero attacks with primary!
+            updated_atk = dual.apply_slow_decision(
+                bb,
+                {
+                    "thought": "切换普攻近身压制喵!",
+                    "combatPlan": {"stance": "high_dps", "preferredRangePx": 160, "primarySkill": "attack"},
+                },
+                view,
+                trigger="combat_start",
+            )
+            obs_close = json.loads(json.dumps(obs))
+            obs_close["enemies"][0]["x"] = 725.0  # dist = 225 (inside melee_range=245, outside auto-cast snare 215)
+            view_close = cli.build_player_view(obs_close)
+            ms2 = dual.MotorState()
+            step_atk = dual.compute_motor_step(view_close, updated_atk, {}, ms2, now=2.0)
+            self.assertEqual(step_atk["reason"], "attack_high_dps")
+            self.assertEqual(step_atk["buttons"], cli.BUTTON_BITS["primary"])
+
+            # 3. Unified events[] maps hp_drop / low_hp / last_stand_used / ally_down / ally_revived
+            runner = dual.DualBrainRunner(
+                client=client, fast_brain=None, slow_brain=None,  # type: ignore[arg-type]
+                goal="duration", enable_voice=False,
+            )
+            self.assertEqual(runner._event_to_trigger({"kind": "hp_drop"}, False), "hp_drop")
+            self.assertEqual(runner._event_to_trigger({"kind": "low_hp"}, False), "low_hp")
+            self.assertEqual(runner._event_to_trigger({"kind": "last_stand_used"}, False), "last_stand_used")
+            self.assertEqual(runner._event_to_trigger({"kind": "ally_down"}, False), "ally_down")
+            self.assertEqual(runner._event_to_trigger({"kind": "ally_revived"}, False), "ally_revived")
+            for crit in ("low_hp", "last_stand_used", "ally_down"):
+                self.assertIn(crit, dual.CRITICAL_GAME_EVENTS)
+
+            # 4. Non-hub dungeon explore_room executes FastBrain steer_dir when rewards/enemies are outside viewport
+            obs_empty_room = {
+                "room": {"name": "F_Opening02", "hubLocal": False, "inCombat": False},
+                "hero": {"id": 40000, "x": 1000.0, "y": 1000.0, "hp": 100, "maxHp": 100, "blocked": False},
+                "viewport": {"centerX": 1000.0, "centerY": 1000.0, "halfW": 1220.0, "halfH": 720.0},
+                "nearbyClearance": {"blocked": ["W", "NW"], "open": ["SW", "S", "SE", "E"], "freeDistPx": {"SW": 220, "W": 0}},
+                "enemies": [],
+                "rewards": [{"id": 9001, "name": "DemeterUpgrade", "x": -1000.0, "y": 2500.0, "dist": 2500.0, "interactable": True}],
+                "modals": {},
+            }
+            view_empty = cli.build_player_view(obs_empty_room)
+            self.assertEqual(view_empty["rewards"], [])  # filtered out by viewport
+            ms_exp = dual.MotorState()
+            step_exp = dual.compute_motor_step(
+                view_empty,
+                {},
+                {"tool": "steer_dir", "steerDirection": "SW", "_expiresAt": 10.0},
+                ms_exp,
+                now=2.0,
+            )
+            self.assertEqual(step_exp["type"], "pad")
+            self.assertEqual(step_exp["reason"], "explore_room")
+            self.assertGreater(step_exp["moveY"], 0.0)
+            # Also verify SlowBrain directFast.exploreDirection moves in non-hub rooms
+            ms_exp2 = dual.MotorState()
+            step_exp2 = dual.compute_motor_step(
+                view_empty,
+                {"directFast": {"exploreDirection": "SE"}},
+                {},
+                ms_exp2,
+                now=2.0,
+            )
+            self.assertEqual(step_exp2["type"], "pad")
+            self.assertEqual(step_exp2["reason"], "explore_room")
+            self.assertGreater(step_exp2["moveX"], 0.0)
+
 
 class TestGuestProbeIntegrity(unittest.TestCase):
     def test_guest_probe_lua_exports_observe_and_overhead_thought_no_bom(self) -> None:
@@ -1717,6 +1959,25 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         self.assertIn("events = arr(evState.list)", text)
         self.assertIn("dialogue_open", text)
         self.assertIn("boon_open", text)
+        # D107 nearby obstacle radar, targetProjectileLos, D040 H2TView probe, self/ally HP events & zero enemy act leak
+        self.assertIn("nearbyClearance", text)
+        self.assertIn("HasLineOfSight", text)
+        self.assertIn("IsLocationBlocked", text)
+        self.assertIn("StopsUnits = true", text)
+        self.assertIn("StopsProjectiles = true", text)
+        self.assertIn("targetProjectileLos", text)
+        self.assertIn("H2TView = true", text)
+        self.assertIn("destroyRadarProbe", text)
+        self.assertIn('"hp_drop"', text)
+        self.assertIn('"low_hp"', text)
+        self.assertIn('"last_stand_used"', text)
+        self.assertIn('"ally_down"', text)
+        self.assertIn('"ally_revived"', text)
+        self.assertIn("speakerName", text)
+        self.assertIn("resolveCueText", text)
+        self.assertIn("dlgChoices", text)
+        self.assertIn("view.camera", text)
+        self.assertNotIn("act = type(e.act)", text)
 
 
 if __name__ == "__main__":
