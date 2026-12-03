@@ -304,6 +304,7 @@ test("rules modules do not touch the game", function()
     ["hack/quest_log.lua"] = true, ["hack/flashback.lua"] = true, ["hack/credits.lua"] = true,
     ["hack/authlean.lua"] = true, -- D078/D079/B12: authority presentation slimming
     ["hack/auth_sink.lua"] = true, -- B10/B12: authority headless visibility sink & per-seat combinators
+    ["hack/headless_audio.lua"] = true, -- D111/M5.2: /DisableAudio=true PlaySpeech semantic stub
     ["client/story_view.lua"] = true,
     -- D095: guest local major-cutscene replay invokes stock presentation functions on g.
     ["client/cutscene_play.lua"] = true,

@@ -93,6 +93,7 @@ MANIFEST: list[Test] = [
     ),
     lua("hooks"),
     lua("auth_sink", label="lua/auth_sink (B10/B12 authority headless visibility sink and per-seat combinators)"),
+    lua("headless_authority", label="lua/headless_authority (D111/M5.2 silent PlaySpeech semantic stub & App::Update pump)"),
     lua("barrier_consensus", label="lua/barrier_consensus (B11 shared Barrier and Consensus primitives)"),
     lua("shot_guard", label="lua/shot_guard (D040: engine screenshots refused through the loader byte patch)"),
     lua("seat_guards"),

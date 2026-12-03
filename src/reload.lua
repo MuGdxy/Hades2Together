@@ -39,6 +39,8 @@ local refusals = 0
 -- the stock bytes when collected, so it lives here (no hot reload replaces
 -- this file).
 local shotGuard
+-- D111/M5.2: active authority frame pump binding ("imgui" | "app_update" | "imgui_fallback").
+local framePumpMode = "imgui"
 
 -- Resident state schema (lead, after the presence live runs): the live
 -- objects outlive a hot reload (session slots, server peers, streams, view,
@@ -361,7 +363,55 @@ local function publishReload(rebound)
   pluginEnv.H2TReload = { generation = generation, at = os.time and os.time() or nil, rebound = table.concat(rebound, ","),
     gate = gateState, schema = active and active.stateSchemaId, refused = refusals,
     shotGuard = shotGuard and shotGuard.text,
+    pumpMode = framePumpMode,
     refusedSchema = pluginEnv.H2TReload and pluginEnv.H2TReload.refusedSchema }
+end
+
+-- D111/M5.2: route authority frame() onto native App::Update (H3) when the
+-- headless loader exposes rom.data.h2t_headless_on_update and either
+-- config.headlessUpdatePump == true or the native status enables appUpdatePump.
+-- Ordinary clients and non-headless runs keep rom.gui.add_always_draw_imgui(frame)
+-- 100% unchanged.
+local function wantsHeadlessUpdatePump()
+  if type(config) ~= "table" or config.role ~= "serve" then return false end
+  local data = type(rom) == "table" and rom.data or nil
+  if type(data) ~= "table" or type(data.h2t_headless_on_update) ~= "function" then
+    return false
+  end
+  if config.headlessUpdatePump == true then return true end
+  if type(data.h2t_headless_status) == "function" then
+    local ok, st = pcall(data.h2t_headless_status)
+    if ok and type(st) == "table" and st.appUpdatePump == true then
+      return true
+    end
+  end
+  return false
+end
+
+local function bindFramePump()
+  local data = type(rom) == "table" and rom.data or nil
+  if wantsHeadlessUpdatePump() then
+    local ok, err = pcall(data.h2t_headless_on_update, frame)
+    if ok then
+      framePumpMode = "app_update"
+      if pluginEnv.H2TReload then pluginEnv.H2TReload.pumpMode = framePumpMode end
+      return framePumpMode
+    end
+    rom.log.warning("[Hades2Together] headless App::Update pump registration failed, falling back to imgui: " .. tostring(err))
+    framePumpMode = "imgui_fallback"
+  else
+    if framePumpMode == "app_update" and type(data) == "table" and type(data.h2t_headless_on_update) == "function" then
+      pcall(data.h2t_headless_on_update, nil)
+    end
+    framePumpMode = "imgui"
+  end
+  rom.gui.add_always_draw_imgui(frame)
+  if pluginEnv.H2TReload then pluginEnv.H2TReload.pumpMode = framePumpMode end
+  return framePumpMode
+end
+
+function Reload.pumpMode()
+  return framePumpMode
 end
 
 local function armShotGuard()
@@ -469,7 +519,7 @@ function Reload.load()
 
   if active then
     -- The loader cleared these even when the candidate could not load.
-    rom.gui.add_always_draw_imgui(frame)
+    bindFramePump()
   end
   if newGame then
     if control then gameState:Install() end
