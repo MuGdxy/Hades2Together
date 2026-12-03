@@ -47,6 +47,7 @@ end
 
 function Part.newState()
   return { applied = 0, checks = 0, weapons = 0, added = 0, removed = 0, failed = 0,
+    hudRefreshes = 0, hudRefreshErrors = 0,
     excluded = {}, dropped = {}, errors = {} }
 end
 
@@ -54,11 +55,81 @@ local function note(list, text)
   if #list < 8 then list[#list + 1] = tostring(text):gsub("%s+", "_"):sub(1, 120) end
 end
 
+local function runThreaded(g, fn, ...)
+  if type(fn) ~= "function" then return true end
+  if type(g.thread) == "function" then return pcall(g.thread, fn, ...) end
+  return pcall(fn, ...)
+end
+
+-- Hides weapon-specific HUD gauges whose weapon/aspect is no longer equipped.
+local function hideStaleWeaponUIs(g, hero)
+  local anchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors
+  if not anchors then return end
+  local weapons = type(hero) == "table" and type(hero.Weapons) == "table" and hero.Weapons or {}
+  local has = type(g.HeroHasTrait) == "function" and g.HeroHasTrait or function() return false end
+  if anchors.AmmoIndicatorUI ~= nil and not weapons.WeaponLob then runThreaded(g, g.HideAmmoUI, {}) end
+  if anchors.AxeUI ~= nil and not (has("AxePerfectCriticalAspect") or has("AxeRallyAspect")) then runThreaded(g, g.HideAxeUI, {}) end
+  if anchors.LobUI ~= nil and not (has("LobImpulseAspect") or has("LobGunAspect")) then runThreaded(g, g.HideLobUI, {}) end
+  if anchors.DaggerUI ~= nil and not has("DaggerBlockAspect") then runThreaded(g, g.HideDaggerUI, {}) end
+  if anchors.SuitUI ~= nil and not (has("SuitMarkCritAspect") or has("SuitComboAspect")) then runThreaded(g, g.HideSuitUI, {}) end
+end
+
+-- D096: refreshes the stock combat HUD & trait sidebar after own_config
+-- mutates the local hero or enters a new room. Runs ShowCombatUI /
+-- UpdateTraitSummary through g.thread because both contain wait/waitUnmodified.
+function Part.refreshHud(state, g, weaponChanged)
+  if type(g) ~= "table" or g.CurrentHubRoom ~= nil or type(g.HUDScreen) ~= "table" then return false end
+  if type(g.CurrentRun) == "table" and g.CurrentRun.SpellCharge == nil then g.CurrentRun.SpellCharge = 0 end
+  if type(g.SessionMapState) == "table" then
+    g.SessionMapState.BlockSpellCharge = true
+    g.SessionMapState.HUDTraitsShown = g.SessionMapState.HUDTraitsShown or {}
+  end
+  local hero = SeatContext.taskHero(g)
+  if weaponChanged then hideStaleWeaponUIs(g, hero) end
+  local ok, err
+  if type(g.ShowCombatUI) == "function" then
+    local hudArgs = { IgnoreLifePips = g.ShowingCombatUI == true }
+    ok, err = runThreaded(g, function()
+      g.ShowCombatUI("AutoHide", hudArgs)
+      -- ShowMoneyUI inside ShowCombatUI reads local GameState.Resources.Money;
+      -- clear the sync marker so WalletHud re-applies the seat's authority gold.
+      if type(g.HUDScreen) == "table" then g.HUDScreen.H2TMoneySynced = nil end
+    end)
+  else
+    ok = true
+    if type(g.ShowTraitUI) == "function" then ok, err = pcall(g.ShowTraitUI, {}) end
+    if ok and type(g.UpdateTraitSummary) == "function" then ok, err = runThreaded(g, g.UpdateTraitSummary, {}) end
+  end
+  if state then
+    state.hudRefreshes = (state.hudRefreshes or 0) + 1
+    if not ok then
+      state.hudRefreshErrors = (state.hudRefreshErrors or 0) + 1
+      note(state.errors, "refreshHud: " .. tostring(err))
+    end
+  end
+  return ok
+end
+
+-- True when any HUD-visible trait on the local hero lacks an AnchorId on the
+-- current HUDScreen (e.g. first frame after a room load or HUD recreate).
+function Part.needsHudSync(g)
+  if type(g) ~= "table" or g.CurrentHubRoom ~= nil or type(g.HUDScreen) ~= "table" then return false end
+  local hero = SeatContext.taskHero(g)
+  if type(hero) ~= "table" or type(hero.Traits) ~= "table" then return false end
+  local isShown = type(g.IsShownInHUD) == "function" and g.IsShownInHUD or nil
+  for _, trait in ipairs(hero.Traits) do
+    if type(trait) == "table" and trait.AnchorId == nil and not trait.Hidden then
+      if not isShown or isShown(trait) then return true end
+    end
+  end
+  return false
+end
+
 -- Rebuilds the local hero of g from cfg. Returns the number of changes.
 function Part.apply(state, g, cfg)
   local hero = SeatContext.taskHero(g)
   if type(hero) ~= "table" or type(hero.ObjectId) ~= "number" then return nil, "no local hero" end
-  local changes = 0
+  local changes, weaponChanged = 0, false
   local primary = g.WeaponSets and g.WeaponSets.HeroPrimaryWeapons
   local current = Config.primaryWeapon(hero, primary)
   if cfg.w and cfg.w ~= current then
@@ -68,7 +139,7 @@ function Part.apply(state, g, cfg)
     else
       local ok, err = pcall(g.EquipPlayerWeapon, data, { SkipPresentation = true, LoadPackages = true })
       if ok then
-        state.weapons, changes = state.weapons + 1, changes + 1
+        state.weapons, changes, weaponChanged = state.weapons + 1, changes + 1, true
       else
         state.failed = state.failed + 1
         note(state.errors, "EquipPlayerWeapon " .. cfg.w .. ": " .. tostring(err))
@@ -81,7 +152,7 @@ function Part.apply(state, g, cfg)
   local remove = {}
   for _, index in ipairs(diff.remove) do remove[#remove + 1] = hero.Traits[index] end
   for _, trait in ipairs(remove) do
-    local ok, err = pcall(g.RemoveTraitData, hero, trait)
+    local ok, err = pcall(g.RemoveTraitData, hero, trait, { SkipExpire = true })
     if ok then
       state.removed, changes = state.removed + 1, changes + 1
     else
@@ -95,7 +166,18 @@ function Part.apply(state, g, cfg)
       if type(data) ~= "table" then error("no processed data") end
       local _, dropped = Config.localCopy(data)
       for _, name in ipairs(dropped) do state.dropped[t.n .. "." .. name] = true end
-      g.AddTraitToHero({ TraitData = data, SkipNewTraitHighlight = true, SkipQuestStatusCheck = true })
+      -- D096: detach Spell PreEquipWeapons during AddTraitToHero so
+      -- EquipReferencedWeapons never equips WeaponSpell* locally, then restore
+      -- it on the inserted trait so CreateSpellHUD/UpdateSpellActiveStatus read it safely.
+      local spellWeapons
+      if data.H2TDisplayOnly and data.Slot == "Spell" and data.PreEquipWeapons ~= nil then
+        spellWeapons = data.PreEquipWeapons
+        data.PreEquipWeapons = nil
+      end
+      local added = g.AddTraitToHero({ TraitData = data, SkipNewTraitHighlight = true, SkipQuestStatusCheck = true, SkipAddToHUD = true })
+      if spellWeapons ~= nil and type(added) == "table" then
+        added.PreEquipWeapons = spellWeapons
+      end
     end)
     if ok then
       state.added, changes = state.added + 1, changes + 1
@@ -103,6 +185,9 @@ function Part.apply(state, g, cfg)
       state.failed = state.failed + 1
       note(state.errors, "AddTraitToHero " .. t.n .. ": " .. tostring(err))
     end
+  end
+  if changes > 0 or Part.needsHudSync(g) then
+    Part.refreshHud(state, g, weaponChanged)
   end
   return changes
 end
@@ -165,6 +250,37 @@ function Game:OwnConfigLine()
     #s.excluded > 0 and (table.concat(s.excluded, ","):gsub("%s", "_")) or "none", #dropped > 0 and table.concat(dropped, ",") or "none",
     s.applied, s.checks, s.weapons, s.added, s.removed, s.failed, tostring(s.waiting or "none"):gsub("%s", "_"),
     #s.errors > 0 and table.concat(s.errors, ";") or "none")
+end
+
+function Part.guestHudLine(state, g)
+  local hub = type(g) == "table" and g.CurrentHubRoom
+  local hubName = type(hub) == "table" and tostring(hub.Name or "table") or (hub ~= nil and tostring(hub) or "none")
+  local hud = type(g) == "table" and g.HUDScreen
+  local slotted, active = {}, {}
+  if type(hud) == "table" then
+    for _, comp in pairs(type(hud.SlottedTraitComponents) == "table" and hud.SlottedTraitComponents or {}) do
+      local td = type(comp) == "table" and comp.TraitData
+      if type(td) == "table" and td.Name then slotted[#slotted + 1] = tostring(td.Name) end
+    end
+    for _, comp in pairs(type(hud.ActiveTraitComponents) == "table" and hud.ActiveTraitComponents or {}) do
+      local td = type(comp) == "table" and comp.TraitData
+      if type(td) == "table" and td.Name then active[#active + 1] = tostring(td.Name) end
+    end
+  end
+  table.sort(slotted); table.sort(active)
+  local hero = type(g) == "table" and SeatContext.taskHero(g) or nil
+  local dead = type(hero) == "table" and hero.IsDead == true
+  local visible = type(hero) == "table" and tonumber(hero.VisibleTraitCount) or 0
+  return ("guestHud hub=%s dead=%s showing=%s hudScreen=%s slotted=%d:%s active=%d:%s visibleTraits=%d refreshes=%d refreshErrors=%d"):format(
+    hubName:gsub("%s", "_"), tostring(dead), tostring(type(g) == "table" and g.ShowingCombatUI == true),
+    tostring(type(hud) == "table"),
+    #slotted, #slotted > 0 and table.concat(slotted, ",") or "none",
+    #active, #active > 0 and table.concat(active, ",") or "none",
+    visible, state and state.hudRefreshes or 0, state and state.hudRefreshErrors or 0)
+end
+
+function Game:GuestHudLine()
+  return Part.guestHudLine(self.ownConfig, rom and rom.game)
 end
 
 return Part

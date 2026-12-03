@@ -207,6 +207,10 @@ function Guest.publish(state, ctx)
       local ok, line = pcall(game.OwnConfigLine, game)
       extra[#extra + 1] = ok and line or ("ownConfig error=" .. tostring(line):gsub("%s", "_"):sub(1, 160))
     end
+    if game and game.GuestHudLine then
+      local ok, line = pcall(game.GuestHudLine, game)
+      extra[#extra + 1] = ok and line or ("guestHud error=" .. tostring(line):gsub("%s", "_"):sub(1, 160))
+    end
     if state.configError then extra[#extra + 1] = "configError=" .. tostring(state.configError):gsub("%c", " "):sub(1, 200) end
     if state.inputError then extra[#extra + 1] = "inputError=" .. tostring(state.inputError):gsub("%c", " "):sub(1, 200) end
     if state.ownError then extra[#extra + 1] = "ownError=" .. tostring(state.ownError):gsub("%c", " "):sub(1, 200) end

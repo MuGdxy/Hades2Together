@@ -88,23 +88,36 @@ test("protocol: snap2 own validates, round-trips and rejects bad fields", functi
   end
 end)
 
-test("local build: excluded slots and UpdateTimers traits, with reasons", function()
+test("local build: display-only slots and UpdateTimers traits are included safely; unknown traits excluded", function()
   local data = { ZeusWeaponBoon = { Slot = "Melee" }, ZeusManaBoon = { Slot = "Mana" }, HexBoon = { Slot = "Spell" },
     LuckyKeepsake = { Slot = "Keepsake" }, ChaosTimeCurse = {}, ChaosSpeedBlessing = {} }
   local want, excluded = Config.wanted({ tr = { { n = "ZeusWeaponBoon" }, { n = "ZeusManaBoon" }, { n = "HexBoon" },
     { n = "LuckyKeepsake" }, { n = "ChaosTimeCurse" }, { n = "ChaosSpeedBlessing" }, { n = "Unknown" } } }, data)
-  eq(#want, 2); eq(want[1].n, "ZeusWeaponBoon"); eq(want[2].n, "ChaosSpeedBlessing")
-  eq(table.concat(excluded, " "),
-    "ZeusManaBoon(slot Mana) HexBoon(slot Spell) LuckyKeepsake(slot Keepsake) ChaosTimeCurse(UpdateTimers) Unknown(unknown trait)")
+  eq(#want, 6)
+  eq(table.concat(excluded, " "), "Unknown(unknown trait)")
+  eq(Config.isDisplayOnly("ZeusManaBoon", data.ZeusManaBoon), true)
+  eq(Config.isDisplayOnly("HexBoon", data.HexBoon), true)
+  eq(Config.isDisplayOnly("LuckyKeepsake", data.LuckyKeepsake), true)
+  eq(Config.isDisplayOnly("ChaosTimeCurse", data.ChaosTimeCurse), true)
+  eq(Config.isDisplayOnly("ZeusWeaponBoon", data.ZeusWeaponBoon), false)
 end)
 
-test("local copy keeps only the movement/action setup functions", function()
-  local data = { SetupFunction = { Name = "CheckDemeterStormSpawn" },
+test("local copy strips gameplay triggers from display-only traits and keeps safe movement setups on others", function()
+  local data = { Name = "StormSpawnBoon", SetupFunction = { Name = "CheckDemeterStormSpawn" },
     SetupFunctions = { { Name = "SetBaseChargeTimes" }, { Name = "PeriodicMark" } } }
   local copy, dropped = Config.localCopy(data)
   eq(copy.SetupFunction, nil)
+  eq(copy.H2TLocalSafe, true)
   eq(#copy.SetupFunctions, 1); eq(copy.SetupFunctions[1].Name, "SetBaseChargeTimes")
   eq(table.concat(dropped, ","), "CheckDemeterStormSpawn,PeriodicMark")
+  local mana = { Name = "ZeusManaBoon", Slot = "Mana", SetupFunction = { Name = "CheckZeusManaSpawn" },
+    OnManaSpendAction = { FunctionName = "CheckClearCastManaRefund" }, AcquireFunctionName = "Foo" }
+  local mCopy = Config.localCopy(mana)
+  eq(mCopy.H2TDisplayOnly, true); eq(mCopy.SetupFunction, nil); eq(mCopy.OnManaSpendAction, nil); eq(mCopy.AcquireFunctionName, nil)
+  local timer = { Name = "TimedBuffKeepsake", Slot = "Keepsake", StartingTime = 200, RemainingUses = 1, FromLootOnUpdate = true }
+  local tCopy = Config.localCopy(timer)
+  eq(tCopy.H2TDisplayOnly, true); eq(tCopy.StartingTime, nil); eq(tCopy.RemainingUses, nil); eq(tCopy.FromLootOnUpdate, nil)
+  eq(tCopy.CurrentTime, -1, "UpdateTimers never crosses <= 0")
 end)
 
 test("diff: replace what differs in name, rarity or level; keep the rest", function()
@@ -247,10 +260,12 @@ if scripts then
       { n = "ChaosSpeedBlessing", r = "Rare" }, { n = "StormSpawnBoon" }, { n = "ZeusManaBoon", r = "Common" },
       { n = "ZeusWeaponBoon", r = "Epic" } } }
     local changes = Part.apply(state, stock, cfg)
-    eq(changes, 4, "four traits added, the staff already equipped")
-    eq(localTraits(), "ApolloWeaponBoon:Common:2,ChaosSpeedBlessing:Rare:1,StormSpawnBoon:-:1,ZeusWeaponBoon:Epic:1")
-    eq(table.concat(state.excluded, ","), "ZeusManaBoon(slot Mana)")
+    eq(changes, 5, "five traits added (incl. display-only ZeusManaBoon), the staff already equipped")
+    eq(localTraits(), "ApolloWeaponBoon:Common:2,ChaosSpeedBlessing:Rare:1,StormSpawnBoon:-:1,ZeusManaBoon:Common:1,ZeusWeaponBoon:Epic:1")
+    eq(table.concat(state.excluded, ","), "")
     assert(state.dropped["StormSpawnBoon.CheckDemeterStormSpawn"], "the storm spawn setup is not on the local copy")
+    assert(state.dropped["ZeusManaBoon.CheckZeusManaSpawn"], "the Zeus mana spawn setup is stripped from display-only copy")
+    eq(hero.TraitDictionary.ZeusManaBoon[1].H2TDisplayOnly, true, "ZeusManaBoon is display-only")
     eq(Part.compare(stock, cfg), "match")
     eq(hero.TraitDictionary.ZeusWeaponBoon ~= nil, true, "stock UpdateHeroTraitDictionary ran")
     local speed
@@ -265,7 +280,7 @@ if scripts then
       { n = "ZeusWeaponBoon", r = "Rare" } } }
     local removed, added = state.removed, state.added
     Part.apply(state, stock, cfg)
-    eq(state.removed - removed, 2, "the Apollo boon and the Epic Zeus boon")
+    eq(state.removed - removed, 3, "the Apollo boon, ZeusManaBoon, and the Epic Zeus boon")
     eq(state.added - added, 1, "the Rare Zeus boon")
     eq(localTraits(), "ChaosSpeedBlessing:Rare:1,StormSpawnBoon:-:1,ZeusWeaponBoon:Rare:1")
     eq(Part.apply(state, stock, cfg), 0, "idempotent")

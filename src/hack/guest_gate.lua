@@ -337,6 +337,39 @@ function Gate.disarm(g, id)
   if type(g.LootObjects) == "table" then g.LootObjects[id] = nil end
 end
 
+local TRAIT_UI_ANCHORS = {
+  "AnchorId", "TraitIconOverlay", "TraitInfoCardId", "TraitInfoUsesId",
+  "TraitInfoChargeId", "TraitActiveOverlay", "AdditionalDataAnchorId",
+  "AdvancedTooltipFrame", "AdvancedTooltipIcon", "Ordered",
+}
+
+local function clearTraitUiAnchors(traits)
+  for _, trait in ipairs(type(traits) == "table" and traits or {}) do
+    if type(trait) == "table" then
+      for _, key in ipairs(TRAIT_UI_ANCHORS) do trait[key] = nil end
+    end
+  end
+end
+
+-- D096: stash sanitized local traits (H2TLocalSafe) across LoadMap so retail
+-- DoPatches() (PatchLogic.lua:1175-1180) never treats stripped fields as
+-- missing and re-adds unfiltered stock copies on room transitions.
+local function stashSafeTraits(g)
+  local hero = SeatContext.taskHero(g)
+  if type(hero) ~= "table" or type(hero.Traits) ~= "table" or #hero.Traits == 0 then return nil, nil end
+  local kept = {}
+  for _, trait in ipairs(hero.Traits) do
+    if type(trait) == "table" and trait.H2TLocalSafe == true then
+      kept[#kept + 1] = trait
+    end
+  end
+  local previous = hero.Traits
+  hero.Traits = {}
+  if type(hero.TraitDictionary) == "table" then hero.TraitDictionary = {} end
+  if #kept > 0 then clearTraitUiAnchors(kept) end
+  return previous, #kept > 0 and kept or nil
+end
+
 -- The StartRoom of a guest: only the sections of the stock StartRoom
 -- (RoomLogic.lua:1067-1342) docs/guest-view.md lists as kept.
 -- hub: the HubRoomData record when the load took the hub path.
@@ -348,6 +381,23 @@ function Gate.startRoom(state, g, run, room, hub)
   if not state.firstStartRoomSeq then state.firstStartRoomSeq = seq end
   room = room or {}
   local roomData = hub or (g.RoomData and g.RoomData[room.Name]) or room
+  if not hub then
+    -- D096: guests skip retail StartOver (DeathLoopLogic.lua:570-571), so
+    -- clear any leftover hub room and dead-hero flag before SetupHeroObject
+    -- and ShowCombatUI / ShowTraitUI run.
+    g.CurrentHubRoom = nil
+    g.PreviousDeathAreaRoom = nil
+    if type(run) == "table" and run.SpellCharge == nil then run.SpellCharge = 0 end
+    local preHero = SeatContext.taskHero(g)
+    if type(preHero) == "table" then
+      if preHero.IsDead then preHero.IsDead = false end
+      if type(state.followTraits) == "table" then
+        clearTraitUiAnchors(state.followTraits)
+        preHero.Traits = state.followTraits
+        state.followTraits = nil
+      end
+    end
+  end
   if room.CameraWalls and not hub then call(state, g, "CreateCameraWalls", {}) end
   call(state, g, "AddInputBlock", { Name = "StartRoom" })
   local history = run.RoomHistory
@@ -370,7 +420,14 @@ function Gate.startRoom(state, g, run, room, hub)
   local hero = SeatContext.taskHero(g)
   call(state, g, "SwitchActiveUnit", { Id = hero.ObjectId })
   heroGuard(state, g, true)
-  if g.SessionMapState then g.SessionMapState.DeferredUnitInitialization = nil end
+  if type(g.SessionMapState) == "table" then
+    g.SessionMapState.DeferredUnitInitialization = nil
+    if not hub then
+      g.SessionMapState.BlockSpellCharge = true
+      g.SessionMapState.HUDTraitsShown = g.SessionMapState.HUDTraitsShown or {}
+      if not roomData.BlockCombat then g.SessionMapState.WeaponsDisabled = nil end
+    end
+  end
   call(state, g, "DisableRoomTraps")
   if not hub then
     for _, encounter in ipairs(room.Encounters or { room.Encounter }) do
@@ -384,6 +441,9 @@ function Gate.startRoom(state, g, run, room, hub)
   call(state, g, "UpdateWeaponMana")
   call(state, g, "RefillMana")
   call(state, g, "ToggleCombatControl", g.CombatControlsDefaults, true, roomData.Name or name)
+  if not hub and type(g.MapState) == "table" and type(g.MapState.CombatUIHide) == "table" then
+    for k in pairs(g.MapState.CombatUIHide) do g.MapState.CombatUIHide[k] = nil end
+  end
   call(state, g, "ShowCombatUI", nil, {})
   if not hub then call(state, g, "CheckDashOverride", room) end
   -- Nothing local stays registered (set up before the gate, or by a stock
@@ -1073,14 +1133,18 @@ function Gate.follow(state, g, name, now)
     return state.followError
   end
   local previous = run.CurrentRoom
+  local previousHub, previousDeath = g.CurrentHubRoom, g.PreviousDeathAreaRoom
+  local previousTraits, keptTraits = stashSafeTraits(g)
   state.following, state.follows = name, state.follows + 1
   -- This follow's token: a load that returns after its timeout (a newer
   -- follow may be running) changes nothing.
   local token = state.follows
-  state.followToken, state.followRoom = token, room
+  state.followToken, state.followRoom, state.followTraits = token, room, keptTraits
   state.followStartedAt = type(now) == "number" and now or nil
   event(state, "follow LoadMap " .. name)
   run.CurrentRoom = room
+  -- D096: clear leftover hub globals before loading a non-hub dungeon map.
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
   local started, err = pcall(g.thread, function()
     local ok, err = pcall(load, { Name = name })
     if state.followToken ~= token then
@@ -1089,14 +1153,25 @@ function Gate.follow(state, g, name, now)
     end
     if not ok then
       state.followError = tostring(err)
-      if run.CurrentRoom == room then run.CurrentRoom = previous end
+      if run.CurrentRoom == room then
+        run.CurrentRoom = previous
+        g.CurrentHubRoom, g.PreviousDeathAreaRoom = previousHub, previousDeath
+        local h = SeatContext.taskHero(g)
+        if type(h) == "table" and previousTraits then h.Traits = previousTraits end
+      end
+      state.followTraits = nil
       pcall(g.RemoveInputBlock, { Name = "LoadMap" })
     end
     state.following, state.followToken, state.followRoom = nil, nil, nil
   end)
   if not started then
-    state.followError, state.following, state.followToken, state.followRoom = tostring(err), nil, nil, nil
-    if run.CurrentRoom == room then run.CurrentRoom = previous end
+    state.followError, state.following, state.followToken, state.followRoom, state.followTraits = tostring(err), nil, nil, nil, nil
+    if run.CurrentRoom == room then
+      run.CurrentRoom = previous
+      g.CurrentHubRoom, g.PreviousDeathAreaRoom = previousHub, previousDeath
+      local h = SeatContext.taskHero(g)
+      if type(h) == "table" and previousTraits then h.Traits = previousTraits end
+    end
     return state.followError
   end
   return "loading"
@@ -1116,7 +1191,7 @@ function Gate.watchFollow(state, g, now, timeout)
   state.followTimeouts = (state.followTimeouts or 0) + 1
   state.followError = ("timeout %s after %.1fs"):format(tostring(name), now - state.followStartedAt)
   state.lastTimeout = { name = name, at = now, seconds = now - state.followStartedAt }
-  state.following, state.followToken, state.followRoom = nil, nil, nil
+  state.following, state.followToken, state.followRoom, state.followTraits = nil, nil, nil, nil
   if type(room) == "table" then room.H2TFollowTimedOut = true end
   pcall(g.RemoveInputBlock, { Name = "LoadMap" })
   event(state, "follow timeout " .. tostring(name))

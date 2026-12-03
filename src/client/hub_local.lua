@@ -584,6 +584,9 @@ function HubLocal.leave(st, g, Gate, gateState, up)
     g.SessionState.InFlashback = false
     if type(g.ShowCombatUI) == "function" then pcall(g.ShowCombatUI, "Flashback") end
   end
+  -- D096: leaving Crossroads local mode clears CurrentHubRoom/PreviousDeathAreaRoom
+  -- (retail StartOver clears both in DeathLoopLogic.lua:570-571; guests skip StartOver).
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
   Gate.setMode(gateState, g, "view")
   st.mode, st.installedId, st.installedSerial = "view", nil, nil
   st.leaves = st.leaves + 1
