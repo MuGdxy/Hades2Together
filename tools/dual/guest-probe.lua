@@ -328,13 +328,69 @@ do
       if out then out:write(id .. " " .. text .. "\n"); out:close() end
     end
     -- <id> teleport <x> <y>: this guest's local hero (local mode: its own position is local, D068/D040 exception).
+    -- D100: uses the three-stage TeleportAction (disappear -> direct coordinate -> appear) and marks hub presence tp.
     local tx, ty = line:match("^%d+ teleport (%-?[%d%.]+) (%-?[%d%.]+)$")
     if tx then
       local hero = g.CurrentRun and g.CurrentRun.Hero
       if not hero or not hero.ObjectId then return reply("err no local hero") end
-      local ok, err = pcall(g.Teleport, { Id = hero.ObjectId, OffsetX = tonumber(tx), OffsetY = tonumber(ty) })
+      local okMod, TeleportAction = pcall(import, "hack/teleport_action.lua")
+      local ok, err
+      if okMod and type(TeleportAction) == "table" and type(TeleportAction.run) == "function" then
+        ok, err = TeleportAction.run(g, hero.ObjectId, { OffsetX = tonumber(tx), OffsetY = tonumber(ty) })
+      else
+        ok, err = pcall(g.Teleport, { Id = hero.ObjectId, OffsetX = tonumber(tx), OffsetY = tonumber(ty) })
+      end
+      if ok and self.view and self.view.hub then
+        local okHub, HubLocal = pcall(import, "client/hub_local.lua")
+        if okHub and type(HubLocal) == "table" and type(HubLocal.markTeleport) == "function" then
+          HubLocal.markTeleport(self.view.hub)
+        end
+      end
       local p = g.GetLocation({ Id = hero.ObjectId })
       return reply((ok and "ok" or ("err " .. tostring(err))) .. (" x=%s y=%s"):format(tostring(p and p.X), tostring(p and p.Y)))
+    end
+    -- <id> walk <dx> <dy>: walks this guest's local hero smoothly by (dx, dy) via stock MoveHeroToRoomPosition
+    -- so peers in Crossroads local mode observe genuine walking (MelinoeRun -> MelinoeIdle).
+    local wx, wy = line:match("^%d+ walk (%-?[%d%.]+) (%-?[%d%.]+)$")
+    if wx then
+      local hero = g.CurrentRun and g.CurrentRun.Hero
+      if not hero or not hero.ObjectId then return reply("err no local hero") end
+      local p = g.GetLocation({ Id = hero.ObjectId })
+      if not p or type(p.X) ~= "number" or type(p.Y) ~= "number" then return reply("err no location") end
+      local tx, ty = p.X + tonumber(wx), p.Y + tonumber(wy)
+      local targetId = g.SpawnObstacle({ Name = "InvisibleTarget", Group = "Standing", DestinationId = hero.ObjectId, OffsetX = tonumber(wx), OffsetY = tonumber(wy) })
+      if type(targetId) ~= "number" or targetId <= 0 then return reply("err spawn target") end
+      local ok, err
+      if type(g.thread) == "function" then
+        ok, err = pcall(g.thread, function()
+          if type(g.GetUnitDataValue) == "function" and type(g.SetUnitProperty) == "function" then
+            local okSp, sp = pcall(g.GetUnitDataValue, { Id = hero.ObjectId, Property = "Speed" })
+            if not okSp or type(sp) ~= "number" or sp < 100 then
+              pcall(g.SetUnitProperty, { Property = "Speed", Value = 540, DestinationId = hero.ObjectId })
+            end
+          end
+          if type(g.MoveHeroToRoomPosition) == "function" then
+            pcall(g.MoveHeroToRoomPosition, {
+              DestinationId = targetId,
+              DisableCollision = true,
+              UseDefaultSpeed = true,
+              SkipInputBlock = true,
+              ContinueToGoal = true,
+              SuccessDistance = 24,
+              Timeout = 3.5,
+            })
+          else
+            pcall(g.Move, { Id = hero.ObjectId, DestinationId = targetId, SuccessDistance = 24, ContinueToGoal = true })
+            if type(g.wait) == "function" then pcall(g.wait, 2.5) end
+          end
+          if type(g.Destroy) == "function" and (type(g.IdExists) ~= "function" or g.IdExists({ Id = targetId }) == true) then
+            pcall(g.Destroy, { Id = targetId })
+          end
+        end)
+      else
+        ok, err = pcall(g.Move, { Id = hero.ObjectId, DestinationId = targetId, SuccessDistance = 24, ContinueToGoal = true })
+      end
+      return reply((ok and "ok" or ("err " .. tostring(err))) .. (" from=%.1f,%.1f to=%.1f,%.1f"):format(p.X, p.Y, tx, ty))
     end
     -- <id> goto escape: this guest's local hero to the departure door (Teleport to it).
     -- <id> depart: the same, then the door's own use as a Use press runs it

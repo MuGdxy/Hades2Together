@@ -1349,6 +1349,7 @@ function Invoke-TrioAction([string[]]$Words) {
             #   trio hub next <1|2>                             advance a local retail dialogue line on that guest (D037)
             #   trio hub depart <1|2>                           ... and its local use of the door (a departure request, H6)
             #   trio hub teleport <1|2> <x> <y>                 the guest's local hero (its position is local, D068)
+            #   trio hub walk <1|2> <dx> <dy>                   smoothly walk the guest's local hero by (dx, dy) (D100)
             #   trio hub switch <1|2> <map>                     the guest's local retail hub door to <map>
             $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub goto <1|2> escape | hub depart <1|2> | hub use <1|2> <objectId> | hub plant <1|2> <plotId> <seed> | hub mainline <1|2> <TextLines> on|off|clear | hub near <1|2> <UnitName> | hub buy <1|2> <WorldUpgrade> | hub quest <1|2> open|close|view <Quest>|cashout <Quest> | hub gift <1|2> <Npc> <Resource> <TextLines> | hub shrine <1|2> up|down <Vow> | reset | close | hub tick <1|2> <Garden|Cook|Mailbox>TimeTick <n> | hub talk <1|2> <NpcName> <TextLines> | hub next <1|2> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
             if ($Words.Count -lt 3 -or $Words[2] -cnotin '1', '2') { throw $usage }
@@ -1369,6 +1370,7 @@ function Invoke-TrioAction([string[]]$Words) {
                 'use' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[0-9]{1,12}\z') { throw $usage } }
                 'get' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z') { throw $usage } }
                 'teleport' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A-?[0-9.]+\z' -or $Words[4] -cnotmatch '\A-?[0-9.]+\z') { throw $usage } }
+                'walk' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A-?[0-9.]+\z' -or $Words[4] -cnotmatch '\A-?[0-9.]+\z') { throw $usage } }
                 'switch' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
                 default { throw $usage }
             }
