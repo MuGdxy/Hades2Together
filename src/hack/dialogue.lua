@@ -440,7 +440,8 @@ end
 function Game:TalkPlay(original, source, textLines, args, ...)
   if not self.roomSyncClock or type(textLines) ~= "table" then return original(source, textLines, args, ...) end
   local t = self:TalkState()
-  local seat = self:TalkActionSeat()
+  local actionSeat = self:TalkActionSeat()
+  local seat = actionSeat
   local mainline = self:TalkMainlineDialogue(textLines.Name)
   -- A main story dialogue a seat's use starts in another task of its own
   -- (retail threads it: live story run F2, young Melinoe in the remembrance,
@@ -462,7 +463,10 @@ function Game:TalkPlay(original, source, textLines, args, ...)
   if Dialogue.playing(t) then return original(source, textLines, args, ...) end
   local by = sharedSeat or seat or self:RepresentativeSeat() or lowestOnline(self)
   if by == nil then return original(source, textLines, args, ...) end
-  if mainline and seat == by and type(source) == "table" and source.ObjectId and not self:TalkActionEvent() then
+  -- Only an interactive NPC use (actionSeat from Game:UseNpc) gathers (D066):
+  -- room events and boss intros/outros (actionSeat == nil, e.g. ChronosBossWonAgainstHim01)
+  -- have no seat walking up to an NPC and often run under an input block where gathering deadlocks.
+  if mainline and actionSeat and actionSeat == by and type(source) == "table" and source.ObjectId and not self:TalkActionEvent() then
     if not self:TalkGather(by, source, textLines) then return nil end
   end
   local event = self:TalkMainlineEventStart(by, name(textLines.Name) or "Unnamed",

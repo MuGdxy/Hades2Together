@@ -191,5 +191,12 @@ check("phase 3: the return keepsake for every paying online seat; retail GiveGif
   eq(table.concat(game.giftLast.keepsakes, ","), "1:TestKeepsake01", "readback")
 end)
 
+check("mainline Taverna/Fishing gift dialogues (MorosTaverna02, HecateFishing02) are in MAINLINE_GIFT", function()
+  eq(Gift.MAINLINE_GIFT.MorosTaverna02, true, "MorosTaverna02 is a team gift")
+  eq(Gift.MAINLINE_GIFT.HecateFishing02, true, "HecateFishing02 is a team gift")
+  eq(Gift.MAINLINE_GIFT.HecateBathHouse02, true, "HecateBathHouse02 is a team gift")
+  eq(Gift.MAINLINE_GIFT.HecateGift08, true, "HecateGift08 is a team gift")
+end)
+
 print(("seat_gift: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

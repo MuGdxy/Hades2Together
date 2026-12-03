@@ -30,6 +30,61 @@ local StockBoon = import("hack/stock_boon.lua")
 local Shares = import("gameplay/shares.lua")
 local Reward = {}
 
+-- Mainline loot pickup dialogue (EventPresentation.lua:1326-1368, e.g.
+-- ApolloFirstPickUp, ChaosAboutChronosNightmare01/_B): when a loot share is
+-- opened and its eligible pickup line is a main story line (D066), play it
+-- once via retail PlayTextLines in the taking seat's context so the shared
+-- dialogue and TextLinesRecord run as in retail.
+local function playMainlineLootDialogue(game, g, seat, offer)
+  local source = offer and offer.source
+  if type(source) ~= "table" or offer.dialoguePlayed or source.BlockTextLines then return end
+  if type(g.PlayTextLines) ~= "function" then return end
+  if type(game.TalkMainlineDialogue) ~= "function" then return end
+  local function pick()
+    if type(source.NextInteractLines) == "table" then
+      if source.RecheckConversationOnLootPickup and type(g.IsTextLineEligible) == "function"
+        and not g.IsTextLineEligible(g.CurrentRun, source, source.NextInteractLines) then
+        source.NextInteractLines = nil
+      else
+        return source.NextInteractLines, true
+      end
+    end
+    if type(source.InteractTextLineSets) == "table" and type(g.GetRandomEligibleTextLines) == "function" then
+      local priorities = type(g.GetNarrativeDataValue) == "function"
+        and g.GetNarrativeDataValue(source, "InteractTextLinePriorities") or nil
+      return g.GetRandomEligibleTextLines(source, source.InteractTextLineSets, priorities), false
+    end
+  end
+  local textLines, fromNext
+  if type(game.InSeatContext) == "function" then
+    local ok, a, b = pcall(game.InSeatContext, game, seat, pick)
+    if ok then textLines, fromNext = a, b end
+  else
+    textLines, fromNext = pick()
+  end
+  if type(textLines) ~= "table" or type(textLines.Name) ~= "string" or not game:TalkMainlineDialogue(textLines.Name) then
+    return
+  end
+  offer.dialoguePlayed = true
+  if fromNext then source.NextInteractLines = nil end
+  -- RecordUse MUST run AFTER PlayTextLines (EventPresentation.lua:1357-1368):
+  -- TrialUpgrade lines like ChaosAboutChronosNightmare01_B require
+  -- PathFalse = { "CurrentRun", "UseRecord", "TrialUpgrade" } inside PlayTextLines.
+  local function run()
+    g.PlayTextLines(source, textLines, { ScreenArgs = { SkipQuestStatusCheck = true } })
+    if source.ManualRecordUse and type(g.RecordUse) == "function" then
+      pcall(g.RecordUse, source.ObjectId, source.Name)
+    end
+  end
+  if type(game.ThreadInSeatContext) == "function" and type(g.thread) == "function" then
+    pcall(game.ThreadInSeatContext, game, seat, run)
+  elseif type(g.thread) == "function" then
+    pcall(g.thread, run)
+  else
+    pcall(run)
+  end
+end
+
 local function seatOf(game, seat)
   local session = game.session
   if not session or not Session.isAuthority(session) then return nil, "requires the local authority" end
@@ -209,6 +264,8 @@ function Reward.take(game, seat, id)
       local options, why = rollText(share.member.rolls[share.member.round])
       if not options then return nil, "no options for this seat: " .. tostring(why) end
       share.member.taken = true
+      local offer = share.objectId and StockBoon.offerOf(g, load, share.objectId) or StockBoon.offerFor(g, load, share.reward)
+      if offer then playMainlineLootDialogue(game, g, seat, offer) end
       return "opened name=" .. tostring(share.reward.kind) .. " options=" .. table.concat(options, ",")
     end
   end

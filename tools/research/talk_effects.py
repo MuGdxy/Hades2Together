@@ -78,6 +78,13 @@ GS_ALIAS_RE = re.compile(r"\bfor\s+\w+\s*,\s*(\w+)\s+in\s+i?pairs\(\s*GameState\
 # remembrance and was skipped as presentation on the authority).
 SESSION_FLAGS = ("InFlashback", "InDreamSequence", "BlockSpawns", "BlockHeroDeath", "BlockHeroDamage", "UnlimitedMana", "SafeMode")
 SS_ASSIGN_RE = re.compile(r"\bSessionState\.([A-Za-z0-9_]+)\s*=[^=]")
+# Room/map state writes that unlock doors, passages or NPCs on the authority
+# (UnblockHubExitForNarrative: BlockedByNarrative; UpdateChronosFlashback /
+# DeathAreaRestoredUpdateHallwayBlocks: Destroy of pre-placed numeric obstacle IDs;
+# RestoreAchillesInteraction / RestoreDemeterInteraction: unpaired RemoveInteractBlock).
+MAP_OBSTACLE_WRITE_RE = re.compile(r"\bMapState\.ActiveObstacles\b[^=\n]*\.[A-Za-z_]\w*\s*=[^=]")
+LOCAL_NUM_ID_RE = re.compile(r"\blocal\s+([A-Za-z_]\w*)\s*=\s*(\d{5,})\b")
+DESTROY_NUM_RE = re.compile(r"\bDestroy\(\s*\{\s*(?:Id\s*=\s*\d{5,}|Ids\s*=\s*\{\s*\d{5,})")
 DEPTH = 4
 
 
@@ -110,24 +117,34 @@ def referenced(scripts):
 
 def direct(body, worlds):
     """What one body does itself: (kind, why) or None."""
+    inner = body[body.find("\n") + 1:] if "\n" in body else body
     for sink in MENU_SINKS:
-        if re.search(r"\b" + sink + r"\s*\(", body):
+        if re.search(r"\b" + sink + r"\s*\(", inner):
             return "menu", f"opens a choice screen ({sink})"
-    if re.search(r"\bDestroy\(\s*\{[^}]*\b(source|npc|unit)\.ObjectId", body):
+    if re.search(r"\bDestroy\(\s*\{[^}]*\b(source|npc|unit)\.ObjectId", inner):
         return "exit", "destroys the NPC"
     for sink, why in WORLD_SINKS.items():
-        if re.search(r"\b" + sink + r"\s*\(", body):
+        if re.search(r"\b" + sink + r"\s*\(", inner):
             return "A", why
-    for m in SS_ASSIGN_RE.finditer(body):
+    for m in SS_ASSIGN_RE.finditer(inner):
         if m.group(1) in SESSION_FLAGS:
             return "A", f"sets the session flag SessionState.{m.group(1)}"
-    for m in GS_ASSIGN_RE.finditer(body):
+    if MAP_OBSTACLE_WRITE_RE.search(inner):
+        return "A", "changes a map obstacle state (MapState.ActiveObstacles)"
+    if re.search(r"\bRemoveInteractBlock\s*\(", inner) and not re.search(r"\bAddInteractBlock\s*\(", inner):
+        return "A", "unblocks an NPC interaction (RemoveInteractBlock)"
+    if DESTROY_NUM_RE.search(inner):
+        return "A", "destroys a pre-placed map obstacle"
+    for m in LOCAL_NUM_ID_RE.finditer(inner):
+        if re.search(r"\bDestroy\(\s*\{[^}]*\bId\s*=\s*" + re.escape(m.group(1)) + r"\b", inner):
+            return "A", f"destroys a pre-placed map obstacle ({m.group(1)}={m.group(2)})"
+    for m in GS_ASSIGN_RE.finditer(inner):
         # Music bookkeeping (MusicRecord, MusicEndRecord ...) is the window's own audio: presentation.
         if m.group(1) in worlds and not m.group(1).startswith("Music"):
             return "A", f"writes world GameState.{m.group(1)}"
-    for m in GS_ALIAS_RE.finditer(body):
+    for m in GS_ALIAS_RE.finditer(inner):
         alias, key = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
-        if key in worlds and not key.startswith("Music") and re.search(r"\b" + alias + r"(\.\w+|\[[^\]]+\])+\s*=[^=]", body):
+        if key in worlds and not key.startswith("Music") and re.search(r"\b" + alias + r"(\.\w+|\[[^\]]+\])+\s*=[^=]", inner):
             return "A", f"writes world GameState.{key} (through {alias})"
     return None
 

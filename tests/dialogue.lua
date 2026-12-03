@@ -860,6 +860,24 @@ test("D085: a main story dialogue in a seat's event (the night's end) plays shar
   eq(game.talkUser, nil); eq(game.talkEventUser, nil, "the marks end with the event")
 end)
 
+test("D066: a mainline room event / BossIntro (actionSeat == nil) with SeatOfHero does NOT gather", function()
+  local server, api, game, p1, p2 = twoSeats()
+  game.talkMainlineTest = { TestTalk01 = true }
+  -- Model SeatContext returning seat 1 while both seats are far from the boss/NPC.
+  local origSeatOfHero = game.SeatOfHero
+  game.SeatOfHero = function() return 1 end
+  g.positions[g.npc.ObjectId] = { X = 5000, Y = 5000 }
+  roomEvent(game, "TestTalk01")
+  frames60(server, api, game, 3)
+  game.SeatOfHero = origSeatOfHero
+  local in1, in2 = inbox(p1), inbox(p2)
+  for _, snap in ipairs({ in1.snap, in2.snap }) do
+    eq(snap.room.gat, nil, "no gathering deadlock on BossIntro/room event")
+    eq(snap.room.dlg.name, "TestTalk01"); eq(snap.room.dlg.by, 1)
+  end
+  eq(game.talk.counts.gathered, nil)
+end)
+
 test("D085: a non main story dialogue in a seat's event is that seat's own: local on its guest", function()
   local restore = seatScope()
   local server, api, game, p1, p2 = twoSeats()

@@ -776,5 +776,20 @@ test("guest door: unlocked exit gets a minimal use table; local Use sends exitVo
   eq(game.exitVote.vote.initiator, 2); eq(game.exitVote.vote.door, 300)
 end)
 
+test("VoteTargetCheck accepts nameless UseEscapeDoor obstacles (Hub_PreRun 420947/555784)", function()
+  local _, _, game = authority()
+  g.MapState.ActiveObstacles = {
+    [420947] = { ObjectId = 420947, OnUsedFunctionName = "UseEscapeDoor" },
+    [555784] = { ObjectId = 555784, OnUsedFunctionName = "UseEscapeDoor" },
+  }
+  g.IsUseable = function() return true end
+  local obj1, kind1 = game:VoteTargetCheck(420947)
+  eq(obj1, g.MapState.ActiveObstacles[420947], "420947 checked without Name")
+  eq(kind1, "vote")
+  local obj2, kind2 = game:VoteTargetCheck(555784)
+  eq(obj2, g.MapState.ActiveObstacles[555784], "555784 checked without Name")
+  eq(kind2, "vote")
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

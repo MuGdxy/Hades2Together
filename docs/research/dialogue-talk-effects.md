@@ -2,7 +2,7 @@
 
 由 `tools/research/talk_effects.py` 扫本机原版脚本生成（`--check` 防漂移）。私聊在该席访客本地播放；句中函数按它改什么分四类：**L** 本地（演出或只写本席记录）、**A** 权威（房间/英雄/世界，`talkEffect`）、**exit** NPC 离场（每个在线席都聊过才执行）、**menu** 交互界面（字段 NPC 的选项菜单，本段不支持，访客拒绝并计数）。
 
-合计：L 136，A 27，exit 14，menu 6（共 183 个函数名）。
+合计：L 129，A 34，exit 14，menu 6（共 183 个函数名）。
 
 | 函数 | 类 | 依据 | 引用次数 |
 | --- | --- | --- | --- |
@@ -34,7 +34,7 @@
 | `ChariotDeparturePresentation` | L | presentation only (PresentationBiomeI.lua:2191) | 1 |
 | `CharybdisRevealPresentation` | L | presentation only (PresentationBiomeG.lua:578) | 2 |
 | `CheckConversations` | L | presentation only (RoomLogic.lua:3715) | 2 |
-| `CheckPriorityConversations` | A | via ActivateForPriorityConversation: via SetupUnit: sets up a gameplay unit (RoomLogic.lua:3214) | 2 |
+| `CheckPriorityConversations` | A | via ActivateForPriorityConversation: via SetupUnit: writes world GameState.SpawnRecord (RoomLogic.lua:3214) | 2 |
 | `ChronosCrouchPresentation` | L | presentation only (FlashbackPresentation.lua:453) | 1 |
 | `ChronosExit` | exit | the NPC leaves (RoomPresentation.lua:2567) | 48 |
 | `ChronosSanctumExitPresentation` | exit | the NPC leaves (PresentationBiomeI.lua:1550) | 2 |
@@ -42,9 +42,9 @@
 | `ConcludeFlashback` | A | loads a map (FlashbackPresentation.lua:788) | 2 |
 | `CreditsSecretMusicOff` | L | presentation only (PresentationBiomeI.lua:2303) | 1 |
 | `CrowdReactionPresentationEventSource` | L | presentation only (EncounterPresentation.lua:479) | 42 |
-| `DeathAreaRestorationPresentation` | A | via ActivatePrePlaced: via SetupUnit: sets up a gameplay unit (RoomLogic.lua:3214) | 1 |
+| `DeathAreaRestorationPresentation` | A | destroys a pre-placed map obstacle (PresentationBiomeI.lua:1952) | 1 |
 | `DeathAreaRestoredToCreditsPresentation` | A | loads a map (PresentationBiomeI.lua:2198) | 1 |
-| `DeathAreaRestoredUpdateHallwayBlocks` | L | presentation only (PresentationBiomeI.lua:2073) | 6 |
+| `DeathAreaRestoredUpdateHallwayBlocks` | A | destroys a pre-placed map obstacle (firstImpassabilityId=800606) (PresentationBiomeI.lua:2073) | 6 |
 | `DieHardShadeRevealPresentation` | L | presentation only (RoomPresentation.lua:3747) | 1 |
 | `DionysusBathHouseEndPresentation` | L | presentation only (PresentationBiomeP.lua:936) | 8 |
 | `DionysusBathHouseStartPresentation` | L | presentation only (PresentationBiomeP.lua:885) | 8 |
@@ -52,7 +52,7 @@
 | `DisplayTrueEndingInfoBanner` | L | presentation only (EventPresentation.lua:3781) | 1 |
 | `DoomContextArtPresentation` | L | presentation only (RoomPresentation.lua:1729) | 21 |
 | `DoraStartDissipate` | L | presentation only (HubPresentation.lua:5143) | 1 |
-| `DoraStopDissipate` | L | presentation only (HubPresentation.lua:5154) | 1 |
+| `DoraStopDissipate` | A | unblocks an NPC interaction (RemoveInteractBlock) (HubPresentation.lua:5154) | 1 |
 | `DoraTeleportExit` | exit | the NPC leaves (HubPresentation.lua:5272) | 7 |
 | `DreamSpeechPresentation` | L | presentation only (PresentationBiomeI.lua:1297) | 17 |
 | `EchoChoice` | menu | opens a choice screen (OpenUpgradeChoiceMenu) (EventLogic.lua:906) | 70 |
@@ -135,8 +135,8 @@
 | `RelationshipAdvancedPresentation` | L | presentation only (GiftPresentation.lua:1) | 28 |
 | `RemoveHermesInPerson` | A | creates loot (EventPresentation.lua:3585) | 17 |
 | `ResourceGiftedInEventPresentation` | L | presentation only (EventPresentation.lua:1972) | 62 |
-| `RestoreAchillesInteraction` | L | presentation only (PresentationBiomeI.lua:2038) | 1 |
-| `RestoreDemeterInteraction` | L | presentation only (PresentationBiomeQ.lua:2798) | 1 |
+| `RestoreAchillesInteraction` | A | unblocks an NPC interaction (RemoveInteractBlock) (PresentationBiomeI.lua:2038) | 1 |
+| `RestoreDemeterInteraction` | A | unblocks an NPC interaction (RemoveInteractBlock) (PresentationBiomeQ.lua:2798) | 1 |
 | `RestoreMusicianMusic` | L | presentation only (AudioLogic.lua:260) | 1 |
 | `ResumeApolloSinging` | L | presentation only (PresentationBiomeQ.lua:2733) | 15 |
 | `ResumeMusicianMusic` | L | presentation only (AudioLogic.lua:296) | 3 |
@@ -182,10 +182,10 @@
 | `UnSummonAthena` | L | presentation only (PresentationBiomeF.lua:548) | 1 |
 | `UnSummonNeoChronos` | L | presentation only (PresentationBiomeI.lua:2528) | 2 |
 | `UnSummonOdysseus` | L | presentation only (PresentationBiomeG.lua:841) | 4 |
-| `UnblockHubExitForNarrative` | L | presentation only (HubPresentation.lua:5546) | 7 |
+| `UnblockHubExitForNarrative` | A | changes a map obstacle state (MapState.ActiveObstacles) (HubPresentation.lua:5546) | 7 |
 | `UnlockCosmeticsShop` | L | presentation only (EventPresentation.lua:3390) | 1 |
 | `UnmuteSpeakerPermanent` | L | presentation only (PresentationBiomeO.lua:395) | 2 |
-| `UpdateChronosFlashback` | L | presentation only (FlashbackPresentation.lua:446) | 1 |
-| `UpdateHubMainFlashback` | L | presentation only (FlashbackPresentation.lua:78) | 3 |
+| `UpdateChronosFlashback` | A | destroys a pre-placed map obstacle (FlashbackPresentation.lua:446) | 1 |
+| `UpdateHubMainFlashback` | A | destroys a pre-placed map obstacle (FlashbackPresentation.lua:78) | 3 |
 | `WretchedBrokerReaction` | L | presentation only (HubPresentation.lua:5320) | 4 |
 | `ZagreusSpearEquipPresentation` | L | presentation only (PresentationBiomeI.lua:1301) | 2 |

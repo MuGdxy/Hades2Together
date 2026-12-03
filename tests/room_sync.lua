@@ -241,9 +241,10 @@ local function stockGame()
   return stock
 end
 
-local function authority(timeout)
+local function authority(timeout, customize)
   local api = socketApi()
   g = stockGame()
+  if customize then customize(g) end
   env.rom.game = g
   env.config.roomSyncTimeout = timeout
   local session = Session.new("serve", 4)
@@ -605,6 +606,52 @@ test("after a release the first appearance of each awaited seat is recorded", fu
   RoomSync.update(sync, 4, { 2 }, 0.95, 6, { [1] = true, [2] = true })
   eq(sync.appeared[2], 0.9, "first appearance")
   eq(RoomSync.line(sync):match("appeared=(%S+)"), "2@0.900")
+end)
+
+test("premature UnlockRoomExits during LoadMap/HoldRoomStart/StartRoomPresentation is ignored (9.4 flashback door 420896)", function()
+  local unlockCalls = 0
+  local server, api, game = authority(30, function(stock)
+    function stock.LoadMap() end
+    function stock.StartRoomPresentation(_, r) r.presented = true end
+    function stock.UnlockRoomExits(_, r)
+      unlockCalls = unlockCalls + 1
+      r.ExitsUnlocked = true
+      if stock.MapState.OfferedExitDoors[420896] then stock.MapState.OfferedExitDoors[420896].ReadyToUse = true end
+    end
+    function stock.StartRoom(rRun, r)
+      rRun.Hero.ObjectId = 40000
+      stock.SetupPreActivatedEnemies(r)
+      stock.MapState.OfferedExitDoors[420896] = { ObjectId = 420896, Name = "I_PostBossExit" }
+      stock.StartRoomPresentation(rRun, r)
+      stock.UnlockRoomExits(rRun, r)
+    end
+  end)
+  local nextRoom = { Name = "I_ChronosFlashback01" }
+  local run = { Hero = {}, CurrentRoom = nextRoom }
+  g.CurrentRun = run
+  local guest = joined(server, api, "Guest2", 2)
+  -- ChronosSanctumExitPresentation sets CurrentRoom = nextRoom and calls LoadMap without LeaveRoom.
+  g.LoadMap({ Name = nextRoom.Name })
+  -- Stale UseNPCPostTextLines from previous room fires UnlockRoomExits before StartRoom loads.
+  g.UnlockRoomExits(run, nextRoom)
+  eq(nextRoom.ExitsUnlocked, nil, "blocked between LoadMap and StartRoom")
+  eq(unlockCalls, 0, "retail UnlockRoomExits not called yet")
+  -- StartRoom holds at SetupPreActivatedEnemies (before AssignObstacles puts 420896 in OfferedExitDoors).
+  game.current = { room = nextRoom, inst = 8 }
+  local co = coroutine.create(function() g.StartRoom(run, nextRoom) end)
+  assert(coroutine.resume(co))
+  frames60(server, api, co, 6)
+  eq(game.roomSync.phase, "waiting", "held at D036 barrier")
+  g.UnlockRoomExits(run, nextRoom)
+  eq(nextRoom.ExitsUnlocked, nil, "blocked during HoldRoomStart")
+  eq(unlockCalls, 0, "still not called during hold")
+  -- Guest signals roomReady -> barrier releases -> StartRoom assigns 420896, runs StartRoomPresentation, unlocks.
+  guest.incoming = frame(Messages.roomReady(8))
+  frames60(server, api, co, 12)
+  eq(nextRoom.ExitsUnlocked, true, "unlocked after StartRoomPresentation")
+  eq(g.MapState.OfferedExitDoors[420896].ReadyToUse, true, "door 420896 ReadyToUse=true")
+  eq(unlockCalls, 1, "retail UnlockRoomExits ran once with doors present")
+  server:close()
 end)
 
 print(("room_sync: %d passed, %d failed"):format(passed, failures))
