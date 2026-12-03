@@ -4,6 +4,8 @@ local Bridge = import("dev/bridge.lua")
 local Console = import("dev/console.lua")
 
 local Session = import("protocol/session.lua")
+local Camera = import("gameplay/camera.lua")
+local CameraHack = import("hack/camera.lua")
 local Nameplates = import("hack/nameplates.lua")
 local WorldView = import("hack/world_view.lua")
 
@@ -109,6 +111,8 @@ function Menu.publish(control, game, state)
     if game.RoomIntroLine then emit(game:RoomIntroLine() .. "\n") end
     -- Unified presentation primitive mirror counters (D099, hack/pres_mirror.lua).
     if game.PresMirrorLine then emit(game:PresMirrorLine() .. "\n") end
+    -- Authority bbox + margin frame-all camera (D101, hack/camera.lua).
+    emit(CameraHack.line(game.authorityCamera or Camera.new(), "camera") .. "\n")
   end
   for _, hero in ipairs(heroes) do emit(Bridge.actorLine("hero", hero) .. "\n") end
   local plates = {}
@@ -174,6 +178,9 @@ function Menu.pump(control, game)
   control.lastClock = now
   game:Install()
   game:Step(dt, tick)
+  if Session.isAuthority(game.session) then
+    pcall(CameraHack.updateAuthority, game, now)
+  end
   Menu.publish(control, game, "polling")
 end
 

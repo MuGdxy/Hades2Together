@@ -9,6 +9,7 @@ local Input = import("client/input.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local SeatContext = import("hack/seat_context.lua")
+local HubRoom = import("hack/hub_room.lua")
 local Util = import("hack/game_util.lua")
 local gameCall = Util.gameCall
 
@@ -237,6 +238,14 @@ function Game:PadOwner()
   local g = rom.game
   if self.localPad then
     local hero, room = SeatContext.taskHero(g), self:ActiveRoom(g)
+    -- D101: Crossroads local mode runs retail CurrentHubRoom without Gate.follow
+    -- or Game:OnMap; accept CurrentHubRoom once deferred obstacle init finished.
+    if not room and type(g.CurrentHubRoom) == "table" and HubRoom.isMap(g, g.CurrentHubRoom.Name) then
+      local mapState = g.SessionMapState
+      if type(mapState) == "table" and mapState.DeferredObstacleInitializationFinished == true then
+        room = g.CurrentHubRoom
+      end
+    end
     local load = g.SessionState and g.SessionState.MapLoads
     if room and not room.Leaving and hero and type(hero.ObjectId) == "number" and hero.ObjectId > 0
       and Messages.validTick(load) and load > 0 then

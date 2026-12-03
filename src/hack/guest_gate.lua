@@ -233,7 +233,7 @@ end
 -- is listed under Gate.PERSIST so each hooked name appears once).
 Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition", "RunEventsGeneric",
   "SetupObstacle", "LoadMap", "SpawnObstacle", "SpawnUnit",
-  "OnProjectileCreation", "OnProjectileDeath" }
+  "OnProjectileCreation", "OnProjectileDeath", "resume" }
 
 function Gate.new()
   return { installed = false, hooks = Hooks.new(), rejected = {}, seq = 0,
@@ -241,7 +241,8 @@ function Gate.new()
     config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {}, pendingDestroy = {}, frame = 0,
     startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0,
     mode = "view", modes = { ["local"] = 0, view = 0 }, localPassed = 0,
-    viewProjectiles = {}, spawningViewProjectile = false, viewProjTriggersSkipped = 0 }
+    viewProjectiles = {}, spawningViewProjectile = false, viewProjTriggersSkipped = 0,
+    nativeHeroIds = {}, nativeHeroTriggersSkipped = 0 }
 end
 
 -- A state made by an earlier release (hot reload) lacks the newer fields:
@@ -966,6 +967,41 @@ function route.OnProjectileDeath(state, g, ...)
   return wrapProjectileRegister(state, g, "OnProjectileDeath", "death", ...)
 end
 
+-- D101: isolated peer H2TGuest PlayerUnits on a guest (both Dungeon View and
+-- Crossroads HubLocal) must never fire retail engine triggers such as
+-- AutoActivate room-switch doors (e.g. Hub_PreRun door 421119 -> Hub_Main) or
+-- collision/use handlers. The engine's cached Main.lua dispatch calls global
+-- `resume(co, _threads, func, triggerArgs)` dynamically on every trigger;
+-- local CurrentRun.Hero always carries UserTable, whereas unattached peer
+-- H2TGuest units have UserTable == nil even on the exact C++ spawn frame
+-- before Puppet.ensure records their id in nativeHeroIds.
+function route.resume(state, g, co, threads, func, triggerArgs, ...)
+  if state.installed and func ~= nil and type(triggerArgs) == "table" then
+    local nh = state.nativeHeroIds
+    local hero = type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil
+    local usee = type(triggerArgs.TriggeredByTable) == "table" and triggerArgs.TriggeredByTable or nil
+    if triggerArgs.DidAutoActivate == true or (usee ~= nil and usee.AutoActivate == true) then
+      local userNil = triggerArgs.UserTable == nil
+      local foreignUser = userNil or (hero ~= nil and triggerArgs.UserTable ~= hero)
+      state.lastAutoActivate = ("%s:userNil=%s:foreign=%s"):format(
+        tostring(usee and usee.ObjectId or triggerArgs.triggeredById or "none"),
+        tostring(userNil), tostring(foreignUser))
+      if foreignUser then
+        state.nativeHeroTriggersSkipped = (state.nativeHeroTriggersSkipped or 0) + 1
+        return
+      end
+    end
+    if type(nh) == "table" and next(nh) ~= nil then
+      if nh[triggerArgs.UserId] or nh[triggerArgs.triggeredById]
+        or nh[triggerArgs.AttackerId] or nh[triggerArgs.CollideeId] then
+        state.nativeHeroTriggersSkipped = (state.nativeHeroTriggersSkipped or 0) + 1
+        return
+      end
+    end
+  end
+  return original(state, g, "resume")(co, threads, func, triggerArgs, ...)
+end
+
 function route.LoadMap(state, g, args)
   -- Map changes come from Gate.follow only (it calls the stock body itself).
   count(state, "LoadMap")
@@ -1046,7 +1082,7 @@ local function hookFor(state, g, name)
       local ok, err = pcall(Gate.LOCAL_OBSERVE[name], state, g, ...)
       if not ok then state.observeError = name .. ": " .. tostring(err) end
     end
-    if state.mode == "local" and not Gate.localKept(name) and name ~= "SetConfigOption" then
+    if state.mode == "local" and not Gate.localKept(name) and name ~= "SetConfigOption" and name ~= "resume" then
       local args = ...
       if type(args) == "table" and (name == "SpawnObstacle" or name == "SpawnUnit") then args.H2TView = nil end
       state.localPassed = (state.localPassed or 0) + 1

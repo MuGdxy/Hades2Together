@@ -582,7 +582,7 @@ test("D103: guest_gate target lists have zero duplicates across all categories w
       count = count + 1
     end
   end
-  eq(count, 75, "exact target union size preserved")
+  eq(count, 76, "exact target union size preserved (75 + D101 resume)")
   for _, mustKeep in ipairs({ "RequestSave", "SaveCheckpoint", "Save", "ValidateCheckpoint", "SaveProfile", "SetConfigOption", "UseEscapeDoor", "UseShrineObject" }) do
     assert(seen[mustKeep] ~= nil, "still guarded: " .. mustKeep)
     eq(Gate.localKept(mustKeep), true, "still kept in local mode: " .. mustKeep)
