@@ -94,6 +94,59 @@ end
         self.assertEqual(by_name["SafeBannerPresentation"]["category"], "PureVisual")
         self.assertEqual(by_name["HiddenRewardPresentation"]["category"], "StateOrEngine")
 
+    def test_verify_policy_lua_enforces_visual_only_sinks_and_wait_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts_dir = Path(tmp) / "scripts"
+            scripts_dir.mkdir()
+            (scripts_dir / "Sample.lua").write_text(
+                """
+function RootFadeAnimation()
+    NotifyOnAnimationTimeRemaining({ Id = 1, Notify = "FadeDone" })
+    waitUntil( "FadeDone" )
+end
+function CallerFadePresentation()
+    RootFadeAnimation()
+    wait( 0.5 )
+end
+""",
+                encoding="utf-8-sig",
+            )
+            data = authlean_audit.build_audit(scripts_dir)
+
+            good = Path(tmp) / "good.lua"
+            good.write_text(
+                'return { sinks = { "PlaySound", "CreateAnimation" }, '
+                'waitPolicies = { RootFadeAnimation = { kind = "fade_wait", duration = 0.05 } } }\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(authlean_audit.verify_policy_lua(scripts_dir, data, good), [])
+
+            bad_gameplay = Path(tmp) / "bad_gameplay.lua"
+            bad_gameplay.write_text(
+                'return { sinks = { "PlaySound", "Teleport" }, '
+                'waitPolicies = { RootFadeAnimation = { kind = "fade_wait" } } }\n',
+                encoding="utf-8",
+            )
+            errs = authlean_audit.verify_policy_lua(scripts_dir, data, bad_gameplay)
+            self.assertTrue(any("Teleport" in e for e in errs), errs)
+
+            bad_uncovered = Path(tmp) / "bad_uncovered.lua"
+            bad_uncovered.write_text(
+                'return { sinks = { "PlaySound" }, waitPolicies = {} }\n',
+                encoding="utf-8",
+            )
+            errs = authlean_audit.verify_policy_lua(scripts_dir, data, bad_uncovered)
+            self.assertTrue(any("CallerFadePresentation" in e for e in errs), errs)
+
+            bad_legacy = Path(tmp) / "bad_legacy.lua"
+            bad_legacy.write_text(
+                'return { sinks = { "PlaySound" }, fixedWait = 0.5, '
+                'waitPolicies = { RootFadeAnimation = { kind = "fade_wait" } } }\n',
+                encoding="utf-8",
+            )
+            errs = authlean_audit.verify_policy_lua(scripts_dir, data, bad_legacy)
+            self.assertTrue(any("fixedWait" in e for e in errs), errs)
+
 
 @unittest.skipUnless((SCRIPTS / "RoomPresentation.lua").is_file(), "installed Hades II scripts not found")
 class AuthleanAuditStockTests(unittest.TestCase):
@@ -197,8 +250,8 @@ class AuthleanAuditStockTests(unittest.TestCase):
             authlean_audit.render_doc(self.data),
         )
         self.assertEqual(
-            authlean_audit.OUT_LUA.read_text(encoding="utf-8"),
-            authlean_audit.render_lua(self.data),
+            authlean_audit.verify_policy_lua(SCRIPTS, self.data, authlean_audit.OUT_LUA),
+            [],
         )
 
 
