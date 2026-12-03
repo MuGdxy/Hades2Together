@@ -379,6 +379,49 @@ h3 { font-size: clamp(1.25rem, 2.1vw, 1.55rem); }
 .tier-endgame .tier-dot { background: var(--tier-endgame); }
 .tier-coop .tier-dot { background: var(--tier-coop); }
 
+.tech-banner {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 1.4rem 2.2rem;
+  align-items: center;
+  margin-block: 0 clamp(2.2rem, 5vw, 3.6rem);
+  padding: clamp(1.3rem, 3.2vw, 2.25rem);
+  border: 1px solid #3c5766;
+  border-left: 3px solid var(--tier-coop);
+  border-radius: .5rem;
+  background: radial-gradient(ellipse at 100% 20%, #1d2f3a, transparent 68%), var(--panel);
+  scroll-margin-top: 5.5rem;
+}
+
+.tech-banner h2 {
+  margin-block: .35rem .6rem;
+  font-size: clamp(1.55rem, 2.9vw, 2.2rem);
+}
+
+.tech-banner-detail {
+  max-width: 48rem;
+  color: var(--muted);
+}
+
+.tech-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-top: 1rem;
+}
+
+.tech-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: .32rem .72rem;
+  border: 1px solid #38525f;
+  border-radius: 999px;
+  background: #121c1d;
+  color: #cde8fb;
+  font-size: .84rem;
+  font-weight: 600;
+}
+
 .download {
   display: grid;
   grid-template-columns: 1.35fr 1fr;
@@ -483,7 +526,7 @@ h3 { font-size: clamp(1.25rem, 2.1vw, 1.55rem); }
 @media (max-width: 58rem) {
   .hero-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hero-stats div:nth-child(odd) { border-left: 0; padding-left: .25rem; }
-  .milestone-banner { grid-template-columns: 1fr; }
+  .milestone-banner, .tech-banner { grid-template-columns: 1fr; }
   .download { grid-template-columns: 1fr; }
   .guide-grid { grid-template-columns: 1fr; }
 }

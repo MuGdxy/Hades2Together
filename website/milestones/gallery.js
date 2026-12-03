@@ -12,6 +12,7 @@ const copy = {
   en: {
     skip: "Skip to content",
     back: "Back to downloads",
+    navTech: "Tech",
     cancel: "Return to downloads",
     gateEyebrow: "SPOILER-GATED GALLERY",
     warning: "Story spoilers ahead",
@@ -53,6 +54,7 @@ const copy = {
   "zh-CN": {
     skip: "跳到主要内容",
     back: "返回下载页",
+    navTech: "技术分享",
     cancel: "返回下载页",
     gateEyebrow: "分级防剧透门禁",
     warning: "查看前请确认剧透",
@@ -149,6 +151,8 @@ function updateCrossPageLinks() {
     const node = $(id);
     if (node) node.href = backHref;
   }
+  const techNav = $("nav-tech-link");
+  if (techNav) techNav.href = `../tech/${hash}`;
 }
 
 function showPhoto(url, caption, meta) {

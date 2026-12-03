@@ -19,6 +19,7 @@ const releaseTitle = document.querySelector("#release-title");
 const releaseDetail = document.querySelector("#release-detail");
 const installerLink = document.querySelector("#installer-link");
 const storyTriggers = document.querySelectorAll("[data-open-milestones]");
+const techLinks = document.querySelectorAll("[data-tech-link]");
 const storyWarning = document.querySelector("#story-warning");
 
 let activeTrigger = null;
@@ -65,6 +66,11 @@ function renderLanguage() {
 
   for (const button of languageButtons) {
     button.setAttribute("aria-pressed", String(button.dataset.language === language));
+  }
+
+  const techHref = `./tech/${buildStateHash({ lang: language })}`;
+  for (const anchor of techLinks) {
+    anchor.href = techHref;
   }
 
   renderRelease();
