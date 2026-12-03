@@ -488,7 +488,7 @@ function Game:HubPosition(seat, msg, now)
   local st = self:HubLocalState()
   st.positions = st.positions or {}
   local before = st.positions[seat] and st.positions[seat].map
-  st.positions[seat] = { map = msg.map, x = msg.x, y = msg.y, a = msg.a, busy = msg.busy, at = now }
+  st.positions[seat] = { map = msg.map, x = msg.x, y = msg.y, a = msg.a, busy = msg.busy, tp = msg.tp, at = now }
   st.posSerial = (st.posSerial or 0) + 1
   -- A seat entered a map another seat is on: the merge sync point (D072).
   if before ~= nil and before ~= msg.map and self:HubMode() == "local" then
@@ -750,7 +750,7 @@ function Game:HubPeersFor(seat)
   for other, pos in pairs(st.positions) do
     local slot = self.session and self.session.slots[other]
     if other ~= seat and Session.slotOnline(slot) then
-      peers[#peers + 1] = { s = other, map = pos.map, x = pos.x, y = pos.y, a = pos.a, busy = pos.busy, name = slot.name }
+      peers[#peers + 1] = { s = other, map = pos.map, x = pos.x, y = pos.y, a = pos.a, busy = pos.busy, name = slot.name, tp = pos.tp }
     end
   end
   table.sort(peers, function(a, b) return a.s < b.s end)

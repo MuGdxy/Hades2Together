@@ -19,7 +19,13 @@ WorldView.MAX_EVENTS = 4096
 -- Wrapped stock Lua entries. Engine triggers (OnProjectileCreation and
 -- OnProjectileDeath) cannot be unregistered; their handlers check the state.
 WorldView.WRAPPED = { "SetAnimation", "CreateAnimation", "StopAnimation", "SetAlpha", "SetScale", "SetColor",
-  "Damage", "CreateProjectileFromUnit", "PlaySpeech", "CreateAnimationsBetween", "SpawnObstacle" }
+  "Damage", "CreateProjectileFromUnit", "PlaySpeech", "CreateAnimationsBetween", "SpawnObstacle", "Teleport" }
+-- D100: minimum displacement (px) for a stock Teleport call to increment an
+-- entity's monotonic teleport counter `tp` and suppress snapshot velocity.
+WorldView.TELEPORT_MIN_DIST = 24
+-- Teleport hook runs inside seatWorld (priority 65) so fanned-out guest hero
+-- teleports are captured alongside the primary hero's Teleport.
+WorldView.TELEPORT_PRIORITY = 68
 -- Leave room for the TCP length header and the snap2 envelope fields.
 WorldView.FRAME_LIMIT = Codec.MAX_BYTES - 1024
 -- One ev2 stays under half of MAX_BYTES (a room load emitted 1216 events, 57 KB).
@@ -74,7 +80,7 @@ function WorldView.state(game)
     s = { events = {}, dropped = 0, rejected = 0, tick = 0, uiSent = {},
       keys = { serial = 0, ids = {} }, projectiles = { serial = 0, ids = {}, live = {} },
       present = {}, intact = {}, broken = {}, looks = {}, last = {}, counts = {}, acts = {}, hits = {}, custom = {},
-      tempAnchors = {}, fxAnchors = {} }
+      tempAnchors = {}, fxAnchors = {}, teleports = {}, teleported = {}, teleportCount = 0 }
     game.worldView = s
   end
   return s
@@ -86,6 +92,7 @@ local function resetRoom(s, inst)
   s.present, s.intact, s.broken, s.looks, s.last = {}, {}, {}, {}, {}
   s.acts, s.hits, s.dead, s.dying, s.lastUnits = {}, {}, {}, {}, {}
   s.tempAnchors, s.fxAnchors = {}, {}
+  s.teleports, s.teleported = {}, {}
 end
 
 -- k = "<inst>:<first-seen serial>". A reused native id with a different stock
@@ -154,6 +161,90 @@ function WorldView.entityKey(game, g, id)
   end
   if s.fxAnchors and s.fxAnchors[id] then return WorldView.key(s, id, s.fxAnchors[id].n) end
   return nil
+end
+
+-- D100: explicitly marks an authority entity as teleported in the current tick
+-- (used when a teleport is requested even over a short distance).
+function WorldView.markTeleport(game, id, startX, startY)
+  local s = game and game.worldView
+  if not s or not s.keys or not s.keys.inst or not stockId(id) then return nil end
+  s.teleports = s.teleports or {}
+  s.teleported = s.teleported or {}
+  local tp = (s.teleports[id] or 0) + 1
+  s.teleports[id] = tp
+  s.teleported[id] = true
+  s.teleportCount = (s.teleportCount or 0) + 1
+  s.lastTeleportId, s.lastTeleportTp = id, tp
+  count(s, "teleport")
+  -- Re-anchor same-tick pre-teleport fx create events (e.g. Boss TeleportStartFx)
+  -- to the pre-teleport world coordinate so guests draw start FX at the origin.
+  if finite(startX) and finite(startY) then
+    local entry = s.keys.ids[id]
+    if entry then
+      local tick = s.tick + 1
+      for i = #s.events, 1, -1 do
+        local item = s.events[i]
+        if item.tick ~= tick then break end
+        local ev = item.ev
+        if ev and ev.k == "fx" and ev.op == "create" and ev.e == entry.k then
+          ev.e, ev.x, ev.y = nil, startX, startY
+        end
+      end
+    end
+  end
+  return tp
+end
+
+local function teleportTargets(args)
+  local ids = {}
+  if type(args) ~= "table" then return ids end
+  if stockId(args.Id) then ids[#ids + 1] = args.Id end
+  if type(args.Ids) == "table" then
+    for _, id in ipairs(args.Ids) do
+      if stockId(id) then ids[#ids + 1] = id end
+    end
+  end
+  return ids
+end
+
+local function recordTeleport(s, g, ids, before, explicit)
+  if not s.keys.inst then return end
+  s.teleports = s.teleports or {}
+  s.teleported = s.teleported or {}
+  local minDistSq = WorldView.TELEPORT_MIN_DIST * WorldView.TELEPORT_MIN_DIST
+  local tick = s.tick + 1
+  for _, id in ipairs(ids) do
+    local b = before and before[id]
+    local ax, ay = location(g, id)
+    local moved = false
+    if b and ax and ay then
+      local dx, dy = ax - b[1], ay - b[2]
+      if dx * dx + dy * dy > minDistSq then moved = true end
+    elseif explicit then
+      moved = true
+    end
+    if moved or explicit then
+      local tp = (s.teleports[id] or 0) + 1
+      s.teleports[id] = tp
+      s.teleported[id] = true
+      s.teleportCount = (s.teleportCount or 0) + 1
+      s.lastTeleportId, s.lastTeleportTp = id, tp
+      count(s, "teleport")
+      if b then
+        local entry = s.keys.ids[id]
+        if entry then
+          for i = #s.events, 1, -1 do
+            local item = s.events[i]
+            if item.tick ~= tick then break end
+            local ev = item.ev
+            if ev and ev.k == "fx" and ev.op == "create" and ev.e == entry.k then
+              ev.e, ev.x, ev.y = nil, b[1], b[2]
+            end
+          end
+        end
+      end
+    end
+  end
 end
 
 local function targets(args)
@@ -639,6 +730,33 @@ local function hookFor(s, g, name)
       pcall(record, s, args, results, g)
       return table.unpack(results, 1, results.n)
     end
+  elseif name == "Teleport" then
+    return function(nextFn, args, ...)
+      local before, ids, explicit
+      if type(args) == "table" and s.keys.inst then
+        explicit = args.H2TTeleport == true
+        if explicit then
+          local copy = {}
+          for k, v in pairs(args) do
+            if k ~= "H2TTeleport" then copy[k] = v end
+          end
+          args = copy
+        end
+        ids = teleportTargets(args)
+        if #ids > 0 then
+          before = {}
+          for _, id in ipairs(ids) do
+            local bx, by = location(g, id)
+            if bx and by then before[id] = { bx, by } end
+          end
+        end
+      end
+      local results = table.pack(nextFn(args, ...))
+      if ids and #ids > 0 then
+        pcall(recordTeleport, s, g, ids, before, explicit)
+      end
+      return table.unpack(results, 1, results.n)
+    end
   elseif name == "PlaySpeech" then
     return function(nextFn, args, ...)
       if type(args) == "table" then pcall(record, s, args, g) end
@@ -716,7 +834,10 @@ function WorldView.install(game, g)
   if s.module == WorldView then return s end
   s.registryOf = registry(s, game)
   local specs = {}
-  for _, name in ipairs(WorldView.WRAPPED) do specs[#specs + 1] = { name, hookFor(s, g, name) } end
+  for _, name in ipairs(WorldView.WRAPPED) do
+    local prio = name == "Teleport" and WorldView.TELEPORT_PRIORITY or nil
+    specs[#specs + 1] = { name, hookFor(s, g, name), prio }
+  end
   Hooks.sync(s.registryOf, g, "worldView", specs)
   s.module = WorldView
   registerTriggers(s, g)
@@ -731,7 +852,10 @@ end
 
 local function velocity(s, e, id, time)
   local last = s.last[id]
-  if last and time > last.time and e.x and e.y then
+  if s.teleported and s.teleported[id] then
+    -- D100: a Teleport is a direct coordinate jump, never movement velocity.
+    e.vx, e.vy = 0, 0
+  elseif last and time > last.time and e.x and e.y then
     local dt = time - last.time
     e.vx, e.vy = (e.x - last.x) / dt, (e.y - last.y) / dt
   end
@@ -743,6 +867,8 @@ local function actorEntity(s, actor, class, time)
   local e = { k = WorldView.key(s, actor.id, name), id = actor.id, c = class, n = name,
     x = actor.x, y = actor.y, a = actor.facing, hp = actor.hp, mhp = actor.maxHp, al = actor.alive }
   if class == "hero" and Messages.validTick(actor.playerId) and actor.playerId >= 1 then e.s = actor.playerId end
+  local tp = s.teleports and s.teleports[actor.id]
+  if tp and tp > 0 then e.tp = tp end
   local looks = s.looks[actor.id]
   if looks then e.vis, e.sc = looks.vis, looks.sc end
   velocity(s, e, actor.id, time)
@@ -868,6 +994,7 @@ local function readFxAnchors(s, g, time, seen, add)
           mkr = attKey and anchor.mkr or nil,
           vis = looks and looks.vis or nil,
           sc = looks and looks.sc or nil,
+          tp = s.teleports and s.teleports[id] or nil,
         }
         add(e, id)
         emitted = emitted + 1
@@ -904,7 +1031,8 @@ local function readObjects(s, g, add)
     if not exists(id) then return end
     local name = resourceName(value.Name) or resourceName(call(g, "GetName", { Id = id }))
     local x, y = location(g, id)
-    add({ k = WorldView.key(s, id, name), id = id, c = "obj", n = name, sub = sub, st = st, x = x, y = y }, id)
+    add({ k = WorldView.key(s, id, name), id = id, c = "obj", n = name, sub = sub, st = st, x = x, y = y,
+      tp = s.teleports and s.teleports[id] or nil }, id)
     return true
   end
   for _, id in ipairs(sortedIds(map.OfferedExitDoors)) do
@@ -1124,9 +1252,12 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     end
     -- An id that left the snapshot gets a fresh key if it returns.
     for id in pairs(s.present) do
-      if not seen[id] and not s.broken[id] then s.keys.ids[id] = nil; s.acts[id] = nil; s.hits[id] = nil end
+      if not seen[id] and not s.broken[id] then
+        s.keys.ids[id] = nil; s.acts[id] = nil; s.hits[id] = nil
+        if s.teleports then s.teleports[id] = nil end
+      end
     end
-    s.present, s.last = seen, s.next
+    s.present, s.last, s.teleported = seen, s.next, {}
     readUi(s, room)
   elseif s.keys.inst then
     resetRoom(s, nil)
@@ -1223,6 +1354,13 @@ function WorldView.speechLine(s)
     s and s.speechEvents or 0,
     s and s.speechSuppressed or 0,
     tostring(s and s.speechLastCue or "none"))
+end
+
+function WorldView.teleportLine(s)
+  return ("teleportSync count=%d lastId=%s lastTp=%s"):format(
+    s and s.teleportCount or 0,
+    tostring(s and s.lastTeleportId or "none"),
+    tostring(s and s.lastTeleportTp or "none"))
 end
 
 return WorldView

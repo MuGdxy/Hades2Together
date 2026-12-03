@@ -494,9 +494,13 @@ end
 
 -- Map load or Server:close releases any active barrier cleanly.
 function Game:CutsceneAbandon(reason, now)
+  local hadDepth = (self.cutsceneHoldingIntro or 0) > 0 or (self.cutsceneMajorDepth or 0) > 0
+  self.cutsceneHoldingIntro = 0
+  self.cutsceneMajorDepth = 0
   local st = self.cutsceneBarrier
   if not st or not st.active then
     if self.cutsceneLock then releaseWorldLock(self, st and st.id) end
+    if hadDepth then notifyDone(rom and rom.game, st and st.id) end
     return false
   end
   local activeId = st.id

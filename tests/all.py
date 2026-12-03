@@ -129,6 +129,7 @@ MANIFEST: list[Test] = [
     lua("cutscene_play", label="lua/cutscene_play (D095 guest local major-cutscene replay, cue protocol, D093 barrier synergy & D040 gate)"),
     lua("room_intro", label="lua/room_intro (D098 room entrance presentation & biome/info banner sync, D095 synergy & D040 gate)"),
     lua("pres_mirror", label="lua/pres_mirror (D099 unified presentation primitive mirror, dynamic BGM, trait UI & Crossroads spawn alignment)"),
+    lua("teleport_motion", label="lua/teleport_motion (D100 teleport tp direct step, 3-stage TeleportAction, hub peer run anim & fallbackClip recovery)"),
     lua("netfix"),
     lua("presence"),
     lua("join_gate"),

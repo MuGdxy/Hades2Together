@@ -18,6 +18,7 @@
 -- reads it back).
 
 local Session = import("protocol/session.lua")
+local TeleportAction = import("hack/teleport_action.lua")
 
 local Teleport = {}
 local Game = {}
@@ -64,14 +65,16 @@ function Game:TestTeleport(seat, x, y, target, dist)
   local hero = self:SeatHero(seat)
   if type(hero) ~= "table" or not hero.ObjectId then return nil, "seat " .. tostring(seat) .. " has no hero here" end
   if type(g.Teleport) ~= "function" then return nil, "stock Teleport unavailable" end
-  local found
+  local found, destArgs
   if target then
     found = self:TestTeleportTarget(target)
     if not found then return nil, "no object " .. target .. " in this room" end
-    g.Teleport({ Id = hero.ObjectId, DestinationId = found.id, OffsetX = -(dist or 100), OffsetY = 0 })
+    destArgs = { DestinationId = found.id, OffsetX = -(dist or 100), OffsetY = 0 }
   else
-    g.Teleport({ Id = hero.ObjectId, OffsetX = x, OffsetY = y })
+    destArgs = { OffsetX = x, OffsetY = y }
   end
+  local ok, tpInfo = TeleportAction.run(g, hero.ObjectId, destArgs)
+  if not ok then return nil, tostring(tpInfo) end
   local hx, hy = self:location(hero.ObjectId)
   local out = { seat = seat, id = hero.ObjectId, x = hx, y = hy }
   if found then

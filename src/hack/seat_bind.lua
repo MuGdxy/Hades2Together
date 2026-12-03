@@ -6,6 +6,7 @@ local Hooks = import("hack/hooks.lua")
 local Personal = import("hack/seat_personal.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
+local TeleportAction = import("hack/teleport_action.lua")
 local Util = import("hack/game_util.lua")
 local MAIN_HUB = Util.MAIN_HUB
 local finite = Util.finite
@@ -188,8 +189,7 @@ function Game:AlignSeatsToRoomEntrance(room)
     ax, ay = self:location(room.HeroEndPoint)
   end
   if not finite(ax) or not finite(ay) then return 0 end
-  local teleport = (type(self.Hooks) == "function" and Hooks.original(self:Hooks(), g, "Teleport")) or g.Teleport
-  if type(teleport) ~= "function" then return 0 end
+  if type(g.Teleport) ~= "function" then return 0 end
 
   local maxDistSq = Part.MAX_SPAWN_POINT_DIST * Part.MAX_SPAWN_POINT_DIST
   local occupied = { { ax, ay } }
@@ -244,7 +244,7 @@ function Game:AlignSeatsToRoomEntrance(room)
       tx = math.floor(ax + 112 * math.cos(angle) + 0.5)
       ty = math.floor(ay + 112 * math.sin(angle) + 0.5)
     end
-    local ok = pcall(teleport, { Id = unit.ObjectId, OffsetX = tx, OffsetY = ty })
+    local ok = TeleportAction.run(g, unit.ObjectId, { OffsetX = tx, OffsetY = ty })
     if ok then
       occupied[#occupied + 1] = { tx, ty }
       moved = moved + 1

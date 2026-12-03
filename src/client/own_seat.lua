@@ -53,7 +53,7 @@ function Own.new(config)
     deadband = tonumber(config.ownDeadband) or Own.DEADBAND,
     smooth = tonumber(config.ownSmoothSeconds) or Own.SMOOTH,
     turn = tonumber(config.ownTurnThreshold) or Own.TURN,
-    history = {}, order = {}, rx = 0, ry = 0, rt = 0,
+    history = {}, order = {}, rx = 0, ry = 0, rt = 0, lastTp = 0,
     commandId = nil, segments = nil,
   }
   Own.resetStats(own)
@@ -70,6 +70,7 @@ function Own.resetStats(own, run)
   own.run = run
   own.samples, own.errors = 0, {}
   own.smoothed, own.snapped, own.paused, own.skipped = 0, 0, 0, 0
+  own.tpSnaps = 0
   -- Facing (D044): the authority hero `a` against the local facing recorded
   -- for the same seq; turns = corrections applied.
   own.angleSamples, own.angleErrors, own.turns = 0, {}, 0
@@ -141,6 +142,7 @@ function Own.clear(own)
   own.history, own.order = {}, {}
   own.rx, own.ry, own.rt = 0, 0, 0
   own.lastAck = nil
+  own.lastTp = 0
 end
 
 -- A new connection (audit B #4): its seq numbers start again at 1, so every
@@ -230,25 +232,44 @@ function Own.reconcile(own, snap, seat, now, menuOpen)
   local down = hud and type(hud.hp) == "number" and hud.hp <= 0
   own.authX, own.authY, own.authTick, own.ack = ent.x, ent.y, snap.tick, ack
   own.authA = finite(ent.a) and ent.a or nil
+  local tp = type(ent.tp) == "number" and ent.tp or 0
+  local tpChanged = tp ~= (own.lastTp or 0)
   -- Audit B #5: the authority blocks this seat (hud.blk: a dialogue D056, a
   -- retail block of this seat): the local hero stands still at the authority
   -- position, unless only its attacks are blocked (hud.bmv).
   local blocked = hud and hud.blk ~= nil and hud.bmv ~= true
   if down or menuOpen or blocked then
+    own.lastTp = tp
     own.pausedBy = down and "down" or (blocked and "blocked" or "menu")
     return { kind = "pause", reason = own.pausedBy, x = ent.x, y = ent.y }
   end
   own.pausedBy = nil
-  if type(ack) ~= "number" or ack <= 0 then return { kind = "skip", reason = "no ack" } end
+  local function teleportSnapAbsolute()
+    own.lastTp = tp
+    own.tpSnaps = (own.tpSnaps or 0) + 1
+    return { kind = "snap", x = ent.x, y = ent.y, absolute = true, err = 0, reason = "teleport" }
+  end
+  if type(ack) ~= "number" or ack <= 0 then
+    if tpChanged then return teleportSnapAbsolute() end
+    return { kind = "skip", reason = "no ack" }
+  end
   -- An ack this connection cannot have earned (a previous connection's seq).
   if type(own.sentSeq) == "number" and ack > own.sentSeq then
     own.futureAcks = (own.futureAcks or 0) + 1
+    if tpChanged then return teleportSnapAbsolute() end
     return { kind = "skip", reason = "future ack" }
   end
-  if own.lastAck and ack < own.lastAck then return { kind = "skip", reason = "old ack" } end
+  if own.lastAck and ack < own.lastAck then
+    if tpChanged then return teleportSnapAbsolute() end
+    return { kind = "skip", reason = "old ack" }
+  end
   local rec, at = Own.lookup(own, ack)
-  if not rec then return { kind = "skip", reason = "no record" } end
+  if not rec then
+    if tpChanged then return teleportSnapAbsolute() end
+    return { kind = "skip", reason = "no record" }
+  end
   own.lastAck = ack
+  own.lastTp = tp
   local dx, dy = ent.x - rec.x, ent.y - rec.y
   local err = math.sqrt(dx * dx + dy * dy)
   own.lastErr, own.localAtAckX, own.localAtAckY = err, rec.x, rec.y
@@ -270,6 +291,11 @@ function Own.reconcile(own, snap, seat, now, menuOpen)
       shift(own, at, 0, 0, da)
     end
   end
+  if tpChanged then
+    own.tpSnaps = (own.tpSnaps or 0) + 1
+    shift(own, at, dx, dy)
+    return { kind = "snap", dx = dx, dy = dy, err = err, reason = "teleport", turn = turn }
+  end
   local hit = own.hitUntil and now < own.hitUntil
   if err <= own.deadband then return { kind = "none", err = err, turn = turn } end
   shift(own, at, dx, dy)
@@ -286,6 +312,10 @@ function Own.schedule(own, action)
     own.smoothed = own.smoothed + 1
   elseif action.kind == "snap" then
     own.snapped = own.snapped + 1
+    if action.absolute then
+      own.rx, own.ry, own.rt = 0, 0, 0
+      return nil, nil, action.x, action.y
+    end
     -- A pending smooth part is folded into the jump.
     local dx, dy = action.dx + own.rx, action.dy + own.ry
     own.rx, own.ry, own.rt = 0, 0, 0
@@ -474,8 +504,13 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
     else
       block(own, g, nil)
       if action.kind == "skip" then own.skipped = own.skipped + 1 end
-      local jx, jy = Own.schedule(own, action)
-      if jx then moveBy(g, heroId, jx, jy) end
+      local jx, jy, ax, ay = Own.schedule(own, action)
+      if ax and ay then
+        own.history, own.order = {}, {}
+        g.Teleport({ Id = heroId, OffsetX = ax, OffsetY = ay })
+      elseif jx then
+        moveBy(g, heroId, jx, jy)
+      end
       if action.turn then
         local a = Aim.facing(g, heroId)
         if a and Aim.face(g, heroId, (a + action.turn) % 360) then own.turns = own.turns + 1 end
@@ -502,7 +537,7 @@ function Own.lines(own, now, lines)
   local ex, ey
   if own.localX and own.authX then ex, ey = own.localX - own.authX, own.localY - own.authY end
   local hl, ha = own.hudLocal or {}, own.hudAuthority or {}
-  lines[#lines + 1] = ("ownSeat run=%s local=%s,%s authority=%s,%s authTick=%s ack=%s err=%s errNow=%s samples=%d errMedian=%s errP95=%s errMax=%s smooth=%d snap=%d pause=%d skipped=%d pausedBy=%s blocked=%s steady=%s threshold=%s deadband=%s smoothSeconds=%s hudLocalHp=%s hudAuthHp=%s hudLocalMhp=%s hudAuthMhp=%s hudLocalMp=%s hudAuthMp=%s hudLocalMmp=%s hudAuthMmp=%s hudTooltip=%s hudWrites=%d hits=%d"):format(
+  lines[#lines + 1] = ("ownSeat run=%s local=%s,%s authority=%s,%s authTick=%s ack=%s err=%s errNow=%s samples=%d errMedian=%s errP95=%s errMax=%s smooth=%d snap=%d pause=%d skipped=%d pausedBy=%s blocked=%s steady=%s threshold=%s deadband=%s smoothSeconds=%s hudLocalHp=%s hudAuthHp=%s hudLocalMhp=%s hudAuthMhp=%s hudLocalMp=%s hudAuthMp=%s hudLocalMmp=%s hudAuthMmp=%s hudTooltip=%s hudWrites=%d hits=%d tpSnaps=%d lastTp=%d"):format(
     tostring(own.run or "none"), fmt(own.localX), fmt(own.localY), fmt(own.authX), fmt(own.authY),
     tostring(own.authTick or "none"), tostring(own.ack or "none"), fmt(own.lastErr, "%.2f"),
     ex and ("%.2f"):format(math.sqrt(ex * ex + ey * ey)) or "none",
@@ -511,7 +546,8 @@ function Own.lines(own, now, lines)
     tostring(own.pausedBy or "none"), tostring(own.blocked == true), tostring(Own.steady(own, now)),
     tostring(own.threshold), tostring(own.deadband), tostring(own.smooth),
     tostring(hl.hp), tostring(ha.hp), tostring(hl.mhp), tostring(ha.mhp), tostring(hl.mp), tostring(ha.mp),
-    tostring(hl.mmp), tostring(ha.mmp), tostring(hl.tooltip), own.hudWrites or 0, own.hits or 0)
+    tostring(hl.mmp), tostring(ha.mmp), tostring(hl.tooltip), own.hudWrites or 0, own.hits or 0,
+    own.tpSnaps or 0, own.lastTp or 0)
   local function lat(list)
     return ("%s/%s/%s/n%d"):format(fmt(Own.percentile(list, 0.5)), fmt(Own.percentile(list, 0.95)),
       fmt(Own.percentile(list, 1)), #list)

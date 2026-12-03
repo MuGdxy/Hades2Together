@@ -250,7 +250,7 @@ local OBJECT_KINDS = set("door", "loot", "pickup", "breakable")
 -- anchor entity (c = "fx", D097 reticles/markers, D099 attached chat bubbles)
 -- carries clip, sr, g, sp, att, oz, mkr.
 local ENTITY_FIELDS = set("k", "id", "c", "n", "s", "x", "y", "a", "vx", "vy", "hp", "mhp", "al", "vis", "sc", "st", "sub",
-  "act", "hitT", "o", "t0", "spd", "rng", "br", "sm", "ft", "tgt", "clip", "sr", "g", "sp", "att", "oz", "mkr")
+  "act", "hitT", "tp", "o", "t0", "spd", "rng", "br", "sm", "ft", "tgt", "clip", "sr", "g", "sp", "att", "oz", "mkr")
 local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "spd", "rng", "br", "sm", "sr", "sp", "oz" }
 -- Weapon phases: charge (pre-attack / charge start), fire, recover (post
 -- attack); spawn is the unit's own activation (w = the unit name).
@@ -429,6 +429,7 @@ function Messages.validViewEntity(e)
   if type(e) ~= "table" or not onlyKeys(e, ENTITY_FIELDS)
     or not Messages.validEntityKey(e.k) or not ENTITY_CLASSES[e.c]
     or not optional(e.act, Messages.validAct) or not optional(e.hitT, Messages.validTick)
+    or not optional(e.tp, isId)
     or not optional(e.o, Messages.validEntityKey) or not optional(e.t0, Messages.validTick)
     or not optional(e.tgt, Messages.validEntityKey) or not optional(e.ft, isBoolean)
     or not optional(e.clip, Messages.validResourceName) or not optional(e.g, Messages.validResourceName)
@@ -1169,25 +1170,25 @@ end
 -- seat's local hero is. busy: talk | screen (the D066 gathering reads it).
 local HUB_BUSY = set("talk", "screen")
 local function finitePos(v) return type(v) == "number" and v == v and v > -1e7 and v < 1e7 end
-function Messages.hubPos(map, x, y, a, busy)
-  return { t = "hubPos", map = map, x = x, y = y, a = a, busy = busy }
+function Messages.hubPos(map, x, y, a, busy, tp)
+  return { t = "hubPos", map = map, x = x, y = y, a = a, busy = busy, tp = tp }
 end
 function Messages.validHubPos(msg)
-  return type(msg) == "table" and msg.t == "hubPos" and onlyKeys(msg, set("t", "map", "x", "y", "a", "busy"))
+  return type(msg) == "table" and msg.t == "hubPos" and onlyKeys(msg, set("t", "map", "x", "y", "a", "busy", "tp"))
     and Messages.validResourceName(msg.map) and finitePos(msg.x) and finitePos(msg.y) and finitePos(msg.a)
-    and (msg.busy == nil or HUB_BUSY[msg.busy] == true)
+    and (msg.busy == nil or HUB_BUSY[msg.busy] == true) and optional(msg.tp, isId)
 end
 
 -- Authority -> guest: every other seat's newest position (any map; the guest
--- draws the ones on its own map). peers: dense array of { s, map, x, y, a, busy, name }.
-local PEER_FIELDS = set("s", "map", "x", "y", "a", "busy", "name")
+-- draws the ones on its own map). peers: dense array of { s, map, x, y, a, busy, name, tp }.
+local PEER_FIELDS = set("s", "map", "x", "y", "a", "busy", "name", "tp")
 function Messages.hubPeers(peers) return { t = "hubPeers", peers = peers } end
 function Messages.validHubPeers(msg)
   return type(msg) == "table" and msg.t == "hubPeers" and onlyKeys(msg, set("t", "peers"))
     and denseArray(msg.peers, VIEW_LIMITS.seats, function(p)
       return type(p) == "table" and onlyKeys(p, PEER_FIELDS) and isSeat(p.s) and Messages.validResourceName(p.map)
         and finitePos(p.x) and finitePos(p.y) and finitePos(p.a) and (p.busy == nil or HUB_BUSY[p.busy] == true)
-        and (p.name == nil or Messages.validPlayerName(p.name))
+        and (p.name == nil or Messages.validPlayerName(p.name)) and optional(p.tp, isId)
     end)
 end
 
