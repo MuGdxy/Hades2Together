@@ -741,13 +741,10 @@ test("downed notice & per-seat run-clear view + ImGui strictly gated on H2M GUI"
 end)
 
 -- ---------------------------------------------------------- 5. Static ImGui audit
-test("static audit: all rom.gui.add_imgui sites in src/ are gated on rom.gui.is_open() and all Text.get keys exist", function()
+test("static audit: no legacy rom.gui.add_imgui sites in src/ and all Text.get keys exist", function()
   local f = assert(io.open(root .. "/src/reload.lua", "rb"))
   local src = f:read("*a"); f:close()
-  local pos = src:find("rom.gui.add_imgui", 1, true)
-  eq(pos ~= nil, true, "reload.lua registers add_imgui")
-  local block = src:sub(pos, pos + 400)
-  eq(block:find("rom.gui.is_open()", 1, true) ~= nil, true, "add_imgui gated on rom.gui.is_open()")
+  eq(src:find("rom.gui.add_imgui", 1, true), nil, "reload.lua must not register retired legacy GuestUi add_imgui")
 
   -- No other src/ file may call rom.gui.add_imgui.
   local files = { "client/exit_prompt.lua", "client/dialogue_view.lua", "client/boss_bar.lua",

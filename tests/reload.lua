@@ -383,14 +383,9 @@ return function(root, test, eq, viewport)
       -- The console holds the seat now; once it lets go the client takes it back.
       host:queue("player remove Remote\n")
       untilSeen(function() return online() and slot.connectionGeneration == 4 end)
-      -- The authority's only menu is the exit vote prompt (D039): nothing without a vote.
-      if host.drawMenu then
-        host.public.ImGui = { Begin = function() error("host drew a window without a vote") end }
-        host.drawMenu()
-      end
-      -- The guest's only menu is the exit vote prompt too.
-      guest.public.ImGui = { Begin = function() error("guest drew a window without a vote") end }
-      guest.drawMenu()
+      -- Legacy ImGui debug shells were retired in D102+D103: neither host nor guest registers add_imgui.
+      eq(host.drawMenu, nil)
+      eq(guest.drawMenu, nil)
       -- An open overlay sends neutral input.
       guest.menuOpen = true
       untilSeen(function() return host.inputs[#host.inputs].frame.moveX == 0 end)
