@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101613">
+  <title>Tech: Minimal Sync Computation Graph | Hades2Together</title>
+  <link rel="stylesheet" href="../assets/site.css?v=m0-2">
+  <link rel="stylesheet" href="./tech.css?v=m0-1">
+  <script type="module" src="./tech.js?v=m0-1"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
+
+  <header class="site-header">
+    <div class="frame header-inner">
+      <a class="brand" id="brand-link" href="../">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Hades2Together</span>
+      </a>
+      <nav aria-label="Tech navigation">
+        <a id="nav-home-link" href="../" data-t="navHome">Downloads</a>
+        <a href="#theory" data-t="navTheory">Minimal Sync</a>
+        <a href="#explorer" data-t="navExplorer">Graph Explorer</a>
+        <a id="nav-milestones-link" href="../milestones/" data-t="navMilestones">M0 Milestones</a>
+      </nav>
+      <div class="languages" role="group" aria-label="Language">
+        <button type="button" data-language="en" lang="en" aria-pressed="false">English</button>
+        <button type="button" data-language="zh-CN" lang="zh-CN" aria-pressed="false">简体中文</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="tech-hero" aria-labelledby="tech-title">
+      <div class="frame tech-hero-inner">
+        <a class="back-link" id="back-link" href="../" data-t="back">Back to downloads</a>
+        <p class="eyebrow" data-t="heroEyebrow">TECHNICAL DEEP DIVE · D070–D078</p>
+        <h1 id="tech-title" data-t="heroTitle">Minimal Synchronization via Computation Graph</h1>
+        <p class="tech-hero-desc" data-t="heroDesc">Formalizing co-op as multi-core serializable computation—replacing frame-by-frame lockstep with provably minimal synchronization boundaries, deadline-aware min-cost flow streaming, and runtime conflict-graph checking.</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="#explorer" data-t="heroCtaExplorer">Open interactive graph explorer</a>
+          <a class="button button-secondary" href="#theory" data-t="heroCtaTheory">Read theory & benchmarks</a>
+        </div>
+        <dl class="hero-stats">
+          <div>
+            <dt id="stat-nodes">954</dt>
+            <dd data-t="statNodesLabel">Traced nodes (112 actions · 836 states · 6 sync points)</dd>
+          </div>
+          <div>
+            <dt id="stat-edges">2,222</dt>
+            <dd data-t="statEdgesLabel">Edges (113 mem_fence · 279 conflicts · 1,822 R/W)</dd>
+          </div>
+          <div>
+            <dt>-85% ~ -93%</dt>
+            <dd data-t="statNetflowLabel">Urgent sync p95 latency reduction (netflow EDF + dedup)</dd>
+          </div>
+          <div>
+            <dt id="stat-violations">11</dt>
+            <dd data-t="statViolLabel">Runtime serializability violations caught by serialcheck</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <div class="frame tech-body">
+      <section id="theory" class="tech-section" aria-labelledby="theory-title">
+        <div class="section-head">
+          <p class="eyebrow" data-t="theoryEyebrow">MODULE A · MINIMAL SYNC THEORY & PRACTICE</p>
+          <h2 id="theory-title" data-t="theoryTitle">From Lockstep to Provably Minimal Synchronization</h2>
+          <p class="section-intro" data-t="theoryIntro">Instead of synchronizing every frame or blindly replicating every Lua table, Hades2Together models every player action as a computation-graph node with explicit Read/Write sets on partitioned table keys (D070–D073).</p>
+        </div>
+
+        <article class="callout-card">
+          <p class="feature-tag" data-t="formalTag">D071 · SERIALIZABILITY FORMALIZATION</p>
+          <h3 data-t="formalTitle">Co-op = Multi-Core Serializable Computation</h3>
+          <p data-t="formalBody">Correctness means the outcome of concurrent player actions is equivalent to some serial execution order on the authority. Two actions whose write sets are disjoint—or whose shared writes commute—need zero waiting. Only non-commutative writes or cross-seat read-after-write dependencies (mem_fence) require synchronization barriers.</p>
+        </article>
+
+        <div class="class-grid">
+          <article class="class-card class-c1">
+            <div class="class-card-head">
+              <span class="class-badge c1" data-t="c1Badge">Class 1</span>
+              <span class="class-count" id="count-c1">44</span>
+            </div>
+            <h3 data-t="c1Title">Personal State Only</h3>
+            <p class="class-rule" data-t="c1Rule">Writes only seat-local / derived keys → execute locally immediately, zero sync wait.</p>
+            <p class="class-why" data-t="c1Why">No second writer exists for a seat's private wallet, hero state, or private NPC talk, so any interleaving is trivially serializable.</p>
+          </article>
+
+          <article class="class-card class-c2">
+            <div class="class-card-head">
+              <span class="class-badge c2" data-t="c2Badge">Class 2</span>
+              <span class="class-count" id="count-c2">30</span>
+            </div>
+            <h3 data-t="c2Title">Commutative World Reduction</h3>
+            <p class="class-rule" data-t="c2Rule">Writes world keys with commutative operators (sum / union / max / once) → run locally, authority reduces.</p>
+            <p class="class-why" data-t="c2Why">Because sum, union, max, and once are associative and commutative, applying deltas in any arrival order produces the identical world state.</p>
+          </article>
+
+          <article class="class-card class-c3">
+            <div class="class-card-head">
+              <span class="class-badge c3" data-t="c3Badge">Class 3</span>
+              <span class="class-count" id="count-c3">38</span>
+            </div>
+            <h3 data-t="c3Title">Exclusive Write &amp; mem_fence Barriers</h3>
+            <p class="class-rule" data-t="c3Rule">Writes exclusive world keys or reads cross-seat effects (buffs, stacks, world purchases, cutscene locks) → barrier, lease, or read-version check.</p>
+            <p class="class-why" data-t="c3Why">Order changes the outcome (e.g., Origination 1.5x dual-curse check, Zeus Blitz 120-damage burst, garden plot harvest), so a total order is enforced.</p>
+          </article>
+        </div>
+
+        <div class="two-col">
+          <article class="detail-card">
+            <p class="feature-tag" data-t="reachTag">D073 / D078 · SEPARATION OF CONCERNS</p>
+            <h3 data-t="reachTitle">Reachability vs. Visibility</h3>
+            <p data-t="reachBody">Correctness depends strictly on state reachability (personal, map-scoped, or global). Visual presentation—remote animations, VFX, camera, and non-locking combat speech (ev2 speech)—lives in the display layer and converges eventually without entering sync barriers.</p>
+            <ul class="metric-list">
+              <li data-t="reachPt1">Map-scoped states (reach = map:Room) never conflict with players in another map, enabling free local Crossroads navigation (D068).</li>
+              <li data-t="reachPt2">Display-layer reads are explicitly barred from feeding correctness writes; serialcheck flags any violation as uncommitted_visible.</li>
+            </ul>
+          </article>
+
+          <article class="detail-card">
+            <p class="feature-tag" data-t="combatTag">D070 / D071 · COMBAT MEM_FENCE REALITY</p>
+            <h3 data-t="combatTitle">Why Combat Uses Authority Ledger + Local own_seat Prediction</h3>
+            <p data-t="combatBody">Static tracing of 24 retail combat actions revealed 19/24 (79.2%) are Class 3, with 12/24 linked by 112 mem_fence edges across 24 shared keys. In live dual-seat blessed combat, cross-seat mem_fence fires at 1.29/s (~20/room) and 38%–62.5% of hits carry multipliers or overkill clamps.</p>
+            <ul class="metric-list">
+              <li data-t="combatPt1">Naive client-side damage sum would suffer 4.5%–18.3% stale-state conflicts per RTT and up to 88%–91.7% overkill misprediction.</li>
+              <li data-t="combatPt2">H2T's own_seat local movement/aim prediction + authority damage ledger achieved 0.0 px position error (median/p95/max) and 0 viewGuard errors.</li>
+            </ul>
+          </article>
+        </div>
+
+        <article class="detail-card netflow-card">
+          <div class="netflow-head">
+            <div>
+              <p class="feature-tag" data-t="netflowTag">D074 / D076 · MIN-COST FLOW STREAMING (NETFLOW)</p>
+              <h3 data-t="netflowTitle">Deadline-Aware Bandwidth Scheduling &amp; Shared Encoding Dedup</h3>
+              <p data-t="netflowBody">Background state units stream continuously under per-seat (64 KB/s) and authority aggregate (192 KB/s) budgets, while sync points emit only tiny hubCommit markers. Modeling stream scheduling as a discrete-time min-cost flow eliminates FIFO head-of-line blocking and redundant multi-seat world encoding.</p>
+            </div>
+            <div class="netflow-kpis">
+              <div class="kpi"><strong class="kpi-val">-85% ~ -93%</strong><span data-t="kpiLatency">Urgent sync p95 latency</span></div>
+              <div class="kpi"><strong class="kpi-val">36.4% ~ 54.7%</strong><span data-t="kpiEncode">Shared world encode savings</span></div>
+            </div>
+          </div>
+
+          <div class="table-scroll">
+            <table class="bench-table">
+              <thead>
+                <tr>
+                  <th data-t="thSeats">Seats</th>
+                  <th data-t="thFifoP95">FIFO Urgent p95</th>
+                  <th data-t="thOnlineP95">EDF + Dedup Urgent p95</th>
+                  <th data-t="thMiss">Deadline Miss (FIFO → Online)</th>
+                  <th data-t="thEncode">World Encode Saved</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td>1</td><td>3,920 ms</td><td class="good">512 ms (-86.9%)</td><td>66.7% → 0.0%</td><td>0.0%</td></tr>
+                <tr><td>2</td><td>4,082 ms</td><td class="good">582 ms (-85.7%)</td><td>66.7% → 0.0%</td><td class="good">36.4%</td></tr>
+                <tr><td>3</td><td>4,072 ms</td><td class="good">600 ms (-85.3%)</td><td>66.7% → 0.0%</td><td class="good">48.6%</td></tr>
+                <tr><td>4</td><td>12,125 ms</td><td class="good">800 ms (-93.4%)</td><td>100.0% → 22.2% (0% urgent)</td><td class="good">54.7%</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-note" data-t="netflowNote">Source: docs/research/netflow.md (1.7 MB Crossroads entry + 3× roomEnd + 260 KB refresh + concurrent claim/merge/depart; netflow.py SSP solver &amp; hub_stream.lua online scheduler).</p>
+        </article>
+
+        <article class="detail-card">
+          <p class="feature-tag" data-t="serialTag">D076 · RUNTIME SERIALIZABILITY CHECKER (SERIALCHECK)</p>
+          <h3 data-t="serialTitle">Automated Conflict-Graph Verification Across 4 Violation Classes</h3>
+          <p data-t="serialBody">serialtrace.lua records live Authority &amp; Guest read/write slices without altering table identity, and serialcheck.py builds a multi-version precedence graph (wr/rw/ww) to prove serializability or pinpoint the exact failing trace.</p>
+          <div class="viol-kind-grid">
+            <div class="viol-kind-item">
+              <span class="vkind-pill">cycle</span>
+              <h4 data-t="vkCycleTitle">Precedence Cycle</h4>
+              <p data-t="vkCycleDesc">Tarjan SCC &gt; 1 in the conflict graph (e.g., two guests harvesting the same garden plot without claims → lost update).</p>
+            </div>
+            <div class="viol-kind-item">
+              <span class="vkind-pill">out_of_bounds_write</span>
+              <h4 data-t="vkOobTitle">Out-of-Bounds Write</h4>
+              <p data-t="vkOobDesc">Writing another seat's personal key, writing beyond map reach, or non-commutative mutation—caught the real Ctx.retask bug in L2-before-retask.</p>
+            </div>
+            <div class="viol-kind-item">
+              <span class="vkind-pill">missing_barrier</span>
+              <h4 data-t="vkBarrierTitle">Missing mem_fence</h4>
+              <p data-t="vkBarrierDesc">Reading a stale version of an effect state after another seat already committed an update without read-version validation.</p>
+            </div>
+            <div class="viol-kind-item">
+              <span class="vkind-pill">uncommitted_visible</span>
+              <h4 data-t="vkUncomTitle">Uncommitted Visible</h4>
+              <p data-t="vkUncomDesc">Reading streamed data before hubCommit arrives (D074), or allowing display-layer data to drive correctness writes (D073).</p>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <section id="explorer" class="tech-section explorer-section" aria-labelledby="explorer-title">
+        <div class="section-head">
+          <p class="eyebrow" data-t="explorerEyebrow">MODULE B · LIVE INTERACTIVE COMPUTATION GRAPH</p>
+          <h2 id="explorer-title" data-t="explorerTitle">Interactive Node &amp; Edge Explorer</h2>
+          <p class="section-intro" data-t="explorerIntro">Directly powered by the real exported graph.json (retail Content/Scripts traces + live trio serialcheck runs). Pick a guided preset, filter by class/edge/segment, click any node or edge on the Canvas, or browse the searchable lists on mobile.</p>
+        </div>
+
+        <div class="preset-bar" role="group" aria-label="Guided graph presets">
+          <span class="preset-label" data-t="presetLabel">Guided presets:</span>
+          <button type="button" class="preset-btn" data-preset="overview" aria-pressed="true" data-t="presetOverview">Full overview</button>
+          <button type="button" class="preset-btn" data-preset="c1vsc3" aria-pressed="false" data-t="presetC1C3">Class 1 local vs Class 3 barrier</button>
+          <button type="button" class="preset-btn" data-preset="memfence" aria-pressed="false" data-t="presetMemfence">Combat mem_fence barriers</button>
+          <button type="button" class="preset-btn" data-preset="violations" aria-pressed="false" data-t="presetViolations">Serialcheck violations (11)</button>
+          <button type="button" class="preset-btn" data-preset="hub" aria-pressed="false" data-t="presetHub">Crossroads sync &amp; claims</button>
+        </div>
+
+        <div class="explorer-toolbar">
+          <div class="toolbar-row">
+            <input type="search" id="graph-search" placeholder="Search nodes, keys, files, descriptions…" aria-label="Search graph">
+            <label class="select-wrap">
+              <span data-t="filterSeg">Segment</span>
+              <select id="filter-segment"><option value="">All</option></select>
+            </label>
+            <label class="select-wrap">
+              <span data-t="filterHop">Neighborhood</span>
+              <select id="filter-hop">
+                <option value="all" data-t="hopAll">All matching</option>
+                <option value="1" data-t="hop1">Selected 1-hop</option>
+                <option value="2" data-t="hop2">Selected 2-hop</option>
+              </select>
+            </label>
+            <div class="view-tabs" role="tablist" aria-label="Explorer view mode">
+              <button type="button" role="tab" class="view-tab" data-view="canvas" aria-selected="true" data-t="tabCanvas">Canvas</button>
+              <button type="button" role="tab" class="view-tab" data-view="nodes" aria-selected="false" data-t="tabNodes">Nodes list</button>
+              <button type="button" role="tab" class="view-tab" data-view="edges" aria-selected="false" data-t="tabEdges">Edges list</button>
+              <button type="button" role="tab" class="view-tab" data-view="violations" aria-selected="false" data-t="tabViolations">Violations</button>
+            </div>
+          </div>
+
+          <div class="toolbar-row toolbar-checks">
+            <div class="check-group" id="node-filters" role="group" aria-label="Node filters">
+              <span class="group-title" data-t="filterNodes">Nodes:</span>
+              <label><input type="checkbox" value="c1" checked> <span class="dot dot-c1"></span><span data-t="chkC1">Class 1</span></label>
+              <label><input type="checkbox" value="c2" checked> <span class="dot dot-c2"></span><span data-t="chkC2">Class 2</span></label>
+              <label><input type="checkbox" value="c3" checked> <span class="dot dot-c3"></span><span data-t="chkC3">Class 3</span></label>
+              <label><input type="checkbox" value="state" checked> <span class="dot dot-state"></span><span data-t="chkState">States</span></label>
+              <label><input type="checkbox" value="sync" checked> <span class="dot dot-sync"></span><span data-t="chkSync">Sync</span></label>
+            </div>
+            <div class="check-group" id="edge-filters" role="group" aria-label="Edge filters">
+              <span class="group-title" data-t="filterEdges">Edges:</span>
+              <label><input type="checkbox" value="read" checked> <span class="eline eline-read"></span><span data-t="chkRead">Read</span></label>
+              <label><input type="checkbox" value="write" checked> <span class="eline eline-write"></span><span data-t="chkWrite">Write</span></label>
+              <label><input type="checkbox" value="barrier" checked> <span class="eline eline-barrier"></span><span data-t="chkBarrier">Barrier</span></label>
+              <label><input type="checkbox" value="conflict" checked> <span class="eline eline-conflict"></span><span data-t="chkConflict">Conflict</span></label>
+              <label><input type="checkbox" value="fence" checked> <span class="eline eline-fence"></span><span data-t="chkFence">mem_fence</span></label>
+            </div>
+            <span class="live-status" id="graph-status" aria-live="polite">Loading graph.json…</span>
+          </div>
+        </div>
+
+        <div class="legend-strip" id="graph-legend">
+          <span><i class="lg-box c1"></i><span data-t="lgC1">Class 1 Action (Local)</span></span>
+          <span><i class="lg-box c2"></i><span data-t="lgC2">Class 2 Action (Commutative)</span></span>
+          <span><i class="lg-box c3"></i><span data-t="lgC3">Class 3 Action (Exclusive / Fence)</span></span>
+          <span><i class="lg-dot personal"></i><span data-t="lgPersonal">Personal / Derived State</span></span>
+          <span><i class="lg-diamond c2"></i><span data-t="lgWorldComm">World Commutative</span></span>
+          <span><i class="lg-diamond c3"></i><span data-t="lgWorldExcl">World Exclusive</span></span>
+          <span><i class="lg-hex"></i><span data-t="lgSync">Sync Barrier</span></span>
+          <span><i class="lg-line fence"></i><span data-t="lgFence">mem_fence (RAW)</span></span>
+          <span><i class="lg-line viol"></i><span data-t="lgViol">Violation (D076)</span></span>
+        </div>
+
+        <div class="explorer-shell">
+          <div class="explorer-stage">
+            <div id="canvas-pane" class="canvas-pane">
+              <canvas id="graph-canvas" aria-label="Interactive computation graph canvas"></canvas>
+              <div class="canvas-controls">
+                <button type="button" id="btn-zoom-in" title="Zoom in">＋</button>
+                <button type="button" id="btn-zoom-out" title="Zoom out">－</button>
+                <button type="button" id="btn-fit" data-t="btnFit">Fit</button>
+                <button type="button" id="btn-center-sel" data-t="btnCenter" disabled>Center</button>
+                <button type="button" id="btn-clear-sel" data-t="btnClear" disabled>Clear</button>
+              </div>
+              <p class="canvas-hint" data-t="canvasHint">Drag to pan · Wheel / pinch to zoom · Click any node or edge to inspect</p>
+            </div>
+
+            <div id="nodes-pane" class="list-pane" hidden>
+              <div class="list-header" id="nodes-list-meta"></div>
+              <div class="list-items" id="nodes-list"></div>
+              <button type="button" class="button button-secondary list-more" id="nodes-more" hidden data-t="loadMore">Load more</button>
+            </div>
+
+            <div id="edges-pane" class="list-pane" hidden>
+              <div class="list-header" id="edges-list-meta"></div>
+              <div class="list-items" id="edges-list"></div>
+              <button type="button" class="button button-secondary list-more" id="edges-more" hidden data-t="loadMore">Load more</button>
+            </div>
+
+            <div id="violations-pane" class="list-pane" hidden>
+              <div class="list-header" id="violations-list-meta"></div>
+              <div class="list-items" id="violations-list"></div>
+            </div>
+          </div>
+
+          <aside id="inspector" class="inspector" aria-label="Node and edge inspector">
+            <p class="muted" data-t="loadingGraph">Loading graph.json…</p>
+          </aside>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="frame footer-inner">
+      <p data-t="footer">Hades2Together · Minimal Synchronization &amp; Computation Graph</p>
+      <a href="https://github.com/MuGdxy/Hades2Together" target="_blank" rel="noopener noreferrer" data-t="sourceAction">Source on GitHub</a>
+    </div>
+  </footer>
+</body>
+</html>

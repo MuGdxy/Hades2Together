@@ -34,6 +34,7 @@ JS_FILES = [
     "assets/site.js",
     "assets/spoilers.js",
     "milestones/gallery.js",
+    "tech/tech.js",
     "locales/en.js",
     "locales/zh-CN.js",
 ]
@@ -225,6 +226,59 @@ def check_catalog(videos_dir: Path, errors: list[str]) -> tuple[int, int, int]:
     return len(chapters), photo_count, video_count
 
 
+def check_tech_graph(errors: list[str]) -> tuple[int, int, int]:
+    tech_dir = WEBSITE_DIR / "tech"
+    for req in ("index.html", "tech.css", "tech.js", "graph.json"):
+        if not (tech_dir / req).is_file():
+            errors.append(f"Missing tech page asset: website/tech/{req}")
+    graph_path = tech_dir / "graph.json"
+    if not graph_path.is_file():
+        return 0, 0, 0
+
+    data = json.loads(graph_path.read_text(encoding="utf-8"))
+    nodes = data.get("nodes")
+    edges = data.get("edges")
+    violations = data.get("violations", [])
+    if not isinstance(nodes, list) or not nodes:
+        errors.append("website/tech/graph.json has empty or invalid nodes")
+        return 0, 0, 0
+    if not isinstance(edges, list) or not edges:
+        errors.append("website/tech/graph.json has empty or invalid edges")
+        return len(nodes), 0, 0
+
+    node_ids = {n.get("id") for n in nodes if isinstance(n, dict) and n.get("id")}
+    if len(node_ids) != len(nodes):
+        errors.append("website/tech/graph.json has duplicate or missing node IDs")
+    edge_ids = set()
+    for e in edges:
+        eid = e.get("id")
+        if not eid:
+            errors.append("website/tech/graph.json has edge without id")
+            continue
+        edge_ids.add(eid)
+        if e.get("from") not in node_ids or e.get("to") not in node_ids:
+            errors.append(f"Edge {eid} references missing node(s): {e.get('from')} -> {e.get('to')}")
+
+    for v in violations:
+        vid = v.get("id", "<unknown>")
+        for nid in v.get("nodes", []):
+            if nid not in node_ids:
+                errors.append(f"Violation {vid} references missing node {nid}")
+        for eid in v.get("edges", []):
+            if eid not in edge_ids:
+                errors.append(f"Violation {vid} references missing edge {eid}")
+
+    # Verify all data-t keys referenced in website/tech/index.html exist in tech.js
+    tech_html = (tech_dir / "index.html").read_text(encoding="utf-8")
+    tech_js = (tech_dir / "tech.js").read_text(encoding="utf-8")
+    referenced_t = sorted(set(re.findall(r'data-t="([^"]+)"', tech_html)))
+    missing_t = [k for k in referenced_t if not re.search(rf'\b{re.escape(k)}\s*:', tech_js)]
+    if missing_t:
+        errors.append(f"website/tech/index.html references missing tech.js copy keys: {missing_t}")
+
+    return len(nodes), len(edges), len(violations)
+
+
 def check_js_syntax(node_exe: str | None, errors: list[str]) -> int:
     if not node_exe:
         errors.append("Node.js not found; cannot run node --check")
@@ -293,17 +347,19 @@ def main() -> int:
     text_count = check_bom_and_utf8(errors)
     locale_keys = check_locales(node_exe, errors)
     chapters, photos, videos = check_catalog(args.videos_dir, errors)
+    graph_nodes, graph_edges, graph_viols = check_tech_graph(errors)
     js_checked = check_js_syntax(node_exe, errors)
     preview_count = 0 if args.skip_preview else check_preview_sync(args.preview_dir, errors)
 
-    print(f"[1/5] UTF-8 / no-BOM check: {text_count} text files scanned")
-    print(f"[2/5] Bilingual locales symmetry: {locale_keys} keys in en.js & zh-CN.js")
-    print(f"[3/5] Milestone catalog check: {chapters} chapters, {photos} thumbs, {videos} videos")
-    print(f"[4/5] JS syntax check (node --check): {js_checked}/{len(JS_FILES)} files checked")
+    print(f"[1/6] UTF-8 / no-BOM check: {text_count} text files scanned")
+    print(f"[2/6] Bilingual locales symmetry: {locale_keys} keys in en.js & zh-CN.js")
+    print(f"[3/6] Milestone catalog check: {chapters} chapters, {photos} thumbs, {videos} videos")
+    print(f"[4/6] Tech graph check: {graph_nodes} nodes, {graph_edges} edges, {graph_viols} violations")
+    print(f"[5/6] JS syntax check (node --check): {js_checked}/{len(JS_FILES)} files checked")
     if args.skip_preview:
-        print("[5/5] Preview sync check: skipped (--skip-preview)")
+        print("[6/6] Preview sync check: skipped (--skip-preview)")
     else:
-        print(f"[5/5] Preview sync check: {preview_count} files compared against {args.preview_dir}")
+        print(f"[6/6] Preview sync check: {preview_count} files compared against {args.preview_dir}")
 
     if errors:
         print(f"\nFAIL ({len(errors)} issue(s)):", file=sys.stderr)
