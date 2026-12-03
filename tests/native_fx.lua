@@ -215,8 +215,10 @@ test("authority: projectile captures true spawn location (GetLocation, FireFromT
     Name = "HecateMeteor", Id = 10, DestinationId = 20, FireFromTarget = true,
     ScaleMultiplier = 1.25, BlastRadiusModifier = 1.4, SpeedMultiplier = 0.8, Range = 430,
   })
-  -- 2) Engine GetLocation(pid) directly reports true position (e.g. SpawnFromMarker).
-  g.spawnProjPos, g.spawnProjAngle = { 420, 310 }, 215
+  -- 2) Engine GetLocation(pid, IsProjectile=true) directly reports true position
+  --    while angle falls back to GetAngleBetween(owner, DestinationId) = 135
+  --    (never GetAngle(pid) which returns 0 in retail).
+  g.spawnProjPos, g.spawnProjAngle = { 420, 310 }, 0
   local pMarker = g.CreateProjectileFromUnit({ Name = "HecateRanged", Id = 10, DestinationId = 20 })
   -- 3) FireFromId fallback.
   g.spawnProjPos, g.spawnProjAngle = nil, nil
@@ -241,10 +243,10 @@ test("authority: projectile captures true spawn location (GetLocation, FireFromT
   near(list[1].rng, 430)
   eq(list[1].tgt, nil, "FireFromTarget does not set homing tgt")
 
-  -- Marker (from GetLocation(pid))
+  -- Marker (from GetLocation(pid, IsProjectile=true); angle from GetAngleBetween=135, never GetAngle(pid)=0)
   near(list[2].x, 420)
   near(list[2].y, 310)
-  near(list[2].a, 215)
+  near(list[2].a, 135)
   eq(list[2].tgt, "5:1", "non-FireFromTarget DestinationId maps to hero entity key")
 
   -- FireFromId
@@ -722,6 +724,78 @@ test("live-discovered edge cases: ARC laser IdExists lifetime, same-frame instan
   eq(view.puppets.byKey["5:p1"], nil, "ChronosRipple removed from byKey")
   local pid = gg.calls.createProj[1].pid
   eq(gateState.viewProjectiles[pid], true, "gate keeps viewProjectiles mark until natural OnProjectileDeath")
+end)
+
+test("D101 authority: OnProjectileCreation (args.Angle==nil) uses owner facing instead of GetAngle(pid)==0, and queries IsProjectile/ProjectileExists", function()
+  local g = authorityWorld()
+  local projLocCalls, projExistCalls = {}, {}
+  local realProjPos = { [3000001] = { 1234, 567 } }
+  local realProjAlive = { [3000001] = true }
+  -- Retail engine behavior: GetAngle({ Id = pid }) returns 0; IdExists({ Id = pid }) returns false;
+  -- GetLocation({ Id = pid }) returns {}; only IsProjectile=true and ProjectileExists work!
+  g.GetAngle = function(args)
+    if args.Id == 20 then return 180 end
+    return 0
+  end
+  g.IdExists = function(args)
+    if args.Id == 3000001 then return false end
+    return g.positions[args.Id] ~= nil
+  end
+  g.ProjectileExists = function(args)
+    projExistCalls[#projExistCalls + 1] = args.Id
+    return realProjAlive[args.Id] == true
+  end
+  g.GetLocation = function(args)
+    if args.IsProjectile then
+      projLocCalls[#projLocCalls + 1] = args.Id
+      local p = realProjPos[args.Id]
+      return p and { X = p[1], Y = p[2] } or {}
+    end
+    local p = g.positions[args.Id]
+    return p and { X = p[1], Y = p[2] } or {}
+  end
+
+  local game = { session = { slots = {} } }
+  g.positions[20] = { 1200, 560 }
+  local actors = {
+    heroes = { { id = 20, kind = "_PlayerUnit", x = 1200, y = 560, hp = 50, maxHp = 50, alive = true, playerId = 1, facing = 180 } },
+    enemies = {},
+    room = { id = 9, name = "F_Combat01", exitsUnlocked = false },
+  }
+  WorldView.snapshot(game, g, actors, 1, 2, {})
+  WorldView.drain(game)
+
+  -- Player native weapon projectile: args.Angle is nil, LocationX/Y present, GetAngle(pid)==0.
+  g.triggers.created({
+    ProjectileId = 3000001, name = "ProjectileStaffBall", triggeredById = 20,
+    LocationX = 1234, LocationY = 567, WeaponName = "WeaponStaffBall",
+  })
+  local evs = WorldView.drain(game)
+  eq(#evs, 1, "ev2 emitted")
+  local ev = evs[1].list[1]
+  eq(ev.k, "proj")
+  eq(ev.n, "ProjectileStaffBall")
+  near(ev.a, 180, "must use owner facing 180, never locked to GetAngle(pid)==0")
+  near(ev.x, 1234, "x from IsProjectile GetLocation")
+  near(ev.y, 567, "y from IsProjectile GetLocation")
+  assert(#projLocCalls >= 1 and projLocCalls[1] == 3000001, "GetLocation called with IsProjectile=true")
+
+  -- Next snapshot tracks live projectile via ProjectileExists (even though IdExists==false) and moves with IsProjectile location.
+  realProjPos[3000001] = { 910, 567 }
+  local snap2 = WorldView.snapshot(game, g, actors, 2, 2, {})
+  local found
+  for _, e in ipairs(snap2.ents) do if e.c == "proj" and e.n == "ProjectileStaffBall" then found = e end end
+  assert(found, "projectile kept alive via ProjectileExists")
+  near(found.x, 910, "live projectile x updated via IsProjectile")
+  near(found.a, 180, "live projectile angle stays 180")
+  assert(#projExistCalls >= 1 and projExistCalls[1] == 3000001, "ProjectileExists queried")
+
+  -- When ProjectileExists turns false, snapshot drops it cleanly.
+  realProjAlive[3000001] = false
+  local snap3 = WorldView.snapshot(game, g, actors, 3, 2, {})
+  local stillThere = false
+  for _, e in ipairs(snap3.ents) do if e.c == "proj" and e.n == "ProjectileStaffBall" then stillThere = true end end
+  eq(stillThere, false, "projectile removed once ProjectileExists==false")
 end)
 
 -- --------------------------------------------------------- installed SJSON ----

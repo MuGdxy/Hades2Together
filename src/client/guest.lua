@@ -121,6 +121,19 @@ function Guest.frame(state, ctx)
         names, play.view.cutscene, newest.room.inst, function() CutscenePlay.cancel(play.view.cutscenePlay, g, "skipped") end)
       warn(ctx, state, "cutsceneViewError", "hub cutscene view", okCv, errCv)
     end
+    -- D101: keep the local native gamepad channel alive in Crossroads local
+    -- mode (drives local own-input joystick/Use and unlocks native H2TGuest
+    -- peer units without running dungeon View.update or Own.reconcile).
+    local own = play.own
+    if own and play.view.hub.mode == "local" then
+      local padOk, phase, applied = pcall(game.UpdateLocalPad, game)
+      own.padPhase = padOk and phase or ("error: " .. tostring(phase))
+      own.padApplied = padOk and applied or nil
+      if type(game.SampleLocalControls) == "function" then
+        local inputOk, inputErr = pcall(game.SampleLocalControls, game)
+        warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
+      end
+    end
     if ctx.config.diagnostics == true and now >= state.nextStatus then
       state.nextStatus = now + Guest.STATUS_PERIOD
       Guest.publish(state, ctx)

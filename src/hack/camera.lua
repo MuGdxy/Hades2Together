@@ -1,8 +1,7 @@
--- Frame-all camera (D047 P5; the rule is gameplay/camera.lua) on every seat's
--- window: its own local hero and the puppets of the other seats' live heroes
--- (client/view.lua). Retail camera calls only: LockCamera with every live
--- seat's unit, AdjustZoom. The authority window does none (D078: the
--- authority shows nothing).
+-- Frame-all camera (D047 P5 / D101; the rule is gameplay/camera.lua) on both
+-- guest windows (own local hero + other seats' puppets, client/view.lua) and
+-- the authority window (all online live seat heroes, hack/menu.lua). Retail
+-- camera calls only: LockCamera with every live seat's unit, AdjustZoom.
 --
 -- The camera is left alone while retail directs it: an input block (a
 -- presentation, FreezePlayerUnit), an open screen, a dialogue, the death
@@ -103,6 +102,36 @@ function Part.guest(state, g, heroId, seat, snap, puppets, roomName, now, story)
     end
   end
   return Part.frame(state, g, units, roomName, snap and snap.room and snap.room.inst, now, story and story.hold)
+end
+
+-- Authority window (D101): frames all online live seat heroes by bbox + margin
+-- (LockCamera + AdjustZoom), naturally degenerating to follow for a single seat.
+function Part.authority(state, g, units, roomName, scene, now, storyHold)
+  return Part.frame(state, g, units or {}, roomName, scene, now, storyHold)
+end
+
+-- Per-frame authority helper (hack/menu.lua): collects all online live seat
+-- heroes and calls Part.authority without holding when retail directs the camera.
+function Part.updateAuthority(game, now, gOverride)
+  if type(game) ~= "table" or type(game.OnlineSeats) ~= "function" then return nil end
+  local g = gOverride or (type(rom) == "table" and rom.game or nil)
+  if type(g) ~= "table" then return nil end
+  local room = type(game.ActiveRoom) == "function" and game:ActiveRoom(g) or nil
+  local units = {}
+  if type(room) == "table" then
+    for _, seat in ipairs(game:OnlineSeats()) do
+      local hero = type(game.SeatHero) == "function" and game:SeatHero(seat) or nil
+      if type(hero) == "table" and type(hero.ObjectId) == "number" and hero.ObjectId > 0 then
+        local alive = type(game.HeroStands) ~= "function" or game:HeroStands(room, hero)
+        if alive then units[#units + 1] = { seat = seat, id = hero.ObjectId } end
+      end
+    end
+  end
+  local load = room and type(game.LoadedRoom) == "function" and game:LoadedRoom(room) or nil
+  local scene = load and (tostring(load.generation) .. ":" .. tostring(load.name))
+    or (type(room) == "table" and room.Name) or nil
+  game.authorityCamera = game.authorityCamera or Camera.new()
+  return Part.authority(game.authorityCamera, g, units, type(room) == "table" and room.Name or nil, scene, now)
 end
 
 function Part.line(state, prefix)

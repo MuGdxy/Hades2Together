@@ -1772,5 +1772,114 @@ test("presence: local Crossroads attaches golden ownMarker arrow to local hero, 
   eq(things[secondArrowId], nil, "arrow Thing destroyed on HubLocal.leave")
 end)
 
+test("D101: HubLocal mode runs UpdateLocalPad without dungeon View.update/Own.reconcile, and PadOwner/PadRoomReady accept CurrentHubRoom", function()
+  local Guest = env.import("client/guest.lua")
+  local GameCls = env.import("hack/game.lua")
+  local g = {
+    HubRoomData = { Hub_Main = { Name = "Hub_Main" }, Hub_PreRun = { Name = "Hub_PreRun" } },
+    CurrentHubRoom = { Name = "Hub_Main" },
+    CurrentRun = { Hero = { ObjectId = 40000 } },
+    SessionState = { MapLoads = 7 },
+    SessionMapState = { DeferredObstacleInitializationFinished = true },
+    IdExists = function(args) return args.Id == 40000 end,
+    GetLocation = function() return { X = 100, Y = 200 } end,
+    GetAngle = function() return 0 end,
+  }
+  env.rom.game = g
+  local clientGame = GameCls.new()
+  clientGame.localPad = { slot = Session.newSlot("local") }
+  -- PadOwner and PadRoomReady accept local CurrentHubRoom once DeferredObstacleInitializationFinished=true!
+  local slot, room, hero, load = clientGame:PadOwner()
+  eq(slot, clientGame.localPad.slot, "PadOwner returns localPad slot in Hub_Main")
+  eq(room, g.CurrentHubRoom, "PadOwner returns CurrentHubRoom")
+  eq(hero, g.CurrentRun.Hero, "PadOwner returns local hero")
+  eq(load, 7, "PadOwner returns MapLoads")
+  eq(clientGame:PadRoomReady(g.CurrentHubRoom), true, "PadRoomReady accepts local CurrentHubRoom")
+  g.SessionMapState.DeferredObstacleInitializationFinished = false
+  eq(clientGame:PadRoomReady(g.CurrentHubRoom), false, "PadRoomReady rejects unfinished hub map")
+  g.SessionMapState.DeferredObstacleInitializationFinished = true
+
+  -- Guest.frame in HubLocal calls game:UpdateLocalPad() and SampleLocalControls(), never View.update or Own.frame!
+  local padCalls, sampleCalls, viewCalls, ownCalls = 0, 0, 0, 0
+  local fakeGame = {
+    UpdateLocalPad = function() padCalls = padCalls + 1; return "ready", 42 end,
+    SampleLocalControls = function() sampleCalls = sampleCalls + 1 end,
+    HeroId = function() return 40000 end,
+  }
+  local hubSt = HubLocal.new()
+  hubSt.mode, hubSt.seat = "local", 1
+  hubSt.installedSerial = 1
+  local play = {
+    seat = 1,
+    step = function() end,
+    own = {},
+    view = {
+      hub = hubSt,
+      snaps = { { tick = 10, room = { name = "Hub_Main", inst = 1, mode = "local" }, names = { "Guest1" }, ents = {} } },
+      events = {},
+      puppets = { byKey = {}, byId = {} },
+    },
+  }
+  local state = Guest.new()
+  Guest.frame(state, {
+    g = g, play = play, game = fakeGame, gateState = nil,
+    modules = {
+      View = { update = function() viewCalls = viewCalls + 1 end, names = function() return { "Guest1" } end },
+      Own = { frame = function() ownCalls = ownCalls + 1 end },
+      Gate = Gate,
+    },
+    config = {}, log = { warning = function() end }, puppetReport = function() end,
+    gui = { is_open = function() return false end }, generation = 1, now = 1.0,
+  })
+  eq(padCalls, 1, "UpdateLocalPad called in HubLocal mode")
+  eq(sampleCalls, 1, "SampleLocalControls called in HubLocal mode")
+  eq(play.own.padPhase, "ready", "own.padPhase updated")
+  eq(play.own.padApplied, 42, "own.padApplied updated")
+  eq(viewCalls, 0, "dungeon View.update NOT called in HubLocal")
+  eq(ownCalls, 0, "dungeon Own.frame/reconcile NOT called in HubLocal")
+end)
+
+test("D101: Gate resume guard blocks AutoActivate/OnUsed triggers from isolated peer H2TGuest in HubLocal while allowing local hero", function()
+  local dispatched = 0
+  local localHero = { ObjectId = 40000 }
+  local g = {
+    CurrentRun = { Hero = localHero },
+    resume = function(co, threads, fn, args)
+      dispatched = dispatched + 1
+      if type(fn) == "function" then fn(args) end
+    end,
+  }
+  local gs = Gate.new()
+  Gate.install(gs, g, "test")
+  Gate.setMode(gs, g, "local")
+
+  -- 0. Even BEFORE nativeHeroIds is populated (exact C++ spawn frame race), DidAutoActivate with UserTable==nil MUST be blocked!
+  g.resume("co", {}, function() end, { DidAutoActivate = true, TriggeredByTable = { ObjectId = 421119, AutoActivate = true }, UserTable = nil })
+  eq(dispatched, 0, "AutoActivate from unattached peer H2TGuest blocked on exact spawn frame before nativeHeroIds populated")
+  eq(gs.nativeHeroTriggersSkipped, 1, "spawn-frame skipped trigger counted")
+
+  -- Register a peer H2TGuest unit id (1000001) on this guest.
+  gs.nativeHeroIds[1000001] = true
+
+  -- 1. Unattached peer H2TGuest hits Hub_PreRun AutoActivate return door 421119 (UserTable == nil): MUST be blocked!
+  g.resume("co", {}, function() end, { DidAutoActivate = true, TriggeredByTable = { ObjectId = 421119, AutoActivate = true }, UserTable = nil })
+  eq(dispatched, 0, "AutoActivate from unattached peer H2TGuest blocked")
+  eq(gs.nativeHeroTriggersSkipped, 2, "skipped trigger counted")
+
+  -- 2. Explicit UserId / triggeredById matching peer H2TGuest id: MUST be blocked!
+  g.resume("co", {}, function() end, { UserId = 1000001, TriggeredByTable = { ObjectId = 421119 } })
+  g.resume("co", {}, function() end, { triggeredById = 1000001 })
+  eq(dispatched, 0, "UserId and triggeredById from peer H2TGuest blocked")
+  eq(gs.nativeHeroTriggersSkipped, 4, "all 4 peer H2TGuest triggers counted")
+
+  -- 3. Local CurrentRun.Hero hitting the same AutoActivate door (UserTable == localHero): MUST pass!
+  g.resume("co", {}, function() end, { DidAutoActivate = true, TriggeredByTable = { ObjectId = 421119, AutoActivate = true }, UserTable = localHero, UserId = 40000 })
+  eq(dispatched, 1, "local CurrentRun.Hero AutoActivate door still works normally")
+
+  -- 4. Normal sleeping coroutine wakeup (func == nil): MUST pass!
+  g.resume("co", {})
+  eq(dispatched, 2, "normal coroutine wakeup passes")
+end)
+
 print(("hub_local: %d passed, %d failed"):format(passed, failures))
 os.exit(failures == 0 and 0 or 1)
