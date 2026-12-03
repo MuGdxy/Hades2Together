@@ -110,11 +110,19 @@ function el(tag, text, className) {
   return node;
 }
 
+function sitePeerPrefix() {
+  const m = /^((?:\/n\/[A-Za-z0-9_.-]+)+)\/site\//.exec(location.pathname || "");
+  return m ? m[1] : "";
+}
+
 function safeMediaUrl(value) {
   if (typeof value !== "string" || !value.trim()) return "";
   const trimmed = value.trim();
-  if (trimmed.startsWith("./") || trimmed.startsWith("../") || trimmed.startsWith("/site/")) {
+  if (trimmed.startsWith("./") || trimmed.startsWith("../")) {
     return trimmed;
+  }
+  if (trimmed.startsWith("/site/")) {
+    return `${sitePeerPrefix()}${trimmed}`;
   }
   try {
     const url = new URL(trimmed);
@@ -200,10 +208,15 @@ function renderVideoFigure(item) {
   const video = el("video", "", "media-visual");
   video.controls = true;
   video.playsInline = true;
+  video.setAttribute("playsinline", "");
+  video.setAttribute("webkit-playsinline", "");
   video.preload = "none";
   if (posterUrl) video.poster = posterUrl;
   video.setAttribute("aria-label", capText);
-  video.src = url;
+  const source = el("source");
+  source.src = url;
+  source.type = "video/mp4";
+  video.append(source);
   figure.append(video);
 
   const caption = el("figcaption", capText);
