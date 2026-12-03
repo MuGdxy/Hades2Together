@@ -240,6 +240,7 @@ test("rules modules do not touch the game", function()
     ["hack/seat_bind.lua"] = true, ["hack/input_route.lua"] = true, ["hack/reward.lua"] = true,
     ["hack/exit_door.lua"] = true, ["hack/room_sync_hook.lua"] = true, ["hack/seat_context_game.lua"] = true,
     ["hack/run_clear.lua"] = true, ["hack/cutscene.lua"] = true, ["hack/room_intro.lua"] = true,
+    ["hack/pres_mirror.lua"] = true,
     ["hack/seat_down.lua"] = true, ["client/local_seat.lua"] = true, ["dev/status.lua"] = true,
     ["hack/own_config.lua"] = true, ["hack/dialogue.lua"] = true, ["hack/seat_block.lua"] = true,
     ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/camera.lua"] = true, -- D047 P5
@@ -256,6 +257,8 @@ test("rules modules do not touch the game", function()
     ["client/cutscene_play.lua"] = true,
     -- D098: guest local room entrance & biome/info banner replay invokes stock visual functions on g.
     ["client/room_intro.lua"] = true,
+    -- D099: guest declarative presentation primitive mirror invokes stock visual/audio/HUD functions on g.
+    ["client/pres_mirror.lua"] = true,
     -- The guest's local private dialogue (D075) runs the stock narrative in its own process.
     ["client/talk_local.lua"] = true,
     -- The Crossroads local mode (D068): the hub state of the run, sent and installed.
