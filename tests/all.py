@@ -92,6 +92,7 @@ MANIFEST: list[Test] = [
         [["{py}", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"]],
     ),
     lua("hooks"),
+    lua("barrier_consensus", label="lua/barrier_consensus (B11 shared Barrier and Consensus primitives)"),
     lua("shot_guard", label="lua/shot_guard (D040: engine screenshots refused through the loader byte patch)"),
     lua("seat_guards"),
     lua("camera", label="lua/camera (D047 P5 frame-all: fit, authority and guest windows)"),

@@ -1,33 +1,10 @@
 -- Dialogue state on the authority (D075, revising D056/D063): pure state, no
 -- game calls (hack/dialogue.lua is the binding to the stock narrative).
---
--- Three routes for a stock PlayTextLines (docs/research/dialogue-local.md):
---   local   a non main story dialogue started by one seat's own action plays
---           on that seat's guest (its own stock narrative, its own window and
---           records). The authority only keeps the open call: one per seat at
---           most (Dialogue.localStart .. localEnd), so the gathering knows who
---           is talking and the seat's input is neutral meanwhile.
---   shared  main story dialogues and gifts (D066, D064 supplement) and
---           dialogues no seat's own action started (room events, boss intros,
---           cutscenes, D047-3) play on the authority: one at a time, every
---           seat draws it (snap2 room.dlg) and is blocked; its initiator (`by`)
---           advances (offline initiator: the representative seat, the lowest
---           online seat). A choice line: the initiator chooses, unless it is a
---           main story choice (D057 vote of every online seat, the countdown
---           of config.exitVoteSeconds):
---     * every online seat voted -> majority at once;
---     * deadline -> majority of the votes cast;
---     * a tie -> the initiator's vote; if it has none among the tied
---       options, the representative seat's; else the lowest tied option;
---     * deadline and no vote at all -> the initiator decides (its first vote
---       after the deadline); initiator offline -> the representative seat.
---     Offline seats (D022) do not take part: a dropped seat's vote is cleared.
---   gather  a main story dialogue a seat starts at an NPC waits until every
---           online seat has ended its dialogue and stands in the NPC's use
---           reach (D066), then plays shared.
---
--- The caller supplies the online seats and the clock, and delivers a decided
--- advance or choice to the stock waiter once (Dialogue.take).
+-- Main-story choice votes are backed by gameplay/consensus.lua and gathering is
+-- backed by gameplay/barrier.lua (B11).
+
+local Barrier = import("gameplay/barrier.lua")
+local Consensus = import("gameplay/consensus.lua")
 
 local Dialogue = { DURATION = 30, KEEP_CALLS = 8 }
 -- Resident state schema (src/reload.lua, docs/modules.md): the talk state kept on
@@ -35,28 +12,14 @@ local Dialogue = { DURATION = 30, KEEP_CALLS = 8 }
 -- calls) replaced stage 1's per-seat sessions; a hot reload across it is refused.
 Dialogue.STATE_SCHEMA = 2
 
+local GATHER_LABELS = { empty = "ready", ready = "ready" }
+
 function Dialogue.new()
   return { serial = 0, lines = 0, counts = {}, shared = {}, calls = {}, open = {} }
 end
 
 local function bump(d, key)
   d.counts[key] = (d.counts[key] or 0) + 1
-end
-
-local function contains(list, seat)
-  for _, value in ipairs(list or {}) do
-    if value == seat then return true end
-  end
-  return false
-end
-
--- The seat that acts for an offline initiator (lowest online seat).
-local function representative(online)
-  local best
-  for _, seat in ipairs(online or {}) do
-    if not best or seat < best then best = seat end
-  end
-  return best
 end
 
 -- The shared session (nil without a shared dialogue).
@@ -109,7 +72,7 @@ function Dialogue.showLine(d, info, now, tick, duration, mainline)
     box = info.box, narration = info.narration, choices = info.choices, wait = info.wait, auto = info.auto,
     shownAt = now, shownTick = tick }
   if line.wait == "choice" and mainline then
-    line.vote = { t0 = now, deadline = now + (duration or Dialogue.DURATION), votes = {} }
+    line.vote = Consensus.new({ now = now, duration = duration or Dialogue.DURATION, initiator = cur.by })
   end
   s.line, s.pending = line, nil
   return line
@@ -129,12 +92,12 @@ end
 local function decider(d, online)
   local cur = d.shared.current
   if not cur then return nil end
-  return contains(online, cur.by) and cur.by or representative(online)
+  return Consensus.decider(cur.by, online)
 end
 
 -- op advance: only the initiator (or the representative) moves the line on.
 function Dialogue.advance(d, seat, online)
-  if not contains(online, seat) then bump(d, "rejected"); return nil, "seat " .. tostring(seat) .. " is offline" end
+  if not Consensus.contains(online, seat) then bump(d, "rejected"); return nil, "seat " .. tostring(seat) .. " is offline" end
   local s = d.shared
   if not s.current or not s.line or decider(d, online) ~= seat then
     bump(d, "rejected")
@@ -150,20 +113,6 @@ function Dialogue.advance(d, seat, online)
   return "advance"
 end
 
-local function tally(vote, count, online)
-  local n = {}
-  for _, seat in ipairs(online) do
-    local k = vote.votes[seat]
-    if k then n[k] = (n[k] or 0) + 1 end
-  end
-  local best, tied = 0, {}
-  for k = 1, count do
-    local v = n[k] or 0
-    if v > best then best, tied = v, { k } elseif v == best and v > 0 then tied[#tied + 1] = k end
-  end
-  return best, tied
-end
-
 local function decide(d, line, k, reason, now, tick)
   line.result, line.reason, line.decidedAt, line.decidedTick = k, reason, now, tick
   if line.vote then line.vote.result, line.vote.reason = k, reason end
@@ -172,48 +121,24 @@ local function decide(d, line, k, reason, now, tick)
   return "decided"
 end
 
--- Applies the D057 rules to the shared main story vote.
+-- Applies the D057 rules to the shared main story vote via Consensus.
 local function evaluate(d, online, now, tick)
   local s = d.shared
   local line = s.line
   local vote = line and line.vote
   if not vote or line.result then return nil end
-  local by = s.current.by
-  vote.online = { table.unpack(online) }
-  for seat in pairs(vote.votes) do
-    if not contains(online, seat) then vote.votes[seat] = nil; vote.dropped = (vote.dropped or 0) + 1 end
-  end
-  if #online == 0 then return nil end
-  local who = decider(d, online)
-  local all = true
-  for _, seat in ipairs(online) do
-    if not vote.votes[seat] then all = false end
-  end
-  local expired = now >= vote.deadline
-  if vote.waitTalker then
-    local k = vote.votes[who]
-    if k then return decide(d, line, k, "talker", now, tick) end
-    return nil
-  end
-  if not all and not expired then return nil end
-  local best, tied = tally(vote, #line.choices, online)
-  if best == 0 then
-    vote.waitTalker = true
-    return nil
-  end
-  if #tied == 1 then return decide(d, line, tied[1], expired and not all and "deadline majority" or "majority", now, tick) end
-  for _, seat in ipairs({ by, who }) do
-    local k = vote.votes[seat]
-    if k and contains(tied, k) then return decide(d, line, k, "tie talker", now, tick) end
-  end
-  return decide(d, line, tied[1], "tie lowest", now, tick)
+  vote.initiator = s.current.by
+  local chosen, reason = Consensus.evaluateMajority(vote, #line.choices, online, now)
+  vote.waitTalker = vote.waitDecider or nil
+  if chosen ~= nil then return decide(d, line, chosen, reason, now, tick) end
+  return nil
 end
 
 -- op vote (choose is the same) of option k (1-based) on the shared choice
 -- line: every online seat's vote on a main story choice, else the initiator's
 -- choice.
 function Dialogue.vote(d, seat, k, online, now, tick)
-  if not contains(online, seat) then bump(d, "rejected"); return nil, "seat " .. tostring(seat) .. " is offline" end
+  if not Consensus.contains(online, seat) then bump(d, "rejected"); return nil, "seat " .. tostring(seat) .. " is offline" end
   local s = d.shared
   local line = s.line
   if not s.current or not line or line.wait ~= "choice" or (not line.vote and decider(d, online) ~= seat) then
@@ -230,14 +155,14 @@ function Dialogue.vote(d, seat, k, online, now, tick)
     bump(d, "chosen")
     return decide(d, line, k, seat == s.current.by and "talker choice" or "representative choice", now, tick)
   end
-  if vote.waitTalker then
+  if vote.waitDecider then
     local who = decider(d, online)
     if seat ~= who then
       bump(d, "rejected")
       return nil, "time is up: seat " .. tostring(who) .. " decides"
     end
   end
-  vote.votes[seat] = k
+  Consensus.cast(vote, seat, k)
   bump(d, "votes")
   return evaluate(d, online, now, tick) or "voted"
 end
@@ -305,8 +230,7 @@ function Dialogue.localEffect(d, call, fn, kind, status)
 end
 
 local function seatVote(vote, seat, online)
-  if not contains(online, seat) then return -1 end
-  return vote.votes[seat] or 0
+  return Consensus.seatState(vote, seat, 0, -1, online)
 end
 
 -- snap2 room.dlg (D041: the dialogue is state): the shared dialogue, nil
@@ -329,22 +253,47 @@ function Dialogue.view(d, now, maxPlayers, online)
     if vote then
       local votes = {}
       for seat = 1, maxPlayers do votes[seat] = seatVote(vote, seat, vote.online or {}) end
-      local left = line.result and 0 or math.max(0, vote.deadline - now)
-      out.vote = { left = math.floor(left * 10 + 0.5) / 10, votes = votes, res = line.result,
-        dec = vote.waitTalker and not line.result and (contains(vote.online, cur.by) and cur.by
-          or representative(vote.online)) or nil }
+      out.vote = {
+        left = Consensus.remaining(vote, now, line.result ~= nil, true),
+        votes = votes,
+        res = line.result,
+        dec = vote.waitDecider and not line.result and Consensus.decider(cur.by, vote.online) or nil,
+      }
     end
   end
   return out
 end
 
--- D066 gathering: one at a time. reasons per seat: ok | talking | far | offline.
+-- D066 gathering: one at a time, backed by gameplay/barrier.lua (B11).
+-- reasons per seat: ok | talking | far | offline.
 Dialogue.GATHER_REASONS = { ok = true, talking = true, far = true, offline = true }
+
+-- Records a gather already completed by the local Crossroads relay (hub_talk.lua)
+-- so the subsequent Dialogue.gatherStart consumes it and returns ready immediately.
+function Dialogue.gatherComplete(d, seat, npcId, npc, name, now, tick)
+  d.preGathered = { seat = seat, npcId = npcId, npc = npc, name = name, at = now, tick = tick }
+end
+
+function Dialogue.gatherClearPre(d)
+  if d then d.preGathered = nil end
+end
 
 function Dialogue.gatherStart(d, seat, npc, npcId, name, now, tick)
   if d.gather and not d.gather.result then return nil, "seat " .. d.gather.by .. " is gathering for " .. d.gather.name end
+  local pre = d.preGathered
+  if pre and pre.seat == seat and (pre.npcId == nil or npcId == nil or pre.npcId == npcId) then
+    d.preGathered = nil
+    d.serial = d.serial + 1
+    local b = Barrier.new({ now = now })
+    Barrier.finish(b, "ready", now, false)
+    d.gather = { id = d.serial, by = seat, npc = npc, npcId = npcId, name = name, t0 = now, startTick = tick,
+      wait = {}, barrier = b, result = "ready", doneAt = now, doneTick = tick }
+    bump(d, "gatheredByHub")
+    return d.gather
+  end
   d.serial = d.serial + 1
-  d.gather = { id = d.serial, by = seat, npc = npc, npcId = npcId, name = name, t0 = now, startTick = tick, wait = {} }
+  d.gather = { id = d.serial, by = seat, npc = npc, npcId = npcId, name = name, t0 = now, startTick = tick,
+    wait = {}, barrier = Barrier.new({ now = now }) }
   bump(d, "gathers")
   return d.gather
 end
@@ -354,11 +303,10 @@ function Dialogue.gatherUpdate(d, reasons, now, tick)
   local gt = d.gather
   if not gt or gt.result then return nil end
   gt.wait = reasons
-  local ready = true
-  for _, why in pairs(reasons) do
-    if why ~= "ok" and why ~= "offline" then ready = false end
-  end
-  if ready then
+  gt.barrier = gt.barrier or Barrier.new({ now = gt.t0 or now })
+  Barrier.syncReasons(gt.barrier, reasons)
+  local done = Barrier.check(gt.barrier, now, GATHER_LABELS)
+  if done then
     gt.result, gt.doneAt, gt.doneTick = "ready", now, tick
     bump(d, "gathered")
     return "ready"
@@ -371,6 +319,7 @@ function Dialogue.gatherCancel(d, seat, now, tick)
   local gt = d.gather
   if not gt or gt.result then bump(d, "rejected"); return nil, "no gathering" end
   if gt.by ~= seat then bump(d, "rejected"); return nil, "only the talker (seat " .. gt.by .. ") cancels" end
+  if gt.barrier then Barrier.finish(gt.barrier, "cancelled", now, false) end
   gt.result, gt.doneAt, gt.doneTick = "cancelled", now, tick
   bump(d, "gatherCancelled")
   return "cancelled"
@@ -426,9 +375,9 @@ function Dialogue.lines(d, now, maxPlayers)
       cur.by, line.n, tostring(line.wait), tostring(line.auto == true), words(line.speaker), words(line.key or (line.raw and "raw")),
       words(line.portrait), tostring(line.narration == true),
       line.choices and #line.choices > 0 and table.concat(line.choices, "|") or "none", tostring(vote ~= nil),
-      tostring(line.advanced or "none"), vote and ("%.1f"):format(math.max(0, vote.deadline - now)) or "none",
+      tostring(line.advanced or "none"), vote and ("%.1f"):format(Consensus.remaining(vote, now, false, false)) or "none",
       voteList(vote, maxPlayers), tostring(line.result or "none"), words(line.reason),
-      tostring(vote ~= nil and vote.waitTalker == true), tostring(line.shownTick))
+      tostring(vote ~= nil and vote.waitDecider == true), tostring(line.shownTick))
   end
   local last = s.last
   if last then

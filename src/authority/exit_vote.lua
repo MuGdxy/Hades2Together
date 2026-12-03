@@ -1,23 +1,7 @@
 -- Cross-room exit vote (D039), authority side. Pure state; no game calls.
---
--- idle -> voting { door, initiator, t0, deadline, votes[seat] } -> decided
--- (go | void | timeout) -> idle. Rules (D039, verbatim from the user):
---   1. Any online seat starts a vote at an usable door; the 30 s countdown
---      starts then. A later start (any seat, same door) does not reset it: it
---      counts as that seat's confirm.
---   2. Every online seat sees the prompt (door, preview, countdown, votes).
---   3. Every online seat confirmed -> go at once.
---   4. Every online seat cancelled -> void. One cancel alone voids nothing.
---   5. Deadline with neither -> timeout: every hero is moved to the door and
---      the stock door use runs.
---   6. Offline seats (D022) do not take part: they never block and their
---      vote is cleared when they drop (a reconnected seat is undecided).
--- The initiator's start is its confirm. A vote belongs to the room instance
--- it started in; a vote of an earlier instance is void ("room changed").
---
--- The caller (hack/game.lua) supplies the online seat list, the room
--- instance, the clock and the door check, and performs the stock door use
--- after a go/timeout decision (ExitVote.take returns the decision once).
+-- Backed by gameplay/consensus.lua (B11).
+
+local Consensus = import("gameplay/consensus.lua")
 
 local ExitVote = { DURATION = 30, SHOW_RESULT = 3, VOTES = { confirm = true, cancel = true } }
 
@@ -27,13 +11,6 @@ end
 
 local function bump(ev, key)
   ev.counts[key] = (ev.counts[key] or 0) + 1
-end
-
-local function contains(list, seat)
-  for _, value in ipairs(list or {}) do
-    if value == seat then return true end
-  end
-  return false
 end
 
 local function decide(ev, result, reason, now, tick)
@@ -50,19 +27,8 @@ end
 local function evaluate(ev, online, now, tick)
   local vote = ev.vote
   if not vote then return nil end
-  vote.online = { table.unpack(online) }
-  for seat in pairs(vote.votes) do
-    if not contains(online, seat) then vote.votes[seat] = nil; vote.dropped = (vote.dropped or 0) + 1 end
-  end
-  if #online == 0 then return decide(ev, "void", "no online seat", now, tick) end
-  local confirmed, cancelled = 0, 0
-  for _, seat in ipairs(online) do
-    if vote.votes[seat] == "confirm" then confirmed = confirmed + 1 end
-    if vote.votes[seat] == "cancel" then cancelled = cancelled + 1 end
-  end
-  if confirmed == #online then return decide(ev, "go", "all confirmed", now, tick) end
-  if cancelled == #online then return decide(ev, "void", "all cancelled", now, tick) end
-  if now >= vote.deadline then return decide(ev, "timeout", "deadline", now, tick) end
+  local result, reason = Consensus.evaluateUnanimous(vote, online, now, "confirm", "cancel")
+  if result then return decide(ev, result, reason, now, tick) end
   return nil
 end
 
@@ -70,7 +36,7 @@ end
 -- (the stock usability of the door). Returns status ("started" | "joined" |
 -- decided result), or nil and the reason.
 function ExitVote.start(ev, seat, door, inst, online, now, tick, check, duration)
-  if not contains(online, seat) then bump(ev, "rejected"); return nil, "seat " .. tostring(seat) .. " is offline" end
+  if not Consensus.contains(online, seat) then bump(ev, "rejected"); return nil, "seat " .. tostring(seat) .. " is offline" end
   if ev.phase == "decided" then bump(ev, "rejected"); return nil, "exit already decided (" .. ev.pending.result .. ")" end
   local vote = ev.vote
   if vote and vote.inst ~= inst then
@@ -82,7 +48,7 @@ function ExitVote.start(ev, seat, door, inst, online, now, tick, check, duration
       bump(ev, "rejected")
       return nil, "vote already running for door " .. tostring(vote.door)
     end
-    vote.votes[seat] = "confirm"
+    Consensus.cast(vote, seat, "confirm")
     vote.restarts = (vote.restarts or 0) + 1
     return evaluate(ev, online, now, tick) or "joined"
   end
@@ -90,8 +56,14 @@ function ExitVote.start(ev, seat, door, inst, online, now, tick, check, duration
   local ok, why = check(door)
   if not ok then bump(ev, "rejected"); return nil, why or "door not usable" end
   ev.serial = ev.serial + 1
-  ev.vote = { id = ev.serial, inst = inst, door = door, initiator = seat, t0 = now, startTick = tick,
-    deadline = now + (duration or ExitVote.DURATION), votes = { [seat] = "confirm" } }
+  local c = Consensus.new({
+    now = now,
+    duration = duration or ExitVote.DURATION,
+    initiator = seat,
+    initialVotes = { [seat] = "confirm" },
+  })
+  c.id, c.inst, c.door, c.startTick = ev.serial, inst, door, tick
+  ev.vote = c
   ev.phase = "voting"
   bump(ev, "started")
   return evaluate(ev, online, now, tick) or "started"
@@ -107,8 +79,8 @@ function ExitVote.cast(ev, seat, op, inst, online, now, tick)
     bump(ev, "rejected")
     return nil, "no exit vote"
   end
-  if not contains(online, seat) then bump(ev, "rejected"); return nil, "seat " .. tostring(seat) .. " is offline" end
-  vote.votes[seat] = op
+  if not Consensus.contains(online, seat) then bump(ev, "rejected"); return nil, "seat " .. tostring(seat) .. " is offline" end
+  Consensus.cast(vote, seat, op)
   return evaluate(ev, online, now, tick) or op
 end
 
@@ -144,8 +116,7 @@ function ExitVote.arrived(ev, inst, name, now, tick)
 end
 
 local function seatVote(vote, seat, online)
-  if not contains(online, seat) then return "offline" end
-  return vote.votes[seat] or "pending"
+  return Consensus.seatState(vote, seat, "pending", "offline", online)
 end
 
 -- snap2 room.exit for room instance inst (D041: the prompt is state). A
@@ -160,9 +131,8 @@ function ExitVote.view(ev, inst, now, maxPlayers, preview)
   local online = vote.online or {}
   local votes = {}
   for seat = 1, maxPlayers do votes[seat] = seatVote(vote, seat, online) end
-  local left = finished and 0 or math.max(0, vote.deadline - now)
   local out = { id = vote.id, door = vote.door, initiator = vote.initiator, t0 = vote.t0, deadline = vote.deadline,
-    left = math.floor(left * 10 + 0.5) / 10, votes = votes, res = finished and vote.result or nil }
+    left = Consensus.remaining(vote, now, finished, true), votes = votes, res = finished and vote.result or nil }
   if preview then out.to, out.reward = preview.to, preview.reward end
   return out
 end
@@ -188,7 +158,7 @@ function ExitVote.lines(ev, now, maxPlayers)
   if vote then
     lines[#lines + 1] = ("exitVoting id=%d inst=%d door=%s initiator=%d t0=%s startTick=%s deadline=%s left=%.1f votes=%s restarts=%d"):format(
       vote.id, vote.inst, tostring(vote.door), vote.initiator, stamp(vote.t0), tostring(vote.startTick),
-      stamp(vote.deadline), math.max(0, vote.deadline - now), voteList(vote, maxPlayers), vote.restarts or 0)
+      stamp(vote.deadline), Consensus.remaining(vote, now, false, false), voteList(vote, maxPlayers), vote.restarts or 0)
   end
   local last = ev and ev.last
   if last then

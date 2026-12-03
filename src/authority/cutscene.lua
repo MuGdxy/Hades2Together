@@ -1,11 +1,8 @@
 -- Cutscene / presentation global synchronization barrier (D093 + D093 addendum),
 -- authority side. Pure state machine; zero game or socket dependencies.
---
--- Any locking cutscene or presentation (BossIntro, boss phase transitions,
--- story cutscenes) holds enemies, projectiles, and every online seat's input
--- until every online seat reports "done" or "skipped". Offline seats (D080) do
--- not participate and never block. A timeout guard (D079, default 60 s) is
--- protection only, never an estimate of playback length.
+-- Backed by gameplay/barrier.lua (B11).
+
+local Barrier = import("gameplay/barrier.lua")
 
 local Cutscene = {
   STATE_SCHEMA = 1, -- resident state schema (src/reload.lua)
@@ -18,24 +15,11 @@ local VALID_REPORT = {
   skip = "skipped",
 }
 
-local function validTimeout(value)
-  if type(value) == "number" and value == value and value > 0 and value < math.huge then
-    return value
-  end
-  return Cutscene.TIMEOUT
-end
-
-local function normalizeSeats(list)
-  local seen, out = {}, {}
-  for _, seat in ipairs(list or {}) do
-    if type(seat) == "number" and seat >= 1 and seat % 1 == 0 and not seen[seat] then
-      seen[seat] = true
-      out[#out + 1] = seat
-    end
-  end
-  table.sort(out)
-  return out, seen
-end
+local LABELS = {
+  empty = "all_done",
+  ready = "all_done",
+  timeout = "timeout",
+}
 
 local function bump(st, key)
   st.counts = st.counts or {}
@@ -44,7 +28,10 @@ end
 
 local function release(st, reason, now)
   if not st.active then return false end
-  st.missing = reason == "timeout" and Cutscene.pending(st) or {}
+  if st.barrier and st.barrier.active then
+    Barrier.finish(st.barrier, reason, now, reason == "timeout")
+  end
+  st.missing = reason == "timeout" and (st.barrier and { table.unpack(st.barrier.missing) } or Cutscene.pending(st)) or {}
   st.active = false
   st.releasedAt = now
   st.reason = reason
@@ -80,7 +67,7 @@ function Cutscene.new()
 end
 
 function Cutscene.timeout(value)
-  return validTimeout(value)
+  return Barrier.validSeconds(value, Cutscene.TIMEOUT)
 end
 
 -- Starts a new cutscene barrier for `onlineSeats`. Returns id, active, reason.
@@ -91,26 +78,32 @@ function Cutscene.start(st, kind, onlineSeats, now, timeout, inst, cue)
   end
   st.serial = (st.serial or 0) + 1
   st.holds = (st.holds or 0) + 1
-  local seats = normalizeSeats(onlineSeats)
-  local states = {}
-  for _, seat in ipairs(seats) do
-    states[seat] = "watching"
-  end
+  local t = now or 0
+  local dur = Cutscene.timeout(timeout)
+  local b = Barrier.new({
+    participants = onlineSeats,
+    now = t,
+    timeout = dur,
+    pruneOnly = true,
+    pendingLabel = "watching",
+  })
+  st.barrier = b
   st.id = st.serial
   st.kind = type(kind) == "string" and kind ~= "" and kind or "StoryCutscene"
   st.inst = inst
   st.cue = copyCue(cue)
-  st.online = seats
-  st.states = states
-  st.startedAt = now or 0
+  st.online = b.participants
+  st.states = b.states
+  st.startedAt = t
   st.releasedAt = nil
-  st.timeout = validTimeout(timeout)
+  st.timeout = dur
   st.reason = nil
   st.missing = {}
   bump(st, "started")
-  if #seats == 0 then
+  if #b.participants == 0 then
+    Barrier.finish(b, "no_guests", t, false)
     st.active = false
-    st.releasedAt = now or 0
+    st.releasedAt = t
     st.reason = "no_guests"
     bump(st, "no_guests")
     return st.id, false, "no_guests"
@@ -121,14 +114,8 @@ end
 
 -- Returns sorted list of online seats still in "watching".
 function Cutscene.pending(st)
-  local out = {}
-  if not st then return out end
-  for _, seat in ipairs(st.online or {}) do
-    if st.states and st.states[seat] == "watching" then
-      out[#out + 1] = seat
-    end
-  end
-  return out
+  if not st or not st.barrier then return {} end
+  return Barrier.pending(st.barrier)
 end
 
 -- Records a seat's completion ("done") or skip ("skipped" / "skip").
@@ -152,9 +139,9 @@ function Cutscene.report(st, seat, state, now)
   if cur ~= "watching" then
     return true, "already"
   end
-  st.states[seat] = mapped
+  Barrier.mark(st.barrier, seat, mapped, now or 0)
   bump(st, mapped)
-  if #Cutscene.pending(st) == 0 then
+  if #Barrier.pending(st.barrier) == 0 then
     release(st, "all_done", now or 0)
     return true, "all_done"
   end
@@ -166,17 +153,8 @@ end
 -- (or none remain), releases immediately with reason = "all_done".
 function Cutscene.syncOnline(st, onlineSeats, now)
   if not st or not st.active then return false, nil end
-  local _, onlineSet = normalizeSeats(onlineSeats)
-  local kept = {}
-  for _, seat in ipairs(st.online or {}) do
-    if onlineSet[seat] then
-      kept[#kept + 1] = seat
-    else
-      if st.states then st.states[seat] = nil end
-    end
-  end
-  st.online = kept
-  if #Cutscene.pending(st) == 0 then
+  st.online = Barrier.syncParticipants(st.barrier, onlineSeats)
+  if #Barrier.pending(st.barrier) == 0 then
     release(st, "all_done", now or 0)
     return true, "all_done"
   end
@@ -188,13 +166,10 @@ end
 function Cutscene.step(st, now)
   if not st or not st.active then return false, nil end
   now = now or 0
-  if #Cutscene.pending(st) == 0 then
-    release(st, "all_done", now)
-    return true, "all_done"
-  end
-  if st.startedAt and (now - st.startedAt) >= (st.timeout or Cutscene.TIMEOUT) then
-    release(st, "timeout", now)
-    return true, "timeout"
+  local done, reason = Barrier.check(st.barrier, now, LABELS)
+  if done then
+    release(st, reason, now)
+    return true, reason
   end
   return false, nil
 end
@@ -219,14 +194,11 @@ function Cutscene.wire(st, now, inst)
     end
   end
   if count == 0 then return nil end
-  local t = now or st.startedAt or 0
-  local rem = (st.startedAt or t) + (st.timeout or Cutscene.TIMEOUT) - t
-  local left = math.floor(math.max(0, rem) * 10 + 0.5) / 10
   local wire = {
     id = st.id,
     kind = st.kind,
     states = states,
-    left = left,
+    left = Barrier.remaining(st.barrier, now or st.startedAt or 0, true),
   }
   if st.cue then wire.cue = copyCue(st.cue) end
   return wire

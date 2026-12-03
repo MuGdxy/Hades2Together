@@ -1041,7 +1041,9 @@ test("talk sync: gather by positions -> every seat holds and flushes -> dialog's
   game.TalkMainlineDialogue = function(_, name) return name == "TestMain" end
   local used
   game.UseNpc = function(self, seat, npc)
-    used = { seat = seat, npc = npc.Name, gathered = self.talkGathered and self.talkGathered.seat }
+    local pre = self.talk and self.talk.preGathered
+    used = { seat = seat, npc = npc.Name, gathered = pre and pre.seat }
+    assert(self.talkGathered == nil, "ad-hoc self.talkGathered retired (B11)")
     self.talk = { shared = { current = { by = seat } }, counts = { started = 1, finished = 0 } }
     return "started"
   end

@@ -1,35 +1,23 @@
 -- Room-entry barrier (D036), authority side. Pure state; no game calls.
---
--- The stock StartRoom of a new room is held (hack/game.lua, HoldRoomStart)
--- right before SetupPreActivatedEnemies: the map and the heroes exist, no
--- map-placed unit is activated and no encounter has started. While it holds,
--- the player server keeps stepping and sending snap2 with room.sync="waiting"
--- and room.wait = the seats still loading. Each guest that declared view = 2
--- sends { t = "roomReady", inst } once it has loaded that room instance and
--- aligned to it. The hold ends when every required seat is ready, or after
--- the timeout, or when the player server closed (a signal: RoomSync.closed).
--- D079: a server that stalls (the authority loading, a loaded machine) does
--- not release it; only no server step at all for idleSeconds does (a guard,
--- config.roomSyncIdleSeconds, reason "server idle").
---
--- Required seats are computed on every server step: player connections that
--- own their seat and declared view = 2. Offline seats, watch connections and
--- view-less clients never block. A guest that joins a running room changes
--- nothing (the barrier only opens when a new room starts).
+-- Backed by gameplay/barrier.lua (B11).
+
+local Barrier = import("gameplay/barrier.lua")
 
 local RoomSync = { TIMEOUT = 30, IDLE = 30 }
+
+local LABELS = {
+  empty = "no guests",
+  ready = "ready",
+  timeout = "timeout",
+  idle = "server idle",
+}
 
 function RoomSync.new()
   return { phase = "running", ready = {}, wait = {}, missing = {}, holds = 0 }
 end
 
-local function seconds(value, default)
-  if type(value) == "number" and value == value and value > 0 and value < math.huge then return value end
-  return default
-end
-
-function RoomSync.timeout(value) return seconds(value, RoomSync.TIMEOUT) end
-function RoomSync.idle(value) return seconds(value, RoomSync.IDLE) end
+function RoomSync.timeout(value) return Barrier.validSeconds(value, RoomSync.TIMEOUT) end
+function RoomSync.idle(value) return Barrier.validSeconds(value, RoomSync.IDLE) end
 
 -- The held coroutine calls this once. inst becomes known on the first server
 -- step that reads the held room (RoomSync.update).
@@ -42,16 +30,25 @@ function RoomSync.hold(sync, room, now, tick, timeout, idle)
   sync.required, sync.awaited, sync.appeared = {}, {}, {}
   sync.timeoutSeconds = RoomSync.timeout(timeout)
   sync.idleSeconds = RoomSync.idle(idle)
+  sync.barrier = Barrier.new({
+    now = now,
+    timeout = sync.timeoutSeconds,
+    idleSeconds = sync.idleSeconds,
+    seenAt = sync.seen,
+  })
   sync.holds = (sync.holds or 0) + 1
 end
 
 local function decide(sync, reason, now)
   if sync.release then return end
+  if sync.barrier and sync.barrier.active then
+    Barrier.finish(sync.barrier, reason, now, reason == "timeout")
+  end
   sync.release, sync.reason, sync.decidedAt = true, reason, now
   sync.awaited = { table.unpack(sync.required or {}) }
   if reason == "timeout" then
     sync.timedOut = true
-    sync.missing = { table.unpack(sync.wait) }
+    sync.missing = sync.barrier and { table.unpack(sync.barrier.missing) } or { table.unpack(sync.wait) }
   end
 end
 
@@ -67,15 +64,13 @@ function RoomSync.update(sync, inst, required, now, tick, present)
     end
     return
   end
-  sync.required = required
+  local b = sync.barrier
+  Barrier.touch(b, now)
+  sync.required = Barrier.syncParticipants(b, required)
   if inst and not sync.inst then sync.inst = inst end
-  local wait = {}
-  for _, seat in ipairs(required) do
-    if not sync.ready[seat] then wait[#wait + 1] = seat end
-  end
-  sync.wait = wait
-  if #wait == 0 then return decide(sync, #required == 0 and "no guests" or "ready", now) end
-  if now - sync.startedAt >= sync.timeoutSeconds then return decide(sync, "timeout", now) end
+  sync.wait = Barrier.pending(b)
+  local done, reason = Barrier.check(b, now, LABELS)
+  if done then return decide(sync, reason, now) end
 end
 
 -- A roomReady from seat. Returns true when it counted, else false and why.
@@ -83,7 +78,8 @@ function RoomSync.ready(sync, seat, inst, now)
   if sync.phase ~= "waiting" then return false, "running" end
   if not sync.inst then return false, "instance unknown" end
   if inst ~= sync.inst then return false, "stale instance" end
-  if sync.ready[seat] then return false, "duplicate" end
+  if Barrier.isReady(sync.barrier, seat) then return false, "duplicate" end
+  Barrier.mark(sync.barrier, seat, now, now)
   sync.ready[seat] = now
   return true
 end
@@ -98,12 +94,11 @@ end
 function RoomSync.holding(sync, now)
   if sync.phase ~= "waiting" then return false end
   if sync.release then return false end
-  if not sync.seen or now - sync.seen > (sync.idleSeconds or RoomSync.IDLE) then
-    decide(sync, "server idle", now)
-    return false
-  end
-  if now - sync.startedAt >= sync.timeoutSeconds then
-    decide(sync, "timeout", now)
+  local b = sync.barrier
+  if b then b.seenAt = sync.seen end
+  local done, reason = Barrier.checkGuards(b, now, LABELS)
+  if done then
+    decide(sync, reason, now)
     return false
   end
   return true
