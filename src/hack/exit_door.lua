@@ -8,6 +8,7 @@ local ExitVote = import("authority/exit_vote.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
 local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
+local TeleportAction = import("hack/teleport_action.lua")
 local Util = import("hack/game_util.lua")
 local stockId = Util.stockId
 local roomInstance = Util.roomInstance
@@ -173,7 +174,7 @@ function Game:GatherAtDoor(door)
   for index, seat in ipairs(seats) do
     local id = self:BindHero(seat)
     if id and type(g.Teleport) == "function" then
-      pcall(g.Teleport, { Id = id, DestinationId = door.ObjectId,
+      TeleportAction.run(g, id, { DestinationId = door.ObjectId,
         OffsetX = (index - (#seats + 1) / 2) * 90, OffsetY = 140 })
       local x, y = self:location(id)
       local distance = (x and dx) and math.sqrt((x - dx) ^ 2 + (y - dy) ^ 2) or nil

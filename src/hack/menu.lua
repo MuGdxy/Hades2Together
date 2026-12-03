@@ -103,6 +103,8 @@ function Menu.publish(control, game, state)
     if game.AuthleanLine then emit(game:AuthleanLine() .. "\n") end
     -- Speech/subtitle ev2 sync counters (D041/D065/D078, hack/world_view.lua).
     emit(WorldView.speechLine(game.worldView) .. "\n")
+    -- Teleport direct-jump counters (D100, hack/world_view.lua).
+    emit(WorldView.teleportLine(game.worldView) .. "\n")
     -- Room entrance & banner capture counters (D098, hack/room_intro.lua).
     if game.RoomIntroLine then emit(game:RoomIntroLine() .. "\n") end
     -- Unified presentation primitive mirror counters (D099, hack/pres_mirror.lua).
