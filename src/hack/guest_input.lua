@@ -213,7 +213,9 @@ function Guest.submit(game, frame)
   if not state or not state.id or not slot or slot ~= state.slot or load ~= state.load
       or room ~= state.room or hero ~= state.hero then return false, state and state.reason or "guest owner unavailable" end
   if not sync(state, slot) or not state.ready then return false, state.reason end
-  if frame.buttons > 3 then return false, "guest sampler supports movement, Attack1 and Attack2 (Use is Game:SeatUse)" end
+  if Actions.clear(frame.buttons, Actions.NATIVE_SECONDARY) ~= 0 then
+    return false, "guest sampler supports movement, Attack1, Attack2, Attack3, Rush and Shout (Use is Game:SeatUse)"
+  end
   -- Aim (hack/aim.lua): this seat's unit turns to it before stock samples the
   -- press; the native guest sampler itself gets aim 0.
   local sample, angle, aimError = Aim.prepare(frame)
@@ -221,7 +223,7 @@ function Guest.submit(game, frame)
   -- Blocks are per seat (hack/seat_block.lua): Game:SubmitInput already made a
   -- blocked seat's sample neutral; the engine's global IsInputAllowed is
   -- another seat's state and is not read here (combat-risk R2).
-  if sample.buttons >= Actions.bit("Attack2") and state.staffStatus ~= "equipped" and not checkStaff(game, state) then
+  if sample.buttons > 0 and state.staffStatus ~= "equipped" and not checkStaff(game, state) then
     return false, state.staffStatus
   end
   if angle then game:FaceUnit(state.id, angle) end

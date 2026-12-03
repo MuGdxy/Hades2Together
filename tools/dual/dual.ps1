@@ -85,14 +85,17 @@ function Start-DualInstance($Info, [string]$Name, $Tile, [string[]]$ExtraOptions
     $instance = "$($Info.Root)\$Name"
     $ship = "$instance\Ship"
     $profilePath = "$instance\profile"
+    $savedGamesPath = [IO.Directory]::CreateDirectory("$instance\SavedGames").FullName
+    $null = [IO.Directory]::CreateDirectory("$savedGamesPath\Hades II")
     $saved = @{}
-    foreach ($key in 'USERPROFILE', 'SteamAppId', 'H2T_SAMPLER_SCRATCH_SHIP', 'rom_enabled', 'rom_modding_root_folder') {
+    foreach ($key in 'USERPROFILE', 'SteamAppId', 'H2T_SAMPLER_SCRATCH_SHIP', 'H2T_SAVED_GAMES_DIR', 'rom_enabled', 'rom_modding_root_folder') {
         $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
     }
     try {
         $env:USERPROFILE = $profilePath
         $env:SteamAppId = '1145350'
         $env:H2T_SAMPLER_SCRATCH_SHIP = $ship
+        $env:H2T_SAVED_GAMES_DIR = $savedGamesPath
         # The v0.0.2 loader runs only when explicitly enabled; the root holds ReturnOfModding.
         $env:rom_enabled = 'true'
         $env:rom_modding_root_folder = $ship

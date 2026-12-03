@@ -94,4 +94,20 @@ function ShotGuard.describe(state)
   return text
 end
 
+-- D040 loader-level SHGetKnownFolderPath(FOLDERID_SavedGames) redirect status line.
+function ShotGuard.savedGamesLine(data)
+  if type(data) ~= "table" or type(data.h2t_saved_games_redirect) ~= "function" then
+    return "savedGamesRedirect active=false hooked=false status=unavailable hits=0 passthrough=0 path=none"
+  end
+  local ok, info = pcall(data.h2t_saved_games_redirect)
+  if not ok or type(info) ~= "table" then
+    return "savedGamesRedirect active=false hooked=false status=error hits=0 passthrough=0 path=none"
+  end
+  local path = type(info.path) == "string" and info.path ~= "" and info.path:gsub("%s", "_") or "none"
+  return ("savedGamesRedirect active=%s hooked=%s status=%s hits=%d passthrough=%d path=%s"):format(
+    tostring(info.active == true), tostring(info.hooked == true),
+    tostring(info.status or "unknown"):gsub("%s+", "_"),
+    tonumber(info.hits) or 0, tonumber(info.passthrough) or 0, path)
+end
+
 return ShotGuard

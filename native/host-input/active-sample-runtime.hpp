@@ -37,13 +37,23 @@ inline h2t_active::Proof route(unsigned lane=0) noexcept {
         h2t_observe::read<int>(pad+0x50)!=instance || h2t_observe::read<unsigned>(pad+0x38)!=2u) return result;
     const auto a1=h2t_observe::game_base+0x5516c0;
     const auto a2=h2t_observe::game_base+0x5525a0;
+    const auto a3=h2t_observe::game_base+0x5523e0;
+    const auto rush=h2t_observe::game_base+0x551a40;
+    const auto shout=h2t_observe::game_base+0x551960;
     const auto use=h2t_observe::game_base+0x552140;
-    // Controls::SetupControlScheme binds Use to logical 55, SDL right shoulder on model 2.
+    // Controls::SetupControlScheme binds model-2 controls to logical 50..57.
     result.use_mapping=lane==0 && h2t_observe::read<std::uint8_t>(use+0x0a)==1 &&
         h2t_observe::read<int>(use+0xd0)==55;
     result.mapping=h2t_observe::read<std::uint8_t>(a1+0x0a)==1 &&
         h2t_observe::read<std::uint8_t>(a2+0x0a)==1 &&
-        h2t_observe::read<int>(a1+0xd0)==51 && h2t_observe::read<int>(a2+0xd0)==52;
+        h2t_observe::read<std::uint8_t>(a3+0x0a)==1 &&
+        h2t_observe::read<std::uint8_t>(rush+0x0a)==1 &&
+        h2t_observe::read<std::uint8_t>(shout+0x0a)==1 &&
+        h2t_observe::read<int>(a1+0xd0)==51 &&
+        h2t_observe::read<int>(a2+0xd0)==52 &&
+        h2t_observe::read<int>(a3+0xd0)==53 &&
+        h2t_observe::read<int>(rush+0xd0)==50 &&
+        h2t_observe::read<int>(shout+0xd0)==57;
     result.owner={owner->world,owner->player,owner->unit,owner->handler,pad,
         reinterpret_cast<Addr>(controller),reinterpret_cast<Addr>(joystick),
         lane ? guest->id() : h2t_active_runtime::hero_id,instance,lane,lane,lane,2,room_epoch};
@@ -123,7 +133,9 @@ inline bool guest_clear(unsigned index,std::uint64_t token) noexcept {
     const Addr handler=proof.owner.handler;
     const bool neutral=lane.pad.object==proof.owner.stock_pad && lane.reads==20 && !lane.raw_seen &&
         read<float>(handler+0x50)==0.f && read<float>(handler+0x54)==0.f &&
-        action_state(handler,game_base+0x5516c0)==0 && action_state(handler,game_base+0x5525a0)==0;
+        action_state(handler,game_base+0x5516c0)==0 && action_state(handler,game_base+0x5525a0)==0 &&
+        action_state(handler,game_base+0x5523e0)==0 && action_state(handler,game_base+0x551a40)==0 &&
+        action_state(handler,game_base+0x551960)==0;
     auto& guest_input=guests[index].input;
     return guest_input.observe_neutral(t,token,proof,guest_input.audit(t).batch,neutral);
 }

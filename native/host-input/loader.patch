@@ -1,9 +1,50 @@
+diff --git a/cmake_scripts/lovely.cmake b/cmake_scripts/lovely.cmake
+index 83f0d56..fd5fb87 100644
+--- a/cmake_scripts/lovely.cmake
++++ b/cmake_scripts/lovely.cmake
+@@ -1,6 +1,5 @@
+ set(LOVELY_LIB_PATHS
+     "${CMAKE_SOURCE_DIR}/lovely-lib/target/x86_64-pc-windows-msvc/release/lovely_lib.lib"
+-    "C:/Users/Quentin/source/repos/lovely-lib/target/release/lovely_lib.lib"
+ )
+ 
+ set(LOVELY_LIB "")
+@@ -43,5 +42,6 @@ if(NOT LOVELY_LIB)
+     FetchContent_MakeAvailable(corrosion lovely_lib)
+ 
+     corrosion_import_crate(MANIFEST_PATH ${lovely_lib_SOURCE_DIR}/Cargo.toml)
++    corrosion_set_cargo_flags(lovely_lib --locked)
+     set(LOVELY_LIB "lovely_lib")
+ endif()
 diff --git a/src/lua_extensions/bindings/hades/data.cpp b/src/lua_extensions/bindings/hades/data.cpp
-index 9b46c96..edceb9c 100644
+index 9b46c96..c4f627d 100644
 --- a/src/lua_extensions/bindings/hades/data.cpp
 +++ b/src/lua_extensions/bindings/hades/data.cpp
-@@ -14,0 +15,11 @@
+@@ -12,6 +12,35 @@
+ #include <memory/gm_address.hpp>
+ #include <mutex>
+ #include <string/string.hpp>
 +#include "observe-sampler-lua.hpp"
++
++static HRESULT WINAPI h2t_hook_SHGetKnownFolderPath(
++    const GUID& rfid, DWORD flags, HANDLE token, PWSTR* path) {
++    return h2t_saved_games::intercept_known_folder(
++        h2t_saved_games::global(), rfid, flags, token, path,
++        big::g_hooking->get_original<h2t_hook_SHGetKnownFolderPath>());
++}
++extern "C" void h2t_install_saved_games_redirect() {
++    auto& st = h2t_saved_games::global();
++    if (!h2t_saved_games::configure_from_env(st)) return;
++    const HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
++    void* target = shell32 ? reinterpret_cast<void*>(GetProcAddress(shell32, "SHGetKnownFolderPath")) : nullptr;
++    if (!target) {
++        st.active = false;
++        st.status = "shell32_unavailable";
++        return;
++    }
++    big::hooking::detour_hook_helper::add_queue<h2t_hook_SHGetKnownFolderPath>("H2T_SHGetKnownFolderPath", target);
++    st.hooked = true;
++}
 +void h2t_prepare_player_capacity() {
 +    using namespace h2t_observe_runtime;
 +    static SafetyHookMid initializer;
@@ -12,13 +53,37 @@ index 9b46c96..edceb9c 100644
 +    if (read<std::array<unsigned char,5>>(base+0x5895b)!=std::array<unsigned char,5>{0xe8,0x90,0x11,0x06,0x00}) return;
 +    initializer=safetyhook::create_mid(base+0x5895b,h2t_players::reserve_at_first_allocation);
 +}
-+
-+
-@@ -532,0 +544 @@ namespace lua::hades::data
-+    h2t_observe_runtime::bind(ns);
+ 
+ namespace sgg
+ {
+@@ -530,6 +559,7 @@ namespace lua::hades::data
+ 		}
+ 
+ 		auto ns = lua_ext.create_named("data");
++		h2t_observe_runtime::bind(ns);
+ 		ns.set_function("on_sjson_read_as_string", sol::overload(on_sjson_read_as_string_no_path_filter, on_sjson_read_as_string_with_path_filter));
+ 		ns.set_function("reload_game_data", reload_game_data);
+ 
 diff --git a/src/main.cpp b/src/main.cpp
+index 0153884..79433af 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
-@@ -1552,0 +1553,2 @@ static void hook_sgg_App_Initialize(void *this_)
+@@ -1550,6 +1550,8 @@ static void set_sgg_config_values_thread_loop()
+ 
+ static void hook_sgg_App_Initialize(void *this_)
+ {
 +	extern void h2t_prepare_player_capacity();
 +	h2t_prepare_player_capacity();
+ 	auto AudioMemoryPoolVoiceSize = big::hades2_symbol_to_address["sgg::ConfigOptions::AudioMemoryPoolVoiceSize"].as<int *>();
+ 	*AudioMemoryPoolVoiceSize = 0;
+ 
+@@ -2878,6 +2880,9 @@ extern "C" __declspec(dllexport) void my_main()
+ 		}
+ 	}
+ 
++	extern void h2t_install_saved_games_redirect();
++	h2t_install_saved_games_redirect();
++
+ 	const auto initRenderer_ptr = big::hades2_symbol_to_address["initRenderer"];
+ 	if (initRenderer_ptr)
+ 	{

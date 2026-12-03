@@ -224,7 +224,7 @@ inline const char* arm(int hero) noexcept {
 struct Check {
     Trace trace{};
     bool owner_same{}, stock_same{}, independent_neutral{}, handler_neutral{}, observed_neutral{};
-    int instance{-1}, attack1{-1}, attack2{-1};
+    int instance{-1}, attack1{-1}, attack2{-1}, attack3{-1}, rush{-1}, shout{-1};
 };
 inline Check observe(int hero) noexcept {
     Check out;
@@ -247,8 +247,12 @@ inline Check observe(int hero) noexcept {
         std::ranges::all_of(lane.buttons,[](auto v){return v==0;});
     out.attack1=action_state(own->handler,game_base+0x5516c0);
     out.attack2=action_state(own->handler,game_base+0x5525a0);
+    out.attack3=action_state(own->handler,game_base+0x5523e0);
+    out.rush=action_state(own->handler,game_base+0x551a40);
+    out.shout=action_state(own->handler,game_base+0x551960);
     out.handler_neutral=read<float>(own->handler+0x50)==0.f &&
-        read<float>(own->handler+0x54)==0.f && out.attack1==0 && out.attack2==0;
+        read<float>(own->handler+0x54)==0.f && out.attack1==0 && out.attack2==0 &&
+        out.attack3==0 && out.rush==0 && out.shout==0;
     return out;
 }
 }

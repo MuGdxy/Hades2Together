@@ -463,10 +463,11 @@ function Game:TalkPlay(original, source, textLines, args, ...)
   if Dialogue.playing(t) then return original(source, textLines, args, ...) end
   local by = sharedSeat or seat or self:RepresentativeSeat() or lowestOnline(self)
   if by == nil then return original(source, textLines, args, ...) end
-  -- Only gather when an online seat started the mainline dialogue via an NPC
-  -- use (UseNPC, D066). Boss intros/outros (e.g. HecateBossOutro01 inside
-  -- HecateKillPresentation while inputs are blocked) have no actionSeat and
-  -- must never wait for players to walk within reach.
+  -- Only an interactive NPC use (actionSeat from Game:UseNpc with
+  -- OnUsedFunctionName == "UseNPC") gathers (D066): room events, loot pickups,
+  -- and boss intros/outros (e.g. HecateBossOutro01, ChronosBossWonAgainstHim01)
+  -- have no seat walking up to an NPC and often run under an input block where
+  -- gathering deadlocks.
   if mainline and actionSeat ~= nil and actionSeat == by and type(source) == "table" and source.ObjectId
     and not self:TalkActionEvent() and source.OnUsedFunctionName == "UseNPC" then
     if not self:TalkGather(by, source, textLines) then return nil end

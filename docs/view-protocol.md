@@ -63,6 +63,7 @@
 | 装饰兜底 | `fx` | 照旧只在视图自建木偶上播放；死亡特效由状态推出（`DeathFx`）。 |
 | 装饰兜底 | `proj`/`pend` | 键出现在任一缓冲快照里时忽略；只有出生和消失都落在两份快照之间的弹体才由事件画出，`pend` 结束。 |
 | 装饰兜底 | `dmg` | 受击闪白；本席击退判断（`own_seat.lua`）。 |
+| 语音字幕 | `speech` | D041/D065/D078：权威包装原版 `PlaySpeech`，捕获 `UseSubtitles ~= false` 且非 `/EmptyCue` 的有效语音路径 `cue`（只传 `/VO/...` 键，不传本地化译文），附带可选已追踪实体键 `e`、队列 `q`、`sub` 与颜色 `col`；当 `config.authorityPresentation ~= true` 时浅拷贝参数置 `UseSubtitles = false` 调底层 `PlaySpeech`，保留原版 `speechId`/`waitUntil`/`SpeechRecord` 时序同时不在权威窗口显示字幕。访客在视图模式下按 `e` 映射本地木偶/本席英雄 `Id`（找不到则全局 `nil`）调用原生 `PlaySpeech` 播放语音与本机语言字幕，`hub_local` 下丢弃不重复播；`DisplayTextLine` 传 `UseSubtitles = false` 由 `room.dlg` + `DialogueView` 独立呈现不冲突。 |
 
 `act` 的来源：
 

@@ -55,15 +55,19 @@ Fields.LIST = {
   { "CurrentRun", "PickedTraits", TABLE, "RunLogic.lua:367" },
   { "CurrentRun", "BannedTraits", TABLE, "RunLogic.lua:369" },
   -- CurrentRun.CurrentRoom (one value per seat per room)
+  -- Note: CurrentRoom.UsedBlockDeath is intentionally room-level (not swapped
+  -- per seat) because it is only read by FatesDiscovered / FatesDiscoveredTooSoon
+  -- across RoomHistory (SumPrevRooms = 3); MapState.UsedBlockDeath below stays
+  -- per-seat so each player's BlockDeathKeepsake triggers independently.
   { "CurrentRoom", "BloodDropCount", 0, "RunLogic.lua:585" },
   { "CurrentRoom", "BloodDropBonus", 0, "RunLogic.lua:586" },
-  { "CurrentRoom", "UsedBlockDeath", nil, "CombatLogic.lua:2306" },
   { "CurrentRoom", "TimedBuffStartTimes", nil, "RoomLogic.lua:4309" },
   -- CurrentRun.CurrentRoom.Encounter / ChallengeEncounter (lead item 1A: "took damage" per seat)
   { "Encounter", "PlayerTookDamage", nil, "CombatLogic.lua:1778" },
   { "ChallengeEncounter", "PlayerTookDamage", nil, "CombatLogic.lua:1788" },
   { "CurrentRoom", "InvisTargetId", nil, "PowersLogic.lua:5023" },
   -- MapState (MapStateInit, RoomLogic.lua:295)
+  { "MapState", "EquippedWeapons", TABLE, "RoomLogic.lua:311" },
   { "MapState", "WeaponCharge", TABLE, "RoomLogic.lua:343" },
   { "MapState", "HealthBufferSources", TABLE, "RoomLogic.lua:326" },
   { "MapState", "HeroNotStopsProjectile", TABLE, "RoomLogic.lua:312" },

@@ -611,7 +611,7 @@ return function(root, test, eq, viewport)
       direct_neutral = true, handler_neutral = true, sample_neutral = true }
     mod:poll(0.02)
     mod:reload()
-    mod:queue("input 1 0.8 0 Attack2\nplayer add Guest\ninput 2 1 0\ninput 1 0 0 Rush\n")
+    mod:queue("input 1 0.8 0 Attack2\nplayer add Guest\ninput 2 1 0\ninput 1 0 0 Select\n")
     local report = mod:poll(0.04)
     assert(report:find("OK input 1", 1, true))
     assert(report:find("seat 2 has no native player input slot", 1, true))

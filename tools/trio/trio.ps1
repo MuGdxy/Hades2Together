@@ -537,7 +537,14 @@ function Get-TrioShots($Info) {
         $guard = if ($name -ceq 'server') {
             (Read-DualFields ((Read-DualText "$(Get-TrioProfile $Info 'server')\dual-fingerprint.txt") -replace '\Afp ', '')).shotGuard
         } else { (Read-DualFields (Read-DualText "$(Get-TrioProfile $Info $name)\dual-probe-state.txt")).shotGuard }
-        $row = [ordered]@{ shotGuard = $guard; refused = 0; written = 0; writtenPaths = @(); scriptErrors = 0; logs = @() }
+        $redirect = if ($name -ceq 'server') {
+            $svStatus = Read-DualText "$(Get-TrioProfile $Info 'server')\status.txt"
+            if ($svStatus -cmatch '(?m)^savedGamesRedirect ([^\r\n]*)') { Read-DualFields $Matches[1] } else { $null }
+        } else {
+            $gv = Get-DualViewStatus $Info $name
+            if ($gv) { $gv.savedGamesRedirect } else { $null }
+        }
+        $row = [ordered]@{ shotGuard = $guard; savedGamesRedirect = $redirect; refused = 0; written = 0; writtenPaths = @(); scriptErrors = 0; logs = @() }
         # The engine log and the loader's copy of it (the larger count each: the engine may buffer).
         $ship = "$($Info.Root)\$name\Ship"
         $logs = @("$ship\Hades II.log") + @(Get-ChildItem -LiteralPath "$ship\ReturnOfModding" -Filter 'LogOutput.log*' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
@@ -610,7 +617,7 @@ function Get-TrioFingerprint($Info) {
 # Configurable durations of the server (D039/D036): <store>\config.json holds
 # the test overrides on top of the package defaults (exitVoteSeconds = 1);
 # trio config set writes it and reloads (src/main.lua rereads these keys).
-$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout', 'roomSyncIdleSeconds', 'presenceSuspectSeconds', 'presenceOfflineSeconds')
+$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout', 'roomSyncIdleSeconds', 'cutsceneTimeout', 'presenceSuspectSeconds', 'presenceOfflineSeconds')
 
 function Get-TrioConfig {
     $path = Join-Path (Get-TrioStore) 'config.json'
@@ -1270,6 +1277,39 @@ function Invoke-TrioAction([string[]]$Words) {
             }
             throw $usage
         }
+        'cutscene' {
+            # trio cutscene status | start [kind] [timeout] | skip <1|2> [id] | done <1|2> [id]
+            $usage = 'Use trio cutscene status | start [kind] [timeout] | skip <1|2> [id] | done <1|2> [id].'
+            if ($Words.Count -lt 2) { throw $usage }
+            if ($Words[1] -ceq 'status' -and $Words.Count -eq 2) {
+                $reply = Invoke-TrioControl (Get-TrioInfo) 'cutscene status' 30000
+                if (!$reply.ok) { throw "trio cutscene: $($reply.header)" }
+                return $reply
+            }
+            if ($Words[1] -ceq 'start' -and $Words.Count -in 2, 3, 4) {
+                $cmd = ($Words[0..($Words.Count - 1)] -join ' ')
+                $reply = Invoke-TrioControl (Get-TrioInfo) $cmd 30000
+                if (!$reply.ok) { throw "trio cutscene: $($reply.header)" }
+                return $reply
+            }
+            if ($Words[1] -cin 'skip', 'done' -and $Words.Count -in 3, 4 -and $Words[2] -cin '1', '2') {
+                $profile = Get-TrioProfile (Get-TrioInfo) "guest$($Words[2])"
+                $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                $tail = if ($Words.Count -eq 4) { " $($Words[3])" } else { '' }
+                [IO.File]::WriteAllText("$profile\guestui-cmd.txt", "$id cutscene $($Words[1])$tail`n")
+                $deadline = [DateTime]::UtcNow.AddSeconds(5)
+                while ([DateTime]::UtcNow -lt $deadline) {
+                    $reply = Read-DualText "$profile\guestui-reply.txt"
+                    if ($reply -and $reply.StartsWith("$id ")) {
+                        if ($reply -cmatch "\A$id err ") { throw "trio cutscene $($Words[1]): $reply" }
+                        return [ordered]@{ seat = [int]$Words[2]; reply = $reply }
+                    }
+                    Start-Sleep -Milliseconds 50
+                }
+                throw "trio cutscene $($Words[1]): no reply from guest$($Words[2]) within 5 s."
+            }
+            throw $usage
+        }
         'guestui' {
             # trio guestui <1|2> boon <choice> [op] | runclear close | click exit|talk|boon|runclear ...
             $usage = 'Use trio guestui <1|2> boon <choice> [op] | runclear close | click <target> [...].'
@@ -1604,7 +1644,7 @@ function Invoke-TrioAction([string[]]$Words) {
             return [ordered]@{ seat = [int]$Words[1]; guest = $guest; queued = $segment; ownScript = (Write-DualOwnInput (Get-TrioInfo) @($segment) $guest) }
         }
         'weapon' {
-            # trio weapon <seat> <WeaponName>: stock EquipPlayerWeapon on the seat's hero (pred2 pre-state; seat 1 only).
+            # trio weapon <seat> <WeaponName>: stock EquipPlayerWeapon on seat 1 or native guest weapon equip on guest seats.
             if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or $Words[2] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw 'Use trio weapon <1|2> <WeaponName>.' }
             $reply = Invoke-TrioControl (Get-TrioInfo) ($Words -join ' ') 30000
             if (!$reply.ok) { throw "trio weapon: $($reply.header)" }

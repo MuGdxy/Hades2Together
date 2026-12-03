@@ -25,10 +25,10 @@ local Stock = {}
 -- A room reward loot drop whose choice is per seat (D062, D078: the authority
 -- rolls and grants, a seat's window shows the choice): any free LootData
 -- loot -- a god's boon, a hammer (WeaponUpgrade), a pom (StackUpgrade,
--- StackOnly) -- except transforming loot. Created loot copies its LootData
--- fields, so the object carries them too.
+-- StackOnly), or Chaos (TrialUpgrade, TransformingTraits). Created loot
+-- copies its LootData fields, so the object carries them too.
 function Stock.isShareLoot(g, source)
-  if type(source) ~= "table" or type(source.Name) ~= "string" or source.TransformingTraits then return false end
+  if type(source) ~= "table" or type(source.Name) ~= "string" then return false end
   local data = type(g.LootData) == "table" and g.LootData[source.Name]
   if type(data) ~= "table" and source.GodLoot ~= true then return false end
   for _, amount in pairs(type(source.ResourceCosts) == "table" and source.ResourceCosts or {}) do
@@ -382,7 +382,9 @@ function Stock.grantSeat(game, roomId, rewardId, seat, selection)
   local instance = rolled.loot and rolled.loot.StackOnly and id or (trait and trait.Id)
   entry.preparing = nil
   if not trait then return nil, why end
-  local checked, confirmed = pcall(Boon.confirm, session, reward, selection, unit.ObjectId, trait.Name, instance)
+  local confirmedName = (rolled.loot and rolled.loot.TransformingTraits and type(trait.OnExpire) == "table"
+    and type(trait.OnExpire.TraitData) == "table" and trait.OnExpire.TraitData.Name) or trait.Name
+  local checked, confirmed = pcall(Boon.confirm, session, reward, selection, unit.ObjectId, confirmedName, instance)
   if checked and confirmed then
     entry.grantedSelection, entry.rarity = selection, trait.Rarity
     if offer then
@@ -399,8 +401,9 @@ function Stock.grantSeat(game, roomId, rewardId, seat, selection)
     if type(game.NoteSeatGrant) == "function" then pcall(game.NoteSeatGrant, game, seat, reward.kind, trait.Name) end
     return instance
   end
-  -- No receipt: take the trait back the retail way, in the same context.
-  pcall(SeatContext.scoped, game:SeatContext(), g.CurrentRun, unit, g.RemoveTraitData, unit, trait)
+  -- No receipt: take the trait back the retail way, in the same context
+  -- (SkipExpire so rolling back a transforming Chaos curse does not grant its blessing).
+  pcall(SeatContext.scoped, game:SeatContext(), g.CurrentRun, unit, g.RemoveTraitData, unit, trait, { SkipExpire = true })
   return nil, "grant not confirmed"
 end
 

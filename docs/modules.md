@@ -19,7 +19,7 @@
 
 热更新只换类，活对象（席位记录、服务器连接、流、视图、本席、门禁、Game 实例）留在进程里。新旧代码必须能互读这些对象，否则热更新后每帧报错（presence 第 2、3 轮实机：别的分支热更新到 `slot.presence` 席位上，读 `slot.connected` 每帧抛错）。
 
-- 持有常驻对象的模块声明 `STATE_SCHEMA = <整数>`（现有：`protocol/session.lua` = 2，`authority/server.lua`、`authority/web.lua`、`net/tcp.lua`、`client/play.lua`、`client/connection.lua`、`client/view.lua`、`client/own_seat.lua`、`client/guest.lua`、`hack/guest_gate.lua` = 1；`authority/dialogue.lua` = 2：对话状态 game.talk，D075 第二段换了格式；`hack/game.lua` = 2：P5 的房间奖励份额记录）。**改了常驻对象的格式、新旧代码不能互读时，把该模块的版本加一**；只是新增字段、由 `migrate` 补齐的不用改。
+- 持有常驻对象的模块声明 `STATE_SCHEMA = <整数>`（现有：`protocol/session.lua` = 2，`authority/server.lua`、`authority/web.lua`、`authority/cutscene.lua`、`net/tcp.lua`、`client/play.lua`、`client/connection.lua`、`client/view.lua`、`client/own_seat.lua`、`client/guest.lua`、`hack/guest_gate.lua` = 1；`authority/dialogue.lua` = 2：对话状态 game.talk，D075 第二段换了格式；`hack/game.lua` = 2：P5 的房间奖励份额记录）。**改了常驻对象的格式、新旧代码不能互读时，把该模块的版本加一**；只是新增字段、由 `migrate` 补齐的不用改。
 - 协调器 `src/reload.lua` 把候选模块图里所有声明汇总成摘要（`路径=版本` 排序拼接，状态行用 8 位短 id），与正在运行的摘要不同就**拒绝这次热更新**：保留正在运行的一份，日志 `Lua reload refused: resident state schema changed (...)`，`H2TReload.refused` 加一（探针写 `schema=`、`refused=`）。只有重启能装入这些文件。
 - `trio reload`/`trio run` 看到任一实例的 `refused` 增加就立刻停止并重启三实例（`state = restarted`，`note` 说明原因）；`dual reload` 回 `restart-required`。机制出现之前的构建摘要为空，协调器文件不同时照旧由 `Test-DualCoordinatorChanged` 重启。
 - 离线测试：`tests/reload.lua`（拒绝、计数、保留运行的一份、改回后照常热更新、摘要格式），`tests/trio_presence.ps1`（拒绝 → 重启，接受 → 不重启）。
@@ -28,7 +28,7 @@
 
 | 路径 | 进程 | 职责 |
 | --- | --- | --- |
-| `src/main.lua` | 全部 | Hell2Modding 入口：读配置，交给 `reload.lua`；热更新时重读可热改的配置键（`exitVoteSeconds`、`roomSyncTimeout`、`roomSyncIdleSeconds`、`followTimeout`、`presenceSuspectSeconds`、`presenceOfflineSeconds`、`connectSeconds`、`welcomeSeconds`、`diagnostics`、`scale`、`webEnabled`、`webBind`、`webPort`）。 |
+| `src/main.lua` | 全部 | Hell2Modding 入口：读配置，交给 `reload.lua`；热更新时重读可热改的配置键（`exitVoteSeconds`、`runClearSeconds`、`roomSyncTimeout`、`roomSyncIdleSeconds`、`cutsceneTimeout`、`followTimeout`、`presenceSuspectSeconds`、`presenceOfflineSeconds`、`connectSeconds`、`welcomeSeconds`、`diagnostics`、`scale`、`webEnabled`、`webBind`、`webPort`、`authorityPresentation`）。 |
 | `src/reload.lua` | 全部 | 协调器：构建候选模块图并校验、门禁卸装、活对象换类（`rebind`）、每帧调度（控制队列、服务器网络步、`authWeb` HTTP 步、权威窗口名牌、访客帧管线）。它本身不能热更新。；常驻状态格式检查（见下）。 |
 | `src/config.lua` | 全部 | 角色、端口、时长、`seatContext`、`diagnostics`（默认关）、`scale`（D058-7 人数系数）、`webEnabled`/`webBind`/`webPort`（D055 内置 HTTP）。 |
 | `src/migrate.lua` | 全部 | 热更新的状态迁移：按新模块的 `new()` 补齐活状态缺的字段。 |
@@ -36,7 +36,8 @@
 | `src/net/tcp.lua` | 两边 | 长度前缀的非阻塞 TCP，最新状态优先的发送队列。 |
 | `src/authority/server.lua` | 权威 | 接入、分席（D087：新身份只在十字路口入座，一夜中挂起排队，`Session.admit`/`Game:JoinFacts`，读回 `join` 行）、验证输入，每步把 `Game:ReadActors()` 投影成 snap2/ev2 发给每个视图连接（无 v1 快照）。 |
 | `src/authority/web.lua`、`web_ui.lua` | 权威 | D055 进程内置非阻塞 LuaSocket HTTP 状态与运维服务（`GET /`、内存直读 `GET /api/status`、与 CLI 共用 `Menu.execute` 的 `POST /api/cmd`；[auth-web.md](auth-web.md)）。 |
-| `src/authority/room_sync.lua`、`exit_vote.lua`、`dialogue.lua`、`run_clear.lua` | 权威 | 进房屏障（D036）、跨图投票（D039）、对话状态与选项投票（D056/D057）、每席结算画面关闭（D061-2）的纯状态机。 |
+| `src/authority/room_sync.lua`、`exit_vote.lua`、`dialogue.lua`、`run_clear.lua`、`cutscene.lua` | 权威 | 进房屏障（D036）、跨图投票（D039）、对话状态与选项投票（D056/D057）、每席结算画面关闭（D061-2）、锁操作过场/播片全局同步屏障与逐席 `watching`/`skipped`/`done` 状态机（D093）的纯状态机。 |
+| `src/authority/hub_stream.lua` | 权威 | D074/D076 持续状态串流与提交标记引擎：令牌桶控速、带期限/优先级调度与急需提交抢占后台预热、跨席共享世界单元编码去重缓存（`newSharedCache`）、聚合带宽紧迫度配额（`allocateBudgets`）；纯 Lua 无游戏/socket 依赖（[netflow.md](research/netflow.md)）。 |
 | `src/authority/input_edges.lua` | 权威（访客本地手柄同用） | 输入按下边沿队列：短按不丢、原生不支持的键去掉并计数（审计 B #2）。 |
 | `src/gameplay/seat_config.lua` | 两端 | 本席配置：读取、版本、访客本地建哪些特质（审计 B #1）。 |
 | `src/gameplay/seat_state.lua` | 两端 | 个人/世界/派生分区表（GameState 全部顶层键、CurrentRun 记录、分拆表的表+键规则、合并算子、可达性），extract/compose/diff/apply/chunk/commit/digest（perseat，`docs/perseat.md`）。 |
@@ -58,7 +59,7 @@
 | `src/hack/seat_bind.lua` | 权威 | 绑定层（P3）：原版单位属于哪一席（`StockSeat`）、`SeatHero(seat)`、`SeatWorld`；访客席原生单位、出生点、法杖、该 run 的席位英雄表。 |
 | `src/hack/input_route.lua` | 两边 | 本机设备采样、每席一条输入路由（`InputChannel`：原版单位那一席进 `host_input.lua`，其他席进 `guest_input.lua`）、回执、`Use`→`SeatUse`、`PadOwner`、D044 控制模式。 |
 | `src/hack/reward.lua` | 权威 | 奖励 CLI 后端（D037）、每席祝福选择与认领（同一路径）、`SeatUse`、原版奖励观察与 `UseLoot` 钩子。 |
-| `src/hack/exit_door.lua`、`run_clear.lua` | 权威 | 跨图投票接线与权威窗口提示；原版 `OpenRunClearScreen` 接管（D061-2/D078/D079：权威跑原版记录与等待信号，状态进 `room.clear`，每席独立关闭）。 |
+| `src/hack/exit_door.lua`、`run_clear.lua`、`cutscene.lua` | 权威 | 跨图投票接线与权威窗口提示；原版 `OpenRunClearScreen` 接管（D061-2/D078/D079：权威跑原版记录与等待信号，状态进 `room.clear`，每席独立关闭）；D093 锁操作过场/播片全局同步屏障（自动挂接 `BossIntro` 与守卫阶段转场、冻结敌人/弹体、全员无敌与 `SeatInputBlock("cutsceneBarrier")` 锁输入、`snap2.room.cut` 广播与 `cutscene` CLI）。 |
 | `src/hack/hub_mode.lua` | 权威 | 十字路口本地模式（D068，`docs/research/hub-local.md`）：Hub 里给每席发一次要装入的状态（死亡回营时取原版 `StartDeathLoop` 之前的状态），snap2 标 `room.mode = "local"`。 |
 | `src/client/hub_local.lua` | 访客 | 十字路口本地模式：收持续串流（D074），提交标记到达后在内存里装入并按原版 Hub 加载路径载自己的图；固定帧检验（D069-3）前先把本席个人增量经上行发出、等回执；位置中转与他席木偶（H3）；房间不再是本地模式时回木偶模式。 |
 | `src/gameplay/world_merge.lua` | 两端 | 可交换世界键（D070 第 2 类：sum/max/union/once，按 perseat 分区表的合并算子；GameState 与本夜 CurrentRun 两个根，CurrentRoom 下的嵌套键不算）的快照、增量算子操作（add/max/union/once）与按算子归约；排他世界键不走这里（申请，D069-2）。纯数据。 |
@@ -81,7 +82,7 @@
 | `src/dev/console.lua`、`bridge.lua`、`src/hack/menu.lua` | 权威 | 控制队列：`commands.txt` → 控制台 → Game；写 `status.txt`。 |
 | `src/client/play.lua`、`connection.lua` | 访客 | 连接、发送白名单（D040）、输入、roomReady、exitVote、talk。 |
 | `src/client/guest.lua` | 访客 | 访客帧管线（可热更新）：网络步、跟随看门狗、视图、本席、诊断文件。 |
-| `src/client/view.lua`、`present.lua`、`own_seat.lua`、`exit_prompt.lua`、`dialogue_view.lua`、`boss_bar.lua`、`boon_menu.lua`、`run_clear_view.lua`、`down_notice.lua`、`guest_ui.lua`、`input.lua` | 访客 | snap2 插值与推导、本席预测、出门投票原版提示与按钮、共享对话原版继续/投票按钮、Boss 血条、祝福选择菜单与本地领奖演出、每席结算画面、倒地提示、ImGui 调试面板（仅 H2M GUI 打开时绘制）与 `guestUi` 汇总行、输入帧。 |
+| `src/client/view.lua`、`present.lua`、`own_seat.lua`、`exit_prompt.lua`、`dialogue_view.lua`、`boss_bar.lua`、`boon_menu.lua`、`run_clear_view.lua`、`cutscene_view.lua`、`down_notice.lua`、`guest_ui.lua`、`input.lua` | 访客 | snap2 插值与推导、本席预测、出门投票原版提示与按钮、共享对话原版继续/投票按钮、Boss 血条、祝福选择菜单与本地领奖演出、每席结算画面、锁操作过场屏障原版跳过按钮与逐席等待队友提示（D093）、倒地提示、ImGui 调试面板（仅 H2M GUI 打开时绘制）与 `guestUi` 汇总行、输入帧。 |
 | `src/hack/guest_gate.lua` | 访客 | 默认拒绝门禁（D040）；状态行在 `guest_gate_status.lua`（`config.diagnostics`）。 |
 | `src/hack/puppet.lua`、`nameplates.lua` | 访客 / 权威窗口 | 木偶；席位名牌与本席箭头。 |
 | `src/hack/world_view.lua` | 权威 | snap2/ev2 的原版事件与状态采集。 |

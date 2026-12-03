@@ -937,6 +937,32 @@ test("hub exit lock: after a world reinstall records HecateAboutChronosBossW01, 
   eq(door.BlockedByNarrative, false, "door 391697 unblocked")
 end)
 
+test("reinstall: Hub_Main exit 391697 unblocks on guests once BlockHubExitForNarrative requirements no longer hold (S8.3)", function()
+  local unblocked = 0
+  local exitObs = {
+    ObjectId = 391697,
+    BlockedByNarrative = true,
+    SetupEvents = {
+      { FunctionName = "BlockHubExitForNarrative", GameStateRequirements = { tag = "timeStopAffordable" } },
+    },
+  }
+  local eligible = true
+  local gg = {
+    MapState = { ActiveObstacles = { [391697] = exitObs } },
+    IsGameStateEligible = function(_, req) return req.tag == "timeStopAffordable" and eligible end,
+    UnblockHubExitForNarrative = function()
+      unblocked = unblocked + 1
+      exitObs.BlockedByNarrative = false
+    end,
+  }
+  eq(HubLocal.refreshHubExit(gg), 0, "stays blocked while TimeStop is still affordable and unbought")
+  eq(exitObs.BlockedByNarrative, true); eq(unblocked, 0)
+  eligible = false
+  eq(HubLocal.refreshHubExit(gg), 1, "unblocks once TimeStop is purchased and requirements clear")
+  eq(exitObs.BlockedByNarrative, false); eq(unblocked, 1)
+  eq(HubLocal.refreshHubExit(gg), 0, "idempotent once unblocked")
+end)
+
 test("departure: a seat's retail block removed outside any seat's task (after StartNewRun) is cleared (p7 rule)", function()
   local SeatBlock = env.import("hack/seat_block.lua")
   local game = setmetatable({ session = Session.new("serve") }, { __index = SeatBlock.methods })
@@ -1679,6 +1705,24 @@ test("hub stream: reinstall (all/personal) and local scan skip world CurrentRun 
   end)
   env.rom.game = prevGame
   assert(okRun, errRun)
+end)
+
+test("hub_stream: Stream.line formats counters above 2^31-1 without Lua 5.2 %d overflow", function()
+  local st = Stream.new()
+  st.sent = 3000000000
+  st.encoded = 3100000000
+  local line = Stream.line(st, 1)
+  assert(line:find("sent=3000000000", 1, true), "sent > 2^31-1 formatted cleanly: " .. line)
+  assert(line:find("encoded=3100000000", 1, true), "encoded > 2^31-1 formatted cleanly: " .. line)
+end)
+
+test("hub_gift: Gate.localMainlineGift routes mainline Taverna/Fishing gift events (MorosTaverna02, HecateFishing02)", function()
+  local st = Gate.new()
+  eq(Gate.localMainlineGift(st, { Name = "MorosTaverna02" }), true, "MorosTaverna02 is a mainline gift")
+  eq(Gate.localMainlineGift(st, { Name = "HecateFishing02" }), true, "HecateFishing02 is a mainline gift")
+  eq(Gate.localMainlineGift(st, { Name = "HecateBathHouse02" }), true, "HecateBathHouse02 is a mainline gift")
+  eq(Gate.localMainlineGift(st, { Name = "HecateGift08" }), true, "HecateGift08 is a mainline gift")
+  eq(Gate.localMainlineGift(st, { Name = "NonMainlineGift99" }), false, "ordinary gift stays local")
 end)
 
 print(("hub_local: %d passed, %d failed"):format(passed, failures))

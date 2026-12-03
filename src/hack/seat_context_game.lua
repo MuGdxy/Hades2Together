@@ -73,6 +73,8 @@ function Game:InstallHooks()
     flashback = self:FlashbackHooks(),
     credits = self:CreditsHooks(),
     runClear = self:RunClearHooks(),
+    -- Locking cutscene / presentation global synchronization barrier (D093, hack/cutscene.lua).
+    cutscene = self:CutsceneHooks(),
     -- Authority presentation slimming (D078/D079, hack/authlean.lua).
     authlean = self:AuthleanHooks(),
   }, HOOKED_ELSEWHERE)

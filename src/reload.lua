@@ -309,6 +309,11 @@ local function startPlayers()
       if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
       return playerClient.client:closeRunClear()
     end
+    -- D093/D037: the one guest entry for reporting cutscene done or skip.
+    public.cutscene = function(idOrOp, op)
+      if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
+      return playerClient.client:cutscene(idOrOp, op)
+    end
   else
     playerServer = assert(active.Server.live(socket, config.playerPort, gameState, config.bindAddress))
     rom.log.info("[Hades2Together] player listener " .. (config.bindAddress or "127.0.0.1") .. ":" .. playerServer:port())
@@ -484,6 +489,7 @@ function Reload.load()
         active.GuestUi.draw(playerClient.view, ImGui, {
           exitVote = public.exitVote, talk = public.talk,
           chooseBoon = public.chooseBoon, closeRunClear = public.closeRunClear,
+          cutscene = public.cutscene,
         }, open)
       end)
     end

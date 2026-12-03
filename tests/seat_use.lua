@@ -355,7 +355,7 @@ check("Fields cage boon (SpawnRoomReward(room, ...)): locked while UseableOff, s
   end
   local r1, why1 = StockReward.take(game, 1, cageBoon.ObjectId)
   assert(r1 and r1:find("talking name=ApolloUpgrade lines=ApolloFirstPickUp", 1, true), tostring(r1 or why1))
-  eq(g.GameState.UseRecord.ApolloUpgrade, 1, "RecordUse ran on first take")
+  eq(g.GameState.UseRecord.ApolloUpgrade, nil, "RecordUse waits until PlayTextLines finishes")
   -- While dialogue plays, a second take is refused
   local rBusy, whyBusy = StockReward.take(game, 2, cageBoon.ObjectId)
   eq(rBusy, nil, "busy during pickup dialogue")
@@ -365,6 +365,7 @@ check("Fields cage boon (SpawnRoomReward(room, ...)): locked while UseableOff, s
   eq(talked[1].seat, 1, "initiator is taking seat 1")
   eq(talked[1].event, true, "runs as seat event (no gather)")
   eq(g.GameState.TextLinesRecord.ApolloFirstPickUp, true, "ApolloFirstPickUp recorded")
+  eq(g.GameState.UseRecord.ApolloUpgrade, 1, "RecordUse ran after PlayTextLines")
   -- After dialogue, seat 1's share is open and seat 2 opens immediately without replaying
   local _, lines1 = StockReward.list(game, 1)
   assert(table.concat(lines1, "\n"):find("id=" .. cageBoon.ObjectId .. " .*state=open", 1), table.concat(lines1, "\n"))

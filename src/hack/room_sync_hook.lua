@@ -74,11 +74,30 @@ end
 -- Registry hooks (owner "roomSync", Game:InstallHooks). Only the
 -- SetupPreActivatedEnemies call of this StartRoom holds; the
 -- RestoreUnlockRoomExits path (exits already unlocked) never does.
+--
+-- Also guards UnlockRoomExits while a new room is still loading (between
+-- LoadMap and the end of StartRoomPresentation) or held at the D036 barrier:
+-- transitions that call LoadMap directly without LeaveRoom/killTaggedThreads
+-- (e.g. ChronosSanctumExitPresentation -> I_ChronosFlashback01) leave the
+-- previous room's UseNPCPostTextLines wait(0.2, RoomThreadName) alive across
+-- LoadMap; if it wakes up while HoldRoomStart pauses StartRoom before
+-- AssignObstacles, retail UnlockRoomExits sets room.ExitsUnlocked = true and
+-- returns early on empty MapState.OfferedExitDoors, leaving door 420896
+-- permanently locked (ReadyToUse=false).
 function Game:RoomSyncHooks()
   return {
+    { "LoadMap", function(nextFn, args, ...)
+      local g = rom.game
+      local cur = type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom or nil
+      if type(cur) == "table" then self.roomPendingExits = cur end
+      return nextFn(args, ...)
+    end },
     { "StartRoom", function(nextFn, run, room, ...)
       self.roomSyncArmed = room
-      return nextFn(run, room, ...)
+      if type(room) == "table" then self.roomPendingExits = room end
+      local out = table.pack(nextFn(run, room, ...))
+      if self.roomPendingExits == room then self.roomPendingExits = nil end
+      return table.unpack(out, 1, out.n)
     end },
     { "SetupPreActivatedEnemies", function(nextFn, source, ...)
       if source ~= nil and self.roomSyncArmed == source then
@@ -87,6 +106,19 @@ function Game:RoomSyncHooks()
         if not ok then rom.log.warning("[H2T-sync] hold failed: " .. tostring(err)) end
       end
       return nextFn(source, ...)
+    end },
+    { "StartRoomPresentation", function(nextFn, run, room, ...)
+      local out = table.pack(nextFn(run, room, ...))
+      if room ~= nil and self.roomPendingExits == room then self.roomPendingExits = nil end
+      return table.unpack(out, 1, out.n)
+    end },
+    { "UnlockRoomExits", function(nextFn, run, room, ...)
+      local sync = self.roomSync
+      if type(room) == "table" and (self.roomPendingExits == room
+        or (sync and sync.phase == "waiting" and sync.room == room)) then
+        return
+      end
+      return nextFn(run, room, ...)
     end },
   }
 end

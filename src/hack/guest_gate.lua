@@ -186,8 +186,13 @@ function Gate.localMainline(state, textLines)
   return Mainline.dialogues[name] == true or Mainline.gifts[name] ~= nil
 end
 
--- Main story gift tiers (perseat team_gift: the gate tiers and the tiers before them).
+-- Main story gift tiers (perseat team_gift: the gate tiers, the tiers before
+-- them, and any mainline dialogue played via GiveGift such as Taverna/Fishing
+-- events after the numbered gift tiers, e.g. MorosTaverna02, HecateFishing02).
 local mainlineGift = {}
+for name, flag in pairs(Mainline.dialogues or {}) do
+  if flag == true then mainlineGift[name] = true end
+end
 for tier, before in pairs(Mainline.gifts or {}) do
   mainlineGift[tier] = true
   for _, earlier in ipairs(before) do mainlineGift[earlier] = true end

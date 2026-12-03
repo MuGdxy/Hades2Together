@@ -433,6 +433,9 @@ end
 -- input block, dialogue, cutscene); the retail unit's seat also needs the
 -- engine's. Outside a seat's task: the engine's.
 function Game:SeatInputAllowed(nextFn, ...)
+  if type(self.CutsceneBarrierActive) == "function" and self:CutsceneBarrierActive() then
+    return false
+  end
   local target = self:SeatBlockTarget()
   if target == nil or target == "all" then return nextFn(...) end
   local block = self:SeatInputBlock(target)

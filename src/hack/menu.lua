@@ -5,6 +5,7 @@ local Console = import("dev/console.lua")
 
 local Session = import("protocol/session.lua")
 local Nameplates = import("hack/nameplates.lua")
+local WorldView = import("hack/world_view.lua")
 
 local Menu = {}
 
@@ -22,88 +23,98 @@ function Menu.publish(control, game, state)
   local boundIds = {}
   local heroes = game:ReadHeroes(boundIds)
   local night = game:NightStatus()
+  local buf = {}
+  local function emit(text) buf[#buf + 1] = text end
+  emit(Bridge.statusText(control.console))
+  emit("control=" .. state .. "\n")
+  if control.results then
+    emit(table.concat(control.results, "\n") .. "\n")
+  end
+  emit(("night=%s generation=%s room=%s roomGeneration=%s\n"):format(
+    night.phase, night.generation or "none", night.room or "none", night.roomGeneration or "none"))
+  emit(night.roomId and ("room=%s id=%d\n"):format(night.room, night.roomId) or "room=unavailable\n")
+  emit(game:BodyReport() .. "\n")
+  if game.SavedGamesRedirectLine then emit(game:SavedGamesRedirectLine() .. "\n") end
+  -- Lines of an installed test package (D029: env kill-all and enter receipts).
+  if type(game.TestStatusLines) == "function" then
+    for _, line in ipairs(game:TestStatusLines()) do emit(line .. "\n") end
+  end
+  -- Room-entry barrier (D036): authority only.
+  if Session.isAuthority(game.session) then emit(game:RoomSyncLine() .. "\n") end
+  -- Down seats and the end of a night (hack/down.lua): authority only.
+  if Session.isAuthority(game.session) then emit(game:DownLine() .. "\n") end
+  -- Enemy difficulty by the online count (D058-7, hack/enemy_scale.lua): authority only.
+  if Session.isAuthority(game.session) and game.EnemyScaleLine then emit(game:EnemyScaleLine() .. "\n") end
+  -- Players' closures in and out (D088, hack/closure_link.lua): authority only.
+  if Session.isAuthority(game.session) and game.ClosureLines then
+    for _, line in ipairs(game:ClosureLines()) do emit(line .. "\n") end
+  end
+  -- Player connections (authority/server.lua Server:netLines).
+  for _, line in ipairs(type(game.netLines) == "table" and game.netLines or {}) do emit(line .. "\n") end
+  -- D044 control mode and aim facings (hack/aim.lua).
+  if game.aimMode then emit(game:AimModeLine() .. "\n") end
+  -- Seat context (D047): authority only.
+  if Session.isAuthority(game.session) and game.SeatContextLines then
+    for _, line in ipairs(game:SeatContextLines()) do emit(line .. "\n") end
+  end
+  -- D047 P5 (hack/aggro.lua, hack/seat_use.lua): authority only.
+  if Session.isAuthority(game.session) and game.P5Lines then
+    for _, line in ipairs(game:P5Lines()) do emit(line .. "\n") end
+  end
+  -- Retail wrapper registry (hack/hooks.lua): one chain per hooked global.
+  if Session.isAuthority(game.session) and game.HookLines then
+    for _, line in ipairs(game:HookLines()) do emit(line .. "\n") end
+  end
+  -- Retail input blocks per seat (combat-risk M1, hack/seat_block.lua).
+  if Session.isAuthority(game.session) and game.SeatBlockLines then
+    for _, line in ipairs(game:SeatBlockLines()) do emit(line .. "\n") end
+  end
+  -- World events on every seat (D081, combat-risk M3/M4/M5, hack/seat_world.lua).
+  if Session.isAuthority(game.session) and game.SeatWorldLines then
+    for _, line in ipairs(game:SeatWorldLines()) do emit(line .. "\n") end
+  end
+  -- Cross-room exit vote (D039): authority only.
+  if Session.isAuthority(game.session) then
+    for _, line in ipairs(game:ExitVoteLines()) do emit(line .. "\n") end
+    -- The Crossroads local mode (D068).
+    for _, line in ipairs(game:HubLocalLines()) do emit(line .. "\n") end
+    -- Each seat's personal state changes from its guest (H4).
+    for _, line in ipairs(game:SeatUplinkLines()) do emit(line .. "\n") end
+    -- World write requests from the local Crossroads (H5).
+    for _, line in ipairs(game:HubClaimLines()) do emit(line .. "\n") end
+    for _, line in ipairs(game:HubTalkLines()) do emit(line .. "\n") end
+    for _, line in ipairs(game:WorldClockLines()) do emit(line .. "\n") end
+    -- Dialogue and its choice vote (D056/D057).
+    for _, line in ipairs(game:TalkLines()) do emit(line .. "\n") end
+    -- The story scenes (M0 G11-G13): the Fated List, the remembrance, the end credits.
+    for _, line in ipairs(game:StoryLines()) do emit(line .. "\n") end
+    -- Per-seat run-clear screen (D061-2) and authority guestUi summary.
+    if game.RunClearLines then
+      for _, line in ipairs(game:RunClearLines()) do emit(line .. "\n") end
+    end
+    -- Locking cutscene / presentation global barrier (D093, hack/cutscene.lua).
+    if game.CutsceneLines then
+      for _, line in ipairs(game:CutsceneLines()) do emit(line .. "\n") end
+    end
+    if game.GuestUiLine then emit(game:GuestUiLine() .. "\n") end
+    -- Built-in HTTP status & ops server (D055, authority/web.lua).
+    if control.authWebLine then emit(control.authWebLine .. "\n") end
+    -- Authority presentation slimming (D078/D079, hack/authlean.lua).
+    if game.AuthleanLine then emit(game:AuthleanLine() .. "\n") end
+    -- Speech/subtitle ev2 sync counters (D041/D065/D078, hack/world_view.lua).
+    emit(WorldView.speechLine(game.worldView) .. "\n")
+  end
+  for _, hero in ipairs(heroes) do emit(Bridge.actorLine("hero", hero) .. "\n") end
+  local plates = {}
+  Nameplates.write(game.nameplates, heroes, plates)
+  for _, line in ipairs(plates) do emit(line .. "\n") end
+  for seat in pairs(game.session.slots) do
+    if not boundIds[seat] then emit("unbound seat=" .. seat .. "\n") end
+  end
+  for _, line in ipairs(claims) do emit(line .. "\n") end
   local report = io.open(control.statusPath, "wb")
   if report then
-    report:write(Bridge.statusText(control.console))
-    report:write("control=" .. state .. "\n")
-    if control.results then
-      report:write(table.concat(control.results, "\n") .. "\n")
-    end
-    report:write(("night=%s generation=%s room=%s roomGeneration=%s\n"):format(
-      night.phase, night.generation or "none", night.room or "none", night.roomGeneration or "none"))
-    report:write(night.roomId and ("room=%s id=%d\n"):format(night.room, night.roomId) or "room=unavailable\n")
-    report:write(game:BodyReport() .. "\n")
-    -- Lines of an installed test package (D029: env kill-all and enter receipts).
-    if type(game.TestStatusLines) == "function" then
-      for _, line in ipairs(game:TestStatusLines()) do report:write(line .. "\n") end
-    end
-    -- Room-entry barrier (D036): authority only.
-    if Session.isAuthority(game.session) then report:write(game:RoomSyncLine() .. "\n") end
-    -- Down seats and the end of a night (hack/down.lua): authority only.
-    if Session.isAuthority(game.session) then report:write(game:DownLine() .. "\n") end
-    -- Enemy difficulty by the online count (D058-7, hack/enemy_scale.lua): authority only.
-    if Session.isAuthority(game.session) and game.EnemyScaleLine then report:write(game:EnemyScaleLine() .. "\n") end
-    -- Players' closures in and out (D088, hack/closure_link.lua): authority only.
-    if Session.isAuthority(game.session) and game.ClosureLines then
-      for _, line in ipairs(game:ClosureLines()) do report:write(line .. "\n") end
-    end
-    -- Player connections (authority/server.lua Server:netLines).
-    for _, line in ipairs(type(game.netLines) == "table" and game.netLines or {}) do report:write(line .. "\n") end
-    -- D044 control mode and aim facings (hack/aim.lua).
-    if game.aimMode then report:write(game:AimModeLine() .. "\n") end
-    -- Seat context (D047): authority only.
-    if Session.isAuthority(game.session) and game.SeatContextLines then
-      for _, line in ipairs(game:SeatContextLines()) do report:write(line .. "\n") end
-    end
-    -- D047 P5 (hack/aggro.lua, hack/seat_use.lua): authority only.
-    if Session.isAuthority(game.session) and game.P5Lines then
-      for _, line in ipairs(game:P5Lines()) do report:write(line .. "\n") end
-    end
-    -- Retail wrapper registry (hack/hooks.lua): one chain per hooked global.
-    if Session.isAuthority(game.session) and game.HookLines then
-      for _, line in ipairs(game:HookLines()) do report:write(line .. "\n") end
-    end
-    -- Retail input blocks per seat (combat-risk M1, hack/seat_block.lua).
-    if Session.isAuthority(game.session) and game.SeatBlockLines then
-      for _, line in ipairs(game:SeatBlockLines()) do report:write(line .. "\n") end
-    end
-    -- World events on every seat (D081, combat-risk M3/M4/M5, hack/seat_world.lua).
-    if Session.isAuthority(game.session) and game.SeatWorldLines then
-      for _, line in ipairs(game:SeatWorldLines()) do report:write(line .. "\n") end
-    end
-    -- Cross-room exit vote (D039): authority only.
-    if Session.isAuthority(game.session) then
-      for _, line in ipairs(game:ExitVoteLines()) do report:write(line .. "\n") end
-      -- The Crossroads local mode (D068).
-      for _, line in ipairs(game:HubLocalLines()) do report:write(line .. "\n") end
-      -- Each seat's personal state changes from its guest (H4).
-      for _, line in ipairs(game:SeatUplinkLines()) do report:write(line .. "\n") end
-      -- World write requests from the local Crossroads (H5).
-      for _, line in ipairs(game:HubClaimLines()) do report:write(line .. "\n") end
-      for _, line in ipairs(game:HubTalkLines()) do report:write(line .. "\n") end
-      for _, line in ipairs(game:WorldClockLines()) do report:write(line .. "\n") end
-      -- Dialogue and its choice vote (D056/D057).
-      for _, line in ipairs(game:TalkLines()) do report:write(line .. "\n") end
-    -- The story scenes (M0 G11-G13): the Fated List, the remembrance, the end credits.
-      for _, line in ipairs(game:StoryLines()) do report:write(line .. "\n") end
-      -- Per-seat run-clear screen (D061-2) and authority guestUi summary.
-      if game.RunClearLines then
-        for _, line in ipairs(game:RunClearLines()) do report:write(line .. "\n") end
-      end
-      if game.GuestUiLine then report:write(game:GuestUiLine() .. "\n") end
-      -- Built-in HTTP status & ops server (D055, authority/web.lua).
-      if control.authWebLine then report:write(control.authWebLine .. "\n") end
-      -- Authority presentation slimming (D078/D079, hack/authlean.lua).
-      if game.AuthleanLine then report:write(game:AuthleanLine() .. "\n") end
-    end
-    for _, hero in ipairs(heroes) do report:write(Bridge.actorLine("hero", hero) .. "\n") end
-    local plates = {}
-    Nameplates.write(game.nameplates, heroes, plates)
-    for _, line in ipairs(plates) do report:write(line .. "\n") end
-    for seat in pairs(game.session.slots) do
-      if not boundIds[seat] then report:write("unbound seat=" .. seat .. "\n") end
-    end
-    for _, line in ipairs(claims) do report:write(line .. "\n") end
+    report:write(table.concat(buf))
     report:close()
   end
 end
@@ -117,6 +128,7 @@ function Menu.handlers(game, tick, cfg)
     command = function(words)
       if words[1] == "exit" then return game:ExitVoteCommand(words) end
       if words[1] == "runclear" then return game:RunClearCommand(words) end
+      if words[1] == "cutscene" then return game:CutsceneCommand(words) end
       if words[1] == "seatctx" then return game:SeatContextCommand(words) end
       if words[1] == "aggro" then return game:AggroCommand(words) end
       if words[1] == "use" then return game:UseCommand(words) end

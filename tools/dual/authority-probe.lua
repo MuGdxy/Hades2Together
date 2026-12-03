@@ -428,12 +428,13 @@ do
             end
           end
           local before = unit.Health
-          if enemy then
-            g.Damage(unit, { AttackerTable = enemy, AttackerId = enemy.ObjectId, DamageAmount = amount, SourceWeapon = enemy.WeaponName })
+          local hitArgs = enemy
+            and { AttackerTable = enemy, AttackerId = enemy.ObjectId, DamageAmount = amount, SourceWeapon = enemy.WeaponName }
+            or { DamageAmount = amount }
+          if type(server.game.ThreadInSeatContext) == "function" and type(g.thread) == "function" then
+            server.game:ThreadInSeatContext(s, g.Damage, unit, hitArgs)
           else
-            -- No enemy in the room (a cleared pre-state): stock Damage without an
-            -- attacker, as environment damage (CalculateBaseDamage guards nil).
-            g.Damage(unit, { DamageAmount = amount })
+            g.Damage(unit, hitArgs)
           end
           local frame = type(unit.InvulnerableFlags) == "table" and unit.InvulnerableFlags.Frame
           return ("seat=%d unit=%d attacker=%s before=%s after=%s frame=%s dead=%s"):format(s, unit.ObjectId,

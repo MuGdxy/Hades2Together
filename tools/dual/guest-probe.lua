@@ -813,6 +813,12 @@ do
       ok, why = self.client:chooseBoon(words[3], words[4])
     elseif verb == "runclear" and words[3] == "close" then
       ok, why = self.client:closeRunClear()
+    elseif verb == "cutscene" and (words[3] == "skip" or words[3] == "done") then
+      if words[4] and tonumber(words[4]) then
+        ok, why = self.client:cutscene(tonumber(words[4]), words[3])
+      else
+        ok, why = self.client:cutscene(words[3])
+      end
     elseif verb == "click" then
       local kind = words[3]
       if kind == "exit" and words[4] then
@@ -827,6 +833,13 @@ do
       elseif kind == "runclear" then
         local RunClearView = import("client/run_clear_view.lua")
         ok, why = RunClearView.clickClose(self.view.runClear, self.view.closeRunClear)
+      elseif kind == "cutscene" then
+        local CutsceneView = import("client/cutscene_view.lua")
+        if words[4] == "done" then
+          ok, why = CutsceneView.reportDone(self.view.cutsceneView, self.view.cutscene)
+        else
+          ok, why = CutsceneView.clickSkip(self.view.cutsceneView, self.view.cutscene)
+        end
       else
         ok, why = nil, "unknown click target"
       end
