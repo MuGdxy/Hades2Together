@@ -22,6 +22,10 @@ return {
   --      and flashback/credits hero hiding)
   --   * LockCamera / AdjustZoom / SetCameraClamp / ClearCameraClamp /
   --     CreateCameraWalls / DestroyCameraWalls (D101 authority framing camera)
+  --   * CreateScreenObstacle / SpawnScreenObstacle
+  --     (Thing constructors whose numeric .Id is indexed as a table key by
+  --      retail HUDLogic.lua:1068 & UILogic.lua; only sunk inside scoped
+  --      AuthSink.runHeadless with syntheticScreenIds = true)
   sinks = {
     -- Audio playback & DSP
     "PlaySound",
@@ -63,14 +67,13 @@ return {
     -- Presentation-only camera pan/focus
     "PanCamera",
     "FocusCamera",
-    -- Screen-space UI text & screen obstacles (no retail UI on headless authority)
+    -- Screen-space UI text (no retail text boxes on headless authority;
+    -- CreateScreenObstacle / SpawnScreenObstacle stay scoped in AuthSink.UI_SCREEN_SINKS)
     "CreateTextBox",
     "ModifyTextBox",
     "DestroyTextBox",
     "CreateFormatContainer",
     "ModifyFormatContainer",
-    "SpawnScreenObstacle",
-    "CreateScreenObstacle",
   },
 
   -- Explicit bounded policies for root WaitEvent presentations that block on

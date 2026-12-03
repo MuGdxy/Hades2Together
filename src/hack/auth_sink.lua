@@ -50,6 +50,8 @@ AuthSink.UI_SCREEN_SINKS = {
   "Attach",
   "AttachLua",
   "SetInteractProperty",
+  "CreateScreenObstacle",
+  "SpawnScreenObstacle",
   "CreateTextBoxWithFormat",
   "LockCamera",
   "AdjustZoom",
