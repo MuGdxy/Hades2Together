@@ -327,8 +327,8 @@ Messages.MAX_OWN_TRAITS = 128
 local EV2_FIELDS = set("t", "v", "tick", "list")
 
 -- D098: room entrance presentation state (snap2 room.intro) and biome/info
--- banner presentation (snap2 room.bnr + ev2 k="banner"). Compact scalar
--- whitelists only (never arbitrary tables, functions, or localized text).
+-- banner presentation (snap2 room.bnr). Compact scalar whitelists only (never
+-- arbitrary tables, functions, or localized text).
 local ROOM_INTRO_FIELDS = set(
   "fn", "zoomStart", "zoomDur", "heroAngle",
   "camStart", "camEnd", "heroStart", "heroEnd",
@@ -343,14 +343,6 @@ local BANNER_KINDS = set("biome", "info")
 Messages.BANNER_KINDS = BANNER_KINDS
 local BANNER_FIELDS = set(
   "id", "kind", "text", "subtitle", "dreamText", "dream", "skipDreamSubtitle",
-  "delay", "duration", "subDelay", "color", "fadeColor", "textColor", "subColor",
-  "fontScale", "anim", "animOut", "iconAnim", "iconAnimOut", "icon", "iconScale",
-  "addAnim", "gradAnim", "layer", "offsetY", "subOffsetY", "bgY",
-  "revealSfx", "subRevealSfx", "appearSfx", "skipScale",
-  "titleFont", "subFont", "subKey", "subVal"
-)
-local BANNER_EVENT_FIELDS = set(
-  "k", "id", "kind", "text", "subtitle", "dreamText", "dream", "skipDreamSubtitle",
   "delay", "duration", "subDelay", "color", "fadeColor", "textColor", "subColor",
   "fontScale", "anim", "animOut", "iconAnim", "iconAnimOut", "icon", "iconScale",
   "addAnim", "gradAnim", "layer", "offsetY", "subOffsetY", "bgY",
@@ -603,9 +595,9 @@ function Messages.validRoomIntro(intro)
     and optional(intro.bossSfx, Messages.validCue)
 end
 
--- D098: biome location / info banner payload (snap2 room.bnr or ev2 k="banner").
-local function validBannerBody(b)
-  if type(b) ~= "table" or not isId(b.id) or BANNER_KINDS[b.kind] ~= true then
+-- D098: biome location / info banner payload (snap2 room.bnr).
+function Messages.validBanner(b)
+  if type(b) ~= "table" or not onlyKeys(b, BANNER_FIELDS) or not isId(b.id) or BANNER_KINDS[b.kind] ~= true then
     return false
   end
   if b.text == nil and b.dreamText == nil and b.subtitle == nil then
@@ -634,10 +626,6 @@ local function validBannerBody(b)
     and optional(b.offsetY, numberRange(-2000, 2000))
     and optional(b.subOffsetY, numberRange(-2000, 2000))
     and optional(b.bgY, numberRange(-2000, 2000))
-end
-
-function Messages.validBanner(b)
-  return type(b) == "table" and onlyKeys(b, BANNER_FIELDS) and validBannerBody(b)
 end
 
 -- D099: dynamic BGM state (snap2 room.bgm).
@@ -980,22 +968,11 @@ local EVENTS = {
     return true
   end },
   pend = { fields = set("k", "p"), check = function(ev) return projectileKey(ev.p) end },
-  dmg = { fields = set("k", "e", "amt", "crit"), check = function(ev)
-    return Messages.validEntityKey(ev.e) and finiteNumber(ev.amt) and ev.amt >= 0 and optional(ev.crit, isBoolean)
-  end },
   -- D041/D065/D078: stock PlaySpeech voice/subtitle cue (never localized text).
   speech = { fields = set("k", "cue", "e", "q", "sub", "col"), check = function(ev)
     return Messages.validCue(ev.cue) and optional(ev.e, Messages.validEntityKey)
       and optional(ev.q, Messages.validResourceName) and optional(ev.sub, isBoolean)
       and optional(ev.col, validColor)
-  end },
-  ui = { fields = set("k", "s", "kind", "op", "opts"), check = function(ev)
-    return isSeat(ev.s) and ev.kind == "boon" and Messages.boonScope(ev.op) ~= nil
-      and denseArray(ev.opts, VIEW_LIMITS.opts, Messages.validResourceName) and #ev.opts >= 1
-  end },
-  -- D098: biome location / info banner forwarded natively from authority.
-  banner = { fields = BANNER_EVENT_FIELDS, check = function(ev)
-    return validBannerBody(ev)
   end },
   -- D099: declarative presentation primitive forwarding (overhead/combat_text/emote/toast/entity_fx/screen_fx/sound/trait_ui).
   pres = { fields = PRES_ALL_FIELDS, check = function(ev)

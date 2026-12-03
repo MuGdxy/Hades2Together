@@ -100,7 +100,7 @@ end
 function WorldView.state(game)
   local s = game.worldView
   if not s then
-    s = { events = {}, dropped = 0, rejected = 0, tick = 0, uiSent = {},
+    s = { events = {}, dropped = 0, rejected = 0, tick = 0,
       keys = { serial = 0, ids = {} }, projectiles = { serial = 0, ids = {}, live = {} },
       present = {}, intact = {}, broken = {}, looks = {}, last = {}, counts = {}, acts = {}, hits = {}, custom = {},
       tempAnchors = {}, fxAnchors = {}, teleports = {}, teleported = {}, teleportCount = 0 }
@@ -707,16 +707,15 @@ function recorders.CreateProjectileFromUnit(s, args, results, g)
   projectile(s, g, results[1], args.Name, args.Id, args.Angle, args)
 end
 
-function recorders.Damage(s, victim, before, triggerArgs)
-  if type(victim) ~= "table" or not finite(before) or not finite(victim.Health) then return end
-  local amount = before - victim.Health
+-- D041 death-as-state tracking: mark victims that hit 0 hp so they remain in
+-- snap2 with al = false for DEATH_HOLD. Visual hit flash and combat numbers
+-- come from D099 pres_mirror and snap2 hp deltas (ev2 k="dmg" retired in D104a).
+function recorders.Damage(s, victim)
+  if type(victim) ~= "table" or not finite(victim.Health) then return end
   if victim.Health <= 0 and stockId(victim.ObjectId) then
     s.dying = s.dying or {}
     s.dying[victim.ObjectId] = true
   end
-  if amount <= 0 then return end
-  push(s, { k = "dmg", e = WorldView.key(s, victim.ObjectId), amt = amount,
-    crit = type(triggerArgs) == "table" and triggerArgs.IsCrit == true or nil })
 end
 
 function WorldView.onProjectileCreated(s, g, args)
@@ -740,10 +739,8 @@ local function hookFor(s, g, name)
   local record = recorders[name]
   if name == "Damage" then
     return function(nextFn, victim, triggerArgs, ...)
-      if type(victim) ~= "table" then return nextFn(victim, triggerArgs, ...) end
-      local before = victim.Health
       local results = table.pack(nextFn(victim, triggerArgs, ...))
-      pcall(record, s, victim, before, triggerArgs)
+      if type(victim) == "table" then pcall(record, s, victim) end
       return table.unpack(results, 1, results.n)
     end
   elseif name == "CreateProjectileFromUnit" or name == "SpawnObstacle" then
@@ -1161,21 +1158,6 @@ local function seatUnit(game, g, seat)
   end
 end
 
-local function readUi(s, room)
-  for _, row in ipairs(room and room.rewards or {}) do
-    for _, claim in ipairs(row.claims or {}) do
-      local options = claim.grantOptions or {}
-      local scope = claim.opportunity and (claim.playerId .. "|" .. claim.opportunity)
-      if scope and #options > 0 and claim.state ~= "consumed" and not s.uiSent[scope] then
-        s.uiSent[scope] = true
-        local opts = {}
-        for index = 1, math.min(#options, Messages.VIEW_LIMITS.opts) do opts[index] = options[index] end
-        push(s, { k = "ui", s = claim.playerId, kind = "boon", op = claim.opportunity, opts = opts })
-      end
-    end
-  end
-end
-
 -- actors is this step's Game:ReadActors() projection.
 -- ack is an array indexed by seat. Returns one snap2 message (not yet split).
 function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
@@ -1278,7 +1260,6 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
       end
     end
     s.present, s.last, s.teleported = seen, s.next, {}
-    readUi(s, room)
   elseif s.keys.inst then
     resetRoom(s, nil)
   end

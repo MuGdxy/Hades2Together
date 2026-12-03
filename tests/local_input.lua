@@ -124,17 +124,7 @@ assert(mouseSample.buttons == Actions.bit("Attack3"))
 assert(mouseSample.aimX == 0 and mouseSample.aimY == 1, "cursor world vector normalized downward")
 assert(#facedAngles == 1 and facedAngles[1].angle == 270, "local hero faced cursor world aim on Attack3")
 
--- 3. BlockUnsupportedControls lifts legacy H2TNativeInput blocks after hot reload.
-local lifted = {}
-game.SessionMapState = { PlayerControlBlocks = {
-  Attack3 = { H2TNativeInput = true },
-  Rush = { H2TNativeInput = true, OtherBlock = true },
-} }
-game.ToggleCombatControl = function(names, enabled, flag)
-  lifted[#lifted + 1] = { names = table.concat(names, ","), enabled = enabled, flag = flag }
-end
-assert(capture:BlockUnsupportedControls() == true)
-assert(#lifted == 1 and lifted[1].enabled == true and lifted[1].flag == "H2TNativeInput"
-  and lifted[1].names == "Attack3,Rush", "legacy H2TNativeInput control blocks lifted")
+-- 3. Dead per-frame BlockUnsupportedControls removed in D104a.
+assert(capture.BlockUnsupportedControls == nil, "BlockUnsupportedControls removed")
 
 print("local input capture passed")

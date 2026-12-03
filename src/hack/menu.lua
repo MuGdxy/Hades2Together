@@ -20,7 +20,7 @@ function Menu.new(session)
   }
 end
 
-function Menu.publish(control, game, state)
+function Menu.publish(control, game, state, force)
   local claims = Bridge.claimLines(game:RoomRewards())
   local boundIds = {}
   local heroes = game:ReadHeroes(boundIds)
@@ -122,11 +122,20 @@ function Menu.publish(control, game, state)
     if not boundIds[seat] then emit("unbound seat=" .. seat .. "\n") end
   end
   for _, line in ipairs(claims) do emit(line .. "\n") end
+  local text = table.concat(buf)
+  if not force and control.lastStatusText == text then
+    control.statusSkipped = (control.statusSkipped or 0) + 1
+    return false
+  end
   local report = io.open(control.statusPath, "wb")
   if report then
-    report:write(table.concat(buf))
+    report:write(text)
     report:close()
+    control.lastStatusText = text
+    control.statusWrites = (control.statusWrites or 0) + 1
+    return true
   end
+  return false
 end
 
 function Menu.handlers(game, tick, cfg)
@@ -181,7 +190,7 @@ function Menu.pump(control, game)
   if Session.isAuthority(game.session) then
     pcall(CameraHack.updateAuthority, game, now)
   end
-  Menu.publish(control, game, "polling")
+  Menu.publish(control, game, "polling", #results > 0)
 end
 
 return Menu

@@ -11,11 +11,9 @@
 -- engine: a unit only spawns when EnemyData or UnitSetData knows its name.
 -- Animation names cannot be checked in Lua (SJSON data); they only go to
 -- SetAnimation/CreateAnimation of view-owned Things and are counted.
---   proj  a BlankObstacle playing the projectile graphic. Display only: no
---         projectile is ever fired. A snap2 projectile entity (D041) is placed
---         like any entity and swept when it leaves the snapshot; an ev2 proj
---         the snapshots never held (fallback) moves along its angle and speed
---         until its pend.
+--   proj  D097 harmless native projectile via CreateProjectileFromUnit; when
+--         unavailable (offline Lua tests), falls back to a minimal isolated
+--         BlankObstacle carrying SJSON Thing.Graphic/Scale/GroupName.
 -- Every spawned puppet is isolated: no unit collision, StopsProjectiles off,
 -- out of the gameplay teams, not useable, invulnerable.
 -- Puppets are keyed by the authority entity key k. A new room instance
@@ -92,17 +90,15 @@ end
 function Puppet.nativeHeroSupported(state)
   local native = Puppet.nativeData(state)
   return type(native) == "table" and type(native.h2t_guest_owner) == "function"
+    and type(native.h2t_guest_capacity) == "function"
     and type(native.register_file_redirect) == "function"
 end
 
 local function callNative(native, slot, name, ...)
   if not native or type(native[name]) ~= "function" then return nil end
-  if native.h2t_guest_capacity then
-    local args = table.pack(...)
-    args[args.n + 1] = slot
-    return native[name](table.unpack(args, 1, args.n + 1))
-  end
-  return native[name](...)
+  local args = table.pack(...)
+  args[args.n + 1] = slot
+  return native[name](table.unpack(args, 1, args.n + 1))
 end
 
 local function refused(state, why)
@@ -337,11 +333,7 @@ local function retireNativeHero(state, g, p)
       pcall(callNative, native, p.nativeSlot, "h2t_guest_connection", p.nativeLoad, p.publication, p.nativeToken, false)
     end
     if type(native.h2t_guest_owner) == "function" and p.nativeLoad then
-      if native.h2t_guest_capacity then
-        pcall(native.h2t_guest_owner, 0, p.nativeLoad, 0, false, 0, p.nativeSlot, false)
-      else
-        pcall(native.h2t_guest_owner, 0, p.nativeLoad, 0, false, 0)
-      end
+      pcall(native.h2t_guest_owner, 0, p.nativeLoad, 0, false, 0, p.nativeSlot, false)
     end
   end
   if state.nativeSlots and p.nativeSlot and state.nativeSlots[p.nativeSlot] == p.k then
@@ -1269,6 +1261,7 @@ function Puppet.projectilePosition(p, time)
 end
 
 function Puppet.moveProjectiles(state, g, time)
+  if (state.nativeProjFallback or 0) == 0 then return end
   for _, p in pairs(state.byKey) do
     if p.c == "proj" and not p.fromSnap and not p.nativeProj then
       local x, y = Puppet.projectilePosition(p, time)

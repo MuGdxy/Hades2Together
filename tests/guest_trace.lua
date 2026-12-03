@@ -30,7 +30,7 @@ while at <= #data do
   records[#records + 1] = { ms = ms, bytes = data:sub(at + 4, at + 7 + length) }
   at = at + 8 + length
 end
-check(#records == 201 + 10, "records " .. #records)
+check(#records == 201 + 9, "records " .. #records)
 
 -- The socket the guest reads: bytes queued by the test as the replayer would send them.
 local inbox, now = "", 0
@@ -115,7 +115,7 @@ end
 check(client.playerId == 2, "welcome seat")
 check(view.received == 201, "snap2 received " .. view.received)
 check(view.eventCounts.anim == 8 and view.eventCounts.proj == 1 and view.eventCounts.pend == 1
-  and view.eventCounts.dmg == 1, "events")
+  and view.eventCounts.dmg == nil, "events")
 check(view.projCovered == 1 and (view.projFallback or 0) == 0, "proj event covered by the snapshot entity")
 check(samples > 500 and worst < 1, ("brawler error %.4f over %d frames"):format(worst, samples))
 local brawler = view.puppets.byKey["1:5"]

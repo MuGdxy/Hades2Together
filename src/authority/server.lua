@@ -674,7 +674,9 @@ function Server:viewFrames(actors)
   local snap = self.game:ViewSnapshot(actors, self.tick, self:acks())
   if not snap then return nil end
   local events = {}
-  for _, message in ipairs(self.game:ViewEvents()) do events[#events + 1] = message end
+  for _, message in ipairs(self.game:ViewEvents()) do
+    for _, part in ipairs(WorldView.split(message)) do events[#events + 1] = part end
+  end
   -- Each seat's prediction configuration (gameplay/seat_config.lua), versioned.
   if type(self.game.SeatConfigs) == "function" then
     self.ownConfigs = self.ownConfigs or {}
@@ -727,21 +729,10 @@ local function ownPart(server, peer, part)
   return out
 end
 
-local function seatEvents(message, seat)
-  local list = {}
-  for _, ev in ipairs(message.list) do
-    if ev.k ~= "ui" or seat == nil or ev.s == seat then list[#list + 1] = ev end
-  end
-  if #list == 0 then return {} end
-  return WorldView.split(Messages.ev2(message.tick, list))
-end
-
 function Server:sendView(peer, view)
   if not view or peer.view ~= Messages.VIEW then return end
   for index, part in ipairs(view.snap) do reply(peer, index == 1 and ownPart(self, peer, part) or part) end
-  for _, message in ipairs(view.events) do
-    for _, part in ipairs(seatEvents(message, not peer.watch and peer.playerId or nil)) do reply(peer, part) end
-  end
+  for _, part in ipairs(view.events) do reply(peer, part) end
 end
 
 -- The Crossroads state stream (D068/D074, hack/hub_mode.lua): every step a

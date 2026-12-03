@@ -134,11 +134,13 @@ test("snap2 and ev2 constructors validate and round-trip through the codec", fun
     { k = "fx", x = 1, y = 2, op = "alpha", val = 0.5 },
     { k = "proj", p = "7:p41", n = "BrawlerMelee", o = "7:9", x = 0, y = 0, a = 90, spd = 900, rng = 600 },
     { k = "pend", p = "7:p41" },
-    { k = "dmg", e = "7:3", amt = 12, crit = false },
-    { k = "ui", s = 2, kind = "boon", op = "7/1/1", opts = { "PoseidonWeaponBoon", "PoseidonSpecialBoon" } },
   })
   eq(Messages.validEv2(ev), true, "ev2")
   eq(Messages.validEv2(assert(Codec.decode(Codec.encode(ev)))), true, "decoded ev2")
+  -- D104a: retired ev2 kinds (ui, dmg, banner) are strictly rejected.
+  eq(Messages.validEv2(Messages.ev2(13, { { k = "dmg", e = "7:3", amt = 12, crit = false } })), false, "retired dmg rejected")
+  eq(Messages.validEv2(Messages.ev2(13, { { k = "ui", s = 2, kind = "boon", op = "7/1/1", opts = { "PoseidonWeaponBoon" } } })), false, "retired ui rejected")
+  eq(Messages.validEv2(Messages.ev2(13, { { k = "banner", id = 1, kind = "biome", text = "Location_BiomeF" } })), false, "retired banner rejected")
 end)
 
 test("v2 validation rejects injected resource names, bad keys and sparse seat arrays", function()
@@ -168,7 +170,6 @@ test("v2 validation rejects injected resource names, bad keys and sparse seat ar
   eq(Messages.validSnap2(Messages.snap2(1, 0, nil, { 0 }, {}, { { hp = 1 } })), false, "partial hud")
   eq(Messages.validEv2(Messages.ev2(1, {})), false, "empty event list")
   eq(Messages.validEv2(Messages.ev2(1, { { k = "pend", p = "1:2" } })), false, "pend needs a projectile key")
-  eq(Messages.validEv2(Messages.ev2(1, { { k = "ui", s = 2, kind = "boon", op = "1/1/1", opts = { "A B" } } })), false, "ui option")
   eq(Messages.validEv2(Messages.ev2(1, { { k = "fx", e = "1:1", x = 1, y = 1, op = "alpha", val = 1 } })), false, "fx e and x/y")
   eq(Messages.validEv2(Messages.ev2(1, { { k = "eval", e = "1:1" } })), false, "unknown kind")
   -- hello: view and watch are optional and typed.
@@ -266,7 +267,7 @@ test("world objects: door lock state, reward appearance, pickup and breakable de
 end)
 
 -- ------------------------------------------------------------------ wrappers
-test("wrappers record anim/fx/dmg/proj events and call the originals unchanged", function()
+test("wrappers record anim/fx/proj events (and dying state on lethal Damage) and call the originals unchanged", function()
   local g, game = stockGame(), authorityGame()
   local originals = {}
   for _, name in ipairs(WorldView.WRAPPED) do originals[name] = g[name] end
@@ -300,22 +301,19 @@ test("wrappers record anim/fx/dmg/proj events and call the originals unchanged",
   local list = messages[1].list
   local kinds = {}
   for _, ev in ipairs(list) do kinds[#kinds + 1] = ev.k .. (ev.op and ("/" .. ev.op) or "") end
-  eq(table.concat(kinds, ","), "anim,fx/create,fx/stop,fx/alpha,fx/scale,fx/color,dmg,proj,proj,pend")
+  eq(table.concat(kinds, ","), "anim,fx/create,fx/stop,fx/alpha,fx/scale,fx/color,proj,proj,pend")
   eq(list[1].e, "7:2")
   eq(list[1].clip, "Enemy_Brawler_MeleeFire")
   eq(list[1].sp, 1.5)
   eq(list[2].g, "FX_Standing_Top")
   eq(list[6].color[1], 255)
-  eq(list[7].e, "7:1")
-  eq(list[7].amt, 12)
-  eq(list[7].crit, true)
-  eq(list[8].p, "7:p1")
-  eq(list[8].o, "7:2")
-  eq(list[8].a, 45)
-  eq(list[8].spd, 900)
-  eq(list[8].rng, 600)
-  eq(list[9].n, "ProjectileStaffSwing")
-  eq(list[10].p, "7:p1")
+  eq(list[7].p, "7:p1")
+  eq(list[7].o, "7:2")
+  eq(list[7].a, 45)
+  eq(list[7].spd, 900)
+  eq(list[7].rng, 600)
+  eq(list[8].n, "ProjectileStaffSwing")
+  eq(list[9].p, "7:p1")
   eq(game.worldView.rejected, 1, "the injected clip name was rejected")
   eq(#WorldView.drain(game), 0, "drained")
 end)
@@ -564,7 +562,7 @@ test("a watch connection that sends input is refused and closed", function()
   eq(#server.peers, 0)
 end)
 
-test("ev2 is sent once to view peers, ui only to its seat, ack in client numbering", function()
+test("ev2 is split once and broadcast identically to all view peers without per-peer copy, ack in client numbering", function()
   local server, api, game, g = liveServer(true)
   local watch = api.connect(Messages.hello("Recorder", nil, 2, true))
   local p1 = api.connect(Messages.hello("P1", nil, 2))
@@ -585,17 +583,15 @@ test("ev2 is sent once to view peers, ui only to its seat, ack in client numberi
   p2.incoming = frame(Messages.input(0, 2, 1, 0, 1, 0, 0, 43))
   game.guestInputs = { [2] = { sequence = 1 } }
   g.SetAnimation({ Name = "Enemy_Brawler_MeleeFire", DestinationId = 50 })
-  game.worldView.events[#game.worldView.events + 1] = { tick = server.tick + 1,
-    ev = { k = "ui", s = 2, kind = "boon", op = "2/1/1", opts = { "PoseidonWeaponBoon" } } }
   server:step()
   local a, b, w = p1:read(), p2:read(), watch:read()
   eq(kinds(a), "snap2,ev2")
-  eq(#a[2].list, 1, "seat 1 does not see seat 2's menu")
+  eq(#a[2].list, 1)
   eq(a[2].list[1].k, "anim")
-  eq(#b[2].list, 2)
-  eq(b[2].list[2].k, "ui")
+  eq(#b[2].list, 1)
+  eq(b[2].list[1].k, "anim")
   eq(b[1].ack[2], 42, "ack follows the native receipt")
-  eq(#w[2].list, 2, "watcher keeps every seat's events")
+  eq(#w[2].list, 1, "watcher gets the same shared ev2")
 end)
 
 print(("world_view: %d passed, %d failed"):format(passed, failures))

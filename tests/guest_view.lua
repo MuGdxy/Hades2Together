@@ -428,7 +428,7 @@ test("events play when the render timeline reaches their tick and anim only call
     { k = "proj", p = "7:p41", n = "BrawlerMelee", o = "7:9", x = 0, y = 0, a = 90, spd = 100, rng = 600 } } })
   View.events(view, { t = "ev2", v = 2, tick = 104, list = { { k = "anim", e = "7:9", clip = "Enemy_Brawler_Move" } } })
   View.events(view, { t = "ev2", v = 2, tick = 105, list = { { k = "anim", e = "7:9", clip = "Enemy_Brawler_Idle" },
-    { k = "pend", p = "7:p41" }, { k = "dmg", e = "7:9", amt = 12, crit = false } } })
+    { k = "pend", p = "7:p41" } } })
   -- now - 90.1 = render time; tick 102.9 at 10.145
   View.update(view, g, 100.245, 2, 40000, "F_Combat01")
   near(view.renderTick, 102.9)
@@ -450,7 +450,7 @@ test("events play when the render timeline reaches their tick and anim only call
   eq(g.calls.SetAnimation[3], brawlerId .. ":Enemy_Brawler_Idle")
   eq(view.puppets.byKey["7:p41"], nil, "projectile ended")
   eq(g.objects[proj.id], nil)
-  eq(view.eventCounts.dmg, 1)
+  eq(view.eventCounts.pend, 1)
   eq(view.puppets.byKey["7:9"].animCalls, 2)
 end)
 

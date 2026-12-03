@@ -339,7 +339,7 @@ local function fight()
   at(126, { { k = "proj", p = "7:p3", n = "BrawlerMelee", o = "7:9", x = 100, y = 200, a = 0, spd = 900, rng = 600 } })
   at(127, { { k = "pend", p = "7:p3" } })
   at(130, { { k = "pend", p = "7:p1" } })
-  at(135, { { k = "dmg", e = "7:9", amt = 135 }, { k = "anim", e = "7:9", clip = "Enemy_Brawler_HitStun" } })
+  at(135, { { k = "anim", e = "7:9", clip = "Enemy_Brawler_HitStun" } })
   -- A clip of a custom AI script (no weapon phase names it): the fallback.
   at(137, { { k = "anim", e = "7:9", clip = "Enemy_Brawler_Taunt" } })
   at(155, { { k = "anim", e = "7:9", clip = "Enemy_Brawler_Death" }, { k = "fx", op = "create", e = "7:9", name = "EnemyDeathFxIris" } })
@@ -603,27 +603,7 @@ test("damage numbers: each hp drop is one stock DisplayDamageText on the puppet,
   eq(g.texts[1].id, p.id); eq(g.texts[1].amount, 20); eq(g.texts[2].amount, 25); eq(g.texts[3].amount, 60)
   eq(g.texts[1].offset, -150, "the victim reads the stock record of its kind")
   eq(g.texts[1].crit, nil)
-  eq(view.damageText.counts.state, 3); eq(view.damageText.counts.event, 0)
-end)
-
-test("damage numbers: an ev2 dmg inside a drop's window only adds the crit (one number, not two)", function()
-  local frames = {}
-  for i, hp in ipairs({ 255, 255, 195, 195, 175, 175 }) do frames[#frames + 1] = snap(99 + i, { unitAt(99 + i, hp), ownHero() }) end
-  local events = { [102] = { { k = "dmg", e = "7:9", amt = 60, crit = true } }, [104] = { { k = "dmg", e = "7:9", amt = 20 } } }
-  local view, g = textPlay(frames, events)
-  eq(#g.texts, 2, "one number per drop")
-  eq(g.texts[1].amount, 60); eq(g.texts[1].crit, true, "crit from the event")
-  eq(g.texts[2].amount, 20); eq(g.texts[2].crit, nil)
-  eq(view.damageText.counts.covered, 2); eq(view.damageText.counts.event, 0); eq(view.damageText.counts.crit, 1)
-end)
-
-test("damage numbers: a dmg the state never shows (hp back within a period) is the event fallback, once", function()
-  local frames = {}
-  for i = 1, 8 do frames[#frames + 1] = snap(99 + i, { unitAt(99 + i, 255), ownHero() }) end
-  local events = { [103] = { { k = "dmg", e = "7:9", amt = 25 } } }
-  local view, g = textPlay(frames, events)
-  eq(#g.texts, 1); eq(g.texts[1].amount, 25)
-  eq(view.damageText.counts.event, 1); eq(view.damageText.counts.state, 0)
+  eq(view.damageText.counts.state, 3)
 end)
 
 test("damage numbers: the killing hit is one number; the dead hold and its end are none", function()
@@ -633,10 +613,9 @@ test("damage numbers: the killing hit is one number; the dead hold and its end a
   -- Killed: the stock unit leaves, the dead record (hp 0, al false) stays DEATH_HOLD.
   for i = 3, 8 do at(i, { unitAt(99 + i, 0, { al = false }), ownHero() }) end
   for i = 9, 12 do at(i, { ownHero() }) end
-  local events = { [102] = { { k = "dmg", e = "7:9", amt = 40 } } }
-  local view, g = textPlay(frames, events)
+  local view, g = textPlay(frames)
   eq(#g.texts, 1, "one number for the killing hit"); eq(g.texts[1].amount, 40)
-  eq(view.damageText.counts.event, 0)
+  eq(view.damageText.counts.state, 1)
   -- A dead record whose hp changes again is no hit either.
   frames = {}
   at(1, { unitAt(100, 40), ownHero() }); at(2, { unitAt(101, 0, { al = false }), ownHero() })
@@ -666,20 +645,20 @@ test("damage numbers: a new room instance is no baseline (no number on the chang
   eq(#g2.texts, 0, "a key that left lost its baseline")
 end)
 
-test("damage numbers: the own hero's hud hp drop is the stock player number on the local hero", function()
+test("damage numbers: the own hero's hud hp drop is the stock player number on the local hero and bumps view.ownHits", function()
   local frames = {}
   for i, hp in ipairs({ 30, 30, 26, 26, 30, 30, 21, 21 }) do
     local f = snap(99 + i, { unitAt(99 + i, 255), ownHero() })
     f.hud[2] = { hp = hp, mhp = 30, mp = 0, mmp = 0 }
     frames[i] = f
   end
-  local events = { [102] = { { k = "dmg", e = "7:4", amt = 4 } }, [106] = { { k = "dmg", e = "7:4", amt = 9, crit = true } } }
-  local view, g = textPlay(frames, events)
+  local view, g = textPlay(frames)
   eq(#g.playerTexts, 2); eq(#g.texts, 0)
   eq(g.playerTexts[1].id, 40000, "the local stock hero"); eq(g.playerTexts[1].amount, 4)
   eq(math.abs(g.playerTexts[1].pct - 4 / 30) < 1e-9, true)
-  eq(g.playerTexts[2].amount, 9); eq(g.playerTexts[2].crit, true)
-  eq(view.damageText.counts.own, 2); eq(view.damageText.counts.event, 0); eq(view.damageText.counts.covered, 2)
+  eq(g.playerTexts[2].amount, 9)
+  eq(view.damageText.counts.own, 2)
+  eq(view.ownHits, 2, "snap2 hud hp drops drive view.ownHits directly")
 end)
 
 test("damage numbers under jitter: one number per drop, none twice", function()

@@ -123,13 +123,10 @@ test("protocol & codec: room.intro, room.bnr, and ev2 banner validation & strict
   eq(decoded.room.intro.camEnd, 550002, "round-trip intro.camEnd")
   eq(decoded.room.bnr.text, "Location_BiomeF", "round-trip bnr.text")
 
+  -- D104a: redundant ev2 k="banner" channel retired; banners travel solely via snap2 room.bnr.
   local ev = { k = "banner" }
   for k, v in pairs(banner) do ev[k] = v end
-  local evMsg = Messages.ev2(11, { ev })
-  eq(Messages.validEv2(evMsg), true, "ev2 banner valid")
-  local decodedEv = Codec.decode(Codec.encode(evMsg))
-  eq(Messages.validEv2(decodedEv), true, "decoded ev2 valid")
-  eq(decodedEv.list[1].kind, "biome", "round-trip ev2 banner kind")
+  eq(Messages.validEv2(Messages.ev2(11, { ev })), false, "retired ev2 banner rejected")
 
   -- Strict rejections
   eq(Messages.validRoomIntro({ fn = "Bad Name With Spaces" }), false, "reject bad intro fn")
@@ -273,19 +270,10 @@ test("authority: StartRoomPresentation & banner hooks capture cleanly with prior
   okAssert(bnrDuringCall ~= nil, "snap2 room.bnr active while banner runs")
   eq(bnrDuringCall.kind, "biome", "active banner kind is biome")
   eq(bnrDuringCall.text, "Location_BiomeF", "active banner text")
+  eq(bnrDuringCall.anim, "InfoBannerErebusIn", "active banner anim")
   eq(game:RoomBannerView(inst), nil, "snap2 room.bnr cleared after banner returns")
-
-  local evs = game:ViewEvents()
-  local bannerEvs = {}
-  for _, msg in ipairs(evs) do
-    for _, ev in ipairs(msg.list) do
-      if ev.k == "banner" then bannerEvs[#bannerEvs + 1] = ev end
-    end
-  end
-  eq(#bannerEvs, 1, "exactly one ev2 banner emitted (no biome->info duplicate)")
-  eq(bannerEvs[1].kind, "biome", "ev2 banner kind=biome")
-  eq(bannerEvs[1].text, "Location_BiomeF", "ev2 banner text")
-  eq(bannerEvs[1].anim, "InfoBannerErebusIn", "ev2 banner anim")
+  eq(game.roomIntro.counts.banners, 1, "exactly one banner captured (no biome->info duplicate)")
+  eq(#game:ViewEvents(), 0, "no redundant ev2 banner emitted")
   eq(origArgs.Text, "Location_BiomeF", "caller args untouched")
 
   -- 3) DisplayInfoBanner with ActiveBountyOverrides resolves CurrentRun.ActiveBounty without mutating caller table
@@ -298,29 +286,47 @@ test("authority: StartRoomPresentation & banner hooks capture cleanly with prior
       AnimationOutName = "LocationBackingIrisChaosOut",
     },
   }
+  local bountyBnr
+  Hooks.set(reg, g, "DisplayInfoBanner", "test.probe", function(nextFn, src, a)
+    bountyBnr = game:RoomBannerView(inst)
+    return nextFn(src, a)
+  end, 90)
   g.DisplayInfoBanner(nil, bountyArgs)
+  Hooks.remove(reg, g, "DisplayInfoBanner", "test.probe")
   eq(bountyArgs.Text, nil, "bounty caller args not mutated")
-  local evs2 = game:ViewEvents()
-  eq(#evs2, 1, "bounty banner ev2 emitted")
-  eq(evs2[1].list[1].kind, "info", "bounty banner kind=info")
-  eq(evs2[1].list[1].text, "BountyPackage_01", "bounty banner resolved text")
-  eq(evs2[1].list[1].anim, "LocationBackingIrisChaosIn", "bounty banner resolved anim")
+  okAssert(bountyBnr ~= nil, "bounty banner exposed via snap2 room.bnr")
+  eq(bountyBnr.kind, "info", "bounty banner kind=info")
+  eq(bountyBnr.text, "BountyPackage_01", "bounty banner resolved text")
+  eq(bountyBnr.anim, "LocationBackingIrisChaosIn", "bounty banner resolved anim")
+  eq(game.roomIntro.counts.banners, 2, "bounty banner counted")
 
   -- 4) Suppressed when SessionMapState.ShowingInfoBanner == true
   g.SessionMapState.ShowingInfoBanner = true
+  local blockedBnr
+  Hooks.set(reg, g, "DisplayInfoBanner", "test.probe", function(nextFn, src, a)
+    blockedBnr = game:RoomBannerView(inst)
+    return nextFn(src, a)
+  end, 90)
   g.DisplayInfoBanner(nil, { Text = "IgnoredBanner" })
-  eq(#game:ViewEvents(), 0, "no ev2 when authority ShowingInfoBanner is true")
+  Hooks.remove(reg, g, "DisplayInfoBanner", "test.probe")
+  eq(blockedBnr, nil, "no room.bnr when authority ShowingInfoBanner is true")
+  eq(game.roomIntro.counts.banners, 2, "suppressed banner not counted")
   g.SessionMapState.ShowingInfoBanner = false
 
   -- 5) DreamRun biome banner resolves dream text & animations
   run.IsDreamRun = true
+  local dreamBnr
+  Hooks.set(reg, g, "DisplayInfoBanner", "test.probe", function(nextFn, src, a)
+    dreamBnr = game:RoomBannerView(inst)
+    return nextFn(src, a)
+  end, 90)
   g.DisplayBiomeLocationBanner(nil, { Text = "Location_BiomeG", DreamText = "Location_BiomeG_Dream", Delay = 0.45 })
-  local evs3 = game:ViewEvents()
-  eq(#evs3, 1, "dream biome banner emitted")
-  eq(evs3[1].list[1].text, "Location_BiomeG_Dream", "dream text resolved")
-  eq(evs3[1].list[1].dream, true, "dream flag set")
-  eq(evs3[1].list[1].anim, "InfoBannerDreamIn", "dream anim resolved")
-  eq(evs3[1].list[1].subtitle, "Location_DreamBiomeOrder", "dream subtitle resolved")
+  Hooks.remove(reg, g, "DisplayInfoBanner", "test.probe")
+  okAssert(dreamBnr ~= nil, "dream biome banner exposed via snap2 room.bnr")
+  eq(dreamBnr.text, "Location_BiomeG_Dream", "dream text resolved")
+  eq(dreamBnr.dream, true, "dream flag set")
+  eq(dreamBnr.anim, "InfoBannerDreamIn", "dream anim resolved")
+  eq(dreamBnr.subtitle, "Location_DreamBiomeOrder", "dream subtitle resolved")
   run.IsDreamRun = false
 
   -- 6) Boss & BiomeG & ForcedEntranceFunctionName resolution (real map transitions)
@@ -778,7 +784,7 @@ test("guest: D095 CutscenePlay synergy defers intro & banner during full-screen 
   eq(#fx.bannersShown, 1, "banner never double-rendered")
 end)
 
-test("guest: View.update integrates ev2 banner + snap2 room.intro + View.migrate hot-reload + view-status readback", function()
+test("guest: View.update integrates snap2 room.bnr + snap2 room.intro + View.migrate hot-reload + view-status readback", function()
   local fx = makeGuestFixture({ async = false })
   -- Simulate a pre-D098 View state missing roomIntro and migrate it.
   local view = View.new()
@@ -786,6 +792,9 @@ test("guest: View.update integrates ev2 banner + snap2 room.intro + View.migrate
   local added = View.migrate(view)
   okAssert(added >= 1 and type(view.roomIntro) == "table", "View.migrate fills roomIntro")
 
+  local biomeBnr = {
+    id = 7, kind = "biome", text = "Location_BiomeF", anim = "InfoBannerErebusIn", animOut = "InfoBannerErebusOut", delay = 2.0,
+  }
   local snap1 = Messages.snap2(1, 1.0, {
     name = "F_Opening01", inst = 50, exits = false, combat = false,
     intro = { fn = "RoomEntranceMaterialize", camStart = 550001, camEnd = 550002 },
@@ -795,12 +804,14 @@ test("guest: View.update integrates ev2 banner + snap2 room.intro + View.migrate
   local snap2 = Messages.snap2(2, 1.05, {
     name = "F_Opening01", inst = 50, exits = false, combat = false,
     intro = { fn = "RoomEntranceMaterialize", camStart = 550001, camEnd = 550002 },
+    bnr = biomeBnr,
   }, { 0, 0 }, {
     { k = "50:1", id = 1001, c = "hero", n = "Hero", s = 1, x = 1200, y = 800, a = 315, hp = 50, mhp = 50, al = true },
   }, { { hp = 50, mhp = 50, mp = 100, mmp = 100, blk = { "stock:StartRoom" } }, false }, { "Guest1", "Guest2" })
   local snap3 = Messages.snap2(3, 1.10, {
     name = "F_Opening01", inst = 50, exits = false, combat = false,
     intro = { fn = "RoomEntranceMaterialize", camStart = 550001, camEnd = 550002 },
+    bnr = biomeBnr,
   }, { 0, 0 }, {
     { k = "50:1", id = 1001, c = "hero", n = "Hero", s = 1, x = 1200, y = 800, a = 315, hp = 50, mhp = 50, al = true },
   }, { { hp = 50, mhp = 50, mp = 100, mmp = 100 }, false }, { "Guest1", "Guest2" })
@@ -808,13 +819,10 @@ test("guest: View.update integrates ev2 banner + snap2 room.intro + View.migrate
   eq(View.snapshot(view, snap1, 10.00), true, "snap1 accepted")
   eq(View.snapshot(view, snap2, 10.05), true, "snap2 accepted")
   eq(View.snapshot(view, snap3, 10.10), true, "snap3 accepted")
-  eq(View.events(view, Messages.ev2(2, {
-    { k = "banner", id = 7, kind = "biome", text = "Location_BiomeF", anim = "InfoBannerErebusIn", animOut = "InfoBannerErebusOut", delay = 2.0 },
-  })), true, "ev2 banner queued")
 
   View.update(view, fx.g, 10.20, 1, 7001, "F_Opening01")
   eq(view.roomIntro.played, 1, "View.update triggered RoomEntranceMaterialize")
-  eq(view.roomIntro.banners, 1, "View.update played ev2 biome banner")
+  eq(view.roomIntro.banners, 1, "View.update played snap2 room.bnr biome banner")
   eq(#fx.bannersShown, 1, "stock DisplayBiomeLocationBanner invoked")
 
   local lines = {}

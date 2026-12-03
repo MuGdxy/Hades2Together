@@ -44,6 +44,15 @@ assert(b.name == weapon and b.rarity == "Rare" and b.stacks == 2)
 local control = Menu.new(session)
 control.statusPath = arg[1] and (arg[1] .. "/polling.txt") or tmpname()
 Menu.publish(control, game, "polling")
+assert(control.statusWrites == 1 and (control.statusSkipped or 0) == 0, "initial status.txt write")
+assert(Menu.publish(control, game, "polling") == false and control.statusWrites == 1 and control.statusSkipped == 1,
+  "unchanged status.txt write skipped")
+assert(Menu.publish(control, game, "polling", true) == true and control.statusWrites == 2 and control.statusSkipped == 1,
+  "forced flush writes immediately")
+assert(Menu.publish(control, game, "changed") == true and control.statusWrites == 3,
+  "changed content flushes immediately")
+assert(Menu.publish(control, game, "polling") == true and control.statusWrites == 4,
+  "restored content flushes immediately")
 local report = assert(io.open(control.statusPath, "rb"))
 local polling = report:read("*a")
 report:close()
