@@ -1,9 +1,14 @@
 import en from "../locales/en.js";
 import zhCN from "../locales/zh-CN.js";
-import { acceptSpoilers, clearSpoilerConsent } from "./spoilers.js";
+import {
+  acceptSpoilers,
+  buildStateHash,
+  clearSpoilerConsent,
+  getInitialLanguage,
+  saveLanguage,
+} from "./spoilers.js";
 
 const locales = { en, "zh-CN": zhCN };
-const storageKey = "h2t-download-language";
 const releaseApi = "https://api.github.com/repos/MuGdxy/Hades2Together/releases?per_page=100";
 const installerName = "Hades2Together-Setup.exe";
 const assetPath = "/MuGdxy/Hades2Together/releases/download/";
@@ -13,44 +18,43 @@ const languageButtons = document.querySelectorAll("[data-language]");
 const releaseTitle = document.querySelector("#release-title");
 const releaseDetail = document.querySelector("#release-detail");
 const installerLink = document.querySelector("#installer-link");
-const storyEntry = document.querySelector("#milestones-entry");
+const storyTriggers = document.querySelectorAll("[data-open-milestones]");
 const storyWarning = document.querySelector("#story-warning");
 
-storyEntry.addEventListener("click", () => {
-  clearSpoilerConsent();
-  storyWarning.returnValue = "";
-  storyWarning.showModal();
-});
+let activeTrigger = null;
+let pendingTier = "";
+let language = getInitialLanguage();
+let release = { status: "loading" };
+
+for (const trigger of storyTriggers) {
+  trigger.addEventListener("click", () => {
+    activeTrigger = trigger;
+    pendingTier = trigger.dataset.tier || "";
+    clearSpoilerConsent();
+    storyWarning.returnValue = "";
+    storyWarning.showModal();
+  });
+}
 
 storyWarning.addEventListener("close", () => {
   if (storyWarning.returnValue !== "accept") {
-    storyEntry.focus();
+    activeTrigger?.focus();
+    pendingTier = "";
     return;
   }
   acceptSpoilers();
-  location.assign("./milestones/");
+  const hash = buildStateHash({ lang: language, spoilers: true, tier: pendingTier });
+  location.assign(`./milestones/${hash}`);
 });
-
-let language = initialLanguage();
-let release = { status: "loading" };
-
-function initialLanguage() {
-  try {
-    const saved = localStorage.getItem(storageKey);
-    if (Object.hasOwn(locales, saved)) return saved;
-  } catch {
-    // Storage may be disabled. Browser language detection still works.
-  }
-
-  return /^zh(?:-|$)/i.test(navigator.language) ? "zh-CN" : "en";
-}
 
 function renderLanguage() {
   const copy = locales[language];
   document.documentElement.lang = language;
 
   for (const element of copyElements) {
-    const value = copy[element.dataset.copy];
+    const key = element.dataset.copy;
+    const value = copy[key];
+    if (value === undefined) continue;
     const attribute = element.dataset.attribute;
     if (attribute) {
       element.setAttribute(attribute, value);
@@ -69,7 +73,7 @@ function renderLanguage() {
 function renderRelease() {
   const copy = locales[language];
   const releaseType = copy[release.prerelease ? "prerelease" : "release"];
-  const values = { tag: release.tag, releaseType };
+  const values = { tag: release.tag || "", releaseType };
   const format = (template) => template.replace(/\{(tag|releaseType)\}/g, (_, key) => values[key]);
 
   releaseTitle.textContent = format(copy[`${release.status}Title`]);
@@ -137,16 +141,12 @@ async function fetchRelease() {
 for (const button of languageButtons) {
   button.addEventListener("click", () => {
     language = button.dataset.language;
-    try {
-      localStorage.setItem(storageKey, language);
-    } catch {
-      // The current page can still be translated.
-    }
+    saveLanguage(language);
     renderLanguage();
   });
 }
 
 renderLanguage();
-storyEntry.disabled = false;
+for (const trigger of storyTriggers) trigger.disabled = false;
 release = await fetchRelease();
 renderRelease();

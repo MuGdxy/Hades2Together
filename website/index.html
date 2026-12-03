@@ -6,8 +6,8 @@
   <meta name="description" content="" data-copy="description" data-attribute="content">
   <meta name="theme-color" content="#101613">
   <title data-copy="title">Hades2Together</title>
-  <link rel="stylesheet" href="./assets/site.css">
-  <script type="module" src="./assets/site.js?v=milestones-1"></script>
+  <link rel="stylesheet" href="./assets/site.css?v=m0-1">
+  <script type="module" src="./assets/site.js?v=m0-1"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-copy="skip"></a>
@@ -18,6 +18,8 @@
         <span data-copy="brand"></span>
       </a>
       <nav aria-label="" data-copy="navigation" data-attribute="aria-label">
+        <a href="#features" data-copy="navFeatures"></a>
+        <a href="#milestones" data-copy="navMilestones"></a>
         <a href="#download" data-copy="navDownload"></a>
         <a href="#guide" data-copy="navGuide"></a>
       </nav>
@@ -27,6 +29,7 @@
       </div>
     </div>
   </header>
+
   <main id="main" tabindex="-1">
     <section class="hero" aria-labelledby="hero-title">
       <div class="frame hero-inner">
@@ -36,10 +39,91 @@
           <span data-copy="heroLineTwo"></span>
         </h1>
         <p class="hero-description" data-copy="heroDescription"></p>
-        <a class="button button-primary" href="#download" data-copy="heroAction"></a>
+        <div class="hero-actions">
+          <a class="button button-primary" href="#download" data-copy="heroAction"></a>
+          <button type="button" class="button button-secondary" data-open-milestones aria-haspopup="dialog" aria-controls="story-warning" data-copy="heroStoryAction" disabled></button>
+        </div>
+        <dl class="hero-stats">
+          <div>
+            <dt data-copy="statChecksValue"></dt>
+            <dd data-copy="statChecksLabel"></dd>
+          </div>
+          <div>
+            <dt data-copy="statArcsValue"></dt>
+            <dd data-copy="statArcsLabel"></dd>
+          </div>
+          <div>
+            <dt data-copy="statVideosValue"></dt>
+            <dd data-copy="statVideosLabel"></dd>
+          </div>
+          <div>
+            <dt data-copy="statSavesValue"></dt>
+            <dd data-copy="statSavesLabel"></dd>
+          </div>
+        </dl>
       </div>
     </section>
+
     <div class="frame content">
+      <section id="features" class="features" aria-labelledby="features-title">
+        <div class="section-head">
+          <p class="eyebrow" data-copy="featuresEyebrow"></p>
+          <h2 id="features-title" data-copy="featuresTitle"></h2>
+          <p class="section-intro" data-copy="featuresIntro"></p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card">
+            <p class="feature-tag" data-copy="feature1Tag"></p>
+            <h3 data-copy="feature1Title"></h3>
+            <p data-copy="feature1Body"></p>
+          </article>
+          <article class="feature-card">
+            <p class="feature-tag" data-copy="feature2Tag"></p>
+            <h3 data-copy="feature2Title"></h3>
+            <p data-copy="feature2Body"></p>
+          </article>
+          <article class="feature-card">
+            <p class="feature-tag" data-copy="feature3Tag"></p>
+            <h3 data-copy="feature3Title"></h3>
+            <p data-copy="feature3Body"></p>
+          </article>
+          <article class="feature-card feature-card-highlight">
+            <p class="feature-tag" data-copy="feature4Tag"></p>
+            <h3 data-copy="feature4Title"></h3>
+            <p data-copy="feature4Body"></p>
+          </article>
+        </div>
+      </section>
+
+      <section id="milestones" class="milestone-banner" aria-labelledby="milestone-banner-title">
+        <div class="milestone-banner-copy">
+          <p class="eyebrow" data-copy="milestoneBannerLabel"></p>
+          <h2 id="milestone-banner-title" data-copy="milestoneBannerTitle"></h2>
+          <p class="milestone-banner-detail" data-copy="milestoneBannerDetail"></p>
+          <div class="tier-pills">
+            <button type="button" class="tier-pill tier-opening" data-open-milestones data-tier="opening" aria-haspopup="dialog" aria-controls="story-warning" disabled>
+              <span class="tier-dot" aria-hidden="true"></span>
+              <span data-copy="milestoneTierOpening"></span>
+            </button>
+            <button type="button" class="tier-pill tier-surface" data-open-milestones data-tier="surface" aria-haspopup="dialog" aria-controls="story-warning" disabled>
+              <span class="tier-dot" aria-hidden="true"></span>
+              <span data-copy="milestoneTierSurface"></span>
+            </button>
+            <button type="button" class="tier-pill tier-endgame" data-open-milestones data-tier="endgame" aria-haspopup="dialog" aria-controls="story-warning" disabled>
+              <span class="tier-dot" aria-hidden="true"></span>
+              <span data-copy="milestoneTierEndgame"></span>
+            </button>
+            <button type="button" class="tier-pill tier-coop" data-open-milestones data-tier="coop" aria-haspopup="dialog" aria-controls="story-warning" disabled>
+              <span class="tier-dot" aria-hidden="true"></span>
+              <span data-copy="milestoneTierCoop"></span>
+            </button>
+          </div>
+        </div>
+        <div class="milestone-banner-cta">
+          <button type="button" id="milestones-banner-entry" class="button button-primary" data-open-milestones aria-haspopup="dialog" aria-controls="story-warning" data-copy="storyEntry" disabled></button>
+        </div>
+      </section>
+
       <section id="download" class="download" aria-labelledby="download-title">
         <div class="download-main">
           <p class="eyebrow" data-copy="downloadLabel"></p>
@@ -50,8 +134,8 @@
           </div>
           <div class="release-actions">
             <a id="installer-link" class="button button-primary" data-copy="downloadAction" hidden></a>
-            <a class="button button-secondary" href="https://github.com/MuGdxy/Hades2Together/releases" data-copy="releasesAction"></a>
-            <button type="button" id="milestones-entry" class="button button-secondary" aria-haspopup="dialog" aria-controls="story-warning" data-copy="storyEntry" disabled></button>
+            <a class="button button-secondary" href="https://github.com/MuGdxy/Hades2Together/releases" target="_blank" rel="noopener noreferrer" data-copy="releasesAction"></a>
+            <button type="button" id="milestones-entry" class="button button-secondary" data-open-milestones aria-haspopup="dialog" aria-controls="story-warning" data-copy="storyEntry" disabled></button>
           </div>
         </div>
         <aside class="compatibility" aria-labelledby="compatibility-title">
@@ -59,13 +143,18 @@
           <dl>
             <div><dt data-copy="platformLabel"></dt><dd data-copy="platformValue"></dd></div>
             <div><dt data-copy="gameLabel"></dt><dd data-copy="gameValue"></dd></div>
+            <div><dt data-copy="networkLabel"></dt><dd data-copy="networkValue"></dd></div>
             <div><dt data-copy="savesLabel"></dt><dd data-copy="savesValue"></dd></div>
           </dl>
           <p data-copy="previewScope"></p>
         </aside>
       </section>
+
       <section id="guide" class="guide" aria-labelledby="guide-title">
-        <h2 id="guide-title" data-copy="guideTitle"></h2>
+        <div class="section-head">
+          <p class="eyebrow" data-copy="guideEyebrow"></p>
+          <h2 id="guide-title" data-copy="guideTitle"></h2>
+        </div>
         <div class="guide-grid">
           <section class="guide-card" aria-labelledby="install-title">
             <h3 id="install-title" data-copy="installTitle"></h3>
@@ -73,6 +162,14 @@
               <li data-copy="installDownload"></li>
               <li data-copy="installChoose"></li>
               <li data-copy="installLaunch"></li>
+            </ol>
+          </section>
+          <section class="guide-card" aria-labelledby="coop-title">
+            <h3 id="coop-title" data-copy="coopTitle"></h3>
+            <ol>
+              <li data-copy="coopHost"></li>
+              <li data-copy="coopJoin"></li>
+              <li data-copy="coopRules"></li>
             </ol>
           </section>
           <section class="guide-card" aria-labelledby="uninstall-title">
@@ -87,12 +184,14 @@
       </section>
     </div>
   </main>
+
   <footer class="site-footer">
     <div class="frame footer-inner">
       <p data-copy="footer"></p>
-      <a href="https://github.com/MuGdxy/Hades2Together" data-copy="sourceAction"></a>
+      <a href="https://github.com/MuGdxy/Hades2Together" target="_blank" rel="noopener noreferrer" data-copy="sourceAction"></a>
     </div>
   </footer>
+
   <dialog id="story-warning" class="story-warning" aria-labelledby="story-warning-title" aria-describedby="story-warning-detail">
     <form method="dialog">
       <h2 id="story-warning-title" data-copy="storyWarning"></h2>
