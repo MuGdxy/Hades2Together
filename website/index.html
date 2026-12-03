@@ -6,8 +6,8 @@
   <meta name="description" content="" data-copy="description" data-attribute="content">
   <meta name="theme-color" content="#101613">
   <title data-copy="title">Hades2Together</title>
-  <link rel="stylesheet" href="./assets/site.css?v=m0-2">
-  <script type="module" src="./assets/site.js?v=m0-2"></script>
+  <link rel="stylesheet" href="./assets/site.css?v=m0-3">
+  <script type="module" src="./assets/site.js?v=m0-3"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-copy="skip"></a>
@@ -18,6 +18,7 @@
         <span data-copy="brand"></span>
       </a>
       <nav aria-label="" data-copy="navigation" data-attribute="aria-label">
+        <a href="#showcase" data-copy="navShowcase"></a>
         <a href="#features" data-copy="navFeatures"></a>
         <a href="./tech/" data-tech-link data-copy="navTech"></a>
         <a href="#milestones" data-copy="navMilestones"></a>
@@ -42,6 +43,7 @@
         <p class="hero-description" data-copy="heroDescription"></p>
         <div class="hero-actions">
           <a class="button button-primary" href="#download" data-copy="heroAction"></a>
+          <a class="button button-secondary" href="#showcase" data-copy="heroShowcaseAction"></a>
           <button type="button" class="button button-secondary" data-open-milestones aria-haspopup="dialog" aria-controls="story-warning" data-copy="heroStoryAction" disabled></button>
         </div>
         <dl class="hero-stats">
@@ -66,6 +68,74 @@
     </section>
 
     <div class="frame content">
+      <section id="showcase" class="showcase" aria-labelledby="showcase-title">
+        <div class="section-head">
+          <p class="eyebrow" data-copy="showcaseEyebrow"></p>
+          <h2 id="showcase-title" data-copy="showcaseTitle"></h2>
+          <p class="section-intro" data-copy="showcaseIntro"></p>
+        </div>
+
+        <figure class="showcase-stage">
+          <div class="showcase-video-frame">
+            <video
+              id="showcase-video"
+              class="showcase-video"
+              controls
+              playsinline
+              webkit-playsinline
+              preload="metadata"
+              poster="./assets/showcase-poster-1280.jpg"
+              data-video-src="/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/agentplayer-20261203-151912-182911.mp4"
+              data-release-asset="agentplayer-20261203-151912-182911.mp4"
+              data-copy="showcaseVideoLabel"
+              data-attribute="aria-label"
+            ></video>
+          </div>
+          <figcaption class="showcase-bar">
+            <div class="showcase-panes" aria-label="Three-window layout">
+              <span class="pane-pill pane-g1" data-copy="showcasePaneTopLeft"></span>
+              <span class="pane-pill pane-g2" data-copy="showcasePaneTopRight"></span>
+              <span class="pane-pill pane-auth" data-copy="showcasePaneBottom"></span>
+            </div>
+            <div class="showcase-meta-row">
+              <span class="showcase-meta" data-copy="showcaseMeta"></span>
+              <a id="showcase-video-link" class="showcase-open-link" target="_blank" rel="noopener noreferrer" data-copy="showcaseOpenVideo"></a>
+            </div>
+          </figcaption>
+        </figure>
+
+        <ol class="showcase-steps">
+          <li class="showcase-step">
+            <span class="step-num" aria-hidden="true">01</span>
+            <div>
+              <h3 data-copy="showcaseStep1Title"></h3>
+              <p data-copy="showcaseStep1Body"></p>
+            </div>
+          </li>
+          <li class="showcase-step">
+            <span class="step-num" aria-hidden="true">02</span>
+            <div>
+              <h3 data-copy="showcaseStep2Title"></h3>
+              <p data-copy="showcaseStep2Body"></p>
+            </div>
+          </li>
+          <li class="showcase-step">
+            <span class="step-num" aria-hidden="true">03</span>
+            <div>
+              <h3 data-copy="showcaseStep3Title"></h3>
+              <p data-copy="showcaseStep3Body"></p>
+            </div>
+          </li>
+          <li class="showcase-step">
+            <span class="step-num" aria-hidden="true">04</span>
+            <div>
+              <h3 data-copy="showcaseStep4Title"></h3>
+              <p data-copy="showcaseStep4Body"></p>
+            </div>
+          </li>
+        </ol>
+      </section>
+
       <section id="features" class="features" aria-labelledby="features-title">
         <div class="section-head">
           <p class="eyebrow" data-copy="featuresEyebrow"></p>

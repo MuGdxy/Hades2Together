@@ -123,6 +123,61 @@ def check_locales(node_exe: str | None, errors: list[str]) -> int:
     return len(en_keys)
 
 
+def check_showcase_media(videos_dir: Path, errors: list[str]) -> tuple[bool, bool]:
+    index_html = (WEBSITE_DIR / "index.html").read_text(encoding="utf-8")
+    m_video = re.search(r'<video\b[^>]*\bid="showcase-video"[^>]*>', index_html, re.S)
+    if not m_video:
+        errors.append('website/index.html missing flagship <video id="showcase-video"> element')
+        return False, False
+
+    tag = m_video.group(0)
+    if "playsinline" not in tag:
+        errors.append('showcase-video missing playsinline attribute for iOS Safari compatibility')
+    if 'preload="metadata"' not in tag:
+        errors.append('showcase-video expected preload="metadata"')
+
+    poster_ok = False
+    m_poster = re.search(r'poster="([^"]+)"', tag)
+    if not m_poster:
+        errors.append("showcase-video missing poster attribute")
+    else:
+        poster_rel = m_poster.group(1)
+        poster_path = (WEBSITE_DIR / poster_rel).resolve()
+        if not poster_path.is_file():
+            errors.append(f"showcase-video poster file missing: {poster_path}")
+        else:
+            size = poster_path.stat().st_size
+            if size <= 5120:
+                errors.append(f"showcase-video poster too small ({size} bytes <= 5 KB): {poster_path}")
+            else:
+                poster_ok = True
+
+    video_ok = False
+    m_src = re.search(r'data-video-src="([^"]+)"', tag)
+    if not m_src:
+        errors.append("showcase-video missing data-video-src attribute")
+    else:
+        vurl = m_src.group(1)
+        if not vurl.startswith(VIDEO_URL_PREFIX):
+            errors.append(f"showcase-video data-video-src must start with {VIDEO_URL_PREFIX}: {vurl!r}")
+        else:
+            asset = vurl[len(VIDEO_URL_PREFIX):]
+            if not videos_dir.is_dir():
+                errors.append(f"Videos directory not found: {videos_dir}")
+            else:
+                real_video = videos_dir / asset
+                if not real_video.is_file():
+                    errors.append(f"showcase-video MP4 missing on disk: {real_video}")
+                else:
+                    video_ok = True
+
+    site_js = (WEBSITE_DIR / "assets" / "site.js").read_text(encoding="utf-8")
+    if "sitePeerPrefix" not in site_js or 'source.type = "video/mp4"' not in site_js:
+        errors.append("website/assets/site.js missing /n/<peer> sitePeerPrefix or video/mp4 source setup")
+
+    return poster_ok, video_ok
+
+
 def check_catalog(videos_dir: Path, errors: list[str]) -> tuple[int, int, int]:
     catalog_path = WEBSITE_DIR / "milestones" / "catalog.json"
     data = json.loads(catalog_path.read_text(encoding="utf-8"))
@@ -421,20 +476,22 @@ def main() -> int:
 
     text_count = check_bom_and_utf8(errors)
     locale_keys = check_locales(node_exe, errors)
+    showcase_poster_ok, showcase_video_ok = check_showcase_media(args.videos_dir, errors)
     chapters, photos, videos = check_catalog(args.videos_dir, errors)
     graph_nodes, graph_edges, graph_viols, vp_cats, vp_prims = check_tech_graph(errors)
     js_checked = check_js_syntax(node_exe, errors)
     preview_count = 0 if args.skip_preview else check_preview_sync(args.preview_dir, errors)
 
-    print(f"[1/6] UTF-8 / no-BOM check: {text_count} text files scanned")
-    print(f"[2/6] Bilingual locales symmetry: {locale_keys} keys in en.js & zh-CN.js")
-    print(f"[3/6] Milestone catalog check: {chapters} chapters, {photos} thumbs, {videos} videos")
-    print(f"[4/6] Tech assets check: {graph_nodes} nodes, {graph_edges} edges, {graph_viols} violations; {vp_cats} visual categories, {vp_prims} primitives")
-    print(f"[5/6] JS syntax check (node --check): {js_checked}/{len(JS_FILES)} files checked")
+    print(f"[1/7] UTF-8 / no-BOM check: {text_count} text files scanned")
+    print(f"[2/7] Bilingual locales symmetry: {locale_keys} keys in en.js & zh-CN.js")
+    print(f"[3/7] Showcase flagship media check: poster={'OK' if showcase_poster_ok else 'FAIL'}, video={'OK' if showcase_video_ok else 'FAIL'}")
+    print(f"[4/7] Milestone catalog check: {chapters} chapters, {photos} thumbs, {videos} videos")
+    print(f"[5/7] Tech assets check: {graph_nodes} nodes, {graph_edges} edges, {graph_viols} violations; {vp_cats} visual categories, {vp_prims} primitives")
+    print(f"[6/7] JS syntax check (node --check): {js_checked}/{len(JS_FILES)} files checked")
     if args.skip_preview:
-        print("[6/6] Preview sync check: skipped (--skip-preview)")
+        print("[7/7] Preview sync check: skipped (--skip-preview)")
     else:
-        print(f"[6/6] Preview sync check: {preview_count} files compared against {args.preview_dir}")
+        print(f"[7/7] Preview sync check: {preview_count} files compared against {args.preview_dir}")
 
     if errors:
         print(f"\nFAIL ({len(errors)} issue(s)):", file=sys.stderr)

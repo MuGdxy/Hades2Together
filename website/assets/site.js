@@ -21,6 +21,86 @@ const installerLink = document.querySelector("#installer-link");
 const storyTriggers = document.querySelectorAll("[data-open-milestones]");
 const techLinks = document.querySelectorAll("[data-tech-link]");
 const storyWarning = document.querySelector("#story-warning");
+const showcaseVideo = document.querySelector("#showcase-video");
+const showcaseVideoLink = document.querySelector("#showcase-video-link");
+
+function sitePeerPrefix() {
+  const m = /^((?:\/n\/[A-Za-z0-9_.-]+)+)\/site\//.exec(location.pathname || "");
+  return m ? m[1] : "";
+}
+
+function safeMediaUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return "";
+  const trimmed = value.trim();
+  if (trimmed.startsWith("./") || trimmed.startsWith("../")) {
+    return trimmed;
+  }
+  if (trimmed.startsWith("/site/")) {
+    return `${sitePeerPrefix()}${trimmed}`;
+  }
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol === "https:" && url.origin === "https://github.com") {
+      return url.href;
+    }
+  } catch {
+    // Reject unsafe or malformed URLs.
+  }
+  return "";
+}
+
+function applyShowcaseVideoUrl(rawUrl) {
+  if (!showcaseVideo) return;
+  const resolved = safeMediaUrl(rawUrl);
+  if (!resolved) return;
+
+  const existing = showcaseVideo.querySelector("source");
+  if (existing && existing.getAttribute("src") === resolved) {
+    if (showcaseVideoLink) showcaseVideoLink.href = resolved;
+    return;
+  }
+
+  showcaseVideo.playsInline = true;
+  showcaseVideo.setAttribute("playsinline", "");
+  showcaseVideo.setAttribute("webkit-playsinline", "");
+
+  const source = document.createElement("source");
+  source.src = resolved;
+  source.type = "video/mp4";
+  showcaseVideo.replaceChildren(source);
+  showcaseVideo.load();
+
+  if (showcaseVideoLink) {
+    showcaseVideoLink.href = resolved;
+  }
+}
+
+function initShowcaseVideo() {
+  if (!showcaseVideo) return;
+  const src = showcaseVideo.dataset.videoSrc || "";
+  if (src) applyShowcaseVideoUrl(src);
+}
+
+function findReleaseAsset(releases, fileName) {
+  if (!fileName || !Array.isArray(releases)) return "";
+  for (const item of releases) {
+    if (item?.draft !== false || !item.tag_name) continue;
+    for (const asset of item.assets ?? []) {
+      if (asset?.name !== fileName || asset.state !== "uploaded") continue;
+      try {
+        const url = new URL(asset.browser_download_url);
+        if (url.origin === "https://github.com"
+            && url.pathname.startsWith(assetPath)
+            && url.pathname.endsWith(`/${fileName}`)) {
+          return url.href;
+        }
+      } catch {
+        // Skip malformed asset URLs.
+      }
+    }
+  }
+  return "";
+}
 
 let activeTrigger = null;
 let pendingTier = "";
@@ -129,6 +209,11 @@ async function fetchRelease() {
 
     const releases = await response.json();
     if (!Array.isArray(releases)) return { status: "error" };
+    const isSiteHost = /(?:^|\/)site\//.test(location.pathname || "");
+    if (!isSiteHost && showcaseVideo?.dataset.releaseAsset) {
+      const ghVideoUrl = findReleaseAsset(releases, showcaseVideo.dataset.releaseAsset);
+      if (ghVideoUrl) applyShowcaseVideoUrl(ghVideoUrl);
+    }
     if (!releases.length) return { status: "empty" };
     const [latest] = releases;
     if (latest?.draft !== false || !latest.tag_name) return { status: "error" };
@@ -152,6 +237,7 @@ for (const button of languageButtons) {
   });
 }
 
+initShowcaseVideo();
 renderLanguage();
 for (const trigger of storyTriggers) trigger.disabled = false;
 release = await fetchRelease();
