@@ -19,7 +19,13 @@ WorldView.MAX_EVENTS = 4096
 -- Wrapped stock Lua entries. Engine triggers (OnProjectileCreation and
 -- OnProjectileDeath) cannot be unregistered; their handlers check the state.
 WorldView.WRAPPED = { "SetAnimation", "CreateAnimation", "StopAnimation", "SetAlpha", "SetScale", "SetColor",
-  "Damage", "CreateProjectileFromUnit", "PlaySpeech" }
+  "Damage", "CreateProjectileFromUnit", "PlaySpeech", "CreateAnimationsBetween", "SpawnObstacle", "Teleport" }
+-- D100: minimum displacement (px) for a stock Teleport call to increment an
+-- entity's monotonic teleport counter `tp` and suppress snapshot velocity.
+WorldView.TELEPORT_MIN_DIST = 24
+-- Teleport hook runs inside seatWorld (priority 65) so fanned-out guest hero
+-- teleports are captured alongside the primary hero's Teleport.
+WorldView.TELEPORT_PRIORITY = 68
 -- Leave room for the TCP length header and the snap2 envelope fields.
 WorldView.FRAME_LIMIT = Codec.MAX_BYTES - 1024
 -- One ev2 stays under half of MAX_BYTES (a room load emitted 1216 events, 57 KB).
@@ -37,6 +43,9 @@ WorldView.ACT_MAX = 6
 WorldView.DEATH_HOLD = 1.5
 -- A projectile entity without a reported death leaves after this long.
 WorldView.PROJ_MAX_AGE = 8
+-- D097: temporary visual anchors (reticles / warning markers) safety limits.
+WorldView.FX_ANCHOR_MAX_AGE = 15
+WorldView.MAX_FX_ANCHORS = 128
 
 local function finite(value)
   return type(value) == "number" and value == value and value > -math.huge and value < math.huge
@@ -70,7 +79,8 @@ function WorldView.state(game)
   if not s then
     s = { events = {}, dropped = 0, rejected = 0, tick = 0, uiSent = {},
       keys = { serial = 0, ids = {} }, projectiles = { serial = 0, ids = {}, live = {} },
-      present = {}, intact = {}, broken = {}, looks = {}, last = {}, counts = {}, acts = {}, hits = {}, custom = {} }
+      present = {}, intact = {}, broken = {}, looks = {}, last = {}, counts = {}, acts = {}, hits = {}, custom = {},
+      tempAnchors = {}, fxAnchors = {}, teleports = {}, teleported = {}, teleportCount = 0 }
     game.worldView = s
   end
   return s
@@ -81,6 +91,8 @@ local function resetRoom(s, inst)
   s.projectiles = { serial = 0, ids = {}, live = {} }
   s.present, s.intact, s.broken, s.looks, s.last = {}, {}, {}, {}, {}
   s.acts, s.hits, s.dead, s.dying, s.lastUnits = {}, {}, {}, {}, {}
+  s.tempAnchors, s.fxAnchors = {}, {}
+  s.teleports, s.teleported = {}, {}
 end
 
 -- k = "<inst>:<first-seen serial>". A reused native id with a different stock
@@ -116,6 +128,122 @@ local function push(s, ev)
   if #events > WorldView.MAX_EVENTS then
     table.remove(events, 1)
     s.dropped = s.dropped + 1
+  end
+end
+
+-- Records a validated custom ev2 event from another authority module (e.g.
+-- D098 biome/info banners from hack/room_intro.lua, D099 pres_mirror).
+function WorldView.recordEvent(game, ev, inst)
+  local s = WorldView.state(game)
+  if not s.keys.inst and stockId(inst) then s.keys.inst = inst end
+  push(s, ev)
+end
+
+-- Resolves an authority world Thing id to its snap2 entity key without ever
+-- assigning keys to screen UI widgets. Returns nil for unknown/UI ids.
+function WorldView.entityKey(game, g, id)
+  local s = game and game.worldView
+  if not s or not s.keys or not s.keys.inst or not stockId(id) then return nil end
+  local entry = s.keys.ids[id]
+  if entry then return entry.k end
+  if s.present and s.present[id] then return WorldView.key(s, id) end
+  if type(g) == "table" then
+    if type(g.ActiveEnemies) == "table" and g.ActiveEnemies[id] ~= nil then return WorldView.key(s, id) end
+    if type(g.LootObjects) == "table" and g.LootObjects[id] ~= nil then return WorldView.key(s, id) end
+    local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+    local hero = run and type(run.Hero) == "table" and run.Hero or nil
+    if hero and hero.ObjectId == id then return WorldView.key(s, id) end
+    local map = type(g.MapState) == "table" and g.MapState or nil
+    if map then
+      if type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors[id] ~= nil then return WorldView.key(s, id) end
+      if type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id] ~= nil then return WorldView.key(s, id) end
+    end
+  end
+  if s.fxAnchors and s.fxAnchors[id] then return WorldView.key(s, id, s.fxAnchors[id].n) end
+  return nil
+end
+
+-- D100: explicitly marks an authority entity as teleported in the current tick
+-- (used when a teleport is requested even over a short distance).
+function WorldView.markTeleport(game, id, startX, startY)
+  local s = game and game.worldView
+  if not s or not s.keys or not s.keys.inst or not stockId(id) then return nil end
+  s.teleports = s.teleports or {}
+  s.teleported = s.teleported or {}
+  local tp = (s.teleports[id] or 0) + 1
+  s.teleports[id] = tp
+  s.teleported[id] = true
+  s.teleportCount = (s.teleportCount or 0) + 1
+  s.lastTeleportId, s.lastTeleportTp = id, tp
+  count(s, "teleport")
+  -- Re-anchor same-tick pre-teleport fx create events (e.g. Boss TeleportStartFx)
+  -- to the pre-teleport world coordinate so guests draw start FX at the origin.
+  if finite(startX) and finite(startY) then
+    local entry = s.keys.ids[id]
+    if entry then
+      local tick = s.tick + 1
+      for i = #s.events, 1, -1 do
+        local item = s.events[i]
+        if item.tick ~= tick then break end
+        local ev = item.ev
+        if ev and ev.k == "fx" and ev.op == "create" and ev.e == entry.k then
+          ev.e, ev.x, ev.y = nil, startX, startY
+        end
+      end
+    end
+  end
+  return tp
+end
+
+local function teleportTargets(args)
+  local ids = {}
+  if type(args) ~= "table" then return ids end
+  if stockId(args.Id) then ids[#ids + 1] = args.Id end
+  if type(args.Ids) == "table" then
+    for _, id in ipairs(args.Ids) do
+      if stockId(id) then ids[#ids + 1] = id end
+    end
+  end
+  return ids
+end
+
+local function recordTeleport(s, g, ids, before, explicit)
+  if not s.keys.inst then return end
+  s.teleports = s.teleports or {}
+  s.teleported = s.teleported or {}
+  local minDistSq = WorldView.TELEPORT_MIN_DIST * WorldView.TELEPORT_MIN_DIST
+  local tick = s.tick + 1
+  for _, id in ipairs(ids) do
+    local b = before and before[id]
+    local ax, ay = location(g, id)
+    local moved = false
+    if b and ax and ay then
+      local dx, dy = ax - b[1], ay - b[2]
+      if dx * dx + dy * dy > minDistSq then moved = true end
+    elseif explicit then
+      moved = true
+    end
+    if moved or explicit then
+      local tp = (s.teleports[id] or 0) + 1
+      s.teleports[id] = tp
+      s.teleported[id] = true
+      s.teleportCount = (s.teleportCount or 0) + 1
+      s.lastTeleportId, s.lastTeleportTp = id, tp
+      count(s, "teleport")
+      if b then
+        local entry = s.keys.ids[id]
+        if entry then
+          for i = #s.events, 1, -1 do
+            local item = s.events[i]
+            if item.tick ~= tick then break end
+            local ev = item.ev
+            if ev and ev.k == "fx" and ev.op == "create" and ev.e == entry.k then
+              ev.e, ev.x, ev.y = nil, b[1], b[2]
+            end
+          end
+        end
+      end
+    end
   end
 end
 
@@ -177,11 +305,101 @@ local function setAct(s, id, w, ph, time)
   return s.acts[id]
 end
 
+local function isUiGroup(group)
+  if type(group) ~= "string" then return false end
+  return group:match("^Combat_Menu") ~= nil or group:match("^Combat_UI") ~= nil
+    or group:match("^HUD") ~= nil or group:match("^Overlay") ~= nil or group:match("^Screen") ~= nil
+end
+
+local function isAnchorName(name)
+  return name == "BlankObstacle" or name == "InvisibleTarget"
+end
+
+local function isGameplayTableId(s, g, id)
+  if s.present and s.present[id] then return true end
+  if type(g) ~= "table" then return false end
+  if type(g.ActiveEnemies) == "table" and g.ActiveEnemies[id] ~= nil then return true end
+  if type(g.LootObjects) == "table" and g.LootObjects[id] ~= nil then return true end
+  local map = type(g.MapState) == "table" and g.MapState or nil
+  if map then
+    if type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors[id] ~= nil then return true end
+    if type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id] ~= nil then return true end
+  end
+  return false
+end
+
+-- D097/D099: promotes a temporary world-space BlankObstacle/InvisibleTarget
+-- (spawned via SpawnObstacle, never CreateScreenObstacle UI widgets) or
+-- MapState.Reticles entry into s.fxAnchors when an animation or reticle is
+-- attached to it. World-attached anchors (Attach = true, e.g. NPC ChatBubbleId
+-- with Group = "Combat_UI") are allowed even in Combat_UI draw groups because
+-- they follow a world entity rather than screen space.
+local function ensureFxAnchor(s, g, id, groupHint)
+  if not s.keys.inst or not stockId(id) then return nil end
+  s.fxAnchors = s.fxAnchors or {}
+  s.tempAnchors = s.tempAnchors or {}
+  local existing = s.fxAnchors[id]
+  if existing then return existing end
+  local map = type(g) == "table" and type(g.MapState) == "table" and g.MapState or nil
+  local reticleAnim = map and type(map.Reticles) == "table" and map.Reticles[id] or nil
+  local temp = s.tempAnchors[id]
+  local attached = temp and temp.att ~= nil
+  if not attached and isUiGroup(groupHint) then return nil end
+  if not temp and not reticleAnim then return nil end
+  if not reticleAnim and isGameplayTableId(s, g, id) then return nil end
+  local anchor = {
+    n = (temp and temp.n) or "BlankObstacle",
+    g = (temp and temp.g) or resourceName(groupHint) or (reticleAnim and "FX_Terrain_Top" or nil),
+    att = temp and temp.att or nil,
+    oz = temp and temp.oz or nil,
+    mkr = temp and temp.mkr or nil,
+    time = gameTime(s, g),
+  }
+  s.fxAnchors[id] = anchor
+  return anchor
+end
+
+function recorders.SpawnObstacle(s, args, results, g)
+  if type(args) ~= "table" or not s.keys.inst then return end
+  if args.UseScreenLocation == true then return end
+  local id = results[1]
+  if not stockId(id) then return end
+  local grp = resourceName(args.Group or args.GroupName)
+  local attached = args.Attach == true and stockId(args.DestinationId)
+  if isAnchorName(args.Name) and (attached or not isUiGroup(grp)) then
+    s.tempAnchors = s.tempAnchors or {}
+    s.tempAnchors[id] = {
+      n = args.Name,
+      g = grp,
+      att = attached and args.DestinationId or nil,
+      oz = attached and finite(args.OffsetZ) and args.OffsetZ or nil,
+      mkr = attached and resourceName(args.AttachToMarkerName) or nil,
+      time = gameTime(s, g),
+    }
+  end
+end
+
 function recorders.SetAnimation(s, args, g)
   local clip = type(args) == "table" and args.Name
+  local grp = type(args) == "table" and resourceName(args.Group or args.GroupName) or nil
+  local sr = type(args) == "table" and finite(args.ScaleRadius) and args.ScaleRadius > 0 and args.ScaleRadius or nil
+  local sp = type(args) == "table" and finite(args.SpeedMultiplier) and args.SpeedMultiplier or nil
   for _, id in ipairs(targets(args)) do
-    push(s, { k = "anim", e = WorldView.key(s, id), clip = clip,
-      sp = finite(args.SpeedMultiplier) and args.SpeedMultiplier or nil })
+    local anchor = ensureFxAnchor(s, g, id, grp)
+    local key
+    if anchor then
+      local validClip = resourceName(clip)
+      if validClip then anchor.clip = validClip end
+      if sr then anchor.sr = sr end
+      if grp then anchor.g = grp end
+      if sp then anchor.sp = sp end
+      anchor.stopped = nil
+      anchor.time = gameTime(s, g)
+      key = WorldView.key(s, id, anchor.n)
+    else
+      key = WorldView.key(s, id)
+    end
+    push(s, { k = "anim", e = key, clip = clip, sp = sp, sr = sr, g = grp })
     local enemy = g and type(g.ActiveEnemies) == "table" and g.ActiveEnemies[id]
     -- The stock kill removes the unit from ActiveEnemies before its
     -- DeathAnimation plays: match the clip against the last snapshot's unit.
@@ -240,12 +458,103 @@ local function fx(s, op, args, extra)
   end
 end
 
-function recorders.CreateAnimation(s, args)
-  fx(s, "create", args, { name = args.Name, g = resourceName(args.Group) })
+function recorders.CreateAnimation(s, args, g)
+  if args.UseScreenLocation == true then return end
+  local grp = resourceName(args.Group or args.GroupName)
+  if isUiGroup(grp) then return end
+  for _, id in ipairs(targets(args)) do
+    local anchor = ensureFxAnchor(s, g, id, grp)
+    if anchor then
+      local validName = resourceName(args.Name)
+      if validName then
+        anchor.fxNames = anchor.fxNames or {}
+        anchor.fxNames[validName] = true
+      end
+      if grp and not anchor.g then anchor.g = grp end
+      anchor.stopped = nil
+      anchor.time = gameTime(s, g)
+      WorldView.key(s, id, anchor.n)
+    end
+  end
+  fx(s, "create", args, {
+    name = args.Name,
+    g = grp,
+    ox = finite(args.OffsetX) and args.OffsetX ~= 0 and args.OffsetX or nil,
+    oy = finite(args.OffsetY) and args.OffsetY ~= 0 and args.OffsetY or nil,
+    sc = finite(args.Scale) and args.Scale > 0 and args.Scale ~= 1 and args.Scale or nil,
+    sr = finite(args.ScaleRadius) and args.ScaleRadius > 0 and args.ScaleRadius or nil,
+    a = finite(args.Angle) and args.Angle or nil,
+  })
 end
 
-function recorders.StopAnimation(s, args)
-  fx(s, "stop", args, { name = args.Name })
+function recorders.StopAnimation(s, args, g)
+  local names = {}
+  if type(args.Name) == "string" then
+    names[1] = args.Name
+  elseif type(args.Names) == "table" then
+    for _, n in ipairs(args.Names) do
+      if type(n) == "string" then names[#names + 1] = n end
+    end
+  end
+  for _, name in ipairs(names) do
+    fx(s, "stop", args, { name = name })
+  end
+  if s.fxAnchors then
+    local map = type(g) == "table" and type(g.MapState) == "table" and g.MapState or nil
+    local reticles = map and type(map.Reticles) == "table" and map.Reticles or nil
+    for _, id in ipairs(targets(args)) do
+      local anchor = s.fxAnchors[id]
+      if anchor then
+        if #names == 0 then
+          anchor.clip, anchor.fxNames = nil, nil
+        else
+          for _, name in ipairs(names) do
+            if anchor.clip == name then anchor.clip = nil end
+            if anchor.fxNames then anchor.fxNames[name] = nil end
+          end
+        end
+        if not anchor.clip and (not anchor.fxNames or next(anchor.fxNames) == nil)
+          and not (reticles and reticles[id]) then
+          anchor.stopped = true
+        end
+      end
+    end
+  end
+end
+
+-- D097: forward CreateAnimationsBetween (tether/beam/line attack telegraphs).
+function recorders.CreateAnimationsBetween(s, args, g)
+  if type(args) ~= "table" or not s.keys.inst then return end
+  local grp = resourceName(args.Group or args.GroupName)
+  if isUiGroup(grp) then return end
+  local anim = resourceName(args.Animation)
+  if not anim then return end
+  local fromId, toId = args.Id, args.DestinationId
+  local e, x, y
+  if stockId(fromId) then
+    local entry = s.keys.ids[fromId]
+    if entry then e = entry.k else x, y = location(g, fromId) end
+  end
+  local e2, x2, y2
+  if stockId(toId) then
+    local entry = s.keys.ids[toId]
+    if entry then e2 = entry.k else x2, y2 = location(g, toId) end
+  end
+  if (not e and not x) or (not e2 and not x2) then return end
+  local uz = nil
+  if type(args.UseZLocation) == "boolean" then uz = args.UseZLocation end
+  push(s, {
+    k = "between",
+    name = anim,
+    e = e, e2 = e2,
+    x = x, y = y,
+    x2 = x2, y2 = y2,
+    g = grp,
+    st = args.Stretch == true or nil,
+    mst = args.MaintainStretch == true or nil,
+    uz = uz,
+    sa = args.SetAnimation == true or nil,
+  })
 end
 
 local function duration(args)
@@ -300,35 +609,80 @@ function recorders.PlaySpeech(s, args)
   end
 end
 
-local function projectile(s, g, pid, name, ownerId, angle)
+local function projectile(s, g, pid, name, ownerId, angle, createArgs)
   local list = s.projectiles
   if not s.keys.inst or not stockId(pid) or list.ids[pid] then return end
   list.serial = list.serial + 1
   local key = s.keys.inst .. ":p" .. list.serial
   list.ids[pid] = key
-  local x, y
-  if stockId(ownerId) then
-    x, y = location(g, ownerId)
-    if not finite(angle) then angle = call(g, "GetAngle", { Id = ownerId }) end
+  local ft = type(createArgs) == "table" and createArgs.FireFromTarget == true or nil
+  -- True launch angle: explicit args.Angle -> engine GetAngle(pid) -> angle to
+  -- destination (when not FireFromTarget) -> owner facing fallback.
+  if not finite(angle) then
+    local pa = call(g, "GetAngle", { Id = pid })
+    if finite(pa) then angle = pa end
+  end
+  if not finite(angle) and type(createArgs) == "table" and not ft
+    and stockId(createArgs.DestinationId) and stockId(ownerId) then
+    local ba = call(g, "GetAngleBetween", { Id = ownerId, DestinationId = createArgs.DestinationId })
+    if finite(ba) then angle = ba end
+  end
+  if not finite(angle) and stockId(ownerId) then
+    angle = call(g, "GetAngle", { Id = ownerId })
+  end
+  -- True spawn location (D097): engine GetLocation(pid) first, then exact
+  -- FireFromTarget/DestinationId/FireFromId/ownerId+BarrelLength fallback so
+  -- targeted AoEs (e.g. HecateMeteor) land at the target, never at boss feet.
+  local x, y = location(g, pid)
+  if not x then
+    if ft and stockId(createArgs.DestinationId) then
+      x, y = location(g, createArgs.DestinationId)
+    elseif type(createArgs) == "table" and stockId(createArgs.FireFromId) then
+      x, y = location(g, createArgs.FireFromId)
+    elseif stockId(ownerId) then
+      x, y = location(g, ownerId)
+      if x and type(createArgs) == "table" and finite(createArgs.BarrelLength) and createArgs.BarrelLength ~= 0 and finite(angle) then
+        local rad = math.rad(angle)
+        x = x + math.cos(rad) * createArgs.BarrelLength
+        y = y - math.sin(rad) * createArgs.BarrelLength
+      end
+    end
+    if x and type(createArgs) == "table" then
+      if finite(createArgs.OffsetX) then x = x + createArgs.OffsetX end
+      if finite(createArgs.OffsetY) then y = y + createArgs.OffsetY end
+    end
   end
   local speed = call(g, "GetProjectileDataValue", { Id = pid, Property = "Speed" })
-  local range = call(g, "GetProjectileDataValue", { Id = pid, Property = "Range" })
+  local range = type(createArgs) == "table" and finite(createArgs.Range) and createArgs.Range > 0 and createArgs.Range
+    or call(g, "GetProjectileDataValue", { Id = pid, Property = "Range" })
+  local sc = type(createArgs) == "table" and finite(createArgs.ScaleMultiplier) and createArgs.ScaleMultiplier > 0
+    and createArgs.ScaleMultiplier ~= 1 and createArgs.ScaleMultiplier or nil
+  local br = type(createArgs) == "table" and finite(createArgs.BlastRadiusModifier) and createArgs.BlastRadiusModifier > 0
+    and createArgs.BlastRadiusModifier ~= 1 and createArgs.BlastRadiusModifier or nil
+  local sm = type(createArgs) == "table" and finite(createArgs.SpeedMultiplier) and createArgs.SpeedMultiplier > 0
+    and createArgs.SpeedMultiplier ~= 1 and createArgs.SpeedMultiplier or nil
+  local tgt
+  if type(createArgs) == "table" and not ft and stockId(createArgs.DestinationId) then
+    local entry = s.keys.ids[createArgs.DestinationId]
+    if entry then tgt = entry.k end
+  end
   local ev = { k = "proj", p = key, n = name, o = stockId(ownerId) and WorldView.key(s, ownerId) or nil,
     x = x, y = y, a = finite(angle) and angle or nil,
-    spd = finite(speed) and speed or nil, rng = finite(range) and range or nil }
+    spd = finite(speed) and speed or nil, rng = finite(range) and range or nil,
+    sc = sc, br = br, sm = sm, ft = ft, tgt = tgt }
   push(s, ev)
   -- D041: the projectile is also an entity of the following snapshots until
   -- its death (OnProjectileDeath), its range or PROJ_MAX_AGE.
   if Messages.validResourceName(name) and finite(x) and finite(y) then
     list.live[pid] = { k = key, n = name, o = ev.o, x0 = x, y0 = y, a = ev.a or 0, spd = ev.spd, rng = ev.rng,
-      t0 = s.tick + 1, time = gameTime(s, g) }
+      sc = sc, br = br, sm = sm, ft = ft, tgt = tgt, t0 = s.tick + 1, time = gameTime(s, g) }
   end
 end
 
 -- AI projectiles come from Lua (AIFireProjectile -> CreateProjectileFromUnit).
 function recorders.CreateProjectileFromUnit(s, args, results, g)
   if type(args) ~= "table" then return end
-  projectile(s, g, results[1], args.Name, args.Id, args.Angle)
+  projectile(s, g, results[1], args.Name, args.Id, args.Angle, args)
 end
 
 function recorders.Damage(s, victim, before, triggerArgs)
@@ -370,10 +724,37 @@ local function hookFor(s, g, name)
       pcall(record, s, victim, before, triggerArgs)
       return table.unpack(results, 1, results.n)
     end
-  elseif name == "CreateProjectileFromUnit" then
+  elseif name == "CreateProjectileFromUnit" or name == "SpawnObstacle" then
     return function(nextFn, args, ...)
       local results = table.pack(nextFn(args, ...))
       pcall(record, s, args, results, g)
+      return table.unpack(results, 1, results.n)
+    end
+  elseif name == "Teleport" then
+    return function(nextFn, args, ...)
+      local before, ids, explicit
+      if type(args) == "table" and s.keys.inst then
+        explicit = args.H2TTeleport == true
+        if explicit then
+          local copy = {}
+          for k, v in pairs(args) do
+            if k ~= "H2TTeleport" then copy[k] = v end
+          end
+          args = copy
+        end
+        ids = teleportTargets(args)
+        if #ids > 0 then
+          before = {}
+          for _, id in ipairs(ids) do
+            local bx, by = location(g, id)
+            if bx and by then before[id] = { bx, by } end
+          end
+        end
+      end
+      local results = table.pack(nextFn(args, ...))
+      if ids and #ids > 0 then
+        pcall(recordTeleport, s, g, ids, before, explicit)
+      end
       return table.unpack(results, 1, results.n)
     end
   elseif name == "PlaySpeech" then
@@ -453,7 +834,10 @@ function WorldView.install(game, g)
   if s.module == WorldView then return s end
   s.registryOf = registry(s, game)
   local specs = {}
-  for _, name in ipairs(WorldView.WRAPPED) do specs[#specs + 1] = { name, hookFor(s, g, name) } end
+  for _, name in ipairs(WorldView.WRAPPED) do
+    local prio = name == "Teleport" and WorldView.TELEPORT_PRIORITY or nil
+    specs[#specs + 1] = { name, hookFor(s, g, name), prio }
+  end
   Hooks.sync(s.registryOf, g, "worldView", specs)
   s.module = WorldView
   registerTriggers(s, g)
@@ -468,7 +852,10 @@ end
 
 local function velocity(s, e, id, time)
   local last = s.last[id]
-  if last and time > last.time and e.x and e.y then
+  if s.teleported and s.teleported[id] then
+    -- D100: a Teleport is a direct coordinate jump, never movement velocity.
+    e.vx, e.vy = 0, 0
+  elseif last and time > last.time and e.x and e.y then
     local dt = time - last.time
     e.vx, e.vy = (e.x - last.x) / dt, (e.y - last.y) / dt
   end
@@ -480,6 +867,8 @@ local function actorEntity(s, actor, class, time)
   local e = { k = WorldView.key(s, actor.id, name), id = actor.id, c = class, n = name,
     x = actor.x, y = actor.y, a = actor.facing, hp = actor.hp, mhp = actor.maxHp, al = actor.alive }
   if class == "hero" and Messages.validTick(actor.playerId) and actor.playerId >= 1 then e.s = actor.playerId end
+  local tp = s.teleports and s.teleports[actor.id]
+  if tp and tp > 0 then e.tp = tp end
   local looks = s.looks[actor.id]
   if looks then e.vis, e.sc = looks.vis, looks.sc end
   velocity(s, e, actor.id, time)
@@ -510,9 +899,9 @@ function WorldView.act(s, id, e, time)
   return { w = act.w, ph = act.ph, t0 = act.t0 }
 end
 
--- Live projectiles as entities: launch point + speed along the angle (screen
--- angle, y grows downward), held at the range.
-local function projectileEntities(s, time, add)
+-- Live projectiles as entities: live engine position when readable, else launch
+-- point + speed along the angle (screen angle, y grows downward), held at range.
+local function projectileEntities(s, g, time, add)
   local ids = {}
   for pid in pairs(s.projectiles.live or {}) do ids[#ids + 1] = pid end
   table.sort(ids)
@@ -520,13 +909,102 @@ local function projectileEntities(s, time, add)
     local p = s.projectiles.live[pid]
     local age = math.max(0, time - p.time)
     local distance = age * (p.spd or 0)
-    if age > WorldView.PROJ_MAX_AGE or (p.rng and p.spd and p.spd > 0 and distance > p.rng + p.spd * 0.25) then
+    -- D097: prefer engine IdExists(pid) over distance/range heuristic so ARC
+    -- lasers (Speed=deg/s, Range=0), HOMING orbs, and returning rings stay live
+    -- in snap2 for their full engine lifetime instead of dropping at 0.25s.
+    -- Only treat IdExists==false as death if the engine previously confirmed
+    -- IdExists==true for this pid (preserves mocks that only track units).
+    local exists = type(g.IdExists) == "function" and call(g, "IdExists", { Id = pid })
+    if exists == true then p.seenAlive = true end
+    local alive = exists == true
+    local dead = p.seenAlive == true and exists == false
+    if dead or age > WorldView.PROJ_MAX_AGE or (not alive and p.rng and p.spd and p.spd > 0 and distance > p.rng + p.spd * 0.25) then
       s.projectiles.live[pid] = nil
     else
-      if p.rng then distance = math.min(distance, p.rng) end
-      local radians = math.rad(p.a)
-      add({ k = p.k, c = "proj", n = p.n, o = p.o, x = p.x0 + math.cos(radians) * distance,
-        y = p.y0 - math.sin(radians) * distance, a = p.a, spd = p.spd, rng = p.rng, t0 = p.t0 })
+      local lx, ly = location(g, pid)
+      if not lx then
+        if p.rng then distance = math.min(distance, p.rng) end
+        local radians = math.rad(p.a)
+        lx, ly = p.x0 + math.cos(radians) * distance, p.y0 - math.sin(radians) * distance
+      end
+      add({ k = p.k, c = "proj", n = p.n, o = p.o, x = lx, y = ly, a = p.a,
+        spd = p.spd, rng = p.rng, sc = p.sc, br = p.br, sm = p.sm, ft = p.ft, tgt = p.tgt, t0 = p.t0 })
+    end
+  end
+end
+
+-- D097: Lua-side ground reticles (MapState.Reticles) and temporary BlankObstacle
+-- / InvisibleTarget visual anchors carrying active SetAnimation / CreateAnimation.
+local function readFxAnchors(s, g, time, seen, add)
+  s.fxAnchors = s.fxAnchors or {}
+  s.tempAnchors = s.tempAnchors or {}
+  local map = type(g.MapState) == "table" and g.MapState or nil
+  local reticles = map and type(map.Reticles) == "table" and map.Reticles or nil
+  local exists = function(id) return call(g, "IdExists", { Id = id }) == true end
+  if reticles then
+    for id, anim in pairs(reticles) do
+      if stockId(id) and not seen[id] and exists(id) then
+        local anchor = s.fxAnchors[id]
+        if not anchor then
+          local temp = s.tempAnchors[id]
+          anchor = { n = (temp and temp.n) or "BlankObstacle", g = (temp and temp.g) or "FX_Terrain_Top", time = time }
+          s.fxAnchors[id] = anchor
+        end
+        if not anchor.clip then anchor.clip = resourceName(anim) end
+        anchor.stopped = nil
+        anchor.reticle = true
+      end
+    end
+  end
+  local ids = {}
+  for id in pairs(s.fxAnchors) do
+    if stockId(id) then ids[#ids + 1] = id end
+  end
+  table.sort(ids)
+  local emitted = 0
+  for _, id in ipairs(ids) do
+    local anchor = s.fxAnchors[id]
+    local inReticles = reticles ~= nil and reticles[id] ~= nil
+    local expired = (not inReticles) and (anchor.stopped == true or (time - (anchor.time or time)) > WorldView.FX_ANCHOR_MAX_AGE)
+    if seen[id] or expired or not exists(id) then
+      s.fxAnchors[id] = nil
+      s.tempAnchors[id] = nil
+    elseif emitted < WorldView.MAX_FX_ANCHORS then
+      local x, y = location(g, id)
+      if x and y then
+        local a = call(g, "GetAngle", { Id = id })
+        local looks = s.looks and s.looks[id]
+        local attKey
+        if stockId(anchor.att) and s.keys.ids[anchor.att] then
+          attKey = s.keys.ids[anchor.att].k
+        end
+        local e = {
+          k = WorldView.key(s, id, anchor.n or "BlankObstacle"),
+          id = id,
+          c = "fx",
+          n = anchor.n or "BlankObstacle",
+          x = x, y = y,
+          a = finite(a) and a or nil,
+          clip = anchor.clip,
+          sr = anchor.sr,
+          sp = anchor.sp,
+          g = anchor.g,
+          att = attKey,
+          oz = attKey and anchor.oz or nil,
+          mkr = attKey and anchor.mkr or nil,
+          vis = looks and looks.vis or nil,
+          sc = looks and looks.sc or nil,
+          tp = s.teleports and s.teleports[id] or nil,
+        }
+        add(e, id)
+        emitted = emitted + 1
+      end
+    end
+  end
+  -- Prune dead temporary anchors that never received an animation.
+  for id, temp in pairs(s.tempAnchors) do
+    if not s.fxAnchors[id] and ((time - (temp.time or time)) > WorldView.FX_ANCHOR_MAX_AGE or not exists(id)) then
+      s.tempAnchors[id] = nil
     end
   end
 end
@@ -553,7 +1031,8 @@ local function readObjects(s, g, add)
     if not exists(id) then return end
     local name = resourceName(value.Name) or resourceName(call(g, "GetName", { Id = id }))
     local x, y = location(g, id)
-    add({ k = WorldView.key(s, id, name), id = id, c = "obj", n = name, sub = sub, st = st, x = x, y = y }, id)
+    add({ k = WorldView.key(s, id, name), id = id, c = "obj", n = name, sub = sub, st = st, x = x, y = y,
+      tp = s.teleports and s.teleports[id] or nil }, id)
     return true
   end
   for _, id in ipairs(sortedIds(map.OfferedExitDoors)) do
@@ -712,6 +1191,11 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     if type(game.RunClearView) == "function" then view.clear = game:RunClearView(room.id, maxPlayers) end
     -- bossmp M4: the world time scale the seats' units run at (Chronos' time slow, sim speed).
     if type(game.SeatTimeScaleView) == "function" then view.tm = game:SeatTimeScaleView() end
+    -- D098: room entrance presentation metadata and active biome/info banner.
+    if type(game.RoomIntroView) == "function" then view.intro = game:RoomIntroView(room.id) end
+    if type(game.RoomBannerView) == "function" then view.bnr = game:RoomBannerView(room.id) end
+    -- D099: dynamic BGM state (track/section/paused/stems/secret).
+    if type(game.PresMirrorBgmView) == "function" then view.bgm = game:PresMirrorBgmView(room.id) end
     local seen = {}
     local function add(e, id)
       ents[#ents + 1] = e
@@ -760,16 +1244,20 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     end
     local brokenIds = sortedIds(s.broken)
     for _, id in ipairs(brokenIds) do ents[#ents + 1] = s.broken[id] end
-    projectileEntities(s, time, function(e) ents[#ents + 1] = e end)
+    readFxAnchors(s, g, time, seen, add)
+    projectileEntities(s, g, time, function(e) ents[#ents + 1] = e end)
     s.lastObjects = {}
     for _, e in ipairs(ents) do
       if e.c == "obj" and e.id then s.lastObjects[e.id] = { x = e.x, y = e.y } end
     end
     -- An id that left the snapshot gets a fresh key if it returns.
     for id in pairs(s.present) do
-      if not seen[id] and not s.broken[id] then s.keys.ids[id] = nil; s.acts[id] = nil; s.hits[id] = nil end
+      if not seen[id] and not s.broken[id] then
+        s.keys.ids[id] = nil; s.acts[id] = nil; s.hits[id] = nil
+        if s.teleports then s.teleports[id] = nil end
+      end
     end
-    s.present, s.last = seen, s.next
+    s.present, s.last, s.teleported = seen, s.next, {}
     readUi(s, room)
   elseif s.keys.inst then
     resetRoom(s, nil)
@@ -866,6 +1354,13 @@ function WorldView.speechLine(s)
     s and s.speechEvents or 0,
     s and s.speechSuppressed or 0,
     tostring(s and s.speechLastCue or "none"))
+end
+
+function WorldView.teleportLine(s)
+  return ("teleportSync count=%d lastId=%s lastTp=%s"):format(
+    s and s.teleportCount or 0,
+    tostring(s and s.lastTeleportId or "none"),
+    tostring(s and s.lastTeleportTp or "none"))
 end
 
 return WorldView

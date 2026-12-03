@@ -71,6 +71,7 @@ local function ids(args)
 end
 stock.ClearEffect = function(args) record("clear:" .. ids(args) .. ":" .. tostring(args.Name or (args.All and "All"))) end
 stock.ApplyEffect = function(args) record("apply:" .. tostring(args.DestinationId) .. ":" .. tostring(args.EffectName)) end
+stock.Destroy = function() end
 stock.Teleport = function(args)
   record(("tp:%s>%s@%d,%d"):format(tostring(args.Id), tostring(args.DestinationId), args.OffsetX or 0, args.OffsetY or 0))
 end
@@ -349,6 +350,26 @@ test("M3 R11 retail WaitForWithinDistance (encounter thread): seat 2 alone can t
   reset()
   worldTask(stock.WaitForWithinDistance, { Name = "Enc" }, { DestinationId = 920, Distance = 400 })
   eq(callsMatching("Notify"), "NotifyWithinDistanceAny:920>40000+1000002:EncWithinDistanceOf920", "the seats on the destination side")
+end)
+
+test("M3 NotifyOutsideDistanceAll keeps a non-nil Id (H_GhostWall 1-id DestinationIds swaps; group/multi skips widening)", function()
+  reset()
+  -- RoomLogic.lua:4705 CheckDistanceTriggerThread passes DestinationIds = { triggerSource.ObjectId }
+  worldTask(stock.NotifyOutsideDistanceAll, { Id = host.ObjectId, DestinationIds = { 712345 }, Distance = 660, Notify = "GhostWallOut" })
+  eq(callsMatching("Notify"), "NotifyOutsideDistanceAll:712345>40000+1000002:GhostWallOut", "1-id DestinationIds swaps into Id")
+  clearCalls()
+  -- Group name or multi-id DestinationIds cannot swap into a single Id: leave Id intact rather than stripping Id to nil
+  worldTask(stock.NotifyOutsideDistanceAll, { Id = host.ObjectId, DestinationNames = "OverlookOut", DestinationIds = { 901, 902 }, Distance = 300, Notify = "OverlookOut" })
+  eq(callsMatching("Notify"), "NotifyOutsideDistanceAll:40000>901+902:OverlookOut", "group/multi keeps valid Id")
+  clearCalls()
+  -- Destroying/killing a unit with an active widened NotifyOutsideDistanceAll cancels the notify first
+  local cancelled = {}
+  local prevCancel = stock.CancelNotify
+  stock.CancelNotify = function(a) cancelled[#cancelled + 1] = a and a.Name end
+  worldTask(stock.NotifyOutsideDistance, { Id = 910, DestinationId = host.ObjectId, Distance = 500, Notify = "OutsideFogDistance910" })
+  stock.Destroy({ Id = 910 })
+  stock.CancelNotify = prevCancel
+  eq(cancelled[1], "OutsideFogDistance910", "Destroy cancels pending widened NotifyOutsideDistanceAll before freeing Thing")
 end)
 
 test("D081-1 capture point inside the fake death entry: progress while any seat is in, the challenge thread in seat 2's AI task", function()

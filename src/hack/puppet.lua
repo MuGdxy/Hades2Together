@@ -24,15 +24,58 @@
 
 local SeatContext = import("hack/seat_context.lua")
 local Nameplates = import("hack/nameplates.lua")
+local Present = import("client/present.lua")
 
 local Puppet = {}
 
 Puppet.HERO_SCALE = 0.7 -- same as the nameplate replica of Melinoe_Mesh
 Puppet.TEAMS = { "EnemyTeam", "HeroTeam" }
+Puppet.TEMP_FX_TTL = 6
+
+-- D097: sanitized DataProperties for guest-side harmless visual native
+-- projectiles (CreateProjectileFromUnit). Every damage, collision, knockback,
+-- status-effect, defense-interaction, and on-death spawn field is disabled.
+Puppet.HARMLESS_PROJECTILE = {
+  Damage = 0,
+  ArmedExpirationDamage = 0,
+  CanHitWithoutDamage = false,
+  AffectsEnemies = false,
+  AffectsFriends = false,
+  AffectsSelf = false,
+  CheckUnitImpact = false,
+  CheckObstacleImpact = false,
+  CheckObstacleImpactOnDetonation = false,
+  CheckProjectileImpact = false,
+  ImpactVelocity = 0,
+  InvulnerableImpactOwnerVelocity = 0,
+  SelfImpactVelocityMultiplier = 0,
+  CanBeReflected = false,
+  CanBeProjectileDefenseDestroyed = false,
+  CanBeProjectileDefenseDestroyedByLayer = "null",
+  ProjectileDefenseRadius = 0,
+  UseDetonationForProjectileDefense = false,
+  DeflectProjectiles = false,
+  DetonatesProjectilesOnLayer = false,
+  SpawnCount = 0,
+  FizzleOldSpawnsOnDetonate = false,
+  ClearEffects = true,
+  ClearOnAttackEffects = true,
+  NumJumps = 0,
+}
+
+function Puppet.harmlessProjectileData(attachToOwner)
+  local copy = {}
+  for k, v in pairs(Puppet.HARMLESS_PROJECTILE) do copy[k] = v end
+  copy.DieWithOwner = attachToOwner == true
+  return copy
+end
 
 function Puppet.new()
   return { byKey = {}, byId = {}, loaded = {}, inst = nil, mapLoad = nil, mapState = nil,
-    spawned = 0, destroyed = 0, rebuilds = 0, failures = {}, refused = {} }
+    spawned = 0, destroyed = 0, rebuilds = 0, failures = {}, refused = {},
+    endedProj = {}, tempFxAnchors = {},
+    nativeProjSpawned = 0, nativeProjExpired = 0, nativeProjFallback = 0,
+    reticlesSpawned = 0, worldFxPlayed = 0, betweenPlayed = 0 }
 end
 
 local function refused(state, why)
@@ -123,8 +166,36 @@ end
 
 -- H2TView marks a view spawn for the guest gate's spawn watch (Gate.SPAWN_WATCH
 -- strips it before the engine sees the arguments).
-local function spawnObstacle(g, name, x, y)
-  return g.SpawnObstacle({ Name = name, Group = "Standing", LocationX = x, LocationY = y, H2TView = true })
+local function spawnObstacle(g, name, x, y, group)
+  return g.SpawnObstacle({ Name = name, Group = group or "Standing", LocationX = x, LocationY = y, H2TView = true })
+end
+
+local function spawnTempFxAnchor(state, g, x, y, group, time)
+  local id = spawnObstacle(g, "BlankObstacle", x, y, group or "Standing")
+  if not present(g, id) then return nil end
+  Puppet.isolate(state, g, id, false)
+  state.tempFxAnchors = state.tempFxAnchors or {}
+  local rec = { id = id, born = type(time) == "number" and time or 0 }
+  state.tempFxAnchors[#state.tempFxAnchors + 1] = rec
+  state.byId[id] = rec
+  return id
+end
+
+function Puppet.sweepTempAnchors(state, g, time)
+  if type(time) == "number" then state.lastUpdateTime = time end
+  local list = state.tempFxAnchors
+  if not list or #list == 0 then return end
+  local keep = {}
+  for _, rec in ipairs(list) do
+    local expired = type(time) == "number" and (time - rec.born) > Puppet.TEMP_FX_TTL
+    if expired or not present(g, rec.id) then
+      if present(g, rec.id) and type(g.Destroy) == "function" then pcall(g.Destroy, { Id = rec.id }) end
+      state.byId[rec.id] = nil
+    else
+      keep[#keep + 1] = rec
+    end
+  end
+  state.tempFxAnchors = keep
 end
 
 -- Only an existing local id whose name reads back equal to the authority's.
@@ -140,11 +211,13 @@ end
 function Puppet.drawable(ent)
   if ent.c == "obj" and ent.id then return true end
   local placed = type(ent.x) == "number" and type(ent.y) == "number"
-  if ent.c == "hero" then return placed end
+  if ent.c == "hero" or ent.c == "fx" then return placed end
   return placed and type(ent.n) == "string"
 end
 
-local function create(state, g, ent, anchor)
+local spawnProjectile
+
+local function create(state, g, ent, anchor, time)
   local p = { k = ent.k, c = ent.c, n = ent.n, sub = ent.sub, authorityId = ent.id, animCalls = 0, clips = {} }
   if ent.c == "obj" and nativeObject(state, g, ent) then
     -- A map object: never created or destroyed by the view.
@@ -163,14 +236,17 @@ local function create(state, g, ent, anchor)
     return nil
   end
   if ent.c == "proj" then
-    local id = spawnObstacle(g, "BlankObstacle", ent.x, ent.y)
+    return spawnProjectile(state, g, ent.k, ent, true, time)
+  end
+  if ent.c == "fx" then
+    local grp = type(ent.g) == "string" and ent.g or "FX_Terrain_Top"
+    local id = spawnObstacle(g, "BlankObstacle", ent.x, ent.y, grp)
     if not present(g, id) then return nil end
-    p.id, p.fromSnap, p.o, p.t0 = id, true, ent.o, ent.t0
+    p.id, p.group = id, grp
     state.byId[id] = p
     state.spawned = state.spawned + 1
+    state.reticlesSpawned = (state.reticlesSpawned or 0) + 1
     p.isolation = Puppet.isolate(state, g, id, false)
-    p.graphic = Puppet.projectileGraphic(state, g, ent.n)
-    Puppet.anim(state, g, p, p.graphic)
     return p
   end
   local x, y = ent.x or 0, ent.y or 0
@@ -262,9 +338,32 @@ function Puppet.ownMarker(state, g, heroId, text)
   return state.own
 end
 
-local function destroy(state, g, p)
+local function destroy(state, g, p, silent)
   dropLabel(g, p.label)
   p.label = nil
+  if p.nativeProj then
+    local sameFrame = type(p.bornTime) == "number" and state.lastUpdateTime == p.bornTime
+    local instantDetonate = not silent and sameFrame and p.projMeta and (p.projMeta.type == "INSTANT" or p.projMeta.fuse == 0)
+    if type(p.pid) == "number" and p.pid > 0 and type(g.ExpireProjectiles) == "function" then
+      if not instantDetonate then
+        local args = { ProjectileId = p.pid, BlockSpawns = true }
+        if silent then args.Silent = true end
+        pcall(g.ExpireProjectiles, args)
+      end
+      state.nativeProjExpired = (state.nativeProjExpired or 0) + 1
+    end
+    if p.anchorId then
+      if present(g, p.anchorId) and type(g.Destroy) == "function" then pcall(g.Destroy, { Id = p.anchorId }) end
+      state.byId[p.anchorId] = nil
+    end
+    if not instantDetonate and state.gate and state.gate.viewProjectiles and p.pid then
+      state.gate.viewProjectiles[p.pid] = nil
+    end
+    state.destroyed = state.destroyed + 1
+    if p.id then state.byId[p.id] = nil end
+    state.byKey[p.k] = nil
+    return
+  end
   if not p.native and present(g, p.id) then
     g.Destroy({ Id = p.id })
     state.destroyed = state.destroyed + 1
@@ -274,8 +373,12 @@ local function destroy(state, g, p)
 end
 
 function Puppet.clear(state, g)
-  for _, p in pairs(state.byKey) do destroy(state, g, p) end
-  state.byKey, state.byId = {}, {}
+  for _, p in pairs(state.byKey) do destroy(state, g, p, true) end
+  for _, rec in ipairs(state.tempFxAnchors or {}) do
+    if present(g, rec.id) and type(g.Destroy) == "function" then pcall(g.Destroy, { Id = rec.id }) end
+    state.byId[rec.id] = nil
+  end
+  state.byKey, state.byId, state.tempFxAnchors, state.endedProj = {}, {}, {}, {}
 end
 
 -- Starts a new generation when the authority room instance or the local map
@@ -285,6 +388,8 @@ function Puppet.room(state, g, inst)
   if state.mapLoad ~= load or state.mapState ~= g.SessionMapState then
     -- The scene unload destroyed the Things; their ids may belong to new ones.
     state.byKey, state.byId, state.loaded, state.own = {}, {}, {}, nil
+    state.tempFxAnchors, state.endedProj = {}, {}
+    if state.gate then state.gate.viewProjectiles = {} end
     state.mapLoad, state.mapState, state.inst = load, g.SessionMapState, inst
     return true
   end
@@ -301,14 +406,25 @@ function Puppet.room(state, g, inst)
 end
 
 -- Returns the puppet of an entity, creating it when missing or lost.
-function Puppet.ensure(state, g, ent, anchor)
+function Puppet.ensure(state, g, ent, anchor, time)
+  if ent.c == "proj" and state.endedProj and state.endedProj[ent.k] then return nil end
   local p = state.byKey[ent.k]
+  if p and p.nativeProj then
+    if p.c ~= ent.c or p.n ~= ent.n then
+      destroy(state, g, p)
+      p = nil
+    else
+      p.fromSnap = true
+      p.seen = true
+      return p
+    end
+  end
   if p and (p.c ~= ent.c or p.n ~= ent.n or not present(g, p.id)) then
     destroy(state, g, p)
     p = nil
   end
   if not p then
-    p = create(state, g, ent, anchor)
+    p = create(state, g, ent, anchor, time)
     if not p then return nil end
     state.byKey[ent.k] = p
   end
@@ -346,7 +462,10 @@ local function drifted(g, p, x, y, angle)
 end
 
 function Puppet.place(state, g, p, x, y, angle)
-  if p.native then return end
+  if p.native or p.nativeProj then return end
+  -- D099: attached fx anchors (e.g. NPC ChatBubbleId) follow their host via
+  -- native engine Attach once bound; skip overriding their position with Teleport.
+  if p.c == "fx" and p.attachedTo and present(g, p.attachedTo) then return end
   local moved, turned = drifted(g, p, x, y, angle)
   if moved then p.x = nil; state.corrections = (state.corrections or 0) + 1 end
   if turned then p.a = nil end
@@ -397,8 +516,8 @@ function Puppet.verifiedClip(state, g, p, clip)
 end
 
 -- Animations restart on SetAnimation, so only a clip change calls it.
-function Puppet.anim(state, g, p, clip, speed)
-  if p.clip == clip or type(clip) ~= "string" then return false end
+function Puppet.anim(state, g, p, clip, speed, scaleRadius)
+  if (p.clip == clip and p.sr == scaleRadius) or type(clip) ~= "string" then return false end
   local verified = Puppet.verifiedClip(state, g, p, clip)
   if not verified and p.native then
     refused(state, "nativeClip")
@@ -411,11 +530,69 @@ function Puppet.anim(state, g, p, clip, speed)
   end
   local args = { DestinationId = p.id, Name = clip }
   if speed and speed ~= 1 then args.SpeedMultiplier = speed end
+  if type(scaleRadius) == "number" and scaleRadius > 0 then args.ScaleRadius = scaleRadius end
   g.SetAnimation(args)
-  p.clip, p.animCalls = clip, p.animCalls + 1
+  p.clip, p.sr, p.animCalls = clip, scaleRadius, p.animCalls + 1
   p.clips[#p.clips + 1] = clip
   if #p.clips > 8 then table.remove(p.clips, 1) end
   return true
+end
+
+-- D097/D099: drives a visual anchor puppet (MapState.Reticles / temporary
+-- warning BlankObstacle / attached NPC ChatBubbleId) from snap2 state.
+function Puppet.fxState(state, g, p, ent)
+  if type(ent.att) == "string" and type(g.Attach) == "function" then
+    local hostId
+    if state.ownKey ~= nil and ent.att == state.ownKey and present(g, state.ownHero) then
+      hostId = state.ownHero
+    else
+      local hp = state.byKey[ent.att]
+      if hp and present(g, hp.id) then hostId = hp.id end
+    end
+    if hostId and (p.attachedTo ~= hostId or p.attachedMkr ~= ent.mkr or p.attachedOz ~= ent.oz) then
+      local ok = pcall(g.Attach, {
+        Id = p.id,
+        DestinationId = hostId,
+        OffsetZ = ent.oz,
+        AttachToMarkerName = ent.mkr,
+      })
+      if ok then
+        p.attachedTo, p.attachedMkr, p.attachedOz = hostId, ent.mkr, ent.oz
+      end
+    end
+  end
+  if type(ent.clip) == "string" and (p.clip ~= ent.clip or p.sr ~= ent.sr or p.sp ~= ent.sp) then
+    local args = { DestinationId = p.id, Name = ent.clip }
+    if type(ent.sr) == "number" and ent.sr > 0 then args.ScaleRadius = ent.sr end
+    if type(ent.sp) == "number" and ent.sp ~= 1 then args.SpeedMultiplier = ent.sp end
+    if type(g.SetAnimation) == "function" then
+      pcall(g.SetAnimation, args)
+      p.clip, p.sr, p.sp, p.animCalls = ent.clip, ent.sr, ent.sp, p.animCalls + 1
+      p.clips[#p.clips + 1] = ent.clip
+      if #p.clips > 8 then table.remove(p.clips, 1) end
+    end
+  end
+  if type(ent.sc) == "number" and p.sc ~= ent.sc and type(g.SetScale) == "function" then
+    pcall(g.SetScale, { Id = p.id, Fraction = ent.sc, Duration = 0 })
+    p.sc = ent.sc
+  end
+  if type(ent.vis) == "number" and p.vis ~= ent.vis and type(g.SetAlpha) == "function" then
+    pcall(g.SetAlpha, { Id = p.id, Fraction = ent.vis, Duration = 0 })
+    p.vis = ent.vis
+  end
+end
+
+local function createAnimArgs(targetId, ev)
+  return {
+    Name = ev.name,
+    DestinationId = targetId,
+    Group = ev.g,
+    OffsetX = ev.ox,
+    OffsetY = ev.oy,
+    Scale = ev.sc,
+    ScaleRadius = ev.sr,
+    Angle = ev.a,
+  }
 end
 
 -- fx events (docs/view-protocol.md): op create/stop/alpha/scale/color.
@@ -427,7 +604,7 @@ function Puppet.effect(state, g, p, ev)
     local field = Puppet.verifiedClip(state, g, p, ev.name) and "fxVerified" or "fxUnverified"
     state[field] = (state[field] or 0) + 1
   end
-  if op == "create" then fn, args = g.CreateAnimation, { Name = ev.name, DestinationId = p.id, Group = ev.g }
+  if op == "create" then fn, args = g.CreateAnimation, createAnimArgs(p.id, ev)
   elseif op == "stop" then fn, args = g.StopAnimation, { Name = ev.name, DestinationId = p.id }
   elseif op == "alpha" then fn, args = g.SetAlpha, { Id = p.id, Fraction = ev.val, Duration = ev.dur }
   elseif op == "scale" then
@@ -438,6 +615,68 @@ function Puppet.effect(state, g, p, ev)
   if type(fn) == "function" then
     local ok = pcall(fn, args)
     state.effects = (state.effects or 0) + (ok and 1 or 0)
+  end
+end
+
+-- D097: plays CreateAnimation / StopAnimation on the local hero (e.g. boss
+-- PreAttackFxAtTarget warning marker aimed at this seat).
+function Puppet.effectOnId(state, g, targetId, ev)
+  if not present(g, targetId) then return end
+  local op = ev.op or "create"
+  local fn, args
+  if op == "create" then fn, args = g.CreateAnimation, createAnimArgs(targetId, ev)
+  elseif op == "stop" then fn, args = g.StopAnimation, { Name = ev.name, DestinationId = targetId }
+  else return end
+  if type(fn) == "function" then
+    local ok = pcall(fn, args)
+    state.effects = (state.effects or 0) + (ok and 1 or 0)
+  end
+end
+
+-- D097: plays a world-coordinate fx(x, y) (ev.e == nil) using a temporary
+-- isolated H2TView BlankObstacle anchor that auto-sweeps after TEMP_FX_TTL.
+function Puppet.effectAt(state, g, ev, time)
+  if (ev.op or "create") ~= "create" or type(ev.x) ~= "number" or type(ev.y) ~= "number" then return end
+  if type(g.CreateAnimation) ~= "function" then return end
+  local anchorId = spawnTempFxAnchor(state, g, ev.x, ev.y, ev.g or "Standing", time)
+  if not anchorId then return end
+  local ok = pcall(g.CreateAnimation, createAnimArgs(anchorId, ev))
+  if ok then
+    state.effects = (state.effects or 0) + 1
+    state.worldFxPlayed = (state.worldFxPlayed or 0) + 1
+  end
+end
+
+-- D097: natively forwards CreateAnimationsBetween between puppets, the own
+-- local hero, or temporary world-coordinate anchors.
+function Puppet.between(state, g, ev, ownKey, time)
+  if type(g.CreateAnimationsBetween) ~= "function" then return end
+  local function resolveEndpoint(key, x, y)
+    if key ~= nil then
+      if ownKey ~= nil and key == ownKey and present(g, state.ownHero) then return state.ownHero end
+      local p = state.byKey[key]
+      if p and present(g, p.id) then return p.id end
+    end
+    if type(x) == "number" and type(y) == "number" then
+      return spawnTempFxAnchor(state, g, x, y, ev.g or "Standing", time)
+    end
+  end
+  local fromId = resolveEndpoint(ev.e, ev.x, ev.y)
+  local toId = resolveEndpoint(ev.e2, ev.x2, ev.y2)
+  if not present(g, fromId) or not present(g, toId) then return end
+  local ok = pcall(g.CreateAnimationsBetween, {
+    Animation = ev.name,
+    Id = fromId,
+    DestinationId = toId,
+    Group = ev.g,
+    Stretch = ev.st,
+    MaintainStretch = ev.mst,
+    UseZLocation = ev.uz,
+    SetAnimation = ev.sa,
+  })
+  if ok then
+    state.betweenPlayed = (state.betweenPlayed or 0) + 1
+    state.effects = (state.effects or 0) + 1
   end
 end
 
@@ -534,38 +773,157 @@ function Puppet.objectState(state, g, p, st)
   end
 end
 
-function Puppet.projectile(state, g, ev, time)
-  local old = state.byKey[ev.p]
-  if old then destroy(state, g, old) end
-  local id = spawnObstacle(g, "BlankObstacle", ev.x, ev.y)
+local function projectileMeta(state, g, name)
+  local meta = state.present and Present.projectile(state.present, name) or nil
+  if meta then return meta end
+  if type(g.GetBaseDataValue) == "function" then
+    local ok, attach = pcall(g.GetBaseDataValue, { Type = "Projectile", Name = name, Property = "AttachToOwner" })
+    if ok and attach == true then return { attachToOwner = true } end
+  end
+  return nil
+end
+
+local function spawnFallbackProjectile(state, g, key, info, fromSnap, time, meta)
+  state.nativeProjFallback = (state.nativeProjFallback or 0) + 1
+  local grp = meta and meta.group or "Standing"
+  local id = spawnObstacle(g, "BlankObstacle", info.x or 0, info.y or 0, grp)
   if not present(g, id) then return nil end
-  local p = { k = ev.p, c = "proj", n = ev.n, id = id, animCalls = 0, clips = {},
-    x0 = ev.x, y0 = ev.y, a0 = ev.a or 0, spd = ev.spd or 0, rng = ev.rng, t0 = time }
-  state.byKey[ev.p], state.byId[id] = p, p
+  local p = { k = key, c = "proj", n = info.n, id = id, fromSnap = fromSnap and true or nil, o = info.o,
+    animCalls = 0, clips = {}, x0 = info.x or 0, y0 = info.y or 0, a0 = info.a or 0,
+    spd = info.spd or 0, rng = info.rng, t0 = fromSnap and info.t0 or (time or 0) }
+  state.byKey[key], state.byId[id] = p, p
   state.spawned = state.spawned + 1
   p.isolation = Puppet.isolate(state, g, id, false)
-  p.graphic = Puppet.projectileGraphic(state, g, ev.n)
+  local scale = meta and meta.scale or nil
+  if scale and type(info.sc) == "number" and info.sc > 0 then scale = scale * info.sc
+  elseif not scale and type(info.sc) == "number" and info.sc > 0 then scale = info.sc end
+  if scale and scale ~= 1 and type(g.SetScale) == "function" then
+    pcall(g.SetScale, { Id = id, Fraction = scale, Duration = 0 })
+  end
+  p.graphic = Puppet.projectileGraphic(state, g, info.n, meta)
   Puppet.anim(state, g, p, p.graphic)
-  Puppet.place(state, g, p, ev.x, ev.y, ev.a)
+  Puppet.place(state, g, p, info.x, info.y, info.a)
   return p
 end
 
--- The projectile's own animation: its data names it (Graphic); without a
--- readable value the projectile name itself is tried as an animation.
-function Puppet.projectileGraphic(state, g, name)
+-- D097: spawns a remote projectile as a harmless native engine projectile via
+-- CreateProjectileFromUnit so Thing.Graphic, GroupName, Scale, ARC/HOMING,
+-- DetonateFx/DissipateFx and sounds render 1:1 with zero gameplay side effects.
+-- Falls back cleanly to SJSON Thing.Graphic/Scale/GroupName BlankObstacle when
+-- CreateProjectileFromUnit is unavailable or fails.
+spawnProjectile = function(state, g, key, info, fromSnap, time)
+  local meta = projectileMeta(state, g, info.n)
+  if type(g.CreateProjectileFromUnit) ~= "function" or type(info.n) ~= "string" then
+    return spawnFallbackProjectile(state, g, key, info, fromSnap, time, meta)
+  end
+  local attachToOwner = meta and meta.attachToOwner == true
+  local ownerPuppet = info.o and state.byKey[info.o] or nil
+  local ownerId = ownerPuppet and present(g, ownerPuppet.id) and ownerPuppet.id or nil
+  local ownerUnitId = (ownerPuppet and ownerPuppet.c == "unit" and ownerId) or nil
+  local fallbackUnitId = ownerUnitId or (present(g, state.ownHero) and state.ownHero) or nil
+  local targetId
+  if info.tgt then
+    if state.ownKey ~= nil and info.tgt == state.ownKey and present(g, state.ownHero) then
+      targetId = state.ownHero
+    else
+      local tp = state.byKey[info.tgt]
+      if tp and present(g, tp.id) then targetId = tp.id end
+    end
+  end
+  local anchorId
+  local callArgs = {
+    Name = info.n,
+    Angle = info.a,
+    Range = info.rng,
+    ScaleMultiplier = info.sc,
+    BlastRadiusModifier = info.br,
+    SpeedMultiplier = info.sm,
+    DataProperties = Puppet.harmlessProjectileData(attachToOwner),
+  }
+  if attachToOwner then
+    -- AttachToOwner requires a real engine Unit (e.g. a boss SpawnUnit puppet);
+    -- if the owner is not a live unit (e.g. peer hero BlankObstacle), fall back
+    -- rather than attaching to the local hero or passing an obstacle as Id.
+    if ownerUnitId then
+      callArgs.Id = ownerUnitId
+    else
+      return spawnFallbackProjectile(state, g, key, info, fromSnap, time, meta)
+    end
+  elseif meta and meta.type == "HOMING" and not info.ft and ownerUnitId and targetId then
+    callArgs.Id = ownerUnitId
+    callArgs.DestinationId = targetId
+  else
+    anchorId = spawnObstacle(g, "BlankObstacle", info.x or 0, info.y or 0, "Scripting")
+    if not present(g, anchorId) then
+      return spawnFallbackProjectile(state, g, key, info, fromSnap, time, meta)
+    end
+    Puppet.isolate(state, g, anchorId, false)
+    callArgs.Id = fallbackUnitId or ownerId or anchorId
+    callArgs.DestinationId = anchorId
+    callArgs.FireFromTarget = true
+  end
+  local gate = state.gate
+  if gate then
+    gate.viewProjectiles = gate.viewProjectiles or {}
+    gate.spawningViewProjectile = true
+  end
+  local ok, pid = pcall(g.CreateProjectileFromUnit, callArgs)
+  if gate then
+    gate.spawningViewProjectile = false
+    if ok and type(pid) == "number" and pid > 0 then
+      gate.viewProjectiles[pid] = true
+    end
+  end
+  if type(time) == "number" then state.lastUpdateTime = time end
+  if ok and type(pid) == "number" and pid > 0 then
+    local p = { k = key, c = "proj", n = info.n, id = pid, pid = pid, nativeProj = true,
+      anchorId = anchorId, fromSnap = fromSnap and true or nil, o = info.o, t0 = fromSnap and info.t0 or (time or 0),
+      bornTime = type(time) == "number" and time or nil,
+      x = info.x, y = info.y, a = info.a, projMeta = meta, animCalls = 0, clips = {} }
+    state.byKey[key], state.byId[pid] = p, p
+    if anchorId then state.byId[anchorId] = p end
+    state.spawned = state.spawned + 1
+    state.nativeProjSpawned = (state.nativeProjSpawned or 0) + 1
+    return p
+  end
+  if anchorId and present(g, anchorId) and type(g.Destroy) == "function" then
+    pcall(g.Destroy, { Id = anchorId })
+  end
+  if not ok then
+    state.failures["nativeProj:" .. tostring(info.n)] = tostring(pid):gsub("%c", " "):sub(1, 160)
+  end
+  return spawnFallbackProjectile(state, g, key, info, fromSnap, time, meta)
+end
+
+function Puppet.projectile(state, g, ev, time)
+  if state.endedProj and state.endedProj[ev.p] then return nil end
+  local old = state.byKey[ev.p]
+  if old then
+    if old.nativeProj then return old end
+    destroy(state, g, old)
+  end
+  return spawnProjectile(state, g, ev.p, ev, false, time)
+end
+
+-- Fallback projectile graphic: prefers SJSON Thing.Graphic (never mis-queries
+-- GetProjectileDataValue("Graphic") when SJSON metadata is available).
+function Puppet.projectileGraphic(state, g, name, meta)
   state.graphics = state.graphics or {}
+  state.graphicSource = state.graphicSource or {}
   local known = state.graphics[name]
   if known then return known end
-  local graphic
-  if type(g.GetProjectileDataValue) == "function" then
+  meta = meta or (state.present and Present.projectile(state.present, name))
+  local graphic, source
+  if meta and type(meta.graphic) == "string" then
+    graphic, source = meta.graphic, "sjson"
+  elseif not meta and type(g.GetProjectileDataValue) == "function" then
     local ok, value = pcall(g.GetProjectileDataValue, { Name = name, Property = "Graphic" })
-    if ok and type(value) == "string" and value ~= "" and value ~= "null" then graphic = value end
+    if ok and type(value) == "string" and value ~= "" and value ~= "null" then
+      graphic, source = value, "data"
+    end
   end
   state.graphics[name] = graphic or name
-  state.graphicSource = state.graphicSource or {}
-  state.graphicSource[name] = graphic and "data" or "name"
-  -- The fallback (the projectile name as a clip) is unverified; it only plays
-  -- on the view's own BlankObstacle.
+  state.graphicSource[name] = source or "name"
   if not graphic then state.graphicsUnverified = (state.graphicsUnverified or 0) + 1 end
   return state.graphics[name]
 end
@@ -580,7 +938,7 @@ end
 
 function Puppet.moveProjectiles(state, g, time)
   for _, p in pairs(state.byKey) do
-    if p.c == "proj" and not p.fromSnap then
+    if p.c == "proj" and not p.fromSnap and not p.nativeProj then
       local x, y = Puppet.projectilePosition(p, time)
       Puppet.place(state, g, p, x, y)
     end
@@ -588,6 +946,8 @@ function Puppet.moveProjectiles(state, g, time)
 end
 
 function Puppet.endProjectile(state, g, key)
+  state.endedProj = state.endedProj or {}
+  state.endedProj[key] = true
   local p = state.byKey[key]
   if p then destroy(state, g, p) end
 end
@@ -654,6 +1014,16 @@ function Puppet.lines(state, g, lines)
     #keys, state.spawned, state.destroyed, state.rebuilds, tostring(state.inst), state.corrections or 0,
     #refusals > 0 and table.concat(refusals, ",") or "none", state.clipsUnverified or 0, state.clipsVerified or 0,
     state.fxVerified or 0, state.fxUnverified or 0, state.graphicsUnverified or 0, state.labelsDropped or 0)
+  local projActive, reticleActive = 0, 0
+  for _, p in pairs(state.byKey) do
+    if p.c == "proj" and p.nativeProj then projActive = projActive + 1
+    elseif p.c == "fx" then reticleActive = reticleActive + 1 end
+  end
+  lines[#lines + 1] = ("nativeFx nativeProjSpawned=%d nativeProjExpired=%d nativeProjFallback=%d projActive=%d projSkippedTriggers=%d reticles=%d reticleActive=%d worldFx=%d between=%d tempAnchors=%d"):format(
+    state.nativeProjSpawned or 0, state.nativeProjExpired or 0, state.nativeProjFallback or 0,
+    projActive, state.gate and state.gate.viewProjTriggersSkipped or 0,
+    state.reticlesSpawned or 0, reticleActive, state.worldFxPlayed or 0,
+    state.betweenPlayed or 0, state.tempFxAnchors and #state.tempFxAnchors or 0)
   for _, k in ipairs(keys) do
     local p = state.byKey[k]
     local r = Puppet.readback(g, p)
@@ -671,7 +1041,8 @@ function Puppet.lines(state, g, lines)
       num(r.angle, "%.1f"), tostring(r.exists), tostring(r.graphic), num(r.scale, "%.3f"),
       tostring(p.clip), p.animCalls, tostring(p.st), tostring(p.graphic and (p.graphic .. "/" .. state.graphicSource[p.n])), #isolation > 0 and table.concat(isolation, ",") or "none",
       act, tostring(rec.clip or "none"), tostring(p.source or "none"), tostring(rec.cause or "none"),
-      tostring(rec.field or "none"):gsub("[%s=]", "_"), p.c == "proj" and (p.fromSnap and "state" or "event-fallback") or "none")
+      tostring(rec.field or "none"):gsub("[%s=]", "_"),
+      p.c == "proj" and (p.nativeProj and "native" or (p.fromSnap and "state" or "event-fallback")) or "none")
       .. (p.c == "hero" and (" " .. Puppet.labelFields(g, p.label, p.id)) or "")
       .. (p.native and (" " .. Puppet.bodyFields(g, p)) or "")
   end

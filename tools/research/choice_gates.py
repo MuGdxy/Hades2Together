@@ -41,7 +41,10 @@ def scripts_of(folder: Path):
 
 
 def depth_of(line):
-    return len(line) - len(line.lstrip("	"))
+    # Stock scripts occasionally have leading spaces before tabs (e.g. NPCData_Hecate.lua:3447);
+    # ignore those spaces so enclosing() does not reset depth to 0 mid-table.
+    stripped = line.lstrip(" ")
+    return len(stripped) - len(stripped.lstrip("\t"))
 
 
 def enclosing(lines, index):
@@ -180,6 +183,114 @@ def gift_chain(name, blocks, seen=None):
     return sorted(set(chain))
 
 
+def priority_lists(scripts: Path):
+    """Every InteractTextLinePriorities list in NarrativeData.lua (ordered strings)."""
+    text = (scripts / "NarrativeData.lua").read_text(encoding="utf-8", errors="replace")
+    out = []
+    for block in re.finditer(r"InteractTextLinePriorities\s*=\s*\{(.*?)\n\t\t\}", text, re.S):
+        out.append(re.findall(r'"([A-Za-z0-9_]+)"', block.group(1)))
+    return out
+
+
+def named_blocks(path: Path, target_names):
+    """Body text of top/second-level named entries in a Lua data file whose name is in target_names."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    out = {}
+    for i, line in enumerate(lines):
+        m = NAMED.match(line)
+        if not m or m.group(2) not in target_names:
+            continue
+        name = m.group(2)
+        depth = len(m.group(1))
+        first = i + 2 if i + 1 < len(lines) and lines[i + 1].strip() == "{" else i + 1
+        end = len(lines)
+        for j in range(first, len(lines)):
+            other = lines[j]
+            if other.strip() and depth_of(other) <= depth and not other.strip().startswith("--"):
+                end = j
+                break
+        out[name] = "\n".join(lines[i:end])
+    return out
+
+
+def m0_derived_dialogues(scripts: Path, files, names, m0_text, sets):
+    """Additional *TextLineSets names reached from M0 through stock definitions or M0 shorthand:
+    - Name/_B shorthand in M0 (e.g. ChaosAboutChronosNightmare01/_B);
+    - PrefixStart...End ranges in M0 expanded along NarrativeData InteractTextLinePriorities
+      (e.g. ZagreusPastMeeting02...04_3 -> 02_2, 03, 04);
+    - TextLinesRecord entries read by M0-named NamedRequirements or WorldUpgrades
+      (e.g. HecateMissing -> HecateBossKidnapped01, WorldUpgradeTaverna -> HecateHideAndSeek01);
+    - TextLinesRecord entries read by room/hallway gate functions (e.g. DeathAreaRestoredUpdateHallwayBlocks
+      called by HadesTrueEnding01 -> Zagreus/Achilles/Cerberus/PersephoneTrueEnding01);
+    - _B/_C sibling variants referenced in an M0 dialogue's own requirements (e.g. ZagreusPastMeeting06_B)."""
+    extra = set()
+    # 1. Name/_B shorthand in M0 prose.
+    for m in re.finditer(r"([A-Za-z_][A-Za-z0-9_]{3,})/_([A-Z0-9_]+)\b", m0_text):
+        cand = f"{m.group(1)}_{m.group(2)}"
+        if cand in sets:
+            extra.add(cand)
+    # 2. PrefixStart...End range in M0 prose expanded through NarrativeData priorities.
+    plists = priority_lists(scripts)
+    for m in re.finditer(r"([A-Za-z_][A-Za-z_]+)(\d+(?:_\d+)?)…(\d+(?:_\d+)?)\b", m0_text):
+        prefix, start, end = m.group(1), m.group(2), m.group(3)
+        a, b = f"{prefix}{start}", f"{prefix}{end}"
+        for plist in plists:
+            if a in plist and b in plist:
+                lo, hi = sorted((plist.index(a), plist.index(b)))
+                for item in plist[lo : hi + 1]:
+                    if item.startswith(prefix) and item in sets:
+                        extra.add(item)
+    # 3. Dialogues referenced by M0-named NamedRequirements and WorldUpgrades.
+    for fname in ("RequirementsData.lua", "WorldUpgradeData.lua"):
+        p = scripts / fname
+        if not p.is_file():
+            continue
+        for body in named_blocks(p, names).values():
+            for q in re.findall(r'"([A-Za-z0-9_]+)"', body):
+                if q in sets and not GIFT.fullmatch(q):
+                    extra.add(q)
+    # 4. Walk direct M0 dialogue blocks for _B/_C siblings and hallway-gate line functions.
+    seed = {n for n in sets if (n in names or n in extra) and not GIFT.fullmatch(n)}
+    called_funcs = set()
+    for path, lines in files:
+        for i, line in enumerate(lines):
+            m = NAMED.match(line)
+            if not m or m.group(2) not in seed:
+                continue
+            name = m.group(2)
+            depth = len(m.group(1))
+            first = i + 2 if i + 1 < len(lines) and lines[i + 1].strip() == "{" else i + 1
+            end = len(lines)
+            for j in range(first, len(lines)):
+                other = lines[j]
+                if other.strip() and depth_of(other) <= depth and not other.strip().startswith("--"):
+                    end = j
+                    break
+            body = "\n".join(lines[i:end])
+            for suf in ("_B", "_C"):
+                sib = name + suf
+                if sib in sets and f'"{sib}"' in body:
+                    extra.add(sib)
+            for fm in re.finditer(r'(?:End|PostLine|PreLine)FunctionName\s*=\s*"([A-Za-z0-9_]+)"', body):
+                called_funcs.add(fm.group(1))
+    # 5. Dialogues whose TextLinesRecord is checked inside a line function called by an M0 dialogue
+    # (e.g. DeathAreaRestoredUpdateHallwayBlocks checking the four family TrueEnding01 lines).
+    if called_funcs:
+        fn_re = re.compile(r"^function\s+([A-Za-z0-9_]+)\s*\(", re.M)
+        tl_re = re.compile(r"TextLinesRecord\.([A-Za-z0-9_]+)")
+        for path, lines in files:
+            text = "\n".join(lines)
+            starts = [(m.start(), m.group(1)) for m in fn_re.finditer(text)]
+            for idx, (pos, fname) in enumerate(starts):
+                if fname not in called_funcs:
+                    continue
+                end_pos = starts[idx + 1][0] if idx + 1 < len(starts) else len(text)
+                for tm in tl_re.finditer(text[pos:end_pos]):
+                    if tm.group(1) in sets and not GIFT.fullmatch(tm.group(1)):
+                        extra.add(tm.group(1))
+    return extra
+
+
 def build(scripts: Path):
     files = list(scripts_of(scripts))
     names, m0 = m0_names()
@@ -196,7 +307,8 @@ def build(scripts: Path):
         rows.append((choice, choices.get(choice, "(no Choices table found)"), readers, hits, is_main))
     sets = dialogue_sets(files)
     concludes = flashback_concludes(files)
-    m0_dialogues = sorted(name for name in sets if (name in names or name in concludes) and not GIFT.fullmatch(name))
+    derived = m0_derived_dialogues(scripts, files, names, m0, sets)
+    m0_dialogues = sorted(name for name in sets if (name in names or name in concludes or name in derived) and not GIFT.fullmatch(name))
     gifts_m0 = sorted(g for g in set(GIFT.findall(m0)) if g in blocks)
     orders = gift_orders(scripts)
     gifts = []

@@ -25,10 +25,10 @@ local Stock = {}
 -- A room reward loot drop whose choice is per seat (D062, D078: the authority
 -- rolls and grants, a seat's window shows the choice): any free LootData
 -- loot -- a god's boon, a hammer (WeaponUpgrade), a pom (StackUpgrade,
--- StackOnly) -- except transforming loot. Created loot copies its LootData
--- fields, so the object carries them too.
+-- StackOnly), or Chaos (TrialUpgrade, TransformingTraits). Created loot
+-- copies its LootData fields, so the object carries them too.
 function Stock.isShareLoot(g, source)
-  if type(source) ~= "table" or type(source.Name) ~= "string" or source.TransformingTraits then return false end
+  if type(source) ~= "table" or type(source.Name) ~= "string" then return false end
   local data = type(g.LootData) == "table" and g.LootData[source.Name]
   if type(data) ~= "table" and source.GodLoot ~= true then return false end
   for _, amount in pairs(type(source.ResourceCosts) == "table" and source.ResourceCosts or {}) do
@@ -161,11 +161,16 @@ function Stock.register(game, g, load, source, kinds)
   return offer
 end
 
--- A registered offer while its object stands in this room.
+-- A registered offer while its object stands in this room. Before the first
+-- claim, require IsUseable (Fields cage boons stay UseableOff until their cage
+-- encounter ends and retail calls UseableOn, EncounterLogic.lua:2942).
 local function standing(g, load, offer)
   if offer.gone or load.room.Leaving then return false end
   local source, id, map = offer.source, offer.objectId, g.MapState
   if source.ObjectId ~= id or g.IdExists({ Id = id }) ~= true then return false end
+  if not Stock.isShareLoot(g, source) then return false end
+  if not (offer.reward and offer.reward.firstClaim) and type(g.IsUseable) == "function"
+    and g.IsUseable({ Id = id }) ~= true then return false end
   return (type(g.LootObjects) == "table" and g.LootObjects[id] == source)
     or (type(map) == "table" and type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id] == source)
 end
@@ -280,6 +285,16 @@ local function firstClaim(game, g, load, offer, reward)
   if type(g.IncrementTableValue) == "function" and g.GameState and g.GameState.LootPickups then
     g.IncrementTableValue(g.GameState.LootPickups, source.Name)
   end
+  -- Wake SpawnRoomReward(WaitUntilPickup = true) (RewardLogic.lua:448-455),
+  -- e.g. F_Opening01/N_Opening01, whose retail screen was bypassed (D078).
+  if type(g.notifyExistingWaiters) == "function" then
+    if source.MenuNotify ~= nil and type(g.UIData) == "table" and g.UIData.BoonMenuId ~= nil then
+      pcall(g.notifyExistingWaiters, g.UIData.BoonMenuId)
+    end
+    if source.NotifyName ~= nil then
+      pcall(g.notifyExistingWaiters, source.NotifyName)
+    end
+  end
   local room = g.CurrentRun.CurrentRoom
   if type(g.CheckRoomExitsReady) == "function" and g.CheckRoomExitsReady(room) then
     -- UnlockRoomExits waits on its presentation: a retail thread, started
@@ -367,7 +382,9 @@ function Stock.grantSeat(game, roomId, rewardId, seat, selection)
   local instance = rolled.loot and rolled.loot.StackOnly and id or (trait and trait.Id)
   entry.preparing = nil
   if not trait then return nil, why end
-  local checked, confirmed = pcall(Boon.confirm, session, reward, selection, unit.ObjectId, trait.Name, instance)
+  local confirmedName = (rolled.loot and rolled.loot.TransformingTraits and type(trait.OnExpire) == "table"
+    and type(trait.OnExpire.TraitData) == "table" and trait.OnExpire.TraitData.Name) or trait.Name
+  local checked, confirmed = pcall(Boon.confirm, session, reward, selection, unit.ObjectId, confirmedName, instance)
   if checked and confirmed then
     entry.grantedSelection, entry.rarity = selection, trait.Rarity
     if offer then
@@ -384,8 +401,9 @@ function Stock.grantSeat(game, roomId, rewardId, seat, selection)
     if type(game.NoteSeatGrant) == "function" then pcall(game.NoteSeatGrant, game, seat, reward.kind, trait.Name) end
     return instance
   end
-  -- No receipt: take the trait back the retail way, in the same context.
-  pcall(SeatContext.scoped, game:SeatContext(), g.CurrentRun, unit, g.RemoveTraitData, unit, trait)
+  -- No receipt: take the trait back the retail way, in the same context
+  -- (SkipExpire so rolling back a transforming Chaos curse does not grant its blessing).
+  pcall(SeatContext.scoped, game:SeatContext(), g.CurrentRun, unit, g.RemoveTraitData, unit, trait, { SkipExpire = true })
   return nil, "grant not confirmed"
 end
 

@@ -334,8 +334,14 @@ end
 -- Advances the cycle by up to `cpuBytes` of encoded text. encode(name) ->
 -- text; names() -> the unit names now (a new cycle starts every `period`
 -- seconds). Returns the new version when a cycle closed.
--- Optional `opts`: { sharedCache, isShared, priority, deadline, policies, priorities, deadlines }.
+-- Optional `opts`: { sharedCache, isShared, priority, deadline, policies,
+-- priorities, deadlines, partial }. When `opts` is `true` (or `opts.partial`
+-- is true), units omitted from names() keep their last version instead of
+-- being marked removed (used in local hub mode to skip the multi-MB world run
+-- unit "R" while only reinstalls are needed).
 function Stream.scan(st, names, encode, cpuBytes, now, period, opts)
+  local partial = opts == true or (type(opts) == "table" and opts.partial == true)
+  local scanOpts = type(opts) == "table" and opts or nil
   if not st.cycle then
     if st.queue[1] then return nil end -- one version in flight
     if st.deferred then
@@ -344,11 +350,12 @@ function Stream.scan(st, names, encode, cpuBytes, now, period, opts)
     end
     if now < st.nextCycle then return nil end
     st.nextCycle = now + (period or 1)
-    Stream.begin(st, names(), opts)
+    Stream.begin(st, names(), scanOpts)
+    if partial then st.cycle.partial = true end
   end
   local cycle, used = st.cycle, 0
-  local cache = (opts and opts.sharedCache) or st.sharedCache
-  local sharedPred = opts and opts.isShared
+  local cache = (scanOpts and scanOpts.sharedCache) or st.sharedCache
+  local sharedPred = scanOpts and scanOpts.isShared
   while cycle.index <= #cycle.names and (used == 0 or used < cpuBytes) do
     local name = cycle.names[cycle.index]
     cycle.index = cycle.index + 1
@@ -553,7 +560,9 @@ end
 function Stream.line(st, seat, budget)
   local last = {}
   for i = 1, math.min(4, #(st.lastUnits or {})) do last[i] = st.lastUnits[i] end
-  return ("hubStream seat=%s v=%d sent=%d peak=%d budget=%d pending=%d chunks=%d cycles=%d encoded=%d commits=%d committed=%s lastCommitMs=%s nacks=%d lastUnits=%d:%s prioReorders=%d cacheHits=%d encodeSavedBytes=%d"):format(
+  -- sent/encoded/encodeSavedBytes are cumulative byte counters that exceed 2^31-1 on long-running servers
+  -- (Lua 5.2 MSVC %d is 32-bit signed int and throws 'not a number in proper range').
+  return ("hubStream seat=%s v=%d sent=%.0f peak=%d budget=%d pending=%d chunks=%d cycles=%d encoded=%.0f commits=%d committed=%s lastCommitMs=%s nacks=%d lastUnits=%d:%s prioReorders=%d cacheHits=%d encodeSavedBytes=%.0f"):format(
     tostring(seat), st.v, st.sent, st.peak, budget or 0, Stream.pending(st), st.chunks, st.cycles, st.encoded,
     st.commits, tostring(st.committed or "none"), tostring(st.lastCommitMs or "none"), st.nacks,
     #(st.lastUnits or {}), #last > 0 and table.concat(last, ",") or "none",

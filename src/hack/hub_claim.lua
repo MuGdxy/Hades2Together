@@ -17,6 +17,9 @@
 local Messages = import("protocol/messages.lua")
 local Clock = import("hack/world_clock.lua")
 local TaskAlias = import("hack/task_alias.lua")
+local SeatState = import("gameplay/seat_state.lua")
+local Personal = import("hack/seat_personal.lua")
+local WorldPurchase = import("hack/world_purchase.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -245,6 +248,69 @@ KINDS.time = {
     local ok, why = self:WorldClockTick(seat, obj.name, obj.ticks)
     if not ok then claim.why = why end
     done()
+  end,
+  parts = { claimant = "all", others = "all" },
+}
+
+-- Finished cauldron recipe collection (GhostAdminLogic.lua:677-689):
+-- data steps run on the authority so CookStatus is cleared once and world
+-- products (e.g. MixerShadow) are added once while personal products go to
+-- every paying seat (D061-6 clarification).
+KINDS.cook = {
+  judge = function(g, target)
+    local status = g.GameState and type(g.GameState.CookStatus) == "table" and g.GameState.CookStatus[target] or nil
+    if type(status) ~= "table" then return nil, "nothing cooking at " .. tostring(target) end
+    if (status.TimeRemaining or 0) > 0 then return nil, "not ready" end
+    local data = g.WorldUpgradeData and g.WorldUpgradeData[status.ItemName]
+    if type(data) ~= "table" then return nil, "unknown cook item " .. tostring(status.ItemName) end
+    return { id = target, status = status, data = data }
+  end,
+  run = function(self, g, seat, obj, done, claim)
+    return self:ThreadInSeatContext(seat, TaskAlias.wrap(function()
+      local status, data = obj.status, obj.data
+      local fnName = data.OnActivateFinishedFunctionName
+      local fargs = data.OnActivateFinishedFunctionArgs or {}
+      local default = fnName and WorldPurchase.PRODUCT_FUNCTIONS[fnName]
+      g.GameState.CookStatus[obj.id] = nil
+      if default then
+        local res = fargs.ResourceName or default
+        local amt = fargs.ResourceAmount or 1
+        g.AddResource(res, amt, "Item", { Silent = true, SkipVoiceLines = true, SkipInventoryObjective = true })
+        if not SeatState.SPLITS.resources.world(res) and type(status.H2TPayers) == "table" then
+          local s = type(self.SeatContext) == "function" and self:SeatContext() or nil
+          local P = s and s.personal
+          local collectorId = type(self.SeatIdentity) == "function" and self:SeatIdentity(seat) or nil
+          if P then
+            for _, payerId in ipairs(status.H2TPayers) do
+              if payerId ~= collectorId then
+                local onlineSeat
+                for _, other in ipairs(self:OnlineSeats()) do
+                  if Personal.identity(P, other) == payerId then onlineSeat = other; break end
+                end
+                if onlineSeat then
+                  self:InSeatContext(onlineSeat, g.AddResource, res, amt, "Item", { Silent = true, SkipVoiceLines = true, SkipInventoryObjective = true })
+                else
+                  for otherSeat, otherId in pairs(P.seatId or {}) do
+                    if otherId == payerId then
+                      local t = Personal.value(P, g, otherSeat, "GameState", "Resources")
+                      Personal.writeOne(P, g, otherSeat, "GameState", "Resources", res, ((t and t[res]) or 0) + amt)
+                      local l = Personal.value(P, g, otherSeat, "GameState", "LifetimeResourcesGained")
+                      Personal.writeOne(P, g, otherSeat, "GameState", "LifetimeResourcesGained", res, ((l and l[res]) or 0) + amt)
+                      break
+                    end
+                  end
+                end
+              end
+            end
+          end
+          claim.othersPersonal = true
+        end
+      elseif fnName then
+        g.CallFunctionName(fnName, fargs)
+      end
+      self.cookProducts = (self.cookProducts or 0) + 1
+      done()
+    end, g.UseCauldronCookComplete or g.AddResource))
   end,
   parts = { claimant = "all", others = "all" },
 }

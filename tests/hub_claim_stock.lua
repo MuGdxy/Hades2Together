@@ -471,5 +471,38 @@ check("D089: concludeFlashbackData writes the same state and LoadMap as retail C
   eq(dataLoad and dataLoad.ResetBinks, false, "ResetBinks=false")
 end)
 
+-- ---- cook claim: cauldron recipe collection in Hub local mode --------------------
+check("cook claim: world product (MixerShadow) clears CookStatus and grants once; personal product goes to all payers", function()
+  local restore = freshWorld()
+  g.CurrentRun.CurrentRoom = { Name = "Hub_Main", Encounter = {} }
+  Personal.park(P, g)
+  local CAULDRON = 558175
+  -- 1. World product (WorldUpgradeMixerShadow -> MixerShadow)
+  g.GameState.Resources.MixerShadow = 0
+  g.GameState.CookStatus[CAULDRON] = { ItemName = "WorldUpgradeMixerShadow", TimeRemaining = 2, H2TPayers = { "A", "B" } }
+  sent, commits = {}, {}
+  game:HubClaim(2, { id = 30, kind = "cook", target = CAULDRON }, 10)
+  eq(sent[1].msg.ok, false, "denied while TimeRemaining > 0")
+  g.GameState.CookStatus[CAULDRON].TimeRemaining = 0
+  sent, commits = {}, {}
+  game:HubClaim(2, { id = 31, kind = "cook", target = CAULDRON }, 11)
+  eq(sent[1].msg.ok, true, tostring(sent[1].msg.why))
+  eq(g.GameState.CookStatus[CAULDRON], nil, "CookStatus cleared")
+  eq(g.GameState.Resources.MixerShadow, 1, "MixerShadow granted once to world inventory")
+  sent, commits = {}, {}
+  game:HubClaim(1, { id = 32, kind = "cook", target = CAULDRON }, 12)
+  eq(sent[1].msg.ok, false, "second claim denied")
+  -- 2. Personal product (WorldUpgradeFamiliarPoints -> FamiliarPoints +3) goes to every payer
+  local before1, before2 = amount(1, "FamiliarPoints"), amount(2, "FamiliarPoints")
+  g.GameState.CookStatus[CAULDRON] = { ItemName = "WorldUpgradeFamiliarPoints", TimeRemaining = 0, H2TPayers = { "A", "B" } }
+  sent, commits = {}, {}
+  game:HubClaim(1, { id = 33, kind = "cook", target = CAULDRON }, 13)
+  eq(sent[1].msg.ok, true, tostring(sent[1].msg.why))
+  eq(g.GameState.CookStatus[CAULDRON], nil, "CookStatus cleared")
+  eq(amount(1, "FamiliarPoints"), before1 + 3, "collector seat 1 got FamiliarPoints +3")
+  eq(amount(2, "FamiliarPoints"), before2 + 3, "other payer seat 2 got FamiliarPoints +3")
+  restore()
+end)
+
 print(("hub_claim_stock: %d passed, %d failed"):format(passed, failed))
 if failed > 0 then os.exit(1) end

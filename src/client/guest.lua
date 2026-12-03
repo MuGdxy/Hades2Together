@@ -11,6 +11,10 @@
 local Migrate = import("migrate.lua")
 local HubLocal = import("client/hub_local.lua")
 local TalkLocal = import("client/talk_local.lua")
+local CutscenePlay = import("client/cutscene_play.lua")
+local CutsceneView = import("client/cutscene_view.lua")
+local RoomIntro = import("client/room_intro.lua")
+local PresMirror = import("client/pres_mirror.lua")
 
 local Guest = {}
 Guest.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest pipeline state (Guest.migrate)
@@ -62,6 +66,7 @@ function Guest.frame(state, ctx)
   -- rom.log.* then raises "Optional has no value" (purge-1 regression: every
   -- view frame failed, no puppet drawn). A report from an earlier copy is replaced.
   if play.view.puppets.report ~= ctx.puppetReport then play.view.puppets.report = ctx.puppetReport end
+  if gateState and play.view.puppets.gate ~= gateState then play.view.puppets.gate = gateState end
   -- Audit B #9: a follow that loads too long fails, is reported and retried.
   if gateState then
     -- Hidden local spawns of an earlier frame are destroyed now (D079: by frame, not by a wait).
@@ -69,6 +74,18 @@ function Guest.frame(state, ctx)
     if not framed then ctx.log.warning("[Hades2Together] guest gate frame: " .. tostring(frameFailure)) end
     local watched, failure = pcall(m.Gate.watchFollow, gateState, g, now, ctx.config.followTimeout)
     if not watched then ctx.log.warning("[Hades2Together] guest view follow watch: " .. tostring(failure)) end
+  end
+  -- D095: attach coroutine-scoped cutscene replay hooks onto the guest gate registry.
+  if gateState and gateState.installed and play.view then
+    play.view.cutscenePlay = play.view.cutscenePlay or CutscenePlay.new()
+    if play.view.cutscenePlay.attachedHooks ~= gateState.hooks or play.view.cutscenePlay.attachedGen ~= ctx.generation then
+      local okAttach, errAttach = pcall(CutscenePlay.attach, gateState, g, play.view.cutscenePlay)
+      if okAttach then
+        play.view.cutscenePlay.attachedGen = ctx.generation
+      else
+        warn(ctx, state, "cutsceneAttachError", "cutscene play hooks", false, errAttach)
+      end
+    end
   end
   local loading = gateState and gateState.following
   -- The Crossroads local mode (D068, client/hub_local.lua): while local, the
@@ -80,16 +97,29 @@ function Guest.frame(state, ctx)
   if hubOk and localMode then
     -- The authority room's events are not played while local.
     play.view.events = {}
-    -- A shared dialogue (a main story sync point, hub H7, §4): this window
-    -- presents it in its own Crossroads from the newest snap2 (D078).
+    if play.view.roomIntro then RoomIntro.cancel(play.view.roomIntro, g, "hub_local") end
+    if play.view.presMirror then PresMirror.cleanup(play.view.presMirror, g, "hub_local") end
+    -- A shared dialogue (a main story sync point, hub H7, §4) and hub-entry
+    -- cutscenes (D095: StartDeathLoopPresentation / HubPostCreditsStartPresentation):
+    -- this window presents them in its own Crossroads from the newest snap2.
     local newest = play.view.snaps[#play.view.snaps]
-    if newest and newest.room and m.DialogueView then
-      play.view.talkView = play.view.talkView or m.DialogueView.new()
+    if newest and newest.room then
       local names = m.View.names and m.View.names(newest) or nil
-      local okTalk, talkErr = pcall(m.DialogueView.update, play.view.talkView, g, newest.room.dlg, play.seat, now, play.view.newestAt,
-        names, play.view.talk)
-      if okTalk then pcall(m.DialogueView.updateGather, play.view.talkView, g, newest.room.gat, play.seat, names) end
-      warn(ctx, state, "talkLocalError", "shared dialogue in local mode", okTalk, talkErr)
+      if m.DialogueView then
+        play.view.talkView = play.view.talkView or m.DialogueView.new()
+        local okTalk, talkErr = pcall(m.DialogueView.update, play.view.talkView, g, newest.room.dlg, play.seat, now, play.view.newestAt,
+          names, play.view.talk)
+        if okTalk then pcall(m.DialogueView.updateGather, play.view.talkView, g, newest.room.gat, play.seat, names) end
+        warn(ctx, state, "talkLocalError", "shared dialogue in local mode", okTalk, talkErr)
+      end
+      play.view.cutscenePlay = play.view.cutscenePlay or CutscenePlay.new()
+      local okCp, errCp = pcall(CutscenePlay.update, play.view.cutscenePlay, g, newest.room.cut, play.seat, play.view.cutscene,
+        newest.room.inst, { localMode = true, hubMode = play.view.hub.mode, loading = loading })
+      warn(ctx, state, "cutscenePlayError", "hub cutscene replay", okCp, errCp)
+      play.view.cutsceneView = play.view.cutsceneView or CutsceneView.new()
+      local okCv, errCv = pcall(CutsceneView.update, play.view.cutsceneView, g, newest.room.cut, play.seat, now, play.view.newestAt,
+        names, play.view.cutscene, newest.room.inst, function() CutscenePlay.cancel(play.view.cutscenePlay, g, "skipped") end)
+      warn(ctx, state, "cutsceneViewError", "hub cutscene view", okCv, errCv)
     end
     if ctx.config.diagnostics == true and now >= state.nextStatus then
       state.nextStatus = now + Guest.STATUS_PERIOD
@@ -181,6 +211,10 @@ function Guest.publish(state, ctx)
     if game and game.OwnConfigLine then
       local ok, line = pcall(game.OwnConfigLine, game)
       extra[#extra + 1] = ok and line or ("ownConfig error=" .. tostring(line):gsub("%s", "_"):sub(1, 160))
+    end
+    if game and game.GuestHudLine then
+      local ok, line = pcall(game.GuestHudLine, game)
+      extra[#extra + 1] = ok and line or ("guestHud error=" .. tostring(line):gsub("%s", "_"):sub(1, 160))
     end
     if state.configError then extra[#extra + 1] = "configError=" .. tostring(state.configError):gsub("%c", " "):sub(1, 200) end
     if state.inputError then extra[#extra + 1] = "inputError=" .. tostring(state.inputError):gsub("%c", " "):sub(1, 200) end

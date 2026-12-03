@@ -30,6 +30,10 @@ local StoryView = import("client/story_view.lua")
 local BossBar = import("client/boss_bar.lua")
 local BoonMenu = import("client/boon_menu.lua")
 local RunClearView = import("client/run_clear_view.lua")
+local CutsceneView = import("client/cutscene_view.lua")
+local CutscenePlay = import("client/cutscene_play.lua")
+local RoomIntro = import("client/room_intro.lua")
+local PresMirror = import("client/pres_mirror.lua")
 local DownNotice = import("client/down_notice.lua")
 local GuestUi = import("client/guest_ui.lua")
 
@@ -38,7 +42,10 @@ local function finite(value)
 end
 
 local View = { VERSION = Messages.VIEW, DELAY_PERIODS = 2, DEFAULT_PERIOD = 0.05, KEEP = 40, MAX_EVENTS = 8192, OFFSET_WINDOW = 20,
-  MAX_FRAME_ENTS = Messages.VIEW_LIMITS.frameEnts }
+  MAX_FRAME_ENTS = Messages.VIEW_LIMITS.frameEnts,
+  -- D100: safety jump threshold for unhooked internal teleports (non-projectiles)
+  -- and fallbackClip locomotion recovery grace window (seconds).
+  TELEPORT_JUMP_DIST = 350, TELEPORT_MAX_SPEED = 2200, FALLBACK_MOVE_RECOVER = 0.35 }
 View.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest view state (View.migrate fills new fields)
 
 -- Messages.validSnap2 plus what only the seat's client knows: ack and hud
@@ -57,7 +64,7 @@ end
 function View.validEv2(msg, capacity)
   if not Messages.validEv2(msg) then return false end
   for _, ev in ipairs(msg.list) do
-    if ev.k == "ui" and ev.s > capacity then return false end
+    if (ev.k == "ui" or (ev.k == "pres" and ev.s ~= nil)) and ev.s > capacity then return false end
   end
   return true
 end
@@ -67,8 +74,11 @@ function View.new(reader)
     eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {}, stream = 1,
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
     fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), damageText = View.newDamageText(),
-    bossBar = BossBar.new(), boonMenu = BoonMenu.new(), runClear = RunClearView.new(), downNotice = DownNotice.new(),
-    imguiDraws = 0, speechPlayed = 0, hub = HubLocal.new() }
+    bossBar = BossBar.new(), boonMenu = BoonMenu.new(), runClear = RunClearView.new(), cutsceneView = CutsceneView.new(),
+    cutscenePlay = CutscenePlay.new(), roomIntro = RoomIntro.new(), presMirror = PresMirror.new(),
+    downNotice = DownNotice.new(),
+    imguiDraws = 0, speechPlayed = 0, tpObserved = 0, tpSteps = 0, fallbackRecovered = 0, hub = HubLocal.new() }
+  view.puppets.present = view.present
   -- The seat's one uplink (client/seat_uplink.lua), shared by its private dialogue and its Crossroads local play.
   view.uplink = SeatUplink.new()
   view.talkLocal = TalkLocal.new(view.uplink)
@@ -116,6 +126,10 @@ function View.reset(view, g)
     if view.bossBar then BossBar.clear(view.bossBar, g) end
     if view.boonMenu then BoonMenu.clear(view.boonMenu, g) end
     if view.runClear then RunClearView.clear(view.runClear, g) end
+    if view.cutscenePlay then CutscenePlay.cancel(view.cutscenePlay, g, "reset") end
+    if view.roomIntro then RoomIntro.cancel(view.roomIntro, g, "reset") end
+    if view.presMirror then PresMirror.cleanup(view.presMirror, g, "reset") end
+    if view.cutsceneView then CutsceneView.clear(view.cutsceneView, g) end
     if view.downNotice then DownNotice.clear(view.downNotice, g) end
   end
   view.derived, view.presentTick, view.presentInst, view.snapProj = {}, nil, nil, nil
@@ -322,10 +336,26 @@ local function lerpAngle(a, b, f)
 end
 
 -- Interpolated position of entity k at the bracket (a, b, f).
+-- D100: when a teleport occurred between a and b (from.tp ~= to.tp, or a
+-- non-projectile single-step displacement exceeds the sprint/dash safety
+-- ceiling), never linearly interpolate — hold from while f < 1 and step
+-- directly to to at f >= 1 (or once the bracket enters b).
 function View.sample(a, b, f, k)
   local from, to = a.byKey[k], b.byKey[k]
   if not from then return nil end
   if not to or not from.x or not to.x then return from.x, from.y, from.a end
+  local stepped = (from.tp or 0) ~= (to.tp or 0)
+  if not stepped and from.c ~= "proj" then
+    local dx, dy = to.x - from.x, to.y - from.y
+    local span = (type(a.time) == "number" and type(b.time) == "number") and (b.time - a.time) or 0
+    local limit = View.TELEPORT_JUMP_DIST
+    if span > 0.1 then limit = math.max(limit, span * View.TELEPORT_MAX_SPEED) end
+    if dx * dx + dy * dy > limit * limit then stepped = true end
+  end
+  if stepped then
+    if f >= 1 then return to.x, to.y, to.a, true end
+    return from.x, from.y, from.a, true
+  end
   local x = from.x + (to.x - from.x) * f
   local y = from.y + (to.y - from.y) * f
   local angle = from.a
@@ -362,11 +392,24 @@ end
 
 -- An anim event on a puppet: ignored when the derivation of that entity can
 -- produce the clip (the state carries it), else played as the fallback until
--- the derived clip changes.
-local function fallbackClip(view, g, p, clip, speed)
+-- the derived clip changes, a covered clip arrives, its act ends, or sustained
+-- act-free motion restores locomotion (D100).
+local function fallbackClip(view, g, p, clip, speed, scaleRadius, renderTime)
   local puppets = view.puppets
   if (p.c == "unit" or p.c == "hero") and Present.covers(view.present, g, p, clip) then
     view.presentCovered = (view.presentCovered or 0) + 1
+    if p.source == "event-fallback" then
+      p.derivedClip, p.fallbackAt, p.fallbackHadAct, p.fallbackMoveSince = nil, nil, nil, nil
+      local rec = view.derived and view.derived[p.k]
+      if rec and rec.clip then
+        p.derivedClip = rec.clip
+        if Puppet.anim(puppets, g, p, rec.clip) then
+          view.presentCalls.derived = view.presentCalls.derived + 1
+        end
+        p.source = "derived"
+        view.fallbackRecovered = (view.fallbackRecovered or 0) + 1
+      end
+    end
     return
   end
   if p.c == "unit" or p.c == "hero" then
@@ -374,8 +417,11 @@ local function fallbackClip(view, g, p, clip, speed)
     view.fallbackClips[name] = (view.fallbackClips[name] or 0) + 1
   end
   p.animEvent = true
-  if Puppet.anim(puppets, g, p, clip, speed) then
+  if Puppet.anim(puppets, g, p, clip, speed, scaleRadius) then
     p.source = "event-fallback"
+    p.fallbackAt = renderTime
+    p.fallbackHadAct = (p.act ~= nil)
+    p.fallbackMoveSince = (p.act == nil and p.rec and p.rec.moving) and renderTime or nil
     view.presentCalls.fallback = view.presentCalls.fallback + 1
   end
 end
@@ -395,11 +441,19 @@ local function play(view, g, item, renderTime)
   view.played = view.played + 1
   if ev.k == "anim" then
     local p = puppets.byKey[ev.e]
-    if p then fallbackClip(view, g, p, ev.clip, ev.sp) else view.pendingClip = view.pendingClip or {}; view.pendingClip[ev.e] = ev end
+    if p then fallbackClip(view, g, p, ev.clip, ev.sp, ev.sr, renderTime) else view.pendingClip = view.pendingClip or {}; view.pendingClip[ev.e] = ev end
   elseif ev.k == "fx" then
-    -- Only on spawned puppets: map objects already get their stock setup locally.
-    local p = ev.e and puppets.byKey[ev.e]
-    if p and not p.native then Puppet.effect(puppets, g, p, ev) end
+    -- D097: world-coordinate fx(x, y), own-hero target FX, or spawned puppets.
+    if ev.e == nil then
+      Puppet.effectAt(puppets, g, ev, renderTime)
+    elseif view.ownKey ~= nil and ev.e == view.ownKey then
+      Puppet.effectOnId(puppets, g, puppets.ownHero, ev)
+    else
+      local p = puppets.byKey[ev.e]
+      if p and not p.native then Puppet.effect(puppets, g, p, ev) end
+    end
+  elseif ev.k == "between" then
+    Puppet.between(puppets, g, ev, view.ownKey, renderTime)
   elseif ev.k == "proj" then
     -- This seat's own projectiles are the local stock hero's (prediction
     -- display, fired by the engine): the authority's copy is not drawn again.
@@ -414,7 +468,7 @@ local function play(view, g, item, renderTime)
     end
   elseif ev.k == "pend" then
     local p = puppets.byKey[ev.p]
-    if p and not p.fromSnap then Puppet.endProjectile(puppets, g, ev.p) end
+    if p and (p.nativeProj or not p.fromSnap) then Puppet.endProjectile(puppets, g, ev.p) end
   elseif ev.k == "dmg" then
     view.lastDamage = ev
     local p = puppets.byKey[ev.e]
@@ -446,6 +500,17 @@ local function play(view, g, item, renderTime)
         view.speechLastCue = ev.cue
       end
     end
+  elseif ev.k == "banner" then
+    view.roomIntro = view.roomIntro or RoomIntro.new()
+    RoomIntro.onBanner(view.roomIntro, g, ev, view.presentInst or view.highInst, {
+      cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
+    })
+  elseif ev.k == "pres" then
+    view.presMirror = view.presMirror or PresMirror.new()
+    PresMirror.onEvent(view.presMirror, view, g, ev, {
+      cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
+      roomIntroActive = RoomIntro.isActive(view.roomIntro),
+    })
   end
 end
 
@@ -639,16 +704,37 @@ function View.derive(view, g, a, seat)
 end
 
 -- Applies the derived clip (and the death effect) of entity ent to puppet p.
-local function present(view, g, p, ent)
+local function present(view, g, p, ent, renderTime)
   local rec = view.derived[ent.k]
   p.act, p.rec = ent.act, rec
   if not rec then return end
+  -- D100: prevent moving puppets from getting stuck sliding in an old fallback
+  -- pose while still protecting active skill acts and stationary animations.
+  if p.source == "event-fallback" then
+    if ent.act ~= nil then
+      p.fallbackHadAct = true
+      p.fallbackMoveSince = nil
+    elseif p.fallbackHadAct then
+      p.derivedClip, p.fallbackAt, p.fallbackHadAct, p.fallbackMoveSince = nil, nil, nil, nil
+      view.fallbackRecovered = (view.fallbackRecovered or 0) + 1
+    elseif rec.moving then
+      if p.fallbackMoveSince == nil then
+        p.fallbackMoveSince = renderTime
+      elseif type(renderTime) == "number" and (renderTime - p.fallbackMoveSince) + 1e-6 >= View.FALLBACK_MOVE_RECOVER then
+        p.derivedClip, p.fallbackAt, p.fallbackHadAct, p.fallbackMoveSince = nil, nil, nil, nil
+        view.fallbackRecovered = (view.fallbackRecovered or 0) + 1
+      end
+    else
+      p.fallbackMoveSince = nil
+    end
+  end
   if rec.clip and rec.clip ~= p.derivedClip then
     p.derivedClip = rec.clip
     if Puppet.anim(view.puppets, g, p, rec.clip) then
       view.presentCalls.derived = view.presentCalls.derived + 1
     end
     p.source = "derived"
+    p.fallbackAt, p.fallbackHadAct, p.fallbackMoveSince = nil, nil, nil
   end
   if rec.deathFx and not p.deathFx and not p.native then
     p.deathFx = rec.deathFx
@@ -709,6 +795,8 @@ update = function(view, g, now, seat, heroId, localRoom)
   local stale = localRoom == newest.room.name and Gate.stale(g, localRoom, newest.room.inst, view.stream)
   -- The caller follows the authority room (Gate.follow) while this is set.
   if localRoom ~= newest.room.name or stale then
+    if view.roomIntro then RoomIntro.onRoomChange(view.roomIntro, g, newest.room.inst) end
+    if view.presMirror then PresMirror.onRoomChange(view.presMirror, g, newest.room.inst) end
     view.roomMismatch = newest.room.name .. "~=" .. tostring(localRoom) .. (stale and "(stale)" or "")
     view.follow = { name = newest.room.name, inst = newest.room.inst }
     if stale then view.staleFollows = (view.staleFollows or 0) + 1 end
@@ -731,6 +819,18 @@ update = function(view, g, now, seat, heroId, localRoom)
   -- Per-seat run-clear screen (D061-2, D039 timer).
   view.runClear = view.runClear or RunClearView.new()
   RunClearView.update(view.runClear, g, newest.room.clear, seat, now, view.newestAt, names, view.closeRunClear, newest.room.inst)
+  -- Locking cutscene / presentation global barrier (D093) + local replay (D095).
+  view.cutscenePlay = view.cutscenePlay or CutscenePlay.new()
+  CutscenePlay.update(view.cutscenePlay, g, newest.room.cut, seat, view.cutscene, newest.room.inst)
+  view.cutsceneView = view.cutsceneView or CutsceneView.new()
+  CutsceneView.update(view.cutsceneView, g, newest.room.cut, seat, now, view.newestAt, names, view.cutscene, newest.room.inst,
+    function() CutscenePlay.cancel(view.cutscenePlay, g, "skipped") end)
+  -- Room entrance presentation & biome/info banners (D098): cancel prior room immediately.
+  view.roomIntro = view.roomIntro or RoomIntro.new()
+  RoomIntro.onRoomChange(view.roomIntro, g, newest.room.inst)
+  -- Unified presentation mirror (D099): clear residual post-processing on room change.
+  view.presMirror = view.presMirror or PresMirror.new()
+  PresMirror.onRoomChange(view.presMirror, g, newest.room.inst)
   -- Own-seat downed status notice (D026/D061-3).
   view.downNotice = view.downNotice or DownNotice.new()
   DownNotice.update(view.downNotice, g, newest.hud and newest.hud[seat], newest.room.inst)
@@ -750,12 +850,21 @@ update = function(view, g, now, seat, heroId, localRoom)
     return
   end
   local puppets = view.puppets
+  puppets.present = view.present
   if Puppet.room(puppets, g, a.room.inst) then view.pendingClip, view.alignedInst, view.snapProj = nil, nil, nil end
   View.align(view, g, newest, seat, heroId)
+  local ownHud = newest.hud and newest.hud[seat]
+  RoomIntro.update(view.roomIntro, g, newest.room, seat, heroId, {
+    cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
+    blocked = type(ownHud) == "table" and ownHud.blk ~= nil and ownHud.bmv ~= true,
+  })
+  PresMirror.updateBgm(view.presMirror, g, newest.room, {
+    cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
+  })
   for _, ent in ipairs(newest.ents) do
     if ent.c == "hero" and ent.s == seat then view.ownKey = ent.k end
   end
-  puppets.ownHero = heroId
+  puppets.ownHero, puppets.ownKey = heroId, view.ownKey
   Puppet.ownMarker(puppets, g, heroId, names[seat])
   View.derive(view, g, a, seat)
   view.snapProj = view.snapProj or {}
@@ -774,30 +883,43 @@ update = function(view, g, now, seat, heroId, localRoom)
       end
     end
     if not own and Puppet.drawable(ent) then
-      local p = Puppet.ensure(puppets, g, ent, heroId)
+      local p = Puppet.ensure(puppets, g, ent, heroId, renderTime)
       if p then
-        local x, y, angle = View.sample(a, b, f, ent.k)
+        local entTp = type(ent.tp) == "number" and ent.tp or 0
+        if p.tp == nil then
+          p.tp = entTp
+        elseif entTp ~= p.tp then
+          p.tp = entTp
+          view.tpObserved = (view.tpObserved or 0) + 1
+        end
+        local x, y, angle, stepped = View.sample(a, b, f, ent.k)
+        if stepped and p.lastStepTick ~= b.tick then
+          p.lastStepTick = b.tick
+          view.tpSteps = (view.tpSteps or 0) + 1
+        end
         Puppet.place(puppets, g, p, x, y, angle)
         if ent.c == "obj" then Puppet.objectState(puppets, g, p, ent.st) end
+        if ent.c == "fx" then Puppet.fxState(puppets, g, p, ent) end
         if ent.c == "hero" then Puppet.label(puppets, g, p, names[ent.s]) end
         -- The story scenes (M0 G12/G13): a hero puppet in a form or hidden.
         local storyDrawn = ent.c == "hero" and StoryView.puppet(view.story, g, p, ent, a.room)
-        if (ent.c == "hero" or ent.c == "unit") and not storyDrawn then present(view, g, p, ent) end
+        if (ent.c == "hero" or ent.c == "unit") and not storyDrawn then present(view, g, p, ent, renderTime) end
         local pending = view.pendingClip and view.pendingClip[ent.k]
         if pending then
           view.pendingClip[ent.k] = nil
-          fallbackClip(view, g, p, pending.clip, pending.sp)
+          fallbackClip(view, g, p, pending.clip, pending.sp, pending.sr, renderTime)
         end
       end
     end
   end
   Puppet.sweep(puppets, g)
+  Puppet.sweepTempAnchors(puppets, g, renderTime)
   -- The story scenes (M0 G12/G13): this window's own hero and the credits' scroll.
   StoryView.update(view.story, g, a.room, seat, heroId)
   -- D047 P5 frame-all: this window's camera holds its own hero and the other live seats.
   view.camera = view.camera or Camera.new()
   local okCamera, errCamera = pcall(CameraWindow.guest, view.camera, g, heroId, seat, a, puppets, localRoom, now,
-    StoryView.camera(view.story, a.room, seat))
+    CutscenePlay.camera(view.cutscenePlay) or StoryView.camera(view.story, a.room, seat) or RoomIntro.camera(view.roomIntro))
   if not okCamera then view.camera.error = tostring(errCamera) end
   View.damageNumbers(view, g, view.presentTick, heroId)
   local queue = view.events
@@ -832,6 +954,14 @@ function View.lines(view, g, lines)
   BossBar.lines(view.bossBar, g, lines)
   BoonMenu.lines(view.boonMenu, g, lines)
   RunClearView.lines(view.runClear, g, lines)
+  CutsceneView.lines(view.cutsceneView, g, lines)
+  CutscenePlay.lines(view.cutscenePlay, lines)
+  RoomIntro.lines(view.roomIntro, lines)
+  PresMirror.lines(view.presMirror, lines)
+  local cutSent = view.cutsceneSent
+  lines[#lines + 1] = cutSent and ("cutsceneSent n=%d id=%s op=%s ok=%s reason=%s at=%.3f"):format(cutSent.n,
+    tostring(cutSent.id or "none"), tostring(cutSent.op), tostring(cutSent.ok),
+    cutSent.reason and (tostring(cutSent.reason):gsub("%s", "_")) or "none", cutSent.at) or "cutsceneSent none"
   DownNotice.lines(view.downNotice, g, lines)
   StoryView.lines(view.story or StoryView.new(), g, lines, view.puppets)
   lines[#lines + 1] = Camera.line(view.camera or Camera.new(), "camera")
@@ -851,6 +981,8 @@ function View.lines(view, g, lines)
   lines[#lines + 1] = "viewEvents " .. (#counts > 0 and table.concat(counts, " ") or "none")
   lines[#lines + 1] = ("speechSync played=%d lastCue=%s"):format(
     view.speechPlayed or 0, tostring(view.speechLastCue or "none"))
+  lines[#lines + 1] = ("teleportSync tpObserved=%d tpSteps=%d fallbackRecovered=%d"):format(
+    view.tpObserved or 0, view.tpSteps or 0, view.fallbackRecovered or 0)
   -- D041: SetAnimation calls on puppets by source, anim events the state
   -- already carried (covered), and the fallback clips by unit.
   local calls = view.presentCalls or { derived = 0, fallback = 0 }

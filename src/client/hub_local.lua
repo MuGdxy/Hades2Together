@@ -32,6 +32,7 @@ local Messages = import("protocol/messages.lua")
 local Stream = import("authority/hub_stream.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local Puppet = import("hack/puppet.lua")
+local TeleportAction = import("hack/teleport_action.lua")
 
 -- Fixed-frame sync check (D069-3, docs/research/hub-local.md §3.1): every
 -- CHECK_TICKS snap2 ticks while local (config.hubCheckTicks), and once right
@@ -229,6 +230,44 @@ local function refreshGarden(g, oldPlots)
 end
 HubLocal.refreshGarden = refreshGarden
 
+-- Hub_Main's exit door to Hub_PreRun (391697, DeathLoopData.lua:4464-4505) is
+-- locked by BlockHubExitForNarrative on map load while a key Hecate event is
+-- queued or WorldUpgradeTimeStop is affordable and unpurchased;
+-- UnblockHubExitForNarrative clears it on the authority when that dialogue or
+-- purchase finishes. After a world reinstall on a guest's local Hub_Main,
+-- clear any now-recorded PlayOnce queued line on hub NPCs, re-evaluate the
+-- exit's stock SetupEvents requirements, and unblock the door once none hold.
+local function refreshHubExit(g)
+  local obs = type(g.MapState) == "table" and type(g.MapState.ActiveObstacles) == "table" and g.MapState.ActiveObstacles[391697]
+  if type(obs) ~= "table" or obs.BlockedByNarrative ~= true then return 0 end
+  local rec = type(g.GameState) == "table" and g.GameState.TextLinesRecord
+  if type(rec) == "table" then
+    for _, unit in pairs(g.ActiveEnemies or {}) do
+      local nl = type(unit) == "table" and unit.NextInteractLines
+      if type(nl) == "table" and nl.PlayOnce and nl.Name and rec[nl.Name] then
+        unit.NextInteractLines = nil
+        if type(g.CheckAvailableTextLines) == "function" then pcall(g.CheckAvailableTextLines, unit) end
+      end
+    end
+  end
+  if type(obs.SetupEvents) == "table" and type(g.IsGameStateEligible) == "function" then
+    for _, ev in ipairs(obs.SetupEvents) do
+      if type(ev) == "table" and ev.FunctionName == "BlockHubExitForNarrative" then
+        if ev.GameStateRequirements == nil then return 0 end
+        local ok, res = pcall(g.IsGameStateEligible, obs, ev.GameStateRequirements)
+        if ok and res == true then return 0 end
+      end
+    end
+  end
+  if type(g.UnblockHubExitForNarrative) == "function" then
+    pcall(g.UnblockHubExitForNarrative)
+  else
+    obs.BlockedByNarrative = false
+  end
+  return 1
+end
+HubLocal.refreshHubExit = refreshHubExit
+
 -- A reinstall commit while local: the partition the authority found
 -- different is put in memory (top-level keys assigned in place; for a split
 -- table only its entries of that partition; the local map and its objects
@@ -251,9 +290,10 @@ function HubLocal.reinstall(st, g)
   local oldPlots = g.GameState.GardenPlots
   for key, value in pairs(ready.value.GameState or {}) do replaceKey("GameState", g.GameState, key, value, part) end
   if part ~= "world" and type(g.CurrentRun) == "table" then
-    -- The night's personal keys (the world part of CurrentRun is not reinstalled while local).
+    -- The night's personal (and split mainline, when part == "all") keys;
+    -- the world-only part of CurrentRun is not reinstalled while local.
     local run = ready.value.CurrentRun or {}
-    for _, key in ipairs(SeatState.personalKeys("CurrentRun")) do replaceKey("CurrentRun", g.CurrentRun, key, run[key], "personal") end
+    for _, key in ipairs(SeatState.personalKeys("CurrentRun")) do replaceKey("CurrentRun", g.CurrentRun, key, run[key], part) end
   end
   -- The personal partition now is the authority's: the uplink builds on it,
   -- and the local writes since the check go on top of it (sent next).
@@ -265,6 +305,8 @@ function HubLocal.reinstall(st, g)
   if part ~= "personal" then
     local okG, n = pcall(refreshGarden, g, oldPlots)
     if okG then st.refreshed = (st.refreshed or 0) + n end
+    local okE, ne = pcall(refreshHubExit, g)
+    if okE then st.refreshed = (st.refreshed or 0) + ne end
   end
   -- The world now is the authority's (with every seat's increments reduced):
   -- the common world for the next increments; this seat's own increments not
@@ -404,10 +446,7 @@ local function decode(st)
   for name, text in pairs(st.staged) do
     local value, err = GraphCodec.decode(text)
     if type(value) ~= "table" then return nil, name .. ": " .. tostring(err) end
-    if name == "R" then
-      view.CurrentRun = view.CurrentRun or {}
-      for k, v in pairs(value.value) do view.CurrentRun[k] = v end
-    elseif name == "R$" then
+    if name == "R" or name == "R$" or name == "Rp" then
       view.CurrentRun = view.CurrentRun or {}
       for k, v in pairs(value.value) do view.CurrentRun[k] = v end
     elseif name:sub(1, 2) == "G." then view.GameState[name:sub(3)] = value.value end
@@ -513,7 +552,8 @@ function HubLocal.install(st, g, Gate, gateState, up)
   if st.merge and st.merge.held and type(g.RemoveInputBlock) == "function" then pcall(g.RemoveInputBlock, HOLD) end
   st.merge = nil
   if st.puppets then pcall(Puppet.clear, st.puppets, g); st.puppets = nil end
-  st.posKey = nil
+  st.peerMotion = nil
+  st.posKey, st.lastLocalMap, st.lastLocalX, st.lastLocalY = nil, nil, nil, nil
   g.GameState, g.CurrentRun = value.GameState, value.CurrentRun
   -- The authority's copy of this seat's partition: the uplink diffs against it (H4).
   st.uplinkBase, st.uplinkSent = SeatState.extract(value.GameState, value.CurrentRun), nil
@@ -542,10 +582,15 @@ function HubLocal.leave(st, g, Gate, gateState, up)
   if up then pcall(uplinkStep, st, up, g) end
   st.uplinkBase, st.worldBase, st.uplinkHold = nil, nil, nil
   if st.puppets then pcall(Puppet.clear, st.puppets, g); st.puppets = nil end
+  st.peerMotion = nil
+  st.posKey, st.lastLocalMap, st.lastLocalX, st.lastLocalY = nil, nil, nil, nil
   if type(g.SessionState) == "table" and g.SessionState.InFlashback then
     g.SessionState.InFlashback = false
     if type(g.ShowCombatUI) == "function" then pcall(g.ShowCombatUI, "Flashback") end
   end
+  -- D096: leaving Crossroads local mode clears CurrentHubRoom/PreviousDeathAreaRoom
+  -- (retail StartOver clears both in DeathLoopLogic.lua:570-571; guests skip StartOver).
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
   Gate.setMode(gateState, g, "view")
   st.mode, st.installedId, st.installedSerial = "view", nil, nil
   st.leaves = st.leaves + 1
@@ -629,24 +674,52 @@ end
 -- The presence relay (H3; D073 display data): this seat's local hero
 -- position goes up at most every PRESENCE_SECONDS when it changed; the other
 -- seats on this seat's map are drawn as hero puppets with their name labels.
+-- D100: tracks peer movement/teleport state so walking peers play MelinoeRun
+-- (with a STOP_GRACE anti-jitter window before returning to MelinoeIdle), while
+-- explicit/large teleports (> TELEPORT_JUMP or bumped tp) jump directly with
+-- start/end teleport VFX and MelinoeIdle (never standing-slide).
 HubLocal.PRESENCE_SECONDS = 0.05
+HubLocal.TELEPORT_JUMP = 220
+HubLocal.MOVE_EPS = 2.0
+HubLocal.STOP_GRACE = 0.15
+HubLocal.MOVE_CLIP = "MelinoeRun"
+HubLocal.IDLE_CLIP = "MelinoeIdle"
 local function clock() return os.clock() end
-function HubLocal.presence(st, g)
+
+function HubLocal.markTeleport(st)
+  if type(st) ~= "table" then return nil end
+  st.localTp = (st.localTp or 0) + 1
+  st.tpMarked = true
+  st.nextPos = 0
+  return st.localTp
+end
+
+function HubLocal.presence(st, g, nowOverride)
+  local now = type(nowOverride) == "number" and nowOverride or clock()
   local hub, hero = g.CurrentHubRoom, g.CurrentRun and g.CurrentRun.Hero
   local map = type(hub) == "table" and hub.Name or nil
   if map and hero and hero.ObjectId and type(g.GetLocation) == "function" then
-    local now = clock()
     if now >= (st.nextPos or 0) then
       local point = g.GetLocation({ Id = hero.ObjectId })
       local x, y = point and (point.X or point.x), point and (point.Y or point.y)
       local a = type(g.GetAngle) == "function" and g.GetAngle({ Id = hero.ObjectId }) or 0
       if type(x) == "number" and type(y) == "number" then
+        if st.tpMarked then
+          st.tpMarked = nil
+        elseif st.lastLocalMap == map and type(st.lastLocalX) == "number" and type(st.lastLocalY) == "number" then
+          local dx, dy = x - st.lastLocalX, y - st.lastLocalY
+          if dx * dx + dy * dy > HubLocal.TELEPORT_JUMP * HubLocal.TELEPORT_JUMP then
+            st.localTp = (st.localTp or 0) + 1
+          end
+        end
+        st.lastLocalMap, st.lastLocalX, st.lastLocalY = map, x, y
         local busy = g.PlayingTextLines == true and "talk" or nil
-        local key = ("%s:%.1f:%.1f:%.1f:%s"):format(map, x, y, a, tostring(busy))
+        local tp = st.localTp
+        local key = ("%s:%.1f:%.1f:%.1f:%s:%s"):format(map, x, y, a, tostring(busy), tostring(tp))
         if key ~= st.posKey then
           st.posKey, st.nextPos = key, now + HubLocal.PRESENCE_SECONDS
           st.posSent = (st.posSent or 0) + 1
-          send(st, Messages.hubPos(map, x, y, a, busy))
+          send(st, Messages.hubPos(map, x, y, a, busy, tp))
         end
       end
     end
@@ -655,16 +728,61 @@ function HubLocal.presence(st, g)
   st.puppets = st.puppets or Puppet.new()
   local puppets = st.puppets
   Puppet.room(puppets, g, 1)
+  st.peerMotion = st.peerMotion or {}
+  local seenPeers = {}
   st.drawn = 0
+  local jumpSq = HubLocal.TELEPORT_JUMP * HubLocal.TELEPORT_JUMP
+  local moveSq = HubLocal.MOVE_EPS * HubLocal.MOVE_EPS
   for _, peer in ipairs(st.peers or {}) do
     if peer.s ~= st.seat and peer.map == map then
-      local p = Puppet.ensure(puppets, g, { k = "peer:" .. peer.s, c = "hero", x = peer.x, y = peer.y, a = peer.a })
+      local key = "peer:" .. peer.s
+      local p = Puppet.ensure(puppets, g, { k = key, c = "hero", x = peer.x, y = peer.y, a = peer.a })
       if p then
-        Puppet.place(puppets, g, p, peer.x, peer.y, peer.a)
+        seenPeers[key] = true
+        local peerTp = type(peer.tp) == "number" and peer.tp or 0
+        local m = st.peerMotion[key]
+        if not m or m.puppetId ~= p.id then
+          m = { puppetId = p.id, x = peer.x, y = peer.y, at = now, tp = peerTp, moving = false, lastMoveAt = nil }
+          st.peerMotion[key] = m
+          Puppet.place(puppets, g, p, peer.x, peer.y, peer.a)
+          Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
+        else
+          local dx, dy = peer.x - m.x, peer.y - m.y
+          local distSq = dx * dx + dy * dy
+          local teleported = (peerTp ~= m.tp) or (distSq > jumpSq)
+          if teleported then
+            TeleportAction.playStartFx(g, m.x, m.y)
+            Puppet.place(puppets, g, p, peer.x, peer.y, peer.a)
+            TeleportAction.playEndFx(g, p.id)
+            m.x, m.y, m.at, m.tp = peer.x, peer.y, now, peerTp
+            m.moving, m.lastMoveAt = false, nil
+            Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
+            st.peerTeleports = (st.peerTeleports or 0) + 1
+          elseif distSq > moveSq then
+            Puppet.place(puppets, g, p, peer.x, peer.y, peer.a)
+            m.x, m.y, m.at, m.lastMoveAt = peer.x, peer.y, now, now
+            if not m.moving then
+              m.moving = true
+              st.peerRuns = (st.peerRuns or 0) + 1
+            end
+            Puppet.anim(puppets, g, p, HubLocal.MOVE_CLIP)
+          else
+            Puppet.place(puppets, g, p, peer.x, peer.y, peer.a)
+            m.at = now
+            if m.moving and m.lastMoveAt and (now - m.lastMoveAt) >= HubLocal.STOP_GRACE then
+              m.moving = false
+              st.peerIdles = (st.peerIdles or 0) + 1
+              Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
+            end
+          end
+        end
         Puppet.label(puppets, g, p, peer.name)
         st.drawn = st.drawn + 1
       end
     end
+  end
+  for key in pairs(st.peerMotion) do
+    if not seenPeers[key] then st.peerMotion[key] = nil end
   end
   Puppet.sweep(puppets, g)
 end
@@ -705,6 +823,14 @@ function HubLocal.lines(st, g, out)
   table.sort(drawn)
   out[#out + 1] = ("hubPeers sent=%d peers=%s drawn=%d puppets=%s"):format(st.posSent or 0,
     #peers > 0 and table.concat(peers, ",") or "none", st.drawn or 0, #drawn > 0 and table.concat(drawn, ",") or "none")
+  local clips = {}
+  for key, p in pairs(st.puppets and st.puppets.byKey or {}) do
+    clips[#clips + 1] = ("%s:%s"):format(key, tostring(p.clip or "none"))
+  end
+  table.sort(clips)
+  out[#out + 1] = ("hubMotion runs=%d idles=%d teleports=%d clips=%s"):format(
+    st.peerRuns or 0, st.peerIdles or 0, st.peerTeleports or 0,
+    #clips > 0 and table.concat(clips, ",") or "none")
 end
 
 return HubLocal

@@ -617,7 +617,7 @@ function Get-TrioFingerprint($Info) {
 # Configurable durations of the server (D039/D036): <store>\config.json holds
 # the test overrides on top of the package defaults (exitVoteSeconds = 1);
 # trio config set writes it and reloads (src/main.lua rereads these keys).
-$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout', 'roomSyncIdleSeconds', 'presenceSuspectSeconds', 'presenceOfflineSeconds')
+$script:TrioConfigKeys = @('exitVoteSeconds', 'roomSyncTimeout', 'roomSyncIdleSeconds', 'cutsceneTimeout', 'presenceSuspectSeconds', 'presenceOfflineSeconds')
 
 function Get-TrioConfig {
     $path = Join-Path (Get-TrioStore) 'config.json'
@@ -1277,6 +1277,39 @@ function Invoke-TrioAction([string[]]$Words) {
             }
             throw $usage
         }
+        'cutscene' {
+            # trio cutscene status | start [kind] [timeout] | skip <1|2> [id] | done <1|2> [id]
+            $usage = 'Use trio cutscene status | start [kind] [timeout] | skip <1|2> [id] | done <1|2> [id].'
+            if ($Words.Count -lt 2) { throw $usage }
+            if ($Words[1] -ceq 'status' -and $Words.Count -eq 2) {
+                $reply = Invoke-TrioControl (Get-TrioInfo) 'cutscene status' 30000
+                if (!$reply.ok) { throw "trio cutscene: $($reply.header)" }
+                return $reply
+            }
+            if ($Words[1] -ceq 'start' -and $Words.Count -in 2, 3, 4) {
+                $cmd = ($Words[0..($Words.Count - 1)] -join ' ')
+                $reply = Invoke-TrioControl (Get-TrioInfo) $cmd 30000
+                if (!$reply.ok) { throw "trio cutscene: $($reply.header)" }
+                return $reply
+            }
+            if ($Words[1] -cin 'skip', 'done' -and $Words.Count -in 3, 4 -and $Words[2] -cin '1', '2') {
+                $profile = Get-TrioProfile (Get-TrioInfo) "guest$($Words[2])"
+                $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                $tail = if ($Words.Count -eq 4) { " $($Words[3])" } else { '' }
+                [IO.File]::WriteAllText("$profile\guestui-cmd.txt", "$id cutscene $($Words[1])$tail`n")
+                $deadline = [DateTime]::UtcNow.AddSeconds(5)
+                while ([DateTime]::UtcNow -lt $deadline) {
+                    $reply = Read-DualText "$profile\guestui-reply.txt"
+                    if ($reply -and $reply.StartsWith("$id ")) {
+                        if ($reply -cmatch "\A$id err ") { throw "trio cutscene $($Words[1]): $reply" }
+                        return [ordered]@{ seat = [int]$Words[2]; reply = $reply }
+                    }
+                    Start-Sleep -Milliseconds 50
+                }
+                throw "trio cutscene $($Words[1]): no reply from guest$($Words[2]) within 5 s."
+            }
+            throw $usage
+        }
         'guestui' {
             # trio guestui <1|2> boon <choice> [op] | runclear close | click exit|talk|boon|runclear ...
             $usage = 'Use trio guestui <1|2> boon <choice> [op] | runclear close | click <target> [...].'
@@ -1316,6 +1349,7 @@ function Invoke-TrioAction([string[]]$Words) {
             #   trio hub next <1|2>                             advance a local retail dialogue line on that guest (D037)
             #   trio hub depart <1|2>                           ... and its local use of the door (a departure request, H6)
             #   trio hub teleport <1|2> <x> <y>                 the guest's local hero (its position is local, D068)
+            #   trio hub walk <1|2> <dx> <dy>                   smoothly walk the guest's local hero by (dx, dy) (D100)
             #   trio hub switch <1|2> <map>                     the guest's local retail hub door to <map>
             $usage = 'Use trio hub corrupt <1|2> <GameState path> <number|true|false|nil> | hub get <1|2> <GameState path> | hub goto <1|2> escape | hub depart <1|2> | hub use <1|2> <objectId> | hub plant <1|2> <plotId> <seed> | hub mainline <1|2> <TextLines> on|off|clear | hub near <1|2> <UnitName> | hub buy <1|2> <WorldUpgrade> | hub quest <1|2> open|close|view <Quest>|cashout <Quest> | hub gift <1|2> <Npc> <Resource> <TextLines> | hub shrine <1|2> up|down <Vow> | reset | close | hub tick <1|2> <Garden|Cook|Mailbox>TimeTick <n> | hub talk <1|2> <NpcName> <TextLines> | hub next <1|2> | hub teleport <1|2> <x> <y> | hub switch <1|2> <map>.'
             if ($Words.Count -lt 3 -or $Words[2] -cnotin '1', '2') { throw $usage }
@@ -1336,6 +1370,7 @@ function Invoke-TrioAction([string[]]$Words) {
                 'use' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[0-9]{1,12}\z') { throw $usage } }
                 'get' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_.]{1,120}\z') { throw $usage } }
                 'teleport' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A-?[0-9.]+\z' -or $Words[4] -cnotmatch '\A-?[0-9.]+\z') { throw $usage } }
+                'walk' { if ($Words.Count -ne 5 -or $Words[3] -cnotmatch '\A-?[0-9.]+\z' -or $Words[4] -cnotmatch '\A-?[0-9.]+\z') { throw $usage } }
                 'switch' { if ($Words.Count -ne 4 -or $Words[3] -cnotmatch '\A[A-Za-z0-9_]{1,64}\z') { throw $usage } }
                 default { throw $usage }
             }

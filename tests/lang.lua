@@ -172,7 +172,8 @@ local function sampleSnap2()
         left = 1, votes = { "confirm", "pending" }, res = "go" },
       boss = { { id = 501, name = "Hecate_Full", hp = 500, mhp = 1000, st = 1, sts = 3, ph = 2, phs = 2 } },
       clear = { id = 1, kind = "underworld", msg = "ClearMessage_Default", time = 123.5, shrine = 4,
-        closed = { "open", "closed" }, left = 25 } },
+        closed = { "open", "closed" }, left = 25 },
+      cut = { id = 2, kind = "BossIntro", states = { [1] = "skipped", [2] = "watching" }, left = 45 } },
     ack = { 1, 2 }, hud = { false, { hp = 1, mhp = 2, mp = 0, mmp = 0 } }, names = { "Guest1", "Guest2" },
     ents = {
       { k = "4:1", id = 7, c = "hero", n = "PlayerUnit", s = 1, x = 0, y = 0, act = { w = "WeaponStaffSwing", ph = "fire", t0 = 9 } },
@@ -248,6 +249,7 @@ test("on-screen text in src comes from the text table or player names", function
     ["client/boss_bar.lua"] = { RawText = 1 },
     ["client/boon_menu.lua"] = { RawText = 3 },
     ["client/run_clear_view.lua"] = { RawText = 1 },
+    ["client/cutscene_view.lua"] = { RawText = 1 },
     ["client/down_notice.lua"] = { RawText = 1 },
     ["hack/nameplates.lua"] = { RawText = 1 },
     ["client/wallet_hud.lua"] = { RawText = 1 }, -- Text.get("wallet.title", ...)

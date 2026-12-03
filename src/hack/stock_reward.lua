@@ -28,6 +28,7 @@
 local Session = import("protocol/session.lua")
 local StockBoon = import("hack/stock_boon.lua")
 local Shares = import("gameplay/shares.lua")
+local SeatContext = import("hack/seat_context.lua")
 local Reward = {}
 
 local function seatOf(game, seat)
@@ -183,6 +184,76 @@ function Reward.list(game, seat)
   return header, lines
 end
 
+-- Retail HandleLootPickup (InteractLogic.lua:714-718) & EventPresentation
+-- (1357-1368) record the loot use and run loot history once per drop.
+-- When mainline pickup dialogue plays, RecordUse MUST run AFTER PlayTextLines:
+-- TrialUpgrade lines like ChaosAboutChronosNightmare01_B require
+-- PathFalse = { "CurrentRun", "UseRecord", "TrialUpgrade" } inside PlayTextLines.
+local function recordLootPickup(game, g, unit, seat, share)
+  local source = share.reward.object
+  if share.reward.pickupRecorded or type(source) ~= "table" then return end
+  share.reward.pickupRecorded = seat
+  local s = type(game.SeatContext) == "function" and game:SeatContext() or nil
+  local function record()
+    if source.ManualRecordUse and type(g.RecordUse) == "function" and source.ObjectId ~= nil then
+      pcall(g.RecordUse, source.ObjectId, source.Name)
+    end
+    local run = g.CurrentRun
+    if type(run) == "table" and type(source.Name) == "string" then
+      if type(run.LootTypeHistory) == "table" then
+        run.LootTypeHistory[source.Name] = (run.LootTypeHistory[source.Name] or 0) + 1
+      end
+      if type(run.LootBiomeRecord) == "table" then
+        run.LootBiomeRecord[source.Name] = (run.LootBiomeRecord[source.Name] or 0) + 1
+      end
+    end
+  end
+  if s and SeatContext.active(s) and g.CurrentRun and g.CurrentRun.Hero ~= unit then
+    SeatContext.scoped(s, g.CurrentRun, unit, record)
+  else
+    record()
+  end
+end
+
+-- Retail LootPickupPresentation (EventPresentation.lua:1326-1368) picks pickup
+-- dialogue on the loot before opening the choice menu; play mainline pickup
+-- lines (e.g. ApolloFirstPickUp, ChaosAboutChronosNightmare01/_B) once as a
+-- shared team dialogue with the taking seat as initiator (no gather), then
+-- record use and open that seat's boon share when it ends.
+local function pickupMainlineLines(game, g, unit, seat, source)
+  if type(source) ~= "table" or source.BlockTextLines then return nil end
+  if type(game.TalkMainlineDialogue) ~= "function" or type(g.PlayTextLines) ~= "function" then return nil end
+  local function pick()
+    if type(source.NextInteractLines) == "table" then
+      if source.RecheckConversationOnLootPickup and type(g.IsTextLineEligible) == "function"
+        and not g.IsTextLineEligible(g.CurrentRun, source, source.NextInteractLines) then
+        source.NextInteractLines = nil
+      else
+        return source.NextInteractLines, true
+      end
+    end
+    if type(source.InteractTextLineSets) == "table" and type(g.GetRandomEligibleTextLines) == "function" then
+      local prio = type(g.GetNarrativeDataValue) == "function"
+        and g.GetNarrativeDataValue(source, "InteractTextLinePriorities") or nil
+      return g.GetRandomEligibleTextLines(source, source.InteractTextLineSets, prio), false
+    end
+  end
+  local textLines, fromNext
+  local s = type(game.SeatContext) == "function" and game:SeatContext() or nil
+  if type(game.InSeatContext) == "function" then
+    local ok, a, b = pcall(game.InSeatContext, game, seat, pick)
+    if ok then textLines, fromNext = a, b end
+  elseif s and SeatContext.active(s) and g.CurrentRun and g.CurrentRun.Hero ~= unit then
+    textLines, fromNext = SeatContext.scoped(s, g.CurrentRun, unit, pick)
+  else
+    textLines, fromNext = pick()
+  end
+  if type(textLines) == "table" and type(textLines.Name) == "string" and game:TalkMainlineDialogue(textLines.Name) then
+    return textLines, fromNext
+  end
+  return nil
+end
+
 function Reward.take(game, seat, id)
   local unit, reason = seatOf(game, seat)
   if not unit then return nil, reason end
@@ -206,8 +277,49 @@ function Reward.take(game, seat, id)
       if share.entry and share.entry.consumed then
         return nil, "already-taken choice=" .. share.entry.consumed
       end
+      if share.reward.pickupTalking then
+        return nil, "pickup dialogue in progress"
+      end
       local options, why = rollText(share.member.rolls[share.member.round])
       if not options then return nil, "no options for this seat: " .. tostring(why) end
+      local offer = share.objectId and StockBoon.offerOf(g, load, share.objectId) or StockBoon.offerFor(g, load, share.reward)
+      if not share.reward.pickupTalked and not (offer and offer.dialoguePlayed) then
+        local source = (offer and offer.source) or share.reward.object
+        local textLines, fromNext = pickupMainlineLines(game, g, unit, seat, source)
+        if textLines then
+          if offer then offer.dialoguePlayed = true end
+          if fromNext then source.NextInteractLines = nil end
+          share.reward.pickupTalking = true
+          local function playPickup()
+            g.CurrentLootData = source
+            local ok, err = pcall(g.PlayTextLines, source, textLines, { ScreenArgs = { SkipQuestStatusCheck = true } })
+            recordLootPickup(game, g, unit, seat, share)
+            share.reward.pickupTalking = nil
+            share.reward.pickupTalked = textLines.Name
+            share.member.taken = true
+            if not ok then error(err, 0) end
+          end
+          local s = type(game.SeatContext) == "function" and game:SeatContext() or nil
+          local function launch()
+            if type(g.thread) ~= "function" then
+              if s and SeatContext.active(s) and g.CurrentRun and g.CurrentRun.Hero ~= unit then
+                return SeatContext.scoped(s, g.CurrentRun, unit, playPickup)
+              end
+              return playPickup()
+            end
+            if type(game.ThreadInSeatContext) == "function" then
+              return game:ThreadInSeatContext(seat, playPickup)
+            end
+            if s and SeatContext.active(s) and g.CurrentRun and g.CurrentRun.Hero ~= unit then
+              return SeatContext.scoped(s, g.CurrentRun, unit, g.thread, playPickup)
+            end
+            return g.thread(playPickup)
+          end
+          if type(game.RunSeatEvent) == "function" then game:RunSeatEvent(seat, launch) else launch() end
+          return "talking name=" .. tostring(share.reward.kind) .. " lines=" .. tostring(textLines.Name)
+        end
+      end
+      recordLootPickup(game, g, unit, seat, share)
       share.member.taken = true
       return "opened name=" .. tostring(share.reward.kind) .. " options=" .. table.concat(options, ",")
     end

@@ -42,13 +42,16 @@
 - 主线送礼档：`TextLinesRecord[档]`（NarrativeLogic.lua:356）、`GiftRecord[NPC]`（GiftLogic.lua:206-212）、`GiftTextLinesOrderRecord[NPC]`（229-230）随席（D064）。离线席重新入座时由 perseat 补写给该席（台账见 `docs/dialogue.md`），不扣资源。
 - 主线对白：只写世界记录（`TextLinesRecord`、选项的 `TextLinesChoiceRecord`），没有随席部分。
 
-## 主线对白（M0 读取其 TextLinesRecord，45 句）
+## 主线对白（M0 读取其 TextLinesRecord，60 句）
 
 | 对白 | 定义 |
 | --- | --- |
+| `AchillesTrueEnding01` | NPCData.lua:11493 |
 | `ApolloFirstPickUp` | LootData_Apollo.lua:301 |
 | `CerberusBossOutro01` | EnemyData_InfestedCerberus.lua:737 |
+| `CerberusTrueEnding01` | NPCData_Hades.lua:6625 |
 | `ChaosAboutChronosNightmare01` | LootData_Chaos.lua:1418 |
+| `ChaosAboutChronosNightmare01_B` | LootData_Chaos.lua:1494 |
 | `ChronosBossOutro01` | EnemyData_Chronos.lua:3584 |
 | `ChronosBossWonAgainstHim01` | EnemyData_Chronos.lua:1817 |
 | `ChronosNightmare01` | NPCData_Chronos.lua:1538 |
@@ -57,14 +60,18 @@
 | `HadesTrueEnding01` | NPCData_Chronos.lua:2944 |
 | `HecateAboutChronosBossW01` | NPCData_Hecate.lua:2576 |
 | `HecateAboutHermes01` | NPCData_Hecate.lua:3269 |
+| `HecateAboutStormStop01` | NPCData_Hecate.lua:6233 |
 | `HecateAboutTyphonFight03` | NPCData_Hecate.lua:2204 |
 | `HecateAboutTyphonFight03_B` | NPCData_Hecate.lua:2263 |
 | `HecateBathHouse02` | NPCData_Hecate.lua:8730 |
 | `HecateBossAboutHermes01` | EnemyData_Hecate.lua:3138 |
+| `HecateBossAboutHermes02` | EnemyData_Hecate.lua:3160 |
+| `HecateBossKidnapped01` | EnemyData_Hecate.lua:4064 |
 | `HecateBossOutro01` | EnemyData_Hecate.lua:4696 |
 | `HecateFirstMeeting` | NPCData_Hecate.lua:490 |
 | `HecateFirstMeeting_B` | NPCData_Hecate.lua:599 |
 | `HecateFishing02` | NPCData_Hecate.lua:8381 |
+| `HecateHideAndSeek01` | NPCData_Hecate.lua:9145 |
 | `HecateHideAndSeek03` | NPCData_Hecate.lua:9255 |
 | `HeraclesFieldAboutFates01` | NPCData_Heracles.lua:1396 |
 | `HermesFirstPickUp` | NPCData_Hermes.lua:227 |
@@ -77,17 +84,25 @@
 | `MorosTaverna02` | NPCData_Moros.lua:7501 |
 | `NeoChronosAboutFates01` | NPCData_Chronos.lua:2037 |
 | `NeoChronosAboutOlympus01` | NPCData_Chronos.lua:2823 |
+| `NeoChronosAboutOlympus01_B` | NPCData_Chronos.lua:2876 |
 | `NeoChronosAboutTartarus01` | NPCData_Chronos.lua:2696 |
+| `NeoChronosAboutTartarus01_B` | NPCData_Chronos.lua:2749 |
 | `PalaceBoonExit01` | RoomDataQ.lua:3058 |
+| `PersephoneTrueEnding01` | NPCData_Hades.lua:5827 |
 | `PrometheusAboutFates02` | EnemyData_Prometheus.lua:2891 |
 | `PrometheusAboutMortals01` | EnemyData_Prometheus.lua:2158 |
 | `SeleneTrueEnding01` | NPCData.lua:7626 |
 | `ZagreusPastFirstMeeting` | NPCData.lua:7785 |
 | `ZagreusPastMeeting02` | NPCData.lua:7904 |
+| `ZagreusPastMeeting02_2` | NPCData.lua:7989 |
+| `ZagreusPastMeeting03` | NPCData.lua:8076 |
+| `ZagreusPastMeeting04` | NPCData.lua:8147 |
 | `ZagreusPastMeeting04_2` | NPCData.lua:8217 |
 | `ZagreusPastMeeting04_3` | NPCData.lua:8313 |
 | `ZagreusPastMeeting05` | NPCData.lua:8405 |
 | `ZagreusPastMeeting06` | NPCData.lua:8510 |
+| `ZagreusPastMeeting06_B` | NPCData.lua:8688 |
+| `ZagreusTrueEnding01` | NPCData.lua:9317 |
 | `ZeusPalaceFirstMeeting` | NPCData.lua:9490 |
 | `ZeusPalaceFirstMeetingAlt` | NPCData.lua:9564 |
 | `ZeusPalaceMeeting02` | NPCData.lua:9640 |

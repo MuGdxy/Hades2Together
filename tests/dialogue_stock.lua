@@ -431,5 +431,24 @@ test("D066 + D057: a main story dialogue gathers (talking via a local call, far)
   positions[40000] = { X = 0, Y = 0 }
 end)
 
+test("mainline boss outro (no actionSeat, heroes far away): plays shared immediately without gathering", function()
+  local boss = { ObjectId = 777, Name = "Hecate" }
+  positions[777] = { X = 5000, Y = 5000 }
+  positions[40000] = { X = 0, Y = 0 }
+  positions[1000002] = { X = 0, Y = 0 }
+  local outro = { Name = "HecateBossOutro01", { Cue = "/VO/Hecate_0001", Text = "Enough." } }
+  stock.GameState.TextLinesRecord.HecateBossOutro01 = nil
+  stock.thread(stock.PlayTextLines, boss, outro)
+  frames(20)
+  eq(game:TalkGatherView(1), nil, "boss outro does not gather")
+  eq(Dialogue.playing(game.talk), true, "boss outro playing immediately")
+  eq(game.talk.shared.current.name, "HecateBossOutro01")
+  eq(game.talk.shared.current.mainline, true)
+  eq(game:Talk(1, "advance", nil, "guest"), "advance")
+  frames(40)
+  eq(Dialogue.playing(game.talk), false, "boss outro ended")
+  eq(stock.GameState.TextLinesRecord.HecateBossOutro01, true)
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

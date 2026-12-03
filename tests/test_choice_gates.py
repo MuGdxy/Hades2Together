@@ -44,6 +44,10 @@ class ChoiceGateTests(unittest.TestCase):
         # D066/D089: dialogues whose TextLinesRecord M0 reads, plus flashback conclusion dialogues.
         names = [name for name, _ in self.dialogues]
         for name in ("ZeusPalaceFirstMeeting", "HecateAboutChronosBossW01", "MorosGrantsQuestLog", "ZagreusPastMeeting02",
+                     "ZagreusPastMeeting02_2", "ZagreusPastMeeting03", "ZagreusPastMeeting04",
+                     "HecateAboutStormStop01", "HecateBossKidnapped01", "HecateHideAndSeek01",
+                     "ZagreusTrueEnding01", "AchillesTrueEnding01", "CerberusTrueEnding01", "PersephoneTrueEnding01",
+                     "ChaosAboutChronosNightmare01_B", "NeoChronosAboutTartarus01_B", "NeoChronosAboutOlympus01_B",
                      "HecateHideAndSeek03", "ChronosNightmare01"):
             self.assertIn(name, names)
         self.assertEqual([name for name, _ in self.flashback_end], ["ChronosNightmare01", "HecateHideAndSeek03"])

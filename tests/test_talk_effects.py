@@ -32,6 +32,11 @@ class TalkEffectTests(unittest.TestCase):
         # presentation (live story run F2: skipped on the authority, the flashback never ended).
         self.assertEqual(self.kind["Flashback03MemoryPresentation"], "A")
         self.assertEqual(self.kind["HypnosDream01EndPresentation"], "A", "ends the dream sequence")
+        # S7-S9 room passability, Hub exit unlock, and NPC interaction unblock on the authority (live mrun S6-S11):
+        self.assertEqual(self.kind["UnblockHubExitForNarrative"], "A", "clears BlockedByNarrative on Hub exit 391697")
+        self.assertEqual(self.kind["UpdateChronosFlashback"], "A", "destroys kitchen impassability 818405")
+        self.assertEqual(self.kind["DeathAreaRestoredUpdateHallwayBlocks"], "A", "destroys hallway impassability 800606/800607")
+        self.assertEqual(self.kind["RestoreAchillesInteraction"], "A", "unblocks Achilles in I_DeathAreaRestored")
         for name in ("PlayCharacterAnim", "GenericPresentation", "BoonInteractPresentation", "PlayEmoteAnimFromSource"):
             self.assertEqual(self.kind[name], "L", f"{name} is presentation")
 

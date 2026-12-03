@@ -161,6 +161,24 @@ function Messages.validCue(cue)
     and cue:match("^/[%w_/%- ]+$") ~= nil and not cue:find("%c")
 end
 
+-- Stock animation identifier (D099: allows hyphenated SJSON names like "FireFootstepL-Spawner").
+function Messages.validAnimName(name)
+  return type(name) == "string" and #name >= 1 and #name <= 96
+    and name:match("^[%w_%-%.:]+$") ~= nil and not name:find("%c")
+end
+
+-- Stock asset/icon path (D099: e.g. "GUI\\Icons\\Currency" or "GUI/Icons/Currency").
+function Messages.validAssetPath(path)
+  return type(path) == "string" and #path >= 1 and #path <= 128
+    and path:match("^[%w_%-%./\\]+$") ~= nil and not path:find("%.%.", 1, true) and not path:find("%c")
+end
+
+-- Stock text/localization key (D099: overhead / in-combat text keys, never free prose).
+function Messages.validTextKey(text)
+  return type(text) == "string" and #text >= 1 and #text <= 128
+    and text:match("^[%w_%-%.:/@\\!{}+%% ]+$") ~= nil and not text:find("%c")
+end
+
 -- A seat block reason (Game:SeatInputBlock): talk, cutscene, or stock:<retail
 -- block name or flag>.
 Messages.MAX_BLOCK_REASONS = 16
@@ -223,14 +241,17 @@ local function denseArray(list, maxCount, item)
   return count == #list
 end
 
-local ENTITY_CLASSES = set("hero", "unit", "obj", "proj")
+local ENTITY_CLASSES = set("hero", "unit", "obj", "proj", "fx")
 local OBJECT_STATES = set("locked", "unlocked", "present", "intact", "broken")
 local OBJECT_KINDS = set("door", "loot", "pickup", "breakable")
 -- D041: act (current weapon action), hitT (tick of the last hp drop); a
--- projectile entity (c = "proj") carries o (owner key), t0 (spawn tick), spd, rng.
+-- projectile entity (c = "proj") carries o (owner key), t0 (spawn tick), spd,
+-- rng, optional sc/br/sm/ft/tgt (D097 native projectile params); a visual
+-- anchor entity (c = "fx", D097 reticles/markers, D099 attached chat bubbles)
+-- carries clip, sr, g, sp, att, oz, mkr.
 local ENTITY_FIELDS = set("k", "id", "c", "n", "s", "x", "y", "a", "vx", "vy", "hp", "mhp", "al", "vis", "sc", "st", "sub",
-  "act", "hitT", "o", "t0", "spd", "rng")
-local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "spd", "rng" }
+  "act", "hitT", "tp", "o", "t0", "spd", "rng", "br", "sm", "ft", "tgt", "clip", "sr", "g", "sp", "att", "oz", "mkr")
+local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "spd", "rng", "br", "sm", "sr", "sp", "oz" }
 -- Weapon phases: charge (pre-attack / charge start), fire, recover (post
 -- attack); spawn is the unit's own activation (w = the unit name).
 local ACT_PHASES = set("charge", "fire", "recover", "spawn")
@@ -241,13 +262,35 @@ local ACT_FIELDS = set("w", "ph", "t0")
 -- ld: with mode, the authority's map load (its commits name the load they belong to).
 -- boss: active guardian/boss health bars (D041); clear: per-seat run-clear
 -- screen state (D061-2).
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "ld", "tm", "fb", "cr", "boss", "clear")
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "ld", "tm", "fb", "cr", "boss", "clear", "cut", "intro", "bnr", "bgm")
 local BOSS_BAR_FIELDS = set("id", "name", "hp", "mhp", "arm", "marm", "sh", "st", "sts", "ph", "phs", "grp", "inv")
 Messages.MAX_BOSS_BARS = 8
 local CLEAR_FIELDS = set("id", "kind", "time", "shrine", "msg", "left", "closed")
 local CLEAR_KINDS = set("underworld", "surface", "dream")
 local CLEAR_SEATS = set("open", "closed", "offline")
 Messages.RUN_CLEAR_OPS = set("close")
+-- Locking cutscene / presentation global barrier (D093, authority/cutscene.lua)
+-- and guest local major-cutscene replay cue (D095, client/cutscene_play.lua).
+local CUT_FIELDS = set("id", "kind", "states", "left", "cue")
+local CUT_STATES = set("watching", "done", "skipped")
+Messages.CUTSCENE_OPS = set("done", "skip")
+Messages.CUTSCENE_CUE_OPS = set(
+  "interstitial",
+  "death",
+  "hub_respawn",
+  "hub_post_credits",
+  "biome_map",
+  "restoration_illustration",
+  "flashback_memory"
+)
+local CUT_CUE_TABLES = set("RunIntroData", "GameOutroData", "QuestData", "RoomData", "HubRoomData", "ScreenData")
+local CUT_CUE_FIELDS = set(
+  "op", "tbl", "key", "idx", "allowSkip", "ignoreFrames",
+  "cleared", "trueEnding", "bountyCleared", "activeBounty", "dreamRun",
+  "roomSet", "encounter", "firstPlay", "biomeStart", "biomeEnd", "skipWait", "load"
+)
+local CUT_CUE_BOOLS = { "allowSkip", "ignoreFrames", "cleared", "trueEnding", "bountyCleared", "dreamRun", "firstPlay", "skipWait" }
+local CUT_CUE_NAMES = { "key", "activeBounty", "roomSet", "encounter", "biomeStart", "biomeEnd" }
 -- The story scenes (M0 G12/G13, docs/story.md): the remembrance (hack/flashback.lua:
 -- by = the seat playing the form, ph = on | back) and the end credits
 -- (hack/credits.lua: ph, el = scroll seconds so far, dur = the schedule's length).
@@ -283,9 +326,99 @@ local TRAIT_FIELDS = set("n", "r", "l")
 Messages.MAX_OWN_TRAITS = 128
 local EV2_FIELDS = set("t", "v", "tick", "list")
 
+-- D098: room entrance presentation state (snap2 room.intro) and biome/info
+-- banner presentation (snap2 room.bnr + ev2 k="banner"). Compact scalar
+-- whitelists only (never arbitrary tables, functions, or localized text).
+local ROOM_INTRO_FIELDS = set(
+  "fn", "zoomStart", "zoomDur", "heroAngle",
+  "camStart", "camEnd", "heroStart", "heroEnd",
+  "dur", "panDur", "wipe", "sfx", "bossSfx",
+  "bossShake", "bossShakeDur", "bossDelay",
+  "landAnim", "skipBanner", "dream", "angleTo"
+)
+local ROOM_INTRO_NAMES = { "wipe", "landAnim" }
+local ROOM_INTRO_IDS = { "camStart", "camEnd", "heroStart", "heroEnd", "angleTo" }
+local ROOM_INTRO_BOOLS = { "bossShake", "skipBanner", "dream" }
+local BANNER_KINDS = set("biome", "info")
+Messages.BANNER_KINDS = BANNER_KINDS
+local BANNER_FIELDS = set(
+  "id", "kind", "text", "subtitle", "dreamText", "dream", "skipDreamSubtitle",
+  "delay", "duration", "subDelay", "color", "fadeColor", "textColor", "subColor",
+  "fontScale", "anim", "animOut", "iconAnim", "iconAnimOut", "icon", "iconScale",
+  "addAnim", "gradAnim", "layer", "offsetY", "subOffsetY", "bgY",
+  "revealSfx", "subRevealSfx", "appearSfx", "skipScale",
+  "titleFont", "subFont", "subKey", "subVal"
+)
+local BANNER_EVENT_FIELDS = set(
+  "k", "id", "kind", "text", "subtitle", "dreamText", "dream", "skipDreamSubtitle",
+  "delay", "duration", "subDelay", "color", "fadeColor", "textColor", "subColor",
+  "fontScale", "anim", "animOut", "iconAnim", "iconAnimOut", "icon", "iconScale",
+  "addAnim", "gradAnim", "layer", "offsetY", "subOffsetY", "bgY",
+  "revealSfx", "subRevealSfx", "appearSfx", "skipScale",
+  "titleFont", "subFont", "subKey", "subVal"
+)
+local BANNER_NAMES = {
+  "text", "subtitle", "dreamText", "anim", "animOut", "iconAnim", "iconAnimOut",
+  "icon", "addAnim", "gradAnim", "layer", "titleFont", "subFont", "subKey",
+}
+local BANNER_BOOLS = { "dream", "skipDreamSubtitle", "skipScale" }
+local BANNER_COLORS = { "color", "fadeColor", "textColor", "subColor" }
+local BANNER_CUES = { "revealSfx", "subRevealSfx", "appearSfx" }
+
+-- D099: dynamic BGM state (snap2 room.bgm) and declarative presentation
+-- primitive forwarding (ev2 k="pres"). Every op and parameter is strictly
+-- whitelisted and bounded.
+local BGM_FIELDS = set("track", "sec", "paused", "secret", "spaused", "stems", "muted", "boss", "gen")
+Messages.PRES_OPS = set("overhead", "combat_text", "emote", "toast", "entity_fx", "screen_fx", "sound", "trait_ui")
+Messages.ENTITY_FX_FNS = set(
+  "Flash", "StopFlashing", "Shake", "AdjustZLocation", "SetHSV", "SetRGB",
+  "SetScaleX", "SetScaleY", "FlipHorizontal", "AddOutline", "RemoveOutline",
+  "SetAnimationFrameTarget", "SwapAnimation"
+)
+Messages.SCREEN_FX_FNS = set(
+  "ShakeScreen", "AdjustColorGrading", "AdjustFullscreenBloom",
+  "AdjustRadialBlurStrength", "AdjustRadialBlurDistance", "FadeIn", "FadeOut"
+)
+Messages.TRAIT_UI_FNS = set("activate", "number")
+local SOUND_FNS = set("play", "stop")
+local EMOTE_MODES = set("simple", "emote", "source")
+local HSV_CHANGE_TYPES = set("Absolute", "Multiply", "Add")
+local LUA_VALUE_KEYS = set("Amount", "Name", "DisplayName", "Text", "Count", "Value", "IconPath")
+
+local PRES_OP_FIELDS = {
+  overhead = set("k", "op", "e", "text", "amt", "col", "icon", "delay", "hold", "fade",
+    "ox", "oy", "toy", "taoy", "shAnim", "shSc", "skipSh", "g", "scr"),
+  combat_text = set("k", "op", "e", "text", "dur", "delay", "fade", "a", "g", "ox", "oy",
+    "rise", "skipRise", "skipSh", "skipFl", "flAnim", "flG", "sfx", "col", "fsize",
+    "img", "lkey", "lval", "useDesc", "stack", "scr"),
+  emote = set("k", "op", "e", "anim", "g", "oz", "sfx", "shSpd", "shDist", "dur", "delay", "mode"),
+  toast = set("k", "op", "title", "text", "anim", "wait", "dur"),
+  entity_fx = set("k", "op", "fn", "e", "spd", "minF", "maxF", "col", "dur", "exp",
+    "dist", "fall", "a", "easeIn", "easeOut", "hsv", "vct", "val",
+    "r", "gr", "b", "opa", "thk", "thr", "name", "inst", "dest", "rev"),
+  screen_fx = set("k", "op", "fn", "spd", "dist", "dur", "fall", "a", "name", "val", "col"),
+  sound = set("k", "op", "fn", "cue", "sid", "e", "delay", "dur", "vol", "s", "own"),
+  trait_ui = set("k", "op", "fn", "s", "name", "anim", "sp", "dur", "flash", "ignFl", "g",
+    "uses", "rem", "stack", "mana", "heal", "rar"),
+}
+local PRES_ALL_FIELDS = {}
+for _, fset in pairs(PRES_OP_FIELDS) do
+  for key in pairs(fset) do PRES_ALL_FIELDS[key] = true end
+end
+
 local function isBoolean(value) return type(value) == "boolean" end
 local function isSeat(value) return integer(value, 1, VIEW_LIMITS.seats) end
 local function isId(value) return integer(value, 1, 9007199254740991) end
+local function validColor(color)
+  return denseArray(color, 4, finiteNumber) and #color == 4
+end
+local function numberRange(min, max, openMin)
+  return function(v)
+    if not finiteNumber(v) then return false end
+    if openMin then return v > min and v <= max end
+    return v >= min and v <= max
+  end
+end
 
 function Messages.validAct(act)
   return type(act) == "table" and onlyKeys(act, ACT_FIELDS) and Messages.validResourceName(act.w)
@@ -296,10 +429,17 @@ function Messages.validViewEntity(e)
   if type(e) ~= "table" or not onlyKeys(e, ENTITY_FIELDS)
     or not Messages.validEntityKey(e.k) or not ENTITY_CLASSES[e.c]
     or not optional(e.act, Messages.validAct) or not optional(e.hitT, Messages.validTick)
+    or not optional(e.tp, isId)
     or not optional(e.o, Messages.validEntityKey) or not optional(e.t0, Messages.validTick)
+    or not optional(e.tgt, Messages.validEntityKey) or not optional(e.ft, isBoolean)
+    or not optional(e.clip, Messages.validResourceName) or not optional(e.g, Messages.validResourceName)
+    or not optional(e.att, Messages.validEntityKey) or not optional(e.mkr, Messages.validResourceName)
     -- A projectile key is "<inst>:p<n>" and only a projectile has one.
     or (e.c == "proj") ~= (e.k:find(":p", 1, true) ~= nil)
-    or (e.c ~= "proj" and (e.o ~= nil or e.t0 ~= nil or e.spd ~= nil or e.rng ~= nil))
+    or (e.c ~= "proj" and (e.o ~= nil or e.t0 ~= nil or e.spd ~= nil or e.rng ~= nil
+      or e.br ~= nil or e.sm ~= nil or e.ft ~= nil or e.tgt ~= nil))
+    or (e.c ~= "fx" and (e.clip ~= nil or e.sr ~= nil or e.g ~= nil or e.sp ~= nil
+      or e.att ~= nil or e.oz ~= nil or e.mkr ~= nil))
     or not optional(e.id, isId) or not optional(e.n, Messages.validResourceName)
     or not optional(e.s, isSeat) or not optional(e.al, isBoolean)
     or not optional(e.st, function(v) return OBJECT_STATES[v] == true end)
@@ -307,6 +447,7 @@ function Messages.validViewEntity(e)
   for _, key in ipairs(ENTITY_NUMBERS) do
     if not optional(e[key], finiteNumber) then return false end
   end
+  if (e.sr ~= nil and e.sr <= 0) or (e.br ~= nil and e.br <= 0) or (e.sm ~= nil and e.sm <= 0) then return false end
   return true
 end
 
@@ -400,6 +541,284 @@ function Messages.validRunClear(c)
     and denseArray(c.closed, VIEW_LIMITS.seats, function(v) return CLEAR_SEATS[v] == true end) and #c.closed >= 1
 end
 
+-- Major cutscene replay cue (D095): compact table pointing to read-only stock
+-- data plus whitelisted scalar flags (never large strings, tables, or functions).
+function Messages.validCutsceneCue(cue)
+  if type(cue) ~= "table" or not onlyKeys(cue, CUT_CUE_FIELDS)
+    or Messages.CUTSCENE_CUE_OPS[cue.op] ~= true
+    or not optional(cue.tbl, function(v) return CUT_CUE_TABLES[v] == true end)
+    or not optional(cue.idx, function(v) return integer(v, 1, 1000) end)
+    or not optional(cue.load, function(v) return integer(v, 0, 2 ^ 31) end) then
+    return false
+  end
+  for _, k in ipairs(CUT_CUE_BOOLS) do
+    if not optional(cue[k], isBoolean) then return false end
+  end
+  for _, k in ipairs(CUT_CUE_NAMES) do
+    if not optional(cue[k], Messages.validResourceName) then return false end
+  end
+  return true
+end
+
+-- Locking cutscene / presentation barrier state (D093, authority/cutscene.lua).
+function Messages.validCutsceneState(cut)
+  if type(cut) ~= "table" or not onlyKeys(cut, CUT_FIELDS) or not isId(cut.id)
+    or not Messages.validResourceName(cut.kind)
+    or not (finiteNumber(cut.left) and cut.left >= 0)
+    or not optional(cut.cue, Messages.validCutsceneCue)
+    or type(cut.states) ~= "table" then
+    return false
+  end
+  local count = 0
+  for seat, state in pairs(cut.states) do
+    count = count + 1
+    if not isSeat(seat) or CUT_STATES[state] ~= true or count > VIEW_LIMITS.seats then return false end
+  end
+  return count >= 1
+end
+
+-- D098: room entrance presentation metadata (snap2 room.intro).
+function Messages.validRoomIntro(intro)
+  if type(intro) ~= "table" or not onlyKeys(intro, ROOM_INTRO_FIELDS)
+    or not Messages.validResourceName(intro.fn) then
+    return false
+  end
+  for _, k in ipairs(ROOM_INTRO_NAMES) do
+    if not optional(intro[k], Messages.validResourceName) then return false end
+  end
+  for _, k in ipairs(ROOM_INTRO_IDS) do
+    if not optional(intro[k], isId) then return false end
+  end
+  for _, k in ipairs(ROOM_INTRO_BOOLS) do
+    if not optional(intro[k], isBoolean) then return false end
+  end
+  return optional(intro.zoomStart, numberRange(0, 4, true))
+    and optional(intro.zoomDur, numberRange(0, 30))
+    and optional(intro.heroAngle, numberRange(-360, 720))
+    and optional(intro.dur, numberRange(0, 30))
+    and optional(intro.panDur, numberRange(0, 30))
+    and optional(intro.bossShakeDur, numberRange(0, 15))
+    and optional(intro.bossDelay, numberRange(0, 15))
+    and optional(intro.sfx, Messages.validCue)
+    and optional(intro.bossSfx, Messages.validCue)
+end
+
+-- D098: biome location / info banner payload (snap2 room.bnr or ev2 k="banner").
+local function validBannerBody(b)
+  if type(b) ~= "table" or not isId(b.id) or BANNER_KINDS[b.kind] ~= true then
+    return false
+  end
+  if b.text == nil and b.dreamText == nil and b.subtitle == nil then
+    return false
+  end
+  for _, k in ipairs(BANNER_NAMES) do
+    if not optional(b[k], Messages.validResourceName) then return false end
+  end
+  for _, k in ipairs(BANNER_BOOLS) do
+    if not optional(b[k], isBoolean) then return false end
+  end
+  for _, k in ipairs(BANNER_COLORS) do
+    if not optional(b[k], validColor) then return false end
+  end
+  for _, k in ipairs(BANNER_CUES) do
+    if not optional(b[k], Messages.validCue) then return false end
+  end
+  if b.subVal ~= nil and not (finiteNumber(b.subVal) or Messages.validResourceName(b.subVal)) then
+    return false
+  end
+  return optional(b.delay, numberRange(0, 30))
+    and optional(b.duration, numberRange(0, 30))
+    and optional(b.subDelay, numberRange(0, 30))
+    and optional(b.fontScale, numberRange(0, 10, true))
+    and optional(b.iconScale, numberRange(0, 10, true))
+    and optional(b.offsetY, numberRange(-2000, 2000))
+    and optional(b.subOffsetY, numberRange(-2000, 2000))
+    and optional(b.bgY, numberRange(-2000, 2000))
+end
+
+function Messages.validBanner(b)
+  return type(b) == "table" and onlyKeys(b, BANNER_FIELDS) and validBannerBody(b)
+end
+
+-- D099: dynamic BGM state (snap2 room.bgm).
+function Messages.validBgm(bgm)
+  if type(bgm) ~= "table" or not onlyKeys(bgm, BGM_FIELDS) then return false end
+  if bgm.track == nil and bgm.secret == nil then return false end
+  return optional(bgm.track, Messages.validCue)
+    and optional(bgm.secret, Messages.validCue)
+    and optional(bgm.sec, numberRange(0, 100))
+    and optional(bgm.paused, isBoolean)
+    and optional(bgm.spaused, isBoolean)
+    and optional(bgm.boss, isBoolean)
+    and optional(bgm.stems, function(v) return denseArray(v, 16, Messages.validResourceName) end)
+    and optional(bgm.muted, function(v) return denseArray(v, 16, Messages.validResourceName) end)
+    and optional(bgm.gen, isId)
+end
+
+local function validHsv(hsv)
+  return denseArray(hsv, 3, finiteNumber) and #hsv == 3
+end
+
+local function validLuaValue(v)
+  if v == nil or finiteNumber(v) or isBoolean(v) or Messages.validTextKey(v) then return true end
+  if type(v) ~= "table" then return false end
+  local n = 0
+  for k, val in pairs(v) do
+    n = n + 1
+    if n > 8 or not LUA_VALUE_KEYS[k] then return false end
+    if k == "IconPath" then
+      if not Messages.validAssetPath(val) then return false end
+    elseif not (finiteNumber(val) or isBoolean(val) or Messages.validTextKey(val)) then
+      return false
+    end
+  end
+  return n >= 1
+end
+
+-- D099: declarative presentation primitive event (ev2 k="pres").
+function Messages.validPresEvent(ev)
+  if type(ev) ~= "table" or not Messages.PRES_OPS[ev.op] then return false end
+  local allowed = PRES_OP_FIELDS[ev.op]
+  if not allowed or not onlyKeys(ev, allowed) then return false end
+  local op = ev.op
+  if op == "overhead" then
+    return Messages.validTextKey(ev.text)
+      and optional(ev.e, Messages.validEntityKey)
+      and optional(ev.amt, finiteNumber)
+      and optional(ev.col, validColor)
+      and optional(ev.icon, Messages.validAssetPath)
+      and optional(ev.delay, numberRange(0, 15))
+      and optional(ev.hold, numberRange(0, 30))
+      and optional(ev.fade, numberRange(0, 15))
+      and optional(ev.ox, numberRange(-2000, 2000))
+      and optional(ev.oy, numberRange(-2000, 2000))
+      and optional(ev.toy, numberRange(-2000, 2000))
+      and optional(ev.taoy, numberRange(-2000, 2000))
+      and optional(ev.shAnim, Messages.validAnimName)
+      and optional(ev.shSc, numberRange(0, 10, true))
+      and optional(ev.skipSh, isBoolean)
+      and optional(ev.g, Messages.validResourceName)
+      and optional(ev.scr, isBoolean)
+  elseif op == "combat_text" then
+    return Messages.validTextKey(ev.text)
+      and optional(ev.e, Messages.validEntityKey)
+      and optional(ev.dur, numberRange(0, 30))
+      and optional(ev.delay, numberRange(0, 15))
+      and optional(ev.fade, numberRange(0, 15))
+      and optional(ev.a, numberRange(-360, 720))
+      and optional(ev.g, Messages.validResourceName)
+      and optional(ev.ox, numberRange(-2000, 2000))
+      and optional(ev.oy, numberRange(-2000, 2000))
+      and optional(ev.rise, numberRange(0, 2000))
+      and optional(ev.skipRise, isBoolean)
+      and optional(ev.skipSh, isBoolean)
+      and optional(ev.skipFl, isBoolean)
+      and optional(ev.flAnim, Messages.validAnimName)
+      and optional(ev.flG, Messages.validResourceName)
+      and optional(ev.sfx, Messages.validCue)
+      and optional(ev.col, validColor)
+      and optional(ev.fsize, numberRange(1, 200))
+      and optional(ev.img, Messages.validAssetPath)
+      and optional(ev.lkey, Messages.validResourceName)
+      and validLuaValue(ev.lval)
+      and optional(ev.useDesc, isBoolean)
+      and optional(ev.stack, isBoolean)
+      and optional(ev.scr, isBoolean)
+  elseif op == "emote" then
+    return Messages.validAnimName(ev.anim)
+      and optional(ev.e, Messages.validEntityKey)
+      and optional(ev.g, Messages.validResourceName)
+      and optional(ev.oz, numberRange(-2000, 2000))
+      and optional(ev.sfx, Messages.validCue)
+      and optional(ev.shSpd, numberRange(0, 5000))
+      and optional(ev.shDist, numberRange(0, 500))
+      and optional(ev.dur, numberRange(0, 30))
+      and optional(ev.delay, numberRange(0, 15))
+      and optional(ev.mode, function(v) return EMOTE_MODES[v] == true end)
+  elseif op == "toast" then
+    return Messages.validTextKey(ev.title)
+      and optional(ev.text, Messages.validTextKey)
+      and optional(ev.anim, Messages.validAnimName)
+      and optional(ev.wait, numberRange(0, 15))
+      and optional(ev.dur, numberRange(0, 30))
+  elseif op == "entity_fx" then
+    local fn = ev.fn
+    if not Messages.ENTITY_FX_FNS[fn] then return false end
+    if fn ~= "SwapAnimation" and not Messages.validEntityKey(ev.e) then return false end
+    if fn == "SwapAnimation" and not (Messages.validAnimName(ev.name) and optional(ev.e, Messages.validEntityKey)) then return false end
+    if fn == "SetHSV" and not validHsv(ev.hsv) then return false end
+    if fn == "SetRGB" and not validColor(ev.col) then return false end
+    if (fn == "SetScaleX" or fn == "SetScaleY") and not numberRange(-100, 100)(ev.val) then return false end
+    if fn == "SetAnimationFrameTarget" and not (Messages.validAnimName(ev.name) and numberRange(0, 1)(ev.val)) then return false end
+    return optional(ev.spd, numberRange(0, 10000))
+      and optional(ev.minF, numberRange(-10, 10))
+      and optional(ev.maxF, numberRange(-10, 10))
+      and optional(ev.col, validColor)
+      and optional(ev.dur, numberRange(0, 60))
+      and optional(ev.exp, isBoolean)
+      and optional(ev.dist, numberRange(-5000, 5000))
+      and optional(ev.fall, numberRange(0, 50000))
+      and optional(ev.a, numberRange(-360, 720))
+      and optional(ev.easeIn, numberRange(0, 1))
+      and optional(ev.easeOut, numberRange(0, 1))
+      and optional(ev.hsv, validHsv)
+      and optional(ev.vct, function(v) return HSV_CHANGE_TYPES[v] == true end)
+      and optional(ev.val, numberRange(-100, 100))
+      and optional(ev.r, numberRange(0, 255))
+      and optional(ev.gr, numberRange(0, 255))
+      and optional(ev.b, numberRange(0, 255))
+      and optional(ev.opa, numberRange(0, 1))
+      and optional(ev.thk, numberRange(0, 50))
+      and optional(ev.thr, numberRange(0, 1))
+      and optional(ev.name, Messages.validAnimName)
+      and optional(ev.inst, isBoolean)
+      and optional(ev.dest, Messages.validAnimName)
+      and optional(ev.rev, isBoolean)
+  elseif op == "screen_fx" then
+    local fn = ev.fn
+    if not Messages.SCREEN_FX_FNS[fn] then return false end
+    if (fn == "AdjustColorGrading" or fn == "AdjustFullscreenBloom") and not Messages.validResourceName(ev.name) then return false end
+    if (fn == "AdjustRadialBlurStrength" or fn == "AdjustRadialBlurDistance") and not numberRange(0, 10)(ev.val) then return false end
+    return optional(ev.spd, numberRange(0, 10000))
+      and optional(ev.dist, numberRange(0, 500))
+      and optional(ev.dur, numberRange(0, 60))
+      and optional(ev.fall, numberRange(0, 50000))
+      and optional(ev.a, numberRange(-360, 720))
+      and optional(ev.name, Messages.validResourceName)
+      and optional(ev.val, numberRange(0, 10))
+      and optional(ev.col, validColor)
+  elseif op == "sound" then
+    if not SOUND_FNS[ev.fn] then return false end
+    if ev.fn == "play" and not Messages.validCue(ev.cue) then return false end
+    if ev.fn == "stop" and not (isId(ev.sid) or Messages.validCue(ev.cue)) then return false end
+    return optional(ev.cue, Messages.validCue)
+      and optional(ev.sid, isId)
+      and optional(ev.e, Messages.validEntityKey)
+      and optional(ev.delay, numberRange(0, 15))
+      and optional(ev.dur, numberRange(0, 30))
+      and optional(ev.vol, numberRange(0, 4))
+      and optional(ev.s, isSeat)
+      and optional(ev.own, isBoolean)
+  elseif op == "trait_ui" then
+    return Messages.TRAIT_UI_FNS[ev.fn] == true
+      and isSeat(ev.s)
+      and Messages.validResourceName(ev.name)
+      and optional(ev.anim, Messages.validAnimName)
+      and optional(ev.sp, numberRange(0, 100))
+      and optional(ev.dur, numberRange(0, 300))
+      and optional(ev.flash, isBoolean)
+      and optional(ev.ignFl, isBoolean)
+      and optional(ev.g, Messages.validResourceName)
+      and optional(ev.uses, finiteNumber)
+      and optional(ev.rem, finiteNumber)
+      and optional(ev.stack, function(v) return integer(v, 1, 99) end)
+      and optional(ev.mana, finiteNumber)
+      and optional(ev.heal, finiteNumber)
+      and optional(ev.rar, Messages.validResourceName)
+  end
+  return false
+end
+
 local function validRoom2(room)
   return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
     and optional(room.fb, Messages.validFlashback)
@@ -408,6 +827,10 @@ local function validRoom2(room)
     and optional(room.gat, Messages.validGather)
     and optional(room.boss, function(v) return denseArray(v, Messages.MAX_BOSS_BARS, Messages.validBossBar) and #v >= 1 end)
     and optional(room.clear, Messages.validRunClear)
+    and optional(room.cut, Messages.validCutsceneState)
+    and optional(room.intro, Messages.validRoomIntro)
+    and optional(room.bnr, Messages.validBanner)
+    and optional(room.bgm, Messages.validBgm)
     -- D075: the one shared dialogue (private dialogues play on their seat's guest).
     and optional(room.dlg, Messages.validDialogue)
     and isId(room.inst) and type(room.exits) == "boolean" and type(room.combat) == "boolean"
@@ -503,22 +926,21 @@ function Messages.validSnap2(msg)
     and denseArray(msg.ents, VIEW_LIMITS.ents, Messages.validViewEntity)
 end
 
-local function validColor(color)
-  return denseArray(color, 4, finiteNumber) and #color == 4
-end
-
 local FX_OPS = set("create", "stop", "alpha", "scale", "color")
-local PROJECTILE_NUMBERS = { "x", "y", "a", "spd", "rng" }
+local PROJECTILE_NUMBERS = { "x", "y", "a", "spd", "rng", "sc", "br", "sm" }
 
 local function projectileKey(key)
   return Messages.validEntityKey(key) and key:find(":p", 1, true) ~= nil
 end
 
 local EVENTS = {
-  anim = { fields = set("k", "e", "clip", "sp"), check = function(ev)
-    return Messages.validEntityKey(ev.e) and Messages.validResourceName(ev.clip) and optional(ev.sp, finiteNumber)
+  anim = { fields = set("k", "e", "clip", "sp", "sr", "g"), check = function(ev)
+    return Messages.validEntityKey(ev.e) and Messages.validResourceName(ev.clip)
+      and optional(ev.sp, finiteNumber)
+      and optional(ev.sr, function(v) return finiteNumber(v) and v > 0 end)
+      and optional(ev.g, Messages.validResourceName)
   end },
-  fx = { fields = set("k", "e", "x", "y", "op", "name", "g", "val", "dur", "color"), check = function(ev)
+  fx = { fields = set("k", "e", "x", "y", "op", "name", "g", "val", "dur", "color", "ox", "oy", "sc", "sr", "a"), check = function(ev)
     if not FX_OPS[ev.op] then return false end
     local anchored = Messages.validEntityKey(ev.e) and ev.x == nil and ev.y == nil
     local placed = ev.e == nil and finiteNumber(ev.x) and finiteNumber(ev.y)
@@ -528,13 +950,33 @@ local EVENTS = {
     if ev.op == "color" and not validColor(ev.color) then return false end
     return optional(ev.name, Messages.validResourceName) and optional(ev.g, Messages.validResourceName)
       and optional(ev.val, finiteNumber) and optional(ev.dur, finiteNumber) and optional(ev.color, validColor)
+      and optional(ev.ox, finiteNumber) and optional(ev.oy, finiteNumber)
+      and optional(ev.sc, function(v) return finiteNumber(v) and v > 0 end)
+      and optional(ev.sr, function(v) return finiteNumber(v) and v > 0 end)
+      and optional(ev.a, finiteNumber)
   end },
-  proj = { fields = set("k", "p", "n", "o", "x", "y", "a", "spd", "rng"), check = function(ev)
+  between = { fields = set("k", "name", "e", "e2", "x", "y", "x2", "y2", "g", "st", "mst", "uz", "sa"), check = function(ev)
+    local hasFromPos = finiteNumber(ev.x) and finiteNumber(ev.y)
+    local hasToPos = finiteNumber(ev.x2) and finiteNumber(ev.y2)
+    if (ev.x ~= nil or ev.y ~= nil) and not hasFromPos then return false end
+    if (ev.x2 ~= nil or ev.y2 ~= nil) and not hasToPos then return false end
+    local hasFrom = Messages.validEntityKey(ev.e) or hasFromPos
+    local hasTo = Messages.validEntityKey(ev.e2) or hasToPos
+    return Messages.validResourceName(ev.name) and hasFrom and hasTo
+      and optional(ev.e, Messages.validEntityKey) and optional(ev.e2, Messages.validEntityKey)
+      and optional(ev.g, Messages.validResourceName)
+      and optional(ev.st, isBoolean) and optional(ev.mst, isBoolean)
+      and optional(ev.uz, isBoolean) and optional(ev.sa, isBoolean)
+  end },
+  proj = { fields = set("k", "p", "n", "o", "x", "y", "a", "spd", "rng", "sc", "br", "sm", "ft", "tgt"), check = function(ev)
     if not projectileKey(ev.p) or not Messages.validResourceName(ev.n)
-      or not optional(ev.o, Messages.validEntityKey) then return false end
+      or not optional(ev.o, Messages.validEntityKey)
+      or not optional(ev.tgt, Messages.validEntityKey)
+      or not optional(ev.ft, isBoolean) then return false end
     for _, key in ipairs(PROJECTILE_NUMBERS) do
       if not optional(ev[key], finiteNumber) then return false end
     end
+    if (ev.sc ~= nil and ev.sc <= 0) or (ev.br ~= nil and ev.br <= 0) or (ev.sm ~= nil and ev.sm <= 0) then return false end
     return true
   end },
   pend = { fields = set("k", "p"), check = function(ev) return projectileKey(ev.p) end },
@@ -550,6 +992,14 @@ local EVENTS = {
   ui = { fields = set("k", "s", "kind", "op", "opts"), check = function(ev)
     return isSeat(ev.s) and ev.kind == "boon" and Messages.boonScope(ev.op) ~= nil
       and denseArray(ev.opts, VIEW_LIMITS.opts, Messages.validResourceName) and #ev.opts >= 1
+  end },
+  -- D098: biome location / info banner forwarded natively from authority.
+  banner = { fields = BANNER_EVENT_FIELDS, check = function(ev)
+    return validBannerBody(ev)
+  end },
+  -- D099: declarative presentation primitive forwarding (overhead/combat_text/emote/toast/entity_fx/screen_fx/sound/trait_ui).
+  pres = { fields = PRES_ALL_FIELDS, check = function(ev)
+    return Messages.validPresEvent(ev)
   end },
 }
 
@@ -602,6 +1052,17 @@ function Messages.validExitVote(msg)
   return type(msg) == "table" and msg.t == "exitVote" and Messages.EXIT_OPS[msg.op] == true
     and onlyKeys(msg, set("t", "op", "door")) and optional(msg.door, isId)
     and (msg.door == nil or msg.op == "start")
+end
+
+-- Guest -> authority (D093): this seat finished or skipped the active cutscene
+-- barrier `id` (op = "done" | "skip"). The transport supplies the seat.
+function Messages.cutscene(id, op)
+  return { t = "cutscene", id = id, op = op }
+end
+
+function Messages.validCutscene(msg)
+  return type(msg) == "table" and msg.t == "cutscene" and onlyKeys(msg, set("t", "id", "op"))
+    and isId(msg.id) and Messages.CUTSCENE_OPS[msg.op] == true
 end
 
 -- The Crossroads local mode (D068) state stream (D074, docs/research/hub-local.md
@@ -709,25 +1170,25 @@ end
 -- seat's local hero is. busy: talk | screen (the D066 gathering reads it).
 local HUB_BUSY = set("talk", "screen")
 local function finitePos(v) return type(v) == "number" and v == v and v > -1e7 and v < 1e7 end
-function Messages.hubPos(map, x, y, a, busy)
-  return { t = "hubPos", map = map, x = x, y = y, a = a, busy = busy }
+function Messages.hubPos(map, x, y, a, busy, tp)
+  return { t = "hubPos", map = map, x = x, y = y, a = a, busy = busy, tp = tp }
 end
 function Messages.validHubPos(msg)
-  return type(msg) == "table" and msg.t == "hubPos" and onlyKeys(msg, set("t", "map", "x", "y", "a", "busy"))
+  return type(msg) == "table" and msg.t == "hubPos" and onlyKeys(msg, set("t", "map", "x", "y", "a", "busy", "tp"))
     and Messages.validResourceName(msg.map) and finitePos(msg.x) and finitePos(msg.y) and finitePos(msg.a)
-    and (msg.busy == nil or HUB_BUSY[msg.busy] == true)
+    and (msg.busy == nil or HUB_BUSY[msg.busy] == true) and optional(msg.tp, isId)
 end
 
 -- Authority -> guest: every other seat's newest position (any map; the guest
--- draws the ones on its own map). peers: dense array of { s, map, x, y, a, busy, name }.
-local PEER_FIELDS = set("s", "map", "x", "y", "a", "busy", "name")
+-- draws the ones on its own map). peers: dense array of { s, map, x, y, a, busy, name, tp }.
+local PEER_FIELDS = set("s", "map", "x", "y", "a", "busy", "name", "tp")
 function Messages.hubPeers(peers) return { t = "hubPeers", peers = peers } end
 function Messages.validHubPeers(msg)
   return type(msg) == "table" and msg.t == "hubPeers" and onlyKeys(msg, set("t", "peers"))
     and denseArray(msg.peers, VIEW_LIMITS.seats, function(p)
       return type(p) == "table" and onlyKeys(p, PEER_FIELDS) and isSeat(p.s) and Messages.validResourceName(p.map)
         and finitePos(p.x) and finitePos(p.y) and finitePos(p.a) and (p.busy == nil or HUB_BUSY[p.busy] == true)
-        and (p.name == nil or Messages.validPlayerName(p.name))
+        and (p.name == nil or Messages.validPlayerName(p.name)) and optional(p.tp, isId)
     end)
 end
 
@@ -777,7 +1238,8 @@ end
 -- target = ticks, arg = the retail clock function).
 -- quest: the Fated List (M0 G11, hack/quest_log.lua): target the quest's
 -- name, arg view | cashout.
-Messages.HUB_CLAIM_KINDS = set("harvest", "plant", "shrine", "shrineClose", "time", "quest")
+-- cook: finished cauldron recipe (UseCauldronCookComplete, target cauldron id).
+Messages.HUB_CLAIM_KINDS = set("harvest", "plant", "shrine", "shrineClose", "time", "quest", "cook")
 Messages.SHRINE_ACTS = set("up", "down", "reset")
 Messages.SHRINE_ACTS_MAX = 64
 Messages.QUEST_OPS = set("view", "cashout")

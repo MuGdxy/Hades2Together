@@ -17,7 +17,7 @@ Client.__index = Client
 -- purpose. Any other type is refused before it reaches the socket and
 -- counted (view status line viewSend).
 Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice", talk = "choice",
-  boon = "choice", runClear = "choice",
+  boon = "choice", runClear = "choice", cutscene = "ready",
   -- The Crossroads state stream receipts (D074, client/hub_local.lua).
   hubAck = "ready", hubNack = "ready",
   -- The fixed-frame sync check (D069-3, client/hub_local.lua).
@@ -117,6 +117,8 @@ function Client.connect(socket, port, name, address, background, view, connectSe
   view.chooseBoon = function(choice, op) return client:chooseBoon(choice, op) end
   -- D061-2/D037: the run-clear screen Close button and the CLI call this.
   view.closeRunClear = function() return client:closeRunClear() end
+  -- D093/D037: the cutscene skip button, local playback completion and CLI call this.
+  view.cutscene = function(idOrOp, op) return client:cutscene(idOrOp, op) end
   return client
 end
 
@@ -354,6 +356,30 @@ function Client:closeRunClear()
   self.runClearSent = { op = "close", at = self.socket.gettime(), ok = ok == true, reason = reason,
     n = ((self.runClearSent and self.runClearSent.n) or 0) + 1 }
   self.view.runClearSent = self.runClearSent
+  return ok, reason
+end
+
+-- D093/D037 cutscene barrier report: Client:cutscene(op) or Client:cutscene(id, op).
+-- op = "done" | "skip". Shared entry for the skip button, local playback finish, and CLI.
+function Client:cutscene(idOrOp, op)
+  if not self.playerId then return nil, "seat not assigned" end
+  local id
+  if op == nil and type(idOrOp) == "string" then
+    op = idOrOp
+    local snaps = self.view and self.view.snaps
+    local newest = snaps and snaps[#snaps]
+    local cut = newest and newest.room and newest.room.cut
+    id = cut and cut.id or (self.view and self.view.cutsceneView and self.view.cutsceneView.cutId)
+  else
+    id = idOrOp
+  end
+  if not id then return nil, "no active cutscene" end
+  local msg = Messages.cutscene(id, op)
+  if not Messages.validCutscene(msg) then return nil, "invalid cutscene" end
+  local ok, reason = sendRequest(self, msg)
+  self.cutsceneSent = { id = id, op = op, at = self.socket.gettime(), ok = ok == true, reason = reason,
+    n = ((self.cutsceneSent and self.cutsceneSent.n) or 0) + 1 }
+  self.view.cutsceneSent = self.cutsceneSent
   return ok, reason
 end
 

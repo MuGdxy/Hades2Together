@@ -328,13 +328,69 @@ do
       if out then out:write(id .. " " .. text .. "\n"); out:close() end
     end
     -- <id> teleport <x> <y>: this guest's local hero (local mode: its own position is local, D068/D040 exception).
+    -- D100: uses the three-stage TeleportAction (disappear -> direct coordinate -> appear) and marks hub presence tp.
     local tx, ty = line:match("^%d+ teleport (%-?[%d%.]+) (%-?[%d%.]+)$")
     if tx then
       local hero = g.CurrentRun and g.CurrentRun.Hero
       if not hero or not hero.ObjectId then return reply("err no local hero") end
-      local ok, err = pcall(g.Teleport, { Id = hero.ObjectId, OffsetX = tonumber(tx), OffsetY = tonumber(ty) })
+      local okMod, TeleportAction = pcall(import, "hack/teleport_action.lua")
+      local ok, err
+      if okMod and type(TeleportAction) == "table" and type(TeleportAction.run) == "function" then
+        ok, err = TeleportAction.run(g, hero.ObjectId, { OffsetX = tonumber(tx), OffsetY = tonumber(ty) })
+      else
+        ok, err = pcall(g.Teleport, { Id = hero.ObjectId, OffsetX = tonumber(tx), OffsetY = tonumber(ty) })
+      end
+      if ok and self.view and self.view.hub then
+        local okHub, HubLocal = pcall(import, "client/hub_local.lua")
+        if okHub and type(HubLocal) == "table" and type(HubLocal.markTeleport) == "function" then
+          HubLocal.markTeleport(self.view.hub)
+        end
+      end
       local p = g.GetLocation({ Id = hero.ObjectId })
       return reply((ok and "ok" or ("err " .. tostring(err))) .. (" x=%s y=%s"):format(tostring(p and p.X), tostring(p and p.Y)))
+    end
+    -- <id> walk <dx> <dy>: walks this guest's local hero smoothly by (dx, dy) via stock MoveHeroToRoomPosition
+    -- so peers in Crossroads local mode observe genuine walking (MelinoeRun -> MelinoeIdle).
+    local wx, wy = line:match("^%d+ walk (%-?[%d%.]+) (%-?[%d%.]+)$")
+    if wx then
+      local hero = g.CurrentRun and g.CurrentRun.Hero
+      if not hero or not hero.ObjectId then return reply("err no local hero") end
+      local p = g.GetLocation({ Id = hero.ObjectId })
+      if not p or type(p.X) ~= "number" or type(p.Y) ~= "number" then return reply("err no location") end
+      local tx, ty = p.X + tonumber(wx), p.Y + tonumber(wy)
+      local targetId = g.SpawnObstacle({ Name = "InvisibleTarget", Group = "Standing", DestinationId = hero.ObjectId, OffsetX = tonumber(wx), OffsetY = tonumber(wy) })
+      if type(targetId) ~= "number" or targetId <= 0 then return reply("err spawn target") end
+      local ok, err
+      if type(g.thread) == "function" then
+        ok, err = pcall(g.thread, function()
+          if type(g.GetUnitDataValue) == "function" and type(g.SetUnitProperty) == "function" then
+            local okSp, sp = pcall(g.GetUnitDataValue, { Id = hero.ObjectId, Property = "Speed" })
+            if not okSp or type(sp) ~= "number" or sp < 100 then
+              pcall(g.SetUnitProperty, { Property = "Speed", Value = 540, DestinationId = hero.ObjectId })
+            end
+          end
+          if type(g.MoveHeroToRoomPosition) == "function" then
+            pcall(g.MoveHeroToRoomPosition, {
+              DestinationId = targetId,
+              DisableCollision = true,
+              UseDefaultSpeed = true,
+              SkipInputBlock = true,
+              ContinueToGoal = true,
+              SuccessDistance = 24,
+              Timeout = 3.5,
+            })
+          else
+            pcall(g.Move, { Id = hero.ObjectId, DestinationId = targetId, SuccessDistance = 24, ContinueToGoal = true })
+            if type(g.wait) == "function" then pcall(g.wait, 2.5) end
+          end
+          if type(g.Destroy) == "function" and (type(g.IdExists) ~= "function" or g.IdExists({ Id = targetId }) == true) then
+            pcall(g.Destroy, { Id = targetId })
+          end
+        end)
+      else
+        ok, err = pcall(g.Move, { Id = hero.ObjectId, DestinationId = targetId, SuccessDistance = 24, ContinueToGoal = true })
+      end
+      return reply((ok and "ok" or ("err " .. tostring(err))) .. (" from=%.1f,%.1f to=%.1f,%.1f"):format(p.X, p.Y, tx, ty))
     end
     -- <id> goto escape: this guest's local hero to the departure door (Teleport to it).
     -- <id> depart: the same, then the door's own use as a Use press runs it
@@ -530,6 +586,10 @@ do
       for objId, obj in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do
         local args = obj.OnUsedFunctionArgs
         if obj.OnUsedFunctionName == "DeathAreaSwitchRoom" and type(args) == "table" and args.Name == map then
+          if obj.BlockedByNarrative == true or (type(obj.OnUsedGameStateRequirements) == "table"
+            and type(g.IsGameStateEligible) == "function" and not g.IsGameStateEligible(obj, obj.OnUsedGameStateRequirements)) then
+            return reply("err hub door blocked door=" .. tostring(objId) .. " map=" .. map .. " blockedByNarrative=" .. tostring(obj.BlockedByNarrative))
+          end
           local ok, err = pcall(g.thread, g.DeathAreaSwitchRoom, obj, args)
           return reply((ok and "ok" or ("err " .. tostring(err))) .. " door=" .. tostring(objId) .. " map=" .. map)
         end
@@ -809,6 +869,16 @@ do
       ok, why = self.client:chooseBoon(words[3], words[4])
     elseif verb == "runclear" and words[3] == "close" then
       ok, why = self.client:closeRunClear()
+    elseif verb == "cutscene" and (words[3] == "skip" or words[3] == "done") then
+      if words[3] == "skip" and self.view and self.view.cutscenePlay then
+        local CutscenePlay = import("client/cutscene_play.lua")
+        pcall(CutscenePlay.cancel, self.view.cutscenePlay, rom and rom.game, "skipped")
+      end
+      if words[4] and tonumber(words[4]) then
+        ok, why = self.client:cutscene(tonumber(words[4]), words[3])
+      else
+        ok, why = self.client:cutscene(words[3])
+      end
     elseif verb == "click" then
       local kind = words[3]
       if kind == "exit" and words[4] then
@@ -823,6 +893,13 @@ do
       elseif kind == "runclear" then
         local RunClearView = import("client/run_clear_view.lua")
         ok, why = RunClearView.clickClose(self.view.runClear, self.view.closeRunClear)
+      elseif kind == "cutscene" then
+        local CutsceneView = import("client/cutscene_view.lua")
+        if words[4] == "done" then
+          ok, why = CutsceneView.reportDone(self.view.cutsceneView, self.view.cutscene)
+        else
+          ok, why = CutsceneView.clickSkip(self.view.cutsceneView, self.view.cutscene)
+        end
       else
         ok, why = nil, "unknown click target"
       end

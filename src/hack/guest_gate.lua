@@ -186,8 +186,13 @@ function Gate.localMainline(state, textLines)
   return Mainline.dialogues[name] == true or Mainline.gifts[name] ~= nil
 end
 
--- Main story gift tiers (perseat team_gift: the gate tiers and the tiers before them).
+-- Main story gift tiers (perseat team_gift: the gate tiers, the tiers before
+-- them, and any mainline dialogue played via GiveGift such as Taverna/Fishing
+-- events after the numbered gift tiers, e.g. MorosTaverna02, HecateFishing02).
 local mainlineGift = {}
+for name, flag in pairs(Mainline.dialogues or {}) do
+  if flag == true then mainlineGift[name] = true end
+end
 for tier, before in pairs(Mainline.gifts or {}) do
   mainlineGift[tier] = true
   for _, earlier in ipairs(before) do mainlineGift[earlier] = true end
@@ -220,7 +225,7 @@ end
 -- World write requests (hub H5, §1.3 (a)): retail's data part runs on the
 -- authority; in local mode the use becomes a claim (route below).
 Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed", "HandleGhostAdminPurchase", "UseShrineObject",
-  "GardenTimeTick", "CookTimeTick", "MailboxTimeTick", "CashOutQuest", "QuestScreenShowDescription" }
+  "UseCauldronCookComplete", "GardenTimeTick", "CookTimeTick", "MailboxTimeTick", "CashOutQuest", "QuestScreenShowDescription" }
 -- Hooked for the local mode's sync checks only (main story gift tiers, H7);
 -- any other call of them passes to retail in local mode.
 Gate.LOCAL_SYNC_HOOKS = { "GiveGift", "ShrineScreenRankUp", "ShrineScreenRankDown", "ShrineLogicResetAll", "CloseShrineUpgradeScreen" }
@@ -233,14 +238,16 @@ end
 
 -- Routed entries: replaced by a guest version (see route below).
 Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition", "RunEventsGeneric",
-  "SetupObstacle", "LoadMap", "SetConfigOption", "SpawnObstacle", "SpawnUnit" }
+  "SetupObstacle", "LoadMap", "SetConfigOption", "SpawnObstacle", "SpawnUnit",
+  "OnProjectileCreation", "OnProjectileDeath" }
 
 function Gate.new()
   return { installed = false, hooks = Hooks.new(), rejected = {}, seq = 0,
     startRoom = 0, failures = {}, log = {}, follows = 0, refusedLoads = {},
     config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {}, pendingDestroy = {}, frame = 0,
     startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0,
-    mode = "view", modes = { ["local"] = 0, view = 0 }, localPassed = 0 }
+    mode = "view", modes = { ["local"] = 0, view = 0 }, localPassed = 0,
+    viewProjectiles = {}, spawningViewProjectile = false, viewProjTriggersSkipped = 0 }
 end
 
 -- A state made by an earlier release (hot reload) lacks the newer fields:
@@ -332,6 +339,39 @@ function Gate.disarm(g, id)
   if type(g.LootObjects) == "table" then g.LootObjects[id] = nil end
 end
 
+local TRAIT_UI_ANCHORS = {
+  "AnchorId", "TraitIconOverlay", "TraitInfoCardId", "TraitInfoUsesId",
+  "TraitInfoChargeId", "TraitActiveOverlay", "AdditionalDataAnchorId",
+  "AdvancedTooltipFrame", "AdvancedTooltipIcon", "Ordered",
+}
+
+local function clearTraitUiAnchors(traits)
+  for _, trait in ipairs(type(traits) == "table" and traits or {}) do
+    if type(trait) == "table" then
+      for _, key in ipairs(TRAIT_UI_ANCHORS) do trait[key] = nil end
+    end
+  end
+end
+
+-- D096: stash sanitized local traits (H2TLocalSafe) across LoadMap so retail
+-- DoPatches() (PatchLogic.lua:1175-1180) never treats stripped fields as
+-- missing and re-adds unfiltered stock copies on room transitions.
+local function stashSafeTraits(g)
+  local hero = SeatContext.taskHero(g)
+  if type(hero) ~= "table" or type(hero.Traits) ~= "table" or #hero.Traits == 0 then return nil, nil end
+  local kept = {}
+  for _, trait in ipairs(hero.Traits) do
+    if type(trait) == "table" and trait.H2TLocalSafe == true then
+      kept[#kept + 1] = trait
+    end
+  end
+  local previous = hero.Traits
+  hero.Traits = {}
+  if type(hero.TraitDictionary) == "table" then hero.TraitDictionary = {} end
+  if #kept > 0 then clearTraitUiAnchors(kept) end
+  return previous, #kept > 0 and kept or nil
+end
+
 -- The StartRoom of a guest: only the sections of the stock StartRoom
 -- (RoomLogic.lua:1067-1342) docs/guest-view.md lists as kept.
 -- hub: the HubRoomData record when the load took the hub path.
@@ -343,6 +383,23 @@ function Gate.startRoom(state, g, run, room, hub)
   if not state.firstStartRoomSeq then state.firstStartRoomSeq = seq end
   room = room or {}
   local roomData = hub or (g.RoomData and g.RoomData[room.Name]) or room
+  if not hub then
+    -- D096: guests skip retail StartOver (DeathLoopLogic.lua:570-571), so
+    -- clear any leftover hub room and dead-hero flag before SetupHeroObject
+    -- and ShowCombatUI / ShowTraitUI run.
+    g.CurrentHubRoom = nil
+    g.PreviousDeathAreaRoom = nil
+    if type(run) == "table" and run.SpellCharge == nil then run.SpellCharge = 0 end
+    local preHero = SeatContext.taskHero(g)
+    if type(preHero) == "table" then
+      if preHero.IsDead then preHero.IsDead = false end
+      if type(state.followTraits) == "table" then
+        clearTraitUiAnchors(state.followTraits)
+        preHero.Traits = state.followTraits
+        state.followTraits = nil
+      end
+    end
+  end
   if room.CameraWalls and not hub then call(state, g, "CreateCameraWalls", {}) end
   call(state, g, "AddInputBlock", { Name = "StartRoom" })
   local history = run.RoomHistory
@@ -365,7 +422,14 @@ function Gate.startRoom(state, g, run, room, hub)
   local hero = SeatContext.taskHero(g)
   call(state, g, "SwitchActiveUnit", { Id = hero.ObjectId })
   heroGuard(state, g, true)
-  if g.SessionMapState then g.SessionMapState.DeferredUnitInitialization = nil end
+  if type(g.SessionMapState) == "table" then
+    g.SessionMapState.DeferredUnitInitialization = nil
+    if not hub then
+      g.SessionMapState.BlockSpellCharge = true
+      g.SessionMapState.HUDTraitsShown = g.SessionMapState.HUDTraitsShown or {}
+      if not roomData.BlockCombat then g.SessionMapState.WeaponsDisabled = nil end
+    end
+  end
   call(state, g, "DisableRoomTraps")
   if not hub then
     for _, encounter in ipairs(room.Encounters or { room.Encounter }) do
@@ -379,6 +443,9 @@ function Gate.startRoom(state, g, run, room, hub)
   call(state, g, "UpdateWeaponMana")
   call(state, g, "RefillMana")
   call(state, g, "ToggleCombatControl", g.CombatControlsDefaults, true, roomData.Name or name)
+  if not hub and type(g.MapState) == "table" and type(g.MapState.CombatUIHide) == "table" then
+    for k in pairs(g.MapState.CombatUIHide) do g.MapState.CombatUIHide[k] = nil end
+  end
   call(state, g, "ShowCombatUI", nil, {})
   if not hub then call(state, g, "CheckDashOverride", room) end
   -- Nothing local stays registered (set up before the gate, or by a stock
@@ -730,6 +797,26 @@ function route.HandleGhostAdminPurchase(state, g, screen, button)
   return nil
 end
 
+-- Collecting a finished cauldron recipe (GhostAdminLogic.lua:677
+-- UseCauldronCookComplete): world write (GameState.CookStatus cleared, product
+-- granted once for world resources or to every payer for personal resources).
+-- In local mode it becomes a cook claim; puppet mode stays refused (D040).
+function route.UseCauldronCookComplete(state, g, source, args)
+  count(state, "UseCauldronCookComplete")
+  state.claimsFromUse = state.claimsFromUse or { harvest = 0, refused = 0 }
+  local c = state.claimsFromUse
+  local id = type(source) == "table" and source.ObjectId or nil
+  if state.mode ~= "local" or type(id) ~= "number" then c.refused = c.refused + 1; return nil end
+  local status = type(g.GameState) == "table" and type(g.GameState.CookStatus) == "table" and g.GameState.CookStatus[id]
+  if type(status) ~= "table" or (status.TimeRemaining or 0) > 0 then return nil end
+  local send = state.hubClaim
+  if type(send) ~= "function" then c.refused, c.last = c.refused + 1, "no client"; return nil end
+  local ok, why = send("cook", id)
+  if ok then c.cook, c.last = (c.cook or 0) + 1, "cook id=" .. id
+  else c.refused, c.last = c.refused + 1, tostring(why) end
+  return nil
+end
+
 -- SetConfigOption: only Gate.CONFIG_RUNTIME names reach the engine.
 function Gate.runtimeOption(name, g)
   if type(name) ~= "string" then return false end
@@ -838,6 +925,52 @@ end
 
 function route.SpawnObstacle(state, g, ...) return watchSpawn(state, g, "SpawnObstacle", ...) end
 function route.SpawnUnit(state, g, ...) return watchSpawn(state, g, "SpawnUnit", ...) end
+
+-- D097: wrap stock OnProjectileCreation / OnProjectileDeath trigger handlers
+-- so guest-view native visual projectiles (registered in state.viewProjectiles)
+-- never execute retail Lua gameplay callbacks (OnDeathFunctionName, OnDeathEvents,
+-- CarriesSpawns, OnProjectileDeathFunction, etc.).
+local function guardProjectileTrigger(state, kind, fn)
+  return function(triggerArgs, ...)
+    if state.installed and state.mode ~= "local" and type(triggerArgs) == "table" then
+      local pid = triggerArgs.ProjectileId
+      local vp = state.viewProjectiles
+      if state.spawningViewProjectile then
+        if type(pid) == "number" and pid > 0 and vp then vp[pid] = true end
+        state.viewProjTriggersSkipped = (state.viewProjTriggersSkipped or 0) + 1
+        return
+      end
+      if type(pid) == "number" and vp and vp[pid] then
+        state.viewProjTriggersSkipped = (state.viewProjTriggersSkipped or 0) + 1
+        if kind == "death" then vp[pid] = nil end
+        return
+      end
+    end
+    return fn(triggerArgs, ...)
+  end
+end
+
+local function wrapProjectileRegister(state, g, name, kind, spec, ...)
+  local retail = original(state, g, name)
+  if type(spec) ~= "table" then return retail(spec, ...) end
+  local copy = {}
+  for k, v in pairs(spec) do
+    if type(v) == "function" then
+      copy[k] = guardProjectileTrigger(state, kind, v)
+    else
+      copy[k] = v
+    end
+  end
+  return retail(copy, ...)
+end
+
+function route.OnProjectileCreation(state, g, ...)
+  return wrapProjectileRegister(state, g, "OnProjectileCreation", "create", ...)
+end
+
+function route.OnProjectileDeath(state, g, ...)
+  return wrapProjectileRegister(state, g, "OnProjectileDeath", "death", ...)
+end
 
 function route.LoadMap(state, g, args)
   -- Map changes come from Gate.follow only (it calls the stock body itself).
@@ -1048,14 +1181,18 @@ function Gate.follow(state, g, name, now)
     return state.followError
   end
   local previous = run.CurrentRoom
+  local previousHub, previousDeath = g.CurrentHubRoom, g.PreviousDeathAreaRoom
+  local previousTraits, keptTraits = stashSafeTraits(g)
   state.following, state.follows = name, state.follows + 1
   -- This follow's token: a load that returns after its timeout (a newer
   -- follow may be running) changes nothing.
   local token = state.follows
-  state.followToken, state.followRoom = token, room
+  state.followToken, state.followRoom, state.followTraits = token, room, keptTraits
   state.followStartedAt = type(now) == "number" and now or nil
   event(state, "follow LoadMap " .. name)
   run.CurrentRoom = room
+  -- D096: clear leftover hub globals before loading a non-hub dungeon map.
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
   local started, err = pcall(g.thread, function()
     local ok, err = pcall(load, { Name = name })
     if state.followToken ~= token then
@@ -1064,14 +1201,25 @@ function Gate.follow(state, g, name, now)
     end
     if not ok then
       state.followError = tostring(err)
-      if run.CurrentRoom == room then run.CurrentRoom = previous end
+      if run.CurrentRoom == room then
+        run.CurrentRoom = previous
+        g.CurrentHubRoom, g.PreviousDeathAreaRoom = previousHub, previousDeath
+        local h = SeatContext.taskHero(g)
+        if type(h) == "table" and previousTraits then h.Traits = previousTraits end
+      end
+      state.followTraits = nil
       pcall(g.RemoveInputBlock, { Name = "LoadMap" })
     end
     state.following, state.followToken, state.followRoom = nil, nil, nil
   end)
   if not started then
-    state.followError, state.following, state.followToken, state.followRoom = tostring(err), nil, nil, nil
-    if run.CurrentRoom == room then run.CurrentRoom = previous end
+    state.followError, state.following, state.followToken, state.followRoom, state.followTraits = tostring(err), nil, nil, nil, nil
+    if run.CurrentRoom == room then
+      run.CurrentRoom = previous
+      g.CurrentHubRoom, g.PreviousDeathAreaRoom = previousHub, previousDeath
+      local h = SeatContext.taskHero(g)
+      if type(h) == "table" and previousTraits then h.Traits = previousTraits end
+    end
     return state.followError
   end
   return "loading"
@@ -1091,7 +1239,7 @@ function Gate.watchFollow(state, g, now, timeout)
   state.followTimeouts = (state.followTimeouts or 0) + 1
   state.followError = ("timeout %s after %.1fs"):format(tostring(name), now - state.followStartedAt)
   state.lastTimeout = { name = name, at = now, seconds = now - state.followStartedAt }
-  state.following, state.followToken, state.followRoom = nil, nil, nil
+  state.following, state.followToken, state.followRoom, state.followTraits = nil, nil, nil, nil
   if type(room) == "table" then room.H2TFollowTimedOut = true end
   pcall(g.RemoveInputBlock, { Name = "LoadMap" })
   event(state, "follow timeout " .. tostring(name))

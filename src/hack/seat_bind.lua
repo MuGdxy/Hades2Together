@@ -2,16 +2,18 @@
 -- point, staff and the seat hero table of the run. Part of the Game class (hack/game.lua).
 
 local GuestInput = import("hack/guest_input.lua")
+local Hooks = import("hack/hooks.lua")
 local Personal = import("hack/seat_personal.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
+local TeleportAction = import("hack/teleport_action.lua")
 local Util = import("hack/game_util.lua")
 local MAIN_HUB = Util.MAIN_HUB
 local finite = Util.finite
 local stockName = Util.stockName
 local stockId = Util.stockId
 
-local Part = { methods = {} }
+local Part = { methods = {}, MAX_SPAWN_POINT_DIST = 350 }
 local Game = Part.methods
 
 -- The binding layer (no host seat, D048/D049). The engine has one retail
@@ -108,6 +110,12 @@ function Game:GuestSpawnPoint(hero, joining)
     return true
   end
   if not occupy(hero) then return end
+  local hx, hy = occupied[1][1], occupied[1][2]
+  local maxDistSq = Part.MAX_SPAWN_POINT_DIST * Part.MAX_SPAWN_POINT_DIST
+  local function nearHero(x, y)
+    local dx, dy = x - hx, y - hy
+    return dx * dx + dy * dy <= maxDistSq
+  end
   for _, guest in pairs(GuestInput.states(self)) do
     if guest ~= joining and guest.room == room and guest.load == load then
       -- Include offline actors and joins queued for the same native input return.
@@ -115,17 +123,21 @@ function Game:GuestSpawnPoint(hero, joining)
       if id and not occupy(id) then return end
     end
   end
-  local function usable(point)
+  local function usable(point, requireNear)
     if not stockId(point) or not g.IdExists({ Id = point }) then return false end
     local x, y = self:location(point)
     return finite(x) and finite(y) and separated(x, y, 0)
+      and (not requireNear or nearHero(x, y))
       and g.IsLocationBlocked({ Id=point, CheckUnits=true }) == false
   end
+  -- D099: only accept map SpawnPoints within MAX_SPAWN_POINT_DIST of seat 1
+  -- (prevents Crossroads Hub_Main respawn from placing seat 2 far off-screen
+  -- instead of beside the respawn pool).
   local id = g.GetClosest({ Id = hero, DestinationName = "SpawnPoints", RequiredLocationUnblocked = true })
-  if usable(id) then return id end
+  if usable(id, true) then return id end
   local available = {}
   for _, point in ipairs(g.GetIds({ Name = "SpawnPoints" }) or {}) do
-    if point ~= id and usable(point) then available[#available + 1] = point end
+    if point ~= id and usable(point, true) then available[#available + 1] = point end
   end
   if #available > 0 then
     local closest = g.GetClosest({ Id = hero, DestinationIds = available })
@@ -133,15 +145,14 @@ function Game:GuestSpawnPoint(hero, joining)
       if point == closest then return point end
     end
   end
-  -- Story rooms may provide fewer original spawn markers than there are
-  -- guests. The stock guest owner still needs a real, free world object ID.
+  -- Story rooms (or Crossroads respawn pool) may provide no nearby original
+  -- spawn markers. Spawn an isolated ring marker beside seat 1.
   if not joining or type(g.SpawnObstacle) ~= "function" or type(g.Destroy) ~= "function"
     or type(g.GetName) ~= "function" then return end
   if joining.spawnMarker then
-    if usable(joining.spawnMarker) then return joining.spawnMarker end
+    if usable(joining.spawnMarker, true) then return joining.spawnMarker end
     self:ReleaseGuestSpawnPoint(joining)
   end
-  local hx, hy = occupied[1][1], occupied[1][2]
   for _, radius in ipairs({ 128, 224, 320 }) do
     for octant = 0, 7 do
       local angle = octant * math.pi / 4
@@ -153,11 +164,93 @@ function Game:GuestSpawnPoint(hero, joining)
         if not stockId(marker) then return end
         joining.spawnMarker = marker
         local mx, my = self:location(marker)
-        if finite(mx) and finite(my) and separated(mx, my, 80) and usable(marker) then return marker end
+        if finite(mx) and finite(my) and separated(mx, my, 80) and usable(marker, true) then return marker end
         self:ReleaseGuestSpawnPoint(joining)
       end
     end
   end
+end
+
+-- D099: after stock room entrances that teleport seat 1 from HeroStartPoint
+-- to HeroEndPoint (e.g. RoomEntrancePortal / RoomEntrancePortalFields in
+-- H_Intro), bring other live online seat heroes to nearby unblocked spots
+-- around seat 1 so the party stands together cleanly.
+function Game:AlignSeatsToRoomEntrance(room)
+  if not self.session or not Session.isAuthority(self.session) then return 0 end
+  local g = rom and rom.game
+  if type(g) ~= "table" then return 0 end
+  room = type(room) == "table" and room or self:ActiveRoom(g)
+  if type(room) ~= "table" or not stockId(room.HeroEndPoint) then return 0 end
+  local stockSeat = self:StockSeat()
+  local stockHero = self:StockHero()
+  if not stockSeat or type(stockHero) ~= "table" or not stockId(stockHero.ObjectId) then return 0 end
+  local ax, ay = self:location(stockHero.ObjectId)
+  if not finite(ax) or not finite(ay) then
+    ax, ay = self:location(room.HeroEndPoint)
+  end
+  if not finite(ax) or not finite(ay) then return 0 end
+  if type(g.Teleport) ~= "function" then return 0 end
+
+  local maxDistSq = Part.MAX_SPAWN_POINT_DIST * Part.MAX_SPAWN_POINT_DIST
+  local occupied = { { ax, ay } }
+  local function separated(x, y, clearance)
+    for _, xy in ipairs(occupied) do
+      local dx, dy = xy[1] - x, xy[2] - y
+      if dx * dx + dy * dy <= clearance * clearance then return false end
+    end
+    return true
+  end
+
+  local seats = self:OnlineSeats()
+  local far = {}
+  for _, seat in ipairs(seats) do
+    if seat ~= stockSeat then
+      local unit = self:SeatHero(seat)
+      if type(unit) == "table" and stockId(unit.ObjectId) and not unit.IsDead
+        and (type(g.IdExists) ~= "function" or g.IdExists({ Id = unit.ObjectId }) == true) then
+        local ux, uy = self:location(unit.ObjectId)
+        if finite(ux) and finite(uy) then
+          local dx, dy = ux - ax, uy - ay
+          if dx * dx + dy * dy > maxDistSq then
+            far[#far + 1] = unit
+          else
+            occupied[#occupied + 1] = { ux, uy }
+          end
+        end
+      end
+    end
+  end
+
+  local moved = 0
+  for _, unit in ipairs(far) do
+    local tx, ty
+    for _, radius in ipairs({ 112, 176, 240 }) do
+      for octant = 0, 7 do
+        local angle = octant * math.pi / 4
+        local dx = math.floor(radius * math.cos(angle) + 0.5)
+        local dy = math.floor(radius * math.sin(angle) + 0.5)
+        local cx, cy = ax + dx, ay + dy
+        local unblocked = type(g.IsLocationBlocked) ~= "function"
+          or g.IsLocationBlocked({ Id = stockHero.ObjectId, OffsetX = dx, OffsetY = dy, CheckUnits = true }) == false
+        if separated(cx, cy, 72) and unblocked then
+          tx, ty = cx, cy
+          break
+        end
+      end
+      if tx then break end
+    end
+    if not tx then
+      local angle = moved * math.pi / 2
+      tx = math.floor(ax + 112 * math.cos(angle) + 0.5)
+      ty = math.floor(ay + 112 * math.sin(angle) + 0.5)
+    end
+    local ok = TeleportAction.run(g, unit.ObjectId, { OffsetX = tx, OffsetY = ty })
+    if ok then
+      occupied[#occupied + 1] = { tx, ty }
+      moved = moved + 1
+    end
+  end
+  return moved
 end
 
 local function validPrimaryWeapon(g, name)

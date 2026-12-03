@@ -111,6 +111,7 @@ Game.GrantSeatBoon = StockBoon.grantSeat
 function Game:RewardHooks()
   return {
     { "SpawnRoomReward", function(nextFn, ...) return self:ObserveRoomReward(nextFn, ...) end },
+    { "CreateLoot", function(nextFn, ...) return self:ObserveCreatedLoot(nextFn, ...) end },
     { "UseLoot", function(nextFn, usee, args, user, ...)
       local seat = self:TrackedLootSeat(usee, user)
       if not seat then return nextFn(usee, args, user, ...) end
@@ -143,33 +144,79 @@ function Game:RoomRewards()
 end
 
 -- A normal encounter passes itself to SpawnRoomReward. The stock function can
--- yield. Keep only its actual registered return in the same loaded room: any
--- loot object (boon of any god, hammer, pom, ...) or free room consumable
--- (RewardLogic.lua SpawnRoomReward sets IgnorePurchase on the latter).
-function Game:ObserveRoomReward(original, encounter, ...)
+-- yield (e.g. OpeningGeneratedF/N passes WaitUntilPickup = true and blocks on
+-- waitUntil(UIData.BoonMenuId) before returning). Keep only its actual
+-- registered return in the same loaded room: any loot object (boon of any god,
+-- hammer, pom, ...) or free room consumable (RewardLogic.lua SpawnRoomReward
+-- sets IgnorePurchase on the latter).
+function Game:ObserveRoomReward(original, encounter, args, ...)
   local g = rom.game
   local room = g.CurrentRun and g.CurrentRun.CurrentRoom
   local load = room and self:LoadedRoom(room)
-  if not load or not encounter or encounter ~= room.Encounter or encounter.Name == "HealthRestore" then
-    return original(encounter, ...)
+  -- Normal encounters pass room.Encounter; Fields cages (RoomLogic.lua:5700
+  -- SpawnRewardCages) pass room itself and spawn multiple rewards in one room.
+  local isEncounter = encounter ~= nil and encounter == room.Encounter
+  local isRoomCage = encounter ~= nil and encounter == room
+  if not load or (not isEncounter and not isRoomCage) or encounter.Name == "HealthRestore" then
+    return original(encounter, args, ...)
   end
-  local result = table.pack(original(encounter, ...))
+  local waitPickup = type(args) == "table" and args.WaitUntilPickup == true
+  load.spawnRoomRewardDepth = (load.spawnRoomRewardDepth or 0) + 1
+  if waitPickup then load.waitUntilPickupDepth = (load.waitUntilPickupDepth or 0) + 1 end
+  local okCall, result = pcall(function(...) return table.pack(original(encounter, args, ...)) end, ...)
+  load.spawnRoomRewardDepth = math.max(0, (load.spawnRoomRewardDepth or 1) - 1)
+  if waitPickup then load.waitUntilPickupDepth = math.max(0, (load.waitUntilPickupDepth or 1) - 1) end
+  if not okCall then error(result, 0) end
   local reward = result[1]
   local registered = type(reward) == "table" and stockId(reward.ObjectId) and stockName(reward.Name)
     and ((g.LootObjects and g.LootObjects[reward.ObjectId] == reward)
       or (g.MapState and g.MapState.ActiveObstacles and g.MapState.ActiveObstacles[reward.ObjectId] == reward
         and reward.IgnorePurchase == true and reward.PurchaseRequirements == nil))
   if registered and g.CurrentRun and g.CurrentRun.CurrentRoom == room and self:LoadedRoom(room) == load
-    and not room.Leaving and room.Encounter == encounter then
-    local map = g.MapState
-    if map and map.RoomRequiredObjects and map.RoomRequiredObjects[reward.ObjectId] == reward then
-      for point, id in pairs(map.RewardPointsUsed or {}) do
-        if id == reward.ObjectId and stockId(point) then
-          load.encounterDrop = { encounter = encounter, source = reward, point = point }
-          break
+    and not room.Leaving then
+    if isEncounter and room.Encounter == encounter
+      and not (load.lootOffers and load.lootOffers[reward.ObjectId]) then
+      local map = g.MapState
+      if map and map.RoomRequiredObjects and map.RoomRequiredObjects[reward.ObjectId] == reward then
+        for point, id in pairs(map.RewardPointsUsed or {}) do
+          if id == reward.ObjectId and stockId(point) then
+            load.encounterDrop = { encounter = encounter, source = reward, point = point }
+            break
+          end
         end
       end
+    elseif isRoomCage and StockBoon.isShareLoot(g, reward) and g.LootObjects and g.LootObjects[reward.ObjectId] == reward
+      and (not load.lootOffers or not load.lootOffers[reward.ObjectId]) then
+      StockBoon.register(self, g, load, reward)
     end
+  end
+  return table.unpack(result, 1, result.n)
+end
+
+-- Free shareable loots created either inside SpawnRoomReward(WaitUntilPickup)
+-- (F_Opening01/N_Opening01, where SpawnRoomReward yields until pickup before
+-- returning) or outside SpawnRoomReward (e.g. HermesFirstPickUp -> GiveLoot
+-- HermesUpgrade): register as per-seat shares immediately so D078 never
+-- deadlocks opening rooms or NPC boon drops. Shop items (BoughtFromShop or
+-- ResourceCosts > 0) and normal non-WaitUntilPickup SpawnRoomReward drops
+-- keep their existing paths.
+function Game:ObserveCreatedLoot(original, args, ...)
+  local result = table.pack(original(args, ...))
+  local loot = result[1]
+  local g = rom.game
+  local room = g.CurrentRun and g.CurrentRun.CurrentRoom
+  local load = room and self:LoadedRoom(room)
+  if not load or room.Leaving then return table.unpack(result, 1, result.n) end
+  if (load.spawnRoomRewardDepth or 0) > 0 and (load.waitUntilPickupDepth or 0) == 0 then
+    return table.unpack(result, 1, result.n)
+  end
+  if type(loot) == "table" and stockId(loot.ObjectId) and stockName(loot.Name)
+    and not loot.BoughtFromShop and not (type(args) == "table" and args.BoughtFromShop)
+    and StockBoon.isShareLoot(g, loot)
+    and g.LootObjects and g.LootObjects[loot.ObjectId] == loot
+    and not (load.lootOffers and load.lootOffers[loot.ObjectId])
+    and not (load.boonOffer and load.boonOffer.source == loot) then
+    StockBoon.register(self, g, load, loot)
   end
   return table.unpack(result, 1, result.n)
 end

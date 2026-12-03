@@ -96,6 +96,25 @@ function Game:LockEnemyScale(room, enc)
       st.applied = st.applied + 1
     end
   end
+  -- Retail SetupGroupHealthBar (EncounterLogic.lua:2418-2433) can run in
+  -- StartRoomUnthreadedEvents before StartEncounter (BossScylla01/02, group
+  -- minibosses), summing preplaced units' unscaled MaxHealth. Recompute the
+  -- group totals after scaling pending units so GroupHealth / GroupMaxHealth
+  -- thresholds (AIEndGroupHealthThreshold) stay on the scaled pool.
+  if type(enc.HealthBarUnitIds) == "table" and type(enc.GroupMaxHealth) == "number" then
+    local totalMax, totalCur = 0, 0
+    for _, unitId in pairs(enc.HealthBarUnitIds) do
+      local unit = type(g.ActiveEnemies) == "table" and g.ActiveEnemies[unitId] or nil
+      if type(unit) == "table" and type(unit.MaxHealth) == "number" then
+        totalMax = totalMax + unit.MaxHealth
+        totalCur = totalCur + (type(unit.Health) == "number" and unit.Health or unit.MaxHealth)
+      end
+    end
+    if totalMax > 0 then
+      enc.GroupMaxHealth = totalMax
+      enc.GroupHealth = totalCur
+    end
+  end
 end
 
 -- Retail SetupUnit (RoomLogic.lua) calls ApplyEnemyTraits(currentRun, unit)
