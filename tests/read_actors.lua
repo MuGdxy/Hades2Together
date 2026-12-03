@@ -468,21 +468,22 @@ assert(observedConsumable.claims == nil)
 -- menu path) is gone (P3, D049): every seat claims its own share, rolled and
 -- granted by retail in its context: tests/reward_cli.lua and tests/seat_hero.lua.
 
--- Replay the three coincident guest positions from room 1, TCP tick 19.
+-- Replay the three coincident guest positions within MAX_SPAWN_POINT_DIST (350px),
+-- plus a far point (16, > 350px) that D099's distance cap must reject.
 do
   local room = {}
-  local firstGuestXY = { X = 6500.34180, Y = 9321.06348 }
+  local firstGuestXY = { X = 6260.0, Y = 9560.0 }
   local locations = {
     [40000] = { X = 6145.40527, Y = 9667.50195 }, [1000002] = firstGuestXY,
-    [11] = firstGuestXY, [12] = firstGuestXY, [13] = {X=6600,Y=9400},
-    [14] = {X=6700,Y=9400}, [15] = {X=6800,Y=9400},
+    [11] = firstGuestXY, [12] = firstGuestXY, [13] = {X=6310,Y=9550},
+    [14] = {X=6340,Y=9540}, [15] = {X=6380,Y=9530}, [16] = {X=6800,Y=9400},
   }
   local original = environment.rom.game
   environment.rom.game = {
     GetLocation = function(args) return locations[args.Id] end,
     IdExists = function(args) return locations[args.Id] ~= nil end,
     IsLocationBlocked = function(args) assert(args.CheckUnits) return args.Id == 14 end,
-    GetIds = function(args) assert(args.Name == "SpawnPoints") return {11,12,13,14,15} end,
+    GetIds = function(args) assert(args.Name == "SpawnPoints") return {11,12,13,14,15,16} end,
     GetClosest = function(args)
       if args.DestinationIds then return args.DestinationIds[1] end
       return 11
@@ -496,8 +497,9 @@ do
   }
   assert(controller:GuestSpawnPoint(40000, joining) == 15)
   locations[15] = firstGuestXY
+  -- Point 16 is unblocked and unoccupied, but > 350px from 40000 (D099 cap).
   assert(controller:GuestSpawnPoint(40000, joining) == nil)
-  locations[1000002] = {X=6510,Y=9350}
+  locations[1000002] = {X=6290,Y=9580}
   assert(controller:GuestSpawnPoint(40000, joining) == 11)
   environment.rom.game = original
 end
