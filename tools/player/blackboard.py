@@ -68,6 +68,62 @@ def normalize_stance(stance: str | None) -> str:
     return "balanced"
 
 
+_HADES2_ZH_GLYPHS: frozenset[str] | None = None
+HADES2_ZH_SYNONYMS: dict[str, str] = {
+    "叼": "拿",
+    "岚": "星",
+    "茸": "毛",
+    "哒": "啦",
+    "呐": "呀",
+    "叭": "吧",
+    "嗷": "呜",
+    "噗": "哈",
+    "乖": "好",
+    "萌": "俏",
+    "炫": "亮",
+    "喵": "喵",
+}
+
+
+def load_hades2_zh_glyphs() -> frozenset[str]:
+    """Load the exact CJK character set verified in Hades II's Content/Game/Text/zh-CN/*.sjson corpus."""
+    global _HADES2_ZH_GLYPHS
+    if _HADES2_ZH_GLYPHS is not None:
+        return _HADES2_ZH_GLYPHS
+    glyphs: set[str] = set()
+    atlas_path = Path(__file__).resolve().parent / "zh_cn_glyphs.txt"
+    if atlas_path.is_file():
+        try:
+            glyphs.update(atlas_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    _HADES2_ZH_GLYPHS = frozenset(c for c in glyphs if "\u4e00" <= c <= "\u9fff")
+    return _HADES2_ZH_GLYPHS
+
+
+def sanitize_hades2_zh_text(text: str) -> str:
+    """Ensure every CJK character exists in Hades II's zh-CN font atlas (zero '*' missing glyphs)."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    glyphs = load_hades2_zh_glyphs()
+    out: list[str] = []
+    for ch in raw:
+        cp = ord(ch)
+        if cp > 0xFFFF:
+            continue  # strip non-BMP emojis
+        if "\u4e00" <= ch <= "\u9fff":
+            if not glyphs or ch in glyphs:
+                out.append(ch)
+            else:
+                repl = HADES2_ZH_SYNONYMS.get(ch, "")
+                if repl and (not glyphs or all(c in glyphs for c in repl)):
+                    out.append(repl)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def format_overhead_thought(
     thought: str,
     stance: str = "balanced",
@@ -89,18 +145,19 @@ def format_overhead_thought(
         .replace("·", "-")
         .strip()
     )
+    clean = sanitize_hades2_zh_text(clean)
     badge_key = stance if stance in STANCE_LABELS else normalize_stance(stance)
     label = STANCE_LABELS.get(badge_key, "均衡")
     if persona_tag:
-        tag = str(persona_tag).strip()
+        tag = sanitize_hades2_zh_text(str(persona_tag).strip())
         badge = f"({tag}-{label})" if tag else f"({label})"
     else:
         badge = f"({label})"
     if not clean.startswith("("):
         clean = f"{badge} {clean}"
-    elif persona_tag and not clean.startswith(f"({str(persona_tag).strip()}"):
+    elif persona_tag and not clean.startswith(f"({sanitize_hades2_zh_text(str(persona_tag).strip())}"):
         # Prepend persona name inside existing leading () badge if missing
-        clean = f"({str(persona_tag).strip()}-" + clean[1:]
+        clean = f"({sanitize_hades2_zh_text(str(persona_tag).strip())}-" + clean[1:]
     if len(clean) > max_chars:
         clean = clean[: max_chars - 1].rstrip() + "..."
     return clean

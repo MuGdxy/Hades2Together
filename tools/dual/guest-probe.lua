@@ -1132,6 +1132,7 @@ do
                 targetMap = type(args.Name) == "string" and args.Name or nil,
                 startingBiome = type(args.StartingBiome) == "string" and args.StartingBiome or nil,
                 state = blocked and "locked" or "unlocked",
+                autoActivate = obj.AutoActivate == true,
                 x = dx, y = dy,
                 useX = dx + ox, useY = dy + oy,
                 interactDistance = isFinite(obj.InteractDistance) and obj.InteractDistance or 250,
@@ -1645,8 +1646,11 @@ do
           elseif isPointBlocked(hxR + ux * 220, hyR + uy * 220) then
             freeDistPx[dname] = 100
             blockedDirs[#blockedDirs + 1] = dname
-          else
+          elseif isPointBlocked(hxR + ux * 340, hyR + uy * 340) then
             freeDistPx[dname] = 220
+            openDirs[#openDirs + 1] = dname
+          else
+            freeDistPx[dname] = 340
             openDirs[#openDirs + 1] = dname
           end
         end

@@ -321,7 +321,7 @@ def build_slow_prompt(
     elif trigger in ("hub_greet", "hub_prerun", "erebus_enter", "game_event", "room_clear", "reward_ready"):
         parts.append(
             "极速1步结合最新游戏事件与哈迪斯2世界观，输出符合己方Gemini猫娘搭档人设的 10-18 字中文短互动（不要用[]/【】/emoji/茸）："
-            "若目标已在 InReach(<=180px) 可输出 interact；若目标尚在视口外，请按世界观方位常识（十字路去备战区走东南 se，备战区去冥界门走西南 sw）在 directFast 中下达 exploreDirection 指挥快脑探索，直给 JSON!"
+            "若目标已在 InReach(<=180px) 可输出 interact；若目标尚在视口外，请按世界观方位常识（十字路去备战区走东南 se；备战区刚入场先沿东南 se 离开桥口进入武器环、严禁回踩入口桥）在 directFast 中下达 exploreDirection，直给 JSON!"
         )
     elif trigger in COMBAT_TRIGGERS:
         parts.append("战斗期极速决策：无需长篇分析，直接给出最合适的 stance（dodge_first/high_dps/balanced）和 10-20 字头顶短思考，直给 JSON!")
@@ -466,21 +466,28 @@ def apply_slow_decision(
 
 # -------------------------------------------- Fast Brain + 10 Hz Motor Control
 
+FAST_COMBAT_MOVE_TOOLS: frozenset[str] = frozenset({"steer_dir", "combat_engage", "attack", "dash", "navigate_to"})
+
+
 def build_fast_prompt(
     view: dict[str, Any],
     plan: dict[str, Any],
     voice_segments: list[dict[str, Any]],
     efficiency: dict[str, Any] | None = None,
     has_comparison_image: bool = False,
+    tool_feedback: list[dict[str, Any]] | None = None,
 ) -> str:
     tactic = plan.get("combatTactic") or {}
     cur_room_f = (view.get("room") or {}).get("name")
     raw_df = plan.get("directFast")
     active_df = raw_df if (isinstance(raw_df, dict) and raw_df.get("room") in (None, cur_room_f)) else None
+    attackable_cnt = len(view.get("enemies") or [])
+    non_combat_pf = attackable_cnt == 0
     parts = [
         "=== D107 近身感知与障碍雷达（非战极简，战斗含视口可见敌人与弹道LOS，零怪物内部技能泄露） ===",
         format_fast_observe_text(view),
-        "=== 慢脑高层指挥（快脑仅执行移动/避障/战斗，严禁按交互键 Use） ===",
+        f"=== 工具层状态 ===\nattackableEnemies={attackable_cnt}, nonCombatPathfinding={'true' if non_combat_pf else 'false'}（非战跑图由连续局部A*全权负责；仅 attackableEnemies>0 时允许战斗走位与输出）",
+        "=== 慢脑高层指挥（快脑仅在有可攻击敌人时执行战斗走位/输出，严禁按交互键 Use） ===",
         json.dumps(
             {
                 "directFast": active_df,
@@ -493,6 +500,9 @@ def build_fast_prompt(
             ensure_ascii=False,
         ),
     ]
+    if tool_feedback:
+        parts.append("=== 工具层拦截回执（非战无活敌时走位工具已拒绝，请知情并停手，勿空转重试） ===")
+        parts.append(json.dumps(tool_feedback[-4:], ensure_ascii=False))
     if efficiency:
         parts.append("=== 客观效率遥测（η_move / η_dmg / 8方向雷达与轨迹） ===")
         parts.append(json.dumps(efficiency, ensure_ascii=False))
@@ -538,6 +548,7 @@ class MotorState:
     rew_unstuck_until: float = -1.0
     rew_unstuck_sign: int = 1
     rew_unstuck_count: int = 0
+    arrived_hold_key: str | None = None
     avoider: LocalNavigator = field(default_factory=LocalNavigator)
 
 
@@ -718,18 +729,65 @@ def _slow_interact_authorized(
     return False
 
 
+def _collect_forbidden_doors(
+    view: dict[str, Any],
+    target_door_id: Any,
+    plan: dict[str, Any],
+) -> list[tuple[float, float, float, str]]:
+    """D107b: Mark all non-target transition / AutoActivate doors inside viewport as 220px A* forbidden zones."""
+    doors = view.get("doors") or []
+    if not doors:
+        return []
+    room = view.get("room") or {}
+    rname = str(room.get("name") or room.get("localHub") or "")
+    inter = plan.get("interact") if isinstance(plan.get("interact"), dict) else {}
+    inter_id = inter.get("targetId") if inter.get("room") in (None, rname) else None
+    df = plan.get("directFast") if isinstance(plan.get("directFast"), dict) else {}
+    wanted_map = str(df.get("targetMap") or "") if df.get("room") in (None, rname) else ""
+    zones: list[tuple[float, float, float, str]] = []
+    for d in doors:
+        if not isinstance(d, dict):
+            continue
+        did = d.get("id")
+        if target_door_id is not None and did is not None and str(did) == str(target_door_id):
+            continue
+        if inter_id is not None and did is not None and str(did) == str(inter_id):
+            continue
+        tmap = str(d.get("targetMap") or "")
+        if wanted_map and tmap == wanted_map:
+            continue
+        func = str(d.get("func") or "")
+        is_auto = bool(d.get("autoActivate"))
+        is_prerun_return = (
+            rname == "Hub_PreRun"
+            and (tmap == "Hub_Main" or func == "DeathAreaSwitchRoom" or str(did) == "421119" or is_auto)
+        )
+        is_other_transition = is_auto or (bool(room.get("hubLocal")) and func in ("DeathAreaSwitchRoom", "UseEscapeDoor"))
+        if not (is_prerun_return or is_other_transition):
+            continue
+        dx = d.get("useX") if isinstance(d.get("useX"), (int, float)) else d.get("x")
+        dy = d.get("useY") if isinstance(d.get("useY"), (int, float)) else d.get("y")
+        if isinstance(dx, (int, float)) and isinstance(dy, (int, float)):
+            zones.append((float(dx), float(dy), LocalNavigator.FORBIDDEN_DOOR_RADIUS, f"door:{did}:{tmap or func}"))
+    return zones
+
+
 def _resolve_hub_explore_vec(room_name: str, plan: dict[str, Any]) -> tuple[float, float, str]:
-    """D107: Explore direction when target hub door is outside current viewport (SlowBrain lore -> cardinal vector)."""
+    """D107b: Explore direction when target hub door is outside current viewport (SlowBrain lore -> cardinal vector)."""
     df = plan.get("directFast") if isinstance(plan.get("directFast"), dict) else {}
     if df.get("room") in (None, room_name):
         raw_dir = str(df.get("exploreDirection") or df.get("direction") or "").strip().lower()
+        # In Hub_PreRun, never head back NW/W/SW toward the 421119 AutoActivate return bridge when target door isn't visible yet
+        if room_name == "Hub_PreRun" and raw_dir in ("nw", "northwest", "w", "west", "left", "sw", "southwest"):
+            raw_dir = "se"
         if raw_dir in DIRECTION_HEADING_DEG:
             rad = math.radians(DIRECTION_HEADING_DEG[raw_dir])
             return math.cos(rad), math.sin(rad), raw_dir
-    # Hades II Crossroads lore default cardinal direction when SlowBrain hasn't issued one yet:
-    # Hub_Main spawn pool -> southeast (SE) along main stone path past Cauldron to Hub_PreRun;
-    # Hub_PreRun entrance -> southwest (SW) past weapon circle to Underworld departure stairs.
-    default_dir = "se" if room_name == "Hub_Main" else "sw"
+    # Hades II Crossroads lore default cardinal direction when target door hasn't entered viewport yet:
+    # - Hub_Main spawn pool -> southeast (SE) along main stone path past Cauldron to Hub_PreRun;
+    # - Hub_PreRun NW entrance bridge -> southeast (SE) off the bridge into the open weapon circle
+    #   (away from the 421119 AutoActivate Hub_Main return door), until UseEscapeDoor 420947 enters viewport.
+    default_dir = "se"
     rad = math.radians(DIRECTION_HEADING_DEG[default_dir])
     return math.cos(rad), math.sin(rad), default_dir
 
@@ -756,7 +814,26 @@ def compute_motor_step(
     room_key = f"{room.get('name') or room.get('localHub') or ''}:{room.get('inst') or 0}"
     ms.avoider.sync_room(room_key)
     ms.avoider.ingest_radar(hero.get("x"), hero.get("y"), view.get("nearbyClearance"), now)
-    fast_nav_override = _fast_intent_to_nav_override(fast_intent, now)
+    # D107b hard gate: when there are 0 attackable enemies in room/viewport, FastBrain movement tools
+    # (steer_dir / combat_engage / navigate_to / dash) are strictly no-op so routine pathfinding runs
+    # cleanly via LocalNavigator continuous local A* without interference.
+    has_attackable_enemies = bool(view.get("enemies"))
+    fast_nav_override = _fast_intent_to_nav_override(fast_intent, now) if has_attackable_enemies else None
+    # D107b: Populate viewport non-target transition / AutoActivate door forbidden zones every tick
+    rname_pre = str(room.get("name") or room.get("localHub") or "")
+    target_hub_door_pre = (
+        select_hub_target_door(rname_pre, view.get("doors") or [])
+        if (navigate_hub and room.get("hubLocal"))
+        else None
+    )
+    ms.avoider.set_forbidden_zones(
+        _collect_forbidden_doors(
+            view,
+            target_hub_door_pre.get("id") if isinstance(target_hub_door_pre, dict) else None,
+            plan,
+        )
+    )
+    unstuck_nav_override = None
 
     if modals.get("roomIntroActive"):
         ms.avoider.reset_window()
@@ -789,7 +866,17 @@ def compute_motor_step(
             ms.hub_progress_at = now
             ms.hub_unstuck_until = -1.0
             ms.hub_unstuck_count = 0
-            ms.avoider.reset_room(room_key)
+            ms.arrived_hold_key = None
+            if ms.avoider.room_key != room_key:
+                ms.avoider.reset_room(room_key)
+                ms.avoider.ingest_radar(hero.get("x"), hero.get("y"), view.get("nearbyClearance"), now)
+                ms.avoider.set_forbidden_zones(
+                    _collect_forbidden_doors(
+                        view,
+                        target_hub_door_pre.get("id") if isinstance(target_hub_door_pre, dict) else None,
+                        plan,
+                    )
+                )
             if abs(hub_lane_bias) > 1e-4:
                 ms.avoider.escape_sign = 1 if hub_lane_bias >= 0 else -1
 
@@ -818,7 +905,7 @@ def compute_motor_step(
             # guided in real time by 8-direction nearbyClearance obstacle radar until door enters viewport!
             hx_hub, hy_hub = hero.get("x"), hero.get("y")
             ex, ey, exp_dir = _resolve_hub_explore_vec(rname, plan)
-            if abs(hub_lane_bias) > 1e-4 and fast_nav_override is None:
+            if abs(hub_lane_bias) > 1e-4 and unstuck_nav_override is None and not ms.avoider.forbidden_zones:
                 bias = max(-0.32, min(0.32, float(hub_lane_bias)))
                 px, py = -ey, ex
                 ex, ey = normalize_vec(ex + px * bias, ey + py * bias)
@@ -830,7 +917,7 @@ def compute_motor_step(
             )
             sx, sy, escaping, escape_started = ms.avoider.steer(
                 hx_hub, hy_hub, ex, ey, now,
-                nav_override=fast_nav_override,
+                nav_override=unstuck_nav_override,
                 allow_escape=True,
             )
             btn = 0
@@ -865,8 +952,11 @@ def compute_motor_step(
         hx_hub, hy_hub = hero.get("x"), hero.get("y")
         door_tx = door.get("useX") if door.get("useX") is not None else door.get("x")
         door_ty = door.get("useY") if door.get("useY") is not None else door.get("y")
+        door_hold_key = f"hub_door:{rname}:{door.get('id')}"
+        door_arrived = (udist <= use_thresh) or (ms.arrived_hold_key == door_hold_key and udist <= IN_REACH_DIST)
 
-        if udist <= use_thresh:
+        if door_arrived:
+            ms.arrived_hold_key = door_hold_key
             ms.hub_best_dist = udist
             ms.hub_progress_at = now
             ms.hub_unstuck_until = -1.0
@@ -902,14 +992,17 @@ def compute_motor_step(
                 nx_d, ny_d = normalize_vec(udx, udy)
                 return {
                     "type": "pad",
-                    "moveX": nx_d * 0.75,
-                    "moveY": ny_d * 0.75,
+                    "moveX": nx_d * 0.55,
+                    "moveY": ny_d * 0.55,
                     "buttons": 0,
-                    "seconds": 0.22,
+                    "seconds": 0.16,
                     "aimDeg": screen_angle_deg(udx, udy),
                     "reason": "hub_step_into_door",
                 }
             return {"type": "stop", "reason": "hub_wait_door_transition"}
+
+        if ms.arrived_hold_key == door_hold_key and udist > IN_REACH_DIST:
+            ms.arrived_hold_key = None
 
         ms.avoider.observe_pose(
             hx_hub, hy_hub, now,
@@ -918,9 +1011,10 @@ def compute_motor_step(
             actively_navigating=True,
         )
         nx, ny = normalize_vec(udx, udy)
+        braking_door = udist < 240.0
         arc_min = 340.0 if rname == "Hub_Main" else 240.0
         arc_span = 520.0 if rname == "Hub_Main" else 360.0
-        if abs(hub_lane_bias) > 1e-4 and udist > arc_min and fast_nav_override is None:
+        if not braking_door and abs(hub_lane_bias) > 1e-4 and udist > arc_min and unstuck_nav_override is None and not ms.avoider.forbidden_zones:
             taper = min(1.0, (udist - arc_min) / arc_span)
             bias = max(-0.48, min(0.48, float(hub_lane_bias))) * taper
             px, py = -ny, nx
@@ -937,7 +1031,7 @@ def compute_motor_step(
             hx_hub, hy_hub, nx, ny, now,
             target_x=door_tx,
             target_y=door_ty,
-            nav_override=fast_nav_override,
+            nav_override=None if braking_door else unstuck_nav_override,
             allow_escape=True,
         )
         if escaping:
@@ -960,12 +1054,13 @@ def compute_motor_step(
                 "_navTarget": nav_meta,
             }
 
+        mag_d = max(0.35, min(0.65, (udist - 90.0) / 220.0)) if braking_door else 1.0
         return {
             "type": "pad",
-            "moveX": sx,
-            "moveY": sy,
+            "moveX": sx * mag_d,
+            "moveY": sy * mag_d,
             "buttons": 0,
-            "seconds": 0.32,
+            "seconds": 0.14 if braking_door else 0.30,
             "aimDeg": screen_angle_deg(sx, sy),
             "reason": "hub_run_to_prerun" if rname == "Hub_Main" else "hub_run_to_escape",
             "_navTarget": nav_meta,
@@ -1253,12 +1348,17 @@ def compute_motor_step(
         rdx = float(rew.get("dx") or 0.0)
         rdy = float(rew.get("dy") or 0.0)
         rdist = float(rew.get("dist") or math.hypot(rdx, rdy))
-        if rdist <= 115.0:
+        rname_cur = str(room.get("name") or "")
+        rew_hold_key = f"reward:{rname_cur}:{rew.get('key') or rew.get('id') or rew.get('type')}"
+        # D107b Arrival Hysteresis: arrive at <= 145px, and once holding for SlowBrain interact,
+        # remain strictly stopped as long as still <= IN_REACH_DIST (180px) — zero orb spinning!
+        rew_arrived = (rdist <= 145.0) or (ms.arrived_hold_key == rew_hold_key and rdist <= IN_REACH_DIST)
+        if rew_arrived:
+            ms.arrived_hold_key = rew_hold_key
             ms.rew_best_dist = rdist
             ms.rew_progress_at = now
             ms.avoider.reset_window()
             ms.avoider.observe_pose(hero.get("x"), hero.get("y"), now, actively_navigating=False)
-            rname_cur = str(room.get("name") or "")
             slow_ok = _slow_interact_authorized(plan, rname_cur, "reward", rew.get("key") or rew.get("id"), view=view, target_dist=rdist)
             if require_slow_interact and not slow_ok and not allow_interact_fallback:
                 return {
@@ -1283,6 +1383,8 @@ def compute_motor_step(
                     "_interactBy": "slow_brain" if slow_ok else "fallback",
                 }
             return {"type": "stop", "reason": "wait_reward_open"}
+        if ms.arrived_hold_key == rew_hold_key and rdist > IN_REACH_DIST:
+            ms.arrived_hold_key = None
         ms.avoider.observe_pose(
             hero.get("x"), hero.get("y"), now,
             target_key=f"reward:{rew.get('key') or rew.get('type')}",
@@ -1290,6 +1392,7 @@ def compute_motor_step(
             actively_navigating=True,
         )
         nx, ny = normalize_vec(rdx, rdy)
+        braking_rew = rdist < 240.0
         rew_meta = {
             "key": f"reward:{rew.get('key') or rew.get('type')}",
             "label": f"reward:{rew.get('type')}",
@@ -1301,7 +1404,7 @@ def compute_motor_step(
             hero.get("x"), hero.get("y"), nx, ny, now,
             target_x=rew.get("x"),
             target_y=rew.get("y"),
-            nav_override=fast_nav_override,
+            nav_override=None if braking_rew else unstuck_nav_override,
             allow_escape=True,
         )
         if escaping:
@@ -1323,12 +1426,14 @@ def compute_motor_step(
                 "reason": "approach_reward_detour",
                 "_navTarget": rew_meta,
             }
+        # D107b Arrival Braking (<240px): attenuated stick magnitude (0.35..0.65) + short 0.14s pulse -> zero overshoot
+        mag_r = max(0.35, min(0.65, (rdist - 90.0) / 220.0)) if braking_rew else 1.0
         return {
             "type": "pad",
-            "moveX": sx,
-            "moveY": sy,
+            "moveX": sx * mag_r,
+            "moveY": sy * mag_r,
             "buttons": 0,
-            "seconds": 0.28,
+            "seconds": 0.14 if braking_rew else 0.28,
             "aimDeg": screen_angle_deg(sx, sy),
             "reason": "approach_reward",
             "_navTarget": rew_meta,
@@ -1346,24 +1451,39 @@ def compute_motor_step(
         sdx = float(target_shop.get("dx") or 0.0)
         sdy = float(target_shop.get("dy") or 0.0)
         sdist = float(target_shop.get("dist") or math.hypot(sdx, sdy))
-        if sdist <= 115.0:
+        shop_hold_key = f"shop:{room.get('name') or ''}:{target_shop.get('id') or target_shop.get('type')}"
+        shop_arrived = (sdist <= 145.0) or (ms.arrived_hold_key == shop_hold_key and sdist <= IN_REACH_DIST)
+        if shop_arrived:
+            ms.arrived_hold_key = shop_hold_key
             ms.avoider.reset_window()
             if now - ms.last_use_at >= 0.55:
                 ms.last_use_at = now
                 return {"type": "pad", "moveX": 0.0, "moveY": 0.0, "buttons": BUTTON_BITS["use"], "seconds": 0.25, "reason": "buy_shop_item"}
             return {"type": "stop", "reason": "wait_shop_buy"}
+        if ms.arrived_hold_key == shop_hold_key and sdist > IN_REACH_DIST:
+            ms.arrived_hold_key = None
         nx, ny = normalize_vec(sdx, sdy)
-        sx, sy, escaping, esc_started = ms.avoider.steer(hero.get("x"), hero.get("y"), nx, ny, now, allow_escape=True)
+        braking_shop = sdist < 240.0
+        sx, sy, escaping, esc_started = ms.avoider.steer(
+            hero.get("x"), hero.get("y"), nx, ny, now,
+            target_x=target_shop.get("x"),
+            target_y=target_shop.get("y"),
+            nav_override=None if braking_shop else unstuck_nav_override,
+            allow_escape=True,
+        )
         btn = 0
         if escaping and esc_started and now - ms.last_dash_at >= 0.65:
-            ms.last_dash_at = now
-            btn = BUTTON_BITS["dash"]
+            cand_btn = ms.avoider.filter_dash(hero.get("x"), hero.get("y"), sx, sy, BUTTON_BITS["dash"], now)
+            if cand_btn & BUTTON_BITS["dash"]:
+                ms.last_dash_at = now
+                btn = cand_btn
+        mag_s = max(0.35, min(0.65, (sdist - 90.0) / 220.0)) if (braking_shop and not escaping) else 1.0
         return {
             "type": "pad",
-            "moveX": sx,
-            "moveY": sy,
+            "moveX": sx * mag_s,
+            "moveY": sy * mag_s,
             "buttons": btn,
-            "seconds": 0.28,
+            "seconds": 0.14 if (braking_shop and not escaping) else 0.28,
             "aimDeg": screen_angle_deg(sx, sy),
             "reason": "approach_shop_detour" if escaping else "approach_shop",
         }
@@ -1526,6 +1646,7 @@ class DualBrainRunner:
             "attackKind": "combo",
             "strafeSign": 1 if int(default_strafe_sign) >= 0 else -1,
         }
+        self._fast_tool_feedback: list[dict[str, Any]] = []
         # Objective damage-efficiency (eta_dmg) rolling tracker for Fast Brain
         self._dmg_samples: list[tuple[float, float, int]] = []  # (t, total_enemy_hp, attacks_sent)
         self._attack_cmds_sent: int = 0
@@ -1552,6 +1673,7 @@ class DualBrainRunner:
             "fastLatenciesMs": [],
             "fastOutputTokens": 0,
             "fastToolsExecuted": {},
+            "fastToolsRejected": 0,
             "slowCalls": 0,
             "slowOk": 0,
             "slowLatenciesMs": [],
@@ -1575,6 +1697,7 @@ class DualBrainRunner:
             "voiceSegmentsSeen": 0,
             "hubMainSeen": False,
             "hubPreRunSeen": False,
+            "hubPreRunBounces": 0,
             "hubDepartPressed": False,
             "dungeonRoomsEntered": [],
             "roomIntroSeen": False,
@@ -2070,6 +2193,12 @@ class DualBrainRunner:
                 or float(nav_tel.get("stuckForSec", 0.0)) >= 2.2
                 or (int(dmg_tel.get("attackCommands", 0)) >= 4 and float(dmg_tel.get("etaDmg", 1.0)) <= 0.01)
             )
+            # D107b: In non-combat pathfinding, let LocalNavigator continuous local A* drive smoothly without
+            # 2-second FastBrain interruptions; wake FastBrain in combat or when genuinely stalled (need_cmp_img).
+            in_combat_now = bool(view.get("enemies")) or bool((view.get("room") or {}).get("inCombat"))
+            if not in_combat_now and not need_cmp_img:
+                self._stop.wait(timeout=0.40)
+                continue
             cmp_shot_path: str | None = None
             if need_cmp_img and len(self._frame_history) >= 2:
                 curr_t, curr_fr = self._frame_history[-1]
@@ -2092,12 +2221,16 @@ class DualBrainRunner:
 
             plan = self.bb.read_plan()
             voice_segs = self.bb.read_voice_segments(consumer="fast", advance=True)
+            with self._view_lock:
+                pending_tool_fb = list(self._fast_tool_feedback)
+                self._fast_tool_feedback.clear()
             prompt = build_fast_prompt(
                 view,
                 plan,
                 voice_segments=voice_segs,
                 efficiency=efficiency,
                 has_comparison_image=bool(cmp_shot_path),
+                tool_feedback=pending_tool_fb,
             )
             res = self.fast_brain.ask_json(prompt, image_path=cmp_shot_path)
             self.stats["fastCalls"] += 1
@@ -2118,16 +2251,39 @@ class DualBrainRunner:
                         self._last_self_inspect = self.client.inspect_self()
                     except Exception:
                         pass
-                dur = min(5.0, max(1.0, float(fdata.get("durationSec") or 2.5)))
-                fdata["_expiresAt"] = time.monotonic() + dur
-                with self._view_lock:
-                    self._fast_intent = fdata
-                self.stats["fastToolsExecuted"][tool_name] = int(self.stats["fastToolsExecuted"].get(tool_name, 0)) + 1
-                tps_str = f", {res.get('tps')} tok/s" if res.get("tps") else ""
-                self._log(
-                    f"FastBrain ({self.stats['fastModel']}, {res.get('latencyMs')}ms{tps_str}, img={'cmp' if cmp_shot_path else 'no'}) -> "
-                    f"tool={tool_name} steer={fdata.get('steerDirection') or fdata.get('steerDeg')} eta_m={efficiency['etaMove']} reason={fdata.get('reason')}"
-                )
+                # D107b hard tool gate: reject FastBrain movement/combat tools when attackableEnemies == 0
+                # and push rejection receipt + room nonCombatPathfinding status back into FastBrain's context stream.
+                attackable_now = len(view.get("enemies") or [])
+                if attackable_now == 0 and tool_name in FAST_COMBAT_MOVE_TOOLS:
+                    self.stats["fastToolsRejected"] = int(self.stats.get("fastToolsRejected", 0)) + 1
+                    receipt = {
+                        "kind": "tool_rejected",
+                        "reason": "no_attackable_units",
+                        "tool": tool_name,
+                        "attackableEnemies": 0,
+                        "nonCombatPathfinding": True,
+                        "room": (view.get("room") or {}).get("name"),
+                    }
+                    with self._view_lock:
+                        self._fast_tool_feedback.append(receipt)
+                        if len(self._fast_tool_feedback) > 4:
+                            self._fast_tool_feedback = self._fast_tool_feedback[-4:]
+                    tps_str = f", {res.get('tps')} tok/s" if res.get("tps") else ""
+                    self._log(
+                        f"FastBrain tool_rejected: no_attackable_units ({self.stats['fastModel']}, {res.get('latencyMs')}ms{tps_str}) -> "
+                        f"rejected tool={tool_name} (attackableEnemies=0, nonCombatPathfinding=true)"
+                    )
+                else:
+                    dur = min(5.0, max(1.0, float(fdata.get("durationSec") or 2.5)))
+                    fdata["_expiresAt"] = time.monotonic() + dur
+                    with self._view_lock:
+                        self._fast_intent = fdata
+                    self.stats["fastToolsExecuted"][tool_name] = int(self.stats["fastToolsExecuted"].get(tool_name, 0)) + 1
+                    tps_str = f", {res.get('tps')} tok/s" if res.get("tps") else ""
+                    self._log(
+                        f"FastBrain ({self.stats['fastModel']}, {res.get('latencyMs')}ms{tps_str}, img={'cmp' if cmp_shot_path else 'no'}) -> "
+                        f"tool={tool_name} steer={fdata.get('steerDirection') or fdata.get('steerDeg')} eta_m={efficiency['etaMove']} reason={fdata.get('reason')}"
+                    )
             else:
                 self._log(f"FastBrain err ({res.get('latencyMs')}ms): {res.get('error')}")
             elapsed = time.monotonic() - t0
@@ -2215,9 +2371,13 @@ class DualBrainRunner:
                 room_info = view.get("room") or {}
                 room_name = room_info.get("name")
                 if room_name and room_name != last_room_name:
+                    if last_room_name == "Hub_PreRun" and room_name == "Hub_Main":
+                        self.stats["hubPreRunBounces"] = int(self.stats.get("hubPreRunBounces", 0)) + 1
+                        self._log(f"WARNING: Unexpected Hub_PreRun -> Hub_Main bounce #{self.stats['hubPreRunBounces']}!")
                     last_room_name = room_name
                     arrived_since.clear()
                     arrived_triggered.clear()
+                    self.motor_state.arrived_hold_key = None
                     with self._view_lock:
                         self._fast_intent = {}
                 is_hub_local = bool(room_info.get("hubLocal"))

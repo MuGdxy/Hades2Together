@@ -13,7 +13,8 @@ applies_to: [fast, slow]
 ## 2. D105/D107 快慢双脑严格工具边界与视口/雷达感知契约
 - **通用只读自检工具 `inspect_self`（双脑均可用，对应玩家 CLI `inspect-self`）**：
   - 返回本席只读自身状态：当前血量/魔力/死里逃生（`lastStands`）、装备武器与形态、已获取祝福/锤子/信物/月相列表（`traits` 及稀有度与等级）、钱包资源（`wallet`）、房间与 8 方向 `nearbyClearance` 障碍雷达状态；在需要分析手上武器、构筑特性或受击/生存状态时随时调用，零任何修改副作用。
-- **快脑（`gemini-4-hydrogen-low`，全程常驻十字路/备战区/地牢）— 纯移动/避障/攻击/闪避，零交互副作用**：
+- **快脑（`gemini-4-hydrogen-low`，仅战斗走位与输出）— 纯战斗微操，非战走位工具硬门禁无效，零交互副作用**：
+  - **D107b 硬边界**：非战斗跑图（十字路、备战区、拿奖励、找商店/过门、靠拢队友）全权由 `LocalNavigator` 连续局部 A* 寻路 + 非目标切图门 220px 禁行区 + 正常到达停步负责；**当房间无可攻击敌人（`attackableEnemies == 0` / `nonCombatPathfinding=true`）时，工具层强制拒绝快脑走位工具（`steer_dir` / `combat_engage` / `dash` / `navigate_to` 一律 no-op）并将 `tool_rejected: no_attackable_units` 回执推流给快脑，快脑收到后立即停手不空转**；仅在 `attackableEnemies > 0` 时由快脑高频执行战斗走位与输出。
   - 仅可使用：`navigate_to`、`steer_dir`（结合 `nearbyClearance` 8 方向雷达沿 `open` 方向平滑绕行，**彻底禁止朝 `blocked` 方向 Dash**）、`combat_engage` / `attack`、`dash`、`arrived`（抵达 `InReach(<=180px)` 目标旁后原地回报到达）、`inspect_self`（只读自检）。
   - **非战极简感知 / 战斗视口感知**：非战斗时仅消费自身状态 + 8 方向 `nearbyClearance` 雷达 + 近身可交互物与慢脑目标；战斗中严格遵照慢脑 `combatPlan`（`preferredRangePx` / `primarySkill` / `targetPriority`），消费视口内可见怪物信息（位置/距离/血条/护甲/`targetProjectileLos`，**绝不含怪物内部攻击手段/技能表/AI 状态/冷却**），若 `targetProjectileLos=false` 则沿 `open` 方向侧移绕开树桩/柱子恢复射界。
   - **严禁快脑按交互键（`Use`）或触发任何祝福/购买/进门/对话事务**，杜绝误进门、误买、乱交互。

@@ -187,6 +187,25 @@ V1 玩家 Agent 系统严格遵循 **纯玩家视角** 与 **D040 访客零持�
     - **12 帧逐帧视觉质检（`t=10, 25, 98, 112, 118, 120, 121, 122, 123, 124, 126, 134 s`）全部通过**：`t=112 s` 双 D102 原版祝福卡并列、`t=120 s`（封面主图）星光槽 1 + 墨渊槽 2 互补点亮且双猫同框法阵+冰霜特技斜射+环境击杀、`t=121 s` 双猫集火飘字 `26` 与金币弹字 `+6 / +2`、全程零 `*` 缺字、D040 `puppets=22, foreign=0, vg+0`（实证 `H2TView=true` 雷达探针零泄露）、真实 `C:\Users\81946\Saved Games\Hades II`（13 文件）前后比对 `equal = true`。
     - **实测 TPS（`tpsSummary`）**：快脑 `gemini-4-hydrogen-low` 共 `18,120 tokens / 95.72 tok/s`；慢脑 `gemini-4-neon-low` 共 `12,715 tokens / 74.28 tok/s`，总计 `30,835 output tokens`。
 
+#### 4.6.3 Run 10（D107b 非战斗连续局部 A*、220px 非目标门禁行区、到达滞回减速、快脑工具层硬门禁推流与官方 zh-CN 字库过滤终验）
+- **问题定位与用户架构定型**：针对 Run 9f 审片检出的三处体验瑕疵——① 席 1 在 `Hub_PreRun` 刚入场默认按 `sw` 踩回 `AutoActivate` 返回门 `421119` 折返 6 次；② 奖励球 `rdist <= 115px` 无滞回与减速导致在球旁轻过冲绕圈；③ 头顶气泡「叼」字不在 Hades II `zh-CN` 字库渲染为 `*`——按用户定死的最终精简架构落地 D107b：
+  1. **非目标切图/自动门 220px A* 禁行区 + 修正 `Hub_PreRun` 出桥方向（`tools/dual/guest-probe.lua`、`tools/player/navigator.py`、`tools/player/run_dual_brain.py`、`tools/player/skills/hades2-world-lore/SKILL.md`）**：
+     - `guest-probe.lua` 导出门 `autoActivate` 标记并将 8 方向局部雷达扩至三圈（`100 / 220 / 340 px`，仍复用唯一 `H2TView=true` 探针，零 D040 污染）；
+     - `LocalNavigator` 新增 `forbidden_zones`（半径 `220px` 硬禁区 + `95px` 缓冲区，同步拦截普通转向、脱困与 `filter_dash`），自动隔离视口内所有非目标切图/自动返回门（尤其 `Hub_PreRun` 的 `421119` `DeathAreaSwitchRoom -> Hub_Main`）；修正 `Hub_PreRun` 出桥默认探索方向为 `se`（离开西北入口桥进入中央武器环，冥界门 `420947` 入视口后连续 A* 锁门直达），并新增 `hubPreRunBounces` 硬指标计数。
+  2. **非战斗常规移动一律连续局部 A* + 正常到达停步 + 快脑工具层硬门禁与拦截回执推流（`tools/player/run_dual_brain.py`、`combat-tempo/SKILL.md`、`player-cli-contract/SKILL.md`）**：
+     - 非战斗移动（十字路、备战区、拿奖励、找商店、过门、地牢探索/靠拢队友）全权交由 `LocalNavigator` 连续局部 A* 驱动，近距（`<240px`）自动平滑减速收敛（摇杆 `0.35~0.65` + `0.14s` 短脉冲），进入 `<=145px` 停步并在 `<=180px` 严格滞回静止等待慢脑交互，彻底消除过冲绕圈与每 2 秒快脑打断抖动。
+     - **工具层硬门禁与推流回执**：当房间无可攻击活敌（`attackableEnemies == 0` / `nonCombatPathfinding=true`）时，工具层与运动层强制拒绝快脑一切走位工具（`steer_dir`/`combat_engage`/`attack`/`dash`/`navigate_to` 全部 no-op，不覆盖寻路），并将 `tool_rejected: no_attackable_units` 与房间状态推流给快脑下一轮上下文使其立即停手不空转；仅在 `attackableEnemies > 0` 时由快脑高频微操战斗走位与输出。
+  3. **基于 Hades II 官方 `zh-CN` 字库的零 `*` 缺字过滤兜底（`tools/player/zh_cn_glyphs.txt`、`tools/player/blackboard.py`、`gemini-persona/SKILL.md`）**：
+     - 直接从游戏 `Content/Game/Text/zh-CN/*.sjson` 提取全部 3,523 个已验证汉字生成 `zh_cn_glyphs.txt`，在 `format_overhead_thought` 中自动执行同义安全替换（如 `叼->拿`、`岚->星`、`茸->毛`）并过滤任何字库外生僻字，从根本上杜绝头顶气泡 `*` 缺字。
+- **离线全量单测**：`tests/test_agent_player.py` 扩充至 **28/28 PASS**（job `_D_0xnwXvu-S`，17.9 s，新增 `Hub_PreRun` 禁踩 `421119` 与 A* 绕门、非战斗连续 A* 不被快脑打断、奖励到达滞回/减速、无活敌工具层硬门禁+`tool_rejected` 推流与官方 `zh-CN` 字库过滤单测）。
+- **Run 10 终版实机旗舰验收（job `OT71ukozN4EI`，exit 0，全片 **`95.7 s`**，`blackSeconds = 0`，`rebinds = 0`）**：
+  - **已发布主展示视频（`--key agentplayer/showcase`）**：**`videos/agentplayer-20261203-233521-011913.mp4`**（`95.7 s`，`31.9 MB`，NVENC，比 Run 9f 缩短 **43.2 s**）。
+  - **硬核验全达标**：
+    - **双席折返严格为 0**：席 1 `hubPreRunBounces = 0`（`Hub_Main 15.0 s` → `Hub_PreRun` 抵门 `23.0 s`）；席 2 `hubPreRunBounces = 0`（`Hub_Main 15.9 s` → `Hub_PreRun` 抵门 `23.9 s`，比 Run 8 提速 `32.7 s`）；双席 `39.0 s` 同步进厄瑞波斯（比 Run 9f 快 `51.5 s`）。
+    - **奖励球旁连续 5 秒零旋转（`t=56–60 s` 逐秒核验）**：双席于 `51.1 / 51.2 s` 稳稳停在得墨忒尔祝福球旁零重跑、零旋转，随后独立弹出 D102 祝福三选一并领取互补祝福——席 1 星光 `DemeterWeaponBoon`（冰霜打击，`boonE2E = 7.87 s`，`fbInt=0`，`combat_engage=2`），席 2 墨渊 `DemeterSpecialBoon`（冰霜绝技，`boonE2E = 16.8 s`，`fbInt=0`，`combat_engage=1`）。
+    - **双猫并肩无伤清房 + 零 `*` 缺字（16 帧全片目视质检通过）**：`t=78 s`（封面主图）双猫同框法阵集火冰爆飘字 `40/26`，`t=80 s` 双重叠 8 字法阵齐发女巫法杖波，双席均以 `30/30` 满血零作弊（`god=OFF`）清房且全程零 `*` 缺字；D040 `puppets=22, foreign=0, grantFx=+1, intro=+1, banner=+1, vg+0`；真实 `C:\Users\81946\Saved Games\Hades II`（13 文件）前后比对 `equal = true`。
+    - **跑图 Token 大幅节省 83%（`tpsSummary`）**：快脑 `gemini-4-hydrogen-low` 仅消耗 **`3,073 tokens`**（对比 Run 9f `18,120 tokens` 降幅 **83%**，席 1 `10` 次 / 席 2 `3` 次，`fastRej = 0`，`69.10 tok/s`）；慢脑 `gemini-4-neon-low` `11,970 tokens / 76.47 tok/s`，总计 `15,043 tokens`（总量减半）。
+
 ### 4.7 已知边界与后续方向
 - 常驻录音流 `tools/player/voice_stream.py` 在本机无物理麦克风或静音环境下自动静默降级并在黑板保持 0 误触发，dBFS 过滤、切段与 WAV 回环由离线单测完整覆盖；后续接入真实队伍语音后可直接由 `voice_index.jsonl` 实时唤醒快慢双脑。
 - 商店/釜购买决策已在慢脑 Prompt、黑板 `shopDecision` 字段、纯玩家运动执行器与 `tests/test_agent_player.py` 中完整建模并单测覆盖；实机录像聚焦「无作弊战斗清房 → 掉落物 `Use` → 慢脑看图祝福三选一 → 快脑领取」完整闭环。

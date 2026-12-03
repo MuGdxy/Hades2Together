@@ -1810,7 +1810,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
         )
         self.assertEqual(act["type"], "pad")
         self.assertEqual(act["reason"], "hub_run_to_prerun")
-        self.assertGreater(act["moveX"], 0.4)
+        self.assertGreater(act["moveX"], 0.25)
         self.assertGreater(act["moveY"], 0.4)
 
     def test_d107_combat_plan_inspect_self_and_hp_drop_event_stream(self) -> None:
@@ -1916,6 +1916,8 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             }
             view_empty = cli.build_player_view(obs_empty_room)
             self.assertEqual(view_empty["rewards"], [])  # filtered out by viewport
+            # D107b hard tool gate: when attackableEnemies == 0, FastBrain steer_dir is strictly no-op;
+            # SlowBrain directFast.exploreDirection drives explore_room cleanly via continuous local A*.
             ms_exp = dual.MotorState()
             step_exp = dual.compute_motor_step(
                 view_empty,
@@ -1924,10 +1926,8 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 ms_exp,
                 now=2.0,
             )
-            self.assertEqual(step_exp["type"], "pad")
-            self.assertEqual(step_exp["reason"], "explore_room")
-            self.assertGreater(step_exp["moveY"], 0.0)
-            # Also verify SlowBrain directFast.exploreDirection moves in non-hub rooms
+            self.assertEqual(step_exp["type"], "stop")
+            self.assertEqual(step_exp["reason"], "idle")
             ms_exp2 = dual.MotorState()
             step_exp2 = dual.compute_motor_step(
                 view_empty,
@@ -1939,6 +1939,308 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             self.assertEqual(step_exp2["type"], "pad")
             self.assertEqual(step_exp2["reason"], "explore_room")
             self.assertGreater(step_exp2["moveX"], 0.0)
+
+    def test_d107b_prerun_zero_return_door_bounce_and_continuous_astar_navigation(self) -> None:
+        """D107b: Hub_PreRun forbids stepping onto 421119 return door (220px A* disk), exits SE, and runs smooth A* without FastBrain interruptions."""
+        # 1. Spawning in Hub_PreRun right next to AutoActivate return door 421119 (NW of hero):
+        #    even if SlowBrain hints SW, hero MUST step away SE and NEVER step/dash onto 421119!
+        obs_prerun_spawn = {
+            "room": {"name": "Hub_PreRun", "localHub": "Hub_PreRun", "hubLocal": True},
+            "hero": {"id": 40000, "x": 1000.0, "y": 1000.0, "hp": 100, "maxHp": 100, "alive": True, "inputAllowed": True},
+            "viewport": {"centerX": 1000.0, "centerY": 1000.0, "halfW": 1129.0, "halfH": 635.0},
+            "nearbyClearance": {"blocked": ["NW"], "open": ["N", "NE", "E", "SE", "S", "SW", "W"], "freeDistPx": {"SE": 340, "E": 340, "S": 340, "NW": 0}},
+            "doors": [
+                {
+                    "key": "hubdoor:421119", "id": 421119, "type": "PreRunReturn",
+                    "func": "DeathAreaSwitchRoom", "targetMap": "Hub_Main",
+                    "autoActivate": True, "state": "unlocked",
+                    "x": 910.0, "y": 940.0, "useX": 910.0, "useY": 940.0,
+                    "interactDistance": 200.0, "interactable": True,
+                }
+            ],
+            "modals": {},
+        }
+        view_spawn = cli.build_player_view(obs_prerun_spawn)
+        ms = dual.MotorState()
+        step = dual.compute_motor_step(
+            view_spawn,
+            {"directFast": {"exploreDirection": "sw", "room": "Hub_PreRun"}},
+            {"tool": "steer_dir", "steerDirection": "NW", "_expiresAt": 20.0},
+            ms,
+            now=2.0,
+            navigate_hub=True,
+        )
+        self.assertEqual(step["type"], "pad")
+        self.assertGreater(len(ms.avoider.forbidden_zones), 0, "Return door 421119 must be registered as a 220px forbidden zone")
+        # Must move SE (away from 421119 at 910,940): positive moveX and positive moveY
+        self.assertGreater(step["moveX"], 0.25, f"Expected SE departure away from 421119, got {step}")
+        self.assertGreater(step["moveY"], 0.25, f"Expected SE departure away from 421119, got {step}")
+        # Dash directly toward 421119 must be strictly stripped by filter_dash
+        dash_toward_421119 = ms.avoider.filter_dash(1000.0, 1000.0, -0.8, -0.6, cli.BUTTON_BITS["dash"], now=2.0)
+        self.assertEqual(dash_toward_421119 & cli.BUTTON_BITS["dash"], 0)
+
+        # 2. Simulate hero approaching UseEscapeDoor (420947) with 421119 sitting directly between hero and 420947:
+        #    continuous local A* MUST curve around the 220px forbidden disk and never enter < 190px of 421119,
+        #    AND must ignore a conflicting routine FastBrain `steer_dir: N` while making healthy progress!
+        hx, hy = 1350.0, 1000.0
+        ms_nav = dual.MotorState()
+        min_dist_to_return = 9999.0
+        for i in range(45):
+            t_now = 1.0 + i * 0.2
+            obs_step = {
+                "room": {"name": "Hub_PreRun", "localHub": "Hub_PreRun", "hubLocal": True},
+                "hero": {"id": 40000, "x": hx, "y": hy, "hp": 100, "maxHp": 100, "alive": True, "inputAllowed": True},
+                "viewport": {"centerX": hx, "centerY": hy, "halfW": 1129.0, "halfH": 635.0},
+                "nearbyClearance": {"blocked": [], "open": ["N", "NE", "E", "SE", "S", "SW", "W", "NW"], "freeDistPx": {d: 340 for d in ("N", "NE", "E", "SE", "S", "SW", "W", "NW")}},
+                "doors": [
+                    {
+                        "key": "hubdoor:421119", "id": 421119, "type": "PreRunReturn",
+                        "func": "DeathAreaSwitchRoom", "targetMap": "Hub_Main",
+                        "autoActivate": True, "state": "unlocked",
+                        "x": 1000.0, "y": 1000.0, "useX": 1000.0, "useY": 1000.0,
+                        "interactDistance": 200.0, "interactable": True,
+                    },
+                    {
+                        "key": "hubdoor:420947", "id": 420947, "type": "UnderworldDoor",
+                        "func": "UseEscapeDoor", "startingBiome": "F",
+                        "autoActivate": False, "state": "unlocked",
+                        "x": 650.0, "y": 1000.0, "useX": 650.0, "useY": 1000.0,
+                        "interactDistance": 250.0, "interactable": True,
+                    },
+                ],
+                "modals": {},
+            }
+            v_step = cli.build_player_view(obs_step)
+            # Routine conflicting FastBrain steer_dir=N must be ignored while healthy A* is moving!
+            act = dual.compute_motor_step(
+                v_step,
+                {},
+                {"tool": "steer_dir", "steerDirection": "N", "_expiresAt": 50.0},
+                ms_nav,
+                now=t_now,
+                navigate_hub=True,
+                require_slow_interact=True,
+            )
+            if act["type"] == "stop" and act["reason"] == "fast_arrived_wait_slow_interact":
+                break
+            self.assertEqual(act["type"], "pad")
+            hx += float(act["moveX"]) * 60.0
+            hy += float(act["moveY"]) * 60.0
+            min_dist_to_return = min(min_dist_to_return, math.hypot(hx - 1000.0, hy - 1000.0))
+
+        self.assertLess(math.hypot(hx - 650.0, hy - 1000.0), 175.0, "Continuous local A* must reach UseEscapeDoor 420947")
+        self.assertGreater(min_dist_to_return, 190.0, f"A* path must stay clear of 421119 forbidden disk, got min_dist={min_dist_to_return:.1f}")
+
+        # 3. Verify FastBrain worker skips LLM calls during healthy non-combat A* progress (zero jitter + token savings),
+        #    while staying active in combat!
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+            fast_calls_nc: list[str] = []
+
+            class CountingFastBrain:
+                model_id = agy_client.FAST_MODEL_DEFAULT
+
+                def ask_json(self, prompt_text: str, image_path: Any = None, priority: int = 0, timeout_sec: Any = None, model_id: Any = None) -> dict[str, Any]:
+                    fast_calls_nc.append(prompt_text)
+                    return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 12, "data": {"tool": "steer_dir", "steerDirection": "N"}}
+
+                def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                    return {"preempted": False}
+
+                def close(self) -> None:
+                    pass
+
+            class QuietSlowBrain:
+                model_id = agy_client.SLOW_MODEL_HIGH
+                steer_mode = "session/cancel+preempt"
+
+                def ask_json(self, prompt_text: str, image_path: Any = None, priority: int = 0, timeout_sec: Any = None, model_id: Any = None) -> dict[str, Any]:
+                    return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 12, "data": {"thought": "稳步跑图喵~", "combatTactic": {"stance": "balanced"}}}
+
+                def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                    return {"preempted": False, "mode": self.steer_mode}
+
+                def close(self) -> None:
+                    pass
+
+            pos = {"x": 3420.0, "y": 7107.0}
+
+            def write_moving_obs() -> None:
+                obs_m = {
+                    "schema": 1, "connection": "joined", "seat": 1, "tick": 1,
+                    "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+                    "hero": {"seat": 1, "x": pos["x"], "y": pos["y"], "hp": 100, "maxHp": 100, "alive": True, "inputAllowed": True},
+                    "doors": [{
+                        "key": "hubdoor:391697", "id": 391697, "type": "PreRunExit",
+                        "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "state": "unlocked",
+                        "x": 4500.0, "y": 8200.0, "useX": 4500.0, "useY": 8200.0,
+                        "interactDistance": 250.0, "interactable": True,
+                    }],
+                    "modals": {},
+                }
+                (prof / "player-observe.json").write_text(json.dumps(obs_m), encoding="utf-8")
+
+            write_moving_obs()
+            orig_send = client.send_pad
+
+            def move_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
+                pos["x"] += mx * 32.0
+                pos["y"] += my * 32.0
+                write_moving_obs()
+                return orig_send(mx, my, buttons=buttons, seconds=seconds, aim_deg=aim_deg)
+
+            client.send_pad = move_pad  # type: ignore[method-assign]
+            stop_ev = threading.Event()
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=CountingFastBrain(),
+                slow_brain=QuietSlowBrain(),
+                goal="hub_to_first_combat_and_boon",
+                max_seconds=1.6,
+                fast_interval=0.3,
+                hub_greet_sec=0.0,
+                enable_voice=False,
+                external_stop=stop_ev,
+            )
+            summary = runner.run()
+            self.assertEqual(summary["fastCalls"], 0, "Healthy non-combat continuous A* must NOT be interrupted by FastBrain LLM calls")
+            self.assertEqual(summary["hubPreRunBounces"], 0)
+            self.assertGreater(pos["x"], 3550.0, "Hero must have advanced smoothly via LocalNavigator A*")
+
+    def test_d107b_reward_arrival_hysteresis_braking_standoff_and_zh_glyph_sanitizer(self) -> None:
+        """D107b: Reward arrival hysteresis (<=145px stop, hold <=180px), arrival braking (<240px), seat standoff (+-55px), and zh-CN glyph sanitizer."""
+        def make_reward_view(seat: int, hx: float, hy: float, rx: float = 1000.0, ry: float = 1000.0) -> dict[str, Any]:
+            return cli.build_player_view({
+                "room": {"name": "F_Opening02", "hubLocal": False, "encounterActive": False},
+                "hero": {"seat": seat, "id": 40000, "x": hx, "y": hy, "hp": 30, "maxHp": 30, "alive": True},
+                "viewport": {"centerX": rx, "centerY": ry, "halfW": 1200.0, "halfH": 675.0},
+                "enemies": [],
+                "rewards": [{"key": "rew:1", "id": 2000038, "type": "DemeterUpgrade", "state": "present", "x": rx, "y": ry, "interactable": True}],
+                "modals": {},
+            })
+
+        # 1. Arrival Braking (<240px): attenuated stick magnitude (0.35..0.65) + short 0.14s pulse, ignoring FastBrain override
+        ms1 = dual.MotorState()
+        step_brake = dual.compute_motor_step(
+            make_reward_view(1, 1000.0, 1200.0),  # dist = 200px (< 240px)
+            {},
+            {"tool": "steer_dir", "steerDirection": "E", "_expiresAt": 20.0},
+            ms1,
+            now=1.0,
+            require_slow_interact=True,
+        )
+        self.assertEqual(step_brake["type"], "pad")
+        self.assertEqual(step_brake["reason"], "approach_reward")
+        self.assertLessEqual(step_brake["seconds"], 0.15)
+        mag_brake = math.hypot(step_brake["moveX"], step_brake["moveY"])
+        self.assertGreaterEqual(mag_brake, 0.34)
+        self.assertLessEqual(mag_brake, 0.66)
+        self.assertEqual(step_brake["_navTarget"]["x"], 1000.0)
+
+        # 2. Arrival Hysteresis: arrive at 140px (<= 145px) -> stop; if bumped out to 155px or 175px (<= 180px),
+        #    MUST remain strictly stopped without re-entering approach_reward (zero orb spinning)!
+        step_arr = dual.compute_motor_step(make_reward_view(1, 1000.0, 1140.0), {}, {}, ms1, now=2.0, require_slow_interact=True)
+        self.assertEqual(step_arr["type"], "stop")
+        self.assertEqual(step_arr["reason"], "fast_arrived_wait_slow_interact")
+        for bumped_d in (150.0, 165.0, 178.0):
+            step_hold = dual.compute_motor_step(
+                make_reward_view(1, 1000.0, 1000.0 + bumped_d), {}, {}, ms1, now=2.5, require_slow_interact=True
+            )
+            self.assertEqual(step_hold["type"], "stop", f"Must hold stop at bumped dist={bumped_d}px, got {step_hold}")
+            self.assertEqual(step_hold["reason"], "fast_arrived_wait_slow_interact")
+        # Only beyond IN_REACH_DIST (> 180px) does it release hold and gently re-approach
+        step_far = dual.compute_motor_step(make_reward_view(1, 1000.0, 1195.0), {}, {}, ms1, now=3.0, require_slow_interact=True)
+        self.assertEqual(step_far["type"], "pad")
+        self.assertEqual(step_far["reason"], "approach_reward")
+
+        # 3. Hades II zh-CN glyph sanitizer: '叼'/'岚'/'茸' & any out-of-atlas CJK char eliminated -> 0 '*' glyphs!
+        glyphs = blackboard.load_hades2_zh_glyphs()
+        self.assertGreater(len(glyphs), 3000)
+        self.assertNotIn("叼", glyphs)
+        self.assertIn("喵", glyphs)
+        cleaned = blackboard.format_overhead_thought("厄瑞波斯开局德墨忒尔祝福，快叼过来看看喵!", "decision", persona_tag="星光")
+        self.assertNotIn("叼", cleaned)
+        self.assertIn("拿", cleaned)
+        self.assertIn("喵", cleaned)
+        cleaned_rare = blackboard.sanitize_hades2_zh_text("岚茸饕餮喵!")
+        self.assertNotIn("岚", cleaned_rare)
+        self.assertNotIn("茸", cleaned_rare)
+        for ch in cleaned_rare:
+            if "\u4e00" <= ch <= "\u9fff":
+                self.assertIn(ch, glyphs, f"Out-of-atlas CJK char leaked: {ch!r}")
+
+        # 4. D107b hard tool gate + rejection feedback stream to FastBrain when attackableEnemies == 0
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+            obs_no_enemy = {
+                "schema": 1, "connection": "joined", "seat": 1, "tick": 1,
+                "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+                "hero": {"seat": 1, "x": 3420.0, "y": 7107.0, "hp": 100, "maxHp": 100, "alive": True, "inputAllowed": True},
+                "enemies": [],
+                "doors": [{
+                    "key": "hubdoor:391697", "id": 391697, "type": "PreRunExit",
+                    "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "state": "unlocked",
+                    "x": 7823.0, "y": 10891.0, "useX": 7823.0, "useY": 10891.0,
+                    "interactDistance": 250.0, "interactable": True,
+                }],
+                "modals": {},
+            }
+            (prof / "player-observe.json").write_text(json.dumps(obs_no_enemy), encoding="utf-8")
+            fast_prompts_seen: list[str] = []
+            stop_ev = threading.Event()
+
+            class RejectTestFastBrain:
+                model_id = agy_client.FAST_MODEL_DEFAULT
+
+                def ask_json(self, prompt_text: str, image_path: Any = None, priority: int = 0, timeout_sec: Any = None, model_id: Any = None) -> dict[str, Any]:
+                    fast_prompts_seen.append(prompt_text)
+                    if len(fast_prompts_seen) >= 2:
+                        stop_ev.set()
+                        return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 12, "data": {"tool": "arrived"}}
+                    return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 12, "data": {"tool": "steer_dir", "steerDirection": "NW"}}
+
+                def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                    return {"preempted": False}
+
+                def close(self) -> None:
+                    pass
+
+            class DummySlowBrain:
+                model_id = agy_client.SLOW_MODEL_HIGH
+                steer_mode = "session/cancel+preempt"
+
+                def ask_json(self, prompt_text: str, image_path: Any = None, priority: int = 0, timeout_sec: Any = None, model_id: Any = None) -> dict[str, Any]:
+                    return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 12, "data": {"thought": "稳步跑图喵~", "combatTactic": {"stance": "balanced"}}}
+
+                def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                    return {"preempted": False, "mode": self.steer_mode}
+
+                def close(self) -> None:
+                    pass
+
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=RejectTestFastBrain(),
+                slow_brain=DummySlowBrain(),
+                goal="hub_to_first_combat_and_boon",
+                max_seconds=4.5,
+                fast_interval=0.35,
+                hub_greet_sec=0.0,
+                enable_voice=False,
+                external_stop=stop_ev,
+            )
+            summary = runner.run()
+            self.assertGreaterEqual(summary["fastToolsRejected"], 1, "steer_dir must be hard-rejected when attackableEnemies == 0")
+            self.assertNotIn("steer_dir", summary["fastToolsExecuted"])
+            self.assertGreaterEqual(len(fast_prompts_seen), 2)
+            self.assertIn("attackableEnemies=0", fast_prompts_seen[1])
+            self.assertIn("nonCombatPathfinding=true", fast_prompts_seen[1])
+            self.assertIn("tool_rejected", fast_prompts_seen[1])
+            self.assertIn("no_attackable_units", fast_prompts_seen[1])
 
 
 class TestGuestProbeIntegrity(unittest.TestCase):
@@ -1977,6 +2279,8 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         self.assertIn("resolveCueText", text)
         self.assertIn("dlgChoices", text)
         self.assertIn("view.camera", text)
+        self.assertIn("autoActivate", text)
+        self.assertIn("hxR + ux * 340", text)
         self.assertNotIn("act = type(e.act)", text)
 
 

@@ -19,8 +19,9 @@ applies_to: [slow]
    - 阵亡或归来后于营地**西北角**绿色复活水池苏醒；沿主石板道向**东南方（`se`）**经过中央炼金大釜（Cauldron）与伙伴 NPC（赫卡忒、奥德修斯、朵拉、尼弥西斯、莫罗斯、卡戎、弗里诺斯等），即可看到通往备战区的入口门（`PreRunExit` / `DeathAreaSwitchRoom -> Hub_PreRun`）。
    - 若门尚在相机视口外，慢脑在 `directFast` 下达 `objective="explore", exploreDirection="se"` 指挥快脑沿东南主道探索；门进入视口并抵达 `InReach(<=180px)` 后再由慢脑触发 `interact` 进入备战区。
 2. **备战区（`Hub_PreRun`）**：
-   - 从西北桥口进入整备区，中央为暗夜武器环与秘术祭坛，包含两扇核心出发门：
-     - **冥界入口门（`UseEscapeDoor`，`startingBiome="F"`）**：位于备战区**南偏西南方（`sw`）**金色阶梯处，前往冥界第一大区 **厄瑞波斯（Erebus，`F_Opening*` / `F_Combat*`）**，依次深入俄刻阿诺斯、哀悼原野、塔耳塔洛斯挑战克洛诺斯。若尚未入视口，指挥快脑向 `sw` 探索；进入 `InReach(<=180px)` 后触发 `interact`。
+   - 从西北桥口进入整备区（出生点紧贴自动回主营地的返回门 `421119`，**严禁回踩西北/西南桥口**），先沿**东南/正东方（`se` / `e`）**离开入口桥进入中央暗夜武器环开阔区；局部 A* 寻路会自动避开回程门禁行区，待出发门进入视口后直接锁门直达。
+   - 备战区包含两扇核心出发门：
+     - **冥界入口门（`UseEscapeDoor`，`startingBiome="F"`，`420947`）**：穿过中央武器环后出现在下方金色阶梯处，前往冥界第一大区 **厄瑞波斯（Erebus，`F_Opening*` / `F_Combat*`）**，依次深入俄刻阿诺斯、哀悼原野、塔耳塔洛斯挑战克洛诺斯。若尚未入视口，慢脑在 `directFast` 下达 `exploreDirection="se"` 离开入口桥进入武器环，看到门后由局部 A* 直达 `InReach(<=180px)` 再由慢脑触发 `interact`。
      - **地表入口门（`UseEscapeDoor`，`startingBiome="N"`）**：位于北侧，前往艾菲拉城等奥林匹斯地表路线。
 3. **闯关房间与构筑常识**：
    - **开局/战斗房（`F_Opening*`、`F_Combat*`）**：入场播放魔法阵与大区横幅（`Location_BiomeF` 等），清完敌人或触发首间房赐福后掉落奖励物（众神祝福 `Upgrade`、代达罗斯之锤 `WeaponUpgrade`、力量石榴 `StackUpgrade`、人马心、魔力瓶、金币等），随后解锁出口房门（`exits_unlocked`）投票进入下一间房或卡戎商店（Charon Shop）。

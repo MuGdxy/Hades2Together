@@ -108,6 +108,8 @@ class LocalNavigator:
     RADAR_TTL: float = 1.5
     RADAR_BLOCKED_CELL_TTL: float = 6.0
     RADAR_SECTOR_HALF_RAD: float = math.radians(34.0)
+    FORBIDDEN_DOOR_RADIUS: float = 220.0
+    FORBIDDEN_DOOR_MARGIN: float = 95.0
 
     room_key: str | None = None
     win_start_t: float | None = None
@@ -155,6 +157,8 @@ class LocalNavigator:
     radar_free_dist: dict[str, float] = field(default_factory=dict)
     radar_target_los: bool | None = None
     radar_at: float = -10.0
+    # D107b: Viewport non-target transition / AutoActivate door forbidden avoidance zones: (x, y, radius, label)
+    forbidden_zones: list[tuple[float, float, float, str]] = field(default_factory=list)
 
     def _to_cell(self, x: float, y: float) -> tuple[int, int]:
         return int(math.floor(x / self.CELL_SIZE)), int(math.floor(y / self.CELL_SIZE))
@@ -202,6 +206,62 @@ class LocalNavigator:
         self.radar_free_dist.clear()
         self.radar_target_los = None
         self.radar_at = -10.0
+        self.forbidden_zones.clear()
+
+    def set_forbidden_zones(self, zones: list[tuple[float, float, float, str]] | None) -> None:
+        """D107b: Refresh active viewport forbidden avoidance disks (e.g., non-target return/AutoActivate doors)."""
+        if not zones:
+            self.forbidden_zones.clear()
+            return
+        cleaned: list[tuple[float, float, float, str]] = []
+        for z in zones:
+            if len(z) >= 3 and isinstance(z[0], (int, float)) and isinstance(z[1], (int, float)):
+                rad = max(80.0, float(z[2]))
+                lbl = str(z[3]) if len(z) >= 4 else "forbidden"
+                cleaned.append((float(z[0]), float(z[1]), rad, lbl))
+        self.forbidden_zones = cleaned
+
+    def needs_unstuck(self, now: float) -> bool:
+        """D107b: Return True only when local A* navigation is genuinely stalled and needs FastBrain unstuck rescue."""
+        if self.escape_dir is not None and now < self.escape_until:
+            return True
+        if self.stuck_seconds(now) >= 1.8:
+            return True
+        eff = self.movement_efficiency(now)
+        if eff["expectedDisplacementPx"] >= 120.0 and eff["etaMove"] < 0.42:
+            return True
+        return False
+
+    def _heading_forbidden_penalty(self, ang: float, hx: float, hy: float) -> float:
+        """D107b: Strong penalty for moving into or closer to any non-target transition / AutoActivate door."""
+        if not self.forbidden_zones:
+            return 0.0
+        ux, uy = math.cos(ang), math.sin(ang)
+        pen = 0.0
+        for zx, zy, rad, _ in self.forbidden_zones:
+            cur_d = math.hypot(hx - zx, hy - zy)
+            if cur_d < rad + self.FORBIDDEN_DOOR_MARGIN + 220.0:
+                if cur_d <= rad + 20.0:
+                    # Hero is inside or right on the boundary (e.g. Hub_PreRun spawn beside 421119):
+                    # strongly reward stepping strictly away, forbid stepping toward it.
+                    if cur_d > 1e-3:
+                        out_x, out_y = (hx - zx) / cur_d, (hy - zy) / cur_d
+                        dot_out = ux * out_x + uy * out_y
+                        if dot_out < 0.15:
+                            pen += 45.0 * (0.35 - dot_out)
+                        else:
+                            pen -= 4.0 * dot_out
+                for probe_d, w in ((95.0, 1.0), (175.0, 0.75)):
+                    px = hx + ux * probe_d
+                    py = hy + uy * probe_d
+                    pd = math.hypot(px - zx, py - zy)
+                    if pd < rad:
+                        # Only allow if hero is already inside and strictly increasing distance out of the disk
+                        if not (cur_d < rad and pd > cur_d + 25.0):
+                            pen += 36.0 * w * (1.0 + (rad - pd) / max(1.0, rad))
+                    elif pd < rad + self.FORBIDDEN_DOOR_MARGIN and pd < cur_d:
+                        pen += 14.0 * w * ((rad + self.FORBIDDEN_DOOR_MARGIN - pd) / max(1.0, self.FORBIDDEN_DOOR_MARGIN))
+        return pen
 
     def ingest_radar(
         self,
@@ -241,16 +301,27 @@ class LocalNavigator:
         for d in self.radar_blocked:
             ux, uy = RADAR_DIR_VECS[d]
             fd = fdist.get(d, 0.0)
-            probe_d = 95.0 if fd < 60.0 else 175.0
-            cell = self._to_cell(hx_f + ux * probe_d, hy_f + uy * probe_d)
-            if cell != hero_cell:
-                self.blocked_cells[cell] = max(self.blocked_cells.get(cell, 0.0), exp_blk)
+            if fd >= 95.0:
+                fcell = self._to_cell(hx_f + ux * 95.0, hy_f + uy * 95.0)
+                self.free_cells[fcell] = exp_free
+            probe_ds = (95.0, 155.0) if fd < 60.0 else (185.0,)
+            for probe_d in probe_ds:
+                cell = self._to_cell(hx_f + ux * probe_d, hy_f + uy * probe_d)
+                if cell != hero_cell:
+                    self.blocked_cells[cell] = max(self.blocked_cells.get(cell, 0.0), exp_blk)
         for d in self.radar_open:
             ux, uy = RADAR_DIR_VECS[d]
-            cell = self._to_cell(hx_f + ux * 100.0, hy_f + uy * 100.0)
-            self.free_cells[cell] = exp_free
-            if cell in self.blocked_cells and self.blocked_cells[cell] <= exp_blk + 0.1:
-                self.blocked_cells.pop(cell, None)
+            fd = fdist.get(d, 220.0)
+            open_probes = (100.0, 200.0, 300.0) if fd >= 320.0 else (100.0, 190.0)
+            for op_d in open_probes:
+                cell = self._to_cell(hx_f + ux * op_d, hy_f + uy * op_d)
+                self.free_cells[cell] = exp_free
+                if cell in self.blocked_cells and self.blocked_cells[cell] <= exp_blk + 0.1:
+                    self.blocked_cells.pop(cell, None)
+            if 200.0 <= fd < 320.0:
+                bcell = self._to_cell(hx_f + ux * 310.0, hy_f + uy * 310.0)
+                if bcell != hero_cell:
+                    self.blocked_cells[bcell] = max(self.blocked_cells.get(bcell, 0.0), exp_blk)
 
     def _heading_radar_penalty(self, ang: float, now: float) -> float:
         """Penalty for steering/dashing into radar-blocked directions; slight bonus for open directions."""
@@ -406,7 +477,9 @@ class LocalNavigator:
         self._prune(now)
         hx_f, hy_f = float(hx), float(hy)
         ang = math.atan2(ny, nx)
-        # D107: Strictly forbid dashing into any radar-blocked direction
+        # D107: Strictly forbid dashing into any radar-blocked direction or non-target door forbidden zone
+        if self._heading_forbidden_penalty(ang, hx_f, hy_f) >= 8.0:
+            return True
         if self._heading_radar_penalty(ang, now) >= 6.0:
             return True
         if self._heading_taboo_penalty(ang, hx_f, hy_f, now) >= 4.0:
@@ -460,6 +533,8 @@ class LocalNavigator:
             "heroPos": [round(float(hx), 1), round(float(hy), 1)] if isinstance(hx, (int, float)) and isinstance(hy, (int, float)) else None,
             "targetPos": [round(float(target_x), 1), round(float(target_y), 1)] if isinstance(target_x, (int, float)) and isinstance(target_y, (int, float)) else None,
             "blockedCellsCount": len(self.blocked_cells),
+            "forbiddenZonesCount": len(self.forbidden_zones),
+            "astarPathLen": self.last_astar_path_len,
             "escapeAttempts": self.escape_count,
             "dashBlockedCount": self.dash_blocked_count,
             "radarOpen": sorted(self.radar_open) if (now - self.radar_at) <= self.RADAR_TTL else [],
@@ -557,7 +632,7 @@ class LocalNavigator:
         now: float,
     ) -> tuple[float, float] | None:
         """Bounded 8-connected A* over the online occupancy grid; returns unit direction to lookahead waypoint."""
-        if not self.blocked_cells and not self.taboo_spots:
+        if not self.blocked_cells and not self.taboo_spots and not self.forbidden_zones:
             self.last_astar_path_len = 0
             return None
 
@@ -583,6 +658,21 @@ class LocalNavigator:
         blocked = self.blocked_cells
         free = self.free_cells
         taboo = self.taboo_spots
+        forb = self.forbidden_zones
+        start_forb_d = [math.hypot(hx - zx, hy - zy) for zx, zy, _, _ in forb]
+
+        def is_forbidden_cell(c: tuple[int, int]) -> bool:
+            if not forb or c == goal:
+                return False
+            cx, cy = self._cell_center(c)
+            for idx, (zx, zy, rad, _) in enumerate(forb):
+                d = math.hypot(cx - zx, cy - zy)
+                if d < rad:
+                    # Allow stepping strictly outward only if hero spawned inside this forbidden disk
+                    if start_forb_d[idx] < rad and d > start_forb_d[idx] + 20.0:
+                        continue
+                    return True
+            return False
 
         def cell_extra_cost(c: tuple[int, int]) -> float:
             cost = 0.0 if c in free else 0.15
@@ -592,6 +682,11 @@ class LocalNavigator:
                 if (c[0] + ox, c[1] + oy) in blocked:
                     cost += 3.2
                     break
+            # Strong clearance ring around non-target transition / AutoActivate doors
+            for zx, zy, rad, _ in forb:
+                d = math.hypot(cx - zx, cy - zy)
+                if d < rad + self.FORBIDDEN_DOOR_MARGIN:
+                    cost += 22.0 * ((rad + self.FORBIDDEN_DOOR_MARGIN - d) / max(1.0, self.FORBIDDEN_DOOR_MARGIN))
             # Strong repulsion inside active local taboo dead-end zones so A* arcs cleanly around concave pockets
             for sx, sy, exp in taboo:
                 d = math.hypot(cx - sx, cy - sy)
@@ -647,7 +742,7 @@ class LocalNavigator:
                     continue
                 if nc[0] < min_x or nc[0] > max_x or nc[1] < min_y or nc[1] > max_y:
                     continue
-                if nc != goal and nc in blocked:
+                if nc != goal and (nc in blocked or is_forbidden_cell(nc)):
                     continue
                 # Prevent corner-cutting diagonally between two blocked orthogonal cells
                 if ox != 0 and oy != 0:
@@ -698,9 +793,10 @@ class LocalNavigator:
             cand = wrap_angle_rad(base_ang + math.radians(deg))
             taboo_pen = self._heading_taboo_penalty(cand, hx, hy, now)
             radar_pen = self._heading_radar_penalty(cand, now)
+            forb_pen = self._heading_forbidden_penalty(cand, hx, hy)
             spot_pen = self._spot_probe_penalty(hx, hy, cand, now, probe_dist=145.0)
             turn_pen = (abs(deg) / 180.0) * 0.65
-            score = -taboo_pen - radar_pen - spot_pen - turn_pen
+            score = -taboo_pen - radar_pen - forb_pen - spot_pen - turn_pen
             if score > best_score:
                 best_score = score
                 best_ang = cand
@@ -753,7 +849,11 @@ class LocalNavigator:
             sx, sy = nx, ny
 
         cur_ang = math.atan2(sy, sx)
-        if (self._heading_taboo_penalty(cur_ang, hx, hy, now) + self._heading_radar_penalty(cur_ang, now)) >= 4.0:
+        if (
+            self._heading_taboo_penalty(cur_ang, hx, hy, now)
+            + self._heading_radar_penalty(cur_ang, now)
+            + self._heading_forbidden_penalty(cur_ang, hx, hy)
+        ) >= 4.0:
             sign = self.escape_sign
             best_ang = cur_ang
             best_score = -1e9
@@ -764,6 +864,7 @@ class LocalNavigator:
                     align * 2.2
                     - self._heading_taboo_penalty(cand, hx, hy, now)
                     - self._heading_radar_penalty(cand, now)
+                    - self._heading_forbidden_penalty(cand, hx, hy)
                     - self._spot_probe_penalty(hx, hy, cand, now)
                 )
                 if score > best_score:
@@ -903,10 +1004,15 @@ class LocalNavigator:
         if in_escape and self.escape_dir is not None:
             out_x, out_y = self.escape_dir
         else:
-            # Prefer online A* pathfinding around known blocked cells / taboo zones when a target pose is known
+            # Prefer continuous online local A* pathfinding around discovered obstacles & forbidden doors
+            # (both for locked viewport targets and local-horizon exploration when target is outside viewport).
             plan_x, plan_y = nx, ny
             if isinstance(target_x, (int, float)) and isinstance(target_y, (int, float)):
                 astar_dir = self._astar_lookahead(hx_f, hy_f, float(target_x), float(target_y), now)
+                if astar_dir is not None:
+                    plan_x, plan_y = astar_dir
+            elif self.blocked_cells or self.taboo_spots or self.forbidden_zones:
+                astar_dir = self._astar_lookahead(hx_f, hy_f, hx_f + nx * 650.0, hy_f + ny * 650.0, now)
                 if astar_dir is not None:
                     plan_x, plan_y = astar_dir
             out_x, out_y = self._apply_taboo_steering(plan_x, plan_y, hx_f, hy_f, now)
