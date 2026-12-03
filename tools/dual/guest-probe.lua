@@ -1023,75 +1023,123 @@ do
       end
     end
 
+    local hub = type(view.hub) == "table" and view.hub or nil
+    local g = type(rom) == "table" and rom.game or nil
+    local isLocalHub = (hub and hub.mode == "local") or (room and room.mode == "local") or false
+    local localMap = (type(g) == "table" and type(g.CurrentHubRoom) == "table" and type(g.CurrentHubRoom.Name) == "string" and g.CurrentHubRoom.Name)
+      or (hub and type(hub.map) == "string" and hub.map) or nil
+
     local heroEnt, heroKey = nil, nil
     local allies, enemies, npcs, rewards, doors, shopItems, breakables, projectiles = {}, {}, {}, {}, {}, {}, {}, {}
     local ents = type(snap) == "table" and type(snap.ents) == "table" and snap.ents or {}
-    for _, e in ipairs(ents) do
-      if type(e) == "table" then
-        if e.c == "hero" and e.s == seat then
-          heroEnt, heroKey = e, e.k
+    if not isLocalHub then
+      for _, e in ipairs(ents) do
+        if type(e) == "table" then
+          if e.c == "hero" and e.s == seat then
+            heroEnt, heroKey = e, e.k
+          end
         end
       end
-    end
 
-    for _, e in ipairs(ents) do
-      if type(e) == "table" then
-        if e.c == "hero" and e.s ~= seat then
-          local ahud = type(snap.hud) == "table" and e.s and snap.hud[e.s] or nil
-          if type(ahud) ~= "table" then ahud = nil end
+      for _, e in ipairs(ents) do
+        if type(e) == "table" then
+          if e.c == "hero" and e.s ~= seat then
+            local ahud = type(snap.hud) == "table" and e.s and snap.hud[e.s] or nil
+            if type(ahud) ~= "table" then ahud = nil end
+            allies[#allies + 1] = {
+              seat = e.s, key = e.k, id = e.id, x = e.x, y = e.y, facing = e.a,
+              hp = ahud and ahud.hp or e.hp, maxHp = ahud and ahud.mhp or e.mhp,
+              alive = (e.al ~= false) and not (ahud and type(ahud.hp) == "number" and ahud.hp <= 0),
+            }
+          elseif e.c == "unit" then
+            local isEnemy = (type(e.hp) == "number" or type(e.mhp) == "number")
+            if isEnemy then
+              local bar = type(e.id) == "number" and bossById[e.id] or nil
+              local alive = (e.al ~= false) and (type(e.hp) ~= "number" or e.hp > 0)
+              enemies[#enemies + 1] = {
+                key = e.k, id = e.id, type = e.n or "Unknown",
+                x = e.x, y = e.y, vx = e.vx or 0, vy = e.vy or 0, facing = e.a,
+                hp = e.hp, maxHp = e.mhp,
+                armor = bar and bar.arm or 0, maxArmor = bar and bar.marm or 0,
+                shields = bar and bar.sh or 0, invulnerable = bar and bar.inv == true or false,
+                alive = alive,
+                act = type(e.act) == "table" and { weapon = e.act.w, phase = e.act.ph, t0 = e.act.t0 } or nil,
+              }
+            else
+              npcs[#npcs + 1] = {
+                key = e.k, id = e.id, type = e.n or "NPC",
+                x = e.x, y = e.y, facing = e.a, interactable = true,
+              }
+            end
+          elseif e.c == "obj" then
+            if e.sub == "door" then
+              doors[#doors + 1] = {
+                key = e.k, id = e.id, type = e.n or "Door", sub = e.sub,
+                state = e.st, x = e.x, y = e.y, interactable = (e.st == "unlocked"),
+              }
+            elseif e.sub == "loot" or e.sub == "pickup" then
+              rewards[#rewards + 1] = {
+                key = e.k, id = e.id, type = e.n or e.sub, sub = e.sub,
+                state = e.st, x = e.x, y = e.y, interactable = (e.st == "present"),
+              }
+            elseif e.sub == "breakable" and e.st == "intact" then
+              breakables[#breakables + 1] = {
+                key = e.k, id = e.id, type = e.n or "Breakable",
+                state = e.st, x = e.x, y = e.y, interactable = false,
+              }
+            elseif e.sub == "shop" or e.sub == "well" or e.sub == "fountain" or e.st == "available" then
+              shopItems[#shopItems + 1] = {
+                key = e.k, id = e.id, type = e.n or e.sub or "Interactable", sub = e.sub,
+                state = e.st, x = e.x, y = e.y, interactable = (e.st == "present" or e.st == "unlocked" or e.st == "available"),
+              }
+            end
+          elseif e.c == "proj" then
+            projectiles[#projectiles + 1] = {
+              key = e.k, type = e.n or "Projectile", owner = e.o,
+              hostile = (heroKey == nil or e.o ~= heroKey),
+              x = e.x, y = e.y, angle = e.a, speed = e.spd, range = e.rng,
+            }
+          end
+        end
+      end
+    else
+      -- Crossroads local mode (D068): read-only local hero, peers on same hub map, and hub doors.
+      for _, peer in ipairs(hub and type(hub.peers) == "table" and hub.peers or {}) do
+        if type(peer) == "table" and peer.s ~= seat and (not localMap or peer.map == localMap) then
           allies[#allies + 1] = {
-            seat = e.s, key = e.k, id = e.id, x = e.x, y = e.y, facing = e.a,
-            hp = ahud and ahud.hp or e.hp, maxHp = ahud and ahud.mhp or e.mhp,
-            alive = (e.al ~= false) and not (ahud and type(ahud.hp) == "number" and ahud.hp <= 0),
+            seat = peer.s, key = "peer:" .. tostring(peer.s), id = peer.s,
+            x = peer.x, y = peer.y, facing = peer.a,
+            map = peer.map, busy = peer.busy, alive = true,
           }
-        elseif e.c == "unit" then
-          local isEnemy = (type(e.hp) == "number" or type(e.mhp) == "number")
-          if isEnemy then
-            local bar = type(e.id) == "number" and bossById[e.id] or nil
-            local alive = (e.al ~= false) and (type(e.hp) ~= "number" or e.hp > 0)
-            enemies[#enemies + 1] = {
-              key = e.k, id = e.id, type = e.n or "Unknown",
-              x = e.x, y = e.y, vx = e.vx or 0, vy = e.vy or 0, facing = e.a,
-              hp = e.hp, maxHp = e.mhp,
-              armor = bar and bar.arm or 0, maxArmor = bar and bar.marm or 0,
-              shields = bar and bar.sh or 0, invulnerable = bar and bar.inv == true or false,
-              alive = alive,
-              act = type(e.act) == "table" and { weapon = e.act.w, phase = e.act.ph, t0 = e.act.t0 } or nil,
-            }
-          else
-            npcs[#npcs + 1] = {
-              key = e.k, id = e.id, type = e.n or "NPC",
-              x = e.x, y = e.y, facing = e.a, interactable = true,
-            }
+        end
+      end
+      if type(g) == "table" and type(g.MapState) == "table" and type(g.MapState.ActiveObstacles) == "table" and type(g.GetLocation) == "function" then
+        for oid, obj in pairs(g.MapState.ActiveObstacles) do
+          if type(obj) == "table" and (obj.OnUsedFunctionName == "DeathAreaSwitchRoom" or obj.OnUsedFunctionName == "UseEscapeDoor") then
+            local okLoc, pt = pcall(g.GetLocation, { Id = oid })
+            local dx = okLoc and type(pt) == "table" and (pt.X or pt.x) or nil
+            local dy = okLoc and type(pt) == "table" and (pt.Y or pt.y) or nil
+            if isFinite(dx) and isFinite(dy) then
+              local ox = isFinite(obj.InteractOffsetX) and obj.InteractOffsetX or 0
+              local oy = isFinite(obj.InteractOffsetY) and obj.InteractOffsetY or 0
+              local args = type(obj.OnUsedFunctionArgs) == "table" and obj.OnUsedFunctionArgs or {}
+              local blocked = obj.BlockedByNarrative == true
+              doors[#doors + 1] = {
+                key = "hubdoor:" .. tostring(oid),
+                id = oid,
+                type = (type(obj.Name) == "string" and obj.Name ~= "" and obj.Name) or obj.OnUsedFunctionName,
+                sub = "hub_door",
+                func = obj.OnUsedFunctionName,
+                targetMap = type(args.Name) == "string" and args.Name or nil,
+                startingBiome = type(args.StartingBiome) == "string" and args.StartingBiome or nil,
+                state = blocked and "locked" or "unlocked",
+                x = dx, y = dy,
+                useX = dx + ox, useY = dy + oy,
+                interactDistance = isFinite(obj.InteractDistance) and obj.InteractDistance or 250,
+                interactable = not blocked,
+              }
+            end
           end
-        elseif e.c == "obj" then
-          if e.sub == "door" then
-            doors[#doors + 1] = {
-              key = e.k, id = e.id, type = e.n or "Door", sub = e.sub,
-              state = e.st, x = e.x, y = e.y, interactable = (e.st == "unlocked"),
-            }
-          elseif e.sub == "loot" or e.sub == "pickup" then
-            rewards[#rewards + 1] = {
-              key = e.k, id = e.id, type = e.n or e.sub, sub = e.sub,
-              state = e.st, x = e.x, y = e.y, interactable = (e.st == "present"),
-            }
-          elseif e.sub == "breakable" and e.st == "intact" then
-            breakables[#breakables + 1] = {
-              key = e.k, id = e.id, type = e.n or "Breakable",
-              state = e.st, x = e.x, y = e.y, interactable = false,
-            }
-          elseif e.sub == "shop" or e.sub == "well" or e.sub == "fountain" or e.st == "available" then
-            shopItems[#shopItems + 1] = {
-              key = e.k, id = e.id, type = e.n or e.sub or "Interactable", sub = e.sub,
-              state = e.st, x = e.x, y = e.y, interactable = (e.st == "present" or e.st == "unlocked" or e.st == "available"),
-            }
-          end
-        elseif e.c == "proj" then
-          projectiles[#projectiles + 1] = {
-            key = e.k, type = e.n or "Projectile", owner = e.o,
-            hostile = (heroKey == nil or e.o ~= heroKey),
-            x = e.x, y = e.y, angle = e.a, speed = e.spd, range = e.rng,
-          }
         end
       end
     end
@@ -1159,10 +1207,55 @@ do
 
     local exitModal = room and type(room.exit) == "table" and room.exit or nil
     local clearModal = room and type(room.clear) == "table" and room.clear or nil
-    local cutsceneLock = (hud and hud.blk == "cutscene") or (room and (room.fb ~= nil or room.cr ~= nil or room.cut ~= nil or room.cs ~= nil)) or false
+    local roomIntro = type(view.roomIntro) == "table" and view.roomIntro or nil
+    local roomIntroActive = (roomIntro and type(roomIntro.active) == "table" and not roomIntro.active.cancelled) or false
+    local cutPlay = type(view.cutscenePlay) == "table" and view.cutscenePlay or nil
+    local cutPlayActive = (cutPlay and type(cutPlay.active) == "table" and not cutPlay.active.cancelled) or false
+    local cutsceneLock = (hud and hud.blk == "cutscene") or cutPlayActive or (room and (room.fb ~= nil or room.cr ~= nil or room.cut ~= nil or room.cs ~= nil)) or false
 
     local heroObj = nil
-    if heroEnt or hud then
+    if isLocalHub then
+      local localHero = type(g) == "table" and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero or nil
+      local hid = localHero and localHero.ObjectId or nil
+      local hx, hy, ha = hub and hub.lastLocalX or own.localX, hub and hub.lastLocalY or own.localY, nil
+      if hid and type(g.GetLocation) == "function" then
+        local okLoc, pt = pcall(g.GetLocation, { Id = hid })
+        if okLoc and type(pt) == "table" then
+          if isFinite(pt.X or pt.x) then hx = pt.X or pt.x end
+          if isFinite(pt.Y or pt.y) then hy = pt.Y or pt.y end
+        end
+      end
+      if hid and type(g.GetAngle) == "function" then
+        local okAng, ang = pcall(g.GetAngle, { Id = hid })
+        if okAng and isFinite(ang) then ha = ang end
+      end
+      local localBlk = nil
+      if type(g) == "table" and g.PlayingTextLines == true then
+        localBlk = "dialogue"
+      end
+      local inputAllowed = true
+      if type(g) == "table" and type(g.IsInputAllowed) == "function" then
+        local okIn, allowed = pcall(g.IsInputAllowed, {})
+        if okIn and allowed == false then inputAllowed = false end
+      end
+      local hp = localHero and isFinite(localHero.Health) and localHero.Health or 100
+      local mhp = localHero and isFinite(localHero.MaxHealth) and localHero.MaxHealth or 100
+      heroObj = {
+        seat = seat,
+        key = "local_hero",
+        id = hid,
+        x = hx, y = hy, localX = hx, localY = hy, facing = ha,
+        hp = hp, maxHp = mhp,
+        mana = localHero and isFinite(localHero.Mana) and localHero.Mana or 0,
+        maxMana = localHero and isFinite(localHero.MaxMana) and localHero.MaxMana or 0,
+        weapon = weapon,
+        traits = arr(traits),
+        alive = true,
+        blocked = localBlk,
+        inputAllowed = inputAllowed,
+        blockMoveOnly = false,
+      }
+    elseif heroEnt or hud then
       local hp = hud and hud.hp or (heroEnt and heroEnt.hp) or nil
       local mhp = hud and hud.mhp or (heroEnt and heroEnt.mhp) or nil
       heroObj = {
@@ -1185,8 +1278,8 @@ do
       }
     end
 
-    local encounterActive = room and room.combat == true or false
-    local encounterDone = room and room.combat == false or false
+    local encounterActive = (not isLocalHub) and (room and room.combat == true) or false
+    local encounterDone = (not isLocalHub) and (room and room.combat == false) or false
 
     return {
       schema = 1,
@@ -1195,15 +1288,16 @@ do
       seat = seat,
       tick = snap and snap.tick or nil,
       time = snap and snap.time or nil,
-      room = room and {
-        name = room.name,
-        inst = room.inst,
+      room = (room or isLocalHub) and {
+        name = (isLocalHub and localMap) or (room and room.name) or nil,
+        localHub = localMap,
+        inst = room and room.inst or nil,
         encounterActive = encounterActive,
         encounterDone = encounterDone,
-        exitsUnlocked = room.exits == true,
-        hubLocal = room.mode == "local",
-        sync = room.sync,
-        timeScale = room.tm or 1,
+        exitsUnlocked = room and room.exits == true or false,
+        hubLocal = isLocalHub,
+        sync = room and room.sync or nil,
+        timeScale = room and room.tm or 1,
       } or nil,
       hero = heroObj,
       wallet = next(wallet) ~= nil and wallet or { _jsonEmptyObject = true },
@@ -1230,6 +1324,10 @@ do
         exitVote = exitModal,
         runClear = clearModal,
         cutsceneLock = cutsceneLock,
+        cutscenePlayActive = cutPlayActive,
+        roomIntroActive = roomIntroActive,
+        roomIntroFn = roomIntro and roomIntro.lastFn or nil,
+        roomIntroBanner = roomIntro and roomIntro.lastBanner or nil,
       },
     }
   end
@@ -1364,10 +1462,13 @@ do
     local expired = st.ttl and st.ttl > 0 and st.shownAt > 0 and (now - st.shownAt) > st.ttl
     local wantShow = (st.stance ~= "clear") and (st.text ~= "") and (not expired)
 
-    local heroId = play.view and play.view.puppets and play.view.puppets.ownHero
+    local isLocalHub = play.view and play.view.hub and play.view.hub.mode == "local"
+    local localHero = g.CurrentRun and g.CurrentRun.Hero
+    local localHeroId = localHero and localHero.ObjectId or nil
+    local ownPuppetId = play.view and play.view.puppets and play.view.puppets.ownHero
+    local heroId = isLocalHub and localHeroId or ownPuppetId
     if not present(g, heroId) then
-      local localHero = g.CurrentRun and g.CurrentRun.Hero
-      heroId = localHero and localHero.ObjectId or nil
+      heroId = isLocalHub and ownPuppetId or localHeroId
     end
     if not wantShow or not present(g, heroId) then
       if st.obstacleId or st.dirty then
@@ -1398,6 +1499,126 @@ do
     if now < (self.playerThoughtNext or 0) then return end
     self.playerThoughtNext = now + 0.1
     pcall(updateThought, self, now)
+  end
+end
+-- Pure-player Crossroads local-mode own-input motor adapter (D094 + D068):
+-- In Crossroads local mode (Hub_Main / Hub_PreRun), Guest.frame returns before
+-- UpdateLocalPad (which only binds dungeon puppet rooms with H2TGuestStarted).
+-- Translates pure-player own-input.txt stick (moveX, moveY) into smooth retail
+-- Move({ Id = heroId, Angle, Distance, Speed }) with full obstacle collision,
+-- and translates button bit 16 (Use) into local door use ONLY when the hero is
+-- physically within the door's InteractDistance (strictly zero teleport/cheat).
+do
+  local atan2 = math.atan2 or math.atan
+  local stockOwnSent = Play.ownSent
+  local hubMoving = false
+  local nextMoveAt = 0
+  local nextUseAt = 0
+  local camLoad = nil
+
+  local function driveLocalHubInput(play, now, sample)
+    local view = type(play.view) == "table" and play.view or nil
+    local hub = view and type(view.hub) == "table" and view.hub or nil
+    if not (hub and hub.mode == "local") then
+      hubMoving = false
+      return
+    end
+    local g = type(rom) == "table" and rom.game or nil
+    if type(g) ~= "table" then return end
+    local hero = type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil
+    local heroId = type(hero) == "table" and hero.ObjectId or nil
+    if type(heroId) ~= "number" or heroId <= 0 then return end
+    if type(g.IdExists) == "function" and g.IdExists({ Id = heroId }) ~= true then return end
+
+    if type(sample) ~= "table" then
+      if hubMoving and type(g.Stop) == "function" then
+        pcall(g.Stop, { Id = heroId })
+        hubMoving = false
+      end
+      return
+    end
+
+    local mx = type(sample.moveX) == "number" and sample.moveX or 0
+    local my = type(sample.moveY) == "number" and sample.moveY or 0
+    local btns = type(sample.buttons) == "number" and sample.buttons or 0
+    local magSq = mx * mx + my * my
+
+    -- Attach camera & restore stock walk speed once per local hub map load.
+    local load = type(g.SessionState) == "table" and g.SessionState.MapLoads or nil
+    if (magSq > 0.01 or btns > 0) and camLoad ~= load then
+      camLoad = load
+      if type(g.SetUnitProperty) == "function" then
+        pcall(g.SetUnitProperty, { Property = "Speed", Value = 540, DestinationId = heroId })
+        pcall(g.SetUnitProperty, { Property = "CollideWithObstacles", Value = true, DestinationId = heroId })
+      end
+      if type(g.LockCamera) == "function" then
+        pcall(g.LockCamera, { Id = heroId, Duration = 0.5 })
+      end
+    end
+
+    -- Pure-player physical-range Use (bit 16) on local hub doors.
+    if (math.floor(btns / 16) % 2 == 1) and now >= nextUseAt then
+      local okLoc, hpt = pcall(g.GetLocation, { Id = heroId })
+      local hx = okLoc and type(hpt) == "table" and (hpt.X or hpt.x) or nil
+      local hy = okLoc and type(hpt) == "table" and (hpt.Y or hpt.y) or nil
+      if type(hx) == "number" and type(hy) == "number" and type(g.MapState) == "table" and type(g.MapState.ActiveObstacles) == "table" then
+        local bestObj, bestDist = nil, 1e9
+        for oid, obj in pairs(g.MapState.ActiveObstacles) do
+          if type(obj) == "table" and (obj.OnUsedFunctionName == "DeathAreaSwitchRoom" or obj.OnUsedFunctionName == "UseEscapeDoor")
+            and obj.BlockedByNarrative ~= true then
+            local okD, dpt = pcall(g.GetLocation, { Id = oid })
+            local dx = okD and type(dpt) == "table" and (dpt.X or dpt.x) or nil
+            local dy = okD and type(dpt) == "table" and (dpt.Y or dpt.y) or nil
+            if type(dx) == "number" and type(dy) == "number" then
+              local ux = dx + (type(obj.InteractOffsetX) == "number" and obj.InteractOffsetX or 0)
+              local uy = dy + (type(obj.InteractOffsetY) == "number" and obj.InteractOffsetY or 0)
+              local reach = math.max(type(obj.InteractDistance) == "number" and obj.InteractDistance or 250, 220)
+              local dist = math.sqrt((ux - hx) ^ 2 + (uy - hy) ^ 2)
+              if dist <= reach and dist < bestDist then
+                bestObj, bestDist = obj, dist
+              end
+            end
+          end
+        end
+        if bestObj and type(g[bestObj.OnUsedFunctionName]) == "function" and type(g.thread) == "function" then
+          nextUseAt = now + 1.2
+          if hubMoving and type(g.Stop) == "function" then
+            pcall(g.Stop, { Id = heroId })
+            hubMoving = false
+          end
+          pcall(g.thread, g[bestObj.OnUsedFunctionName], bestObj, bestObj.OnUsedFunctionArgs or {})
+          return
+        end
+      end
+    end
+
+    if magSq > 0.01 then
+      if now >= nextMoveAt then
+        nextMoveAt = now + 0.12
+        local angle = (math.deg(atan2(-my, mx)) + 360) % 360
+        local dashBit = (math.floor(btns / 8) % 2 == 1)
+        local speed = dashBit and 860 or 540
+        if type(g.SetGoalAngle) == "function" then
+          pcall(g.SetGoalAngle, { Id = heroId, Angle = angle })
+        end
+        if type(g.Move) == "function" then
+          pcall(g.Move, { Id = heroId, Angle = angle, Distance = 200, Speed = speed })
+        end
+        hubMoving = true
+      end
+    elseif hubMoving then
+      if type(g.Stop) == "function" then
+        pcall(g.Stop, { Id = heroId })
+      end
+      hubMoving = false
+    end
+  end
+
+  function Play:ownSent(game, now, state, scripted)
+    if type(stockOwnSent) == "function" then
+      stockOwnSent(self, game, now, state, scripted)
+    end
+    pcall(driveLocalHubInput, self, now or self.socket.gettime(), scripted)
   end
 end
 -- END tools/dual/guest-probe.lua

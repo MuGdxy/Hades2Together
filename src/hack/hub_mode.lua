@@ -698,8 +698,21 @@ function Game:HubDepartStepExecute(now)
     end)
     if not door then d.state, d.why = "failed", "no hub door from " .. room.Name .. " to " .. d.map; return end
     d.switching = room.Name
-    g.thread(g.DeathAreaSwitchRoom, door, door.OnUsedFunctionArgs)
+    -- Spawn at HeroEndPoint (clear of Hub_PreRun's AutoActivate return door 421119)
+    -- so D099's near-hero guest spawn cannot auto-bounce back to Hub_Main.
+    local swArgs = {}
+    for k, v in pairs(door.OnUsedFunctionArgs or {}) do swArgs[k] = v end
+    if swArgs.HeroEndPoint then swArgs.HeroStartPoint = swArgs.HeroEndPoint end
+    g.thread(g.DeathAreaSwitchRoom, door, swArgs)
     return
+  end
+  -- Disable AutoActivate hub return doors on the departure map while executing departure.
+  if type(g.UseableOff) == "function" then
+    for oid, o in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do
+      if type(o) == "table" and o.AutoActivate == true and o.OnUsedFunctionName == "DeathAreaSwitchRoom" then
+        pcall(g.UseableOff, { Id = oid })
+      end
+    end
   end
   local obj = g.MapState and g.MapState.ActiveObstacles and g.MapState.ActiveObstacles[d.door]
   if not obj then return end -- the map's objects are still being set up

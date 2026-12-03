@@ -23,6 +23,7 @@ import agy_client  # noqa: E402
 import blackboard  # noqa: E402
 import cli  # noqa: E402
 import run_dual_brain as dual  # noqa: E402
+import run_dual_showcase as showcase  # noqa: E402
 import skills as player_skills  # noqa: E402
 import voice_stream  # noqa: E402
 import window_capture  # noqa: E402
@@ -513,18 +514,19 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
         all_docs = player_skills.load_skills()
         self.assertEqual(
             player_skills.skill_names(all_docs),
-            ["boon-economy", "combat-tempo", "gemini-persona", "player-cli-contract"],
+            ["boon-economy", "combat-tempo", "duo-coop-persona", "gemini-persona", "player-cli-contract"],
         )
         fast_docs = player_skills.load_skills(role="fast")
         self.assertEqual(player_skills.skill_names(fast_docs), ["combat-tempo", "player-cli-contract"])
         slow_docs = player_skills.load_skills(role="slow")
         self.assertEqual(
             player_skills.skill_names(slow_docs),
-            ["boon-economy", "combat-tempo", "gemini-persona", "player-cli-contract"],
+            ["boon-economy", "combat-tempo", "duo-coop-persona", "gemini-persona", "player-cli-contract"],
         )
 
         xml = player_skills.render_injected_skills(slow_docs, role="slow")
-        self.assertIn('<injected_skills role="slow" count="4">', xml)
+        self.assertIn('<injected_skills role="slow" count="5">', xml)
+        self.assertIn('<skill name="duo-coop-persona"', xml)
         self.assertIn('<skill name="gemini-persona"', xml)
         self.assertIn("自主判断思考深度", xml)
         self.assertIn("[STEER INTERRUPT]", xml)
@@ -708,6 +710,291 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
             self.assertLess(summary["boonDecisionE2ESec"], 3.0)
 
 
+class TestDualShowcaseAndHubNavigation(unittest.TestCase):
+    def test_hub_local_doors_use_offset_anti_stuck_and_room_intro(self) -> None:
+        raw_main = {
+            "schema": 1,
+            "connection": "joined",
+            "seat": 1,
+            "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+            "hero": {"seat": 1, "x": 100.0, "y": 100.0, "hp": 100, "maxHp": 100, "alive": True},
+            "allies": [{"seat": 2, "key": "peer:2", "x": 140.0, "y": 100.0, "alive": True}],
+            "doors": [
+                {
+                    "key": "hubdoor:391697",
+                    "id": 391697,
+                    "type": "PreRunExit",
+                    "func": "DeathAreaSwitchRoom",
+                    "targetMap": "Hub_PreRun",
+                    "state": "unlocked",
+                    "x": 900.0,
+                    "y": 100.0,
+                    "useX": 820.0,
+                    "useY": 100.0,
+                    "interactDistance": 250.0,
+                    "interactable": True,
+                }
+            ],
+            "modals": {},
+        }
+        view = cli.build_player_view(raw_main)
+        self.assertEqual(view["doors"][0]["useDist"], 720.0)
+        self.assertEqual(view["doors"][0]["useDx"], 720.0)
+        txt = cli.format_observe_text(view)
+        self.assertIn("hubLocal=True", txt)
+        self.assertIn("to=Hub_PreRun", txt)
+
+        ms = dual.MotorState()
+        # 1. Pool greet hold on initial Hub_Main arrival
+        s_greet = dual.compute_motor_step(view, {}, {}, ms, now=10.0, hub_greet_sec=2.0, navigate_hub=True)
+        self.assertEqual(s_greet["type"], "stop")
+        self.assertEqual(s_greet["reason"], "hub_pool_greet")
+
+        # 2. Smooth MelinoeRun (buttons == 0) after greet window
+        s_run = dual.compute_motor_step(view, {}, {}, ms, now=12.5, hub_greet_sec=2.0, navigate_hub=True)
+        self.assertEqual(s_run["type"], "pad")
+        self.assertEqual(s_run["buttons"], 0)
+        self.assertGreater(s_run["moveX"], 0.9)
+        self.assertEqual(s_run["reason"], "hub_run_to_prerun")
+
+        # 3. Anti-stuck perpendicular detour + dash if hero doesn't make progress for >= 0.6s
+        s_stuck = dual.compute_motor_step(view, {}, {}, ms, now=13.2, hub_greet_sec=2.0, navigate_hub=True)
+        self.assertEqual(s_stuck["type"], "pad")
+        self.assertEqual(s_stuck["reason"], "hub_unstuck_detour")
+        self.assertEqual(s_stuck["buttons"], cli.BUTTON_BITS["dash"])
+        self.assertGreater(abs(s_stuck["moveY"]), 0.5)
+
+        # 4. In Hub_PreRun, strictly prefer Underworld door (StartingBiome == 'F') over Surface ('N')
+        raw_prerun = {
+            "schema": 1,
+            "connection": "joined",
+            "seat": 1,
+            "room": {"name": "Hub_PreRun", "localHub": "Hub_PreRun", "hubLocal": True},
+            "hero": {"seat": 1, "x": 500.0, "y": 500.0, "hp": 100, "maxHp": 100, "alive": True},
+            "doors": [
+                {
+                    "key": "hubdoor:555784", "id": 555784, "type": "SurfaceDoor",
+                    "func": "UseEscapeDoor", "startingBiome": "N", "state": "unlocked",
+                    "x": 510.0, "y": 500.0, "useX": 510.0, "useY": 500.0, "interactDistance": 250.0, "interactable": True,
+                },
+                {
+                    "key": "hubdoor:420947", "id": 420947, "type": "UnderworldDoor",
+                    "func": "UseEscapeDoor", "startingBiome": "F", "state": "unlocked",
+                    "x": 650.0, "y": 400.0, "useX": 550.0, "useY": 570.0, "interactDistance": 350.0, "interactable": True,
+                },
+            ],
+            "modals": {},
+        }
+        prerun_view = cli.build_player_view(raw_prerun)
+        chosen = dual.select_hub_target_door("Hub_PreRun", prerun_view["doors"])
+        self.assertIsNotNone(chosen)
+        self.assertEqual(chosen["id"], 420947)
+        s_depart = dual.compute_motor_step(prerun_view, {}, {}, ms, now=20.0, navigate_hub=True)
+        self.assertEqual(s_depart["type"], "pad")
+        self.assertEqual(s_depart["buttons"], cli.BUTTON_BITS["use"])
+        self.assertEqual(s_depart["reason"], "hub_use_escape_door")
+
+        # 5. Respect D098 roomIntroActive (no input jitter during Erebus magic circle / banner)
+        intro_view = {
+            "room": {"name": "F_Opening01", "hubLocal": False},
+            "hero": {"seat": 1, "x": 100.0, "y": 100.0, "alive": True},
+            "modals": {"roomIntroActive": True, "roomIntroFn": "RoomEntranceMaterialize", "roomIntroBanner": "Location_BiomeF"},
+        }
+        s_intro = dual.compute_motor_step(intro_view, {}, {}, ms, now=25.0, navigate_hub=True)
+        self.assertEqual(s_intro["type"], "wait")
+        self.assertEqual(s_intro["reason"], "room_intro_materialize")
+
+    def test_dual_showcase_parallel_seats_hub_to_erebus_boon_and_combat(self) -> None:
+        class MockDuoBrain:
+            def __init__(self, seat_num: int, role: str, model_id: str) -> None:
+                self.seat_num = seat_num
+                self.role = role
+                self.model_id = model_id
+                self.steer_mode = "session/cancel+preempt"
+
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
+                if self.role == "fast":
+                    return {"ok": True, "cancelled": False, "latencyMs": 10.0, "data": {"intent": "engage", "attackKind": "combo", "strafeSign": 1 if self.seat_num == 1 else -1}}
+                if "boon_modal" in prompt_text:
+                    idx = 1 if self.seat_num == 1 else 2
+                    name = "ApolloWeaponBoon" if idx == 1 else "ApolloSpecialBoon"
+                    return {
+                        "ok": True, "cancelled": False, "latencyMs": 18.0, "model": self.model_id,
+                        "data": {
+                            "thought": "主攻加成直接拉满!" if self.seat_num == 1 else "特技增伤配合控场!",
+                            "thoughtStance": "decision",
+                            "combatTactic": {"stance": "high_dps" if self.seat_num == 1 else "balanced"},
+                            "boonDecision": {"opportunity": "1/1/1", "index": idx, "name": name, "reason": "双人分工"},
+                        },
+                    }
+                return {
+                    "ok": True, "cancelled": False, "latencyMs": 14.0, "model": self.model_id,
+                    "data": {
+                        "thought": "前锋就位一起冲!" if self.seat_num == 1 else "收到掩护跟紧你~",
+                        "thoughtStance": "balanced",
+                        "combatTactic": {"stance": "high_dps" if self.seat_num == 1 else "dodge_first"},
+                    },
+                }
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": self.steer_mode}
+
+            def close(self) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            p1 = Path(td) / "g1"
+            p2 = Path(td) / "g2"
+            p1.mkdir()
+            p2.mkdir()
+            # Shared simulation of Hub_Main -> Hub_PreRun -> F_Opening01 (OpeningGeneratedF: Boon -> Combat -> Clear)
+            sim_lock = threading.Lock()
+            sim = {
+                1: {"stage": "hub_main", "boon_done": False, "attacks": 0},
+                2: {"stage": "hub_main", "boon_done": False, "attacks": 0},
+                "enemies_alive": True,
+            }
+
+            def write_seat_obs(seat_num: int) -> None:
+                prof = p1 if seat_num == 1 else p2
+                st = sim[seat_num]["stage"]
+                if st == "hub_main":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 1,
+                        "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 100, "maxHp": 100, "alive": True},
+                        "doors": [{"key": "d1", "id": 391697, "type": "PreRunExit", "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "x": 560, "y": 500, "useX": 560, "useY": 500, "interactDistance": 250, "interactable": True}],
+                        "modals": {},
+                    }
+                elif st == "hub_prerun":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 2,
+                        "room": {"name": "Hub_PreRun", "localHub": "Hub_PreRun", "hubLocal": True},
+                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 100, "maxHp": 100, "alive": True},
+                        "doors": [{"key": "d2", "id": 420947, "type": "UnderworldDoor", "func": "UseEscapeDoor", "startingBiome": "F", "x": 550, "y": 500, "useX": 550, "useY": 500, "interactDistance": 350, "interactable": True}],
+                        "modals": {},
+                    }
+                elif st == "erebus_reward":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 3,
+                        "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "encounterActive": False, "encounterDone": False, "exitsUnlocked": False},
+                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 50, "maxHp": 50, "alive": True},
+                        "enemies": [],
+                        "rewards": [{"key": "r1", "type": "ApolloUpgrade", "state": "present", "x": 540, "y": 500, "interactable": True}],
+                        "doors": [],
+                        "modals": {"roomIntroActive": False, "roomIntroFn": "RoomEntranceMaterialize", "roomIntroBanner": "Location_BiomeF"},
+                    }
+                elif st == "erebus_boon":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 4,
+                        "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "encounterActive": False, "encounterDone": False, "exitsUnlocked": False},
+                        "hero": {"seat": seat_num, "x": 540, "y": 500, "hp": 50, "maxHp": 50, "alive": True},
+                        "enemies": [], "rewards": [], "doors": [],
+                        "modals": {
+                            "boon": {
+                                "opportunity": "1/1/1", "loot": "ApolloUpgrade",
+                                "options": [
+                                    {"index": 1, "name": "ApolloWeaponBoon", "displayName": "光耀打击", "rarity": "Epic"},
+                                    {"index": 2, "name": "ApolloSpecialBoon", "displayName": "光耀特技", "rarity": "Rare"},
+                                ],
+                            }
+                        },
+                    }
+                elif st == "erebus_combat":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 5,
+                        "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "encounterActive": True, "encounterDone": False, "exitsUnlocked": False},
+                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 45, "maxHp": 50, "alive": True},
+                        "enemies": [{"key": "e1", "type": "Wretch", "x": 620, "y": 500, "hp": 30, "maxHp": 30, "alive": True}],
+                        "rewards": [], "doors": [],
+                        "modals": {"lastGrant": {"seq": 1, "loot": "ApolloUpgrade", "name": "ApolloWeaponBoon" if seat_num == 1 else "ApolloSpecialBoon"}},
+                    }
+                else:
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 6,
+                        "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "encounterActive": False, "encounterDone": True, "exitsUnlocked": True},
+                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 45, "maxHp": 50, "alive": True},
+                        "enemies": [], "rewards": [], "doors": [],
+                        "modals": {"lastGrant": {"seq": 1, "loot": "ApolloUpgrade", "name": "ApolloWeaponBoon" if seat_num == 1 else "ApolloSpecialBoon"}},
+                    }
+                (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+
+            write_seat_obs(1)
+            write_seat_obs(2)
+
+            # Hook PlayerSeatClient methods via monkeypatch during test
+            orig_send_pad = cli.PlayerSeatClient.send_pad
+            orig_boon_choose = cli.PlayerSeatClient.boon_choose
+
+            def patched_pad(self_c: Any, mx: float, my: float, buttons: int = 0, seconds: float = 0.35, aim_deg: Any = None) -> dict[str, Any]:
+                res = orig_send_pad(self_c, mx, my, buttons=buttons, seconds=seconds, aim_deg=aim_deg)
+                s = self_c.seat
+                with sim_lock:
+                    st = sim[s]["stage"]
+                    if st == "hub_main" and (buttons & cli.BUTTON_BITS["use"]):
+                        sim[s]["stage"] = "hub_prerun"
+                        write_seat_obs(s)
+                    elif st == "hub_prerun" and (buttons & cli.BUTTON_BITS["use"]):
+                        sim[s]["depart_ready"] = True
+                        if sim[1].get("depart_ready") and sim[2].get("depart_ready"):
+                            sim[1]["stage"] = "erebus_reward"
+                            sim[2]["stage"] = "erebus_reward"
+                            write_seat_obs(1)
+                            write_seat_obs(2)
+                    elif st == "erebus_reward" and (buttons & cli.BUTTON_BITS["use"]):
+                        sim[s]["stage"] = "erebus_boon"
+                        write_seat_obs(s)
+                    elif st == "erebus_combat":
+                        sim[s]["attacks"] += 1
+                        if sim[1]["attacks"] >= 2 and sim[2]["attacks"] >= 2:
+                            sim[1]["stage"] = "erebus_done"
+                            sim[2]["stage"] = "erebus_done"
+                            write_seat_obs(1)
+                            write_seat_obs(2)
+                return res
+
+            def patched_boon(self_c: Any, choice: Any, opportunity: Any = None, timeout: float = 3.0) -> dict[str, Any]:
+                s = self_c.seat
+                with sim_lock:
+                    sim[s]["boon_done"] = True
+                    sim[s]["stage"] = "erebus_combat"
+                    write_seat_obs(s)
+                return {"ok": True, "reply": "1 ok"}
+
+            cli.PlayerSeatClient.send_pad = patched_pad  # type: ignore[method-assign]
+            cli.PlayerSeatClient.boon_choose = patched_boon  # type: ignore[method-assign]
+            try:
+                summary = showcase.run_dual_showcase(
+                    state_dir=Path(td) / "state",
+                    max_seconds=12.0,
+                    slow_interval=1.0,
+                    fast_interval=0.5,
+                    boon_preview_sec=0.05,
+                    hub_greet_sec=0.1,
+                    victory_hold_sec=0.4,
+                    seat1_profile_dir=p1,
+                    seat2_profile_dir=p2,
+                    brain_factory=lambda s, r, m, pre, cwd: MockDuoBrain(s, r, m),
+                )
+            finally:
+                cli.PlayerSeatClient.send_pad = orig_send_pad  # type: ignore[method-assign]
+                cli.PlayerSeatClient.boon_choose = orig_boon_choose  # type: ignore[method-assign]
+
+            self.assertTrue(summary["bothGoalsAchieved"], summary)
+            self.assertEqual(summary["slowModel"], "gemini-4-neon-high")
+            for k, tag in (("seat1", "(星光-"), ("seat2", "(墨渊-")):
+                sdata = summary[k]
+                self.assertTrue(sdata["hubMainSeen"])
+                self.assertTrue(sdata["hubPreRunSeen"])
+                self.assertIn("F_Opening01", sdata["dungeonRoomsEntered"])
+                self.assertTrue(sdata["boonChosen"])
+                self.assertTrue(sdata["sawCombat"])
+                self.assertTrue(sdata["roomCleared"])
+                self.assertTrue(any(t["text"].startswith(tag) for t in sdata["thoughtsShown"]))
+            self.assertTrue(Path(summary["duoChatPath"]).is_file())
+
+
 class TestGuestProbeIntegrity(unittest.TestCase):
     def test_guest_probe_lua_exports_observe_and_overhead_thought_no_bom(self) -> None:
         probe_path = ROOT / "tools" / "dual" / "guest-probe.lua"
@@ -719,6 +1006,9 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         self.assertIn("Combat_UI_World", text)
         self.assertIn("CreateTextBox", text)
         self.assertIn("OutlineThickness", text)
+        self.assertIn("DeathAreaSwitchRoom", text)
+        self.assertIn("UseEscapeDoor", text)
+        self.assertIn("roomIntroActive", text)
 
 
 if __name__ == "__main__":

@@ -68,7 +68,12 @@ def normalize_stance(stance: str | None) -> str:
     return "balanced"
 
 
-def format_overhead_thought(thought: str, stance: str = "balanced", max_chars: int = 34) -> str:
+def format_overhead_thought(
+    thought: str,
+    stance: str = "balanced",
+    max_chars: int = 34,
+    persona_tag: str | None = None,
+) -> str:
     """Format a concise Chinese overhead thought line using () brackets (Hades II parses [] as markup tags)."""
     clean = " ".join(str(thought or "").strip().split())
     if not clean:
@@ -81,19 +86,29 @@ def format_overhead_thought(thought: str, stance: str = "balanced", max_chars: i
         .replace("]", ")")
         .replace("✨", "")
         .replace("！", "!")
+        .replace("·", "-")
         .strip()
     )
     badge_key = stance if stance in STANCE_LABELS else normalize_stance(stance)
     label = STANCE_LABELS.get(badge_key, "均衡")
+    if persona_tag:
+        tag = str(persona_tag).strip()
+        badge = f"({tag}-{label})" if tag else f"({label})"
+    else:
+        badge = f"({label})"
     if not clean.startswith("("):
-        clean = f"({label}) {clean}"
+        clean = f"{badge} {clean}"
+    elif persona_tag and not clean.startswith(f"({str(persona_tag).strip()}"):
+        # Prepend persona name inside existing leading () badge if missing
+        clean = f"({str(persona_tag).strip()}-" + clean[1:]
     if len(clean) > max_chars:
         clean = clean[: max_chars - 1].rstrip() + "..."
     return clean
 
 
 def write_thought_file(guest_profile_dir: str | Path, text: str, stance: str = "balanced",
-                       ttl: float = 20.0, thought_id: int | None = None) -> dict[str, Any]:
+                       ttl: float = 20.0, thought_id: int | None = None,
+                       persona_tag: str | None = None) -> dict[str, Any]:
     """Atomically write <guest>/Hades2Together/player-thought.txt for guest-probe.lua."""
     profile = Path(guest_profile_dir)
     profile.mkdir(parents=True, exist_ok=True)
@@ -102,7 +117,7 @@ def write_thought_file(guest_profile_dir: str | Path, text: str, stance: str = "
     st = str(stance or "balanced").strip().lower()
     if st not in ("dodge_first", "high_dps", "balanced", "decision", "clear"):
         st = normalize_stance(st)
-    body = "" if st == "clear" else format_overhead_thought(text, st)
+    body = "" if st == "clear" else format_overhead_thought(text, st, persona_tag=persona_tag)
     ttl_val = 0.0 if st == "clear" else max(1.0, float(ttl))
     content = f"{tid} {st} {ttl_val:.1f}\n{body}\n"
     tmp = path.with_name(f"player-thought.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
@@ -214,13 +229,45 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 class Blackboard:
     """Shared coordination state between fast brain, slow brain, and voice stream."""
 
-    def __init__(self, state_dir: str | Path | None = None):
+    def __init__(self, state_dir: str | Path | None = None, duo_chat_path: str | Path | None = None):
         self.root = Path(state_dir) if state_dir is not None else default_state_dir()
         self.root.mkdir(parents=True, exist_ok=True)
         self.plan_path = self.root / "plan.json"
         self.events_path = self.root / "events.jsonl"
         self.voice_index_path = self.root / "voice_index.jsonl"
         self.cursors_path = self.root / "cursors.json"
+        self.duo_chat_path = Path(duo_chat_path) if duo_chat_path is not None else (self.root / "duo_chat.jsonl")
+
+    # ------------------------------------------------------------ duo banter --
+
+    def post_duo_thought(
+        self,
+        seat: int,
+        persona: str,
+        trigger: str,
+        text: str,
+        stance: str = "balanced",
+    ) -> dict[str, Any]:
+        """Append a teammate-visible overhead thought into the shared duo banter log."""
+        rec = {
+            "ts": round(time.time(), 3),
+            "seat": int(seat),
+            "persona": str(persona or f"Seat{seat}"),
+            "trigger": str(trigger),
+            "stance": str(stance),
+            "text": str(text),
+        }
+        with _THREAD_LOCK:
+            _append_jsonl(self.duo_chat_path, rec)
+        return rec
+
+    def read_duo_thoughts(self, exclude_seat: int | None = None, limit: int = 3) -> list[dict[str, Any]]:
+        """Read recent duo banter entries (optionally excluding own seat)."""
+        with _THREAD_LOCK:
+            rows = _read_jsonl(self.duo_chat_path)
+        if exclude_seat is not None:
+            rows = [r for r in rows if r.get("seat") != int(exclude_seat)]
+        return rows[-max(1, int(limit)) :]
 
     # ----------------------------------------------------------------- plan --
 

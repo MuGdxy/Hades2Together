@@ -101,7 +101,24 @@ V1 玩家 Agent 系统严格遵循 **纯玩家视角** 与 **D040 访客零持�
      - Guest 1 & Guest 2 均为 `puppets = 18`，`viewGuard errors +0`，`gatePersist +0`，`gatePlatform +0`；
      - 真实 `C:\Users\81946\Saved Games\Hades II`（13 个文件）前后比对 `equal = true`。
 
-### 4.3 已知边界与后续方向
+### 4.4 双 AgentPlayer 一镜到底实机展示（D094 + D095–D100，`--key agentplayer/showcase`）
+- 合入主干 `h2t-development`（`8654957`，含 D095–D100 六大客机呈现升级）后，实现完整双独立 AI 玩家并行联机编排器 `tools/player/run_dual_showcase.py`、双席搭档人设 Skill `tools/player/skills/duo-coop-persona/SKILL.md`、黑板搭档互动通道 `duo_chat.jsonl`、`tools/dual/guest-probe.lua` 十字路本地模式只读观测与纯玩家 `own-input` 本地移动/门交互适配器，以及可复现三窗实机脚本 `tools/player/live-dual-showcase.ps1`。
+- 同时修复了两处联机展示实测中发现的根因：
+  1. `src/hack/hub_mode.lua` `HubDepartStepExecute`：合入 D099（`MAX_SPAWN_POINT_DIST = 350`）后，权威执行 `Hub_Main -> Hub_PreRun` 出发切换时近身生成的客机英雄落入 `Hub_PreRun` 回城门 `421119`（`AutoActivate = true`）触发区，导致权威在 `Hub_Main <-> Hub_PreRun` 往复弹回；现切换落点改用远离回城门的 `HeroEndPoint` 并在出发执行期对 `AutoActivate` 回城门调用 `UseableOff`（`tests/hub_local.lua` 46/46 PASS）。
+  2. 肉眼验片发现 `LatoBold` 缺「岚」字（渲染为 `*`），席 1 改名为「星光」（席 2「墨渊」），全片零 `*` 缺字；实机预设选用 `P1` 避免 `P2` 首次誓约台教学弹窗（`ShrineUnlockedFirstPresentation`）阻塞席 1。
+- **实机验收命令**：`.\tools\h2t.ps1 trio run --trio 1 --owner agentplayer --expect 15m --wait 3600 --cmd "& .\tools\player\live-dual-showcase.ps1 -Out '$env:AGENT_SERVER_TMP\agentplayer-showcase-4' -Publish"`
+- **实机作业**：**`eCeOIOj84b6Q`**（`exit code 0`，全片时长 **`66.0 s`**，双脑主流程 **`60.97 s`**，`notBlack = true`，`blackSeconds = 0`，`rebinds = 0`）。
+- **已发布主展示视频**：`--key agentplayer/showcase` → `videos/agentplayer-20261203-145655-382628.mp4`（`66.0 s`，`21.4 MB`，NVENC）。
+- **实机读回与时间线（`god=OFF`，零作弊，双席独立 `gemini-4-hydrogen-low` + `gemini-4-neon-high`）**：
+  - `0–15 s`（`Hub_Main`）：双席水池现身（D099）并展示「三岔路口」横幅与搭档气泡，纯手柄顺畅跑动（D100 `MelinoeRun`）经 `PreRunExit`（`391697`）进入 `Hub_PreRun`。
+  - `15–27 s`（`Hub_PreRun`）：双席奔赴「前往冥界」金色阶梯出发门（`420947`）汇合并触发自然出发进入 `F_Opening02`。
+  - `27–33 s`（`F_Opening02` 入场）：双访客完整重放 D098 `RoomEntranceMaterialize` 魔法阵现身与 `Location_BiomeF`「厄瑞波斯」大区横幅（`intro +1/+1, banner +1/+1`），同步呈现 D096 战斗 HUD 与得墨忒耳祝福掉落。
+  - `34–43 s`（双席独立祝福三选一）：星光（席 1）与墨渊（席 2）同时打开独立中文三选一祝福菜单，两套 `gemini-4-neon-high` 慢脑各自思考决策（席 1 `boonE2E = 9.08 s` 选 `#2 冰霜绝技 DemeterSpecialBoon`；席 2 `boonE2E = 6.65 s` 选 `#1 冰霜绝技 DemeterSpecialBoon`），两侧 D096 原版左侧祝福栏同时点亮（`grantFx +1/+1`）。
+  - `42–57 s`（零作弊双人协作清房）：双席携带刚点亮的冰霜绝技零作弊（`god=OFF`，墨渊真实受击掉血至 `21/30` 并触发一次实机 `STEER` 抢占 `combat_start -> hp_drop`，`steersSent=1, staleCancelled=1`）协作清空首战房（席 1 `fastOk=10/10, slowOk=5/5, pad=334`；席 2 `fastOk=14/14, slowOk=5/6, pad=343`），全片 11 张关键帧逐张肉眼验片通过，清晰呈现 D096/D097/D098/D099/D100 全部特效与中文字泡。
+  - **D040 隔离与存档安全**：双访客 `puppets = 22`、`foreign = 0`、`viewGuard errors +0`（本地十字路切换阶段门禁拦截原版存档/平台调用 `gateBlockedPer +2, gateBlockedPla +4`），真实 `C:\Users\81946\Saved Games\Hades II`（13 个文件）前后比对 `equal = true`。
+- **单测与回归**：`tests/test_agent_player.py` 扩充至 **15/15 PASS**（新增十字路本地门 `useX/useY`、防卡障绕行、D098 `roomIntroActive` 静候与双席并行 `run_dual_showcase` 端到端测试），`tests/hub_local.lua` **46/46 PASS**。
+
+### 4.5 已知边界与后续方向
 - 常驻录音流 `tools/player/voice_stream.py` 在本机无物理麦克风或静音环境下自动静默降级并在黑板保持 0 误触发，dBFS 过滤、切段与 WAV 回环由离线单测完整覆盖；后续接入真实队伍语音后可直接由 `voice_index.jsonl` 实时唤醒快慢双脑。
 - 商店/釜购买决策已在慢脑 Prompt、黑板 `shopDecision` 字段、纯玩家运动执行器与 `tests/test_agent_player.py` 中完整建模并单测覆盖；实机录像聚焦「无作弊战斗清房 → 掉落物 `Use` → 慢脑看图祝福三选一 → 快脑领取」完整闭环。
 

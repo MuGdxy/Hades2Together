@@ -120,6 +120,19 @@ def _annotate_relative(items: list[dict[str, Any]], hx: float | None, hy: float 
             row["angleDeg"] = screen_angle_deg(dx, dy)
         else:
             row["dist"] = 999999.0
+        ux, uy = item.get("useX"), item.get("useY")
+        if hx is not None and hy is not None and isinstance(ux, (int, float)) and isinstance(uy, (int, float)):
+            udx = float(ux) - hx
+            udy = float(uy) - hy
+            row["useDx"] = round(udx, 1)
+            row["useDy"] = round(udy, 1)
+            row["useDist"] = round(math.hypot(udx, udy), 1)
+            row["useAngleDeg"] = screen_angle_deg(udx, udy)
+        elif "dx" in row and "dy" in row:
+            row["useDx"] = row["dx"]
+            row["useDy"] = row["dy"]
+            row["useDist"] = row["dist"]
+            row["useAngleDeg"] = row["angleDeg"]
         out.append(row)
     out.sort(key=lambda r: (r.get("dist", 999999.0), str(r.get("key") or r.get("id") or "")))
     return out
@@ -197,9 +210,15 @@ def format_observe_text(view: dict[str, Any]) -> str:
     room = view.get("room") or {}
     hero = view.get("hero") or {}
     lines = [
-        f"Seat {view.get('seat')} | Conn={view.get('connection')} | Room={room.get('name')} (inst={room.get('inst')}, combat={room.get('encounterActive')}, done={room.get('encounterDone')}, exitsUnlocked={room.get('exitsUnlocked')})",
+        f"Seat {view.get('seat')} | Conn={view.get('connection')} | Room={room.get('name')} (hubLocal={room.get('hubLocal')}, inst={room.get('inst')}, combat={room.get('encounterActive')}, done={room.get('encounterDone')}, exitsUnlocked={room.get('exitsUnlocked')})",
         f"Hero: HP={hero.get('hp')}/{hero.get('maxHp')} ({hero.get('hpPct')}) Mana={hero.get('mana')}/{hero.get('maxMana')} Weapon={hero.get('weapon')} Facing={hero.get('facing')} Alive={hero.get('alive')} Blocked={hero.get('blocked')}",
     ]
+    allies = view.get("allies") or []
+    if allies:
+        lines.append("Allies: " + "; ".join(
+            f"Seat{a.get('seat')}(dist={a.get('dist')}, rel=({a.get('dx')},{a.get('dy')}), alive={a.get('alive')})"
+            for a in allies[:4]
+        ))
     if view.get("wallet"):
         wallet_str = ", ".join(f"{k}={v}" for k, v in sorted(view["wallet"].items()))
         lines.append(f"Wallet: {wallet_str}")
@@ -228,11 +247,17 @@ def format_observe_text(view: dict[str, Any]) -> str:
         ))
     doors = view.get("doors") or []
     if doors:
-        lines.append("Doors: " + "; ".join(
-            f"{d.get('type')}#{d.get('id')}(st={d.get('state')}, dist={d.get('dist')}, rel=({d.get('dx')},{d.get('dy')}))"
-            for d in doors[:6]
-        ))
+        def _door_desc(d: dict[str, Any]) -> str:
+            extra = ""
+            if d.get("targetMap"):
+                extra += f", to={d.get('targetMap')}"
+            if d.get("startingBiome"):
+                extra += f", biome={d.get('startingBiome')}"
+            return f"{d.get('type')}#{d.get('id')}(st={d.get('state')}{extra}, dist={d.get('useDist', d.get('dist'))}, rel=({d.get('useDx', d.get('dx'))},{d.get('useDy', d.get('dy'))}))"
+        lines.append("Doors: " + "; ".join(_door_desc(d) for d in doors[:6]))
     modals = view.get("modals") or {}
+    if modals.get("roomIntroActive"):
+        lines.append(f"MODAL ROOM_INTRO: active (fn={modals.get('roomIntroFn')}, banner={modals.get('roomIntroBanner')})")
     if modals.get("boon"):
         bm = modals["boon"]
         opts = ", ".join(
@@ -290,10 +315,11 @@ class PlayerSeatClient:
         trio_root: str | Path | None = None,
         profile_dir: str | Path | None = None,
         state_dir: str | Path | None = None,
+        duo_chat_path: str | Path | None = None,
     ):
         self.seat = int(seat)
         self.profile_dir, self.package_root = resolve_guest_profile(self.seat, trio_root, profile_dir)
-        self.blackboard = Blackboard(state_dir or default_state_dir())
+        self.blackboard = Blackboard(state_dir or default_state_dir(), duo_chat_path=duo_chat_path)
         self._cmd_id = int(time.time() * 1000)
 
     def _next_id(self) -> int:
@@ -453,9 +479,22 @@ class PlayerSeatClient:
 
     # ---------------------------------------------- local overhead thought --
 
-    def set_thought(self, text: str, stance: str = "balanced", ttl: float = 20.0) -> dict[str, Any]:
+    def set_thought(
+        self,
+        text: str,
+        stance: str = "balanced",
+        ttl: float = 20.0,
+        persona_tag: str | None = None,
+    ) -> dict[str, Any]:
         cid = self._next_id()
-        return write_thought_file(self.profile_dir, text=text, stance=stance, ttl=ttl, thought_id=cid)
+        return write_thought_file(
+            self.profile_dir,
+            text=text,
+            stance=stance,
+            ttl=ttl,
+            thought_id=cid,
+            persona_tag=persona_tag,
+        )
 
     def clear_thought(self) -> dict[str, Any]:
         cid = self._next_id()
