@@ -450,5 +450,68 @@ test("mainline boss outro (no actionSeat, heroes far away): plays shared immedia
   eq(stock.GameState.TextLinesRecord.HecateBossOutro01, true)
 end)
 
+test("B15: TalkGather sleeps on waitUntil(H2TTalkGather) and wakes via notifyExistingWaiters on gather ready and cancel", function()
+  local gatherWaitUntils, gatherNotifies, gatherPollWaits = 0, 0, 0
+  local origWaitUntil, origNotify, origWait = stock.waitUntil, stock.notifyExistingWaiters, stock.wait
+  stock.waitUntil = function(ev, tag)
+    if ev == "H2TTalkGather" then gatherWaitUntils = gatherWaitUntils + 1 end
+    return origWaitUntil(ev, tag)
+  end
+  stock.notifyExistingWaiters = function(ev, ...)
+    if ev == "H2TTalkGather" then gatherNotifies = gatherNotifies + 1 end
+    return origNotify(ev, ...)
+  end
+  stock.wait = function(dur, tag)
+    if game.talk and game.talk.gather and not game.talk.gather.result and dur == 0.1 and tag == nil then
+      gatherPollWaits = gatherPollWaits + 1
+    end
+    return origWait(dur, tag)
+  end
+
+  game.talkMainlineTest = { TestChoice01 = true }
+  stock.GameState.TextLinesRecord.TestChoice01 = nil
+  run.TextLinesRecord.TestChoice01 = nil
+  room.TextLinesRecord.TestChoice01 = nil
+  positions[40000] = { X = -2000, Y = 0 }
+  positions[1000002] = { X = 950, Y = 0 }
+  assert(game:TestNpcQueue("NPC_Test_01", "TestChoice01", 2))
+  eq(select(1, game:SeatUse(2, 500)), "npc NPC_Test_01 gathering")
+  frames(20)
+  eq(gatherWaitUntils, 1, "single waitUntil registration during gather")
+  eq(gatherPollWaits, 0, "zero 0.1s busy-poll waits during gather")
+  eq(gatherNotifies, 0, "not notified before cancel")
+  -- Cancel wakes immediately via notifyExistingWaiters.
+  eq(game:Talk(2, "cancel", nil, "guest"), "cancelled")
+  eq(gatherNotifies, 1, "cancel fired notifyExistingWaiters(H2TTalkGather)")
+  eq(game:TalkGatherView(2), nil, "gather ended immediately on cancel")
+  frames(10)
+
+  -- Gather -> move in reach -> UpdateTalk wakes immediately via notifyExistingWaiters.
+  assert(game:TestNpcQueue("NPC_Test_01", "TestChoice01", 2))
+  eq(select(1, game:SeatUse(2, 500)), "npc NPC_Test_01 gathering")
+  frames(10)
+  eq(gatherWaitUntils, 2, "second gather uses waitUntil")
+  eq(gatherPollWaits, 0, "still zero busy-poll waits")
+  positions[40000] = { X = 950, Y = 0 }
+  game:UpdateTalk()
+  eq(gatherNotifies, 2, "ready fired notifyExistingWaiters(H2TTalkGather)")
+  eq(game:TalkGatherView(2), nil, "gather cleared immediately on ready")
+  eq(Dialogue.playing(game.talk), true, "dialogue started on wakeup")
+  -- Finish dialogue cleanly.
+  frames(30)
+  eq(game:Talk(2, "advance", nil, "guest"), "advance")
+  frames(60)
+  eq(game:Talk(1, "vote", 1, "guest"), "voted")
+  eq(game:Talk(2, "vote", 1, "guest"), "decided")
+  frames(30)
+  eq(game:Talk(2, "advance", nil, "guest"), "advance")
+  frames(60)
+  eq(Dialogue.playing(game.talk), false)
+
+  game.talkMainlineTest = nil
+  positions[40000] = { X = 0, Y = 0 }
+  stock.waitUntil, stock.notifyExistingWaiters, stock.wait = origWaitUntil, origNotify, origWait
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

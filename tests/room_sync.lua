@@ -654,5 +654,51 @@ test("premature UnlockRoomExits during LoadMap/HoldRoomStart/StartRoomPresentati
   server:close()
 end)
 
+test("B15: HoldRoomStart uses waitUntil(H2TRoomSync) + notifyExistingWaiters with zero polling waits", function()
+  local waiters, waitCalls, waitUntilCalls, notifyCalls = {}, 0, 0, 0
+  local server, api, game, room = authority(30, function(stock)
+    stock.wait = function() waitCalls = waitCalls + 1; coroutine.yield() end
+    stock.waitUntil = function(ev)
+      waitUntilCalls = waitUntilCalls + 1
+      local co = assert(coroutine.running())
+      waiters[ev] = waiters[ev] or {}
+      table.insert(waiters[ev], co)
+      coroutine.yield()
+    end
+    stock.notifyExistingWaiters = function(ev)
+      notifyCalls = notifyCalls + 1
+      local list = waiters[ev]
+      if not list then return end
+      waiters[ev] = nil
+      for _, co in ipairs(list) do
+        if coroutine.status(co) == "suspended" then assert(coroutine.resume(co)) end
+      end
+    end
+  end)
+  local p2 = joined(server, api, "P2", 2)
+  local co = startRoom(room)
+  eq(coroutine.status(co), "suspended", "held on waitUntil")
+  eq(waitCalls, 0, "zero polling g.wait calls")
+  eq(waitUntilCalls, 1, "exactly one waitUntil registration")
+  eq(g.activated, 0, "enemies not yet activated")
+  -- Step server while waiting: coroutine stays asleep without resuming or polling!
+  for _ = 1, 10 do
+    api.now = api.now + 0.05
+    assert(server:step())
+  end
+  eq(waitCalls, 0, "still zero polling g.wait calls while waiting")
+  eq(waitUntilCalls, 1, "still single waitUntil")
+  eq(g.activated, 0, "still held")
+  -- Guest sends roomReady -> UpdateRoomSync releases barrier and wakes via notifyExistingWaiters!
+  p2.incoming = frame(Messages.roomReady(7))
+  api.now = api.now + 0.05
+  assert(server:step())
+  eq(coroutine.status(co), "dead", "woken immediately by notifyExistingWaiters without manual resume")
+  eq(g.activated, 1, "SetupPreActivatedEnemies ran right after wakeup")
+  eq(waitCalls, 0, "completed with zero busy-poll waits")
+  assert(notifyCalls >= 1, "notifyExistingWaiters fired")
+  server:close()
+end)
+
 print(("room_sync: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end
