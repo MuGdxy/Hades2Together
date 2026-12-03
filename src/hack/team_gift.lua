@@ -21,9 +21,8 @@
 -- Game:GiftRecords; tests/seat_gift.lua checks they equal what retail
 -- GiveGift writes for the giver.
 local SeatContext = import("hack/seat_context.lua")
-local Personal = import("hack/seat_personal.lua")
 local Session = import("protocol/session.lua")
-local SeatState = import("gameplay/seat_state.lua")
+local AuthSink = import("hack/auth_sink.lua")
 local okMainline, Mainline = pcall(import, "gameplay/mainline_choices.lua")
 if not okMainline or type(Mainline) ~= "table" then Mainline = { gifts = {} } end
 
@@ -48,54 +47,100 @@ local function active(self)
   return s and SeatContext.active(s) and s.personal and s.personal.attached
 end
 
--- The gift records of one gift for one seat (its partition): what retail
--- GiveGift writes for the giver, GiftLogic.lua:201-228, and the dialogue
--- record NarrativeLogic.lua:356-357. No payment, no presentation.
-function Game:GiftRecords(seat, npc, resource, amount, linesName)
-  local g = rom.game
-  local P = ctx(self).personal
-  local function tbl(root, key)
-    local t = Personal.value(P, g, seat, root, key)
-    if type(t) ~= "table" then t = {}; Personal.writeOne(P, g, seat, root, key, nil, t) end
-    return t
-  end
-  for _, root in ipairs({ "CurrentRun", "GameState" }) do
-    if root == "GameState" or type(g.CurrentRun) == "table" then
-      local total = tbl(root, "GiftResourceRecord")
-      total[resource] = (total[resource] or 0) + amount
-      local byName = tbl(root, "GiftRecord")
-      byName[npc] = byName[npc] or {}
-      byName[npc][resource] = (byName[npc][resource] or 0) + amount
-      table.insert(byName[npc], resource)
-    end
-  end
-  local order = tbl("GameState", "GiftTextLinesOrderRecord")
-  order[npc] = order[npc] or {}
-  table.insert(order[npc], linesName)
-  if linesName then
-    Personal.writeOne(P, g, seat, "GameState", "TextLinesRecord", linesName, true)
-    if type(g.CurrentRun) == "table" then Personal.writeOne(P, g, seat, "CurrentRun", "TextLinesRecord", linesName, true) end
-  end
-end
+-- B10: run retail GiveGift (GiftLogic.lua:171-273) directly inside
+-- AuthSink.withSeat + AuthSink.runHeadless for secondary/catch-up seats so
+-- GiftResourceRecord, GiftRecord, GiftTextLinesOrderRecord, TextLinesRecord,
+-- SpendResources (when pay=true), and return keepsake GiftPresentation /
+-- NewKeepsakeItem (when keepsake=true) all come from retail code (zero clones).
+local GIFT_HEADLESS_SINKS = {
+  AddTimerBlock = true,
+  RemoveTimerBlock = true,
+  AddInputBlock = true,
+  RemoveInputBlock = true,
+  SetPlayerInvulnerable = true,
+  SetPlayerVulnerable = true,
+  AddPlayerImmuneToForce = true,
+  RemovePlayerImmuneToForce = true,
+  HideUseButton = true,
+  FreezePlayerUnit = true,
+  UnfreezePlayerUnit = true,
+  MarkObjectiveComplete = true,
+  ClearObjectives = true,
+  RecordMapState = true,
+  ReceivedGiftPresentation = true,
+  ReceivedGiftPresentationPost = true,
+  SelectCodexEntry = true,
+  CheckCodexUnlock = true,
+  SetAvailableUseText = true,
+  SetStatusAnimationFromTextLines = true,
+  PlayerReceivedGiftPresentation = true,
+  CheckAchievement = true,
+  ShowCombatUI = true,
+}
 
--- The return keepsake of a gift for one seat, in that seat's context: what
--- retail GiveGift does for the giver after the dialogue (GiftLogic.lua:249-260:
--- the first GiftData level of this NPC whose requirements now hold and that
--- the seat has not been given yet), without the presentation. Returns the
--- keepsake given, or nil.
-function Game:GiftKeepsake(seat, npc)
+local function runRetailGiftHeadless(self, seat, target, resource, amount, lines, opts)
   local g = rom.game
-  local levels = type(g.GiftData) == "table" and g.GiftData[npc]
-  if type(levels) ~= "table" then return nil end
-  return self:InSeatContext(seat, function()
-    for _, level in ipairs(levels) do
-      if not g.GameState.GiftPresentation[level.Gift] and g.IsGameStateEligible(level, level.GameStateRequirements) then
-        g.GameState.GiftPresentation[level.Gift] = true
-        g.GameState.NewKeepsakeItem[level.Gift] = true
-        return level.Gift
+  opts = opts or {}
+  local hero = self:SeatHero(seat)
+  if type(hero) == "table" and hero.UntargetableFlags == nil then hero.UntargetableFlags = {} end
+  local savedScreenState = g.ScreenState
+  if savedScreenState == nil then g.ScreenState = {} end
+  local savedReceiving, savedGifted = target.ReceivingGift, target.GiftedThisRun
+  local savedGiftData
+  if not opts.keepsake then
+    savedGiftData = g.GiftData
+    g.GiftData = {}
+  end
+
+  local extraSinks = {}
+  for k, v in pairs(GIFT_HEADLESS_SINKS) do extraSinks[k] = v end
+  if not opts.pay then extraSinks.SpendResources = true end
+
+  local grantedKeepsake
+  local ok, err = pcall(AuthSink.withSeat, self, seat, function()
+    local beforeKeepsakes = {}
+    if opts.keepsake and type(g.GameState.GiftPresentation) == "table" then
+      for k, v in pairs(g.GameState.GiftPresentation) do if v then beforeKeepsakes[k] = true end end
+    end
+    self.giftPass = target
+    local okRun, errRun = pcall(AuthSink.runHeadless, g, {
+      hooks = type(self.Hooks) == "function" and self:Hooks() or nil,
+      skipWaits = true,
+      extraSinks = extraSinks,
+      overrides = {
+        PlayTextLines = function(_, _, tl)
+          local tlName = type(tl) == "table" and tl.Name or nil
+          if tlName then
+            g.GameState.TextLinesRecord[tlName] = true
+            if type(g.CurrentRun) == "table" and type(g.CurrentRun.TextLinesRecord) == "table" then
+              g.CurrentRun.TextLinesRecord[tlName] = true
+            end
+          end
+        end,
+      },
+    }, g.GiveGift, target, resource, amount, lines)
+    self.giftPass = nil
+    if not okRun then error(errRun, 0) end
+    if opts.keepsake and type(g.GameState.GiftPresentation) == "table" then
+      for k, v in pairs(g.GameState.GiftPresentation) do
+        if v and not beforeKeepsakes[k] then grantedKeepsake = k; break end
       end
     end
   end)
+
+  target.ReceivingGift, target.GiftedThisRun = savedReceiving, savedGifted
+  if not opts.keepsake then g.GiftData = savedGiftData end
+  if savedScreenState == nil then g.ScreenState = nil end
+  if not ok then error(err, 0) end
+  return grantedKeepsake
+end
+
+-- Gift records for a seat (returning offline seat catch-up or test): runs
+-- retail GiveGift headlessly with payment and keepsake disabled.
+function Game:GiftRecords(seat, npc, resource, amount, linesName)
+  local target = { Name = npc, ObjectId = 0 }
+  local lines = linesName and { Name = linesName } or { Name = "H2TGiftCatchUp" }
+  runRetailGiftHeadless(self, seat, target, resource, amount, lines, { pay = false, keepsake = false })
 end
 
 local function findNpc(g, npc)
@@ -160,13 +205,12 @@ function Game:TeamGift(seat, npc, resource, amount, chosenLines)
   self.giftPass = nil
   local others, keepsakes = {}, {}
   if team then
-    -- 3. every other online seat: pays its share and gets the records
+    -- 3. every other online seat: retail GiveGift headlessly in its context
+    -- (pays its share, writes gift/textlines records, and grants its return keepsake)
     for _, s in ipairs(seats) do
       if s ~= seat then
-        self:InSeatContext(s, g.SpendResources, spending, name, { SkipQuestStatusCheck = true })
-        self:GiftRecords(s, name, resource, amount, lines.Name)
-        -- the return keepsake: every online seat that paid gets its own (D064 supplement 2)
-        local keepsake = target.GiftFunctionName == nil and self:GiftKeepsake(s, name) or nil
+        local keepsake = runRetailGiftHeadless(self, s, target, resource, amount, lines,
+          { pay = true, keepsake = target.GiftFunctionName == nil })
         if keepsake then keepsakes[#keepsakes + 1] = s .. ":" .. keepsake end
         others[#others + 1] = s
       end

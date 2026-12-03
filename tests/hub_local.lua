@@ -1416,9 +1416,29 @@ test("D089: Flashback_Hub_Main end gathers (busy/far + D065/D066 prompt), flushe
   game:HubMergeReady(2, Messages.hubMergeReady(reqs[2], 0), 4)
   eq(eligibleSeat, 2, "eligibility checked in initiator seat 2's context")
   eq(used and used.seat, 2); eq(used.queued, "HecateHideAndSeek03", "the requested line set is queued on Hecate")
-  -- Authority executes ConcludeFlashback data steps once (duplicate in same map load ignored).
-  game:HubConcludeFlashback(function() error("presentation must not run at runtime (D078)") end)
+  -- B10: Authority executes retail ConcludeFlashback directly under AuthSink.runHeadless
+  -- once per map load (presentation/wait/RequestSave calls are sunk; data mutations run).
+  local presCalls = 0
+  for _, pfn in ipairs({ "PlaySound", "AdjustRadialBlurStrength", "FullScreenFadeOutAnimation", "RequestSave", "wait" }) do
+    g[pfn] = function() presCalls = presCalls + 1 end
+  end
+  local function retailConclude()
+    g.SessionState.InFlashback = false
+    g.CurrentRun.Hero.SubtitleColor = g.HeroData.SubtitleColor
+    g.CurrentRun.Hero.LineHistoryName = nil
+    g.CurrentRun.Hero.AttachedAnimationName = g.HeroData.AttachedAnimationName
+    g.CurrentRun.Hero.Portrait = g.HeroData.Portrait
+    g.AdjustRadialBlurStrength({ Fraction = 2, Duration = 2 })
+    g.PlaySound({ Name = "/Leftovers/Menu Sounds/TextReveal5FilterSweep" })
+    g.wait(1.5)
+    g.FullScreenFadeOutAnimation()
+    g.CurrentHubRoom = nil
+    g.RequestSave({})
+    g.LoadMap({ Name = "Hub_Main", ResetBinks = false })
+  end
+  game:HubConcludeFlashback(retailConclude)
   game:HubConcludeFlashback(function() error("must not run twice") end)
+  eq(presCalls, 0, "presentation/wait/RequestSave calls sunk by AuthSink.runHeadless (D078)")
   eq(g.SessionState.InFlashback, false, "authority SessionState.InFlashback cleared")
   eq(g.CurrentRun.Hero.Portrait, "Portrait_Mel_Default", "hero portrait restored")
   eq(g.CurrentRun.Hero.LineHistoryName, nil, "hero LineHistoryName restored")
@@ -1535,6 +1555,15 @@ test("D089: parked Hub InSeatContext/ThreadInSeatContext keeps stockHero (IsDead
   g.CurrentRun.Hero = otherHero
   local loaded = {}
   g.LoadMap = function(args) loaded[#loaded + 1] = args.Name end
+  g.ConcludeFlashback = function()
+    g.SessionState.InFlashback = false
+    g.CurrentRun.Hero.SubtitleColor = g.HeroData.SubtitleColor
+    g.CurrentRun.Hero.LineHistoryName = nil
+    g.CurrentRun.Hero.AttachedAnimationName = g.HeroData.AttachedAnimationName
+    g.CurrentRun.Hero.Portrait = g.HeroData.Portrait
+    g.CurrentHubRoom = nil
+    g.LoadMap({ Name = "Hub_Main", ResetBinks = false })
+  end
   HubPart.concludeFlashbackData(g, stockHero)
   eq(otherHero.Portrait, "Portrait_Mel_Default", "initiator hero portrait restored")
   eq(otherHero.LineHistoryName, nil, "initiator hero LineHistoryName cleared")

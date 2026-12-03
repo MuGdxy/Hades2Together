@@ -40,6 +40,7 @@ local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")
 local Session = import("protocol/session.lua")
 local TaskAlias = import("hack/task_alias.lua")
+local AuthSink = import("hack/auth_sink.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -52,13 +53,21 @@ local function attached(self)
   return s and SeatContext.active(s) and s.personal and s.personal.attached
 end
 
--- A seat can run in its own context here: its hero is in the room, or the
--- Crossroads is in local mode (the authority parked, a seat's data task runs
--- on its own tables without a hero, Game:InSeatContext).
 local function seatActs(self, seat)
-  if type(self:SeatHero(seat)) == "table" then return true end
-  local P = ctx(self).personal
-  return P ~= nil and P.parked == true and P.seatId[seat] ~= nil
+  return AuthSink.canAct(self, seat)
+end
+
+-- Headless screen stub whose Components auto-supply dummy Ids for retail
+-- QuestScreenShowDescription / CashOutQuest UI calls sunk under AuthSink.
+local function headlessQuestScreen()
+  local components = setmetatable({}, {
+    __index = function(t, k)
+      local c = { Id = 0, AnimationName = "", SpecialAnimationName = "", Data = { ButtonOffsetX = 0, ButtonOffsetY = 0 } }
+      t[k] = c
+      return c
+    end,
+  })
+  return { JustCashedOutFormat = {}, Components = components }
 end
 
 -- Retail's quest entry as the screen builds it (QuestLogLogic.lua:35-39:
@@ -94,19 +103,6 @@ local function finish(self, rec)
   local key = rec.op .. ":" .. rec.result
   self.questCount[key] = (self.questCount[key] or 0) + 1
   return rec
-end
-
--- The reward of one cash out for one seat of the session that is offline:
--- the resource and its lifetime gain in its partition (retail AddResource
--- writes both, ResourceLogic.lua:21-24). Returns true when written.
-local function rewardAbsent(self, seat, resource, amount)
-  local g, P = rom.game, ctx(self).personal
-  if not P.seatId[seat] or Personal.isPlaceholder(P, P.seatId[seat]) then return false end
-  local t = Personal.value(P, g, seat, "GameState", "Resources")
-  Personal.writeOne(P, g, seat, "GameState", "Resources", resource, ((t and t[resource]) or 0) + amount)
-  local l = Personal.value(P, g, seat, "GameState", "LifetimeResourcesGained")
-  Personal.writeOne(P, g, seat, "GameState", "LifetimeResourcesGained", resource, ((l and l[resource]) or 0) + amount)
-  return true
 end
 
 -- questlog <seat> view|cashout <quest>. Returns the result record
@@ -150,8 +146,24 @@ function Game:QuestLog(seat, op, quest)
   end
   if op == "view" then
     rec.first = not g.GameState.QuestsViewed[quest]
-    g.GameState.QuestsViewed[quest] = true
-    g.GameState.QuestsUpdated[quest] = nil
+    -- B10: run retail QuestScreenShowDescription (QuestPresentation.lua:44-116)
+    -- headlessly in the acting seat's context so retail writes QuestsViewed / QuestsUpdated.
+    local screen = headlessQuestScreen()
+    local button = { Id = 0, Index = 1, Data = data, Screen = screen }
+    self.questViewPass = true
+    local ok, err = pcall(AuthSink.withSeat, self, seat, AuthSink.runHeadless, g, {
+      hooks = type(self.Hooks) == "function" and self:Hooks() or nil,
+      skipWaits = true,
+      extraSinks = {
+        QuestScreenRemoveDescription = true,
+        GenericMouseOverPresentation = true,
+        ShowQuestProgress = true,
+        Teleport = true,
+        thread = true,
+      },
+    }, g.QuestScreenShowDescription, button)
+    self.questViewPass = nil
+    if not ok then error(err, 0) end
     rec.result = "viewed"
     return finish(self, rec)
   end
@@ -165,25 +177,42 @@ function Game:QuestLog(seat, op, quest)
   end
   local resource, amount = data.RewardResourceName, data.RewardResourceAmount
   rec.resource, rec.amount = resource, amount
-  -- Retail writes the status after the reward (QuestLogLogic.lua:221-222);
-  -- written first here so that nothing the reward runs can cash it out again.
-  g.GameState.QuestStatus[quest] = "CashedOut"
+  -- B10: run retail CashOutQuest (QuestLogLogic.lua:211-240) headlessly in the
+  -- completing seat's context (writes QuestStatus = "CashedOut" and calls retail
+  -- AddResource for that seat), then fan out the reward to every other seat.
+  local completer = rec.completeBy or seat
+  local screen = headlessQuestScreen()
+  local button = { Id = 0, Data = data }
+  self.questCashoutPass = true
+  local ok, err = pcall(AuthSink.withSeat, self, completer, AuthSink.runHeadless, g, {
+    hooks = type(self.Hooks) == "function" and self:Hooks() or nil,
+    skipWaits = true,
+    extraSinks = {
+      QuestCashedOutPresentation = true,
+      QuestLogUpdateVisibility = true,
+    },
+  }, g.CashOutQuest, screen, button)
+  self.questCashoutPass = nil
+  if not ok then error(err, 0) end
   rec.rewarded, rec.absent = {}, {}
   if resource ~= nil and amount ~= nil then
     local online = {}
     for _, s in ipairs(self:OnlineSeats()) do
       if seatActs(self, s) then
         online[s] = true
-        self:InSeatContext(s, g.AddResource, resource, amount, "Quest", { SkipVoiceLines = true })
+        if s ~= completer then
+          AuthSink.grantResourceToSeat(self, g, s, resource, amount, "Quest", { SkipVoiceLines = true })
+        end
         rec.rewarded[#rec.rewarded + 1] = s
       end
     end
-    -- every other seat a player holds (perseat's seat -> player identity)
     local seats = {}
     for s in pairs(ctx(self).personal.seatId) do seats[#seats + 1] = s end
     table.sort(seats)
     for _, s in ipairs(seats) do
-      if not online[s] and rewardAbsent(self, s, resource, amount) then rec.absent[#rec.absent + 1] = s end
+      if not online[s] and AuthSink.grantResourceToSeat(self, g, s, resource, amount, "Quest") == "offline" then
+        rec.absent[#rec.absent + 1] = s
+      end
     end
   end
   rec.result = "cashedout"
@@ -212,6 +241,10 @@ end
 -- the result (CashOutQuest finds the status CashedOut and only updates the
 -- screen; QuestCashedOutPresentation is called for a cash out made now).
 function Game:RouteCashOutQuest(nextFn, screen, button, ...)
+  if self.questCashoutPass then
+    self.questCashoutPass = nil
+    return nextFn(screen, button, ...)
+  end
   local g = rom.game
   local data = type(button) == "table" and button.Data or nil
   local seat = attached(self) and self:SeatOfHero(SeatContext.taskHero(g)) or nil
@@ -225,6 +258,10 @@ function Game:RouteCashOutQuest(nextFn, screen, button, ...)
 end
 
 function Game:RouteQuestView(nextFn, button, ...)
+  if self.questViewPass then
+    self.questViewPass = nil
+    return nextFn(button, ...)
+  end
   local g = rom.game
   local data = type(button) == "table" and button.Data or nil
   local seat = attached(self) and self:SeatOfHero(SeatContext.taskHero(g)) or nil
