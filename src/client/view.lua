@@ -64,14 +64,14 @@ end
 function View.validEv2(msg, capacity)
   if not Messages.validEv2(msg) then return false end
   for _, ev in ipairs(msg.list) do
-    if (ev.k == "ui" or (ev.k == "pres" and ev.s ~= nil)) and ev.s > capacity then return false end
+    if ev.k == "pres" and ev.s ~= nil and ev.s > capacity then return false end
   end
   return true
 end
 
 function View.new(reader)
   local view = { snaps = {}, events = {}, puppets = Puppet.new(), received = 0, played = 0,
-    eventCounts = {}, deviation = { samples = 0 }, ui = {}, instStart = {}, dropped = {}, stream = 1,
+    eventCounts = {}, deviation = { samples = 0 }, instStart = {}, dropped = {}, stream = 1,
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
     fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), damageText = View.newDamageText(),
     bossBar = BossBar.new(), boonMenu = BoonMenu.new(), runClear = RunClearView.new(), cutsceneView = CutsceneView.new(),
@@ -85,9 +85,8 @@ function View.new(reader)
   return view
 end
 
--- D041 damage numbers: the hp seen in snap2 (and hud[seat] for the own hero),
--- the ev2 dmg records (crit decoration, uncovered fallback), the drops waiting
--- for their puppet, counters and a bounded log of the numbers shown.
+-- D041 damage numbers: pure snap2 state-driven hp drops (and hud[seat].hp for
+-- the own hero), pending queue, counters and a bounded log of numbers shown.
 -- A view state from an earlier copy of this module (hot reload) gets the
 -- fields of View.new() it lacks (src/migrate.lua). Returns the count added.
 function View.migrate(view)
@@ -95,8 +94,8 @@ function View.migrate(view)
 end
 
 function View.newDamageText()
-  return { hp = {}, own = nil, pending = {}, events = {}, windows = {}, log = {}, seq = 0,
-    counts = { state = 0, event = 0, own = 0, crit = 0, covered = 0, noPuppet = 0, errors = 0 } }
+  return { hp = {}, own = nil, pending = {}, log = {}, seq = 0,
+    counts = { state = 0, own = 0, noPuppet = 0, errors = 0 } }
 end
 
 local function drop(view, why, n)
@@ -117,7 +116,7 @@ end
 function View.reset(view, g)
   clearBuffer(view)
   view.highTick, view.highInst, view.instStart, view.errorTick = nil, nil, {}, nil
-  view.pendingClip, view.follow, view.ui, view.ownKey = nil, nil, {}, nil
+  view.pendingClip, view.follow, view.ownKey, view.ownHp = nil, nil, nil, nil
   view.ownBoon, view.ownGrant = nil, nil
   if view.boonMenu then view.boonMenu.lastGrantSeq = nil end
   if type(g) == "table" then
@@ -134,7 +133,7 @@ function View.reset(view, g)
   end
   view.derived, view.presentTick, view.presentInst, view.snapProj = {}, nil, nil, nil
   local text = view.damageText or View.newDamageText()
-  text.hp, text.own, text.pending, text.events, text.windows = {}, nil, {}, {}, {}
+  text.hp, text.own, text.pending = {}, nil, {}
   view.damageText = text
   view.stream = (view.stream or 1) + 1
 end
@@ -261,15 +260,6 @@ function View.events(view, msg)
   if beforeInst(view, msg.tick, view.highInst) then drop(view, "lateEvents", #msg.list); return true end
   local queue = view.events
   for _, ev in ipairs(msg.list) do
-    -- The own seat's hits count on arrival (client/own_seat.lua: knockback).
-    if ev.k == "dmg" and view.ownKey and ev.e == view.ownKey then view.ownHits = (view.ownHits or 0) + 1 end
-    -- Damage numbers: the crit of an hp drop, or the fallback number.
-    if ev.k == "dmg" then
-      local text = view.damageText
-      local list = text.events[ev.e] or {}
-      text.events[ev.e] = list
-      list[#list + 1] = { tick = msg.tick, amt = ev.amt, crit = ev.crit }
-    end
     if #queue >= View.MAX_EVENTS then table.remove(queue, 1) end
     queue[#queue + 1] = { tick = msg.tick, ev = ev }
   end
@@ -471,14 +461,6 @@ local function play(view, g, item, renderTime)
   elseif ev.k == "pend" then
     local p = puppets.byKey[ev.p]
     if p and (p.nativeProj or not p.fromSnap) then Puppet.endProjectile(puppets, g, ev.p) end
-  elseif ev.k == "dmg" then
-    view.lastDamage = ev
-    local p = puppets.byKey[ev.e]
-    if p and type(g.Flash) == "function" then
-      pcall(g.Flash, { Id = p.id, Speed = 4, MinFraction = 0, MaxFraction = 0.8, Color = { 1, 1, 1, 1 }, Duration = 0.15 })
-    end
-  elseif ev.k == "ui" then
-    if ev.s == view.seat then view.ui[#view.ui + 1] = ev end
   elseif ev.k == "speech" then
     if type(g.PlaySpeech) == "function" then
       local id
@@ -502,11 +484,6 @@ local function play(view, g, item, renderTime)
         view.speechLastCue = ev.cue
       end
     end
-  elseif ev.k == "banner" then
-    view.roomIntro = view.roomIntro or RoomIntro.new()
-    RoomIntro.onBanner(view.roomIntro, g, ev, view.presentInst or view.highInst, {
-      cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
-    })
   elseif ev.k == "pres" then
     view.presMirror = view.presMirror or PresMirror.new()
     PresMirror.onEvent(view.presMirror, view, g, ev, {
@@ -607,66 +584,21 @@ local function showText(view, g, entry, heroId)
     text.counts.errors, text.lastError = text.counts.errors + 1, tostring(err)
     return
   end
-  text.counts[entry.src] = text.counts[entry.src] + 1
-  if entry.crit then text.counts.crit = text.counts.crit + 1 end
+  text.counts[entry.src] = (text.counts[entry.src] or 0) + 1
   text.seq = text.seq + 1
   entry.seq = text.seq
   text.log[#text.log + 1] = entry
   if #text.log > 256 then table.remove(text.log, 1) end
 end
 
--- Shows the hp drops derived up to the render bracket's snapshot, each
--- decorated by the ev2 dmg records inside its window (from, tick] (crit);
--- then every dmg record up to that snapshot that no drop covered (the state
--- never showed it, e.g. the hp came back within one snapshot period) as the
--- fallback. One number per drop or uncovered record, never both.
-function View.damageNumbers(view, g, presentTick, heroId)
+-- Shows the pure-state hp drops derived up to the render bracket's snapshot.
+function View.damageNumbers(view, g, _, heroId)
   local text = view.damageText
   for _, entry in ipairs(text.pending) do
-    local key = entry.own and view.ownKey or entry.k
-    if key then
-      local windows = text.windows[key] or {}
-      text.windows[key] = windows
-      windows[#windows + 1] = { from = entry.from, tick = entry.tick }
-      for _, ev in ipairs(text.events[key] or {}) do
-        if not ev.done and ev.tick > entry.from and ev.tick <= entry.tick then
-          ev.done = true
-          text.counts.covered = text.counts.covered + 1
-          if ev.crit then entry.crit = true end
-        end
-      end
-    end
     entry.src = entry.own and "own" or "state"
     showText(view, g, entry, heroId)
   end
   text.pending = {}
-  for key, list in pairs(text.events) do
-    local keep = {}
-    for _, ev in ipairs(list) do
-      if not ev.done and presentTick and ev.tick <= presentTick then
-        ev.done = true
-        local covered = false
-        for _, w in ipairs(text.windows[key] or {}) do
-          if ev.tick > w.from and ev.tick <= w.tick then covered = true end
-        end
-        if covered then
-          text.counts.covered = text.counts.covered + 1
-        elseif finite(ev.amt) and ev.amt > 0 then
-          local own = view.ownKey ~= nil and key == view.ownKey
-          showText(view, g, { k = key, own = own or nil, amount = ev.amt, crit = ev.crit, tick = ev.tick, src = "event" }, heroId)
-        end
-      end
-      if not ev.done then keep[#keep + 1] = ev end
-    end
-    text.events[key] = #keep > 0 and keep or nil
-  end
-  -- Windows older than the buffered snapshots cover no record that can still arrive.
-  local oldest = view.snaps[1] and view.snaps[1].tick
-  for key, windows in pairs(text.windows) do
-    local keep = {}
-    for _, w in ipairs(windows) do if not oldest or w.tick >= oldest then keep[#keep + 1] = w end end
-    text.windows[key] = #keep > 0 and keep or nil
-  end
 end
 
 -- Per draw frame. g is the game environment, now the local clock (seconds),
@@ -680,7 +612,7 @@ function View.derive(view, g, a, seat)
     view.derived, view.presentTick, view.presentInst = {}, nil, a.room.inst
     -- A new room instance: no hp of the previous room is a baseline.
     local text = view.damageText
-    text.hp, text.own, text.pending, text.windows = {}, nil, {}, {}
+    text.hp, text.own, text.pending = {}, nil, {}
   end
   local derived = view.derived
   for _, snap in ipairs(view.snaps) do
@@ -868,6 +800,25 @@ update = function(view, g, now, seat, heroId, localRoom)
   if Puppet.room(puppets, g, a.room.inst) then view.pendingClip, view.alignedInst, view.snapProj = nil, nil, nil end
   View.align(view, g, newest, seat, heroId)
   local ownHud = newest.hud and newest.hud[seat]
+  -- D104a: drive view.ownHits (own_seat knockback snap window) directly from
+  -- snap2 hud[seat].hp drops in the current room instance (ev2 k="dmg" retired).
+  -- Scan every unseen snapshot in tick order so intermediate drops are never missed.
+  for _, snap in ipairs(view.snaps) do
+    if snap.room and snap.room.inst == newest.room.inst then
+      local h = snap.hud and snap.hud[seat]
+      if type(h) == "table" and finite(h.hp) then
+        local prev = view.ownHp
+        if not prev or prev.inst ~= snap.room.inst then
+          view.ownHp = { inst = snap.room.inst, hp = h.hp, tick = snap.tick }
+        elseif snap.tick > prev.tick then
+          if prev.hp > 0 and h.hp < prev.hp then
+            view.ownHits = (view.ownHits or 0) + 1
+          end
+          view.ownHp = { inst = snap.room.inst, hp = h.hp, tick = snap.tick }
+        end
+      end
+    end
+  end
   RoomIntro.update(view.roomIntro, g, newest.room, seat, heroId, {
     cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
     blocked = type(ownHud) == "table" and ownHud.blk ~= nil and ownHud.bmv ~= true,
@@ -1026,8 +977,8 @@ function View.lines(view, g, lines)
       recent[#recent + 1] = ("%s@%s:%s:%s%s"):format(e.own and "own" or tostring(e.k), tostring(e.tick), tostring(e.amount),
         e.src, e.crit and ":crit" or "")
     end
-    lines[#lines + 1] = ("dmgText seq=%d state=%d own=%d event=%d crit=%d covered=%d noPuppet=%d errors=%d recent=%s"):format(
-      text.seq, c.state, c.own, c.event, c.crit, c.covered, c.noPuppet, c.errors, #recent > 0 and table.concat(recent, ",") or "none")
+    lines[#lines + 1] = ("dmgText seq=%d state=%d own=%d event=0 crit=0 covered=0 noPuppet=%d errors=%d recent=%s"):format(
+      text.seq, c.state or 0, c.own or 0, c.noPuppet or 0, c.errors or 0, #recent > 0 and table.concat(recent, ",") or "none")
   end
   local d = view.deviation
   lines[#lines + 1] = ("seatAlign count=%d inst=%s tick=%s"):format(view.alignments or 0,

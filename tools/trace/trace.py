@@ -190,7 +190,6 @@ def scenario_main(ox: float, oy: float, args):
         5.5: [{"k": "proj", "p": "1:p41", "n": args.proj, "o": "1:5",
                "x": ox, "y": oy - 100, "a": 0.0, "spd": 150.0, "rng": 600.0}],
         6.0: [{"k": "anim", "e": "1:3", "clip": "MelinoeIdle"}],
-        6.5: [{"k": "dmg", "e": "1:5", "amt": 12, "crit": False}],
         7.5: [{"k": "pend", "p": "1:p41"}],
         8.0: [{"k": "anim", "e": "1:5", "clip": "Enemy_Brawler_Idle"}],
     }

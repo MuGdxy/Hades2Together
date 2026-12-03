@@ -168,13 +168,9 @@ function Guest.frame(state, ctx)
     own.padPhase = padOk and phase or ("error: " .. tostring(phase))
     own.padApplied = padOk and applied or nil
     local view = play.view
-    -- Real device press edges between two input samples (audit B #2), the
-    -- controls without a native sampler off for the local hero, and the
+    -- Real device press edges between two input samples (audit B #2) and the
     -- local hero built by the seat's configuration (hack/own_config.lua).
-    local inputOk, inputErr = pcall(function()
-      game:SampleLocalControls()
-      game:BlockUnsupportedControls()
-    end)
+    local inputOk, inputErr = pcall(game.SampleLocalControls, game)
     warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
     local started = not loading and room and room.H2TGuestStarted == true
     local cfgOk, cfgErr = pcall(game.UpdateOwnConfig, game, view.ownConfig, now, started)

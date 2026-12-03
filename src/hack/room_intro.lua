@@ -8,13 +8,13 @@
 --     whitelisted scalar parameters and exposes them on snap2 room.intro.
 --   - DisplayBiomeLocationBanner / DisplayInfoBanner: captures whitelisted
 --     display scalars (resolving ActiveBountyOverrides and IsDreamRun on a
---     local copy), emits an ev2 "banner" event and holds snap2 room.bnr while
---     active so guests never lose a banner across transitions/reconnects.
+--     local copy) and holds snap2 room.bnr while active so guests never lose a
+--     banner across transitions/reconnects (single state channel; ev2 k="banner"
+--     retired in D104a).
 
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Util = import("hack/game_util.lua")
-local WorldView = import("hack/world_view.lua")
 local roomInstance = Util.roomInstance
 
 local Part = { methods = {} }
@@ -300,9 +300,6 @@ local function emitBanner(self, kind, args)
   st.counts.banners = (st.counts.banners or 0) + 1
   st.counts[kind] = (st.counts[kind] or 0) + 1
   st.lastBanner = bnr.text or bnr.dreamText or bnr.subtitle
-  local ev = { k = "banner" }
-  for k, v in pairs(bnr) do ev[k] = v end
-  WorldView.recordEvent(self, ev, inst)
   return seq
 end
 

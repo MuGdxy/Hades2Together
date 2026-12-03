@@ -13,7 +13,6 @@
 --     on H2TCutsceneBarrierDone until release, then cleanly restored.
 
 local Cutscene = import("authority/cutscene.lua")
-local Hooks = import("hack/hooks.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Util = import("hack/game_util.lua")
@@ -25,8 +24,9 @@ local Game = Part.methods
 Part.BLOCK_NAME = "H2TCutsceneBarrier"
 Part.NOTIFY_DONE = "H2TCutsceneBarrierDone"
 
--- Retail Class C locking cutscene entries that automatically open a global
--- cutscene barrier right before handing control back to combat.
+-- Fallback Class C locking cutscene entries used when retail EnemyData is
+-- absent (stubbed tests). Live game dynamically derives phase transitions
+-- from EnemyData via Part.resolveAutoCutscenes(g) (Bucket C).
 Part.AUTO_CUTSCENES = {
   BossIntro = "BossIntro",
   ChronosPhaseTransition = "PhaseTransition",
@@ -35,6 +35,48 @@ Part.AUTO_CUTSCENES = {
   TyphonHeadStageTransitionEM = "PhaseTransition",
   ZagreusDeathDefiancePresentation = "PhaseTransition",
 }
+
+-- Dynamically derives boss phase transition cutscene hooks from retail
+-- EnemyData (AIStages TransitionFunction + StageTransition/StageTransitionEM
+-- events), merged with BossIntro and Part.AUTO_CUTSCENES fallback.
+function Part.resolveAutoCutscenes(g)
+  local out = {}
+  for name, kind in pairs(Part.AUTO_CUTSCENES) do out[name] = kind end
+  local enemyData = type(g) == "table" and rawget(g, "EnemyData")
+  if type(enemyData) ~= "table" or next(enemyData) == nil then
+    return out
+  end
+  local function scanEvents(events)
+    if type(events) ~= "table" then return end
+    for i = 1, #events do
+      local ev = rawget(events, i)
+      local fn = type(ev) == "table" and rawget(ev, "FunctionName")
+      if type(fn) == "string"
+        and (fn:match("StageTransition$") or fn:match("StageTransitionEM$")) then
+        out[fn] = out[fn] or "PhaseTransition"
+      end
+    end
+  end
+  for _, data in pairs(enemyData) do
+    if type(data) == "table" then
+      local stages = rawget(data, "AIStages")
+      if type(stages) == "table" then
+        for i = 1, #stages do
+          local stage = rawget(stages, i)
+          if type(stage) == "table" then
+            local trans = rawget(stage, "TransitionFunction")
+            if type(trans) == "string" and trans ~= "" then
+              out[trans] = out[trans] or "PhaseTransition"
+            end
+            scanEvents(rawget(stage, "ThreadedEvents"))
+            scanEvents(rawget(stage, "UnthreadedEvents"))
+          end
+        end
+      end
+    end
+  end
+  return out
+end
 
 local function validName(v)
   return Messages.validResourceName(v) and v or nil
@@ -205,14 +247,6 @@ local function notifyDone(g, id)
   end
 end
 
-local function originalFn(self, g, name)
-  if type(self.Hooks) == "function" then
-    local orig = Hooks.original(self:Hooks(), g, name)
-    if type(orig) == "function" then return orig end
-  end
-  return type(g[name]) == "function" and g[name] or nil
-end
-
 function Game:CutsceneState()
   self.cutsceneBarrier = self.cutsceneBarrier or Cutscene.new()
   return self.cutsceneBarrier
@@ -248,12 +282,15 @@ local function applyWorldLock(self)
     self.cutsceneLock = lock
   end
 
-  if not lock.inputBlock then
-    local addInput = originalFn(self, g, "AddInputBlock")
-    if addInput then
-      pcall(addInput, { Name = Part.BLOCK_NAME })
-      lock.inputBlock = true
+  if not lock.inputBlock and type(g.AddInputBlock) == "function" then
+    -- Route through seat_block (B13) as an all-seats entry instead of bypassing
+    -- seat_block with raw engine hooks.
+    if type(self.SeatBlockNamedEntry) == "function" then
+      pcall(self.SeatBlockNamedEntry, self, Part.BLOCK_NAME, g.AddInputBlock, { Name = Part.BLOCK_NAME })
+    else
+      pcall(g.AddInputBlock, { Name = Part.BLOCK_NAME })
     end
+    lock.inputBlock = true
   end
 
   if not lock.timerBlock and type(g.AddTimerBlock) == "function" and type(g.CurrentRun) == "table" then
@@ -339,38 +376,20 @@ local function releaseWorldLock(self, releasedId)
       pcall(g.RemoveTimerBlock, g.CurrentRun, Part.BLOCK_NAME)
     end
 
-    if lock.inputBlock then
-      local removeInput = originalFn(self, g, "RemoveInputBlock")
-      if removeInput then pcall(removeInput, { Name = Part.BLOCK_NAME }) end
+    if lock.inputBlock and type(g.RemoveInputBlock) == "function" then
+      if type(self.SeatBlockNamedEntry) == "function" then
+        pcall(self.SeatBlockNamedEntry, self, Part.BLOCK_NAME, g.RemoveInputBlock, { Name = Part.BLOCK_NAME })
+      else
+        pcall(g.RemoveInputBlock, { Name = Part.BLOCK_NAME })
+      end
     end
   end
   notifyDone(g, releasedId)
 end
 
-local function allSkipped(st)
-  if not st or type(st.states) ~= "table" then return false end
-  local any = false
-  for _, s in pairs(st.states) do
-    any = true
-    if s ~= "skipped" then return false end
-  end
-  return any
-end
-
 local function finishIfReleased(self, st, wasActive, prevId)
   if wasActive and not st.active then
     releaseWorldLock(self, prevId)
-    -- If every online seat skipped an interstitial while the authority is still
-    -- playing its parallel RunInterstitialPresentation, fast-forward it cleanly.
-    local g = rom and rom.game
-    if type(g) == "table" and st.reason == "all_done" and st.cue and st.cue.op == "interstitial" and allSkipped(st) then
-      if type(g.SessionMapState) == "table" and g.SessionMapState.PlayingInterstitial then
-        g.SessionMapState.PlayingInterstitial = nil
-        if type(g.SetThreadWait) == "function" then pcall(g.SetThreadWait, "RunInterstitial", 0.01) end
-        if type(g.killTaggedThreads) == "function" then pcall(g.killTaggedThreads, "RunInterstitialVO") end
-        if type(g.StopSpeech) == "function" then pcall(g.StopSpeech, { Duration = 0.2 }) end
-      end
-    end
     if rom and rom.log and rom.log.info then
       pcall(rom.log.info, "[H2T-cutscene] " .. Cutscene.line(st))
     end
@@ -623,11 +642,12 @@ function Game:CutsceneHooks()
       return table.unpack(results, 1, results.n)
     end },
   }
+  local autoCutscenes = Part.resolveAutoCutscenes(rom and rom.game)
   local names = {}
-  for name in pairs(Part.AUTO_CUTSCENES) do names[#names + 1] = name end
+  for name in pairs(autoCutscenes) do names[#names + 1] = name end
   table.sort(names)
   for _, name in ipairs(names) do
-    local kind = Part.AUTO_CUTSCENES[name]
+    local kind = autoCutscenes[name]
     specs[#specs + 1] = { name, function(nextFn, ...)
       return self:CutsceneAutoEntry(name, kind, nextFn, ...)
     end }

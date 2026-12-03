@@ -61,17 +61,92 @@ local function runThreaded(g, fn, ...)
   return pcall(fn, ...)
 end
 
+-- Weapon-specific HUD gauge anchors and their stock hide helpers (Bucket C:
+-- aspect trait names owning each gauge are derived dynamically from TraitData).
+Part.WEAPON_UI_SPECS = {
+  { weapon = "WeaponAxe",    anchor = "AxeUI",    hide = "HideAxeUI" },
+  { weapon = "WeaponLob",    anchor = "LobUI",    hide = "HideLobUI" },
+  { weapon = "WeaponDagger", anchor = "DaggerUI", hide = "HideDaggerUI" },
+  { weapon = "WeaponSuit",   anchor = "SuitUI",   hide = "HideSuitUI" },
+}
+
+local function isUiSetupName(name)
+  return type(name) == "string" and (name:match("UI$") ~= nil or name:match("BlockSetup$") ~= nil)
+end
+
+local function traitSetsUpWeaponUi(data)
+  local sf = rawget(data, "SetupFunction")
+  if type(sf) == "table" and isUiSetupName(rawget(sf, "Name")) then return true end
+  local sfs = rawget(data, "SetupFunctions")
+  if type(sfs) == "table" then
+    for i = 1, #sfs do
+      local entry = rawget(sfs, i)
+      if type(entry) == "table" and isUiSetupName(rawget(entry, "Name")) then return true end
+    end
+  end
+  return false
+end
+
+-- Dynamically derives weapon -> sorted list of aspect/trait names that own a
+-- weapon HUD gauge from retail TraitData (RequiredWeapon + UI/BlockSetup
+-- SetupFunction). Returns nil when TraitData is absent.
+function Part.resolveWeaponUiTraits(g)
+  local traitData = type(g) == "table" and rawget(g, "TraitData")
+  if type(traitData) ~= "table" or next(traitData) == nil then return nil end
+  local byWeapon = {}
+  for name, data in pairs(traitData) do
+    if type(name) == "string" and type(data) == "table" then
+      local req = rawget(data, "RequiredWeapon")
+      if type(req) == "string" and traitSetsUpWeaponUi(data) then
+        local list = byWeapon[req]
+        if not list then list = {}; byWeapon[req] = list end
+        list[#list + 1] = name
+      end
+    end
+  end
+  for _, list in pairs(byWeapon) do table.sort(list) end
+  return byWeapon
+end
+
+-- True when any equipped weapon in `weapons` declares MaxAmmo in WeaponData
+-- (falls back to WeaponLob when WeaponData is absent).
+function Part.hasAmmoWeapon(g, weapons)
+  local weaponData = type(g) == "table" and rawget(g, "WeaponData")
+  if type(weaponData) ~= "table" or next(weaponData) == nil then
+    return weapons.WeaponLob == true
+  end
+  for name, equipped in pairs(weapons) do
+    if equipped then
+      local data = rawget(weaponData, name)
+      if type(data) == "table" and rawget(data, "MaxAmmo") ~= nil then return true end
+    end
+  end
+  return false
+end
+
 -- Hides weapon-specific HUD gauges whose weapon/aspect is no longer equipped.
 local function hideStaleWeaponUIs(g, hero)
   local anchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors
   if not anchors then return end
   local weapons = type(hero) == "table" and type(hero.Weapons) == "table" and hero.Weapons or {}
   local has = type(g.HeroHasTrait) == "function" and g.HeroHasTrait or function() return false end
-  if anchors.AmmoIndicatorUI ~= nil and not weapons.WeaponLob then runThreaded(g, g.HideAmmoUI, {}) end
-  if anchors.AxeUI ~= nil and not (has("AxePerfectCriticalAspect") or has("AxeRallyAspect")) then runThreaded(g, g.HideAxeUI, {}) end
-  if anchors.LobUI ~= nil and not (has("LobImpulseAspect") or has("LobGunAspect")) then runThreaded(g, g.HideLobUI, {}) end
-  if anchors.DaggerUI ~= nil and not has("DaggerBlockAspect") then runThreaded(g, g.HideDaggerUI, {}) end
-  if anchors.SuitUI ~= nil and not (has("SuitMarkCritAspect") or has("SuitComboAspect")) then runThreaded(g, g.HideSuitUI, {}) end
+  if anchors.AmmoIndicatorUI ~= nil and not Part.hasAmmoWeapon(g, weapons) then
+    runThreaded(g, g.HideAmmoUI, {})
+  end
+  local byWeapon = Part.resolveWeaponUiTraits(g)
+  for _, spec in ipairs(Part.WEAPON_UI_SPECS) do
+    if anchors[spec.anchor] ~= nil then
+      local keep = false
+      if byWeapon then
+        for _, traitName in ipairs(byWeapon[spec.weapon] or {}) do
+          if has(traitName) then keep = true; break end
+        end
+      else
+        keep = weapons[spec.weapon] == true
+      end
+      if not keep then runThreaded(g, g[spec.hide], {}) end
+    end
+  end
 end
 
 -- D096: refreshes the stock combat HUD & trait sidebar after own_config

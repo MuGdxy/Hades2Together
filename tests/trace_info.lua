@@ -27,7 +27,6 @@ local messages = {
     { k = "anim", e = "3:2", clip = "Enemy_Brawler_MeleePreAttack" },
     { k = "anim", e = "3:2", clip = "Enemy_Brawler_MeleePreAttack" },
     { k = "fx", e = "3:2", op = "create", name = "EnemyDeathFxIris" },
-    { k = "dmg", e = "3:2", amt = 40 },
     { k = "proj", p = "3:p1", n = "BrawlerMelee", o = "3:2" },
     { k = "pend", p = "3:p1" },
   }),
@@ -58,8 +57,7 @@ expect("messages ev2=1 snap2=2 welcome=1")
 expect("entities hero=1 unit=1 obj=2 proj=0")
 expect("door 3:3 id=557401 states=locked@10,unlocked@12")
 expect("loot 3:4 id=600 n=ApolloUpgrade firstTick=12")
-expect("events anim=2 fx=1 proj=1 pend=1 dmg=1 ui=0")
+expect("events anim=2 fx=1 proj=1 pend=1 dmg=0 ui=0")
 expect("anim unit:Brawler Enemy_Brawler_MeleePreAttackx2")
 expect("fxname unit:Brawler create:EnemyDeathFxIrisx1")
-expect("dmg unit:Brawler x1")
 realPrint("trace_info: ok")

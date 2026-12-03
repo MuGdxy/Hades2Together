@@ -411,7 +411,8 @@ test("mirror (puppet mode): a commit of kind mirror puts the seat's state in mem
   Gate.install(gs, gg, "test")
   local view = { snaps = { { tick = 1, room = { name = "F_Combat05", inst = 1 } } } }
   eq(HubLocal.frame(guest, view, gg, Gate, gs), false, "not local")
-  eq(HubLocal.mirrorReady(guest, v), true, "the version is held")
+  eq(guest.mirrorId, v, "the version is held")
+  eq(HubLocal.mirrorReady, nil, "dead HubLocal.mirrorReady removed")
   eq(gg.GameState.TextLinesRecord.HecateFirstMeeting, true, "the seat's records readable by stock")
   eq(gg.GameState.Stale, nil, "GameState replaced")
   eq(gg.CurrentRun.Hero, localHero, "the local hero unit stays"); eq(gg.CurrentRun.CurrentRoom, localRoom, "and its room")
@@ -422,7 +423,6 @@ test("mirror (puppet mode): a commit of kind mirror puts the seat's state in mem
   -- The same commit again in a later frame: nothing more.
   HubLocal.frame(guest, view, gg, Gate, gs)
   eq(guest.mirrors, 1, "once")
-  eq(HubLocal.mirrorReady(guest, v + 1), false, "a newer version is not held yet")
 end)
 
 -- ---- the authority holds no seat in local mode (perseat Personal.park, live run 12) -------
@@ -961,6 +961,11 @@ test("reinstall: Hub_Main exit 391697 unblocks on guests once BlockHubExitForNar
   eq(HubLocal.refreshHubExit(gg), 1, "unblocks once TimeStop is purchased and requirements clear")
   eq(exitObs.BlockedByNarrative, false); eq(unblocked, 1)
   eq(HubLocal.refreshHubExit(gg), 0, "idempotent once unblocked")
+  -- Dynamic semantic lookup works for any obstacle ID (not hardcoded to 391697).
+  local otherDoor = { ObjectId = 888001, BlockedByNarrative = true, SetupEvents = {} }
+  local gg2 = { MapState = { ActiveObstacles = { [888001] = otherDoor } } }
+  eq(HubLocal.refreshHubExit(gg2), 1, "unblocks narrative-blocked door regardless of object ID")
+  eq(otherDoor.BlockedByNarrative, false)
 end)
 
 test("departure: a seat's retail block removed outside any seat's task (after StartNewRun) is cleared (p7 rule)", function()
@@ -1036,7 +1041,9 @@ test("talk sync: gather by positions -> every seat holds and flushes -> dialog's
   game.TalkMainlineDialogue = function(_, name) return name == "TestMain" end
   local used
   game.UseNpc = function(self, seat, npc)
-    used = { seat = seat, npc = npc.Name, gathered = self.talkGathered and self.talkGathered.seat }
+    local pre = self.talk and self.talk.preGathered
+    used = { seat = seat, npc = npc.Name, gathered = pre and pre.seat }
+    assert(self.talkGathered == nil, "ad-hoc self.talkGathered retired (B11)")
     self.talk = { shared = { current = { by = seat } }, counts = { started = 1, finished = 0 } }
     return "started"
   end

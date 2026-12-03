@@ -372,7 +372,7 @@ test("authority major hooks: ShowRunIntro opens barrier AT START with cue, waits
   eq(game:CutsceneBarrierActive(), false)
   eq(coroutine.status(co), "dead", "ShowRunIntro resumed and exited cleanly")
 
-  -- All-skip fast-forward while authority is still mid-interstitial.
+  -- All-skip releases the barrier cleanly without poking retail internal thread names (B13).
   local co2 = coroutine.create(function() stock.ShowRunIntro() end)
   assert(coroutine.resume(co2))
   eq(stock.SessionMapState.PlayingInterstitial, true)
@@ -380,8 +380,7 @@ test("authority major hooks: ShowRunIntro opens barrier AT START with cue, waits
   p2.incoming = frame(Messages.cutscene(2, "skip"))
   assert(server:step())
   eq(game:CutsceneBarrierActive(), false)
-  eq(stock.SessionMapState.PlayingInterstitial, nil, "all-skip cleared authority PlayingInterstitial")
-  eq(stock._fastForwarded, 1, "all-skip fast-forwarded authority RunInterstitial thread")
+  eq(stock._fastForwarded, 0, "B13: no direct RunInterstitial thread manipulation")
   assert(coroutine.resume(co2))
   eq(coroutine.status(co2), "dead")
 end)

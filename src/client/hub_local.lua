@@ -230,16 +230,23 @@ local function refreshGarden(g, oldPlots)
 end
 HubLocal.refreshGarden = refreshGarden
 
--- Hub_Main's exit door to Hub_PreRun (391697, DeathLoopData.lua:4464-4505) is
--- locked by BlockHubExitForNarrative on map load while a key Hecate event is
--- queued or WorldUpgradeTimeStop is affordable and unpurchased;
--- UnblockHubExitForNarrative clears it on the authority when that dialogue or
--- purchase finishes. After a world reinstall on a guest's local Hub_Main,
--- clear any now-recorded PlayOnce queued line on hub NPCs, re-evaluate the
--- exit's stock SetupEvents requirements, and unblock the door once none hold.
+-- Hub_Main's exit door to Hub_PreRun is locked by BlockHubExitForNarrative on
+-- map load while a key Hecate event is queued or WorldUpgradeTimeStop is
+-- affordable and unpurchased; UnblockHubExitForNarrative clears it on the
+-- authority when that dialogue or purchase finishes. After a world reinstall on
+-- a guest's local Hub_Main, clear any now-recorded PlayOnce queued line on hub
+-- NPCs, re-evaluate every narrative-blocked obstacle's BlockHubExitForNarrative
+-- SetupEvents requirements, and unblock once none hold.
 local function refreshHubExit(g)
-  local obs = type(g.MapState) == "table" and type(g.MapState.ActiveObstacles) == "table" and g.MapState.ActiveObstacles[391697]
-  if type(obs) ~= "table" or obs.BlockedByNarrative ~= true then return 0 end
+  local activeObs = type(g.MapState) == "table" and type(g.MapState.ActiveObstacles) == "table" and g.MapState.ActiveObstacles or nil
+  if not activeObs then return 0 end
+  local blocked = {}
+  for _, obs in pairs(activeObs) do
+    if type(obs) == "table" and obs.BlockedByNarrative == true then
+      blocked[#blocked + 1] = obs
+    end
+  end
+  if #blocked == 0 then return 0 end
   local rec = type(g.GameState) == "table" and g.GameState.TextLinesRecord
   if type(rec) == "table" then
     for _, unit in pairs(g.ActiveEnemies or {}) do
@@ -250,21 +257,34 @@ local function refreshHubExit(g)
       end
     end
   end
-  if type(obs.SetupEvents) == "table" and type(g.IsGameStateEligible) == "function" then
-    for _, ev in ipairs(obs.SetupEvents) do
-      if type(ev) == "table" and ev.FunctionName == "BlockHubExitForNarrative" then
-        if ev.GameStateRequirements == nil then return 0 end
-        local ok, res = pcall(g.IsGameStateEligible, obs, ev.GameStateRequirements)
-        if ok and res == true then return 0 end
+  local unblocked = 0
+  for _, obs in ipairs(blocked) do
+    local stillBlocked = false
+    if type(obs.SetupEvents) == "table" and type(g.IsGameStateEligible) == "function" then
+      for _, ev in ipairs(obs.SetupEvents) do
+        if type(ev) == "table" and ev.FunctionName == "BlockHubExitForNarrative" then
+          if ev.GameStateRequirements == nil then
+            stillBlocked = true
+            break
+          end
+          local ok, res = pcall(g.IsGameStateEligible, obs, ev.GameStateRequirements)
+          if ok and res == true then
+            stillBlocked = true
+            break
+          end
+        end
       end
     end
+    if not stillBlocked then
+      if type(g.UnblockHubExitForNarrative) == "function" then
+        pcall(g.UnblockHubExitForNarrative)
+      else
+        obs.BlockedByNarrative = false
+      end
+      unblocked = unblocked + 1
+    end
   end
-  if type(g.UnblockHubExitForNarrative) == "function" then
-    pcall(g.UnblockHubExitForNarrative)
-  else
-    obs.BlockedByNarrative = false
-  end
-  return 1
+  return unblocked
 end
 HubLocal.refreshHubExit = refreshHubExit
 
@@ -340,11 +360,6 @@ function HubLocal.mirror(st, g)
   end
   st.mirrorId, st.mirrorSerial, st.mirrors = ready.id, ready.serial, (st.mirrors or 0) + 1
   send(st, Messages.hubAck(ready.id))
-end
-
--- Whether this window holds the mirror version `v` (or a newer one).
-function HubLocal.mirrorReady(st, v)
-  return st ~= nil and st.mirrorId ~= nil and st.mirrorId >= v
 end
 
 -- The merge sync point (D072; docs/research/hub-local.md §4.1, H3.5), from

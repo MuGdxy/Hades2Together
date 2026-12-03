@@ -11,8 +11,9 @@
 --      input and sends its increments up;
 --   3. execute (D078: data only, in the initiator's context): dialog's
 --      Game:UseNpc on the authority's own NPC, its main story gathering
---      already done here (Game.talkGathered); the shared dialogue is room.dlg
---      in snap2 and every guest presents it in its own Crossroads;
+--      already completed via gameplay/barrier.lua + Dialogue.gatherComplete
+--      (B11); the shared dialogue is room.dlg in snap2 and every guest
+--      presents it in its own Crossroads;
 --   4. end: when the dialogue is over, every seat gets the world and its own
 --      partition (its records), and its hold ends.
 -- An NPC the authority does not have on its map refuses the request (the
@@ -20,9 +21,12 @@
 
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
+local Barrier = import("gameplay/barrier.lua")
 local Dialogue = import("authority/dialogue.lua")
 local Mainline = import("gameplay/mainline_choices.lua")
 local HubRoom = import("hack/hub_room.lua")
+
+local GATHER_LABELS = { empty = "ready", ready = "ready" }
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -83,7 +87,8 @@ function Game:HubTalk(seat, msg, now)
   s.serial = (s.serial or 0) + 1
   s.current = { id = s.serial, initiator = seat, npc = npc, name = msg.npc, lines = msg.lines, map = map, x = x, y = y,
     load = g.SessionState and g.SessionState.MapLoads, gift = msg.gift, concludes = concludes,
-    reach = npc.InteractDistance or DEFAULT_REACH, state = "gathering", started = now, reasons = {} }
+    reach = npc.InteractDistance or DEFAULT_REACH, state = "gathering", started = now, reasons = {},
+    barrier = Barrier.new({ now = now }) }
   self:HubTalkStep(now)
   return "opened"
 end
@@ -150,17 +155,19 @@ function Game:HubTalkStep(now)
     end
   end
   if d.state == "gathering" then
-    if not (self.session and Session.online(self.session, d.initiator)) then d.state, d.why = "failed", "initiator offline"; return end
-    local all = true
-    d.reasons = {}
-    for _, seat in ipairs(self:OnlineSeats()) do
-      local why = reason(self, d, seat)
-      d.reasons[seat] = why
-      if why ~= "ok" then all = false end
+    if not (self.session and Session.online(self.session, d.initiator)) then
+      if d.barrier then Barrier.finish(d.barrier, "initiator offline", now, false) end
+      d.state, d.why = "failed", "initiator offline"
+      return
     end
-    if all then
+    local online = self:OnlineSeats()
+    d.reasons = {}
+    for _, seat in ipairs(online) do d.reasons[seat] = reason(self, d, seat) end
+    d.barrier = d.barrier or Barrier.new({ now = d.started or now })
+    Barrier.syncReasons(d.barrier, d.reasons, online)
+    if Barrier.check(d.barrier, now, GATHER_LABELS) then
       d.state, d.gatherMs = "flush", math.floor(((now or 0) - (d.started or 0)) * 1000 + 0.5)
-      d.merge = self:HubMergeStart(d.map, self:OnlineSeats(), now, "talk")
+      d.merge = self:HubMergeStart(d.map, online, now, "talk")
     end
   elseif d.state == "playing" then
     -- Positive signals (live run 37: a dialogue that was never seen playing
@@ -214,9 +221,15 @@ function Game:HubTalkExecute(rec, now)
   local d = s.current
   if not d or d.state ~= "flush" then return end
   d.rec = rec
-  -- dialog's main story gathering is this one (Game:TalkGather reads it).
-  self.talkGathered = { seat = d.initiator, npc = d.npc }
-  local counts = (self.talk and self.talk.counts) or {}
+  -- Record pre-completed gather on Dialogue state (B11: eliminates ad-hoc
+  -- self.talkGathered bridge; Dialogue.gatherStart consumes it immediately).
+  local talkState = type(self.TalkState) == "function" and self:TalkState() or self.talk
+  if not talkState then
+    talkState = Dialogue.new()
+    self.talk = talkState
+  end
+  Dialogue.gatherComplete(talkState, d.initiator, d.npc and d.npc.ObjectId, d.name, d.lines, now, 0)
+  local counts = (talkState and talkState.counts) or {}
   d.finishedBefore, d.startedBefore = counts.finished or 0, counts.started or 0
   local status, why
   if d.gift then
@@ -255,7 +268,7 @@ function Game:HubTalkExecute(rec, now)
     end
   end
   if not status then
-    self.talkGathered = nil
+    Dialogue.gatherClearPre(talkState)
     d.state, d.why = "failed", tostring(why)
     self:HubTalkFinish(now)
     return
