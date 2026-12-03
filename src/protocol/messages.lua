@@ -241,7 +241,7 @@ local ACT_FIELDS = set("w", "ph", "t0")
 -- ld: with mode, the authority's map load (its commits name the load they belong to).
 -- boss: active guardian/boss health bars (D041); clear: per-seat run-clear
 -- screen state (D061-2).
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "ld", "tm", "fb", "cr", "boss", "clear", "cut")
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "ld", "tm", "fb", "cr", "boss", "clear", "cut", "intro", "bnr")
 local BOSS_BAR_FIELDS = set("id", "name", "hp", "mhp", "arm", "marm", "sh", "st", "sts", "ph", "phs", "grp", "inv")
 Messages.MAX_BOSS_BARS = 8
 local CLEAR_FIELDS = set("id", "kind", "time", "shrine", "msg", "left", "closed")
@@ -305,9 +305,58 @@ local TRAIT_FIELDS = set("n", "r", "l")
 Messages.MAX_OWN_TRAITS = 128
 local EV2_FIELDS = set("t", "v", "tick", "list")
 
+-- D098: room entrance presentation state (snap2 room.intro) and biome/info
+-- banner presentation (snap2 room.bnr + ev2 k="banner"). Compact scalar
+-- whitelists only (never arbitrary tables, functions, or localized text).
+local ROOM_INTRO_FIELDS = set(
+  "fn", "zoomStart", "zoomDur", "heroAngle",
+  "camStart", "camEnd", "heroStart", "heroEnd",
+  "dur", "panDur", "wipe", "sfx", "bossSfx",
+  "bossShake", "bossShakeDur", "bossDelay",
+  "landAnim", "skipBanner", "dream", "angleTo"
+)
+local ROOM_INTRO_NAMES = { "wipe", "landAnim" }
+local ROOM_INTRO_IDS = { "camStart", "camEnd", "heroStart", "heroEnd", "angleTo" }
+local ROOM_INTRO_BOOLS = { "bossShake", "skipBanner", "dream" }
+local BANNER_KINDS = set("biome", "info")
+Messages.BANNER_KINDS = BANNER_KINDS
+local BANNER_FIELDS = set(
+  "id", "kind", "text", "subtitle", "dreamText", "dream", "skipDreamSubtitle",
+  "delay", "duration", "subDelay", "color", "fadeColor", "textColor", "subColor",
+  "fontScale", "anim", "animOut", "iconAnim", "iconAnimOut", "icon", "iconScale",
+  "addAnim", "gradAnim", "layer", "offsetY", "subOffsetY", "bgY",
+  "revealSfx", "subRevealSfx", "appearSfx", "skipScale",
+  "titleFont", "subFont", "subKey", "subVal"
+)
+local BANNER_EVENT_FIELDS = set(
+  "k", "id", "kind", "text", "subtitle", "dreamText", "dream", "skipDreamSubtitle",
+  "delay", "duration", "subDelay", "color", "fadeColor", "textColor", "subColor",
+  "fontScale", "anim", "animOut", "iconAnim", "iconAnimOut", "icon", "iconScale",
+  "addAnim", "gradAnim", "layer", "offsetY", "subOffsetY", "bgY",
+  "revealSfx", "subRevealSfx", "appearSfx", "skipScale",
+  "titleFont", "subFont", "subKey", "subVal"
+)
+local BANNER_NAMES = {
+  "text", "subtitle", "dreamText", "anim", "animOut", "iconAnim", "iconAnimOut",
+  "icon", "addAnim", "gradAnim", "layer", "titleFont", "subFont", "subKey",
+}
+local BANNER_BOOLS = { "dream", "skipDreamSubtitle", "skipScale" }
+local BANNER_COLORS = { "color", "fadeColor", "textColor", "subColor" }
+local BANNER_CUES = { "revealSfx", "subRevealSfx", "appearSfx" }
+
 local function isBoolean(value) return type(value) == "boolean" end
 local function isSeat(value) return integer(value, 1, VIEW_LIMITS.seats) end
 local function isId(value) return integer(value, 1, 9007199254740991) end
+local function validColor(color)
+  return denseArray(color, 4, finiteNumber) and #color == 4
+end
+local function numberRange(min, max, openMin)
+  return function(v)
+    if not finiteNumber(v) then return false end
+    if openMin then return v > min and v <= max end
+    return v >= min and v <= max
+  end
+end
 
 function Messages.validAct(act)
   return type(act) == "table" and onlyKeys(act, ACT_FIELDS) and Messages.validResourceName(act.w)
@@ -458,6 +507,69 @@ function Messages.validCutsceneState(cut)
   return count >= 1
 end
 
+-- D098: room entrance presentation metadata (snap2 room.intro).
+function Messages.validRoomIntro(intro)
+  if type(intro) ~= "table" or not onlyKeys(intro, ROOM_INTRO_FIELDS)
+    or not Messages.validResourceName(intro.fn) then
+    return false
+  end
+  for _, k in ipairs(ROOM_INTRO_NAMES) do
+    if not optional(intro[k], Messages.validResourceName) then return false end
+  end
+  for _, k in ipairs(ROOM_INTRO_IDS) do
+    if not optional(intro[k], isId) then return false end
+  end
+  for _, k in ipairs(ROOM_INTRO_BOOLS) do
+    if not optional(intro[k], isBoolean) then return false end
+  end
+  return optional(intro.zoomStart, numberRange(0, 4, true))
+    and optional(intro.zoomDur, numberRange(0, 30))
+    and optional(intro.heroAngle, numberRange(-360, 720))
+    and optional(intro.dur, numberRange(0, 30))
+    and optional(intro.panDur, numberRange(0, 30))
+    and optional(intro.bossShakeDur, numberRange(0, 15))
+    and optional(intro.bossDelay, numberRange(0, 15))
+    and optional(intro.sfx, Messages.validCue)
+    and optional(intro.bossSfx, Messages.validCue)
+end
+
+-- D098: biome location / info banner payload (snap2 room.bnr or ev2 k="banner").
+local function validBannerBody(b)
+  if type(b) ~= "table" or not isId(b.id) or BANNER_KINDS[b.kind] ~= true then
+    return false
+  end
+  if b.text == nil and b.dreamText == nil and b.subtitle == nil then
+    return false
+  end
+  for _, k in ipairs(BANNER_NAMES) do
+    if not optional(b[k], Messages.validResourceName) then return false end
+  end
+  for _, k in ipairs(BANNER_BOOLS) do
+    if not optional(b[k], isBoolean) then return false end
+  end
+  for _, k in ipairs(BANNER_COLORS) do
+    if not optional(b[k], validColor) then return false end
+  end
+  for _, k in ipairs(BANNER_CUES) do
+    if not optional(b[k], Messages.validCue) then return false end
+  end
+  if b.subVal ~= nil and not (finiteNumber(b.subVal) or Messages.validResourceName(b.subVal)) then
+    return false
+  end
+  return optional(b.delay, numberRange(0, 30))
+    and optional(b.duration, numberRange(0, 30))
+    and optional(b.subDelay, numberRange(0, 30))
+    and optional(b.fontScale, numberRange(0, 10, true))
+    and optional(b.iconScale, numberRange(0, 10, true))
+    and optional(b.offsetY, numberRange(-2000, 2000))
+    and optional(b.subOffsetY, numberRange(-2000, 2000))
+    and optional(b.bgY, numberRange(-2000, 2000))
+end
+
+function Messages.validBanner(b)
+  return type(b) == "table" and onlyKeys(b, BANNER_FIELDS) and validBannerBody(b)
+end
+
 local function validRoom2(room)
   return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
     and optional(room.fb, Messages.validFlashback)
@@ -467,6 +579,8 @@ local function validRoom2(room)
     and optional(room.boss, function(v) return denseArray(v, Messages.MAX_BOSS_BARS, Messages.validBossBar) and #v >= 1 end)
     and optional(room.clear, Messages.validRunClear)
     and optional(room.cut, Messages.validCutsceneState)
+    and optional(room.intro, Messages.validRoomIntro)
+    and optional(room.bnr, Messages.validBanner)
     -- D075: the one shared dialogue (private dialogues play on their seat's guest).
     and optional(room.dlg, Messages.validDialogue)
     and isId(room.inst) and type(room.exits) == "boolean" and type(room.combat) == "boolean"
@@ -562,10 +676,6 @@ function Messages.validSnap2(msg)
     and denseArray(msg.ents, VIEW_LIMITS.ents, Messages.validViewEntity)
 end
 
-local function validColor(color)
-  return denseArray(color, 4, finiteNumber) and #color == 4
-end
-
 local FX_OPS = set("create", "stop", "alpha", "scale", "color")
 local PROJECTILE_NUMBERS = { "x", "y", "a", "spd", "rng" }
 
@@ -609,6 +719,10 @@ local EVENTS = {
   ui = { fields = set("k", "s", "kind", "op", "opts"), check = function(ev)
     return isSeat(ev.s) and ev.kind == "boon" and Messages.boonScope(ev.op) ~= nil
       and denseArray(ev.opts, VIEW_LIMITS.opts, Messages.validResourceName) and #ev.opts >= 1
+  end },
+  -- D098: biome location / info banner forwarded natively from authority.
+  banner = { fields = BANNER_EVENT_FIELDS, check = function(ev)
+    return validBannerBody(ev)
   end },
 }
 

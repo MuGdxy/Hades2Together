@@ -51,6 +51,7 @@ Hooks.PRIORITY = {
   cutscene = 35,
   reward = 40,
   hubRoom = 40,
+  roomIntro = 45,
   worldView = 50,
   authlean = 55,
   aggro = 60,

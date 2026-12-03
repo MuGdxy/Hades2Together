@@ -119,6 +119,14 @@ local function push(s, ev)
   end
 end
 
+-- Records a validated custom ev2 event from another authority module (e.g.
+-- D098 biome/info banners from hack/room_intro.lua).
+function WorldView.recordEvent(game, ev, inst)
+  local s = WorldView.state(game)
+  if not s.keys.inst and stockId(inst) then s.keys.inst = inst end
+  push(s, ev)
+end
+
 local function targets(args)
   local ids = {}
   if type(args) ~= "table" then return ids end
@@ -712,6 +720,9 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     if type(game.RunClearView) == "function" then view.clear = game:RunClearView(room.id, maxPlayers) end
     -- bossmp M4: the world time scale the seats' units run at (Chronos' time slow, sim speed).
     if type(game.SeatTimeScaleView) == "function" then view.tm = game:SeatTimeScaleView() end
+    -- D098: room entrance presentation metadata and active biome/info banner.
+    if type(game.RoomIntroView) == "function" then view.intro = game:RoomIntroView(room.id) end
+    if type(game.RoomBannerView) == "function" then view.bnr = game:RoomBannerView(room.id) end
     local seen = {}
     local function add(e, id)
       ents[#ents + 1] = e
