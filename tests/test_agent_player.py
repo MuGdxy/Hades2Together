@@ -529,18 +529,18 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
         all_docs = player_skills.load_skills()
         self.assertEqual(
             player_skills.skill_names(all_docs),
-            ["boon-economy", "combat-tempo", "duo-coop-persona", "gemini-persona", "hades2-world-lore", "player-cli-contract"],
+            ["boon-economy", "combat-tempo", "duo-coop-persona", "gemini-persona", "hades2-world-lore", "player-cli-contract", "web-wiki-guide"],
         )
         fast_docs = player_skills.load_skills(role="fast")
         self.assertEqual(player_skills.skill_names(fast_docs), ["combat-tempo", "player-cli-contract"])
         slow_docs = player_skills.load_skills(role="slow")
         self.assertEqual(
             player_skills.skill_names(slow_docs),
-            ["boon-economy", "combat-tempo", "duo-coop-persona", "gemini-persona", "hades2-world-lore", "player-cli-contract"],
+            ["boon-economy", "combat-tempo", "duo-coop-persona", "gemini-persona", "hades2-world-lore", "player-cli-contract", "web-wiki-guide"],
         )
 
         xml = player_skills.render_injected_skills(slow_docs, role="slow")
-        self.assertIn('<injected_skills role="slow" count="6">', xml)
+        self.assertIn('<injected_skills role="slow" count="7">', xml)
         self.assertIn('<skill name="duo-coop-persona"', xml)
         self.assertIn('<skill name="gemini-persona"', xml)
         self.assertIn('<skill name="hades2-world-lore"', xml)
