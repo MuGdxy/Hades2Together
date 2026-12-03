@@ -229,6 +229,31 @@ local function refreshGarden(g, oldPlots)
 end
 HubLocal.refreshGarden = refreshGarden
 
+-- Hub exit 391697 (DeathLoopData.lua:4464-4505): BlockHubExitForNarrative sets
+-- BlockedByNarrative = true on map load while a key Hecate event is queued or
+-- WorldUpgradeTimeStop is affordable and unpurchased; UnblockHubExitForNarrative
+-- clears it on the authority when that dialogue or purchase finishes. After a
+-- world reinstall on a guest's local Hub_Main, re-evaluate the exit's stock
+-- SetupEvents requirements and call UnblockHubExitForNarrative once none hold.
+local function refreshHubExit(g)
+  local obs = type(g.MapState) == "table" and type(g.MapState.ActiveObstacles) == "table" and g.MapState.ActiveObstacles[391697]
+  if type(obs) ~= "table" or not obs.BlockedByNarrative then return 0 end
+  if type(obs.SetupEvents) == "table" and type(g.IsGameStateEligible) == "function" then
+    for _, ev in ipairs(obs.SetupEvents) do
+      if type(ev) == "table" and ev.FunctionName == "BlockHubExitForNarrative" then
+        if ev.GameStateRequirements == nil or g.IsGameStateEligible(obs, ev.GameStateRequirements) then return 0 end
+      end
+    end
+  end
+  if type(g.UnblockHubExitForNarrative) == "function" then
+    pcall(g.UnblockHubExitForNarrative)
+  else
+    obs.BlockedByNarrative = false
+  end
+  return 1
+end
+HubLocal.refreshHubExit = refreshHubExit
+
 -- A reinstall commit while local: the partition the authority found
 -- different is put in memory (top-level keys assigned in place; for a split
 -- table only its entries of that partition; the local map and its objects
@@ -265,6 +290,8 @@ function HubLocal.reinstall(st, g)
   if part ~= "personal" then
     local okG, n = pcall(refreshGarden, g, oldPlots)
     if okG then st.refreshed = (st.refreshed or 0) + n end
+    local okE, ne = pcall(refreshHubExit, g)
+    if okE then st.refreshed = (st.refreshed or 0) + ne end
   end
   -- The world now is the authority's (with every seat's increments reduced):
   -- the common world for the next increments; this seat's own increments not

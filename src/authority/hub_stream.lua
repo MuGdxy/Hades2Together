@@ -553,7 +553,9 @@ end
 function Stream.line(st, seat, budget)
   local last = {}
   for i = 1, math.min(4, #(st.lastUnits or {})) do last[i] = st.lastUnits[i] end
-  return ("hubStream seat=%s v=%d sent=%d peak=%d budget=%d pending=%d chunks=%d cycles=%d encoded=%d commits=%d committed=%s lastCommitMs=%s nacks=%d lastUnits=%d:%s prioReorders=%d cacheHits=%d encodeSavedBytes=%d"):format(
+  -- sent/encoded/encodeSavedBytes are cumulative byte counters that exceed 2^31-1 on long-running servers
+  -- (Lua 5.2 MSVC %d is 32-bit signed int and throws 'not a number in proper range').
+  return ("hubStream seat=%s v=%d sent=%.0f peak=%d budget=%d pending=%d chunks=%d cycles=%d encoded=%.0f commits=%d committed=%s lastCommitMs=%s nacks=%d lastUnits=%d:%s prioReorders=%d cacheHits=%d encodeSavedBytes=%.0f"):format(
     tostring(seat), st.v, st.sent, st.peak, budget or 0, Stream.pending(st), st.chunks, st.cycles, st.encoded,
     st.commits, tostring(st.committed or "none"), tostring(st.lastCommitMs or "none"), st.nacks,
     #(st.lastUnits or {}), #last > 0 and table.concat(last, ",") or "none",

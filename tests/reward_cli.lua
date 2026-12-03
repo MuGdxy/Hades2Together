@@ -5,7 +5,7 @@
 -- AddTraitToHero -> CloseUpgradeChoiceScreen -> CheckRoomExitsReady ->
 -- UnlockRoomExits). Engine (C++) calls are doubles; every Lua function and the
 -- boon/trait data come from <scripts>.
---   texlua tests/reward_cli.lua "<Hades II>/Content/Scripts" [ApolloUpgrade|PoseidonUpgrade|MaxHealthDrop]
+--   texlua tests/reward_cli.lua "<Hades II>/Content/Scripts" [ApolloUpgrade|PoseidonUpgrade|TrialUpgrade|MaxHealthDrop]
 --     [first-run|perfect-clear|perfect-clear-all|challenge|challenge-all]  (challenge: StackUpgrade|MaxHealthDrop)
 local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
 local pool = arg[2] or "ApolloUpgrade"
@@ -159,6 +159,9 @@ for _, name in ipairs({ "LootData", "LootData_Apollo", "LootData_Poseidon", "Loo
   "LootData_Demeter", "LootData_Aphrodite", "LootData_Hestia", "LootData_Hephaestus", "LootData_Ares" }) do
   assert(loadfile(scripts .. "/" .. name .. ".lua", "t", g))()
 end
+if pool == "TrialUpgrade" then
+  assert(loadfile(scripts .. "/LootData_Chaos.lua", "t", g))()
+end
 for _, name in ipairs({ "ScreenCenterX", "ScreenCenterY", "ScreenWidth", "ScreenHeight", "ScreenCenterNativeOffsetX",
   "ScreenCenterNativeOffsetY", "ScreenScaleX", "ScreenScaleY", "ScreenWidthOverride", "ScreenHeightOverride" }) do
   g[name] = 0
@@ -170,6 +173,9 @@ for _, name in ipairs({ "WeaponSets", "TraitData", "TraitData_Apollo", "TraitDat
   "RewardData", "UpgradeChoiceData" }) do
   local ok, err = pcall(assert(loadfile(scripts .. "/" .. name .. ".lua", "t", g)))
   if not ok then print("load " .. name .. ": " .. tostring(err)) end
+end
+if pool == "TrialUpgrade" then
+  assert(loadfile(scripts .. "/TraitData_Chaos.lua", "t", g))()
 end
 -- RunData's ProcessDataStore(ScreenData) names each screen after its key.
 assert(rawget(g.ScreenData, "UpgradeChoice"), "UpgradeChoiceData.lua did not define ScreenData.UpgradeChoice")
@@ -191,7 +197,12 @@ g.FieldLootData = {}
 local lootData = g.LootData[pool] or g.ConsumableData[pool]
 assert(lootData, "unknown reward " .. pool)
 local isBoon = lootData.GodLoot == true
+local isTransforming = lootData.TransformingTraits == true
+local isShareLoot = isBoon or isTransforming
 if isBoon then assert(lootData.OnUsedFunctionName == "UseLoot" and #lootData.PriorityUpgrades > 0) end
+if isTransforming then
+  assert(lootData.OnUsedFunctionName == "UseLoot" and #lootData.PermanentTraits > 0 and #lootData.TemporaryTraits > 0)
+end
 
 -- ---- run, room and the mod -------------------------------------------------
 local function newHero()
@@ -205,7 +216,7 @@ local door = { ObjectId = spawn("ErebusExitDoor"), Name = "ErebusExitDoor", Room
   OnUseEvents = { { FunctionName = "AttemptUseDoor" } } }
 local encounter = { Name = "GeneratedF", Completed = false }
 local room = { Name = "F_Combat01", Encounter = encounter, ChosenRewardType = isBoon and "Boon" or pool,
-  ForceLootName = isBoon and pool or nil, SpawnPoints = {}, UseRecord = {}, ActiveEncounters = {} }
+  ForceLootName = isShareLoot and pool or nil, SpawnPoints = {}, UseRecord = {}, ActiveEncounters = {} }
 local firstRunTable = { "ApolloWeaponBoon", "ApolloSprintBoon", "ApolloManaBoon" }
 if firstRun then room.ForceLootTableFirstRun, room.ForceCommonLootFirstRun = firstRunTable, true end
 local spawnPoint = spawn("SpawnPoint")
@@ -560,13 +571,23 @@ encounter.Completed = true
 -- ---- list / take / choose for the primary seat --------------------------------
 local reward = onlyRequiredObject()
 assert(reward and reward.Name == pool, "stock SpawnRoomReward did not place " .. pool)
+local mainlinePlays = {}
+if isTransforming then
+  reward.ManualRecordUse = true
+  reward.NextInteractLines = { Name = "ChaosAboutChronosNightmare01_B" }
+  g.PlayTextLines = function(source, textLines)
+    assert(not g.CurrentRun.UseRecord[source.Name], "RecordUse must not run before PlayTextLines (PathFalse UseRecord.TrialUpgrade)")
+    mainlinePlays[#mainlinePlays + 1] = { source = source, name = textLines and textLines.Name, hero = g.CurrentRun.Hero }
+  end
+end
 local listed = cli("reward list 1")
-assert(listed:find("reward id=" .. reward.ObjectId .. " type=" .. (isBoon and "boon" or "consumable") .. " name=" .. pool, 1, true))
+local rewardType = isBoon and "boon" or isTransforming and "loot" or "consumable"
+assert(listed:find("reward id=" .. reward.ObjectId .. " type=" .. rewardType .. " name=" .. pool, 1, true))
 assert(g.CheckRoomExitsReady(room) == false, "exits are ready before the reward is taken")
 print("exits ready before take: false")
 assert(cli("reward take 1 " .. reward.ObjectId):match("^OK reward take"))
 advance(3)
-if not isBoon then
+if not isShareLoot then
   -- Room consumable, one per seat (D062): the retail UseConsumableItem runs in
   -- the taking seat's context; the first take releases the room's requirement
   -- (retail's own CheckRoomExitsReady unlocks the exits) while the object
@@ -601,6 +622,10 @@ if not isBoon then
 end
 -- Every seat the same (P3, D049): seat 1 opened its own share; no retail
 -- choice menu opens on the authority.
+if isTransforming then
+  assert(#mainlinePlays == 1 and mainlinePlays[1].name == "ChaosAboutChronosNightmare01_B"
+    and mainlinePlays[1].hero == host, "mainline Chaos pickup dialogue did not play once in seat 1's context")
+end
 listed = cli("reward list 1")
 assert(not g.ScreenAnchors.ChoiceScreen, "a retail choice menu opened on the authority")
 assert(listed:find("share=seat1 round=1 state=open", 1, true), listed)
@@ -613,11 +638,27 @@ end
 assert(option and rarity ~= "nil", "seat 1 roll has no option")
 assert(g.IsUseable({ Id = reward.ObjectId }), "the world object stays useable while shares are open")
 
+local function heldTrait(unit, optName)
+  if not isTransforming then
+    return unit.TraitDictionary and unit.TraitDictionary[optName] and unit.TraitDictionary[optName][1]
+  end
+  for _, trait in ipairs(unit.Traits or {}) do
+    if type(trait.OnExpire) == "table" and type(trait.OnExpire.TraitData) == "table"
+      and trait.OnExpire.TraitData.Name == optName then
+      return trait
+    end
+  end
+end
+
 -- Seat 2 takes its own share.
 local guestList = cli("reward list 2")
-assert(guestList:find("type=boon name=" .. pool .. " share=seat2 round=1 state=available", 1, true), "no seat 2 share")
+assert(guestList:find("type=" .. rewardType .. " name=" .. pool .. " share=seat2 round=1 state=available", 1, true), "no seat 2 share")
 assert(cli("reward choose 2 " .. option):match("^ERR .*take the reward first"))
 local opened = cli("reward take 2 " .. reward.ObjectId)
+advance(3)
+if isTransforming then
+  assert(#mainlinePlays == 1, "mainline Chaos pickup dialogue replayed on seat 2 take")
+end
 local guestOptions = assert(opened:match("^OK reward take seat=2 id=%d+ opened name=" .. pool .. " options=([%w_,]+)"), opened)
 guestList = cli("reward list 2")
 local guestOption, guestRarity
@@ -628,13 +669,21 @@ end
 assert(guestOption and guestRarity ~= "nil", "seat 2 roll has no rarity")
 assert(cli("reward choose 2 NotAnOption"):match("^ERR "))
 
+local function heldRarity(trait)
+  if isTransforming then
+    return trait and type(trait.OnExpire) == "table" and type(trait.OnExpire.TraitData) == "table"
+      and trait.OnExpire.TraitData.Rarity or nil
+  end
+  return trait and trait.Rarity or nil
+end
+
 -- Seat 1 chooses first: retail grant in its context, then the world part of
 -- the first claim (required object cleared, exits unlocked) at once.
 local beforeHost = #host.Traits
 local chose = cli("reward choose 1 " .. option)
 assert(chose:match("^OK reward choose seat=1 option=" .. option .. " state=granted instance="), chose)
-local held = host.TraitDictionary[option] and host.TraitDictionary[option][1]
-assert(held and held.Name == option and held.Rarity == rarity, "seat 1 does not hold " .. option)
+local held = heldTrait(host, option)
+assert(held and (isTransforming or held.Name == option) and heldRarity(held) == rarity, "seat 1 does not hold " .. option)
 assert(#host.Traits == beforeHost + 1)
 assert(g.MapState.RoomRequiredObjects[reward.ObjectId] == nil, "reward still required after the first claim")
 assert(g.CheckRoomExitsReady(room) == true, "exits not ready after the first claim")
@@ -643,9 +692,13 @@ assert(unlocked == 1 and door.ReadyToUse == true, "stock UnlockRoomExits did not
 assert(g.IdExists({ Id = reward.ObjectId }) and g.IsUseable({ Id = reward.ObjectId }),
   "the object left before seat 2 claimed")
 print(("seat 1 holds %s/%s; first claim: RoomRequiredObjects cleared, CheckRoomExitsReady=true, door.ReadyToUse=%s")
-  :format(held.Name, held.Rarity, tostring(door.ReadyToUse)))
+  :format(held.Name, tostring(heldRarity(held)), tostring(door.ReadyToUse)))
 listed = cli("reward list 1")
-assert(listed:find("held name=" .. option .. " rarity=" .. rarity .. " stacks=1", 1, true))
+if isBoon then
+  assert(listed:find("held name=" .. held.Name .. " rarity=" .. rarity .. " stacks=1", 1, true))
+else
+  assert(listed:find("state=consumed choice=" .. option, 1, true))
+end
 assert(cli("reward choose 1 " .. option):match("^ERR .*already%-taken choice=" .. option), "repeat seat 1 choose accepted")
 assert(cli("reward take 1 " .. reward.ObjectId):match("^ERR .*already%-taken"), "seat 1 took its share twice")
 
@@ -668,7 +721,7 @@ shareReward.seats[1].instanceId, shareReward.seats[1].realId = expectedId, share
 local guestTraitsBefore = #guest.Traits
 local refused = cli("reward choose 2 " .. guestOption)
 assert(refused:match("^ERR .*grant not confirmed"), refused)
-assert(#guest.Traits == guestTraitsBefore and not guest.TraitDictionary[guestOption], "refused grant left a trait")
+assert(#guest.Traits == guestTraitsBefore and not heldTrait(guest, guestOption), "refused grant left a trait")
 shareReward.seats[1].instanceId, shareReward.seats[1].realId = shareReward.seats[1].realId, nil
 
 -- Seat 2's share is unaffected by seat 1's grant and is granted once; the
@@ -680,16 +733,18 @@ assert(granted:find("instance=" .. expectedId, 1, true), "receipt id " .. grante
 -- Retail AddTraitToHero ran with CurrentRun.Hero = seat 2 (hack/guest_boon.lua):
 -- its dictionary and caches were rebuilt for it, seat 1's are untouched.
 assert(g.CurrentRun.Hero == host and host.HeroTraitValuesCache == hostCache, "seat 1 caches replaced")
-assert(guest.SlottedTraits and guest.TraitDictionary[guestOption], "seat 2 dictionary not rebuilt")
+local guestHeld = heldTrait(guest, guestOption)
+assert(guest.SlottedTraits and guestHeld, "seat 2 dictionary not rebuilt")
 assert(granted:match("^OK reward choose seat=2 option=" .. guestOption .. " state=granted instance="), granted)
-local guestHeld = guest.TraitDictionary[guestOption] and guest.TraitDictionary[guestOption][1]
-assert(guestHeld and guestHeld.Rarity == guestRarity and #host.Traits == hostTraits)
-assert(not host.TraitDictionary[guestOption] or host.TraitDictionary[guestOption][1] ~= guestHeld)
-assert(not guest.TraitDictionary[option] or option == guestOption, "seat 1 grant leaked to seat 2")
+assert(guestHeld and heldRarity(guestHeld) == guestRarity and #host.Traits == hostTraits)
+assert(heldTrait(host, guestOption) ~= guestHeld)
+assert(not heldTrait(guest, option) or option == guestOption, "seat 1 grant leaked to seat 2")
 assert(cli("reward choose 2 " .. guestOption):match("^ERR .*already%-taken"), "repeat seat 2 choose accepted")
 guestList = cli("reward list 2")
-assert(guestList:find("state=consumed choice=" .. guestOption, 1, true)
-  and guestList:find("held name=" .. guestOption .. " rarity=" .. guestRarity, 1, true))
+assert(guestList:find("state=consumed choice=" .. guestOption, 1, true))
+if isBoon then
+  assert(guestList:find("held name=" .. guestHeld.Name .. " rarity=" .. guestRarity, 1, true))
+end
 assert(not g.IdExists({ Id = reward.ObjectId }), "every online seat claimed: the object is gone")
 assert(unlocked == 1, "exits unlocked once")
 if firstRun then

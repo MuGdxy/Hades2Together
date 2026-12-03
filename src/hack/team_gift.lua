@@ -30,8 +30,12 @@ if not okMainline or type(Mainline) ~= "table" then Mainline = { gifts = {} } en
 local Part = { methods = {} }
 local Game = Part.methods
 
--- Every main story gift tier: the gate tiers and the tiers before them.
+-- Every main story gift tier: the gate tiers, the tiers before them, and any
+-- mainline dialogue triggered through GiveGift (e.g. MorosTaverna02, HecateFishing02).
 local mainlineGift = {}
+for name, flag in pairs(Mainline.dialogues or {}) do
+  if flag == true then mainlineGift[name] = true end
+end
 for tier, before in pairs(Mainline.gifts or {}) do
   mainlineGift[tier] = true
   for _, earlier in ipairs(before) do mainlineGift[earlier] = true end

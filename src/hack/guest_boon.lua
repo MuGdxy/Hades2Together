@@ -80,6 +80,26 @@ end
 -- CreateUpgradeChoiceButton's trait data for one row, CurrentRun.Hero = the seat.
 local function buttonData(g, loot, item)
   local hero = SeatContext.taskHero(g)
+  if item.Type == "TransformingTrait" and type(item.SecondaryItemName) == "string" then
+    -- Retail UpgradeChoiceLogic.lua:350-380: curse carries blessing in OnExpire.TraitData.
+    local blessing = g.GetProcessedTraitData({ Unit = hero, TraitName = item.ItemName, Rarity = item.Rarity })
+    local curse = g.GetProcessedTraitData({ Unit = hero, TraitName = item.SecondaryItemName, Rarity = item.Rarity })
+    curse.OnExpire = curse.OnExpire or {}
+    curse.OnExpire.TraitData = blessing
+    curse.TraitTitle = "ChaosCombo_" .. tostring(curse.Name) .. "_" .. tostring(blessing.Name)
+    if type(g.SetTraitTextData) == "function" then
+      pcall(g.SetTraitTextData, blessing)
+      pcall(g.SetTraitTextData, curse)
+    end
+    local data = type(g.DeepCopyTable) == "function" and g.DeepCopyTable(curse) or curse
+    if type(g.GetExtractData) == "function" then
+      data.ExtractData = data.ExtractData or {}
+      for _, value in pairs(g.GetExtractData(blessing) or {}) do
+        if value.ExtractAs then data.ExtractData[value.ExtractAs] = blessing[value.ExtractAs] end
+      end
+    end
+    return data
+  end
   local data = g.GetProcessedTraitData({ Unit = hero, TraitName = item.ItemName, Rarity = item.Rarity })
   local stackNum = 0
   if not data.BlockStacking and g.IsGodTrait(item.ItemName) and not loot.IgnoreStackBoost then
@@ -130,7 +150,7 @@ local function draw(g, source, previous)
   for _, index in pairs(blocked) do isBlocked[index] = true end
   local roll = { options = {}, all = {}, rarities = {}, data = {}, chances = loot.RarityChances, loot = loot }
   for index, item in ipairs(items) do
-    if item.Type == "Trait" and type(item.ItemName) == "string" then
+    if (item.Type == "Trait" or item.Type == "TransformingTrait") and type(item.ItemName) == "string" then
       roll.all[#roll.all + 1] = item.ItemName
       if not isBlocked[index] then
         roll.options[#roll.options + 1] = item.ItemName
@@ -188,7 +208,8 @@ function Guest.grant(game, g, run, unit, roll, name, quiet, id)
   local s = game:SeatContext()
   local ok, trait = pcall(SeatContext.scoped, s, run, unit, grant, g, data, roll.loot, quiet)
   if not ok then return nil, tostring(trait):gsub("%s+", " "):sub(1, 160) end
-  if type(trait) ~= "table" or trait.Name ~= name then return nil, "retail grant returned no trait" end
+  local expected = data.Name or name
+  if type(trait) ~= "table" or trait.Name ~= expected then return nil, "retail grant returned no trait" end
   return trait
 end
 
