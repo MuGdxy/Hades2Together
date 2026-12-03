@@ -1,5 +1,5 @@
 {
-  "version": "m0-visual-2",
+  "version": "m0-visual-3",
   "scanStats": {
     "scripts": 479,
     "luaFunctions": 4275,
@@ -10,13 +10,13 @@
   "statuses": [
     {
       "id": "shipped",
-      "zh-CN": "已合入主干 / 已覆盖",
-      "en": "Merged / Covered"
+      "zh-CN": "已合入主干",
+      "en": "Merged to main"
     },
     {
       "id": "in_progress",
-      "zh-CN": "推进中（D099 转发层）",
-      "en": "In Progress (D099)"
+      "zh-CN": "开发中",
+      "en": "In Progress"
     },
     {
       "id": "planned",
@@ -32,12 +32,12 @@
       "zh-CN": {
         "name": "实体基础外观",
         "shortName": "1. 实体外观",
-        "summary": "木偶与世界实体最基础的动画、透明度、缩放、染色与特效汇节点；主体已覆盖，D097 补齐世界坐标与完整参数后已合入主干。"
+        "summary": "木偶与世界实体最基础的动画、透明度、缩放、染色与特效汇节点；D041/D097/D099 全部合入主干，覆盖世界坐标与全部原版参数。"
       },
       "en": {
         "name": "Entity Base Look",
         "shortName": "1. Entity Look",
-        "summary": "Core animation, alpha, scale, tint, and VFX sink nodes on entities and puppets; fully covered and merged to main after D097 completed world-space coordinates and parameters."
+        "summary": "Core animation, alpha, scale, tint, and VFX sink nodes on entities and puppets; fully merged to main across D041, D097, and D099 with world-space coordinates and full stock parameters."
       }
     },
     {
@@ -47,12 +47,12 @@
       "zh-CN": {
         "name": "实体进阶视觉",
         "shortName": "2. 进阶视觉",
-        "summary": "蓄力闪光、Boss 飞天 Z 轴高度、单位抖动、非等比缩放、HSV/RGB 染色、动画热替换、描边与水平翻转，正在 D099 统一转发层推进中。"
+        "summary": "蓄力闪光、Boss 飞天 Z 轴高度、单位抖动、非等比缩放、HSV/RGB 染色、动画热替换、描边与水平翻转，已随 D099 presmirror（三窗实机 18/18、主干联合回归 14/14，04e1b77）合入主干。"
       },
       "en": {
         "name": "Entity Advanced FX",
         "shortName": "2. Advanced FX",
-        "summary": "Charge flashes, Boss airborne Z-height, unit shake, non-uniform scale, HSV/RGB tinting, animation swaps, outlines, and horizontal flips—in progress under the D099 forwarder."
+        "summary": "Charge flashes, Boss airborne Z-height, unit shake, non-uniform scale, HSV/RGB tinting, animation swaps, outlines, and horizontal flips—all merged to main via D099 presmirror (18/18 live pass, 14/14 joint regression, 04e1b77)."
       }
     },
     {
@@ -77,12 +77,12 @@
       "zh-CN": {
         "name": "头顶飘字、气泡与提示横幅",
         "shortName": "4. 飘字与横幅",
-        "summary": "大区横幅与仪式横幅已随 D098（三窗实机 24/24）合入主干；战斗飘字、拾取弹字、NPC 情绪气泡与侧边 Toast 正在 D099 推进中。"
+        "summary": "大区横幅与仪式横幅已随 D098（三窗实机 24/24）合入主干；战斗飘字、拾取弹字、NPC 情绪气泡与侧边 Toast 已随 D099 presmirror（18/18 实机，04e1b77）全部合入主干。"
       },
       "en": {
         "name": "Overhead Text, Bubbles & Banners",
         "shortName": "4. Text & Banners",
-        "summary": "Biome and ceremonial info banners merged via D098 (24/24 3-window live pass); combat floating text, pickup popups, NPC emotes, and side toasts are in progress under D099."
+        "summary": "Biome and ceremonial info banners merged via D098 (24/24 3-window live pass), and combat floating text, pickup popups, NPC emotes, and side toasts are now merged via D099 presmirror (18/18 live pass, 04e1b77)."
       }
     },
     {
@@ -92,12 +92,12 @@
       "zh-CN": {
         "name": "全屏后处理与镜头震动",
         "shortName": "5. 后处理与震屏",
-        "summary": "Boss 砸地与重击震屏、手柄震动、转阶段/时停全屏调色滤镜与泛光、径向模糊与淡入淡出，正在 D099 推进统一转发。"
+        "summary": "Boss 砸地与重击震屏、手柄震动、转阶段/时停全屏调色滤镜与泛光、径向模糊与淡入淡出，已随 D099 presmirror（18/18 三窗实机，04e1b77）全部合入主干。"
       },
       "en": {
         "name": "Screen Post-FX & Camera Juice",
         "shortName": "5. Post-FX & Shake",
-        "summary": "Boss slam screen shakes, gamepad rumble, phase-shift/time-stop color grading and fullscreen bloom, radial blur, and fades—in progress under D099."
+        "summary": "Boss slam screen shakes, gamepad rumble, phase-shift/time-stop color grading and fullscreen bloom, radial blur, and fades—all merged to main via D099 presmirror (18/18 live pass, 04e1b77)."
       }
     },
     {
@@ -107,12 +107,12 @@
       "zh-CN": {
         "name": "音频、动态 BGM 与语音",
         "shortName": "6. 音频与语音",
-        "summary": "非锁操作战斗语音与字幕已由 D093 speechSync 经 ev2 合入主干；全局音效、动态混音与 Boss 阶段 BGM 切换正在 D099 推进中。"
+        "summary": "非锁操作战斗语音与字幕已由 D093 speechSync 合入主干；全局音效、动态混音与 Boss 阶段 BGM 切换已随 D099 presmirror（18/18 实机，04e1b77）全部合入主干。"
       },
       "en": {
         "name": "Audio, Music & Voice",
         "shortName": "6. Audio & Voice",
-        "summary": "Non-locking combat speech and subtitles are merged via D093 speechSync over ev2; global SFX, cue modulation, and dynamic Boss BGM sections are in progress under D099."
+        "summary": "Non-locking combat speech and subtitles merged via D093 speechSync, and global SFX, cue modulation, and dynamic Boss BGM sections are now merged via D099 presmirror (18/18 live pass, 04e1b77)."
       }
     },
     {
@@ -122,12 +122,12 @@
       "zh-CN": {
         "name": "状态驱动 HUD 与大型仪式",
         "shortName": "7. HUD 与仪式",
-        "summary": "状态驱动全量原版 HUD（D096）、7 类大型全屏过场（D095）与 StartRoomPresentation 房间入场仪式（D098，三窗 24/24）均已合入主干；侧边栏祝福脉冲闪烁正在 D099 推进。"
+        "summary": "状态驱动全量原版 HUD（D096）、7 类大型全屏过场（D095）、StartRoomPresentation 房间入场仪式（D098，三窗 24/24）与侧边栏祝福脉冲闪烁（D099 presmirror，04e1b77）已全部合入主干。"
       },
       "en": {
         "name": "State HUD & Major Ceremonies",
         "shortName": "7. HUD & Rituals",
-        "summary": "Stock state-driven HUD (D096), 7 major cutscenes (D095), and StartRoomPresentation room entry ceremonies (D098, 24/24 live pass) are merged to main; Boon sidebar pulses are in progress in D099."
+        "summary": "Stock state-driven HUD (D096), 7 major cutscenes (D095), StartRoomPresentation room entry ceremonies (D098, 24/24 live pass), and Boon sidebar pulses (D099 presmirror, 04e1b77) are all merged to main."
       }
     }
   ],
@@ -146,7 +146,7 @@
       },
       "en": {
         "role": "Switches the primary animation sequence on units and puppets",
-        "statusNote": "Merged (state-derived + snapshot animation sync)",
+        "statusNote": "Merged to main (state-derived + snapshot animation sync)",
         "strategy": "Minimal cut carries only state/action semantics; guests call native SetAnimation on puppet sinks with zero outgoing writes to shared state."
       }
     },
@@ -164,7 +164,7 @@
       },
       "en": {
         "role": "Stops a looping or overlay animation on a target entity",
-        "statusNote": "Merged (including D097 attached VFX cleanup)",
+        "statusNote": "Merged to main (including D097 attached VFX cleanup)",
         "strategy": "Maps authority entity IDs to guest puppets and invokes stock StopAnimation on state exit or expiration to prevent lingering ghost VFX."
       }
     },
@@ -182,7 +182,7 @@
       },
       "en": {
         "role": "Fades entities, UI elements, and cutscene layers in or out",
-        "statusNote": "Merged (including Flashback hiding and cutscene fades)",
+        "statusNote": "Merged to main (including Flashback hiding and cutscene fades)",
         "strategy": "Visibility-only sink driving stealth, Boss vanishes, hidden Flashback spectators, and native UI transitions locally on each guest."
       }
     },
@@ -200,7 +200,7 @@
       },
       "en": {
         "role": "Uniformly scales entities and visual effects",
-        "statusNote": "Merged (including 1.3x Chronos form and D097 projectile scales)",
+        "statusNote": "Merged to main (including 1.3x Chronos form and D097 projectile scales)",
         "strategy": "Snapshots carry entity/form scales, and projectile/VFX scales are restored natively in merged D097."
       }
     },
@@ -213,13 +213,13 @@
       "decision": "D041 / D099",
       "zh-CN": {
         "role": "修改实体与材质的主色调染色",
-        "statusNote": "主体已覆盖；高频瞬时战斗变色在 D099 进一步补全",
-        "strategy": "常规实体染色与状态指示随木偶呈现更新，高频瞬时变色由 D099 汇节点触发边补全。"
+        "statusNote": "已合入主干（基础染色 + D099 presmirror 瞬时变色补全，04e1b77）",
+        "strategy": "常规实体染色与状态指示随木偶呈现更新，高频瞬时变色经 D099 presmirror 汇节点触发边直达客机。"
       },
       "en": {
         "role": "Tints entities and VFX surfaces to a target color",
-        "statusNote": "Core covered; transient combat tints expanded in D099",
-        "strategy": "Base tints update via puppet sync while high-frequency transient combat tints route through D099 trigger edges."
+        "statusNote": "Merged to main (base tinting + D099 presmirror transient tints, 04e1b77)",
+        "strategy": "Base tints update via puppet sync while high-frequency transient combat tints route through D099 presmirror trigger edges."
       }
     },
     {
@@ -236,7 +236,7 @@
       },
       "en": {
         "role": "Spawns one-shot or persistent VFX animations on an entity or world point",
-        "statusNote": "Merged (D097 completed ScaleRadius, OffsetX/Y, Angle, Group & world-space FX)",
+        "statusNote": "Merged to main (D097 completed ScaleRadius, OffsetX/Y, Angle, Group & world-space FX)",
         "strategy": "Forwards the complete stock scalar parameter bag across the minimal cut so ground decals, cast radii, angles, and draw groups match 1:1 on guests."
       }
     },
@@ -245,16 +245,16 @@
       "category": "entity-fx",
       "symbols": "Flash / StopFlashing",
       "calls": "131",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "受击白闪、Boss 蓄力预警闪光与无敌闪烁",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "在计算图切面捕获非阻塞 Flash/StopFlashing 触发边并经 ev2 pres 转发，客机在对应木偶直接调用原版闪光汇节点。"
       },
       "en": {
         "role": "Hit flashes, Boss charge telegraphs, and invulnerability pulses",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Captures non-blocking Flash/StopFlashing trigger edges on the minimal cut and forwards them over ev2 pres for native guest execution."
       }
     },
@@ -263,16 +263,16 @@
       "category": "entity-fx",
       "symbols": "SetAnimationFrameTarget",
       "calls": "84",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "精确控制门扉、机关与阶段动画的进度帧目标",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "转发目标帧号与持续时间到客机，精准同步祭坛充能、机关开合与 Boss 部位动画定格。"
       },
       "en": {
         "role": "Drives precise frame targets on doors, shrines, and phased animations",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Forwards target frame and duration so altar charges, gate transitions, and Boss part poses stay aligned."
       }
     },
@@ -281,16 +281,16 @@
       "category": "entity-fx",
       "symbols": "AdjustZLocation",
       "calls": "75",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "Boss 飞天跃起、浮空下落与抛物线 Z 轴高度演出",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "转发高度增量与插值时长，彻底解决飞天 Boss 或击飞单位在客机端贴地滑行的可见性缺失。"
       },
       "en": {
         "role": "Controls airborne leaps, floating Boss phases, and Z-axis vertical arcs",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Forwards Z delta and duration so leaping Bosses and airborne enemies never appear glued to the ground on guests."
       }
     },
@@ -299,16 +299,16 @@
       "category": "entity-fx",
       "symbols": "Shake",
       "calls": "74",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "单体受击硬直、破甲震颤与蓄力爆发前摇抖动",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "将目标 ID、振幅与时长经 ev2 pres 送达客机，直接驱动原版实体抖动汇节点。"
       },
       "en": {
         "role": "Per-unit hit stagger, armor-break tremor, and charge-up vibration",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Sends target ID, amplitude, and duration over ev2 pres to invoke stock unit shake directly on guests."
       }
     },
@@ -317,16 +317,16 @@
       "category": "entity-fx",
       "symbols": "SetScaleX / SetScaleY",
       "calls": "45",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "拉伸挤压变形与光束宽度动态调节",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "独立转发 X/Y 轴缩放参数，保留原版打击挤压感与条形特效伸缩。"
       },
       "en": {
         "role": "Squash-and-stretch deformation and directional beam width scaling",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Forwards independent X/Y scale factors to preserve stock impact squash and beam expansion."
       }
     },
@@ -335,16 +335,16 @@
       "category": "entity-fx",
       "symbols": "SetHSV / SetRGB",
       "calls": "43",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "元素异常、精英变体与阶段色相偏移染色",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "透传 HSV/RGB 通道参数到客机木偶汇节点，完整呈现冰冻/灼烧/精英色相变化。"
       },
       "en": {
         "role": "Status-ailment, elite variant, and Boss phase HSV/RGB shader tinting",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Relays HSV/RGB channel parameters to guest puppet sinks so Freeze, Burn, and elite color shifts render identically."
       }
     },
@@ -353,16 +353,16 @@
       "category": "entity-fx",
       "symbols": "SwapAnimation",
       "calls": "24",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "原地替换外观资源名（变身、换装与武器视觉切换）",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "转发原名→目标动画名映射，无需销毁重建木偶即可无缝切换外观资源。"
       },
       "en": {
         "role": "Hot-swaps animation asset names in place for transformations and form changes",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Forwards source→destination animation name swaps without tearing down or respawning guest puppets."
       }
     },
@@ -371,16 +371,16 @@
       "category": "entity-fx",
       "symbols": "AddOutline / RemoveOutline",
       "calls": "19",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "护甲、精英强化与可交互高亮外轮廓描边",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "同步描边开关与颜色参数，让队友清晰辨识精英词条与重点目标。"
       },
       "en": {
         "role": "Armor, elite perk, and interactive highlight outlines around units",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Syncs outline toggle and color parameters so all players clearly read armored and elite targets."
       }
     },
@@ -389,16 +389,16 @@
       "category": "entity-fx",
       "symbols": "FlipHorizontal",
       "calls": "18",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "左右镜像翻转实体朝向与立绘方向",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "同步镜像翻转标记，避免左右不对称单位或特效在客机端反向。"
       },
       "en": {
         "role": "Horizontally mirrors entity facing and asymmetric VFX sprites",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Relays flip flags so asymmetric enemies and attacks never render mirrored backwards on guests."
       }
     },
@@ -497,16 +497,16 @@
       "category": "overhead",
       "symbols": "InCombatTextArgs / InCombatText / InCombatTextEvent",
       "calls": "369",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "战斗状态飘字（闪避、暴击、诅咒触发、无敌、破甲等）",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "经最小切面转发文本键、本地化参数与颜色样式，客机按各自窗口语言调用原版 InCombatTextArgs 弹出原生字体飘字。"
       },
       "en": {
         "role": "Floating combat status callouts (Dodge, Crit, Curse proc, Impervious, Armor Break)",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Forwards localization text keys, args, and styling across the minimal cut so each guest renders native floating text in its own language."
       }
     },
@@ -515,16 +515,16 @@
       "category": "overhead",
       "symbols": "PlayEmote / PlayEmoteAnimFromSource / PlayEmoteSimple",
       "calls": "241+",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "NPC 与英雄头顶情绪图标、感叹号与对话小气泡",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "经 ev2 pres 转发宿主与情绪动画键，客机调用原版 PlayEmote 系列汇节点展示头顶气泡。"
       },
       "en": {
         "role": "NPC and hero overhead emotion icons, alerts, and small speech bubbles",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Relays host entity and emote keys over ev2 pres to invoke stock overhead bubble sinks natively on guests."
       }
     },
@@ -533,17 +533,17 @@
       "category": "overhead",
       "symbols": "PopOverheadText",
       "calls": "Unified",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "拾取金币/资源、回血与道具获取的统一头顶弹字入口",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
-        "strategy": "补齐该汇节点的上游事件触发边，按席位定向或全员转发资源增量与文本键，解决客机拾取与回血缺少弹字反馈的问题。"
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
+        "strategy": "补齐该汇节点的上游事件触发边，按席位定向或全员转发资源增量与文本键，彻底解决客机拾取与回血缺少弹字反馈的问题。"
       },
       "en": {
         "role": "Unified overhead popup entry for gold/resource pickups and healing numbers",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
-        "strategy": "Supplies the missing upstream trigger edge to this sink, routing per-seat or party-wide resource/heal popup keys to guests."
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
+        "strategy": "Supplies the upstream trigger edge to this sink, routing per-seat or party-wide resource/heal popup keys to guests."
       }
     },
     {
@@ -551,16 +551,16 @@
       "category": "overhead",
       "symbols": "DisplayInfoToast",
       "calls": "37",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "侧边弹出通知（命运预言推进、好感升级、信物升星、配方解锁）",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "转发原版 Toast 数据键与图标路径，在各客机按本机语言弹出原版右侧 Toast 通知。"
       },
       "en": {
         "role": "Slide-in side notifications (Fated List progress, affinity rank-ups, keepsake upgrades)",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Forwards stock toast text keys and icon paths so each guest displays native localized toast cards."
       }
     },
@@ -605,16 +605,16 @@
       "category": "postfx",
       "symbols": "AdjustColorGrading",
       "calls": "191",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "Boss 转阶段、克洛诺斯时停与特殊遭遇的全屏调色 LUT 滤镜",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "转发 LUT 名称与过渡时长，客机本地驱动原版全屏调色汇节点，无写回共享状态出边。"
       },
       "en": {
         "role": "Fullscreen color-grading LUTs for Boss phase shifts, Chronos time-stop, and special rooms",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Forwards LUT name and transition duration to drive the stock fullscreen grading sink locally with zero state writes."
       }
     },
@@ -623,16 +623,16 @@
       "category": "postfx",
       "symbols": "AdjustFullscreenBloom",
       "calls": "163",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "神力爆发、终结技与阶段转场时的全屏泛光辉光",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "经 ev2 pres 同步泛光配置名与时长，在客机屏幕本地渲染原版光晕氛围。"
       },
       "en": {
         "role": "Fullscreen bloom bursts during god calls, phase transitions, and finishers",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Syncs bloom preset name and duration over ev2 pres to reproduce stock atmospheric glow locally."
       }
     },
@@ -641,16 +641,16 @@
       "category": "postfx",
       "symbols": "ShakeScreen",
       "calls": "138",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "Boss 砸地、重击处决与环境崩塌时的全局镜头震屏",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "区分全局事件（全员震屏）与个人打击（按席触发），直调原版 ShakeScreen 还原镜头冲击力。"
       },
       "en": {
         "role": "Camera screen-shake for Boss slams, heavy finishers, and environmental impacts",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Distinguishes room-wide slams from per-seat hits and invokes native ShakeScreen for authentic impact feel."
       }
     },
@@ -659,16 +659,16 @@
       "category": "postfx",
       "symbols": "Rumble / DoRumble",
       "calls": "175",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "手柄马达高低频震动反馈（受击、出招与 Boss 咆哮）",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "按触发席或全员范围把震动曲线转发给客机本地原生手柄接口，避免房主代震或客机无震动。"
       },
       "en": {
         "role": "Gamepad haptic rumble curves for hits, weapon impacts, and Boss roars",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Routes rumble envelopes to the relevant seat(s) so each player's own controller vibrates accurately."
       }
     },
@@ -677,16 +677,16 @@
       "category": "postfx",
       "symbols": "AdjustRadialBlurStrength / AdjustRadialBlurDistance",
       "calls": "182",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "蓄力冲刺、决胜慢动作与时空扭曲时的径向动态模糊",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "转发强度、距离与淡出时长，在客机本地呈现原版动态速度感与戏剧张力。"
       },
       "en": {
         "role": "Radial motion blur for charge bursts, kill slow-mo, and time distortions",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Forwards strength, distance, and duration for stock cinematic speed blur on each guest viewport."
       }
     },
@@ -695,16 +695,16 @@
       "category": "postfx",
       "symbols": "FadeIn / FadeOut",
       "calls": "94",
-      "status": "in_progress",
-      "decision": "D099 / D098",
+      "status": "shipped",
+      "decision": "D098 / D099",
       "zh-CN": {
         "role": "切房、倒地回营与剧情转场的黑屏/彩屏淡入淡出",
-        "statusNote": "房间入场基础淡入已随 D098 合入；细粒度演出淡入淡出正在 D099 统一收口",
+        "statusNote": "已合入主干（D098 换房入场 + D099 presmirror 演出淡入淡出全覆盖，04e1b77）",
         "strategy": "由同步屏障与最小切面事件触发边协同驱动，保证所有客机同步平滑淡出/淡入而不闪黑帧。"
       },
       "en": {
         "role": "Screen fades to/from black or color across room transitions and story beats",
-        "statusNote": "Room-entry fades merged in D098; fine-grained presentation fades unified in D099",
+        "statusNote": "Merged to main (D098 room transitions + D099 presmirror presentation fades, 04e1b77)",
         "strategy": "Coordinated with sync barriers and ev2 pres trigger edges so guests transition smoothly without abrupt black flashes."
       }
     },
@@ -722,7 +722,7 @@
       },
       "en": {
         "role": "Non-locking combat voice playback and native localized subtitle rendering",
-        "statusNote": "Merged & live-verified via D093 speechSync",
+        "statusNote": "Merged to main & live-verified via D093 speechSync",
         "strategy": "Authority disables local subtitles under authorityPresentation=false and broadcasts voice cues over ev2 speech; guests call the stock PlaySpeech sink in their own language."
       }
     },
@@ -731,16 +731,16 @@
       "category": "audio",
       "symbols": "PlaySound / StopSound / SetSoundCueValue / SetVolume / SetAudioEffectState",
       "calls": "2,073",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D097 / D099",
       "zh-CN": {
         "role": "全游戏 2,000+ 处环境音效、技能声效、动态音高/音量与混响滤波",
-        "statusNote": "推进中（D099 转发层；弹体自带音效已随 D097 合入）",
+        "statusNote": "已合入主干（D097 弹体自带音效 + D099 presmirror 全局音频转发，04e1b77）",
         "strategy": "在权威端捕获音频汇节点触发边，经轻量事件流在客机端本地播放，并支持按距离/席位做空间定位。"
       },
       "en": {
         "role": "2,000+ calls for ambient SFX, ability impacts, cue modulation, volume, and reverb filters",
-        "statusNote": "In progress in D099 (projectile SFX already shipped via D097)",
+        "statusNote": "Merged to main (D097 projectile SFX + D099 presmirror global audio forwarder, 04e1b77)",
         "strategy": "Captures authoritative audio sink trigger edges and streams compact sound events for spatialized native playback on guests."
       }
     },
@@ -749,16 +749,16 @@
       "category": "audio",
       "symbols": "StartBossRoomMusic / MusicPlayer / SecretMusicPlayer / SetMusicSection / EndMusic",
       "calls": "723",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "区域 BGM、斯库拉乐队人声轨、Boss 阶段动态切段与隐藏曲目",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "同步当前曲目名、阶段段落号（Section）与乐器轨状态，客机端本地无缝驱动原版自适应配乐汇节点。"
       },
       "en": {
         "role": "Biome BGM, Scylla & the Sirens vocal stems, Boss phase music sections, and secret tracks",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Syncs track ID, active music section, and stem flags so guests seamlessly drive stock adaptive music sinks."
       }
     },
@@ -821,16 +821,16 @@
       "category": "hud-ceremony",
       "symbols": "TraitUIActivateTrait / UpdateTraitNumber",
       "calls": "83",
-      "status": "in_progress",
-      "decision": "D099",
+      "status": "shipped",
+      "decision": "D099 (presmirror)",
       "zh-CN": {
         "role": "左侧栏祝福触发高亮脉冲、冷却倒计时与叠层数字实时跳动",
-        "statusNote": "推进中（D099 统一表现原语转发层）",
+        "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
         "strategy": "补齐按席祝福激活触发边，让客机侧边栏实时闪烁提示死里逃生、闪避冷却与祝福充能状态。"
       },
       "en": {
         "role": "Sidebar Boon activation pulse highlights, cooldown timers, and live stack counters",
-        "statusNote": "In progress (D099 unified presentation forwarder)",
+        "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
         "strategy": "Forwards per-seat trait pulse and counter trigger edges so guest HUD sidebars flash live for procs, cooldowns, and stacks."
       }
     }
