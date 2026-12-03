@@ -108,6 +108,7 @@ MANIFEST: list[Test] = [
     lua("own_seat"),
     lua("input_edges"),
     lua("own_config", label="lua/own_config (repo only)"),
+    lua("guest_hud", label="lua/guest_hud (D096: CurrentHubRoom clear, HUD refresh, wallet money sync; repo only)"),
     lua("aim"),
     Test(
         "lua/guest_trace",
@@ -277,6 +278,7 @@ MANIFEST: list[Test] = [
     lua("challenge_guest_gate_recheck", SCRIPTS),
     lua("guest_gate_retail", SCRIPTS),
     lua("own_config", SCRIPTS, label="lua/own_config (pred2 local rebuild, retail scripts, guest gate)"),
+    lua("guest_hud", SCRIPTS, label="lua/guest_hud (D096: retail HUDLogic sidebar, Mana/Keepsake/Spell/timers, room transition, D040)"),
     Test("lua/closure (D088: players carry their own closure in and out: strip, adopt, leave, clone, window file guard)", "local",
          [[LUA, "tests/closure.lua", SCRIPTS, "{tmp}"]]),
     lua("enemy_scale", SCRIPTS, label="lua/enemy_scale (D058-7/D086: enemy health/damage by the online count on retail SetupUnit, locked per battle)"),
