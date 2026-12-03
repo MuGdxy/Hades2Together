@@ -184,10 +184,19 @@ def _in_viewport(
     return abs(float(ix) - cx) <= half_w and abs(float(iy) - cy) <= half_h
 
 
-def _distance_tier(dist: float | None) -> str:
+def effective_in_reach_dist(item: dict[str, Any] | None = None, kind: str = "") -> float:
+    """Return true interactable hold/inReach radius (respects door/object interactDistance up to 270px)."""
+    if isinstance(item, dict) and isinstance(item.get("interactDistance"), (int, float)):
+        interact_r = float(item["interactDistance"])
+        if kind == "door" or item.get("sub") == "hub_door" or item.get("func") in ("UseEscapeDoor", "DeathAreaSwitchRoom"):
+            return max(IN_REACH_DIST, min(interact_r * 0.92, 270.0))
+    return IN_REACH_DIST
+
+
+def _distance_tier(dist: float | None, reach_dist: float = IN_REACH_DIST) -> str:
     if dist is None:
         return "visible"
-    if dist <= IN_REACH_DIST:
+    if dist <= reach_dist:
         return "inReach"
     if dist <= NEAR_DIST:
         return "near"
@@ -204,7 +213,8 @@ def _tier_interactables(
     for kind, items in (("reward", rewards), ("door", doors), ("shop", shop_items), ("npc", npcs)):
         for it in items:
             eff_dist = it.get("useDist") if isinstance(it.get("useDist"), (int, float)) else it.get("dist")
-            tier = _distance_tier(float(eff_dist) if isinstance(eff_dist, (int, float)) else None)
+            reach_d = effective_in_reach_dist(it, kind)
+            tier = _distance_tier(float(eff_dist) if isinstance(eff_dist, (int, float)) else None, reach_dist=reach_d)
             it["tier"] = tier
             entry: dict[str, Any] = {
                 "kind": kind,
@@ -219,6 +229,8 @@ def _tier_interactables(
                 "angleDeg": it.get("useAngleDeg", it.get("angleDeg")),
                 "tier": tier,
             }
+            if isinstance(it.get("interactDistance"), (int, float)):
+                entry["interactDistance"] = float(it["interactDistance"])
             if it.get("targetMap"):
                 entry["targetMap"] = it.get("targetMap")
             if it.get("startingBiome"):

@@ -2242,6 +2242,49 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             self.assertIn("tool_rejected", fast_prompts_seen[1])
             self.assertIn("no_attackable_units", fast_prompts_seen[1])
 
+    def test_d107b_escape_door_interact_distance_hold_no_slide_back(self) -> None:
+        """D107b: UseEscapeDoor (420947, interactDistance=280) holds stop after arriving at 155px even if inertia slides to 195px-240px."""
+        def make_door_view(dist_px: float) -> dict[str, Any]:
+            return cli.build_player_view({
+                "room": {"name": "Hub_PreRun", "localHub": "Hub_PreRun", "hubLocal": True},
+                "hero": {"seat": 2, "id": 40000, "x": 1000.0 + dist_px, "y": 1000.0, "hp": 30, "maxHp": 30, "alive": True, "inputAllowed": True},
+                "viewport": {"centerX": 1000.0, "centerY": 1000.0, "halfW": 1129.0, "halfH": 635.0},
+                "doors": [{
+                    "key": "hubdoor:420947", "id": 420947, "type": "UnderworldDoor",
+                    "sub": "hub_door", "func": "UseEscapeDoor", "startingBiome": "F",
+                    "state": "unlocked", "x": 1000.0, "y": 1000.0, "useX": 1000.0, "useY": 1000.0,
+                    "interactDistance": 280.0, "interactable": True,
+                }],
+                "modals": {},
+            })
+
+        ms = dual.MotorState()
+        # Arrive at 155px -> enters stop waiting for SlowBrain
+        step_arr = dual.compute_motor_step(make_door_view(155.0), {}, {}, ms, now=1.0, navigate_hub=True, require_slow_interact=True)
+        self.assertEqual(step_arr["type"], "stop")
+        self.assertEqual(step_arr["reason"], "fast_arrived_wait_slow_interact")
+
+        # Inertia slides hero out to 195px and 240px (still <= hold_dist = 280*0.92 = 257.6px):
+        # MUST remain strictly stopped, NEVER re-entering avoider.steer / backing away!
+        for slid_d in (185.0, 195.0, 240.0):
+            v_slid = make_door_view(slid_d)
+            in_reach_ids = [it["id"] for it in v_slid["interactables"]["inReach"]]
+            self.assertIn(420947, in_reach_ids, f"Door 420947 must stay inReach at {slid_d}px (interactDistance=280)")
+            step_hold = dual.compute_motor_step(v_slid, {}, {}, ms, now=1.5, navigate_hub=True, require_slow_interact=True)
+            self.assertEqual(step_hold["type"], "stop", f"Must stay stopped on inertia slide to {slid_d}px, got {step_hold}")
+            self.assertEqual(step_hold["reason"], "fast_arrived_wait_slow_interact")
+
+        # When SlowBrain authorizes interact at 195px, Motor presses Use directly without stepping back
+        plan_auth = {"interact": {"targetId": 420947, "targetKind": "door", "room": "Hub_PreRun"}}
+        step_use = dual.compute_motor_step(make_door_view(195.0), plan_auth, {}, ms, now=2.0, navigate_hub=True, require_slow_interact=True)
+        self.assertEqual(step_use["type"], "pad")
+        self.assertEqual(step_use["reason"], "hub_use_escape_door")
+        self.assertEqual(step_use["buttons"], cli.BUTTON_BITS["use"])
+        # Immediately after Use cooldown in Hub_PreRun, waits cleanly without stepping into stairs
+        step_wait = dual.compute_motor_step(make_door_view(195.0), plan_auth, {}, ms, now=2.2, navigate_hub=True, require_slow_interact=True)
+        self.assertEqual(step_wait["type"], "stop")
+        self.assertEqual(step_wait["reason"], "hub_wait_door_transition")
+
 
 class TestGuestProbeIntegrity(unittest.TestCase):
     def test_guest_probe_lua_exports_observe_and_overhead_thought_no_bom(self) -> None:

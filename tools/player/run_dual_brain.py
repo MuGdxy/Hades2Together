@@ -680,15 +680,17 @@ def _is_target_in_reach(
     kind: str,
     target_id: Any = None,
     target_dist: float | None = None,
+    max_reach: float = IN_REACH_DIST,
 ) -> bool:
-    """D107: SlowBrain `interact` is strictly restricted to interactables in `inReach` (<=180px)."""
-    if target_dist is not None and float(target_dist) > IN_REACH_DIST:
+    """D107/D107b: SlowBrain `interact` is restricted to interactables within true inReach radius (respects door interactDistance)."""
+    limit = max(IN_REACH_DIST, float(max_reach))
+    if target_dist is not None and float(target_dist) > limit:
         return False
     if not isinstance(view, dict):
-        return target_dist is None or float(target_dist) <= IN_REACH_DIST
+        return target_dist is None or float(target_dist) <= limit
     inter = view.get("interactables")
     if not isinstance(inter, dict):
-        return target_dist is None or float(target_dist) <= IN_REACH_DIST
+        return target_dist is None or float(target_dist) <= limit
     in_reach = inter.get("inReach") or []
     for item in in_reach:
         if not isinstance(item, dict):
@@ -709,9 +711,10 @@ def _slow_interact_authorized(
     *,
     view: dict[str, Any] | None = None,
     target_dist: float | None = None,
+    max_reach: float = IN_REACH_DIST,
 ) -> bool:
-    """Check whether Slow Brain's `interact` authorized interacting with an `inReach` (<=180px) target in this room."""
-    if not _is_target_in_reach(view, kind, target_id=target_id, target_dist=target_dist):
+    """Check whether Slow Brain's `interact` authorized interacting with an `inReach` target in this room."""
+    if not _is_target_in_reach(view, kind, target_id=target_id, target_dist=target_dist, max_reach=max_reach):
         return False
     inter = plan.get("interact")
     if isinstance(inter, dict):
@@ -947,13 +950,14 @@ def compute_motor_step(
         udy = float(door.get("useDy") if door.get("useDy") is not None else (door.get("dy") or 0.0))
         udist = float(door.get("useDist") if door.get("useDist") is not None else math.hypot(udx, udy))
         interact_r = float(door.get("interactDistance") or 250.0)
-        use_thresh = min(IN_REACH_DIST, min(160.0, max(115.0, interact_r * 0.62)))
+        hold_dist = max(IN_REACH_DIST, min(interact_r * 0.92, 270.0))
+        use_thresh = min(hold_dist - 40.0, max(150.0, interact_r * 0.72))
 
         hx_hub, hy_hub = hero.get("x"), hero.get("y")
         door_tx = door.get("useX") if door.get("useX") is not None else door.get("x")
         door_ty = door.get("useY") if door.get("useY") is not None else door.get("y")
         door_hold_key = f"hub_door:{rname}:{door.get('id')}"
-        door_arrived = (udist <= use_thresh) or (ms.arrived_hold_key == door_hold_key and udist <= IN_REACH_DIST)
+        door_arrived = (udist <= use_thresh) or (ms.arrived_hold_key == door_hold_key and udist <= hold_dist)
 
         if door_arrived:
             ms.arrived_hold_key = door_hold_key
@@ -963,7 +967,7 @@ def compute_motor_step(
             ms.hub_unstuck_count = 0
             ms.avoider.reset_window()
             ms.avoider.observe_pose(hx_hub, hy_hub, now, actively_navigating=False)
-            slow_ok = _slow_interact_authorized(plan, rname, "door", door.get("id"), view=view, target_dist=udist)
+            slow_ok = _slow_interact_authorized(plan, rname, "door", door.get("id"), view=view, target_dist=udist, max_reach=hold_dist)
             if require_slow_interact and not slow_ok and not allow_interact_fallback:
                 return {
                     "type": "stop",
@@ -988,7 +992,7 @@ def compute_motor_step(
                     "reason": "hub_use_prerun_door" if rname == "Hub_Main" else "hub_use_escape_door",
                     "_interactBy": "slow_brain" if slow_ok else "fallback",
                 }
-            if udist > 70.0:
+            if rname == "Hub_Main" and udist > 70.0:
                 nx_d, ny_d = normalize_vec(udx, udy)
                 return {
                     "type": "pad",
@@ -1001,7 +1005,7 @@ def compute_motor_step(
                 }
             return {"type": "stop", "reason": "hub_wait_door_transition"}
 
-        if ms.arrived_hold_key == door_hold_key and udist > IN_REACH_DIST:
+        if ms.arrived_hold_key == door_hold_key and udist > hold_dist:
             ms.arrived_hold_key = None
 
         ms.avoider.observe_pose(
