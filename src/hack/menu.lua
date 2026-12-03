@@ -103,6 +103,8 @@ function Menu.publish(control, game, state)
     if game.AuthleanLine then emit(game:AuthleanLine() .. "\n") end
     -- Speech/subtitle ev2 sync counters (D041/D065/D078, hack/world_view.lua).
     emit(WorldView.speechLine(game.worldView) .. "\n")
+    -- Room entrance & banner capture counters (D098, hack/room_intro.lua).
+    if game.RoomIntroLine then emit(game:RoomIntroLine() .. "\n") end
   end
   for _, hero in ipairs(heroes) do emit(Bridge.actorLine("hero", hero) .. "\n") end
   local plates = {}
