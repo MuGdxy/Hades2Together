@@ -129,17 +129,54 @@ end
 
 -------------------------------------------------------------- local build ----
 
--- Trait slots whose stock effects are not movement or actions of the hero:
--- Keepsake (TimedBuffKeepsake runs a timer in UpdateTimers with its own
--- presentation and use count), Spell (the hex: summons, spell charge and its
--- own area effects), Mana (magick regeneration; the seat's mana is
--- authority state, hud[seat].mp).
-Config.EXCLUDED_SLOTS = { Keepsake = "slot Keepsake", Spell = "slot Spell", Mana = "slot Mana" }
+-- D096: slots and timer traits built on the guest strictly in pure
+-- display-only form (no local gameplay side effects, D040):
+--   * Mana (9 Olympian magick regen boons): all SetupFunction/trigger/regen
+--     callbacks stripped; authority hud[seat].mp remains the sole mana truth.
+--   * Keepsake (all 30+ keepsakes incl. TimedBuffKeepsake): all acquire,
+--     setup, LastStand, timer and use-count fields stripped; TimedBuffKeepsake
+--     keeps CurrentTime = -1 so stock UpdateTimers (RunLogic.lua:2622-2633)
+--     neither errors on nil nor crosses <= 0 to trigger expiry/presentation.
+--   * Spell (Selene hexes): all triggers/CheckChargeFunctionName stripped;
+--     own_config.lua detaches PreEquipWeapons during AddTraitToHero so
+--     EquipReferencedWeapons never equips WeaponSpell* locally, then restores
+--     PreEquipWeapons on the inserted trait so CreateSpellHUD and
+--     UpdateSpellActiveStatus read it safely while SessionMapState.BlockSpellCharge
+--     blocks local charging. SpellPotionTrait keeps RemainingUses = 0 so
+--     HUDLogic.lua:1556 never compares nil.
+--   * ChaosTimeCurse: CurrentTime = -1 so UpdateTimers (RunLogic.lua:2635-2685)
+--     never crosses 30/10/0 (no local SacrificeHealth/Heal/RemoveTraitData);
+--     ShowInHUD = true keeps the curse visible in the active trait bar.
+Config.DISPLAY_ONLY_SLOTS = { Keepsake = "slot Keepsake", Spell = "slot Spell", Mana = "slot Mana" }
+Config.DISPLAY_ONLY_TRAITS = { TimedBuffKeepsake = "UpdateTimers", ChaosTimeCurse = "UpdateTimers" }
+Config.EXCLUDED_SLOTS = {}
+Config.EXCLUDED_TRAITS = {}
 
--- Traits stock UpdateTimers drives every frame on the guest (RunLogic.lua
--- 2622-2685): their expiry heals, sacrifices health and removes the trait
--- with presentation. docs/guest-view.md, UpdateTimers row.
-Config.EXCLUDED_TRAITS = { TimedBuffKeepsake = "UpdateTimers", ChaosTimeCurse = "UpdateTimers" }
+-- Gameplay/side-effect fields stripped from display-only local trait copies.
+Config.DISPLAY_STRIP_FIELDS = {
+  "AcquireFunctionName", "AcquireFunctionArgs", "FromLootOnUpdate",
+  "CheckChargeFunctionName",
+  "OnWeaponFiredFunctions", "OnWeaponChargeFunctions", "OnWeaponChargeCanceledFunctions",
+  "OnProjectileDeathFunction", "OnProjectileCreationFunction",
+  "OnEnemyDamagedAction", "OnSelfDamagedFunction", "OnEnemyDeathFunction",
+  "OnManaSpendAction", "OnBlinkEndAction", "OnSprintAction", "OnDodgeFunction",
+  "OnHitFunction", "OnExpire", "OnActivationFunction", "OnDeactivationFunction",
+  "EncounterEndFunctionName", "BossEncounterEndFunctionName", "RoomExitFunctionName",
+  "AddLastStand", "HealOnAcquire", "Duration",
+  "StartingTime", "RoomCooldown", "TimeCooldown",
+  "PropertyChanges", "WeaponDataOverride", "ManaCostModifiers",
+  "AddOutgoingDamageModifiers", "AddOutgoingDamageModifiersArray",
+  "AddIncomingDamageModifiers", "AddOutgoingCritModifiers",
+  "AddOutgoingDoubleDamageModifiers", "AddOutgoingLifestealModifiers",
+  "AddEffectMultiplier", "MaxHealthMultiplier", "MaxManaMultiplier",
+  "MaxManaToMaxHealthConversion", "MoneyMultiplier",
+  "LastMomentManaRechargeArgs", "OnDamagedManaConversionFlat", "IntermittentClearCast",
+  "DropManaRestore", "ManaRegenPerSecond",
+  "RemainingUses", "Uses", "RoomsPerUpgrade", "CurrentRoom",
+  "DoorHealReserve", "TotalManaRecovered", "BoonConversionUses", "RarityUpgradeData",
+  "LowHealthThresholdText", "HighHealthThresholdText",
+  "CustomLabel", "ActivatedThisBiome", "EquipVoiceLines", "UpgradePickedVoiceLines",
+}
 
 -- Stock setup functions (trait SetupFunction/SetupFunctions) a local copy
 -- keeps: they only configure the hero's own weapons, movement, animations
@@ -158,6 +195,15 @@ Config.KEEP_SETUP = {
   SetupSuitUI = true,
 }
 
+-- Whether trait `n` (with stock data `data`) is built in pure display-only mode.
+function Config.isDisplayOnly(n, data)
+  if Config.DISPLAY_ONLY_TRAITS[n] then return true, Config.DISPLAY_ONLY_TRAITS[n] end
+  if type(data) == "table" and Config.DISPLAY_ONLY_SLOTS[data.Slot] then
+    return true, Config.DISPLAY_ONLY_SLOTS[data.Slot]
+  end
+  return false
+end
+
 -- Whether the guest builds the trait `n` locally: true, or false and the reason.
 function Config.localTrait(n, traitData)
   if not name(n) then return false, "bad name" end
@@ -169,11 +215,45 @@ function Config.localTrait(n, traitData)
   return true
 end
 
--- The local copy of a processed trait: only the kept setup functions.
+-- The local copy of a processed trait: strips non-whitelisted setup functions
+-- (and, for display-only traits, every gameplay/timer/trigger field so it can
+-- render natively in HUDLogic.lua with zero D040 side effects).
 -- Returns the copy (the same table, edited) and the dropped names.
 function Config.localCopy(data)
   local dropped = {}
   if type(data) ~= "table" then return data, dropped end
+  data.H2TLocalSafe = true
+  local displayOnly = Config.isDisplayOnly(data.Name, data)
+  if displayOnly then
+    data.H2TDisplayOnly = true
+    if type(data.SetupFunction) == "table" then
+      dropped[#dropped + 1] = tostring(data.SetupFunction.Name)
+      data.SetupFunction = nil
+    end
+    if type(data.SetupFunctions) == "table" then
+      for _, setup in ipairs(data.SetupFunctions) do
+        dropped[#dropped + 1] = tostring(type(setup) == "table" and setup.Name)
+      end
+      data.SetupFunctions = nil
+    end
+    for _, field in ipairs(Config.DISPLAY_STRIP_FIELDS) do
+      if data[field] ~= nil then
+        dropped[#dropped + 1] = field
+        data[field] = nil
+      end
+    end
+    if data.Name == "TimedBuffKeepsake" or data.Name == "ChaosTimeCurse" then
+      -- Already past 0: UpdateTimers subtracts elapsed without ever crossing 30/10/0.
+      data.CurrentTime = -1
+    end
+    if data.Name == "ChaosTimeCurse" then
+      data.ShowInHUD = true
+    elseif data.Name == "SpellPotionTrait" then
+      -- HUDLogic.lua:1556 checks RemainingUses <= 0; SpellLogic.lua:222 exits when <= 0.
+      data.RemainingUses = 0
+    end
+    return data, dropped
+  end
   local single = data.SetupFunction
   if type(single) == "table" and not Config.KEEP_SETUP[single.Name] then
     dropped[#dropped + 1] = tostring(single.Name)
