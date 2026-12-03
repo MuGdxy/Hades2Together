@@ -1,454 +1,1184 @@
 {
-  "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/tag/milestone-media-13-r2",
-  "downloadUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/Hades2Together-13-Milestones-Media-four-player-opening.zip",
-  "highlightUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/Hades-II-Milestone-Highlights-visible-opening.mp4",
-  "overviewUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/Hades-II-13-Transitions-Contact-Sheet-four-player-opening.jpg",
-  "photoCount": 30,
-  "videoCount": 17,
-  "chapters": [
+  "version": "m0-1",
+  "videoBaseUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/",
+  "releaseBaseUrl": "https://github.com/MuGdxy/Hades2Together/releases",
+  "summary": {
+    "edgesPassed": 105,
+    "edgesTotal": 105,
+    "chapters": 15,
+    "photos": 30,
+    "videos": 15
+  },
+  "tiers": [
     {
-      "id": "fresh_opening",
-      "title": "新档开场",
-      "before": "全新档，四名玩家已连接",
-      "action": "载入第一夜的 F_Opening01",
-      "after": "四个席位绑定原房角色，可操作",
-      "media": [
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/01-fresh_opening-four-players-4k.png",
-          "caption": "厄瑞玻斯开场，四人的角色和名牌同框。PlayerB 位于 PlayerA 右侧。拍摄前已将三个客席角色移到 PlayerA 附近。",
-          "origin": "独立场景重演 · 专服视角 · 3840×2160 原图",
-          "originalSha256": "11eece5f62fbd44af80f344ca51f2aa96e3988c1fa14933367afb043d235eb3b"
-        },
-        {
-          "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/01-fresh_opening-playerb-1080p60.mp4",
-          "caption": "为拍到四人同框，先将三个客席角色移到 PlayerA 附近。镜头中可见四人的角色和名牌，右侧的 PlayerB 随后向右移动，再回到 PlayerA 身旁。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "601f799b9332ac85766d85af040a4ae6a42b61243ea82e2f55df3991f59dd157"
-        }
-      ]
-    },
-    {
-      "id": "underworld",
-      "title": "地下四位守卫",
-      "before": "各区域的守卫遭遇已就绪",
-      "action": "分别结算赫卡忒、斯库拉、刻耳柏洛斯和克洛诺斯",
-      "after": "四场各有独立战斗结算",
-      "media": [
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-01.webp",
-          "caption": "赫卡忒的首领战在厄瑞玻斯进行。画面可见首领血条及 PlayerA、B、C、D。",
-          "origin": "历史实机留存",
-          "originalSha256": "00fb29920f3cdc85fea470d40b0b407ceaa0b4ed6cabd22687612523ff4f56e1"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-02.webp",
-          "caption": "赫卡忒战后，余烬仍在原房等待领取。画面可辨 PlayerA、B、D，领取另有游戏回执。",
-          "origin": "历史实机留存",
-          "originalSha256": "f316aa8ddd97889a280e62b5bb656eab78263aff228f125876da6951dea11e8e"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-03.webp",
-          "caption": "大洋守卫房的原生开场，游戏在本帧登记斯库拉乐队三名敌人。",
-          "origin": "历史实机留存",
-          "originalSha256": "ee0cb348d41496ca47d658258952a09902ee5e25c2b610642bd350922ee1b0fa"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-04.webp",
-          "caption": "斯库拉战后的大洋房间，专服画面可见四位玩家的名牌。",
-          "origin": "历史实机留存",
-          "originalSha256": "a0757915266d5221864e9a7a358b34899799d88a85db2996f00306991599a1fb"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-05.webp",
-          "caption": "刻耳柏洛斯的三颗头伸向队伍，橙色前爪、首领血条与玩家名牌同屏。",
-          "origin": "独立场景重演",
-          "originalSha256": "eb2ac493540b9363151e23685451f6eb2174f9b892cf3a53f0d8deef4fb0309b"
-        },
-        {
-          "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-06.mp4",
-          "caption": "刻耳柏洛斯迎战四席，原版演出切换到三头犬的本来面貌，战后对白和安抚标题随后出现。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "dbc40ce218390de42907f3eac6d8a748fb6d757b01ed2deb9e6d630a38186c67"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-07.webp",
-          "caption": "克洛诺斯的金色立绘和原版对白，屏内显示名字 Chronos 与称号 Titan of Time。",
-          "origin": "独立场景重演",
-          "originalSha256": "987d05339f91db9dbe90c026b0ada9e2cdf1527ef148d753e49017a4bc3170ed"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-08.webp",
-          "caption": "克洛诺斯持镰站在哈迪斯殿内，原首领血条及队员名牌可见。",
-          "origin": "独立场景重演",
-          "originalSha256": "33c09093ef97c68520215c767a4c891b7f181a3c031852a7bbcdeb31a87c5fd2"
-        },
-        {
-          "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/02-underworld-09.mp4",
-          "caption": "冥王殿中，克洛诺斯与墨利诺厄隔厅交谈。原版对白逐行推进，双方进入守卫战。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "c301c4162930a6d90509cd137ba54dee3b04e01133f38e06101c4372a22af8f5"
-        }
-      ]
-    },
-    {
-      "id": "surface_open",
-      "title": "开启地表通路",
-      "before": "地表入口受封，原釜有足额材料",
-      "action": "在十字路口购买地表开门咒语",
-      "after": "材料扣除、通路开启，原四席后来进入地表",
-      "media": [
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/03-surface_open-01.webp",
-          "caption": "解封后，四席在第 25 夜首次进入地表 N_Opening01。画面可辨 PlayerA，四席重绑见同帧记录。",
-          "origin": "原连续战役",
-          "originalSha256": "f2cc7c38729c5737a67cebe7d8f75b6da097effb0a9a72c31c37d50e6b2c2954"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/03-surface_open-02.webp",
-          "caption": "原釜的 Incantations 菜单列出四道可用咒语，第四行是开启地表通路的 Permeation of Witching-Wards。釜旁可见 PlayerA。",
-          "origin": "独立场景重演",
-          "originalSha256": "22a89548aecb61da14f5be41fc29f1fab34b660cba4d31dc56a75caf0fb99a73"
-        },
-        {
-          "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/03-surface_open-03.mp4",
-          "caption": "在营地的釜中购买开通地表通路的咒语，菜单关闭后可以看到材料扣除图标和原版施咒演出。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "1edd0801c22d1901a21b77dcd14182f4b3581db8257476ed1fd6bf64cc1d34e5"
-        }
-      ]
-    },
-    {
-      "id": "surface_curse_witnessed",
-      "title": "见证地表诅咒",
-      "before": "地表诅咒生效，莫罗斯前置对白已完成",
-      "action": "原版死亡演出选中莫罗斯的解咒对白",
-      "after": "对白写入记录，解咒配方取得对白前置资格",
-      "media": [
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/04-surface_curse_witnessed-01.webp",
-          "caption": "在地表 N_Hub 从带诅咒的低生命节点重演，莫罗斯的原版解咒对白出现在专服窗口。",
-          "origin": "独立场景重演",
-          "originalSha256": "1d148fe4326fa62743d0f56254881f898d7c9a6989a94bd5b253727a865a2838"
-        },
-        {
-          "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/04-surface_curse_witnessed-02.mp4",
-          "caption": "在地表诅咒触发的死后演出里，彩色光线落下，莫罗斯现身并解释登上地表的代价。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "d6ecc109da9cb855e715c8b1352f6a3a2e10770f8a4171d9ed72bc3e6ee39270"
-        }
-      ]
-    },
-    {
-      "id": "surface_cured",
-      "title": "解除地表诅咒",
-      "before": "已见证诅咒，解咒尚未购买",
-      "action": "在原釜提交配方并支付四种材料",
-      "after": "永久升级生效，地表惩罚不再满足施加条件",
-      "media": [
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/05-surface_cured-01.webp",
-          "caption": "解咒购买后，釜上出现四枚材料图标，每枚旁边都有 −2。PlayerA 站在釜前，底部显示当时的游戏对白。",
-          "origin": "独立场景重演",
-          "originalSha256": "2a523852b79eca22e80966d91564e01673e4d20ab81b194a4b2e83d09876cd91"
-        },
-        {
-          "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/05-surface_cured-02.mp4",
-          "caption": "釜中购买地表解咒，四种材料的扣费图标依次浮现。同次施咒后四项余额都由 2 减至 0。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "53b168f665b9f9d26ad504a77c57a86a9dda1a532f1742853d38b70e92d50be8"
-        }
-      ]
+      "id": "opening",
+      "label": {
+        "zh-CN": "序章与冥界初程（S0–S2）",
+        "en": "Prologue & Underworld (S0–S2)"
+      },
+      "shortLabel": {
+        "zh-CN": "序章与冥界",
+        "en": "Prologue & Underworld"
+      },
+      "description": {
+        "zh-CN": "新存档首夜开场、十字路口本地探索与冥界四区守卫完整一夜（共 29/29 边通过）。",
+        "en": "Fresh-save opening night, free Crossroads exploration, and a complete Underworld run across all four guardians (29/29 edges PASS)."
+      }
     },
     {
       "id": "surface",
-      "title": "地表四位守卫",
-      "before": "各区域的守卫遭遇已就绪",
-      "action": "分别结算波吕斐摩斯、厄里斯、普罗米修斯和提丰",
-      "after": "四个独立场景均有原奖励、出门与四席重绑记录",
+      "label": {
+        "zh-CN": "地表解封与奥林匹斯（S3–S5）",
+        "en": "Surface & Olympus (S3–S5)"
+      },
+      "shortLabel": {
+        "zh-CN": "地表与奥林匹斯",
+        "en": "Surface & Olympus"
+      },
+      "description": {
+        "zh-CN": "赫尔墨斯与暗影烹饪开地表门、命运之书与莫洛斯解咒、地表四区直到奥林匹斯宫殿回营（共 29/29 边通过）。",
+        "en": "Hermes & shadow alchemy to open the Surface gate, Fated List & Moros curse cure, and the full Surface ascent to Mount Olympus (29/29 edges PASS)."
+      }
+    },
+    {
+      "id": "endgame",
+      "label": {
+        "zh-CN": "高能剧透：终局、回忆、片尾与尾声（S6–S11）",
+        "en": "Major Spoilers: Finale, Flashback, Credits & Epilogue (S6–S11)"
+      },
+      "shortLabel": {
+        "zh-CN": "高能剧透 · 终局与尾声",
+        "en": "Major Spoilers · Endgame"
+      },
+      "description": {
+        "zh-CN": "涵盖扎格列欧斯会面链与长矛、止风、止时、克洛诺斯三阶段与回忆房、694 行完整片尾滚动及命运三女神尾声（共 42/42 边通过）。",
+        "en": "Covers the Zagreus meeting chain & spear, Storm Stop, Time Stop, final Chronos & Flashback, full 694-line credits scroll, and the Fates epilogue (42/42 edges PASS)."
+      }
+    },
+    {
+      "id": "coop",
+      "label": {
+        "zh-CN": "多人专属机制与视听同步专场（X1–X5 & D093）",
+        "en": "Co-op Mechanics & D093 AV Sync Showcase"
+      },
+      "shortLabel": {
+        "zh-CN": "多人机制与视听同步",
+        "en": "Co-op & D093 Sync"
+      },
+      "description": {
+        "zh-CN": "验证联机特有规则（倒地换房复活、投票掉线豁免、分票规则、中途加入缩放、代表席接管）与 D093 语音字幕同步及过场全局屏障。",
+        "en": "Verifies co-op exclusive rules (room-change revive, disconnect vote exemption, tie-breaker, mid-run join & scaling, representative handoff) plus D093 speech/subtitle sync and the cutscene barrier."
+      }
+    }
+  ],
+  "chapters": [
+    {
+      "id": "s0",
+      "code": "S0",
+      "tier": "opening",
+      "badge": "6/6 PASS",
+      "videoKey": "mrun/s0",
+      "durationSec": 165.2,
+      "recordedAt": "2026-12-02T20:24:19+01:00",
+      "commit": "9c6e597",
+      "zh-CN": {
+        "title": "新档开场与首夜流程",
+        "summary": "从零存档冷启动第一夜 F_Opening01，经过原版出口门投票、首战清场、阿波罗首次共享对白与双席各自选祝福，直到双席倒地回营与首夜赫卡忒抽样。",
+        "before": "全新存档（GameState=nil），权威端与席 1、席 2 三窗就绪。",
+        "action": "执行原版 StartNewGame 进 F_Opening01 → 双席投票进 F_Combat01 清场 → 推进 ApolloFirstPickUp 并双席各选祝福 → 全员倒地回营，另抽样首夜击杀赫卡忒。",
+        "after": "成功生成首夜房间链并落回十字路口（大釜锁闭），首夜赫卡忒击杀触发 HecateFirstMeeting_B；全程三端 viewGuard +0/+0、真存档零改动。",
+        "highlights": [
+          "0.1–0.2：冷启动 F_Opening01 走原版出门投票进 F_Combat01，双访客木偶 18/18–19/19。",
+          "0.4：修复首遇祝福主线对白顺序，ApolloFirstPickUp 共享播放后双席独立选领 ApolloWeaponBoon。",
+          "0.5–0.5b：全员倒地按原版回营且锁釜；首夜击杀赫卡忒后回营正常播放 HecateFirstMeeting_B。"
+        ]
+      },
+      "en": {
+        "title": "Fresh Save Opening & First Night",
+        "summary": "Cold-starts a brand-new save into F_Opening01, walks through stock exit voting, the introductory encounter, Apollo's shared first-pickup dialogue with per-seat Boon picks, full-party wipe back to camp, and a first-night Hecate sample.",
+        "before": "Fresh save (GameState=nil) with Authority, Guest 1, and Guest 2 windows connected.",
+        "action": "Run stock StartNewGame into F_Opening01 → vote through the door into F_Combat01 and clear → advance ApolloFirstPickUp and pick Boons per seat → wipe back to the Crossroads, plus sample a first-night Hecate clear.",
+        "after": "Completes the opening night into Hub_Main (cauldron locked), and first-night Hecate triggers HecateFirstMeeting_B; viewGuard +0/+0 and real Saved Games untouched.",
+        "highlights": [
+          "0.1–0.2: Cold StartNewGame into F_Opening01 and stock exit vote to F_Combat01 with 18–19 synced puppets on both guests.",
+          "0.4: Shared ApolloFirstPickUp plays in stock order before both seats independently claim ApolloWeaponBoon.",
+          "0.5–0.5b: Full-party down returns cleanly to Hub_Main with locked cauldron; first-night Hecate clear triggers HecateFirstMeeting_B."
+        ]
+      },
       "media": [
         {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-01.webp",
-          "caption": "独眼巨人波吕斐摩斯与聚在石地上的队员，顶部为原版独眼巨人血条。",
-          "origin": "独立场景重演",
-          "originalSha256": "3be7754767520996a2f6c486cdbb15c6773988ac390bef40ff42cb146a3fa1a9"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-02.webp",
-          "caption": "独眼牧羊人的原版立绘与谈及羊群的开场对白，首次会面时名字显示为问号。",
-          "origin": "独立场景重演",
-          "originalSha256": "661a074b7a8ab107312d9d3c9ee8345da799efb0a258c44d5bc6bad9fac24303"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-03.webp",
-          "caption": "厄里斯手持武器出现在海岸的原版对白，屏内显示 Eris 和称号 Strife Incarnate。",
-          "origin": "独立场景重演",
-          "originalSha256": "bcf0923469e4af1dfa02e54732bad8edf73561514e7ddd0b4e7838e966d6eff6"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-04.webp",
-          "caption": "厄里斯在海滨展开黑翼，场地上同时可辨四个玩家名牌。",
-          "origin": "独立场景重演",
-          "originalSha256": "06371a5f04768be20f771a1f58e76558de6cc28e6ac68dccb595e8b49de0945c"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-05.webp",
-          "caption": "普罗米修斯手上的蓝火和身后的巨鹰同框，首次会面的对白框显示问号。",
-          "origin": "独立场景重演",
-          "originalSha256": "c37a3daa95274850f2aa9a25f6e08f301af628e38ad6ffded01e6fdefc77ec7c"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-06.webp",
-          "caption": "在奥林匹斯的圆形场地，普罗米修斯和巨鹰立于右侧，四名玩家的名牌在左侧。",
-          "origin": "独立场景重演",
-          "originalSha256": "7b022a75ccfdfe9e753e08cb659a295f39163d0ddf5cb3907a9bebac84f51717"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-07.webp",
-          "caption": "带有红色额眼和金环巨牙的提丰正面出现，石台下方可辨玩家，顶部出现原版首领血条。",
-          "origin": "独立场景重演",
-          "originalSha256": "6dae5dd16bf4d77c1f54eeac5b286779fa94999a1d0f91b3ec453ccf9fac101c"
-        },
-        {
           "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-08.mp4",
-          "caption": "红色光柱之间，提丰浮出平台，四席在守卫面前集结，画面出现首领血条。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "e2448b211a8929b8c971cd8e6ef81bcff14ff8d7efdacf5b25a4b0914d91e451"
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261202-202419-455879.mp4",
+          "releaseAsset": "mrun-20261202-202419-455879.mp4",
+          "poster": "./thumbs/s0-01.jpg",
+          "caption": {
+            "zh-CN": "S0 新档开场三窗实机录像（0.1–0.5 与 0.5b，共 6/6 边通过）",
+            "en": "S0 Fresh Save Opening three-window live recording (edges 0.1–0.5 & 0.5b, 6/6 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-mrun-s0s2.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-mrun-s0s2.ps1"
+          }
         },
         {
-          "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-09.mp4",
-          "caption": "独眼牧羊人与墨利诺厄说完开场对白，四人进入战斗，画面随后出现独眼巨人落败的原版标题。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "bf340124a6bdbffd5867c462cfbce4894f0c091f35366e927a8dd706f52ccbeb"
+          "kind": "photo",
+          "src": "./thumbs/s0-01.jpg",
+          "caption": {
+            "zh-CN": "S0 实机关键帧 1：厄瑞玻斯开场房与双访客木偶/祝福同步画面",
+            "en": "S0 Live Keyframe 1: Erebus opening encounter with synced guest puppets and rewards"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261202-202419-455879.mp4",
+            "en": "Extracted from mrun-20261202-202419-455879.mp4"
+          }
         },
         {
-          "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-10.mp4",
-          "caption": "厄里斯举起武器进入海岸战，原四席与弹道可见，随后出现纷争落败的原版标题。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "bcc032c8ebea97178f99a4900e83ecf08e294887855c0a293f0ee0d4517eecee"
-        },
-        {
-          "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/06-surface-11.mp4",
-          "caption": "奥林匹斯的火场中，普罗米修斯与墨利诺厄的开场对白结束，四席围绕守卫交战，场内随后转入原版对白。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "fe18407eaf5bef9950e44659d535466f697dd2ac437b5d02fa03e5d1058e42d5"
+          "kind": "photo",
+          "src": "./thumbs/s0-02.jpg",
+          "caption": {
+            "zh-CN": "S0 实机关键帧 2：首夜结算与回营状态三窗同步验证",
+            "en": "S0 Live Keyframe 2: First-night progression and return to camp across three windows"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261202-202419-455879.mp4",
+            "en": "Extracted from mrun-20261202-202419-455879.mp4"
+          }
         }
       ]
     },
     {
-      "id": "spear_used",
-      "title": "使用哈迪斯之矛",
-      "before": "已满足前文，原矛五项计数均为零",
-      "action": "原床触发梦境，在原房使用哈迪斯之矛",
-      "after": "五项计数各增一次，四席仍可操作",
+      "id": "s1",
+      "code": "S1",
+      "tier": "opening",
+      "badge": "4/4 PASS",
+      "videoKey": "mrun/s1",
+      "durationSec": 47.0,
+      "recordedAt": "2026-12-02T20:25:24+01:00",
+      "commit": "9c6e597",
+      "zh-CN": {
+        "title": "十字路口自由探索与出发",
+        "summary": "验证首次回营赫卡忒共享对白、十字路口各自本地自由换图到训练场、冥界出发门全员集合出发进入第二夜，以及二夜回营解锁大釜。",
+        "before": "首次回营位于 Hub_Main（P1-pre，CompletedRunsCache=0），两访客处于本地十字路口模式。",
+        "action": "触发赫卡忒 HecateFirstMeeting → 验证未对话仍可各自本地切入 Hub_PreRun → 冥界门 420947 全员集合出发进第二夜 → 二夜回营检查大釜 558175 解锁。",
+        "after": "三端对白记录一致，两席在 Hub_Main/Hub_PreRun 自由移动无阻塞，冥界门同步出发进入 FCastTutorialFight，二夜回营大釜切为 UseGhostAdmin。",
+        "highlights": [
+          "1.1：赫卡忒主线对白 HecateFirstMeeting 在权威与双客机三端同步落盘。",
+          "1.2–1.3：证实首次对白不阻塞本地换房；冥界门 420947 集合同步点耗时流畅进入第二夜。",
+          "1.4：CompletedRuns=1 后大釜 558175 自动切换为原版 UseGhostAdmin。"
+        ]
+      },
+      "en": {
+        "title": "Crossroads Exploration & Departure",
+        "summary": "Verifies Hecate's first camp dialogue, independent local room switching between Hub_Main and Hub_PreRun, synchronized Underworld gate departure into night 2, and Cauldron unlock.",
+        "before": "First return to Hub_Main (P1-pre, CompletedRunsCache=0) with both guests in local Crossroads mode.",
+        "action": "Play HecateFirstMeeting → verify free local switch to Hub_PreRun even before dialogue → gather at Underworld gate 420947 to depart → verify Cauldron 558175 unlocks after night 2.",
+        "after": "Dialogue state matches across all three windows, local Crossroads navigation never blocks, gate departure launches FCastTutorialFight, and Cauldron switches to UseGhostAdmin.",
+        "highlights": [
+          "1.1: HecateFirstMeeting syncs cleanly across Authority, Guest 1, and Guest 2.",
+          "1.2–1.3: Confirmed first camp dialogue does not lock exits; Underworld gate 420947 gathers both seats into night 2.",
+          "1.4: Cauldron 558175 unlocks into stock UseGhostAdmin once CompletedRuns reaches 1."
+        ]
+      },
       "media": [
         {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/07-spear_used-01.webp",
-          "caption": "PlayerA 在床边获得哈迪斯之矛的 +1 奖励，另外三位玩家的名牌同屏可见。",
-          "origin": "独立场景重演",
-          "originalSha256": "495af261cd456c16bb5084a1abaffb88b4321f8b2dfe7f896b933ea2a0d68959"
+          "kind": "video",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261202-202524-674047.mp4",
+          "releaseAsset": "mrun-20261202-202524-674047.mp4",
+          "poster": "./thumbs/s1-01.jpg",
+          "caption": {
+            "zh-CN": "S1 十字路口三窗实机录像（1.1–1.4，共 4/4 边通过）",
+            "en": "S1 Crossroads three-window live recording (edges 1.1–1.4, 4/4 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-mrun-s0s2.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-mrun-s0s2.ps1"
+          }
         },
         {
-          "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/07-spear_used-02.mp4",
-          "caption": "四席在冥王卧室床边汇合。主角拾起长矛，画面出现拾取图标，游戏读回本次矛积分由 0 增至 1。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "a6ccb7da0c4b72cf79fecfd12aa58b6a7fe095195645e893b0509c2d2e869713"
+          "kind": "photo",
+          "src": "./thumbs/s1-01.jpg",
+          "caption": {
+            "zh-CN": "S1 实机关键帧 1：十字路口本地模式与队友同框呈现",
+            "en": "S1 Live Keyframe 1: Local Crossroads exploration with synced teammate presence"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261202-202524-674047.mp4",
+            "en": "Extracted from mrun-20261202-202524-674047.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s1-02.jpg",
+          "caption": {
+            "zh-CN": "S1 实机关键帧 2：训练场冥界出发门集合与第二夜开场过渡",
+            "en": "S1 Live Keyframe 2: Gathering at the Underworld gate and departing into night 2"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261202-202524-674047.mp4",
+            "en": "Extracted from mrun-20261202-202524-674047.mp4"
+          }
         }
       ]
     },
     {
-      "id": "storm_stop",
-      "title": "购买止风咒语",
-      "before": "满足原配方前置，止风尚未购买",
-      "action": "在原釜购买止风咒语",
-      "after": "实际扣料，永久升级写入",
+      "id": "s2",
+      "code": "S2",
+      "tier": "opening",
+      "badge": "19/19 PASS",
+      "videoKey": "mrun/s2",
+      "durationSec": 861.6,
+      "recordedAt": "2026-12-03T01:28:45+01:00",
+      "commit": "9c6e597",
+      "zh-CN": {
+        "title": "冥界四区完整一夜与四守卫",
+        "summary": "贯穿厄瑞玻斯（F）、俄刻阿诺斯（G）、哀悼原野（H）、塔耳塔罗斯（I）四区战斗、小首领、奖励笼、发条目标、四位冥界守卫全阶段击杀与首胜回营锁门解封。",
+        "before": "区段预设 P2/P1/P2a，覆盖 F/G/H/I 四区战斗房、守卫房、I_PostBoss01 卧室与首胜回营 Hub_Main。",
+        "action": "逐项完成四区战斗房投票、F 小首领、H 奖励笼与强制房、I 发条目标归零、赫卡忒/斯库拉/刻耳柏洛斯/克洛诺斯四守卫击杀与双席领料、首次见扎格列欧斯回营、首胜锁门与赫卡忒解封、倒地换房 1 HP 复活。",
+        "after": "19/19 条边全部三端通过：四位守卫双席各自入账 Boss 掉落，克洛诺斯首胜后正确触发出口锁并在对话后即时解锁，哀悼原野零崩溃、斯库拉血条零软锁。",
+        "highlights": [
+          "2.1–2.6：四区选房/奖励笼解锁/发条目标世界级计数（5→4→0 进 I_PreBoss01）全部按原版生效。",
+          "2.7–2.12：四位冥界守卫全阶段推进与击杀，双席各自领到余烬/珍珠/泪滴/黄道沙。",
+          "2.13–2.16：首胜见扎格列欧斯回营触发出口锁并在对话后 < 0.1s 刷新解锁；修复哀悼原野崩溃与斯库拉 50% 血条软锁。"
+        ]
+      },
+      "en": {
+        "title": "Full Underworld Run & Four Guardians",
+        "summary": "Covers all four Underworld biomes (Erebus F, Oceanus G, Fields of Mourning H, Tartarus I), mini-bosses, reward cages, Clockwork goals, all four guardians through kill & per-seat drops, first-clear return, and camp exit unlock.",
+        "before": "Presets P2/P1/P2a across F/G/H/I combat rooms, guardian chambers, I_PostBoss01, and post-victory Hub_Main.",
+        "action": "Clear and exit-vote across F/G/H/I, open Fields reward cages, count down Clockwork goals, defeat Hecate, Scylla, Cerberus, and Chronos with per-seat Boss drops, meet Zagreus in the dream bedchamber, test post-victory exit lock/unlock, and verify 1 HP room-change revive.",
+        "after": "19/19 edges PASS: both seats receive every guardian drop, post-victory narrative exit lock refreshes immediately after Hecate's dialogue, with Fields crash and Scylla 50% HP softlock eliminated.",
+        "highlights": [
+          "2.1–2.6: All four biome templates, Fields cages, forced bridge/pre-boss rooms, and world-level Clockwork goal countdown (5→4→0).",
+          "2.7–2.12: Hecate, Scylla & the Sirens, Cerberus, and 2-phase Chronos defeated with per-seat drops and RunClear closing.",
+          "2.13–2.16: First-clear bed/mirror/Zagreus return triggers narrative exit lock and refreshes in < 0.1s after Hecate's line."
+        ]
+      },
       "media": [
         {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/08-storm_stop-01.webp",
-          "caption": "购买止风咒语后，青绿色剪影从两侧围住营地原釜，中央仍能辨认釜和 PlayerA。这是原版施咒演出中的一帧。",
-          "origin": "独立场景重演",
-          "originalSha256": "2e995134f35881cb0f417fcacdfedf7faf96f803df8666fb6be39111ea4104c7"
+          "kind": "video",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-012844-085924.mp4",
+          "releaseAsset": "mrun-20261203-012844-085924.mp4",
+          "poster": "./thumbs/s2-01.jpg",
+          "caption": {
+            "zh-CN": "S2 冥界一夜三窗实机录像（2.1–2.16，共 19/19 边通过）",
+            "en": "S2 Underworld Run three-window live recording (edges 2.1–2.16, 19/19 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-mrun-s0s2.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-mrun-s0s2.ps1"
+          }
         },
         {
-          "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/08-storm_stop-02.mp4",
-          "caption": "菜单返回营地，釜中亮起青光。止风咒语的三项原版扣费依次结算，随后的画面进入施咒对白。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "768853ade7e6eea927edb1ef4f9e37a963669f994396efa04e6dc074ef7919a2"
+          "kind": "photo",
+          "src": "./thumbs/s2-01.jpg",
+          "caption": {
+            "zh-CN": "S2 实机关键帧 1：冥界四区战斗与原版机制联机实机画面",
+            "en": "S2 Live Keyframe 1: Underworld biome combat and stock mechanics across three windows"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-012844-085924.mp4",
+            "en": "Extracted from mrun-20261203-012844-085924.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s2-02.jpg",
+          "caption": {
+            "zh-CN": "S2 实机关键帧 2：冥界守卫战与结算/首胜回营实机画面",
+            "en": "S2 Live Keyframe 2: Underworld guardian encounter, drops, and post-victory camp flow"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-012844-085924.mp4",
+            "en": "Extracted from mrun-20261203-012844-085924.mp4"
+          }
         }
       ]
     },
     {
-      "id": "typhon_after_storm_stop",
-      "title": "止风后击败提丰",
-      "before": "止风已生效，提丰条件标志为假，两种材料为零",
-      "action": "结算提丰并领取普通和额外掉落",
-      "after": "条件标志写入，两种材料分别从 0 增至 1",
+      "id": "s3",
+      "code": "S3",
+      "tier": "surface",
+      "badge": "9/9 PASS",
+      "videoKey": "mrun/s3",
+      "durationSec": 144.4,
+      "recordedAt": "2026-12-03T01:58:12+01:00",
+      "commit": "9c6e597",
+      "zh-CN": {
+        "title": "开启地表通路与地表诅咒",
+        "summary": "验证赫尔墨斯首遇双席赐福、赫卡忒炼金揭示、暗影配方合资付费与 12 房烹饪倒计时/本地大釜领取、地表门咒语购买解封，以及带地表诅咒踏上地表并按席独立累计扣血。",
+        "before": "预设 P2/P3a/P3，覆盖 F_Opening01、Hub_Main 大釜烹饪、Hub_PreRun 地表门与 N_Opening01。",
+        "action": "触发赫尔墨斯首遇并双席各选祝福 → 回营触发 HecateAboutHermes01 → 合资烹饪 WorldUpgradeMixerShadow 并验证换房递减与本地领取 → 购地表门咒语从 555784 出发并观测每席诅咒扣血。",
+        "after": "9/9 边全通过：大釜世界产物暗影正确入世界库存，地表门障碍 558268 消失，两席在 N_Opening01 各自挂上 SurfacePenalty 并独立记录累计伤害。",
+        "highlights": [
+          "3.1–3.2：挂钩 CreateLoot 解决开场房与赫尔墨斯 GiveLoot 死锁，双席分别选得 HermesCastDiscountBoon 与 SprintShieldBoon。",
+          "3.4–3.5b：新增本地十字路口大釜烹饪领取权威路由，世界产物 MixerShadow 入世界库存且跨房倒计时正常归零。",
+          "3.6–3.8：合资开启地表门 555784，踏上 N_Opening01 后两席 HP 均按 5 秒周期从 30→27 并独立累计 SurfacePenaltyCumulativeDamage。"
+        ]
+      },
+      "en": {
+        "title": "Opening the Surface & Surface Curse",
+        "summary": "Verifies Hermes' first appearance and dual Boon picks, Hecate's alchemy reveal, co-op Shadow cauldron cooking with room-tick countdown and local claim, Surface gate unlock, and per-seat Surface curse damage.",
+        "before": "Presets P2/P3a/P3 across F_Opening01, Hub_Main cauldron cooking, Hub_PreRun Surface gate, and N_Opening01.",
+        "action": "Meet Hermes and claim per-seat Boons → play HecateAboutHermes01 → co-buy WorldUpgradeMixerShadow, verify CookTimeTick & local cauldron claim → unlock Surface gate 555784 and observe per-seat SurfacePenalty damage.",
+        "after": "9/9 edges PASS: world Shadow enters shared inventory, obstacle 558268 clears, and both seats enter N_Opening01 with independent SurfacePenalty damage tracking.",
+        "highlights": [
+          "3.1–3.2: CreateLoot hook prevents opening-room/Hermes GiveLoot deadlocks; seats claim separate Hermes Boons.",
+          "3.4–3.5b: Local Crossroads cauldron cook-claim routes through authority; CookTimeTick decrements on room transitions.",
+          "3.6–3.8: Surface gate 555784 opens cleanly; both seats tick 30→27 HP under SurfacePenalty with independent cumulative counters."
+        ]
+      },
       "media": [
         {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/09-typhon_after_storm_stop-01.webp",
-          "caption": "击败提丰后，原版胜利页正显示 Glory 和右侧的 Results 栏。",
-          "origin": "独立场景重演",
-          "originalSha256": "7f17142b6ba24e457f19c03426fffc99f35f70a65c5c88841a8686f813281958"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/09-typhon_after_storm_stop-02.webp",
-          "caption": "四人在提丰战后的石台上围住发光掉落，界面出现 Gain 提示。原生回执把追加掉落 2000086 对应到 CheckTyphonReward。",
-          "origin": "独立场景重演",
-          "originalSha256": "daff9ed11fd03e557f2cdfe2e295d2e9a15fc1e7fec55f789e68af44bc7f476c"
-        },
-        {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/09-typhon_after_storm_stop-03.webp",
-          "caption": "四人在战后通道的淡紫色光区内会合。同帧原生读回显示追加素材与常规素材均为 1。",
-          "origin": "独立场景重演",
-          "originalSha256": "83a679e4453d9a08840600a5f039c10b1a1438e95d6cc99ae4045730aa390b1d"
-        },
-        {
           "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/09-typhon_after_storm_stop-04.mp4",
-          "caption": "止风后，战果界面关闭，两件奖励先后入账，四席随原门进入战后房。同期游戏读数确认 MixerQBoss 与 MixerMythic 各从 0 增至 1。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "eb0a04cc5514dc315e298427c45ab275e963a213f2d1be13c7d5d3188b7516fb"
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-015812-203010.mp4",
+          "releaseAsset": "mrun-20261203-015812-203010.mp4",
+          "poster": "./thumbs/s3-01.jpg",
+          "caption": {
+            "zh-CN": "S3 地表开门三窗实机录像（3.1–3.8 含 3.5b，共 9/9 边通过）",
+            "en": "S3 Surface Unlock three-window live recording (edges 3.1–3.8 incl. 3.5b, 9/9 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-mrun-s3s5.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-mrun-s3s5.ps1"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s3-01.jpg",
+          "caption": {
+            "zh-CN": "S3 实机关键帧 1：赫尔墨斯首遇与双席祝福菜单同步画面",
+            "en": "S3 Live Keyframe 1: Hermes first appearance and synchronized per-seat Boons"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-015812-203010.mp4",
+            "en": "Extracted from mrun-20261203-015812-203010.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s3-02.jpg",
+          "caption": {
+            "zh-CN": "S3 实机关键帧 2：地表门解封出发与 N_Opening01 地表诅咒生效",
+            "en": "S3 Live Keyframe 2: Departing through the Surface gate into cursed N_Opening01"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-015812-203010.mp4",
+            "en": "Extracted from mrun-20261203-015812-203010.mp4"
+          }
         }
       ]
     },
     {
-      "id": "time_stop",
-      "title": "购买止时咒语",
-      "before": "满足原配方前置，止时尚未购买",
-      "action": "在原釜购买止时咒语",
-      "after": "实际扣料，永久升级写入",
+      "id": "s4",
+      "code": "S4",
+      "tier": "surface",
+      "badge": "9/9 PASS",
+      "videoKey": "mrun/s4",
+      "durationSec": 250.8,
+      "recordedAt": "2026-12-03T02:15:44+01:00",
+      "commit": "9c6e597",
+      "zh-CN": {
+        "title": "莫洛斯入驻与地表解咒",
+        "summary": "完整贯通命运之书购买、死亡对白获赠、次夜查看任务解锁、莫洛斯入驻、带地表诅咒阵亡触发解咒配方、花园独立采收以及购买解咒后无诅咒重返地表。",
+        "before": "预设 P3/P4a，覆盖 Hub_Main 合资购买与花园采收、F_Combat02 与 N_Opening01 死亡对白触发。",
+        "action": "购命运之书 → 阵亡播 MorosGrantsQuestLog → 验证同夜不可看与次夜查看 QuestUnlockMoros → 购莫洛斯入驻并触发二次现身 → 带地表诅咒阵亡获解咒配方 → 席 1 采收花园颠茄 → 合资购解咒咒语再赴 N_Opening01。",
+        "after": "9/9 边全通过：命运之书跨夜门控与原版一致，花园采收仅进操作席钱包，购解咒后两席进 N_Opening01 均无地表诅咒。",
+        "highlights": [
+          "4.1–4.3：实机证实 QuestUnlockMoros 同夜被原版门控拒绝、次夜查看成功写入 QuestsViewed。",
+          "4.6–4.7：带 SurfacePenalty 阵亡共享播放 MorosGrantsSurfacePenaltyCure01；花园收获颠茄精准进席 1 钱包（席 2 不变）。",
+          "4.8–4.9：合资购买 WorldUpgradeSurfacePenaltyCure 后立即从地表门出发，两席诅咒标记均为 False。"
+        ]
+      },
+      "en": {
+        "title": "Moros Arrival & Curing the Surface Curse",
+        "summary": "Completes the Fated List unlock, death-triggered Moros dialogues, next-night quest viewing, Moros arrival, cursed-death cure recipe, per-seat garden harvest, and curse-free Surface departure.",
+        "before": "Presets P3/P4a across Hub_Main co-op purchases & garden plots, F_Combat02, and N_Opening01.",
+        "action": "Buy Fated List → die for MorosGrantsQuestLog → verify same-night block & next-night QuestUnlockMoros view → unlock Moros & trigger second appearance → die under SurfacePenalty → harvest garden nightshade on Seat 1 → buy Surface cure and depart to N_Opening01.",
+        "after": "9/9 edges PASS: stock next-night quest gating holds, garden harvest credits only the harvesting seat, and both seats enter N_Opening01 without SurfacePenalty.",
+        "highlights": [
+          "4.1–4.3: Confirmed same-night rejection of QuestUnlockMoros and next-night QuestsViewed sync.",
+          "4.6–4.7: Cursed death triggers shared MorosGrantsSurfacePenaltyCure01; garden plot 558335 credits Seat 1 only.",
+          "4.8–4.9: Purchasing WorldUpgradeSurfacePenaltyCure immediately clears SurfacePenalty for both seats on the next Surface run."
+        ]
+      },
       "media": [
         {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/10-time_stop-01.webp",
-          "caption": "原菜单只剩 Dissolution of Time 带金色提示。它下方的止风、解咒和地表通路三项已变灰，右侧各有一个勾。",
-          "origin": "独立场景重演",
-          "originalSha256": "6a4d14ca5d601040cf307271036b49fcada489b4d48d5af1c50cfa3d4ef7462b"
+          "kind": "video",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-021544-409669.mp4",
+          "releaseAsset": "mrun-20261203-021544-409669.mp4",
+          "poster": "./thumbs/s4-01.jpg",
+          "caption": {
+            "zh-CN": "S4 莫洛斯与解咒三窗实机录像（4.1–4.9，共 9/9 边通过）",
+            "en": "S4 Moros & Surface Cure three-window live recording (edges 4.1–4.9, 9/9 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-mrun-s3s5.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-mrun-s3s5.ps1"
+          }
         },
         {
-          "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/10-time_stop-02.mp4",
-          "caption": "最后一项止时咒语从釜中购买，随即进入施咒演出。两项材料余额由 7 和 1 均减至 0。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "8a02641aaa9072a0b761dd6b6de4f259ca62557c04e63b8957958740456f4cdf"
+          "kind": "photo",
+          "src": "./thumbs/s4-01.jpg",
+          "caption": {
+            "zh-CN": "S4 实机关键帧 1：十字路口命运之书与莫洛斯解锁链三窗画面",
+            "en": "S4 Live Keyframe 1: Crossroads Fated List and Moros unlock chain across three windows"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-021544-409669.mp4",
+            "en": "Extracted from mrun-20261203-021544-409669.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s4-02.jpg",
+          "caption": {
+            "zh-CN": "S4 实机关键帧 2：地表解咒咒语完成并无诅咒踏上地表",
+            "en": "S4 Live Keyframe 2: Surface cure completed and curse-free departure to N_Opening01"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-021544-409669.mp4",
+            "en": "Extracted from mrun-20261203-021544-409669.mp4"
+          }
         }
       ]
     },
     {
-      "id": "finale",
-      "title": "完成终局对白",
-      "before": "塞勒涅终局对白前置满足，结局标志为假",
-      "action": "从塞勒涅的原生交互进入终局叙事，推进十一句对白",
-      "after": "终局对白记录写入",
+      "id": "s5",
+      "code": "S5",
+      "tier": "surface",
+      "badge": "11/11 PASS",
+      "videoKey": "mrun/s5",
+      "durationSec": 532.6,
+      "recordedAt": "2026-12-03T03:18:21+01:00",
+      "commit": "9c6e597",
+      "zh-CN": {
+        "title": "地表四区完整一夜与奥林匹斯宫殿",
+        "summary": "走通埃费拉城灵魂塔与枢纽开门、色萨利裂谷船舵全员投票、奥林匹斯山与峰顶提丰四守卫全阶段击杀、双席清祝福进入宙斯宫殿、宫殿对白及阿波罗触发回营。",
+        "before": "解咒后预设 P4，覆盖 N/O/P/Q 四区与 Q_Story01 奥林匹斯宫殿。",
+        "action": "N_Opening01 进 N_Hub 摧毁灵魂塔并开 6 塔守卫门 → 击杀波吕斐摩斯 → O 区船舵投票进下一波并击杀厄里斯 → 击杀普罗米修斯 → 击杀提丰并双席清祝福进 Q_Story01 → 宙斯对白与 EndRunBoon 回营。",
+        "after": "11/11 边全通过：地表四守卫双席均各自收获 Boss 材料，船舵投票 0.257 s 达成全员确认，进入宫殿时两席祝福全部清零并顺利回营。",
+        "highlights": [
+          "5.1–5.5：埃费拉 6 灵魂塔开守卫门、色萨利船舵 690894 投票（D061-1）同步刷出下一波敌人。",
+          "5.4/5.6/5.7/5.8：波吕斐摩斯、厄里斯、普罗米修斯、提丰四守卫全阶段击杀，双席各入账四区 Boss 材料。",
+          "5.9–5.11：修复离房清祝福漏清客机与宫殿阿波罗 ActivatePalaceExitPoint 软锁，顺利从 EndRunBoon 回营。"
+        ]
+      },
+      "en": {
+        "title": "Full Surface Ascent & Palace of Zeus",
+        "summary": "Completes Ephyra's Soul Pylons & hub gate, Rift of Thessaly ship-helm voting, all four Surface guardians (Polyphemus, Eris, Prometheus, Typhon), per-seat Boon clearing into the Palace of Zeus, and EndRunBoon return to camp.",
+        "before": "Post-cure preset P4 spanning biomes N, O, P, Q, and Q_Story01 (Palace of Zeus).",
+        "action": "Traverse N_Opening01→N_Hub and unlock the 6-pylon boss gate → defeat Polyphemus → vote on Rift helm 690894 & defeat Eris → defeat Prometheus → defeat Typhon, clear both seats' Boons into Q_Story01 → play ZeusPalaceFirstMeeting and return via EndRunBoon.",
+        "after": "11/11 edges PASS: all four Surface guardians award per-seat drops, ship-helm vote resolves in 0.257 s, both seats enter Q_Story01 with cleared Boons, and PalaceBoonExit01 returns cleanly to Hub_Main.",
+        "highlights": [
+          "5.1–5.5: Ephyra 6-pylon boss door unlock and Rift ship-helm 690894 co-op vote (D061-1) spawning the next wave.",
+          "5.4/5.6/5.7/5.8: Polyphemus, Eris, Prometheus, and Typhon defeated across phases with per-seat guardian materials.",
+          "5.9–5.11: Fixed SetupHeroForEnding guest Boon clearing and Apollo's ActivatePalaceExitPoint sink so EndRunBoon exits cleanly."
+        ]
+      },
       "media": [
         {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/11-finale-01.webp",
-          "caption": "月下马车前，墨利诺厄告诉祖父克洛诺斯，宙斯已经知晓事情的经过。",
-          "origin": "独立场景重演",
-          "originalSha256": "b15bcd023f43841933ed62bcef05031e6377c052b710b9989af2875c34e4b94b"
+          "kind": "video",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-031820-746653.mp4",
+          "releaseAsset": "mrun-20261203-031820-746653.mp4",
+          "poster": "./thumbs/s5-01.jpg",
+          "caption": {
+            "zh-CN": "S5 地表一夜三窗实机录像（5.1–5.11，共 11/11 边通过）",
+            "en": "S5 Surface Run three-window live recording (edges 5.1–5.11, 11/11 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-mrun-s3s5.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-mrun-s3s5.ps1"
+          }
         },
         {
-          "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/11-finale-02.mp4",
-          "caption": "星空马车上，塞勒涅、克洛诺斯和墨利诺厄依次交谈。此段节选原版终场对白的前半。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "baf3ebc27c84d59e3210903cba7878e317687fd360dd5613cebf3cba996c95e5"
+          "kind": "photo",
+          "src": "./thumbs/s5-01.jpg",
+          "caption": {
+            "zh-CN": "S5 实机关键帧 1：地表四区战斗、船舵投票与守卫战实机画面",
+            "en": "S5 Live Keyframe 1: Surface combat, Rift helm vote, and guardian battle across three windows"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-031820-746653.mp4",
+            "en": "Extracted from mrun-20261203-031820-746653.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s5-02.jpg",
+          "caption": {
+            "zh-CN": "S5 实机关键帧 2：奥林匹斯峰顶与宙斯宫殿会面回营实机画面",
+            "en": "S5 Live Keyframe 2: Mount Olympus summit and Palace of Zeus return flow"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-031820-746653.mp4",
+            "en": "Extracted from mrun-20261203-031820-746653.mp4"
+          }
         }
       ]
     },
     {
-      "id": "credits_started",
-      "title": "启动片尾字幕",
-      "before": "已进入终局演出流程",
-      "action": "由原版流程载入 EndCredits01 并启动字幕滚动",
-      "after": "游戏报告字幕场景与正在进行的滚动",
+      "id": "s6",
+      "code": "S6",
+      "tier": "endgame",
+      "badge": "11/11 PASS",
+      "videoKey": "mrun/s6",
+      "durationSec": 967.4,
+      "recordedAt": "2026-12-02T21:54:40+01:00",
+      "commit": "9c6e597",
+      "zh-CN": {
+        "title": "扎格列欧斯会面链与哈迪斯长矛",
+        "summary": "完整验证强制进哈迪斯囚室 I_Story01、梦境镜子六段扎格列欧斯会面链（02 至 05）、未取长矛拒绝用镜负向校验、拾取长矛进世界库存以及奥林匹斯宙斯二次会面。",
+        "before": "链式区段预设 P6_02–P6_05，覆盖塔耳塔罗斯 I_Combat02→I_Story01、I_PostBoss01 卧室与 Q_Story01。",
+        "action": "走原版单门强制进 I_Story01 → 依次推进 ZagreusPastMeeting02 至 04_3 回营 → 验证未拾矛时 NightMirror01 被原版拒用 → 拾取长矛 800279 进世界库存并完成 05 会面 → 完成宙斯二次会面。",
+        "after": "11/11 边全通过：六段梦境对白三端均落盘 true，世界库存 HadesSpearPoints 同步为 1（两席共享），未拾矛门控严格生效。",
+        "highlights": [
+          "6.1：I_Combat02 走原版单门强制进入 I_Story01（Story_Hades_01），木偶 25/25。",
+          "6.2a–6.2f & 6.3：完整跑通 ZagreusPastMeeting02/02_2/03/04/04_2/04_3/05 全链并逐段回营校验三端记录。",
+          "6.3a–6.3b & 6.4：未拾取 HadesSpear01 时镜子正确拒用，拾取后入世界库存（席 1/2 均为 1）；宫殿宙斯二次会面发起席/共享席视图零报错。"
+        ]
+      },
+      "en": {
+        "title": "Zagreus Meeting Chain & Spear of Hades",
+        "summary": "Verifies forced entry into Hades' chamber (I_Story01), the entire six-step Zagreus dream mirror chain (02 through 05), negative mirror-lock verification before picking up the spear, world-inventory spear pickup, and Zeus' second palace meeting.",
+        "before": "Chained presets P6_02–P6_05 across I_Combat02→I_Story01, I_PostBoss01 bedchamber, and Q_Story01.",
+        "action": "Take forced single door into I_Story01 → advance ZagreusPastMeeting02 through 04_3 → verify NightMirror01 rejects use before spear pickup → claim HadesSpear01 (800279) into world inventory and complete meeting 05 → play ZeusPalaceMeeting02.",
+        "after": "11/11 edges PASS: every dream meeting syncs true across all three windows, world HadesSpearPoints updates to 1 for both seats, and pre-spear mirror gating holds.",
+        "highlights": [
+          "6.1: Forced single exit from I_Combat02 enters I_Story01 (Story_Hades_01) with 25/25 puppets.",
+          "6.2a–6.2f & 6.3: All seven Zagreus dream meetings (02 through 05) sync cleanly through KillHero return to Hub_Main.",
+          "6.3a–6.3b & 6.4: Negative check confirms mirror refuses activation until HadesSpear01 enters world inventory; ZeusPalaceMeeting02 renders own/shared views with 0 errors."
+        ]
+      },
       "media": [
         {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/12-credits_started-01.webp",
-          "caption": "片尾滚动开始后，月亮马车旁出现 Supergiant Games 标识与第一批制作人员姓名。",
-          "origin": "独立场景重演",
-          "originalSha256": "e94a89bcc448729d3cd72031ded98330989a6ec206cdc7dc486d565a0ba3405a"
-        },
-        {
           "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/12-credits_started-02.mp4",
-          "caption": "马车驶过云海，Supergiant Games 标识与首批制作人员名单从画面底部升起。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "9a4dfe71dc3b90a929a2e3d89f83fd9aea416416fe6b9bdd177f21c1d4d68a04"
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261202-215440-274959.mp4",
+          "releaseAsset": "mrun-20261202-215440-274959.mp4",
+          "poster": "./thumbs/s6-01.jpg",
+          "caption": {
+            "zh-CN": "S6 扎格列欧斯链与长矛三窗实机录像（6.1–6.4，共 11/11 边通过）",
+            "en": "S6 Zagreus Chain & Spear three-window live recording (edges 6.1–6.4, 11/11 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-mrun-s6s8.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-mrun-s6s8.ps1"
+          }
         },
         {
           "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/12-credits_started-03.webp",
-          "caption": "原字幕滚动到演职员姓名。左侧是月下马车，右侧列出设计、动画、工程等职务。",
-          "origin": "独立场景重演",
-          "originalSha256": "5e275e357b46684300b9e87b8b4b9982066062d5fe9f84247917a875a9e4dd11"
+          "src": "./thumbs/s6-01.jpg",
+          "caption": {
+            "zh-CN": "S6 实机关键帧 1：塔耳塔罗斯梦境卧室与扎格列欧斯会面链三窗画面",
+            "en": "S6 Live Keyframe 1: Tartarus dream bedchamber and Zagreus mirror chain across three windows"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261202-215440-274959.mp4",
+            "en": "Extracted from mrun-20261202-215440-274959.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s6-02.jpg",
+          "caption": {
+            "zh-CN": "S6 实机关键帧 2：拾取长矛进世界库存与奥林匹斯宫殿二次会面",
+            "en": "S6 Live Keyframe 2: Spear world-inventory pickup and Zeus' second palace meeting"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261202-215440-274959.mp4",
+            "en": "Extracted from mrun-20261202-215440-274959.mp4"
+          }
         }
       ]
     },
     {
-      "id": "credits_finished",
-      "title": "字幕结束与返营",
-      "before": "片尾字幕正在运行",
-      "action": "等待原版滚动结束并执行返回",
-      "after": "结局标志写入，原四席在十字路口重新绑定",
+      "id": "s7",
+      "code": "S7",
+      "tier": "endgame",
+      "badge": "8/8 PASS",
+      "videoKey": "mrun/s7",
+      "durationSec": 713.6,
+      "recordedAt": "2026-12-02T22:27:43+01:00",
+      "commit": "9c6e597",
+      "zh-CN": {
+        "title": "止风咒语与提丰神话材料",
+        "summary": "验证团队材料视图触发赫卡忒提丰/止风对白、消耗世界长矛与双席各自原价合资购买止风咒语、止风击杀提丰掉落并拾取神话材料进世界库存、止风后地表门自动锁定与二次击杀不再重复掉落。",
+        "before": "预设 P7a/P7b/P7，涵盖 Hub_Main 赫卡忒对白与大釜合资、Q_Boss01 提丰与 Hub_PreRun 地表门。",
+        "action": "触发 HecateAboutTyphonFight03（含 7.1b 变体）与 HecateAboutStormStop01 → 合资购 WorldUpgradeStormStop → 止风击杀提丰并由席 2 拾取 MixerMythicDrop → 校验地表门锁定与二次击杀不再掉神话。",
+        "after": "8/8 边全通过：世界长矛清零且双席按原价各自扣沙/镜，神话材料入世界库存（1/1），止风后地表门 555784 锁定并切为 558268。",
+        "highlights": [
+          "7.1–7.2：实机验证 D061-7 团队材料视图（仅席 2 持虚空镜时席 1 仍可触发赫卡忒提丰对白）与 7.1b 变体门控。",
+          "7.3：合资购买止风消耗世界矛 1→0、席 1 与席 2 各自扣除原价沙与镜，三端均写入 WorldUpgradeStormStop=true。",
+          "7.4–7.7：止风击杀提丰掉落 MixerMythicDrop 并入世界库存；地表门正确锁定且二次击杀仅掉常规虚空镜。"
+        ]
+      },
+      "en": {
+        "title": "Storm Stop Incantation & Mythic Material",
+        "summary": "Verifies team-view Hecate dialogues for Typhon & Storm Stop, co-op Storm Stop purchase consuming the shared spear plus per-seat reagents, Storm-Stopped Typhon mythic drop into world inventory, Surface gate lock, and no duplicate mythic drop on re-kill.",
+        "before": "Presets P7a/P7b/P7 across Hub_Main dialogues/cauldron, Q_Boss01 Typhon, and Hub_PreRun Surface gate.",
+        "action": "Play HecateAboutTyphonFight03 (incl. 7.1b variant) & HecateAboutStormStop01 → co-buy WorldUpgradeStormStop → defeat Typhon with Storm Stop & claim MixerMythicDrop on Seat 2 → check Surface gate lock and negative re-kill drop.",
+        "after": "8/8 edges PASS: world spear drops 1→0 while each seat pays full sand/lens cost, MixerMythic enters world inventory (1/1), Surface door locks cleanly, and second kill drops no extra mythic.",
+        "highlights": [
+          "7.1–7.2: D061-7 team material view lets Seat 1 trigger Hecate's Typhon line even when only Seat 2 holds Void Lens.",
+          "7.3: WorldUpgradeStormStop consumes world spear once and charges each seat full personal sand/lens costs.",
+          "7.4–7.7: Storm-Stopped Typhon drops MixerMythicDrop into world inventory; Surface door 555784 locks and re-kill drops only MixerQBossDrop."
+        ]
+      },
       "media": [
         {
-          "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/13-credits_finished-01.webp",
-          "caption": "字幕落幕后，原版金框全家福出现。旁白说哈迪斯与王后珀耳塞福涅一同重登王位。",
-          "origin": "独立场景重演",
-          "originalSha256": "6cbcf479734bca1b1ad1ce212fcdd6e0e83fc9054784a0ee196050ca14121e88"
+          "kind": "video",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261202-222743-481790.mp4",
+          "releaseAsset": "mrun-20261202-222743-481790.mp4",
+          "poster": "./thumbs/s7-01.jpg",
+          "caption": {
+            "zh-CN": "S7 止风三窗实机录像（7.1–7.7 含 7.1b，共 8/8 边通过）",
+            "en": "S7 Storm Stop three-window live recording (edges 7.1–7.7 incl. 7.1b, 8/8 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-mrun-s6s8.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-mrun-s6s8.ps1"
+          }
         },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s7-01.jpg",
+          "caption": {
+            "zh-CN": "S7 实机关键帧 1：十字路口赫卡忒对白与大釜合资购买止风咒语",
+            "en": "S7 Live Keyframe 1: Hecate Storm Stop dialogue and co-op cauldron purchase"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261202-222743-481790.mp4",
+            "en": "Extracted from mrun-20261202-222743-481790.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s7-02.jpg",
+          "caption": {
+            "zh-CN": "S7 实机关键帧 2：止风击杀提丰掉落神话材料并验证地表门锁定",
+            "en": "S7 Live Keyframe 2: Storm-Stopped Typhon mythic drop and Surface gate lock verification"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261202-222743-481790.mp4",
+            "en": "Extracted from mrun-20261202-222743-481790.mp4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s8",
+      "code": "S8",
+      "tier": "endgame",
+      "badge": "3/3 PASS",
+      "videoKey": "mrun/s8",
+      "durationSec": 111.7,
+      "recordedAt": "2026-12-02T22:29:54+01:00",
+      "commit": "9c6e597",
+      "zh-CN": {
+        "title": "止时咒语与营地门锁解锁",
+        "summary": "验证胜后克洛诺斯开场共享对白、集齐止时材料未购时十字路口出口被原版剧情锁住，以及消耗世界神话材料与双席各自原价购买止时后出口立即解锁。",
+        "before": "预设 P6_base（进入 I_Boss01）与 P8a（Hub_Main，世界神话=1，两席各有足额黄道沙）。",
+        "action": "进 I_Boss01 推进 ChronosBossWonAgainstHim01 开场对白 → 在 Hub_Main 验证未购止时尝试切 Hub_PreRun 被拒 → 合资购买 WorldUpgradeTimeStop 后再切 Hub_PreRun。",
+        "after": "3/3 边全通过：Boss 开场突发对白无聚集死锁，可买未买时出口严锁，合资买止时消耗世界神话 1→0、双席各扣黄道沙并即时放行进训练场。",
+        "highlights": [
+          "8.1：修复无发起席 Boss 开场对白误进 TalkGather 的问题，12 步顺畅推完 ChronosBossWonAgainstHim01。",
+          "8.2：材料齐备尚未买止时，尝试走出口门 391697 被原版规则拦截留在 Hub_Main。",
+          "8.3：购买 WorldUpgradeTimeStop 后新增的 refreshHubExit 即时刷新门锁，席 1 立刻切换至 Hub_PreRun。"
+        ]
+      },
+      "en": {
+        "title": "Time Stop Incantation & Camp Exit Unlock",
+        "summary": "Verifies Chronos' post-victory opening dialogue, Crossroads exit locking while Time Stop is affordable but unpurchased, and immediate exit unlock after co-op purchase.",
+        "before": "Presets P6_base (I_Boss01) and P8a (Hub_Main with world MixerMythic=1 and per-seat Zodiac Sand).",
+        "action": "Enter I_Boss01 and advance ChronosBossWonAgainstHim01 → confirm hub exit 391697 stays locked before purchasing Time Stop → co-buy WorldUpgradeTimeStop and switch to Hub_PreRun.",
+        "after": "3/3 edges PASS: Boss opening dialogue advances without gather deadlock, unpurchased Time Stop locks the hub exit, and purchasing consumes world mythic 1→0 plus per-seat sand before unlocking Hub_PreRun.",
+        "highlights": [
+          "8.1: Fixed Boss opening dialogue TalkGather deadlock; ChronosBossWonAgainstHim01 completes cleanly in 12 steps.",
+          "8.2: Verified hub exit 391697 stays blocked while WorldUpgradeTimeStop is affordable yet unpurchased.",
+          "8.3: refreshHubExit unlocks the camp door immediately after co-op purchase so Seat 1 enters Hub_PreRun."
+        ]
+      },
+      "media": [
         {
           "kind": "video",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/13-credits_finished-02.mp4",
-          "caption": "字幕末页淡出后，画面进入冥界全家福。视频随后跳切至同一次录制稍后的十字路口，四个名牌重新可见，原生读回确认四席恢复控制。",
-          "origin": "独立场景重演 · 专服视角 · OBS 1080p60",
-          "originalSha256": "c67f72c31843bdff85042ed15bd3a34a3ac3b5f363b5335f2aa0e7587377c1e2"
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261202-222954-336501.mp4",
+          "releaseAsset": "mrun-20261202-222954-336501.mp4",
+          "poster": "./thumbs/s8-01.jpg",
+          "caption": {
+            "zh-CN": "S8 止时三窗实机录像（8.1–8.3，共 3/3 边通过）",
+            "en": "S8 Time Stop three-window live recording (edges 8.1–8.3, 3/3 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-mrun-s6s8.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-mrun-s6s8.ps1"
+          }
         },
         {
           "kind": "photo",
-          "url": "https://github.com/MuGdxy/Hades2Together/releases/download/milestone-media-13-r2/13-credits_finished-03.webp",
-          "caption": "结局演出与返营对白结束。PlayerA、PlayerB、PlayerC、PlayerD 的名牌重新出现在十字路口，四席均已恢复控制。",
-          "origin": "独立场景重演",
-          "originalSha256": "e4fc8db19490156db7f687ba28223507fbffe4ff787075b10786faee25ff378c"
+          "src": "./thumbs/s8-01.jpg",
+          "caption": {
+            "zh-CN": "S8 实机关键帧 1：塔耳塔罗斯克洛诺斯胜后开场对白三窗同步",
+            "en": "S8 Live Keyframe 1: Chronos post-victory opening dialogue across three windows"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261202-222954-336501.mp4",
+            "en": "Extracted from mrun-20261202-222954-336501.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s8-02.jpg",
+          "caption": {
+            "zh-CN": "S8 实机关键帧 2：大釜合资购买止时咒语并解锁十字路口训练场门",
+            "en": "S8 Live Keyframe 2: Co-op Time Stop purchase and unlocked Crossroads training gate"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261202-222954-336501.mp4",
+            "en": "Extracted from mrun-20261202-222954-336501.mp4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s9",
+      "code": "S9",
+      "tier": "endgame",
+      "badge": "8/8 PASS",
+      "videoKey": "mrun/s9",
+      "durationSec": 616.0,
+      "recordedAt": "2026-12-03T02:55:14+01:00",
+      "commit": "9c6e597",
+      "zh-CN": {
+        "title": "终局决战、克洛诺斯回忆房与恢复之家",
+        "summary": "完整打通最终克洛诺斯三阶段无限死亡抗拒、击杀进卧室、席 2 发起 06 对白化身为克洛诺斯进入回忆房（席 1 隐身观演）、回忆恢复并进入恢复之家解救家人、五位家人交替对白解锁两道走廊阻挡，最终由塞勒涅送入片尾房间。",
+        "before": "预设 P9（止时已买 + HecateMissing），从最终三阶段 I_Boss01 一路贯通至 EndCredits01。",
+        "action": "席 2 验证第 3 相两次无限死亡抗拒 → 击杀克洛诺斯进卧室 → 席 2 发起 ZagreusPastMeeting06 直达 I_ChronosFlashback01 → 推完捉迷藏对白跨图进 I_DeathAreaRestored → 推完 TrueEnding01/02 解救家人 → 两席交替完成 5 位家人对白与塞勒涅对白进 EndCredits01。",
+        "after": "8/8 边全通过：回忆房中权威与双客机精准同步扮演席（form）与观演席（hidden），离开后双端无误恢复自身形态，五家人对白依次破除走廊阻挡并三端同步进入片尾。",
+        "highlights": [
+          "9.1–9.2：最终克洛诺斯第 3 相席 2 连续两次受致命伤均触发无限死亡抗拒（LastStandsUsed 0→2，未倒地）。",
+          "9.3–9.4：席 2 发起 06 对白扮克洛诺斯进入回忆房（G1 own=hidden puppets=2:form，G2 own=form puppets=1:hidden，errors=0）；修复换图残留线程过早解锁门。",
+          "9.5–9.8：解救家人全员在场（木偶 11/11），双席交替完成扎格列欧斯/阿基里斯/刻耳柏洛斯/珀耳塞福涅/哈迪斯 5 句对白并由塞勒涅进入 EndCredits01。"
+        ]
+      },
+      "en": {
+        "title": "Final Battle, Chronos Flashback & Restored House",
+        "summary": "Runs through final 3-phase Chronos' infinite Death Defiance, kill into the bedchamber, Seat 2 initiating meeting 06 to become Chronos in the Flashback (while Seat 1 watches hidden), restoration of the House of Hades, family rescue, all five family dialogues clearing hallway blocks, and Selene's transition to credits.",
+        "before": "Preset P9 (Time Stop purchased + HecateMissing), spanning final I_Boss01 all the way to EndCredits01.",
+        "action": "Verify Seat 2 infinite Death Defiance in Phase 3 → defeat Chronos into I_PostBoss01 → Seat 2 triggers ZagreusPastMeeting06 into I_ChronosFlashback01 → finish hide-and-seek dialogues into I_DeathAreaRestored → advance TrueEnding01/02 → alternate all 5 family dialogues and SeleneTrueEnding01.",
+        "after": "8/8 edges PASS: actor (Chronos form) and hidden spectator roles sync cleanly across all three windows, restore cleanly on exit, clear both hallway blocks, and enter EndCredits01 in lockstep.",
+        "highlights": [
+          "9.1–9.2: Seat 2 survives two lethal blows in Phase 3 via infinite Death Defiance (LastStandsUsed 0→2, never downed).",
+          "9.3–9.4: Flashback assigns Seat 2 as Chronos actor and hides Seat 1 (errors=0 on both guests); fixed stale thread premature door unlock.",
+          "9.5–9.8: Full rescued family present (11/11 puppets); alternating seats finish all 5 family dialogues and enter EndCredits01 via Selene."
+        ]
+      },
+      "media": [
+        {
+          "kind": "video",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-025513-942189.mp4",
+          "releaseAsset": "mrun-20261203-025513-942189.mp4",
+          "poster": "./thumbs/s9-01.jpg",
+          "caption": {
+            "zh-CN": "S9 终局与回忆三窗实机录像（9.1–9.8，共 8/8 边通过）",
+            "en": "S9 Final Battle & Flashback three-window live recording (edges 9.1–9.8, 8/8 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-mrun-s9s11.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-mrun-s9s11.ps1"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s9-01.jpg",
+          "caption": {
+            "zh-CN": "S9 实机关键帧 1：克洛诺斯终局与回忆房扮演/观演视角同步",
+            "en": "S9 Live Keyframe 1: Final Chronos and Chronos Flashback actor/spectator sync"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-025513-942189.mp4",
+            "en": "Extracted from mrun-20261203-025513-942189.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s9-02.jpg",
+          "caption": {
+            "zh-CN": "S9 实机关键帧 2：恢复之家家人团聚对白与塞勒涅进入片尾",
+            "en": "S9 Live Keyframe 2: Restored House family reunion and Selene transition to credits"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-025513-942189.mp4",
+            "en": "Extracted from mrun-20261203-025513-942189.mp4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s10",
+      "code": "S10",
+      "tier": "endgame",
+      "badge": "3/3 PASS",
+      "videoKey": "mrun/s10",
+      "durationSec": 1170.2,
+      "recordedAt": "2026-12-02T23:29:48+01:00",
+      "commit": "9c6e597",
+      "zh-CN": {
+        "title": "694 行完整片尾自然滚动与真结局回营",
+        "summary": "在 EndCredits01 推进终局对白进入三端同步片尾滚动，不跳过、不加速自然等待全部 694/694 行制作人员名单完整播完，写入真结局标记并回营，再验证真结局后地表门重新解锁。",
+        "before": "预设 P9 进入 EndCredits01，三端处于片尾同步状态；后段使用 P10 验证 Hub_PreRun 地表门。",
+        "action": "推进 TrueEndingFinale01（13 次）进入 credits=scroll → 全程等待三端自然滚完 694/694 行并自动返回 Hub_Main → 进入 Hub_PreRun 读回地表门状态。",
+        "after": "3/3 边全通过：权威与双客机均完整渲染 spawned=694/694（scrollSeconds=335.39 s），正确写入 PlayedTrueEnding/ReachedTrueEnding/雕像标记并解锁地表门 555784。",
+        "highlights": [
+          "10.1：三端同步进入 ph=scroll，隐藏两席英雄本体并以原版歌曲（306 s）与 694 行节拍同步滚动。",
+          "10.2：无跳帧、无超时自然滚完全部 694/694 行，修复长时服务 2 GiB 字节计数溢出后稳定落回 Hub_Main。",
+          "10.3：真结局达成后 Hub_PreRun 解锁门 555784 恢复可用，锁定障碍 558268 自动移除。"
+        ]
+      },
+      "en": {
+        "title": "Full 694-Line Credits Scroll & True Ending",
+        "summary": "Advances TrueEndingFinale01 into synchronized credits scrolling across all three windows, waits naturally without skipping through all 694/694 credit lines to write True Ending flags and return to camp, then verifies Surface gate re-unlock.",
+        "before": "Preset P9 in EndCredits01 for the live credits run; preset P10 in Hub_PreRun for post-ending gate verification.",
+        "action": "Advance TrueEndingFinale01 (13 steps) into credits=scroll → wait for all 694/694 lines to finish naturally across all three windows → verify Hub_PreRun Surface door unlock.",
+        "after": "3/3 edges PASS: Authority, Guest 1, and Guest 2 all reach spawned=694/694 (335.39 s game time), set PlayedTrueEnding/ReachedTrueEnding/sculpture flags, return to Hub_Main, and unlock Surface gate 555784.",
+        "highlights": [
+          "10.1: All three windows enter ph=scroll together, hiding heroes and syncing to the 306 s song & 694-line cadence.",
+          "10.2: Natural unskipped completion (694/694 on Authority, G1, and G2); caught and fixed 32-bit byte-counter overflow in long-running stream status.",
+          "10.3: ReachedTrueEnding restores Surface gate 555784 and removes lock obstacle 558268 in Hub_PreRun."
+        ]
+      },
+      "media": [
+        {
+          "kind": "video",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261202-232948-033227.mp4",
+          "releaseAsset": "mrun-20261202-232948-033227.mp4",
+          "poster": "./thumbs/s10-01.jpg",
+          "caption": {
+            "zh-CN": "S10 完整片尾三窗实机录像（10.1–10.3，全程 694/694 行自然滚完，3/3 边通过）",
+            "en": "S10 Full Credits three-window live recording (edges 10.1–10.3, full 694/694 scroll, 3/3 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-mrun-s9s11.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-mrun-s9s11.ps1"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s10-01.jpg",
+          "caption": {
+            "zh-CN": "S10 实机关键帧 1：终局对白与三窗同步片尾开场画面",
+            "en": "S10 Live Keyframe 1: True Ending finale dialogue and synchronized credits start"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261202-232948-033227.mp4",
+            "en": "Extracted from mrun-20261202-232948-033227.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s10-02.jpg",
+          "caption": {
+            "zh-CN": "S10 实机关键帧 2：三窗同步完整片尾滚动与真结局回营验证",
+            "en": "S10 Live Keyframe 2: Synchronized 694-line credits scroll and return to Hub_Main"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261202-232948-033227.mp4",
+            "en": "Extracted from mrun-20261202-232948-033227.mp4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s11",
+      "code": "S11",
+      "tier": "endgame",
+      "badge": "9/9 PASS",
+      "videoKey": "mrun/s11",
+      "durationSec": 712.5,
+      "recordedAt": "2026-12-03T02:42:31+01:00",
+      "commit": "9c6e597",
+      "zh-CN": {
+        "title": "命运三女神尾声与终局领奖",
+        "summary": "从真结局后的新克洛诺斯对白与莫洛斯尾声解锁起步，贯通酒馆/浴场/钓点与钓竿世界解锁、团队主线送礼、8 句尾声前置对白链（含混沌赐福）、俄刻阿诺斯三房莫洛斯信物触发命运三女神尾声，到命运之书双席领奖。",
+        "before": "链式区段预设 P10→P11a→P11b→P11c→P11，覆盖十字路口、N/P/F/G/Chaos 多区与命运之书。",
+        "action": "完成新克洛诺斯两段对白与莫洛斯解锁 → 合资购三设施与钓竿 → 送礼抽样 Hecate/Moros/Heracles → 跑完 8 句尾声前置对白与莫洛斯进度句 → G_Combat03 席 2 装莫洛斯信物触发第 3 房 FatesEpilogue01（123 步）→ 命运之书领 QuestRescueFatesTrue 奖励。",
+        "after": "9/9 边全通过：三设施/钓竿/送礼/8 句对白（含混沌 TrialUpgrade）三端全录，命运三女神 123 步终局演出顺利回营，命运之书领奖让席 1 与席 2 各自入账 WeaponPointsRare=3。",
+        "highlights": [
+          "11.4–11.6：修复满级主线送礼约会团队事件路由，以及混沌 TransformingTraits 共享拾取与回滚 SkipExpire 语义，8 句尾声前置全通。",
+          "11.8：将 CurrentRoom.UsedBlockDeath 归位为房间级后，G 区第 3 房精准满足 SumPrevRooms=3 并播完 123 步 FatesEpilogue01。",
+          "11.9：命运之书 QuestRescueFatesTrue 兑奖一次向全体在线席发奖，两访客钱包均读回 WeaponPointsRare=3。"
+        ]
+      },
+      "en": {
+        "title": "The Fates Epilogue & Final Quest Cashout",
+        "summary": "Covers post-ending Neo-Chronos lines, Moros epilogue unlock, Taverna/Bathhouse/Fishing Pier & Fishing Rod unlocks, team mainline gifting, all 8 epilogue prerequisite dialogues (incl. Chaos TrialUpgrade), Oceanus 3-room BlockDeath Fates epilogue, and Fated List reward cashout.",
+        "before": "Chained presets P10→P11a→P11b→P11c→P11 across Hub_Main, N/P/F/G/Chaos rooms, and the Fated List.",
+        "action": "Play Neo-Chronos & Moros unlock lines → buy 3 camp facilities & Fishing Rod → sample mainline gifts → complete all 8 epilogue prerequisite lines & Moros progress → trigger 3rd-room BlockDeath FatesEpilogue01 (123 steps) in G_Combat03 → cash out QuestRescueFatesTrue.",
+        "after": "9/9 edges PASS: all facilities, gifts, and 8 dialogues sync across three windows, the 123-step Fates epilogue completes into Hub_Main, and QuestRescueFatesTrue awards WeaponPointsRare=3 to both seats.",
+        "highlights": [
+          "11.4–11.6: Fixed max-affinity mainline gift dates (TeamGift) and Chaos TransformingTraits shared pickup/rollback; all 8 epilogue lines pass.",
+          "11.8: Making CurrentRoom.UsedBlockDeath room-scoped satisfies stock SumPrevRooms=3 in G_Combat03 and completes 123-step FatesEpilogue01.",
+          "11.9: Cashing out QuestRescueFatesTrue credits WeaponPointsRare=3 to both Seat 1 and Seat 2 with zero save drift."
+        ]
+      },
+      "media": [
+        {
+          "kind": "video",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-024230-769225.mp4",
+          "releaseAsset": "mrun-20261203-024230-769225.mp4",
+          "poster": "./thumbs/s11-01.jpg",
+          "caption": {
+            "zh-CN": "S11 尾声三窗实机录像（11.1–11.9，共 9/9 边通过）",
+            "en": "S11 Epilogue three-window live recording (edges 11.1–11.9, 9/9 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-mrun-s9s11.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-mrun-s9s11.ps1"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s11-01.jpg",
+          "caption": {
+            "zh-CN": "S11 实机关键帧 1：尾声设施解锁、主线送礼与 8 句前置对白链",
+            "en": "S11 Live Keyframe 1: Epilogue facilities, mainline gifts, and 8 prerequisite dialogues"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-024230-769225.mp4",
+            "en": "Extracted from mrun-20261203-024230-769225.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/s11-02.jpg",
+          "caption": {
+            "zh-CN": "S11 实机关键帧 2：命运三女神尾声演出与命运之书双席领奖",
+            "en": "S11 Live Keyframe 2: Fates epilogue presentation and per-seat Fated List cashout"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-024230-769225.mp4",
+            "en": "Extracted from mrun-20261203-024230-769225.mp4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "x1-x5",
+      "code": "X1–X5",
+      "tier": "coop",
+      "badge": "5/5 PASS",
+      "videoKey": "mrun/x",
+      "durationSec": 108.5,
+      "recordedAt": "2026-12-03T03:40:41+01:00",
+      "commit": "9c6e597",
+      "zh-CN": {
+        "title": "多人专属规则五项全验（X1–X5）",
+        "summary": "集中实机验证五项原版单机不存在的多人专属规则：倒地换房 1 HP 复活、出门投票中掉线立即自动放行、主线对白 1:1 分票归发起者、2 人动态缩放 + 夜中排队 + 回营复制独立个人档案，以及代表席倒地无缝转交接管房间事件。",
+        "before": "两席在线位于 F_Combat01/F_Combat02/F_Story01，按单项边构造倒地、掉线、分票、新玩家加入与代表席倒地前态。",
+        "action": "依次执行 X1 席 2 倒地换房、X2 席 1 投票中席 2 断线、X3 涅墨西斯选项 1:1 分票、X4 局内新身份接入并回营入座复制、X5 席 1 倒地后触发房间事件对白。",
+        "after": "5/5 多人专属边全部三端通过：换房 1 HP 复活、掉线 0.892 s 立即过门免等 30 s、1:1 分票采纳发起者、新玩家回营入座且钱包独立、代表席无缝交由席 2 接管。",
+        "highlights": [
+          "X1–X2：席 2 倒地换房恢复 1/30 HP；投票中席 2 掉线 0.892 s 即以 all_confirmed 过门（无须干等 30 s 超时）。",
+          "X3：涅墨西斯主线选项 1:1 平票按规则 reason=tie_talker 采纳发起者（席 1）所选第 2 项。",
+          "X4–X5：2 人难度缩放 k=1.5 生效、夜中新人排队并在回营自动独立复制入座；席 1 倒地后 repSeat 立即转交席 2 接管房间事件。"
+        ]
+      },
+      "en": {
+        "title": "Co-op Exclusive Rules Suite (X1–X5)",
+        "summary": "Verifies all five multiplayer-only rules in live play: 1 HP revive on room transition, instant vote pass on teammate disconnect, 1:1 dialogue tie-breaker favoring the initiator, party scaling + mid-run join queue + independent profile copy at camp, and representative seat handoff when Seat 1 is downed.",
+        "before": "Two live seats in F_Combat01, F_Combat02, and F_Story01 staged for downing, disconnect, split vote, newcomer join, and repSeat handoff.",
+        "action": "Execute X1 downed room exit → X2 disconnect mid-exit-vote → X3 Nemesis choice 1:1 split vote → X4 mid-run newcomer join & return to camp → X5 down Seat 1 before room event dialogue.",
+        "after": "5/5 co-op edges PASS: downed teammate revives at 1/30 HP, disconnect resolves exit vote in 0.892 s (skipping 30 s wait), tie picks initiator's choice, newcomer joins independently at camp, and Seat 2 seamlessly takes over as repSeat.",
+        "highlights": [
+          "X1–X2: Downed Seat 2 revives at 1/30 HP in the next room; Seat 2 disconnecting mid-vote immediately passes exit in 0.892 s.",
+          "X3: 1:1 split vote on Nemesis mainline choice resolves cleanly via reason=tie_talker in favor of initiator Seat 1.",
+          "X4–X5: 2-player scaling k=1.5 active, mid-run newcomer queues and gets an independent Seat 3 copy at Hub_Main; repSeat hands off to Seat 2 when Seat 1 falls."
+        ]
+      },
+      "media": [
+        {
+          "kind": "video",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-034041-250024.mp4",
+          "releaseAsset": "mrun-20261203-034041-250024.mp4",
+          "poster": "./thumbs/x1-x5-01.jpg",
+          "caption": {
+            "zh-CN": "X1–X5 多人专属边三窗实机录像（5/5 全部通过）",
+            "en": "X1–X5 Co-op Exclusive Edges three-window live recording (5/5 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-mrun-x.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-mrun-x.ps1"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/x1-x5-01.jpg",
+          "caption": {
+            "zh-CN": "X1–X5 实机关键帧 1：倒地换房复活、投票掉线豁免与对白分票仲裁",
+            "en": "X1–X5 Live Keyframe 1: Room-change revive, disconnect vote exemption, and choice tie-breaker"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-034041-250024.mp4",
+            "en": "Extracted from mrun-20261203-034041-250024.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/x1-x5-02.jpg",
+          "caption": {
+            "zh-CN": "X1–X5 实机关键帧 2：中途加入回营独立复制与代表席无缝接管",
+            "en": "X1–X5 Live Keyframe 2: Mid-run newcomer camp seating and representative seat handoff"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 mrun-20261203-034041-250024.mp4",
+            "en": "Extracted from mrun-20261203-034041-250024.mp4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "speechsync",
+      "code": "D093 · Speech",
+      "tier": "coop",
+      "badge": "3/3 PASS",
+      "videoKey": "speechsync/live",
+      "durationSec": 34.2,
+      "recordedAt": "2026-12-02T20:43:49+01:00",
+      "commit": "50b9a8e",
+      "zh-CN": {
+        "title": "D093 原版语音与字幕 ev2 同步",
+        "summary": "验证非锁操作战斗语音与字幕的可见性分离架构：权威端开启精简演出（authorityPresentation=false）后关闭自身字幕并将 PlaySpeech 经 ev2 广播，双访客窗口调用原版 PlaySpeech 按各自窗口语言实时播放语音并显示原生字幕。",
+        "before": "F_Boss01（赫卡忒），权威端启用 authorityPresentation=false，两访客处于视图模式。",
+        "action": "重置 F_Boss01 并双席战斗 20 秒，触发赫卡忒原版战斗语音（如 /VO/Hecate_0487）并读回三端语音/字幕统计。",
+        "after": "权威捕获并抑制字幕 dEvents=+2 / dSuppressed=+2，席 1 与席 2 各自经 ev2 播放 dPlayed=+2 并渲染原版语言字幕；viewGuard/persist/platform 增量全为 0。",
+        "highlights": [
+          "权威端在 authorityPresentation=false 下置 UseSubtitles=false，零多余 UI 开销且精准广播语音 cue。",
+          "双访客窗口接收 ev2 speech 后直接调用原版 PlaySpeech，自动随各窗口中/英语言渲染原生字幕框。",
+          "全程双访客木偶 18/18、viewGuard +0/+0、D040 隔离零违例、真实 Saved Games 零改动。"
+        ]
+      },
+      "en": {
+        "title": "D093 Stock Speech & Subtitle ev2 Sync",
+        "summary": "Verifies visibility-only sync for non-locking combat speech and subtitles: Authority runs with authorityPresentation=false (disabling its own subtitles while emitting ev2 speech), and both guest windows invoke stock PlaySpeech to play audio and display native subtitles in each window's language.",
+        "before": "F_Boss01 (Hecate) with authorityPresentation=false on Authority and both guests in view mode.",
+        "action": "Reset F_Boss01 and run 20 s of dual-seat combat to trigger Hecate's stock combat speech (e.g., /VO/Hecate_0487) while reading back all three windows.",
+        "after": "Authority captures & suppresses subtitles (dEvents=+2, dSuppressed=+2) while Guest 1 and Guest 2 each play dPlayed=+2 with native subtitles; viewGuard and isolation deltas stay 0.",
+        "highlights": [
+          "Authority sets UseSubtitles=false under authorityPresentation=false while broadcasting exact PlaySpeech cues over ev2.",
+          "Both guests invoke stock PlaySpeech on ev2 receipt, rendering native subtitles in each window's chosen Chinese or English locale.",
+          "18/18 puppets, viewGuard +0/+0, D040 gate deltas 0, and zero modifications to real Saved Games."
+        ]
+      },
+      "media": [
+        {
+          "kind": "video",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/speechsync-20261202-204349-495519.mp4",
+          "releaseAsset": "speechsync-20261202-204349-495519.mp4",
+          "poster": "./thumbs/speechsync-01.jpg",
+          "caption": {
+            "zh-CN": "D093 语音字幕同步三窗实机录像（权威去字幕 + 双访客原生播放，3/3 通过）",
+            "en": "D093 Speech & Subtitle Sync three-window live recording (Authority quiet + dual guest native subtitles, 3/3 PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-speechsync.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-speechsync.ps1"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/speechsync-01.jpg",
+          "caption": {
+            "zh-CN": "speechsync 实机关键帧 1：F_Boss01 赫卡忒战斗语音同步触发瞬间",
+            "en": "speechsync Live Keyframe 1: Hecate combat voice line synchronized across guest windows"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 speechsync-20261202-204349-495519.mp4",
+            "en": "Extracted from speechsync-20261202-204349-495519.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/speechsync-02.jpg",
+          "caption": {
+            "zh-CN": "speechsync 实机关键帧 2：权威静默无字幕、双访客同步呈现原版字幕与木偶",
+            "en": "speechsync Live Keyframe 2: Authority subtitle-free while both guests display stock subtitles"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 speechsync-20261202-204349-495519.mp4",
+            "en": "Extracted from speechsync-20261202-204349-495519.mp4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "cutscenebarrier",
+      "code": "D093 · Barrier",
+      "tier": "coop",
+      "badge": "49/49 PASS",
+      "videoKey": "cutscene/live",
+      "durationSec": 39.8,
+      "recordedAt": "2026-12-02T21:33:24+01:00",
+      "commit": "4b96c5f",
+      "zh-CN": {
+        "title": "D093 锁操作过场全局同步屏障",
+        "summary": "验证 Boss 开场与锁操作播片进入全局同步屏障：冻结全场敌人、英雄无敌并中和战斗/移动输入，逐席广播 watching/skipped/done 状态，支持不吞跳过按钮、显示具名等待提示“正在等待 Guest2 结束过场动画（1/2）”，并在 D080 掉线场景下立即释放不卡死。",
+        "before": "F_Boss01 BossIntro 与 StoryCutscene 两个实机场景，两席在线且 ImGui 全关（纯原版 UI）。",
+        "action": "BossIntro 自动入屏障 → 校验战斗移动输入被中和 → 席 1 点击“跳过过场”切换至具名等待提示 → 席 2 结束即刻放行；随后在 StoryCutscene 席 1 跳过后令席 2 断线并验证立即释放与重连。",
+        "after": "49/49 项检查全通过：跳过按钮不被 SeatInputBlock 吞掉，半跳过时精准显示“正在等待 Guest2 结束过场动画（1/2）”，断线后立刻 all_done 放开全员且重连干净。",
+        "highlights": [
+          "锁怪（frozenEnemies=12）+ 英雄无敌 + 战斗移动输入中和（位置偏移 dist=0），绝不出现提前挨打或抢跑。",
+          "席 1 跳过后屏幕顶部原生提示精准具名“正在等待 Guest2 结束过场动画（1/2）”，席 2 观演不受干扰。",
+          "D080 掉线豁免：席 2 在 watching 期间断线，屏障立即 reason=all_done 释放并支持干净重连，全程 imgui=0、viewGuard +0/+0。"
+        ]
+      },
+      "en": {
+        "title": "D093 Global Cutscene Sync Barrier",
+        "summary": "Verifies the global sync barrier for input-locking cutscenes and Boss intros: freezes enemies, grants hero invulnerability, neutralizes combat/movement inputs, tracks per-seat watching/skipped/done states, keeps the Skip button responsive with named waiting prompts, and auto-releases if a watching teammate disconnects.",
+        "before": "F_Boss01 BossIntro and StoryCutscene with both seats online and ImGui closed (100% native UI).",
+        "action": "Engage BossIntro barrier automatically → verify movement/combat neutralization → Seat 1 clicks Skip and enters named waiting prompt → Seat 2 finishes to release; then test StoryCutscene disconnect exemption and clean rejoin.",
+        "after": "49/49 checks PASS: Skip input is never swallowed by SeatInputBlock, half-skipped state names the remaining viewer with (1/2) progress, disconnect immediately triggers reason=all_done, and rejoin is spotless.",
+        "highlights": [
+          "Freezes all enemies (frozenEnemies=12), protects heroes, and neutralizes combat/movement input (dist=0) while active.",
+          "Clicking Skip switches Seat 1 to an explicit named waiting prompt (waiting on Guest2, 1/2) without interrupting Seat 2.",
+          "D080 disconnect exemption immediately releases the barrier (reason=all_done) when Seat 2 drops mid-cutscene, with imgui=0 and viewGuard +0/+0."
+        ]
+      },
+      "media": [
+        {
+          "kind": "video",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/cutscenebarrier-20261202-213324-790070.mp4",
+          "releaseAsset": "cutscenebarrier-20261202-213324-790070.mp4",
+          "poster": "./thumbs/cutscenebarrier-01.jpg",
+          "caption": {
+            "zh-CN": "D093 锁操作过场全局同步屏障三窗实机录像（49/49 项检查全通过）",
+            "en": "D093 Global Cutscene Sync Barrier three-window live recording (49/49 checks PASS)"
+          },
+          "origin": {
+            "zh-CN": "OBS 三窗实机录制（权威 + 席 1 + 席 2）· live-cutscene.ps1",
+            "en": "OBS 3-window live capture (Authority + Guest 1 + Guest 2) · live-cutscene.ps1"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/cutscenebarrier-01.jpg",
+          "caption": {
+            "zh-CN": "cutscenebarrier 实机关键帧 1：BossIntro 全局屏障锁定与原生跳过按钮",
+            "en": "cutscenebarrier Live Keyframe 1: BossIntro global barrier lock and native Skip button"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 cutscenebarrier-20261202-213324-790070.mp4",
+            "en": "Extracted from cutscenebarrier-20261202-213324-790070.mp4"
+          }
+        },
+        {
+          "kind": "photo",
+          "src": "./thumbs/cutscenebarrier-02.jpg",
+          "caption": {
+            "zh-CN": "cutscenebarrier 实机关键帧 2：席 1 跳过后具名等待提示与 D080 掉线豁免释放",
+            "en": "cutscenebarrier Live Keyframe 2: Named waiting prompt after Seat 1 skips and D080 disconnect release"
+          },
+          "origin": {
+            "zh-CN": "抽帧自 cutscenebarrier-20261202-213324-790070.mp4",
+            "en": "Extracted from cutscenebarrier-20261202-213324-790070.mp4"
+          }
         }
       ]
     }
