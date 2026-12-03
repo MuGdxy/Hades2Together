@@ -285,11 +285,11 @@ GameState.LifetimeRecordsBackCompatChecked	*	world	once		PatchLogic.lua:1339	存
 GameState.PatchedClearedWithRecords	*	world	once		PatchLogic.lua:579	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
 GameState.PatchedCosmeticRefunds	*	world	once		PatchLogic.lua:631	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
 GameState.PatchedFinalBossMixers	*	world	once		PatchLogic.lua:549	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
-GameState.PatchedHecateAboutChronosBossW01	*	world	once		PatchLogic.lua:584	PatchLogic.lua；一次性置值，重复写幂等	global	
+GameState.PatchedHecateAboutChronosBossW01	*	world	once		PatchLogic.lua:584	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
 GameState.PatchedPostGigarosMixerIBoss	*	world	once		PatchLogic.lua:644	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
-GameState.PatchedRunResults3	*	world	once		PatchLogic.lua:435	PatchLogic.lua；一次性置值，重复写幂等	global	
+GameState.PatchedRunResults3	*	world	once		PatchLogic.lua:435	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
 GameState.PatchedShrineBountyRewards	*	world	once		PatchLogic.lua:449	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
-GameState.PatchedSpeechRecords2	*	world	once		PatchLogic.lua:298	PatchLogic.lua；一次性置值，重复写幂等	global	
+GameState.PatchedSpeechRecords2	*	world	once		PatchLogic.lua:298	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
 GameState.RemovedPreTyphonSurfaceRecords	*	world	once		PatchLogic.lua:224	存档补丁标记（一次性）；一次性置值，重复写幂等	global	
 GameState.IllegalConversationModification	*	world	exclusive		RoomLogic.lua:152	对白篡改标记（存档保护，世界）；不可交换：需读版本校验或租约（D070-3）	global	
 GameState.RunHistory	*	world	exclusive		RunLogic.lua:149	夜的历史（EndRun 追加，顺序相关）；不可交换：需读版本校验或租约（D070-3）	global	
