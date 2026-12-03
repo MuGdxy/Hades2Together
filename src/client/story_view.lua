@@ -1,83 +1,32 @@
--- The story scenes in a guest window (M0 G12/G13; D041 state -> presentation,
--- D078 the authority shows nothing; docs/story.md §2-3). Driven once per
--- frame by client/view.lua from the newest snapshot's room.fb / room.cr.
+-- Story scenes in a guest window (M0 G12/G13; D040, D041, D078, D102).
+-- Driven once per frame by client/view.lua from newest snapshot room.fb / room.cr.
 --
--- The remembrance (room.fb = { by, form, ph }):
---   this window's seat plays the form   its own local hero is dressed with
---                                       retail SetupFlashbackPlayerUnitChronos
---                                       (FlashbackPresentation.lua:720, the
---                                       same call the authority's actor runs);
---                                       dressed back at ph = back or the end
---                                       with retail's own list
---                                       (PresentationBiomeI.lua:1608-1623).
---   another seat plays it               its puppet gets the same unit
---                                       properties and the form's hover/move
---                                       graphics (the derived clips of the
---                                       hero would be Melinoë's); this
---                                       window's own hero is hidden and the
---                                       other watchers' puppets too.
---   camera                              follows the actor only.
--- The end credits (room.cr = { ph, el, dur }):
---   any phase   every hero hidden (own and puppets: the scene hides "the
---               hero", hack/credits.lua); the room's own moving backdrop
---               (retail HandleEndingCreditsWrapping with the room's data) and
---               its scene effects (SetupEndingCredits' presentation lines
---               2309-2325, without its input block, which retail's exit
---               timer removes on the authority only); camera on the chariot
---               (RoomEntranceEndCredits 2218-2231).
---   scroll      retail EndingCreditsPresentation's presentation (2348-2367:
---               frames, camera, the faster backdrop, the song) and its scroll:
---               retail SpawnCredit for every entry, from the entry the
---               authority's el has not passed yet (gameplay/credits_time.lua),
---               in a retail thread of this window. Its end is this window's
---               readback (local=ended); nothing is sent (the authority ends
---               the credits by its own game time).
--- No state is written for the world: these calls are presentation (D040: the
--- gate keeps refusing saves and gameplay entries).
+-- Remembrance (room.fb = { by, form, ph }):
+--   Invokes retail SetupFlashbackPlayerUnit<form> (e.g. SetupFlashbackPlayerUnitChronos)
+--   inside coroutine-scoped hooks for both the own hero and any remote actor
+--   unit/puppet, and reverts via retail MelBackToBedroomPresentation (or
+--   recorded property restore), with zero hand-written Chronos property tables.
+--
+-- End credits (room.cr = { ph, el, dur }):
+--   Invokes retail SetupEndingCredits + RoomEntranceEndCredits +
+--   HandleEndingCreditsWrapping + EndingCreditsPresentation directly inside
+--   coroutine-scoped hooks (suppressing AddInputBlock, EndCreditsExitTimer,
+--   LoadMap, RequestSave, and fast-forwarding already-passed credits via
+--   gameplay/credits_time.lua), with zero hardcoded map object IDs.
+
 local CreditsTime = import("gameplay/credits_time.lua")
+local UiHelper = import("client/ui_helper.lua")
 
 local StoryView = {}
-
-StoryView.FLASHBACK_FORMS = {
-  Chronos = {
-    setup = "SetupFlashbackPlayerUnitChronos",
-    scale = 1.3,
-    props = {
-      { "SetThingProperty", "GrannyModel", "Chronos_Mesh" },
-      { "SetThingProperty", "Graphic", "NPC_Chronos_Enlightened_Hover" },
-      { "SetThingProperty", "Tallness", 400 },
-      { "SetUnitProperty", "StartGraphic", "NPC_Chronos_Enlightened_Move_Start" },
-      { "SetUnitProperty", "MoveGraphic", "NPC_Chronos_Enlightened_Move" },
-      { "SetUnitProperty", "StopGraphic", "NPC_Chronos_Enlightened_Move_Stop" },
-    },
-    idle = "NPC_Chronos_Enlightened_Hover",
-    move = "NPC_Chronos_Enlightened_Move",
-  },
-}
--- Melinoë again (PresentationBiomeI.lua:1614-1620).
-StoryView.DEFAULT_LOOK = {
-  { "SetThingProperty", "GrannyModel", "Default" },
-  { "SetThingProperty", "Graphic", "Default" },
-  { "SetThingProperty", "Tallness", "Default" },
-  { "SetUnitProperty", "StartGraphic", "MelinoeStart" },
-  { "SetUnitProperty", "MoveGraphic", "MelinoeRun" },
-  { "SetUnitProperty", "StopGraphic", "MelinoeStop" },
-}
-StoryView.CREDITS_ROOM = "EndCredits01"
 
 function StoryView.new()
   return { own = {}, puppets = {}, credits = nil, creditsLast = nil, fbLast = nil, errors = 0 }
 end
 
 local function call(g, name, ...)
-  local fn = g[name]
-  if type(fn) ~= "function" then return false, "no " .. name end
+  local fn = type(g) == "table" and g[name]
+  if type(fn) ~= "function" then return false, "no " .. tostring(name) end
   return pcall(fn, ...)
-end
-
-local function look(g, id, list, scale)
-  for _, p in ipairs(list) do call(g, p[1], { Property = p[2], Value = p[3], DestinationId = id }) end
-  call(g, "SetScale", { Id = id, Fraction = scale or 1.0 })
 end
 
 local function alpha(g, id, fraction)
@@ -86,33 +35,158 @@ end
 
 -- ---------------------------------------------------------------- remembrance
 
+-- Runs retail SetupFlashbackPlayerUnit<form> on `targetId` (own hero or remote
+-- hero unit) inside coroutine-scoped hooks; returns captured appearance state
+-- (touched properties + derived idle/move animation names) for clean revert.
+local function dressWithRetailForm(g, formName, targetId, isOwn)
+  local setupName = "SetupFlashbackPlayerUnit" .. tostring(formName or "")
+  local setupFn = type(g) == "table" and g[setupName] or nil
+  if type(setupFn) ~= "function" then return nil end
+
+  g.CurrentRun = type(g.CurrentRun) == "table" and g.CurrentRun or {}
+  local realHero = g.CurrentRun.Hero
+  local proxyHero = isOwn and realHero or UiHelper.readOnlyProxy(realHero, { ObjectId = targetId })
+  if type(proxyHero) ~= "table" then proxyHero = { ObjectId = targetId } end
+  local savedHero = g.CurrentRun.Hero
+  local savedObjId = proxyHero.ObjectId
+  if not isOwn then g.CurrentRun.Hero = proxyHero end
+  proxyHero.ObjectId = targetId
+
+  local captured = { props = {}, idle = nil, move = nil, scaled = false }
+  local ok, err = UiHelper.runScoped(g, {
+    RequestSave = false,
+    SaveCheckpoint = false,
+    InvalidateCheckpoint = false,
+    AddInputBlock = false,
+    EquipWeapon = false,
+    SetConfigOption = isOwn and UiHelper.safeSetConfigOption(g) or false,
+    SetThingProperty = function(nextFn, args, ...)
+      if type(args) == "table" and args.Property then
+        captured.props[#captured.props + 1] = { fn = "SetThingProperty", prop = args.Property }
+        if args.Property == "Graphic" and type(args.Value) == "string" then captured.idle = args.Value end
+      end
+      return nextFn(args, ...)
+    end,
+    SetUnitProperty = function(nextFn, args, ...)
+      if type(args) == "table" and args.Property then
+        captured.props[#captured.props + 1] = { fn = "SetUnitProperty", prop = args.Property }
+        if args.Property == "MoveGraphic" and type(args.Value) == "string" then captured.move = args.Value end
+      end
+      return nextFn(args, ...)
+    end,
+    SetAnimation = function(nextFn, args, ...)
+      if type(args) == "table" and type(args.Name) == "string" and not captured.idle then
+        captured.idle = args.Name
+      end
+      return nextFn(args, ...)
+    end,
+    SetScale = function(nextFn, args, ...)
+      captured.scaled = true
+      return nextFn(args, ...)
+    end,
+  }, function()
+    setupFn()
+  end)
+
+  if not isOwn then
+    g.CurrentRun.Hero = savedHero
+  else
+    proxyHero.ObjectId = savedObjId
+  end
+  if not ok then error(err, 0) end
+  return captured
+end
+
+-- Reverts a unit dressed by SetupFlashbackPlayerUnit* back to Melinoë using
+-- retail MelBackToBedroomPresentation (appearance lines only) or captured props.
+local function revertRetailForm(g, targetId, captured, isOwn)
+  if type(g.MelBackToBedroomPresentation) == "function" then
+    g.CurrentRun = type(g.CurrentRun) == "table" and g.CurrentRun or {}
+    local savedHero = g.CurrentRun.Hero
+    local targetHero = isOwn and savedHero or UiHelper.readOnlyProxy(savedHero, { ObjectId = targetId })
+    if type(targetHero) ~= "table" then targetHero = { ObjectId = targetId } end
+    local savedObjId = targetHero.ObjectId
+    if not isOwn then g.CurrentRun.Hero = targetHero end
+    targetHero.ObjectId = targetId
+
+    local savedSession = type(g.SessionState) == "table" and g.SessionState.InFlashback or nil
+    UiHelper.runScoped(g, {
+      AddInputBlock = false,
+      DestroyCameraWalls = false,
+      Teleport = false,
+      AngleTowardTarget = false,
+      SetAudioEffectState = false,
+      StopAnimation = false,
+      LockCamera = false,
+      FadeIn = false,
+      FullScreenFadeInAnimation = false,
+      AdjustColorGrading = false,
+      PlaySound = false,
+      wait = false,
+      waitUnmodified = false,
+      SetConfigOption = isOwn and UiHelper.safeSetConfigOption(g) or false,
+      SetAnimation = function(nextFn, args, ...)
+        if type(args) == "table" and (args.Name == "Melinoe_KnockedDown_FireLoop" or args.Name == "MelTalkBroodingFull01") then
+          return nil
+        end
+        return nextFn(args, ...)
+      end,
+    }, function()
+      g.MelBackToBedroomPresentation()
+    end)
+
+    if type(g.SessionState) == "table" then g.SessionState.InFlashback = savedSession end
+    if not isOwn then
+      g.CurrentRun.Hero = savedHero
+    else
+      targetHero.ObjectId = savedObjId
+    end
+    return
+  end
+
+  -- Fallback when MelBackToBedroomPresentation is absent (minimal offline mock):
+  -- reset every property touched during SetupFlashbackPlayerUnit*.
+  local props = captured and captured.props or {}
+  if #props > 0 then
+    for _, p in ipairs(props) do
+      call(g, p.fn, { Property = p.prop, Value = "Default", DestinationId = targetId })
+    end
+  else
+    call(g, "SetThingProperty", { Property = "GrannyModel", Value = "Default", DestinationId = targetId })
+    call(g, "SetThingProperty", { Property = "Graphic", Value = "Default", DestinationId = targetId })
+    call(g, "SetThingProperty", { Property = "Tallness", Value = "Default", DestinationId = targetId })
+  end
+  call(g, "SetScale", { Id = targetId, Fraction = 1.0 })
+  if isOwn then
+    local hero = type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil
+    if type(hero) == "table" and type(g.HeroData) == "table" then
+      hero.SubtitleColor = g.HeroData.SubtitleColor
+      hero.NarrativeFadeInColor = g.HeroData.NarrativeFadeInColor
+      hero.AnimOffsetZ = g.HeroData.AnimOffsetZ
+    end
+  end
+end
+
 -- This window's own hero for room.fb (nil = no remembrance).
 local function ownFlashback(sv, g, fb, seat, heroId)
   local own = sv.own
   local want = fb and (fb.by == seat and (fb.ph == "on" and "form" or "self") or "hidden") or "self"
-  if own.heroId ~= heroId then own.heroId, own.state = heroId, "self" end
+  if own.heroId ~= heroId then own.heroId, own.state, own.captured = heroId, "self", nil end
   if type(heroId) ~= "number" or own.state == want then return end
-  local form = fb and StoryView.FLASHBACK_FORMS[fb.form]
   if own.state == "hidden" then alpha(g, heroId, 1) end
   if own.state == "form" then
-    look(g, heroId, StoryView.DEFAULT_LOOK, 1.0)
-    local hero = type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil
-    if type(hero) == "table" and type(g.HeroData) == "table" then
-      hero.SubtitleColor, hero.NarrativeFadeInColor = g.HeroData.SubtitleColor, g.HeroData.NarrativeFadeInColor
-      hero.AnimOffsetZ = g.HeroData.AnimOffsetZ
-    end
+    revertRetailForm(g, heroId, own.captured, true)
+    own.captured = nil
   end
   if want == "hidden" then alpha(g, heroId, 0) end
-  if want == "form" and form then
-    -- retail's own dressing of "the hero" (this window's hero is its own seat's)
-    local ok = call(g, form.setup)
-    if not ok then look(g, heroId, form.props, form.scale) end
+  if want == "form" and fb and fb.form then
+    own.captured = dressWithRetailForm(g, fb.form, heroId, true)
   end
   own.state = want
 end
 
--- One hero puppet under room.fb / room.cr. Returns true when this module
--- drew its clip (the view must not derive Melinoë's).
+-- One hero puppet/unit under room.fb / room.cr. Returns true when this module
+-- drives its clip (the view must not derive Melinoë's).
 function StoryView.puppet(sv, g, p, ent, room)
   if type(p) ~= "table" or type(p.id) ~= "number" or ent.c ~= "hero" then return false end
   p.storySeat = ent.s
@@ -123,18 +197,20 @@ function StoryView.puppet(sv, g, p, ent, room)
   local was = p.storyLook or "self"
   if was ~= want then
     if was == "hidden" and not p.downHidden then alpha(g, p.id, 1) end
-    if was == "form" then look(g, p.id, StoryView.DEFAULT_LOOK, 1.0); p.derivedClip = nil end
+    if was == "form" then
+      revertRetailForm(g, p.id, p.storyCaptured, false)
+      p.storyCaptured, p.derivedClip = nil, nil
+    end
     if want == "hidden" then alpha(g, p.id, 0) end
-    if want == "form" then
-      local form = StoryView.FLASHBACK_FORMS[fb.form]
-      if form then look(g, p.id, form.props, form.scale) end
+    if want == "form" and fb and fb.form then
+      p.storyCaptured = dressWithRetailForm(g, fb.form, p.id, false)
     end
     p.storyLook = want
   end
   if want == "form" then
-    local form = StoryView.FLASHBACK_FORMS[fb.form]
+    local cap = p.storyCaptured
     local moving = (ent.vx or 0) ~= 0 or (ent.vy or 0) ~= 0
-    local clip = form and (moving and form.move or form.idle)
+    local clip = cap and (moving and cap.move or cap.idle)
     if clip and p.storyClip ~= clip then
       call(g, "SetAnimation", { Name = clip, DestinationId = p.id })
       p.storyClip = clip
@@ -145,8 +221,7 @@ function StoryView.puppet(sv, g, p, ent, room)
   return false
 end
 
--- The camera's subject during a scene: { only = seat } (the remembrance:
--- the actor), { hold = why } (the credits direct it), or nil.
+-- The camera's subject during a scene: { only = seat } (remembrance) or { hold = why } (credits).
 function StoryView.camera(sv, room, seat)
   if room and room.cr then return { hold = "credits" } end
   if room and room.fb then return { only = room.fb.by } end
@@ -154,13 +229,26 @@ end
 
 -- -------------------------------------------------------------------- credits
 
-local function roomArgs(g)
-  local data = type(g.RoomData) == "table" and g.RoomData[StoryView.CREDITS_ROOM] or nil
+local function findWrappingArgs(g, roomName)
+  local data = type(g.RoomData) == "table" and roomName and g.RoomData[roomName] or nil
   local events = type(data) == "table" and data.StartUnthreadedEvents or nil
   for _, e in ipairs(type(events) == "table" and events or {}) do
-    if e.FunctionName == "HandleEndingCreditsWrapping" then return e.Args, data end
+    if type(e) == "table" and e.FunctionName == "HandleEndingCreditsWrapping" then
+      return e.Args, data
+    end
   end
   return nil, data
+end
+
+local function findCreditsPresentationArgs(g)
+  for _, enc in pairs(type(g.EncounterData) == "table" and g.EncounterData or {}) do
+    for _, e in ipairs(type(enc) == "table" and type(enc.UnthreadedEvents) == "table" and enc.UnthreadedEvents or {}) do
+      if type(e) == "table" and e.FunctionName == "EndingCreditsPresentation" and type(e.Args) == "table" then
+        return e.Args
+      end
+    end
+  end
+  return {}
 end
 
 local function copy(v)
@@ -170,71 +258,133 @@ local function copy(v)
   return out
 end
 
--- The room's scene once per instance: backdrop, effects, camera.
-local function creditsScene(cs, g)
-  local wrapping, data = roomArgs(g)
+-- The room's credits scene once per instance: invokes retail SetupEndingCredits,
+-- RoomEntranceEndCredits, and HandleEndingCreditsWrapping under scoped hooks.
+local function creditsScene(cs, g, roomName)
+  local wrapping, data = findWrappingArgs(g, roomName)
   local entrance = type(data) == "table" and data.EntranceFunctionArgs or {}
   cs.wrapping = copy(wrapping)
-  g.thread(function()
-    -- SetupEndingCredits (PresentationBiomeI.lua:2309-2325) without AddInputBlock
-    call(g, "SecretMusicPlayer", "/Music/ArtemisTheme_MC")
-    alpha(g, 723539, 0)
-    call(g, "SetAlpha", { Ids = { 780633, 780634 }, Fraction = 0.0 })
-    call(g, "AdjustFullscreenBloom", { Name = "EndCreditsBloomIris", Duration = 0.5 })
-    -- RoomEntranceEndCredits (2218-2231): the chariot and the camera
-    call(g, "PanCamera", { Id = entrance.CameraLockId, Duration = 0, OffsetY = 180 })
-    call(g, "AltAspectRatioFramesShow")
-    call(g, "SetAnimation", { Name = "Horse_FlyingIdle_Chronos_Idle", DestinationId = entrance.ChariotId })
-    call(g, "LockCamera", { Id = entrance.CameraLockId, Duration = 3, Retarget = true })
-    if cs.wrapping then call(g, "HandleEndingCreditsWrapping", nil, cs.wrapping) end
+  cs.sceneScope = UiHelper.newScope({
+    AddInputBlock = false,
+    PlayVoiceLines = false,
+    RequestSave = false,
+    SaveCheckpoint = false,
+    LoadMap = false,
+    wait = false,
+    waitUnmodified = false,
+    SpawnObstacle = function(nextFn, args, ...)
+      if type(args) == "table" and args.H2TView == nil then args.H2TView = true end
+      return nextFn(args, ...)
+    end,
+  })
+  UiHelper.spawnScoped(g, cs.sceneScope, function()
+    if type(g.SetupEndingCredits) == "function" then g.SetupEndingCredits() end
+    if type(g.RoomEntranceEndCredits) == "function" then
+      g.RoomEntranceEndCredits(g.CurrentRun, data, entrance)
+    end
+    if cs.wrapping and type(g.HandleEndingCreditsWrapping) == "function" then
+      g.HandleEndingCreditsWrapping(nil, cs.wrapping)
+    end
+  end, function(ok, err)
+    cs.sceneScope = nil
+    if not ok and err ~= UiHelper.CANCEL_SENTINEL then
+      cs.sceneError = tostring(err)
+    end
   end)
   cs.scene = true
 end
 
--- The scroll (EndingCreditsPresentation 2348-2382), from entry `first`.
+-- Invokes retail EndingCreditsPresentation directly under coroutine-scoped hooks,
+-- suppressing EndCreditsExitTimer/LoadMap/RequestSave and fast-forwarding
+-- already-passed entries via gameplay/credits_time.lua.
 local function creditsScroll(cs, g, el)
   local data = g.CreditsData
   local sched = CreditsTime.schedule(data)
   if not sched then cs.local_, cs.why = "failed", "no schedule"; return end
-  local first, lead = CreditsTime.resume(sched, math.max(0, (el or 0) - 0))
+  local first, lead = CreditsTime.resume(sched, math.max(0, el or 0))
   cs.first, cs.of, cs.spawned, cs.local_ = first, #sched.entries, 0, "scrolling"
-  local _, roomData = roomArgs(g)
-  local args = { CameraPanId = 780638, CameraZoom = 0.75, ChariotId = 780625 }
-  local encounter = type(g.EncounterData) == "table" and g.EncounterData.Story_EndCredits or nil
-  for _, e in ipairs(type(encounter) == "table" and encounter.UnthreadedEvents or {}) do
-    if e.FunctionName == "EndingCreditsPresentation" and type(e.Args) == "table" then args = e.Args end
+
+  if type(g.EndingCreditsPresentation) ~= "function" then
+    cs.local_, cs.why = "failed", "no EndingCreditsPresentation"
+    return
   end
-  g.thread(function()
-    call(g, "AltAspectRatioFramesShow")
-    call(g, "LockCamera", { Id = args.CameraPanId, Duration = 5 })
-    call(g, "FocusCamera", { Fraction = args.CameraZoom, Duration = 5, ZoomType = "Ease" })
-    if type(g.TwinsSingingStart) == "function" then g.thread(g.TwinsSingingStart, nil, args) end
-    -- the faster backdrop (2356-2361)
-    for _, w in ipairs(cs.wrapping or {}) do
-      local id = w.Ids and w.Ids[1]
-      if id and type(g.SessionMapState) == "table" then
-        g.SessionMapState.WrappingMoveSpeed = g.SessionMapState.WrappingMoveSpeed or {}
-        g.SessionMapState.WrappingMoveSpeed[id] = w.AltMoveSpeed
-        call(g, "Move", { Id = id, Angle = 0, Speed = w.AltMoveSpeed })
+
+  local args = findCreditsPresentationArgs(g)
+  g.SessionMapState = type(g.SessionMapState) == "table" and g.SessionMapState or {}
+  g.SessionMapState.WrappingMoveSpeed = type(g.SessionMapState.WrappingMoveSpeed) == "table"
+    and g.SessionMapState.WrappingMoveSpeed or {}
+  g.AudioState = type(g.AudioState) == "table" and g.AudioState or {}
+
+  local seen, preWaitDone, leadWaited = 0, false, false
+  local origWait = g.wait
+  cs.scrollScope = UiHelper.newScope({
+    EndCreditsExitTimer = false,
+    AddInputBlock = false,
+    RequestSave = false,
+    SaveCheckpoint = false,
+    InvalidateCheckpoint = false,
+    LoadMap = false,
+    SpawnObstacle = function(nextFn, a, ...)
+      if type(a) == "table" and a.H2TView == nil then a.H2TView = true end
+      return nextFn(a, ...)
+    end,
+    StopSecretMusic = function(nextFn, ...)
+      if first > 1 then return nil end
+      return nextFn(...)
+    end,
+    MusicPlayer = function(nextFn, ...)
+      if first > 1 then return nil end
+      return nextFn(...)
+    end,
+    wait = function(nextFn, dur, ...)
+      if cs.stopped then error(UiHelper.CANCEL_SENTINEL, 0) end
+      -- On resume mid-scroll (first > 1), replace PreSongDelay with exact resume lead.
+      if not preWaitDone then
+        preWaitDone = true
+        if first > 1 then
+          leadWaited = true
+          if lead > 0 then return nextFn(lead, ...) end
+          return nil
+        elseif lead > 0 then
+          leadWaited = true
+          return nextFn(lead + (dur or 0), ...)
+        end
+      end
+      local res = table.pack(nextFn(dur, ...))
+      if cs.stopped then error(UiHelper.CANCEL_SENTINEL, 0) end
+      return table.unpack(res, 1, res.n)
+    end,
+    SpawnCredit = function(nextFn, credit, nextCredit, layoutData, ...)
+      if cs.stopped then error(UiHelper.CANCEL_SENTINEL, 0) end
+      seen = seen + 1
+      if seen < first then
+        if type(credit) == "table" and credit.SetScrollSpeed ~= nil and type(layoutData) == "table" then
+          layoutData.ScrollSpeed = credit.SetScrollSpeed
+        end
+        return nil
+      end
+      if seen == first and not leadWaited and lead > 0 and type(origWait) == "function" then
+        leadWaited = true
+        origWait(lead)
+        if cs.stopped then error(UiHelper.CANCEL_SENTINEL, 0) end
+      end
+      local res = table.pack(nextFn(credit, nextCredit, layoutData, ...))
+      cs.spawned = cs.spawned + 1
+      return table.unpack(res, 1, res.n)
+    end,
+  })
+
+  UiHelper.spawnScoped(g, cs.scrollScope, function()
+    g.EndingCreditsPresentation(nil, args)
+  end, function(ok, err)
+    cs.scrollScope = nil
+    if not cs.stopped then
+      if ok then
+        cs.local_ = "ended"
+      elseif err ~= UiHelper.CANCEL_SENTINEL then
+        cs.local_, cs.why = "failed", tostring(err)
       end
     end
-    g.wait(lead + (first == 1 and (data.PreSongDelay or 0) or 0))
-    if first == 1 then
-      call(g, "StopSecretMusic")
-      if type(g.MusicPlayer) == "function" then g.thread(g.MusicPlayer, "/Music/IrisEndTheme") end
-    end
-    local layout = { StartY = (g.ScreenHeight or 1080) - (g.ScreenCenterNativeOffsetY or 0) }
-    -- an entry past the start still sets the speed of the ones after it
-    for i = 1, first - 1 do
-      local c = data.ScrollingCredits[i]
-      if c.SetScrollSpeed ~= nil then layout.ScrollSpeed = c.SetScrollSpeed end
-    end
-    for i = first, #data.ScrollingCredits do
-      if cs.stopped then break end
-      g.SpawnCredit(data.ScrollingCredits[i], data.ScrollingCredits[i + 1], layout)
-      cs.spawned = cs.spawned + 1
-    end
-    if not cs.stopped then cs.local_ = "ended" end
   end)
 end
 
@@ -243,15 +393,17 @@ local function creditsFrame(sv, g, room, seat, heroId)
   local cs = sv.credits
   if cs and (not cr or cs.inst ~= room.inst) then
     cs.stopped = true
+    if cs.sceneScope then UiHelper.cancelScope(g, cs.sceneScope); cs.sceneScope = nil end
+    if cs.scrollScope then UiHelper.cancelScope(g, cs.scrollScope); cs.scrollScope = nil end
     if type(heroId) == "number" and cs.ownHidden then alpha(g, heroId, 1) end
     sv.creditsLast, sv.credits = cs, nil
     cs = nil
   end
-  if not cr or room.name ~= StoryView.CREDITS_ROOM then return end
+  if not cr then return end
   if not cs then
     cs = { inst = room.inst, local_ = "room", seen = cr.ph, spawned = 0, of = 0 }
     sv.credits = cs
-    creditsScene(cs, g)
+    creditsScene(cs, g, room.name)
   end
   cs.ph = cr.ph
   if type(heroId) == "number" and not cs.ownHidden then cs.ownHidden = alpha(g, heroId, 0) end

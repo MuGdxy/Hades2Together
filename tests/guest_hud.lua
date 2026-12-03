@@ -146,48 +146,53 @@ test("HubLocal.leave clears CurrentHubRoom and HubLocal.install restores it", fu
   eq(gateState.mode, "view")
 end)
 
-test("WalletHud mirrors Money onto native HUDScreen.Components.MoneyIcon without mutating GameState", function()
-  local modified, alphaCalls = {}, {}
-  local nextId = 100
+test("WalletHud mirrors own.wal.r into in-memory GameState.Resources and drives native ShowResourceUIs/UpdateMoneyUI without hand-drawn overlay", function()
+  local updateCalls, showResCalls, obstacleCalls = 0, 0, 0
   local alive = { [777] = true }
   local g = {
     CurrentHubRoom = nil,
     ShowingCombatUI = true,
-    ConfigOptionCache = { HUDOpacity = 1.0 },
+    ConfigOptionCache = { HUDOpacity = 1.0, ShowUIAnimations = true },
     GameState = { Resources = { Money = 0 } },
+    MapState = { MoneyUI = { LastValue = 0, Floating = 0 } },
+    CurrentRun = { CurrentRoom = { Name = "F_Combat01" } },
     HUDScreen = { Components = { MoneyIcon = { Id = 777 } } },
     IdExists = function(args) return alive[args.Id] == true end,
-    CreateScreenObstacle = function() nextId = nextId + 1; alive[nextId] = true; return nextId end,
+    CreateScreenObstacle = function() obstacleCalls = obstacleCalls + 1; return 900 + obstacleCalls end,
     CreateTextBox = noop,
     DestroyTextBox = noop,
-    ModifyTextBox = function(args) modified[#modified + 1] = args end,
-    SetAlpha = function(args) alphaCalls[#alphaCalls + 1] = args end,
+    ShowResourceUIs = function() showResCalls = showResCalls + 1 end,
+    UpdateMoneyUI = function(force)
+      eq(force, true, "UpdateMoneyUI called with force=true")
+      updateCalls = updateCalls + 1
+    end,
   }
   local env = makeEnv(g)
   local WalletHud = env.import("client/wallet_hud.lua")
   local st = WalletHud.new()
   WalletHud.update(st, g, { s = 2, v = 1, r = { Money = 245, MetaCurrency = 12 } })
-  eq(g.GameState.Resources.Money, 0, "GameState untouched")
-  eq(#modified, 1, "MoneyIcon text updated once")
-  eq(modified[1].Id, 777)
-  eq(modified[1].Text, 245)
-  eq(alphaCalls[1].Id, 777)
-  eq(alphaCalls[1].Fraction, 1.0)
+  eq(g.GameState.Resources.Money, 245, "Money mirrored into in-memory GameState.Resources")
+  eq(g.GameState.Resources.MetaCurrency, 12, "MetaCurrency mirrored into in-memory GameState.Resources")
+  eq(g.HUDScreen.H2TMoneySynced, nil, "HUDScreen not polluted with H2TMoneySynced (D102 B8)")
+  eq(obstacleCalls, 0, "no redundant (1880, 980) hand-drawn obstacle created")
+  eq(showResCalls, 1, "ShowResourceUIs called once")
+  eq(updateCalls, 1, "UpdateMoneyUI called once")
+  eq(st.shown, true)
   -- Idempotent on same value & HUDScreen.
   WalletHud.update(st, g, { s = 2, v = 1, r = { Money = 245, MetaCurrency = 12 } })
-  eq(#modified, 1, "no redundant MoneyIcon writes")
-  -- After ShowCombatUI clears H2TMoneySynced, MoneyIcon is re-synced even with same amount.
-  g.HUDScreen.H2TMoneySynced = nil
-  WalletHud.update(st, g, { s = 2, v = 1, r = { Money = 245, MetaCurrency = 12 } })
-  eq(#modified, 2, "MoneyIcon re-synced after ShowCombatUI")
-  -- On a room transition (new HUDScreen table), WalletHud allocates a fresh obstacle even if old numeric ID still exists.
-  local prevId = st.id
+  eq(updateCalls, 1, "no redundant UpdateMoneyUI calls")
+  -- Amount changes -> mirrors new value and calls UpdateMoneyUI again.
+  WalletHud.update(st, g, { s = 2, v = 2, r = { Money = 310 } })
+  eq(g.GameState.Resources.Money, 310)
+  eq(g.GameState.Resources.MetaCurrency, nil, "removed resource cleared from mirror")
+  eq(updateCalls, 2, "UpdateMoneyUI re-synced on amount change")
+  -- On a room transition (new HUDScreen table), LastValue anchors and UpdateMoneyUI re-syncs cleanly.
   g.HUDScreen = { Components = { MoneyIcon = { Id = 888 } } }
   alive[888] = true
-  WalletHud.update(st, g, { s = 2, v = 1, r = { Money = 245, MetaCurrency = 12 } })
-  assert(st.id ~= prevId, "fresh obstacle allocated on new HUDScreen")
-  eq(modified[3].Id, 888, "new room MoneyIcon updated")
-  eq(modified[3].Text, 245)
+  WalletHud.update(st, g, { s = 2, v = 2, r = { Money = 310 } })
+  eq(g.MapState.MoneyUI.LastValue, 310, "LastValue anchored on room transition")
+  eq(updateCalls, 3, "new room MoneyIcon updated via UpdateMoneyUI")
+  eq(obstacleCalls, 0, "still zero hand-drawn obstacles")
 end)
 
 -- ----------------------------------------------------------------- retail ----

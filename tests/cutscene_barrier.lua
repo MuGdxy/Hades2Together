@@ -597,12 +597,9 @@ test("guest cutscene view: zh-CN & en prompts, skip button click -> Client:cutsc
       CutsceneView.lines(view.cutsceneView, g, lines)
       eq(lines[1]:match("^cutscene id=4 kind=BossIntro own=skipped watching=2 ") ~= nil, true, lines[1])
 
-      -- ImGui stays strictly off when H2M GUI is closed.
-      local uiCalls = 0
-      local ui = { Begin = function() uiCalls = uiCalls + 1; return true end, End = function() uiCalls = uiCalls + 1 end,
-        TextUnformatted = function() uiCalls = uiCalls + 1 end, Button = function() uiCalls = uiCalls + 1; return false end }
-      eq(GuestUi.draw(view, ui, { cutscene = view.cutscene }, false), false)
-      eq(uiCalls, 0, "0 ImGui calls when H2M GUI closed")
+      -- Legacy ImGui draw shells removed in D102 Bucket A.
+      eq(GuestUi.draw, nil, "GuestUi.draw removed")
+      eq(CutsceneView.draw, nil, "CutsceneView.draw removed")
 
       -- 3. Barrier released (room.cut == nil) -> all obstacles cleanly destroyed.
       local snap3 = Messages.snap2(12, 3.0, {

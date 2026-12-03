@@ -43,16 +43,12 @@ local function bump(st, key)
   st.counts[key] = (st.counts[key] or 0) + 1
 end
 
--- From the authority (Client:accept).
+-- From the authority (Client:accept; seatAck routes directly to SeatUplink).
 function TalkLocal.receive(st, msg)
   if msg.t == "talkLocal" then
     st.queue[#st.queue + 1] = msg
     bump(st, "received")
     return true
-  end
-  if msg.t == "seatAck" then
-    if msg.resend then bump(st, "resend") end
-    return SeatUplink.receive(uplinkOf(st), msg)
   end
   return false
 end
@@ -259,13 +255,9 @@ function TalkLocal.frame(st, g, send, Gate, gate, puppets)
   bump(st, "started")
   g.thread(function()
     if gate and Gate then Gate.allowTalk(gate, coroutine.running()) end
-    -- The set's eligibility was the authority's (the stock UseNPC in the seat's
-    -- context, on the seat's state); this window's GameState is not that state
-    -- until hub's mirror gives it (D074), so the stock re-check at the start
-    -- (NarrativeLogic.lua:197) is skipped by the stock flag for it.
-    -- TODO(hub local state mirror, D074 stream): a transition while the guest has
-    -- no mirror (class 2). Once hub's mirror is merged, drop IgnoreRequirements:
-    -- the guest judges the set and each line by stock on the seat's mirrored state.
+    -- The authority already verified set eligibility in this seat's context
+    -- (stock UseNPC on the seat's authoritative state), so skip redundant
+    -- re-evaluation at the start of PlayTextLines (NarrativeLogic.lua:197).
     local ok, err = pcall(g.PlayTextLines, source, lines, { IgnoreRequirements = true })
     call.played, call.why = ok, (not ok) and (tostring(err):gsub("[^%w_]", "_"):sub(1, 60)) or nil
     call.state = "ended"

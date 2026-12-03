@@ -12,28 +12,15 @@
 --     prompt naming every teammate still in the cutscene ("正在等待 <names> 结束过场动画（X/Y）").
 --   - When room.cut disappears or room.inst changes: cleanly destroys all
 --     obstacles and cancels any button waiter.
--- Strictly D040 compliant (zero persistence / zero platform calls); optional
--- ImGui panel draws only when H2M GUI is open (guiOpen == true).
+-- Strictly D040 compliant (zero persistence / zero platform calls).
 
 local Text = import("ui/text.lua")
+local UiHelper = import("client/ui_helper.lua")
+local present = UiHelper.present
 
 local CutsceneView = {
   GROUP = "Combat_Menu",
   OVERLAY_GROUP = "Overlay",
-  KNOWN_KINDS = {
-    bossintro = "cutscene.kind.bossintro",
-    phasetransition = "cutscene.kind.phasetransition",
-    storycutscene = "cutscene.kind.storycutscene",
-    runintro = "cutscene.kind.runintro",
-    gameoutro = "cutscene.kind.gameoutro",
-    interstitial = "cutscene.kind.interstitial",
-    deathpresentation = "cutscene.kind.deathpresentation",
-    hubrespawn = "cutscene.kind.hubrespawn",
-    hubpostcredits = "cutscene.kind.hubpostcredits",
-    biomemap = "cutscene.kind.biomemap",
-    restorationillustration = "cutscene.kind.restorationillustration",
-    flashbackmemory = "cutscene.kind.flashbackmemory",
-  },
 }
 
 local TEXT_KEYS = { "title", "status", "seats", "skipBtn" }
@@ -48,31 +35,10 @@ function CutsceneView.new()
   }
 end
 
-local function present(g, id)
-  return type(id) == "number" and id > 0 and type(g.IdExists) == "function" and g.IdExists({ Id = id }) == true
-end
-
-local function center(g)
-  return type(g.ScreenCenterX) == "number" and g.ScreenCenterX or 960,
-    type(g.ScreenCenterY) == "number" and g.ScreenCenterY or 540
-end
-
-local function cancelWaiter(state, g)
-  state.waiterGen = (state.waiterGen or 0) + 1
-  if state.notifyName and type(g.killWaitUntilThreads) == "function" then
-    pcall(g.killWaitUntilThreads, state.notifyName)
-  end
-  state.notifyName = nil
-end
-
 function CutsceneView.clear(state, g)
-  cancelWaiter(state, g)
+  UiHelper.cancelWaiter(state, g)
   for _, id in pairs(state.ids or {}) do
-    if present(g, id) then
-      if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = id }) end
-      g.Destroy({ Id = id })
-      state.destroyed = state.destroyed + 1
-    end
+    if UiHelper.destroyId(g, id) then state.destroyed = state.destroyed + 1 end
   end
   state.ids, state.texts, state.coords, state.skipBtnId = {}, {}, {}, nil
   state.shown, state.phase, state.cutId, state.kind = false, "none", nil, nil
@@ -85,8 +51,11 @@ local function seatLabel(names, s)
 end
 
 local function kindLabel(kind)
-  local key = type(kind) == "string" and CutsceneView.KNOWN_KINDS[string.lower(kind)] or nil
-  return Text.get(key or "cutscene.kind.default")
+  if type(kind) == "string" and kind ~= "" then
+    local key = "cutscene.kind." .. string.lower(kind)
+    if Text.template(key) then return Text.get(key) end
+  end
+  return Text.get("cutscene.kind.default")
 end
 
 -- Computes localized display lines and summary counts for room.cut.
@@ -146,33 +115,19 @@ function CutsceneView.reportDone(state, call)
 end
 
 local function startWaiter(state, g, call)
-  if type(g.thread) ~= "function" or type(g.waitUntil) ~= "function" or type(call) ~= "function" then
-    return
-  end
-  local btnId = state.skipBtnId
-  if not present(g, btnId) then return end
-  local notifyFn = type(g.NotifyOnInteractOrControlPressed) == "function" and "both"
-    or (type(g.NotifyOnInteract) == "function" and "interact" or nil)
-  if not notifyFn then return end
-  state.waiterGen = (state.waiterGen or 0) + 1
-  local gen = state.waiterGen
+  if type(call) ~= "function" then return end
   local cutId = state.cutId
-  local notify = "H2TCutsceneSkip#" .. gen
-  state.notifyName = notify
-  pcall(g.thread, function()
-    while state.waiterGen == gen and state.phase == "watching" and state.cutId == cutId do
-      if notifyFn == "both" then
-        g.NotifyOnInteractOrControlPressed({ Ids = { btnId }, Names = { "Confirm" }, Notify = notify })
-      else
-        g.NotifyOnInteract({ Ids = { btnId }, Notify = notify })
-      end
-      g.waitUntil(notify)
-      if state.waiterGen ~= gen or state.phase ~= "watching" or state.cutId ~= cutId then return end
+  UiHelper.startButtonWaiter(state, g, {
+    ids = { state.skipBtnId },
+    prefix = "H2TCutsceneSkip#",
+    controls = { "Confirm" },
+    isAlive = function() return state.phase == "watching" and state.cutId == cutId end,
+    onHit = function()
       if type(g.PlaySound) == "function" then pcall(g.PlaySound, { Name = "/SFX/Menu Sounds/GodBoonInteract" }) end
       CutsceneView.clickSkip(state, call)
-      return
-    end
-  end)
+      return true
+    end,
+  })
 end
 
 local function setBox(state, g, key, x, y, text, opts)
@@ -224,13 +179,9 @@ local function setBox(state, g, key, x, y, text, opts)
 end
 
 local function clearSkipButton(state, g)
-  cancelWaiter(state, g)
+  UiHelper.cancelWaiter(state, g)
   local id = state.ids and state.ids.skipBtn
-  if present(g, id) then
-    if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = id }) end
-    g.Destroy({ Id = id })
-    state.destroyed = state.destroyed + 1
-  end
+  if UiHelper.destroyId(g, id) then state.destroyed = state.destroyed + 1 end
   if state.ids then state.ids.skipBtn = nil end
   if state.texts then state.texts.skipBtn = nil end
   state.skipBtnId = nil
@@ -275,7 +226,7 @@ function CutsceneView.update(state, g, cut, seat, now, receivedAt, names, call, 
   end
 
   local ok, err = pcall(function()
-    local cx = center(g)
+    local cx = UiHelper.center(g)
     local group = hasCue and CutsceneView.OVERLAY_GROUP or CutsceneView.GROUP
     -- While watching a full-screen local major cutscene (D095), tuck the skip
     -- HUD into upper-right clear space so it never collides with RunIntro art,
@@ -315,25 +266,6 @@ function CutsceneView.update(state, g, cut, seat, now, receivedAt, names, call, 
   end)
   if not ok then state.errors, state.error = state.errors + 1, tostring(err) end
   state.shown = ok and present(g, state.ids.title)
-end
-
--- Debug-only ImGui panel (drawn strictly when H2M GUI is open, guiOpen == true).
-function CutsceneView.draw(state, ui, call, guiOpen)
-  if not guiOpen or not state or not state.cut then return end
-  if ui.Begin(Text.get("cutscene.window") .. "###H2TCutscene") then
-    if state.texts.title then ui.TextUnformatted(state.texts.title) end
-    if state.texts.status then ui.TextUnformatted(state.texts.status) end
-    if state.texts.seats then ui.TextUnformatted(state.texts.seats) end
-    if state.phase == "watching" and type(call) == "function" then
-      if ui.Button(Text.get("cutscene.button.skip") .. "##H2TCutsceneSkip") then
-        CutsceneView.clickSkip(state, call)
-      end
-      if ui.Button(Text.get("cutscene.button.done") .. "##H2TCutsceneDone") then
-        CutsceneView.reportDone(state, call)
-      end
-    end
-  end
-  ui.End()
 end
 
 local function joinList(list)

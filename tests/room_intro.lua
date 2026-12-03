@@ -482,6 +482,75 @@ local function makeGuestFixture(opts)
     end,
   }
 
+  -- Retail RoomEntrance* contracts invoked natively by D102 B5 RoomIntro.
+  g.RoomEntranceMaterialize = function(run, room, args)
+    g.HideCombatUI("RoomEntranceOpening")
+    g.PlaySound({ Name = "/Leftovers/World Sounds/MapZoomInShortHigh" })
+    g.SetAlpha({ Id = run.Hero.ObjectId, Fraction = 0 })
+    if run.Hero.AttachedLightId then g.SetAlpha({ Id = run.Hero.AttachedLightId, Fraction = 0 }) end
+    g.LockCamera({ Id = room.CameraStartPoint or run.Hero.ObjectId })
+    g.AdjustZoom({ Fraction = args.ZoomStartFraction or 0.65, LerpTime = 0.02 })
+    g.wait(0.02)
+    g.FadeIn({ Duration = 1.0 })
+    g.FullScreenFadeInAnimation()
+    g.wait(2.0)
+    local healTarget = g.SpawnObstacle({ Name = "InvisibleTarget", DestinationId = room.CameraEndPoint })
+    g.CreateAnimation({ Name = "BoonDropFrontFlare", DestinationId = healTarget })
+    g.CreateAnimation({ Name = "DeathSequenceFxBack", DestinationId = healTarget })
+    g.CreateAnimation({ Name = "DeathSequenceFxFront", DestinationId = healTarget })
+    g.thread(g.PlayVoiceLines, {}, true)
+    g.wait(0.8)
+    g.FireWeaponFromUnit({ Weapon = "WeaponBlink", Id = run.Hero.ObjectId })
+    g.SetAlpha({ Id = run.Hero.ObjectId, Fraction = 1.0, Duration = 0.3 })
+    if run.Hero.AttachedLightId then g.SetAlpha({ Id = run.Hero.AttachedLightId, Fraction = 1.0, Duration = 0.3 }) end
+    g.Destroy({ Id = healTarget })
+    g.wait(0.3)
+    g.ShowCombatUI("RoomEntranceOpening")
+  end
+  local function mockDrop(run, room)
+    g.AdjustFullscreenBloom({ Name = "NewType09" })
+    g.AdjustZLocation({ Id = run.Hero.ObjectId, Distance = 1800, Duration = 0.0 })
+    g.wait(0.03)
+    g.FadeIn({ Duration = 0.0 })
+    g.wait(0.36)
+    g.AdjustFullscreenBloom({ Name = "Off", Duration = 1.0 })
+    g.AdjustZLocation({ Id = run.Hero.ObjectId, Distance = -1800, Duration = 0.0 })
+  end
+  g.EnterBiomeGRoomPresentation = mockDrop
+  g.RoomEntranceDrop = mockDrop
+  g.RoomEntrancePortal = mockDrop
+  g.RoomEntranceBoss = function(run, room, args)
+    g.HideCombatUI("BossEntrance")
+    g.wait(0.03)
+    g.FadeIn({ Duration = 0.0 })
+    if args.BossIntroShake then
+      g.AdjustRadialBlurDistance({ Fraction = 1.5, Duration = 0.2 })
+      g.ShakeScreen({ Duration = args.BossIntroShakeDuration or 1.0 })
+      g.wait(0.5)
+      g.AdjustRadialBlurDistance({ Fraction = 0, Duration = 0.2 })
+    end
+    g.UnblockCombatUI("BossEntrance")
+  end
+  g.RoomEntranceBountyStart = function(run)
+    g.AdjustColorGrading({ Name = "Team03", Duration = 0.01 })
+    g.AdjustFullscreenBloom({ Name = "GoldBloom", Duration = 0.01 })
+    g.wait(0.03)
+    g.FadeIn({ Duration = 0.3 })
+    g.AdjustColorGrading({ Name = "Off", Duration = 1.7 })
+    g.AdjustFullscreenBloom({ Name = "Off", Duration = 1.7 })
+  end
+  g.ShipsRoomEntrancePresentation = function(run, room)
+    g.SetAlpha({ Id = run.Hero.ObjectId, Fraction = 0, Duration = 0.0 })
+    g.wait(0.03)
+    g.FadeIn({ Duration = 0.0 })
+    g.SetAlpha({ Id = run.Hero.ObjectId, Fraction = 1, Duration = 0.1 })
+  end
+  g.RoomEntranceStandard = function(run, room)
+    g.wait(0.03)
+    g.FadeIn({ Duration = 0.0 })
+    g.wait(room.IntroSequenceDuration or 0.4)
+  end
+
   if opts.async then
     g.wait = function(dur, tag)
       coroutine.yield({ dur = dur, tag = tag })

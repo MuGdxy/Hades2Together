@@ -631,9 +631,37 @@ local function mockGuestGame(lang)
   g.AddToGroup = function(args) if args and args.Id == 40000 then calls.heroGroup = args.Name end end
   g.UnzeroMouseTether = function() end
   g.DisplayInfoBanner = function(_, args) calls.banners[#calls.banners + 1] = args.Text end
+  g.CleanupEnemies = function() calls.cleanupEnemies = (calls.cleanupEnemies or 0) + 1 end
+  g.DoomAppearancePresentation = function() calls.doomAppearance = (calls.doomAppearance or 0) + 1 end
+  g.HadesSpeakingPresentation = function() calls.hadesTaunt = (calls.hadesTaunt or 0) + 1 end
+  g.StopAnimation = function() end
+  g.ClearEffect = function() end
+  g.EffectPostClearAll = function() end
+  g.ClearLootDrops = function() end
+  g.ShouldIncrementEasyMode = function() return false end
   g.DeathEscapeVFX = function()
     local b = g.CreateScreenComponent({ Name = "rectangle01", Group = "Combat_UI_World_Add", Animation = "DeathSequenceFxBack" })
     g.ScreenAnchors.DeathFxBack = b.Id
+  end
+  -- Retail DeathPresentation contract (RoomPresentation.lua:1228-1651).
+  g.DeathPresentation = function(currentRun, killer)
+    calls.deathPresentationRuns = (calls.deathPresentationRuns or 0) + 1
+    g.AddInputBlock({ Name = "DeathPresentation" })
+    g.HideCombatUI("Death", { FadeDuration = 0.0 })
+    g.CleanupEnemies({ Destroy = true, DestroyIgnoreId = killer.ObjectId })
+    g.StopAnimation({ Id = killer.ObjectId })
+    g.ScreenAnchors.DeathBacking = g.CreateScreenObstacle({ Name = "rectangle01", Group = "Combat_UI_World_Backing" })
+    g.ScreenAnchors.DeathBackground = g.CreateScreenObstacle({ Name = "rectangle01", Group = "Combat_UI_World_Backing" })
+    g.RemoveFromGroup({ Id = currentRun.Hero.ObjectId, Name = "Standing" })
+    g.AddToGroup({ Id = currentRun.Hero.ObjectId, Name = "Combat_Menu", DrawGroup = true })
+    g.wait(0.02)
+    g.thread(g.DisplayInfoBanner, nil, { Text = currentRun.Cleared and "OutroDeathMessageAlt" or "DeathMessage" })
+    g.wait(1.0)
+    g.thread(g.DeathEscapeVFX, currentRun.Hero.ObjectId, -95)
+    g.DoomAppearancePresentation()
+    g.wait(1.25)
+    g.SetAlpha({ Id = currentRun.Hero.ObjectId, Fraction = 0.0, Duration = 0.2 })
+    g.RemoveInputBlock({ Name = "DeathPresentation" })
   end
   g.RunInterstitialPresentation = function(data)
     g.AddInputBlock({ Name = "ShowingInterstitial" })
@@ -866,6 +894,9 @@ test("guest CutscenePlay: DeathPresentation (nil killer), Own combat-mode while 
 
     eq(view.cutscenePlay.state, "playing")
     eq(view.cutscenePlay.op, "death")
+    eq(g._calls.deathPresentationRuns, 1, "retail DeathPresentation invoked directly (D102 B6)")
+    eq(g._calls.cleanupEnemies or 0, 0, "CleanupEnemies suppressed inside DeathPresentation")
+    eq(g._calls.doomAppearance or 0, 0, "DoomAppearancePresentation suppressed inside DeathPresentation")
     eq(own.blockMode, "combat", "Own uses combat-only block while watching DeathPresentation even with hp=0")
     eq(g._calls.heroGroup, "Combat_Menu", "hero elevated to Combat_Menu during death scene")
 
