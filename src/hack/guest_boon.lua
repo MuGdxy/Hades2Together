@@ -23,6 +23,7 @@
 -- unlocks, double boon/reward chances and the menu presentation. The world
 -- part of the first claim (exit unlock, LootPickups) is hack/stock_boon.lua's.
 local SeatContext = import("hack/seat_context.lua")
+local AuthSink = import("hack/auth_sink.lua")
 local Guest = {}
 
 function Guest.stream(salt, room, offer, seat, round)
@@ -77,63 +78,110 @@ local function lootCopy(g, source)
   return loot
 end
 
--- CreateUpgradeChoiceButton's trait data for one row, CurrentRun.Hero = the seat.
-local function buttonData(g, loot, item)
-  local hero = SeatContext.taskHero(g)
-  if item.Type == "TransformingTrait" and type(item.SecondaryItemName) == "string" then
-    -- Retail UpgradeChoiceLogic.lua:350-380: curse carries blessing in OnExpire.TraitData.
-    local blessing = g.GetProcessedTraitData({ Unit = hero, TraitName = item.ItemName, Rarity = item.Rarity })
-    local curse = g.GetProcessedTraitData({ Unit = hero, TraitName = item.SecondaryItemName, Rarity = item.Rarity })
-    curse.OnExpire = curse.OnExpire or {}
-    curse.OnExpire.TraitData = blessing
-    curse.TraitTitle = "ChaosCombo_" .. tostring(curse.Name) .. "_" .. tostring(blessing.Name)
-    if type(g.SetTraitTextData) == "function" then
-      pcall(g.SetTraitTextData, blessing)
-      pcall(g.SetTraitTextData, curse)
-    end
-    local data = type(g.DeepCopyTable) == "function" and g.DeepCopyTable(curse) or curse
-    if type(g.GetExtractData) == "function" then
-      data.ExtractData = data.ExtractData or {}
-      for _, value in pairs(g.GetExtractData(blessing) or {}) do
-        if value.ExtractAs then data.ExtractData[value.ExtractAs] = blessing[value.ExtractAs] end
-      end
-    end
-    return data
+-- B10: run retail CreateUpgradeChoiceButton (UpgradeChoiceLogic.lua:280-673)
+-- directly inside AuthSink.runHeadless to build button.Data for one rolled row
+-- in the seat's context (preserving TransformingTrait, MaxBonusBoonRankWeighted,
+-- MaxBonusBoonRankDistribution, FatedBoonLevelBonus, ExchangeLevelBonus, and
+-- StackOnly rarity resolution without hand-copying retail's 54-line formula).
+local function headlessUpgradeScreen(loot)
+  local empty = {}
+  return {
+    Components = {},
+    BlockedIndexes = {},
+    Source = loot,
+    ButtonSpacingY = 0, ButtonOffsetX = 0,
+    IconOffsetX = 0, IconOffsetY = 0, PinOffsetX = 0, PinOffsetY = 0,
+    ExchangeIconScale = 1, ExchangeIconOffsetX = 0, ExchangeIconOffsetY = 0,
+    ExchangeFlashSpeed = 0, ExchangeFlashMinFraction = 0, ExchangeFlashMaxFraction = 0, ExchangeFlashColor = empty,
+    TooltipOffsetX = 0, LineHeight = 0, QuestIconOffsetX = 0, QuestIconOffsetY = 0,
+    PurchaseButton = {}, RarityBackingAnimations = {}, Highlight = {},
+    Icon = { Scale = 1 }, Frame = {}, ExchangeSymbol = { OffsetX = 0, OffsetY = 0 },
+    RarityText = {}, TitleText = {}, DescriptionText = {},
+    StatLineLeft = {}, StatLineRight = {}, FlavorText = {},
+    ElementIcon = { XShift = 0, YShift = 0 },
+  }
+end
+
+local BUTTON_SINKS = {
+  AddInteractBlock = true,
+  TraitLockedPresentation = true,
+  GetTraitTooltipTitle = true,
+  GetTraitFrame = true,
+  GetTraitTooltip = true,
+  HasActiveQuestForName = true,
+  IsBoonRequiredForPins = true,
+  IsBoonPinned = true,
+  SetInteractProperty = true,
+  CreateTextBox = true,
+  CreateTextBoxWithFormat = true,
+  ModifyTextBox = true,
+  CreateAnimation = true,
+  SetAnimation = true,
+  SetAlpha = true,
+  Flash = true,
+  Attach = true,
+  AttachLua = true,
+  thread = true,
+}
+
+local function buttonData(g, loot, item, index)
+  if type(rawget(g, "CreateUpgradeChoiceButton")) ~= "function" then
+    return { Name = item.ItemName, Rarity = item.Rarity }
   end
-  local data = g.GetProcessedTraitData({ Unit = hero, TraitName = item.ItemName, Rarity = item.Rarity })
-  local stackNum = 0
-  if not data.BlockStacking and g.IsGodTrait(item.ItemName) and not loot.IgnoreStackBoost then
-    if item.StackNum then
-      stackNum = item.StackNum
-    else
-      local maxRank = g.GetTotalHeroTraitValue("MaxBonusBoonRankWeighted")
-      local distribution = g.GetHeroTraitValues("MaxBonusBoonRankDistribution", { First = true })[1]
-      if not g.IsEmpty(distribution) and not g.IsEmpty(distribution[maxRank]) then
-        stackNum = g.GetRandomValueFromWeightedList(distribution[maxRank])
-      else
-        stackNum = g.RandomInt(0, maxRank)
-      end
-      if g.IsFateValid() and g.GetTotalHeroTraitValue("FatedBoonLevelBonus") > 0 then
-        stackNum = stackNum + g.GetTotalHeroTraitValue("FatedBoonLevelBonus") + 1
-      end
-    end
+  local screen = headlessUpgradeScreen(loot)
+  local savedCX, savedCY = g.ScreenCenterX, g.ScreenCenterY
+  if savedCX == nil then g.ScreenCenterX = 0 end
+  if savedCY == nil then g.ScreenCenterY = 0 end
+  local gs = type(g.GameState) == "table" and g.GameState or nil
+  local savedSeen = gs and gs.TraitsSeen or nil
+  local savedFlags = gs and gs.Flags or nil
+  local savedTaken = gs and gs.TraitsTaken or nil
+  if gs then
+    gs.TraitsSeen = {} -- isolate: rolling options for a seat must not dirty GameState.TraitsSeen
+    if gs.Flags == nil then gs.Flags = {} end
+    if gs.TraitsTaken == nil then gs.TraitsTaken = {} end
   end
-  if item.TraitToReplace ~= nil then
-    data.TraitToReplace, data.OldRarity = item.TraitToReplace, item.OldRarity
-    local newNum = g.GetTraitCount(hero, { Name = item.TraitToReplace }) + g.GetTotalHeroTraitValue("ExchangeLevelBonus")
-    if newNum > 1 then
-      data = g.GetProcessedTraitData({ Unit = hero, TraitName = item.ItemName, StackNum = newNum, Rarity = item.Rarity,
-        RarityMultiplier = data.RarityMultiplier })
-      data.TraitToReplace = item.TraitToReplace
-    end
-  elseif stackNum > 0 and not loot.StackOnly then
-    data = g.GetProcessedTraitData({ Unit = hero, TraitName = item.ItemName, Rarity = item.Rarity, StackNum = stackNum })
+  local savedElem = g.TraitElementData
+  local elemFallback = setmetatable({}, {
+    __index = function(_, k)
+      return (type(savedElem) == "table" and savedElem[k]) or { Icon = "" }
+    end,
+  })
+  g.TraitElementData = elemFallback
+
+  local nextCompId = 0
+  local extraSinks = {}
+  for k, v in pairs(BUTTON_SINKS) do extraSinks[k] = v end
+  if type(g.SetTraitTextData) ~= "function" or type(g.PercentFormatNamesLookup) ~= "table" then
+    extraSinks.SetTraitTextData = true
   end
-  return data
+
+  local ok, button = pcall(AuthSink.runHeadless, g, {
+    skipWaits = true,
+    extraSinks = extraSinks,
+    overrides = {
+      CreateScreenComponent = function()
+        nextCompId = nextCompId - 1
+        return { Id = nextCompId }
+      end,
+    },
+  }, g.CreateUpgradeChoiceButton, screen, loot, index or 1, item, {})
+
+  g.TraitElementData = savedElem
+  if gs then
+    gs.TraitsSeen = savedSeen
+    if savedFlags == nil then gs.Flags = nil end
+    if savedTaken == nil then gs.TraitsTaken = nil end
+  end
+  if savedCX == nil then g.ScreenCenterX = nil end
+  if savedCY == nil then g.ScreenCenterY = nil end
+  if not ok then error(button, 0) end
+  return button.Data
 end
 
 local function draw(g, source, previous)
   local loot = lootCopy(g, source)
+  if loot.StackOnly and loot.StackNum == nil then loot.StackNum = 1 end
   if previous then
     local names = {}
     for _, name in ipairs(previous.all) do names[#names + 1] = name end
@@ -154,7 +202,7 @@ local function draw(g, source, previous)
       roll.all[#roll.all + 1] = item.ItemName
       if not isBlocked[index] then
         roll.options[#roll.options + 1] = item.ItemName
-        roll.data[item.ItemName] = buttonData(g, loot, item)
+        roll.data[item.ItemName] = buttonData(g, loot, item, index)
         roll.rarities[item.ItemName] = roll.data[item.ItemName].Rarity or item.Rarity
       end
     end
