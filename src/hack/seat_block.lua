@@ -60,6 +60,63 @@ Part.ALL_ENTRIES = {
   "BossIntro", "LastKillPresentation", "LeaveRoom", "LoadMap",
 }
 
+Part.FLOW_ENTRIES = { "BossIntro", "LastKillPresentation", "LeaveRoom", "LoadMap" }
+
+-- Dynamically derives all-seats boss kill/transition presentations from retail
+-- EnemyData when available (same selection rule as input_block_entries.py:
+-- OnDeathFunctionName ending in KillPresentation, AIStages TransitionFunction,
+-- and FunctionName ending in StageTransition/StageTransitionEM), merged with
+-- FLOW_ENTRIES. Falls back to Part.ALL_ENTRIES when EnemyData is absent.
+function Part.resolveAllEntries(g)
+  local enemyData = type(g) == "table" and rawget(g, "EnemyData")
+  if type(enemyData) ~= "table" or next(enemyData) == nil then
+    return Part.ALL_ENTRIES
+  end
+  local seen, names = {}, {}
+  local function add(name)
+    if type(name) == "string" and name ~= "" and not seen[name] then
+      seen[name] = true
+      names[#names + 1] = name
+    end
+  end
+  local function scanEvents(events)
+    if type(events) ~= "table" then return end
+    for i = 1, #events do
+      local ev = rawget(events, i)
+      local fn = type(ev) == "table" and rawget(ev, "FunctionName")
+      if type(fn) == "string"
+        and (fn:match("StageTransition$") or fn:match("StageTransitionEM$")) then
+        add(fn)
+      end
+    end
+  end
+  for _, data in pairs(enemyData) do
+    if type(data) == "table" then
+      local onDeath = rawget(data, "OnDeathFunctionName")
+      if type(onDeath) == "string" and onDeath:match("KillPresentation$") then
+        add(onDeath)
+      end
+      local stages = rawget(data, "AIStages")
+      if type(stages) == "table" then
+        for i = 1, #stages do
+          local stage = rawget(stages, i)
+          if type(stage) == "table" then
+            local trans = rawget(stage, "TransitionFunction")
+            if type(trans) == "string" then add(trans) end
+            scanEvents(rawget(stage, "ThreadedEvents"))
+            scanEvents(rawget(stage, "UnthreadedEvents"))
+          end
+        end
+      end
+    end
+  end
+  -- Ensure every fallback entry that blocks input in retail scripts is included
+  -- (e.g. GenericBossKillPresentation called indirectly, or stubbed tests).
+  for _, name in ipairs(Part.ALL_ENTRIES) do add(name) end
+  for _, name in ipairs(Part.FLOW_ENTRIES) do add(name) end
+  table.sort(names)
+  return names
+end
 -- The retail controls an input frame carries (protocol/actions.lua order)
 -- and Move: a block of any other control (AdvancedTooltip, Codex, ...) is
 -- recorded but does not stop a seat.
@@ -367,10 +424,6 @@ end
 
 -- A class C all-seats entry: every block call inside it (and in the threads
 -- it starts) goes to every seat.
-function Game:SeatBlockAllEntry(nextFn, ...)
-  return self:SeatBlockNamedEntry("entry", nextFn, ...)
-end
-
 function Game:SeatBlockNamedEntry(name, nextFn, ...)
   local st = self:SeatBlockState()
   bump(st, "allEntry")
@@ -456,7 +509,7 @@ function Game:SeatBlockHooks()
     { "IsInputAllowed", function(nextFn, ...) return self:SeatInputAllowed(nextFn, ...) end },
     { "thread", function(nextFn, ...) return self:SeatBlockThread(nextFn, ...) end },
   }
-  for _, name in ipairs(Part.ALL_ENTRIES) do
+  for _, name in ipairs(Part.resolveAllEntries(rom and rom.game)) do
     specs[#specs + 1] = { name, function(nextFn, ...) return self:SeatBlockNamedEntry(name, nextFn, ...) end }
   end
   return specs

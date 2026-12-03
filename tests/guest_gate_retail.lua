@@ -163,7 +163,7 @@ local function world()
   g.OnUsed = handler(g, "InteractLogic.lua", "OnUsed", "RecordUse(")
   -- Original function objects, for the call hook.
   local watched = {}
-  for _, list in ipairs({ Gate.ROUTED, Gate.REJECT, Gate.LOAD_REJECT, Gate.PLATFORM, Gate.INTERACT }) do
+  for _, list in ipairs({ Gate.ROUTED, Gate.REJECT, Gate.LOAD_REJECT, Gate.PLATFORM, Gate.PERSIST, Gate.INTERACT, Gate.SYNC_ENTRIES, Gate.LOCAL_CLAIMS }) do
     for _, name in ipairs(list) do
       local fn = rawget(g, name)
       if type(fn) == "function" then watched[fn] = name end
@@ -304,9 +304,12 @@ do
   local text = table.concat(lines, "\n")
   check("status gateLoadPath line", true, text:find("gateLoadPath HubOnLoadEvents=1 DeathAreaRoomTransition=1", 1, true) ~= nil)
   check("status gateRejected all zero", true,
-    text:find("gateRejected StartEncounter=0 SetupUnit=0 Kill=0 SpawnRoomReward=0 UnlockRoomExits=0 RequestSave=0 "
-      .. "SaveCheckpoint=0 Save=0 ValidateCheckpoint=0 SetupPreActivatedEnemies=0 LeaveRoom=0 DamageHero=0 PlayTextLines=0 PlayTextLine=0 "
+    text:find("gateRejected StartEncounter=0 SetupUnit=0 Kill=0 SpawnRoomReward=0 UnlockRoomExits=0 "
+      .. "SetupPreActivatedEnemies=0 LeaveRoom=0 DamageHero=0 PlayTextLines=0 PlayTextLine=0 "
       .. "RestoreUnlockRoomExits=0", 1, true) ~= nil)
+  check("status gatePersist all zero", true,
+    text:find("gatePersist RequestSave=0 SaveCheckpoint=0 Save=0 savebinary=0 ValidateCheckpoint=0 "
+      .. "InvalidateCheckpoint=0 SaveProfile=0 SetConfigOption=0 total=0", 1, true) ~= nil)
   Gate.uninstall(state, g)
   check("uninstall restores retail StartDeathLoop", true, watched[rawget(g, "StartDeathLoop")] == "StartDeathLoop")
 end

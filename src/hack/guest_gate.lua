@@ -41,10 +41,6 @@ Gate.REJECT = {
   "Kill", -- CombatLogic.lua:3831 drops, money, on-death weapons, RequiredKill bookkeeping
   "SpawnRoomReward", -- RewardLogic.lua:303 boons/consumables, required pickups
   "UnlockRoomExits", -- RoomLogic.lua:3778 ExitsUnlocked, RequestSave, ValidateCheckpoint
-  "RequestSave", -- RunLogic.lua:2717 Lua save request
-  "SaveCheckpoint", -- engine save (RunLogic.lua:2722)
-  "Save", -- SaveLogic.lua:207 builds the save table from globals
-  "ValidateCheckpoint", -- engine checkpoint validity flag (RoomLogic.lua:3838, 4404)
   "SetupPreActivatedEnemies", -- RoomLogic.lua:1635 map-placed units would be SetupUnit'ed
   "LeaveRoom", -- RoomLogic.lua:4159 door use: run history, next room, LoadMap
   "DamageHero", -- CombatLogic.lua:1730 the local hero never takes local damage
@@ -84,7 +80,6 @@ Gate.PLATFORM = {
   "SetRichPresence", -- engine; RoomLogic.lua:1092-1093, DeathLoopLogic.lua:356-357, 413-414, 469-470
   "SendProgressionEvents", -- engine; RunLogic.lua:1969 (run end statistics)
   "ClipEvent", -- engine (Steam timeline); CombatLogic.lua:4097, CombatPresentation.lua:2619, 4690, PresentationBiome*.lua
-  "SaveProfile", -- engine; Debug.lua:646 (profile write; also in Gate.PERSIST)
   "LoadCheckpoint", -- engine; Debug.lua:20
 }
 
@@ -159,8 +154,6 @@ Gate.INTERACT = {
   "AttemptUseDoor", -- RoomLogic.lua:749 door use, HealthCost (810-812), LeaveRoom
   "UseNPC", -- InteractLogic.lua:61 dialogue, gifts
   "UseHealthFountain", -- InteractLogic.lua:741 heal, traits
-  "UseShrineObject", -- ShrineLogic.lua:1
-  "UseEscapeDoor", -- DeathLoopLogic.lua:524 starts a run
   "DeathAreaSwitchRoom", -- DeathLoopLogic.lua:289 RequestSave (310) and LoadMap (328)
   "SacrificeHealth", -- InteractLogic.lua:1267 DeductHealth writes Hero.Health directly (1280-1289)
   "CheckAutoSprint", -- WeaponLogic.lua:118 GameState.SprintAutoHoldDetected, SetConfigOption
@@ -236,9 +229,10 @@ function Gate.localKept(name)
   return false
 end
 
--- Routed entries: replaced by a guest version (see route below).
+-- Routed entries: replaced by a guest version (see route below; SetConfigOption
+-- is listed under Gate.PERSIST so each hooked name appears once).
 Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition", "RunEventsGeneric",
-  "SetupObstacle", "LoadMap", "SetConfigOption", "SpawnObstacle", "SpawnUnit",
+  "SetupObstacle", "LoadMap", "SpawnObstacle", "SpawnUnit",
   "OnProjectileCreation", "OnProjectileDeath" }
 
 function Gate.new()

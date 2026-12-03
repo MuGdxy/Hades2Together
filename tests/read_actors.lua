@@ -87,39 +87,44 @@ do
   local engineInput = true -- the engine's IsInputAllowed (false: a retail input block, e.g. a boss intro)
   game.IsInputAllowed = function() return engineInput end
   game.HeroData = { DefaultWeapon = "WeaponStaffSwing" }
-  game.WeaponSets = { HeroWeaponSets = { WeaponStaffSwing = {
-    "WeaponStaffSwing2", "WeaponStaffSwing3", "WeaponStaffSwing5", "WeaponStaffBall", "WeaponStaffDash" } } }
+  game.WeaponSets = {
+    HeroPrimaryWeapons = { "WeaponStaffSwing" },
+    HeroWeaponSets = { WeaponStaffSwing = {
+      "WeaponStaffSwing2", "WeaponStaffSwing3", "WeaponStaffSwing5", "WeaponStaffBall", "WeaponStaffDash" } },
+  }
+  game.WeaponData = { WeaponStaffSwing = { SecondaryWeapon = "WeaponStaffBall" } }
   -- Retail CreateNewHero(prevRun, args): no weapon argument = the default weapon (and its secondary).
   game.CreateNewHero = function(_, args)
     return { Weapons={ [args and args.WeaponName or game.HeroData.DefaultWeapon]=true } }
   end
   game.AttachLua = function(args) assert(args.Id == 900) actor = args.Table end
   environment.rom.data = {
+    h2t_guest_capacity = function() return 4 end,
     h2t_active_submit = function() error("unexpected primary sample") end,
-    h2t_guest_owner = function(id, load, _, retain)
-      assert(id == hero.ObjectId and load == 7 and retain)
+    h2t_guest_owner = function(id, load, _, retain, _, seat)
+      assert(id == hero.ObjectId and load == 7 and retain and seat == 2)
       return { id = 900, epoch = load, publication = 12, inputBound = true, sequence = lastSeq }
     end,
-    h2t_guest_actor = function() return { id = 900, load = 7, empty = actor == nil, actor = actor } end,
-    h2t_guest_connection = function(load, pub, token, online)
-      assert(load == 7 and pub == 12)
+    h2t_guest_actor = function(seat) assert(seat == 2) return { id = 900, load = 7, empty = actor == nil, actor = actor } end,
+    h2t_guest_connection = function(load, pub, token, online, seat)
+      assert(load == 7 and pub == 12 and seat == 2)
       calls[#calls+1] = (online and "+" or "-") .. token
       clear = false
       return true
     end,
-    h2t_guest_clear = function() return clear end,
-    h2t_guest_submit = function(load, pub, token, seq)
-      assert(load == 7 and pub == 12 and token == session.slots[2].connectionGeneration)
+    h2t_guest_clear = function(_, _, seat) assert(seat == 2) return clear end,
+    h2t_guest_submit = function(load, pub, token, seq, _, _, _, _, _, seat)
+      assert(load == 7 and pub == 12 and token == session.slots[2].connectionGeneration and seat == 2)
       lastSeq = seq
       return true
     end,
   }
   local Guest = environment.import("hack/guest_input.lua")
   local equips, capacity = {}, false
-  environment.rom.data.h2t_guest_equip_staff = function(seat, load, publication, id, linked)
+  environment.rom.data.h2t_guest_equip_weapon = function(seat, load, publication, id, equipList)
     local unit = assert(controller:BoundGuestUnit(seat))
     assert(unit.ObjectId == id and load == game.SessionState.MapLoads and publication == controller.guestInputs[seat].publication)
-    assert(linked == game.WeaponSets.HeroWeaponSets.WeaponStaffSwing)
+    assert(type(equipList) == "table" and #equipList >= 1)
     if not capacity then return "insufficient stock gun capacity" end
     assert(not equips[seat .. "/" .. publication], "equipped the same publication twice")
     equips[seat .. "/" .. publication] = unit
@@ -222,7 +227,7 @@ do
   assert(controller.hostInput == oldHost and not published)
   reclaimed, actor = true, nil
   controller:UpdateInputOwner()
-  assert(controller.guestInputs[2] == nil)
+  assert(controller.guestInputs[2].betweenRooms == true)
   game.SessionMapState.DeferredObstacleInitializationFinished = true
   -- The engine's input is blocked for the stock seat (a boss intro's
   -- AddInputBlock): the stock pad still binds the room's input and seat 2's
@@ -742,6 +747,63 @@ do
   assert(controller:SubmitInput(1, 2, { buttons = 4 + 8 + 32 }))
   assert(submittedButtons[#submittedButtons] == 4 + 8 + 32)
   environment.rom.game, environment.rom.data = originalGame, originalData
+end
+
+-- B15: Actors.readRoomPure is side-effect free; Game:SyncRoomOffers performs
+-- offer/encounter registration explicitly.
+do
+  local encounter = { Name = "GeneratedF", Completed = true }
+  local reward = { ObjectId = 801, Name = "ZeusUpgrade" }
+  local room = { Name = "F_Combat01", Encounter = encounter }
+  local hero = { ObjectId = 40000, Health = 40, MaxHealth = 40 }
+  local g = {
+    CurrentRun = { Hero = hero, CurrentRoom = room },
+    SessionState = { MapLoads = 1 },
+    SessionMapState = { DeferredObstacleInitializationFinished = true },
+    MapState = {
+      RewardPointsUsed = { [700] = 801 },
+      RoomRequiredObjects = { [801] = reward },
+      ActiveObstacles = {},
+    },
+    LootObjects = { [801] = reward },
+    LootData = { ZeusUpgrade = { GodLoot = true } },
+    IdExists = function(args) return args.Id == 801 end,
+    IsUseable = function(args) return args.Id == 801 end,
+    GetName = function(args) return args.Id == 801 and "ZeusUpgrade" or "_PlayerUnit" end,
+    IsAlive = function() return true end,
+    GetLocation = function() return { X = 120, Y = 240 } end,
+    GetAngle = function() return 0 end,
+  }
+  local envPure = setmetatable({
+    rom = { game = g, data = {}, log = { info = function() end, warning = function() end } },
+    config = {},
+  }, { __index = _G })
+  local loaded = {}
+  function envPure.import(path)
+    if not loaded[path] then loaded[path] = assert(loadfile("src/" .. path, "t", envPure))() end
+    return loaded[path]
+  end
+  local Session = envPure.import("protocol/session.lua")
+  local session = Session.new("serve")
+  Session.join(session, "Alice")
+  local ctrl = envPure.import("hack/game.lua").new(session)
+  local Actors = envPure.import("hack/actors.lua")
+  ctrl:OnMap("F_Combat01")
+  local loadRec = assert(ctrl:LoadedRoom(room))
+  loadRec.encounterDrop = { encounter = encounter, point = 700, source = reward }
+  -- Pure read before SyncRoomOffers mutates nothing on loadRec.
+  local beforeView = Actors.readRoomPure(ctrl, g, room, false)
+  assert(beforeView.id ~= nil and beforeView.name == "F_Combat01")
+  assert(loadRec.encounterSerial == 0 and loadRec.encounters[encounter] == nil, "readRoomPure did not mutate encounters")
+  assert(loadRec.offerSerial == nil and loadRec.offers == nil and loadRec.boonOffer == nil, "readRoomPure did not mutate offers")
+  -- Explicit SyncRoomOffers registers encounter & offer; subsequent pure read projects it cleanly without hostUseTarget.
+  ctrl:SyncRoomOffers(room)
+  assert(loadRec.encounterSerial == 1 and loadRec.encounters[encounter] == 1)
+  assert(loadRec.offerSerial == 1 and loadRec.offers[reward] == 1 and loadRec.boonOffer.objectId == 801)
+  local afterView = Actors.readRoomPure(ctrl, g, room, false)
+  assert(afterView.encounter and afterView.encounter.id == 1)
+  assert(afterView.rewards and afterView.rewards[1].id == 1 and afterView.rewards[1].objectId == 801)
+  assert(afterView.rewards[1].hostUseTarget == nil, "hostUseTarget removed")
 end
 
 print("live actor projection passed")
