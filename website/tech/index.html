@@ -7,7 +7,7 @@
   <title>Tech: Minimal Sync Computation Graph | Hades2Together</title>
   <link rel="stylesheet" href="../assets/site.css?v=m0-2">
   <link rel="stylesheet" href="./tech.css?v=m0-2">
-  <script type="module" src="./tech.js?v=m0-2"></script>
+  <script type="module" src="./tech.js?v=m0-3"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
@@ -22,7 +22,7 @@
         <a id="nav-home-link" href="../" data-t="navHome">Downloads</a>
         <a href="#theory" data-t="navTheory">Minimal Sync</a>
         <a href="#explorer" data-t="navExplorer">Graph Explorer</a>
-        <a href="#visual" data-t="navVisual">Visual Primitives</a>
+        <a href="#visual" data-t="navVisual">Visibility Subgraph</a>
         <a id="nav-milestones-link" href="../milestones/" data-t="navMilestones">M0 Milestones</a>
       </nav>
       <div class="languages" role="group" aria-label="Language">
@@ -36,12 +36,12 @@
     <section class="tech-hero" aria-labelledby="tech-title">
       <div class="frame tech-hero-inner">
         <a class="back-link" id="back-link" href="../" data-t="back">Back to downloads</a>
-        <p class="eyebrow" data-t="heroEyebrow">TECHNICAL DEEP DIVE · D070–D078</p>
+        <p class="eyebrow" data-t="heroEyebrow">TECH DEEP DIVE · COMPUTATION-GRAPH MINIMAL SYNCHRONIZATION</p>
         <h1 id="tech-title" data-t="heroTitle">Minimal Synchronization via Computation Graph</h1>
-        <p class="tech-hero-desc" data-t="heroDesc">Formalizing co-op as multi-core serializable computation—replacing frame-by-frame lockstep with provably minimal synchronization boundaries, deadline-aware min-cost flow streaming, and runtime conflict-graph checking.</p>
+        <p class="tech-hero-desc" data-t="heroDesc">Formalizing Hades II co-op as a single minimal-synchronization problem on the program computation graph: Class 1/2/3 shared-state ordering, deadline-aware min-cost flow streaming, runtime conflict-graph checking, and visibility-only sink reduction directly on the guest's native engine.</p>
         <div class="hero-actions">
           <a class="button button-primary" href="#explorer" data-t="heroCtaExplorer">Open interactive graph explorer</a>
-          <a class="button button-secondary" href="#visual" data-t="heroCtaVisual">Visual primitives (479 scripts)</a>
+          <a class="button button-secondary" href="#visual" data-t="heroCtaVisual">Visibility-only subgraph (479 scripts)</a>
           <a class="button button-secondary" href="#theory" data-t="heroCtaTheory">Read theory &amp; benchmarks</a>
         </div>
         <dl class="hero-stats">
@@ -309,34 +309,40 @@
 
       <section id="visual" class="tech-section visual-section" aria-labelledby="visual-title">
         <div class="section-head">
-          <p class="eyebrow" data-t="visualEyebrow">MODULE C · VISUAL PRESENTATION REDUCTION &amp; NATIVE EXECUTION</p>
-          <h2 id="visual-title" data-t="visualTitle">Minimal Logic Sync + Visual Return to Native Engine</h2>
-          <p class="section-intro" data-t="visualIntro">Solving co-op rendering is not about building a counterfeit renderer. By separating logic from presentation and statically scanning all 479 stock Hades II Lua scripts, thousands of *Presentation functions collapse into 7 unified families (~35 native primitives) executed directly by the stock engine on every guest.</p>
+          <p class="eyebrow" data-t="visualEyebrow">MODULE C · VISIBILITY-ONLY SUBGRAPH (D073 / D095–D099)</p>
+          <h2 id="visual-title" data-t="visualTitle">Visibility-Only Subgraph: Reduction of Retail Presentation Primitives</h2>
+          <p class="section-intro" data-t="visualIntro">Gameplay computation and audio-visual rendering are not separate systems—they belong to the same program computation graph. The sole topological difference is that presentation nodes are visibility-only sinks: their outputs go only to the player's screen and speakers, with zero outgoing write edges back to shared gameplay state (D073).</p>
         </div>
+
+        <article class="callout-card">
+          <p class="feature-tag" data-t="cutTag">COMPUTATION-GRAPH CUT PERSPECTIVE</p>
+          <h3 data-t="cutTitle">Why Sidebars, Boss Telegraphs &amp; VFX Used to Disappear</h3>
+          <p data-t="cutBody">Missing effects never meant rendering needed a separate architecture—it meant our minimal sync cut omitted upstream dependencies of visibility sink nodes: missing state read edges (failing to clear CurrentHubRoom caused state-driven sink HUDLogic to read stale camp state and hide itself) and missing event trigger edges (omitting CreateProjectileFromUnit, MapState.Reticles, StartRoomPresentation, or PopOverheadText from the cut and approximating them with fake BlankObstacle severed the stock engine's entire downstream visibility subgraph).</p>
+        </article>
 
         <div class="route-grid">
           <article class="route-card route-reject">
             <div class="route-head">
-              <span class="route-badge reject" data-t="route1Badge">Route 1 · Rejected</span>
+              <span class="route-badge reject" data-t="route1Badge">Cut 1 · Rejected</span>
             </div>
-            <h3 data-t="route1Title">Full Lockstep Simulation</h3>
-            <p data-t="route1Body">Running full gameplay simulation on every client breaks within seconds under Hades II's non-deterministic wait(dt) coroutines, C++ physics/pathfinding, and randomized AI branching.</p>
+            <h3 data-t="route1Title">Replicating the Entire Non-Deterministic Graph (Lockstep)</h3>
+            <p data-t="route1Body">Cloning every node across every client diverges within seconds under non-deterministic wait(dt) coroutines, C++ physics/pathfinding, and randomized AI branching.</p>
           </article>
 
           <article class="route-card route-legacy">
             <div class="route-head">
-              <span class="route-badge legacy" data-t="route2Badge">Route 2 · Early Phase 1 (Deprecated)</span>
+              <span class="route-badge legacy" data-t="route2Badge">Cut 2 · Early Phase 1 (Deprecated)</span>
             </div>
-            <h3 data-t="route2Title">Whitelist Counterfeit Renderer</h3>
-            <p data-t="route2Body">Assembling fake BlankObstacle projectiles, hand-redrawing UI, and skipping StartRoomPresentation caused vanished sidebars (stale CurrentHubRoom), missing Boss warning rings/lasers/explosions (wrong GetProjectileDataValue("Graphic") &amp; dropped MapState.Reticles), and endless presentation gaps.</p>
+            <h3 data-t="route2Title">Severing the Stock Visibility Subgraph &amp; Hand-Building Proxies</h3>
+            <p data-t="route2Body">Cutting off stock presentation sinks and rebuilding ad-hoc BlankObstacle fakes, custom UI, and skipped StartRoomPresentation drops upstream state/event edges—losing sidebars (stale CurrentHubRoom), Boss rings/lasers (wrong GetProjectileDataValue("Graphic") &amp; dropped MapState.Reticles), and overhead cues.</p>
           </article>
 
           <article class="route-card route-chosen">
             <div class="route-head">
-              <span class="route-badge chosen" data-t="route3Badge">Route 3 · H2T Converged Architecture</span>
+              <span class="route-badge chosen" data-t="route3Badge">Cut 3 · H2T Unified Minimal Sync</span>
             </div>
-            <h3 data-t="route3Title">Minimal Logic Sync + Native Visual Execution</h3>
-            <p data-t="route3Body">Authority owns minimal logic state and trigger commands while guests delegate rendering back to stock C++/Lua: HUDLogic.lua (CurrentHubRoom = nil, D096), harmless native CreateProjectileFromUnit + ExpireProjectiles (DataProperties zeroing Damage/Affects*/CheckUnitImpact/SpawnOnDetonate, D097), 7 major cutscenes (D095), StartRoomPresentation &amp; banners (D098), and the D099 ev2 pres declarative forwarder—strictly enforcing D040 zero persistence, zero platform calls, and zero gameplay side effects.</p>
+            <h3 data-t="route3Title">Unified Minimal Cut: Shared State + Stock Visibility Sinks</h3>
+            <p data-t="route3Body">On one unified computation graph, synchronize only minimal shared state and minimal upstream inputs to visibility sink nodes, then execute those sinks directly in the guest's stock engine: HUDLogic.lua (CurrentHubRoom = nil, D096), harmless CreateProjectileFromUnit + ExpireProjectiles &amp; MapState.Reticles (D097), 7 major cutscenes (D095), StartRoomPresentation &amp; banners (D098), and the D099 ev2 pres forwarder. Because sink nodes have zero outgoing write edges to shared state, D040 zero-side-effect isolation holds naturally.</p>
           </article>
         </div>
 
@@ -354,8 +360,8 @@
             <dd data-t="scanSymbolsLabel">Native engine C++ symbols audited</dd>
           </div>
           <div>
-            <dt id="scan-reduced">7 · ~35</dt>
-            <dd data-t="scanReducedLabel">Unified presentation categories &amp; core primitives</dd>
+            <dt id="scan-reduced">7 · 39</dt>
+            <dd data-t="scanReducedLabel">Unified visibility sink families &amp; native primitives</dd>
           </div>
         </dl>
 
