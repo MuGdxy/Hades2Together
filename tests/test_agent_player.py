@@ -767,12 +767,15 @@ class TestDualShowcaseAndHubNavigation(unittest.TestCase):
         self.assertGreater(s_l["moveX"], 0.85)
         self.assertGreater(s_r["moveX"], 0.85)
 
-        # 3. Anti-stuck perpendicular detour + dash if hero doesn't make progress for >= 0.6s
-        s_stuck = dual.compute_motor_step(view, {}, {}, ms, now=13.2, hub_greet_sec=2.0, navigate_hub=True)
+        # 3. Anti-stuck perpendicular detour + dash if hero doesn't make progress for >= 0.65s,
+        #    and resumes normal running once the detour window ends (re-anchoring hub_best_dist).
+        s_stuck = dual.compute_motor_step(view, {}, {}, ms, now=13.3, hub_greet_sec=2.0, navigate_hub=True)
         self.assertEqual(s_stuck["type"], "pad")
         self.assertEqual(s_stuck["reason"], "hub_unstuck_detour")
         self.assertEqual(s_stuck["buttons"], cli.BUTTON_BITS["dash"])
         self.assertGreater(abs(s_stuck["moveY"]), 0.5)
+        s_resume = dual.compute_motor_step(view, {}, {}, ms, now=14.1, hub_greet_sec=2.0, navigate_hub=True)
+        self.assertEqual(s_resume["reason"], "hub_run_to_prerun")
 
         # 4. In Hub_PreRun, strictly prefer Underworld door (StartingBiome == 'F') over Surface ('N')
         raw_prerun = {

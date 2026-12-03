@@ -85,7 +85,7 @@ function SumGateLine([string]$Line) {
 function Read-GuestState([int]$Seat) {
     $path = "$($info.Root)\guest$Seat\profile\Hades2Together\view-status.txt"
     $deadline = (Get-Date).AddSeconds(4)
-    $p = ''; $vg = ''; $gp = ''; $gpl = ''; $gu = ''; $hl = ''; $hp = ''; $ri = ''
+    $p = ''; $vg = ''; $gp = ''; $gpl = ''; $gu = ''; $hl = ''; $hp = ''; $ri = ''; $oi = ''
     do {
         $text = SharedRead $path
         $p = FindLine $text 'puppets'
@@ -96,6 +96,7 @@ function Read-GuestState([int]$Seat) {
         $hl = FindLine $text 'hubLocal'
         $hp = FindLine $text 'hubPeers'
         $ri = FindLine $text 'roomIntro'
+        $oi = FindLine $text 'ownInput'
         if ($p -and $vg) { break }
         Start-Sleep -Milliseconds 60
     } while ((Get-Date) -lt $deadline)
@@ -110,6 +111,9 @@ function Read-GuestState([int]$Seat) {
         localHub = FieldVal $hl 'localHub'
         hubLocal = $hl
         ownArrow = FieldVal $hp 'ownArrow'
+        padPhase = FieldVal $oi 'pad'
+        padApplied = FieldVal $oi 'padApplied'
+        padRefused = FieldVal $oi 'padRefused'
         roomIntro = $ri
         introPlayed = [int]("0" + (FieldVal $ri 'played'))
         introBanners = [int]("0" + (FieldVal $ri 'banners'))
@@ -174,12 +178,12 @@ try {
     Note "both guests ready in Hub_Main local mode: $bothHubReady"
     if (!$bothHubReady) { throw "Guests did not settle in Hub_Main local mode with hub doors" }
 
-    # Allow StartDeathLoop pool spawn presentation to settle before D040 baseline & recording
-    Start-Sleep -Seconds 1.5
+    # Allow StartDeathLoop pool spawn presentation to settle & verify D101 UpdateLocalPad ready before recording
+    Start-Sleep -Seconds 2.5
     $g1_0 = Read-GuestState 1
     $g2_0 = Read-GuestState 2
-    Note "baseline guest1: localHub=$($g1_0.localHub) ownArrow=$($g1_0.ownArrow) grantFx=$($g1_0.grantFx) vgErrors=$($g1_0.vgErrors) persist=$($g1_0.persist) platform=$($g1_0.platform) intro=$($g1_0.introPlayed)/$($g1_0.introBanners)"
-    Note "baseline guest2: localHub=$($g2_0.localHub) ownArrow=$($g2_0.ownArrow) grantFx=$($g2_0.grantFx) vgErrors=$($g2_0.vgErrors) persist=$($g2_0.persist) platform=$($g2_0.platform) intro=$($g2_0.introPlayed)/$($g2_0.introBanners)"
+    Note "baseline guest1: localHub=$($g1_0.localHub) ownArrow=$($g1_0.ownArrow) pad=$($g1_0.padPhase)(app=$($g1_0.padApplied),ref=$($g1_0.padRefused)) grantFx=$($g1_0.grantFx) vgErrors=$($g1_0.vgErrors) persist=$($g1_0.persist) platform=$($g1_0.platform) intro=$($g1_0.introPlayed)/$($g1_0.introBanners)"
+    Note "baseline guest2: localHub=$($g2_0.localHub) ownArrow=$($g2_0.ownArrow) pad=$($g2_0.padPhase)(app=$($g2_0.padApplied),ref=$($g2_0.padRefused)) grantFx=$($g2_0.grantFx) vgErrors=$($g2_0.vgErrors) persist=$($g2_0.persist) platform=$($g2_0.platform) intro=$($g2_0.introPlayed)/$($g2_0.introBanners)"
 
     if (!$NoRecord) {
         $rec = TrioSoft @('record', 'start', 'agentplayer-showcase')

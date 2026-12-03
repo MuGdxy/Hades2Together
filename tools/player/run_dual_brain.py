@@ -527,11 +527,40 @@ def compute_motor_step(
         udy = float(door.get("useDy") if door.get("useDy") is not None else (door.get("dy") or 0.0))
         udist = float(door.get("useDist") if door.get("useDist") is not None else math.hypot(udx, udy))
         interact_r = float(door.get("interactDistance") or 250.0)
-        use_thresh = min(195.0, max(120.0, interact_r * 0.72))
+        use_thresh = min(160.0, max(115.0, interact_r * 0.62))
+
+        # Pure-player cobblestone path waypoints in real Hub_Main (respawn pool (3420,7107)
+        # exits south past the potion shelf wall at (3928,7414), then sweeps SE past the
+        # Cauldron to PreRunExit (7823,10891)). Only active in real Hub_Main world coords.
+        hx_hub, hy_hub = hero.get("x"), hero.get("y")
+        nav_dx, nav_dy, nav_dist = udx, udy, udist
+        if (
+            rname == "Hub_Main"
+            and udist > use_thresh
+            and isinstance(hx_hub, (int, float))
+            and isinstance(hy_hub, (int, float))
+            and hx_hub > 2000.0
+            and hy_hub > 5000.0
+        ):
+            # Pick the next forward Crossroads walkway waypoint not yet passed.
+            hub_waypoints = (
+                (3580.0, 7780.0, 7650.0),  # South out of respawn pool, clearing potion shelf
+                (4750.0, 9120.0, 8950.0),  # South-west arc around the Cauldron
+                (6350.0, 10050.0, 9900.0), # Crossroads boulevard approaching PreRunExit
+            )
+            for wx, wy, pass_y in hub_waypoints:
+                if hy_hub < pass_y:
+                    w_dx, w_dy = wx - hx_hub, wy - hy_hub
+                    w_dist = math.hypot(w_dx, w_dy)
+                    if w_dist > 170.0:
+                        nav_dx, nav_dy, nav_dist = w_dx, w_dy, w_dist
+                    break
 
         if udist <= use_thresh:
             ms.hub_best_dist = udist
             ms.hub_progress_at = now
+            ms.hub_unstuck_until = -1.0
+            ms.hub_unstuck_count = 0
             cooldown = 0.75 if rname == "Hub_Main" else 1.1
             if now - ms.last_use_at >= cooldown:
                 ms.last_use_at = now
@@ -544,26 +573,46 @@ def compute_motor_step(
                     "aimDeg": screen_angle_deg(udx, udy) if udist > 1.0 else hero.get("facing"),
                     "reason": "hub_use_prerun_door" if rname == "Hub_Main" else "hub_use_escape_door",
                 }
+            # Keep stepping gently toward the doorway/trigger while waiting for Use cooldown
+            # (handles both AutoActivate walk-through portals and tight retail Use prompts).
+            if udist > 70.0:
+                nx_d, ny_d = normalize_vec(udx, udy)
+                return {
+                    "type": "pad",
+                    "moveX": nx_d * 0.75,
+                    "moveY": ny_d * 0.75,
+                    "buttons": 0,
+                    "seconds": 0.22,
+                    "aimDeg": screen_angle_deg(udx, udy),
+                    "reason": "hub_step_into_door",
+                }
             return {"type": "stop", "reason": "hub_wait_door_transition"}
+
+        # When a detour window ends, re-anchor hub_best_dist to current distance so the hero
+        # immediately resumes running toward the doorway instead of looping forever.
+        if ms.hub_unstuck_until > 0.0 and now >= ms.hub_unstuck_until:
+            ms.hub_unstuck_until = -1.0
+            ms.hub_best_dist = udist
+            ms.hub_progress_at = now
 
         if ms.hub_best_dist is None or udist < ms.hub_best_dist - 22.0:
             ms.hub_best_dist = udist
             ms.hub_progress_at = now
             ms.hub_unstuck_count = 0
-        elif now >= ms.hub_unstuck_until and (now - ms.hub_progress_at) >= 0.60:
+        elif ms.hub_unstuck_until < 0.0 and (now - ms.hub_progress_at) >= 0.65:
             ms.hub_unstuck_count += 1
             if ms.hub_unstuck_count % 2 == 0:
                 ms.hub_unstuck_sign = -ms.hub_unstuck_sign
-            ms.hub_unstuck_until = now + 0.65
+            ms.hub_unstuck_until = now + 0.60
             ms.hub_progress_at = now
 
-        nx, ny = normalize_vec(udx, udy)
+        nx, ny = normalize_vec(nav_dx, nav_dy)
         if now < ms.hub_unstuck_until:
             px, py = -ny * ms.hub_unstuck_sign, nx * ms.hub_unstuck_sign
-            back_bias = -0.25 if ms.hub_unstuck_count >= 2 else 0.20
-            sx, sy = normalize_vec(px * 0.85 + nx * back_bias, py * 0.85 + ny * back_bias)
+            fwd_bias = 0.35 if ms.hub_unstuck_count <= 2 else 0.10
+            sx, sy = normalize_vec(px * 0.90 + nx * fwd_bias, py * 0.90 + ny * fwd_bias)
             btn = 0
-            if now - ms.last_dash_at >= 0.65:
+            if now - ms.last_dash_at >= 0.75:
                 ms.last_dash_at = now
                 btn = BUTTON_BITS["dash"]
             return {
@@ -571,15 +620,15 @@ def compute_motor_step(
                 "moveX": sx,
                 "moveY": sy,
                 "buttons": btn,
-                "seconds": 0.28,
+                "seconds": 0.26,
                 "aimDeg": screen_angle_deg(sx, sy),
                 "reason": "hub_unstuck_detour",
             }
 
         arc_min = 340.0 if rname == "Hub_Main" else 240.0
         arc_span = 520.0 if rname == "Hub_Main" else 360.0
-        if abs(hub_lane_bias) > 1e-4 and udist > arc_min:
-            taper = min(1.0, (udist - arc_min) / arc_span)
+        if abs(hub_lane_bias) > 1e-4 and nav_dist > arc_min:
+            taper = min(1.0, (nav_dist - arc_min) / arc_span)
             bias = max(-0.48, min(0.48, float(hub_lane_bias))) * taper
             px, py = -ny, nx
             nx, ny = normalize_vec(nx + px * bias, ny + py * bias)

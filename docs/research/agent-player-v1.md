@@ -120,7 +120,20 @@ V1 玩家 Agent 系统严格遵循 **纯玩家视角** 与 **D040 访客零持�
   - `44–58 s`（零作弊双人协作清房）：双席携带互补冰霜祝福零作弊（`god=OFF`）协作清空首战房，快慢双脑 **100% 命中零回退**（星光 `fastOk=15/15 (均 1934 ms), slowOk=5/5 (均 7708 ms), pad=300`；墨渊 `fastOk=11/11 (均 2745 ms), slowOk=5/5 (均 7677 ms), pad=300`），实时头顶搭档气泡自然呼应（`(星光-高输出) 墨渊冻住侧面，我冲上去冰霜连砍秒怪!` / `(墨渊-均衡) 我用冰霜特技和法阵控住，你放心打~`），12 张关键帧逐张肉眼验片全部通过。
   - **D040 隔离与存档安全**：双访客 `puppets = 22`、`foreign = 0`、`viewGuard errors +0`（本地十字路切换阶段门禁拦截原版存档/平台调用 `gateBlockedPer +2, gateBlockedPla +4`），真实 `C:\Users\81946\Saved Games\Hades II`（13 个文件）前后比对 `equal = true`。
 
-### 4.5 已知边界与后续方向
+### 4.5 阶段 1（D101 + D102 + D103）合入后 Run 6 实机验收（`--key agentplayer/showcase`）
+- 合入 `h2t-development @ ff9ca18`（含 D101 远端弹体朝向 / 真实 `H2TGuest` 队友 / 十字路 `UpdateLocalPad` / 权威 bbox+margin 框选相机、D102 原生 `OpenUpgradeChoiceMenu` 与原生钱包 HUD、D103 死代码清理）后：
+  1. 彻底移除 `tools/dual/guest-probe.lua` 中此前临时的 `driveLocalHubInput` `g.Move` / `OnUsedFunctionName` 十字路绕路（-120 行），十字路全程走 D101 原生 `UpdateLocalPad` 手柄输入。
+  2. 修复 `tools/player/run_dual_brain.py` 在真实手柄碰撞下的防卡障绕路重锚逻辑（绕障结束重置 `hub_best_dist`、取消倒退偏置），并补充十字路主石板道纯玩家路点绕开重生池南东药水架实墙，同时在 `tools/player/live-dual-showcase.ps1` 增加基线 `padPhase/padApplied/padRefused` 遥测。
+  3. 离线回归：`tests/test_agent_player.py` **15/15 PASS**、`tests/hub_local.lua` **49/49 PASS**，以及 `guest_ui` / `seat_wallet` / `teleport_motion` / `read_actors` / `run` 全绿（job `ynpj2z74l0T2`）。
+- **Run 6 实机作业**：**`Ri2JV6xj8x_C`**（`live-dual-showcase-6c`，`exit code 0`，全片时长 **`104.4 s`**，双脑主流程 `99.26 s`，`notBlack = true`，`rebinds = 0`），已发布覆盖至 `--key agentplayer/showcase` → `videos/agentplayer-20261203-184941-981606.mp4`（`104.4 s`，`35.1 MB`，NVENC）。
+- **12 张关键帧逐项肉眼验收结论（零视觉/交互缺陷）**：
+  - **十字路/备战区（`f01`–`f04`）**：双客机基线 `pad=ready, ownArrow=2000032`；本机全程纯原生 `UpdateLocalPad` 跑动，队友以真实持杖 `H2TGuest` 零漂移跟随，切入 `Hub_PreRun` 后金色自身箭头自动重建并自然汇合出发。
+  - **地牢真实 `H2TGuest` 队友与弹体朝向（`f05`, `f06`, `f09`–`f12`）**：地牢内双客机互见队友均持发光女巫法杖奔跑施法；左向 `180°` 冰霜特技射线、左上 `~115°/135°` 及左下/右下法杖冲击波在三窗间朝向 1:1 完全一致（零 `0°` 锁死）。
+  - **权威 `bbox+margin` 框选相机（`f09`–`f12`）**：双席拉远站位并释放双法阵时，底部权威窗平滑缩放完整框入双席。
+  - **D102 原生 `OpenUpgradeChoiceMenu` 与原生钱包 HUD（`f06`–`f12`）**：双席同时弹出完整原版得墨忒尔神明立绘与祝福卡片（含完整中文描述与绿色数值加成，独立随机池与独立关闭；星光选 `#3 冰霜打击 DemeterWeaponBoon` E2E `8.92 s`，墨渊选 `#2 冰霜绝技 DemeterSpecialBoon` E2E `13.34 s`，且双席均触发实机 `STEER` 抢占 `erebus_enter -> boon_modal`）；右下角仅保留原版金币 HUD，彻底无 `(1880,980)` 冗余「钱包: 空」文字。
+  - **原生进房演出、零作弊与 D040 隔离**：`intro +1/+1 (RoomEntranceMaterialize)`、`banner +1/+1 (Location_BiomeF)`、`grantFx +1/+1`、`god=OFF` 协作清房，`puppets=22, foreign=0, vg+0`，真实 `C:\Users\81946\Saved Games\Hades II`（13 个文件）前后比对 `equal = true`。
+
+### 4.6 已知边界与后续方向
 - 常驻录音流 `tools/player/voice_stream.py` 在本机无物理麦克风或静音环境下自动静默降级并在黑板保持 0 误触发，dBFS 过滤、切段与 WAV 回环由离线单测完整覆盖；后续接入真实队伍语音后可直接由 `voice_index.jsonl` 实时唤醒快慢双脑。
 - 商店/釜购买决策已在慢脑 Prompt、黑板 `shopDecision` 字段、纯玩家运动执行器与 `tests/test_agent_player.py` 中完整建模并单测覆盖；实机录像聚焦「无作弊战斗清房 → 掉落物 `Use` → 慢脑看图祝福三选一 → 快脑领取」完整闭环。
 
