@@ -470,18 +470,6 @@ function Reload.load()
   if active then
     -- The loader cleared these even when the candidate could not load.
     rom.gui.add_always_draw_imgui(frame)
-    if active.GuestUi then
-      rom.gui.add_imgui(function()
-        -- ImGui debug panel only when Hell2Modding GUI is open (rom.gui.is_open());
-        -- player-facing prompts use stock engine screen components.
-        local open = rom.gui and type(rom.gui.is_open) == "function" and rom.gui.is_open() == true
-        if not open or not playerClient or not active.GuestUi then return end
-        active.GuestUi.draw(playerClient.view, ImGui, {
-          exitVote = public.exitVote, talk = public.talk,
-          cutscene = public.cutscene,
-        }, open)
-      end)
-    end
   end
   if newGame then
     if control then gameState:Install() end
