@@ -72,4 +72,4 @@
 
 - 生成器一致性：`python tools/research/talk_effects.py --check`（`talk effects current`）、`python tools/research/choice_gates.py --check`（`up to date`）。
 - 合并后定向回归（`h2t-mrun-a` 合并 `h2t-development` 后）：**32 PASS, 0 FAIL, 0 SKIP**（含 130 项 `python/unittest` 及全部前半程/后半程/D093 回归测试）。
-- 主干 `h2t-development` 最终全量回归（`python tests/all.py --tier all`）：见主干合入验收作业记录。
+- 主干 `h2t-development` 最终全量回归（`python tests/all.py --tier all`，作业 `SVY02o1MB7tX`）：**114 PASS, 0 FAIL, 0 SKIP, 0 KNOWN-FAIL in 584.3s**（含全部离线与原版脚本本地测试、130 项 Python 单测、前后半程预设校验 `milestone_presets_a`/`b`、D070/D076 计算图与可串行化审计、D078/D079 去显示化等价、D088 闭包、D093 语音与过场同步屏障）。
