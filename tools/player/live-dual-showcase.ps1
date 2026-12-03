@@ -85,7 +85,7 @@ function SumGateLine([string]$Line) {
 function Read-GuestState([int]$Seat) {
     $path = "$($info.Root)\guest$Seat\profile\Hades2Together\view-status.txt"
     $deadline = (Get-Date).AddSeconds(4)
-    $p = ''; $vg = ''; $gp = ''; $gpl = ''; $gu = ''; $hl = ''; $ri = ''
+    $p = ''; $vg = ''; $gp = ''; $gpl = ''; $gu = ''; $hl = ''; $hp = ''; $ri = ''
     do {
         $text = SharedRead $path
         $p = FindLine $text 'puppets'
@@ -94,6 +94,7 @@ function Read-GuestState([int]$Seat) {
         $gpl = FindLine $text 'gatePlatform'
         $gu = FindLine $text 'guestUi'
         $hl = FindLine $text 'hubLocal'
+        $hp = FindLine $text 'hubPeers'
         $ri = FindLine $text 'roomIntro'
         if ($p -and $vg) { break }
         Start-Sleep -Milliseconds 60
@@ -108,6 +109,7 @@ function Read-GuestState([int]$Seat) {
         grantFx = [int]("0" + (FieldVal $gu 'grantFx'))
         localHub = FieldVal $hl 'localHub'
         hubLocal = $hl
+        ownArrow = FieldVal $hp 'ownArrow'
         roomIntro = $ri
         introPlayed = [int]("0" + (FieldVal $ri 'played'))
         introBanners = [int]("0" + (FieldVal $ri 'banners'))
@@ -176,8 +178,8 @@ try {
     Start-Sleep -Seconds 1.5
     $g1_0 = Read-GuestState 1
     $g2_0 = Read-GuestState 2
-    Note "baseline guest1: localHub=$($g1_0.localHub) grantFx=$($g1_0.grantFx) vgErrors=$($g1_0.vgErrors) persist=$($g1_0.persist) platform=$($g1_0.platform) intro=$($g1_0.introPlayed)/$($g1_0.introBanners)"
-    Note "baseline guest2: localHub=$($g2_0.localHub) grantFx=$($g2_0.grantFx) vgErrors=$($g2_0.vgErrors) persist=$($g2_0.persist) platform=$($g2_0.platform) intro=$($g2_0.introPlayed)/$($g2_0.introBanners)"
+    Note "baseline guest1: localHub=$($g1_0.localHub) ownArrow=$($g1_0.ownArrow) grantFx=$($g1_0.grantFx) vgErrors=$($g1_0.vgErrors) persist=$($g1_0.persist) platform=$($g1_0.platform) intro=$($g1_0.introPlayed)/$($g1_0.introBanners)"
+    Note "baseline guest2: localHub=$($g2_0.localHub) ownArrow=$($g2_0.ownArrow) grantFx=$($g2_0.grantFx) vgErrors=$($g2_0.vgErrors) persist=$($g2_0.persist) platform=$($g2_0.platform) intro=$($g2_0.introPlayed)/$($g2_0.introBanners)"
 
     if (!$NoRecord) {
         $rec = TrioSoft @('record', 'start', 'agentplayer-showcase')
@@ -235,7 +237,8 @@ try {
     $s1 = if ($summary) { $summary.seat1 } else { $null }
     $s2 = if ($summary) { $summary.seat2 } else { $null }
 
-    $okHub = ($null -ne $s1) -and ($null -ne $s2) -and $s1.hubMainSeen -and $s1.hubPreRunSeen -and $s2.hubMainSeen -and $s2.hubPreRunSeen
+    $okHubArrow = ($g1_0.ownArrow -match '^\d+$') -and ($g2_0.ownArrow -match '^\d+$')
+    $okHub = $okHubArrow -and ($null -ne $s1) -and ($null -ne $s2) -and $s1.hubMainSeen -and $s1.hubPreRunSeen -and $s2.hubMainSeen -and $s2.hubPreRunSeen
     $okIntro = ($dG1Intro -gt 0) -and ($dG2Intro -gt 0) -and ($dG1Ban -gt 0) -and ($dG2Ban -gt 0) -and ($g1_1.introLastBanner -ceq 'Location_BiomeF') -and ($g2_1.introLastBanner -ceq 'Location_BiomeF')
     $okBrains = ($null -ne $s1) -and ($null -ne $s2) -and ($s1.slowOk -gt 0) -and ($s2.slowOk -gt 0) -and ($s1.fastOk -gt 0) -and ($s2.fastOk -gt 0)
     $okCombat = ($null -ne $s1) -and ($null -ne $s2) -and $s1.sawCombat -and $s2.sawCombat -and $s1.roomCleared -and $s2.roomCleared
@@ -255,7 +258,7 @@ try {
     $rooms1 = if ($s1) { ($s1.dungeonRoomsEntered -join ',') } else { 'none' }
     $rooms2 = if ($s2) { ($s2.dungeonRoomsEntered -join ',') } else { 'none' }
 
-    Row 'crossroads_duo_departure' '十字路 Hub_Main 双席本地现身（preset P1，god=OFF）' '星光(席1)与墨渊(席2)纯手柄跑动经 Hub_PreRun 汇合触发冥界出发门（D100 MelinoeRun + D068 汇合出发）' "s1(Hub_Main=$($s1.hubMainSeen),PreRun=$($s1.hubPreRunSeen),rooms=[$rooms1]) s2(Hub_Main=$($s2.hubMainSeen),PreRun=$($s2.hubPreRunSeen),rooms=[$rooms2])" $okHub
+    Row 'crossroads_duo_departure' '十字路 Hub_Main 双席本地现身（preset P1，god=OFF）' '星光(席1)与墨渊(席2)头顶金色自身箭头、自然错峰纯手柄跑动经 Hub_PreRun 汇合触发冥界出发门（D100 MelinoeRun + D068 汇合出发）' "s1(ownArrow=$($g1_0.ownArrow),Hub_Main=$($s1.hubMainSeen),PreRun=$($s1.hubPreRunSeen),rooms=[$rooms1]) s2(ownArrow=$($g2_0.ownArrow),Hub_Main=$($s2.hubMainSeen),PreRun=$($s2.hubPreRunSeen),rooms=[$rooms2])" $okHub
     Row 'erebus_intro_and_banner' '跨图进入厄瑞波斯 F_Opening01（D098 + D096）' '双席静候原版入场魔法阵、大区横幅与左侧战斗 HUD 完整呈现' "g1(intro+$dG1Intro $($g1_1.introLastFn), banner+$dG1Ban $($g1_1.introLastBanner)) g2(intro+$dG2Intro $($g2_1.introLastFn), banner+$dG2Ban $($g2_1.introLastBanner))" $okIntro
     Row 'dual_independent_boon_sidebar' '双席独立打开祝福三选一并点亮两侧 D096 祝福栏' '两套独立 gemini-4-neon-high 慢脑（Steer 抢占 + 注入 Skill）分别思考决策并展示头顶中文气泡' "s1(boon=$b1Name, E2E=$($s1.boonDecisionE2ESec)s, grantFx+$dG1Grant) s2(boon=$b2Name, E2E=$($s2.boonDecisionE2ESec)s, grantFx+$dG2Grant)" ($okBoon -and $okBrains -and $okThought)
     Row 'dual_nocheat_combat_clear' '零作弊双人协作清房（god=OFF，D097/D099/D100）' '星光前锋爆发 + 墨渊法阵策应，全纯手柄操作清空首战房并保持双方存活' "s1(cleared=$($s1.roomCleared), pad=$($s1.padCommandsSent), slowOk=$($s1.slowOk)/$($s1.slowCalls), fastOk=$($s1.fastOk)) s2(cleared=$($s2.roomCleared), pad=$($s2.padCommandsSent), slowOk=$($s2.slowOk)/$($s2.slowCalls), fastOk=$($s2.fastOk))" $okCombat

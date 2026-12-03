@@ -551,7 +551,11 @@ function HubLocal.install(st, g, Gate, gateState, up)
   -- Any open sync-point hold ends when loading a newly committed hub map.
   if st.merge and st.merge.held and type(g.RemoveInputBlock) == "function" then pcall(g.RemoveInputBlock, HOLD) end
   st.merge = nil
-  if st.puppets then pcall(Puppet.clear, st.puppets, g); st.puppets = nil end
+  if st.puppets then
+    pcall(Puppet.ownMarker, st.puppets, g, nil, nil)
+    pcall(Puppet.clear, st.puppets, g)
+    st.puppets = nil
+  end
   st.peerMotion = nil
   st.posKey, st.lastLocalMap, st.lastLocalX, st.lastLocalY = nil, nil, nil, nil
   g.GameState, g.CurrentRun = value.GameState, value.CurrentRun
@@ -581,7 +585,11 @@ end
 function HubLocal.leave(st, g, Gate, gateState, up)
   if up then pcall(uplinkStep, st, up, g) end
   st.uplinkBase, st.worldBase, st.uplinkHold = nil, nil, nil
-  if st.puppets then pcall(Puppet.clear, st.puppets, g); st.puppets = nil end
+  if st.puppets then
+    pcall(Puppet.ownMarker, st.puppets, g, nil, nil)
+    pcall(Puppet.clear, st.puppets, g)
+    st.puppets = nil
+  end
   st.peerMotion = nil
   st.posKey, st.lastLocalMap, st.lastLocalX, st.lastLocalY = nil, nil, nil, nil
   if type(g.SessionState) == "table" and g.SessionState.InFlashback then
@@ -636,7 +644,9 @@ function HubLocal.frame(st, view, g, Gate, gateState)
     if not ok then st.errors, st.error = st.errors + 1, "leave: " .. tostring(err) end
   end
   if st.mode == "local" then
-    local ok, err = pcall(HubLocal.presence, st, g)
+    local seat = st.seat or view.seat
+    local ownName = newest and type(newest.names) == "table" and seat and type(newest.names[seat]) == "string" and newest.names[seat] or nil
+    local ok, err = pcall(HubLocal.presence, st, g, nil, ownName)
     if not ok then st.errors, st.error = st.errors + 1, "presence: " .. tostring(err) end
     if st.merge then mergeStep(st, up, g) end
   elseif st.merge and st.merge.held then
@@ -694,7 +704,25 @@ function HubLocal.markTeleport(st)
   return st.localTp
 end
 
-function HubLocal.presence(st, g, nowOverride)
+local function resolveOwnName(st, ownNameOverride)
+  if type(ownNameOverride) == "string" and ownNameOverride ~= "" then
+    st.ownName = ownNameOverride
+    return ownNameOverride
+  end
+  if st.seat ~= nil then
+    for _, peer in ipairs(st.peers or {}) do
+      if peer.s == st.seat and type(peer.name) == "string" and peer.name ~= "" then
+        st.ownName = peer.name
+        return peer.name
+      end
+    end
+  end
+  if type(st.ownName) == "string" and st.ownName ~= "" then return st.ownName end
+  if st.seat ~= nil then return "Seat" .. tostring(st.seat) end
+  return nil
+end
+
+function HubLocal.presence(st, g, nowOverride, ownNameOverride)
   local now = type(nowOverride) == "number" and nowOverride or clock()
   local hub, hero = g.CurrentHubRoom, g.CurrentRun and g.CurrentRun.Hero
   local map = type(hub) == "table" and hub.Name or nil
@@ -728,6 +756,15 @@ function HubLocal.presence(st, g, nowOverride)
   st.puppets = st.puppets or Puppet.new()
   local puppets = st.puppets
   Puppet.room(puppets, g, 1)
+  if type(g.IdExists) == "function" then
+    local ownName = resolveOwnName(st, ownNameOverride)
+    if hero and hero.ObjectId and ownName then
+      puppets.ownHero = hero.ObjectId
+      Puppet.ownMarker(puppets, g, hero.ObjectId, ownName)
+    else
+      Puppet.ownMarker(puppets, g, nil, nil)
+    end
+  end
   st.peerMotion = st.peerMotion or {}
   local seenPeers = {}
   st.drawn = 0
@@ -821,8 +858,9 @@ function HubLocal.lines(st, g, out)
     drawn[#drawn + 1] = ("%s:%s:%s,%s"):format(key, tostring(p.id), x and math.floor(x) or "none", y and math.floor(y) or "none")
   end
   table.sort(drawn)
-  out[#out + 1] = ("hubPeers sent=%d peers=%s drawn=%d puppets=%s"):format(st.posSent or 0,
-    #peers > 0 and table.concat(peers, ",") or "none", st.drawn or 0, #drawn > 0 and table.concat(drawn, ",") or "none")
+  out[#out + 1] = ("hubPeers sent=%d peers=%s drawn=%d puppets=%s ownArrow=%s"):format(st.posSent or 0,
+    #peers > 0 and table.concat(peers, ",") or "none", st.drawn or 0, #drawn > 0 and table.concat(drawn, ",") or "none",
+    tostring(st.puppets and st.puppets.own and st.puppets.own.id or "none"))
   local clips = {}
   for key, p in pairs(st.puppets and st.puppets.byKey or {}) do
     clips[#clips + 1] = ("%s:%s"):format(key, tostring(p.clip or "none"))

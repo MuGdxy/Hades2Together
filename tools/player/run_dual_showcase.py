@@ -44,6 +44,9 @@ DUO_PROFILES: dict[int, dict[str, Any]] = {
         "persona_role": "灵动前锋，爱冲锋报点与高爆发连击",
         "initial_thought": "走啦墨渊，先从十字路冲备战区下冥界!",
         "default_strafe_sign": 1,
+        "hub_greet_offset_sec": -0.6,
+        "hub_prerun_delay_sec": 0.0,
+        "hub_lane_bias": 0.30,
     },
     2: {
         "persona_name": "墨渊",
@@ -51,6 +54,9 @@ DUO_PROFILES: dict[int, dict[str, Any]] = {
         "persona_role": "沉稳策应，擅长法阵控场与远程补位",
         "initial_thought": "收到星光，我马上跟上一起出发~",
         "default_strafe_sign": -1,
+        "hub_greet_offset_sec": 0.4,
+        "hub_prerun_delay_sec": 0.65,
+        "hub_lane_bias": -0.30,
     },
 }
 
@@ -65,7 +71,7 @@ def run_dual_showcase(
     slow_interval: float = 7.5,
     fast_interval: float = 1.8,
     boon_preview_sec: float = 0.6,
-    hub_greet_sec: float = 2.6,
+    hub_greet_sec: float = 2.4,
     victory_hold_sec: float = 4.0,
     attach_boon_image: bool = False,
     enable_voice: bool = False,
@@ -125,6 +131,12 @@ def run_dual_showcase(
         )
         fast_brain = mk_brain(seat_num, "fast", fast_model, fast_preamble, seat_cwd)
         slow_brain = mk_brain(seat_num, "slow", slow_model, slow_preamble, seat_cwd)
+        seat_greet_sec = (
+            max(0.0, float(hub_greet_sec) + float(prof.get("hub_greet_offset_sec", 0.0)))
+            if float(hub_greet_sec) > 0.0
+            else 0.0
+        )
+        seat_prerun_delay = float(prof.get("hub_prerun_delay_sec", 0.0)) if float(hub_greet_sec) > 0.0 else 0.0
         runners[seat_num] = DualBrainRunner(
             client=client,
             fast_brain=fast_brain,
@@ -143,7 +155,9 @@ def run_dual_showcase(
             persona_role=prof["persona_role"],
             initial_thought=prof["initial_thought"],
             default_strafe_sign=prof["default_strafe_sign"],
-            hub_greet_sec=hub_greet_sec,
+            hub_greet_sec=seat_greet_sec,
+            hub_prerun_delay_sec=seat_prerun_delay,
+            hub_lane_bias=float(prof.get("hub_lane_bias", 0.0)),
             victory_hold_sec=victory_hold_sec,
             external_stop=external_stop,
             on_goal_achieved=_on_goal,
@@ -206,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--slow-interval", type=float, default=7.5)
     parser.add_argument("--fast-interval", type=float, default=1.8)
     parser.add_argument("--boon-preview-sec", type=float, default=0.6)
-    parser.add_argument("--hub-greet-sec", type=float, default=2.6)
+    parser.add_argument("--hub-greet-sec", type=float, default=2.4)
     parser.add_argument("--victory-hold-sec", type=float, default=4.0)
     parser.add_argument("--attach-boon-image", action="store_true")
     parser.add_argument("--summary-out", default=None)

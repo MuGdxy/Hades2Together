@@ -757,6 +757,16 @@ class TestDualShowcaseAndHubNavigation(unittest.TestCase):
         self.assertGreater(s_run["moveX"], 0.9)
         self.assertEqual(s_run["reason"], "hub_run_to_prerun")
 
+        # 2b. Opposite lateral lane biases separate Seat 1 vs Seat 2 paths smoothly in Crossroads
+        ms_left = dual.MotorState()
+        ms_right = dual.MotorState()
+        s_l = dual.compute_motor_step(view, {}, {}, ms_left, now=10.0, hub_greet_sec=0.0, navigate_hub=True, hub_lane_bias=0.30)
+        s_r = dual.compute_motor_step(view, {}, {}, ms_right, now=10.0, hub_greet_sec=0.0, navigate_hub=True, hub_lane_bias=-0.30)
+        self.assertGreater(s_l["moveY"], 0.15)
+        self.assertLess(s_r["moveY"], -0.15)
+        self.assertGreater(s_l["moveX"], 0.85)
+        self.assertGreater(s_r["moveX"], 0.85)
+
         # 3. Anti-stuck perpendicular detour + dash if hero doesn't make progress for >= 0.6s
         s_stuck = dual.compute_motor_step(view, {}, {}, ms, now=13.2, hub_greet_sec=2.0, navigate_hub=True)
         self.assertEqual(s_stuck["type"], "pad")

@@ -1193,7 +1193,7 @@ test("presence: a local guest sends its position when it changes and draws only 
   g.Destroy = function(args) things[args.Id] = nil end
   for _, name in ipairs({ "SetThingProperty", "SetScale", "SetAnimation", "SetAlpha", "UseableOff", "SetInvulnerable",
     "RemoveFromGroup", "SetUnitProperty", "Attach", "CreateTextBox", "ModifyTextBox", "SetColor", "StopAnimation",
-    "CreateAnimation", "SetUntargetable", "IgnoreGravity" }) do g[name] = g[name] or function() return 1 end end
+    "CreateAnimation", "SetUntargetable", "IgnoreGravity", "AddOutline" }) do g[name] = g[name] or function() return 1 end end
   local st = HubLocal.new()
   st.mode, st.seat = "local", 2
   local sent = {}
@@ -1723,6 +1723,53 @@ test("hub_gift: Gate.localMainlineGift routes mainline Taverna/Fishing gift even
   eq(Gate.localMainlineGift(st, { Name = "HecateBathHouse02" }), true, "HecateBathHouse02 is a mainline gift")
   eq(Gate.localMainlineGift(st, { Name = "HecateGift08" }), true, "HecateGift08 is a mainline gift")
   eq(Gate.localMainlineGift(st, { Name = "NonMainlineGift99" }), false, "ordinary gift stays local")
+end)
+
+test("presence: local Crossroads attaches golden ownMarker arrow to local hero, rebuilds on map load, and cleans up on leave", function()
+  local things, nextId, attached = {}, 7000, {}
+  local g = { CurrentHubRoom = { Name = "Hub_Main" }, CurrentRun = { Hero = { ObjectId = 40000 } }, SessionState = { MapLoads = 3 }, SessionMapState = {} }
+  things[40000] = { x = 10, y = 20, a = 0 }
+  g.GetLocation = function(args) local t = things[args.Id]; return t and { X = t.x, Y = t.y } end
+  g.GetAngle = function(args) return things[args.Id] and things[args.Id].a or 0 end
+  g.IdExists = function(args) return things[args.Id] ~= nil end
+  g.SpawnObstacle = function(args) nextId = nextId + 1; things[nextId] = { x = args.LocationX or 0, y = args.LocationY or 0, a = 0, name = args.Name }; return nextId end
+  g.Teleport = function(args) local t = things[args.Id]; if t then t.x, t.y = args.OffsetX, args.OffsetY end end
+  g.SetAngle = function(args) if things[args.Id] then things[args.Id].a = args.Angle end end
+  g.Attach = function(args) attached[args.Id] = args.DestinationId end
+  g.Destroy = function(args) things[args.Id] = nil end
+  for _, name in ipairs({ "SetThingProperty", "SetScale", "SetAnimation", "SetAlpha", "UseableOff", "SetInvulnerable",
+    "RemoveFromGroup", "SetUnitProperty", "CreateTextBox", "ModifyTextBox", "SetColor", "StopAnimation",
+    "CreateAnimation", "SetUntargetable", "IgnoreGravity", "AddOutline", "SetPlayerInvulnerable" }) do
+    g[name] = g[name] or function() return 1 end
+  end
+  local st = HubLocal.new()
+  st.mode, st.seat = "local", 2
+  st.send = function() end
+  HubLocal.presence(st, g, 1.0, "Guest2")
+  assert(st.puppets and st.puppets.own, "local Crossroads hero gets golden ownMarker")
+  eq(st.puppets.own.kind, "arrow", "ownMarker kind is arrow")
+  eq(st.puppets.own.attachedTo, 40000, "ownMarker attached to local hero")
+  eq(st.puppets.own.text, "Guest2", "ownMarker records seat display name")
+  eq(attached[st.puppets.own.id], 40000, "engine Attach targeted local hero")
+  local firstArrowId = st.puppets.own.id
+  -- Map switch (Hub_Main -> Hub_PreRun) increments MapLoads and rebuilds arrow on new hero.
+  g.SessionState.MapLoads = 4
+  g.SessionMapState = {}
+  g.CurrentHubRoom = { Name = "Hub_PreRun" }
+  things[40001] = { x = 50, y = 60, a = 0 }
+  g.CurrentRun.Hero = { ObjectId = 40001 }
+  HubLocal.presence(st, g, 2.0)
+  assert(st.puppets.own and st.puppets.own.id ~= firstArrowId, "map switch creates fresh arrow")
+  eq(st.puppets.own.kind, "arrow", "rebuilt ownMarker is still arrow")
+  eq(st.puppets.own.attachedTo, 40001, "rebuilt ownMarker attached to new hero")
+  eq(st.puppets.own.text, "Guest2", "cached ownName preserved across map switch")
+  local secondArrowId = st.puppets.own.id
+  -- Leaving local mode destroys the arrow cleanly.
+  local gs = Gate.new()
+  Gate.install(gs, g, "test")
+  HubLocal.leave(st, g, Gate, gs, nil)
+  eq(st.puppets, nil, "puppets cleared on HubLocal.leave")
+  eq(things[secondArrowId], nil, "arrow Thing destroyed on HubLocal.leave")
 end)
 
 print(("hub_local: %d passed, %d failed"):format(passed, failures))

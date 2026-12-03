@@ -103,20 +103,22 @@ V1 玩家 Agent 系统严格遵循 **纯玩家视角** 与 **D040 访客零持�
 
 ### 4.4 双 AgentPlayer 一镜到底实机展示（D094 + D095–D100，`--key agentplayer/showcase`）
 - 合入主干 `h2t-development`（`8654957`，含 D095–D100 六大客机呈现升级）后，实现完整双独立 AI 玩家并行联机编排器 `tools/player/run_dual_showcase.py`、双席搭档人设 Skill `tools/player/skills/duo-coop-persona/SKILL.md`、黑板搭档互动通道 `duo_chat.jsonl`、`tools/dual/guest-probe.lua` 十字路本地模式只读观测与纯玩家 `own-input` 本地移动/门交互适配器，以及可复现三窗实机脚本 `tools/player/live-dual-showcase.ps1`。
-- 同时修复了两处联机展示实测中发现的根因：
-  1. `src/hack/hub_mode.lua` `HubDepartStepExecute`：合入 D099（`MAX_SPAWN_POINT_DIST = 350`）后，权威执行 `Hub_Main -> Hub_PreRun` 出发切换时近身生成的客机英雄落入 `Hub_PreRun` 回城门 `421119`（`AutoActivate = true`）触发区，导致权威在 `Hub_Main <-> Hub_PreRun` 往复弹回；现切换落点改用远离回城门的 `HeroEndPoint` 并在出发执行期对 `AutoActivate` 回城门调用 `UseableOff`（`tests/hub_local.lua` 46/46 PASS）。
-  2. 肉眼验片发现 `LatoBold` 缺「岚」字（渲染为 `*`），席 1 改名为「星光」（席 2「墨渊」），全片零 `*` 缺字；实机预设选用 `P1` 避免 `P2` 首次誓约台教学弹窗（`ShrineUnlockedFirstPresentation`）阻塞席 1。
-- **实机验收命令**：`.\tools\h2t.ps1 trio run --trio 1 --owner agentplayer --expect 15m --wait 3600 --cmd "& .\tools\player\live-dual-showcase.ps1 -Out '$env:AGENT_SERVER_TMP\agentplayer-showcase-4' -Publish"`
-- **实机作业**：**`eCeOIOj84b6Q`**（`exit code 0`，全片时长 **`66.0 s`**，双脑主流程 **`60.97 s`**，`notBlack = true`，`blackSeconds = 0`，`rebinds = 0`）。
-- **已发布主展示视频**：`--key agentplayer/showcase` → `videos/agentplayer-20261203-145655-382628.mp4`（`66.0 s`，`21.4 MB`，NVENC）。
+- 实机联调与审片期间一并根治了 4 处真问题：
+  1. `src/hack/hub_mode.lua` `HubDepartStepExecute`：合入 D099（`MAX_SPAWN_POINT_DIST = 350`）后，权威执行 `Hub_Main -> Hub_PreRun` 出发切换时近身生成的客机英雄落入 `Hub_PreRun` 回城门 `421119`（`AutoActivate = true`）触发区，导致权威在 `Hub_Main <-> Hub_PreRun` 往复弹回；现切换落点改用远离回城门的 `HeroEndPoint` 并在出发执行期对 `AutoActivate` 回城门调用 `UseableOff`。
+  2. `src/client/hub_local.lua` `HubLocal.presence`（Run 4 审片检出真 Bug）：地牢 `src/client/view.lua:868` 已调用 `Puppet.ownMarker(puppets, g, heroId, names[seat])`，但十字路本地模式 `HubLocal.presence` 漏掉了对本地英雄调用 `Puppet.ownMarker`，导致十字路客机缺失金色自身箭头；现已在 `HubLocal.presence` 补齐本地英雄 `Puppet.ownMarker(puppets, g, hero.ObjectId, ownName)`（优先从 `newest.names[seat]` / `st.peers` / `st.ownName` / `Seat<n>` 取名，跨图切换随 `MapLoads` 自动重建），在 `HubLocal.install` / `HubLocal.leave` 清理前显式销毁 `ownMarker`，并在 `HubLocal.lines` 的 `hubPeers` 行输出 `ownArrow=<id>` 便于实机回读（`tests/hub_local.lua` 新增专项单测，47/47 PASS）。
+  3. 十字路自然错峰走位与玩家间碰撞核查：核实十字路客机队友均为 `BlankObstacle` + `Puppet.isolate`（`StopsProjectiles=false`、移出战斗分组、无单位碰撞），`guest-probe.lua` 仅开启环境 `CollideWithObstacles=true`，不存在玩家间物理挤压；此前重叠源于双席同坐标同帧同直线起跑。现于 `run_dual_brain.py` / `run_dual_showcase.py` 为星光（席 1）与墨渊（席 2）增加纯玩家起跑错峰（`Hub_Main` 1.9 s vs 2.9 s 差 1.0 s，`Hub_PreRun` 0.0 s vs 0.65 s）与双向平滑弧线车道偏置（`+0.30` / `-0.30`，近门自然收束），绕行魔釜与备战区全程自然分离不重叠。
+  4. `LatoBold` 缺「岚」字（渲染为 `*`），席 1 改名「星光」（席 2「墨渊」），全片零 `*` 缺字；实机预设选用 `P1` 避免 `P2` 首次誓约台教学弹窗阻塞席 1；同步修复 `tests/read_actors.lua` 以对齐 D099 `MAX_SPAWN_POINT_DIST = 350` 并补上 >350px 远点拒绝断言。
+- **离线全量回归（64/64 全绿）**：`offline-suite-64`（job `YI2XQ3cgKv6M`）——`tests/test_agent_player.py` **15/15 PASS**、`tests/hub_local.lua` **47/47 PASS**、`tests/teleport_motion.lua` **8/8 PASS**、`python tests/all.py --tier offline` **64 PASS, 0 FAIL, 0 SKIP, 0 KNOWN-FAIL**（293.6 s）。
+- **实机验收命令（Run 5）**：`.\tools\h2t.ps1 trio run --trio 1 --owner agentplayer --expect 15m --wait 3600 --cmd "& .\tools\h2t.ps1 trio deploy --trio 1; & .\tools\player\live-dual-showcase.ps1 -Out '$env:AGENT_SERVER_TMP\agentplayer-showcase-5' -Publish"`
+- **实机作业**：**`C_EbQ0Pi3cP3`**（`exit code 0`，全片时长 **`65.6 s`**，双脑主流程 **`60.54 s`**，`notBlack = true`，`rebinds = 0`）。
+- **已发布主展示视频**：`--key agentplayer/showcase` → `videos/agentplayer-20261203-151912-182911.mp4`（`65.6 s`，`21.1 MB`，NVENC，已自动替换 Run 4）。
 - **实机读回与时间线（`god=OFF`，零作弊，双席独立 `gemini-4-hydrogen-low` + `gemini-4-neon-high`）**：
-  - `0–15 s`（`Hub_Main`）：双席水池现身（D099）并展示「三岔路口」横幅与搭档气泡，纯手柄顺畅跑动（D100 `MelinoeRun`）经 `PreRunExit`（`391697`）进入 `Hub_PreRun`。
-  - `15–27 s`（`Hub_PreRun`）：双席奔赴「前往冥界」金色阶梯出发门（`420947`）汇合并触发自然出发进入 `F_Opening02`。
+  - `0–15 s`（`Hub_Main`）：双客机基线实测均已挂载金色自身箭头（`guest1 ownArrow=2000032`、`guest2 ownArrow=2000032`）；星光（席 1）于 `1.91 s` 率先起跑，墨渊（席 2）于 `2.92 s` 错峰 `1.01 s` 沿反向弧线跟进，纯手柄 `MelinoeRun` 顺畅绕釜进入 `Hub_PreRun`，全程零重叠、零推挤。
+  - `15–27 s`（`Hub_PreRun`）：跨图后双客机金色自身箭头自动重建，双席再次错峰（`0.71 s`）沿对称弧线奔赴「前往冥界」金色阶梯出发门（`420947`）自然汇合触发出发进入 `F_Opening02`。
   - `27–33 s`（`F_Opening02` 入场）：双访客完整重放 D098 `RoomEntranceMaterialize` 魔法阵现身与 `Location_BiomeF`「厄瑞波斯」大区横幅（`intro +1/+1, banner +1/+1`），同步呈现 D096 战斗 HUD 与得墨忒耳祝福掉落。
-  - `34–43 s`（双席独立祝福三选一）：星光（席 1）与墨渊（席 2）同时打开独立中文三选一祝福菜单，两套 `gemini-4-neon-high` 慢脑各自思考决策（席 1 `boonE2E = 9.08 s` 选 `#2 冰霜绝技 DemeterSpecialBoon`；席 2 `boonE2E = 6.65 s` 选 `#1 冰霜绝技 DemeterSpecialBoon`），两侧 D096 原版左侧祝福栏同时点亮（`grantFx +1/+1`）。
-  - `42–57 s`（零作弊双人协作清房）：双席携带刚点亮的冰霜绝技零作弊（`god=OFF`，墨渊真实受击掉血至 `21/30` 并触发一次实机 `STEER` 抢占 `combat_start -> hp_drop`，`steersSent=1, staleCancelled=1`）协作清空首战房（席 1 `fastOk=10/10, slowOk=5/5, pad=334`；席 2 `fastOk=14/14, slowOk=5/6, pad=343`），全片 11 张关键帧逐张肉眼验片通过，清晰呈现 D096/D097/D098/D099/D100 全部特效与中文字泡。
+  - `34–44 s`（双席独立祝福三选一）：星光与墨渊同时打开各自独立随机池的中文三选一祝福菜单，两套 `gemini-4-neon-high` 慢脑各自做出互补构筑决策——星光选 `#3 冰霜打击 DemeterWeaponBoon`（`boonE2E = 10.42 s`，点亮左侧普攻栏位 1）、墨渊选 `#1 冰霜绝技 DemeterSpecialBoon`（`boonE2E = 10.22 s`，点亮左侧特技栏位 2），两侧 D096 原版左侧祝福栏清晰点亮不同图标（`grantFx +1/+1`）。
+  - `44–58 s`（零作弊双人协作清房）：双席携带互补冰霜祝福零作弊（`god=OFF`）协作清空首战房，快慢双脑 **100% 命中零回退**（星光 `fastOk=15/15 (均 1934 ms), slowOk=5/5 (均 7708 ms), pad=300`；墨渊 `fastOk=11/11 (均 2745 ms), slowOk=5/5 (均 7677 ms), pad=300`），实时头顶搭档气泡自然呼应（`(星光-高输出) 墨渊冻住侧面，我冲上去冰霜连砍秒怪!` / `(墨渊-均衡) 我用冰霜特技和法阵控住，你放心打~`），12 张关键帧逐张肉眼验片全部通过。
   - **D040 隔离与存档安全**：双访客 `puppets = 22`、`foreign = 0`、`viewGuard errors +0`（本地十字路切换阶段门禁拦截原版存档/平台调用 `gateBlockedPer +2, gateBlockedPla +4`），真实 `C:\Users\81946\Saved Games\Hades II`（13 个文件）前后比对 `equal = true`。
-- **单测与回归**：`tests/test_agent_player.py` 扩充至 **15/15 PASS**（新增十字路本地门 `useX/useY`、防卡障绕行、D098 `roomIntroActive` 静候与双席并行 `run_dual_showcase` 端到端测试），`tests/hub_local.lua` **46/46 PASS**。
 
 ### 4.5 已知边界与后续方向
 - 常驻录音流 `tools/player/voice_stream.py` 在本机无物理麦克风或静音环境下自动静默降级并在黑板保持 0 误触发，dBFS 过滤、切段与 WAV 回环由离线单测完整覆盖；后续接入真实队伍语音后可直接由 `voice_index.jsonl` 实时唤醒快慢双脑。

@@ -473,6 +473,8 @@ def compute_motor_step(
     hub_greet_sec: float = 0.0,
     navigate_hub: bool = False,
     skip_rewards: bool = False,
+    hub_prerun_delay_sec: float = 0.0,
+    hub_lane_bias: float = 0.0,
 ) -> dict[str, Any]:
     """Pure 10 Hz motor decision translating view + slow plan + fast intent -> pure-player action."""
     modals = view.get("modals") or {}
@@ -513,6 +515,9 @@ def compute_motor_step(
 
         if rname == "Hub_Main" and hub_greet_sec > 0.0 and (now - ms.hub_unblocked_at) < hub_greet_sec:
             return {"type": "stop", "reason": "hub_pool_greet"}
+
+        if rname == "Hub_PreRun" and hub_prerun_delay_sec > 0.0 and (now - ms.hub_unblocked_at) < hub_prerun_delay_sec:
+            return {"type": "stop", "reason": "hub_prerun_stagger"}
 
         door = select_hub_target_door(rname, view.get("doors") or [])
         if door is None:
@@ -571,13 +576,21 @@ def compute_motor_step(
                 "reason": "hub_unstuck_detour",
             }
 
+        arc_min = 340.0 if rname == "Hub_Main" else 240.0
+        arc_span = 520.0 if rname == "Hub_Main" else 360.0
+        if abs(hub_lane_bias) > 1e-4 and udist > arc_min:
+            taper = min(1.0, (udist - arc_min) / arc_span)
+            bias = max(-0.48, min(0.48, float(hub_lane_bias))) * taper
+            px, py = -ny, nx
+            nx, ny = normalize_vec(nx + px * bias, ny + py * bias)
+
         return {
             "type": "pad",
             "moveX": nx,
             "moveY": ny,
             "buttons": 0,
             "seconds": 0.30,
-            "aimDeg": screen_angle_deg(udx, udy),
+            "aimDeg": screen_angle_deg(nx, ny),
             "reason": "hub_run_to_prerun" if rname == "Hub_Main" else "hub_run_to_escape",
         }
 
@@ -905,6 +918,8 @@ class DualBrainRunner:
         initial_thought: str | None = None,
         default_strafe_sign: int = 1,
         hub_greet_sec: float = 0.0,
+        hub_prerun_delay_sec: float = 0.0,
+        hub_lane_bias: float = 0.0,
         victory_hold_sec: float = 3.5,
         external_stop: threading.Event | None = None,
         on_goal_achieved: Any = None,
@@ -935,6 +950,8 @@ class DualBrainRunner:
         )
         self.initial_thought = initial_thought
         self.hub_greet_sec = max(0.0, float(hub_greet_sec))
+        self.hub_prerun_delay_sec = max(0.0, float(hub_prerun_delay_sec))
+        self.hub_lane_bias = float(hub_lane_bias)
         self.victory_hold_sec = max(0.5, float(victory_hold_sec))
         self.external_stop = external_stop
         self.on_goal_achieved = on_goal_achieved
@@ -1461,6 +1478,8 @@ class DualBrainRunner:
                     hub_greet_sec=self.hub_greet_sec,
                     navigate_hub=navigate_hub,
                     skip_rewards=already_claimed_here,
+                    hub_prerun_delay_sec=self.hub_prerun_delay_sec,
+                    hub_lane_bias=self.hub_lane_bias,
                 )
 
                 # Fallback for OpeningEmpty (no enemies in F_Opening01 after picking Boon): vote exit door into F_Combat*
