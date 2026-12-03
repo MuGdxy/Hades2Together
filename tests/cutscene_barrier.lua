@@ -683,5 +683,44 @@ test("hot-reload compatibility: View.migrate adds cutsceneView to an older view 
   eq(legacy.cutsceneView.phase, "none")
 end)
 
+test("B13 + Bucket C: resolveAutoCutscenes derives EnemyData transitions and world lock routes through seat_block", function()
+  local CutsceneHack = env.import("hack/cutscene.lua")
+  local derived = CutsceneHack.resolveAutoCutscenes({
+    EnemyData = {
+      CustomBoss = {
+        AIStages = {
+          { TransitionFunction = "CustomBossPhaseTwo" },
+          { ThreadedEvents = { { FunctionName = "CustomStageTransitionEM" } } },
+        },
+      },
+    },
+  })
+  eq(derived.BossIntro, "BossIntro")
+  eq(derived.CustomBossPhaseTwo, "PhaseTransition")
+  eq(derived.CustomStageTransitionEM, "PhaseTransition")
+
+  -- Route cutscene AddInputBlock/RemoveInputBlock through SeatBlockNamedEntry.
+  local server, api, game, stock, hero1, hero2 = buildAuthorityWorld(60)
+  local p1 = api.connect(Messages.hello("Alice", nil, 2))
+  local p2 = api.connect(Messages.hello("Bob", nil, 2))
+  assert(server:step())
+  p1:read(); p2:read()
+  -- Activate seatContext so SeatBlock records all-seat input blocks.
+  game.seatContext = { seats = { [1] = hero1, [2] = hero2 }, seatOf = { [hero1] = 1, [hero2] = 2 }, run = stock.CurrentRun }
+  local id, active = game:StartCutsceneBarrier("BossIntro", 60)
+  eq(active, true)
+  local sb = game:SeatBlockState()
+  eq(sb.all["input:" .. CutsceneHack.BLOCK_NAME], true, "cutscene input block recorded in seat_block all-seat map")
+  local blk = game:SeatInputBlock(1)
+  eq(blk.reasons.cutsceneBarrier, true)
+  eq(blk.reasons["stock:" .. CutsceneHack.BLOCK_NAME], true)
+  eq(blk.first, "cutsceneBarrier", "cutsceneBarrier remains leading reason")
+  -- Releasing the barrier clears seat_block holding cleanly.
+  assert(game:CutsceneReport(1, id, "done", 10))
+  assert(game:CutsceneReport(2, id, "done", 10))
+  eq(sb.all["input:" .. CutsceneHack.BLOCK_NAME], nil, "seat_block holding cleared on barrier release")
+  eq(game:SeatInputBlock(1), nil)
+end)
+
 print(("cutscene_barrier: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

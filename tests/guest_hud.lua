@@ -588,7 +588,79 @@ if scripts then
       if name ~= "SetConfigOption" then error("unexpected guarded engine call: " .. name .. "=" .. tostring(n)) end
     end
   end)
+
+  test("retail Bucket C: resolveWeaponUiTraits derives all aspect gauge traits from TraitData_Aspect.lua", function()
+    local aspectEnv = setmetatable({
+      TraitData = {},
+      WeaponData = {},
+      TraitSetData = {},
+      OverwriteTableKeys = function(dst, src)
+        for k, v in pairs(src or {}) do dst[k] = v end
+      end,
+      CombineTables = function(a, b)
+        local out = {}
+        for k, v in pairs(a or {}) do out[k] = v end
+        for k, v in pairs(b or {}) do out[k] = v end
+        return out
+      end,
+      rad = math.rad,
+      Color = setmetatable({}, { __index = function() return {} end }),
+      UIData = setmetatable({}, { __index = function() return {} end }),
+      GameData = setmetatable({}, { __index = function() return {} end }),
+      WeaponSets = setmetatable({}, { __index = function() return {} end }),
+      LootSetData = setmetatable({}, { __index = function() return {} end }),
+      PropertyChanges = {},
+      ScreenData = setmetatable({}, { __index = function() return {} end }),
+      HeroData = setmetatable({}, { __index = function() return {} end }),
+    }, { __index = _G })
+    assert(loadfile(scripts .. "/TraitData_Aspect.lua", "t", aspectEnv))()
+    -- TraitData_Aspect.lua populates TraitSetData.Aspects; mirror it into TraitData as retail does.
+    local td = {}
+    for k, v in pairs(aspectEnv.TraitSetData.Aspects or {}) do td[k] = v end
+    local byWeapon = OwnConfig.resolveWeaponUiTraits({ TraitData = td })
+    eq(table.concat(byWeapon.WeaponAxe or {}, ","), "AxePerfectCriticalAspect,AxeRallyAspect")
+    eq(table.concat(byWeapon.WeaponLob or {}, ","), "LobGunAspect,LobImpulseAspect")
+    eq(table.concat(byWeapon.WeaponDagger or {}, ","), "DaggerBlockAspect")
+    eq(table.concat(byWeapon.WeaponSuit or {}, ","), "SuitComboAspect,SuitMarkCritAspect")
+  end)
 end
+
+test("Bucket C: own_config derives weapon UI gauge traits dynamically from TraitData and WeaponData", function()
+  local hidden = {}
+  local heroTraits = { CustomAxeGaugeAspect = true }
+  local g = {
+    HUDScreen = {},
+    CurrentRun = { Hero = { ObjectId = 40000, Weapons = { WeaponAxe = true }, Traits = {} } },
+    ScreenAnchors = { AmmoIndicatorUI = 1, AxeUI = 2, LobUI = 3, DaggerUI = 4, SuitUI = 5 },
+    WeaponData = { WeaponAxe = {}, CustomAmmoWeapon = { MaxAmmo = 3 } },
+    TraitData = {
+      CustomAxeGaugeAspect = { RequiredWeapon = "WeaponAxe", SetupFunction = { Name = "SetupCustomAxeUI" } },
+      CustomSuitAspect = { RequiredWeapon = "WeaponSuit", SetupFunction = { Name = "SetupSuitUI" } },
+      CustomDaggerAspect = { RequiredWeapon = "WeaponDagger", SetupFunction = { Name = "DaggerBlockSetup" } },
+      OrdinaryAxeTrait = { RequiredWeapon = "WeaponAxe" },
+    },
+    HeroHasTrait = function(name) return heroTraits[name] == true end,
+    HideAmmoUI = function() hidden.ammo = true end,
+    HideAxeUI = function() hidden.axe = true end,
+    HideLobUI = function() hidden.lob = true end,
+    HideDaggerUI = function() hidden.dagger = true end,
+    HideSuitUI = function() hidden.suit = true end,
+    ShowCombatUI = function() end,
+  }
+  local env = makeEnv(g)
+  local OwnConfig = env.import("hack/own_config.lua")
+  local byWeapon = OwnConfig.resolveWeaponUiTraits(g)
+  eq(table.concat(byWeapon.WeaponAxe or {}, ","), "CustomAxeGaugeAspect")
+  eq(OwnConfig.hasAmmoWeapon(g, { CustomAmmoWeapon = true }), true)
+  eq(OwnConfig.hasAmmoWeapon(g, { WeaponAxe = true }), false)
+
+  OwnConfig.refreshHud(OwnConfig.newState(), g, true)
+  eq(hidden.axe, nil, "AxeUI kept because hero holds CustomAxeGaugeAspect derived from TraitData")
+  eq(hidden.ammo, true, "AmmoIndicatorUI hidden when no MaxAmmo weapon equipped")
+  eq(hidden.lob, true, "LobUI hidden")
+  eq(hidden.dagger, true, "DaggerUI hidden")
+  eq(hidden.suit, true, "SuitUI hidden")
+end)
 
 print(("guest_hud: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

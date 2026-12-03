@@ -253,61 +253,86 @@ function Game:UpdateInputOwner()
   for _, channel in ipairs(CHANNELS) do channel.update(self, rom.data) end
 end
 
--- The one per-seat input block state (audit B #5, lead 2026-12-02): nil, or
+-- Unified seat input lock registry (B13): every authority lock source in
+-- priority order (`first` selects the highest-priority active source, else the
+-- alphabetically first stock reason). Each entry returns nil when inactive, or
+-- { reasons = { [name] = true|tag }, stop = bool?, move = bool?, buttons = table? }.
+Part.LOCK_SOURCES = {
+  {
+    name = "talk",
+    check = function(self, seat)
+      if type(self.TalkBlocks) == "function" and self:TalkBlocks(seat) then
+        return { reasons = { talk = true }, stop = true }
+      end
+    end,
+  },
+  {
+    name = "cutsceneBarrier",
+    check = function(self, seat)
+      if type(self.CutsceneBarrierBlocks) == "function" and self:CutsceneBarrierBlocks(seat) then
+        return { reasons = { cutsceneBarrier = true }, stop = true }
+      end
+    end,
+  },
+  {
+    name = "flashback",
+    check = function(self, seat)
+      if type(self.FlashbackHolds) == "function" and self:FlashbackHolds(seat) then
+        return { reasons = { flashback = true }, stop = true }
+      end
+    end,
+  },
+  {
+    name = "cutscene",
+    check = function(self)
+      if type(self.CutsceneBlock) == "function" then
+        local frozen, by = self:CutsceneBlock()
+        if frozen then
+          return { reasons = { cutscene = by and (by.seat .. ":" .. tostring(by.name)) or true }, stop = true }
+        end
+      end
+    end,
+  },
+  {
+    name = "stock",
+    check = function(self, seat)
+      if type(self.SeatStockBlocks) == "function" then
+        return self:SeatStockBlocks(seat)
+      end
+    end,
+  },
+}
+
+-- The one per-seat input block state (audit B #5, B13): nil, or
 -- { reasons = { talk = true, ["stock:<name>"] = true, ... }, stop, move,
--- buttons } with every source that blocks the seat now. stop: every input is
--- neutral; move: movement is (stop implies move); buttons: the control names
--- blocked while the seat may still move (retail ToggleCombatControl without
--- Move, e.g. LastStand). SubmitInput applies it; snap2 carries the reasons as
--- hud[seat].blk and bmv when the seat may move (hack/world_view.lua), so the
--- guest's local hero stands. Sources: talk (a dialogue plays, D056,
--- hack/dialogue.lua); stock:<name or flag> (a retail input, move or control
--- block recorded for this seat or for every seat, hack/seat_block.lua);
--- cutscene (D047-3: a seat's use plays a retail presentation that stops or
--- holds that seat, hack/seat_use.lua Game:CutsceneBlock: every seat holds
--- still and watches). `first`: the leading reason (talk, cutscene, else a
--- stock one).
+-- buttons, first } merged across Part.LOCK_SOURCES.
 function Game:SeatInputBlock(seat)
-  local reasons, stop, move, buttons
-  if type(self.TalkBlocks) == "function" and self:TalkBlocks(seat) then
-    reasons = reasons or {}
-    reasons.talk = true
-    stop = true
-  end
-  local stock = self.SeatStockBlocks and self:SeatStockBlocks(seat)
-  if stock then
-    reasons = reasons or {}
-    for name in pairs(stock.reasons) do reasons[name] = true end
-    stop = stop or stock.stop
-    move = stock.move
-    buttons = stock.buttons
-  end
-  -- The remembrance (hack/flashback.lua, D061-8): every seat but Chronos holds still.
-  if type(self.FlashbackHolds) == "function" and self:FlashbackHolds(seat) then
-    reasons = reasons or {}
-    reasons.flashback = true
-    stop = true
-  end
-  if type(self.CutsceneBarrierBlocks) == "function" and self:CutsceneBarrierBlocks(seat) then
-    reasons = reasons or {}
-    reasons.cutsceneBarrier = true
-    stop = true
-  end
-  if type(self.CutsceneBlock) == "function" then
-    local frozen, by = self:CutsceneBlock()
-    if frozen then
+  local reasons, stop, move, buttons, first
+  for _, src in ipairs(Part.LOCK_SOURCES) do
+    local res = src.check(self, seat)
+    if type(res) == "table" and type(res.reasons) == "table" then
       reasons = reasons or {}
-      reasons.cutscene = by and (by.seat .. ":" .. tostring(by.name)) or true
-      stop = true
+      for name, value in pairs(res.reasons) do reasons[name] = value end
+      if res.stop then stop = true end
+      if res.move then move = true end
+      if res.buttons then
+        buttons = buttons or {}
+        for ctrl, flag in pairs(res.buttons) do buttons[ctrl] = flag end
+      end
+      if not first and src.name ~= "stock" then first = src.name end
     end
   end
   if not reasons then return nil end
-  local first = reasons.talk and "talk" or reasons.cutsceneBarrier and "cutsceneBarrier" or reasons.flashback and "flashback" or reasons.cutscene and "cutscene"
   if not first then
     for name in pairs(reasons) do if not first or name < first then first = name end end
   end
-  return { reasons = reasons, stop = stop or nil, move = (stop or move) or nil, buttons = not stop and buttons or nil,
-    first = first }
+  return {
+    reasons = reasons,
+    stop = stop or nil,
+    move = (stop or move) or nil,
+    buttons = not stop and buttons or nil,
+    first = first,
+  }
 end
 
 -- A seat's input under its block: neutral when stopped; else movement zero
