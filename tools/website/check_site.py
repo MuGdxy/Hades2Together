@@ -226,14 +226,14 @@ def check_catalog(videos_dir: Path, errors: list[str]) -> tuple[int, int, int]:
     return len(chapters), photo_count, video_count
 
 
-def check_tech_graph(errors: list[str]) -> tuple[int, int, int]:
+def check_tech_graph(errors: list[str]) -> tuple[int, int, int, int, int]:
     tech_dir = WEBSITE_DIR / "tech"
-    for req in ("index.html", "tech.css", "tech.js", "graph.json"):
+    for req in ("index.html", "tech.css", "tech.js", "graph.json", "visual-primitives.json"):
         if not (tech_dir / req).is_file():
             errors.append(f"Missing tech page asset: website/tech/{req}")
     graph_path = tech_dir / "graph.json"
     if not graph_path.is_file():
-        return 0, 0, 0
+        return 0, 0, 0, 0, 0
 
     data = json.loads(graph_path.read_text(encoding="utf-8"))
     nodes = data.get("nodes")
@@ -241,10 +241,10 @@ def check_tech_graph(errors: list[str]) -> tuple[int, int, int]:
     violations = data.get("violations", [])
     if not isinstance(nodes, list) or not nodes:
         errors.append("website/tech/graph.json has empty or invalid nodes")
-        return 0, 0, 0
+        return 0, 0, 0, 0, 0
     if not isinstance(edges, list) or not edges:
         errors.append("website/tech/graph.json has empty or invalid edges")
-        return len(nodes), 0, 0
+        return len(nodes), 0, 0, 0, 0
 
     node_ids = {n.get("id") for n in nodes if isinstance(n, dict) and n.get("id")}
     if len(node_ids) != len(nodes):
@@ -268,15 +268,90 @@ def check_tech_graph(errors: list[str]) -> tuple[int, int, int]:
             if eid not in edge_ids:
                 errors.append(f"Violation {vid} references missing edge {eid}")
 
-    # Verify all data-t keys referenced in website/tech/index.html exist in tech.js
+    # Verify visual-primitives.json structure & bilingual symmetry
+    vp_cats_count = 0
+    vp_prims_count = 0
+    vp_path = tech_dir / "visual-primitives.json"
+    if vp_path.is_file():
+        vp = json.loads(vp_path.read_text(encoding="utf-8"))
+        scan = vp.get("scanStats", {})
+        if (scan.get("scripts"), scan.get("luaFunctions"), scan.get("engineSymbols"), scan.get("categories")) != (479, 4275, 995, 7):
+            errors.append(f"Unexpected scanStats in visual-primitives.json: {scan}")
+
+        statuses = vp.get("statuses", [])
+        status_ids = {s.get("id") for s in statuses if isinstance(s, dict)}
+        if status_ids != {"shipped", "in_progress", "planned"}:
+            errors.append(f"Unexpected status ids in visual-primitives.json: {sorted(status_ids)}")
+        for s in statuses:
+            for lang in ("zh-CN", "en"):
+                if not isinstance(s.get(lang), str) or not s[lang].strip():
+                    errors.append(f"visual-primitives.json status {s.get('id')} missing {lang}")
+
+        cats = vp.get("categories", [])
+        vp_cats_count = len(cats)
+        if vp_cats_count != 7:
+            errors.append(f"Expected 7 categories in visual-primitives.json, got {vp_cats_count}")
+        cat_ids = set()
+        for c in cats:
+            cid = c.get("id")
+            if not cid or cid in cat_ids:
+                errors.append(f"Invalid or duplicate category id in visual-primitives.json: {cid!r}")
+                continue
+            cat_ids.add(cid)
+            for lang in ("zh-CN", "en"):
+                loc = c.get(lang)
+                if not isinstance(loc, dict):
+                    errors.append(f"Category {cid} missing {lang} block")
+                    continue
+                for f in ("name", "shortName", "summary"):
+                    if not isinstance(loc.get(f), str) or not loc[f].strip():
+                        errors.append(f"Category {cid}.{lang}.{f} is empty")
+
+        prims = vp.get("primitives", [])
+        vp_prims_count = len(prims)
+        if vp_prims_count < 30:
+            errors.append(f"Expected >= 30 primitives in visual-primitives.json, got {vp_prims_count}")
+        prim_ids = set()
+        for p in prims:
+            pid = p.get("id")
+            if not pid or pid in prim_ids:
+                errors.append(f"Invalid or duplicate primitive id: {pid!r}")
+                continue
+            prim_ids.add(pid)
+            if p.get("category") not in cat_ids:
+                errors.append(f"Primitive {pid} references unknown category {p.get('category')!r}")
+            if p.get("status") not in status_ids:
+                errors.append(f"Primitive {pid} references unknown status {p.get('status')!r}")
+            for f in ("symbols", "calls", "decision"):
+                if not isinstance(p.get(f), str) or not p[f].strip():
+                    errors.append(f"Primitive {pid} missing {f}")
+            for lang in ("zh-CN", "en"):
+                loc = p.get(lang)
+                if not isinstance(loc, dict):
+                    errors.append(f"Primitive {pid} missing {lang} block")
+                    continue
+                for f in ("role", "statusNote", "strategy"):
+                    if not isinstance(loc.get(f), str) or not loc[f].strip():
+                        errors.append(f"Primitive {pid}.{lang}.{f} is empty")
+
+    # Verify all data-t keys referenced in website/tech/index.html exist in BOTH en and zh-CN of tech.js
     tech_html = (tech_dir / "index.html").read_text(encoding="utf-8")
     tech_js = (tech_dir / "tech.js").read_text(encoding="utf-8")
     referenced_t = sorted(set(re.findall(r'data-t="([^"]+)"', tech_html)))
-    missing_t = [k for k in referenced_t if not re.search(rf'\b{re.escape(k)}\s*:', tech_js)]
-    if missing_t:
-        errors.append(f"website/tech/index.html references missing tech.js copy keys: {missing_t}")
+    split_idx = tech_js.find('"zh-CN": {')
+    if split_idx < 0:
+        errors.append('Could not locate "zh-CN" copy block in website/tech/tech.js')
+    else:
+        en_block = tech_js[:split_idx]
+        zh_block = tech_js[split_idx:]
+        missing_en = [k for k in referenced_t if not re.search(rf'\b{re.escape(k)}\s*:', en_block)]
+        missing_zh = [k for k in referenced_t if not re.search(rf'\b{re.escape(k)}\s*:', zh_block)]
+        if missing_en:
+            errors.append(f"website/tech/index.html references missing en keys in tech.js: {missing_en}")
+        if missing_zh:
+            errors.append(f"website/tech/index.html references missing zh-CN keys in tech.js: {missing_zh}")
 
-    return len(nodes), len(edges), len(violations)
+    return len(nodes), len(edges), len(violations), vp_cats_count, vp_prims_count
 
 
 def check_js_syntax(node_exe: str | None, errors: list[str]) -> int:
@@ -347,14 +422,14 @@ def main() -> int:
     text_count = check_bom_and_utf8(errors)
     locale_keys = check_locales(node_exe, errors)
     chapters, photos, videos = check_catalog(args.videos_dir, errors)
-    graph_nodes, graph_edges, graph_viols = check_tech_graph(errors)
+    graph_nodes, graph_edges, graph_viols, vp_cats, vp_prims = check_tech_graph(errors)
     js_checked = check_js_syntax(node_exe, errors)
     preview_count = 0 if args.skip_preview else check_preview_sync(args.preview_dir, errors)
 
     print(f"[1/6] UTF-8 / no-BOM check: {text_count} text files scanned")
     print(f"[2/6] Bilingual locales symmetry: {locale_keys} keys in en.js & zh-CN.js")
     print(f"[3/6] Milestone catalog check: {chapters} chapters, {photos} thumbs, {videos} videos")
-    print(f"[4/6] Tech graph check: {graph_nodes} nodes, {graph_edges} edges, {graph_viols} violations")
+    print(f"[4/6] Tech assets check: {graph_nodes} nodes, {graph_edges} edges, {graph_viols} violations; {vp_cats} visual categories, {vp_prims} primitives")
     print(f"[5/6] JS syntax check (node --check): {js_checked}/{len(JS_FILES)} files checked")
     if args.skip_preview:
         print("[6/6] Preview sync check: skipped (--skip-preview)")

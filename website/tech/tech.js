@@ -7,12 +7,14 @@ const copy = {
     navHome: "Downloads",
     navTheory: "Minimal Sync",
     navExplorer: "Graph Explorer",
+    navVisual: "Visual Primitives",
     navMilestones: "M0 Milestones",
     back: "Back to downloads",
-    heroEyebrow: "TECHNICAL DEEP DIVE · D070–D078",
-    heroTitle: "Minimal Synchronization via Computation Graph",
-    heroDesc: "Formalizing co-op as multi-core serializable computation—replacing frame-by-frame lockstep with provably minimal synchronization boundaries, deadline-aware min-cost flow streaming, and runtime conflict-graph checking.",
+    heroEyebrow: "TECHNICAL DEEP DIVE · LOGIC LAYER & PRESENTATION LAYER",
+    heroTitle: "Minimal Sync & Native Visual Reduction",
+    heroDesc: "Two architectural pillars for Hades II co-op: formalizing gameplay logic as a minimal-sync serializable computation graph (D070–D078), and collapsing thousands of stock *Presentation functions onto 7 unified native engine primitive families (D095–D099).",
     heroCtaExplorer: "Open interactive graph explorer",
+    heroCtaVisual: "Visual primitives (479 scripts)",
     heroCtaTheory: "Read theory & benchmarks",
     statNodesLabel: "Traced nodes (112 actions · 836 states · 6 sync points)",
     statEdgesLabel: "Edges (113 mem_fence · 279 conflicts · 1,822 R/W)",
@@ -179,19 +181,54 @@ const copy = {
     syncRoleViolation: "Violation Link (D076)",
     none: "None",
     inspectEdge: "edge",
+    visualEyebrow: "MODULE C · VISUAL PRESENTATION REDUCTION & NATIVE EXECUTION (D095–D099)",
+    visualTitle: "Minimal Logic Sync + Visual Return to Native Engine",
+    visualIntro: "Solving co-op rendering is not about building a counterfeit renderer. By separating logic from presentation and statically scanning all 479 stock Hades II Lua scripts, thousands of *Presentation functions collapse into 7 unified families (~35 native primitives) executed directly by the stock engine on every guest.",
+    route1Badge: "Route 1 · Rejected",
+    route1Title: "Full Lockstep Simulation",
+    route1Body: "Running full gameplay simulation on every client breaks within seconds under Hades II's non-deterministic wait(dt) coroutines, C++ physics/pathfinding, and randomized AI branching.",
+    route2Badge: "Route 2 · Early Phase 1 (Deprecated)",
+    route2Title: "Whitelist Counterfeit Renderer",
+    route2Body: "Assembling fake BlankObstacle projectiles, hand-redrawing UI, and skipping StartRoomPresentation caused vanished sidebars (stale CurrentHubRoom), missing Boss warning rings/lasers/explosions (wrong GetProjectileDataValue(\"Graphic\") & dropped MapState.Reticles), and endless presentation gaps.",
+    route3Badge: "Route 3 · H2T Converged Architecture",
+    route3Title: "Minimal Logic Sync + Native Visual Execution",
+    route3Body: "Authority owns minimal logic state and trigger commands while guests delegate rendering back to stock C++/Lua: HUDLogic.lua (CurrentHubRoom = nil, D096), harmless native CreateProjectileFromUnit + ExpireProjectiles (DataProperties zeroing Damage/Affects*/CheckUnitImpact/SpawnOnDetonate, D097), 7 major cutscenes (D095), StartRoomPresentation & banners (D098), and the D099 ev2 pres declarative forwarder—strictly enforcing D040 zero persistence, zero platform calls, and zero gameplay side effects.",
+    scanScriptsLabel: "Stock Hades II Lua scripts statically scanned",
+    scanFuncsLabel: "Stock Lua functions analyzed",
+    scanSymbolsLabel: "Native engine C++ symbols audited",
+    scanReducedLabel: "Unified presentation categories & core primitives",
+    vpSearchPlaceholder: "Search symbol, decision (D095–D099), role, or sync strategy…",
+    vpAllCats: "All 7 categories",
+    vpAllStatuses: "All statuses",
+    vpThCat: "Category",
+    vpThSym: "Native Symbols",
+    vpThCalls: "Call Sites",
+    vpThStatus: "Status / Decision",
+    vpThRole: "Visual Role",
+    vpThDetail: "Strategy",
+    vpLoading: "Loading visual-primitives.json…",
+    vpFailed: "Could not load visual-primitives.json.",
+    vpEmpty: "No matching visual primitives found.",
+    vpExpand: "Details",
+    vpCollapse: "Hide",
+    vpDetailStatus: "Current status",
+    vpDetailStrategy: "Sync & native execution strategy",
+    vpCount: (shown, total) => `Showing ${shown} / ${total} primitives`,
   },
   "zh-CN": {
-    pageTitle: "技术分享：基于计算图的最小同步｜Hades2Together",
+    pageTitle: "技术分享：计算图最小同步与视觉原语归约｜Hades2Together",
     skip: "跳到主要内容",
     navHome: "下载页",
     navTheory: "最小同步理论",
     navExplorer: "计算图浏览器",
+    navVisual: "视觉原语归约",
     navMilestones: "M0 剧情里程碑",
     back: "返回下载页",
-    heroEyebrow: "技术分享 · D070–D078",
-    heroTitle: "基于计算图的最小同步",
-    heroDesc: "将多人联机形式化为多核可串行化计算：以 1/2/3 类读写集划分、可达性与可见性分离、带期限最小费用流串流调度与运行时冲突图检查器，取代粗暴的逐帧锁步。",
+    heroEyebrow: "技术分享 · 逻辑层与呈现层双支柱架构",
+    heroTitle: "计算图最小同步与原生视觉归约",
+    heroDesc: "Hades2Together 联机架构的两大支柱：逻辑层将联机形式化为可串行化计算图求最小同步集合（D070–D078）；呈现层将 479 个原版脚本中的上千个演出函数归约为 7 大类原生视觉原语并交还原版引擎执行（D095–D099）。",
     heroCtaExplorer: "进入交互式计算图浏览器",
+    heroCtaVisual: "视觉原语归约（479 脚本）",
     heroCtaTheory: "阅读理论与实测数据",
     statNodesLabel: "真实追踪节点（112 行为 · 836 状态 · 6 同步点）",
     statEdgesLabel: "真实依赖边（113 mem_fence · 279 冲突 · 1,822 读写）",
@@ -358,6 +395,39 @@ const copy = {
     syncRoleViolation: "可串行化违例链路（D076）",
     none: "无",
     inspectEdge: "查看边",
+    visualEyebrow: "模块 C · 视觉呈现归约与原版原生执行（D095–D099）",
+    visualTitle: "逻辑最小同步 + 视觉回归原版引擎",
+    visualIntro: "联机呈现的核心不是重写一个“山寨渲染器”。将逻辑与呈现彻底分层后，通过对 479 个原版《哈迪斯 II》Lua 脚本全量静态扫描，上千个 *Presentation 演出函数全部收敛到 7 大类、约 35 个原版视觉/听觉原语，由客机原生引擎直接渲染。",
+    route1Badge: "路线 1 · 已淘汰",
+    route1Title: "全锁步模拟",
+    route1Body: "在每台客机上完整跑原版逻辑会受制于非确定性协程 wait(dt)、引擎 C++ 物理寻路与随机 AI 分支，数秒内即发生不可逆分叉。",
+    route2Badge: "路线 2 · 早期一期（已弃用）",
+    route2Title: "客机白名单山寨渲染器",
+    route2Body: "用 BlankObstacle 拼假弹体、手动重画 UI 并跳过原版 StartRoomPresentation，反复引发侧边栏消失（CurrentHubRoom 脏状态）、Boss 攻击红圈/激光/爆炸丢失（查错 GetProjectileDataValue(\"Graphic\") 且丢 MapState.Reticles）与过场/飘字漏同步。",
+    route3Badge: "路线 3 · H2T 收口架构",
+    route3Title: "逻辑最小同步 + 视觉回归原版原生执行",
+    route3Body: "权威端只掌握最小逻辑状态与触发指令，客机端把视觉执行权全面交还原版引擎：状态驱动 HUD 交还 HUDLogic.lua（清 CurrentHubRoom = nil，D096）；远程弹体/Boss 技能交还无害原版 CreateProjectileFromUnit + ExpireProjectiles（DataProperties 清零 Damage/Affects*/CheckUnitImpact/SpawnOnDetonate，D097）；7 类大型过场（D095）、房间入场仪式与大区横幅（D098）及头顶飘字/气泡/后处理/动态 BGM（D099 ev2 pres 转发层）全部本地原生执行，严守 D040 零写盘、零平台调用与零玩法副作用。",
+    scanScriptsLabel: "原版《哈迪斯 II》Lua 脚本全量静态扫描",
+    scanFuncsLabel: "原版 Lua 函数深度分析",
+    scanSymbolsLabel: "引擎原生 C++ 符号盘点",
+    scanReducedLabel: "全量演出收敛成的呈现大类与核心原语",
+    vpSearchPlaceholder: "搜索原语符号、决定号（D095–D099）、视觉用途或同步策略…",
+    vpAllCats: "全部 7 大类",
+    vpAllStatuses: "全部状态",
+    vpThCat: "所属类别",
+    vpThSym: "原版原生符号",
+    vpThCalls: "调用点",
+    vpThStatus: "状态 / 决定号",
+    vpThRole: "视觉 / 听觉用途",
+    vpThDetail: "策略详情",
+    vpLoading: "正在读取 visual-primitives.json…",
+    vpFailed: "读取 visual-primitives.json 失败。",
+    vpEmpty: "没有匹配的视觉或听觉原语。",
+    vpExpand: "展开策略",
+    vpCollapse: "收起",
+    vpDetailStatus: "当前进度",
+    vpDetailStrategy: "同步与原生执行策略",
+    vpCount: (shown, total) => `当前显示 ${shown} / ${total} 项原语`,
   },
 };
 
@@ -413,6 +483,12 @@ let filteredNodeList = [];
 let filteredEdgeList = [];
 let nodesLimit = LIST_PAGE;
 let edgesLimit = LIST_PAGE;
+
+// Visual primitives state (Module C)
+let vpData = null;
+let vpActiveCat = "all";
+let vpActiveStatus = "all";
+const vpExpanded = new Set();
 
 // Canvas camera: world -> screen: sx = x * cam.s + cam.tx, sy = y * cam.s + cam.ty
 const cam = { s: 0.45, tx: 40, ty: 20 };
@@ -495,6 +571,8 @@ function applyTranslations() {
   }
   const search = $("graph-search");
   if (search) search.placeholder = t("searchPlaceholder");
+  const vpSearch = $("vp-search");
+  if (vpSearch) vpSearch.placeholder = t("vpSearchPlaceholder");
 
   const segSel = $("filter-segment");
   if (segSel && segSel.options.length > 0) {
@@ -520,6 +598,9 @@ function applyTranslations() {
     renderLists();
     renderInspector();
     requestDraw();
+  }
+  if (vpData) {
+    renderVisualPrimitives();
   }
 }
 
@@ -1953,6 +2034,211 @@ function setupCanvasInput() {
   }, { passive: false });
 }
 
+// ------------------------------------------------------------------ Module C: visual primitives
+function renderVisualPrimitives() {
+  if (!vpData) return;
+  const strings = copy[language];
+  const catMap = new Map(vpData.categories.map((c) => [c.id, c]));
+  const statusMap = new Map(vpData.statuses.map((s) => [s.id, s]));
+
+  // Category filter pills
+  const catBar = $("vp-cat-bar");
+  catBar.replaceChildren();
+  const allCatBtn = el("button", `${strings.vpAllCats} (${vpData.primitives.length})`, "vp-pill");
+  allCatBtn.type = "button";
+  allCatBtn.setAttribute("aria-pressed", String(vpActiveCat === "all"));
+  allCatBtn.addEventListener("click", () => {
+    vpActiveCat = "all";
+    renderVisualPrimitives();
+  });
+  catBar.append(allCatBtn);
+
+  for (const cat of vpData.categories) {
+    const count = vpData.primitives.filter((p) => p.category === cat.id).length;
+    const btn = el("button", "", "vp-pill");
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(vpActiveCat === cat.id));
+    const sw = el("span", "", "vp-swatch");
+    sw.style.background = cat.color;
+    const loc = cat[language] || cat.en;
+    btn.append(sw, el("span", `${loc.shortName} (${count})`));
+    btn.addEventListener("click", () => {
+      vpActiveCat = cat.id;
+      renderVisualPrimitives();
+    });
+    catBar.append(btn);
+  }
+
+  // Status filter pills
+  const statusBar = $("vp-status-bar");
+  statusBar.replaceChildren();
+  const allStBtn = el("button", strings.vpAllStatuses, "vp-status-btn");
+  allStBtn.type = "button";
+  allStBtn.setAttribute("aria-pressed", String(vpActiveStatus === "all"));
+  allStBtn.addEventListener("click", () => {
+    vpActiveStatus = "all";
+    renderVisualPrimitives();
+  });
+  statusBar.append(allStBtn);
+
+  for (const st of vpData.statuses) {
+    const btn = el("button", st[language] || st.en, "vp-status-btn");
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(vpActiveStatus === st.id));
+    btn.addEventListener("click", () => {
+      vpActiveStatus = st.id;
+      renderVisualPrimitives();
+    });
+    statusBar.append(btn);
+  }
+
+  // Category summary banner when a single category is active
+  const summaryBox = $("vp-cat-summary");
+  if (vpActiveCat !== "all" && catMap.has(vpActiveCat)) {
+    const cat = catMap.get(vpActiveCat);
+    const loc = cat[language] || cat.en;
+    summaryBox.replaceChildren(el("strong", `${cat.order}. ${loc.name}`), document.createTextNode(loc.summary));
+    summaryBox.hidden = false;
+  } else {
+    summaryBox.hidden = true;
+  }
+
+  // Filter rows
+  const q = ($("vp-search")?.value || "").trim().toLowerCase();
+  const rows = vpData.primitives.filter((item) => {
+    if (vpActiveCat !== "all" && item.category !== vpActiveCat) return false;
+    if (vpActiveStatus !== "all" && item.status !== vpActiveStatus) return false;
+    if (!q) return true;
+    const loc = item[language] || item.en;
+    const cat = catMap.get(item.category);
+    const catLoc = cat ? (cat[language] || cat.en) : null;
+    const hay = [
+      item.symbols,
+      item.calls,
+      item.decision,
+      loc.role,
+      loc.statusNote,
+      loc.strategy,
+      catLoc?.name,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  });
+
+  $("vp-count").textContent = strings.vpCount(rows.length, vpData.primitives.length);
+
+  const tbody = $("vp-tbody");
+  tbody.replaceChildren();
+  if (!rows.length) {
+    const tr = el("tr");
+    const td = el("td", strings.vpEmpty, "vp-empty");
+    td.colSpan = 6;
+    tr.append(td);
+    tbody.append(tr);
+    return;
+  }
+
+  for (const item of rows) {
+    const cat = catMap.get(item.category);
+    const catLoc = cat ? (cat[language] || cat.en) : { shortName: item.category };
+    const st = statusMap.get(item.status);
+    const loc = item[language] || item.en;
+    const isOpen = vpExpanded.has(item.id);
+
+    const tr = el("tr", "", `vp-row${isOpen ? " expanded" : ""}`);
+
+    const tdCat = el("td");
+    const chip = el("span", "", "vp-cat-chip");
+    const sw = el("span", "", "vp-swatch");
+    sw.style.background = cat?.color || COLORS.sync;
+    chip.append(sw, el("span", catLoc.shortName));
+    tdCat.append(chip);
+
+    const tdSym = el("td");
+    tdSym.append(el("code", item.symbols, "vp-sym-code"));
+
+    const tdCalls = el("td", item.calls, "vp-calls");
+
+    const tdStatus = el("td");
+    tdStatus.append(el("span", st ? (st[language] || st.en) : item.status, `vp-status-pill ${item.status}`));
+    if (item.decision) tdStatus.append(el("span", item.decision, "vp-decision"));
+
+    const tdRole = el("td", loc.role, "vp-role");
+
+    const tdAct = el("td");
+    const expBtn = el("button", isOpen ? strings.vpCollapse : strings.vpExpand, "vp-expand-btn");
+    expBtn.type = "button";
+    expBtn.setAttribute("aria-expanded", String(isOpen));
+    tdAct.append(expBtn);
+
+    const toggle = () => {
+      if (vpExpanded.has(item.id)) vpExpanded.delete(item.id);
+      else vpExpanded.add(item.id);
+      renderVisualPrimitives();
+    };
+    tr.addEventListener("click", toggle);
+    expBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      toggle();
+    });
+
+    tr.append(tdCat, tdSym, tdCalls, tdStatus, tdRole, tdAct);
+    tbody.append(tr);
+
+    if (isOpen) {
+      const dtr = el("tr", "", "vp-detail-row");
+      const dtd = el("td");
+      dtd.colSpan = 6;
+      const box = el("div", "", "vp-detail-box");
+      if (cat?.color) box.style.borderLeftColor = cat.color;
+
+      const pStatus = el("p");
+      pStatus.append(el("span", `${strings.vpDetailStatus}:`, "vp-detail-label"), document.createTextNode(loc.statusNote));
+      const pStrat = el("p");
+      pStrat.append(el("span", `${strings.vpDetailStrategy}:`, "vp-detail-label"), document.createTextNode(loc.strategy));
+      box.append(pStatus, pStrat);
+      dtd.append(box);
+      dtr.append(dtd);
+      tbody.append(dtr);
+    }
+  }
+}
+
+async function loadVisualPrimitives() {
+  const search = $("vp-search");
+  if (search) {
+    search.addEventListener("input", () => renderVisualPrimitives());
+  }
+  try {
+    const res = await fetch(new URL("./visual-primitives.json", import.meta.url), {
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (!Array.isArray(data.categories) || !Array.isArray(data.primitives)) {
+      throw new Error("Invalid visual-primitives.json");
+    }
+    vpData = data;
+    if (data.scanStats) {
+      $("scan-scripts").textContent = Number(data.scanStats.scripts).toLocaleString();
+      $("scan-funcs").textContent = Number(data.scanStats.luaFunctions).toLocaleString();
+      $("scan-symbols").textContent = Number(data.scanStats.engineSymbols).toLocaleString();
+      $("scan-reduced").textContent = `${data.scanStats.categories} · ${data.scanStats.primitivesLabel}`;
+    }
+    renderVisualPrimitives();
+  } catch (err) {
+    $("vp-count").textContent = `${t("vpFailed")} (${err.message || err})`;
+    const tbody = $("vp-tbody");
+    const tr = el("tr");
+    const td = el("td", t("vpFailed"), "vp-empty");
+    td.colSpan = 6;
+    tr.append(td);
+    tbody.replaceChildren(tr);
+  }
+}
+
 // ------------------------------------------------------------------ init
 async function init() {
   for (const btn of document.querySelectorAll("[data-language]")) {
@@ -2008,6 +2294,7 @@ async function init() {
 
   applyTranslations();
   resizeCanvas();
+  loadVisualPrimitives();
 
   try {
     const res = await fetch(new URL("./graph.json", import.meta.url), {

@@ -1,0 +1,838 @@
+{
+  "version": "m0-visual-1",
+  "scanStats": {
+    "scripts": 479,
+    "luaFunctions": 4275,
+    "engineSymbols": 995,
+    "categories": 7,
+    "primitivesLabel": "~35"
+  },
+  "statuses": [
+    {
+      "id": "shipped",
+      "zh-CN": "已覆盖 / 已合入主干",
+      "en": "Covered / Merged"
+    },
+    {
+      "id": "in_progress",
+      "zh-CN": "推进中（D097 / D098）",
+      "en": "In Progress (D097 / D098)"
+    },
+    {
+      "id": "planned",
+      "zh-CN": "规划于 D099 转发层",
+      "en": "Planned (D099 Forwarder)"
+    }
+  ],
+  "categories": [
+    {
+      "id": "entity-base",
+      "order": 1,
+      "color": "#2ec488",
+      "zh-CN": {
+        "name": "实体基础外观",
+        "shortName": "1. 实体外观",
+        "summary": "木偶与世界实体最基础的动画、透明度、缩放、染色与附着特效；主体已由快照/事件覆盖，D097 补齐剩余参数与无宿主世界坐标。"
+      },
+      "en": {
+        "name": "Entity Base Look",
+        "shortName": "1. Entity Look",
+        "summary": "Core animations, alpha, scale, tint, and attached VFX for puppets and entities; largely covered today with D097 completing remaining parameters and hostless world coordinates."
+      }
+    },
+    {
+      "id": "entity-fx",
+      "order": 2,
+      "color": "#4aa3f5",
+      "zh-CN": {
+        "name": "实体进阶视觉",
+        "shortName": "2. 进阶视觉",
+        "summary": "蓄力闪光、Boss 飞天 Z 轴高度、单位抖动、非等比缩放、HSV/RGB 染色、动画热替换、描边与水平翻转，统一规划进 D099 声明式表现转发层。"
+      },
+      "en": {
+        "name": "Entity Advanced FX",
+        "shortName": "2. Advanced FX",
+        "summary": "Charge flashes, Boss airborne Z-height, unit shake, non-uniform scaling, HSV/RGB tinting, animation swaps, outlines, and horizontal flips—planned for the D099 declarative forwarder."
+      }
+    },
+    {
+      "id": "projectiles",
+      "order": 3,
+      "color": "#f07d47",
+      "zh-CN": {
+        "name": "弹体与场景视觉锚点",
+        "shortName": "3. 弹体与锚点",
+        "summary": "以无害原版 CreateProjectileFromUnit + ExpireProjectiles 替代假 BlankObstacle，并同步临时视觉锚点与连线，一次性还原 Boss 范围红圈、旋转激光与爆炸特效（D097）。"
+      },
+      "en": {
+        "name": "Projectiles & Scene Anchors",
+        "shortName": "3. Projectiles",
+        "summary": "Replaces fake BlankObstacle surrogates with harmless native CreateProjectileFromUnit + ExpireProjectiles plus visual anchors and beam links—restoring Boss warning rings, rotating lasers, and detonations (D097)."
+      }
+    },
+    {
+      "id": "overhead",
+      "order": 4,
+      "color": "#e4bd84",
+      "zh-CN": {
+        "name": "头顶飘字、气泡与提示横幅",
+        "shortName": "4. 飘字与横幅",
+        "summary": "战斗状态飘字、拾取/回血头顶提示、NPC 情绪气泡、8 大区标题横幅与预言/关系升级 Toast；横幅随 D098 推进，飘字/气泡/Toast 规划于 D099。"
+      },
+      "en": {
+        "name": "Overhead Text, Bubbles & Banners",
+        "shortName": "4. Text & Banners",
+        "summary": "Combat floating text, pickup/heal popups, NPC emote bubbles, 8 biome location banners, and prophecy/affinity toasts; banners advance in D098 while overhead text/emotes/toasts are planned for D099."
+      }
+    },
+    {
+      "id": "postfx",
+      "order": 5,
+      "color": "#e872a8",
+      "zh-CN": {
+        "name": "全屏后处理与镜头震动",
+        "shortName": "5. 后处理与震屏",
+        "summary": "Boss 砸地与重击震屏、手柄震动、转阶段/时停全屏调色滤镜与泛光、径向模糊与淡入淡出，规划由 D099 统一转发并仅触发客户端纯视觉执行。"
+      },
+      "en": {
+        "name": "Screen Post-FX & Camera Juice",
+        "shortName": "5. Post-FX & Shake",
+        "summary": "Boss slam screen shakes, gamepad rumble, phase-shift/time-stop color grading and fullscreen bloom, radial blur, and fades—planned for unified client-local forwarding in D099."
+      }
+    },
+    {
+      "id": "audio",
+      "order": 6,
+      "color": "#9b8cf2",
+      "zh-CN": {
+        "name": "音频、动态 BGM 与语音",
+        "shortName": "6. 音频与语音",
+        "summary": "非锁操作战斗语音与字幕已由 D093 speechSync 经 ev2 覆盖；全局音效、动态混音与 Boss 阶段 BGM 切换规划纳入 D099。"
+      },
+      "en": {
+        "name": "Audio, Music & Voice",
+        "shortName": "6. Audio & Voice",
+        "summary": "Non-locking combat speech and subtitles are already shipped via D093 speechSync over ev2; global SFX, sound cue modulation, and dynamic Boss BGM sections are planned for D099."
+      }
+    },
+    {
+      "id": "hud-ceremony",
+      "order": 7,
+      "color": "#74b9f0",
+      "zh-CN": {
+        "name": "状态驱动 HUD 与大型仪式",
+        "shortName": "7. HUD 与仪式",
+        "summary": "状态驱动全量原版 HUD（D096）与 7 类大型全屏过场（D095）已合入主干；房间入场仪式（D098）推进中，祝福栏激活高亮与计数刷新（D099）收口。"
+      },
+      "en": {
+        "name": "State HUD & Major Ceremonies",
+        "shortName": "7. HUD & Rituals",
+        "summary": "State-driven stock HUD (D096) and 7 major full-screen cutscenes (D095) are merged; StartRoomPresentation entry ceremonies are in progress (D098) and Boon sidebar activation pulses finish in D099."
+      }
+    }
+  ],
+  "primitives": [
+    {
+      "id": "set-animation",
+      "category": "entity-base",
+      "symbols": "SetAnimation",
+      "calls": "1,548",
+      "status": "shipped",
+      "decision": "D041 / snap2",
+      "zh-CN": {
+        "role": "切换单位/木偶当前主动画帧序列",
+        "statusNote": "主体已覆盖（状态推导 + 快照动画同步）",
+        "strategy": "权威同步状态与动作语义，客机结合原版数据表与快照直调原版 SetAnimation 驱动木偶动画，不回传动画态进逻辑屏障。"
+      },
+      "en": {
+        "role": "Switches the primary animation sequence on units and puppets",
+        "statusNote": "Core covered (state-derived + snapshot animation sync)",
+        "strategy": "Authority syncs state/action semantics; guests derive animations from stock tables and invoke native SetAnimation locally without blocking logic barriers."
+      }
+    },
+    {
+      "id": "stop-animation",
+      "category": "entity-base",
+      "symbols": "StopAnimation",
+      "calls": "284",
+      "status": "shipped",
+      "decision": "D041 / snap2",
+      "zh-CN": {
+        "role": "终止指定叠加特效或循环动画",
+        "statusNote": "主体已覆盖，D097 同步清理附着 VFX",
+        "strategy": "在单位状态结束、倒地或弹体消失时按宿主映射调用原版 StopAnimation，杜绝客机残留幽灵特效。"
+      },
+      "en": {
+        "role": "Stops a looping or overlay animation on a target entity",
+        "statusNote": "Core covered; paired with D097 VFX cleanup",
+        "strategy": "Maps authority entity IDs to guest puppets and calls stock StopAnimation on state exit or expiration to prevent lingering ghost VFX."
+      }
+    },
+    {
+      "id": "set-alpha",
+      "category": "entity-base",
+      "symbols": "SetAlpha",
+      "calls": "1,447",
+      "status": "shipped",
+      "decision": "D041 / D095",
+      "zh-CN": {
+        "role": "控制实体、界面与过场元素的渐显/渐隐透明度",
+        "statusNote": "主体已覆盖（含回忆房隐身与过场淡化）",
+        "strategy": "用于隐身状态、Boss 退场、回忆房观演席隐藏与 UI 显隐，客机按快照或原版演出路径本地平滑过渡。"
+      },
+      "en": {
+        "role": "Fades entities, UI elements, and cutscene layers in or out",
+        "statusNote": "Core covered (including Flashback hiding and cutscene fades)",
+        "strategy": "Drives stealth, Boss vanishes, hidden spectator roles in Flashback, and native UI transitions locally on each guest."
+      }
+    },
+    {
+      "id": "set-scale",
+      "category": "entity-base",
+      "symbols": "SetScale",
+      "calls": "192",
+      "status": "shipped",
+      "decision": "D041 / D097",
+      "zh-CN": {
+        "role": "统一调整实体与特效的等比缩放倍数",
+        "statusNote": "主体已覆盖（含克洛诺斯形态 1.3x 缩放）",
+        "strategy": "快照携带实体基础比例与形态变身缩放，弹体与特效缩放随 D097 原生参数一并还原。"
+      },
+      "en": {
+        "role": "Uniformly scales entities and visual effects",
+        "statusNote": "Core covered (including 1.3x Chronos Flashback form)",
+        "strategy": "Snapshots carry base and transformation scales, while projectile/VFX scales are restored natively in D097."
+      }
+    },
+    {
+      "id": "set-color",
+      "category": "entity-base",
+      "symbols": "SetColor",
+      "calls": "171",
+      "status": "shipped",
+      "decision": "D041 / D099",
+      "zh-CN": {
+        "role": "修改实体与材质的主色调染色",
+        "statusNote": "主体已覆盖，复杂受击/状态变色由 D099 补全",
+        "strategy": "常规实体染色与状态指示随木偶呈现更新，高频瞬时变色由 D099 声明式原语转发。"
+      },
+      "en": {
+        "role": "Tints entities and VFX surfaces to a target color",
+        "statusNote": "Core covered; transient combat tints completed in D099",
+        "strategy": "Base tints update via puppet sync while high-frequency transient combat tints route through D099."
+      }
+    },
+    {
+      "id": "create-animation",
+      "category": "entity-base",
+      "symbols": "CreateAnimation",
+      "calls": "867",
+      "status": "in_progress",
+      "decision": "D097",
+      "zh-CN": {
+        "role": "在目标实体或世界坐标生成一次性/持续特效动画",
+        "statusNote": "已覆盖主体；D097 补全 ScaleRadius、OffsetX/Y、Angle、Group 与无宿主坐标 (x,y)",
+        "strategy": "通过 ev2 转发完整原版参数包，使无宿主地表落点特效、法阵半径、朝向角与渲染层级在客机端 1:1 复原。"
+      },
+      "en": {
+        "role": "Spawns one-shot or persistent VFX animations on an entity or world point",
+        "statusNote": "Core covered; D097 adds ScaleRadius, OffsetX/Y, Angle, Group, and hostless (x,y)",
+        "strategy": "Forwards the complete stock parameter bag over ev2 so ground decals, cast radii, angles, and draw groups match 1:1 on guests."
+      }
+    },
+    {
+      "id": "flash-stopflashing",
+      "category": "entity-fx",
+      "symbols": "Flash / StopFlashing",
+      "calls": "131",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "受击白闪、Boss 蓄力预警闪光与无敌闪烁",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "权威捕获非阻塞 Flash/StopFlashing 脉冲并经 ev2 pres 转发，客机在对应木偶直接调用原版闪光效果。"
+      },
+      "en": {
+        "role": "Hit flashes, Boss charge telegraphs, and invulnerability pulses",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Authority captures non-blocking Flash/StopFlashing calls and forwards them via ev2 pres for native execution on guest puppets."
+      }
+    },
+    {
+      "id": "set-anim-frame-target",
+      "category": "entity-fx",
+      "symbols": "SetAnimationFrameTarget",
+      "calls": "84",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "精确控制门扉、机关与阶段动画的进度帧目标",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "转发目标帧号与持续时间到客机，精准同步祭坛充能、机关开合与 Boss 部位动画定格。"
+      },
+      "en": {
+        "role": "Drives precise frame targets on doors, shrines, and phased animations",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Forwards target frame and duration so altar charges, gate transitions, and Boss part poses stay aligned."
+      }
+    },
+    {
+      "id": "adjust-z-location",
+      "category": "entity-fx",
+      "symbols": "AdjustZLocation",
+      "calls": "75",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "Boss 飞天跃起、浮空下落与抛物线 Z 轴高度演出",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "同步高度增量与插值时长，彻底解决飞天 Boss 或击飞单位在客机端贴地滑行的视觉穿帮。"
+      },
+      "en": {
+        "role": "Controls airborne leaps, floating Boss phases, and Z-axis vertical arcs",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Forwards Z delta and duration so leaping Bosses and airborne enemies never appear glued to the ground on guests."
+      }
+    },
+    {
+      "id": "entity-shake",
+      "category": "entity-fx",
+      "symbols": "Shake",
+      "calls": "74",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "单体受击硬直、破甲震颤与蓄力爆发前摇抖动",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "将目标 ID、振幅与时长经 ev2 pres 送达客机，直接驱动原版实体抖动反馈。"
+      },
+      "en": {
+        "role": "Per-unit hit stagger, armor-break tremor, and charge-up vibration",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Sends target ID, amplitude, and duration over ev2 pres to invoke stock unit shake directly on guests."
+      }
+    },
+    {
+      "id": "set-scale-xy",
+      "category": "entity-fx",
+      "symbols": "SetScaleX / SetScaleY",
+      "calls": "45",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "拉伸挤压变形与光束宽度动态调节",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "独立转发 X/Y 轴缩放参数，保留原版打击挤压感与条形特效伸缩。"
+      },
+      "en": {
+        "role": "Squash-and-stretch deformation and directional beam width scaling",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Forwards independent X/Y scale factors to preserve stock impact squash and beam expansion."
+      }
+    },
+    {
+      "id": "set-hsv-rgb",
+      "category": "entity-fx",
+      "symbols": "SetHSV / SetRGB",
+      "calls": "43",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "元素异常、精英变体与阶段色相偏移染色",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "透传 HSV/RGB 通道参数到客机渲染层，完整呈现冰冻/灼烧/精英色相变化。"
+      },
+      "en": {
+        "role": "Status-ailment, elite variant, and Boss phase HSV/RGB shader tinting",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Relays HSV/RGB channel parameters to guest puppets so Freeze, Burn, and elite color shifts render identically."
+      }
+    },
+    {
+      "id": "swap-animation",
+      "category": "entity-fx",
+      "symbols": "SwapAnimation",
+      "calls": "24",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "原地替换外观资源名（变身、换装与武器视觉切换）",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "转发原名→目标动画名映射，无需销毁重建木偶即可无缝切换外观资源。"
+      },
+      "en": {
+        "role": "Hot-swaps animation asset names in place for transformations and form changes",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Forwards source→destination animation name swaps without tearing down or respawning guest puppets."
+      }
+    },
+    {
+      "id": "outline",
+      "category": "entity-fx",
+      "symbols": "AddOutline / RemoveOutline",
+      "calls": "19",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "护甲、精英强化与可交互高亮外轮廓描边",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "同步描边开关与颜色参数，让队友清晰辨识精英词条与重点目标。"
+      },
+      "en": {
+        "role": "Armor, elite perk, and interactive highlight outlines around units",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Syncs outline toggle and color parameters so all players clearly read armored and elite targets."
+      }
+    },
+    {
+      "id": "flip-horizontal",
+      "category": "entity-fx",
+      "symbols": "FlipHorizontal",
+      "calls": "18",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "左右镜像翻转实体朝向与立绘方向",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "同步镜像翻转标记，避免左右不对称单位或特效在客机端反向。"
+      },
+      "en": {
+        "role": "Horizontally mirrors entity facing and asymmetric VFX sprites",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Relays flip flags so asymmetric enemies and attacks never render mirrored backwards on guests."
+      }
+    },
+    {
+      "id": "create-projectile",
+      "category": "projectiles",
+      "symbols": "CreateProjectileFromUnit",
+      "calls": "147",
+      "status": "in_progress",
+      "decision": "D097",
+      "zh-CN": {
+        "role": "生成原版原生弹体、Boss 攻击范围红圈、ARC 旋转激光与爆炸连锁特效",
+        "statusNote": "D097 推进中（核心突破）",
+        "strategy": "彻底抛弃假 BlankObstacle：客机直接调用原版 CreateProjectileFromUnit，并通过 DataProperties 清零 Damage / Affects* / CheckUnitImpact / SpawnOnDetonate，让原版 C++ 自动100%还原 Graphic、Scale、GroupName、旋转激光、DetonateFx/DissipateFx 与音效，同时零伤害副作用。"
+      },
+      "en": {
+        "role": "Spawns native stock projectiles, Boss telegraph rings, ARC rotating lasers, and detonations",
+        "statusNote": "In progress (D097 core breakthrough)",
+        "strategy": "Replaces BlankObstacle fakes: guests call native CreateProjectileFromUnit with DataProperties zeroing Damage, Affects*, CheckUnitImpact, and SpawnOnDetonate—restoring 100% of C++ Graphic, Scale, GroupName, rotating ARC beams, DetonateFx/DissipateFx, and SFX with zero gameplay side effects."
+      }
+    },
+    {
+      "id": "expire-projectiles",
+      "category": "projectiles",
+      "symbols": "ExpireProjectiles",
+      "calls": "93",
+      "status": "in_progress",
+      "decision": "D097",
+      "zh-CN": {
+        "role": "按权威生命周期精确引爆或消散客机原生无害弹体",
+        "statusNote": "D097 推进中",
+        "strategy": "与权威弹体销毁/命中同步触发原版 ExpireProjectiles，自动播放对应 DetonateFx/DissipateFx 消散演出而非生硬消失。"
+      },
+      "en": {
+        "role": "Cleanly detonates or dissipates harmless guest projectiles on authority expiration",
+        "statusNote": "In progress (D097)",
+        "strategy": "Triggers native ExpireProjectiles when the authority projectile ends, playing stock DetonateFx/DissipateFx instead of abrupt popping."
+      }
+    },
+    {
+      "id": "visual-anchors",
+      "category": "projectiles",
+      "symbols": "SpawnObstacle / MapState.Reticles / ChatBubbleId",
+      "calls": "360",
+      "status": "in_progress",
+      "decision": "D097",
+      "zh-CN": {
+        "role": "地面预警圈（Reticles）、法术落点锚点与临时聊天/情绪气泡宿主",
+        "statusNote": "D097 推进中",
+        "strategy": "把原版用于挂特效的纯视觉临时障碍物与 MapState.Reticles 归为无碰撞视觉锚点转发，彻底解决 Boss 攻击红圈丢失问题。"
+      },
+      "en": {
+        "role": "Ground warning reticles, spell target anchors, and temporary bubble hosts",
+        "statusNote": "In progress (D097)",
+        "strategy": "Forwards non-colliding visual anchor obstacles and MapState.Reticles to guests, eliminating missing Boss AoE telegraph rings."
+      }
+    },
+    {
+      "id": "attach",
+      "category": "projectiles",
+      "symbols": "Attach",
+      "calls": "132",
+      "status": "in_progress",
+      "decision": "D097",
+      "zh-CN": {
+        "role": "将光环、护盾、预警圈或子特效精确绑定到移动单位上",
+        "statusNote": "D097 推进中",
+        "strategy": "在客机端按权威宿主映射表执行原版 Attach，使跟随式特效与木偶同帧移动不掉队。"
+      },
+      "en": {
+        "role": "Parents auras, shields, warning circles, and sub-VFX onto moving units",
+        "statusNote": "In progress (D097)",
+        "strategy": "Maps host IDs to guest puppets and calls native Attach so follow-along VFX move in lockstep with entities."
+      }
+    },
+    {
+      "id": "create-anims-between",
+      "category": "projectiles",
+      "symbols": "CreateAnimationsBetween",
+      "calls": "9",
+      "status": "in_progress",
+      "decision": "D097",
+      "zh-CN": {
+        "role": "在两个单位之间绘制闪电链、赫拉牵连线与激光连线特效",
+        "statusNote": "D097 推进中",
+        "strategy": "转发起点/终点实体映射与动画名，在客机端原版绘制跨单位连线特效。"
+      },
+      "en": {
+        "role": "Draws chain lightning, Hera Hitch tethers, and unit-to-unit beam VFX",
+        "statusNote": "In progress (D097)",
+        "strategy": "Forwards endpoint entity mappings and animation names so guests draw stock unit-to-unit tethers natively."
+      }
+    },
+    {
+      "id": "in-combat-text",
+      "category": "overhead",
+      "symbols": "InCombatTextArgs / InCombatText / InCombatTextEvent",
+      "calls": "369",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "战斗状态飘字（闪避、暴击、诅咒触发、无敌、破甲等）",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "转发文本键、本地化参数与颜色样式，客机按各自窗口语言调用原版 InCombatTextArgs 弹出原生字体飘字。"
+      },
+      "en": {
+        "role": "Floating combat status callouts (Dodge, Crit, Curse proc, Impervious, Armor Break)",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Forwards localization text keys, args, and styling so each guest renders native floating text in its own language."
+      }
+    },
+    {
+      "id": "play-emote",
+      "category": "overhead",
+      "symbols": "PlayEmote / PlayEmoteAnimFromSource / PlayEmoteSimple",
+      "calls": "241+",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "NPC 与英雄头顶情绪图标、感叹号与对话小气泡",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "经 ev2 pres 转发宿主与情绪动画键，客机调用原版 PlayEmote 系列函数展示头顶气泡。"
+      },
+      "en": {
+        "role": "NPC and hero overhead emotion icons, alerts, and small speech bubbles",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Relays host entity and emote keys over ev2 pres to render stock overhead bubbles natively on guests."
+      }
+    },
+    {
+      "id": "pop-overhead-text",
+      "category": "overhead",
+      "symbols": "PopOverheadText",
+      "calls": "Unified",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "拾取金币/资源、回血与道具获取的统一头顶弹字入口",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "按席位定向或全员转发资源增量与文本键，解决客机拾取与回血缺少即时飘字反馈的问题。"
+      },
+      "en": {
+        "role": "Unified overhead popup entry for gold/resource pickups and healing numbers",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Routes per-seat or party-wide resource/heal popup keys so guests see immediate stock pickup feedback."
+      }
+    },
+    {
+      "id": "display-info-toast",
+      "category": "overhead",
+      "symbols": "DisplayInfoToast",
+      "calls": "37",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "侧边弹出通知（命运预言推进、好感升级、信物升星、配方解锁）",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "转发原版 Toast 数据键与图标路径，在各客机按本机语言弹出原版右侧 Toast 通知。"
+      },
+      "en": {
+        "role": "Slide-in side notifications (Fated List progress, affinity rank-ups, keepsake upgrades)",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Forwards stock toast text keys and icon paths so each guest displays native localized toast cards."
+      }
+    },
+    {
+      "id": "display-info-banner",
+      "category": "overhead",
+      "symbols": "DisplayInfoBanner",
+      "calls": "69",
+      "status": "in_progress",
+      "decision": "D098",
+      "zh-CN": {
+        "role": "全屏仪式大横幅（击败守卫、通关宣示、混沌试炼与剧情里程碑）",
+        "statusNote": "D098 推进中",
+        "strategy": "随房间与阶段关键事件直接调用原版 DisplayInfoBanner，完整保留金纹卷轴、音效与本地化大字标题。"
+      },
+      "en": {
+        "role": "Full-width ceremonial banners (Guardian Vanquished, Trial banners, story milestones)",
+        "statusNote": "In progress (D098)",
+        "strategy": "Invokes stock DisplayInfoBanner on room and boss milestones, preserving golden scrolls, audio stings, and localized titles."
+      }
+    },
+    {
+      "id": "display-biome-banner",
+      "category": "overhead",
+      "symbols": "DisplayBiomeLocationBanner",
+      "calls": "28",
+      "status": "in_progress",
+      "decision": "D098",
+      "zh-CN": {
+        "role": "冥界与地表 8 大区首次踏入时的区域标题横幅",
+        "statusNote": "D098 推进中",
+        "strategy": "接入 D098 房间入场仪式链，进入厄瑞玻斯、俄刻阿诺斯、埃费拉、奥林匹斯等大区时自动呈现原版标题横幅。"
+      },
+      "en": {
+        "role": "Biome title banners upon entering each of the 8 Underworld and Surface regions",
+        "statusNote": "In progress (D098)",
+        "strategy": "Integrated into the D098 room-entry ceremony so entering Erebus, Oceanus, Ephyra, or Olympus plays the stock biome banner."
+      }
+    },
+    {
+      "id": "color-grading",
+      "category": "postfx",
+      "symbols": "AdjustColorGrading",
+      "calls": "191",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "Boss 转阶段、克洛诺斯时停与特殊遭遇的全屏调色 LUT 滤镜",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "转发 LUT 名称与过渡时长，客机本地应用原版全屏调色，同时不干扰任何逻辑状态。"
+      },
+      "en": {
+        "role": "Fullscreen color-grading LUTs for Boss phase shifts, Chronos time-stop, and special rooms",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Forwards LUT name and transition duration for local fullscreen grading without touching gameplay state."
+      }
+    },
+    {
+      "id": "fullscreen-bloom",
+      "category": "postfx",
+      "symbols": "AdjustFullscreenBloom",
+      "calls": "163",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "神力爆发、终结技与阶段转场时的全屏泛光辉光",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "经 ev2 pres 同步泛光配置名与时长，在客机屏幕本地渲染原版光晕氛围。"
+      },
+      "en": {
+        "role": "Fullscreen bloom bursts during god calls, phase transitions, and finishers",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Syncs bloom preset name and duration over ev2 pres to reproduce stock atmospheric glow locally."
+      }
+    },
+    {
+      "id": "shake-screen",
+      "category": "postfx",
+      "symbols": "ShakeScreen",
+      "calls": "138",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "Boss 砸地、重击处决与环境崩塌时的全局镜头震屏",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "区分全局事件（全员震屏）与个人打击（按席触发），直调原版 ShakeScreen 还原拳拳到肉的镜头冲击力。"
+      },
+      "en": {
+        "role": "Camera screen-shake for Boss slams, heavy finishers, and environmental impacts",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Distinguishes room-wide slams from per-seat hits and invokes native ShakeScreen for authentic impact feel."
+      }
+    },
+    {
+      "id": "rumble",
+      "category": "postfx",
+      "symbols": "Rumble / DoRumble",
+      "calls": "175",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "手柄马达高低频震动反馈（受击、出招与 Boss 咆哮）",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "按触发席或全员范围把震动曲线转发给客机本地原生手柄接口，避免房主代震或客机无震动。"
+      },
+      "en": {
+        "role": "Gamepad haptic rumble curves for hits, weapon impacts, and Boss roars",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Routes rumble envelopes to the relevant seat(s) so each player's own controller vibrates accurately."
+      }
+    },
+    {
+      "id": "radial-blur",
+      "category": "postfx",
+      "symbols": "AdjustRadialBlurStrength / AdjustRadialBlurDistance",
+      "calls": "182",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "蓄力冲刺、决胜慢动作与时空扭曲时的径向动态模糊",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "转发强度、距离与淡出时长，在客机本地呈现原版动态速度感与戏剧张力。"
+      },
+      "en": {
+        "role": "Radial motion blur for charge bursts, kill slow-mo, and time distortions",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Forwards strength, distance, and duration for stock cinematic speed blur on each guest viewport."
+      }
+    },
+    {
+      "id": "fade-in-out",
+      "category": "postfx",
+      "symbols": "FadeIn / FadeOut",
+      "calls": "94",
+      "status": "planned",
+      "decision": "D099 / D098",
+      "zh-CN": {
+        "role": "切房、倒地回营与剧情转场的黑屏/彩屏淡入淡出",
+        "statusNote": "换房基础流程已协同，细粒度演出淡入淡出归口 D099",
+        "strategy": "由同步屏障与表现转发层协同触发，保证所有客机同步平滑淡出/淡入而不闪黑帧。"
+      },
+      "en": {
+        "role": "Screen fades to/from black or color across room transitions and story beats",
+        "statusNote": "Room transitions coordinated; fine-grained presentation fades unified in D099",
+        "strategy": "Coordinated with sync barriers and ev2 pres so guests transition smoothly without abrupt black flashes."
+      }
+    },
+    {
+      "id": "play-speech",
+      "category": "audio",
+      "symbols": "PlaySpeech / PlayVoiceLines",
+      "calls": "737",
+      "status": "shipped",
+      "decision": "D093 (speechSync)",
+      "zh-CN": {
+        "role": "非锁操作战斗语音播报与原版多语言字幕渲染",
+        "statusNote": "已由 D093 speechSync 合入主干并实机验证通过",
+        "strategy": "权威端在 authorityPresentation=false 下关闭自身字幕并将语音 cue 经 ev2 speech 广播；各客机调用原版 PlaySpeech 按各自窗口语言播音并显示原生字幕。"
+      },
+      "en": {
+        "role": "Non-locking combat voice playback and native localized subtitle rendering",
+        "statusNote": "Shipped & live-verified via D093 speechSync",
+        "strategy": "Authority disables local subtitles under authorityPresentation=false and broadcasts voice cues over ev2 speech; guests call stock PlaySpeech in their own language."
+      }
+    },
+    {
+      "id": "play-sound",
+      "category": "audio",
+      "symbols": "PlaySound / StopSound / SetSoundCueValue / SetVolume / SetAudioEffectState",
+      "calls": "2,073",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "全游戏 2,000+ 处环境音效、技能声效、动态音高/音量与混响滤波",
+        "statusNote": "规划于 D099 统一转发层（弹体自带音效随 D097 同步还原）",
+        "strategy": "在权威拦截高频非本地音效调用，经轻量音频事件流在客机端本地播放，并支持按距离/席位做空间定位。"
+      },
+      "en": {
+        "role": "2,000+ calls for ambient SFX, ability impacts, cue modulation, volume, and reverb filters",
+        "statusNote": "Planned in D099 forwarder (projectile SFX already restored via D097)",
+        "strategy": "Captures authoritative world SFX cues and streams compact audio events for spatialized native playback on guests."
+      }
+    },
+    {
+      "id": "boss-music",
+      "category": "audio",
+      "symbols": "StartBossRoomMusic / MusicPlayer / SecretMusicPlayer / SetMusicSection / EndMusic",
+      "calls": "723",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "区域 BGM、斯库拉乐队人声轨、Boss 阶段动态切段与隐藏曲目",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "权威同步当前曲目名、阶段段落号（Section）与乐器轨状态，客机端本地无缝切换原版自适应配乐。"
+      },
+      "en": {
+        "role": "Biome BGM, Scylla & the Sirens vocal stems, Boss phase music sections, and secret tracks",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Authority syncs track ID, active music section, and stem flags so guests seamlessly drive stock adaptive music."
+      }
+    },
+    {
+      "id": "hud-logic",
+      "category": "hud-ceremony",
+      "symbols": "HUDLogic.lua (Combat HUD & Sidebars)",
+      "calls": "Stock Subsystem",
+      "status": "shipped",
+      "decision": "D096",
+      "zh-CN": {
+        "role": "全量原版战斗血蓝条、武器/祝福左侧栏、资源栏与 Boss 血条",
+        "statusNote": "D096 已合入主干（实机验收通过）",
+        "strategy": "放弃山寨自绘 HUD：进局同步清零客机 CurrentHubRoom = nil 对齐原版上下文，把全部状态驱动 HUD 交还原版 HUDLogic.lua 本地直接渲染。"
+      },
+      "en": {
+        "role": "Full stock combat HP/Mana bars, Boon & weapon sidebars, resource counters, and Boss health bar",
+        "statusNote": "Merged to main (D096 live-verified)",
+        "strategy": "Drops custom counterfeit HUDs: clears stale CurrentHubRoom = nil on run entry and hands all state-driven UI directly back to stock HUDLogic.lua."
+      }
+    },
+    {
+      "id": "major-cutscenes",
+      "category": "hud-ceremony",
+      "symbols": "7 Major Full-Screen Cutscenes (BossIntro / Flashback / Credits / Epilogue ...)",
+      "calls": "7 Classes",
+      "status": "shipped",
+      "decision": "D095 / D093",
+      "zh-CN": {
+        "role": "7 类大型全屏过场与锁操作播片（Boss 开场、回忆房、恢复之家、694 行片尾、尾声等）",
+        "statusNote": "D095 与 D093 全局过场屏障均已合入主干",
+        "strategy": "以 D093 全局同步屏障锁怪锁战斗输入并广播逐席 watching/skipped/done 状态，客机原生执行原版播片演出且严守 D040 零写盘隔离。"
+      },
+      "en": {
+        "role": "7 major full-screen cutscene classes (Boss intros, Flashback, Restored House, 694-line credits, Epilogue)",
+        "statusNote": "D095 cutscenes & D093 global barrier both merged",
+        "strategy": "D093 global barrier freezes enemies/inputs and tracks per-seat watching/skipped/done states while guests play stock cutscenes under strict D040 isolation."
+      }
+    },
+    {
+      "id": "start-room-presentation",
+      "category": "hud-ceremony",
+      "symbols": "StartRoomPresentation",
+      "calls": "Room Entry",
+      "status": "in_progress",
+      "decision": "D098",
+      "zh-CN": {
+        "role": "进入每个新房间时的原版进门动画、英雄跑入、镜头推进与入场仪式",
+        "statusNote": "D098 推进中",
+        "strategy": "不再粗暴跳过 StartRoomPresentation，而是在客机端安全保留纯视觉入场仪式并屏蔽持久化/玩法副作用（严守 D040）。"
+      },
+      "en": {
+        "role": "Stock room-entry walk-in animation, camera sweep, and arrival ceremony on every room load",
+        "statusNote": "In progress (D098)",
+        "strategy": "Stops skipping StartRoomPresentation wholesale—runs the pure visual entry ceremony natively on guests while guarding off persistence and gameplay side effects (D040)."
+      }
+    },
+    {
+      "id": "trait-ui-activate",
+      "category": "hud-ceremony",
+      "symbols": "TraitUIActivateTrait / UpdateTraitNumber",
+      "calls": "83",
+      "status": "planned",
+      "decision": "D099",
+      "zh-CN": {
+        "role": "左侧栏祝福触发高亮脉冲、冷却倒计时与叠层数字实时跳动",
+        "statusNote": "规划于 D099 统一转发层",
+        "strategy": "按席位转发祝福激活信号与计数更新，让客机侧边栏实时闪烁提示如死里逃生、闪避冷却、祝福充能等状态。"
+      },
+      "en": {
+        "role": "Sidebar Boon activation pulse highlights, cooldown timers, and live stack counters",
+        "statusNote": "Planned in D099 declarative forwarder",
+        "strategy": "Relays per-seat trait pulse and counter updates so guest HUD sidebars flash live for procs, cooldowns, and stacks."
+      }
+    }
+  ]
+}

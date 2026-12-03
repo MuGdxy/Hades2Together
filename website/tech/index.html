@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#101613">
   <title>Tech: Minimal Sync Computation Graph | Hades2Together</title>
   <link rel="stylesheet" href="../assets/site.css?v=m0-2">
-  <link rel="stylesheet" href="./tech.css?v=m0-1">
-  <script type="module" src="./tech.js?v=m0-1"></script>
+  <link rel="stylesheet" href="./tech.css?v=m0-2">
+  <script type="module" src="./tech.js?v=m0-2"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
@@ -22,6 +22,7 @@
         <a id="nav-home-link" href="../" data-t="navHome">Downloads</a>
         <a href="#theory" data-t="navTheory">Minimal Sync</a>
         <a href="#explorer" data-t="navExplorer">Graph Explorer</a>
+        <a href="#visual" data-t="navVisual">Visual Primitives</a>
         <a id="nav-milestones-link" href="../milestones/" data-t="navMilestones">M0 Milestones</a>
       </nav>
       <div class="languages" role="group" aria-label="Language">
@@ -40,7 +41,8 @@
         <p class="tech-hero-desc" data-t="heroDesc">Formalizing co-op as multi-core serializable computation—replacing frame-by-frame lockstep with provably minimal synchronization boundaries, deadline-aware min-cost flow streaming, and runtime conflict-graph checking.</p>
         <div class="hero-actions">
           <a class="button button-primary" href="#explorer" data-t="heroCtaExplorer">Open interactive graph explorer</a>
-          <a class="button button-secondary" href="#theory" data-t="heroCtaTheory">Read theory & benchmarks</a>
+          <a class="button button-secondary" href="#visual" data-t="heroCtaVisual">Visual primitives (479 scripts)</a>
+          <a class="button button-secondary" href="#theory" data-t="heroCtaTheory">Read theory &amp; benchmarks</a>
         </div>
         <dl class="hero-stats">
           <div>
@@ -302,6 +304,90 @@
           <aside id="inspector" class="inspector" aria-label="Node and edge inspector">
             <p class="muted" data-t="loadingGraph">Loading graph.json…</p>
           </aside>
+        </div>
+      </section>
+
+      <section id="visual" class="tech-section visual-section" aria-labelledby="visual-title">
+        <div class="section-head">
+          <p class="eyebrow" data-t="visualEyebrow">MODULE C · VISUAL PRESENTATION REDUCTION &amp; NATIVE EXECUTION</p>
+          <h2 id="visual-title" data-t="visualTitle">Minimal Logic Sync + Visual Return to Native Engine</h2>
+          <p class="section-intro" data-t="visualIntro">Solving co-op rendering is not about building a counterfeit renderer. By separating logic from presentation and statically scanning all 479 stock Hades II Lua scripts, thousands of *Presentation functions collapse into 7 unified families (~35 native primitives) executed directly by the stock engine on every guest.</p>
+        </div>
+
+        <div class="route-grid">
+          <article class="route-card route-reject">
+            <div class="route-head">
+              <span class="route-badge reject" data-t="route1Badge">Route 1 · Rejected</span>
+            </div>
+            <h3 data-t="route1Title">Full Lockstep Simulation</h3>
+            <p data-t="route1Body">Running full gameplay simulation on every client breaks within seconds under Hades II's non-deterministic wait(dt) coroutines, C++ physics/pathfinding, and randomized AI branching.</p>
+          </article>
+
+          <article class="route-card route-legacy">
+            <div class="route-head">
+              <span class="route-badge legacy" data-t="route2Badge">Route 2 · Early Phase 1 (Deprecated)</span>
+            </div>
+            <h3 data-t="route2Title">Whitelist Counterfeit Renderer</h3>
+            <p data-t="route2Body">Assembling fake BlankObstacle projectiles, hand-redrawing UI, and skipping StartRoomPresentation caused vanished sidebars (stale CurrentHubRoom), missing Boss warning rings/lasers/explosions (wrong GetProjectileDataValue("Graphic") &amp; dropped MapState.Reticles), and endless presentation gaps.</p>
+          </article>
+
+          <article class="route-card route-chosen">
+            <div class="route-head">
+              <span class="route-badge chosen" data-t="route3Badge">Route 3 · H2T Converged Architecture</span>
+            </div>
+            <h3 data-t="route3Title">Minimal Logic Sync + Native Visual Execution</h3>
+            <p data-t="route3Body">Authority owns minimal logic state and trigger commands while guests delegate rendering back to stock C++/Lua: HUDLogic.lua (CurrentHubRoom = nil, D096), harmless native CreateProjectileFromUnit + ExpireProjectiles (DataProperties zeroing Damage/Affects*/CheckUnitImpact/SpawnOnDetonate, D097), 7 major cutscenes (D095), StartRoomPresentation &amp; banners (D098), and the D099 ev2 pres declarative forwarder—strictly enforcing D040 zero persistence, zero platform calls, and zero gameplay side effects.</p>
+          </article>
+        </div>
+
+        <dl class="scan-stats" aria-label="Static scan reduction metrics">
+          <div>
+            <dt id="scan-scripts">479</dt>
+            <dd data-t="scanScriptsLabel">Stock Hades II Lua scripts statically scanned</dd>
+          </div>
+          <div>
+            <dt id="scan-funcs">4,275</dt>
+            <dd data-t="scanFuncsLabel">Stock Lua functions analyzed</dd>
+          </div>
+          <div>
+            <dt id="scan-symbols">995</dt>
+            <dd data-t="scanSymbolsLabel">Native engine C++ symbols audited</dd>
+          </div>
+          <div>
+            <dt id="scan-reduced">7 · ~35</dt>
+            <dd data-t="scanReducedLabel">Unified presentation categories &amp; core primitives</dd>
+          </div>
+        </dl>
+
+        <div class="vp-explorer">
+          <div class="vp-toolbar">
+            <div class="vp-cat-bar" id="vp-cat-bar" role="group" aria-label="Filter visual primitives by category"></div>
+            <div class="vp-filter-row">
+              <input type="search" id="vp-search" placeholder="Search symbol, decision (D095–D099), role, or sync strategy…" aria-label="Search visual primitives">
+              <div class="vp-status-bar" id="vp-status-bar" role="group" aria-label="Filter visual primitives by status"></div>
+              <span class="live-status" id="vp-count" aria-live="polite">Loading visual-primitives.json…</span>
+            </div>
+          </div>
+
+          <div id="vp-cat-summary" class="vp-cat-summary" hidden></div>
+
+          <div class="vp-table-wrap">
+            <table class="vp-table" aria-label="Visual and audio primitives reduction table">
+              <thead>
+                <tr>
+                  <th data-t="vpThCat">Category</th>
+                  <th data-t="vpThSym">Native Symbols</th>
+                  <th data-t="vpThCalls">Call Sites</th>
+                  <th data-t="vpThStatus">Status / Decision</th>
+                  <th data-t="vpThRole">Visual Role</th>
+                  <th class="vp-th-action" data-t="vpThDetail">Strategy</th>
+                </tr>
+              </thead>
+              <tbody id="vp-tbody">
+                <tr><td colspan="6" class="muted" data-t="vpLoading">Loading visual-primitives.json…</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
     </div>
