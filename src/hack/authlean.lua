@@ -55,10 +55,17 @@ function Game:AuthleanEnabled()
 end
 
 -- Sink one pure-visual engine primitive on the headless authority.
+-- PlaySound returns a unique synthetic handle so upstream pres_mirror (priority
+-- 48) can still correlate StopSound({ Id = sid }) for guests without invoking
+-- engine audio on the authority.
 function Game:AuthleanSinkPrimitive(name, nextFn, ...)
   if not self:AuthleanEnabled() then return nextFn(...) end
   local st = stateOf(self)
   st.sunkCalls = (st.sunkCalls or 0) + 1
+  if name == "PlaySound" then
+    st.nextSoundId = (st.nextSoundId or 0) + 1
+    return st.nextSoundId
+  end
   return nil
 end
 
