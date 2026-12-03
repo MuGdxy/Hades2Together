@@ -629,6 +629,8 @@ end
 listed = cli("reward list 1")
 assert(not g.ScreenAnchors.ChoiceScreen, "a retail choice menu opened on the authority")
 assert(listed:find("share=seat1 round=1 state=open", 1, true), listed)
+assert(g.GameState.UseRecord[pool] == 1, "loot take records GameState.UseRecord[" .. pool .. "] once")
+assert(g.CurrentRun.LootTypeHistory[pool] == 1, "loot take records CurrentRun.LootTypeHistory[" .. pool .. "] once")
 local option, rarity
 for name, level in listed:gmatch("option name=([%w_]+) rarity=(%w+)") do
   if not option then option, rarity = name, level end
@@ -757,3 +759,34 @@ if firstRun then
 end
 print(("reward-cli %s%s: seat 1 %s/%s, seat 2 %s/%s (options %s); exits unlocked at the first claim; object gone after the last; repeats refused")
   :format(pool, firstRun and " first-run" or "", option, rarity, guestOption, guestRarity, guestOptions))
+
+-- Regression (M0 S3 3.2 & S5 5.1):
+-- 1) Free CreateLoot outside SpawnRoomReward (e.g. HermesFirstPickUp -> GiveLoot)
+--    registers as a per-seat share immediately, while BoughtFromShop stays excluded.
+-- 2) SpawnRoomReward with WaitUntilPickup=true registers its loot before yielding
+--    and firstClaim notifies UIData.BoonMenuId so the opening encounter resumes.
+do
+  local notified = {}
+  local prevNotify = g.notifyExistingWaiters
+  g.UIData = g.UIData or { BoonMenuId = "BoonMenu" }
+  g.notifyExistingWaiters = function(name)
+    notified[#notified + 1] = name
+    if type(prevNotify) == "function" then return prevNotify(name) end
+  end
+  local shopLoot = g.CreateLoot({ Name = pool, SpawnPoint = 40055, BoughtFromShop = true })
+  assert(not (game.roomLoad.lootOffers and game.roomLoad.lootOffers[shopLoot.ObjectId]),
+    "shop loot must not register as a free share")
+  local freeLoot = g.CreateLoot({ Name = pool, SpawnPoint = 40055 })
+  assert(game.roomLoad.lootOffers and game.roomLoad.lootOffers[freeLoot.ObjectId],
+    "free CreateLoot outside SpawnRoomReward must register as a per-seat share")
+  local takeFree = cli("reward take 1 " .. freeLoot.ObjectId)
+  local freeOpt = assert(takeFree:match("^OK reward take seat=1 id=%d+ opened name=" .. pool .. " options=([%w_]+)"), takeFree)
+  freeLoot.MenuNotify = g.UIData.BoonMenuId
+  local chooseFree = cli("reward choose 1 " .. freeOpt)
+  assert(chooseFree:match("^OK reward choose seat=1 option=" .. freeOpt .. " state=granted"), chooseFree)
+  local sawMenuNotify = false
+  for _, n in ipairs(notified) do if n == g.UIData.BoonMenuId then sawMenuNotify = true end end
+  assert(sawMenuNotify, "firstClaim must notify UIData.BoonMenuId for WaitUntilPickup encounters")
+  g.notifyExistingWaiters = prevNotify
+  print("reward-cli extra-loot: free CreateLoot registered, BoughtFromShop excluded, BoonMenuId notified")
+end

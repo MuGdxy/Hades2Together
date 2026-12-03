@@ -111,6 +111,15 @@ Part.budgets = budgets
 
 -- The unit list and encoder of a seat's view (one view per cycle; world
 -- tables by reference, so later units of the cycle see later values).
+local RUN_PERSONAL_SET
+local function isRunPersonal(k)
+  if not RUN_PERSONAL_SET then
+    RUN_PERSONAL_SET = {}
+    for _, key in ipairs(SeatState.personalKeys("CurrentRun")) do RUN_PERSONAL_SET[key] = true end
+  end
+  return RUN_PERSONAL_SET[k] == true
+end
+
 local function unitsOf(self, seat)
   local view = self:HubSeatView(seat)
   local function names()
@@ -121,21 +130,32 @@ local function unitsOf(self, seat)
     table.sort(list)
     list[#list + 1] = "R"
     list[#list + 1] = "R$"
+    list[#list + 1] = "Rp"
     return list
   end
-  -- The run in two units: its top-level scalars (the timers change every
-  -- frame) and everything else (tables, encoded together: their shared
-  -- references, CurrentRoom and the last RoomHistory entry, survive).
-  local function runPart(scalars)
+  -- The run in three units: its personal keys ("Rp", small, needed by
+  -- personal/all reinstalls), its remaining top-level scalars ("R$", timers
+  -- change every frame) and its remaining world tables ("R", RoomHistory /
+  -- CurrentRoom / Hero encoded together so shared references survive; only
+  -- needed on entry/resume/mirror, never on reinstall).
+  local function runPart(kind)
     local out = {}
     for k, v in pairs(view.CurrentRun or {}) do
-      if (type(v) ~= "table") == scalars and type(v) ~= "function" and type(v) ~= "userdata" then out[k] = v end
+      if type(v) ~= "function" and type(v) ~= "userdata" then
+        local pers = isRunPersonal(k)
+        if kind == "personal" then
+          if pers then out[k] = v end
+        elseif not pers then
+          if (type(v) ~= "table") == (kind == "scalars") then out[k] = v end
+        end
+      end
     end
     return out
   end
   local function encode(name)
-    if name == "R" then return GraphCodec.encode({ value = runPart(false) }) end
-    if name == "R$" then return GraphCodec.encode({ value = runPart(true) }) end
+    if name == "R" then return GraphCodec.encode({ value = runPart("tables") }) end
+    if name == "R$" then return GraphCodec.encode({ value = runPart("scalars") }) end
+    if name == "Rp" then return GraphCodec.encode({ value = runPart("personal") }) end
     local key = name:sub(3)
     local value = view.GameState[key]
     if value == nil then return nil end
@@ -179,10 +199,17 @@ function commitNow(self, seat, conn, info, now)
   local stream = self:HubStreamOf(seat, conn)
   local names, encode = unitsOf(self, seat)
   local list, partial = names(), nil
-  if info.kind == "reinstall" and info.part == "world" then
-    -- The world part is in the GameState units only.
+  if info.kind == "reinstall" then
+    -- HubLocal.reinstall only installs GameState ("G.*") and (when part ~=
+    -- "world") SeatState.personalKeys("CurrentRun") ("Rp"). Skipping the
+    -- multi-MB world CurrentRun unit ("R" / "R$") avoids stalling hub talk /
+    -- purchase / sync-repair reinstalls for 40+ s at the 64 KB/s stream budget.
     local only = {}
-    for _, name in ipairs(list) do if name:sub(1, 2) == "G." then only[#only + 1] = name end end
+    for _, name in ipairs(list) do
+      if name:sub(1, 2) == "G." or (info.part ~= "world" and name == "Rp") then
+        only[#only + 1] = name
+      end
+    end
     list, partial = only, true
   end
   local ok, err = pcall(Stream.commitNow, stream, list, encode, info, now, partial)
@@ -354,13 +381,25 @@ function Game:HubStreamStep(seat, conn, now, dt)
     commitNow(self, seat, conn, { kind = "resume", map = map, current = session.current or map, previous = session.previous }, now)
   elseif not stream.commit then
     -- The seat's view is built once per cycle (when the cycle begins).
+    -- In local mode the seat only receives reinstalls ("G.*" + "Rp"); scanning
+    -- the multi-MB world CurrentRun ("R") when a hub NPC use updates
+    -- CurrentRun.UseRecord would clog the 64 KB/s queue behind 40+ s of night
+    -- history and delay every hubTalk / hubBuy reinstall behind it.
+    local scanPartial = mode == "local"
     local function names()
       local list, encode = unitsOf(self, seat)
       stream.encodeUnit = encode
+      if scanPartial then
+        local only = {}
+        for _, name in ipairs(list()) do
+          if name:sub(1, 2) == "G." or name == "Rp" then only[#only + 1] = name end
+        end
+        return only
+      end
       return list()
     end
     local function encode(name) return stream.encodeUnit(name) end
-    local ok, err = pcall(Stream.scan, stream, names, encode, cpu, now, period)
+    local ok, err = pcall(Stream.scan, stream, names, encode, cpu, now, period, scanPartial)
     if not ok then st.errors, st.lastError = st.errors + 1, "scan " .. seat .. ": " .. tostring(err) end
   end
   return Stream.take(stream, rate, now, dt)

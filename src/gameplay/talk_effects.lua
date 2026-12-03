@@ -4,7 +4,7 @@
 --   exit the NPC leaves (after every online seat talked), menu interactive screen (not supported yet).
 return {
   ActivateApollo = { kind = "L", why = "presentation only (PresentationBiomeQ.lua:2775)" },
-  ActivatePalaceExitPoint = { kind = "L", why = "presentation only (PresentationBiomeQ.lua:2749)" },
+  ActivatePalaceExitPoint = { kind = "A", why = "activates an interactive room object's dialogue (PresentationBiomeQ.lua:2749)" },
   AltTavernaStartPresentation = { kind = "L", why = "presentation only (HubPresentation.lua:1213)" },
   AmbientCatsSmallReaction = { kind = "L", why = "presentation only (EventPresentation.lua:2273)" },
   AngleNPCToHero = { kind = "L", why = "presentation only (EncounterPresentation.lua:567)" },

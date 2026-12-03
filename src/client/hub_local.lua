@@ -229,19 +229,32 @@ local function refreshGarden(g, oldPlots)
 end
 HubLocal.refreshGarden = refreshGarden
 
--- Hub exit 391697 (DeathLoopData.lua:4464-4505): BlockHubExitForNarrative sets
--- BlockedByNarrative = true on map load while a key Hecate event is queued or
--- WorldUpgradeTimeStop is affordable and unpurchased; UnblockHubExitForNarrative
--- clears it on the authority when that dialogue or purchase finishes. After a
--- world reinstall on a guest's local Hub_Main, re-evaluate the exit's stock
--- SetupEvents requirements and call UnblockHubExitForNarrative once none hold.
+-- Hub_Main's exit door to Hub_PreRun (391697, DeathLoopData.lua:4464-4505) is
+-- locked by BlockHubExitForNarrative on map load while a key Hecate event is
+-- queued or WorldUpgradeTimeStop is affordable and unpurchased;
+-- UnblockHubExitForNarrative clears it on the authority when that dialogue or
+-- purchase finishes. After a world reinstall on a guest's local Hub_Main,
+-- clear any now-recorded PlayOnce queued line on hub NPCs, re-evaluate the
+-- exit's stock SetupEvents requirements, and unblock the door once none hold.
 local function refreshHubExit(g)
   local obs = type(g.MapState) == "table" and type(g.MapState.ActiveObstacles) == "table" and g.MapState.ActiveObstacles[391697]
-  if type(obs) ~= "table" or not obs.BlockedByNarrative then return 0 end
+  if type(obs) ~= "table" or obs.BlockedByNarrative ~= true then return 0 end
+  local rec = type(g.GameState) == "table" and g.GameState.TextLinesRecord
+  if type(rec) == "table" then
+    for _, unit in pairs(g.ActiveEnemies or {}) do
+      local nl = type(unit) == "table" and unit.NextInteractLines
+      if type(nl) == "table" and nl.PlayOnce and nl.Name and rec[nl.Name] then
+        unit.NextInteractLines = nil
+        if type(g.CheckAvailableTextLines) == "function" then pcall(g.CheckAvailableTextLines, unit) end
+      end
+    end
+  end
   if type(obs.SetupEvents) == "table" and type(g.IsGameStateEligible) == "function" then
     for _, ev in ipairs(obs.SetupEvents) do
       if type(ev) == "table" and ev.FunctionName == "BlockHubExitForNarrative" then
-        if ev.GameStateRequirements == nil or g.IsGameStateEligible(obs, ev.GameStateRequirements) then return 0 end
+        if ev.GameStateRequirements == nil then return 0 end
+        local ok, res = pcall(g.IsGameStateEligible, obs, ev.GameStateRequirements)
+        if ok and res == true then return 0 end
       end
     end
   end
@@ -276,9 +289,10 @@ function HubLocal.reinstall(st, g)
   local oldPlots = g.GameState.GardenPlots
   for key, value in pairs(ready.value.GameState or {}) do replaceKey("GameState", g.GameState, key, value, part) end
   if part ~= "world" and type(g.CurrentRun) == "table" then
-    -- The night's personal keys (the world part of CurrentRun is not reinstalled while local).
+    -- The night's personal (and split mainline, when part == "all") keys;
+    -- the world-only part of CurrentRun is not reinstalled while local.
     local run = ready.value.CurrentRun or {}
-    for _, key in ipairs(SeatState.personalKeys("CurrentRun")) do replaceKey("CurrentRun", g.CurrentRun, key, run[key], "personal") end
+    for _, key in ipairs(SeatState.personalKeys("CurrentRun")) do replaceKey("CurrentRun", g.CurrentRun, key, run[key], part) end
   end
   -- The personal partition now is the authority's: the uplink builds on it,
   -- and the local writes since the check go on top of it (sent next).
@@ -431,10 +445,7 @@ local function decode(st)
   for name, text in pairs(st.staged) do
     local value, err = GraphCodec.decode(text)
     if type(value) ~= "table" then return nil, name .. ": " .. tostring(err) end
-    if name == "R" then
-      view.CurrentRun = view.CurrentRun or {}
-      for k, v in pairs(value.value) do view.CurrentRun[k] = v end
-    elseif name == "R$" then
+    if name == "R" or name == "R$" or name == "Rp" then
       view.CurrentRun = view.CurrentRun or {}
       for k, v in pairs(value.value) do view.CurrentRun[k] = v end
     elseif name:sub(1, 2) == "G." then view.GameState[name:sub(3)] = value.value end

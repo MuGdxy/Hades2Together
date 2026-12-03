@@ -161,11 +161,16 @@ function Stock.register(game, g, load, source, kinds)
   return offer
 end
 
--- A registered offer while its object stands in this room.
+-- A registered offer while its object stands in this room. Before the first
+-- claim, require IsUseable (Fields cage boons stay UseableOff until their cage
+-- encounter ends and retail calls UseableOn, EncounterLogic.lua:2942).
 local function standing(g, load, offer)
   if offer.gone or load.room.Leaving then return false end
   local source, id, map = offer.source, offer.objectId, g.MapState
   if source.ObjectId ~= id or g.IdExists({ Id = id }) ~= true then return false end
+  if not Stock.isShareLoot(g, source) then return false end
+  if not (offer.reward and offer.reward.firstClaim) and type(g.IsUseable) == "function"
+    and g.IsUseable({ Id = id }) ~= true then return false end
   return (type(g.LootObjects) == "table" and g.LootObjects[id] == source)
     or (type(map) == "table" and type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id] == source)
 end
@@ -279,6 +284,16 @@ local function firstClaim(game, g, load, offer, reward)
   end
   if type(g.IncrementTableValue) == "function" and g.GameState and g.GameState.LootPickups then
     g.IncrementTableValue(g.GameState.LootPickups, source.Name)
+  end
+  -- Wake SpawnRoomReward(WaitUntilPickup = true) (RewardLogic.lua:448-455),
+  -- e.g. F_Opening01/N_Opening01, whose retail screen was bypassed (D078).
+  if type(g.notifyExistingWaiters) == "function" then
+    if source.MenuNotify ~= nil and type(g.UIData) == "table" and g.UIData.BoonMenuId ~= nil then
+      pcall(g.notifyExistingWaiters, g.UIData.BoonMenuId)
+    end
+    if source.NotifyName ~= nil then
+      pcall(g.notifyExistingWaiters, source.NotifyName)
+    end
   end
   local room = g.CurrentRun.CurrentRoom
   if type(g.CheckRoomExitsReady) == "function" and g.CheckRoomExitsReady(room) then

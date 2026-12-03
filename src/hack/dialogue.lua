@@ -456,17 +456,20 @@ function Game:TalkPlay(original, source, textLines, args, ...)
     elseif type(self.SeatOfHero) == "function" then seat = self:SeatOfHero(SeatContext.taskHero(rom.game)) end
   end
   local sharedSeat = self:TalkSharedBy()
-  if seat and not mainline and not sharedSeat and online(self)[seat] and type(source) == "table" then
-    return self:TalkRemote(seat, source, textLines, args)
+  if actionSeat and not mainline and not sharedSeat and online(self)[actionSeat] and type(source) == "table" then
+    return self:TalkRemote(actionSeat, source, textLines, args)
   end
   -- One shared dialogue at a time: a second one is queued by stock (its own 227-230).
   if Dialogue.playing(t) then return original(source, textLines, args, ...) end
   local by = sharedSeat or seat or self:RepresentativeSeat() or lowestOnline(self)
   if by == nil then return original(source, textLines, args, ...) end
-  -- Only an interactive NPC use (actionSeat from Game:UseNpc) gathers (D066):
-  -- room events and boss intros/outros (actionSeat == nil, e.g. ChronosBossWonAgainstHim01)
-  -- have no seat walking up to an NPC and often run under an input block where gathering deadlocks.
-  if mainline and actionSeat and actionSeat == by and type(source) == "table" and source.ObjectId and not self:TalkActionEvent() then
+  -- Only an interactive NPC use (actionSeat from Game:UseNpc with
+  -- OnUsedFunctionName == "UseNPC") gathers (D066): room events, loot pickups,
+  -- and boss intros/outros (e.g. HecateBossOutro01, ChronosBossWonAgainstHim01)
+  -- have no seat walking up to an NPC and often run under an input block where
+  -- gathering deadlocks.
+  if mainline and actionSeat ~= nil and actionSeat == by and type(source) == "table" and source.ObjectId
+    and not self:TalkActionEvent() and source.OnUsedFunctionName == "UseNPC" then
     if not self:TalkGather(by, source, textLines) then return nil end
   end
   local event = self:TalkMainlineEventStart(by, name(textLines.Name) or "Unnamed",

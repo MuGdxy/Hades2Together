@@ -61,6 +61,7 @@ WORLD_SINKS = {
     "UnlockRoomExits": "unlocks the exits", "Heal": "heals the hero", "DamageHero": "damages the hero",
     "AddMaxHealth": "changes the hero's health", "AddLastStand": "changes the hero's last stands",
     "EquipPlayerWeapon": "changes the hero's weapon",
+    "ProcessTextLines": "activates an interactive room object's dialogue",
 }
 MENU_SINKS = ("OpenUpgradeChoiceMenu",)
 GS_ASSIGN_RE = re.compile(r"\bGameState\.([A-Za-z0-9_]+)[\w\.\[\]\"']*\s*=[^=]")

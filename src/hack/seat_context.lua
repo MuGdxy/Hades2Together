@@ -724,7 +724,41 @@ Ctx.HERO_EVENTS = {
     end
     g.UpdateHeroTraitDictionary()
   end,
+  -- RoomLogic.lua:2716: ending rooms (I_Story01, Q_Story01) clear boons/curses
+  -- and restore HP for every seat's hero.
+  SetupHeroForEnding = function(g, hero, ...)
+    if type(hero) == "table" and type(hero.SpeechParams) ~= "table" then hero.SpeechParams = {} end
+    g.SetupHeroForEnding(...)
+    if type(g.UpdateHeroTraitDictionary) == "function" then g.UpdateHeroTraitDictionary() end
+  end,
 }
+
+-- Hero events that run during LeavePostPresentationEvents (after room.Leaving
+-- has retired guest units betweenRooms) or apply to every hero table of the
+-- run regardless of live/bound state: fan out to s.heroes.byKey as well.
+Ctx.HERO_EVENTS_ALL_RUN = { SetupHeroForEnding = true }
+
+local function allRunHeroes(s, run, hero)
+  local list, seen = {}, {}
+  if hero then seen[hero] = true end
+  for seat, seatHero in pairs(s.seats) do
+    if type(seatHero) == "table" and not seen[seatHero] then
+      seen[seatHero] = true
+      list[#list + 1] = { seat = seat, hero = seatHero }
+    end
+  end
+  local book = s.heroes
+  if type(book) == "table" and book.run == run and type(book.byKey) == "table" then
+    for _, seatHero in pairs(book.byKey) do
+      if type(seatHero) == "table" and not seen[seatHero] then
+        seen[seatHero] = true
+        list[#list + 1] = { seat = s.seatOf[seatHero] or 0, hero = seatHero }
+      end
+    end
+  end
+  table.sort(list, function(a, b) return a.seat < b.seat end)
+  return list
+end
 
 function Ctx.onHeroEvent(s, g, name, original, ...)
   local run = stockRun(g)
@@ -738,7 +772,9 @@ function Ctx.onHeroEvent(s, g, name, original, ...)
     -- events), the hook passes straight through: the guard flag below.
     if s.heroEventDepth then return table.unpack(results, 1, results.n) end
     s.heroEventDepth = true
-    for _, other in ipairs(otherSeats(s, ranAs)) do
+    local targets = s.module.HERO_EVENTS_ALL_RUN and s.module.HERO_EVENTS_ALL_RUN[name]
+      and allRunHeroes(s, run, ranAs) or otherSeats(s, ranAs)
+    for _, other in ipairs(targets) do
       local ok, err = pcall(Ctx.scoped, s, run, other.hero, perSeat, g, other.hero, ...)
       bump(s, ok and "heroEventSeat" or "heroEventSeatError")
       s.heroEvents = s.heroEvents or {}

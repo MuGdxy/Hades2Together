@@ -142,6 +142,7 @@ MANIFEST: list[Test] = [
     lua("milestone_state"),
     lua("boss"),
     lua("milestone_presets_stock", SCRIPTS),
+    lua("milestone_presets_a", SCRIPTS, label="lua/milestone_presets_a (M0 P0-P5 invariants and retail gating requirements)"),
     lua("milestone_presets_b", SCRIPTS, label="lua/milestone_presets_b (M0 S6-S11 area presets P6_base..P11 invariants & retail gates)"),
     lua("boss_stock", SCRIPTS, label="lua/boss_stock (guardian phases on retail Damage and guardian data)"),
     lua("night_stock", SCRIPTS, label="lua/night_stock (CLI-built nights exit through the stock door, doorfid)"),

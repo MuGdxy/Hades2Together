@@ -437,7 +437,7 @@ eq(game:SeatIsDown(1), false, "seat 1 is not down")
 eq(host.Health, hpBefore, "seat 1 untouched")
 eq(guest.IsDead, nil, "seat 2's hero table stays")
 eq(stock.CurrentRun.Hero, host, "rest value after the seat's down")
-eq(table.concat(modules["hack/hooks.lua"].chain(game:Hooks(), "Kill"), ","), "seatDown", "Kill hooked once")
+eq(table.concat(modules["hack/hooks.lua"].chain(game:Hooks(), "Kill"), ","), "seatWorld,seatDown", "Kill hooked in order")
 
 ------------------------------------------------------------------------------
 -- 9. A new run: a new seat hero table.

@@ -2,12 +2,12 @@
 
 由 `tools/research/talk_effects.py` 扫本机原版脚本生成（`--check` 防漂移）。私聊在该席访客本地播放；句中函数按它改什么分四类：**L** 本地（演出或只写本席记录）、**A** 权威（房间/英雄/世界，`talkEffect`）、**exit** NPC 离场（每个在线席都聊过才执行）、**menu** 交互界面（字段 NPC 的选项菜单，本段不支持，访客拒绝并计数）。
 
-合计：L 129，A 34，exit 14，menu 6（共 183 个函数名）。
+合计：L 128，A 35，exit 14，menu 6（共 183 个函数名）。
 
 | 函数 | 类 | 依据 | 引用次数 |
 | --- | --- | --- | --- |
 | `ActivateApollo` | L | presentation only (PresentationBiomeQ.lua:2775) | 14 |
-| `ActivatePalaceExitPoint` | L | presentation only (PresentationBiomeQ.lua:2749) | 12 |
+| `ActivatePalaceExitPoint` | A | activates an interactive room object's dialogue (PresentationBiomeQ.lua:2749) | 12 |
 | `AltTavernaStartPresentation` | L | presentation only (HubPresentation.lua:1213) | 1 |
 | `AmbientCatsSmallReaction` | L | presentation only (EventPresentation.lua:2273) | 2 |
 | `AngleNPCToHero` | L | presentation only (EncounterPresentation.lua:567) | 210 |

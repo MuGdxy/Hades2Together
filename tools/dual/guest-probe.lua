@@ -530,6 +530,10 @@ do
       for objId, obj in pairs(g.MapState and g.MapState.ActiveObstacles or {}) do
         local args = obj.OnUsedFunctionArgs
         if obj.OnUsedFunctionName == "DeathAreaSwitchRoom" and type(args) == "table" and args.Name == map then
+          if obj.BlockedByNarrative == true or (type(obj.OnUsedGameStateRequirements) == "table"
+            and type(g.IsGameStateEligible) == "function" and not g.IsGameStateEligible(obj, obj.OnUsedGameStateRequirements)) then
+            return reply("err hub door blocked door=" .. tostring(objId) .. " map=" .. map .. " blockedByNarrative=" .. tostring(obj.BlockedByNarrative))
+          end
           local ok, err = pcall(g.thread, g.DeathAreaSwitchRoom, obj, args)
           return reply((ok and "ok" or ("err " .. tostring(err))) .. " door=" .. tostring(objId) .. " map=" .. map)
         end

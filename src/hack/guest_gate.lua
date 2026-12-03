@@ -225,7 +225,7 @@ end
 -- World write requests (hub H5, §1.3 (a)): retail's data part runs on the
 -- authority; in local mode the use becomes a claim (route below).
 Gate.LOCAL_CLAIMS = { "UseGardenPlot", "GardenPlantSeed", "HandleGhostAdminPurchase", "UseShrineObject",
-  "GardenTimeTick", "CookTimeTick", "MailboxTimeTick", "CashOutQuest", "QuestScreenShowDescription" }
+  "UseCauldronCookComplete", "GardenTimeTick", "CookTimeTick", "MailboxTimeTick", "CashOutQuest", "QuestScreenShowDescription" }
 -- Hooked for the local mode's sync checks only (main story gift tiers, H7);
 -- any other call of them passes to retail in local mode.
 Gate.LOCAL_SYNC_HOOKS = { "GiveGift", "ShrineScreenRankUp", "ShrineScreenRankDown", "ShrineLogicResetAll", "CloseShrineUpgradeScreen" }
@@ -732,6 +732,26 @@ function route.HandleGhostAdminPurchase(state, g, screen, button)
   if type(send) ~= "function" then c.refused, c.last = c.refused + 1, "no client"; return nil end
   local ok, why = send("start", item)
   if ok then c.sent, c.last = c.sent + 1, "start " .. item else c.refused, c.last = c.refused + 1, tostring(why) end
+  return nil
+end
+
+-- Collecting a finished cauldron recipe (GhostAdminLogic.lua:677
+-- UseCauldronCookComplete): world write (GameState.CookStatus cleared, product
+-- granted once for world resources or to every payer for personal resources).
+-- In local mode it becomes a cook claim; puppet mode stays refused (D040).
+function route.UseCauldronCookComplete(state, g, source, args)
+  count(state, "UseCauldronCookComplete")
+  state.claimsFromUse = state.claimsFromUse or { harvest = 0, refused = 0 }
+  local c = state.claimsFromUse
+  local id = type(source) == "table" and source.ObjectId or nil
+  if state.mode ~= "local" or type(id) ~= "number" then c.refused = c.refused + 1; return nil end
+  local status = type(g.GameState) == "table" and type(g.GameState.CookStatus) == "table" and g.GameState.CookStatus[id]
+  if type(status) ~= "table" or (status.TimeRemaining or 0) > 0 then return nil end
+  local send = state.hubClaim
+  if type(send) ~= "function" then c.refused, c.last = c.refused + 1, "no client"; return nil end
+  local ok, why = send("cook", id)
+  if ok then c.cook, c.last = (c.cook or 0) + 1, "cook id=" .. id
+  else c.refused, c.last = c.refused + 1, tostring(why) end
   return nil
 end
 

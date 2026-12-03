@@ -277,18 +277,27 @@ end
 -- seats go to the destination side whenever the other side is one id (the
 -- engine's list form on that side is the one retail uses, RoomLogic.lua:4628,
 -- EnemyAILogic.lua:6050); distance is symmetric (ScaleY scales dy).
-function Part.widen(args, heroId, seatIds)
+function Part.widen(args, heroId, seatIds, target)
   local mover = args.Id == heroId or contains(args.Ids, heroId)
   local dest = args.DestinationId == heroId or contains(args.DestinationIds, heroId)
   if mover == dest then return nil end
   local out = copy(args)
   if mover then
     local others = without(args.Ids, heroId)
-    if #others == 0 and args.DestinationId ~= nil and args.DestinationIds == nil and args.DestinationNames == nil then
-      out.Id, out.Ids = args.DestinationId, nil
+    local singleDest = args.DestinationId
+    if singleDest == nil and type(args.DestinationIds) == "table" and #args.DestinationIds == 1 then
+      singleDest = args.DestinationIds[1]
+    end
+    if #others == 0 and singleDest ~= nil and args.DestinationNames == nil then
+      out.Id, out.Ids = singleDest, nil
       out.DestinationId, out.DestinationIds = nil, seatIds
       return out
     end
+    -- Retail CheckOutsideDistanceAll (sgg::ScriptAction::CheckOutsideDistanceAll)
+    -- reads a single Id and dereferences null Thing* when Id is nil and only
+    -- Ids is set; never strip Id for NotifyOutsideDistanceAll when the
+    -- destination side cannot be swapped into Id (group name or multi-id list).
+    if target == "NotifyOutsideDistanceAll" then return nil end
     local ids = others
     for _, id in ipairs(seatIds) do ids[#ids + 1] = id end
     out.Id, out.Ids = nil, ids
@@ -311,14 +320,61 @@ function Game:SeatWorldNotify(name, nextFn, args, ...)
   if #seats < 2 then return nextFn(args, ...) end
   local ids = {}
   for _, entry in ipairs(seats) do ids[#ids + 1] = entry.hero.ObjectId end
-  local widened = Part.widen(args, hero.ObjectId, ids)
-  if not widened then return nextFn(args, ...) end
   local target = Part.NOTIFY[name]
+  local widened = Part.widen(args, hero.ObjectId, ids, target)
+  if not widened then return nextFn(args, ...) end
   local g = rom.game
   local fn = target == name and nextFn or (Hooks.original(self:Hooks(), g, target) or g[target])
+  if target == "NotifyOutsideDistanceAll" and widened.Id ~= nil then
+    if type(g.IdExists) == "function" and g.IdExists({ Id = widened.Id }) == false then return nil end
+    if widened.Notify ~= nil then
+      st.outsideById = st.outsideById or {}
+      local set = st.outsideById[widened.Id]
+      if not set then set = {}; st.outsideById[widened.Id] = set end
+      set[widened.Notify] = true
+    end
+  end
   bump(st, target == "NotifyWithinDistanceAny" and "notifyAny" or "notifyAll")
   st.last = name .. ">" .. target .. ":" .. tostring(args.Notify)
   return fn(widened, ...)
+end
+
+-- Retail sgg::ScriptAction::CheckOutsideDistanceAll dereferences World::GetThing(Id)
+-- without a null check (Thing::GetLocation at +0x29ed1a). When widening turns
+-- NotifyOutsideDistance (e.g. FogAI on FogEmitter2) or a single-id distance
+-- trigger into NotifyOutsideDistanceAll with a destroyable Id, cancel any
+-- pending notify for that Id before Kill/Destroy frees the native Thing.
+function Game:SeatWorldCancelOutside(id)
+  if id == nil then return end
+  local st = self.seatWorld
+  local byId = st and st.outsideById
+  local set = byId and byId[id]
+  if not set then return end
+  byId[id] = nil
+  local g = rom.game
+  if type(g.CancelNotify) == "function" then
+    for notifyName in pairs(set) do
+      pcall(g.CancelNotify, { Name = notifyName })
+      bump(st, "cancelOutside")
+    end
+  end
+end
+
+function Game:SeatWorldDestroy(nextFn, args, ...)
+  if type(args) == "table" then
+    if args.Id ~= nil then self:SeatWorldCancelOutside(args.Id) end
+    if type(args.Ids) == "table" then
+      for _, id in pairs(args.Ids) do self:SeatWorldCancelOutside(id) end
+    end
+  end
+  return nextFn(args, ...)
+end
+
+function Game:SeatWorldKill(nextFn, victim, ...)
+  if type(victim) == "table" and victim.ObjectId ~= nil then
+    self:SeatWorldCancelOutside(victim.ObjectId)
+  end
+  return nextFn(victim, ...)
 end
 
 function Game:SeatWorldHooks()
@@ -328,6 +384,8 @@ function Game:SeatWorldHooks()
     { "ApplyEffect", function(nextFn, ...) return self:SeatWorldApply(nextFn, ...) end },
     { "Teleport", function(nextFn, ...) return self:SeatWorldTeleport(nextFn, ...) end },
     { "MoveHeroToRoomPosition", function(nextFn, ...) return self:SeatWorldMove(nextFn, ...) end },
+    { "Destroy", function(nextFn, ...) return self:SeatWorldDestroy(nextFn, ...) end },
+    { "Kill", function(nextFn, ...) return self:SeatWorldKill(nextFn, ...) end },
   }
   for _, name in ipairs(Part.FLAG_PRIMITIVES) do
     specs[#specs + 1] = { name, function(nextFn, ...) return self:SeatWorldFlag(name, nextFn, ...) end }

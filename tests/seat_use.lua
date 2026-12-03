@@ -192,7 +192,7 @@ check("D078: loot outside a room reward share (shop, bonus) is refused; no retai
   g.OpenUpgradeChoiceMenu = function(...) opened = opened + 1; return open(...) end
   local loot = { Name = "WeaponUpgrade", OnUsedFunctionName = "UseLoot", UseText = "UseLoot" }
   g.LootData.WeaponUpgrade = loot
-  local drop = g.CreateLoot({ Name = "WeaponUpgrade", SpawnPoint = host.ObjectId })
+  local drop = g.CreateLoot({ Name = "WeaponUpgrade", SpawnPoint = host.ObjectId, BoughtFromShop = true })
   local list = cli("use list 1")
   assert(list:find("id=" .. drop.ObjectId .. " name=WeaponUpgrade kind=loot", 1, true), list)
   local reply = cli("use 1 " .. drop.ObjectId)
@@ -310,6 +310,70 @@ check("lead 1B challenge switch: the kind per seat; a consolation opener runs re
   line = table.concat(game:RewardKindLines(), "\n")
   assert(line:find("switch=" .. switch2.ObjectId .. " kinds=1:Health,2:RoomRewardConsolationPrize drops=1:yes,2:none opener=1 runsAs=1", 1, true), line)
   room.ChallengeEncounter = nil
+end)
+
+check("Fields cage boon (SpawnRoomReward(room, ...)): locked while UseableOff, share after UseableOn, mainline pickup dialogue plays before opening", function()
+  local StockReward = modules["hack/stock_reward.lua"]
+  local talked = {}
+  local savedPlay, savedRand, savedData, savedTraits = g.PlayTextLines, g.GetRandomEligibleTextLines, g.LootData.ApolloUpgrade, rawget(g, "TraitData")
+  local apolloLines = { Name = "ApolloFirstPickUp" }
+  g.LootData.ApolloUpgrade = {
+    Name = "ApolloUpgrade", GodLoot = true, OnUsedFunctionName = "UseLoot", ManualRecordUse = true,
+    UseText = "UseLoot", DestroyOnPickup = true,
+    InteractTextLineSets = { ApolloFirstPickUp = apolloLines },
+  }
+  g.TraitData = { ApolloWeaponBoon = { Name = "ApolloWeaponBoon" } }
+  local savedCalc, savedProc = rawget(g, "CalcNumLootChoices"), rawget(g, "GetProcessedTraitData")
+  g.CalcNumLootChoices = function() return 1 end
+  g.GetProcessedTraitData = function(args) return { Name = args.TraitName, Rarity = args.Rarity or "Common" } end
+  g.SetTraitsOnLoot = function(loot)
+    loot.UpgradeOptions = { { Type = "Trait", ItemName = "ApolloWeaponBoon", Rarity = "Common" } }
+  end
+  -- Spawn a Fields cage boon via retail SpawnRoomReward(room, ...)
+  local origSpawn = g.SpawnRoomReward
+  g.SpawnRoomReward = function(eventSource)
+    local drop = g.CreateLoot({ Name = "ApolloUpgrade", SpawnPoint = host.ObjectId })
+    g.MapState.RoomRequiredObjects[drop.ObjectId] = drop
+    return drop
+  end
+  game:InstallHooks()
+  local cageBoon = g.SpawnRoomReward(room)
+  g.UseableOff({ Id = cageBoon.ObjectId })
+  -- Locked in cage: not standing as a share yet
+  eq(game:UseKind(cageBoon, game.roomLoad), "loot", "caged boon is not useable yet")
+  -- Cage cleared: UseableOn makes it a share
+  g.UseableOn({ Id = cageBoon.ObjectId })
+  eq(game:UseKind(cageBoon, game.roomLoad), "share", "unlocked cage boon is a share")
+  -- Mainline pickup dialogue runs via RunSeatEvent before opening seat 1's share
+  g.GetRandomEligibleTextLines = function(src)
+    if src == cageBoon and not g.GameState.TextLinesRecord then return apolloLines end
+  end
+  g.PlayTextLines = function(src, lines)
+    talked[#talked + 1] = { src = src.Name, lines = lines.Name, seat = game:TalkActionSeat(), event = game:TalkActionEvent() }
+    g.wait(0.2)
+    g.GameState.TextLinesRecord = { [lines.Name] = true }
+  end
+  local r1, why1 = StockReward.take(game, 1, cageBoon.ObjectId)
+  assert(r1 and r1:find("talking name=ApolloUpgrade lines=ApolloFirstPickUp", 1, true), tostring(r1 or why1))
+  eq(g.GameState.UseRecord.ApolloUpgrade, nil, "RecordUse waits until PlayTextLines finishes")
+  -- While dialogue plays, a second take is refused
+  local rBusy, whyBusy = StockReward.take(game, 2, cageBoon.ObjectId)
+  eq(rBusy, nil, "busy during pickup dialogue")
+  assert(tostring(whyBusy):find("pickup dialogue in progress", 1, true), tostring(whyBusy))
+  for _ = 1, 5 do tick(0.1) end
+  eq(#talked, 1, "ApolloFirstPickUp ran once")
+  eq(talked[1].seat, 1, "initiator is taking seat 1")
+  eq(talked[1].event, true, "runs as seat event (no gather)")
+  eq(g.GameState.TextLinesRecord.ApolloFirstPickUp, true, "ApolloFirstPickUp recorded")
+  eq(g.GameState.UseRecord.ApolloUpgrade, 1, "RecordUse ran after PlayTextLines")
+  -- After dialogue, seat 1's share is open and seat 2 opens immediately without replaying
+  local _, lines1 = StockReward.list(game, 1)
+  assert(table.concat(lines1, "\n"):find("id=" .. cageBoon.ObjectId .. " .*state=open", 1), table.concat(lines1, "\n"))
+  local r2, why2 = StockReward.take(game, 2, cageBoon.ObjectId)
+  assert(r2 and r2:find("opened name=ApolloUpgrade", 1, true), tostring(r2 or why2))
+  eq(#talked, 1, "did not replay pickup dialogue for seat 2")
+  eq(g.GameState.UseRecord.ApolloUpgrade, 1, "UseRecord not double-counted")
+  g.PlayTextLines, g.GetRandomEligibleTextLines, g.LootData.ApolloUpgrade, g.TraitData, g.CalcNumLootChoices, g.GetProcessedTraitData, g.SpawnRoomReward = savedPlay, savedRand, savedData, savedTraits, savedCalc, savedProc, origSpawn
 end)
 
 local s = game:SeatContext()
