@@ -774,7 +774,7 @@
 
 .muted { color: var(--muted); }
 
-/* ---------------- Module C: Visual Primitives Reduction ---------------- */
+/* ---------------- Module C: Visual Primitives Catalog & Abstraction ---------------- */
 .route-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

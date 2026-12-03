@@ -12,7 +12,7 @@ const copy = {
     back: "Back to downloads",
     heroEyebrow: "TECH DEEP DIVE · COMPUTATION-GRAPH MINIMAL SYNCHRONIZATION",
     heroTitle: "Minimal Synchronization via Computation Graph",
-    heroDesc: "Formalizing Hades II co-op as a single minimal-synchronization problem on the program computation graph: Class 1/2/3 shared-state ordering, deadline-aware min-cost flow streaming, runtime conflict-graph checking, and visibility-only sink reduction directly on the guest's native engine.",
+    heroDesc: "Formalizing Hades II co-op as a single minimal-synchronization problem on the program computation graph: Class 1/2/3 shared-state ordering, deadline-aware min-cost flow streaming, runtime conflict-graph checking, and collection & abstraction of visibility-only sink primitives executed directly on the guest's native engine.",
     heroCtaExplorer: "Open interactive graph explorer",
     heroCtaVisual: "Visibility-only subgraph (479 scripts)",
     heroCtaTheory: "Read theory & benchmarks",
@@ -182,7 +182,7 @@ const copy = {
     none: "None",
     inspectEdge: "edge",
     visualEyebrow: "MODULE C · VISIBILITY-ONLY SUBGRAPH (D073 / D095–D099)",
-    visualTitle: "Visibility-Only Subgraph: Reduction of Retail Presentation Primitives",
+    visualTitle: "Visibility-Only Subgraph: Collection & Abstraction of Retail Presentation Primitives",
     visualIntro: "Gameplay computation and audio-visual rendering are not separate systems—they belong to the same program computation graph. The sole topological difference is that presentation nodes are visibility-only sinks: their outputs go only to the player's screen and speakers, with zero outgoing write edges back to shared gameplay state (D073).",
     cutTag: "COMPUTATION-GRAPH CUT PERSPECTIVE",
     cutTitle: "Why Sidebars, Boss Telegraphs & VFX Used to Disappear",
@@ -199,7 +199,7 @@ const copy = {
     scanScriptsLabel: "Stock Hades II Lua scripts statically scanned",
     scanFuncsLabel: "Stock Lua functions analyzed",
     scanSymbolsLabel: "Native engine C++ symbols audited",
-    scanReducedLabel: "Unified visibility sink families & native primitives",
+    scanCatalogLabel: "Cataloged & abstracted visibility sink families & primitives",
     vpSearchPlaceholder: "Search symbol, decision (D095–D099), role, or sync strategy…",
     vpAllCats: "All 7 categories",
     vpAllStatuses: "All statuses",
@@ -229,7 +229,7 @@ const copy = {
     back: "返回下载页",
     heroEyebrow: "技术分享 · 基于计算图的最小同步",
     heroTitle: "基于计算图的最小同步",
-    heroDesc: "将《哈迪斯 II》联机统一建模为同一个程序计算图上的最小同步问题：以 1/2/3 类读写集划分、带期限最小费用流串流与运行时冲突图保障可串行化，并将 479 个原版脚本中的纯可见性汇节点（呈现原语）直接归约并交还原版引擎执行。",
+    heroDesc: "将《哈迪斯 II》联机统一建模为同一个程序计算图上的最小同步问题：以 1/2/3 类读写集划分、带期限最小费用流串流与运行时冲突图保障可串行化，并对 479 个原版脚本中的纯可见性汇节点（呈现原语）完成收集与抽象，直接交还原版引擎执行。",
     heroCtaExplorer: "进入交互式计算图浏览器",
     heroCtaVisual: "纯可见性子图（479 脚本）",
     heroCtaTheory: "阅读理论与实测数据",
@@ -399,7 +399,7 @@ const copy = {
     none: "无",
     inspectEdge: "查看边",
     visualEyebrow: "模块 C · 纯可见性子图（D073 / D095–D099）",
-    visualTitle: "纯可见性子图：原版呈现原语归约",
+    visualTitle: "纯可见性子图：原版呈现原语的收集与抽象",
     visualIntro: "玩法计算与画面/声音呈现没有本质区别，它们同属同一张程序计算图。唯一的拓扑差异在于：呈现节点是纯可见性问题（visibility-only 汇节点）——输出只流向玩家的屏幕与扬声器，没有写回共享玩法状态的出边（直接对应前文 D073 的可达性与可见性分离）。",
     cutTag: "从计算图最小切面看漏特效根因",
     cutTitle: "为什么之前会漏侧边栏、Boss 红圈与过场动画",
@@ -416,7 +416,7 @@ const copy = {
     scanScriptsLabel: "原版《哈迪斯 II》Lua 脚本全量静态扫描",
     scanFuncsLabel: "原版 Lua 函数深度分析",
     scanSymbolsLabel: "引擎原生 C++ 符号盘点",
-    scanReducedLabel: "全部纯可见性汇节点收敛成的原语大类与条目",
+    scanCatalogLabel: "全部纯可见性汇节点盘点与抽象出的原语大类与条目",
     vpSearchPlaceholder: "搜索原语符号、决定号（D095–D099）、汇节点用途或切面策略…",
     vpAllCats: "全部 7 大类",
     vpAllStatuses: "全部状态",
@@ -2233,7 +2233,7 @@ async function loadVisualPrimitives() {
       $("scan-scripts").textContent = Number(data.scanStats.scripts).toLocaleString();
       $("scan-funcs").textContent = Number(data.scanStats.luaFunctions).toLocaleString();
       $("scan-symbols").textContent = Number(data.scanStats.engineSymbols).toLocaleString();
-      $("scan-reduced").textContent = `${data.scanStats.categories} · ${data.scanStats.primitivesLabel}`;
+      $("scan-catalog").textContent = `${data.scanStats.categories} · ${data.scanStats.primitivesLabel}`;
     }
     renderVisualPrimitives();
   } catch (err) {

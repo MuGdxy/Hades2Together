@@ -50,7 +50,7 @@ export default {
   "milestoneTierCoop": "Co-op Edges & D093 AV Sync",
   "techBannerLabel": "TECH DEEP DIVE · SPOILER-FREE",
   "techBannerTitle": "Minimal Synchronization via Computation Graph",
-  "techBannerDetail": "One unified problem: minimal synchronization on the program computation graph—Class 1/2/3 shared-state sync, a 954-node / 2,222-edge live graph explorer, deadline-aware min-cost flow streaming, and reducing visibility-only presentation sink nodes across 479 stock scripts.",
+  "techBannerDetail": "One unified problem: minimal synchronization on the program computation graph—Class 1/2/3 shared-state sync, a 954-node / 2,222-edge live graph explorer, deadline-aware min-cost flow streaming, and collecting & abstracting visibility-only presentation sink nodes across 479 stock scripts.",
   "techBannerAction": "Explore Tech & Live Graph",
   "techTagGraph": "954 nodes · 2,222 edges",
   "techTagNetflow": "-85% to -93% urgent sync p95",
