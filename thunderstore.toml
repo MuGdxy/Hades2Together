@@ -27,6 +27,10 @@ source = "./LICENSE"
 target = "./LICENSE"
 
 [[build.copy]]
+source = "./LICENSE-EXCEPTION.md"
+target = "./LICENSE-EXCEPTION.md"
+
+[[build.copy]]
 source = "./src"
 target = "./plugins"
 

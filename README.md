@@ -28,3 +28,10 @@ lua tests/run.lua                    # 离线 Lua 总套件
 ```
 
 `all.py` 另支持 `--tier local|all`、`--lua <exe>`、`--scripts <Content/Scripts>`、`-k <子串>`。
+
+## 开源协议与免费承诺
+
+- **模组本体永久免费开源**：本项目采用 **[GNU General Public License v3.0 (GPLv3)](LICENSE)** 开源协议，并附带针对 *Hades II* 游戏本体、Steamworks 运行库与 Hell2Modding 加载器的 [GPLv3 第 7 条链接豁免](LICENSE-EXCEPTION.md)。
+- 任何基于本模组的修改与再分发都必须遵循 GPLv3 同步开源；模组本身及本地/P2P 联机永不收费。
+- 本项目为非官方社区模组，不分发任何 *Hades II* 原版游戏文件，所有联机玩家均需拥有正版 *Hades II*。
+
