@@ -7,7 +7,7 @@
   <title>Tech: Minimal Sync Computation Graph | Hades2Together</title>
   <link rel="stylesheet" href="../assets/site.css?v=m0-2">
   <link rel="stylesheet" href="./tech.css?v=m0-3">
-  <script type="module" src="./tech.js?v=m0-5"></script>
+  <script type="module" src="./tech.js?v=m0-6"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
@@ -115,10 +115,10 @@
           <article class="detail-card">
             <p class="feature-tag" data-t="reachTag">D073 / D078 · SEPARATION OF CONCERNS</p>
             <h3 data-t="reachTitle">Reachability vs. Visibility</h3>
-            <p data-t="reachBody">Correctness depends strictly on state reachability (personal, map-scoped, or global). Visual presentation—remote animations, VFX, camera, and non-locking combat speech (ev2 speech)—lives in the display layer and converges eventually without entering sync barriers.</p>
+            <p data-t="reachBody">Correctness depends strictly on state reachability (personal, map-scoped, or global). Presentation nodes—remote animations, VFX, camera, and non-locking combat speech (ev2 speech)—are visibility-only sinks that converge without entering sync barriers.</p>
             <ul class="metric-list">
               <li data-t="reachPt1">Map-scoped states (reach = map:Room) never conflict with players in another map, enabling free local Crossroads navigation (D068).</li>
-              <li data-t="reachPt2">Display-layer reads are explicitly barred from feeding correctness writes; serialcheck flags any violation as uncommitted_visible.</li>
+              <li data-t="reachPt2">Visibility-only sinks have zero outgoing write edges into shared gameplay state; serialcheck flags any violation as uncommitted_visible.</li>
             </ul>
           </article>
 
@@ -181,7 +181,7 @@
             <div class="viol-kind-item">
               <span class="vkind-pill">out_of_bounds_write</span>
               <h4 data-t="vkOobTitle">Out-of-Bounds Write</h4>
-              <p data-t="vkOobDesc">Writing another seat's personal key, writing beyond map reach, or non-commutative mutation—caught the real Ctx.retask bug in L2-before-retask.</p>
+              <p data-t="vkOobDesc">Writing another seat's personal key, writing beyond map reach, or performing a non-commutative overwrite on a commutative key—structurally blocking cross-seat state corruption.</p>
             </div>
             <div class="viol-kind-item">
               <span class="vkind-pill">missing_barrier</span>
@@ -191,7 +191,7 @@
             <div class="viol-kind-item">
               <span class="vkind-pill">uncommitted_visible</span>
               <h4 data-t="vkUncomTitle">Uncommitted Visible</h4>
-              <p data-t="vkUncomDesc">Reading streamed data before hubCommit arrives (D074), or allowing display-layer data to drive correctness writes (D073).</p>
+              <p data-t="vkUncomDesc">Reading streamed data before hubCommit arrives (D074), or allowing visibility-only sink data to feed correctness writes (D073).</p>
             </div>
           </div>
         </article>
@@ -324,34 +324,34 @@
         </div>
 
         <article class="callout-card">
-          <p class="feature-tag" data-t="cutTag">COMPUTATION-GRAPH CUT PERSPECTIVE</p>
-          <h3 data-t="cutTitle">Why Sidebars, Boss Telegraphs &amp; VFX Used to Disappear</h3>
-          <p data-t="cutBody">Missing effects never meant rendering needed a separate architecture—it meant our minimal sync cut omitted upstream dependencies of visibility sink nodes: missing state read edges (failing to clear CurrentHubRoom caused state-driven sink HUDLogic to read stale camp state and hide itself) and missing event trigger edges (omitting CreateProjectileFromUnit, MapState.Reticles, StartRoomPresentation, or PopOverheadText from the cut and approximating them with fake BlankObstacle severed the stock engine's entire downstream visibility subgraph).</p>
+          <p class="feature-tag" data-t="cutTag">STRUCTURAL PREVENTION ON THE MINIMAL CUT</p>
+          <h3 data-t="cutTitle">Four Failure Classes Prevented by Aligning Visibility Sink Edges</h3>
+          <p data-t="cutBody">Aligning both state read edges (e.g., clearing CurrentHubRoom on run entry so stock HUDLogic reads valid run context) and event trigger edges (e.g., CreateProjectileFromUnit, MapState.Reticles, StartRoomPresentation, PopOverheadText) on the minimal sync cut—and delegating execution directly to the guest's stock engine—structurally prevents four failure classes: (1) missing animations, Boss AoE warning rings, rotating lasers, and detonations caused by hand-rebuilding proxy puppets; (2) hidden HUD panels and sidebars caused by unaligned run-entry state; (3) per-Boss and per-content hardcoded maintenance overhead; and (4) gameplay or save side effects, since visibility-only sink nodes have zero outgoing write edges to shared state (D040).</p>
         </article>
 
         <div class="route-grid">
           <article class="route-card route-reject">
             <div class="route-head">
-              <span class="route-badge reject" data-t="route1Badge">Cut 1 · Rejected</span>
+              <span class="route-badge reject" data-t="route1Badge">Cut 1 · Full Lockstep</span>
             </div>
-            <h3 data-t="route1Title">Replicating the Entire Non-Deterministic Graph (Lockstep)</h3>
+            <h3 data-t="route1Title">Replicating the Entire Non-Deterministic Graph</h3>
             <p data-t="route1Body">Cloning every node across every client diverges within seconds under non-deterministic wait(dt) coroutines, C++ physics/pathfinding, and randomized AI branching.</p>
           </article>
 
           <article class="route-card route-legacy">
             <div class="route-head">
-              <span class="route-badge legacy" data-t="route2Badge">Cut 2 · Early Phase 1 (Deprecated)</span>
+              <span class="route-badge legacy" data-t="route2Badge">Cut 2 · Hand-Built Proxies</span>
             </div>
-            <h3 data-t="route2Title">Severing the Stock Visibility Subgraph &amp; Hand-Building Proxies</h3>
-            <p data-t="route2Body">Cutting off stock presentation sinks and rebuilding ad-hoc BlankObstacle fakes, custom UI, and skipped StartRoomPresentation drops upstream state/event edges—losing sidebars (stale CurrentHubRoom), Boss rings/lasers (wrong GetProjectileDataValue("Graphic") &amp; dropped MapState.Reticles), and overhead cues.</p>
+            <h3 data-t="route2Title">Severing Stock Visibility Sinks &amp; Rebuilding Approximations</h3>
+            <p data-t="route2Body">Replacing native sinks with ad-hoc BlankObstacle proxies, custom HUD rewrites, or skipped room-entry scripts severs downstream stock subgraphs—inviting missing Boss telegraphs/lasers, stale-state UI hiding, and unbounded per-Boss hardcoding.</p>
           </article>
 
           <article class="route-card route-chosen">
             <div class="route-head">
-              <span class="route-badge chosen" data-t="route3Badge">Cut 3 · H2T Unified Minimal Sync</span>
+              <span class="route-badge chosen" data-t="route3Badge">Cut 3 · H2T Minimal Cut (Chosen)</span>
             </div>
-            <h3 data-t="route3Title">Unified Minimal Cut: Shared State + Stock Visibility Sinks</h3>
-            <p data-t="route3Body">On one unified computation graph, synchronize only minimal shared state and minimal upstream inputs to visibility sink nodes, then execute those sinks directly in the guest's stock engine: HUDLogic.lua (CurrentHubRoom = nil, D096), harmless CreateProjectileFromUnit + ExpireProjectiles &amp; MapState.Reticles (D097), 7 major cutscenes (D095), StartRoomPresentation &amp; banners (D098), and the D099 ev2 pres forwarder. Because sink nodes have zero outgoing write edges to shared state, D040 zero-side-effect isolation holds naturally.</p>
+            <h3 data-t="route3Title">Unified Minimal Sync: Shared State + Native Visibility Sinks</h3>
+            <p data-t="route3Body">On one unified computation graph, synchronize only minimal shared state and upstream inputs (state read edges &amp; scalar trigger edges) of visibility sink nodes, then execute those sinks natively in the guest's stock engine: HUDLogic.lua (D096), harmless CreateProjectileFromUnit + ExpireProjectiles &amp; MapState.Reticles (D097), 7 major cutscenes (D095), StartRoomPresentation &amp; banners (D098), and the D099 presmirror forwarder. Zero outgoing write edges guarantee D040 zero-side-effect isolation by construction.</p>
           </article>
         </div>
 

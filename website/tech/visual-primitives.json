@@ -62,12 +62,12 @@
       "zh-CN": {
         "name": "弹体与场景视觉锚点",
         "shortName": "3. 弹体与锚点",
-        "summary": "D097 已通过赫卡忒/克洛诺斯三窗实机并合入主干：将 CreateProjectileFromUnit / ExpireProjectiles / MapState.Reticles 等纯可见性汇节点直接交还原版 C++ 引擎，完整还原 Boss 红圈、旋转激光与爆炸特效。"
+        "summary": "D097 已通过赫卡忒/克洛诺斯三窗实机并合入主干：将 CreateProjectileFromUnit / ExpireProjectiles / MapState.Reticles 等纯可见性汇节点直接交还原版 C++ 引擎，原生呈现 Boss 红圈、旋转激光与爆炸特效。"
       },
       "en": {
         "name": "Projectiles & Scene Anchors",
         "shortName": "3. Projectiles",
-        "summary": "D097 passed Hecate/Chronos 3-window live verification and merged to main: native CreateProjectileFromUnit + ExpireProjectiles + MapState.Reticles restore Boss warning rings, rotating lasers, and detonations."
+        "summary": "D097 passed Hecate/Chronos 3-window live verification and merged to main: native CreateProjectileFromUnit + ExpireProjectiles + MapState.Reticles render Boss warning rings, rotating lasers, and detonations natively."
       }
     },
     {
@@ -196,12 +196,12 @@
       "zh-CN": {
         "role": "统一调整实体与特效的等比缩放倍数",
         "statusNote": "已合入主干（含克洛诺斯形态 1.3x 与 D097 弹体缩放）",
-        "strategy": "快照携带实体比例与变身缩放，弹体与世界特效缩放已随 D097 原生参数一并合入。"
+        "strategy": "快照携带实体比例与变身缩放，弹体与世界特效经 D097 透传原版缩放参数，避免客机端体型与特效尺寸失真。"
       },
       "en": {
         "role": "Uniformly scales entities and visual effects",
         "statusNote": "Merged to main (including 1.3x Chronos form and D097 projectile scales)",
-        "strategy": "Snapshots carry entity/form scales, and projectile/VFX scales are restored natively in merged D097."
+        "strategy": "Snapshots carry entity/form scales while D097 forwards native projectile and VFX scale parameters, preventing size distortion on guests."
       }
     },
     {
@@ -213,7 +213,7 @@
       "decision": "D041 / D099",
       "zh-CN": {
         "role": "修改实体与材质的主色调染色",
-        "statusNote": "已合入主干（基础染色 + D099 presmirror 瞬时变色补全，04e1b77）",
+        "statusNote": "已合入主干（基础染色 + D099 presmirror 瞬时变色，04e1b77）",
         "strategy": "常规实体染色与状态指示随木偶呈现更新，高频瞬时变色经 D099 presmirror 汇节点触发边直达客机。"
       },
       "en": {
@@ -231,13 +231,13 @@
       "decision": "D097",
       "zh-CN": {
         "role": "在目标实体或世界坐标生成一次性/持续特效动画",
-        "statusNote": "已合入主干（D097 补齐 ScaleRadius、OffsetX/Y、Angle、Group 与无宿主世界坐标 FX）",
-        "strategy": "经最小切面转发完整原版标量参数包，使无宿主地表落点特效、法阵半径、朝向角与渲染层级在客机端 1:1 复原。"
+        "statusNote": "已合入主干（D097 覆盖 ScaleRadius、OffsetX/Y、Angle、Group 与无宿主世界坐标 FX）",
+        "strategy": "经最小切面转发完整原版标量参数包，避免无宿主地表落点特效、法阵半径、朝向角与渲染层级在客机端错位或缺失。"
       },
       "en": {
         "role": "Spawns one-shot or persistent VFX animations on an entity or world point",
-        "statusNote": "Merged to main (D097 completed ScaleRadius, OffsetX/Y, Angle, Group & world-space FX)",
-        "strategy": "Forwards the complete stock scalar parameter bag across the minimal cut so ground decals, cast radii, angles, and draw groups match 1:1 on guests."
+        "statusNote": "Merged to main (D097 covers ScaleRadius, OffsetX/Y, Angle, Group & world-space FX)",
+        "strategy": "Forwards the complete stock scalar parameter bag across the minimal cut, preventing misaligned or dropped ground decals, cast radii, angles, and draw groups on guests."
       }
     },
     {
@@ -286,12 +286,12 @@
       "zh-CN": {
         "role": "Boss 飞天跃起、浮空下落与抛物线 Z 轴高度演出",
         "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
-        "strategy": "转发高度增量与插值时长，彻底解决飞天 Boss 或击飞单位在客机端贴地滑行的可见性缺失。"
+        "strategy": "转发高度增量与插值时长，避免飞天 Boss 或击飞单位在客机端贴地滑行。"
       },
       "en": {
         "role": "Controls airborne leaps, floating Boss phases, and Z-axis vertical arcs",
         "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
-        "strategy": "Forwards Z delta and duration so leaping Bosses and airborne enemies never appear glued to the ground on guests."
+        "strategy": "Forwards Z delta and interpolation duration, preventing leaping Bosses and airborne enemies from appearing glued to the ground on guests."
       }
     },
     {
@@ -412,12 +412,12 @@
       "zh-CN": {
         "role": "生成原版原生弹体、Boss 攻击范围红圈、ARC 旋转激光与爆炸连锁特效",
         "statusNote": "已合入主干（D097 赫卡忒/克洛诺斯三窗实机验收通过）",
-        "strategy": "保留原版可见性子图：客机直接调用原版 CreateProjectileFromUnit，并通过 DataProperties 清零 Damage / Affects* / CheckUnitImpact / SpawnOnDetonate 切断一切写回共享状态的出边，由原版 C++ 完整还原 Graphic、Scale、GroupName、旋转激光、DetonateFx/DissipateFx 与音效。"
+        "strategy": "保留原版可见性子图：客机直接调用原版 CreateProjectileFromUnit，并通过 DataProperties 清零 Damage / Affects* / CheckUnitImpact / SpawnOnDetonate 切断写回共享状态的出边，由原版 C++ 原生呈现 Graphic、Scale、GroupName、旋转激光、DetonateFx/DissipateFx 与音效，避免手工代理丢失弹体演出或误触伤害。"
       },
       "en": {
         "role": "Spawns native stock projectiles, Boss telegraph rings, ARC rotating lasers, and detonations",
         "statusNote": "Merged to main (D097 Hecate/Chronos 3-window live-verified)",
-        "strategy": "Preserves the stock visibility subgraph: guests call native CreateProjectileFromUnit with DataProperties zeroing Damage, Affects*, CheckUnitImpact, and SpawnOnDetonate—severing all shared-state write edges while restoring 100% of C++ Graphic, Scale, GroupName, rotating ARC beams, DetonateFx/DissipateFx, and SFX."
+        "strategy": "Preserves the stock visibility subgraph: guests call native CreateProjectileFromUnit with DataProperties zeroing Damage, Affects*, CheckUnitImpact, and SpawnOnDetonate—severing shared-state write edges while rendering 100% of C++ Graphic, Scale, GroupName, rotating ARC beams, DetonateFx/DissipateFx, and SFX without proxy omissions or stray damage."
       }
     },
     {
@@ -448,12 +448,12 @@
       "zh-CN": {
         "role": "地面预警圈（Reticles）、法术落点锚点与临时聊天/情绪气泡宿主",
         "statusNote": "已合入主干（D097 赫卡忒/克洛诺斯三窗实机验收通过）",
-        "strategy": "将原版纯视觉临时障碍物与 MapState.Reticles 纳入最小同步切面并作为无碰撞锚点转发，彻底消除 Boss 攻击红圈丢失问题。"
+        "strategy": "将原版纯视觉临时障碍物与 MapState.Reticles 纳入最小同步切面并作为无碰撞锚点转发，避免 Boss 攻击红圈与法术落点提示丢失。"
       },
       "en": {
         "role": "Ground warning reticles, spell target anchors, and temporary bubble hosts",
         "statusNote": "Merged to main (D097 Hecate/Chronos live-verified)",
-        "strategy": "Includes non-colliding visual anchor obstacles and MapState.Reticles in the minimal cut, eliminating missing Boss AoE telegraph rings."
+        "strategy": "Includes non-colliding visual anchor obstacles and MapState.Reticles on the minimal cut, preventing dropped Boss AoE telegraph rings and spell ground indicators."
       }
     },
     {
@@ -538,12 +538,12 @@
       "zh-CN": {
         "role": "拾取金币/资源、回血与道具获取的统一头顶弹字入口",
         "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
-        "strategy": "补齐该汇节点的上游事件触发边，按席位定向或全员转发资源增量与文本键，彻底解决客机拾取与回血缺少弹字反馈的问题。"
+        "strategy": "在最小切面保留该汇节点的触发边，按席位定向或全员转发资源增量与文本键，避免客机拾取与回血缺少即时弹字反馈。"
       },
       "en": {
         "role": "Unified overhead popup entry for gold/resource pickups and healing numbers",
         "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
-        "strategy": "Supplies the upstream trigger edge to this sink, routing per-seat or party-wide resource/heal popup keys to guests."
+        "strategy": "Preserves this sink's upstream trigger edge on the minimal cut, routing per-seat or party-wide resource and heal keys to prevent silent pickups and heals on guests."
       }
     },
     {
@@ -772,12 +772,12 @@
       "zh-CN": {
         "role": "全量原版战斗血蓝条、武器/祝福左侧栏、资源栏与 Boss 血条",
         "statusNote": "已合入主干（D096 实机验收通过）",
-        "strategy": "补齐状态驱动汇节点的上游读边：进局同步清零客机 CurrentHubRoom = nil 对齐原版上下文，原版 HUDLogic.lua 完整子图自动恢复所有血条与侧边栏。"
+        "strategy": "对齐状态驱动汇节点的上游读边：进局同步清零客机 CurrentHubRoom = nil 匹配原版上下文，原版 HUDLogic.lua 即可完整渲染血蓝条与侧边栏，避免脏营地状态导致界面隐身。"
       },
       "en": {
         "role": "Full stock combat HP/Mana bars, Boon & weapon sidebars, resource counters, and Boss health bar",
         "statusNote": "Merged to main (D096 live-verified)",
-        "strategy": "Restores the missing upstream state read edge: clearing stale CurrentHubRoom = nil on run entry lets stock HUDLogic.lua render all bars and sidebars natively."
+        "strategy": "Aligns the state-driven sink's upstream read edge: clearing CurrentHubRoom = nil on run entry gives stock HUDLogic.lua valid run context, preventing stale camp state from hiding combat bars and sidebars."
       }
     },
     {
@@ -808,12 +808,12 @@
       "zh-CN": {
         "role": "进入每个新房间时的原版进门动画、英雄跑入、镜头推进与入场仪式",
         "statusNote": "已合入主干（D098 三窗实机 24/24 全通过）",
-        "strategy": "不再剪断 StartRoomPresentation 可见性子图：在客机端保留完整原版入场仪式汇节点，同时切断一切持久化与共享玩法状态写边（D040）。"
+        "strategy": "在客机端直接执行原版 StartRoomPresentation 可见性子图并切断持久化与共享玩法写边（D040），保留完整进门与镜头入场仪式，避免切房表现断层。"
       },
       "en": {
         "role": "Stock room-entry walk-in animation, camera sweep, and arrival ceremony on every room load",
         "statusNote": "Merged to main (D098 24/24 3-window live pass)",
-        "strategy": "Stops severing StartRoomPresentation—executes the stock room-entry visibility subgraph natively on guests while cutting off persistence and gameplay write edges (D040)."
+        "strategy": "Executes the stock StartRoomPresentation visibility subgraph natively on guests while guarding off persistence and shared-state write edges (D040), preserving room-entry ceremonies and preventing abrupt load cuts."
       }
     },
     {
@@ -826,12 +826,12 @@
       "zh-CN": {
         "role": "左侧栏祝福触发高亮脉冲、冷却倒计时与叠层数字实时跳动",
         "statusNote": "已合入主干（D099 presmirror 三窗实机 18/18、主干联合回归 14/14，04e1b77）",
-        "strategy": "补齐按席祝福激活触发边，让客机侧边栏实时闪烁提示死里逃生、闪避冷却与祝福充能状态。"
+        "strategy": "在最小切面转发按席祝福激活与计数触发边，驱动客机原版侧边栏实时闪烁提示死里逃生、闪避冷却与祝福叠层，避免触发反馈静默。"
       },
       "en": {
         "role": "Sidebar Boon activation pulse highlights, cooldown timers, and live stack counters",
         "statusNote": "Merged to main (D099 presmirror 18/18 live pass & 14/14 joint regression, 04e1b77)",
-        "strategy": "Forwards per-seat trait pulse and counter trigger edges so guest HUD sidebars flash live for procs, cooldowns, and stacks."
+        "strategy": "Forwards per-seat trait pulse and counter trigger edges so stock guest HUD sidebars flash live for procs, cooldowns, and stacks instead of staying static."
       }
     }
   ]
