@@ -1,27 +1,22 @@
 # Hades2Together
 
-四个人在同一局哈迪斯 2 里打同一批怪物。权威是一个正在运行的游戏进程：主机玩家的进程，或者一台不占玩家席的专用进程。
+多人合作联机 Mod for **Hades II**。权威进程运行唯一的原版游戏世界，访客玩家通过最小同步与原版引擎呈现实时联机，完整跑通从新档开场到真结局片尾与尾声全流程。
 
-## 现状
+## 下载与技术分享
 
-一台不坐人的权威进程（`serve`）运行唯一的原版世界；每个玩家是一个访客进程（`play`），用自己的窗口看权威世界（木偶 + 本席预测），只向权威发输入、进房就绪和跨图投票。进房屏障（D036）、跨图投票（D039）、席位上下文（D047）、每席祝福已在三实例（trio）实机验收。见 [访客视图](docs/guest-view.md)、[三实例](docs/trio.md)、[测试原则](docs/testing.md)。
+- **下载页**：<https://mugdxy.github.io/Hades2Together/>（安装说明、联机指南与实机演示）
+- **技术分享**：<https://mugdxy.github.io/Hades2Together/tech/>（基于计算图的最小同步、交互式计算图浏览器，以及纯可见性子图原版呈现原语的收集与抽象）
 
-**每席资源（perseat）落地前，发行版只支持关存档联机**（启动参数 `/AllowSaveLoad=false`，D060-3）。开着存档也能接入输入，但有任何席在线时权威拒绝写存档（存档守卫，读回 `saveGuard refused ... reason=seats-online`，见 [席位上下文](docs/seat-context.md#104-存档守卫审计-a-x3d060-3)）。十字路口的旧分席经济已删除，访客暂时没有自己的资源和付费操作；访客选祝福暂时只走权威 CLI（`reward choose`）。
+## 开发文档
 
-还不能做的：Steam 好友邀请与跨机联机未验收。见 [当前卡点](docs/blockers.md)。
-
-发布：[v0.0.2](https://github.com/MuGdxy/Hades2Together/releases/tag/v0.0.2)（pre-release）。下载页 <https://mugdxy.github.io/Hades2Together/>。玩家快捷方式启动本机主机进入 `F_Combat02`，禁用存档。
-
-## 文档
-
-- [架构](docs/architecture.md)：已经定下的决定，以及数据怎么走。
-- [模块](docs/modules.md)：每层谁加载、发行包与测试包、热更新、哪些文件不许碰游戏。
-- [路线](docs/roadmap.md)：阶段 0 到 5 的顺序、完成标准和各自状态。
-- [当前卡点](docs/blockers.md)：未解决的问题和开发约定。
-- [控制页与 CLI](docs/cli.md)：游戏启动后用浏览器或命令行操作权威。
+- [架构](docs/architecture.md)：核心设计决定与数据流。
+- [模块](docs/modules.md)：各层加载边界、发行包与测试包、热更新约定。
+- [路线](docs/roadmap.md)与 [M0 全流程验收报告](docs/research/milestone-m0-report.md)：阶段目标与实机验证记录。
+- [当前卡点](docs/blockers.md)：已知限制与开发约定。
+- [访客视图](docs/guest-view.md)、[三实例](docs/trio.md)、[控制页与 CLI](docs/cli.md)、[测试原则](docs/testing.md)。
 - [网络](docs/network.md)、[输入](docs/input.md)、[房间奖励](docs/room-rewards.md)。
 
-## 测试
+## 运行测试
 
 在仓库根目录执行：
 
