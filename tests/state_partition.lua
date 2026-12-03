@@ -40,7 +40,7 @@ for seat = 1, 2 do
 end
 g.CurrentRun.Hero = heroes[1]
 g.CurrentRun.CurrentRoom = { Name = "F_Opening01", Encounter = {} }
-local s = Ctx.new("off")
+local s = Ctx.new()
 assert(Ctx.setMode(s, g, "on", Hooks.new()))
 Ctx.refresh(s, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "A", [2] = "B" })
 local P = s.personal

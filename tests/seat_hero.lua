@@ -150,7 +150,7 @@ local native = { h2t_guest_capacity = true, h2t_guest_actor = function(seat)
   local unit = units[seat]
   if unit then return { actor = unit.actor, id = unit.id, load = unit.load, empty = unit.actor == nil } end
 end }
-local config = { seatContext = "off" }
+local config = {}
 local env = setmetatable({ config = config, rom = { game = stock, log = { warning = error, info = noop }, data = native } },
   { __index = _G })
 local modules = {}

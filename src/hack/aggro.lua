@@ -122,7 +122,7 @@ function Game:AggroTarget(nextFn, enemy, aiData, ...)
   local s = self:SeatContext()
   local run = SeatContext.heroRun(g)
   local id
-  if SeatContext.active(s) and run then
+  if run then
     local co = coroutine.running()
     if co and st.tasks[co] == enemy and SeatContext.retask(s, g, hero) then
       id = nextFn(enemy, aiData, ...)
@@ -134,11 +134,6 @@ function Game:AggroTarget(nextFn, enemy, aiData, ...)
     end
   else
     id = nextFn(enemy, aiData, ...)
-    local stock = self:StockHero()
-    if stock and hero ~= stock and id == stock.ObjectId then
-      id = hero.ObjectId
-      st.mapped = (st.mapped or 0) + 1
-    end
   end
   if id == hero.ObjectId then rec.targeted[seat] = (rec.targeted[seat] or 0) + 1 end
   return id
@@ -224,9 +219,9 @@ function Game:AggroLines()
   local st = self.aggro
   local g = rom.game
   local reasons = st and st.reasons or {}
-  local lines = { ("aggro p=%.2f decisions=%d attacker=%d other=%d closest=%d only=%d scoped=%d mapped=%d activeLive=%d draws=%d"):format(
+  local lines = { ("aggro p=%.2f decisions=%d attacker=%d other=%d closest=%d only=%d scoped=%d activeLive=%d draws=%d"):format(
     Aggro.probability(config and config.aggroLastAttacker), st and st.decisions or 0, reasons.attacker or 0,
-    reasons.other or 0, reasons.closest or 0, reasons.only or 0, st and st.scoped or 0, st and st.mapped or 0,
+    reasons.other or 0, reasons.closest or 0, reasons.only or 0, st and st.scoped or 0,
     st and st.activeLive or 0, st and st.rng.draws or 0) }
   if not st then return lines end
   local rows = {}

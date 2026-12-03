@@ -26,7 +26,7 @@ local room = { Name = "F_Combat01", Encounter = {} }
 local run = { Hero = host, CurrentRoom = room }
 g.CurrentRun, g.SessionState, g.SessionMapState, g.MapState = run, { MapLoads = 1 },
   { DeferredObstacleInitializationFinished = true }, {}
-local env = setmetatable({ config = { seatContext = "off" }, rom = { game = g, log = { warning = error, info = noop },
+local env = setmetatable({ config = {}, rom = { game = g, log = { warning = error, info = noop },
   data = { h2t_guest_capacity = true, h2t_guest_actor = function(seat)
     if seat == 2 then return { actor = guest, id = guest.ObjectId, load = 1 } end
   end } } }, { __index = _G })

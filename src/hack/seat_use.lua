@@ -209,7 +209,8 @@ Part.stockUse = stockUse
 -- context (started inside the seat's scope, the task keeps that context).
 -- The task is tracked (Game:CutsceneBlock, the use rows) until it returns.
 -- `prelude` (optional) runs first in the same task (an NPC's per-seat lines).
-function Game:RunStockUse(seat, object, kind, usee, prelude)
+-- `afterDone` (optional) runs right after `stockUse` finishes (even on error).
+function Game:RunStockUse(seat, object, kind, usee, prelude, afterDone)
   local g = rom.game
   local hero = self:SeatHero(seat)
   local run = g.CurrentRun
@@ -232,14 +233,15 @@ function Game:RunStockUse(seat, object, kind, usee, prelude)
   local function done(ok, err)
     task.running, task.ok, task.ended = false, ok, self:UseClock()
     if not ok then task.error = tostring(err):gsub("%s+", " "):sub(1, 160) end
+    if afterDone then afterDone(ok, err) end
   end
-  -- Only an active seat context keeps a task's hero across its yields (resume
-  -- hooks); scoping without it would run the first slice as the seat and the
-  -- rest as the stock hero (a dialogue's SetPlayerVulnerable on the wrong hero).
   if parked and type(self.ThreadInSeatContext) == "function" then
     if not self:ThreadInSeatContext(seat, stockUse, g, usee or object, user, done, prelude) then
       return nil, "seat context unavailable"
     end
+  -- Only when SeatContext's resume hook is installed does a task keep its hero
+  -- across yields; scoping without it would run the first slice as `user` and
+  -- the continuation as the rest hero (leaving SetPlayerInvulnerable on `user`).
   elseif SeatContext.active(s) and run.Hero ~= user then
     SeatContext.scoped(s, run, user, g.thread, stockUse, g, usee or object, user, done, prelude)
   else
@@ -249,8 +251,110 @@ function Game:RunStockUse(seat, object, kind, usee, prelude)
 end
 
 function Game:UseState()
-  self.useState = self.useState or { serial = 0, tasks = {}, requests = {} }
+  self.useState = self.useState or { serial = 0, tasks = {}, requests = {}, protected = {}, intercepted = 0 }
+  if not self.useState.protected then self.useState.protected = {} end
   return self.useState
+end
+
+-- B14: shared consumable lifecycle interception. While a non-last seat's
+-- UseConsumableItem runs on a shared pickup, its ObjectId is protected so
+-- retail Destroy / UseableOff are suppressed and ActiveObstacles /
+-- RewardsToRestore are restored once the use ends; the last seat clears
+-- protection so retail retires the real object cleanly.
+local function protectPickup(self, g, object)
+  local st = self:UseState()
+  local id = object.ObjectId
+  local map = g.MapState
+  local enc = g.CurrentRun and g.CurrentRun.CurrentRoom and g.CurrentRun.CurrentRoom.Encounter
+  local entry = st.protected[id]
+  if not entry then
+    entry = {
+      object = object,
+      active = 0,
+      hadObstacle = type(map) == "table" and type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id] == object,
+      restoreMap = type(enc) == "table" and type(enc.RewardsToRestore) == "table" and enc.RewardsToRestore or nil,
+      restoreVal = type(enc) == "table" and type(enc.RewardsToRestore) == "table" and enc.RewardsToRestore[id] or nil,
+    }
+    st.protected[id] = entry
+  end
+  entry.active = entry.active + 1
+  return entry
+end
+
+local function restoreProtectedEntry(g, id, entry)
+  local map = type(g) == "table" and g.MapState
+  if entry.hadObstacle and type(map) == "table" and type(map.ActiveObstacles) == "table" then
+    map.ActiveObstacles[id] = entry.object
+  end
+  if entry.restoreVal ~= nil and type(entry.restoreMap) == "table" then
+    entry.restoreMap[id] = entry.restoreVal
+  end
+end
+
+local function releasePickupProtection(self, g, id)
+  local st = self:UseState()
+  local entry = st.protected[id]
+  if not entry then return end
+  restoreProtectedEntry(g, id, entry)
+  entry.active = entry.active - 1
+  if entry.active <= 0 then
+    st.protected[id] = nil
+  end
+end
+
+local function clearPickupProtection(self, id)
+  local st = self.useState
+  if st and st.protected then st.protected[id] = nil end
+end
+
+local function filterProtected(self, nextFn, args, restoreOnBlock, ...)
+  local st = self.useState
+  local prot = st and st.protected
+  if not prot or next(prot) == nil or type(args) ~= "table" then
+    return nextFn(args, ...)
+  end
+  local g = rom and rom.game
+  if type(args.Ids) == "table" then
+    local kept, blocked = {}, false
+    for _, id in ipairs(args.Ids) do
+      if prot[id] then
+        blocked = true
+        if restoreOnBlock then restoreProtectedEntry(g, id, prot[id]) end
+      else
+        kept[#kept + 1] = id
+      end
+    end
+    if not blocked then return nextFn(args, ...) end
+    st.intercepted = (st.intercepted or 0) + 1
+    if #kept == 0 then return nil end
+    local copy = {}
+    for k, v in pairs(args) do copy[k] = v end
+    copy.Ids = kept
+    return nextFn(copy, ...)
+  elseif args.Id ~= nil and prot[args.Id] then
+    if restoreOnBlock then restoreProtectedEntry(g, args.Id, prot[args.Id]) end
+    st.intercepted = (st.intercepted or 0) + 1
+    return nil
+  end
+  return nextFn(args, ...)
+end
+
+function Game:SeatUseDestroy(nextFn, args, ...)
+  -- Retail UseConsumableItem clears ActiveObstacles/RewardsToRestore right
+  -- before calling Destroy and then yields on wait(0.2, "CheckRoomExitsReady");
+  -- restoring immediately here keeps the pickup visible across that wait too.
+  return filterProtected(self, nextFn, args, true, ...)
+end
+
+function Game:SeatUseUseableOff(nextFn, args, ...)
+  return filterProtected(self, nextFn, args, false, ...)
+end
+
+function Game:SeatUseHooks()
+  return {
+    { "Destroy", function(nextFn, ...) return self:SeatUseDestroy(nextFn, ...) end },
+    { "UseableOff", function(nextFn, ...) return self:SeatUseUseableOff(nextFn, ...) end },
+  }
 end
 
 function Game:UseClock()
@@ -302,34 +406,51 @@ local function retire(g, object)
   if type(g.Destroy) == "function" then g.Destroy({ Id = object.ObjectId }) end
 end
 
--- The retail consumable `kind` on the stand-in `stand`, built the way retail
--- SpawnRoomReward builds a room consumable (RewardLogic.lua:404-414), in the
--- seat's context (its multipliers). Returns the item or nil.
-function Game:SeatKindItem(seat, kind, stand)
+-- The retail consumable `kind` bound to the real reward's `objectId`, built
+-- from retail ConsumableData without spawning a BlankObstacle stand-in or
+-- clobbering AttachLua / MapState.ActiveObstacles (B14; InteractLogic.lua:819-885,
+-- RewardLogic.lua:404-414), in the seat's context (its multipliers).
+function Game:SeatKindItem(seat, kind, objectId)
   local g = rom.game
   local function build()
-    local item = g.CreateConsumableItem(stand, kind, 0, { IgnoreSounds = true, RunProgressUpgradeEligible = true })
-    if item == nil then return nil end
+    local data = (type(g.ConsumableData) == "table" and g.ConsumableData[kind])
+      or (type(g.LootData) == "table" and g.LootData[kind])
+      or (type(g.ObstacleData) == "table" and g.ObstacleData[kind])
+    if type(data) ~= "table" then return nil end
+    local args = { IgnoreSounds = true, RunProgressUpgradeEligible = true }
+    local item = type(g.GetRampedConsumableData) == "function" and g.GetRampedConsumableData(data, args) or nil
+    if type(item) ~= "table" then return nil end
+    item.ObjectId = objectId
+    if item.RunProgress ~= nil and type(g.IsGameStateEligible) == "function"
+      and g.IsGameStateEligible(item, item.RunProgress.GameStateRequirements)
+      and type(g.OverwriteSelf) == "function" then
+      g.OverwriteSelf(item, item.RunProgress.PropertyChanges)
+    end
+    item.OnUsedFunctionName = item.OnUsedFunctionName or "UseConsumableItem"
+    if item.AddResources ~= nil and type(g.SetupResourceText) == "function" then
+      g.SetupResourceText(item)
+    end
     item.IgnorePurchase = true
     item.PurchaseRequirements = nil
-    g.ApplyConsumableItemResourceMultiplier(g.CurrentRun.CurrentRoom, item)
-    if item.ExtractValues ~= nil then g.ExtractValues(g.CurrentRun.Hero, item, item) end
+    if type(g.ApplyConsumableItemResourceMultiplier) == "function" then
+      g.ApplyConsumableItemResourceMultiplier(g.CurrentRun.CurrentRoom, item)
+    end
+    if item.ExtractValues ~= nil and type(g.ExtractValues) == "function" then
+      g.ExtractValues(g.CurrentRun.Hero, item, item)
+    end
     return item
   end
   local run, hero, s = g.CurrentRun, self:SeatHero(seat), self:SeatContext()
-  if SeatContext.active(s) and run.Hero ~= hero then return SeatContext.scoped(s, run, hero, build) end
+  if run.Hero ~= hero then return SeatContext.scoped(s, run, hero, build) end
   return build()
 end
 
--- lead 1B: `seat`'s share of a room reward is another kind than the object
--- (record.kinds, hack/reward_kinds.lua: the consolation prize of a seat that
--- took damage in a PerfectClear encounter). The seat gets its own kind: the
--- retail consumable use (UseConsumableItem) of that kind on a stand-in at
--- the object's spot, in its context. The object stays for the others; the
--- first claim releases the room's requirement (retail's own
--- CheckRoomExitsReady unlocks the exits). After the claim, after(record)
--- (a loot share's own end, hack/stock_reward.lua); without it the object
--- leaves once no online seat waits for its share.
+-- lead 1B / B14: `seat`'s share of a room reward is another kind than the
+-- object (record.kinds, hack/reward_kinds.lua: e.g. consolation prize). The
+-- seat runs retail UseConsumableItem on a pure consumable data table referencing
+-- the real object's ObjectId (no BlankObstacle stand-in); Destroy/UseableOff
+-- interception keeps the real object alive until no online seat waits for it
+-- (or `after(record)` retires a loot share).
 function Game:UseOwnKind(seat, record, object, after)
   local g = rom.game
   if Shares.taken(record, seat) then return nil, "already-taken seat=" .. seat end
@@ -338,45 +459,50 @@ function Game:UseOwnKind(seat, record, object, after)
   if g.AreScreensActive() then return nil, "a retail screen is open" end
   local kind = Shares.kind(record, seat)
   if kind == Shares.NONE then return nil, "seat " .. seat .. " has no share of this reward" end
-  local ok, stand = pcall(g.SpawnObstacle, { Name = "BlankObstacle", DestinationId = object.ObjectId, Group = "Standing" })
-  if not ok or not stockId(stand) then return nil, "no stand-in for the retail use" end
-  local built, item = pcall(self.SeatKindItem, self, seat, kind, stand)
-  local map = g.MapState
+  local built, item = pcall(self.SeatKindItem, self, seat, kind, object.ObjectId)
   if not built or type(item) ~= "table" then
-    if type(map) == "table" and type(map.ActiveObstacles) == "table" then map.ActiveObstacles[stand] = nil end
-    pcall(g.Destroy, { Id = stand })
     return nil, "no retail consumable " .. tostring(kind) .. (built and "" or (": " .. tostring(item)))
   end
+  local map = g.MapState
+  local waiting = Shares.waiting(record, self:UseSeats(), seat)
+  local last = (not after) and (#waiting == 0)
   local required = record.firstClaim == nil and type(map) == "table" and type(map.RoomRequiredObjects) == "table"
     and map.RoomRequiredObjects[object.ObjectId] or nil
   if required then map.RoomRequiredObjects[object.ObjectId] = nil end
   Shares.claim(record, seat, kind)
-  local task, why = self:RunStockUse(seat, object, "pickup", item)
+  local id = object.ObjectId
+  local afterDone
+  if last then
+    clearPickupProtection(self, id)
+  else
+    protectPickup(self, g, object)
+    afterDone = function() releasePickupProtection(self, g, id) end
+  end
+  local task, why = self:RunStockUse(seat, object, "pickup", item, nil, afterDone)
   if not task then
+    if not last then releasePickupProtection(self, g, id) end
     Shares.unclaim(record, seat)
     if required then map.RoomRequiredObjects[object.ObjectId] = required end
-    if type(map) == "table" and type(map.ActiveObstacles) == "table" then map.ActiveObstacles[stand] = nil end
-    pcall(g.Destroy, { Id = stand })
     return nil, why
   end
-  local waiting = Shares.waiting(record, self:UseSeats(), seat)
   if after then
+    if #waiting == 0 then clearPickupProtection(self, id) end
     after(record)
-  elseif #waiting == 0 then
+  elseif last and g.IdExists({ Id = id }) == true then
     retire(g, object)
   end
   return ("own kind=%s object=%s seat=%d waiting=%s"):format(tostring(kind), tostring(object.Name), seat,
     #waiting > 0 and table.concat(waiting, ",") or "none")
 end
 
--- D062: `seat` takes its own copy of a consumable room reward (UseConsumableItem).
--- Retail grants it in the seat's context. The seats before the last run the
--- retail use on a stand-in: an invisible obstacle on the spot takes the use's
--- removal (UseableOff, Destroy); the first claim also releases the room's
--- requirement, so retail's own CheckRoomExitsReady unlocks the exits. The
--- last seat takes the object itself (retail removes it). A seat whose share
--- is another kind (lead 1B) takes its own (Game:UseOwnKind). Loot rewards
--- (boon, hammer, pom) are shares (hack/stock_boon.lua).
+-- D062 / B14: `seat` takes its own copy of a consumable room reward
+-- (UseConsumableItem). Retail runs directly on the real reward object in the
+-- seat's context (no BlankObstacle stand-in). For seats before the last,
+-- Destroy / UseableOff are intercepted via SeatUseHooks and ActiveObstacles /
+-- RewardsToRestore are preserved while RoomRequiredObjects is released on the
+-- first claim so exits unlock; the last seat clears protection so retail
+-- disables and destroys the object cleanly. A seat whose share is another kind
+-- (lead 1B) takes its own (Game:UseOwnKind).
 function Game:UsePickup(seat, row, load)
   local g = rom.game
   local object = row.object
@@ -395,21 +521,23 @@ function Game:UsePickup(seat, row, load)
   local last = #waiting == 0
   local first = record.firstClaim == nil
   local map = g.MapState
-  local usee = object
-  if not last then
-    local ok, stand = pcall(g.SpawnObstacle, { Name = "BlankObstacle", DestinationId = object.ObjectId, Group = "Standing" })
-    if not ok or not stockId(stand) then return nil, "no stand-in for the retail use" end
-    usee = {}
-    for key, value in pairs(object) do usee[key] = value end
-    usee.ObjectId = stand
-    if first and type(map) == "table" and type(map.RoomRequiredObjects) == "table" then
-      map.RoomRequiredObjects[object.ObjectId] = nil
-    end
+  local id = object.ObjectId
+  local required = first and type(map) == "table" and type(map.RoomRequiredObjects) == "table"
+    and map.RoomRequiredObjects[id] or nil
+  local afterDone
+  if last then
+    clearPickupProtection(self, id)
+  else
+    protectPickup(self, g, object)
+    if required then map.RoomRequiredObjects[id] = nil end
+    afterDone = function() releasePickupProtection(self, g, id) end
   end
   Shares.claim(record, seat, object.Name)
-  local task, why = self:RunStockUse(seat, object, "pickup", usee)
+  local task, why = self:RunStockUse(seat, object, "pickup", object, nil, afterDone)
   if not task then
+    if not last then releasePickupProtection(self, g, id) end
     Shares.unclaim(record, seat)
+    if required then map.RoomRequiredObjects[id] = required end
     return nil, why
   end
   return ("pickup name=%s handler=%s seat=%d %s waiting=%s"):format(tostring(object.Name),

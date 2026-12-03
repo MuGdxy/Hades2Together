@@ -16,17 +16,11 @@
 -- send time, not one per scan.
 --
 -- D074/D076 netflow optimizations (100% protocol compatible):
---   1. Priority / deadline (EDF + SRPT) scheduling: units and commits carry
---      optional priority/deadline; an urgent commitNow preempts an incomplete
---      low-priority background warmup version by rebasing on the last wire-completed
---      version (completedV/completedDigests) and deferring the interrupted
---      background units until after the commit drains.
---   2. Cross-seat shared world unit encode/digest cache (Stream.newSharedCache):
---      multiple online seats encoding the same unchanged world key within one
---      tick/epoch encode and hash it once.
---   3. Aggregate bandwidth urgency-fair quota (Stream.allocateBudgets): distributes
---      an authority-wide uplink budget across 1-4 active seats without exceeding
---      per-seat or aggregate caps.
+--   Priority / deadline (EDF + SRPT) scheduling: units and commits carry
+--   optional priority/deadline; an urgent commitNow preempts an incomplete
+--   low-priority background warmup version by rebasing on the last wire-completed
+--   version (completedV/completedDigests) and deferring the interrupted
+--   background units until after the commit drains.
 --
 -- A sync point forces a full cycle at once (a consistent version of this
 -- moment) and asks for its commit (hubCommit): it goes out after every
@@ -80,64 +74,13 @@ function Stream.new()
     encoded = 0, lastCommitMs = nil, nextCycle = 0, credit = 0, lastUnits = {},
     -- Netflow scheduling & observability state (all optional/defaulted for hot-reload safety)
     completedV = 0, completedDigests = {}, inflight = {}, deferred = nil,
-    unitPolicies = nil, sharedCache = nil,
-    prioReorders = 0, cacheHits = 0, encodeSavedBytes = 0,
+    prioReorders = 0,
   }
-end
-
--- Cross-seat shared world unit encoding & digest cache.
--- Call Stream.sharedCacheTick(cache, epoch) once per authority tick/epoch.
-function Stream.newSharedCache()
-  return { epoch = 0, entries = {}, hits = 0, misses = 0, savedBytes = 0 }
-end
-
-function Stream.sharedCacheTick(cache, epoch)
-  if type(cache) ~= "table" then return end
-  local nextEpoch = epoch ~= nil and epoch or ((cache.epoch or 0) + 1)
-  if cache.epoch ~= nextEpoch then
-    cache.epoch = nextEpoch
-    cache.entries = {}
-  end
-end
-
-local function isSharedUnit(name, pred)
-  if type(pred) == "function" then return pred(name) == true end
-  if type(pred) == "table" then return pred[name] == true end
-  if pred == true then return true end
-  return false
-end
-
--- Encodes and hashes `name`, reusing the cached result when `shared` is true
--- within the current cache epoch. Returns text, digest, wasHit.
-function Stream.encodeShared(cache, name, encode, shared)
-  if type(cache) == "table" and shared then
-    local entry = cache.entries and cache.entries[name]
-    if entry ~= nil then
-      cache.hits = (cache.hits or 0) + 1
-      cache.savedBytes = (cache.savedBytes or 0) + #entry.text
-      return entry.text, entry.digest, true
-    end
-  end
-  local text = encode(name)
-  if text == nil then return nil, nil, false end
-  local digest = Stream.hash(text)
-  if type(cache) == "table" and shared then
-    cache.entries = cache.entries or {}
-    cache.misses = (cache.misses or 0) + 1
-    cache.entries[name] = { text = text, digest = digest }
-  end
-  return text, digest, false
-end
-
--- Attach or update per-unit scheduling policies: { [name] = { priority = 1..4, deadline = number, shared = bool } }.
-function Stream.setPolicy(st, policies)
-  st.unitPolicies = policies
 end
 
 local function resolveUnitPolicy(st, name, opts)
   local prio, deadline
   local op = opts and opts.policies and opts.policies[name]
-  local sp = st.unitPolicies and st.unitPolicies[name]
   if type(op) == "table" then
     prio, deadline = op.priority, op.deadline
   elseif type(op) == "number" then
@@ -145,8 +88,6 @@ local function resolveUnitPolicy(st, name, opts)
   end
   if prio == nil and opts and opts.priorities then prio = opts.priorities[name] end
   if deadline == nil and opts and opts.deadlines then deadline = opts.deadlines[name] end
-  if prio == nil and type(sp) == "table" then prio = sp.priority elseif prio == nil and type(sp) == "number" then prio = sp end
-  if deadline == nil and type(sp) == "table" then deadline = sp.deadline end
   if prio == nil and opts and opts.priority ~= nil then prio = opts.priority end
   if deadline == nil and opts and opts.deadline ~= nil then deadline = opts.deadline end
   return prio or Stream.PRIORITY.DELTA, deadline or HUGE_DEADLINE
@@ -192,17 +133,12 @@ function Stream.begin(st, names, opts)
 end
 
 -- One unit of the cycle: its current text.
--- Optional `opts`: { digest, cacheHit, priority, deadline }.
+-- Optional `opts`: { digest, priority, deadline }.
 function Stream.unit(st, name, text, opts)
   local cycle = st.cycle
   cycle.seen[name] = true
   local d = opts and opts.digest or Stream.hash(text)
-  if opts and opts.cacheHit then
-    st.cacheHits = (st.cacheHits or 0) + 1
-    st.encodeSavedBytes = (st.encodeSavedBytes or 0) + #text
-  else
-    st.encoded = st.encoded + #text
-  end
+  st.encoded = st.encoded + #text
   if st.digests[name] ~= d then
     local prio, deadline = resolveUnitPolicy(st, name, cycle.opts)
     if opts and opts.priority ~= nil then prio = opts.priority end
@@ -334,8 +270,8 @@ end
 -- Advances the cycle by up to `cpuBytes` of encoded text. encode(name) ->
 -- text; names() -> the unit names now (a new cycle starts every `period`
 -- seconds). Returns the new version when a cycle closed.
--- Optional `opts`: { sharedCache, isShared, priority, deadline, policies,
--- priorities, deadlines, partial }. When `opts` is `true` (or `opts.partial`
+-- Optional `opts`: { priority, deadline, policies, priorities, deadlines, partial }.
+-- When `opts` is `true` (or `opts.partial`
 -- is true), units omitted from names() keep their last version instead of
 -- being marked removed (used in local hub mode to skip the multi-MB world run
 -- unit "R" while only reinstalls are needed).
@@ -354,16 +290,13 @@ function Stream.scan(st, names, encode, cpuBytes, now, period, opts)
     if partial then st.cycle.partial = true end
   end
   local cycle, used = st.cycle, 0
-  local cache = (scanOpts and scanOpts.sharedCache) or st.sharedCache
-  local sharedPred = scanOpts and scanOpts.isShared
   while cycle.index <= #cycle.names and (used == 0 or used < cpuBytes) do
     local name = cycle.names[cycle.index]
     cycle.index = cycle.index + 1
-    local shared = isSharedUnit(name, sharedPred)
-    local text, digest, hit = Stream.encodeShared(cache, name, encode, shared)
+    local text = encode(name)
     if text then
-      Stream.unit(st, name, text, { digest = digest, cacheHit = hit })
-      if not hit then used = used + #text end
+      Stream.unit(st, name, text)
+      used = used + #text
     end
   end
   if cycle.index > #cycle.names then return Stream.close(st) end
@@ -410,7 +343,7 @@ end
 -- only; live run 15: the night's run unit, changed every frame, made each merge
 -- commit about 4 s at the budget). The version is still a full one: units not
 -- named keep their last version on the guest.
--- Optional `opts`: { priority, deadline, sharedCache, isShared, policies, priorities, deadlines }.
+-- Optional `opts`: { priority, deadline, policies, priorities, deadlines }.
 function Stream.commitNow(st, names, encode, info, now, partial, opts)
   local prio = commitPriority(info, partial, opts)
   maybePreemptBackground(st, prio)
@@ -424,12 +357,9 @@ function Stream.commitNow(st, names, encode, info, now, partial, opts)
   }
   Stream.begin(st, names, beginOpts)
   st.cycle.partial = partial or nil
-  local cache = (opts and opts.sharedCache) or st.sharedCache
-  local sharedPred = opts and opts.isShared
   for _, name in ipairs(st.cycle.names) do
-    local shared = isSharedUnit(name, sharedPred)
-    local text, digest, hit = Stream.encodeShared(cache, name, encode, shared)
-    if text then Stream.unit(st, name, text, { digest = digest, cacheHit = hit }) end
+    local text = encode(name)
+    if text then Stream.unit(st, name, text) end
   end
   Stream.close(st)
   st.commit = {
@@ -484,56 +414,6 @@ function Stream.take(st, rate, now, dt)
   return out
 end
 
--- Urgency-weighted water-filling aggregate bandwidth allocator across 1-4 seats.
--- `streams`: map { [seat] = streamState }. Returns { [seat] = rateBps } with
--- 0 <= rate[seat] <= perSeatRate and sum(rate) <= totalRate.
-function Stream.allocateBudgets(streams, totalRate, perSeatRate, now)
-  local alloc, weights, active = {}, {}, {}
-  local clock = now or 0
-  for seat, st in pairs(streams) do
-    alloc[seat] = 0
-    if st.queue[1] or st.commit or st.deferred then
-      local prio = Stream.PRIORITY.BACKGROUND
-      local deadline = HUGE_DEADLINE
-      if st.commit then
-        prio = st.commit.priority or Stream.PRIORITY.COMMIT
-        deadline = st.commit.deadline or HUGE_DEADLINE
-      elseif st.inflight and st.inflight[1] then
-        prio = st.inflight[1].priority or Stream.PRIORITY.DELTA
-        deadline = st.inflight[1].deadline or HUGE_DEADLINE
-      end
-      local boost = prio <= Stream.PRIORITY.COMMIT and 8.0 or (prio == Stream.PRIORITY.SYNC and 3.0 or 1.0)
-      local slack = (deadline < HUGE_DEADLINE / 2) and math.max(0.05, deadline - clock) or 10.0
-      weights[seat] = boost * (1.0 / slack + 1.0)
-      active[seat] = true
-    end
-  end
-  local rem = totalRate
-  while next(active) and rem > 1e-6 do
-    local wsum = 0
-    for seat in pairs(active) do wsum = wsum + weights[seat] end
-    if wsum <= 0 then break end
-    local capped = {}
-    for seat in pairs(active) do
-      local share = rem * (weights[seat] / wsum)
-      local room = perSeatRate - alloc[seat]
-      if share >= room - 1e-6 then
-        alloc[seat] = perSeatRate
-        rem = rem - room
-        capped[#capped + 1] = seat
-      end
-    end
-    if #capped == 0 then
-      for seat in pairs(active) do
-        alloc[seat] = alloc[seat] + rem * (weights[seat] / wsum)
-      end
-      break
-    end
-    for _, seat in ipairs(capped) do active[seat] = nil end
-  end
-  return alloc
-end
-
 -- The guest made version v visible (installed it).
 function Stream.ack(st, v, now)
   local pending = st.pendingAck
@@ -560,13 +440,13 @@ end
 function Stream.line(st, seat, budget)
   local last = {}
   for i = 1, math.min(4, #(st.lastUnits or {})) do last[i] = st.lastUnits[i] end
-  -- sent/encoded/encodeSavedBytes are cumulative byte counters that exceed 2^31-1 on long-running servers
+  -- sent/encoded are cumulative byte counters that exceed 2^31-1 on long-running servers
   -- (Lua 5.2 MSVC %d is 32-bit signed int and throws 'not a number in proper range').
-  return ("hubStream seat=%s v=%d sent=%.0f peak=%d budget=%d pending=%d chunks=%d cycles=%d encoded=%.0f commits=%d committed=%s lastCommitMs=%s nacks=%d lastUnits=%d:%s prioReorders=%d cacheHits=%d encodeSavedBytes=%.0f"):format(
+  return ("hubStream seat=%s v=%d sent=%.0f peak=%d budget=%d pending=%d chunks=%d cycles=%d encoded=%.0f commits=%d committed=%s lastCommitMs=%s nacks=%d lastUnits=%d:%s prioReorders=%d"):format(
     tostring(seat), st.v, st.sent, st.peak, budget or 0, Stream.pending(st), st.chunks, st.cycles, st.encoded,
     st.commits, tostring(st.committed or "none"), tostring(st.lastCommitMs or "none"), st.nacks,
     #(st.lastUnits or {}), #last > 0 and table.concat(last, ",") or "none",
-    st.prioReorders or 0, st.cacheHits or 0, st.encodeSavedBytes or 0)
+    st.prioReorders or 0)
 end
 
 return Stream

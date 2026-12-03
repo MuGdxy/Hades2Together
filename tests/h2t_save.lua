@@ -44,7 +44,7 @@ local function boot()
   g.CurrentRun.Hero = heroes[1]
   g.CurrentRun.CurrentRoom = { Name = "F_Combat01", Encounter = {} }
   -- an authority process: a Game with a seat context
-  local s = Ctx.new("off")
+  local s = Ctx.new()
   local reg = Hooks.new()
   assert(Ctx.setMode(s, g, "on", reg))
   local game = setmetatable({ session = Session.new("serve") }, { __index = Save.methods })
@@ -148,7 +148,7 @@ end)
 
 check("a restart: the world and every player's partition come back, digests equal", function()
   local want = game:H2TSaveDigests()
-  Ctx.setMode(s, g, "off", reg); Hooks.uninstall(reg, g)
+  Ctx.detach(s, g); Hooks.uninstall(reg, g)
   -- the new authority process boots a fresh world (/DirectLoad)
   local game2, s2, reg2 = boot()
   game2.refresh()
@@ -166,7 +166,7 @@ check("a restart: the world and every player's partition come back, digests equa
   game2.refresh()
   eq(game2.h2tRestore.result, "checked", "once")
   print("     " .. game2:H2TSaveLine())
-  Ctx.setMode(s2, g, "off", reg2); Hooks.uninstall(reg2, g)
+  Ctx.detach(s2, g); Hooks.uninstall(reg2, g)
 end)
 
 check("a damaged newest file: the previous one is used", function()
@@ -175,7 +175,7 @@ check("a damaged newest file: the previous one is used", function()
   game3.refresh()
   eq(game3.h2tRestore.result, "restored", "restored from prev")
   eq(game3.h2tRestore.from, "prev", "from .prev")
-  Ctx.setMode(s3, g, "off", reg3); Hooks.uninstall(reg3, g)
+  Ctx.detach(s3, g); Hooks.uninstall(reg3, g)
 end)
 
 check("a save of the old format (h2t-graph 1, digests in the writer's locale order) is refused as such", function()
@@ -189,7 +189,7 @@ check("a save of the old format (h2t-graph 1, digests in the writer's locale ord
   eq(game4.h2tRestore.result, "none", "nothing restored")
   assert(tostring(game4.h2tRestore.reason):find("cur: old format (h2t-graph 1", 1, true), game4.h2tRestore.reason)
   assert(tostring(game4.h2tRestore.reason):find("prev: old format (h2t-graph 1", 1, true), game4.h2tRestore.reason)
-  Ctx.setMode(s4, g, "off", reg4); Hooks.uninstall(reg4, g)
+  Ctx.detach(s4, g); Hooks.uninstall(reg4, g)
 end)
 
 print(("h2t_save: %d passed, %d failed"):format(passed, failed))

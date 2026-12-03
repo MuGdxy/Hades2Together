@@ -110,22 +110,17 @@ local function projectOptions(roomId, reward, claim)
         claim.grantOptions, claim.grantOption = {}, option
       end
       claim.grantOptions[#claim.grantOptions + 1] = option
-      -- Existing single-option clients can still pick their original weapon boon.
-      if option == "PoseidonWeaponBoon" then claim.grantOption = option end
     end
   end
 end
 
-local function readRoom(self, game, room, rewardsOnly)
+-- Explicit offer/encounter registration step (B15): registers newly observed
+-- encounters, anchored room rewards, loot shares and cross-reload offer links
+-- on `load`. Separated from `readRoomPure` so projection reads stay side-effect
+-- free.
+local function syncRoomOffers(self, game, room)
   local load = self:LoadedRoom(room)
-  if not load then return nil end
-  local view = {
-    id = roomInstance(self, load), name = load.name,
-    leaving = room.Leaving == true, exitsUnlocked = room.ExitsUnlocked == true,
-  }
-  if HubRoom.isMap(game, load.name) then return view end
-  if not rewardsOnly then view.exits = readExits(game.MapState) end
-  local visibleReward
+  if not load or HubRoom.isMap(game, load.name) then return nil end
   local encounter = room.Encounter
   if type(encounter) == "table" and stockName(encounter.Name) then
     local reward, point = readAnchoredReward(game, room, encounter, load.encounterDrop)
@@ -135,9 +130,6 @@ local function readRoom(self, game, room, rewardsOnly)
       load.encounterSerial = load.encounterSerial + 1
       id = load.encounterSerial
       load.encounters[encounter] = id
-    end
-    if hasCompletion then
-      view.encounter = { id = id, name = encounter.Name, completed = encounter.Completed }
     end
     if reward then
       load.offers = load.offers or {}
@@ -155,19 +147,45 @@ local function readRoom(self, game, room, rewardsOnly)
           if firstObservation then StockBoon.openShares(self, game, load) end
         end
       end
-      visibleReward = { id = offerId, encounterId = id, objectId = reward.ObjectId, kind = reward.Name }
-      if not rewardsOnly then
-        local x, y = self:location(reward.ObjectId)
-        if finite(x) and finite(y) then visibleReward.x, visibleReward.y = x, y end
-        if game.SessionMapState then
-          local target = game.SessionMapState.ActiveUseTarget
-          visibleReward.hostUseTarget = type(target) == "table" and target.ObjectId == reward.ObjectId
-        end
-      end
     end
   end
   -- Link a visible offer retained across reload before projecting each receipt.
   if self.session and Session.isAuthority(self.session) then StockBoon.reward(load) end
+  return load
+end
+
+-- Pure read projection of the loaded room (B15): never mutates `load`,
+-- encounter/offer serials, `boonOffer`, or share records. Call
+-- `Game:SyncRoomOffers(room)` first when new rewards may have appeared.
+local function readRoomPure(self, game, room, rewardsOnly)
+  local load = self:LoadedRoom(room)
+  if not load then return nil end
+  local view = {
+    id = roomInstance(self, load), name = load.name,
+    leaving = room.Leaving == true, exitsUnlocked = room.ExitsUnlocked == true,
+  }
+  if HubRoom.isMap(game, load.name) then return view end
+  if not rewardsOnly then view.exits = readExits(game.MapState) end
+  local visibleReward
+  local encounter = room.Encounter
+  if type(encounter) == "table" and stockName(encounter.Name) then
+    local reward = readAnchoredReward(game, room, encounter, load.encounterDrop)
+    local hasCompletion = type(encounter.Completed) == "boolean"
+    local id = load.encounters[encounter]
+    if hasCompletion and id then
+      view.encounter = { id = id, name = encounter.Name, completed = encounter.Completed }
+    end
+    if reward then
+      local offerId = load.offers and load.offers[reward]
+      if offerId then
+        visibleReward = { id = offerId, encounterId = id, objectId = reward.ObjectId, kind = reward.Name }
+        if not rewardsOnly then
+          local x, y = self:location(reward.ObjectId)
+          if finite(x) and finite(y) then visibleReward.x, visibleReward.y = x, y end
+        end
+      end
+    end
+  end
   for _, receipt in ipairs(Shares.list(load, "loot")) do
     local available = StockBoon.readOptions(self, game, load, receipt)
     local claims = Boon.claims(receipt, not available)
@@ -177,7 +195,7 @@ local function readRoom(self, game, room, rewardsOnly)
       end
       local row = { id = receipt.id, kind = receipt.kind, encounterId = receipt.encounterId, claims = claims }
       if visibleReward and visibleReward.id == row.id then
-        row.x, row.y, row.hostUseTarget = visibleReward.x, visibleReward.y, visibleReward.hostUseTarget
+        row.x, row.y = visibleReward.x, visibleReward.y
         row.objectId, visibleReward = visibleReward.objectId, nil
       end
       view.rewards = view.rewards or {}
@@ -189,6 +207,28 @@ local function readRoom(self, game, room, rewardsOnly)
     view.rewards[#view.rewards + 1] = visibleReward
   end
   return view
+end
+
+-- Compatibility wrapper for callers not yet migrated to explicit
+-- `Game:SyncRoomOffers(room)` + `Part.readRoomPure` (e.g. hack/reward.lua,
+-- scheduled for D104).
+local function readRoom(self, game, room, rewardsOnly)
+  syncRoomOffers(self, game, room)
+  return readRoomPure(self, game, room, rewardsOnly)
+end
+
+function Game:SyncRoomOffers(room)
+  local game = rom and rom.game
+  room = room or self:ActiveRoom(game)
+  if not room then return nil end
+  return syncRoomOffers(self, game, room)
+end
+
+function Game:ReadRoom(room, rewardsOnly)
+  local game = rom and rom.game
+  room = room or self:ActiveRoom(game)
+  if not room then return nil end
+  return readRoomPure(self, game, room, rewardsOnly)
 end
 
 local function readActor(self, unit, ignoreRunDeath)
@@ -281,7 +321,8 @@ function Game:ReadActors()
   local game = rom and rom.game
   local room = self:ActiveRoom(game)
   if not room then return actors end
-  actors.room = readRoom(self, game, room, false)
+  self:SyncRoomOffers(room)
+  actors.room = readRoomPure(self, game, room, false)
   if HubRoom.isMap(game, room.Name) then return actors end
   local activeEnemies = game.ActiveEnemies
   local teamRead, teamIds = gameCall("GetIds", { Name = "EnemyTeam" })
@@ -331,6 +372,8 @@ function Game:ViewEvents()
   return WorldView.drain(self)
 end
 
+Part.syncRoomOffers = syncRoomOffers
+Part.readRoomPure = readRoomPure
 Part.readRoom = readRoom
 
 return Part

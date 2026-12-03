@@ -51,8 +51,6 @@ function Game:HubMode()
   local g = rom.game
   local room = self:ActiveRoom(g)
   if not room or not HubRoom.isMap(g, room.Name) then return nil end
-  local st = self:HubLocalState()
-  if st.syncPoint then return nil end
   return "local", room.Name
 end
 

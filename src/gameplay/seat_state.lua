@@ -274,11 +274,11 @@ local ROWS = {
   { "PatchedClearedWithRecords", W, "once", "存档补丁标记（一次性）" },
   { "PatchedCosmeticRefunds", W, "once", "存档补丁标记（一次性）" },
   { "PatchedFinalBossMixers", W, "once", "存档补丁标记（一次性）" },
-  { "PatchedHecateAboutChronosBossW01", W, "once", "PatchLogic.lua", "存档补丁标记（一次性）" },
+  { "PatchedHecateAboutChronosBossW01", W, "once", "存档补丁标记（一次性）" },
   { "PatchedPostGigarosMixerIBoss", W, "once", "存档补丁标记（一次性）" },
-  { "PatchedRunResults3", W, "once", "PatchLogic.lua", "存档补丁标记（一次性）" },
+  { "PatchedRunResults3", W, "once", "存档补丁标记（一次性）" },
   { "PatchedShrineBountyRewards", W, "once", "存档补丁标记（一次性）" },
-  { "PatchedSpeechRecords2", W, "once", "PatchLogic.lua", "存档补丁标记（一次性）" },
+  { "PatchedSpeechRecords2", W, "once", "存档补丁标记（一次性）" },
   { "RemovedPreTyphonSurfaceRecords", W, "once", "存档补丁标记（一次性）" },
   { "IllegalConversationModification", W, "exclusive", "对白篡改标记（存档保护，世界）" },
   -- World: the nights (RunHistory is the team's history, D025)
@@ -784,11 +784,10 @@ end
 -- HubGardenPlot in Hub_Main's obstacles).
 -- (GardenPlots is global: every map load's DoPatches iterates it, PatchLogic.lua:52,
 -- and the world clock writes it on any map, GardenLogic.lua:160; serialcheck 2026-12-02.)
-SeatState.REACH = {}
 function SeatState.reach(row)
   if row.part == "display" then return "display" end
   if home(row) == P then return "personal" end
-  return SeatState.REACH[row.key] or "global"
+  return "global"
 end
 
 -- Display data (D073): what other seats see of a seat (eventually

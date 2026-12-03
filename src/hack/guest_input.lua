@@ -18,21 +18,19 @@ function Guest.states(game)
   return game.guestInputs
 end
 
-function Guest.supports(native, seat)
-  return native and native.h2t_guest_owner and (native.h2t_guest_capacity or seat == 2)
+function Guest.supports(native)
+  return native and native.h2t_guest_owner and native.h2t_guest_capacity
 end
 
--- The previous DLL exposed a single guest and expects the old argument count.
 local function call(native, seat, name, ...)
-  if not native.h2t_guest_capacity then return native[name](...) end
   local args = table.pack(...)
   args[args.n + 1] = seat
   return native[name](table.unpack(args, 1, args.n + 1))
 end
 
 function Guest.actor(native, seat)
-  if native and native.h2t_guest_actor and (native.h2t_guest_capacity or seat == 2) then
-    return call(native, seat, "h2t_guest_actor")
+  if native and native.h2t_guest_actor and native.h2t_guest_capacity then
+    return native.h2t_guest_actor(seat)
   end
 end
 
@@ -51,8 +49,8 @@ function Guest.seats(stockSeat, slots, retained)
 end
 
 local function checkStaff(game, state)
-  local ok, result = pcall(game.EquipGuestStaff, game, state)
-  state.staffStatus = ok and result or ("guest staff setup failed: " .. tostring(result))
+  local ok, result = pcall(game.EquipGuestWeapon, game, state)
+  state.staffStatus = ok and result or ("guest weapon setup failed: " .. tostring(result))
   state.staffPublication = state.publication
   return state.staffStatus == "equipped"
 end
@@ -103,18 +101,13 @@ local function updateSeat(game, native, seat)
     or room ~= state.room or hero ~= state.hero or (run and state.run ~= run)) then
     local keep = state.session == game.session and slot ~= nil and state.slot == slot
     state.retiring = true
-    local result
-    if native.h2t_guest_capacity then
-      result = native.h2t_guest_owner(0, state.load, 0, false, 0, seat, keep)
-    else
-      result = native.h2t_guest_owner(0, state.load, 0, false, 0)
-    end
+    local result = native.h2t_guest_owner(0, state.load, 0, false, 0, seat, keep)
     state.ready, state.sequence, state.id = false, nil, nil
     state.token, state.offlineBatch = nil, nil
     state.reason = result.status or "retirement pending"
     if result.epoch == 0 then
       if state.spawnMarker then game:ReleaseGuestSpawnPoint(state) end
-      if keep and native.h2t_guest_capacity then
+      if keep then
         game.guestInputs[seat] = { betweenRooms=true, seatId=seat, session=game.session,
           slot=slot, load=state.load, room=state.room, run=state.run, reason="waiting for room" }
       else
@@ -191,8 +184,9 @@ end
 
 function Guest.update(game, native)
   local slots = game.session and game.session.slots
+  if not Guest.supports(native) then return end
   for _, seat in ipairs(Guest.seats(game:StockSeat(), slots, Guest.states(game))) do
-    if Guest.supports(native, seat) then updateSeat(game, native, seat) end
+    updateSeat(game, native, seat)
   end
 end
 

@@ -426,5 +426,93 @@ check("Authority ExitPrompt suppressed when config.authorityPresentation == fals
   eq(w.game.exitPrompt.shown, false, "ExitPrompt cleared when switched back to false")
 end)
 
+-- ---------------------------------------------------------------------------
+-- 9. B15 WaitForEndOverlookAdvancedInput waitUntil wakeup timing (early & timeout)
+-- ---------------------------------------------------------------------------
+check("B15: WaitForEndOverlookAdvancedInput wakes via waitUntil + notifyExistingWaiters without 0.1s polling", function()
+  local _, w = both()
+  local g = w.g
+  local savedThread, savedWait, savedWaitUntil, savedNotify = g.thread, g.wait, g.waitUntil, g.notifyExistingWaiters
+  local now = 0
+  local timers, waiters = {}, {}
+  local waitDurations, waitUntilEvents = {}, {}
+
+  g.wait = function(dur)
+    waitDurations[#waitDurations + 1] = dur
+    local co = assert(coroutine.running())
+    timers[#timers + 1] = { at = now + dur, co = co }
+    coroutine.yield()
+  end
+  g.waitUntil = function(ev)
+    waitUntilEvents[#waitUntilEvents + 1] = ev
+    local co = assert(coroutine.running())
+    waiters[ev] = waiters[ev] or {}
+    table.insert(waiters[ev], co)
+    coroutine.yield()
+  end
+  g.notifyExistingWaiters = function(ev)
+    local list = waiters[ev]
+    if not list then return end
+    waiters[ev] = nil
+    for _, co in ipairs(list) do
+      if coroutine.status(co) == "suspended" then assert(coroutine.resume(co)) end
+    end
+  end
+  g.thread = function(fn, ...)
+    local co = coroutine.create(fn)
+    assert(coroutine.resume(co, ...))
+    return co
+  end
+  local function advance(dt)
+    now = now + dt
+    local i = 1
+    while i <= #timers do
+      if timers[i].at <= now then
+        local t = table.remove(timers, i)
+        if coroutine.status(t.co) == "suspended" then assert(coroutine.resume(t.co)) end
+      else
+        i = i + 1
+      end
+    end
+  end
+
+  -- Case A: early external wakeup at t=0.2s via AuthleanNotifyOverlookEnd before 1.0s timeout.
+  local retCalls = 0
+  g.MapState.InOverlookAdvanced = true
+  g.TestOverlookEarly = function() retCalls = retCalls + 1; g.MapState.InOverlookAdvanced = false end
+  local co1 = g.thread(function()
+    g.WaitForEndOverlookAdvancedInput(g.CurrentRun.CurrentRoom, {}, "TestOverlookEarly")
+  end)
+  eq(coroutine.status(co1), "suspended", "suspended on waitUntil")
+  eq(#waitUntilEvents, 1, "one waitUntil call")
+  eq(waitUntilEvents[1], "H2TAuthleanOverlookEnd", "overlook event name")
+  eq(#waitDurations, 1, "one timeout timer, no 0.1s polling")
+  eq(waitDurations[1], 1.0, "single 1.0s timeout wait")
+  advance(0.2)
+  eq(retCalls, 0, "still waiting before signal")
+  w.game:AuthleanNotifyOverlookEnd()
+  eq(coroutine.status(co1), "dead", "woken immediately on notifyExistingWaiters")
+  eq(retCalls, 1, "returnFunction ran on early wakeup")
+  advance(1.0)
+  eq(retCalls, 1, "expired timeout does not re-trigger")
+
+  -- Case B: no external signal -> timeout wakes at t=1.0s with zero polling.
+  local retCalls2 = 0
+  g.MapState.InOverlookAdvanced = true
+  g.TestOverlookTimeout = function() retCalls2 = retCalls2 + 1; g.MapState.InOverlookAdvanced = false end
+  local co2 = g.thread(function()
+    g.WaitForEndOverlookAdvancedInput(g.CurrentRun.CurrentRoom, {}, "TestOverlookTimeout")
+  end)
+  advance(0.5)
+  eq(coroutine.status(co2), "suspended", "still suspended at 0.5s")
+  eq(retCalls2, 0, "not fired before timeout")
+  advance(0.6)
+  eq(coroutine.status(co2), "dead", "woken at 1.0s timeout")
+  eq(retCalls2, 1, "returnFunction ran on timeout")
+  eq(#waitDurations, 2, "only 2 single-shot timeout waits total (zero 0.1s polling)")
+
+  g.thread, g.wait, g.waitUntil, g.notifyExistingWaiters = savedThread, savedWait, savedWaitUntil, savedNotify
+end)
+
 print(("authlean_stock: %d passed, %d failed"):format(passed, failed))
 if failed > 0 then os.exit(1) end

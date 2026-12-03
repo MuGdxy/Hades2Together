@@ -29,8 +29,19 @@ end
 table.sort(SORTED_NAMES)
 
 local MAX_WAIT_EVENT_SECONDS = 6.0
-local OVERLOOK_POLL_STEP = 0.1
 local OVERLOOK_TIMEOUT = 1.0
+local OVERLOOK_EVENT = "H2TAuthleanOverlookEnd"
+Part.OVERLOOK_EVENT = OVERLOOK_EVENT
+
+local function notifyOverlookEnd(g)
+  if type(g) == "table" and type(g.notifyExistingWaiters) == "function" then
+    g.notifyExistingWaiters(OVERLOOK_EVENT)
+  end
+end
+
+function Game:AuthleanNotifyOverlookEnd()
+  notifyOverlookEnd(rom and rom.game)
+end
 
 local function stateOf(self)
   local st = self.authlean
@@ -69,15 +80,30 @@ function Game:AuthleanWaitEvent(name, entry, nextFn, ...)
   -- WaitForEndOverlookAdvancedInput(room, overlookData, returnFunction):
   -- retail blocks on local NotifyOnControlPressed then invokes returnFunction
   -- (EndOverlookAdvanced), which clears MapState.InOverlookAdvanced and
-  -- removes the Overlook/OverlookAdvanced input blocks. Poll with a bounded
-  -- D079 timeout so the authority never hangs or leaks input blocks.
+  -- removes the Overlook/OverlookAdvanced input blocks. B15: wait on standard
+  -- waitUntil(OVERLOOK_EVENT) woken either by EndOverlookAdvanced / external
+  -- notifyExistingWaiters or a single D079 timeout thread (zero busy-polling).
   if name == "WaitForEndOverlookAdvancedInput" then
     local room, overlookData, returnFunction = ...
-    local waited = 0
-    while waited < OVERLOOK_TIMEOUT and type(g.MapState) == "table" and g.MapState.InOverlookAdvanced do
-      if type(g.wait) ~= "function" then break end
-      g.wait(OVERLOOK_POLL_STEP)
-      waited = waited + OVERLOOK_POLL_STEP
+    if type(g.MapState) == "table" and g.MapState.InOverlookAdvanced then
+      if type(g.waitUntil) == "function" and type(g.notifyExistingWaiters) == "function" then
+        local done = false
+        if type(g.thread) == "function" and type(g.wait) == "function" then
+          g.thread(function()
+            g.wait(OVERLOOK_TIMEOUT, "H2TAuthleanOverlookTimeout")
+            if not done then
+              done = true
+              notifyOverlookEnd(g)
+            end
+          end)
+        end
+        if not done and type(g.MapState) == "table" and g.MapState.InOverlookAdvanced then
+          g.waitUntil(OVERLOOK_EVENT, "H2TAuthleanOverlook")
+        end
+        done = true
+      elseif type(g.wait) == "function" then
+        g.wait(OVERLOOK_TIMEOUT)
+      end
     end
     if returnFunction ~= nil and type(g.CallFunctionName) == "function" then
       if type(g.MapState) ~= "table" or g.MapState.InOverlookAdvanced ~= false then
@@ -174,6 +200,11 @@ function Game:AuthleanHooks()
       end }
     end
   end
+  specs[#specs + 1] = { "EndOverlookAdvanced", function(nextFn, ...)
+    local out = table.pack(nextFn(...))
+    notifyOverlookEnd(rom and rom.game)
+    return table.unpack(out, 1, out.n)
+  end }
   return specs
 end
 

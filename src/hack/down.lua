@@ -238,7 +238,8 @@ local function endNight(game, stock, seat, hero, args, reason)
   local function kill()
     if stock.CurrentRun ~= run or hero.IsDead then return end
     if SeatContext.taskHero(stock) == hero then return game:RetailKill(hero, args) end
-    -- The seat context is off (tasks carry no context): a scope for the call.
+    -- When running under a minimal test harness without the resume hook installed,
+    -- scope the call directly to the seat hero.
     return SeatContext.scoped(s, run, hero, game.RetailKill, game, hero, args)
   end
   -- D085: the night's end is that seat's event: a dialogue its presentation

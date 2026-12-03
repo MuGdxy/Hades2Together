@@ -282,24 +282,7 @@ end
 function Game:EquipGuestWeapon(state, preferredPrimary)
   local g = rom.game
   local native = state and state.native
-  if not native then return "guest weapon binding unavailable" end
-  if not native.h2t_guest_equip_weapon then
-    if not native.h2t_guest_equip_staff then return "guest weapon binding unavailable" end
-    local actor = self:BoundGuestUnit(state.seatId)
-    if not actor or not actor.Weapons or not actor.Weapons.WeaponStaffSwing then return "guest has no default staff" end
-    local sets = g.WeaponSets and g.WeaponSets.HeroWeaponSets
-    if not sets or not sets.WeaponStaffSwing then return "stock staff set unavailable" end
-    local function equip()
-      return native.h2t_guest_equip_staff(state.seatId, state.load, state.publication, actor.ObjectId, sets.WeaponStaffSwing)
-    end
-    local status = equip()
-    if status == "staff package not loaded" then
-      g.LoadPackages({ Name = "WeaponStaffSwing", IgnoreAssert = true })
-      if self:BoundGuestUnit(state.seatId) ~= actor then return "guest weapon owner changed" end
-      status = equip()
-    end
-    return status
-  end
+  if not native or not native.h2t_guest_equip_weapon then return "guest weapon binding unavailable" end
 
   local actor = self:BoundGuestUnit(state.seatId)
   if not actor or type(actor.Weapons) ~= "table" then return "guest has no weapons table" end
@@ -406,10 +389,6 @@ function Game:EquipGuestWeapon(state, preferredPrimary)
     end
   end
   return status
-end
-
-function Game:EquipGuestStaff(state)
-  return self:EquipGuestWeapon(state)
 end
 
 -- Equip a stock primary weapon on any bound seat hero (stock or guest) in its

@@ -299,16 +299,6 @@ local function startPlayers()
       if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
       return playerClient.client:talk(op, k)
     end
-    -- D037/D041: the one guest entry for boon/reward choice (boon menu cards, test CLI probe).
-    public.chooseBoon = function(choice, op)
-      if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
-      return playerClient.client:chooseBoon(choice, op)
-    end
-    -- D061-2/D037: the one guest entry for closing this seat's run-clear screen.
-    public.closeRunClear = function()
-      if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
-      return playerClient.client:closeRunClear()
-    end
     -- D093/D037: the one guest entry for reporting cutscene done or skip.
     public.cutscene = function(idOrOp, op)
       if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
@@ -488,7 +478,6 @@ function Reload.load()
         if not open or not playerClient or not active.GuestUi then return end
         active.GuestUi.draw(playerClient.view, ImGui, {
           exitVote = public.exitVote, talk = public.talk,
-          chooseBoon = public.chooseBoon, closeRunClear = public.closeRunClear,
           cutscene = public.cutscene,
         }, open)
       end)
@@ -513,8 +502,8 @@ function Reload.load()
     active.Menu.publish(control, gameState, "waiting for first game update")
     print("[Hades2Together] status " .. control.statusPath)
     rom.log.info(string.format(
-      "[Hades2Together] control queue ready, role=%s page=http://127.0.0.1:%s/",
-      gameState.session.role, tostring(config.devPort)
+      "[Hades2Together] control queue ready, role=%s web=http://%s:%s/",
+      gameState.session.role, tostring(config.webBind or "127.0.0.1"), tostring(config.webPort or false)
     ))
   elseif ok then
     local webOk, webErr = pcall(syncAuthWeb, false)

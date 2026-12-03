@@ -48,9 +48,33 @@ local Game = Part.methods
 Part.PRODUCT_FUNCTIONS = { ResourceGiftedPresentation = "GiftPointsRare", FamiliarPointsGiftedPresentation = "GiftPointsRare" }
 -- GameState tables a holding condition reads through the team view.
 Part.TEAM_TABLES = { Resources = true, LifetimeResourcesGained = true, LifetimeResourcesSpent = true }
--- The cauldron (the GhostAdmin screen's OpenedFrom in the Crossroads; retail
--- presentations name it by id, GhostAdminPresentation.lua:197).
-Part.CAULDRON_ID = 558175
+-- Derives the Crossroads cauldron ObjectId semantically from the active screen,
+-- active obstacles, or retail HubRoomData.Hub_Main.ObstacleData (Name == "GhostAdmin"
+-- or OnUsedFunctionName == "UseGhostAdmin").
+local function findCauldronIn(obstacles)
+  if type(obstacles) ~= "table" then return nil end
+  for id, obj in pairs(obstacles) do
+    if type(id) == "number" and type(obj) == "table"
+      and (obj.Name == "GhostAdmin" or obj.OnUsedFunctionName == "UseGhostAdmin"
+        or obj.OnUsedFunctionName == "UseCauldronCookComplete"
+        or obj.OnUsedFunctionName == "UseCauldronCookActivePresentation") then
+      return id
+    end
+  end
+  return nil
+end
+
+local function cauldronId(g)
+  local screen = type(g.ActiveScreens) == "table" and g.ActiveScreens.GhostAdmin
+  if type(screen) == "table" and type(screen.OpenedFrom) == "table" and type(screen.OpenedFrom.ObjectId) == "number" then
+    return screen.OpenedFrom.ObjectId
+  end
+  local id = findCauldronIn(type(g.MapState) == "table" and g.MapState.ActiveObstacles)
+  if id then return id end
+  local hub = type(g.HubRoomData) == "table" and g.HubRoomData.Hub_Main
+  return findCauldronIn(type(hub) == "table" and hub.ObstacleData)
+end
+Part.cauldronId = cauldronId
 
 local function ctx(self) return self:SeatContext() end
 local function active(self)
@@ -168,7 +192,10 @@ local function worldEffect(g, data, payers, game)
     -- every payer gets one then (Game:CookComplete), so the payers are kept.
     local payerIds = {}
     for _, seat in ipairs(payers) do payerIds[#payerIds + 1] = game:SeatIdentity(seat) end
-    g.GameState.CookStatus[Part.CAULDRON_ID] = { ItemName = name, TimeRemaining = data.CookTime, H2TPayers = payerIds }
+    local cid = cauldronId(g)
+    if cid ~= nil then
+      g.GameState.CookStatus[cid] = { ItemName = name, TimeRemaining = data.CookTime, H2TPayers = payerIds }
+    end
   else
     local fnName = data.OnActivateFinishedFunctionName
     local default = fnName and Part.PRODUCT_FUNCTIONS[fnName]
@@ -296,7 +323,7 @@ function Game:UpdateWorldBuy(now)
   end
   -- In the Crossroads local mode every seat's increments go up first (their
   -- wallets are what pays; hub H7, hack/hub_talk.lua HubBuyBeforeExecute).
-  if type(self.HubBuyBeforeExecute) == "function" and self:HubBuyBeforeExecute(p, now) then return p end
+  if type(self.HubBuyBeforeExecute) == "function" and self:HubBuyBeforeExecute(p, self.worldBuyClock) then return p end
   return self:WorldBuyExecute()
 end
 
@@ -574,11 +601,6 @@ function Game:StoryResetReturn(nextFn, ...)
 end
 
 function Game:PerseatHooks()
-  -- Per-seat state exists only while the seat context is on; off, retail runs
-  -- untouched (the control group of tests/seat_context.lua). `seatctx on|off`
-  -- syncs the hooks again.
-  local s = self:SeatContext()
-  if not (s and s.mode == "on") then return {} end
   local specs = {
     { "IsGameStateEligible", function(nextFn, ...) return self:TeamEligible(nextFn, ...) end },
     { "RequireAffordableGhostAdminItems", function(nextFn, ...) return self:TeamAffordable(nextFn, ...) end },

@@ -254,7 +254,7 @@ return function(root, test, eq, viewport)
       -- The authority has a world before it seats anyone (D087 Game:JoinFacts).
       host.game.GameState = {}
       local actor = { ObjectId = 82, Health = 24, MaxHealth = 30 }
-      host.rom.data = { h2t_guest_actor = function() return { id = 82, load = 1, actor = actor } end }
+      host.rom.data = { h2t_guest_capacity = true, h2t_guest_actor = function() return { id = 82, load = 1, actor = actor } end }
       local capture = host.public.captureInput
       host.public.captureInput = function(seat, frame)
         assert(seat == 2)

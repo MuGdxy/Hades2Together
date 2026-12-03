@@ -95,7 +95,7 @@ stock.ActiveEnemies = {}
 local e = { ObjectId = 81, Name = "Brawler", MaxHealth = 100, Health = 100 }
 stock.ActiveEnemies[81] = e
 
-local config = { seatContext = "off" }
+local config = {}
 local env = setmetatable({ config = config, rom = { game = stock, log = { warning = error, info = noop }, data = {
   h2t_guest_capacity = true, h2t_guest_actor = function(seat)
     if seat == 2 then return { actor = guest, id = guest.ObjectId, load = 1 } end
@@ -364,20 +364,18 @@ check("a CurrentRun.Hero H2T did not set is adopted (new hero table from retail)
   eq(stock.CurrentRun.Hero, host, "back")
 end)
 
-check("off: no swap; switching off gives the world back to the stock hero", function()
+check("detach: restoring the world to the stock hero; reinstall keeps seats", function()
   inScope(guest, function() stock.SessionMapState.SpellInProgress = "guest" end)
   stock.SessionMapState.SpellInProgress = "host"
   local swaps = tonumber(Ctx.lines(s)[#Ctx.lines(s)]:match("swaps=(%d+)"))
   inScope(guest, function() eq(stock.SessionMapState.SpellInProgress, "guest", "on: seat 2's") end)
-  eq(console("seatctx off"):match("^OK seatctx off") ~= nil, true, "off")
-  eq(stock.SessionMapState.SpellInProgress, "host", "off: the stock hero's value in the world")
+  assert(console("seatctx off"):match("^ERR usage:"), "seatctx off refused")
+  Ctx.detach(s, stock)
+  eq(stock.SessionMapState.SpellInProgress, "host", "detached: the stock hero's value in the world")
   local mid = tonumber(Ctx.lines(s)[#Ctx.lines(s)]:match("swaps=(%d+)"))
-  inScope(guest, function() eq(stock.SessionMapState.SpellInProgress, "host", "off: shared as retail") end)
-  hit(guest, 1)
-  eq(tonumber(Ctx.lines(s)[#Ctx.lines(s)]:match("swaps=(%d+)")), mid, "off: no swap")
   assert(mid >= swaps + 2)
   assert(console("seatctx on"):match("^OK seatctx on"))
-  inScope(guest, function() eq(stock.SessionMapState.SpellInProgress, "guest", "on again: seat 2's kept value") end)
+  inScope(guest, function() eq(stock.SessionMapState.SpellInProgress, "guest", "reinstalled: seat 2's kept value") end)
   stock.SessionMapState.SpellInProgress = nil
   inScope(guest, function() stock.SessionMapState.SpellInProgress = nil end)
   guest.Health = 30

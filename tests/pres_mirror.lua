@@ -178,7 +178,7 @@ local function makeAuthorityWorld()
   g.StopSecretMusicTheme = function() g.AudioState.SecretMusicName = nil end
 
   rom = { game = g, data = {}, log = { warning = function() end, info = function() end } }
-  config = { authorityPresentation = false, seatContext = "off" }
+  config = { authorityPresentation = false }
 
   local session = Session.new("serve")
   Session.join(session, "P1")
