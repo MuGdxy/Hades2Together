@@ -61,6 +61,7 @@ local TalkLines = import("gameplay/talk_lines.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local Personal = import("hack/seat_personal.lua")
 local TaskAlias = import("hack/task_alias.lua")
+local AuthSink = import("hack/auth_sink.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -515,14 +516,9 @@ function Game:TalkRemote(seat, source, textLines, args)
   call.unit, call.lines, call.ran = source, textLines, {}
   call.event = "H2TTalkDone#" .. call.id
   local hero = self:SeatHero(seat)
-  local ctx = self:SeatContext()
-  local run = g.CurrentRun
   local function onSeat(fn, ...)
     if type(fn) ~= "function" then return end
-    if hero and SeatContext.active(ctx) and run and run.Hero ~= hero then
-      return pcall(SeatContext.scoped, ctx, run, hero, fn, ...)
-    end
-    return pcall(fn, ...)
+    return pcall(AuthSink.withSeat, self, seat, fn, ...)
   end
   -- Stock 218-219 for the talker's hero on the authority.
   if type(hero) == "table" then
@@ -583,9 +579,6 @@ function Game:TalkRunEffect(seat, fn, occurrence, source, call)
   local g = rom.game
   local f = g[fn]
   if type(f) ~= "function" or type(g.thread) ~= "function" then return false end
-  local hero = self:SeatHero(seat)
-  local ctx = self:SeatContext()
-  local run = g.CurrentRun
   local holder = occurrence.holder
   local function body()
     -- The arguments the stock caller passes (NarrativeLogic.lua 233-538); no screen on the authority.
@@ -597,13 +590,7 @@ function Game:TalkRunEffect(seat, fn, occurrence, source, call)
     return f(source, occurrence.args)
   end
   TaskAlias.wrap(body, f)
-  local ok = pcall(function()
-    if hero and SeatContext.active(ctx) and run and run.Hero ~= hero then
-      SeatContext.scoped(ctx, run, hero, g.thread, body)
-    else
-      g.thread(body)
-    end
-  end)
+  local ok = pcall(AuthSink.threadWithSeat, self, seat, body)
   return ok
 end
 
@@ -672,6 +659,30 @@ end
 -- seat once the initiator is offline) plays it and reports its end (advance,
 -- the same path). The authority keeps no presentation time; a silent
 -- reporter only meets the timeout guard (config.talkAutoTimeout, auto-timeout).
+-- B10: retail DisplayTextLine (NarrativeLogic.lua:652-1077) runs directly in
+-- BOTH modes. With authorityPresentation off (default), AuthSink.runHeadless
+-- sinks all portraits, boxes, speech cues, decorative waits, and local input
+-- notifications while preserving retail LineHistory, waitUntil(NEXT/CHOICE),
+-- TextLinesChoiceRecord, and chosen-branch PlayTextLine (which pauses the
+-- display sink via AuthSink.pause so branch gameplay effects run intact).
+local TALK_LINE_SINKS = {
+  PlaySpeech = true,
+  PlaySpeechCue = true,
+  ShowContinueArrow = true,
+  AutoAdvanceNarration = true,
+  NotifyOnControlPressed = true,
+  NotifyOnInteract = true,
+  ToggleCombatControl = true,
+  EnableGamepadCursor = true,
+  DisableGamepadCursor = true,
+  AddInputBlock = true,
+  RemoveInputBlock = true,
+  Destroy = true,
+  FlipHorizontal = true,
+  killTaggedThreads = true,
+  killWaitUntilThreads = true,
+}
+
 function Game:TalkLine(original, screen, source, line, parentLine, nextLine, args, ...)
   local t = self.talk and self:TalkState()
   if not t or not Dialogue.playing(t) or not self:TalkSharedTask() or type(line) ~= "table" then
@@ -682,36 +693,29 @@ function Game:TalkLine(original, screen, source, line, parentLine, nextLine, arg
   if not ok then info = { wait = line.Choices and "choice" or "advance", choices = line.Choices and {} or nil } end
   local mainline = info.wait == "choice" and self:TalkMainline(type(parentLine) == "table" and parentLine.Name or nil)
   local shown = Dialogue.showLine(t, info, clock(self), tick(self), config and config.exitVoteSeconds, mainline)
+  if shown then shown.screen = screen end
+
+  local results
   if self:TalkPresent() then
-    if shown then shown.screen = screen end
-    local results = table.pack(pcall(original, screen, source, line, parentLine, nextLine, args, ...))
-    if shown and t.shared.line == shown then Dialogue.lineDone(t, clock(self), tick(self)) end
-    if not results[1] then error(results[2], 0) end
-    return table.unpack(results, 2, results.n)
+    results = table.pack(pcall(original, screen, source, line, parentLine, nextLine, args, ...))
+  else
+    results = table.pack(pcall(AuthSink.runHeadless, g, {
+      hooks = type(self.Hooks) == "function" and self:Hooks() or nil,
+      skipWaits = true,
+      syntheticScreenIds = true,
+      extraSinks = TALK_LINE_SINKS,
+      overrides = {
+        PlayTextLine = function(nextFn, ...)
+          if shown and t.shared.line == shown then Dialogue.lineDone(t, clock(self), tick(self)) end
+          return AuthSink.pause(nextFn, ...)
+        end,
+      },
+    }, original, screen, source, line, parentLine, nextLine, args, ...))
   end
-  local selected
-  if shown and info.wait == "advance" then
-    g.waitUntil(NEXT)
-  elseif shown and info.wait == "choice" then
-    g.waitUntil(CHOICE)
-    selected = type(line.Choices) == "table" and shown.result and line.Choices[shown.result] or nil
-    if selected and type(parentLine) == "table" and parentLine.Name then
-      if type(g.CurrentRun) == "table" then
-        g.CurrentRun.TextLinesChoiceRecord = g.CurrentRun.TextLinesChoiceRecord or {}
-        g.CurrentRun.TextLinesChoiceRecord[parentLine.Name] = selected.ChoiceText
-      end
-      if type(g.GameState) == "table" then
-        g.GameState.TextLinesChoiceRecord = g.GameState.TextLinesChoiceRecord or {}
-        g.GameState.TextLinesChoiceRecord[parentLine.Name] = selected.ChoiceText
-      end
-    end
-  end
+
   if shown and t.shared.line == shown then Dialogue.lineDone(t, clock(self), tick(self)) end
-  if selected and type(g.PlayTextLine) == "function" then
-    selected.Name = parentLine.Name .. selected.ChoiceText
-    g.PlayTextLine(screen, selected, line, line, source, { SkipRecords = true })
-  end
-  return true
+  if not results[1] then error(results[2], 0) end
+  return table.unpack(results, 2, results.n)
 end
 
 -- Timeout guard of an auto line whose reporting window stays silent (s).

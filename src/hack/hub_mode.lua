@@ -36,6 +36,7 @@ local HubLocal = import("client/hub_local.lua")
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local TaskAlias = import("hack/task_alias.lua")
+local AuthSink = import("hack/auth_sink.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -303,33 +304,42 @@ function Game:ObserveHubEntry(nextFn, source, args, ...)
   return nextFn(source, args, ...)
 end
 
-local function restoreFlashbackHero(hero, data)
-  if type(hero) ~= "table" or type(data) ~= "table" then return end
-  hero.SubtitleColor = data.SubtitleColor
-  hero.LineHistoryName = nil
-  hero.AttachedAnimationName = data.AttachedAnimationName
-  hero.Portrait = data.Portrait
-end
-
--- D089 / D078: retail ConcludeFlashback (FlashbackPresentation.lua:788-828),
--- its data steps only (clearing SessionState.InFlashback, restoring HeroData
--- fields overwritten by the flashback room, clearing CurrentHubRoom so
--- StartDeathLoop runs on Hub_Main, and loading Hub_Main). Audio, radial blur,
--- fadeout waits, RequestSave and voice lines stay off the authority.
-function Part.concludeFlashbackData(g, stockHero)
-  if type(g.SessionState) == "table" then g.SessionState.InFlashback = false end
-  if type(g.CurrentRun) == "table" then restoreFlashbackHero(g.CurrentRun.Hero, g.HeroData) end
-  if type(stockHero) == "table" and (type(g.CurrentRun) ~= "table" or stockHero ~= g.CurrentRun.Hero) then
-    restoreFlashbackHero(stockHero, g.HeroData)
+-- B10 / D089 / D078: run retail ConcludeFlashback (FlashbackPresentation.lua:788-828)
+-- directly inside AuthSink.runHeadless so SessionState.InFlashback, HeroData
+-- restoration, CurrentHubRoom = nil, and LoadMap("Hub_Main") come from retail
+-- while audio, radial blur, fade waits, RequestSave, and voice lines are sunk.
+function Part.concludeFlashbackData(g, stockHero, retailFn, hooks)
+  local fn = retailFn or g.ConcludeFlashback
+  assert(type(fn) == "function", "retail ConcludeFlashback unavailable")
+  local out = table.pack(AuthSink.runHeadless(g, {
+    hooks = hooks,
+    skipWaits = true,
+    extraSinks = {
+      AddInputBlock = true,
+      RemoveInputBlock = true,
+      FullScreenFadeOutAnimation = true,
+      RequestSave = true,
+      CreateDevSaveName = true,
+      UnloadPackages = true,
+      ResumeMusic = true,
+      thread = true,
+    },
+  }, fn))
+  -- Multi-seat rule: retail restores CurrentRun.Hero; mirror the restored
+  -- fields onto stockHero if the initiator was another seat.
+  if type(stockHero) == "table" and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table"
+    and stockHero ~= g.CurrentRun.Hero then
+    local h = g.CurrentRun.Hero
+    stockHero.SubtitleColor = h.SubtitleColor
+    stockHero.LineHistoryName = h.LineHistoryName
+    stockHero.AttachedAnimationName = h.AttachedAnimationName
+    stockHero.Portrait = h.Portrait
   end
-  g.CurrentHubRoom = nil
-  if type(g.LoadMap) == "function" then g.LoadMap({ Name = "Hub_Main", ResetBinks = false }) end
+  return table.unpack(out, 1, out.n)
 end
 
 -- Hook of retail ConcludeFlashback on the authority (D089): runs once per map
--- load in the initiator's context; data steps only unless authorityPresentation
--- is on (debug). The subsequent Hub_Main load triggers ObserveHubEntry, which
--- commits Hub_Main to every online seat so all guests enter it in local mode.
+-- load in the initiator's context; headless unless authorityPresentation is on.
 function Game:HubConcludeFlashback(nextFn, ...)
   if not (self.session and Session.isAuthority(self.session)) then return nextFn(...) end
   local g = rom.game
@@ -340,7 +350,8 @@ function Game:HubConcludeFlashback(nextFn, ...)
   st.concludes = (st.concludes or 0) + 1
   if type(self.TalkPresent) == "function" and self:TalkPresent() then return nextFn(...) end
   local stockHero = type(self.StockHero) == "function" and self:StockHero() or nil
-  return Part.concludeFlashbackData(g, stockHero)
+  local hooks = type(self.Hooks) == "function" and self:Hooks() or nil
+  return Part.concludeFlashbackData(g, stockHero, nextFn, hooks)
 end
 
 function Game:HubLocalHooks()

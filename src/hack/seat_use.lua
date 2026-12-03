@@ -40,6 +40,7 @@ local Session = import("protocol/session.lua")
 local StockBoon = import("hack/stock_boon.lua")
 local Shares = import("gameplay/shares.lua")
 local Util = import("hack/game_util.lua")
+local AuthSink = import("hack/auth_sink.lua")
 local stockId = Util.stockId
 
 local Part = { methods = {} }
@@ -235,18 +236,8 @@ function Game:RunStockUse(seat, object, kind, usee, prelude, afterDone)
     if not ok then task.error = tostring(err):gsub("%s+", " "):sub(1, 160) end
     if afterDone then afterDone(ok, err) end
   end
-  if parked and type(self.ThreadInSeatContext) == "function" then
-    if not self:ThreadInSeatContext(seat, stockUse, g, usee or object, user, done, prelude) then
-      return nil, "seat context unavailable"
-    end
-  -- Only when SeatContext's resume hook is installed does a task keep its hero
-  -- across yields; scoping without it would run the first slice as `user` and
-  -- the continuation as the rest hero (leaving SetPlayerInvulnerable on `user`).
-  elseif SeatContext.active(s) and run.Hero ~= user then
-    SeatContext.scoped(s, run, user, g.thread, stockUse, g, usee or object, user, done, prelude)
-  else
-    g.thread(stockUse, g, usee or object, user, done, prelude)
-  end
+  local ok = AuthSink.threadWithSeat(self, seat, stockUse, g, usee or object, user, done, prelude)
+  if not ok then return nil, "seat context unavailable" end
   return task
 end
 
@@ -406,32 +397,35 @@ local function retire(g, object)
   if type(g.Destroy) == "function" then g.Destroy({ Id = object.ObjectId }) end
 end
 
--- The retail consumable `kind` bound to the real reward's `objectId`, built
--- from retail ConsumableData without spawning a BlankObstacle stand-in or
--- clobbering AttachLua / MapState.ActiveObstacles (B14; InteractLogic.lua:819-885,
--- RewardLogic.lua:404-414), in the seat's context (its multipliers).
+-- B10 / B14: build the retail consumable `kind` bound to the real reward's
+-- `objectId` by invoking retail CreateConsumableItem (InteractLogic.lua:819-914)
+-- inside AuthSink.withSeat + AuthSink.runHeadless, sinking AttachLua / AddToGroup /
+-- packages and preserving MapState.ActiveObstacles[objectId] so the real room
+-- reward obstacle is never clobbered.
 function Game:SeatKindItem(seat, kind, objectId)
   local g = rom.game
   local function build()
-    local data = (type(g.ConsumableData) == "table" and g.ConsumableData[kind])
-      or (type(g.LootData) == "table" and g.LootData[kind])
-      or (type(g.ObstacleData) == "table" and g.ObstacleData[kind])
-    if type(data) ~= "table" then return nil end
-    local args = { IgnoreSounds = true, RunProgressUpgradeEligible = true }
-    local item = type(g.GetRampedConsumableData) == "function" and g.GetRampedConsumableData(data, args) or nil
+    local map = type(g.MapState) == "table" and g.MapState or nil
+    local obstacles = map and type(map.ActiveObstacles) == "table" and map.ActiveObstacles or nil
+    local prevObstacle = obstacles and obstacles[objectId] or nil
+    local ok, item = pcall(AuthSink.runHeadless, g, {
+      hooks = type(self.Hooks) == "function" and self:Hooks() or nil,
+      skipWaits = true,
+      extraSinks = {
+        AddToGroup = true,
+        LoadVoiceBanks = true,
+        LoadPackages = true,
+        UpdateCostText = true,
+        DebugAssert = true,
+      },
+    }, g.CreateConsumableItem, objectId, kind, nil, { IgnoreSounds = true, RunProgressUpgradeEligible = true })
+    if obstacles then obstacles[objectId] = prevObstacle end
+    if not ok then error(item, 0) end
     if type(item) ~= "table" then return nil end
-    item.ObjectId = objectId
-    if item.RunProgress ~= nil and type(g.IsGameStateEligible) == "function"
-      and g.IsGameStateEligible(item, item.RunProgress.GameStateRequirements)
-      and type(g.OverwriteSelf) == "function" then
-      g.OverwriteSelf(item, item.RunProgress.PropertyChanges)
-    end
-    item.OnUsedFunctionName = item.OnUsedFunctionName or "UseConsumableItem"
-    if item.AddResources ~= nil and type(g.SetupResourceText) == "function" then
-      g.SetupResourceText(item)
-    end
     item.IgnorePurchase = true
     item.PurchaseRequirements = nil
+    item.ResourceCosts = nil
+    item.ManualRecordUse = nil
     if type(g.ApplyConsumableItemResourceMultiplier) == "function" then
       g.ApplyConsumableItemResourceMultiplier(g.CurrentRun.CurrentRoom, item)
     end
@@ -440,9 +434,7 @@ function Game:SeatKindItem(seat, kind, objectId)
     end
     return item
   end
-  local run, hero, s = g.CurrentRun, self:SeatHero(seat), self:SeatContext()
-  if run.Hero ~= hero then return SeatContext.scoped(s, run, hero, build) end
-  return build()
+  return AuthSink.withSeat(self, seat, build)
 end
 
 -- lead 1B / B14: `seat`'s share of a room reward is another kind than the

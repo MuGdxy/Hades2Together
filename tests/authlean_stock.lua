@@ -1,9 +1,10 @@
--- Authority presentation slimming (D078/D079; src/hack/authlean.lua,
--- src/hack/credits.lua, src/gameplay/presentation_effects.lua) on the
--- installed retail scripts: verifies config.authorityPresentation = true vs
--- false produces byte-identical canonical state digests (modulo explicit
--- audio/HUD allowlist) across combat, Boss, Cauldron, Fishing, Flashback,
--- WaitEvent, and full EndCredits01 scroll.
+-- Authority presentation slimming via generic visibility sink (B12 / D078 / D079;
+-- src/hack/auth_sink.lua, src/hack/authlean.lua, src/gameplay/presentation_effects.lua)
+-- on the installed retail scripts: verifies config.authorityPresentation = true vs
+-- false produces byte-identical canonical state digests (modulo explicit audio/HUD
+-- allowlist) across combat, Boss, Cauldron, Fishing (both branches), Flashback,
+-- ALL 5 WaitEvent entries (zero hangs), and full EndCredits01 scroll (via retail
+-- SpawnCredit under AuthSink.runHeadless).
 --   luatex --luaonly tests/authlean_stock.lua <Content/Scripts>
 local scripts = assert(arg[1], "pass the installed Content/Scripts directory")
 
@@ -75,8 +76,7 @@ local function stateDigest(g)
   }, {}, "root")
 end
 
--- Build an isolated stock world + authority Game instance for one mode (loaded
--- once per mode and reset before each scenario for fast, deterministic runs).
+-- Build an isolated stock world + authority Game instance for one mode.
 local function buildWorld(authorityPresentation)
   local g = dofile("tests/lib/stock_world.lua")(scripts)
   local noop = function() end
@@ -92,6 +92,7 @@ local function buildWorld(authorityPresentation)
     counters.kills = 0
     counters.inputBlocks = 0
     counters.notifyWait = 0
+    counters.moves = 0
   end
   resetCounters()
 
@@ -113,8 +114,9 @@ local function buildWorld(authorityPresentation)
   g.CreateTextBox = function() counters.createTextBox = counters.createTextBox + 1; return 1 end
   g.CreateScreenObstacle = function() counters.createScreenObstacle = counters.createScreenObstacle + 1; return 9001 end
   g.SpawnScreenObstacle = g.CreateScreenObstacle
+  g.Move = function() counters.moves = counters.moves + 1 end
   for _, name in ipairs({
-    "ModifyTextBox", "DestroyTextBox", "Destroy", "DestroyOnDelay", "Move", "SetAlpha",
+    "ModifyTextBox", "DestroyTextBox", "Destroy", "DestroyOnDelay", "SetAlpha",
     "SetScale", "SetColor", "SetAnimation", "StopAnimation", "Flash", "Shake", "ShakeScreen",
     "FocusCamera", "LockCamera", "PanCamera", "AdjustColorGrading", "AdjustFullscreenBloom",
     "AdjustRadialBlurStrength", "AdjustRadialBlurDistance", "AdjustZoom", "FadeOut", "FadeIn",
@@ -204,7 +206,7 @@ local function buildWorld(authorityPresentation)
     g.GameState.Resources = { MetaCardPointsCommon = 10, PlantFMoly = 5 }
     g.CurrentRun.ResourcesGained = {}
     g.CurrentHubRoom = nil
-    game.authlean = { pureSkipped = 0, fixedWaits = 0, waitEvents = 0, creditsBypassed = 0 }
+    game.authlean = { sunkCalls = 0, waitEvents = 0, creditsBypassed = 0 }
     game.credits = nil
     game.creditsLast = nil
     game.exitPrompt = nil
@@ -237,61 +239,78 @@ local function both()
 end
 
 -- ---------------------------------------------------------------------------
--- 1. Hook priority, registration, and dynamic toggle
+-- 1. B12 Hook priority, primitive sink registration, and dynamic toggle
 -- ---------------------------------------------------------------------------
-check("Hooks.PRIORITY.authlean = 55 and dynamic on/off toggle unhooks cleanly", function()
+check("B12: Hooks.PRIORITY.authlean = 55, primitive sinks + 3 WaitEvent policies, zero per-*Presentation hooks", function()
   local _, w = both()
   eq(w.Hooks.PRIORITY.authlean, 55, "priority")
-  eq(w.Hooks.has(w.game:Hooks(), "ActivateFusePresentation", "authlean"), true, "PureVisual hooked")
-  eq(w.Hooks.has(w.game:Hooks(), "FullScreenFadeOutAnimation", "authlean"), true, "WaitEvent hooked")
-  eq(w.Hooks.has(w.game:Hooks(), "CauldronResourceSpendPresentation", "authlean"), false, "StateOrEngine not hooked")
-  eq(w.Hooks.has(w.game:Hooks(), "FishingEndPresentation", "authlean"), false, "FishingEndPresentation not hooked")
-  eq(w.game:AuthleanLine(), "authlean enabled=true pureSkipped=0 fixedWaits=0 waitEvents=0 creditsBypassed=0", "status line")
+  -- Pure-visual engine primitives are sunk globally on the authority:
+  eq(w.Hooks.has(w.game:Hooks(), "CreateAnimation", "authlean"), true, "CreateAnimation sunk")
+  eq(w.Hooks.has(w.game:Hooks(), "PlaySound", "authlean"), true, "PlaySound sunk")
+  eq(w.Hooks.has(w.game:Hooks(), "CreateTextBox", "authlean"), true, "CreateTextBox sunk")
+  eq(w.Hooks.has(w.game:Hooks(), "CreateScreenObstacle", "authlean"), true, "CreateScreenObstacle sunk")
+  -- Root WaitEvent policies are hooked:
+  eq(w.Hooks.has(w.game:Hooks(), "FullScreenFadeOutAnimation", "authlean"), true, "FullScreenFadeOutAnimation policy")
+  eq(w.Hooks.has(w.game:Hooks(), "SpellHintPresentation", "authlean"), true, "SpellHintPresentation policy")
+  eq(w.Hooks.has(w.game:Hooks(), "WaitForEndOverlookAdvancedInput", "authlean"), true, "Overlook policy")
+  -- Individual *Presentation Lua functions are NOT hooked (950-entry table retired!):
+  eq(w.Hooks.has(w.game:Hooks(), "ActivateFusePresentation", "authlean"), false, "no per-function PureVisual hook")
+  eq(w.Hooks.has(w.game:Hooks(), "CauldronResourceSpendPresentation", "authlean"), false, "StateOrEngine runs natively")
+  eq(w.Hooks.has(w.game:Hooks(), "FishingEndPresentation", "authlean"), false, "FishingEndPresentation runs natively")
+  -- Excluded engine primitives stay untouched:
+  eq(w.Hooks.has(w.game:Hooks(), "LockCamera", "authlean"), false, "LockCamera preserved for D101 camera")
+  eq(w.Hooks.has(w.game:Hooks(), "AdjustZoom", "authlean"), false, "AdjustZoom preserved for D101 camera")
+  eq(w.Hooks.has(w.game:Hooks(), "SetAlpha", "authlean"), false, "SetAlpha preserved for flashback/credits")
+  eq(w.game:AuthleanLine(), "authlean enabled=true sunkCalls=0 waitEvents=0 creditsBypassed=0", "status line")
 
   local rOff = w.game:AuthleanCommand({ "authlean", "off" })
   eq(rOff:match("^OK authlean enabled=false") ~= nil, true, rOff)
-  eq(w.Hooks.has(w.game:Hooks(), "ActivateFusePresentation", "authlean"), false, "unhooked when off")
+  eq(w.Hooks.has(w.game:Hooks(), "CreateAnimation", "authlean"), false, "unhooked when off")
   eq(w.Hooks.has(w.game:Hooks(), "FullScreenFadeOutAnimation", "authlean"), false, "WaitEvent unhooked when off")
 
   local rOn = w.game:AuthleanCommand({ "authlean", "on" })
   eq(rOn:match("^OK authlean enabled=true") ~= nil, true, rOn)
-  eq(w.Hooks.has(w.game:Hooks(), "ActivateFusePresentation", "authlean"), true, "re-hooked when on")
+  eq(w.Hooks.has(w.game:Hooks(), "CreateAnimation", "authlean"), true, "re-hooked when on")
 end)
 
 -- ---------------------------------------------------------------------------
--- 2. Combat PureVisual presentations: timing + digest equivalence
+-- 2. Combat presentations: visuals sunk, exact retail timing, identical digest
 -- ---------------------------------------------------------------------------
-check("Combat PureVisual: skipped visuals, preserved fixedWait, identical state digest", function()
+check("Combat presentations: pure visuals sunk, real retail wait pacing preserved, identical digest", function()
   local a, b = both()
   for _, w in ipairs({ a, b }) do
     w.resetClock()
-    w.g.ActivateFusePresentation({ ObjectId = 7001 }, 1.0)
+    w.g.ActivateFusePresentation({ ObjectId = 7001, FuseActivationSound = "/SFX/Hit", FuseWarningAnimation = "Spark" }, 1.0)
     w.g.ChronosTimeSlowPresentation({ ObjectId = 7002 })
   end
 
-  eq(b.counters.createAnim, 0, "lean skips CreateAnimation")
-  eq(b.counters.playSound, 0, "lean skips PlaySound")
+  eq(b.counters.createAnim, 0, "lean sinks CreateAnimation")
+  eq(b.counters.playSound, 0, "lean sinks PlaySound")
+  eq(b.counters.createScreenObstacle, 0, "lean sinks CreateScreenObstacle")
   eq(a.counters.playSound > 0, true, "retail plays sound")
+  eq(a.counters.createAnim > 0, true, "retail creates animation")
   eq(math.abs(a.clock() - b.clock()) < 1e-6, true, ("clock match: retail=%.4f lean=%.4f"):format(a.clock(), b.clock()))
-  eq(b.game.authlean.pureSkipped, 2, "pureSkipped count")
-  eq(b.game.authlean.fixedWaits, 1, "fixedWaits count (ActivateFusePresentation = 0.05s)")
+  eq(b.game.authlean.sunkCalls > 0, true, "sunkCalls incremented: " .. tostring(b.game.authlean.sunkCalls))
   eq(stateDigest(a.g), stateDigest(b.g), "combat canonical digest")
 end)
 
 -- ---------------------------------------------------------------------------
--- 3. Boss presentations: StateOrEngine runs, PureVisual skipped
+-- 3. Boss presentations: gameplay simSpeed preserved, visuals sunk in BOTH
 -- ---------------------------------------------------------------------------
-check("Boss: HecateDarkSideTransformPresentation runs in both; HecateDarkSideEndPresentation slimmed", function()
+check("Boss: HecateDarkSideTransformPresentation keeps simSpeed while sinking visuals; EndPresentation keeps wait", function()
   local a, b = both()
   for _, w in ipairs({ a, b }) do
     local boss = { ObjectId = 8001, Name = "Hecate", WeaponHistory = {} }
+    w.resetClock()
     w.g.HecateDarkSideTransformPresentation({ Victim = boss })
     w.g.HecateDarkSideEndPresentation({ Victim = boss })
   end
 
   eq(a.counters.simSpeed > 0, true, "retail simSpeed changed")
-  eq(b.counters.simSpeed, a.counters.simSpeed, "lean preserves simSpeed changes in StateOrEngine")
-  eq(b.game.authlean.pureSkipped, 1, "HecateDarkSideEndPresentation skipped")
+  eq(b.counters.simSpeed, a.counters.simSpeed, "lean preserves simSpeed changes")
+  eq(b.counters.createAnim, 0, "lean sinks CreateAnimation even in StateOrEngine presentations")
+  eq(b.counters.playSound, 0, "lean sinks PlaySound even in StateOrEngine presentations")
+  eq(math.abs(a.clock() - b.clock()) < 1e-6, true, ("boss clock match: %.4f vs %.4f"):format(a.clock(), b.clock()))
   eq(stateDigest(a.g), stateDigest(b.g), "boss canonical digest")
 end)
 
@@ -318,41 +337,54 @@ check("Cauldron trap: CauldronResourceSpendPresentation preserves SpendResource 
   eq(b.g.GameState.Resources.MetaCardPointsCommon, 7, "lean spent MetaCardPointsCommon")
   eq(a.g.GameState.Resources.PlantFMoly, 3, "retail spent PlantFMoly")
   eq(b.g.GameState.Resources.PlantFMoly, 3, "lean spent PlantFMoly")
+  eq(b.counters.createTextBox, 0, "lean skips cauldron spend text boxes")
   eq(stateDigest(a.g), stateDigest(b.g), "cauldron canonical digest")
 end)
 
 -- ---------------------------------------------------------------------------
--- 5. Fishing: FishingEndPresentation preserves state; GiftActivityFishingEndPresentation slimmed
+-- 5. Fishing: FishingEndPresentation writes fish state; dynamic wait branches exact!
 -- ---------------------------------------------------------------------------
-check("Fishing: FishingEndPresentation writes fish state; GiftActivityFishingEndPresentation slimmed", function()
+check("Fishing: FishingEndPresentation writes state; GiftActivityFishingEndPresentation matches BOTH runtime wait branches", function()
   local a, b = both()
   for _, w in ipairs({ a, b }) do
     local fishData = { Name = "FishFCommon", Biome = "F" }
     w.g.FishingEndPresentation(fishData, 9001, { Success = true, UsedFamiliar = false })
     w.resetClock()
+    w.g.CurrentRun.Hero.FishingState = "Success"
     w.g.GiftActivityFishingEndPresentation({ ObjectId = 9002 }, {})
   end
+  eq(math.abs(a.clock() - 3.5) < 1e-6, true, "retail Success wait = 3.5s")
+  eq(math.abs(b.clock() - 3.5) < 1e-6, true, "lean Success wait = 3.5s (not static sum 5.0s!)")
+
+  for _, w in ipairs({ a, b }) do
+    w.resetClock()
+    w.g.CurrentRun.Hero.FishingState = "Failed"
+    w.g.GiftActivityFishingEndPresentation({ ObjectId = 9002 }, {})
+  end
+  eq(math.abs(a.clock() - 1.5) < 1e-6, true, "retail Failed wait = 1.5s")
+  eq(math.abs(b.clock() - 1.5) < 1e-6, true, "lean Failed wait = 1.5s")
 
   eq(a.g.GameState.FishCaught.FishFCommon, 1, "retail FishCaught")
   eq(b.g.GameState.FishCaught.FishFCommon, 1, "lean FishCaught")
   eq(a.g.CurrentRun.FishingSuccesses, 1, "retail FishingSuccesses")
   eq(b.g.CurrentRun.FishingSuccesses, 1, "lean FishingSuccesses")
-  eq(b.clock() > 0, true, "lean preserves bounded wait pacing")
-  eq(b.game.authlean.pureSkipped, 1, "GiftActivityFishingEndPresentation skipped")
-  eq(b.game.authlean.fixedWaits, 1, "GiftActivityFishingEndPresentation fixedWait counted")
   eq(stateDigest(a.g), stateDigest(b.g), "fishing canonical digest")
 end)
 
 -- ---------------------------------------------------------------------------
--- 6. Flashback & WaitEvent: MelBackToBedroomPresentation + FullScreenFadeOutAnimation + WaitForEndOverlookAdvancedInput
+-- 6. Flashback & ALL 5 WaitEvent entries: zero hangs, exact state digest
 -- ---------------------------------------------------------------------------
-check("Flashback & WaitEvent: state preserved and WaitEvent never hangs on authority", function()
+check("Flashback & all 5 WaitEvent presentations: state preserved, transitive callers unblocked, zero hangs", function()
   local a, b = both()
   local overlookCalls = { a = 0, b = 0 }
   for tag, w in pairs({ a = a, b = b }) do
     w.g.SessionState.InFlashback = true
     w.g.MelBackToBedroomPresentation(w.g.CurrentRun.CurrentRoom, {})
     w.g.FullScreenFadeOutAnimation("RoomTransitionIn")
+    -- Transitive callers of FullScreenFadeOutAnimation run natively without hangs:
+    w.g.AltTavernaStartPresentation({}, {})
+    w.g.DionysusBathHouseEndPresentation({}, {})
+    w.g.SpellHintPresentation()
     w.g.MapState.InOverlookAdvanced = true
     w.g.TestOverlookReturn = function()
       overlookCalls[tag] = overlookCalls[tag] + 1
@@ -366,15 +398,15 @@ check("Flashback & WaitEvent: state preserved and WaitEvent never hangs on autho
   eq(overlookCalls.a, 1, "retail overlook return called")
   eq(overlookCalls.b, 1, "lean overlook return called after bounded wait")
   eq(b.g.MapState.InOverlookAdvanced, false, "lean cleared InOverlookAdvanced")
-  eq(b.counters.notifyWait, 0, "lean did not call engine NotifyOn*/waitUntil for WaitEvent")
-  eq(b.game.authlean.waitEvents, 2, "2 WaitEvent entries handled")
+  eq(b.counters.notifyWait, 0, "lean did not call engine NotifyOn*/waitUntil for any WaitEvent")
+  eq(b.game.authlean.waitEvents, 5, "3 FullScreenFadeOutAnimation + SpellHint + Overlook handled")
   eq(stateDigest(a.g), stateDigest(b.g), "flashback+waitEvent canonical digest")
 end)
 
 -- ---------------------------------------------------------------------------
--- 7. EndCredits01 full scroll: zero CreateTextBox on authority, exact game-time & ending state
+-- 7. EndCredits01 full scroll: retail SpawnCredit under AuthSink.runHeadless
 -- ---------------------------------------------------------------------------
-check("EndCredits01: SpawnCredit bypass skips all CreateTextBox/Obstacle with exact CreditsTime & ending state", function()
+check("EndCredits01: retail SpawnCredit under AuthSink skips all UI/Move with exact CreditsTime & ending state", function()
   local a, b = both()
   local sched = assert(a.CreditsTime.schedule(a.g.CreditsData))
 
@@ -388,7 +420,9 @@ check("EndCredits01: SpawnCredit bypass skips all CreateTextBox/Obstacle with ex
   eq(a.counters.createTextBox > 100, true, "retail drew credits text boxes: " .. a.counters.createTextBox)
   eq(b.counters.createTextBox, 0, "lean drew 0 credits text boxes")
   eq(b.counters.createScreenObstacle, 0, "lean created 0 credits screen obstacles")
-  eq(b.game.authlean.creditsBypassed, #a.g.CreditsData.ScrollingCredits, "all credits entries bypassed")
+  eq(a.counters.moves > 100, true, "retail moved credits text obstacles: " .. a.counters.moves)
+  eq(b.counters.moves < 10, true, "lean skipped all SpawnCredit Move calls (only chariot/scene moves remain): " .. b.counters.moves)
+  eq(b.game.authlean.creditsBypassed, #a.g.CreditsData.ScrollingCredits, "all credits entries ran through AuthSink")
   eq(math.abs(a.clock() - b.clock()) < 1e-6, true, ("credits total clock match: %.4f vs %.4f"):format(a.clock(), b.clock()))
   eq(a.g.CurrentRun.PlayedTrueEnding, true, "retail PlayedTrueEnding")
   eq(b.g.CurrentRun.PlayedTrueEnding, true, "lean PlayedTrueEnding")
@@ -417,11 +451,13 @@ check("Authority ExitPrompt suppressed when config.authorityPresentation == fals
   eq(w.counters.createTextBox, 0, "no ExitPrompt text boxes created when authorityPresentation == false")
 
   w.cfg.authorityPresentation = true
+  w.game:InstallHooks()
   w.game:UpdateExitPrompt()
   eq(w.game.exitPrompt.shown, true, "ExitPrompt shown when authorityPresentation == true")
   eq(w.counters.createTextBox > 0, true, "ExitPrompt created text boxes in debug mode")
 
   w.cfg.authorityPresentation = false
+  w.game:InstallHooks()
   w.game:UpdateExitPrompt()
   eq(w.game.exitPrompt.shown, false, "ExitPrompt cleared when switched back to false")
 end)
@@ -476,7 +512,6 @@ check("B15: WaitForEndOverlookAdvancedInput wakes via waitUntil + notifyExisting
     end
   end
 
-  -- Case A: early external wakeup at t=0.2s via AuthleanNotifyOverlookEnd before 1.0s timeout.
   local retCalls = 0
   g.MapState.InOverlookAdvanced = true
   g.TestOverlookEarly = function() retCalls = retCalls + 1; g.MapState.InOverlookAdvanced = false end
@@ -496,7 +531,6 @@ check("B15: WaitForEndOverlookAdvancedInput wakes via waitUntil + notifyExisting
   advance(1.0)
   eq(retCalls, 1, "expired timeout does not re-trigger")
 
-  -- Case B: no external signal -> timeout wakes at t=1.0s with zero polling.
   local retCalls2 = 0
   g.MapState.InOverlookAdvanced = true
   g.TestOverlookTimeout = function() retCalls2 = retCalls2 + 1; g.MapState.InOverlookAdvanced = false end
