@@ -26,7 +26,7 @@ local room = { Name = "F_Combat01", Encounter = {} }
 local run = { Hero = host, CurrentRoom = room }
 g.CurrentRun, g.SessionState, g.SessionMapState, g.MapState = run, { MapLoads = 1 },
   { DeferredObstacleInitializationFinished = true }, {}
-local env = setmetatable({ config = { seatContext = "off" }, rom = { game = g, log = { warning = error, info = noop },
+local env = setmetatable({ config = {}, rom = { game = g, log = { warning = error, info = noop },
   data = { h2t_guest_capacity = true, h2t_guest_actor = function(seat)
     if seat == 2 then return { actor = guest, id = guest.ObjectId, load = 1 } end
   end } } }, { __index = _G })
@@ -71,10 +71,52 @@ check("fit: the room's zoom when the seats fit, zoomed out as the spread needs, 
   assert(f < 1 and fits, "vertical spread")
 end)
 
-check("D078: the authority runs no camera (no Game:UpdateCamera, no camera row in its status)", function()
-  eq(game.UpdateCamera, nil, "no authority camera")
-  eq(game.CameraLines, nil, "no authority camera row")
-  for _, line in ipairs(game:P5Lines()) do assert(not line:match("^camera "), line) end
+check("D101: authority bbox + margin camera frames all online live seats, degenerates to follow for 1 seat, and holds during presentations", function()
+  positions[40000], positions[1000002] = { 0, 0 }, { 2400, 0 }
+  local state = Camera.new()
+  local plan = Window.authority(state, g, { { seat = 1, id = 40000 }, { seat = 2, id = 1000002 } }, "F_Combat01", "1:F_Combat01", 1.0)
+  local out = take()
+  eq(#out, 2, "authority LockCamera + AdjustZoom applied")
+  eq(table.concat(out[1][2].Ids, ","), "40000,1000002", "locks onto both live authority heroes")
+  eq(plan.mode, "frame", "2 seats -> frame mode")
+  eq(plan.fits, true, "both seats fit in bbox + margin")
+  assert(out[2][2].Fraction < 0.95 and out[2][2].Fraction >= Camera.MIN_FRACTION, "zoomed out to fit spread: " .. tostring(out[2][2].Fraction))
+  assert(Window.line(state, "camera"):match("^camera mode=frame ids=40000,1000002 seats=1,2 .* fits=true "), Window.line(state, "camera"))
+
+  -- Presentation/dialogue hold pauses authority camera; ending hold re-applies fresh (Duration=0).
+  g.PlayingTextLines = true
+  Window.authority(state, g, { { seat = 1, id = 40000 }, { seat = 2, id = 1000002 } }, "F_Combat01", "1:F_Combat01", 1.1)
+  eq(#take(), 0, "no camera call during dialogue")
+  assert(Window.line(state, "camera"):find("hold=dialogue", 1, true), Window.line(state, "camera"))
+  g.PlayingTextLines = false
+  Window.authority(state, g, { { seat = 1, id = 40000 }, { seat = 2, id = 1000002 } }, "F_Combat01", "1:F_Combat01", 1.2)
+  local outResume = take()
+  eq(#outResume, 2, "re-applies once dialogue ends")
+  eq(outResume[1][2].Duration, 0, "fresh after hold: Duration=0")
+
+  -- Single alive seat degenerates naturally to follow.
+  local followPlan = Window.authority(state, g, { { seat = 1, id = 40000 } }, "F_Combat01", "1:F_Combat01", 1.3)
+  local out1 = take()
+  eq(#out1, 2, "re-applies when seat set changes to 1")
+  eq(table.concat(out1[1][2].Ids, ","), "40000", "follows single surviving hero")
+  eq(followPlan.mode, "follow", "1 seat -> follow mode")
+  eq(out1[2][2].Fraction, 0.95, "restores room base zoom")
+
+  -- CameraHack.updateAuthority collects online live seats from Game and publishes camera line via Menu.
+  positions[40000], positions[1000002] = { 100, 100 }, { 1900, 100 }
+  local pAuto = Window.updateAuthority(game, 2.0, g)
+  local outAuto = take()
+  eq(#outAuto, 2, "updateAuthority applies LockCamera + AdjustZoom")
+  eq(table.concat(outAuto[1][2].Ids, ","), "40000,1000002", "updateAuthority includes both online live seats")
+  eq(pAuto.mode, "frame", "updateAuthority mode=frame")
+  eq(pAuto.fits, true, "updateAuthority fits=true")
+  -- Dead seat 2 is automatically excluded.
+  guest.IsDead = true
+  local pOne = Window.updateAuthority(game, 2.1, g)
+  local outOne = take()
+  eq(table.concat(outOne[1][2].Ids, ","), "40000", "dead seat 2 excluded")
+  eq(pOne.mode, "follow", "1 alive seat -> follow")
+  guest.IsDead = false
 end)
 
 check("guest window: hands off while retail directs the camera; applies again when it ends", function()

@@ -610,6 +610,7 @@ end
 -- never follows a hub map as a puppet room). Then the view neither follows
 -- nor aligns and the own seat does not reconcile.
 function HubLocal.frame(st, view, g, Gate, gateState)
+  st.gate = gateState
   view.uplink = view.uplink or SeatUplink.new()
   local up = view.uplink
   local newest = view.snaps[#view.snaps]
@@ -754,6 +755,7 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
   end
   -- Peers on this map.
   st.puppets = st.puppets or Puppet.new()
+  if st.gate then st.puppets.gate = st.gate end
   local puppets = st.puppets
   Puppet.room(puppets, g, 1)
   if type(g.IdExists) == "function" then
@@ -773,43 +775,43 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
   for _, peer in ipairs(st.peers or {}) do
     if peer.s ~= st.seat and peer.map == map then
       local key = "peer:" .. peer.s
-      local p = Puppet.ensure(puppets, g, { k = key, c = "hero", x = peer.x, y = peer.y, a = peer.a })
+      local p = Puppet.ensure(puppets, g, { k = key, c = "hero", x = peer.x, y = peer.y, a = peer.a }, hero and hero.ObjectId)
       if p then
         seenPeers[key] = true
         local peerTp = type(peer.tp) == "number" and peer.tp or 0
         local m = st.peerMotion[key]
-        if not m or m.puppetId ~= p.id then
+        if not m or (p.id and m.puppetId ~= p.id) then
           m = { puppetId = p.id, x = peer.x, y = peer.y, at = now, tp = peerTp, moving = false, lastMoveAt = nil }
           st.peerMotion[key] = m
-          Puppet.place(puppets, g, p, peer.x, peer.y, peer.a)
-          Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
+          Puppet.place(puppets, g, p, peer.x, peer.y, peer.a, true)
+          if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP) end
         else
           local dx, dy = peer.x - m.x, peer.y - m.y
           local distSq = dx * dx + dy * dy
           local teleported = (peerTp ~= m.tp) or (distSq > jumpSq)
           if teleported then
             TeleportAction.playStartFx(g, m.x, m.y)
-            Puppet.place(puppets, g, p, peer.x, peer.y, peer.a)
-            TeleportAction.playEndFx(g, p.id)
+            Puppet.place(puppets, g, p, peer.x, peer.y, peer.a, true)
+            if p.id then TeleportAction.playEndFx(g, p.id) end
             m.x, m.y, m.at, m.tp = peer.x, peer.y, now, peerTp
             m.moving, m.lastMoveAt = false, nil
-            Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
+            if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP) end
             st.peerTeleports = (st.peerTeleports or 0) + 1
           elseif distSq > moveSq then
-            Puppet.place(puppets, g, p, peer.x, peer.y, peer.a)
+            Puppet.place(puppets, g, p, peer.x, peer.y, peer.a, false)
             m.x, m.y, m.at, m.lastMoveAt = peer.x, peer.y, now, now
             if not m.moving then
               m.moving = true
               st.peerRuns = (st.peerRuns or 0) + 1
             end
-            Puppet.anim(puppets, g, p, HubLocal.MOVE_CLIP)
+            if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.MOVE_CLIP) end
           else
-            Puppet.place(puppets, g, p, peer.x, peer.y, peer.a)
+            Puppet.place(puppets, g, p, peer.x, peer.y, peer.a, false)
             m.at = now
             if m.moving and m.lastMoveAt and (now - m.lastMoveAt) >= HubLocal.STOP_GRACE then
               m.moving = false
               st.peerIdles = (st.peerIdles or 0) + 1
-              Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
+              if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP) end
             end
           end
         end
@@ -862,13 +864,20 @@ function HubLocal.lines(st, g, out)
     #peers > 0 and table.concat(peers, ",") or "none", st.drawn or 0, #drawn > 0 and table.concat(drawn, ",") or "none",
     tostring(st.puppets and st.puppets.own and st.puppets.own.id or "none"))
   local clips = {}
+  local nativeActive = 0
   for key, p in pairs(st.puppets and st.puppets.byKey or {}) do
-    clips[#clips + 1] = ("%s:%s"):format(key, tostring(p.clip or "none"))
+    local tag = p.nativeHero and ("native:slot=" .. tostring(p.nativeSlot) .. ":ready=" .. tostring(p.nativeReady == true) .. ":driving=" .. tostring(p.driving == true) .. ":status=" .. tostring(p.nativeStatus or "none"):gsub("%s", "_")) or tostring(p.clip or "none")
+    clips[#clips + 1] = ("%s:%s"):format(key, tag)
+    if p.nativeHero and not p.pending then nativeActive = nativeActive + 1 end
   end
   table.sort(clips)
-  out[#out + 1] = ("hubMotion runs=%d idles=%d teleports=%d clips=%s"):format(
+  local skippedHeroTriggers = st.gate and st.gate.nativeHeroTriggersSkipped or 0
+  local lastAuto = st.gate and st.gate.lastAutoActivate or "none"
+  out[#out + 1] = ("hubMotion runs=%d idles=%d teleports=%d clips=%s nativeActive=%d nativeSpawned=%d nativeSubmits=%d skippedTriggers=%d lastAuto=%s"):format(
     st.peerRuns or 0, st.peerIdles or 0, st.peerTeleports or 0,
-    #clips > 0 and table.concat(clips, ",") or "none")
+    #clips > 0 and table.concat(clips, ",") or "none",
+    nativeActive, st.puppets and st.puppets.nativeHeroesSpawned or 0, st.puppets and st.puppets.nativeHeroSubmits or 0,
+    skippedHeroTriggers, tostring(lastAuto))
 end
 
 return HubLocal

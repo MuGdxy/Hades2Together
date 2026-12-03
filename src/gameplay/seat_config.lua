@@ -149,8 +149,6 @@ end
 --     ShowInHUD = true keeps the curse visible in the active trait bar.
 Config.DISPLAY_ONLY_SLOTS = { Keepsake = "slot Keepsake", Spell = "slot Spell", Mana = "slot Mana" }
 Config.DISPLAY_ONLY_TRAITS = { TimedBuffKeepsake = "UpdateTimers", ChaosTimeCurse = "UpdateTimers" }
-Config.EXCLUDED_SLOTS = {}
-Config.EXCLUDED_TRAITS = {}
 
 -- Gameplay/side-effect fields stripped from display-only local trait copies.
 Config.DISPLAY_STRIP_FIELDS = {
@@ -209,9 +207,6 @@ function Config.localTrait(n, traitData)
   if not name(n) then return false, "bad name" end
   local data = type(traitData) == "table" and traitData[n] or nil
   if type(data) ~= "table" then return false, "unknown trait" end
-  if Config.EXCLUDED_TRAITS[n] then return false, Config.EXCLUDED_TRAITS[n] end
-  local slot = Config.EXCLUDED_SLOTS[data.Slot]
-  if slot then return false, slot end
   return true
 end
 

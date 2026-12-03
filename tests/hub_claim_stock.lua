@@ -97,7 +97,7 @@ for seat = 1, 2 do
   Ctx.scoped(Ctx.new(), g.CurrentRun, heroes[seat], g.UpdateHeroTraitDictionary)
 end
 g.CurrentRun.Hero = heroes[1]
-local s = Ctx.new("off")
+local s = Ctx.new()
 local reg = Hooks.new()
 assert(Ctx.setMode(s, g, "on", reg))
 Ctx.refresh(s, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "A", [2] = "B" })

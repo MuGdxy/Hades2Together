@@ -59,7 +59,7 @@ g.CurrentRun.Hero = host
 g.CurrentRun.CurrentRoom = { Name = "F_Boss01", Encounter = {} }
 local run = g.CurrentRun
 
-local s = Ctx.new("off")
+local s = Ctx.new()
 local reg = Hooks.new()
 local function refresh()
   Ctx.refresh(s, g, 1, { [2] = guest }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Bob" })
@@ -385,7 +385,7 @@ check("save (item 6): players exported by identity, the save's own values in the
   local live = { GameState = g.GameState, CurrentRun = g.CurrentRun, s = s }
   g.GameState, g.CurrentRun = g.DeepCopyTable(saved.GameState), g.DeepCopyTable(saved.CurrentRun)
   g.CurrentRun.Hero = host
-  local s2, reg2 = Ctx.new("off"), Hooks.new()
+  local s2, reg2 = Ctx.new(), Hooks.new()
   assert(Ctx.setMode(s2, g, "on", reg2))
   Ctx.refresh(s2, g, 1, { [2] = guest }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Bob" })
   for seat = 1, 2 do
@@ -399,7 +399,7 @@ check("save (item 6): players exported by identity, the save's own values in the
   end
   eq(s2.personal.n.imported, 1, "imported")
   eq(g.GameState[Personal.SAVE_KEY], nil, "namespace removed after the load")
-  Ctx.setMode(s2, g, "off", reg2)
+  Ctx.detach(s2, g)
   Hooks.uninstall(reg2, g)
   g.GameState, g.CurrentRun = live.GameState, live.CurrentRun
 end)
@@ -410,13 +410,13 @@ check("readback line", function()
   print("     " .. line)
 end)
 
-check("seatctx off: the save's own values back, world entries merged; on again: seats keep theirs", function()
-  assert(Ctx.setMode(s, g, "off", reg))
+check("detach: the save's own values back, world entries merged; install again: seats keep theirs", function()
+  Ctx.detach(s, g)
   eq(g.GameState.Resources, P.template.Resources, "template table back")
   eq(g.GameState.Resources.MetaCurrency, 100, "the save's own wallet")
   eq(rawget(g.GameState.Resources, "HadesSpearPoints"), 0, "the inventory merged back")
   eq(getmetatable(g.GameState.Resources), nil, "plain table")
-  assert(Ctx.setMode(s, g, "on", reg))
+  assert(Ctx.install(s, g, reg))
   refresh()
   eq(amount(2, "MetaCurrency"), 71, "seat 2 wallet kept")
   eq(amount(1, "MetaCurrency"), 107, "seat 1 wallet kept")

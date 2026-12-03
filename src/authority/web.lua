@@ -340,15 +340,18 @@ local function sortedCopy(list)
   return arr(out)
 end
 
+local function readConfigKeys()
+  if type(import) ~= "function" then return nil end
+  local ok, cfg = pcall(import, "config.lua")
+  if ok and type(cfg) == "table" and type(cfg.KEYS) == "table" then return cfg.KEYS.summary end
+  return nil
+end
+
 local function buildConfigSummary(cfg)
   if type(cfg) ~= "table" then return {} end
   local out = {}
-  for _, k in ipairs({
-    "role", "bindAddress", "playerPort", "webEnabled", "webBind", "webPort",
-    "maxPlayers", "exitVoteSeconds", "roomSyncTimeout", "roomSyncIdleSeconds",
-    "presenceSuspectSeconds", "presenceOfflineSeconds", "authorityPresentation",
-    "h2tSaveEnabled", "diagnostics", "seatContext", "seatContextRepresentative",
-  }) do
+  local keys = (type(cfg.KEYS) == "table" and cfg.KEYS.summary) or readConfigKeys() or {}
+  for _, k in ipairs(keys) do
     if cfg[k] ~= nil then out[k] = cfg[k] end
   end
   if type(cfg.scale) == "table" then
@@ -504,7 +507,7 @@ function Web:statusSnapshot(now)
     for k, v in pairs(sc.n) do scCounts[tostring(k)] = v end
   end
   local seatContextData = {
-    mode = sc and sc.mode or (cfg.seatContext or "off"),
+    mode = sc and sc.mode or "on",
     installed = sc and sc.installed == true or false,
     representative = sc and sc.representative or cfg.seatContextRepresentative,
     repSeat = game and safeCall(game.RepresentativeSeat, game) or nil,

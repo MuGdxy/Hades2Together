@@ -403,6 +403,14 @@ function Game:TalkMainlineCatchUp(seat)
   return out
 end
 
+local GATHER_EVENT = "H2TTalkGather"
+
+local function notifyGather(g)
+  if type(g) == "table" and type(g.notifyExistingWaiters) == "function" then
+    g.notifyExistingWaiters(GATHER_EVENT)
+  end
+end
+
 -- D066: a main story dialogue started at an NPC waits in its stock task until
 -- the team is gathered (Game:UpdateTalk decides). Returns true to play it.
 function Game:TalkGather(seat, source, textLines)
@@ -426,7 +434,12 @@ function Game:TalkGather(seat, source, textLines)
   end
   gt.source, gt.lines, gt.load = source, textLines, mapLoad()
   Dialogue.gatherUpdate(t, self:TalkGatherReasons(source), clock(self), tick(self))
-  while not gt.result do g.wait(0.1) end
+  -- B15: wake on gather completion/cancel/map-change via waitUntil + notifyExistingWaiters.
+  local useWaitUntil = type(g.waitUntil) == "function" and type(g.notifyExistingWaiters) == "function"
+  while not gt.result do
+    if useWaitUntil then g.waitUntil(GATHER_EVENT, "H2TTalkGather")
+    else g.wait(0.1) end
+  end
   Dialogue.gatherEnd(t)
   if gt.result ~= "ready" then
     -- Cancelled: the stock UseNPC drops NextInteractLines when this returns; put the line back next step.
@@ -757,6 +770,7 @@ function Game:UpdateTalk()
     if t.gather and not t.gather.result and left(t.gather) then
       t.gather.result = "map"
       Dialogue.gatherEnd(t)
+      notifyGather(rom.game)
       t.counts.mapEnded = (t.counts.mapEnded or 0) + 1
     end
     for id, rec in pairs(self.talkNpcs or {}) do
@@ -781,6 +795,7 @@ function Game:UpdateTalk()
   local gt = t.gather
   if gt and not gt.result and gt.source then
     Dialogue.gatherUpdate(t, self:TalkGatherReasons(gt.source), now, tick(self))
+    if gt.result then notifyGather(rom.game) end
   end
   -- A cancelled or refused main story dialogue goes back to its NPC (stock SetNextInteractLines).
   local restore = self.talkRestore
@@ -816,6 +831,7 @@ function Game:Talk(seat, op, k, source)
     status, why = Dialogue.advance(t, seat, self:OnlineSeats())
   elseif op == "cancel" then
     status, why = Dialogue.gatherCancel(t, seat, now, tk)
+    if status then notifyGather(rom.game) end
   elseif op == "vote" or op == "choose" then
     status, why = Dialogue.vote(t, seat, k, self:OnlineSeats(), now, tk)
   else

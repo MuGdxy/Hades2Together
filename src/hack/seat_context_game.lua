@@ -49,6 +49,8 @@ function Game:InstallHooks()
       { "AttemptUseDoor", function(nextFn, ...) return self:InterceptDoorUse(nextFn, ...) end },
     },
     reward = self:RewardHooks(),
+    -- Shared consumable lifecycle interception (B14, hack/seat_use.lua).
+    seatUse = self:SeatUseHooks(),
     -- Reward kinds decided per seat (lead 1B, hack/reward_kinds.lua).
     rewardKind = self:RewardKindHooks(),
     aggro = self:AggroHooks(),
@@ -111,19 +113,6 @@ function Game:GuardSave(name, nextFn, ...)
   local guard = self.saveGuard or { refused = 0, allowed = 0 }
   self.saveGuard = guard
   local online = self:OnlineSeats()
-  -- perseat phase 2 item 6: with every player's personal state exported by
-  -- identity (GameState.H2TPersonal) and the save's own personal values in
-  -- the retail fields, written in the retail player unit's context (its
-  -- hero in CurrentRun.Hero, its P4 fields), the save no longer carries the
-  -- seats' state in retail fields. config.saveWithSeats turns it on.
-  local s = self:SeatContext()
-  if #online > 0 and config and config.saveWithSeats == true and SeatContext.active(s) and s.personal and s.stock then
-    local g = rom.game
-    guard.allowed = guard.allowed + 1
-    guard.withSeats = (guard.withSeats or 0) + 1
-    guard.last = ("allowed entry=%s reason=perseat seats=%s"):format(name, table.concat(online, ","))
-    return SeatContext.scoped(s, g.CurrentRun, s.stock, Personal.saveWith, s.personal, g, nextFn, ...)
-  end
   if #online > 0 then
     guard.refused = guard.refused + 1
     guard.last = ("refused entry=%s reason=seats-online seats=%s"):format(name, table.concat(online, ","))
@@ -136,18 +125,15 @@ end
 
 function Game:SaveGuardLine()
   local guard = self.saveGuard or { refused = 0, allowed = 0 }
-  return ("saveGuard refused=%d allowed=%d last=%s withSeats=%d"):format(guard.refused, guard.allowed,
-    guard.last and guard.last:gsub("%s", "_") or "none", guard.withSeats or 0)
+  return ("saveGuard refused=%d allowed=%d last=%s"):format(guard.refused, guard.allowed,
+    guard.last and guard.last:gsub("%s", "_") or "none")
 end
 
--- Seat context (D047 P1, hack/seat_context.lua). Authority only; the state
--- lives on this instance and survives a reload (the hooks call the newest
--- module). config.seatContext = "off" | "on" is the start mode; the control
--- queue switches it (seatctx on|off|status).
+-- Seat context (D047 P1, hack/seat_context.lua). Authority only; always on
+-- (single-track, D103). The state lives on this instance and survives a reload.
 function Game:SeatContext()
   if not self.seatContext then
-    self.seatContext = SeatContext.new(config and config.seatContext or "off",
-      config and config.seatContextRepresentative or "lowest-live")
+    self.seatContext = SeatContext.new(config and config.seatContextRepresentative or "lowest-live")
   end
   SeatContext.adopt(self.seatContext)
   -- perseat: the dialog task's test marks count as main story lines for the
@@ -308,7 +294,7 @@ function Game:SeatContextLines()
   return SeatContext.lines(self:SeatContext())
 end
 
--- Console: seatctx on|off|status | seatctx representative lowest-live|<seat>
+-- Console: seatctx on|status | seatctx representative lowest-live|<seat>
 -- | seatctx clear | seatctx integrity [seat] | seatctx fields [seat] [key ...] [req=<token>].
 function Game:SeatContextCommand(words)
   local req = words[#words] and words[#words]:match("^req=([%w_%-]+)$")
@@ -322,13 +308,12 @@ function Game:SeatContextCommand(words)
   end
   local verb = words[2]
   if not self.session or not Session.isAuthority(self.session) then return "ERR seatctx requires the authority" .. tail end
-  if (verb == "on" or verb == "off") and n == 2 then
-    local ok, why = SeatContext.setMode(s, rom.game, verb, self:Hooks())
-    if not ok then return reply("ERR seatctx " .. verb .. " " .. tostring(why)) end
-    -- the perseat hooks exist only while the context is on (hack/world_purchase.lua PerseatHooks)
+  if verb == "on" and n == 2 then
+    local ok, why = SeatContext.install(s, rom.game, self:Hooks())
+    if not ok then return reply("ERR seatctx on " .. tostring(why)) end
     self:InstallHooks()
     self:RefreshSeatContext()
-    return reply("OK seatctx " .. verb)
+    return reply("OK seatctx on")
   elseif verb == "status" and n == 2 then
     return reply("OK seatctx status")
   elseif verb == "clear" and n == 2 then
@@ -385,7 +370,7 @@ function Game:SeatContextCommand(words)
     self:RefreshSeatContext()
     return reply("OK seatctx representative " .. words[3])
   end
-  return "ERR usage: seatctx on | off | status | clear | integrity [seat] | fields [seat] [key ...] | representative lowest-live|<seat>" .. tail
+  return "ERR usage: seatctx on | status | clear | integrity [seat] | fields [seat] [key ...] | representative lowest-live|<seat>" .. tail
 end
 
 

@@ -207,6 +207,57 @@ test("two actors select from their own boon options and independently confirm gr
   eq(done[2].choice, "Flood")
 end)
 
+test("SeatState every row classifies cleanly with valid part, merge/of, and split", function()
+  local SeatState = import("gameplay/seat_state.lua")
+  local validParts = { personal = true, world = true, derived = true }
+  local validMerges = { sum = true, union = true, max = true, once = true, exclusive = true }
+  local gameCount, runCount = 0, 0
+  for key, row in pairs(SeatState.GAME) do
+    gameCount = gameCount + 1
+    assert(validParts[row.part], "invalid part for GameState." .. key .. ": " .. tostring(row.part))
+    if row.part == "world" then
+      assert(validMerges[row.merge], "invalid merge for GameState." .. key .. ": " .. tostring(row.merge))
+    elseif row.part == "derived" then
+      assert(row.of == "personal" or row.of == "world", "invalid derived of for GameState." .. key .. ": " .. tostring(row.of))
+    end
+    if row.split ~= nil then
+      assert(SeatState.SPLITS[row.split] ~= nil, "invalid split for GameState." .. key .. ": " .. tostring(row.split))
+    end
+    local part, merge, classified = SeatState.classify("GameState." .. key)
+    eq(part, row.part, "classify part GameState." .. key)
+    assert(classified == row, "classify row GameState." .. key)
+    if row.part == "derived" then eq(merge, row.of, "classify derived GameState." .. key)
+    else eq(merge, row.merge, "classify merge GameState." .. key) end
+    -- Also test with a non-nil entry key to catch misplaced row.split columns (e.g. PatchLogic.lua regression).
+    local ePart, _, eRow = SeatState.classify("GameState." .. key, "SomeEntryKey")
+    assert(validParts[ePart], "classify entry part GameState." .. key)
+    assert(eRow == row, "classify entry row GameState." .. key)
+    local reach = SeatState.reach(row)
+    assert(reach == "personal" or reach == "global", "reach GameState." .. key)
+  end
+  for key, row in pairs(SeatState.RUN) do
+    runCount = runCount + 1
+    assert(validParts[row.part], "invalid part for CurrentRun." .. key .. ": " .. tostring(row.part))
+    if row.split ~= nil then
+      assert(SeatState.SPLITS[row.split] ~= nil, "invalid split for CurrentRun." .. key .. ": " .. tostring(row.split))
+    end
+    local part, _, classified = SeatState.classify("CurrentRun." .. key)
+    assert(validParts[part], "classify part CurrentRun." .. key)
+    assert(classified == row, "classify row CurrentRun." .. key)
+    local ePart = SeatState.classify("CurrentRun." .. key, "SomeEntryKey")
+    assert(validParts[ePart], "classify entry part CurrentRun." .. key)
+    if row.entries then
+      for subKey, entry in pairs(row.entries) do
+        local sPart, _, sRow = SeatState.classify("CurrentRun." .. key .. "." .. subKey)
+        eq(sPart, entry.part, "classify sub-entry CurrentRun." .. key .. "." .. subKey)
+        assert(sRow == entry, "classify sub-entry row CurrentRun." .. key .. "." .. subKey)
+      end
+    end
+  end
+  assert(gameCount > 100 and runCount > 40, "scanned full SeatState tables")
+  eq(SeatState.REACH, nil, "dead empty REACH table removed")
+end)
+
 local nameplates = assert(loadfile(root .. "/tests/nameplates.lua"))()
 nameplates.run(test, eq)
 assert(loadfile(root .. "/tests/reload.lua"))()(root, test, eq, nameplates.viewport)
@@ -259,6 +310,9 @@ test("rules modules do not touch the game", function()
     ["client/room_intro.lua"] = true,
     -- D099: guest declarative presentation primitive mirror invokes stock visual/audio/HUD functions on g.
     ["client/pres_mirror.lua"] = true,
+    -- D102: guest native UI views invoke retail UI/HUD functions on g under coroutine-scoped hooks.
+    ["client/boon_menu.lua"] = true, ["client/boss_bar.lua"] = true, ["client/dialogue_view.lua"] = true,
+    ["client/run_clear_view.lua"] = true, ["client/wallet_hud.lua"] = true,
     -- The guest's local private dialogue (D075) runs the stock narrative in its own process.
     ["client/talk_local.lua"] = true,
     -- The Crossroads local mode (D068): the hub state of the run, sent and installed.

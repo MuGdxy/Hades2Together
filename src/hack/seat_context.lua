@@ -98,7 +98,7 @@ local Fields = import("hack/seat_fields.lua")
 local Personal = import("hack/seat_personal.lua")
 local Ctx = {}
 
-Ctx.MODES = { off = true, on = true }
+Ctx.MODES = { on = true }
 -- D refresh entries: run as the window's seat (the representative on a dedicated server).
 Ctx.VIEW_REFRESH = { "UpdateHealthUI", "UpdateManaMeterUI", "UpdateLifePips" }
 -- D per-trait HUD entries: only for the window's seat.
@@ -128,7 +128,7 @@ end
 -- world still holds that hero's fields and partition, nothing is to switch.
 local function setHero(s, run, hero)
   local g = s.g
-  if g and s.fields and s.mode == "on" and s.installed and run == g.CurrentRun and hero ~= nil then
+  if g and s.fields and s.installed and run == g.CurrentRun and hero ~= nil then
     Fields.switch(s.fields, g, run, hero, originalOf(s, g))
     -- perseat: the seat's personal GameState/CurrentRun keys (hack/seat_personal.lua).
     local seat = s.seatOf[hero] or (hero == s.stock and s.stockSeat) or nil
@@ -141,13 +141,18 @@ local function validRepresentative(value)
   return value == "lowest-live" or (type(value) == "number" and value >= 1 and value == math.floor(value))
 end
 
-function Ctx.new(mode, representative)
-  mode = mode or "off"
-  assert(Ctx.MODES[mode], "seatContext must be \"off\" or \"on\"")
+function Ctx.new(modeOrRep, representative)
+  -- Single-track SeatContext architecture: always "on" (D103). Accepts
+  -- Ctx.new([representative]) or legacy Ctx.new("on", [representative]).
+  if modeOrRep == "off" then
+    error("seatContext \"off\" mode has been removed; SeatContext is always on")
+  elseif modeOrRep ~= "on" and modeOrRep ~= nil then
+    representative = modeOrRep
+  end
   representative = representative or "lowest-live"
   assert(validRepresentative(representative), "seatContextRepresentative must be \"lowest-live\" or a seat number")
   return {
-    mode = mode, representative = representative, module = Ctx, installed = false,
+    mode = "on", representative = representative, module = Ctx, installed = false,
     detect = nil, engineDispatch = nil,
     -- stock: the retail player unit's hero table; run: the run it belongs to;
     -- rest: the value H2T last set at rest; rep/repSeat: the representative.
@@ -192,7 +197,7 @@ local function subjectOpen(s, by)
   end
 end
 
-function Ctx.active(s) return type(s) == "table" and s.mode == "on" and s.installed == true end
+function Ctx.active(s) return type(s) == "table" and s.installed == true end
 
 local function stockRun(g)
   local run = g.CurrentRun
@@ -627,6 +632,9 @@ local function encounterEndForHero(g, hero, currentRun, currentRoom, currentEnco
           trait.RemainingUses = trait.RemainingUses - 1
           if trait.RemainingUses <= 0 then traitsToRemove[#traitsToRemove + 1] = trait end
         end
+        -- Retail RoomLogic.lua:2947-2963 itself hardcodes trait.Name == "LowHealthCritKeepsake"
+        -- (Supergiant comment: "Usually we'd just remove the trait but keepsakes should stay
+        -- equipped, hence...this."); TraitData_Keepsake has no generic flag for this expiry.
         if trait.Name == "LowHealthCritKeepsake" and g.IsTraitActive(trait) then
           trait.CustomName = trait.ZeroBonusTrayText
           g.ReduceTraitUses(trait, { Force = true })
@@ -950,14 +958,12 @@ local function chooseDetector(s, g)
   s.detect = "shape"
 end
 
--- The context's hooks (registry owner "seatContext"). Each passes straight
--- through while the mode is off and calls s.module, the newest copy after a
--- reload.
+-- The context's hooks (registry owner "seatContext"). Each calls s.module,
+-- the newest copy after a reload.
 function Ctx.hooks(s, g)
   local getinfo = debug and debug.getinfo
   local specs = {
     { "resume", function(nextFn, co, threads, func, ...)
-      if s.mode ~= "on" then return nextFn(co, threads, func, ...) end
       local fromDispatch = false
       if func ~= nil then
         local byCaller = s.detect == "getinfo" and calledByDispatch(s, getinfo)
@@ -966,18 +972,16 @@ function Ctx.hooks(s, g)
       return s.module.onResume(s, g, nextFn, fromDispatch, co, threads, func, ...)
     end },
     { "Damage", function(nextFn, victim, args, ...)
-      if s.mode ~= "on" then return nextFn(victim, args, ...) end
       return s.module.onDamage(s, g, nextFn, victim, args, ...)
     end },
     { "UpdateTimers", function(nextFn, ...)
-      if s.mode ~= "on" then return nextFn(...) end
       return s.module.onTimers(s, g, nextFn, ...)
     end },
   }
   for _, name in ipairs({ "CheckCooldown", "CheckCooldownNoTrigger", "TriggerCooldown", "ResetCooldown",
       "CheckCountInWindow" }) do
     specs[#specs + 1] = { name, function(nextFn, key, ...)
-      if s.mode ~= "on" or key == nil then return nextFn(key, ...) end
+      if key == nil then return nextFn(key, ...) end
       return nextFn(s.module.cooldownKey(s, g, key), ...)
     end }
   end
@@ -987,7 +991,6 @@ function Ctx.hooks(s, g)
   for name, position in pairs({ wait = 2, waitUnmodified = 2, SetElapsedTimeMultiplier = 2, SetThreadWait = 1,
       HasThread = 1, killTaggedThreads = 1, hurryUpWaitingThreads = 1 }) do
     specs[#specs + 1] = { name, function(nextFn, ...)
-      if s.mode ~= "on" then return nextFn(...) end
       return s.module.onTag(s, g, nextFn, position, ...)
     end }
   end
@@ -997,7 +1000,6 @@ function Ctx.hooks(s, g)
   -- is made to hold the running hero's values.
   for _, fnName in pairs(Fields.LOCALS) do
     specs[#specs + 1] = { fnName, function(nextFn, ...)
-      if s.mode ~= "on" then return nextFn(...) end
       s.module.onFieldEntry(s, g)
       return nextFn(...)
     end }
@@ -1005,7 +1007,6 @@ function Ctx.hooks(s, g)
   local function add(names, method)
     for _, name in ipairs(names) do
       specs[#specs + 1] = { name, function(nextFn, ...)
-        if s.mode ~= "on" then return nextFn(...) end
         return s.module[method](s, g, nextFn, ...)
       end }
     end
@@ -1016,22 +1017,18 @@ function Ctx.hooks(s, g)
   for i, spec in ipairs(specs) do
     if spec[1] == "LeaveRoom" then
       specs[i] = { "LeaveRoom", function(nextFn, ...)
-        if s.mode ~= "on" then return nextFn(...) end
         return s.module.onLeaveRoom(s, g, nextFn, ...)
       end }
     end
   end
   specs[#specs + 1] = { "StartEncounterEffects", function(nextFn, ...)
-    if s.mode ~= "on" then return nextFn(...) end
     return s.module.onEncounterStart(s, g, nextFn, ...)
   end }
   specs[#specs + 1] = { "EndEncounterEffects", function(nextFn, ...)
-    if s.mode ~= "on" then return nextFn(...) end
     return s.module.onEncounterEnd(s, g, nextFn, ...)
   end }
   for name, method in pairs(Ctx.HERO_EVENTS) do
     specs[#specs + 1] = { name, function(nextFn, ...)
-      if s.mode ~= "on" then return nextFn(...) end
       return s.module.onHeroEvent(s, g, name, nextFn, ...)
     end }
   end
@@ -1347,23 +1344,22 @@ end
 -- The run of the running task, when it has a hero table.
 Ctx.heroRun = stockRun
 
--- off | on. Installs the wrappers the first time the mode is on, so a mode
--- that was never on leaves every retail function untouched.
+-- Detach per-seat world fields and personal partitions (restore the stock hero
+-- and plain save tables); used by test harnesses when tearing down a fixture.
+function Ctx.detach(s, g)
+  for co in pairs(s.ctxOf) do s.ctxOf[co] = nil end
+  local run = stockRun(g)
+  if run and run == s.run and s.stock then setHero(s, run, s.stock); s.rest = s.stock end
+  if s.personal then Personal.detach(s.personal, g) end
+  s.installed = false
+end
+
+-- Installs the single-track seat context ("on"). "off" mode has been removed (D103).
 function Ctx.setMode(s, g, mode, reg)
-  if not Ctx.MODES[mode] then return nil, "mode must be on or off" end
-  if mode == "on" then
-    local ok, why = Ctx.install(s, g, reg)
-    if not ok then return nil, why end
-  else
-    for co in pairs(s.ctxOf) do s.ctxOf[co] = nil end
-    -- Off: retail's own value at rest, the stock hero.
-    local run = stockRun(g)
-    -- (the world's per-seat fields back to the stock hero's while still on)
-    if run and run == s.run and s.stock then setHero(s, run, s.stock); s.rest = s.stock end
-    -- perseat: the save's own personal values back (the template, world entries merged).
-    if s.personal then Personal.detach(s.personal, g) end
-  end
-  s.mode = mode
+  if mode ~= "on" then return nil, "seatContext is single-track (always on)" end
+  local ok, why = Ctx.install(s, g, reg)
+  if not ok then return nil, why end
+  s.mode = "on"
   return true
 end
 

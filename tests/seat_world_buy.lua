@@ -65,7 +65,7 @@ end
 g.CurrentRun.Hero = heroes[1]
 g.CurrentRun.CurrentRoom = { Name = "Hub_Main", Encounter = {} }
 
-local s = Ctx.new("off")
+local s = Ctx.new()
 local reg = Hooks.new()
 assert(Ctx.setMode(s, g, "on", reg))
 local online = { [1] = true, [2] = true, [3] = true }
@@ -191,14 +191,14 @@ check("equivalence: one seat's world purchase = retail's own purchase (GameState
   local item = "WorldUpgradeQuestLog"
   offered(item)
   -- ours, one seat online
-  Ctx.setMode(s, g, "off", reg); Hooks.remove(reg, g, "IsGameStateEligible", "perseat"); Hooks.remove(reg, g, "HandleGhostAdminPurchase", "perseat"); Hooks.remove(reg, g, "RequireAffordableGhostAdminItems", "perseat")
+  Ctx.detach(s, g); Hooks.remove(reg, g, "IsGameStateEligible", "perseat"); Hooks.remove(reg, g, "HandleGhostAdminPurchase", "perseat"); Hooks.remove(reg, g, "RequireAffordableGhostAdminItems", "perseat")
   newWorld(); for res, n in pairs(g.WorldUpgradeData[item].Cost) do g.GameState.Resources[res] = n + 2 end
   for k in pairs(g.WorldUpgradeData) do g.GameState.WorldUpgradesViewed[k] = true end
   retailBuy(item)
   local retail = snapshot()
   newWorld(); for res, n in pairs(g.WorldUpgradeData[item].Cost) do g.GameState.Resources[res] = n + 2 end
   for k in pairs(g.WorldUpgradeData) do g.GameState.WorldUpgradesViewed[k] = true end
-  s = Ctx.new("off"); assert(Ctx.setMode(s, g, "on", reg)); P = nil
+  s = Ctx.new(); assert(Ctx.install(s, g, reg)); P = nil
   online = { [1] = true }
   Ctx.refresh(s, g, 1, {}, online, { [1] = "A" })
   P = s.personal

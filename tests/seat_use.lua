@@ -78,7 +78,7 @@ g.UIData = { BoonMenuId = "BoonMenu" }
 g.ScreenAnchors, g.HUDScreen = {}, { Components = {} }
 g.GameData = { MissingPackages = {} }
 
-local config = { seatContext = "on", exitVoteSeconds = 30 }
+local config = { exitVoteSeconds = 30 }
 local env = setmetatable({ config = config, rom = { game = g, log = { warning = error, info = noop }, data = {
   h2t_guest_capacity = true, h2t_guest_actor = function(seat)
     if seat == 2 then return { actor = guest, id = guest.ObjectId, load = 1 } end
@@ -374,6 +374,105 @@ check("Fields cage boon (SpawnRoomReward(room, ...)): locked while UseableOff, s
   eq(#talked, 1, "did not replay pickup dialogue for seat 2")
   eq(g.GameState.UseRecord.ApolloUpgrade, 1, "UseRecord not double-counted")
   g.PlayTextLines, g.GetRandomEligibleTextLines, g.LootData.ApolloUpgrade, g.TraitData, g.CalcNumLootChoices, g.GetProcessedTraitData, g.SpawnRoomReward = savedPlay, savedRand, savedData, savedTraits, savedCalc, savedProc, origSpawn
+end)
+
+check("B14 shared consumable pickup (2-seat and 4-seat): no BlankObstacle stand-in, Destroy/UseableOff intercepted until last seat", function()
+  local savedSpawn, savedHasRes, savedPres, savedAddMaxHp, savedLastReward, savedExitsReady =
+    g.SpawnObstacle, g.HasResources, g.ConsumableUsedPresentation, g.AddMaxHealth, run.LastReward, g.CheckRoomExitsReady
+  local blankSpawns = 0
+  g.SpawnObstacle = function(args)
+    if args and args.Name == "BlankObstacle" then blankSpawns = blankSpawns + 1 end
+    return savedSpawn(args)
+  end
+  g.HasResources = function() return true end
+  g.ConsumableUsedPresentation = function() g.wait(0.1) end
+  g.CheckRoomExitsReady = function() return false end
+  g.MapState.ScreenEdgeIndicators = g.MapState.ScreenEdgeIndicators or {}
+  local gained = {}
+  g.AddMaxHealth = function(amount)
+    local h = g.CurrentRun.Hero
+    h.MaxHealth = h.MaxHealth + amount
+    gained[#gained + 1] = { id = h.ObjectId, amount = amount }
+  end
+
+  -- 1. 2-seat partial pickup -> last seat pickup
+  local drop2 = obstacle("MaxHealthDrop", 100, {
+    OnUsedFunctionName = "UseConsumableItem", IgnorePurchase = true, AddMaxHealth = 25,
+  })
+  g.MapState.RoomRequiredObjects[drop2.ObjectId] = drop2
+  room.Encounter.RewardsToRestore = { [drop2.ObjectId] = drop2 }
+  local r1 = cli("use 1 " .. drop2.ObjectId)
+  assert(r1:match("^OK use seat=1 target=" .. drop2.ObjectId .. " pickup name=MaxHealthDrop handler=UseConsumableItem seat=1 kept waiting=2"), r1)
+  eq(blankSpawns, 0, "2-seat non-last pickup spawns zero BlankObstacle stand-ins")
+  eq(g.MapState.RoomRequiredObjects[drop2.ObjectId], nil, "first claim releases RoomRequiredObjects")
+  for _ = 1, 5 do tick(0.1) end
+  eq(g.IdExists({ Id = drop2.ObjectId }), true, "object stays alive after seat 1 claim")
+  eq(g.IsUseable({ Id = drop2.ObjectId }), true, "object stays useable after seat 1 claim")
+  eq(g.MapState.ActiveObstacles[drop2.ObjectId], drop2, "ActiveObstacles restored for remaining seat")
+  eq(room.Encounter.RewardsToRestore[drop2.ObjectId], drop2, "RewardsToRestore restored for remaining seat")
+  eq(host.MaxHealth, 55, "seat 1 gained +25 max health")
+  -- Seat 1 cannot pick up twice.
+  assert(cli("use 1 " .. drop2.ObjectId):match("^ERR .*already%-taken seat=1"), "seat 1 duplicate claim refused")
+  -- Seat 2 (last) picks up -> real Destroy & UseableOff pass through.
+  local r2 = cli("use 2 " .. drop2.ObjectId)
+  assert(r2:match("^OK use seat=2 target=" .. drop2.ObjectId .. " pickup name=MaxHealthDrop handler=UseConsumableItem seat=2 last waiting=none"), r2)
+  for _ = 1, 5 do tick(0.1) end
+  eq(blankSpawns, 0, "2-seat last pickup spawns zero BlankObstacle stand-ins")
+  eq(guest.MaxHealth, 55, "seat 2 gained +25 max health")
+  eq(g.IdExists({ Id = drop2.ObjectId }), false, "real object destroyed after last seat")
+  eq(g.MapState.ActiveObstacles[drop2.ObjectId], nil, "ActiveObstacles cleared after last seat")
+  eq(room.Encounter.RewardsToRestore[drop2.ObjectId], nil, "RewardsToRestore cleared after last seat")
+
+  -- 2. 4-seat full progression: seats 1, 2, 3 kept; seat 4 destroys.
+  local hero3, hero4 = hero(1000003, 120), hero(1000004, 140)
+  assert(Session.join(session, "Seat3", 3) == 3 and Session.join(session, "Seat4", 4) == 4)
+  local prevActor = env.rom.data.h2t_guest_actor
+  env.rom.data.h2t_guest_actor = function(seat)
+    if seat == 2 then return { actor = guest, id = guest.ObjectId, load = 1 } end
+    if seat == 3 then return { actor = hero3, id = hero3.ObjectId, load = 1 } end
+    if seat == 4 then return { actor = hero4, id = hero4.ObjectId, load = 1 } end
+  end
+  game.guestInputs[3] = { seatId = 3, actor = hero3, id = hero3.ObjectId, hero = host, room = room, load = 1, slot = session.slots[3], session = session }
+  game.guestInputs[4] = { seatId = 4, actor = hero4, id = hero4.ObjectId, hero = host, room = room, load = 1, slot = session.slots[4], session = session }
+  game:RefreshSeatContext()
+
+  local drop4 = obstacle("MaxHealthDrop", 100, {
+    OnUsedFunctionName = "UseConsumableItem", IgnorePurchase = true, AddMaxHealth = 10,
+  })
+  g.MapState.RoomRequiredObjects[drop4.ObjectId] = drop4
+  local s1 = cli("use 1 " .. drop4.ObjectId)
+  assert(s1:find("seat=1 kept waiting=2,3,4", 1, true), s1)
+  for _ = 1, 5 do tick(0.1) end
+  eq(g.IdExists({ Id = drop4.ObjectId }), true, "4-seat alive after seat 1")
+  eq(g.IsUseable({ Id = drop4.ObjectId }), true, "4-seat useable after seat 1")
+  local s2 = cli("use 2 " .. drop4.ObjectId)
+  assert(s2:find("seat=2 kept waiting=3,4", 1, true), s2)
+  for _ = 1, 5 do tick(0.1) end
+  eq(g.IdExists({ Id = drop4.ObjectId }), true, "4-seat alive after seat 2")
+  eq(g.IsUseable({ Id = drop4.ObjectId }), true, "4-seat useable after seat 2")
+  local s3 = cli("use 3 " .. drop4.ObjectId)
+  assert(s3:find("seat=3 kept waiting=4", 1, true), s3)
+  for _ = 1, 5 do tick(0.1) end
+  eq(g.IdExists({ Id = drop4.ObjectId }), true, "4-seat alive after seat 3")
+  eq(g.IsUseable({ Id = drop4.ObjectId }), true, "4-seat useable after seat 3")
+  local s4 = cli("use 4 " .. drop4.ObjectId)
+  assert(s4:find("seat=4 last waiting=none", 1, true), s4)
+  for _ = 1, 5 do tick(0.1) end
+  eq(g.IdExists({ Id = drop4.ObjectId }), false, "4-seat destroyed after seat 4")
+  eq(g.MapState.ActiveObstacles[drop4.ObjectId], nil, "4-seat ActiveObstacles cleared after seat 4")
+  eq(blankSpawns, 0, "4-seat sequence spawned zero BlankObstacle stand-ins")
+  eq(hero3.MaxHealth, 40, "seat 3 gained +10 max health")
+  eq(hero4.MaxHealth, 40, "seat 4 gained +10 max health")
+  assert((game:UseState().intercepted or 0) >= 8, "Destroy/UseableOff interceptions counted")
+
+  -- Restore 2-seat fixture state.
+  Session.release(session, 3); Session.release(session, 4)
+  session.slots[3], session.slots[4] = nil, nil
+  game.guestInputs[3], game.guestInputs[4] = nil, nil
+  env.rom.data.h2t_guest_actor = prevActor
+  game:RefreshSeatContext()
+  g.SpawnObstacle, g.HasResources, g.ConsumableUsedPresentation, g.AddMaxHealth, run.LastReward, g.CheckRoomExitsReady =
+    savedSpawn, savedHasRes, savedPres, savedAddMaxHp, savedLastReward, savedExitsReady
 end)
 
 local s = game:SeatContext()

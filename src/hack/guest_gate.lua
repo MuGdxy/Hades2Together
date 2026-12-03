@@ -41,10 +41,6 @@ Gate.REJECT = {
   "Kill", -- CombatLogic.lua:3831 drops, money, on-death weapons, RequiredKill bookkeeping
   "SpawnRoomReward", -- RewardLogic.lua:303 boons/consumables, required pickups
   "UnlockRoomExits", -- RoomLogic.lua:3778 ExitsUnlocked, RequestSave, ValidateCheckpoint
-  "RequestSave", -- RunLogic.lua:2717 Lua save request
-  "SaveCheckpoint", -- engine save (RunLogic.lua:2722)
-  "Save", -- SaveLogic.lua:207 builds the save table from globals
-  "ValidateCheckpoint", -- engine checkpoint validity flag (RoomLogic.lua:3838, 4404)
   "SetupPreActivatedEnemies", -- RoomLogic.lua:1635 map-placed units would be SetupUnit'ed
   "LeaveRoom", -- RoomLogic.lua:4159 door use: run history, next room, LoadMap
   "DamageHero", -- CombatLogic.lua:1730 the local hero never takes local damage
@@ -84,7 +80,6 @@ Gate.PLATFORM = {
   "SetRichPresence", -- engine; RoomLogic.lua:1092-1093, DeathLoopLogic.lua:356-357, 413-414, 469-470
   "SendProgressionEvents", -- engine; RunLogic.lua:1969 (run end statistics)
   "ClipEvent", -- engine (Steam timeline); CombatLogic.lua:4097, CombatPresentation.lua:2619, 4690, PresentationBiome*.lua
-  "SaveProfile", -- engine; Debug.lua:646 (profile write; also in Gate.PERSIST)
   "LoadCheckpoint", -- engine; Debug.lua:20
 }
 
@@ -159,8 +154,6 @@ Gate.INTERACT = {
   "AttemptUseDoor", -- RoomLogic.lua:749 door use, HealthCost (810-812), LeaveRoom
   "UseNPC", -- InteractLogic.lua:61 dialogue, gifts
   "UseHealthFountain", -- InteractLogic.lua:741 heal, traits
-  "UseShrineObject", -- ShrineLogic.lua:1
-  "UseEscapeDoor", -- DeathLoopLogic.lua:524 starts a run
   "DeathAreaSwitchRoom", -- DeathLoopLogic.lua:289 RequestSave (310) and LoadMap (328)
   "SacrificeHealth", -- InteractLogic.lua:1267 DeductHealth writes Hero.Health directly (1280-1289)
   "CheckAutoSprint", -- WeaponLogic.lua:118 GameState.SprintAutoHoldDetected, SetConfigOption
@@ -236,10 +229,11 @@ function Gate.localKept(name)
   return false
 end
 
--- Routed entries: replaced by a guest version (see route below).
+-- Routed entries: replaced by a guest version (see route below; SetConfigOption
+-- is listed under Gate.PERSIST so each hooked name appears once).
 Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition", "RunEventsGeneric",
-  "SetupObstacle", "LoadMap", "SetConfigOption", "SpawnObstacle", "SpawnUnit",
-  "OnProjectileCreation", "OnProjectileDeath" }
+  "SetupObstacle", "LoadMap", "SpawnObstacle", "SpawnUnit",
+  "OnProjectileCreation", "OnProjectileDeath", "resume" }
 
 function Gate.new()
   return { installed = false, hooks = Hooks.new(), rejected = {}, seq = 0,
@@ -247,7 +241,8 @@ function Gate.new()
     config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {}, pendingDestroy = {}, frame = 0,
     startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0,
     mode = "view", modes = { ["local"] = 0, view = 0 }, localPassed = 0,
-    viewProjectiles = {}, spawningViewProjectile = false, viewProjTriggersSkipped = 0 }
+    viewProjectiles = {}, spawningViewProjectile = false, viewProjTriggersSkipped = 0,
+    nativeHeroIds = {}, nativeHeroTriggersSkipped = 0 }
 end
 
 -- A state made by an earlier release (hot reload) lacks the newer fields:
@@ -972,6 +967,41 @@ function route.OnProjectileDeath(state, g, ...)
   return wrapProjectileRegister(state, g, "OnProjectileDeath", "death", ...)
 end
 
+-- D101: isolated peer H2TGuest PlayerUnits on a guest (both Dungeon View and
+-- Crossroads HubLocal) must never fire retail engine triggers such as
+-- AutoActivate room-switch doors (e.g. Hub_PreRun door 421119 -> Hub_Main) or
+-- collision/use handlers. The engine's cached Main.lua dispatch calls global
+-- `resume(co, _threads, func, triggerArgs)` dynamically on every trigger;
+-- local CurrentRun.Hero always carries UserTable, whereas unattached peer
+-- H2TGuest units have UserTable == nil even on the exact C++ spawn frame
+-- before Puppet.ensure records their id in nativeHeroIds.
+function route.resume(state, g, co, threads, func, triggerArgs, ...)
+  if state.installed and func ~= nil and type(triggerArgs) == "table" then
+    local nh = state.nativeHeroIds
+    local hero = type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil
+    local usee = type(triggerArgs.TriggeredByTable) == "table" and triggerArgs.TriggeredByTable or nil
+    if triggerArgs.DidAutoActivate == true or (usee ~= nil and usee.AutoActivate == true) then
+      local userNil = triggerArgs.UserTable == nil
+      local foreignUser = userNil or (hero ~= nil and triggerArgs.UserTable ~= hero)
+      state.lastAutoActivate = ("%s:userNil=%s:foreign=%s"):format(
+        tostring(usee and usee.ObjectId or triggerArgs.triggeredById or "none"),
+        tostring(userNil), tostring(foreignUser))
+      if foreignUser then
+        state.nativeHeroTriggersSkipped = (state.nativeHeroTriggersSkipped or 0) + 1
+        return
+      end
+    end
+    if type(nh) == "table" and next(nh) ~= nil then
+      if nh[triggerArgs.UserId] or nh[triggerArgs.triggeredById]
+        or nh[triggerArgs.AttackerId] or nh[triggerArgs.CollideeId] then
+        state.nativeHeroTriggersSkipped = (state.nativeHeroTriggersSkipped or 0) + 1
+        return
+      end
+    end
+  end
+  return original(state, g, "resume")(co, threads, func, triggerArgs, ...)
+end
+
 function route.LoadMap(state, g, args)
   -- Map changes come from Gate.follow only (it calls the stock body itself).
   count(state, "LoadMap")
@@ -1052,7 +1082,7 @@ local function hookFor(state, g, name)
       local ok, err = pcall(Gate.LOCAL_OBSERVE[name], state, g, ...)
       if not ok then state.observeError = name .. ": " .. tostring(err) end
     end
-    if state.mode == "local" and not Gate.localKept(name) and name ~= "SetConfigOption" then
+    if state.mode == "local" and not Gate.localKept(name) and name ~= "SetConfigOption" and name ~= "resume" then
       local args = ...
       if type(args) == "table" and (name == "SpawnObstacle" or name == "SpawnUnit") then args.H2TView = nil end
       state.localPassed = (state.localPassed or 0) + 1

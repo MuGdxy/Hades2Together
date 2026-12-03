@@ -74,6 +74,29 @@ local function location(g, id)
   end
 end
 
+-- D101: retail projectile queries require IsProjectile = true / ProjectileExists
+-- (PowersLogic.lua:1602-1604); GetLocation({ Id = pid }) returns {} and IdExists
+-- returns false for projectile IDs in the retail engine.
+local function projectileLocation(g, pid, createArgs)
+  local point = call(g, "GetLocation", { Id = pid, IsProjectile = true })
+  if type(point) == "table" then
+    local x, y = point.X or point.x, point.Y or point.y
+    if finite(x) and finite(y) then return x, y end
+  end
+  if type(createArgs) == "table" and finite(createArgs.LocationX) and finite(createArgs.LocationY) then
+    return createArgs.LocationX, createArgs.LocationY
+  end
+end
+
+local function projectileExists(g, pid)
+  if type(g.ProjectileExists) == "function" then
+    return call(g, "ProjectileExists", { Id = pid })
+  end
+  if type(g.IdExists) == "function" then
+    return call(g, "IdExists", { Id = pid })
+  end
+end
+
 function WorldView.state(game)
   local s = game.worldView
   if not s then
@@ -616,12 +639,10 @@ local function projectile(s, g, pid, name, ownerId, angle, createArgs)
   local key = s.keys.inst .. ":p" .. list.serial
   list.ids[pid] = key
   local ft = type(createArgs) == "table" and createArgs.FireFromTarget == true or nil
-  -- True launch angle: explicit args.Angle -> engine GetAngle(pid) -> angle to
-  -- destination (when not FireFromTarget) -> owner facing fallback.
-  if not finite(angle) then
-    local pa = call(g, "GetAngle", { Id = pid })
-    if finite(pa) then angle = pa end
-  end
+  -- True launch angle (D101): explicit args.Angle -> angle to destination
+  -- (when not FireFromTarget) -> owner facing fallback. Never query
+  -- GetAngle({ Id = pid }) on a projectile ID: the retail engine looks up
+  -- Things only and returns default 0, locking every player projectile to 0 deg.
   if not finite(angle) and type(createArgs) == "table" and not ft
     and stockId(createArgs.DestinationId) and stockId(ownerId) then
     local ba = call(g, "GetAngleBetween", { Id = ownerId, DestinationId = createArgs.DestinationId })
@@ -630,10 +651,11 @@ local function projectile(s, g, pid, name, ownerId, angle, createArgs)
   if not finite(angle) and stockId(ownerId) then
     angle = call(g, "GetAngle", { Id = ownerId })
   end
-  -- True spawn location (D097): engine GetLocation(pid) first, then exact
-  -- FireFromTarget/DestinationId/FireFromId/ownerId+BarrelLength fallback so
-  -- targeted AoEs (e.g. HecateMeteor) land at the target, never at boss feet.
-  local x, y = location(g, pid)
+  -- True spawn location (D097/D101): engine GetLocation(pid, IsProjectile=true)
+  -- or triggerArgs LocationX/Y first, then exact FireFromTarget/DestinationId/
+  -- FireFromId/ownerId+BarrelLength fallback so targeted AoEs (e.g. HecateMeteor)
+  -- land at the target, never at boss feet.
+  local x, y = projectileLocation(g, pid, createArgs)
   if not x then
     if ft and stockId(createArgs.DestinationId) then
       x, y = location(g, createArgs.DestinationId)
@@ -699,7 +721,7 @@ end
 
 function WorldView.onProjectileCreated(s, g, args)
   if type(args) ~= "table" then return end
-  projectile(s, g, args.ProjectileId, args.name, args.triggeredById, args.Angle)
+  projectile(s, g, args.ProjectileId, args.name, args.triggeredById, args.Angle, args)
 end
 
 function WorldView.onProjectileDeath(s, _, args)
@@ -909,19 +931,17 @@ local function projectileEntities(s, g, time, add)
     local p = s.projectiles.live[pid]
     local age = math.max(0, time - p.time)
     local distance = age * (p.spd or 0)
-    -- D097: prefer engine IdExists(pid) over distance/range heuristic so ARC
-    -- lasers (Speed=deg/s, Range=0), HOMING orbs, and returning rings stay live
-    -- in snap2 for their full engine lifetime instead of dropping at 0.25s.
-    -- Only treat IdExists==false as death if the engine previously confirmed
-    -- IdExists==true for this pid (preserves mocks that only track units).
-    local exists = type(g.IdExists) == "function" and call(g, "IdExists", { Id = pid })
+    -- D097/D101: prefer engine ProjectileExists(pid) (falling back to IdExists
+    -- in mocks) over distance/range heuristic so ARC lasers, HOMING orbs, and
+    -- returning rings stay live in snap2 for their full engine lifetime.
+    local exists = projectileExists(g, pid)
     if exists == true then p.seenAlive = true end
     local alive = exists == true
     local dead = p.seenAlive == true and exists == false
     if dead or age > WorldView.PROJ_MAX_AGE or (not alive and p.rng and p.spd and p.spd > 0 and distance > p.rng + p.spd * 0.25) then
       s.projectiles.live[pid] = nil
     else
-      local lx, ly = location(g, pid)
+      local lx, ly = projectileLocation(g, pid)
       if not lx then
         if p.rng then distance = math.min(distance, p.rng) end
         local radians = math.rad(p.a)

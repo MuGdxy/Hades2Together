@@ -566,5 +566,28 @@ test("hot reload: a state from an earlier copy gets the new fields and keeps its
   eq(state.generation, 3); eq(state.nextNet, 5); eq(state.nextStatus, 0); eq(ctx.gateState.followTimeouts, 0)
 end)
 
+test("D103: guest_gate target lists have zero duplicates across all categories while keeping full coverage", function()
+  local lists = {
+    ROUTED = Gate.ROUTED, REJECT = Gate.REJECT, LOAD_REJECT = Gate.LOAD_REJECT,
+    PLATFORM = Gate.PLATFORM, PERSIST = Gate.PERSIST, LOCAL_SPAWN = Gate.LOCAL_SPAWN,
+    INTERACT = Gate.INTERACT, SYNC_ENTRIES = Gate.SYNC_ENTRIES,
+    LOCAL_CLAIMS = Gate.LOCAL_CLAIMS, LOCAL_SYNC_HOOKS = Gate.LOCAL_SYNC_HOOKS,
+  }
+  local seen = {}
+  local count = 0
+  for label, list in pairs(lists) do
+    for _, name in ipairs(list) do
+      assert(not seen[name], ("duplicate gate entry %s in %s and %s"):format(name, label, tostring(seen[name])))
+      seen[name] = label
+      count = count + 1
+    end
+  end
+  eq(count, 76, "exact target union size preserved (75 + D101 resume)")
+  for _, mustKeep in ipairs({ "RequestSave", "SaveCheckpoint", "Save", "ValidateCheckpoint", "SaveProfile", "SetConfigOption", "UseEscapeDoor", "UseShrineObject" }) do
+    assert(seen[mustKeep] ~= nil, "still guarded: " .. mustKeep)
+    eq(Gate.localKept(mustKeep), true, "still kept in local mode: " .. mustKeep)
+  end
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

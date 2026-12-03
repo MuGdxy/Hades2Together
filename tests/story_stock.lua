@@ -79,7 +79,7 @@ end
 g.CurrentRun.Hero = heroes[1]
 g.CurrentRun.CurrentRoom = { Name = "Hub_Main", Encounter = {} }
 
-local s = Ctx.new("off")
+local s = Ctx.new()
 assert(Ctx.setMode(s, g, "on", Hooks.new()))
 local online = { [1] = true, [2] = true, [3] = true }
 local function refresh() Ctx.refresh(s, g, 1, { [2] = heroes[2], [3] = heroes[3] }, online, { [1] = "A", [2] = "B", [3] = "C" }) end

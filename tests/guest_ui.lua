@@ -95,13 +95,18 @@ local function mockGame(lang)
     NotifyResultsTable = notifyResults,
     SessionState = {},
     SessionMapState = {},
-    GameState = {},
-    MapState = { ActiveObstacles = {}, RoomRequiredObjects = {} },
+    GameState = { Flags = {} },
+    MapState = { ActiveObstacles = {}, RoomRequiredObjects = {}, EquippedWeapons = {} },
+    ActiveEnemies = {},
+    ScreenAnchors = { BossHealthTitles = {} },
+    EnemyHealthDisplayAnchors = {},
+    CombatPresentationDeferredHealthBars = {},
     CurrentRun = {
       Hero = { ObjectId = 40000, Health = 50, MaxHealth = 50, InvulnerableFlags = {} },
       CurrentRoom = { Name = "F_Combat01" },
       RoomHistory = {},
       RoomCreations = {},
+      BossHealthBarRecord = {},
     },
     TraitData = {
       ApolloWeaponBoon = { Icon = "Boon_Apollo_27" },
@@ -109,7 +114,7 @@ local function mockGame(lang)
       ZeusWeaponBoon = { Icon = "Boon_Zeus_27" },
     },
     LootData = {
-      ApolloUpgrade = { Color = { 1, 0.85, 0.3, 1 }, LootColor = { 1, 0.85, 0.3, 1 } },
+      ApolloUpgrade = { Color = { 1, 0.85, 0.3, 1 }, LootColor = { 1, 0.85, 0.3, 1 }, MenuTitle = "UpgradeChoiceMenu_Title" },
     },
     _alive = alive,
     _texts = texts,
@@ -118,6 +123,8 @@ local function mockGame(lang)
     _anims = anims,
     _colorGradings = colorGradings,
     _waiters = waiters,
+    _sideEffects = { addTrait = 0, recordRunCleared = 0, nonRuntimeCfg = 0, reroll = 0 },
+    _nativeCalls = { boonOpen = 0, boonSelect = 0, grantPres = 0, runClearOpen = 0, bossCreate = 0, bossUpdate = 0, bossRemove = 0 },
   }
 
   g.GetLanguage = function() return lang or "en" end
@@ -180,7 +187,12 @@ local function mockGame(lang)
     end
   end
   g.SetAnimationFrameTarget = function(args)
-    if args and args.DestinationId then frames[args.DestinationId] = args.Fraction end
+    if args and args.DestinationId then
+      frames[args.DestinationId] = args.Fraction
+      if args.Name == "EnemyHealthBarFillSlowBoss" then
+        g._lastFalloffInstant = args.Instant
+      end
+    end
   end
   g.UseableOn = function(args)
     if args and args.Id and alive[args.Id] then alive[args.Id].useable = true end
@@ -191,6 +203,99 @@ local function mockGame(lang)
   g.CreateAnimation = function(args) anims[#anims + 1] = args and args.Name end
   g.GetLocation = function() return { X = 100, Y = 200 } end
   g.GetIdsByType = function() return {} end
+  g.AddTraitToHero = function() g._sideEffects.addTrait = g._sideEffects.addTrait + 1 end
+  g.RerollBoonLoot = function() g._sideEffects.reroll = g._sideEffects.reroll + 1 end
+  g.RecordRunCleared = function() g._sideEffects.recordRunCleared = g._sideEffects.recordRunCleared + 1 end
+  g.OnScreenOpened = function() end
+  g.OnScreenCloseStarted = function() end
+  g.OnScreenCloseFinished = function() end
+  g.AltAspectRatioFramesShow = function() end
+  g.AltAspectRatioFramesHide = function() end
+  g.ShowCombatUI = function() end
+  g.CloseScreen = function(ids) g.Destroy({ Ids = ids }) end
+  g.GetNumBossHealthBars = function() return 0 end
+  -- Retail CreateBossHealthBar / UpdateHealthBar / RemoveEnemyHealthBar contracts (UILogic.lua / CombatPresentation.lua).
+  g.CreateBossHealthBar = function(boss)
+    g._nativeCalls.bossCreate = g._nativeCalls.bossCreate + 1
+    g._lastBossBars = g.GetNumBossHealthBars()
+    local back = g.CreateScreenObstacle({ Name = "BossHealthBarBack", Group = "Combat_UI" })
+    local falloff = g.CreateScreenObstacle({ Name = "BossHealthBarFillFalloff", Group = "Combat_UI" })
+    local fill = g.CreateScreenObstacle({ Name = "BossHealthBarFill", Group = "Combat_UI" })
+    g.CreateTextBox({ Id = back, Text = boss.HealthBarTextId or boss.Name })
+    g.ScreenAnchors.BossHealthTitles[boss.ObjectId] = back
+    g.EnemyHealthDisplayAnchors[boss.ObjectId .. "back"] = back
+    g.EnemyHealthDisplayAnchors[boss.ObjectId .. "falloff"] = falloff
+    g.EnemyHealthDisplayAnchors[boss.ObjectId] = fill
+    g.SetAnimationFrameTarget({ Name = "EnemyHealthBarFillBoss", Fraction = 1 - boss.Health / boss.MaxHealth, DestinationId = fill, Instant = true })
+    g.SetAnimationFrameTarget({ Name = "EnemyHealthBarFillSlowBoss", Fraction = 1 - boss.Health / boss.MaxHealth, DestinationId = falloff })
+  end
+  g.UpdateHealthBar = function(enemy)
+    g._nativeCalls.bossUpdate = g._nativeCalls.bossUpdate + 1
+    local frac = enemy.Health / enemy.MaxHealth
+    local fill = g.EnemyHealthDisplayAnchors[enemy.ObjectId]
+    local falloff = g.EnemyHealthDisplayAnchors[enemy.ObjectId .. "falloff"]
+    g.SetAnimationFrameTarget({ Name = "EnemyHealthBarFillBoss", Fraction = 1 - frac, DestinationId = fill, Instant = true })
+    g.SetAnimationFrameTarget({ Name = "EnemyHealthBarFillSlowBoss", Fraction = 1 - frac, DestinationId = falloff })
+  end
+  g.RemoveEnemyHealthBar = function(enemy)
+    g._nativeCalls.bossRemove = g._nativeCalls.bossRemove + 1
+    local key = enemy.ObjectId
+    g.Destroy({ Ids = { g.EnemyHealthDisplayAnchors[key], g.EnemyHealthDisplayAnchors[key .. "back"], g.EnemyHealthDisplayAnchors[key .. "falloff"] } })
+    g.EnemyHealthDisplayAnchors[key] = nil
+    g.EnemyHealthDisplayAnchors[key .. "back"] = nil
+    g.EnemyHealthDisplayAnchors[key .. "falloff"] = nil
+  end
+  -- Retail OpenUpgradeChoiceMenu / CreateUpgradeChoiceButton / HandleUpgradeChoiceSelection / UpgradeAcquiredPresentation contracts.
+  g.CreateUpgradeChoiceButton = function(screen, lootData, itemIndex, itemData)
+    local id = g.CreateScreenObstacle({ Name = "BoonSlotBase", Group = "Combat_Menu" })
+    g.CreateTextBox({ Id = id, Text = itemData.ItemName })
+    local btn = { Id = id, Index = itemIndex, Data = { Name = itemData.ItemName, Rarity = itemData.Rarity }, UpgradeName = itemData.ItemName, LootData = lootData }
+    screen.Components["PurchaseButton" .. itemIndex] = btn
+    return btn
+  end
+  g.HandleUpgradeChoiceSelection = function(screen, button)
+    g._nativeCalls.boonSelect = g._nativeCalls.boonSelect + 1
+    g.AddTraitToHero({ TraitData = button.Data })
+  end
+  g.OpenUpgradeChoiceMenu = function(source)
+    g._nativeCalls.boonOpen = g._nativeCalls.boonOpen + 1
+    g._lastBoonSource = source
+    g.InvalidateCheckpoint()
+    local screen = { Name = "UpgradeChoice", Source = source, Components = {}, KeepOpen = true }
+    g.OnScreenOpened(screen)
+    local btnIds, byId = {}, {}
+    for i, opt in ipairs(source.UpgradeOptions or {}) do
+      local btn = g.CreateUpgradeChoiceButton(screen, source, i, opt)
+      btnIds[#btnIds + 1] = btn.Id
+      byId[btn.Id] = btn
+    end
+    g.NotifyOnInteract({ Ids = btnIds, Notify = "UpgradeChoiceInput" })
+    g.waitUntil("UpgradeChoiceInput")
+    local hit = g.NotifyResultsTable.UpgradeChoiceInput
+    if hit and byId[hit] then g.HandleUpgradeChoiceSelection(screen, byId[hit]) end
+  end
+  g.UpgradeAcquiredPresentation = function(screen, upgradeData)
+    g._nativeCalls.grantPres = g._nativeCalls.grantPres + 1
+    g.PlaySound({ Name = upgradeData.ConfirmSound or "/SFX/Menu Sounds/GodBoonChoiceConfirm" })
+    g.ShakeScreen({ Speed = 1000, Distance = 2, Duration = 0.3 })
+  end
+  -- Retail OpenRunClearScreen / CloseRunClearScreen contracts (RunClearLogic.lua).
+  g.CloseRunClearScreen = function(screen)
+    g.CloseScreen({ screen.Components.CloseButton.Id })
+  end
+  g.OpenRunClearScreen = function()
+    g._nativeCalls.runClearOpen = g._nativeCalls.runClearOpen + 1
+    g.SetConfigOption({ Name = "ShowGameplayTimer", Value = false })
+    g.RecordRunCleared()
+    local closeId = g.CreateScreenObstacle({ Name = "ContextualActionButton", Group = "Combat_Menu" })
+    local screen = { Name = "RunClear", Components = { CloseButton = { Id = closeId } } }
+    g.OnScreenOpened(screen)
+    g.CreateScreenFromData(screen)
+    g.NotifyOnInteract({ Ids = { closeId }, Notify = "RunClearInput" })
+    g.waitUntil("RunClearInput")
+    g.CloseRunClearScreen(screen)
+  end
+  g.CreateScreenFromData = function() end
 
   -- Synchronous coroutine scheduler for NotifyOnInteract / waitUntil.
   g.thread = function(fn)
@@ -426,33 +531,38 @@ test("exit prompt: stock Confirm/Cancel buttons call Client:exitVote (D037) and 
   end)
 end)
 
-test("boss bar: stock rendering, HP update, zh-CN & en subtitle, clean teardown", function()
+test("boss bar: retail CreateBossHealthBar/UpdateHealthBar/RemoveEnemyHealthBar proxy without ActiveEnemies mutation", function()
   for _, lang in ipairs({ "en", "zh-CN" }) do
     local g = mockGame(lang)
     local state = BossBar.new()
     inLanguage(lang, function()
       env.GetDisplayName = g.GetDisplayName
-      BossBar.update(state, g, {
-        { id = 501, name = "Hecate_Full", hp = 1500, mhp = 3000, ph = 2, phs = 3 },
-      }, 1)
+      local bar1 = { id = 501, name = "Hecate_Full", hp = 1500, mhp = 3000, ph = 2, phs = 3 }
+      BossBar.update(state, g, { bar1 }, 1)
       eq(#state.order, 1)
+      eq(g._nativeCalls.bossCreate, 1, "retail CreateBossHealthBar called")
+      eq(g._lastBossBars, 1, "GetNumBossHealthBars hooked to boss list count")
+      eq(next(g.ActiveEnemies), nil, "ActiveEnemies stays empty on guest (D040)")
       local b = state.bars[501]
       eq(g._texts[b.back].Text, "Hecate_Full", "uses stock Text localization key")
       eq(g._frames[b.fill], 0.5, "fill animation frame = 1 - hp/mhp")
-      local sub = g._texts[b.sub].RawText
+      eq(g._lastFalloffInstant, nil, "falloff preserves slow yellow decay (no Instant=true)")
+      local sub = BossBar.subtitle(bar1)
       if lang == "zh-CN" then
         eq(sub:find("阶段 2/3", 1, true) ~= nil, true, sub)
       else
         eq(sub:find("Phase 2/3", 1, true) ~= nil, true, sub)
       end
-      -- Boss takes damage.
+      -- Boss takes damage -> retail UpdateHealthBar called.
       BossBar.update(state, g, {
         { id = 501, name = "Hecate_Full", hp = 600, mhp = 3000, ph = 2, phs = 3 },
       }, 1)
+      eq(g._nativeCalls.bossUpdate, 1, "retail UpdateHealthBar called on HP change")
       eq(math.abs(g._frames[b.fill] - 0.8) < 1e-6, true, "fill frame updated on hp drop")
       eq(BossBar.summary(state), "Hecate_Full:600/3000:p2/3")
-      -- Boss leaves / room changes -> all obstacles destroyed.
+      -- Boss leaves / room changes -> retail RemoveEnemyHealthBar tears down cleanly.
       BossBar.update(state, g, nil, 1)
+      eq(g._nativeCalls.bossRemove, 1, "retail RemoveEnemyHealthBar called on teardown")
       eq(BossBar.summary(state), "none")
       eq(g._aliveCount(), 0, "boss bar teardown leaked obstacles")
       env.GetDisplayName = nil
@@ -520,11 +630,13 @@ test("boon menu: stock cards, D037 click -> Client:chooseBoon, split-snap stabil
     View.snapshot(view, snap1, 1.0, 2)
     View.update(view, g, 1.5, 2, 40000, "F_Combat01")
     eq(BoonMenu.isOpen(view.boonMenu), true)
+    eq(view.boonMenu.native, true, "opened via retail OpenUpgradeChoiceMenu (D102 B2)")
+    eq(g._nativeCalls.boonOpen, 1)
+    eq(g._lastBoonSource.Name, "ApolloUpgrade", "proxy loot passed to OpenUpgradeChoiceMenu")
+    eq(g._lastBoonSource.UpgradeOptions[2].TraitToReplace, "ZeusWeaponBoon", "replace trait forwarded in proxy")
     eq(GuestUi.modalOpen(view), true)
     eq(#view.boonMenu.buttons, 2)
     eq(g._texts[view.boonMenu.buttons[1].id].Text, "ApolloWeaponBoon", "option name uses stock HelpText key")
-    eq(g._texts[view.boonMenu.ids.meta2].RawText:find("史诗", 1, true) ~= nil, true, "rarity localized in zh-CN")
-    eq(g._texts[view.boonMenu.ids.meta2].RawText:find("天雷打击", 1, true) ~= nil, true, "replace boon localized in zh-CN")
 
     -- Split snap2 part 2 (no `own`) must NOT clear ownBoon.
     local snapPart2 = Messages.snap2(10, 1.0, { name = "F_Combat01", inst = 4, exits = true, combat = false },
@@ -534,9 +646,10 @@ test("boon menu: stock cards, D037 click -> Client:chooseBoon, split-snap stabil
     View.update(view, g, 1.6, 2, 40000, "F_Combat01")
     eq(BoonMenu.isOpen(view.boonMenu), true, "split snap2 part 2 preserves boon menu")
 
-    -- Click card 2 via NotifyOnInteract -> Client:chooseBoon("ApolloSpecialBoon", "4/2/1").
-    g._triggerInteract(view.boonMenu.notifyName, view.boonMenu.buttons[2].id)
+    -- Click card 2 via native UpgradeChoiceInput -> intercepted HandleUpgradeChoiceSelection forwards Client:chooseBoon, 0 AddTraitToHero!
+    g._triggerInteract("UpgradeChoiceInput", view.boonMenu.buttons[2].id)
     eq(#chosen, 1); eq(chosen[1].choice, "ApolloSpecialBoon"); eq(chosen[1].op, "4/2/1")
+    eq(g._sideEffects.addTrait, 0, "AddTraitToHero never executed locally on guest (D040)")
 
     -- Reconnect recovery: View.reset tears down, fresh snap2 with own.boon reopens cleanly.
     View.reset(view, g)
@@ -547,7 +660,7 @@ test("boon menu: stock cards, D037 click -> Client:chooseBoon, split-snap stabil
     View.update(view, g, 2.5, 2, 40000, "F_Combat01")
     eq(BoonMenu.isOpen(view.boonMenu), true, "boon menu restored from snap2 state after reconnect")
 
-    -- Authority grants boon: own.boon clears, own.gr seq=1 triggers local pure presentation FX once.
+    -- Authority grants boon: own.boon clears, own.gr seq=1 triggers retail UpgradeAcquiredPresentation once.
     local snapGranted = Messages.snap2(11, 2.5, { name = "F_Combat01", inst = 4, exits = true, combat = false },
       { 0, 0 }, {}, { { hp = 50, mhp = 50, mp = 30, mmp = 30 }, { hp = 50, mhp = 50, mp = 30, mmp = 30 } }, { "P1", "P2" })
     snapGranted.own = { s = 2, v = 2, gr = { seq = 1, loot = "ApolloUpgrade", n = "ApolloSpecialBoon" } }
@@ -555,6 +668,7 @@ test("boon menu: stock cards, D037 click -> Client:chooseBoon, split-snap stabil
     View.update(view, g, 3.0, 2, 40000, "F_Combat01")
     eq(BoonMenu.isOpen(view.boonMenu), false)
     eq(view.boonMenu.grantFxCount, 1)
+    eq(g._nativeCalls.grantPres, 1, "retail UpgradeAcquiredPresentation invoked")
     eq(g._shakes(), 1)
     -- Same seq on next tick must not replay FX.
     View.snapshot(view, snapGranted, 3.1, 2)
@@ -584,31 +698,22 @@ test("downed notice & per-seat run-clear view + ImGui strictly gated on H2M GUI"
     View.update(view, g, 10.5, 2, 40000, "I_Boss01")
     eq(view.downNotice.shown, true, "downed notice shown when own hp <= 0")
     eq(view.runClear.phase, "open")
+    eq(view.runClear.native, true, "opened via retail OpenRunClearScreen (D102 B4)")
+    eq(g._nativeCalls.runClearOpen, 1)
+    eq(g._sideEffects.recordRunCleared, 0, "RecordRunCleared suppressed on guest (D040)")
     eq(GuestUi.modalOpen(view), true)
 
-    -- ImGui gated off when H2M GUI is closed.
-    local uiCalls = 0
-    local ui = {
-      Begin = function() uiCalls = uiCalls + 1; return true end,
-      End = function() uiCalls = uiCalls + 1 end,
-      TextUnformatted = function() uiCalls = uiCalls + 1 end,
-      Button = function() uiCalls = uiCalls + 1; return false end,
-    }
-    eq(GuestUi.draw(view, ui, {}, false), false)
-    eq(uiCalls, 0, "0 ImGui calls when H2M GUI closed")
-    eq(view.imguiDraws, 0)
+    -- Legacy ImGui draw shells removed (D102 Bucket A).
+    eq(GuestUi.draw, nil, "GuestUi.draw removed")
+    eq(ExitPrompt.draw, nil, "ExitPrompt.draw removed")
+    eq(DialogueView.draw, nil, "DialogueView.draw removed")
     local lineClosed = GuestUi.line(view, g)
     eq(lineClosed:find("clear=open:1", 1, true) ~= nil, true, lineClosed)
     eq(lineClosed:find("down=true", 1, true) ~= nil, true, lineClosed)
     eq(lineClosed:find("imgui=0", 1, true) ~= nil, true, lineClosed)
 
-    -- ImGui draws only when H2M GUI is explicitly open.
-    eq(GuestUi.draw(view, ui, {}, true), true)
-    eq(uiCalls > 0, true)
-    eq(view.imguiDraws, 1)
-
-    -- Seat 2 clicks Close on run-clear screen -> calls Client:closeRunClear.
-    g._triggerInteract(view.runClear.notifyName, view.runClear.closeBtnId)
+    -- Seat 2 clicks Close on native run-clear screen -> CloseRunClearScreen hook calls Client:closeRunClear.
+    g._triggerInteract("RunClearInput", view.runClear.closeBtnId)
     eq(closes, 1)
 
     -- Authority marks seat 2 closed, seat 1 still open -> seat 2 transitions to compact waiting banner.
@@ -636,13 +741,10 @@ test("downed notice & per-seat run-clear view + ImGui strictly gated on H2M GUI"
 end)
 
 -- ---------------------------------------------------------- 5. Static ImGui audit
-test("static audit: all rom.gui.add_imgui sites in src/ are gated on rom.gui.is_open() and all Text.get keys exist", function()
+test("static audit: no legacy rom.gui.add_imgui sites in src/ and all Text.get keys exist", function()
   local f = assert(io.open(root .. "/src/reload.lua", "rb"))
   local src = f:read("*a"); f:close()
-  local pos = src:find("rom.gui.add_imgui", 1, true)
-  eq(pos ~= nil, true, "reload.lua registers add_imgui")
-  local block = src:sub(pos, pos + 400)
-  eq(block:find("rom.gui.is_open()", 1, true) ~= nil, true, "add_imgui gated on rom.gui.is_open()")
+  eq(src:find("rom.gui.add_imgui", 1, true), nil, "reload.lua must not register retired legacy GuestUi add_imgui")
 
   -- No other src/ file may call rom.gui.add_imgui.
   local files = { "client/exit_prompt.lua", "client/dialogue_view.lua", "client/boss_bar.lua",
@@ -699,8 +801,8 @@ test("D040: all 7 guest UI flows under real guest_gate produce 0 persist, 0 plat
     -- Exercise interactive clicks on all four clickable surfaces.
     g._triggerInteract(view.exitPrompt.notifyName, view.exitPrompt.buttons.confirm)
     g._triggerInteract(view.talkView.notifyName, view.talkView.buttons.choice1)
-    g._triggerInteract(view.boonMenu.notifyName, view.boonMenu.buttons[1].id)
-    g._triggerInteract(view.runClear.notifyName, view.runClear.closeBtnId)
+    g._triggerInteract("UpgradeChoiceInput", view.boonMenu.buttons[1].id)
+    g._triggerInteract("RunClearInput", view.runClear.closeBtnId)
 
     -- Tear down everything on room change.
     View.reset(view, g)

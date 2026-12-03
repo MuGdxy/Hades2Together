@@ -41,7 +41,7 @@ function Game:TestSeatBlock(target, op, name)
   local g = rom.game
   local adding = op == "add"
   if target == "all" then
-    self:SeatBlockAllEntry(retailPair, g, adding, name)
+    self:SeatBlockNamedEntry("entry", retailPair, g, adding, name)
     return "all"
   end
   local seat = tonumber(target)

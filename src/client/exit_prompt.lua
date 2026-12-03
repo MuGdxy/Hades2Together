@@ -5,10 +5,11 @@
 -- text boxes (CreateTextBox / DestroyTextBox) in the stock HUD group Combat_UI,
 -- plus clickable stock ContextualActionButton Confirm/Cancel buttons wired via
 -- NotifyOnInteract to the same function the CLI reaches (Client:exitVote on a
--- guest; D037). The optional ImGui draw() is only rendered when the H2M GUI is
--- open (guiOpen ~= false).
+-- guest; D037).
 
 local Text = import("ui/text.lua")
+local UiHelper = import("client/ui_helper.lua")
+local present = UiHelper.present
 
 local ExitPrompt = { GROUP = "Combat_UI", X = 960, Y = 150, LINE = 34, BTN_Y = 264, BTN_OFFSET_X = 190 }
 
@@ -18,10 +19,6 @@ local BTN_KEYS = { "confirmBtn", "cancelBtn" }
 function ExitPrompt.new()
   return { ids = {}, texts = {}, buttons = {}, buttonById = {}, waiterGen = 0, notifyName = nil,
     clicks = 0, created = 0, destroyed = 0, errors = 0 }
-end
-
-local function present(g, id)
-  return type(id) == "number" and id > 0 and type(g.IdExists) == "function" and g.IdExists({ Id = id }) == true
 end
 
 -- Every line comes from this window's language (D065, ui/text.lua): the
@@ -49,23 +46,11 @@ function ExitPrompt.texts(exit, left, seat, names)
   return { title = title, timer = timer, votes = table.concat(parts, Text.get("exit.vote.separator")) }
 end
 
-local function cancelWaiter(state, g)
-  state.waiterGen = (state.waiterGen or 0) + 1
-  if state.notifyName and type(g.killWaitUntilThreads) == "function" then
-    pcall(g.killWaitUntilThreads, state.notifyName)
-  end
-  state.notifyName = nil
-end
-
 local function clearButtons(state, g)
-  cancelWaiter(state, g)
+  UiHelper.cancelWaiter(state, g)
   for _, key in ipairs(BTN_KEYS) do
     local id = state.ids[key]
-    if present(g, id) then
-      if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = id }) end
-      g.Destroy({ Id = id })
-      state.destroyed = state.destroyed + 1
-    end
+    if UiHelper.destroyId(g, id) then state.destroyed = state.destroyed + 1 end
     state.ids[key], state.texts[key] = nil, nil
   end
   state.buttons, state.buttonById = {}, {}
@@ -75,11 +60,7 @@ local function clear(state, g)
   clearButtons(state, g)
   for _, key in ipairs(KEYS) do
     local id = state.ids[key]
-    if present(g, id) then
-      if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = id }) end
-      g.Destroy({ Id = id })
-      state.destroyed = state.destroyed + 1
-    end
+    if UiHelper.destroyId(g, id) then state.destroyed = state.destroyed + 1 end
     state.ids[key], state.texts[key] = nil, nil
   end
 end
@@ -121,26 +102,12 @@ function ExitPrompt.click(state, op, call)
 end
 
 local function startButtonWaiter(state, g, call)
-  if type(g.thread) ~= "function" or type(g.NotifyOnInteract) ~= "function" or type(g.waitUntil) ~= "function" then
-    return
-  end
   if type(call) ~= "function" then return end
-  local ids = {}
-  for _, op in ipairs({ "confirm", "cancel" }) do
-    local id = state.buttons[op]
-    if present(g, id) then ids[#ids + 1] = id end
-  end
-  if #ids == 0 then return end
-  state.waiterGen = (state.waiterGen or 0) + 1
-  local gen = state.waiterGen
-  local notify = "H2TExitVote#" .. gen
-  state.notifyName = notify
-  pcall(g.thread, function()
-    while state.waiterGen == gen and state.exit and not state.exit.res do
-      g.NotifyOnInteract({ Ids = ids, Notify = notify })
-      g.waitUntil(notify)
-      if state.waiterGen ~= gen or not state.exit or state.exit.res then return end
-      local hit = type(g.NotifyResultsTable) == "table" and g.NotifyResultsTable[notify] or nil
+  UiHelper.startButtonWaiter(state, g, {
+    ids = { state.buttons.confirm, state.buttons.cancel },
+    prefix = "H2TExitVote#",
+    isAlive = function() return state.exit ~= nil and not state.exit.res end,
+    onHit = function(hit)
       local op = hit and state.buttonById[hit]
       if op then
         if type(g.PlaySound) == "function" then
@@ -148,8 +115,8 @@ local function startButtonWaiter(state, g, call)
         end
         ExitPrompt.click(state, op, call)
       end
-    end
-  end)
+    end,
+  })
 end
 
 local function ensureButtons(state, g, call)
@@ -217,29 +184,6 @@ function ExitPrompt.update(state, g, exit, seat, now, receivedAt, names, call)
   end)
   if not ok then state.errors, state.error = state.errors + 1, tostring(err) end
   state.shown = ok and present(g, state.ids.title)
-end
-
--- Debug-only ImGui fallback (only drawn when the H2M GUI is open, guiOpen ~= false).
--- Labels follow the window's language; the ImGui ids after ## stay fixed.
-function ExitPrompt.draw(state, ui, call, guiOpen)
-  if guiOpen == false then return end
-  local exit = state.exit
-  if not exit or exit.res then return end
-  if ui.Begin(Text.get("exit.window") .. "###H2TExitVote") then
-    for _, key in ipairs(KEYS) do
-      if state.texts[key] then ui.TextUnformatted(state.texts[key]) end
-    end
-    local mine = state.seat and exit.votes[state.seat]
-    if ui.Button(Text.get("exit.button.confirm") .. "##H2TExit") then
-      ExitPrompt.click(state, "confirm", call)
-    end
-    if ui.Button(Text.get("exit.button.cancel") .. "##H2TExitCancel") then
-      ExitPrompt.click(state, "cancel", call)
-    end
-    if mine then ui.TextUnformatted(Text.get("exit.mine", Text.get("exit.vote." .. mine))) end
-    if state.feedback then ui.TextUnformatted(state.feedback) end
-  end
-  ui.End()
 end
 
 -- Readback (view status / authority status): component ids and exact texts.

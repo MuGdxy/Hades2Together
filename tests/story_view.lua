@@ -3,11 +3,12 @@
 --   lua tests/story_view.lua
 local calls = {}
 local function rec(name) return function(...) calls[#calls + 1] = { name = name, args = { ... } } end end
-local hero = { SubtitleColor = "chronos?" }
+local hero = { ObjectId = 500, SubtitleColor = "chronos?" }
 local g = setmetatable({
   CurrentRun = { Hero = hero },
   HeroData = { SubtitleColor = "mel", NarrativeFadeInColor = "melFade", AnimOffsetZ = 0 },
   SessionMapState = {},
+  AudioState = {},
   ScreenHeight = 1080, ScreenCenterNativeOffsetY = 0,
   RoomData = { EndCredits01 = { EntranceFunctionArgs = { ChariotId = 780625, CameraLockId = 780636 },
     StartUnthreadedEvents = { { FunctionName = "HideGameplayTimers" },
@@ -16,12 +17,55 @@ local g = setmetatable({
     Args = { CameraPanId = 780638, CameraZoom = 0.75, ChariotId = 780625 } } } } },
   CreditsData = { PreSongDelay = 0.1, SongDuration = 10, Formats = { F = { SpacingY = 10 } }, ScrollingCredits = {
     { Format = "F", Text = "a", SetScrollSpeed = 10 }, { Format = "F", Text = "b" }, { Format = "F", Text = "c" } } },
-}, { __index = function(t, k) local f = rec(k); rawset(t, k, f); return f end })
+}, { __index = function(t, k)
+  if k == "MelBackToBedroomPresentation" then return nil end
+  local f = rec(k); rawset(t, k, f); return f
+end })
 g.thread = function(f, ...) return f(...) end
 g.wait = rec("wait")
 local spawned = {}
 g.SpawnCredit = function(c) spawned[#spawned + 1] = c.Text end
-g.SetupFlashbackPlayerUnitChronos = function() hero.SubtitleColor = "chronos"; calls[#calls + 1] = { name = "SetupFlashbackPlayerUnitChronos" } end
+-- Retail SetupFlashbackPlayerUnitChronos contract (FlashbackPresentation.lua:720-743).
+g.SetupFlashbackPlayerUnitChronos = function()
+  local h = g.CurrentRun.Hero
+  h.SubtitleColor = "chronos"
+  g.SetScale({ Id = h.ObjectId, Fraction = 1.3 })
+  g.SetThingProperty({ Property = "GrannyModel", Value = "Chronos_Mesh", DestinationId = h.ObjectId })
+  g.SetThingProperty({ Property = "Graphic", Value = "NPC_Chronos_Enlightened_Hover", DestinationId = h.ObjectId })
+  g.SetThingProperty({ Property = "Tallness", Value = 400, DestinationId = h.ObjectId })
+  g.SetUnitProperty({ Property = "StartGraphic", Value = "NPC_Chronos_Enlightened_Move_Start", DestinationId = h.ObjectId })
+  g.SetUnitProperty({ Property = "MoveGraphic", Value = "NPC_Chronos_Enlightened_Move", DestinationId = h.ObjectId })
+  g.SetUnitProperty({ Property = "StopGraphic", Value = "NPC_Chronos_Enlightened_Move_Stop", DestinationId = h.ObjectId })
+  g.SetAnimation({ Name = "NPC_Chronos_Enlightened_Hover", DestinationId = h.ObjectId })
+  calls[#calls + 1] = { name = "SetupFlashbackPlayerUnitChronos", args = { h.ObjectId } }
+end
+-- Retail SetupEndingCredits contract (PresentationBiomeI.lua:2307-2326).
+g.SetupEndingCredits = function()
+  g.AddInputBlock({ Name = "EndingCredits" })
+  g.SecretMusicPlayer("/Music/ArtemisTheme_MC")
+  calls[#calls + 1] = { name = "SetupEndingCredits" }
+end
+g.EndCreditsExitTimer = rec("EndCreditsExitTimer")
+-- Retail EndingCreditsPresentation contract (PresentationBiomeI.lua:2346-2384).
+g.EndingCreditsPresentation = function(source, args)
+  g.AltAspectRatioFramesShow()
+  g.LockCamera({ Id = args.CameraPanId, Duration = 5 })
+  g.FocusCamera({ Fraction = args.CameraZoom, Duration = 5, ZoomType = "Ease" })
+  for _, w in ipairs(g.RoomData.EndCredits01.StartUnthreadedEvents[2].Args) do
+    local id = w.Ids[1]
+    g.SessionMapState.WrappingMoveSpeed[id] = w.AltMoveSpeed
+    g.Move({ Id = id, Angle = 0, Speed = w.AltMoveSpeed })
+  end
+  g.wait(g.CreditsData.PreSongDelay)
+  g.StopSecretMusic()
+  g.thread(g.MusicPlayer, "/Music/IrisEndTheme")
+  g.thread(g.EndCreditsExitTimer)
+  local layout = { StartY = g.ScreenHeight - g.ScreenCenterNativeOffsetY }
+  for i, credit in ipairs(g.CreditsData.ScrollingCredits) do
+    g.SpawnCredit(credit, g.CreditsData.ScrollingCredits[i + 1], layout)
+  end
+  calls[#calls + 1] = { name = "EndingCreditsPresentation", args = { args } }
+end
 
 local env = setmetatable({ rom = { game = g } }, { __index = _G })
 local modules = {}
@@ -92,12 +136,15 @@ check("credits: the room scene once, the scroll from the entry the authority has
   for i = #spawned, 1, -1 do spawned[i] = nil end
   local room = { inst = 7, name = "EndCredits01", cr = { ph = "finale" } }
   StoryView.update(sv, g, room, 1, 400)
+  eq(count("SetupEndingCredits"), 1, "retail SetupEndingCredits called")
   eq(count("HandleEndingCreditsWrapping"), 1, "backdrop"); eq(count("AddInputBlock"), 0, "no local input block")
   eq(sv.credits.local_, "room", "room"); eq(sv.credits.ownHidden, true, "own hidden")
   eq(StoryView.camera(sv, room, 1).hold, "credits", "camera held")
   -- the authority is 1.5 s into the scroll: entry 1 (0 s) has begun, entry 2 (1 s) too, entry 3 (2 s) not
   room = { inst = 7, name = "EndCredits01", cr = { ph = "scroll", el = 1.5, dur = 3 } }
   StoryView.update(sv, g, room, 1, 400)
+  eq(count("EndingCreditsPresentation"), 1, "retail EndingCreditsPresentation called")
+  eq(count("EndCreditsExitTimer"), 0, "EndCreditsExitTimer suppressed on guest")
   eq(table.concat(spawned, ","), "c", "from entry 3"); eq(sv.credits.first, 3, "first"); eq(sv.credits.local_, "ended", "ended")
   eq(count("Move", function(a) return a.Id == 11 and a.Speed == 7 end), 1, "faster backdrop")
   -- the map changes: the last record stays for the readback, the hero shown again

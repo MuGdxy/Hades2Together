@@ -1,30 +1,20 @@
 -- Guest local native replay for room entrance presentations
 -- (StartRoomPresentation / RoomEntrance*) and biome/info banners
--- (DisplayBiomeLocationBanner / DisplayInfoBanner) (D098 + D040).
+-- (DisplayBiomeLocationBanner / DisplayInfoBanner) (D098 + D040 + D102).
 --
--- Design invariants:
---   - Never blocks D036 roomReady (runs asynchronously in g.thread after
---     Gate.startRoom completes and the local map aligns).
---   - Deduplicates room intros by room.inst (each room instance plays at most
---     once; never replays on reconnect or hot reload) and banners by bnr.id.
---   - Coordinates with D095 CutscenePlay: defers starting while a full-screen
---     cutscene is active, and yields immediately if one starts.
---   - Coordinates with hack/camera.lua and client/own_seat.lua: holds camera
---     only during the active entrance pan/zoom and releases on completion,
---     cancellation, room change, or free hero movement.
---   - Zero D040 side effects: no gameplay weapon fires (e.g. WeaponBlink), no
---     duplicate PlayVoiceLines (handled by speechSync), no AddInputBlock
---     deadlocks, all temporary visual anchors tagged H2TView = true and
---     destroyed on exit/cancel, hero alpha=1 / Z=0 / FadeIn / zoom always
---     restored cleanly.
+-- Invokes retail g[intro.fn](runProxy, roomProxy, argsProxy) directly inside
+-- coroutine-scoped hooks (client/ui_helper.lua, same paradigm as
+-- CutscenePlay.attach) that block gameplay/persistence/VO side effects, tag
+-- visual spawns with H2TView = true, and restore hero alpha/Z/camera/post-FX
+-- cleanly on completion, cancellation, room change, or free hero movement.
+
+local UiHelper = import("client/ui_helper.lua")
 
 local RoomIntro = {
   UI_BLOCK = "H2TRoomIntro",
   MAX_HISTORY = 128,
   MOVE_RELEASE_SQ = 64, -- 8 units of free local hero motion releases camera hold
 }
-
-local CANCEL_SENTINEL = {}
 
 local function finite(v)
   return type(v) == "number" and v == v and v > -math.huge and v < math.huge
@@ -125,21 +115,9 @@ function RoomIntro.camera(st)
   return nil
 end
 
-local function abortIfCancelled(task)
-  if task and task.cancelled then error(CANCEL_SENTINEL, 0) end
-end
-
-local function safeWait(g, task, dur)
-  abortIfCancelled(task)
-  if not finite(dur) or dur <= 0 then return end
-  if type(g.wait) == "function" then
-    g.wait(dur, task and task.tag or nil)
-  end
-  abortIfCancelled(task)
-end
-
 local function trackId(task, id)
   if not task then return end
+  if type(id) == "table" and type(id.Id) == "number" then id = id.Id end
   if type(id) == "number" and id > 0 then
     task.ownedIds[#task.ownedIds + 1] = id
   end
@@ -148,62 +126,6 @@ end
 local function trackSound(task, id)
   if not task or type(id) ~= "number" or id <= 0 then return end
   task.soundIds[#task.soundIds + 1] = id
-end
-
-local function playSfx(g, task, name, id)
-  if type(name) ~= "string" then return nil end
-  local ok, sid = call(g, "PlaySound", { Name = name, Id = id })
-  if ok then trackSound(task, sid); return sid end
-end
-
-local function spawnVisualAnchor(g, task, args)
-  local copy = { H2TView = true }
-  for k, v in pairs(args or {}) do copy[k] = v end
-  local ok, id = call(g, "SpawnObstacle", copy)
-  if ok and type(id) == "number" and id > 0 then
-    trackId(task, id)
-    return id
-  end
-end
-
-local function destroyTracked(g, task, id)
-  if type(id) ~= "number" or id <= 0 then return end
-  if exists(g, id) then
-    call(g, "Destroy", { Id = id })
-  end
-  if task and task.ownedIds then
-    for i = #task.ownedIds, 1, -1 do
-      if task.ownedIds[i] == id then table.remove(task.ownedIds, i) end
-    end
-  end
-end
-
-local function fadeGhostWalls(g)
-  local ok, ids = call(g, "GetIdsByType", { Names = { "H_GhostWall", "H_GhostWall_Sparse" } })
-  if ok and type(ids) == "table" and #ids > 0 then
-    call(g, "SetAlpha", { Ids = ids, Fraction = 0, Duration = 0 })
-  end
-end
-
-local function playWipe(g, task, wipeName)
-  if type(g.FullScreenFadeInAnimation) == "function" then
-    pcall(g.FullScreenFadeInAnimation, wipeName)
-    task.touchedColorGrade = true
-    task.touchedBloom = true
-  end
-end
-
-local function hideUi(g, task)
-  if task.hidCombatUi then return end
-  task.hidCombatUi = true
-  call(g, "HideCombatUI", RoomIntro.UI_BLOCK)
-end
-
-local function showUi(g, task)
-  if not task.hidCombatUi then return end
-  task.hidCombatUi = false
-  call(g, "ShowCombatUI", RoomIntro.UI_BLOCK)
-  call(g, "UnblockCombatUI", RoomIntro.UI_BLOCK)
 end
 
 local function groundHeroZ(g, heroId)
@@ -221,20 +143,32 @@ end
 local function cleanupTask(g, task, cancelled)
   if not task or task.cleaned then return end
   task.cleaned = true
-  if task.tag and type(g.killTaggedThreads) == "function" then
+  if task.scope then
+    UiHelper.cancelScope(g, task.scope)
+    task.scope = nil
+  end
+  if task.tag and type(g) == "table" and type(g.killTaggedThreads) == "function" then
     pcall(g.killTaggedThreads, task.tag)
   end
-  if cancelled and type(g.StopSound) == "function" then
+  if cancelled and type(g) == "table" and type(g.StopSound) == "function" then
     for _, sid in ipairs(task.soundIds or {}) do
       pcall(g.StopSound, { Id = sid, Duration = 0.1 })
     end
   end
   task.soundIds = {}
-  for _, id in ipairs(task.ownedIds or {}) do
-    if exists(g, id) then call(g, "Destroy", { Id = id }) end
+  if type(g) == "table" then
+    for _, id in ipairs(task.ownedIds or {}) do
+      if exists(g, id) then call(g, "Destroy", { Id = id }) end
+    end
   end
   task.ownedIds = {}
 
+  if type(task.restoreFn) == "function" then
+    pcall(task.restoreFn)
+    task.restoreFn = nil
+  end
+
+  if type(g) ~= "table" then return end
   local hero, heroId = currentHero(g, task.heroId)
   if heroId and exists(g, heroId) then
     call(g, "SetAlpha", { Id = heroId, Fraction = 1.0, Duration = cancelled and 0.0 or 0.15 })
@@ -266,13 +200,17 @@ local function cleanupTask(g, task, cancelled)
   if cancelled and task.zoomEnd then
     call(g, "AdjustZoom", { Fraction = task.zoomEnd, LerpTime = 0.2 })
   end
-  showUi(g, task)
+  if task.hidCombatUi then
+    task.hidCombatUi = false
+    call(g, "ShowCombatUI", task.hideUiFlag or RoomIntro.UI_BLOCK)
+    call(g, "UnblockCombatUI", task.hideUiFlag or RoomIntro.UI_BLOCK)
+  end
 end
 
 local function finishTask(st, g, task, ok, err)
   cleanupTask(g, task, not ok or task.cancelled)
   if st.active == task then st.active = nil end
-  if not ok and err ~= CANCEL_SENTINEL then
+  if not ok and err ~= UiHelper.CANCEL_SENTINEL then
     st.errors = (st.errors or 0) + 1
     st.lastError = tostring(err):gsub("%c", " "):sub(1, 120)
   end
@@ -307,394 +245,208 @@ function RoomIntro.cancel(st, g, reason)
   return true
 end
 
--- Resolves which entrance family plays a given stock EntranceFunctionName.
-local FAMILY_MAP = {
-  RoomEntranceMaterialize = "materialize",
-  RoomEntranceBountyStart = "bounty",
-  RoomEntranceDreamBiomeStart = "bounty",
-  RoomEntranceDrop = "drop",
-  RoomEntrancePortal = "portal",
-  RoomEntrancePortalFields = "portal_fields",
-  EnterBiomeGRoomPresentation = "drop_biome_g",
-  RoomEntranceBossBiomeG = "drop_biome_g",
-  RoomEntranceBoss02BiomeG = "drop_biome_g",
-  RoomEntranceCBossPresentation = "drop",
-  OlympusSkyEntrancePresentation = "drop_sky",
-  QIntroEntrancePresentation = "drop_sky",
-  RoomEntranceBoss = "boss",
-  RoomEntranceBossFields = "boss_fields",
-  RoomEntranceBossShips = "boss",
-  RoomEntranceBossPrometheus = "boss",
-  RoomEntranceBossTwins = "boss",
-  RoomEntranceChronos = "boss",
-  RoomEntranceTyphonHead = "boss",
-  RoomEntranceTyphonHeadEM = "boss",
-  RoomEntranceCrawlerMiniBoss = "boss",
-  RoomEntranceCharybdis = "boss",
-  ShipsRoomEntrancePresentation = "ships",
-  FieldsRoomEntrancePresentation = "fields_standard",
-  RoomEntranceStandard = "standard",
-  FastEnterPresentation = "fast",
-  AnomalyEntrancePresentation = "standard",
-  EntranceFromAnomalyPresentation = "standard",
-  RoomEntranceIPostBoss = "standard",
-  RoomEntranceEndCredits = "skip",
-  RoomEntranceIChronosFlashback = "skip",
-}
-
-function RoomIntro.familyFor(fn)
-  return FAMILY_MAP[fn] or "standard"
-end
-
--- Family 1: RoomEntranceMaterialize (F_Opening01/02/03 — Erebus magic circle).
-local function playMaterialize(g, task, intro, roomName)
-  local hero, heroId = currentHero(g, task.heroId)
-  if not heroId then return end
-  local camStart = validTarget(g, intro.camStart)
-  local camEnd = validTarget(g, intro.camEnd) or heroId
-  local zoomStart = intro.zoomStart or 0.65
-  local zoomEnd = task.zoomEnd or 0.75
-
-  hideUi(g, task)
-  task.fadedOut = true
-  call(g, "FadeOut", { Color = g.Color and g.Color.Black or { 0, 0, 0, 1 }, Duration = 0 })
-  playSfx(g, task, "/Leftovers/World Sounds/MapZoomInShortHigh")
-
-  call(g, "SetAlpha", { Id = heroId, Fraction = 0, Duration = 0 })
-  call(g, "SetAnimation", { DestinationId = heroId, Name = "MelinoeDeathReEnter" })
-  if hero and type(hero.AttachedLightId) == "number" and exists(g, hero.AttachedLightId) then
-    call(g, "SetAlpha", { Id = hero.AttachedLightId, Fraction = 0, Duration = 0 })
-  end
-  call(g, "SetGoalAngle", { Id = heroId, Angle = intro.heroAngle or 270, CompleteAngle = true })
-
-  if camStart then
-    call(g, "LockCamera", { Id = camStart, Duration = 0 })
-  else
-    call(g, "LockCamera", { Id = camEnd, Duration = 0 })
-  end
-  call(g, "AdjustZoom", { Fraction = zoomStart, LerpTime = 0.02 })
-  call(g, "PanCamera", { Id = camEnd, Duration = 6.0, OffsetY = -60 })
-  safeWait(g, task, 0.02)
-
-  call(g, "AdjustZoom", { Fraction = zoomEnd, LerpTime = 8.0 })
-  call(g, "PanCamera", { Id = camEnd, Duration = 6.0, EaseIn = 0, Retarget = true })
-  safeWait(g, task, 0.1)
-
-  task.fadedOut = false
-  call(g, "FadeIn", { Duration = 1.0 })
-  playWipe(g, task, intro.wipe)
-  safeWait(g, task, 2.0)
-
-  local anchor = spawnVisualAnchor(g, task, { Name = "InvisibleTarget", DestinationId = camEnd })
-  local fxId = anchor or heroId
-  playSfx(g, task, "/SFX/Player Sounds/IrisDeathMagic2")
-  call(g, "CreateAnimation", { Name = "BoonDropFrontFlare", DestinationId = fxId, Group = "FX_Standing_Add" })
-  call(g, "CreateAnimation", { Name = "DeathSequenceFxBack", DestinationId = fxId, Group = "Combat_UI_World_Add" })
-  call(g, "CreateAnimation", { Name = "DeathSequenceFxFront", DestinationId = fxId, Group = "Combat_Menu_TraitTray_Overlay_Additive" })
-  playSfx(g, task, "/Leftovers/Menu Sounds/TextReveal2")
-  call(g, "ShakeScreen", { Angle = 90, Distance = 6, Speed = 300, FalloffSpeed = 300, Duration = 0.5 })
-  safeWait(g, task, 0.8)
-
-  -- No FireWeaponFromUnit("WeaponBlink") (D040 zero gameplay side effects):
-  -- restore hero visibility smoothly and destroy the temporary magic anchor.
-  call(g, "SetAlpha", { Id = heroId, Fraction = 1.0, Duration = 0.3 })
-  if hero and type(hero.AttachedLightId) == "number" and exists(g, hero.AttachedLightId) then
-    call(g, "SetAlpha", { Id = hero.AttachedLightId, Fraction = 1.0, Duration = 0.3 })
-  end
-  call(g, "SetAnimation", { DestinationId = heroId, Name = "MelinoeIdle" })
-  if anchor then destroyTracked(g, task, anchor) end
-  safeWait(g, task, 0.35)
-  showUi(g, task)
-end
-
--- Family 2: RoomEntranceDrop / RoomEntrancePortal / EnterBiomeGRoomPresentation / Sky drop.
-local function playDrop(g, task, intro, family)
-  local _, heroId = currentHero(g, task.heroId)
-  if not heroId then return end
-  local isBiomeG = family == "drop_biome_g"
-  local isSky = family == "drop_sky"
-  if family == "portal_fields" then fadeGhostWalls(g) end
-
-  local dropDest = validTarget(g, intro.heroEnd) or heroId
-  local zoomEnd = task.zoomEnd or 1.0
-
-  if isBiomeG or isSky then
-    call(g, "AdjustFullscreenBloom", { Name = "NewType09" })
-    task.touchedBloom = true
-  end
-
-  local dropShadow = spawnVisualAnchor(g, task, {
-    Name = "DrownedChambersEntranceShadowFade",
-    DestinationId = dropDest,
-    OffsetY = -12,
-    OffsetX = 0,
+-- Constructs read-only proxy arguments (runProxy, roomProxy, argsProxy) for
+-- retail g[intro.fn](currentRun, currentRoom, args) without mutating g.RoomData.
+function RoomIntro.buildEntranceProxies(g, roomName, intro, heroId)
+  local heroBase, resolvedHeroId = currentHero(g, heroId)
+  local heroProxy = UiHelper.readOnlyProxy(heroBase, { ObjectId = resolvedHeroId })
+  local roomData = type(g.RoomData) == "table" and roomName and g.RoomData[roomName] or nil
+  local curRoom = type(g.CurrentRun) == "table" and type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom or nil
+  local zoom = roomZoom(g, roomName)
+  local roomProxy = UiHelper.readOnlyProxy(roomData or curRoom, {
+    Name = roomName or (curRoom and curRoom.Name) or "",
+    CameraStartPoint = validTarget(g, intro.camStart),
+    CameraEndPoint = validTarget(g, intro.camEnd),
+    HeroStartPoint = validTarget(g, intro.heroStart),
+    HeroEndPoint = validTarget(g, intro.heroEnd),
+    ZoomFraction = zoom,
+    ZoomStartFraction = intro.zoomStart,
+    IntroSequenceDuration = intro.dur,
+    IntroPanDuration = intro.panDur,
+    EnterWipeAnimationOverride = intro.wipe,
+    EnterSound = intro.sfx,
+    Encounter = (curRoom and type(curRoom.Encounter) == "table" and curRoom.Encounter) or {},
   })
-  if dropShadow then
-    call(g, "SetAlpha", { Id = dropShadow, Fraction = 0.2, Duration = 0.01 })
-    call(g, "SetScale", { Id = dropShadow, Fraction = isBiomeG and 0.05 or 0.02, Duration = 0.01 })
-  end
-  if intro.sfx then playSfx(g, task, intro.sfx, heroId) end
-  safeWait(g, task, 0.03)
-
-  if dropShadow then
-    call(g, "SetAlpha", { Id = dropShadow, Fraction = 0.80, Duration = 0.8 })
-    call(g, "SetScale", { Id = dropShadow, Fraction = isBiomeG and 0.20 or 0.10, Duration = 0.8 })
-  end
-
-  if intro.heroEnd and exists(g, intro.heroEnd) then
-    call(g, "AngleTowardTarget", { Id = heroId, DestinationId = intro.heroEnd })
-    call(g, "Teleport", { Id = heroId, DestinationId = intro.heroEnd })
-  end
-  call(g, "LockCamera", { Id = heroId, Duration = 0, OffsetY = -150 })
-  call(g, "AdjustZLocation", { Id = heroId, Distance = isSky and 900 or 1800, Duration = 0.0 })
-  task.raisedZ = true
-  call(g, "PanCamera", { Id = heroId, Duration = 1.2, EaseIn = 0, Retarget = true })
-  if intro.zoomStart then
-    call(g, "FocusCamera", { Fraction = intro.zoomStart, Duration = 0.01 })
-  elseif isSky then
-    call(g, "AdjustZoom", { Fraction = 0.5, LerpTime = 0.0 })
-  end
-  safeWait(g, task, 0.03)
-
-  if intro.zoomStart then
-    call(g, "FocusCamera", { Fraction = zoomEnd, Duration = intro.zoomDur or 1.2, ZoomType = "Ease" })
-  elseif isSky then
-    call(g, "AdjustZoom", { Fraction = zoomEnd, LerpTime = 1.5 })
-  end
-
-  call(g, "ApplyUpwardForce", { Id = heroId, Speed = -100 })
-  call(g, "FadeIn", { Duration = 0.0 })
-  playWipe(g, task, intro.wipe or "RoomTransitionOut_Down")
-  call(g, "SetAnimation", { Name = "Melinoe_Drop_Exit_End", DestinationId = heroId })
-  safeWait(g, task, 0.3)
-
-  call(g, "SetAlpha", { Id = heroId, Fraction = 1.0, Duration = 0.5 })
-  if task.touchedBloom then
-    call(g, "AdjustFullscreenBloom", { Name = "Off", Duration = 1.0 })
-    task.touchedBloom = false
-  end
-  safeWait(g, task, 0.36)
-
-  groundHeroZ(g, heroId)
-  task.raisedZ = false
-  local landAnim = intro.landAnim or (isSky and "Melinoe_HeroLanding" or "Melinoe_Drop_Entrance_Fire")
-  call(g, "SetAnimation", { Name = landAnim, DestinationId = heroId })
-  if dropShadow then call(g, "SetAlpha", { Id = dropShadow, Fraction = 0, Duration = 0.03 }) end
-  call(g, "ShakeScreen", { Speed = 150, Distance = 6, Duration = 0.15, FalloffSpeed = 500, Angle = 90 })
-  if isBiomeG then
-    call(g, "CreateAnimation", { Name = "MelEntranceSplash", DestinationId = heroId })
-  else
-    playSfx(g, task, isSky and "/SFX/OlympusJumpSlam" or "/Leftovers/SFX/BallLand", heroId)
-    if not isSky then playSfx(g, task, "/Leftovers/SFX/FootstepsWheatHeavy2", heroId) end
-    call(g, "CreateAnimation", { Name = "DustPuffBNoDecal", DestinationId = heroId })
-  end
-  if dropShadow then destroyTracked(g, task, dropShadow) end
-  safeWait(g, task, 0.15)
-end
-
--- Family 3: RoomEntranceBoss (and Fields / Ships / Prometheus / Chronos / Typhon).
-local function playBoss(g, task, intro, family)
-  local _, heroId = currentHero(g, task.heroId)
-  if not heroId then return end
-  if family == "boss_fields" then fadeGhostWalls(g) end
-
-  hideUi(g, task)
-  local camEnd = validTarget(g, intro.camEnd)
-  local dur = math.min(intro.dur or 1.2, 2.5)
-  local panDur = math.min(intro.panDur or dur, 2.5)
-  safeWait(g, task, 0.03)
-
-  call(g, "FadeIn", { Duration = 0.0 })
-  playWipe(g, task, intro.wipe)
-  if intro.sfx then playSfx(g, task, intro.sfx, heroId) end
-  if camEnd and panDur > 0 then
-    call(g, "PanCamera", { Id = camEnd, Duration = panDur })
-  end
-  safeWait(g, task, math.max(0.25, dur))
-
-  if intro.bossSfx then playSfx(g, task, intro.bossSfx) end
-  if intro.bossDelay and intro.bossDelay > 0 then
-    safeWait(g, task, math.min(intro.bossDelay, 2.0))
-  end
-  if intro.bossShake then
-    local shakeDur = math.min(intro.bossShakeDur or 1.0, 1.5)
-    task.touchedRadialBlur = true
-    call(g, "AdjustRadialBlurDistance", { Fraction = 1.5, Duration = 0.2 })
-    call(g, "AdjustRadialBlurStrength", { Fraction = 1.5, Duration = 0.2 })
-    call(g, "ShakeScreen", { Speed = 500, Distance = 5, FalloffSpeed = 2000, Duration = shakeDur })
-    safeWait(g, task, shakeDur)
-    call(g, "AdjustRadialBlurDistance", { Fraction = 0, Duration = 0.2 })
-    call(g, "AdjustRadialBlurStrength", { Fraction = 0, Duration = 0.2 })
-    task.touchedRadialBlur = false
-  end
-  showUi(g, task)
-end
-
--- Family 4: RoomEntranceBountyStart / RoomEntranceDreamBiomeStart.
-local function playBounty(g, task, intro)
-  local _, heroId = currentHero(g, task.heroId)
-  if not heroId then return end
-  local zoomEnd = task.zoomEnd or 1.0
-  local isDream = intro.dream == true or intro.fn == "RoomEntranceDreamBiomeStart"
-
-  task.touchedColorGrade = true
-  task.touchedBloom = true
-  call(g, "AdjustColorGrading", { Name = "Team03", Duration = 0.01 })
-  call(g, "AdjustFullscreenBloom", { Name = isDream and "Dream" or "GoldBloom", Duration = 0.01 })
-  call(g, "PanCamera", { Id = heroId, OffsetY = -50, Duration = 0.01, Retarget = true, EaseIn = 0, EaseOut = 0.1 })
-  call(g, "FocusCamera", { Fraction = zoomEnd * 0.92, Duration = 0.01 })
-  if intro.heroAngle then
-    call(g, "SetGoalAngle", { Id = heroId, Angle = intro.heroAngle, CompleteAngle = true })
-  end
-  if intro.heroEnd and exists(g, intro.heroEnd) then
-    call(g, "Teleport", { Id = heroId, DestinationId = intro.heroEnd })
-  end
-  call(g, "SetAnimation", {
-    Name = isDream and "Melinoe_DreamTeleport_FireLoop" or "MelinoeCrossCastAnticReverse",
-    DestinationId = heroId,
-    PlaySpeed = 0.15,
+  local runProxy = UiHelper.readOnlyProxy(g.CurrentRun, {
+    Hero = heroProxy,
+    CurrentRoom = roomProxy,
+    IsDreamRun = intro.dream == true,
   })
-  call(g, "CreateAnimation", { Name = "SorcerySummonPresentationFx", DestinationId = heroId })
-  call(g, "CreateAnimation", { Name = "ThanatosTeleport", DestinationId = heroId, Scale = 0.5 })
-  safeWait(g, task, 0.03)
-
-  local dur = 1.7
-  call(g, "FadeIn", { Duration = 0.3 })
-  playWipe(g, task, intro.wipe)
-  playSfx(g, task, "/SFX/Menu Sounds/ChaosRoomEnterExit")
-  call(g, "CreateAnimation", { Name = "SorceryLeapRiseStreaks", DestinationId = heroId })
-  call(g, "CreateAnimation", { Name = "SorceryLeapFlightStreakEmitter", DestinationId = heroId })
-  call(g, "CreateAnimation", { Name = "SorceryLeapFlightStreakEmitterBright", DestinationId = heroId })
-  call(g, "CreateAnimation", { Name = "SorceryLeapFlightStreakEmitterDisplace", DestinationId = heroId })
-
-  call(g, "AdjustColorGrading", { Name = "Off", Duration = dur })
-  call(g, "AdjustFullscreenBloom", { Name = "Off", Duration = dur })
-  task.touchedColorGrade = false
-  task.touchedBloom = false
-  call(g, "PanCamera", { Id = heroId, OffsetY = 0, Duration = dur * 2.0, Retarget = true, EaseIn = 0, EaseOut = 0.1 })
-  call(g, "FocusCamera", { Fraction = zoomEnd, Duration = dur * 2.0, ZoomType = "Ease" })
-  safeWait(g, task, dur + 0.1)
-  call(g, "SetAnimation", { Name = "MelinoeEquip", DestinationId = heroId })
-end
-
--- Family 5: ShipsRoomEntrancePresentation (Biome O).
-local function playShips(g, task, intro)
-  local _, heroId = currentHero(g, task.heroId)
-  if not heroId then return end
-  local zoomEnd = task.zoomEnd or 0.75
-  local camStart = validTarget(g, intro.camStart)
-  local camEnd = validTarget(g, intro.camEnd)
-  local heroEnd = validTarget(g, intro.heroEnd) or heroId
-  local dur = math.min(intro.dur or 0.3, 1.5)
-  local panDur = math.min(intro.panDur or 1.5, 2.5)
-
-  call(g, "AdjustZoom", { Fraction = zoomEnd * 0.55, LerpTime = 0.0 })
-  if camStart then
-    call(g, "LockCamera", { Id = camStart, Duration = 0 })
-    call(g, "CreateAnimation", { DestinationId = camStart, Name = "ShipsGustSpawnerForward", GroupName = "Combat_UI_World" })
-  end
-  call(g, "SetAlpha", { Id = heroId, Fraction = 0, Duration = 0.0 })
-  call(g, "SetGoalAngle", { Id = heroId, Angle = 30 })
-  safeWait(g, task, 0.03)
-
-  call(g, "FadeIn", { Duration = 0.0 })
-  playWipe(g, task, intro.wipe or "RoomTransitionOut_TopRight")
-  local camPoint
-  if camEnd then
-    camPoint = spawnVisualAnchor(g, task, { Name = "InvisibleTarget", DestinationId = camEnd, OffsetX = -80, OffsetY = 30 })
-    if camPoint then call(g, "LockCamera", { Id = camPoint, Duration = dur }) end
-  end
-  safeWait(g, task, panDur)
-
-  call(g, "AdjustZoom", { Fraction = zoomEnd, LerpTime = 0.2 })
-  safeWait(g, task, 0.05)
-  playSfx(g, task, "/SFX/ShipsTeleportArrive", heroId)
-  safeWait(g, task, 0.10)
-
-  call(g, "SetAlpha", { Id = heroId, Fraction = 1, Duration = 0.1 })
-  call(g, "CreateAnimation", { DestinationId = heroEnd, Name = "DustPuffA" })
-  call(g, "SetAnimation", { DestinationId = heroId, Name = "MelinoeDash" })
-  call(g, "ShakeScreen", { Speed = 500, Distance = 8, FalloffSpeed = 1000, Duration = 0.2 })
-  if camPoint then destroyTracked(g, task, camPoint) end
-  safeWait(g, task, 0.06)
-end
-
--- Family 6: RoomEntranceStandard / FieldsRoomEntrancePresentation / FastEnterPresentation / fallback.
-local function playStandard(g, task, intro, family)
-  local _, heroId = currentHero(g, task.heroId)
-  if not heroId then return end
-  if family == "fields_standard" then fadeGhostWalls(g) end
-
-  local camEnd = validTarget(g, intro.camEnd)
-  local dur = math.min(intro.dur or (family == "fast" and 0.1 or 0.6), 1.5)
-  local panDur = math.min(intro.panDur or dur, 1.5)
-  safeWait(g, task, 0.03)
-
-  call(g, "FadeIn", { Duration = family == "fast" and 0.3 or 0.0 })
-  if family ~= "fast" then playWipe(g, task, intro.wipe) end
-  if intro.sfx then playSfx(g, task, intro.sfx, heroId) end
-  if camEnd and panDur > 0 then
-    call(g, "PanCamera", { Id = camEnd, Duration = panDur })
-  end
-  safeWait(g, task, dur)
+  local baseArgs = type(roomData) == "table" and type(roomData.EntranceFunctionArgs) == "table" and roomData.EntranceFunctionArgs or nil
+  local argsProxy = UiHelper.readOnlyProxy(baseArgs, {
+    HeroGoalAngle = intro.heroAngle,
+    ZoomStartFraction = intro.zoomStart,
+    ZoomDuration = intro.zoomDur,
+    Sound = intro.sfx,
+    BossIntroSound = intro.bossSfx,
+    BossIntroShake = intro.bossShake,
+    BossIntroShakeDuration = intro.bossShakeDur,
+    BossIntroDelay = intro.bossDelay,
+    LandingAnimation = intro.landAnim,
+    SkipLocationBanner = intro.skipBanner,
+    AngleTowardsIdOnEnd = intro.angleTo,
+  })
+  return runProxy, roomProxy, argsProxy, resolvedHeroId
 end
 
 local function startIntro(st, g, inst, intro, roomName, heroId)
   ensureState(st)
-  local family = RoomIntro.familyFor(intro.fn)
   recordHistory(st.playedInsts, st.playedOrder, inst, intro.fn)
-  if family == "skip" then
-    st.lastFn = intro.fn
-    return false
+  st.lastFn = intro.fn
+
+  local retailFn = type(g) == "table" and type(intro.fn) == "string" and g[intro.fn] or nil
+  if type(retailFn) ~= "function" then
+    call(g, "FadeIn", { Duration = 0.1 })
+    st.played = st.played + 1
+    return true
+  end
+
+  local runProxy, roomProxy, argsProxy, resolvedHeroId = RoomIntro.buildEntranceProxies(g, roomName, intro, heroId)
+  if not resolvedHeroId then return false end
+
+  -- Temporarily ensure globals read directly by retail RoomEntrance* functions
+  -- (CurrentRun.IsDreamRun, CurrentRun.CurrentRoom.ZoomFraction) match snapshot.
+  local curRun = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+  local savedDream = curRun and curRun.IsDreamRun
+  local curRoom = curRun and type(curRun.CurrentRoom) == "table" and curRun.CurrentRoom or nil
+  local savedZoom = curRoom and curRoom.ZoomFraction
+  local savedEncounter = curRoom and curRoom.Encounter
+  if curRun then curRun.IsDreamRun = intro.dream == true end
+  if curRoom then
+    if curRoom.ZoomFraction == nil then curRoom.ZoomFraction = roomProxy.ZoomFraction end
+    if curRoom.Encounter == nil then curRoom.Encounter = {} end
   end
 
   st.gen = st.gen + 1
   local task = {
     inst = inst,
     fn = intro.fn,
-    family = family,
     gen = st.gen,
     tag = "H2TRoomIntro#" .. st.gen,
-    heroId = heroId,
-    zoomEnd = roomZoom(g, roomName),
+    heroId = resolvedHeroId,
+    zoomEnd = roomProxy.ZoomFraction,
     cancelled = false,
     cleaned = false,
     ownedIds = {},
     soundIds = {},
+    restoreFn = function()
+      if curRun then curRun.IsDreamRun = savedDream end
+      if curRoom then
+        curRoom.ZoomFraction = savedZoom
+        curRoom.Encounter = savedEncounter
+      end
+    end,
   }
   st.active = task
   st.played = st.played + 1
-  st.lastFn = intro.fn
 
-  local runner = function()
-    local ok, err = pcall(function()
-      if family == "materialize" then
-        playMaterialize(g, task, intro, roomName)
-      elseif family == "drop" or family == "portal" or family == "portal_fields"
-        or family == "drop_biome_g" or family == "drop_sky" then
-        playDrop(g, task, intro, family)
-      elseif family == "boss" or family == "boss_fields" then
-        playBoss(g, task, intro, family)
-      elseif family == "bounty" then
-        playBounty(g, task, intro)
-      elseif family == "ships" then
-        playShips(g, task, intro)
-      else
-        playStandard(g, task, intro, family)
+  local function waitGuard(nextFn, dur, tag, persist, ...)
+    if task.cancelled then error(UiHelper.CANCEL_SENTINEL, 0) end
+    local res = table.pack(nextFn(dur, tag or task.tag, persist, ...))
+    if task.cancelled then error(UiHelper.CANCEL_SENTINEL, 0) end
+    return table.unpack(res, 1, res.n)
+  end
+
+  local scope = UiHelper.newScope({
+    -- Zero D040 gameplay/persistence/VO side effects.
+    FireWeaponFromUnit = false,
+    PlayVoiceLines = false,
+    PlayFirstEligibleVoiceLines = false,
+    AddInputBlock = false,
+    RemoveInputBlock = false,
+    MoveHeroToRoomPosition = false,
+    DisplayBiomeLocationBanner = false,
+    DisplayInfoBanner = false,
+    RoomOpeningUIDelay = false,
+    StartBossRoomMusic = false,
+    RequestSave = false,
+    SaveCheckpoint = false,
+    InvalidateCheckpoint = false,
+    UnlockAchievement = false,
+    SetRichPresence = false,
+    SpawnUnit = false,
+    SetupUnit = false,
+    SetConfigOption = UiHelper.safeSetConfigOption(g),
+    wait = waitGuard,
+    waitUnmodified = waitGuard,
+    waitUntil = waitGuard,
+    SpawnObstacle = function(nextFn, args, ...)
+      if type(args) == "table" and args.H2TView == nil then args.H2TView = true end
+      local id = nextFn(args, ...)
+      trackId(task, id)
+      return id
+    end,
+    CreateScreenObstacle = function(nextFn, args, ...)
+      local id = nextFn(args, ...)
+      trackId(task, id)
+      return id
+    end,
+    CreateScreenComponent = function(nextFn, args, ...)
+      local res = nextFn(args, ...)
+      trackId(task, res)
+      return res
+    end,
+    PlaySound = function(nextFn, args, ...)
+      local sid = nextFn(args, ...)
+      trackSound(task, sid)
+      return sid
+    end,
+    FadeOut = function(nextFn, args, ...)
+      task.fadedOut = true
+      return nextFn(args, ...)
+    end,
+    FadeIn = function(nextFn, args, ...)
+      task.fadedOut = false
+      return nextFn(args, ...)
+    end,
+    HideCombatUI = function(nextFn, flag, ...)
+      task.hidCombatUi = true
+      task.hideUiFlag = flag or RoomIntro.UI_BLOCK
+      return nextFn(flag, ...)
+    end,
+    ShowCombatUI = function(nextFn, flag, ...)
+      task.hidCombatUi = false
+      return nextFn(flag, ...)
+    end,
+    UnblockCombatUI = function(nextFn, flag, ...)
+      task.hidCombatUi = false
+      return nextFn(flag, ...)
+    end,
+    AdjustColorGrading = function(nextFn, args, ...)
+      task.touchedColorGrade = type(args) == "table" and args.Name ~= "Off"
+      return nextFn(args, ...)
+    end,
+    AdjustFullscreenBloom = function(nextFn, args, ...)
+      task.touchedBloom = type(args) == "table" and args.Name ~= "Off"
+      return nextFn(args, ...)
+    end,
+    AdjustRadialBlurDistance = function(nextFn, args, ...)
+      task.touchedRadialBlur = type(args) == "table" and finite(args.Fraction) and args.Fraction ~= 0
+      return nextFn(args, ...)
+    end,
+    AdjustRadialBlurStrength = function(nextFn, args, ...)
+      if type(args) == "table" and finite(args.Fraction) and args.Fraction ~= 0 then task.touchedRadialBlur = true end
+      return nextFn(args, ...)
+    end,
+    AdjustZLocation = function(nextFn, args, ...)
+      if type(args) == "table" and finite(args.Distance) and args.Distance > 0 then task.raisedZ = true end
+      return nextFn(args, ...)
+    end,
+    SetUnitProperty = function(nextFn, args, ...)
+      if type(args) == "table" and (args.Property == "CollideWithObstacles" or args.Property == "CollideWithUnits")
+        and args.Value == false then
+        return nil
       end
-    end)
-    finishTask(st, g, task, ok, err)
-  end
+      return nextFn(args, ...)
+    end,
+  })
+  task.scope = scope
 
-  if type(g.thread) == "function" then
-    local ok, err = pcall(g.thread, runner)
-    if not ok then
-      finishTask(st, g, task, false, err)
-      return false
-    end
-  else
-    runner()
-  end
+  UiHelper.spawnScoped(g, scope, function()
+    retailFn(runProxy, roomProxy, argsProxy)
+  end, function(ok, err)
+    finishTask(st, g, task, ok, err)
+  end)
   return true
 end
 
@@ -854,8 +606,9 @@ function RoomIntro.update(st, g, room, seat, heroId, opts)
     end
   end
 
-  -- Start room entrance presentation once per room.inst.
-  if type(room.intro) == "table" and inst ~= nil and not st.playedInsts[inst] and not st.active then
+  -- Start room entrance presentation once per room.inst (story scenes handle their own rooms).
+  if type(room.intro) == "table" and inst ~= nil and not st.playedInsts[inst] and not st.active
+    and room.cr == nil and room.fb == nil then
     startIntro(st, g, inst, room.intro, room.name, heroId)
   end
 end

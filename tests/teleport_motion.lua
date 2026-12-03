@@ -630,5 +630,137 @@ test("8. View fallbackClip protects active acts and stationary clips, recovers t
   eq(p.source, "event-fallback", "still event-fallback while idle")
 end)
 
+test("9. D101 real H2TGuest peer hero unit: slot>=2, D040 isolation, proportional h2t_guest_submit, tp snap, and clean retirement", function()
+  local Puppet = env.import("hack/puppet.lua")
+  local things, isolated, submits, owners, redirects, retired = {}, {}, {}, {}, {}, {}
+  local nextId, nextUnitId = 8000, 1000000
+  local g = {
+    SessionState = { MapLoads = 5 },
+    SessionMapState = {},
+    CurrentRun = { Hero = { ObjectId = 40000 } },
+    IdExists = function(args) return things[args.Id] ~= nil end,
+    GetLocation = function(args) local t = things[args.Id]; return t and { X = t.x, Y = t.y } or nil end,
+    GetAngle = function(args) return things[args.Id] and things[args.Id].a or 0 end,
+    IsLocationBlocked = function() return false end,
+    SpawnObstacle = function(args)
+      nextId = nextId + 1
+      things[nextId] = { x = args.LocationX or 0, y = args.LocationY or 0, a = 0, name = args.Name }
+      return nextId
+    end,
+    Destroy = function(args) things[args.Id] = nil end,
+    Teleport = function(args)
+      local t = things[args.Id]
+      if t then t.x, t.y = args.OffsetX, args.OffsetY; t.teleports = (t.teleports or 0) + 1 end
+    end,
+    SetGoalAngle = function(args) if things[args.Id] then things[args.Id].a = args.Angle end end,
+    SetAngle = function(args) if things[args.Id] then things[args.Id].a = args.Angle end end,
+    SetUnitProperty = function(args) isolated[args.DestinationId .. ":" .. args.Property] = args.Value end,
+    SetThingProperty = function(args) isolated[args.DestinationId .. ":" .. args.Property] = args.Value end,
+    RemoveFromGroup = function(args) isolated[args.Id .. ":teams"] = table.concat(args.Names, ",") end,
+    UseableOff = function(args) isolated[args.Id .. ":useable"] = false end,
+    SetInvulnerable = function(args) isolated[args.Id .. ":invuln"] = true end,
+    SetAnimation = function(args) if things[args.DestinationId] then things[args.DestinationId].anim = args.Name end end,
+  }
+  things[40000] = { x = 100, y = 100, a = 0 }
+
+  local nativeSlots = {}
+  local native = {
+    h2t_guest_capacity = function() return 4 end,
+    register_file_redirect = function(virtual, real) redirects[virtual] = real end,
+    h2t_guest_owner = function(host, load, point, retain, conn, slot, reserve)
+      owners[#owners + 1] = { host = host, load = load, point = point, retain = retain, slot = slot }
+      if not retain then
+        local cur = nativeSlots[slot]
+        if cur then things[cur.id] = nil; retired[#retired + 1] = slot; nativeSlots[slot] = nil end
+        return { epoch = 0, status = "empty" }
+      end
+      local cur = nativeSlots[slot]
+      if not cur then
+        -- Frame 1 queues join; Frame 2 publishes the real H2TGuest unit.
+        nativeSlots[slot] = { queued = true, load = load }
+        return { epoch = 0, status = "waiting for original input return" }
+      elseif cur.queued then
+        nextUnitId = nextUnitId + 1
+        cur.queued, cur.id, cur.pub = false, nextUnitId, nextUnitId - 999900
+        things[cur.id] = { x = 200, y = 100, a = 0, isUnit = true }
+      end
+      return { id = cur.id, publication = cur.pub, inputBound = true, epoch = load, status = "ready" }
+    end,
+    h2t_guest_connection = function(load, pub, token, online, slot)
+      local cur = nativeSlots[slot]
+      if cur and cur.pub == pub then cur.token = online and token or nil; return true end
+      return false
+    end,
+    h2t_guest_clear = function(pub, token, slot)
+      local cur = nativeSlots[slot]
+      return cur ~= nil and cur.pub == pub and cur.token == token
+    end,
+    h2t_guest_submit = function(load, pub, token, seq, mx, my, ax, ay, buttons, slot)
+      eq(buttons, 0, "peer H2TGuest never submits combat/use buttons")
+      eq(ax, 0, "aimX always 0")
+      eq(ay, 0, "aimY always 0")
+      submits[#submits + 1] = { slot = slot, seq = seq, mx = mx, my = my, buttons = buttons }
+      return true
+    end,
+  }
+
+  local ps = Puppet.new()
+  ps.native = native
+  ps.modPath = "C:/mock/mod"
+  ps.ownHero = 40000
+  Puppet.room(ps, g, 1)
+
+  -- Frame 1: allocates slot 2 (never slot 1!), registers H2TGuest.thing_bin, queues join.
+  local ent = { k = "1:peer", c = "hero", n = "_PlayerUnit", x = 200, y = 100, a = 90 }
+  local p = Puppet.ensure(ps, g, ent, 40000, 1.0)
+  ok(p and p.nativeHero == true, "created as nativeHero")
+  eq(p.nativeSlot, 2, "never uses slot 1 (reserved for local hero)")
+  eq(p.pending, true, "frame 1 pending input_return")
+  eq(redirects["Maps/bin/H2TGuest.thing_bin"], "C:/mock/mod/hack/H2TGuest.bin", "H2TGuest.thing_bin redirected")
+
+  -- Frame 2: real H2TGuest unit published, D040 isolated, spawn marker destroyed, channel connected & cleared!
+  p = Puppet.ensure(ps, g, ent, 40000, 1.05)
+  eq(p.pending, false, "published on frame 2")
+  ok(type(p.id) == "number" and p.id >= 1000001, "real H2TGuest unit id assigned")
+  eq(p.spawnMarker, nil, "temporary spawn marker destroyed")
+  eq(p.nativeReady, true, "private virtual pad channel ready")
+  eq(ps.byId[p.id], p, "registered in byId for viewLocal foreign=0")
+  -- D040 full isolation verified:
+  eq(isolated[p.id .. ":CollideWithObstacles"], false, "CollideWithObstacles=false")
+  eq(isolated[p.id .. ":CollideWithUnits"], false, "CollideWithUnits=false")
+  eq(isolated[p.id .. ":StopsProjectiles"], false, "StopsProjectiles=false")
+  eq(isolated[p.id .. ":teams"], "EnemyTeam,HeroTeam", "removed from EnemyTeam and HeroTeam")
+  eq(isolated[p.id .. ":useable"], false, "UseableOff")
+  eq(isolated[p.id .. ":invuln"], true, "SetInvulnerable")
+
+  -- Normal walking target 60px right -> proportional full stick (1, 0) via h2t_guest_submit, NO Teleport!
+  local tpBefore = things[p.id].teleports or 0
+  Puppet.place(ps, g, p, 260, 100, 0, false)
+  eq(#submits, 1, "submitted movement stick")
+  near(submits[1].mx, 1.0, "full +X stick")
+  near(submits[1].my, 0.0, "zero Y stick")
+  eq(things[p.id].teleports or 0, tpBefore, "did not Teleport during normal running")
+
+  -- Arrived within deadzone -> submits neutral (0, 0) to trigger stock MelinoeStop -> MelinoeIdle!
+  things[p.id].x, things[p.id].y = 256, 100
+  Puppet.place(ps, g, p, 260, 100, 180, false)
+  eq(#submits, 2, "submitted neutral stop")
+  near(submits[2].mx, 0.0, "neutral X")
+  near(submits[2].my, 0.0, "neutral Y")
+  eq(things[p.id].a, 180, "turned to facing 180 on idle")
+
+  -- Explicit teleport (stepped=true) -> direct Teleport!
+  Puppet.place(ps, g, p, 600, 400, 90, true)
+  eq(things[p.id].x, 600, "teleported X")
+  eq(things[p.id].y, 400, "teleported Y")
+  ok((things[p.id].teleports or 0) > tpBefore, "explicit teleport called Teleport")
+
+  -- Clean retirement on Puppet.clear!
+  Puppet.clear(ps, g)
+  eq(#retired, 1, "retired native H2TGuest slot")
+  eq(retired[1], 2, "retired slot 2")
+  eq(ps.nativeSlots[2], nil, "slot 2 freed")
+end)
+
 print(("teleport_motion: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

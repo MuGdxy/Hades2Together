@@ -7,6 +7,15 @@ local RoomSync = import("authority/room_sync.lua")
 local Part = { methods = {} }
 local Game = Part.methods
 
+local ROOM_SYNC_EVENT = "H2TRoomSync"
+
+local function notifyRoomSync()
+  local g = rom and rom.game
+  if type(g) == "table" and type(g.notifyExistingWaiters) == "function" then
+    g.notifyExistingWaiters(ROOM_SYNC_EVENT)
+  end
+end
+
 -- Room-entry barrier (D036, authority/room_sync.lua). State lives on this
 -- persistent instance and survives a Lua reload.
 function Game:RoomSync()
@@ -20,8 +29,13 @@ function Game:UpdateRoomSync(required, now, tick, roomId, present)
   local sync = self:RoomSync()
   local active = sync.phase == "waiting" and sync.room and self:ActiveRoom(rom.game)
   -- The held room was left (its coroutine killed by another load): stop reporting it.
-  if active and active ~= sync.room then return RoomSync.abandon(sync, now, tick) end
+  if active and active ~= sync.room then
+    RoomSync.abandon(sync, now, tick)
+    notifyRoomSync()
+    return
+  end
   RoomSync.update(sync, active and roomId or nil, required, now, tick, present)
+  if not RoomSync.holding(sync, now) then notifyRoomSync() end
 end
 
 -- Status line (h2t.ps1 status, dual status, control page).
@@ -39,7 +53,10 @@ end
 -- A guest's roomReady (Server:poll, arrival time now).
 -- The player server closed (Server:close): a held room start goes on at once.
 function Game:RoomSyncClosed(now)
-  if self.roomSync then RoomSync.closed(self.roomSync, now) end
+  if self.roomSync then
+    RoomSync.closed(self.roomSync, now)
+    notifyRoomSync()
+  end
 end
 
 function Game:RoomSyncReady(seat, inst, now)
@@ -48,6 +65,7 @@ function Game:RoomSyncReady(seat, inst, now)
   local key = counted and "counted" or why
   sync.readyMessages = sync.readyMessages or {}
   sync.readyMessages[key] = (sync.readyMessages[key] or 0) + 1
+  if not RoomSync.holding(sync, now) then notifyRoomSync() end
   return counted, why
 end
 
@@ -61,12 +79,33 @@ function Game:HoldRoomStart(room)
   -- The game's Lua 5.2 has no coroutine.isyieldable: inside a stock thread
   -- coroutine.running() returns that coroutine and false (not the main one).
   local co, main = coroutine.running()
-  if not clock or not Session.isAuthority(self.session) or type(g.wait) ~= "function"
+  local useWaitUntil = type(g.waitUntil) == "function" and type(g.notifyExistingWaiters) == "function"
+  if not clock or not Session.isAuthority(self.session) or (not useWaitUntil and type(g.wait) ~= "function")
     or not co or main then return end
   local sync = self:RoomSync()
   RoomSync.hold(sync, room, clock(), sync.tick, config and config.roomSyncTimeout, config and config.roomSyncIdleSeconds)
   sync.seen = clock() -- the server step that follows refreshes it
-  while RoomSync.holding(sync, clock()) do g.wait(0.001, "H2TRoomSync") end
+  if useWaitUntil then
+    -- B15: event-driven waitUntil wakeup via notifyExistingWaiters("H2TRoomSync")
+    -- instead of 1ms busy-polling. A single idle-guard thread wakes the waiter if
+    -- the player server stops stepping completely (D079).
+    if type(g.thread) == "function" and type(g.wait) == "function"
+      and type(sync.idleSeconds) == "number" and sync.idleSeconds > 0 then
+      local guardGen = (sync.guardGen or 0) + 1
+      sync.guardGen = guardGen
+      g.thread(function()
+        while sync.guardGen == guardGen and RoomSync.holding(sync, clock()) do
+          local rem = (sync.seen or clock()) + sync.idleSeconds - clock()
+          g.wait(math.max(0.05, rem), "H2TRoomSyncGuard")
+        end
+        if sync.guardGen == guardGen then notifyRoomSync() end
+      end)
+    end
+    while RoomSync.holding(sync, clock()) do g.waitUntil(ROOM_SYNC_EVENT, "H2TRoomSync") end
+    sync.guardGen = (sync.guardGen or 0) + 1
+  else
+    while RoomSync.holding(sync, clock()) do g.wait(0.001, "H2TRoomSync") end
+  end
   RoomSync.released(sync, clock(), sync.tick)
   rom.log.info("[H2T-sync] " .. RoomSync.line(sync))
 end

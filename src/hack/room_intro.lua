@@ -161,7 +161,7 @@ local function extractIntro(g, run, room)
     landAnim = validName(args.LandingAnimation),
     skipBanner = args.SkipLocationBanner == true or nil,
     dream = isDream or nil,
-    angleTo = stockId(args.AngleTowardsIdOnEnd) and args.AngleTowardsIdOnEnd or (stockId(args.ScyllaId) and args.ScyllaId or nil),
+    angleTo = stockId(args.AngleTowardsIdOnEnd) and args.AngleTowardsIdOnEnd or nil,
   }
   if not Messages.validRoomIntro(rec) then return nil end
   return rec

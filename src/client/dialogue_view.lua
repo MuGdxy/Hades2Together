@@ -1,170 +1,32 @@
--- The shared dialogue (D075: main story dialogues and gifts, room events,
--- boss intros) and its choice vote (D057) in every guest window, drawn from
--- the room.dlg state of snap2 (D041: the dialogue is state; D078: the
--- authority shows nothing, every window presents it by keys). A private
--- dialogue is not here: it plays on its seat's guest with the stock narrative
--- (client/talk_local.lua).
+-- Shared dialogue (D075: main story dialogues, room events, boss intros) and
+-- choice voting (D057) in every guest window, driven by snap2 room.dlg (D041,
+-- D078, D102).
 --
--- Voice: each window plays the line's stock voice cue (PlaySpeechCue, as
--- DisplayTextLine 928). A line the script advances itself (au) is timed by
--- presentation (D079): the reporting window (ad: the initiator, or the
--- representative seat once the initiator is offline) reports the end of its
--- voice (stock AutoAdvanceNarration 1103-1110: waitUntil(cue), or 3 s for
--- /EmptyCue) through the advance message; a window that takes the report over
--- mid-line plays the line again and reports its end.
---
--- Display: the stock dialogue look with the stock screen calls
--- (NarrativeLogic.lua DisplayTextLine 724-868, 900-918): a portrait obstacle
--- (BlankObstacle + the portrait animation) at ScreenCenter -490/+105, the
--- speech bubble ("DialogueSpeechBubble", or the line's box animation) or the
--- narration bubble ("NarrationBubble") at ScreenCenter +198/+264, the speaker
--- nameplate (CaesarDressing 32) and the line text with the stock
--- ScreenData.Dialog DialogueText arguments (help text key or raw text). The
--- choices are shown as text below the bubble with the vote state.
--- Nothing here runs the stock narrative: no PlayTextLines, no TextLinesRecord
--- (the guest gate refuses PlayTextLines outside a local private dialogue).
---
--- Buttons: stock ContextualActionButton components (NarrativeData.lua ChoiceButtons)
--- for Continue (initiator when wait == "advance") and option voting (initiator or
--- main-story vote when wait == "choice"), wired via NotifyOnInteract to the same
--- function the CLI reaches (Client:talk; D037). ImGui draw() is debug-only when
--- the H2M GUI is open (guiOpen ~= false).
+-- Reuses the coroutine-scoped hook pattern (client/ui_helper.lua, same paradigm
+-- as client/talk_local.lua) to invoke retail NarrativeLogic DisplayTextLine /
+-- AutoAdvanceNarration directly with read-only proxy tables while suppressing
+-- local persistence/record mutations and bridging initiator advance & choice
+-- votes to the authority via Client:talk (D037). Multi-seat choice votes overlay
+-- only a lightweight vote status line.
 
--- PORTRAIT_EXIT: the stock wait between a portrait's _Exit animation and the
--- next portrait or its Destroy (NarrativeLogic.lua 737-738 PortraitExitWait 0.3,
--- 266-282 the close: _Exit, waits, Destroy).
-local DialogueView = { GROUP = "Combat_Menu", CHOICE_Y = 395, CHOICE_LINE = 58, PORTRAIT_EXIT = 0.3 }
+local Text = import("ui/text.lua")
+local UiHelper = import("client/ui_helper.lua")
+local TalkLocal = import("client/talk_local.lua")
+local present = UiHelper.present
+
+local DialogueView = { GROUP = "Combat_Menu", CHOICE_Y = 395, CHOICE_LINE = 58 }
 
 function DialogueView.new()
-  return { ids = {}, texts = {}, packages = {}, created = 0, destroyed = 0, errors = 0, shownLines = 0,
-    portrait = nil, portraitNext = nil, dying = {}, portraitExits = 0,
-    buttons = {}, buttonById = {}, waiterGen = 0, notifyName = nil, clicks = 0 }
+  return {
+    ids = {}, texts = {}, packages = {},
+    created = 0, destroyed = 0, errors = 0, shownLines = 0,
+    screen = nil, activeDlgId = nil, scope = nil, lineTag = nil, gen = 0,
+    buttons = {}, buttonById = {}, waiterGen = 0, notifyName = nil, clicks = 0,
+    native = false,
+  }
 end
 
-local function present(g, id)
-  return type(id) == "number" and id > 0 and type(g.IdExists) == "function" and g.IdExists({ Id = id }) == true
-end
-
-local function center(g)
-  return type(g.ScreenCenterX) == "number" and g.ScreenCenterX or 960,
-    type(g.ScreenCenterY) == "number" and g.ScreenCenterY or 540
-end
-
-local function cancelWaiter(state, g)
-  state.waiterGen = (state.waiterGen or 0) + 1
-  if state.notifyName and type(g.killWaitUntilThreads) == "function" then
-    pcall(g.killWaitUntilThreads, state.notifyName)
-  end
-  state.notifyName = nil
-end
-
-local function clear(state, g)
-  cancelWaiter(state, g)
-  for key, id in pairs(state.ids) do
-    if present(g, id) then
-      if type(g.DestroyTextBox) == "function" and (state.texts[key] ~= nil or key == "box") then pcall(g.DestroyTextBox, { Id = id }) end
-      g.Destroy({ Id = id })
-      state.destroyed = state.destroyed + 1
-    end
-  end
-  state.ids, state.texts, state.buttons, state.buttonById = {}, {}, {}, {}
-end
-
--- The portrait, as the stock dialogue screen keeps it (NarrativeLogic.lua
--- 731-770, 266-282): one obstacle for the whole dialogue whose animation is
--- swapped; a different portrait first plays the old one's _Exit animation and
--- the new one is set after PORTRAIT_EXIT; at the end (and on any interruption:
--- the dialogue gone from room.dlg, another dialogue) it plays _Exit and is
--- destroyed after PORTRAIT_EXIT. Destroying it without its _Exit left pieces of
--- the portrait art on screen (lead, run 29 videos).
-local function portraitExit(state, g, now)
-  local p = state.portrait
-  state.portrait, state.portraitNext = nil, nil
-  if not p then return end
-  if present(g, p.id) then
-    pcall(g.SetAnimation, { DestinationId = p.id, Name = p.anim .. "_Exit" })
-    state.portraitExits = (state.portraitExits or 0) + 1
-  end
-  state.dying = state.dying or {}
-  state.dying[#state.dying + 1] = { id = p.id, at = now + DialogueView.PORTRAIT_EXIT }
-end
-
-local function portraitShow(state, g, dlg, now)
-  if state.portrait and state.portrait.dlg ~= dlg.id then portraitExit(state, g, now) end
-  if not dlg.pt then return end -- a line without a portrait keeps the current one (stock)
-  -- The portrait art is in the character's package (Content/Packages/<Name>.pkg,
-  -- Portrait_<Name>_...); the authority loaded it with its encounter.
-  local character = dlg.pt:match("^Portrait_(%a+)_")
-  if character and type(g.LoadPackages) == "function" and not state.packages[character] then
-    state.packages[character] = pcall(g.LoadPackages, { Name = character, IgnoreAssert = true }) and "loaded" or "failed"
-  end
-  local p = state.portrait
-  if p and present(g, p.id) then
-    if p.anim ~= dlg.pt then
-      g.SetAnimation({ DestinationId = p.id, Name = p.anim .. "_Exit" })
-      state.portraitExits = (state.portraitExits or 0) + 1
-      state.portraitNext = { anim = dlg.pt, at = now + DialogueView.PORTRAIT_EXIT }
-      p.anim = dlg.pt
-    end
-    return
-  end
-  local cx, cy = center(g)
-  local id = g.CreateScreenObstacle({ Name = "BlankObstacle", Group = DialogueView.GROUP, X = cx - 490, Y = cy + 105, H2TView = true })
-  if not present(g, id) then return end
-  state.created = state.created + 1
-  g.SetAnimation({ DestinationId = id, Name = dlg.pt })
-  state.portrait = { id = id, anim = dlg.pt, dlg = dlg.id }
-end
-
--- Every frame: the pending portrait swap and the exiting portraits' Destroy.
-local function portraitTick(state, g, now)
-  local nextP, p = state.portraitNext, state.portrait
-  if nextP and now >= nextP.at then
-    state.portraitNext = nil
-    if p and present(g, p.id) then g.SetAnimation({ DestinationId = p.id, Name = nextP.anim }) end
-  end
-  local keep = {}
-  for _, d in ipairs(state.dying or {}) do
-    if now >= d.at then
-      if present(g, d.id) then g.Destroy({ Id = d.id }); state.destroyed = state.destroyed + 1 end
-    else
-      keep[#keep + 1] = d
-    end
-  end
-  state.dying = keep
-end
-
-local function obstacle(state, g, key, name, x, y)
-  local id = g.CreateScreenObstacle({ Name = name, Group = DialogueView.GROUP, X = x, Y = y, H2TView = true })
-  if present(g, id) then
-    state.ids[key] = id
-    state.created = state.created + 1
-  end
-  return id
-end
-
--- Text on component `key`; text = { key = helpTextKey } or { raw = text }.
--- The line text is on the bubble itself (stock DisplayTextLine data.Id =
--- screen.BackgroundId): onto = the component key that carries it.
-local function setText(state, g, key, text, args, onto)
-  local id = state.ids[onto or key]
-  if not present(g, id) then return end
-  local label = text.key or text.raw
-  if state.texts[key] == label then return end
-  if state.texts[key] ~= nil and type(g.DestroyTextBox) == "function" then g.DestroyTextBox({ Id = id }) end
-  local box = {}
-  for k, v in pairs(args) do box[k] = v end
-  box.Id, box.Text, box.RawText = id, text.key, text.raw
-  g.CreateTextBox(box)
-  state.texts[key] = label
-end
-
--- H2T's own words on the dialogue view (D065): keys of ui/strings.lua in this
--- window's language (ui/text.lua). Stock text never goes through this: it
--- travels as keys and is resolved by the stock localization.
-local Text = import("ui/text.lua")
-
--- A stock display name key (an NPC's stock name) in this window's language.
+-- H2T's own words on the dialogue view (D065).
 function DialogueView.stockText(key)
   return Text.stock(key)
 end
@@ -174,7 +36,6 @@ function DialogueView.text(key, ...)
 end
 local T = DialogueView.text
 
--- A seat's label: its player name, else the seat label in this window's language.
 local function seatLabel(names, s)
   return (names and names[s]) or Text.get("seat.label", s)
 end
@@ -199,8 +60,7 @@ function DialogueView.voteText(dlg, left, seat, names)
 end
 
 -- The shared dialogue of room.dlg and how this window takes part: "own"
--- (its seat is the initiator: advances, chooses) or "shared" (watches, votes
--- on a main story choice).
+-- (initiator) or "shared" (watcher / main-story voter).
 function DialogueView.pick(dlg, seat)
   if type(dlg) ~= "table" or not dlg.id then return nil end
   return dlg, dlg.by == seat and "own" or "shared"
@@ -210,8 +70,7 @@ local function lineKey(dlg)
   return dlg.id .. ":" .. dlg.n .. ":" .. tostring(dlg.key or dlg.raw)
 end
 
--- Shared click handler for stock Continue / option buttons and tests (D037:
--- calls the same Client:talk function as the CLI).
+-- Shared click handler for native dialogue input bridge and tests (D037).
 function DialogueView.click(state, op, k, call)
   if type(call) ~= "function" then return nil, "no talk callback" end
   state.clicks = (state.clicks or 0) + 1
@@ -220,197 +79,526 @@ function DialogueView.click(state, op, k, call)
   return sent, reason
 end
 
-local function startButtonWaiter(state, g, call)
-  if type(g.thread) ~= "function" or type(g.NotifyOnInteract) ~= "function" or type(g.waitUntil) ~= "function" then
-    return
-  end
-  if type(call) ~= "function" then return end
-  local ids = {}
-  for id in pairs(state.buttonById or {}) do
-    if present(g, id) then ids[#ids + 1] = id end
-  end
-  if #ids == 0 then return end
-  table.sort(ids)
-  state.waiterGen = (state.waiterGen or 0) + 1
-  local gen = state.waiterGen
-  local notify = "H2TDialogueBtn#" .. gen
-  state.notifyName = notify
-  local lineKeyNow = state.lineKey
-  pcall(g.thread, function()
-    while state.waiterGen == gen and state.lineKey == lineKeyNow do
-      g.NotifyOnInteract({ Ids = ids, Notify = notify })
-      g.waitUntil(notify)
-      if state.waiterGen ~= gen or state.lineKey ~= lineKeyNow then return end
-      local hit = type(g.NotifyResultsTable) == "table" and g.NotifyResultsTable[notify] or nil
-      local action = hit and state.buttonById[hit]
-      if action then
-        if type(g.PlaySound) == "function" then pcall(g.PlaySound, { Name = "/SFX/Menu Sounds/GodBoonInteract" }) end
-        DialogueView.click(state, action.op, action.k, call)
-        if action.op == "advance" then return end
-      end
-    end
-  end)
+local function destroyOverlay(state, g, key)
+  local id = state.ids and state.ids[key]
+  if id and UiHelper.destroyId(g, id) then state.destroyed = state.destroyed + 1 end
+  if state.ids then state.ids[key] = nil end
+  if state.texts then state.texts[key] = nil end
 end
 
-local function build(state, g, dlg, colors, seat, names, talk)
-  local cx, cy = center(g)
-  local narration = dlg.nar == true or dlg.pt == nil
-  local boxX = (dlg.pt or state.portrait) and 198 or 0
-  if narration then
-    -- Stock 853-862: the NarrationBubble obstacle, the line's box animation played on it.
-    local id = obstacle(state, g, "box", "NarrationBubble", cx + boxX, cy + 264)
-    if dlg.box and present(g, id) then g.SetAnimation({ DestinationId = id, Name = dlg.box }) end
+local function clearLineParts(state, g)
+  UiHelper.cancelWaiter(state, g)
+  if state.scope then
+    UiHelper.cancelScope(g, state.scope)
+    state.scope = nil
+  end
+  if state.lineTag and type(g) == "table" and type(g.killTaggedThreads) == "function" then
+    pcall(g.killTaggedThreads, state.lineTag)
+  end
+  state.lineTag = nil
+  if state.speechId and type(g) == "table" and type(g.StopSound) == "function" then
+    pcall(g.StopSound, { Id = state.speechId, Duration = 0.15 })
+  end
+  state.speechId = nil
+  local screen = state.screen
+  if type(screen) == "table" and type(g) == "table" then
+    for _, field in ipairs({ "BackgroundId", "NameplateId", "NameplateDescriptionId", "PromptId", "DialogueGlowBackgroundId" }) do
+      if screen[field] ~= nil then
+        if UiHelper.destroyId(g, screen[field]) then state.destroyed = state.destroyed + 1 end
+        screen[field] = nil
+      end
+    end
+    for _, listKey in ipairs({ "ChoiceIds", "LeakedIds" }) do
+      if type(screen[listKey]) == "table" then
+        for _, id in ipairs(screen[listKey]) do
+          if UiHelper.destroyId(g, id) then state.destroyed = state.destroyed + 1 end
+        end
+        screen[listKey] = {}
+      end
+    end
+  end
+  for key, id in pairs(state.ids or {}) do
+    if key ~= "portrait" and key ~= "contextArt" then
+      if UiHelper.destroyId(g, id) then state.destroyed = state.destroyed + 1 end
+      state.ids[key] = nil
+    end
+  end
+  state.texts, state.buttons, state.buttonById = {}, {}, {}
+end
+
+local function closeDialogScreen(state, g)
+  clearLineParts(state, g)
+  local screen = state.screen
+  state.screen, state.activeDlgId = nil, nil
+  if type(screen) ~= "table" or type(g) ~= "table" then
+    state.ids = {}
+    return
+  end
+  if screen.CurrentContextArt ~= nil and screen.ContextArtId ~= nil and type(g.SetAnimation) == "function" then
+    pcall(g.SetAnimation, { DestinationId = screen.ContextArtId, Name = screen.CurrentContextArt .. "_Out" })
+  end
+  if screen.CurrentPortrait ~= nil and screen.PortraitId ~= nil and type(g.SetAnimation) == "function" then
+    pcall(g.SetAnimation, { DestinationId = screen.PortraitId, Name = screen.CurrentPortrait .. "_Exit" })
+  end
+  for _, field in ipairs({ "ContextArtId", "PortraitId" }) do
+    if screen[field] ~= nil then
+      if UiHelper.destroyId(g, screen[field]) then state.destroyed = state.destroyed + 1 end
+      screen[field] = nil
+    end
+  end
+  if type(g.OnScreenCloseStarted) == "function" then pcall(g.OnScreenCloseStarted, screen) end
+  if type(g.OnScreenCloseFinished) == "function" then pcall(g.OnScreenCloseFinished, screen) end
+  if type(g.AltAspectRatioFramesHide) == "function" then pcall(g.AltAspectRatioFramesHide) end
+  state.ids = {}
+end
+
+local function ensureDialogScreen(state, g, dlgId)
+  if state.screen and state.activeDlgId == dlgId then return state.screen end
+  closeDialogScreen(state, g)
+  local screen
+  if type(g.ScreenData) == "table" and type(g.ScreenData.Dialog) == "table" and type(g.DeepCopyTable) == "function" then
+    screen = g.DeepCopyTable(g.ScreenData.Dialog)
   else
-    -- Stock 803-805: the speech bubble obstacle is the box animation itself.
-    obstacle(state, g, "box", dlg.box or "DialogueSpeechBubble", cx + boxX, cy + 264)
+    screen = {
+      Name = "Dialog",
+      DefaultGroup = DialogueView.GROUP,
+      ComponentData = (type(g.ScreenData) == "table" and type(g.ScreenData.Dialog) == "table" and g.ScreenData.Dialog.ComponentData) or {},
+    }
   end
-  if not narration and dlg.sp then
-    obstacle(state, g, "nameplate", "BlankObstacle", cx - 12, cy + 103)
-    setText(state, g, "nameplate", { key = dlg.sp }, { FontSize = 32, Font = "CaesarDressing", Justification = "CENTER",
-      Color = colors.speaker, ShadowBlur = 1, ShadowColor = { 0, 0, 0, 0 }, ShadowOffset = { 0, 3 }, Group = DialogueView.GROUP })
+  screen.ChoiceIds = screen.ChoiceIds or {}
+  screen.LeakedIds = screen.LeakedIds or {}
+  screen.PlayedPortraitEnterSounds = screen.PlayedPortraitEnterSounds or {}
+  if type(g.OnScreenOpened) == "function" then pcall(g.OnScreenOpened, screen) end
+  state.screen = screen
+  state.activeDlgId = dlgId
+  return screen
+end
+
+local function loadPortraitPackage(state, g, pt)
+  if type(pt) ~= "string" then return end
+  local character = pt:match("^Portrait_(%a+)_")
+  if character and type(g.LoadPackages) == "function" and not state.packages[character] then
+    state.packages[character] = pcall(g.LoadPackages, { Name = character, IgnoreAssert = true }) and "loaded" or "failed"
   end
-  local args = {}
-  local stock = g.ScreenData and g.ScreenData.Dialog and g.ScreenData.Dialog.ComponentData
-    and g.ScreenData.Dialog.ComponentData.DialogueText and g.ScreenData.Dialog.ComponentData.DialogueText.TextArgs
-  for k, v in pairs(type(stock) == "table" and stock or {}) do args[k] = v end
-  args.Width, args.OffsetX, args.OffsetY = 833, -397, narration and 35 or 45
-  args.FontSize, args.VerticalJustification = 24, "CENTER"
-  args.Color = narration and colors.narration or colors.text
-  args.DataProperties = nil
-  setText(state, g, "text", { key = dlg.key, raw = dlg.raw }, args, "box")
-  state.buttons, state.buttonById = {}, {}
+end
+
+local function findStockSource(g, sp)
+  if type(sp) ~= "string" or type(g) ~= "table" then return nil end
+  for _, tbl in ipairs({ g.EnemyData, g.LootData, g.ConsumableData }) do
+    if type(tbl) == "table" and type(tbl[sp]) == "table" then return tbl[sp] end
+  end
+  return nil
+end
+
+-- Constructs read-only proxy tables for retail DisplayTextLine(screen, source, line, parentLine, nextLine, args).
+function DialogueView.buildLineProxies(g, dlg)
+  local stockSet = dlg.name and TalkLocal.findLines(g, nil, dlg.name) or nil
+  local stockLine = type(stockSet) == "table" and type(dlg.n) == "number" and stockSet[dlg.n] or nil
+  local sourceBase = findStockSource(g, dlg.sp)
+  local source = UiHelper.readOnlyProxy(sourceBase, {
+    Name = dlg.sp or (sourceBase and sourceBase.Name) or "DialogueSource",
+    Speaker = dlg.sp,
+  })
+  local choices
+  if type(dlg.ch) == "table" and #dlg.ch > 0 then
+    choices = {}
+    for k, key in ipairs(dlg.ch) do choices[k] = { ChoiceText = key } end
+  end
+  local line = UiHelper.readOnlyProxy(stockLine, {
+    Cue = dlg.key and ("/VO/" .. dlg.key) or nil,
+    Text = dlg.raw or (type(stockLine) == "table" and stockLine.Text) or nil,
+    IgnoreRawText = (dlg.raw == nil and dlg.key ~= nil) or nil,
+    Portrait = dlg.pt,
+    Speaker = dlg.sp,
+    SpeakerNameplateId = dlg.sp,
+    IsNarration = dlg.nar == true,
+    BoxAnimation = dlg.box,
+    AutoAdvance = dlg.au == true,
+    Choices = choices,
+  })
+  local parent = UiHelper.readOnlyProxy(stockSet, {
+    Name = dlg.name or ("SharedDlg_" .. tostring(dlg.id)),
+    IsNarration = dlg.nar == true,
+  })
+  return source, line, parent
+end
+
+local function updateVoteOverlay(state, g, dlg, seat, now, receivedAt, names)
+  if not dlg or not dlg.vote then
+    destroyOverlay(state, g, "vote")
+    state.left = nil
+    return
+  end
+  local left = math.max(0, dlg.vote.left - math.max(0, (now or 0) - (receivedAt or now or 0)))
+  state.left = left
+  local text = DialogueView.voteText(dlg, left, seat, names)
+  if type(g.CreateScreenObstacle) ~= "function" or type(g.CreateTextBox) ~= "function" then
+    state.texts.vote = text
+    return
+  end
+  local id = state.ids.vote
+  if not present(g, id) then
+    local cx, cy = UiHelper.center(g)
+    local count = type(dlg.ch) == "table" and #dlg.ch or 0
+    id = g.CreateScreenObstacle({
+      Name = "BlankObstacle", Group = DialogueView.GROUP,
+      X = cx, Y = cy + DialogueView.CHOICE_Y + count * DialogueView.CHOICE_LINE,
+      H2TView = true,
+    })
+    if not present(g, id) then return end
+    state.ids.vote, state.texts.vote = id, nil
+    state.created = state.created + 1
+  end
+  if state.texts.vote == text then return end
+  if state.texts.vote ~= nil and type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = id }) end
+  g.CreateTextBox({
+    Id = id, RawText = text, FontSize = 20, Font = "LatoBold", Justification = "CENTER",
+    Color = { 1, 1, 1, 1 }, OutlineThickness = 3, OutlineColor = { 0.04, 0.07, 0.08, 1 },
+    Group = DialogueView.GROUP, AutoSetDataProperties = false,
+  })
+  state.texts.vote = text
+end
+
+local function setWaitHint(state, g, dlg, seat, names)
+  if dlg.wait == "advance" and not dlg.au and seat ~= dlg.by
+    and type(g.CreateScreenObstacle) == "function" and type(g.CreateTextBox) == "function" then
+    local cx, cy = UiHelper.center(g)
+    local id = g.CreateScreenObstacle({
+      Name = "BlankObstacle", Group = DialogueView.GROUP,
+      X = cx + 260, Y = cy + 392, H2TView = true,
+    })
+    if present(g, id) then
+      state.ids.waitHint = id
+      state.created = state.created + 1
+      local text = T("talk.hint.other", seatLabel(names, dlg.by))
+      g.CreateTextBox({
+        Id = id, RawText = text, FontSize = 18, Font = "LatoBold", Justification = "CENTER",
+        Color = { 0.85, 0.85, 0.9, 1 }, OutlineThickness = 2, OutlineColor = { 0.04, 0.07, 0.08, 1 },
+        Group = DialogueView.GROUP, AutoSetDataProperties = false,
+      })
+      state.texts.waitHint = text
+    end
+  end
+end
+
+local function runNativeLine(state, g, dlg, seat, now, names, talk)
+  loadPortraitPackage(state, g, dlg.pt)
+  local screen = ensureDialogScreen(state, g, dlg.id)
+  local source, line, parent = DialogueView.buildLineProxies(g, dlg)
+
+  -- Ensure tables retail DisplayTextLine touches exist, and snapshot records so
+  -- zero persistent/run dialogue records are mutated on a guest (D040).
+  g.GameState = type(g.GameState) == "table" and g.GameState or {}
+  g.CurrentRun = type(g.CurrentRun) == "table" and g.CurrentRun or {}
+  g.CurrentRun.CurrentRoom = type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom or {}
+  g.AudioState = type(g.AudioState) == "table" and g.AudioState or {}
+  g.AudioState.ActiveSpeechIds = type(g.AudioState.ActiveSpeechIds) == "table" and g.AudioState.ActiveSpeechIds or {}
+  local savedLineHist = g.CurrentRun.LineHistory
+  local savedGsSpeech = g.GameState.SpeechRecord
+  local savedRunSpeech = g.CurrentRun.SpeechRecord
+  local savedRoomSpeech = g.CurrentRun.CurrentRoom.SpeechRecord
+  local savedGsChoice = g.GameState.TextLinesChoiceRecord
+  local savedRunChoice = g.CurrentRun.TextLinesChoiceRecord
+  g.CurrentRun.LineHistory = {}
+  g.GameState.SpeechRecord = {}
+  g.CurrentRun.SpeechRecord = {}
+  g.CurrentRun.CurrentRoom.SpeechRecord = {}
+  g.GameState.TextLinesChoiceRecord = {}
+  g.CurrentRun.TextLinesChoiceRecord = {}
+
+  local function restoreRecords()
+    g.CurrentRun.LineHistory = savedLineHist
+    g.GameState.SpeechRecord = savedGsSpeech
+    g.CurrentRun.SpeechRecord = savedRunSpeech
+    g.CurrentRun.CurrentRoom.SpeechRecord = savedRoomSpeech
+    g.GameState.TextLinesChoiceRecord = savedGsChoice
+    g.CurrentRun.TextLinesChoiceRecord = savedRunChoice
+  end
+
+  state.gen = (state.gen or 0) + 1
+  local tag = "H2TSharedDlg#" .. state.gen
+  state.lineTag = tag
+  local lineKeyNow = state.lineKey
+  local canAdvance = seat == dlg.by and not dlg.au
   local canChoose = dlg.wait == "choice" and (seat == dlg.by or dlg.vote ~= nil)
-  for k, choice in ipairs(dlg.ch or {}) do
-    local y = cy + DialogueView.CHOICE_Y + (k - 1) * DialogueView.CHOICE_LINE
-    if canChoose then
-      local id = g.CreateScreenObstacle({ Name = "ContextualActionButton", Animation = "NarrativeScreenButton_Confirm",
-        Group = DialogueView.GROUP, X = cx + boxX, Y = y, Scale = 0.82, H2TView = true })
+  local isReporter = dlg.au == true and seat == dlg.ad
+  if isReporter then state.autoKey = lineKeyNow .. "@" .. seat end
+
+  local scope
+  local function waitGuard(nextFn, dur, t, persist, ...)
+    if scope.cancelled then error(UiHelper.CANCEL_SENTINEL, 0) end
+    local res = table.pack(nextFn(dur, t or tag, persist, ...))
+    if scope.cancelled then error(UiHelper.CANCEL_SENTINEL, 0) end
+    return table.unpack(res, 1, res.n)
+  end
+
+  local function reportAutoEnd()
+    if scope.cancelled or state.lineKey ~= lineKeyNow or type(talk) ~= "function" then return end
+    local sent = talk("advance")
+    state.autoReported = { n = dlg.n, sent = sent == true, voice = state.speechId ~= nil, started = now }
+    state.autoReports = (state.autoReports or 0) + 1
+  end
+
+  local overrides = {
+    -- Zero local gameplay/persistence side effects (D040).
+    StopStatusAnimation = false,
+    CallFunctionName = false,
+    PlayTextLine = false,
+    PlayTextLines = false,
+    AddInputBlock = false,
+    RemoveInputBlock = false,
+    ToggleCombatControl = false,
+    RequestSave = false,
+    SaveCheckpoint = false,
+    InvalidateCheckpoint = false,
+    SetConfigOption = UiHelper.safeSetConfigOption(g),
+    wait = waitGuard,
+    waitUnmodified = waitGuard,
+    CreateScreenObstacle = function(nextFn, args, ...)
+      local id = nextFn(args, ...)
+      if type(id) == "number" and id > 0 then state.created = state.created + 1 end
+      return id
+    end,
+    CreateScreenComponent = function(nextFn, args, ...)
+      local res = nextFn(args, ...)
+      if res ~= nil then state.created = state.created + 1 end
+      return res
+    end,
+    PlaySpeechCue = function(nextFn, cue, ...)
+      local ok, sid = pcall(nextFn, cue, ...)
+      state.voiceCalls = (state.voiceCalls or 0) + 1
+      state.lastVoice = ok and tostring(sid) or "error"
+      state.speechId = ok and type(sid) == "number" and sid > 0 and sid or nil
+      state.voices = (state.voices or 0) + (state.speechId and 1 or 0)
+      return ok and sid or 0
+    end,
+    ShowContinueArrow = function(nextFn, scr, src, cue, ...)
+      if not canAdvance then return nil end
+      return nextFn(scr, src, cue, ...)
+    end,
+    AutoAdvanceNarration = function(nextFn, scr, src, cue, ...)
+      if not isReporter then return nil end
+      return nextFn(scr, src, cue, ...)
+    end,
+    NotifyOnControlPressed = function(nextFn, args, ...)
+      local notify = type(args) == "table" and args.Notify or nil
+      if notify == "NarrativeLineNextInput" and not canAdvance then return nil end
+      if notify == "NarrativeLineChoiceInput" and not canChoose then return nil end
+      return nextFn(args, ...)
+    end,
+    NotifyOnInteract = function(nextFn, args, ...)
+      local notify = type(args) == "table" and args.Notify or nil
+      if notify == "NarrativeLineChoiceInput" then
+        if not canChoose then return nil end
+        state.notifyName = notify
+        state.buttons, state.buttonById = {}, {}
+        for k, id in ipairs(type(screen.ChoiceIds) == "table" and screen.ChoiceIds or {}) do
+          state.buttons["choice" .. k] = id
+          state.buttonById[id] = { op = "vote", k = k }
+        end
+      end
+      return nextFn(args, ...)
+    end,
+    notifyExistingWaiters = function(nextFn, notify, ...)
+      if notify == "NarrativeLineNextInput" and dlg.au == true then
+        reportAutoEnd()
+        return nil
+      end
+      return nextFn(notify, ...)
+    end,
+    waitUntil = function(nextFn, event, t, persist, ...)
+      if scope.cancelled then error(UiHelper.CANCEL_SENTINEL, 0) end
+      if event == "NarrativeLineNextInput" then
+        state.notifyName = event
+        while not scope.cancelled and state.lineKey == lineKeyNow do
+          nextFn(event, t or tag, persist, ...)
+          if scope.cancelled or state.lineKey ~= lineKeyNow then error(UiHelper.CANCEL_SENTINEL, 0) end
+          if canAdvance and type(talk) == "function" then
+            DialogueView.click(state, "advance", nil, talk)
+          end
+        end
+        error(UiHelper.CANCEL_SENTINEL, 0)
+      elseif event == "NarrativeLineChoiceInput" then
+        state.notifyName = event
+        while not scope.cancelled and state.lineKey == lineKeyNow do
+          nextFn(event, t or tag, persist, ...)
+          if scope.cancelled or state.lineKey ~= lineKeyNow then error(UiHelper.CANCEL_SENTINEL, 0) end
+          local hit = type(g.NotifyResultsTable) == "table" and g.NotifyResultsTable[event] or nil
+          local action = hit and state.buttonById[hit]
+          if action and canChoose and type(talk) == "function" then
+            if type(g.PlaySound) == "function" then pcall(g.PlaySound, { Name = "/SFX/Menu Sounds/GodBoonInteract" }) end
+            DialogueView.click(state, action.op, action.k, talk)
+            if dlg.vote == nil then error(UiHelper.CANCEL_SENTINEL, 0) end
+            if type(g.NotifyOnInteract) == "function" and type(screen.ChoiceIds) == "table" and #screen.ChoiceIds > 0 then
+              pcall(g.NotifyOnInteract, { Ids = screen.ChoiceIds, Notify = event })
+            end
+          end
+        end
+        error(UiHelper.CANCEL_SENTINEL, 0)
+      end
+      local res = table.pack(nextFn(event, t or tag, persist, ...))
+      if scope.cancelled then error(UiHelper.CANCEL_SENTINEL, 0) end
+      return table.unpack(res, 1, res.n)
+    end,
+  }
+
+  scope = UiHelper.newScope(overrides)
+  state.scope = scope
+  state.native = true
+  setWaitHint(state, g, dlg, seat, names)
+
+  UiHelper.spawnScoped(g, scope, function()
+    g.DisplayTextLine(screen, source, line, parent, nil, { Group = DialogueView.GROUP })
+  end, function(ok, err)
+    restoreRecords()
+    if state.scope == scope then state.scope = nil end
+    if not ok and err ~= UiHelper.CANCEL_SENTINEL then
+      state.errors, state.error = state.errors + 1, tostring(err)
+    end
+  end)
+
+  if screen.PortraitId then state.ids.portrait = screen.PortraitId end
+  if screen.ContextArtId then state.ids.contextArt = screen.ContextArtId end
+  if screen.BackgroundId then state.ids.box = screen.BackgroundId end
+  state.shown = present(g, screen.BackgroundId) or (state.scope ~= nil)
+end
+
+-- Takeover when authority promotes this seat to auto-advance reporter mid-line (D079).
+local function triggerAutoTakeover(state, g, dlg, seat, now, talk)
+  local key = state.lineKey
+  state.autoKey = key .. "@" .. seat
+  state.takeovers = (state.takeovers or 0) + 1
+  local cue = dlg.key and ("/VO/" .. dlg.key) or nil
+  if cue and type(g.PlaySpeechCue) == "function" then
+    local ok, sid = pcall(g.PlaySpeechCue, cue, nil, nil, "Interrupt", false)
+    state.voiceCalls = (state.voiceCalls or 0) + 1
+    state.lastVoice = ok and tostring(sid) or "error"
+    state.speechId = ok and type(sid) == "number" and sid > 0 and sid or nil
+    state.voices = (state.voices or 0) + (state.speechId and 1 or 0)
+  end
+  if type(g.AutoAdvanceNarration) == "function" and type(talk) == "function" then
+    local scope = UiHelper.newScope({
+      notifyExistingWaiters = function(nextFn, notify, ...)
+        if notify == "NarrativeLineNextInput" then
+          if state.lineKey == key then
+            local sent = talk("advance")
+            state.autoReported = { n = dlg.n, sent = sent == true, voice = state.speechId ~= nil, started = now }
+            state.autoReports = (state.autoReports or 0) + 1
+          end
+          return nil
+        end
+        return nextFn(notify, ...)
+      end,
+    })
+    UiHelper.spawnScoped(g, scope, function()
+      g.AutoAdvanceNarration(state.screen, nil, cue)
+    end)
+  end
+end
+
+-- Minimal fallback for offline mocks lacking retail DisplayTextLine.
+local function runMockFallback(state, g, dlg, seat, talk)
+  state.native = false
+  if type(g.CreateScreenObstacle) ~= "function" or type(g.CreateTextBox) ~= "function" then
+    state.shown = false
+    return
+  end
+  local cx, cy = UiHelper.center(g)
+  local boxId = g.CreateScreenObstacle({ Name = dlg.nar and "NarrationBubble" or "DialogueSpeechBubble",
+    Group = DialogueView.GROUP, X = cx, Y = cy + 264, H2TView = true })
+  if present(g, boxId) then
+    state.ids.box = boxId
+    state.created = state.created + 1
+    g.CreateTextBox({ Id = boxId, Text = dlg.key, RawText = dlg.raw, Group = DialogueView.GROUP })
+    state.texts.text = dlg.key or dlg.raw
+  end
+  state.buttons, state.buttonById = {}, {}
+  local ids = {}
+  local canChoose = dlg.wait == "choice" and (seat == dlg.by or dlg.vote ~= nil)
+  if canChoose then
+    for k, choice in ipairs(dlg.ch or {}) do
+      local id = g.CreateScreenObstacle({ Name = "ContextualActionButton", Group = DialogueView.GROUP,
+        X = cx, Y = cy + DialogueView.CHOICE_Y + (k - 1) * DialogueView.CHOICE_LINE, H2TView = true })
       if present(g, id) then
         state.ids["choice" .. k] = id
         state.created = state.created + 1
         state.buttons["choice" .. k] = id
         state.buttonById[id] = { op = "vote", k = k }
+        ids[#ids + 1] = id
         if type(g.UseableOn) == "function" then pcall(g.UseableOn, { Id = id }) end
-        setText(state, g, "choice" .. k, { raw = Text.get("talk.button.option", k, Text.stock(choice)) }, {
-          FontSize = 22, Font = "LatoBold", Justification = "CENTER", VerticalJustification = "CENTER", OffsetY = -3,
-          Color = colors.choice, OutlineThickness = 3, OutlineColor = { 0.04, 0.07, 0.08, 1 }, Group = DialogueView.GROUP,
-          AutoSetDataProperties = false })
+        g.CreateTextBox({ Id = id, Text = choice, Group = DialogueView.GROUP })
       end
-    else
-      obstacle(state, g, "choice" .. k, "BlankObstacle", cx + boxX, y)
-      setText(state, g, "choice" .. k, { key = choice }, { FontSize = 24, Font = "LatoBold", Justification = "CENTER",
-        Color = colors.choice, OutlineThickness = 3, OutlineColor = { 0.04, 0.07, 0.08, 1 }, Group = DialogueView.GROUP })
+    end
+  elseif dlg.wait == "advance" and not dlg.au and seat == dlg.by then
+    local id = g.CreateScreenObstacle({ Name = "ContextualActionButton", Group = DialogueView.GROUP,
+      X = cx + 310, Y = cy + 392, H2TView = true })
+    if present(g, id) then
+      state.ids.continueBtn = id
+      state.created = state.created + 1
+      state.buttons.continue = id
+      state.buttonById[id] = { op = "advance" }
+      ids[#ids + 1] = id
+      if type(g.UseableOn) == "function" then pcall(g.UseableOn, { Id = id }) end
+      g.CreateTextBox({ Id = id, RawText = T("talk.button.continue"), Group = DialogueView.GROUP })
     end
   end
-  if dlg.ch then
-    obstacle(state, g, "vote", "BlankObstacle", cx + boxX, cy + DialogueView.CHOICE_Y + #dlg.ch * DialogueView.CHOICE_LINE)
-  elseif dlg.wait == "advance" and not dlg.au then
-    if seat == dlg.by then
-      local id = g.CreateScreenObstacle({ Name = "ContextualActionButton", Animation = "NarrativeScreenButton_Confirm",
-        Group = DialogueView.GROUP, X = cx + boxX + 310, Y = cy + 392, Scale = 0.72, H2TView = true })
-      if present(g, id) then
-        state.ids.continueBtn = id
-        state.created = state.created + 1
-        state.buttons.continue = id
-        state.buttonById[id] = { op = "advance" }
-        if type(g.UseableOn) == "function" then pcall(g.UseableOn, { Id = id }) end
-        setText(state, g, "continueBtn", { raw = Text.get("talk.button.continue") }, {
-          FontSize = 20, Font = "LatoBold", Justification = "CENTER", VerticalJustification = "CENTER", OffsetY = -3,
-          Color = { 1, 0.95, 0.75, 1 }, OutlineThickness = 2, OutlineColor = { 0.04, 0.07, 0.08, 1 },
-          Group = DialogueView.GROUP, AutoSetDataProperties = false })
-      end
-    else
-      obstacle(state, g, "waitHint", "BlankObstacle", cx + boxX + 260, cy + 392)
-      setText(state, g, "waitHint", { raw = Text.get("talk.hint.other", seatLabel(names, dlg.by)) }, {
-        FontSize = 18, Font = "LatoBold", Justification = "CENTER", Color = { 0.85, 0.85, 0.9, 1 },
-        OutlineThickness = 2, OutlineColor = { 0.04, 0.07, 0.08, 1 }, Group = DialogueView.GROUP, AutoSetDataProperties = false })
-    end
+  if #ids > 0 and type(talk) == "function" then
+    local lk = state.lineKey
+    UiHelper.startButtonWaiter(state, g, {
+      ids = ids,
+      prefix = "H2TDialogueBtn#",
+      isAlive = function() return state.lineKey == lk end,
+      onHit = function(hit)
+        local action = hit and state.buttonById[hit]
+        if action then
+          if type(g.PlaySound) == "function" then pcall(g.PlaySound, { Name = "/SFX/Menu Sounds/GodBoonInteract" }) end
+          DialogueView.click(state, action.op, action.k, talk)
+          return action.op == "advance"
+        end
+      end,
+    })
   end
-  if next(state.buttonById) ~= nil then startButtonWaiter(state, g, talk) end
+  state.shown = present(g, state.ids.box)
 end
 
--- The line's voice (stock DisplayTextLine 928) and, for an auto line in the
--- reporting window, the report of its end (advance through talk).
-local function voice(state, g, dlg, seat, now, talk)
-  if state.speechId and type(g.StopSound) == "function" then pcall(g.StopSound, { Id = state.speechId, Duration = 0.15 }) end
-  state.speechId = nil
-  local cue = dlg.key and ("/VO/" .. dlg.key) or nil
-  if cue and type(g.PlaySpeechCue) == "function" then
-    local ok, id = pcall(g.PlaySpeechCue, cue, nil, nil, "Interrupt", false)
-    -- voiceCalls: the stock asked to play it; voices: the engine gave a speech id
-    -- (0 without sound, e.g. a muted test instance).
-    state.voiceCalls = (state.voiceCalls or 0) + 1
-    state.lastVoice = ok and tostring(id) or "error"
-    state.speechId = ok and type(id) == "number" and id > 0 and id or nil
-    state.voices = (state.voices or 0) + (state.speechId and 1 or 0)
-  end
-  if not (dlg.au and seat == dlg.ad and type(talk) == "function" and type(g.thread) == "function") then return end
-  local key, started = state.lineKey, now
-  state.autoKey = key .. "@" .. seat
-  pcall(g.thread, function()
-    if state.speechId and cue then g.waitUntil(cue) else g.wait(3.0) end
-    if state.lineKey ~= key then return end
-    local sent = talk("advance")
-    state.autoReported = { n = dlg.n, sent = sent == true, voice = state.speechId ~= nil, started = started }
-    state.autoReports = (state.autoReports or 0) + 1
-  end)
-end
-
--- Once per frame. dlg: room.dlg of the newest snapshot (the shared dialogue;
--- nil: none); receivedAt: when that snapshot arrived (the vote countdown runs
--- on locally); talk(op, k): this window's seat's talk message (Client:talk).
+-- Once per frame. dlg: room.dlg of the newest snapshot (nil: none).
 function DialogueView.update(state, g, dlg, seat, now, receivedAt, names, talk)
   local mode
   dlg, mode = DialogueView.pick(dlg, seat)
   state.dlg, state.seat, state.mode, state.talkers, state.names = dlg, seat, mode, dlg and { dlg.by } or {}, names
   state.packages = state.packages or {}
-  portraitTick(state, g, now)
   if not dlg or dlg.n == 0 or (dlg.key == nil and dlg.raw == nil) then
-    if state.shown or next(state.ids) then clear(state, g) end
-    -- The end, or any interruption (another map, a dropped connection): the stock close of the portrait.
-    if not dlg then portraitExit(state, g, now) end
+    if not dlg then
+      if state.screen or state.shown or next(state.ids) ~= nil then closeDialogScreen(state, g) end
+    elseif state.shown or next(state.ids) ~= nil then
+      clearLineParts(state, g)
+    end
     state.shown, state.lineKey, state.left = false, nil, nil
     return
   end
-  if type(g.CreateScreenObstacle) ~= "function" or type(g.CreateTextBox) ~= "function" then
-    state.shown = false
-    return
-  end
-  local colors = {
-    text = g.Color and g.Color.DialogueText or { 0.1, 0.1, 0.1, 1 },
-    narration = g.Color and g.Color.NarrationText or { 1, 1, 1, 1 },
-    speaker = g.Color and g.Color.DialogueSpeakerName or { 1, 1, 1, 1 },
-    choice = { 1, 0.85, 0.3, 1 },
-  }
   local ok, err = pcall(function()
     local key = lineKey(dlg)
     if state.lineKey ~= key then
-      clear(state, g)
+      clearLineParts(state, g)
       state.lineKey = key
       state.shownLines = state.shownLines + 1
-      portraitShow(state, g, dlg, now)
-      build(state, g, dlg, colors, seat, names, talk)
-      voice(state, g, dlg, seat, now, talk)
+      if type(g.DisplayTextLine) == "function" then
+        runNativeLine(state, g, dlg, seat, now, names, talk)
+      else
+        runMockFallback(state, g, dlg, seat, talk)
+      end
     elseif dlg.au and dlg.ad == seat and state.autoKey ~= key .. "@" .. seat then
-      -- D079: the reporting window changed to this one (the initiator went offline).
-      state.takeovers = (state.takeovers or 0) + 1
-      voice(state, g, dlg, seat, now, talk)
+      triggerAutoTakeover(state, g, dlg, seat, now, talk)
     end
-    if dlg.vote then
-      local left = dlg.vote.left - math.max(0, now - (receivedAt or now))
-      state.left = math.max(0, left)
-      setText(state, g, "vote", { raw = DialogueView.voteText(dlg, left, seat, names) }, { FontSize = 20,
-        Font = "LatoBold", Justification = "CENTER", Color = { 1, 1, 1, 1 }, OutlineThickness = 3,
-        OutlineColor = { 0.04, 0.07, 0.08, 1 }, Group = DialogueView.GROUP })
-    end
+    updateVoteOverlay(state, g, dlg, seat, now, receivedAt, names)
   end)
-  if not ok then state.errors, state.error = state.errors + 1, tostring(err) end
-  state.shown = ok and present(g, state.ids.box)
+  if not ok then
+    state.errors, state.error = state.errors + 1, tostring(err)
+    state.shown = false
+  end
 end
 
--- D066 gathering prompt lines, by role: the talker's window says it waits for
--- everyone online and lists who is missing and why; every other window says
--- who waits and where to go.
+-- D066 gathering prompt lines, by role.
 function DialogueView.gatherTexts(gat, seat, names)
   local function label(s) return seatLabel(names, s) end
   if seat ~= gat.by then
@@ -424,8 +612,7 @@ function DialogueView.gatherTexts(gat, seat, names)
   return out
 end
 
--- Once per frame: the gathering prompt (room.gat of the newest snapshot; nil:
--- none), drawn in every window with stock text boxes at the top of the screen.
+-- Once per frame: the gathering prompt (room.gat of the newest snapshot).
 function DialogueView.updateGather(state, g, gat, seat, names)
   state.gather = state.gather or { ids = {}, texts = {} }
   local gs = state.gather
@@ -433,11 +620,11 @@ function DialogueView.updateGather(state, g, gat, seat, names)
   local texts = gat and DialogueView.gatherTexts(gat, seat, names) or {}
   local ok, err = pcall(function()
     for i = #texts + 1, #gs.ids do
-      if present(g, gs.ids[i]) then g.Destroy({ Id = gs.ids[i] }); state.destroyed = state.destroyed + 1 end
+      if UiHelper.destroyId(g, gs.ids[i]) then state.destroyed = state.destroyed + 1 end
       gs.ids[i], gs.texts[i] = nil, nil
     end
     if #texts > 0 and (type(g.CreateScreenObstacle) ~= "function" or type(g.CreateTextBox) ~= "function") then return end
-    local cx = center(g)
+    local cx = UiHelper.center(g)
     for i, text in ipairs(texts) do
       if not present(g, gs.ids[i]) then
         gs.ids[i] = g.CreateScreenObstacle({ Name = "BlankObstacle", Group = DialogueView.GROUP, X = cx, Y = 230 + (i - 1) * 32,
@@ -458,41 +645,11 @@ function DialogueView.updateGather(state, g, gat, seat, names)
   gs.shown = ok and #texts > 0 and present(g, gs.ids[1])
 end
 
--- Debug-only ImGui fallback (only drawn when the H2M GUI is open, guiOpen ~= false).
-function DialogueView.draw(state, ui, call, guiOpen)
-  if guiOpen == false then return end
-  local dlg = state.dlg
-  if not dlg or not dlg.wait or dlg.wait == "none" then return end
-  if ui.Begin(Text.get("talk.window") .. "###H2TDialogue") then
-    ui.TextUnformatted(("%s line %d (%s)"):format(dlg.name, dlg.n, tostring(dlg.sp or "narration")))
-    if dlg.wait == "advance" then
-      if state.seat == dlg.by then
-        if ui.Button(Text.get("talk.button.continue") .. "##H2TTalk") then
-          DialogueView.click(state, "advance", nil, call)
-        end
-      else
-        ui.TextUnformatted(Text.get("talk.hint.other", seatLabel(state.names, dlg.by)))
-      end
-    elseif dlg.wait == "choice" and (state.seat == dlg.by or dlg.vote) then
-      -- The initiator's choice, or every seat's vote on a main story choice (D057).
-      for k, choice in ipairs(dlg.ch or {}) do
-        if ui.Button(Text.get("talk.button.option", k, Text.stock(choice)) .. "##H2TTalk" .. k) then
-          DialogueView.click(state, "vote", k, call)
-        end
-      end
-      if state.texts.vote then ui.TextUnformatted(state.texts.vote) end
-    end
-    if state.feedback then ui.TextUnformatted(state.feedback) end
-  end
-  ui.End()
-end
-
 local function words(value)
   return value == nil and "none" or (tostring(value):gsub("%s", "_"))
 end
 
--- Readback (view status): the state drawn and each component's id, whether it
--- exists and its text.
+-- Readback (view status).
 function DialogueView.lines(state, g, lines)
   local dlg = state and state.dlg
   local btnCount = 0
@@ -509,15 +666,11 @@ function DialogueView.lines(state, g, lines)
     btnCount, state and state.clicks or 0,
     state and state.created or 0, state and state.destroyed or 0, state and state.errors or 0,
     state and state.error and state.error:gsub("%s", "_"):sub(1, 120) or "none")
-  -- Every component of the shared dialogue this window still has (line parts,
-  -- the portrait and portraits still in their _Exit): 0 once a dialogue is over.
   local alive = 0
   for _, id in pairs(state and state.ids or {}) do if present(g, id) then alive = alive + 1 end end
-  local portrait = state and state.portrait
-  if portrait and present(g, portrait.id) then alive = alive + 1 end
-  for _, d in ipairs(state and state.dying or {}) do if present(g, d.id) then alive = alive + 1 end end
-  lines[#lines + 1] = ("talkViewParts alive=%d portrait=%s exits=%d dying=%d"):format(alive,
-    tostring(portrait and portrait.anim or "none"), state and state.portraitExits or 0, state and state.dying and #state.dying or 0)
+  local screen = state and state.screen
+  lines[#lines + 1] = ("talkViewParts alive=%d portrait=%s native=%s"):format(alive,
+    tostring(screen and screen.CurrentPortrait or "none"), tostring(state and state.native == true))
   local auto = state and state.autoReported
   lines[#lines + 1] = ("talkViewVoice auto=%s reporter=%s calls=%d lastId=%s voices=%d speech=%s autoReports=%d takeovers=%d lastAuto=%s"):format(
     tostring(dlg and dlg.au == true), tostring(dlg and dlg.ad or "none"), state and state.voiceCalls or 0,

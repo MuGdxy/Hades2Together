@@ -284,7 +284,7 @@ test("an enemy AI started inside an all-seats entry (retail BossIntro -> SetupAI
     stock.thread(function() stock.SetupAI(staged) end)
     stock.thread(function() seen.presentation = game:SeatBlockInAll() end)
   end
-  Ctx.scoped(s, run, host, game.SeatBlockAllEntry, game, intro)
+  Ctx.scoped(s, run, host, game.SeatBlockNamedEntry, game, "entry", intro)
   frames(0.2)
   eq(seen.presentation, true, "a presentation thread of the entry is inside it")
   eq(seen.inAll, false, "the AI task is not"); eq(seen.later, false, "nor after its wait")
@@ -299,7 +299,7 @@ test("D081-1 ApplyEffect on the hero inside an all-seats entry (Typhon's fake de
   local function polymorph()
     stock.ApplyEffect({ DestinationId = stock.CurrentRun.Hero.ObjectId, Id = 801, EffectName = "ChronosPolymorphStun" })
   end
-  Ctx.scoped(s, run, guest, game.SeatBlockAllEntry, game, polymorph)
+  Ctx.scoped(s, run, guest, game.SeatBlockNamedEntry, game, "entry", polymorph)
   eq(callsMatching("apply:"), "apply:1000002:ChronosPolymorphStun apply:40000:ChronosPolymorphStun", "both seats")
   clearCalls()
   Ctx.scoped(s, run, guest, polymorph)
@@ -309,7 +309,7 @@ end)
 test("MoveHeroToRoomPosition inside an all-seats entry: one mover per seat, each in its own context", function()
   reset()
   local function entry() stock.thread(stock.MoveHeroToRoomPosition, { DestinationId = 50059, SkipInputBlock = true }) end
-  Ctx.scoped(s, run, guest, game.SeatBlockAllEntry, game, entry)
+  Ctx.scoped(s, run, guest, game.SeatBlockNamedEntry, game, "entry", entry)
   local moves = callsMatching("move:")
   has(moves, "move:1000002>50059~32", "retail mover (seat 2)")
   has(moves, ("move:40000>50059~%d"):format(32 + World.SPREAD), "seat 1 stops further out")
@@ -377,7 +377,7 @@ test("D081-1 capture point inside the fake death entry: progress while any seat 
   local encounter = { Name = "BossTyphon", CapturePointId = 930, CapturePointRadius = 450 }
   local function entry() stock.thread(stock.TrackChronosPolymorphChallengeProgressReal, encounter) end
   -- the transition runs in the AI task aiming at seat 2 (P5), a class C all-seats entry
-  Ctx.scoped(s, run, guest, game.SeatBlockAllEntry, game, entry)
+  Ctx.scoped(s, run, guest, game.SeatBlockNamedEntry, game, "entry", entry)
   has(callsMatching("Notify"), "NotifyWithinDistanceAny:930>40000+1000002:WaitForWithinCapturePoint", "wait for any seat in the circle")
   clearCalls()
   stock.notify("WaitForWithinCapturePoint", false)

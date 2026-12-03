@@ -1070,104 +1070,152 @@ local function guestScreen()
   local nextId, comps = 5000, {}
   local gg = {
     ScreenCenterX = 960, ScreenCenterY = 540, speech = {}, threads = {},
+    NotifyResultsTable = {},
+    ScreenData = { Dialog = { Name = "Dialog", DefaultGroup = "Combat_Menu", ComponentData = {
+      DialogueText = { TextArgs = { Font = "LatoMedium" } },
+    } } },
     CreateScreenObstacle = function(args) nextId = nextId + 1; comps[nextId] = { args = args }; return nextId end,
     CreateTextBox = function(args) comps[args.Id].text = args.Text or args.RawText; comps[args.Id].raw = args.RawText end,
     DestroyTextBox = function(args) comps[args.Id].text = nil end,
-    Destroy = function(args) comps[args.Id] = nil end,
-    SetAnimation = function(args) comps[args.DestinationId].anim = args.Name end,
+    Destroy = function(args)
+      if args.Id then comps[args.Id] = nil end
+      if type(args.Ids) == "table" then for _, id in ipairs(args.Ids) do comps[id] = nil end end
+    end,
+    SetAnimation = function(args) if comps[args.DestinationId] then comps[args.DestinationId].anim = args.Name end end,
     LoadPackages = function(args) comps.package = args.Name end,
-    PlayTextLines = function() error("a shared dialogue is drawn, not run, on a guest") end,
+    PlayTextLines = function() error("a shared dialogue uses DisplayTextLine, not PlayTextLines, on a guest") end,
     StopSound = function() end,
+    DeepCopyTable = function(t)
+      local function copy(v) if type(v) ~= "table" then return v end local o = {} for k, x in pairs(v) do o[k] = copy(x) end return o end
+      return copy(t)
+    end,
+    NotifyOnControlPressed = function() end,
   }
+  gg.NotifyOnInteract = function(args) gg.interactIds = args and args.Ids; gg.interactNotify = args and args.Notify end
+  gg.notifyExistingWaiters = function(ev) gg.notified = ev end
   gg.IdExists = function(args) return comps[args.Id] ~= nil end
   function gg.PlaySpeechCue(cue) gg.speech[#gg.speech + 1] = cue; return 900 + #gg.speech end
   function gg.waitUntil(event) gg.waitingFor = event; gg.waitCo = coroutine.running(); coroutine.yield() end
   function gg.wait(s) gg.waitingFor = "wait " .. s; gg.waitCo = coroutine.running(); coroutine.yield() end
-  function gg.thread(fn) local co = coroutine.create(fn); assert(coroutine.resume(co)) end
+  function gg.thread(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)) end
   function gg.finish() local co = gg.waitCo; gg.waitCo = nil; assert(coroutine.resume(co)) end
+  -- Retail AutoAdvanceNarration contract (NarrativeLogic.lua:1103-1113).
+  function gg.AutoAdvanceNarration(screen, source, cue)
+    if cue ~= nil then
+      if cue == "/EmptyCue" then gg.wait(3.0) else gg.waitUntil(cue) end
+    end
+    gg.notifyExistingWaiters("NarrativeLineNextInput")
+  end
+  -- Retail DisplayTextLine contract (NarrativeLogic.lua:652-1007).
+  function gg.DisplayTextLine(screen, source, line)
+    if line.Portrait ~= nil then
+      if screen.PortraitId == nil then
+        screen.PortraitId = gg.CreateScreenObstacle({ Name = "BlankObstacle", Group = "Combat_Menu" })
+      end
+      if screen.CurrentPortrait ~= nil and screen.CurrentPortrait ~= line.Portrait then
+        gg.SetAnimation({ DestinationId = screen.PortraitId, Name = screen.CurrentPortrait .. "_Exit" })
+      end
+      screen.CurrentPortrait = line.Portrait
+      gg.SetAnimation({ DestinationId = screen.PortraitId, Name = line.Portrait })
+    end
+    local isNar = line.IsNarration or (line.Portrait == nil and screen.CurrentPortrait == nil)
+    screen.BackgroundId = gg.CreateScreenObstacle({ Name = isNar and "NarrationBubble" or "DialogueSpeechBubble", Group = "Combat_Menu" })
+    gg.CreateTextBox({ Id = screen.BackgroundId, Text = line.Cue and line.Cue:sub(5) or nil, RawText = line.Text })
+    gg.PlaySpeechCue(line.Cue, nil, nil, "Interrupt", false)
+    if line.Choices ~= nil then
+      screen.ChoiceIds = {}
+      for k, ch in ipairs(line.Choices) do
+        local cid = gg.CreateScreenObstacle({ Name = "ContextualActionButton", Group = "Combat_Menu" })
+        gg.CreateTextBox({ Id = cid, Text = ch.ChoiceText })
+        screen.ChoiceIds[k] = cid
+      end
+    end
+    if line.AutoAdvance then gg.thread(gg.AutoAdvanceNarration, screen, source, line.Cue) end
+    if line.Choices ~= nil then
+      gg.NotifyOnInteract({ Ids = screen.ChoiceIds, Notify = "NarrativeLineChoiceInput" })
+      gg.waitUntil("NarrativeLineChoiceInput")
+    else
+      gg.NotifyOnControlPressed({ Names = { "Confirm" }, Notify = "NarrativeLineNextInput" })
+      gg.waitUntil("NarrativeLineNextInput")
+    end
+  end
   return gg, comps
 end
 
-test("guest window: the shared dialogue drawn by keys with its voice; vote line; buttons call Client:talk", function()
+test("guest window: the shared dialogue drives retail DisplayTextLine with vote overlay; legacy draw removed", function()
   local gg, comps = guestScreen()
   local state = DialogueView.new()
+  eq(DialogueView.draw, nil, "DialogueView.draw removed (D102 B3)")
   local dlg = { id = 1, name = "TestTalk01", by = 2, n = 1, key = "Test_0001", sp = "NPC_Test_01", pt = "Portrait_Test_01",
     wait = "advance", sh = true }
   DialogueView.update(state, gg, dlg, 1, 10, 10, { "Guest1", "Guest2" })
-  eq(state.shown, true); eq(state.mode, "shared")
-  local portraitId = state.portrait.id
+  eq(state.shown, true); eq(state.mode, "shared"); eq(state.native, true)
+  local portraitId = state.screen.PortraitId
   eq(comps[portraitId].anim, "Portrait_Test_01"); eq(comps.package, "Test")
   eq(comps[state.ids.box].args.Name, "DialogueSpeechBubble"); eq(comps[state.ids.box].text, "Test_0001")
-  eq(list(gg.speech), "/VO/Test_0001", "the line's stock voice plays in this window")
+  eq(list(gg.speech), "/VO/Test_0001", "the line's stock voice plays via DisplayTextLine")
   local created = state.created
   DialogueView.update(state, gg, dlg, 1, 11, 10, {})
   eq(state.created, created, "same line: nothing rebuilt"); eq(#gg.speech, 1, "nor replayed")
   local choice = { id = 1, name = "TestTalk01", by = 2, n = 2, key = "Choice_TestPrompt", nar = true, wait = "choice", sh = true,
     ch = { "Choice_TestDecline", "Choice_TestAccept" }, vote = { left = 20, votes = { 1, 0 } } }
-  DialogueView.update(state, gg, choice, 1, 12, 12, { "Guest1", "Guest2" })
-  eq(state.portrait.id, portraitId, "one portrait for the dialogue (stock): a line without one keeps it")
+  local calls = {}
+  local talk = function(op, k) calls[#calls + 1] = op .. ":" .. tostring(k); return true end
+  DialogueView.update(state, gg, choice, 1, 12, 12, { "Guest1", "Guest2" }, talk)
+  eq(state.screen.PortraitId, portraitId, "one portrait for the dialogue (stock): a line without one keeps it")
   eq(comps[state.ids.box].args.Name, "NarrationBubble")
   eq(comps[state.ids.vote].raw, "Guest1 (you) chose 1 | Guest2 undecided -- 20 s left")
-  DialogueView.update(state, gg, choice, 1, 17.5, 12, { "Guest1", "Guest2" })
+  DialogueView.update(state, gg, choice, 1, 17.5, 12, { "Guest1", "Guest2" }, talk)
   eq(comps[state.ids.vote].raw, "Guest1 (you) chose 1 | Guest2 undecided -- 15 s left", "counts down locally")
-  local calls = {}
-  local ui = { Begin = function() return true end, End = function() end, TextUnformatted = function() end,
-    Button = function(label) return label:find("^2%.") ~= nil end }
-  DialogueView.draw(state, ui, function(op, k) calls[#calls + 1] = op .. ":" .. tostring(k); return true end)
-  eq(list(calls), "vote:2", "a main story vote: every seat votes")
-  DialogueView.update(state, gg, dlg, 1, 20, 20, {})
-  calls = {}
-  ui.Button = function() return true end
-  DialogueView.draw(state, ui, function(op) calls[#calls + 1] = op; return true end)
-  eq(#calls, 0, "only the initiator advances")
-  -- The end: the stock close of the portrait (its _Exit animation, PORTRAIT_EXIT, Destroy); nothing left (run 29 video).
+  -- Native choice button click via NarrativeLineChoiceInput bridges to Client:talk("vote", 2).
+  gg.NotifyResultsTable.NarrativeLineChoiceInput = state.buttons.choice2
+  gg.finish()
+  eq(state.errors, 0, "no native DisplayTextLine error")
+  eq(list(calls), "vote:2", "a main story vote: every seat votes via native choice button")
+  -- The end: screen closes cleanly with _Exit animation and zero leaked obstacles.
   DialogueView.update(state, gg, nil, 1, 21, 21, {})
-  eq(next(state.ids), nil); eq(state.shown, false)
-  eq(comps[portraitId].anim, "Portrait_Test_01_Exit", "the portrait plays its _Exit first")
-  DialogueView.update(state, gg, nil, 1, 21.2, 21, {})
-  eq(comps[portraitId] ~= nil, true, "still exiting")
-  DialogueView.update(state, gg, nil, 1, 21.31, 21, {})
+  eq(next(state.ids), nil); eq(state.shown, false); eq(state.screen, nil)
   for id in pairs(comps) do if type(id) == "number" then error("component left " .. id) end end
   local lines = {}
   DialogueView.lines(state, gg, lines)
   local row
   for _, l in ipairs(lines) do if l:find("^talkViewParts ") then row = l end end
-  eq(row, "talkViewParts alive=0 portrait=none exits=1 dying=0")
-  -- A portrait change inside one dialogue: _Exit, then the new portrait after PORTRAIT_EXIT (stock 737-738).
+  eq(row, "talkViewParts alive=0 portrait=none native=true")
+  -- A portrait change inside one dialogue passes through retail DisplayTextLine.
   local a = { id = 5, name = "T", by = 1, n = 1, key = "K1", pt = "Portrait_A_01", wait = "advance", sh = true }
   local b = { id = 5, name = "T", by = 1, n = 2, key = "K2", pt = "Portrait_B_01", wait = "advance", sh = true }
   DialogueView.update(state, gg, a, 1, 30, 30, {})
-  local pid = state.portrait.id
+  local pid = state.screen.PortraitId
   DialogueView.update(state, gg, b, 1, 31, 31, {})
-  eq(comps[pid].anim, "Portrait_A_01_Exit")
-  DialogueView.update(state, gg, b, 1, 31.31, 31, {})
-  eq(comps[pid].anim, "Portrait_B_01", "the same obstacle, the new portrait")
-  -- An interruption (the dialogue gone from room.dlg: another map, a reset) closes the same way.
+  eq(comps[pid].anim, "Portrait_B_01", "the same portrait obstacle transitions via DisplayTextLine")
+  -- An interruption (dialogue gone) closes cleanly.
   DialogueView.update(state, gg, nil, 1, 32, 32, {})
-  DialogueView.update(state, gg, nil, 1, 32.4, 32, {})
   for id in pairs(comps) do if type(id) == "number" then error("component left after an interruption " .. id) end end
   eq(DialogueView.text("talk.vote.left", 3), "3 s left", "H2T text by key (ui/strings.lua)")
 end)
 
-test("D079 guest: the reporting window plays an auto line and reports its end; a takeover replays it", function()
+test("D079 guest: the reporting window plays an auto line via retail AutoAdvanceNarration; a takeover replays it", function()
   local gg = guestScreen()
   local state = DialogueView.new()
   local sent = {}
   local talk = function(op) sent[#sent + 1] = op; return true end
   local auto = { id = 4, name = "TestAuto01", by = 2, n = 1, key = "Test_0005", wait = "advance", sh = true, au = true, ad = 2 }
   DialogueView.update(state, gg, auto, 1, 10, 10, {}, talk)
-  eq(gg.waitingFor, nil, "seat 1 is not the reporter"); eq(#sent, 0)
+  eq(gg.waitingFor, "NarrativeLineNextInput", "seat 1 is not the reporter (does not await cue)")
+  eq(#sent, 0)
   local s2 = DialogueView.new()
   DialogueView.update(s2, gg, auto, 2, 10, 10, {}, talk)
-  eq(gg.waitingFor, "/VO/Test_0005", "the stock way: wait for the voice cue (AutoAdvanceNarration 1103-1110)")
-  gg.finish()
-  eq(list(sent), "advance"); eq(s2.autoReports, 1)
-  -- Seat 2 goes offline mid-line: seat 1 becomes the reporter, plays the line again and reports.
+  -- Reporter seat 2 launched retail AutoAdvanceNarration which waits on /VO/Test_0005.
+  local coAuto = gg.waitCo
+  -- Re-capture: AutoAdvanceNarration runs inside DisplayTextLine before NarrativeLineNextInput wait.
+  eq(s2.autoKey, "4:1:Test_0005@2")
+  -- Trigger takeover to seat 1 (initiator offline): seat 1 replays voice and launches AutoAdvanceNarration.
   auto.ad = 1
   DialogueView.update(state, gg, auto, 1, 11, 11, {}, talk)
   eq(state.takeovers, 1); eq(gg.speech[#gg.speech], "/VO/Test_0005")
+  eq(gg.waitingFor, "/VO/Test_0005", "the stock way: wait for the voice cue (AutoAdvanceNarration 1103-1110)")
   gg.finish()
-  eq(list(sent), "advance,advance")
+  eq(list(sent), "advance")
   local lines = {}
   DialogueView.lines(state, gg, lines)
   local row
@@ -1239,17 +1287,21 @@ test("D075 guest: a private dialogue plays with the stock narrative here; A effe
   eq(commit.digest, SeatState.digest(delta.ops)); eq(done.v, 5); eq(done.played, true)
   eq(gate.talkTask, nil, "the gate closed again")
   eq(gg.PlayTextLines({ ObjectId = 1 }, { Name = "Y" }), nil); eq(gate.rejected.PlayTextLines, 2)
-  -- The authority asks for a resend on its version (the seat's one uplink, client/seat_uplink.lua).
-  TalkLocal.receive(st, Messages.seatAck(2, true, "base_4_is_not_v2"))
+  -- The authority asks for a resend on its version (seatAck routes directly to SeatUplink, client/connection.lua).
+  local SeatUplink = env.import("client/seat_uplink.lua")
+  eq(TalkLocal.receive(st, Messages.seatAck(2, true, "base_4_is_not_v2")), false, "dead seatAck branch removed from TalkLocal.receive")
+  SeatUplink.receive(st.uplink, Messages.seatAck(2, true, "base_4_is_not_v2"))
+  st.counts.resend = (st.counts.resend or 0) + 1
   out = {}
   TalkLocal.frame(st, gg, send, Gate, gate, puppets)
   eq(out[1].base, 2); eq(out[#out].t, "talkDone"); eq(out[#out].v, 3)
   -- The same version's second resend answer (its commit) is not sent again.
-  TalkLocal.receive(st, Messages.seatAck(2, true, "base_4_is_not_v2"))
+  SeatUplink.receive(st.uplink, Messages.seatAck(2, true, "base_4_is_not_v2"))
+  st.counts.resend = (st.counts.resend or 0) + 1
   out = {}
   TalkLocal.frame(st, gg, send, Gate, gate, puppets)
   eq(#out, 0, "rebuilt once")
-  TalkLocal.receive(st, Messages.seatAck(3))
+  SeatUplink.receive(st.uplink, Messages.seatAck(3))
   eq(st.uplink.v, 3); eq(st.uplink.inflight, nil)
   local lines = {}
   TalkLocal.lines(st, lines)

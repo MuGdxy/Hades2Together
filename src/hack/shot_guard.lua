@@ -25,6 +25,15 @@
 -- The loader restores a patch when its Lua object is collected, so the
 -- caller keeps the returned state (src/reload.lua, which no hot reload
 -- replaces) for the life of the process.
+--
+-- D103 audit vs Loader SHGetKnownFolderPath redirect (native/host-input/):
+--   native/host-input/loader.patch:35-46 & known-folder-redirect.hpp:91-98 only
+--   hook SHELL32!SHGetKnownFolderPath(FOLDERID_SavedGames) when the opt-in
+--   H2T_SAVED_GAMES_DIR environment variable is set to an absolute path (trio /
+--   isolated test launches). Standard user Steam/Thunderstore launches leave
+--   H2T_SAVED_GAMES_DIR unset (status="unset", hooked=false), so this byte
+--   patch remains required to guarantee D040 zero-write to real Saved Games on
+--   unredirected Steam v1.143476 processes.
 local ShotGuard = {}
 
 ShotGuard.TARGET = 0x64860 -- sgg::App::RequestScreenshot

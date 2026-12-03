@@ -3,6 +3,7 @@
 -- (client/own_seat.lua). Part of the Game class (hack/game.lua).
 
 local SeatContext = import("hack/seat_context.lua")
+local HubRoom = import("hack/hub_room.lua")
 local HostInput = import("hack/host_input.lua")
 local Aim = import("hack/aim.lua")
 local Session = import("protocol/session.lua")
@@ -27,7 +28,13 @@ function Game:UpdateLocalPad()
 end
 
 function Game:PadRoomReady(room)
-  if self.localPad then return type(room) == "table" and room.H2TGuestStarted == true end
+  if self.localPad then
+    if type(room) ~= "table" then return false end
+    if room.H2TGuestStarted == true then return true end
+    local g = rom and rom.game
+    return type(g) == "table" and room == g.CurrentHubRoom and HubRoom.isMap(g, room.Name)
+      and type(g.SessionMapState) == "table" and g.SessionMapState.DeferredObstacleInitializationFinished == true
+  end
   return self:LoadedRoom(room)
 end
 

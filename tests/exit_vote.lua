@@ -674,11 +674,10 @@ test("guest prompt: view shows room.exit with stock text boxes and counts down l
   advance(3.2)
   View.update(view, gg, now(), 2, 40000, "F_Combat01")
   eq(comps[p.ids.timer].text, "Time left 22 s", "counts down from the snapshot's arrival")
-  -- The prompt's Confirm button calls the same function as the CLI.
+  -- The prompt's stock Confirm button click calls the same function as the CLI (legacy ImGui draw removed in D102).
+  eq(ExitPrompt.draw, nil, "ExitPrompt.draw removed (D102 Bucket A)")
   local pressed = {}
-  local ui = { Begin = function() return true end, End = function() end, TextUnformatted = function() end,
-    Button = function(label) return label == "Confirm##H2TExit" end }
-  ExitPrompt.draw(p, ui, function(op) pressed[#pressed + 1] = op; return view.exitVote(op) end)
+  ExitPrompt.click(p, "confirm", function(op) pressed[#pressed + 1] = op; return view.exitVote(op) end)
   eq(list(pressed), "confirm")
   local sentFrames = outgoing("exitVote")
   eq(Codec.decode(sentFrames[#sentFrames]:sub(5)).op, "confirm")
