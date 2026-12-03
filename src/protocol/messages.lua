@@ -223,14 +223,16 @@ local function denseArray(list, maxCount, item)
   return count == #list
 end
 
-local ENTITY_CLASSES = set("hero", "unit", "obj", "proj")
+local ENTITY_CLASSES = set("hero", "unit", "obj", "proj", "fx")
 local OBJECT_STATES = set("locked", "unlocked", "present", "intact", "broken")
 local OBJECT_KINDS = set("door", "loot", "pickup", "breakable")
 -- D041: act (current weapon action), hitT (tick of the last hp drop); a
--- projectile entity (c = "proj") carries o (owner key), t0 (spawn tick), spd, rng.
+-- projectile entity (c = "proj") carries o (owner key), t0 (spawn tick), spd,
+-- rng, optional sc/br/sm/ft/tgt (D097 native projectile params); a visual
+-- anchor entity (c = "fx", D097 reticles/markers) carries clip, sr, g, sp.
 local ENTITY_FIELDS = set("k", "id", "c", "n", "s", "x", "y", "a", "vx", "vy", "hp", "mhp", "al", "vis", "sc", "st", "sub",
-  "act", "hitT", "o", "t0", "spd", "rng")
-local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "spd", "rng" }
+  "act", "hitT", "o", "t0", "spd", "rng", "br", "sm", "ft", "tgt", "clip", "sr", "g", "sp")
+local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "spd", "rng", "br", "sm", "sr", "sp" }
 -- Weapon phases: charge (pre-attack / charge start), fire, recover (post
 -- attack); spawn is the unit's own activation (w = the unit name).
 local ACT_PHASES = set("charge", "fire", "recover", "spawn")
@@ -319,9 +321,13 @@ function Messages.validViewEntity(e)
     or not Messages.validEntityKey(e.k) or not ENTITY_CLASSES[e.c]
     or not optional(e.act, Messages.validAct) or not optional(e.hitT, Messages.validTick)
     or not optional(e.o, Messages.validEntityKey) or not optional(e.t0, Messages.validTick)
+    or not optional(e.tgt, Messages.validEntityKey) or not optional(e.ft, isBoolean)
+    or not optional(e.clip, Messages.validResourceName) or not optional(e.g, Messages.validResourceName)
     -- A projectile key is "<inst>:p<n>" and only a projectile has one.
     or (e.c == "proj") ~= (e.k:find(":p", 1, true) ~= nil)
-    or (e.c ~= "proj" and (e.o ~= nil or e.t0 ~= nil or e.spd ~= nil or e.rng ~= nil))
+    or (e.c ~= "proj" and (e.o ~= nil or e.t0 ~= nil or e.spd ~= nil or e.rng ~= nil
+      or e.br ~= nil or e.sm ~= nil or e.ft ~= nil or e.tgt ~= nil))
+    or (e.c ~= "fx" and (e.clip ~= nil or e.sr ~= nil or e.g ~= nil or e.sp ~= nil))
     or not optional(e.id, isId) or not optional(e.n, Messages.validResourceName)
     or not optional(e.s, isSeat) or not optional(e.al, isBoolean)
     or not optional(e.st, function(v) return OBJECT_STATES[v] == true end)
@@ -329,6 +335,7 @@ function Messages.validViewEntity(e)
   for _, key in ipairs(ENTITY_NUMBERS) do
     if not optional(e[key], finiteNumber) then return false end
   end
+  if (e.sr ~= nil and e.sr <= 0) or (e.br ~= nil and e.br <= 0) or (e.sm ~= nil and e.sm <= 0) then return false end
   return true
 end
 
@@ -567,17 +574,20 @@ local function validColor(color)
 end
 
 local FX_OPS = set("create", "stop", "alpha", "scale", "color")
-local PROJECTILE_NUMBERS = { "x", "y", "a", "spd", "rng" }
+local PROJECTILE_NUMBERS = { "x", "y", "a", "spd", "rng", "sc", "br", "sm" }
 
 local function projectileKey(key)
   return Messages.validEntityKey(key) and key:find(":p", 1, true) ~= nil
 end
 
 local EVENTS = {
-  anim = { fields = set("k", "e", "clip", "sp"), check = function(ev)
-    return Messages.validEntityKey(ev.e) and Messages.validResourceName(ev.clip) and optional(ev.sp, finiteNumber)
+  anim = { fields = set("k", "e", "clip", "sp", "sr", "g"), check = function(ev)
+    return Messages.validEntityKey(ev.e) and Messages.validResourceName(ev.clip)
+      and optional(ev.sp, finiteNumber)
+      and optional(ev.sr, function(v) return finiteNumber(v) and v > 0 end)
+      and optional(ev.g, Messages.validResourceName)
   end },
-  fx = { fields = set("k", "e", "x", "y", "op", "name", "g", "val", "dur", "color"), check = function(ev)
+  fx = { fields = set("k", "e", "x", "y", "op", "name", "g", "val", "dur", "color", "ox", "oy", "sc", "sr", "a"), check = function(ev)
     if not FX_OPS[ev.op] then return false end
     local anchored = Messages.validEntityKey(ev.e) and ev.x == nil and ev.y == nil
     local placed = ev.e == nil and finiteNumber(ev.x) and finiteNumber(ev.y)
@@ -587,13 +597,33 @@ local EVENTS = {
     if ev.op == "color" and not validColor(ev.color) then return false end
     return optional(ev.name, Messages.validResourceName) and optional(ev.g, Messages.validResourceName)
       and optional(ev.val, finiteNumber) and optional(ev.dur, finiteNumber) and optional(ev.color, validColor)
+      and optional(ev.ox, finiteNumber) and optional(ev.oy, finiteNumber)
+      and optional(ev.sc, function(v) return finiteNumber(v) and v > 0 end)
+      and optional(ev.sr, function(v) return finiteNumber(v) and v > 0 end)
+      and optional(ev.a, finiteNumber)
   end },
-  proj = { fields = set("k", "p", "n", "o", "x", "y", "a", "spd", "rng"), check = function(ev)
+  between = { fields = set("k", "name", "e", "e2", "x", "y", "x2", "y2", "g", "st", "mst", "uz", "sa"), check = function(ev)
+    local hasFromPos = finiteNumber(ev.x) and finiteNumber(ev.y)
+    local hasToPos = finiteNumber(ev.x2) and finiteNumber(ev.y2)
+    if (ev.x ~= nil or ev.y ~= nil) and not hasFromPos then return false end
+    if (ev.x2 ~= nil or ev.y2 ~= nil) and not hasToPos then return false end
+    local hasFrom = Messages.validEntityKey(ev.e) or hasFromPos
+    local hasTo = Messages.validEntityKey(ev.e2) or hasToPos
+    return Messages.validResourceName(ev.name) and hasFrom and hasTo
+      and optional(ev.e, Messages.validEntityKey) and optional(ev.e2, Messages.validEntityKey)
+      and optional(ev.g, Messages.validResourceName)
+      and optional(ev.st, isBoolean) and optional(ev.mst, isBoolean)
+      and optional(ev.uz, isBoolean) and optional(ev.sa, isBoolean)
+  end },
+  proj = { fields = set("k", "p", "n", "o", "x", "y", "a", "spd", "rng", "sc", "br", "sm", "ft", "tgt"), check = function(ev)
     if not projectileKey(ev.p) or not Messages.validResourceName(ev.n)
-      or not optional(ev.o, Messages.validEntityKey) then return false end
+      or not optional(ev.o, Messages.validEntityKey)
+      or not optional(ev.tgt, Messages.validEntityKey)
+      or not optional(ev.ft, isBoolean) then return false end
     for _, key in ipairs(PROJECTILE_NUMBERS) do
       if not optional(ev[key], finiteNumber) then return false end
     end
+    if (ev.sc ~= nil and ev.sc <= 0) or (ev.br ~= nil and ev.br <= 0) or (ev.sm ~= nil and ev.sm <= 0) then return false end
     return true
   end },
   pend = { fields = set("k", "p"), check = function(ev) return projectileKey(ev.p) end },
