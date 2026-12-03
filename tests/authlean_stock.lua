@@ -248,7 +248,10 @@ check("B12: Hooks.PRIORITY.authlean = 55, primitive sinks + 3 WaitEvent policies
   eq(w.Hooks.has(w.game:Hooks(), "CreateAnimation", "authlean"), true, "CreateAnimation sunk")
   eq(w.Hooks.has(w.game:Hooks(), "PlaySound", "authlean"), true, "PlaySound sunk")
   eq(w.Hooks.has(w.game:Hooks(), "CreateTextBox", "authlean"), true, "CreateTextBox sunk")
-  eq(w.Hooks.has(w.game:Hooks(), "CreateScreenObstacle", "authlean"), true, "CreateScreenObstacle sunk")
+  -- Thing constructors that return numeric IDs indexed by HUDLogic.lua:1068
+  -- must NOT be sunk globally (only inside scoped AuthSink.runHeadless):
+  eq(w.Hooks.has(w.game:Hooks(), "CreateScreenObstacle", "authlean"), false, "CreateScreenObstacle kept for HUDLogic")
+  eq(w.Hooks.has(w.game:Hooks(), "SpawnScreenObstacle", "authlean"), false, "SpawnScreenObstacle kept for UILogic")
   -- Root WaitEvent policies are hooked:
   eq(w.Hooks.has(w.game:Hooks(), "FullScreenFadeOutAnimation", "authlean"), true, "FullScreenFadeOutAnimation policy")
   eq(w.Hooks.has(w.game:Hooks(), "SpellHintPresentation", "authlean"), true, "SpellHintPresentation policy")
@@ -286,7 +289,7 @@ check("Combat presentations: pure visuals sunk, real retail wait pacing preserve
 
   eq(b.counters.createAnim, 0, "lean sinks CreateAnimation")
   eq(b.counters.playSound, 0, "lean sinks PlaySound")
-  eq(b.counters.createScreenObstacle, 0, "lean sinks CreateScreenObstacle")
+  eq(b.counters.createScreenObstacle, a.counters.createScreenObstacle, "CreateScreenObstacle kept globally for HUDLogic")
   eq(a.counters.playSound > 0, true, "retail plays sound")
   eq(a.counters.createAnim > 0, true, "retail creates animation")
   eq(math.abs(a.clock() - b.clock()) < 1e-6, true, ("clock match: retail=%.4f lean=%.4f"):format(a.clock(), b.clock()))
