@@ -1,52 +1,23 @@
--- The own seat's wallet in a guest window (perseat; docs/testing.md rule 9).
+-- The own seat's wallet in a guest window (perseat; D073, D096, D102).
 --
--- Display only (the visibility layer, D073): `own.wal` of snap2
--- (gameplay/seat_wallet.lua), kept per version in view.ownWallet, drawn as
--- one HUD line (stock screen obstacle + text box in Combat_UI, the same calls
--- as client/exit_prompt.lua), text from this window's language (D065):
--- resource names are stock keys (Text.stock). This window's GameState is
--- not written here: the guest's local state mirror is one implementation
--- (hub's versioned channel over gameplay/seat_state.lua, lead 2026-12-02).
+-- Mirrors snap2 `own.wal.r` into the guest's in-memory `g.GameState.Resources`
+-- (strictly read-only display mirror; D040 guest_gate refuses every save/disk
+-- write) and drives retail `ShowResourceUIs` / `UpdateMoneyUI` directly without
+-- drawing a redundant `(1880, 980)` text line or polluting `HUDScreen`.
+
 local Text = import("ui/text.lua")
 local Wallet = import("gameplay/seat_wallet.lua")
 local SeatState = import("gameplay/seat_state.lua")
 
-local Hud = { GROUP = "Combat_UI", X = 1880, Y = 980, MAX_ITEMS = 6 }
+local Hud = { MAX_ITEMS = 6 }
 -- Resident state schema (src/reload.lua): view.walletHud.
 Hud.STATE_SCHEMA = 1
 
 function Hud.new()
-  return { shown = false, created = 0, errors = 0, applied = 0, v = nil, text = nil, id = nil }
+  return { shown = false, created = 0, errors = 0, applied = 0, v = nil, text = nil, mirroredKeys = {} }
 end
 
-local function present(g, id)
-  return type(id) == "number" and id > 0 and type(g.IdExists) == "function" and g.IdExists({ Id = id }) == true
-end
-
--- D096: mirror the seat's Gold (Money) onto the native stock MoneyIcon text box
--- in dungeon mode without mutating g.GameState (read-only display sync).
-local function syncStockMoneyHud(state, g, r)
-  if type(g) ~= "table" or g.CurrentHubRoom ~= nil then return end
-  local hud = g.HUDScreen
-  local comp = type(hud) == "table" and type(hud.Components) == "table" and hud.Components.MoneyIcon
-  local moneyId = type(comp) == "table" and comp.Id or nil
-  if not present(g, moneyId) or type(g.ModifyTextBox) ~= "function" then return end
-  local amount = type(r) == "table" and tonumber(r.Money) or 0
-  if amount ~= amount or amount < 0 then amount = 0 end
-  amount = math.floor(amount)
-  local showing = g.ShowingCombatUI == true
-  if state.moneyHudId == moneyId and state.moneyHudValue == amount and state.moneyHudShowing == showing
-    and hud.H2TMoneySynced == amount then return end
-  state.moneyHudId, state.moneyHudValue, state.moneyHudShowing = moneyId, amount, showing
-  hud.H2TMoneySynced = amount
-  pcall(g.ModifyTextBox, { Id = moneyId, Text = amount, AutoSetDataProperties = false })
-  if showing and amount > 0 and type(g.SetAlpha) == "function" then
-    local opacity = type(g.ConfigOptionCache) == "table" and tonumber(g.ConfigOptionCache.HUDOpacity) or 1.0
-    pcall(g.SetAlpha, { Id = moneyId, Duration = 0.2, Fraction = opacity })
-  end
-end
-
--- The HUD line for a wallet: at most MAX_ITEMS resources, largest first.
+-- Formats a wallet summary for diagnostics/readback: at most MAX_ITEMS resources, largest first.
 function Hud.text(r)
   local items = Wallet.items(r)
   table.sort(items, function(a, b) if a[2] ~= b[2] then return a[2] > b[2] end return a[1] < b[1] end)
@@ -59,41 +30,93 @@ function Hud.text(r)
   return Text.get("wallet.title", table.concat(parts, Text.get("wallet.separator")))
 end
 
+-- Mirrors `r` into in-memory `g.GameState.Resources` without mutating `r`.
+local function mirrorResources(state, g, r)
+  g.GameState = type(g.GameState) == "table" and g.GameState or {}
+  g.GameState.Resources = type(g.GameState.Resources) == "table" and g.GameState.Resources or {}
+  local res = g.GameState.Resources
+  local prev = state.mirroredKeys or {}
+  local nextKeys = {}
+  for k, v in pairs(r) do
+    if type(k) == "string" and type(v) == "number" and v == v then
+      res[k] = v
+      nextKeys[k] = true
+    end
+  end
+  for k in pairs(prev) do
+    if not nextKeys[k] then res[k] = nil end
+  end
+  state.mirroredKeys = nextKeys
+end
+
+local function hasMoneyComponent(g)
+  local hud = type(g) == "table" and type(g.HUDScreen) == "table" and g.HUDScreen or nil
+  local comps = hud and type(hud.Components) == "table" and hud.Components or nil
+  local icon = comps and type(comps.MoneyIcon) == "table" and comps.MoneyIcon or nil
+  local id = icon and icon.Id or nil
+  if type(id) ~= "number" or id <= 0 then return false end
+  if type(g.IdExists) == "function" then return g.IdExists({ Id = id }) == true end
+  return true
+end
+
 -- Once per frame with the kept wallet ({ s, v, r } or nil).
 function Hud.update(state, g, wallet)
   if not wallet or type(wallet.r) ~= "table" then return end
-  if state.v ~= wallet.v then state.v, state.r, state.applied = wallet.v, wallet.r, state.applied + 1 end
-  -- A map load replaces HUDScreen and frees screen obstacle IDs; reset state.id
-  -- so a recycled engine ID in the new room is never mistaken for our label.
-  if type(g) == "table" and g.HUDScreen ~= nil and state.hudScreen ~= g.HUDScreen then
-    state.hudScreen, state.id, state.text = g.HUDScreen, nil, nil
+  if state.v ~= wallet.v then
+    state.v, state.r, state.applied = wallet.v, wallet.r, (state.applied or 0) + 1
   end
-  syncStockMoneyHud(state, g, wallet.r)
-  local text = Hud.text(wallet.r)
-  if type(g.CreateScreenObstacle) ~= "function" or type(g.CreateTextBox) ~= "function" then
-    state.text, state.shown = text, false
+  state.text = Hud.text(wallet.r)
+  if type(g) ~= "table" or g.CurrentHubRoom ~= nil then
+    state.shown = false
     return
   end
+
   local ok, err = pcall(function()
-    if not present(g, state.id) then
-      state.id = g.CreateScreenObstacle({ Name = "BlankObstacle", Group = Hud.GROUP, X = Hud.X, Y = Hud.Y, H2TView = true })
-      state.text = nil
-      if present(g, state.id) then state.created = state.created + 1 end
+    mirrorResources(state, g, wallet.r)
+    local amount = tonumber(wallet.r.Money) or 0
+    if amount ~= amount or amount < 0 then amount = 0 end
+    amount = math.floor(amount)
+
+    local hudChanged = g.HUDScreen ~= nil and state.hudScreen ~= g.HUDScreen
+    if hudChanged then
+      state.hudScreen = g.HUDScreen
+      state.moneyHudValue = nil
+      state.moneyHudShowing = nil
     end
-    if present(g, state.id) and state.text ~= text then
-      if state.text ~= nil and type(g.DestroyTextBox) == "function" then g.DestroyTextBox({ Id = state.id }) end
-      g.CreateTextBox({ Id = state.id, RawText = text, Font = "LatoBold", FontSize = 20, Justification = "Right",
-        Color = { 1, 0.92, 0.6, 1 }, OutlineThickness = 3, OutlineColor = { 0.04, 0.07, 0.08, 1 },
-        ShadowOffset = { 0, 2 }, ShadowColor = { 0, 0, 0, 1 }, Group = Hud.GROUP, AutoSetDataProperties = false })
-      state.text = text
+
+    g.MapState = type(g.MapState) == "table" and g.MapState or {}
+    if type(g.MapState.MoneyUI) ~= "table" then
+      g.MapState.MoneyUI = { LastValue = amount, Floating = 0 }
+    elseif hudChanged then
+      -- Room transition: anchor LastValue to avoid a spurious gain pop.
+      g.MapState.MoneyUI.LastValue = amount
+      g.MapState.MoneyUI.Floating = 0
     end
+
+    local showing = g.ShowingCombatUI == true
+    local moneyReady = hasMoneyComponent(g)
+    local needsSync = hudChanged or state.moneyHudValue ~= amount or state.moneyHudShowing ~= showing
+    if needsSync and moneyReady then
+      state.moneyHudValue = amount
+      state.moneyHudShowing = showing
+      if showing and type(g.ShowResourceUIs) == "function" then
+        pcall(g.ShowResourceUIs)
+      end
+      if type(g.UpdateMoneyUI) == "function" then
+        g.CurrentRun = type(g.CurrentRun) == "table" and g.CurrentRun or {}
+        g.CurrentRun.CurrentRoom = type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom or {}
+        g.UpdateMoneyUI(true)
+      end
+    end
+    state.shown = moneyReady and showing
   end)
-  if not ok then state.errors, state.error = state.errors + 1, tostring(err) end
-  state.shown = ok and present(g, state.id)
+  if not ok then
+    state.errors, state.error = (state.errors or 0) + 1, tostring(err)
+    state.shown = false
+  end
 end
 
--- Readback: the kept version, its digest (the authority's `wallet` digest of
--- the same table is SeatState.digest too), whether the line is drawn and its text.
+-- Readback: the kept version, its digest, whether the native HUD synced, and its summary.
 function Hud.lines(state, g, wallet, lines)
   local r = wallet and wallet.r
   lines[#lines + 1] = ("walletHud seat=%s v=%s digest=%s shown=%s versions=%d errors=%d wallet=%s text=%s"):format(

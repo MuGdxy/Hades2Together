@@ -21,6 +21,7 @@
 --     local gameplay spawns or puppet corruption.
 
 local Hooks = import("hack/hooks.lua")
+local UiHelper = import("client/ui_helper.lua")
 
 local CutscenePlay = {
   HOOK_OWNER = "cutscenePlay",
@@ -293,7 +294,7 @@ local function playInterstitial(g, cue, task)
     call(game, "FadeIn", { Duration = 0.35 })
   end
 
-  if type(g.RunInterstitialPresentation) == "function" and not cue.skipWait then
+  if type(g.RunInterstitialPresentation) == "function" then
     -- AllowSkip is driven by D093 CutsceneView (not retail InterstitialWaitForInput)
     -- so skip immediately aborts local playback and shows teammate waiting prompt.
     g.RunInterstitialPresentation(data, {
@@ -301,22 +302,7 @@ local function playInterstitial(g, cue, task)
       IgnoreAltAspectRatioFrames = cue.ignoreFrames == true,
     })
   else
-    -- Minimal fallback / skipWait path for offline tests without retail RunInterstitialPresentation.
-    local cx = type(g.ScreenCenterX) == "number" and g.ScreenCenterX or 960
-    local cy = type(g.ScreenCenterY) == "number" and g.ScreenCenterY or 540
-    local okBg, bgId = call(g, "CreateScreenObstacle", {
-      Name = "rectangle01", X = cx, Y = cy, Group = "Combat_Menu_Overlay", Scale = 10.0,
-      Color = g.Color and g.Color.Black or { 0, 0, 0, 1 },
-    })
-    if okBg then trackId(task, bgId) end
-    local okTx, txId = call(g, "CreateScreenObstacle", {
-      Name = "BlankObstacle", X = cx, Y = cy + 260, Group = "Combat_Menu_Overlay",
-    })
-    if okTx then
-      trackId(task, txId)
-      call(g, "CreateTextBox", { Id = txId, Text = data.Header or data.Name or "Intro_Hades" })
-    end
-    safeWait(g, task, cue.skipWait and 0.05 or 1.0, false)
+    safeWait(g, task, 0.05, false)
   end
   abortIfCancelled(task)
   -- Stock RunInterstitialPresentation ends with FadeOut(Black) because StartRoom
@@ -324,25 +310,87 @@ local function playInterstitial(g, cue, task)
   call(g, "FadeIn", { Duration = 0.35 })
 end
 
--- D040-safe replay of retail DeathPresentation visual/audio/banner + DeathEscapeVFX:
--- never calls CleanupEnemies, DoomAppearancePresentation (SpawnUnit/SetupUnit),
--- EasyModeLevelUpPresentation, or indexes a missing killer table.
+local function hasTarget(args)
+  return type(args) == "table" and (args.Id ~= nil or args.DestinationId ~= nil
+    or args.Ids ~= nil or args.DestinationNames ~= nil)
+end
+
+local function guardNilTarget(nextFn, args, ...)
+  if not hasTarget(args) then return nil end
+  return nextFn(args, ...)
+end
+
+-- Runs retail DeathPresentation(runProxy, {}, {}) under coroutine-scoped hooks
+-- (D040 + D102): suppresses CleanupEnemies, DoomAppearancePresentation,
+-- EasyModeLevelUpPresentation, HadesSpeakingPresentation, RunEventsGeneric,
+-- and guards nil killer.ObjectId targets cleanly.
 local function playDeath(g, cue, task)
   local hero, heroId = currentHero(g)
   g.ScreenAnchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors or {}
-  local cx = type(g.ScreenCenterX) == "number" and g.ScreenCenterX or 960
-  local cy = type(g.ScreenCenterY) == "number" and g.ScreenCenterY or 540
-  local sx = type(g.ScreenScaleX) == "number" and g.ScreenScaleX or 1.0
-  local sy = type(g.ScreenScaleY) == "number" and g.ScreenScaleY or 1.0
-  local black = type(g.Color) == "table" and g.Color.Black or { 0, 0, 0, 1 }
+  g.CurrentRun = type(g.CurrentRun) == "table" and g.CurrentRun or {}
+  g.CurrentRun.CurrentRoom = type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom or {}
+  g.GameState = type(g.GameState) == "table" and g.GameState or {}
+  g.MapState = type(g.MapState) == "table" and g.MapState or {}
+  g.SessionMapState = type(g.SessionMapState) == "table" and g.SessionMapState or {}
+  g.AudioState = type(g.AudioState) == "table" and g.AudioState or {}
   local white = type(g.Color) == "table" and g.Color.White or { 1, 1, 1, 1 }
-  local red = type(g.Color) == "table" and g.Color.Red or { 1, 0, 0, 1 }
-  local turquoise = type(g.Color) == "table" and g.Color.Turquoise or { 0, 1, 0.8, 1 }
-  local cleared = cue.cleared == true
-  local trueEnding = cue.trueEnding == true
+
+  local run, room, gs, ms = g.CurrentRun, g.CurrentRun.CurrentRoom, g.GameState, g.MapState
+  local savedRun = {
+    Cleared = run.Cleared,
+    BountyCleared = run.BountyCleared,
+    IsDreamRun = run.IsDreamRun,
+    ActiveBounty = run.ActiveBounty,
+    TextLinesRecord = run.TextLinesRecord,
+  }
+  local savedRoom = {
+    RoomSetName = room.RoomSetName,
+    Encounter = room.Encounter,
+    ActiveEncounters = room.ActiveEncounters,
+  }
+  local savedGs = {
+    ReachedTrueEnding = gs.ReachedTrueEnding,
+    PackagedBountyClears = gs.PackagedBountyClears,
+    PackagedBountyClearRecordTime = gs.PackagedBountyClearRecordTime,
+  }
+  local savedMs = {
+    EquippedWeapons = ms.EquippedWeapons,
+    BossShieldTriggers = ms.BossShieldTriggers,
+  }
+  local savedHeroSpeech = hero and hero.SpeechParams
+  local savedReqKill = g.RequiredKillEnemies
+
+  run.Cleared = cue.cleared == true
+  run.BountyCleared = cue.bountyCleared == true
+  run.IsDreamRun = cue.dreamRun == true
+  run.ActiveBounty = cue.activeBounty
+  run.TextLinesRecord = type(run.TextLinesRecord) == "table" and run.TextLinesRecord or {}
+  room.RoomSetName = cue.roomSet or room.RoomSetName
+  room.Encounter = { Name = cue.encounter or "", Completed = cue.cleared == true }
+  room.ActiveEncounters = {}
+  gs.ReachedTrueEnding = cue.trueEnding == true
+  gs.PackagedBountyClears = type(gs.PackagedBountyClears) == "table" and gs.PackagedBountyClears or setmetatable({}, { __index = function() return 0 end })
+  gs.PackagedBountyClearRecordTime = type(gs.PackagedBountyClearRecordTime) == "table" and gs.PackagedBountyClearRecordTime or {}
+  ms.EquippedWeapons = type(ms.EquippedWeapons) == "table" and ms.EquippedWeapons or {}
+  ms.BossShieldTriggers = ms.BossShieldTriggers or 0
+  if hero and type(hero.SpeechParams) ~= "table" then hero.SpeechParams = {} end
+  if g.RequiredKillEnemies == nil then g.RequiredKillEnemies = {} end
+
+  local restored = false
+  local function restoreGlobals()
+    if restored then return end
+    restored = true
+    for k, v in pairs(savedRun) do run[k] = v end
+    for k, v in pairs(savedRoom) do room[k] = v end
+    for k, v in pairs(savedGs) do gs[k] = v end
+    for k, v in pairs(savedMs) do ms[k] = v end
+    if hero then hero.SpeechParams = savedHeroSpeech end
+    g.RequiredKillEnemies = savedReqKill
+  end
 
   task.keepAfterDone = true -- keep DeathBacking cleanly until room transitions or barrier clears
   task.cleanup = function(game)
+    restoreGlobals()
     if type(game.ScreenAnchors) == "table" then
       for _, key in ipairs({ "DeathBacking", "DeathBackground", "DeathFxBack", "DeathFxFront", "Transition" }) do
         if game.ScreenAnchors[key] ~= nil then
@@ -365,178 +413,62 @@ local function playDeath(g, cue, task)
     end
     call(game, "SetConfigOption", { Name = "UseOcclusion", Value = true })
     call(game, "UnlockCameraMotion", "DeathPresentation")
-    call(game, "UnblockCombatUI", "H2TCutsceneDeath")
+    call(game, "ToggleCombatControl", game.CombatControlsDefaults or COMBAT_KEYS, true, "DeathPresentation")
+    call(game, "UnblockCombatUI", "Death")
     call(game, "ShowCombatUI", nil, {})
     call(game, "FadeIn", { Duration = 0.25 })
   end
 
-  call(g, "ClearCameraClamp", { LerpTime = 0.4 })
-  call(g, "HideCombatUI", "H2TCutsceneDeath", { FadeDuration = 0.0 })
-  call(g, "SetConfigOption", { Name = "UseOcclusion", Value = false })
-  call(g, "SetAudioEffectState", { Name = "SpellCharge", Value = 0 })
-  call(g, "SetAudioEffectState", { Name = "GlobalEcho", Value = 0 })
-
-  if not cleared then
-    call(g, "ShakeScreen", { Speed = 300, Distance = 3, Duration = 0.27, FalloffSpeed = 1000 })
-    call(g, "FocusCamera", { Fraction = 1.0, Duration = 0.27, ZoomType = "Ease" })
-    if heroId then
-      call(g, "SetThingProperty", { Property = "Graphic", Value = "MelinoeGetHitActionPose", DestinationId = heroId })
-    end
-  end
-  if heroId then
-    call(g, "Stop", { Id = heroId })
-    call(g, "Halt", { Id = heroId })
-    call(g, "SetThingProperty", { Property = "AllowAnyFire", Value = false, DestinationId = heroId, DataValue = false })
-  end
-
-  -- Black out world (stock DeathBacking + DeathBackground)
-  call(g, "AdjustFrame", { Color = (type(g.Color) == "table" and g.Color.TransparentRed) or { 1, 0, 0, 0 }, Duration = 0.0, Fraction = 0 })
-  local okB1, backing = call(g, "CreateScreenObstacle", {
-    Name = "rectangle01", Group = "Combat_UI_World_Backing", X = cx, Y = cy, Scale = 10.0, ScaleX = sx, ScaleY = sy,
-  })
-  if okB1 and type(backing) == "number" then
-    g.ScreenAnchors.DeathBacking = backing
-    trackId(task, backing)
-    call(g, "SetColor", { Id = backing, Color = black })
-    call(g, "SetAlpha", { Id = backing, Fraction = 1.0, Duration = 0 })
-  end
-  local okB2, background = call(g, "CreateScreenObstacle", {
-    Name = "rectangle01", Group = "Combat_UI_World_Backing", X = cx, Y = cy, Scale = 10.0, ScaleX = sx, ScaleY = sy,
-  })
-  if okB2 and type(background) == "number" then
-    g.ScreenAnchors.DeathBackground = background
-    trackId(task, background)
-    call(g, "SetColor", { Id = background, Color = black })
-    call(g, "SetAlpha", { Id = background, Fraction = 1.0, Duration = 0 })
-  end
-
-  call(g, "CreateGroup", { Name = "Dark_FX", BlendMode = "Normal" })
-  call(g, "InsertGroupBehind", { Name = "Dark_FX", DestinationName = "Standing_Back" })
-
-  if heroId then
-    call(g, "RemoveFromGroup", { Id = heroId, Name = "Standing" })
-    call(g, "AddToGroup", { Id = heroId, Name = "Combat_Menu", DrawGroup = true })
-    if not cleared then
-      call(g, "Flash", { Id = heroId, Speed = 0.02, MinFraction = 1.0, MaxFraction = 0.0, Color = red, Duration = 1.51, ExpireAfterCycle = true })
-      call(g, "ShakeScreen", { Speed = 0, Distance = 0, Duration = 10.0 })
-    end
-  end
-
-  safeWait(g, task, cue.skipWait and 0.01 or 0.02, false)
-  call(g, "PlaySound", { Name = "/SFX/Player Sounds/IrisDeathStartFwoosh" })
-
-  if not cleared then
-    call(g, "PlaySound", { Name = "/SFX/Player Sounds/PlayerDeath" })
-    safeWait(g, task, cue.skipWait and 0.01 or 1.11, false)
-    safeWait(g, task, cue.skipWait and 0.01 or 0.21, false)
-    call(g, "PlaySound", { Name = "/SFX/Player Sounds/MelCastCircleEnd" })
-  else
-    call(g, "PlaySound", { Name = "/Leftovers/Menu Sounds/EmoteAscended" })
-  end
-
-  -- Stinger audio matching retail DeathPresentation
-  if cue.bountyCleared then
-    call(g, "PlaySound", { Name = "/Music/ChaosVictoryStinger" })
-  elseif cue.dreamRun then
-    call(g, "PlaySound", { Name = cleared and "/Music/DreamVictoryStinger" or "/Music/DreamLossStinger" })
-  elseif cleared then
-    if trueEnding then
-      if cue.roomSet == "I" then call(g, "PlaySound", { Name = "/Music/IrisHadesDeathStingerOrch_MC" })
-      elseif cue.roomSet == "Q" then call(g, "PlaySound", { Name = "/Music/IrisDeathStingerOrch_MC" }) end
+  if type(g.DeathPresentation) == "function" then
+    local ok, err = UiHelper.runScoped(g, {
+      -- Zero D040 gameplay/spawn/dialogue/persistence side effects.
+      CleanupEnemies = false,
+      DoomAppearancePresentation = false,
+      EasyModeLevelUpPresentation = false,
+      ShouldIncrementEasyMode = function() return false end,
+      EffectPostClearAll = false,
+      ClearLootDrops = false,
+      RemoveRoomRewardPreviews = false,
+      RemoveScreenEdgeIndicators = false,
+      RemoveInspectPoints = false,
+      PartnersChattingStop = false,
+      RunEventsGeneric = false,
+      HadesSpeakingPresentation = false,
+      PlayVoiceLines = false,
+      WaitForSpeechFinished = false,
+      ExpireProjectiles = false,
+      SetPlayerInvulnerable = false,
+      UnmuteSpeakerPermanent = false,
+      RequestSave = false,
+      SaveCheckpoint = false,
+      InvalidateCheckpoint = false,
+      UnlockAchievement = false,
+      SetRichPresence = false,
+      SetConfigOption = UiHelper.safeSetConfigOption(g),
+      -- Nil-killer target guards (killer = {} has killer.ObjectId == nil).
+      Teleport = guardNilTarget,
+      SetAlpha = guardNilTarget,
+      StopAnimation = guardNilTarget,
+      ClearEffect = guardNilTarget,
+      RemoveFromGroup = guardNilTarget,
+      AddToGroup = guardNilTarget,
+      SetThingProperty = guardNilTarget,
+    }, function()
+      g.DeathPresentation(run, {}, {})
+    end)
+    if not ok then
+      if err == CANCEL_SENTINEL or err == UiHelper.CANCEL_SENTINEL then error(CANCEL_SENTINEL, 0) end
+      error(err, 0)
     end
   else
-    local encData = cue.encounter and type(g.EncounterData) == "table" and g.EncounterData[cue.encounter] or nil
-    local stinger = (type(encData) == "table" and encData.DeathStinger) or "/Music/IrisDeathStinger"
-    call(g, "PlaySound", { Name = stinger })
+    safeWait(g, task, 0.05, false)
   end
-
-  local sceneOffsetY = -95
-  if heroId then
-    call(g, "PanCamera", { Id = heroId, Duration = 0.2, OffsetY = sceneOffsetY, Retarget = true, EaseIn = 0.0, EaseOut = 1.0 })
-    call(g, "FocusCamera", { Fraction = 1.47, Duration = 0.2, ZoomType = "Ease" })
-  end
-
-  local melDeathFlash
-  if not cleared then
-    local okF, flash = call(g, "CreateScreenComponent", {
-      Name = "BlankObstacle", Group = "Overlay", X = cx, Y = cy, Animation = "MelDeathFlash", ScaleX = sx, ScaleY = sy,
-    })
-    if okF then melDeathFlash = flash; trackId(task, flash) end
-    if background then
-      for _ = 1, 16 do
-        call(g, "CreateAnimation", { Name = "MelDeathLine", DestinationId = background, Group = "Combat_Menu_TraitTray_Overlay_Additive" })
-      end
-    end
-  end
-
-  local deathAnim = (cleared and trueEnding) and "MelinoeDeathSuccess" or "MelinoeDeathEscape"
-  if heroId then
-    call(g, "SetThingProperty", { Property = "Grip", Value = 99999, DestinationId = heroId })
-    call(g, "SetGoalAngle", { Id = heroId, Angle = 315, CompleteAngle = true })
-    call(g, "SetAnimation", { DestinationId = heroId, Name = deathAnim })
-  end
-
-  -- Stock banner ("RETURN TO SHADOW NOW" / "重返暗影" / bounty / dream / outro)
-  if type(g.DisplayInfoBanner) == "function" and type(g.thread) == "function" then
-    local bannerArgs
-    if cue.activeBounty ~= nil then
-      if cue.bountyCleared then
-        bannerArgs = { Text = "PackagedBountyEndedMessage", Delay = 0.75, TextColor = white, FontScale = 0.85,
-          AnimationName = "LocationBackingIrisChaosIn", AnimationOutName = "LocationBackingIrisChaosOut", Duration = 4.25, TextOffsetY = 25 }
-      else
-        bannerArgs = { Text = "BountyFailedMessage", Delay = 0.75, TextColor = { 161, 45, 117, 255 }, FontScale = 0.85,
-          AnimationName = "LocationBackingIrisChaosIn", AnimationOutName = "LocationBackingIrisChaosOut", Duration = 4.25, Layer = "Overlay", TextOffsetY = 25 }
-      end
-    elseif cue.dreamRun then
-      bannerArgs = { Text = cleared and "DreamRunClearedMessage" or "DreamRunFailedMessage", Delay = 0.75, TextColor = turquoise, FontScale = 0.85,
-        AnimationName = "InfoBannerDreamIn", AnimationOutName = "InfoBannerDreamOut", Duration = 4.25, Layer = "Overlay", TextOffsetY = 25, ThreadName = "Outro" }
-    elseif cleared then
-      bannerArgs = { Text = trueEnding and "OutroDeathMessageTrueEnding" or "OutroDeathMessageAlt", Delay = 0.75, TextColor = turquoise, FontScale = 0.85,
-        AnimationName = "LocationBackingIrisGenericIn", AnimationOutName = "LocationBackingIrisGenericOut", ThreadName = "Outro", Duration = 4.25, TextOffsetY = 50 }
-    else
-      local encData = cue.encounter and type(g.EncounterData) == "table" and g.EncounterData[cue.encounter] or nil
-      local msg = (type(encData) == "table" and encData.DeathMessage) or "DeathMessage"
-      bannerArgs = { Text = msg, Delay = 0.75, TextColor = turquoise, FontScale = 0.85,
-        AnimationName = "LocationBackingIrisGenericIn", AnimationOutName = "LocationBackingIrisGenericOut", Duration = 4.25, TextOffsetY = 50 }
-    end
-    pcall(g.thread, g.DisplayInfoBanner, nil, bannerArgs)
-  end
-
-  safeWait(g, task, cue.skipWait and 0.01 or 0.23, false)
-  if background then
-    call(g, "SetAnimation", { Name = "DeathSequenceMelBG", DestinationId = background })
-  end
-
-  safeWait(g, task, cue.skipWait and 0.01 or 1.00, false)
-  if heroId and deathAnim == "MelinoeDeathEscape" then
-    call(g, "SetAnimation", { Name = "MelinoeDeathEscape2", DestinationId = heroId })
-  end
-  if background then
-    call(g, "SetScale", { Id = background, Fraction = 1 })
-    call(g, "SetColor", { Id = background, Color = white })
-  end
-  if heroId then
-    call(g, "SetThingProperty", { Property = "AddColor", Value = "true", DestinationId = heroId })
-    call(g, "SetColor", { Id = heroId, Color = white, Duration = 0.0 })
-    call(g, "SetColor", { Id = heroId, Color = black, Duration = 1.0, EaseIn = 0.9, EaseOut = 1.0 })
-    if type(g.DeathEscapeVFX) == "function" and type(g.thread) == "function" and not cue.skipWait then
-      pcall(g.thread, g.DeathEscapeVFX, heroId, sceneOffsetY)
-    end
-    call(g, "SetThingProperty", { Property = "Grip", Value = "Default", DestinationId = heroId })
-  end
-
-  safeWait(g, task, cue.skipWait and 0.01 or 0.13, false)
-  if type(melDeathFlash) == "table" and melDeathFlash.Id then destroyId(g, melDeathFlash.Id)
-  elseif type(melDeathFlash) == "number" then destroyId(g, melDeathFlash) end
-
-  safeWait(g, task, cue.skipWait and 0.01 or 3.6, false)
-  if heroId then
-    call(g, "SetAlpha", { Id = heroId, Fraction = 0.0, Duration = 0.2 })
-  end
+  abortIfCancelled(task)
+  restoreGlobals()
 end
 
 local function makeHubCleanup(g, heroId, initialSpeed)
-  return function(game)
+  return function(game, task)
     if type(game.killWaitUntilThreads) == "function" then
       pcall(game.killWaitUntilThreads, "MelAwake")
     end
@@ -567,7 +499,10 @@ local function makeHubCleanup(g, heroId, initialSpeed)
         call(game, "SetAlpha", { Ids = dimmerIds, Fraction = 0, Duration = 0.3 })
       end
     end
-    call(game, "SetAlpha", { Ids = { 566965, 566818, 566896 }, Fraction = 1, Duration = 0.3 })
+    if task and type(task.fadedIds) == "table" and #task.fadedIds > 0 then
+      call(game, "SetAlpha", { Ids = task.fadedIds, Fraction = 1, Duration = 0.3 })
+      task.fadedIds = {}
+    end
     local hub = type(game.CurrentHubRoom) == "table" and game.CurrentHubRoom or nil
     if hub then
       local clamps = hub.CameraClamps
@@ -603,14 +538,14 @@ local function playHubRespawn(g, cue, task)
   lockLocalMovement(g, true)
   local fnName = cue.op == "hub_post_credits" and "HubPostCreditsStartPresentation" or "StartDeathLoopPresentation"
   local retail = task.retailFn or g[fnName]
-  if type(retail) == "function" and not cue.skipWait then
+  if type(retail) == "function" then
     if cue.op == "hub_post_credits" then
       retail(g.CurrentRun, resolveHubPostCreditsArgs(g))
     else
       retail(g.CurrentRun)
     end
   else
-    safeWait(g, task, cue.skipWait and 0.05 or 0.5, false)
+    safeWait(g, task, 0.05, false)
   end
   abortIfCancelled(task)
   -- Restore local movement & camera cleanly after respawn presentation finishes.
@@ -659,18 +594,10 @@ local function playBiomeMap(g, cue, task)
     call(game, "FadeIn", { Duration = 0.3 })
   end
 
-  if type(g.BiomeMapPresentation) == "function" and not cue.skipWait then
+  if type(g.BiomeMapPresentation) == "function" then
     g.BiomeMapPresentation({}, args, {})
   else
-    call(g, "LoadPackages", { Name = "BiomeMap", IgnoreAssert = true })
-    local okBg, bgId = call(g, "SpawnObstacle", { Name = "rectangle01", Group = "Combat_UI", LocationX = 0, LocationY = 0 })
-    if okBg then trackId(task, bgId) end
-    local okMap, mapId = call(g, "SpawnObstacle", { Name = "BlankObstacle", Group = "Combat_UI", LocationX = 0, LocationY = 0 })
-    if okMap then
-      trackId(task, mapId)
-      call(g, "SetAnimation", { DestinationId = mapId, Name = "GUI\\BiomeMap\\BiomeMap" })
-    end
-    safeWait(g, task, cue.skipWait and 0.05 or 1.0, false)
+    safeWait(g, task, 0.05, false)
   end
   abortIfCancelled(task)
   -- Destroy biome map obstacles cleanly on completion (in case we remain in room).
@@ -687,17 +614,10 @@ local function playRestoration(g, cue, task)
     call(game, "AltAspectRatioFramesHide")
     call(game, "FadeIn", { Duration = 0.35 })
   end
-  if type(g.DeathAreaRestorationIllustrationPresentation) == "function" and not cue.skipWait then
+  if type(g.DeathAreaRestorationIllustrationPresentation) == "function" then
     g.DeathAreaRestorationIllustrationPresentation()
   else
-    local cx = type(g.ScreenCenterX) == "number" and g.ScreenCenterX or 960
-    local cy = type(g.ScreenCenterY) == "number" and g.ScreenCenterY or 540
-    local okI, illId = call(g, "CreateScreenObstacle", {
-      Name = "BlankObstacle", Group = "Combat_Menu_Overlay", Animation = "HouseRenovation", X = cx + 960, Y = cy, Alpha = 1.0,
-    })
-    if okI then trackId(task, illId) end
-    call(g, "AltAspectRatioFramesShow")
-    safeWait(g, task, cue.skipWait and 0.05 or 1.0, true)
+    safeWait(g, task, 0.05, true)
   end
   abortIfCancelled(task)
   runCleanupOnce(g, task)
@@ -719,16 +639,10 @@ local function playFlashbackMemory(g, cue, task)
     call(game, "FadeIn", { Duration = 0.35 })
   end
   call(g, "AltAspectRatioFramesShow")
-  if type(g.ShowMemorySequence) == "function" and not cue.skipWait then
+  if type(g.ShowMemorySequence) == "function" then
     g.ShowMemorySequence()
   else
-    local cx = type(g.ScreenCenterX) == "number" and g.ScreenCenterX or 960
-    local cy = type(g.ScreenCenterY) == "number" and g.ScreenCenterY or 540
-    local okI, illId = call(g, "CreateScreenObstacle", {
-      Name = "BlankObstacle", Group = "Combat_Menu_Overlay", Animation = "EndingFlashback", X = cx, Y = cy, Alpha = 1.0,
-    })
-    if okI then trackId(task, illId) end
-    safeWait(g, task, cue.skipWait and 0.05 or 1.0, true)
+    safeWait(g, task, 0.05, true)
   end
   abortIfCancelled(task)
   runCleanupOnce(g, task)
@@ -941,6 +855,7 @@ function CutscenePlay.attach(gateState, g, st)
     return false
   end
   local reg = gateState.hooks
+  UiHelper.bindRegistry(g, reg, gateState)
   local function taskOf()
     local co = coroutine.running()
     return co and st.tasks and st.tasks[co] or nil
@@ -1007,6 +922,16 @@ function CutscenePlay.attach(gateState, g, st)
       local id = nextFn(args, ...)
       if t then trackSound(t, id) end
       return id
+    end },
+    { "SetAlpha", function(nextFn, args, ...)
+      local t = taskOf()
+      if t and isHubOp(t.op) and type(args) == "table" and args.Fraction == 0 and type(args.Ids) == "table" then
+        t.fadedIds = t.fadedIds or {}
+        for _, id in ipairs(args.Ids) do
+          if type(id) == "number" and id > 0 then t.fadedIds[#t.fadedIds + 1] = id end
+        end
+      end
+      return nextFn(args, ...)
     end },
     { "AddInputBlock", function(nextFn, args, ...)
       local t = taskOf()

@@ -144,22 +144,21 @@ test("the same exit vote reads in each window's own language", function()
   end)
 end)
 
-test("the prompt's buttons are labeled in the window's language with fixed ImGui ids", function()
+test("the prompt's stock buttons and failure feedback are localized in the window's language", function()
   local state = ExitPrompt.new()
   state.exit = { id = 1, door = 3, initiator = 1, t0 = 0, deadline = 1, left = 1, votes = { "pending" } }
   state.seat, state.texts = 1, {}
-  local labels = {}
-  local ui = { Begin = function(title) labels[#labels + 1] = title; return true end, End = function() end,
-    TextUnformatted = function(t) labels[#labels + 1] = t end,
-    Button = function(label) labels[#labels + 1] = label; return label:find("##H2TExitCancel", 1, true) ~= nil end }
+  eq(ExitPrompt.draw, nil, "legacy ImGui draw shell removed (D102 Bucket A)")
   inLanguage("zh-CN", function()
-    ExitPrompt.draw(state, ui, function() return nil, "seat not connected" end)
+    local ok, reason = ExitPrompt.click(state, "cancel", function() return nil, "seat not connected" end)
+    eq(ok, nil)
+    eq(reason, "seat not connected")
+    eq(state.feedback, "未发送：本席未连接")
   end)
-  eq(labels[1], "Hades2Together | 出门投票###H2TExitVote")
-  eq(labels[2], "确认##H2TExit")
-  eq(labels[3], "取消##H2TExitCancel")
-  eq(labels[4], "你的投票：未表态")
-  eq(labels[5], "未发送：本席未连接")
+  inLanguage("en", function()
+    ExitPrompt.click(state, "confirm", function() return true end)
+    eq(state.feedback, "Confirm sent")
+  end)
 end)
 
 -- Protocol: every string a guest receives is a key (stock identifier, entity
@@ -241,18 +240,15 @@ test("on-screen text in src comes from the text table or player names", function
   local expected = {
     -- Exit prompt: header/timer/votes lines and stock Confirm/Cancel button labels (Text.get).
     ["client/exit_prompt.lua"] = { RawText = 2 },
-    -- The dialogue view: the line text box (a stock key, or the line's stock raw text
-    -- when it has no key) and the gathering/button prompt lines (Text.get).
-    ["client/dialogue_view.lua"] = { RawText = 2 },
-    -- Stock guest UI modules (boss bar subtitle, boon menu title/cards/footer, run clear
-    -- summary/button, downed notice), all populated from ui/text.lua or stock Text keys.
-    ["client/boss_bar.lua"] = { RawText = 1 },
-    ["client/boon_menu.lua"] = { RawText = 3 },
+    -- The dialogue view: multi-seat vote overlay, watcher wait hint, gather prompt, and
+    -- minimal mock fallback lines (all from Text.get or stock dlg.raw; plus IgnoreRawText field).
+    ["client/dialogue_view.lua"] = { RawText = 6 },
+    -- Run clear multi-seat status/timer overlay & waiting banner, cutscene waiting overlay,
+    -- downed notice, and seat nameplates (B2/B7/B8 retired all hand-drawn RawText sites).
     ["client/run_clear_view.lua"] = { RawText = 1 },
     ["client/cutscene_view.lua"] = { RawText = 1 },
     ["client/down_notice.lua"] = { RawText = 1 },
     ["hack/nameplates.lua"] = { RawText = 1 },
-    ["client/wallet_hud.lua"] = { RawText = 1 }, -- Text.get("wallet.title", ...)
   }
   local command = package.config:sub(1, 1) == "\\" and 'dir /s /b "src\\*.lua"' or 'find src -name "*.lua"'
   local pipe = assert(io.popen(command))

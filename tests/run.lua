@@ -259,6 +259,9 @@ test("rules modules do not touch the game", function()
     ["client/room_intro.lua"] = true,
     -- D099: guest declarative presentation primitive mirror invokes stock visual/audio/HUD functions on g.
     ["client/pres_mirror.lua"] = true,
+    -- D102: guest native UI views invoke retail UI/HUD functions on g under coroutine-scoped hooks.
+    ["client/boon_menu.lua"] = true, ["client/boss_bar.lua"] = true, ["client/dialogue_view.lua"] = true,
+    ["client/run_clear_view.lua"] = true, ["client/wallet_hud.lua"] = true,
     -- The guest's local private dialogue (D075) runs the stock narrative in its own process.
     ["client/talk_local.lua"] = true,
     -- The Crossroads local mode (D068): the hub state of the run, sent and installed.

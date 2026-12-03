@@ -351,6 +351,24 @@ test("DialogueView CreateTextBox and PlaySpeechCue(UseSubtitles=false) have no r
     voiceCalls[#voiceCalls + 1] = { cue = cue, queue = queue, useSubtitles = useSubtitles }
     return 901
   end
+  function g.DeepCopyTable(t)
+    local function copy(v) if type(v) ~= "table" then return v end local o = {} for k, x in pairs(v) do o[k] = copy(x) end return o end
+    return copy(t)
+  end
+  function g.thread(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)) end
+  function g.waitUntil() coroutine.yield() end
+  -- Minimal retail NarrativeLogic.DisplayTextLine contract (NarrativeLogic.lua:652-940).
+  function g.DisplayTextLine(screen, source, line)
+    screen.BackgroundId = g.CreateScreenObstacle({ Name = "DialogueSpeechBubble" })
+    local args = {}
+    for k, v in pairs(g.ScreenData.Dialog.ComponentData.DialogueText.TextArgs) do args[k] = v end
+    args.Id = screen.BackgroundId
+    args.Text = line.Cue and line.Cue:sub(5) or line.Text
+    args.Width, args.FontSize = 833, 24
+    g.CreateTextBox(args)
+    g.PlaySpeechCue(line.Cue, nil, nil, "Interrupt", false)
+    g.waitUntil("NarrativeLineNextInput")
+  end
 
   local st = DialogueView.new()
   local dlg = {

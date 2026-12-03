@@ -1,87 +1,83 @@
--- Guest boon / hammer / pom choice menu (D037, D040, D041, D065) and local
+-- Guest boon / hammer / pom choice menu (D037, D040, D041, D102) and local
 -- reward acquisition presentation.
 --
 -- Driven by snap2 own.boon (state, not a one-shot ev2: reconnect restores it)
--- and own.gr (monotonic grant sequence: triggers local UpgradeAcquiredPresentation
--- effects once without writing persistence or gameplay state).
--- Clicking a stock-styled BoonSlotBase card calls the exact same `call(choice, op)`
--- function (Client:chooseBoon) as the CLI (D037).
+-- and own.gr (monotonic grant sequence). Constructs a read-only loot proxy and
+-- invokes retail OpenUpgradeChoiceMenu / UpgradeAcquiredPresentation inside
+-- coroutine-scoped hooks (client/ui_helper.lua) that suppress local trait,
+-- reroll, codex, and checkpoint writes and forward player choice to the
+-- authority via `call(choice, op)` (Client:chooseBoon).
 
-local Text = import("ui/text.lua")
+local UiHelper = import("client/ui_helper.lua")
+local present = UiHelper.present
 
-local BoonMenu = {
-  GROUP = "Combat_Menu",
-  SPACING_Y = 190,
-  START_Y = 350,
-  RARITY_ANIM = {
-    Common = "BoonSlotBase",
-    Rare = "BoonSlotRare",
-    Epic = "BoonSlotEpic",
-    Heroic = "BoonSlotHeroic",
-    Legendary = "BoonSlotLegendary",
-    Duo = "BoonSlotDuo",
-  },
-  RARITY_COLOR = {
-    Common = { 1.0, 1.0, 1.0, 1.0 },
-    Rare = { 0.35, 0.72, 1.0, 1.0 },
-    Epic = { 0.75, 0.42, 1.0, 1.0 },
-    Heroic = { 1.0, 0.32, 0.32, 1.0 },
-    Legendary = { 1.0, 0.78, 0.2, 1.0 },
-    Duo = { 0.85, 1.0, 0.45, 1.0 },
-  },
-}
+local BoonMenu = { GROUP = "Combat_Menu" }
 
 function BoonMenu.new()
   return {
-    shown = false, op = nil, loot = nil, opts = nil,
+    shown = false, op = nil, loot = nil, opts = nil, native = false,
+    screen = nil, scope = nil, taskTag = nil,
     ids = {}, buttons = {}, buttonById = {},
-    waiterGen = 0, notifyName = nil,
+    waiterGen = 0, notifyName = nil, gen = 0,
     clicks = 0, created = 0, destroyed = 0, errors = 0,
     lastGrantSeq = nil, grantFxCount = 0, lastGrant = nil,
   }
 end
 
-local function present(g, id)
-  return type(id) == "number" and id > 0 and type(g.IdExists) == "function" and g.IdExists({ Id = id }) == true
-end
-
-local function center(g)
-  return type(g.ScreenCenterX) == "number" and g.ScreenCenterX or 960,
-    type(g.ScreenCenterY) == "number" and g.ScreenCenterY or 540
-end
-
-local function cancelWaiter(state, g)
-  state.waiterGen = (state.waiterGen or 0) + 1
-  if state.notifyName and type(g.killWaitUntilThreads) == "function" then
-    pcall(g.killWaitUntilThreads, state.notifyName)
+local function closeNativeScreen(state, g, screen)
+  screen = screen or state.screen
+  if type(screen) ~= "table" then return end
+  state.screen = nil
+  screen.KeepOpen = false
+  local ids = {}
+  for _, comp in pairs(type(screen.Components) == "table" and screen.Components or {}) do
+    local id = type(comp) == "table" and comp.Id or comp
+    if type(id) == "number" and id > 0 then ids[#ids + 1] = id end
   end
-  state.notifyName = nil
+  if type(g.killTaggedThreads) == "function" then pcall(g.killTaggedThreads, "RarifyPulse") end
+  if type(g.OnScreenCloseStarted) == "function" then pcall(g.OnScreenCloseStarted, screen) end
+  if #ids > 0 then
+    if type(g.CloseScreen) == "function" then
+      pcall(g.CloseScreen, ids, 0.0)
+    else
+      for _, id in ipairs(ids) do
+        if UiHelper.destroyId(g, id) then state.destroyed = state.destroyed + 1 end
+      end
+    end
+  end
+  if type(g.AltAspectRatioFramesHide) == "function" then pcall(g.AltAspectRatioFramesHide) end
+  if type(g.OnScreenCloseFinished) == "function" then pcall(g.OnScreenCloseFinished, screen) end
+  if type(g.ShowCombatUI) == "function" then pcall(g.ShowCombatUI, screen.Name or "UpgradeChoice") end
+  if type(g.ScreenAnchors) == "table" and g.ScreenAnchors.ChoiceScreen == screen then
+    g.ScreenAnchors.ChoiceScreen = nil
+  end
 end
 
 function BoonMenu.clear(state, g)
-  cancelWaiter(state, g)
-  for _, id in pairs(state.ids or {}) do
-    if present(g, id) then
-      if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = id }) end
-      g.Destroy({ Id = id })
-      state.destroyed = state.destroyed + 1
+  UiHelper.cancelWaiter(state, g)
+  if state.scope then
+    UiHelper.cancelScope(g, state.scope)
+    state.scope = nil
+  end
+  if state.taskTag and type(g) == "table" and type(g.killTaggedThreads) == "function" then
+    pcall(g.killTaggedThreads, state.taskTag)
+  end
+  state.taskTag = nil
+  if type(g) == "table" then
+    closeNativeScreen(state, g, state.screen)
+    for _, id in pairs(state.ids or {}) do
+      if UiHelper.destroyId(g, id) then state.destroyed = state.destroyed + 1 end
     end
   end
   state.ids, state.buttons, state.buttonById = {}, {}, {}
-  state.shown, state.op, state.loot, state.opts = false, nil, nil, nil
+  state.shown, state.native, state.op, state.loot, state.opts = false, false, nil, nil, nil
 end
 
 function BoonMenu.isOpen(state)
   return state ~= nil and state.shown == true
 end
 
-local function rarityText(rarity)
-  local key = "boon.rarity." .. tostring(rarity or "Common"):lower()
-  if Text.template(key) then return Text.get(key) end
-  return tostring(rarity or "Common")
-end
-
--- Click handler shared by stock button waiter and direct test invocation (D037).
+-- Click handler shared by stock selection hook, mock waiter, and tests (D037).
 function BoonMenu.click(state, index, call)
   local opts = state and state.opts
   local opt = opts and opts[index]
@@ -91,34 +87,28 @@ function BoonMenu.click(state, index, call)
   return call(opt.n, state.op)
 end
 
-local function startWaiter(state, g, call)
-  if type(g.thread) ~= "function" or type(g.NotifyOnInteract) ~= "function" or type(g.waitUntil) ~= "function" then
-    return
+-- Builds a read-only proxy loot table from g.LootData[boon.loot] + snap2 opts.
+function BoonMenu.buildLootProxy(g, boon)
+  local base = type(g) == "table" and type(g.LootData) == "table" and g.LootData[boon.loot] or nil
+  local options = {}
+  for i, opt in ipairs(boon.opts or {}) do
+    options[i] = {
+      ItemName = opt.n,
+      Type = "Trait",
+      Rarity = opt.r or "Common",
+      StackNum = opt.l,
+      TraitToReplace = opt.rep,
+    }
   end
-  if type(call) ~= "function" then return end
-  local ids = {}
-  for _, btn in ipairs(state.buttons) do
-    if present(g, btn.id) then ids[#ids + 1] = btn.id end
-  end
-  if #ids == 0 then return end
-  state.waiterGen = (state.waiterGen or 0) + 1
-  local gen = state.waiterGen
-  local notify = "H2TBoonMenu#" .. gen
-  state.notifyName = notify
-  pcall(g.thread, function()
-    while state.waiterGen == gen and state.shown do
-      g.NotifyOnInteract({ Ids = ids, Notify = notify })
-      g.waitUntil(notify)
-      if state.waiterGen ~= gen or not state.shown then return end
-      local hit = type(g.NotifyResultsTable) == "table" and g.NotifyResultsTable[notify] or nil
-      local idx = hit and state.buttonById[hit]
-      if idx then
-        if type(g.PlaySound) == "function" then pcall(g.PlaySound, { Name = "/SFX/HeatRewardDrop", Id = hit }) end
-        BoonMenu.click(state, idx, call)
-        return
-      end
-    end
-  end)
+  return UiHelper.readOnlyProxy(base, {
+    Name = boon.loot,
+    ObjectId = -1,
+    DestroyOnPickup = false,
+    StackOnly = boon.stack == true,
+    StackNum = 1,
+    BlockReroll = true,
+    UpgradeOptions = options,
+  })
 end
 
 local function signature(boon)
@@ -130,89 +120,179 @@ local function signature(boon)
   return table.concat(parts, "|")
 end
 
-local function build(state, g, boon, call)
-  local cx, cy = center(g)
-  local dim = g.CreateScreenObstacle({ Name = "rectangle01", Group = BoonMenu.GROUP, X = cx, Y = cy, Scale = 9.0, H2TView = true })
-  if present(g, dim) then
-    state.ids.dim = dim
+local function trackId(state, id)
+  if type(id) == "table" and type(id.Id) == "number" then id = id.Id end
+  if type(id) == "number" and id > 0 then
+    state.ids[#state.ids + 1] = id
     state.created = state.created + 1
-    if type(g.SetColor) == "function" then pcall(g.SetColor, { Id = dim, Color = { 0.06, 0.04, 0.12, 0.65 } }) end
   end
-  local lootData = type(g.LootData) == "table" and g.LootData[boon.loot] or nil
-  local titleId = g.CreateScreenObstacle({ Name = "BlankObstacle", Group = BoonMenu.GROUP, X = cx, Y = 140, H2TView = true })
-  if present(g, titleId) then
-    state.ids.title = titleId
-    state.created = state.created + 1
-    local titleKey = type(lootData) == "table" and type(lootData.MenuTitle) == "string" and lootData.MenuTitle or nil
-    if titleKey then
-      g.CreateTextBox({ Id = titleId, Text = titleKey, Font = "P22UndergroundSCMedium", FontSize = 40,
-        Justification = "Center", Color = { 1, 0.92, 0.6, 1 }, OutlineThickness = 3, OutlineColor = { 0, 0, 0, 1 },
-        ShadowOffset = { 0, 3 }, ShadowColor = { 0, 0, 0, 1 }, Group = BoonMenu.GROUP })
-    else
-      g.CreateTextBox({ Id = titleId, RawText = Text.get("boon.title", Text.stock(boon.loot)),
-        Font = "P22UndergroundSCMedium", FontSize = 40, Justification = "Center", Color = { 1, 0.92, 0.6, 1 },
-        OutlineThickness = 3, OutlineColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 3 }, ShadowColor = { 0, 0, 0, 1 },
-        Group = BoonMenu.GROUP, AutoSetDataProperties = false })
-    end
-  end
-  local subId = g.CreateScreenObstacle({ Name = "BlankObstacle", Group = BoonMenu.GROUP, X = cx, Y = 195, H2TView = true })
-  if present(g, subId) then
-    state.ids.sub = subId
-    state.created = state.created + 1
-    g.CreateTextBox({ Id = subId, RawText = Text.get(boon.stack and "boon.subtitle.stack" or "boon.subtitle"),
-      Font = "LatoBold", FontSize = 22, Justification = "Center", Color = { 0.9, 0.9, 0.95, 1 },
-      OutlineThickness = 2, OutlineColor = { 0, 0, 0, 1 }, Group = BoonMenu.GROUP, AutoSetDataProperties = false })
-  end
-  local count = #(boon.opts or {})
-  local spacing = count > 3 and 140 or BoonMenu.SPACING_Y
-  local startY = count > 3 and 280 or BoonMenu.START_Y
+end
+
+local function openNative(state, g, boon, call)
+  local lootProxy = BoonMenu.buildLootProxy(g, boon)
+  state.gen = (state.gen or 0) + 1
+  local tag = "H2TBoonMenu#" .. state.gen
+  state.taskTag = tag
   state.buttons, state.buttonById = {}, {}
+
+  g.GameState = type(g.GameState) == "table" and g.GameState or {}
+  g.GameState.Flags = type(g.GameState.Flags) == "table" and g.GameState.Flags or {}
+  g.ScreenAnchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors or {}
+  g.MapState = type(g.MapState) == "table" and g.MapState or {}
+  g.MapState.EquippedWeapons = type(g.MapState.EquippedWeapons) == "table" and g.MapState.EquippedWeapons or {}
+  local savedSeenUnity = g.GameState.Flags.SeenUnityBoons
+  local savedSeenElem = g.GameState.Flags.SeenElementalIcons
+  -- Prevent first-time unity/elemental tutorial popups and GameState.Flags writes.
+  g.GameState.Flags.SeenUnityBoons = true
+  g.GameState.Flags.SeenElementalIcons = true
+
+  local scope
+  local function waitGuard(nextFn, dur, t, persist, ...)
+    if scope.cancelled then error(UiHelper.CANCEL_SENTINEL, 0) end
+    local res = table.pack(nextFn(dur, t or tag, persist, ...))
+    if scope.cancelled then error(UiHelper.CANCEL_SENTINEL, 0) end
+    return table.unpack(res, 1, res.n)
+  end
+
+  local overrides = {
+    -- Zero persistence / zero platform / zero gameplay mutations (D040).
+    InvalidateCheckpoint = false,
+    RequestSave = false,
+    SaveCheckpoint = false,
+    Save = false,
+    ValidateCheckpoint = false,
+    SetConfigOption = UiHelper.safeSetConfigOption(g),
+    RandomSynchronize = false,
+    SetTraitsOnLoot = false,
+    CalcNumLootChoices = function() return #(lootProxy.UpgradeOptions or {}) end,
+    OpenElementalPromptScreen = false,
+    ElementalIconsUnlockedPresentation = false,
+    FirstUnityBoonPresentation = false,
+    AddTraitToHero = false,
+    RemoveWeaponTrait = false,
+    IncreaseTraitLevel = false,
+    LogUpgradeChoice = false,
+    CheckCodexUnlock = false,
+    CheckAndAddOlympianDuo = false,
+    CheckNewTraitManaReserveShrineUpgrade = false,
+    UseHeroTraitsWithValue = false,
+    RemoveTraitData = false,
+    CreateLoot = false,
+    GiveLoot = false,
+    SpawnRoomReward = false,
+    CheckObjectiveSet = false,
+    DoubleBoonPresentation = false,
+    DoubleRewardPresentation = false,
+    UpgradeAcquiredPresentation = false,
+    SetPlayerInvulnerable = false,
+    SetPlayerVulnerable = false,
+    RerollBoonLoot = false,
+    AttemptPanelReroll = false,
+    wait = waitGuard,
+    waitUnmodified = waitGuard,
+    waitUntil = waitGuard,
+    CreateScreenObstacle = function(nextFn, args, ...)
+      local id = nextFn(args, ...)
+      trackId(state, id)
+      return id
+    end,
+    CreateScreenComponent = function(nextFn, args, ...)
+      local res = nextFn(args, ...)
+      trackId(state, res)
+      return res
+    end,
+    SpawnObstacle = function(nextFn, args, ...)
+      if type(args) == "table" and args.H2TView == nil then args.H2TView = true end
+      local id = nextFn(args, ...)
+      trackId(state, id)
+      return id
+    end,
+    OnScreenOpened = function(nextFn, screen, ...)
+      state.screen = screen
+      return nextFn(screen, ...)
+    end,
+    CreateUpgradeChoiceButton = function(nextFn, screen, lootData, itemIndex, itemData, args, ...)
+      local btn = nextFn(screen, lootData, itemIndex, itemData, args, ...)
+      if type(btn) == "table" and type(btn.Id) == "number" then
+        state.buttons[itemIndex] = { id = btn.Id, index = itemIndex, name = itemData.ItemName, rarity = itemData.Rarity }
+        state.buttonById[btn.Id] = itemIndex
+      end
+      return btn
+    end,
+    HandleUpgradeChoiceSelection = function(_, screen, button)
+      if scope.cancelled then return nil end
+      local choiceName = (type(button) == "table" and type(button.Data) == "table" and button.Data.Name)
+        or (type(button) == "table" and button.UpgradeName)
+        or (type(button) == "table" and button.Index and state.opts and state.opts[button.Index] and state.opts[button.Index].n)
+      if choiceName and type(call) == "function" then
+        if type(g.PlaySound) == "function" then pcall(g.PlaySound, { Name = "/SFX/HeatRewardDrop" }) end
+        state.clicks = (state.clicks or 0) + 1
+        state.lastClick = choiceName
+        call(choiceName, state.op)
+      end
+      if type(screen) == "table" then screen.KeepOpen = false end
+      closeNativeScreen(state, g, screen)
+      return nil
+    end,
+    CloseUpgradeChoiceScreen = function(_, screen)
+      closeNativeScreen(state, g, screen)
+      return nil
+    end,
+  }
+
+  scope = UiHelper.newScope(overrides)
+  state.scope = scope
+  state.shown, state.native = true, true
+
+  UiHelper.spawnScoped(g, scope, function()
+    g.OpenUpgradeChoiceMenu(lootProxy, {})
+  end, function(ok, err)
+    g.GameState.Flags.SeenUnityBoons = savedSeenUnity
+    g.GameState.Flags.SeenElementalIcons = savedSeenElem
+    if state.scope == scope then state.scope = nil end
+    if not ok and err ~= UiHelper.CANCEL_SENTINEL then
+      state.errors, state.error = state.errors + 1, tostring(err)
+      state.shown = false
+    end
+  end)
+end
+
+-- Minimal crash-free fallback for offline Lua mocks lacking OpenUpgradeChoiceMenu.
+local function openMockFallback(state, g, boon, call)
+  if type(g.CreateScreenObstacle) ~= "function" or type(g.CreateTextBox) ~= "function" then
+    state.shown = false
+    return
+  end
+  local cx = UiHelper.center(g)
+  state.buttons, state.buttonById = {}, {}
+  local ids = {}
   for index, opt in ipairs(boon.opts or {}) do
-    local y = startY + (index - 1) * spacing
-    local btnId = g.CreateScreenObstacle({ Name = "BoonSlotBase", Group = BoonMenu.GROUP, X = cx, Y = y, H2TView = true })
+    local btnId = g.CreateScreenObstacle({ Name = "BoonSlotBase", Group = BoonMenu.GROUP, X = cx, Y = 320 + (index - 1) * 160, H2TView = true })
     if present(g, btnId) then
       state.ids["btn" .. index] = btnId
       state.created = state.created + 1
-      local anim = BoonMenu.RARITY_ANIM[opt.r or "Common"]
-      if anim and anim ~= "BoonSlotBase" and type(g.SetAnimation) == "function" then
-        pcall(g.SetAnimation, { DestinationId = btnId, Name = anim })
-      end
       if type(g.UseableOn) == "function" then pcall(g.UseableOn, { Id = btnId }) end
-      local traitData = type(g.TraitData) == "table" and g.TraitData[opt.n] or nil
-      if type(traitData) == "table" and type(traitData.Icon) == "string" then
-        local iconId = g.CreateScreenObstacle({ Name = "BlankObstacle", Group = BoonMenu.GROUP, X = cx - 420, Y = y, Scale = 0.55, H2TView = true })
-        if present(g, iconId) then
-          state.ids["icon" .. index] = iconId
-          state.created = state.created + 1
-          if type(g.SetAnimation) == "function" then pcall(g.SetAnimation, { DestinationId = iconId, Name = traitData.Icon }) end
-        end
-      end
-      -- Option name by stock HelpText key (localized in this window's language, D065).
-      g.CreateTextBox({ Id = btnId, Text = opt.n, Font = "P22UndergroundSCMedium", FontSize = 26,
-        OffsetX = -320, OffsetY = -20, Justification = "Left",
-        Color = BoonMenu.RARITY_COLOR[opt.r or "Common"] or { 1, 1, 1, 1 },
-        OutlineThickness = 2, OutlineColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 }, ShadowColor = { 0, 0, 0, 1 },
-        Group = BoonMenu.GROUP })
-      -- Rarity / level / replace metadata line (ui/strings.lua, D065).
-      local meta = rarityText(opt.r)
-      if opt.l and opt.l > 1 then meta = meta .. "  " .. Text.get("boon.level", opt.l) end
-      if opt.rep then meta = meta .. "  (" .. Text.get("boon.replace", Text.stock(opt.rep)) .. ")" end
-      local metaId = g.CreateScreenObstacle({ Name = "BlankObstacle", Group = BoonMenu.GROUP, X = cx + 360, Y = y - 20, H2TView = true })
-      if present(g, metaId) then
-        state.ids["meta" .. index] = metaId
-        state.created = state.created + 1
-        g.CreateTextBox({ Id = metaId, RawText = meta, Font = "LatoBold", FontSize = 22, Justification = "Right",
-          Color = BoonMenu.RARITY_COLOR[opt.r or "Common"] or { 1, 1, 1, 1 },
-          OutlineThickness = 2, OutlineColor = { 0, 0, 0, 1 }, Group = BoonMenu.GROUP, AutoSetDataProperties = false })
-      end
+      g.CreateTextBox({ Id = btnId, Text = opt.n, Group = BoonMenu.GROUP })
       state.buttons[index] = { id = btnId, index = index, name = opt.n, rarity = opt.r }
       state.buttonById[btnId] = index
+      ids[#ids + 1] = btnId
     end
   end
-  state.shown = #state.buttons > 0
-  if state.shown then
-    if type(g.PlaySound) == "function" then pcall(g.PlaySound, { Name = "/SFX/Menu Sounds/GodBoonInteract" }) end
-    startWaiter(state, g, call)
+  state.shown, state.native = #state.buttons > 0, false
+  if state.shown and type(call) == "function" then
+    UiHelper.startButtonWaiter(state, g, {
+      ids = ids,
+      prefix = "H2TBoonMenu#",
+      isAlive = function() return state.shown end,
+      onHit = function(hit)
+        local idx = hit and state.buttonById[hit]
+        if idx then
+          if type(g.PlaySound) == "function" then pcall(g.PlaySound, { Name = "/SFX/HeatRewardDrop", Id = hit }) end
+          BoonMenu.click(state, idx, call)
+          return true
+        end
+      end,
+    })
   end
 end
 
@@ -223,7 +303,7 @@ function BoonMenu.update(state, g, boon, call, inst)
     state.inst, state.sig = inst, nil
   end
   if not boon or type(boon.opts) ~= "table" or #boon.opts == 0 then
-    if state.shown or next(state.ids) ~= nil then BoonMenu.clear(state, g) end
+    if state.shown or state.scope ~= nil or next(state.ids) ~= nil then BoonMenu.clear(state, g) end
     state.sig = nil
     return
   end
@@ -231,19 +311,23 @@ function BoonMenu.update(state, g, boon, call, inst)
   if state.sig == sig and state.shown then return end
   BoonMenu.clear(state, g)
   state.op, state.loot, state.opts, state.sig = boon.op, boon.loot, boon.opts, sig
-  if type(g.CreateScreenObstacle) ~= "function" or type(g.CreateTextBox) ~= "function" then
-    state.shown = false
-    return
-  end
-  local ok, err = pcall(build, state, g, boon, call)
-  if not ok then
-    state.errors, state.error = state.errors + 1, tostring(err)
-    state.shown = false
+  if type(g.OpenUpgradeChoiceMenu) == "function" then
+    local ok, err = pcall(openNative, state, g, boon, call)
+    if not ok then
+      state.errors, state.error = state.errors + 1, tostring(err)
+      state.shown = false
+    end
+  else
+    local ok, err = pcall(openMockFallback, state, g, boon, call)
+    if not ok then
+      state.errors, state.error = state.errors + 1, tostring(err)
+      state.shown = false
+    end
   end
 end
 
--- Local reward acquisition presentation (D040 pure presentation: RoomPresentation.lua:1995-2017
--- effects only — no persistence, no trait mutation, no codex/exit side effects).
+-- Local reward acquisition presentation via retail UpgradeAcquiredPresentation
+-- under coroutine-scoped hooks (D040: no persistence / no duplicate VO).
 function BoonMenu.updateGrant(state, g, grant, heroId, initial)
   if type(grant) ~= "table" or type(grant.seq) ~= "number" then return false end
   if state.lastGrantSeq == nil then
@@ -257,34 +341,41 @@ function BoonMenu.updateGrant(state, g, grant, heroId, initial)
   state.lastGrantSeq = grant.seq
   state.lastGrant = { seq = grant.seq, loot = grant.loot, n = grant.n }
   state.grantFxCount = (state.grantFxCount or 0) + 1
+
+  local lootBase = type(g.LootData) == "table" and g.LootData[grant.loot] or nil
+  local lootProxy = UiHelper.readOnlyProxy(lootBase, { Name = grant.loot })
+
+  if type(g.UpgradeAcquiredPresentation) == "function" then
+    local addedHeroVo = g.HeroVoiceLines == nil
+    local addedGlobalVo = g.GlobalVoiceLines == nil
+    if addedHeroVo then g.HeroVoiceLines = {} end
+    if addedGlobalVo then g.GlobalVoiceLines = {} end
+    local scope = UiHelper.newScope({
+      PlayFirstEligibleVoiceLines = false,
+      PlayVoiceLines = false,
+      RequestSave = false,
+      SaveCheckpoint = false,
+      InvalidateCheckpoint = false,
+    })
+    UiHelper.spawnScoped(g, scope, function()
+      g.UpgradeAcquiredPresentation({ Source = lootProxy }, lootProxy)
+    end, function(ok, err)
+      if addedHeroVo then g.HeroVoiceLines = nil end
+      if addedGlobalVo then g.GlobalVoiceLines = nil end
+      if not ok and err ~= UiHelper.CANCEL_SENTINEL then
+        state.errors, state.error = state.errors + 1, tostring(err)
+      end
+    end)
+    return true
+  end
+
+  -- Minimal offline mock path when UpgradeAcquiredPresentation is absent.
   local ok, err = pcall(function()
-    local lootData = type(g.LootData) == "table" and g.LootData[grant.loot] or {}
     if type(g.PlaySound) == "function" then
-      pcall(g.PlaySound, { Name = lootData.ConfirmSound or "/SFX/Menu Sounds/GodBoonChoiceConfirm" })
+      pcall(g.PlaySound, { Name = lootProxy.ConfirmSound or "/SFX/Menu Sounds/GodBoonChoiceConfirm" })
     end
     if type(g.ShakeScreen) == "function" then
       pcall(g.ShakeScreen, { Speed = 1000, Distance = 2, Duration = 0.3 })
-    end
-    if type(g.AdjustColorGrading) == "function" then
-      pcall(g.AdjustColorGrading, { Name = lootData.ColorGrade or "ItemGet", Duration = 0.2 })
-      if type(g.thread) == "function" and type(g.wait) == "function" then
-        pcall(g.thread, function()
-          g.wait(lootData.UpgradeAcquiredAnimationDelay or 0.25)
-          pcall(g.AdjustColorGrading, { Name = "Off", Duration = 0.5 })
-        end)
-      end
-    end
-    if type(heroId) == "number" and present(g, heroId) then
-      if type(g.SetAnimation) == "function" then
-        pcall(g.SetAnimation, { Name = lootData.UpgradeAcquiredAnimation or "MelinoeBoonInteractPowerUp", DestinationId = heroId })
-      end
-      if type(g.CreateAnimation) == "function" then
-        pcall(g.CreateAnimation, { Name = "ItemGet", DestinationId = heroId, Scale = 2.0 })
-      end
-    end
-    if type(g.CreateAnimation) == "function" then
-      local cx, cy = center(g)
-      pcall(g.CreateAnimation, { Name = "ItemGetVignette", OffsetX = cx, OffsetY = cy, Scale = 2.0, UseScreenLocation = true })
     end
   end)
   if not ok then state.errors, state.error = state.errors + 1, tostring(err) end
