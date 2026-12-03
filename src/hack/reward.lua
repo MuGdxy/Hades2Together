@@ -9,7 +9,7 @@ local Session = import("protocol/session.lua")
 local Util = import("hack/game_util.lua")
 local stockName = Util.stockName
 local stockId = Util.stockId
-local readRoom = import("hack/actors.lua").readRoom
+local readRoomPure = import("hack/actors.lua").readRoomPure
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -139,7 +139,7 @@ function Game:RoomRewards()
   local load = self.roomLoad
   if not room or not ((room.Encounter and room.Encounter.Name == "HealthRestore")
     or (load and (load.encounterDrop or load.shares))) then return end
-  local view = readRoom(self, g, room, true)
+  local view = readRoomPure(self, g, room, true)
   return view and view.rewards
 end
 
@@ -181,6 +181,7 @@ function Game:ObserveRoomReward(original, encounter, args, ...)
         for point, id in pairs(map.RewardPointsUsed or {}) do
           if id == reward.ObjectId and stockId(point) then
             load.encounterDrop = { encounter = encounter, source = reward, point = point }
+            self:SyncRoomOffers(room)
             break
           end
         end

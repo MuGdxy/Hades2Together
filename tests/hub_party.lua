@@ -126,6 +126,7 @@ env.rom = { game = stock, data = native }
 authority:Install()
 if scenario == "room" then
   anyLoad({ name = combat.Name })
+  authority:SyncRoomOffers()
   local ended = authority:ReadActors()
   assert(ended.room.name == combat.Name and ended.room.encounter.name == "OldCombat")
   assert(not ended.heroes[1].alive and ended.enemies[1].id == 94)
@@ -174,6 +175,7 @@ if scenario == "room" then
   run.CurrentRoom = { Name = "F_Combat01", Encounter = { Name = "NewCombat", Completed = false } }
   primary.IsDead = false
   anyLoad({ name = run.CurrentRoom.Name })
+  authority:SyncRoomOffers()
   local resumed = authority:ReadActors()
   assert(resumed.room.id > opening.room.id and resumed.room.name == "F_Combat01")
   assert(resumed.room.encounter.name == "NewCombat" and #resumed.enemies == 1)

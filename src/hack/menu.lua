@@ -188,6 +188,7 @@ function Menu.pump(control, game)
   game:Install()
   game:Step(dt, tick)
   if Session.isAuthority(game.session) then
+    if type(game.SyncRoomOffers) == "function" then pcall(game.SyncRoomOffers, game) end
     pcall(CameraHack.updateAuthority, game, now)
   end
   Menu.publish(control, game, "polling", #results > 0)

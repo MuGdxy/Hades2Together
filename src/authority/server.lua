@@ -533,6 +533,9 @@ function Server:step(inputTick)
       end
     end
   end
+  if self.game and type(self.game.SyncRoomOffers) == "function" then
+    self.game:SyncRoomOffers()
+  end
   local actors = self.readActors()
   self.tick = self.tick + 1
   actors.tick = self.tick
