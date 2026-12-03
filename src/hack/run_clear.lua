@@ -14,6 +14,7 @@ local RunClear = import("authority/run_clear.lua")
 local Session = import("protocol/session.lua")
 local WorldView = import("hack/world_view.lua")
 local Util = import("hack/game_util.lua")
+local AuthSink = import("hack/auth_sink.lua")
 local roomInstance = Util.roomInstance
 
 local Part = { methods = {} }
@@ -50,37 +51,98 @@ local function notifyDone(g, id)
   end
 end
 
--- Retail data portion of OpenRunClearScreen (RunClearLogic.lua:11-24, 62-64, 212-227).
-local function runClearData(g, kindOverride)
+-- B10: execute retail OpenRunClearScreen (RunClearLogic.lua:1-239) directly
+-- inside AuthSink.runHeadless so RecordRunCleared, familiar AI stop, and
+-- victory message selection (GetRandomEligiblePrioritizedItem + PlayedRunClearMessages)
+-- run retail code while all screen UI, waits, and HandleScreenInput are sunk.
+local function runClearInfo(self, g, retailFn, kindOverride)
   local run = type(g.CurrentRun) == "table" and g.CurrentRun or {}
-  local gs = type(g.GameState) == "table" and g.GameState or {}
-  local map = type(g.MapState) == "table" and g.MapState or {}
-  if type(g.RecordRunCleared) == "function" then pcall(g.RecordRunCleared) end
-  if type(map.FamiliarUnit) == "table" and map.FamiliarUnit.StopAIOnRunClear and type(g.CallFunctionName) == "function" then
-    pcall(g.CallFunctionName, map.FamiliarUnit.StopAIFunctionName, map.FamiliarUnit)
+  local capturedMsg
+  local fn = retailFn or g.OpenRunClearScreen
+  if kindOverride == nil and type(fn) == "function"
+    and type(g.ScreenData) == "table" and type(g.ScreenData.RunClear) == "table" then
+    local savedCfg = g.ConfigOptionCache
+    local savedFrame = g.FrameState
+    local savedHud = g.HUDScreen
+    local savedScreens = g.ActiveScreens
+    local savedW = g.ScreenWidth
+    local savedOffY = g.ScreenCenterNativeOffsetY
+    if savedCfg == nil then g.ConfigOptionCache = {} end
+    if savedFrame == nil then g.FrameState = {} end
+    if savedHud == nil then g.HUDScreen = { FadeOutDuration = 0, FadeInDuration = 0 } end
+    if savedScreens == nil then g.ActiveScreens = {} end
+    if savedW == nil then g.ScreenWidth = 1920 end
+    if savedOffY == nil then g.ScreenCenterNativeOffsetY = 0 end
+    if run.BiomesReached == nil then run.BiomesReached = {} end
+    if run.DamageDealtByHeroRecord == nil then run.DamageDealtByHeroRecord = {} end
+    if run.DamageDealtByCharmedEnemiesRecord == nil then run.DamageDealtByCharmedEnemiesRecord = {} end
+    if run.DamageTakenFromRecord == nil then run.DamageTakenFromRecord = {} end
+    if type(g.GameState) == "table" and g.GameState.PlayedRunClearMessages == nil then
+      g.GameState.PlayedRunClearMessages = {}
+    end
+    self.runClearPass = true
+    local ok, err = pcall(AuthSink.runHeadless, g, {
+      hooks = type(self.Hooks) == "function" and self:Hooks() or nil,
+      skipWaits = true,
+      extraSinks = {
+        AddInputBlock = true,
+        RemoveInputBlock = true,
+        SetConfigOption = true,
+        LoadVoiceBanks = true,
+        HideMoneyUI = true,
+        HideRerollUI = true,
+        HideResourceUIs = true,
+        HideObjectivesUI = true,
+        TraitTrayScreenClose = true,
+        killTaggedThreads = true,
+        HandleScreenInput = true,
+        thread = true,
+      },
+      overrides = {
+        CreateScreenFromData = function(_, screen)
+          if type(screen) == "table" then
+            screen.Components = setmetatable({}, {
+              __index = function(t, k)
+                local c = { Id = 0 }
+                t[k] = c
+                return c
+              end,
+            })
+          end
+        end,
+        CreateScreenComponent = function() return { Id = 0 } end,
+        OpenTraitTrayScreen = function()
+          return { Components = { ScrollLeft = { Id = 0 }, ScrollRight = { Id = 0 } } }
+        end,
+        RunClearMessagePresentation = function(_, _, msg)
+          capturedMsg = msg
+        end,
+      },
+    }, fn)
+    self.runClearPass = nil
+    if savedCfg == nil then g.ConfigOptionCache = nil end
+    if savedFrame == nil then g.FrameState = nil end
+    if savedHud == nil then g.HUDScreen = nil end
+    if savedScreens == nil then g.ActiveScreens = nil end
+    if savedW == nil then g.ScreenWidth = nil end
+    if savedOffY == nil then g.ScreenCenterNativeOffsetY = nil end
+    if not ok then error(err, 0) end
+  else
+    -- Offline / minimal mock without ScreenData.RunClear (e.g. CLI pre-state override).
+    if type(g.RecordRunCleared) == "function" then pcall(g.RecordRunCleared) end
   end
+
   local kind = kindOverride
   if kind ~= "underworld" and kind ~= "surface" and kind ~= "dream" then
     if run.IsDreamRun then kind = "dream"
     elseif type(run.BiomesReached) == "table" and run.BiomesReached.Q then kind = "surface"
     else kind = "underworld" end
   end
-  local message
-  if kind == "dream" or run.IsDreamRun then
-    message = "ClearDreamRun"
-  elseif type(run.ActiveBounty) == "string" then
-    message = run.ActiveBounty
-  elseif type(g.GetRandomEligiblePrioritizedItem) == "function" and type(g.GameData) == "table"
-    and type(g.GameData.RunClearMessageData) == "table" and type(g.ScreenData) == "table"
-    and type(g.ScreenData.RunClear) == "table" then
-    local ok, data = pcall(g.GetRandomEligiblePrioritizedItem, g.GameData.RunClearMessageData,
-      g.ScreenData.RunClear.MessagePriorities, gs.PlayedRunClearMessages, gs.RemainingRunClearMessages)
-    if ok and type(data) == "table" and type(data.Name) == "string" then
-      message = data.Name
-      if type(gs.PlayedRunClearMessages) == "table" then gs.PlayedRunClearMessages[message] = true end
-      run.VictoryMessage = message
-    end
-  end
+  local message = capturedMsg
+    or (kind == "dream" and "ClearDreamRun")
+    or (type(run.ActiveBounty) == "string" and run.ActiveBounty)
+    or (type(run.VictoryMessage) == "string" and run.VictoryMessage)
+    or nil
   if not Messages.validResourceName(message) then message = nil end
   local time = type(run.GameplayTime) == "number" and run.GameplayTime >= 0 and run.GameplayTime or 0
   local shrine = type(run.ShrinePointsCache) == "number" and run.ShrinePointsCache >= 0 and math.floor(run.ShrinePointsCache) or 0
@@ -89,12 +151,16 @@ end
 
 -- Hook of retail OpenRunClearScreen (registry owner "runClear").
 function Game:RunClearOpen(nextFn, ...)
+  if self.runClearPass then
+    self.runClearPass = nil
+    return nextFn(...)
+  end
   local g = rom.game
   if not (self.session and Session.isAuthority(self.session) and self.roomSyncClock) then
     return nextFn(...)
   end
   local rc = self:RunClearState()
-  local info = runClearData(g)
+  local info = runClearInfo(self, g, nextFn)
   local inst = clearInst(self) or 0
   local cur, res = RunClear.open(rc, inst, info, self:OnlineSeats(), clearClock(self), clearTick(self))
   if res then return end
@@ -112,7 +178,7 @@ function Game:OpenRunClearState(kindOverride)
   local inst = clearInst(self)
   if not inst then return nil, "no loaded room" end
   local rc = self:RunClearState()
-  local info = runClearData(g, kindOverride)
+  local info = runClearInfo(self, g, nil, kindOverride)
   local cur, res = RunClear.open(rc, inst, info, self:OnlineSeats(), clearClock(self), clearTick(self))
   return cur, res
 end

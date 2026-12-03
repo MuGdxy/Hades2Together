@@ -190,8 +190,6 @@ local function sampleEv2()
     { k = "anim", e = "4:1", clip = "MelinoeIdle" },
     { k = "fx", e = "4:1", op = "create", name = "HitSparkA", g = "FX_Standing_Top" },
     { k = "proj", p = "4:p3", n = "StaffProjectile", o = "4:1" },
-    { k = "dmg", e = "4:1", amt = 3 },
-    { k = "ui", s = 1, kind = "boon", op = "4/1/1", opts = { "ZeusWeaponBoon" } },
   } }
 end
 

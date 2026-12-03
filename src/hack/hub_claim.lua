@@ -18,7 +18,7 @@ local Messages = import("protocol/messages.lua")
 local Clock = import("hack/world_clock.lua")
 local TaskAlias = import("hack/task_alias.lua")
 local SeatState = import("gameplay/seat_state.lua")
-local Personal = import("hack/seat_personal.lua")
+local AuthSink = import("hack/auth_sink.lua")
 local WorldPurchase = import("hack/world_purchase.lua")
 
 local Part = { methods = {} }
@@ -52,47 +52,30 @@ KINDS.harvest = {
     end, g.UseGardenPlot))
   end,
 }
--- GardenLogic.lua:74-124 GardenPlantSeed, its data steps (the inventory
--- screen's callback mixes them with UI: CloseInventoryScreen, the plant
--- object, animations and GardenPlantSeedPresentation stay with the clients;
--- like perseat's world purchase, tests/hub_claim_stock.lua compares these
--- steps with retail's own function on the same pre-state). In the planting
--- seat's context: its seeds, its wallet.
+-- B10: run retail GardenPlantSeed (GardenLogic.lua:74-138) directly inside
+-- AuthSink.runHeadless (sinking CloseInventoryScreen, SpawnObstacle, animations,
+-- input blocks, and GardenPlantSeedPresentation while retail performs all plot,
+-- RNG outcome, and SpendResource mutations in the planting seat's context).
 function Part.plantData(g, target, seedName, multi)
-  local seedData = g.GardenData.Seeds[seedName]
-  local spentSeeds = 0
-  local plots = {}
+  if target.TimesUsed == nil then target.TimesUsed = 0 end
   if multi then
-    for _, plot in pairs(g.GameState.GardenPlots) do
-      if plot ~= target and plot.SeedName == nil then table.insert(plots, plot) end
-    end
-    table.sort(plots, g.GardenSortPlots)
-  end
-  table.insert(plots, 1, target)
-  for _, plot in ipairs(plots) do
-    if g.HasResource(seedName, spentSeeds + 1) then
-      plot.SeedName = seedName
-      plot.StartingGrowTime = g.RandomInt(seedData.GrowTimeMin, seedData.GrowTimeMax)
-      plot.GrowTimeRemaining = plot.StartingGrowTime
-      plot.TimesUsed = (plot.TimesUsed or 0) + 1
-      plot.UseText = "UseGardenPlotNotReady"
-      plot.TalkOnlyIfNoGiftOrSpecial = true
-      local weightedList = {}
-      for k, option in pairs(seedData.RandomOutcomes) do
-        if option.GameStateRequirements == nil or g.IsGameStateEligible(option, option.GameStateRequirements) then
-          weightedList[k] = option.Weight or 1
-        end
-      end
-      plot.OutcomeKey = g.GetRandomValueFromWeightedList(weightedList)
-      local outcomeData = seedData.RandomOutcomes[plot.OutcomeKey]
-      local resourceName = g.GetFirstKey(outcomeData.AddResources)
-      plot.ResourceIconPath = g.ResourceData[resourceName].IconPath
-      spentSeeds = spentSeeds + 1
+    for _, plot in pairs(type(g.GameState) == "table" and g.GameState.GardenPlots or {}) do
+      if plot.TimesUsed == nil then plot.TimesUsed = 0 end
     end
   end
-  g.SpendResource(seedName, spentSeeds, "Garden")
-  g.GameState.GardenLastSeedPlanted = seedName
-  return spentSeeds
+  local before = type(g.GetResourceAmount) == "function" and (g.GetResourceAmount(seedName) or 0) or 0
+  AuthSink.runHeadless(g, {
+    skipWaits = true,
+    extraSinks = {
+      AddInputBlock = true,
+      RemoveInputBlock = true,
+      SpawnObstacle = true,
+      CloseInventoryScreen = true,
+      GardenPlantSeedPresentation = true,
+    },
+  }, g.GardenPlantSeed, { Args = { PlantTarget = target } }, { ResourceData = g.ResourceData[seedName] }, { MultiPlant = multi })
+  local after = type(g.GetResourceAmount) == "function" and (g.GetResourceAmount(seedName) or 0) or before
+  return math.max(0, before - after)
 end
 
 -- GardenLogic.lua:15-24 (an empty plot opens the planting screen) and 95
@@ -158,42 +141,38 @@ function Game:HubLease()
   return lease
 end
 
--- ShrineLogic.lua:439-482, 875-893: the data lines of ShrineScreenRankDown,
--- ShrineScreenRankUp and ShrineLogicResetAll (the screen's selection, its
--- presentation and the skelly text stay on the holder's guest;
--- tests/hub_claim_stock.lua compares them with retail's own functions).
+-- B10: run retail ShrineScreenRankDown / ShrineScreenRankUp / ShrineLogicResetAll
+-- (ShrineLogic.lua:439-482, 875-893) directly inside AuthSink.runHeadless.
 function Part.shrineStep(g, act)
-  local gs = g.GameState
-  local function spent() gs.SpentShrinePointsCache = g.GetTotalSpentShrinePoints() end
+  local screen = { Components = { ResetAllButton = { Id = 0 } }, NumItems = 0 }
+  local sinkOpts = {
+    skipWaits = true,
+    extraSinks = {
+      ShrineScreenUpdateSkellyText = true,
+      ShrineScreenRankUpPresentation = true,
+      ShrineScreenRankDownPresentation = true,
+      ShrineScreenResetPresentation = true,
+      ShrineScreenAlreadyAtMaxPresentation = true,
+      ShrineScreenAlreadyAtMinPresentation = true,
+    },
+  }
   if act.op == "reset" then
-    if gs.SpentShrinePointsCache == 0 then return false end
-    -- The screen's items are ShrineUpgradeOrder (OpenShrineScreen).
-    for _, name in ipairs(g.ShrineUpgradeOrder or {}) do
-      if (gs.ShrineUpgrades[name] or 0) >= 1 then
-        gs.ShrineUpgrades[name] = 0
-        g.ShrineUpgradeExtractValues(name)
-      end
+    for i, name in ipairs(g.ShrineUpgradeOrder or {}) do
+      screen.Components["ItemButton" .. i] = { Data = (g.MetaUpgradeData and g.MetaUpgradeData[name]) or { Name = name } }
+      screen.NumItems = i
     end
-    spent()
-    return true
+    AuthSink.runHeadless(g, sinkOpts, g.ShrineLogicResetAll, screen, screen.Components.ResetAllButton)
+    return screen.AnyChangeMade == true
   end
   local upgradeData = g.MetaUpgradeData and g.MetaUpgradeData[act.name]
   if type(upgradeData) ~= "table" then return false end
   local listed = false
-  for _, name in ipairs(g.ShrineUpgradeOrder or {}) do if name == act.name then listed = true end end
+  for _, name in ipairs(g.ShrineUpgradeOrder or {}) do if name == act.name then listed = true; break end end
   if not listed then return false end
-  local rank = gs.ShrineUpgrades[act.name] or 0
-  if act.op == "down" then
-    if rank <= 0 then return false end
-    gs.ShrineUpgrades[act.name] = math.max(0, rank - 1)
-  else
-    local maxRank = g.GetShrineUpgradeMaxRank(upgradeData)
-    if rank >= maxRank then return false end
-    gs.ShrineUpgrades[act.name] = math.min(maxRank, rank + 1)
-  end
-  g.ShrineUpgradeExtractValues(act.name)
-  spent()
-  return true
+  screen.SelectedItem = { Data = upgradeData }
+  local fn = act.op == "down" and g.ShrineScreenRankDown or g.ShrineScreenRankUp
+  AuthSink.runHeadless(g, sinkOpts, fn, screen)
+  return screen.AnyChangeMade == true
 end
 
 -- ShrineLogic.lua:1 UseShrineObject: granted while nobody else holds it.
@@ -266,49 +245,37 @@ KINDS.cook = {
     return { id = target, status = status, data = data }
   end,
   run = function(self, g, seat, obj, done, claim)
-    return self:ThreadInSeatContext(seat, TaskAlias.wrap(function()
+    -- B10: run retail UseCauldronCookComplete (GhostAdminLogic.lua:677-700)
+    -- directly under AuthSink.runHeadless in the collecting seat's context,
+    -- then distribute personal products to every other payer via shared helper.
+    return AuthSink.threadWithSeat(self, seat, TaskAlias.wrap(function()
       local status, data = obj.status, obj.data
-      local fnName = data.OnActivateFinishedFunctionName
-      local fargs = data.OnActivateFinishedFunctionArgs or {}
-      local default = fnName and WorldPurchase.PRODUCT_FUNCTIONS[fnName]
-      g.GameState.CookStatus[obj.id] = nil
-      if default then
-        local res = fargs.ResourceName or default
-        local amt = fargs.ResourceAmount or 1
-        g.AddResource(res, amt, "Item", { Silent = true, SkipVoiceLines = true, SkipInventoryObjective = true })
-        if not SeatState.SPLITS.resources.world(res) and type(status.H2TPayers) == "table" then
-          local s = type(self.SeatContext) == "function" and self:SeatContext() or nil
-          local P = s and s.personal
-          local collectorId = type(self.SeatIdentity) == "function" and self:SeatIdentity(seat) or nil
-          if P then
-            for _, payerId in ipairs(status.H2TPayers) do
-              if payerId ~= collectorId then
-                local onlineSeat
-                for _, other in ipairs(self:OnlineSeats()) do
-                  if Personal.identity(P, other) == payerId then onlineSeat = other; break end
-                end
-                if onlineSeat then
-                  self:InSeatContext(onlineSeat, g.AddResource, res, amt, "Item", { Silent = true, SkipVoiceLines = true, SkipInventoryObjective = true })
-                else
-                  for otherSeat, otherId in pairs(P.seatId or {}) do
-                    if otherId == payerId then
-                      local t = Personal.value(P, g, otherSeat, "GameState", "Resources")
-                      Personal.writeOne(P, g, otherSeat, "GameState", "Resources", res, ((t and t[res]) or 0) + amt)
-                      local l = Personal.value(P, g, otherSeat, "GameState", "LifetimeResourcesGained")
-                      Personal.writeOne(P, g, otherSeat, "GameState", "LifetimeResourcesGained", res, ((l and l[res]) or 0) + amt)
-                      break
-                    end
-                  end
-                end
-              end
-            end
-          end
-          claim.othersPersonal = true
-        end
-      elseif fnName then
-        g.CallFunctionName(fnName, fargs)
+      local savedEnemies = g.ActiveEnemies
+      if savedEnemies == nil then g.ActiveEnemies = {} end
+      local savedHero = type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil
+      if type(g.CurrentRun) == "table" and savedHero == nil then
+        g.CurrentRun.Hero = self:SeatHero(seat) or { ObjectId = 0 }
       end
-      self.cookProducts = (self.cookProducts or 0) + 1
+      local ok, err = pcall(AuthSink.runHeadless, g, {
+        hooks = type(self.Hooks) == "function" and self:Hooks() or nil,
+        skipWaits = true,
+        extraSinks = {
+          AddInputBlock = true,
+          RemoveInputBlock = true,
+          AddInteractBlock = true,
+          RemoveInteractBlock = true,
+          UseCauldronCookCompletePresentation = true,
+          SetupCauldronCookStatus = true,
+          killTaggedThreads = true,
+          CheckObjectiveSet = true,
+        },
+      }, g.UseCauldronCookComplete, { ObjectId = obj.id }, {})
+      if type(g.CurrentRun) == "table" and savedHero == nil then g.CurrentRun.Hero = nil end
+      if savedEnemies == nil then g.ActiveEnemies = nil end
+      if not ok then error(err, 0) end
+      if type(self.DistributeCookProduct) == "function" and self:DistributeCookProduct(seat, status, data) then
+        claim.othersPersonal = true
+      end
       done()
     end, g.UseCauldronCookComplete or g.AddResource))
   end,

@@ -149,8 +149,14 @@ local function syncRoomOffers(self, game, room)
       end
     end
   end
-  -- Link a visible offer retained across reload before projecting each receipt.
-  if self.session and Session.isAuthority(self.session) then StockBoon.reward(load) end
+  -- Link a visible offer retained across reload and issue every seat's options
+  -- before projecting receipts.
+  if self.session and Session.isAuthority(self.session) then
+    StockBoon.reward(load)
+    for _, receipt in ipairs(Shares.list(load, "loot")) do
+      StockBoon.readOptions(self, game, load, receipt)
+    end
+  end
   return load
 end
 
@@ -207,14 +213,6 @@ local function readRoomPure(self, game, room, rewardsOnly)
     view.rewards[#view.rewards + 1] = visibleReward
   end
   return view
-end
-
--- Compatibility wrapper for callers not yet migrated to explicit
--- `Game:SyncRoomOffers(room)` + `Part.readRoomPure` (e.g. hack/reward.lua,
--- scheduled for D104).
-local function readRoom(self, game, room, rewardsOnly)
-  syncRoomOffers(self, game, room)
-  return readRoomPure(self, game, room, rewardsOnly)
 end
 
 function Game:SyncRoomOffers(room)
@@ -321,7 +319,6 @@ function Game:ReadActors()
   local game = rom and rom.game
   local room = self:ActiveRoom(game)
   if not room then return actors end
-  self:SyncRoomOffers(room)
   actors.room = readRoomPure(self, game, room, false)
   if HubRoom.isMap(game, room.Name) then return actors end
   local activeEnemies = game.ActiveEnemies
@@ -374,6 +371,5 @@ end
 
 Part.syncRoomOffers = syncRoomOffers
 Part.readRoomPure = readRoomPure
-Part.readRoom = readRoom
 
 return Part

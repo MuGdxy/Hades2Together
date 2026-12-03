@@ -124,17 +124,30 @@ assert(mouseSample.buttons == Actions.bit("Attack3"))
 assert(mouseSample.aimX == 0 and mouseSample.aimY == 1, "cursor world vector normalized downward")
 assert(#facedAngles == 1 and facedAngles[1].angle == 270, "local hero faced cursor world aim on Attack3")
 
--- 3. BlockUnsupportedControls lifts legacy H2TNativeInput blocks after hot reload.
-local lifted = {}
-game.SessionMapState = { PlayerControlBlocks = {
-  Attack3 = { H2TNativeInput = true },
-  Rush = { H2TNativeInput = true, OtherBlock = true },
-} }
-game.ToggleCombatControl = function(names, enabled, flag)
-  lifted[#lifted + 1] = { names = table.concat(names, ","), enabled = enabled, flag = flag }
+-- 3. Dead per-frame BlockUnsupportedControls removed in D104a.
+assert(capture.BlockUnsupportedControls == nil, "BlockUnsupportedControls removed")
+
+-- B13: unified SeatInputBlock registry priority & partial button merging.
+do
+  local InputRoute = environment.import("hack/input_route.lua")
+  assert(type(InputRoute.LOCK_SOURCES) == "table" and #InputRoute.LOCK_SOURCES == 5, "5 unified lock sources")
+  local dummy = setmetatable({}, { __index = InputRoute.methods })
+  assert(dummy:SeatInputBlock(1) == nil)
+  dummy.SeatStockBlocks = function()
+    return { reasons = { ["stock:LastStand"] = true }, move = false, buttons = { Attack1 = true } }
+  end
+  local b1 = dummy:SeatInputBlock(1)
+  assert(b1.first == "stock:LastStand" and not b1.stop and not b1.move and b1.buttons.Attack1)
+  dummy.CutsceneBlock = function() return true, { seat = 2, name = "Use" } end
+  local b2 = dummy:SeatInputBlock(1)
+  assert(b2.first == "cutscene" and b2.stop and b2.move and b2.buttons == nil and b2.reasons.cutscene == "2:Use")
+  dummy.FlashbackHolds = function() return true end
+  assert(dummy:SeatInputBlock(1).first == "flashback")
+  dummy.CutsceneBarrierBlocks = function() return true end
+  assert(dummy:SeatInputBlock(1).first == "cutsceneBarrier")
+  dummy.TalkBlocks = function() return true end
+  local b3 = dummy:SeatInputBlock(1)
+  assert(b3.first == "talk" and b3.reasons.talk and b3.reasons.cutsceneBarrier and b3.reasons.flashback and b3.reasons["stock:LastStand"])
 end
-assert(capture:BlockUnsupportedControls() == true)
-assert(#lifted == 1 and lifted[1].enabled == true and lifted[1].flag == "H2TNativeInput"
-  and lifted[1].names == "Attack3,Rush", "legacy H2TNativeInput control blocks lifted")
 
 print("local input capture passed")

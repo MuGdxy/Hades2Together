@@ -1,18 +1,21 @@
 -- Per-seat run-clear screen (D061-2, D039 timer semantics), authority side.
--- Pure state; no game calls.
---
--- Lifecycle: idle -> open { id, inst, kind, time, shrine, msg, t0, deadline,
--- closed[seat] } -> idle (last records the result).
--- Rules:
---   1. Opening sets no countdown (everyone may inspect their clear stats).
---   2. The first online seat to close starts the countdown (D039: default 30 s).
---      Later closes do not reset it.
---   3. Every online seat closed -> finish immediately ("all").
---   4. Countdown expires before everyone closes -> finish ("timeout").
---   5. Offline seats (D022) do not block; if the last open seat drops, finish.
---   6. Room instance change -> finish ("room").
+-- Pure state; no game calls. Backed by gameplay/barrier.lua (B11).
+
+local Barrier = import("gameplay/barrier.lua")
 
 local RunClear = { DURATION = 30 }
+
+local LABELS = {
+  empty = "empty",
+  ready = "all",
+  timeout = "timeout",
+}
+
+local REASONS = {
+  empty = "no online seat",
+  all = "all closed",
+  timeout = "deadline",
+}
 
 function RunClear.new()
   return { phase = "idle", serial = 0, counts = {} }
@@ -22,16 +25,12 @@ local function bump(rc, key)
   rc.counts[key] = (rc.counts[key] or 0) + 1
 end
 
-local function contains(list, seat)
-  for _, v in ipairs(list or {}) do
-    if v == seat then return true end
-  end
-  return false
-end
-
 local function finish(rc, result, reason, now, tick)
   local cur = rc.current
   if not cur then return nil end
+  if cur.barrier and cur.barrier.active then
+    Barrier.finish(cur.barrier, result, now, result == "timeout")
+  end
   cur.result, cur.reason, cur.decidedAt, cur.decidedTick = result, reason, now, tick
   rc.last, rc.current, rc.phase = cur, nil, "idle"
   bump(rc, result)
@@ -41,14 +40,9 @@ end
 local function evaluate(rc, online, now, tick)
   local cur = rc.current
   if not cur then return nil end
-  cur.online = { table.unpack(online or {}) }
-  if #cur.online == 0 then return finish(rc, "empty", "no online seat", now, tick) end
-  local allClosed = true
-  for _, seat in ipairs(cur.online) do
-    if not cur.closed[seat] then allClosed = false; break end
-  end
-  if allClosed then return finish(rc, "all", "all closed", now, tick) end
-  if cur.deadline and now >= cur.deadline then return finish(rc, "timeout", "deadline", now, tick) end
+  cur.online = Barrier.syncParticipants(cur.barrier, online)
+  local done, result = Barrier.check(cur.barrier, now, LABELS)
+  if done then return finish(rc, result, REASONS[result] or result, now, tick) end
   return nil
 end
 
@@ -58,6 +52,11 @@ end
 function RunClear.open(rc, inst, info, online, now, tick)
   if rc.current then finish(rc, "replaced", "reopened", now, tick) end
   rc.serial = rc.serial + 1
+  local b = Barrier.new({
+    participants = online,
+    now = now,
+    deferredDeadline = true,
+  })
   local cur = {
     id = rc.serial,
     inst = inst,
@@ -69,7 +68,8 @@ function RunClear.open(rc, inst, info, online, now, tick)
     startTick = tick or 0,
     deadline = nil,
     closed = {},
-    online = { table.unpack(online or {}) },
+    online = b.participants,
+    barrier = b,
   }
   rc.current, rc.phase = cur, "open"
   bump(rc, "opened")
@@ -87,14 +87,12 @@ function RunClear.close(rc, seat, inst, online, now, tick, duration)
     bump(rc, "rejected")
     return nil, "no run-clear screen open"
   end
-  if not contains(online, seat) then bump(rc, "rejected"); return nil, "seat " .. tostring(seat) .. " is offline" end
-  local already = cur.closed[seat] == true
+  if not Barrier.contains(online, seat) then bump(rc, "rejected"); return nil, "seat " .. tostring(seat) .. " is offline" end
+  local already = Barrier.mark(cur.barrier, seat, true, now, duration or RunClear.DURATION)
   cur.closed[seat] = true
-  if not cur.deadline then
-    cur.deadline = now + (duration or RunClear.DURATION)
-    cur.timerStartedAt = now
-    cur.firstCloser = seat
-  end
+  cur.deadline = cur.barrier.deadline
+  cur.timerStartedAt = cur.barrier.timerStartedAt
+  cur.firstCloser = cur.barrier.firstMarker
   if not already then bump(rc, "seatClosed") end
   local res = evaluate(rc, online, now, tick)
   return res or (already and "already" or "closed")
@@ -109,7 +107,7 @@ function RunClear.update(rc, inst, online, now, tick)
 end
 
 local function seatState(cur, seat)
-  if not contains(cur.online, seat) then return "offline" end
+  if not Barrier.contains(cur.online, seat) then return "offline" end
   return cur.closed[seat] and "closed" or "open"
 end
 
@@ -119,17 +117,13 @@ function RunClear.view(rc, inst, now, maxPlayers)
   if not cur or (inst ~= nil and cur.inst ~= inst) then return nil end
   local closed = {}
   for seat = 1, maxPlayers do closed[seat] = seatState(cur, seat) end
-  local left
-  if cur.deadline then
-    left = math.floor(math.max(0, cur.deadline - now) * 10 + 0.5) / 10
-  end
   return {
     id = cur.id,
     kind = cur.kind,
     time = cur.time,
     shrine = cur.shrine,
     msg = cur.msg,
-    left = left,
+    left = Barrier.remaining(cur.barrier, now, true),
     closed = closed,
   }
 end
@@ -148,9 +142,10 @@ function RunClear.lines(rc, now, maxPlayers)
     #counts > 0 and table.concat(counts, ",") or "none") }
   local cur = rc and rc.current
   if cur then
+    local rem = Barrier.remaining(cur.barrier, now, false)
     lines[#lines + 1] = ("runClearOpen id=%d inst=%s kind=%s time=%.2f shrine=%s msg=%s left=%s first=%s seats=%s"):format(
       cur.id, tostring(cur.inst), tostring(cur.kind), cur.time or 0, tostring(cur.shrine or 0),
-      tostring(cur.msg or "none"), cur.deadline and ("%.1f"):format(math.max(0, cur.deadline - now)) or "none",
+      tostring(cur.msg or "none"), rem and ("%.1f"):format(rem) or "none",
       tostring(cur.firstCloser or "none"), closedList(cur, maxPlayers))
   end
   local last = rc and rc.last

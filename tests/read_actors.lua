@@ -353,6 +353,7 @@ assert(capture:ReadActors().room == nil)
 capture:OnMap("F_Combat01")
 assert(capture:ReadActors().room == nil)
 game.SessionMapState.DeferredObstacleInitializationFinished = true
+capture:SyncRoomOffers()
 local opened = assert(capture:ReadActors().room)
 assert(opened.id == 1 and opened.name == "F_Combat01" and not opened.leaving and not opened.exitsUnlocked)
 assert(opened.encounter.id == 1 and not opened.encounter.completed and opened.encounter.name == "FIntroFight")
@@ -370,6 +371,7 @@ assert(leaving.id == opened.id and leaving.encounter.id == opened.encounter.id)
 assert(leaving.encounter.completed and leaving.leaving and leaving.exitsUnlocked)
 assert(not opened.encounter.completed and not opened.leaving)
 room.Encounter = { Name = "FIntroFight", Completed = false }
+capture:SyncRoomOffers()
 assert(capture:ReadActors().room.encounter.id == 2)
 room.Encounter.Completed = nil
 assert(capture:ReadActors().room.encounter == nil)
@@ -384,6 +386,7 @@ game.MapState = { OfferedExitDoors = {} }
 capture:OnMap("F_Combat01")
 assert(capture:ReadActors().room == nil)
 game.SessionMapState.DeferredObstacleInitializationFinished = true
+capture:SyncRoomOffers()
 local afterLoad = assert(capture:ReadActors().room)
 assert(afterLoad.id == 2 and afterLoad.name == room.Name and #afterLoad.exits == 0)
 assert(afterLoad.encounter.id == 1 and not afterLoad.encounter.completed)
@@ -433,6 +436,7 @@ nativeName = offer.Name
 exists = false
 assert(capture:ReadActors().room.rewards == nil)
 exists = true
+capture:SyncRoomOffers()
 local beforeCompletion = capture:ReadActors().room
 local spawned = assert(beforeCompletion.rewards[1])
 assert(beforeCompletion.encounter == nil and spawned.encounterId == 1 and spawned.id == 1)
@@ -449,6 +453,7 @@ useable = true
 assert(capture:ReadActors().room.rewards[1].id == spawned.id)
 local replacement = { ObjectId = offer.ObjectId, Name = offer.Name }
 game.MapState.RoomRequiredObjects[offer.ObjectId], game.LootObjects[offer.ObjectId] = replacement, replacement
+capture:SyncRoomOffers()
 assert(capture:ReadActors().room.rewards[1].id == 2) -- reused engine ID, different original object
 local consumable = { ObjectId = offer.ObjectId, Name = "MaxHealthDrop" }
 game.MapState.RoomRequiredObjects[offer.ObjectId] = consumable
@@ -464,6 +469,7 @@ assert(capture:ReadActors().room.rewards == nil, "dual registration survives fai
 consumable.PurchaseRequirements = nil
 assert(capture:ReadActors().room.rewards == nil) -- ambiguous registration
 game.LootObjects[offer.ObjectId] = nil
+capture:SyncRoomOffers()
 local observedConsumable = assert(capture:ReadActors().room.rewards[1])
 assert(observedConsumable.id == 3 and observedConsumable.encounterId == spawned.encounterId)
 assert(observedConsumable.kind == "MaxHealthDrop" and observedConsumable.objectId == offer.ObjectId)
@@ -791,12 +797,18 @@ do
   ctrl:OnMap("F_Combat01")
   local loadRec = assert(ctrl:LoadedRoom(room))
   loadRec.encounterDrop = { encounter = encounter, point = 700, source = reward }
-  -- Pure read before SyncRoomOffers mutates nothing on loadRec.
+  -- Pure read before SyncRoomOffers mutates nothing on loadRec (neither
+  -- readRoomPure, Game:ReadActors, nor Game:RoomRewards).
+  assert(Actors.readRoom == nil, "transitional Actors.readRoom wrapper retired")
   local beforeView = Actors.readRoomPure(ctrl, g, room, false)
+  local beforeActors = ctrl:ReadActors()
+  local beforeRewards = ctrl:RoomRewards()
   assert(beforeView.id ~= nil and beforeView.name == "F_Combat01")
-  assert(loadRec.encounterSerial == 0 and loadRec.encounters[encounter] == nil, "readRoomPure did not mutate encounters")
-  assert(loadRec.offerSerial == nil and loadRec.offers == nil and loadRec.boonOffer == nil, "readRoomPure did not mutate offers")
-  -- Explicit SyncRoomOffers registers encounter & offer; subsequent pure read projects it cleanly without hostUseTarget.
+  assert(beforeActors.room and beforeActors.room.encounter == nil and beforeActors.room.rewards == nil)
+  assert(beforeRewards == nil)
+  assert(loadRec.encounterSerial == 0 and loadRec.encounters[encounter] == nil, "readRoomPure/ReadActors/RoomRewards did not mutate encounters")
+  assert(loadRec.offerSerial == nil and loadRec.offers == nil and loadRec.boonOffer == nil, "readRoomPure/ReadActors/RoomRewards did not mutate offers")
+  -- Explicit SyncRoomOffers registers encounter & offer; subsequent pure reads project it cleanly without hostUseTarget.
   ctrl:SyncRoomOffers(room)
   assert(loadRec.encounterSerial == 1 and loadRec.encounters[encounter] == 1)
   assert(loadRec.offerSerial == 1 and loadRec.offers[reward] == 1 and loadRec.boonOffer.objectId == 801)
@@ -804,6 +816,7 @@ do
   assert(afterView.encounter and afterView.encounter.id == 1)
   assert(afterView.rewards and afterView.rewards[1].id == 1 and afterView.rewards[1].objectId == 801)
   assert(afterView.rewards[1].hostUseTarget == nil, "hostUseTarget removed")
+  assert(ctrl:ReadActors().room.rewards[1].id == 1 and ctrl:RoomRewards()[1].id == 1)
 end
 
 print("live actor projection passed")

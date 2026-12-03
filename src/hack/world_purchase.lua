@@ -37,9 +37,9 @@
 -- least"; "has none" means no seat has any).
 local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")
-local TaskAlias = import("hack/task_alias.lua")
 local Session = import("protocol/session.lua")
 local SeatState = import("gameplay/seat_state.lua")
+local AuthSink = import("hack/auth_sink.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -89,56 +89,14 @@ local function sortedOnline(self)
   return out
 end
 
--- f(...) in seat `seat`'s context (its hero is CurrentRun.Hero, its personal
--- values are GameState's); returns f's results.
+-- f(...) in seat `seat`'s context (delegates to unified AuthSink.withSeat).
 function Game:InSeatContext(seat, f, ...)
-  local g = rom.game
-  local hero = self:SeatHero(seat)
-  local P = ctx(self) and ctx(self).personal
-  -- In the Crossroads local mode the authority's own tables are parked (no
-  -- seat): the task lifts it with this seat's tables live (hub;
-  -- Personal.hold). There is no per-seat combat hero in the Crossroads (hub
-  -- live run 34; D089: a guest's plain Hub actor lacks CurrentRun.Hero.IsDead
-  -- and flashback HeroData fields), so parked tasks stay on the stock hero and
-  -- only switch personal tables through Personal.hold.
-  local parked = P ~= nil and (P.parked == true or P.parkSuspended == true)
-  if type(hero) ~= "table" and not parked then return nil end
-  if P then Personal.hold(P, g, seat) end
-  local out
-  if parked then out = table.pack(pcall(f, ...))
-  else out = table.pack(pcall(SeatContext.scoped, ctx(self), g.CurrentRun, hero, f, ...)) end
-  if P then Personal.release(P, g) end
-  if not out[1] then error(out[2], 0) end
-  return table.unpack(out, 2, out.n)
+  return AuthSink.withSeat(self, seat, f, ...)
 end
 
--- A retail task started in seat `seat`'s context (it keeps that context
--- across its waits, hack/seat_context.lua).
+-- A retail task started in seat `seat`'s context (delegates to AuthSink.threadWithSeat).
 function Game:ThreadInSeatContext(seat, f, ...)
-  local g = rom.game
-  local hero = self:SeatHero(seat)
-  local P = ctx(self) and ctx(self).personal
-  -- Park lifted until the task ends, with this seat's tables live (see InSeatContext).
-  local parked = P ~= nil and (P.parked == true or P.parkSuspended == true)
-  if type(hero) ~= "table" and not parked then return false end
-  local task = f
-  if P then
-    Personal.hold(P, g, seat)
-    task = TaskAlias.wrap(function(...)
-      local out = table.pack(pcall(f, ...))
-      Personal.release(P, g)
-      if not out[1] then error(out[2], 0) end
-      return table.unpack(out, 2, out.n)
-    end, f)
-  end
-  local ok, err
-  if parked then ok, err = pcall(g.thread, task, ...)
-  else ok, err = pcall(SeatContext.scoped, ctx(self), g.CurrentRun, hero, g.thread, task, ...) end
-  if not ok then
-    if P then Personal.release(P, g) end
-    error(err, 0)
-  end
-  return true
+  return AuthSink.threadWithSeat(self, seat, f, ...)
 end
 
 local function itemData(name)
@@ -171,48 +129,67 @@ local function finish(self, result, extra)
   return last
 end
 
--- The world effect, once, in the initiator's task: retail AddWorldUpgrade
--- and the data steps of HandleGhostAdminPurchase/DoGhostAdminPurchase
--- (GhostAdminLogic.lua:477-534) without the screen and the presentation.
-local function worldEffect(g, data, payers, game)
-  local name = data.Name
-  g.AddWorldUpgrade(name)
-  if data.RemoveCosmetics ~= nil then
-    for _, other in pairs(data.RemoveCosmetics) do g.GameState.WorldUpgrades[other] = nil end
-  end
-  g.CallFunctionName(data.OnPurchasedFunctionName, data.OnPurchasedFunctionArgs)
-  g.GameState.LastGhostAdminPurchase = name
-  g.CallFunctionName(data.OnActivateFunctionName, data.OnActivateFunctionArgs)
-  g.ActivateConditionalItem(data, { FromPurchase = true })
-  if data.ActivateUnits ~= nil and type(g.ActivatePrePlacedUnits) == "function" then
-    g.ActivatePrePlacedUnits(data, { Ids = data.ActivateUnits, CheckConversations = true, FadeInDuration = data.FadeInDuration })
-  end
+-- B10: run retail HandleGhostAdminPurchase + DoGhostAdminPurchase
+-- (GhostAdminLogic.lua:477-534) directly inside AuthSink.runHeadless in the
+-- initiator's context. Payment was already collected per seat (multiplayer
+-- cost rule), so button.Free = true and PreActivateCriticalItemPresentation
+-- (retail's single-payer spend) is sunk; CookStatus.H2TPayers and multi-payer
+-- personal product fan-out are layered cleanly around the retail call.
+local function worldEffect(g, data, payers, initiator, game)
+  local cid = cauldronId(g)
+  local screen = { OpenedFrom = { ObjectId = cid }, Components = {} }
+  local button = { Data = data, Free = true, Id = 0 }
+  game.worldBuyPass = data.Name
+  local ok, err = pcall(AuthSink.runHeadless, g, {
+    hooks = type(game.Hooks) == "function" and game:Hooks() or nil,
+    skipWaits = true,
+    extraSinks = {
+      GhostAdminItemPurchasedPresentation = true,
+      RemoveStoreItemPin = true,
+      CloseGhostAdminScreen = true,
+      PreActivateCriticalItemPresentation = true,
+      PostActivateCriticalItemPresentation = true,
+      SetupCauldronCookStatus = true,
+      CantPurchasePresentation = true,
+      ScreenCantAffordPresentation = true,
+      killTaggedThreads = true,
+      CheckObjectiveSet = true,
+    },
+    overrides = {
+      -- Run DoGhostAdminPurchase inline inside the same headless scope so its
+      -- presentations stay sunk and `last.effectDone` fires after it completes.
+      thread = function(origThread, fn, ...)
+        if fn == g.DoGhostAdminPurchase then return fn(...) end
+        return origThread(fn, ...)
+      end,
+    },
+  }, g.HandleGhostAdminPurchase, screen, button)
+  game.worldBuyPass = nil
+  if not ok then error(err, 0) end
+
   if data.CookTime ~= nil then
-    -- The product comes when the cooking completes (UseCauldronCookComplete):
-    -- every payer gets one then (Game:CookComplete), so the payers are kept.
-    local payerIds = {}
-    for _, seat in ipairs(payers) do payerIds[#payerIds + 1] = game:SeatIdentity(seat) end
-    local cid = cauldronId(g)
-    if cid ~= nil then
-      g.GameState.CookStatus[cid] = { ItemName = name, TimeRemaining = data.CookTime, H2TPayers = payerIds }
+    if cid ~= nil and type(g.GameState.CookStatus[cid]) == "table" then
+      local payerIds = {}
+      for _, seat in ipairs(payers) do payerIds[#payerIds + 1] = game:SeatIdentity(seat) end
+      g.GameState.CookStatus[cid].H2TPayers = payerIds
     end
   else
+    -- Retail DoGhostAdminPurchase already granted any immediate product to the
+    -- initiator; for personal resources fan out to every other paying seat.
     local fnName = data.OnActivateFinishedFunctionName
     local default = fnName and Part.PRODUCT_FUNCTIONS[fnName]
     if default then
       local args = data.OnActivateFinishedFunctionArgs or {}
       local resource = args.ResourceName or default
-      if SeatState.SPLITS.resources.world(resource) then
-        g.CallFunctionName(fnName, args)       -- a world-inventory key: once
-      else
-        -- an ordinary resource: every paying seat gets one (D061-6 clarification)
-        for _, seat in ipairs(payers) do game:ThreadInSeatContext(seat, g.CallFunctionName, fnName, args) end
+      if not SeatState.SPLITS.resources.world(resource) then
+        for _, seat in ipairs(payers) do
+          if seat ~= initiator then
+            AuthSink.threadWithSeat(game, seat, g.CallFunctionName, fnName, args)
+          end
+        end
       end
-    else
-      g.CallFunctionName(fnName, data.OnActivateFinishedFunctionArgs)
     end
   end
-  g.thread(g.CheckProgressAchievements)
 end
 
 -- Runs the purchase now (every online seat confirmed). Returns the result record.
@@ -269,7 +246,7 @@ function Game:WorldBuyExecute()
   local ok, err = pcall(self.ThreadInSeatContext, self, initiator, function(...)
     worldEffect(...)
     last.effectDone = true -- the world effect's task ended (hub H7: then the seats get the world)
-  end, g, data, paid, self)
+  end, g, data, paid, initiator, self)
   if not ok then last.effectError = tostring(err):gsub("%s+", " "):sub(1, 160) end
   return last
 end
@@ -455,8 +432,12 @@ end
 -- charge one payer: it starts the world purchase instead, initiated by the
 -- running seat (the same function as `buy start`, D037).
 function Game:RouteGhostAdminPurchase(nextFn, screen, button, ...)
-  if not active(self) or #self:OnlineSeats() == 0 then return nextFn(screen, button, ...) end
   local data = type(button) == "table" and button.Data
+  if self.worldBuyPass ~= nil and type(data) == "table" and data.Name == self.worldBuyPass then
+    self.worldBuyPass = nil
+    return nextFn(screen, button, ...)
+  end
+  if not active(self) or #self:OnlineSeats() == 0 then return nextFn(screen, button, ...) end
   local seat = self:SeatOfHero(SeatContext.taskHero(rom.game))
   if type(data) ~= "table" or not seat then return nextFn(screen, button, ...) end
   self.worldBuyRouted = (self.worldBuyRouted or 0) + 1
@@ -465,30 +446,54 @@ end
 
 function Game:SeatIdentity(seat) return Personal.identity(ctx(self).personal, seat) end
 
--- The product of an ordinary resource for one paying player: in its seat's
--- context while online (retail's product function, its own wallet), else
--- written into its partition (the resource and its lifetime gain; no
--- presentation for an absent player).
+-- The product of an ordinary resource for one paying player: online seats run
+-- retail's product function in their own context; offline players receive the
+-- resource via AuthSink.grantResourceByIdentity.
 function Game:GiveProduct(id, fnName, args)
   local g = rom.game
   local P = ctx(self).personal
   local default = Part.PRODUCT_FUNCTIONS[fnName]
   local resource, amount = args.ResourceName or default, args.ResourceAmount or 1
   for _, seat in ipairs(self:OnlineSeats()) do
-    if Personal.identity(P, seat) == id and type(self:SeatHero(seat)) == "table" then
-      return self:ThreadInSeatContext(seat, g.CallFunctionName, fnName, args)
+    if Personal.identity(P, seat) == id and AuthSink.canAct(self, seat) then
+      if type(self:SeatHero(seat)) == "table" then
+        return AuthSink.threadWithSeat(self, seat, function()
+          local savedHero = type(g.CurrentRun) == "table" and g.CurrentRun.Hero or nil
+          if type(g.CurrentRun) == "table" and savedHero == nil then g.CurrentRun.Hero = self:SeatHero(seat) end
+          local ok, err = pcall(AuthSink.runHeadless, g, {
+            hooks = type(self.Hooks) == "function" and self:Hooks() or nil,
+            skipWaits = true,
+            extraSinks = { killTaggedThreads = true, CheckObjectiveSet = true },
+          }, g.CallFunctionName, fnName, args)
+          if type(g.CurrentRun) == "table" and savedHero == nil then g.CurrentRun.Hero = nil end
+          if not ok then error(err, 0) end
+        end)
+      end
+      return AuthSink.grantResourceToSeat(self, g, seat, resource, amount, "Item",
+        { Silent = true, SkipVoiceLines = true, SkipInventoryObjective = true }) ~= nil
     end
   end
-  for seat, other in pairs(P.seatId) do
-    if other == id then
-      local t = Personal.value(P, g, seat, "GameState", "Resources")
-      Personal.writeOne(P, g, seat, "GameState", "Resources", resource, ((t and t[resource]) or 0) + amount)
-      local l = Personal.value(P, g, seat, "GameState", "LifetimeResourcesGained")
-      Personal.writeOne(P, g, seat, "GameState", "LifetimeResourcesGained", resource, ((l and l[resource]) or 0) + amount)
-      return true
-    end
+  return AuthSink.grantResourceByIdentity(self, g, id, resource, amount, "Item",
+    { Silent = true, SkipVoiceLines = true, SkipInventoryObjective = true }) ~= nil
+end
+
+-- Shared multi-payer personal product fan-out after retail UseCauldronCookComplete
+-- runs for the collector (called by Game:CookComplete hook and hub_claim cook).
+function Game:DistributeCookProduct(collectorSeat, status, data)
+  if type(status) ~= "table" or status._h2tDistributed or type(data) ~= "table" then return false end
+  local payers = status.H2TPayers
+  local fnName = data.OnActivateFinishedFunctionName
+  local default = fnName and Part.PRODUCT_FUNCTIONS[fnName]
+  local fargs = data.OnActivateFinishedFunctionArgs or {}
+  status._h2tDistributed = true
+  self.cookProducts = (self.cookProducts or 0) + 1
+  if type(payers) ~= "table" or not default or not active(self) then return false end
+  if SeatState.SPLITS.resources.world(fargs.ResourceName or default) then return false end
+  local collectorId = collectorSeat and self:SeatIdentity(collectorSeat) or nil
+  for _, id in ipairs(payers) do
+    if id ~= collectorId then self:GiveProduct(id, fnName, fargs) end
   end
-  return false
+  return true
 end
 
 -- UseCauldronCookComplete: retail hands the product to the seat collecting
@@ -497,21 +502,11 @@ end
 function Game:CookComplete(nextFn, source, args, ...)
   local g = rom.game
   local status = type(source) == "table" and g.GameState.CookStatus[source.ObjectId]
-  local payers = type(status) == "table" and status.H2TPayers
   local data = type(status) == "table" and itemData(status.ItemName)
   local results = table.pack(nextFn(source, args, ...))
-  if type(payers) == "table" and data and active(self) then
-    local fnName = data.OnActivateFinishedFunctionName
-    local default = fnName and Part.PRODUCT_FUNCTIONS[fnName]
-    local fargs = data.OnActivateFinishedFunctionArgs or {}
-    if default and not SeatState.SPLITS.resources.world(fargs.ResourceName or default) then
-      local collector = self:SeatOfHero(SeatContext.taskHero(g))
-      local collectorId = collector and self:SeatIdentity(collector)
-      for _, id in ipairs(payers) do
-        if id ~= collectorId then self:GiveProduct(id, fnName, fargs) end
-      end
-      self.cookProducts = (self.cookProducts or 0) + 1
-    end
+  if type(status) == "table" and data and active(self) then
+    local collector = self:SeatOfHero(SeatContext.taskHero(g))
+    self:DistributeCookProduct(collector, status, data)
   end
   return table.unpack(results, 1, results.n)
 end
@@ -565,17 +560,14 @@ function Game:StoryResetEscrow(nextFn, ...)
   return table.unpack(results, 1, results.n)
 end
 
--- The credits give every player's escrow back (retail AddResource with
--- source "Escrow" in that player's context while online; written into the
--- partition with its lifetime gain otherwise).
+-- The credits give every other player's escrow back via AuthSink.grantResourceByIdentity
+-- (online: retail AddResource in seat context; offline: personal partition).
 function Game:StoryResetReturn(nextFn, ...)
   local results = table.pack(nextFn(...))
   if not active(self) then return table.unpack(results, 1, results.n) end
   local g = rom.game
   local P = ctx(self).personal
   local runner = self:SeatOfHero(SeatContext.taskHero(g))
-  local online = {}
-  for _, s in ipairs(self:OnlineSeats()) do online[s] = true end
   for id in pairs(P.players) do
     local seat = playerSeat(P, id)
     if not (seat and seat == runner) then
@@ -583,14 +575,7 @@ function Game:StoryResetReturn(nextFn, ...)
       for _, name in ipairs(Part.ESCROW) do
         local amount = escrow[name]
         if amount ~= nil then
-          if seat and online[seat] and type(self:SeatHero(seat)) == "table" then
-            self:InSeatContext(seat, g.AddResource, name, amount, "Escrow", { Silent = true, SkipVoiceLines = true })
-          else
-            local wallet = playerTable(P, g, id, "Resources")
-            wallet[name] = (wallet[name] or 0) + amount
-            local life = playerTable(P, g, id, "LifetimeResourcesGained")
-            life[name] = (life[name] or 0) + amount
-          end
+          AuthSink.grantResourceByIdentity(self, g, id, name, amount, "Escrow", { Silent = true, SkipVoiceLines = true })
           escrow[name] = nil
         end
       end

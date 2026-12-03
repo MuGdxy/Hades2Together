@@ -302,7 +302,8 @@ test("rules modules do not touch the game", function()
     -- The story scenes (M0 G11-G13, docs/story.md): Game parts, and the guest window's
     -- presentation of the remembrance and the credits on its own hero (retail functions).
     ["hack/quest_log.lua"] = true, ["hack/flashback.lua"] = true, ["hack/credits.lua"] = true,
-    ["hack/authlean.lua"] = true, -- D078/D079: authority presentation slimming
+    ["hack/authlean.lua"] = true, -- D078/D079/B12: authority presentation slimming
+    ["hack/auth_sink.lua"] = true, -- B10/B12: authority headless visibility sink & per-seat combinators
     ["client/story_view.lua"] = true,
     -- D095: guest local major-cutscene replay invokes stock presentation functions on g.
     ["client/cutscene_play.lua"] = true,

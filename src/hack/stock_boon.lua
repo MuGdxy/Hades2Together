@@ -17,6 +17,7 @@
 local Boon = import("gameplay/boon.lua")
 local Shares = import("gameplay/shares.lua")
 local GuestBoon = import("hack/guest_boon.lua")
+local AuthSink = import("hack/auth_sink.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
@@ -403,7 +404,7 @@ function Stock.grantSeat(game, roomId, rewardId, seat, selection)
   end
   -- No receipt: take the trait back the retail way, in the same context
   -- (SkipExpire so rolling back a transforming Chaos curse does not grant its blessing).
-  pcall(SeatContext.scoped, game:SeatContext(), g.CurrentRun, unit, g.RemoveTraitData, unit, trait, { SkipExpire = true })
+  pcall(AuthSink.withSeat, game, seat, g.RemoveTraitData, unit, trait, { SkipExpire = true })
   return nil, "grant not confirmed"
 end
 

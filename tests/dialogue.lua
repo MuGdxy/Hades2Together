@@ -344,8 +344,9 @@ local function stockGame()
   function stock.OnScreenCloseFinished() end
   function stock.HideCombatUI() end
   function stock.ShowCombatUI() end
+  function stock.CreateTextBox() stock.displayed = stock.displayed + 1 end
   function stock.DisplayTextLine(screen, source, line, parentLine)
-    stock.displayed = stock.displayed + 1
+    stock.CreateTextBox({})
     local selected
     if line.Choices then
       screen.ChoiceIds = {}

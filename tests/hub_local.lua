@@ -411,7 +411,8 @@ test("mirror (puppet mode): a commit of kind mirror puts the seat's state in mem
   Gate.install(gs, gg, "test")
   local view = { snaps = { { tick = 1, room = { name = "F_Combat05", inst = 1 } } } }
   eq(HubLocal.frame(guest, view, gg, Gate, gs), false, "not local")
-  eq(HubLocal.mirrorReady(guest, v), true, "the version is held")
+  eq(guest.mirrorId, v, "the version is held")
+  eq(HubLocal.mirrorReady, nil, "dead HubLocal.mirrorReady removed")
   eq(gg.GameState.TextLinesRecord.HecateFirstMeeting, true, "the seat's records readable by stock")
   eq(gg.GameState.Stale, nil, "GameState replaced")
   eq(gg.CurrentRun.Hero, localHero, "the local hero unit stays"); eq(gg.CurrentRun.CurrentRoom, localRoom, "and its room")
@@ -422,7 +423,6 @@ test("mirror (puppet mode): a commit of kind mirror puts the seat's state in mem
   -- The same commit again in a later frame: nothing more.
   HubLocal.frame(guest, view, gg, Gate, gs)
   eq(guest.mirrors, 1, "once")
-  eq(HubLocal.mirrorReady(guest, v + 1), false, "a newer version is not held yet")
 end)
 
 -- ---- the authority holds no seat in local mode (perseat Personal.park, live run 12) -------
@@ -961,6 +961,11 @@ test("reinstall: Hub_Main exit 391697 unblocks on guests once BlockHubExitForNar
   eq(HubLocal.refreshHubExit(gg), 1, "unblocks once TimeStop is purchased and requirements clear")
   eq(exitObs.BlockedByNarrative, false); eq(unblocked, 1)
   eq(HubLocal.refreshHubExit(gg), 0, "idempotent once unblocked")
+  -- Dynamic semantic lookup works for any obstacle ID (not hardcoded to 391697).
+  local otherDoor = { ObjectId = 888001, BlockedByNarrative = true, SetupEvents = {} }
+  local gg2 = { MapState = { ActiveObstacles = { [888001] = otherDoor } } }
+  eq(HubLocal.refreshHubExit(gg2), 1, "unblocks narrative-blocked door regardless of object ID")
+  eq(otherDoor.BlockedByNarrative, false)
 end)
 
 test("departure: a seat's retail block removed outside any seat's task (after StartNewRun) is cleared (p7 rule)", function()
@@ -1036,7 +1041,9 @@ test("talk sync: gather by positions -> every seat holds and flushes -> dialog's
   game.TalkMainlineDialogue = function(_, name) return name == "TestMain" end
   local used
   game.UseNpc = function(self, seat, npc)
-    used = { seat = seat, npc = npc.Name, gathered = self.talkGathered and self.talkGathered.seat }
+    local pre = self.talk and self.talk.preGathered
+    used = { seat = seat, npc = npc.Name, gathered = pre and pre.seat }
+    assert(self.talkGathered == nil, "ad-hoc self.talkGathered retired (B11)")
     self.talk = { shared = { current = { by = seat } }, counts = { started = 1, finished = 0 } }
     return "started"
   end
@@ -1416,9 +1423,29 @@ test("D089: Flashback_Hub_Main end gathers (busy/far + D065/D066 prompt), flushe
   game:HubMergeReady(2, Messages.hubMergeReady(reqs[2], 0), 4)
   eq(eligibleSeat, 2, "eligibility checked in initiator seat 2's context")
   eq(used and used.seat, 2); eq(used.queued, "HecateHideAndSeek03", "the requested line set is queued on Hecate")
-  -- Authority executes ConcludeFlashback data steps once (duplicate in same map load ignored).
-  game:HubConcludeFlashback(function() error("presentation must not run at runtime (D078)") end)
+  -- B10: Authority executes retail ConcludeFlashback directly under AuthSink.runHeadless
+  -- once per map load (presentation/wait/RequestSave calls are sunk; data mutations run).
+  local presCalls = 0
+  for _, pfn in ipairs({ "PlaySound", "AdjustRadialBlurStrength", "FullScreenFadeOutAnimation", "RequestSave", "wait" }) do
+    g[pfn] = function() presCalls = presCalls + 1 end
+  end
+  local function retailConclude()
+    g.SessionState.InFlashback = false
+    g.CurrentRun.Hero.SubtitleColor = g.HeroData.SubtitleColor
+    g.CurrentRun.Hero.LineHistoryName = nil
+    g.CurrentRun.Hero.AttachedAnimationName = g.HeroData.AttachedAnimationName
+    g.CurrentRun.Hero.Portrait = g.HeroData.Portrait
+    g.AdjustRadialBlurStrength({ Fraction = 2, Duration = 2 })
+    g.PlaySound({ Name = "/Leftovers/Menu Sounds/TextReveal5FilterSweep" })
+    g.wait(1.5)
+    g.FullScreenFadeOutAnimation()
+    g.CurrentHubRoom = nil
+    g.RequestSave({})
+    g.LoadMap({ Name = "Hub_Main", ResetBinks = false })
+  end
+  game:HubConcludeFlashback(retailConclude)
   game:HubConcludeFlashback(function() error("must not run twice") end)
+  eq(presCalls, 0, "presentation/wait/RequestSave calls sunk by AuthSink.runHeadless (D078)")
   eq(g.SessionState.InFlashback, false, "authority SessionState.InFlashback cleared")
   eq(g.CurrentRun.Hero.Portrait, "Portrait_Mel_Default", "hero portrait restored")
   eq(g.CurrentRun.Hero.LineHistoryName, nil, "hero LineHistoryName restored")
@@ -1535,6 +1562,15 @@ test("D089: parked Hub InSeatContext/ThreadInSeatContext keeps stockHero (IsDead
   g.CurrentRun.Hero = otherHero
   local loaded = {}
   g.LoadMap = function(args) loaded[#loaded + 1] = args.Name end
+  g.ConcludeFlashback = function()
+    g.SessionState.InFlashback = false
+    g.CurrentRun.Hero.SubtitleColor = g.HeroData.SubtitleColor
+    g.CurrentRun.Hero.LineHistoryName = nil
+    g.CurrentRun.Hero.AttachedAnimationName = g.HeroData.AttachedAnimationName
+    g.CurrentRun.Hero.Portrait = g.HeroData.Portrait
+    g.CurrentHubRoom = nil
+    g.LoadMap({ Name = "Hub_Main", ResetBinks = false })
+  end
   HubPart.concludeFlashbackData(g, stockHero)
   eq(otherHero.Portrait, "Portrait_Mel_Default", "initiator hero portrait restored")
   eq(otherHero.LineHistoryName, nil, "initiator hero LineHistoryName cleared")

@@ -137,7 +137,7 @@ function Reward.list(game, seat)
   local g = rom.game
   local load = currentLoad(game, g)
   if not load then return nil, "no loaded room" end
-  game:RoomRewards() -- observe the stock object and open every seat's share first
+  game:SyncRoomOffers() -- observe the stock object and open every seat's share first
   local lines = {}
   local function add(line) lines[#lines + 1] = "  " .. line end
   -- A loot reward whose share for this seat is another kind (lead 1B).
@@ -260,7 +260,7 @@ function Reward.take(game, seat, id)
   local g = rom.game
   local load = currentLoad(game, g)
   if not load then return nil, "no loaded room" end
-  game:RoomRewards()
+  game:SyncRoomOffers()
   -- The visible loot reward taken as another kind (lead 1B): the retail
   -- consumable of the seat's kind (Game:UseOwnKind), no options.
   for _, own in ipairs(ownKindOffers(g, load, seat)) do
@@ -384,7 +384,7 @@ function Reward.choose(game, seat, option, op)
   local g = rom.game
   local load = currentLoad(game, g)
   if not load then return nil, "no loaded room" end
-  game:RoomRewards() -- issue every seat's options
+  game:SyncRoomOffers() -- issue every seat's options
   local shares = seatShares(game, g, load, seat)
   for _, share in ipairs(shares) do
     local entry = share.entry
