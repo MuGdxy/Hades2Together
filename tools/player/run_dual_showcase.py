@@ -41,8 +41,8 @@ DUO_PROFILES: dict[int, dict[str, Any]] = {
     1: {
         "persona_name": "星光",
         "persona_tag": "星光",
-        "persona_role": "灵动前锋，爱冲锋报点与高爆发连击",
-        "initial_thought": "走啦墨渊，先从十字路冲备战区下冥界!",
+        "persona_role": "元气Gemini猫娘前锋，爱冲锋报点与高爆发连击，语尾常带喵呀哼",
+        "initial_thought": "冲呀墨渊喵，先从十字路去备战区下冥界啦~",
         "default_strafe_sign": 1,
         "hub_greet_offset_sec": -0.6,
         "hub_prerun_delay_sec": 0.0,
@@ -51,8 +51,8 @@ DUO_PROFILES: dict[int, dict[str, Any]] = {
     2: {
         "persona_name": "墨渊",
         "persona_tag": "墨渊",
-        "persona_role": "沉稳策应，擅长法阵控场与远程补位",
-        "initial_thought": "收到星光，我马上跟上一起出发~",
+        "persona_role": "傲娇冷静Gemini猫娘策应，擅长法阵控场与远程补位，嘴硬心软带哼嘛喵",
+        "initial_thought": "哼，星光别跑太快喵，本猫马上跟上啦~",
         "default_strafe_sign": -1,
         "hub_greet_offset_sec": 0.4,
         "hub_prerun_delay_sec": 0.65,
@@ -195,12 +195,23 @@ def run_dual_showcase(
     s1 = results.get(1, {})
     s2 = results.get(2, {})
     both_ok = bool(s1.get("goalAchieved")) and bool(s2.get("goalAchieved")) and not errors
+    fast_tok = int(s1.get("fastOutputTokens") or 0) + int(s2.get("fastOutputTokens") or 0)
+    slow_tok = int(s1.get("slowOutputTokens") or 0) + int(s2.get("slowOutputTokens") or 0)
+    fast_ms = sum(s1.get("fastLatenciesMs") or []) + sum(s2.get("fastLatenciesMs") or [])
+    slow_ms = sum(s1.get("slowLatenciesMs") or []) + sum(s2.get("slowLatenciesMs") or [])
     return {
         "schema": 1,
         "durationSec": round(time.monotonic() - started, 2),
         "fastModel": fast_model,
         "slowModel": slow_model,
         "injectedSkills": {"fast": fast_skill_names, "slow": slow_skill_names},
+        "tpsSummary": {
+            "fastOutputTokens": fast_tok,
+            "fastTps": round(fast_tok / max(0.001, fast_ms / 1000.0), 2) if fast_tok > 0 else 0.0,
+            "slowOutputTokens": slow_tok,
+            "slowTps": round(slow_tok / max(0.001, slow_ms / 1000.0), 2) if slow_tok > 0 else 0.0,
+            "totalOutputTokens": fast_tok + slow_tok,
+        },
         "bothGoalsAchieved": both_ok,
         "errors": errors,
         "seat1": s1,

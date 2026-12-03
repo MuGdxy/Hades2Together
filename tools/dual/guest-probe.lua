@@ -1280,6 +1280,139 @@ do
 
     local encounterActive = (not isLocalHub) and (room and room.combat == true) or false
     local encounterDone = (not isLocalHub) and (room and room.combat == false) or false
+    local curRoomName = (isLocalHub and localMap) or (room and room.name) or nil
+    local curInst = room and room.inst or nil
+    local exitsUnlocked = room and room.exits == true or false
+
+    -- D105 player-visible game event stream (monotonic seq, ring-buffered up to 32 entries).
+    -- Collects only state visible on this guest's screen/audio (room changes, speech cues,
+    -- banners, dialogue/boon modals, grants, rewards, exits, cutscenes, combat/clear/down).
+    local evState = play.playerEvents
+    if type(evState) ~= "table" then
+      evState = { seq = 0, list = {}, prev = {}, init = false }
+      play.playerEvents = evState
+    end
+    local function pushEvent(kind, summary, data)
+      evState.seq = (evState.seq or 0) + 1
+      local list = evState.list
+      list[#list + 1] = {
+        seq = evState.seq,
+        kind = kind,
+        ts = now,
+        room = curRoomName,
+        summary = summary,
+        data = data,
+      }
+      while #list > 32 do
+        table.remove(list, 1)
+      end
+    end
+
+    local prev = evState.prev
+    local rewKeys = {}
+    for _, r in ipairs(rewards) do
+      if r.interactable and r.key then rewKeys[r.key] = r end
+    end
+    local dlgKey = nil
+    local dlgSpeaker = nil
+    local dlgLine = nil
+    if dlgModal then
+      if dlgModal.shared and type(dlgModal.data) == "table" then
+        dlgSpeaker = dlgModal.data.sp
+        dlgLine = dlgModal.data.n
+        dlgKey = tostring(dlgModal.data.id or "") .. ":" .. tostring(dlgModal.data.n or "") .. ":" .. tostring(dlgModal.data.key or dlgModal.data.raw or "")
+      else
+        dlgKey = "local_active"
+      end
+    end
+    local boonKey = boonModal and tostring(boonModal.opportunity or boonModal.loot or "boon") or nil
+    local grantSeq = lastGrant and lastGrant.seq or nil
+    local speechCount = tonumber(view.speechPlayed) or 0
+    local speechCue = type(view.speechLastCue) == "string" and view.speechLastCue ~= "" and view.speechLastCue or nil
+    local bannerText = roomIntro and type(roomIntro.lastBanner) == "string" and roomIntro.lastBanner ~= "" and roomIntro.lastBanner or nil
+    local inCombatNow = (not isLocalHub) and (encounterActive or #enemies > 0)
+    local heroAlive = heroObj and heroObj.alive ~= false
+
+    if curRoomName and (curRoomName ~= prev.roomName or curInst ~= prev.roomInst) then
+      pushEvent("room_change", "进入房间 " .. tostring(curRoomName), {
+        from = prev.roomName, to = curRoomName, inst = curInst, hubLocal = isLocalHub,
+      })
+      prev.seenCombatInRoom = false
+      prev.roomClearFired = false
+      prev.exitsFired = false
+      prev.rewardKeys = {}
+    end
+    if evState.init then
+      if speechCue and (speechCount ~= prev.speechCount or speechCue ~= prev.speechCue) then
+        pushEvent("speech", "语音播报 " .. tostring(speechCue), { cue = speechCue, played = speechCount })
+      end
+      if bannerText and bannerText ~= prev.bannerText then
+        pushEvent("banner", "区域横幅 " .. tostring(bannerText), {
+          banner = bannerText, fn = roomIntro and roomIntro.lastFn or nil,
+        })
+      end
+      if dlgKey and dlgKey ~= prev.dlgKey then
+        local dk = prev.dlgKey == nil and "dialogue_open" or "dialogue_line"
+        pushEvent(dk, "对话 " .. tostring(dlgSpeaker or "NPC"), {
+          speaker = dlgSpeaker, lineIndex = dlgLine, shared = dlgModal.shared == true,
+        })
+      end
+      if boonKey and boonKey ~= prev.boonKey then
+        pushEvent("boon_open", "祝福三选一 " .. tostring(boonModal.lootDisplayName or boonModal.loot or "Boon"), {
+          opportunity = boonModal.opportunity,
+          loot = boonModal.loot,
+          lootDisplayName = boonModal.lootDisplayName,
+          optionCount = type(boonModal.options) == "table" and #boonModal.options or 0,
+        })
+      end
+      if grantSeq and prev.grantSeq ~= nil and grantSeq ~= prev.grantSeq then
+        pushEvent("boon_granted", "获得祝福 " .. tostring(lastGrant.name or lastGrant.loot or ""), {
+          seq = grantSeq, loot = lastGrant.loot, name = lastGrant.name,
+        })
+      end
+      local prevRew = type(prev.rewardKeys) == "table" and prev.rewardKeys or {}
+      for rk, rv in pairs(rewKeys) do
+        if not prevRew[rk] then
+          pushEvent("reward_ready", "掉落奖励就绪 " .. tostring(rv.type or rk), {
+            key = rk, id = rv.id, type = rv.type,
+          })
+        end
+      end
+      if exitsUnlocked and not prev.exitsFired and not isLocalHub then
+        prev.exitsFired = true
+        pushEvent("exits_unlocked", "房间出口已解锁", { doorCount = #doors })
+      end
+      if cutsceneLock ~= prev.cutsceneLock then
+        pushEvent(cutsceneLock and "cutscene_start" or "cutscene_end",
+          cutsceneLock and "过场演出开始" or "过场演出结束", {
+            cutscenePlayActive = cutPlayActive,
+          })
+      end
+      if inCombatNow and not prev.seenCombatInRoom then
+        prev.seenCombatInRoom = true
+        pushEvent("combat_start", "遭遇战斗 敌人=" .. tostring(#enemies), { enemyCount = #enemies })
+      end
+      if prev.seenCombatInRoom and not prev.roomClearFired and not isLocalHub and not encounterActive and #enemies == 0 and (encounterDone or #rewards > 0 or exitsUnlocked) then
+        prev.roomClearFired = true
+        pushEvent("room_clear", "战斗房已清空", { rewardCount = #rewards, exitsUnlocked = exitsUnlocked })
+      end
+      if prev.heroAlive == true and heroAlive == false then
+        pushEvent("hero_down", "角色倒地", { seat = seat })
+      end
+    end
+
+    evState.init = true
+    prev.roomName = curRoomName
+    prev.roomInst = curInst
+    prev.speechCount = speechCount
+    prev.speechCue = speechCue
+    prev.bannerText = bannerText
+    prev.dlgKey = dlgKey
+    prev.boonKey = boonKey
+    prev.grantSeq = grantSeq or prev.grantSeq or 0
+    prev.rewardKeys = rewKeys
+    prev.cutsceneLock = cutsceneLock
+    prev.heroAlive = heroAlive
 
     return {
       schema = 1,
@@ -1289,12 +1422,12 @@ do
       tick = snap and snap.tick or nil,
       time = snap and snap.time or nil,
       room = (room or isLocalHub) and {
-        name = (isLocalHub and localMap) or (room and room.name) or nil,
+        name = curRoomName,
         localHub = localMap,
-        inst = room and room.inst or nil,
+        inst = curInst,
         encounterActive = encounterActive,
         encounterDone = encounterDone,
-        exitsUnlocked = room and room.exits == true or false,
+        exitsUnlocked = exitsUnlocked,
         hubLocal = isLocalHub,
         sync = room and room.sync or nil,
         timeScale = room and room.tm or 1,
@@ -1310,6 +1443,7 @@ do
       breakables = arr(breakables),
       projectiles = arr(projectiles),
       bossBars = arr(bossBars),
+      events = arr(evState.list),
       thought = type(play.playerThought) == "table" and {
         id = play.playerThought.id,
         stance = play.playerThought.stance,

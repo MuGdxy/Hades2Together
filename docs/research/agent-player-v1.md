@@ -133,7 +133,26 @@ V1 玩家 Agent 系统严格遵循 **纯玩家视角** 与 **D040 访客零持�
   - **D102 原生 `OpenUpgradeChoiceMenu` 与原生钱包 HUD（`f06`–`f12`）**：双席同时弹出完整原版得墨忒尔神明立绘与祝福卡片（含完整中文描述与绿色数值加成，独立随机池与独立关闭；星光选 `#3 冰霜打击 DemeterWeaponBoon` E2E `8.92 s`，墨渊选 `#2 冰霜绝技 DemeterSpecialBoon` E2E `13.34 s`，且双席均触发实机 `STEER` 抢占 `erebus_enter -> boon_modal`）；右下角仅保留原版金币 HUD，彻底无 `(1880,980)` 冗余「钱包: 空」文字。
   - **原生进房演出、零作弊与 D040 隔离**：`intro +1/+1 (RoomEntranceMaterialize)`、`banner +1/+1 (Location_BiomeF)`、`grantFx +1/+1`、`god=OFF` 协作清房，`puppets=22, foreign=0, vg+0`，真实 `C:\Users\81946\Saved Games\Hades II`（13 个文件）前后比对 `equal = true`。
 
-### 4.6 已知边界与后续方向
+### 4.6 阶段 2（D104a + D104b）合入与 D105 通用导航双脑架构 Run 7 实机终验（`--key agentplayer/showcase`）
+- **阶段 2 合入与线上阻塞根治**：
+  1. 合入 `h2t-development @ 32ebfae`（`7ea314b`，含 D104a 过场/对话双播与 D104b 呈现镜像），离线全量套件 `66/66 PASS`。
+  2. 实机首轮 Run 7（`6twYvQ0cbuZY`）100% 稳定抓出阶段 2 真崩溃：`HUDLogic.lua:1068: table index is nil`（权威 `PresentationEffects.sinks` 将 `CreateScreenObstacle`/`SpawnScreenObstacle` 设为全局返回 `nil` 导致 HUD 初始化空表索引）；回传主线后以方案 A 在 `h2t-development @ 0ea5a2f` 修复并合入（`0b142f1`），权威零崩溃。
+  3. 排查并修复 `tools/player/live-dual-showcase.ps1` 在十字路 `hub_respawn` 过场尚未解锁（仅固定休眠 2.5 s）时提前启动录屏的时序竞态，改为显式等待双席 `cutsceneLock=false && cutscenePlayActive=false && inputAllowed=true` 后开录。
+- **D105 AgentPlayer 通用架构全面重构**：
+  1. **零场景硬编码路点 + 独立通用导航器 `tools/player/navigator.py`**：彻底删除所有 `Hub_Main` 静态坐标硬编码；引入在线占用栅格（已走通自由格 `free_cells` + 撞障阻塞格 `blocked_cells`）、有界 8 邻域 A* 绕障规划、带空间距离衰减的阻塞朝向禁忌（`±38°`）与高代价死角排斥区（`200 px`）、分级持续脱困（`±60°/±105°/±150°/180°`，`0.80–1.20 s`）、实时效率指标 `η_move` 与防冲刺撞墙/撞树桩门禁（`filter_dash`）。
+  2. **严格快慢双脑分工与交互权限边界**：
+     - **快脑（`gemini-4-hydrogen-low`，~2 s 周期，十字路/备战区/地牢全程常驻）**：仅拥有移动、避障、战斗与抵达上报工具（`navigate_to` / `steer_dir` / `combat_engage` / `dash` / `arrived`），**严禁私自触发 `Use` 交互/祝福/商店/门/对话**（并在代码层强制剥离越权工具）；消费客观效率遥测（`η_move`、`η_dmg`、`blockedHeadingsDeg`、`recentTrail`）并在低效率时由 `tools/player/window_capture.py` 自动拼接 `[t-3s | now]` 双帧对比 PNG 自主识别卡角并向空旷侧绕行。
+     - **慢脑（`gemini-4-neon-high`，~8 s 周期）**：专职长视野决策、世界观互动与全部交互事务（`directFast` / `interact` / `boonDecision` / `shopDecision` / `dialogueDecision` / `doorDecision` / `combatTactic`），彻底不再负责底层卡墙避障。
+  3. **纯玩家游戏事件推送流（`events[]`）与并发 Steer 抢占**：`tools/dual/guest-probe.lua`（严格无 BOM）按单调递增 `seq` 环形缓冲导出玩家可见事件流（`room_change`、`speech`、`banner`、`dialogue_open`/`dialogue_line`、`boon_open`、`boon_granted`、`reward_ready`、`exits_unlocked`、`cutscene_start`/`cutscene_end`、`combat_start`、`room_clear`、`hero_down`）；`tools/player/cli.py` 透传至 `build_player_view`；`tools/player/run_dual_brain.py` 以 `0.35 s` 轻度合并（常规事件）与 `0 ms` 即时抢占（关键弹窗/倒地事件）通用消费事件流驱动慢脑并发 Steer。
+  4. **世界观与 Gemini 猫娘双人搭档人设 + 实测 TPS 遥测**：新增慢脑专属世界观 Skill `tools/player/skills/hades2-world-lore/SKILL.md`，升级 `gemini-persona` / `duo-coop-persona` 与 `DUO_PROFILES` 为哈迪斯 2 简体字库安全中文 Gemini 猫娘双人组（全程零缺字 `*`、严禁 `茸`/`[]`/emoji）；`tools/player/agy_client.py` 与 `showcase_summary.json` 完整统计 `outputTokens` 与实测吞吐 `tps`（`tok/s`）。
+- **离线全量单测**：`tests/test_agent_player.py` **22/22 PASS**（job `3X4880qnOH8v`，含 U 形凹槽脱困、在线 A* 绕墙、防撞桩冲刺过滤、`[t-3s | now]` 对比图拼接与 TPS 提取、全程快脑常驻与严格交互边界、事件流合并与关键事件 Steer 抢占、`guest-probe.lua` 无 BOM 与事件流导出完整性）。
+- **Run 7 终验作业**：**`uFCzURamwfas`**（`live-dual-showcase-7e`，`exit code 0`，全片时长 **`91.8 s`**，双脑主流程 **`86.54 s`**，`notBlack = true`，`rebinds = 0`），已发布覆盖至 `--key agentplayer/showcase` → **`videos/agentplayer-20261203-210143-374984.mp4`**（`91.8 s`，`30.5 MB`，NVENC）。
+- **Run 7e 实机核心指标与 10 帧逐章目视质检（零缺陷）**：
+  - **实测 Token 与吞吐（`tpsSummary`）**：快脑 `gemini-4-hydrogen-low` 共 `8,071 tokens`、实测 **`72.62 tok/s`**（席 1 `16/16 OK, 69.60 tok/s`，席 2 `17/17 OK, 75.86 tok/s`，共触发 6 次 `[t-3s | now]` 双帧对比自救，如席 2 在 `Hub_Main` `eta_m=0.308` 时看双帧对比图自主输出 `steer_dir=110°` 绕障）；慢脑 `gemini-4-neon-high` 共 `11,640 tokens`、实测 **`71.72 tok/s`**（双席各处理 17 条游戏事件、12 次事件触发、4 次并发 `STEER (session/cancel+preempt)` 抢占）。
+  - **严格交互权限与双席独立祝福**：席 2 `slowInteractsExecuted = 2, fallbackInteractsExecuted = 0`（冥界出发门与得墨忒耳祝福均由慢脑亲自授权交互）；双席在 `F_Opening02` 零作弊（`god=OFF`）独立打开原版 D102 得墨忒耳祝福三选一并先后领取 `DemeterWeaponBoon`（冰霜打击，席 1 `E2E=12.52 s`、席 2 `E2E=23.05 s`，`grantFx +1/+1`），期间呈现「席 1 实时冰霜连招清怪飘字 `78`/`19` + 席 2 独立开启 D102 祝福界面互不冻结」的高光同屏画面（`t=67 s` 封面帧）。
+  - **全章视觉与 D040 隔离不变量**：`t=5, 14, 26, 37, 44, 52, 60, 67, 74, 82 s` 共 10 帧目视质检全项通过——双席猫娘头顶气泡零 `*` 缺字、十字路原生 `UpdateLocalPad` + 真实持杖队友、D098 `RoomEntranceMaterialize` 入场魔法阵与 `Location_BiomeF` 横幅（`intro +1/+1, banner +1/+1`）、D102 原生祝福与右下角金币 HUD（`14` 金币）、满血零作弊清房（`30/30 HP`），`puppets=22, foreign=0, vg+0`，真实 `C:\Users\81946\Saved Games\Hades II`（13 个文件）前后比对 `equal = true`。
+
+### 4.7 已知边界与后续方向
 - 常驻录音流 `tools/player/voice_stream.py` 在本机无物理麦克风或静音环境下自动静默降级并在黑板保持 0 误触发，dBFS 过滤、切段与 WAV 回环由离线单测完整覆盖；后续接入真实队伍语音后可直接由 `voice_index.jsonl` 实时唤醒快慢双脑。
 - 商店/釜购买决策已在慢脑 Prompt、黑板 `shopDecision` 字段、纯玩家运动执行器与 `tests/test_agent_player.py` 中完整建模并单测覆盖；实机录像聚焦「无作弊战斗清房 → 掉落物 `Use` → 慢脑看图祝福三选一 → 快脑领取」完整闭环。
 

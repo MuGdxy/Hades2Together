@@ -128,8 +128,62 @@ def find_guest_window(package_root: Path | None, seat: int) -> tuple[int | None,
     return None, None
 
 
-def capture_window_png(hwnd: int, out_path: Path, max_width: int = 640) -> dict[str, Any]:
-    """Capture a window's client area to a compact PNG and report luminance metrics."""
+def stitch_side_by_side_rgb(
+    left_rgb: bytes,
+    right_rgb: bytes,
+    width: int,
+    height: int,
+    divider_px: int = 4,
+    divider_color: tuple[int, int, int] = (245, 200, 48),
+) -> tuple[int, int, bytes]:
+    """Stitch two equal-sized top-down 24-bit RGB frames [t-prev | now] horizontally."""
+    row_bytes = width * 3
+    expected = row_bytes * height
+    if len(left_rgb) != expected or len(right_rgb) != expected:
+        raise ValueError(f"expected {expected} RGB bytes per frame, got {len(left_rgb)} and {len(right_rgb)}")
+    div = bytes(divider_color) * max(0, int(divider_px))
+    out_w = width * 2 + max(0, int(divider_px))
+    out = bytearray(out_w * height * 3)
+    out_stride = out_w * 3
+    for y in range(height):
+        src0 = y * row_bytes
+        src1 = src0 + row_bytes
+        dst0 = y * out_stride
+        out[dst0 : dst0 + row_bytes] = left_rgb[src0:src1]
+        mid = dst0 + row_bytes
+        if div:
+            out[mid : mid + len(div)] = div
+        r0 = mid + len(div)
+        out[r0 : r0 + row_bytes] = right_rgb[src0:src1]
+    return out_w, height, bytes(out)
+
+
+def write_comparison_png(
+    left_rgb: bytes,
+    right_rgb: bytes,
+    width: int,
+    height: int,
+    out_path: Path,
+    divider_px: int = 4,
+) -> dict[str, Any]:
+    """Encode a side-by-side [t-prev | now] comparison PNG for Fast Brain visual anomaly checks."""
+    out_w, out_h, stitched = stitch_side_by_side_rgb(left_rgb, right_rgb, width, height, divider_px=divider_px)
+    png_bytes = encode_png_rgb(out_w, out_h, stitched)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(png_bytes)
+    return {
+        "ok": True,
+        "path": str(out_path.resolve()),
+        "width": out_w,
+        "height": out_h,
+        "frameWidth": width,
+        "frameHeight": height,
+        "bytes": len(png_bytes),
+    }
+
+
+def capture_window_rgb(hwnd: int, max_width: int = 640) -> dict[str, Any]:
+    """Capture a window's client area to raw top-down 24-bit RGB bytes with luminance metrics."""
     if os.name != "nt":
         return {"ok": False, "error": "windows_only"}
     user32 = ctypes.windll.user32
@@ -183,7 +237,6 @@ def capture_window_png(hwnd: int, out_path: Path, max_width: int = 640) -> dict[
         gdi32.DeleteDC(dst_dc)
         user32.ReleaseDC(0, screen_dc)
 
-    # Convert BGRA -> RGB and sample luminance on every 4th pixel
     rgb = bytearray(dst_w * dst_h * 3)
     luma_sum = 0.0
     lit_count = 0
@@ -204,18 +257,35 @@ def capture_window_png(hwnd: int, out_path: Path, max_width: int = 640) -> dict[
             if luma > 16.0:
                 lit_count += 1
 
-    png_bytes = encode_png_rgb(dst_w, dst_h, bytes(rgb))
+    return {
+        "ok": True,
+        "rgb": bytes(rgb),
+        "width": dst_w,
+        "height": dst_h,
+        "sourceWidth": src_w,
+        "sourceHeight": src_h,
+        "meanLuma": round(luma_sum / max(1, sample_count), 1),
+        "litShare": round(lit_count / max(1, sample_count), 3),
+    }
+
+
+def capture_window_png(hwnd: int, out_path: Path, max_width: int = 640) -> dict[str, Any]:
+    """Capture a window's client area to a compact PNG and report luminance metrics."""
+    cap = capture_window_rgb(hwnd, max_width=max_width)
+    if not cap.get("ok"):
+        return cap
+    png_bytes = encode_png_rgb(int(cap["width"]), int(cap["height"]), cap["rgb"])
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(png_bytes)
 
     return {
         "ok": True,
         "path": str(out_path.resolve()),
-        "width": dst_w,
-        "height": dst_h,
-        "sourceWidth": src_w,
-        "sourceHeight": src_h,
+        "width": cap["width"],
+        "height": cap["height"],
+        "sourceWidth": cap["sourceWidth"],
+        "sourceHeight": cap["sourceHeight"],
         "bytes": len(png_bytes),
-        "meanLuma": round(luma_sum / max(1, sample_count), 1),
-        "litShare": round(lit_count / max(1, sample_count), 3),
+        "meanLuma": cap["meanLuma"],
+        "litShare": cap["litShare"],
     }

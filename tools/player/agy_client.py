@@ -151,6 +151,53 @@ def extract_json_object(text: str) -> dict[str, Any] | None:
     return None
 
 
+def extract_usage_metrics(
+    usage: dict[str, Any] | None,
+    raw_text: str,
+    latency_ms: float,
+) -> dict[str, Any]:
+    """Extract outputTokens and measured TPS (tokens/s) from ACP usage payload."""
+    u = usage if isinstance(usage, dict) else {}
+    out_tok: int | None = None
+    for k in ("outputTokens", "output_tokens", "completionTokens", "completion_tokens", "candidatesTokenCount"):
+        val = u.get(k)
+        if isinstance(val, (int, float)) and val >= 0:
+            out_tok = int(val)
+            break
+    thought_tok = 0
+    for k in ("thoughtTokens", "thought_tokens", "reasoningTokens", "reasoning_tokens"):
+        val = u.get(k)
+        if isinstance(val, (int, float)) and val > 0:
+            thought_tok = int(val)
+            break
+    in_tok: int | None = None
+    for k in ("inputTokens", "input_tokens", "promptTokens", "prompt_tokens", "promptTokenCount"):
+        val = u.get(k)
+        if isinstance(val, (int, float)) and val >= 0:
+            in_tok = int(val)
+            break
+
+    if out_tok is not None:
+        source = "acp"
+        effective_out = out_tok + thought_tok
+    else:
+        source = "estimated"
+        # Conservative UTF-8 CJK/ASCII mixed token approximation (~2.5 chars/token)
+        effective_out = max(1, int(round(len(raw_text or "") / 2.5))) if (raw_text or "").strip() else 0
+        out_tok = effective_out
+
+    sec = max(0.001, float(latency_ms) / 1000.0)
+    tps = round(effective_out / sec, 2) if effective_out > 0 else 0.0
+    return {
+        "outputTokens": effective_out,
+        "rawOutputTokens": out_tok,
+        "thoughtTokens": thought_tok,
+        "inputTokens": in_tok,
+        "tps": tps,
+        "usageSource": source,
+    }
+
+
 class AgyBrainSession:
     """Persistent interruptible Antigravity ACP session with dynamic model/tier switching."""
 
@@ -201,6 +248,9 @@ class AgyBrainSession:
         self.cancelled_count: int = 0
         self.steers_sent: int = 0
         self.last_latency_ms: float = 0.0
+        self.total_output_tokens: int = 0
+        self.total_latency_ms: float = 0.0
+        self.last_tps: float = 0.0
         self.last_error: str | None = None
 
     def _write_json_line(self, payload: dict[str, Any]) -> None:
@@ -481,6 +531,10 @@ class AgyBrainSession:
 
                 parsed = extract_json_object(raw_text)
                 usage = (res.get("result") or {}).get("usage") or {}
+                metrics = extract_usage_metrics(usage, raw_text, dt_ms)
+                self.total_output_tokens += int(metrics["outputTokens"])
+                self.total_latency_ms += dt_ms
+                self.last_tps = float(metrics["tps"])
                 if parsed is None:
                     self.errors += 1
                     self.last_error = "json_parse_failed"
@@ -492,6 +546,9 @@ class AgyBrainSession:
                         "raw": raw_text[:600],
                         "model": target_model,
                         "usage": usage,
+                        "outputTokens": metrics["outputTokens"],
+                        "tps": metrics["tps"],
+                        "usageSource": metrics["usageSource"],
                         "imageAttached": attached_image,
                     }
                 self.last_error = None
@@ -504,6 +561,9 @@ class AgyBrainSession:
                     "model": target_model,
                     "steerMode": self.steer_mode,
                     "usage": usage,
+                    "outputTokens": metrics["outputTokens"],
+                    "tps": metrics["tps"],
+                    "usageSource": metrics["usageSource"],
                     "imageAttached": attached_image,
                 }
             except Exception as exc:

@@ -37,7 +37,12 @@ from blackboard import (  # noqa: E402
     normalize_stance,
     write_thought_file,
 )
-from window_capture import capture_window_png, find_guest_window  # noqa: E402
+from window_capture import (  # noqa: E402
+    capture_window_png,
+    capture_window_rgb,
+    find_guest_window,
+    write_comparison_png,
+)
 
 # Stock protocol/actions.lua bitmask values
 BUTTON_BITS: dict[str, int] = {
@@ -176,6 +181,7 @@ def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | Non
             "traits": hero.get("traits") or [],
             "alive": hero.get("alive", True),
             "blocked": hero.get("blocked"),
+            "inputAllowed": hero.get("inputAllowed", True),
         }
 
     modals = raw.get("modals") if isinstance(raw.get("modals"), dict) else {}
@@ -197,6 +203,7 @@ def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | Non
         "allies": allies,
         "hostileProjectiles": projectiles,
         "bossBars": raw.get("bossBars") or [],
+        "events": raw.get("events") or [],
         "modals": modals,
         "thought": raw.get("thought"),
     }
@@ -271,6 +278,12 @@ def format_observe_text(view: dict[str, Any]) -> str:
         lines.append(f"MODAL EXIT_VOTE: {modals['exitVote']}")
     if modals.get("cutsceneLock"):
         lines.append("MODAL CUTSCENE_LOCK: active")
+    game_events = view.get("events") or []
+    if game_events:
+        lines.append(
+            "RecentEvents: "
+            + "; ".join(f"#{e.get('seq')} {e.get('kind')}:{e.get('summary')}" for e in game_events[-3:])
+        )
     return "\n".join(lines)
 
 
@@ -354,6 +367,33 @@ class PlayerSeatClient:
         res = capture_window_png(hwnd, target, max_width=max_width)
         res["windowTitle"] = title
         return res
+
+    def capture_frame_rgb(self, max_width: int = 440) -> dict[str, Any]:
+        hwnd, title = find_guest_window(self.package_root, self.seat)
+        if hwnd is None:
+            return {"ok": False, "error": f"guest{self.seat}_window_not_found"}
+        res = capture_window_rgb(hwnd, max_width=max_width)
+        res["windowTitle"] = title
+        return res
+
+    def write_comparison_screenshot(
+        self,
+        prev_frame: dict[str, Any],
+        curr_frame: dict[str, Any],
+        out_path: Path | None = None,
+    ) -> dict[str, Any]:
+        if not (prev_frame.get("ok") and curr_frame.get("ok")):
+            return {"ok": False, "error": "invalid_frames"}
+        if prev_frame.get("width") != curr_frame.get("width") or prev_frame.get("height") != curr_frame.get("height"):
+            return {"ok": False, "error": "frame_size_mismatch"}
+        target = out_path or (self.blackboard.root / "screenshots" / f"guest{self.seat}_cmp_{int(time.time() * 1000)}.png")
+        return write_comparison_png(
+            prev_frame["rgb"],
+            curr_frame["rgb"],
+            int(curr_frame["width"]),
+            int(curr_frame["height"]),
+            target,
+        )
 
     # ------------------------------------------------------ pure-player pad --
 

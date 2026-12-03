@@ -1,0 +1,788 @@
+"""Standalone pure-player local Navigator for Hades2Together AgentPlayer.
+
+Uses ONLY read-only local observations (hero x/y pose and target coordinates)
+to build an online occupancy grid (traversed free cells vs blocked wall cells),
+run bounded 8-connected A* pathfinding around discovered obstacles, and combine
+blocked-heading taboo + sustained concave-corner escape + local taboo obstacle
+repulsion into legal virtual-gamepad movement vectors (moveX, moveY).
+
+Also maintains a recent trajectory buffer and continuous target-progress timer
+so the upper Slow Brain (Gemini) can be woken up with a live screenshot +
+trajectory coordinates if the hero remains stuck (~6s) despite local avoidance,
+and can inject a temporary `navOverride` detour waypoint or heading.
+"""
+
+from __future__ import annotations
+
+import heapq
+import math
+from dataclasses import dataclass, field
+from typing import Any
+
+
+DIRECTION_HEADING_DEG: dict[str, float] = {
+    "east": 0.0,
+    "e": 0.0,
+    "right": 0.0,
+    "se": 45.0,
+    "southeast": 45.0,
+    "south": 90.0,
+    "s": 90.0,
+    "down": 90.0,
+    "sw": 135.0,
+    "southwest": 135.0,
+    "west": 180.0,
+    "w": 180.0,
+    "left": 180.0,
+    "nw": 225.0,
+    "northwest": 225.0,
+    "north": 270.0,
+    "n": 270.0,
+    "up": 270.0,
+    "ne": 315.0,
+    "northeast": 315.0,
+}
+
+
+def normalize_vec(dx: float, dy: float) -> tuple[float, float]:
+    mag = math.hypot(dx, dy)
+    if mag < 1e-6:
+        return 0.0, 0.0
+    return dx / mag, dy / mag
+
+
+def wrap_angle_rad(ang: float) -> float:
+    """Wrap angle in radians to (-pi, pi]."""
+    while ang <= -math.pi:
+        ang += 2.0 * math.pi
+    while ang > math.pi:
+        ang -= 2.0 * math.pi
+    return ang
+
+
+def angle_diff_rad(a: float, b: float) -> float:
+    return abs(wrap_angle_rad(a - b))
+
+
+@dataclass
+class LocalNavigator:
+    """Online occupancy-grid + A* + sector-taboo + corner-escape navigator."""
+
+    CELL_SIZE: float = 75.0
+    FREE_CELL_TTL: float = 45.0
+    BLOCKED_CELL_TTL: float = 28.0
+    ASTAR_MAX_EXPANSIONS: int = 420
+    ASTAR_MARGIN_CELLS: int = 10
+
+    STALL_WINDOW_SEC: float = 0.60
+    ESCAPE_STALL_WINDOW_SEC: float = 0.45
+    STALL_MIN_PROJ: float = 20.0
+    STALL_MIN_MOVED: float = 32.0
+    HEADING_TABOO_TTL: float = 7.5
+    HEADING_TABOO_HALF_RAD: float = math.radians(38.0)
+    SPOT_TABOO_TTL: float = 10.5
+    SPOT_TABOO_RADIUS: float = 200.0
+    MAX_TABOO_ENTRIES: int = 14
+
+    TRAIL_SAMPLE_SEC: float = 0.40
+    TRAIL_MAX_POINTS: int = 24
+    PROGRESS_IMPROVE_PX: float = 55.0
+    EXPECTED_RUN_SPEED_PX_S: float = 280.0
+    ETA_MOVE_WINDOW_SEC: float = 3.0
+    DASH_BIT: int = 8
+
+    room_key: str | None = None
+    win_start_t: float | None = None
+    win_start_x: float = 0.0
+    win_start_y: float = 0.0
+    cmd_sum_x: float = 0.0
+    cmd_sum_y: float = 0.0
+    cmd_samples: int = 0
+    last_cmd_x: float = 0.0
+    last_cmd_y: float = 0.0
+    last_cmd_t: float = -10.0
+
+    # Online occupancy grid: cell (gx, gy) -> expire_at
+    free_cells: dict[tuple[int, int], float] = field(default_factory=dict)
+    blocked_cells: dict[tuple[int, int], float] = field(default_factory=dict)
+
+    # Short-term sector & local coordinate taboo memory
+    blocked_headings: list[tuple[float, float, float, float]] = field(default_factory=list)
+    taboo_spots: list[tuple[float, float, float]] = field(default_factory=list)
+
+    # Sustained dead-end / concave corner escape state
+    escape_until: float = -1.0
+    escape_dir: tuple[float, float] | None = None
+    escape_origin: tuple[float, float] = (0.0, 0.0)
+    escape_level: int = 0
+    escape_sign: int = 1
+    escape_count: int = 0
+
+    # Recent trajectory and continuous goal-progress stagnation tracker (for ~6s slow-brain nav_stuck wakeup)
+    trail: list[tuple[float, float, float]] = field(default_factory=list)
+    last_trail_t: float = -10.0
+    stuck_target_key: str | None = None
+    stuck_best_dist: float | None = None
+    stuck_anchor_x: float | None = None
+    stuck_anchor_y: float | None = None
+    stuck_progress_at: float | None = None
+    last_astar_path_len: int = 0
+    # Rolling ~3s movement-efficiency samples: (t, x, y, commanded_moving)
+    move_samples: list[tuple[float, float, float, bool]] = field(default_factory=list)
+    last_eta_move: float = 1.0
+    dash_blocked_count: int = 0
+
+    def _to_cell(self, x: float, y: float) -> tuple[int, int]:
+        return int(math.floor(x / self.CELL_SIZE)), int(math.floor(y / self.CELL_SIZE))
+
+    def _cell_center(self, cell: tuple[int, int]) -> tuple[float, float]:
+        return (cell[0] + 0.5) * self.CELL_SIZE, (cell[1] + 0.5) * self.CELL_SIZE
+
+    def reset_window(self, hx: float | None = None, hy: float | None = None, now: float | None = None) -> None:
+        if hx is not None and hy is not None and now is not None:
+            self.win_start_t = now
+            self.win_start_x = hx
+            self.win_start_y = hy
+        else:
+            self.win_start_t = None
+        self.cmd_sum_x = 0.0
+        self.cmd_sum_y = 0.0
+        self.cmd_samples = 0
+
+    def reset_progress_timer(self, now: float | None = None) -> None:
+        self.stuck_best_dist = None
+        self.stuck_anchor_x = None
+        self.stuck_anchor_y = None
+        self.stuck_progress_at = now
+
+    def reset_room(self, room_key: str) -> None:
+        self.room_key = room_key
+        self.reset_window()
+        self.free_cells.clear()
+        self.blocked_cells.clear()
+        self.blocked_headings.clear()
+        self.taboo_spots.clear()
+        self.escape_until = -1.0
+        self.escape_dir = None
+        self.escape_level = 0
+        self.escape_count = 0
+        self.trail.clear()
+        self.last_trail_t = -10.0
+        self.stuck_target_key = None
+        self.reset_progress_timer(None)
+        self.last_astar_path_len = 0
+        self.move_samples.clear()
+        self.last_eta_move = 1.0
+
+    def sync_room(self, room_key: str) -> None:
+        if room_key != self.room_key:
+            self.reset_room(room_key)
+
+    def _prune(self, now: float) -> None:
+        self.blocked_headings = [(a, bx, by, exp) for a, bx, by, exp in self.blocked_headings if exp > now]
+        self.taboo_spots = [(sx, sy, exp) for sx, sy, exp in self.taboo_spots if exp > now]
+        if self.blocked_cells:
+            self.blocked_cells = {c: exp for c, exp in self.blocked_cells.items() if exp > now}
+        if self.free_cells and len(self.free_cells) > 512:
+            self.free_cells = {c: exp for c, exp in self.free_cells.items() if exp > now}
+
+    def observe_pose(
+        self,
+        hx: float | None,
+        hy: float | None,
+        now: float,
+        *,
+        target_key: str | None = None,
+        target_dist: float | None = None,
+        actively_navigating: bool = False,
+    ) -> None:
+        """Record traversed free cell, append trajectory ring buffer, and update stagnation timer."""
+        if not isinstance(hx, (int, float)) or not isinstance(hy, (int, float)):
+            return
+        hx_f, hy_f = float(hx), float(hy)
+        cell = self._to_cell(hx_f, hy_f)
+        self.free_cells[cell] = now + self.FREE_CELL_TTL
+        # If the hero actually entered a cell previously thought blocked, clear it
+        self.blocked_cells.pop(cell, None)
+
+        if (now - self.last_trail_t) >= self.TRAIL_SAMPLE_SEC or not self.trail:
+            self.trail.append((round(now, 2), round(hx_f, 1), round(hy_f, 1)))
+            if len(self.trail) > self.TRAIL_MAX_POINTS:
+                self.trail = self.trail[-self.TRAIL_MAX_POINTS :]
+            self.last_trail_t = now
+
+        self.move_samples.append((now, hx_f, hy_f, bool(actively_navigating)))
+        cutoff = now - self.ETA_MOVE_WINDOW_SEC - 0.5
+        if len(self.move_samples) > 48:
+            self.move_samples = [s for s in self.move_samples if s[0] >= cutoff]
+
+        if not actively_navigating:
+            self.reset_progress_timer(now)
+            return
+
+        if target_key != self.stuck_target_key:
+            self.stuck_target_key = target_key
+            self.stuck_best_dist = target_dist
+            self.stuck_anchor_x = hx_f
+            self.stuck_anchor_y = hy_f
+            self.stuck_progress_at = now
+            return
+
+        if self.stuck_progress_at is None:
+            self.stuck_progress_at = now
+            self.stuck_best_dist = target_dist
+            self.stuck_anchor_x = hx_f
+            self.stuck_anchor_y = hy_f
+            return
+
+        made_progress = False
+        if target_dist is not None:
+            if self.stuck_best_dist is None or target_dist < self.stuck_best_dist - self.PROGRESS_IMPROVE_PX:
+                self.stuck_best_dist = target_dist
+                made_progress = True
+        elif self.stuck_anchor_x is not None and self.stuck_anchor_y is not None:
+            if math.hypot(hx_f - self.stuck_anchor_x, hy_f - self.stuck_anchor_y) >= 85.0:
+                made_progress = True
+
+        if made_progress:
+            self.stuck_progress_at = now
+            self.stuck_anchor_x = hx_f
+            self.stuck_anchor_y = hy_f
+
+    def movement_efficiency(self, now: float, window_sec: float | None = None) -> dict[str, float]:
+        """Compute objective movement efficiency eta_move = net_disp / expected_disp over recent window."""
+        win = float(window_sec if window_sec is not None else self.ETA_MOVE_WINDOW_SEC)
+        recent = [s for s in self.move_samples if (now - s[0]) <= win and s[3]]
+        if len(recent) < 2:
+            return {"netDisplacementPx": 0.0, "expectedDisplacementPx": 0.0, "etaMove": 1.0, "windowSec": 0.0}
+        t0, x0, y0, _ = recent[0]
+        t1, x1, y1, _ = recent[-1]
+        dt = max(0.0, t1 - t0)
+        net_disp = math.hypot(x1 - x0, y1 - y0)
+        if dt < 0.35:
+            return {
+                "netDisplacementPx": round(net_disp, 1),
+                "expectedDisplacementPx": round(dt * self.EXPECTED_RUN_SPEED_PX_S, 1),
+                "etaMove": 1.0,
+                "windowSec": round(dt, 2),
+            }
+        expected = max(1.0, dt * self.EXPECTED_RUN_SPEED_PX_S)
+        eta = max(0.0, min(1.0, net_disp / expected))
+        self.last_eta_move = eta
+        return {
+            "netDisplacementPx": round(net_disp, 1),
+            "expectedDisplacementPx": round(expected, 1),
+            "etaMove": round(eta, 3),
+            "windowSec": round(dt, 2),
+        }
+
+    def is_heading_blocked(self, dx: float, dy: float, hx: float | None, hy: float | None, now: float) -> bool:
+        """Return True if moving/dashing along (dx, dy) points into a known blocked sector or blocked grid cell."""
+        if not isinstance(hx, (int, float)) or not isinstance(hy, (int, float)):
+            return False
+        nx, ny = normalize_vec(dx, dy)
+        if abs(nx) < 1e-6 and abs(ny) < 1e-6:
+            return False
+        self._prune(now)
+        hx_f, hy_f = float(hx), float(hy)
+        ang = math.atan2(ny, nx)
+        if self._heading_taboo_penalty(ang, hx_f, hy_f, now) >= 4.0:
+            return True
+        for probe_d in (self.CELL_SIZE * 0.72, self.CELL_SIZE * 1.30):
+            cell = self._to_cell(hx_f + nx * probe_d, hy_f + ny * probe_d)
+            if cell in self.blocked_cells:
+                return True
+        return False
+
+    def filter_dash(
+        self,
+        hx: float | None,
+        hy: float | None,
+        dx: float,
+        dy: float,
+        buttons: int,
+        now: float,
+    ) -> int:
+        """Strip Dash (Rush) bit if the commanded heading points into a blocked wall/stump sector."""
+        if not (int(buttons) & self.DASH_BIT):
+            return int(buttons)
+        if self.is_heading_blocked(dx, dy, hx, hy, now):
+            self.dash_blocked_count += 1
+            return int(buttons) & ~self.DASH_BIT
+        return int(buttons)
+
+    def stuck_seconds(self, now: float) -> float:
+        if self.stuck_progress_at is None:
+            return 0.0
+        return max(0.0, now - self.stuck_progress_at)
+
+    def telemetry(
+        self,
+        now: float,
+        hx: float | None,
+        hy: float | None,
+        target_x: float | None = None,
+        target_y: float | None = None,
+        target_label: str = "goal",
+    ) -> dict[str, Any]:
+        """Objective navigation & efficiency telemetry for Fast Brain self-diagnosis."""
+        self._prune(now)
+        eff = self.movement_efficiency(now)
+        return {
+            "stuckForSec": round(self.stuck_seconds(now), 2),
+            "netDisplacementPx": eff["netDisplacementPx"],
+            "expectedDisplacementPx": eff["expectedDisplacementPx"],
+            "etaMove": eff["etaMove"],
+            "targetLabel": target_label,
+            "heroPos": [round(float(hx), 1), round(float(hy), 1)] if isinstance(hx, (int, float)) and isinstance(hy, (int, float)) else None,
+            "targetPos": [round(float(target_x), 1), round(float(target_y), 1)] if isinstance(target_x, (int, float)) and isinstance(target_y, (int, float)) else None,
+            "blockedCellsCount": len(self.blocked_cells),
+            "escapeAttempts": self.escape_count,
+            "dashBlockedCount": self.dash_blocked_count,
+            "blockedHeadingsDeg": [round(math.degrees(a) % 360.0, 1) for a, _, _, _ in self.blocked_headings[-6:]],
+            "tabooSpots": [[round(sx, 1), round(sy, 1)] for sx, sy, _ in self.taboo_spots[-6:]],
+            "recentTrail": [[x, y] for _, x, y in self.trail[-8:]],
+        }
+
+    def stuck_report(
+        self,
+        now: float,
+        hx: float | None,
+        hy: float | None,
+        target_x: float | None = None,
+        target_y: float | None = None,
+        target_label: str = "goal",
+    ) -> dict[str, Any]:
+        """Alias for telemetry() preserving backward compatibility."""
+        return self.telemetry(now, hx, hy, target_x=target_x, target_y=target_y, target_label=target_label)
+
+    def _mark_blocked_ahead(self, hx: float, hy: float, ux: float, uy: float, now: float) -> None:
+        """Mark the grid cell(s) directly ahead of a stalled hero as blocked obstacles."""
+        hero_cell = self._to_cell(hx, hy)
+        exp = now + self.BLOCKED_CELL_TTL
+        for probe_d in (self.CELL_SIZE * 0.72, self.CELL_SIZE * 1.35):
+            bx = hx + ux * probe_d
+            by = hy + uy * probe_d
+            cell = self._to_cell(bx, by)
+            if cell != hero_cell:
+                self.blocked_cells[cell] = exp
+
+    def _add_blocked_heading(self, ang: float, hx: float, hy: float, now: float) -> None:
+        ang = wrap_angle_rad(ang)
+        exp = now + self.HEADING_TABOO_TTL
+        for idx, (old_a, old_x, old_y, _) in enumerate(self.blocked_headings):
+            if angle_diff_rad(old_a, ang) < math.radians(22.0) and math.hypot(hx - old_x, hy - old_y) < 160.0:
+                self.blocked_headings[idx] = (ang, hx, hy, exp)
+                return
+        self.blocked_headings.append((ang, hx, hy, exp))
+        if len(self.blocked_headings) > self.MAX_TABOO_ENTRIES:
+            self.blocked_headings = self.blocked_headings[-self.MAX_TABOO_ENTRIES :]
+
+    def _add_taboo_spot(self, hx: float, hy: float, now: float) -> None:
+        exp = now + self.SPOT_TABOO_TTL
+        for idx, (sx, sy, _) in enumerate(self.taboo_spots):
+            if math.hypot(hx - sx, hy - sy) < 85.0:
+                self.taboo_spots[idx] = ((sx + hx) * 0.5, (sy + hy) * 0.5, exp)
+                return
+        self.taboo_spots.append((hx, hy, exp))
+        if len(self.taboo_spots) > self.MAX_TABOO_ENTRIES:
+            self.taboo_spots = self.taboo_spots[-self.MAX_TABOO_ENTRIES :]
+
+    def _heading_taboo_penalty(self, ang: float, hx: float, hy: float, now: float) -> float:
+        pen = 0.0
+        for b_ang, bx, by, exp in self.blocked_headings:
+            decay = max(0.25, min(1.0, (exp - now) / self.HEADING_TABOO_TTL))
+            dist = math.hypot(hx - bx, hy - by)
+            if dist <= 240.0:
+                spatial = 1.0
+            elif dist >= 460.0:
+                spatial = 0.12
+            else:
+                spatial = 1.0 - 0.88 * ((dist - 240.0) / 220.0)
+            weight = decay * spatial
+            diff = angle_diff_rad(ang, b_ang)
+            if diff <= self.HEADING_TABOO_HALF_RAD:
+                pen += 12.0 * weight * (1.0 - 0.35 * (diff / self.HEADING_TABOO_HALF_RAD))
+            elif diff <= self.HEADING_TABOO_HALF_RAD * 1.55:
+                pen += 2.5 * weight * (1.0 - (diff - self.HEADING_TABOO_HALF_RAD) / (self.HEADING_TABOO_HALF_RAD * 0.55))
+        return pen
+
+    def _spot_probe_penalty(self, hx: float, hy: float, ang: float, now: float, probe_dist: float = 140.0) -> float:
+        px = hx + math.cos(ang) * probe_dist
+        py = hy + math.sin(ang) * probe_dist
+        pen = 0.0
+        for sx, sy, exp in self.taboo_spots:
+            d = math.hypot(px - sx, py - sy)
+            if d < self.SPOT_TABOO_RADIUS:
+                decay = max(0.25, min(1.0, (exp - now) / self.SPOT_TABOO_TTL))
+                pen += 4.5 * decay * ((self.SPOT_TABOO_RADIUS - d) / self.SPOT_TABOO_RADIUS)
+        # Also penalize heading straight into a known blocked occupancy cell
+        probe_cell = self._to_cell(hx + math.cos(ang) * self.CELL_SIZE, hy + math.sin(ang) * self.CELL_SIZE)
+        if probe_cell in self.blocked_cells:
+            pen += 8.0
+        return pen
+
+    def _astar_lookahead(
+        self,
+        hx: float,
+        hy: float,
+        gx: float,
+        gy: float,
+        now: float,
+    ) -> tuple[float, float] | None:
+        """Bounded 8-connected A* over the online occupancy grid; returns unit direction to lookahead waypoint."""
+        if not self.blocked_cells and not self.taboo_spots:
+            self.last_astar_path_len = 0
+            return None
+
+        start = self._to_cell(hx, hy)
+        goal = self._to_cell(gx, gy)
+        if start == goal:
+            self.last_astar_path_len = 0
+            return None
+
+        # Bound search rectangle around start and goal so A* stays sub-millisecond even across long Hub maps
+        dx_g, dy_g = gx - hx, gy - hy
+        dist_g = math.hypot(dx_g, dy_g)
+        if dist_g > 1500.0:
+            # Plan toward a local horizon 1200px toward goal to keep grid search fast and tight
+            ux, uy = dx_g / dist_g, dy_g / dist_g
+            goal = self._to_cell(hx + ux * 1200.0, hy + uy * 1200.0)
+
+        min_x = min(start[0], goal[0]) - self.ASTAR_MARGIN_CELLS
+        max_x = max(start[0], goal[0]) + self.ASTAR_MARGIN_CELLS
+        min_y = min(start[1], goal[1]) - self.ASTAR_MARGIN_CELLS
+        max_y = max(start[1], goal[1]) + self.ASTAR_MARGIN_CELLS
+
+        blocked = self.blocked_cells
+        free = self.free_cells
+        taboo = self.taboo_spots
+
+        def cell_extra_cost(c: tuple[int, int]) -> float:
+            cost = 0.0 if c in free else 0.15
+            cx, cy = self._cell_center(c)
+            # Soft clearance inflation near blocked cells
+            for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if (c[0] + ox, c[1] + oy) in blocked:
+                    cost += 3.2
+                    break
+            # Strong repulsion inside active local taboo dead-end zones so A* arcs cleanly around concave pockets
+            for sx, sy, exp in taboo:
+                d = math.hypot(cx - sx, cy - sy)
+                if d < self.SPOT_TABOO_RADIUS:
+                    decay = max(0.25, min(1.0, (exp - now) / self.SPOT_TABOO_TTL))
+                    cost += 14.0 * decay * ((self.SPOT_TABOO_RADIUS - d) / self.SPOT_TABOO_RADIUS)
+            return cost
+
+        def h_octile(a: tuple[int, int], b: tuple[int, int]) -> float:
+            dx = abs(a[0] - b[0])
+            dy = abs(a[1] - b[1])
+            return max(dx, dy) + (1.4142135623730951 - 1.0) * min(dx, dy)
+
+        open_heap: list[tuple[float, float, tuple[int, int]]] = [(h_octile(start, goal), 0.0, start)]
+        g_score: dict[tuple[int, int], float] = {start: 0.0}
+        came_from: dict[tuple[int, int], tuple[int, int]] = {}
+        closed: set[tuple[int, int]] = set()
+        best_node = start
+        best_h = h_octile(start, goal)
+
+        neighbors = (
+            (1, 0, 1.0),
+            (-1, 0, 1.0),
+            (0, 1, 1.0),
+            (0, -1, 1.0),
+            (1, 1, 1.4142135623730951),
+            (1, -1, 1.4142135623730951),
+            (-1, 1, 1.4142135623730951),
+            (-1, -1, 1.4142135623730951),
+        )
+
+        expansions = 0
+        reached = False
+        while open_heap and expansions < self.ASTAR_MAX_EXPANSIONS:
+            _, cur_g, cur = heapq.heappop(open_heap)
+            if cur in closed:
+                continue
+            closed.add(cur)
+            expansions += 1
+            cur_h = h_octile(cur, goal)
+            if cur_h < best_h:
+                best_h = cur_h
+                best_node = cur
+            if cur == goal:
+                best_node = cur
+                reached = True
+                break
+
+            cx, cy = cur
+            for ox, oy, step_len in neighbors:
+                nc = (cx + ox, cy + oy)
+                if nc in closed:
+                    continue
+                if nc[0] < min_x or nc[0] > max_x or nc[1] < min_y or nc[1] > max_y:
+                    continue
+                if nc != goal and nc in blocked:
+                    continue
+                # Prevent corner-cutting diagonally between two blocked orthogonal cells
+                if ox != 0 and oy != 0:
+                    if (cx + ox, cy) in blocked and (cx, cy + oy) in blocked:
+                        continue
+                tentative_g = cur_g + step_len + cell_extra_cost(nc)
+                if tentative_g < g_score.get(nc, 1e18):
+                    g_score[nc] = tentative_g
+                    came_from[nc] = cur
+                    heapq.heappush(open_heap, (tentative_g + h_octile(nc, goal), tentative_g, nc))
+
+        if not reached and best_node == start:
+            self.last_astar_path_len = 0
+            return None
+
+        # Reconstruct path from start -> best_node
+        path: list[tuple[int, int]] = []
+        node = best_node
+        while node in came_from:
+            path.append(node)
+            node = came_from[node]
+        path.reverse()
+        self.last_astar_path_len = len(path)
+        if not path:
+            return None
+
+        # Pick a smooth lookahead waypoint 2-3 cells along the path
+        look_idx = min(len(path) - 1, 2)
+        wx, wy = self._cell_center(path[look_idx])
+        return normalize_vec(wx - hx, wy - hy)
+
+    def _pick_escape_heading(self, base_ang: float, hx: float, hy: float, now: float) -> tuple[float, float, float]:
+        """Search +-60, +-105, +-150, 180 deg for the clearest sustained escape heading."""
+        sign = self.escape_sign
+        candidates_deg = (
+            60.0 * sign,
+            -60.0 * sign,
+            105.0 * sign,
+            -105.0 * sign,
+            150.0 * sign,
+            -150.0 * sign,
+            180.0,
+        )
+        best_ang = wrap_angle_rad(base_ang + math.radians(candidates_deg[0]))
+        best_abs_deg = abs(candidates_deg[0])
+        best_score = -1e9
+        for deg in candidates_deg:
+            cand = wrap_angle_rad(base_ang + math.radians(deg))
+            taboo_pen = self._heading_taboo_penalty(cand, hx, hy, now)
+            spot_pen = self._spot_probe_penalty(hx, hy, cand, now, probe_dist=145.0)
+            turn_pen = (abs(deg) / 180.0) * 0.65
+            score = -taboo_pen - spot_pen - turn_pen
+            if score > best_score:
+                best_score = score
+                best_ang = cand
+                best_abs_deg = abs(deg)
+
+        if best_abs_deg <= 70.0:
+            dur = 0.80
+        elif best_abs_deg <= 115.0:
+            dur = 0.95
+        elif best_abs_deg <= 160.0:
+            dur = 1.10
+        else:
+            dur = 1.20
+        return math.cos(best_ang), math.sin(best_ang), dur
+
+    def _apply_taboo_steering(self, des_x: float, des_y: float, hx: float, hy: float, now: float) -> tuple[float, float]:
+        """Steer desired heading smoothly around active local taboo zones and blocked sectors."""
+        nx, ny = normalize_vec(des_x, des_y)
+        if abs(nx) < 1e-6 and abs(ny) < 1e-6:
+            return 0.0, 0.0
+
+        steer_x, steer_y = nx, ny
+        for sx, sy, exp in self.taboo_spots:
+            dx = hx - sx
+            dy = hy - sy
+            d = math.hypot(dx, dy)
+            reach = self.SPOT_TABOO_RADIUS + 30.0
+            if d < reach:
+                decay = max(0.25, min(1.0, (exp - now) / self.SPOT_TABOO_TTL))
+                w = ((reach - d) / reach) * decay
+                if d > 1e-3:
+                    rx, ry = dx / d, dy / d
+                else:
+                    rx, ry = -nx, -ny
+                t1x, t1y = -ry, rx
+                t2x, t2y = ry, -rx
+                dot1 = t1x * nx + t1y * ny
+                dot2 = t2x * nx + t2y * ny
+                if abs(dot1 - dot2) < 0.08:
+                    tx, ty = (t1x, t1y) if self.escape_sign >= 0 else (t2x, t2y)
+                elif dot1 > dot2:
+                    tx, ty = t1x, t1y
+                else:
+                    tx, ty = t2x, t2y
+                steer_x += rx * (0.95 * w) + tx * (1.25 * w)
+                steer_y += ry * (0.95 * w) + ty * (1.25 * w)
+
+        sx, sy = normalize_vec(steer_x, steer_y)
+        if abs(sx) < 1e-6 and abs(sy) < 1e-6:
+            sx, sy = nx, ny
+
+        cur_ang = math.atan2(sy, sx)
+        if self._heading_taboo_penalty(cur_ang, hx, hy, now) >= 4.0:
+            sign = self.escape_sign
+            best_ang = cur_ang
+            best_score = -1e9
+            for deg in (0.0, 45.0 * sign, -45.0 * sign, 75.0 * sign, -75.0 * sign, 110.0 * sign, -110.0 * sign, 145.0 * sign, -145.0 * sign, 180.0):
+                cand = wrap_angle_rad(cur_ang + math.radians(deg))
+                align = math.cos(cand) * nx + math.sin(cand) * ny
+                score = align * 1.4 - self._heading_taboo_penalty(cand, hx, hy, now) - self._spot_probe_penalty(hx, hy, cand, now)
+                if score > best_score:
+                    best_score = score
+                    best_ang = cand
+            return math.cos(best_ang), math.sin(best_ang)
+        return sx, sy
+
+    def resolve_nav_override(
+        self,
+        nav_override: dict[str, Any] | None,
+        hx: float | None,
+        hy: float | None,
+        now: float,
+    ) -> tuple[float, float, float | None, float | None] | None:
+        """Parse an active slow-brain navOverride into (des_x, des_y, target_x, target_y) if still valid."""
+        if not isinstance(nav_override, dict):
+            return None
+        expires_at = nav_override.get("expiresAt")
+        if isinstance(expires_at, (int, float)) and now >= float(expires_at):
+            return None
+        wp = nav_override.get("detourWaypoint")
+        if (
+            isinstance(wp, (list, tuple))
+            and len(wp) >= 2
+            and isinstance(wp[0], (int, float))
+            and isinstance(wp[1], (int, float))
+            and isinstance(hx, (int, float))
+            and isinstance(hy, (int, float))
+        ):
+            wx, wy = float(wp[0]), float(wp[1])
+            if math.hypot(wx - float(hx), wy - float(hy)) <= 125.0:
+                return None  # Reached detour waypoint
+            dx, dy = normalize_vec(wx - float(hx), wy - float(hy))
+            return dx, dy, wx, wy
+
+        deg = nav_override.get("detourHeadingDeg")
+        if isinstance(deg, (int, float)):
+            rad = math.radians(float(deg))
+            return math.cos(rad), math.sin(rad), None, None
+
+        direction = str(nav_override.get("detourDirection") or "").strip().lower()
+        if direction in DIRECTION_HEADING_DEG:
+            rad = math.radians(DIRECTION_HEADING_DEG[direction])
+            return math.cos(rad), math.sin(rad), None, None
+        return None
+
+    def steer(
+        self,
+        hx: float | None,
+        hy: float | None,
+        des_x: float,
+        des_y: float,
+        now: float,
+        *,
+        target_x: float | None = None,
+        target_y: float | None = None,
+        nav_override: dict[str, Any] | None = None,
+        allow_escape: bool = True,
+    ) -> tuple[float, float, bool, bool]:
+        """Update online occupancy grid + stall detection and return (moveX, moveY, escaping, escape_just_started)."""
+        nx, ny = normalize_vec(des_x, des_y)
+        if not isinstance(hx, (int, float)) or not isinstance(hy, (int, float)):
+            self.reset_window()
+            return nx, ny, False, False
+
+        hx_f, hy_f = float(hx), float(hy)
+        self._prune(now)
+        self.free_cells[self._to_cell(hx_f, hy_f)] = now + self.FREE_CELL_TTL
+        self.blocked_cells.pop(self._to_cell(hx_f, hy_f), None)
+
+        # Apply active slow-brain navOverride (if present and not yet reached/expired)
+        ov = self.resolve_nav_override(nav_override, hx_f, hy_f, now)
+        if ov is not None:
+            nx, ny, ov_tx, ov_ty = ov
+            if ov_tx is not None and ov_ty is not None:
+                target_x, target_y = ov_tx, ov_ty
+
+        if abs(nx) < 1e-6 and abs(ny) < 1e-6:
+            self.reset_window()
+            return 0.0, 0.0, False, False
+
+        if self.win_start_t is None or (now - self.last_cmd_t) > 1.5:
+            self.reset_window(hx_f, hy_f, now)
+
+        in_escape = allow_escape and self.escape_dir is not None and now < (self.escape_until - 1e-6)
+
+        if self.escape_dir is not None and now >= (self.escape_until - 1e-6):
+            pulled_clear = math.hypot(hx_f - self.escape_origin[0], hy_f - self.escape_origin[1]) >= 65.0
+            self.escape_dir = None
+            self.escape_until = -1.0
+            if pulled_clear:
+                self.escape_level = 0
+            self.reset_window(hx_f, hy_f, now)
+            in_escape = False
+
+        dt = now - (self.win_start_t if self.win_start_t is not None else now)
+        disp_x = hx_f - self.win_start_x
+        disp_y = hy_f - self.win_start_y
+        moved = math.hypot(disp_x, disp_y)
+
+        if self.cmd_samples > 0:
+            ux, uy = normalize_vec(self.cmd_sum_x, self.cmd_sum_y)
+        elif abs(self.last_cmd_x) > 1e-6 or abs(self.last_cmd_y) > 1e-6:
+            ux, uy = normalize_vec(self.last_cmd_x, self.last_cmd_y)
+        else:
+            ux, uy = nx, ny
+
+        proj = disp_x * ux + disp_y * uy
+        win_limit = self.ESCAPE_STALL_WINDOW_SEC if in_escape else self.STALL_WINDOW_SEC
+        min_proj = 16.0 if in_escape else self.STALL_MIN_PROJ
+        min_moved = 26.0 if in_escape else self.STALL_MIN_MOVED
+
+        escape_just_started = False
+        if dt >= (win_limit - 1e-6) and (self.cmd_samples > 0 or dt >= (win_limit - 1e-6)):
+            if proj < min_proj and moved < min_moved:
+                blocked_ang = math.atan2(uy, ux)
+                self._mark_blocked_ahead(hx_f, hy_f, ux, uy, now)
+                self._add_blocked_heading(blocked_ang, hx_f, hy_f, now)
+                self._add_taboo_spot(hx_f, hy_f, now)
+                if allow_escape:
+                    self.escape_count += 1
+                    self.escape_level += 1
+                    if self.escape_level % 2 == 0:
+                        self.escape_sign = -self.escape_sign
+                    goal_ang = math.atan2(ny, nx)
+                    ex, ey, dur = self._pick_escape_heading(goal_ang, hx_f, hy_f, now)
+                    self.escape_dir = (ex, ey)
+                    self.escape_until = now + dur
+                    self.escape_origin = (hx_f, hy_f)
+                    in_escape = True
+                    escape_just_started = True
+                self.reset_window(hx_f, hy_f, now)
+            elif proj >= min_proj + 10.0 or moved >= min_moved + 12.0:
+                self.reset_window(hx_f, hy_f, now)
+
+        if in_escape and self.escape_dir is not None:
+            out_x, out_y = self.escape_dir
+        else:
+            # Prefer online A* pathfinding around known blocked cells / taboo zones when a target pose is known
+            plan_x, plan_y = nx, ny
+            if isinstance(target_x, (int, float)) and isinstance(target_y, (int, float)):
+                astar_dir = self._astar_lookahead(hx_f, hy_f, float(target_x), float(target_y), now)
+                if astar_dir is not None:
+                    plan_x, plan_y = astar_dir
+            out_x, out_y = self._apply_taboo_steering(plan_x, plan_y, hx_f, hy_f, now)
+
+        self.cmd_sum_x += out_x
+        self.cmd_sum_y += out_y
+        self.cmd_samples += 1
+        self.last_cmd_x = out_x
+        self.last_cmd_y = out_y
+        self.last_cmd_t = now
+        return out_x, out_y, in_escape, escape_just_started

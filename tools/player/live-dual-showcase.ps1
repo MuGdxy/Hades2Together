@@ -151,8 +151,8 @@ try {
     $null = Trio @('wait', 'map=Hub_Main', '--timeout', '30')
     $null = Trio @('wait', 'guests=Hub_Main', '--timeout', '60')
 
-    # Wait until both guests finish Hub_Main local install and export hubLocal player-observe.json
-    $hubDeadline = (Get-Date).AddSeconds(25)
+    # Wait until both guests finish Hub_Main local install AND hub_respawn cutscene completes (inputAllowed=true)
+    $hubDeadline = (Get-Date).AddSeconds(30)
     $bothHubReady = $false
     while ((Get-Date) -lt $hubDeadline) {
         $s1 = Read-GuestState 1
@@ -166,7 +166,10 @@ try {
                     $j2 = [IO.File]::ReadAllText($o2Path, $utf8) | ConvertFrom-Json
                     if ($j1.room.hubLocal -eq $true -and $j1.room.name -ceq 'Hub_Main' -and
                         $j2.room.hubLocal -eq $true -and $j2.room.name -ceq 'Hub_Main' -and
-                        $j1.doors.Count -gt 0 -and $j2.doors.Count -gt 0) {
+                        $j1.doors.Count -gt 0 -and $j2.doors.Count -gt 0 -and
+                        $j1.modals.cutsceneLock -eq $false -and $j2.modals.cutsceneLock -eq $false -and
+                        $j1.modals.cutscenePlayActive -eq $false -and $j2.modals.cutscenePlayActive -eq $false -and
+                        $j1.hero.inputAllowed -ne $false -and $j2.hero.inputAllowed -ne $false) {
                         $bothHubReady = $true
                         break
                     }
@@ -175,11 +178,10 @@ try {
         }
         Start-Sleep -Milliseconds 250
     }
-    Note "both guests ready in Hub_Main local mode: $bothHubReady"
-    if (!$bothHubReady) { throw "Guests did not settle in Hub_Main local mode with hub doors" }
+    Note "both guests ready in Hub_Main local mode (unblocked): $bothHubReady"
+    if (!$bothHubReady) { throw "Guests did not settle in Hub_Main local mode with unblocked input and hub doors" }
 
-    # Allow StartDeathLoop pool spawn presentation to settle & verify D101 UpdateLocalPad ready before recording
-    Start-Sleep -Seconds 2.5
+    Start-Sleep -Seconds 1.0
     $g1_0 = Read-GuestState 1
     $g2_0 = Read-GuestState 2
     Note "baseline guest1: localHub=$($g1_0.localHub) ownArrow=$($g1_0.ownArrow) pad=$($g1_0.padPhase)(app=$($g1_0.padApplied),ref=$($g1_0.padRefused)) grantFx=$($g1_0.grantFx) vgErrors=$($g1_0.vgErrors) persist=$($g1_0.persist) platform=$($g1_0.platform) intro=$($g1_0.introPlayed)/$($g1_0.introBanners)"
@@ -190,6 +192,11 @@ try {
         if ($rec) { Note "recording started: $($rec | ConvertTo-Json -Compress)" }
         Start-Sleep -Seconds 1.0
     }
+    try {
+        $j1Post = [IO.File]::ReadAllText("$($info.Root)\guest1\profile\Hades2Together\player-observe.json", $utf8) | ConvertFrom-Json
+        $j2Post = [IO.File]::ReadAllText("$($info.Root)\guest2\profile\Hades2Together\player-observe.json", $utf8) | ConvertFrom-Json
+        Note "post-record-start obs: g1(inputAllowed=$($j1Post.hero.inputAllowed),cutLock=$($j1Post.modals.cutsceneLock),cutPlay=$($j1Post.modals.cutscenePlayActive)) g2(inputAllowed=$($j2Post.hero.inputAllowed),cutLock=$($j2Post.modals.cutsceneLock),cutPlay=$($j2Post.modals.cutscenePlayActive))"
+    } catch {}
 
     Note "`n=== 2. Launch Dual Independent AgentPlayers (Seat 1 星光 + Seat 2 墨渊) ==="
     $env:PYTHONIOENCODING = 'utf-8'
@@ -289,8 +296,8 @@ Note "Saved Games isolation compare passed"
 if ($Publish -and $videoFile -and (Test-Path -LiteralPath $videoFile)) {
     $sha = (& git -C $Repo rev-parse --short HEAD)
     $env:PYTHONIOENCODING = 'utf-8'
-    $title = "双 AgentPlayer 一镜到底实机展示：十字路出发 → 厄瑞波斯首战清房 → 双席独立选祝福（D094 + D095–D100）"
-    $desc = "双独立 AI 玩家（席1 星光 + 席2 墨渊，各配真实 Antigravity gemini-4-hydrogen-low 快脑与 gemini-4-neon-high 慢脑，零硬编码降档、零作弊 god=OFF）从十字路水池现身出发，经备战区汇合触发冥界出发门进入厄瑞波斯（F_Opening01），一镜到底完整展示 D095–D100 客机呈现升级：D098 入场魔法阵与「厄瑞波斯」大区横幅、双席独立祝福三选一与头顶原生中文搭档互动气泡、D096 两侧原版祝福栏点亮、D097 原生弹体特效、D099 飘字震屏音乐与 D100 流畅跑动无滑步，全程满足 D040 零持久化/零平台副作用隔离不变量。"
+    $title = "双 AgentPlayer 一镜到底实机展示：D101–D104b + D105 通用导航双脑架构（十字路 → 厄瑞波斯首战清房 + 双席独立祝福）"
+    $desc = "双独立 Gemini 猫娘 AI 玩家（席1 星光 + 席2 墨渊，各配真实 Antigravity gemini-4-hydrogen-low 快脑与 gemini-4-neon-high 慢脑，零场景硬编码路径、在线占用栅格 A* 避障、快脑全程运行且严禁私自交互、慢脑消费游戏推送事件流并亲自触发门/奖励/祝福交互、零作弊 god=OFF）从十字路出发，经备战区汇合进厄瑞波斯（F_Opening01），一镜到底验证 Stage 1–2（D101 真实玩家同屏与1:1朝向弹体、D102 原版祝福弹窗与货币 HUD、D103 原生 UpdateLocalPad、D104a 过场双播、D104b 呈现镜像）及 D040 零持久化/零平台副作用隔离不变量。"
     & python $PublishPy --video $videoFile --title $title --desc $desc --task agentplayer --key 'agentplayer/showcase' --readbacks (Join-Path $Out 'readbacks.json') --commit $sha
 }
 

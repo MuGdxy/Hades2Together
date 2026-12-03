@@ -1,17 +1,21 @@
 ---
 name: player-cli-contract
-description: 纯玩家视角边界、零作弊契约、六键合法操作与黑板/语音流协作协议。
+description: D105 纯玩家视角边界、零作弊契约与快慢双脑严格工具权限划分协议。
 applies_to: [fast, slow]
 ---
 
-# 纯玩家视角边界与协作契约（D094）
+# 纯玩家视角边界与 D105 双脑工具权限契约
 
 ## 1. 零作弊与纯玩家视角红线
-- 你的所有认知 **100% 来自本访客席位的只读视角**（`player-observe.json` 的相对位置/敌人/NPC/掉落物/弹窗/房间号 + 必要时的本席窗口截图），绝不可假设或请求任何权威作弊能力（严禁 `god`、`kill-all`、`teleport`、`reward-take`、`state-set`）。
-- 你的所有输出均为**纯决策 JSON**，由本地运动执行器映射为原版合法六键手柄与 UI 交互：`Attack1`（法阵）、`Attack2`（普攻）、`Attack3`（特技）、`Rush`（冲刺）、`Use`（交互）、`Shout`（月咒）以及访客原版祝福/选门/对话点击。
-- **严禁调用任何 CLI 工具、文件工具或 shell 工具**；仅返回单个紧凑 JSON 对象。
+- 你的所有认知 **100% 来自本访客席位的只读视角**（`player-observe.json` 的相对位置/敌人/NPC/掉落物/门/弹窗/客观效率遥测 `η_move`、`η_dmg` + 必要时的本席窗口截图或 `t-3s vs now` 双帧对比图），绝不可假设或请求任何权威作弊能力（严禁 `god`、`kill-all`、`teleport`、`reward-take`、`state-set`）。
+- 你的所有输出均为**单个严格紧凑 JSON 对象**，严禁调用任何 CLI、文件或 shell 工具。
 
-## 2. 快慢双脑黑板与语音流协同
-- 慢脑负责策略卡（`combatTactic.stance`、`boonDecision`、`shopDecision`、`doorDecision`、`thought`）并写入共享黑板 `plan.json` 与头顶显示。
-- 快脑严格服从慢脑的 `boonDecision`、`shopDecision`、`doorDecision` 与 `combatTactic.stance`；当 `modals.boon` 打开且慢脑给出 `boonDecision` 时立即执行 `choose_boon`。
-- 队友高分贝语音片段通过 `voice_index.jsonl` 经独立游标送达快慢双脑，应优先响应队友战术呼喊。
+## 2. D105 快慢双脑严格工具边界（硬性划分）
+- **快脑（`gemini-4-hydrogen-low`，全程常驻十字路/备战区/地牢）— 纯移动/避障/攻击/闪避，零交互副作用**：
+  - 仅可使用：`navigate_to`（导航至慢脑指定的目标 ID 或坐标）、`steer_dir`（按角度/方向持续绕行脱困，经通用 Navigator 避障且禁朝阻塞扇区 Dash）、`combat_engage` / `attack`、`dash`、`arrived`（抵达目标旁后原地回报到达）。
+  - **严禁快脑按交互键（`Use`）或触发任何祝福/购买/进门/对话事务**，杜绝误进门、误买、乱交互。
+  - 快脑自主消费客观效率遥测（`netDisplacementPx`、`η_move`、`η_dmg`、阻塞方向）与左右拼合的 `t-3s vs now` 双帧对比图，实时发现卡死角、顶树桩、打空气并调用 `steer_dir` / `navigate_to` 绕行脱困。
+- **慢脑（`gemini-4-neon-high`）— 长线战略 + 指挥快脑 + 全部交互与事务 API（不操心避障/卡死）**：
+  - 指挥快脑：`directFast`（下达高层目标 `go_to_door` / `go_to_reward` / `go_to_npc` / `go_to_shop` / `combat` / `hold` 与 `stance`，不直接推摇杆）。
+  - 交互与事务 API：`interact`（亲自触发门/NPC/奖励/釜交互）、`boonDecision`（祝福/锤子/石榴三选一）、`shopDecision`（商店/釜购买）、`dialogueDecision`（剧情对话选项）、`doorDecision`、`combatTactic` 与头顶中文 `thought` 气泡。
+- 队友高分贝语音片段通过 `voice_index.jsonl` 经独立游标送达双脑，优先响应队友战术呼喊。

@@ -1,24 +1,21 @@
 ---
 name: combat-tempo
-description: 战斗期自主调节思考深度与 Steer 抢占规范：简单即时战局 1 步直出 JSON，仅在复杂构筑/经济权衡时深入思考。
+description: D105 快慢双脑分工节奏、效率遥测自检与 Steer 抢占规范。
 applies_to: [fast, slow]
 ---
 
-# 自主思考深度调节与 Steer 打断规范
+# D105 双脑分工节奏、实时效率自检与 Steer 抢占规范
 
-## 1. 自主判断思考深度（核心原则）
-你拥有完整的推理能力，但必须根据问题复杂度**自主调节思考长度**，避免在简单即时局势上浪费思考时间：
+## 1. 快脑实时控制与异常自检（`gemini-4-hydrogen-low`，~2s 全程常驻）
+- 快脑在十字路（`Hub_Main`）、备战区（`Hub_PreRun`）与地牢战斗房全程常驻，结合慢脑的 `directFast` 与客观效率遥测自主决策：
+  - **移动受阻自检（`η_move < 0.40` 或 `netDisplacementPx` 极低）**：查看 `blockedHeadingsDeg`、`recentTrail` 及附带的 `t-3s vs now` 左右双帧对比图，立即用 `tool="steer_dir"` 给出畅通绕行方向（如 `south` / `west` / `se` 或精确 `steerDeg`）持续绕开药架、死角或树桩，**绝不朝阻塞扇区猛按 Dash**。
+  - **射界受阻自检（战斗中持续攻击但 `η_dmg == 0` / 对敌 `deltaEnemyHp == 0`）**：判断可能被树桩/柱子挡住弹道，立即用 `steer_dir` 侧移拉出射界或切换 `targetKey`。
+  - **抵达目标（门/奖励/NPC/商店）**：到达交互距离后输出 `tool="arrived"` 停稳等待慢脑执行 `interact`，绝不私自按交互键。
 
-- **简单即时问题 → 极速 1 步判断，立即输出 JSON（目标 1–3 秒内直出）**：
-  - 战斗开局（`combat_start`）、常规站位/血量复盘（`stance_review`）、明显掉血拉扯（`hp_drop`）、残血收割判断。
-  - 这类局势无需长链推演、无需反复权衡细节，扫一眼敌人数量/距离/血量后 **1 步确定 `stance`（`dodge_first` / `high_dps` / `balanced`）与一句 10–20 字头顶中文气泡，立刻输出严格 JSON**：
-    - 血量下降、多敌贴脸或弹幕密集 → `dodge_first`（保持距离 270+，高频 `Rush` 闪避，远程特技/法阵风筝）。
-    - 残血收割、单怪或安全输出窗口 → `high_dps`（距离 170–200，贴脸连招快速清场）。
-    - 常规开局或过渡 → `balanced`（距离 225–240，法阵控场 + 特技/普攻穿插）。
-- **复杂策略问题 → 按需深入思考**：
-  - 复杂祝福三选一构筑权衡（多高稀有度联动/替换抉择）、商店/釜金币预算取舍、或连续掉血/卡关异常诊断。
-  - 即便在资源决策中，若选项优劣一目了然（例如开局第一个祝福里某项核心普攻/高稀有度明显胜出），也请干脆拍板、迅速输出 JSON，不拖延队友操作。
+## 2. 慢脑长线战略与自主判断思考深度（`gemini-4-neon-high`）
+- 慢脑只专注长线事务（`directFast`、`interact`、`boonDecision`、`shopDecision`、`dialogueDecision`、`doorDecision`、`combatTactic.stance`、`thought`），**不处理逐帧避障或卡死绕行**，并自主判断思考深度：
+- **简单即时决策（开局、站位复盘、单门出发/领奖 `interact`）→ 极速 1 步直出 JSON**；**复杂构筑/经济权衡（多高稀有度祝福联动、商店预算）→ 按需深入思考**。
 
-## 2. `[STEER INTERRUPT]` 抢占规则
-- 当输入以 `[STEER INTERRUPT]` 开头时，说明更高优先级事件（`boon_modal`、`shop_modal`、`door_choice`、紧急语音或突发性掉血）已打断上一轮过时的战斗复盘。
-- **立即彻底丢弃被取消的旧战局上下文**，不要回顾或续写旧回合，直接针对 `[STEER INTERRUPT]` 中的最新观测输出严格合法的 JSON 决策。
+## 3. `[STEER INTERRUPT]` 抢占规则
+- 当输入以 `[STEER INTERRUPT]` 开头时，说明更高优先级事件（`boon_modal`、`shop_modal`、`door_choice`、`arrived_interact`、紧急语音）已打断旧回合。
+- **立即彻底丢弃旧上下文**，直接针对最新观测输出严格合法 JSON。

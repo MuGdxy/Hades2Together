@@ -57,6 +57,7 @@ from cli import (  # noqa: E402
     normalize_vec,
     screen_angle_deg,
 )
+from navigator import LocalNavigator  # noqa: E402
 from skills import (  # noqa: E402
     DEFAULT_SKILLS_DIR,
     load_skills,
@@ -69,11 +70,17 @@ from voice_stream import VoiceFilterConfig, VoiceStreamThread  # noqa: E402
 
 TRIGGER_PRIORITY: dict[str, int] = {
     "boon_modal": 100,
+    "hero_down": 98,
     "shop_modal": 95,
+    "dialogue_open": 92,
     "door_choice": 90,
+    "arrived_interact": 88,
     "urgent_voice": 85,
     "hp_drop": 50,
+    "reward_ready": 48,
     "voice_command": 45,
+    "room_clear": 42,
+    "game_event": 40,
     "erebus_enter": 35,
     "hub_prerun": 30,
     "hub_greet": 25,
@@ -81,16 +88,20 @@ TRIGGER_PRIORITY: dict[str, int] = {
     "stance_review": 10,
 }
 
-DECISION_TRIGGERS: frozenset[str] = frozenset({"boon_modal", "shop_modal", "door_choice", "urgent_voice"})
+DECISION_TRIGGERS: frozenset[str] = frozenset({"boon_modal", "shop_modal", "dialogue_open", "door_choice", "arrived_interact", "urgent_voice", "hero_down"})
 COMBAT_TRIGGERS: frozenset[str] = frozenset(
-    {"combat_start", "stance_review", "hp_drop", "voice_command", "hub_greet", "hub_prerun", "erebus_enter"}
+    {"combat_start", "stance_review", "hp_drop", "voice_command", "hub_greet", "hub_prerun", "erebus_enter", "game_event", "room_clear", "reward_ready"}
 )
+CRITICAL_GAME_EVENTS: frozenset[str] = frozenset({"boon_open", "dialogue_open", "dialogue_line", "hero_down"})
+EVENT_COALESCE_SEC: float = 0.35
 
 SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用任何工具、严禁多余文字）：
 {
   "thought": "10~20个常用汉字，Gemini社区人设，不要用[]/【】/emoji/换行",
   "thoughtStance": "dodge_first | high_dps | balanced | decision",
   "buildGoal": "当前构筑方向",
+  "directFast": null 或 {"objective": "go_to_door | go_to_reward | go_to_npc | go_to_shop | combat | hold", "targetId": null, "targetKind": "door|reward|npc|shop", "stance": "dodge_first|high_dps|balanced", "reason": "指挥快脑的目标"},
+  "interact": null 或 {"targetId": null, "targetKind": "door | reward | npc | shop", "reason": "由慢脑亲自触发交互"},
   "combatTactic": {
     "stance": "dodge_first | high_dps | balanced",
     "mode": "engage_and_kite | dodge_and_poke | rush_burst",
@@ -104,17 +115,22 @@ SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用
   },
   "boonDecision": null 或 {"opportunity": "...", "index": 1, "name": "BoonName", "reason": "简短理由"},
   "shopDecision": null 或 {"action": "buy" | "skip", "index": 1, "item": "ItemName", "reason": "简短理由"},
+  "dialogueDecision": null 或 {"op": "advance" | "choose", "index": 1, "reason": "简短理由"},
   "doorDecision": null 或 {"doorId": 12345, "reason": "简短理由"}
 }"""
 
-FAST_JSON_SCHEMA_FOOTER = """严格输出单个紧凑 JSON 对象（严禁调用任何工具）：
+FAST_JSON_SCHEMA_FOOTER = """严格输出单个紧凑 JSON 对象（严禁调用任何工具、严禁按交互键 Use）：
 {
-  "intent": "engage | kite_dodge | burst_combo | approach_reward | interact_reward | choose_boon | buy_shop | vote_door | advance_dialogue | skip_cutscene | retreat | idle",
-  "targetKey": null 或 "目标key",
+  "tool": "navigate_to | steer_dir | combat_engage | dash | arrived",
+  "targetId": null,
+  "targetPos": null,
+  "steerDeg": null,
+  "steerDirection": null,
+  "durationSec": 2.2,
+  "targetKey": null,
   "attackKind": "primary | special | cast | combo",
   "strafeSign": -1 | 0 | 1,
-  "dashBias": 0.5,
-  "boonChoiceIndex": null 或 1,
+  "dashDeg": null,
   "reason": "不超过16字的简短原因"
 }"""
 
@@ -170,6 +186,8 @@ def build_slow_prompt(
     steer_interrupt: bool = False,
     persona_label: str | None = None,
     duo_thoughts: list[dict[str, Any]] | None = None,
+    arrived_context: dict[str, Any] | None = None,
+    game_events: list[dict[str, Any]] | None = None,
 ) -> str:
     """Compact per-turn delta prompt (skills & schema already cached in warm ACP session)."""
     obs_text = format_observe_text(view)
@@ -186,11 +204,19 @@ def build_slow_prompt(
             f"当前策略卡: stance={cur_tactic.get('stance', 'balanced')}, buildGoal={plan.get('buildGoal')}",
         ]
     )
+    if game_events:
+        ev_lines = [
+            f"#{e.get('seq')} {e.get('kind')}({e.get('room') or '-'}): {e.get('summary') or ''}"
+            for e in game_events[-6:]
+        ]
+        parts.append("=== 游戏推送事件流 ===\n" + "\n".join(ev_lines))
     if duo_thoughts:
         parts.append(
             "队友最新思考: "
             + "; ".join(f"{t.get('persona', '队友')}: {t.get('text', '')}" for t in duo_thoughts[-2:])
         )
+    if arrived_context:
+        parts.append("快脑已抵达目标旁等待慢脑交互: " + json.dumps(arrived_context, ensure_ascii=False))
     if shop_context:
         parts.append("商店/釜上下文: " + json.dumps(shop_context, ensure_ascii=False))
     elif view.get("shopItems"):
@@ -202,12 +228,19 @@ def build_slow_prompt(
 
     if trigger == "boon_modal":
         parts.append("立即为当前 modals.boon 做出三选一决定（填 boonDecision 的 opportunity、1-based index、name、reason），thoughtStance 设为 decision，直给 JSON!")
+    elif trigger == "dialogue_open":
+        parts.append("检测到剧情/NPC对话弹窗，请结合哈迪斯2世界观做出 dialogueDecision（advance/choose）并用猫娘人设吐槽一句，直给 JSON!")
+    elif trigger == "arrived_interact":
+        parts.append("快脑已到位且严禁私自交互；请由慢脑输出 interact（targetId/targetKind/reason）亲自触发门或奖励交互，thoughtStance 设为 decision，直给 JSON!")
     elif trigger == "shop_modal":
         parts.append("结合金币与商品列表立即输出 shopDecision（buy/skip），thoughtStance 设为 decision，直给 JSON!")
     elif trigger == "door_choice":
         parts.append("结合已解锁房门立即输出 doorDecision（doorId、reason），thoughtStance 设为 decision，直给 JSON!")
-    elif trigger in ("hub_greet", "hub_prerun", "erebus_enter"):
-        parts.append("极速1步输出符合己方双人搭档人设的 10-18 字中文短互动（不要用[]/【】/emoji），直给 JSON!")
+    elif trigger in ("hub_greet", "hub_prerun", "erebus_enter", "game_event", "room_clear", "reward_ready"):
+        parts.append(
+            "极速1步结合最新游戏事件与哈迪斯2世界观，输出符合己方Gemini猫娘搭档人设的 10-18 字中文短互动（不要用[]/【】/emoji/茸），"
+            "并可在 directFast / interact 中下达前往下一扇门或掉落奖励的高层目标与交互授权，直给 JSON!"
+        )
     elif trigger in COMBAT_TRIGGERS:
         parts.append("战斗期极速决策：无需长篇分析，直接给出最合适的 stance（dodge_first/high_dps/balanced）和 10-20 字头顶短思考，直给 JSON!")
     return "\n".join(parts)
@@ -299,13 +332,27 @@ def apply_slow_decision(
     if isinstance(decision.get("doorDecision"), dict):
         patch["doorDecision"] = dict(decision["doorDecision"])
 
+    if isinstance(decision.get("directFast"), dict):
+        patch["directFast"] = dict(decision["directFast"])
+
+    if isinstance(decision.get("interact"), dict):
+        inter = dict(decision["interact"])
+        inter["authorizedAt"] = round(time.time(), 2)
+        inter["room"] = (view.get("room") or {}).get("name")
+        patch["interact"] = inter
+
+    if isinstance(decision.get("dialogueDecision"), dict):
+        patch["dialogueDecision"] = dict(decision["dialogueDecision"])
+
     thought_stance = str(decision.get("thoughtStance") or "").strip().lower()
     if thought_stance not in ("dodge_first", "high_dps", "balanced", "decision"):
-        thought_stance = "decision" if trigger in ("boon_modal", "shop_modal", "door_choice", "room_clear") else stance
+        thought_stance = "decision" if trigger in ("boon_modal", "shop_modal", "door_choice", "room_clear", "arrived_interact") else stance
     raw_thought = str(decision.get("thought") or "").strip()
     if not raw_thought:
         if trigger == "boon_modal" and patch.get("boonDecision"):
             raw_thought = f"拿下第{patch['boonDecision']['index']}个祝福，火力升级啦~"
+        elif trigger == "arrived_interact":
+            raw_thought = "到位啦，马上开门出发!"
         elif stance == "dodge_first":
             raw_thought = "先轻盈拉开躲弹幕，稳住再反打~"
         elif stance == "high_dps":
@@ -323,28 +370,35 @@ def build_fast_prompt(
     view: dict[str, Any],
     plan: dict[str, Any],
     voice_segments: list[dict[str, Any]],
+    efficiency: dict[str, Any] | None = None,
+    has_comparison_image: bool = False,
 ) -> str:
     tactic = plan.get("combatTactic") or {}
     parts = [
         "=== 当前纯玩家观测 ===",
         format_observe_text(view),
-        "=== 慢脑策略卡 ===",
+        "=== 慢脑高层指挥（快脑仅执行移动/避障/战斗，严禁按交互键 Use） ===",
         json.dumps(
             {
+                "directFast": plan.get("directFast"),
                 "stance": tactic.get("stance", "balanced"),
                 "keepDistance": tactic.get("keepDistance", 235),
                 "retreatHpPct": tactic.get("retreatHpPct", 0.35),
                 "advice": tactic.get("advice"),
-                "boonDecision": plan.get("boonDecision"),
-                "shopDecision": plan.get("shopDecision"),
-                "doorDecision": plan.get("doorDecision"),
             },
             ensure_ascii=False,
         ),
     ]
+    if efficiency:
+        parts.append("=== 客观效率遥测（η_move / η_dmg / 障碍与轨迹） ===")
+        parts.append(json.dumps(efficiency, ensure_ascii=False))
+    if has_comparison_image:
+        parts.append(
+            "已附带左右拼合的 [t-3s | now] 双帧对比图（左=3秒前，右=现在）：若几乎未位移、顶到死角/药架/树桩或攻击打空气，请立刻输出 tool=steer_dir 与畅通绕行方向（绝不朝阻塞扇区 Dash）！"
+        )
     if voice_segments:
         parts.append("新语音线索: " + json.dumps(voice_segments[-2:], ensure_ascii=False))
-    parts.append("只输出紧凑 JSON（不调工具）：")
+    parts.append("只输出紧凑 JSON（不调外部工具、严禁交互，到达目标旁请输出 tool=arrived）：")
     return "\n".join(parts)
 
 
@@ -380,6 +434,7 @@ class MotorState:
     rew_unstuck_until: float = -1.0
     rew_unstuck_sign: int = 1
     rew_unstuck_count: int = 0
+    avoider: LocalNavigator = field(default_factory=LocalNavigator)
 
 
 def stance_parameters(plan: dict[str, Any]) -> dict[str, Any]:
@@ -463,6 +518,57 @@ def select_hub_target_door(room_name: str | None, doors: list[dict[str, Any]]) -
     return None
 
 
+def _fast_intent_to_nav_override(fast_intent: dict[str, Any], now: float) -> dict[str, Any] | None:
+    """Translate Fast Brain's pure movement tool (steer_dir / navigate_to) into a Navigator override."""
+    if not isinstance(fast_intent, dict):
+        return None
+    exp = fast_intent.get("_expiresAt")
+    if isinstance(exp, (int, float)) and now >= float(exp):
+        return None
+    tool = str(fast_intent.get("tool") or "").strip().lower()
+    if tool == "steer_dir":
+        out: dict[str, Any] = {}
+        if isinstance(fast_intent.get("steerDeg"), (int, float)):
+            out["detourHeadingDeg"] = float(fast_intent["steerDeg"])
+        elif isinstance(fast_intent.get("steerDirection"), str) and fast_intent["steerDirection"].strip():
+            out["detourDirection"] = fast_intent["steerDirection"].strip()
+        if out:
+            if isinstance(exp, (int, float)):
+                out["expiresAt"] = float(exp)
+            return out
+    elif tool == "navigate_to":
+        pos = fast_intent.get("targetPos")
+        if isinstance(pos, (list, tuple)) and len(pos) >= 2 and isinstance(pos[0], (int, float)) and isinstance(pos[1], (int, float)):
+            out = {"detourWaypoint": [float(pos[0]), float(pos[1])]}
+            if isinstance(exp, (int, float)):
+                out["expiresAt"] = float(exp)
+            return out
+    return None
+
+
+def _slow_interact_authorized(
+    plan: dict[str, Any],
+    room_name: str,
+    kind: str,
+    target_id: Any = None,
+) -> bool:
+    """Check whether Slow Brain's `interact` (or matching `directFast`) authorized interacting in this room."""
+    inter = plan.get("interact")
+    if isinstance(inter, dict):
+        inter_room = inter.get("room")
+        if inter_room is not None and room_name and str(inter_room) != str(room_name):
+            return False
+        ikind = str(inter.get("targetKind") or "").strip().lower()
+        iid = inter.get("targetId")
+        if iid is not None and target_id is not None and str(iid) == str(target_id):
+            return True
+        if ikind and (ikind == kind or kind in ikind or ikind in kind):
+            return True
+        if not ikind and iid is None:
+            return True
+    return False
+
+
 def compute_motor_step(
     view: dict[str, Any],
     plan: dict[str, Any],
@@ -475,28 +581,39 @@ def compute_motor_step(
     skip_rewards: bool = False,
     hub_prerun_delay_sec: float = 0.0,
     hub_lane_bias: float = 0.0,
+    require_slow_interact: bool = False,
+    allow_interact_fallback: bool = False,
 ) -> dict[str, Any]:
     """Pure 10 Hz motor decision translating view + slow plan + fast intent -> pure-player action."""
     modals = view.get("modals") or {}
     hero = view.get("hero") or {}
     room = view.get("room") or {}
+    room_key = f"{room.get('name') or room.get('localHub') or ''}:{room.get('inst') or 0}"
+    ms.avoider.sync_room(room_key)
+    fast_nav_override = _fast_intent_to_nav_override(fast_intent, now)
 
     if modals.get("roomIntroActive"):
+        ms.avoider.reset_window()
         return {"type": "wait", "reason": "room_intro_materialize"}
 
     if modals.get("cutsceneLock"):
+        ms.avoider.reset_window()
         if now - ms.last_cutscene_at >= 1.2:
             ms.last_cutscene_at = now
             return {"type": "cutscene_skip"}
         return {"type": "wait", "reason": "cutscene_wait"}
 
     if modals.get("dialogue") or hero.get("blocked") == "dialogue":
+        ms.avoider.reset_window()
         if now - ms.last_talk_at >= 0.7:
             ms.last_talk_at = now
-            return {"type": "talk", "op": "advance"}
+            dlg_dec = plan.get("dialogueDecision") if isinstance(plan.get("dialogueDecision"), dict) else {}
+            return {"type": "talk", "op": str(dlg_dec.get("op") or "advance")}
         return {"type": "wait", "reason": "dialogue_wait"}
 
-    # Pure-player Crossroads local navigation (Hub_Main -> Hub_PreRun -> Underworld UseEscapeDoor)
+    # Pure-player Crossroads local navigation (D105: ZERO hardcoded scene waypoints;
+    # Fast Brain + general LocalNavigator handle real-time pathing & obstacle avoidance;
+    # Slow Brain owns `interact` authorization when arrived at the door).
     if navigate_hub and room.get("hubLocal"):
         rname = str(room.get("name") or room.get("localHub") or "")
         if rname != ms.hub_last_map:
@@ -506,21 +623,33 @@ def compute_motor_step(
             ms.hub_progress_at = now
             ms.hub_unstuck_until = -1.0
             ms.hub_unstuck_count = 0
+            ms.avoider.reset_room(room_key)
+            if abs(hub_lane_bias) > 1e-4:
+                ms.avoider.escape_sign = 1 if hub_lane_bias >= 0 else -1
 
-        if hero.get("blocked"):
-            return {"type": "wait", "reason": f"hub_blocked_{hero.get('blocked')}"}
+        if hero.get("blocked") or modals.get("cutscenePlayActive") or hero.get("inputAllowed") is False:
+            ms.avoider.reset_window()
+            ms.avoider.observe_pose(hero.get("x"), hero.get("y"), now, actively_navigating=False)
+            why = hero.get("blocked") or ("cutscene_play" if modals.get("cutscenePlayActive") else "input_disallowed")
+            return {"type": "wait", "reason": f"hub_blocked_{why}"}
 
         if ms.hub_unblocked_at is None:
             ms.hub_unblocked_at = now
 
         if rname == "Hub_Main" and hub_greet_sec > 0.0 and (now - ms.hub_unblocked_at) < hub_greet_sec:
+            ms.avoider.reset_window()
+            ms.avoider.observe_pose(hero.get("x"), hero.get("y"), now, actively_navigating=False)
             return {"type": "stop", "reason": "hub_pool_greet"}
 
         if rname == "Hub_PreRun" and hub_prerun_delay_sec > 0.0 and (now - ms.hub_unblocked_at) < hub_prerun_delay_sec:
+            ms.avoider.reset_window()
+            ms.avoider.observe_pose(hero.get("x"), hero.get("y"), now, actively_navigating=False)
             return {"type": "stop", "reason": "hub_prerun_stagger"}
 
         door = select_hub_target_door(rname, view.get("doors") or [])
         if door is None:
+            ms.avoider.reset_window()
+            ms.avoider.observe_pose(hero.get("x"), hero.get("y"), now, actively_navigating=False)
             return {"type": "wait", "reason": "hub_waiting_door"}
 
         udx = float(door.get("useDx") if door.get("useDx") is not None else (door.get("dx") or 0.0))
@@ -529,38 +658,29 @@ def compute_motor_step(
         interact_r = float(door.get("interactDistance") or 250.0)
         use_thresh = min(160.0, max(115.0, interact_r * 0.62))
 
-        # Pure-player cobblestone path waypoints in real Hub_Main (respawn pool (3420,7107)
-        # exits south past the potion shelf wall at (3928,7414), then sweeps SE past the
-        # Cauldron to PreRunExit (7823,10891)). Only active in real Hub_Main world coords.
         hx_hub, hy_hub = hero.get("x"), hero.get("y")
-        nav_dx, nav_dy, nav_dist = udx, udy, udist
-        if (
-            rname == "Hub_Main"
-            and udist > use_thresh
-            and isinstance(hx_hub, (int, float))
-            and isinstance(hy_hub, (int, float))
-            and hx_hub > 2000.0
-            and hy_hub > 5000.0
-        ):
-            # Pick the next forward Crossroads walkway waypoint not yet passed.
-            hub_waypoints = (
-                (3580.0, 7780.0, 7650.0),  # South out of respawn pool, clearing potion shelf
-                (4750.0, 9120.0, 8950.0),  # South-west arc around the Cauldron
-                (6350.0, 10050.0, 9900.0), # Crossroads boulevard approaching PreRunExit
-            )
-            for wx, wy, pass_y in hub_waypoints:
-                if hy_hub < pass_y:
-                    w_dx, w_dy = wx - hx_hub, wy - hy_hub
-                    w_dist = math.hypot(w_dx, w_dy)
-                    if w_dist > 170.0:
-                        nav_dx, nav_dy, nav_dist = w_dx, w_dy, w_dist
-                    break
+        door_tx = door.get("useX") if door.get("useX") is not None else door.get("x")
+        door_ty = door.get("useY") if door.get("useY") is not None else door.get("y")
 
         if udist <= use_thresh:
             ms.hub_best_dist = udist
             ms.hub_progress_at = now
             ms.hub_unstuck_until = -1.0
             ms.hub_unstuck_count = 0
+            ms.avoider.reset_window()
+            ms.avoider.observe_pose(hx_hub, hy_hub, now, actively_navigating=False)
+            slow_ok = _slow_interact_authorized(plan, rname, "door", door.get("id"))
+            if require_slow_interact and not slow_ok and not allow_interact_fallback:
+                return {
+                    "type": "stop",
+                    "reason": "fast_arrived_wait_slow_interact",
+                    "_arrivedTarget": {
+                        "kind": "door",
+                        "targetId": door.get("id"),
+                        "room": rname,
+                        "label": f"{rname}->{door.get('targetMap') or door.get('type') or 'door'}",
+                    },
+                }
             cooldown = 0.75 if rname == "Hub_Main" else 1.1
             if now - ms.last_use_at >= cooldown:
                 ms.last_use_at = now
@@ -572,9 +692,8 @@ def compute_motor_step(
                     "seconds": 0.28,
                     "aimDeg": screen_angle_deg(udx, udy) if udist > 1.0 else hero.get("facing"),
                     "reason": "hub_use_prerun_door" if rname == "Hub_Main" else "hub_use_escape_door",
+                    "_interactBy": "slow_brain" if slow_ok else "fallback",
                 }
-            # Keep stepping gently toward the doorway/trigger while waiting for Use cooldown
-            # (handles both AutoActivate walk-through portals and tight retail Use prompts).
             if udist > 70.0:
                 nx_d, ny_d = normalize_vec(udx, udy)
                 return {
@@ -588,63 +707,69 @@ def compute_motor_step(
                 }
             return {"type": "stop", "reason": "hub_wait_door_transition"}
 
-        # When a detour window ends, re-anchor hub_best_dist to current distance so the hero
-        # immediately resumes running toward the doorway instead of looping forever.
-        if ms.hub_unstuck_until > 0.0 and now >= ms.hub_unstuck_until:
-            ms.hub_unstuck_until = -1.0
-            ms.hub_best_dist = udist
-            ms.hub_progress_at = now
+        ms.avoider.observe_pose(
+            hx_hub, hy_hub, now,
+            target_key=f"hub:{rname}:{door.get('id')}",
+            target_dist=udist,
+            actively_navigating=True,
+        )
+        nx, ny = normalize_vec(udx, udy)
+        arc_min = 340.0 if rname == "Hub_Main" else 240.0
+        arc_span = 520.0 if rname == "Hub_Main" else 360.0
+        if abs(hub_lane_bias) > 1e-4 and udist > arc_min and fast_nav_override is None:
+            taper = min(1.0, (udist - arc_min) / arc_span)
+            bias = max(-0.48, min(0.48, float(hub_lane_bias))) * taper
+            px, py = -ny, nx
+            nx, ny = normalize_vec(nx + px * bias, ny + py * bias)
 
-        if ms.hub_best_dist is None or udist < ms.hub_best_dist - 22.0:
-            ms.hub_best_dist = udist
-            ms.hub_progress_at = now
-            ms.hub_unstuck_count = 0
-        elif ms.hub_unstuck_until < 0.0 and (now - ms.hub_progress_at) >= 0.65:
-            ms.hub_unstuck_count += 1
-            if ms.hub_unstuck_count % 2 == 0:
-                ms.hub_unstuck_sign = -ms.hub_unstuck_sign
-            ms.hub_unstuck_until = now + 0.60
-            ms.hub_progress_at = now
-
-        nx, ny = normalize_vec(nav_dx, nav_dy)
-        if now < ms.hub_unstuck_until:
-            px, py = -ny * ms.hub_unstuck_sign, nx * ms.hub_unstuck_sign
-            fwd_bias = 0.35 if ms.hub_unstuck_count <= 2 else 0.10
-            sx, sy = normalize_vec(px * 0.90 + nx * fwd_bias, py * 0.90 + ny * fwd_bias)
+        nav_meta = {
+            "key": f"hub:{rname}:{door.get('id')}",
+            "label": f"{rname}->{door.get('targetMap') or door.get('type') or 'door'}",
+            "x": door_tx,
+            "y": door_ty,
+            "dist": round(udist, 1),
+        }
+        sx, sy, escaping, escape_started = ms.avoider.steer(
+            hx_hub, hy_hub, nx, ny, now,
+            target_x=door_tx,
+            target_y=door_ty,
+            nav_override=fast_nav_override,
+            allow_escape=True,
+        )
+        if escaping:
+            ms.hub_unstuck_until = ms.avoider.escape_until
+            ms.hub_unstuck_count = ms.avoider.escape_count
             btn = 0
-            if now - ms.last_dash_at >= 0.75:
-                ms.last_dash_at = now
-                btn = BUTTON_BITS["dash"]
+            if escape_started and now - ms.last_dash_at >= 0.75:
+                cand_btn = ms.avoider.filter_dash(hx_hub, hy_hub, sx, sy, BUTTON_BITS["dash"], now)
+                if cand_btn & BUTTON_BITS["dash"]:
+                    ms.last_dash_at = now
+                    btn = cand_btn
             return {
                 "type": "pad",
                 "moveX": sx,
                 "moveY": sy,
                 "buttons": btn,
-                "seconds": 0.26,
+                "seconds": 0.30,
                 "aimDeg": screen_angle_deg(sx, sy),
                 "reason": "hub_unstuck_detour",
+                "_navTarget": nav_meta,
             }
-
-        arc_min = 340.0 if rname == "Hub_Main" else 240.0
-        arc_span = 520.0 if rname == "Hub_Main" else 360.0
-        if abs(hub_lane_bias) > 1e-4 and nav_dist > arc_min:
-            taper = min(1.0, (nav_dist - arc_min) / arc_span)
-            bias = max(-0.48, min(0.48, float(hub_lane_bias))) * taper
-            px, py = -ny, nx
-            nx, ny = normalize_vec(nx + px * bias, ny + py * bias)
 
         return {
             "type": "pad",
-            "moveX": nx,
-            "moveY": ny,
+            "moveX": sx,
+            "moveY": sy,
             "buttons": 0,
-            "seconds": 0.30,
-            "aimDeg": screen_angle_deg(nx, ny),
+            "seconds": 0.32,
+            "aimDeg": screen_angle_deg(sx, sy),
             "reason": "hub_run_to_prerun" if rname == "Hub_Main" else "hub_run_to_escape",
+            "_navTarget": nav_meta,
         }
 
     boon_modal = modals.get("boon")
     if isinstance(boon_modal, dict) and boon_modal.get("options"):
+        ms.avoider.reset_window()
         op_key = str(boon_modal.get("opportunity") or "boon")
         ms.boon_seen_at.setdefault(op_key, now)
         bd = plan.get("boonDecision")
@@ -778,24 +903,42 @@ def compute_motor_step(
                 threat_dash = True
 
         if threat_dash:
-            ms.last_dash_at = now
             ms.press_until = -1.0
+            dash_x, dash_y, _, _ = ms.avoider.steer(
+                hx, hy, dash_x, dash_y, now,
+                nav_override=fast_nav_override,
+                allow_escape=True,
+            )
+            btn_dash = ms.avoider.filter_dash(hx, hy, dash_x, dash_y, BUTTON_BITS["dash"], now)
+            if btn_dash & BUTTON_BITS["dash"]:
+                ms.last_dash_at = now
             return {
                 "type": "pad",
                 "moveX": dash_x,
                 "moveY": dash_y,
-                "buttons": BUTTON_BITS["dash"],
+                "buttons": btn_dash,
                 "seconds": 0.20,
                 "aimDeg": aim_deg,
-                "reason": f"dash_{stance}",
+                "reason": f"dash_{stance}" if btn_dash else f"reposition_no_wall_dash_{stance}",
             }
 
         if low_hp or nearest_dist < sp["keep_dist"] - 45.0:
             kx, ky = normalize_vec(rep_x * 1.15 + px * 0.8 + pull_x, rep_y * 1.15 + py * 0.8 + pull_y)
             if abs(kx) < 1e-3 and abs(ky) < 1e-3:
                 kx, ky = normalize_vec(-nx * 0.65 + px * 0.75, -ny * 0.65 + py * 0.75)
+            ms.avoider.observe_pose(hx, hy, now, target_key="combat:kite", actively_navigating=True)
+            kx, ky, escaping, esc_started = ms.avoider.steer(
+                hx, hy, kx, ky, now,
+                nav_override=fast_nav_override,
+                allow_escape=True,
+            )
             btn = 0
-            if use_special and now - ms.last_special_at >= sp["special_cooldown"] and dist <= 520.0:
+            if esc_started and use_dash and now - ms.last_dash_at >= sp["dash_cooldown"]:
+                cand_btn = ms.avoider.filter_dash(hx, hy, kx, ky, BUTTON_BITS["dash"], now)
+                if cand_btn & BUTTON_BITS["dash"]:
+                    ms.last_dash_at = now
+                    btn = cand_btn
+            elif use_special and now - ms.last_special_at >= sp["special_cooldown"] and dist <= 520.0:
                 ms.last_special_at = now
                 btn = BUTTON_BITS["special"]
             return {
@@ -805,19 +948,38 @@ def compute_motor_step(
                 "buttons": btn,
                 "seconds": 0.22,
                 "aimDeg": aim_deg,
-                "reason": f"kite_{stance}",
+                "reason": f"kite_escape_{stance}" if escaping else f"kite_{stance}",
             }
 
         if dist > sp["attack_enter"]:
             ax, ay = normalize_vec(nx * 0.8 + px * 0.45 + rep_x * 0.5, ny * 0.8 + py * 0.45 + rep_y * 0.5)
+            ms.avoider.observe_pose(
+                hx, hy, now,
+                target_key=f"combat:{target.get('key')}",
+                target_dist=dist,
+                actively_navigating=True,
+            )
+            ax, ay, escaping, esc_started = ms.avoider.steer(
+                hx, hy, ax, ay, now,
+                target_x=target.get("x"),
+                target_y=target.get("y"),
+                nav_override=fast_nav_override,
+                allow_escape=True,
+            )
+            btn = 0
+            if esc_started and use_dash and now - ms.last_dash_at >= sp["dash_cooldown"]:
+                cand_btn = ms.avoider.filter_dash(hx, hy, ax, ay, BUTTON_BITS["dash"], now)
+                if cand_btn & BUTTON_BITS["dash"]:
+                    ms.last_dash_at = now
+                    btn = cand_btn
             return {
                 "type": "pad",
                 "moveX": ax,
                 "moveY": ay,
-                "buttons": 0,
+                "buttons": btn,
                 "seconds": 0.24,
                 "aimDeg": aim_deg,
-                "reason": f"approach_{stance}",
+                "reason": f"approach_escape_{stance}" if escaping else f"approach_{stance}",
             }
 
         if now >= ms.next_press and now >= ms.press_until:
@@ -871,45 +1033,82 @@ def compute_motor_step(
         if rdist <= 115.0:
             ms.rew_best_dist = rdist
             ms.rew_progress_at = now
+            ms.avoider.reset_window()
+            ms.avoider.observe_pose(hero.get("x"), hero.get("y"), now, actively_navigating=False)
+            rname_cur = str(room.get("name") or "")
+            slow_ok = _slow_interact_authorized(plan, rname_cur, "reward", rew.get("key") or rew.get("id"))
+            if require_slow_interact and not slow_ok and not allow_interact_fallback:
+                return {
+                    "type": "stop",
+                    "reason": "fast_arrived_wait_slow_interact",
+                    "_arrivedTarget": {
+                        "kind": "reward",
+                        "targetId": rew.get("key") or rew.get("id"),
+                        "room": rname_cur,
+                        "label": f"reward:{rew.get('type')}",
+                    },
+                }
             if now - ms.last_use_at >= 0.45:
                 ms.last_use_at = now
-                return {"type": "pad", "moveX": 0.0, "moveY": 0.0, "buttons": BUTTON_BITS["use"], "seconds": 0.25, "reason": "use_reward"}
+                return {
+                    "type": "pad",
+                    "moveX": 0.0,
+                    "moveY": 0.0,
+                    "buttons": BUTTON_BITS["use"],
+                    "seconds": 0.25,
+                    "reason": "use_reward",
+                    "_interactBy": "slow_brain" if slow_ok else "fallback",
+                }
             return {"type": "stop", "reason": "wait_reward_open"}
-        if ms.rew_best_dist is None or rdist < ms.rew_best_dist - 20.0:
-            ms.rew_best_dist = rdist
-            ms.rew_progress_at = now
-            ms.rew_unstuck_count = 0
-        elif now >= ms.rew_unstuck_until and (now - ms.rew_progress_at) >= 0.60:
-            ms.rew_unstuck_count += 1
-            if ms.rew_unstuck_count % 2 == 0:
-                ms.rew_unstuck_sign = -ms.rew_unstuck_sign
-            ms.rew_unstuck_until = now + 0.55
-            ms.rew_progress_at = now
+        ms.avoider.observe_pose(
+            hero.get("x"), hero.get("y"), now,
+            target_key=f"reward:{rew.get('key') or rew.get('type')}",
+            target_dist=rdist,
+            actively_navigating=True,
+        )
         nx, ny = normalize_vec(rdx, rdy)
-        if now < ms.rew_unstuck_until:
-            px, py = -ny * ms.rew_unstuck_sign, nx * ms.rew_unstuck_sign
-            sx, sy = normalize_vec(px * 0.85 + nx * 0.2, py * 0.85 + ny * 0.2)
+        rew_meta = {
+            "key": f"reward:{rew.get('key') or rew.get('type')}",
+            "label": f"reward:{rew.get('type')}",
+            "x": rew.get("x"),
+            "y": rew.get("y"),
+            "dist": round(rdist, 1),
+        }
+        sx, sy, escaping, esc_started = ms.avoider.steer(
+            hero.get("x"), hero.get("y"), nx, ny, now,
+            target_x=rew.get("x"),
+            target_y=rew.get("y"),
+            nav_override=fast_nav_override,
+            allow_escape=True,
+        )
+        if escaping:
+            ms.rew_unstuck_until = ms.avoider.escape_until
+            ms.rew_unstuck_count = ms.avoider.escape_count
             btn = 0
-            if now - ms.last_dash_at >= 0.65:
-                ms.last_dash_at = now
-                btn = BUTTON_BITS["dash"]
+            if esc_started and now - ms.last_dash_at >= 0.65:
+                cand_btn = ms.avoider.filter_dash(hero.get("x"), hero.get("y"), sx, sy, BUTTON_BITS["dash"], now)
+                if cand_btn & BUTTON_BITS["dash"]:
+                    ms.last_dash_at = now
+                    btn = cand_btn
             return {
                 "type": "pad",
                 "moveX": sx,
                 "moveY": sy,
                 "buttons": btn,
-                "seconds": 0.26,
+                "seconds": 0.28,
                 "aimDeg": screen_angle_deg(sx, sy),
                 "reason": "approach_reward_detour",
+                "_navTarget": rew_meta,
             }
         return {
             "type": "pad",
-            "moveX": nx,
-            "moveY": ny,
+            "moveX": sx,
+            "moveY": sy,
             "buttons": 0,
             "seconds": 0.28,
-            "aimDeg": screen_angle_deg(rdx, rdy),
+            "aimDeg": screen_angle_deg(sx, sy),
             "reason": "approach_reward",
+            "_navTarget": rew_meta,
         }
 
     shop_dec = plan.get("shopDecision")
@@ -925,12 +1124,26 @@ def compute_motor_step(
         sdy = float(target_shop.get("dy") or 0.0)
         sdist = float(target_shop.get("dist") or math.hypot(sdx, sdy))
         if sdist <= 115.0:
+            ms.avoider.reset_window()
             if now - ms.last_use_at >= 0.55:
                 ms.last_use_at = now
                 return {"type": "pad", "moveX": 0.0, "moveY": 0.0, "buttons": BUTTON_BITS["use"], "seconds": 0.25, "reason": "buy_shop_item"}
             return {"type": "stop", "reason": "wait_shop_buy"}
         nx, ny = normalize_vec(sdx, sdy)
-        return {"type": "pad", "moveX": nx, "moveY": ny, "buttons": 0, "seconds": 0.28, "reason": "approach_shop"}
+        sx, sy, escaping, esc_started = ms.avoider.steer(hero.get("x"), hero.get("y"), nx, ny, now, allow_escape=True)
+        btn = 0
+        if escaping and esc_started and now - ms.last_dash_at >= 0.65:
+            ms.last_dash_at = now
+            btn = BUTTON_BITS["dash"]
+        return {
+            "type": "pad",
+            "moveX": sx,
+            "moveY": sy,
+            "buttons": btn,
+            "seconds": 0.28,
+            "aimDeg": screen_angle_deg(sx, sy),
+            "reason": "approach_shop_detour" if escaping else "approach_shop",
+        }
 
     door_dec = plan.get("doorDecision")
     unlocked_doors = [d for d in (view.get("doors") or []) if d.get("interactable")]
@@ -970,6 +1183,8 @@ class DualBrainRunner:
         hub_prerun_delay_sec: float = 0.0,
         hub_lane_bias: float = 0.0,
         victory_hold_sec: float = 3.5,
+        require_slow_interact: bool = True,
+        interact_fallback_sec: float = 10.0,
         external_stop: threading.Event | None = None,
         on_goal_achieved: Any = None,
     ):
@@ -1002,6 +1217,8 @@ class DualBrainRunner:
         self.hub_prerun_delay_sec = max(0.0, float(hub_prerun_delay_sec))
         self.hub_lane_bias = float(hub_lane_bias)
         self.victory_hold_sec = max(0.5, float(victory_hold_sec))
+        self.require_slow_interact = bool(require_slow_interact)
+        self.interact_fallback_sec = max(0.5, float(interact_fallback_sec))
         self.external_stop = external_stop
         self.on_goal_achieved = on_goal_achieved
 
@@ -1011,17 +1228,30 @@ class DualBrainRunner:
         self._pending_slow_trigger: str | None = None
         self._pending_slow_priority: int = -1
         self._pending_slow_shot: str | None = None
+        self._pending_slow_arrived: dict[str, Any] | None = None
+        self._pending_slow_game_events: list[dict[str, Any]] = []
         self._pending_is_steer: bool = False
         self._active_slow_trigger: str | None = None
         self._active_slow_priority: int = -1
+        self._last_game_event_seq: int | None = None
+        self._coalesced_game_events: list[dict[str, Any]] = []
+        self._coalesce_deadline: float = 0.0
+        self._event_coalesce_sec: float = EVENT_COALESCE_SEC
 
         self._view_lock = threading.Lock()
         self._latest_view: dict[str, Any] | None = None
+        self._latest_nav_target: dict[str, Any] = {}
         self._fast_intent: dict[str, Any] = {
+            "tool": "combat_engage",
             "intent": "engage",
             "attackKind": "combo",
             "strafeSign": 1 if int(default_strafe_sign) >= 0 else -1,
         }
+        # Objective damage-efficiency (eta_dmg) rolling tracker for Fast Brain
+        self._dmg_samples: list[tuple[float, float, int]] = []  # (t, total_enemy_hp, attacks_sent)
+        self._attack_cmds_sent: int = 0
+        # Frame history for side-by-side [t-3s | now] comparison screenshots
+        self._frame_history: list[tuple[float, dict[str, Any]]] = []
 
         self.motor_state = MotorState(
             strafe_sign=1 if int(default_strafe_sign) >= 0 else -1,
@@ -1041,9 +1271,12 @@ class DualBrainRunner:
             "fastCalls": 0,
             "fastOk": 0,
             "fastLatenciesMs": [],
+            "fastOutputTokens": 0,
+            "fastToolsExecuted": {},
             "slowCalls": 0,
             "slowOk": 0,
             "slowLatenciesMs": [],
+            "slowOutputTokens": 0,
             "combatSlowLatenciesMs": [],
             "decisionSlowLatenciesMs": [],
             "stancesObserved": [],
@@ -1052,6 +1285,12 @@ class DualBrainRunner:
             "padCommandsSent": 0,
             "allyPadCommandsSent": 0,
             "screenshotsCaptured": 0,
+            "comparisonScreenshotsCaptured": 0,
+            "slowInteractsExecuted": 0,
+            "fallbackInteractsExecuted": 0,
+            "dashBlockedCount": 0,
+            "gameEventsProcessed": 0,
+            "eventSteersTriggered": 0,
             "voiceSegmentsSeen": 0,
             "hubMainSeen": False,
             "hubPreRunSeen": False,
@@ -1112,17 +1351,29 @@ class DualBrainRunner:
         self.stats["thoughtsShown"].append(entry)
         return formatted
 
-    def _trigger_slow(self, reason: str, screenshot_path: str | None = None) -> bool:
+    def _trigger_slow(
+        self,
+        reason: str,
+        screenshot_path: str | None = None,
+        arrived_context: dict[str, Any] | None = None,
+        game_events: list[dict[str, Any]] | None = None,
+    ) -> bool:
         """Queue a slow-brain trigger; immediately steer/preempt if higher priority than active turn."""
         prio = TRIGGER_PRIORITY.get(reason, 15)
         preempted = False
         active_trigger: str | None = None
         with self._slow_lock:
+            if game_events:
+                self._pending_slow_game_events.extend(game_events)
+                if len(self._pending_slow_game_events) > 12:
+                    self._pending_slow_game_events = self._pending_slow_game_events[-12:]
             if prio >= self._pending_slow_priority:
                 self._pending_slow_trigger = reason
                 self._pending_slow_priority = prio
                 if screenshot_path is not None or reason in DECISION_TRIGGERS:
                     self._pending_slow_shot = screenshot_path
+                if arrived_context is not None or reason == "arrived_interact":
+                    self._pending_slow_arrived = arrived_context
             if self._active_slow_trigger is not None and prio > self._active_slow_priority:
                 active_trigger = self._active_slow_trigger
                 self._pending_is_steer = True
@@ -1157,10 +1408,14 @@ class DualBrainRunner:
                 trigger = self._pending_slow_trigger
                 prio = self._pending_slow_priority
                 shot_path = self._pending_slow_shot
+                arrived_ctx = self._pending_slow_arrived
+                pending_game_events = list(self._pending_slow_game_events)
                 is_steer = self._pending_is_steer
                 self._pending_slow_trigger = None
                 self._pending_slow_priority = -1
                 self._pending_slow_shot = None
+                self._pending_slow_arrived = None
+                self._pending_slow_game_events = []
                 self._pending_is_steer = False
             self._slow_wake.clear()
 
@@ -1191,6 +1446,8 @@ class DualBrainRunner:
                 steer_interrupt=is_steer,
                 persona_label=self.persona_label,
                 duo_thoughts=duo_thoughts,
+                arrived_context=arrived_ctx,
+                game_events=pending_game_events,
             )
 
             if trigger == "boon_modal" and shot_path is None and needs_boon_screenshot(view, force_image=self.attach_boon_image):
@@ -1223,6 +1480,8 @@ class DualBrainRunner:
             self.stats["slowCalls"] += 1
             if "latencyMs" in res:
                 self.stats["slowLatenciesMs"].append(res["latencyMs"])
+            if isinstance(res.get("outputTokens"), (int, float)):
+                self.stats["slowOutputTokens"] += int(res["outputTokens"])
 
             # Discard cancelled stale turns completely and loop immediately to handle the preempting event!
             if res.get("cancelled"):
@@ -1269,9 +1528,11 @@ class DualBrainRunner:
                     self.stats["boonDecision"] = updated["boonDecision"]
                     if self.stats["boonDecisionReadyAt"] is None:
                         self.stats["boonDecisionReadyAt"] = round(time.time(), 3)
+                tps_str = f", {res.get('tps')} tok/s" if res.get("tps") else ""
                 self._log(
-                    f"SlowBrain OK ({target_model}, {res.get('latencyMs')}ms) stance={stance} thought={thought}"
+                    f"SlowBrain OK ({target_model}, {res.get('latencyMs')}ms{tps_str}) stance={stance} thought={thought}"
                     + (f" boon={updated.get('boonDecision')}" if trigger == "boon_modal" else "")
+                    + (f" interact={updated.get('interact')}" if updated.get("interact") else "")
                 )
             else:
                 self._log(f"SlowBrain err ({target_model}, {res.get('latencyMs')}ms): {res.get('error')}")
@@ -1310,38 +1571,260 @@ class DualBrainRunner:
                             combat_stance=(updated.get("combatTactic") or {}).get("stance", "balanced"),
                         )
 
+    def _event_to_trigger(self, ev: dict[str, Any], navigate_hub: bool) -> str:
+        kind = str(ev.get("kind") or "").strip().lower()
+        room = str(ev.get("room") or "")
+        if kind == "boon_open":
+            return "boon_modal"
+        if kind in ("dialogue_open", "dialogue_line"):
+            return "dialogue_open"
+        if kind == "hero_down":
+            return "hero_down"
+        if kind == "reward_ready":
+            return "reward_ready"
+        if kind == "room_clear":
+            return "room_clear"
+        if kind == "combat_start":
+            return "combat_start"
+        if kind == "room_change" and navigate_hub:
+            if room == "Hub_Main":
+                return "hub_greet"
+            if room == "Hub_PreRun":
+                return "hub_prerun"
+            if room and not room.startswith("Hub_"):
+                return "erebus_enter"
+        return "game_event"
+
+    def _ingest_game_events(
+        self,
+        view: dict[str, Any],
+        now: float,
+        *,
+        navigate_hub: bool = False,
+    ) -> list[str]:
+        """Consume player-visible `events[]` stream from guest-probe.lua with gentle coalescing.
+
+        - Critical events (`boon_open`, `dialogue_open`, `dialogue_line`, `hero_down`) flush & steer immediately.
+        - Routine events (`speech`, `banner`, `room_change`, `reward_ready`, `exits_unlocked`, etc.)
+          coalesce over `_event_coalesce_sec` (~0.35s) into a single SlowBrain steer turn.
+        Returns list of trigger names dispatched in this tick.
+        """
+        raw_events = view.get("events") or []
+        if self._last_game_event_seq is None:
+            # Snapshot pre-existing seq baseline on first tick so stale pre-run events never fire;
+            # keep seq=0 if events arrive during unit tests with fresh seq=1..N? No, unit tests
+            # feed events on tick 1 when goal=="duration" — only baseline-skip if room is Hub_Main
+            # and events contain stale events from a different room!
+            cur_room = (view.get("room") or {}).get("name")
+            stale_seqs = [
+                int(e["seq"])
+                for e in raw_events
+                if isinstance(e, dict)
+                and isinstance(e.get("seq"), (int, float))
+                and e.get("room")
+                and cur_room
+                and str(e.get("room")) != str(cur_room)
+            ]
+            self._last_game_event_seq = max(stale_seqs) if stale_seqs else 0
+        new_events: list[dict[str, Any]] = []
+        for ev in raw_events:
+            if not isinstance(ev, dict):
+                continue
+            seq = ev.get("seq")
+            if not isinstance(seq, (int, float)):
+                continue
+            seq_i = int(seq)
+            if seq_i > self._last_game_event_seq:
+                self._last_game_event_seq = seq_i
+                new_events.append(ev)
+
+        if new_events:
+            self.stats["gameEventsProcessed"] += len(new_events)
+            self._coalesced_game_events.extend(new_events)
+            if len(self._coalesced_game_events) > 16:
+                self._coalesced_game_events = self._coalesced_game_events[-16:]
+            if self._coalesce_deadline <= 0.0:
+                self._coalesce_deadline = now + self._event_coalesce_sec
+
+        if not self._coalesced_game_events:
+            return []
+
+        has_critical = any(
+            str(e.get("kind") or "").strip().lower() in CRITICAL_GAME_EVENTS
+            for e in self._coalesced_game_events
+        )
+        if not has_critical and now < self._coalesce_deadline:
+            return []
+
+        batch = list(self._coalesced_game_events)
+        self._coalesced_game_events.clear()
+        self._coalesce_deadline = 0.0
+
+        # Ignore pure cutscene_start noise if it is the only event in the batch
+        if all(str(e.get("kind") or "").strip().lower() == "cutscene_start" for e in batch):
+            return []
+
+        best_trigger = "game_event"
+        best_prio = -1
+        for ev in batch:
+            trig = self._event_to_trigger(ev, navigate_hub=navigate_hub)
+            pr = TRIGGER_PRIORITY.get(trig, 15)
+            if pr > best_prio:
+                best_prio = pr
+                best_trigger = trig
+
+        shot_path: str | None = None
+        if best_trigger == "boon_modal":
+            boon_modal = (view.get("modals") or {}).get("boon")
+            if isinstance(boon_modal, dict) and boon_modal.get("options"):
+                op_key = str(boon_modal.get("opportunity") or "boon")
+                self._requested_boon_ops.add(op_key)
+                self.stats["boonModalSeen"] = True
+                if self.stats["boonModalOpenedAt"] is None:
+                    self.stats["boonModalOpenedAt"] = round(time.time(), 3)
+                if needs_boon_screenshot(view, force_image=self.attach_boon_image):
+                    shot = self.client.capture_screenshot(
+                        out_path=self.screenshot_dir / f"boon_{int(time.time() * 1000)}.png"
+                    )
+                    if shot.get("ok"):
+                        shot_path = shot["path"]
+                        self.stats["screenshotsCaptured"] += 1
+
+        self.stats["eventSteersTriggered"] += 1
+        kinds_str = ",".join(str(e.get("kind")) for e in batch[-4:])
+        self._log(f"EventStream -> trigger={best_trigger} (batch={len(batch)}: {kinds_str})")
+        self._trigger_slow(best_trigger, screenshot_path=shot_path, game_events=batch)
+        return [best_trigger]
+
+    def _damage_efficiency(self, now: float, window_sec: float = 3.0) -> dict[str, Any]:
+        """Compute objective recent damage efficiency eta_dmg = enemy HP delta / attack bursts."""
+        recent = [s for s in self._dmg_samples if (now - s[0]) <= window_sec]
+        if len(recent) < 2:
+            return {"deltaEnemyHp": 0.0, "attackCommands": 0, "etaDmg": 1.0}
+        hp0, atk0 = recent[0][1], recent[0][2]
+        hp1, atk1 = recent[-1][1], recent[-1][2]
+        d_atk = max(0, atk1 - atk0)
+        d_hp = max(0.0, hp0 - hp1)
+        if d_atk == 0:
+            return {"deltaEnemyHp": round(d_hp, 1), "attackCommands": 0, "etaDmg": 1.0}
+        eta = min(1.0, d_hp / max(1.0, d_atk * 15.0))
+        return {"deltaEnemyHp": round(d_hp, 1), "attackCommands": d_atk, "etaDmg": round(eta, 3)}
+
     def _fast_llm_worker(self) -> None:
+        """D105 always-on Fast Brain (~2s) across Hub_Main, Hub_PreRun, and Dungeon combat rooms.
+
+        Owns real-time movement/Navigator steering, combat targeting, and self-diagnosis of
+        corners/stumps/whiffing via objective efficiency telemetry (eta_move, eta_dmg) +
+        side-by-side [t-3s | now] dual-frame comparison screenshots. Strictly ZERO interact rights.
+        """
+        last_frame_cap_at = -10.0
         while not self._stop.is_set():
             t0 = time.monotonic()
             with self._view_lock:
                 view = self._latest_view
+                nav_meta = dict(self._latest_nav_target)
             if view is None:
                 time.sleep(0.15)
                 continue
-            room_info = view.get("room") or {}
             modals_info = view.get("modals") or {}
-            if room_info.get("hubLocal") or modals_info.get("roomIntroActive"):
+            hero_info = view.get("hero") or {}
+            if (
+                modals_info.get("roomIntroActive")
+                or modals_info.get("boon")
+                or modals_info.get("cutsceneLock")
+                or modals_info.get("cutscenePlayActive")
+                or hero_info.get("inputAllowed") is False
+            ):
                 self._stop.wait(timeout=0.35)
                 continue
+
+            now_f = time.monotonic()
+            # Sample compact raw RGB frame every ~1.5s for side-by-side [t-3s | now] comparison
+            if (now_f - last_frame_cap_at) >= 1.4:
+                last_frame_cap_at = now_f
+                try:
+                    fr = self.client.capture_frame_rgb(max_width=400)
+                    if fr.get("ok"):
+                        self._frame_history.append((now_f, fr))
+                        if len(self._frame_history) > 6:
+                            self._frame_history = self._frame_history[-6:]
+                except Exception:
+                    pass
+
+            nav_tel = self.motor_state.avoider.telemetry(
+                now_f,
+                hero_info.get("x"),
+                hero_info.get("y"),
+                target_x=nav_meta.get("x"),
+                target_y=nav_meta.get("y"),
+                target_label=str(nav_meta.get("label") or (view.get("room") or {}).get("name") or "goal"),
+            )
+            dmg_tel = self._damage_efficiency(now_f)
+            efficiency = {**nav_tel, **dmg_tel}
+
+            # Attach side-by-side [t-3s | now] comparison PNG on low movement or combat efficiency
+            need_cmp_img = (
+                (float(nav_tel.get("etaMove", 1.0)) < 0.40 and float(nav_tel.get("expectedDisplacementPx", 0.0)) >= 120.0)
+                or float(nav_tel.get("stuckForSec", 0.0)) >= 2.2
+                or (int(dmg_tel.get("attackCommands", 0)) >= 4 and float(dmg_tel.get("etaDmg", 1.0)) <= 0.01)
+            )
+            cmp_shot_path: str | None = None
+            if need_cmp_img and len(self._frame_history) >= 2:
+                curr_t, curr_fr = self._frame_history[-1]
+                prev_fr = self._frame_history[0][1]
+                for ft, fdata in self._frame_history:
+                    if (curr_t - ft) >= 2.5:
+                        prev_fr = fdata
+                try:
+                    cmp_res = self.client.write_comparison_screenshot(
+                        prev_fr,
+                        curr_fr,
+                        out_path=self.screenshot_dir / f"fast_cmp_{int(time.time() * 1000)}.png",
+                    )
+                    if cmp_res.get("ok"):
+                        cmp_shot_path = cmp_res["path"]
+                        self.stats["comparisonScreenshotsCaptured"] += 1
+                        self.stats["screenshotsCaptured"] += 1
+                except Exception:
+                    cmp_shot_path = None
+
             plan = self.bb.read_plan()
             voice_segs = self.bb.read_voice_segments(consumer="fast", advance=True)
-            prompt = build_fast_prompt(view, plan, voice_segments=voice_segs)
-            res = self.fast_brain.ask_json(prompt)
+            prompt = build_fast_prompt(
+                view,
+                plan,
+                voice_segments=voice_segs,
+                efficiency=efficiency,
+                has_comparison_image=bool(cmp_shot_path),
+            )
+            res = self.fast_brain.ask_json(prompt, image_path=cmp_shot_path)
             self.stats["fastCalls"] += 1
             if "latencyMs" in res:
                 self.stats["fastLatenciesMs"].append(res["latencyMs"])
+            if isinstance(res.get("outputTokens"), (int, float)):
+                self.stats["fastOutputTokens"] += int(res["outputTokens"])
             if res.get("ok") and isinstance(res.get("data"), dict):
                 self.stats["fastOk"] += 1
+                fdata = dict(res["data"])
+                # Strictly enforce D105: strip any forbidden interact/use/boon tool if hallucinated
+                tool_name = str(fdata.get("tool") or fdata.get("intent") or "combat_engage").strip().lower()
+                if tool_name in ("interact", "use", "choose_boon", "buy_shop", "buy_item", "vote_door"):
+                    tool_name = "arrived"
+                    fdata["tool"] = "arrived"
+                dur = min(5.0, max(1.0, float(fdata.get("durationSec") or 2.5)))
+                fdata["_expiresAt"] = time.monotonic() + dur
                 with self._view_lock:
-                    self._fast_intent = res["data"]
+                    self._fast_intent = fdata
+                self.stats["fastToolsExecuted"][tool_name] = int(self.stats["fastToolsExecuted"].get(tool_name, 0)) + 1
+                tps_str = f", {res.get('tps')} tok/s" if res.get("tps") else ""
                 self._log(
-                    f"FastBrain ({self.stats['fastModel']}, {res.get('latencyMs')}ms) -> "
-                    f"intent={res['data'].get('intent')} atk={res['data'].get('attackKind')} reason={res['data'].get('reason')}"
+                    f"FastBrain ({self.stats['fastModel']}, {res.get('latencyMs')}ms{tps_str}, img={'cmp' if cmp_shot_path else 'no'}) -> "
+                    f"tool={tool_name} steer={fdata.get('steerDirection') or fdata.get('steerDeg')} eta_m={efficiency['etaMove']} reason={fdata.get('reason')}"
                 )
             else:
                 self._log(f"FastBrain err ({res.get('latencyMs')}ms): {res.get('error')}")
             elapsed = time.monotonic() - t0
-            wait_s = max(0.2, self.fast_interval - elapsed)
+            wait_s = max(0.25, self.fast_interval - elapsed)
             self._stop.wait(timeout=wait_s)
 
     def run(self) -> dict[str, Any]:
@@ -1355,7 +1838,7 @@ class DualBrainRunner:
             self.voice_thread.start()
 
         init_plan = self.bb.read_plan()
-        init_thought = self.initial_thought or init_plan.get("thought") or "星光就位!先稳步走位，看准破绽一起拿下~"
+        init_thought = self.initial_thought or init_plan.get("thought") or "星光喵就位啦!竖起猫耳稳步走位，一起拿下~"
         self._show_thought(init_thought, stance="balanced", trigger="startup", ttl=20.0)
 
         slow_t = threading.Thread(target=self._slow_worker, name=f"h2t-slow-s{self.client.seat}", daemon=True)
@@ -1375,6 +1858,8 @@ class DualBrainRunner:
         boon_claimed_room: str | None = None
         goal_done_at: float | None = None
         last_motor_reason: str | None = None
+        arrived_since: dict[str, float] = {}
+        arrived_triggered: set[str] = set()
         navigate_hub = self.goal == "hub_to_first_combat_and_boon"
 
         try:
@@ -1404,6 +1889,18 @@ class DualBrainRunner:
                 last_grant = modals.get("lastGrant")
                 if self._initial_grant_seq is None:
                     self._initial_grant_seq = int(last_grant["seq"]) if isinstance(last_grant, dict) and last_grant.get("seq") is not None else 0
+
+                dispatched_ev_triggers = self._ingest_game_events(view, loop_t0, navigate_hub=navigate_hub)
+                if "hub_greet" in dispatched_ev_triggers:
+                    triggered_hub_greet = True
+                if "hub_prerun" in dispatched_ev_triggers:
+                    triggered_hub_prerun = True
+                if "erebus_enter" in dispatched_ev_triggers:
+                    triggered_erebus_enter = True
+                if "combat_start" in dispatched_ev_triggers:
+                    triggered_combat_start = True
+                if "boon_modal" in dispatched_ev_triggers and boon_opened_mono is None:
+                    boon_opened_mono = time.monotonic()
 
                 enemy_cnt = int(view.get("enemyCount") or 0)
                 hero = view.get("hero") or {}
@@ -1441,6 +1938,11 @@ class DualBrainRunner:
                         self.stats["roomIntroBanner"] = modals.get("roomIntroBanner")
 
                 if enemy_cnt > 0 and hero.get("alive") is not False:
+                    tot_enemy_hp = sum(float(e.get("hp") or 0.0) for e in (view.get("enemies") or []))
+                    now_dmg = time.monotonic()
+                    self._dmg_samples.append((now_dmg, tot_enemy_hp, self._attack_cmds_sent))
+                    if len(self._dmg_samples) > 40:
+                        self._dmg_samples = [s for s in self._dmg_samples if (now_dmg - s[0]) <= 4.0]
                     self.stats["sawCombat"] = True
                     if combat_room_name is None and isinstance(room_name, str):
                         combat_room_name = room_name
@@ -1469,9 +1971,9 @@ class DualBrainRunner:
                     self._log("Combat room cleared (0 enemies remaining, zero cheats)!")
                     self.bb.push_event("room_clear", "战斗房已清空!准备领取掉落物", priority="high")
                     clear_msg = (
-                        "漂亮!厄瑞波斯首战全清，双人配合超丝滑~"
+                        "喵哈!厄瑞波斯首战全清，双猫配合超丝滑~"
                         if self.stats["boonChosen"]
-                        else "漂亮!怪物全清掉啦，快去拿闪亮的祝福~"
+                        else "喵哈!怪物全清掉啦，快去抓闪亮的祝福~"
                     )
                     self._show_thought(
                         clear_msg,
@@ -1512,7 +2014,7 @@ class DualBrainRunner:
                         boon_granted_at = time.monotonic()
                         self._log(f"Boon granted! {last_grant}")
                         self._show_thought(
-                            f"耶!新祝福到手点亮左侧栏，继续并肩冲~",
+                            f"耶喵!新祝福到手点亮左侧栏，继续并肩冲~",
                             stance="decision",
                             trigger="boon_granted",
                             ttl=15.0,
@@ -1521,15 +2023,25 @@ class DualBrainRunner:
 
                 plan = self.bb.read_plan()
                 already_claimed_here = bool(self.stats["boonChosen"]) and (boon_claimed_room == room_name)
+                now_step = time.monotonic()
+                # Timeout safety fallback ONLY if Slow Brain did not reply to `arrived_interact`
+                fallback_ready = any(
+                    (now_step - t_arr) >= self.interact_fallback_sec for t_arr in arrived_since.values()
+                )
                 step = compute_motor_step(
-                    view, plan, fast_intent, self.motor_state, now=time.monotonic(),
+                    view, plan, fast_intent, self.motor_state, now=now_step,
                     boon_preview_sec=self.boon_preview_sec,
                     hub_greet_sec=self.hub_greet_sec,
                     navigate_hub=navigate_hub,
                     skip_rewards=already_claimed_here,
                     hub_prerun_delay_sec=self.hub_prerun_delay_sec,
                     hub_lane_bias=self.hub_lane_bias,
+                    require_slow_interact=self.require_slow_interact,
+                    allow_interact_fallback=fallback_ready,
                 )
+                if isinstance(step.get("_navTarget"), dict):
+                    with self._view_lock:
+                        self._latest_nav_target = dict(step["_navTarget"])
 
                 # Fallback for OpeningEmpty (no enemies in F_Opening01 after picking Boon): vote exit door into F_Combat*
                 if (
@@ -1563,22 +2075,39 @@ class DualBrainRunner:
                     last_motor_reason = m_reason
                     self._log(f"Motor -> {m_reason} (room={room_name}, blocked={hero.get('blocked')}, doors={len(view.get('doors') or [])})")
                 if stype == "pad":
+                    btns = int(step.get("buttons", 0))
                     self.client.send_pad(
                         step["moveX"], step["moveY"],
-                        buttons=step.get("buttons", 0),
+                        buttons=btns,
                         seconds=step.get("seconds", 0.25),
                         aim_deg=step.get("aimDeg"),
                     )
                     self.stats["padCommandsSent"] += 1
+                    if btns & (BUTTON_BITS["primary"] | BUTTON_BITS["special"] | BUTTON_BITS["cast"]):
+                        self._attack_cmds_sent += 1
                     reason = step.get("reason")
+                    if btns & BUTTON_BITS["use"]:
+                        if step.get("_interactBy") == "slow_brain":
+                            self.stats["slowInteractsExecuted"] += 1
+                        else:
+                            self.stats["fallbackInteractsExecuted"] += 1
+                        arrived_since.clear()
                     if reason == "use_reward":
                         self.stats["rewardInteracted"] = True
-                        self._log("Pressed pure-player Use on dropped reward!")
+                        self._log(f"SlowBrain interact ({step.get('_interactBy', 'slow_brain')}) pressed Use on dropped reward!")
                     elif reason == "hub_use_escape_door" and not self.stats["hubDepartPressed"]:
                         self.stats["hubDepartPressed"] = True
-                        self._log("Pressed pure-player Use on Underworld Departure Door!")
+                        self._log(f"SlowBrain interact ({step.get('_interactBy', 'slow_brain')}) pressed Use on Underworld Departure Door!")
                 elif stype == "stop":
                     self.client.stop()
+                    if step.get("reason") == "fast_arrived_wait_slow_interact":
+                        arr = step.get("_arrivedTarget") if isinstance(step.get("_arrivedTarget"), dict) else {}
+                        akey = f"{arr.get('room')}:{arr.get('kind')}:{arr.get('targetId')}"
+                        arrived_since.setdefault(akey, time.monotonic())
+                        if akey not in arrived_triggered:
+                            arrived_triggered.add(akey)
+                            self._log(f"FastBrain arrived at {arr.get('label', akey)} — handing interact to SlowBrain!")
+                            self._trigger_slow("arrived_interact", arrived_context=arr)
                 elif stype == "boon_choose":
                     res_b = self.client.boon_choose(step["index"])
                     self._log(f"FastBrain executed boon choose #{step['index']} ({step.get('name')}): {res_b}")
@@ -1693,10 +2222,16 @@ class DualBrainRunner:
             self.slow_brain.close()
 
         self.stats["durationSec"] = round(time.monotonic() - started, 2)
+        self.stats["dashBlockedCount"] = int(self.motor_state.avoider.dash_blocked_count)
+        self.stats["totalOutputTokens"] = int(self.stats["fastOutputTokens"]) + int(self.stats["slowOutputTokens"])
         if self.stats["fastLatenciesMs"]:
             self.stats["fastAvgLatencyMs"] = round(sum(self.stats["fastLatenciesMs"]) / len(self.stats["fastLatenciesMs"]), 1)
+            fast_sec = sum(self.stats["fastLatenciesMs"]) / 1000.0
+            self.stats["fastTps"] = round(self.stats["fastOutputTokens"] / max(0.001, fast_sec), 2)
         if self.stats["slowLatenciesMs"]:
             self.stats["slowAvgLatencyMs"] = round(sum(self.stats["slowLatenciesMs"]) / len(self.stats["slowLatenciesMs"]), 1)
+            slow_sec = sum(self.stats["slowLatenciesMs"]) / 1000.0
+            self.stats["slowTps"] = round(self.stats["slowOutputTokens"] / max(0.001, slow_sec), 2)
         if self.stats["combatSlowLatenciesMs"]:
             self.stats["combatSlowAvgLatencyMs"] = round(
                 sum(self.stats["combatSlowLatenciesMs"]) / len(self.stats["combatSlowLatenciesMs"]), 1
