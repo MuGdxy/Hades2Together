@@ -119,6 +119,7 @@ MANIFEST: list[Test] = [
     ),
     lua("world_night"),
     lua("world_view"),
+    lua("native_fx", label="lua/native_fx (D097 harmless native projectiles, reticles, world fx, CreateAnimationsBetween)"),
     lua("speech_sync", label="lua/speech_sync (D041/D065/D078 PlaySpeech ev2 sync, authority subtitle suppression & guest replay)"),
     lua("teleport"),
     lua("present", label="lua/present (repo only)"),
@@ -221,6 +222,7 @@ MANIFEST: list[Test] = [
     # ---- local: installed game Content/Scripts -----------------------------
     lua("read_actors", SCRIPTS, label="lua/read_actors (installed scripts)"),
     lua("present", SCRIPTS, label="lua/present (installed data)"),
+    lua("native_fx", SCRIPTS, label="lua/native_fx (D097 installed projectile SJSON parsing & metadata)"),
     lua("reward_cli", SCRIPTS, "ApolloUpgrade", label="lua/reward_cli ApolloUpgrade", timeout=REWARD_CLI_TIMEOUT),
     lua("reward_cli", SCRIPTS, "PoseidonUpgrade", label="lua/reward_cli PoseidonUpgrade", timeout=REWARD_CLI_TIMEOUT),
     lua("reward_cli", SCRIPTS, "TrialUpgrade", label="lua/reward_cli TrialUpgrade (Chaos TransformingTrait + mainline loot dialogue)", timeout=REWARD_CLI_TIMEOUT),

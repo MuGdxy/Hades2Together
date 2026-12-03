@@ -238,14 +238,16 @@ end
 
 -- Routed entries: replaced by a guest version (see route below).
 Gate.ROUTED = { "StartRoom", "RestoreUnlockRoomExits", "DeathAreaRoomTransition", "RunEventsGeneric",
-  "SetupObstacle", "LoadMap", "SetConfigOption", "SpawnObstacle", "SpawnUnit" }
+  "SetupObstacle", "LoadMap", "SetConfigOption", "SpawnObstacle", "SpawnUnit",
+  "OnProjectileCreation", "OnProjectileDeath" }
 
 function Gate.new()
   return { installed = false, hooks = Hooks.new(), rejected = {}, seq = 0,
     startRoom = 0, failures = {}, log = {}, follows = 0, refusedLoads = {},
     config = {}, configRefused = {}, spawns = { view = 0, passed = 0, hidden = 0, destroyed = 0 }, localSpawned = {}, pendingDestroy = {}, frame = 0,
     startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0,
-    mode = "view", modes = { ["local"] = 0, view = 0 }, localPassed = 0 }
+    mode = "view", modes = { ["local"] = 0, view = 0 }, localPassed = 0,
+    viewProjectiles = {}, spawningViewProjectile = false, viewProjTriggersSkipped = 0 }
 end
 
 -- A state made by an earlier release (hot reload) lacks the newer fields:
@@ -863,6 +865,52 @@ end
 
 function route.SpawnObstacle(state, g, ...) return watchSpawn(state, g, "SpawnObstacle", ...) end
 function route.SpawnUnit(state, g, ...) return watchSpawn(state, g, "SpawnUnit", ...) end
+
+-- D097: wrap stock OnProjectileCreation / OnProjectileDeath trigger handlers
+-- so guest-view native visual projectiles (registered in state.viewProjectiles)
+-- never execute retail Lua gameplay callbacks (OnDeathFunctionName, OnDeathEvents,
+-- CarriesSpawns, OnProjectileDeathFunction, etc.).
+local function guardProjectileTrigger(state, kind, fn)
+  return function(triggerArgs, ...)
+    if state.installed and state.mode ~= "local" and type(triggerArgs) == "table" then
+      local pid = triggerArgs.ProjectileId
+      local vp = state.viewProjectiles
+      if state.spawningViewProjectile then
+        if type(pid) == "number" and pid > 0 and vp then vp[pid] = true end
+        state.viewProjTriggersSkipped = (state.viewProjTriggersSkipped or 0) + 1
+        return
+      end
+      if type(pid) == "number" and vp and vp[pid] then
+        state.viewProjTriggersSkipped = (state.viewProjTriggersSkipped or 0) + 1
+        if kind == "death" then vp[pid] = nil end
+        return
+      end
+    end
+    return fn(triggerArgs, ...)
+  end
+end
+
+local function wrapProjectileRegister(state, g, name, kind, spec, ...)
+  local retail = original(state, g, name)
+  if type(spec) ~= "table" then return retail(spec, ...) end
+  local copy = {}
+  for k, v in pairs(spec) do
+    if type(v) == "function" then
+      copy[k] = guardProjectileTrigger(state, kind, v)
+    else
+      copy[k] = v
+    end
+  end
+  return retail(copy, ...)
+end
+
+function route.OnProjectileCreation(state, g, ...)
+  return wrapProjectileRegister(state, g, "OnProjectileCreation", "create", ...)
+end
+
+function route.OnProjectileDeath(state, g, ...)
+  return wrapProjectileRegister(state, g, "OnProjectileDeath", "death", ...)
+end
 
 function route.LoadMap(state, g, args)
   -- Map changes come from Gate.follow only (it calls the stock body itself).

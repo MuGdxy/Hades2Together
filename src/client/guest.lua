@@ -62,6 +62,7 @@ function Guest.frame(state, ctx)
   -- rom.log.* then raises "Optional has no value" (purge-1 regression: every
   -- view frame failed, no puppet drawn). A report from an earlier copy is replaced.
   if play.view.puppets.report ~= ctx.puppetReport then play.view.puppets.report = ctx.puppetReport end
+  if gateState and play.view.puppets.gate ~= gateState then play.view.puppets.gate = gateState end
   -- Audit B #9: a follow that loads too long fails, is reported and retried.
   if gateState then
     -- Hidden local spawns of an earlier frame are destroyed now (D079: by frame, not by a wait).

@@ -71,6 +71,7 @@ function View.new(reader)
     bossBar = BossBar.new(), boonMenu = BoonMenu.new(), runClear = RunClearView.new(), cutsceneView = CutsceneView.new(),
     downNotice = DownNotice.new(),
     imguiDraws = 0, speechPlayed = 0, hub = HubLocal.new() }
+  view.puppets.present = view.present
   -- The seat's one uplink (client/seat_uplink.lua), shared by its private dialogue and its Crossroads local play.
   view.uplink = SeatUplink.new()
   view.talkLocal = TalkLocal.new(view.uplink)
@@ -366,7 +367,7 @@ end
 -- An anim event on a puppet: ignored when the derivation of that entity can
 -- produce the clip (the state carries it), else played as the fallback until
 -- the derived clip changes.
-local function fallbackClip(view, g, p, clip, speed)
+local function fallbackClip(view, g, p, clip, speed, scaleRadius)
   local puppets = view.puppets
   if (p.c == "unit" or p.c == "hero") and Present.covers(view.present, g, p, clip) then
     view.presentCovered = (view.presentCovered or 0) + 1
@@ -377,7 +378,7 @@ local function fallbackClip(view, g, p, clip, speed)
     view.fallbackClips[name] = (view.fallbackClips[name] or 0) + 1
   end
   p.animEvent = true
-  if Puppet.anim(puppets, g, p, clip, speed) then
+  if Puppet.anim(puppets, g, p, clip, speed, scaleRadius) then
     p.source = "event-fallback"
     view.presentCalls.fallback = view.presentCalls.fallback + 1
   end
@@ -398,11 +399,19 @@ local function play(view, g, item, renderTime)
   view.played = view.played + 1
   if ev.k == "anim" then
     local p = puppets.byKey[ev.e]
-    if p then fallbackClip(view, g, p, ev.clip, ev.sp) else view.pendingClip = view.pendingClip or {}; view.pendingClip[ev.e] = ev end
+    if p then fallbackClip(view, g, p, ev.clip, ev.sp, ev.sr) else view.pendingClip = view.pendingClip or {}; view.pendingClip[ev.e] = ev end
   elseif ev.k == "fx" then
-    -- Only on spawned puppets: map objects already get their stock setup locally.
-    local p = ev.e and puppets.byKey[ev.e]
-    if p and not p.native then Puppet.effect(puppets, g, p, ev) end
+    -- D097: world-coordinate fx(x, y), own-hero target FX, or spawned puppets.
+    if ev.e == nil then
+      Puppet.effectAt(puppets, g, ev, renderTime)
+    elseif view.ownKey ~= nil and ev.e == view.ownKey then
+      Puppet.effectOnId(puppets, g, puppets.ownHero, ev)
+    else
+      local p = puppets.byKey[ev.e]
+      if p and not p.native then Puppet.effect(puppets, g, p, ev) end
+    end
+  elseif ev.k == "between" then
+    Puppet.between(puppets, g, ev, view.ownKey, renderTime)
   elseif ev.k == "proj" then
     -- This seat's own projectiles are the local stock hero's (prediction
     -- display, fired by the engine): the authority's copy is not drawn again.
@@ -417,7 +426,7 @@ local function play(view, g, item, renderTime)
     end
   elseif ev.k == "pend" then
     local p = puppets.byKey[ev.p]
-    if p and not p.fromSnap then Puppet.endProjectile(puppets, g, ev.p) end
+    if p and (p.nativeProj or not p.fromSnap) then Puppet.endProjectile(puppets, g, ev.p) end
   elseif ev.k == "dmg" then
     view.lastDamage = ev
     local p = puppets.byKey[ev.e]
@@ -756,12 +765,13 @@ update = function(view, g, now, seat, heroId, localRoom)
     return
   end
   local puppets = view.puppets
+  puppets.present = view.present
   if Puppet.room(puppets, g, a.room.inst) then view.pendingClip, view.alignedInst, view.snapProj = nil, nil, nil end
   View.align(view, g, newest, seat, heroId)
   for _, ent in ipairs(newest.ents) do
     if ent.c == "hero" and ent.s == seat then view.ownKey = ent.k end
   end
-  puppets.ownHero = heroId
+  puppets.ownHero, puppets.ownKey = heroId, view.ownKey
   Puppet.ownMarker(puppets, g, heroId, names[seat])
   View.derive(view, g, a, seat)
   view.snapProj = view.snapProj or {}
@@ -780,11 +790,12 @@ update = function(view, g, now, seat, heroId, localRoom)
       end
     end
     if not own and Puppet.drawable(ent) then
-      local p = Puppet.ensure(puppets, g, ent, heroId)
+      local p = Puppet.ensure(puppets, g, ent, heroId, renderTime)
       if p then
         local x, y, angle = View.sample(a, b, f, ent.k)
         Puppet.place(puppets, g, p, x, y, angle)
         if ent.c == "obj" then Puppet.objectState(puppets, g, p, ent.st) end
+        if ent.c == "fx" then Puppet.fxState(puppets, g, p, ent) end
         if ent.c == "hero" then Puppet.label(puppets, g, p, names[ent.s]) end
         -- The story scenes (M0 G12/G13): a hero puppet in a form or hidden.
         local storyDrawn = ent.c == "hero" and StoryView.puppet(view.story, g, p, ent, a.room)
@@ -792,12 +803,13 @@ update = function(view, g, now, seat, heroId, localRoom)
         local pending = view.pendingClip and view.pendingClip[ent.k]
         if pending then
           view.pendingClip[ent.k] = nil
-          fallbackClip(view, g, p, pending.clip, pending.sp)
+          fallbackClip(view, g, p, pending.clip, pending.sp, pending.sr)
         end
       end
     end
   end
   Puppet.sweep(puppets, g)
+  Puppet.sweepTempAnchors(puppets, g, renderTime)
   -- The story scenes (M0 G12/G13): this window's own hero and the credits' scroll.
   StoryView.update(view.story, g, a.room, seat, heroId)
   -- D047 P5 frame-all: this window's camera holds its own hero and the other live seats.

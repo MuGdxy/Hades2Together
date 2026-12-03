@@ -23,6 +23,27 @@ local Present = { HERO_UNIT = "_PlayerUnit" }
 Present.FILES = { units = "Game/Units/Enemies.sjson", players = "Game/Units/PlayerUnits.sjson",
   weapons = "Game/Weapons/PlayerWeapons.sjson" }
 
+-- D097: SJSON projectile definitions (Thing.Graphic/Scale/GroupName, AttachToOwner,
+-- Type, Fuse, DetonateFx/DissipateFx) across all stock projectile files.
+Present.PROJECTILE_FILES = {
+  "Game/Projectiles/Projectiles.sjson",
+  "Game/Projectiles/Enemy_1Base_Projectiles.sjson",
+  "Game/Projectiles/Enemy_General_Projectiles.sjson",
+  "Game/Projectiles/Enemy_BiomeB_Projectiles.sjson",
+  "Game/Projectiles/Enemy_BiomeF_Projectiles.sjson",
+  "Game/Projectiles/Enemy_BiomeG_Projectiles.sjson",
+  "Game/Projectiles/Enemy_BiomeH_Projectiles.sjson",
+  "Game/Projectiles/Enemy_BiomeI_Projectiles.sjson",
+  "Game/Projectiles/Enemy_BiomeN_Projectiles.sjson",
+  "Game/Projectiles/Enemy_BiomeO_Projectiles.sjson",
+  "Game/Projectiles/Enemy_BiomeP_Projectiles.sjson",
+  "Game/Projectiles/Enemy_BiomeQ_Projectiles.sjson",
+  "Game/Projectiles/Enemy_Traps_Projectiles.sjson",
+  "Game/Projectiles/Familiar_Projectiles.sjson",
+  "Game/Projectiles/NPC_Projectiles.sjson",
+  "Game/Projectiles/PlayerProjectiles.sjson",
+}
+
 -- ------------------------------------------------------------------ SJSON ----
 
 -- Parses the SJSON subset of the stock data: { Key = value }, [ values ],
@@ -158,7 +179,64 @@ function Present.defaultReader(relative)
 end
 
 function Present.new(reader)
-  return { reader = reader or Present.defaultReader, files = {}, units = {}, fileErrors = {} }
+  return { reader = reader or Present.defaultReader, files = {}, units = {}, fileErrors = {}, projMeta = {} }
+end
+
+local function loadProjectiles(P)
+  if P.projectiles then return P.projectiles end
+  local byName = {}
+  if P.reader then
+    for _, rel in ipairs(Present.PROJECTILE_FILES) do
+      local text = P.reader(rel)
+      if type(text) == "string" then
+        local parsed, err = Present.parseSjson(text)
+        if err then
+          P.fileErrors[rel] = tostring(err):sub(1, 80)
+        elseif type(parsed) == "table" and type(parsed.Projectiles) == "table" then
+          for _, record in ipairs(parsed.Projectiles) do
+            if type(record) == "table" and type(record.Name) == "string" then
+              byName[record.Name] = record
+            end
+          end
+        end
+      end
+    end
+  end
+  P.projectiles = byName
+  return byName
+end
+
+local function clipName(value)
+  return type(value) == "string" and value ~= "" and value ~= "null" and value:match("^[%w_]+$") and value or nil
+end
+
+-- D097: resolves a projectile's SJSON metadata following InheritFrom across all
+-- projectile files (Thing.Graphic/Scale, GroupName, AttachToOwner, Type, Fuse).
+function Present.projectile(P, name)
+  if type(P) ~= "table" or type(name) ~= "string" then return nil end
+  P.projMeta = P.projMeta or {}
+  local cached = P.projMeta[name]
+  if cached ~= nil then return cached ~= false and cached or nil end
+  local byName = loadProjectiles(P)
+  if not byName[name] then
+    P.projMeta[name] = false
+    return nil
+  end
+  local scale = field(byName, name, "Thing.Scale")
+  local fuse = field(byName, name, "Fuse")
+  local meta = {
+    known = true,
+    graphic = clipName(field(byName, name, "Thing.Graphic")),
+    scale = type(scale) == "number" and scale > 0 and scale or nil,
+    group = clipName(field(byName, name, "GroupName")),
+    attachToOwner = field(byName, name, "AttachToOwner") == true,
+    type = type(field(byName, name, "Type")) == "string" and field(byName, name, "Type") or nil,
+    fuse = type(fuse) == "number" and fuse >= 0 and fuse or nil,
+    detonateFx = clipName(field(byName, name, "DetonateFx")),
+    dissipateFx = clipName(field(byName, name, "DissipateFx")),
+  }
+  P.projMeta[name] = meta
+  return meta
 end
 
 local function file(P, key)
@@ -171,10 +249,6 @@ local function file(P, key)
   cached = index(parsed)
   P.files[key] = cached
   return cached
-end
-
-local function clipName(value)
-  return type(value) == "string" and value ~= "" and value ~= "null" and value:match("^[%w_]+$") and value or nil
 end
 
 -- The stock GetWeaponAIData merge without the run-dependent parts
