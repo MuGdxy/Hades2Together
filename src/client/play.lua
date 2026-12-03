@@ -9,22 +9,79 @@ local Play = {}
 Play.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live play client
 Play.__index = Play
 
-function Play.new(socket, config, report)
+function Play.new(socket, config, report, steamOpts)
   -- The guest view: snap2/ev2 presented with puppets (client/view.lua) and
   -- the own seat's prediction (client/own_seat.lua).
-  return setmetatable({ socket = socket, config = config, retryAt = 0,
+  steamOpts = type(steamOpts) == "table" and steamOpts or {}
+  local play = setmetatable({ socket = socket, config = config, retryAt = 0,
     connection = "connecting", sentSeq = 0, report = report,
-    view = View.new(), own = Own.new(config) }, Play)
+    view = View.new(), own = Own.new(config),
+    steamApi = steamOpts.api, steamLobby = steamOpts.lobby, steamTarget = nil }, Play)
+  if play.steamLobby and not play.steamLobby.onJoinHost then
+    play.steamLobby.onJoinHost = function(hostSteamId64, virtualPort, lobbyId)
+      play:joinSteamHost(hostSteamId64, virtualPort, lobbyId)
+    end
+  end
+  return play
+end
+
+-- D108: switch this play client to connect to a Steam host over SDR (triggered
+-- by SteamLobby on GameLobbyJoinRequested_t / +connect_lobby or explicit join).
+function Play:joinSteamHost(hostSteamId64, virtualPort, lobbyId)
+  if self.client then
+    self.client:close()
+    self.client = nil
+  end
+  self.seat = nil
+  self.sentButtons = nil
+  self.left = nil
+  self.steamTarget = {
+    hostSteamId64 = hostSteamId64,
+    virtualPort = type(virtualPort) == "number" and virtualPort or (self.config and self.config.steamVirtualPort) or 0,
+    lobbyId = lobbyId,
+  }
+  self.connection = "connecting"
+  self.retryAt = 0
+  if self.report then
+    self.report(("steam_join_host host=%s vport=%d lobby=%s"):format(
+      tostring(hostSteamId64), self.steamTarget.virtualPort, tostring(lobbyId or "none")))
+  end
+  return true
+end
+
+function Play:resolvedName()
+  local fallback = self.config and self.config.playerName or "Player"
+  if self.steamLobby and type(self.steamLobby.identityName) == "function" then
+    return self.steamLobby:identityName(fallback)
+  end
+  return fallback
 end
 
 function Play:step(game, menuOpen)
-  local now = self.socket.gettime()
+  local now = self.socket and self.socket.gettime and self.socket.gettime() or os.clock()
+  if self.steamLobby and type(self.steamLobby.poll) == "function" then
+    self.steamLobby:poll()
+  end
   if now < self.retryAt then return end
   local failure
   if not self.client then
     self.reason = nil
-    self.client, failure = Connection.connect(self.socket, self.config.playerPort,
-      self.config.playerName, self.config.serverAddress, true, self.view, self.config.connectSeconds)
+    local steamJoining = self.steamLobby and (self.steamLobby.state == "joining" or self.steamLobby.waitingHostData)
+    local wantSteam = self.steamTarget ~= nil or (self.config and self.config.transport == "steam")
+    if steamJoining or (wantSteam and not self.steamTarget and not (self.config and type(self.config.steamHostId) == "string" and self.config.steamHostId ~= "")) then
+      self.connection = "connecting"
+      return
+    end
+    if wantSteam then
+      local hostId = (self.steamTarget and self.steamTarget.hostSteamId64) or self.config.steamHostId
+      local vport = (self.steamTarget and self.steamTarget.virtualPort) or self.config.steamVirtualPort or 0
+      local api = self.steamApi or (self.steamLobby and self.steamLobby:apiTable())
+      self.client, failure = Connection.connectSteam(api, hostId, vport,
+        self:resolvedName(), self.view, self.config.connectSeconds, self.socket and self.socket.gettime or os.clock)
+    else
+      self.client, failure = Connection.connect(self.socket, self.config.playerPort,
+        self:resolvedName(), self.config.serverAddress, true, self.view, self.config.connectSeconds)
+    end
     -- D079 guard: the welcome ends the connect; a server that never sends one fails after welcomeSeconds.
     local welcome = self.config.welcomeSeconds
     if type(welcome) ~= "number" or welcome ~= welcome or welcome <= 0 then welcome = 20 end

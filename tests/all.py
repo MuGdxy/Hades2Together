@@ -133,6 +133,7 @@ MANIFEST: list[Test] = [
     lua("pres_mirror", label="lua/pres_mirror (D099 unified presentation primitive mirror, dynamic BGM, trait UI & Crossroads spawn alignment)"),
     lua("teleport_motion", label="lua/teleport_motion (D100 teleport tp direct step, 3-stage TeleportAction, hub peer run anim & fallbackClip recovery)"),
     lua("netfix"),
+    lua("steam_invite", label="lua/steam_invite (D108 Steam Lobby, Friends Invite, SDR transport, dual TCP+Steam & D040 gate)"),
     lua("presence"),
     lua("join_gate"),
     lua("exit_vote"),

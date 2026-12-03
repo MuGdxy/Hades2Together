@@ -3,6 +3,7 @@ local Input = import("client/input.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
+local SteamTransport = import("net/steam_transport.lua")
 local View = import("client/view.lua")
 local HubLocal = import("client/hub_local.lua")
 local TalkLocal = import("client/talk_local.lua")
@@ -67,31 +68,21 @@ function Client.guard(stream, sent)
   return stream
 end
 
--- A transport made by an earlier copy of net/tcp.lua or of this module (hot
--- reload): the current stream class and send guard.
+-- A transport made by an earlier copy of net/tcp.lua, net/steam_transport.lua
+-- or of this module (hot reload): the current stream class and send guard.
 local function adopt(client)
   local stream = client.transport
-  if getmetatable(stream) ~= Tcp.Stream or stream.guardedBy ~= Client.guard then
-    Tcp.adopt(stream)
+  local isSteam = SteamTransport.isSteamStream(stream)
+  local expectedMt = isSteam and SteamTransport.Stream or Tcp.Stream
+  if getmetatable(stream) ~= expectedMt or stream.guardedBy ~= Client.guard then
+    if isSteam then SteamTransport.adopt(stream) else Tcp.adopt(stream) end
     stream.send = nil
     Client.guard(stream, client.sent or { allowed = {}, refused = {} })
   end
   return stream
 end
 
--- view: the client/view.lua state the client hands snap2/ev2 to (required:
--- the authority only serves view 2 connections).
--- connectSeconds: the connect guard (config.connectSeconds, net/tcp.lua).
-function Client.connect(socket, port, name, address, background, view, connectSeconds)
-  assert(type(view) == "table", "Client.connect requires a view state")
-  local hello = Messages.hello(name, nil, View.VERSION)
-  if not Messages.validHello(hello) then
-    return nil, "invalid name"
-  end
-  local stream, err = Tcp.connect(socket, port, address, background, connectSeconds)
-  if not stream then
-    return nil, err
-  end
+local function initClient(stream, socketApi, hello, view)
   local sent = { allowed = {}, refused = {} }
   Client.guard(stream, sent)
   stream:send("hello", hello)
@@ -102,7 +93,7 @@ function Client.connect(socket, port, name, address, background, view, connectSe
   View.reset(view); view.sent = sent
   -- A new connection's Crossroads stream starts from nothing (D074).
   if view.hub then HubLocal.resetStream(view.hub) end
-  local client = setmetatable({ transport = stream, socket = socket, seq = 0, tick = 0, view = view, sent = sent }, Client)
+  local client = setmetatable({ transport = stream, socket = socketApi, seq = 0, tick = 0, view = view, sent = sent }, Client)
   -- Room-entry barrier (D036): view.lua reports each frame in which the local
   -- map matches the newest authority room; poll sends roomReady once the local
   -- load of that room also finished (GuestStartRoom).
@@ -120,6 +111,39 @@ function Client.connect(socket, port, name, address, background, view, connectSe
   -- D093/D037: the cutscene skip button, local playback completion and CLI call this.
   view.cutscene = function(idOrOp, op) return client:cutscene(idOrOp, op) end
   return client
+end
+
+-- view: the client/view.lua state the client hands snap2/ev2 to (required:
+-- the authority only serves view 2 connections).
+-- connectSeconds: the connect guard (config.connectSeconds, net/tcp.lua).
+function Client.connect(socket, port, name, address, background, view, connectSeconds)
+  assert(type(view) == "table", "Client.connect requires a view state")
+  local hello = Messages.hello(name, nil, View.VERSION)
+  if not Messages.validHello(hello) then
+    return nil, "invalid name"
+  end
+  local stream, err = Tcp.connect(socket, port, address, background, connectSeconds)
+  if not stream then
+    return nil, err
+  end
+  return initClient(stream, socket, hello, view)
+end
+
+-- D108: connect to a Steam host via Valve SDR (ISteamNetworkingSockets P2P).
+-- Uses the identical D040 Client.guard send whitelist and Codec protocol as TCP.
+function Client.connectSteam(steamApi, hostSteamId64, virtualPort, name, view, connectSeconds, clock)
+  assert(type(view) == "table", "Client.connectSteam requires a view state")
+  local hello = Messages.hello(name, nil, View.VERSION)
+  if not Messages.validHello(hello) then
+    return nil, "invalid name"
+  end
+  local clockFn = clock or os.clock
+  local stream, err = SteamTransport.connect(steamApi, hostSteamId64, virtualPort, clockFn, connectSeconds)
+  if not stream then
+    return nil, err
+  end
+  local clockApi = { gettime = clockFn }
+  return initClient(stream, clockApi, hello, view)
 end
 
 -- A Crossroads stream receipt (hubAck/hubNack, D074).
@@ -243,13 +267,20 @@ end
 function Client:poll()
   local stream = adopt(self)
   if stream.connectBy and not stream.closed then
-    local _, writable = self.socket.select({}, { stream.socket }, 0)
-    if #writable > 0 and stream.socket:getpeername() then
-      stream.connectBy = nil
-    elseif #writable > 0 or self.socket.gettime() >= stream.connectBy then
-      stream:close("connection failed or timed out")
+    if SteamTransport.isSteamStream(stream) then
+      if not stream:pollConnect(self.socket.gettime()) then
+        if stream.closed then return {}, stream.closed, 0 end
+        return {}
+      end
     else
-      return {}
+      local _, writable = self.socket.select({}, { stream.socket }, 0)
+      if #writable > 0 and stream.socket:getpeername() then
+        stream.connectBy = nil
+      elseif #writable > 0 or self.socket.gettime() >= stream.connectBy then
+        stream:close("connection failed or timed out")
+      else
+        return {}
+      end
     end
   end
   self.transport:flush()

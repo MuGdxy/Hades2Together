@@ -638,6 +638,32 @@ function Web:statusSnapshot(now)
     rebound = rInfo.rebound,
   }
 
+  -- D108: Steam Lobby & SDR relay status (100% transparent when Steam absent)
+  local steamData
+  if self.steamLobby and type(self.steamLobby.status) == "function" then
+    steamData = safeCall(self.steamLobby.status, self.steamLobby)
+  end
+  if type(steamData) ~= "table" then
+    steamData = {
+      available = false,
+      state = "unavailable",
+      virtualPort = cfg.steamVirtualPort or 0,
+      lobbyType = cfg.steamLobbyType or "friends_only",
+      members = arr({}),
+    }
+  else
+    steamData.members = sortedCopy(steamData.members)
+  end
+  if server then
+    local steamPeers = 0
+    for _, peer in ipairs(type(server.peers) == "table" and server.peers or {}) do
+      if peer.transport == "steam" then steamPeers = steamPeers + 1 end
+    end
+    steamData.listening = server.steamListener ~= nil and not server.steamListener.closed
+    steamData.steamPeers = steamPeers
+    if server.steamError then steamData.listenerError = server.steamError end
+  end
+
   return {
     role = session and session.role or cfg.role or "serve",
     onlineCount = onlineCount,
@@ -660,6 +686,7 @@ function Web:statusSnapshot(now)
     story = storyData,
     h2tSave = saveData,
     closure = closureData,
+    steam = steamData,
     build = buildData,
     authWeb = {
       state = self.state,
@@ -818,6 +845,59 @@ function Web:handleRequest(method, target, headers, body, now)
     return jsonResponse(self, 200, {
       ok = cmdOk,
       lines = lines,
+      status = snapOk and snap or nil,
+    })
+  end
+
+  if path == "/api/steam" then
+    if method ~= "POST" then
+      return jsonResponse(self, 405, { ok = false, error = "Method Not Allowed" }, { Allow = "POST" })
+    end
+    if not originAllowed(self, headers) then
+      return jsonResponse(self, 403, { ok = false, error = "cross-origin request forbidden" })
+    end
+    local ct = (headers["content-type"] or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    if ct ~= "application/json" and not ct:match("^application/json%s*;") then
+      return jsonResponse(self, 415, { ok = false, error = "Content-Type must be application/json" })
+    end
+    local payload, err = Web.jsonDecode(body)
+    if type(payload) ~= "table" or type(payload.action) ~= "string" then
+      return jsonResponse(self, 400, { ok = false, error = "invalid JSON body: expected {action}", detail = err })
+    end
+    local lobby = self.steamLobby
+    local action = payload.action
+    if action == "status" then
+      local snapOk, snap = pcall(self.statusSnapshot, self, now)
+      return jsonResponse(self, 200, { ok = true, steam = snapOk and snap.steam or nil, status = snapOk and snap or nil })
+    end
+    if not lobby or type(lobby.available) ~= "function" or not lobby:available() then
+      local snapOk, snap = pcall(self.statusSnapshot, self, now)
+      return jsonResponse(self, 200, { ok = false, error = "steam unavailable", steam = snapOk and snap.steam or nil, status = snapOk and snap or nil })
+    end
+    local okAct, actErr
+    if action == "create_lobby" then
+      local cap = type(payload.maxPlayers) == "number" and payload.maxPlayers or (self.config and self.config.maxPlayers) or 4
+      local kind = type(payload.lobbyType) == "string" and payload.lobbyType or (self.config and self.config.steamLobbyType) or "friends_only"
+      if self.server and type(self.server.attachSteam) == "function" then
+        self.server:attachSteam(lobby:apiTable(), lobby.virtualPort)
+      end
+      okAct, actErr = lobby:create(cap, kind)
+    elseif action == "invite" then
+      okAct, actErr = lobby:openInviteDialog()
+    elseif action == "join_lobby" then
+      okAct, actErr = lobby:join(payload.lobbyId)
+    elseif action == "leave_lobby" then
+      okAct, actErr = lobby:leave()
+    elseif action == "init_relay" then
+      okAct, actErr = lobby:initRelay()
+    else
+      return jsonResponse(self, 400, { ok = false, error = "unknown steam action: " .. tostring(action) })
+    end
+    local snapOk, snap = pcall(self.statusSnapshot, self, now)
+    return jsonResponse(self, 200, {
+      ok = okAct == true,
+      error = okAct and nil or tostring(actErr or "steam action failed"),
+      steam = snapOk and snap.steam or nil,
       status = snapOk and snap or nil,
     })
   end
@@ -1040,6 +1120,7 @@ function Web.listen(socketApi, opts)
     game = opts.game,
     control = opts.control,
     server = opts.server,
+    steamLobby = opts.steamLobby,
     config = cfg,
     menu = opts.menu or Menu,
     reloadInfo = opts.reloadInfo,
@@ -1118,6 +1199,7 @@ function Web.adopt(instance, opts)
     if opts.game ~= nil then instance.game = opts.game end
     if opts.control ~= nil then instance.control = opts.control end
     if opts.server ~= nil then instance.server = opts.server end
+    if opts.steamLobby ~= nil then instance.steamLobby = opts.steamLobby end
     if opts.config ~= nil then instance.config = opts.config end
     if opts.menu ~= nil then instance.menu = opts.menu end
     if opts.reloadInfo ~= nil then instance.reloadInfo = opts.reloadInfo end

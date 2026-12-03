@@ -1,6 +1,7 @@
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
+local SteamTransport = import("net/steam_transport.lua")
 local Codec = import("protocol/codec.lua")
 local WorldView = import("hack/world_view.lua")
 local Edges = import("authority/input_edges.lua")
@@ -43,7 +44,7 @@ local function listen(socket, port, session, address)
   }, Server)
 end
 
-function Server.live(socket, port, game, address)
+function Server.live(socket, port, game, address, steamOpts)
   assert(Session.isAuthority(game.session), "player listener requires an authority")
   local server, err = listen(socket, port, game.session, address)
   if server then
@@ -52,11 +53,54 @@ function Server.live(socket, port, game, address)
     game.roomSyncClock = server.clock
     server.readActors = function() return game:ReadActors() end
     server.tick = 0
+    if type(steamOpts) == "table" and steamOpts.enabled ~= false then
+      server:attachSteam(steamOpts.api, steamOpts.virtualPort)
+    end
   end
   return server, err
 end
 
+-- D108: optional concurrent Steam P2P (SDR relay) listener alongside local TCP,
+-- allowing the host's local loopback client and remote Steam friends to join the
+-- same authority simultaneously. Returns true on success or nil, reason.
+function Server:attachSteam(steamApi, virtualPort)
+  if self.steamListener and not self.steamListener.closed then
+    return true
+  end
+  local listener, err = SteamTransport.listen(steamApi, virtualPort, self.clock)
+  if not listener then
+    self.steamError = err
+    return nil, err
+  end
+  self.steamListener = listener
+  self.steamError = nil
+  return true
+end
+
+-- Steam-only authority listener (used when TCP is disabled or in Steam-only tests).
+function Server.liveSteam(steamApi, virtualPort, game, clock)
+  assert(Session.isAuthority(game.session), "player listener requires an authority")
+  local clockFn = clock or os.clock
+  local listener, err = SteamTransport.listen(steamApi, virtualPort, clockFn)
+  if not listener then
+    return nil, err
+  end
+  local server = setmetatable({
+    listener = nil,
+    steamListener = listener,
+    clock = clockFn,
+    session = game.session,
+    peers = {},
+    game = game,
+    readActors = function() return game:ReadActors() end,
+    tick = 0,
+  }, Server)
+  game.roomSyncClock = server.clock
+  return server
+end
+
 function Server:port()
+  if not self.listener then return nil end
   local _, port = self.listener:getsockname()
   return tonumber(port)
 end
@@ -347,34 +391,50 @@ local function noteClosed(server, peer, now)
 end
 
 function Server:poll()
-  if not self.listener then
+  if not self.listener and not self.steamListener then
     return nil, "closed"
   end
   local now = self.clock()
   local maxPlayers = Session.capacity(self.session)
   -- Keep room for handshakes without allowing an unbounded accept pass.
   local available = 2 * maxPlayers - (#self.peers - watchers(self))
-  for _ = 1, math.min(available, ACCEPTS_PER_POLL) do
-    local raw, err = self.listener:accept()
-    if not raw then
-      if err ~= "timeout" then
-        return nil, err
+  if self.listener then
+    for _ = 1, math.min(available, ACCEPTS_PER_POLL) do
+      local raw, err = self.listener:accept()
+      if not raw then
+        if err ~= "timeout" then
+          return nil, err
+        end
+        break
       end
-      break
+      local stream = Tcp.attach(raw, self.clock)
+      if stream then
+        self.connections = (self.connections or 0) + 1
+        self.peers[#self.peers + 1] = {
+          stream = stream, joinedBy = now + HANDSHAKE_SECONDS, seq = 0, pending = {},
+          conn = self.connections, transport = "tcp",
+        }
+      end
     end
-    local stream = Tcp.attach(raw, self.clock)
-    if stream then
+  end
+  if self.steamListener and not self.steamListener.closed then
+    local steamAvail = 2 * maxPlayers - (#self.peers - watchers(self))
+    for _ = 1, math.min(math.max(0, steamAvail), ACCEPTS_PER_POLL) do
+      local stream, remoteSteamId = self.steamListener:accept()
+      if not stream then break end
       self.connections = (self.connections or 0) + 1
       self.peers[#self.peers + 1] = {
         stream = stream, joinedBy = now + HANDSHAKE_SECONDS, seq = 0, pending = {},
-        conn = self.connections,
+        conn = self.connections, transport = "steam", remoteSteamId64 = remoteSteamId,
       }
     end
   end
   local active = {}
   local suspect, offline = Presence.seconds(config)
   for _, peer in ipairs(self.peers) do
-    local stream = Tcp.adopt(peer.stream)
+    local stream = SteamTransport.isSteamStream(peer.stream)
+      and SteamTransport.adopt(peer.stream)
+      or Tcp.adopt(peer.stream)
     if peer.playerId and not ownsSeat(self, peer) then
       stream:close("seat disconnected")
     end
@@ -765,6 +825,10 @@ function Server:close()
   if self.listener then
     self.listener:close()
     self.listener = nil
+  end
+  if self.steamListener then
+    self.steamListener:close()
+    self.steamListener = nil
   end
   for _, peer in ipairs(self.peers) do
     peer.stream:close()
