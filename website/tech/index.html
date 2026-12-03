@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#101613">
   <title>Tech: Minimal Sync Computation Graph | Hades2Together</title>
   <link rel="stylesheet" href="../assets/site.css?v=m0-2">
-  <link rel="stylesheet" href="./tech.css?v=m0-2">
-  <script type="module" src="./tech.js?v=m0-4"></script>
+  <link rel="stylesheet" href="./tech.css?v=m0-3">
+  <script type="module" src="./tech.js?v=m0-5"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
@@ -204,34 +204,39 @@
           <p class="section-intro" data-t="explorerIntro">Directly powered by the real exported graph.json (retail Content/Scripts traces + live trio serialcheck runs). Pick a guided preset, filter by class/edge/segment, click any node or edge on the Canvas, or browse the searchable lists on mobile.</p>
         </div>
 
-        <div class="preset-bar" role="group" aria-label="Guided graph presets">
-          <span class="preset-label" data-t="presetLabel">Guided presets:</span>
-          <button type="button" class="preset-btn" data-preset="overview" aria-pressed="true" data-t="presetOverview">Full overview</button>
+        <div class="preset-bar" role="group" aria-label="Guided local subgraph presets">
+          <span class="preset-label" data-t="presetLabel">Local subgraphs:</span>
+          <button type="button" class="preset-btn" data-preset="memfence" aria-pressed="true" data-t="presetMemfence">Combat mem_fence barriers</button>
           <button type="button" class="preset-btn" data-preset="c1vsc3" aria-pressed="false" data-t="presetC1C3">Class 1 local vs Class 3 barrier</button>
-          <button type="button" class="preset-btn" data-preset="memfence" aria-pressed="false" data-t="presetMemfence">Combat mem_fence barriers</button>
-          <button type="button" class="preset-btn" data-preset="violations" aria-pressed="false" data-t="presetViolations">Serialcheck violations (11)</button>
+          <button type="button" class="preset-btn" data-preset="violations" aria-pressed="false" data-t="presetViolations">11 violation chains</button>
           <button type="button" class="preset-btn" data-preset="hub" aria-pressed="false" data-t="presetHub">Crossroads sync &amp; claims</button>
+        </div>
+
+        <div class="graph-scope-bar" aria-live="polite">
+          <span class="scope-pill scope-full" id="graph-full-scale">Full graph: 954 nodes · 2,222 edges · 11 violations</span>
+          <span class="scope-pill scope-local" id="graph-local-scale">Local canvas: loading…</span>
+          <span class="scope-focus" id="graph-focus-label"></span>
         </div>
 
         <div class="explorer-toolbar">
           <div class="toolbar-row">
-            <input type="search" id="graph-search" placeholder="Search nodes, keys, files, descriptions…" aria-label="Search graph">
+            <input type="search" id="graph-search" placeholder="Search all 954 nodes &amp; 2,222 edges (name, key, file)…" aria-label="Search graph">
             <label class="select-wrap">
               <span data-t="filterSeg">Segment</span>
-              <select id="filter-segment"><option value="">All</option></select>
+              <select id="filter-segment"><option value="">Current preset</option></select>
             </label>
             <label class="select-wrap">
-              <span data-t="filterHop">Neighborhood</span>
+              <span data-t="filterHop">Local depth</span>
               <select id="filter-hop">
-                <option value="all" data-t="hopAll">All matching</option>
-                <option value="1" data-t="hop1">Selected 1-hop</option>
-                <option value="2" data-t="hop2">Selected 2-hop</option>
+                <option value="preset" data-t="hopPreset">Curated subgraph</option>
+                <option value="1" data-t="hop1">1-hop around selected</option>
+                <option value="2" data-t="hop2">2-hop around selected</option>
               </select>
             </label>
             <div class="view-tabs" role="tablist" aria-label="Explorer view mode">
-              <button type="button" role="tab" class="view-tab" data-view="canvas" aria-selected="true" data-t="tabCanvas">Canvas</button>
-              <button type="button" role="tab" class="view-tab" data-view="nodes" aria-selected="false" data-t="tabNodes">Nodes list</button>
-              <button type="button" role="tab" class="view-tab" data-view="edges" aria-selected="false" data-t="tabEdges">Edges list</button>
+              <button type="button" role="tab" class="view-tab" data-view="canvas" aria-selected="true" data-t="tabCanvas">Local Canvas</button>
+              <button type="button" role="tab" class="view-tab" data-view="nodes" aria-selected="false" data-t="tabNodes">All Nodes</button>
+              <button type="button" role="tab" class="view-tab" data-view="edges" aria-selected="false" data-t="tabEdges">All Edges</button>
               <button type="button" role="tab" class="view-tab" data-view="violations" aria-selected="false" data-t="tabViolations">Violations</button>
             </div>
           </div>
@@ -253,8 +258,12 @@
               <label><input type="checkbox" value="conflict" checked> <span class="eline eline-conflict"></span><span data-t="chkConflict">Conflict</span></label>
               <label><input type="checkbox" value="fence" checked> <span class="eline eline-fence"></span><span data-t="chkFence">mem_fence</span></label>
             </div>
-            <span class="live-status" id="graph-status" aria-live="polite">Loading graph.json…</span>
           </div>
+        </div>
+
+        <div id="canvas-notice" class="canvas-notice" hidden>
+          <span id="canvas-notice-text"></span>
+          <button type="button" id="btn-notice-focus" class="ins-btn" data-t="btnFocus1Hop">Focus 1-hop</button>
         </div>
 
         <div class="legend-strip" id="graph-legend">

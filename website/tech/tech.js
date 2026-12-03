@@ -71,24 +71,23 @@ const copy = {
     vkUncomTitle: "Uncommitted Visible",
     vkUncomDesc: "Reading streamed data before hubCommit arrives (D074), or allowing display-layer data to drive correctness writes (D073).",
     explorerEyebrow: "MODULE B · LIVE INTERACTIVE COMPUTATION GRAPH",
-    explorerTitle: "Interactive Node & Edge Explorer",
-    explorerIntro: "Directly powered by the real exported graph.json (retail Content/Scripts traces + live trio serialcheck runs). Pick a guided preset, filter by class/edge/segment, click any node or edge on the Canvas, or browse the searchable lists on mobile.",
-    presetLabel: "Guided presets:",
-    presetOverview: "Full overview",
-    presetC1C3: "Class 1 local vs Class 3 barrier",
+    explorerTitle: "Interactive Local Subgraph & Full Catalog Explorer",
+    explorerIntro: "Directly powered by the real exported graph.json (954 nodes, 2,222 edges, 11 violations). To keep the canvas crisp and immediately legible, the canvas renders focused local subgraphs with compact local relayout, while the All Nodes / All Edges tabs search the entire 954-node graph and jump into any node's 1-hop or 2-hop neighborhood.",
+    presetLabel: "Local subgraphs:",
     presetMemfence: "Combat mem_fence barriers",
-    presetViolations: "Serialcheck violations",
+    presetC1C3: "Class 1 local vs Class 3 barrier",
+    presetViolations: "Violation chains",
     presetHub: "Crossroads sync & claims",
-    searchPlaceholder: "Search nodes, keys, files, descriptions…",
+    searchPlaceholder: "Search all 954 nodes & 2,222 edges (name, key, file)…",
     filterSeg: "Segment",
-    allSegments: "All segments",
-    filterHop: "Neighborhood",
-    hopAll: "All matching",
-    hop1: "Selected 1-hop",
-    hop2: "Selected 2-hop",
-    tabCanvas: "Canvas",
-    tabNodes: "Nodes",
-    tabEdges: "Edges",
+    allSegments: "Current preset",
+    filterHop: "Local depth",
+    hopPreset: "Curated subgraph",
+    hop1: "1-hop around selected",
+    hop2: "2-hop around selected",
+    tabCanvas: "Local Canvas",
+    tabNodes: "All Nodes",
+    tabEdges: "All Edges",
     tabViolations: "Violations",
     filterNodes: "Nodes:",
     chkC1: "Class 1",
@@ -114,25 +113,32 @@ const copy = {
     btnFit: "Fit",
     btnCenter: "Center",
     btnClear: "Clear",
-    canvasHint: "Drag to pan · Wheel / pinch to zoom · Click any node or edge to inspect",
+    canvasHint: "Drag to pan · Wheel / pinch to zoom · Click node/edge to inspect · Double-click node for 1-hop local subgraph",
     loadMore: "Load more",
     loadingGraph: "Loading graph.json…",
     failedGraph: "Could not load graph.json.",
     footer: "Hades2Together · Minimal Synchronization & Computation Graph",
     sourceAction: "Source on GitHub",
     colSync: "Sync Barriers",
-    colAction: "Player Actions (by Segment)",
-    colState: "State Keys (by Partition)",
-    statusCount: (vn, tn, ve, te) => `Showing ${vn}/${tn} nodes · ${ve}/${te} edges`,
-    listNodesMeta: (shown, total) => `Showing ${shown} of ${total} matching nodes — click any item to inspect`,
-    listEdgesMeta: (shown, total) => `Showing ${shown} of ${total} matching edges — click any item to inspect`,
-    listViolMeta: (total) => `${total} runtime violations detected by serialcheck (1 real historical bug + 10 fault-injection checks)`,
-    overviewTitle: "Graph Overview",
-    overviewTip: "Click any node or edge on the Canvas (or switch to Nodes/Edges/Violations tabs) to inspect read/write sets, D071 serializability proof, and mem_fence dependencies.",
-    btnShowOnCanvas: "Locate on Canvas",
-    btnFocus1Hop: "Focus 1-hop neighborhood",
-    btnFocus2Hop: "Focus 2-hop neighborhood",
-    btnShowAll: "Exit neighborhood focus",
+    colAction: "Player Actions",
+    colState: "State Keys",
+    fullScaleLabel: (tn, te, tv) => `Full graph: ${tn.toLocaleString()} nodes · ${te.toLocaleString()} edges · ${tv} violations`,
+    localScaleLabel: (vn, ve) => `Local canvas: ${vn} nodes · ${ve} edges`,
+    focusPresetLabel: (name) => `Local preset: ${name}`,
+    focusNodeLabel: (hops, label) => `${hops}-hop local around ${label}`,
+    focusSegmentLabel: (seg) => `Segment subgraph: ${seg}`,
+    focusSearchLabel: (q) => `Search subgraph: "${q}"`,
+    noticeDense: (n) => `This local view has ${n} nodes — click any node or switch to 1-hop focus for a cleaner view.`,
+    btnFocusLocal: "Focus local",
+    listNodesMeta: (shown, total, fullTotal) => `Showing ${shown} of ${total} matching nodes (full graph: ${fullTotal}) — click "Focus local" to open 1-hop canvas`,
+    listEdgesMeta: (shown, total, fullTotal) => `Showing ${shown} of ${total} matching edges (full graph: ${fullTotal}) — click "Focus local" to open 1-hop canvas`,
+    listViolMeta: (total) => `${total} runtime violations detected by serialcheck — click "Focus local" to inspect on canvas`,
+    overviewTitle: "Local Subgraph Overview",
+    overviewTip: "The canvas shows a compact local subgraph with automatic relayout. Click any node/edge to inspect, double-click a node to center its 1-hop neighborhood, or search all 954 nodes in the All Nodes tab.",
+    btnShowOnCanvas: "Center on Canvas",
+    btnFocus1Hop: "1-hop local view",
+    btnFocus2Hop: "2-hop local view",
+    btnReturnPreset: "Back to preset",
     kindLabels: { action: "Action", state: "State", sync: "Sync Barrier" },
     classLabels: { 1: "Class 1 · Personal (Local)", 2: "Class 2 · Commutative World", 3: "Class 3 · Exclusive / Barrier" },
     partLabels: { personal: "Personal", world: "World", derived: "Derived", unknown: "Unclassified" },
@@ -287,25 +293,24 @@ const copy = {
     vkBarrierDesc: "一席已提交效果键写后，另一席随后仍读到写前旧版本且未做读版本校验（D071）。",
     vkUncomTitle: "未提交可见（uncommitted_visible）",
     vkUncomDesc: "未收到 hubCommit 便读取已串流版本（D074），或显示数据进入正确性判定（D073）。",
-    explorerEyebrow: "模块 B · 真实计算图交互式浏览器",
+    explorerEyebrow: "模块 B · 真实计算图局部浏览器与全量检索",
     explorerTitle: "可交互「计算图节点与边」展示器",
-    explorerIntro: "直接驱动真实导出的 graph.json（原版 Content/Scripts 追踪 + trio 实机 serialcheck 轨迹）。点击快捷导览预设、按类型/边/段筛选搜索，在画布点选任意节点或边，或在手机端切换列表视图逐条检视。",
-    presetLabel: "精选导览：",
-    presetOverview: "全部概览",
-    presetC1C3: "1 类纯本地 vs 3 类屏障对比",
+    explorerIntro: "直接驱动真实导出的 graph.json（全图 954 节点 / 2,222 条边 / 11 条违例）。画布默认仅渲染清晰可读的局部子图并自动紧凑重排，避免全图毛球；切换到「全部节点 / 全部边」可检索全量 954 节点并一键以任意节点为中心展开 1-hop / 2-hop 局部图。",
+    presetLabel: "精选局部子图：",
     presetMemfence: "战斗 mem_fence 跨席屏障",
-    presetViolations: "可串行化违例链路",
+    presetC1C3: "1 类本地 vs 3 类屏障对比",
+    presetViolations: "可串行化违例局部链路",
     presetHub: "十字路口汇合与申请",
-    searchPlaceholder: "搜索节点名、共享表键、文件/函数、说明…",
-    filterSeg: "所属段",
-    allSegments: "全部段",
-    filterHop: "邻域聚焦",
-    hopAll: "全部匹配",
-    hop1: "仅选中 1-hop 邻域",
-    hop2: "仅选中 2-hop 邻域",
-    tabCanvas: "画布视图",
-    tabNodes: "节点列表",
-    tabEdges: "边列表",
+    searchPlaceholder: "搜索全部 954 节点与 2,222 边（节点名、共享键、文件）…",
+    filterSeg: "单段子图",
+    allSegments: "按当前局部预设",
+    filterHop: "局部半径",
+    hopPreset: "当前精选局部图",
+    hop1: "以选中项为中心 1-hop",
+    hop2: "以选中项为中心 2-hop",
+    tabCanvas: "局部画布",
+    tabNodes: "全部节点",
+    tabEdges: "全部边",
     tabViolations: "违例列表",
     filterNodes: "节点：",
     chkC1: "1 类",
@@ -331,25 +336,32 @@ const copy = {
     btnFit: "重置视角",
     btnCenter: "居中选中",
     btnClear: "清除选中",
-    canvasHint: "拖拽平移 · 滚轮/双指缩放 · 点击任意节点或边查看详情",
+    canvasHint: "拖拽平移 · 滚轮/双指缩放 · 点击节点/边检视详情 · 双击节点切入 1-hop 局部子图",
     loadMore: "加载更多",
     loadingGraph: "正在读取 graph.json…",
     failedGraph: "读取 graph.json 失败。",
     footer: "Hades2Together · 基于计算图的最小同步技术分享",
     sourceAction: "在 GitHub 查看源代码",
     colSync: "同步点（屏障）",
-    colAction: "玩家行为（按图分段）",
-    colState: "状态：表 + 键（按分区）",
-    statusCount: (vn, tn, ve, te) => `当前显示 ${vn}/${tn} 节点 · ${ve}/${te} 条边`,
-    listNodesMeta: (shown, total) => `已显示 ${shown} / ${total} 个匹配节点 — 点击任意行查看详情并联动画布`,
-    listEdgesMeta: (shown, total) => `已显示 ${shown} / ${total} 条匹配边 — 点击任意行查看详情并联动画布`,
-    listViolMeta: (total) => `serialcheck 运行时共记录 ${total} 条违例（含 1 组历史真实缺陷复现 + 故意违例验证）`,
-    overviewTitle: "计算图总览",
-    overviewTip: "点击画布中的任意节点或边（或在上方切换到「节点列表 / 边列表 / 违例列表」），即可检视读写集、D071 可串行化理由、mem_fence 屏障与执行轨迹。",
-    btnShowOnCanvas: "在画布中定位",
-    btnFocus1Hop: "仅看 1-hop 邻域",
-    btnFocus2Hop: "仅看 2-hop 邻域",
-    btnShowAll: "退出邻域聚焦",
+    colAction: "玩家行为",
+    colState: "状态：表 + 键",
+    fullScaleLabel: (tn, te, tv) => `全图实测规模：${tn.toLocaleString()} 节点 · ${te.toLocaleString()} 边 · ${tv} 违例`,
+    localScaleLabel: (vn, ve) => `当前局部画布：${vn} 节点 · ${ve} 边`,
+    focusPresetLabel: (name) => `当前局部预设：${name}`,
+    focusNodeLabel: (hops, label) => `以「${label}」为中心 ${hops}-hop 局部图`,
+    focusSegmentLabel: (seg) => `单段局部图：${seg}`,
+    focusSearchLabel: (q) => `关键词局部图：“${q}”`,
+    noticeDense: (n) => `当前局部画布包含 ${n} 个节点，建议点击任意节点切入 1-hop 局部聚焦以获得更佳可读性。`,
+    btnFocusLocal: "查看局部",
+    listNodesMeta: (shown, total, fullTotal) => `已显示 ${shown} / ${total} 个匹配节点（全图共 ${fullTotal}）— 点击「查看局部」在画布展开 1-hop 邻域`,
+    listEdgesMeta: (shown, total, fullTotal) => `已显示 ${shown} / ${total} 条匹配边（全图共 ${fullTotal}）— 点击「查看局部」在画布展开 1-hop 邻域`,
+    listViolMeta: (total) => `serialcheck 运行时共捕获 ${total} 条违例 — 点击「查看局部」在画布聚焦该违例链路`,
+    overviewTitle: "局部子图总览",
+    overviewTip: "画布自动对当前局部子图执行紧凑重排。点击任意节点或边查看详情，双击节点以它为中心展开 1-hop 邻域，或在「全部节点 / 全部边」检索全图 954 节点。",
+    btnShowOnCanvas: "画布居中",
+    btnFocus1Hop: "1-hop 局部图",
+    btnFocus2Hop: "2-hop 局部图",
+    btnReturnPreset: "回到精选局部图",
     kindLabels: { action: "行为节点", state: "状态键节点", sync: "同步点 / 屏障" },
     classLabels: { 1: "1 类：只写本席个人（本地）", 2: "2 类：可交换世界归约", 3: "3 类：互斥写 / 跨席屏障" },
     partLabels: { personal: "本席个人", world: "世界状态", derived: "派生状态", unknown: "未分类" },
@@ -455,11 +467,12 @@ const COLORS = {
   segStroke: "#2b3e34",
 };
 
-const COL = { sync: 130, action: 490, state: 980 };
-const ROW_H = 38;
-const SEG_GAP = 66;
-const STATE_H = 26;
+let localCol = { sync: 130, action: 460, state: 910, hasSync: true, hasAction: true, hasState: true };
+const ROW_H = 44;
+const SEG_GAP = 48;
+const STATE_H = 30;
 const LIST_PAGE = 80;
+const DENSE_THRESHOLD = 75;
 
 const $ = (id) => document.getElementById(id);
 
@@ -477,11 +490,12 @@ let VIOL = [];
 const VIOL_NODES = new Set();
 const VIOL_EDGES = new Set();
 
-let activePreset = "overview";
+let activePreset = "memfence";
 let activeView = "canvas";
-let presetMode = { segs: null, onlyMemFence: false, onlyViolations: false };
+let focusCenter = null; // { type: "node"|"edge"|"violation", id: string } when user focuses a local neighborhood
 let selected = null; // { type: "node"|"edge"|"violation", id: string }
 let hoveredId = null;
+let currentFocusDesc = { kind: "preset", value: "memfence" };
 
 let visibleNodes = new Set();
 let visibleEdges = new Set();
@@ -615,85 +629,141 @@ function segOf(n) {
   return n.segment || "(unsegmented)";
 }
 
-function computeLayout() {
+function computeLocalLayout(nodesSet, edgesSet) {
   POS.clear();
   EDGE_PTS.clear();
   SEGBOX.clear();
 
-  const acts = graph.nodes.filter((n) => n.kind === "action");
-  let y = 76;
+  const localNodes = [...nodesSet].map((id) => N.get(id)).filter(Boolean);
+  const localSyncs = localNodes.filter((n) => n.kind === "sync");
+  const localActs = localNodes.filter((n) => n.kind === "action");
+  const localStates = localNodes.filter((n) => n.kind === "state");
+
+  const hasSync = localSyncs.length > 0;
+  const hasAction = localActs.length > 0;
+  const hasState = localStates.length > 0;
+
+  // Dynamic compact horizontal columns (no dead empty left column when no sync nodes!)
+  const syncX = 115;
+  const actionX = hasSync ? 425 : 225;
+  const stateX = hasAction ? actionX + 380 : (hasSync ? 410 : 120);
+  localCol = { sync: syncX, action: actionX, state: stateX, hasSync, hasAction, hasState };
+
+  // 1. Actions grouped compactly by present segments
+  const presentSegs = [];
+  const seenSeg = new Set();
   for (const s of SEGS) {
-    const mine = acts.filter((n) => segOf(n) === s.id);
-    mine.sort((a, b) => a.class - b.class || String(a.label).localeCompare(String(b.label)));
-    const top = y - 28;
-    y += 10;
-    for (const n of mine) {
-      POS.set(n.id, { x: COL.action, y });
-      y += ROW_H;
+    if (localActs.some((n) => segOf(n) === s.id)) {
+      presentSegs.push(s);
+      seenSeg.add(s.id);
     }
-    if (!mine.length) y += ROW_H;
-    SEGBOX.set(s.id, { top, bottom: y - ROW_H / 2 + 12 });
-    y += SEG_GAP;
+  }
+  for (const n of localActs) {
+    const sid = segOf(n);
+    if (!seenSeg.has(sid)) {
+      presentSegs.push({ id: sid, label: sid });
+      seenSeg.add(sid);
+    }
   }
 
-  const bary = (n) => {
+  let y = 78;
+  for (const s of presentSegs) {
+    const mine = localActs.filter((n) => segOf(n) === s.id);
+    mine.sort((a, b) => a.class - b.class || String(a.label).localeCompare(String(b.label)));
+    const top = y - 28;
+    y += 12;
+    for (const n of mine) {
+      POS.set(n.id, { x: actionX, y });
+      y += ROW_H;
+    }
+    SEGBOX.set(s.id, { top, bottom: y - ROW_H / 2 + 16 });
+    y += SEG_GAP;
+  }
+  const actsBottom = localActs.length ? y - SEG_GAP : 78;
+
+  // Helper: local barycenter relative to currently laid-out actions
+  const localBary = (n) => {
     const ys = [];
     for (const e of [...(OUT.get(n.id) || []), ...(IN.get(n.id) || [])]) {
+      if (!edgesSet.has(e.id)) continue;
       const other = e.from === n.id ? e.to : e.from;
       const p = POS.get(other);
-      if (p && p.x === COL.action) ys.push(p.y);
+      if (p && p.x === actionX) ys.push(p.y);
     }
     return ys.length ? ys.reduce((a, b) => a + b, 0) / ys.length : 0;
   };
 
+  // 2. States sorted by partition & local barycenter
   const partOrder = (n) => {
     if (n.partition === "personal") return 0;
     if (n.partition === "derived") return 1;
     if (n.partition === "world") return n.merge === "exclusive" ? 3 : 2;
     return 4;
   };
-
-  const states = graph.nodes.filter((n) => n.kind === "state");
-  states.sort((a, b) => partOrder(a) - partOrder(b) || bary(a) - bary(b));
-  let sy = 76;
+  localStates.sort((a, b) => partOrder(a) - partOrder(b) || localBary(a) - localBary(b) || nodeTitle(a).localeCompare(nodeTitle(b)));
+  let sy = 78;
   let prevOrd = null;
-  for (const n of states) {
+  for (const n of localStates) {
     const ord = partOrder(n);
-    if (prevOrd !== null && ord !== prevOrd) sy += 24;
-    POS.set(n.id, { x: COL.state, y: sy });
+    if (prevOrd !== null && ord !== prevOrd) sy += 20;
+    POS.set(n.id, { x: stateX, y: sy });
     sy += STATE_H;
     prevOrd = ord;
   }
+  const statesBottom = localStates.length ? sy : 78;
 
-  const segIdx = new Map(SEGS.map((s, i) => [s.id, i]));
-  const syncs = graph.nodes.filter((n) => n.kind === "sync").map((n) => {
+  // Vertically center the shorter of Actions vs States columns so the local subgraph looks balanced!
+  const targetH = Math.max(actsBottom, statesBottom);
+  if (localActs.length && actsBottom < targetH - 40) {
+    const shift = Math.round((targetH - actsBottom) / 2);
+    for (const n of localActs) {
+      POS.get(n.id).y += shift;
+    }
+    for (const box of SEGBOX.values()) {
+      box.top += shift;
+      box.bottom += shift;
+    }
+  } else if (localStates.length && statesBottom < targetH - 40) {
+    const shift = Math.round((targetH - statesBottom) / 2);
+    for (const n of localStates) {
+      POS.get(n.id).y += shift;
+    }
+  }
+
+  // 3. Sync nodes aligned to local actions/segments
+  const segIdx = new Map(presentSegs.map((s, i) => [s.id, i]));
+  const syncItems = localSyncs.map((n) => {
     const segs = (n.segments || []).filter((s) => SEGBOX.has(s)).sort((a, b) => segIdx.get(a) - segIdx.get(b));
-    let want = bary(n) || 76;
+    let want = localBary(n) || 96;
+    n._boundary = false;
     if (segs.length >= 2) {
       n._boundary = true;
       want = (SEGBOX.get(segs[0]).bottom + SEGBOX.get(segs[1]).top) / 2;
     } else if (segs.length === 1) {
       const box = SEGBOX.get(segs[0]);
-      want = Math.min(Math.max(want, box.top + 24), box.bottom - 14);
+      want = Math.min(Math.max(want, box.top + 26), box.bottom - 14);
     }
     return { n, want };
   }).sort((a, b) => a.want - b.want);
 
-  let ly = -Infinity;
-  for (const { n, want } of syncs) {
-    const yy = Math.max(want, ly + 42);
-    POS.set(n.id, { x: COL.sync, y: yy });
+  let ly = 56;
+  for (const { n, want } of syncItems) {
+    const yy = Math.max(want, ly + 46);
+    POS.set(n.id, { x: syncX, y: yy });
     ly = yy;
   }
 
-  for (const e of graph.edges) {
+  // 4. Cubic Bezier paths for local edges
+  for (const eid of edgesSet) {
+    const e = E.get(eid);
+    if (!e) continue;
     const a = POS.get(e.from);
     const b = POS.get(e.to);
     if (!a || !b) continue;
     if (e.kind === "conflict" || e.kind === "fence") {
       const dy = Math.abs(b.y - a.y);
-      const bulge = Math.min((e.kind === "fence" ? 36 : 62) + dy * 0.28, 210);
-      const x0 = COL.action - 96;
+      const bulge = Math.min((e.kind === "fence" ? 42 : 68) + dy * 0.28, 185);
+      const x0 = actionX - 96;
       EDGE_PTS.set(e.id, [x0, a.y, x0 - bulge, a.y, x0 - bulge, b.y, x0, b.y]);
     } else {
       let x1;
@@ -713,27 +783,42 @@ function computeLayout() {
     }
   }
 
-  let maxY = 500;
-  for (const p of POS.values()) {
-    if (p.y > maxY) maxY = p.y;
+  let minX = Infinity;
+  let minY = 0;
+  let maxX = -Infinity;
+  let maxY = 260;
+  for (const id of nodesSet) {
+    const n = N.get(id);
+    const p = POS.get(id);
+    if (!n || !p) continue;
+    const padL = n.kind === "action" ? 160 : (n.kind === "sync" ? 80 : 24);
+    const padR = n.kind === "state" ? 230 : (n.kind === "action" ? 120 : 85);
+    minX = Math.min(minX, p.x - padL);
+    maxX = Math.max(maxX, p.x + padR);
+    maxY = Math.max(maxY, p.y + 42);
   }
-  worldBounds = { minX: 20, minY: 0, maxX: COL.state + 280, maxY: maxY + 60 };
+  if (!Number.isFinite(minX)) {
+    worldBounds = { minX: 0, minY: 0, maxX: 900, maxY: 420 };
+  } else {
+    worldBounds = { minX: minX - 16, minY, maxX: maxX + 16, maxY: maxY + 32 };
+  }
 }
 
-// ------------------------------------------------------------------ filtering
+// ------------------------------------------------------------------ filtering & local presets
 function getCheckedSet(containerId) {
   return new Set(
     [...document.querySelectorAll(`#${containerId} input:checked`)].map((inp) => inp.value),
   );
 }
 
-function collectHopNeighborhood(seedIds, maxHops) {
+function collectHopNeighborhood(seedIds, maxHops, allowedEdgeKinds) {
   const visited = new Set(seedIds);
   let frontier = new Set(seedIds);
   for (let h = 0; h < maxHops; h += 1) {
     const next = new Set();
     for (const id of frontier) {
       for (const e of [...(OUT.get(id) || []), ...(IN.get(id) || [])]) {
+        if (allowedEdgeKinds && !allowedEdgeKinds.has(e.kind)) continue;
         const other = e.from === id ? e.to : e.from;
         if (!visited.has(other)) {
           visited.add(other);
@@ -746,189 +831,291 @@ function collectHopNeighborhood(seedIds, maxHops) {
   return visited;
 }
 
-function computeFilteredSets() {
+function buildCuratedPresetSet(name) {
+  const nodes = new Set();
+  const edges = new Set();
+
+  if (name === "memfence") {
+    const mfActs = new Set(graph.nodes.filter((n) => n.kind === "action" && n.mem_fence).map((n) => n.id));
+    for (const id of mfActs) nodes.add(id);
+    const sharedStates = new Set();
+    for (const e of graph.edges) {
+      if (e.kind === "fence" && mfActs.has(e.from) && mfActs.has(e.to)) {
+        edges.add(e.id);
+        const stId = `state:${e.table}.${e.key}`;
+        if (N.has(stId)) sharedStates.add(stId);
+      }
+    }
+    for (const stId of sharedStates) nodes.add(stId);
+    for (const e of graph.edges) {
+      if (e.kind === "write" && mfActs.has(e.from) && sharedStates.has(e.to)) {
+        edges.add(e.id);
+      }
+    }
+  } else if (name === "c1vsc3") {
+    const seeds = new Set([
+      "action:Wallet.AddResource",
+      "action:Wallet.SpendResource",
+      "action:Combat.EnemyGetTarget",
+      "action:Combat.MoveDash",
+      "action:Combat.FireAttack",
+      "action:Combat.DamageEnemy.Base",
+      "action:Combat.ApplyBurn",
+      "action:Combat.DamageWithOrigination",
+      "sync:RoomEnd.F_Combat01",
+    ].filter((id) => N.has(id)));
+    for (const id of seeds) nodes.add(id);
+    for (const e of graph.edges) {
+      if ((seeds.has(e.from) && seeds.has(e.to)) || (e.kind === "write" && seeds.has(e.from)) || (e.kind === "barrier" && seeds.has(e.from))) {
+        edges.add(e.id);
+        nodes.add(e.from);
+        nodes.add(e.to);
+      }
+    }
+  } else if (name === "violations") {
+    for (const v of VIOL) {
+      for (const nid of v.nodes || []) if (N.has(nid)) nodes.add(nid);
+      for (const eid of v.edges || []) {
+        const e = E.get(eid);
+        if (e) {
+          edges.add(eid);
+          nodes.add(e.from);
+          nodes.add(e.to);
+        }
+      }
+    }
+    for (const e of graph.edges) {
+      if (nodes.has(e.from) && nodes.has(e.to)) edges.add(e.id);
+    }
+  } else if (name === "hub") {
+    const seeds = new Set([
+      "sync:hub-h35/HubMerge#3",
+      "sync:hub-h35/RoomEnd:Hub_PreRun",
+      "action:Wallet.SpendResource",
+      "action:hub-h5/UseGardenPlot@s1",
+      "action:hub-h5/UseGardenPlot@s2",
+      "action:hub-h5/HubClaim.judge:harvest@s1",
+      "action:hub-h5/HubClaim.judge:harvest@s2",
+      "action:hub-h35/Uplink.send@s1",
+    ].filter((id) => N.has(id)));
+    for (const id of seeds) nodes.add(id);
+    for (const e of graph.edges) {
+      if ((seeds.has(e.from) && seeds.has(e.to))
+          || (e.kind === "write" && seeds.has(e.from))
+          || (e.kind === "barrier" && seeds.has(e.from))
+          || (e.kind === "read" && (e.to.includes("HubClaim.judge") || e.to.includes("UseGardenPlot@s2")) && seeds.has(e.to))) {
+        edges.add(e.id);
+        nodes.add(e.from);
+        nodes.add(e.to);
+      }
+    }
+  }
+  return { nodes, edges };
+}
+
+function seedsForItem(item) {
+  const seeds = new Set();
+  if (!item) return seeds;
+  if (item.type === "node" && N.has(item.id)) seeds.add(item.id);
+  else if (item.type === "edge") {
+    const e = E.get(item.id);
+    if (e) {
+      seeds.add(e.from);
+      seeds.add(e.to);
+    }
+  } else if (item.type === "violation") {
+    const v = VIOL.find((x) => x.id === item.id);
+    if (v) {
+      for (const nid of v.nodes || []) if (N.has(nid)) seeds.add(nid);
+      for (const eid of v.edges || []) {
+        const e = E.get(eid);
+        if (e) {
+          seeds.add(e.from);
+          seeds.add(e.to);
+        }
+      }
+    }
+  }
+  return seeds;
+}
+
+function computeFilteredSets({ autoFit = false } = {}) {
   const seg = $("filter-segment").value;
   const hop = $("filter-hop").value;
   const q = $("graph-search").value.trim().toLowerCase();
   const nodeKinds = getCheckedSet("node-filters");
   const edgeKinds = getCheckedSet("edge-filters");
 
-  const allowNodeBase = (n) => {
-    if (n.kind === "action") {
-      if (!nodeKinds.has(`c${n.class}`)) return false;
-      if (seg && segOf(n) !== seg) return false;
-      if (presetMode.segs && !presetMode.segs.has(segOf(n))) return false;
-      if (presetMode.onlyMemFence && !n.mem_fence) return false;
-      return true;
-    }
+  const allowNodeKind = (n) => {
+    if (n.kind === "action") return nodeKinds.has(`c${n.class}`);
     if (n.kind === "state") return nodeKinds.has("state");
-    if (n.kind === "sync") {
-      if (!nodeKinds.has("sync")) return false;
-      if (seg && !(n.segments || []).includes(seg)) return false;
-      if (presetMode.segs && !(n.segments || []).some((s) => presetMode.segs.has(s))) return false;
-      return true;
-    }
+    if (n.kind === "sync") return nodeKinds.has("sync");
     return false;
   };
 
+  const matchesQuery = (n) => {
+    if (!q) return true;
+    const hay = [n.id, n.name, n.label, n.table, n.key, n.where, n.desc, n.segment, n.source]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  };
+
+  // A) Full-graph searchable lists (ALWAYS span all 954 nodes & 2,222 edges!)
+  const listNodes = [];
+  for (const n of graph.nodes) {
+    if (!allowNodeKind(n)) continue;
+    if (seg) {
+      if (n.kind === "action" && segOf(n) !== seg) continue;
+      if (n.kind === "sync" && !(n.segments || []).includes(seg)) continue;
+    }
+    if (!matchesQuery(n)) continue;
+    listNodes.push(n);
+  }
+  const listNodeIdSet = new Set(listNodes.map((n) => n.id));
+  const listEdges = [];
+  for (const e of graph.edges) {
+    if (!edgeKinds.has(e.kind)) continue;
+    if (q) {
+      const edgeHay = [e.id, e.desc, e.table, e.key, ...(e.states || [])].filter(Boolean).join(" ").toLowerCase();
+      if (!listNodeIdSet.has(e.from) && !listNodeIdSet.has(e.to) && !edgeHay.includes(q)) continue;
+    } else if (seg && !listNodeIdSet.has(e.from) && !listNodeIdSet.has(e.to)) {
+      continue;
+    }
+    listEdges.push(e);
+  }
+
+  filteredNodeList = listNodes.sort((a, b) => {
+    const ord = { sync: 0, action: 1, state: 2 };
+    return ord[a.kind] - ord[b.kind] || (a.class || 0) - (b.class || 0) || nodeTitle(a).localeCompare(nodeTitle(b));
+  });
+  filteredEdgeList = listEdges.sort((a, b) => {
+    const ord = { fence: 0, conflict: 1, barrier: 2, write: 3, read: 4 };
+    return ord[a.kind] - ord[b.kind] || a.id.localeCompare(b.id);
+  });
+
+  // B) Local Canvas subgraph (NEVER renders 954-node hairball by default!)
   let candNodes = new Set();
   let candEdges = new Set();
 
-  if (presetMode.onlyViolations) {
-    const seeds = new Set(VIOL_NODES);
-    for (const eid of VIOL_EDGES) {
-      const e = E.get(eid);
-      if (e) {
-        seeds.add(e.from);
-        seeds.add(e.to);
-      }
+  if (hop !== "preset" && (focusCenter || selected)) {
+    const centerItem = focusCenter || selected;
+    const seeds = seedsForItem(centerItem);
+    const maxHops = hop === "2" ? 2 : 1;
+    const raw = collectHopNeighborhood(seeds, maxHops, edgeKinds);
+    for (const id of raw) {
+      const n = N.get(id);
+      if (n && (seeds.has(id) || allowNodeKind(n))) candNodes.add(id);
     }
-    candNodes = collectHopNeighborhood(seeds, 1);
     for (const e of graph.edges) {
       if (!edgeKinds.has(e.kind)) continue;
-      if (candNodes.has(e.from) && candNodes.has(e.to) && (VIOL_EDGES.has(e.id) || seeds.has(e.from) || seeds.has(e.to))) {
+      if (candNodes.has(e.from) && candNodes.has(e.to)) candEdges.add(e.id);
+    }
+    const label = centerItem.type === "node"
+      ? nodeTitle(N.get(centerItem.id))
+      : centerItem.type === "edge"
+        ? (copy[language].edgeLabels[E.get(centerItem.id)?.kind] || centerItem.id)
+        : centerItem.id;
+    currentFocusDesc = { kind: "node", hops: maxHops, value: label };
+  } else if (q) {
+    // Search-driven local subgraph (cap gracefully to keep canvas clean)
+    const matched = filteredNodeList.slice(0, 48);
+    for (const n of matched) candNodes.add(n.id);
+    for (const e of graph.edges) {
+      if (!edgeKinds.has(e.kind)) continue;
+      if (candNodes.has(e.from) && candNodes.has(e.to)) candEdges.add(e.id);
+    }
+    currentFocusDesc = { kind: "search", value: q };
+  } else if (seg) {
+    // Single-segment local subgraph
+    const segActs = new Set();
+    for (const n of graph.nodes) {
+      if (n.kind === "action" && segOf(n) === seg && allowNodeKind(n)) {
+        segActs.add(n.id);
+        candNodes.add(n.id);
+      }
+      if (n.kind === "sync" && (n.segments || []).includes(seg) && allowNodeKind(n)) {
+        candNodes.add(n.id);
+      }
+    }
+    for (const e of graph.edges) {
+      if (!edgeKinds.has(e.kind)) continue;
+      if (e.kind === "conflict" || e.kind === "fence") {
+        if (segActs.has(e.from) && segActs.has(e.to)) candEdges.add(e.id);
+      } else if (e.kind === "barrier" && candNodes.has(e.from) && segActs.has(e.to)) {
         candEdges.add(e.id);
+      } else if (e.kind === "write" && segActs.has(e.from) && allowNodeKind(N.get(e.to))) {
+        candEdges.add(e.id);
+        candNodes.add(e.to);
+      } else if (e.kind === "read" && segActs.has(e.to) && allowNodeKind(N.get(e.from)) && candNodes.size < 65) {
+        candEdges.add(e.id);
+        candNodes.add(e.from);
       }
     }
+    const segObj = SEGS.find((s) => s.id === seg);
+    currentFocusDesc = { kind: "segment", value: segObj?.label || seg };
   } else {
-    const activeActions = new Set();
-    for (const n of graph.nodes) {
-      if (n.kind === "action" && allowNodeBase(n)) activeActions.add(n.id);
+    // Curated local preset (memfence / c1vsc3 / violations / hub)
+    const preset = buildCuratedPresetSet(activePreset);
+    for (const id of preset.nodes) {
+      const n = N.get(id);
+      if (n && allowNodeKind(n)) candNodes.add(id);
     }
-
-    for (const n of graph.nodes) {
-      if (n.kind === "action" && activeActions.has(n.id)) candNodes.add(n.id);
-      if (n.kind === "sync" && allowNodeBase(n)) candNodes.add(n.id);
-    }
-
-    for (const e of graph.edges) {
-      if (!edgeKinds.has(e.kind)) continue;
-      if (presetMode.onlyMemFence && e.kind !== "fence") continue;
-      const a = N.get(e.from);
-      const b = N.get(e.to);
-      if (!a || !b) continue;
-
-      if (e.kind === "read") {
-        if (activeActions.has(b.id) && allowNodeBase(a)) {
-          candEdges.add(e.id);
-          candNodes.add(a.id);
-        }
-      } else if (e.kind === "write") {
-        if (activeActions.has(a.id) && allowNodeBase(b)) {
-          candEdges.add(e.id);
-          candNodes.add(b.id);
-        }
-      } else if (e.kind === "barrier") {
-        if (activeActions.has(b.id) && allowNodeBase(a)) {
-          candEdges.add(e.id);
-          candNodes.add(a.id);
-        }
-      } else if (e.kind === "conflict" || e.kind === "fence") {
-        if (activeActions.has(a.id) && activeActions.has(b.id)) {
-          candEdges.add(e.id);
-        }
-      }
-    }
-  }
-
-  // Keyword search
-  if (q) {
-    const matched = new Set();
-    for (const nid of candNodes) {
-      const n = N.get(nid);
-      const hay = [n.id, n.name, n.label, n.table, n.key, n.where, n.desc, n.segment, n.source]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      if (hay.includes(q)) matched.add(nid);
-    }
-    const nextNodes = new Set(matched);
-    const nextEdges = new Set();
-    for (const eid of candEdges) {
+    for (const eid of preset.edges) {
       const e = E.get(eid);
-      const edgeHay = [e.id, e.desc, e.table, e.key, ...(e.states || [])].filter(Boolean).join(" ").toLowerCase();
-      if (matched.has(e.from) || matched.has(e.to) || edgeHay.includes(q)) {
-        nextEdges.add(eid);
-        nextNodes.add(e.from);
-        nextNodes.add(e.to);
+      if (e && edgeKinds.has(e.kind) && candNodes.has(e.from) && candNodes.has(e.to)) {
+        candEdges.add(eid);
       }
     }
-    candNodes = nextNodes;
-    candEdges = nextEdges;
-  }
-
-  // Neighborhood hop focus around selected item
-  if (hop !== "all" && selected) {
-    const seeds = new Set();
-    if (selected.type === "node") seeds.add(selected.id);
-    else if (selected.type === "edge") {
-      const e = E.get(selected.id);
-      if (e) {
-        seeds.add(e.from);
-        seeds.add(e.to);
-      }
-    } else if (selected.type === "violation") {
-      const v = VIOL.find((x) => x.id === selected.id);
-      if (v) {
-        for (const nid of v.nodes || []) seeds.add(nid);
-        for (const eid of v.edges || []) {
-          const e = E.get(eid);
-          if (e) {
-            seeds.add(e.from);
-            seeds.add(e.to);
-          }
-        }
-      }
-    }
-    if (seeds.size > 0) {
-      const maxHops = hop === "2" ? 2 : 1;
-      const keep = collectHopNeighborhood(seeds, maxHops);
-      candNodes = new Set([...candNodes].filter((id) => keep.has(id) || seeds.has(id)));
-      for (const s of seeds) if (N.has(s)) candNodes.add(s);
-      candEdges = new Set(
-        [...candEdges].filter((eid) => {
-          const e = E.get(eid);
-          return e && candNodes.has(e.from) && candNodes.has(e.to);
-        }),
-      );
-    }
+    currentFocusDesc = { kind: "preset", value: activePreset };
   }
 
   visibleNodes = candNodes;
   visibleEdges = candEdges;
-
-  filteredNodeList = [...visibleNodes]
-    .map((id) => N.get(id))
-    .filter(Boolean)
-    .sort((a, b) => {
-      const ord = { sync: 0, action: 1, state: 2 };
-      return ord[a.kind] - ord[b.kind] || (a.class || 0) - (b.class || 0) || nodeTitle(a).localeCompare(nodeTitle(b));
-    });
-
-  filteredEdgeList = [...visibleEdges]
-    .map((id) => E.get(id))
-    .filter(Boolean)
-    .sort((a, b) => {
-      const ord = { fence: 0, conflict: 1, barrier: 2, write: 3, read: 4 };
-      return ord[a.kind] - ord[b.kind] || a.id.localeCompare(b.id);
-    });
+  computeLocalLayout(visibleNodes, visibleEdges);
 
   nodesLimit = LIST_PAGE;
   edgesLimit = LIST_PAGE;
   updateStatus();
   renderLists();
-  requestDraw();
+  if (autoFit) fitVisible();
+  else requestDraw();
 }
 
 function updateStatus() {
-  const status = $("graph-status");
-  if (!status || !graph) return;
-  status.textContent = copy[language].statusCount(
-    visibleNodes.size,
-    graph.nodes.length,
-    visibleEdges.size,
-    graph.edges.length,
-  );
+  if (!graph) return;
+  const strings = copy[language];
+  const fullEl = $("graph-full-scale");
+  const localEl = $("graph-local-scale");
+  const focusEl = $("graph-focus-label");
+  if (fullEl) fullEl.textContent = strings.fullScaleLabel(graph.nodes.length, graph.edges.length, VIOL.length);
+  if (localEl) localEl.textContent = strings.localScaleLabel(visibleNodes.size, visibleEdges.size);
+  if (focusEl) {
+    if (currentFocusDesc.kind === "preset") {
+      const pNames = {
+        memfence: strings.presetMemfence,
+        c1vsc3: strings.presetC1C3,
+        violations: strings.presetViolations,
+        hub: strings.presetHub,
+      };
+      focusEl.textContent = strings.focusPresetLabel(pNames[currentFocusDesc.value] || currentFocusDesc.value);
+    } else if (currentFocusDesc.kind === "node") {
+      focusEl.textContent = strings.focusNodeLabel(currentFocusDesc.hops, trunc(currentFocusDesc.value, 32));
+    } else if (currentFocusDesc.kind === "segment") {
+      focusEl.textContent = strings.focusSegmentLabel(currentFocusDesc.value);
+    } else if (currentFocusDesc.kind === "search") {
+      focusEl.textContent = strings.focusSearchLabel(currentFocusDesc.value);
+    }
+  }
+
+  const notice = $("canvas-notice");
+  if (notice) {
+    const dense = visibleNodes.size > DENSE_THRESHOLD;
+    notice.hidden = !dense;
+    if (dense) $("canvas-notice-text").textContent = strings.noticeDense(visibleNodes.size);
+  }
+
   $("btn-center-sel").disabled = !selected;
   $("btn-clear-sel").disabled = !selected;
 }
@@ -948,27 +1135,7 @@ function fitBounds(bounds, pad = 42) {
 }
 
 function fitVisible() {
-  if (!visibleNodes.size) {
-    fitBounds(worldBounds);
-    return;
-  }
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const id of visibleNodes) {
-    const p = POS.get(id);
-    if (!p) continue;
-    minX = Math.min(minX, p.x - 110);
-    maxX = Math.max(maxX, p.x + 170);
-    minY = Math.min(minY, p.y - 30);
-    maxY = Math.max(maxY, p.y + 30);
-  }
-  if (!Number.isFinite(minX)) {
-    fitBounds(worldBounds);
-    return;
-  }
-  fitBounds({ minX, minY, maxX, maxY }, 48);
+  fitBounds(worldBounds, 34);
 }
 
 function centerOnSelection() {
@@ -1129,22 +1296,19 @@ function drawCanvas() {
   ctx.translate(cam.tx, cam.ty);
   ctx.scale(cam.s, cam.s);
 
-  // Column headings
+  // Column headings (only for columns present in this local subgraph)
   ctx.font = "600 13px system-ui, 'Microsoft YaHei', sans-serif";
   ctx.fillStyle = "#8ea095";
   ctx.textAlign = "center";
-  ctx.fillText(t("colSync"), COL.sync, 26);
-  ctx.fillText(t("colAction"), COL.action, 26);
+  if (localCol.hasSync) ctx.fillText(t("colSync"), localCol.sync, 26);
+  if (localCol.hasAction) ctx.fillText(t("colAction"), localCol.action, 26);
   ctx.textAlign = "left";
-  ctx.fillText(t("colState"), COL.state - 10, 26);
+  if (localCol.hasState) ctx.fillText(t("colState"), localCol.state - 10, 26);
 
   // Segment frames
-  for (const s of SEGS) {
-    const box = SEGBOX.get(s.id);
-    if (!box) continue;
-    const hasAct = graph.nodes.some((n) => n.kind === "action" && segOf(n) === s.id && visibleNodes.has(n.id));
-    if (!hasAct) continue;
-    drawRoundedRect(COL.action - 110, box.top, 220, box.bottom - box.top, 10);
+  for (const [sid, box] of SEGBOX.entries()) {
+    const segObj = SEGS.find((s) => s.id === sid);
+    drawRoundedRect(localCol.action - 110, box.top, 220, box.bottom - box.top, 10);
     ctx.fillStyle = COLORS.segFill;
     ctx.fill();
     ctx.lineWidth = 1.2;
@@ -1154,7 +1318,7 @@ function drawCanvas() {
     ctx.fillStyle = "#b8c7bc";
     ctx.font = "600 12px system-ui, 'Microsoft YaHei', sans-serif";
     ctx.textAlign = "left";
-    ctx.fillText(trunc(s.label || s.id, 18), COL.action - 100, box.top + 16);
+    ctx.fillText(trunc(segObj?.label || sid, 18), localCol.action - 100, box.top + 16);
   }
 
   // Sync boundary dashed lines
@@ -1162,12 +1326,14 @@ function drawCanvas() {
   ctx.setLineDash([6, 4]);
   ctx.strokeStyle = "#e4bd8455";
   ctx.lineWidth = 1.2;
-  for (const n of graph.nodes) {
-    if (n.kind === "sync" && n._boundary && visibleNodes.has(n.id)) {
+  for (const nid of visibleNodes) {
+    const n = N.get(nid);
+    if (n && n.kind === "sync" && n._boundary) {
       const p = POS.get(n.id);
+      if (!p) continue;
       ctx.beginPath();
-      ctx.moveTo(COL.sync + 68, p.y);
-      ctx.lineTo(COL.action + 110, p.y);
+      ctx.moveTo(localCol.sync + 68, p.y);
+      ctx.lineTo(localCol.action + 110, p.y);
       ctx.stroke();
     }
   }
@@ -1209,6 +1375,31 @@ function drawCanvas() {
         ctx.globalAlpha = hasFocus ? (isHi ? 0.92 : 0.08) : (e.kind === "fence" || e.kind === "conflict" ? 0.72 : 0.34);
       }
       ctx.stroke();
+
+      // Compact edge-type label pill for selected edges or sparse key dependency edges
+      const showEdgeTag = isSel
+        || (isViol && visibleEdges.size <= 35)
+        || (isHi && visibleEdges.size <= 28 && (e.kind === "fence" || e.kind === "conflict" || e.kind === "barrier"));
+      if (showEdgeTag) {
+        const [x0, y0, x1, y1, x2, y2, x3, y3] = pts;
+        const mx = 0.125 * x0 + 0.375 * x1 + 0.375 * x2 + 0.125 * x3;
+        const my = 0.125 * y0 + 0.375 * y1 + 0.375 * y2 + 0.125 * y3;
+        const tag = copy[language].edgeLabels[e.kind] || e.kind;
+        ctx.font = "600 10px system-ui, 'Microsoft YaHei', sans-serif";
+        const tw = ctx.measureText(tag).width + 10;
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 0.92;
+        drawRoundedRect(mx - tw / 2, my - 8, tw, 16, 4);
+        ctx.fillStyle = "#0e1713";
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = isSel ? COLORS.sel : edgeColor(e);
+        ctx.stroke();
+        ctx.fillStyle = isSel ? COLORS.sel : COLORS.paper;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tag, mx, my + 0.5);
+      }
       ctx.restore();
     }
   };
@@ -1217,7 +1408,7 @@ function drawCanvas() {
   drawEdgePass(true);
 
   // Nodes
-  const showAllLabels = cam.s >= 0.42 || visibleNodes.size <= 90;
+  const showAllLabels = cam.s >= 0.38 || visibleNodes.size <= 75;
   for (const nid of visibleNodes) {
     const n = N.get(nid);
     const p = POS.get(nid);
@@ -1385,16 +1576,35 @@ function hitTestEdge(wx, wy) {
 }
 
 // ------------------------------------------------------------------ selection & presets
-function selectItem(type, id, { center = false, switchCanvas = false } = {}) {
+function selectItem(type, id, { center = false, switchCanvas = false, focusHops = null } = {}) {
   selected = type && id ? { type, id } : null;
   if (switchCanvas) setView("canvas");
-  if ($("filter-hop").value !== "all") {
-    computeFilteredSets();
-  } else {
-    updateStatus();
-    renderLists();
-    requestDraw();
+
+  if (focusHops) {
+    focusCenter = selected;
+    $("filter-hop").value = String(focusHops);
+    $("filter-segment").value = "";
+    $("graph-search").value = "";
+    setAllChecks("node-filters", null);
+    setAllChecks("edge-filters", null);
+    for (const btn of document.querySelectorAll("[data-preset]")) {
+      btn.setAttribute("aria-pressed", "false");
+    }
+    computeFilteredSets({ autoFit: true });
+    renderInspector();
+    return;
   }
+
+  if ($("filter-hop").value !== "preset" && selected) {
+    focusCenter = selected;
+    computeFilteredSets({ autoFit: true });
+    renderInspector();
+    return;
+  }
+
+  updateStatus();
+  renderLists();
+  requestDraw();
   renderInspector();
   if (center && selected) centerOnSelection();
 }
@@ -1407,63 +1617,38 @@ function setAllChecks(containerId, allowedSet) {
 
 function applyPreset(name) {
   activePreset = name;
+  focusCenter = null;
   for (const btn of document.querySelectorAll("[data-preset]")) {
     btn.setAttribute("aria-pressed", String(btn.dataset.preset === name));
   }
 
   $("graph-search").value = "";
   $("filter-segment").value = "";
-  $("filter-hop").value = "all";
-  presetMode = { segs: null, onlyMemFence: false, onlyViolations: false };
+  $("filter-hop").value = "preset";
+  setAllChecks("node-filters", null);
+  setAllChecks("edge-filters", null);
 
-  if (name === "overview") {
-    setAllChecks("node-filters", null);
-    setAllChecks("edge-filters", null);
-    selected = null;
-    computeFilteredSets();
-    renderInspector();
-    fitVisible();
-  } else if (name === "c1vsc3") {
-    setAllChecks("node-filters", new Set(["c1", "c3", "state", "sync"]));
-    setAllChecks("edge-filters", new Set(["read", "write", "conflict", "barrier"]));
-    presetMode.segs = new Set(["F_Combat01", "F_Boss01"]);
-    selected = N.has("action:Combat.DamageEnemy.Base")
-      ? { type: "node", id: "action:Combat.DamageEnemy.Base" }
-      : null;
-    $("filter-hop").value = "1";
-    computeFilteredSets();
-    renderInspector();
-    fitVisible();
-  } else if (name === "memfence") {
-    setAllChecks("node-filters", new Set(["c1", "c2", "c3", "sync"]));
-    setAllChecks("edge-filters", new Set(["fence"]));
-    presetMode.onlyMemFence = true;
+  if (name === "memfence") {
     selected = N.has("action:Combat.DamageWithOrigination")
       ? { type: "node", id: "action:Combat.DamageWithOrigination" }
       : null;
-    computeFilteredSets();
-    renderInspector();
-    fitVisible();
+  } else if (name === "c1vsc3") {
+    selected = N.has("action:Combat.DamageEnemy.Base")
+      ? { type: "node", id: "action:Combat.DamageEnemy.Base" }
+      : null;
   } else if (name === "violations") {
-    setAllChecks("node-filters", null);
-    setAllChecks("edge-filters", null);
-    presetMode.onlyViolations = true;
     const cycleViol = VIOL.find((v) => v.kind === "cycle") || VIOL[0];
     selected = cycleViol ? { type: "violation", id: cycleViol.id } : null;
-    computeFilteredSets();
-    renderInspector();
-    fitVisible();
   } else if (name === "hub") {
-    setAllChecks("node-filters", null);
-    setAllChecks("edge-filters", null);
-    presetMode.segs = new Set(["Hub_Main", "Hub_PreRun"]);
     selected = N.has("sync:hub-h35/HubMerge#3")
       ? { type: "node", id: "sync:hub-h35/HubMerge#3" }
       : null;
-    computeFilteredSets();
-    renderInspector();
-    fitVisible();
+  } else {
+    selected = null;
   }
+
+  computeFilteredSets({ autoFit: true });
+  renderInspector();
 }
 
 function setView(view) {
@@ -1477,7 +1662,7 @@ function setView(view) {
   $("violations-pane").hidden = view !== "violations";
   if (view === "canvas") {
     resizeCanvas();
-    requestDraw();
+    fitVisible();
   }
 }
 
@@ -1492,15 +1677,16 @@ function renderLists() {
   if (!graph) return;
   const strings = copy[language];
 
-  // Nodes list
+  // Nodes list (searches ALL 954 nodes!)
   const nSlice = filteredNodeList.slice(0, nodesLimit);
-  $("nodes-list-meta").textContent = strings.listNodesMeta(nSlice.length, filteredNodeList.length);
+  $("nodes-list-meta").textContent = strings.listNodesMeta(nSlice.length, filteredNodeList.length, graph.nodes.length);
   const nBox = $("nodes-list");
   nBox.replaceChildren();
   for (const n of nSlice) {
-    const btn = el("button", "", "list-row");
-    btn.type = "button";
-    if (selected?.type === "node" && selected.id === n.id) btn.classList.add("selected");
+    const row = el("div", "", "list-row");
+    if (selected?.type === "node" && selected.id === n.id) row.classList.add("selected");
+
+    const main = el("div", "", "list-row-main");
     const top = el("div", "", "list-row-top");
     const badgeText = n.kind === "action"
       ? `C${n.class}`
@@ -1511,37 +1697,56 @@ function renderLists() {
     if (n.mem_fence) top.append(makePill("mem_fence", COLORS.fence));
     if (VIOL_NODES.has(n.id)) top.append(makePill("D076", COLORS.conflict));
     top.append(el("span", nodeTitle(n), "list-row-title"));
-    btn.append(top);
+    main.append(top);
     const subParts = [];
     if (n.segment) subParts.push(n.segment);
     if (n.where) subParts.push(n.where);
-    if (n.desc) subParts.push(trunc(n.desc, 90));
-    btn.append(el("span", subParts.join(" · "), "list-row-sub"));
-    btn.addEventListener("click", () => selectItem("node", n.id));
-    nBox.append(btn);
+    if (n.desc) subParts.push(trunc(n.desc, 86));
+    main.append(el("span", subParts.join(" · "), "list-row-sub"));
+
+    const localBtn = el("button", strings.btnFocusLocal, "list-local-btn");
+    localBtn.type = "button";
+    localBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      selectItem("node", n.id, { switchCanvas: true, focusHops: 1 });
+    });
+
+    row.addEventListener("click", () => selectItem("node", n.id));
+    row.append(main, localBtn);
+    nBox.append(row);
   }
   $("nodes-more").hidden = nSlice.length >= filteredNodeList.length;
 
-  // Edges list
+  // Edges list (searches ALL 2,222 edges!)
   const eSlice = filteredEdgeList.slice(0, edgesLimit);
-  $("edges-list-meta").textContent = strings.listEdgesMeta(eSlice.length, filteredEdgeList.length);
+  $("edges-list-meta").textContent = strings.listEdgesMeta(eSlice.length, filteredEdgeList.length, graph.edges.length);
   const eBox = $("edges-list");
   eBox.replaceChildren();
   for (const e of eSlice) {
-    const btn = el("button", "", "list-row");
-    btn.type = "button";
-    if (selected?.type === "edge" && selected.id === e.id) btn.classList.add("selected");
+    const row = el("div", "", "list-row");
+    if (selected?.type === "edge" && selected.id === e.id) row.classList.add("selected");
+
+    const main = el("div", "", "list-row-main");
     const top = el("div", "", "list-row-top");
     top.append(makePill(strings.edgeLabels[e.kind] || e.kind, edgeColor(e)));
     if (VIOL_EDGES.has(e.id)) top.append(makePill("D076", COLORS.conflict));
     const fromN = N.get(e.from);
     const toN = N.get(e.to);
     top.append(el("span", `${nodeTitle(fromN)} → ${nodeTitle(toN)}`, "list-row-title"));
-    btn.append(top);
-    const sub = e.table ? `${e.table}.${e.key} · ${trunc(e.desc, 84)}` : trunc(e.desc, 110);
-    btn.append(el("span", sub, "list-row-sub"));
-    btn.addEventListener("click", () => selectItem("edge", e.id));
-    eBox.append(btn);
+    main.append(top);
+    const sub = e.table ? `${e.table}.${e.key} · ${trunc(e.desc, 80)}` : trunc(e.desc, 100);
+    main.append(el("span", sub, "list-row-sub"));
+
+    const localBtn = el("button", strings.btnFocusLocal, "list-local-btn");
+    localBtn.type = "button";
+    localBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      selectItem("edge", e.id, { switchCanvas: true, focusHops: 1 });
+    });
+
+    row.addEventListener("click", () => selectItem("edge", e.id));
+    row.append(main, localBtn);
+    eBox.append(row);
   }
   $("edges-more").hidden = eSlice.length >= filteredEdgeList.length;
 
@@ -1550,16 +1755,26 @@ function renderLists() {
   const vBox = $("violations-list");
   vBox.replaceChildren();
   for (const v of VIOL) {
-    const btn = el("button", "", "list-row");
-    btn.type = "button";
-    if (selected?.type === "violation" && selected.id === v.id) btn.classList.add("selected");
+    const row = el("div", "", "list-row");
+    if (selected?.type === "violation" && selected.id === v.id) row.classList.add("selected");
+
+    const main = el("div", "", "list-row-main");
     const top = el("div", "", "list-row-top");
     top.append(makePill(strings.violLabels[v.kind] || v.kind, COLORS.conflict));
     top.append(el("span", v.id, "list-row-title"));
-    btn.append(top);
-    btn.append(el("span", trunc(v.desc, 130), "list-row-sub"));
-    btn.addEventListener("click", () => selectItem("violation", v.id));
-    vBox.append(btn);
+    main.append(top);
+    main.append(el("span", trunc(v.desc, 120), "list-row-sub"));
+
+    const localBtn = el("button", strings.btnFocusLocal, "list-local-btn");
+    localBtn.type = "button";
+    localBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      selectItem("violation", v.id, { switchCanvas: true, focusHops: 1 });
+    });
+
+    row.addEventListener("click", () => selectItem("violation", v.id));
+    row.append(main, localBtn);
+    vBox.append(row);
   }
 }
 
@@ -1567,7 +1782,10 @@ function renderLists() {
 function makeLink(label, type, id, { center = true } = {}) {
   const btn = el("button", label, "ins-link");
   btn.type = "button";
-  btn.addEventListener("click", () => selectItem(type, id, { center }));
+  btn.addEventListener("click", () => {
+    const visible = type === "node" ? visibleNodes.has(id) : type === "edge" ? visibleEdges.has(id) : true;
+    selectItem(type, id, { center, focusHops: visible ? null : 1 });
+  });
   return btn;
 }
 
@@ -1603,35 +1821,25 @@ function appendCanvasActionButtons(root) {
   const strings = copy[language];
   const bar = el("div", "", "ins-actions");
 
-  const locBtn = el("button", strings.btnShowOnCanvas, "ins-btn");
-  locBtn.type = "button";
-  locBtn.addEventListener("click", () => {
-    setView("canvas");
-    centerOnSelection();
+  const h1 = el("button", strings.btnFocus1Hop, "ins-btn");
+  h1.type = "button";
+  h1.addEventListener("click", () => {
+    if (selected) selectItem(selected.type, selected.id, { switchCanvas: true, focusHops: 1 });
   });
-  bar.append(locBtn);
+  bar.append(h1);
 
-  const hopSel = $("filter-hop");
-  if (hopSel.value === "all") {
-    const h1 = el("button", strings.btnFocus1Hop, "ins-btn");
-    h1.type = "button";
-    h1.addEventListener("click", () => {
-      hopSel.value = "1";
-      computeFilteredSets();
-      fitVisible();
-      renderInspector();
-    });
-    bar.append(h1);
-  } else {
-    const exit = el("button", strings.btnShowAll, "ins-btn");
-    exit.type = "button";
-    exit.addEventListener("click", () => {
-      hopSel.value = "all";
-      computeFilteredSets();
-      fitVisible();
-      renderInspector();
-    });
-    bar.append(exit);
+  const h2 = el("button", strings.btnFocus2Hop, "ins-btn");
+  h2.type = "button";
+  h2.addEventListener("click", () => {
+    if (selected) selectItem(selected.type, selected.id, { switchCanvas: true, focusHops: 2 });
+  });
+  bar.append(h2);
+
+  if ($("filter-hop").value !== "preset") {
+    const back = el("button", strings.btnReturnPreset, "ins-btn");
+    back.type = "button";
+    back.addEventListener("click", () => applyPreset(activePreset));
+    bar.append(back);
   }
 
   root.append(bar);
@@ -2032,6 +2240,14 @@ function setupCanvasInput() {
   canvas.addEventListener("pointerup", endPointer);
   canvas.addEventListener("pointercancel", endPointer);
 
+  canvas.addEventListener("dblclick", (ev) => {
+    if (!graph) return;
+    const rect = canvas.getBoundingClientRect();
+    const { x, y } = screenToWorld(ev.clientX - rect.left, ev.clientY - rect.top);
+    const nid = hitTestNode(x, y);
+    if (nid) selectItem("node", nid, { focusHops: 1 });
+  });
+
   canvas.addEventListener("wheel", (ev) => {
     ev.preventDefault();
     const rect = canvas.getBoundingClientRect();
@@ -2265,27 +2481,42 @@ async function init() {
     tab.addEventListener("click", () => setView(tab.dataset.view));
   }
 
-  $("graph-search").addEventListener("input", () => computeFilteredSets());
+  $("graph-search").addEventListener("input", () => computeFilteredSets({ autoFit: true }));
   $("filter-segment").addEventListener("change", () => {
-    presetMode.segs = null;
-    computeFilteredSets();
-    fitVisible();
+    focusCenter = null;
+    $("filter-hop").value = "preset";
+    for (const btn of document.querySelectorAll("[data-preset]")) {
+      btn.setAttribute("aria-pressed", String(!$("filter-segment").value && btn.dataset.preset === activePreset));
+    }
+    computeFilteredSets({ autoFit: true });
   });
   $("filter-hop").addEventListener("change", () => {
-    computeFilteredSets();
-    fitVisible();
+    if ($("filter-hop").value !== "preset" && !focusCenter && !selected) {
+      const firstAct = [...visibleNodes].find((id) => N.get(id)?.kind === "action");
+      if (firstAct) selected = { type: "node", id: firstAct };
+    }
+    if ($("filter-hop").value === "preset") focusCenter = null;
+    else focusCenter = selected;
+    computeFilteredSets({ autoFit: true });
     renderInspector();
   });
-  $("node-filters").addEventListener("change", () => computeFilteredSets());
-  $("edge-filters").addEventListener("change", () => computeFilteredSets());
+  $("node-filters").addEventListener("change", () => computeFilteredSets({ autoFit: true }));
+  $("edge-filters").addEventListener("change", () => computeFilteredSets({ autoFit: true }));
+  $("btn-notice-focus").addEventListener("click", () => {
+    const target = selected || (visibleNodes.size ? { type: "node", id: [...visibleNodes].find((id) => N.get(id)?.kind === "action") || [...visibleNodes][0] } : null);
+    if (target) selectItem(target.type, target.id, { focusHops: 1 });
+  });
 
   $("btn-zoom-in").addEventListener("click", () => zoomBy(1.25));
   $("btn-zoom-out").addEventListener("click", () => zoomBy(1 / 1.25));
   $("btn-fit").addEventListener("click", () => fitVisible());
   $("btn-center-sel").addEventListener("click", () => centerOnSelection());
   $("btn-clear-sel").addEventListener("click", () => {
-    $("filter-hop").value = "all";
-    selectItem(null, null);
+    focusCenter = null;
+    $("filter-hop").value = "preset";
+    selected = null;
+    computeFilteredSets({ autoFit: true });
+    renderInspector();
   });
 
   $("nodes-more").addEventListener("click", () => {
@@ -2314,7 +2545,7 @@ async function init() {
       throw new Error("Invalid graph.json");
     }
   } catch (err) {
-    $("graph-status").textContent = `${t("failedGraph")} (${err.message || err})`;
+    $("graph-local-scale").textContent = `${t("failedGraph")} (${err.message || err})`;
     $("inspector").replaceChildren(el("p", t("failedGraph"), "ins-warn"));
     return;
   }
@@ -2356,9 +2587,8 @@ async function init() {
     segSel.append(opt);
   }
 
-  computeLayout();
   applyTranslations();
-  applyPreset("overview");
+  applyPreset("memfence");
 }
 
 init();
