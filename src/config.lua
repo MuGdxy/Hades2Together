@@ -1,10 +1,32 @@
-return {
+-- Single authoritative config key lists shared by main.lua (hot-reload) and
+-- authority/web.lua (status summary). Exposed via metatable so pairs(config)
+-- only iterates real config fields.
+local CONFIG_KEYS = {
+  reload = {
+    "exitVoteSeconds", "runClearSeconds", "worldBuySeconds",
+    "roomSyncTimeout", "roomSyncIdleSeconds", "cutsceneTimeout",
+    "followTimeout", "presenceSuspectSeconds", "presenceOfflineSeconds",
+    "connectSeconds", "welcomeSeconds", "talkAutoTimeout",
+    "diagnostics", "scale", "webEnabled", "webBind", "webPort",
+    "authorityPresentation", "aggroLastAttacker", "seatContextRepresentative",
+  },
+  summary = {
+    "role", "bindAddress", "playerPort", "webEnabled", "webBind", "webPort",
+    "maxPlayers", "exitVoteSeconds", "runClearSeconds", "worldBuySeconds",
+    "roomSyncTimeout", "roomSyncIdleSeconds", "cutsceneTimeout",
+    "followTimeout", "presenceSuspectSeconds", "presenceOfflineSeconds",
+    "connectSeconds", "welcomeSeconds", "talkAutoTimeout",
+    "authorityPresentation", "h2tSaveEnabled", "h2tSaveRestore",
+    "diagnostics", "seatContextRepresentative", "aggroLastAttacker",
+  },
+}
+
+local cfg = {
   enabled = true,
   -- serve: the authority (a dedicated server: it sits nobody, D048/D049/D060-5).
   -- play: a player; sends input and presents the authority's snapshots. The
   -- host runs one serve process and plays in a play process like everyone.
   role = "play",
-  port = 27778,
   playerPort = 27780, -- Shared by play and the live authority. false disables player networking.
   bindAddress = "127.0.0.1", -- Set to the authority's LAN address for remote players.
   serverAddress = "127.0.0.1", -- play connects here.
@@ -18,9 +40,6 @@ return {
   runClearSeconds = nil,
   -- perseat: a pending world purchase (buy start) not confirmed by every online seat is cancelled after this (timeout protection, D079).
   worldBuySeconds = 60,
-  -- perseat phase 2 item 6: allow the authority's save while seats are online, every player's personal
-  -- state saved by identity in the host world (GameState.H2TPersonal). Off until a live save -> reload check.
-  saveWithSeats = false,
   -- D083: the authority's own save (hack/h2t_save.lua) at every retail autosave moment, and its restore
   -- once per authority start. h2tSaveDir: nil = <USERPROFILE>\Hades2Together (never under Saved Games).
   h2tSaveEnabled = true,
@@ -49,7 +68,6 @@ return {
   welcomeSeconds = 20,
   presenceSuspectSeconds = 3,
   presenceOfflineSeconds = 10,
-  devPort = 27779,
   -- D055: built-in non-blocking HTTP status & ops panel on the authority (role == "serve").
   -- play clients never listen. webPort = false disables it; webBind defaults to loopback.
   webEnabled = true,
@@ -59,10 +77,6 @@ return {
   -- readbacks, every 0.25 s). Off in the release; the test package plugins
   -- (tools/dual/plugin.ps1) turn it on. A reload rereads it.
   diagnostics = false,
-  -- Seat context (D047, hack/seat_context.lua): "off" | "on". Authority only;
-  -- h2t.ps1 seatctx on|off switches it at run time. On by default since P2
-  -- (every guest seat hero is a complete retail hero; docs/seat-context.md §9).
-  seatContext = "on",
   -- Context of Lua tasks with no subject (D049): "lowest-live" or a seat number.
   seatContextRepresentative = "lowest-live",
   -- D047 P5 enemy targets (hack/aggro.lua): the chance an enemy picks the seat
@@ -90,3 +104,5 @@ return {
     damage = { 1.0, 1.0, 1.0, 1.0 },
   },
 }
+
+return setmetatable(cfg, { __index = { KEYS = CONFIG_KEYS } })

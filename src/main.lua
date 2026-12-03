@@ -38,12 +38,16 @@ if not reloadRuntime then
   public.config = config
   reloadRuntime = import("reload.lua")
 else
-  -- A reload rereads the configurable durations (the rest of config, such as
-  -- role and ports, stays as the process started).
+  -- A reload rereads the configurable keys listed in config.lua (the rest of
+  -- config, such as role and ports, stays as the process started).
   local ok, fresh = pcall(import, "config.lua")
   if ok and type(fresh) == "table" then
-    for _, key in ipairs({ "exitVoteSeconds", "runClearSeconds", "roomSyncTimeout", "roomSyncIdleSeconds", "cutsceneTimeout", "followTimeout", "presenceSuspectSeconds", "presenceOfflineSeconds", "connectSeconds", "welcomeSeconds", "diagnostics", "scale", "webEnabled", "webBind", "webPort", "authorityPresentation" }) do
-      config[key] = fresh[key]
+    local keys = (type(fresh.KEYS) == "table" and fresh.KEYS.reload)
+      or (type(config.KEYS) == "table" and config.KEYS.reload)
+    if keys then
+      for _, key in ipairs(keys) do
+        config[key] = fresh[key]
+      end
     end
   end
 end

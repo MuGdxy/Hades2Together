@@ -57,7 +57,7 @@ g.CurrentRun.Hero = host
 g.CurrentRun.CurrentRoom = { Name = "F_Combat01", Encounter = {} }
 local run = g.CurrentRun
 
-local s = Ctx.new("off")
+local s = Ctx.new()
 local reg = Hooks.new()
 local units = { [2] = guest }
 local online = { [1] = true, [2] = true }

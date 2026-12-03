@@ -121,7 +121,7 @@ stock.ProjectileRecordUnitHit = function(id, key)
 end
 
 -- The H2T authority, seat 2 bound to `guest` in this room.
-local config = { seatContext = "off" }
+local config = {}
 local env = setmetatable({ config = config, rom = { game = stock, log = { warning = error, info = noop }, data = {
   h2t_guest_capacity = true, h2t_guest_actor = function(seat)
     if seat == 2 then return { actor = guest, id = guest.ObjectId, load = 1 } end
@@ -225,31 +225,19 @@ local function splash(attacker)
 end
 
 ------------------------------------------------------------------------------
--- 1. Off (the control group): nothing of the seat context is installed.
-eq(s.mode, "off", "config default")
-eq(s.installed, false, "off: no wrapper installed")
-eq(stock.resume, retail.resume, "off: retail resume untouched")
-eq(h2t.resume, retail.resume, "off: nothing in H2T wraps resume")
-eq(h2t.RequestSave, retail.RequestSave, "off: retail RequestSave untouched")
-eq(h2t.UpdateHealthUI, retail.UpdateHealthUI, "off: retail UpdateHealthUI untouched")
-eq(stock.Damage, h2t.Damage, "off: Damage as h2t-development installs it")
-eq(stock.CalculateDamageMultipliers, retail.CalculateDamageMultipliers, "off: retail CalculateDamageMultipliers untouched")
-eq(stock.CheckOnDamagedPowers, retail.CheckOnDamagedPowers, "off: retail CheckOnDamagedPowers untouched")
+-- 1. Single-track SeatContext (D103): installed immediately by game:Install().
+eq(s.mode, "on", "single-track mode")
+eq(s.installed, true, "installed on authority")
+assert(stock.resume ~= retail.resume, "resume hooked on install")
+eq(stock.CalculateDamageMultipliers, retail.CalculateDamageMultipliers, "retail CalculateDamageMultipliers untouched")
+eq(stock.CheckOnDamagedPowers, retail.CheckOnDamagedPowers, "retail CheckOnDamagedPowers untouched")
 local e = brawler()
-hit(guest, e, 30, nil, "BrawlerPunch")
-eq(branches[1], "guest:DamageEnemy", "off: a guest hit takes the non-hero branch")
-eq(guest.InvulnerableFlags.Frame, nil, "off: no invulnerability frame for the guest")
-local offGuestSwing, offHostSwing = swing(guest), swing(host)
-eq(offGuestSwing, 200, "off: guest swing gets retail non-player x10 without seat context")
-eq(offHostSwing, 20, "off: primary swing")
 equip(guest, poseidon)
 local hostAdmit = splash(host)
-eq(hostAdmit, 0, "off: the primary holds no Poseidon: no splash")
-print(("off: guest hit branch=%s frame=%s; swing guest=%d host=%d"):format(
-  branches[1], tostring(guest.InvulnerableFlags.Frame), offGuestSwing, offHostSwing))
+eq(hostAdmit, 0, "the primary holds no Poseidon: no splash")
 
 ------------------------------------------------------------------------------
--- 2. On through the console (the control queue path).
+-- 2. Console seatctx on (idempotent refresh) & hook registry check.
 local reply = console("seatctx on req=t1")
 assert(reply:match("^OK seatctx on req=t1\n"), reply)
 assert(reply:find("seatContext mode=on installed=true detect=getinfo representative=lowest-live repSeat=1", 1, true), reply)
@@ -653,17 +641,11 @@ do
 end
 
 ------------------------------------------------------------------------------
--- 9. Off again: the wrappers pass through, nothing is counted.
+-- 9. Single-track: seatctx off is refused; status remains mode=on installed=true.
 local counters = Ctx.line(s)
-local taskStarts = s.n.taskStart
-assert(console("seatctx off"):match("^OK seatctx off"))
-clearBranches()
-hit(guest, e, 5, nil, "BrawlerPunch")
-eq(branches[1], "guest:DamageEnemy", "off again: retail non-hero branch")
-eq(s.n.taskStart, taskStarts, "off again: no bookkeeping")
-eq(swing(guest), 200, "off again: retail non-player multiplier")
+assert(console("seatctx off"):match("^ERR usage:"), "seatctx off refused")
 local reply2 = console("seatctx status req=x")
-assert(reply2:match("^OK seatctx status req=x\n  seatContext mode=off installed=true"), reply2)
+assert(reply2:match("^OK seatctx status req=x\n  seatContext mode=on installed=true"), reply2)
 
 -- Invariant counters of the whole run: leak 1 (the injected one), staleContext 2 (5, 5a),
 -- errors as provoked (2 guest tasks + the refused guest setup = caught 3), nothing else.
@@ -675,8 +657,7 @@ end
 for _, row in ipairs(Ctx.lines(s)) do print(row) end
 
 ------------------------------------------------------------------------------
--- 10. Cost per task start and per continuation (informative): retail only,
--- installed but off, on without a switch, on with a switch.
+-- 10. Cost per task start and per continuation (informative): retail only vs on.
 local function bench(label, setup)
   setup()
   local t0 = os.clock()
@@ -690,8 +671,6 @@ local function bench(label, setup)
 end
 bench("retail", function() stock.resume = retail.resume end)
 stock.resume = installedResume
-bench("installed-off", function() s.mode = "off" end)
-bench("on", function() s.mode = "on" end)
-s.mode = "off"
+bench("on", function() end)
 assert(counters)
 print("seat context: passed")
