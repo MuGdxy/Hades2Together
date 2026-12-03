@@ -210,6 +210,21 @@ V1 玩家 Agent 系统严格遵循 **纯玩家视角** 与 **D040 访客零持�
   - **终版主展示视频（`--key agentplayer/showcase`）**：**`videos/agentplayer-20261203-235136-529289.mp4`**（**`82.2 s`**，`27.6 MB`，NVENC，`notBlack = true`，`rebinds = 0` —— 全项目历史最快最丝滑一镜到底！）。
   - **16 帧逐帧质检（含 `t=22, 24, 26, 28, 30, 32, 34 s` 冥界门前逐 2 秒核验）全部零缺陷**：`t=24–32 s` 席 1 稳停 `[E] 前往冥界` 前纹丝不动、席 2 顺着东南路直抵身旁零往返（双席 `hubPreRunBounces = 0 / 0`，`35.7 s` 同步入 `F_Opening02`）；`t=45–48 s` 奖励球旁零旋转；`t=54 s` 双席同步 D102 互补祝福（星光 `DemeterSpecialBoon 12.47 s` 槽 2、墨渊稀有 `DemeterCastBoon 7.01 s` 蓝框槽 3，均 `fbInt = 0`）；`t=63/65 s`（封面主图）双猫并肩在蓝色稀有冰雪之环内齐发冰霜特技与法阵冰爆飘字 `120` / `71` 且双席均以 `30/30` 满血无伤（`god=OFF`）清房；总 Token 仅 **`10,927`**（快脑 `3,068 tokens / 88.7 tok/s`，`fastRej = 0`），零 `*` 缺字、`puppets=22, foreign=0, vg+0`，真实 `C:\Users\81946\Saved Games\Hades II`（13 文件）前后比对 `equal = true`。
 
+#### 4.6.4 Run 11 / Run 11b（`own_input.lua` 底层摇杆归零释放 + 单边沿 `stop()` + D108 MOBA/RTS 整房静态地形 2D 网格 A* 与拉直终验）
+- **根因 1：奖励球旁原轴陀螺自转的底层粘滞修复（`tools/testpkg/own_input.lua`、`tools/player/cli.py`、`tools/player/run_dual_brain.py`、`tests/own_seat.lua`）**：
+  - 根因定位：Run 10b 逐 `0.4 s` 复核发现 `own_input.lua:71` 在收到 0 段停止指令时直接令 `own.segments = nil` 并返回 `nil`，从未向 `SubmitLocalPad` 与权威端吐出 `{ moveX = 0, moveY = 0, buttons = 0 }` 归零释放帧，导致客机本地原生摇杆粘滞在上一帧非零向量上持续原地旋转。
+  - 修复实现：① `tools/testpkg/own_input.lua` 在 `OwnInput.start` 收到 0 段停止指令时置 `own.releasePending = true`，于 `OwnInput.sample` 吐出一次 `{ moveX = 0, moveY = 0, buttons = 0, aimX = 0, aimY = 0 }, true` 后再归 `nil`（`tests/own_seat.lua` 新增归零释放帧断言）；② `cli.py:stop()` 显式写入极短归零段 `0.000 0.000 0 0.050`；③ `run_dual_brain.py` 改为仅在 `pad -> stop/modal` 单边沿触发一次 `stop()`（消除静止等待期间 10 Hz 刷写 `commandId` 重置 `Own.resetStats`），并放开 `approach_reward` / `approach_reward_detour` / `approach_shop` 运动日志记录。
+- **根因 2：D108 MOBA/RTS 整房静态地形 2D 网格 A* + RTS 拉直 + 磁盘缓存（`tools/dual/guest-probe.lua`、`tools/player/navigator.py`、`tools/player/run_dual_brain.py`）**：
+  - 严格遵循 MOBA/RTS 战争迷雾原则（静态地形供寻路，敌人/奖励/NPC 等动态实体继续严格受相机视口过滤）：`guest-probe.lua` 复用唯一 `H2TView=true` 探针与只读 `IsLocationBlocked({ Id = probeId, CheckUnits = false })` 按房间名一次性 BFS 扫描整房静态地形网格（受 `GetMapName() == curRoomName`、`inputAllowed ~= false`、`not roomIntroActive`、`blkCount >= 8` 与英雄坐标边界五重门控防切图竞态污染），持久化缓存至客机 `profile\Hades2Together\nav-grid-<room>.json` 与运行期临时目录 `state/nav_cache/`（绝不碰 `Saved Games`，同图 0 ms 复用）。
+  - `navigator.py` 加载静态 2D 地形网格并执行 8 邻域全房 A* + 墙体柔距加权 + 非目标门 220px 禁行区叠加 + RTS `_line_clear` / `_string_pull_waypoint` 路径拉直（在线无静态网格模式自动回退局部 2 步前瞻避免误穿未探障碍）。
+- **离线全量单测**：Lua `tests/all.py -k own_seat` & `-k input_edges` PASS；Python `tests/test_agent_player.py` 扩充至 **31/31 PASS**（新增 `test_d108_stop_neutral_frame_and_single_edge_release`、`test_d108_static_terrain_grid_astar_string_pull_and_disk_cache` 及 `own_input.lua` / `guest-probe.lua` 完整性与零 BOM 断言）。
+- **Run 11b 终版实机旗舰验收（job `RBhOo9tMF-wN`，exit 0，主流程 **`82.38 s`** / MP4 **`87.97 s`**，`rebinds = 0`）**：
+  - **已发布主展示视频（`--key agentplayer/showcase`）**：**`videos/agentplayer-20261204-004205-754988.mp4`**（`88.0 s`，`28.8 MB`，NVENC，`notBlack = true`，`userObsFilesUnchanged = true`）。
+  - **全路段零绕路零自转（29 帧全片目视质检通过，含奖励球等待窗连续 15 帧 `0.4 s` 密集核验）**：
+    - **十字路口与备战区双席全程零 `hub_unstuck_detour`、零折返、零门前滑步**：`Hub_Main` 席 1 **`11.35 s`** / 席 2 **`11.34 s`**（双猫肩并肩单线绕釜直进 `Hub_PreRun`）；`Hub_PreRun` 席 1 **`6.33 s`** / 席 2 **`6.03 s`**（`hubPreRunBounces = 0 / 0`，`t=26–29 s` 双席并立 `[E] 前往冥界` 纹丝不动）。
+    - **奖励球旁连续 15 帧 `0.4 s`（`t=42.4–48.0 s`）逐帧静止零自转**：双席抵球后立即释放摇杆、原地静止如雕塑，权威与双客机坐标完全一致，且 `approach_reward` 二次触发严格为 0、`fallbackInteractsExecuted = 0 / 0`。
+    - **双席同步 D102 互补祝福 + 零作弊真实承伤应急切换与双猫并肩清房**：`t=52–54 s` 双席同屏弹出独立得墨忒尔三选一（星光选槽 1 `DemeterWeaponBoon` 冰霜打击；墨渊选槽 2 `DemeterSpecialBoon` 冰霜绝技）；战斗中墨渊真实承伤至 `21/30` 触发 `hp_drop` 实时 Steer 切换 `balanced -> dodge_first` 掩护星光（`30/30`），`t=73 s` 双猫绿光冲刺合火清房；总计 `13,701 output tokens`（快脑 `2,766 tokens / 93.93 tok/s`，`fastRej = 0`；慢脑 `10,935 tokens / 70.38 tok/s`），全程零 `*` 缺字、D040 `puppets=22, foreign=0, grantFx=+1, intro=+1, banner=+1, vg+0`、真实 `C:\Users\81946\Saved Games\Hades II`（13 文件）前后比对 `equal = true`。
+
 ### 4.7 已知边界与后续方向
 - 常驻录音流 `tools/player/voice_stream.py` 在本机无物理麦克风或静音环境下自动静默降级并在黑板保持 0 误触发，dBFS 过滤、切段与 WAV 回环由离线单测完整覆盖；后续接入真实队伍语音后可直接由 `voice_index.jsonl` 实时唤醒快慢双脑。
 - 商店/釜购买决策已在慢脑 Prompt、黑板 `shopDecision` 字段、纯玩家运动执行器与 `tests/test_agent_player.py` 中完整建模并单测覆盖；实机录像聚焦「无作弊战斗清房 → 掉落物 `Use` → 慢脑看图祝福三选一 → 快脑领取」完整闭环。

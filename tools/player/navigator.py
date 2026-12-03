@@ -15,8 +15,11 @@ and can inject a temporary `navOverride` detour waypoint or heading.
 from __future__ import annotations
 
 import heapq
+import json
 import math
+import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 
@@ -87,6 +90,7 @@ class LocalNavigator:
     FREE_CELL_TTL: float = 45.0
     BLOCKED_CELL_TTL: float = 28.0
     ASTAR_MAX_EXPANSIONS: int = 420
+    ASTAR_STATIC_MAX_EXPANSIONS: int = 3200
     ASTAR_MARGIN_CELLS: int = 10
 
     STALL_WINDOW_SEC: float = 0.60
@@ -159,6 +163,14 @@ class LocalNavigator:
     radar_at: float = -10.0
     # D107b: Viewport non-target transition / AutoActivate door forbidden avoidance zones: (x, y, radius, label)
     forbidden_zones: list[tuple[float, float, float, str]] = field(default_factory=list)
+    # D108 MOBA/RTS whole-room static terrain 2D grid (IsLocationBlocked CheckUnits=false, disk-cached per room)
+    static_room: str | None = None
+    static_walkable: set[tuple[int, int]] = field(default_factory=set)
+    static_blocked: set[tuple[int, int]] = field(default_factory=set)
+    static_bounds: tuple[int, int, int, int] | None = None
+    static_loaded: bool = False
+    static_cache_dir: Path | None = None
+    last_string_pulled_dist: float = 0.0
 
     def _to_cell(self, x: float, y: float) -> tuple[int, int]:
         return int(math.floor(x / self.CELL_SIZE)), int(math.floor(y / self.CELL_SIZE))
@@ -207,6 +219,226 @@ class LocalNavigator:
         self.radar_target_los = None
         self.radar_at = -10.0
         self.forbidden_zones.clear()
+        self.static_room = None
+        self.static_walkable.clear()
+        self.static_blocked.clear()
+        self.static_bounds = None
+        self.static_loaded = False
+        self.last_string_pulled_dist = 0.0
+
+    def load_static_grid(
+        self,
+        grid_path: str | Path | None,
+        room_name: str | None,
+        cache_dir: str | Path | None = None,
+    ) -> bool:
+        """D108: Load whole-room static terrain 2D grid (with disk cache reuse per room name, 0ms on hit)."""
+        rname = str(room_name or "").strip()
+        if not rname:
+            return False
+        if self.static_loaded and self.static_room == rname and self.static_walkable:
+            return True
+        if cache_dir is not None:
+            self.static_cache_dir = Path(cache_dir)
+        safe_room = re.sub(r"[^A-Za-z0-9_-]", "_", rname)
+        candidates: list[Path] = []
+        if grid_path:
+            candidates.append(Path(grid_path))
+        if self.static_cache_dir is not None:
+            candidates.append(self.static_cache_dir / f"nav-grid-{safe_room}.json")
+        src_path: Path | None = None
+        for cand in candidates:
+            try:
+                if cand.is_file() and cand.stat().st_size > 32:
+                    src_path = cand
+                    break
+            except OSError:
+                continue
+        if src_path is None:
+            return False
+        try:
+            raw_text = src_path.read_text(encoding="utf-8")
+            data = json.loads(raw_text)
+        except Exception:
+            return False
+        if not isinstance(data, dict) or not isinstance(data.get("grid"), str):
+            return False
+        try:
+            cell_size = float(data.get("cellSize") or 75.0)
+            min_gx = int(data["minGx"])
+            min_gy = int(data["minGy"])
+        except Exception:
+            return False
+        walkable: set[tuple[int, int]] = set()
+        blocked: set[tuple[int, int]] = set()
+        for ry, line in enumerate(data["grid"].splitlines()):
+            gy = min_gy + ry
+            for rx, ch in enumerate(line):
+                gx = min_gx + rx
+                if ch == ".":
+                    walkable.add((gx, gy))
+                elif ch == "#":
+                    blocked.add((gx, gy))
+        if len(walkable) < 16 or len(blocked) < 8:
+            return False
+        xs = [c[0] for c in walkable]
+        ys = [c[1] for c in walkable]
+        self.CELL_SIZE = cell_size
+        self.static_room = rname
+        self.static_walkable = walkable
+        self.static_blocked = blocked
+        self.static_bounds = (min(xs), max(xs), min(ys), max(ys))
+        self.static_loaded = True
+        # Mirror into temp cache_dir (never touching Saved Games) for instant 0ms reuse across seats/runs
+        if self.static_cache_dir is not None:
+            cache_file = self.static_cache_dir / f"nav-grid-{safe_room}.json"
+            if src_path.resolve() != cache_file.resolve() and not cache_file.is_file():
+                try:
+                    self.static_cache_dir.mkdir(parents=True, exist_ok=True)
+                    tmp_c = cache_file.with_suffix(".json.tmp")
+                    tmp_c.write_text(raw_text, encoding="utf-8")
+                    tmp_c.replace(cache_file)
+                except Exception:
+                    pass
+        return True
+
+    def _snap_to_walkable(self, cell: tuple[int, int], max_ring: int = 5) -> tuple[int, int]:
+        """Snap a doorway/spawn-lip cell to the nearest walkable cell in the static 2D terrain grid."""
+        if not self.static_loaded or cell in self.static_walkable:
+            return cell
+        cx, cy = cell
+        best: tuple[int, int] | None = None
+        best_d2 = 1e18
+        for r in range(1, max_ring + 1):
+            for ox in range(-r, r + 1):
+                for oy in range(-r, r + 1):
+                    if max(abs(ox), abs(oy)) != r:
+                        continue
+                    cand = (cx + ox, cy + oy)
+                    if cand in self.static_walkable:
+                        d2 = ox * ox + oy * oy
+                        if d2 < best_d2:
+                            best_d2 = d2
+                            best = cand
+            if best is not None:
+                return best
+        return cell
+
+    def _is_cell_static_blocked(self, c: tuple[int, int]) -> bool:
+        if not self.static_loaded:
+            return False
+        return (c in self.static_blocked) or (c not in self.static_walkable)
+
+    def _line_clear(
+        self,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+        start_forb_d: list[float],
+    ) -> bool:
+        """Return True if straight segment (x0,y0)->(x1,y1) stays clear of static walls, blocked cells & forbidden disks."""
+        dx = x1 - x0
+        dy = y1 - y0
+        dist = math.hypot(dx, dy)
+        if dist < 1e-3:
+            return True
+        step_px = max(24.0, self.CELL_SIZE * 0.42)
+        steps = max(2, int(math.ceil(dist / step_px)))
+        start_cell = self._to_cell(x0, y0)
+        end_cell = self._to_cell(x1, y1)
+        for i in range(1, steps + 1):
+            t = i / steps
+            px = x0 + dx * t
+            py = y0 + dy * t
+            c = self._to_cell(px, py)
+            if c != start_cell and c != end_cell:
+                if self.static_loaded and self._is_cell_static_blocked(c):
+                    return False
+                if c in self.blocked_cells:
+                    return False
+                # Keep subtle half-cell wall clearance during long straight pulls so we don't clip lamp posts
+                if self.static_loaded and i < steps:
+                    for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        nc = (c[0] + ox, c[1] + oy)
+                        if nc in self.static_blocked:
+                            ncx, ncy = self._cell_center(nc)
+                            if math.hypot(px - ncx, py - ncy) < self.CELL_SIZE * 0.72:
+                                return False
+            for idx, (zx, zy, rad, _) in enumerate(self.forbidden_zones):
+                d = math.hypot(px - zx, py - zy)
+                if d < rad + 18.0:
+                    if not (start_forb_d[idx] < rad and d > start_forb_d[idx] + 20.0):
+                        return False
+            for sx, sy, _ in self.taboo_spots:
+                if math.hypot(px - sx, py - sy) < self.SPOT_TABOO_RADIUS * 0.72:
+                    return False
+        return True
+
+    def _string_pull_waypoint(
+        self,
+        hx: float,
+        hy: float,
+        path: list[tuple[int, int]],
+        start_forb_d: list[float],
+        use_static: bool = True,
+    ) -> tuple[float, float]:
+        """RTS string-pulling: pick the farthest waypoint along A* path with clear straight-line LOS (static terrain mode)."""
+        if use_static and self.static_loaded:
+            max_idx = min(len(path) - 1, 18)
+            for idx in range(max_idx, 0, -1):
+                wx, wy = self._cell_center(path[idx])
+                if self._line_clear(hx, hy, wx, wy, start_forb_d):
+                    self.last_string_pulled_dist = round(math.hypot(wx - hx, wy - hy), 1)
+                    return wx, wy
+        look_idx = min(len(path) - 1, 2)
+        wx, wy = self._cell_center(path[look_idx])
+        self.last_string_pulled_dist = round(math.hypot(wx - hx, wy - hy), 1)
+        return wx, wy
+
+    def _hero_in_static_bounds(self, hx: float, hy: float) -> bool:
+        if not self.static_loaded or self.static_bounds is None:
+            return False
+        gx, gy = self._to_cell(hx, hy)
+        min_x, max_x, min_y, max_y = self.static_bounds
+        return (min_x - 4) <= gx <= (max_x + 4) and (min_y - 4) <= gy <= (max_y + 4)
+
+    def _pick_static_explore_target(
+        self,
+        hx: float,
+        hy: float,
+        nx: float,
+        ny: float,
+    ) -> tuple[float, float] | None:
+        """Pick a long-range walkable goal inside the static 2D grid along explore direction (nx, ny)."""
+        if not self._hero_in_static_bounds(hx, hy) or not self.static_walkable:
+            return None
+        best_pt: tuple[float, float] | None = None
+        best_score = -1e18
+        for c in self.static_walkable:
+            cx, cy = self._cell_center(c)
+            dx = cx - hx
+            dy = cy - hy
+            d = math.hypot(dx, dy)
+            if d < 250.0 or d > 4500.0:
+                continue
+            dot = (dx * nx + dy * ny) / d
+            if dot < 0.50:
+                continue
+            in_forb = False
+            for zx, zy, rad, _ in self.forbidden_zones:
+                if math.hypot(cx - zx, cy - zy) < rad + self.FORBIDDEN_DOOR_MARGIN:
+                    in_forb = True
+                    break
+            if in_forb:
+                continue
+            # Prefer open-walkway centerlines over wall-hugging cells
+            wall_adj = any((c[0] + ox, c[1] + oy) in self.static_blocked for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+            score = d * (dot ** 1.6) * (0.88 if wall_adj else 1.0)
+            if score > best_score:
+                best_score = score
+                best_pt = (cx, cy)
+        return best_pt
 
     def set_forbidden_zones(self, zones: list[tuple[float, float, float, str]] | None) -> None:
         """D107b: Refresh active viewport forbidden avoidance disks (e.g., non-target return/AutoActivate doors)."""
@@ -534,6 +766,8 @@ class LocalNavigator:
             "targetPos": [round(float(target_x), 1), round(float(target_y), 1)] if isinstance(target_x, (int, float)) and isinstance(target_y, (int, float)) else None,
             "blockedCellsCount": len(self.blocked_cells),
             "forbiddenZonesCount": len(self.forbidden_zones),
+            "staticGridLoaded": self.static_loaded,
+            "staticWalkableCount": len(self.static_walkable),
             "astarPathLen": self.last_astar_path_len,
             "escapeAttempts": self.escape_count,
             "dashBlockedCount": self.dash_blocked_count,
@@ -631,34 +865,37 @@ class LocalNavigator:
         gy: float,
         now: float,
     ) -> tuple[float, float] | None:
-        """Bounded 8-connected A* over the online occupancy grid; returns unit direction to lookahead waypoint."""
-        if not self.blocked_cells and not self.taboo_spots and not self.forbidden_zones:
+        """Bounded 8-connected A* over static 2D terrain grid + online occupancy grid, with RTS string-pulling."""
+        static_loaded = self._hero_in_static_bounds(hx, hy)
+        if not static_loaded and not self.blocked_cells and not self.taboo_spots and not self.forbidden_zones:
             self.last_astar_path_len = 0
             return None
 
-        start = self._to_cell(hx, hy)
-        goal = self._to_cell(gx, gy)
+        start = self._snap_to_walkable(self._to_cell(hx, hy), max_ring=3) if static_loaded else self._to_cell(hx, hy)
+        raw_goal = self._to_cell(gx, gy)
+        dx_g, dy_g = gx - hx, gy - hy
+        dist_g = math.hypot(dx_g, dy_g)
+        horizon_limit = 4500.0 if static_loaded else 1500.0
+        if dist_g > horizon_limit:
+            ux, uy = dx_g / dist_g, dy_g / dist_g
+            raw_goal = self._to_cell(hx + ux * (horizon_limit * 0.85), hy + uy * (horizon_limit * 0.85))
+        goal = self._snap_to_walkable(raw_goal, max_ring=5) if static_loaded else raw_goal
         if start == goal:
             self.last_astar_path_len = 0
             return None
 
-        # Bound search rectangle around start and goal so A* stays sub-millisecond even across long Hub maps
-        dx_g, dy_g = gx - hx, gy - hy
-        dist_g = math.hypot(dx_g, dy_g)
-        if dist_g > 1500.0:
-            # Plan toward a local horizon 1200px toward goal to keep grid search fast and tight
-            ux, uy = dx_g / dist_g, dy_g / dist_g
-            goal = self._to_cell(hx + ux * 1200.0, hy + uy * 1200.0)
-
-        min_x = min(start[0], goal[0]) - self.ASTAR_MARGIN_CELLS
-        max_x = max(start[0], goal[0]) + self.ASTAR_MARGIN_CELLS
-        min_y = min(start[1], goal[1]) - self.ASTAR_MARGIN_CELLS
-        max_y = max(start[1], goal[1]) + self.ASTAR_MARGIN_CELLS
+        margin = 16 if static_loaded else self.ASTAR_MARGIN_CELLS
+        min_x = min(start[0], goal[0]) - margin
+        max_x = max(start[0], goal[0]) + margin
+        min_y = min(start[1], goal[1]) - margin
+        max_y = max(start[1], goal[1]) + margin
 
         blocked = self.blocked_cells
         free = self.free_cells
         taboo = self.taboo_spots
         forb = self.forbidden_zones
+        static_walk = self.static_walkable
+        static_blk = self.static_blocked
         start_forb_d = [math.hypot(hx - zx, hy - zy) for zx, zy, _, _ in forb]
 
         def is_forbidden_cell(c: tuple[int, int]) -> bool:
@@ -674,13 +911,23 @@ class LocalNavigator:
                     return True
             return False
 
+        def is_blocked_cell(c: tuple[int, int]) -> bool:
+            if c == goal:
+                return False
+            if static_loaded and (c in static_blk or c not in static_walk):
+                return True
+            if c in blocked:
+                return True
+            return is_forbidden_cell(c)
+
         def cell_extra_cost(c: tuple[int, int]) -> float:
-            cost = 0.0 if c in free else 0.15
+            cost = 0.0 if (static_loaded or c in free) else 0.15
             cx, cy = self._cell_center(c)
-            # Soft clearance inflation near blocked cells
+            # Soft clearance inflation near walls so hero glides down open walkway centerlines
             for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                if (c[0] + ox, c[1] + oy) in blocked:
-                    cost += 3.2
+                nb = (c[0] + ox, c[1] + oy)
+                if (static_loaded and nb in static_blk) or nb in blocked:
+                    cost += 2.8
                     break
             # Strong clearance ring around non-target transition / AutoActivate doors
             for zx, zy, rad, _ in forb:
@@ -718,9 +965,10 @@ class LocalNavigator:
             (-1, -1, 1.4142135623730951),
         )
 
+        max_exp = self.ASTAR_STATIC_MAX_EXPANSIONS if static_loaded else self.ASTAR_MAX_EXPANSIONS
         expansions = 0
         reached = False
-        while open_heap and expansions < self.ASTAR_MAX_EXPANSIONS:
+        while open_heap and expansions < max_exp:
             _, cur_g, cur = heapq.heappop(open_heap)
             if cur in closed:
                 continue
@@ -742,11 +990,11 @@ class LocalNavigator:
                     continue
                 if nc[0] < min_x or nc[0] > max_x or nc[1] < min_y or nc[1] > max_y:
                     continue
-                if nc != goal and (nc in blocked or is_forbidden_cell(nc)):
+                if is_blocked_cell(nc):
                     continue
-                # Prevent corner-cutting diagonally between two blocked orthogonal cells
+                # Prevent corner-cutting diagonally past any blocked orthogonal cell
                 if ox != 0 and oy != 0:
-                    if (cx + ox, cy) in blocked and (cx, cy + oy) in blocked:
+                    if is_blocked_cell((cx + ox, cy)) or is_blocked_cell((cx, cy + oy)):
                         continue
                 tentative_g = cur_g + step_len + cell_extra_cost(nc)
                 if tentative_g < g_score.get(nc, 1e18):
@@ -769,9 +1017,8 @@ class LocalNavigator:
         if not path:
             return None
 
-        # Pick a smooth lookahead waypoint 2-3 cells along the path
-        look_idx = min(len(path) - 1, 2)
-        wx, wy = self._cell_center(path[look_idx])
+        # RTS string-pulling: simplify A* cell chain to the farthest directly visible waypoint
+        wx, wy = self._string_pull_waypoint(hx, hy, path, start_forb_d, use_static=static_loaded)
         return normalize_vec(wx - hx, wy - hy)
 
     def _pick_escape_heading(self, base_ang: float, hx: float, hy: float, now: float) -> tuple[float, float, float]:
@@ -1004,13 +1251,19 @@ class LocalNavigator:
         if in_escape and self.escape_dir is not None:
             out_x, out_y = self.escape_dir
         else:
-            # Prefer continuous online local A* pathfinding around discovered obstacles & forbidden doors
-            # (both for locked viewport targets and local-horizon exploration when target is outside viewport).
+            # Prefer continuous online/static 2D grid A* + RTS string-pulling around walls & forbidden doors
+            # (both for locked viewport targets and whole-room exploration when target is outside viewport).
             plan_x, plan_y = nx, ny
             if isinstance(target_x, (int, float)) and isinstance(target_y, (int, float)):
                 astar_dir = self._astar_lookahead(hx_f, hy_f, float(target_x), float(target_y), now)
                 if astar_dir is not None:
                     plan_x, plan_y = astar_dir
+            elif self.static_loaded:
+                exp_pt = self._pick_static_explore_target(hx_f, hy_f, nx, ny)
+                if exp_pt is not None:
+                    astar_dir = self._astar_lookahead(hx_f, hy_f, exp_pt[0], exp_pt[1], now)
+                    if astar_dir is not None:
+                        plan_x, plan_y = astar_dir
             elif self.blocked_cells or self.taboo_spots or self.forbidden_zones:
                 astar_dir = self._astar_lookahead(hx_f, hy_f, hx_f + nx * 650.0, hy_f + ny * 650.0, now)
                 if astar_dir is not None:

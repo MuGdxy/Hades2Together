@@ -809,13 +809,18 @@ def compute_motor_step(
     hub_lane_bias: float = 0.0,
     require_slow_interact: bool = False,
     allow_interact_fallback: bool = False,
+    nav_cache_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Pure 10 Hz motor decision translating view + slow plan + fast intent -> pure-player action."""
     modals = view.get("modals") or {}
     hero = view.get("hero") or {}
     room = view.get("room") or {}
-    room_key = f"{room.get('name') or room.get('localHub') or ''}:{room.get('inst') or 0}"
+    rname_pre = str(room.get("name") or room.get("localHub") or "")
+    room_key = f"{rname_pre}:{room.get('inst') or 0}"
+    nc_pre = view.get("nearbyClearance") if isinstance(view.get("nearbyClearance"), dict) else {}
+    nav_grid_path = room.get("navGridPath") or nc_pre.get("navGridPath")
     ms.avoider.sync_room(room_key)
+    ms.avoider.load_static_grid(nav_grid_path, rname_pre, cache_dir=nav_cache_dir)
     ms.avoider.ingest_radar(hero.get("x"), hero.get("y"), view.get("nearbyClearance"), now)
     # D107b hard gate: when there are 0 attackable enemies in room/viewport, FastBrain movement tools
     # (steer_dir / combat_engage / navigate_to / dash) are strictly no-op so routine pathfinding runs
@@ -823,7 +828,6 @@ def compute_motor_step(
     has_attackable_enemies = bool(view.get("enemies"))
     fast_nav_override = _fast_intent_to_nav_override(fast_intent, now) if has_attackable_enemies else None
     # D107b: Populate viewport non-target transition / AutoActivate door forbidden zones every tick
-    rname_pre = str(room.get("name") or room.get("localHub") or "")
     target_hub_door_pre = (
         select_hub_target_door(rname_pre, view.get("doors") or [])
         if (navigate_hub and room.get("hubLocal"))
@@ -872,6 +876,7 @@ def compute_motor_step(
             ms.arrived_hold_key = None
             if ms.avoider.room_key != room_key:
                 ms.avoider.reset_room(room_key)
+                ms.avoider.load_static_grid(nav_grid_path, rname_pre, cache_dir=nav_cache_dir)
                 ms.avoider.ingest_radar(hero.get("x"), hero.get("y"), view.get("nearbyClearance"), now)
                 ms.avoider.set_forbidden_zones(
                     _collect_forbidden_doors(
@@ -909,7 +914,8 @@ def compute_motor_step(
             hx_hub, hy_hub = hero.get("x"), hero.get("y")
             ex, ey, exp_dir = _resolve_hub_explore_vec(rname, plan)
             if abs(hub_lane_bias) > 1e-4 and unstuck_nav_override is None and not ms.avoider.forbidden_zones:
-                bias = max(-0.32, min(0.32, float(hub_lane_bias)))
+                cap = 0.10 if ms.avoider.static_loaded else 0.24
+                bias = max(-cap, min(cap, float(hub_lane_bias)))
                 px, py = -ey, ex
                 ex, ey = normalize_vec(ex + px * bias, ey + py * bias)
             ms.avoider.observe_pose(
@@ -2328,6 +2334,9 @@ class DualBrainRunner:
         last_room_name: str | None = None
         arrived_since: dict[str, float] = {}
         arrived_triggered: set[str] = set()
+        pad_active = False
+        ally_pad_active = False
+        nav_cache_dir = self.bb.root.parent / "nav_cache"
         navigate_hub = self.goal == "hub_to_first_combat_and_boon"
 
         try:
@@ -2518,6 +2527,7 @@ class DualBrainRunner:
                     hub_lane_bias=self.hub_lane_bias,
                     require_slow_interact=self.require_slow_interact,
                     allow_interact_fallback=fallback_ready,
+                    nav_cache_dir=nav_cache_dir,
                 )
                 if isinstance(step.get("_navTarget"), dict):
                     with self._view_lock:
@@ -2550,7 +2560,7 @@ class DualBrainRunner:
                 if (
                     m_reason != last_motor_reason
                     and step.get("reason") not in ("hub_wait_door_transition", "hub_use_escape_door")
-                    and (stype in ("wait", "stop") or str(step.get("reason", "")).startswith("hub_"))
+                    and (stype in ("wait", "stop") or str(step.get("reason", "")).startswith(("hub_", "approach_reward", "approach_shop")))
                 ):
                     last_motor_reason = m_reason
                     self._log(f"Motor -> {m_reason} (room={room_name}, blocked={hero.get('blocked')}, doors={len(view.get('doors') or [])})")
@@ -2562,6 +2572,7 @@ class DualBrainRunner:
                         seconds=step.get("seconds", 0.25),
                         aim_deg=step.get("aimDeg"),
                     )
+                    pad_active = True
                     self.stats["padCommandsSent"] += 1
                     if btns & (BUTTON_BITS["primary"] | BUTTON_BITS["special"] | BUTTON_BITS["cast"]):
                         self._attack_cmds_sent += 1
@@ -2579,7 +2590,11 @@ class DualBrainRunner:
                         self.stats["hubDepartPressed"] = True
                         self._log(f"SlowBrain interact ({step.get('_interactBy', 'slow_brain')}) pressed Use on Underworld Departure Door!")
                 elif stype == "stop":
-                    self.client.stop()
+                    # Edge-triggered neutral release: emit stop() ONCE when leaving active pad motion/buttons,
+                    # avoiding 10 Hz own-input.txt commandId spam while already stopped.
+                    if pad_active:
+                        self.client.stop()
+                        pad_active = False
                     if step.get("reason") == "fast_arrived_wait_slow_interact":
                         arr = step.get("_arrivedTarget") if isinstance(step.get("_arrivedTarget"), dict) else {}
                         akey = f"{arr.get('room')}:{arr.get('kind')}:{arr.get('targetId')}"
@@ -2588,23 +2603,27 @@ class DualBrainRunner:
                             arrived_triggered.add(akey)
                             self._log(f"FastBrain arrived at {arr.get('label', akey)} — handing interact to SlowBrain!")
                             self._trigger_slow("arrived_interact", arrived_context=arr)
-                elif stype == "boon_choose":
-                    res_b = self.client.boon_choose(step["index"])
-                    self._log(f"FastBrain executed boon choose #{step['index']} ({step.get('name')}): {res_b}")
-                    if res_b.get("ok"):
-                        self.stats["boonChosen"] = True
-                        boon_claimed_room = room_name
-                        self.stats["boonClickedAt"] = round(time.time(), 3)
-                        if boon_opened_mono is not None and self.stats["boonDecisionE2ESec"] is None:
-                            self.stats["boonDecisionE2ESec"] = round(time.monotonic() - boon_opened_mono, 2)
-                            self._log(f"Boon modal -> click E2E: {self.stats['boonDecisionE2ESec']}s")
-                elif stype == "door_vote":
-                    res_d = self.client.door_vote(step["op"], door_id=step.get("doorId"))
-                    self._log(f"FastBrain executed door vote: {res_d}")
-                elif stype == "talk":
-                    self.client.talk(step.get("op", "advance"))
-                elif stype == "cutscene_skip":
-                    self.client.cutscene_skip()
+                else:
+                    if pad_active:
+                        self.client.stop()
+                        pad_active = False
+                    if stype == "boon_choose":
+                        res_b = self.client.boon_choose(step["index"])
+                        self._log(f"FastBrain executed boon choose #{step['index']} ({step.get('name')}): {res_b}")
+                        if res_b.get("ok"):
+                            self.stats["boonChosen"] = True
+                            boon_claimed_room = room_name
+                            self.stats["boonClickedAt"] = round(time.time(), 3)
+                            if boon_opened_mono is not None and self.stats["boonDecisionE2ESec"] is None:
+                                self.stats["boonDecisionE2ESec"] = round(time.monotonic() - boon_opened_mono, 2)
+                                self._log(f"Boon modal -> click E2E: {self.stats['boonDecisionE2ESec']}s")
+                    elif stype == "door_vote":
+                        res_d = self.client.door_vote(step["op"], door_id=step.get("doorId"))
+                        self._log(f"FastBrain executed door vote: {res_d}")
+                    elif stype == "talk":
+                        self.client.talk(step.get("op", "advance"))
+                    elif stype == "cutscene_skip":
+                        self.client.cutscene_skip()
 
                 if self.ally_client is not None:
                     try:
@@ -2616,6 +2635,7 @@ class DualBrainRunner:
                                 {"intent": "kite_dodge", "attackKind": "special", "strafeSign": -1},
                                 self.ally_motor_state,
                                 now=time.monotonic(),
+                                nav_cache_dir=nav_cache_dir,
                             )
                             if ally_step.get("type") == "pad":
                                 self.ally_client.send_pad(
@@ -2624,9 +2644,14 @@ class DualBrainRunner:
                                     seconds=ally_step.get("seconds", 0.22),
                                     aim_deg=ally_step.get("aimDeg"),
                                 )
+                                ally_pad_active = True
                                 self.stats["allyPadCommandsSent"] += 1
-                        else:
+                            elif ally_pad_active:
+                                self.ally_client.stop()
+                                ally_pad_active = False
+                        elif ally_pad_active:
                             self.ally_client.stop()
+                            ally_pad_active = False
                     except Exception:
                         pass
 

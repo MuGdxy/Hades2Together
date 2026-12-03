@@ -641,7 +641,8 @@ class PlayerSeatClient:
 
     def stop(self) -> dict[str, Any]:
         cid = self._next_id()
-        _atomic_write_text(self.profile_dir / "own-input.txt", f"{cid}\n", encoding="ascii")
+        # Explicit short neutral release frame so SubmitLocalPad & authority always receive (0, 0, 0)
+        _atomic_write_text(self.profile_dir / "own-input.txt", f"{cid}\n0.000 0.000 0 0.050\n", encoding="ascii")
         return {"ok": True, "id": cid, "stopped": True}
 
     def move(self, dx: float, dy: float, seconds: float = 0.35, aim_deg: float | None = None,

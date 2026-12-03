@@ -1679,6 +1679,164 @@ do
             end
           end
         end
+        -- D108 MOBA/RTS whole-room static terrain 2D grid scan (once per room name, disk-cached to
+        -- <USERPROFILE>\Hades2Together\nav-grid-<room>.json, never touching Saved Games).
+        -- Uses ONLY the single reused H2TView=true InvisibleTarget + read-only IsLocationBlocked(CheckUnits=false).
+        -- Guarded strictly by loadedMap == curRoomName, inputAllowed ~= false, not roomIntroActive, and blkCount >= 8
+        -- so transition frames NEVER poison the cache with a previous map or an unloaded empty map.
+        local navGridPath = nil
+        local loadedMap = nil
+        if type(g.GetMapName) == "function" then
+          local okM, mn = pcall(g.GetMapName, {})
+          if okM and type(mn) == "string" and mn ~= "" then loadedMap = mn end
+        end
+        if not loadedMap then
+          loadedMap = localMap or (type(g.CurrentRun) == "table" and type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom.Name) or nil
+        end
+        local mapReady = (loadedMap == curRoomName) and (heroObj.inputAllowed ~= false) and (not roomIntroActive) and (not cutsceneLock)
+        if isBlkFn and mapReady and type(curRoomName) == "string" and curRoomName ~= "" then
+          play.navGridCache = play.navGridCache or {}
+          local safeRoom = curRoomName:gsub("[^%w_%-]", "_")
+          local gridFile = root .. "nav-grid-" .. safeRoom .. ".json"
+          local step = 80
+          local hGxNow, hGyNow = math.floor(hxR / step), math.floor(hyR / step)
+          local function cachedGridValid(path)
+            local f = io.open(path, "rb")
+            if not f then return false end
+            local head = f:read(512) or ""
+            f:close()
+            local blkN = tonumber(head:match('"blocked":(%d+)'))
+            local walkN = tonumber(head:match('"walkable":(%d+)'))
+            local minGxC = tonumber(head:match('"minGx":(%-?%d+)'))
+            local minGyC = tonumber(head:match('"minGy":(%-?%d+)'))
+            local colsC = tonumber(head:match('"cols":(%d+)'))
+            local rowsC = tonumber(head:match('"rows":(%d+)'))
+            if not blkN or blkN < 8 or not walkN or walkN < 16 then return false end
+            if minGxC and minGyC and colsC and rowsC then
+              if hGxNow < minGxC - 4 or hGxNow > minGxC + colsC + 4 or hGyNow < minGyC - 4 or hGyNow > minGyC + rowsC + 4 then
+                return false
+              end
+            end
+            return true
+          end
+          if play.navGridCache[safeRoom] then
+            navGridPath = play.navGridCache[safeRoom]
+          else
+            if cachedGridValid(gridFile) then
+              play.navGridCache[safeRoom] = gridFile
+              navGridPath = gridFile
+            end
+            if not navGridPath then
+              local scanT0 = play.socket and play.socket.gettime and play.socket.gettime() or 0
+              local maxVisited = 3600
+              local maxRadSq = 7600 * 7600
+              local cells = {}
+              local qx, qy = {}, {}
+              local qHead, qTail = 1, 0
+              local visitedCount, walkCount, blkCount = 0, 0, 0
+              local minGx, maxGx, minGy, maxGy = 1e9, -1e9, 1e9, -1e9
+
+              local function cellKey(gx, gy)
+                return (gx + 50000) * 100000 + (gy + 50000)
+              end
+
+              local function enqueue(gx, gy)
+                local key = cellKey(gx, gy)
+                if cells[key] ~= nil or visitedCount >= maxVisited then return end
+                local cx, cy = (gx + 0.5) * step, (gy + 0.5) * step
+                local dx, dy = cx - hxR, cy - hyR
+                if (dx * dx + dy * dy) > maxRadSq then return end
+                cells[key] = "?"
+                visitedCount = visitedCount + 1
+                qTail = qTail + 1
+                qx[qTail], qy[qTail] = gx, gy
+              end
+
+              local hGx, hGy = hGxNow, hGyNow
+              enqueue(hGx, hGy)
+              -- Also seed 1-ring around hero so spawn-pool/doorway lips never trap the BFS
+              for ox = -1, 1 do
+                for oy = -1, 1 do
+                  if ox ~= 0 or oy ~= 0 then enqueue(hGx + ox, hGy + oy) end
+                end
+              end
+              for _, d in ipairs(doors) do
+                local dx0 = isFinite(d.useX) and d.useX or d.x
+                local dy0 = isFinite(d.useY) and d.useY or d.y
+                if isFinite(dx0) and isFinite(dy0) then
+                  enqueue(math.floor(dx0 / step), math.floor(dy0 / step))
+                end
+              end
+
+              while qHead <= qTail do
+                local gx, gy = qx[qHead], qy[qHead]
+                qHead = qHead + 1
+                local key = cellKey(gx, gy)
+                local cx, cy = (gx + 0.5) * step, (gy + 0.5) * step
+                local okTp = pcall(g.Teleport, { Id = probeId, OffsetX = cx, OffsetY = cy })
+                local blk = true
+                if okTp then
+                  local okB, resB = pcall(g.IsLocationBlocked, { Id = probeId, CheckUnits = false })
+                  if okB and resB ~= true then blk = false end
+                end
+                if gx < minGx then minGx = gx end
+                if gx > maxGx then maxGx = gx end
+                if gy < minGy then minGy = gy end
+                if gy > maxGy then maxGy = gy end
+                if blk then
+                  cells[key] = "#"
+                  blkCount = blkCount + 1
+                else
+                  cells[key] = "."
+                  walkCount = walkCount + 1
+                  enqueue(gx + 1, gy)
+                  enqueue(gx - 1, gy)
+                  enqueue(gx, gy + 1)
+                  enqueue(gx, gy - 1)
+                end
+              end
+
+              local scanMs = (play.socket and play.socket.gettime) and math.floor((play.socket.gettime() - scanT0) * 1000 + 0.5) or 0
+              if walkCount >= 16 and blkCount >= 8 and maxGx >= minGx and maxGy >= minGy then
+                local cols = maxGx - minGx + 1
+                local rows = maxGy - minGy + 1
+                local rowBuf = {}
+                for ry = minGy, maxGy do
+                  local line = {}
+                  for rx = minGx, maxGx do
+                    local v = cells[cellKey(rx, ry)]
+                    line[#line + 1] = (v == "." or v == "#") and v or " "
+                  end
+                  rowBuf[#rowBuf + 1] = table.concat(line)
+                end
+                local payload = encodeJson({
+                  schema = 1,
+                  room = curRoomName,
+                  cellSize = step,
+                  minGx = minGx,
+                  minGy = minGy,
+                  cols = cols,
+                  rows = rows,
+                  walkable = walkCount,
+                  blocked = blkCount,
+                  scanMs = scanMs,
+                  grid = table.concat(rowBuf, "\n"),
+                })
+                local tmpGrid = gridFile .. ".tmp"
+                local fh = io.open(tmpGrid, "wb")
+                if fh then
+                  fh:write(payload)
+                  fh:close()
+                  os.remove(gridFile)
+                  os.rename(tmpGrid, gridFile)
+                  play.navGridCache[safeRoom] = gridFile
+                  navGridPath = gridFile
+                end
+              end
+            end
+          end
+        end
+
         pcall(g.Teleport, { Id = probeId, OffsetX = hxR, OffsetY = hyR })
         nearbyClearance = {
           blocked = arr(blockedDirs),
@@ -1686,6 +1844,7 @@ do
           freeDistPx = freeDistPx,
           targetProjectileLos = targetProjLos,
           targetKey = targetKey,
+          navGridPath = navGridPath,
         }
       end
     end
@@ -1707,6 +1866,7 @@ do
         hubLocal = isLocalHub,
         sync = room and room.sync or nil,
         timeScale = room and room.tm or 1,
+        navGridPath = nearbyClearance and nearbyClearance.navGridPath or nil,
       } or nil,
       viewport = viewportObj,
       hero = heroObj,

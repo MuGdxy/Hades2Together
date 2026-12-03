@@ -22,6 +22,7 @@ if str(PLAYER_DIR) not in sys.path:
 import agy_client  # noqa: E402
 import blackboard  # noqa: E402
 import cli  # noqa: E402
+import navigator  # noqa: E402
 import run_dual_brain as dual  # noqa: E402
 import run_dual_showcase as showcase  # noqa: E402
 import skills as player_skills  # noqa: E402
@@ -2285,6 +2286,153 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
         self.assertEqual(step_wait["type"], "stop")
         self.assertEqual(step_wait["reason"], "hub_wait_door_transition")
 
+    def test_d108_stop_neutral_frame_and_single_edge_release(self) -> None:
+        """D108: cli.stop() writes explicit neutral frame 0.000 0.000 0 0.050 and DualBrainRunner emits stop ONCE on pad->stop edge."""
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+            res = client.stop()
+            self.assertTrue(res["ok"])
+            own_txt = (prof / "own-input.txt").read_text(encoding="utf-8")
+            lines = [ln.strip() for ln in own_txt.splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 2, f"stop() must write commandId + 1 neutral release segment, got: {lines}")
+            self.assertEqual(lines[1], "0.000 0.000 0 0.050")
+
+            # Verify DualBrainRunner calls client.stop() ONCE on pad->stop edge (NOT 10 Hz spam while waiting at reward!)
+            stop_calls: list[float] = []
+            pad_calls: list[tuple[float, float, int]] = []
+            obs_state = {"hero_x": 200.0}
+
+            def write_obs() -> None:
+                obs = {
+                    "schema": 1, "connection": "joined", "seat": 1, "tick": 10,
+                    "room": {"name": "F_Opening02", "inst": 23, "hubLocal": False, "encounterActive": False},
+                    "hero": {"seat": 1, "x": obs_state["hero_x"], "y": 500.0, "hp": 30, "maxHp": 30, "alive": True, "inputAllowed": True},
+                    "enemies": [],
+                    "rewards": [{"key": "r1", "id": 101, "type": "DemeterUpgrade", "state": "present", "x": 500.0, "y": 500.0, "interactable": True}],
+                    "doors": [], "modals": {},
+                }
+                (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+
+            def sim_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
+                pad_calls.append((mx, my, buttons))
+                # Step hero directly into reward arrival radius so next ticks stay in stop:fast_arrived_wait_slow_interact
+                obs_state["hero_x"] = 460.0
+                write_obs()
+                return {"ok": True}
+
+            def sim_stop() -> dict[str, Any]:
+                stop_calls.append(time.monotonic())
+                return {"ok": True}
+
+            class QuietBrain:
+                model_id = agy_client.FAST_MODEL_DEFAULT
+                steer_mode = "session/cancel+preempt"
+                model_switches = 0
+
+                def ask_json(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+                    time.sleep(0.05)
+                    return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 5, "data": {"thought": "稳住等队友喵!"}}
+
+                def steer_or_cancel(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+                    return {"preempted": False, "mode": "session/cancel+preempt"}
+
+                def close(self) -> None:
+                    pass
+
+            client.send_pad = sim_pad  # type: ignore[method-assign]
+            client.stop = sim_stop  # type: ignore[method-assign]
+            write_obs()
+            stop_ev = threading.Event()
+            runner = dual.DualBrainRunner(
+                client=client, fast_brain=QuietBrain(), slow_brain=QuietBrain(),
+                goal="duration", max_seconds=1.2, fast_interval=2.0,
+                require_slow_interact=True, interact_fallback_sec=10.0,
+                enable_voice=False, external_stop=stop_ev,
+            )
+
+            def stopper() -> None:
+                time.sleep(0.75)
+                stop_ev.set()
+
+            t = threading.Thread(target=stopper, daemon=True)
+            t.start()
+            runner.run()
+            t.join(timeout=1.0)
+
+            self.assertEqual(len(pad_calls), 1, "Hero approaches reward in 1 step")
+            # At most 1 edge-triggered stop during the ~0.6s hold + 1 final cleanup stop in finally
+            self.assertLessEqual(len(stop_calls), 2, f"Must not spam stop() at 10 Hz while stopped, got {len(stop_calls)} calls")
+            self.assertGreaterEqual(len(stop_calls), 1, "Must emit edge-triggered neutral stop when leaving pad")
+
+    def test_d108_static_terrain_grid_astar_string_pull_and_disk_cache(self) -> None:
+        """D108: Whole-room static terrain 2D grid A* + RTS string-pulling + disk cache + non-target door forbidden zones."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            grid_src = root / "nav-grid-Hub_Main.json"
+            cache_dir = root / "nav_cache"
+            # 16x11 grid (cellSize=80, minGx=0, minGy=0):
+            # Central wall pillar at x=6..8, y=3..7; open corridors above (y=1..2) and below (y=8..9).
+            rows: list[str] = []
+            for gy in range(11):
+                line = []
+                for gx in range(16):
+                    if gx in (0, 15) or gy in (0, 10):
+                        line.append("#")
+                    elif 6 <= gx <= 8 and 3 <= gy <= 7:
+                        line.append("#")
+                    else:
+                        line.append(".")
+                rows.append("".join(line))
+            grid_src.write_text(json.dumps({
+                "schema": 1, "room": "Hub_Main", "cellSize": 80,
+                "minGx": 0, "minGy": 0, "cols": 16, "rows": 11,
+                "walkable": sum(r.count(".") for r in rows),
+                "blocked": sum(r.count("#") for r in rows),
+                "grid": "\n".join(rows),
+            }), encoding="utf-8")
+
+            nav = navigator.LocalNavigator()
+            nav.sync_room("Hub_Main:1")
+            self.assertTrue(nav.load_static_grid(grid_src, "Hub_Main", cache_dir=cache_dir))
+            self.assertTrue(nav.static_loaded)
+            self.assertTrue((cache_dir / "nav-grid-Hub_Main.json").is_file(), "Must mirror grid into temp cache_dir")
+
+            # Second navigator loads cleanly from cache_dir even when grid_path is None (0ms disk cache reuse)
+            nav2 = navigator.LocalNavigator()
+            nav2.sync_room("Hub_Main:2")
+            self.assertTrue(nav2.load_static_grid(None, "Hub_Main", cache_dir=cache_dir))
+            self.assertEqual(len(nav2.static_walkable), len(nav.static_walkable))
+
+            # Place a 220px non-target AutoActivate door forbidden zone blocking the upper corridor (x=600, y=160)
+            # Hero at (160, 440) heading to target door at (1080, 440): MUST route cleanly through the LOWER corridor (sy > 0)!
+            nav.set_forbidden_zones([(600.0, 160.0, 220.0, "non_target_door:421119")])
+            sx, sy, escaping, _ = nav.steer(160.0, 440.0, 1.0, 0.0, now=1.0, target_x=1080.0, target_y=440.0)
+            self.assertFalse(escaping)
+            self.assertGreater(sy, 0.25, f"A* + string-pull must route south around central pillar & north forbidden zone, got ({sx:.2f}, {sy:.2f})")
+            self.assertGreater(nav.last_astar_path_len, 4)
+            self.assertGreater(nav.last_string_pulled_dist, 120.0, "RTS string-pulling must pull waypoint beyond 1 cell")
+
+            # Exploration (target_x=None) along SE on static grid picks a smooth open walkable target without false escape
+            ex, ey, esc_e, _ = nav.steer(160.0, 440.0, 0.707, 0.707, now=1.2)
+            self.assertFalse(esc_e)
+            self.assertGreater(ex, 0.2)
+            self.assertGreater(ey, 0.2)
+
+            # Corrupt/mid-transition grid with blocked=0 must be rejected (never poisons A*)
+            bad_grid = root / "nav-grid-BadRoom.json"
+            bad_grid.write_text(json.dumps({
+                "schema": 1, "room": "BadRoom", "cellSize": 80,
+                "minGx": 0, "minGy": 0, "cols": 6, "rows": 6,
+                "walkable": 36, "blocked": 0,
+                "grid": "\n".join(["......"] * 6),
+            }), encoding="utf-8")
+            nav3 = navigator.LocalNavigator()
+            nav3.sync_room("BadRoom:1")
+            self.assertFalse(nav3.load_static_grid(bad_grid, "BadRoom"))
+            self.assertFalse(nav3.static_loaded)
+
 
 class TestGuestProbeIntegrity(unittest.TestCase):
     def test_guest_probe_lua_exports_observe_and_overhead_thought_no_bom(self) -> None:
@@ -2325,6 +2473,18 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         self.assertIn("autoActivate", text)
         self.assertIn("hxR + ux * 340", text)
         self.assertNotIn("act = type(e.act)", text)
+        # D108 whole-room static terrain 2D grid scan + disk cache
+        self.assertIn("nav-grid-", text)
+        self.assertIn("navGridPath", text)
+        self.assertIn("navGridCache", text)
+
+        # D108 own_input.lua neutral release frame on 0-segment stop (fixes SubmitLocalPad spin) & no BOM
+        own_in_path = ROOT / "tools" / "testpkg" / "own_input.lua"
+        raw_own = own_in_path.read_bytes()
+        self.assertFalse(raw_own.startswith(b"\xef\xbb\xbf"), "own_input.lua must not have UTF-8 BOM")
+        own_text = raw_own.decode("utf-8")
+        self.assertIn("releasePending", own_text)
+        self.assertIn("moveX = 0, moveY = 0, buttons = 0", own_text)
 
 
 if __name__ == "__main__":
