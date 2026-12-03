@@ -1509,6 +1509,195 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             self.assertTrue(any("=== 游戏推送事件流 ===" in p and "#2 banner" in p and "#3 speech" in p for p in slow_prompts))
             self.assertTrue(any("触发: dialogue_open" in p and "#4 dialogue_open" in p for p in slow_prompts))
 
+    def test_dynamic_slow_model_tier_routing_and_room_scoped_interact_parity(self) -> None:
+        """Run 8 optimization: routine/boon/interact triggers route to gemini-4-neon-low via ~1ms set_model; heavy decisions escalate."""
+        # 1. Verify trigger -> thinking-tier routing table
+        for trig in ("arrived_interact", "boon_modal", "reward_ready", "erebus_enter", "hub_prerun", "hub_greet", "game_event", "combat_start", "room_clear"):
+            self.assertEqual(
+                dual.resolve_slow_model_for_trigger(trig, {}, base_model=agy_client.SLOW_MODEL_HIGH),
+                agy_client.SLOW_MODEL_LOW,
+                f"Expected {trig} to route to gemini-4-neon-low",
+            )
+        # Multi-item shop escalates to high; single-item shop uses medium
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger(
+                "shop_modal",
+                {"shopItems": [{"id": 1, "interactable": True}, {"id": 2, "interactable": True}]},
+                base_model=agy_client.SLOW_MODEL_HIGH,
+            ),
+            agy_client.SLOW_MODEL_HIGH,
+        )
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger(
+                "shop_modal",
+                {"shopItems": [{"id": 1, "interactable": True}]},
+                base_model=agy_client.SLOW_MODEL_HIGH,
+            ),
+            agy_client.SLOW_MODEL_MEDIUM,
+        )
+        # Branching dialogue escalates to high; linear dialogue stays low
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger(
+                "dialogue_open",
+                {"modals": {"dialogue": {"shared": True, "data": {"choices": ["A", "B"]}}}},
+                base_model=agy_client.SLOW_MODEL_HIGH,
+            ),
+            agy_client.SLOW_MODEL_HIGH,
+        )
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger(
+                "dialogue_open",
+                {"modals": {"dialogue": {"shared": True, "data": {"sp": "Hecate", "n": 1}}}},
+                base_model=agy_client.SLOW_MODEL_HIGH,
+            ),
+            agy_client.SLOW_MODEL_LOW,
+        )
+        # Multi-door choice escalates to medium; single door stays low
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger(
+                "door_choice",
+                {"doors": [{"id": 1, "interactable": True}, {"id": 2, "interactable": True}]},
+                base_model=agy_client.SLOW_MODEL_HIGH,
+            ),
+            agy_client.SLOW_MODEL_MEDIUM,
+        )
+        # Custom non-neon base model is preserved verbatim
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger("boon_modal", {}, base_model="custom-model-v1"),
+            "custom-model-v1",
+        )
+
+        # 2. Verify AgyBrainSession._ensure_model sends session/set_model and counts switches without restart
+        sess = agy_client.AgyBrainSession(model_id=agy_client.SLOW_MODEL_HIGH, name="test-tier")
+        sess._session_id = "sid-1"
+        sess._current_model_id = agy_client.SLOW_MODEL_HIGH
+        rpc_log: list[tuple[str, dict[str, Any]]] = []
+
+        def fake_rpc(method: str, params: dict[str, Any], timeout: float, **kwargs: Any) -> tuple[dict[str, Any], str, bool]:
+            rpc_log.append((method, params))
+            return {"result": {}}, "", False
+
+        sess._rpc = fake_rpc  # type: ignore[method-assign]
+        sess._ensure_model(agy_client.SLOW_MODEL_LOW)
+        sess._ensure_model(agy_client.SLOW_MODEL_LOW)  # no-op when unchanged
+        sess._ensure_model(agy_client.SLOW_MODEL_HIGH)
+        self.assertEqual(len(rpc_log), 2)
+        self.assertEqual(rpc_log[0], ("session/set_model", {"sessionId": "sid-1", "modelId": agy_client.SLOW_MODEL_LOW}))
+        self.assertEqual(rpc_log[1], ("session/set_model", {"sessionId": "sid-1", "modelId": agy_client.SLOW_MODEL_HIGH}))
+        self.assertEqual(sess.model_switches, 2)
+
+        # 3. Verify DualBrainRunner passes model_id=gemini-4-neon-low for arrived_interact & boon_modal
+        #    and resets arrived_since on room change so fallback never leaks across rooms.
+        seen_models: list[tuple[str, str | None]] = []
+        boon_done = threading.Event()
+
+        class TierMockFastBrain:
+            model_id = agy_client.FAST_MODEL_DEFAULT
+
+            def ask_json(self, prompt_text: str, image_path: Any = None, priority: int = 0, timeout_sec: Any = None, model_id: Any = None) -> dict[str, Any]:
+                return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 12, "data": {"tool": "arrived"}}
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": "session/cancel+preempt"}
+
+            def close(self) -> None:
+                pass
+
+        class TierMockSlowBrain:
+            model_id = agy_client.SLOW_MODEL_HIGH
+            steer_mode = "session/cancel+preempt"
+            model_switches = 1
+
+            def ask_json(self, prompt_text: str, image_path: Any = None, priority: int = 0, timeout_sec: Any = None, model_id: Any = None) -> dict[str, Any]:
+                trig = "boon_modal" if "触发: boon_modal" in prompt_text else ("arrived_interact" if "触发: arrived_interact" in prompt_text else "other")
+                seen_models.append((trig, model_id))
+                if trig == "boon_modal":
+                    boon_done.set()
+                    return {
+                        "ok": True, "cancelled": False, "latencyMs": 15.0, "outputTokens": 24, "model": model_id,
+                        "data": {
+                            "thought": "秒选冰霜打击喵!", "thoughtStance": "decision",
+                            "combatTactic": {"stance": "high_dps"},
+                            "boonDecision": {"opportunity": "23/1/1", "index": 1, "name": "DemeterWeaponBoon", "reason": "核心普攻"},
+                        },
+                    }
+                return {
+                    "ok": True, "cancelled": False, "latencyMs": 12.0, "outputTokens": 20, "model": model_id,
+                    "data": {
+                        "thought": "慢脑亲自开祝福啦喵!", "thoughtStance": "decision",
+                        "combatTactic": {"stance": "high_dps"},
+                        "interact": {"targetId": "r1", "targetKind": "reward", "reason": "打开祝福"},
+                    },
+                }
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": self.steer_mode}
+
+            def close(self) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+            stage = {"s": "reward"}
+
+            def write_obs() -> None:
+                modals: dict[str, Any] = {}
+                rewards: list[dict[str, Any]] = []
+                if stage["s"] == "reward":
+                    rewards = [{"key": "r1", "id": 101, "type": "DemeterUpgrade", "state": "present", "x": 520.0, "y": 500.0, "interactable": True}]
+                elif stage["s"] == "boon":
+                    modals["boon"] = {
+                        "opportunity": "23/1/1", "loot": "DemeterUpgrade",
+                        "options": [{"index": 1, "name": "DemeterWeaponBoon", "displayName": "冰霜打击", "rarity": "Common"}],
+                    }
+                obs = {
+                    "schema": 1, "connection": "joined", "seat": 1, "tick": 10,
+                    "room": {"name": "F_Opening02", "inst": 23, "hubLocal": False, "encounterActive": False},
+                    "hero": {"seat": 1, "x": 500.0, "y": 500.0, "hp": 30, "maxHp": 30, "alive": True, "inputAllowed": True},
+                    "enemies": [], "rewards": rewards, "doors": [], "modals": modals,
+                }
+                (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+
+            def sim_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
+                if buttons & cli.BUTTON_BITS["use"] and stage["s"] == "reward":
+                    stage["s"] = "boon"
+                    write_obs()
+                return {"ok": True}
+
+            def sim_boon(idx: int) -> dict[str, Any]:
+                stage["s"] = "done"
+                write_obs()
+                return {"ok": True}
+
+            client.send_pad = sim_pad  # type: ignore[method-assign]
+            client.boon_choose = sim_boon  # type: ignore[method-assign]
+            write_obs()
+            stop_ev = threading.Event()
+            runner = dual.DualBrainRunner(
+                client=client, fast_brain=TierMockFastBrain(), slow_brain=TierMockSlowBrain(),
+                goal="duration", max_seconds=5.0, fast_interval=1.2, boon_preview_sec=0.05,
+                require_slow_interact=True, interact_fallback_sec=8.0, enable_voice=False, external_stop=stop_ev,
+            )
+
+            def stopper() -> None:
+                if boon_done.wait(timeout=3.5):
+                    time.sleep(0.25)
+                stop_ev.set()
+
+            t = threading.Thread(target=stopper, daemon=True)
+            t.start()
+            summary = runner.run()
+            t.join(timeout=1.0)
+
+            self.assertEqual(summary["slowInteractsExecuted"], 1, "SlowBrain must execute reward interact without fallback")
+            self.assertEqual(summary["fallbackInteractsExecuted"], 0)
+            self.assertTrue(summary["boonChosen"])
+            self.assertIn(("arrived_interact", agy_client.SLOW_MODEL_LOW), seen_models)
+            self.assertIn(("boon_modal", agy_client.SLOW_MODEL_LOW), seen_models)
+            self.assertGreaterEqual(summary["slowModelCounts"].get(agy_client.SLOW_MODEL_LOW, 0), 2)
+
 
 class TestGuestProbeIntegrity(unittest.TestCase):
     def test_guest_probe_lua_exports_observe_and_overhead_thought_no_bom(self) -> None:

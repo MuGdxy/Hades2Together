@@ -34,7 +34,10 @@ from pathlib import Path
 from typing import Any
 
 FAST_MODEL_DEFAULT = "gemini-4-hydrogen-low"
-SLOW_MODEL_DEFAULT = "gemini-4-neon-high"
+SLOW_MODEL_LOW = "gemini-4-neon-low"
+SLOW_MODEL_MEDIUM = "gemini-4-neon-medium"
+SLOW_MODEL_HIGH = "gemini-4-neon-high"
+SLOW_MODEL_DEFAULT = SLOW_MODEL_HIGH
 
 
 def resolve_agy_binary() -> str:
@@ -247,6 +250,7 @@ class AgyBrainSession:
         self.errors: int = 0
         self.cancelled_count: int = 0
         self.steers_sent: int = 0
+        self.model_switches: int = 0
         self.last_latency_ms: float = 0.0
         self.total_output_tokens: int = 0
         self.total_latency_ms: float = 0.0
@@ -355,7 +359,7 @@ class AgyBrainSession:
                     self._cancel_requested_for = None
             raise
 
-    def _start_process(self) -> None:
+    def _start_process(self, initial_model: str | None = None) -> None:
         self._close_process()
         cmd, env = build_acp_launch()
         proc = subprocess.Popen(
@@ -382,7 +386,7 @@ class AgyBrainSession:
             raise RuntimeError(f"[{self.name}] ACP initialize failed: {init_res}")
         self.steering_supported = detect_steering_support(init_res)
         self.steer_mode = "_session/steering" if self.steering_supported else "session/cancel+preempt"
-        self._new_session(self.model_id)
+        self._new_session(initial_model or self.model_id)
 
     def _new_session(self, target_model: str) -> None:
         sess_res, _, _ = self._rpc("session/new", {"cwd": str(self.cwd), "mcpServers": []}, timeout=20.0)
@@ -407,6 +411,7 @@ class AgyBrainSession:
     def _ensure_model(self, target_model: str) -> None:
         if not target_model or target_model == self._current_model_id or not self._session_id:
             return
+        prev_model = self._current_model_id
         set_res, _, _ = self._rpc(
             "session/set_model",
             {"sessionId": self._session_id, "modelId": target_model},
@@ -414,6 +419,8 @@ class AgyBrainSession:
         )
         if not set_res or "error" in set_res:
             raise RuntimeError(f"[{self.name}] ACP set_model({target_model}) failed: {set_res}")
+        if prev_model is not None and prev_model != target_model:
+            self.model_switches += 1
         self._current_model_id = target_model
 
     def steer_or_cancel(self, new_priority: int, steer_text: str | None = None) -> dict[str, Any]:
@@ -465,17 +472,20 @@ class AgyBrainSession:
         image_path: str | Path | None = None,
         priority: int = 0,
         timeout_sec: float | None = None,
+        model_id: str | None = None,
     ) -> dict[str, Any]:
-        """Send a prompt (+ optional PNG) on the warm ACP session pinned to `self.model_id`; supports preemption."""
-        target_model = self.model_id
+        """Send a prompt (+ optional PNG) on the warm ACP session; supports ~1ms dynamic set_model & preemption."""
+        target_model = (model_id or self.model_id).strip()
         effective_timeout = float(timeout_sec) if timeout_sec is not None else self.timeout_sec
         t0 = time.monotonic()
         with self._turn_lock:
             try:
                 if self._proc is None or self._proc.poll() is not None or self._session_id is None:
-                    self._start_process()
+                    self._start_process(initial_model=target_model)
                 elif self._turns_in_session >= self.max_turns_per_session:
                     self._new_session(target_model)
+                else:
+                    self._ensure_model(target_model)
 
                 full_prompt = prompt_text
                 if self.system_preamble and not self._preamble_injected:

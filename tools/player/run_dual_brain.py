@@ -42,6 +42,9 @@ if str(HERE) not in sys.path:
 from agy_client import (  # noqa: E402
     FAST_MODEL_DEFAULT,
     SLOW_MODEL_DEFAULT,
+    SLOW_MODEL_HIGH,
+    SLOW_MODEL_LOW,
+    SLOW_MODEL_MEDIUM,
     AgyBrainSession,
 )
 from blackboard import (  # noqa: E402
@@ -94,6 +97,59 @@ COMBAT_TRIGGERS: frozenset[str] = frozenset(
 )
 CRITICAL_GAME_EVENTS: frozenset[str] = frozenset({"boon_open", "dialogue_open", "dialogue_line", "hero_down"})
 EVENT_COALESCE_SEC: float = 0.35
+
+LOW_TIER_SLOW_TRIGGERS: frozenset[str] = frozenset({
+    "arrived_interact",
+    "boon_modal",
+    "reward_ready",
+    "erebus_enter",
+    "hub_prerun",
+    "hub_greet",
+    "game_event",
+    "combat_start",
+    "stance_review",
+    "hp_drop",
+    "room_clear",
+    "voice_command",
+    "urgent_voice",
+    "hero_down",
+})
+
+
+def resolve_slow_model_for_trigger(
+    trigger: str,
+    view: dict[str, Any] | None = None,
+    base_model: str = SLOW_MODEL_DEFAULT,
+) -> str:
+    """Dynamic thinking-tier routing via warm ACP `session/set_model` (~1ms).
+
+    Uses `gemini-4-neon-low` for routine/time-critical turns (`arrived_interact`,
+    standard 3-choose-1 `boon_modal`, `reward_ready`, `erebus_enter`, `hub_prerun`,
+    `game_event`, combat tempo) so both seats finish picking boons in ~6-8s and
+    join combat side-by-side. Escalates to `medium` / `high` (`base_model`) for
+    heavy multi-item shop tradeoffs, branching dialogues, or multi-door routing.
+    """
+    base = (base_model or SLOW_MODEL_DEFAULT).strip()
+    if not base.startswith("gemini-4-neon"):
+        return base
+    v = view if isinstance(view, dict) else {}
+    trig = str(trigger or "").strip().lower()
+    if trig == "shop_modal":
+        shop_items = [s for s in (v.get("shopItems") or []) if isinstance(s, dict) and s.get("interactable", True)]
+        return base if len(shop_items) >= 2 else SLOW_MODEL_MEDIUM
+    if trig == "dialogue_open":
+        dlg = (v.get("modals") or {}).get("dialogue")
+        dlg_data = dlg.get("data") if isinstance(dlg, dict) and isinstance(dlg.get("data"), dict) else {}
+        choices = dlg_data.get("choices") or dlg_data.get("ch")
+        if isinstance(choices, list) and len(choices) >= 2:
+            return base
+        return SLOW_MODEL_LOW
+    if trig == "door_choice":
+        doors = [d for d in (v.get("doors") or []) if isinstance(d, dict) and d.get("interactable")]
+        return SLOW_MODEL_MEDIUM if len(doors) >= 2 else SLOW_MODEL_LOW
+    if trig in LOW_TIER_SLOW_TRIGGERS:
+        return SLOW_MODEL_LOW
+    return SLOW_MODEL_LOW
 
 SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用任何工具、严禁多余文字）：
 {
@@ -167,6 +223,7 @@ class BrainBackend(Protocol):
         image_path: str | Path | None = None,
         priority: int = 0,
         timeout_sec: float | None = None,
+        model_id: str | None = None,
     ) -> dict[str, Any]: ...
 
     def steer_or_cancel(self, new_priority: int, steer_text: str | None = None) -> dict[str, Any]: ...
@@ -227,11 +284,11 @@ def build_slow_prompt(
         parts.append("队友语音: " + "; ".join(f"#{v.get('id')}({v.get('durationSec')}s,{v.get('rmsDb')}dB)" for v in voice_segments[-2:]))
 
     if trigger == "boon_modal":
-        parts.append("立即为当前 modals.boon 做出三选一决定（填 boonDecision 的 opportunity、1-based index、name、reason），thoughtStance 设为 decision，直给 JSON!")
+        parts.append("极速1步为当前 modals.boon 做出三选一决定（填 boonDecision 的 opportunity、1-based index、name、reason），thoughtStance 设为 decision，不要长考直给 JSON!")
     elif trigger == "dialogue_open":
         parts.append("检测到剧情/NPC对话弹窗，请结合哈迪斯2世界观做出 dialogueDecision（advance/choose）并用猫娘人设吐槽一句，直给 JSON!")
     elif trigger == "arrived_interact":
-        parts.append("快脑已到位且严禁私自交互；请由慢脑输出 interact（targetId/targetKind/reason）亲自触发门或奖励交互，thoughtStance 设为 decision，直给 JSON!")
+        parts.append("快脑已到位且严禁私自交互；请由慢脑极速1步输出 interact（targetId/targetKind/reason）亲自触发门或奖励交互，thoughtStance 设为 decision，不要长考直给 JSON!")
     elif trigger == "shop_modal":
         parts.append("结合金币与商品列表立即输出 shopDecision（buy/skip），thoughtStance 设为 decision，直给 JSON!")
     elif trigger == "door_choice":
@@ -1277,6 +1334,8 @@ class DualBrainRunner:
             "slowOk": 0,
             "slowLatenciesMs": [],
             "slowOutputTokens": 0,
+            "slowModelCounts": {},
+            "slowModelSwitches": 0,
             "combatSlowLatenciesMs": [],
             "decisionSlowLatenciesMs": [],
             "stancesObserved": [],
@@ -1404,6 +1463,11 @@ class DualBrainRunner:
             if view is None:
                 continue
 
+            now = time.monotonic()
+            voice_segs = self.bb.read_voice_segments(consumer="slow", advance=True)
+            if voice_segs:
+                self.stats["voiceSegmentsSeen"] += len(voice_segs)
+
             with self._slow_lock:
                 trigger = self._pending_slow_trigger
                 prio = self._pending_slow_priority
@@ -1417,23 +1481,22 @@ class DualBrainRunner:
                 self._pending_slow_arrived = None
                 self._pending_slow_game_events = []
                 self._pending_is_steer = False
-            self._slow_wake.clear()
-
-            now = time.monotonic()
-            voice_segs = self.bb.read_voice_segments(consumer="slow", advance=True)
-            if voice_segs:
-                self.stats["voiceSegmentsSeen"] += len(voice_segs)
                 if not trigger:
-                    trigger = "voice_command"
-                    prio = TRIGGER_PRIORITY["voice_command"]
+                    if voice_segs:
+                        trigger = "voice_command"
+                        prio = TRIGGER_PRIORITY["voice_command"]
+                    elif (view.get("enemyCount", 0) > 0) and (now - last_slow_at >= self.slow_interval):
+                        trigger = "stance_review"
+                        prio = TRIGGER_PRIORITY["stance_review"]
+                if trigger:
+                    self._active_slow_trigger = trigger
+                    self._active_slow_priority = prio
+            self._slow_wake.clear()
             if not trigger:
-                if (view.get("enemyCount", 0) > 0) and (now - last_slow_at >= self.slow_interval):
-                    trigger = "stance_review"
-                    prio = TRIGGER_PRIORITY["stance_review"]
-                else:
-                    continue
+                continue
 
-            target_model = getattr(self.slow_brain, "model_id", SLOW_MODEL_DEFAULT)
+            base_slow_model = getattr(self.slow_brain, "model_id", SLOW_MODEL_DEFAULT)
+            target_model = resolve_slow_model_for_trigger(trigger, view, base_model=base_slow_model)
             events = self.bb.read_events(consumer="slow", advance=True, limit=8)
             plan = self.bb.read_plan()
             duo_thoughts = self.bb.read_duo_thoughts(exclude_seat=self.client.seat, limit=2)
@@ -1458,18 +1521,22 @@ class DualBrainRunner:
                     shot_path = shot["path"]
                     self.stats["screenshotsCaptured"] += 1
 
-            with self._slow_lock:
-                self._active_slow_trigger = trigger
-                self._active_slow_priority = prio
-
             self._log(
                 f"SlowBrain ({target_model}) triggered: {trigger} (prio={prio}, steer={is_steer}, img={'yes' if shot_path else 'no'})"
             )
-            res = self.slow_brain.ask_json(
-                prompt,
-                image_path=shot_path,
-                priority=prio,
-            )
+            try:
+                res = self.slow_brain.ask_json(
+                    prompt,
+                    image_path=shot_path,
+                    priority=prio,
+                    model_id=target_model,
+                )
+            except TypeError:
+                res = self.slow_brain.ask_json(
+                    prompt,
+                    image_path=shot_path,
+                    priority=prio,
+                )
 
             with self._slow_lock:
                 self._active_slow_trigger = None
@@ -1477,7 +1544,10 @@ class DualBrainRunner:
 
             if res.get("steerMode"):
                 self.stats["steerMode"] = res["steerMode"]
+            used_model = str(res.get("model") or target_model)
             self.stats["slowCalls"] += 1
+            self.stats["slowModelCounts"][used_model] = int(self.stats["slowModelCounts"].get(used_model, 0)) + 1
+            self.stats["slowModelSwitches"] = int(getattr(self.slow_brain, "model_switches", self.stats["slowModelSwitches"]))
             if "latencyMs" in res:
                 self.stats["slowLatenciesMs"].append(res["latencyMs"])
             if isinstance(res.get("outputTokens"), (int, float)):
@@ -1858,6 +1928,7 @@ class DualBrainRunner:
         boon_claimed_room: str | None = None
         goal_done_at: float | None = None
         last_motor_reason: str | None = None
+        last_room_name: str | None = None
         arrived_since: dict[str, float] = {}
         arrived_triggered: set[str] = set()
         navigate_hub = self.goal == "hub_to_first_combat_and_boon"
@@ -1906,6 +1977,10 @@ class DualBrainRunner:
                 hero = view.get("hero") or {}
                 room_info = view.get("room") or {}
                 room_name = room_info.get("name")
+                if room_name and room_name != last_room_name:
+                    last_room_name = room_name
+                    arrived_since.clear()
+                    arrived_triggered.clear()
                 is_hub_local = bool(room_info.get("hubLocal"))
                 hp_pct = hero.get("hpPct")
 
@@ -2024,9 +2099,11 @@ class DualBrainRunner:
                 plan = self.bb.read_plan()
                 already_claimed_here = bool(self.stats["boonChosen"]) and (boon_claimed_room == room_name)
                 now_step = time.monotonic()
-                # Timeout safety fallback ONLY if Slow Brain did not reply to `arrived_interact`
+                # Timeout safety fallback ONLY if Slow Brain did not reply to `arrived_interact` in the CURRENT room
+                cur_room_prefix = f"{room_name}:"
                 fallback_ready = any(
-                    (now_step - t_arr) >= self.interact_fallback_sec for t_arr in arrived_since.values()
+                    k.startswith(cur_room_prefix) and (now_step - t_arr) >= self.interact_fallback_sec
+                    for k, t_arr in arrived_since.items()
                 )
                 step = compute_motor_step(
                     view, plan, fast_intent, self.motor_state, now=now_step,

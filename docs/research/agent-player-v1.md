@@ -152,6 +152,18 @@ V1 玩家 Agent 系统严格遵循 **纯玩家视角** 与 **D040 访客零持�
   - **严格交互权限与双席独立祝福**：席 2 `slowInteractsExecuted = 2, fallbackInteractsExecuted = 0`（冥界出发门与得墨忒耳祝福均由慢脑亲自授权交互）；双席在 `F_Opening02` 零作弊（`god=OFF`）独立打开原版 D102 得墨忒耳祝福三选一并先后领取 `DemeterWeaponBoon`（冰霜打击，席 1 `E2E=12.52 s`、席 2 `E2E=23.05 s`，`grantFx +1/+1`），期间呈现「席 1 实时冰霜连招清怪飘字 `78`/`19` + 席 2 独立开启 D102 祝福界面互不冻结」的高光同屏画面（`t=67 s` 封面帧）。
   - **全章视觉与 D040 隔离不变量**：`t=5, 14, 26, 37, 44, 52, 60, 67, 74, 82 s` 共 10 帧目视质检全项通过——双席猫娘头顶气泡零 `*` 缺字、十字路原生 `UpdateLocalPad` + 真实持杖队友、D098 `RoomEntranceMaterialize` 入场魔法阵与 `Location_BiomeF` 横幅（`intro +1/+1, banner +1/+1`）、D102 原生祝福与右下角金币 HUD（`14` 金币）、满血零作弊清房（`30/30 HP`），`puppets=22, foreign=0, vg+0`，真实 `C:\Users\81946\Saved Games\Hades II`（13 个文件）前后比对 `equal = true`。
 
+#### 4.6.1 Run 8 动态思考档位切换（`session/set_model`）与双猫娘并肩实打终验
+- **问题定位与优化**：Run 7e 审片发现右侧席 2（墨渊）在 `F_Opening02` 开奖与选祝福时均以 `gemini-4-neon-high` 深度思考耗时 `9.0 s + 22.24 s = 31.3 s`，错过席 1 的 `10.5 s` 清房战斗；同时席 1 存在跨房残留 `arrived_since` 触发非对称 `fallbackInteractsExecuted`。
+- **改动落地**：
+  1. 复用 `tools/player/agy_client.py` 既有的 ~1 ms `session/set_model` 热切档机制（`ask_json(..., model_id=...)`），在 `tools/player/run_dual_brain.py` 新增 `resolve_slow_model_for_trigger`：将 `arrived_interact`、常规 3 选 1 `boon_modal`、`reward_ready`、`erebus_enter`、`hub_prerun`、`hub_greet`、普通 `game_event` 与战斗复盘动态切至 `gemini-4-neon-low`，仅在多件商店权衡、多选剧情分支或复杂多门路线时保留 `gemini-4-neon-medium` / `gemini-4-neon-high`。
+  2. 在 `DualBrainRunner.run()` 切房时强制清空 `arrived_since` / `arrived_triggered` 并限定 `fallback_ready` 仅检查当前房间，同时将 `_active_slow_trigger` 赋值并入 `_slow_lock` 原子出队区，彻底消除两席慢脑交互差异。
+  3. `tests/test_agent_player.py` 新增 `test_dynamic_slow_model_tier_routing_and_room_scoped_interact_parity`，全量 **23/23 PASS**（job `Wd4AXKbkZeIC`）。
+- **Run 8 实机终验（job `l35CfeDE_yfv`，exit 0，全片 `104.6 s`，主流程 `99.03 s`）**：
+  - **已发布主展示视频（`--key agentplayer/showcase`）**：**`videos/agentplayer-20261203-213224-186350.mp4`**（`104.6 s`，`34.3 MB`，NVENC，`notBlack = true`，`rebinds = 0`，已自动替换 Run 7e）。
+  - **双席同步极速选祝福与零回退交互**：席 1（星光）选 `#3 冰霜打击 DemeterWeaponBoon`（**`boonDecisionE2ESec = 7.11 s`**，`slowInt=24, fbInt=0`）；席 2（墨渊）选 `#1 冰霜绝技 DemeterSpecialBoon`（**`boonDecisionE2ESec = 7.21 s`**，`slowInt=1, fbInt=0`），互补普攻/特技构筑且两席仅差 `0.10 s`，全部慢脑回合动态运行于 `gemini-4-neon-low`（双席各 13 轮）。
+  - **双猫娘并肩实打清房（10 帧逐帧目视验片通过）**：双席于 `+80–81 s` 同步开战至 `+90.5 s` 满血无伤零作弊（`god=OFF`）清房，双方均明确触发 `combat_engage = 2`（席 1 `pad=358`，席 2 `pad=624, cmp=13`）；`t=86 s`（封面帧）可见席 1 法阵冰爆飘字 `50/26/20` 与席 2 冰霜特技斜向射线同帧命中，`t=88 s` 双重叠法阵，`t=90 s` 双线同射且墨渊实时吐槽「`(墨渊-均衡) 你普攻我特技双冰冻结，这下稳啦喵~`」，`t=92 s` 墨渊冰霜特技收掉最后一怪；全程零 `*` 缺字、`puppets=23, foreign=0, vg+0`，真实 `C:\Users\81946\Saved Games\Hades II`（13 个文件）前后比对 `equal = true`。
+  - **实测 TPS（`tpsSummary`）**：快脑 `gemini-4-hydrogen-low` 共 `11,852 tokens / 78.92 tok/s`（席 1 `76.41 tok/s`，席 2 `81.39 tok/s`）；慢脑 `gemini-4-neon-low` 共 `9,034 tokens / 69.86 tok/s`（席 1 `64.68 tok/s`，席 2 `75.75 tok/s`），总计 `20,886 output tokens`。
+
 ### 4.7 已知边界与后续方向
 - 常驻录音流 `tools/player/voice_stream.py` 在本机无物理麦克风或静音环境下自动静默降级并在黑板保持 0 误触发，dBFS 过滤、切段与 WAV 回环由离线单测完整覆盖；后续接入真实队伍语音后可直接由 `voice_index.jsonl` 实时唤醒快慢双脑。
 - 商店/釜购买决策已在慢脑 Prompt、黑板 `shopDecision` 字段、纯玩家运动执行器与 `tests/test_agent_player.py` 中完整建模并单测覆盖；实机录像聚焦「无作弊战斗清房 → 掉落物 `Use` → 慢脑看图祝福三选一 → 快脑领取」完整闭环。
