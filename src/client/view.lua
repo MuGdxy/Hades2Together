@@ -33,6 +33,7 @@ local RunClearView = import("client/run_clear_view.lua")
 local CutsceneView = import("client/cutscene_view.lua")
 local CutscenePlay = import("client/cutscene_play.lua")
 local RoomIntro = import("client/room_intro.lua")
+local PresMirror = import("client/pres_mirror.lua")
 local DownNotice = import("client/down_notice.lua")
 local GuestUi = import("client/guest_ui.lua")
 
@@ -60,7 +61,7 @@ end
 function View.validEv2(msg, capacity)
   if not Messages.validEv2(msg) then return false end
   for _, ev in ipairs(msg.list) do
-    if ev.k == "ui" and ev.s > capacity then return false end
+    if (ev.k == "ui" or (ev.k == "pres" and ev.s ~= nil)) and ev.s > capacity then return false end
   end
   return true
 end
@@ -71,7 +72,7 @@ function View.new(reader)
     present = Present.new(reader), derived = {}, presentCalls = { derived = 0, fallback = 0 }, presentCovered = 0,
     fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), damageText = View.newDamageText(),
     bossBar = BossBar.new(), boonMenu = BoonMenu.new(), runClear = RunClearView.new(), cutsceneView = CutsceneView.new(),
-    cutscenePlay = CutscenePlay.new(), roomIntro = RoomIntro.new(),
+    cutscenePlay = CutscenePlay.new(), roomIntro = RoomIntro.new(), presMirror = PresMirror.new(),
     downNotice = DownNotice.new(),
     imguiDraws = 0, speechPlayed = 0, hub = HubLocal.new() }
   view.puppets.present = view.present
@@ -124,6 +125,7 @@ function View.reset(view, g)
     if view.runClear then RunClearView.clear(view.runClear, g) end
     if view.cutscenePlay then CutscenePlay.cancel(view.cutscenePlay, g, "reset") end
     if view.roomIntro then RoomIntro.cancel(view.roomIntro, g, "reset") end
+    if view.presMirror then PresMirror.cleanup(view.presMirror, g, "reset") end
     if view.cutsceneView then CutsceneView.clear(view.cutsceneView, g) end
     if view.downNotice then DownNotice.clear(view.downNotice, g) end
   end
@@ -468,6 +470,12 @@ local function play(view, g, item, renderTime)
     RoomIntro.onBanner(view.roomIntro, g, ev, view.presentInst or view.highInst, {
       cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
     })
+  elseif ev.k == "pres" then
+    view.presMirror = view.presMirror or PresMirror.new()
+    PresMirror.onEvent(view.presMirror, view, g, ev, {
+      cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
+      roomIntroActive = RoomIntro.isActive(view.roomIntro),
+    })
   end
 end
 
@@ -732,6 +740,7 @@ update = function(view, g, now, seat, heroId, localRoom)
   -- The caller follows the authority room (Gate.follow) while this is set.
   if localRoom ~= newest.room.name or stale then
     if view.roomIntro then RoomIntro.onRoomChange(view.roomIntro, g, newest.room.inst) end
+    if view.presMirror then PresMirror.onRoomChange(view.presMirror, g, newest.room.inst) end
     view.roomMismatch = newest.room.name .. "~=" .. tostring(localRoom) .. (stale and "(stale)" or "")
     view.follow = { name = newest.room.name, inst = newest.room.inst }
     if stale then view.staleFollows = (view.staleFollows or 0) + 1 end
@@ -763,6 +772,9 @@ update = function(view, g, now, seat, heroId, localRoom)
   -- Room entrance presentation & biome/info banners (D098): cancel prior room immediately.
   view.roomIntro = view.roomIntro or RoomIntro.new()
   RoomIntro.onRoomChange(view.roomIntro, g, newest.room.inst)
+  -- Unified presentation mirror (D099): clear residual post-processing on room change.
+  view.presMirror = view.presMirror or PresMirror.new()
+  PresMirror.onRoomChange(view.presMirror, g, newest.room.inst)
   -- Own-seat downed status notice (D026/D061-3).
   view.downNotice = view.downNotice or DownNotice.new()
   DownNotice.update(view.downNotice, g, newest.hud and newest.hud[seat], newest.room.inst)
@@ -789,6 +801,9 @@ update = function(view, g, now, seat, heroId, localRoom)
   RoomIntro.update(view.roomIntro, g, newest.room, seat, heroId, {
     cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
     blocked = type(ownHud) == "table" and ownHud.blk ~= nil and ownHud.bmv ~= true,
+  })
+  PresMirror.updateBgm(view.presMirror, g, newest.room, {
+    cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
   })
   for _, ent in ipairs(newest.ents) do
     if ent.c == "hero" and ent.s == seat then view.ownKey = ent.k end
@@ -875,6 +890,7 @@ function View.lines(view, g, lines)
   CutsceneView.lines(view.cutsceneView, g, lines)
   CutscenePlay.lines(view.cutscenePlay, lines)
   RoomIntro.lines(view.roomIntro, lines)
+  PresMirror.lines(view.presMirror, lines)
   local cutSent = view.cutsceneSent
   lines[#lines + 1] = cutSent and ("cutsceneSent n=%d id=%s op=%s ok=%s reason=%s at=%.3f"):format(cutSent.n,
     tostring(cutSent.id or "none"), tostring(cutSent.op), tostring(cutSent.ok),

@@ -125,11 +125,35 @@ local function push(s, ev)
 end
 
 -- Records a validated custom ev2 event from another authority module (e.g.
--- D098 biome/info banners from hack/room_intro.lua).
+-- D098 biome/info banners from hack/room_intro.lua, D099 pres_mirror).
 function WorldView.recordEvent(game, ev, inst)
   local s = WorldView.state(game)
   if not s.keys.inst and stockId(inst) then s.keys.inst = inst end
   push(s, ev)
+end
+
+-- Resolves an authority world Thing id to its snap2 entity key without ever
+-- assigning keys to screen UI widgets. Returns nil for unknown/UI ids.
+function WorldView.entityKey(game, g, id)
+  local s = game and game.worldView
+  if not s or not s.keys or not s.keys.inst or not stockId(id) then return nil end
+  local entry = s.keys.ids[id]
+  if entry then return entry.k end
+  if s.present and s.present[id] then return WorldView.key(s, id) end
+  if type(g) == "table" then
+    if type(g.ActiveEnemies) == "table" and g.ActiveEnemies[id] ~= nil then return WorldView.key(s, id) end
+    if type(g.LootObjects) == "table" and g.LootObjects[id] ~= nil then return WorldView.key(s, id) end
+    local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+    local hero = run and type(run.Hero) == "table" and run.Hero or nil
+    if hero and hero.ObjectId == id then return WorldView.key(s, id) end
+    local map = type(g.MapState) == "table" and g.MapState or nil
+    if map then
+      if type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors[id] ~= nil then return WorldView.key(s, id) end
+      if type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id] ~= nil then return WorldView.key(s, id) end
+    end
+  end
+  if s.fxAnchors and s.fxAnchors[id] then return WorldView.key(s, id, s.fxAnchors[id].n) end
+  return nil
 end
 
 local function targets(args)
@@ -213,11 +237,14 @@ local function isGameplayTableId(s, g, id)
   return false
 end
 
--- D097: promotes a temporary world-space BlankObstacle/InvisibleTarget (spawned
--- via SpawnObstacle, never CreateScreenObstacle UI widgets) or MapState.Reticles
--- entry into s.fxAnchors when an animation or reticle is attached to it.
+-- D097/D099: promotes a temporary world-space BlankObstacle/InvisibleTarget
+-- (spawned via SpawnObstacle, never CreateScreenObstacle UI widgets) or
+-- MapState.Reticles entry into s.fxAnchors when an animation or reticle is
+-- attached to it. World-attached anchors (Attach = true, e.g. NPC ChatBubbleId
+-- with Group = "Combat_UI") are allowed even in Combat_UI draw groups because
+-- they follow a world entity rather than screen space.
 local function ensureFxAnchor(s, g, id, groupHint)
-  if not s.keys.inst or not stockId(id) or isUiGroup(groupHint) then return nil end
+  if not s.keys.inst or not stockId(id) then return nil end
   s.fxAnchors = s.fxAnchors or {}
   s.tempAnchors = s.tempAnchors or {}
   local existing = s.fxAnchors[id]
@@ -225,11 +252,16 @@ local function ensureFxAnchor(s, g, id, groupHint)
   local map = type(g) == "table" and type(g.MapState) == "table" and g.MapState or nil
   local reticleAnim = map and type(map.Reticles) == "table" and map.Reticles[id] or nil
   local temp = s.tempAnchors[id]
+  local attached = temp and temp.att ~= nil
+  if not attached and isUiGroup(groupHint) then return nil end
   if not temp and not reticleAnim then return nil end
   if not reticleAnim and isGameplayTableId(s, g, id) then return nil end
   local anchor = {
     n = (temp and temp.n) or "BlankObstacle",
     g = (temp and temp.g) or resourceName(groupHint) or (reticleAnim and "FX_Terrain_Top" or nil),
+    att = temp and temp.att or nil,
+    oz = temp and temp.oz or nil,
+    mkr = temp and temp.mkr or nil,
     time = gameTime(s, g),
   }
   s.fxAnchors[id] = anchor
@@ -238,12 +270,21 @@ end
 
 function recorders.SpawnObstacle(s, args, results, g)
   if type(args) ~= "table" or not s.keys.inst then return end
+  if args.UseScreenLocation == true then return end
   local id = results[1]
   if not stockId(id) then return end
   local grp = resourceName(args.Group or args.GroupName)
-  if isAnchorName(args.Name) and not isUiGroup(grp) then
+  local attached = args.Attach == true and stockId(args.DestinationId)
+  if isAnchorName(args.Name) and (attached or not isUiGroup(grp)) then
     s.tempAnchors = s.tempAnchors or {}
-    s.tempAnchors[id] = { n = args.Name, g = grp, time = gameTime(s, g) }
+    s.tempAnchors[id] = {
+      n = args.Name,
+      g = grp,
+      att = attached and args.DestinationId or nil,
+      oz = attached and finite(args.OffsetZ) and args.OffsetZ or nil,
+      mkr = attached and resourceName(args.AttachToMarkerName) or nil,
+      time = gameTime(s, g),
+    }
   end
 end
 
@@ -807,6 +848,10 @@ local function readFxAnchors(s, g, time, seen, add)
       if x and y then
         local a = call(g, "GetAngle", { Id = id })
         local looks = s.looks and s.looks[id]
+        local attKey
+        if stockId(anchor.att) and s.keys.ids[anchor.att] then
+          attKey = s.keys.ids[anchor.att].k
+        end
         local e = {
           k = WorldView.key(s, id, anchor.n or "BlankObstacle"),
           id = id,
@@ -818,6 +863,9 @@ local function readFxAnchors(s, g, time, seen, add)
           sr = anchor.sr,
           sp = anchor.sp,
           g = anchor.g,
+          att = attKey,
+          oz = attKey and anchor.oz or nil,
+          mkr = attKey and anchor.mkr or nil,
           vis = looks and looks.vis or nil,
           sc = looks and looks.sc or nil,
         }
@@ -1018,6 +1066,8 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     -- D098: room entrance presentation metadata and active biome/info banner.
     if type(game.RoomIntroView) == "function" then view.intro = game:RoomIntroView(room.id) end
     if type(game.RoomBannerView) == "function" then view.bnr = game:RoomBannerView(room.id) end
+    -- D099: dynamic BGM state (track/section/paused/stems/secret).
+    if type(game.PresMirrorBgmView) == "function" then view.bgm = game:PresMirrorBgmView(room.id) end
     local seen = {}
     local function add(e, id)
       ents[#ents + 1] = e

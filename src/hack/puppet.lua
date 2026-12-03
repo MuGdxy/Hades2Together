@@ -463,6 +463,9 @@ end
 
 function Puppet.place(state, g, p, x, y, angle)
   if p.native or p.nativeProj then return end
+  -- D099: attached fx anchors (e.g. NPC ChatBubbleId) follow their host via
+  -- native engine Attach once bound; skip overriding their position with Teleport.
+  if p.c == "fx" and p.attachedTo and present(g, p.attachedTo) then return end
   local moved, turned = drifted(g, p, x, y, angle)
   if moved then p.x = nil; state.corrections = (state.corrections or 0) + 1 end
   if turned then p.a = nil end
@@ -535,9 +538,29 @@ function Puppet.anim(state, g, p, clip, speed, scaleRadius)
   return true
 end
 
--- D097: drives a visual anchor puppet (MapState.Reticles / temporary warning
--- BlankObstacle) from snap2 state (clip, ScaleRadius, SpeedMultiplier, sc, vis).
+-- D097/D099: drives a visual anchor puppet (MapState.Reticles / temporary
+-- warning BlankObstacle / attached NPC ChatBubbleId) from snap2 state.
 function Puppet.fxState(state, g, p, ent)
+  if type(ent.att) == "string" and type(g.Attach) == "function" then
+    local hostId
+    if state.ownKey ~= nil and ent.att == state.ownKey and present(g, state.ownHero) then
+      hostId = state.ownHero
+    else
+      local hp = state.byKey[ent.att]
+      if hp and present(g, hp.id) then hostId = hp.id end
+    end
+    if hostId and (p.attachedTo ~= hostId or p.attachedMkr ~= ent.mkr or p.attachedOz ~= ent.oz) then
+      local ok = pcall(g.Attach, {
+        Id = p.id,
+        DestinationId = hostId,
+        OffsetZ = ent.oz,
+        AttachToMarkerName = ent.mkr,
+      })
+      if ok then
+        p.attachedTo, p.attachedMkr, p.attachedOz = hostId, ent.mkr, ent.oz
+      end
+    end
+  end
   if type(ent.clip) == "string" and (p.clip ~= ent.clip or p.sr ~= ent.sr or p.sp ~= ent.sp) then
     local args = { DestinationId = p.id, Name = ent.clip }
     if type(ent.sr) == "number" and ent.sr > 0 then args.ScaleRadius = ent.sr end

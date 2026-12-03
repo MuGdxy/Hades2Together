@@ -14,6 +14,7 @@ local TalkLocal = import("client/talk_local.lua")
 local CutscenePlay = import("client/cutscene_play.lua")
 local CutsceneView = import("client/cutscene_view.lua")
 local RoomIntro = import("client/room_intro.lua")
+local PresMirror = import("client/pres_mirror.lua")
 
 local Guest = {}
 Guest.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest pipeline state (Guest.migrate)
@@ -97,6 +98,7 @@ function Guest.frame(state, ctx)
     -- The authority room's events are not played while local.
     play.view.events = {}
     if play.view.roomIntro then RoomIntro.cancel(play.view.roomIntro, g, "hub_local") end
+    if play.view.presMirror then PresMirror.cleanup(play.view.presMirror, g, "hub_local") end
     -- A shared dialogue (a main story sync point, hub H7, §4) and hub-entry
     -- cutscenes (D095: StartDeathLoopPresentation / HubPostCreditsStartPresentation):
     -- this window presents them in its own Crossroads from the newest snap2.

@@ -105,6 +105,8 @@ function Menu.publish(control, game, state)
     emit(WorldView.speechLine(game.worldView) .. "\n")
     -- Room entrance & banner capture counters (D098, hack/room_intro.lua).
     if game.RoomIntroLine then emit(game:RoomIntroLine() .. "\n") end
+    -- Unified presentation primitive mirror counters (D099, hack/pres_mirror.lua).
+    if game.PresMirrorLine then emit(game:PresMirrorLine() .. "\n") end
   end
   for _, hero in ipairs(heroes) do emit(Bridge.actorLine("hero", hero) .. "\n") end
   local plates = {}

@@ -319,7 +319,11 @@ function Game:RoomIntroHooks()
   return {
     { "StartRoomPresentation", function(nextFn, run, room, ...)
       pcall(self.RecordRoomIntro, self, run, room)
-      return nextFn(run, room, ...)
+      local res = table.pack(nextFn(run, room, ...))
+      if type(self.AlignSeatsToRoomEntrance) == "function" then
+        pcall(self.AlignSeatsToRoomEntrance, self, room)
+      end
+      return table.unpack(res, 1, res.n)
     end },
     { "DisplayBiomeLocationBanner", function(nextFn, source, args, ...)
       local st = stateOf(self)

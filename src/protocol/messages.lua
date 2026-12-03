@@ -161,6 +161,24 @@ function Messages.validCue(cue)
     and cue:match("^/[%w_/%- ]+$") ~= nil and not cue:find("%c")
 end
 
+-- Stock animation identifier (D099: allows hyphenated SJSON names like "FireFootstepL-Spawner").
+function Messages.validAnimName(name)
+  return type(name) == "string" and #name >= 1 and #name <= 96
+    and name:match("^[%w_%-%.:]+$") ~= nil and not name:find("%c")
+end
+
+-- Stock asset/icon path (D099: e.g. "GUI\\Icons\\Currency" or "GUI/Icons/Currency").
+function Messages.validAssetPath(path)
+  return type(path) == "string" and #path >= 1 and #path <= 128
+    and path:match("^[%w_%-%./\\]+$") ~= nil and not path:find("%.%.", 1, true) and not path:find("%c")
+end
+
+-- Stock text/localization key (D099: overhead / in-combat text keys, never free prose).
+function Messages.validTextKey(text)
+  return type(text) == "string" and #text >= 1 and #text <= 128
+    and text:match("^[%w_%-%.:/@\\!{}+%% ]+$") ~= nil and not text:find("%c")
+end
+
 -- A seat block reason (Game:SeatInputBlock): talk, cutscene, or stock:<retail
 -- block name or flag>.
 Messages.MAX_BLOCK_REASONS = 16
@@ -229,10 +247,11 @@ local OBJECT_KINDS = set("door", "loot", "pickup", "breakable")
 -- D041: act (current weapon action), hitT (tick of the last hp drop); a
 -- projectile entity (c = "proj") carries o (owner key), t0 (spawn tick), spd,
 -- rng, optional sc/br/sm/ft/tgt (D097 native projectile params); a visual
--- anchor entity (c = "fx", D097 reticles/markers) carries clip, sr, g, sp.
+-- anchor entity (c = "fx", D097 reticles/markers, D099 attached chat bubbles)
+-- carries clip, sr, g, sp, att, oz, mkr.
 local ENTITY_FIELDS = set("k", "id", "c", "n", "s", "x", "y", "a", "vx", "vy", "hp", "mhp", "al", "vis", "sc", "st", "sub",
-  "act", "hitT", "o", "t0", "spd", "rng", "br", "sm", "ft", "tgt", "clip", "sr", "g", "sp")
-local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "spd", "rng", "br", "sm", "sr", "sp" }
+  "act", "hitT", "o", "t0", "spd", "rng", "br", "sm", "ft", "tgt", "clip", "sr", "g", "sp", "att", "oz", "mkr")
+local ENTITY_NUMBERS = { "x", "y", "a", "vx", "vy", "hp", "mhp", "vis", "sc", "spd", "rng", "br", "sm", "sr", "sp", "oz" }
 -- Weapon phases: charge (pre-attack / charge start), fire, recover (post
 -- attack); spawn is the unit's own activation (w = the unit name).
 local ACT_PHASES = set("charge", "fire", "recover", "spawn")
@@ -243,7 +262,7 @@ local ACT_FIELDS = set("w", "ph", "t0")
 -- ld: with mode, the authority's map load (its commits name the load they belong to).
 -- boss: active guardian/boss health bars (D041); clear: per-seat run-clear
 -- screen state (D061-2).
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "ld", "tm", "fb", "cr", "boss", "clear", "cut", "intro", "bnr")
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "ld", "tm", "fb", "cr", "boss", "clear", "cut", "intro", "bnr", "bgm")
 local BOSS_BAR_FIELDS = set("id", "name", "hp", "mhp", "arm", "marm", "sh", "st", "sts", "ph", "phs", "grp", "inv")
 Messages.MAX_BOSS_BARS = 8
 local CLEAR_FIELDS = set("id", "kind", "time", "shrine", "msg", "left", "closed")
@@ -346,6 +365,47 @@ local BANNER_BOOLS = { "dream", "skipDreamSubtitle", "skipScale" }
 local BANNER_COLORS = { "color", "fadeColor", "textColor", "subColor" }
 local BANNER_CUES = { "revealSfx", "subRevealSfx", "appearSfx" }
 
+-- D099: dynamic BGM state (snap2 room.bgm) and declarative presentation
+-- primitive forwarding (ev2 k="pres"). Every op and parameter is strictly
+-- whitelisted and bounded.
+local BGM_FIELDS = set("track", "sec", "paused", "secret", "spaused", "stems", "muted", "boss", "gen")
+Messages.PRES_OPS = set("overhead", "combat_text", "emote", "toast", "entity_fx", "screen_fx", "sound", "trait_ui")
+Messages.ENTITY_FX_FNS = set(
+  "Flash", "StopFlashing", "Shake", "AdjustZLocation", "SetHSV", "SetRGB",
+  "SetScaleX", "SetScaleY", "FlipHorizontal", "AddOutline", "RemoveOutline",
+  "SetAnimationFrameTarget", "SwapAnimation"
+)
+Messages.SCREEN_FX_FNS = set(
+  "ShakeScreen", "AdjustColorGrading", "AdjustFullscreenBloom",
+  "AdjustRadialBlurStrength", "AdjustRadialBlurDistance", "FadeIn", "FadeOut"
+)
+Messages.TRAIT_UI_FNS = set("activate", "number")
+local SOUND_FNS = set("play", "stop")
+local EMOTE_MODES = set("simple", "emote", "source")
+local HSV_CHANGE_TYPES = set("Absolute", "Multiply", "Add")
+local LUA_VALUE_KEYS = set("Amount", "Name", "DisplayName", "Text", "Count", "Value", "IconPath")
+
+local PRES_OP_FIELDS = {
+  overhead = set("k", "op", "e", "text", "amt", "col", "icon", "delay", "hold", "fade",
+    "ox", "oy", "toy", "taoy", "shAnim", "shSc", "skipSh", "g", "scr"),
+  combat_text = set("k", "op", "e", "text", "dur", "delay", "fade", "a", "g", "ox", "oy",
+    "rise", "skipRise", "skipSh", "skipFl", "flAnim", "flG", "sfx", "col", "fsize",
+    "img", "lkey", "lval", "useDesc", "stack", "scr"),
+  emote = set("k", "op", "e", "anim", "g", "oz", "sfx", "shSpd", "shDist", "dur", "delay", "mode"),
+  toast = set("k", "op", "title", "text", "anim", "wait", "dur"),
+  entity_fx = set("k", "op", "fn", "e", "spd", "minF", "maxF", "col", "dur", "exp",
+    "dist", "fall", "a", "easeIn", "easeOut", "hsv", "vct", "val",
+    "r", "gr", "b", "opa", "thk", "thr", "name", "inst", "dest", "rev"),
+  screen_fx = set("k", "op", "fn", "spd", "dist", "dur", "fall", "a", "name", "val", "col"),
+  sound = set("k", "op", "fn", "cue", "sid", "e", "delay", "dur", "vol", "s", "own"),
+  trait_ui = set("k", "op", "fn", "s", "name", "anim", "sp", "dur", "flash", "ignFl", "g",
+    "uses", "rem", "stack", "mana", "heal", "rar"),
+}
+local PRES_ALL_FIELDS = {}
+for _, fset in pairs(PRES_OP_FIELDS) do
+  for key in pairs(fset) do PRES_ALL_FIELDS[key] = true end
+end
+
 local function isBoolean(value) return type(value) == "boolean" end
 local function isSeat(value) return integer(value, 1, VIEW_LIMITS.seats) end
 local function isId(value) return integer(value, 1, 9007199254740991) end
@@ -372,11 +432,13 @@ function Messages.validViewEntity(e)
     or not optional(e.o, Messages.validEntityKey) or not optional(e.t0, Messages.validTick)
     or not optional(e.tgt, Messages.validEntityKey) or not optional(e.ft, isBoolean)
     or not optional(e.clip, Messages.validResourceName) or not optional(e.g, Messages.validResourceName)
+    or not optional(e.att, Messages.validEntityKey) or not optional(e.mkr, Messages.validResourceName)
     -- A projectile key is "<inst>:p<n>" and only a projectile has one.
     or (e.c == "proj") ~= (e.k:find(":p", 1, true) ~= nil)
     or (e.c ~= "proj" and (e.o ~= nil or e.t0 ~= nil or e.spd ~= nil or e.rng ~= nil
       or e.br ~= nil or e.sm ~= nil or e.ft ~= nil or e.tgt ~= nil))
-    or (e.c ~= "fx" and (e.clip ~= nil or e.sr ~= nil or e.g ~= nil or e.sp ~= nil))
+    or (e.c ~= "fx" and (e.clip ~= nil or e.sr ~= nil or e.g ~= nil or e.sp ~= nil
+      or e.att ~= nil or e.oz ~= nil or e.mkr ~= nil))
     or not optional(e.id, isId) or not optional(e.n, Messages.validResourceName)
     or not optional(e.s, isSeat) or not optional(e.al, isBoolean)
     or not optional(e.st, function(v) return OBJECT_STATES[v] == true end)
@@ -577,6 +639,185 @@ function Messages.validBanner(b)
   return type(b) == "table" and onlyKeys(b, BANNER_FIELDS) and validBannerBody(b)
 end
 
+-- D099: dynamic BGM state (snap2 room.bgm).
+function Messages.validBgm(bgm)
+  if type(bgm) ~= "table" or not onlyKeys(bgm, BGM_FIELDS) then return false end
+  if bgm.track == nil and bgm.secret == nil then return false end
+  return optional(bgm.track, Messages.validCue)
+    and optional(bgm.secret, Messages.validCue)
+    and optional(bgm.sec, numberRange(0, 100))
+    and optional(bgm.paused, isBoolean)
+    and optional(bgm.spaused, isBoolean)
+    and optional(bgm.boss, isBoolean)
+    and optional(bgm.stems, function(v) return denseArray(v, 16, Messages.validResourceName) end)
+    and optional(bgm.muted, function(v) return denseArray(v, 16, Messages.validResourceName) end)
+    and optional(bgm.gen, isId)
+end
+
+local function validHsv(hsv)
+  return denseArray(hsv, 3, finiteNumber) and #hsv == 3
+end
+
+local function validLuaValue(v)
+  if v == nil or finiteNumber(v) or isBoolean(v) or Messages.validTextKey(v) then return true end
+  if type(v) ~= "table" then return false end
+  local n = 0
+  for k, val in pairs(v) do
+    n = n + 1
+    if n > 8 or not LUA_VALUE_KEYS[k] then return false end
+    if k == "IconPath" then
+      if not Messages.validAssetPath(val) then return false end
+    elseif not (finiteNumber(val) or isBoolean(val) or Messages.validTextKey(val)) then
+      return false
+    end
+  end
+  return n >= 1
+end
+
+-- D099: declarative presentation primitive event (ev2 k="pres").
+function Messages.validPresEvent(ev)
+  if type(ev) ~= "table" or not Messages.PRES_OPS[ev.op] then return false end
+  local allowed = PRES_OP_FIELDS[ev.op]
+  if not allowed or not onlyKeys(ev, allowed) then return false end
+  local op = ev.op
+  if op == "overhead" then
+    return Messages.validTextKey(ev.text)
+      and optional(ev.e, Messages.validEntityKey)
+      and optional(ev.amt, finiteNumber)
+      and optional(ev.col, validColor)
+      and optional(ev.icon, Messages.validAssetPath)
+      and optional(ev.delay, numberRange(0, 15))
+      and optional(ev.hold, numberRange(0, 30))
+      and optional(ev.fade, numberRange(0, 15))
+      and optional(ev.ox, numberRange(-2000, 2000))
+      and optional(ev.oy, numberRange(-2000, 2000))
+      and optional(ev.toy, numberRange(-2000, 2000))
+      and optional(ev.taoy, numberRange(-2000, 2000))
+      and optional(ev.shAnim, Messages.validAnimName)
+      and optional(ev.shSc, numberRange(0, 10, true))
+      and optional(ev.skipSh, isBoolean)
+      and optional(ev.g, Messages.validResourceName)
+      and optional(ev.scr, isBoolean)
+  elseif op == "combat_text" then
+    return Messages.validTextKey(ev.text)
+      and optional(ev.e, Messages.validEntityKey)
+      and optional(ev.dur, numberRange(0, 30))
+      and optional(ev.delay, numberRange(0, 15))
+      and optional(ev.fade, numberRange(0, 15))
+      and optional(ev.a, numberRange(-360, 720))
+      and optional(ev.g, Messages.validResourceName)
+      and optional(ev.ox, numberRange(-2000, 2000))
+      and optional(ev.oy, numberRange(-2000, 2000))
+      and optional(ev.rise, numberRange(0, 2000))
+      and optional(ev.skipRise, isBoolean)
+      and optional(ev.skipSh, isBoolean)
+      and optional(ev.skipFl, isBoolean)
+      and optional(ev.flAnim, Messages.validAnimName)
+      and optional(ev.flG, Messages.validResourceName)
+      and optional(ev.sfx, Messages.validCue)
+      and optional(ev.col, validColor)
+      and optional(ev.fsize, numberRange(1, 200))
+      and optional(ev.img, Messages.validAssetPath)
+      and optional(ev.lkey, Messages.validResourceName)
+      and validLuaValue(ev.lval)
+      and optional(ev.useDesc, isBoolean)
+      and optional(ev.stack, isBoolean)
+      and optional(ev.scr, isBoolean)
+  elseif op == "emote" then
+    return Messages.validAnimName(ev.anim)
+      and optional(ev.e, Messages.validEntityKey)
+      and optional(ev.g, Messages.validResourceName)
+      and optional(ev.oz, numberRange(-2000, 2000))
+      and optional(ev.sfx, Messages.validCue)
+      and optional(ev.shSpd, numberRange(0, 5000))
+      and optional(ev.shDist, numberRange(0, 500))
+      and optional(ev.dur, numberRange(0, 30))
+      and optional(ev.delay, numberRange(0, 15))
+      and optional(ev.mode, function(v) return EMOTE_MODES[v] == true end)
+  elseif op == "toast" then
+    return Messages.validTextKey(ev.title)
+      and optional(ev.text, Messages.validTextKey)
+      and optional(ev.anim, Messages.validAnimName)
+      and optional(ev.wait, numberRange(0, 15))
+      and optional(ev.dur, numberRange(0, 30))
+  elseif op == "entity_fx" then
+    local fn = ev.fn
+    if not Messages.ENTITY_FX_FNS[fn] then return false end
+    if fn ~= "SwapAnimation" and not Messages.validEntityKey(ev.e) then return false end
+    if fn == "SwapAnimation" and not (Messages.validAnimName(ev.name) and optional(ev.e, Messages.validEntityKey)) then return false end
+    if fn == "SetHSV" and not validHsv(ev.hsv) then return false end
+    if fn == "SetRGB" and not validColor(ev.col) then return false end
+    if (fn == "SetScaleX" or fn == "SetScaleY") and not numberRange(-100, 100)(ev.val) then return false end
+    if fn == "SetAnimationFrameTarget" and not (Messages.validAnimName(ev.name) and numberRange(0, 1)(ev.val)) then return false end
+    return optional(ev.spd, numberRange(0, 10000))
+      and optional(ev.minF, numberRange(-10, 10))
+      and optional(ev.maxF, numberRange(-10, 10))
+      and optional(ev.col, validColor)
+      and optional(ev.dur, numberRange(0, 60))
+      and optional(ev.exp, isBoolean)
+      and optional(ev.dist, numberRange(-5000, 5000))
+      and optional(ev.fall, numberRange(0, 50000))
+      and optional(ev.a, numberRange(-360, 720))
+      and optional(ev.easeIn, numberRange(0, 1))
+      and optional(ev.easeOut, numberRange(0, 1))
+      and optional(ev.hsv, validHsv)
+      and optional(ev.vct, function(v) return HSV_CHANGE_TYPES[v] == true end)
+      and optional(ev.val, numberRange(-100, 100))
+      and optional(ev.r, numberRange(0, 255))
+      and optional(ev.gr, numberRange(0, 255))
+      and optional(ev.b, numberRange(0, 255))
+      and optional(ev.opa, numberRange(0, 1))
+      and optional(ev.thk, numberRange(0, 50))
+      and optional(ev.thr, numberRange(0, 1))
+      and optional(ev.name, Messages.validAnimName)
+      and optional(ev.inst, isBoolean)
+      and optional(ev.dest, Messages.validAnimName)
+      and optional(ev.rev, isBoolean)
+  elseif op == "screen_fx" then
+    local fn = ev.fn
+    if not Messages.SCREEN_FX_FNS[fn] then return false end
+    if (fn == "AdjustColorGrading" or fn == "AdjustFullscreenBloom") and not Messages.validResourceName(ev.name) then return false end
+    if (fn == "AdjustRadialBlurStrength" or fn == "AdjustRadialBlurDistance") and not numberRange(0, 10)(ev.val) then return false end
+    return optional(ev.spd, numberRange(0, 10000))
+      and optional(ev.dist, numberRange(0, 500))
+      and optional(ev.dur, numberRange(0, 60))
+      and optional(ev.fall, numberRange(0, 50000))
+      and optional(ev.a, numberRange(-360, 720))
+      and optional(ev.name, Messages.validResourceName)
+      and optional(ev.val, numberRange(0, 10))
+      and optional(ev.col, validColor)
+  elseif op == "sound" then
+    if not SOUND_FNS[ev.fn] then return false end
+    if ev.fn == "play" and not Messages.validCue(ev.cue) then return false end
+    if ev.fn == "stop" and not (isId(ev.sid) or Messages.validCue(ev.cue)) then return false end
+    return optional(ev.cue, Messages.validCue)
+      and optional(ev.sid, isId)
+      and optional(ev.e, Messages.validEntityKey)
+      and optional(ev.delay, numberRange(0, 15))
+      and optional(ev.dur, numberRange(0, 30))
+      and optional(ev.vol, numberRange(0, 4))
+      and optional(ev.s, isSeat)
+      and optional(ev.own, isBoolean)
+  elseif op == "trait_ui" then
+    return Messages.TRAIT_UI_FNS[ev.fn] == true
+      and isSeat(ev.s)
+      and Messages.validResourceName(ev.name)
+      and optional(ev.anim, Messages.validAnimName)
+      and optional(ev.sp, numberRange(0, 100))
+      and optional(ev.dur, numberRange(0, 300))
+      and optional(ev.flash, isBoolean)
+      and optional(ev.ignFl, isBoolean)
+      and optional(ev.g, Messages.validResourceName)
+      and optional(ev.uses, finiteNumber)
+      and optional(ev.rem, finiteNumber)
+      and optional(ev.stack, function(v) return integer(v, 1, 99) end)
+      and optional(ev.mana, finiteNumber)
+      and optional(ev.heal, finiteNumber)
+      and optional(ev.rar, Messages.validResourceName)
+  end
+  return false
+end
+
 local function validRoom2(room)
   return type(room) == "table" and onlyKeys(room, ROOM_FIELDS) and Messages.validResourceName(room.name)
     and optional(room.fb, Messages.validFlashback)
@@ -588,6 +829,7 @@ local function validRoom2(room)
     and optional(room.cut, Messages.validCutsceneState)
     and optional(room.intro, Messages.validRoomIntro)
     and optional(room.bnr, Messages.validBanner)
+    and optional(room.bgm, Messages.validBgm)
     -- D075: the one shared dialogue (private dialogues play on their seat's guest).
     and optional(room.dlg, Messages.validDialogue)
     and isId(room.inst) and type(room.exits) == "boolean" and type(room.combat) == "boolean"
@@ -753,6 +995,10 @@ local EVENTS = {
   -- D098: biome location / info banner forwarded natively from authority.
   banner = { fields = BANNER_EVENT_FIELDS, check = function(ev)
     return validBannerBody(ev)
+  end },
+  -- D099: declarative presentation primitive forwarding (overhead/combat_text/emote/toast/entity_fx/screen_fx/sound/trait_ui).
+  pres = { fields = PRES_ALL_FIELDS, check = function(ev)
+    return Messages.validPresEvent(ev)
   end },
 }
 

@@ -77,6 +77,8 @@ function Game:InstallHooks()
     cutscene = self:CutsceneHooks(),
     -- Room entrance presentation and biome/info banner capture (D098, hack/room_intro.lua).
     roomIntro = self:RoomIntroHooks(),
+    -- Unified declarative presentation primitive mirror (D099, hack/pres_mirror.lua).
+    presMirror = self:PresMirrorHooks(),
     -- Authority presentation slimming (D078/D079, hack/authlean.lua).
     authlean = self:AuthleanHooks(),
   }, HOOKED_ELSEWHERE)

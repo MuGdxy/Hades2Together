@@ -57,6 +57,7 @@ Game.PARTS = {
   "hack/run_clear.lua", -- per-seat run-clear screen (D061-2, D039 timer) and authority guestUi status
   "hack/cutscene.lua", -- locking cutscene / presentation global barrier (D093)
   "hack/room_intro.lua", -- room entrance presentation and biome/info banner capture (D098)
+  "hack/pres_mirror.lua", -- unified declarative presentation primitive mirror (D099)
   "hack/authlean.lua", -- authority presentation slimming (D078/D079, config.authorityPresentation)
   "hack/h2t_save.lua", -- the authority's own save at retail's autosave moments, restore on start (perseat, D083)
   "hack/seat_down.lua", -- down seats and the end of a night (D026, D061-3, D080)
