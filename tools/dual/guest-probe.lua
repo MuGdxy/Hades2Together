@@ -1207,13 +1207,60 @@ do
       dlgModal = { shared = false, active = true }
     end
 
+    local function normalizeBlockReasons(blk)
+      local out, seen = {}, {}
+      local function add(r)
+        if type(r) == "string" and r ~= "" and not seen[r] then
+          seen[r] = true
+          out[#out + 1] = r
+        end
+      end
+      if type(blk) == "string" then
+        add(blk)
+      elseif type(blk) == "table" then
+        for _, v in ipairs(blk) do add(v) end
+        for k, v in pairs(blk) do
+          if type(k) == "string" and v == true then add(k) end
+        end
+      end
+      table.sort(out)
+      return out
+    end
+
+    local function hasBlockReason(list, target)
+      for _, r in ipairs(list) do
+        if r == target then return true end
+      end
+      return false
+    end
+
+    local function describeLockReason(r)
+      if r == "seatNav" then return "系统正在接管角色走位散开防重叠(seatNav)" end
+      if r == "talk" or r == "dialogue" then return "对话锁定(" .. r .. ")" end
+      if r == "cutscene" or r == "cutsceneBarrier" or r == "cutscenePlay" then return "过场演出锁定(" .. r .. ")" end
+      if r == "flashback" then return "闪回演出锁定(flashback)" end
+      if r == "roomIntro" then return "进房演出锁定(roomIntro)" end
+      if r == "down" then return "角色倒地(down)" end
+      if r == "input_disallowed" then return "原版引擎输入暂不可用(input_disallowed)" end
+      if type(r) == "string" and r:sub(1, 6) == "stock:" then return "原版引擎锁定(" .. r .. ")" end
+      return tostring(r)
+    end
+
+    local function describeLockReasons(list)
+      local parts = {}
+      for _, r in ipairs(list) do parts[#parts + 1] = describeLockReason(r) end
+      return #parts > 0 and table.concat(parts, "、") or "无"
+    end
+
     local exitModal = room and type(room.exit) == "table" and room.exit or nil
     local clearModal = room and type(room.clear) == "table" and room.clear or nil
     local roomIntro = type(view.roomIntro) == "table" and view.roomIntro or nil
     local roomIntroActive = (roomIntro and type(roomIntro.active) == "table" and not roomIntro.active.cancelled) or false
     local cutPlay = type(view.cutscenePlay) == "table" and view.cutscenePlay or nil
     local cutPlayActive = (cutPlay and type(cutPlay.active) == "table" and not cutPlay.active.cancelled) or false
-    local cutsceneLock = (hud and hud.blk == "cutscene") or cutPlayActive or (room and (room.fb ~= nil or room.cr ~= nil or room.cut ~= nil or room.cs ~= nil)) or false
+    local hudBlkReasons = normalizeBlockReasons(hud and hud.blk or nil)
+    local hudHasCutscene = hasBlockReason(hudBlkReasons, "cutscene") or hasBlockReason(hudBlkReasons, "cutsceneBarrier")
+    local cutsceneLock = hudHasCutscene or cutPlayActive or (room and (room.fb ~= nil or room.cr ~= nil or room.cut ~= nil or room.cs ~= nil)) or false
 
     local heroObj = nil
     if isLocalHub then
@@ -1289,6 +1336,52 @@ do
     local curRoomName = (isLocalHub and localMap) or (room and room.name) or nil
     local curInst = room and room.inst or nil
     local exitsUnlocked = room and room.exits == true or false
+
+    -- Unified per-seat input control state covering all lock sources (hud.blk
+    -- array/string, local Hub dialogue/IsInputAllowed, cutsceneLock, roomIntro, down).
+    local controlReasons, controlSeen = {}, {}
+    local function addControlReason(r)
+      if type(r) == "string" and r ~= "" and not controlSeen[r] then
+        controlSeen[r] = true
+        controlReasons[#controlReasons + 1] = r
+      end
+    end
+    if isLocalHub then
+      if heroObj and type(heroObj.blocked) == "string" then addControlReason(heroObj.blocked) end
+      if heroObj and heroObj.inputAllowed == false then addControlReason("input_disallowed") end
+    else
+      for _, r in ipairs(hudBlkReasons) do addControlReason(r) end
+    end
+    if cutPlayActive and not controlSeen["cutscene"] and not controlSeen["cutsceneBarrier"] then
+      addControlReason("cutscenePlay")
+    end
+    if roomIntroActive then addControlReason("roomIntro") end
+    if cutsceneLock and not controlSeen["cutscene"] and not controlSeen["cutsceneBarrier"] and not controlSeen["cutscenePlay"] then
+      addControlReason("cutscene")
+    end
+    if dlgModal and not controlSeen["talk"] and not controlSeen["dialogue"] then
+      addControlReason("talk")
+    end
+    if heroObj and heroObj.alive == false then addControlReason("down") end
+    table.sort(controlReasons)
+
+    local hasFullLockSource = cutsceneLock or roomIntroActive or (dlgModal ~= nil)
+      or (heroObj ~= nil and (heroObj.alive == false or heroObj.inputAllowed == false))
+    local controlMoveAllowed = (#controlReasons == 0)
+      or ((not isLocalHub) and (hud ~= nil and hud.bmv == true) and (not hasFullLockSource))
+    local controlLocked = (#controlReasons > 0) and (not controlMoveAllowed)
+    local controlOperable = not controlLocked
+    local controlPrimary = controlReasons[1] or nil
+    local controlSituation = controlLocked and ("操作已锁定：" .. describeLockReasons(controlReasons)) or "已恢复可操作"
+    local inputControlObj = {
+      operable = controlOperable,
+      locked = controlLocked,
+      moveAllowed = controlMoveAllowed,
+      reasons = arr(controlReasons),
+      primaryReason = controlPrimary,
+      situation = controlSituation,
+    }
+    local controlLockKey = controlLocked and table.concat(controlReasons, ",") or ""
 
     -- D105 player-visible game event stream (monotonic seq, ring-buffered up to 32 entries).
     -- Collects only state visible on this guest's screen/audio (room changes, speech cues,
@@ -1564,6 +1657,26 @@ do
             cutscenePlayActive = cutPlayActive,
           })
       end
+      if controlLocked and (not prev.controlLocked or controlLockKey ~= prev.controlLockKey) then
+        pushEvent("control_locked", controlSituation, {
+          operable = false,
+          locked = true,
+          moveAllowed = controlMoveAllowed,
+          reasons = arr(controlReasons),
+          primaryReason = controlPrimary,
+          situation = controlSituation,
+        })
+      elseif prev.controlLocked == true and not controlLocked then
+        pushEvent("control_unlocked", "已恢复可操作", {
+          operable = true,
+          locked = false,
+          moveAllowed = true,
+          prevReasons = arr(prev.controlReasons or {}),
+          situation = "已恢复可操作",
+          x = heroObj and heroObj.x or nil,
+          y = heroObj and heroObj.y or nil,
+        })
+      end
       if inCombatNow and not prev.seenCombatInRoom then
         prev.seenCombatInRoom = true
         pushEvent("combat_start", "遭遇战斗 敌人=" .. tostring(#enemies), { enemyCount = #enemies })
@@ -1634,6 +1747,9 @@ do
     prev.grantSeq = grantSeq or prev.grantSeq or 0
     prev.rewardKeys = rewKeys
     prev.cutsceneLock = cutsceneLock
+    prev.controlLocked = controlLocked
+    prev.controlLockKey = controlLockKey
+    prev.controlReasons = controlReasons
     prev.heroAlive = heroAlive
     prev.heroHp = heroObj and isFinite(heroObj.hp) and heroObj.hp or nil
     prev.lastStands = heroObj and isFinite(heroObj.lastStands) and heroObj.lastStands or nil
@@ -1973,6 +2089,7 @@ do
       } or nil,
       viewport = viewportObj,
       hero = heroObj,
+      inputControl = inputControlObj,
       nearbyClearance = nearbyClearance,
       wallet = next(wallet) ~= nil and wallet or { _jsonEmptyObject = true },
       allies = arr(allies),

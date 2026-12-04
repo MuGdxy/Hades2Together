@@ -2805,5 +2805,208 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         self.assertEqual(act2_spec["buttons"], cli.BUTTON_BITS["special"], "Ranged guide should sling Special at 340px")
 
 
+class TestInputControlNotifications(unittest.TestCase):
+    """Verify binary FastBrain control gate vs SlowBrain situation descriptions."""
+
+    def test_normalize_input_control_and_observe_text(self) -> None:
+        raw_nav = {
+            "seat": 2,
+            "connection": "ready",
+            "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False},
+            "hero": {"seat": 2, "x": 100.0, "y": 100.0, "hp": 50, "maxHp": 50, "alive": True, "blocked": ["seatNav"], "blockMoveOnly": False},
+            "modals": {},
+        }
+        v_nav = cli.build_player_view(raw_nav)
+        ic = v_nav["inputControl"]
+        self.assertFalse(ic["operable"])
+        self.assertTrue(ic["locked"])
+        self.assertFalse(ic["moveAllowed"])
+        self.assertEqual(ic["reasons"], ["seatNav"])
+        self.assertEqual(ic["primaryReason"], "seatNav")
+        self.assertIn("系统正在接管角色走位散开防重叠", ic["situation"])
+        obs_txt = cli.format_observe_text(v_nav)
+        self.assertIn("InputControl:", obs_txt)
+        self.assertIn("seatNav", obs_txt)
+        self.assertIn("系统正在接管角色走位散开防重叠", obs_txt)
+
+        # Attack-only block (bmv=True) keeps movement operable while preserving reasons
+        raw_bmv = {
+            "seat": 2,
+            "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False},
+            "hero": {"seat": 2, "x": 100.0, "y": 100.0, "hp": 50, "maxHp": 50, "alive": True, "blocked": ["stock:AttackOnly"], "blockMoveOnly": True},
+            "modals": {},
+        }
+        v_bmv = cli.build_player_view(raw_bmv)
+        self.assertTrue(v_bmv["inputControl"]["moveAllowed"])
+        self.assertFalse(v_bmv["inputControl"]["locked"])
+        self.assertTrue(v_bmv["inputControl"]["operable"])
+        self.assertEqual(v_bmv["inputControl"]["reasons"], ["stock:AttackOnly"])
+
+        # Explicit inputControl payload from guest-probe.lua passes through cleanly
+        raw_explicit = {
+            "seat": 1,
+            "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False},
+            "hero": {"seat": 1, "x": 160.0, "y": 120.0, "hp": 50, "maxHp": 50, "alive": True},
+            "inputControl": {
+                "operable": False,
+                "locked": True,
+                "moveAllowed": False,
+                "reasons": ["stock:StartOver", "seatNav"],
+                "primaryReason": "seatNav",
+                "situation": "操作已锁定：系统正在接管角色走位散开防重叠(seatNav)、原版引擎锁定(stock:StartOver)",
+            },
+            "modals": {},
+        }
+        v_exp = cli.build_player_view(raw_explicit)
+        self.assertEqual(v_exp["inputControl"]["reasons"], ["seatNav", "stock:StartOver"])
+        self.assertTrue(v_exp["inputControl"]["locked"])
+        self.assertIn("系统正在接管角色走位散开防重叠", v_exp["inputControl"]["situation"])
+
+    def test_fastbrain_binary_lock_gate_reason_agnostic_and_clean_first_action_after_unlock(self) -> None:
+        # Verify FastBrain produces identical neutral stop output regardless of lock reason,
+        # clears residual button intent, and NEVER pollutes LocalNavigator obstacle/stall state.
+        lock_reasons_cases = [
+            ["seatNav"],
+            ["stock:StartOver"],
+            ["flashback"],
+            ["custom_unknown_lock"],
+        ]
+        for reasons in lock_reasons_cases:
+            ms = dual.MotorState(active_button=cli.BUTTON_BITS["dash"], press_until=99.0)
+            ms.avoider.sync_room("F_Opening01:2")
+            locked_view = {
+                "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False},
+                "hero": {"seat": 2, "x": 100.0, "y": 100.0, "hp": 50, "maxHp": 50, "alive": True},
+                "inputControl": {
+                    "operable": False,
+                    "locked": True,
+                    "moveAllowed": False,
+                    "reasons": reasons,
+                    "primaryReason": reasons[0],
+                    "situation": f"lock:{reasons[0]}",
+                },
+                "nearbyClearance": {"blocked": ["E", "SE", "NE"], "open": ["W", "N", "S"], "freeDistPx": {"E": 0, "W": 220}},
+                "enemies": [{"key": "e1", "id": 1, "x": 300.0, "y": 100.0, "dx": 200.0, "dy": 0.0, "dist": 200.0, "hp": 40, "maxHp": 40, "alive": True}],
+                "modals": {},
+            }
+            for step_i in range(8):
+                act = dual.compute_motor_step(locked_view, {}, {}, ms, now=10.0 + step_i * 0.5)
+                self.assertEqual(act["type"], "stop")
+                self.assertEqual(act["moveX"], 0.0)
+                self.assertEqual(act["moveY"], 0.0)
+                self.assertEqual(act["buttons"], 0)
+                self.assertEqual(act["reason"], "control_locked")
+            self.assertEqual(ms.active_button, 0)
+            self.assertEqual(ms.avoider.stuck_seconds(13.5), 0.0)
+            self.assertEqual(len(ms.avoider.blocked_cells), 0, f"locked period must not learn obstacle cells for {reasons}")
+
+            # Unlock edge at brand-new scattered coordinate (220, 140) with control_unlocked event:
+            # first action immediately plans cleanly from new coordinate with zero stall contamination!
+            unlocked_view = {
+                "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False},
+                "hero": {"seat": 2, "x": 220.0, "y": 140.0, "hp": 50, "maxHp": 50, "alive": True},
+                "inputControl": {
+                    "operable": True,
+                    "locked": False,
+                    "moveAllowed": True,
+                    "reasons": [],
+                    "primaryReason": None,
+                    "situation": "已恢复可操作",
+                },
+                "events": [{"seq": 7, "kind": "control_unlocked", "room": "F_Opening01", "summary": "已恢复可操作", "data": {"prevReasons": reasons, "x": 220.0, "y": 140.0}}],
+                "nearbyClearance": {"blocked": [], "open": ["N", "NE", "E", "SE", "S", "SW", "W", "NW"], "freeDistPx": {"E": 220}},
+                "enemies": [{"key": "e1", "id": 1, "x": 520.0, "y": 140.0, "dx": 300.0, "dy": 0.0, "dist": 300.0, "hp": 40, "maxHp": 40, "alive": True}],
+                "modals": {},
+            }
+            first_act = dual.compute_motor_step(unlocked_view, {}, {}, ms, now=14.2)
+            self.assertEqual(first_act["type"], "pad", "first action after unlock must execute immediately")
+            self.assertFalse(ms.was_control_locked)
+            self.assertEqual(ms.avoider.stuck_seconds(14.2), 0.0)
+
+    def test_slowbrain_receives_situation_without_transient_seatnav_llm_spam(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            guest_dir = Path(td) / "guest2"
+            guest_dir.mkdir(parents=True, exist_ok=True)
+            state_dir = Path(td) / "state"
+            client = cli.PlayerSeatClient(seat=2, profile_dir=guest_dir, state_dir=state_dir)
+            runner = dual.DualBrainRunner(client=client, slow_brain=None, fast_brain=None)
+            triggered: list[tuple[str, list[dict[str, Any]]]] = []
+
+            def fake_trigger(reason: str, screenshot_path: Any = None, arrived_context: Any = None, game_events: Any = None) -> bool:
+                triggered.append((reason, list(game_events or [])))
+                return False
+
+            runner._trigger_slow = fake_trigger  # type: ignore[method-assign]
+
+            # 1. Transient seatNav control_locked updates SlowBrain cognitive situation without burning an LLM call
+            view_locked = cli.build_player_view({
+                "seat": 2,
+                "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False},
+                "hero": {"seat": 2, "x": 100.0, "y": 100.0, "hp": 50, "maxHp": 50, "alive": True, "blocked": ["seatNav"]},
+                "events": [
+                    {
+                        "seq": 1,
+                        "kind": "control_locked",
+                        "room": "F_Opening01",
+                        "summary": "操作已锁定：系统正在接管角色走位散开防重叠(seatNav)",
+                        "data": {"reasons": ["seatNav"], "situation": "操作已锁定：系统正在接管角色走位散开防重叠(seatNav)"},
+                    }
+                ],
+                "modals": {},
+            })
+            runner._ingest_game_events(view_locked, now=1.0)
+            res_transient = runner._ingest_game_events(view_locked, now=2.0)
+            self.assertEqual(res_transient, [], "transient seatNav lock should not spam expensive SlowBrain LLM")
+            self.assertEqual(len(triggered), 0)
+            self.assertEqual(runner.stats["controlLockEvents"], 1)
+            self.assertIn("系统正在接管角色走位散开防重叠", runner.stats["controlSituation"])
+
+            # 2. control_unlocked updates cognitive situation cleanly without burning an LLM call
+            view_unlocked = cli.build_player_view({
+                "seat": 2,
+                "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False},
+                "hero": {"seat": 2, "x": 220.0, "y": 140.0, "hp": 50, "maxHp": 50, "alive": True},
+                "events": [
+                    {
+                        "seq": 2,
+                        "kind": "control_unlocked",
+                        "room": "F_Opening01",
+                        "summary": "已恢复可操作",
+                        "data": {"prevReasons": ["seatNav"], "situation": "已恢复可操作", "x": 220.0, "y": 140.0},
+                    }
+                ],
+                "modals": {},
+            })
+            runner._ingest_game_events(view_unlocked, now=2.1)
+            res_unlock = runner._ingest_game_events(view_unlocked, now=3.0)
+            self.assertEqual(res_unlock, [])
+            self.assertEqual(runner.stats["controlUnlockEvents"], 1)
+            self.assertEqual(runner.stats["controlSituation"], "已恢复可操作")
+
+            # 3. Non-transient lock (e.g. stock:BossIntro) wakes SlowBrain and carries situation text into prompt
+            view_long = cli.build_player_view({
+                "seat": 2,
+                "room": {"name": "F_Boss01", "inst": 3, "hubLocal": False},
+                "hero": {"seat": 2, "x": 300.0, "y": 300.0, "hp": 50, "maxHp": 50, "alive": True, "blocked": ["stock:BossIntro"]},
+                "events": [
+                    {
+                        "seq": 3,
+                        "kind": "control_locked",
+                        "room": "F_Boss01",
+                        "summary": "操作已锁定：原版引擎锁定(stock:BossIntro)",
+                        "data": {"reasons": ["stock:BossIntro"], "situation": "操作已锁定：原版引擎锁定(stock:BossIntro)"},
+                    }
+                ],
+                "modals": {},
+            })
+            runner._ingest_game_events(view_long, now=4.0)
+            res_long = runner._ingest_game_events(view_long, now=5.0)
+            self.assertEqual(len(res_long), 1)
+            self.assertEqual(len(triggered), 1)
+            prompt = dual.build_slow_prompt(view_long, {}, triggered[0][0], [], [], game_events=triggered[0][1])
+            self.assertIn("状况说明: 操作已锁定：原版引擎锁定(stock:BossIntro)", prompt)
+            self.assertIn("InputControl: operable=False locked=True", prompt)
+
+
 if __name__ == "__main__":
     unittest.main()

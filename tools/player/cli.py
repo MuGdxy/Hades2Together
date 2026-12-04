@@ -241,6 +241,135 @@ def _tier_interactables(
     return buckets
 
 
+def describe_lock_reason(reason: str) -> str:
+    """Human-readable situation description for SlowBrain cognitive awareness."""
+    r = str(reason or "").strip()
+    if r == "seatNav":
+        return "系统正在接管角色走位散开防重叠(seatNav)"
+    if r in ("talk", "dialogue"):
+        return f"对话锁定({r})"
+    if r in ("cutscene", "cutsceneBarrier", "cutscenePlay"):
+        return f"过场演出锁定({r})"
+    if r == "flashback":
+        return "闪回演出锁定(flashback)"
+    if r == "roomIntro":
+        return "进房演出锁定(roomIntro)"
+    if r == "down":
+        return "角色倒地(down)"
+    if r == "input_disallowed":
+        return "引擎输入暂不可用(input_disallowed)"
+    if r.startswith("stock:"):
+        return f"引擎状态锁定({r})"
+    return r or "未知锁定"
+
+
+def normalize_input_control(
+    raw: dict[str, Any] | None,
+    hero: dict[str, Any] | None = None,
+    modals: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Normalize per-seat input control gate + SlowBrain situation description.
+
+    Supports both structured `raw["inputControl"]` from guest-probe.lua and legacy
+    or partial payloads (`hero.blocked` list/str, `hero.blockMoveOnly`,
+    `hero.inputAllowed`, `modals.cutsceneLock`, `modals.roomIntroActive`, etc.).
+    """
+    raw = raw if isinstance(raw, dict) else {}
+    hero = hero if isinstance(hero, dict) else (raw.get("hero") if isinstance(raw.get("hero"), dict) else {})
+    modals = modals if isinstance(modals, dict) else (raw.get("modals") if isinstance(raw.get("modals"), dict) else {})
+
+    ic = raw.get("inputControl") if isinstance(raw.get("inputControl"), dict) else None
+    reasons: list[str] = []
+    seen: set[str] = set()
+
+    def _add(r: Any) -> None:
+        if isinstance(r, str) and r.strip():
+            s = r.strip()
+            if s not in seen:
+                seen.add(s)
+                reasons.append(s)
+
+    if ic is not None:
+        raw_reasons = ic.get("reasons")
+        if isinstance(raw_reasons, list):
+            for r in raw_reasons:
+                _add(r)
+        elif isinstance(raw_reasons, str):
+            _add(raw_reasons)
+        reasons.sort()
+        move_allowed = bool(ic.get("moveAllowed", not bool(ic.get("locked", False))))
+        if "locked" in ic:
+            locked = bool(ic.get("locked"))
+        elif "operable" in ic:
+            locked = not bool(ic.get("operable"))
+        else:
+            locked = bool(reasons) and not move_allowed
+        operable = bool(ic.get("operable", not locked))
+        locked = not operable if ("operable" in ic and "locked" not in ic) else locked
+        primary = ic.get("primaryReason") if isinstance(ic.get("primaryReason"), str) and ic.get("primaryReason") else (reasons[0] if reasons else None)
+        situation = ic.get("situation") if isinstance(ic.get("situation"), str) and ic.get("situation").strip() else (
+            ("操作已锁定：" + "、".join(describe_lock_reason(r) for r in reasons)) if locked else "已恢复可操作"
+        )
+        return {
+            "operable": operable,
+            "locked": locked,
+            "moveAllowed": move_allowed,
+            "reasons": reasons,
+            "primaryReason": primary,
+            "situation": situation,
+        }
+
+    blk = hero.get("blocked")
+    if isinstance(blk, str):
+        _add(blk)
+    elif isinstance(blk, list):
+        for r in blk:
+            _add(r)
+    elif isinstance(blk, dict):
+        for k, v in blk.items():
+            if v:
+                _add(k)
+    if hero.get("inputAllowed") is False:
+        _add("input_disallowed")
+    if modals.get("cutscenePlayActive") and "cutscene" not in seen and "cutsceneBarrier" not in seen:
+        _add("cutscenePlay")
+    if modals.get("roomIntroActive"):
+        _add("roomIntro")
+    if modals.get("cutsceneLock") and not ({"cutscene", "cutsceneBarrier", "cutscenePlay"} & seen):
+        _add("cutscene")
+    if modals.get("dialogue") and "talk" not in seen and "dialogue" not in seen:
+        _add("talk")
+    if hero.get("alive") is False:
+        _add("down")
+    reasons.sort()
+
+    has_full_lock = bool(
+        modals.get("cutsceneLock")
+        or modals.get("cutscenePlayActive")
+        or modals.get("roomIntroActive")
+        or modals.get("dialogue")
+        or hero.get("alive") is False
+        or hero.get("inputAllowed") is False
+    )
+    move_allowed = (not reasons) or (bool(hero.get("blockMoveOnly")) and not has_full_lock)
+    locked = bool(reasons) and not move_allowed
+    operable = not locked
+    primary = reasons[0] if reasons else None
+    situation = (
+        "操作已锁定：" + "、".join(describe_lock_reason(r) for r in reasons)
+        if locked
+        else "已恢复可操作"
+    )
+    return {
+        "operable": operable,
+        "locked": locked,
+        "moveAllowed": move_allowed,
+        "reasons": reasons,
+        "primaryReason": primary,
+        "situation": situation,
+    }
+
+
 def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | None = None) -> dict[str, Any]:
     """Transform raw guest-probe observation into D107 viewport-framed pure-player perspective."""
     hero = raw.get("hero") if isinstance(raw.get("hero"), dict) else None
@@ -301,6 +430,7 @@ def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | Non
     nearby_clearance = nc_raw if isinstance(nc_raw, dict) else None
 
     modals = raw.get("modals") if isinstance(raw.get("modals"), dict) else {}
+    input_control = normalize_input_control(raw, hero=hero, modals=modals)
     view: dict[str, Any] = {
         "schema": raw.get("schema", 1),
         "ts": raw.get("ts"),
@@ -310,6 +440,7 @@ def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | Non
         "room": raw.get("room"),
         "viewport": viewport,
         "hero": hero_summary,
+        "inputControl": input_control,
         "nearbyClearance": nearby_clearance,
         "wallet": raw.get("wallet") or {},
         "enemyCount": len(alive_enemies),
@@ -355,6 +486,7 @@ def inspect_self(view: dict[str, Any]) -> dict[str, Any]:
         "wallet": view.get("wallet") or {},
         "alive": hero.get("alive", True),
         "blocked": hero.get("blocked"),
+        "inputControl": view.get("inputControl") or normalize_input_control(view),
         "nearbyClearance": view.get("nearbyClearance"),
     }
 
@@ -373,9 +505,16 @@ def format_observe_text(view: dict[str, Any]) -> str:
     """Compact pure-player text representation for terminal & SlowBrain LLM prompts."""
     room = view.get("room") or {}
     hero = view.get("hero") or {}
+    input_ctrl = view.get("inputControl") if isinstance(view.get("inputControl"), dict) else normalize_input_control(view)
+    ic_reasons = input_ctrl.get("reasons") or []
+    ic_str = (
+        f"InputControl: operable={input_ctrl.get('operable')} locked={input_ctrl.get('locked')} "
+        f"moveAllowed={input_ctrl.get('moveAllowed')} reasons={ic_reasons} ({input_ctrl.get('situation')})"
+    )
     lines = [
         f"Seat {view.get('seat')} | Conn={view.get('connection')} | Room={room.get('name')} (hubLocal={room.get('hubLocal')}, inst={room.get('inst')}, combat={room.get('encounterActive')}, done={room.get('encounterDone')}, exitsUnlocked={room.get('exitsUnlocked')})",
         f"Hero: HP={hero.get('hp')}/{hero.get('maxHp')} ({hero.get('hpPct')}) Mana={hero.get('mana')}/{hero.get('maxMana')} LastStands={hero.get('lastStands')} Weapon={hero.get('weapon')} Facing={hero.get('facing')} Alive={hero.get('alive')} Blocked={hero.get('blocked')}",
+        ic_str,
     ]
     traits = hero.get("traits") or []
     if traits:

@@ -60,6 +60,7 @@ from cli import (  # noqa: E402
     PlayerSeatClient,
     format_fast_observe_text,
     format_observe_text,
+    normalize_input_control,
     normalize_vec,
     screen_angle_deg,
 )
@@ -298,6 +299,12 @@ def build_slow_prompt(
                     ch_s = ", ".join(f"[{c.get('index')}]{c.get('text')}" for c in edata["choices"][:6] if isinstance(c, dict))
                     if ch_s:
                         extras.append(f"选项: {ch_s}")
+                if edata.get("situation"):
+                    extras.append(f"状况说明: {edata['situation']}")
+                elif isinstance(edata.get("reasons"), list) and edata["reasons"]:
+                    extras.append("锁定原因: " + ",".join(str(r) for r in edata["reasons"]))
+                if isinstance(edata.get("prevReasons"), list) and edata["prevReasons"]:
+                    extras.append("已解除: " + ",".join(str(r) for r in edata["prevReasons"]))
                 if extras:
                     base_line += " | " + " ; ".join(extras)
             ev_lines.append(base_line)
@@ -566,7 +573,31 @@ class MotorState:
     rew_unstuck_sign: int = 1
     rew_unstuck_count: int = 0
     arrived_hold_key: str | None = None
+    was_control_locked: bool = False
+    control_unlocked_at: float = -10.0
+    last_unlock_event_seq: int = 0
     avoider: LocalNavigator = field(default_factory=LocalNavigator)
+
+
+def _is_control_locked(view: dict[str, Any]) -> bool:
+    """Pure binary control gate for FastBrain (strictly reason-agnostic)."""
+    ic = view.get("inputControl")
+    if isinstance(ic, dict):
+        if "locked" in ic:
+            return bool(ic.get("locked"))
+        if "operable" in ic:
+            return not bool(ic.get("operable"))
+    return bool(normalize_input_control(view).get("locked"))
+
+
+def _latest_unlock_event_seq(view: dict[str, Any]) -> int:
+    best = 0
+    for ev in view.get("events") or []:
+        if isinstance(ev, dict) and str(ev.get("kind") or "").strip().lower() == "control_unlocked":
+            seq = ev.get("seq")
+            if isinstance(seq, (int, float)) and int(seq) > best:
+                best = int(seq)
+    return best
 
 
 def stance_parameters(plan: dict[str, Any]) -> dict[str, Any]:
@@ -841,6 +872,45 @@ def compute_motor_step(
     nav_grid_path = room.get("navGridPath") or nc_pre.get("navGridPath")
     ms.avoider.sync_room(room_key)
     ms.avoider.load_static_grid(nav_grid_path, rname_pre, cache_dir=nav_cache_dir)
+
+    # FastBrain pure binary control gate: consumes ONLY locked/operable and
+    # control_unlocked edges (never branches on lock reason strings).
+    control_locked = _is_control_locked(view)
+    if control_locked:
+        ms.was_control_locked = True
+        ms.active_button = 0
+        ms.press_until = -1.0
+        ms.arrived_hold_key = None
+        ms.avoider.reset_window()
+        ms.avoider.reset_progress_timer(now)
+        if modals.get("roomIntroActive"):
+            return {"type": "wait", "moveX": 0.0, "moveY": 0.0, "buttons": 0, "reason": "room_intro_materialize"}
+        if modals.get("cutsceneLock"):
+            if now - ms.last_cutscene_at >= 1.2:
+                ms.last_cutscene_at = now
+                return {"type": "cutscene_skip"}
+            return {"type": "wait", "moveX": 0.0, "moveY": 0.0, "buttons": 0, "reason": "cutscene_wait"}
+        if modals.get("dialogue"):
+            if now - ms.last_talk_at >= 0.7:
+                ms.last_talk_at = now
+                dlg_dec = plan.get("dialogueDecision") if isinstance(plan.get("dialogueDecision"), dict) else {}
+                return {"type": "talk", "op": str(dlg_dec.get("op") or "advance")}
+            return {"type": "wait", "moveX": 0.0, "moveY": 0.0, "buttons": 0, "reason": "dialogue_wait"}
+        return {"type": "stop", "moveX": 0.0, "moveY": 0.0, "buttons": 0, "reason": "control_locked"}
+
+    unlock_seq = _latest_unlock_event_seq(view)
+    if ms.was_control_locked or unlock_seq > ms.last_unlock_event_seq:
+        ms.was_control_locked = False
+        ms.control_unlocked_at = now
+        if unlock_seq > ms.last_unlock_event_seq:
+            ms.last_unlock_event_seq = unlock_seq
+        ms.hub_best_dist = None
+        ms.hub_progress_at = now
+        ms.rew_best_dist = None
+        ms.rew_progress_at = now
+        ms.avoider.reset_window(hero.get("x"), hero.get("y"), now)
+        ms.avoider.reset_progress_timer(now)
+
     ms.avoider.ingest_radar(hero.get("x"), hero.get("y"), view.get("nearbyClearance"), now)
     # D107b hard gate: when there are 0 attackable enemies in room/viewport, FastBrain movement tools
     # (steer_dir / combat_engage / navigate_to / dash) are strictly no-op so routine pathfinding runs
@@ -861,25 +931,6 @@ def compute_motor_step(
         )
     )
     unstuck_nav_override = None
-
-    if modals.get("roomIntroActive"):
-        ms.avoider.reset_window()
-        return {"type": "wait", "reason": "room_intro_materialize"}
-
-    if modals.get("cutsceneLock"):
-        ms.avoider.reset_window()
-        if now - ms.last_cutscene_at >= 1.2:
-            ms.last_cutscene_at = now
-            return {"type": "cutscene_skip"}
-        return {"type": "wait", "reason": "cutscene_wait"}
-
-    if modals.get("dialogue") or hero.get("blocked") == "dialogue":
-        ms.avoider.reset_window()
-        if now - ms.last_talk_at >= 0.7:
-            ms.last_talk_at = now
-            dlg_dec = plan.get("dialogueDecision") if isinstance(plan.get("dialogueDecision"), dict) else {}
-            return {"type": "talk", "op": str(dlg_dec.get("op") or "advance")}
-        return {"type": "wait", "reason": "dialogue_wait"}
 
     # Pure-player Crossroads local navigation (D105: ZERO hardcoded scene waypoints;
     # Fast Brain + general LocalNavigator handle real-time pathing & obstacle avoidance;
@@ -1727,6 +1778,9 @@ class DualBrainRunner:
             "boonDecision": None,
             "boonChosen": False,
             "boonGranted": None,
+            "controlLockEvents": 0,
+            "controlUnlockEvents": 0,
+            "controlSituation": "已恢复可操作",
             "timeline": [],
             "goalAchieved": False,
             "stopReason": "",
@@ -1734,6 +1788,7 @@ class DualBrainRunner:
         self._requested_boon_ops: set[str] = set()
         self._initial_grant_seq: int | None = None
         self._visited_places: set[str] = set()
+        self._control_situation: str = "已恢复可操作"
 
     def _log(self, msg: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -2101,8 +2156,39 @@ class DualBrainRunner:
         self._coalesced_game_events.clear()
         self._coalesce_deadline = 0.0
 
-        # Ignore pure cutscene_start noise if it is the only event in the batch
-        if all(str(e.get("kind") or "").strip().lower() == "cutscene_start" for e in batch):
+        # Sync SlowBrain cognitive situation from control_locked / control_unlocked
+        # without burning expensive LLM turns on transient system-nav scatter locks.
+        ic_now = view.get("inputControl") if isinstance(view.get("inputControl"), dict) else normalize_input_control(view)
+        if isinstance(ic_now.get("situation"), str) and ic_now["situation"]:
+            self._control_situation = ic_now["situation"]
+            self.stats["controlSituation"] = ic_now["situation"]
+
+        def _is_transient_control_ev(ev: dict[str, Any]) -> bool:
+            ek = str(ev.get("kind") or "").strip().lower()
+            if ek in ("cutscene_start", "control_unlocked"):
+                return True
+            if ek == "control_locked":
+                edata = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+                reasons = edata.get("reasons") if isinstance(edata.get("reasons"), list) else []
+                transient = {"seatNav", "roomIntro"}
+                return bool(reasons) and all(str(r) in transient for r in reasons)
+            return False
+
+        for ev in batch:
+            ek = str(ev.get("kind") or "").strip().lower()
+            if ek in ("control_locked", "control_unlocked"):
+                edata = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+                sit = str(edata.get("situation") or ev.get("summary") or self._control_situation)
+                self._control_situation = sit
+                self.stats["controlSituation"] = sit
+                if ek == "control_locked":
+                    self.stats["controlLockEvents"] = int(self.stats.get("controlLockEvents", 0)) + 1
+                else:
+                    self.stats["controlUnlockEvents"] = int(self.stats.get("controlUnlockEvents", 0)) + 1
+                self.bb.push_event(ek, sit, priority="low")
+
+        # Ignore batches that contain only transient control/cutscene notifications
+        if all(_is_transient_control_ev(e) for e in batch):
             return []
 
         best_trigger = "game_event"
@@ -2186,13 +2272,7 @@ class DualBrainRunner:
                 continue
             modals_info = view.get("modals") or {}
             hero_info = view.get("hero") or {}
-            if (
-                modals_info.get("roomIntroActive")
-                or modals_info.get("boon")
-                or modals_info.get("cutsceneLock")
-                or modals_info.get("cutscenePlayActive")
-                or hero_info.get("inputAllowed") is False
-            ):
+            if _is_control_locked(view) or modals_info.get("boon"):
                 self._stop.wait(timeout=0.35)
                 continue
 
