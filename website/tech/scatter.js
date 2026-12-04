@@ -1074,6 +1074,7 @@ const SIM_COPY = {
     cacheTipL2: "L2 Domain HIT! Flood-Fill + Obstacle SDF reused from LRU (~0ms) while solving fresh N.",
     cacheTipL3: "L3 Solution HIT! Full QP scatter & A* solution served directly from LRU cache (<0.01ms hot hit).",
     canvasTagUnreachable: "Unreachable / Out of 320px",
+    canvasTagWall: "1-Cell Wall",
     canvasTagAnchor: "x₀ Anchor",
     hintAnchor: "Click/drag open cells to move x₀ · Change N for L2 HIT · Click Play Scatter for L3 HIT",
     hintDraw: "Click/drag to paint walls · Automatically increments MapLoads and invalidates L1/L2/L3 cache",
@@ -1138,6 +1139,7 @@ const SIM_COPY = {
     cacheTipL2: "L2 Domain HIT！局部 Flood-Fill 连通域与 SDF 直接命中 LRU（0ms），仅对新人数 N 执行轻量 QP。",
     cacheTipL3: "L3 Solution HIT！完整二次优化散射终点解与 A* 路径直接命中 LRU 缓存，热耗时压至微秒级（<0.01ms）！",
     canvasTagUnreachable: "不可达 / 超 320px 界",
+    canvasTagWall: "1 格薄墙",
     canvasTagAnchor: "x₀ 锚点",
     hintAnchor: "点击/拖拽可行格移动锚点 x₀ · 改人数 N 观察 L2 命中 · 点「播放散开动画」观察 L3 命中",
     hintDraw: "按下拖拽绘制墙体 · 自动推进 MapLoads 并失效全部三级缓存",
@@ -1485,7 +1487,8 @@ function drawSim() {
   const cellH = cssH / GRID_ROWS;
   const scale = Math.min(cellW, cellH);
 
-  ctx.fillStyle = "#0b110e";
+  // 1. Base recessed dark floor
+  ctx.fillStyle = "#0c1115";
   ctx.fillRect(0, 0, cssW, cssH);
 
   // Track unreachable right-chamber centroid for Thin-Wall badge
@@ -1493,36 +1496,25 @@ function drawSim() {
   let rightUnreachSumY = 0;
   let rightUnreachCount = 0;
 
+  // Pass 1A: Draw all walkable floor cells (reachable road vs unreachable floor)
   for (let r = 0; r < GRID_ROWS; r++) {
     for (let c = 0; c < GRID_COLS; c++) {
       const idx = cellIndex(c, r);
+      if (domain.grid[idx] !== 0) continue;
+
       const x = c * cellW;
       const y = r * cellH;
-      const blocked = domain.grid[idx] !== 0;
-
-      if (blocked) {
-        ctx.fillStyle = "#1c2622";
-        ctx.fillRect(x, y, cellW + 0.5, cellH + 0.5);
-        ctx.strokeStyle = "#2b3b34";
-        ctx.lineWidth = 0.75;
-        ctx.strokeRect(x + 0.5, y + 0.5, cellW - 1, cellH - 1);
-        ctx.strokeStyle = "rgba(255,255,255,0.035)";
-        ctx.beginPath();
-        ctx.moveTo(x + 2, y + cellH - 2);
-        ctx.lineTo(x + cellW - 2, y + 2);
-        ctx.stroke();
-        continue;
-      }
-
       const inDomain = domain.domainMask[idx] === 1;
+
       if (!inDomain) {
-        ctx.fillStyle = "#111618";
+        // Recessed flat floor outside Flood-Fill domain / across thin wall
+        ctx.fillStyle = "#10161c";
         ctx.fillRect(x, y, cellW + 0.5, cellH + 0.5);
-        ctx.strokeStyle = "rgba(148, 163, 175, 0.075)";
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = "rgba(154, 174, 192, 0.09)";
+        ctx.lineWidth = 0.85;
         ctx.beginPath();
-        ctx.moveTo(x, y + cellH);
-        ctx.lineTo(x + cellW, y);
+        ctx.moveTo(x + 1, y + cellH - 1);
+        ctx.lineTo(x + cellW - 1, y + 1);
         ctx.stroke();
         if (uiState.presetId === "thin_wall" && c > 18) {
           rightUnreachSumX += c + 0.5;
@@ -1530,55 +1522,137 @@ function drawSim() {
           rightUnreachCount++;
         }
       } else {
+        // Walkable road inside Flood-Fill connected domain Ω_walk:
+        // keep recessed dark ground clearly readable, with subtle translucent floor tint
+        ctx.fillStyle = "#0e1714";
+        ctx.fillRect(x, y, cellW + 0.5, cellH + 0.5);
+
         if (layers.sdf) {
           const norm = Math.min(1, domain.sdf[idx] / Math.max(3.2, domain.maxSdf * 0.8));
-          const red = Math.round(36 * (1 - norm) + 18 * norm);
-          const grn = Math.round(42 * (1 - norm) + 92 * norm);
-          const blu = Math.round(36 * (1 - norm) + 74 * norm);
-          const alpha = layers.flood ? 0.58 + 0.34 * norm : 0.44 + 0.3 * norm;
-          ctx.fillStyle = `rgba(${red}, ${grn}, ${blu}, ${alpha.toFixed(2)})`;
+          const alpha = layers.flood ? 0.07 + 0.21 * norm : 0.05 + 0.17 * norm;
+          ctx.fillStyle = `rgba(54, 214, 160, ${alpha.toFixed(3)})`;
           ctx.fillRect(x, y, cellW + 0.5, cellH + 0.5);
         } else if (layers.flood) {
-          ctx.fillStyle = "rgba(38, 118, 90, 0.32)";
+          ctx.fillStyle = "rgba(58, 206, 154, 0.13)";
           ctx.fillRect(x, y, cellW + 0.5, cellH + 0.5);
-        } else {
-          ctx.fillStyle = "#101815";
-          ctx.fillRect(x, y, cellW + 0.5, cellH + 0.5);
-        }
-
-        if (layers.flood) {
-          ctx.strokeStyle = "rgba(104, 218, 174, 0.42)";
-          ctx.lineWidth = 1.15;
-          if (r > 0 && domain.domainMask[cellIndex(c, r - 1)] === 0 && domain.grid[cellIndex(c, r - 1)] === 0) {
-            ctx.beginPath();
-            ctx.moveTo(x, y + 0.5);
-            ctx.lineTo(x + cellW, y + 0.5);
-            ctx.stroke();
-          }
-          if (r < GRID_ROWS - 1 && domain.domainMask[cellIndex(c, r + 1)] === 0 && domain.grid[cellIndex(c, r + 1)] === 0) {
-            ctx.beginPath();
-            ctx.moveTo(x, y + cellH - 0.5);
-            ctx.lineTo(x + cellW, y + cellH - 0.5);
-            ctx.stroke();
-          }
-          if (c > 0 && domain.domainMask[cellIndex(c - 1, r)] === 0 && domain.grid[cellIndex(c - 1, r)] === 0) {
-            ctx.beginPath();
-            ctx.moveTo(x + 0.5, y);
-            ctx.lineTo(x + 0.5, y + cellH);
-            ctx.stroke();
-          }
-          if (c < GRID_COLS - 1 && domain.domainMask[cellIndex(c + 1, r)] === 0 && domain.grid[cellIndex(c + 1, r)] === 0) {
-            ctx.beginPath();
-            ctx.moveTo(x + cellW - 0.5, y);
-            ctx.lineTo(x + cellW - 0.5, y + cellH);
-            ctx.stroke();
-          }
         }
       }
 
-      ctx.strokeStyle = "rgba(184, 232, 198, 0.045)";
+      // Subtle flat floor tile grid
+      ctx.strokeStyle = inDomain ? "rgba(164, 228, 198, 0.08)" : "rgba(160, 180, 196, 0.055)";
       ctx.lineWidth = 0.6;
-      ctx.strokeRect(x, y, cellW, cellH);
+      ctx.strokeRect(x + 0.3, y + 0.3, cellW - 0.6, cellH - 0.6);
+
+      // Soft cast drop-shadow onto floor below/right of raised walls
+      const wallAbove = r > 0 && domain.grid[cellIndex(c, r - 1)] !== 0;
+      const wallLeft = c > 0 && domain.grid[cellIndex(c - 1, r)] !== 0;
+      if (wallAbove) {
+        const sh = Math.min(6, cellH * 0.28);
+        const grad = ctx.createLinearGradient(x, y, x, y + sh);
+        grad.addColorStop(0, "rgba(0, 0, 0, 0.58)");
+        grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, y, cellW + 0.5, sh);
+      }
+      if (wallLeft) {
+        const sw = Math.min(6, cellW * 0.28);
+        const grad = ctx.createLinearGradient(x, y, x + sw, y);
+        grad.addColorStop(0, "rgba(0, 0, 0, 0.45)");
+        grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, y, sw, cellH + 0.5);
+      }
+
+      // Crisp Flood-Fill domain perimeter border where reachable meets unreachable floor
+      if (inDomain && layers.flood) {
+        ctx.strokeStyle = "rgba(104, 224, 178, 0.72)";
+        ctx.lineWidth = 1.65;
+        if (r > 0 && domain.domainMask[cellIndex(c, r - 1)] === 0 && domain.grid[cellIndex(c, r - 1)] === 0) {
+          ctx.beginPath();
+          ctx.moveTo(x, y + 0.8);
+          ctx.lineTo(x + cellW, y + 0.8);
+          ctx.stroke();
+        }
+        if (r < GRID_ROWS - 1 && domain.domainMask[cellIndex(c, r + 1)] === 0 && domain.grid[cellIndex(c, r + 1)] === 0) {
+          ctx.beginPath();
+          ctx.moveTo(x, y + cellH - 0.8);
+          ctx.lineTo(x + cellW, y + cellH - 0.8);
+          ctx.stroke();
+        }
+        if (c > 0 && domain.domainMask[cellIndex(c - 1, r)] === 0 && domain.grid[cellIndex(c - 1, r)] === 0) {
+          ctx.beginPath();
+          ctx.moveTo(x + 0.8, y);
+          ctx.lineTo(x + 0.8, y + cellH);
+          ctx.stroke();
+        }
+        if (c < GRID_COLS - 1 && domain.domainMask[cellIndex(c + 1, r)] === 0 && domain.grid[cellIndex(c + 1, r)] === 0) {
+          ctx.beginPath();
+          ctx.moveTo(x + cellW - 0.8, y);
+          ctx.lineTo(x + cellW - 0.8, y + cellH);
+          ctx.stroke();
+        }
+      }
+    }
+  }
+
+  // Pass 1B: Draw all raised solid stone/masonry walls on top of floor
+  for (let r = 0; r < GRID_ROWS; r++) {
+    for (let c = 0; c < GRID_COLS; c++) {
+      const idx = cellIndex(c, r);
+      if (domain.grid[idx] === 0) continue;
+
+      const x = c * cellW;
+      const y = r * cellH;
+
+      // Solid stone block body (warm cool-slate masonry, clearly elevated & distinct from dark floor)
+      ctx.fillStyle = "#48535c";
+      ctx.fillRect(x, y, cellW + 0.5, cellH + 0.5);
+
+      // Subtle brick/masonry mortar seams so walls read instantly as solid blocks
+      ctx.strokeStyle = "rgba(18, 24, 29, 0.42)";
+      ctx.lineWidth = 0.85;
+      const midY = y + cellH * 0.5;
+      ctx.beginPath();
+      ctx.moveTo(x, midY);
+      ctx.lineTo(x + cellW, midY);
+      const seamX1 = x + ((r % 2 === 0) ? cellW * 0.5 : cellW * 0.25);
+      const seamX2 = x + ((r % 2 === 0) ? cellW * 0.18 : cellW * 0.72);
+      ctx.moveTo(seamX1, y);
+      ctx.lineTo(seamX1, midY);
+      ctx.moveTo(seamX2, midY);
+      ctx.lineTo(seamX2, y + cellH);
+      ctx.stroke();
+
+      // Subtle top highlight inside each masonry block
+      ctx.fillStyle = "rgba(225, 236, 244, 0.08)";
+      ctx.fillRect(x + 1, y + 1, cellW - 2, Math.max(2, cellH * 0.22));
+
+      // Crisp stone coping & bevel only on exposed edges facing walkable floor
+      const openTop = r > 0 && domain.grid[cellIndex(c, r - 1)] === 0;
+      const openBottom = r < GRID_ROWS - 1 && domain.grid[cellIndex(c, r + 1)] === 0;
+      const openLeft = c > 0 && domain.grid[cellIndex(c - 1, r)] === 0;
+      const openRight = c < GRID_COLS - 1 && domain.grid[cellIndex(c + 1, r)] === 0;
+
+      if (openTop) {
+        ctx.fillStyle = "#b8c9d4";
+        ctx.fillRect(x, y, cellW + 0.5, 2.2);
+      }
+      if (openLeft) {
+        ctx.fillStyle = "#9fb3c0";
+        ctx.fillRect(x, y, 2.0, cellH + 0.5);
+      }
+      if (openBottom) {
+        ctx.fillStyle = "#222a30";
+        ctx.fillRect(x, y + cellH - 2.6, cellW + 0.5, 2.6);
+        ctx.fillStyle = "#8da2b0";
+        ctx.fillRect(x, y + cellH - 3.6, cellW + 0.5, 1.0);
+      }
+      if (openRight) {
+        ctx.fillStyle = "#263038";
+        ctx.fillRect(x + cellW - 2.4, y, 2.4, cellH + 0.5);
+        ctx.fillStyle = "#8da2b0";
+        ctx.fillRect(x + cellW - 3.4, y, 1.0, cellH + 0.5);
+      }
     }
   }
 
@@ -1624,6 +1698,32 @@ function drawSim() {
     ctx.stroke();
     ctx.fillStyle = "#9fb0b8";
     ctx.fillText(label, ux, uy + 0.5);
+  }
+
+  // Partition wall label on Thin-Wall preset so wall vs floor reads at a glance
+  if (uiState.presetId === "thin_wall" && domain.grid[cellIndex(18, 3)] !== 0 && domain.grid[cellIndex(18, 4)] !== 0) {
+    const wx = 18.5 * cellW;
+    const wy = 3.2 * cellH;
+    ctx.save();
+    ctx.font = `700 ${Math.max(10, Math.round(scale * 0.48))}px system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const wLabel = s.canvasTagWall;
+    const wTw = ctx.measureText(wLabel).width + 14;
+    ctx.fillStyle = "rgba(32, 40, 46, 0.94)";
+    ctx.strokeStyle = "#b8c9d4";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === "function") {
+      ctx.roundRect(wx - wTw / 2, wy - 10, wTw, 20, 999);
+    } else {
+      ctx.rect(wx - wTw / 2, wy - 10, wTw, 20);
+    }
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#e6eff5";
+    ctx.fillText(wLabel, wx, wy + 0.5);
+    ctx.restore();
   }
 
   // 2. Legacy Fixed-Ring Comparison Overlay

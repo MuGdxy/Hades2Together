@@ -1977,6 +1977,20 @@
   flex-shrink: 0;
 }
 
+.sc-lg-wall {
+  border-radius: 2px;
+  border: 1px solid #a3b6c2;
+  border-top-width: 2px;
+  background: linear-gradient(180deg, #56636d 0%, #465159 55%, #374148 100%);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+}
+
+.sc-lg-road {
+  border-radius: 2px;
+  border: 1px solid rgba(104, 224, 178, 0.72);
+  background: linear-gradient(135deg, #101b17 0%, #17352a 100%);
+}
+
 .sc-lg-anchor {
   border-radius: 50%;
   border: 2px solid var(--gold);

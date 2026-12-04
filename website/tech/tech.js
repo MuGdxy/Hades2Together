@@ -1,5 +1,5 @@
 import { buildStateHash, getInitialLanguage, saveLanguage } from "../assets/spoilers.js";
-import { initScatterDemo, refreshScatterLanguage } from "./scatter.js?v=v012-1";
+import { initScatterDemo, refreshScatterLanguage } from "./scatter.js?v=v012-3";
 
 const copy = {
   en: {
@@ -313,6 +313,8 @@ const copy = {
     telDist: "Min Pairwise d_min",
     telWall: "Worst Wall Margin",
     telErrors: "Cross-Wall / Blocked Errors",
+    scLgWall: "Solid Wall",
+    scLgRoad: "Walkable Road (Ω_walk)",
     scLgAnchor: "Anchor x₀",
     scLgSeat: "D123 Optimal Slot",
     scLgLegacy: "Legacy Cross-Wall / Blocked",
@@ -697,6 +699,8 @@ const copy = {
     telDist: "两两最小间距 d_min",
     telWall: "最差离墙余量",
     telErrors: "跨墙 / 阻挡错误对比",
+    scLgWall: "墙体障碍",
+    scLgRoad: "可行走路面 (Ω_walk)",
     scLgAnchor: "锚点 x₀",
     scLgSeat: "D123 最优站位",
     scLgLegacy: "传统环跨墙 / 嵌墙错点",
