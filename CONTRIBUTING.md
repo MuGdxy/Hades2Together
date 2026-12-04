@@ -26,6 +26,12 @@ Hades2Together 只合并**有价值、高质量、有数学洞见、具通用性
    - 仅允许收敛在有限、正交的窄接口适配层（`SeatContext`、`GuestGate`、`PresMirror`、`CutsceneBarrier`、`AuthSink`、`HubLocal`、`SeatNav`、`native/`），禁止业务模块散落重复钩子或越界修改原版全局。
 3. **强制显式文档化闭源必要性**：
    - 留在 `src/hack/` 或 `native/` 中的每处引擎适配，必须在文件头注释与架构/技术文档中明确写清为何无法避免（例如 *Hades II* 闭源引擎仅提供单一 `CurrentRun.Hero` 与进程级单图 `LoadMap`）、其不变量以及引入发行版。
+4. **规范动作基（Canonical Action Basis）与不变量封闭性（D126）**：
+   - 所有面向用户或用于测试/演出的操作必须收束为少量正交原子动作构成的 **规范动作基 $\mathcal{A}$**，每个原子动作严格守住统一全局状态不变量 $\{I\}\,a\,\{I\}$（控制权与锁洁净、双端位置与朝向同步、物理速度与步态自洽、可见传送必带特效、`seatContext` 零泄漏）。
+   - 单个动作合法则任意串行组合必然合法，将验证复杂度从 $O(m^k)$ 组合爆炸降回 $O(m)$；若组合出现异样，直接定位违背不变量的原子动作而非堆补丁。
+5. **零魔法数原则（D126）**：
+   - 严禁在算法、控制回路、流控或平滑插值逻辑中隐式硬编码魔法数字；
+   - 所有可调数值参数必须暴露至集中配置（`src/config.lua` / 对应选项表），并显式声明 **默认值、合法范围（`min`/`max`）、单位与物理/数学含义**，且必须同步文档化。
 
 ---
 
@@ -51,7 +57,10 @@ Hades2Together merges only **high-value, general, mathematically grounded** mech
 
 1. **Mapping / Representation First**: Rarely does engineering require inventing new mathematics. Almost every hard co-op problem becomes solvable once mapped onto the right mathematical formulation (computation-graph serializability, deadline-aware min-cost flow, reachability/visibility sink decomposition, flood-fill connected manifolds & SDFs, variational meshing / constrained quadratic optimization, optimal A\*). If a problem seems to require a hack, the representation is wrong.
 2. **Systematic Optimization & Fewer Corner Cases**: A sound mathematical representation admits systematic optimization toward a clear theoretical bound and treats narrow corridors, thin walls, arbitrary party sizes, and concurrent interactions as ordinary inputs under the same invariants—freeing engineering effort to polish real player experience instead of playing whack-a-mole with corner cases.
-3. **Zero-Hack Narrow-Adapter Constitution (D122)**: No per-room, per-boss, or per-cutscene whitelists or magic sleeps. Unavoidable adaptations to the closed-source *Hades II* engine must live inside orthogonal, narrow adapter boundaries (`src/hack/`, `native/`) with explicit documentation of why closed-source constraints make them necessary.
+3. **Zero-Hack Narrow-Adapter, Canonical Action Basis & Zero-Magic-Number Constitution (D122 / D126)**:
+   - No per-room, per-boss, or per-cutscene whitelists or magic sleeps. Unavoidable adaptations to the closed-source *Hades II* engine must live inside orthogonal, narrow adapter boundaries (`src/hack/`, `native/`) with explicit documentation of why closed-source constraints make them necessary.
+   - **Canonical Action Basis ($\{I\}\,a\,\{I\}$)**: Player-facing and test/showcase CLI operations form a small orthogonal basis whose every atomic action preserves global invariant $I$ (clean locks/phasing, tight authority-guest sync, real physics locomotion, VFX-backed teleports, zero context leaks), avoiding $O(m^k)$ combinatorial explosion.
+   - **Zero Magic Numbers**: Every tunable numeric parameter in algorithms, control loops, bandwidth budgets, or smoothing must be configurable with explicit defaults, valid `[min, max]` bounds, units, and documented meaning.
 4. **Four Mandatory PR Review Questions (D124)**:
    - **Theoretical Lineage**: What mathematical/physical/parallel-computing model does this map to, and why is it general?
    - **Convergence & Performance Bounds**: Does it converge deterministically across arbitrary scale (e.g., arbitrary party size $N$ and topology), with profiled real-time latency and bounded caching?
