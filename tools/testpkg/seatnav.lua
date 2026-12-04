@@ -8,6 +8,7 @@
 --   [readback]     seatnav status                   report SeatNavLine, SeatInputBlockLine, hero positions & pair dist
 --   [readback]     seatnav actions [class]          list D125 action classifications (legible | staging_only | readback)
 
+local Aim = import("hack/aim.lua")
 local Session = import("protocol/session.lua")
 local TeleportAction = import("hack/teleport_action.lua")
 local Legible = import("test/legible_actions.lua")
@@ -83,14 +84,18 @@ function SeatNavCmd.cmd(_, words, handlers)
     if type(ax) ~= "number" or type(ay) ~= "number" then
       return "ERR seatnav no_spawn_anchor" .. tail
     end
+    local origAngle = pos[1] and Aim.facing(g, pos[1].id) or nil
     local moved = 0
     for _, h in ipairs(pos) do
       local ok = TeleportAction.run(g, h.id, { OffsetX = math.floor(ax + 0.5), OffsetY = math.floor(ay + 0.5) })
       if ok then moved = moved + 1 end
+      if origAngle ~= nil then
+        Aim.face(g, h.id, origAngle)
+      end
     end
     local after = heroPositions(game)
-    return ("OK seatnav spawnoverlap anchor=%s x=%.1f y=%.1f moved=%d pairDist=%.1f%s"):format(
-      tostring(anchorId or "none"), ax, ay, moved, minPairDist(after), tail)
+    return ("OK seatnav spawnoverlap anchor=%s x=%.1f y=%.1f origAngle=%s moved=%d pairDist=%.1f%s"):format(
+      tostring(anchorId or "none"), ax, ay, origAngle and ("%.1f"):format(origAngle) or "none", moved, minPairDist(after), tail)
 
   elseif sub == "overlap" then
     local minSep = tonumber(clean[3]) or 140
@@ -100,7 +105,7 @@ function SeatNavCmd.cmd(_, words, handlers)
     local anchor = { id = pos[1].id, x = pos[1].x, y = pos[1].y }
     local seats = {}
     for _, h in ipairs(pos) do seats[#seats + 1] = h.seat end
-    local moved, _, diag = game:SeatNavResolveOverlap(anchor, seats, {
+    local moved, results, diag = game:SeatNavResolveOverlap(anchor, seats, {
       async = true,
       minSep = minSep,
       timeout = timeout,
@@ -110,8 +115,19 @@ function SeatNavCmd.cmd(_, words, handlers)
     local st = game:SeatNavStats()
     local locked = {}
     for _, s in ipairs(st.lockedSeats or {}) do locked[#locked + 1] = tostring(s) end
-    return ("OK seatnav overlap moved=%d targetMinSep=%.1f locked=%s%s"):format(
-      moved or 0, diag and diag.minPairDist or 0, #locked > 0 and table.concat(locked, ",") or "none", tail)
+    local tParts = {}
+    for _, r in ipairs(type(results) == "table" and results or {}) do
+      tParts[#tParts + 1] = ("%s:%.1f,%.1f"):format(tostring(r.seat or r.id), r.x or 0, r.y or 0)
+    end
+    local origAng = diag and diag.sharedOrigAngle
+    local hx, hy
+    if origAng then hx, hy = Aim.axes(origAng) end
+    return ("OK seatnav overlap moved=%d targetMinSep=%.1f origAngle=%s heading=%s targets=%s locked=%s%s"):format(
+      moved or 0, diag and diag.minPairDist or 0,
+      origAng and ("%.1f"):format(origAng) or "none",
+      (hx and hy) and ("%.3f,%.3f"):format(hx, hy) or "none",
+      #tParts > 0 and table.concat(tParts, ";") or "none",
+      #locked > 0 and table.concat(locked, ",") or "none", tail)
 
   elseif sub == "gather" then
     local timeout = tonumber(clean[3]) or 4.5
