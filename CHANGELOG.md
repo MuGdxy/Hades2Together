@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.3 (2026-12-04)
+
+- **Windows NSIS Installer (`Hades2Together-Setup.exe`) & Multi-Resolution Brand Icon (D129)**:
+  - Shipped a real `currentUser` Windows NSIS installer (`Hades2Together-Setup.exe`) installing both `h2t-launcher.exe` and `h2t.exe` to `%LOCALAPPDATA%\Hades2Together\` with zero UAC prompts, Desktop & Start Menu shortcuts, and Windows Apps & Features uninstaller.
+  - Replaced the placeholder icon with an original multi-resolution transparent rounded-square icon kit (`16/24/32/48/64/128/256` `icon.ico`, Tauri PNGs, and in-window brand icon).
+  - Kept `Hades2Together-Launcher-v0.1.3-win64.zip` as the seamless in-app atomic update & rollback payload, automatically syncing `DisplayVersion` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hades2Together` on update.
+- **One-Click Launch / Stop Game & Lightweight Isolated Runtime Assembly (D129)**:
+  - Upgraded the Room tab into a player-first game launcher with real **Host & Start Game**, **Join & Start Game**, and **Stop Game** controls, live process PID/log monitoring, and collapsible CLI/JSON plan preview.
+  - Added launch readiness detection (`h2t room readiness` / GUI readiness banner), one-click official release Mod download with SHA-256 verification, and lightweight isolated per-role runtime staging (`Content/` junction with zero disk bloat, per-role `config.lua` overrides, and strict isolation away from retail `Saved Games\Hades II`).
+- **Version Selector, Local Snapshot Rollback & Version Pinning (D127)**:
+  - Added full release catalog browsing (`h2t update list` + GUI version dropdown with Current / Latest / Pinned / Local Offline Cache / Pre-release badges and paired Mod asset links).
+  - Added arbitrary version upgrade/downgrade (`h2t update apply --version <VER>`) and one-click rollback (`h2t update rollback`), automatically snapshotting the running launcher into `<config_dir>/versions/` with SHA-256 manifests and prune protection for offline rollback.
+  - Added version pinning (`update.pinned_version`, `h2t update pin / unpin`) to prevent auto-update prompts from overwriting an intentionally rolled-back version, and removed the legacy hardcoded `0.1.0` frontend fallback version.
+- **End-to-End Agent Voice & Cross-Machine D114 Party Voice Relay (D128)**:
+  - Added strict text-bandwidth `partyVoice` frames (`voice_descriptor` / `interim` / `final`) in `src/protocol/messages.lua`, authoritative seat-enforced routing & rate-limiting in `src/authority/party_voice.lua` + `server.lua`, `GET/POST /api/voice` in `src/authority/web.lua`, and client `rx/tx` JSONL relay in `src/client/party_voice_relay.lua` (reusing existing TCP / Steam SDR / Cloud connections with zero audio payload keys allowed).
+  - Added `AuthorityWebTransport`, `ClientRelayFileTransport`, and the `party_voice_bus.py run` companion CLI, and wired `--voice-pack` / `VoiceOutput` / `PartyVoiceBus` / `voice_io.attach_to_blackboard` (with real-time barge-in) end-to-end inside `tools/player/run_dual_brain.py`.
+
 ## 0.1.2 (2026-12-04)
 
 - **60 Hz Closed-Loop Guest Pause Locomotion & Stale InputBlock Fix (D125)**:

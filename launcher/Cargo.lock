@@ -1355,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "h2t-cli"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "clap",
  "h2t-core",
@@ -1367,7 +1367,7 @@ dependencies = [
 
 [[package]]
 name = "h2t-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "hex",
  "serde",
@@ -1382,7 +1382,7 @@ dependencies = [
 
 [[package]]
 name = "h2t-launcher"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "h2t-core",
  "serde",
