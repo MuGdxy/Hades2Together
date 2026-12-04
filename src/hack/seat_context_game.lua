@@ -83,11 +83,14 @@ function Game:InstallHooks()
     presMirror = self:PresMirrorHooks(),
     -- Authority presentation slimming (D078/D079, hack/authlean.lua).
     authlean = self:AuthleanHooks(),
+    -- D111/M5.2: /DisableAudio=true PlaySpeech semantic stub (hack/headless_audio.lua).
+    headlessAudio = type(self.HeadlessAudioHooks) == "function" and self:HeadlessAudioHooks() or {},
   }, HOOKED_ELSEWHERE)
   local s = self:SeatContext()
   if s.installed then SeatContext.install(s, g, reg) end
   self.hooksClass = getmetatable(self) and getmetatable(self).__index
   self.hooksAuthPresentation = config ~= nil and config.authorityPresentation == true
+  self.hooksHeadlessAudio = type(self.HeadlessAudioEnabled) == "function" and self:HeadlessAudioEnabled() or false
 end
 
 -- A hot reload gives this instance a new class: sync the hooks once more
@@ -96,7 +99,10 @@ function Game:RefreshHooks()
   if not self.session or not Session.isAuthority(self.session) then return end
   local class = getmetatable(self) and getmetatable(self).__index
   local authPres = config ~= nil and config.authorityPresentation == true
-  if class ~= self.hooksClass or authPres ~= self.hooksAuthPresentation then self:InstallHooks() end
+  local headlessAudio = type(self.HeadlessAudioEnabled) == "function" and self:HeadlessAudioEnabled() or false
+  if class ~= self.hooksClass or authPres ~= self.hooksAuthPresentation or headlessAudio ~= self.hooksHeadlessAudio then
+    self:InstallHooks()
+  end
   Hooks.ensure(self:Hooks(), rom.game)
 end
 

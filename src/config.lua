@@ -8,7 +8,8 @@ local CONFIG_KEYS = {
     "followTimeout", "presenceSuspectSeconds", "presenceOfflineSeconds",
     "connectSeconds", "welcomeSeconds", "talkAutoTimeout",
     "diagnostics", "scale", "webEnabled", "webBind", "webPort",
-    "authorityPresentation", "aggroLastAttacker", "seatContextRepresentative",
+    "authorityPresentation", "headlessAudioStub", "headlessUpdatePump",
+    "aggroLastAttacker", "seatContextRepresentative",
     "seatAppearance", "seatRing",
     "steamEnabled", "steamVirtualPort", "steamLobbyType",
   },
@@ -20,7 +21,8 @@ local CONFIG_KEYS = {
     "roomSyncTimeout", "roomSyncIdleSeconds", "cutsceneTimeout",
     "followTimeout", "presenceSuspectSeconds", "presenceOfflineSeconds",
     "connectSeconds", "welcomeSeconds", "talkAutoTimeout",
-    "authorityPresentation", "h2tSaveEnabled", "h2tSaveRestore",
+    "authorityPresentation", "headlessAudioStub", "headlessUpdatePump",
+    "h2tSaveEnabled", "h2tSaveRestore",
     "diagnostics", "seatContextRepresentative", "aggroLastAttacker",
   },
 }
@@ -102,6 +104,17 @@ local cfg = {
   -- dialogue box, screen, line presentation functions). World state is the
   -- same either way (tests/dialogue_stock.lua runs both).
   authorityPresentation = false,
+  -- D111 (M5.2 headless authority): when true (or when engine /DisableAudio=true
+  -- is active on the authority), synthesize a non-zero speechId whenever retail
+  -- PlaySpeech returns 0 and notify waitUntil(line.Cue) on the next frame so
+  -- AudioLogic.lua:840-905 preserves SpeechRecord / PostLineFunctionName semantics.
+  -- Default false: 100% zero behavior change for normal clients.
+  headlessAudioStub = false,
+  -- D111 (M5.2 headless authority): when true (or when native h2t_headless_status()
+  -- reports appUpdatePump=true) and rom.data.h2t_headless_on_update is available,
+  -- bind the authority frame() pump to App::Update instead of add_always_draw_imgui.
+  -- Default false: 100% backward compatible with add_always_draw_imgui.
+  headlessUpdatePump = false,
   -- D079: seconds a shared dialogue's auto line waits for its reporting window
   -- (the initiator, else the representative seat) before the authority moves
   -- it on (timeout guard, readback auto-timeout). Not a presentation time.

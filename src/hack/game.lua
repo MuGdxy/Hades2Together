@@ -59,6 +59,7 @@ Game.PARTS = {
   "hack/room_intro.lua", -- room entrance presentation and biome/info banner capture (D098)
   "hack/pres_mirror.lua", -- unified declarative presentation primitive mirror (D099)
   "hack/authlean.lua", -- authority presentation slimming (D078/D079, config.authorityPresentation)
+  "hack/headless_audio.lua", -- D111/M5.2: /DisableAudio=true PlaySpeech semantic stub (config.headlessAudioStub)
   "hack/h2t_save.lua", -- the authority's own save at retail's autosave moments, restore on start (perseat, D083)
   "hack/seat_down.lua", -- down seats and the end of a night (D026, D061-3, D080)
   "hack/closure_link.lua", -- players carry their own closure in and out, clone choice (D088)
@@ -114,6 +115,7 @@ function Game:Step(dt, tick)
     if ok then ok, err = pcall(self.UpdateWorldBuy, self) end
     if ok then ok, err = pcall(self.UpdateRunClear, self) end
     if ok then ok, err = pcall(self.UpdateCutsceneBarrier, self) end
+    if ok and type(self.FlushHeadlessAudio) == "function" then ok, err = pcall(self.FlushHeadlessAudio, self) end
     if not ok and err ~= self.exitVoteError then rom.log.warning("[H2T-exit] " .. tostring(err)) end
     self.exitVoteError = not ok and err or nil
   end
