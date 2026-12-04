@@ -57,6 +57,13 @@ fn every_command_and_subcommand_provides_complete_help() {
         &["memory", "push-pr", "--help"],
         &["debug", "--help"],
         &["debug", "report", "--help"],
+        &["update", "--help"],
+        &["update", "check", "--help"],
+        &["update", "list", "--help"],
+        &["update", "apply", "--help"],
+        &["update", "rollback", "--help"],
+        &["update", "pin", "--help"],
+        &["update", "unpin", "--help"],
     ];
 
     for args in help_invocations {
@@ -479,4 +486,345 @@ fn cli_end_to_end_json_workflows_and_exit_codes() {
         "false",
     ]);
     assert_eq!(upd_cfg.status.code(), Some(0));
+}
+
+#[test]
+fn cli_d127_version_list_offline_rollback_switch_and_pin_e2e() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let cfg_str = cfg_dir.to_string_lossy().to_string();
+    let versions_dir = tmp.path().join("versions");
+    let versions_str = versions_dir.to_string_lossy().to_string();
+    let install_dir = tmp.path().join("install");
+    let install_str = install_dir.to_string_lossy().to_string();
+    let stage_dir = tmp.path().join("updates");
+    let stage_str = stage_dir.to_string_lossy().to_string();
+
+    // Seed fake install (v0.1.2) and local cached snapshot (v0.1.1 + v0.1.0)
+    fs::create_dir_all(&install_dir).unwrap();
+    fs::write(install_dir.join("h2t-launcher.exe"), b"launcher-v012").unwrap();
+    fs::create_dir_all(versions_dir.join("v0.1.1")).unwrap();
+    fs::write(versions_dir.join("v0.1.1").join("h2t-launcher.exe"), b"launcher-v011").unwrap();
+    fs::create_dir_all(versions_dir.join("v0.1.0")).unwrap();
+    fs::write(versions_dir.join("v0.1.0").join("h2t-launcher.exe"), b"launcher-v010").unwrap();
+
+    // Seed deterministic local feed with Mod asset
+    let feed_path = tmp.path().join("releases-d127.json");
+    let feed_json = r#"[
+      {
+        "tag_name": "v0.2.0",
+        "name": "Hades2Together v0.2.0",
+        "draft": false,
+        "prerelease": false,
+        "html_url": "https://github.com/MuGdxy/Hades2Together/releases/tag/v0.2.0",
+        "published_at": "2026-12-10T00:00:00Z",
+        "body": "v0.2.0 notes",
+        "assets": [
+          {
+            "name": "Hades2Together-Launcher-v0.2.0-win64.zip",
+            "state": "uploaded",
+            "size": 2048,
+            "browser_download_url": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.2.0/Hades2Together-Launcher-v0.2.0-win64.zip"
+          },
+          {
+            "name": "Hades2Together-Mod-v0.2.0.zip",
+            "state": "uploaded",
+            "size": 1024,
+            "browser_download_url": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.2.0/Hades2Together-Mod-v0.2.0.zip"
+          },
+          {
+            "name": "SHA256SUMS.txt",
+            "state": "uploaded",
+            "size": 128,
+            "browser_download_url": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.2.0/SHA256SUMS.txt"
+          }
+        ]
+      },
+      {
+        "tag_name": "v0.1.2",
+        "name": "Hades2Together v0.1.2",
+        "draft": false,
+        "prerelease": false,
+        "html_url": "https://github.com/MuGdxy/Hades2Together/releases/tag/v0.1.2",
+        "published_at": "2026-12-04T00:00:00Z",
+        "body": "v0.1.2 notes",
+        "assets": [
+          {
+            "name": "Hades2Together-Launcher-v0.1.2-win64.zip",
+            "state": "uploaded",
+            "size": 1900,
+            "browser_download_url": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.2/Hades2Together-Launcher-v0.1.2-win64.zip"
+          }
+        ]
+      }
+    ]"#;
+    fs::write(&feed_path, feed_json).unwrap();
+    let feed_str = feed_path.to_string_lossy().to_string();
+    let missing_feed = tmp.path().join("does-not-exist.json");
+    let missing_feed_str = missing_feed.to_string_lossy().to_string();
+
+    // 1. config set update.max_cached_versions valid + out-of-range
+    let max_ok = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "config",
+        "set",
+        "update.max_cached_versions",
+        "8",
+    ]);
+    assert_eq!(max_ok.status.code(), Some(0));
+    let max_bad = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "config",
+        "set",
+        "update.max_cached_versions",
+        "99",
+    ]);
+    assert_eq!(max_bad.status.code(), Some(3));
+
+    // 2. pin + check reports suppressedByPin + modAsset + cachedVersions; then unpin
+    let pin_out = run_h2t(&["--config-dir", &cfg_str, "--json", "update", "pin", "v0.1.2"]);
+    assert_eq!(pin_out.status.code(), Some(0));
+    let pin_json: serde_json::Value = serde_json::from_slice(&pin_out.stdout).unwrap();
+    assert_eq!(pin_json["pinnedVersion"], "0.1.2");
+
+    let chk_out = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "check",
+        "--current-version",
+        "0.1.2",
+        "--versions-dir",
+        &versions_str,
+        "--feed-file",
+        &feed_str,
+    ]);
+    assert_eq!(chk_out.status.code(), Some(0));
+    let chk_json: serde_json::Value = serde_json::from_slice(&chk_out.stdout).unwrap();
+    assert_eq!(chk_json["updateAvailable"], true);
+    assert_eq!(chk_json["suppressedByPin"], true);
+    assert_eq!(chk_json["pinnedVersion"], "0.1.2");
+    assert_eq!(chk_json["modAsset"]["name"], "Hades2Together-Mod-v0.2.0.zip");
+    assert_eq!(chk_json["cachedVersions"].as_array().unwrap().len(), 2);
+
+    let unpin_out = run_h2t(&["--config-dir", &cfg_str, "--json", "update", "unpin"]);
+    assert_eq!(unpin_out.status.code(), Some(0));
+    let unpin_json: serde_json::Value = serde_json::from_slice(&unpin_out.stdout).unwrap();
+    assert!(unpin_json["pinnedVersion"].is_null());
+
+    // 3. update list merges remote + local snapshots
+    let list_out = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "list",
+        "--current-version",
+        "0.1.2",
+        "--versions-dir",
+        &versions_str,
+        "--feed-file",
+        &feed_str,
+    ]);
+    assert_eq!(list_out.status.code(), Some(0));
+    let list_json: serde_json::Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(list_json["offlineFallback"], false);
+    let entries = list_json["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries[0]["version"], "0.2.0");
+    assert_eq!(entries[0]["isLatest"], true);
+    assert_eq!(entries[1]["version"], "0.1.2");
+    assert_eq!(entries[1]["isCurrent"], true);
+    assert_eq!(entries[2]["version"], "0.1.1");
+    assert_eq!(entries[2]["cachedLocally"], true);
+
+    // 4. update list offline fallback when feed fails but local cache has snapshots
+    let offline_list = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "list",
+        "--current-version",
+        "0.1.2",
+        "--versions-dir",
+        &versions_str,
+        "--feed-file",
+        &missing_feed_str,
+    ]);
+    assert_eq!(offline_list.status.code(), Some(0));
+    let offline_json: serde_json::Value = serde_json::from_slice(&offline_list.stdout).unwrap();
+    assert_eq!(offline_json["offlineFallback"], true);
+    assert_eq!(offline_json["entries"].as_array().unwrap().len(), 2);
+
+    // 5. rollback without --yes -> exit 5 (awaiting_confirmation)
+    let rb_no_yes = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "rollback",
+        "--current-version",
+        "0.1.2",
+        "--versions-dir",
+        &versions_str,
+        "--feed-file",
+        &missing_feed_str,
+    ]);
+    assert_eq!(rb_no_yes.status.code(), Some(5));
+    let rb_no_yes_json: serde_json::Value = serde_json::from_slice(&rb_no_yes.stdout).unwrap();
+    assert_eq!(rb_no_yes_json["status"], "awaiting_confirmation");
+    assert_eq!(rb_no_yes_json["source"], "local_cache");
+
+    // 6. rollback --yes --dry-run -> planned, does NOT pin config
+    let rb_dry = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "rollback",
+        "--yes",
+        "--dry-run",
+        "--current-version",
+        "0.1.2",
+        "--versions-dir",
+        &versions_str,
+        "--staging-dir",
+        &stage_str,
+        "--install-dir",
+        &install_str,
+        "--feed-file",
+        &missing_feed_str,
+    ]);
+    assert_eq!(rb_dry.status.code(), Some(0));
+    let rb_dry_json: serde_json::Value = serde_json::from_slice(&rb_dry.stdout).unwrap();
+    assert_eq!(rb_dry_json["status"], "planned");
+    let cfg_after_dry = run_h2t(&["--config-dir", &cfg_str, "--json", "config", "show"]);
+    let cfg_after_dry_json: serde_json::Value = serde_json::from_slice(&cfg_after_dry.stdout).unwrap();
+    assert!(cfg_after_dry_json["update"].get("pinnedVersion").is_none());
+
+    // 7. rollback --yes (offline!) -> stages v0.1.1, backs up v0.1.2, auto-pins v0.1.1
+    let rb_real = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "rollback",
+        "--yes",
+        "--current-version",
+        "0.1.2",
+        "--versions-dir",
+        &versions_str,
+        "--staging-dir",
+        &stage_str,
+        "--install-dir",
+        &install_str,
+        "--feed-file",
+        &missing_feed_str,
+    ]);
+    assert_eq!(rb_real.status.code(), Some(0));
+    let rb_real_json: serde_json::Value = serde_json::from_slice(&rb_real.stdout).unwrap();
+    assert_eq!(rb_real_json["status"], "staged");
+    assert_eq!(rb_real_json["direction"], "downgrade");
+    assert_eq!(rb_real_json["source"], "local_cache");
+    assert_eq!(rb_real_json["targetVersion"], "0.1.1");
+    assert!(versions_dir.join("v0.1.2").join("manifest.json").is_file());
+
+    let cfg_after_rb = run_h2t(&["--config-dir", &cfg_str, "--json", "config", "show"]);
+    let cfg_after_rb_json: serde_json::Value = serde_json::from_slice(&cfg_after_rb.stdout).unwrap();
+    assert_eq!(cfg_after_rb_json["update"]["pinnedVersion"], "0.1.1");
+
+    // 8. upgrade back to v0.1.2 from newly backed-up local snapshot -> auto-clears pinnedVersion
+    let up_back = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "apply",
+        "--version",
+        "0.1.2",
+        "--yes",
+        "--current-version",
+        "0.1.1",
+        "--versions-dir",
+        &versions_str,
+        "--staging-dir",
+        &stage_str,
+        "--install-dir",
+        &install_str,
+        "--feed-file",
+        &missing_feed_str,
+    ]);
+    assert_eq!(up_back.status.code(), Some(0));
+    let up_back_json: serde_json::Value = serde_json::from_slice(&up_back.stdout).unwrap();
+    assert_eq!(up_back_json["status"], "staged");
+    assert_eq!(up_back_json["direction"], "upgrade");
+    assert_eq!(up_back_json["source"], "local_cache");
+
+    let cfg_after_up = run_h2t(&["--config-dir", &cfg_str, "--json", "config", "show"]);
+    let cfg_after_up_json: serde_json::Value = serde_json::from_slice(&cfg_after_up.stdout).unwrap();
+    assert!(cfg_after_up_json["update"].get("pinnedVersion").is_none());
+
+    // 9. rollback with --no-pin does not pin
+    let rb_nopin = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "rollback",
+        "--yes",
+        "--no-pin",
+        "--current-version",
+        "0.1.2",
+        "--versions-dir",
+        &versions_str,
+        "--staging-dir",
+        &stage_str,
+        "--install-dir",
+        &install_str,
+        "--feed-file",
+        &missing_feed_str,
+    ]);
+    assert_eq!(rb_nopin.status.code(), Some(0));
+    let cfg_after_nopin = run_h2t(&["--config-dir", &cfg_str, "--json", "config", "show"]);
+    let cfg_after_nopin_json: serde_json::Value = serde_json::from_slice(&cfg_after_nopin.stdout).unwrap();
+    assert!(cfg_after_nopin_json["update"].get("pinnedVersion").is_none());
+
+    // 10. no_rollback_target -> exit 3; Saved Games versions-dir -> exit 4
+    let empty_vers = tmp.path().join("empty_v");
+    let no_rb = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "rollback",
+        "--current-version",
+        "0.1.0",
+        "--versions-dir",
+        &empty_vers.to_string_lossy(),
+        "--feed-file",
+        &feed_str,
+    ]);
+    assert_eq!(no_rb.status.code(), Some(3));
+    let no_rb_json: serde_json::Value = serde_json::from_slice(&no_rb.stdout).unwrap();
+    assert_eq!(no_rb_json["code"], "no_rollback_target");
+
+    let saved_games_vers = tmp.path().join("Saved Games").join("Hades II").join("versions");
+    let sg_out = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "list",
+        "--versions-dir",
+        &saved_games_vers.to_string_lossy(),
+        "--feed-file",
+        &feed_str,
+    ]);
+    assert_eq!(sg_out.status.code(), Some(4));
 }

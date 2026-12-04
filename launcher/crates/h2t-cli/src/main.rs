@@ -22,8 +22,10 @@ use h2t_core::runtime::{
     check_runtimes, install_runtime_live, RuntimeInstallOptions,
 };
 use h2t_core::update::{
-    apply_update, apply_update_live, check_for_update, check_for_update_live, ReleaseFeedEntry,
-    ReleaseFeedFetcher, UpdateApplyOptions, UpdateCheckOptions,
+    apply_update, apply_update_live, check_for_update, check_for_update_live, list_releases,
+    list_releases_live, resolve_rollback_target, resolve_rollback_target_live, ReleaseFeedEntry,
+    ReleaseFeedFetcher, ReleaseListOptions, SemVer, UpdateApplyOptions, UpdateCheckOptions,
+    DEFAULT_VERSIONS_SUBDIR,
 };
 use h2t_core::voice::{
     self, fetch_voice_pack, import_voice_source, list_voice_packs, load_pack_file, PlaybackMode,
@@ -51,7 +53,11 @@ EXAMPLES:
   h2t voice list --json
   h2t debug report --profile player --dry-run --json
   h2t update check --json
-  h2t update apply --yes --dry-run --json";
+  h2t update list --json
+  h2t update apply --yes --dry-run --json
+  h2t update apply --version 0.1.1 --yes --dry-run --json
+  h2t update rollback --yes --dry-run --json
+  h2t update pin 0.1.1";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -115,8 +121,8 @@ pub enum ResourceCommand {
     #[command(after_long_help = "EXAMPLES:\n  h2t debug report --profile player --report \"Boss phase stuck\" --dry-run --json\n  h2t debug report --profile developer --mode autofix-pr --upload yes --dry-run")]
     Debug(DebugCmd),
 
-    /// Check GitHub Releases for newer launcher versions and stage/apply atomic self-updates.
-    #[command(after_long_help = "EXAMPLES:\n  h2t update check --json\n  h2t update check --include-prerelease --json\n  h2t update apply --yes --dry-run --json\n  h2t update apply --yes --launch-handoff")]
+    /// Check GitHub Releases, list historical versions, switch/rollback, or pin a launcher version.
+    #[command(after_long_help = "EXAMPLES:\n  h2t update check --json\n  h2t update list --include-prerelease --json\n  h2t update apply --version 0.1.1 --yes --dry-run --json\n  h2t update rollback --yes --dry-run --json\n  h2t update pin 0.1.1\n  h2t update unpin")]
     Update(UpdateCmd),
 }
 
@@ -154,7 +160,7 @@ pub enum ConfigAction {
     Show,
 
     /// Update a dotted config key and persist atomically to launcher-config.json.
-    #[command(after_long_help = "SUPPORTED KEYS:\n  game.dir, repo.dir, player.name, room.mode, room.port, room.web_bind, room.web_port,\n  room.max_players, room.cloud_gateway_url, room.lan_host, appearance.costume,\n  appearance.tint, appearance.seat_ring, voice.pack, voice.playback_mode,\n  voice.community_index_url, agent.preset, agent.custom_prompt_path,\n  agent.ai_high_graphics, agent.ai_audio, memory.dir, memory.git_remote,\n  memory.base_branch, debug.profile, debug.upstream_repo, debug.fork_owner\n\nEXAMPLES:\n  h2t config set room.mode steam\n  h2t config set appearance.costume arachne_d")]
+    #[command(after_long_help = "SUPPORTED KEYS:\n  game.dir, repo.dir, player.name, room.mode, room.port, room.web_bind, room.web_port,\n  room.max_players, room.cloud_gateway_url, room.lan_host, appearance.costume,\n  appearance.tint, appearance.seat_ring, voice.pack, voice.playback_mode,\n  voice.community_index_url, agent.preset, agent.custom_prompt_path,\n  agent.ai_high_graphics, agent.ai_audio, memory.dir, memory.git_remote,\n  memory.base_branch, debug.profile, debug.upstream_repo, debug.fork_owner,\n  update.auto_check, update.include_prerelease, update.pinned_version,\n  update.max_cached_versions\n\nEXAMPLES:\n  h2t config set room.mode steam\n  h2t config set update.pinned_version 0.1.1\n  h2t config set update.max_cached_versions 8")]
     Set {
         /// Dotted configuration key (e.g. `player.name`, `room.port`, `agent.ai_audio`).
         key: String,
@@ -672,24 +678,44 @@ pub enum UpdateAction {
         /// Override current semantic version for comparison (defaults to compiled launcher version).
         #[arg(long)]
         current_version: Option<String>,
+        /// Override local cached versions directory (defaults to `<config_dir>/versions`).
+        #[arg(long, value_name = "DIR")]
+        versions_dir: Option<PathBuf>,
         /// Optional local JSON file mimicking the GitHub Releases feed (for offline testing).
         #[arg(long, value_name = "FILE")]
         feed_file: Option<PathBuf>,
     },
 
-    /// Download, verify, and stage (or launch atomic handoff for) the latest launcher release.
-    #[command(after_long_help = "SAFETY:\n  Without --yes, refuses to download and exits with code 5 (AwaitingConfirmation).\n  Staging and install directories are guarded against Saved Games\\Hades II (exit code 4).\n\nEXAMPLES:\n  h2t update apply --json\n  h2t update apply --yes --dry-run --json\n  h2t update apply --yes --launch-handoff")]
+    /// List available historical versions merged from GitHub Releases and local snapshots (offline-capable).
+    #[command(after_long_help = "EXIT CODES: 0 catalog listed (including offline local fallback), 3 invalid version, 7 network failure with no local cache.\nEXAMPLES:\n  h2t update list --json\n  h2t update list --include-prerelease --json\n  h2t update list --versions-dir ./versions --json")]
+    List {
+        /// Include pre-release tags in the version catalog.
+        #[arg(long)]
+        include_prerelease: bool,
+        /// Override current semantic version for marking `[current]`.
+        #[arg(long)]
+        current_version: Option<String>,
+        /// Override local snapshot cache directory (defaults to `<config_dir>/versions`, never Saved Games).
+        #[arg(long, value_name = "DIR")]
+        versions_dir: Option<PathBuf>,
+        /// Optional local JSON file mimicking the GitHub Releases feed (for offline testing).
+        #[arg(long, value_name = "FILE")]
+        feed_file: Option<PathBuf>,
+    },
+
+    /// Download, verify, and stage (or restore from local cache) the latest or a specific launcher version.
+    #[command(after_long_help = "SAFETY:\n  Without --yes, refuses to download or stage and exits with code 5 (AwaitingConfirmation).\n  Downgrading automatically pins config `update.pinned_version` unless `--no-pin` or `--dry-run` is passed.\n  Upgrading clears an older `update.pinned_version` automatically (unless `--dry-run`).\n  Staging, versions, and install directories are guarded against Saved Games\\Hades II (exit code 4).\n\nEXAMPLES:\n  h2t update apply --json\n  h2t update apply --yes --dry-run --json\n  h2t update apply --version 0.1.1 --yes --dry-run --json\n  h2t update apply --version 0.1.1 --yes --no-pin")]
     Apply {
         /// Explicit confirmation required before downloading or staging update files.
         #[arg(long, short = 'y')]
         yes: bool,
-        /// Preview staging and handoff paths without downloading or writing disk.
+        /// Preview staging and handoff paths without downloading or writing disk/config.
         #[arg(long)]
         dry_run: bool,
         /// Include pre-release tags.
         #[arg(long)]
         include_prerelease: bool,
-        /// Re-stage even if already on the latest version.
+        /// Re-stage even if already on the target/latest version.
         #[arg(long)]
         force: bool,
         /// Spawn the detached atomic replacement script immediately after staging.
@@ -698,6 +724,18 @@ pub enum UpdateAction {
         /// Do not relaunch h2t-launcher after replacing binaries.
         #[arg(long)]
         no_relaunch: bool,
+        /// Target semantic version to switch to (supports upgrade, downgrade, or reinstall; e.g. `0.1.1` or `v0.1.1`).
+        #[arg(long = "version", value_name = "VER")]
+        target_version: Option<String>,
+        /// Override local snapshot cache directory (defaults to `<config_dir>/versions`).
+        #[arg(long, value_name = "DIR")]
+        versions_dir: Option<PathBuf>,
+        /// Do not reuse local cached snapshots; force fetching from remote release.
+        #[arg(long)]
+        no_local_cache: bool,
+        /// Do not automatically pin `update.pinned_version` after a downgrade.
+        #[arg(long)]
+        no_pin: bool,
         /// Override staging directory (defaults to `<config_dir>/updates`, never Saved Games).
         #[arg(long, value_name = "DIR")]
         staging_dir: Option<PathBuf>,
@@ -714,6 +752,55 @@ pub enum UpdateAction {
         #[arg(long, value_name = "FILE")]
         feed_file: Option<PathBuf>,
     },
+
+    /// Roll back to the newest installable version strictly older than the current version (prefers local offline snapshot).
+    #[command(after_long_help = "SAFETY:\n  Without --yes, exits with code 5 (AwaitingConfirmation) and writes nothing.\n  Automatically pins `update.pinned_version` to the rolled-back version unless `--no-pin` or `--dry-run` is set.\n  Returns exit code 3 (`no_rollback_target`) when no older version is available.\n\nEXAMPLES:\n  h2t update rollback --json\n  h2t update rollback --yes --dry-run --json\n  h2t update rollback --yes --versions-dir ./versions --json")]
+    Rollback {
+        /// Explicit confirmation required before staging rollback files.
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Preview rollback plan without writing disk or changing config.
+        #[arg(long)]
+        dry_run: bool,
+        /// Spawn the detached atomic replacement script immediately after staging.
+        #[arg(long)]
+        launch_handoff: bool,
+        /// Do not relaunch h2t-launcher after replacing binaries.
+        #[arg(long)]
+        no_relaunch: bool,
+        /// Include pre-release versions when searching for the previous version.
+        #[arg(long)]
+        include_prerelease: bool,
+        /// Override current semantic version for testing.
+        #[arg(long)]
+        current_version: Option<String>,
+        /// Override local snapshot cache directory (defaults to `<config_dir>/versions`).
+        #[arg(long, value_name = "DIR")]
+        versions_dir: Option<PathBuf>,
+        /// Override staging directory (defaults to `<config_dir>/updates`).
+        #[arg(long, value_name = "DIR")]
+        staging_dir: Option<PathBuf>,
+        /// Override install directory (defaults to current executable's directory).
+        #[arg(long, value_name = "DIR")]
+        install_dir: Option<PathBuf>,
+        /// Optional local JSON file mimicking the GitHub Releases feed (for offline testing).
+        #[arg(long, value_name = "FILE")]
+        feed_file: Option<PathBuf>,
+        /// Do not automatically pin `update.pinned_version` after rolling back.
+        #[arg(long)]
+        no_pin: bool,
+    },
+
+    /// Pin the launcher to a specific version (suppresses startup update nags and protects its snapshot).
+    #[command(after_long_help = "EXAMPLES:\n  h2t update pin 0.1.1\n  h2t update pin v0.1.1 --json")]
+    Pin {
+        /// Semantic version to pin (e.g. `0.1.1` or `v0.1.1`).
+        version: String,
+    },
+
+    /// Clear `update.pinned_version` so normal startup update notifications resume.
+    #[command(after_long_help = "EXAMPLES:\n  h2t update unpin\n  h2t update unpin --json")]
+    Unpin,
 }
 
 struct FileReleaseFeedFetcher {
@@ -814,6 +901,16 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                     println!("  agent.ai_high_graphics: {}", cfg.agent.ai_high_graphics);
                     println!("  agent.ai_audio:         {}", cfg.agent.ai_audio);
                     println!("  debug.profile:          {}", cfg.debug.default_profile);
+                    println!("  update.auto_check:      {}", cfg.update.auto_check);
+                    println!("  update.include_prerelease: {}", cfg.update.include_prerelease);
+                    println!(
+                        "  update.pinned_version:  {}",
+                        cfg.update.pinned_version.as_deref().unwrap_or("none")
+                    );
+                    println!(
+                        "  update.max_cached_versions: {}",
+                        cfg.update.max_cached_versions
+                    );
                 }
             }
             ConfigAction::Set { key, value } => {
@@ -1534,13 +1631,18 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
             UpdateAction::Check {
                 include_prerelease,
                 current_version,
+                versions_dir,
                 feed_file,
             } => {
+                let resolved_versions_dir =
+                    versions_dir.unwrap_or_else(|| config_dir.join(DEFAULT_VERSIONS_SUBDIR));
                 let opts = UpdateCheckOptions {
                     current_version: current_version
                         .unwrap_or_else(|| h2t_core::LAUNCHER_VERSION.to_string()),
                     platform: h2t_core::env::current_platform().to_string(),
                     include_prerelease: include_prerelease || cfg.update.include_prerelease,
+                    pinned_version: cfg.update.pinned_version.clone(),
+                    versions_dir: Some(resolved_versions_dir),
                     api_url_override: None,
                 };
                 let report = match feed_file {
@@ -1559,15 +1661,91 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                         report.latest_version.as_deref().unwrap_or("?"),
                         report.release_url
                     );
+                    if report.suppressed_by_pin {
+                        println!(
+                            "Note: startup prompts suppressed because version is pinned to v{}",
+                            report.pinned_version.as_deref().unwrap_or("?")
+                        );
+                    }
                     if let Some(asset) = &report.asset {
                         println!("Asset: {} ({} bytes)", asset.name, asset.size_bytes);
+                    }
+                    if let Some(mod_asset) = &report.mod_asset {
+                        println!("Mod package: {} ({})", mod_asset.name, mod_asset.download_url);
                     }
                     println!("Run: h2t update apply --yes");
                 } else {
                     println!(
-                        "Launcher is up to date (v{}, status={})",
-                        report.current_version, report.status
+                        "Launcher is up to date (v{}, status={}, cached={})",
+                        report.current_version,
+                        report.status,
+                        report.cached_versions.len()
                     );
+                }
+            }
+            UpdateAction::List {
+                include_prerelease,
+                current_version,
+                versions_dir,
+                feed_file,
+            } => {
+                let resolved_versions_dir =
+                    versions_dir.unwrap_or_else(|| config_dir.join(DEFAULT_VERSIONS_SUBDIR));
+                let opts = ReleaseListOptions {
+                    current_version: current_version
+                        .unwrap_or_else(|| h2t_core::LAUNCHER_VERSION.to_string()),
+                    platform: h2t_core::env::current_platform().to_string(),
+                    include_prerelease: include_prerelease || cfg.update.include_prerelease,
+                    pinned_version: cfg.update.pinned_version.clone(),
+                    versions_dir: Some(resolved_versions_dir),
+                    api_url_override: None,
+                };
+                let catalog = match feed_file {
+                    Some(path) => {
+                        let fetcher = FileReleaseFeedFetcher { path };
+                        list_releases(&opts, &fetcher)?
+                    }
+                    None => list_releases_live(&opts)?,
+                };
+                if cli.json {
+                    emit_json(&catalog)?;
+                } else {
+                    println!(
+                        "Available versions (current=v{}, platform={}, offline_fallback={}):",
+                        catalog.current_version, catalog.platform, catalog.offline_fallback
+                    );
+                    if let Some(warn) = &catalog.warning {
+                        println!("  warning: {warn}");
+                    }
+                    for entry in &catalog.entries {
+                        let mut tags = Vec::new();
+                        if entry.is_current {
+                            tags.push("current");
+                        }
+                        if entry.is_latest {
+                            tags.push("latest");
+                        }
+                        if entry.is_pinned {
+                            tags.push("pinned");
+                        }
+                        if entry.cached_locally {
+                            tags.push("cached");
+                        }
+                        if entry.prerelease {
+                            tags.push("pre");
+                        }
+                        let tag_str = if tags.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" [{}]", tags.join(", "))
+                        };
+                        let date = entry
+                            .published_at
+                            .as_deref()
+                            .and_then(|s| s.get(..10))
+                            .unwrap_or("-");
+                        println!("  v{}{tag_str} ({date})", entry.version);
+                    }
                 }
             }
             UpdateAction::Apply {
@@ -1577,6 +1755,10 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                 force,
                 launch_handoff,
                 no_relaunch,
+                target_version,
+                versions_dir,
+                no_local_cache,
+                no_pin,
                 staging_dir,
                 install_dir,
                 expect_sha256,
@@ -1589,6 +1771,8 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                         .and_then(|p| p.parent().map(Path::to_path_buf))
                         .unwrap_or_else(|| config_dir.join("bin"))
                 });
+                let resolved_versions_dir =
+                    versions_dir.unwrap_or_else(|| config_dir.join(DEFAULT_VERSIONS_SUBDIR));
                 let opts = UpdateApplyOptions {
                     current_version: current_version
                         .unwrap_or_else(|| h2t_core::LAUNCHER_VERSION.to_string()),
@@ -1608,26 +1792,51 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                     },
                     expected_sha256: expect_sha256,
                     api_url_override: None,
+                    target_version,
+                    versions_dir: Some(resolved_versions_dir),
+                    max_cached_versions: cfg.update.max_cached_versions,
+                    prefer_local_cache: !no_local_cache,
+                    pinned_version: cfg.update.pinned_version.clone(),
                 };
                 let res = match feed_file {
                     Some(path) => {
                         let fetcher = FileReleaseFeedFetcher { path };
                         let downloader = h2t_core::runtime::HttpRuntimeDownloader {
-                            timeout_secs: 60,
+                            timeout_secs: h2t_core::update::DEFAULT_DOWNLOAD_TIMEOUT_SECS,
                         };
                         apply_update(&opts, &fetcher, &downloader)?
                     }
                     None => apply_update_live(&opts)?,
                 };
+                if yes
+                    && !dry_run
+                    && (res.status == "staged" || res.status == "handoff_spawned")
+                {
+                    if res.direction == "downgrade" && !no_pin {
+                        cfg.update.pinned_version = res.target_version.clone();
+                        save_config(&config_dir, &cfg)?;
+                    } else if res.direction == "upgrade" && cfg.update.pinned_version.is_some() {
+                        cfg.update.pinned_version = None;
+                        save_config(&config_dir, &cfg)?;
+                    }
+                }
                 if cli.json {
                     emit_json(&res)?;
                 } else {
                     println!(
-                        "Update status: {} (v{} -> {})",
+                        "Update status: {} (v{} -> v{}, direction={}, source={})",
                         res.status,
                         res.current_version,
-                        res.latest_version.as_deref().unwrap_or("none")
+                        res.target_version
+                            .as_deref()
+                            .or(res.latest_version.as_deref())
+                            .unwrap_or("none"),
+                        res.direction,
+                        res.source
                     );
+                    if let Some(bak) = &res.backup_dir {
+                        println!("Backup snapshot: {}", bak.display());
+                    }
                     if let Some(script) = &res.handoff_script {
                         println!("Handoff script: {}", script.display());
                     }
@@ -1637,6 +1846,135 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                 }
                 if res.exit_code == ExitCode::AwaitingConfirmation.as_i32() {
                     return Ok(ExitCode::AwaitingConfirmation);
+                }
+            }
+            UpdateAction::Rollback {
+                yes,
+                dry_run,
+                launch_handoff,
+                no_relaunch,
+                include_prerelease,
+                current_version,
+                versions_dir,
+                staging_dir,
+                install_dir,
+                feed_file,
+                no_pin,
+            } => {
+                let resolved_current = current_version
+                    .unwrap_or_else(|| h2t_core::LAUNCHER_VERSION.to_string());
+                let resolved_versions_dir =
+                    versions_dir.unwrap_or_else(|| config_dir.join(DEFAULT_VERSIONS_SUBDIR));
+                let list_opts = ReleaseListOptions {
+                    current_version: resolved_current.clone(),
+                    platform: h2t_core::env::current_platform().to_string(),
+                    include_prerelease: include_prerelease || cfg.update.include_prerelease,
+                    pinned_version: cfg.update.pinned_version.clone(),
+                    versions_dir: Some(resolved_versions_dir.clone()),
+                    api_url_override: None,
+                };
+                let target = match &feed_file {
+                    Some(path) => {
+                        let fetcher = FileReleaseFeedFetcher { path: path.clone() };
+                        resolve_rollback_target(&list_opts, &fetcher)?
+                    }
+                    None => resolve_rollback_target_live(&list_opts)?,
+                };
+                let resolved_install = install_dir.unwrap_or_else(|| {
+                    std::env::current_exe()
+                        .ok()
+                        .and_then(|p| p.parent().map(Path::to_path_buf))
+                        .unwrap_or_else(|| config_dir.join("bin"))
+                });
+                let opts = UpdateApplyOptions {
+                    current_version: resolved_current,
+                    platform: h2t_core::env::current_platform().to_string(),
+                    include_prerelease: include_prerelease || cfg.update.include_prerelease,
+                    yes,
+                    dry_run,
+                    force: false,
+                    staging_dir: staging_dir.unwrap_or_else(|| config_dir.join("updates")),
+                    install_dir: resolved_install,
+                    launch_handoff,
+                    relaunch: !no_relaunch,
+                    wait_pid: if launch_handoff {
+                        Some(std::process::id())
+                    } else {
+                        None
+                    },
+                    expected_sha256: None,
+                    api_url_override: None,
+                    target_version: Some(target.version),
+                    versions_dir: Some(resolved_versions_dir),
+                    max_cached_versions: cfg.update.max_cached_versions,
+                    prefer_local_cache: true,
+                    pinned_version: cfg.update.pinned_version.clone(),
+                };
+                let res = match feed_file {
+                    Some(path) => {
+                        let fetcher = FileReleaseFeedFetcher { path };
+                        let downloader = h2t_core::runtime::HttpRuntimeDownloader {
+                            timeout_secs: h2t_core::update::DEFAULT_DOWNLOAD_TIMEOUT_SECS,
+                        };
+                        apply_update(&opts, &fetcher, &downloader)?
+                    }
+                    None => apply_update_live(&opts)?,
+                };
+                if yes
+                    && !dry_run
+                    && !no_pin
+                    && (res.status == "staged" || res.status == "handoff_spawned")
+                {
+                    cfg.update.pinned_version = res.target_version.clone();
+                    save_config(&config_dir, &cfg)?;
+                }
+                if cli.json {
+                    emit_json(&res)?;
+                } else {
+                    println!(
+                        "Rollback status: {} (v{} -> v{}, source={})",
+                        res.status,
+                        res.current_version,
+                        res.target_version.as_deref().unwrap_or("none"),
+                        res.source
+                    );
+                    if let Some(script) = &res.handoff_script {
+                        println!("Handoff script: {}", script.display());
+                    }
+                    if res.status == "awaiting_confirmation" {
+                        println!("Run with --yes to confirm: h2t update rollback --yes");
+                    }
+                }
+                if res.exit_code == ExitCode::AwaitingConfirmation.as_i32() {
+                    return Ok(ExitCode::AwaitingConfirmation);
+                }
+            }
+            UpdateAction::Pin { version } => {
+                let parsed = SemVer::parse(&version)?;
+                let normalized = parsed.normalized();
+                cfg.update.pinned_version = Some(normalized.clone());
+                let saved = save_config(&config_dir, &cfg)?;
+                if cli.json {
+                    emit_json(&serde_json::json!({
+                        "ok": true,
+                        "pinnedVersion": normalized,
+                        "configPath": saved,
+                    }))?;
+                } else {
+                    println!("Pinned launcher version to v{normalized} (saved to {})", saved.display());
+                }
+            }
+            UpdateAction::Unpin => {
+                cfg.update.pinned_version = None;
+                let saved = save_config(&config_dir, &cfg)?;
+                if cli.json {
+                    emit_json(&serde_json::json!({
+                        "ok": true,
+                        "pinnedVersion": serde_json::Value::Null,
+                        "configPath": saved,
+                    }))?;
+                } else {
+                    println!("Cleared pinned launcher version (saved to {})", saved.display());
                 }
             }
         },
