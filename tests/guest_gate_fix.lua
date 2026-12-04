@@ -392,7 +392,8 @@ local function heroEnt(k, s, x, y) return { k = k, c = "hero", n = "_PlayerUnit"
 local function labels(g)
   local out = {}
   for id, o in pairs(g.objects) do
-    if o.attachedTo then out[#out + 1] = { id = id, target = o.attachedTo, text = o.text, arrow = o.animation == "Arrow_DownHighlight" } end
+    -- The D120 foot ring (client/appearance.lua, RespawnCircle) is attached too; it is not a seat label.
+    if o.attachedTo and o.animation ~= "RespawnCircle" then out[#out + 1] = { id = id, target = o.attachedTo, text = o.text, arrow = o.animation == "Arrow_DownHighlight" } end
   end
   table.sort(out, function(a, b) return a.id < b.id end)
   return out

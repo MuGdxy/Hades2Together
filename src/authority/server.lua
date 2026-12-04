@@ -9,6 +9,7 @@ local SeatConfig = import("gameplay/seat_config.lua")
 local SeatWallet = import("gameplay/seat_wallet.lua")
 local Presence = import("protocol/presence.lua")
 local Closure = import("gameplay/closure.lua")
+local Appearance = import("client/appearance.lua")
 
 local Server = {}
 Server.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live server: peers, seats, edge queues
@@ -676,6 +677,7 @@ function Server:viewFrames(actors)
   if not wanted or type(self.game.ViewSnapshot) ~= "function" then return nil end
   local snap = self.game:ViewSnapshot(actors, self.tick, self:acks())
   if not snap then return nil end
+  snap.app = self:seatAppearance(Session.capacity(self.session))
   local events = {}
   for _, message in ipairs(self.game:ViewEvents()) do
     for _, part in ipairs(WorldView.split(message)) do events[#events + 1] = part end
@@ -698,6 +700,26 @@ function Server:viewFrames(actors)
   self.ownBoons = type(self.game.SeatBoons) == "function" and (self.game:SeatBoons(Session.capacity(self.session)) or {}) or {}
   self.ownGrants = type(self.game.SeatGrants) == "function" and (self.game:SeatGrants(Session.capacity(self.session)) or {}) or {}
   return { snap = WorldView.split(snap, WorldView.FRAME_LIMIT - SeatConfig.BUDGET), events = events }
+end
+
+-- D120: the snap2 app field, each held seat's look (client/appearance.lua):
+-- the seat default (config.seatAppearance, else Appearance.SEAT_DEFAULTS),
+-- the CLI choice (session.appearance, dev/console.lua `appearance`), and a
+-- retail costume trait of the seat's hero above both (picked Arachne armour).
+function Server:seatAppearance(capacity)
+  local session, game = self.session, self.game
+  local overrides = type(session.appearance) == "table" and session.appearance or {}
+  local defaults = type(config) == "table" and config.seatAppearance or nil
+  return Appearance.seatsField(capacity, defaults,
+    function(seat) return session.slots[seat] ~= nil end,
+    function(seat) return overrides[seat] end,
+    function(seat)
+      if not game or type(game.SeatHero) ~= "function" then return nil end
+      local ok, hero = pcall(game.SeatHero, game, seat)
+      if not ok then return nil end
+      local _, id = Appearance.traitCostume(hero)
+      return id
+    end)
 end
 
 -- The first snap2 part for a seated connection carries `own`: its seat's

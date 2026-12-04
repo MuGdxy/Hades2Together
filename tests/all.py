@@ -106,6 +106,7 @@ MANIFEST: list[Test] = [
     lua("auth_web", label="lua/auth_web (D055 built-in non-blocking HTTP status & ops server)", needs=("luasocket",)),
     lua("local_input"),
     lua("guest_view"),
+    lua("appearance", label="lua/appearance (D120 seat costumes, outline tint, foot ring, snap2 app, D040 gate, Arachne trait precedence)"),
     lua("guest_gate_fix"),
     lua("own_seat"),
     lua("input_edges"),

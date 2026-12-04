@@ -310,7 +310,13 @@ local HUD_FIELDS = set("hp", "mhp", "mp", "mmp", "blk", "bmv")
 -- blk: the authority blocks this seat's input (a dialogue, D056; audit B #5):
 -- the guest's local hero stands still.
 local HUD_NUMBERS = { "hp", "mhp", "mp", "mmp" }
-local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "names", "part", "parts", "own")
+local SNAP2_FIELDS = set("t", "v", "tick", "time", "room", "ack", "ents", "hud", "names", "app", "part", "parts", "own")
+-- app (D120, optional): each seat's look (client/appearance.lua), an array
+-- indexed by seat like names: false for an empty seat, else costume (a
+-- catalog id), color (RGBA 0..255) and model (reserved for same-skeleton
+-- GrannyModel packs, V5/V6; absent today). A snapshot without app: every
+-- window paints the seat defaults.
+local APP_FIELDS = set("costume", "color", "model")
 -- own: the receiving seat's prediction configuration (gameplay/seat_config.lua),
 -- wallet (gameplay/seat_wallet.lua), open boon choice (D041) and last reward
 -- grant (guestui local presentation), only in the snap2 sent to that seat's connection.
@@ -911,7 +917,17 @@ function Messages.validSnap2(msg)
     and (msg.names == nil or denseArray(msg.names, VIEW_LIMITS.seats, function(name)
       return name == false or Messages.validPlayerName(name)
     end))
+    and (msg.app == nil or denseArray(msg.app, VIEW_LIMITS.seats, function(entry)
+      return entry == false or Messages.validSeatAppearance(entry)
+    end))
     and denseArray(msg.ents, VIEW_LIMITS.ents, Messages.validViewEntity)
+end
+
+-- One seat's look in snap2 app (D120). model: an asset path without "..".
+function Messages.validSeatAppearance(entry)
+  return type(entry) == "table" and onlyKeys(entry, APP_FIELDS) and Messages.validResourceName(entry.costume)
+    and denseArray(entry.color, 4, function(v) return integer(v, 0, 255) end) and #entry.color == 4
+    and optional(entry.model, function(path) return Messages.validAssetPath(path) and not path:find("..", 1, true) end)
 end
 
 local FX_OPS = set("create", "stop", "alpha", "scale", "color")

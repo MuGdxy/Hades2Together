@@ -112,6 +112,16 @@
 - 读回：英雄的 `puppet` 行和 `ownHero` 行带 `labelId`、`labelAttachedTo`、`labelText`（URL 编码）、`labelKind`（label/arrow）、`labelExists`，以及引擎读回的 `labelDx/labelDy`（标签相对目标 Thing 的位置）。
 - `view check` 断言：trace 的 snap2 带 `names` 时，每个在场英雄（含本席）都恰有一个标签挂在对应 Thing 上，文字等于显示名，且标签 Thing 不共用。
 
+### 席位外观（D120，`src/client/appearance.lua`）
+
+- 9 套原版外观（零额外美术）：`default`（原版默认 `GrannyTexture = ""`）与 `arachne_a`..`arachne_h`（`TraitData_Arachne.lua` 的 `Models/Melinoe/Melinoe_ArachneArmorA..H`），都是 `Melinoe_Mesh` 上的贴图，六把武器动作通用。
+- 每席默认（`Appearance.SEAT_DEFAULTS`，第 n 席取 `((n-1) % 8) + 1`，不假定人数上限）：1 默认装+翡翠青、2 礼服 B+冰蓝、3 礼服 D+紫罗兰、4 礼服 A+绯红、5 礼服 C+金、6 礼服 E+橙、7 礼服 F+玫红、8 礼服 G+青柠。
+- 优先级：该席英雄真的持有原版礼服 Trait（捡到阿拉克涅礼服）> CLI `appearance <席> <外观> [颜色]`（权威 `session.appearance`）> `config.seatAppearance` > 席位默认。权威把结果写进 snap2 `app[席] = { costume, color[, model] }`（空席 `false`）；没有 `app` 的旧快照，窗口按席位默认绘制。`model` 预留给同骨骼 GrannyModel 外观包（V5/V6），当前不发、收到也只计数不换模型。
+- 每个窗口给本席本地英雄与他席英雄木偶：`SetThingProperty GrannyTexture`、`AddOutline`（与原版 `HeroData.Outline` 同不透明度/粗细/阈值，颜色为席位色）、可选脚底环（`config.seatRing`，`BlankObstacle` 带 `H2TView = true` 经门禁放行，Attach 到英雄，播原版 `RespawnCircle` 并着色）。本席英雄持有原版礼服 Trait 时不改它的贴图（原版 `SetupCostume` 的结果保留），只加描边与环。
+- 幂等：每个 Thing 记录已施加的外观签名，签名不变就不再调用引擎；换图（`MapLoads`）只遗忘记录不销毁（场景已销毁，id 可能被复用）；同图换 `room.inst` 只销毁本模块生成的环；木偶离开快照时它的环一起销毁。
+- 读回：view-status 的 `appearance targets=... textures=... outlines=... ringsMade=... traitKept=... list=<id:kind:seat:外观> failures=...` 行。
+- 已知限制：原版在房间中途重设英雄贴图（Hex 暗面变身、`SetupCostume`）后，本席贴图要到下次进房/换外观才重施；十字路口本地模式的他席英雄由 `hub_local.lua` 呈现，本任务未接入。
+
 ### 本席对齐
 
 加入后、以及每个权威 `room.inst` 的第一份 snap2，本地英雄瞬移到本席权威位置（`seatAlign` 计数），之后只记录本地与权威的距离（`seatDeviation`）。所有木偶用权威绝对坐标，没有相对 origin。
