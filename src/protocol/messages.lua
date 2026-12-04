@@ -1,4 +1,5 @@
 local Actions = import("protocol/actions.lua")
+local Codec = import("protocol/codec.lua")
 
 local Messages = {}
 
@@ -1501,6 +1502,185 @@ end
 function Messages.validRunClearMsg(msg)
   return type(msg) == "table" and msg.t == "runClear" and onlyKeys(msg, set("t", "op"))
     and Messages.RUN_CLEAR_OPS[msg.op] == true
+end
+
+-- D114/D128: text-bandwidth party voice frames over existing TCP/Steam SDR/Cloud link.
+-- Audio payloads are strictly forbidden at the protocol boundary (hard security red line).
+Messages.PARTY_VOICE_VERSION = 1
+Messages.PARTY_VOICE_KINDS = set("voice_descriptor", "interim", "final")
+Messages.PARTY_VOICE_SOURCES = set("voice", "text", "agent")
+Messages.PARTY_VOICE_SPEAKER_KINDS = set("human", "agent")
+Messages.PARTY_VOICE_FALLBACK_KEYS = set("kokoro", "edge")
+Messages.PARTY_VOICE_FORBIDDEN_KEYS = set("audio", "pcm", "wav", "opus", "mp3", "samples", "audioB64", "audio_b64")
+Messages.MAX_PARTY_VOICE_SENDER_BYTES = 64
+Messages.MAX_PARTY_VOICE_ID_BYTES = 64
+Messages.MAX_PARTY_VOICE_TEXT_BYTES = 500
+Messages.MAX_PARTY_VOICE_PROMPT_CHARS = 240
+Messages.MAX_PARTY_VOICE_PROMPT_BYTES = 720
+Messages.MAX_PARTY_VOICE_PRESET_BYTES = 64
+Messages.MAX_PARTY_VOICE_LANG_BYTES = 35
+Messages.MAX_PARTY_VOICE_FALLBACK_VAL_BYTES = 64
+Messages.MAX_PARTY_VOICE_DEPTH = 8
+Messages.MAX_PARTY_VOICE_FRAME_BYTES = 4096
+
+local PARTY_VOICE_FIELDS = set(
+  "t", "v", "kind", "seat", "seq", "origin", "senderName", "utteranceId",
+  "text", "source", "speakerKind", "voicePreset", "voicePrompt",
+  "fallbackVoice", "voiceHash", "language", "replyTo", "depth", "done", "hello", "ts"
+)
+
+local function validPartyId(value)
+  return type(value) == "string" and #value >= 1 and #value <= Messages.MAX_PARTY_VOICE_ID_BYTES
+    and value:match("^[%w_%.:%-]+$") ~= nil
+end
+
+local function validPartyHash(value)
+  return type(value) == "string" and #value == 12 and value:match("^[0-9a-f]+$") ~= nil
+end
+
+local function validPartyPreset(value)
+  return type(value) == "string" and #value >= 1 and #value <= Messages.MAX_PARTY_VOICE_PRESET_BYTES
+    and value:match("^[a-z0-9][a-z0-9_%-]*$") ~= nil
+    and value:sub(-1):match("[a-z0-9]") ~= nil
+end
+
+local function validPartyLanguage(value)
+  return type(value) == "string" and #value >= 2 and #value <= Messages.MAX_PARTY_VOICE_LANG_BYTES
+    and value:match("^[A-Za-z0-9%-]+$") ~= nil
+end
+
+local function utf8CharCount(s)
+  local n = 0
+  for i = 1, #s do
+    local b = s:byte(i)
+    if b < 0x80 or b >= 0xC0 then n = n + 1 end
+  end
+  return n
+end
+
+local function validPartyText(value, maxBytes, allowEmpty)
+  if type(value) ~= "string" or #value > maxBytes or value:find("%c") ~= nil then return false end
+  if not allowEmpty and value:find("%S") == nil then return false end
+  return true
+end
+
+local function validPartyPrompt(value)
+  if type(value) ~= "string" or #value == 0 or #value > Messages.MAX_PARTY_VOICE_PROMPT_BYTES
+    or value:find("%c") ~= nil or value:find("%S") == nil then
+    return false
+  end
+  return utf8CharCount(value) <= Messages.MAX_PARTY_VOICE_PROMPT_CHARS
+end
+
+local function validPartyFallback(fb)
+  if type(fb) ~= "table" then return false end
+  local count = 0
+  for k, v in pairs(fb) do
+    if Messages.PARTY_VOICE_FORBIDDEN_KEYS[k] then return false end
+    if not Messages.PARTY_VOICE_FALLBACK_KEYS[k] then return false end
+    if type(v) ~= "string" or #v < 1 or #v > Messages.MAX_PARTY_VOICE_FALLBACK_VAL_BYTES
+      or v:find("%c") ~= nil or v:find("%S") == nil then
+      return false
+    end
+    count = count + 1
+  end
+  return count >= 1
+end
+
+function Messages.hasForbiddenPartyVoiceKey(msg)
+  if type(msg) ~= "table" then return false end
+  for k in pairs(msg) do
+    if Messages.PARTY_VOICE_FORBIDDEN_KEYS[k] then return true, k end
+  end
+  if type(msg.fallbackVoice) == "table" then
+    for k in pairs(msg.fallbackVoice) do
+      if Messages.PARTY_VOICE_FORBIDDEN_KEYS[k] then return true, k end
+    end
+  end
+  return false
+end
+
+function Messages.partyVoice(payload)
+  local out = {}
+  if type(payload) == "table" then
+    for k, v in pairs(payload) do
+      if k == "fallbackVoice" and type(v) == "table" then
+        local fb = {}
+        for fk, fv in pairs(v) do fb[fk] = fv end
+        out[k] = fb
+      else
+        out[k] = v
+      end
+    end
+  end
+  out.t = "partyVoice"
+  if out.v == nil then out.v = Messages.PARTY_VOICE_VERSION end
+  return out
+end
+
+function Messages.validPartyVoice(msg, maxPlayers)
+  if type(msg) ~= "table" or msg.t ~= "partyVoice" or msg.v ~= Messages.PARTY_VOICE_VERSION then
+    return false
+  end
+  if Messages.hasForbiddenPartyVoiceKey(msg) then return false end
+  if not onlyKeys(msg, PARTY_VOICE_FIELDS) then return false end
+  if Messages.PARTY_VOICE_KINDS[msg.kind] ~= true then return false end
+
+  local seatCap = VIEW_LIMITS.seats
+  if type(maxPlayers) == "number" and maxPlayers >= 1 and maxPlayers <= VIEW_LIMITS.seats then
+    seatCap = math.floor(maxPlayers)
+  end
+  if not optional(msg.seat, function(v) return integer(v, 1, seatCap) end) then return false end
+  if not optional(msg.seq, isId) then return false end
+  if not optional(msg.origin, validPartyId) then return false end
+  if not validPartyText(msg.senderName, Messages.MAX_PARTY_VOICE_SENDER_BYTES, false) then return false end
+  if not optional(msg.ts, function(v) return finiteNumber(v) and v >= 0 end) then return false end
+
+  if msg.kind == "voice_descriptor" then
+    if msg.utteranceId ~= nil or msg.text ~= nil or msg.source ~= nil
+      or msg.replyTo ~= nil or msg.depth ~= nil or msg.done ~= nil then
+      return false
+    end
+    if not validPartyPreset(msg.voicePreset)
+      or not validPartyPrompt(msg.voicePrompt)
+      or not validPartyFallback(msg.fallbackVoice)
+      or not validPartyHash(msg.voiceHash)
+      or not optional(msg.language, validPartyLanguage)
+      or not optional(msg.speakerKind, function(v) return Messages.PARTY_VOICE_SPEAKER_KINDS[v] == true end)
+      or not optional(msg.hello, isBoolean) then
+      return false
+    end
+  elseif msg.kind == "interim" then
+    if msg.source ~= nil or msg.speakerKind ~= nil or msg.voicePreset ~= nil
+      or msg.voicePrompt ~= nil or msg.fallbackVoice ~= nil or msg.voiceHash ~= nil
+      or msg.language ~= nil or msg.replyTo ~= nil or msg.depth ~= nil or msg.hello ~= nil then
+      return false
+    end
+    if not validPartyId(msg.utteranceId)
+      or not optional(msg.done, isBoolean)
+      or not validPartyText(msg.text, Messages.MAX_PARTY_VOICE_TEXT_BYTES, msg.done == true) then
+      return false
+    end
+  else -- "final"
+    if msg.speakerKind ~= nil or msg.voicePreset ~= nil or msg.voicePrompt ~= nil
+      or msg.fallbackVoice ~= nil or msg.language ~= nil or msg.done ~= nil or msg.hello ~= nil then
+      return false
+    end
+    if not validPartyId(msg.utteranceId)
+      or not validPartyText(msg.text, Messages.MAX_PARTY_VOICE_TEXT_BYTES, false)
+      or Messages.PARTY_VOICE_SOURCES[msg.source] ~= true
+      or not validPartyHash(msg.voiceHash)
+      or not optional(msg.replyTo, validPartyId)
+      or not optional(msg.depth, function(v) return integer(v, 0, Messages.MAX_PARTY_VOICE_DEPTH) end) then
+      return false
+    end
+  end
+
+  local okEnc, encoded = pcall(Codec.encode, msg)
+  if not okEnc or type(encoded) ~= "string" or #encoded > Messages.MAX_PARTY_VOICE_FRAME_BYTES then
+    return false
+  end
+  return true
 end
 
 return Messages

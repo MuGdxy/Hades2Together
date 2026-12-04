@@ -4,6 +4,7 @@ local Own = import("client/own_seat.lua")
 local Edges = import("authority/input_edges.lua")
 local Actions = import("protocol/actions.lua")
 local ClosureFile = import("client/closure_file.lua")
+local PartyVoiceRelay = import("client/party_voice_relay.lua")
 
 local Play = {}
 Play.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live play client
@@ -13,9 +14,15 @@ function Play.new(socket, config, report, steamOpts)
   -- The guest view: snap2/ev2 presented with puppets (client/view.lua) and
   -- the own seat's prediction (client/own_seat.lua).
   steamOpts = type(steamOpts) == "table" and steamOpts or {}
+  local view = View.new()
+  local rxCfg = config and config.partyVoiceRxPath or nil
+  local txCfg = config and config.partyVoiceTxPath or nil
+  local partyVoice = PartyVoiceRelay.new({ rxPath = rxCfg, txPath = txCfg })
+  view.partyVoice = partyVoice
   local play = setmetatable({ socket = socket, config = config, retryAt = 0,
     connection = "connecting", sentSeq = 0, report = report,
-    view = View.new(), own = Own.new(config),
+    view = view, own = Own.new(config),
+    partyVoice = partyVoice, _voiceRxCfg = rxCfg, _voiceTxCfg = txCfg,
     steamApi = steamOpts.api, steamLobby = steamOpts.lobby, steamTarget = nil }, Play)
   if play.steamLobby and not play.steamLobby.onJoinHost then
     play.steamLobby.onJoinHost = function(hostSteamId64, virtualPort, lobbyId)
@@ -92,6 +99,18 @@ function Play:step(game, menuOpen)
     Own.reconnect(self.own)
   end
   if self.client then
+    -- D114/D128: attach client partyVoice ring/file relay (reconfigure only when paths change).
+    local rxCfg = self.config and self.config.partyVoiceRxPath or nil
+    local txCfg = self.config and self.config.partyVoiceTxPath or nil
+    if not self.partyVoice then
+      self.partyVoice = PartyVoiceRelay.new({ rxPath = rxCfg, txPath = txCfg })
+      self._voiceRxCfg, self._voiceTxCfg = rxCfg, txCfg
+    elseif rxCfg ~= self._voiceRxCfg or txCfg ~= self._voiceTxCfg then
+      self.partyVoice:configurePaths(rxCfg, txCfg)
+      self._voiceRxCfg, self._voiceTxCfg = rxCfg, txCfg
+    end
+    self.client.partyVoice = self.partyVoice
+    if self.view then self.view.partyVoice = self.partyVoice end
     -- D080: every step of a joined connection sends at least one upstream
     -- frame (Client:keepStream below), whatever this step does otherwise.
     local mark = self.client:streamMark()
@@ -143,6 +162,11 @@ function Play:step(game, menuOpen)
         self.report(("sent_input seat=%d seq=%d buttons=%d"):format(self.seat, self.sentSeq, buttons))
       end
       if ok then self.sentButtons = buttons end
+      if not failure and self.partyVoice then
+        self.partyVoice:pollTx(now, function(frame)
+          return self.client:sendPartyVoice(frame)
+        end, self.client.maxPlayers)
+      end
       if not failure then
         local kept, why = self.client:keepStream(mark)
         if kept == nil and why then failure = why end

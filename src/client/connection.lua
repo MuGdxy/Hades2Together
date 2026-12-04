@@ -9,6 +9,7 @@ local HubLocal = import("client/hub_local.lua")
 local TalkLocal = import("client/talk_local.lua")
 local Closure = import("gameplay/closure.lua")
 local SeatUplink = import("client/seat_uplink.lua")
+local PartyVoiceRelay = import("client/party_voice_relay.lua")
 
 local Client = {}
 Client.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live connection and its send guard
@@ -46,7 +47,9 @@ Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote 
   -- D080: the minimal upstream stream frame (Client:keepStream).
   up = "stream",
   -- D088: the player's own closure it brings on joining, and its leave.
-  closure = "closure", leave = "closure" }
+  closure = "closure", leave = "closure",
+  -- D114/D128: text-bandwidth party voice events (never audio).
+  partyVoice = "voice" }
 
 
 -- Wraps stream:send with the whitelist and the per-type counts. The wrapper
@@ -185,6 +188,14 @@ function Client:accept(msg)
   if msg.t == "ev2" then
     if not View.validEv2(msg, self.maxPlayers) then return false end
     return View.events(self.view, msg)
+  end
+  -- D114/D128: text-bandwidth party voice broadcast from authority.
+  if msg.t == "partyVoice" then
+    if not Messages.validPartyVoice(msg, self.maxPlayers) then return false end
+    self.partyVoice = self.partyVoice or (self.view and self.view.partyVoice) or PartyVoiceRelay.new()
+    self.partyVoice:onReceive(msg, self.socket.gettime())
+    if self.view then self.view.partyVoice = self.partyVoice end
+    return true
   end
   -- D088: this seat's closure on leaving (parts), the receipt of the one brought.
   if msg.t == "closure" then
@@ -461,6 +472,14 @@ end
 
 function Client:sendLocal(msg)
   if not self.playerId then return nil, "seat not assigned" end
+  return sendRequest(self, msg)
+end
+
+-- D114/D128: send a text-bandwidth partyVoice event to the authority (audio keys rejected).
+function Client:sendPartyVoice(payload)
+  if not self.playerId then return nil, "seat not assigned" end
+  local msg = Messages.partyVoice(payload)
+  if not Messages.validPartyVoice(msg, self.maxPlayers) then return nil, "invalid partyVoice" end
   return sendRequest(self, msg)
 end
 
