@@ -1,0 +1,940 @@
+-- D123: Offline unit, integration & performance benchmark tests for Flood-Fill
+-- connected domain, obstacle clearance SDF, constrained quadratic-energy scatter
+-- solver (arbitrary N & adversarial terrains), corner-safe A* + supercover LOS
+-- string-pulling, dynamic actor avoidance, L1/L2/L3 caches, per-stage profiling,
+-- and all 5 replaced hack sites.
+--   texlua tests/nav_scatter.lua
+
+local root = (arg and arg[0] or "tests/nav_scatter.lua"):match("^(.*)[/\\]tests[/\\]nav_scatter%.lua$") or "."
+package.path = root .. "/src/?.lua;" .. root .. "\\src\\?.lua;" .. package.path
+
+import = function(path)
+  local name = path:gsub("%.lua$", ""):gsub("[/\\]", ".")
+  return require(name)
+end
+
+local NavScatter = import("authority/nav_scatter.lua")
+local Session = import("protocol/session.lua")
+local GameMod = import("hack/game.lua")
+local SeatBind = import("hack/seat_bind.lua")
+local SeatWorld = import("hack/seat_world.lua")
+local Flashback = import("hack/flashback.lua")
+local SeatContext = import("hack/seat_context.lua")
+
+local hasSocket, socket = pcall(require, "socket")
+local hiResClock = (hasSocket and type(socket.gettime) == "function") and socket.gettime or os.clock
+
+local passed, failed = 0, 0
+
+local function eq(a, b, what)
+  if a ~= b then
+    error(("%s: expected %s, got %s"):format(what or "assert", tostring(b), tostring(a)), 2)
+  end
+end
+
+local function ok(cond, what)
+  if not cond then
+    error("expected truthy: " .. tostring(what), 2)
+  end
+end
+
+local function finite(v)
+  return type(v) == "number" and v == v and v > -math.huge and v < math.huge
+end
+
+local function dist(ax, ay, bx, by)
+  return math.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by))
+end
+
+local function distPointToSeg(px, py, ax, ay, bx, by)
+  local dx, dy = bx - ax, by - ay
+  local l2 = dx * dx + dy * dy
+  if l2 <= 1e-9 then return dist(px, py, ax, ay) end
+  local t = ((px - ax) * dx + (py - ay) * dy) / l2
+  if t < 0 then t = 0 elseif t > 1 then t = 1 end
+  return dist(px, py, ax + t * dx, ay + t * dy)
+end
+
+local function median(list)
+  local copy = {}
+  for i = 1, #list do copy[i] = list[i] end
+  table.sort(copy)
+  if #copy == 0 then return 0 end
+  local mid = math.floor((#copy + 1) / 2)
+  return (#copy % 2 == 1) and copy[mid] or ((copy[mid] + copy[mid + 1]) * 0.5)
+end
+
+local function test(name, fn)
+  local ran, err = xpcall(fn, debug.traceback)
+  if ran then
+    passed = passed + 1
+    print("ok   " .. name)
+  else
+    failed = failed + 1
+    print("FAIL " .. name .. "\n" .. tostring(err))
+  end
+end
+
+-- Verifies that dense samples along a polyline never intersect `isBlocked`.
+local function assertPolylineClear(waypoints, isBlocked, stepPx, label)
+  stepPx = stepPx or 4
+  ok(#waypoints >= 1, (label or "polyline") .. ": empty waypoints")
+  for i = 1, #waypoints do
+    ok(finite(waypoints[i].x) and finite(waypoints[i].y), (label or "polyline") .. ": finite waypoint")
+    ok(not isBlocked(waypoints[i].x, waypoints[i].y),
+      ("%s: waypoint %d (%.1f, %.1f) blocked"):format(label or "polyline", i, waypoints[i].x, waypoints[i].y))
+  end
+  for i = 1, #waypoints - 1 do
+    local a, b = waypoints[i], waypoints[i + 1]
+    local segLen = dist(a.x, a.y, b.x, b.y)
+    local samples = math.max(2, math.ceil(segLen / stepPx))
+    for s = 0, samples do
+      local u = s / samples
+      local px = a.x + (b.x - a.x) * u
+      local py = a.y + (b.y - a.y) * u
+      if isBlocked(px, py) then
+        error(("%s: segment %d->%d crossed obstacle at (%.1f, %.1f)"):format(label or "polyline", i, i + 1, px, py), 2)
+      end
+    end
+  end
+end
+
+-- Helper: cell-aligned predicate builder matching default cellSize = 64.
+local CS = NavScatter.DEFAULT_CELL_SIZE -- 64
+local RMAX = NavScatter.DEFAULT_MAX_RADIUS -- 320
+local function cellIndex(v) return math.floor(v / CS + 0.5) end
+
+-- Adversarial terrain definitions (all anchored at 0,0 unless noted).
+local TERRAINS = {
+  open = {
+    name = "open_field",
+    isBlocked = function() return false end,
+  },
+  corridor1 = {
+    name = "corridor_1cell",
+    -- Horizontal 1-cell corridor: gy == 0 only, gx in [-5, 5].
+    isBlocked = function(x, y)
+      local gx, gy = cellIndex(x), cellIndex(y)
+      return gy ~= 0 or gx < -5 or gx > 5
+    end,
+  },
+  corridor2 = {
+    name = "corridor_2cell",
+    -- Horizontal 2-cell corridor: gy in {0, 1}, gx in [-5, 5].
+    isBlocked = function(x, y)
+      local gx, gy = cellIndex(x), cellIndex(y)
+      return gy < 0 or gy > 1 or gx < -5 or gx > 5
+    end,
+  },
+  l_corner = {
+    name = "L_corner",
+    -- L-shaped corridor: arm 1 along gy in {0,1}, gx in [-1, 5]; arm 2 along gx in {-1,0}, gy in [-5, 1].
+    isBlocked = function(x, y)
+      local gx, gy = cellIndex(x), cellIndex(y)
+      local inArm1 = (gy >= 0 and gy <= 1 and gx >= -1 and gx <= 5)
+      local inArm2 = (gx >= -1 and gx <= 0 and gy >= -5 and gy <= 1)
+      return not (inArm1 or inArm2)
+    end,
+  },
+  thin_wall = {
+    name = "thin_wall_double_room",
+    -- 1-cell vertical thin wall at gx == 1 separating left room (gx <= 0) from huge open right room (gx >= 2).
+    isBlocked = function(x, y)
+      local gx = cellIndex(x)
+      return gx == 1
+    end,
+  },
+  pillars = {
+    name = "pillar_cluster",
+    -- Pillars placed symmetrically around origin at (+-2, +-2), (+-2, 0), (0, +-2).
+    isBlocked = function(x, y)
+      local gx, gy = cellIndex(x), cellIndex(y)
+      local ax, ay = math.abs(gx), math.abs(gy)
+      return (ax == 2 and ay == 2) or (ax == 2 and ay == 0) or (ax == 0 and ay == 2)
+    end,
+  },
+  alcove = {
+    name = "concave_alcove",
+    -- U-shaped dead-end pocket: open inside gx in [-2, 2], gy in [-2, 1], mouth at gy >= 2 for gx in [-1, 1].
+    isBlocked = function(x, y)
+      local gx, gy = cellIndex(x), cellIndex(y)
+      if gx >= -2 and gx <= 2 and gy >= -2 and gy <= 1 then return false end
+      if gx >= -1 and gx <= 1 and gy >= 2 and gy <= 5 then return false end
+      return true
+    end,
+  },
+  cramped = {
+    name = "cramped_2cell_pocket",
+    -- Extreme crowding: only 2 walkable cells (0,0) and (1,0)!
+    isBlocked = function(x, y)
+      local gx, gy = cellIndex(x), cellIndex(y)
+      return not (gy == 0 and (gx == 0 or gx == 1))
+    end,
+  },
+}
+
+-- ---------------------------------------------------------------------------
+-- 1. Flood-Fill Connectivity, Cell Budget & Obstacle Clearance SDF Tests
+-- ---------------------------------------------------------------------------
+
+test("1. Flood-Fill defaults (<=100 cells), thin-wall isolation (orthogonal + diagonal), seed snap, and Chamfer SDF", function()
+  -- Default scale check: cellSize=64, maxRadius=320 -> ~81 cells (strictly <= 100 cells!)
+  local domOpen = NavScatter.buildLocalDomain(0, 0, TERRAINS.open.isBlocked, { clock = hiResClock })
+  eq(domOpen.empty, false)
+  eq(domOpen.hasObstacles, false)
+  ok(#domOpen.cells >= 60 and #domOpen.cells <= 100, "default open cell count=" .. #domOpen.cells)
+  eq(domOpen.seed.clearancePx, RMAX, "open terrain clearance equals maxRadius")
+  ok(domOpen.profile and finite(domOpen.profile.floodFillMs) and finite(domOpen.profile.sdfMs), "domain profile recorded")
+
+  -- Also verify custom finer cellSize=48 still works cleanly.
+  local domFine = NavScatter.buildLocalDomain(0, 0, TERRAINS.open.isBlocked, { cellSize = 48, maxRadius = 240, maxCells = 150 })
+  ok(#domFine.cells >= 60 and #domFine.cells <= 150, "custom cellSize=48 cell count=" .. #domFine.cells)
+
+  -- 1-cell vertical thin wall at gx == 1: ZERO cells may leak into gx >= 2!
+  local domThin = NavScatter.buildLocalDomain(0, 0, TERRAINS.thin_wall.isBlocked, { clock = hiResClock })
+  eq(domThin.empty, false)
+  eq(domThin.hasObstacles, true)
+  for _, c in ipairs(domThin.cells) do
+    ok(c.gx <= 0, ("thin wall leaked to gx=%d, gy=%d"):format(c.gx, c.gy))
+  end
+  -- SDF verification: cell (0,0) adjacent to wall at (1,0) has clearancePx = 64; (-1,0) has 128; (-2,0) has 192.
+  eq(NavScatter.cellAt(domThin, 0, 0).clearancePx, CS, "adjacent wall clearance")
+  eq(NavScatter.cellAt(domThin, -1, 0).clearancePx, CS * 2, "2-cell wall clearance")
+  eq(NavScatter.cellAt(domThin, -2, 0).clearancePx, CS * 3, "3-cell wall clearance")
+
+  -- 1-cell diagonal thin wall (gx + gy == 1): corner-safe flood fill must NOT leak to gx + gy >= 2!
+  local diagWall = function(x, y)
+    return cellIndex(x) + cellIndex(y) == 1
+  end
+  local domDiag = NavScatter.buildLocalDomain(0, 0, diagWall)
+  ok(#domDiag.cells > 10, "diagonal wall left side populated")
+  for _, c in ipairs(domDiag.cells) do
+    ok(c.gx + c.gy <= 0, ("diagonal thin wall leaked to (%d,%d)"):format(c.gx, c.gy))
+  end
+
+  -- Slightly blocked anchor (door embedded in north wall gy <= 0 blocked, floor at gy >= 1):
+  local northWall = function(_, y) return cellIndex(y) <= 0 end
+  local domDoor = NavScatter.buildLocalDomain(0, 0, northWall, { seedSearchRings = 2 })
+  eq(domDoor.empty, false)
+  ok(domDoor.seed.gy == 1 and domDoor.seed.gx == 0, "seed snapped to (0,1) in front of north wall")
+  for _, c in ipairs(domDoor.cells) do
+    ok(c.gy >= 1, "all flood-filled cells lie in front of wall")
+  end
+end)
+
+-- ---------------------------------------------------------------------------
+-- 2. Quadratic-Energy Scatter Solver: N in {1,2,3,4,6,8} x 8 Terrains
+-- ---------------------------------------------------------------------------
+
+test("2. Scatter solver covers N={1,2,3,4,6,8} across 8 adversarial terrains with strict feasibility & determinism", function()
+  local counts = { 1, 2, 3, 4, 6, 8 }
+  local order = { "open", "corridor1", "corridor2", "l_corner", "thin_wall", "pillars", "alcove", "cramped" }
+
+  for _, key in ipairs(order) do
+    local t = TERRAINS[key]
+    local domain = NavScatter.buildLocalDomain(0, 0, t.isBlocked, { clock = hiResClock })
+    ok(not domain.empty, t.name .. " domain non-empty")
+
+    for _, n in ipairs(counts) do
+      local actors = {}
+      for i = 1, n do
+        actors[i] = { id = i, x = 0, y = 0, fixed = false }
+      end
+      local res, diag = NavScatter.solveScatter(domain, actors, { minSep = 104, clock = hiResClock })
+
+      eq(#res, n, t.name .. " N=" .. n .. " result count")
+      ok(finite(diag.qpSolveMs), "qpSolveMs recorded")
+
+      -- Every actor must be finite, inside connected domain, and unblocked!
+      for i = 1, n do
+        local r = res[i]
+        ok(finite(r.x) and finite(r.y), t.name .. " N=" .. n .. " finite coords")
+        ok(NavScatter.isWalkable(domain, r.x, r.y),
+          ("%s N=%d actor %d at (%.1f,%.1f) not walkable in connected domain"):format(t.name, n, i, r.x, r.y))
+        ok(not t.isBlocked(r.x, r.y),
+          ("%s N=%d actor %d blocked"):format(t.name, n, i))
+        if key == "thin_wall" then
+          ok(cellIndex(r.x) <= 0, ("thin_wall N=%d actor %d leaked across wall to x=%.1f"):format(n, i, r.x))
+        end
+      end
+
+      -- Separation quality assertions on roomy terrains.
+      if key == "open" and n >= 2 then
+        ok(diag.minPairDist >= 94, ("open N=%d minPairDist=%.1f < 94"):format(n, diag.minPairDist))
+        eq(diag.degraded, false, "open N=" .. n .. " not degraded")
+      elseif (key == "corridor1" or key == "corridor2" or key == "l_corner" or key == "thin_wall" or key == "pillars" or key == "alcove") and n >= 2 and n <= 6 then
+        ok(diag.minPairDist >= 80, ("%s N=%d minPairDist=%.1f < 80"):format(t.name, n, diag.minPairDist))
+      elseif key == "cramped" and n >= 4 then
+        eq(diag.degraded, true, "cramped N=" .. n .. " gracefully marked degraded")
+      end
+
+      -- Determinism check: identical second solve produces bit-for-bit identical output.
+      if n == 4 or n == 8 then
+        local res2 = NavScatter.solveScatter(domain, actors, { minSep = 104 })
+        for i = 1, n do
+          eq(res2[i].x, res[i].x, t.name .. " deterministic x")
+          eq(res2[i].y, res[i].y, t.name .. " deterministic y")
+        end
+      end
+    end
+  end
+end)
+
+test("3. Scatter solver respects fixed actors while scattering free actors cleanly around them", function()
+  local domain = NavScatter.buildLocalDomain(0, 0, TERRAINS.thin_wall.isBlocked)
+  local actors = {
+    { id = "seat1", x = 0, y = 0, fixed = true },
+    { id = "seat2", x = 0, y = 0, fixed = false },
+    { id = "seat3", x = 0, y = 0, fixed = false },
+    { id = "seat4", x = 0, y = 0, fixed = false },
+  }
+  local res, diag = NavScatter.solveScatter(domain, actors, { minSep = 104 })
+  eq(res[1].x, 0, "fixed seat1 x preserved")
+  eq(res[1].y, 0, "fixed seat1 y preserved")
+  eq(res[1].fixed, true)
+  for i = 2, 4 do
+    ok(NavScatter.isWalkable(domain, res[i].x, res[i].y), "free seat walkable")
+    ok(cellIndex(res[i].x) <= 0, "free seat stays on left side of thin wall")
+    ok(dist(res[i].x, res[i].y, 0, 0) >= 85, "separated from fixed seat1")
+  end
+  ok(diag.minPairDist >= 85, "all pairs separated: " .. tostring(diag.minPairDist))
+end)
+
+-- ---------------------------------------------------------------------------
+-- 3. 8-Neighbor Corner-Safe A* + Supercover LOS + Dynamic Actor Avoidance
+-- ---------------------------------------------------------------------------
+
+test("4. A* optimality, strict corner-cutting ban, supercover LOS string-pulling, and unreachable detection", function()
+  -- 4a. Open field: straight line string-pulled to exactly 2 waypoints.
+  local domOpen = NavScatter.buildLocalDomain(0, 0, TERRAINS.open.isBlocked)
+  local pOpen = NavScatter.findPath(domOpen, -192, -128, 192, 128, { clock = hiResClock })
+  eq(pOpen.reachable, true)
+  eq(#pOpen.waypoints, 2, "open field string-pulled to 2 waypoints")
+  ok(finite(pOpen.astarMs), "astarMs recorded")
+  assertPolylineClear(pOpen.waypoints, TERRAINS.open.isBlocked, 4, "open_path")
+
+  -- 4b. Strict corner-cutting ban: two diagonal wall cells (1,0) and (0,1) block direct diagonal (0,0)->(1,1).
+  local cornerBlock = function(x, y)
+    local gx, gy = cellIndex(x), cellIndex(y)
+    return (gx == 1 and gy == 0) or (gx == 0 and gy == 1)
+  end
+  local domCorner = NavScatter.buildLocalDomain(0, 0, cornerBlock)
+  local pCorner = NavScatter.findPath(domCorner, 0, 0, CS, CS)
+  eq(pCorner.reachable, true, "can detour around corner blocks")
+  ok(#pCorner.waypoints >= 3, "must NOT cut diagonally through corner: waypoints=" .. #pCorner.waypoints)
+  assertPolylineClear(pCorner.waypoints, cornerBlock, 2, "corner_detour")
+
+  -- 4c. Completely sealed corner (4 surrounding walls): diagonal leak impossible -> unreachable!
+  local sealed = function(x, y)
+    local gx, gy = cellIndex(x), cellIndex(y)
+    return (gx == 1 and gy == 0) or (gx == -1 and gy == 0) or (gx == 0 and gy == 1) or (gx == 0 and gy == -1)
+  end
+  local domSealed = NavScatter.buildLocalDomain(0, 0, sealed)
+  local pSealed = NavScatter.findPath(domSealed, 0, 0, CS, CS, { expand = true })
+  eq(pSealed.reachable, false, "sealed diagonal corner is unreachable")
+  eq(pSealed.reason, "no_path")
+
+  -- 4d. L-corner path + LOS string-pulling reduces grid waypoints and never touches walls.
+  local domL = NavScatter.buildLocalDomain(0, 0, TERRAINS.l_corner.isBlocked)
+  local pL = NavScatter.findPath(domL, CS * 4, CS, 0, -CS * 4)
+  eq(pL.reachable, true, "L-corner reachable")
+  ok(#pL.waypoints < #pL.gridPath, ("string-pulling shortened %d -> %d"):format(#pL.gridPath, #pL.waypoints))
+  ok(#pL.waypoints >= 3, "L-corner keeps corner bend waypoint")
+  assertPolylineClear(pL.waypoints, TERRAINS.l_corner.isBlocked, 3, "L_corner_path")
+
+  -- 4e. Thin wall disconnected goal returns reachable=false (both strict domain and expand=true!).
+  local domThin = NavScatter.buildLocalDomain(0, 0, TERRAINS.thin_wall.isBlocked)
+  local pThin1 = NavScatter.findPath(domThin, 0, 0, CS * 2, 0)
+  eq(pThin1.reachable, false, "thin wall goal unreachable in domain")
+  local pThin2 = NavScatter.findPath(domThin, 0, 0, CS * 2, 0, { expand = true, maxExpansions = 400 })
+  eq(pThin2.reachable, false, "infinite thin wall goal unreachable even with expand=true")
+
+  -- 4f. Expanded A* from far outside local domain around a finite wall obstacle!
+  local finiteWall = function(x, y)
+    local gx, gy = cellIndex(x), cellIndex(y)
+    return gx == 4 and gy >= -3 and gy <= 3
+  end
+  local domLocal = NavScatter.buildLocalDomain(0, 0, finiteWall, { maxRadius = 200 })
+  local pExp = NavScatter.findPath(domLocal, CS * 7, 0, 0, 0, { expand = true })
+  eq(pExp.reachable, true, "expanded A* navigates from outside maxRadius around finite wall")
+  ok(#pExp.waypoints >= 3, "expanded path bends around finite wall")
+  assertPolylineClear(pExp.waypoints, finiteWall, 3, "expanded_wall_detour")
+end)
+
+test("5. A* dynamic actor avoidance detours around teammate and string-pulling preserves clearance", function()
+  local domOpen = NavScatter.buildLocalDomain(0, 0, TERRAINS.open.isBlocked)
+  local dyn = { { x = 0, y = 0, radius = 96, weight = 8.0 } }
+  local pSoft = NavScatter.findPath(domOpen, -256, 0, 256, 0, { dynamicActors = dyn })
+  eq(pSoft.reachable, true)
+  ok(#pSoft.waypoints >= 3, "soft dynamic actor induces detour: waypoints=" .. #pSoft.waypoints)
+  local minActorDist = math.huge
+  for i = 1, #pSoft.waypoints - 1 do
+    local d = distPointToSeg(0, 0, pSoft.waypoints[i].x, pSoft.waypoints[i].y, pSoft.waypoints[i + 1].x, pSoft.waypoints[i + 1].y)
+    if d < minActorDist then minActorDist = d end
+  end
+  ok(minActorDist >= 80, ("string-pulled detour stays clear of dynamic actor: minDist=%.1f"):format(minActorDist))
+
+  local pHard = NavScatter.findPath(domOpen, -256, 0, 256, 0, {
+    dynamicActors = { { x = 0, y = 0, radius = 104, hard = true } },
+  })
+  eq(pHard.reachable, true)
+  local minHardDist = math.huge
+  for i = 1, #pHard.waypoints - 1 do
+    local d = distPointToSeg(0, 0, pHard.waypoints[i].x, pHard.waypoints[i].y, pHard.waypoints[i + 1].x, pHard.waypoints[i + 1].y)
+    if d < minHardDist then minHardDist = d end
+  end
+  ok(minHardDist >= 85, ("hard dynamic actor clearance=%.1f"):format(minHardDist))
+end)
+
+test("6. stepAvoidance breaks head-on symmetry in open space and yields safely in 1-cell corridor", function()
+  local p1 = { id = 1, priority = 1, x = -220, y = 0, radius = 40 }
+  local p2 = { id = 2, priority = 2, x = 220, y = 0, radius = 40 }
+  local g1, g2 = { x = 220, y = 0 }, { x = -220, y = 0 }
+  local minSepSeen = math.huge
+  for _ = 1, 60 do
+    local s1 = NavScatter.stepAvoidance(p1, g1, { p2 }, { stepDist = 20, avoidRadius = 84 })
+    local s2 = NavScatter.stepAvoidance(p2, g2, { p1 }, { stepDist = 20, avoidRadius = 84 })
+    p1.x, p1.y = s1.x, s1.y
+    p2.x, p2.y = s2.x, s2.y
+    local d = dist(p1.x, p1.y, p2.x, p2.y)
+    if d < minSepSeen then minSepSeen = d end
+    if dist(p1.x, p1.y, g1.x, g1.y) < 10 and dist(p2.x, p2.y, g2.x, g2.y) < 10 then break end
+  end
+  ok(dist(p1.x, p1.y, g1.x, g1.y) < 15, "actor 1 reached goal without deadlock")
+  ok(dist(p2.x, p2.y, g2.x, g2.y) < 15, "actor 2 reached goal without deadlock")
+  ok(minSepSeen >= 60, ("head-on pass preserved separation: minSep=%.1f"):format(minSepSeen))
+
+  local domCorr = NavScatter.buildLocalDomain(0, 0, TERRAINS.corridor1.isBlocked)
+  local low = { id = 2, priority = 2, x = 64, y = 0, radius = 40 }
+  local high = { id = 1, priority = 1, x = -10, y = 0, radius = 40 }
+  local steer = NavScatter.stepAvoidance(low, { x = -200, y = 0 }, { high }, { domain = domCorr, stepDist = 30 })
+  eq(steer.yielding, true, "lower-priority actor yields in 1-cell corridor")
+  ok(steer.speedScale <= 0.5, "speedScale reduced while yielding")
+  ok(not TERRAINS.corridor1.isBlocked(steer.x, steer.y), "avoidance never steers into wall")
+end)
+
+-- ---------------------------------------------------------------------------
+-- 4. SeatNav Adapter + 5 Replaced Hack Sites Integration Tests
+-- ---------------------------------------------------------------------------
+
+local function makeMockEnv(opts)
+  opts = opts or {}
+  local locations = opts.locations or {}
+  local isBlocked = opts.isBlocked
+  local spawnNames = {}
+  local activeMarkers = {}
+  local nextObstacle = 9000
+  local moveCalls = {}
+  local teleportCalls = {}
+  local destroyedMarkers = 0
+  local spawnedMarkers = 0
+  local blockedProbeCount = 0
+
+  local g = {
+    SessionState = { MapLoads = 1 },
+    SessionMapState = {},
+    MapState = { ActiveObstacles = {}, OfferedExitDoors = {} },
+    CurrentRun = {
+      Hero = { ObjectId = 101, Name = "PlayerUnit", Health = 100, MaxHealth = 100 },
+      CurrentRoom = { Name = "F_Combat01", HeroStartPoint = 10, HeroEndPoint = 20 },
+    },
+  }
+  g.IdExists = function(args)
+    return type(args) == "table" and locations[args.Id] ~= nil
+  end
+  if not opts.omitGetLocation then
+    g.GetLocation = function(args)
+      local p = locations[args.Id]
+      return p and { X = p.X, Y = p.Y } or nil
+    end
+  end
+  if isBlocked then
+    g.IsLocationBlocked = function(args)
+      blockedProbeCount = blockedProbeCount + 1
+      local base = locations[args.Id]
+      if not base then return false end
+      local px = base.X + (args.OffsetX or 0)
+      local py = base.Y + (args.OffsetY or 0)
+      return isBlocked(px, py, args.CheckUnits == true) == true
+    end
+  end
+  g.SpawnObstacle = function(args)
+    nextObstacle = nextObstacle + 1
+    locations[nextObstacle] = { X = args.LocationX, Y = args.LocationY }
+    spawnNames[nextObstacle] = args.Name
+    activeMarkers[nextObstacle] = true
+    spawnedMarkers = spawnedMarkers + 1
+    return nextObstacle
+  end
+  g.Destroy = function(args)
+    if activeMarkers[args.Id] then
+      activeMarkers[args.Id] = nil
+      destroyedMarkers = destroyedMarkers + 1
+    end
+    locations[args.Id] = nil
+    spawnNames[args.Id] = nil
+  end
+  g.GetName = function(args) return spawnNames[args.Id] or "Thing" end
+  g.Teleport = function(args)
+    teleportCalls[#teleportCalls + 1] = args
+    if args.DestinationId and locations[args.DestinationId] then
+      locations[args.Id] = {
+        X = locations[args.DestinationId].X + (args.OffsetX or 0),
+        Y = locations[args.DestinationId].Y + (args.OffsetY or 0),
+      }
+    elseif args.OffsetX and args.OffsetY then
+      locations[args.Id] = { X = args.OffsetX, Y = args.OffsetY }
+    end
+  end
+  g.MoveHeroToRoomPosition = function(args)
+    moveCalls[#moveCalls + 1] = args
+    local dest = locations[args.DestinationId]
+    local moverId = args.MoverId or g.CurrentRun.Hero.ObjectId
+    if dest and not opts.stallMove then
+      locations[moverId] = { X = dest.X, Y = dest.Y }
+    end
+  end
+  g.SetAlpha = function() end
+  g.thread = function(fn, ...) fn(...) end
+  g.GetClosest = function(args)
+    if args.DestinationIds and #args.DestinationIds > 0 then return args.DestinationIds[1] end
+    return opts.closestSpawnPoint
+  end
+  g.GetIds = function(args)
+    if args.Name == "SpawnPoints" then return opts.spawnPoints or {} end
+    return {}
+  end
+
+  _G.rom = { game = g, log = { info = function() end, warning = function() end }, data = {} }
+  local session = Session.new("serve", 8)
+  local game = GameMod.new(session)
+  game.seatNavClock = hiResClock
+  local seatHeroes = {}
+  local seatCount = opts.seats or 4
+  for s = 1, seatCount do
+    Session.join(session, "P" .. s)
+    if s == 1 then
+      seatHeroes[1] = g.CurrentRun.Hero
+    else
+      seatHeroes[s] = { ObjectId = 100 + s, Name = "PlayerUnit", Health = 100, MaxHealth = 100 }
+    end
+  end
+  function game:StockSeat() return 1 end
+  function game:StockHero() return g.CurrentRun.Hero end
+  function game:ActiveRoom() return g.CurrentRun.CurrentRoom end
+  function game:SeatHero(s) return seatHeroes[s] end
+  function game:BindHero(s) return seatHeroes[s] and seatHeroes[s].ObjectId end
+  function game:OnlineSeats()
+    local out = {}
+    for s = 1, seatCount do out[s] = s end
+    return out
+  end
+
+  return {
+    game = game,
+    g = g,
+    locations = locations,
+    seatHeroes = seatHeroes,
+    moveCalls = moveCalls,
+    teleportCalls = teleportCalls,
+    activeMarkers = activeMarkers,
+    counts = function() return spawnedMarkers, destroyedMarkers end,
+    probes = function() return blockedProbeCount end,
+  }
+end
+
+test("7. Legacy offset tables removed (World.ring, World.SPREAD, Flashback.BESIDE are nil)", function()
+  eq(SeatWorld.ring, nil, "SeatWorld.ring removed")
+  eq(SeatWorld.SPREAD, nil, "SeatWorld.SPREAD removed")
+  eq(Flashback.BESIDE, nil, "Flashback.BESIDE removed")
+end)
+
+test("8. SeatNavDomain caches per MapLoads & SeatNavResolveOverlap disperses overlapping seats cleanly", function()
+  local env = makeMockEnv({
+    seats = 4,
+    locations = {
+      [101] = { X = 0, Y = 0 },
+      [102] = { X = 4, Y = 0 },
+      [103] = { X = 0, Y = 4 },
+      [104] = { X = -4, Y = 0 },
+    },
+    isBlocked = TERRAINS.thin_wall.isBlocked,
+  })
+
+  local d1, hit1 = env.game:SeatNavDomain(101)
+  local d2, hit2 = env.game:SeatNavDomain(101)
+  eq(hit1, false, "first call is L2 miss")
+  eq(hit2, true, "second call is L2 hit")
+  ok(d1 == d2, "SeatNavDomain cache hit on same MapLoads")
+  env.g.SessionState.MapLoads = 2
+  local d3, hit3 = env.game:SeatNavDomain(101)
+  eq(hit3, false, "MapLoads change invalidates L2")
+  ok(d3 ~= d1, "fresh domain built after MapLoads change")
+
+  local moved, _, diag = env.game:SeatNavResolveOverlap(101, { 1, 2, 3, 4 }, { async = false, minSep = 104 })
+  ok(moved >= 3, "overlapping seats dispersed: moved=" .. tostring(moved))
+  ok(diag.minPairDist >= 85, "resolved minPairDist=" .. tostring(diag.minPairDist))
+  for s = 1, 4 do
+    local p = env.locations[100 + s]
+    ok(cellIndex(p.X) <= 0, ("seat %d stayed on connected side of wall: x=%.1f"):format(s, p.X))
+    ok(not TERRAINS.thin_wall.isBlocked(p.X, p.Y), "seat not blocked")
+  end
+  local spawned, destroyed = env.counts()
+  ok(spawned > 0 and spawned == destroyed, ("all waypoint markers cleaned up (%d/%d)"):format(destroyed, spawned))
+
+  local moved2, _, diag2 = env.game:SeatNavResolveOverlap(101, { 1, 2, 3, 4 }, { async = false })
+  eq(moved2, 0, "no overlap -> skipped")
+  eq(diag2.skipped, true)
+end)
+
+test("9. Site 1 & 2 (seat_bind): GuestSpawnPoint rejects cross-wall SpawnPoint; AlignSeatsToRoomEntrance avoids walls", function()
+  local env = makeMockEnv({
+    seats = 4,
+    locations = {
+      [101] = { X = 0, Y = 0 },
+      [102] = { X = 1200, Y = 800 },
+      [103] = { X = 1220, Y = 800 },
+      [104] = { X = 1240, Y = 800 },
+      [20] = { X = 0, Y = 0 },
+      [888] = { X = CS * 2, Y = 0 }, -- cross-wall SpawnPoint (dist=128 <= 350, BUT across thin wall!)
+    },
+    closestSpawnPoint = 888,
+    spawnPoints = { 888 },
+    isBlocked = TERRAINS.thin_wall.isBlocked,
+  })
+
+  local joining = { seatId = 2, room = env.g.CurrentRun.CurrentRoom, load = 1 }
+  local pt = env.game:GuestSpawnPoint(101, joining)
+  ok(pt ~= nil and pt ~= 888, "cross-wall SpawnPoint 888 rejected")
+  local mp = env.locations[pt]
+  ok(cellIndex(mp.X) <= 0, ("GuestSpawnPoint placed on connected side of wall: x=%.1f"):format(mp.X))
+  ok(dist(mp.X, mp.Y, 0, 0) >= 80 and dist(mp.X, mp.Y, 0, 0) <= SeatBind.MAX_SPAWN_POINT_DIST, "valid spawn distance")
+
+  local moved = env.game:AlignSeatsToRoomEntrance(env.g.CurrentRun.CurrentRoom)
+  eq(moved, 3, "all 3 far seats aligned")
+  for s = 2, 4 do
+    local p = env.locations[100 + s]
+    ok(cellIndex(p.X) <= 0, ("aligned seat %d stayed on left side of wall: x=%.1f"):format(s, p.X))
+    ok(not TERRAINS.thin_wall.isBlocked(p.X, p.Y), "aligned seat unblocked")
+    ok(dist(p.X, p.Y, 0, 0) >= 75 and dist(p.X, p.Y, 0, 0) <= SeatBind.MAX_SPAWN_POINT_DIST, "aligned seat near seat 1")
+  end
+  for i = 1, 4 do
+    for j = i + 1, 4 do
+      local pi, pj = env.locations[100 + i], env.locations[100 + j]
+      ok(dist(pi.X, pi.Y, pj.X, pj.Y) >= 75, ("aligned pair (%d,%d) separated"):format(i, j))
+    end
+  end
+end)
+
+test("10. Site 3 & 4 (seat_world): SeatWorldTeleport & SeatWorldMove scatter on connected domain and walk A* waypoints", function()
+  local wall = function(x, y)
+    local gx, gy = cellIndex(x), cellIndex(y)
+    -- Vertical thin wall at gx == 1 with open doorway at gy == 4 for A* walk!
+    return gx == 1 and gy <= 3 and gy >= -5
+  end
+  local env = makeMockEnv({
+    seats = 4,
+    locations = {
+      [101] = { X = 0, Y = 0 },
+      [102] = { X = CS * 3, Y = 0 },
+      [103] = { X = CS * 4, Y = CS },
+      [104] = { X = CS * 3, Y = -CS },
+      [500] = { X = 0, Y = 0 },
+    },
+    isBlocked = wall,
+  })
+  local sctx = SeatContext.new("on")
+  sctx.installed = true
+  sctx.run = env.g.CurrentRun
+  sctx.stock = env.g.CurrentRun.Hero
+  sctx.stockSeat = 1
+  sctx.seats = env.seatHeroes
+  sctx.seatOf = {}
+  sctx.online = { [1] = true, [2] = true, [3] = true, [4] = true }
+  for seat, h in pairs(env.seatHeroes) do sctx.seatOf[h] = seat end
+  env.game.seatContext = sctx
+  function env.game:SeatBlockInAll() return true end
+  function env.game:SeatBlockEntryName() return "TestEntry" end
+  eq(SeatContext.active(sctx), true, "mock SeatContext active")
+
+  local origTp = env.g.Teleport
+  env.game:SeatWorldTeleport(origTp, { Id = 101, DestinationId = 500 })
+  for s = 2, 4 do
+    local p = env.locations[100 + s]
+    ok(not wall(p.X, p.Y), ("SeatWorldTeleport seat %d landed unblocked at (%.1f,%.1f)"):format(s, p.X, p.Y))
+    ok(dist(p.X, p.Y, 0, 0) >= 85, ("SeatWorldTeleport seat %d separated from seat 1"):format(s))
+  end
+
+  env.locations[102] = { X = CS * 3, Y = 0 }
+  env.locations[103] = { X = CS * 4, Y = 0 }
+  env.locations[104] = { X = CS * 3, Y = CS }
+  local movesBefore = #env.moveCalls
+  env.game:SeatWorldMove(env.g.MoveHeroToRoomPosition, { DestinationId = 500, SkipInputBlock = true })
+  ok(#env.moveCalls > movesBefore + 3, "SeatWorldMove issued A* waypoint legs around wall: calls=" .. (#env.moveCalls - movesBefore))
+  for s = 2, 4 do
+    local p = env.locations[100 + s]
+    local d0 = dist(p.X, p.Y, 0, 0)
+    ok(not wall(p.X, p.Y), "SeatWorldMove seat landed unblocked")
+    ok(d0 >= 80 and d0 <= RMAX + CS * 0.6, ("SeatWorldMove seat %d arrived at scattered goal (%.1f,%.1f d=%.1f)"):format(s, p.X, p.Y, d0))
+  end
+  local spawned, destroyed = env.counts()
+  eq(spawned, destroyed, "all SeatWorldMove temporary markers destroyed")
+end)
+
+test("11. Site 5 & 6 (exit_door GatherAtDoor & flashback FlashbackEnd): obstacle-safe scatter + minimal stub compatibility", function()
+  local northWall = function(_, y) return cellIndex(y) <= 0 end
+  local env = makeMockEnv({
+    seats = 4,
+    locations = {
+      [101] = { X = -200, Y = 300 },
+      [102] = { X = 200, Y = 300 },
+      [103] = { X = -100, Y = 500 },
+      [104] = { X = 100, Y = 500 },
+      [300] = { X = 0, Y = 0 },
+    },
+    isBlocked = northWall,
+  })
+  local readback = env.game:GatherAtDoor({ ObjectId = 300 })
+  ok(type(readback) == "string" and readback:find("1:", 1, true) and readback:find("4:", 1, true), "readback formatted: " .. tostring(readback))
+  for s = 1, 4 do
+    local p = env.locations[100 + s]
+    ok(not northWall(p.X, p.Y), ("GatherAtDoor seat %d placed in front of north wall (y=%.1f)"):format(s, p.Y))
+    ok(dist(p.X, p.Y, 0, 0) <= 260, ("GatherAtDoor seat %d close to door: d=%.1f"):format(s, dist(p.X, p.Y, 0, 0)))
+  end
+  for i = 1, 4 do
+    for j = i + 1, 4 do
+      local pi, pj = env.locations[100 + i], env.locations[100 + j]
+      ok(dist(pi.X, pi.Y, pj.X, pj.Y) >= 75, ("GatherAtDoor pair (%d,%d) separated"):format(i, j))
+    end
+  end
+
+  local envWalk = makeMockEnv({
+    seats = 2,
+    locations = {
+      [101] = { X = -120, Y = 200 },
+      [102] = { X = 120, Y = 200 },
+      [300] = { X = 0, Y = 0 },
+    },
+    isBlocked = northWall,
+    stallMove = true,
+  })
+  local co = coroutine.create(function()
+    return envWalk.game:GatherAtDoor({ ObjectId = 300 })
+  end)
+  local coOk, rb = coroutine.resume(co)
+  ok(coOk and type(rb) == "string", "coroutine GatherAtDoor completed without deadlock")
+  ok(#envWalk.moveCalls >= 2, "attempted A* walk first")
+  ok(#envWalk.teleportCalls >= 2, "stalled walk fell back cleanly to TeleportAction")
+  for s = 1, 2 do
+    ok(not northWall(envWalk.locations[100 + s].X, envWalk.locations[100 + s].Y), "fallback landed in front of wall")
+  end
+
+  local envFb = makeMockEnv({
+    seats = 5,
+    locations = {
+      [101] = { X = 0, Y = 0 },
+      [102] = { X = 400, Y = 400 },
+      [103] = { X = 400, Y = 400 },
+      [104] = { X = 400, Y = 400 },
+      [105] = { X = 400, Y = 400 },
+    },
+    isBlocked = TERRAINS.alcove.isBlocked,
+  })
+  envFb.game.flashback = { by = 1, why = "initiator", form = "Chronos", ph = "back", load = 1, hidden = { 2, 3, 4, 5 }, started = 1 }
+  envFb.game:FlashbackEnd("back")
+  eq(#envFb.teleportCalls, 4, "all 4 hidden watchers teleported back")
+  for idx, call in ipairs(envFb.teleportCalls) do
+    eq(call.DestinationId, 101, "FlashbackEnd preserves DestinationId=actorHero.ObjectId")
+    local p = envFb.locations[101 + idx]
+    ok(not TERRAINS.alcove.isBlocked(p.X, p.Y), ("watcher %d landed unblocked in alcove"):format(idx))
+  end
+
+  local envMin = makeMockEnv({
+    seats = 3,
+    locations = {},
+    omitGetLocation = true,
+    isBlocked = nil,
+  })
+  envMin.game.flashback = { by = 1, why = "initiator", form = "Chronos", ph = "back", load = 1, hidden = { 2, 3 }, started = 1 }
+  envMin.game:FlashbackEnd("back")
+  eq(#envMin.teleportCalls, 2, "minimal stub FlashbackEnd succeeded")
+  ok(envMin.teleportCalls[1].OffsetX ~= 0 or envMin.teleportCalls[1].OffsetY ~= 0, "minimal stub still scatters with non-zero offset")
+end)
+
+-- ---------------------------------------------------------------------------
+-- 5. Multi-Level Cache (L1/L2/L3) + LRU + MapLoads Invalidation + Telemetry
+-- ---------------------------------------------------------------------------
+
+test("12. 3-level cache (L1 tile probes, L2 domain LRU, L3 scatter LRU), defensive copy, MapLoads reset & SeatNavLine", function()
+  local env = makeMockEnv({
+    seats = 4,
+    locations = {
+      [101] = { X = 0, Y = 0 },
+      [102] = { X = 64, Y = 0 },
+      [103] = { X = 128, Y = 0 },
+      [104] = { X = 0, Y = 64 },
+      [201] = { X = 64, Y = 0 }, -- adjacent anchor shifted by 1 lattice cell (shares ~80% L1 tiles!)
+    },
+    isBlocked = TERRAINS.pillars.isBlocked,
+  })
+  local game = env.game
+
+  -- 1) Cold scatter at anchor 101 -> L1 misses populate room tile cache, L2 miss, L3 miss.
+  local r1, d1 = game:SeatNavScatter(101, { 1, 2, 3, 4 }, { minSep = 104 })
+  local probesAfterFirst = env.probes()
+  eq(d1.cacheHit, "none", "first scatter is cold miss")
+  ok(probesAfterFirst > 60, "cold build probed room tiles: " .. probesAfterFirst)
+
+  -- 2) Exact repeat at anchor 101 -> L2 hit + L3 hit, ZERO new engine probes!
+  local r2, d2 = game:SeatNavScatter(101, { 1, 2, 3, 4 }, { minSep = 104 })
+  eq(d2.cacheHit, "L3", "repeat query hits L3 scatter cache")
+  eq(env.probes(), probesAfterFirst, "L3 hit issued ZERO engine IsLocationBlocked calls")
+  for i = 1, 4 do
+    eq(r2[i].x, r1[i].x, "L3 cached x matches")
+    eq(r2[i].y, r1[i].y, "L3 cached y matches")
+  end
+  -- Mutating returned result table must NOT corrupt L3 cache!
+  r2[1].x = 99999
+  local r3 = game:SeatNavScatter(101, { 1, 2, 3, 4 }, { minSep = 104 })
+  eq(r3[1].x, r1[1].x, "L3 returns defensive copy unaffected by caller mutation")
+
+  -- 3) Adjacent anchor 201 (shifted 64px) -> L2 miss, BUT high L1 tile cache hit rate!
+  local probesBeforeAdj = env.probes()
+  local _, dAdj = game:SeatNavScatter(201, { 1, 2, 3, 4 }, { minSep = 104 })
+  local extraProbes = env.probes() - probesBeforeAdj
+  eq(dAdj.cacheHit, "none", "shifted anchor is L2 miss")
+  ok(extraProbes < probesAfterFirst * 0.45,
+    ("L1 room tile cache avoided most probes on adjacent anchor (%d vs %d)"):format(extraProbes, probesAfterFirst))
+
+  local stats = game:SeatNavStats()
+  ok(stats.l1.hits > 50 and stats.l1.hitRate > 0.3, ("L1 hit rate=%.1f%%"):format(stats.l1.hitRate * 100))
+  ok(stats.l2.hits >= 2, "L2 hits recorded: " .. stats.l2.hits)
+  ok(stats.l3.hits >= 2, "L3 hits recorded: " .. stats.l3.hits)
+
+  -- 4) SeatNavLine matches status contract.
+  local line = game:SeatNavLine()
+  ok(line:match("^seatNav p50=[%d%.]+ms max=[%d%.]+ms last=[%d%.]+ms flood=[%d%.]+ms sdf=[%d%.]+ms qp=[%d%.]+ms astar=[%d%.]+ms l1=%d+/%d+%(%d+%%%) l2=%d+/%d+%(%d+%%%) l3=%d+/%d+%(%d+%%%)$") ~= nil,
+    "SeatNavLine contract: " .. tostring(line))
+  print("     " .. line)
+
+  -- 5) MapLoads change clears L1, L2, L3 cleanly (no memory leak across rooms!).
+  env.g.SessionState.MapLoads = 2
+  game:SeatNavDomain(101)
+  local afterReset = game:SeatNavStats()
+  eq(afterReset.load, 2, "cache migrated to new MapLoads")
+  eq(afterReset.l2.entries, 1, "old L2 entries cleared on MapLoads change")
+  eq(afterReset.l3.entries, 0, "old L3 entries cleared on MapLoads change")
+end)
+
+-- ---------------------------------------------------------------------------
+-- 6. Explicit Cold vs Warm Performance Benchmark (<= 1-2ms Budget)
+-- ---------------------------------------------------------------------------
+
+test("13. Performance Benchmark: Cold vs Warm (L2/L3) across N={2,4,8} and 4 terrains within <= 2ms budget", function()
+  local benchTerrains = { "open", "corridor1", "thin_wall", "pillars" }
+  local benchCounts = { 2, 4, 8 }
+  local TRIALS = 9
+  local BATCH = 10
+  local BATCH_L3 = 100
+
+  print(("     [D123 Cold vs Warm Performance Profile (ms, median of %d x %d-run batches, cellSize=%d maxRadius=%d)]"):format(
+    TRIALS, BATCH, CS, RMAX))
+  print("     terrain               | N | cells | floodMs | sdfMs  | qpMs   | astarMs | coldTot | warmL2 | warmL3 | minSep")
+  print("     ----------------------+---+-------+---------+--------+--------+---------+---------+--------+--------+-------")
+
+  local worstColdP50 = 0
+  local worstWarmL3P50 = 0
+
+  for _, key in ipairs(benchTerrains) do
+    local t = TERRAINS[key]
+    for _, n in ipairs(benchCounts) do
+      local locations = { [101] = { X = 0, Y = 0 } }
+      local seatList = {}
+      local perturbed = {}
+      for s = 1, n do
+        locations[100 + s] = { X = 0, Y = 0 }
+        seatList[s] = s
+        perturbed[s] = { id = s, seat = s, x = s * 16, y = 0, fixed = false }
+      end
+      local env = makeMockEnv({
+        seats = n,
+        locations = locations,
+        isBlocked = t.isBlocked,
+      })
+      local game = env.game
+
+      local floods, sdfs, qps, astars, coldTotals, warmL2s, warmL3s = {}, {}, {}, {}, {}, {}, {}
+      local lastCells, lastMinSep = 0, 0
+
+      for _ = 1, TRIALS do
+        -- Batched cold build + scatter (amortizes 1ms OS clock quantization).
+        local sumFlood, sumSdf, sumQp = 0, 0, 0
+        local lastRes, lastDom
+        local t0 = hiResClock()
+        for _ = 1, BATCH do
+          game:SeatNavResetCache()
+          local res, diag, dom = game:SeatNavScatter(101, seatList, { minSep = 104, clock = hiResClock })
+          lastCells = diag.domainCells
+          lastMinSep = diag.minPairDist
+          sumFlood = sumFlood + diag.floodFillMs
+          sumSdf = sumSdf + diag.sdfMs
+          sumQp = sumQp + diag.qpSolveMs
+          lastRes, lastDom = res, dom
+        end
+        local coldMs = (hiResClock() - t0) * 1000 / BATCH
+        floods[#floods + 1] = sumFlood / BATCH
+        sdfs[#sdfs + 1] = sumSdf / BATCH
+        qps[#qps + 1] = sumQp / BATCH
+        coldTotals[#coldTotals + 1] = coldMs
+
+        -- Batched A* path inside solved domain (seed -> farthest scattered goal).
+        local farPt = lastRes[n]
+        local BATCH_ASTAR = 50
+        local tA = hiResClock()
+        for _ = 1, BATCH_ASTAR do
+          NavScatter.findPath(lastDom, lastDom.seedX, lastDom.seedY, farPt.x, farPt.y)
+        end
+        astars[#astars + 1] = (hiResClock() - tA) * 1000 / BATCH_ASTAR
+
+        -- Batched Warm L2 hit (domain reused from L2, QP runs via noCache=false on varied actor sig).
+        local tL2 = hiResClock()
+        for b = 1, BATCH do
+          perturbed[1].x = b * 16
+          game:SeatNavScatter(101, perturbed, { minSep = 104, clock = hiResClock })
+        end
+        warmL2s[#warmL2s + 1] = (hiResClock() - tL2) * 1000 / BATCH
+
+        -- Batched Warm L3 hit (exact repeat -> skips Flood-Fill, SDF, AND QP!).
+        local tL3 = hiResClock()
+        for _ = 1, BATCH_L3 do
+          local _, diagL3 = game:SeatNavScatter(101, seatList, { minSep = 104, clock = hiResClock })
+          eq(diagL3.cacheHit, "L3", "benchmark warm repeat must hit L3")
+        end
+        warmL3s[#warmL3s + 1] = (hiResClock() - tL3) * 1000 / BATCH_L3
+      end
+
+      local p50Flood = median(floods)
+      local p50Sdf = median(sdfs)
+      local p50Qp = median(qps)
+      local p50Astar = median(astars)
+      local p50Cold = median(coldTotals)
+      local p50WarmL2 = median(warmL2s)
+      local p50WarmL3 = median(warmL3s)
+
+      if p50Cold > worstColdP50 then worstColdP50 = p50Cold end
+      if p50WarmL3 > worstWarmL3P50 then worstWarmL3P50 = p50WarmL3 end
+
+      print(("     %-21s | %d | %5d | %7.3f | %6.3f | %6.3f | %7.3f | %7.3f | %6.3f | %6.3f | %6.1f"):format(
+        t.name, n, lastCells, p50Flood, p50Sdf, p50Qp, p50Astar, p50Cold, p50WarmL2, p50WarmL3, lastMinSep))
+
+      -- Hard performance budget assertions (<= 2.0ms cold P50, <= 0.25ms warm L3 P50).
+      ok(p50Cold <= 2.0, ("%s N=%d cold P50 %.3fms exceeded 2.0ms budget"):format(t.name, n, p50Cold))
+      ok(p50WarmL3 <= 0.25, ("%s N=%d warm L3 P50 %.3fms exceeded 0.25ms budget"):format(t.name, n, p50WarmL3))
+    end
+  end
+  print(("     [Summary] worstColdP50=%.3fms (budget <=2.0ms), worstWarmL3P50=%.3fms (budget <=0.25ms)"):format(
+    worstColdP50, worstWarmL3P50))
+end)
+
+print(("nav_scatter: %d passed, %d failed"):format(passed, failed))
+os.exit(failed == 0 and 0 or 1)

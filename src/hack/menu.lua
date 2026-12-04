@@ -122,6 +122,8 @@ function Menu.publish(control, game, state, force)
     if game.PresMirrorLine then emit(game:PresMirrorLine() .. "\n") end
     -- Authority bbox + margin frame-all camera (D101, hack/camera.lua).
     emit(CameraHack.line(game.authorityCamera or Camera.new(), "camera") .. "\n")
+    -- D123: Flood-Fill / QP scatter / A* profile & L1/L2/L3 cache telemetry (hack/seat_nav.lua).
+    if game.SeatNavLine then emit(game:SeatNavLine() .. "\n") end
   end
   for _, hero in ipairs(heroes) do emit(Bridge.actorLine("hero", hero) .. "\n") end
   local plates = {}

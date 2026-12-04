@@ -34,15 +34,16 @@
 -- the actor's hero (its own local hero or the puppet) with retail's own
 -- property list and hides the others (client/story_view.lua).
 local SeatContext = import("hack/seat_context.lua")
+local SeatNav = import("hack/seat_nav.lua")
 local Session = import("protocol/session.lua")
+local Util = import("hack/game_util.lua")
+local finite = Util.finite
 
 local Part = { methods = {} }
 local Game = Part.methods
 
 Part.ROOM = "I_ChronosFlashback01"
 Part.FORM = "Chronos"
--- Where the others come back, around the actor (D047-3).
-Part.BESIDE = { { 120, 0 }, { -120, 0 }, { 0, 120 }, { 0, -120 } }
 
 local function mapLoad()
   local state = rom.game.SessionState
@@ -137,14 +138,42 @@ function Game:FlashbackEnd(why)
   local shown = {}
   if why ~= "map" then
     local actorHero = self:SeatHero(fb.by)
-    for i, s in ipairs(fb.hidden) do
+    local shownHeroes = {}
+    for _, s in ipairs(fb.hidden) do
       local hero = self:SeatHero(s)
       if setAlpha(g, hero, 1) then
         shown[#shown + 1] = s
-        local offset = Part.BESIDE[((i - 1) % #Part.BESIDE) + 1]
-        if type(actorHero) == "table" and actorHero.ObjectId and type(g.Teleport) == "function" then
-          pcall(g.Teleport, { Id = hero.ObjectId, DestinationId = actorHero.ObjectId, OffsetX = offset[1], OffsetY = offset[2] })
+        if type(hero) == "table" and hero.ObjectId then
+          shownHeroes[#shownHeroes + 1] = { seat = s, hero = hero }
         end
+      end
+    end
+    if #shownHeroes > 0 and type(actorHero) == "table" and actorHero.ObjectId and type(g.Teleport) == "function" then
+      -- D123: scatter returning watchers onto the connected walkable domain
+      -- around the actor via SeatNavScatter (replacing hardcoded BESIDE table).
+      local ax, ay = self:location(actorHero.ObjectId)
+      local hiddenActors = {}
+      for idx, item in ipairs(shownHeroes) do
+        local hx, hy = self:location(item.hero.ObjectId)
+        hiddenActors[idx] = {
+          id = item.hero.ObjectId,
+          seat = item.seat,
+          unitId = item.hero.ObjectId,
+          x = finite(hx) and hx or nil,
+          y = finite(hy) and hy or nil,
+          fixed = false,
+        }
+      end
+      local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
+      local solved = scatterFn(self, actorHero.ObjectId, hiddenActors, {
+        fixedPoints = { { id = actorHero.ObjectId, x = finite(ax) and ax or 0, y = finite(ay) and ay or 0 } },
+        minSep = 112,
+      })
+      for idx, item in ipairs(shownHeroes) do
+        local pt = solved and solved[idx]
+        local ox = (pt and finite(pt.dx)) and math.floor(pt.dx + 0.5) or 0
+        local oy = (pt and finite(pt.dy)) and math.floor(pt.dy + 0.5) or 0
+        pcall(g.Teleport, { Id = item.hero.ObjectId, DestinationId = actorHero.ObjectId, OffsetX = ox, OffsetY = oy })
       end
     end
   end

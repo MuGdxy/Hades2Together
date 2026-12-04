@@ -8,8 +8,10 @@ local ExitVote = import("authority/exit_vote.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
 local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
+local SeatNav = import("hack/seat_nav.lua")
 local TeleportAction = import("hack/teleport_action.lua")
 local Util = import("hack/game_util.lua")
+local finite = Util.finite
 local stockId = Util.stockId
 local roomInstance = Util.roomInstance
 
@@ -163,19 +165,81 @@ function Game:ExitVote(seat, op, door, source)
   return status, why
 end
 
--- Timeout (D039 rule 5): every online hero to the door, side by side in front
--- of it (stock Teleport with DestinationId and offsets). Returns the readback
--- seat:distance list (distance from the door right after the teleport).
-function Game:GatherAtDoor(door)
+-- Timeout (D039 rule 5, D123): gather every online hero onto the connected
+-- walkable domain in front of `door` via SeatNavScatter. Walks along A*
+-- waypoints with a bounded timeout when invoked in a yieldable coroutine and
+-- nearby, otherwise teleports cleanly to the verified connected scatter spot
+-- via TeleportAction.run. Returns the readback seat:distance list.
+function Game:GatherAtDoor(door, opts)
+  opts = type(opts) == "table" and opts or {}
   local g = rom.game
   local seats = self:OnlineSeats()
   local dx, dy = self:location(door.ObjectId)
-  local parts = {}
-  for index, seat in ipairs(seats) do
+  local actors = {}
+  local seatMeta = {}
+  for _, seat in ipairs(seats) do
     local id = self:BindHero(seat)
-    if id and type(g.Teleport) == "function" then
-      TeleportAction.run(g, id, { DestinationId = door.ObjectId,
-        OffsetX = (index - (#seats + 1) / 2) * 90, OffsetY = 140 })
+    if id then
+      local sx, sy = self:location(id)
+      local idx = #actors + 1
+      actors[idx] = {
+        id = id,
+        seat = seat,
+        unitId = id,
+        x = finite(sx) and sx or nil,
+        y = finite(sy) and sy or nil,
+        fixed = false,
+      }
+      seatMeta[seat] = { id = id, idx = idx, sx = sx, sy = sy }
+    else
+      seatMeta[seat] = { id = nil }
+    end
+  end
+
+  local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
+  local moveNavFn = self.SeatNavMove or SeatNav.methods.SeatNavMove
+  local solved, _, domain
+  if #actors > 0 then
+    solved, _, domain = scatterFn(self, door.ObjectId, actors, {
+      minSep = 96,
+      maxRadius = 240,
+    })
+  end
+
+  local co, isMain = coroutine.running()
+  local canWalk = (opts.allowWalk == true or (co ~= nil and not isMain))
+    and opts.walk ~= false
+    and type(g.MoveHeroToRoomPosition) == "function"
+    and type(g.SpawnObstacle) == "function"
+  local walkMaxDist = opts.walkMaxDist or 450
+
+  local parts = {}
+  for _, seat in ipairs(seats) do
+    local meta = seatMeta[seat]
+    local id = meta and meta.id
+    if id then
+      local res = solved and meta.idx and solved[meta.idx]
+      local offX = (res and finite(res.dx)) and math.floor(res.dx + 0.5) or 0
+      local offY = (res and finite(res.dy)) and math.floor(res.dy + 0.5) or 0
+      local tpArgs = { DestinationId = door.ObjectId, OffsetX = offX, OffsetY = offY }
+
+      local walked = false
+      if canWalk and res and finite(res.x) and finite(res.y) and finite(meta.sx) and finite(meta.sy) then
+        local dGoal = math.sqrt((res.x - meta.sx) ^ 2 + (res.y - meta.sy) ^ 2)
+        if dGoal <= walkMaxDist then
+          walked = moveNavFn(self, seat, res.x, res.y, {
+            domain = domain,
+            unitId = id,
+            timeout = opts.timeout or 1.5,
+            fallbackTeleport = true,
+            teleportArgs = tpArgs,
+          })
+        end
+      end
+      if not walked and type(g.Teleport) == "function" then
+        TeleportAction.run(g, id, tpArgs)
+      end
+
       local x, y = self:location(id)
       local distance = (x and dx) and math.sqrt((x - dx) ^ 2 + (y - dy) ^ 2) or nil
       parts[#parts + 1] = seat .. ":" .. (distance and ("%.1f"):format(distance) or "unknown")

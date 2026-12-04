@@ -256,7 +256,10 @@ test("L1 offline: retail ChronosPhaseTransition 1->2 (AI aiming at seat 2) moves
   for _ = 1, 15 * 30 do frame(); if boss.CurrentPhase == 2 and not next(guest.InvulnerableFlags) then break end end
   local tps = callsMatching("tp:")
   has(tps, "tp:1000002>645921@0,0", "retail teleport of the target seat")
-  has(tps, ("tp:40000>645921@%d,%d"):format(World.SPREAD, 0), "the other seat beside the landing point")
+  local tx, ty = tps:match("tp:40000>645921@(%-?%d+),(%-?%d+)")
+  eq(tx ~= nil and ty ~= nil, true, "the other seat teleported beside 645921: " .. tps)
+  local sep = math.sqrt((tonumber(tx) or 0) ^ 2 + (tonumber(ty) or 0) ^ 2)
+  eq(sep >= 80, true, ("other seat scattered away from landing point (sep=%.1f): %s"):format(sep, tps))
   has(callsMatching("clear:"), "clear:40000:Inked", "Inked cleared on the other seat too")
   eq(guest.Ammo.WeaponLob, 3, "target seat's lob reloaded"); eq(host.Ammo.WeaponLob, 3, "other seat's lob reloaded")
   eq(host.InvulnerableFlags.ChronosPhaseTransition, nil, "released"); eq(guest.InvulnerableFlags.ChronosPhaseTransition, nil, "released")
@@ -312,7 +315,7 @@ test("MoveHeroToRoomPosition inside an all-seats entry: one mover per seat, each
   Ctx.scoped(s, run, guest, game.SeatBlockNamedEntry, game, "entry", entry)
   local moves = callsMatching("move:")
   has(moves, "move:1000002>50059~32", "retail mover (seat 2)")
-  has(moves, ("move:40000>50059~%d"):format(32 + World.SPREAD), "seat 1 stops further out")
+  has(moves, "move:40000>50059~32", "seat 1 moves in its own context (D123 SeatNavMove)")
   -- each mover waits on its own arrival, not widened
   local notes = callsMatching("NotifyWithinDistance")
   has(notes, "NotifyWithinDistance:1000002>50059", "seat 2 waits for itself")

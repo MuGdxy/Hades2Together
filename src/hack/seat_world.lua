@@ -18,11 +18,13 @@
 --       ApplyEffect({ DestinationId = hero })                (D081-1: every
 --                                                            seat transformed)
 --       ReloadAmmo(weaponData)                               (seats holding it)
---       Teleport({ Id = hero })            the other seats around the same
---                                          landing point (SPREAD ring)
+--       Teleport({ Id = hero })            the other seats scatter onto the
+--                                          connected walkable domain around the
+--                                          landing point (D123 SeatNavScatter)
 --       MoveHeroToRoomPosition(args)       one mover per seat, each in its own
---                                          context; the others stop SPREAD
---                                          further out
+--                                          context; other seats walk along A*
+--                                          waypoints to connected scatter goals
+--                                          with dynamic avoidance (D123 SeatNav)
 --     The input blocks of the entry already reach every seat (P7).
 --
 -- M3  A world task (no seat subject: Ctx.inWorld; or inside an all-seats
@@ -53,12 +55,13 @@
 
 local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
+local SeatNav = import("hack/seat_nav.lua")
 local Session = import("protocol/session.lua")
+local Util = import("hack/game_util.lua")
+local finite = Util.finite
 
 local Part = { methods = {} }
 local Game = Part.methods
-
-Part.SPREAD = 150 -- units between the landing point and each other seat
 
 -- The flag primitives (CombatLogic.lua:1999-2054): retail writes the flag on
 -- the running hero and calls the engine for its unit.
@@ -223,43 +226,136 @@ function Game:SeatWorldApply(nextFn, args, ...)
   return table.unpack(results, 1, results.n)
 end
 
--- The k-th other seat's place around a landing point.
-function Part.ring(k)
-  local angle = (k - 1) * math.pi / 2
-  return Part.SPREAD * math.cos(angle), Part.SPREAD * math.sin(angle)
-end
-
--- Teleport({ Id = hero, DestinationId = ..., OffsetX, OffsetY }).
+-- Teleport({ Id = hero, DestinationId = ..., OffsetX, OffsetY }): D123 solves
+-- optimal connected walkable scatter points around the landing anchor via
+-- SeatNavScatter (replacing the old blind 150px four-way ring).
 function Game:SeatWorldTeleport(nextFn, args, ...)
   local results = table.pack(nextFn(args, ...))
   local hero = type(args) == "table" and self:SeatWorldHero() or nil
   if hero and args.Id == hero.ObjectId then
-    fanOut(self, "Teleport", function(other, k)
-      local own = copy(args)
-      local dx, dy = Part.ring(k)
-      own.Id, own.OffsetX, own.OffsetY = other.hero.ObjectId, (args.OffsetX or 0) + dx, (args.OffsetY or 0) + dy
-      nextFn(own)
-    end)
+    local others, _, run, s, st = self:SeatWorldFanTargets()
+    if others and #others > 0 then
+      local baseX, baseY = 0, 0
+      local ax, ay = args.OffsetX or 0, args.OffsetY or 0
+      local anchorSpec
+      if args.DestinationId ~= nil then
+        local dx0, dy0 = self:location(args.DestinationId)
+        if finite(dx0) and finite(dy0) then
+          baseX, baseY = dx0, dy0
+          ax, ay = dx0 + (args.OffsetX or 0), dy0 + (args.OffsetY or 0)
+          anchorSpec = { id = args.DestinationId, x = ax, y = ay }
+        else
+          anchorSpec = { id = args.DestinationId, x = ax, y = ay, relative = true }
+        end
+      elseif finite(args.OffsetX) and finite(args.OffsetY) then
+        ax, ay = args.OffsetX, args.OffsetY
+        anchorSpec = { x = ax, y = ay }
+      else
+        local hx, hy = self:location(hero.ObjectId)
+        if finite(hx) and finite(hy) then
+          ax, ay = hx, hy
+          anchorSpec = { id = hero.ObjectId, x = ax, y = ay }
+        else
+          anchorSpec = { id = hero.ObjectId, x = 0, y = 0, relative = true }
+        end
+      end
+
+      local otherActors = {}
+      for idx, other in ipairs(others) do
+        local ox, oy = self:location(other.hero.ObjectId)
+        otherActors[idx] = {
+          id = other.hero.ObjectId,
+          seat = other.seat,
+          unitId = other.hero.ObjectId,
+          x = finite(ox) and ox or nil,
+          y = finite(oy) and oy or nil,
+          fixed = false,
+        }
+      end
+      local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
+      local solved = scatterFn(self, anchorSpec, otherActors, {
+        fixedPoints = { { id = hero.ObjectId, x = ax, y = ay } },
+        minSep = 112,
+      })
+
+      for k, other in ipairs(others) do
+        local pt = solved and solved[k]
+        local ok, err = pcall(asFan, st, SeatContext.scoped, s, run, other.hero, function()
+          local own = copy(args)
+          own.Id = other.hero.ObjectId
+          if pt and finite(pt.x) and finite(pt.y) then
+            if args.DestinationId ~= nil then
+              own.OffsetX = math.floor((pt.x - baseX) + 0.5)
+              own.OffsetY = math.floor((pt.y - baseY) + 0.5)
+            else
+              own.OffsetX = math.floor(pt.x + 0.5)
+              own.OffsetY = math.floor(pt.y + 0.5)
+            end
+          end
+          nextFn(own)
+        end)
+        if ok then
+          bump(st, "fan:Teleport")
+          st.last = "Teleport@seat" .. other.seat .. "(" .. tostring(self:SeatBlockEntryName()) .. ")"
+        else
+          bump(st, "fanError")
+          st.last = "Teleport@seat" .. other.seat .. ":" .. tostring(err):gsub("%s+", "_"):sub(1, 120)
+        end
+      end
+    end
   end
   return table.unpack(results, 1, results.n)
 end
 
--- MoveHeroToRoomPosition(args) (RoomPresentation.lua:809, it waits): every
--- other seat walks the same way in a task of its own context; each mover
--- (the retail one too) is a seat's own copy, so the movers' own
--- notifications and flags stay per seat.
+-- MoveHeroToRoomPosition(args) (RoomPresentation.lua:809, it waits): D123
+-- computes non-overlapping connected scatter goals around args.DestinationId
+-- via SeatNavScatter and walks each other seat concurrently in its own context
+-- via SeatNavMove (A* + string-pulling + dynamic avoidance + timeout fallback).
 function Game:SeatWorldMove(nextFn, args, ...)
   local others, hero, run, s, st = self:SeatWorldFanTargets()
   if not others or type(args) ~= "table" or (args.MoverId ~= nil and args.MoverId ~= hero.ObjectId) then
     return nextFn(args, ...)
   end
   local g = rom.game
+  local ax, ay
+  if args.DestinationId then ax, ay = self:location(args.DestinationId) end
+  local hasDestLoc = finite(ax) and finite(ay)
+  local anchorSpec = hasDestLoc and { id = args.DestinationId, x = ax, y = ay }
+    or { id = args.DestinationId, x = 0, y = 0, relative = true }
+
+  local otherActors = {}
+  for idx, other in ipairs(others) do
+    local ox, oy = self:location(other.hero.ObjectId)
+    otherActors[idx] = {
+      id = other.hero.ObjectId,
+      seat = other.seat,
+      unitId = other.hero.ObjectId,
+      x = finite(ox) and ox or nil,
+      y = finite(oy) and oy or nil,
+      fixed = false,
+    }
+  end
+  local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
+  local moveNavFn = self.SeatNavMove or SeatNav.methods.SeatNavMove
+  local solved, _, domain = scatterFn(self, anchorSpec, otherActors, {
+    fixedPoints = { { id = hero.ObjectId, x = hasDestLoc and ax or 0, y = hasDestLoc and ay or 0 } },
+    minSep = 112,
+  })
+
   for k, other in ipairs(others) do
-    local own = copy(args)
-    own.MoverId, own.SkipInputBlock = other.hero.ObjectId, true
-    own.SuccessDistance = (args.SuccessDistance or 32) + Part.SPREAD * k
-    if args.NotifyDistance then own.NotifyDistance = args.NotifyDistance + Part.SPREAD * k end
-    local ok, err = pcall(SeatContext.scoped, s, run, other.hero, g.thread, asFan, st, nextFn, own)
+    local pt = solved and solved[k]
+    local goalX = (hasDestLoc and pt and finite(pt.x)) and pt.x or nil
+    local goalY = (hasDestLoc and pt and finite(pt.y)) and pt.y or nil
+    local ok, err = pcall(SeatContext.scoped, s, run, other.hero, g.thread, asFan, st, function()
+      moveNavFn(self, other.seat, goalX, goalY, {
+        domain = hasDestLoc and domain or nil,
+        moveFn = nextFn,
+        moveArgs = args,
+        unitId = other.hero.ObjectId,
+        fallbackDestinationId = args.DestinationId,
+        fallbackTeleport = args.DisableCollision ~= true,
+      })
+    end)
     bump(st, ok and "fan:MoveHeroToRoomPosition" or "fanError")
     st.last = "MoveHeroToRoomPosition@seat" .. other.seat .. (ok and "" or (":" .. tostring(err):gsub("%s+", "_"):sub(1, 120)))
   end

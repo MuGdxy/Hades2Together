@@ -1,10 +1,14 @@
 -- Guest seat heroes: the native unit bound to each guest seat, its spawn
 -- point, staff and the seat hero table of the run. Part of the Game class (hack/game.lua).
+-- D122/D123: spatial placement delegates to the narrow SeatNav adapter
+-- (hack/seat_nav.lua + authority/nav_scatter.lua) rather than hardcoded rings.
 
 local GuestInput = import("hack/guest_input.lua")
 local Hooks = import("hack/hooks.lua")
+local NavScatter = import("authority/nav_scatter.lua")
 local Personal = import("hack/seat_personal.lua")
 local SeatContext = import("hack/seat_context.lua")
+local SeatNav = import("hack/seat_nav.lua")
 local Session = import("protocol/session.lua")
 local TeleportAction = import("hack/teleport_action.lua")
 local Util = import("hack/game_util.lua")
@@ -123,16 +127,36 @@ function Game:GuestSpawnPoint(hero, joining)
       if id and not occupy(id) then return end
     end
   end
+  local domainFn = self.SeatNavDomain or SeatNav.methods.SeatNavDomain
+  local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
+  local domain = domainFn(self, hero, { maxRadius = Part.MAX_SPAWN_POINT_DIST + 24 })
+  local function connected(x, y)
+    if not domain or domain.empty or domain.relative then return true end
+    local gx, gy = NavScatter.worldToGrid(domain, x, y)
+    if NavScatter.cellAt(domain, gx, gy) then return true end
+    -- Allow SpawnPoints on the exact boundary of the connected cell lattice
+    -- only if an adjacent lattice cell within 1 step is in the connected domain
+    -- and there is no wall at (x, y).
+    if domain.isBlocked and domain.isBlocked(x, y) == true then return false end
+    for _, off in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
+      local c = NavScatter.cellAt(domain, gx + off[1], gy + off[2])
+      if c and ((c.x - x) ^ 2 + (c.y - y) ^ 2) <= (domain.cellSize * 1.1) ^ 2 then
+        return true
+      end
+    end
+    return false
+  end
   local function usable(point, requireNear)
     if not stockId(point) or not g.IdExists({ Id = point }) then return false end
     local x, y = self:location(point)
     return finite(x) and finite(y) and separated(x, y, 0)
       and (not requireNear or nearHero(x, y))
+      and connected(x, y)
       and g.IsLocationBlocked({ Id=point, CheckUnits=true }) == false
   end
-  -- D099: only accept map SpawnPoints within MAX_SPAWN_POINT_DIST of seat 1
-  -- (prevents Crossroads Hub_Main respawn from placing seat 2 far off-screen
-  -- instead of beside the respawn pool).
+  -- D099/D123: only accept map SpawnPoints within MAX_SPAWN_POINT_DIST of seat 1
+  -- AND path-connected to seat 1 (prevents Crossroads Hub_Main respawn from
+  -- placing seat 2 far off-screen or across a thin wall).
   local id = g.GetClosest({ Id = hero, DestinationName = "SpawnPoints", RequiredLocationUnblocked = true })
   if usable(id, true) then return id end
   local available = {}
@@ -145,36 +169,72 @@ function Game:GuestSpawnPoint(hero, joining)
       if point == closest then return point end
     end
   end
-  -- Story rooms (or Crossroads respawn pool) may provide no nearby original
-  -- spawn markers. Spawn an isolated ring marker beside seat 1.
+  -- Story rooms (or Crossroads respawn pool) may provide no nearby connected
+  -- spawn markers. Solve an optimal connected scatter position via SeatNav.
   if not joining or type(g.SpawnObstacle) ~= "function" or type(g.Destroy) ~= "function"
     or type(g.GetName) ~= "function" then return end
   if joining.spawnMarker then
     if usable(joining.spawnMarker, true) then return joining.spawnMarker end
     self:ReleaseGuestSpawnPoint(joining)
   end
-  for _, radius in ipairs({ 128, 224, 320 }) do
-    for octant = 0, 7 do
-      local angle = octant * math.pi / 4
-      local dx, dy = math.floor(radius * math.cos(angle) + 0.5), math.floor(radius * math.sin(angle) + 0.5)
-      if separated(hx + dx, hy + dy, 80) and g.IsLocationBlocked({ Id = hero,
-        OffsetX = dx, OffsetY = dy, CheckUnits = true }) == false then
-        local marker = g.SpawnObstacle({ Name = "InvisibleTarget", Group = "Scripting",
-          LocationX = hx + dx, LocationY = hy + dy })
-        if not stockId(marker) then return end
-        joining.spawnMarker = marker
-        local mx, my = self:location(marker)
-        if finite(mx) and finite(my) and separated(mx, my, 80) and usable(marker, true) then return marker end
-        self:ReleaseGuestSpawnPoint(joining)
+
+  local function trySpawnAt(tx, ty, minClearance)
+    local ix, iy = math.floor(tx + 0.5), math.floor(ty + 0.5)
+    if not separated(ix, iy, minClearance) then return nil end
+    if g.IsLocationBlocked({ Id = hero, OffsetX = ix - hx, OffsetY = iy - hy, CheckUnits = true }) ~= false then
+      return nil
+    end
+    local marker = g.SpawnObstacle({ Name = "InvisibleTarget", Group = "Scripting",
+      LocationX = ix, LocationY = iy })
+    if not stockId(marker) then return nil end
+    joining.spawnMarker = marker
+    local mx, my = self:location(marker)
+    if finite(mx) and finite(my) and separated(mx, my, minClearance) and usable(marker, true) then
+      return marker
+    end
+    self:ReleaseGuestSpawnPoint(joining)
+    return nil
+  end
+
+  local solved = scatterFn(self, hero, {
+    { id = joining.seatId or "joining", x = hx, y = hy, fixed = false },
+  }, {
+    domain = domain,
+    fixedPoints = occupied,
+    minSep = 112,
+    maxRadius = Part.MAX_SPAWN_POINT_DIST,
+  })
+  local pt = solved and solved[1]
+  if pt and finite(pt.x) and finite(pt.y) then
+    local marker = trySpawnAt(pt.x, pt.y, 80) or trySpawnAt(pt.x, pt.y, 40)
+    if marker then return marker end
+  end
+
+  -- If CheckUnits=true rejected the exact QP point (e.g. a dynamic NPC/enemy
+  -- occupies it), scan connected domain cells nearest the solved optimum.
+  if domain and not domain.empty and #domain.cells > 0 then
+    local refX, refY = (pt and pt.x) or hx, (pt and pt.y) or hy
+    local ranked = {}
+    for _, cell in ipairs(domain.cells) do
+      if nearHero(cell.x, cell.y) then
+        local dx, dy = cell.x - refX, cell.y - refY
+        ranked[#ranked + 1] = { cell = cell, d2 = dx * dx + dy * dy }
+      end
+    end
+    table.sort(ranked, function(a, b) return a.d2 < b.d2 end)
+    for _, minClear in ipairs({ 80, 40, 0 }) do
+      for _, item in ipairs(ranked) do
+        local marker = trySpawnAt(item.cell.x, item.cell.y, minClear)
+        if marker then return marker end
       end
     end
   end
 end
 
--- D099: after stock room entrances that teleport seat 1 from HeroStartPoint
+-- D099/D123: after stock room entrances that teleport seat 1 from HeroStartPoint
 -- to HeroEndPoint (e.g. RoomEntrancePortal / RoomEntrancePortalFields in
--- H_Intro), bring other live online seat heroes to nearby unblocked spots
--- around seat 1 so the party stands together cleanly.
+-- H_Intro), bring other live online seat heroes to optimal connected scatter
+-- spots around seat 1 via SeatNavScatter (no blind fallback into walls).
 function Game:AlignSeatsToRoomEntrance(room)
   if not self.session or not Session.isAuthority(self.session) then return 0 end
   local g = rom and rom.game
@@ -184,25 +244,20 @@ function Game:AlignSeatsToRoomEntrance(room)
   local stockSeat = self:StockSeat()
   local stockHero = self:StockHero()
   if not stockSeat or type(stockHero) ~= "table" or not stockId(stockHero.ObjectId) then return 0 end
+  local anchorId = stockHero.ObjectId
   local ax, ay = self:location(stockHero.ObjectId)
   if not finite(ax) or not finite(ay) then
+    anchorId = room.HeroEndPoint
     ax, ay = self:location(room.HeroEndPoint)
   end
   if not finite(ax) or not finite(ay) then return 0 end
   if type(g.Teleport) ~= "function" then return 0 end
 
   local maxDistSq = Part.MAX_SPAWN_POINT_DIST * Part.MAX_SPAWN_POINT_DIST
-  local occupied = { { ax, ay } }
-  local function separated(x, y, clearance)
-    for _, xy in ipairs(occupied) do
-      local dx, dy = xy[1] - x, xy[2] - y
-      if dx * dx + dy * dy <= clearance * clearance then return false end
-    end
-    return true
-  end
-
+  local fixedPoints = { { id = stockHero.ObjectId, x = ax, y = ay } }
   local seats = self:OnlineSeats()
   local far = {}
+  local farActors = {}
   for _, seat in ipairs(seats) do
     if seat ~= stockSeat then
       local unit = self:SeatHero(seat)
@@ -213,41 +268,31 @@ function Game:AlignSeatsToRoomEntrance(room)
           local dx, dy = ux - ax, uy - ay
           if dx * dx + dy * dy > maxDistSq then
             far[#far + 1] = unit
+            farActors[#farActors + 1] = { id = unit.ObjectId, seat = seat, unitId = unit.ObjectId, x = ux, y = uy, fixed = false }
           else
-            occupied[#occupied + 1] = { ux, uy }
+            fixedPoints[#fixedPoints + 1] = { id = unit.ObjectId, x = ux, y = uy }
           end
         end
       end
     end
   end
 
+  if #far == 0 then return 0 end
+
+  local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
+  local solved = scatterFn(self, { id = anchorId, x = ax, y = ay }, farActors, {
+    fixedPoints = fixedPoints,
+    maxRadius = Part.MAX_SPAWN_POINT_DIST,
+    minSep = 104,
+  })
+
   local moved = 0
-  for _, unit in ipairs(far) do
-    local tx, ty
-    for _, radius in ipairs({ 112, 176, 240 }) do
-      for octant = 0, 7 do
-        local angle = octant * math.pi / 4
-        local dx = math.floor(radius * math.cos(angle) + 0.5)
-        local dy = math.floor(radius * math.sin(angle) + 0.5)
-        local cx, cy = ax + dx, ay + dy
-        local unblocked = type(g.IsLocationBlocked) ~= "function"
-          or g.IsLocationBlocked({ Id = stockHero.ObjectId, OffsetX = dx, OffsetY = dy, CheckUnits = true }) == false
-        if separated(cx, cy, 72) and unblocked then
-          tx, ty = cx, cy
-          break
-        end
-      end
-      if tx then break end
-    end
-    if not tx then
-      local angle = moved * math.pi / 2
-      tx = math.floor(ax + 112 * math.cos(angle) + 0.5)
-      ty = math.floor(ay + 112 * math.sin(angle) + 0.5)
-    end
-    local ok = TeleportAction.run(g, unit.ObjectId, { OffsetX = tx, OffsetY = ty })
-    if ok then
-      occupied[#occupied + 1] = { tx, ty }
-      moved = moved + 1
+  for idx, unit in ipairs(far) do
+    local res = solved and solved[idx]
+    if res and finite(res.x) and finite(res.y) then
+      local tx, ty = math.floor(res.x + 0.5), math.floor(res.y + 0.5)
+      local ok = TeleportAction.run(g, unit.ObjectId, { OffsetX = tx, OffsetY = ty })
+      if ok then moved = moved + 1 end
     end
   end
   return moved
