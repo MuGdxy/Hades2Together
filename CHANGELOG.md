@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.4 (2026-12-04)
+
+- **Simple Player Lobby & Advanced Settings Dual-View UI (D130)**:
+  - Redesigned the default landing screen into a minimal, clutter-free player lobby focused solely on **Room · Invite · Start Game** (hiding ports, raw JSON consoles, fake sample URLs, and the 6-tab sidebar behind a top-bar **Advanced Settings** toggle).
+  - Split room creation into a two-stage **Pre-Game Lobby** flow: clicking **Create Room** launches only a silent background headless authority (`H2T_HEADLESS=1` + automatic `SW_HIDE`, zero visible game window), polls live `authWeb` `/api/status` & `/api/steam` directly inside the launcher to show the real `steam://joinlobby/...` invite link with one-click copy, **Invite Steam Friends** button, and live member count (`X / N`), then launches the foreground *Hades II* window via **Start Game** without restarting the lobby or dropping friends.
+- **Multi-Instance Mutex Isolation & Out-of-the-Box Bundled Runtime Fix (D130)**:
+  - Fixed `"Please close any other instances of Hades2.exe"` when hosting and playing on the same PC by injecting per-instance `H2T_INSTANCE_ID` (activating unified `d3d12.dll` H6 mutex isolation), `rom_enabled=true` + `rom_modding_root_folder` (guaranteeing ReturnOfModding loads from the isolated `Ship/` directory), explicit `H2T_HEADLESS_NULL_RENDER=0` / `H2T_HEADLESS_NULL_TEXTURE=0` / `H2T_HEADLESS_APP_UPDATE_PUMP=0` matching the 15-chapter verified headless matrix, and post-boot `SW_HIDE` for the authority window.
+  - Bundled unified `d3d12.dll` + `ReturnOfModding` (`Hell2Modding-GLOBAL`, `LuaENVY-ENVY`, `config/`) + `MuGdxy-Hades2Together` directly inside `Hades2Together-Setup.exe`, `Hades2Together-Launcher-v0.1.4-win64.zip`, and `Hades2Together-Mod-0.1.4.zip` so fresh installs are immediately ready out of the box.
+
 ## 0.1.3 (2026-12-04)
 
 - **Windows NSIS Installer (`Hades2Together-Setup.exe`) & Multi-Resolution Brand Icon (D129)**:

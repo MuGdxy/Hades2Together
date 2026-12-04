@@ -644,11 +644,19 @@ pub fn plan_host(opts: &HostOptions) -> H2tResult<LaunchPlan> {
     let mut auth_env = BTreeMap::new();
     auth_env.insert("SteamAppId".into(), HADES2_STEAM_APP_ID.to_string());
     auth_env.insert("H2T_ROLE".into(), "serve".into());
+    // H6 mutex isolation: rewrites Local\sg_Hades II -> Local\sg_Hades II_authority in unified d3d12.dll
+    // so running headless authority + foreground player client on the same PC never triggers single-instance refusal.
+    auth_env.insert("H2T_INSTANCE_ID".into(), "authority".into());
+    auth_env.insert("rom_enabled".into(), "true".into());
     auth_env.insert("H2T_HEADLESS".into(), "1".into());
     auth_env.insert("H2T_HEADLESS_ALLOW_WARP".into(), "1".into());
     auth_env.insert("H2T_HEADLESS_NO_MINIMIZE_PAUSE".into(), "1".into());
-    // H3/H4/H5 stay off by default in v0.1.0 pending V6 native headless patch (H1+H2+320x180 runs stable 60 FPS).
+    // H3/H4/H5 must be explicitly disabled (H2T_HEADLESS=1 enables them by default unless set to 0);
+    // H1+H2+320x180+SW_HIDE is the 15-chapter verified 60 FPS headless configuration.
     auth_env.insert("H2T_HEADLESS_APP_UPDATE_PUMP".into(), "0".into());
+    auth_env.insert("H2T_HEADLESS_NULL_RENDER".into(), "0".into());
+    auth_env.insert("H2T_HEADLESS_NULL_TEXTURE".into(), "0".into());
+    auth_env.insert("H2T_HEADLESS_TARGET_FPS".into(), "60".into());
     auth_env.insert("H2T_PLAYER_PORT".into(), opts.player_port.to_string());
     auth_env.insert("H2T_WEB_BIND".into(), opts.web_bind.clone());
     auth_env.insert("H2T_WEB_PORT".into(), opts.web_port.to_string());
@@ -765,7 +773,14 @@ pub fn plan_lobby_client_processes(
         let mut client_env = BTreeMap::new();
         client_env.insert("SteamAppId".into(), HADES2_STEAM_APP_ID.to_string());
         client_env.insert("H2T_ROLE".into(), "play".into());
+        client_env.insert("H2T_INSTANCE_ID".into(), "client-host".into());
+        client_env.insert("rom_enabled".into(), "true".into());
         client_env.insert("H2T_HEADLESS".into(), "0".into());
+        client_env.insert("H2T_HEADLESS_ALLOW_WARP".into(), "0".into());
+        client_env.insert("H2T_HEADLESS_NO_MINIMIZE_PAUSE".into(), "0".into());
+        client_env.insert("H2T_HEADLESS_APP_UPDATE_PUMP".into(), "0".into());
+        client_env.insert("H2T_HEADLESS_NULL_RENDER".into(), "0".into());
+        client_env.insert("H2T_HEADLESS_NULL_TEXTURE".into(), "0".into());
         client_env.insert(
             "H2T_CONNECT_TARGET".into(),
             format!("127.0.0.1:{}", opts.player_port),
@@ -799,7 +814,14 @@ pub fn plan_lobby_client_processes(
         let mut ai_env = BTreeMap::new();
         ai_env.insert("SteamAppId".into(), HADES2_STEAM_APP_ID.to_string());
         ai_env.insert("H2T_ROLE".into(), "play".into());
+        ai_env.insert("H2T_INSTANCE_ID".into(), "ai-guest".into());
+        ai_env.insert("rom_enabled".into(), "true".into());
         ai_env.insert("H2T_HEADLESS".into(), "0".into());
+        ai_env.insert("H2T_HEADLESS_ALLOW_WARP".into(), "0".into());
+        ai_env.insert("H2T_HEADLESS_NO_MINIMIZE_PAUSE".into(), "0".into());
+        ai_env.insert("H2T_HEADLESS_APP_UPDATE_PUMP".into(), "0".into());
+        ai_env.insert("H2T_HEADLESS_NULL_RENDER".into(), "0".into());
+        ai_env.insert("H2T_HEADLESS_NULL_TEXTURE".into(), "0".into());
         ai_env.insert("H2T_AI_CLIENT".into(), "1".into());
         ai_env.insert("H2T_AI_PRESET".into(), opts.ai_preset_id.clone());
         ai_env.insert(
@@ -846,7 +868,14 @@ pub fn plan_join(opts: &JoinOptions) -> H2tResult<LaunchPlan> {
     let mut env = BTreeMap::new();
     env.insert("SteamAppId".into(), HADES2_STEAM_APP_ID.to_string());
     env.insert("H2T_ROLE".into(), "play".into());
+    env.insert("H2T_INSTANCE_ID".into(), "client-guest".into());
+    env.insert("rom_enabled".into(), "true".into());
     env.insert("H2T_HEADLESS".into(), "0".into());
+    env.insert("H2T_HEADLESS_ALLOW_WARP".into(), "0".into());
+    env.insert("H2T_HEADLESS_NO_MINIMIZE_PAUSE".into(), "0".into());
+    env.insert("H2T_HEADLESS_APP_UPDATE_PUMP".into(), "0".into());
+    env.insert("H2T_HEADLESS_NULL_RENDER".into(), "0".into());
+    env.insert("H2T_HEADLESS_NULL_TEXTURE".into(), "0".into());
     env.insert("H2T_TRANSPORT".into(), opts.mode.as_str().into());
     env.insert(
         "H2T_SAVED_GAMES_DIR".into(),
@@ -1891,6 +1920,14 @@ pub fn assemble_launch_plan(
             "H2T_INSTANCE_DIR".to_string(),
             prepared.instance_dir.to_string_lossy().to_string(),
         );
+        proc_spec.env.insert(
+            "H2T_INSTANCE_ID".to_string(),
+            prepared.role_dir_name.clone(),
+        );
+        proc_spec.env.insert("rom_enabled".to_string(), "true".to_string());
+        let isolated_ship_str = prepared.ship_dir.to_string_lossy().to_string();
+        proc_spec.env.insert("rom_modding_root_folder".to_string(), isolated_ship_str.clone());
+        proc_spec.env.insert("H2T_SAMPLER_SCRATCH_SHIP".to_string(), isolated_ship_str);
         prepared_list.push(prepared);
     }
 
@@ -2096,6 +2133,11 @@ fn spawn_single_process(spec: &ProcessLaunchSpec, logs_dir: &Path) -> H2tResult<
     match cmd.spawn() {
         Ok(child) => {
             let pid = child.id();
+            if spec.role == "authority"
+                && spec.env.get("H2T_HEADLESS").map(String::as_str) == Some("1")
+            {
+                schedule_hide_headless_windows(pid);
+            }
             Ok(ManagedProcess {
                 record: SpawnedProcessRecord {
                     role: spec.role.clone(),
@@ -2116,6 +2158,71 @@ fn spawn_single_process(spec: &ProcessLaunchSpec, logs_dir: &Path) -> H2tResult<
         ))),
     }
 }
+
+#[cfg(windows)]
+fn schedule_hide_headless_windows(pid: u32) {
+    type Hwnd = *mut std::ffi::c_void;
+    type Bool = i32;
+    type Lparam = isize;
+    const SW_HIDE: i32 = 0;
+    const MAX_HIDE_POLLS: usize = 150; // up to 30s at 200ms cadence
+    const HIDE_POLL_INTERVAL_MS: u64 = 200;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(
+            cb: unsafe extern "system" fn(Hwnd, Lparam) -> Bool,
+            lparam: Lparam,
+        ) -> Bool;
+        fn GetWindowThreadProcessId(hwnd: Hwnd, lpdw_process_id: *mut u32) -> u32;
+        fn IsWindowVisible(hwnd: Hwnd) -> Bool;
+        fn ShowWindow(hwnd: Hwnd, n_cmd_show: i32) -> Bool;
+    }
+
+    struct HideCtx {
+        target_pid: u32,
+        hidden_any: bool,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: Hwnd, lparam: Lparam) -> Bool {
+        let ctx = &mut *(lparam as *mut HideCtx);
+        let mut win_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut win_pid);
+        if win_pid == ctx.target_pid && IsWindowVisible(hwnd) != 0 {
+            ShowWindow(hwnd, SW_HIDE);
+            ctx.hidden_any = true;
+        }
+        1
+    }
+
+    std::thread::spawn(move || {
+        for _ in 0..MAX_HIDE_POLLS {
+            std::thread::sleep(Duration::from_millis(HIDE_POLL_INTERVAL_MS));
+            let mut ctx = HideCtx {
+                target_pid: pid,
+                hidden_any: false,
+            };
+            unsafe {
+                EnumWindows(enum_cb, (&mut ctx as *mut HideCtx) as Lparam);
+            }
+            if ctx.hidden_any {
+                // Keep watching briefly in case D3D12 recreates/re-shows its window once on boot.
+                std::thread::sleep(Duration::from_millis(600));
+                let mut follow = HideCtx {
+                    target_pid: pid,
+                    hidden_any: false,
+                };
+                unsafe {
+                    EnumWindows(enum_cb, (&mut follow as *mut HideCtx) as Lparam);
+                }
+                break;
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn schedule_hide_headless_windows(_pid: u32) {}
 
 /// Spawns all processes in a non-dry-run `LaunchPlan` with a 500ms stagger after the authority.
 pub fn spawn_launch_plan(plan: &LaunchPlan, logs_dir: &Path) -> H2tResult<RunningSession> {

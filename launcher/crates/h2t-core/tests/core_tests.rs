@@ -1758,6 +1758,26 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
 
     let auth_cfg = fs::read_to_string(&prepared[0].config_lua_path).unwrap();
     assert!(auth_cfg.contains("config.role = \"serve\""));
+
+    // Verify H6 mutex isolation, ReturnOfModding loader env, and H1+H2 (H3/H4/H5=0) headless contract
+    let auth_env = &assembled.processes[0].env;
+    let client_env = &assembled.processes[1].env;
+    assert_eq!(auth_env.get("H2T_INSTANCE_ID").map(String::as_str), Some("authority"));
+    assert_eq!(client_env.get("H2T_INSTANCE_ID").map(String::as_str), Some("client-host"));
+    assert_eq!(auth_env.get("rom_enabled").map(String::as_str), Some("true"));
+    assert_eq!(client_env.get("rom_enabled").map(String::as_str), Some("true"));
+    assert_eq!(
+        auth_env.get("rom_modding_root_folder").map(String::as_str),
+        Some(prepared[0].ship_dir.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        client_env.get("rom_modding_root_folder").map(String::as_str),
+        Some(prepared[1].ship_dir.to_string_lossy().as_ref())
+    );
+    assert_eq!(auth_env.get("H2T_HEADLESS_NULL_RENDER").map(String::as_str), Some("0"));
+    assert_eq!(auth_env.get("H2T_HEADLESS_NULL_TEXTURE").map(String::as_str), Some("0"));
+    assert_eq!(auth_env.get("H2T_HEADLESS_APP_UPDATE_PUMP").map(String::as_str), Some("0"));
+    assert_eq!(client_env.get("H2T_HEADLESS").map(String::as_str), Some("0"));
     assert!(auth_cfg.contains("config.webEnabled = true"));
     let client_cfg = fs::read_to_string(&prepared[1].config_lua_path).unwrap();
     assert!(client_cfg.contains("config.role = \"play\""));

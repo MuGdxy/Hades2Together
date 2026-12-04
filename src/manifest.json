@@ -1,7 +1,7 @@
 {
   "namespace": "MuGdxy",
   "name": "Hades2Together",
-  "version_number": "0.1.3",
+  "version_number": "0.1.4",
   "website_url": "https://github.com/MuGdxy/Hades2Together",
   "description": "Shared-world online play for Hades II.",
   "dependencies": [
