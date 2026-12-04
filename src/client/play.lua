@@ -58,6 +58,10 @@ function Play:joinSteamHost(hostSteamId64, virtualPort, lobbyId)
   return true
 end
 
+function Play:isAiLocked()
+  return self.config ~= nil and self.config.aiCompanion == true
+end
+
 function Play:resolvedName()
   local fallback = self.config and self.config.playerName or "Player"
   if self.steamLobby and type(self.steamLobby.identityName) == "function" then
@@ -131,10 +135,26 @@ function Play:step(game, menuOpen)
       -- A missing local hero/control reader releases the last held sample.
       local state, unavailable
       local own = self.own
+      local aiLocked = self:isAiLocked()
+      local effectiveMenuOpen = aiLocked and false or menuOpen
       -- A test package's CLI script sample (D029, Play.scriptSample), else built-in
       -- pure-player AI companion (D134) when config.aiCompanion == true, else local controls.
-      local scripted = own and self.scriptSample and self:scriptSample(now, menuOpen)
-      if not scripted and self.aiCompanion then
+      local scripted = own and self.scriptSample and self:scriptSample(now, effectiveMenuOpen)
+      if aiLocked and not scripted then
+        if not self.aiCompanion then
+          self.aiCompanion = AiCompanion.new(self.config)
+        end
+        local aiOk, aiSample = pcall(self.aiCompanion.step, self.aiCompanion, self, now)
+        if aiOk and type(aiSample) == "table" then
+          scripted = aiSample
+        else
+          scripted = { moveX = 0, moveY = 0, buttons = 0 }
+          if not aiOk and self.report then
+            self.report("ai_step_error=" .. tostring(aiSample))
+          end
+        end
+        if game and game.localControls then game.localControls.taps = nil end
+      elseif not scripted and self.aiCompanion then
         local aiOk, aiSample = pcall(self.aiCompanion.step, self.aiCompanion, self, now)
         if aiOk and type(aiSample) == "table" then
           scripted = aiSample
@@ -148,7 +168,10 @@ function Play:step(game, menuOpen)
         -- IsControlDown and echo it upstream to the authority!
         state = { moveX = 0, moveY = 0, buttons = 0 }
         if game.localControls then game.localControls.taps = nil end
-      elseif not menuOpen then
+      elseif aiLocked then
+        state = { moveX = 0, moveY = 0, buttons = 0 }
+        if game and game.localControls then game.localControls.taps = nil end
+      elseif not effectiveMenuOpen then
         -- A failing control read sends the released sample and is raised
         -- after the step's frame went out (the stream never stops on it).
         local readOk, read, why = pcall(game.ReadLocalInput, game)

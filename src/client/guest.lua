@@ -54,8 +54,10 @@ end
 function Guest.frame(state, ctx)
   if state.generation ~= ctx.generation then Guest.migrate(state, ctx) end
   local g, play, game, gateState, m, now = ctx.g, ctx.play, ctx.game, ctx.gateState, ctx.modules, ctx.now
+  local aiLocked = (ctx.config and ctx.config.aiCompanion == true)
+    or (play ~= nil and type(play.isAiLocked) == "function" and play:isAiLocked())
   local modalOpen = m.GuestUi and m.GuestUi.modalOpen(play.view) or false
-  local menuOpen = ctx.gui.is_open() or modalOpen
+  local menuOpen = (not aiLocked) and ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or modalOpen) or false
   if now >= state.nextNet then
     state.nextNet = now + Guest.NET_PERIOD
     local ok, err = pcall(play.step, play, game, menuOpen)
@@ -132,9 +134,11 @@ function Guest.frame(state, ctx)
       local padOk, phase, applied = pcall(game.UpdateLocalPad, game)
       own.padPhase = padOk and phase or ("error: " .. tostring(phase))
       own.padApplied = padOk and applied or nil
-      if type(game.SampleLocalControls) == "function" then
+      if not aiLocked and type(game.SampleLocalControls) == "function" then
         local inputOk, inputErr = pcall(game.SampleLocalControls, game)
         warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
+      elseif aiLocked and game.localControls then
+        game.localControls.taps = nil
       end
     end
     if ctx.config.diagnostics == true and now >= state.nextStatus then
@@ -174,8 +178,12 @@ function Guest.frame(state, ctx)
     local view = play.view
     -- Real device press edges between two input samples (audit B #2) and the
     -- local hero built by the seat's configuration (hack/own_config.lua).
-    local inputOk, inputErr = pcall(game.SampleLocalControls, game)
-    warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
+    if not aiLocked and type(game.SampleLocalControls) == "function" then
+      local inputOk, inputErr = pcall(game.SampleLocalControls, game)
+      warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
+    elseif aiLocked and game.localControls then
+      game.localControls.taps = nil
+    end
     local started = not loading and room and room.H2TGuestStarted == true
     local cfgOk, cfgErr = pcall(game.UpdateOwnConfig, game, view.ownConfig, now, started)
     warn(ctx, state, "configError", "own seat configuration", cfgOk, cfgErr)
@@ -188,7 +196,7 @@ function Guest.frame(state, ctx)
       drive = function(mx, my, seq) return game:DriveLocalPad(mx, my, seq) end,
     } or nil
     local ownOk, ownErr = pcall(m.Own.frame, own, g, now, aligned, play.seat, game:HeroId(),
-      ctx.gui.is_open() or (m.GuestUi and m.GuestUi.modalOpen(view) or false), view,
+      menuOpen, view,
       function(values) return game:ApplyOwnHud(values) end, padDriver)
     warn(ctx, state, "ownError", "own seat", ownOk, ownErr)
   end

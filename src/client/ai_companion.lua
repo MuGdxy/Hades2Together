@@ -69,6 +69,7 @@ function AiCompanion.new(config)
     lastCutId = nil,
     lastClearId = nil,
     lastDlgKey = nil,
+    lastBuyKey = nil,
     strafeSign = 1,
     nextStrafeFlip = 0,
     attackPulseUntil = 0,
@@ -130,18 +131,49 @@ function AiCompanion:stepModals(play, snap, now)
     return true
   end
 
-  -- 5. Shared dialogue choice waiting on AI seat
+  -- 5. Shared dialogue choice / advance waiting on AI seat
   local dlg = room and room.dlg
-  if dlg and type(dlg.opts) == "table" and #dlg.opts > 0 then
-    local votes = dlg.votes
-    if type(votes) == "table" and votes[seat] == nil then
-      local dkey = tostring(dlg.id or "") .. ":" .. tostring(dlg.line or "")
+  if type(dlg) == "table" then
+    local dkey = tostring(dlg.id or "") .. ":" .. tostring(dlg.n or dlg.line or "")
+    local vote = dlg.vote
+    if type(vote) == "table" and type(vote.votes) == "table" and not vote.res and vote.votes[seat] == 0 then
       if self.lastDlgKey ~= dkey and now >= self.lastModalAt + 0.7 then
         self.lastDlgKey = dkey
         self.lastModalAt = now
         pcall(client.talk, client, "vote", 1)
       end
+      return true
+    elseif type(dlg.opts) == "table" and #dlg.opts > 0 and type(dlg.votes) == "table"
+        and (dlg.votes[seat] == nil or dlg.votes[seat] == 0) then
+      if self.lastDlgKey ~= dkey and now >= self.lastModalAt + 0.7 then
+        self.lastDlgKey = dkey
+        self.lastModalAt = now
+        pcall(client.talk, client, "vote", 1)
+      end
+      return true
+    elseif (dlg.by == seat and dlg.wait == "advance") or (dlg.au == true and dlg.ad == seat) then
+      if self.lastDlgKey ~= dkey and now >= self.lastModalAt + 0.7 then
+        self.lastDlgKey = dkey
+        self.lastModalAt = now
+        pcall(client.talk, client, "advance")
+      end
+      return true
     end
+  end
+
+  -- 6. Crossroads world purchase confirmation waiting on AI seat
+  local buy = room and room.buy
+  if type(buy) == "table" and buy.pending then
+    local confirmed = type(buy.confirmed) == "table" and buy.confirmed[seat] == true
+    if not confirmed and type(client.hubBuy) == "function" then
+      local bkey = tostring(buy.item or "") .. ":" .. tostring(buy.initiator or "")
+      if self.lastBuyKey ~= bkey and now >= self.lastModalAt + 0.5 then
+        self.lastBuyKey = bkey
+        self.lastModalAt = now
+        pcall(client.hubBuy, client, "confirm")
+      end
+    end
+    return true
   end
 
   return false
