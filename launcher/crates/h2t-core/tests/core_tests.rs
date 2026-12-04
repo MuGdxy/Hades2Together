@@ -3292,3 +3292,61 @@ fn d133_steam_guest_join_lobby_ready_broadcast_and_invite_callback() {
     assert_eq!(cloud.lock().unwrap().shutdown_counts.get(&guest_id), Some(&1));
     assert_eq!(cloud.lock().unwrap().shutdown_counts.get(&host_id), Some(&1));
 }
+
+#[test]
+fn d133_steam_name_and_ai_own_display_name_resolution() {
+    use h2t_core::agent::{builtin_presets, export_preset, resolve_preset_display_name, ExportFormat};
+    use h2t_core::lobby::{LobbyRoomServer, RoomCreateOptions};
+    use h2t_core::room::ConnectionMode;
+    use std::collections::BTreeMap;
+
+    let empty = BTreeMap::new();
+    // 1. Built-in AI uses its own preset name (never "<host>-AI")
+    let builtin_name = resolve_preset_display_name("guide-newcomer", &empty, None);
+    assert_eq!(builtin_name, "零基础新手向导");
+
+    // 2. UI-localized preferred name takes priority when provided
+    let ui_name = resolve_preset_display_name("guide-newcomer", &empty, Some("Newcomer Guide"));
+    assert_eq!(ui_name, "Newcomer Guide");
+
+    // 3. User-configured custom AI preset uses its own configured name
+    let tmp = tempdir().unwrap();
+    let mut custom = builtin_presets().remove(0);
+    custom.id = "my-custom-mage".to_string();
+    custom.name_zh = "星月法师搭档".to_string();
+    custom.name_en = "Lunar Mage Partner".to_string();
+    custom.builtin = false;
+    let custom_path = tmp.path().join("my-custom-mage.json");
+    export_preset(&custom, &custom_path, ExportFormat::Json).unwrap();
+    let mut custom_map = BTreeMap::new();
+    custom_map.insert(custom.id.clone(), custom_path);
+    let custom_name = resolve_preset_display_name("my-custom-mage", &custom_map, None);
+    assert_eq!(custom_name, "星月法师搭档");
+
+    // 4. LobbyRoomServer updates host name to Steam persona name while keeping AI's own name intact
+    let mut srv = LobbyRoomServer::start(RoomCreateOptions {
+        host_name: "Melinoe".to_string(),
+        room_name: None,
+        mode: ConnectionMode::Steam,
+        max_players: 4,
+        bind_ip: "127.0.0.1".to_string(),
+        advertised_host: Some("127.0.0.1".to_string()),
+        port: 0,
+        host_has_game: true,
+        ai_member_name: Some(custom_name.clone()),
+        stale_member_ms: 5000,
+    })
+    .unwrap();
+
+    let updated = srv.set_host_name("SteamPlayerMuGdxy");
+    assert_eq!(updated.room_name, "SteamPlayerMuGdxy's Room");
+    assert!(updated
+        .members
+        .iter()
+        .any(|m| m.is_owner && m.name == "SteamPlayerMuGdxy"));
+    assert!(updated
+        .members
+        .iter()
+        .any(|m| m.kind == "ai" && m.name == "星月法师搭档"));
+    srv.stop();
+}

@@ -498,3 +498,32 @@ pub fn import_custom_preset_to_dir(
     preset.source_path = Some(stored.clone());
     Ok((preset, stored))
 }
+
+/// Resolves the display name of an AI companion from an optional UI-localized name,
+/// custom user presets, or built-in presets — never prefixing with the host's player name.
+pub fn resolve_preset_display_name(
+    preset_id: &str,
+    custom_map: &BTreeMap<String, PathBuf>,
+    preferred_name: Option<&str>,
+) -> String {
+    if let Some(pref) = preferred_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return pref.to_string();
+    }
+    if let Ok(preset) = find_preset(preset_id, custom_map) {
+        if !preset.name_zh.trim().is_empty() {
+            return preset.name_zh.trim().to_string();
+        }
+        if !preset.name_en.trim().is_empty() {
+            return preset.name_en.trim().to_string();
+        }
+        if !preset.id.trim().is_empty() {
+            return preset.id.trim().to_string();
+        }
+    }
+    let trimmed = preset_id.trim();
+    if !trimmed.is_empty() {
+        trimmed.to_string()
+    } else {
+        "AI Companion".to_string()
+    }
+}

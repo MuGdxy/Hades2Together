@@ -61,6 +61,7 @@ pub const LOBBY_KEY_ROOM_ID: &str = "h2t_room_id";
 pub const LOBBY_KEY_ROOM_URI: &str = "h2t_room_uri";
 pub const LOBBY_KEY_MAX_PLAYERS: &str = "h2t_max_players";
 pub const LOBBY_KEY_GAME_JOIN: &str = "h2t_game_join";
+pub const LOBBY_KEY_AI_NAME: &str = "h2t_ai_name";
 
 pub const MEMBER_KEY_READY: &str = "h2t_ready";
 pub const MEMBER_KEY_HAS_GAME: &str = "h2t_has_game";
@@ -124,6 +125,8 @@ pub struct SteamSessionSnapshot {
     pub h2t_room_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_join_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_member_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub my_ready: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -458,6 +461,7 @@ impl LauncherSteamSession {
                 max_players: None,
                 h2t_room_uri: None,
                 game_join_uri: None,
+                ai_member_name: None,
                 my_ready: None,
                 my_has_game: None,
                 members: Vec::new(),
@@ -546,76 +550,90 @@ impl LauncherSteamSession {
             None
         };
 
-        let (host_id_str, room_id, room_phase, max_players, h2t_room_uri, game_join_uri, members) =
-            if let Some(lid) = self.lobby_id.filter(|_| logged_on) {
-                let data_host = self
-                    .backend
-                    .get_lobby_data(lid, LOBBY_KEY_HOST)
-                    .filter(|s| !s.trim().is_empty());
-                let owner_id = self.backend.get_lobby_owner(lid);
-                let resolved_host = data_host.or_else(|| {
-                    if owner_id != 0 {
-                        Some(owner_id.to_string())
-                    } else if self.is_host {
-                        local_id_str.clone()
+        let (
+            host_id_str,
+            room_id,
+            room_phase,
+            max_players,
+            h2t_room_uri,
+            game_join_uri,
+            ai_member_name,
+            members,
+        ) = if let Some(lid) = self.lobby_id.filter(|_| logged_on) {
+            let data_host = self
+                .backend
+                .get_lobby_data(lid, LOBBY_KEY_HOST)
+                .filter(|s| !s.trim().is_empty());
+            let owner_id = self.backend.get_lobby_owner(lid);
+            let resolved_host = data_host.or_else(|| {
+                if owner_id != 0 {
+                    Some(owner_id.to_string())
+                } else if self.is_host {
+                    local_id_str.clone()
+                } else {
+                    None
+                }
+            });
+            let r_id = self
+                .backend
+                .get_lobby_data(lid, LOBBY_KEY_ROOM_ID)
+                .filter(|s| !s.trim().is_empty());
+            let r_phase = self
+                .backend
+                .get_lobby_data(lid, LOBBY_KEY_PHASE)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    let st = self.backend.get_lobby_data(lid, LOBBY_KEY_STATE)?;
+                    if st == "in_game" {
+                        Some("in_game".to_string())
                     } else {
-                        None
+                        Some("waiting".to_string())
                     }
                 });
-                let r_id = self
-                    .backend
-                    .get_lobby_data(lid, LOBBY_KEY_ROOM_ID)
-                    .filter(|s| !s.trim().is_empty());
-                let r_phase = self
-                    .backend
-                    .get_lobby_data(lid, LOBBY_KEY_PHASE)
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| {
-                        let st = self.backend.get_lobby_data(lid, LOBBY_KEY_STATE)?;
-                        if st == "in_game" {
-                            Some("in_game".to_string())
-                        } else {
-                            Some("waiting".to_string())
-                        }
-                    });
-                let max_p = self
-                    .backend
-                    .get_lobby_data(lid, LOBBY_KEY_MAX_PLAYERS)
-                    .and_then(|s| s.trim().parse::<u8>().ok())
-                    .or_else(|| self.backend.get_lobby_member_limit(lid));
-                let room_uri = self
-                    .backend
-                    .get_lobby_data(lid, LOBBY_KEY_ROOM_URI)
-                    .filter(|s| !s.trim().is_empty());
-                let game_uri = self
-                    .backend
-                    .get_lobby_data(lid, LOBBY_KEY_GAME_JOIN)
-                    .filter(|s| !s.trim().is_empty());
-                let mems = self.backend.lobby_members(lid);
-                (
-                    resolved_host,
-                    r_id,
-                    r_phase,
-                    max_p,
-                    room_uri,
-                    game_uri,
-                    mems,
-                )
-            } else {
-                (
-                    if self.is_host {
-                        local_id_str.clone()
-                    } else {
-                        None
-                    },
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    Vec::new(),
-                )
-            };
+            let max_p = self
+                .backend
+                .get_lobby_data(lid, LOBBY_KEY_MAX_PLAYERS)
+                .and_then(|s| s.trim().parse::<u8>().ok())
+                .or_else(|| self.backend.get_lobby_member_limit(lid));
+            let room_uri = self
+                .backend
+                .get_lobby_data(lid, LOBBY_KEY_ROOM_URI)
+                .filter(|s| !s.trim().is_empty());
+            let game_uri = self
+                .backend
+                .get_lobby_data(lid, LOBBY_KEY_GAME_JOIN)
+                .filter(|s| !s.trim().is_empty());
+            let ai_name = self
+                .backend
+                .get_lobby_data(lid, LOBBY_KEY_AI_NAME)
+                .filter(|s| !s.trim().is_empty());
+            let mems = self.backend.lobby_members(lid);
+            (
+                resolved_host,
+                r_id,
+                r_phase,
+                max_p,
+                room_uri,
+                game_uri,
+                ai_name,
+                mems,
+            )
+        } else {
+            (
+                if self.is_host {
+                    local_id_str.clone()
+                } else {
+                    None
+                },
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+        };
 
         let steam_invite_uri = lobby_id_str.as_ref().map(|lid| match &host_id_str {
             Some(hid) => format!("steam://joinlobby/{HADES2_STEAM_APP_ID}/{lid}/{hid}"),
@@ -644,6 +662,7 @@ impl LauncherSteamSession {
             max_players,
             h2t_room_uri,
             game_join_uri,
+            ai_member_name,
             my_ready: if self.is_in_lobby() {
                 Some(self.my_ready)
             } else {
@@ -725,6 +744,15 @@ impl LauncherSteamSession {
             Some(self.local_steam_id64.to_string())
         } else {
             None
+        }
+    }
+
+    pub fn local_persona_name(&self) -> Option<&str> {
+        let trimmed = self.local_name.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
         }
     }
 

@@ -316,6 +316,18 @@
     });
   }
 
+  function getSelectedAiDisplayName() {
+    const list = Array.isArray(cachedPresets) && cachedPresets.length > 0 ? cachedPresets : DEFAULT_AI_PRESETS;
+    const preset = list.find((p) => p.id === selectedPresetId);
+    if (!preset) return selectedPresetId || null;
+    const isEn = getLang() === "en";
+    const fallbackName = isEn ? (preset.nameEn || preset.nameZh || preset.id) : (preset.nameZh || preset.nameEn || preset.id);
+    if (preset.builtin === false) {
+      return fallbackName;
+    }
+    return t(`preset.${preset.id}.name`, null, fallbackName);
+  }
+
   function renderSimpleAiPresetPills() {
     const wrap = document.getElementById("simple-ai-presets");
     if (!wrap) return;
@@ -1004,6 +1016,7 @@
       withClient: document.getElementById("host-with-client").checked,
       withAi: document.getElementById("host-with-ai").checked,
       aiPreset: selectedPresetId,
+      aiName: document.getElementById("host-with-ai").checked ? getSelectedAiDisplayName() : null,
       aiHighGraphics: document.getElementById("host-ai-high-gfx").checked,
       aiAudio: document.getElementById("host-ai-audio").checked,
       port: Number(document.getElementById("host-port").value) || 27780,
@@ -1884,6 +1897,7 @@
               withClient: false,
               withAi,
               aiPreset: selectedPresetId,
+              aiName: withAi ? getSelectedAiDisplayName() : null,
               aiHighGraphics: false,
               aiAudio: false,
               port: null,
@@ -2106,6 +2120,7 @@
           const status = await invoke("cmd_start_lobby_game", {
             withAi,
             aiPreset: selectedPresetId,
+            aiName: withAi ? getSelectedAiDisplayName() : null,
           });
           lastSession = status;
           renderSessionStatus();

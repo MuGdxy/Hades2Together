@@ -32,8 +32,8 @@ use h2t_core::runtime::{
 };
 use h2t_core::steam::{
     find_steam_api_dll, LauncherSteamSession, SteamFriendInfo, SteamSessionSnapshot,
-    LOBBY_KEY_MAX_PLAYERS, LOBBY_KEY_PHASE, LOBBY_KEY_ROOM_ID, LOBBY_KEY_ROOM_URI,
-    LOBBY_KEY_STATE, LOBBY_KEY_VPORT,
+    LOBBY_KEY_AI_NAME, LOBBY_KEY_MAX_PLAYERS, LOBBY_KEY_PHASE, LOBBY_KEY_ROOM_ID,
+    LOBBY_KEY_ROOM_URI, LOBBY_KEY_STATE, LOBBY_KEY_VPORT,
 };
 use h2t_core::update::{
     apply_update_live, check_for_update_live, install_mod_from_release_live, list_releases_live,
@@ -57,8 +57,30 @@ struct ActiveLobbyMeta {
     work_dir: PathBuf,
     with_ai: bool,
     ai_preset: String,
+    ai_name: Option<String>,
     ai_high_graphics: bool,
     ai_audio: bool,
+}
+
+fn resolve_player_display_name(cfg: &LauncherConfig, steam_name: Option<&str>) -> String {
+    if let Some(s) = steam_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return s.to_string();
+    }
+    cfg.player_name.clone()
+}
+
+fn stamp_ai_name_on_plan(plan: &mut LaunchPlan, ai_display_name: &str) {
+    let trimmed = ai_display_name.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    for proc_spec in &mut plan.processes {
+        if proc_spec.role == "ai_client" {
+            proc_spec
+                .env
+                .insert("H2T_AI_NAME".to_string(), trimmed.to_string());
+        }
+    }
 }
 
 #[derive(Default)]
@@ -83,12 +105,21 @@ fn snapshot_to_lobby_status(
     steam_fallback_error: Option<String>,
 ) -> LobbyLiveStatus {
     let local_steam_id = steam_snap.and_then(|s| s.local_steam_id64.clone());
+    let local_steam_name = steam_snap
+        .and_then(|s| s.local_name.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
     let mut members: Vec<LobbyMemberInfo> = snap
         .members
         .iter()
         .map(|m| LobbyMemberInfo {
             member_id: Some(m.member_id.clone()),
-            name: m.name.clone(),
+            name: if m.is_owner {
+                local_steam_name.clone().unwrap_or_else(|| m.name.clone())
+            } else {
+                m.name.clone()
+            },
             steam_id64: if m.is_owner {
                 local_steam_id.clone()
             } else {
@@ -206,7 +237,7 @@ fn steam_guest_snapshot_to_lobby_status(
     ss: &SteamSessionSnapshot,
     game_client_running: bool,
 ) -> LobbyLiveStatus {
-    let members: Vec<LobbyMemberInfo> = ss
+    let mut members: Vec<LobbyMemberInfo> = ss
         .members
         .iter()
         .map(|sm| LobbyMemberInfo {
@@ -225,6 +256,24 @@ fn steam_guest_snapshot_to_lobby_status(
             ready: sm.ready,
         })
         .collect();
+    if let Some(ai_name) = ss
+        .ai_member_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        members.push(LobbyMemberInfo {
+            member_id: Some("ai-1".to_string()),
+            name: ai_name.to_string(),
+            steam_id64: None,
+            seat: None,
+            is_owner: false,
+            online: true,
+            kind: "ai".to_string(),
+            has_game: Some(true),
+            ready: Some(true),
+        });
+    }
     let host_name = ss
         .members
         .iter()
@@ -275,6 +324,7 @@ fn configure_host_steam_lobby(
     max_players: u8,
     player_port: u16,
     host_has_game: bool,
+    ai_member_name: Option<&str>,
 ) -> Option<String> {
     ss.leave_current_lobby();
     ss.clear_pending_metadata();
@@ -284,6 +334,9 @@ fn configure_host_steam_lobby(
     ss.set_metadata(LOBBY_KEY_VPORT, player_port.to_string());
     ss.set_metadata(LOBBY_KEY_PHASE, "waiting");
     ss.set_metadata(LOBBY_KEY_STATE, "open");
+    if let Some(ai_name) = ai_member_name.map(str::trim).filter(|s| !s.is_empty()) {
+        ss.set_metadata(LOBBY_KEY_AI_NAME, ai_name);
+    }
     ss.set_member_ready(true);
     ss.set_member_has_game(host_has_game);
     let create_err = ss
@@ -439,6 +492,8 @@ pub struct HostRequest {
     #[serde(default)]
     pub with_ai: bool,
     pub ai_preset: Option<String>,
+    #[serde(default)]
+    pub ai_name: Option<String>,
     #[serde(default)]
     pub ai_high_graphics: bool,
     #[serde(default)]
@@ -596,6 +651,25 @@ async fn cmd_launch_host(
             .ai_preset
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| cfg.agent.default_preset.clone());
+        let ai_display_name = if req.with_ai {
+            Some(agent::resolve_preset_display_name(
+                &ai_preset,
+                &cfg.custom_presets,
+                req.ai_name.as_deref(),
+            ))
+        } else {
+            None
+        };
+        let steam_name = shared
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.steam_session
+                    .as_ref()
+                    .and_then(|ss| ss.local_persona_name())
+                    .map(ToString::to_string)
+            });
+        let player_display_name = resolve_player_display_name(&cfg, steam_name.as_deref());
         let opts = HostOptions {
             mode,
             ship_dir: ship_dir.clone(),
@@ -616,7 +690,10 @@ async fn cmd_launch_host(
             lan_host: cfg.room.lan_host.clone(),
             dry_run: false,
         };
-        let plan = plan_host(&opts).map_err(map_err)?;
+        let mut plan = plan_host(&opts).map_err(map_err)?;
+        if let Some(ai_name) = ai_display_name.as_deref() {
+            stamp_ai_name_on_plan(&mut plan, ai_name);
+        }
         let bind_addr = if mode == ConnectionMode::Lan {
             "0.0.0.0"
         } else {
@@ -625,7 +702,7 @@ async fn cmd_launch_host(
         let (assembled, _prepared) = assemble_launch_plan(
             &plan,
             &readiness,
-            &cfg.player_name,
+            &player_display_name,
             player_port,
             bind_addr,
             "127.0.0.1",
@@ -653,6 +730,7 @@ async fn cmd_launch_host(
             work_dir,
             with_ai: req.with_ai,
             ai_preset,
+            ai_name: ai_display_name,
             ai_high_graphics: req.ai_high_graphics,
             ai_audio: req.ai_audio,
         });
@@ -711,7 +789,11 @@ async fn cmd_create_lobby(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| cfg.agent.default_preset.clone());
         let ai_member_name = if req.with_ai {
-            Some(format!("{}-AI", cfg.player_name))
+            Some(agent::resolve_preset_display_name(
+                &ai_preset,
+                &cfg.custom_presets,
+                req.ai_name.as_deref(),
+            ))
         } else {
             None
         };
@@ -723,25 +805,10 @@ async fn cmd_create_lobby(
             Some(cfg.room.lan_host.trim().to_string())
         };
 
-        let server = LobbyRoomServer::start(RoomCreateOptions {
-            host_name: cfg.player_name.clone(),
-            room_name: None,
-            mode,
-            max_players,
-            bind_ip: "0.0.0.0".to_string(),
-            advertised_host,
-            port: DEFAULT_ROOM_PORT,
-            host_has_game,
-            ai_member_name,
-            stale_member_ms: DEFAULT_STALE_MEMBER_MS,
-        })
-        .map_err(map_err)?;
-
-        // D132/D133: In Steam mode, reuse or initialize Steamworks directly inside the launcher so
-        // a real Steam Lobby + Friends Invite list + cross-internet ready/start sync is ready
-        // immediately without launching Hades2.exe. Degrades cleanly if Steam is absent.
+        // Connect or reuse Steam session first so the host's real Steam persona name is used
+        // immediately (never falling back to "Melinoe" when Steam is connected).
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
-        let steam_init_error = if mode == ConnectionMode::Steam {
+        let steam_connect_error = if mode == ConnectionMode::Steam {
             if guard.steam_session.is_none() {
                 match LauncherSteamSession::connect_live(&ship_dir) {
                     Ok(ss) => {
@@ -759,6 +826,28 @@ async fn cmd_create_lobby(
             }
             None
         };
+        let host_display_name = resolve_player_display_name(
+            &cfg,
+            guard
+                .steam_session
+                .as_ref()
+                .and_then(|ss| ss.local_persona_name()),
+        );
+
+        let server = LobbyRoomServer::start(RoomCreateOptions {
+            host_name: host_display_name,
+            room_name: None,
+            mode,
+            max_players,
+            bind_ip: "0.0.0.0".to_string(),
+            advertised_host,
+            port: DEFAULT_ROOM_PORT,
+            host_has_game,
+            ai_member_name: ai_member_name.clone(),
+            stale_member_ms: DEFAULT_STALE_MEMBER_MS,
+        })
+        .map_err(map_err)?;
+
         let steam_init_error = if mode == ConnectionMode::Steam {
             if let Some(ss) = guard.steam_session.as_mut() {
                 configure_host_steam_lobby(
@@ -768,9 +857,10 @@ async fn cmd_create_lobby(
                     max_players,
                     player_port,
                     host_has_game,
+                    ai_member_name.as_deref(),
                 )
             } else {
-                steam_init_error
+                steam_connect_error
             }
         } else {
             None
@@ -792,6 +882,7 @@ async fn cmd_create_lobby(
             work_dir,
             with_ai: req.with_ai,
             ai_preset,
+            ai_name: ai_member_name,
             ai_high_graphics: req.ai_high_graphics,
             ai_audio: req.ai_audio,
         });
@@ -872,8 +963,15 @@ async fn cmd_join_room(
             return Ok(current_session_report_locked(&mut guard));
         }
 
+        let steam_name = shared.lock().ok().and_then(|g| {
+            g.steam_session
+                .as_ref()
+                .and_then(|ss| ss.local_persona_name())
+                .map(ToString::to_string)
+        });
+        let join_display_name = resolve_player_display_name(&cfg, steam_name.as_deref());
         let (client, snapshot) =
-            LobbyRoomClient::join(trimmed, &cfg.player_name, has_game).map_err(map_err)?;
+            LobbyRoomClient::join(trimmed, &join_display_name, has_game).map_err(map_err)?;
 
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
         guard.guest_room = Some(client);
@@ -1035,6 +1133,7 @@ async fn cmd_poll_lobby_status(
                                 max_players: Some(meta.max_players),
                                 h2t_room_uri: Some(snap.invite_uri.clone()),
                                 game_join_uri: live.invite_uri.clone(),
+                                ai_member_name: None,
                                 my_ready: Some(true),
                                 my_has_game: Some(host_has_game),
                                 members: Vec::new(),
@@ -1281,42 +1380,54 @@ async fn cmd_lobby_steam_action(
                 .unwrap_or(false);
             let act = action.trim().to_ascii_lowercase();
             let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            let inner = &mut *guard;
             match act.as_str() {
                 "create_lobby" => {
                     if let Some(meta) = meta_opt.as_ref() {
-                        if guard.steam_session.is_none() {
+                        if inner.steam_session.is_none() {
                             match LauncherSteamSession::connect_live(&meta.ship_dir) {
                                 Ok(ss) => {
-                                    guard.steam_session = Some(ss);
-                                    guard.steam_init_error = None;
+                                    inner.steam_session = Some(ss);
+                                    inner.steam_init_error = None;
                                 }
                                 Err(e) => {
-                                    guard.steam_init_error = Some(e.to_string());
+                                    inner.steam_init_error = Some(e.to_string());
                                 }
                             }
                         }
-                        if let Some(ss) = guard.steam_session.as_mut() {
-                            guard.steam_init_error = configure_host_steam_lobby(
+                        if let Some(ss) = inner.steam_session.as_mut() {
+                            if let Some(sn) = ss.local_persona_name().map(ToString::to_string) {
+                                if let Some(hr) = inner.host_room.as_ref() {
+                                    hr.set_host_name(&sn);
+                                }
+                            }
+                            let ai_name_opt = if meta.with_ai {
+                                meta.ai_name.as_deref()
+                            } else {
+                                None
+                            };
+                            inner.steam_init_error = configure_host_steam_lobby(
                                 ss,
                                 &room_uri,
                                 &room_id,
                                 meta.max_players,
                                 meta.player_port,
                                 host_has_game,
+                                ai_name_opt,
                             );
                         }
                     }
                 }
                 "invite" => {
-                    if let Some(ss) = guard.steam_session.as_mut() {
+                    if let Some(ss) = inner.steam_session.as_mut() {
                         let _ = ss.open_invite_dialog();
                     }
                 }
                 "leave_lobby" => {
-                    if let Some(ss) = guard.steam_session.as_mut() {
+                    if let Some(ss) = inner.steam_session.as_mut() {
                         ss.leave_current_lobby();
                     }
-                    guard.steam_init_error = None;
+                    inner.steam_init_error = None;
                 }
                 _ => {
                     return Err(map_err(H2tError::validation_field(
@@ -1326,10 +1437,15 @@ async fn cmd_lobby_steam_action(
                     )));
                 }
             }
-            let steam_snap = guard.steam_session.as_mut().map(|ss| ss.poll());
-            let fallback_err = guard.steam_init_error.clone();
+            let steam_snap = inner.steam_session.as_mut().map(|ss| ss.poll());
+            let fallback_err = inner.steam_init_error.clone();
+            let updated_snap = inner
+                .host_room
+                .as_ref()
+                .map(|hr| hr.snapshot())
+                .unwrap_or(snap);
             return Ok(snapshot_to_lobby_status(
-                &snap,
+                &updated_snap,
                 true,
                 Some("host"),
                 host_has_game,
@@ -1568,6 +1684,7 @@ async fn cmd_start_lobby_game(
     state: tauri::State<'_, SessionState>,
     with_ai: Option<bool>,
     ai_preset: Option<String>,
+    ai_name: Option<String>,
 ) -> Result<SessionStatusReport, String> {
     let shared = state.0.clone();
     run_blocking(move || {
@@ -1655,10 +1772,17 @@ async fn cmd_start_lobby_game(
             };
             let plan = plan_join(&opts).map_err(map_err)?;
             let server_addr = opts.host.as_deref().unwrap_or("127.0.0.1");
+            let steam_name = shared.lock().ok().and_then(|g| {
+                g.steam_session
+                    .as_ref()
+                    .and_then(|ss| ss.local_persona_name())
+                    .map(ToString::to_string)
+            });
+            let guest_display_name = resolve_player_display_name(&cfg, steam_name.as_deref());
             let (assembled, _prepared) = assemble_launch_plan(
                 &plan,
                 &readiness,
-                &cfg.player_name,
+                &guest_display_name,
                 opts.port,
                 "127.0.0.1",
                 server_addr,
@@ -1733,6 +1857,24 @@ async fn cmd_start_lobby_game(
         let effective_ai_preset = ai_preset
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| meta.ai_preset.clone());
+        let effective_ai_name = if effective_with_ai {
+            Some(agent::resolve_preset_display_name(
+                &effective_ai_preset,
+                &cfg.custom_presets,
+                ai_name
+                    .as_deref()
+                    .or(meta.ai_name.as_deref()),
+            ))
+        } else {
+            None
+        };
+        let host_steam_name = shared.lock().ok().and_then(|g| {
+            g.steam_session
+                .as_ref()
+                .and_then(|ss| ss.local_persona_name())
+                .map(ToString::to_string)
+        });
+        let host_display_name = resolve_player_display_name(&cfg, host_steam_name.as_deref());
         let effective_lan_host = advertised_host.unwrap_or_else(|| meta.lan_host.clone());
 
         let bind_addr = "0.0.0.0";
@@ -1759,11 +1901,14 @@ async fn cmd_start_lobby_game(
                 lan_host: effective_lan_host.clone(),
                 dry_run: false,
             };
-            let plan = plan_host(&opts).map_err(map_err)?;
+            let mut plan = plan_host(&opts).map_err(map_err)?;
+            if let Some(an) = effective_ai_name.as_deref() {
+                stamp_ai_name_on_plan(&mut plan, an);
+            }
             let (assembled, _prepared) = assemble_launch_plan(
                 &plan,
                 &readiness,
-                &cfg.player_name,
+                &host_display_name,
                 meta.player_port,
                 bind_addr,
                 "127.0.0.1",
@@ -1862,7 +2007,7 @@ async fn cmd_start_lobby_game(
         };
         let client_specs =
             plan_lobby_client_processes(&opts, live_lobby_id.as_deref()).map_err(map_err)?;
-        let client_only_plan = LaunchPlan {
+        let mut client_only_plan = LaunchPlan {
             action: "host".to_string(),
             mode: meta.mode,
             dry_run: false,
@@ -1873,10 +2018,13 @@ async fn cmd_start_lobby_game(
             invite: None,
             processes: client_specs,
         };
+        if let Some(an) = effective_ai_name.as_deref() {
+            stamp_ai_name_on_plan(&mut client_only_plan, an);
+        }
         let (assembled, _prepared) = assemble_launch_plan(
             &client_only_plan,
             &readiness,
-            &cfg.player_name,
+            &host_display_name,
             meta.player_port,
             bind_addr,
             "127.0.0.1",
@@ -1978,10 +2126,17 @@ async fn cmd_launch_join(
         };
         let plan = plan_join(&opts).map_err(map_err)?;
         let server_addr = host.as_deref().unwrap_or("127.0.0.1");
+        let steam_name = shared.lock().ok().and_then(|g| {
+            g.steam_session
+                .as_ref()
+                .and_then(|ss| ss.local_persona_name())
+                .map(ToString::to_string)
+        });
+        let join_display_name = resolve_player_display_name(&cfg, steam_name.as_deref());
         let (assembled, _prepared) = assemble_launch_plan(
             &plan,
             &readiness,
-            &cfg.player_name,
+            &join_display_name,
             port,
             "127.0.0.1",
             server_addr,

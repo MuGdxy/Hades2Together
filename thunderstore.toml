@@ -4,7 +4,7 @@ schemaVersion = "0.0.1"
 [package]
 namespace = "MuGdxy"
 name = "Hades2Together"
-versionNumber = "0.1.7"
+versionNumber = "0.1.8"
 description = "Shared-world online play for Hades II. One authoritative game, up to four players, the same enemies."
 websiteUrl = "https://github.com/MuGdxy/Hades2Together"
 containsNsfwContent = false

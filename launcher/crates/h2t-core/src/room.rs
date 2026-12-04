@@ -1886,14 +1886,16 @@ pub fn assemble_launch_plan(
                     };
                     (dir, "play", player_name.to_string(), false, false, false)
                 }
-                "ai_client" => (
-                    "ai-guest",
-                    "play",
-                    format!("{player_name}-AI"),
-                    false,
-                    false,
-                    false,
-                ),
+                "ai_client" => {
+                    let ai_name = proc_spec
+                        .env
+                        .get("H2T_AI_NAME")
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| format!("{player_name}-AI"));
+                    ("ai-guest", "play", ai_name, false, false, false)
+                }
                 other => (
                     other,
                     "play",

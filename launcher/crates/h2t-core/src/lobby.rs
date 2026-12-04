@@ -613,6 +613,20 @@ impl LobbyRoomServer {
         guard.snapshot()
     }
 
+    pub fn set_host_name(&self, name: &str) -> RoomSnapshot {
+        let cleaned = sanitize_display_name(name, "");
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !cleaned.is_empty() {
+            for m in &mut guard.members {
+                if m.info.member_id == "host" {
+                    m.info.name = cleaned.clone();
+                }
+            }
+            guard.room_name = format!("{cleaned}'s Room");
+        }
+        guard.snapshot()
+    }
+
     pub fn set_host_ready(&self, ready: bool) -> RoomSnapshot {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut host_name = "Host".to_string();

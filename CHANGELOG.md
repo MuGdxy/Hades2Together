@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.8 (2026-12-04)
+
+- **Steam Persona Display Names & AI Companion Own Names**:
+  - Automatically displays your real **Steam persona name** in pre-game rooms (both host and guest) and inside launched *Hades II* sessions whenever Steam is connected, instead of falling back to the placeholder `Melinoe`.
+  - AI companions now display their **own configured AI persona name** (built-in or user-imported custom AI preset name) instead of `<host>-AI`, both in the pre-game lobby and in-game `config.lua`, and broadcast `h2t_ai_name` over Steam Lobby metadata so cross-Internet Steam guests see the host's AI companion in the room roster too.
+
 ## 0.1.7 (2026-12-04)
 
 - **Cross-Internet Steam Guest Pre-Game Lobby & Live Steam Invite Listener (D133)**:
