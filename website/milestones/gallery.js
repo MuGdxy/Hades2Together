@@ -412,7 +412,7 @@ async function openCollection(focusTitle) {
   if (focusTitle) $("collection-title").focus();
 
   try {
-    const response = await fetch(new URL("./catalog.json", import.meta.url), {
+    const response = await fetch(new URL("./catalog.json?v=v010-1", import.meta.url), {
       signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) throw Error("catalog");
