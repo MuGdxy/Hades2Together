@@ -2,6 +2,7 @@ local Actions = import("protocol/actions.lua")
 local Input = import("client/input.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
+local Appearance = import("client/appearance.lua")
 
 local Console = {}
 
@@ -120,6 +121,7 @@ function Console.execute(console, line, handlers)
       .. " | wallet [seat] [resource ...] | wallet set <seat> <resource> <n> (test package)"
       .. " | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status"
       .. " | h2tsave status | h2tsave digests | h2tsave now [map]"
+      .. " | appearance [status] | appearance <seat> <costume> [tint] | appearance <seat> tint <tint> | appearance <seat> clear"
       .. " | boon <seat> <room/reward/round> <option> (scoped form of reward choose) | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
       .. "; player remove marks the seat offline; player add with the same name reconnects it"
   end
@@ -227,6 +229,13 @@ function Console.execute(console, line, handlers)
     return "OK " .. request .. " instance=" .. id
   end
 
+  -- D120 seat looks: the CLI choice of a seat's costume and outline tint
+  -- (session.appearance, read by authority/server.lua into snap2 app).
+  if head == "appearance" then
+    if not Session.isAuthority(session) then return "ERR appearance requires local authority" end
+    return Console.appearance(console, words)
+  end
+
   if head == "status" then
     return string.format(
       "OK role=%s players=%d roster=%s",
@@ -326,6 +335,46 @@ function Console.execute(console, line, handlers)
   local extension = Console.extensions[head]
   if extension then return extension(console, words, handlers) end
   return "ERR unknown command"
+end
+
+-- appearance [status]: every seat's resolved look; appearance <seat>
+-- <costume> [tint] | <seat> tint <tint> | <seat> clear. costume: a catalog
+-- id (default, arachne_a..arachne_h); tint: a name (emerald, ice, ...) or #RRGGBB.
+function Console.appearance(console, words)
+  local session = console.session
+  local capacity = Session.capacity(session)
+  local defaults = type(config) == "table" and config.seatAppearance or nil
+  session.appearance = type(session.appearance) == "table" and session.appearance or {}
+  local overrides = session.appearance
+  if #words == 1 or (#words == 2 and words[2] == "status") then
+    local parts = {}
+    for seat = 1, capacity do
+      parts[#parts + 1] = seat .. "=" .. Appearance.describe(Appearance.resolve(seat, { defaults = defaults, override = overrides[seat] }))
+        .. (overrides[seat] and ":cli" or "")
+    end
+    return "OK appearance " .. table.concat(parts, " ")
+  end
+  local seat = tonumber((words[2] or ""):match("^[1-9]%d*$") or "")
+  local usage = "ERR usage: appearance [status] | appearance <seat> <costume> [tint] | appearance <seat> tint <tint> | appearance <seat> clear"
+  if not Session.validSeat(seat, capacity) or #words < 3 or #words > 4 then return usage end
+  local choice = {}
+  if words[3] == "clear" and #words == 3 then
+    overrides[seat] = nil
+    return "OK appearance " .. seat .. "=" .. Appearance.describe(Appearance.resolve(seat, { defaults = defaults }))
+  elseif words[3] == "tint" and #words == 4 then
+    choice.costume = overrides[seat] and overrides[seat].costume or nil
+    choice.tint = words[4]
+  else
+    if not Appearance.validCostume(words[3]) then
+      return "ERR appearance unknown costume " .. words[3] .. " (" .. table.concat(Appearance.COSTUME_ORDER, ",") .. ")"
+    end
+    choice.costume, choice.tint = words[3], words[4] or (overrides[seat] and overrides[seat].tint) or nil
+  end
+  if choice.tint ~= nil and not Appearance.color(choice.tint) then
+    return "ERR appearance unknown tint " .. tostring(choice.tint) .. " (" .. table.concat(Appearance.TINT_ORDER, ",") .. " or #RRGGBB)"
+  end
+  overrides[seat] = choice
+  return "OK appearance " .. seat .. "=" .. Appearance.describe(Appearance.resolve(seat, { defaults = defaults, override = choice }))
 end
 
 return Console

@@ -85,6 +85,7 @@
 | `src/client/view.lua`、`present.lua`、`own_seat.lua`、`exit_prompt.lua`、`dialogue_view.lua`、`boss_bar.lua`、`boon_menu.lua`、`run_clear_view.lua`、`cutscene_view.lua`、`down_notice.lua`、`guest_ui.lua`、`input.lua` | 访客 | snap2 插值与推导、本席预测、出门投票原版提示与按钮、共享对话原版继续/投票按钮、Boss 血条、祝福选择菜单与本地领奖演出、每席结算画面、锁操作过场屏障原版跳过按钮与逐席等待队友提示（D093）、倒地提示、ImGui 调试面板（仅 H2M GUI 打开时绘制）与 `guestUi` 汇总行、输入帧。 |
 | `src/hack/guest_gate.lua` | 访客 | 默认拒绝门禁（D040）；状态行在 `guest_gate_status.lua`（`config.diagnostics`）。 |
 | `src/hack/puppet.lua`、`nameplates.lua` | 访客 / 权威窗口 | 木偶；席位名牌与本席箭头。 |
+| `src/client/appearance.lua` | 两端 | D120 席位外观：9 套原版贴图目录、每席默认/CLI/配置/原版礼服 Trait 优先级、snap2 `app` 字段（权威 `Server:seatAppearance`）、访客给本席英雄与英雄木偶幂等施加贴图/描边/脚底环（`docs/guest-view.md` “席位外观”）。读本地英雄的原版礼服 Trait（`CurrentRun.Hero.Traits`），已登记为原版适配。 |
 | `src/hack/world_view.lua` | 权威 | snap2/ev2 的原版事件与状态采集。 |
 | `src/hack/own_config.lua` | 两端（Game 部件） | 权威导出各席配置；访客用原版函数按配置重建本地英雄。 |
 | `src/hack/hub_room.lua`、`world_night.lua`、`host_input.lua`、`guest_input.lua`、`aim.lua`、`stock_boon.lua`、`stock_reward.lua`、`guest_boon.lua`、`seat_context.lua`、`seat_fields.lua`（P4 世界表英雄字段随席，`docs/seat-context.md` §11）、`down.lua`、`src/gameplay/boon.lua` | 权威 | 各机制的原版适配，见各文件头。 |

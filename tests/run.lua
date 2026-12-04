@@ -314,6 +314,8 @@ test("rules modules do not touch the game", function()
     -- D102: guest native UI views invoke retail UI/HUD functions on g under coroutine-scoped hooks.
     ["client/boon_menu.lua"] = true, ["client/boss_bar.lua"] = true, ["client/dialogue_view.lua"] = true,
     ["client/run_clear_view.lua"] = true, ["client/wallet_hud.lua"] = true,
+    -- D120: the guest's seat appearance reads its local hero's retail costume trait (CurrentRun.Hero.Traits).
+    ["client/appearance.lua"] = true,
     -- The guest's local private dialogue (D075) runs the stock narrative in its own process.
     ["client/talk_local.lua"] = true,
     -- The Crossroads local mode (D068): the hub state of the run, sent and installed.

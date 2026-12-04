@@ -9,6 +9,7 @@ local CONFIG_KEYS = {
     "connectSeconds", "welcomeSeconds", "talkAutoTimeout",
     "diagnostics", "scale", "webEnabled", "webBind", "webPort",
     "authorityPresentation", "aggroLastAttacker", "seatContextRepresentative",
+    "seatAppearance", "seatRing",
   },
   summary = {
     "role", "bindAddress", "playerPort", "webEnabled", "webBind", "webPort",
@@ -98,6 +99,13 @@ local cfg = {
   -- damage multiplies their hits on heroes. D086: a battle's factor is fixed at its
   -- start (the encounter start) and kept for every enemy of it; joins and leaves
   -- during a battle change nothing. A reload rereads it (next battle).
+  -- D120 seat looks (client/appearance.lua): the authority's default per seat, a
+  -- list of { costume = "default"|"arachne_a".."arachne_h", tint = name|"#RRGGBB"|{r,g,b[,a]} };
+  -- seat n takes entry ((n - 1) % #list) + 1. nil = Appearance.SEAT_DEFAULTS (8 distinct
+  -- looks). The CLI `appearance <seat> ...` overrides a seat; a retail costume trait wins.
+  seatAppearance = nil,
+  -- D120 (each window): the seat's foot ring under every hero; false = outline and texture only.
+  seatRing = true,
   scale = {
     enabled = true,
     hp = { 1.0, 1.5, 2.0, 2.5 },

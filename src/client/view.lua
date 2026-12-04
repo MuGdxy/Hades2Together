@@ -36,6 +36,7 @@ local RoomIntro = import("client/room_intro.lua")
 local PresMirror = import("client/pres_mirror.lua")
 local DownNotice = import("client/down_notice.lua")
 local GuestUi = import("client/guest_ui.lua")
+local Appearance = import("client/appearance.lua")
 
 local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -76,7 +77,7 @@ function View.new(reader)
     fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), damageText = View.newDamageText(),
     bossBar = BossBar.new(), boonMenu = BoonMenu.new(), runClear = RunClearView.new(), cutsceneView = CutsceneView.new(),
     cutscenePlay = CutscenePlay.new(), roomIntro = RoomIntro.new(), presMirror = PresMirror.new(),
-    downNotice = DownNotice.new(),
+    downNotice = DownNotice.new(), appearance = Appearance.new(),
     imguiDraws = 0, speechPlayed = 0, tpObserved = 0, tpSteps = 0, fallbackRecovered = 0, hub = HubLocal.new() }
   view.puppets.present = view.present
   -- The seat's one uplink (client/seat_uplink.lua), shared by its private dialogue and its Crossroads local play.
@@ -168,7 +169,7 @@ local function assemble(view, msg)
   local first = partial.first
   if partial.parts ~= msg.parts or partial.got[msg.part] then return nil end
   if msg.time ~= first.time or not same(msg.room, first.room) or not same(msg.ack, first.ack)
-    or not same(msg.hud, first.hud) or not same(msg.names, first.names) then
+    or not same(msg.hud, first.hud) or not same(msg.names, first.names) or not same(msg.app, first.app) then
     view.partial = nil
     drop(view, "inconsistentParts")
     return nil
@@ -183,7 +184,7 @@ local function assemble(view, msg)
   if partial.count < partial.parts then return nil end
   view.partial = nil
   local whole = { t = msg.t, v = msg.v, tick = msg.tick, time = msg.time, room = msg.room, ack = msg.ack, hud = msg.hud,
-    names = msg.names, ents = {} }
+    names = msg.names, app = msg.app, ents = {} }
   local seen = {}
   for part = 1, partial.parts do
     for _, ent in ipairs(partial.got[part].ents) do
@@ -722,6 +723,12 @@ function View.names(snap)
   return names
 end
 
+-- The look a window paints for a seat (D120): the snap2 app entry, or the
+-- seat default for a snapshot without one (an older authority).
+function View.appearanceOf(snap, seat)
+  return Appearance.fromWire(seat, type(snap) == "table" and type(snap.app) == "table" and snap.app[seat] or nil)
+end
+
 update = function(view, g, now, seat, heroId, localRoom)
   view.seat = seat
   -- Without a seat (reconnecting) the own hero cannot be told from peers.
@@ -831,6 +838,12 @@ update = function(view, g, now, seat, heroId, localRoom)
   end
   puppets.ownHero, puppets.ownKey = heroId, view.ownKey
   Puppet.ownMarker(puppets, g, heroId, names[seat])
+  -- D120: the seat's costume texture, outline and foot ring, painted once per change.
+  view.appearance = view.appearance or Appearance.new()
+  local ring = Appearance.ringEnabled(config)
+  Appearance.room(view.appearance, g, a.room.inst)
+  Appearance.apply(view.appearance, g, heroId, seat, View.appearanceOf(newest, seat), "own",
+    { keepTexture = Appearance.ownTrait(g), ring = ring })
   View.derive(view, g, a, seat)
   view.snapProj = view.snapProj or {}
   for _, ent in ipairs(a.ents) do
@@ -869,6 +882,9 @@ update = function(view, g, now, seat, heroId, localRoom)
         -- The story scenes (M0 G12/G13): a hero puppet in a form or hidden.
         local storyDrawn = ent.c == "hero" and StoryView.puppet(view.story, g, p, ent, a.room)
         if (ent.c == "hero" or ent.c == "unit") and not storyDrawn then present(view, g, p, ent, renderTime) end
+        if ent.c == "hero" and not storyDrawn then
+          Appearance.apply(view.appearance, g, p.id, ent.s, View.appearanceOf(newest, ent.s), "puppet", { ring = ring })
+        end
         local pending = view.pendingClip and view.pendingClip[ent.k]
         if pending then
           view.pendingClip[ent.k] = nil
@@ -878,6 +894,7 @@ update = function(view, g, now, seat, heroId, localRoom)
     end
   end
   Puppet.sweep(puppets, g)
+  Appearance.sweep(view.appearance, g)
   Puppet.sweepTempAnchors(puppets, g, renderTime)
   -- The story scenes (M0 G12/G13): this window's own hero and the credits' scroll.
   StoryView.update(view.story, g, a.room, seat, heroId)
@@ -928,6 +945,7 @@ function View.lines(view, g, lines)
     tostring(cutSent.id or "none"), tostring(cutSent.op), tostring(cutSent.ok),
     cutSent.reason and (tostring(cutSent.reason):gsub("%s", "_")) or "none", cutSent.at) or "cutsceneSent none"
   DownNotice.lines(view.downNotice, g, lines)
+  lines[#lines + 1] = Appearance.line(view.appearance or Appearance.new())
   StoryView.lines(view.story or StoryView.new(), g, lines, view.puppets)
   lines[#lines + 1] = Camera.line(view.camera or Camera.new(), "camera")
   WalletHud.lines(view.walletHud, g, view.ownWallet, lines)
