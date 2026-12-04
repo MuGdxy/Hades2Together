@@ -1,0 +1,834 @@
+-- D123: Narrow authority navigation & scatter adapter layer (part of the Game
+-- class, hack/game.lua).
+--
+-- D122 Necessity Statement:
+--   Hades II's closed-source engine assumes a single hero (CurrentRun.Hero);
+--   its native MoveHeroToRoomPosition, Move, Teleport and IsLocationBlocked
+--   primitives have no concept of multi-hero formation scatter, path-connected
+--   walkable domains, or inter-hero dynamic avoidance. To avoid scattering
+--   hardcoded ring/grid offsets across gameplay modules, all multi-seat
+--   placement, connected-domain probing, scatter solving and A* waypoint
+--   navigation are consolidated into this single narrow boundary layer
+--   (SeatNavDomain / SeatNavScatter / SeatNavMove / SeatNavResolveOverlap).
+--   All geometry, Flood-Fill, SDF, quadratic-energy scatter optimization, A*
+--   and avoidance math live in pure offline-testable src/authority/nav_scatter.lua.
+--   Exit condition: if a future engine/loader exposes native multi-agent
+--   navmesh queries and crowd steering, only this adapter needs replacing.
+--
+-- 3-Level Room-Scoped Cache (automatically cleared on MapLoads change):
+--   L1  Static grid obstacle cache: (cellSize, worldGx, worldGy) -> blocked
+--       (bounded cap 2048), eliminating duplicate IsLocationBlocked FFI probes
+--       across different anchors in the same room.
+--   L2  Local Flood-Fill + SDF connected domain LRU cache (cap 24), keyed by
+--       (seedGx, seedGy, cellSize, maxRadius, maxCells, seedRings, hasProbe).
+--   L3  Scatter solution LRU cache (cap 32), keyed by
+--       (domainId, N, actorSignature, minSep, wallClearance, qAnchorX, qAnchorY).
+
+local Hooks = import("hack/hooks.lua")
+local NavScatter = import("authority/nav_scatter.lua")
+local TeleportAction = import("hack/teleport_action.lua")
+local Util = import("hack/game_util.lua")
+local finite = Util.finite
+local stockId = Util.stockId
+
+local Part = {
+  methods = {},
+  L1_LIMIT = 2048,
+  L2_LIMIT = 24,
+  L3_LIMIT = 32,
+  PROFILE_WINDOW = 64,
+  DEFAULT_ARRIVAL_TOL = 96,
+  DEFAULT_OVERLAP_RADIUS = 64,
+}
+local Game = Part.methods
+
+local GRID_BIAS = 32768
+local GRID_STRIDE = 65536
+
+local function packGrid(gx, gy)
+  return (gx + GRID_BIAS) * GRID_STRIDE + (gy + GRID_BIAS)
+end
+
+local function mapLoadOf(g)
+  local st = type(g) == "table" and g.SessionState
+  return type(st) == "table" and st.MapLoads or 0
+end
+
+local function copyTable(t)
+  local out = {}
+  if type(t) == "table" then
+    for k, v in pairs(t) do out[k] = v end
+  end
+  return out
+end
+
+local function destroyMarker(g, markerId)
+  if not stockId(markerId) or type(g) ~= "table" or type(g.Destroy) ~= "function" then return end
+  if type(g.IdExists) ~= "function" or g.IdExists({ Id = markerId }) == true then
+    pcall(g.Destroy, { Id = markerId })
+  end
+end
+
+local function clockOf(self, opts)
+  if type(opts) == "table" and type(opts.clock) == "function" then return opts.clock end
+  if type(self.seatNavClock) == "function" then return self.seatNavClock end
+  return os.clock
+end
+
+local function nowMs(clockFn)
+  return (clockFn or os.clock)() * 1000
+end
+
+-- Ensures per-room cache state exists and auto-clears L1/L2/L3 whenever
+-- SessionState.MapLoads changes (prevents stale obstacle data & memory leaks).
+local function ensureState(self, g)
+  local load = mapLoadOf(g)
+  local st = self.seatNav
+  if not st then
+    st = {
+      load = load,
+      nextDomainId = 1,
+      l1 = {},
+      l1Count = 0,
+      l2Map = {},
+      l2Order = {},
+      l3Map = {},
+      l3Order = {},
+      stats = {
+        l1Hits = 0, l1Misses = 0,
+        l2Hits = 0, l2Misses = 0,
+        l3Hits = 0, l3Misses = 0,
+        samples = {}, sampleHead = 0, sampleCount = 0,
+        last = { floodFillMs = 0, sdfMs = 0, qpSolveMs = 0, astarMs = 0, totalMs = 0 },
+        max  = { floodFillMs = 0, sdfMs = 0, qpSolveMs = 0, astarMs = 0, totalMs = 0 },
+        calls = { domain = 0, scatter = 0, move = 0, overlap = 0 },
+      },
+    }
+    self.seatNav = st
+  elseif st.load ~= load then
+    st.load = load
+    st.l1 = {}
+    st.l1Count = 0
+    st.l2Map = {}
+    st.l2Order = {}
+    st.l3Map = {}
+    st.l3Order = {}
+  end
+  return st
+end
+
+local function recordTiming(st, floodMs, sdfMs, qpMs, astarMs, totalMs)
+  local stats = st.stats
+  if floodMs ~= nil then
+    stats.last.floodFillMs = floodMs
+    if floodMs > stats.max.floodFillMs then stats.max.floodFillMs = floodMs end
+  end
+  if sdfMs ~= nil then
+    stats.last.sdfMs = sdfMs
+    if sdfMs > stats.max.sdfMs then stats.max.sdfMs = sdfMs end
+  end
+  if qpMs ~= nil then
+    stats.last.qpSolveMs = qpMs
+    if qpMs > stats.max.qpSolveMs then stats.max.qpSolveMs = qpMs end
+  end
+  if astarMs ~= nil then
+    stats.last.astarMs = astarMs
+    if astarMs > stats.max.astarMs then stats.max.astarMs = astarMs end
+  end
+  if totalMs ~= nil then
+    stats.last.totalMs = totalMs
+    if totalMs > stats.max.totalMs then stats.max.totalMs = totalMs end
+    local head = (stats.sampleHead % Part.PROFILE_WINDOW) + 1
+    stats.sampleHead = head
+    stats.samples[head] = totalMs
+    if stats.sampleCount < Part.PROFILE_WINDOW then
+      stats.sampleCount = stats.sampleCount + 1
+    end
+  end
+end
+
+local function lruTouch(order, key)
+  for i = #order, 1, -1 do
+    if order[i] == key then
+      table.remove(order, i)
+      break
+    end
+  end
+  order[#order + 1] = key
+end
+
+local function lruPut(map, order, limit, key, value)
+  if map[key] ~= nil then
+    map[key] = value
+    lruTouch(order, key)
+    return
+  end
+  while #order >= limit do
+    local oldest = table.remove(order, 1)
+    if oldest ~= nil then map[oldest] = nil end
+  end
+  map[key] = value
+  order[#order + 1] = key
+end
+
+-- Resolves an anchor (object id or { x, y, id? }) into (ax, ay, anchorId, relative).
+local function resolveAnchor(self, anchorIdOrXY)
+  if type(anchorIdOrXY) == "number" then
+    local ax, ay = self:location(anchorIdOrXY)
+    if finite(ax) and finite(ay) then
+      return ax, ay, anchorIdOrXY, false
+    end
+    return 0, 0, anchorIdOrXY, true
+  end
+  if type(anchorIdOrXY) == "table" then
+    local ax = anchorIdOrXY.x or anchorIdOrXY.X
+    local ay = anchorIdOrXY.y or anchorIdOrXY.Y
+    local aid = anchorIdOrXY.id or anchorIdOrXY.Id
+    if finite(ax) and finite(ay) then
+      return ax, ay, aid, anchorIdOrXY.relative == true
+    end
+    if stockId(aid) then
+      local lx, ly = self:location(aid)
+      if finite(lx) and finite(ly) then
+        return lx, ly, aid, false
+      end
+      return 0, 0, aid, true
+    end
+  end
+  return 0, 0, nil, true
+end
+
+-- Builds a static-obstacle probe backed by retail IsLocationBlocked({ ..., CheckUnits = false }),
+-- wrapped in the room-scoped L1 quantized grid cache so different anchors in the same room
+-- never repeat engine FFI calls for the same tile.
+local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchorY, relative, opts)
+  local useL1 = (opts.noCache ~= true) and (opts.checkUnits ~= true) and (not relative)
+  local rawFn, hasProbe
+
+  if type(opts.isBlocked) == "function" then
+    rawFn, hasProbe = opts.isBlocked, true
+    useL1 = opts.useL1 == true
+  elseif relative or type(g) ~= "table" or type(g.IsLocationBlocked) ~= "function" then
+    return function() return false end, false
+  else
+    local refId, refX, refY
+    if stockId(anchorId) and finite(anchorX) and finite(anchorY) then
+      refId, refX, refY = anchorId, anchorX, anchorY
+    elseif stockId(opts.refId) then
+      local rx, ry = self:location(opts.refId)
+      if finite(rx) and finite(ry) then refId, refX, refY = opts.refId, rx, ry end
+    end
+    if not refId and type(self.StockHero) == "function" then
+      local stockHero = self:StockHero()
+      if type(stockHero) == "table" and stockId(stockHero.ObjectId) then
+        local rx, ry = self:location(stockHero.ObjectId)
+        if finite(rx) and finite(ry) then refId, refX, refY = stockHero.ObjectId, rx, ry end
+      end
+    end
+    if not refId then
+      return function() return false end, false
+    end
+
+    local checkUnits = opts.checkUnits == true
+    local isBlockedFn = g.IsLocationBlocked
+    rawFn = function(x, y)
+      local ok, blocked = pcall(isBlockedFn, {
+        Id = refId,
+        OffsetX = x - refX,
+        OffsetY = y - refY,
+        CheckUnits = checkUnits,
+      })
+      return ok and blocked == true
+    end
+    hasProbe = true
+  end
+
+  if not useL1 then
+    return rawFn, hasProbe
+  end
+
+  local csBucket = math.floor(cellSize + 0.5)
+  local l1Bucket = st.l1[csBucket]
+  if not l1Bucket then
+    l1Bucket = {}
+    st.l1[csBucket] = l1Bucket
+  end
+  local stats = st.stats
+
+  return function(x, y)
+    local gx = math.floor(x / cellSize + 0.5)
+    local gy = math.floor(y / cellSize + 0.5)
+    local lx, ly = gx * cellSize, gy * cellSize
+    -- Use L1 cache whenever the probe lies on the shared room lattice.
+    if math.abs(x - lx) <= 1e-3 and math.abs(y - ly) <= 1e-3 then
+      local key = packGrid(gx, gy)
+      local cached = l1Bucket[key]
+      if cached ~= nil then
+        stats.l1Hits = stats.l1Hits + 1
+        return cached
+      end
+      stats.l1Misses = stats.l1Misses + 1
+      local res = rawFn(x, y) == true
+      if st.l1Count >= Part.L1_LIMIT then
+        st.l1 = { [csBucket] = {} }
+        l1Bucket = st.l1[csBucket]
+        st.l1Count = 0
+      end
+      l1Bucket[key] = res
+      st.l1Count = st.l1Count + 1
+      return res
+    end
+    return rawFn(x, y) == true
+  end, hasProbe
+end
+
+function Game:SeatNavResetCache()
+  self.seatNav = nil
+end
+
+-- Builds (or retrieves from L2 LRU cache) a connected local walkable domain and
+-- obstacle clearance SDF around `anchorIdOrXY`.
+function Game:SeatNavDomain(anchorIdOrXY, opts)
+  opts = type(opts) == "table" and opts or {}
+  local clockFn = clockOf(self, opts)
+  local tStart = nowMs(clockFn)
+  local g = rom and rom.game
+  local st = ensureState(self, g)
+  st.stats.calls.domain = st.stats.calls.domain + 1
+
+  local ax, ay, anchorId, relative = resolveAnchor(self, anchorIdOrXY)
+  local cs = (finite(opts.cellSize) and opts.cellSize > 0) and opts.cellSize or NavScatter.DEFAULT_CELL_SIZE
+  local maxRadius = (finite(opts.maxRadius) and opts.maxRadius > 0) and opts.maxRadius or NavScatter.DEFAULT_MAX_RADIUS
+  local maxCells = (finite(opts.maxCells) and opts.maxCells >= 1) and math.floor(opts.maxCells) or NavScatter.DEFAULT_MAX_CELLS
+  local seedRings = (finite(opts.seedSearchRings) and opts.seedSearchRings >= 0) and math.floor(opts.seedSearchRings) or 2
+
+  local canCache = opts.noCache ~= true and opts.isBlocked == nil and opts.checkUnits ~= true and not relative
+  local probeFn, hasProbe = makeBlockedProbe(self, g, st, cs, anchorId, ax, ay, relative, opts)
+
+  -- Snap cacheable domain origins to the shared room lattice (qx*cs, qy*cs) so
+  -- both L1 tile probes and L2 connected domains reuse across nearby anchors!
+  local qx = math.floor(ax / cs + 0.5)
+  local qy = math.floor(ay / cs + 0.5)
+  local originX = canCache and (qx * cs) or ax
+  local originY = canCache and (qy * cs) or ay
+
+  local l2Key
+  if canCache then
+    l2Key = ("%d:%d:%d:%d:%d:%d:%s"):format(qx, qy, math.floor(cs), math.floor(maxRadius), maxCells, seedRings, hasProbe and "1" or "0")
+    local hit = st.l2Map[l2Key]
+    if hit then
+      st.stats.l2Hits = st.stats.l2Hits + 1
+      lruTouch(st.l2Order, l2Key)
+      hit.anchorId = anchorId or hit.anchorId
+      local totalMs = math.max(0, nowMs(clockFn) - tStart)
+      recordTiming(st, 0, 0, nil, nil, totalMs)
+      return hit, true
+    end
+    st.stats.l2Misses = st.stats.l2Misses + 1
+  end
+
+  local domain = NavScatter.buildLocalDomain(originX, originY, probeFn, {
+    cellSize = cs,
+    maxRadius = maxRadius,
+    maxCells = maxCells,
+    seedSearchRings = seedRings,
+    clock = clockFn,
+  })
+  domain.id = st.nextDomainId
+  st.nextDomainId = st.nextDomainId + 1
+  domain.anchorId = anchorId
+  domain.relative = relative
+  domain.load = st.load
+
+  if canCache and l2Key then
+    lruPut(st.l2Map, st.l2Order, Part.L2_LIMIT, l2Key, domain)
+  end
+
+  local totalMs = math.max(0, nowMs(clockFn) - tStart)
+  recordTiming(st, domain.profile.floodFillMs, domain.profile.sdfMs, nil, nil, totalMs)
+  return domain, false
+end
+
+local function buildL3Key(domainId, anchorX, anchorY, solveActors, minSep, wallClearance)
+  local parts = {
+    tostring(domainId),
+    tostring(math.floor(anchorX / 4 + 0.5)),
+    tostring(math.floor(anchorY / 4 + 0.5)),
+    tostring(#solveActors),
+    tostring(math.floor(minSep + 0.5)),
+    tostring(math.floor(wallClearance + 0.5)),
+  }
+  for i = 1, #solveActors do
+    local a = solveActors[i]
+    local fx = a.fixed and "F" or "M"
+    local px = finite(a.x) and tostring(math.floor(a.x / 4 + 0.5)) or "n"
+    local py = finite(a.y) and tostring(math.floor(a.y / 4 + 0.5)) or "n"
+    parts[#parts + 1] = fx .. ":" .. px .. "," .. py
+  end
+  return table.concat(parts, "|")
+end
+
+-- Normalizes a seat list (seat numbers or actor tables) and solves optimal
+-- non-overlapping connected scatter destinations around `anchorIdOrXY`, using
+-- L2 connected-domain cache and L3 scatter-solution LRU cache.
+function Game:SeatNavScatter(anchorIdOrXY, seats, opts)
+  opts = type(opts) == "table" and opts or {}
+  seats = type(seats) == "table" and seats or {}
+  local clockFn = clockOf(self, opts)
+  local tStart = nowMs(clockFn)
+  local g = rom and rom.game
+  local st = ensureState(self, g)
+  st.stats.calls.scatter = st.stats.calls.scatter + 1
+
+  local exactAx, exactAy, _, relative = resolveAnchor(self, anchorIdOrXY)
+  local domain, l2Hit
+  if opts.domain then
+    domain, l2Hit = opts.domain, true
+  else
+    domain, l2Hit = (self.SeatNavDomain or Game.SeatNavDomain)(self, anchorIdOrXY, opts)
+  end
+
+  local targetAx = (not relative and finite(exactAx)) and exactAx or domain.anchorX
+  local targetAy = (not relative and finite(exactAy)) and exactAy or domain.anchorY
+
+  local solveActors = {}
+  local fixedCount = 0
+  if type(opts.fixedPoints) == "table" then
+    for idx, fp in ipairs(opts.fixedPoints) do
+      local fx = fp.x or fp.X or fp[1]
+      local fy = fp.y or fp.Y or fp[2]
+      if finite(fx) and finite(fy) then
+        fixedCount = fixedCount + 1
+        solveActors[#solveActors + 1] = {
+          id = fp.id or ("fixed_" .. idx),
+          x = fx,
+          y = fy,
+          fixed = true,
+        }
+      end
+    end
+  end
+
+  local meta = {}
+  for idx, entry in ipairs(seats) do
+    local seatNum, unitId, actorId, x, y, fixed
+    if type(entry) == "number" then
+      seatNum = entry
+      unitId = type(self.BindHero) == "function" and self:BindHero(seatNum) or nil
+      actorId = seatNum
+      if unitId then x, y = self:location(unitId) end
+      fixed = false
+    elseif type(entry) == "table" then
+      seatNum = entry.seat
+      unitId = entry.unitId or entry.ObjectId or (seatNum and type(self.BindHero) == "function" and self:BindHero(seatNum)) or nil
+      actorId = entry.id or seatNum or unitId or idx
+      x = entry.x or entry.X
+      y = entry.y or entry.Y
+      if (not finite(x) or not finite(y)) and stockId(unitId) then
+        x, y = self:location(unitId)
+      end
+      fixed = entry.fixed == true
+    end
+    meta[idx] = { seat = seatNum, unitId = unitId, id = actorId }
+    solveActors[#solveActors + 1] = {
+      id = actorId,
+      x = finite(x) and x or nil,
+      y = finite(y) and y or nil,
+      fixed = fixed,
+    }
+  end
+
+  local minSep = (finite(opts.minSep) and opts.minSep >= 0) and opts.minSep or NavScatter.DEFAULT_MIN_SEP
+  local wallClearance = (finite(opts.wallClearance) and opts.wallClearance >= 0) and opts.wallClearance or NavScatter.DEFAULT_WALL_CLEARANCE
+  local canL3 = opts.noCache ~= true and domain and domain.id ~= nil and not domain.relative
+    and opts.anchorWeight == nil and opts.moveWeight == nil and opts.sepWeight == nil and opts.wallWeight == nil
+
+  local l3Key
+  local solved, diag
+  local l3Hit = false
+  if canL3 then
+    l3Key = buildL3Key(domain.id, targetAx, targetAy, solveActors, minSep, wallClearance)
+    local cached = st.l3Map[l3Key]
+    if cached then
+      st.stats.l3Hits = st.stats.l3Hits + 1
+      lruTouch(st.l3Order, l3Key)
+      solved = cached.solved
+      diag = copyTable(cached.diag)
+      diag.cacheHit = "L3"
+      diag.qpSolveMs = 0
+      l3Hit = true
+    else
+      st.stats.l3Misses = st.stats.l3Misses + 1
+    end
+  end
+
+  if not l3Hit then
+    local solveOpts = copyTable(opts)
+    solveOpts.anchorX = targetAx
+    solveOpts.anchorY = targetAy
+    solveOpts.clock = clockFn
+    solved, diag = NavScatter.solveScatter(domain, solveActors, solveOpts)
+    diag.cacheHit = l2Hit and "L2" or "none"
+    if canL3 and l3Key then
+      local cachedSolved = {}
+      for i = 1, #solved do cachedSolved[i] = copyTable(solved[i]) end
+      lruPut(st.l3Map, st.l3Order, Part.L3_LIMIT, l3Key, {
+        solved = cachedSolved,
+        diag = copyTable(diag),
+      })
+    end
+  end
+
+  local results = {}
+  for idx = 1, #seats do
+    local res = solved[fixedCount + idx]
+    local m = meta[idx]
+    results[idx] = {
+      id = m.id,
+      seat = m.seat,
+      unitId = m.unitId,
+      x = res.x,
+      y = res.y,
+      dx = res.x - targetAx,
+      dy = res.y - targetAy,
+      fixed = res.fixed,
+      clearance = res.clearance,
+      distToAnchor = res.distToAnchor,
+    }
+  end
+
+  local totalMs = math.max(0, nowMs(clockFn) - tStart)
+  diag.totalMs = totalMs
+  diag.floodFillMs = l2Hit and 0 or (domain.profile and domain.profile.floodFillMs or 0)
+  diag.sdfMs = l2Hit and 0 or (domain.profile and domain.profile.sdfMs or 0)
+  recordTiming(st, nil, nil, diag.qpSolveMs or 0, nil, totalMs)
+
+  return results, diag, domain
+end
+
+-- Collects live positions of all other online seat heroes for dynamic avoidance.
+local function collectOtherSeatActors(self, excludeUnitId, excludeSeat)
+  local others = {}
+  if type(self.OnlineSeats) ~= "function" or type(self.SeatHero) ~= "function" then
+    return others
+  end
+  for _, s in ipairs(self:OnlineSeats()) do
+    if s ~= excludeSeat then
+      local hero = self:SeatHero(s)
+      if type(hero) == "table" and stockId(hero.ObjectId) and hero.ObjectId ~= excludeUnitId and not hero.IsDead then
+        local ox, oy = self:location(hero.ObjectId)
+        if finite(ox) and finite(oy) then
+          others[#others + 1] = { id = s, priority = s, x = ox, y = oy, radius = 44 }
+        end
+      end
+    end
+  end
+  return others
+end
+
+-- Drives `seat`'s unit to (goalX, goalY) along A* + supercover string-pulled
+-- waypoints using retail MoveHeroToRoomPosition, applying dynamic inter-hero
+-- avoidance between legs and bounded timeout fallback to TeleportAction.run so
+-- story/cutscene coroutines never deadlock.
+function Game:SeatNavMove(seat, goalX, goalY, opts)
+  opts = type(opts) == "table" and opts or {}
+  local g = rom and rom.game
+  if type(g) ~= "table" then return false, "game unavailable" end
+  local st = ensureState(self, g)
+  st.stats.calls.move = st.stats.calls.move + 1
+  local clockFn = clockOf(self, opts)
+
+  local seatNum = type(seat) == "number" and seat or opts.seat
+  local unitId = opts.unitId
+    or (type(seat) == "table" and seat.ObjectId)
+    or (seatNum and type(self.BindHero) == "function" and self:BindHero(seatNum))
+  if not stockId(unitId) then return false, "invalid unit id" end
+
+  local hooks = type(self.Hooks) == "function" and self:Hooks() or nil
+  local moveFn = opts.moveFn or (hooks and Hooks.original(hooks, g, "MoveHeroToRoomPosition")) or g.MoveHeroToRoomPosition
+  local fallbackTeleport = opts.fallbackTeleport ~= false
+  local arrivalTol = (finite(opts.arrivalTolerance) and opts.arrivalTolerance > 0) and opts.arrivalTolerance or Part.DEFAULT_ARRIVAL_TOL
+
+  local function doTeleportFallback(reason)
+    if not fallbackTeleport then return false, reason end
+    local tpArgs
+    if type(opts.teleportArgs) == "table" then
+      tpArgs = copyTable(opts.teleportArgs)
+    elseif finite(goalX) and finite(goalY) then
+      tpArgs = { OffsetX = math.floor(goalX + 0.5), OffsetY = math.floor(goalY + 0.5) }
+    elseif stockId(opts.fallbackDestinationId) then
+      tpArgs = { DestinationId = opts.fallbackDestinationId }
+    else
+      return false, reason
+    end
+    local ok, err = TeleportAction.run(g, unitId, tpArgs, opts.teleportOpts)
+    if ok then return true, "teleport:" .. tostring(reason) end
+    return false, tostring(err or reason)
+  end
+
+  local startX, startY = self:location(unitId)
+  local hasCoords = finite(startX) and finite(startY) and finite(goalX) and finite(goalY)
+
+  if not hasCoords then
+    if type(moveFn) == "function" and stockId(opts.fallbackDestinationId) then
+      local own = copyTable(opts.moveArgs)
+      own.MoverId = unitId
+      own.DestinationId = opts.fallbackDestinationId
+      own.SkipInputBlock = true
+      local ok, err = pcall(moveFn, own)
+      if ok then return true, "direct_move" end
+      return false, tostring(err)
+    end
+    return doTeleportFallback("no_location")
+  end
+
+  local initDx, initDy = goalX - startX, goalY - startY
+  local initDist = math.sqrt(initDx * initDx + initDy * initDy)
+  if initDist <= (opts.successDistance or 32) then
+    return true, "already_there"
+  end
+
+  if type(moveFn) ~= "function" or type(g.SpawnObstacle) ~= "function" then
+    return doTeleportFallback("move_unavailable")
+  end
+
+  local domain = opts.domain or (self.SeatNavDomain or Game.SeatNavDomain)(self, { x = goalX, y = goalY, id = opts.anchorId }, opts)
+  local otherActors = collectOtherSeatActors(self, unitId, seatNum)
+  local path = NavScatter.findPath(domain, startX, startY, goalX, goalY, {
+    expand = opts.expand ~= false,
+    dynamicActors = otherActors,
+    maxExpansions = opts.maxExpansions,
+    clock = clockFn,
+  })
+  recordTiming(st, nil, nil, nil, path.astarMs or 0, nil)
+
+  if not path.reachable or #path.waypoints == 0 then
+    return doTeleportFallback("unreachable:" .. tostring(path.reason))
+  end
+
+  local startedAt = clockFn()
+  local totalTimeout = (finite(opts.timeout) and opts.timeout > 0) and opts.timeout
+    or (type(opts.moveArgs) == "table" and finite(opts.moveArgs.Timeout) and opts.moveArgs.Timeout)
+    or 5.0
+  local baseSuccess = (finite(opts.successDistance) and opts.successDistance > 0) and opts.successDistance
+    or (type(opts.moveArgs) == "table" and finite(opts.moveArgs.SuccessDistance) and opts.moveArgs.SuccessDistance)
+    or 32
+
+  local function moveLegTo(wx, wy, isFinal, remainingTime)
+    local markerOk, marker = pcall(g.SpawnObstacle, {
+      Name = "InvisibleTarget",
+      Group = "Scripting",
+      LocationX = math.floor(wx + 0.5),
+      LocationY = math.floor(wy + 0.5),
+    })
+    if not markerOk or not stockId(marker) then
+      return false, "spawn_marker_failed"
+    end
+    local legArgs = copyTable(opts.moveArgs)
+    legArgs.MoverId = unitId
+    legArgs.DestinationId = marker
+    legArgs.SkipInputBlock = true
+    legArgs.SuccessDistance = isFinal and baseSuccess or math.max(baseSuccess, 40)
+    legArgs.NotifyDistance = legArgs.SuccessDistance + 8
+    legArgs.ContinueToGoal = not isFinal
+    legArgs.Timeout = math.max(0.25, remainingTime)
+    local ok, err = pcall(moveFn, legArgs)
+    destroyMarker(g, marker)
+    return ok, err
+  end
+
+  local waypoints = path.waypoints
+  for i = 2, #waypoints do
+    local elapsed = clockFn() - startedAt
+    local remaining = totalTimeout - elapsed
+    if remaining <= 0.05 then
+      return doTeleportFallback("timeout")
+    end
+
+    local wp = waypoints[i]
+    local isFinal = (i == #waypoints)
+    local curX, curY = self:location(unitId)
+    if finite(curX) and finite(curY) then
+      local freshOthers = collectOtherSeatActors(self, unitId, seatNum)
+      local distToWp = math.sqrt((wp.x - curX) * (wp.x - curX) + (wp.y - curY) * (wp.y - curY))
+      if #freshOthers > 0 and distToWp > 48 then
+        local avoid = NavScatter.stepAvoidance(
+          { id = seatNum or unitId, priority = seatNum or 0, x = curX, y = curY, radius = 44 },
+          wp,
+          freshOthers,
+          { domain = domain, stepDist = math.min(distToWp * 0.6, 120) }
+        )
+        if avoid.adjusted and avoid.speedScale > 0 then
+          local okAvoid = moveLegTo(avoid.x, avoid.y, false, math.min(remaining * 0.5, 1.0))
+          if not okAvoid then
+            return doTeleportFallback("avoid_leg_failed")
+          end
+          remaining = totalTimeout - (clockFn() - startedAt)
+          if remaining <= 0.05 then
+            return doTeleportFallback("timeout")
+          end
+        end
+      end
+    end
+
+    local legsLeft = #waypoints - i + 1
+    local legBudget = isFinal and remaining or math.max(0.5, remaining / legsLeft * 1.35)
+    local okLeg, errLeg = moveLegTo(wp.x, wp.y, isFinal, math.min(remaining, legBudget))
+    if not okLeg then
+      return doTeleportFallback("move_error:" .. tostring(errLeg))
+    end
+  end
+
+  local endX, endY = self:location(unitId)
+  if finite(endX) and finite(endY) then
+    local remDx, remDy = goalX - endX, goalY - endY
+    local remDist = math.sqrt(remDx * remDx + remDy * remDy)
+    if remDist > arrivalTol then
+      return doTeleportFallback("stalled")
+    end
+  end
+
+  return true, "arrived"
+end
+
+-- Detects overlapping seats around `anchorIdOrXY` and disperses them to
+-- optimal connected scatter endpoints via A* waypoints (or teleport).
+function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
+  opts = type(opts) == "table" and opts or {}
+  local g = rom and rom.game
+  local st = ensureState(self, g)
+  st.stats.calls.overlap = st.stats.calls.overlap + 1
+  local seatList = type(seats) == "table" and seats or (type(self.OnlineSeats) == "function" and self:OnlineSeats() or {})
+
+  local actors = {}
+  for _, entry in ipairs(seatList) do
+    local s = type(entry) == "table" and entry.seat or entry
+    local unitId = type(entry) == "table" and entry.unitId or (s and type(self.BindHero) == "function" and self:BindHero(s))
+    if stockId(unitId) then
+      local ux, uy = self:location(unitId)
+      if finite(ux) and finite(uy) then
+        actors[#actors + 1] = {
+          id = s or unitId,
+          seat = s,
+          unitId = unitId,
+          x = ux,
+          y = uy,
+          fixed = type(entry) == "table" and entry.fixed == true or false,
+        }
+      end
+    end
+  end
+
+  if #actors < 2 and opts.force ~= true then
+    return 0, nil, { skipped = true, minPairDist = math.huge }
+  end
+
+  local overlapRadius = (finite(opts.overlapRadius) and opts.overlapRadius > 0) and opts.overlapRadius or Part.DEFAULT_OVERLAP_RADIUS
+  local curMinDist = math.huge
+  for i = 1, #actors do
+    for j = i + 1, #actors do
+      local dx, dy = actors[i].x - actors[j].x, actors[i].y - actors[j].y
+      local d = math.sqrt(dx * dx + dy * dy)
+      if d < curMinDist then curMinDist = d end
+    end
+  end
+
+  if opts.force ~= true and curMinDist >= overlapRadius then
+    return 0, nil, { skipped = true, minPairDist = curMinDist }
+  end
+
+  local results, diag, domain = (self.SeatNavScatter or Game.SeatNavScatter)(self, anchorIdOrXY, actors, opts)
+  local moveNavFn = self.SeatNavMove or Game.SeatNavMove
+  local moved = 0
+  for idx, res in ipairs(results) do
+    local a = actors[idx]
+    if not res.fixed then
+      local dx, dy = res.x - a.x, res.y - a.y
+      if dx * dx + dy * dy > 64 then
+        moved = moved + 1
+        if opts.teleport == true then
+          TeleportAction.run(g, a.unitId, {
+            OffsetX = math.floor(res.x + 0.5),
+            OffsetY = math.floor(res.y + 0.5),
+          }, opts.teleportOpts)
+        else
+          local moveOpts = {
+            domain = domain,
+            unitId = a.unitId,
+            timeout = opts.timeout or 2.5,
+            fallbackTeleport = opts.fallbackTeleport ~= false,
+            teleportOpts = opts.teleportOpts,
+            clock = opts.clock,
+          }
+          if opts.async ~= false and type(g) == "table" and type(g.thread) == "function" then
+            g.thread(function()
+              moveNavFn(self, a.seat or a.unitId, res.x, res.y, moveOpts)
+            end)
+          else
+            moveNavFn(self, a.seat or a.unitId, res.x, res.y, moveOpts)
+          end
+        end
+      end
+    end
+  end
+
+  return moved, results, diag
+end
+
+-- Returns structured performance profile & 3-level cache telemetry for
+-- authority status.txt, /api/status, and RingLog diagnostics.
+function Game:SeatNavStats()
+  local st = self.seatNav
+  if not st then
+    return {
+      load = mapLoadOf(rom and rom.game),
+      p50Ms = 0, maxMs = 0, lastMs = 0,
+      last = { floodFillMs = 0, sdfMs = 0, qpSolveMs = 0, astarMs = 0, totalMs = 0 },
+      max  = { floodFillMs = 0, sdfMs = 0, qpSolveMs = 0, astarMs = 0, totalMs = 0 },
+      l1 = { hits = 0, misses = 0, hitRate = 0, entries = 0 },
+      l2 = { hits = 0, misses = 0, hitRate = 0, entries = 0 },
+      l3 = { hits = 0, misses = 0, hitRate = 0, entries = 0 },
+      calls = { domain = 0, scatter = 0, move = 0, overlap = 0 },
+    }
+  end
+  local stats = st.stats
+  local sorted = {}
+  for i = 1, stats.sampleCount do sorted[i] = stats.samples[i] end
+  table.sort(sorted)
+  local p50 = 0
+  if #sorted > 0 then
+    local mid = math.floor((#sorted + 1) / 2)
+    p50 = (#sorted % 2 == 1) and sorted[mid] or ((sorted[mid] + sorted[mid + 1]) * 0.5)
+  end
+  local function rate(h, m)
+    local total = h + m
+    return total > 0 and (h / total) or 0
+  end
+  return {
+    load = st.load,
+    p50Ms = p50,
+    maxMs = stats.max.totalMs,
+    lastMs = stats.last.totalMs,
+    last = copyTable(stats.last),
+    max = copyTable(stats.max),
+    l1 = { hits = stats.l1Hits, misses = stats.l1Misses, hitRate = rate(stats.l1Hits, stats.l1Misses), entries = st.l1Count },
+    l2 = { hits = stats.l2Hits, misses = stats.l2Misses, hitRate = rate(stats.l2Hits, stats.l2Misses), entries = #st.l2Order },
+    l3 = { hits = stats.l3Hits, misses = stats.l3Misses, hitRate = rate(stats.l3Hits, stats.l3Misses), entries = #st.l3Order },
+    calls = copyTable(stats.calls),
+  }
+end
+
+function Game:SeatNavLine()
+  local s = (self.SeatNavStats or Game.SeatNavStats)(self)
+  local function fmtCache(c)
+    local total = c.hits + c.misses
+    return ("%d/%d(%.0f%%)"):format(c.hits, total, c.hitRate * 100)
+  end
+  return ("seatNav p50=%.2fms max=%.2fms last=%.2fms flood=%.2fms sdf=%.2fms qp=%.2fms astar=%.2fms l1=%s l2=%s l3=%s"):format(
+    s.p50Ms, s.maxMs, s.lastMs,
+    s.last.floodFillMs, s.last.sdfMs, s.last.qpSolveMs, s.last.astarMs,
+    fmtCache(s.l1), fmtCache(s.l2), fmtCache(s.l3)
+  )
+end
+
+return Part

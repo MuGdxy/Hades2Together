@@ -32,6 +32,7 @@ Game.STATE_SCHEMA = 3 -- resident state schema (src/reload.lua): the Game instan
 Game.PARTS = {
   "hack/room_track.lua", -- the loaded room per map load
   "hack/actors.lua", -- authority projection: heroes, enemies, room, snap2 source
+  "hack/seat_nav.lua", -- D123: Flood-Fill connected domain, QP scatter, A* pathing & actor avoidance
   "hack/seat_bind.lua", -- guest seat units and seat heroes
   "hack/input_route.lua", -- seat input, input ownership, D044 control mode
   "hack/seat_block.lua", -- retail input blocks per seat (combat-risk M1/R2)

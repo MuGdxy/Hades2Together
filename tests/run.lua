@@ -288,6 +288,7 @@ test("rules modules do not touch the game", function()
     ["client/guest.lua"] = true, -- the guest frame pipeline (moved out of reload.lua)
     -- Parts of the Game class (hack/game.lua, audit A section 5).
     ["hack/game_util.lua"] = true, ["hack/actors.lua"] = true, ["hack/room_track.lua"] = true,
+    ["hack/seat_nav.lua"] = true, -- D123: narrow multi-seat navigation & scatter adapter
     ["hack/seat_bind.lua"] = true, ["hack/input_route.lua"] = true, ["hack/reward.lua"] = true,
     ["hack/exit_door.lua"] = true, ["hack/room_sync_hook.lua"] = true, ["hack/seat_context_game.lua"] = true,
     ["hack/run_clear.lua"] = true, ["hack/cutscene.lua"] = true, ["hack/room_intro.lua"] = true,
