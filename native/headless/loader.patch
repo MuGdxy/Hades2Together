@@ -1,5 +1,5 @@
 diff --git a/src/lua_extensions/bindings/hades/data.cpp b/src/lua_extensions/bindings/hades/data.cpp
-index c4f627d..a1b7c3e 100644
+index 82d7ea4..08030c3 100644
 --- a/src/lua_extensions/bindings/hades/data.cpp
 +++ b/src/lua_extensions/bindings/hades/data.cpp
 @@ -13,6 +13,8 @@
@@ -11,7 +11,8 @@ index c4f627d..a1b7c3e 100644
  
  static HRESULT WINAPI h2t_hook_SHGetKnownFolderPath(
      const GUID& rfid, DWORD flags, HANDLE token, PWSTR* path) {
-@@ -35,6 +37,13 @@ extern "C" void h2t_install_saved_games_redirect() {
+@@ -33,6 +35,12 @@ extern "C" void h2t_install_saved_games_redirect() {
+     big::hooking::detour_hook_helper::add_queue<h2t_hook_SHGetKnownFolderPath>("H2T_SHGetKnownFolderPath", target);
      st.hooked = true;
  }
 +extern "C" void h2t_install_headless_early_hooks() {
@@ -20,9 +21,10 @@ index c4f627d..a1b7c3e 100644
 +extern "C" void h2t_install_headless_symbol_hooks() {
 +    h2t_headless_loader::install_symbol_hooks();
 +}
-+
  void h2t_prepare_player_capacity() {
-@@ -560,6 +569,7 @@ namespace lua::hades::data
+     using namespace h2t_observe_runtime;
+     static SafetyHookMid initializer;
+@@ -560,6 +568,7 @@ namespace lua::hades::data
  
  		auto ns = lua_ext.create_named("data");
  		h2t_observe_runtime::bind(ns);
@@ -31,10 +33,10 @@ index c4f627d..a1b7c3e 100644
  		ns.set_function("reload_game_data", reload_game_data);
  
 diff --git a/src/main.cpp b/src/main.cpp
-index 79433af..d8e1a2b 100644
+index 79433af..b6d5df2 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
-@@ -2882,6 +2882,12 @@ extern "C" __declspec(dllexport) void my_main()
+@@ -2883,6 +2883,12 @@ extern "C" __declspec(dllexport) void my_main()
  	extern void h2t_install_saved_games_redirect();
  	h2t_install_saved_games_redirect();
  
