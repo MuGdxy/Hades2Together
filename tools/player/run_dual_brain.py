@@ -28,6 +28,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import re
 import sys
 import threading
 import time
@@ -71,6 +73,8 @@ from skills import (  # noqa: E402
     render_injected_skills,
     skill_names,
 )
+import party_voice_bus as pvb  # noqa: E402
+import voice_io  # noqa: E402
 from voice_stream import VoiceFilterConfig, VoiceStreamThread  # noqa: E402
 
 # ------------------------------------------------------- Priority & Schemas --
@@ -347,6 +351,8 @@ def build_slow_prompt(
             "极速1步结合最新游戏事件与己方人设（萌新好奇发问或向导科普接茬），输出 10-18 字自然中文短互动（不要用[]/【】/emoji）："
             "若目标已在 InReach(<=180px) 可输出 interact；若目标尚在视口外，请在 directFast 中下达 exploreDirection（十字路向东南 se、备战区向东南 se 离开桥口进入武器环），直给 JSON!"
         )
+    elif trigger in ("voice_command", "urgent_voice"):
+        parts.append("收到队友实时语音或组队消息! 请结合当前战局与己方人设，在 thought 中直接用自然口语短句回应队友（10~20字，不要用[]/【】/emoji），按需调整 combatTactic 或 directFast，直给 JSON!")
     elif trigger in COMBAT_TRIGGERS:
         parts.append("战斗期极速决策：无需长篇分析，直接给出最合适的 stance（dodge_first/high_dps/balanced）和 10-20 字头顶短思考，直给 JSON!")
     return "\n".join(parts)
@@ -1646,6 +1652,19 @@ class DualBrainRunner:
         interact_fallback_sec: float = 10.0,
         external_stop: threading.Event | None = None,
         on_goal_achieved: Any = None,
+        voice_pack: str | None = None,
+        voice_playback: str | None = None,
+        voice_tts: str | None = None,
+        voice_asr: str | None = None,
+        voice_dirs: list[str] | tuple[str, ...] | None = None,
+        party_voice_url: str | None = None,
+        party_voice_log: str | Path | None = None,
+        party_voice_rx: str | Path | None = None,
+        party_voice_tx: str | Path | None = None,
+        party_transport: Any = None,
+        voice_output: Any = None,
+        asr_backend: Any = None,
+        audio_player: Any = None,
     ):
         self.client = client
         self.ally_client = ally_client
@@ -1720,6 +1739,71 @@ class DualBrainRunner:
             hub_unstuck_sign=1 if int(default_strafe_sign) >= 0 else -1,
         )
         self.voice_thread: VoiceStreamThread | None = None
+        self.voice_bridge: voice_io.VoiceIOBridge | None = None
+        self.voice_output: voice_io.VoiceOutput | None = voice_output
+        self._owns_voice_output: bool = False
+        self.voice_router: pvb.TTSTierRouter = pvb.TTSTierRouter(())
+        self.party_voice_bus: pvb.PartyVoiceBus | None = None
+        self._injected_party_transport: Any = party_transport
+        self._owns_party_transport: bool = False
+        self._injected_asr_backend: Any = asr_backend
+        self._audio_player: Any = audio_player
+
+        requested_pack = (
+            voice_pack
+            if voice_pack is not None
+            else os.environ.get("H2T_VOICE_PACK", "moyuan_guide")
+        )
+        self.voice_pack_obj, self._voice_pack_fallback = pvb.resolve_voice_pack(
+            requested_pack,
+            extra_dirs=voice_dirs or (),
+            default_id="moyuan_guide",
+        )
+        raw_playback = (
+            voice_playback
+            if voice_playback is not None
+            else os.environ.get("H2T_VOICE_PLAYBACK", "agents_only")
+        )
+        norm_playback = str(raw_playback or "agents_only").strip().lower()
+        self.voice_playback: str = norm_playback if norm_playback in pvb.PLAYBACK_MODES else "agents_only"
+        if voice_output is not None:
+            self.voice_tts_mode = "custom"
+            self.voice_tts_resolved = getattr(getattr(voice_output, "backend", None), "name", "custom")
+        elif voice_tts is not None:
+            self.voice_tts_mode = str(voice_tts).strip().lower() or "auto"
+            self.voice_tts_resolved = self.voice_tts_mode
+        elif not enable_voice:
+            self.voice_tts_mode = "off"
+            self.voice_tts_resolved = "off"
+        else:
+            self.voice_tts_mode = str(os.environ.get("H2T_VOICE_TTS", "auto")).strip().lower() or "auto"
+            self.voice_tts_resolved = self.voice_tts_mode
+
+        raw_asr = voice_asr if voice_asr is not None else os.environ.get("H2T_VOICE_ASR", "auto")
+        self.voice_asr_mode: str = str(raw_asr or "auto").strip().lower()
+        self.voice_asr_resolved: str = "off" if (not enable_voice or self.voice_asr_mode == "off") else self.voice_asr_mode
+        self.party_voice_url: str | None = party_voice_url or os.environ.get("H2T_PARTY_VOICE_URL") or None
+        self.party_voice_log: Path | None = (
+            Path(party_voice_log)
+            if party_voice_log
+            else (Path(os.environ["H2T_PARTY_VOICE_LOG"]) if os.environ.get("H2T_PARTY_VOICE_LOG") else None)
+        )
+        self.party_voice_rx: Path | None = (
+            Path(party_voice_rx)
+            if party_voice_rx
+            else (Path(os.environ["H2T_PARTY_VOICE_RX"]) if os.environ.get("H2T_PARTY_VOICE_RX") else None)
+        )
+        self.party_voice_tx: Path | None = (
+            Path(party_voice_tx)
+            if party_voice_tx
+            else (Path(os.environ["H2T_PARTY_VOICE_TX"]) if os.environ.get("H2T_PARTY_VOICE_TX") else None)
+        )
+        self._last_spoken_text: str = ""
+        self._last_spoken_at: float = -100.0
+        self._last_partial_steer_at: float = -100.0
+        self._last_party_reply_to: str | None = None
+        self._last_party_depth: int = 0
+        self._voice_lock = threading.Lock()
 
         self.stats: dict[str, Any] = {
             "seat": client.seat,
@@ -1759,6 +1843,12 @@ class DualBrainRunner:
             "bannerHudTriggers": 0,
             "bannerPlacesSeen": [],
             "voiceSegmentsSeen": 0,
+            "voicePack": self.voice_pack_obj.id,
+            "voicePlayback": self.voice_playback,
+            "voiceTtsBackend": self.voice_tts_resolved,
+            "voiceSpokenCount": 0,
+            "partyVoiceSent": 0,
+            "partyVoiceReceived": 0,
             "hubMainSeen": False,
             "hubPreRunSeen": False,
             "hubPreRunBounces": 0,
@@ -1822,7 +1912,288 @@ class DualBrainRunner:
         if latency_ms is not None:
             entry["latencyMs"] = latency_ms
         self.stats["thoughtsShown"].append(entry)
+        if trigger != "startup":
+            self._speak_agent_reply(formatted, trigger=trigger)
         return formatted
+
+    def _clean_speech_text(self, text: str) -> str:
+        raw = str(text or "").strip()
+        raw = re.sub(r"^\([^)]{1,24}\)\s*", "", raw).strip()
+        return raw
+
+    def _speak_agent_reply(self, text: str, trigger: str = "slow") -> bool:
+        """Speak the Agent's reply via VoiceOutput (using its VoicePack) and broadcast to PartyVoiceBus."""
+        speech = self._clean_speech_text(text)
+        if not speech:
+            return False
+        now = time.monotonic()
+        with self._voice_lock:
+            if speech == self._last_spoken_text and (now - self._last_spoken_at) < 4.0:
+                return False
+            if trigger not in ("urgent_voice", "voice_command", "boon_modal", "room_clear") and (now - self._last_spoken_at) < 0.8:
+                return False
+            self._last_spoken_text = speech
+            self._last_spoken_at = now
+            reply_to = self._last_party_reply_to if trigger in ("urgent_voice", "voice_command") else None
+            depth = min(pvb.MAX_DEPTH, self._last_party_depth + 1) if reply_to else 0
+            if reply_to:
+                self._last_party_reply_to = None
+                self._last_party_depth = 0
+
+        if self.party_voice_bus is not None:
+            try:
+                msg = self.party_voice_bus.agent_say(
+                    self.client.seat,
+                    speech,
+                    reply_to=reply_to,
+                    depth=depth,
+                )
+                if msg is not None:
+                    self.stats["partyVoiceSent"] = int(self.party_voice_bus.stats.get("finals_sent", 0))
+                    if self.voice_output is not None and self.party_voice_bus.should_speak(msg):
+                        self.stats["voiceSpokenCount"] = max(
+                            int(self.stats.get("voiceSpokenCount", 0)) + 1,
+                            int(self.voice_output.spoken_count),
+                        )
+                    return True
+            except Exception as exc:
+                self._log(f"PartyVoiceBus agent_say degraded: {exc}")
+            return False
+
+        if self.voice_output is not None and self.voice_playback != "off":
+            prio = 2 if trigger in ("urgent_voice", "voice_command") else 1
+            try:
+                req_id = self.voice_output.speak(speech, seat=self.client.seat, priority=prio)
+                if req_id:
+                    self.stats["voiceSpokenCount"] = max(
+                        int(self.stats.get("voiceSpokenCount", 0)) + 1,
+                        int(self.voice_output.spoken_count),
+                    )
+                    return True
+            except Exception as exc:
+                self._log(f"VoiceOutput speak degraded: {exc}")
+        return False
+
+    def _on_party_voice_message(self, notice: pvb.AgentNotice) -> str | None:
+        """PartyVoiceBus callback: inject remote teammate final line into Blackboard and trigger SlowBrain."""
+        m = notice.message
+        self.stats["partyVoiceReceived"] = int(self.stats.get("partyVoiceReceived", 0)) + 1
+        with self._voice_lock:
+            self._last_party_reply_to = m.utterance_id
+            self._last_party_depth = int(m.depth)
+        direct_human = m.source in ("voice", "text")
+        is_urgent = bool(notice.addressed or direct_human)
+        self.bb.push_event(
+            kind="party_chat",
+            summary=f"[party_chat] {m.sender_name}: {m.text}",
+            data={
+                "agentSeat": notice.agent_seat,
+                "addressed": notice.addressed,
+                "mentions": list(notice.mentions),
+                **m.to_dict(),
+            },
+            priority="urgent" if is_urgent else "normal",
+        )
+        trig = "urgent_voice" if notice.addressed else "voice_command"
+        self._log(f"PartyVoice RX seat={m.seat} {m.sender_name} (addressed={notice.addressed}): {m.text}")
+        self._trigger_slow(trig)
+        return None
+
+    def _on_voice_io_steer(self, payload: dict[str, Any]) -> None:
+        """StreamingVoiceInput callback: low-latency partial steer & final voice trigger."""
+        kind = str(payload.get("kind") or "")
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            return
+        now = time.monotonic()
+        if kind == "user_voice_partial":
+            if (now - self._last_partial_steer_at) >= 0.45:
+                self._last_partial_steer_at = now
+                self._trigger_slow("urgent_voice")
+        elif kind == "user_voice":
+            self.stats["voiceSegmentsSeen"] = int(self.stats.get("voiceSegmentsSeen", 0)) + 1
+            if not payload.get("duplicate_of_partial"):
+                self._trigger_slow("urgent_voice")
+
+    def _start_voice_pipeline(self) -> None:
+        """Initialize VoicePack TTS output, optional PartyVoiceBus, and streaming voice input cleanly."""
+        if self._voice_pack_fallback:
+            self._log(f"VoicePack requested not found; safely fell back to builtin '{self.voice_pack_obj.id}'")
+
+        agent_name = self.persona_name or self.voice_pack_obj.name or f"Seat{self.client.seat}"
+        if self.voice_output is None:
+            try:
+                out, router, resolved = pvb.build_tts_output(
+                    self.voice_tts_mode,
+                    pack=self.voice_pack_obj,
+                    seat=self.client.seat,
+                    sender_name=agent_name,
+                    audio_player=self._audio_player,
+                    auto_start=True,
+                )
+                self.voice_output = out
+                self.voice_router = router
+                self.voice_tts_resolved = resolved
+                self._owns_voice_output = out is not None
+            except Exception as exc:
+                self._log(f"VoiceOutput init degraded to off: {exc}")
+                self.voice_output = None
+                self.voice_router = pvb.TTSTierRouter(())
+                self.voice_tts_resolved = "unavailable"
+        else:
+            self.voice_router = pvb.TTSTierRouter(pvb.TTS_TIERS)
+            sv = pvb.SeatVoice.from_pack(self.client.seat, agent_name, self.voice_pack_obj, kind="agent")
+            prof = self.voice_router.profile_for(sv)
+            if prof is not None:
+                self.voice_output.set_profile(self.client.seat, prof)
+        self.stats["voiceTtsBackend"] = self.voice_tts_resolved
+
+        # Optional cross-machine PartyVoiceBus
+        transport: Any = self._injected_party_transport
+        if transport is None:
+            try:
+                if self.party_voice_url:
+                    transport = pvb.AuthorityWebTransport(
+                        self.party_voice_url,
+                        endpoint_id=f"agent-s{self.client.seat}",
+                        start_background=True,
+                    )
+                    self._owns_party_transport = True
+                elif self.party_voice_rx and self.party_voice_tx:
+                    transport = pvb.ClientRelayFileTransport(
+                        self.party_voice_rx,
+                        self.party_voice_tx,
+                        endpoint_id=f"agent-s{self.client.seat}",
+                        start_background=False,
+                    )
+                    self._owns_party_transport = True
+                elif self.party_voice_log:
+                    pvb.check_safe_voice_path(self.party_voice_log)
+                    transport = pvb.JsonlFileTransport(
+                        self.party_voice_log,
+                        endpoint_id=f"agent-s{self.client.seat}",
+                        from_start=True,
+                    )
+                    self._owns_party_transport = True
+            except Exception as exc:
+                self._log(f"PartyVoiceBus transport init degraded: {exc}")
+                transport = None
+
+        if transport is not None:
+            self.party_voice_bus = pvb.PartyVoiceBus(
+                transport,
+                playback=pvb.PlaybackPolicy(mode=self.voice_playback),
+                voice_output=self.voice_output,
+                router=self.voice_router,
+            )
+            raw_aliases = [
+                self.persona_name or "",
+                self.persona_tag or "",
+                self.voice_pack_obj.name,
+                f"seat{self.client.seat}",
+            ]
+            aliases = tuple(dict.fromkeys(a.strip() for a in raw_aliases if a and a.strip()))
+            self.party_voice_bus.add_participant(
+                seat=self.client.seat,
+                sender_name=agent_name,
+                pack=self.voice_pack_obj,
+                kind="agent",
+                aliases=aliases,
+                on_message=self._on_party_voice_message,
+                notify="all",
+            )
+            self.party_voice_bus.join()
+            self._log(
+                f"PartyVoiceBus attached seat={self.client.seat} pack={self.voice_pack_obj.id} "
+                f"playback={self.voice_playback} tts={self.voice_tts_resolved}"
+            )
+
+        # Streaming voice input (voice_io.attach_to_blackboard) with VoiceStreamThread fallback
+        if self.enable_voice:
+            asr_obj = self._injected_asr_backend
+            asr_resolved = "custom" if asr_obj is not None else "off"
+            if asr_obj is None and self.voice_asr_mode != "off":
+                try:
+                    asr_obj, asr_resolved = pvb.build_asr_backend(self.voice_asr_mode)
+                except Exception as exc:
+                    self._log(f"ASR init degraded: {exc}")
+                    asr_obj, asr_resolved = None, "unavailable"
+            self.voice_asr_resolved = asr_resolved
+
+            if asr_obj is not None:
+                try:
+                    out_for_bridge = self.voice_output
+                    if out_for_bridge is None:
+                        out_for_bridge = voice_io.VoiceOutput(
+                            backend=voice_io.MockTTSBackend(duration_sec=0.01),
+                            player=voice_io.NullAudioPlayer(),
+                            auto_start=False,
+                        )
+                    self.voice_bridge = voice_io.attach_to_blackboard(
+                        self.bb,
+                        on_steer=self._on_voice_io_steer,
+                        voice_output=out_for_bridge,
+                        input_config=voice_io.VoiceInputConfig(save_wav=False),
+                        asr_backend=asr_obj,
+                    )
+                    if self.voice_wav is not None or self.voice_asr_mode != "mock":
+                        self.voice_bridge.start(from_wav=self.voice_wav)
+                except Exception as exc:
+                    self._log(f"StreamingVoiceInput attach degraded: {exc}")
+                    self.voice_bridge = None
+
+            if self.voice_bridge is None and (self.voice_wav is not None or self.voice_asr_mode != "off"):
+                try:
+                    self.voice_thread = VoiceStreamThread(
+                        self.bb,
+                        config=VoiceFilterConfig(threshold_db=-35.0),
+                        from_wav=self.voice_wav,
+                    )
+                    self.voice_thread.start()
+                except Exception as exc:
+                    self._log(f"VoiceStreamThread fallback degraded: {exc}")
+                    self.voice_thread = None
+
+    def _stop_voice_pipeline(self) -> None:
+        if self.voice_output is not None:
+            try:
+                self.voice_output.wait_idle(timeout_sec=0.6)
+                self.stats["voiceSpokenCount"] = max(
+                    int(self.stats.get("voiceSpokenCount", 0)),
+                    int(self.voice_output.spoken_count),
+                )
+            except Exception:
+                pass
+        if self.voice_bridge is not None:
+            try:
+                self.voice_bridge.input.stop()
+            except Exception:
+                pass
+            if self.voice_bridge.output is not self.voice_output:
+                try:
+                    self.voice_bridge.output.close()
+                except Exception:
+                    pass
+        if self.voice_thread is not None:
+            try:
+                self.voice_thread.stop()
+            except Exception:
+                pass
+        if self.voice_output is not None and self._owns_voice_output:
+            try:
+                self.voice_output.close()
+            except Exception:
+                pass
+        if self.party_voice_bus is not None:
+            self.stats["partyVoiceSent"] = max(
+                int(self.stats.get("partyVoiceSent", 0)),
+                int(self.party_voice_bus.stats.get("finals_sent", 0)),
+            )
+            if self._owns_party_transport:
+                try:
+                    self.party_voice_bus.transport.close()
+                except Exception:
+                    pass
 
     def _trigger_slow(
         self,
@@ -2405,13 +2776,7 @@ class DualBrainRunner:
 
     def run(self) -> dict[str, Any]:
         started = time.monotonic()
-        if self.enable_voice:
-            self.voice_thread = VoiceStreamThread(
-                self.bb,
-                config=VoiceFilterConfig(threshold_db=-35.0),
-                from_wav=self.voice_wav,
-            )
-            self.voice_thread.start()
+        self._start_voice_pipeline()
 
         if self.initial_combat_tactic or self.initial_combat_plan:
             seed_patch: dict[str, Any] = {}
@@ -2455,6 +2820,12 @@ class DualBrainRunner:
                     if not self.stats["stopReason"]:
                         self.stats["stopReason"] = "external_stop"
                     break
+                if self.party_voice_bus is not None:
+                    try:
+                        self.party_voice_bus.poll()
+                        self.party_voice_bus.flush_interims()
+                    except Exception:
+                        pass
                 loop_t0 = time.monotonic()
                 try:
                     view = self.client.observe(capture=False)
@@ -2829,10 +3200,9 @@ class DualBrainRunner:
                     self.ally_client.stop()
                 except Exception:
                     pass
-            if self.voice_thread:
-                self.voice_thread.stop()
             slow_t.join(timeout=3.0)
             fast_t.join(timeout=3.0)
+            self._stop_voice_pipeline()
             self.fast_brain.close()
             self.slow_brain.close()
 
@@ -2858,7 +3228,7 @@ class DualBrainRunner:
         return self.stats
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="H2T D094 Real Antigravity Fast-Slow Dual-Brain Player Runner.")
     parser.add_argument("--seat", type=int, default=1, choices=(1, 2))
     parser.add_argument("--trio-root", default=None)
@@ -2875,8 +3245,62 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--boon-preview-sec", "--boon-pause", dest="boon_preview_sec", type=float, default=0.4)
     parser.add_argument("--no-voice", action="store_true")
     parser.add_argument("--voice-wav", default=None)
+    parser.add_argument(
+        "--voice-pack",
+        default=os.environ.get("H2T_VOICE_PACK", "moyuan_guide"),
+        help="Voice pack id (default $H2T_VOICE_PACK or moyuan_guide)",
+    )
+    parser.add_argument(
+        "--voice-playback",
+        choices=pvb.PLAYBACK_MODES,
+        default=os.environ.get("H2T_VOICE_PLAYBACK", "agents_only")
+        if os.environ.get("H2T_VOICE_PLAYBACK") in pvb.PLAYBACK_MODES
+        else "agents_only",
+        help="Party voice local TTS playback policy (default $H2T_VOICE_PLAYBACK or agents_only)",
+    )
+    parser.add_argument(
+        "--voice-tts",
+        choices=pvb.TTS_MODES,
+        default=os.environ.get("H2T_VOICE_TTS", "auto")
+        if os.environ.get("H2T_VOICE_TTS") in pvb.TTS_MODES
+        else "auto",
+        help="Voice output TTS backend (default $H2T_VOICE_TTS or auto)",
+    )
+    parser.add_argument(
+        "--voice-asr",
+        choices=pvb.ASR_MODES,
+        default=os.environ.get("H2T_VOICE_ASR", "auto")
+        if os.environ.get("H2T_VOICE_ASR") in pvb.ASR_MODES
+        else "auto",
+        help="Streaming voice input ASR backend (default $H2T_VOICE_ASR or auto)",
+    )
+    parser.add_argument(
+        "--party-voice-url",
+        default=os.environ.get("H2T_PARTY_VOICE_URL"),
+        help="Optional authority authWeb URL (e.g. http://127.0.0.1:27781) for cross-machine partyVoice",
+    )
+    parser.add_argument(
+        "--party-voice-log",
+        default=os.environ.get("H2T_PARTY_VOICE_LOG"),
+        help="Optional shared partyVoice JSONL log path",
+    )
+    parser.add_argument(
+        "--party-voice-rx",
+        default=os.environ.get("H2T_PARTY_VOICE_RX"),
+        help="Optional guest client relay inbound JSONL path",
+    )
+    parser.add_argument(
+        "--party-voice-tx",
+        default=os.environ.get("H2T_PARTY_VOICE_TX"),
+        help="Optional guest client relay outbound JSONL path",
+    )
     parser.add_argument("--ally-seat", type=int, default=None, choices=(1, 2), help="Optional second pure-player co-op seat")
     parser.add_argument("--summary-out", default=None)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
     args = parser.parse_args(argv)
 
     state_dir = Path(args.state_dir) if args.state_dir else default_state_dir()
@@ -2928,6 +3352,14 @@ def main(argv: list[str] | None = None) -> int:
         voice_wav=Path(args.voice_wav) if args.voice_wav else None,
         screenshot_dir=state_dir / "screenshots",
         ally_client=ally_client,
+        voice_pack=args.voice_pack,
+        voice_playback=args.voice_playback,
+        voice_tts=args.voice_tts,
+        voice_asr=args.voice_asr,
+        party_voice_url=args.party_voice_url,
+        party_voice_log=args.party_voice_log,
+        party_voice_rx=args.party_voice_rx,
+        party_voice_tx=args.party_voice_tx,
     )
     summary = runner.run()
     if args.summary_out:
