@@ -748,3 +748,21 @@ h3 { font-size: clamp(1.25rem, 2.1vw, 1.55rem); }
   .compatibility dl div { flex-wrap: wrap; }
   .compatibility dd { text-align: start; }
 }
+
+.license-note {
+  margin-top: 1rem;
+  padding: 0.75rem 1rem;
+  border-left: 3px solid var(--jade, #4ad991);
+  background: rgba(74, 217, 145, 0.08);
+  color: var(--ink-muted, #c8d0dc);
+  font-size: 0.92rem;
+  line-height: 1.55;
+  border-radius: 4px;
+}
+
+.footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  align-items: center;
+}
