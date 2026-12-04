@@ -715,8 +715,9 @@ class PlayerSeatClient:
         timeout_sec: float = 60.0,
         poll_sec: float = 0.5,
         stop_event: threading.Event | None = None,
+        require_seat: bool = False,
     ) -> dict[str, Any] | None:
-        """Wait patiently during game startup until player-observe.json exists and is readable."""
+        """Wait patiently during game startup until player-observe.json is readable (and optionally has seat 1..16)."""
         obs_path = self.profile_dir / "player-observe.json"
         poll = max(0.02, float(poll_sec))
         timeout = max(0.0, float(timeout_sec))
@@ -727,7 +728,8 @@ class PlayerSeatClient:
             data = _read_json_retry(obs_path, attempts=3)
             if data is not None:
                 self._sync_seat_from_raw(data)
-                return data
+                if not require_seat or self.seat >= 1:
+                    return data
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:
                 return None

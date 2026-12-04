@@ -19,6 +19,7 @@ if str(PLAYER_DIR) not in sys.path:
 
 import agy_client  # noqa: E402
 import cli  # noqa: E402
+import party_voice_bus as pvb  # noqa: E402
 import run_dual_brain as dual  # noqa: E402
 
 
@@ -221,11 +222,17 @@ class TestAgentBridgeCli(unittest.TestCase):
                     for cmd_name, rep_name in pairs:
                         cmd_p = prof / cmd_name
                         if cmd_p.exists():
-                            txt = cmd_p.read_text(encoding="ascii", errors="replace").strip()
+                            try:
+                                txt = cmd_p.read_text(encoding="ascii", errors="replace").strip()
+                            except OSError:
+                                continue
                             if txt and seen_cmds.get(cmd_name) != txt:
-                                seen_cmds[cmd_name] = txt
                                 cid = txt.split()[0]
-                                (prof / rep_name).write_text(f"{cid} ok\n", encoding="ascii")
+                                try:
+                                    (prof / rep_name).write_text(f"{cid} ok\n", encoding="ascii")
+                                except OSError:
+                                    continue
+                                seen_cmds[cmd_name] = txt
                     time.sleep(0.02)
 
             rt = threading.Thread(target=responder, daemon=True)
@@ -358,6 +365,113 @@ class TestAgentBridgeCli(unittest.TestCase):
             self.assertEqual(summary["seat"], 2)
             self.assertGreaterEqual(summary["padCommandsSent"], 1)
             self.assertGreaterEqual(summary["slowCalls"], 1)
+
+    def test_wait_for_observe_requires_valid_seat_across_retrying_frames_and_voice_bus_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "AgentBridge"
+            prof.mkdir(parents=True, exist_ok=True)
+            state_dir = Path(td) / "state"
+
+            # 1. Start with connection=retrying (no seat field) -> wait_for_observe(require_seat=True) keeps waiting until seat=2
+            obs_path = prof / "player-observe.json"
+            obs_path.write_text(json.dumps({"schema": 1, "connection": "retrying"}), encoding="utf-8")
+
+            client = cli.PlayerSeatClient(seat=0, profile_dir=prof, state_dir=state_dir)
+            # Without seat=1..16, short wait with require_seat=True times out cleanly instead of returning seat=0 frame
+            self.assertIsNone(client.wait_for_observe(timeout_sec=0.08, poll_sec=0.02, require_seat=True))
+            self.assertEqual(client.seat, 0)
+
+            def write_joined_later() -> None:
+                time.sleep(0.15)
+                joined = {
+                    "schema": 1,
+                    "connection": "joined",
+                    "seat": 2,
+                    "tick": 5,
+                    "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+                    "hero": {"seat": 2, "x": 100.0, "y": 100.0, "hp": 50, "maxHp": 50, "alive": True},
+                    "enemies": [],
+                    "modals": {},
+                }
+                obs_path.write_text(json.dumps(joined), encoding="utf-8")
+
+            t_join = threading.Thread(target=write_joined_later, daemon=True)
+            t_join.start()
+            got = client.wait_for_observe(timeout_sec=3.0, poll_sec=0.03, require_seat=True)
+            t_join.join(timeout=1.0)
+            self.assertIsNotNone(got)
+            assert got is not None
+            self.assertEqual(got["seat"], 2)
+            self.assertEqual(client.seat, 2)
+
+            # 2. Defensive guard: _start_voice_pipeline() with seat==0 does NOT raise ValueError on PartyVoiceBus
+            hub = pvb.InMemoryPartyHub()
+            client_zero = cli.PlayerSeatClient(seat=0, profile_dir=prof, state_dir=state_dir)
+            runner_guard = dual.DualBrainRunner(
+                client=client_zero,
+                fast_brain=_MockFastBrain(),
+                slow_brain=_MockSlowBrain(),
+                enable_voice=False,
+                voice_tts="off",
+                voice_asr="off",
+                party_transport=hub.connect("agent-zero"),
+            )
+            runner_guard._start_voice_pipeline()
+            try:
+                self.assertIsNone(runner_guard.party_voice_bus)
+            finally:
+                runner_guard._stop_voice_pipeline()
+
+            # 3. End-to-end DualBrainRunner.run() with retrying->joined transition + PartyVoiceBus attaches cleanly on seat 2
+            obs_path.write_text(json.dumps({"schema": 1, "connection": "retrying"}), encoding="utf-8")
+            client_e2e = cli.PlayerSeatClient(seat=0, profile_dir=prof, state_dir=state_dir)
+            stop_ev = threading.Event()
+            runner_e2e = dual.DualBrainRunner(
+                client=client_e2e,
+                fast_brain=_MockFastBrain(),
+                slow_brain=_MockSlowBrain(),
+                goal="duration",
+                max_seconds=0.0,
+                wait_observe_sec=3.0,
+                persona_name="墨渊",
+                enable_voice=False,
+                voice_tts="off",
+                voice_asr="off",
+                party_transport=hub.connect("agent-s2"),
+                external_stop=stop_ev,
+            )
+
+            def feed_joined_and_stop() -> None:
+                time.sleep(0.15)
+                joined = {
+                    "schema": 1,
+                    "connection": "joined",
+                    "seat": 2,
+                    "tick": 10,
+                    "room": {"name": "F_Combat01", "inst": 1, "encounterActive": True},
+                    "hero": {"seat": 2, "x": 100.0, "y": 100.0, "hp": 50, "maxHp": 50, "alive": True},
+                    "enemies": [{"key": "e1", "type": "Wretch", "x": 380.0, "y": 100.0, "hp": 60, "maxHp": 60, "alive": True}],
+                    "rewards": [],
+                    "doors": [],
+                    "modals": {},
+                }
+                obs_path.write_text(json.dumps(joined), encoding="utf-8")
+                deadline = time.monotonic() + 2.5
+                while time.monotonic() < deadline:
+                    if runner_e2e.party_voice_bus is not None and runner_e2e.stats.get("padCommandsSent", 0) >= 1:
+                        break
+                    time.sleep(0.03)
+                stop_ev.set()
+
+            drv = threading.Thread(target=feed_joined_and_stop, daemon=True)
+            drv.start()
+            summary = runner_e2e.run()
+            drv.join(timeout=1.0)
+
+            self.assertEqual(summary["stopReason"], "external_stop")
+            self.assertEqual(summary["seat"], 2)
+            self.assertEqual(client_e2e.seat, 2)
+            self.assertIsNotNone(runner_e2e.party_voice_bus)
 
     def test_agy_client_windows_binary_resolution_without_gemini_dir(self) -> None:
         with tempfile.TemporaryDirectory() as td:
