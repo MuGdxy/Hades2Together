@@ -6,6 +6,7 @@ local Actions = import("protocol/actions.lua")
 local ClosureFile = import("client/closure_file.lua")
 local PartyVoiceRelay = import("client/party_voice_relay.lua")
 local AiCompanion = import("client/ai_companion.lua")
+local AgentBridge = import("client/agent_bridge.lua")
 
 local Play = {}
 Play.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live play client
@@ -31,6 +32,7 @@ function Play.new(socket, config, report, steamOpts)
       play:joinSteamHost(hostSteamId64, virtualPort, lobbyId)
     end
   end
+  play:ensureAgentBridge()
   return play
 end
 
@@ -56,6 +58,32 @@ function Play:joinSteamHost(hostSteamId64, virtualPort, lobbyId)
       tostring(hostSteamId64), self.steamTarget.virtualPort, tostring(lobbyId or "none")))
   end
   return true
+end
+
+function Play:isAiLocked()
+  return self.config ~= nil and self.config.aiCompanion == true
+end
+
+function Play:ensureAgentBridge()
+  if not self:isAiLocked() then
+    self.agentBridge = nil
+    self._agentBridgeDir = nil
+    return nil
+  end
+  local dir = AgentBridge.resolveDir(self.config)
+  if dir ~= self._agentBridgeDir then
+    self._agentBridgeDir = dir
+    if dir then
+      local br, err = AgentBridge.new({ dir = dir, config = self.config })
+      self.agentBridge = br
+      if not br and err and self.report then
+        self.report("agent_bridge_disabled=" .. tostring(err))
+      end
+    else
+      self.agentBridge = nil
+    end
+  end
+  return self.agentBridge
 end
 
 function Play:resolvedName()
@@ -131,10 +159,36 @@ function Play:step(game, menuOpen)
       -- A missing local hero/control reader releases the last held sample.
       local state, unavailable
       local own = self.own
-      -- A test package's CLI script sample (D029, Play.scriptSample), else built-in
+      local aiLocked = self:isAiLocked()
+      local effectiveMenuOpen = aiLocked and false or menuOpen
+      if aiLocked then self:ensureAgentBridge() end
+      -- A test package's CLI script sample (D029, Play.scriptSample), else external
+      -- agy dual-brain driver (AgentBridge, D135) with seamless fallback to built-in
       -- pure-player AI companion (D134) when config.aiCompanion == true, else local controls.
-      local scripted = own and self.scriptSample and self:scriptSample(now, menuOpen)
-      if not scripted and self.aiCompanion then
+      local scripted = own and self.scriptSample and self:scriptSample(now, effectiveMenuOpen)
+      if aiLocked and not scripted then
+        local bridge = self.agentBridge
+        if bridge then
+          bridge:pollInput(now)
+          scripted = bridge:sample(now)
+        end
+        if not scripted then
+          if not self.aiCompanion then
+            self.aiCompanion = AiCompanion.new(self.config)
+          end
+          local skipModals = bridge ~= nil and bridge:isExternalActive(now)
+          local aiOk, aiSample = pcall(self.aiCompanion.step, self.aiCompanion, self, now, { skipModals = skipModals })
+          if aiOk and type(aiSample) == "table" then
+            scripted = aiSample
+          else
+            scripted = { moveX = 0, moveY = 0, buttons = 0 }
+            if not aiOk and self.report then
+              self.report("ai_step_error=" .. tostring(aiSample))
+            end
+          end
+        end
+        if game and game.localControls then game.localControls.taps = nil end
+      elseif not scripted and self.aiCompanion then
         local aiOk, aiSample = pcall(self.aiCompanion.step, self.aiCompanion, self, now)
         if aiOk and type(aiSample) == "table" then
           scripted = aiSample
@@ -148,7 +202,10 @@ function Play:step(game, menuOpen)
         -- IsControlDown and echo it upstream to the authority!
         state = { moveX = 0, moveY = 0, buttons = 0 }
         if game.localControls then game.localControls.taps = nil end
-      elseif not menuOpen then
+      elseif aiLocked then
+        state = { moveX = 0, moveY = 0, buttons = 0 }
+        if game and game.localControls then game.localControls.taps = nil end
+      elseif not effectiveMenuOpen then
         -- A failing control read sends the released sample and is raised
         -- after the step's frame went out (the stream never stops on it).
         local readOk, read, why = pcall(game.ReadLocalInput, game)

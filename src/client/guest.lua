@@ -47,6 +47,17 @@ local function warn(ctx, state, key, label, ok, err)
   state[key] = not ok and err or nil
 end
 
+local function stepAgentBridge(state, ctx, play, aiLocked, now)
+  if not aiLocked or not play then return end
+  if type(play.ensureAgentBridge) == "function" then play:ensureAgentBridge() end
+  local bridge = play.agentBridge
+  if not bridge then return end
+  local snaps = play.view and play.view.snaps
+  local newest = snaps and snaps[#snaps] or nil
+  local ok, err = pcall(bridge.step, bridge, play, play.client, newest, now, ctx and ctx.g or nil)
+  warn(ctx, state, "bridgeError", "agent bridge", ok, err)
+end
+
 -- One draw frame. ctx: g (stock game), play (client/play.lua object), game
 -- (the play side Game), gateState, modules (the active Gate, GateStatus,
 -- View, Own), config, log (rom.log: warnings only), puppetReport (the
@@ -54,8 +65,10 @@ end
 function Guest.frame(state, ctx)
   if state.generation ~= ctx.generation then Guest.migrate(state, ctx) end
   local g, play, game, gateState, m, now = ctx.g, ctx.play, ctx.game, ctx.gateState, ctx.modules, ctx.now
+  local aiLocked = (ctx.config and ctx.config.aiCompanion == true)
+    or (play ~= nil and type(play.isAiLocked) == "function" and play:isAiLocked())
   local modalOpen = m.GuestUi and m.GuestUi.modalOpen(play.view) or false
-  local menuOpen = ctx.gui.is_open() or modalOpen
+  local menuOpen = (not aiLocked) and ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or modalOpen) or false
   if now >= state.nextNet then
     state.nextNet = now + Guest.NET_PERIOD
     local ok, err = pcall(play.step, play, game, menuOpen)
@@ -132,11 +145,14 @@ function Guest.frame(state, ctx)
       local padOk, phase, applied = pcall(game.UpdateLocalPad, game)
       own.padPhase = padOk and phase or ("error: " .. tostring(phase))
       own.padApplied = padOk and applied or nil
-      if type(game.SampleLocalControls) == "function" then
+      if not aiLocked and type(game.SampleLocalControls) == "function" then
         local inputOk, inputErr = pcall(game.SampleLocalControls, game)
         warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
+      elseif aiLocked and game.localControls then
+        game.localControls.taps = nil
       end
     end
+    stepAgentBridge(state, ctx, play, aiLocked, now)
     if ctx.config.diagnostics == true and now >= state.nextStatus then
       state.nextStatus = now + Guest.STATUS_PERIOD
       Guest.publish(state, ctx)
@@ -174,8 +190,12 @@ function Guest.frame(state, ctx)
     local view = play.view
     -- Real device press edges between two input samples (audit B #2) and the
     -- local hero built by the seat's configuration (hack/own_config.lua).
-    local inputOk, inputErr = pcall(game.SampleLocalControls, game)
-    warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
+    if not aiLocked and type(game.SampleLocalControls) == "function" then
+      local inputOk, inputErr = pcall(game.SampleLocalControls, game)
+      warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
+    elseif aiLocked and game.localControls then
+      game.localControls.taps = nil
+    end
     local started = not loading and room and room.H2TGuestStarted == true
     local cfgOk, cfgErr = pcall(game.UpdateOwnConfig, game, view.ownConfig, now, started)
     warn(ctx, state, "configError", "own seat configuration", cfgOk, cfgErr)
@@ -188,10 +208,11 @@ function Guest.frame(state, ctx)
       drive = function(mx, my, seq) return game:DriveLocalPad(mx, my, seq) end,
     } or nil
     local ownOk, ownErr = pcall(m.Own.frame, own, g, now, aligned, play.seat, game:HeroId(),
-      ctx.gui.is_open() or (m.GuestUi and m.GuestUi.modalOpen(view) or false), view,
+      menuOpen, view,
       function(values) return game:ApplyOwnHud(values) end, padDriver)
     warn(ctx, state, "ownError", "own seat", ownOk, ownErr)
   end
+  stepAgentBridge(state, ctx, play, aiLocked, now)
   if ctx.config.diagnostics == true and now >= state.nextStatus then
     state.nextStatus = now + Guest.STATUS_PERIOD
     Guest.publish(state, ctx)

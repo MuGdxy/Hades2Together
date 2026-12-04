@@ -22,6 +22,11 @@ function env.import(path)
 end
 
 local AiCompanion = env.import("client/ai_companion.lua")
+local Play = env.import("client/play.lua")
+local Guest = env.import("client/guest.lua")
+local View = env.import("client/view.lua")
+local Own = env.import("client/own_seat.lua")
+local GuestUi = env.import("client/guest_ui.lua")
 local Messages = env.import("protocol/messages.lua")
 local Actions = env.import("protocol/actions.lua")
 local Config = env.import("config.lua")
@@ -39,6 +44,7 @@ local function makePlay(snap, ownBoon)
     cutscene = function(_, id, op) calls[#calls + 1] = { "cutscene", id, op } return true end,
     closeRunClear = function(_) calls[#calls + 1] = { "closeRunClear" } return true end,
     talk = function(_, op, k) calls[#calls + 1] = { "talk", op, k } return true end,
+    hubBuy = function(_, op, item) calls[#calls + 1] = { "hubBuy", op, item } return true end,
   }
   return {
     seat = 2,
@@ -143,5 +149,192 @@ local clearSnap = {
 local pClear, clearCalls = makePlay(clearSnap)
 ai:step(pClear, 25.0)
 assert(#clearCalls == 1 and clearCalls[1][1] == "closeRunClear")
+
+-- 7. D135: Play:step hard-locks human ReadLocalInput when config.aiCompanion == true,
+--    ignores menuOpen, keeps SubmitLocalPad active, and sends neutral on AI error/nil.
+do
+  local now = 100.0
+  local readLocalCalls, padSubmits, sentInputs = 0, {}, {}
+  local cfg = { playerName = "AI", aiCompanion = true, welcomeSeconds = 20 }
+  local play = Play.new({ gettime = function() return now end }, cfg)
+  assert(play:isAiLocked() == true)
+  play.seat = 2
+  play.view.snaps = { combatSnap }
+  play.client = {
+    playerId = 2,
+    seq = 0,
+    maxPlayers = 4,
+    streamMark = function() return 0 end,
+    poll = function() return {}, nil end,
+    sendInput = function(c, st) c.seq = c.seq + 1; sentInputs[#sentInputs + 1] = st; return true end,
+    keepStream = function() return false end,
+    sendPartyVoice = function() return true end,
+    close = function() end,
+  }
+  local game = {
+    localControls = { taps = { 1, 0, 0, 0, 0, 0 } },
+    ReadLocalInput = function() readLocalCalls = readLocalCalls + 1; return { moveX = -1, moveY = 0, buttons = 2 } end,
+    SubmitLocalPad = function(_, sample, seq) padSubmits[#padSubmits + 1] = { sample = sample, seq = seq }; return true end,
+    LocalHeroLocation = function() return 200, 100 end,
+    LocalHeroFacing = function() return 0 end,
+  }
+
+  -- Even with menuOpen == true, AI drives and submits to localPad; human input is never read.
+  play:step(game, true)
+  assert(readLocalCalls == 0, "ReadLocalInput must never be called when aiCompanion=true")
+  assert(#sentInputs == 1 and sentInputs[1].aimX > 0.9, "AI combat frame must be sent despite menuOpen=true")
+  assert(#padSubmits >= 1, "AI must still drive local hero via SubmitLocalPad")
+  assert(game.localControls.taps == nil, "stray human taps must be cleared")
+
+  -- AI step returning nil -> neutral frame, never ReadLocalInput.
+  play.aiCompanion = { step = function() return nil end }
+  now = now + 0.1
+  play:step(game, false)
+  assert(readLocalCalls == 0)
+  assert(#sentInputs == 2)
+  assert(sentInputs[2].moveX == 0 and sentInputs[2].moveY == 0 and sentInputs[2].buttons == 0,
+    "nil AI return must send neutral frame")
+
+  -- AI step throwing an error -> neutral frame, never ReadLocalInput.
+  play.aiCompanion = { step = function() error("boom") end }
+  now = now + 0.1
+  play:step(game, false)
+  assert(readLocalCalls == 0)
+  assert(#sentInputs == 3)
+  assert(sentInputs[3].moveX == 0 and sentInputs[3].moveY == 0 and sentInputs[3].buttons == 0,
+    "erroring AI step must send neutral frame")
+end
+
+-- 8. D135: Guest.frame skips SampleLocalControls (dungeon + Crossroads local mode)
+--    and never freezes AI via menuOpen when gui.is_open() == true.
+do
+  local now = 200.0
+  local sampleCalls, sentInputs, ownMenuOpens = 0, {}, {}
+  local cfg = { playerName = "AI", aiCompanion = true, welcomeSeconds = 20, diagnostics = false }
+  local play = Play.new({ gettime = function() return now end }, cfg)
+  play.seat = 2
+  play.view.snaps = { combatSnap }
+  play.view.hub = { mode = "view", installs = 0, leaves = 0, chunks = 0, bytes = 0, versions = 0, commits = 0, nacks = 0, errors = 0, staged = {}, stagedV = 0, checks = 0, reinstalls = 0 }
+  play.client = {
+    playerId = 2,
+    seq = 0,
+    maxPlayers = 4,
+    streamMark = function() return 0 end,
+    poll = function() return {}, nil end,
+    sendInput = function(c, st) c.seq = c.seq + 1; sentInputs[#sentInputs + 1] = st; return true end,
+    keepStream = function() return false end,
+    sendPartyVoice = function() return true end,
+    close = function() end,
+  }
+  local g = {
+    CurrentRun = { CurrentRoom = { Name = "F_Combat01" } },
+    GetLocation = function() return { X = 200, Y = 100 } end,
+    GetAngle = function() return 0 end,
+  }
+  local game = {
+    localControls = { taps = { 0, 1 } },
+    ReadLocalInput = function() error("ReadLocalInput forbidden") end,
+    SampleLocalControls = function() sampleCalls = sampleCalls + 1 end,
+    UpdateLocalPad = function() return "ready", 1 end,
+    UpdateOwnConfig = function() end,
+    LocalWeaponFires = function() return nil end,
+    HeroId = function() return 40000 end,
+    LocalHeroLocation = function() return 200, 100 end,
+    LocalHeroFacing = function() return 0 end,
+    ApplyOwnHud = function() return nil, 0 end,
+    SubmitLocalPad = function() return true end,
+  }
+  local wrappedOwn = setmetatable({
+    frame = function(own, gg, t, aligned, seat, heroId, menuOpen, view, hudWriter, padDriver)
+      ownMenuOpens[#ownMenuOpens + 1] = menuOpen
+      return Own.frame(own, gg, t, aligned, seat, heroId, menuOpen, view, hudWriter, padDriver)
+    end,
+  }, { __index = Own })
+  local state = Guest.new()
+  local ctx = {
+    g = g,
+    play = play,
+    game = game,
+    gateState = nil,
+    modules = { View = View, Own = wrappedOwn, GuestUi = GuestUi },
+    config = cfg,
+    log = { warning = function() end },
+    puppetReport = function() end,
+    gui = { is_open = function() return true end },
+    generation = 1,
+    now = now,
+  }
+
+  -- Dungeon mode with gui.is_open() == true
+  Guest.frame(state, ctx)
+  assert(sampleCalls == 0, "SampleLocalControls must be skipped in dungeon when aiCompanion=true")
+  assert(#sentInputs == 1 and sentInputs[1].aimX > 0.9, "AI must keep acting even when gui.is_open() == true")
+  assert(#ownMenuOpens == 1 and ownMenuOpens[1] == false, "Own.frame menuOpen must be forced false for AI")
+
+  -- Crossroads local mode (hub.mode == "local"): SampleLocalControls still skipped, modals still run!
+  local hubCalls = {}
+  play.client.talk = function(_, op, k) hubCalls[#hubCalls + 1] = { "talk", op, k } return true end
+  play.client.cutscene = function(_, id, op) hubCalls[#hubCalls + 1] = { "cutscene", id, op } return true end
+  play.client.hubBuy = function(_, op, item) hubCalls[#hubCalls + 1] = { "hubBuy", op, item } return true end
+  play.view.hub.mode = "local"
+  play.view.snaps = {
+    {
+      room = {
+        name = "Hub_Main",
+        mode = "local",
+        dlg = { id = 11, n = 2, by = 1, wait = "choice", ch = { "OptA", "OptB" }, vote = { left = 10, votes = { 1, 0 } } },
+      },
+      ents = {},
+    },
+  }
+  now = now + 0.1
+  ctx.now = now
+  Guest.frame(state, ctx)
+  assert(sampleCalls == 0, "SampleLocalControls must be skipped in Crossroads local mode when aiCompanion=true")
+  assert(#hubCalls == 1 and hubCalls[1][1] == "talk" and hubCalls[1][2] == "vote" and hubCalls[1][3] == 1,
+    "AI must auto-vote shared dialogue in Crossroads local mode")
+
+  -- Crossroads local mode: worldBuy confirm + cutscene done + dialogue advance
+  local hubAi = AiCompanion.new({})
+  local pHub, pHubCalls = makePlay({
+    room = {
+      name = "Hub_Main",
+      mode = "local",
+      buy = { pending = true, item = "WorldUpgradeToolsShop", initiator = 1, confirmed = { [1] = true } },
+    },
+    ents = {},
+  })
+  pHub.view.hub = { mode = "local" }
+  local sBuy = hubAi:step(pHub, 30.0)
+  assertValidAxes(sBuy)
+  assert(#pHubCalls == 1 and pHubCalls[1][1] == "hubBuy" and pHubCalls[1][2] == "confirm",
+    "AI must auto-confirm pending Crossroads world purchase")
+
+  local pAdv, pAdvCalls = makePlay({
+    room = {
+      name = "Hub_Main",
+      mode = "local",
+      dlg = { id = 12, n = 1, by = 2, wait = "advance" },
+    },
+    ents = {},
+  })
+  pAdv.view.hub = { mode = "local" }
+  hubAi:step(pAdv, 31.0)
+  assert(#pAdvCalls == 1 and pAdvCalls[1][1] == "talk" and pAdvCalls[1][2] == "advance",
+    "AI must auto-advance shared dialogue when AI seat is initiator")
+
+  local pHubCut, pHubCutCalls = makePlay({
+    room = {
+      name = "Hub_Main",
+      mode = "local",
+      cut = { id = "hub-cut-1", states = { "done", "playing" } },
+    },
+    ents = {},
+  })
+  pHubCut.view.hub = { mode = "local" }
+  hubAi:step(pHubCut, 32.0)
+  assert(#pHubCutCalls == 1 and pHubCutCalls[1][1] == "cutscene" and pHubCutCalls[1][2] == "hub-cut-1" and pHubCutCalls[1][3] == "done",
+    "AI must auto-complete cutscene barrier in Crossroads local mode")
+end
 
 print("ai_companion: PASS")

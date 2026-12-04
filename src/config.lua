@@ -428,7 +428,7 @@ local CONFIG_KEYS = {
     -- D114/D128: local client partyVoice JSONL relay paths (never under Saved Games).
     "partyVoiceRxPath", "partyVoiceTxPath",
     -- D134: built-in pure-player AI companion driver on ai-guest play clients.
-    "aiCompanion", "aiPreset", "aiPreferredRange", "aiPrimarySkill",
+    "aiCompanion", "aiPreset", "aiPreferredRange", "aiPrimarySkill", "agentBridgeDir",
   },
   summary = {
     "role", "bindAddress", "playerPort", "transport",
@@ -505,6 +505,7 @@ local cfg = {
   aiPreset = nil,
   aiPreferredRange = nil,
   aiPrimarySkill = nil,
+  agentBridgeDir = nil,
   -- D036: seconds the room-entry barrier waits for every seat's roomReady.
   roomSyncTimeout = 30,
   -- D093/D079: timeout protection (seconds) for locking cutscene barriers.

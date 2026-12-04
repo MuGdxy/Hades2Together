@@ -49,6 +49,7 @@ local function boot()
   assert(Ctx.setMode(s, g, "on", reg))
   local game = setmetatable({ session = Session.new("serve") }, { __index = Save.methods })
   function game:SeatContext() return s end
+  function game:Hooks() return reg end
   function game.refresh()
     game:H2TSaveRestoreOnce()
     Ctx.refresh(s, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Bob" })
@@ -190,6 +191,178 @@ check("a save of the old format (h2t-graph 1, digests in the writer's locale ord
   assert(tostring(game4.h2tRestore.reason):find("cur: old format (h2t-graph 1", 1, true), game4.h2tRestore.reason)
   assert(tostring(game4.h2tRestore.reason):find("prev: old format (h2t-graph 1", 1, true), game4.h2tRestore.reason)
   Ctx.detach(s4, g); Hooks.uninstall(reg4, g)
+end)
+
+check("H2TSave records hub, seed, and auto-backfills map when nil", function()
+  local gameH, sH, regH = boot()
+  gameH:H2TSaveRestoreOnce()
+  Ctx.refresh(sH, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Bob" })
+  g.NextSeeds = { [1] = 987654 }
+  -- 1. Dungeon room backfill when map is nil
+  g.CurrentHubRoom = nil
+  g.CurrentRun.CurrentRoom = { Name = "F_Combat03", Encounter = {} }
+  local rDungeon = assert(gameH:H2TSave())
+  eq(rDungeon.map, "F_Combat03", "dungeon map auto-backfilled")
+  local docDungeon = assert(gameH:H2TSaveRead())
+  eq(docDungeon.map, "F_Combat03", "saved doc map")
+  eq(docDungeon.seed, 987654, "saved doc seed")
+  eq(docDungeon.hub, nil, "no hub outside Crossroads")
+
+  -- 2. Crossroads hub backfill + hub session fields
+  g.CurrentHubRoom = g.HubRoomData.Hub_Main
+  g.PreviousDeathAreaRoom = g.HubRoomData.Hub_PreRun
+  local rHub = assert(gameH:H2TSave())
+  eq(rHub.map, "Hub_Main", "hub map auto-backfilled")
+  local docHub = assert(gameH:H2TSaveRead())
+  eq(docHub.map, "Hub_Main", "saved hub map")
+  eq(docHub.hub.current, "Hub_Main", "saved hub.current")
+  eq(docHub.hub.previous, "Hub_PreRun", "saved hub.previous")
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
+  Ctx.detach(sH, g); Hooks.uninstall(regH, g)
+end)
+
+check("H2TSaveRestoreOnce without LoadMap/thread restores GameState cleanly with mapLoadTriggered=false", function()
+  local gameS, sS, regS = boot()
+  Ctx.refresh(sS, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Bob" })
+  g.GameState.WorldUpgrades.WorldUpgradeToolsShop = true
+  g.CurrentRun.CurrentRoom = { Name = "F_Combat02", Encounter = {} }
+  assert(gameS:H2TSave("F_Combat02"))
+  Ctx.detach(sS, g); Hooks.uninstall(regS, g)
+
+  local savedLoadMap, savedThread = g.LoadMap, g.thread
+  g.LoadMap = nil
+  local gameNoLoad, sNoLoad, regNoLoad = boot()
+  gameNoLoad.refresh()
+  eq(gameNoLoad.h2tRestore.result, "restored", "restored without LoadMap")
+  eq(gameNoLoad.h2tRestore.targetMap, "F_Combat02", "targetMap recorded")
+  eq(gameNoLoad.h2tRestore.mapLoadTriggered, false, "mapLoadTriggered=false without LoadMap")
+  eq(g.GameState.WorldUpgrades.WorldUpgradeToolsShop, true, "GameState restored without LoadMap")
+  g.LoadMap, g.thread = savedLoadMap, savedThread
+  Ctx.detach(sNoLoad, g); Hooks.uninstall(regNoLoad, g)
+end)
+
+check("H2TSaveRestoreOnce restores full dungeon run + map + seed via OnPreThingCreation and LoadMap", function()
+  local gameD, sD, regD = boot()
+  Ctx.refresh(sD, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Bob" })
+  g.GameState.WorldUpgrades.WorldUpgradeToolsShop = true
+  g.NextSeeds = { [1] = 424242 }
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
+  g.CurrentRun.CurrentRoom = { Name = "F_Combat02", Encounter = { Name = "GeneratedF" } }
+  g.CurrentRun.RoomHistory = { { Name = "F_Combat01" } }
+  assert(gameD:H2TSave("F_Combat02"))
+  local savedRunId = g.CurrentRun.H2TRunId
+  assert(type(savedRunId) == "string" and savedRunId ~= "", "H2TSave assigned H2TRunId")
+  Ctx.detach(sD, g); Hooks.uninstall(regD, g)
+
+  -- Fresh authority boot on F_Reprieve01 with stale SessionState flags and input blocks
+  local savedLoadInternal = g.LoadMapInternal
+  local savedRemoveInputBlock = g.RemoveInputBlock
+  local savedSetConfig = g.SetConfigOption
+  local savedGetConfig = g.GetConfigOptionValue
+  local loadedMaps, removedAllInputBlocks = {}, 0
+  g.GetConfigOptionValue = function(args)
+    if args and args.Name == "X" then return 1920 elseif args and args.Name == "Y" then return 1080 end
+    return savedGetConfig(args)
+  end
+  g.RemoveInputBlock = function(args)
+    if type(args) == "table" and args.All then removedAllInputBlocks = removedAllInputBlocks + 1 end
+  end
+  g.SetConfigOption = noop
+  g.LoadMapInternal = function(args)
+    loadedMaps[#loadedMaps + 1] = args.Name
+    for _, fn in ipairs(g.Handlers.OnPreThingCreation or {}) do
+      fn({ name = args.Name })
+    end
+  end
+
+  local gameR, sR, regR = boot()
+  g.CurrentRun.CurrentRoom = { Name = "F_Reprieve01", Encounter = {} }
+  g.SessionState.InFlashback = true
+  g.SessionState.InDreamSequence = true
+  g.NextSeeds = { [1] = 111111 }
+  function gameR:Hooks() return regR end
+  gameR.refresh()
+
+  eq(gameR.h2tRestore.result, "restored", "dungeon restored")
+  eq(gameR.h2tRestore.targetMap, "F_Combat02", "targetMap")
+  eq(gameR.h2tRestore.mapLoadTriggered, true, "mapLoadTriggered=true")
+  eq(gameR.h2tRestore.mapApplied, true, "mapApplied=true")
+  eq(#loadedMaps, 1, "LoadMap called once")
+  eq(loadedMaps[1], "F_Combat02", "loaded saved dungeon map")
+  eq(g.CurrentRun.CurrentRoom.Name, "F_Combat02", "CurrentRun restored at OnPreThingCreation")
+  eq(g.CurrentRun.H2TRunId, savedRunId, "saved run id restored")
+  eq(#g.CurrentRun.RoomHistory, 1, "saved RoomHistory restored")
+  eq(g.NextSeeds[1], 424242, "saved seed restored")
+  eq(g.SessionState.InFlashback, nil, "InFlashback cleared")
+  eq(g.SessionState.InDreamSequence, nil, "InDreamSequence cleared")
+  assert(removedAllInputBlocks >= 1, "RemoveInputBlock({ All = true }) called")
+  eq(gameR.h2tPendingRestore, nil, "one-shot pending restore cleared")
+
+  g.LoadMapInternal = savedLoadInternal
+  g.RemoveInputBlock = savedRemoveInputBlock
+  g.SetConfigOption = savedSetConfig
+  g.GetConfigOptionValue = savedGetConfig
+  Ctx.detach(sR, g); Hooks.uninstall(regR, g)
+end)
+
+check("H2TSaveRestoreOnce restores Hub_Main + CurrentHubRoom + PreviousDeathAreaRoom via OnPreThingCreation", function()
+  local gameH, sH, regH = boot()
+  Ctx.refresh(sH, g, 1, { [2] = heroes[2] }, { [1] = true, [2] = true }, { [1] = "Alice", [2] = "Bob" })
+  Ctx.scoped(sH, g.CurrentRun, heroes[1], function() end)
+  Ctx.scoped(sH, g.CurrentRun, heroes[2], function() end)
+  g.CurrentHubRoom = g.HubRoomData.Hub_Main
+  g.PreviousDeathAreaRoom = g.HubRoomData.Hub_PreRun
+  g.CurrentRun.Hero.IsDead = true
+  g.NextSeeds = { [1] = 777888 }
+  assert(gameH:H2TSave())
+  Ctx.detach(sH, g); Hooks.uninstall(regH, g)
+
+  local savedLoadInternal = g.LoadMapInternal
+  local savedGetConfig = g.GetConfigOptionValue
+  local loadedMaps = {}
+  g.GetConfigOptionValue = function(args)
+    if args and args.Name == "X" then return 1920 elseif args and args.Name == "Y" then return 1080 end
+    return savedGetConfig(args)
+  end
+  g.LoadMapInternal = function(args)
+    loadedMaps[#loadedMaps + 1] = args.Name
+    for _, fn in ipairs(g.Handlers.OnPreThingCreation or {}) do
+      fn({ name = args.Name })
+    end
+  end
+
+  local gameHR, sHR, regHR = boot()
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
+  g.CurrentRun.CurrentRoom = { Name = "F_Reprieve01", Encounter = {} }
+  function gameHR:Hooks() return regHR end
+  gameHR.refresh()
+
+  eq(gameHR.h2tRestore.result, "restored", "hub restored")
+  eq(gameHR.h2tRestore.targetMap, "Hub_Main", "targetMap=Hub_Main")
+  eq(gameHR.h2tRestore.mapLoadTriggered, true, "mapLoadTriggered=true for hub")
+  eq(gameHR.h2tRestore.mapApplied, true, "mapApplied=true for hub")
+  eq(#loadedMaps, 1, "LoadMap called once for Hub_Main")
+  eq(loadedMaps[1], "Hub_Main", "loaded Hub_Main")
+  eq(g.CurrentHubRoom, g.HubRoomData.Hub_Main, "CurrentHubRoom restored")
+  eq(g.PreviousDeathAreaRoom, g.HubRoomData.Hub_PreRun, "PreviousDeathAreaRoom restored")
+  eq(g.CurrentRun.Hero.IsDead, true, "Hero.IsDead kept true for hub OnPreThingCreation")
+  eq(g.NextSeeds[1], 777888, "hub seed restored")
+
+  -- Refuses Saved Games path check remains intact
+  eq((Save.pathAllowed("C:\\Users\\someone\\Saved Games\\Hades II\\h2tsave.cur")), false, "Saved Games still refused")
+
+  -- Web statusSnapshot exposes h2tSave.lastMap and h2tSave.players
+  local Web = env.import("authority/web.lua")
+  local snap = Web.statusSnapshot({ game = gameHR, clock = function() return 100 end, port = function() return 27781 end }, 100)
+  eq(snap.h2tSave.lastMap, "Hub_Main", "web h2tSave.lastMap")
+  eq(#snap.h2tSave.players, 2, "web h2tSave.players count")
+  eq(snap.h2tSave.players[1], "Alice", "web h2tSave.players[1]")
+  eq(snap.h2tSave.players[2], "Bob", "web h2tSave.players[2]")
+
+  g.LoadMapInternal = savedLoadInternal
+  g.GetConfigOptionValue = savedGetConfig
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
+  Ctx.detach(sHR, g); Hooks.uninstall(regHR, g)
 end)
 
 print(("h2t_save: %d passed, %d failed"):format(passed, failed))
