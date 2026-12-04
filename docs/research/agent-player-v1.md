@@ -236,6 +236,18 @@ V1 玩家 Agent 系统严格遵循 **纯玩家视角** 与 **D040 访客零持�
     - **`t=5–15 s`（`Hub_Main` 出生池）**：双席 0 次冲刺、0 次 `hub_unstuck_detour`、0 绕圈，顺着东南石道成队形丝滑走出（席 1 **`11.37 s`** / 席 2 **`11.28 s`**）；`Hub_PreRun` 席 1 **`6.32 s`** / 席 2 **`6.02 s`**（`hubPreRunBounces = 0 / 0`，`t=28 s` 双席并立 `[E] 前往冥界` 纹丝不动）。
     - **`t=39.6–41.6 s`（`F_Opening02` 冲向祝福球 2x 放大逐 `0.4 s` 双席核验）**：左右两个客机**本席主角与对方木偶全部 100% 挺直冲刺奔跑、法杖平行拖尾、彻底零蜷曲滑行、彻底零 360° 陀螺自转**；`t=42.4–44.4 s` 抵球原地静止如雕塑、`fallbackInteractsExecuted = 0 / 0`。
     - **`t=50 s` & `t=61/63/70 s`**：双席同步 D102 得墨忒尔三选一（星光 `DemeterSpecialBoon 7.31 s` + 墨渊 `DemeterSpecialBoon 9.98 s`），战斗中大蓝紫法阵内双猫高燃合火（`t=61 s` 封面主图：星光近身 `34` 冰爆 + 墨渊远程白色冰霜特技射线 + `hp_drop` 实时反击宣言），零作弊（`god=OFF`）极速清房（星光 `27/30`、墨渊 `30/30` 满血无伤）；总计 **`11,690 output tokens`**（快脑 `2,584 / 95.82 tok/s`，`fastRej = 0`；慢脑 `9,106 / 65.98 tok/s`），全程零 `*` 缺字、D040 `puppets=22, foreign=0, vg+0`、真实 `C:\Users\81946\Saved Games\Hades II`（13 文件）前后比对 `equal = true`。
+- **Run 11e `v0.0.3` 最终旗舰版：纯双客机 `1920×540` 画幅 + `星光`/`墨渊` 头顶中文名牌 + `banner_hud` 横幅唤醒 + 非对称「萌新×向导」沉浸双人演出（job `Qxj6sUlzVEoD`，exit 0，全片 **`116.6 s`**，`33.8 MB`）**：
+  - **添头 1（队友头顶中文名牌 `星光` / `墨渊`）**：`tools/dual/dual.ps1` `Write-DualControl` 升级 UTF-8（无 BOM），`tools/dual/authority-probe.lua` + `tools/trio/trio.ps1` 新增 `rename <1|2> <name>` 实时改名并强制刷新 Crossroads `hubPeers` 广播；`src/hack/nameplates.lua` 原生使用 `LatoBold` 26pt 绘制简体中文名牌零 `*` 缺字；`live-dual-showcase.ps1` 开跑前设为 `星光` / `墨渊`，结束后于 `finally` 自动恢复 `Guest1` / `Guest2`。
+  - **添头 2（纯双客机左右并排 `--layout guests`）**：`tools/media/obs.py` 新增 `guests` 布局 `((1920, 540), {guest: (0, 0, 960, 540), guest2: (960, 0, 960, 540)})` 并自动同步现有 H2T profile 画幅（保留原有 `trio` 布局不变），`tools/trio/trio.ps1` `record start <label> [--layout trio|guests]` 透传画幅，`live-dual-showcase.ps1` 默认启用 `--layout guests`（无权威窗、无大黑边）。
+  - **添头 3+1（`banner_hud` 优先级 74 立即唤醒 + 零字库限制 Skill + 非对称「萌新星光 × 资深向导墨渊」）**：
+    - `guest-probe.lua` + `blackboard.py` + `run_dual_brain.py` 为 `banner` / `door_hud` 提供可读中文地名映射（`三岔路口`/`备战区`/`厄瑞玻斯` 等）与 `firstVisit` 初访/重游标记，并在 `TRIGGER_PRIORITY` 赋予 `banner_hud = 74` 立即唤醒（高于日常战斗/切房、低于 `arrived_interact`/`boon_modal`）；
+    - 彻底清除所有 `SKILL.md` 及慢脑 Prompt 中的字库/3523/生僻字检查限制（字库安全过滤仅保留在 Python 渲染层自动兜底，不拖慢推理）；
+    - `tools/player/skills.py` 支持按席位 `exclude_names`，`DUO_PROFILES[1]`（星光）设为对冥界一无所知的元气萌新小白（不注入 `hades2-world-lore`），`DUO_PROFILES[2]`（墨渊）设为熟知全部典故的资深傲娇向导（完整注入 `hades2-world-lore`，含大区联想、初见探索欲与 NPC 送礼熟稔度成长元规则）；全量单测 **62/62 Python PASS** + Lua 离线回归 PASS。
+  - **终版主展示视频（`--key agentplayer/showcase`）**：**`videos/agentplayer-20261204-015332-095044.mp4`**（**`116.6 s`**，`33.8 MB`，`1920×540 @ 30fps`，NVENC，`rebinds = 0`，`notBlack = true`，`userObsFilesUnchanged = true`）。
+  - **24 帧全片 + 12 帧 2x 放大裁剪目视质检全零缺陷**：
+    - 全程 `1920×540` 纯双客机 1:1 紧贴并排、零权威窗、零大黑边，左右两屏队友头顶均清晰显示 **`墨渊`** / **`星光`**（零 `Guest1`/`Guest2`、零 `*` 缺字）；
+    - `t=6/10 s`（三岔路口）、`t=24/28 s`（备战区与冥界门）、`t=44 s`（双屏原生 **`厄瑞玻斯`** 大字横幅同框）实时触发 `banner_hud`（席 1 = `6` 次 / 席 2 = `5` 次），现场自然演绎萌新发问 × 向导科普（如「哇前面是备战区，墨渊里面有啥呀喵?」↔「前面是备战区，带你看暗夜武器别走丢喵!」、「好耶，厄瑞玻斯的试炼听起来好刺激喵!」↔「哼萌新别乱冲，厄瑞玻斯是赫卡忒试炼喵!」）；
+    - `t=54 s` 双席同步 D102 得墨忒尔祝福三选一（星光 `DemeterWeaponBoon` 冰霜打击 + 墨渊 **史诗** `DemeterCastBoon` 冰雪之环），`t=95 s` 旗舰封面帧双法阵叠放冰晶雪花特效 + 双方同时跳出 `40` 伤与左侧双祝福栏点亮，`t=114 s` 零作弊（`god=OFF`）合火清房收官（星光 `21/30`、墨渊 `30/30`）；`hubPreRunBounces = 0 / 0`、`fallbackInteractsExecuted = 0 / 0`、D040 `puppets=22, foreign=0, vg+0`、真实 `C:\Users\81946\Saved Games\Hades II`（13 文件）`equal = true`。
 
 ### 4.7 已知边界与后续方向
 - 常驻录音流 `tools/player/voice_stream.py` 在本机无物理麦克风或静音环境下自动静默降级并在黑板保持 0 误触发，dBFS 过滤、切段与 WAV 回环由离线单测完整覆盖；后续接入真实队伍语音后可直接由 `voice_index.jsonl` 实时唤醒快慢双脑。

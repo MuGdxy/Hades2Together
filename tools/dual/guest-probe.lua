@@ -1048,6 +1048,7 @@ do
             if type(ahud) ~= "table" then ahud = nil end
             allies[#allies + 1] = {
               seat = e.s, key = e.k, id = e.id, x = e.x, y = e.y, facing = e.a,
+              name = (type(snap.names) == "table" and type(snap.names[e.s]) == "string" and snap.names[e.s]) or nil,
               hp = ahud and ahud.hp or e.hp, maxHp = ahud and ahud.mhp or e.mhp,
               alive = (e.al ~= false) and not (ahud and type(ahud.hp) == "number" and ahud.hp <= 0),
             }
@@ -1107,6 +1108,7 @@ do
         if type(peer) == "table" and peer.s ~= seat and (not localMap or peer.map == localMap) then
           allies[#allies + 1] = {
             seat = peer.s, key = "peer:" .. tostring(peer.s), id = peer.s,
+            name = (type(peer.name) == "string" and peer.name ~= "" and peer.name) or nil,
             x = peer.x, y = peer.y, facing = peer.a,
             map = peer.map, busy = peer.busy, alive = true,
           }
@@ -1384,11 +1386,81 @@ do
         dlgKey = "local:" .. tostring(tl and tl.id or "") .. ":" .. tostring(curCue or dlgText or "active")
       end
     end
+    local PLACE_ZH = {
+      Hub_Main = "三岔路口",
+      Location_Hub_Main = "三岔路口",
+      Hub_PreRun = "备战区",
+      Location_Hub_PreRun = "备战区",
+      Location_BiomeF = "厄瑞玻斯",
+      BiomeF = "厄瑞玻斯",
+      Location_BiomeG = "俄刻阿诺斯",
+      BiomeG = "俄刻阿诺斯",
+      Location_BiomeH = "哀悼原野",
+      BiomeH = "哀悼原野",
+      Location_BiomeI = "塔耳塔洛斯",
+      BiomeI = "塔耳塔洛斯",
+      Location_BiomeN = "艾菲拉城",
+      BiomeN = "艾菲拉城",
+      Location_BiomeO = "色萨利裂谷",
+      BiomeO = "色萨利裂谷",
+      Location_BiomeP = "奥林匹斯山",
+      BiomeP = "奥林匹斯山",
+      Location_BiomeQ = "奥林匹斯之巅",
+      BiomeQ = "奥林匹斯之巅",
+    }
+    local function resolvePlaceName(rawKey)
+      if type(rawKey) ~= "string" or rawKey == "" then return nil end
+      if PLACE_ZH[rawKey] then return PLACE_ZH[rawKey] end
+      local pref = rawKey:match("^([FGHINOPQ])_")
+      if pref and PLACE_ZH["Biome" .. pref] then return PLACE_ZH["Biome" .. pref] end
+      local loc = displayNameOf(rawKey)
+      if type(loc) == "string" and loc ~= "" then return loc end
+      return rawKey
+    end
+    evState.visitedPlaces = evState.visitedPlaces or {}
+
     local boonKey = boonModal and tostring(boonModal.opportunity or boonModal.loot or "boon") or nil
     local grantSeq = lastGrant and lastGrant.seq or nil
     local speechCount = tonumber(view.speechPlayed) or 0
     local speechCue = type(view.speechLastCue) == "string" and view.speechLastCue ~= "" and view.speechLastCue or nil
     local bannerText = roomIntro and type(roomIntro.lastBanner) == "string" and roomIntro.lastBanner ~= "" and roomIntro.lastBanner or nil
+    local exitHudKey = nil
+    local exitHudPlace = nil
+    local exitHudDoorId = nil
+    local exitHudTargetMap = nil
+    local exitHudPromptType = nil
+    if type(exitModal) == "table" and (exitModal.door ~= nil or exitModal.phase ~= nil) then
+      exitHudDoorId = exitModal.door
+      exitHudPromptType = "exit_vote"
+      exitHudTargetMap = type(exitModal.map) == "string" and exitModal.map or nil
+      exitHudPlace = resolvePlaceName(exitHudTargetMap) or resolvePlaceName(curRoomName) or "下一区域"
+      exitHudKey = "exit:" .. tostring(exitModal.door or "") .. ":" .. tostring(exitModal.phase or "")
+    elseif isLocalHub and heroObj and isFinite(heroObj.x) and isFinite(heroObj.y) then
+      for _, d in ipairs(doors) do
+        if type(d) == "table" and d.interactable ~= false then
+          local dx = isFinite(d.useX) and d.useX or d.x
+          local dy = isFinite(d.useY) and d.useY or d.y
+          if isFinite(dx) and isFinite(dy) then
+            local dist = math.sqrt((dx - heroObj.x) ^ 2 + (dy - heroObj.y) ^ 2)
+            local thr = math.max(260, (isFinite(d.interactDistance) and d.interactDistance or 220) + 20)
+            if dist <= thr then
+              local targetKey = (type(d.startingBiome) == "string" and d.startingBiome ~= "" and ("Biome" .. d.startingBiome))
+                or (d.func == "UseEscapeDoor" and "Location_BiomeF")
+                or (type(d.targetMap) == "string" and d.targetMap ~= "" and d.targetMap)
+                or nil
+              if targetKey and targetKey ~= curRoomName then
+                exitHudDoorId = d.id
+                exitHudTargetMap = targetKey
+                exitHudPlace = resolvePlaceName(targetKey) or targetKey
+                exitHudPromptType = "door_prompt"
+                exitHudKey = "hubdoor:" .. tostring(curRoomName or "") .. ":" .. tostring(d.id or "")
+                break
+              end
+            end
+          end
+        end
+      end
+    end
     local inCombatNow = (not isLocalHub) and (encounterActive or #enemies > 0)
     local heroAlive = heroObj and heroObj.alive ~= false
 
@@ -1396,10 +1468,22 @@ do
       pushEvent("room_change", "进入房间 " .. tostring(curRoomName), {
         from = prev.roomName, to = curRoomName, inst = curInst, hubLocal = isLocalHub,
       })
+      if isLocalHub and (curRoomName == "Hub_Main" or curRoomName == "Hub_PreRun") then
+        local hubPlace = resolvePlaceName(curRoomName) or curRoomName
+        local firstV = not evState.visitedPlaces[hubPlace]
+        evState.visitedPlaces[hubPlace] = true
+        pushEvent("banner", "区域横幅 " .. hubPlace .. (firstV and " (初访)" or " (重游)"), {
+          banner = curRoomName,
+          placeName = hubPlace,
+          firstVisit = firstV,
+          source = "hub_banner",
+        })
+      end
       prev.seenCombatInRoom = false
       prev.roomClearFired = false
       prev.exitsFired = false
       prev.rewardKeys = {}
+      prev.doorHudKey = nil
     end
     if evState.init then
       if speechCue and (speechCount ~= prev.speechCount or speechCue ~= prev.speechCue) then
@@ -1414,8 +1498,26 @@ do
         })
       end
       if bannerText and bannerText ~= prev.bannerText then
-        pushEvent("banner", "区域横幅 " .. tostring(bannerText), {
-          banner = bannerText, fn = roomIntro and roomIntro.lastFn or nil,
+        local placeName = resolvePlaceName(bannerText) or bannerText
+        local firstV = not evState.visitedPlaces[placeName]
+        evState.visitedPlaces[placeName] = true
+        pushEvent("banner", "区域横幅 " .. placeName .. (firstV and " (初访)" or " (重游)"), {
+          banner = bannerText,
+          placeName = placeName,
+          firstVisit = firstV,
+          fn = roomIntro and roomIntro.lastFn or nil,
+          source = "biome_banner",
+        })
+      end
+      if exitHudKey and exitHudKey ~= prev.doorHudKey then
+        local destPlace = exitHudPlace or "下一区域"
+        local firstV = not evState.visitedPlaces[destPlace]
+        pushEvent("door_hud", "过门提示 前往" .. destPlace .. (firstV and " (初访)" or " (重游)"), {
+          placeName = destPlace,
+          firstVisit = firstV,
+          doorId = exitHudDoorId,
+          targetMap = exitHudTargetMap,
+          promptType = exitHudPromptType,
         })
       end
       if dlgKey and dlgKey ~= prev.dlgKey then
@@ -1526,6 +1628,7 @@ do
     prev.speechCount = speechCount
     prev.speechCue = speechCue
     prev.bannerText = bannerText
+    prev.doorHudKey = exitHudKey or prev.doorHudKey
     prev.dlgKey = dlgKey
     prev.boonKey = boonKey
     prev.grantSeq = grantSeq or prev.grantSeq or 0

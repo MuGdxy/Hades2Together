@@ -2579,6 +2579,152 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         self.assertIn("releasePending", own_text)
         self.assertIn("moveX = 0, moveY = 0, buttons = 0", own_text)
 
+        # Run 11e: guest-probe banner/door_hud + readable placeName + firstVisit + ally name
+        self.assertIn("resolvePlaceName", text)
+        self.assertIn('"door_hud"', text)
+        self.assertIn("firstVisit", text)
+        self.assertIn("placeName", text)
+        self.assertIn("Location_BiomeF", text)
+        self.assertIn("三岔路口", text)
+        self.assertIn("厄瑞玻斯", text)
+
+    def test_run11e_banner_hud_wakeup_first_visit_and_lore_skills(self) -> None:
+        """Run 11e: readable placeName mapping, banner_hud priority ~74 wakeup, firstVisit tracking, and immersion meta-knowledge skills."""
+        # 1. Place name mapping (zh-CN glyph-safe)
+        self.assertEqual(blackboard.resolve_place_name("Location_BiomeF"), "厄瑞玻斯")
+        self.assertEqual(blackboard.resolve_place_name("Hub_Main"), "三岔路口")
+        self.assertEqual(blackboard.resolve_place_name("Hub_PreRun"), "备战区")
+        self.assertEqual(blackboard.resolve_place_name("F_Opening02"), "厄瑞玻斯")
+        self.assertEqual(blackboard.resolve_place_name("Location_BiomeG"), "俄刻阿诺斯")
+        self.assertEqual(blackboard.resolve_place_name("Location_BiomeI"), "塔耳塔洛斯")
+
+        # 2. Priority ordering & critical event immediate flush
+        self.assertEqual(dual.TRIGGER_PRIORITY["banner_hud"], 74)
+        self.assertGreater(dual.TRIGGER_PRIORITY["boon_modal"], dual.TRIGGER_PRIORITY["banner_hud"])
+        self.assertGreater(dual.TRIGGER_PRIORITY["arrived_interact"], dual.TRIGGER_PRIORITY["banner_hud"])
+        self.assertGreater(dual.TRIGGER_PRIORITY["banner_hud"], dual.TRIGGER_PRIORITY["hp_drop"])
+        self.assertGreater(dual.TRIGGER_PRIORITY["banner_hud"], dual.TRIGGER_PRIORITY["room_clear"])
+        self.assertGreater(dual.TRIGGER_PRIORITY["banner_hud"], dual.TRIGGER_PRIORITY["game_event"])
+        self.assertIn("banner", dual.CRITICAL_GAME_EVENTS)
+        self.assertIn("door_hud", dual.CRITICAL_GAME_EVENTS)
+        self.assertIn("banner_hud", dual.LOW_TIER_SLOW_TRIGGERS)
+
+        # 3. Runner event ingest: door_hud previews firstVisit without consuming it; banner consumes firstVisit
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+            dispatched: list[tuple[str, list[dict[str, Any]]]] = []
+
+            class DummyBrain:
+                model_id = "dummy"
+                def ask_json(self, *a, **kw): return {"ok": True, "data": {}}
+                def steer_or_cancel(self, *a, **kw): return {"preempted": False}
+                def close(self): pass
+
+            runner = dual.DualBrainRunner(
+                client=client, fast_brain=DummyBrain(), slow_brain=DummyBrain(),
+                goal="duration", max_seconds=5.0, enable_voice=False,
+            )
+            runner._trigger_slow = lambda reason, screenshot_path=None, game_events=None: dispatched.append((reason, list(game_events or []))) or True
+
+            # Door HUD preview for Erebus -> firstVisit=True, does NOT mark Erebus visited yet
+            view1 = {
+                "room": {"name": "Hub_PreRun", "inst": 1, "hubLocal": True},
+                "hero": {"x": 100.0, "y": 100.0, "hp": 50, "maxHp": 50},
+                "events": [{"seq": 1, "kind": "door_hud", "room": "Hub_PreRun", "summary": "过门提示", "data": {"targetMap": "Location_BiomeF"}}],
+            }
+            trigs1 = runner._ingest_game_events(view1, now=1.0, navigate_hub=True)
+            self.assertEqual(trigs1, ["banner_hud"])
+            self.assertEqual(dispatched[-1][1][0]["data"]["placeName"], "厄瑞玻斯")
+            self.assertTrue(dispatched[-1][1][0]["data"]["firstVisit"])
+
+            # Actual Erebus banner arrival -> STILL firstVisit=True, and marks Erebus visited
+            view2 = {
+                "room": {"name": "F_Opening02", "inst": 2, "hubLocal": False},
+                "hero": {"x": 500.0, "y": 500.0, "hp": 50, "maxHp": 50},
+                "events": [{"seq": 2, "kind": "banner", "room": "F_Opening02", "summary": "区域横幅", "data": {"banner": "Location_BiomeF"}}],
+            }
+            trigs2 = runner._ingest_game_events(view2, now=2.0, navigate_hub=True)
+            self.assertEqual(trigs2, ["banner_hud"])
+            self.assertEqual(dispatched[-1][1][0]["data"]["placeName"], "厄瑞玻斯")
+            self.assertTrue(dispatched[-1][1][0]["data"]["firstVisit"])
+
+            # Second banner for Erebus -> firstVisit=False (returning familiarity)
+            view3 = {
+                "room": {"name": "F_Combat01", "inst": 3, "hubLocal": False},
+                "hero": {"x": 500.0, "y": 500.0, "hp": 50, "maxHp": 50},
+                "events": [{"seq": 3, "kind": "banner", "room": "F_Combat01", "summary": "区域横幅", "data": {"banner": "Location_BiomeF"}}],
+            }
+            runner._ingest_game_events(view3, now=3.0, navigate_hub=True)
+            self.assertFalse(dispatched[-1][1][0]["data"]["firstVisit"])
+            self.assertEqual(runner.stats["bannerHudTriggers"], 3)
+            self.assertIn("厄瑞玻斯", runner.stats["bannerPlacesSeen"])
+
+            # Prompt builder surfaces Chinese placeName + firstVisit + immersion instruction
+            prompt = dual.build_slow_prompt(
+                view2, blackboard.DEFAULT_PLAN, "banner_hud", [], [],
+                game_events=dispatched[1][1],
+            )
+            self.assertIn("地名[厄瑞玻斯](首次抵达)", prompt)
+            self.assertIn("好奇心与探索欲", prompt)
+
+        # 4. Immersion meta-knowledge skills: all 3 pillars present, ZERO font-atlas/glyph restrictions in ANY SKILL.md,
+        # and asymmetric rookie Seat 1 (no hades2-world-lore) vs veteran guide Seat 2 (full hades2-world-lore).
+        lore_skill = (ROOT / "tools" / "player" / "skills" / "hades2-world-lore" / "SKILL.md").read_text(encoding="utf-8")
+        persona_skill = (ROOT / "tools" / "player" / "skills" / "duo-coop-persona" / "SKILL.md").read_text(encoding="utf-8")
+        for needle in ("过门 HUD / 大区横幅沉浸联想", "初见探索欲 vs 熟门熟路", "NPC 情感记忆与送礼熟稔度成长", "三岔路口", "厄瑞玻斯", "花蜜", "firstVisit=true"):
+            self.assertIn(needle, lore_skill)
+        for needle in ("banner_hud", "firstVisit=true", "花蜜", "赫卡忒", "萌新", "向导"):
+            self.assertIn(needle, persona_skill)
+        for sk_path in sorted((ROOT / "tools" / "player" / "skills").glob("*/SKILL.md")):
+            sk_txt = sk_path.read_text(encoding="utf-8")
+            for forbidden in ("3523", "字库", "生僻字", "缺字", "白名单", "安全集"):
+                self.assertNotIn(forbidden, sk_txt, f"{sk_path.name} must not burden LLM with font-atlas restriction '{forbidden}'")
+
+        self.assertIn("hades2-world-lore", showcase.DUO_PROFILES[1].get("exclude_slow_skills", ()))
+        self.assertNotIn("hades2-world-lore", showcase.DUO_PROFILES[2].get("exclude_slow_skills", ()))
+        s1_pre, s1_sk = dual.build_role_preamble("slow", exclude_skills=showcase.DUO_PROFILES[1].get("exclude_slow_skills"))
+        s2_pre, s2_sk = dual.build_role_preamble("slow", exclude_skills=showcase.DUO_PROFILES[2].get("exclude_slow_skills"))
+        self.assertNotIn("hades2-world-lore", s1_sk)
+        self.assertNotIn("hades2-world-lore", s1_pre)
+        self.assertIn("hades2-world-lore", s2_sk)
+        self.assertIn("hades2-world-lore", s2_pre)
+
+    def test_run11e_nameplate_personas_and_guests_layout_wiring(self) -> None:
+        """Run 11e: 星光/墨渊 glyphs are in official zh-CN whitelist; nameplate font, rename command, and --layout guests are wired cleanly."""
+        glyphs = blackboard.load_hades2_zh_glyphs()
+        for ch in "星光墨渊":
+            self.assertIn(ch, glyphs, f"Nameplate glyph {ch} must be in official zh-CN font atlas")
+        self.assertEqual(blackboard.sanitize_hades2_zh_text("星光"), "星光")
+        self.assertEqual(blackboard.sanitize_hades2_zh_text("墨渊"), "墨渊")
+
+        nameplates_lua = (ROOT / "src" / "hack" / "nameplates.lua").read_text(encoding="utf-8")
+        self.assertIn('Font = "LatoBold"', nameplates_lua)
+
+        auth_probe = (ROOT / "tools" / "dual" / "authority-probe.lua")
+        self.assertFalse(auth_probe.read_bytes().startswith(b"\xef\xbb\xbf"), "authority-probe.lua must not have UTF-8 BOM")
+        auth_text = auth_probe.read_text(encoding="utf-8")
+        self.assertIn("^rename (%d+) (.+)$", auth_text)
+        self.assertIn("dual-rename-status.txt", auth_text)
+        self.assertIn("hubSt.peersSent = {}", auth_text)
+
+        dual_ps1 = (ROOT / "tools" / "dual" / "dual.ps1").read_text(encoding="utf-8")
+        self.assertIn("UTF8Encoding $false", dual_ps1)
+
+        trio_ps1 = (ROOT / "tools" / "trio" / "trio.ps1").read_text(encoding="utf-8")
+        self.assertIn("'rename'", trio_ps1)
+        self.assertIn("'--layout'", trio_ps1)
+        self.assertIn("'guests'", trio_ps1)
+
+        live_ps1_bytes = (ROOT / "tools" / "player" / "live-dual-showcase.ps1").read_bytes()
+        live_ps1 = live_ps1_bytes.decode("utf-8-sig")
+        self.assertIn("'rename', '1', '星光'", live_ps1)
+        self.assertIn("'rename', '2', '墨渊'", live_ps1)
+        self.assertIn("'rename', '1', 'Guest1'", live_ps1)
+        self.assertIn("'rename', '2', 'Guest2'", live_ps1)
+        self.assertIn("'--layout', 'guests'", live_ps1)
+
 
 if __name__ == "__main__":
     unittest.main()

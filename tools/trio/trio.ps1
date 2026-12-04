@@ -2024,6 +2024,21 @@ function Invoke-TrioAction([string[]]$Words) {
             if ($line -cnotmatch '\Ahp seat=') { throw "trio hp: $line" }
             return [ordered]@{ hp = $line }
         }
+        'rename' {
+            # trio rename <1|2> <name>: live-update a seat's display name (UTF-8 supported, e.g. showcase personas).
+            if ($Words.Count -ne 3 -or $Words[1] -cnotin '1', '2' -or [string]::IsNullOrWhiteSpace($Words[2]) -or $Words[2] -match '[\r\n]') {
+                throw 'Use trio rename <1|2> <name>.'
+            }
+            $info = Get-TrioInfo
+            $path = "$(Get-TrioProfile $info 'server')\dual-rename-status.txt"
+            Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            Write-DualControl $info @("rename $($Words[1]) $($Words[2])") 'server'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline -and !(Test-Path -LiteralPath $path)) { Start-Sleep -Milliseconds 50 }
+            $line = Read-DualText $path
+            if ($line -cnotmatch '\Arename seat=') { throw "trio rename: $line" }
+            return [ordered]@{ rename = $line }
+        }
         'godkeep' {
             # trio godkeep on|off: a reset keeps the god state (pre-state protection through a checkpoint restore).
             if ($Words.Count -ne 2 -or $Words[1] -cnotin 'on', 'off') { throw 'Use trio godkeep on|off.' }
@@ -2359,8 +2374,11 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$instance) { $instance = 1 }
             $state = Join-Path (Get-RecordStore) $(if ($instance -gt 1) { "record-state-$instance.json" } else { 'record-state.json' })
             if ($Words.Count -ge 2 -and $Words[1] -ceq 'start') {
-                if ($Words.Count -ne 3 -or $Words[2] -cnotmatch '\A[A-Za-z0-9_-]{1,40}\z') { throw 'Use trio record start <label> | trio record stop.' }
-                $argList = @('start', '--state', $state, '--label', $Words[2], '--layout', 'trio', '--out', (Join-Path (Get-RecordStore) 'recordings'), '--instance', "$instance")
+                $layout = 'trio'
+                $validStart = ($Words.Count -eq 3) -or ($Words.Count -eq 5 -and $Words[3] -ceq '--layout' -and $Words[4] -cin @('trio', 'guests'))
+                if (!$validStart -or $Words[2] -cnotmatch '\A[A-Za-z0-9_-]{1,40}\z') { throw 'Use trio record start <label> [--layout trio|guests] | trio record stop.' }
+                if ($Words.Count -eq 5) { $layout = $Words[4] }
+                $argList = @('start', '--state', $state, '--label', $Words[2], '--layout', $layout, '--out', (Join-Path (Get-RecordStore) 'recordings'), '--instance', "$instance")
                 foreach ($pair in @(@('authority', 'server'), @('guest', 'guest1'), @('guest2', 'guest2'))) {
                     $process = Get-DualProcess $info $pair[1]
                     if ($process) { $argList += @("--$($pair[0])-pid", "$($process.Id)") }
@@ -2379,12 +2397,12 @@ function Invoke-TrioAction([string[]]$Words) {
                 return $started
             }
             if ($Words.Count -eq 2 -and $Words[1] -ceq 'stop') { return Invoke-RecordPython @('stop', '--state', $state, '--instance', "$instance") }
-            throw 'Use trio record start <label> | trio record stop.'
+            throw 'Use trio record start <label> [--layout trio|guests] | trio record stop.'
         }
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | shots | parity [out.md] | tile ' +
                 '| (inside run:) prepare [Setup.exe] | start | recover | stop | reload | fault server|1|2 scripterror | reset [safe|<cp>] | reset new <map> [--preset <p>] [--set <path=value>]... | checkpoint save|forget|delete <name> | checkpoint list | state get|set|apply|dump ... | boss status|hp|phase|kill|spawns ... | screen status|close runclear | enter <map> [timeout] | input <1|2> <x> <y> [s] [Attack1|Attack2|Attack3|Rush|Use|Shout...] [aim <deg>] | input <1|2> script <x>,<y>,<A+B|0>,<s>[,<aim>]... | weapon <1|2> <Weapon> | trait <1|2> add <Trait> [Rarity] | trait <1|2> remove <Trait> ' +
-                '| god <1|2|all> on|off|lock | hurt <1|2> <n> [<1|2> <n> ...] | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | talk <1|2> use [npc]|advance|cancel|choose <k>|vote <k> | talk status | talk mainline <TextLines> on|off|clear | npc queue <NPC> <TextLines> [seat]|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list | godkeep on|off | hp <1|2> <n|max> | seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...] | wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n> | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status | questlog <seat> view|cashout <quest> | questlog status [quest] | story status | story initiator <seat>|none | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label>|stop' }
+                '| god <1|2|all> on|off|lock | hurt <1|2> <n> [<1|2> <n> ...] | strike <1|2> <n> [special] | loot <LootName>|none | met <LootName> | talk <1|2> use [npc]|advance|cancel|choose <k>|vote <k> | talk status | talk mainline <TextLines> on|off|clear | npc queue <NPC> <TextLines> [seat]|spawn <NPC> [seat] [variant]|bring <1|2> <NPC>|list | godkeep on|off | hp <1|2> <n|max> | rename <1|2> <name> | seatctx on|off|status|clear|integrity [seat]|fields [seat] [key ...] | wallet [seat] [Resource ...] | wallet set <seat> <Resource> <n> | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status | questlog <seat> view|cashout <quest> | questlog status [quest] | story status | story initiator <seat>|none | latency <1|2|all> <rtt> [jitter] | ready <1|2> <mode> | net <1|2> [drop|pause <s>] | mouse [passthrough on|off] | bots start|status|stop ... | record start <label> [--layout trio|guests]|stop' }
         }
     }
 }

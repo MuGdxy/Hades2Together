@@ -211,7 +211,8 @@ function Write-DualControl($Info, [string[]]$Lines, [string]$Authority = 'author
     $path = "$($Info.Root)\$Authority\profile\Hades2Together\dual-control.txt"
     $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
     try {
-        $bytes = [Text.Encoding]::ASCII.GetBytes((($Lines | ForEach-Object { $_ + "`n" }) -join ''))
+        $utf8 = New-Object Text.UTF8Encoding $false
+        $bytes = $utf8.GetBytes((($Lines | ForEach-Object { $_ + "`n" }) -join ''))
         $stream.Write($bytes, 0, $bytes.Length)
     } finally { $stream.Dispose() }
 }

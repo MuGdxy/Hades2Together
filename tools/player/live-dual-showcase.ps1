@@ -190,13 +190,18 @@ try {
     }
 
     Start-Sleep -Seconds 1.0
+    # Rename online seats to their showcase persona names so teammate overhead nameplates show 星光 / 墨渊 (restored in finally).
+    $rn1 = TrioSoft @('rename', '1', '星光')
+    $rn2 = TrioSoft @('rename', '2', '墨渊')
+    Note "seat names set: seat1=$($rn1.rename) seat2=$($rn2.rename)"
+    Start-Sleep -Milliseconds 600
     $g1_0 = Read-GuestState 1
     $g2_0 = Read-GuestState 2
     Note "baseline guest1: localHub=$($g1_0.localHub) ownArrow=$($g1_0.ownArrow) pad=$($g1_0.padPhase)(app=$($g1_0.padApplied),ref=$($g1_0.padRefused)) grantFx=$($g1_0.grantFx) vgErrors=$($g1_0.vgErrors) persist=$($g1_0.persist) platform=$($g1_0.platform) intro=$($g1_0.introPlayed)/$($g1_0.introBanners)"
     Note "baseline guest2: localHub=$($g2_0.localHub) ownArrow=$($g2_0.ownArrow) pad=$($g2_0.padPhase)(app=$($g2_0.padApplied),ref=$($g2_0.padRefused)) grantFx=$($g2_0.grantFx) vgErrors=$($g2_0.vgErrors) persist=$($g2_0.persist) platform=$($g2_0.platform) intro=$($g2_0.introPlayed)/$($g2_0.introBanners)"
 
     if (!$NoRecord) {
-        $rec = TrioSoft @('record', 'start', 'agentplayer-showcase')
+        $rec = TrioSoft @('record', 'start', 'agentplayer-showcase', '--layout', 'guests')
         if ($rec) { Note "recording started: $($rec | ConvertTo-Json -Compress)" }
         Start-Sleep -Seconds 1.0
     }
@@ -294,6 +299,10 @@ try {
             Note "recording stopped: $videoFile"
         }
     }
+    # Always restore default trio seat names so other Trio tests keep seeing Guest1 / Guest2.
+    $rst1 = TrioSoft @('rename', '1', 'Guest1')
+    $rst2 = TrioSoft @('rename', '2', 'Guest2')
+    Note "seat names restored: seat1=$($rst1.rename) seat2=$($rst2.rename)"
     Save-Rows
 }
 

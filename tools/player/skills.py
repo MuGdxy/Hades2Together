@@ -61,12 +61,15 @@ def _parse_frontmatter(raw: str) -> tuple[dict[str, object], str]:
 def load_skills(
     skills_dir: str | Path | None = None,
     role: str | None = None,
+    exclude_names: Iterable[str] | None = None,
 ) -> list[SkillDoc]:
-    """Load all `*/SKILL.md` files under `skills_dir`, optionally filtered by `role` (`fast`|`slow`)."""
+    """Load all `*/SKILL.md` files under `skills_dir`, optionally filtered by `role` (`fast`|`slow`)
+    and excluding any skill names in `exclude_names` (e.g. withholding lore encyclopedia from a rookie seat)."""
     root = Path(skills_dir) if skills_dir is not None else DEFAULT_SKILLS_DIR
     if not root.is_dir():
         return []
     wanted_role = role.strip().lower() if isinstance(role, str) and role.strip() else None
+    excluded = {str(n).strip().lower() for n in (exclude_names or ()) if str(n).strip()}
 
     docs: list[SkillDoc] = []
     for skill_file in sorted(root.glob("*/SKILL.md"), key=lambda p: p.parent.name.lower()):
@@ -76,6 +79,8 @@ def load_skills(
             continue
         meta, body = _parse_frontmatter(raw)
         name = str(meta.get("name") or skill_file.parent.name).strip()
+        if excluded and (name.lower() in excluded or skill_file.parent.name.lower() in excluded):
+            continue
         desc = str(meta.get("description") or "").strip()
         applies_raw = meta.get("applies_to")
         if isinstance(applies_raw, list) and applies_raw:

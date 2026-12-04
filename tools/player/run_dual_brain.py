@@ -52,6 +52,7 @@ from blackboard import (  # noqa: E402
     default_state_dir,
     format_overhead_thought,
     normalize_stance,
+    resolve_place_name,
 )
 from cli import (  # noqa: E402
     BUTTON_BITS,
@@ -84,6 +85,7 @@ TRIGGER_PRIORITY: dict[str, int] = {
     "urgent_voice": 85,
     "ally_down": 82,
     "low_hp": 78,
+    "banner_hud": 74,
     "hp_drop": 62,
     "ally_revived": 52,
     "reward_ready": 48,
@@ -99,14 +101,15 @@ TRIGGER_PRIORITY: dict[str, int] = {
 
 DECISION_TRIGGERS: frozenset[str] = frozenset({"boon_modal", "shop_modal", "dialogue_open", "door_choice", "arrived_interact", "urgent_voice", "hero_down", "last_stand_used"})
 COMBAT_TRIGGERS: frozenset[str] = frozenset(
-    {"combat_start", "stance_review", "hp_drop", "low_hp", "ally_down", "ally_revived", "voice_command", "hub_greet", "hub_prerun", "erebus_enter", "game_event", "room_clear", "reward_ready"}
+    {"combat_start", "stance_review", "hp_drop", "low_hp", "ally_down", "ally_revived", "banner_hud", "voice_command", "hub_greet", "hub_prerun", "erebus_enter", "game_event", "room_clear", "reward_ready"}
 )
-CRITICAL_GAME_EVENTS: frozenset[str] = frozenset({"boon_open", "dialogue_open", "dialogue_line", "hero_down", "last_stand_used", "low_hp", "ally_down"})
+CRITICAL_GAME_EVENTS: frozenset[str] = frozenset({"boon_open", "dialogue_open", "dialogue_line", "hero_down", "last_stand_used", "low_hp", "ally_down", "banner", "door_hud"})
 EVENT_COALESCE_SEC: float = 0.35
 
 LOW_TIER_SLOW_TRIGGERS: frozenset[str] = frozenset({
     "arrived_interact",
     "boon_modal",
+    "banner_hud",
     "reward_ready",
     "erebus_enter",
     "hub_prerun",
@@ -203,9 +206,13 @@ FAST_JSON_SCHEMA_FOOTER = """严格输出单个紧凑 JSON 对象（严禁调用
 }"""
 
 
-def build_role_preamble(role: str, skills_dir: str | Path | None = None) -> tuple[str, list[str]]:
+def build_role_preamble(
+    role: str,
+    skills_dir: str | Path | None = None,
+    exclude_skills: tuple[str, ...] | list[str] | set[str] | None = None,
+) -> tuple[str, list[str]]:
     """Load role-matched SKILL.md files and build the one-time warm-session preamble."""
-    docs = load_skills(skills_dir=skills_dir, role=role)
+    docs = load_skills(skills_dir=skills_dir, role=role, exclude_names=exclude_skills)
     names = skill_names(docs)
     skills_xml = render_injected_skills(docs, role=role)
     footer = SLOW_JSON_SCHEMA_FOOTER if role == "slow" else FAST_JSON_SCHEMA_FOOTER
@@ -280,6 +287,9 @@ def build_slow_prompt(
             edata = e.get("data") if isinstance(e.get("data"), dict) else None
             if edata:
                 extras: list[str] = []
+                if edata.get("placeName"):
+                    visit_tag = "首次抵达" if edata.get("firstVisit", True) else "再次造访"
+                    extras.append(f"地名[{edata['placeName']}]({visit_tag})")
                 if edata.get("speakerName") and edata.get("text"):
                     extras.append(f"台词[{edata['speakerName']}]: {edata['text']}")
                 elif edata.get("text"):
@@ -318,10 +328,17 @@ def build_slow_prompt(
         parts.append("结合金币与商品列表立即输出 shopDecision（buy/skip），thoughtStance 设为 decision，直给 JSON!")
     elif trigger == "door_choice":
         parts.append("结合已解锁房门立即输出 doorDecision（doorId、reason），thoughtStance 设为 decision，直给 JSON!")
+    elif trigger == "banner_hud":
+        parts.append(
+            "大区横幅或过门提示刚刚出现! 请立刻按己方人设点出中文地名并自然回应"
+            "（若你是初来乍到的萌新小白，请流露真实的好奇心与探索欲，惊叹环境并向身边的向导搭档发问；"
+            "若你是熟知冥界的资深向导，请自然结合《Hades II》世界观与典故科普并提醒安全，回复搭档的提问），"
+            "输出 10-18 字自然中文短气泡（不要用[]/【】/emoji），直给 JSON!"
+        )
     elif trigger in ("hub_greet", "hub_prerun", "erebus_enter", "game_event", "room_clear", "reward_ready"):
         parts.append(
-            "极速1步结合最新游戏事件与哈迪斯2世界观，输出符合己方Gemini猫娘搭档人设的 10-18 字中文短互动（不要用[]/【】/emoji/茸）："
-            "若目标已在 InReach(<=180px) 可输出 interact；若目标尚在视口外，请按世界观方位常识（十字路去备战区走东南 se；备战区刚入场先沿东南 se 离开桥口进入武器环、严禁回踩入口桥）在 directFast 中下达 exploreDirection，直给 JSON!"
+            "极速1步结合最新游戏事件与己方人设（萌新好奇发问或向导科普接茬），输出 10-18 字自然中文短互动（不要用[]/【】/emoji）："
+            "若目标已在 InReach(<=180px) 可输出 interact；若目标尚在视口外，请在 directFast 中下达 exploreDirection（十字路向东南 se、备战区向东南 se 离开桥口进入武器环），直给 JSON!"
         )
     elif trigger in COMBAT_TRIGGERS:
         parts.append("战斗期极速决策：无需长篇分析，直接给出最合适的 stance（dodge_first/high_dps/balanced）和 10-20 字头顶短思考，直给 JSON!")
@@ -1680,6 +1697,8 @@ class DualBrainRunner:
             "dashBlockedCount": 0,
             "gameEventsProcessed": 0,
             "eventSteersTriggered": 0,
+            "bannerHudTriggers": 0,
+            "bannerPlacesSeen": [],
             "voiceSegmentsSeen": 0,
             "hubMainSeen": False,
             "hubPreRunSeen": False,
@@ -1706,6 +1725,7 @@ class DualBrainRunner:
         }
         self._requested_boon_ops: set[str] = set()
         self._initial_grant_seq: int | None = None
+        self._visited_places: set[str] = set()
 
     def _log(self, msg: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -1989,6 +2009,8 @@ class DualBrainRunner:
             return "ally_revived"
         if kind == "low_hp":
             return "low_hp"
+        if kind in ("banner", "door_hud"):
+            return "banner_hud"
         if kind == "hp_drop":
             return "hp_drop"
         if kind == "reward_ready":
@@ -2078,11 +2100,28 @@ class DualBrainRunner:
         best_trigger = "game_event"
         best_prio = -1
         for ev in batch:
+            ekind = str(ev.get("kind") or "").strip().lower()
+            if ekind in ("banner", "door_hud"):
+                edata = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+                raw_place = edata.get("placeName") or edata.get("banner") or edata.get("targetMap") or ev.get("room")
+                place_zh = resolve_place_name(str(raw_place or ""))
+                if place_zh:
+                    edata = dict(edata)
+                    edata["placeName"] = place_zh
+                    if "firstVisit" not in edata:
+                        edata["firstVisit"] = place_zh not in self._visited_places
+                    if ekind == "banner":
+                        self._visited_places.add(place_zh)
+                    ev["data"] = edata
+                    if place_zh not in self.stats["bannerPlacesSeen"]:
+                        self.stats["bannerPlacesSeen"].append(place_zh)
             trig = self._event_to_trigger(ev, navigate_hub=navigate_hub)
             pr = TRIGGER_PRIORITY.get(trig, 15)
             if pr > best_prio:
                 best_prio = pr
                 best_trigger = trig
+        if best_trigger == "banner_hud":
+            self.stats["bannerHudTriggers"] += 1
 
         shot_path: str | None = None
         if best_trigger == "boon_modal":

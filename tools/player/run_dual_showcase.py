@@ -41,8 +41,13 @@ DUO_PROFILES: dict[int, dict[str, Any]] = {
     1: {
         "persona_name": "星光",
         "persona_tag": "星光",
-        "persona_role": "元气Gemini猫娘前锋，爱冲锋报点与高爆发连击，语尾常带喵呀哼",
-        "initial_thought": "冲呀墨渊喵，先从十字路去备战区下冥界啦~",
+        "persona_role": (
+            "第一次来到冥界的元气萌新小白猫娘（前锋），对《Hades II》世界观、大釜、赫卡忒、众神与厄瑞玻斯一无所知；"
+            "见到陌生区域横幅、过门提示、发光祝福球或NPC都充满真实好奇心与探索欲，爱惊叹并向身边的资深向导墨渊发问，"
+            "打架爱挥爪冲锋带节奏"
+        ),
+        "initial_thought": "哇墨渊喵，这冒绿光的池子是哪儿呀，前面有什么好玩哒?",
+        "exclude_slow_skills": ("hades2-world-lore",),
         "default_strafe_sign": 1,
         "hub_greet_offset_sec": -0.6,
         "hub_prerun_delay_sec": 0.0,
@@ -51,8 +56,13 @@ DUO_PROFILES: dict[int, dict[str, Any]] = {
     2: {
         "persona_name": "墨渊",
         "persona_tag": "墨渊",
-        "persona_role": "傲娇冷静Gemini猫娘策应，擅长法阵控场与远程补位，嘴硬心软带哼嘛喵",
-        "initial_thought": "哼，星光别跑太快喵，本猫马上跟上啦~",
+        "persona_role": (
+            "熟知《Hades II》全部世界观、区域背景与神明典故的资深向导猫娘（策应，略带傲娇但很靠谱），专门带萌新星光逛冥界；"
+            "收到区域横幅、过门提示或看到星光的萌新提问时，自然科普三岔路口、炼金大釜、赫卡忒、厄瑞玻斯与众神典故，"
+            "提醒注意安全并用法阵掩护星光一起战斗"
+        ),
+        "initial_thought": "哼，这里是三岔路口喵，萌新星光跟紧我带你闯冥界~",
+        "exclude_slow_skills": (),
         "default_strafe_sign": -1,
         "hub_greet_offset_sec": 0.4,
         "hub_prerun_delay_sec": 0.65,
@@ -88,7 +98,6 @@ def run_dual_showcase(
 
     sk_dir = Path(skills_dir) if skills_dir is not None else DEFAULT_SKILLS_DIR
     fast_preamble, fast_skill_names = build_role_preamble("fast", skills_dir=sk_dir)
-    slow_preamble, slow_skill_names = build_role_preamble("slow", skills_dir=sk_dir)
 
     external_stop = threading.Event()
     done_lock = threading.Lock()
@@ -119,6 +128,11 @@ def run_dual_showcase(
     profile_overrides = {1: seat1_profile_dir, 2: seat2_profile_dir}
     for seat_num in (1, 2):
         prof = DUO_PROFILES[seat_num]
+        slow_preamble, slow_skill_names = build_role_preamble(
+            "slow",
+            skills_dir=sk_dir,
+            exclude_skills=prof.get("exclude_slow_skills"),
+        )
         seat_state = root / f"seat{seat_num}"
         seat_cwd = seat_state / "brain_cwd"
         seat_cwd.mkdir(parents=True, exist_ok=True)

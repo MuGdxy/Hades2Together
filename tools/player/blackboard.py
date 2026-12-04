@@ -69,6 +69,28 @@ def normalize_stance(stance: str | None) -> str:
 
 
 _HADES2_ZH_GLYPHS: frozenset[str] | None = None
+HADES2_PLACE_NAMES: dict[str, str] = {
+    "Hub_Main": "三岔路口",
+    "Location_Hub_Main": "三岔路口",
+    "Hub_PreRun": "备战区",
+    "Location_Hub_PreRun": "备战区",
+    "Location_BiomeF": "厄瑞玻斯",
+    "BiomeF": "厄瑞玻斯",
+    "Location_BiomeG": "俄刻阿诺斯",
+    "BiomeG": "俄刻阿诺斯",
+    "Location_BiomeH": "哀悼原野",
+    "BiomeH": "哀悼原野",
+    "Location_BiomeI": "塔耳塔洛斯",
+    "BiomeI": "塔耳塔洛斯",
+    "Location_BiomeN": "艾菲拉城",
+    "BiomeN": "艾菲拉城",
+    "Location_BiomeO": "色萨利裂谷",
+    "BiomeO": "色萨利裂谷",
+    "Location_BiomeP": "奥林匹斯山",
+    "BiomeP": "奥林匹斯山",
+    "Location_BiomeQ": "奥林匹斯之巅",
+    "BiomeQ": "奥林匹斯之巅",
+}
 HADES2_ZH_SYNONYMS: dict[str, str] = {
     "叼": "拿",
     "岚": "星",
@@ -122,6 +144,21 @@ def sanitize_hades2_zh_text(text: str) -> str:
         else:
             out.append(ch)
     return "".join(out)
+
+
+def resolve_place_name(raw: str | None) -> str:
+    """Map internal Hades II biome/room/banner keys to readable zh-CN place names (whitelist-safe)."""
+    key = str(raw or "").strip()
+    if not key:
+        return ""
+    if key in HADES2_PLACE_NAMES:
+        return sanitize_hades2_zh_text(HADES2_PLACE_NAMES[key])
+    if len(key) >= 2 and key[1] == "_" and f"Biome{key[0].upper()}" in HADES2_PLACE_NAMES:
+        return sanitize_hades2_zh_text(HADES2_PLACE_NAMES[f"Biome{key[0].upper()}"])
+    for known_key, label in HADES2_PLACE_NAMES.items():
+        if known_key in key:
+            return sanitize_hades2_zh_text(label)
+    return sanitize_hades2_zh_text(key)
 
 
 def format_overhead_thought(
