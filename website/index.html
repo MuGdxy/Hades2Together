@@ -6,8 +6,8 @@
   <meta name="description" content="" data-copy="description" data-attribute="content">
   <meta name="theme-color" content="#101613">
   <title data-copy="title">Hades2Together</title>
-  <link rel="stylesheet" href="./assets/site.css?v=m0-5">
-  <script type="module" src="./assets/site.js?v=m0-3"></script>
+  <link rel="stylesheet" href="./assets/site.css?v=m0-6">
+  <script type="module" src="./assets/site.js?v=m0-4"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-copy="skip"></a>
@@ -43,10 +43,12 @@
         </h1>
         <p class="hero-description" data-copy="heroDescription"></p>
         <div class="hero-actions">
-          <a class="button button-primary" href="#download" data-copy="heroAction"></a>
+          <a id="hero-download-btn" class="button button-primary" href="#download" data-copy="heroAction"></a>
+          <a class="button button-secondary" href="./launcher/" data-launcher-link data-copy="launcherBannerAction"></a>
           <a class="button button-secondary" href="#showcase" data-copy="heroShowcaseAction"></a>
           <button type="button" class="button button-secondary" data-open-milestones aria-haspopup="dialog" aria-controls="story-warning" data-copy="heroStoryAction" disabled></button>
         </div>
+        <p class="hero-release-meta" id="hero-release-meta" role="status" aria-live="polite"></p>
         <dl class="hero-stats">
           <div>
             <dt data-copy="statChecksValue"></dt>

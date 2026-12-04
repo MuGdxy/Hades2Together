@@ -150,7 +150,23 @@ nav a:hover, .site-footer a:hover {
 }
 
 .hero-inner {
-  padding-block: clamp(4.2rem, 8vw, 7.2rem) clamp(3.6rem, 7vw, 5.5rem);
+  padding-block: clamp(2rem, 3.8vw, 3.2rem) clamp(2.4rem, 4.2vw, 3.4rem);
+}
+
+.hero-release-meta {
+  margin-top: .85rem;
+  font-size: .88rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem 1rem;
+}
+
+.hero-release-meta a {
+  color: var(--gold);
+  text-decoration: underline;
+  text-underline-offset: .22em;
 }
 
 .eyebrow {

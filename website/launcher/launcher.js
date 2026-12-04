@@ -13,7 +13,8 @@ const copy = {
     heroEyebrow: "V0.1.0 LAUNCHER · RUST + TAURI 2 · CLI-FIRST",
     heroTitle: "Launcher Guide: GUI Screenshots & Matching CLI Commands",
     heroDesc: "Every button in the Hades2Together desktop launcher calls the exact same Rust h2t-core logic as the standalone h2t CLI. Human players get one-click dark-gold controls; personal AI Agents get deterministic Unix subcommands with --json output and complete --help.",
-    heroDownloadCta: "Go to Downloads",
+    heroDownloadCta: "Download Latest Release",
+    heroDownloadReady: "Download {tag}",
     heroWorkflowsCta: "Browse 6 GUI × CLI Workflows",
     heroRefCta: "Full CLI Command Table",
     statBinValue: "4.2 MB + 11.3 MB",
@@ -143,7 +144,8 @@ const copy = {
     heroEyebrow: "V0.1.0 跨平台启动器 · RUST + TAURI 2 · CLI-FIRST",
     heroTitle: "启动器使用方法：GUI 图形界面 × CLI 对应命令",
     heroDesc: "Hades2Together 桌面启动器的每一个按钮，底层都与独立 `h2t` 命令行工具调用同一套 Rust `h2t-core` 核心逻辑。人类玩家可直接点按暗金界面开黑；你的个人 Agent 也能通过标准 Unix 子命令、`--json` 输出与完备 `--help` 实现全自动配置与入房。",
-    heroDownloadCta: "前往下载区",
+    heroDownloadCta: "立即下载最新版本",
+    heroDownloadReady: "立即下载 {tag}",
     heroWorkflowsCta: "查看 6 大功能图文与命令",
     heroRefCta: "CLI 全命令与退出码速查",
     statBinValue: "4.2 MB + 11.3 MB",
@@ -297,17 +299,71 @@ function applyLanguage(lang) {
   }
 
   const hash = buildStateHash({ lang: currentLang });
-  for (const id of ["brand-link", "nav-home-link", "back-link", "hero-download-link"]) {
+  for (const id of ["brand-link", "nav-home-link", "back-link"]) {
     const link = document.getElementById(id);
     if (link) {
-      const base = id === "hero-download-link" ? "../#download" : `../${hash}`;
-      link.setAttribute("href", base);
+      link.setAttribute("href", `../${hash}`);
     }
   }
   const techLink = document.getElementById("nav-tech-link");
   if (techLink) techLink.setAttribute("href", `../tech/${hash}`);
   const milestonesLink = document.getElementById("nav-milestones-link");
   if (milestonesLink) milestonesLink.setAttribute("href", `../milestones/${hash}`);
+  updateHeroDownload();
+}
+
+let latestRelease = null;
+function updateHeroDownload() {
+  const dl = document.getElementById("hero-download-link");
+  if (!dl) return;
+  const dict = copy[currentLang];
+  if (latestRelease && latestRelease.url) {
+    dl.setAttribute("href", latestRelease.url);
+    dl.removeAttribute("target");
+    dl.removeAttribute("rel");
+    dl.textContent = dict.heroDownloadReady.replace("{tag}", latestRelease.tag);
+  } else {
+    dl.setAttribute("href", "https://github.com/MuGdxy/Hades2Together/releases");
+    dl.setAttribute("target", "_blank");
+    dl.setAttribute("rel", "noopener noreferrer");
+    dl.textContent = dict.heroDownloadCta;
+  }
+}
+
+async function resolveLatestRelease() {
+  const assetPath = "/MuGdxy/Hades2Together/releases/download/";
+  const modPattern = /^Hades2Together-(?:Launcher|Mod)-[0-9A-Za-z._-]+\.zip$/;
+  try {
+    const res = await fetch("https://api.github.com/repos/MuGdxy/Hades2Together/releases?per_page=20", {
+      headers: { Accept: "application/vnd.github+json" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return;
+    const releases = await res.json();
+    if (!Array.isArray(releases)) return;
+    for (const rel of releases) {
+      if (rel?.draft !== false || !rel.tag_name) continue;
+      let fallback = null;
+      for (const a of rel.assets ?? []) {
+        if (a?.state !== "uploaded" || typeof a?.name !== "string") continue;
+        const isExe = a.name === "Hades2Together-Setup.exe";
+        const isZip = !isExe && modPattern.test(a.name);
+        if (!isExe && !isZip) continue;
+        try {
+          const u = new URL(a.browser_download_url);
+          if (u.origin === "https://github.com" && u.pathname.startsWith(assetPath) && u.pathname.endsWith(`/${a.name}`)) {
+            if (isExe) { latestRelease = { tag: rel.tag_name, url: u.href }; updateHeroDownload(); return; }
+            if (!fallback) fallback = { tag: rel.tag_name, url: u.href };
+          }
+        } catch {
+          // ignore malformed asset URL
+        }
+      }
+      if (fallback) { latestRelease = fallback; updateHeroDownload(); return; }
+    }
+  } catch {
+    // offline fallback keeps GitHub Releases link
+  }
 }
 
 for (const btn of languageButtons) {
@@ -367,3 +423,4 @@ if (lightboxClose && lightbox) {
 }
 
 applyLanguage(currentLang);
+resolveLatestRelease();

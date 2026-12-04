@@ -19,6 +19,7 @@ export default {
   "heroLineTwo": "together.",
   "heroDescription": "Play Hades II in native multi-window co-op on Windows—from the opening night in Erebus through Olympus, the final battle, full credits, and the Fates epilogue—with one shared authoritative world and zero changes to your real saves.",
   "heroAction": "Download for Windows",
+  "heroDownloadReady": "Download {tag}",
   "heroShowcaseAction": "Watch 85s live gameplay",
   "heroStoryAction": "M0 Story Milestones (spoilers)",
   "statChecksValue": "105 / 105",

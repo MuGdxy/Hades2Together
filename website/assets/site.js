@@ -19,6 +19,8 @@ const languageButtons = document.querySelectorAll("[data-language]");
 const releaseTitle = document.querySelector("#release-title");
 const releaseDetail = document.querySelector("#release-detail");
 const installerLink = document.querySelector("#installer-link");
+const heroDownloadBtn = document.querySelector("#hero-download-btn");
+const heroReleaseMeta = document.querySelector("#hero-release-meta");
 const storyTriggers = document.querySelectorAll("[data-open-milestones]");
 const techLinks = document.querySelectorAll("[data-tech-link]");
 const launcherLinks = document.querySelectorAll("[data-launcher-link]");
@@ -174,8 +176,26 @@ function renderRelease() {
 
   if (release.url) {
     installerLink.href = release.url;
+    if (heroDownloadBtn) {
+      heroDownloadBtn.href = release.url;
+      heroDownloadBtn.textContent = format(copy.heroDownloadReady);
+    }
+    if (heroReleaseMeta) {
+      heroReleaseMeta.textContent = `${format(copy.readyTitle)} · ${format(copy.readyDetail)}`;
+    }
   } else {
     installerLink.removeAttribute("href");
+    if (heroDownloadBtn) {
+      heroDownloadBtn.href = release.status === "loading"
+        ? "#download"
+        : "https://github.com/MuGdxy/Hades2Together/releases";
+      heroDownloadBtn.textContent = copy.heroAction;
+    }
+    if (heroReleaseMeta) {
+      heroReleaseMeta.textContent = release.status === "loading"
+        ? copy.loadingTitle
+        : format(copy[`${release.status}Title`]);
+    }
   }
   installerLink.hidden = !release.url;
 }

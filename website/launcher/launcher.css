@@ -7,7 +7,7 @@ body {
 
 .launcher-hero {
   position: relative;
-  padding: 56px 0 44px;
+  padding: 26px 0 28px;
   border-bottom: 1px solid rgba(228, 189, 132, 0.16);
   background:
     radial-gradient(circle at 80% 15%, rgba(61, 214, 140, 0.12), transparent 42%),
