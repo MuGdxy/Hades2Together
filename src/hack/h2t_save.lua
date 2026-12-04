@@ -26,6 +26,7 @@
 -- checkpoint restore of tools/dual/reset.lua is the candidate to move here).
 local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")
+local Hooks = import("hack/hooks.lua")
 local Session = import("protocol/session.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local Graph = import("gameplay/value_graph.lua")
@@ -66,6 +67,66 @@ local function readFile(path)
   local text = f:read("*a")
   f:close()
   return text
+end
+
+local function deepCopy(value, seen)
+  if type(value) ~= "table" then return value end
+  seen = seen or {}
+  if seen[value] then return seen[value] end
+  local copy = {}
+  seen[value] = copy
+  for k, v in next, value do copy[deepCopy(k, seen)] = deepCopy(v, seen) end
+  return setmetatable(copy, getmetatable(value))
+end
+
+local function activeMap(g)
+  if type(g.CurrentHubRoom) == "table" and type(g.CurrentHubRoom.Name) == "string" and g.CurrentHubRoom.Name ~= "" then
+    return g.CurrentHubRoom.Name
+  end
+  local run = g.CurrentRun
+  if type(run) == "table" and type(run.CurrentRoom) == "table"
+    and type(run.CurrentRoom.Name) == "string" and run.CurrentRoom.Name ~= "" then
+    return run.CurrentRoom.Name
+  end
+  return nil
+end
+
+local function hubSession(g)
+  local current, previous = g.CurrentHubRoom, g.PreviousDeathAreaRoom
+  if type(current) ~= "table" and type(previous) ~= "table" then return nil end
+  return {
+    current = type(current) == "table" and current.Name or nil,
+    previous = type(previous) == "table" and previous.Name or nil,
+  }
+end
+
+local function nextSeed(g)
+  local seeds = rawget(g, "NextSeeds") or g.NextSeeds
+  return type(seeds) == "table" and seeds[1] or nil
+end
+
+local function hasRunProgress(doc)
+  local run = doc.run
+  if type(run) ~= "table" then return false end
+  if type(run.RoomHistory) == "table" and #run.RoomHistory > 0 then return true end
+  if type(run.RunDepthCache) == "number" and run.RunDepthCache > 1 then return true end
+  if type(run.BiomeDepthCache) == "number" and run.BiomeDepthCache > 1 then return true end
+  if run.Cleared == true then return true end
+  if type(run.Hero) == "table" and type(run.Hero.Traits) == "table" and #run.Hero.Traits > 0 then return true end
+  if type(doc.hub) == "table" and (doc.hub.current ~= nil or doc.hub.previous ~= nil) then return true end
+  if run.H2TRunId ~= nil then return true end
+  return false
+end
+
+local function canTriggerMapRestore(self, g, doc)
+  if type(doc.map) ~= "string" or doc.map == "" or type(doc.run) ~= "table" then return false end
+  local inRoom = type(g.RoomData) == "table" and g.RoomData[doc.map] ~= nil
+  local inHub = type(g.HubRoomData) == "table" and g.HubRoomData[doc.map] ~= nil
+  if not (inRoom or inHub) then return false end
+  if type(g.LoadMap) ~= "function" or type(g.thread) ~= "function" then return false end
+  local cur = activeMap(g) or self.map
+  if doc.map ~= cur then return true end
+  return hasRunProgress(doc)
 end
 
 -- The world digest of a GameState (its world partition, the namespace left out).
@@ -113,6 +174,9 @@ function Game:H2TSave(map)
   if not (s and SeatContext.active(s) and s.personal and s.personal.attached and s.stock) then
     return nil, "seat context is off (no per-seat partitions)"
   end
+  if type(map) ~= "string" or map == "" then
+    map = activeMap(g)
+  end
   local dir = self:H2TSaveDir()
   local f = files(dir)
   local allowed, why = Part.pathAllowed(f.cur)
@@ -128,6 +192,7 @@ function Game:H2TSave(map)
     local gs = g.GameState
     digests = { world = worldDigest(gs), players = playerDigests(gs[Personal.SAVE_KEY]) }
     local doc = { version = Part.VERSION, kind = Part.KIND, seq = seq, savedAt = os.time(), map = map,
+      hub = hubSession(g), seed = nextSeed(g),
       gameState = gs, run = g.CurrentRun, digests = digests }
     text = Graph.encode(doc)
   end)
@@ -184,8 +249,66 @@ function Game:H2TSaveRead()
   return nil, #reasons > 0 and table.concat(reasons, "; ") or "no save"
 end
 
+-- Swaps the pending saved GameState/CurrentRun/seed/hub globals in at the
+-- very start of the stock OnPreThingCreation (RandomInit hook), mirroring
+-- tools/dual/reset.lua Reset.apply.
+function Game:H2TSaveApplyPending()
+  local pending = self.h2tPendingRestore
+  if not pending then return false end
+  self.h2tPendingRestore = nil
+  local g = rom.game
+  g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
+  if type(g.SessionState) == "table" then
+    g.SessionState.InFlashback, g.SessionState.InDreamSequence = nil, nil
+  end
+  if type(g.SetConfigOption) == "function" then
+    pcall(g.SetConfigOption, { Name = "BlockGameplayTimer", Value = false })
+  end
+  if type(g.RemoveInputBlock) == "function" then
+    pcall(g.RemoveInputBlock, { All = true })
+  end
+  g.GameState = pending.gameState
+  g.CurrentRun = pending.run
+  local seeds = rawget(g, "NextSeeds") or g.NextSeeds
+  if type(seeds) == "table" and pending.seed ~= nil then
+    seeds[1] = pending.seed
+  end
+  local hubs = type(g.HubRoomData) == "table" and g.HubRoomData or {}
+  if type(pending.hub) == "table" then
+    g.CurrentHubRoom = pending.hub.current and hubs[pending.hub.current] or nil
+    g.PreviousDeathAreaRoom = pending.hub.previous and hubs[pending.hub.previous] or nil
+  end
+  if type(pending.map) == "string" and hubs[pending.map] ~= nil and type(g.CurrentRun) == "table" then
+    g.CurrentRun.Hero = type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero or {}
+    g.CurrentRun.Hero.IsDead = true
+  end
+  local s = self:SeatContext()
+  if s and s.personal then Personal.attach(s.personal, g) end
+  if self.h2tRestore then
+    self.h2tRestore.mapApplied = true
+  end
+  return true
+end
+
+function Game:H2TSaveRandomInit(nextFn, ...)
+  if self.h2tPendingRestore and select("#", ...) == 0 then
+    local ok, err = pcall(self.H2TSaveApplyPending, self)
+    if not ok and self.h2tRestore then
+      self.h2tRestore.mapApplyError = tostring(err):gsub("%s+", " "):sub(1, 160)
+    end
+  end
+  return nextFn(...)
+end
+
+function Game:H2TSaveHooks()
+  return {
+    { "RandomInit", function(nextFn, ...) return self:H2TSaveRandomInit(nextFn, ...) end, 6 },
+  }
+end
+
 -- Once per authority process, at the first seat context refresh with a
--- GameState: the world and the players from the newest verified save.
+-- GameState: the world and the players from the newest verified save, plus
+-- optional one-shot LoadMap restoration of CurrentRun + target map + hub state.
 function Game:H2TSaveRestoreOnce()
   if self.h2tRestoreChecked or not cfg("h2tSaveRestore", false) then return end
   if not self.session or not Session.isAuthority(self.session) then return end
@@ -194,14 +317,58 @@ function Game:H2TSaveRestoreOnce()
   self.h2tRestoreChecked = true
   local doc, from = self:H2TSaveRead()
   if not doc then self.h2tRestore = { result = "none", reason = from }; return end
+  local mapLoadTriggered = canTriggerMapRestore(self, g, doc)
+  if mapLoadTriggered then
+    self.h2tPendingRestore = {
+      map = doc.map,
+      gameState = deepCopy(doc.gameState),
+      run = deepCopy(doc.run),
+      hub = doc.hub and deepCopy(doc.hub) or nil,
+      seed = doc.seed,
+    }
+  end
   g.GameState = doc.gameState
   -- the restored world's digest at once (retail and the session write the
   -- world again right after: room records, joins)
   local restoredWorld = worldDigest(g.GameState)
   local s = self:SeatContext()
   if s and s.personal then Personal.attach(s.personal, g) end -- imports the players (Personal.importSave)
-  self.h2tRestore = { result = "restored", from = from, seq = doc.seq, map = doc.map, digests = doc.digests,
-    world = restoredWorld }
+  self.h2tRestore = {
+    result = "restored",
+    from = from,
+    seq = doc.seq,
+    map = doc.map,
+    targetMap = doc.map,
+    mapLoadTriggered = mapLoadTriggered,
+    digests = doc.digests,
+    world = restoredWorld,
+  }
+  if mapLoadTriggered then
+    local loadFn = (type(self.Hooks) == "function" and Hooks.original(self:Hooks(), g, "LoadMap")) or g.LoadMap
+    if type(g.RandomInit) == "function" then
+      if type(self.Hooks) == "function" then
+        Hooks.set(self:Hooks(), g, "RandomInit", "h2tSave", function(nextFn, ...)
+          return self:H2TSaveRandomInit(nextFn, ...)
+        end, 6)
+      elseif not self._h2tRandomWrapped then
+        local orig = g.RandomInit
+        self._h2tRandomWrapped = true
+        g.RandomInit = function(...)
+          if self.h2tPendingRestore and select("#", ...) == 0 then
+            g.RandomInit = orig
+            self._h2tRandomWrapped = nil
+            pcall(self.H2TSaveApplyPending, self)
+          end
+          return orig(...)
+        end
+      end
+    elseif type(g.OnPreThingCreation) == "function" then
+      g.OnPreThingCreation({ function()
+        if self.h2tPendingRestore then pcall(self.H2TSaveApplyPending, self) end
+      end })
+    end
+    g.thread(loadFn, { Name = doc.map })
+  end
 end
 
 function Game:H2TSaveLine()

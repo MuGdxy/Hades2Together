@@ -586,10 +586,34 @@ function Web:statusSnapshot(now)
   -- h2tSave
   local lastSave = game and game.h2tSave
   local restore = game and game.h2tRestore
+  local savePlayerSet = {}
+  local function addSavePlayers(map)
+    if type(map) ~= "table" then return end
+    for name in pairs(map) do
+      if type(name) == "string" and name ~= "" then
+        savePlayerSet[name] = true
+      end
+    end
+  end
+  addSavePlayers(lastSave and lastSave.digests and lastSave.digests.players)
+  addSavePlayers(restore and restore.digests and restore.digests.players)
+  if next(savePlayerSet) == nil and sc and type(sc.personal) == "table" and type(sc.personal.players) == "table" then
+    local placeholders = type(sc.personal.placeholders) == "table" and sc.personal.placeholders or {}
+    for name in pairs(sc.personal.players) do
+      if type(name) == "string" and name ~= "" and not placeholders[name] then
+        savePlayerSet[name] = true
+      end
+    end
+  end
+  local savePlayers = {}
+  for name in pairs(savePlayerSet) do savePlayers[#savePlayers + 1] = name end
+  table.sort(savePlayers)
   local saveData = {
     saves = game and game.h2tSaveCount or 0,
     error = game and game.h2tSaveError or nil,
     dir = game and safeCall(game.H2TSaveDir, game) or nil,
+    lastMap = (lastSave and lastSave.map) or (restore and restore.map) or nil,
+    players = arr(savePlayers),
     last = lastSave and {
       seq = lastSave.seq,
       bytes = lastSave.bytes,

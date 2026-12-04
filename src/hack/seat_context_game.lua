@@ -85,6 +85,8 @@ function Game:InstallHooks()
     authlean = self:AuthleanHooks(),
     -- D111/M5.2: /DisableAudio=true PlaySpeech semantic stub (hack/headless_audio.lua).
     headlessAudio = type(self.HeadlessAudioHooks) == "function" and self:HeadlessAudioHooks() or {},
+    -- D083/D135: one-shot RandomInit swap inside OnPreThingCreation for saved map/run restore.
+    h2tSave = type(self.H2TSaveHooks) == "function" and self:H2TSaveHooks() or {},
   }, HOOKED_ELSEWHERE)
   local s = self:SeatContext()
   if s.installed then SeatContext.install(s, g, reg) end
