@@ -1,7 +1,7 @@
 {
-  "version": "m0-1",
+  "version": "v0.1.0",
   "videoBaseUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/",
-  "releaseBaseUrl": "https://github.com/MuGdxy/Hades2Together/releases",
+  "releaseBaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/tag/v0.1.0",
   "summary": {
     "edgesPassed": 105,
     "edgesTotal": 105,
@@ -78,9 +78,9 @@
       "tier": "opening",
       "badge": "6/6 PASS",
       "videoKey": "mrun/s0",
-      "durationSec": 165.2,
-      "recordedAt": "2026-12-02T20:24:19+01:00",
-      "commit": "9c6e597",
+      "durationSec": 147.9,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "新档开场与首夜流程",
         "summary": "从零存档开启第一夜，双人组队推进厄瑞玻斯开场战、首次领取阿波罗祝福并回到十字路口。",
@@ -104,8 +104,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261202-202419-455879.mp4",
-          "releaseAsset": "mrun-20261202-202419-455879.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-s0.mp4",
+          "releaseAsset": "v0.1.0-s0.mp4",
           "poster": "./thumbs/s0-01.jpg",
           "caption": {
             "zh-CN": "新档开场与首夜流程 · 实机录像",
@@ -114,7 +114,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-s0.mp4"
         },
         {
           "kind": "photo",
@@ -148,9 +149,9 @@
       "tier": "opening",
       "badge": "4/4 PASS",
       "videoKey": "mrun/s1",
-      "durationSec": 47.0,
-      "recordedAt": "2026-12-02T20:25:24+01:00",
-      "commit": "9c6e597",
+      "durationSec": 35.1,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "十字路口自由探索与出发",
         "summary": "在十字路口各自自由走动、切换备战区选武器，随后在冥界大门集合开启第二夜并解锁大釜。",
@@ -174,8 +175,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261202-202524-674047.mp4",
-          "releaseAsset": "mrun-20261202-202524-674047.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-s1.mp4",
+          "releaseAsset": "v0.1.0-s1.mp4",
           "poster": "./thumbs/s1-01.jpg",
           "caption": {
             "zh-CN": "十字路口自由探索与出发 · 实机录像",
@@ -184,7 +185,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-s1.mp4"
         },
         {
           "kind": "photo",
@@ -218,9 +220,9 @@
       "tier": "opening",
       "badge": "19/19 PASS",
       "videoKey": "mrun/s2",
-      "durationSec": 861.6,
-      "recordedAt": "2026-12-03T01:28:45+01:00",
-      "commit": "9c6e597",
+      "durationSec": 974.2,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "冥界四区完整一夜",
         "summary": "双人一路闯过厄瑞玻斯、俄刻阿诺斯、哀悼原野与塔耳塔洛斯，击败全部四位守卫。",
@@ -244,8 +246,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-012844-085924.mp4",
-          "releaseAsset": "mrun-20261203-012844-085924.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-s2.mp4",
+          "releaseAsset": "v0.1.0-s2.mp4",
           "poster": "./thumbs/s2-01.jpg",
           "caption": {
             "zh-CN": "冥界四区完整一夜 · 实机录像",
@@ -254,7 +256,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-s2.mp4"
         },
         {
           "kind": "photo",
@@ -288,9 +291,9 @@
       "tier": "surface",
       "badge": "9/9 PASS",
       "videoKey": "mrun/s3",
-      "durationSec": 144.4,
-      "recordedAt": "2026-12-03T01:58:12+01:00",
-      "commit": "9c6e597",
+      "durationSec": 146.3,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "开启地表通路",
         "summary": "完成地表解封前置剧情并开启通往地表的城门，双人共同踏出十字路口。",
@@ -314,8 +317,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-015812-203010.mp4",
-          "releaseAsset": "mrun-20261203-015812-203010.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-s3.mp4",
+          "releaseAsset": "v0.1.0-s3.mp4",
           "poster": "./thumbs/s3-01.jpg",
           "caption": {
             "zh-CN": "开启地表通路 · 实机录像",
@@ -324,7 +327,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-s3.mp4"
         },
         {
           "kind": "photo",
@@ -358,9 +362,9 @@
       "tier": "surface",
       "badge": "9/9 PASS",
       "videoKey": "mrun/s4",
-      "durationSec": 250.8,
-      "recordedAt": "2026-12-03T02:15:44+01:00",
-      "commit": "9c6e597",
+      "durationSec": 243.6,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "莫洛斯入驻与解除地表诅咒",
         "summary": "邀请莫洛斯来到十字路口，完成命运之书任务并解除地表持续掉血诅咒。",
@@ -384,8 +388,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-021544-409669.mp4",
-          "releaseAsset": "mrun-20261203-021544-409669.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-s4.mp4",
+          "releaseAsset": "v0.1.0-s4.mp4",
           "poster": "./thumbs/s4-01.jpg",
           "caption": {
             "zh-CN": "莫洛斯入驻与解除地表诅咒 · 实机录像",
@@ -394,7 +398,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-s4.mp4"
         },
         {
           "kind": "photo",
@@ -428,9 +433,9 @@
       "tier": "surface",
       "badge": "11/11 PASS",
       "videoKey": "mrun/s5",
-      "durationSec": 532.6,
-      "recordedAt": "2026-12-03T03:18:21+01:00",
-      "commit": "9c6e597",
+      "durationSec": 514.9,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "地表四区与奥林匹斯宫殿",
         "summary": "双人并肩穿过埃菲拉城、色萨利海峡、奥林匹斯山与宫殿，完成整趟地表征程。",
@@ -454,8 +459,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-031820-746653.mp4",
-          "releaseAsset": "mrun-20261203-031820-746653.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-s5.mp4",
+          "releaseAsset": "v0.1.0-s5.mp4",
           "poster": "./thumbs/s5-01.jpg",
           "caption": {
             "zh-CN": "地表四区与奥林匹斯宫殿 · 实机录像",
@@ -464,7 +469,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-s5.mp4"
         },
         {
           "kind": "photo",
@@ -498,9 +504,9 @@
       "tier": "endgame",
       "badge": "11/11 PASS",
       "videoKey": "mrun/s6",
-      "durationSec": 967.4,
-      "recordedAt": "2026-12-02T21:54:40+01:00",
-      "commit": "9c6e597",
+      "durationSec": 764.9,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "扎格列欧斯会面与哈迪斯长矛",
         "summary": "推进后期关键剧情会面，解锁并取得关键剧情道具。",
@@ -524,8 +530,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261202-215440-274959.mp4",
-          "releaseAsset": "mrun-20261202-215440-274959.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-s6.mp4",
+          "releaseAsset": "v0.1.0-s6.mp4",
           "poster": "./thumbs/s6-01.jpg",
           "caption": {
             "zh-CN": "扎格列欧斯会面与哈迪斯长矛 · 实机录像",
@@ -534,7 +540,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-s6.mp4"
         },
         {
           "kind": "photo",
@@ -568,9 +575,9 @@
       "tier": "endgame",
       "badge": "8/8 PASS",
       "videoKey": "mrun/s7",
-      "durationSec": 713.6,
-      "recordedAt": "2026-12-02T22:27:43+01:00",
-      "commit": "9c6e597",
+      "durationSec": 396.7,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "止风咒语",
         "summary": "双人协同收集关键材料并在大釜完成止风咒语。",
@@ -594,8 +601,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261202-222743-481790.mp4",
-          "releaseAsset": "mrun-20261202-222743-481790.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-s7.mp4",
+          "releaseAsset": "v0.1.0-s7.mp4",
           "poster": "./thumbs/s7-01.jpg",
           "caption": {
             "zh-CN": "止风咒语 · 实机录像",
@@ -604,7 +611,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-s7.mp4"
         },
         {
           "kind": "photo",
@@ -638,9 +646,9 @@
       "tier": "endgame",
       "badge": "3/3 PASS",
       "videoKey": "mrun/s8",
-      "durationSec": 111.7,
-      "recordedAt": "2026-12-02T22:29:54+01:00",
-      "commit": "9c6e597",
+      "durationSec": 57.7,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "止时咒语与终局准备",
         "summary": "完成止时咒语并解锁营地终局入口，整装迎战最终首领。",
@@ -664,8 +672,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261202-222954-336501.mp4",
-          "releaseAsset": "mrun-20261202-222954-336501.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-s8.mp4",
+          "releaseAsset": "v0.1.0-s8.mp4",
           "poster": "./thumbs/s8-01.jpg",
           "caption": {
             "zh-CN": "止时咒语与终局准备 · 实机录像",
@@ -674,7 +682,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-s8.mp4"
         },
         {
           "kind": "photo",
@@ -708,9 +717,9 @@
       "tier": "endgame",
       "badge": "8/8 PASS",
       "videoKey": "mrun/s9",
-      "durationSec": 616.0,
-      "recordedAt": "2026-12-03T02:55:14+01:00",
-      "commit": "9c6e597",
+      "durationSec": 561.9,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "终局决战与回忆章节",
         "summary": "双人合力通关终局多阶段首领战，同步观演后续回忆剧情与宫殿回归。",
@@ -734,8 +743,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-025513-942189.mp4",
-          "releaseAsset": "mrun-20261203-025513-942189.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-s9.mp4",
+          "releaseAsset": "v0.1.0-s9.mp4",
           "poster": "./thumbs/s9-01.jpg",
           "caption": {
             "zh-CN": "终局决战与回忆章节 · 实机录像",
@@ -744,7 +753,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-s9.mp4"
         },
         {
           "kind": "photo",
@@ -778,9 +788,9 @@
       "tier": "endgame",
       "badge": "3/3 PASS",
       "videoKey": "mrun/s10",
-      "durationSec": 1170.2,
-      "recordedAt": "2026-12-02T23:29:48+01:00",
-      "commit": "9c6e597",
+      "durationSec": 1000.6,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "完整片尾与结局回营",
         "summary": "双人窗口同步播放完整片尾制作名单，平稳落回十字路口。",
@@ -804,8 +814,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261202-232948-033227.mp4",
-          "releaseAsset": "mrun-20261202-232948-033227.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-s10.mp4",
+          "releaseAsset": "v0.1.0-s10.mp4",
           "poster": "./thumbs/s10-01.jpg",
           "caption": {
             "zh-CN": "完整片尾与结局回营 · 实机录像",
@@ -814,7 +824,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-s10.mp4"
         },
         {
           "kind": "photo",
@@ -848,9 +859,9 @@
       "tier": "endgame",
       "badge": "9/9 PASS",
       "videoKey": "mrun/s11",
-      "durationSec": 712.5,
-      "recordedAt": "2026-12-03T02:42:31+01:00",
-      "commit": "9c6e597",
+      "durationSec": 520.1,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "命运三女神尾声",
         "summary": "推进终局尾声剧情并领取最终命运之书奖励。",
@@ -874,8 +885,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-024230-769225.mp4",
-          "releaseAsset": "mrun-20261203-024230-769225.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-s11.mp4",
+          "releaseAsset": "v0.1.0-s11.mp4",
           "poster": "./thumbs/s11-01.jpg",
           "caption": {
             "zh-CN": "命运三女神尾声 · 实机录像",
@@ -884,7 +895,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-s11.mp4"
         },
         {
           "kind": "photo",
@@ -918,9 +930,9 @@
       "tier": "coop",
       "badge": "5/5 PASS",
       "videoKey": "mrun/x",
-      "durationSec": 108.5,
-      "recordedAt": "2026-12-03T03:40:41+01:00",
-      "commit": "9c6e597",
+      "durationSec": 98.3,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "多人联机规则实机",
         "summary": "演示倒地换房 1 血复活、掉线自动豁免投票、分票裁定、中途加入与动态难度缩放。",
@@ -944,8 +956,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/mrun-20261203-034041-250024.mp4",
-          "releaseAsset": "mrun-20261203-034041-250024.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-x1-x5.mp4",
+          "releaseAsset": "v0.1.0-x1-x5.mp4",
           "poster": "./thumbs/x1-x5-01.jpg",
           "caption": {
             "zh-CN": "多人联机规则实机 · 实机录像",
@@ -954,7 +966,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-x1-x5.mp4"
         },
         {
           "kind": "photo",
@@ -988,9 +1001,9 @@
       "tier": "coop",
       "badge": "3/3 PASS",
       "videoKey": "speechsync/live",
-      "durationSec": 34.2,
-      "recordedAt": "2026-12-02T20:43:49+01:00",
-      "commit": "50b9a8e",
+      "durationSec": 37.5,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "原版语音与字幕同步",
         "summary": "战斗与对话期间双人窗口同步播放原版语音与双语字幕提示。",
@@ -1014,8 +1027,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/speechsync-20261202-204349-495519.mp4",
-          "releaseAsset": "speechsync-20261202-204349-495519.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-speechsync.mp4",
+          "releaseAsset": "v0.1.0-speechsync.mp4",
           "poster": "./thumbs/speechsync-01.jpg",
           "caption": {
             "zh-CN": "原版语音与字幕同步 · 实机录像",
@@ -1024,7 +1037,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-speechsync.mp4"
         },
         {
           "kind": "photo",
@@ -1058,9 +1072,9 @@
       "tier": "coop",
       "badge": "49/49 PASS",
       "videoKey": "cutscene/live",
-      "durationSec": 39.8,
-      "recordedAt": "2026-12-02T21:33:24+01:00",
-      "commit": "4b96c5f",
+      "durationSec": 99.2,
+      "recordedAt": "2026-12-04T10:30:59.1458940+01:00",
+      "commit": "64e2945",
       "zh-CN": {
         "title": "过场动画同步与等待提示",
         "summary": "多人播放重要过场时实时显示每位队友的观看或跳过进度，确保全员同步结束不脱节。",
@@ -1084,8 +1098,8 @@
       "media": [
         {
           "kind": "video",
-          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/cutscenebarrier-20261202-213324-790070.mp4",
-          "releaseAsset": "cutscenebarrier-20261202-213324-790070.mp4",
+          "videoUrl": "/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/v0.1.0-cutscenebarrier.mp4",
+          "releaseAsset": "v0.1.0-cutscenebarrier.mp4",
           "poster": "./thumbs/cutscenebarrier-01.jpg",
           "caption": {
             "zh-CN": "过场动画同步与等待提示 · 实机录像",
@@ -1094,7 +1108,8 @@
           "origin": {
             "zh-CN": "实机录制",
             "en": "Live gameplay capture"
-          }
+          },
+          "releaseUrl": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.0/v0.1.0-cutscenebarrier.mp4"
         },
         {
           "kind": "photo",

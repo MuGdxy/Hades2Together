@@ -199,8 +199,16 @@ function renderPhotoFigure(item, chapterLabel) {
   return figure;
 }
 
+function resolveVideoUrl(item) {
+  const isLocalSite = (location.pathname || "").includes("/site/");
+  if (isLocalSite) {
+    return safeMediaUrl(item.videoUrl) || safeMediaUrl(item.releaseUrl);
+  }
+  return safeMediaUrl(item.releaseUrl) || safeMediaUrl(item.videoUrl);
+}
+
 function renderVideoFigure(item) {
-  const url = safeMediaUrl(item.videoUrl);
+  const url = resolveVideoUrl(item);
   if (!url) return null;
   const strings = copy[language];
   const capText = localized(item.caption);

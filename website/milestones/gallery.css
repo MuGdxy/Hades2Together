@@ -306,7 +306,9 @@
 
 .media-layout {
   display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.7fr);
   gap: 1.25rem;
+  align-items: start;
 }
 
 .media-video-wrap figure,
@@ -317,18 +319,18 @@
 
 .media-photos {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: 1fr;
   gap: 1.15rem;
 }
 
 .media-visual, .photo-button {
   display: block;
   width: 100%;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 8 / 9;
 }
 
 .media-visual {
-  object-fit: cover;
+  object-fit: contain;
   background: #090d0b;
   border: 1px solid #2c3e35;
   border-radius: .35rem;
@@ -336,6 +338,7 @@
 
 video.media-visual {
   object-fit: contain;
+  max-height: 76vh;
 }
 
 .photo-button {
@@ -423,6 +426,8 @@ figure figcaption {
 
 @media (max-width: 58rem) {
   .chapter-details { grid-template-columns: 1fr; }
+  .media-layout { grid-template-columns: 1fr; }
+  .media-photos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 44rem) {
