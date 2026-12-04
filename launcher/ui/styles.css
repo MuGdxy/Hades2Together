@@ -64,6 +64,39 @@ body {
   color: var(--gold);
 }
 
+.update-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.update-pill.has-update {
+  border-color: var(--gold);
+  background: rgba(228, 189, 132, 0.18);
+  color: var(--gold);
+}
+
+.update-pill.up-to-date {
+  border-color: #3f6b53;
+  color: var(--mint);
+}
+
+.update-status-line {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 .brand {
   display: flex;
   align-items: center;

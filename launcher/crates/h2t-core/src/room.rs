@@ -506,11 +506,15 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-/// D111 headless authority CLI switches (validated in `tools/headless/launch_authority.ps1`).
+/// D111 headless authority CLI switches (validated in `tools/headless/launch_authority.ps1` & real-hardware H1+H2 diagnosis).
 pub fn build_headless_authority_args(target_fps: u16, max_worker_threads: u8) -> Vec<String> {
     vec![
         "/windowed".into(),
         "/NoBorder=true".into(),
+        "/X=320".into(),
+        "/Y=180".into(),
+        "/WindowX=320".into(),
+        "/WindowY=180".into(),
         "/VSync=false".into(),
         format!("/FpsLimit={target_fps}"),
         "/RequireFocusToUpdate=false".into(),
@@ -648,7 +652,8 @@ pub fn plan_host(opts: &HostOptions) -> H2tResult<LaunchPlan> {
     auth_env.insert("H2T_HEADLESS".into(), "1".into());
     auth_env.insert("H2T_HEADLESS_ALLOW_WARP".into(), "1".into());
     auth_env.insert("H2T_HEADLESS_NO_MINIMIZE_PAUSE".into(), "1".into());
-    auth_env.insert("H2T_HEADLESS_APP_UPDATE_PUMP".into(), "1".into());
+    // H3/H4/H5 stay off by default in v0.1.0 pending V6 native headless patch (H1+H2+320x180 runs stable 60 FPS).
+    auth_env.insert("H2T_HEADLESS_APP_UPDATE_PUMP".into(), "0".into());
     auth_env.insert("H2T_PLAYER_PORT".into(), opts.player_port.to_string());
     auth_env.insert("H2T_WEB_BIND".into(), opts.web_bind.clone());
     auth_env.insert("H2T_WEB_PORT".into(), opts.web_port.to_string());

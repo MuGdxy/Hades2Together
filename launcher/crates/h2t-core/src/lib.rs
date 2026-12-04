@@ -11,6 +11,7 @@ pub mod env;
 pub mod error;
 pub mod room;
 pub mod runtime;
+pub mod update;
 pub mod voice;
 
 pub use error::{ExitCode, H2tError, H2tResult};

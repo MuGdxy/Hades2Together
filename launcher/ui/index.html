@@ -20,6 +20,7 @@
     </div>
     <div class="topbar-right">
       <div class="env-pill" id="env-status" data-i18n="env.detecting"></div>
+      <button type="button" class="update-pill" id="btn-top-update" data-i18n="update.topCheck"></button>
       <div class="lang-switch" role="group" data-i18n-aria="app.langAria">
         <button type="button" class="lang-btn" data-lang-btn="en" aria-pressed="false">EN</button>
         <button type="button" class="lang-btn" data-lang-btn="zh-CN" aria-pressed="false">中文</button>
@@ -222,6 +223,20 @@
           </div>
           <pre class="console" id="env-output" data-i18n="env.outputPlaceholder"></pre>
         </div>
+
+        <div class="card mt">
+          <h3 data-i18n="update.cardTitle"></h3>
+          <p class="update-status-line" id="update-status-text"></p>
+          <label class="check">
+            <input id="update-auto-check" type="checkbox" checked>
+            <span data-i18n="update.autoCheckLabel"></span>
+          </label>
+          <div class="btn-row">
+            <button id="btn-check-update" class="primary" data-i18n="update.checkBtn"></button>
+            <button id="btn-install-update" disabled data-i18n="update.installBtn"></button>
+          </div>
+          <pre class="console" id="update-output" data-i18n="update.outputPlaceholder"></pre>
+        </div>
       </section>
     </main>
   </div>
@@ -237,6 +252,22 @@
         <button id="btn-runtime-auto-install" class="primary" data-i18n="modal.autoInstall"></button>
         <button id="btn-runtime-manual-cli" data-i18n="modal.manualCli"></button>
         <button id="btn-runtime-dismiss" data-i18n="modal.dismiss"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Launcher self-update confirmation modal -->
+  <div class="modal-backdrop" id="update-modal" hidden role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+    <div class="modal-card">
+      <h3 id="update-modal-title" data-i18n="update.modalTitle"></h3>
+      <p id="update-modal-summary"></p>
+      <p class="subtitle" data-i18n="update.modalNote"></p>
+      <pre class="console" id="update-modal-notes"></pre>
+      <pre class="console" id="update-modal-log" hidden></pre>
+      <div class="modal-actions">
+        <button id="btn-update-confirm" class="primary" data-i18n="update.modalConfirmBtn"></button>
+        <button id="btn-update-open-page" data-i18n="update.modalOpenBtn"></button>
+        <button id="btn-update-dismiss" data-i18n="update.modalLaterBtn"></button>
       </div>
     </div>
   </div>

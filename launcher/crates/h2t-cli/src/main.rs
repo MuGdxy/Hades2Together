@@ -21,6 +21,10 @@ use h2t_core::room::{
 use h2t_core::runtime::{
     check_runtimes, install_runtime_live, RuntimeInstallOptions,
 };
+use h2t_core::update::{
+    apply_update, apply_update_live, check_for_update, check_for_update_live, ReleaseFeedEntry,
+    ReleaseFeedFetcher, UpdateApplyOptions, UpdateCheckOptions,
+};
 use h2t_core::voice::{
     self, fetch_voice_pack, import_voice_source, list_voice_packs, load_pack_file, PlaybackMode,
 };
@@ -45,7 +49,9 @@ EXAMPLES:
   h2t agent runtime install --runtime antigravity --dry-run --json
   h2t appearance list --json
   h2t voice list --json
-  h2t debug report --profile player --dry-run --json";
+  h2t debug report --profile player --dry-run --json
+  h2t update check --json
+  h2t update apply --yes --dry-run --json";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -108,6 +114,10 @@ pub enum ResourceCommand {
     /// Bridge to D121 privileged Debug-to-PR black-box triage & autofix pipeline.
     #[command(after_long_help = "EXAMPLES:\n  h2t debug report --profile player --report \"Boss phase stuck\" --dry-run --json\n  h2t debug report --profile developer --mode autofix-pr --upload yes --dry-run")]
     Debug(DebugCmd),
+
+    /// Check GitHub Releases for newer launcher versions and stage/apply atomic self-updates.
+    #[command(after_long_help = "EXAMPLES:\n  h2t update check --json\n  h2t update check --include-prerelease --json\n  h2t update apply --yes --dry-run --json\n  h2t update apply --yes --launch-handoff")]
+    Update(UpdateCmd),
 }
 
 // ------------------------------------------------------------------ env ---
@@ -641,6 +651,82 @@ pub enum DebugAction {
         #[arg(long)]
         dry_run: bool,
     },
+}
+
+// ------------------------------------------------------------------ update ---
+
+#[derive(Debug, Args)]
+pub struct UpdateCmd {
+    #[command(subcommand)]
+    pub action: UpdateAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UpdateAction {
+    /// Query official GitHub Releases for a newer Hades2Together launcher version.
+    #[command(after_long_help = "EXIT CODES: 0 check succeeded, 3 invalid version, 7 network failure.\nEXAMPLES:\n  h2t update check --json\n  h2t update check --include-prerelease --json")]
+    Check {
+        /// Include pre-release tags when evaluating newer versions.
+        #[arg(long)]
+        include_prerelease: bool,
+        /// Override current semantic version for comparison (defaults to compiled launcher version).
+        #[arg(long)]
+        current_version: Option<String>,
+        /// Optional local JSON file mimicking the GitHub Releases feed (for offline testing).
+        #[arg(long, value_name = "FILE")]
+        feed_file: Option<PathBuf>,
+    },
+
+    /// Download, verify, and stage (or launch atomic handoff for) the latest launcher release.
+    #[command(after_long_help = "SAFETY:\n  Without --yes, refuses to download and exits with code 5 (AwaitingConfirmation).\n  Staging and install directories are guarded against Saved Games\\Hades II (exit code 4).\n\nEXAMPLES:\n  h2t update apply --json\n  h2t update apply --yes --dry-run --json\n  h2t update apply --yes --launch-handoff")]
+    Apply {
+        /// Explicit confirmation required before downloading or staging update files.
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Preview staging and handoff paths without downloading or writing disk.
+        #[arg(long)]
+        dry_run: bool,
+        /// Include pre-release tags.
+        #[arg(long)]
+        include_prerelease: bool,
+        /// Re-stage even if already on the latest version.
+        #[arg(long)]
+        force: bool,
+        /// Spawn the detached atomic replacement script immediately after staging.
+        #[arg(long)]
+        launch_handoff: bool,
+        /// Do not relaunch h2t-launcher after replacing binaries.
+        #[arg(long)]
+        no_relaunch: bool,
+        /// Override staging directory (defaults to `<config_dir>/updates`, never Saved Games).
+        #[arg(long, value_name = "DIR")]
+        staging_dir: Option<PathBuf>,
+        /// Override install directory (defaults to current executable's directory).
+        #[arg(long, value_name = "DIR")]
+        install_dir: Option<PathBuf>,
+        /// Optional expected SHA-256 hex digest to enforce on downloaded package.
+        #[arg(long)]
+        expect_sha256: Option<String>,
+        /// Override current semantic version for testing.
+        #[arg(long)]
+        current_version: Option<String>,
+        /// Optional local JSON file mimicking the GitHub Releases feed (for offline testing).
+        #[arg(long, value_name = "FILE")]
+        feed_file: Option<PathBuf>,
+    },
+}
+
+struct FileReleaseFeedFetcher {
+    path: PathBuf,
+}
+
+impl ReleaseFeedFetcher for FileReleaseFeedFetcher {
+    fn fetch_releases(&self, _api_url: &str) -> Result<Vec<ReleaseFeedEntry>, String> {
+        let text = std::fs::read_to_string(&self.path)
+            .map_err(|e| format!("failed reading feed file {}: {e}", self.path.display()))?;
+        serde_json::from_str::<Vec<ReleaseFeedEntry>>(&text)
+            .map_err(|e| format!("invalid feed JSON in {}: {e}", self.path.display()))
+    }
 }
 
 // ------------------------------------------------------------------ dispatch ---
@@ -1440,6 +1526,117 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                     if let Some(out) = &res.stdout {
                         print!("{out}");
                     }
+                }
+            }
+        },
+
+        ResourceCommand::Update(upd_cmd) => match upd_cmd.action {
+            UpdateAction::Check {
+                include_prerelease,
+                current_version,
+                feed_file,
+            } => {
+                let opts = UpdateCheckOptions {
+                    current_version: current_version
+                        .unwrap_or_else(|| h2t_core::LAUNCHER_VERSION.to_string()),
+                    platform: h2t_core::env::current_platform().to_string(),
+                    include_prerelease: include_prerelease || cfg.update.include_prerelease,
+                    api_url_override: None,
+                };
+                let report = match feed_file {
+                    Some(path) => {
+                        let fetcher = FileReleaseFeedFetcher { path };
+                        check_for_update(&opts, &fetcher)?
+                    }
+                    None => check_for_update_live(&opts)?,
+                };
+                if cli.json {
+                    emit_json(&report)?;
+                } else if report.update_available {
+                    println!(
+                        "Update available: v{} -> v{}\nRelease: {}",
+                        report.current_version,
+                        report.latest_version.as_deref().unwrap_or("?"),
+                        report.release_url
+                    );
+                    if let Some(asset) = &report.asset {
+                        println!("Asset: {} ({} bytes)", asset.name, asset.size_bytes);
+                    }
+                    println!("Run: h2t update apply --yes");
+                } else {
+                    println!(
+                        "Launcher is up to date (v{}, status={})",
+                        report.current_version, report.status
+                    );
+                }
+            }
+            UpdateAction::Apply {
+                yes,
+                dry_run,
+                include_prerelease,
+                force,
+                launch_handoff,
+                no_relaunch,
+                staging_dir,
+                install_dir,
+                expect_sha256,
+                current_version,
+                feed_file,
+            } => {
+                let resolved_install = install_dir.unwrap_or_else(|| {
+                    std::env::current_exe()
+                        .ok()
+                        .and_then(|p| p.parent().map(Path::to_path_buf))
+                        .unwrap_or_else(|| config_dir.join("bin"))
+                });
+                let opts = UpdateApplyOptions {
+                    current_version: current_version
+                        .unwrap_or_else(|| h2t_core::LAUNCHER_VERSION.to_string()),
+                    platform: h2t_core::env::current_platform().to_string(),
+                    include_prerelease: include_prerelease || cfg.update.include_prerelease,
+                    yes,
+                    dry_run,
+                    force,
+                    staging_dir: staging_dir.unwrap_or_else(|| config_dir.join("updates")),
+                    install_dir: resolved_install,
+                    launch_handoff,
+                    relaunch: !no_relaunch,
+                    wait_pid: if launch_handoff {
+                        Some(std::process::id())
+                    } else {
+                        None
+                    },
+                    expected_sha256: expect_sha256,
+                    api_url_override: None,
+                };
+                let res = match feed_file {
+                    Some(path) => {
+                        let fetcher = FileReleaseFeedFetcher { path };
+                        let downloader = h2t_core::runtime::HttpRuntimeDownloader {
+                            timeout_secs: 60,
+                        };
+                        apply_update(&opts, &fetcher, &downloader)?
+                    }
+                    None => apply_update_live(&opts)?,
+                };
+                if cli.json {
+                    emit_json(&res)?;
+                } else {
+                    println!(
+                        "Update status: {} (v{} -> {})",
+                        res.status,
+                        res.current_version,
+                        res.latest_version.as_deref().unwrap_or("none")
+                    );
+                    if let Some(script) = &res.handoff_script {
+                        println!("Handoff script: {}", script.display());
+                    }
+                    if res.status == "awaiting_confirmation" {
+                        println!("Run with --yes to confirm: {}", res.next_command);
+                    }
+                }
+                if res.exit_code == ExitCode::AwaitingConfirmation.as_i32() {
+                    return Ok(ExitCode::AwaitingConfirmation);
                 }
             }
         },

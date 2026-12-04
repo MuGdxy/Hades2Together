@@ -373,4 +373,110 @@ fn cli_end_to_end_json_workflows_and_exit_codes() {
         "show",
     ]);
     assert_eq!(guard_out.status.code(), Some(4));
+
+    // 10. Self-update check & consent-gated apply via deterministic local feed file
+    let upd_help = run_h2t(&["update", "--help"]);
+    assert_eq!(upd_help.status.code(), Some(0));
+
+    let feed_path = tmp.path().join("releases-feed.json");
+    let feed_json = r#"[
+      {
+        "tag_name": "v0.2.0",
+        "name": "Hades2Together v0.2.0",
+        "draft": false,
+        "prerelease": false,
+        "html_url": "https://github.com/MuGdxy/Hades2Together/releases/tag/v0.2.0",
+        "published_at": "2026-12-10T00:00:00Z",
+        "body": "Test release notes",
+        "assets": [
+          {
+            "name": "Hades2Together-Launcher-v0.2.0-win64.zip",
+            "state": "uploaded",
+            "size": 1024,
+            "browser_download_url": "https://github.com/MuGdxy/Hades2Together/releases/download/v0.2.0/Hades2Together-Launcher-v0.2.0-win64.zip"
+          }
+        ]
+      }
+    ]"#;
+    fs::write(&feed_path, feed_json).unwrap();
+    let feed_str = feed_path.to_string_lossy().to_string();
+
+    let upd_check = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "check",
+        "--current-version",
+        "0.1.0",
+        "--feed-file",
+        &feed_str,
+    ]);
+    assert_eq!(upd_check.status.code(), Some(0));
+    let upd_check_json: serde_json::Value = serde_json::from_slice(&upd_check.stdout).unwrap();
+    assert_eq!(upd_check_json["updateAvailable"], true);
+    assert_eq!(upd_check_json["latestVersion"], "0.2.0");
+
+    // Missing --yes -> exit 5
+    let upd_no_yes = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "apply",
+        "--current-version",
+        "0.1.0",
+        "--feed-file",
+        &feed_str,
+    ]);
+    assert_eq!(upd_no_yes.status.code(), Some(5));
+    let upd_no_yes_json: serde_json::Value = serde_json::from_slice(&upd_no_yes.stdout).unwrap();
+    assert_eq!(upd_no_yes_json["status"], "awaiting_confirmation");
+
+    // With --yes --dry-run -> exit 0 (planned)
+    let upd_plan = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "apply",
+        "--yes",
+        "--dry-run",
+        "--current-version",
+        "0.1.0",
+        "--feed-file",
+        &feed_str,
+    ]);
+    assert_eq!(upd_plan.status.code(), Some(0));
+    let upd_plan_json: serde_json::Value = serde_json::from_slice(&upd_plan.stdout).unwrap();
+    assert_eq!(upd_plan_json["status"], "planned");
+    assert_eq!(upd_plan_json["confirmed"], true);
+
+    // Saved Games staging dir -> exit 4
+    let upd_sg = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "update",
+        "apply",
+        "--yes",
+        "--dry-run",
+        "--staging-dir",
+        &saved_games_dir.to_string_lossy(),
+        "--feed-file",
+        &feed_str,
+    ]);
+    assert_eq!(upd_sg.status.code(), Some(4));
+
+    // Config toggle update.auto_check
+    let upd_cfg = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "config",
+        "set",
+        "update.auto_check",
+        "false",
+    ]);
+    assert_eq!(upd_cfg.status.code(), Some(0));
 }

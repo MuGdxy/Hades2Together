@@ -21,6 +21,9 @@
   let cachedAppearance = null;
   let cachedConfig = null;
   let cachedVoices = null;
+  let lastUpdateReport = null;
+  let updateState = "idle"; // idle | checking | ready | failed
+  const CURRENT_VERSION = "0.1.0";
 
   function setJson(elId, data) {
     const el = document.getElementById(elId);
@@ -48,6 +51,126 @@
     pill.textContent = lastEnv.found
       ? t("env.found", { platform: lastEnv.platform, source: lastEnv.source })
       : t("env.notFound", { platform: lastEnv.platform });
+  }
+
+  function renderUpdateUi() {
+    const topBtn = document.getElementById("btn-top-update");
+    const statusLine = document.getElementById("update-status-text");
+    const installBtn = document.getElementById("btn-install-update");
+    if (topBtn) {
+      topBtn.classList.remove("has-update", "up-to-date");
+      if (updateState === "checking") {
+        topBtn.textContent = t("update.topChecking");
+      } else if (lastUpdateReport && lastUpdateReport.updateAvailable) {
+        topBtn.textContent = t("update.topAvailable", {
+          version: lastUpdateReport.latestVersion || "",
+        });
+        topBtn.classList.add("has-update");
+      } else if (lastUpdateReport && lastUpdateReport.status === "up_to_date") {
+        topBtn.textContent = t("update.topUpToDate");
+        topBtn.classList.add("up-to-date");
+      } else {
+        topBtn.textContent = t("update.topCheck");
+      }
+    }
+    if (statusLine) {
+      if (updateState === "checking") {
+        statusLine.textContent = t("update.statusChecking");
+      } else if (updateState === "failed") {
+        statusLine.textContent = t("update.statusFailed");
+      } else if (lastUpdateReport && lastUpdateReport.updateAvailable) {
+        statusLine.textContent = t("update.statusAvailable", {
+          latest: lastUpdateReport.latestVersion || "",
+          current: lastUpdateReport.currentVersion || CURRENT_VERSION,
+        });
+      } else if (lastUpdateReport && lastUpdateReport.status === "up_to_date") {
+        statusLine.textContent = t("update.statusUpToDate", {
+          version: lastUpdateReport.currentVersion || CURRENT_VERSION,
+        });
+      } else if (lastUpdateReport && lastUpdateReport.status === "no_releases") {
+        statusLine.textContent = t("update.statusNoReleases", {
+          version: lastUpdateReport.currentVersion || CURRENT_VERSION,
+        });
+      } else {
+        statusLine.textContent = t("update.statusIdle", { version: CURRENT_VERSION });
+      }
+    }
+    if (installBtn) {
+      installBtn.disabled = !(lastUpdateReport && lastUpdateReport.updateAvailable);
+    }
+  }
+
+  function openUpdateModal() {
+    if (!lastUpdateReport || !lastUpdateReport.updateAvailable) return;
+    const modal = document.getElementById("update-modal");
+    const summary = document.getElementById("update-modal-summary");
+    const notes = document.getElementById("update-modal-notes");
+    const log = document.getElementById("update-modal-log");
+    if (summary) {
+      summary.textContent = t("update.modalSummary", {
+        latest: lastUpdateReport.latestVersion || "",
+        current: lastUpdateReport.currentVersion || CURRENT_VERSION,
+      });
+    }
+    if (notes) {
+      const body = (lastUpdateReport.releaseNotes || "").trim();
+      notes.textContent = body ? body.slice(0, 1200) : t("update.modalNotesEmpty");
+    }
+    if (log) {
+      log.hidden = true;
+      log.textContent = "";
+    }
+    if (modal) modal.hidden = false;
+  }
+
+  async function checkUpdates(silent = false) {
+    if (!hasTauri) {
+      if (!silent) {
+        updateState = "idle";
+        renderUpdateUi();
+      }
+      return;
+    }
+    updateState = "checking";
+    renderUpdateUi();
+    try {
+      const report = await invoke("cmd_check_update", { includePrerelease: null });
+      lastUpdateReport = report;
+      updateState = "ready";
+      renderUpdateUi();
+      if (!silent) {
+        setJson("update-output", report);
+        if (report && report.updateAvailable) {
+          openUpdateModal();
+        }
+      }
+    } catch (err) {
+      updateState = silent ? "idle" : "failed";
+      renderUpdateUi();
+      if (!silent) {
+        setJson("update-output", String(err));
+      }
+    }
+  }
+
+  async function initUpdatePreference() {
+    if (!hasTauri) {
+      renderUpdateUi();
+      return;
+    }
+    try {
+      const cfg = cachedConfig || (await invoke("cmd_get_config"));
+      cachedConfig = cfg;
+      const autoEl = document.getElementById("update-auto-check");
+      const autoOn = !(cfg && cfg.update && cfg.update.autoCheck === false);
+      if (autoEl) autoEl.checked = autoOn;
+      renderUpdateUi();
+      if (autoOn) {
+        checkUpdates(true);
+      }
+    } catch {
+      renderUpdateUi();
+    }
   }
 
   async function maybePromptAntigravityRuntime() {
@@ -432,6 +555,101 @@
     document.getElementById("btn-detect-env").addEventListener("click", () => {
       refreshEnv(document.getElementById("env-game-dir").value.trim());
     });
+
+    const topUpdateBtn = document.getElementById("btn-top-update");
+    if (topUpdateBtn) {
+      topUpdateBtn.addEventListener("click", () => {
+        if (lastUpdateReport && lastUpdateReport.updateAvailable) {
+          openUpdateModal();
+        } else {
+          switchTab("env");
+          checkUpdates(false);
+        }
+      });
+    }
+
+    const checkUpdateBtn = document.getElementById("btn-check-update");
+    if (checkUpdateBtn) {
+      checkUpdateBtn.addEventListener("click", () => {
+        checkUpdates(false);
+      });
+    }
+
+    const installUpdateBtn = document.getElementById("btn-install-update");
+    if (installUpdateBtn) {
+      installUpdateBtn.addEventListener("click", () => {
+        openUpdateModal();
+      });
+    }
+
+    const autoCheckEl = document.getElementById("update-auto-check");
+    if (autoCheckEl) {
+      autoCheckEl.addEventListener("change", async (ev) => {
+        if (!hasTauri) return;
+        try {
+          cachedConfig = await invoke("cmd_set_config_key", {
+            key: "update.auto_check",
+            value: ev.target.checked ? "true" : "false",
+          });
+        } catch (err) {
+          setJson("update-output", String(err));
+        }
+      });
+    }
+
+    const confirmUpdateBtn = document.getElementById("btn-update-confirm");
+    if (confirmUpdateBtn) {
+      confirmUpdateBtn.addEventListener("click", async () => {
+        const log = document.getElementById("update-modal-log");
+        if (log) {
+          log.hidden = false;
+          log.textContent = t("update.downloading");
+        }
+        confirmUpdateBtn.disabled = true;
+        try {
+          const res = await invoke("cmd_apply_update", {
+            yes: true,
+            dryRun: false,
+            includePrerelease: null,
+            launchHandoff: true,
+          });
+          setJson("update-output", res);
+          if (res && res.status === "handoff_spawned") {
+            if (log) log.textContent = t("update.restarting");
+          } else if (res && res.status === "fallback_manual_url") {
+            if (log) {
+              log.textContent = t("update.fallbackManual", {
+                url: res.releaseUrl || "https://github.com/MuGdxy/Hades2Together/releases",
+              });
+            }
+          } else if (log) {
+            log.textContent = JSON.stringify(res, null, 2);
+          }
+        } catch (err) {
+          if (log) log.textContent = String(err);
+        } finally {
+          confirmUpdateBtn.disabled = false;
+        }
+      });
+    }
+
+    const openPageBtn = document.getElementById("btn-update-open-page");
+    if (openPageBtn) {
+      openPageBtn.addEventListener("click", () => {
+        const url =
+          (lastUpdateReport && lastUpdateReport.releaseUrl) ||
+          "https://github.com/MuGdxy/Hades2Together/releases";
+        window.open(url, "_blank", "noopener,noreferrer");
+      });
+    }
+
+    const dismissUpdateBtn = document.getElementById("btn-update-dismiss");
+    if (dismissUpdateBtn) {
+      dismissUpdateBtn.addEventListener("click", () => {
+        const modal = document.getElementById("update-modal");
+        if (modal) modal.hidden = true;
+      });
+    }
   }
 
   document.addEventListener("DOMContentLoaded", async () => {
@@ -441,6 +659,7 @@
       await window.H2T_I18N.init();
       window.H2T_I18N.onChange(() => {
         renderEnvPill();
+        renderUpdateUi();
         renderPresets();
         renderAppearance();
         renderVoices();
@@ -450,5 +669,6 @@
     refreshPresets();
     refreshAppearance();
     refreshVoices();
+    initUpdatePreference();
   });
 })();

@@ -769,3 +769,325 @@ fn antigravity_runtime_check_and_consent_gated_mock_install() {
     assert_eq!(degraded.status, "fallback_manual_url");
     assert_eq!(degraded.official_download_url, ANTIGRAVITY_OFFICIAL_DOWNLOAD_URL);
 }
+
+#[test]
+fn launcher_self_update_semver_security_staging_and_handoff() {
+    use h2t_core::update::{
+        apply_update, check_for_update, extract_zip_safely, is_newer_version,
+        validate_release_asset_url, ReleaseFeedAsset, ReleaseFeedEntry, ReleaseFeedFetcher,
+        SemVer, UpdateApplyOptions, UpdateCheckOptions,
+    };
+    use sha2::{Digest, Sha256};
+    use std::io::Cursor;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use zip::write::SimpleFileOptions;
+
+    // 1. SemVer comparison & prerelease ordering
+    assert!(is_newer_version("0.1.0", "v0.2.0").unwrap());
+    assert!(is_newer_version("v0.1.0-beta.1", "v0.1.0").unwrap());
+    assert!(is_newer_version("v0.1.0-beta.2", "v0.1.0-beta.10").unwrap());
+    assert!(!is_newer_version("0.2.0", "v0.1.9").unwrap());
+    assert!(!is_newer_version("0.1.0", "v0.1.0").unwrap());
+    assert!(SemVer::parse("not-a-ver").is_err());
+
+    // 2. Release URL origin & path traversal security guard
+    assert!(validate_release_asset_url(
+        "https://github.com/MuGdxy/Hades2Together/releases/download/v0.2.0/Hades2Together-Launcher-v0.2.0-win64.zip",
+        "Hades2Together-Launcher-v0.2.0-win64.zip"
+    )
+    .is_ok());
+    assert_eq!(
+        validate_release_asset_url(
+            "https://evil.example.com/MuGdxy/Hades2Together/releases/download/v0.2.0/Hades2Together-Launcher-v0.2.0-win64.zip",
+            "Hades2Together-Launcher-v0.2.0-win64.zip"
+        )
+        .unwrap_err()
+        .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        validate_release_asset_url(
+            "https://github.com/MuGdxy/Hades2Together/releases/download/../v0.2.0/Hades2Together-Launcher-v0.2.0-win64.zip",
+            "Hades2Together-Launcher-v0.2.0-win64.zip"
+        )
+        .unwrap_err()
+        .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+
+    struct MockFeed(Vec<ReleaseFeedEntry>);
+    impl ReleaseFeedFetcher for MockFeed {
+        fn fetch_releases(&self, _api_url: &str) -> Result<Vec<ReleaseFeedEntry>, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    struct MockUpdateDl {
+        calls: AtomicUsize,
+        result: Result<DownloadOutcome, String>,
+    }
+    impl RuntimeDownloader for MockUpdateDl {
+        fn download(&self, _url: &str) -> Result<DownloadOutcome, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.result.clone()
+        }
+    }
+
+    let feed = MockFeed(vec![
+        ReleaseFeedEntry {
+            tag_name: "v0.3.0-rc.1".into(),
+            name: Some("v0.3.0-rc.1".into()),
+            draft: false,
+            prerelease: true,
+            html_url: Some("https://github.com/MuGdxy/Hades2Together/releases/tag/v0.3.0-rc.1".into()),
+            published_at: Some("2026-12-10T00:00:00Z".into()),
+            body: Some("Pre-release notes".into()),
+            assets: vec![ReleaseFeedAsset {
+                name: "Hades2Together-Launcher-v0.3.0-rc.1-win64.zip".into(),
+                state: "uploaded".into(),
+                size: 1234,
+                browser_download_url: "https://github.com/MuGdxy/Hades2Together/releases/download/v0.3.0-rc.1/Hades2Together-Launcher-v0.3.0-rc.1-win64.zip".into(),
+            }],
+        },
+        ReleaseFeedEntry {
+            tag_name: "v0.2.0".into(),
+            name: Some("v0.2.0 Stable".into()),
+            draft: false,
+            prerelease: false,
+            html_url: Some("https://github.com/MuGdxy/Hades2Together/releases/tag/v0.2.0".into()),
+            published_at: Some("2026-12-08T00:00:00Z".into()),
+            body: Some("Stable release notes".into()),
+            assets: vec![ReleaseFeedAsset {
+                name: "Hades2Together-Launcher-v0.2.0-win64.zip".into(),
+                state: "uploaded".into(),
+                size: 2048,
+                browser_download_url: "https://github.com/MuGdxy/Hades2Together/releases/download/v0.2.0/Hades2Together-Launcher-v0.2.0-win64.zip".into(),
+            }],
+        },
+    ]);
+
+    // 3. Stable check skips prerelease; prerelease flag picks v0.3.0-rc.1
+    let stable_rep = check_for_update(
+        &UpdateCheckOptions {
+            current_version: "0.1.0".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            api_url_override: None,
+        },
+        &feed,
+    )
+    .unwrap();
+    assert!(stable_rep.update_available);
+    assert_eq!(stable_rep.latest_version.as_deref(), Some("0.2.0"));
+    assert_eq!(
+        stable_rep.asset.as_ref().unwrap().name,
+        "Hades2Together-Launcher-v0.2.0-win64.zip"
+    );
+
+    let pre_rep = check_for_update(
+        &UpdateCheckOptions {
+            current_version: "0.1.0".into(),
+            platform: "windows".into(),
+            include_prerelease: true,
+            api_url_override: None,
+        },
+        &feed,
+    )
+    .unwrap();
+    assert_eq!(pre_rep.latest_version.as_deref(), Some("0.3.0-rc.1"));
+
+    // Build a valid fake launcher zip payload
+    let mut zip_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut zip_buf);
+        zw.start_file("h2t.exe", SimpleFileOptions::default()).unwrap();
+        zw.write_all(b"fake-h2t-v020").unwrap();
+        zw.start_file("h2t-launcher.exe", SimpleFileOptions::default()).unwrap();
+        zw.write_all(b"fake-launcher-v020").unwrap();
+        zw.finish().unwrap();
+    }
+    let zip_bytes = zip_buf.into_inner();
+    let zip_sha = hex::encode(Sha256::digest(&zip_bytes));
+
+    let dl_ok = MockUpdateDl {
+        calls: AtomicUsize::new(0),
+        result: Ok(DownloadOutcome {
+            status_code: 200,
+            content_type: "application/zip".into(),
+            bytes: zip_bytes.clone(),
+        }),
+    };
+
+    let tmp = tempdir().unwrap();
+    let stage = tmp.path().join("updates");
+    let install = tmp.path().join("install");
+
+    // 4. Without --yes -> awaiting_confirmation (exit 5), ZERO download calls
+    let no_yes = apply_update(
+        &UpdateApplyOptions {
+            current_version: "0.1.0".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            yes: false,
+            dry_run: false,
+            force: false,
+            staging_dir: stage.clone(),
+            install_dir: install.clone(),
+            launch_handoff: false,
+            relaunch: true,
+            wait_pid: None,
+            expected_sha256: None,
+            api_url_override: None,
+        },
+        &feed,
+        &dl_ok,
+    )
+    .unwrap();
+    assert_eq!(no_yes.status, "awaiting_confirmation");
+    assert_eq!(no_yes.exit_code, ExitCode::AwaitingConfirmation.as_i32());
+    assert_eq!(dl_ok.calls.load(Ordering::SeqCst), 0);
+
+    // 5. Dry-run -> planned (exit 0), ZERO download calls
+    let planned = apply_update(
+        &UpdateApplyOptions {
+            current_version: "0.1.0".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            yes: true,
+            dry_run: true,
+            force: false,
+            staging_dir: stage.clone(),
+            install_dir: install.clone(),
+            launch_handoff: false,
+            relaunch: true,
+            wait_pid: None,
+            expected_sha256: None,
+            api_url_override: None,
+        },
+        &feed,
+        &dl_ok,
+    )
+    .unwrap();
+    assert_eq!(planned.status, "planned");
+    assert_eq!(dl_ok.calls.load(Ordering::SeqCst), 0);
+
+    // 6. Full staged download + SHA-256 verification + extraction + handoff script
+    let staged = apply_update(
+        &UpdateApplyOptions {
+            current_version: "0.1.0".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            yes: true,
+            dry_run: false,
+            force: false,
+            staging_dir: stage.clone(),
+            install_dir: install.clone(),
+            launch_handoff: false,
+            relaunch: true,
+            wait_pid: Some(99999),
+            expected_sha256: Some(zip_sha.clone()),
+            api_url_override: None,
+        },
+        &feed,
+        &dl_ok,
+    )
+    .unwrap();
+    assert!(staged.ok);
+    assert_eq!(staged.status, "staged");
+    assert_eq!(staged.sha256.as_deref(), Some(zip_sha.as_str()));
+    assert_eq!(dl_ok.calls.load(Ordering::SeqCst), 1);
+    assert!(staged.extracted_dir.as_ref().unwrap().join("h2t-launcher.exe").is_file());
+    let script_path = staged.handoff_script.as_ref().unwrap();
+    assert!(script_path.is_file());
+    let script_body = fs::read_to_string(script_path).unwrap();
+    assert!(script_body.contains("h2t-launcher.exe"));
+    assert!(script_body.contains("99999"));
+
+    // 7. SHA-256 mismatch -> SecurityRefusal (exit 4)
+    let bad_sha = apply_update(
+        &UpdateApplyOptions {
+            current_version: "0.1.0".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            yes: true,
+            dry_run: false,
+            force: false,
+            staging_dir: stage.clone(),
+            install_dir: install.clone(),
+            launch_handoff: false,
+            relaunch: true,
+            wait_pid: None,
+            expected_sha256: Some("f".repeat(64)),
+            api_url_override: None,
+        },
+        &feed,
+        &dl_ok,
+    )
+    .unwrap_err();
+    assert_eq!(bad_sha.exit_code(), ExitCode::SecurityRefusal);
+
+    // 8. Zip-Slip archive -> SecurityRefusal (exit 4)
+    let mut slip_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut slip_buf);
+        zw.start_file("../escape.exe", SimpleFileOptions::default()).unwrap();
+        zw.write_all(b"bad").unwrap();
+        zw.finish().unwrap();
+    }
+    let slip_err = extract_zip_safely(&slip_buf.into_inner(), &tmp.path().join("slip_out")).unwrap_err();
+    assert_eq!(slip_err.exit_code(), ExitCode::SecurityRefusal);
+
+    // 9. Saved Games guard on staging_dir / install_dir -> SecurityRefusal (exit 4)
+    let saved_games = tmp.path().join("Saved Games").join("Hades II");
+    let sg_err = apply_update(
+        &UpdateApplyOptions {
+            current_version: "0.1.0".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            yes: true,
+            dry_run: true,
+            force: false,
+            staging_dir: saved_games,
+            install_dir: install.clone(),
+            launch_handoff: false,
+            relaunch: true,
+            wait_pid: None,
+            expected_sha256: None,
+            api_url_override: None,
+        },
+        &feed,
+        &dl_ok,
+    )
+    .unwrap_err();
+    assert_eq!(sg_err.exit_code(), ExitCode::SecurityRefusal);
+
+    // 10. Download failure -> graceful fallback_manual_url
+    let dl_fail = MockUpdateDl {
+        calls: AtomicUsize::new(0),
+        result: Err("connection refused".into()),
+    };
+    let fallback = apply_update(
+        &UpdateApplyOptions {
+            current_version: "0.1.0".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            yes: true,
+            dry_run: false,
+            force: false,
+            staging_dir: stage,
+            install_dir: install,
+            launch_handoff: false,
+            relaunch: true,
+            wait_pid: None,
+            expected_sha256: None,
+            api_url_override: None,
+        },
+        &feed,
+        &dl_fail,
+    )
+    .unwrap();
+    assert!(!fallback.ok);
+    assert!(fallback.degraded);
+    assert_eq!(fallback.status, "fallback_manual_url");
+}

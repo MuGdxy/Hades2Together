@@ -124,6 +124,22 @@ impl Default for DebugConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateConfig {
+    pub auto_check: bool,
+    pub include_prerelease: bool,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            include_prerelease: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct LauncherConfig {
     pub schema_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -137,6 +153,8 @@ pub struct LauncherConfig {
     pub agent: AgentConfig,
     pub memory: MemoryConfig,
     pub debug: DebugConfig,
+    #[serde(default)]
+    pub update: UpdateConfig,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_presets: BTreeMap<String, PathBuf>,
 }
@@ -154,6 +172,7 @@ impl Default for LauncherConfig {
             agent: AgentConfig::default(),
             memory: MemoryConfig::default(),
             debug: DebugConfig::default(),
+            update: UpdateConfig::default(),
             custom_presets: BTreeMap::new(),
         }
     }
@@ -491,6 +510,12 @@ pub fn set_config_key(cfg: &mut LauncherConfig, key: &str, value: &str) -> H2tRe
             } else {
                 Some(val.to_string())
             };
+        }
+        "update.auto_check" | "update.autoCheck" => {
+            cfg.update.auto_check = parse_bool(val, clean_key)?;
+        }
+        "update.include_prerelease" | "update.includePrerelease" => {
+            cfg.update.include_prerelease = parse_bool(val, clean_key)?;
         }
         _ => {
             return Err(H2tError::validation_field(

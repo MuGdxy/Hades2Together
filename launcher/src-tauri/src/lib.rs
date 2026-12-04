@@ -21,6 +21,10 @@ use h2t_core::runtime::{
     check_runtimes, install_runtime_live, RuntimeCheckReport, RuntimeInstallOptions,
     RuntimeInstallResult,
 };
+use h2t_core::update::{
+    apply_update_live, check_for_update_live, UpdateApplyOptions, UpdateApplyResult,
+    UpdateCheckOptions, UpdateCheckReport,
+};
 use h2t_core::voice::{self, PlaybackMode, VoicePack};
 
 fn map_err(err: H2tError) -> String {
@@ -416,6 +420,62 @@ fn cmd_install_agent_runtime(
     install_runtime_live(&opts).map_err(map_err)
 }
 
+#[tauri::command]
+fn cmd_check_update(include_prerelease: Option<bool>) -> Result<UpdateCheckReport, String> {
+    let (_dir, cfg, _repo) = load_ctx()?;
+    let opts = UpdateCheckOptions {
+        current_version: h2t_core::LAUNCHER_VERSION.to_string(),
+        platform: h2t_core::env::current_platform().to_string(),
+        include_prerelease: include_prerelease.unwrap_or(cfg.update.include_prerelease),
+        api_url_override: None,
+    };
+    check_for_update_live(&opts).map_err(map_err)
+}
+
+#[tauri::command]
+fn cmd_apply_update(
+    app: tauri::AppHandle,
+    yes: bool,
+    dry_run: bool,
+    include_prerelease: Option<bool>,
+    launch_handoff: Option<bool>,
+) -> Result<UpdateApplyResult, String> {
+    let (config_dir, cfg, _repo) = load_ctx()?;
+    let install_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|parent| parent.to_path_buf()))
+        .unwrap_or_else(|| config_dir.join("bin"));
+    let do_handoff = launch_handoff.unwrap_or(true) && yes && !dry_run;
+    let opts = UpdateApplyOptions {
+        current_version: h2t_core::LAUNCHER_VERSION.to_string(),
+        platform: h2t_core::env::current_platform().to_string(),
+        include_prerelease: include_prerelease.unwrap_or(cfg.update.include_prerelease),
+        yes,
+        dry_run,
+        force: false,
+        staging_dir: config_dir.join("updates"),
+        install_dir,
+        launch_handoff: do_handoff,
+        relaunch: true,
+        wait_pid: if do_handoff {
+            Some(std::process::id())
+        } else {
+            None
+        },
+        expected_sha256: None,
+        api_url_override: None,
+    };
+    let res = apply_update_live(&opts).map_err(map_err)?;
+    if res.status == "handoff_spawned" {
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            handle.exit(0);
+        });
+    }
+    Ok(res)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -440,6 +500,8 @@ pub fn run() {
             cmd_debug_report_plan,
             cmd_check_agent_runtime,
             cmd_install_agent_runtime,
+            cmd_check_update,
+            cmd_apply_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hades2Together Tauri 2 launcher");
