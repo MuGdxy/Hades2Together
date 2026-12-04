@@ -229,6 +229,33 @@
         "zh-CN": "局内拾取真实阿剌克涅祝福礼服时自动让位给原版祝福效果（Trait precedence），不影响任何武器动画与数值。",
         "en": "Automatically yields to real in-run Arachne boon traits with zero impact on weapon animations or stats."
       }
+    },
+    {
+      "id": "seat-nav",
+      "introducedIn": "v0.1.1-next",
+      "evolvedIn": [],
+      "layer": "lua",
+      "decisions": "D122 · D123",
+      "files": [
+        "src/authority/nav_scatter.lua",
+        "src/hack/seat_nav.lua"
+      ],
+      "name": {
+        "zh-CN": "任意地形与任意人数散射优化及 A* 寻路避障（SeatNav）",
+        "en": "Terrain-Adaptive Formation Scatter QP & A* Navigation (SeatNav)"
+      },
+      "whyUnavoidable": {
+        "zh-CN": "《哈迪斯 II》闭源引擎内置的单英雄 MoveHeroToRoomPosition / Teleport 原语不具备多席编队散射、连通可行域校验与角色间避障能力，且向 Lua 仅暴露 IsLocationBlocked 点查询接口，无法直接读取底层导航网格。",
+        "en": "Closed-source Hades II single-hero MoveHeroToRoomPosition / Teleport primitives lack multi-seat formation scattering, connected walkable-domain validation, and inter-hero avoidance, exposing only the IsLocationBlocked point query to Lua without direct navmesh access."
+      },
+      "narrowInterface": {
+        "zh-CN": "暴露 4 个极窄正交接口（SeatNavDomain / SeatNavScatter / SeatNavMove / SeatNavResolveOverlap）：由有界 Flood-Fill + 多源 BFS 距离场构建连通域、投影二次优化求解任意 N 席站位，并经 8 邻域 A* 与 LOS 拉直驱动真实走位与动态避障；统一收口原有 5 处硬编码偏移与瞬移补丁。",
+        "en": "Exposes 4 orthogonal narrow primitives (SeatNavDomain / SeatNavScatter / SeatNavMove / SeatNavResolveOverlap): bounded Flood-Fill + multi-source BFS SDF domain construction, projected QP scatter for arbitrary N seats, and 8-neighbor A* + LOS string-pulling with dynamic avoidance—consolidating 5 legacy hardcoded offset call sites."
+      },
+      "invariants": {
+        "zh-CN": "0 跨薄墙落点（所有目标点严格锁定在锚点 Flood-Fill 连通域 Ω_walk 内）、任意人数 N 确定性亚毫秒收敛、8 邻域 A* 严格禁止斜穿障碍角点；由离线单测锁死 6 类对抗地形回归。",
+        "en": "0 cross-thin-wall placements (every slot strictly constrained to the anchor's Flood-Fill connected component Ω_walk), deterministic sub-millisecond convergence for arbitrary party size N, and 8-neighbor A* strictly forbidding diagonal corner-cutting; pinned by offline unit tests across adversarial terrains."
+      }
     }
   ]
 }

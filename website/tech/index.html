@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#101613">
   <title>Tech: Minimal Sync Computation Graph | Hades2Together</title>
   <link rel="stylesheet" href="../assets/site.css?v=m0-2">
-  <link rel="stylesheet" href="./tech.css?v=v010-2">
-  <script type="module" src="./tech.js?v=v010-2"></script>
+  <link rel="stylesheet" href="./tech.css?v=v011-1">
+  <script type="module" src="./tech.js?v=v011-1"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
@@ -24,6 +24,7 @@
         <a href="#explorer" data-t="navExplorer">Graph Explorer</a>
         <a href="#visual" data-t="navVisual">Visibility Subgraph</a>
         <a href="#adapters" data-t="navAdapters">Narrow Adapters</a>
+        <a href="#scatter" data-t="navScatter">Formation &amp; A*</a>
         <a id="nav-milestones-link" href="../milestones/" data-t="navMilestones">M0 Milestones</a>
       </nav>
       <div class="languages" role="group" aria-label="Language">
@@ -42,6 +43,7 @@
         <p class="tech-hero-desc" data-t="heroDesc">Formalizing Hades II co-op as a single minimal-synchronization problem on the program computation graph: Class 1/2/3 shared-state ordering, deadline-aware min-cost flow streaming, runtime conflict-graph checking, and collection &amp; abstraction of visibility-only sink primitives executed directly on the guest's native engine.</p>
         <div class="hero-actions">
           <a class="button button-primary" href="#explorer" data-t="heroCtaExplorer">Open interactive graph explorer</a>
+          <a class="button button-secondary" href="#scatter" data-t="heroCtaScatter">Formation QP &amp; A* live simulator</a>
           <a class="button button-secondary" href="#visual" data-t="heroCtaVisual">Visibility-only subgraph (479 scripts)</a>
           <a class="button button-secondary" href="#adapters" data-t="heroCtaAdapters">Narrow-interface adapters &amp; releases</a>
           <a class="button button-secondary" href="#theory" data-t="heroCtaTheory">Read theory &amp; benchmarks</a>
@@ -427,6 +429,230 @@
         </div>
 
         <div id="adapters-grid" class="adapters-grid"></div>
+      </section>
+
+      <section id="scatter" class="tech-section scatter-section" aria-labelledby="scatter-title">
+        <div class="section-head">
+          <p class="eyebrow" data-t="scatterEyebrow">MODULE E · TERRAIN-ADAPTIVE FORMATION SCATTER &amp; A* NAVIGATION (D123)</p>
+          <h2 id="scatter-title" data-t="scatterTitle">Flood-Fill Constrained Quadratic Scatter &amp; A* Pathfinding for Arbitrary N</h2>
+          <p class="section-intro" data-t="scatterIntro">Replacing 5 legacy hardcoded offset sites with one orthogonal mechanism (SeatNav): computing the anchor-connected walkable domain via bounded Flood-Fill, solving a mesh-generation-inspired constrained quadratic optimization problem for arbitrary party size N, and routing every seat along 8-neighbor A* + LOS pulled trajectories with dynamic character avoidance.</p>
+        </div>
+
+        <article class="callout-card">
+          <p class="feature-tag" data-t="scatterMotivTag">D122 / D123 · FROM HARDCODED OFFSETS TO GENERAL MECHANISM</p>
+          <h3 data-t="scatterMotivTitle">Why Fixed-Ring Offsets &amp; Naive Teleports Break on Real Hades II Rooms</h3>
+          <p data-t="scatterMotivBody">Fixed circular offsets around an anchor fail structurally on irregular room geometries: seats clip into solid walls or doorway jambs, teleport right across 1-cell thin partition walls onto walkable but unreachable opposite chambers (invisible to point-only IsLocationBlocked checks), cannot generalize to arbitrary party size N, and deadlock during scripted story walks when naively loosening SuccessDistance.</p>
+        </article>
+
+        <article class="detail-card math-paper-card">
+          <p class="feature-tag" data-t="scatterMathTag">GEOMETRY PROCESSING LINEAGE · CONSTRAINED QUADRATIC FORMULATION</p>
+          <h3 data-t="scatterMathTitle">Borrowing Tetrahedral Mesh Optimization for Arbitrary-N Formation Equilibrium</h3>
+          <p data-t="scatterMathIntro">Instead of hand-tuning geometric patterns per room or player count, we formulate multi-seat scattering as a bounded-domain variational equilibrium problem directly grounded in three classic mesh generation and geometry processing frameworks:</p>
+
+          <div class="lit-grid">
+            <div class="lit-card">
+              <span class="lit-cite">Du · Faber · Gunzburger (1999) · Liu et al. (SIGGRAPH 2009)</span>
+              <h4 data-t="lit1Title">Constrained Centroidal Voronoi Tessellation (CVT)</h4>
+              <p data-t="lit1Desc">Minimizes weighted Voronoi quadratic energy inside a bounded domain Ω so generators naturally distribute with uniform density while respecting irregular boundary geometry.</p>
+            </div>
+            <div class="lit-card">
+              <span class="lit-cite">Chen (2004) · Alliez et al. (SIGGRAPH 2005)</span>
+              <h4 data-t="lit2Title">Variational Tetrahedral Meshing / ODT</h4>
+              <p data-t="lit2Desc">Couples iterative variational quadratic energy relaxation with strict boundary manifold projection so vertices settle smoothly without ever escaping the valid domain.</p>
+            </div>
+            <div class="lit-card">
+              <span class="lit-cite">Shimada &amp; Gossard (1995) · Freitag &amp; Knupp (2002)</span>
+              <h4 data-t="lit3Title">Bubble Mesh &amp; Active-Set QP Vertex Smoothing</h4>
+              <p data-t="lit3Desc">Converts pairwise minimum-spacing and wall anti-penetration bounds into active-set quadratic penalty potentials solved to local force equilibrium.</p>
+            </div>
+          </div>
+
+          <div class="math-block" role="region" aria-label="Constrained quadratic scatter objective function">
+            <div class="math-eq-line">
+              <span class="math-op">min</span><sub class="math-sub-under"><b>p</b><sub>1</sub>, &hellip;, <b>p</b><sub><i>N</i></sub> &isin; &Omega;<sub>walk</sub></sub>
+              <span class="math-var"><i>E</i>(<b>p</b><sub>1</sub>, &hellip;, <b>p</b><sub><i>N</i></sub>)</span>
+              <span class="math-eq">=</span>
+              <span class="math-term term-a">
+                <span class="math-sum">&Sigma;<sub><i>i</i>=1</sub><sup><i>N</i></sup></span>
+                <i>w</i><sub><i>a</i></sub> &Vert;<b>p</b><sub><i>i</i></sub> &minus; <b>x</b><sub>0</sub>&Vert;<sup>2</sup>
+              </span>
+              <span class="math-plus">+</span>
+              <span class="math-term term-m">
+                <span class="math-sum">&Sigma;<sub><i>i</i>=1</sub><sup><i>N</i></sup></span>
+                <i>w</i><sub><i>m</i></sub> &Vert;<b>p</b><sub><i>i</i></sub> &minus; <b>p</b><sub><i>i</i></sub><sup>cur</sup>&Vert;<sup>2</sup>
+              </span>
+              <span class="math-plus">+</span>
+              <span class="math-term term-s">
+                <span class="math-sum">&Sigma;<sub>1&le;<i>i</i>&lt;<i>j</i>&le;<i>N</i></sub></span>
+                <i>w</i><sub><i>s</i></sub> max(0, <i>d</i><sub>min</sub> &minus; &Vert;<b>p</b><sub><i>i</i></sub> &minus; <b>p</b><sub><i>j</i></sub>&Vert;)<sup>2</sup>
+              </span>
+              <span class="math-plus">+</span>
+              <span class="math-term term-b">
+                <span class="math-sum">&Sigma;<sub><i>i</i>=1</sub><sup><i>N</i></sup></span>
+                <i>w</i><sub><i>b</i></sub> max(0, <i>r</i><sub>wall</sub> &minus; <i>d</i><sub>obs</sub>(<b>p</b><sub><i>i</i></sub>))<sup>2</sup>
+              </span>
+            </div>
+            <div class="math-constraint-line">
+              <span class="math-st" data-t="mathSubjectTo">subject to</span>
+              <span class="math-hard"><b>p</b><sub><i>i</i></sub> &isin; &Omega;<sub>walk</sub>(<b>x</b><sub>0</sub>) &nbsp;&forall;&thinsp;<i>i</i> &isin; {1, &hellip;, <i>N</i>}</span>
+              <span class="math-hard-note" data-t="mathHardNote">(hard topological constraint: strictly inside the anchor's Flood-Fill connected walkable component)</span>
+            </div>
+          </div>
+
+          <div class="term-legend-grid">
+            <div class="term-chip term-a">
+              <code>w_a &Vert;p_i &minus; x_0&Vert;&sup2;</code>
+              <strong data-t="termATitle">Anchor Attraction</strong>
+              <p data-t="termADesc">Keeps the formation compactly centered around target anchor x₀ (doorway, portal, NPC, or boss trigger).</p>
+            </div>
+            <div class="term-chip term-m">
+              <code>w_m &Vert;p_i &minus; p_i^cur&Vert;&sup2;</code>
+              <strong data-t="termMTitle">Current-Slot Inertia</strong>
+              <p data-t="termMDesc">Biases each seat toward its prior position so moving anchors shift formations smoothly without crossing paths.</p>
+            </div>
+            <div class="term-chip term-s">
+              <code>w_s max(0, d_min &minus; &Vert;p_i&minus;p_j&Vert;)&sup2;</code>
+              <strong data-t="termSTitle">Pairwise Anti-Overlap</strong>
+              <p data-t="termSTDesc">Bubble-mesh quadratic repulsion activates below d_min, guaranteeing crisp spacing for any N.</p>
+            </div>
+            <div class="term-chip term-b">
+              <code>w_b max(0, r_wall &minus; d_obs(p_i))&sup2;</code>
+              <strong data-t="termBTitle">Obstacle SDF Clearance</strong>
+              <p data-t="termBDesc">Pushes seats along the obstacle distance field gradient ∇d_obs away from walls and pillars.</p>
+            </div>
+            <div class="term-chip term-h">
+              <code>p_i &isin; &Omega;_walk(x_0)</code>
+              <strong data-t="termHTitle">Connected-Domain Projection</strong>
+              <p data-t="termHDesc">Projects every iterate onto Flood-Fill Ω_walk(x₀), structurally eliminating thin-wall leaks and stuck spawns.</p>
+            </div>
+          </div>
+        </article>
+
+        <div class="class-grid scatter-stage-grid">
+          <article class="class-card class-c1">
+            <div class="class-card-head">
+              <span class="class-badge c1" data-t="stage1Badge">Stage 1 · Topology</span>
+            </div>
+            <h3 data-t="stage1Title">Bounded Flood-Fill Domain &amp; Multi-Source BFS SDF</h3>
+            <p class="class-rule" data-t="stage1Rule">Queries only engine IsLocationBlocked on a local grid to extract Ω_walk(x₀) and exact obstacle distance d_obs.</p>
+            <p class="class-why" data-t="stage1Why">4-connected BFS strictly isolates the anchor's reachable side—completely eliminating cross-thin-wall placements across arbitrary room shapes without exporting navmeshes.</p>
+          </article>
+
+          <article class="class-card class-c2">
+            <div class="class-card-head">
+              <span class="class-badge c2" data-t="stage2Badge">Stage 2 · Equilibrium</span>
+            </div>
+            <h3 data-t="stage2Title">Arbitrary-N Projected Gauss-Seidel / Active-Set QP</h3>
+            <p class="class-rule" data-t="stage2Rule">Iterative quadratic relaxation with exact feasible-domain projection Π_Ω after every sweep.</p>
+            <p class="class-why" data-t="stage2Why">Scales seamlessly to N = 2, 3, 4, 6, 8, 12+ seats, degrades gracefully to staggered queues inside narrow corridors, and converges deterministically in &lt;1 ms in pure Lua.</p>
+          </article>
+
+          <article class="class-card class-c3">
+            <div class="class-card-head">
+              <span class="class-badge c3" data-t="stage3Badge">Stage 3 · Locomotion</span>
+            </div>
+            <h3 data-t="stage3Title">8-Neighbor A* (No Corner-Cutting) + LOS Pulling + Avoidance</h3>
+            <p class="class-rule" data-t="stage3Rule">Octile A* forbids diagonal corner-cutting; supercover LOS raycast pulls jagged cells into smooth paths.</p>
+            <p class="class-why" data-t="stage3Why">Combined with dynamic pairwise character avoidance steering so spawn scatter, overlap resolution, and scripted walks all travel along real walkable routes.</p>
+          </article>
+        </div>
+
+        <div class="scatter-sim-shell">
+          <div class="scatter-sim-header">
+            <div>
+              <p class="feature-tag" data-t="simTag">LIVE IN-BROWSER SIMULATION · ISOMORPHIC TO LUA D123</p>
+              <h3 data-t="simTitle">Interactive Flood-Fill QP Scatter &amp; A* Sandbox</h3>
+            </div>
+            <button type="button" id="scatter-play-btn" class="button button-primary scatter-play-btn" aria-pressed="false">Play Scatter</button>
+          </div>
+
+          <div class="scatter-preset-bar" role="group" aria-label="Adversarial terrain presets">
+            <span class="preset-label" data-t="simPresetLabel">Terrain presets:</span>
+            <button type="button" class="preset-btn" data-scatter-preset="arena" aria-pressed="false">Open Arena</button>
+            <button type="button" class="preset-btn" data-scatter-preset="corridor" aria-pressed="false">Narrow Corridor</button>
+            <button type="button" class="preset-btn" data-scatter-preset="l_hallway" aria-pressed="false">L-Shaped Hallway</button>
+            <button type="button" class="preset-btn" data-scatter-preset="thin_wall" aria-pressed="true">Thin-Wall Partition</button>
+            <button type="button" class="preset-btn" data-scatter-preset="pillars" aria-pressed="false">Pillar Cluster</button>
+            <button type="button" class="preset-btn" data-scatter-preset="alcove" aria-pressed="false">Wall Doorway Alcove</button>
+          </div>
+
+          <p id="scatter-preset-note" class="scatter-preset-note" aria-live="polite"></p>
+
+          <div class="scatter-controls-bar">
+            <div class="scatter-ctrl-group">
+              <span class="group-title" data-t="simSeatsLabel">Party size N:</span>
+              <input type="range" id="scatter-n-slider" min="2" max="12" value="6" step="1" aria-label="Number of seats N">
+              <span id="scatter-n-val" class="scatter-n-badge">N = 6</span>
+              <div class="scatter-quick-n" role="group" aria-label="Quick seat counts">
+                <button type="button" class="scatter-n-btn" data-scatter-n="2" aria-pressed="false">2</button>
+                <button type="button" class="scatter-n-btn" data-scatter-n="3" aria-pressed="false">3</button>
+                <button type="button" class="scatter-n-btn" data-scatter-n="4" aria-pressed="false">4</button>
+                <button type="button" class="scatter-n-btn" data-scatter-n="6" aria-pressed="true">6</button>
+                <button type="button" class="scatter-n-btn" data-scatter-n="8" aria-pressed="false">8</button>
+                <button type="button" class="scatter-n-btn" data-scatter-n="12" aria-pressed="false">12</button>
+              </div>
+            </div>
+
+            <div class="scatter-ctrl-group">
+              <span class="group-title" data-t="simToolLabel">Canvas brush:</span>
+              <div class="scatter-mode-tabs" role="group" aria-label="Canvas interaction mode">
+                <button type="button" class="scatter-mode-btn" data-scatter-mode="anchor" aria-pressed="true">Move Anchor x₀</button>
+                <button type="button" class="scatter-mode-btn" data-scatter-mode="draw" aria-pressed="false">Draw Wall</button>
+                <button type="button" class="scatter-mode-btn" data-scatter-mode="erase" aria-pressed="false">Erase Wall</button>
+              </div>
+              <button type="button" id="scatter-reset-btn" class="ins-btn">Reset Terrain</button>
+            </div>
+          </div>
+
+          <div class="scatter-layers-bar" role="group" aria-label="Simulation overlay layers">
+            <span class="group-title" data-t="simLayersLabel">Layers:</span>
+            <label><input type="checkbox" id="scatter-chk-flood" checked> <span class="dot dot-c1"></span><span id="scatter-lbl-flood">Flood-Fill Domain</span></label>
+            <label><input type="checkbox" id="scatter-chk-sdf" checked> <span class="dot dot-c2"></span><span id="scatter-lbl-sdf">Obstacle SDF Heatmap</span></label>
+            <label><input type="checkbox" id="scatter-chk-legacy" checked> <span class="dot dot-err"></span><span id="scatter-lbl-legacy">Legacy Fixed Ring (Red ✕)</span></label>
+            <label><input type="checkbox" id="scatter-chk-paths" checked> <span class="dot dot-sync"></span><span id="scatter-lbl-paths">A* + LOS Pulled Paths</span></label>
+          </div>
+
+          <dl class="scatter-telemetry" aria-live="polite">
+            <div>
+              <dt data-t="telCells">Connected |Ω_walk|</dt>
+              <dd id="scatter-m-cells">—</dd>
+            </div>
+            <div>
+              <dt data-t="telSolve">Live Solve Time</dt>
+              <dd id="scatter-m-ms">—</dd>
+            </div>
+            <div>
+              <dt data-t="telDist">Min Pairwise d_min</dt>
+              <dd id="scatter-m-dist">—</dd>
+            </div>
+            <div>
+              <dt data-t="telWall">Worst Wall Margin</dt>
+              <dd id="scatter-m-wall">—</dd>
+            </div>
+            <div class="tel-errors">
+              <dt data-t="telErrors">Cross-Wall / Blocked Errors</dt>
+              <dd class="tel-err-pair">
+                <span id="scatter-m-err-legacy" class="err-pill bad">—</span>
+                <span class="err-vs">vs</span>
+                <span id="scatter-m-err-d123" class="err-pill good">D123: 0</span>
+              </dd>
+            </div>
+          </dl>
+
+          <div class="scatter-canvas-wrap">
+            <canvas id="scatter-canvas" aria-label="Interactive Flood-Fill quadratic scatter and A* pathfinding canvas"></canvas>
+          </div>
+
+          <div class="scatter-canvas-footer">
+            <span id="scatter-canvas-hint" class="scatter-hint-text"></span>
+            <div class="scatter-legend-inline">
+              <span><i class="sc-lg sc-lg-anchor"></i><span data-t="scLgAnchor">Anchor x₀</span></span>
+              <span><i class="sc-lg sc-lg-seat"></i><span data-t="scLgSeat">D123 Optimal Slot</span></span>
+              <span><i class="sc-lg sc-lg-legacy"></i><span data-t="scLgLegacy">Legacy Cross-Wall / Blocked</span></span>
+              <span><i class="sc-lg sc-lg-unreach"></i><span data-t="scLgUnreach">Unreachable Floor</span></span>
+            </div>
+          </div>
+        </div>
       </section>
     </div>
   </main>

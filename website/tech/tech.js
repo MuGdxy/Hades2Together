@@ -1,4 +1,5 @@
 import { buildStateHash, getInitialLanguage, saveLanguage } from "../assets/spoilers.js";
+import { initScatterDemo, refreshScatterLanguage } from "./scatter.js?v=v011-1";
 
 const copy = {
   en: {
@@ -9,12 +10,14 @@ const copy = {
     navExplorer: "Graph Explorer",
     navVisual: "Visibility Subgraph",
     navAdapters: "Narrow Adapters",
+    navScatter: "Formation & A*",
     navMilestones: "Live Proof",
     back: "Back to downloads",
     heroEyebrow: "TECH DEEP DIVE · COMPUTATION-GRAPH MINIMAL SYNCHRONIZATION",
     heroTitle: "Minimal Synchronization via Computation Graph",
     heroDesc: "Formalizing Hades II co-op as a single minimal-synchronization problem on the program computation graph: Class 1/2/3 shared-state ordering, deadline-aware min-cost flow streaming, runtime conflict-graph checking, and collection & abstraction of visibility-only sink primitives executed directly on the guest's native engine.",
     heroCtaExplorer: "Open interactive graph explorer",
+    heroCtaScatter: "Formation QP & A* live simulator",
     heroCtaVisual: "Visibility-only subgraph (479 scripts)",
     heroCtaAdapters: "Narrow-interface adapters & releases",
     heroCtaTheory: "Read theory & benchmarks",
@@ -242,6 +245,60 @@ const copy = {
     adaptersInterfaceLabel: "Narrow Interface & Mechanism",
     adaptersInvariantsLabel: "Invariants & Regression Gate",
     adaptersFilesLabel: "Boundary Files",
+    scatterEyebrow: "MODULE E · TERRAIN-ADAPTIVE FORMATION SCATTER & A* NAVIGATION (D123)",
+    scatterTitle: "Flood-Fill Constrained Quadratic Scatter & A* Pathfinding for Arbitrary N",
+    scatterIntro: "Replacing 5 legacy hardcoded offset sites with one orthogonal mechanism (SeatNav): computing the anchor-connected walkable domain via bounded Flood-Fill, solving a mesh-generation-inspired constrained quadratic optimization problem for arbitrary party size N, and routing every seat along 8-neighbor A* + LOS pulled trajectories with dynamic character avoidance.",
+    scatterMotivTag: "D122 / D123 · FROM HARDCODED OFFSETS TO GENERAL MECHANISM",
+    scatterMotivTitle: "Why Fixed-Ring Offsets & Naive Teleports Break on Real Hades II Rooms",
+    scatterMotivBody: "Fixed circular offsets around an anchor fail structurally on irregular room geometries: seats clip into solid walls or doorway jambs, teleport right across 1-cell thin partition walls onto walkable but unreachable opposite chambers (invisible to point-only IsLocationBlocked checks), cannot generalize to arbitrary party size N, and deadlock during scripted story walks when naively loosening SuccessDistance.",
+    scatterMathTag: "GEOMETRY PROCESSING LINEAGE · CONSTRAINED QUADRATIC FORMULATION",
+    scatterMathTitle: "Borrowing Tetrahedral Mesh Optimization for Arbitrary-N Formation Equilibrium",
+    scatterMathIntro: "Instead of hand-tuning geometric patterns per room or player count, we formulate multi-seat scattering as a bounded-domain variational equilibrium problem directly grounded in three classic mesh generation and geometry processing frameworks:",
+    lit1Title: "Constrained Centroidal Voronoi Tessellation (CVT)",
+    lit1Desc: "Minimizes weighted Voronoi quadratic energy inside a bounded domain Ω so generators naturally distribute with uniform density while respecting irregular boundary geometry.",
+    lit2Title: "Variational Tetrahedral Meshing / ODT",
+    lit2Desc: "Couples iterative variational quadratic energy relaxation with strict boundary manifold projection so vertices settle smoothly without ever escaping the valid domain.",
+    lit3Title: "Bubble Mesh & Active-Set QP Vertex Smoothing",
+    lit3Desc: "Converts pairwise minimum-spacing and wall anti-penetration bounds into active-set quadratic penalty potentials solved to local force equilibrium.",
+    mathSubjectTo: "subject to",
+    mathHardNote: "(hard topological constraint: strictly inside the anchor's Flood-Fill connected walkable component)",
+    termATitle: "Anchor Attraction",
+    termADesc: "Keeps the formation compactly centered around target anchor x₀ (doorway, portal, NPC, or boss trigger).",
+    termMTitle: "Current-Slot Inertia",
+    termMDesc: "Biases each seat toward its prior position so moving anchors shift formations smoothly without crossing paths.",
+    termSTitle: "Pairwise Anti-Overlap",
+    termSTDesc: "Bubble-mesh quadratic repulsion activates below d_min, guaranteeing crisp spacing for any party size N.",
+    termBTitle: "Obstacle SDF Clearance",
+    termBDesc: "Pushes seats along the obstacle distance field gradient ∇d_obs away from walls and pillars.",
+    termHTitle: "Connected-Domain Projection",
+    termHDesc: "Projects every iterate onto Flood-Fill Ω_walk(x₀), structurally eliminating thin-wall leaks and stuck spawns.",
+    stage1Badge: "Stage 1 · Topology",
+    stage1Title: "Bounded Flood-Fill Domain & Multi-Source BFS SDF",
+    stage1Rule: "Queries only engine IsLocationBlocked on a local grid to extract Ω_walk(x₀) and exact obstacle distance d_obs.",
+    stage1Why: "4-connected BFS strictly isolates the anchor's reachable side—completely eliminating cross-thin-wall placements across arbitrary room shapes without exporting navmeshes.",
+    stage2Badge: "Stage 2 · Equilibrium",
+    stage2Title: "Arbitrary-N Projected Gauss-Seidel / Active-Set QP",
+    stage2Rule: "Iterative quadratic relaxation with exact feasible-domain projection Π_Ω after every sweep.",
+    stage2Why: "Scales seamlessly to N = 2, 3, 4, 6, 8, 12+ seats, degrades gracefully to staggered queues inside narrow corridors, and converges deterministically in <1 ms in pure Lua.",
+    stage3Badge: "Stage 3 · Locomotion",
+    stage3Title: "8-Neighbor A* (No Corner-Cutting) + LOS Pulling + Avoidance",
+    stage3Rule: "Octile A* forbids diagonal corner-cutting; supercover LOS raycast pulls jagged cells into smooth paths.",
+    stage3Why: "Combined with dynamic pairwise character avoidance steering so spawn scatter, overlap resolution, and scripted walks all travel along real walkable routes.",
+    simTag: "LIVE IN-BROWSER SIMULATION · ISOMORPHIC TO LUA D123",
+    simTitle: "Interactive Flood-Fill QP Scatter & A* Sandbox",
+    simPresetLabel: "Terrain presets:",
+    simSeatsLabel: "Party size N:",
+    simToolLabel: "Canvas brush:",
+    simLayersLabel: "Layers:",
+    telCells: "Connected |Ω_walk|",
+    telSolve: "Live Solve Time",
+    telDist: "Min Pairwise d_min",
+    telWall: "Worst Wall Margin",
+    telErrors: "Cross-Wall / Blocked Errors",
+    scLgAnchor: "Anchor x₀",
+    scLgSeat: "D123 Optimal Slot",
+    scLgLegacy: "Legacy Cross-Wall / Blocked",
+    scLgUnreach: "Unreachable Floor",
   },
   "zh-CN": {
     pageTitle: "技术分享：基于计算图的最小同步｜Hades2Together",
@@ -251,12 +308,14 @@ const copy = {
     navExplorer: "计算图浏览器",
     navVisual: "纯可见性子图",
     navAdapters: "机制化适配总账",
+    navScatter: "散射优化与寻路",
     navMilestones: "全流程实机",
     back: "返回下载页",
     heroEyebrow: "技术分享 · 基于计算图的最小同步",
     heroTitle: "基于计算图的最小同步",
     heroDesc: "将《哈迪斯 II》联机统一建模为同一个程序计算图上的最小同步问题：以 1/2/3 类读写集划分、带期限最小费用流串流与运行时冲突图保障可串行化，并对 479 个原版脚本中的纯可见性汇节点（呈现原语）完成收集与抽象，直接交还原版引擎执行。",
     heroCtaExplorer: "进入交互式计算图浏览器",
+    heroCtaScatter: "散射优化与 A* 实时仿真",
     heroCtaVisual: "纯可见性子图（479 脚本）",
     heroCtaAdapters: "机制化窄接口适配总账",
     heroCtaTheory: "阅读理论与实测数据",
@@ -484,6 +543,60 @@ const copy = {
     adaptersInterfaceLabel: "极窄机制化接口",
     adaptersInvariantsLabel: "不变量与测试门禁",
     adaptersFilesLabel: "边界模块文件",
+    scatterEyebrow: "模块 E · 任意人数/任意地形的散射二次优化与 A* 寻路（D123）",
+    scatterTitle: "有界 Flood-Fill 带约束二次优化散射与 A* 避障寻路",
+    scatterIntro: "用一套正交底层机制（SeatNav）彻底收口原有 5 处硬编码偏移补丁：基于引擎 IsLocationBlocked 实时提取锚点连通可行域与障碍距离场，借鉴四面体网格划分的带约束二次优化求解任意 N 人编队平衡点，再经 8 邻域 A* 寻路、LOS 拉直与动态角色避障完成真实走位。",
+    scatterMotivTag: "D122 / D123 · 从硬编码偏移到通用机制",
+    scatterMotivTitle: "为何传统固定圆环与硬编码偏移瞬移会在真实房间结构性翻车",
+    scatterMotivBody: "围绕锚点叠加固定圆环或固定偏移在复杂地形下存在根本缺陷：贴墙或门框处直接嵌墙卡死；遇到单格薄墙隔断时会隔空落入对面“虽可通行却与锚点不连通”的隔室（单点 IsLocationBlocked 根本查不出来）；写死席位数无法适配任意人数 N；剧情接管走位若粗暴放大 SuccessDistance 则极易原地顶牛死锁。",
+    scatterMathTag: "计算几何与网格划分脉络 · 带约束二次优化建模",
+    scatterMathTitle: "借鉴四面体网格划分的变分二次优化，求解任意 N 人地形自适应平衡",
+    scatterMathIntro: "我们拒绝按房间或人数写特判几何模板，而是将多人散射建模为有界连通域上的变分二次能量平衡问题，直接沿袭三条经典计算几何与网格划分思想：",
+    lit1Title: "有界域受限质心 Voronoi 剖分（Constrained CVT）",
+    lit1Desc: "在有界域 Ω 内最小化加权 Voronoi 二次能量，使生成点在任意不规则边界内自适应均匀分布，天然避免边缘扎堆。",
+    lit2Title: "变分四面体网格划分 / 最优 Delaunay 三角剖分（ODT）",
+    lit2Desc: "将变分二次能量迭代松弛与严格的边界流形投影结合，使顶点平滑收敛且永不越出合法几何域。",
+    lit3Title: "气泡网格与积极集 QP 顶点平滑（Bubble Mesh / Active-Set QP）",
+    lit3Desc: "把两两最小间距与防穿墙余量约束转化为积极集局部二次惩罚势能，迭代收敛至多体力学平衡。",
+    mathSubjectTo: "满足硬约束",
+    mathHardNote: "（严格限制在与锚点 x₀ 连通的 Flood-Fill 可行域 Ω_walk 内，彻底杜绝跨薄墙落点）",
+    termATitle: "锚点吸引项",
+    termADesc: "将编队紧凑凝聚在目标锚点 x₀（门洞、传送阵、NPC 或 Boss 触发点）附近，防止过度发散。",
+    termMTitle: "当前站位惯性项",
+    termMDesc: "轻微牵引各席靠近上一时刻站位，使锚点移动时队形平滑跟随，避免角色间路线交叉打架。",
+    termSTitle: "两两防重叠二次惩罚",
+    termSTDesc: "间距低于 d_min 时激活气泡网格二次斥力，无需写死人数即可保证任意 N 席舒展不重叠。",
+    termBTitle: "障碍距离场余量项",
+    termBDesc: "沿多源 BFS 障碍距离场梯度 ∇d_obs 将角色温和推离墙体与立柱，保证充足视觉与走位余量。",
+    termHTitle: "连通可行域硬投影",
+    termHDesc: "每轮松弛后严格投影回 Flood-Fill 连通域 Ω_walk(x₀)，从数学结构上保证 0 嵌墙、0 跨薄墙。",
+    stage1Badge: "阶段 1 · 拓扑可行域",
+    stage1Title: "有界 Flood-Fill 连通可行域 + 多源 BFS 障碍距离场 SDF",
+    stage1Rule: "仅在局部网格调用引擎 IsLocationBlocked，O(|V|) 提取锚点连通域 Ω_walk(x₀) 与精确障碍距离 d_obs。",
+    stage1Why: "4 邻域 Flood-Fill 严格封锁在与锚点连通的一侧，无需导出原版导航网格即可彻底消灭跨薄墙落点，天然适配任意房间拓扑。",
+    stage2Badge: "阶段 2 · 二次优化求解",
+    stage2Title: "任意人数 N 的投影高斯-赛德尔 / 积极集 QP 求解器",
+    stage2Rule: "确定性交替松弛四项二次能量，每步对每个席位施加可行域硬投影 Π_Ω。",
+    stage2Why: "原生支持 N = 2, 3, 4, 6, 8, 12 等任意人数；窄走廊内自动优雅退化为错位纵队；纯 Lua 确定性亚毫秒级收敛。",
+    stage3Badge: "阶段 3 · 路径与避障",
+    stage3Title: "8 邻域 A*（禁斜穿角点）+ LOS 拉直 + 动态角色避障",
+    stage3Rule: "八方向 A* 强制双正交邻格可通以禁斜穿角点；超覆盖射线 LOS 拉直锯齿网格路径。",
+    stage3Why: "结合实时角色间动态避障转向，使出生散开、重叠解除与剧情接管走位全部沿真实可通行路径丝滑到达。",
+    simTag: "浏览器内实时交互仿真 · 算法与 LUA D123 核心同构",
+    simTitle: "Flood-Fill 二次优化散射与 A* 寻路实时沙盒",
+    simPresetLabel: "对抗地形预设：",
+    simSeatsLabel: "任意人数 N：",
+    simToolLabel: "画布交互：",
+    simLayersLabel: "叠加图层：",
+    telCells: "连通可行格 |Ω_walk|",
+    telSolve: "单次求解耗时",
+    telDist: "两两最小间距 d_min",
+    telWall: "最差离墙余量",
+    telErrors: "跨墙 / 阻挡错误对比",
+    scLgAnchor: "锚点 x₀",
+    scLgSeat: "D123 最优站位",
+    scLgLegacy: "传统环跨墙 / 嵌墙错点",
+    scLgUnreach: "不可达隔室地面",
   },
 };
 
@@ -663,6 +776,7 @@ function applyTranslations() {
   if (adaptersData) {
     renderAdapters();
   }
+  refreshScatterLanguage();
 }
 
 // ------------------------------------------------------------------ layout
@@ -2620,7 +2734,7 @@ function renderAdapters() {
 
 async function loadAdapters() {
   try {
-    const res = await fetch(new URL("./adapters.json?v=v010-2", import.meta.url), {
+    const res = await fetch(new URL("./adapters.json?v=v011-1", import.meta.url), {
       signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -2706,6 +2820,7 @@ async function init() {
   resizeCanvas();
   loadVisualPrimitives();
   loadAdapters();
+  initScatterDemo(() => language);
 
   try {
     const res = await fetch(new URL("./graph.json", import.meta.url), {
