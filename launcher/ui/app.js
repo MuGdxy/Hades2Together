@@ -1,10 +1,14 @@
 // Thin MVP View controller: calls Tauri 2 `invoke` commands backed directly by `h2t-core`.
+// All UI strings come from external locale JSON assets via window.H2T_I18N.
 (function () {
   const hasTauri = Boolean(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke);
+  const t = (key, vars, fallback) =>
+    window.H2T_I18N ? window.H2T_I18N.t(key, vars, fallback) : (fallback ?? key);
+  const getLang = () => (window.H2T_I18N ? window.H2T_I18N.getLang() : "en");
 
   async function invoke(cmd, args = {}) {
     if (!hasTauri) {
-      throw new Error(`Tauri runtime not detected; use CLI equivalent (h2t --help) or launch desktop app. [cmd=${cmd}]`);
+      throw new Error(`Tauri runtime not detected [cmd=${cmd}]`);
     }
     return window.__TAURI__.core.invoke(cmd, args);
   }
@@ -12,6 +16,11 @@
   let selectedPresetId = "guide-newcomer";
   let selectedVoiceId = "moyuan_guide";
   let runtimePromptDismissed = false;
+  let lastEnv = null;
+  let cachedPresets = null;
+  let cachedAppearance = null;
+  let cachedConfig = null;
+  let cachedVoices = null;
 
   function setJson(elId, data) {
     const el = document.getElementById(elId);
@@ -29,6 +38,18 @@
     });
   }
 
+  function renderEnvPill() {
+    const pill = document.getElementById("env-status");
+    if (!pill) return;
+    if (!lastEnv) {
+      pill.textContent = t("env.previewFallback");
+      return;
+    }
+    pill.textContent = lastEnv.found
+      ? t("env.found", { platform: lastEnv.platform, source: lastEnv.source })
+      : t("env.notFound", { platform: lastEnv.platform });
+  }
+
   async function maybePromptAntigravityRuntime() {
     if (!hasTauri || runtimePromptDismissed) return;
     try {
@@ -37,8 +58,8 @@
         const modal = document.getElementById("runtime-modal");
         const msg = document.getElementById("runtime-modal-message");
         const log = document.getElementById("runtime-modal-log");
-        if (msg && report.promptMessageZh) {
-          msg.textContent = report.promptMessageZh;
+        if (msg) {
+          msg.textContent = t("modal.message");
         }
         if (log) {
           log.hidden = true;
@@ -65,51 +86,96 @@
 
   async function refreshEnv(overrideDir) {
     try {
-      const det = await invoke("cmd_detect_env", { gameDir: overrideDir || null });
-      const pill = document.getElementById("env-status");
-      if (pill) {
-        pill.textContent = det.found
-          ? `已检测到 Hades II (${det.platform} · ${det.source})`
-          : `未自动检测到 Hades II (${det.platform}) · 可手动指定路径`;
-      }
-      setJson("env-output", det);
+      lastEnv = await invoke("cmd_detect_env", { gameDir: overrideDir || null });
+      renderEnvPill();
+      setJson("env-output", lastEnv);
     } catch (err) {
-      const pill = document.getElementById("env-status");
-      if (pill) pill.textContent = "静态预览模式 · 使用 h2t CLI 或 Tauri 桌面端运行";
+      lastEnv = null;
+      renderEnvPill();
       setJson("env-output", String(err));
     }
   }
 
-  async function refreshPresets() {
+  function renderPresets() {
     const container = document.getElementById("preset-cards");
-    if (!container) return;
-    try {
-      const presets = await invoke("cmd_list_presets");
-      container.innerHTML = "";
-      presets.forEach((p) => {
-        const card = document.createElement("div");
-        card.className = "card selectable" + (p.id === selectedPresetId ? " selected" : "");
-        card.innerHTML = `
-          <h3>${p.nameZh} <span class="badge">${p.id}</span></h3>
-          <p class="subtitle">${p.audience}</p>
-          <p style="font-size:13px;margin:8px 0;">${p.tagline}</p>
-          <div>
-            <span class="tag">声线: ${p.defaultVoicePack}</span>
-            <span class="tag">礼服: ${p.defaultCostume}</span>
-            <span class="tag">${p.injectWorldLore ? "注入世界观" : "零百科萌新"}</span>
-          </div>
-        `;
-        card.addEventListener("click", () => {
-          selectedPresetId = p.id;
-          document.getElementById("agent-selected").value = p.id;
-          container.querySelectorAll(".card").forEach((c) => c.classList.remove("selected"));
-          card.classList.add("selected");
-        });
-        container.appendChild(card);
+    if (!container || !Array.isArray(cachedPresets)) return;
+    const isEn = getLang() === "en";
+    container.innerHTML = "";
+    cachedPresets.forEach((p) => {
+      const fallbackName = isEn ? (p.nameEn || p.nameZh || p.id) : (p.nameZh || p.nameEn || p.id);
+      const name = t(`preset.${p.id}.name`, null, fallbackName);
+      const audience = t(`preset.${p.id}.audience`, null, p.audience || "");
+      const tagline = t(`preset.${p.id}.tagline`, null, p.tagline || "");
+      const voiceLabel = t(`voicePack.${p.defaultVoicePack}.name`, null, p.defaultVoicePack);
+      const costumeLabel = t(`costume.${p.defaultCostume}`, null, p.defaultCostume);
+      const card = document.createElement("div");
+      card.className = "card selectable" + (p.id === selectedPresetId ? " selected" : "");
+      card.innerHTML = `
+        <h3>${name} <span class="badge">${p.id}</span></h3>
+        <p class="subtitle">${audience}</p>
+        <p style="font-size:13px;margin:8px 0;">${tagline}</p>
+        <div>
+          <span class="tag">${t("agent.tagVoice", { voice: voiceLabel })}</span>
+          <span class="tag">${t("agent.tagCostume", { costume: costumeLabel })}</span>
+          <span class="tag">${p.injectWorldLore ? t("agent.tagLoreOn") : t("agent.tagLoreOff")}</span>
+        </div>
+      `;
+      card.addEventListener("click", () => {
+        selectedPresetId = p.id;
+        document.getElementById("agent-selected").value = p.id;
+        container.querySelectorAll(".card").forEach((c) => c.classList.remove("selected"));
+        card.classList.add("selected");
       });
+      container.appendChild(card);
+    });
+  }
+
+  async function refreshPresets() {
+    try {
+      cachedPresets = await invoke("cmd_list_presets");
+      renderPresets();
     } catch (err) {
       setJson("agent-output", String(err));
     }
+  }
+
+  function renderAppearance() {
+    if (!cachedAppearance || !cachedConfig) return;
+    const isEn = getLang() === "en";
+    const costumeSel = document.getElementById("app-costume");
+    const tintSel = document.getElementById("app-tint");
+    const prevCostume = costumeSel.value || cachedConfig.appearance.costume;
+    const prevTint = tintSel.value || cachedConfig.appearance.tint;
+
+    costumeSel.innerHTML = cachedAppearance.costumes
+      .map((c) => {
+        const fb = isEn ? (c.nameEn || c.nameZh || c.id) : (c.nameZh || c.nameEn || c.id);
+        const label = t(`costume.${c.id}`, null, fb);
+        return `<option value="${c.id}">${label}</option>`;
+      })
+      .join("");
+    tintSel.innerHTML = cachedAppearance.tints
+      .map((item) => {
+        const label = t(`tint.${item.id}`, null, item.nameZh || item.id);
+        return `<option value="${item.id}">${label} (${item.hex})</option>`;
+      })
+      .join("");
+    costumeSel.value = prevCostume;
+    tintSel.value = prevTint;
+    document.getElementById("app-seat-ring").checked = Boolean(cachedConfig.appearance.seatRing);
+
+    const tintHex = Object.fromEntries(cachedAppearance.tints.map((item) => [item.id, item.hex]));
+    const seatGrid = document.getElementById("seat-defaults-list");
+    seatGrid.innerHTML = cachedAppearance.seatDefaults
+      .map((s) => {
+        const dress = t(`costume.${s.costume}`, null, s.costume);
+        return `
+        <div class="seat-chip">
+          <span>${t("appearance.seatLabel", { seat: s.seat })}</span>
+          <span><span class="swatch" style="background:${tintHex[s.tint] || "#e4bd84"}"></span>${dress}</span>
+        </div>`;
+      })
+      .join("");
   }
 
   async function refreshAppearance() {
@@ -118,64 +184,53 @@
         invoke("cmd_list_appearance"),
         invoke("cmd_get_config"),
       ]);
-      const costumeSel = document.getElementById("app-costume");
-      const tintSel = document.getElementById("app-tint");
-      costumeSel.innerHTML = catalog.costumes
-        .map((c) => `<option value="${c.id}">${c.nameZh} (${c.id})</option>`)
-        .join("");
-      tintSel.innerHTML = catalog.tints
-        .map((t) => `<option value="${t.id}">${t.nameZh} (${t.hex})</option>`)
-        .join("");
-      costumeSel.value = cfg.appearance.costume;
-      tintSel.value = cfg.appearance.tint;
-      document.getElementById("app-seat-ring").checked = Boolean(cfg.appearance.seatRing);
-
-      const tintHex = Object.fromEntries(catalog.tints.map((t) => [t.id, t.hex]));
-      const seatGrid = document.getElementById("seat-defaults-list");
-      seatGrid.innerHTML = catalog.seatDefaults
-        .map(
-          (s) => `
-          <div class="seat-chip">
-            <span>席位 ${s.seat}</span>
-            <span><span class="swatch" style="background:${tintHex[s.tint] || "#e4bd84"}"></span>${s.costume}</span>
-          </div>`
-        )
-        .join("");
+      cachedAppearance = catalog;
+      cachedConfig = cfg;
+      renderAppearance();
     } catch (_) {
       // Static preview fallback
     }
   }
 
-  async function refreshVoices() {
+  function renderVoices() {
     const container = document.getElementById("voice-cards");
-    if (!container) return;
+    if (!container || !Array.isArray(cachedVoices)) return;
+    container.innerHTML = "";
+    cachedVoices.forEach((v) => {
+      const name = t(`voicePack.${v.id}.name`, null, v.name || v.id);
+      const desc = t(`voicePack.${v.id}.desc`, null, v.description || "");
+      const srcLabel = v.source === "builtin" ? t("voice.sourceBuiltin") : t("voice.sourceCommunity");
+      const card = document.createElement("div");
+      card.className = "card selectable" + (v.id === selectedVoiceId ? " selected" : "");
+      card.innerHTML = `
+        <h3>${name} <span class="badge">${v.voiceHash}</span></h3>
+        <p class="subtitle">${v.language} · ${srcLabel}</p>
+        <p style="font-size:13px;margin:8px 0;">${desc}</p>
+        <div>
+          ${v.fallback && v.fallback.kokoro ? `<span class="tag">Kokoro: ${v.fallback.kokoro}</span>` : ""}
+          ${v.fallback && v.fallback.edge ? `<span class="tag">Edge: ${v.fallback.edge}</span>` : ""}
+        </div>
+      `;
+      card.addEventListener("click", () => {
+        selectedVoiceId = v.id;
+        container.querySelectorAll(".card").forEach((c) => c.classList.remove("selected"));
+        card.classList.add("selected");
+      });
+      container.appendChild(card);
+    });
+  }
+
+  async function refreshVoices() {
     try {
       const [packs, cfg] = await Promise.all([
         invoke("cmd_list_voices"),
         invoke("cmd_get_config"),
       ]);
+      cachedVoices = packs;
+      cachedConfig = cfg;
       selectedVoiceId = cfg.voice.equippedPackId;
       document.getElementById("voice-playback-mode").value = cfg.voice.playbackMode;
-      container.innerHTML = "";
-      packs.forEach((v) => {
-        const card = document.createElement("div");
-        card.className = "card selectable" + (v.id === selectedVoiceId ? " selected" : "");
-        card.innerHTML = `
-          <h3>${v.name} <span class="badge">${v.voiceHash}</span></h3>
-          <p class="subtitle">${v.id} · ${v.language} · ${v.source}</p>
-          <p style="font-size:13px;margin:8px 0;">${v.description}</p>
-          <div>
-            ${v.fallback.kokoro ? `<span class="tag">Kokoro: ${v.fallback.kokoro}</span>` : ""}
-            ${v.fallback.edge ? `<span class="tag">Edge: ${v.fallback.edge}</span>` : ""}
-          </div>
-        `;
-        card.addEventListener("click", () => {
-          selectedVoiceId = v.id;
-          container.querySelectorAll(".card").forEach((c) => c.classList.remove("selected"));
-          card.classList.add("selected");
-        });
-        container.appendChild(card);
-      });
+      renderVoices();
     } catch (_) {
       // Static preview fallback
     }
@@ -264,7 +319,9 @@
           seatRing: document.getElementById("app-seat-ring").checked,
           seat: null,
         });
-        alert("已保存外观配置: " + updated.costume + " / " + updated.tint);
+        const costumeName = t(`costume.${updated.costume}`, null, updated.costume);
+        const tintName = t(`tint.${updated.tint}`, null, updated.tint);
+        alert(t("appearance.savedAlert", { costume: costumeName, tint: tintName }));
       } catch (err) {
         alert(String(err));
       }
@@ -338,12 +395,11 @@
       }
     });
 
-    // Runtime modal buttons (consent-gated: --yes only when player clicks install)
     document.getElementById("btn-runtime-auto-install").addEventListener("click", async () => {
       const log = document.getElementById("runtime-modal-log");
       if (log) {
         log.hidden = false;
-        log.textContent = "已确认授权，正在通过官方渠道下载 Antigravity（不卡死，网络受限时自动降级为官方链接）…";
+        log.textContent = t("modal.downloading");
       }
       try {
         const res = await invoke("cmd_install_agent_runtime", {
@@ -378,9 +434,18 @@
     });
   }
 
-  document.addEventListener("DOMContentLoaded", () => {
+  document.addEventListener("DOMContentLoaded", async () => {
     bindTabs();
     bindActions();
+    if (window.H2T_I18N) {
+      await window.H2T_I18N.init();
+      window.H2T_I18N.onChange(() => {
+        renderEnvPill();
+        renderPresets();
+        renderAppearance();
+        renderVoices();
+      });
+    }
     refreshEnv(null);
     refreshPresets();
     refreshAppearance();
