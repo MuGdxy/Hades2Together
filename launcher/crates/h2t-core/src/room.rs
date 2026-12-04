@@ -368,6 +368,23 @@ pub fn parse_join_uri(raw: &str) -> H2tResult<ParsedJoinUri> {
         });
     }
 
+    if trimmed.starts_with("h2t://room?") {
+        let parsed = crate::lobby::parse_room_uri(trimmed)?;
+        return Ok(ParsedJoinUri {
+            raw_uri: parsed.raw_uri,
+            scheme: "h2t-room".to_string(),
+            mode: ConnectionMode::Lan,
+            steam_app_id: None,
+            lobby_id: None,
+            host_steam_id: None,
+            join_code: Some(parsed.room_id.clone()),
+            gateway_url: Some(parsed.base_url),
+            host: Some(parsed.host.clone()),
+            port: Some(parsed.port),
+            connect_args: vec![format!("+h2t_room={}:{}", parsed.host, parsed.port)],
+        });
+    }
+
     if let Some(rest) = trimmed.strip_prefix("h2t://join?") {
         let params = parse_query_params(rest);
         let mode_raw = params.get("mode").map(String::as_str).unwrap_or("steam");
@@ -471,7 +488,7 @@ pub fn parse_join_uri(raw: &str) -> H2tResult<ParsedJoinUri> {
     Err(H2tError::validation(
         "unsupported_uri_scheme",
         format!(
-            "unsupported URI {trimmed:?}; expected steam://joinlobby/1145350/... or h2t://join?..."
+            "unsupported URI {trimmed:?}; expected h2t://room?..., steam://joinlobby/1145350/..., or h2t://join?..."
         ),
     ))
 }
@@ -534,6 +551,9 @@ pub fn build_headless_authority_args(target_fps: u16, max_worker_threads: u8) ->
         "/DisableAudio=true".into(),
         "/MSAA=false".into(),
         "/AllowSaveLoad=false".into(),
+        "/DirectLoad=F_Reprieve01".into(),
+        "/DirectLoadShell=false".into(),
+        "/AutoAdvanceNarration=true".into(),
         "/EnableCloudSaves=false".into(),
         "/UseAnalytics=false".into(),
         "/CheckForCrashReports=false".into(),
@@ -1739,13 +1759,15 @@ pub fn prepare_isolated_instance(
         }
     }
 
-    // 2. Ensure d3d12.dll loader is present in isolated Ship/.
+    // 2. Ensure d3d12.dll loader and steam_appid.txt are present in isolated Ship/.
     if let Some(dll_src) = loader_dll_source {
         if dll_src.is_file() {
             let dst_dll = instance_ship.join(LOADER_DLL_NAME);
             fs::copy(dll_src, &dst_dll)?;
         }
     }
+    let steam_appid_path = instance_ship.join("steam_appid.txt");
+    fs::write(&steam_appid_path, format!("{HADES2_STEAM_APP_ID}\n"))?;
 
     // 3. Copy ReturnOfModding dependencies (excluding MuGdxy-Hades2Together which we stage cleanly).
     if let Some(rom_src) = find_return_of_modding_source(ship_dir, Some(mod_source)) {
@@ -2136,7 +2158,17 @@ fn spawn_single_process(spec: &ProcessLaunchSpec, logs_dir: &Path) -> H2tResult<
             if spec.role == "authority"
                 && spec.env.get("H2T_HEADLESS").map(String::as_str) == Some("1")
             {
-                schedule_hide_headless_windows(pid);
+                let web_bind = spec
+                    .env
+                    .get("H2T_WEB_BIND")
+                    .cloned()
+                    .unwrap_or_else(|| "127.0.0.1".to_string());
+                let web_port = spec
+                    .env
+                    .get("H2T_WEB_PORT")
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .unwrap_or(27781);
+                schedule_hide_headless_windows(pid, web_bind, web_port);
             }
             Ok(ManagedProcess {
                 record: SpawnedProcessRecord {
@@ -2160,12 +2192,21 @@ fn spawn_single_process(spec: &ProcessLaunchSpec, logs_dir: &Path) -> H2tResult<
 }
 
 #[cfg(windows)]
-fn schedule_hide_headless_windows(pid: u32) {
+fn schedule_hide_headless_windows(pid: u32, web_bind: String, web_port: u16) {
     type Hwnd = *mut std::ffi::c_void;
     type Bool = i32;
     type Lparam = isize;
     const SW_HIDE: i32 = 0;
-    const MAX_HIDE_POLLS: usize = 150; // up to 30s at 200ms cadence
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+    // Wait until authWeb (/api/status) responds 200 OK before hiding the authority window.
+    // Calling SW_HIDE before D3D12 + Launch.pkg + ImGui finish initializing stalls Present
+    // and prevents Lua's authWeb frame pump from running (see tools/dual/dual.ps1:170-185).
+    const MAX_READY_POLLS: usize = 180; // up to 90s at 500ms cadence
+    const READY_POLL_INTERVAL_MS: u64 = 500;
+    const MAX_HIDE_POLLS: usize = 30;
     const HIDE_POLL_INTERVAL_MS: u64 = 200;
 
     #[link(name = "user32")]
@@ -2177,11 +2218,20 @@ fn schedule_hide_headless_windows(pid: u32) {
         fn GetWindowThreadProcessId(hwnd: Hwnd, lpdw_process_id: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: Hwnd) -> Bool;
         fn ShowWindow(hwnd: Hwnd, n_cmd_show: i32) -> Bool;
+        fn SetWindowPos(
+            hwnd: Hwnd,
+            hwnd_insert_after: Hwnd,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> Bool;
     }
 
     struct HideCtx {
         target_pid: u32,
-        hidden_any: bool,
+        hidden_hwnds: Vec<usize>,
     }
 
     unsafe extern "system" fn enum_cb(hwnd: Hwnd, lparam: Lparam) -> Bool {
@@ -2190,39 +2240,83 @@ fn schedule_hide_headless_windows(pid: u32) {
         GetWindowThreadProcessId(hwnd, &mut win_pid);
         if win_pid == ctx.target_pid && IsWindowVisible(hwnd) != 0 {
             ShowWindow(hwnd, SW_HIDE);
-            ctx.hidden_any = true;
+            ctx.hidden_hwnds.push(hwnd as usize);
         }
         1
     }
 
+    let status_url = format!("http://{web_bind}:{web_port}/api/status");
+    let probe_status_ok = move |timeout_ms: u64| -> bool {
+        ureq::get(&status_url)
+            .timeout(Duration::from_millis(timeout_ms))
+            .call()
+            .map(|resp| resp.status() == 200)
+            .unwrap_or(false)
+    };
+
     std::thread::spawn(move || {
+        let mut ready = false;
+        for _ in 0..MAX_READY_POLLS {
+            std::thread::sleep(Duration::from_millis(READY_POLL_INTERVAL_MS));
+            if probe_status_ok(800) {
+                ready = true;
+                break;
+            }
+        }
+        if !ready {
+            return;
+        }
+        let mut hidden_hwnds: Vec<usize> = Vec::new();
         for _ in 0..MAX_HIDE_POLLS {
-            std::thread::sleep(Duration::from_millis(HIDE_POLL_INTERVAL_MS));
             let mut ctx = HideCtx {
                 target_pid: pid,
-                hidden_any: false,
+                hidden_hwnds: Vec::new(),
             };
             unsafe {
                 EnumWindows(enum_cb, (&mut ctx as *mut HideCtx) as Lparam);
             }
-            if ctx.hidden_any {
-                // Keep watching briefly in case D3D12 recreates/re-shows its window once on boot.
+            if !ctx.hidden_hwnds.is_empty() {
+                hidden_hwnds.extend(ctx.hidden_hwnds);
                 std::thread::sleep(Duration::from_millis(600));
                 let mut follow = HideCtx {
                     target_pid: pid,
-                    hidden_any: false,
+                    hidden_hwnds: Vec::new(),
                 };
                 unsafe {
                     EnumWindows(enum_cb, (&mut follow as *mut HideCtx) as Lparam);
                 }
+                hidden_hwnds.extend(follow.hidden_hwnds);
                 break;
+            }
+            std::thread::sleep(Duration::from_millis(HIDE_POLL_INTERVAL_MS));
+        }
+
+        // Verify authWeb still ticks after SW_HIDE. Some hybrid/Optimus GPU drivers throttle
+        // D3D12 Present() on SW_HIDE windows; if so, recover automatically by placing the tiny
+        // borderless window off-screen without stealing focus.
+        if !hidden_hwnds.is_empty() {
+            std::thread::sleep(Duration::from_millis(1200));
+            if !probe_status_ok(1500) && !probe_status_ok(1500) {
+                for raw in hidden_hwnds {
+                    unsafe {
+                        SetWindowPos(
+                            raw as Hwnd,
+                            std::ptr::null_mut(),
+                            -32000,
+                            -32000,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    }
+                }
             }
         }
     });
 }
 
 #[cfg(not(windows))]
-fn schedule_hide_headless_windows(_pid: u32) {}
+fn schedule_hide_headless_windows(_pid: u32, _web_bind: String, _web_port: u16) {}
 
 /// Spawns all processes in a non-dry-run `LaunchPlan` with a 500ms stagger after the authority.
 pub fn spawn_launch_plan(plan: &LaunchPlan, logs_dir: &Path) -> H2tResult<RunningSession> {
@@ -2306,6 +2400,8 @@ pub fn spawn_launch_plan_with_delay(
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LobbyMemberInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_id: Option<String>,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steam_id64: Option<String>,
@@ -2315,6 +2411,14 @@ pub struct LobbyMemberInfo {
     pub online: bool,
     /// `"host" | "friend" | "player" | "ai"`
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_game: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<bool>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2326,6 +2430,18 @@ pub struct LobbyLiveStatus {
     pub mode: ConnectionMode,
     pub steam_available: bool,
     pub steam_state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_phase: Option<String>,
+    #[serde(default = "default_true")]
+    pub is_host: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_ready: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_has_game: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_join_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lobby_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2387,6 +2503,12 @@ fn unreachable_lobby_status(
         } else {
             "stopped".to_string()
         },
+        room_id: None,
+        room_phase: None,
+        is_host: true,
+        my_ready: None,
+        my_has_game: None,
+        game_join_uri: None,
         lobby_id: None,
         host_steam_id64: None,
         host_name: None,
@@ -2531,6 +2653,7 @@ pub fn poll_authority_lobby_status(
                 continue;
             }
             members.push(LobbyMemberInfo {
+                member_id: None,
                 name,
                 steam_id64: sid,
                 seat: None,
@@ -2541,6 +2664,8 @@ pub fn poll_authority_lobby_status(
                 } else {
                     "friend".to_string()
                 },
+                has_game: Some(true),
+                ready: Some(true),
             });
         }
     }
@@ -2586,12 +2711,15 @@ pub fn poll_authority_lobby_status(
                     "player".to_string()
                 };
                 members.push(LobbyMemberInfo {
+                    member_id: None,
                     name,
                     steam_id64: sid,
                     seat: seat_num,
                     is_owner: false,
                     online: true,
                     kind,
+                    has_game: Some(true),
+                    ready: Some(true),
                 });
             }
         }
@@ -2661,6 +2789,12 @@ pub fn poll_authority_lobby_status(
         mode,
         steam_available,
         steam_state,
+        room_id: None,
+        room_phase: None,
+        is_host: true,
+        my_ready: None,
+        my_has_game: None,
+        game_join_uri: None,
         lobby_id,
         host_steam_id64,
         host_name,

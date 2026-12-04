@@ -403,6 +403,11 @@ function SteamLobby:status()
   local avail = self:available()
   local user = avail and self:localUser() or { available = false }
   local relay = avail and self:refreshRelay() or { available = false, status = "unavailable" }
+  local diag = nil
+  if not avail and type(rom) == "table" and type(rom.data) == "table" and type(rom.data.h2t_steam_diag) == "function" then
+    local okD, d = pcall(rom.data.h2t_steam_diag)
+    if okD and type(d) == "table" then diag = d end
+  end
   return {
     available = avail,
     state = avail and self.state or "unavailable",
@@ -420,6 +425,7 @@ function SteamLobby:status()
     relay = relay,
     members = self.members or {},
     lastError = self.lastError,
+    diag = diag,
   }
 end
 

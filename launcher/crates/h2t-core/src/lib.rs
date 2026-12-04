@@ -9,6 +9,7 @@ pub mod bridge;
 pub mod config;
 pub mod env;
 pub mod error;
+pub mod lobby;
 pub mod room;
 pub mod runtime;
 pub mod update;

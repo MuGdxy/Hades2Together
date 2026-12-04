@@ -19,6 +19,8 @@ local webError
 local ringLog
 local nextPlayerUpdate = 0
 local nextHudUpdate = 0
+local nextSteamRetry = 0
+local steamRetryWarned = false
 local hudError
 -- Guest view (every play client). The gate state outlives a
 -- hot reload: it holds the stock originals the gate replaced.
@@ -206,6 +208,40 @@ local function pushRing(level, src, msg)
   end
 end
 
+local function maybeAttachSteam(now)
+  if not playerServer or config.steamEnabled == false then return end
+  if playerServer.steamListener and not playerServer.steamListener.closed then return end
+  if now < nextSteamRetry then return end
+  nextSteamRetry = now + 2.0
+  if not steamLobby and active and active.SteamLobby
+    and type(rom) == "table" and type(rom.data) == "table" and type(rom.data.h2t_steam_available) == "function" then
+    steamLobby = active.SteamLobby.new({
+      virtualPort = config.steamVirtualPort or 0,
+      maxPlayers = config.maxPlayers or 4,
+      lobbyType = config.steamLobbyType or "friends_only",
+    })
+    if webServer then webServer.steamLobby = steamLobby end
+  end
+  if type(playerServer.attachSteam) ~= "function" then return end
+  local okAttach, errAttach = playerServer:attachSteam(nil, config.steamVirtualPort or 0)
+  if okAttach and playerServer.steamListener then
+    steamRetryWarned = false
+    rom.log.info("[Hades2Together] steam SDR P2P listener ready vport=" .. tostring(playerServer.steamListener:port()))
+    if steamLobby and config.steamAutoLobby == true and not steamLobby.lobbyId
+      and (steamLobby.state == "idle" or steamLobby.state == "error") then
+      local okLobby, errLobby = steamLobby:create(config.maxPlayers or 4, config.steamLobbyType or "friends_only")
+      if okLobby then
+        rom.log.info("[Hades2Together] steam auto-lobby create requested")
+      else
+        rom.log.warning("[Hades2Together] steam auto-lobby create failed: " .. tostring(errLobby))
+      end
+    end
+  elseif not steamRetryWarned then
+    steamRetryWarned = true
+    rom.log.warning("[Hades2Together] steam SDR P2P listener deferred: " .. tostring(errAttach or playerServer.steamError))
+  end
+end
+
 local function frame()
   if control then
     local ok, err = pcall(active.Menu.pump, control, gameState)
@@ -218,6 +254,7 @@ local function frame()
   local now = playerClock and playerClock() or os.clock()
   local hostActors
   if playerServer then
+    pcall(maybeAttachSteam, now)
     if steamLobby and type(steamLobby.poll) == "function" then
       pcall(steamLobby.poll, steamLobby)
     end
@@ -342,8 +379,26 @@ local function startPlayers()
     if playerServer.steamListener then
       rom.log.info("[Hades2Together] steam SDR P2P listener ready vport=" .. tostring(playerServer.steamListener:port()))
       if steamLobby and config.steamAutoLobby == true then
-        steamLobby:create(config.maxPlayers or 4, config.steamLobbyType or "friends_only")
+        local okLobby, errLobby = steamLobby:create(config.maxPlayers or 4, config.steamLobbyType or "friends_only")
+        if okLobby then
+          rom.log.info("[Hades2Together] steam auto-lobby create requested")
+        else
+          rom.log.warning("[Hades2Together] steam auto-lobby create failed: " .. tostring(errLobby))
+        end
       end
+    elseif steamOpts then
+      steamRetryWarned = true
+      nextSteamRetry = 0
+      local diagStr = ""
+      if type(rom) == "table" and type(rom.data) == "table" and type(rom.data.h2t_steam_diag) == "function" then
+        local okD, d = pcall(rom.data.h2t_steam_diag)
+        if okD and type(d) == "table" then
+          diagStr = string.format(" [dll=%s bound=%s core=%s hu=%s v023=%s find=%s loggedOn=%s sid=%s]",
+            tostring(d.dllLoaded), tostring(d.bound), tostring(d.hasCore), tostring(d.hSteamUser),
+            tostring(d.hasUserV023), tostring(d.hasUserFind), tostring(d.loggedOn), tostring(d.steamId64))
+        end
+      end
+      rom.log.warning("[Hades2Together] steam SDR P2P listener deferred at startup (will retry): " .. tostring(playerServer.steamError) .. diagStr)
     end
   end
   playerClock = socket.gettime

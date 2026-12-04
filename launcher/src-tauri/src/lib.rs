@@ -3,7 +3,7 @@
 //! Zero duplicated business logic: every `#[tauri::command]` delegates directly to `h2t_core`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
@@ -14,12 +14,17 @@ use h2t_core::bridge::{self, BridgeCommandPlan, DebugReportOptions};
 use h2t_core::config::{load_config, resolve_config_dir, save_config, set_config_key, LauncherConfig};
 use h2t_core::env::{detect_game_installation, GameDetection};
 use h2t_core::error::H2tError;
+use h2t_core::lobby::{
+    GameJoinTarget, LobbyRoomClient, LobbyRoomServer, RoomCreateOptions, RoomSnapshot,
+    DEFAULT_ROOM_PORT, DEFAULT_STALE_MEMBER_MS,
+};
 use h2t_core::room::{
     assemble_launch_plan, build_agent_launch_plan, build_invite_bundle, check_launch_readiness,
     default_mod_search_dirs, parse_join_uri, plan_host, plan_join, plan_lobby_client_processes,
     poll_authority_lobby_status, send_authority_steam_action, spawn_launch_plan, AgentLaunchPlan,
     ConnectionMode, HostOptions, InviteBundle, JoinOptions, LaunchPlan, LaunchReadinessReport,
-    LobbyLiveStatus, ParsedJoinUri, RunningSession, SessionStatusReport, MOD_CACHE_SUBDIR,
+    LobbyLiveStatus, LobbyMemberInfo, ParsedJoinUri, RunningSession, SessionStatusReport,
+    MOD_CACHE_SUBDIR,
 };
 use h2t_core::runtime::{
     check_runtimes, install_runtime_live, RuntimeCheckReport, RuntimeInstallOptions,
@@ -55,9 +60,111 @@ struct ActiveLobbyMeta {
 struct SessionInner {
     session: Option<RunningSession>,
     lobby_meta: Option<ActiveLobbyMeta>,
+    host_room: Option<LobbyRoomServer>,
+    guest_room: Option<LobbyRoomClient>,
+    guest_last_snapshot: Option<RoomSnapshot>,
 }
 
-struct SessionState(Mutex<SessionInner>);
+fn snapshot_to_lobby_status(
+    snap: &RoomSnapshot,
+    is_host: bool,
+    my_member_id: Option<&str>,
+    my_has_game: bool,
+    game_client_running: bool,
+    steam_available: bool,
+    steam_state: String,
+    lobby_id: Option<String>,
+    host_steam_id64: Option<String>,
+    error: Option<String>,
+) -> LobbyLiveStatus {
+    let members: Vec<LobbyMemberInfo> = snap
+        .members
+        .iter()
+        .map(|m| LobbyMemberInfo {
+            member_id: Some(m.member_id.clone()),
+            name: m.name.clone(),
+            steam_id64: None,
+            seat: None,
+            is_owner: m.is_owner,
+            online: m.online,
+            kind: m.kind.clone(),
+            has_game: Some(m.has_game),
+            ready: Some(m.ready),
+        })
+        .collect();
+    let my_ready = my_member_id.and_then(|id| {
+        snap.members
+            .iter()
+            .find(|m| m.member_id == id)
+            .map(|m| m.ready)
+    });
+    let host_name = snap
+        .members
+        .iter()
+        .find(|m| m.is_owner)
+        .map(|m| m.name.clone());
+    let game_join_uri = snap.game_join.as_ref().map(|g| g.connect_uri.clone());
+
+    LobbyLiveStatus {
+        reachable: snap.phase != "closed",
+        authority_running: snap.phase != "closed",
+        game_client_running,
+        mode: snap.mode,
+        steam_available,
+        steam_state,
+        room_id: Some(snap.room_id.clone()),
+        room_phase: Some(snap.phase.clone()),
+        is_host,
+        my_ready,
+        my_has_game: Some(my_has_game),
+        game_join_uri,
+        lobby_id,
+        host_steam_id64,
+        host_name,
+        invite_uri: Some(snap.invite_uri.clone()),
+        h2t_uri: Some(snap.invite_uri.clone()),
+        member_count: snap.member_count,
+        max_players: snap.max_players,
+        members,
+        error,
+    }
+}
+
+fn current_session_report_locked(guard: &mut SessionInner) -> SessionStatusReport {
+    let mut report = match guard.session.as_mut() {
+        Some(session) => session.poll_status(),
+        None => SessionStatusReport::idle(),
+    };
+    if let Some(room) = guard.host_room.as_ref() {
+        let snap = room.snapshot();
+        report.active = true;
+        report.action = "host".to_string();
+        report.mode = Some(snap.mode);
+    } else if let Some(guest) = guard.guest_room.as_ref() {
+        let mode = guard
+            .guest_last_snapshot
+            .as_ref()
+            .map(|s| s.mode)
+            .unwrap_or(ConnectionMode::Lan);
+        let _ = guest.room_id();
+        report.active = true;
+        report.action = "room_guest".to_string();
+        report.mode = Some(mode);
+    }
+    report
+}
+
+struct SessionState(Arc<Mutex<SessionInner>>);
+
+async fn run_blocking<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("background worker failed: {e}"))?
+}
 
 fn lobby_base_url(meta: &ActiveLobbyMeta) -> String {
     let bind = if meta.web_bind.trim().is_empty() || meta.web_bind.trim() == "0.0.0.0" {
@@ -263,608 +370,1084 @@ fn cmd_plan_join(req: JoinRequest) -> Result<LaunchPlan, String> {
 }
 
 #[tauri::command]
-fn cmd_check_launch_readiness(ship_dir: Option<String>) -> Result<LaunchReadinessReport, String> {
-    let (config_dir, cfg, repo_root) = load_ctx()?;
-    let resolved_ship = resolve_ship_dir(&cfg, ship_dir);
-    let work_dir = config_dir.join("runtime");
-    let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &resolved_ship);
-    check_launch_readiness(&resolved_ship, &work_dir, &search_dirs).map_err(map_err)
+async fn cmd_check_launch_readiness(
+    ship_dir: Option<String>,
+) -> Result<LaunchReadinessReport, String> {
+    run_blocking(move || {
+        let (config_dir, cfg, repo_root) = load_ctx()?;
+        let resolved_ship = resolve_ship_dir(&cfg, ship_dir);
+        let work_dir = config_dir.join("runtime");
+        let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &resolved_ship);
+        check_launch_readiness(&resolved_ship, &work_dir, &search_dirs).map_err(map_err)
+    })
+    .await
 }
 
 #[tauri::command]
-fn cmd_launch_host(
+async fn cmd_launch_host(
     state: tauri::State<'_, SessionState>,
     req: HostRequest,
 ) -> Result<SessionStatusReport, String> {
-    let mut guard = state.0.lock().map_err(|_| "session lock poisoned".to_string())?;
-    if let Some(existing) = guard.session.as_mut() {
-        let prev = existing.poll_status();
-        if prev.active {
-            return Err(map_err(H2tError::validation(
-                "session_already_running",
-                format!(
-                    "a game session is already running ({} active process(es)); stop it before starting a new room",
-                    prev.running_count
-                ),
-            )));
+    let shared = state.0.clone();
+    run_blocking(move || {
+        {
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            if let Some(existing) = guard.session.as_mut() {
+                let prev = existing.poll_status();
+                if prev.active {
+                    return Err(map_err(H2tError::validation(
+                        "session_already_running",
+                        format!(
+                            "a game session is already running ({} active process(es)); stop it before starting a new room",
+                            prev.running_count
+                        ),
+                    )));
+                }
+            }
         }
-    }
 
-    let (config_dir, cfg, repo_root) = load_ctx()?;
-    let mode = ConnectionMode::parse_str(&req.mode).map_err(map_err)?;
-    let ship_dir = resolve_ship_dir(&cfg, req.ship_dir);
-    let work_dir = config_dir.join("runtime");
-    let player_port = req.port.unwrap_or(cfg.room.player_port);
-    let web_port = req.web_port.unwrap_or(cfg.room.web_port);
-    let max_players = req.max_players.unwrap_or(cfg.room.max_players).clamp(1, 16);
+        let (config_dir, cfg, repo_root) = load_ctx()?;
+        let mode = ConnectionMode::parse_str(&req.mode).map_err(map_err)?;
+        let ship_dir = resolve_ship_dir(&cfg, req.ship_dir);
+        let work_dir = config_dir.join("runtime");
+        let player_port = req.port.unwrap_or(cfg.room.player_port);
+        let web_port = req.web_port.unwrap_or(cfg.room.web_port);
+        let max_players = req.max_players.unwrap_or(cfg.room.max_players).clamp(1, 16);
 
-    let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &ship_dir);
-    let readiness = check_launch_readiness(&ship_dir, &work_dir, &search_dirs).map_err(map_err)?;
+        let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &ship_dir);
+        let readiness = check_launch_readiness(&ship_dir, &work_dir, &search_dirs).map_err(map_err)?;
 
-    let host_steam_id = req.host_steam_id.filter(|s| !s.trim().is_empty());
-    let join_code = req.join_code.filter(|s| !s.trim().is_empty());
-    let ai_preset = req
-        .ai_preset
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| cfg.agent.default_preset.clone());
-    let opts = HostOptions {
-        mode,
-        ship_dir: ship_dir.clone(),
-        work_dir: work_dir.clone(),
-        player_port,
-        web_bind: cfg.room.web_bind.clone(),
-        web_port,
-        max_players,
-        with_client: req.with_client,
-        with_ai_client: req.with_ai,
-        ai_preset_id: ai_preset.clone(),
-        ai_high_graphics: req.ai_high_graphics,
-        ai_audio: req.ai_audio,
-        lobby_id: req.lobby_id.filter(|s| !s.trim().is_empty()),
-        host_steam_id: host_steam_id.clone(),
-        join_code: join_code.clone(),
-        cloud_gateway_url: cfg.room.cloud_gateway_url.clone(),
-        lan_host: cfg.room.lan_host.clone(),
-        dry_run: false,
-    };
-    let plan = plan_host(&opts).map_err(map_err)?;
-    let bind_addr = if mode == ConnectionMode::Lan {
-        "0.0.0.0"
-    } else {
-        "127.0.0.1"
-    };
-    let (assembled, _prepared) = assemble_launch_plan(
-        &plan,
-        &readiness,
-        &cfg.player_name,
-        player_port,
-        bind_addr,
-        "127.0.0.1",
-        &cfg.room.web_bind,
-        web_port,
-        max_players,
-        host_steam_id.as_deref(),
-    )
-    .map_err(map_err)?;
+        let host_steam_id = req.host_steam_id.filter(|s| !s.trim().is_empty());
+        let join_code = req.join_code.filter(|s| !s.trim().is_empty());
+        let ai_preset = req
+            .ai_preset
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| cfg.agent.default_preset.clone());
+        let opts = HostOptions {
+            mode,
+            ship_dir: ship_dir.clone(),
+            work_dir: work_dir.clone(),
+            player_port,
+            web_bind: cfg.room.web_bind.clone(),
+            web_port,
+            max_players,
+            with_client: req.with_client,
+            with_ai_client: req.with_ai,
+            ai_preset_id: ai_preset.clone(),
+            ai_high_graphics: req.ai_high_graphics,
+            ai_audio: req.ai_audio,
+            lobby_id: req.lobby_id.filter(|s| !s.trim().is_empty()),
+            host_steam_id: host_steam_id.clone(),
+            join_code: join_code.clone(),
+            cloud_gateway_url: cfg.room.cloud_gateway_url.clone(),
+            lan_host: cfg.room.lan_host.clone(),
+            dry_run: false,
+        };
+        let plan = plan_host(&opts).map_err(map_err)?;
+        let bind_addr = if mode == ConnectionMode::Lan {
+            "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        };
+        let (assembled, _prepared) = assemble_launch_plan(
+            &plan,
+            &readiness,
+            &cfg.player_name,
+            player_port,
+            bind_addr,
+            "127.0.0.1",
+            &cfg.room.web_bind,
+            web_port,
+            max_players,
+            host_steam_id.as_deref(),
+        )
+        .map_err(map_err)?;
 
-    let mut session = spawn_launch_plan(&assembled, &work_dir.join("logs")).map_err(map_err)?;
-    let report = session.poll_status();
-    guard.session = Some(session);
-    guard.lobby_meta = Some(ActiveLobbyMeta {
-        mode,
-        player_port,
-        web_bind: cfg.room.web_bind.clone(),
-        web_port,
-        max_players,
-        lan_host: cfg.room.lan_host.clone(),
-        cloud_gateway_url: cfg.room.cloud_gateway_url.clone(),
-        join_code,
-        ship_dir,
-        work_dir,
-        with_ai: req.with_ai,
-        ai_preset,
-        ai_high_graphics: req.ai_high_graphics,
-        ai_audio: req.ai_audio,
-    });
-    Ok(report)
+        let mut session = spawn_launch_plan(&assembled, &work_dir.join("logs")).map_err(map_err)?;
+        let report = session.poll_status();
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        guard.session = Some(session);
+        guard.lobby_meta = Some(ActiveLobbyMeta {
+            mode,
+            player_port,
+            web_bind: cfg.room.web_bind.clone(),
+            web_port,
+            max_players,
+            lan_host: cfg.room.lan_host.clone(),
+            cloud_gateway_url: cfg.room.cloud_gateway_url.clone(),
+            join_code,
+            ship_dir,
+            work_dir,
+            with_ai: req.with_ai,
+            ai_preset,
+            ai_high_graphics: req.ai_high_graphics,
+            ai_audio: req.ai_audio,
+        });
+        Ok(report)
+    })
+    .await
 }
 
 #[tauri::command]
-fn cmd_create_lobby(
+async fn cmd_create_lobby(
     state: tauri::State<'_, SessionState>,
     req: HostRequest,
 ) -> Result<SessionStatusReport, String> {
-    let mut guard = state.0.lock().map_err(|_| "session lock poisoned".to_string())?;
-    if let Some(existing) = guard.session.as_mut() {
-        let prev = existing.poll_status();
-        if prev.active {
-            return Err(map_err(H2tError::validation(
-                "session_already_running",
-                format!(
-                    "a game session is already running ({} active process(es)); stop it before creating a new lobby",
-                    prev.running_count
-                ),
-            )));
+    let shared = state.0.clone();
+    run_blocking(move || {
+        {
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            if guard.host_room.is_some() || guard.guest_room.is_some() {
+                return Err(map_err(H2tError::validation(
+                    "session_already_running",
+                    "a room is already active; close or leave it before creating a new room",
+                )));
+            }
+            if let Some(existing) = guard.session.as_mut() {
+                let prev = existing.poll_status();
+                if prev.active {
+                    return Err(map_err(H2tError::validation(
+                        "session_already_running",
+                        format!(
+                            "a game session is already running ({} active process(es)); stop it before creating a new room",
+                            prev.running_count
+                        ),
+                    )));
+                }
+            }
         }
-    }
 
-    let (config_dir, cfg, repo_root) = load_ctx()?;
-    let mode = ConnectionMode::parse_str(&req.mode).map_err(map_err)?;
-    let ship_dir = resolve_ship_dir(&cfg, req.ship_dir);
-    let work_dir = config_dir.join("runtime");
-    let player_port = req.port.unwrap_or(cfg.room.player_port);
-    let web_port = req.web_port.unwrap_or(cfg.room.web_port);
-    let max_players = req.max_players.unwrap_or(cfg.room.max_players).clamp(1, 16);
+        let (config_dir, cfg, repo_root) = load_ctx()?;
+        let mode = ConnectionMode::parse_str(&req.mode).map_err(map_err)?;
+        let ship_dir = resolve_ship_dir(&cfg, req.ship_dir);
+        let work_dir = config_dir.join("runtime");
+        let player_port = req.port.unwrap_or(cfg.room.player_port);
+        let web_port = req.web_port.unwrap_or(cfg.room.web_port);
+        let max_players = req.max_players.unwrap_or(cfg.room.max_players).clamp(1, 16);
 
-    let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &ship_dir);
-    let readiness = check_launch_readiness(&ship_dir, &work_dir, &search_dirs).map_err(map_err)?;
+        // D131: Launcher-native pre-game room starts INSTANTLY (< 10ms) with ZERO Hades2.exe
+        // and works even if Hades II is not installed locally yet.
+        let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &ship_dir);
+        let host_has_game = check_launch_readiness(&ship_dir, &work_dir, &search_dirs)
+            .map(|r| r.game_exe_found)
+            .unwrap_or(false);
 
-    let host_steam_id = req.host_steam_id.filter(|s| !s.trim().is_empty());
-    let join_code = req.join_code.filter(|s| !s.trim().is_empty());
-    let ai_preset = req
-        .ai_preset
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| cfg.agent.default_preset.clone());
+        let join_code = req.join_code.filter(|s| !s.trim().is_empty());
+        let ai_preset = req
+            .ai_preset
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| cfg.agent.default_preset.clone());
+        let ai_member_name = if req.with_ai {
+            Some(format!("{}-AI", cfg.player_name))
+        } else {
+            None
+        };
+        let advertised_host = if cfg.room.lan_host.trim().is_empty()
+            || cfg.room.lan_host.trim() == "127.0.0.1"
+        {
+            None
+        } else {
+            Some(cfg.room.lan_host.trim().to_string())
+        };
 
-    // Stage 1 (Option A): silently start ONLY the background headless authority (zero game windows).
-    let opts = HostOptions {
-        mode,
-        ship_dir: ship_dir.clone(),
-        work_dir: work_dir.clone(),
-        player_port,
-        web_bind: cfg.room.web_bind.clone(),
-        web_port,
-        max_players,
-        with_client: false,
-        with_ai_client: false,
-        ai_preset_id: ai_preset.clone(),
-        ai_high_graphics: req.ai_high_graphics,
-        ai_audio: req.ai_audio,
-        lobby_id: req.lobby_id.filter(|s| !s.trim().is_empty()),
-        host_steam_id: host_steam_id.clone(),
-        join_code: join_code.clone(),
-        cloud_gateway_url: cfg.room.cloud_gateway_url.clone(),
-        lan_host: cfg.room.lan_host.clone(),
-        dry_run: false,
-    };
-    let plan = plan_host(&opts).map_err(map_err)?;
-    let bind_addr = if mode == ConnectionMode::Lan {
-        "0.0.0.0"
-    } else {
-        "127.0.0.1"
-    };
-    let (assembled, _prepared) = assemble_launch_plan(
-        &plan,
-        &readiness,
-        &cfg.player_name,
-        player_port,
-        bind_addr,
-        "127.0.0.1",
-        &cfg.room.web_bind,
-        web_port,
-        max_players,
-        host_steam_id.as_deref(),
-    )
-    .map_err(map_err)?;
+        let server = LobbyRoomServer::start(RoomCreateOptions {
+            host_name: cfg.player_name.clone(),
+            room_name: None,
+            mode,
+            max_players,
+            bind_ip: "0.0.0.0".to_string(),
+            advertised_host,
+            port: DEFAULT_ROOM_PORT,
+            host_has_game,
+            ai_member_name,
+            stale_member_ms: DEFAULT_STALE_MEMBER_MS,
+        })
+        .map_err(map_err)?;
 
-    let mut session = spawn_launch_plan(&assembled, &work_dir.join("logs")).map_err(map_err)?;
-    let report = session.poll_status();
-    guard.session = Some(session);
-    guard.lobby_meta = Some(ActiveLobbyMeta {
-        mode,
-        player_port,
-        web_bind: cfg.room.web_bind.clone(),
-        web_port,
-        max_players,
-        lan_host: cfg.room.lan_host.clone(),
-        cloud_gateway_url: cfg.room.cloud_gateway_url.clone(),
-        join_code,
-        ship_dir,
-        work_dir,
-        with_ai: req.with_ai,
-        ai_preset,
-        ai_high_graphics: req.ai_high_graphics,
-        ai_audio: req.ai_audio,
-    });
-    Ok(report)
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        guard.host_room = Some(server);
+        guard.guest_room = None;
+        guard.guest_last_snapshot = None;
+        guard.lobby_meta = Some(ActiveLobbyMeta {
+            mode,
+            player_port,
+            web_bind: cfg.room.web_bind.clone(),
+            web_port,
+            max_players,
+            lan_host: cfg.room.lan_host.clone(),
+            cloud_gateway_url: cfg.room.cloud_gateway_url.clone(),
+            join_code,
+            ship_dir,
+            work_dir,
+            with_ai: req.with_ai,
+            ai_preset,
+            ai_high_graphics: req.ai_high_graphics,
+            ai_audio: req.ai_audio,
+        });
+        Ok(current_session_report_locked(&mut guard))
+    })
+    .await
 }
 
 #[tauri::command]
-fn cmd_poll_lobby_status(
+async fn cmd_join_room(
     state: tauri::State<'_, SessionState>,
-) -> Result<LobbyLiveStatus, String> {
-    let (authority_running, game_client_running, meta_opt) = {
-        let mut guard = state.0.lock().map_err(|_| "session lock poisoned".to_string())?;
-        let (auth, client) = match guard.session.as_mut() {
-            Some(session) => (
-                session.has_alive_role("authority"),
-                session.has_alive_role("client"),
-            ),
-            None => (false, false),
-        };
-        (auth, client, guard.lobby_meta.clone())
-    };
+    uri: String,
+) -> Result<SessionStatusReport, String> {
+    let shared = state.0.clone();
+    run_blocking(move || {
+        {
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            if guard.host_room.is_some() || guard.guest_room.is_some() {
+                return Err(map_err(H2tError::validation(
+                    "session_already_running",
+                    "already in an active room; leave or close it first",
+                )));
+            }
+            if let Some(existing) = guard.session.as_mut() {
+                let prev = existing.poll_status();
+                if prev.active {
+                    return Err(map_err(H2tError::validation(
+                        "session_already_running",
+                        "a game session is already running; stop it before joining a room",
+                    )));
+                }
+            }
+        }
 
-    let Some(meta) = meta_opt else {
-        return Ok(LobbyLiveStatus {
-            reachable: false,
-            authority_running,
-            game_client_running,
-            mode: ConnectionMode::Steam,
-            steam_available: false,
-            steam_state: "idle".to_string(),
-            lobby_id: None,
-            host_steam_id64: None,
-            host_name: None,
-            invite_uri: None,
-            h2t_uri: None,
-            member_count: 0,
-            max_players: 4,
-            members: Vec::new(),
-            error: None,
-        });
-    };
+        let (config_dir, cfg, repo_root) = load_ctx()?;
+        let ship_dir = resolve_ship_dir(&cfg, None);
+        let work_dir = config_dir.join("runtime");
+        let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &ship_dir);
+        let has_game = check_launch_readiness(&ship_dir, &work_dir, &search_dirs)
+            .map(|r| r.game_exe_found)
+            .unwrap_or(false);
 
-    if !authority_running {
-        return Ok(LobbyLiveStatus {
-            reachable: false,
-            authority_running: false,
-            game_client_running,
-            mode: meta.mode,
-            steam_available: false,
-            steam_state: "stopped".to_string(),
-            lobby_id: None,
-            host_steam_id64: None,
-            host_name: None,
-            invite_uri: None,
-            h2t_uri: None,
-            member_count: 0,
-            max_players: meta.max_players,
-            members: Vec::new(),
-            error: None,
-        });
-    }
+        let (client, snapshot) =
+            LobbyRoomClient::join(uri.trim(), &cfg.player_name, has_game).map_err(map_err)?;
 
-    let base_url = lobby_base_url(&meta);
-    let mut status = poll_authority_lobby_status(
-        &base_url,
-        meta.mode,
-        &meta.lan_host,
-        meta.player_port,
-        meta.max_players,
-        true,
-        game_client_running,
-    );
-    enrich_cloud_lobby_invite(&mut status, &meta);
-    Ok(status)
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        guard.guest_room = Some(client);
+        guard.guest_last_snapshot = Some(snapshot);
+        guard.host_room = None;
+        guard.lobby_meta = None;
+        Ok(current_session_report_locked(&mut guard))
+    })
+    .await
 }
 
 #[tauri::command]
-fn cmd_lobby_steam_action(
+async fn cmd_toggle_room_ready(
     state: tauri::State<'_, SessionState>,
-    action: String,
+    ready: Option<bool>,
 ) -> Result<LobbyLiveStatus, String> {
-    let (authority_running, game_client_running, meta_opt) = {
-        let mut guard = state.0.lock().map_err(|_| "session lock poisoned".to_string())?;
-        let (auth, client) = match guard.session.as_mut() {
-            Some(session) => (
-                session.has_alive_role("authority"),
-                session.has_alive_role("client"),
-            ),
-            None => (false, false),
-        };
-        (auth, client, guard.lobby_meta.clone())
-    };
-
-    let Some(meta) = meta_opt.filter(|_| authority_running) else {
-        return Err(map_err(H2tError::validation(
+    let shared = state.0.clone();
+    run_blocking(move || {
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        let game_client_running = guard
+            .session
+            .as_mut()
+            .map(|s| s.has_alive_role("client"))
+            .unwrap_or(false);
+        if let Some(host_room) = guard.host_room.as_ref() {
+            let cur = host_room
+                .snapshot()
+                .members
+                .iter()
+                .find(|m| m.is_owner)
+                .map(|m| m.ready)
+                .unwrap_or(true);
+            let next = ready.unwrap_or(!cur);
+            let snap = host_room.set_host_ready(next);
+            let host_has_game = snap
+                .members
+                .iter()
+                .find(|m| m.is_owner)
+                .map(|m| m.has_game)
+                .unwrap_or(false);
+            return Ok(snapshot_to_lobby_status(
+                &snap,
+                true,
+                Some("host"),
+                host_has_game,
+                game_client_running,
+                false,
+                "native_room".to_string(),
+                None,
+                None,
+                None,
+            ));
+        }
+        if let Some(guest_room) = guard.guest_room.as_mut() {
+            let next = ready.unwrap_or(!guest_room.is_ready());
+            let has_game = guest_room.has_game();
+            let member_id = guest_room.member_id().to_string();
+            let snap = guest_room
+                .poll_heartbeat(Some(next), None)
+                .map_err(map_err)?;
+            guard.guest_last_snapshot = Some(snap.clone());
+            return Ok(snapshot_to_lobby_status(
+                &snap,
+                false,
+                Some(&member_id),
+                has_game,
+                game_client_running,
+                false,
+                "native_room".to_string(),
+                None,
+                None,
+                None,
+            ));
+        }
+        Err(map_err(H2tError::validation(
             "lobby_not_running",
-            "background authority is not running; create a lobby first",
-        )));
-    };
-
-    let base_url = lobby_base_url(&meta);
-    let resp = send_authority_steam_action(
-        &base_url,
-        &action,
-        Some(meta.max_players),
-        Some("friends_only"),
-    )
-    .map_err(map_err)?;
-
-    let action_error = if resp.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-        resp.get("error")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-    } else {
-        None
-    };
-
-    let mut status = poll_authority_lobby_status(
-        &base_url,
-        meta.mode,
-        &meta.lan_host,
-        meta.player_port,
-        meta.max_players,
-        true,
-        game_client_running,
-    );
-    enrich_cloud_lobby_invite(&mut status, &meta);
-    if status.error.is_none() {
-        status.error = action_error;
-    }
-    Ok(status)
+            "no active launcher room found",
+        )))
+    })
+    .await
 }
 
 #[tauri::command]
-fn cmd_start_lobby_game(
+async fn cmd_poll_lobby_status(
     state: tauri::State<'_, SessionState>,
-    with_ai: Option<bool>,
-    ai_preset: Option<String>,
-) -> Result<SessionStatusReport, String> {
-    let meta = {
-        let mut guard = state.0.lock().map_err(|_| "session lock poisoned".to_string())?;
-        let Some(session) = guard.session.as_mut() else {
-            return Err(map_err(H2tError::validation(
-                "lobby_not_running",
-                "no active lobby session found; create a room first",
-            )));
+) -> Result<LobbyLiveStatus, String> {
+    let shared = state.0.clone();
+    run_blocking(move || {
+        // 1. Host-owned launcher-native room (instant, zero blocking HTTP)
+        let host_snap_and_meta = {
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            let (auth_alive, client_alive) = match guard.session.as_mut() {
+                Some(session) => (
+                    session.has_alive_role("authority"),
+                    session.has_alive_role("client"),
+                ),
+                None => (false, false),
+            };
+            if let Some(host_room) = guard.host_room.as_ref() {
+                Some((
+                    host_room.snapshot(),
+                    auth_alive,
+                    client_alive,
+                    guard.lobby_meta.clone(),
+                ))
+            } else {
+                None
+            }
         };
-        if !session.has_alive_role("authority") {
-            return Err(map_err(H2tError::validation(
-                "lobby_not_running",
-                "background authority is not running; create a room first",
-            )));
-        }
-        // Idempotent: if local foreground game client is already running, do not open a second window.
-        if session.has_alive_role("client") {
-            return Ok(session.poll_status());
-        }
-        guard.lobby_meta.clone().ok_or_else(|| {
-            map_err(H2tError::validation(
-                "lobby_meta_missing",
-                "active lobby metadata is missing; recreate the room",
-            ))
-        })?
-    };
 
-    let (config_dir, cfg, repo_root) = load_ctx()?;
-    let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &meta.ship_dir);
-    let readiness =
-        check_launch_readiness(&meta.ship_dir, &meta.work_dir, &search_dirs).map_err(map_err)?;
+        if let Some((snap, auth_alive, client_alive, meta_opt)) = host_snap_and_meta {
+            let host_has_game = snap
+                .members
+                .iter()
+                .find(|m| m.is_owner)
+                .map(|m| m.has_game)
+                .unwrap_or(false);
+            let mut steam_avail = false;
+            let mut steam_state = "native_room".to_string();
+            let mut lobby_id = None;
+            let mut host_steam_id64 = None;
+            let mut steam_err = None;
 
-    // Best-effort live query to attach the real Steam Lobby ID & host SteamID64 if available.
-    let (live_lobby_id, live_host_steam_id) = if meta.mode == ConnectionMode::Steam {
+            if auth_alive {
+                if let Some(meta) = meta_opt.as_ref() {
+                    if meta.mode == ConnectionMode::Steam {
+                        let base_url = lobby_base_url(meta);
+                        let live = poll_authority_lobby_status(
+                            &base_url,
+                            meta.mode,
+                            &meta.lan_host,
+                            meta.player_port,
+                            meta.max_players,
+                            true,
+                            client_alive,
+                        );
+                        if live.reachable {
+                            steam_avail = live.steam_available;
+                            steam_state = live.steam_state;
+                            lobby_id = live.lobby_id.clone();
+                            host_steam_id64 = live.host_steam_id64.clone();
+                            steam_err = live.error;
+                            if let (Some(lid), Some(steam_uri)) =
+                                (live.lobby_id.clone(), live.invite_uri.clone())
+                            {
+                                if let Ok(guard) = shared.lock() {
+                                    if let Some(hr) = guard.host_room.as_ref() {
+                                        hr.publish_game_launch(GameJoinTarget {
+                                            mode: ConnectionMode::Steam,
+                                            connect_uri: steam_uri,
+                                            host: Some(hr.advertised_host().to_string()),
+                                            player_port: meta.player_port,
+                                            lobby_id: Some(lid),
+                                            host_steam_id64: live.host_steam_id64.clone(),
+                                            join_code: meta.join_code.clone(),
+                                            launched_at_ms: snap.updated_at_ms,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            return Ok(snapshot_to_lobby_status(
+                &snap,
+                true,
+                Some("host"),
+                host_has_game,
+                client_alive,
+                steam_avail,
+                steam_state,
+                lobby_id,
+                host_steam_id64,
+                steam_err,
+            ));
+        }
+
+        // 2. Guest connected to a host launcher-native room (works without Hades II installed!)
+        let is_guest = {
+            let guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            guard.guest_room.is_some()
+        };
+        if is_guest {
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            let client_alive = guard
+                .session
+                .as_mut()
+                .map(|s| s.has_alive_role("client"))
+                .unwrap_or(false);
+            if let Some(guest_room) = guard.guest_room.as_mut() {
+                let member_id = guest_room.member_id().to_string();
+                let has_game = guest_room.has_game();
+                match guest_room.poll_heartbeat(None, None) {
+                    Ok(snap) => {
+                        let closed = snap.phase == "closed";
+                        guard.guest_last_snapshot = Some(snap.clone());
+                        if closed {
+                            guard.guest_room = None;
+                        }
+                        return Ok(snapshot_to_lobby_status(
+                            &snap,
+                            false,
+                            Some(&member_id),
+                            has_game,
+                            client_alive,
+                            false,
+                            "native_room".to_string(),
+                            None,
+                            None,
+                            None,
+                        ));
+                    }
+                    Err(err) => {
+                        guard.guest_room = None;
+                        let mode = guard
+                            .guest_last_snapshot
+                            .as_ref()
+                            .map(|s| s.mode)
+                            .unwrap_or(ConnectionMode::Lan);
+                        let max_p = guard
+                            .guest_last_snapshot
+                            .as_ref()
+                            .map(|s| s.max_players)
+                            .unwrap_or(4);
+                        return Ok(LobbyLiveStatus {
+                            reachable: false,
+                            authority_running: false,
+                            game_client_running: client_alive,
+                            mode,
+                            steam_available: false,
+                            steam_state: "disconnected".to_string(),
+                            room_id: None,
+                            room_phase: Some("closed".to_string()),
+                            is_host: false,
+                            my_ready: None,
+                            my_has_game: Some(has_game),
+                            game_join_uri: None,
+                            lobby_id: None,
+                            host_steam_id64: None,
+                            host_name: None,
+                            invite_uri: None,
+                            h2t_uri: None,
+                            member_count: 0,
+                            max_players: max_p,
+                            members: Vec::new(),
+                            error: Some(err.to_string()),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 3. Legacy game-only authority session (launched via Advanced tab `cmd_launch_host`)
+        let (authority_running, game_client_running, meta_opt) = {
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            let (auth, client) = match guard.session.as_mut() {
+                Some(session) => (
+                    session.has_alive_role("authority"),
+                    session.has_alive_role("client"),
+                ),
+                None => (false, false),
+            };
+            (auth, client, guard.lobby_meta.clone())
+        };
+
+        let Some(meta) = meta_opt else {
+            return Ok(LobbyLiveStatus {
+                reachable: false,
+                authority_running,
+                game_client_running,
+                mode: ConnectionMode::Steam,
+                steam_available: false,
+                steam_state: "idle".to_string(),
+                room_id: None,
+                room_phase: None,
+                is_host: true,
+                my_ready: None,
+                my_has_game: None,
+                game_join_uri: None,
+                lobby_id: None,
+                host_steam_id64: None,
+                host_name: None,
+                invite_uri: None,
+                h2t_uri: None,
+                member_count: 0,
+                max_players: 4,
+                members: Vec::new(),
+                error: None,
+            });
+        };
+
+        if !authority_running {
+            return Ok(LobbyLiveStatus {
+                reachable: false,
+                authority_running: false,
+                game_client_running,
+                mode: meta.mode,
+                steam_available: false,
+                steam_state: "stopped".to_string(),
+                room_id: None,
+                room_phase: None,
+                is_host: true,
+                my_ready: None,
+                my_has_game: None,
+                game_join_uri: None,
+                lobby_id: None,
+                host_steam_id64: None,
+                host_name: None,
+                invite_uri: None,
+                h2t_uri: None,
+                member_count: 0,
+                max_players: meta.max_players,
+                members: Vec::new(),
+                error: None,
+            });
+        }
+
         let base_url = lobby_base_url(&meta);
-        let live = poll_authority_lobby_status(
+        let mut status = poll_authority_lobby_status(
             &base_url,
             meta.mode,
             &meta.lan_host,
             meta.player_port,
             meta.max_players,
             true,
-            false,
+            game_client_running,
         );
-        (live.lobby_id, live.host_steam_id64)
-    } else {
-        (None, None)
-    };
-
-    let effective_with_ai = with_ai.unwrap_or(meta.with_ai);
-    let effective_ai_preset = ai_preset
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| meta.ai_preset.clone());
-
-    let opts = HostOptions {
-        mode: meta.mode,
-        ship_dir: meta.ship_dir.clone(),
-        work_dir: meta.work_dir.clone(),
-        player_port: meta.player_port,
-        web_bind: meta.web_bind.clone(),
-        web_port: meta.web_port,
-        max_players: meta.max_players,
-        with_client: true,
-        with_ai_client: effective_with_ai,
-        ai_preset_id: effective_ai_preset,
-        ai_high_graphics: meta.ai_high_graphics,
-        ai_audio: meta.ai_audio,
-        lobby_id: live_lobby_id.clone(),
-        host_steam_id: live_host_steam_id.clone(),
-        join_code: meta.join_code.clone(),
-        cloud_gateway_url: meta.cloud_gateway_url.clone(),
-        lan_host: meta.lan_host.clone(),
-        dry_run: false,
-    };
-
-    let client_specs =
-        plan_lobby_client_processes(&opts, live_lobby_id.as_deref()).map_err(map_err)?;
-    let client_only_plan = LaunchPlan {
-        action: "host".to_string(),
-        mode: meta.mode,
-        dry_run: false,
-        with_client: true,
-        with_ai_client: effective_with_ai,
-        ai_high_graphics: meta.ai_high_graphics,
-        ai_audio: meta.ai_audio,
-        invite: None,
-        processes: client_specs,
-    };
-
-    let bind_addr = if meta.mode == ConnectionMode::Lan {
-        "0.0.0.0"
-    } else {
-        "127.0.0.1"
-    };
-    let (assembled, _prepared) = assemble_launch_plan(
-        &client_only_plan,
-        &readiness,
-        &cfg.player_name,
-        meta.player_port,
-        bind_addr,
-        "127.0.0.1",
-        &meta.web_bind,
-        meta.web_port,
-        meta.max_players,
-        live_host_steam_id.as_deref(),
-    )
-    .map_err(map_err)?;
-
-    let mut guard = state.0.lock().map_err(|_| "session lock poisoned".to_string())?;
-    let Some(session) = guard.session.as_mut() else {
-        return Err(map_err(H2tError::validation(
-            "lobby_not_running",
-            "lobby was stopped before the game client could start",
-        )));
-    };
-    if !session.has_alive_role("authority") {
-        return Err(map_err(H2tError::validation(
-            "lobby_not_running",
-            "background authority exited before the game client could start",
-        )));
-    }
-    if session.has_alive_role("client") {
-        return Ok(session.poll_status());
-    }
-    session.append_specs(&assembled.processes).map_err(map_err)?;
-    Ok(session.poll_status())
+        enrich_cloud_lobby_invite(&mut status, &meta);
+        Ok(status)
+    })
+    .await
 }
 
 #[tauri::command]
-fn cmd_launch_join(
+async fn cmd_lobby_steam_action(
+    state: tauri::State<'_, SessionState>,
+    action: String,
+) -> Result<LobbyLiveStatus, String> {
+    let shared = state.0.clone();
+    run_blocking(move || {
+        let (authority_running, game_client_running, meta_opt) = {
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            let (auth, client) = match guard.session.as_mut() {
+                Some(session) => (
+                    session.has_alive_role("authority"),
+                    session.has_alive_role("client"),
+                ),
+                None => (false, false),
+            };
+            (auth, client, guard.lobby_meta.clone())
+        };
+
+        let Some(meta) = meta_opt.filter(|_| authority_running) else {
+            return Err(map_err(H2tError::validation(
+                "lobby_not_running",
+                "background authority is not running; create a lobby first",
+            )));
+        };
+
+        let base_url = lobby_base_url(&meta);
+        let resp = send_authority_steam_action(
+            &base_url,
+            &action,
+            Some(meta.max_players),
+            Some("friends_only"),
+        )
+        .map_err(map_err)?;
+
+        let action_error = if resp.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+            resp.get("error")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        } else {
+            None
+        };
+
+        let mut status = poll_authority_lobby_status(
+            &base_url,
+            meta.mode,
+            &meta.lan_host,
+            meta.player_port,
+            meta.max_players,
+            true,
+            game_client_running,
+        );
+        enrich_cloud_lobby_invite(&mut status, &meta);
+        if status.error.is_none() {
+            status.error = action_error;
+        }
+        Ok(status)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cmd_start_lobby_game(
+    state: tauri::State<'_, SessionState>,
+    with_ai: Option<bool>,
+    ai_preset: Option<String>,
+) -> Result<SessionStatusReport, String> {
+    let shared = state.0.clone();
+    run_blocking(move || {
+        // Check if this launcher is a Guest inside a host-owned native room
+        let guest_join_target = {
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            if guard.guest_room.is_some() {
+                if guard
+                    .session
+                    .as_mut()
+                    .map(|s| s.has_alive_role("client"))
+                    .unwrap_or(false)
+                {
+                    return Ok(current_session_report_locked(&mut guard));
+                }
+                let target = guard
+                    .guest_last_snapshot
+                    .as_ref()
+                    .and_then(|s| s.game_join.clone());
+                Some(target)
+            } else {
+                None
+            }
+        };
+
+        if let Some(target_opt) = guest_join_target {
+            let Some(target) = target_opt else {
+                return Err(map_err(H2tError::validation(
+                    "game_not_started_yet",
+                    "waiting for the room host to start the game",
+                )));
+            };
+            let (config_dir, cfg, repo_root) = load_ctx()?;
+            let ship_dir = resolve_ship_dir(&cfg, None);
+            let work_dir = config_dir.join("runtime");
+            let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &ship_dir);
+            let readiness =
+                check_launch_readiness(&ship_dir, &work_dir, &search_dirs).map_err(map_err)?;
+            let parsed = parse_join_uri(&target.connect_uri).map_err(map_err)?;
+            let opts = JoinOptions {
+                mode: target.mode,
+                ship_dir: ship_dir.clone(),
+                work_dir: work_dir.clone(),
+                lobby_id: target.lobby_id.or(parsed.lobby_id),
+                host_steam_id: target.host_steam_id64.or(parsed.host_steam_id),
+                join_code: target.join_code.or(parsed.join_code),
+                gateway_url: parsed
+                    .gateway_url
+                    .or_else(|| Some(cfg.room.cloud_gateway_url.clone())),
+                host: target.host.clone().or(parsed.host),
+                port: target.player_port,
+                dry_run: false,
+            };
+            let plan = plan_join(&opts).map_err(map_err)?;
+            let server_addr = opts.host.as_deref().unwrap_or("127.0.0.1");
+            let (assembled, _prepared) = assemble_launch_plan(
+                &plan,
+                &readiness,
+                &cfg.player_name,
+                opts.port,
+                "127.0.0.1",
+                server_addr,
+                &cfg.room.web_bind,
+                cfg.room.web_port,
+                cfg.room.max_players,
+                opts.host_steam_id.as_deref(),
+            )
+            .map_err(map_err)?;
+            let session =
+                spawn_launch_plan(&assembled, &work_dir.join("logs")).map_err(map_err)?;
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            guard.session = Some(session);
+            return Ok(current_session_report_locked(&mut guard));
+        }
+
+        // Host path: start game processes on demand (and broadcast GameJoinTarget to room members)
+        let (meta, has_host_room, authority_alive, client_alive, advertised_host) = {
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            let has_room = guard.host_room.is_some();
+            let adv_host = guard
+                .host_room
+                .as_ref()
+                .map(|r| r.advertised_host().to_string());
+            let (auth_alive, cli_alive) = match guard.session.as_mut() {
+                Some(session) => (
+                    session.has_alive_role("authority"),
+                    session.has_alive_role("client"),
+                ),
+                None => (false, false),
+            };
+            if cli_alive {
+                return Ok(current_session_report_locked(&mut guard));
+            }
+            if !has_room && !auth_alive {
+                return Err(map_err(H2tError::validation(
+                    "lobby_not_running",
+                    "no active room found; create a room first",
+                )));
+            }
+            let meta = guard.lobby_meta.clone().ok_or_else(|| {
+                map_err(H2tError::validation(
+                    "lobby_meta_missing",
+                    "active lobby metadata is missing; recreate the room",
+                ))
+            })?;
+            (meta, has_room, auth_alive, cli_alive, adv_host)
+        };
+        let _ = client_alive;
+
+        let (config_dir, cfg, repo_root) = load_ctx()?;
+        let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &meta.ship_dir);
+        let readiness =
+            check_launch_readiness(&meta.ship_dir, &meta.work_dir, &search_dirs).map_err(map_err)?;
+
+        let effective_with_ai = with_ai.unwrap_or(meta.with_ai);
+        let effective_ai_preset = ai_preset
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| meta.ai_preset.clone());
+        let effective_lan_host = advertised_host.unwrap_or_else(|| meta.lan_host.clone());
+
+        let bind_addr = "0.0.0.0";
+
+        if !authority_alive {
+            // Host room was lightweight (zero Hades2.exe): launch authority + host client (+ AI) now!
+            let opts = HostOptions {
+                mode: meta.mode,
+                ship_dir: meta.ship_dir.clone(),
+                work_dir: meta.work_dir.clone(),
+                player_port: meta.player_port,
+                web_bind: meta.web_bind.clone(),
+                web_port: meta.web_port,
+                max_players: meta.max_players,
+                with_client: true,
+                with_ai_client: effective_with_ai,
+                ai_preset_id: effective_ai_preset,
+                ai_high_graphics: meta.ai_high_graphics,
+                ai_audio: meta.ai_audio,
+                lobby_id: None,
+                host_steam_id: None,
+                join_code: meta.join_code.clone(),
+                cloud_gateway_url: meta.cloud_gateway_url.clone(),
+                lan_host: effective_lan_host.clone(),
+                dry_run: false,
+            };
+            let plan = plan_host(&opts).map_err(map_err)?;
+            let (assembled, _prepared) = assemble_launch_plan(
+                &plan,
+                &readiness,
+                &cfg.player_name,
+                meta.player_port,
+                bind_addr,
+                "127.0.0.1",
+                &meta.web_bind,
+                meta.web_port,
+                meta.max_players,
+                None,
+            )
+            .map_err(map_err)?;
+            let session = spawn_launch_plan(&assembled, &meta.work_dir.join("logs"))
+                .map_err(map_err)?;
+
+            let connect_uri = format!(
+                "h2t://join?mode=lan&host={}&port={}",
+                effective_lan_host, meta.player_port
+            );
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            guard.session = Some(session);
+            if has_host_room {
+                if let Some(hr) = guard.host_room.as_ref() {
+                    hr.set_host_has_game(true);
+                    hr.publish_game_launch(GameJoinTarget {
+                        mode: ConnectionMode::Lan,
+                        connect_uri,
+                        host: Some(effective_lan_host),
+                        player_port: meta.player_port,
+                        lobby_id: None,
+                        host_steam_id64: None,
+                        join_code: meta.join_code.clone(),
+                        launched_at_ms: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0),
+                    });
+                }
+            }
+            return Ok(current_session_report_locked(&mut guard));
+        }
+
+        // Authority is already running: append foreground client (+ optional AI) without restarting authority.
+        let (live_lobby_id, live_host_steam_id) = if meta.mode == ConnectionMode::Steam {
+            let base_url = lobby_base_url(&meta);
+            let live = poll_authority_lobby_status(
+                &base_url,
+                meta.mode,
+                &meta.lan_host,
+                meta.player_port,
+                meta.max_players,
+                true,
+                false,
+            );
+            (live.lobby_id, live.host_steam_id64)
+        } else {
+            (None, None)
+        };
+
+        let opts = HostOptions {
+            mode: meta.mode,
+            ship_dir: meta.ship_dir.clone(),
+            work_dir: meta.work_dir.clone(),
+            player_port: meta.player_port,
+            web_bind: meta.web_bind.clone(),
+            web_port: meta.web_port,
+            max_players: meta.max_players,
+            with_client: true,
+            with_ai_client: effective_with_ai,
+            ai_preset_id: effective_ai_preset,
+            ai_high_graphics: meta.ai_high_graphics,
+            ai_audio: meta.ai_audio,
+            lobby_id: live_lobby_id.clone(),
+            host_steam_id: live_host_steam_id.clone(),
+            join_code: meta.join_code.clone(),
+            cloud_gateway_url: meta.cloud_gateway_url.clone(),
+            lan_host: effective_lan_host.clone(),
+            dry_run: false,
+        };
+        let client_specs =
+            plan_lobby_client_processes(&opts, live_lobby_id.as_deref()).map_err(map_err)?;
+        let client_only_plan = LaunchPlan {
+            action: "host".to_string(),
+            mode: meta.mode,
+            dry_run: false,
+            with_client: true,
+            with_ai_client: effective_with_ai,
+            ai_high_graphics: meta.ai_high_graphics,
+            ai_audio: meta.ai_audio,
+            invite: None,
+            processes: client_specs,
+        };
+        let (assembled, _prepared) = assemble_launch_plan(
+            &client_only_plan,
+            &readiness,
+            &cfg.player_name,
+            meta.player_port,
+            bind_addr,
+            "127.0.0.1",
+            &meta.web_bind,
+            meta.web_port,
+            meta.max_players,
+            live_host_steam_id.as_deref(),
+        )
+        .map_err(map_err)?;
+
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        let Some(session) = guard.session.as_mut() else {
+            return Err(map_err(H2tError::validation(
+                "lobby_not_running",
+                "lobby was stopped before the game client could start",
+            )));
+        };
+        if !session.has_alive_role("client") {
+            session.append_specs(&assembled.processes).map_err(map_err)?;
+        }
+        Ok(current_session_report_locked(&mut guard))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cmd_launch_join(
     state: tauri::State<'_, SessionState>,
     req: JoinRequest,
 ) -> Result<SessionStatusReport, String> {
-    let mut guard = state.0.lock().map_err(|_| "session lock poisoned".to_string())?;
-    if let Some(existing) = guard.session.as_mut() {
-        let prev = existing.poll_status();
-        if prev.active {
-            return Err(map_err(H2tError::validation(
-                "session_already_running",
-                format!(
-                    "a game session is already running ({} active process(es)); stop it before joining a room",
-                    prev.running_count
-                ),
-            )));
+    let shared = state.0.clone();
+    run_blocking(move || {
+        {
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            if let Some(existing) = guard.session.as_mut() {
+                let prev = existing.poll_status();
+                if prev.active {
+                    return Err(map_err(H2tError::validation(
+                        "session_already_running",
+                        format!(
+                            "a game session is already running ({} active process(es)); stop it before joining a room",
+                            prev.running_count
+                        ),
+                    )));
+                }
+            }
         }
-    }
 
-    let (config_dir, cfg, repo_root) = load_ctx()?;
-    let parsed = match req.uri.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(u) => Some(parse_join_uri(u).map_err(map_err)?),
-        None => None,
-    };
-    let mode = if let Some(m) = req.mode.as_deref().filter(|s| !s.trim().is_empty()) {
-        ConnectionMode::parse_str(m).map_err(map_err)?
-    } else if let Some(p) = &parsed {
-        p.mode
-    } else {
-        cfg.room.default_mode
-    };
-    let ship_dir = resolve_ship_dir(&cfg, None);
-    let work_dir = config_dir.join("runtime");
-    let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &ship_dir);
-    let readiness = check_launch_readiness(&ship_dir, &work_dir, &search_dirs).map_err(map_err)?;
+        let (config_dir, cfg, repo_root) = load_ctx()?;
+        let parsed = match req.uri.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(u) => Some(parse_join_uri(u).map_err(map_err)?),
+            None => None,
+        };
+        let mode = if let Some(m) = req.mode.as_deref().filter(|s| !s.trim().is_empty()) {
+            ConnectionMode::parse_str(m).map_err(map_err)?
+        } else if let Some(p) = &parsed {
+            p.mode
+        } else {
+            cfg.room.default_mode
+        };
+        let ship_dir = resolve_ship_dir(&cfg, None);
+        let work_dir = config_dir.join("runtime");
+        let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &ship_dir);
+        let readiness = check_launch_readiness(&ship_dir, &work_dir, &search_dirs).map_err(map_err)?;
 
-    let host_steam_id = req
-        .host_steam_id
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| parsed.as_ref().and_then(|p| p.host_steam_id.clone()));
-    let host = req
-        .host
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| parsed.as_ref().and_then(|p| p.host.clone()));
-    let port = req
-        .port
-        .or_else(|| parsed.as_ref().and_then(|p| p.port))
-        .unwrap_or(cfg.room.player_port);
-
-    let opts = JoinOptions {
-        mode,
-        ship_dir: ship_dir.clone(),
-        work_dir: work_dir.clone(),
-        lobby_id: req
-            .lobby_id
+        let host_steam_id = req
+            .host_steam_id
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| parsed.as_ref().and_then(|p| p.lobby_id.clone())),
-        host_steam_id: host_steam_id.clone(),
-        join_code: req
-            .join_code
+            .or_else(|| parsed.as_ref().and_then(|p| p.host_steam_id.clone()));
+        let host = req
+            .host
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| parsed.as_ref().and_then(|p| p.join_code.clone())),
-        gateway_url: parsed
-            .as_ref()
-            .and_then(|p| p.gateway_url.clone())
-            .or_else(|| Some(cfg.room.cloud_gateway_url.clone())),
-        host: host.clone(),
-        port,
-        dry_run: false,
-    };
-    let plan = plan_join(&opts).map_err(map_err)?;
-    let server_addr = host.as_deref().unwrap_or("127.0.0.1");
-    let (assembled, _prepared) = assemble_launch_plan(
-        &plan,
-        &readiness,
-        &cfg.player_name,
-        port,
-        "127.0.0.1",
-        server_addr,
-        &cfg.room.web_bind,
-        cfg.room.web_port,
-        cfg.room.max_players,
-        host_steam_id.as_deref(),
-    )
-    .map_err(map_err)?;
+            .or_else(|| parsed.as_ref().and_then(|p| p.host.clone()));
+        let port = req
+            .port
+            .or_else(|| parsed.as_ref().and_then(|p| p.port))
+            .unwrap_or(cfg.room.player_port);
 
-    let mut session = spawn_launch_plan(&assembled, &work_dir.join("logs")).map_err(map_err)?;
-    let report = session.poll_status();
-    guard.session = Some(session);
-    guard.lobby_meta = None;
-    Ok(report)
+        let opts = JoinOptions {
+            mode,
+            ship_dir: ship_dir.clone(),
+            work_dir: work_dir.clone(),
+            lobby_id: req
+                .lobby_id
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| parsed.as_ref().and_then(|p| p.lobby_id.clone())),
+            host_steam_id: host_steam_id.clone(),
+            join_code: req
+                .join_code
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| parsed.as_ref().and_then(|p| p.join_code.clone())),
+            gateway_url: parsed
+                .as_ref()
+                .and_then(|p| p.gateway_url.clone())
+                .or_else(|| Some(cfg.room.cloud_gateway_url.clone())),
+            host: host.clone(),
+            port,
+            dry_run: false,
+        };
+        let plan = plan_join(&opts).map_err(map_err)?;
+        let server_addr = host.as_deref().unwrap_or("127.0.0.1");
+        let (assembled, _prepared) = assemble_launch_plan(
+            &plan,
+            &readiness,
+            &cfg.player_name,
+            port,
+            "127.0.0.1",
+            server_addr,
+            &cfg.room.web_bind,
+            cfg.room.web_port,
+            cfg.room.max_players,
+            host_steam_id.as_deref(),
+        )
+        .map_err(map_err)?;
+
+        let mut session = spawn_launch_plan(&assembled, &work_dir.join("logs")).map_err(map_err)?;
+        let report = session.poll_status();
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        guard.session = Some(session);
+        guard.lobby_meta = None;
+        Ok(report)
+    })
+    .await
 }
 
 #[tauri::command]
-fn cmd_session_status(
+async fn cmd_session_status(
     state: tauri::State<'_, SessionState>,
 ) -> Result<SessionStatusReport, String> {
-    let mut guard = state.0.lock().map_err(|_| "session lock poisoned".to_string())?;
-    match guard.session.as_mut() {
-        Some(session) => Ok(session.poll_status()),
-        None => Ok(SessionStatusReport::idle()),
-    }
+    let shared = state.0.clone();
+    run_blocking(move || {
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        Ok(current_session_report_locked(&mut guard))
+    })
+    .await
 }
 
 #[tauri::command]
-fn cmd_stop_session(
+async fn cmd_stop_session(
     state: tauri::State<'_, SessionState>,
 ) -> Result<SessionStatusReport, String> {
-    let mut guard = state.0.lock().map_err(|_| "session lock poisoned".to_string())?;
-    guard.lobby_meta = None;
-    match guard.session.as_mut() {
-        Some(session) => {
-            let report = session.stop_all();
-            Ok(report)
+    let shared = state.0.clone();
+    run_blocking(move || {
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        guard.lobby_meta = None;
+        if let Some(mut host_room) = guard.host_room.take() {
+            host_room.stop();
         }
-        None => Ok(SessionStatusReport::idle()),
-    }
+        if let Some(mut guest_room) = guard.guest_room.take() {
+            let _ = guest_room.leave();
+        }
+        guard.guest_last_snapshot = None;
+        match guard.session.as_mut() {
+            Some(session) => Ok(session.stop_all()),
+            None => Ok(SessionStatusReport::idle()),
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn cmd_install_mod_from_release(
+async fn cmd_install_mod_from_release(
     target_version: Option<String>,
     yes: bool,
 ) -> Result<ModInstallResult, String> {
-    let (config_dir, cfg, _repo) = load_ctx()?;
-    let opts = ModInstallOptions {
-        target_version: target_version.filter(|s| !s.trim().is_empty()),
-        include_prerelease: cfg.update.include_prerelease,
-        yes,
-        mod_cache_dir: config_dir.join(MOD_CACHE_SUBDIR),
-        expected_sha256: None,
-        api_url_override: None,
-    };
-    install_mod_from_release_live(&opts).map_err(map_err)
+    run_blocking(move || {
+        let (config_dir, cfg, _repo) = load_ctx()?;
+        let opts = ModInstallOptions {
+            target_version: target_version.filter(|s| !s.trim().is_empty()),
+            include_prerelease: cfg.update.include_prerelease,
+            yes,
+            mod_cache_dir: config_dir.join(MOD_CACHE_SUBDIR),
+            expected_sha256: None,
+            api_url_override: None,
+        };
+        install_mod_from_release_live(&opts).map_err(map_err)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1088,26 +1671,29 @@ fn cmd_debug_report_plan(
 }
 
 #[tauri::command]
-fn cmd_check_agent_runtime() -> Result<RuntimeCheckReport, String> {
-    Ok(check_runtimes(None))
+async fn cmd_check_agent_runtime() -> Result<RuntimeCheckReport, String> {
+    run_blocking(|| Ok(check_runtimes(None))).await
 }
 
 #[tauri::command]
-fn cmd_install_agent_runtime(
+async fn cmd_install_agent_runtime(
     runtime: String,
     yes: bool,
     dry_run: bool,
 ) -> Result<RuntimeInstallResult, String> {
-    let (config_dir, _cfg, _repo) = load_ctx()?;
-    let opts = RuntimeInstallOptions {
-        runtime,
-        yes,
-        dry_run,
-        dest_dir: config_dir.join("downloads"),
-        expected_sha256: None,
-        download_url_override: None,
-    };
-    install_runtime_live(&opts).map_err(map_err)
+    run_blocking(move || {
+        let (config_dir, _cfg, _repo) = load_ctx()?;
+        let opts = RuntimeInstallOptions {
+            runtime,
+            yes,
+            dry_run,
+            dest_dir: config_dir.join("downloads"),
+            expected_sha256: None,
+            download_url_override: None,
+        };
+        install_runtime_live(&opts).map_err(map_err)
+    })
+    .await
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1126,31 +1712,39 @@ fn cmd_get_launcher_info() -> Result<LauncherInfo, String> {
 }
 
 #[tauri::command]
-fn cmd_list_releases(include_prerelease: Option<bool>) -> Result<ReleaseCatalogReport, String> {
-    let (config_dir, cfg, _repo) = load_ctx()?;
-    let opts = ReleaseListOptions {
-        current_version: h2t_core::LAUNCHER_VERSION.to_string(),
-        platform: h2t_core::env::current_platform().to_string(),
-        include_prerelease: include_prerelease.unwrap_or(cfg.update.include_prerelease),
-        pinned_version: cfg.update.pinned_version.clone(),
-        versions_dir: Some(config_dir.join(DEFAULT_VERSIONS_SUBDIR)),
-        api_url_override: None,
-    };
-    list_releases_live(&opts).map_err(map_err)
+async fn cmd_list_releases(
+    include_prerelease: Option<bool>,
+) -> Result<ReleaseCatalogReport, String> {
+    run_blocking(move || {
+        let (config_dir, cfg, _repo) = load_ctx()?;
+        let opts = ReleaseListOptions {
+            current_version: h2t_core::LAUNCHER_VERSION.to_string(),
+            platform: h2t_core::env::current_platform().to_string(),
+            include_prerelease: include_prerelease.unwrap_or(cfg.update.include_prerelease),
+            pinned_version: cfg.update.pinned_version.clone(),
+            versions_dir: Some(config_dir.join(DEFAULT_VERSIONS_SUBDIR)),
+            api_url_override: None,
+        };
+        list_releases_live(&opts).map_err(map_err)
+    })
+    .await
 }
 
 #[tauri::command]
-fn cmd_check_update(include_prerelease: Option<bool>) -> Result<UpdateCheckReport, String> {
-    let (config_dir, cfg, _repo) = load_ctx()?;
-    let opts = UpdateCheckOptions {
-        current_version: h2t_core::LAUNCHER_VERSION.to_string(),
-        platform: h2t_core::env::current_platform().to_string(),
-        include_prerelease: include_prerelease.unwrap_or(cfg.update.include_prerelease),
-        pinned_version: cfg.update.pinned_version.clone(),
-        versions_dir: Some(config_dir.join(DEFAULT_VERSIONS_SUBDIR)),
-        api_url_override: None,
-    };
-    check_for_update_live(&opts).map_err(map_err)
+async fn cmd_check_update(include_prerelease: Option<bool>) -> Result<UpdateCheckReport, String> {
+    run_blocking(move || {
+        let (config_dir, cfg, _repo) = load_ctx()?;
+        let opts = UpdateCheckOptions {
+            current_version: h2t_core::LAUNCHER_VERSION.to_string(),
+            platform: h2t_core::env::current_platform().to_string(),
+            include_prerelease: include_prerelease.unwrap_or(cfg.update.include_prerelease),
+            pinned_version: cfg.update.pinned_version.clone(),
+            versions_dir: Some(config_dir.join(DEFAULT_VERSIONS_SUBDIR)),
+            api_url_override: None,
+        };
+        check_for_update_live(&opts).map_err(map_err)
+    })
+    .await
 }
 
 fn persist_pin_after_apply(
@@ -1186,7 +1780,7 @@ fn maybe_schedule_exit(app: &tauri::AppHandle, res: &UpdateApplyResult) {
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-fn cmd_apply_update(
+async fn cmd_apply_update(
     app: tauri::AppHandle,
     yes: bool,
     dry_run: bool,
@@ -1196,92 +1790,100 @@ fn cmd_apply_update(
     pin_on_downgrade: Option<bool>,
     force: Option<bool>,
 ) -> Result<UpdateApplyResult, String> {
-    let (config_dir, mut cfg, _repo) = load_ctx()?;
-    let install_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|parent| parent.to_path_buf()))
-        .unwrap_or_else(|| config_dir.join("bin"));
-    let do_handoff = launch_handoff.unwrap_or(true) && yes && !dry_run;
-    let opts = UpdateApplyOptions {
-        current_version: h2t_core::LAUNCHER_VERSION.to_string(),
-        platform: h2t_core::env::current_platform().to_string(),
-        include_prerelease: include_prerelease.unwrap_or(cfg.update.include_prerelease),
-        yes,
-        dry_run,
-        force: force.unwrap_or(false),
-        staging_dir: config_dir.join("updates"),
-        install_dir,
-        launch_handoff: do_handoff,
-        relaunch: true,
-        wait_pid: if do_handoff {
-            Some(std::process::id())
-        } else {
-            None
-        },
-        expected_sha256: None,
-        api_url_override: None,
-        target_version: target_version.filter(|s| !s.trim().is_empty()),
-        versions_dir: Some(config_dir.join(DEFAULT_VERSIONS_SUBDIR)),
-        max_cached_versions: cfg.update.max_cached_versions,
-        prefer_local_cache: true,
-        pinned_version: cfg.update.pinned_version.clone(),
-    };
-    let res = apply_update_live(&opts).map_err(map_err)?;
-    persist_pin_after_apply(&config_dir, &mut cfg, &res, yes, dry_run, pin_on_downgrade)?;
+    let res = run_blocking(move || {
+        let (config_dir, mut cfg, _repo) = load_ctx()?;
+        let install_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|parent| parent.to_path_buf()))
+            .unwrap_or_else(|| config_dir.join("bin"));
+        let do_handoff = launch_handoff.unwrap_or(true) && yes && !dry_run;
+        let opts = UpdateApplyOptions {
+            current_version: h2t_core::LAUNCHER_VERSION.to_string(),
+            platform: h2t_core::env::current_platform().to_string(),
+            include_prerelease: include_prerelease.unwrap_or(cfg.update.include_prerelease),
+            yes,
+            dry_run,
+            force: force.unwrap_or(false),
+            staging_dir: config_dir.join("updates"),
+            install_dir,
+            launch_handoff: do_handoff,
+            relaunch: true,
+            wait_pid: if do_handoff {
+                Some(std::process::id())
+            } else {
+                None
+            },
+            expected_sha256: None,
+            api_url_override: None,
+            target_version: target_version.filter(|s| !s.trim().is_empty()),
+            versions_dir: Some(config_dir.join(DEFAULT_VERSIONS_SUBDIR)),
+            max_cached_versions: cfg.update.max_cached_versions,
+            prefer_local_cache: true,
+            pinned_version: cfg.update.pinned_version.clone(),
+        };
+        let res = apply_update_live(&opts).map_err(map_err)?;
+        persist_pin_after_apply(&config_dir, &mut cfg, &res, yes, dry_run, pin_on_downgrade)?;
+        Ok(res)
+    })
+    .await?;
     maybe_schedule_exit(&app, &res);
     Ok(res)
 }
 
 #[tauri::command]
-fn cmd_rollback_update(
+async fn cmd_rollback_update(
     app: tauri::AppHandle,
     yes: bool,
     dry_run: bool,
     launch_handoff: Option<bool>,
     pin_on_downgrade: Option<bool>,
 ) -> Result<UpdateApplyResult, String> {
-    let (config_dir, mut cfg, _repo) = load_ctx()?;
-    let versions_dir = config_dir.join(DEFAULT_VERSIONS_SUBDIR);
-    let list_opts = ReleaseListOptions {
-        current_version: h2t_core::LAUNCHER_VERSION.to_string(),
-        platform: h2t_core::env::current_platform().to_string(),
-        include_prerelease: cfg.update.include_prerelease,
-        pinned_version: cfg.update.pinned_version.clone(),
-        versions_dir: Some(versions_dir.clone()),
-        api_url_override: None,
-    };
-    let target = resolve_rollback_target_live(&list_opts).map_err(map_err)?;
-    let install_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|parent| parent.to_path_buf()))
-        .unwrap_or_else(|| config_dir.join("bin"));
-    let do_handoff = launch_handoff.unwrap_or(true) && yes && !dry_run;
-    let opts = UpdateApplyOptions {
-        current_version: h2t_core::LAUNCHER_VERSION.to_string(),
-        platform: h2t_core::env::current_platform().to_string(),
-        include_prerelease: cfg.update.include_prerelease,
-        yes,
-        dry_run,
-        force: false,
-        staging_dir: config_dir.join("updates"),
-        install_dir,
-        launch_handoff: do_handoff,
-        relaunch: true,
-        wait_pid: if do_handoff {
-            Some(std::process::id())
-        } else {
-            None
-        },
-        expected_sha256: None,
-        api_url_override: None,
-        target_version: Some(target.version),
-        versions_dir: Some(versions_dir),
-        max_cached_versions: cfg.update.max_cached_versions,
-        prefer_local_cache: true,
-        pinned_version: cfg.update.pinned_version.clone(),
-    };
-    let res = apply_update_live(&opts).map_err(map_err)?;
-    persist_pin_after_apply(&config_dir, &mut cfg, &res, yes, dry_run, pin_on_downgrade)?;
+    let res = run_blocking(move || {
+        let (config_dir, mut cfg, _repo) = load_ctx()?;
+        let versions_dir = config_dir.join(DEFAULT_VERSIONS_SUBDIR);
+        let list_opts = ReleaseListOptions {
+            current_version: h2t_core::LAUNCHER_VERSION.to_string(),
+            platform: h2t_core::env::current_platform().to_string(),
+            include_prerelease: cfg.update.include_prerelease,
+            pinned_version: cfg.update.pinned_version.clone(),
+            versions_dir: Some(versions_dir.clone()),
+            api_url_override: None,
+        };
+        let target = resolve_rollback_target_live(&list_opts).map_err(map_err)?;
+        let install_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|parent| parent.to_path_buf()))
+            .unwrap_or_else(|| config_dir.join("bin"));
+        let do_handoff = launch_handoff.unwrap_or(true) && yes && !dry_run;
+        let opts = UpdateApplyOptions {
+            current_version: h2t_core::LAUNCHER_VERSION.to_string(),
+            platform: h2t_core::env::current_platform().to_string(),
+            include_prerelease: cfg.update.include_prerelease,
+            yes,
+            dry_run,
+            force: false,
+            staging_dir: config_dir.join("updates"),
+            install_dir,
+            launch_handoff: do_handoff,
+            relaunch: true,
+            wait_pid: if do_handoff {
+                Some(std::process::id())
+            } else {
+                None
+            },
+            expected_sha256: None,
+            api_url_override: None,
+            target_version: Some(target.version),
+            versions_dir: Some(versions_dir),
+            max_cached_versions: cfg.update.max_cached_versions,
+            prefer_local_cache: true,
+            pinned_version: cfg.update.pinned_version.clone(),
+        };
+        let res = apply_update_live(&opts).map_err(map_err)?;
+        persist_pin_after_apply(&config_dir, &mut cfg, &res, yes, dry_run, pin_on_downgrade)?;
+        Ok(res)
+    })
+    .await?;
     maybe_schedule_exit(&app, &res);
     Ok(res)
 }
@@ -1300,7 +1902,7 @@ fn cmd_set_pinned_version(version: Option<String>) -> Result<LauncherConfig, Str
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
-        .manage(SessionState(Mutex::new(SessionInner::default())))
+        .manage(SessionState(Arc::new(Mutex::new(SessionInner::default()))))
         .invoke_handler(tauri::generate_handler![
             cmd_detect_env,
             cmd_get_config,
@@ -1309,6 +1911,8 @@ pub fn run() {
             cmd_plan_host,
             cmd_launch_host,
             cmd_create_lobby,
+            cmd_join_room,
+            cmd_toggle_room_ready,
             cmd_poll_lobby_status,
             cmd_lobby_steam_action,
             cmd_start_lobby_game,
@@ -1346,10 +1950,17 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<SessionState>() {
                 if let Ok(mut guard) = state.0.lock() {
+                    if let Some(mut host_room) = guard.host_room.take() {
+                        host_room.stop();
+                    }
+                    if let Some(mut guest_room) = guard.guest_room.take() {
+                        let _ = guest_room.leave();
+                    }
                     if let Some(session) = guard.session.as_mut() {
                         let _ = session.stop_all();
                     }
                     guard.lobby_meta = None;
+                    guard.guest_last_snapshot = None;
                 }
             }
         }

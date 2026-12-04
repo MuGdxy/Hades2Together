@@ -1747,6 +1747,13 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
         b"map-data"
     );
     assert!(prepared[0].ship_dir.join("d3d12.dll").is_file());
+    assert_eq!(
+        fs::read_to_string(prepared[0].ship_dir.join("steam_appid.txt")).unwrap().trim(),
+        "1145350"
+    );
+    assert!(assembled.processes[0].args.iter().any(|a| a == "/DirectLoad=F_Reprieve01"));
+    assert!(assembled.processes[0].args.iter().any(|a| a == "/DirectLoadShell=false"));
+    assert!(assembled.processes[0].args.iter().any(|a| a == "/AutoAdvanceNarration=true"));
     assert!(prepared[0].plugin_dir.join("authority").join("server.lua").is_file());
     assert!(prepared[0]
         .ship_dir
@@ -2577,4 +2584,177 @@ fn d130_two_stage_lobby_plan_append_specs_and_stop_all() {
     assert!(!session.has_alive_role("authority"));
     assert!(!session.has_alive_role("client"));
     assert!(stopped.processes.iter().all(|p| !p.alive));
+}
+
+#[test]
+fn d131_room_uri_parse_and_validation() {
+    use h2t_core::lobby::{build_room_uri, parse_room_uri};
+    use h2t_core::room::parse_join_uri;
+
+    let uri = build_room_uri("192.168.1.42", 27782, "H2T-ABC123");
+    assert_eq!(uri, "h2t://room?host=192.168.1.42&port=27782&room=H2T-ABC123");
+
+    let parsed = parse_room_uri(&uri).unwrap();
+    assert_eq!(parsed.host, "192.168.1.42");
+    assert_eq!(parsed.port, 27782);
+    assert_eq!(parsed.room_id, "H2T-ABC123");
+    assert_eq!(parsed.base_url, "http://192.168.1.42:27782");
+
+    // Integrated into room::parse_join_uri for live UI preview
+    let joined = parse_join_uri(&uri).unwrap();
+    assert_eq!(joined.scheme, "h2t-room");
+    assert_eq!(joined.host.as_deref(), Some("192.168.1.42"));
+    assert_eq!(joined.port, Some(27782));
+    assert_eq!(joined.join_code.as_deref(), Some("H2T-ABC123"));
+
+    // Reject malformed room URIs
+    assert!(parse_room_uri("h2t://room?host=127.0.0.1&port=0&room=H2T-ABC").is_err());
+    assert!(parse_room_uri("h2t://room?host=&port=27782&room=H2T-ABC").is_err());
+    assert!(parse_room_uri("h2t://room?host=127.0.0.1&port=27782&room=x").is_err());
+    assert!(parse_room_uri("http://127.0.0.1:27782").is_err());
+}
+
+#[test]
+fn d131_launcher_native_room_multi_peer_including_no_game_guest() {
+    use std::time::Duration;
+    use h2t_core::lobby::{
+        build_room_uri, GameJoinTarget, LobbyRoomClient, LobbyRoomServer, RoomCreateOptions,
+    };
+    use h2t_core::room::ConnectionMode;
+
+    // 1. Host starts launcher-native room on an ephemeral loopback port (zero Hades2.exe, zero Steam)
+    let mut server = LobbyRoomServer::start(RoomCreateOptions {
+        host_name: "MelinoeHost".to_string(),
+        room_name: Some("Underworld Squad".to_string()),
+        mode: ConnectionMode::Lan,
+        max_players: 4,
+        bind_ip: "127.0.0.1".to_string(),
+        advertised_host: Some("127.0.0.1".to_string()),
+        port: 0,
+        host_has_game: true,
+        ai_member_name: Some("Guide-AI".to_string()),
+        stale_member_ms: 15_000,
+    })
+    .unwrap();
+
+    let snap0 = server.snapshot();
+    assert_eq!(snap0.phase, "waiting");
+    assert_eq!(snap0.max_players, 4);
+    assert_eq!(snap0.member_count, 2); // host + AI slot
+    assert_eq!(snap0.members[0].name, "MelinoeHost");
+    assert!(snap0.members[0].is_owner);
+    assert!(snap0.members[0].has_game);
+    assert_eq!(snap0.members[1].kind, "ai");
+
+    // Wrong room ID is rejected with room_forbidden
+    let bad_uri = build_room_uri("127.0.0.1", server.port(), "WRONG-ID");
+    assert_eq!(
+        LobbyRoomClient::join(&bad_uri, "Intruder", false)
+            .unwrap_err()
+            .code_str(),
+        "room_forbidden"
+    );
+
+    // 2. Guest 1 (has Hades II installed) joins the room
+    let (mut g1, snap1) =
+        LobbyRoomClient::join(server.invite_uri(), "NemesisFriend", true).unwrap();
+    assert_eq!(snap1.member_count, 3);
+    assert!(snap1
+        .members
+        .iter()
+        .any(|m| m.name == "NemesisFriend" && m.has_game && !m.ready));
+
+    // 3. Guest 2 (does NOT have Hades II installed: has_game=false) joins seamlessly!
+    let (mut g2, snap2) =
+        LobbyRoomClient::join(server.invite_uri(), "SpectatorNoGame", false).unwrap();
+    assert_eq!(snap2.member_count, 4);
+    assert!(snap2
+        .members
+        .iter()
+        .any(|m| m.name == "SpectatorNoGame" && !m.has_game && !m.ready));
+
+    // 4. Room is now full (4/4): Guest 3 is cleanly rejected with room_conflict
+    assert_eq!(
+        LobbyRoomClient::join(server.invite_uri(), "LatePlayer", true)
+            .unwrap_err()
+            .code_str(),
+        "room_conflict"
+    );
+
+    // 5. Guest 1 and Guest 2 toggle ready + exchange room chat
+    let snap_r1 = g1.poll_heartbeat(Some(true), None).unwrap();
+    assert!(snap_r1
+        .members
+        .iter()
+        .any(|m| m.member_id == g1.member_id() && m.ready));
+    let snap_chat = g2.send_chat("Ready to watch!").unwrap();
+    assert!(snap_chat
+        .events
+        .iter()
+        .any(|e| e.kind == "chat" && e.actor == "SpectatorNoGame" && e.text == "Ready to watch!"));
+    let snap_host_chat = server.post_host_chat("Launching now!").unwrap();
+    assert!(snap_host_chat
+        .events
+        .iter()
+        .any(|e| e.kind == "chat" && e.actor == "MelinoeHost" && e.text == "Launching now!"));
+
+    // 6. Host clicks Start Game -> publishes GameJoinTarget to all room members
+    server.publish_game_launch(GameJoinTarget {
+        mode: ConnectionMode::Lan,
+        connect_uri: "h2t://join?mode=lan&host=127.0.0.1&port=27780".to_string(),
+        host: Some("127.0.0.1".to_string()),
+        player_port: 27780,
+        lobby_id: None,
+        host_steam_id64: None,
+        join_code: None,
+        launched_at_ms: 1_796_410_000_000,
+    });
+
+    // Both Guest 1 (has game) and Guest 2 (no game) receive phase="in_game" + connect_uri cleanly
+    let g1_live = g1.poll_heartbeat(None, None).unwrap();
+    assert_eq!(g1_live.phase, "in_game");
+    assert_eq!(
+        g1_live
+            .game_join
+            .as_ref()
+            .map(|j| j.connect_uri.as_str()),
+        Some("h2t://join?mode=lan&host=127.0.0.1&port=27780")
+    );
+    let g2_live = g2.poll_heartbeat(None, None).unwrap();
+    assert_eq!(g2_live.phase, "in_game");
+    assert!(!g2.has_game());
+
+    // 7. Guest 1 leaves cleanly; Host kicks Guest 2; room drops to 2 (host + AI)
+    g1.leave().unwrap();
+    assert_eq!(server.snapshot().member_count, 3);
+    let after_kick = server.kick_member(g2.member_id()).unwrap();
+    assert_eq!(after_kick.member_count, 2);
+    assert!(server.kick_member("host").is_err());
+
+    server.stop();
+
+    // 8. Verify stale heartbeat reaping on a short-TTL room
+    let mut short_server = LobbyRoomServer::start(RoomCreateOptions {
+        host_name: "ShortTTLHost".to_string(),
+        room_name: None,
+        mode: ConnectionMode::Lan,
+        max_players: 4,
+        bind_ip: "127.0.0.1".to_string(),
+        advertised_host: Some("127.0.0.1".to_string()),
+        port: 0,
+        host_has_game: false, // Even a host without Hades II can create a waiting room!
+        ai_member_name: None,
+        stale_member_ms: 120,
+    })
+    .unwrap();
+    let (stale_guest, s_join) =
+        LobbyRoomClient::join(short_server.invite_uri(), "GhostPeer", false).unwrap();
+    assert_eq!(s_join.member_count, 2);
+    // Keep stale_guest alive without sending heartbeats past 120ms
+    std::thread::sleep(Duration::from_millis(240));
+    let s_reaped = short_server.snapshot();
+    assert_eq!(s_reaped.member_count, 1);
+    assert!(s_reaped.events.iter().any(|e| e.kind == "leave" && e.actor == "GhostPeer"));
+    drop(stale_guest);
+    short_server.stop();
 }

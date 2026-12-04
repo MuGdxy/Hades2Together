@@ -231,6 +231,13 @@ MANIFEST: list[Test] = [
         [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_lock.ps1"]],
         needs=("windows",),
     ),
+    Test(
+        "rust/launcher_room (D127-D131 launcher core, CLI e2e & multi-peer native room incl. no-game guest)",
+        "offline",
+        [["{cargo}", "test", "--manifest-path", "launcher/Cargo.toml", "--workspace"]],
+        needs=("cargo",),
+        timeout=300,
+    ),
     lua("read_actors", label="lua/read_actors (repo only)"),
     # ---- local: installed game Content/Scripts -----------------------------
     lua("read_actors", SCRIPTS, label="lua/read_actors (installed scripts)"),
@@ -397,6 +404,8 @@ def missing(test: Test, ctx: Context) -> str:
         return "needs Windows (PowerShell test)"
     if "luasocket" in test.needs and not ctx.luasocket:
         return "the Lua interpreter cannot require('socket') (install luasocket)"
+    if "cargo" in test.needs and find_cargo() is None:
+        return "cargo toolchain not found on PATH or ~/.cargo/bin"
     for token in sorted(tokens):
         match = re.fullmatch(r"\{fixture:(.+)\}", token)
         if match and not (FIXTURES / match.group(1)).is_file():
@@ -404,11 +413,21 @@ def missing(test: Test, ctx: Context) -> str:
     return ""
 
 
+def find_cargo() -> str | None:
+    found = shutil.which("cargo")
+    if found:
+        return found
+    home_cargo = Path.home() / ".cargo" / "bin" / ("cargo.exe" if os.name == "nt" else "cargo")
+    return str(home_cargo) if home_cargo.is_file() else None
+
+
 def resolve(token: str, ctx: Context, tmp: Path) -> str:
     if token == "{lua1}":
         return single_lua(ctx)
     if token == "{py}":
         return sys.executable
+    if token == "{cargo}":
+        return find_cargo() or "cargo"
     if token == "{scripts}":
         return str(ctx.scripts)
     if token == "{tmp}":

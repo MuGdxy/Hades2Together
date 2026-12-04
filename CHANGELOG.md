@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.5 (2026-12-04)
+
+- **Launcher-Native Pre-Game Room & No-Game Guest Support (D131)**:
+  - Added an embedded Rust HTTP/JSON room server (`LobbyRoomServer`) and client (`LobbyRoomClient`) directly inside `h2t-core` (`h2t://room?host=<IP>&port=27782&room=H2T-XXXXXX`), with automatic LAN IPv4 detection and port-conflict fallback.
+  - Clicking **Create Room** now opens a real pre-game room in **< 10ms** without spawning `Hades2.exe` or requiring Steam. Friends can join and hang out in the room **even without retail *Hades II* installed** (`No Game` badge, live member list, ready-up toggle, room chat, kick, and stale-heartbeat reaping).
+  - Clicking **Start Game** launches the isolated game authority & host client on demand and broadcasts the live game join target to all connected room members (members with *Hades II* get a one-click join button; members without *Hades II* stay safely in the room without errors).
+  - Added real-socket multi-peer room integration tests (`d131_launcher_native_room_multi_peer_including_no_game_guest`, `d131_room_uri_parse_and_validation`) and wired `rust/launcher_room` into `tests/all.py --tier offline` (**73 PASS, 0 FAIL, 0 SKIP**).
+- **Non-Blocking Launcher GUI & Headless Authority Boot Fixes**:
+  - Converted all 14 blocking network, disk, and process Tauri commands to `async fn` on `tauri::async_runtime::spawn_blocking` and added in-flight poll guards in `launcher/ui/app.js` (also removed hardcoded CJK preset strings so `test_launcher_i18n.py` passes cleanly).
+  - Fixed headless authority startup by switching to `/DirectLoad=F_Reprieve01`, `/DirectLoadShell=false`, `/AutoAdvanceNarration=true` (avoiding `RunLogic.lua:562` crash on `Hub_Main`), deferring `ShowWindow(SW_HIDE)` until `GET /api/status` returns `200 OK` with automatic off-screen `SW_SHOWNOACTIVATE` fallback for Optimus drivers, staging `steam_appid.txt` (`1145350`), and adding deferred Steam SDR retry & diagnostic logging in `src/reload.lua`.
+
 ## 0.1.4 (2026-12-04)
 
 - **Simple Player Lobby & Advanced Settings Dual-View UI (D130)**:
