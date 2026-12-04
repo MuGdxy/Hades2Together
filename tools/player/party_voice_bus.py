@@ -42,6 +42,9 @@ import re
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -346,6 +349,91 @@ def decode_event(data: bytes | str) -> dict[str, Any]:
     except (UnicodeDecodeError, ValueError) as exc:
         raise PartyEventError("bad_json", str(exc)) from None
     return validate_event(obj)
+
+
+def check_safe_voice_path(path: str | Path) -> Path:
+    """Refuse any path located under a Saved Games folder (hard isolation guard)."""
+    p = Path(path)
+    norm = str(p).replace("/", "\\").lower()
+    if "\\saved games\\" in norm or norm.endswith("\\saved games") or norm.startswith("saved games\\") or norm == "saved games":
+        raise PartyEventError("unsafe_path", f"refusing party voice path under Saved Games: {p}")
+    try:
+        resolved = str(p.resolve(strict=False)).replace("/", "\\").lower()
+    except OSError:
+        resolved = norm
+    if "\\saved games\\" in resolved or resolved.endswith("\\saved games"):
+        raise PartyEventError("unsafe_path", f"refusing party voice path under Saved Games: {p}")
+    return p
+
+
+def to_lua_party_voice(event: Mapping[str, Any]) -> dict[str, Any]:
+    """Convert a validated Python D114 event into a Lua protocol `t="partyVoice"` frame."""
+    norm = validate_event(dict(event))
+    frame: dict[str, Any] = {
+        "t": "partyVoice",
+        "v": WIRE_VERSION,
+        "kind": norm["type"],
+        "seat": norm["seat"],
+        "senderName": norm["senderName"],
+    }
+    if "origin" in norm:
+        frame["origin"] = norm["origin"]
+    if "ts" in norm:
+        frame["ts"] = norm["ts"]
+    etype = norm["type"]
+    if etype == EVENT_DESCRIPTOR:
+        frame["speakerKind"] = norm["kind"]
+        frame["voicePreset"] = norm["voicePreset"]
+        frame["voicePrompt"] = norm["voicePrompt"]
+        frame["fallbackVoice"] = dict(norm["fallbackVoice"])
+        frame["voiceHash"] = norm["voiceHash"]
+        frame["language"] = norm["language"]
+        frame["hello"] = bool(norm.get("hello", False))
+    elif etype == EVENT_INTERIM:
+        frame["utteranceId"] = norm["utteranceId"]
+        frame["text"] = norm["text"]
+        if norm.get("done"):
+            frame["done"] = True
+    else:
+        frame["utteranceId"] = norm["utteranceId"]
+        frame["text"] = norm["text"]
+        frame["source"] = norm["source"]
+        frame["voiceHash"] = norm["voiceHash"]
+        if "replyTo" in norm:
+            frame["replyTo"] = norm["replyTo"]
+        if "depth" in norm:
+            frame["depth"] = norm["depth"]
+    return frame
+
+
+def from_lua_party_voice(frame: Any) -> tuple[dict[str, Any], int | None]:
+    """Convert a Lua `partyVoice` frame (or native Python event dict) to a validated D114 event + optional seq."""
+    if not isinstance(frame, dict):
+        raise PartyEventError("not_object", "partyVoice frame must be a JSON object")
+    audio = sorted(FORBIDDEN_PAYLOAD_KEYS & set(frame))
+    if audio:
+        raise PartyEventError("audio_forbidden", f"raw audio is never sent on the party bus: {audio}")
+    fb = frame.get("fallbackVoice")
+    if isinstance(fb, dict):
+        fb_audio = sorted(FORBIDDEN_PAYLOAD_KEYS & set(fb))
+        if fb_audio:
+            raise PartyEventError("audio_forbidden", f"raw audio is never sent on the party bus: {fb_audio}")
+    raw_seq = frame.get("seq")
+    seq = int(raw_seq) if (isinstance(raw_seq, int) and not isinstance(raw_seq, bool) and raw_seq >= 0) else None
+    if frame.get("type") in EVENT_TYPES:
+        return validate_event(frame), seq
+    if frame.get("t") == "partyVoice" or frame.get("kind") in EVENT_TYPES:
+        ev = dict(frame)
+        ev.pop("t", None)
+        ev.pop("seq", None)
+        ev_type = ev.pop("kind", None)
+        ev["type"] = ev_type
+        if ev_type == EVENT_DESCRIPTOR:
+            ev["kind"] = ev.pop("speakerKind", "human")
+        else:
+            ev.pop("speakerKind", None)
+        return validate_event(ev), seq
+    raise PartyEventError("bad_type", f"unrecognized partyVoice frame type: {frame.get('t')!r}/{frame.get('kind')!r}")
 
 
 # ------------------------------------------------------------- mentions ---
@@ -728,6 +816,291 @@ class JsonlFileTransport(PartyTransport):
             if line and self._deliver_bytes(line):
                 delivered += 1
         return delivered
+
+
+class AuthorityWebTransport(PartyTransport):
+    """Cross-machine transport bridged over the authority's built-in authWeb HTTP API.
+
+    - ``send(event)`` posts a Lua ``partyVoice`` frame to ``POST <base_url>/api/voice``
+      so the authority broadcasts it to every connected TCP/Steam SDR/Cloud client.
+    - A background polling thread (and synchronous ``poll()``) fetches incremental
+      events from ``GET <base_url>/api/voice?since=<seq>`` with automatic backoff on
+      transient disconnects and clean shutdown on ``close()``.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        poll_interval: float = 0.12,
+        timeout: float = 2.0,
+        *,
+        endpoint_id: str | None = None,
+        start_background: bool = True,
+        max_backoff: float = 2.0,
+    ):
+        eid = endpoint_id or f"authweb-{uuid.uuid4().hex[:8]}"
+        super().__init__(eid)
+        url = str(base_url or "").strip().rstrip("/")
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise ValueError(f"invalid authWeb base_url: {base_url!r}")
+        self.base_url = url
+        self._voice_url = f"{url}/api/voice"
+        self.poll_interval = max(0.02, float(poll_interval))
+        self.timeout = max(0.2, float(timeout))
+        self.max_backoff = max(self.poll_interval, float(max_backoff))
+
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._seq: int = 0
+        self._descriptors_synced: bool = False
+        self.send_errors: int = 0
+        self.poll_errors: int = 0
+        self.last_error: str | None = None
+        self.last_http_status: int | None = None
+        self._thread: threading.Thread | None = None
+        if start_background:
+            self.start()
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._poll_loop,
+            name=f"h2t-voice-authweb-{self.endpoint_id}",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _deliver_event(self, ev: dict[str, Any]) -> bool:
+        if ev.get("origin") == self.endpoint_id or self._receiver is None:
+            return False
+        self._receiver(ev)
+        return True
+
+    def _send_bytes(self, data: bytes) -> None:
+        raw_obj = json.loads(data.decode("utf-8"))
+        frame = to_lua_party_voice(raw_obj)
+        payload = json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        req = urllib.request.Request(
+            self._voice_url,
+            data=payload,
+            method="POST",
+            headers={
+                "Content-Type": "application/json; charset=utf-8",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                self.last_http_status = int(getattr(resp, "status", 200))
+                body = resp.read(MAX_EVENT_BYTES * 2)
+                if body:
+                    try:
+                        parsed = json.loads(body.decode("utf-8"))
+                        if isinstance(parsed, dict) and isinstance(parsed.get("seq"), int):
+                            with self._lock:
+                                if parsed["seq"] > self._seq:
+                                    # Keep cursor <= seq - 1 until polled so concurrent remote events aren't skipped.
+                                    pass
+                    except ValueError:
+                        pass
+        except urllib.error.HTTPError as exc:
+            self.last_http_status = int(exc.code)
+            if exc.code != 429:
+                self.send_errors += 1
+                self.last_error = f"HTTP {exc.code}: {exc.reason}"
+        except Exception as exc:
+            self.send_errors += 1
+            self.last_error = str(exc)
+
+    def _poll_once(self) -> int:
+        with self._lock:
+            since = self._seq
+            need_descriptors = not self._descriptors_synced
+        url = f"{self._voice_url}?since={since}"
+        req = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            self.last_http_status = int(getattr(resp, "status", 200))
+            raw = resp.read(256 * 1024)
+        doc = json.loads(raw.decode("utf-8"))
+        if not isinstance(doc, dict) or not doc.get("ok"):
+            raise RuntimeError(f"unexpected /api/voice payload: {doc!r}")
+
+        to_deliver: list[dict[str, Any]] = []
+        if need_descriptors:
+            for item in doc.get("descriptors") or []:
+                try:
+                    ev, _ = from_lua_party_voice(item)
+                except PartyEventError:
+                    self.rejected += 1
+                    continue
+                to_deliver.append(ev)
+
+        max_seq = since
+        for item in doc.get("events") or []:
+            try:
+                ev, ev_seq = from_lua_party_voice(item)
+            except PartyEventError:
+                self.rejected += 1
+                continue
+            if ev_seq is not None:
+                if ev_seq <= since:
+                    continue
+                if ev_seq > max_seq:
+                    max_seq = ev_seq
+            to_deliver.append(ev)
+
+        resp_seq = doc.get("seq")
+        if isinstance(resp_seq, int) and not isinstance(resp_seq, bool) and resp_seq > max_seq:
+            max_seq = resp_seq
+
+        with self._lock:
+            if max_seq > self._seq:
+                self._seq = max_seq
+            self._descriptors_synced = True
+
+        delivered = 0
+        for ev in to_deliver:
+            if self._deliver_event(ev):
+                delivered += 1
+        return delivered
+
+    def poll(self) -> int:
+        try:
+            return self._poll_once()
+        except Exception as exc:
+            self.poll_errors += 1
+            self.last_error = str(exc)
+            return 0
+
+    def _poll_loop(self) -> None:
+        delay = self.poll_interval
+        while not self._stop_event.is_set():
+            try:
+                self._poll_once()
+                delay = self.poll_interval
+            except Exception as exc:
+                self.poll_errors += 1
+                self.last_error = str(exc)
+                delay = min(self.max_backoff, delay * 2.0)
+            self._stop_event.wait(timeout=delay)
+
+    def close(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=min(2.0, self.timeout + 0.5))
+        self._thread = None
+        super().close()
+
+
+class ClientRelayFileTransport(PartyTransport):
+    """Cross-machine guest relay transport via paired JSONL files (``rx_path`` / ``tx_path``).
+
+    - ``send(event)`` converts to Lua ``partyVoice`` JSON and atomically appends one line
+      to ``tx_path`` (read by the local game client and sent upstream over TCP / Steam SDR).
+    - ``poll()`` (and optional background thread) incrementally tails ``rx_path`` written by
+      the local game client on authority broadcast and deduplicates by ``origin``.
+    - Strictly refuses any path under ``Saved Games``.
+    """
+
+    def __init__(
+        self,
+        rx_path: str | Path,
+        tx_path: str | Path,
+        poll_interval: float = 0.10,
+        *,
+        endpoint_id: str | None = None,
+        from_start: bool = True,
+        start_background: bool = False,
+    ):
+        eid = endpoint_id or f"relay-{uuid.uuid4().hex[:8]}"
+        super().__init__(eid)
+        self.rx_path = check_safe_voice_path(rx_path)
+        self.tx_path = check_safe_voice_path(tx_path)
+        self.poll_interval = max(0.02, float(poll_interval))
+        self.rx_path.parent.mkdir(parents=True, exist_ok=True)
+        self.tx_path.parent.mkdir(parents=True, exist_ok=True)
+        self.rx_path.touch(exist_ok=True)
+        self.tx_path.touch(exist_ok=True)
+        self._rx_offset = 0 if from_start else self.rx_path.stat().st_size
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        if start_background:
+            self.start()
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._poll_loop,
+            name=f"h2t-voice-relay-{self.endpoint_id}",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _send_bytes(self, data: bytes) -> None:
+        raw_obj = json.loads(data.decode("utf-8"))
+        frame = to_lua_party_voice(raw_obj)
+        line = json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        with self._lock, self.tx_path.open("ab") as fh:
+            fh.write(line)
+            fh.flush()
+
+    def poll(self) -> int:
+        with self._lock:
+            if not self.rx_path.exists():
+                return 0
+            size = self.rx_path.stat().st_size
+            if size < self._rx_offset:
+                self._rx_offset = 0
+            if size == self._rx_offset:
+                return 0
+            with self.rx_path.open("rb") as fh:
+                fh.seek(self._rx_offset)
+                chunk = fh.read()
+            end = chunk.rfind(b"\n")
+            if end < 0:
+                return 0
+            complete = chunk[: end + 1]
+            self._rx_offset += len(complete)
+        delivered = 0
+        for line in complete.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if len(line) > MAX_EVENT_BYTES:
+                self.rejected += 1
+                continue
+            try:
+                obj = json.loads(line.decode("utf-8"))
+                ev, _ = from_lua_party_voice(obj)
+            except (UnicodeDecodeError, ValueError, PartyEventError):
+                self.rejected += 1
+                continue
+            if ev.get("origin") == self.endpoint_id or self._receiver is None:
+                continue
+            self._receiver(ev)
+            delivered += 1
+        return delivered
+
+    def _poll_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.poll()
+            except Exception:
+                pass
+            self._stop_event.wait(timeout=self.poll_interval)
+
+    def close(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        self._thread = None
+        super().close()
 
 
 # ------------------------------------------------------------------- bus ---
@@ -1331,6 +1704,150 @@ def blackboard_agent_sink(
     return _sink
 
 
+# ------------------------------------------- VoicePack / TTS / ASR helpers --
+
+TTS_MODES = ("auto", "qwen3", "kokoro", "edge", "mock", "off")
+ASR_MODES = ("auto", "sherpa", "sensevoice", "mock", "off")
+MIC_MODES = ("auto", "winmm", "none")
+TRANSPORT_MODES = ("authweb", "relay", "jsonl")
+
+
+def resolve_voice_pack(
+    pack_id: str | None,
+    extra_dirs: Sequence[str | Path] = (),
+    *,
+    default_id: str = "moyuan_guide",
+) -> tuple[VoicePack, bool]:
+    """Load a VoicePack by id with safe fallback to a built-in pack (never crashes)."""
+    reg = voice_pack.VoicePackRegistry.default(extra_dirs)
+    wanted = str(pack_id or "").strip()
+    if wanted:
+        found = reg.get(wanted)
+        if found is not None:
+            return found, False
+    for fallback_id in (default_id, "moyuan_guide", "starlight_catgirl"):
+        fb = reg.get(fallback_id)
+        if fb is not None:
+            return fb, bool(wanted)
+    all_packs = reg.list()
+    if all_packs:
+        return all_packs[0], bool(wanted)
+    raise VoicePackError("empty", "no voice packs available")
+
+
+def build_tts_output(
+    tts_mode: str = "auto",
+    *,
+    pack: VoicePack | None = None,
+    seat: int = 1,
+    sender_name: str | None = None,
+    audio_player: Any = None,
+    kokoro_model_dir: str | Path | None = None,
+    auto_start: bool = True,
+) -> tuple[VoiceOutput | None, TTSTierRouter, str]:
+    """Build VoiceOutput + TTSTierRouter with 3-tier graceful degradation (never crashes on missing deps)."""
+    import voice_io
+
+    mode = str(tts_mode or "auto").strip().lower()
+    if mode not in TTS_MODES:
+        raise ValueError(f"tts_mode must be one of {TTS_MODES}, got {tts_mode!r}")
+
+    if mode == "off":
+        return None, TTSTierRouter(()), "off"
+
+    if mode == "mock":
+        backend = voice_io.MockTTSBackend(duration_sec=0.01)
+        player = audio_player if audio_player is not None else voice_io.NullAudioPlayer()
+        out = VoiceOutput(backend=backend, player=player, auto_start=auto_start)
+        router = TTSTierRouter(TTS_TIERS)
+        if pack is not None:
+            sv = SeatVoice.from_pack(seat, sender_name or pack.name, pack, kind="agent")
+            prof = router.profile_for(sv)
+            if prof is not None:
+                out.set_profile(seat, prof)
+        return out, router, "mock"
+
+    kdir = kokoro_model_dir or os.environ.get("H2T_KOKORO_MODEL_DIR")
+    order_map: dict[str, tuple[str, ...]] = {
+        "auto": ("qwen3", "kokoro", "edge"),
+        "qwen3": ("qwen3", "kokoro", "edge"),
+        "kokoro": ("kokoro", "edge"),
+        "edge": ("edge",),
+    }
+    candidates = order_map[mode]
+    backends: dict[str, TTSBackend] = {}
+    for tier in candidates:
+        try:
+            if tier == "qwen3":
+                qb = voice_io.Qwen3TTSBackend()
+                if qb.is_available():
+                    import torch  # type: ignore[import-not-found]
+
+                    if torch.cuda.is_available():
+                        backends["qwen3"] = qb
+            elif tier == "kokoro" and kdir:
+                kb = voice_io.SherpaKokoroTTSBackend(kdir)
+                if kb.is_available():
+                    backends["kokoro"] = kb
+            elif tier == "edge":
+                eb = voice_io.EdgeTTSBackend()
+                if eb.is_available():
+                    backends["edge"] = eb
+        except Exception:
+            continue
+
+    if not backends:
+        return None, TTSTierRouter(()), "unavailable"
+
+    chosen_tiers = tuple(t for t in TTS_TIERS if t in backends)
+    router = TTSTierRouter(chosen_tiers)
+    backend_obj: TTSBackend = (
+        backends[chosen_tiers[0]] if len(backends) == 1 else TieredTTSBackend(backends, default_tier=chosen_tiers[0])
+    )
+    out = VoiceOutput(backend=backend_obj, player=audio_player, auto_start=auto_start)
+    if pack is not None:
+        sv = SeatVoice.from_pack(seat, sender_name or pack.name, pack, kind="agent")
+        prof = router.profile_for(sv)
+        if prof is not None:
+            out.set_profile(seat, prof)
+    return out, router, chosen_tiers[0]
+
+
+def build_asr_backend(
+    asr_mode: str = "auto",
+    *,
+    mock_script: Sequence[Any] | None = None,
+) -> tuple[Any | None, str]:
+    """Resolve a StreamingASRBackend with safe degradation when optional deps/models are absent."""
+    import voice_io
+
+    mode = str(asr_mode or "auto").strip().lower()
+    if mode not in ASR_MODES:
+        raise ValueError(f"asr_mode must be one of {ASR_MODES}, got {asr_mode!r}")
+
+    if mode == "off":
+        return None, "off"
+    if mode == "mock":
+        return voice_io.MockASRBackend(scripts=list(mock_script) if mock_script is not None else None), "mock"
+
+    sherpa_dir = os.environ.get("H2T_SHERPA_ASR_DIR") or os.environ.get("H2T_ASR_MODEL_DIR")
+    sense_dir = os.environ.get("H2T_SENSEVOICE_DIR")
+    order = ("sherpa", "sensevoice") if mode == "auto" else (mode,)
+    for kind in order:
+        try:
+            if kind == "sherpa" and sherpa_dir:
+                b = voice_io.SherpaOnnxStreamingASR(sherpa_dir)
+                if b.is_available():
+                    return b, "sherpa"
+            if kind == "sensevoice" and sense_dir:
+                b = voice_io.SenseVoiceOfflineASR(sense_dir)
+                if b.is_available():
+                    return b, "sensevoice"
+        except Exception:
+            continue
+    return None, "unavailable"
+
+
 # -------------------------------------------------------------------- CLI ---
 
 
@@ -1349,6 +1866,143 @@ def _read_log(path: Path) -> tuple[list[dict[str, Any]], int]:
     return events, bad
 
 
+def _run_companion(args: argparse.Namespace, out: Any) -> int:
+    import voice_io
+
+    pack, pack_fallback = resolve_voice_pack(args.voice_pack, args.voice_dir, default_id="starlight_catgirl")
+    seat = int(args.seat)
+    if not 1 <= seat <= MAX_SEAT:
+        raise PartyEventError("bad_field", f"seat must be in [1, {MAX_SEAT}]")
+    name = _clean_line(args.name, MAX_SENDER_CHARS) or f"Seat{seat}"
+    endpoint = args.endpoint or f"companion-s{seat}-{uuid.uuid4().hex[:6]}"
+    transport_kind = args.transport
+    if transport_kind is None:
+        if args.rx_log or args.tx_log:
+            transport_kind = "relay"
+        elif args.log:
+            transport_kind = "jsonl"
+        else:
+            transport_kind = "authweb"
+
+    if transport_kind == "relay":
+        if not args.rx_log or not args.tx_log:
+            raise PartyEventError("bad_args", "--transport relay requires both --rx-log and --tx-log")
+        check_safe_voice_path(args.rx_log)
+        check_safe_voice_path(args.tx_log)
+    elif transport_kind == "jsonl":
+        if not args.log:
+            raise PartyEventError("bad_args", "--transport jsonl requires --log")
+        check_safe_voice_path(args.log)
+    elif transport_kind == "authweb":
+        parts = urllib.parse.urlsplit(str(args.auth_url or "").strip())
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise PartyEventError("bad_args", f"invalid --auth-url {args.auth_url!r}")
+
+    voice_out, router, tts_resolved = build_tts_output(
+        args.tts,
+        pack=pack,
+        seat=seat,
+        sender_name=name,
+        auto_start=not args.dry_run,
+    )
+    asr_backend, asr_resolved = build_asr_backend(args.asr) if args.mic != "none" else (None, "off")
+    descriptor = SeatVoice.from_pack(seat, name, pack, kind=args.kind).to_event(hello=True)
+
+    summary = {
+        "ok": True,
+        "dryRun": bool(args.dry_run),
+        "seat": seat,
+        "name": name,
+        "kind": args.kind,
+        "endpoint": endpoint,
+        "voicePack": pack.id,
+        "voicePackFallback": pack_fallback,
+        "voiceHash": pack.voice_hash,
+        "playback": args.playback,
+        "transport": transport_kind,
+        "authUrl": args.auth_url if transport_kind == "authweb" else None,
+        "rxLog": str(args.rx_log) if args.rx_log else None,
+        "txLog": str(args.tx_log) if args.tx_log else None,
+        "log": str(args.log) if args.log else None,
+        "mic": args.mic,
+        "pttKey": args.ptt_key,
+        "ttsRequested": args.tts,
+        "ttsResolved": tts_resolved,
+        "asrRequested": args.asr,
+        "asrResolved": asr_resolved,
+        "descriptor": descriptor,
+    }
+    if args.dry_run:
+        if voice_out is not None:
+            voice_out.close()
+        if args.json:
+            out.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+        else:
+            out.write(
+                f"party_voice_bus run [dry-run] seat={seat} name={name} pack={pack.id}({pack.voice_hash}) "
+                f"transport={transport_kind} tts={tts_resolved} asr={asr_resolved} playback={args.playback}\n"
+            )
+        return 0
+
+    transport: PartyTransport
+    if transport_kind == "authweb":
+        transport = AuthorityWebTransport(args.auth_url, endpoint_id=endpoint, start_background=True)
+    elif transport_kind == "relay":
+        transport = ClientRelayFileTransport(args.rx_log, args.tx_log, endpoint_id=endpoint, start_background=True)
+    else:
+        transport = JsonlFileTransport(args.log, endpoint, from_start=False)
+
+    bus = PartyVoiceBus(
+        transport,
+        playback=PlaybackPolicy(mode=args.playback),
+        voice_output=voice_out,
+        router=router,
+    )
+    bus.add_participant(seat, name, pack, kind=args.kind)
+    bus.join()
+
+    voice_input = None
+    if args.mic != "none" and asr_backend is not None:
+        cfg = voice_io.VoiceInputConfig(
+            trigger_mode="both",
+            ptt_key=args.ptt_key,
+            save_wav=False,
+        )
+        voice_input = voice_io.StreamingVoiceInput(
+            config=cfg,
+            asr_backend=asr_backend,
+            voice_output=voice_out,
+        )
+        bus.attach_voice_input(voice_input, seat=seat)
+        voice_input.start()
+
+    if args.json:
+        out.write(json.dumps(summary, ensure_ascii=False) + "\n")
+        out.flush()
+    else:
+        out.write(
+            f"[H2T-voice] seat={seat} name={name} pack={pack.id} transport={transport_kind} "
+            f"tts={tts_resolved} asr={asr_resolved} playback={args.playback}\n"
+        )
+        out.flush()
+
+    try:
+        while True:
+            if transport_kind == "jsonl":
+                bus.poll()
+            bus.flush_interims()
+            time.sleep(0.08)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if voice_input is not None:
+            voice_input.stop()
+        if voice_out is not None:
+            voice_out.close()
+        transport.close()
+    return 0
+
+
 def main(argv: Sequence[str] | None = None, *, stdout: Any = None) -> int:
     out = stdout or sys.stdout
     common = argparse.ArgumentParser(add_help=False)
@@ -1356,7 +2010,7 @@ def main(argv: Sequence[str] | None = None, *, stdout: Any = None) -> int:
     common.add_argument("--json", action="store_true", help="machine-readable JSON output")
     parser = argparse.ArgumentParser(
         prog="party_voice_bus",
-        description="Append to / read an H2T party voice JSONL log (text events only, never audio).",
+        description="H2T party voice companion CLI & JSONL log tools (text events only, never audio).",
         epilog="Exit codes: 0 ok, 1 invalid input, 2 usage error.",
     )
     sub = parser.add_subparsers(dest="cmd", metavar="COMMAND")
@@ -1370,12 +2024,35 @@ def main(argv: Sequence[str] | None = None, *, stdout: Any = None) -> int:
     p.add_argument("--endpoint", default=None, help="endpoint id (default cli-<seat>)")
     p.add_argument("text")
     sub.add_parser("tail", parents=[common], help="print the chat history in the log")
+
+    r = sub.add_parser("run", help="run the cross-machine party voice companion process (human or Agent)")
+    r.add_argument("--seat", type=int, default=1)
+    r.add_argument("--name", default="Player")
+    r.add_argument("--voice-pack", "--voice", dest="voice_pack", default="starlight_catgirl", help="voice pack id")
+    r.add_argument("--voice-dir", action="append", default=[], metavar="DIR")
+    r.add_argument("--kind", choices=KINDS, default="human")
+    r.add_argument("--playback", choices=PLAYBACK_MODES, default="agents_only")
+    r.add_argument("--transport", choices=TRANSPORT_MODES, default=None)
+    r.add_argument("--auth-url", default="http://127.0.0.1:27781", help="authority authWeb base URL")
+    r.add_argument("--rx-log", default=None, help="client relay inbound JSONL path")
+    r.add_argument("--tx-log", default=None, help="client relay outbound JSONL path")
+    r.add_argument("--log", default=None, help="shared JSONL path (when --transport jsonl)")
+    r.add_argument("--mic", choices=MIC_MODES, default="auto")
+    r.add_argument("--asr", choices=ASR_MODES, default="auto")
+    r.add_argument("--tts", choices=TTS_MODES, default="auto")
+    r.add_argument("--ptt-key", default="V")
+    r.add_argument("--endpoint", default=None)
+    r.add_argument("--dry-run", action="store_true")
+    r.add_argument("--json", action="store_true")
+
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code or 0)
-    path = Path(args.log)
     try:
+        if args.cmd == "run":
+            return _run_companion(args, out)
+        path = Path(args.log)
         if args.cmd == "say":
             reg = voice_pack.VoicePackRegistry.default(args.voice_dir)
             pack = reg.get(args.voice)
