@@ -2,6 +2,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-emerald.svg?style=flat-square)](LICENSE)
 [![Free & Open Source](https://img.shields.io/badge/%E6%A8%A1%E7%BB%84%E6%9C%AC%E4%BD%93-%E6%B0%B8%E4%B9%85%E5%BC%80%E6%BA%90%E5%85%8D%E8%B4%B9-brightgreen.svg?style=flat-square)](LICENSE)
+[![KOOK 社群](https://img.shields.io/badge/KOOK-%E5%8A%A0%E5%85%A5%E7%A4%BE%E7%BE%A4-7ccf35.svg?style=flat-square)](https://kook.vip/i2yuKt)
 
 > **Shared-world online co-op & AI Companion Mod for *Hades II*** · **GNU GPLv3 永久开源免费**  
 > 一人权威运行唯一原版冥界，默认推荐至多 4 名玩家（或你的 AI 搭档；**代码层不写死人数上限，可按配置突破**，更大规模联机可依托专用服务器端分担上下行扇出流量）通过计算图最小同步与原版引擎原生呈现实时共斗——完整实机跑通从三岔路口新档到真结局片尾与尾声全流程。
@@ -14,9 +15,11 @@
 
 <p align="center">
   <a href="https://mugdxy.github.io/Hades2Together/"><b>🌐 官网下载页与实机展示</b></a> ·
-  <a href="https://github.com/MuGdxy/Hades2Together/releases/latest"><b>📦 GitHub Releases (v0.0.3)</b></a> ·
-  <a href="https://mugdxy.github.io/Hades2Together/tech/"><b>🧠 954 节点技术图谱分享</b></a> ·
-  <a href="https://mugdxy.github.io/Hades2Together/milestones/"><b>🎬 15 章全流程实机画廊（防剧透）</b></a>
+  <a href="https://mugdxy.github.io/Hades2Together/launcher/"><b>🚀 启动器使用指南</b></a> ·
+  <a href="https://github.com/MuGdxy/Hades2Together/releases/latest"><b>📦 GitHub Releases</b></a> ·
+  <a href="https://kook.vip/i2yuKt"><b>💬 加入 KOOK 社群</b></a> ·
+  <a href="https://mugdxy.github.io/Hades2Together/tech/"><b>🧠 技术分享</b></a> ·
+  <a href="https://mugdxy.github.io/Hades2Together/milestones/"><b>🎬 全流程实机画廊</b></a>
 </p>
 
 ---
