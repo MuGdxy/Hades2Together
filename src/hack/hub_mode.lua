@@ -109,8 +109,9 @@ end
 -- network bytes per second for blocking sync-point commits.
 local function budgets()
   local c = type(config) == "table" and config or {}
-  return tonumber(c.hubStreamBytesPerSecond) or 64 * 1024, tonumber(c.hubStreamScanBytes) or 16 * 1024,
-    tonumber(c.hubStreamPeriod) or 1, tonumber(c.hubStreamCommitBytesPerSecond) or Stream.COMMIT_BURST_RATE
+  local bgRate, burstRate = Stream.resolveRates(c)
+  return bgRate, tonumber(c.hubStreamScanBytes) or 16 * 1024,
+    tonumber(c.hubStreamPeriod) or 1, burstRate
 end
 Part.budgets = budgets
 

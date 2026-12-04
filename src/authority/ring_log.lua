@@ -4,10 +4,14 @@
 -- growth. Writes a bounded snapshot file (`authority-ring.log`) via full
 -- overwrite (never append) and serves filtered queries for HTTP GET /api/logs.
 
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
+local capSpec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA.ringLogCapacity or nil
+
 local RingLog = {
-  DEFAULT_CAPACITY = 512,
-  MIN_CAPACITY = 16,
-  MAX_CAPACITY = 4096,
+  DEFAULT_CAPACITY = (type(capSpec) == "table" and capSpec.default) or 512,
+  MIN_CAPACITY = (type(capSpec) == "table" and capSpec.min) or 16,
+  MAX_CAPACITY = (type(capSpec) == "table" and capSpec.max) or 8192,
   MAX_MSG_LEN = 512,
   MAX_SRC_LEN = 48,
   FLUSH_INTERVAL = 1.0,
@@ -22,10 +26,15 @@ local VALID_LEVELS = {
 }
 
 local function normCap(cap)
-  if type(cap) ~= "number" or cap ~= cap or cap < RingLog.MIN_CAPACITY then
+  if Config and type(Config.resolve) == "function" then
+    local val = Config.resolve(Config, "ringLogCapacity", cap)
+    if type(val) == "number" then return val end
+  end
+  if type(cap) ~= "number" or cap ~= cap then
     return RingLog.DEFAULT_CAPACITY
   end
-  cap = math.floor(cap)
+  cap = math.floor(cap + 0.5)
+  if cap < RingLog.MIN_CAPACITY then return RingLog.MIN_CAPACITY end
   if cap > RingLog.MAX_CAPACITY then return RingLog.MAX_CAPACITY end
   return cap
 end

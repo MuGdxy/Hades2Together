@@ -28,16 +28,43 @@
 -- commit (client/hub_local.lua). nack(): the guest's integrity check failed:
 -- everything is streamed again.
 
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
 local Messages = import("protocol/messages.lua")
+
+local function schemaDefault(key, fallback)
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  if type(spec) == "table" and type(spec.default) == "number" then return spec.default end
+  return fallback
+end
 
 local Stream = {}
 
 Stream.CHUNK = 8 * 1024
+-- Background warmup/incremental streaming rate (config.hubStreamBgBytesPerSec).
+Stream.BG_RATE = schemaDefault("hubStreamBgBytesPerSec", 64 * 1024)
 -- High-speed burst budget for sync-point commits (entry / resume / reinstall /
 -- claim / merge / mirror): drains a multi-MB hub entry state in < 0.5-1 s
--- during room transitions while keeping background/delta warmup at 64 KB/s.
-Stream.COMMIT_BURST_RATE = 4 * 1024 * 1024
+-- during room transitions while keeping background/delta warmup at BG_RATE.
+Stream.COMMIT_BURST_RATE = schemaDefault("hubStreamSyncBurstBytesPerSec", 4 * 1024 * 1024)
 Stream.COMMIT_STEP_CAP = 512 * 1024
+
+-- Resolves (bgBytesPerSec, syncBurstBytesPerSec) from config via Config.SCHEMA,
+-- keeping backward compatibility with legacy hubStreamBytesPerSecond /
+-- hubStreamCommitBytesPerSecond overrides.
+function Stream.resolveRates(cfg)
+  cfg = type(cfg) == "table" and cfg or Config or {}
+  local bgOverride = cfg.hubStreamBgBytesPerSec
+  if bgOverride == nil then bgOverride = cfg.hubStreamBytesPerSecond end
+  local burstOverride = cfg.hubStreamSyncBurstBytesPerSec
+  if burstOverride == nil then burstOverride = cfg.hubStreamCommitBytesPerSecond end
+  if Config and type(Config.resolve) == "function" then
+    local bg = Config.resolve(cfg, "hubStreamBgBytesPerSec", tonumber(bgOverride))
+    local burst = Config.resolve(cfg, "hubStreamSyncBurstBytesPerSec", tonumber(burstOverride))
+    return bg, burst
+  end
+  return tonumber(bgOverride) or Stream.BG_RATE, tonumber(burstOverride) or Stream.COMMIT_BURST_RATE
+end
 
 -- Scheduling priority tiers (lower integer = higher urgency).
 Stream.PRIORITY = {
@@ -402,6 +429,7 @@ end
 -- all out. now: the clock (1 s peak window).
 function Stream.take(st, rate, now, dt, commitRate)
   local out, used = {}, 0
+  rate = tonumber(rate) or Stream.BG_RATE
   local stepDt = dt or 0.05
   local baseCap = Stream.CHUNK + 256
   local urgentCommit = st.commit ~= nil

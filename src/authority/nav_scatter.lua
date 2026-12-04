@@ -11,15 +11,46 @@
 -- `isBlocked(x, y)` predicate supplied by the narrow adapter (hack/seat_nav.lua)
 -- or by offline unit tests.
 
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
+
+local function finite(v)
+  return type(v) == "number" and v == v and v > -math.huge and v < math.huge
+end
+
+local function schemaDefault(key, fallback)
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  if type(spec) == "table" and finite(spec.default) then return spec.default end
+  return fallback
+end
+
+local function resolveParam(opts, schemaKey, overrideVal, fallback)
+  local cfgTable = (type(opts) == "table" and type(opts.config) == "table" and opts.config) or Config
+  if Config and type(Config.resolve) == "function" then
+    local val = Config.resolve(cfgTable, schemaKey, overrideVal)
+    if finite(val) then return val end
+  end
+  if finite(overrideVal) then return overrideVal end
+  if type(cfgTable) == "table" and finite(cfgTable[schemaKey]) then return cfgTable[schemaKey] end
+  return schemaDefault(schemaKey, fallback)
+end
+
 local NavScatter = {
-  DEFAULT_CELL_SIZE = 64,
-  DEFAULT_MAX_RADIUS = 320,
-  DEFAULT_MAX_CELLS = 144,
-  DEFAULT_MIN_SEP = 104,
-  DEFAULT_WALL_CLEARANCE = 88,
-  DEFAULT_AVOID_RADIUS = 84,
-  DEFAULT_CONE_DEG = 160,
-  DEFAULT_HEADING_JITTER_DEG = 20,
+  DEFAULT_CELL_SIZE = schemaDefault("scatterCellSize", 64),
+  DEFAULT_MAX_RADIUS = schemaDefault("scatterMaxRadius", 320),
+  DEFAULT_MAX_CELLS = schemaDefault("scatterMaxCells", 144),
+  DEFAULT_MIN_SEP = schemaDefault("scatterMinSep", 104),
+  DEFAULT_WALL_CLEARANCE = schemaDefault("scatterWallClearance", 88),
+  DEFAULT_AVOID_RADIUS = schemaDefault("scatterAvoidRadius", 84),
+  DEFAULT_CONE_DEG = schemaDefault("scatterConeDeg", 160),
+  DEFAULT_HEADING_JITTER_DEG = schemaDefault("scatterHeadingJitterDeg", 20),
+  DEFAULT_ANCHOR_WEIGHT = schemaDefault("scatterAnchorWeight", 1.0),
+  DEFAULT_MOVE_WEIGHT = schemaDefault("scatterMoveWeight", 0.15),
+  DEFAULT_SEP_WEIGHT = schemaDefault("scatterSepWeight", 25.0),
+  DEFAULT_WALL_WEIGHT = schemaDefault("scatterWallWeight", 6.0),
+  DEFAULT_CONE_WEIGHT = schemaDefault("scatterConeWeight", 36.0),
+  DEFAULT_APPROACH_DIST = schemaDefault("scatterApproachDist", 75),
+  DEFAULT_MIN_CONTRACT = schemaDefault("scatterMinContract", 0.65),
 }
 
 local SQRT2 = math.sqrt(2)
@@ -38,10 +69,6 @@ local DIRS = {
   { -1, -1, SQRT2, true  },
   {  1, -1, SQRT2, true  },
 }
-
-local function finite(v)
-  return type(v) == "number" and v == v and v > -math.huge and v < math.huge
-end
 
 local function packKey(gx, gy)
   return (gx + GRID_BIAS) * GRID_STRIDE + (gy + GRID_BIAS)
@@ -254,9 +281,9 @@ function NavScatter.buildLocalDomain(anchorX, anchorY, isBlocked, opts)
 
   anchorX = finite(anchorX) and anchorX or 0
   anchorY = finite(anchorY) and anchorY or 0
-  local cellSize = (finite(opts.cellSize) and opts.cellSize > 0) and opts.cellSize or NavScatter.DEFAULT_CELL_SIZE
-  local maxRadius = (finite(opts.maxRadius) and opts.maxRadius > 0) and opts.maxRadius or NavScatter.DEFAULT_MAX_RADIUS
-  local maxCells = (finite(opts.maxCells) and opts.maxCells >= 1) and math.floor(opts.maxCells) or NavScatter.DEFAULT_MAX_CELLS
+  local cellSize = resolveParam(opts, "scatterCellSize", finite(opts.cellSize) and opts.cellSize > 0 and opts.cellSize or nil, NavScatter.DEFAULT_CELL_SIZE)
+  local maxRadius = resolveParam(opts, "scatterMaxRadius", finite(opts.maxRadius) and opts.maxRadius > 0 and opts.maxRadius or nil, NavScatter.DEFAULT_MAX_RADIUS)
+  local maxCells = resolveParam(opts, "scatterMaxCells", finite(opts.maxCells) and opts.maxCells >= 1 and math.floor(opts.maxCells) or nil, NavScatter.DEFAULT_MAX_CELLS)
   local seedSearchRings = (finite(opts.seedSearchRings) and opts.seedSearchRings >= 0) and math.floor(opts.seedSearchRings) or 2
   local blockedFn = type(isBlocked) == "function" and isBlocked or function() return false end
 
@@ -656,14 +683,14 @@ function NavScatter.solveScatter(domain, actors, opts)
   local cellMap = domain.cellMap
   local hasObstacles = domain.hasObstacles == true
   local domAx, domAy = domain.anchorX, domain.anchorY
-  local minSep = (finite(opts.minSep) and opts.minSep >= 0) and opts.minSep or NavScatter.DEFAULT_MIN_SEP
+  local minSep = resolveParam(opts, "scatterMinSep", finite(opts.minSep) and opts.minSep >= 0 and opts.minSep or nil, NavScatter.DEFAULT_MIN_SEP)
   local minSepSq = minSep * minSep
-  local wallClearance = (finite(opts.wallClearance) and opts.wallClearance >= 0) and opts.wallClearance or NavScatter.DEFAULT_WALL_CLEARANCE
-  local wA = (finite(opts.anchorWeight) and opts.anchorWeight >= 0) and opts.anchorWeight or 1.0
-  local wM = (finite(opts.moveWeight) and opts.moveWeight >= 0) and opts.moveWeight or 0.15
-  local wS = (finite(opts.sepWeight) and opts.sepWeight >= 0) and opts.sepWeight or 25.0
-  local wB = (finite(opts.wallWeight) and opts.wallWeight >= 0) and opts.wallWeight or 6.0
-  local wCone = (finite(opts.coneWeight) and opts.coneWeight >= 0) and opts.coneWeight or 36.0
+  local wallClearance = resolveParam(opts, "scatterWallClearance", finite(opts.wallClearance) and opts.wallClearance >= 0 and opts.wallClearance or nil, NavScatter.DEFAULT_WALL_CLEARANCE)
+  local wA = resolveParam(opts, "scatterAnchorWeight", finite(opts.anchorWeight) and opts.anchorWeight >= 0 and opts.anchorWeight or nil, NavScatter.DEFAULT_ANCHOR_WEIGHT)
+  local wM = resolveParam(opts, "scatterMoveWeight", finite(opts.moveWeight) and opts.moveWeight >= 0 and opts.moveWeight or nil, NavScatter.DEFAULT_MOVE_WEIGHT)
+  local wS = resolveParam(opts, "scatterSepWeight", finite(opts.sepWeight) and opts.sepWeight >= 0 and opts.sepWeight or nil, NavScatter.DEFAULT_SEP_WEIGHT)
+  local wB = resolveParam(opts, "scatterWallWeight", finite(opts.wallWeight) and opts.wallWeight >= 0 and opts.wallWeight or nil, NavScatter.DEFAULT_WALL_WEIGHT)
+  local wCone = resolveParam(opts, "scatterConeWeight", finite(opts.coneWeight) and opts.coneWeight >= 0 and opts.coneWeight or nil, NavScatter.DEFAULT_CONE_WEIGHT)
   local maxIters = (finite(opts.maxIters) and opts.maxIters >= 0) and math.floor(opts.maxIters) or 20
   local stepAlpha = (finite(opts.stepAlpha) and opts.stepAlpha > 0 and opts.stepAlpha <= 1) and opts.stepAlpha or 0.70
   local lloydIters = (finite(opts.lloydIters) and opts.lloydIters >= 0) and math.floor(opts.lloydIters) or 1
@@ -684,14 +711,13 @@ function NavScatter.solveScatter(domain, actors, opts)
     dhx, dhy = math.cos(rad), -math.sin(rad)
     hasCone = true
   end
-  local coneHalfDeg
-  if finite(opts.coneHalfAngleDeg) and opts.coneHalfAngleDeg > 0 and opts.coneHalfAngleDeg < 180 then
-    coneHalfDeg = opts.coneHalfAngleDeg
-  elseif finite(opts.coneAngleDeg) and opts.coneAngleDeg > 0 and opts.coneAngleDeg < 360 then
-    coneHalfDeg = opts.coneAngleDeg * 0.5
-  else
-    coneHalfDeg = NavScatter.DEFAULT_CONE_DEG * 0.5
+  local rawConeDeg
+  if finite(opts.coneHalfAngleDeg) and opts.coneHalfAngleDeg > 0 and opts.coneHalfAngleDeg <= 180 then
+    rawConeDeg = opts.coneHalfAngleDeg * 2
+  elseif finite(opts.coneAngleDeg) and opts.coneAngleDeg > 0 and opts.coneAngleDeg <= 360 then
+    rawConeDeg = opts.coneAngleDeg
   end
+  local coneHalfDeg = resolveParam(opts, "scatterConeDeg", rawConeDeg, NavScatter.DEFAULT_CONE_DEG) * 0.5
   local coneCos = math.cos(math.rad(coneHalfDeg))
   local coneBaseAngle = hasCone and (math.atan2 and math.atan2(dhy, dhx) or math.atan(dhy, dhx)) or 0
   local coneHalfRad = math.rad(coneHalfDeg)
@@ -1440,7 +1466,7 @@ function NavScatter.stepAvoidance(selfPos, waypoint, otherActors, opts)
   end
 
   local desX, desY = dx / distToGoal, dy / distToGoal
-  local avoidRadius = (finite(opts.avoidRadius) and opts.avoidRadius > 0) and opts.avoidRadius or NavScatter.DEFAULT_AVOID_RADIUS
+  local avoidRadius = resolveParam(opts, "scatterAvoidRadius", finite(opts.avoidRadius) and opts.avoidRadius > 0 and opts.avoidRadius or nil, NavScatter.DEFAULT_AVOID_RADIUS)
   local stepDist = (finite(opts.stepDist) and opts.stepDist > 0) and opts.stepDist or math.min(distToGoal, 96)
   local domain = opts.domain
   local blockedFn = opts.isBlocked or (domain and domain.isBlocked)
@@ -1613,7 +1639,8 @@ function NavScatter.computeApproachVelocity(curX, curY, goalX, goalY, desiredHea
   end
 
   local align = ux * hx + uy * hy
-  local approachDist = (finite(opts.approachDist) and opts.approachDist > 0) and opts.approachDist or 75.0
+  local approachDist = resolveParam(opts, "scatterApproachDist", finite(opts.approachDist) and opts.approachDist >= 0 and opts.approachDist or nil, NavScatter.DEFAULT_APPROACH_DIST)
+  local minContract = resolveParam(opts, "scatterMinContract", finite(opts.minContract) and opts.minContract > 0 and opts.minContract or nil, NavScatter.DEFAULT_MIN_CONTRACT)
   local minTurnDist = (finite(opts.minTurnDist) and opts.minTurnDist >= 0) and opts.minTurnDist or 14.0
   local maxW = (finite(opts.tangentGain) and opts.tangentGain > 0 and opts.tangentGain < 0.85) and opts.tangentGain or 0.72
   local domain = opts.domain
@@ -1663,7 +1690,7 @@ function NavScatter.computeApproachVelocity(curX, curY, goalX, goalY, desiredHea
   -- approach side so align = u . h increases monotonically toward 1 while
   -- v . u = 1 / sqrt(1 + (w * sinTheta)^2) >= MIN_DOT (0.76 > 0.65) EVERYWHERE:
   -- distance d contracts strictly monotonically on every step (zero orbiting!).
-  local MIN_DOT = 0.76
+  local MIN_DOT = math.max(0.76, math.min(0.99, minContract))
   local sinTheta = math.sqrt(math.max(0, 1 - align * align))
   local maxPerpMag = math.sqrt(1 - MIN_DOT * MIN_DOT) / MIN_DOT -- ~0.855
   local wCap = maxW
@@ -1685,7 +1712,7 @@ function NavScatter.computeApproachVelocity(curX, curY, goalX, goalY, desiredHea
     local vn = math.sqrt(vx * vx + vy * vy)
     if vn > 1e-6 then
       vx, vy = vx / vn, vy / vn
-      if (vx * ux + vy * uy) >= 0.65 and steerClear(vx, vy, probeLen) then
+      if (vx * ux + vy * uy) >= minContract and steerClear(vx, vy, probeLen) then
         return {
           dirX = vx,
           dirY = vy,
@@ -1707,7 +1734,7 @@ end
 -- Hash uses pure double-safe modular arithmetic (identical across Lua 5.2/5.3/LuaJIT).
 function NavScatter.jitterHeadingAngle(baseAngle, jitterDeg, seedA, seedB, seedC)
   if not finite(baseAngle) then return nil, 0 end
-  local amp = finite(jitterDeg) and math.max(0, jitterDeg) or NavScatter.DEFAULT_HEADING_JITTER_DEG
+  local amp = resolveParam(nil, "scatterHeadingJitterDeg", finite(jitterDeg) and math.max(0, jitterDeg) or nil, NavScatter.DEFAULT_HEADING_JITTER_DEG)
   if amp <= 0 then
     return baseAngle % 360, 0
   end

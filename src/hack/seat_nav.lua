@@ -25,6 +25,8 @@
 --       (domainId, N, actorSignature, minSep, wallClearance, qAnchorX, qAnchorY).
 
 local Aim = import("hack/aim.lua")
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
 local Hooks = import("hack/hooks.lua")
 local Input = import("client/input.lua")
 local NavScatter = import("authority/nav_scatter.lua")
@@ -34,14 +36,41 @@ local Util = import("hack/game_util.lua")
 local finite = Util.finite
 local stockId = Util.stockId
 
+local function schemaDefault(key, fallback)
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  if type(spec) == "table" and finite(spec.default) then return spec.default end
+  return fallback
+end
+
+local function activeConfig(self, opts)
+  if type(opts) == "table" and type(opts.config) == "table" then return opts.config end
+  if type(self) == "table" and type(self.config) == "table" then return self.config end
+  if type(config) == "table" then return config end
+  return Config
+end
+
+local function resolveParam(self, opts, schemaKey, overrideVal, fallback)
+  local cfgTable = activeConfig(self, opts)
+  if Config and type(Config.resolve) == "function" then
+    local val = Config.resolve(cfgTable, schemaKey, overrideVal)
+    if finite(val) then return val end
+  end
+  if finite(overrideVal) then return overrideVal end
+  if type(cfgTable) == "table" and finite(cfgTable[schemaKey]) then return cfgTable[schemaKey] end
+  return schemaDefault(schemaKey, fallback)
+end
+
 local Part = {
   methods = {},
-  L1_LIMIT = 2048,
-  L2_LIMIT = 24,
-  L3_LIMIT = 32,
+  L1_LIMIT = schemaDefault("seatNavL1Limit", 2048),
+  L2_LIMIT = schemaDefault("seatNavL2Limit", 24),
+  L3_LIMIT = schemaDefault("seatNavL3Limit", 32),
   PROFILE_WINDOW = 64,
-  DEFAULT_ARRIVAL_TOL = 96,
-  DEFAULT_OVERLAP_RADIUS = 64,
+  DEFAULT_ARRIVAL_TOL = schemaDefault("seatNavArrivalTol", 96),
+  DEFAULT_OVERLAP_RADIUS = schemaDefault("seatNavOverlapRadius", 64),
+  DEFAULT_STEER_STEP = schemaDefault("seatNavSteerStepSec", 0.03),
+  DEFAULT_STALL_TIMEOUT = schemaDefault("seatNavStallTimeoutSec", 0.75),
+  DEFAULT_TIMEOUT = schemaDefault("seatNavDefaultTimeoutSec", 5.0),
   PHASING_FLAG = "H2TSeatNav",
 }
 local Game = Part.methods
@@ -395,6 +424,7 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
     st.l1[csBucket] = l1Bucket
   end
   local stats = st.stats
+  local l1Limit = resolveParam(self, opts, "seatNavL1Limit", opts.l1Limit, Part.L1_LIMIT)
 
   return function(x, y)
     local gx = math.floor(x / cellSize + 0.5)
@@ -410,7 +440,7 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
       end
       stats.l1Misses = stats.l1Misses + 1
       local res = rawFn(x, y) == true
-      if st.l1Count >= Part.L1_LIMIT then
+      if st.l1Count >= l1Limit then
         st.l1 = { [csBucket] = {} }
         l1Bucket = st.l1[csBucket]
         st.l1Count = 0
@@ -438,10 +468,11 @@ function Game:SeatNavDomain(anchorIdOrXY, opts)
   st.stats.calls.domain = st.stats.calls.domain + 1
 
   local ax, ay, anchorId, relative = resolveAnchor(self, anchorIdOrXY)
-  local cs = (finite(opts.cellSize) and opts.cellSize > 0) and opts.cellSize or NavScatter.DEFAULT_CELL_SIZE
-  local maxRadius = (finite(opts.maxRadius) and opts.maxRadius > 0) and opts.maxRadius or NavScatter.DEFAULT_MAX_RADIUS
-  local maxCells = (finite(opts.maxCells) and opts.maxCells >= 1) and math.floor(opts.maxCells) or NavScatter.DEFAULT_MAX_CELLS
+  local cs = resolveParam(self, opts, "scatterCellSize", finite(opts.cellSize) and opts.cellSize > 0 and opts.cellSize or nil, NavScatter.DEFAULT_CELL_SIZE)
+  local maxRadius = resolveParam(self, opts, "scatterMaxRadius", finite(opts.maxRadius) and opts.maxRadius > 0 and opts.maxRadius or nil, NavScatter.DEFAULT_MAX_RADIUS)
+  local maxCells = resolveParam(self, opts, "scatterMaxCells", finite(opts.maxCells) and opts.maxCells >= 1 and math.floor(opts.maxCells) or nil, NavScatter.DEFAULT_MAX_CELLS)
   local seedRings = (finite(opts.seedSearchRings) and opts.seedSearchRings >= 0) and math.floor(opts.seedSearchRings) or 2
+  local l2Limit = resolveParam(self, opts, "seatNavL2Limit", opts.l2Limit, Part.L2_LIMIT)
 
   local canCache = opts.noCache ~= true and opts.isBlocked == nil and opts.checkUnits ~= true and not relative
   local probeFn, hasProbe = makeBlockedProbe(self, g, st, cs, anchorId, ax, ay, relative, opts)
@@ -474,6 +505,7 @@ function Game:SeatNavDomain(anchorIdOrXY, opts)
     maxCells = maxCells,
     seedSearchRings = seedRings,
     clock = clockFn,
+    config = activeConfig(self, opts),
   })
   domain.id = st.nextDomainId
   st.nextDomainId = st.nextDomainId + 1
@@ -482,7 +514,7 @@ function Game:SeatNavDomain(anchorIdOrXY, opts)
   domain.load = st.load
 
   if canCache and l2Key then
-    lruPut(st.l2Map, st.l2Order, Part.L2_LIMIT, l2Key, domain)
+    lruPut(st.l2Map, st.l2Order, l2Limit, l2Key, domain)
   end
 
   local totalMs = math.max(0, nowMs(clockFn) - tStart)
@@ -595,8 +627,9 @@ function Game:SeatNavScatter(anchorIdOrXY, seats, opts)
     }
   end
 
-  local minSep = (finite(opts.minSep) and opts.minSep >= 0) and opts.minSep or NavScatter.DEFAULT_MIN_SEP
-  local wallClearance = (finite(opts.wallClearance) and opts.wallClearance >= 0) and opts.wallClearance or NavScatter.DEFAULT_WALL_CLEARANCE
+  local minSep = resolveParam(self, opts, "scatterMinSep", finite(opts.minSep) and opts.minSep >= 0 and opts.minSep or nil, NavScatter.DEFAULT_MIN_SEP)
+  local wallClearance = resolveParam(self, opts, "scatterWallClearance", finite(opts.wallClearance) and opts.wallClearance >= 0 and opts.wallClearance or nil, NavScatter.DEFAULT_WALL_CLEARANCE)
+  local l3Limit = resolveParam(self, opts, "seatNavL3Limit", opts.l3Limit, Part.L3_LIMIT)
   local canL3 = opts.noCache ~= true and domain and domain.id ~= nil and not domain.relative
     and opts.anchorWeight == nil and opts.moveWeight == nil and opts.sepWeight == nil and opts.wallWeight == nil
     and opts.coneWeight == nil
@@ -625,12 +658,13 @@ function Game:SeatNavScatter(anchorIdOrXY, seats, opts)
     solveOpts.anchorX = targetAx
     solveOpts.anchorY = targetAy
     solveOpts.clock = clockFn
+    solveOpts.config = activeConfig(self, opts)
     solved, diag = NavScatter.solveScatter(domain, solveActors, solveOpts)
     diag.cacheHit = l2Hit and "L2" or "none"
     if canL3 and l3Key then
       local cachedSolved = {}
       for i = 1, #solved do cachedSolved[i] = copyTable(solved[i]) end
-      lruPut(st.l3Map, st.l3Order, Part.L3_LIMIT, l3Key, {
+      lruPut(st.l3Map, st.l3Order, l3Limit, l3Key, {
         solved = cachedSolved,
         diag = copyTable(diag),
       })
@@ -749,8 +783,8 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
   local hooks = type(self.Hooks) == "function" and self:Hooks() or nil
   local moveFn = opts.moveFn or (hooks and Hooks.original(hooks, g, "MoveHeroToRoomPosition")) or g.MoveHeroToRoomPosition
   local fallbackTeleport = opts.fallbackTeleport ~= false
-  local arrivalTol = (finite(opts.arrivalTolerance) and opts.arrivalTolerance > 0) and opts.arrivalTolerance or Part.DEFAULT_ARRIVAL_TOL
-  local overlapRadius = (finite(opts.overlapRadius) and opts.overlapRadius > 0) and opts.overlapRadius or Part.DEFAULT_OVERLAP_RADIUS
+  local arrivalTol = resolveParam(self, opts, "seatNavArrivalTol", finite(opts.arrivalTolerance) and opts.arrivalTolerance > 0 and opts.arrivalTolerance or nil, Part.DEFAULT_ARRIVAL_TOL)
+  local overlapRadius = resolveParam(self, opts, "seatNavOverlapRadius", finite(opts.overlapRadius) and opts.overlapRadius > 0 and opts.overlapRadius or nil, Part.DEFAULT_OVERLAP_RADIUS)
 
   local function doTeleportFallback(reason)
     if not fallbackTeleport then return false, reason end
@@ -854,9 +888,10 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
     end
 
     local startedAt = clockFn()
-    local totalTimeout = (finite(opts.timeout) and opts.timeout > 0) and opts.timeout
+    local rawTimeout = (finite(opts.timeout) and opts.timeout > 0) and opts.timeout
       or (type(opts.moveArgs) == "table" and finite(opts.moveArgs.Timeout) and opts.moveArgs.Timeout)
-      or 5.0
+      or nil
+    local totalTimeout = resolveParam(self, opts, "seatNavDefaultTimeoutSec", rawTimeout, Part.DEFAULT_TIMEOUT)
     local baseSuccess = (finite(opts.successDistance) and opts.successDistance > 0) and opts.successDistance
       or (type(opts.moveArgs) == "table" and finite(opts.moveArgs.SuccessDistance) and opts.moveArgs.SuccessDistance)
       or 32
@@ -868,8 +903,10 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
     -- avoiding retail Move() vs zero-stick virtual-pad cancellation.
     if canNativeSteer then
       usedNativeSteer = true
-      local stepWait = (finite(opts.steerStep) and opts.steerStep > 0) and opts.steerStep or 0.03
-      local stallLimit = (finite(opts.stallTimeout) and opts.stallTimeout > 0) and opts.stallTimeout or 0.75
+      local stepWait = resolveParam(self, opts, "seatNavSteerStepSec", finite(opts.steerStep) and opts.steerStep > 0 and opts.steerStep or nil, Part.DEFAULT_STEER_STEP)
+      local stallLimit = resolveParam(self, opts, "seatNavStallTimeoutSec", finite(opts.stallTimeout) and opts.stallTimeout > 0 and opts.stallTimeout or nil, Part.DEFAULT_STALL_TIMEOUT)
+      local approachDist = resolveParam(self, opts, "scatterApproachDist", finite(opts.approachDist) and opts.approachDist >= 0 and opts.approachDist or nil, NavScatter.DEFAULT_APPROACH_DIST)
+      local minContract = resolveParam(self, opts, "scatterMinContract", finite(opts.minContract) and opts.minContract > 0 and opts.minContract or nil, NavScatter.DEFAULT_MIN_CONTRACT)
       for i = 2, #waypoints do
         local wp = waypoints[i]
         local isFinal = (i == #waypoints)
@@ -906,8 +943,10 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
             if targetAngle ~= nil then
               local app = NavScatter.computeApproachVelocity(curX, curY, wp.x, wp.y, targetAngle, {
                 domain = domain,
-                approachDist = opts.approachDist or 75,
+                approachDist = approachDist,
+                minContract = minContract,
                 tangentGain = opts.tangentGain,
+                config = activeConfig(self, opts),
               })
               if app.curved then
                 ux, uy = app.dirX, app.dirY
@@ -922,7 +961,7 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
                 { id = seatNum or unitId, priority = seatNum or 0, x = curX, y = curY, radius = 44 },
                 wp,
                 freshOthers,
-                { domain = domain, stepDist = math.min(dist * 0.6, 120) }
+                { domain = domain, stepDist = math.min(dist * 0.6, 120), config = activeConfig(self, opts) }
               )
               if avoid.adjusted and avoid.speedScale > 0 and (avoid.dirX ~= 0 or avoid.dirY ~= 0) then
                 ux, uy = avoid.dirX, avoid.dirY
@@ -1096,19 +1135,13 @@ function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
     or (actors[1] and actors[1].origAngle)
     or nil
 
-  local cfg = (type(self.config) == "table" and self.config) or (type(config) == "table" and config) or nil
-  local coneAngleDeg = (finite(opts.coneAngleDeg) and opts.coneAngleDeg)
+  local rawConeDeg = (finite(opts.coneAngleDeg) and opts.coneAngleDeg)
     or (finite(opts.coneHalfAngleDeg) and opts.coneHalfAngleDeg * 2)
-    or (cfg and finite(cfg.scatterConeDeg) and cfg.scatterConeDeg)
-    or NavScatter.DEFAULT_CONE_DEG
-  local headingJitterDeg
-  if finite(opts.headingJitterDeg) then
-    headingJitterDeg = math.max(0, opts.headingJitterDeg)
-  elseif cfg and finite(cfg.scatterHeadingJitterDeg) then
-    headingJitterDeg = math.max(0, cfg.scatterHeadingJitterDeg)
-  else
-    headingJitterDeg = NavScatter.DEFAULT_HEADING_JITTER_DEG
-  end
+    or nil
+  local coneAngleDeg = resolveParam(self, opts, "scatterConeDeg", rawConeDeg, NavScatter.DEFAULT_CONE_DEG)
+  local headingJitterDeg = resolveParam(self, opts, "scatterHeadingJitterDeg",
+    finite(opts.headingJitterDeg) and math.max(0, opts.headingJitterDeg) or nil,
+    NavScatter.DEFAULT_HEADING_JITTER_DEG)
   local jitterSeedBase = finite(opts.headingJitterSeed) and opts.headingJitterSeed or (st.load or 0)
   local anchorQuantized = math.floor((anchorX or 0) / 16 + 0.5) * 4096 + math.floor((anchorY or 0) / 16 + 0.5)
 
@@ -1116,7 +1149,7 @@ function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
     return 0, nil, { skipped = true, minPairDist = math.huge }
   end
 
-  local overlapRadius = (finite(opts.overlapRadius) and opts.overlapRadius > 0) and opts.overlapRadius or Part.DEFAULT_OVERLAP_RADIUS
+  local overlapRadius = resolveParam(self, opts, "seatNavOverlapRadius", finite(opts.overlapRadius) and opts.overlapRadius > 0 and opts.overlapRadius or nil, Part.DEFAULT_OVERLAP_RADIUS)
   local curMinDist = math.huge
   for i = 1, #actors do
     for j = i + 1, #actors do
@@ -1170,7 +1203,7 @@ function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
             domain = domain,
             unitId = a.unitId,
             seat = a.seat,
-            timeout = opts.timeout or 2.5,
+            timeout = opts.timeout,
             fallbackTeleport = opts.fallbackTeleport ~= false,
             teleportOpts = opts.teleportOpts,
             clock = opts.clock,

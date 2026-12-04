@@ -25,26 +25,46 @@
 -- The functions without `g` are pure and tested offline (tests/own_seat.lua).
 
 local Aim = import("hack/aim.lua")
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
 local Migrate = import("migrate.lua")
 
+local function finite(v) return type(v) == "number" and v == v and math.abs(v) < math.huge end
+
+local function schemaDefault(key, fallback)
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  if type(spec) == "table" and finite(spec.default) then return spec.default end
+  return fallback
+end
+
+local function resolveParam(cfg, key, fallback)
+  if Config and type(Config.resolve) == "function" then
+    local val = Config.resolve(cfg, key)
+    if finite(val) then return val end
+  end
+  if type(cfg) == "table" and finite(tonumber(cfg[key])) then return tonumber(cfg[key]) end
+  return schemaDefault(key, fallback)
+end
+
 local Own = {
-  THRESHOLD = 96, -- units; config.ownSnapThreshold
-  DEADBAND = 4, -- units; config.ownDeadband
-  SMOOTH = 0.1, -- seconds; config.ownSmoothSeconds
+  THRESHOLD = schemaDefault("ownSnapThreshold", 96), -- px; config.ownSnapThreshold
+  DEADBAND = schemaDefault("ownDeadband", 4), -- px; config.ownDeadband
+  SMOOTH = schemaDefault("ownSmoothSeconds", 0.10), -- s; config.ownSmoothSeconds
   HIT_HOLD = 0.5, -- seconds after an authority dmg on the seat: errors snap
   HISTORY = 256, -- seq records kept
   SAMPLES = 4096, -- error samples kept per run for the percentiles
   STEADY = 1.0, -- seconds without input before the steady state (kept by D079: the definition of
                -- "the player is idle" for the steady-state error readback, not a completion test)
-  TURN = 20, -- degrees; config.ownTurnThreshold: facing errors above it turn the local hero
-  PAUSE_DEADZONE = 6, -- px: stop physical pause locomotion within this radius of authority target
-  PAUSE_FULL_STICK_DIST = 18, -- px: full proportional drive distance for 60Hz localPad pause tracking
+  TURN = schemaDefault("ownTurnThreshold", 20), -- deg; config.ownTurnThreshold: facing errors above it turn the local hero
+  PAUSE_DEADZONE = schemaDefault("ownPauseDeadzone", 6), -- px; config.ownPauseDeadzone
+  PAUSE_FULL_STICK_DIST = schemaDefault("ownPauseFullStickDist", 18), -- px; config.ownPauseFullStickDist
   PAUSE_MIN_STICK = 0.32, -- minimum stick magnitude above deadzone so hero settles crisply without creep
   PAUSE_LEAD_GAIN = 0.65, -- bounded 1-snapshot velocity feedforward while authority is actively walking
-  PAUSE_LEAD_MAX = 26, -- px: cap feedforward lead so hero never overshoots walls or endpoints
+  PAUSE_LEAD_MAX = schemaDefault("ownPauseLeadMax", 26), -- px; config.ownPauseLeadMax
   PAUSE_MOVE_SUCCESS = 6, -- px: engine Move() SuccessDistance fallback when localPad is unavailable
-  PAUSE_SETTLE_GRACE = 0.10, -- seconds after last authority movement before braking/re-blocking inside deadzone
-  PAUSE_TURN = 2.0, -- degrees; keep settled paused hero aligned with authority facing
+  PAUSE_SETTLE_GRACE = schemaDefault("ownPauseSettleGraceSec", 0.10), -- s; config.ownPauseSettleGraceSec
+  PAUSE_RELEASE_GRACE = schemaDefault("ownPauseReleaseGraceSec", 0.15), -- s; config.ownPauseReleaseGraceSec
+  PAUSE_TURN = schemaDefault("ownPauseTurnDeg", 2.0), -- deg; config.ownPauseTurnDeg
   BLOCK = "H2TOwnSeat",
   -- D093: combat/movement controls frozen during a cutscene barrier without
   -- AddInputBlock so UI exit interactions (Skip Cutscene button) remain live.
@@ -55,15 +75,19 @@ local Own = {
 }
 Own.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the own seat state (Own.migrate fills new fields)
 
-local function finite(v) return type(v) == "number" and v == v and math.abs(v) < math.huge end
-
 function Own.new(config)
   config = config or {}
   local own = {
-    threshold = tonumber(config.ownSnapThreshold) or Own.THRESHOLD,
-    deadband = tonumber(config.ownDeadband) or Own.DEADBAND,
-    smooth = tonumber(config.ownSmoothSeconds) or Own.SMOOTH,
-    turn = tonumber(config.ownTurnThreshold) or Own.TURN,
+    threshold = resolveParam(config, "ownSnapThreshold", Own.THRESHOLD),
+    deadband = resolveParam(config, "ownDeadband", Own.DEADBAND),
+    smooth = resolveParam(config, "ownSmoothSeconds", Own.SMOOTH),
+    turn = resolveParam(config, "ownTurnThreshold", Own.TURN),
+    pauseDeadzone = resolveParam(config, "ownPauseDeadzone", Own.PAUSE_DEADZONE),
+    pauseFullStickDist = resolveParam(config, "ownPauseFullStickDist", Own.PAUSE_FULL_STICK_DIST),
+    pauseLeadMax = resolveParam(config, "ownPauseLeadMax", Own.PAUSE_LEAD_MAX),
+    pauseSettleGrace = resolveParam(config, "ownPauseSettleGraceSec", Own.PAUSE_SETTLE_GRACE),
+    pauseReleaseGrace = resolveParam(config, "ownPauseReleaseGraceSec", Own.PAUSE_RELEASE_GRACE),
+    pauseTurn = resolveParam(config, "ownPauseTurnDeg", Own.PAUSE_TURN),
     history = {}, order = {}, rx = 0, ry = 0, rt = 0, lastTp = 0,
     commandId = nil, segments = nil,
   }
@@ -385,9 +409,11 @@ function Own.pauseDrive(own, x, y, action, localPres)
   if localPres == true then
     return { kind = "local_pres", dist = dist }
   end
-  if dist > Own.PAUSE_DEADZONE then
+  local pauseDeadzone = own.pauseDeadzone or Own.PAUSE_DEADZONE
+  local pauseFullStickDist = own.pauseFullStickDist or Own.PAUSE_FULL_STICK_DIST
+  if dist > pauseDeadzone then
     local ux, uy = dx / dist, dy / dist
-    local mag = math.min(1.0, dist / Own.PAUSE_FULL_STICK_DIST)
+    local mag = math.min(1.0, dist / pauseFullStickDist)
     return {
       kind = "move",
       x = action.x,
@@ -585,7 +611,7 @@ local function submitPausePad(own, padDriver, mx, my, now)
   local ok, accepted = pcall(padDriver.drive, mx, my, own.padSeq)
   if ok and accepted then
     own.pausePadSubmits = (own.pausePadSubmits or 0) + 1
-    if now then own.pauseNeutralUntil = now + 0.15 end
+    if now then own.pauseNeutralUntil = now + (own.pauseReleaseGrace or Own.PAUSE_RELEASE_GRACE) end
     return true
   end
   return false
@@ -710,7 +736,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
       own.pauseAuthX, own.pauseAuthY = action.x, action.y
       if authMoved then
         own.pauseMovedAt = now
-        local lead = math.min(Own.PAUSE_LEAD_MAX, authStep * Own.PAUSE_LEAD_GAIN)
+        local lead = math.min(own.pauseLeadMax or Own.PAUSE_LEAD_MAX, authStep * Own.PAUSE_LEAD_GAIN)
         own.pauseLeadX = (authDx / authStep) * lead
         own.pauseLeadY = (authDy / authStep) * lead
       else
@@ -723,6 +749,8 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
       if drive.dist and drive.kind ~= "snap" and drive.kind ~= "local_pres" then
         if drive.dist > (own.pauseMaxErr or 0) then own.pauseMaxErr = drive.dist end
       end
+      local settleGrace = own.pauseSettleGrace or Own.PAUSE_SETTLE_GRACE
+      local pauseTurn = own.pauseTurn or Own.PAUSE_TURN
       if drive.kind == "snap" then
         block(own, g, restMode)
         stopPauseMove(own, g, heroId, false, padDriver, now)
@@ -740,7 +768,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
         end
       elseif drive.kind == "stop" then
         own.pauseGoalX, own.pauseGoalY, own.pauseGoalMoving = action.x, action.y, authMoved
-        if not authMoved or not own.pauseMovedAt or (now - own.pauseMovedAt) >= Own.PAUSE_SETTLE_GRACE then
+        if not authMoved or not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace then
           stopPauseMove(own, g, heroId, false, padDriver, now)
           block(own, g, restMode)
         elseif not usePad then
@@ -754,7 +782,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
       end
       if action.reason ~= "down" and not own.pauseMoving and not localPres and finite(own.authA) then
         local a = Aim.facing(g, heroId)
-        if a == nil or math.abs(Own.turn(a, own.authA)) > Own.PAUSE_TURN then
+        if a == nil or math.abs(Own.turn(a, own.authA)) > pauseTurn then
           if Aim.face(g, heroId, own.authA % 360) then own.turns = own.turns + 1 end
         end
       end
@@ -788,6 +816,10 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
   -- D125: per-frame (60Hz) closed-loop localPad proportional tracking while
   -- authority pauses/drives this seat, keeping dual-window error minimal with
   -- genuine retail MelinoeRun velocity and zero overshoot/slide.
+  local pauseDeadzone = own.pauseDeadzone or Own.PAUSE_DEADZONE
+  local pauseFullStickDist = own.pauseFullStickDist or Own.PAUSE_FULL_STICK_DIST
+  local settleGrace = own.pauseSettleGrace or Own.PAUSE_SETTLE_GRACE
+  local pauseTurn = own.pauseTurn or Own.PAUSE_TURN
   if own.blocked and own.pauseAllowPad and x and y and finite(own.pauseGoalX) and finite(own.pauseGoalY) and padDriverReady(padDriver) then
     local leadActive = own.pauseGoalMoving and own.pauseMovedAt and (now - own.pauseMovedAt) < 0.07
     local targetX = own.pauseGoalX + (leadActive and (own.pauseLeadX or 0) or 0)
@@ -797,28 +829,28 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
     if rawDist > (own.pauseMaxErr or 0) then own.pauseMaxErr = rawDist end
     local pdx, pdy = targetX - x, targetY - y
     local pdist = math.sqrt(pdx * pdx + pdy * pdy)
-    if pdist > Own.PAUSE_DEADZONE and rawDist <= own.threshold then
+    if pdist > pauseDeadzone and rawDist <= own.threshold then
       block(own, g, "pad_drive")
-      local mag = math.min(1.0, math.max(Own.PAUSE_MIN_STICK, pdist / Own.PAUSE_FULL_STICK_DIST))
+      local mag = math.min(1.0, math.max(Own.PAUSE_MIN_STICK, pdist / pauseFullStickDist))
       if submitPausePad(own, padDriver, (pdx / pdist) * mag, (pdy / pdist) * mag, now) then
         if not own.pausePadDriving then own.pauseMoves = (own.pauseMoves or 0) + 1 end
         own.pausePadDriving = true
         own.pauseMoving = true
       end
-    elseif rawDist <= Own.PAUSE_DEADZONE then
+    elseif rawDist <= pauseDeadzone then
       if own.pausePadDriving then
         submitPausePad(own, padDriver, 0, 0, now)
         own.pausePadDriving = nil
         own.pauseMoving = nil
-        if (not own.pauseGoalMoving or not own.pauseMovedAt or (now - own.pauseMovedAt) >= Own.PAUSE_SETTLE_GRACE) and type(g.Stop) == "function" then
+        if (not own.pauseGoalMoving or not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace) and type(g.Stop) == "function" then
           pcall(g.Stop, { Id = heroId })
         end
       end
-      if not own.pauseGoalMoving or not own.pauseMovedAt or (now - own.pauseMovedAt) >= Own.PAUSE_SETTLE_GRACE then
+      if not own.pauseGoalMoving or not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace then
         block(own, g, "input")
         if finite(own.authA) then
           local a = Aim.facing(g, heroId)
-          if a == nil or math.abs(Own.turn(a, own.authA)) > Own.PAUSE_TURN then
+          if a == nil or math.abs(Own.turn(a, own.authA)) > pauseTurn then
             if Aim.face(g, heroId, own.authA % 360) then own.turns = own.turns + 1 end
           end
         end
@@ -827,7 +859,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
   elseif own.blocked and own.pauseMoving and x and y and finite(own.pauseGoalX) and finite(own.pauseGoalY) then
     local pdx, pdy = own.pauseGoalX - x, own.pauseGoalY - y
     local pdist = math.sqrt(pdx * pdx + pdy * pdy)
-    if pdist <= Own.PAUSE_DEADZONE and (not own.pauseGoalMoving or not own.pauseMovedAt or (now - own.pauseMovedAt) >= Own.PAUSE_SETTLE_GRACE) then
+    if pdist <= pauseDeadzone and (not own.pauseGoalMoving or not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace) then
       stopPauseMove(own, g, heroId, false, padDriver)
     end
   end
