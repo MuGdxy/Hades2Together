@@ -663,7 +663,7 @@ function NavScatter.solveScatter(domain, actors, opts)
   local wM = (finite(opts.moveWeight) and opts.moveWeight >= 0) and opts.moveWeight or 0.15
   local wS = (finite(opts.sepWeight) and opts.sepWeight >= 0) and opts.sepWeight or 25.0
   local wB = (finite(opts.wallWeight) and opts.wallWeight >= 0) and opts.wallWeight or 6.0
-  local wCone = (finite(opts.coneWeight) and opts.coneWeight >= 0) and opts.coneWeight or 12.0
+  local wCone = (finite(opts.coneWeight) and opts.coneWeight >= 0) and opts.coneWeight or 36.0
   local maxIters = (finite(opts.maxIters) and opts.maxIters >= 0) and math.floor(opts.maxIters) or 20
   local stepAlpha = (finite(opts.stepAlpha) and opts.stepAlpha > 0 and opts.stepAlpha <= 1) and opts.stepAlpha or 0.70
   local lloydIters = (finite(opts.lloydIters) and opts.lloydIters >= 0) and math.floor(opts.lloydIters) or 1
@@ -1569,20 +1569,23 @@ function NavScatter.stepAvoidance(selfPos, waypoint, otherActors, opts)
 end
 
 -- ---------------------------------------------------------------------------
--- 5. Turn-While-Walking Terminal Approach Steering (Hermite Tangent / QP Blend)
+-- 5. Turn-While-Walking Terminal Approach Steering (Monotonic Contraction Blend)
 -- ---------------------------------------------------------------------------
 -- Given current position (curX, curY), final goal (goalX, goalY), and desired
 -- terminal heading `desiredHeading` ({ x, y } unit vector or stock angle deg),
--- computes an obstacle-checked unit velocity vector (dirX, dirY) that smoothly
--- curves the actor onto the -desiredHeading approach ray during the last
--- `approachDist` px (default 110 px) so the actor arrives already facing
--- `desiredHeading` with real physical velocity (eliminating stiff post-stop
--- in-place pivots).
+-- computes an obstacle-checked unit velocity vector (dirX, dirY) that obeys a
+-- strict Lyapunov monotonic contraction invariant:
+--   v . u_hat >= 0.65   (strictly decreasing distance to goal; NEVER loops or
+--                        steers behind/away from the goal).
 --
--- Exact convergence ODE: v = e - k*d*d_hat  =>  d*phi' = -k*d*sin(phi),
--- d' = -(d - k*d*cos(phi)) < 0 for k in (0, 1), so phi -> 0 monotonically as
--- d -> 0. In narrow corridors where the curved lookahead collides with domain
--- obstacles, k backtracks cleanly (k -> 0.5*k -> 0) to guarantee zero wall hits.
+-- * When align = u_hat . d_hat > 0.35 (same hemisphere) and within the final
+--   `approachDist` px (default 75 px), gently deflects along -d_perp:
+--     v = norm(u_hat - w * (d_hat - align * u_hat))
+--   with w analytically capped so v . u_hat >= 0.76 > 0.65 and verified by
+--   `steerClear` obstacle probing (backtracking w -> 0.5*w -> 0.25*w -> 0).
+-- * When align <= 0.35 (side/rear/180-deg entry), walks straight along A*
+--   (curved = false, v = u_hat) so the actor never orbits or detours; a brief
+--   post-arrival residual facing turn handles alignment cleanly.
 function NavScatter.computeApproachVelocity(curX, curY, goalX, goalY, desiredHeading, opts)
   opts = type(opts) == "table" and opts or {}
   local dx, dy = goalX - curX, goalY - curY
@@ -1610,14 +1613,15 @@ function NavScatter.computeApproachVelocity(curX, curY, goalX, goalY, desiredHea
   end
 
   local align = ux * hx + uy * hy
-  local approachDist = (finite(opts.approachDist) and opts.approachDist > 0) and opts.approachDist or 110.0
+  local approachDist = (finite(opts.approachDist) and opts.approachDist > 0) and opts.approachDist or 75.0
   local minTurnDist = (finite(opts.minTurnDist) and opts.minTurnDist >= 0) and opts.minTurnDist or 14.0
-  local maxK = (finite(opts.tangentGain) and opts.tangentGain > 0 and opts.tangentGain < 0.85) and opts.tangentGain or 0.72
+  local maxW = (finite(opts.tangentGain) and opts.tangentGain > 0 and opts.tangentGain < 0.85) and opts.tangentGain or 0.72
   local domain = opts.domain
   local blockedFn = opts.isBlocked or (domain and domain.isBlocked)
 
-  -- Outside the approach zone or already well-aligned (< ~10 deg): direct line.
-  if d > approachDist or align >= 0.985 then
+  -- Outside the approach zone, too close to pivot, already aligned (< ~10 deg),
+  -- or entry angle too wide (align <= 0.35): direct A* straight line (zero orbiting).
+  if d > approachDist or d <= minTurnDist or align >= 0.985 or align <= 0.35 then
     return { dirX = ux, dirY = uy, dist = d, curved = false, k = 0, align = align }
   end
 
@@ -1653,67 +1657,35 @@ function NavScatter.computeApproachVelocity(curX, curY, goalX, goalY, desiredHea
     return true
   end
 
-  -- Exact circular-arc tangent guidance (dipole vector field):
-  --   * When align > 0.15 (in front of the -d_hat approach hemisphere):
-  --     v_arc = (2 + boost) * align * u_hat - d_hat follows a smooth tangent
-  --     arc directly into (goalX, goalY) with terminal velocity parallel to d_hat.
-  --   * When align <= 0.15 (side/rear/180-deg entry):
-  --     steer toward the unobstructed lateral-rear launch point
-  --     q = goal - L*d_hat + side*L*d_perp (at 45 deg behind the goal), which
-  --     flows seamlessly into the align > 0.15 tangent arc with zero stall.
-  local perpX, perpY = -hy, hx
-  local targetVx, targetVy
-  if align <= 0.15 then
-    local cross = ux * hy - uy * hx
-    local pref = cross >= 0 and 1 or -1
-    local leadL = math.min(math.max(d * 0.52, 36.0), 56.0)
-    local side = pref
-    if not steerClear(perpX * pref, perpY * pref, math.min(leadL, 48.0)) then
-      if steerClear(-perpX * pref, -perpY * pref, math.min(leadL, 48.0)) then
-        side = -pref
-      else
-        side = 0
-      end
-    end
-    local qx = goalX - hx * leadL + perpX * (side * leadL * (0.65 + 0.35 * math.max(0, -align)))
-    local qy = goalY - hy * leadL + perpY * (side * leadL * (0.65 + 0.35 * math.max(0, -align)))
-    local qdx, qdy = qx - curX, qy - curY
-    local qn = math.sqrt(qdx * qdx + qdy * qdy)
-    if qn > 1e-6 then
-      targetVx, targetVy = qdx / qn, qdy / qn
-    else
-      targetVx, targetVy = ux, uy
-    end
-  else
-    -- Dipole tangent arc: v = c*(u.d)*u - d. For c = 1.65 in (1, 2), contraction
-    -- v.u = 0.65*(u.d) > 0 everywhere in align > 0.15 while angular error decays
-    -- super-linearly (phi ~ d^(1/0.65) = d^1.54), reaching <12 deg before arrival.
-    local c = 1.65 * align
-    local ax = c * ux - hx
-    local ay = c * uy - hy
-    local an = math.sqrt(ax * ax + ay * ay)
-    if an > 1e-6 then
-      targetVx, targetVy = ax / an, ay / an
-    else
-      targetVx, targetVy = ux, uy
-    end
+  -- Gentle monotonic tangent approach: v = norm(u - w * d_perp) where
+  -- d_perp = h - align * u is the component of desiredHeading orthogonal to u.
+  -- Deflecting gently toward -d_perp shifts the actor slightly onto the -h
+  -- approach side so align = u . h increases monotonically toward 1 while
+  -- v . u = 1 / sqrt(1 + (w * sinTheta)^2) >= MIN_DOT (0.76 > 0.65) EVERYWHERE:
+  -- distance d contracts strictly monotonically on every step (zero orbiting!).
+  local MIN_DOT = 0.76
+  local sinTheta = math.sqrt(math.max(0, 1 - align * align))
+  local maxPerpMag = math.sqrt(1 - MIN_DOT * MIN_DOT) / MIN_DOT -- ~0.855
+  local wCap = maxW
+  if sinTheta > 1e-6 then
+    wCap = math.min(maxW, maxPerpMag / sinTheta)
   end
 
-  local ramp = d <= minTurnDist and 0 or math.min(1.0, (d - minTurnDist) / 8.0)
-  if ramp < 0.02 then
-    return { dirX = ux, dirY = uy, dist = d, curved = false, k = 0, align = align }
-  end
+  local progress = math.min(1.0, math.max(0.0, (approachDist - d) / math.max(1.0, approachDist - minTurnDist)))
+  local targetW = wCap * (0.45 + 0.55 * (1.0 - progress * 0.35))
+  local dPerpX = hx - align * ux
+  local dPerpY = hy - align * uy
 
   local probeLen = math.min(d * 0.75, 48.0)
   local blends = { 1.0, 0.5, 0.25 }
   for _, bl in ipairs(blends) do
-    local w = bl * ramp
-    local vx = ux * (1 - w) + targetVx * w
-    local vy = uy * (1 - w) + targetVy * w
+    local w = targetW * bl
+    local vx = ux - w * dPerpX
+    local vy = uy - w * dPerpY
     local vn = math.sqrt(vx * vx + vy * vy)
     if vn > 1e-6 then
       vx, vy = vx / vn, vy / vn
-      if steerClear(vx, vy, probeLen) then
+      if (vx * ux + vy * uy) >= 0.65 and steerClear(vx, vy, probeLen) then
         return {
           dirX = vx,
           dirY = vy,

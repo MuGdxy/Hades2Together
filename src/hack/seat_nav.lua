@@ -873,7 +873,7 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
       for i = 2, #waypoints do
         local wp = waypoints[i]
         local isFinal = (i == #waypoints)
-        local legSuccess = isFinal and math.max(18, math.min(baseSuccess, 28)) or math.max(baseSuccess, 36)
+        local legSuccess = isFinal and math.max(12, math.min(baseSuccess, 18)) or math.max(baseSuccess, 36)
         local bestDist = math.huge
         local lastProgressAt = clockFn()
         while true do
@@ -906,7 +906,7 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
             if targetAngle ~= nil then
               local app = NavScatter.computeApproachVelocity(curX, curY, wp.x, wp.y, targetAngle, {
                 domain = domain,
-                approachDist = opts.approachDist or 110,
+                approachDist = opts.approachDist or 75,
                 tangentGain = opts.tangentGain,
               })
               if app.curved then
@@ -929,7 +929,7 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
               end
             end
           end
-          local mag = isFinal and math.min(1.0, math.max(0.45, dist / 64)) or 1.0
+          local mag = isFinal and math.min(1.0, math.max(0.35, dist / 52)) or 1.0
           if not pushNativeSteer(ux * mag, uy * mag) then
             return doTeleportFallback("steer_refused")
           end
@@ -1136,6 +1136,10 @@ function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
     scatterOpts.desiredAngle = sharedOrigAngle
   end
   local results, diag, domain = (self.SeatNavScatter or Game.SeatNavScatter)(self, anchorIdOrXY, actors, scatterOpts)
+  if type(diag) == "table" then
+    diag.sharedOrigAngle = sharedOrigAngle
+    diag.coneAngleDeg = coneAngleDeg
+  end
   local moveNavFn = self.SeatNavMove or Game.SeatNavMove
   local moved = 0
   for idx, res in ipairs(results) do

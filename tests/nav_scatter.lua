@@ -1410,38 +1410,73 @@ test("22. D125 160-deg forward cone convex penalty avoids rear directions and de
   end
 end)
 
-test("23. D125 turn-while-walking computeApproachVelocity aligns terminal tangent in open space and skips post-stop SetAngle", function()
+test("23. D125 computeApproachVelocity enforces strict Lyapunov contraction v.u >= 0.65 (zero orbiting) across all angles", function()
   local Aim = import("hack/aim.lua")
   local openDom = NavScatter.buildLocalDomain(0, 0, TERRAINS.open.isBlocked, { cellSize = CS, maxRadius = RMAX })
 
-  -- Simulate closed-loop kinematics from three challenging entry angles (90 deg, 135 deg, 180 deg)
-  -- heading toward (120, 0) with desired terminal heading south (270 deg => (0, +1)).
+  -- Sweep every entry angle from 0 to 355 deg (every 5 deg) and multiple distances inside/outside 75px:
+  -- HARD INVARIANT: v . u_hat >= 0.65 ALWAYS (never loops or steers away from goal!).
+  for deg = 0, 355, 5 do
+    for _, dTest in ipairs({ 20, 35, 55, 74, 90 }) do
+      local gx, gy = dTest, 0 -- u_hat = (1, 0), stock angle = 0 deg
+      local app = NavScatter.computeApproachVelocity(0, 0, gx, gy, deg, {
+        domain = openDom,
+        approachDist = 75,
+      })
+      local dot = app.dirX * 1.0 + app.dirY * 0.0
+      ok(dot >= 0.65 - 1e-9, ("deg=%d d=%d violated v.u >= 0.65: got %.4f"):format(deg, dTest, dot))
+      local rad = math.rad(deg)
+      local align = math.cos(rad)
+      if align <= 0.35 or dTest > 75 then
+        eq(app.curved, false, ("deg=%d d=%d align=%.2f must walk straight (zero orbiting)"):format(deg, dTest, align))
+        ok(math.abs(app.dirX - 1.0) < 1e-6 and math.abs(app.dirY) < 1e-6, "direct unit vector")
+      end
+    end
+  end
+
+  -- Closed-loop simulation across same-hemisphere (45 deg, 60 deg) AND wide/rear (90 deg, 135 deg, 180 deg) entries:
+  -- distance MUST decrease strictly monotonically on EVERY SINGLE STEP!
   local cases = {
-    { label = "90deg",  sx = 0,   sy = 0,   gx = 120, gy = 0,   wantDeg = 270 },
-    { label = "135deg", sx = 0,   sy = 80,  gx = 120, gy = 0,   wantDeg = 270 },
-    { label = "180deg", sx = 120, sy = 110, gx = 120, gy = 0,   wantDeg = 270 },
+    { label = "45deg",  sx = 0,   sy = 0,   gx = 120, gy = 0,   wantDeg = 315, expectCurved = true },
+    { label = "60deg",  sx = 0,   sy = 0,   gx = 120, gy = 0,   wantDeg = 300, expectCurved = true },
+    { label = "90deg",  sx = 0,   sy = 0,   gx = 120, gy = 0,   wantDeg = 270, expectCurved = false },
+    { label = "135deg", sx = 0,   sy = 80,  gx = 120, gy = 0,   wantDeg = 270, expectCurved = false },
+    { label = "180deg", sx = 120, sy = 110, gx = 120, gy = 0,   wantDeg = 270, expectCurved = false },
   }
   for _, c in ipairs(cases) do
     local x, y = c.sx, c.sy
+    local prevD = dist(x, y, c.gx, c.gy)
     local lastAng = nil
+    local sawCurved = false
     local steps = 0
-    while dist(x, y, c.gx, c.gy) > 16 and steps < 80 do
+    while prevD > 16 and steps < 40 do
       steps = steps + 1
       local app = NavScatter.computeApproachVelocity(x, y, c.gx, c.gy, c.wantDeg, {
         domain = openDom,
-        approachDist = 110,
+        approachDist = 75,
       })
+      local ux, uy = (c.gx - x) / prevD, (c.gy - y) / prevD
+      local dot = app.dirX * ux + app.dirY * uy
+      ok(dot >= 0.65 - 1e-9, ("%s step %d violated v.u >= 0.65 (%.4f)"):format(c.label, steps, dot))
+      if app.curved then sawCurved = true end
       x = x + app.dirX * 10
       y = y + app.dirY * 10
+      local newD = dist(x, y, c.gx, c.gy)
+      ok(newD < prevD - 5.0, ("%s step %d did not strictly contract: %.1f -> %.1f"):format(c.label, steps, prevD, newD))
+      prevD = newD
       lastAng = Aim.angle(app.dirX, app.dirY)
     end
-    ok(dist(x, y, c.gx, c.gy) <= 18, c.label .. " arrived smoothly at goal: d=" .. tostring(dist(x, y, c.gx, c.gy)))
-    local errDeg = Aim.diff(lastAng, c.wantDeg)
-    ok(errDeg <= 22, ("%s terminal velocity tangent aligned with desired heading (err=%.1f deg <= 22)"):format(c.label, errDeg))
+    ok(prevD <= 18, c.label .. " arrived cleanly at goal: d=" .. tostring(prevD))
+    eq(sawCurved, c.expectCurved, c.label .. " curved expectation")
+    if c.expectCurved then
+      local straightAng = Aim.angle(c.gx - c.sx, c.gy - c.sy)
+      ok(Aim.diff(lastAng, c.wantDeg) < Aim.diff(straightAng, c.wantDeg),
+        ("%s gentle blend turned closer to desired heading (%.1f -> %.1f vs want %.1f)"):format(c.label, straightAng, lastAng, c.wantDeg))
+    end
   end
 
-  -- End-to-end SeatNavMove with closed-loop native steer: hero arrives already aligned (<25 deg),
-  -- so ZERO stiff post-stop SetAngle pivot is called!
+  -- End-to-end SeatNavMove with closed-loop native steer (same-hemisphere 40 deg):
+  -- hero gently curves in the final 75px and arrives already aligned (<25 deg), skipping post-stop SetAngle!
   local env = makeMockEnv({
     seats = 2,
     locations = { [101] = { X = 0, Y = 0 }, [102] = { X = 400, Y = 400 } },
@@ -1449,7 +1484,7 @@ test("23. D125 turn-while-walking computeApproachVelocity aligns terminal tangen
   })
   local game = env.game
   local fakeT = 0.0
-  local curAngle = 270 -- originally facing south (270 deg)
+  local curAngle = 320 -- originally facing 320 deg (40 deg from +x = 0 deg -> align = 0.766 > 0.35)
   local setAngleCalls = 0
   env.g.GetAngle = function() return curAngle end
   env.g.SetAngle = function(args) setAngleCalls = setAngleCalls + 1; curAngle = args.Angle end
@@ -1466,13 +1501,13 @@ test("23. D125 turn-while-walking computeApproachVelocity aligns terminal tangen
   env.g.wait = function(dt) fakeT = fakeT + dt end
 
   local okWalk, whyWalk = game:SeatNavMove(1, 130, 0, { timeout = 4.0, clock = function() return fakeT end })
-  eq(okWalk, true, "curved walk arrived: " .. tostring(whyWalk))
-  ok(Aim.diff(curAngle, 270) <= 25, "hero arrived naturally facing original 270 deg while walking: cur=" .. tostring(curAngle))
-  eq(setAngleCalls, 0, "ZERO post-stop SetAngle spin needed when curved approach already aligned facing")
+  eq(okWalk, true, "monotonic curved walk arrived: " .. tostring(whyWalk))
+  ok(Aim.diff(curAngle, 320) <= 25, "hero arrived naturally facing original 320 deg while walking: cur=" .. tostring(curAngle))
+  eq(setAngleCalls, 0, "ZERO post-stop SetAngle spin needed when gentle approach already aligned facing")
 
-  -- Narrow 1-cell horizontal corridor: curved lookahead hits north/south walls -> backtracks to k=0 (no wall hit!).
+  -- Narrow 1-cell horizontal corridor: curved lookahead hits north/south walls -> backtracks cleanly (no wall hit!).
   local corrDom = NavScatter.buildLocalDomain(0, 0, TERRAINS.corridor1.isBlocked, { cellSize = CS, maxRadius = RMAX })
-  local appCorr = NavScatter.computeApproachVelocity(0, 0, 100, 0, 270, { domain = corrDom, approachDist = 110 })
+  local appCorr = NavScatter.computeApproachVelocity(0, 0, 70, 0, 320, { domain = corrDom, approachDist = 75 })
   eq(appCorr.curved, false, "1-cell corridor cleanly suppresses wall-clipping curve")
   ok(math.abs(appCorr.dirX - 1.0) < 1e-6 and math.abs(appCorr.dirY) < 1e-6, "1-cell corridor walks straight down corridor")
 end)
