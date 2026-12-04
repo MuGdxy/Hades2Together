@@ -31,9 +31,11 @@ local SerialTrace = import("test/serialtrace.lua")
 local PresDemo = import("test/pres_demo.lua")
 local SeatNavCmd = import("test/seatnav.lua")
 local Legible = import("test/legible_actions.lua")
+local CanonicalInvariant = import("test/canonical_invariant.lua")
 
 local TestPackage = {
   LEGIBLE_ACTIONS = Legible.REGISTRY,
+  CANONICAL_INVARIANT = CanonicalInvariant,
 }
 
 -- candidate: the reload candidate (Game, Menu, Session, and Play on a play client).

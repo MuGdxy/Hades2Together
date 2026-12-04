@@ -1,6 +1,6 @@
-# D125 — 客机暂停代走真实物理速度驱动与「人类可看懂」白名单 CLI / 行为操作集
+# D125 / D126 — 客机暂停代走真实物理速度驱动与「规范动作基（Canonical Action Basis）」
 
-> 依据：D100（三阶段自洽传送与跑步动画）、D122（零 Hack 宪法）、D123（Flood-Fill + QP 散射 + A\* 寻路）、D124（统一控制权状态机）。
+> 依据：D100（三阶段自洽传送与跑步动画）、D122（零 Hack 宪法）、D123（Flood-Fill + QP 散射 + A\* 寻路）、D124（统一控制权状态机）、D126（规范动作基与不变量封闭性 $\{I\}\,a\,\{I\}$ + 零魔法数配置 Schema）。
 
 ---
 
@@ -60,9 +60,37 @@
 
 ---
 
-## 3. 「人类可看懂」五维不变量与白名单 CLI / 行为操作集
+## 3. 规范动作基（Canonical Action Basis）、Hoare 不变量封闭定理与 $O(m)$ 正交验证
 
-任何出现在**面向人类演示镜头（Showcase / Live Recording）**或**玩家可见运行态**的动作，必须同时满足以下**五维自洽不变量**：
+> **命名统一（D126）**：全文统一使用 **「规范动作基（Canonical Action Basis）」** 指代面向玩家与演示镜头的正交原子动作集合 $\mathcal{A}$，不再使用容易与网络架构「权威端（Authority）」混淆的“权威 CLI”或零散“白名单 CLI”称谓。
+
+### 3.1 Hoare 不变量封闭定理 $\{I\}\,a\,\{I\}$ 与 $O(m)$ 正交验证法
+
+令 $I$ 表示全局可观测系统健康不变量（由 6 项机器可执行断言组成，见 `tools/testpkg/canonical_invariant.lua` 的 `CanonicalInvariant.check`），令 $\mathcal{A} = \{a_1, a_2, \dots, a_m\}$ 为规范动作基。若每个原子动作 $a_i \in \mathcal{A}$ 均满足 Hoare 三元组：
+
+$$\{I\}\; a_i \;\{I\} \qquad (\forall i \in \{1, \dots, m\})$$
+
+则由归纳法，任意长度 $k$ 的串行动作组合 $a_{i_k} \circ \dots \circ a_{i_2} \circ a_{i_1}$ 自动满足：
+
+$$\{I\}\; a_{i_k} \circ \dots \circ a_{i_1} \;\{I\}$$
+
+- **将回归验证复杂度从 $O(m^k)$ 组合爆炸降回 $O(m)$**：只需独立验证每个原子基动作 $a_i$ 守住 $\{I\}\,a_i\,\{I\}$，即可保证任意组合（例如 `seatnav overlap` $\circ$ 自由 `input` 跑图 $\circ$ `seatnav gather`）无缝交接；
+- **零补丁根因定位**：一旦任意组合出现异常（例如接管散开后交还控制权发生卡死、滑步或位置跳变），立即调用 `CanonicalInvariant.check(snapshot)` 精准定位首个破坏 $I$ 的原子动作与违例规则，从根源修复而非在组合间堆砌补丁。
+
+### 3.2 机器可执行的六项全局不变量 $I$（`CanonicalInvariant.check`）
+
+| 规则名 | 强制断言内容 | 默认阈值 |
+| --- | --- | --- |
+| **`locks_clean`** | `seatInputBlock == "none"`、`seatNav locks == "none(0)"`，所有在线客机 `inputControl.locked == false` 且 `IsInputAllowed ~= false` | 零残留锁 |
+| **`phasing_clean`** | 所有存活在线英雄无残留 `PhasingFlags["H2TSeatNav"]`（倒地/掉线席位允许 `H2TInert`） | 零残留穿人 |
+| **`sync_bounded`** | 所有在线客机终态满足 $\|\mathbf{x}_{\text{local}} - \mathbf{x}_{\text{auth}}\| \le \varepsilon_{\text{pos}}$ 且 $|\angle_{\text{local}} - \angle_{\text{auth}}| \le \varepsilon_{\text{angle}}$ | `posEps = max(ownDeadband * 2, 12) px`，`angleEps = 15°` |
+| **`rest_stable`** | 静止采样间隔 $\ge 0.5\text{ s}$ 时 `postStillDrift <= driftEps`，且客机 `pauseMoving ~= true` | `driftEps = 2.0 px` |
+| **`context_clean`** | 权威端 `seatContext` 严格满足 `leak == 0` 且 `foreignWrite == 0` | 零上下文泄漏 |
+| **`save_isolated`** | 若提供 `savedGames` 校验结果，严格满足 `equal == true` 且 `diffCount == 0` | 零真实存档写入 |
+
+### 3.3 「人类可看懂」五维观感约束
+
+除上述 6 项机器不变量 $I$ 外，任何出现在**面向人类演示镜头（Showcase / Live Recording）**或**玩家可见运行态**的规范基动作，必须同时满足以下**五维观感自洽约束**：
 
 | 维度 | 强制不变量 |
 | --- | --- |
@@ -72,9 +100,9 @@
 | **4. 面向（Facing）** | 移动时朝向真实速度方向，攻击时朝向瞄准向量，系统接管走位/散射到位后在解锁前转回原始面向或目标朝向（如门口） |
 | **5. 输入锁状态（Input Lock）** | 系统接管期间必须进入统一 `SeatInputBlock`（如 `seatNav` / `talk` / `cutsceneBarrier`），屏蔽玩家输入并上报 `inputControl`，结束时 100% 清理交还控制权 |
 
-代码层声明式注册表位于 [`tools/testpkg/legible_actions.lua`](../../tools/testpkg/legible_actions.lua)（并挂载于 `tools/testpkg/init.lua` 与 `seatnav actions` 控制台命令）。
+代码层声明式注册表位于 [`tools/testpkg/legible_actions.lua`](../../tools/testpkg/legible_actions.lua)，机器不变量检查器位于 [`tools/testpkg/canonical_invariant.lua`](../../tools/testpkg/canonical_invariant.lua)（均挂载于 `tools/testpkg/init.lua`，并在控制台暴露 `seatnav actions` 与 `seatnav invariant`）。
 
-### A 类：人类可看懂的白名单动作 / CLI 操作集（`legible` — 允许出现在演示镜头内）
+### A 类：规范动作基 $\mathcal{A}$（`legible`, `basis = true`, $\{I\}\,a\,\{I\}$ — 允许出现在演示镜头内）
 
 | 命令 / 操作 | 动画 | 物理速度 | VFX / SFX | 面向 | 输入锁 |
 | --- | --- | --- | --- | --- | --- |
@@ -106,7 +134,7 @@
 
 ### R 类：只读诊断命令（`readback` — 零世界副作用，任何时候安全）
 
-`help`, `status`, `players`, `player list`, `config`, `reward list`, `exit status`, `runclear status`, `cutscene status`, `talk status`, `seatctx status`, `seatctx integrity`, `use list`, `aggro status`, `scale status`, `wallet`, `buy status`, `gift status`, `h2tsave status`, `h2tsave digests`, `appearance status`, `npc list`, `seatnav status`, `seatnav actions`, `bossmp status`。
+`help`, `status`, `players`, `player list`, `config`, `reward list`, `exit status`, `runclear status`, `cutscene status`, `talk status`, `seatctx status`, `seatctx integrity`, `use list`, `aggro status`, `scale status`, `wallet`, `buy status`, `gift status`, `h2tsave status`, `h2tsave digests`, `appearance status`, `npc list`, `seatnav status`, `seatnav actions`, `seatnav invariant`, `bossmp status`。
 
 ---
 

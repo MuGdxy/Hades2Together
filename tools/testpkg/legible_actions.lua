@@ -1,10 +1,14 @@
--- D125: Declarative classification of H2T CLI / testpkg operations into:
---   legible       Class A — Player-facing / showcase-safe actions that satisfy
---                 the 5-dimension legibility invariant (animation, physical
+-- D125 / D126: Declarative Canonical Action Basis (规范动作基) & H2T CLI
+-- operation registry:
+--   legible       Class A — Canonical Action Basis (basis = true, {I} a {I}):
+--                 orthogonal player-facing / showcase-safe atomic actions that
+--                 preserve global state invariant I (CanonicalInvariant.check)
+--                 and the 5-dimension legibility contract (animation, physical
 --                 velocity, VFX/SFX, facing, input-lock state).
 --   staging_only  Class B — Pre-record / offline test setup primitives that
 --                 MUST NOT be triggered on camera during human-facing demos.
---   readback      Read-only inspection / telemetry commands (zero world effect).
+--   readback      Class R — Read-only inspection / telemetry commands (zero
+--                 world effect; safe at any point).
 --
 -- Used by tools/testpkg/seatnav.lua, tools/testpkg/init.lua, and offline tests.
 -- Reference specification: docs/design/d125-human-legible-actions.md.
@@ -12,16 +16,20 @@
 local Legible = {}
 
 Legible.CLASSES = {
-  legible = "A: Player-facing / showcase-safe (5D legible invariant)",
+  legible = "A: Canonical Action Basis ({I} a {I}, 5D legible, showcase-safe)",
   staging_only = "B: Pre-record / offline debug staging only (never on camera)",
   readback = "R: Read-only diagnostics / status query",
 }
 
 -- Canonical registry keyed by "<head>" or "<head> <subcommand>".
 Legible.REGISTRY = {
-  -- -------------------------------------------------------- Class A: Legible
+  -- ---------------------------------------- Class A: Canonical Action Basis
   ["input"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "I holds; target seat unlocked (seatInputBlock=none) on open walkable path",
+    postcondition = "I holds; hero moved/acted with real physics velocity, zero lock leak, synced within posEps/angleEps",
     anim = "MelinoeRun / retail weapon & dash clips driven by real PlayerUnit velocity",
     velocity = "Physical stick velocity on open walkable path (no wall grinding)",
     fx = "Retail footsteps, weapon trails, dash VFX/SFX",
@@ -30,6 +38,10 @@ Legible.REGISTRY = {
   },
   ["use"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "I holds; interactable target in range of seat hero",
+    postcondition = "I holds; interact presentation completed and retail input lock cleanly released",
     anim = "Retail interact / pickup / exit presentation",
     velocity = "Stationary or retail scripted approach",
     fx = "Retail interact glow, pickup VFX/SFX",
@@ -38,6 +50,10 @@ Legible.REGISTRY = {
   },
   ["reward take"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "I holds; room reward present and interactable for seat",
+    postcondition = "I holds once menu closes (or scoped menu lock active on claiming seat only)",
     anim = "Retail boon/reward pickup presentation",
     velocity = "Zero during pickup/menu",
     fx = "Olympian light pillar, boon VFX/SFX",
@@ -46,6 +62,10 @@ Legible.REGISTRY = {
   },
   ["reward choose"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "Seat has open boon/reward selection menu with valid choice index",
+    postcondition = "I holds; boon granted to seat, menu closed, per-seat lock released",
     anim = "Retail boon selection & close animation",
     velocity = "Zero while menu open",
     fx = "Boon accept flash & god chime",
@@ -54,6 +74,10 @@ Legible.REGISTRY = {
   },
   ["boon"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "Seat has open boon selection menu with valid slot",
+    postcondition = "I holds; boon granted to seat and per-seat menu lock released",
     anim = "Scoped form of reward choose",
     velocity = "Zero while menu open",
     fx = "Boon accept flash & god chime",
@@ -62,6 +86,10 @@ Legible.REGISTRY = {
   },
   ["exit start"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "I holds; exit door unlocked and ReadyToUse",
+    postcondition = "I holds; exit vote active without holding movement locks",
     anim = "Retail exit vote UI + countdown",
     velocity = "Free until consensus/timeout",
     fx = "Door highlight + vote chime",
@@ -70,6 +98,10 @@ Legible.REGISTRY = {
   },
   ["exit confirm"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "I holds; active exit vote pending for seat",
+    postcondition = "I holds after room entry; GatherAtDoor walk/VFX fallback and room transition locks cleared",
     anim = "Consensus walk/gather + LeaveRoom door transition",
     velocity = "Real physical A* walk (SeatNavMove) when gathering",
     fx = "Door open VFX/SFX + TeleportAction if distant fallback",
@@ -78,6 +110,10 @@ Legible.REGISTRY = {
   },
   ["exit cancel"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "Active exit vote pending",
+    postcondition = "I holds; vote cancelled and all seats remain unlocked",
     anim = "Vote overlay dismissed",
     velocity = "Free",
     fx = "UI cancel SFX",
@@ -86,6 +122,10 @@ Legible.REGISTRY = {
   },
   ["talk use"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "I holds; eligible NPC interactable in room",
+    postcondition = "I holds upon dialogue completion; talk lock scoped and released on end",
     anim = "Retail NPC dialogue presentation & portraits",
     velocity = "Zero during dialogue",
     fx = "Portrait + speech audio/subtitles",
@@ -94,6 +134,10 @@ Legible.REGISTRY = {
   },
   ["talk advance"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "Shared dialogue active on participating seat",
+    postcondition = "I holds when dialogue closes; talk lock cleanly released",
     anim = "Advances retail dialogue line",
     velocity = "Zero",
     fx = "Voice cue / UI click",
@@ -102,6 +146,10 @@ Legible.REGISTRY = {
   },
   ["talk vote"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "Mainline dialogue choice prompt active",
+    postcondition = "I holds once choice resolves and dialogue closes; talk lock released",
     anim = "Mainline dialogue choice vote",
     velocity = "Zero",
     fx = "Choice highlight & confirm SFX",
@@ -110,6 +158,10 @@ Legible.REGISTRY = {
   },
   ["cutscene skip"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "Locking cutscene barrier active",
+    postcondition = "I holds once consensus reached; cutsceneBarrier lock cleared across all seats",
     anim = "Retail Skip Cutscene confirmation / barrier exit",
     velocity = "Zero",
     fx = "UI skip feedback",
@@ -118,6 +170,10 @@ Legible.REGISTRY = {
   },
   ["cutscene done"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "Locking cutscene barrier active",
+    postcondition = "I holds once all online seats report done; cutsceneBarrier lock cleared",
     anim = "Natural cutscene completion",
     velocity = "Zero",
     fx = "Retail cutscene outro",
@@ -126,6 +182,10 @@ Legible.REGISTRY = {
   },
   ["runclear close"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "RunClear victory screen open",
+    postcondition = "I holds; RunClear closed and menu lock released",
     anim = "Dismisses retail RunClear victory screen",
     velocity = "Zero",
     fx = "UI close SFX",
@@ -134,6 +194,10 @@ Legible.REGISTRY = {
   },
   ["buy start"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "I holds; co-op world upgrade station available",
+    postcondition = "I holds after buy resolves or cancels; purchase prompt clean",
     anim = "Co-op world upgrade consensus prompt",
     velocity = "Zero during prompt",
     fx = "Cauldron / purchase UI SFX",
@@ -142,6 +206,10 @@ Legible.REGISTRY = {
   },
   ["buy confirm"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "Pending co-op world upgrade prompt with sufficient per-seat resources",
+    postcondition = "I holds; world upgrade applied and all locks released",
     anim = "Completes world upgrade purchase",
     velocity = "Zero",
     fx = "Retail cauldron incantation VFX/SFX",
@@ -150,6 +218,10 @@ Legible.REGISTRY = {
   },
   ["buy cancel"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "Pending co-op world upgrade prompt",
+    postcondition = "I holds; prompt dismissed and all seats unlocked",
     anim = "Cancels purchase prompt",
     velocity = "Free",
     fx = "UI cancel SFX",
@@ -158,6 +230,10 @@ Legible.REGISTRY = {
   },
   ["gift"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "I holds; giftable NPC in range with gift currency available",
+    postcondition = "I holds; gift presentation finished and talk lock released",
     anim = "Retail NPC gift presentation",
     velocity = "Zero during gift",
     fx = "Gift icon & affinity VFX/SFX",
@@ -166,6 +242,10 @@ Legible.REGISTRY = {
   },
   ["appearance"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "I holds; valid seat and costume/tint/ring spec",
+    postcondition = "I holds; visual costume/tint/ring synced without altering locks or physics",
     anim = "D120 per-seat costume/tint/ring update",
     velocity = "Preserved",
     fx = "GrannyTexture costume + outline + seat ring",
@@ -174,18 +254,26 @@ Legible.REGISTRY = {
   },
   ["seatnav overlap"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "I holds; >= 2 online heroes in connected walkable room domain",
+    postcondition = "I holds; heroes dispersed to connected scatter spots, facing aligned, seatNav lock & H2TSeatNav phasing cleared, dual-window synced & still",
     anim = "Both authority and guest run with real MelinoeRun velocity (zero slide)",
-    velocity = "Closed-loop A* steering (authority) + engine Move/Stop (guest)",
+    velocity = "Closed-loop A* steering (authority) + 60Hz localPad / Move/Stop (guest)",
     fx = "Footsteps + temporary H2TSeatNav phasing; TeleportAction only on fallback",
-    facing = "Matches physical velocity direction; aligns on settle",
+    facing = "Matches physical velocity direction; aligns on settle within heading jitter",
     lock = "Unified seatInputBlock=seatNav during dispersal; released on arrival",
   },
   ["seatnav gather"] = {
     class = "legible",
+    basis = true,
+    invariant = "I",
+    precondition = "I holds; exit door exists and approachDist == 0 (no pre-staging teleport)",
+    postcondition = "I holds; heroes gathered at door facing exit, seatNav lock & H2TSeatNav phasing cleared, dual-window synced & still",
     anim = "Real MelinoeRun A* walk to exit door scatter spots (approachDist=0 only)",
-    velocity = "Closed-loop A* steering (authority) + engine Move/Stop (guest)",
+    velocity = "Closed-loop A* steering (authority) + 60Hz localPad / Move/Stop (guest)",
     fx = "Footsteps; TeleportAction.run (3-stage VFX+SFX) if distant fallback",
-    facing = "Matches physical velocity direction; aligns on settle",
+    facing = "Matches physical velocity direction; aligns toward exit door on settle",
     lock = "Unified seatInputBlock=seatNav during walk; released on arrival",
   },
 
@@ -262,6 +350,7 @@ Legible.REGISTRY = {
   ["npc list"] = { class = "readback" },
   ["seatnav status"] = { class = "readback" },
   ["seatnav actions"] = { class = "readback" },
+  ["seatnav invariant"] = { class = "readback" },
   ["bossmp status"] = { class = "readback" },
 }
 
@@ -300,6 +389,11 @@ end
 function Legible.isCameraSafe(wordsOrLine)
   local cls = Legible.classify(wordsOrLine)
   return cls == "legible" or cls == "readback"
+end
+
+function Legible.isCanonicalBasis(wordsOrLine)
+  local cls, _, spec = Legible.classify(wordsOrLine)
+  return cls == "legible" and type(spec) == "table" and spec.basis == true
 end
 
 function Legible.listByClass(wantClass)

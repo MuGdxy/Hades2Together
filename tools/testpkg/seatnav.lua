@@ -6,12 +6,14 @@
 --   [legible]      seatnav overlap [minSep] [to]    invoke Game:SeatNavResolveOverlap (async locked A* scatter)
 --   [legible]      seatnav gather [timeout] [dist]  invoke Game:GatherAtDoor in a coroutine with allowWalk=true (dist>0 is staging_only)
 --   [readback]     seatnav status                   report SeatNavLine, SeatInputBlockLine, hero positions & pair dist
---   [readback]     seatnav actions [class]          list D125 action classifications (legible | staging_only | readback)
+--   [readback]     seatnav actions [class]          list D125/D126 Canonical Action Basis classes (legible | staging_only | readback)
+--   [readback]     seatnav invariant                evaluate CanonicalInvariant.check(I) on authority state
 
 local Aim = import("hack/aim.lua")
 local Session = import("protocol/session.lua")
 local TeleportAction = import("hack/teleport_action.lua")
 local Legible = import("test/legible_actions.lua")
+local CanonicalInvariant = import("test/canonical_invariant.lua")
 
 local SeatNavCmd = {
   CLASSIFICATION = {
@@ -21,6 +23,7 @@ local SeatNavCmd = {
     gather = "legible",
     status = "readback",
     actions = "readback",
+    invariant = "readback",
   },
 }
 
@@ -221,6 +224,14 @@ function SeatNavCmd.cmd(_, words, handlers)
     return ("OK seatnav actions class=%s count=%d list=%s%s"):format(
       filter or "all", #keys, table.concat(keys, ","), tail)
 
+  elseif sub == "invariant" then
+    local snap = CanonicalInvariant.captureAuthority(game, g)
+    local res = CanonicalInvariant.check(snap)
+    local ctx = snap.authority and snap.authority.seatContext or { leak = 0, foreignWrite = 0 }
+    return ("OK seatnav invariant ok=%s passed=%d/%d violations=%d leak=%d foreignWrite=%d summary=%s%s"):format(
+      tostring(res.ok), #res.passed, #CanonicalInvariant.RULES, #res.violations,
+      ctx.leak or 0, ctx.foreignWrite or 0, res.summary, tail)
+
   elseif sub == "status" then
     local pos = heroPositions(game)
     local pStr = {}
@@ -233,7 +244,7 @@ function SeatNavCmd.cmd(_, words, handlers)
       minPairDist(pos), #pStr > 0 and table.concat(pStr, ";") or "none", navLine, blkLine, tail)
   end
 
-  return "ERR usage: seatnav spawnoverlap | stage-gather [dist] | overlap [minSep] [timeout] | gather [timeout] | status | actions [class]" .. tail
+  return "ERR usage: seatnav spawnoverlap | stage-gather [dist] | overlap [minSep] [timeout] | gather [timeout] | status | actions [class] | invariant" .. tail
 end
 
 return SeatNavCmd
