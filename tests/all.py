@@ -108,6 +108,7 @@ MANIFEST: list[Test] = [
     lua("party_voice", label="lua/party_voice (D114/D128 partyVoice protocol, authority relay, authWeb /api/voice & client JSONL bridge)", needs=("luasocket",)),
     lua("local_input"),
     lua("guest_view"),
+    lua("puppet_native_fallback", label="lua/puppet_native_fallback (D135 bounded nativeHero fallback to BlankObstacle)"),
     lua("appearance", label="lua/appearance (D120 seat costumes, outline tint, foot ring, snap2 app, D040 gate, Arachne trait precedence)"),
     lua("guest_gate_fix"),
     lua("own_seat"),

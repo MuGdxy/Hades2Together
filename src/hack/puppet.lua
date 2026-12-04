@@ -30,6 +30,7 @@ Puppet.HERO_SCALE = 0.7 -- same as the nameplate replica of Melinoe_Mesh (BlankO
 Puppet.HERO_SNAP_DIST = 180 -- px: native H2TGuest teleports directly above this error or on explicit tp
 Puppet.HERO_MOVE_DEADZONE = 10 -- px: below this distance, native H2TGuest releases stick to stop/idle
 Puppet.HERO_FULL_STICK_DIST = 28 -- px: above this distance, native H2TGuest runs at full stick magnitude
+Puppet.NATIVE_HERO_FALLBACK_FRAMES = 45 -- frames (~0.75s @ 60fps) before pending nativeHero falls back to BlankObstacle
 Puppet.TEAMS = { "EnemyTeam", "HeroTeam" }
 Puppet.TEMP_FX_TTL = 6
 local nextNativeToken = 0
@@ -77,6 +78,7 @@ function Puppet.new()
     spawned = 0, destroyed = 0, rebuilds = 0, failures = {}, refused = {},
     endedProj = {}, tempFxAnchors = {},
     nativeSlots = {}, nativeHeroesSpawned = 0, nativeHeroesRetired = 0, nativeHeroSubmits = 0,
+    nativeHeroFallbacks = 0,
     nativeProjSpawned = 0, nativeProjExpired = 0, nativeProjFallback = 0,
     reticlesSpawned = 0, worldFxPlayed = 0, betweenPlayed = 0 }
 end
@@ -364,6 +366,66 @@ local function submitNativeHeroMove(state, p, mx, my)
   return false
 end
 
+local TERMINAL_NATIVE_STATUS = {
+  ["requires stock AllowControlHotSwap=false"] = true,
+  ["guest resource unavailable"] = true,
+  ["owner call failed"] = true,
+  ["stock Player table already initialized without reserve"] = true,
+  ["all native playable controller lanes reserved"] = true,
+  ["guest SDL device unavailable"] = true,
+  ["host seat uses original owner"] = true,
+}
+
+local function spawnFallbackHero(state, g, p, x, y)
+  local id = spawnObstacle(g, "BlankObstacle", x or 0, y or 0)
+  if not present(g, id) then return false end
+  g.SetThingProperty({ DestinationId = id, Property = "GrannyModel", Value = "Melinoe_Mesh" })
+  g.SetScale({ Id = id, Fraction = Puppet.HERO_SCALE })
+  p.id = id
+  p.x, p.y, p.a = nil, nil, nil
+  p.clip, p.sr = nil, nil
+  state.byId[id] = p
+  state.spawned = state.spawned + 1
+  p.isolation = Puppet.isolate(state, g, id, false)
+  if state.report then state.report(("spawned k=%s id=%d"):format(p.k, id)) end
+  Puppet.anim(state, g, p, "MelinoeIdle")
+  return true
+end
+
+local function fallbackNativeHero(state, g, p, ent)
+  local reason = p.nativeStatus or "pending timeout"
+  local sx = p.x or (ent and ent.x) or 0
+  local sy = p.y or (ent and ent.y) or 0
+  releaseSpawnMarker(state, g, p)
+  local native = Puppet.nativeData(state)
+  if native and type(native.h2t_guest_owner) == "function" and p.nativeLoad then
+    pcall(native.h2t_guest_owner, 0, p.nativeLoad, 0, false, 0, p.nativeSlot, false)
+  end
+  if state.nativeSlots and p.nativeSlot and state.nativeSlots[p.nativeSlot] == p.k then
+    state.nativeSlots[p.nativeSlot] = nil
+  end
+  if p.id and state.byId[p.id] == p then state.byId[p.id] = nil end
+  if p.id and state.gate and type(state.gate.nativeHeroIds) == "table" then
+    state.gate.nativeHeroIds[p.id] = nil
+  end
+  p.id = nil
+  p.nativeHero = false
+  p.pending = false
+  p.nativeFallback = true
+  p.nativeFallbackReason = reason
+  p.nativeSlot = nil
+  p.nativeLoad = nil
+  p.nativeHost = nil
+  p.nativePendingFrames = nil
+  p.nativeToken, p.nativeReady, p.driving = nil, false, false
+  state.nativeHeroFallbacks = (state.nativeHeroFallbacks or 0) + 1
+  if state.report then
+    state.report(("fallback nativeHero k=%s reason=%s count=%d"):format(
+      tostring(p.k), tostring(reason):gsub("%s+", "_"), state.nativeHeroFallbacks))
+  end
+  return spawnFallbackHero(state, g, p, sx, sy)
+end
+
 local function stepNativeHero(state, g, p, ent)
   local native = Puppet.nativeData(state)
   if not native or type(native.h2t_guest_owner) ~= "function" then return false end
@@ -373,9 +435,18 @@ local function stepNativeHero(state, g, p, ent)
   end
   local result
   if p.pending then
+    p.nativePendingFrames = (p.nativePendingFrames or 0) + 1
+    local limit = (type(state.nativeHeroFallbackFrames) == "number" and state.nativeHeroFallbackFrames)
+      or Puppet.NATIVE_HERO_FALLBACK_FRAMES
+    local function maybeFallback()
+      if TERMINAL_NATIVE_STATUS[p.nativeStatus] or p.nativePendingFrames > limit then
+        return fallbackNativeHero(state, g, p, ent)
+      end
+      return true
+    end
     if not ensureGuestResource(state, native) then
       p.nativeStatus = "guest resource unavailable"
-      return true
+      return maybeFallback()
     end
     if not p.spawnMarker or not present(g, p.spawnMarker) or p.nativeStatus == "stock spawn point blocked" then
       releaseSpawnMarker(state, g, p)
@@ -383,18 +454,19 @@ local function stepNativeHero(state, g, p, ent)
     end
     if not p.spawnMarker then
       p.nativeStatus = "waiting for unblocked spawn point"
-      return true
+      return maybeFallback()
     end
     local okCall, res = pcall(callNative, native, p.nativeSlot, "h2t_guest_owner", p.nativeHost, p.nativeLoad, p.spawnMarker, true, 1)
     if not okCall or type(res) ~= "table" then
       p.nativeStatus = "owner call failed"
-      return true
+      return maybeFallback()
     end
     result = res
     p.nativeStatus = result.status or "none"
     if type(result.id) == "number" and result.id > 0 then
       releaseSpawnMarker(state, g, p)
       p.id, p.publication, p.pending = result.id, result.publication, false
+      p.nativePendingFrames = nil
       p.nativeSeq, p.nativeToken, p.nativeReady, p.driving = 0, nil, false, false
       state.byId[p.id] = p
       if state.gate then
@@ -413,7 +485,7 @@ local function stepNativeHero(state, g, p, ent)
         pcall(g.SetGoalAngle, { Id = p.id, Angle = ta, CompleteAngle = true })
       end
     else
-      return true
+      return maybeFallback()
     end
   else
     if not present(g, p.id) then return false end
@@ -505,15 +577,12 @@ local function create(state, g, ent, anchor, time)
         p.nativeHost = hostId
         p.pending = true
         p.x, p.y, p.a = x, y, ent.a
-        stepNativeHero(state, g, p, ent)
+        if not stepNativeHero(state, g, p, ent) then return nil end
         return p
       end
     end
-    id = spawnObstacle(g, "BlankObstacle", x, y)
-    if present(g, id) then
-      g.SetThingProperty({ DestinationId = id, Property = "GrannyModel", Value = "Melinoe_Mesh" })
-      g.SetScale({ Id = id, Fraction = Puppet.HERO_SCALE })
-    end
+    if not spawnFallbackHero(state, g, p, x, y) then return nil end
+    return p
   else
     local ok
     if Puppet.knownObject(g, ent.n) then
@@ -1351,8 +1420,9 @@ function Puppet.lines(state, g, lines)
     elseif p.nativeHero and not p.pending then heroNativeActive = heroNativeActive + 1 end
   end
   local skippedHeroTriggers = state.gate and state.gate.nativeHeroTriggersSkipped or 0
-  lines[#lines + 1] = ("nativeHeroes spawned=%d retired=%d active=%d submits=%d skippedTriggers=%d"):format(
-    state.nativeHeroesSpawned or 0, state.nativeHeroesRetired or 0, heroNativeActive, state.nativeHeroSubmits or 0, skippedHeroTriggers)
+  lines[#lines + 1] = ("nativeHeroes spawned=%d retired=%d active=%d submits=%d skippedTriggers=%d fallbacks=%d"):format(
+    state.nativeHeroesSpawned or 0, state.nativeHeroesRetired or 0, heroNativeActive, state.nativeHeroSubmits or 0, skippedHeroTriggers,
+    state.nativeHeroFallbacks or 0)
   local lp = state.lastNativeProj
   local lpText = lp and ("%s@%s#%d"):format(tostring(lp.n), type(lp.a) == "number" and ("%.1f"):format(lp.a) or "nil", lp.seq or 0) or "none"
   lines[#lines + 1] = ("nativeFx nativeProjSpawned=%d nativeProjExpired=%d nativeProjFallback=%d projActive=%d projSkippedTriggers=%d reticles=%d reticleActive=%d worldFx=%d between=%d tempAnchors=%d lastProj=%s"):format(
@@ -1382,6 +1452,7 @@ function Puppet.lines(state, g, lines)
       .. (p.c == "hero" and (" " .. Puppet.labelFields(g, p.label, p.id)) or "")
       .. (p.nativeHero and (" nativeHero=true slot=" .. tostring(p.nativeSlot) .. " ready=" .. tostring(p.nativeReady == true)
         .. " driving=" .. tostring(p.driving == true) .. " status=" .. tostring(p.nativeStatus or "none"):gsub("%s", "_")) or "")
+      .. (p.nativeFallback and (" nativeFallback=true status=" .. tostring(p.nativeFallbackReason or "none"):gsub("%s", "_")) or "")
       .. (p.native and (" " .. Puppet.bodyFields(g, p)) or "")
   end
   if state.ownHero then
