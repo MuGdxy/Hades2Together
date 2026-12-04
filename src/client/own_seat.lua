@@ -37,10 +37,11 @@ local Own = {
   STEADY = 1.0, -- seconds without input before the steady state (kept by D079: the definition of
                -- "the player is idle" for the steady-state error readback, not a completion test)
   TURN = 20, -- degrees; config.ownTurnThreshold: facing errors above it turn the local hero
-  PAUSE_SMOOTH = 0.06, -- seconds to glide across one snapshot interval while authority drives a paused hero
-  PAUSE_MOVE_EPS = 2.0, -- units per snapshot needed to play locomotion clip while paused
-  PAUSE_STOP_GRACE = 0.15, -- seconds before returning to MelinoeIdle after paused motion stops
-  PAUSE_TURN = 2.0, -- degrees; keep paused hero aligned with authority facing
+  PAUSE_DEADZONE = 10, -- px: stop physical pause locomotion within this radius of authority target (matches Puppet.HERO_MOVE_DEADZONE)
+  PAUSE_FULL_STICK_DIST = 28, -- px: full proportional drive distance (matches Puppet.HERO_FULL_STICK_DIST)
+  PAUSE_MOVE_SUCCESS = 6, -- px: engine Move() SuccessDistance while tracking authority pause marker
+  PAUSE_SETTLE_GRACE = 0.08, -- seconds after last authority movement before braking inside deadzone
+  PAUSE_TURN = 2.0, -- degrees; keep settled paused hero aligned with authority facing
   BLOCK = "H2TOwnSeat",
   -- D093: combat/movement controls frozen during a cutscene barrier without
   -- AddInputBlock so UI exit interactions (Skip Cutscene button) remain live.
@@ -74,7 +75,7 @@ function Own.resetStats(own, run)
   own.run = run
   own.samples, own.errors = 0, {}
   own.smoothed, own.snapped, own.paused, own.skipped = 0, 0, 0, 0
-  own.tpSnaps = 0
+  own.tpSnaps, own.pauseMoves = 0, 0
   -- Facing (D044): the authority hero `a` against the local facing recorded
   -- for the same seq; turns = corrections applied.
   own.angleSamples, own.angleErrors, own.turns = 0, {}, 0
@@ -360,6 +361,41 @@ function Own.percentile(list, p)
   return sorted[rank]
 end
 
+-- Pure decision for how a paused local hero should follow the authority
+-- position (D125): uses real physical locomotion (Move/Stop) inside threshold
+-- instead of zero-velocity Teleport gliding, preserving strict teleport snaps
+-- on down / explicit tpChanged / threshold jumps and yielding to local
+-- presentations (RoomIntro / CutscenePlay).
+function Own.pauseDrive(own, x, y, action, localPres)
+  if not finite(x) or not finite(y) or type(action) ~= "table" or not finite(action.x) or not finite(action.y) then
+    return { kind = "none" }
+  end
+  local dx, dy = action.x - x, action.y - y
+  local dist = math.sqrt(dx * dx + dy * dy)
+  if action.reason == "down" or action.tpChanged or dist > own.threshold then
+    local why = action.reason == "down" and "down" or (action.tpChanged and "teleport" or "threshold")
+    return { kind = "snap", x = action.x, y = action.y, dist = dist, reason = why }
+  end
+  if localPres == true then
+    return { kind = "local_pres", dist = dist }
+  end
+  if dist > Own.PAUSE_DEADZONE then
+    local ux, uy = dx / dist, dy / dist
+    local mag = math.min(1.0, dist / Own.PAUSE_FULL_STICK_DIST)
+    return {
+      kind = "move",
+      x = action.x,
+      y = action.y,
+      dx = dx,
+      dy = dy,
+      dist = dist,
+      moveX = ux * mag,
+      moveY = uy * mag,
+    }
+  end
+  return { kind = "stop", dist = dist }
+end
+
 -- HUD values the local hero should show: hud[seat] as is.
 function Own.hudValues(hud)
   if type(hud) ~= "table" or not finite(hud.hp) or not finite(hud.mhp) then return nil end
@@ -461,18 +497,96 @@ local function localPresentationActive(view)
   return false
 end
 
-local function stopPauseRun(own, g, heroId)
-  if not own.pauseRunAnim then return end
-  own.pauseRunAnim = nil
-  if type(g.SetAnimation) == "function" then
-    pcall(g.SetAnimation, { DestinationId = heroId, Name = "MelinoeIdle" })
+local function markerAlive(g, id)
+  if type(id) ~= "number" or id <= 0 then return false end
+  if type(g.IdExists) == "function" then
+    local ok, exists = pcall(g.IdExists, { Id = id })
+    return ok and exists == true
   end
+  return true
+end
+
+local function destroyPauseMarker(own, g)
+  local id = own.pauseMarker
+  own.pauseMarker = nil
+  if markerAlive(g, id) and type(g.Destroy) == "function" then
+    pcall(g.Destroy, { Id = id })
+  end
+end
+
+local function ensurePauseMarker(own, g, tx, ty)
+  local mx, my = math.floor(tx + 0.5), math.floor(ty + 0.5)
+  if markerAlive(g, own.pauseMarker) and type(g.Teleport) == "function" then
+    if pcall(g.Teleport, { Id = own.pauseMarker, OffsetX = mx, OffsetY = my }) then
+      return own.pauseMarker
+    end
+  end
+  own.pauseMarker = nil
+  if type(g.SpawnObstacle) ~= "function" then return nil end
+  local ok, id = pcall(g.SpawnObstacle, {
+    Name = "InvisibleTarget",
+    Group = "Scripting",
+    LocationX = mx,
+    LocationY = my,
+    H2TView = true,
+  })
+  if ok and type(id) == "number" and id > 0 then
+    own.pauseMarker = id
+    return id
+  end
+  return nil
+end
+
+local function clearPauseState(own)
+  own.pauseMoving = nil
+  own.pauseMarker = nil
+  own.pauseGoalX, own.pauseGoalY, own.pauseGoalMoving = nil, nil, nil
+  own.pauseAuthX, own.pauseAuthY, own.pauseMovedAt = nil, nil, nil
+end
+
+local function stopPauseMove(own, g, heroId, destroyMarker)
+  if own.pauseMoving then
+    own.pauseMoving = nil
+    if type(g.Stop) == "function" then
+      pcall(g.Stop, { Id = heroId })
+    end
+  end
+  own.pauseGoalX, own.pauseGoalY, own.pauseGoalMoving = nil, nil, nil
+  if destroyMarker then
+    destroyPauseMarker(own, g)
+    own.pauseAuthX, own.pauseAuthY, own.pauseMovedAt = nil, nil, nil
+  end
+end
+
+local function startPauseMove(own, g, heroId, tx, ty, continueToGoal)
+  if type(g.Move) == "function" and type(g.SpawnObstacle) == "function" then
+    local marker = ensurePauseMarker(own, g, tx, ty)
+    if marker then
+      local ok = pcall(g.Move, {
+        Id = heroId,
+        DestinationId = marker,
+        SuccessDistance = Own.PAUSE_MOVE_SUCCESS,
+        ContinueToGoal = continueToGoal == true,
+      })
+      if ok then
+        own.pauseMoving = true
+        own.pauseMoves = (own.pauseMoves or 0) + 1
+        return true
+      end
+    end
+  end
+  -- Minimal engine-double fallback when Move/SpawnObstacle are not provided.
+  if type(g.Teleport) == "function" then
+    pcall(g.Teleport, { Id = heroId, OffsetX = tx, OffsetY = ty })
+  end
+  return false
 end
 
 -- Per draw frame after View.update. snap is the newest whole snapshot of the
 -- current room (nil while none), heroId the local hero, hudWriter the HUD
--- writer (Game:ApplyOwnHud). g gives only GetLocation, Teleport, the input
--- block functions and SetThingProperty (the time scale).
+-- writer (Game:ApplyOwnHud). g gives GetLocation, Teleport, Move/Stop/
+-- SpawnObstacle/Destroy/IdExists (physical pause locomotion), the input block
+-- functions and SetThingProperty (the time scale).
 function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
   local dt = own.lastFrame and math.max(0, now - own.lastFrame) or 0
   own.lastFrame = now
@@ -480,7 +594,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
     -- A new room instance or alignment: the old records are another frame.
     if view.alignedInst ~= own.alignedInst or view.alignments ~= own.alignments then
       own.alignedInst, own.alignments = view.alignedInst, view.alignments
-      own.pauseRunAnim, own.pauseMovedAt = nil, nil
+      clearPauseState(own)
       Own.clear(own)
     end
     -- The authority damaged this seat (ev2 dmg on its key, client/view.lua).
@@ -531,42 +645,39 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
       block(own, g, mode)
       Own.clear(own)
       own.lastTp = action.tp or 0
-      if x and y then
-        local dx, dy = action.x - x, action.y - y
-        local dist = math.sqrt(dx * dx + dy * dy)
-        if dist > 0.5 then
-          if action.reason == "down" or action.tpChanged or dist > own.threshold then
-            g.Teleport({ Id = heroId, OffsetX = action.x, OffsetY = action.y })
-            if action.reason ~= "down" then stopPauseRun(own, g, heroId) end
-          else
-            -- Authority is smoothly walking this paused seat: interpolate across
-            -- one snapshot interval and drive locomotion clip when idle.
-            own.rx, own.ry, own.rt = dx, dy, math.min(own.smooth, Own.PAUSE_SMOOTH)
-            if dist > Own.PAUSE_MOVE_EPS and not localPresentationActive(view) then
-              own.pauseMovedAt = now
-              if not own.pauseRunAnim and type(g.SetAnimation) == "function" then
-                if pcall(g.SetAnimation, { DestinationId = heroId, Name = "MelinoeRun" }) then
-                  own.pauseRunAnim = true
-                end
-              end
-            end
-          end
+      local authMoved = own.pauseAuthX ~= nil and (math.abs(action.x - own.pauseAuthX) > 1.0 or math.abs(action.y - own.pauseAuthY) > 1.0)
+      own.pauseAuthX, own.pauseAuthY = action.x, action.y
+      if authMoved then own.pauseMovedAt = now end
+      local localPres = localPresentationActive(view)
+      local drive = Own.pauseDrive(own, x, y, action, localPres)
+      if drive.kind == "snap" then
+        stopPauseMove(own, g, heroId, false)
+        if drive.dist > 0.5 then
+          g.Teleport({ Id = heroId, OffsetX = drive.x, OffsetY = drive.y })
         end
+      elseif drive.kind == "move" then
+        own.pauseGoalX, own.pauseGoalY, own.pauseGoalMoving = drive.x, drive.y, authMoved
+        startPauseMove(own, g, heroId, drive.x, drive.y, authMoved)
+      elseif drive.kind == "stop" then
+        if not authMoved or not own.pauseMovedAt or (now - own.pauseMovedAt) >= Own.PAUSE_SETTLE_GRACE then
+          stopPauseMove(own, g, heroId, false)
+        end
+      elseif drive.kind == "local_pres" then
+        stopPauseMove(own, g, heroId, false)
       end
-      if action.reason ~= "down" and finite(own.authA) then
+      if action.reason ~= "down" and not own.pauseMoving and not localPres and finite(own.authA) then
         local a = Aim.facing(g, heroId)
         if a == nil or math.abs(Own.turn(a, own.authA)) > Own.PAUSE_TURN then
           if Aim.face(g, heroId, own.authA % 360) then own.turns = own.turns + 1 end
         end
       end
     else
-      if own.blocked then
+      if own.blocked or own.pauseMoving or own.pauseMarker then
         if own.rx ~= 0 or own.ry ~= 0 then
           moveBy(g, heroId, own.rx, own.ry)
           own.rx, own.ry, own.rt = 0, 0, 0
         end
-        own.pauseMovedAt = nil
-        stopPauseRun(own, g, heroId)
+        stopPauseMove(own, g, heroId, true)
       end
       block(own, g, nil)
       if action.kind == "skip" then own.skipped = own.skipped + 1 end
@@ -587,8 +698,12 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
   end
   local mx, my = Own.step(own, dt)
   if mx ~= 0 or my ~= 0 then moveBy(g, heroId, mx, my) end
-  if own.blocked and own.pauseRunAnim and (not own.pauseMovedAt or (now - own.pauseMovedAt) > Own.PAUSE_STOP_GRACE) then
-    stopPauseRun(own, g, heroId)
+  if own.blocked and own.pauseMoving and x and y and finite(own.pauseGoalX) and finite(own.pauseGoalY) then
+    local pdx, pdy = own.pauseGoalX - x, own.pauseGoalY - y
+    local pdist = math.sqrt(pdx * pdx + pdy * pdy)
+    if pdist <= Own.PAUSE_DEADZONE and (not own.pauseGoalMoving or not own.pauseMovedAt or (now - own.pauseMovedAt) >= Own.PAUSE_SETTLE_GRACE) then
+      stopPauseMove(own, g, heroId, false)
+    end
   end
 end
 
@@ -606,7 +721,7 @@ function Own.lines(own, now, lines)
   local ex, ey
   if own.localX and own.authX then ex, ey = own.localX - own.authX, own.localY - own.authY end
   local hl, ha = own.hudLocal or {}, own.hudAuthority or {}
-  lines[#lines + 1] = ("ownSeat run=%s local=%s,%s authority=%s,%s authTick=%s ack=%s err=%s errNow=%s samples=%d errMedian=%s errP95=%s errMax=%s smooth=%d snap=%d pause=%d skipped=%d pausedBy=%s blocked=%s steady=%s threshold=%s deadband=%s smoothSeconds=%s hudLocalHp=%s hudAuthHp=%s hudLocalMhp=%s hudAuthMhp=%s hudLocalMp=%s hudAuthMp=%s hudLocalMmp=%s hudAuthMmp=%s hudTooltip=%s hudWrites=%d hits=%d tpSnaps=%d lastTp=%d"):format(
+  lines[#lines + 1] = ("ownSeat run=%s local=%s,%s authority=%s,%s authTick=%s ack=%s err=%s errNow=%s samples=%d errMedian=%s errP95=%s errMax=%s smooth=%d snap=%d pause=%d skipped=%d pausedBy=%s blocked=%s steady=%s threshold=%s deadband=%s smoothSeconds=%s hudLocalHp=%s hudAuthHp=%s hudLocalMhp=%s hudAuthMhp=%s hudLocalMp=%s hudAuthMp=%s hudLocalMmp=%s hudAuthMmp=%s hudTooltip=%s hudWrites=%d hits=%d tpSnaps=%d lastTp=%d pauseMoves=%d pauseMoving=%s"):format(
     tostring(own.run or "none"), fmt(own.localX), fmt(own.localY), fmt(own.authX), fmt(own.authY),
     tostring(own.authTick or "none"), tostring(own.ack or "none"), fmt(own.lastErr, "%.2f"),
     ex and ("%.2f"):format(math.sqrt(ex * ex + ey * ey)) or "none",
@@ -616,7 +731,7 @@ function Own.lines(own, now, lines)
     tostring(own.threshold), tostring(own.deadband), tostring(own.smooth),
     tostring(hl.hp), tostring(ha.hp), tostring(hl.mhp), tostring(ha.mhp), tostring(hl.mp), tostring(ha.mp),
     tostring(hl.mmp), tostring(ha.mmp), tostring(hl.tooltip), own.hudWrites or 0, own.hits or 0,
-    own.tpSnaps or 0, own.lastTp or 0)
+    own.tpSnaps or 0, own.lastTp or 0, own.pauseMoves or 0, tostring(own.pauseMoving == true))
   local function lat(list)
     return ("%s/%s/%s/n%d"):format(fmt(Own.percentile(list, 0.5)), fmt(Own.percentile(list, 0.95)),
       fmt(Own.percentile(list, 1)), #list)

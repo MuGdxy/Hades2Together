@@ -226,7 +226,19 @@ function Play:ownSent(game, now, state, scripted)
   local x, y
   if game.LocalHeroLocation then x, y = game:LocalHeroLocation() end
   local queued = own.padEdges and #own.padEdges.queue > 0
-  if (scripted or queued) and game.SubmitLocalPad then
+  if own.blocked then
+    -- D125: while the authority pauses/locks this seat, never feed local human
+    -- or scripted samples into the local pad; release once if non-neutral was
+    -- previously latched and drop queued edges so stale presses cannot leak.
+    if own.padEdges and #own.padEdges.queue > 0 then
+      own.padEdges.queue = {}
+    end
+    if own.padActive and game.SubmitLocalPad then
+      own.padSeq = (own.padSeq or 0) + 1
+      local accepted = game:SubmitLocalPad({ moveX = 0, moveY = 0, aimX = 0, aimY = 0, buttons = 0 }, own.padSeq)
+      if accepted then own.padActive = nil end
+    end
+  elseif (scripted or queued) and game.SubmitLocalPad then
     -- The local stock pad takes the same edges as the authority's sampler
     -- (authority/input_edges.lua): a press between two samples is held for
     -- one stock batch, and buttons without a native sampler are not executed.
@@ -238,7 +250,11 @@ function Play:ownSent(game, now, state, scripted)
       own.padSeq = (own.padSeq or 0) + 1
       local accepted, reason = game:SubmitLocalPad(sample, own.padSeq)
       own.padRefused = not accepted and reason or nil
-      if accepted then Edges.submitted(own.padEdges, sample, own.padSeq, now) end
+      if accepted then
+        Edges.submitted(own.padEdges, sample, own.padSeq, now)
+        local active = (sample.moveX or 0) ~= 0 or (sample.moveY or 0) ~= 0 or (sample.buttons or 0) ~= 0
+        own.padActive = active or nil
+      end
     end
   end
   if moving then own.lastInputAt = now end

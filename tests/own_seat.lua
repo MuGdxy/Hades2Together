@@ -339,7 +339,145 @@ test("status lines carry the own seat fields", function()
   assert(lines[1]:match("^ownSeat "), lines[1])
   assert(lines[1]:match(" smooth=1 "), lines[1])
   assert(lines[1]:match(" errMax=20.00 "), lines[1])
+  assert(lines[1]:match(" pauseMoves=0 "), lines[1])
   assert(lines[2]:match("^ownInput "), lines[2])
+end)
+
+-- ----------------------------------------- D125 pause physical velocity ----
+
+test("D125 pauseDrive decides move/stop/snap/local_pres purely", function()
+  local own = Own.new({ ownSnapThreshold = 96 })
+  local mv = Own.pauseDrive(own, 100, 100, { kind = "pause", reason = "blocked", x = 140, y = 100 }, false)
+  eq(mv.kind, "move")
+  near(mv.dist, 40); near(mv.moveX, 1.0); near(mv.moveY, 0.0)
+  local st = Own.pauseDrive(own, 100, 100, { kind = "pause", reason = "blocked", x = 106, y = 100 }, false)
+  eq(st.kind, "stop")
+  local tp = Own.pauseDrive(own, 100, 100, { kind = "pause", reason = "blocked", x = 130, y = 100, tpChanged = true }, false)
+  eq(tp.kind, "snap"); eq(tp.reason, "teleport")
+  local big = Own.pauseDrive(own, 100, 100, { kind = "pause", reason = "blocked", x = 250, y = 100 }, false)
+  eq(big.kind, "snap"); eq(big.reason, "threshold")
+  local dn = Own.pauseDrive(own, 100, 100, { kind = "pause", reason = "down", x = 120, y = 100 }, false)
+  eq(dn.kind, "snap"); eq(dn.reason, "down")
+  local lp = Own.pauseDrive(own, 100, 100, { kind = "pause", reason = "blocked", x = 140, y = 100 }, true)
+  eq(lp.kind, "local_pres")
+end)
+
+test("D125 pause uses engine Move/Stop with reusable H2TView marker (zero Teleport slide, clean unlock)", function()
+  local own = Own.new({})
+  local g = engine(100, 100)
+  local nextId = 9000
+  local markers, moveCalls, stopCalls, destroyed, animCalls = {}, {}, {}, {}, {}
+  g.SpawnObstacle = function(args)
+    eq(args.Name, "InvisibleTarget", "marker obstacle name")
+    eq(args.H2TView, true, "marker carries H2TView tag")
+    nextId = nextId + 1
+    markers[nextId] = { x = args.LocationX, y = args.LocationY, alive = true }
+    return nextId
+  end
+  g.IdExists = function(args) return markers[args.Id] and markers[args.Id].alive == true or false end
+  g.Destroy = function(args)
+    if markers[args.Id] then markers[args.Id].alive = false end
+    destroyed[#destroyed + 1] = args.Id
+  end
+  local origTp = g.Teleport
+  local heroTeleports = 0
+  g.Teleport = function(args)
+    if args.Id == 40000 then
+      heroTeleports = heroTeleports + 1
+      return origTp(args)
+    elseif markers[args.Id] then
+      markers[args.Id].x, markers[args.Id].y = args.OffsetX, args.OffsetY
+    end
+  end
+  g.Move = function(args) moveCalls[#moveCalls + 1] = args end
+  g.Stop = function(args) stopCalls[#stopCalls + 1] = args.Id end
+  g.SetAnimation = function(args) animCalls[#animCalls + 1] = args.Name end
+  g.GetAngle = function() return 180 end
+  g.SetGoalAngle = function() end
+
+  local function mkSnap(tick, x, y, blk, tp)
+    local s = snap(tick, 0, x, y, { hp = 30, mhp = 30, mp = 50, mmp = 100, blk = blk })
+    s.ents[2].tp = tp or 0
+    s.ents[2].a = 0
+    return s
+  end
+
+  -- 1. Authority begins locked walk: hero moves via Move(), ZERO Teleport on hero, ZERO SetAnimation hack.
+  Own.frame(own, g, 1.00, mkSnap(10, 140, 100, { "seatNav" }, 0), SEAT, 40000, false, nil, hudWriter(g))
+  eq(own.blocked, true, "AddInputBlock shields human input")
+  eq(heroTeleports, 0, "no Teleport slide during smooth pause walk")
+  eq(#animCalls, 0, "no fake SetAnimation hack")
+  eq(#moveCalls, 1, "engine Move issued")
+  eq(moveCalls[1].Id, 40000)
+  eq(moveCalls[1].DestinationId, 9001)
+  eq(own.pauseMoving, true)
+
+  -- 2. Next snapshot advances authority further: reuses same marker (no duplicate spawn) with ContinueToGoal=true.
+  g.pos.x = 128
+  Own.frame(own, g, 1.05, mkSnap(11, 170, 100, { "seatNav" }, 0), SEAT, 40000, false, nil, hudWriter(g))
+  eq(nextId, 9001, "marker reused without respawning")
+  eq(markers[9001].x, 170, "marker updated to new authority target")
+  eq(#moveCalls, 2)
+  eq(moveCalls[2].ContinueToGoal, true, "continuous motion while authority is walking")
+  eq(heroTeleports, 0)
+
+  -- 3. Authority stops at 170, hero runs into deadzone -> Stop() brakes cleanly to idle.
+  g.pos.x = 164
+  Own.frame(own, g, 1.10, mkSnap(12, 170, 100, { "seatNav" }, 0), SEAT, 40000, false, nil, hudWriter(g))
+  eq(#stopCalls, 1, "Stop called when settled within deadzone")
+  eq(own.pauseMoving, nil)
+
+  -- 4. Explicit authority Teleport (tp bumped) snaps immediately via Stop+Teleport, never walks through walls.
+  Own.frame(own, g, 1.15, mkSnap(13, 200, 100, { "seatNav" }, 1), SEAT, 40000, false, nil, hudWriter(g))
+  eq(heroTeleports, 1, "explicit tpChanged snapped hero directly")
+  near(g.pos.x, 200)
+
+  -- 5. Unlock cleans up marker, clears pause state, and removes input block.
+  Own.frame(own, g, 1.20, mkSnap(14, 200, 100, nil, 1), SEAT, 40000, false, nil, hudWriter(g))
+  eq(own.blocked, nil, "input block removed on unlock")
+  eq(own.pauseMarker, nil, "marker reference cleared")
+  eq(#destroyed, 1, "marker destroyed on unlock")
+  eq(destroyed[1], 9001)
+  eq(count(g.calls, "RemoveInputBlock H2TOwnSeat"), 1)
+end)
+
+test("D125 Play:ownSent suppresses local pad submits while paused and releases latched stick once", function()
+  local Play = environment.import("client/play.lua")
+  local play = Play.new(nil, { playerName = "G1" })
+  play.client = { seq = 1 }
+  local submitted = {}
+  local game = {
+    LocalHeroLocation = function() return 100, 100 end,
+    LocalHeroFacing = function() return 0 end,
+    SubmitLocalPad = function(_, sample, seq)
+      submitted[#submitted + 1] = { moveX = sample.moveX, moveY = sample.moveY, buttons = sample.buttons, seq = seq }
+      return true
+    end,
+  }
+  -- Active scripted move before pause latches padActive.
+  play:ownSent(game, 1.0, { moveX = 1, moveY = 0, buttons = 0 }, true)
+  eq(#submitted, 1)
+  eq(submitted[1].moveX, 1)
+  eq(play.own.padActive, true)
+
+  -- Once paused/blocked, first step emits ONE neutral release, subsequent steps submit nothing to localPad.
+  play.own.blocked = true
+  play.client.seq = 2
+  play:ownSent(game, 1.05, { moveX = 0, moveY = 1, buttons = 2 }, true)
+  eq(#submitted, 2, "neutral release emitted once on entering pause")
+  eq(submitted[2].moveX, 0); eq(submitted[2].moveY, 0); eq(submitted[2].buttons, 0)
+  eq(play.own.padActive, nil)
+
+  play.client.seq = 3
+  play:ownSent(game, 1.10, { moveX = 0, moveY = 1, buttons = 2 }, true)
+  eq(#submitted, 2, "no further localPad submissions while blocked")
+
+  -- After unlock, localPad resumes normally.
+  play.own.blocked = nil
+  play.client.seq = 4
+  play:ownSent(game, 1.15, { moveX = -1, moveY = 0, buttons = 0 }, true)
+  eq(#submitted, 3, "localPad resumes cleanly on unlock")
+  eq(submitted[3].moveX, -1)
 end)
 
 print(("own_seat: %d passed, %d failed"):format(passed, failures))
