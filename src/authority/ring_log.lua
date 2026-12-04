@@ -45,7 +45,7 @@ local function normLevel(level)
 end
 
 local function sanitize(text, maxLen)
-  local s = tostring(text or ""):gsub("[\r\n]+", " "):gsub("%c", " ")
+  local s = tostring(text or ""):gsub("[\r\n]+", " "):gsub("[%z\1-\31\127]", " ")
   if #s > maxLen then s = s:sub(1, maxLen) end
   return s
 end

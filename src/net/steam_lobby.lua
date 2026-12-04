@@ -38,7 +38,7 @@ end
 -- no control characters, non-blank) from a Steam persona name or fallback.
 function SteamLobby.sanitizeName(raw, fallback)
   local candidate = type(raw) == "string" and raw or ""
-  candidate = candidate:gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
+  candidate = candidate:gsub("[%z\1-\31\127]", " "):gsub("^%s+", ""):gsub("%s+$", "")
   if #candidate > 64 then
     candidate = candidate:sub(1, 64):gsub("%s+$", "")
   end
@@ -46,7 +46,7 @@ function SteamLobby.sanitizeName(raw, fallback)
     return candidate
   end
   local fb = type(fallback) == "string" and fallback or "Player"
-  fb = fb:gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
+  fb = fb:gsub("[%z\1-\31\127]", " "):gsub("^%s+", ""):gsub("%s+$", "")
   if #fb > 64 then fb = fb:sub(1, 64) end
   if Messages.validPlayerName(fb) then return fb end
   return "Player"

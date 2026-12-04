@@ -202,7 +202,7 @@ local function call(st, g, name, args)
   if type(fn) ~= "function" then return false end
   local ok, result = pcall(fn, args)
   if not ok then
-    st.failures[name] = tostring(result):gsub("%c", " "):sub(1, 160)
+    st.failures[name] = tostring(result):gsub("[%z\1-\31\127]", " "):sub(1, 160)
     return false
   end
   return true, result

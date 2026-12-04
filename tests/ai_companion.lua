@@ -337,4 +337,72 @@ do
     "AI must auto-complete cutscene barrier in Crossroads local mode")
 end
 
+-- 9. UpdateLocalPad must ONLY run when aiLocked, scriptSample ~= nil, or diagnostics == true
+--    so human players do not grab SDL Index 0 with virtual controller H2T Scratch Neutral Observer.
+do
+  local function runPadCheck(opts)
+    local padCalls = 0
+    local now = 300.0
+    local cfg = {
+      playerName = opts.ai and "AI" or "Human",
+      aiCompanion = opts.ai == true,
+      diagnostics = opts.diag == true,
+      welcomeSeconds = 20,
+    }
+    local play = Play.new({ gettime = function() return now end }, cfg)
+    play.seat = 2
+    if opts.scripted then play.scriptSample = function() return { moveX = 0, moveY = 0, buttons = 0 } end end
+    play.view.hub = {
+      mode = opts.hubLocal and "local" or "view",
+      installs = 0, leaves = 0, chunks = 0, bytes = 0, versions = 0, commits = 0,
+      nacks = 0, errors = 0, staged = {}, stagedV = 0, checks = 0, reinstalls = 0,
+    }
+    play.view.snaps = { opts.hubLocal and { room = { name = "Hub_Main", mode = "local" }, ents = {} } or combatSnap }
+    play.client = {
+      playerId = 2, seq = 0, maxPlayers = 4,
+      streamMark = function() return 0 end,
+      poll = function() return {}, nil end,
+      sendInput = function(c, st) c.seq = c.seq + 1; return true end,
+      keepStream = function() return false end,
+      sendPartyVoice = function() return true end,
+      close = function() end,
+    }
+    local g = opts.hubLocal
+      and { CurrentHubRoom = { Name = "Hub_Main" }, HubRoomData = { Hub_Main = { Name = "Hub_Main" } }, GetLocation = function() return { X = 200, Y = 100 } end }
+      or { CurrentRun = { CurrentRoom = { Name = "F_Combat01" } }, GetLocation = function() return { X = 200, Y = 100 } end, GetAngle = function() return 0 end }
+    local game = {
+      ReadLocalInput = function() return { moveX = 0, moveY = 0, buttons = 0 } end,
+      SampleLocalControls = function() end,
+      UpdateLocalPad = function() padCalls = padCalls + 1; return "ready", 7 end,
+      UpdateOwnConfig = function() end,
+      LocalWeaponFires = function() return nil end,
+      HeroId = function() return 40000 end,
+      LocalHeroLocation = function() return 200, 100 end,
+      LocalHeroFacing = function() return 0 end,
+      ApplyOwnHud = function() return nil, 0 end,
+      SubmitLocalPad = function() return true end,
+    }
+    Guest.frame(Guest.new(), {
+      g = g, play = play, game = game, gateState = nil,
+      modules = { View = View, Own = Own, GuestUi = GuestUi },
+      config = cfg, log = { warning = function() end }, puppetReport = function() end,
+      gui = { is_open = function() return false end }, generation = 1, now = now,
+    })
+    return padCalls, play.own.padPhase
+  end
+
+  for _, hubLocal in ipairs({ false, true }) do
+    local cHuman, phaseHuman = runPadCheck({ hubLocal = hubLocal })
+    assert(cHuman == 0 and phaseHuman == "human-native",
+      ("human mode must skip UpdateLocalPad (hubLocal=%s)"):format(tostring(hubLocal)))
+    local cAi, phaseAi = runPadCheck({ ai = true, hubLocal = hubLocal })
+    assert(cAi == 1 and phaseAi == "ready",
+      ("AI mode must call UpdateLocalPad (hubLocal=%s)"):format(tostring(hubLocal)))
+    local cScript, _ = runPadCheck({ scripted = true, hubLocal = hubLocal })
+    assert(cScript == 1, ("scriptSample must call UpdateLocalPad (hubLocal=%s)"):format(tostring(hubLocal)))
+    local cDiag, _ = runPadCheck({ diag = true, hubLocal = hubLocal })
+    assert(cDiag == 1, ("diagnostics=true must call UpdateLocalPad (hubLocal=%s)"):format(tostring(hubLocal)))
+  end
+end
+
 print("ai_companion: PASS")

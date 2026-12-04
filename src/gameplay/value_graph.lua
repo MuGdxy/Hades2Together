@@ -24,7 +24,7 @@
 local Persist = { VERSION = 2, HEADER = "h2t-graph 2", READS = { ["h2t-graph 1"] = 1, ["h2t-graph 2"] = 2 } }
 
 local function esc(s)
-  return (s:gsub("[%%%s%c]", function(c) return ("%%%02X"):format(c:byte()) end))
+  return (s:gsub("[%%%s%z\1-\31\127]", function(c) return ("%%%02X"):format(c:byte()) end))
 end
 
 local function unesc(s)

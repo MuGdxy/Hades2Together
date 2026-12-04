@@ -216,7 +216,7 @@ local function finishTask(st, g, task, ok, err)
   if st.active == task then st.active = nil end
   if not ok and err ~= UiHelper.CANCEL_SENTINEL then
     st.errors = (st.errors or 0) + 1
-    st.lastError = tostring(err):gsub("%c", " "):sub(1, 120)
+    st.lastError = tostring(err):gsub("[%z\1-\31\127]", " "):sub(1, 120)
   end
 end
 
@@ -549,7 +549,7 @@ function RoomIntro.onBanner(st, g, bnr, inst, opts)
     local ok, err = pcall(fn, nil, stockArgs)
     if not ok then
       st.errors = (st.errors or 0) + 1
-      st.lastError = "banner:" .. tostring(err):gsub("%c", " "):sub(1, 100)
+      st.lastError = "banner:" .. tostring(err):gsub("[%z\1-\31\127]", " "):sub(1, 100)
       if type(g.SessionMapState) == "table" and g.SessionMapState.ShowingInfoBanner then
         g.SessionMapState.ShowingInfoBanner = false
       end
@@ -560,7 +560,7 @@ function RoomIntro.onBanner(st, g, bnr, inst, opts)
     local ok, err = pcall(g.thread, runner)
     if not ok then
       st.errors = (st.errors or 0) + 1
-      st.lastError = "banner_thread:" .. tostring(err):gsub("%c", " "):sub(1, 100)
+      st.lastError = "banner_thread:" .. tostring(err):gsub("[%z\1-\31\127]", " "):sub(1, 100)
       return false
     end
   else

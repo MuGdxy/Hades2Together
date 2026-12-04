@@ -747,7 +747,7 @@ local function finishTask(st, g, task, ok, err, sendCutscene)
   else
     runCleanupOnce(g, task)
     st.errors = (st.errors or 0) + 1
-    st.lastError = tostring(err):gsub("%c", " "):sub(1, 160)
+    st.lastError = tostring(err):gsub("[%z\1-\31\127]", " "):sub(1, 160)
     st.state = "error"
     if task.id ~= nil then
       recordHandled(st, task.id, "error")

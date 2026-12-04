@@ -1864,7 +1864,7 @@ test("D101: HubLocal mode runs UpdateLocalPad without dungeon View.update/Own.re
       Own = { frame = function() ownCalls = ownCalls + 1 end },
       Gate = Gate,
     },
-    config = {}, log = { warning = function() end }, puppetReport = function() end,
+    config = { diagnostics = true }, log = { warning = function() end }, puppetReport = function() end,
     gui = { is_open = function() return false end }, generation = 1, now = 1.0,
   })
   eq(padCalls, 1, "UpdateLocalPad called in HubLocal mode")

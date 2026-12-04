@@ -467,6 +467,18 @@ test("2. rom.data h2t_steam_* adapter normalization and name sanitization", func
   eq(SteamLobby.sanitizeName("   \r\n  ", "Melinoe"), "Melinoe", "blank steam name falls back")
   local longName = SteamLobby.sanitizeName(string.rep("A", 100), "Mel")
   assert(#longName <= 64 and Messages.validPlayerName(longName), "long name clamped to <=64 bytes")
+
+  -- UTF-8 Chinese name containing 0x90 ('向' = E5 90 91) must NOT trip UCRT %c / iscntrl(0x90) == true
+  local zhName = "\233\155\182\229\159\186\231\161\128\230\150\176\230\137\139\229\144\145\229\175\188" -- "零基础新手向导"
+  eq(Messages.validPlayerName(zhName), true, "validPlayerName accepts UTF-8 Chinese name with 0x90 bytes")
+  eq(SteamLobby.sanitizeName(zhName, "Player"), zhName, "sanitizeName preserves UTF-8 Chinese name intact")
+  eq(Messages.validPlayerName("a\0b"), false, "NUL still rejected")
+  eq(Messages.validPlayerName("a\nb"), false, "LF still rejected")
+  eq(Messages.validPlayerName("a\rb"), false, "CR still rejected")
+  eq(Messages.validPlayerName("a\031b"), false, "0x1F still rejected")
+  eq(Messages.validPlayerName("a\127b"), false, "DEL (0x7F) still rejected")
+  eq(SteamLobby.sanitizeName("\0\233\155\182\n\229\144\145\031\229\175\188\127", "Fallback"),
+    "\233\155\182 \229\144\145 \229\175\188", "sanitizeName strips ASCII control chars while keeping UTF-8")
 end)
 
 test("3. host creates lobby, publishes metadata, opens native invite dialog, tracks members", function()

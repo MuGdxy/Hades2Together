@@ -598,5 +598,58 @@ test("D125 Play:step silences ReadLocalInput while localPad pause tracking is ac
   eq(sent[3].moveX, 1); eq(sent[3].moveY, -1)
 end)
 
+test("Own.release clears H2TOwnSeat block upon returning from down state to Crossroads hub.mode == local", function()
+  local Guest = environment.import("client/guest.lua")
+  local Play = environment.import("client/play.lua")
+  local now = 50.0
+  local cfg = { playerName = "Host", diagnostics = false, welcomeSeconds = 20 }
+  local play = Play.new({ gettime = function() return now end }, cfg)
+  play.seat = SEAT
+  play.client = {
+    playerId = SEAT, seq = 0, maxPlayers = 4,
+    streamMark = function() return 0 end,
+    poll = function() return {}, nil end,
+    sendInput = function(c, st) c.seq = c.seq + 1; return true end,
+    keepStream = function() return false end,
+    close = function() end,
+  }
+  local g = engine(120, 200)
+  Own.record(play.own, 3, 120, 200, 0)
+  Own.frame(play.own, g, 1.0, snap(40, 3, 300, 310, { hp = 0, mhp = 30, mp = 0, mmp = 100 }), SEAT, 40000, false, nil, hudWriter(g))
+  eq(play.own.blocked, true, "down blocks own seat input")
+  eq(play.own.blockMode, "input", "AddInputBlock H2TOwnSeat active")
+  eq(count(g.calls, "AddInputBlock H2TOwnSeat"), 1)
+  eq(count(g.calls, "RemoveInputBlock H2TOwnSeat"), 0)
+
+  -- Transition back to Crossroads Hub_Main in local mode: Guest.frame must release H2TOwnSeat!
+  g.CurrentHubRoom = { Name = "Hub_Main" }
+  g.HubRoomData = { Hub_Main = { Name = "Hub_Main" } }
+  play.view.hub = {
+    mode = "local", map = "Hub_Main", peers = {},
+    installs = 1, leaves = 0, chunks = 0, bytes = 0, versions = 0, commits = 0, nacks = 0, errors = 0, staged = {}, stagedV = 0, checks = 0, reinstalls = 0,
+  }
+  play.view.snaps = { { tick = 41, room = { name = "Hub_Main", mode = "local" }, ents = {} } }
+  Guest.frame(Guest.new(), {
+    g = g, play = play,
+    game = {
+      ReadLocalInput = function() return { moveX = 0, moveY = 0, buttons = 0 } end,
+      SampleLocalControls = function() end,
+      UpdateLocalPad = function() error("human mode must not call UpdateLocalPad") end,
+      HeroId = function() return 40000 end,
+      LocalHeroLocation = function() return 300, 310 end,
+      LocalHeroFacing = function() return 0 end,
+    },
+    gateState = nil,
+    modules = { View = { names = function() return {} end }, Own = Own },
+    config = cfg, log = { warning = function() end }, puppetReport = function() end,
+    gui = { is_open = function() return false end }, generation = 1, now = now,
+  })
+  eq(count(g.calls, "RemoveInputBlock H2TOwnSeat"), 1, "RemoveInputBlock H2TOwnSeat called in Hub_Main local mode")
+  eq(play.own.blocked, nil, "own.blocked cleared on return to Crossroads")
+  eq(play.own.blockMode, nil, "own.blockMode cleared on return to Crossroads")
+  eq(play.own.pausedBy, nil, "own.pausedBy cleared on return to Crossroads")
+  eq(play.own.padPhase, "human-native", "human client leaves SDL Index 0 free")
+end)
+
 print(("own_seat: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end
