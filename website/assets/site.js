@@ -11,6 +11,7 @@ import {
 const locales = { en, "zh-CN": zhCN };
 const releaseApi = "https://api.github.com/repos/MuGdxy/Hades2Together/releases?per_page=100";
 const installerName = "Hades2Together-Setup.exe";
+const modArchivePattern = /^Hades2Together-Mod-[0-9A-Za-z._-]+\.zip$/;
 const assetPath = "/MuGdxy/Hades2Together/releases/download/";
 
 const copyElements = document.querySelectorAll("[data-copy]");
@@ -159,8 +160,8 @@ function renderLanguage() {
 function renderRelease() {
   const copy = locales[language];
   const releaseType = copy[release.prerelease ? "prerelease" : "release"];
-  const values = { tag: release.tag || "", releaseType };
-  const format = (template) => template.replace(/\{(tag|releaseType)\}/g, (_, key) => values[key]);
+  const values = { tag: release.tag || "", releaseType, assetName: release.assetName || installerName };
+  const format = (template) => template.replace(/\{(tag|releaseType|assetName)\}/g, (_, key) => values[key]);
 
   releaseTitle.textContent = format(copy[`${release.status}Title`]);
   releaseDetail.textContent = format(copy[`${release.status}Detail`]);
@@ -174,19 +175,25 @@ function renderRelease() {
 }
 
 function findInstaller(assets) {
+  let fallbackMod = null;
   for (const asset of assets) {
-    if (asset?.name !== installerName || asset.state !== "uploaded") continue;
+    if (asset?.state !== "uploaded" || typeof asset?.name !== "string") continue;
+    const isExe = asset.name === installerName;
+    const isModZip = !isExe && modArchivePattern.test(asset.name);
+    if (!isExe && !isModZip) continue;
 
     try {
       const url = new URL(asset.browser_download_url);
       if (url.origin === "https://github.com" && url.pathname.startsWith(assetPath)
-          && url.pathname.endsWith(`/${installerName}`)) {
-        return url.href;
+          && url.pathname.endsWith(`/${asset.name}`)) {
+        if (isExe) return { url: url.href, assetName: asset.name };
+        if (!fallbackMod) fallbackMod = { url: url.href, assetName: asset.name };
       }
     } catch {
       // Skip malformed download URLs.
     }
   }
+  return fallbackMod;
 }
 
 async function fetchRelease() {
@@ -220,8 +227,16 @@ async function fetchRelease() {
 
     for (const item of releases) {
       if (item?.draft !== false || !item.tag_name) continue;
-      const url = findInstaller(item.assets ?? []);
-      if (url) return { status: "ready", tag: item.tag_name, prerelease: item.prerelease, url };
+      const found = findInstaller(item.assets ?? []);
+      if (found) {
+        return {
+          status: "ready",
+          tag: item.tag_name,
+          prerelease: item.prerelease,
+          url: found.url,
+          assetName: found.assetName,
+        };
+      }
     }
     return { status: "missing", tag: latest.tag_name, prerelease: latest.prerelease };
   } catch {

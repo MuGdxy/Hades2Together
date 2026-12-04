@@ -135,7 +135,7 @@ export default {
   "errorTitle": "Release check unavailable offline",
   "errorDetail": "Could not reach the GitHub API right now. Open GitHub Releases directly to check available builds.",
   "readyTitle": "{tag} · {releaseType}",
-  "readyDetail": "Hades2Together-Setup.exe ready for download",
+  "readyDetail": "{assetName} ready for download",
   "prerelease": "prerelease",
   "release": "release"
 };

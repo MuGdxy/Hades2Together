@@ -135,7 +135,7 @@ export default {
   "errorTitle": "当前离线或无法连接 GitHub",
   "errorDetail": "未能连接到 GitHub 发布接口，请直接前往 GitHub 发布页查看可用版本。",
   "readyTitle": "{tag} · {releaseType}",
-  "readyDetail": "Hades2Together-Setup.exe 已就绪，可立即下载",
+  "readyDetail": "{assetName} 已就绪，可立即下载",
   "prerelease": "预发行版",
   "release": "正式版"
 };
