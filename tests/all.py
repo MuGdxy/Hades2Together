@@ -157,6 +157,8 @@ MANIFEST: list[Test] = [
     lua("milestone_state"),
     lua("boss"),
     lua("ai_companion", label="lua/ai_companion (D134 built-in pure-player AI companion combat, evasion, follow & cooperative modals)"),
+    Test("lua/agent_bridge (D135 pure-player AgentBridge file IPC, D107 enemy strip & agy/aiCompanion fallback)", "offline",
+         [[LUA, "tests/agent_bridge.lua", "{tmp}"]]),
     lua("milestone_presets_stock", SCRIPTS),
     lua("milestone_presets_a", SCRIPTS, label="lua/milestone_presets_a (M0 P0-P5 invariants and retail gating requirements)"),
     lua("milestone_presets_b", SCRIPTS, label="lua/milestone_presets_b (M0 S6-S11 area presets P6_base..P11 invariants & retail gates)"),

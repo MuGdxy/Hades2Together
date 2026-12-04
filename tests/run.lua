@@ -378,14 +378,22 @@ test("the release package has no test package code", function()
   pipe:close()
   local tokens = { "own-input.txt", "function Game:KillAll", "function Game:Enter", "F_Test", "inputs.txt",
     "function Game:SubmitLocalPad", "observerSnapshots", "stageName" }
+  -- D135: own-input.txt is the production pure-player AgentBridge IPC channel
+  -- (gated on config.aiCompanion == true and config.agentBridgeDir).
+  local allowedFileTokens = {
+    ["client/agent_bridge.lua"] = { ["own-input.txt"] = true },
+  }
   for path in listed:gmatch("[^\r\n]+") do
     local relative = path:gsub("\\", "/"):match("src/(.+)$")
     assert(not relative:match("^test/"), relative .. " belongs to the test package")
     local file = assert(io.open(path, "rb"))
     local source = file:read("*a")
     file:close()
+    local allowedForFile = allowedFileTokens[relative]
     for _, token in ipairs(tokens) do
-      if source:find(token, 1, true) then error(relative .. " contains " .. token) end
+      if not (allowedForFile and allowedForFile[token]) and source:find(token, 1, true) then
+        error(relative .. " contains " .. token)
+      end
     end
   end
 end)

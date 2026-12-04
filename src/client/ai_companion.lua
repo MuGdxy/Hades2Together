@@ -179,7 +179,7 @@ function AiCompanion:stepModals(play, snap, now)
   return false
 end
 
-function AiCompanion:step(play, now)
+function AiCompanion:step(play, now, opts)
   local view = play and play.view
   local snaps = view and view.snaps
   local snap = snaps and snaps[#snaps]
@@ -188,7 +188,8 @@ function AiCompanion:step(play, now)
     return { moveX = 0, moveY = 0, buttons = 0, aimX = 0, aimY = 0 }
   end
 
-  if self:stepModals(play, snap, now) then
+  local skipModals = type(opts) == "table" and opts.skipModals == true
+  if not skipModals and self:stepModals(play, snap, now) then
     return { moveX = 0, moveY = 0, buttons = 0, aimX = 0, aimY = 0 }
   end
 

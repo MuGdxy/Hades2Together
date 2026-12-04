@@ -1,0 +1,1119 @@
+-- Pure-player production IPC bridge for external agy dual-brain AI driver (D135).
+--
+-- Strictly pure-player (D040 / D107):
+--   * Active ONLY when config.aiCompanion == true and agentBridgeDir is valid
+--     and outside Saved Games / Hades II\Profile.
+--   * Exports ONLY this seat's own synced client observation to player-observe.json
+--     (zero authority peeks, zero forbidden enemy internal AI/skill/attack fields).
+--   * Reads ONLY pure-player inputs (own-input.txt) and pure-player modal file RPCs
+--     (guestui-cmd.txt, exit-vote.txt, talk.txt, player-thought.txt).
+
+local Aim = import("hack/aim.lua")
+local Actions = import("protocol/actions.lua")
+local BoonMenu = import("client/boon_menu.lua")
+local CutscenePlay = import("client/cutscene_play.lua")
+local CutsceneView = import("client/cutscene_view.lua")
+local DialogueView = import("client/dialogue_view.lua")
+local ExitPrompt = import("client/exit_prompt.lua")
+local RunClearView = import("client/run_clear_view.lua")
+
+local AgentBridge = {
+  OBSERVE_PERIOD = 0.14,          -- ~7 Hz observation export
+  INPUT_PERIOD = 0.04,            -- ~25 Hz input & RPC polling
+  EXTERNAL_IDLE_GRACE_SEC = 8.0,  -- seconds after last external agy activity before modal fallback resumes
+  MAX_EVENTS = 32,
+  VIEWPORT_HALF_W = 1050,
+  VIEWPORT_HALF_H = 650,
+}
+AgentBridge.__index = AgentBridge
+
+local function isFinite(v)
+  return type(v) == "number" and v == v and v > -math.huge and v < math.huge
+end
+
+local function clamp(v, lo, hi)
+  if v < lo then return lo end
+  if v > hi then return hi end
+  return v
+end
+
+-- ---- Path safety guard (D040: never touch retail Saved Games or Profile) ----
+
+function AgentBridge.pathAllowed(path)
+  if type(path) ~= "string" then return false, "invalid path" end
+  local trimmed = path:gsub("^%s+", ""):gsub("%s+$", "")
+  if trimmed == "" then return false, "empty path" end
+  local p = trimmed:gsub("/", "\\"):lower()
+  if p:find("\\saved games\\", 1, true) or p:match("\\saved games$") then
+    return false, "under Saved Games"
+  end
+  local home = ((os.getenv("HOMEDRIVE") or "") .. (os.getenv("HOMEPATH") or "")):gsub("/", "\\"):lower()
+  if home ~= "" and p:sub(1, #home + 13) == home .. "\\saved games" then
+    return false, "under the user's Saved Games"
+  end
+  if p:find("\\hades ii\\profile", 1, true) or p:match("\\hades ii\\profile$") then
+    return false, "under Hades II\\Profile"
+  end
+  return true
+end
+
+function AgentBridge.resolveDir(cfg)
+  if type(cfg) ~= "table" or cfg.aiCompanion ~= true then return nil end
+  local dir = type(cfg.agentBridgeDir) == "string" and cfg.agentBridgeDir or nil
+  if not dir or dir:match("^%s*$") then
+    local envDir = os.getenv("H2T_AGENT_BRIDGE_DIR")
+    if type(envDir) == "string" and not envDir:match("^%s*$") then dir = envDir end
+  end
+  if not dir or dir:match("^%s*$") then return nil end
+  return (dir:gsub("[/\\]+$", ""))
+end
+
+-- ---- Zero-dependency JSON encoder & decoder -------------------------------
+
+local JSON_ESCAPES = {
+  ['"'] = '\\"',
+  ["\\"] = "\\\\",
+  ["\b"] = "\\b",
+  ["\f"] = "\\f",
+  ["\n"] = "\\n",
+  ["\r"] = "\\r",
+  ["\t"] = "\\t",
+}
+
+local function jsonEscape(s)
+  return (tostring(s):gsub('[%z\1-\31"\\]', function(c)
+    return JSON_ESCAPES[c] or string.format("\\u%04x", c:byte())
+  end))
+end
+
+local function isArray(t)
+  local n = #t
+  local count = 0
+  for k in pairs(t) do
+    if type(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 then return false end
+    count = count + 1
+  end
+  return count == n
+end
+
+local function encodeJsonValue(v, depth, seen)
+  if depth > 16 then return "null" end
+  local tv = type(v)
+  if v == nil then return "null" end
+  if tv == "boolean" then return v and "true" or "false" end
+  if tv == "number" then
+    if not isFinite(v) then return "null" end
+    if v == 0 then return "0" end
+    if v % 1 == 0 and math.abs(v) < 4503599627370496 then
+      return string.format("%.0f", v)
+    end
+    return string.format("%.3f", v)
+  end
+  if tv == "string" then return '"' .. jsonEscape(v) .. '"' end
+  if tv ~= "table" then return "null" end
+  if seen[v] then return "null" end
+  if v._jsonEmptyArray then return "[]" end
+  if v._jsonEmptyObject then return "{}" end
+  seen[v] = true
+  local out
+  if isArray(v) and #v > 0 then
+    local parts = {}
+    for i = 1, #v do parts[i] = encodeJsonValue(v[i], depth + 1, seen) end
+    out = "[" .. table.concat(parts, ",") .. "]"
+  else
+    local keys = {}
+    for k in pairs(v) do
+      if type(k) == "string" or type(k) == "number" then keys[#keys + 1] = k end
+    end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    local parts = {}
+    for _, k in ipairs(keys) do
+      parts[#parts + 1] = '"' .. jsonEscape(tostring(k)) .. '":' .. encodeJsonValue(v[k], depth + 1, seen)
+    end
+    out = "{" .. table.concat(parts, ",") .. "}"
+  end
+  seen[v] = nil
+  return out
+end
+
+function AgentBridge.jsonEncode(v)
+  return encodeJsonValue(v, 0, {})
+end
+
+local DECODE_ESCAPES = {
+  ['"'] = '"',
+  ["\\"] = "\\",
+  ["/"] = "/",
+  b = "\b",
+  f = "\f",
+  n = "\n",
+  r = "\r",
+  t = "\t",
+}
+
+local function utf8FromCodepoint(cp)
+  if cp <= 0x7F then
+    return string.char(cp)
+  elseif cp <= 0x7FF then
+    return string.char(0xC0 + math.floor(cp / 64), 0x80 + (cp % 64))
+  elseif cp <= 0xFFFF then
+    return string.char(0xE0 + math.floor(cp / 4096), 0x80 + (math.floor(cp / 64) % 64), 0x80 + (cp % 64))
+  elseif cp <= 0x10FFFF then
+    return string.char(
+      0xF0 + math.floor(cp / 262144),
+      0x80 + (math.floor(cp / 4096) % 64),
+      0x80 + (math.floor(cp / 64) % 64),
+      0x80 + (cp % 64)
+    )
+  end
+  return ""
+end
+
+local function decodeJsonAt(str, pos, depth)
+  if depth > 16 then error("json nesting limit") end
+  pos = str:match("^[ \t\r\n]*()", pos)
+  local ch = str:sub(pos, pos)
+  if ch == "" then error("unexpected end of json") end
+  if ch == '"' then
+    pos = pos + 1
+    local out = {}
+    while pos <= #str do
+      local c = str:sub(pos, pos)
+      if c == '"' then return table.concat(out), pos + 1 end
+      if c == "\\" then
+        local esc = str:sub(pos + 1, pos + 1)
+        if esc == "" then error("unterminated escape") end
+        if DECODE_ESCAPES[esc] then
+          out[#out + 1] = DECODE_ESCAPES[esc]
+          pos = pos + 2
+        elseif esc == "u" then
+          local hex = str:sub(pos + 2, pos + 5)
+          if not hex:match("^[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]$") then
+            error("invalid unicode escape")
+          end
+          local cp = tonumber(hex, 16)
+          pos = pos + 6
+          if cp >= 0xD800 and cp <= 0xDBFF and str:sub(pos, pos + 1) == "\\u" then
+            local hex2 = str:sub(pos + 2, pos + 5)
+            local cp2 = hex2:match("^[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]$") and tonumber(hex2, 16)
+            if cp2 and cp2 >= 0xDC00 and cp2 <= 0xDFFF then
+              cp = 0x10000 + (cp - 0xD800) * 1024 + (cp2 - 0xDC00)
+              pos = pos + 6
+            end
+          end
+          out[#out + 1] = utf8FromCodepoint(cp)
+        else
+          error("invalid escape")
+        end
+      elseif c:byte() < 0x20 then
+        error("control character in string")
+      else
+        local nextStop = str:find('["\\\0-\31]', pos)
+        if not nextStop then error("unterminated string") end
+        out[#out + 1] = str:sub(pos, nextStop - 1)
+        pos = nextStop
+      end
+    end
+    error("unterminated string")
+  elseif ch == "{" then
+    pos = str:match("^[ \t\r\n]*()", pos + 1)
+    local obj = {}
+    if str:sub(pos, pos) == "}" then return obj, pos + 1 end
+    while true do
+      if str:sub(pos, pos) ~= '"' then error("expected object key") end
+      local key
+      key, pos = decodeJsonAt(str, pos, depth + 1)
+      pos = str:match("^[ \t\r\n]*()", pos)
+      if str:sub(pos, pos) ~= ":" then error("expected ':'") end
+      local val
+      val, pos = decodeJsonAt(str, pos + 1, depth + 1)
+      obj[key] = val
+      pos = str:match("^[ \t\r\n]*()", pos)
+      local sep = str:sub(pos, pos)
+      if sep == "}" then return obj, pos + 1 end
+      if sep ~= "," then error("expected ',' or '}'") end
+      pos = str:match("^[ \t\r\n]*()", pos + 1)
+    end
+  elseif ch == "[" then
+    pos = str:match("^[ \t\r\n]*()", pos + 1)
+    local list = {}
+    if str:sub(pos, pos) == "]" then return list, pos + 1 end
+    while true do
+      local val
+      val, pos = decodeJsonAt(str, pos, depth + 1)
+      list[#list + 1] = val
+      pos = str:match("^[ \t\r\n]*()", pos)
+      local sep = str:sub(pos, pos)
+      if sep == "]" then return list, pos + 1 end
+      if sep ~= "," then error("expected ',' or ']'") end
+      pos = pos + 1
+    end
+  elseif str:sub(pos, pos + 3) == "true" then
+    return true, pos + 4
+  elseif str:sub(pos, pos + 4) == "false" then
+    return false, pos + 5
+  elseif str:sub(pos, pos + 3) == "null" then
+    return nil, pos + 4
+  else
+    local numText, nextPos = str:match("^(%-?%d+%.?%d*[eE]?[%+%-]?%d*)()", pos)
+    if not numText or numText == "" or numText:match("^%-?0%d") or numText:match("%.$") or numText:match("[eE][%+%-]?$") then
+      error("invalid json token")
+    end
+    local num = tonumber(numText)
+    if not isFinite(num) then error("invalid json number") end
+    return num, nextPos
+  end
+end
+
+function AgentBridge.jsonDecode(str)
+  if type(str) ~= "string" or str == "" then return nil, "empty json" end
+  local ok, val, pos = pcall(decodeJsonAt, str, 1, 0)
+  if not ok then return nil, val end
+  local tail = str:match("^[ \t\r\n]*()", pos)
+  if tail <= #str then return nil, "trailing json characters" end
+  return val
+end
+
+-- ---- File I/O helpers -----------------------------------------------------
+
+local function joinPath(dir, name)
+  local sep = dir:find("\\", 1, true) and "\\" or "/"
+  return dir .. sep .. name
+end
+
+local function readFile(path)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local text = f:read("*a")
+  f:close()
+  return text
+end
+
+local function atomicWrite(path, text)
+  local tmp = path .. ".tmp"
+  local f, err = io.open(tmp, "wb")
+  if not f then return false, err or "open failed" end
+  f:write(text)
+  f:close()
+  os.remove(path)
+  local ok, rerr = os.rename(tmp, path)
+  if not ok then
+    pcall(os.remove, tmp)
+    return false, rerr or "rename failed"
+  end
+  return true
+end
+
+local function arr(t)
+  if type(t) ~= "table" or #t == 0 then return { _jsonEmptyArray = true } end
+  return t
+end
+
+-- ---- Constructor ----------------------------------------------------------
+
+function AgentBridge.new(opts)
+  opts = type(opts) == "table" and opts or {}
+  local dir = type(opts.dir) == "string" and opts.dir ~= "" and opts.dir
+    or AgentBridge.resolveDir(opts.config)
+  if not dir then return nil, "disabled" end
+  local allowed, why = AgentBridge.pathAllowed(dir)
+  if not allowed then return nil, "refused agentBridgeDir " .. tostring(dir) .. ": " .. tostring(why) end
+  local cleanDir = (dir:gsub("[/\\]+$", ""))
+  return setmetatable({
+    dir = cleanDir,
+    observePeriod = tonumber(opts.observePeriod) or AgentBridge.OBSERVE_PERIOD,
+    inputPeriod = tonumber(opts.inputPeriod) or AgentBridge.INPUT_PERIOD,
+    idleGraceSec = tonumber(opts.idleGraceSec) or AgentBridge.EXTERNAL_IDLE_GRACE_SEC,
+    nextObserveAt = 0,
+    nextInputAt = 0,
+    lastInputCid = 0,
+    lastGuestUiCid = nil,
+    lastExitCid = nil,
+    lastTalkCid = nil,
+    lastThoughtCid = nil,
+    lastExternalAt = nil,
+    segments = nil,
+    segmentIndex = 1,
+    segmentAt = 0,
+    segmentFresh = nil,
+    releasePending = nil,
+    heldButtons = 0,
+    thought = nil,
+    events = { seq = 0, list = {}, prev = {}, init = false },
+  }, AgentBridge)
+end
+
+function AgentBridge:filePath(name)
+  return joinPath(self.dir, name)
+end
+
+function AgentBridge:isExternalActive(now)
+  if self.segments ~= nil then return true end
+  if type(self.lastExternalAt) ~= "number" or type(now) ~= "number" then return false end
+  return (now - self.lastExternalAt) <= self.idleGraceSec
+end
+
+-- ---- Input script parsing & sampling (own-input.txt) ----------------------
+
+function AgentBridge.parseInputCommand(text)
+  if type(text) ~= "string" then return nil, "no text" end
+  local lines = {}
+  for line in text:gmatch("[^\r\n]+") do
+    if line:match("%S") then lines[#lines + 1] = line end
+  end
+  local cidText = lines[1] and lines[1]:match("^%s*(%d+)%s*$")
+  local cid = cidText and tonumber(cidText) or nil
+  if not cid then return nil, "missing cid" end
+  local segments = {}
+  for i = 2, #lines do
+    local x, y, b, s, a = lines[i]:match("^%s*(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s*(%S*)%s*$")
+    x, y, b, s = tonumber(x), tonumber(y), tonumber(b), tonumber(s)
+    if not (isFinite(x) and isFinite(y) and isFinite(b) and isFinite(s)) then
+      return nil, "bad segment line " .. i
+    end
+    local mx = clamp(x, -1, 1)
+    local my = clamp(y, -1, 1)
+    local btn = math.floor(clamp(b, 0, 63) + 0.5)
+    local sec = clamp(s, 0.02, 10.0)
+    local aimDeg, aimX, aimY = nil, 0, 0
+    if a and a ~= "" then
+      local deg = tonumber(a)
+      if not isFinite(deg) then return nil, "bad aimDeg line " .. i end
+      aimDeg = deg % 360
+      aimX, aimY = Aim.axes(aimDeg)
+    end
+    segments[#segments + 1] = {
+      moveX = mx,
+      moveY = my,
+      buttons = btn,
+      seconds = sec,
+      aimDeg = aimDeg,
+      aimX = aimX or 0,
+      aimY = aimY or 0,
+    }
+  end
+  return { cid = cid, segments = segments }
+end
+
+function AgentBridge:pollInput(now)
+  if type(now) == "number" and now < self.nextInputAt then return false end
+  self.nextInputAt = (now or 0) + self.inputPeriod
+  local text = readFile(self:filePath("own-input.txt"))
+  if not text then return false end
+  local cmd, err = AgentBridge.parseInputCommand(text)
+  if not cmd then
+    self.inputError = err
+    return false
+  end
+  if cmd.cid <= (self.lastInputCid or 0) then return false end
+  self.inputError = nil
+  self.lastInputCid = cmd.cid
+  self.lastExternalAt = now or os.clock()
+  if #cmd.segments == 0 then
+    self.segments = nil
+    self.releasePending = true
+  else
+    self.segments = cmd.segments
+    self.segmentIndex = 1
+    self.segmentAt = now or 0
+    self.segmentFresh = true
+    self.releasePending = nil
+  end
+  return true
+end
+
+function AgentBridge:sample(now)
+  local segments = self.segments
+  if not segments then
+    if self.releasePending then
+      self.releasePending = nil
+      self.heldButtons = 0
+      return { moveX = 0, moveY = 0, buttons = 0, aimX = 0, aimY = 0 }
+    end
+    return nil
+  end
+  local seg = segments[self.segmentIndex]
+  local held, taps = self.heldButtons or 0, nil
+  if seg and self.segmentFresh then
+    taps = Actions.edges(held, seg.buttons, taps)
+    held = seg.buttons
+  end
+  self.segmentFresh = nil
+  while seg and (now - self.segmentAt) >= seg.seconds do
+    self.segmentAt = self.segmentAt + seg.seconds
+    self.segmentIndex = self.segmentIndex + 1
+    seg = segments[self.segmentIndex]
+    if seg then
+      taps = Actions.edges(held, seg.buttons, taps)
+      held = seg.buttons
+    end
+  end
+  if not seg then
+    self.segments = nil
+    self.heldButtons = 0
+    return { moveX = 0, moveY = 0, buttons = 0, aimX = 0, aimY = 0, taps = taps }
+  end
+  self.heldButtons = held
+  return {
+    moveX = seg.moveX,
+    moveY = seg.moveY,
+    buttons = seg.buttons,
+    aimX = seg.aimX,
+    aimY = seg.aimY,
+    aimDeg = seg.aimDeg,
+    taps = taps,
+  }
+end
+
+-- ---- Thought parsing (player-thought.txt) ---------------------------------
+
+function AgentBridge:pollThought(now)
+  local raw = readFile(self:filePath("player-thought.txt"))
+  if not raw then return end
+  local trimmed = raw:gsub("^%s+", ""):gsub("%s+$", "")
+  if trimmed == "" then return end
+  local parsed
+  if trimmed:sub(1, 1) == "{" then
+    local obj = AgentBridge.jsonDecode(trimmed)
+    if type(obj) == "table" and obj.id ~= nil then
+      parsed = {
+        id = obj.id,
+        text = type(obj.text) == "string" and obj.text or "",
+        stance = type(obj.stance) == "string" and obj.stance or "balanced",
+        ttl = tonumber(obj.ttl) or 20,
+        personaTag = type(obj.personaTag) == "string" and obj.personaTag or nil,
+      }
+    end
+  else
+    local first, rest = raw:match("^([^\r\n]+)\r?\n?(.*)$")
+    if first then
+      local id, stance, ttl = first:match("^%s*(%S+)%s+(%S+)%s*(%S*)%s*$")
+      if id then
+        parsed = {
+          id = tonumber(id) or id,
+          stance = stance or "balanced",
+          ttl = tonumber(ttl) or 20,
+          text = (rest or ""):gsub("[\r\n]+$", ""),
+          personaTag = nil,
+        }
+      end
+    end
+  end
+  if not parsed then return end
+  local key = tostring(parsed.id)
+  if key ~= self.lastThoughtCid then
+    self.lastThoughtCid = key
+    parsed.receivedAt = now
+    self.thought = parsed
+  end
+end
+
+function AgentBridge:activeThought(now)
+  local t = self.thought
+  if not t then return nil end
+  if t.stance == "clear" or t.text == "" then return nil end
+  if t.ttl and t.ttl > 0 and t.receivedAt and (now - t.receivedAt) > t.ttl then
+    return nil
+  end
+  return {
+    id = t.id,
+    text = t.text,
+    stance = t.stance,
+    ttl = t.ttl,
+    personaTag = t.personaTag,
+  }
+end
+
+-- ---- Modal file RPCs (guestui-cmd.txt, exit-vote.txt, talk.txt) -----------
+
+local function writeReply(path, cid, ok, detail)
+  local tag = ok and "ok" or "err"
+  local suffix = detail and detail ~= "" and (" " .. tostring(detail)) or ""
+  atomicWrite(path, ("%s %s%s\n"):format(tostring(cid), tag, suffix))
+end
+
+function AgentBridge:pollGuestUi(play, client, now, g)
+  local raw = readFile(self:filePath("guestui-cmd.txt"))
+  if not raw then return end
+  local line = raw:match("^([^\r\n]+)") or ""
+  local words = {}
+  for w in line:gmatch("%S+") do words[#words + 1] = w end
+  local cid = words[1]
+  if not cid or cid == self.lastGuestUiCid then return end
+  self.lastGuestUiCid = cid
+  self.lastExternalAt = now
+
+  local replyPath = self:filePath("guestui-reply.txt")
+  if not client or (play and play.connection ~= "joined") then
+    return writeReply(replyPath, cid, false, "seat_not_connected")
+  end
+
+  local view = play and play.view or {}
+  local verb = words[2]
+  local ok, why
+  if verb == "click" and words[3] == "boon" and tonumber(words[4]) then
+    local idx = tonumber(words[4])
+    if view.boonMenu and type(view.chooseBoon) == "function" and view.boonMenu.opts and view.boonMenu.opts[idx] then
+      ok, why = BoonMenu.click(view.boonMenu, idx, view.chooseBoon)
+    elseif view.ownBoon and type(view.ownBoon.opts) == "table" and view.ownBoon.opts[idx] and type(client.chooseBoon) == "function" then
+      local opt = view.ownBoon.opts[idx]
+      local optName = type(opt) == "table" and (opt.n or opt.name) or opt
+      ok, why = client:chooseBoon(optName or idx, view.ownBoon.op)
+    else
+      ok, why = nil, "no_boon_option"
+    end
+  elseif verb == "boon" and words[3] then
+    if type(client.chooseBoon) == "function" then
+      ok, why = client:chooseBoon(words[3], words[4])
+    else
+      ok, why = nil, "chooseBoon_unavailable"
+    end
+  elseif verb == "cutscene" and (words[3] == "skip" or words[3] == "done") then
+    if words[3] == "skip" and view.cutscenePlay then
+      pcall(CutscenePlay.cancel, view.cutscenePlay, type(g) == "table" and g or self.lastGame, "skipped")
+    end
+    if words[3] == "skip" and type(client.cutsceneSkip) == "function" then
+      ok, why = client:cutsceneSkip()
+    elseif type(client.cutscene) == "function" then
+      if words[4] and tonumber(words[4]) then
+        ok, why = client:cutscene(tonumber(words[4]), words[3])
+      else
+        ok, why = client:cutscene(words[3])
+      end
+    else
+      ok, why = nil, "cutscene_unavailable"
+    end
+  elseif verb == "runclear" and words[3] == "close" then
+    if type(client.runClearClose) == "function" then
+      ok, why = client:runClearClose()
+    elseif type(client.closeRunClear) == "function" then
+      ok, why = client:closeRunClear()
+    else
+      ok, why = nil, "runclear_unavailable"
+    end
+  elseif verb == "click" then
+    local kind = words[3]
+    if kind == "exit" and words[4] and view.exitPrompt then
+      ok, why = ExitPrompt.click(view.exitPrompt, words[4], view.exitVote)
+    elseif kind == "talk" and words[4] and view.talkView then
+      ok, why = DialogueView.click(view.talkView, words[4], tonumber(words[5]), view.talk)
+    elseif kind == "runclear" then
+      if view.runClear and type(view.closeRunClear) == "function" then
+        ok, why = RunClearView.clickClose(view.runClear, view.closeRunClear)
+      elseif type(client.closeRunClear) == "function" then
+        ok, why = client:closeRunClear()
+      end
+    elseif kind == "cutscene" and view.cutsceneView then
+      if words[4] == "done" then
+        ok, why = CutsceneView.reportDone(view.cutsceneView, view.cutscene)
+      else
+        ok, why = CutsceneView.clickSkip(view.cutsceneView, view.cutscene)
+      end
+    else
+      ok, why = nil, "unknown_click_target"
+    end
+  else
+    ok, why = nil, "unknown_guestui_verb"
+  end
+
+  local detail = ("seat=%s verb=%s"):format(tostring(play and play.seat), tostring(verb))
+  if not ok then detail = detail .. " reason=" .. tostring(why or "failed"):gsub("%s+", "_") end
+  writeReply(replyPath, cid, ok == true, detail)
+end
+
+function AgentBridge:pollExitVote(play, client, now)
+  local raw = readFile(self:filePath("exit-vote.txt"))
+  if not raw then return end
+  local line = raw:match("^([^\r\n]+)") or ""
+  local words = {}
+  for w in line:gmatch("%S+") do words[#words + 1] = w end
+  local cid = words[1]
+  if not cid or cid == self.lastExitCid then return end
+  self.lastExitCid = cid
+  self.lastExternalAt = now
+
+  local replyPath = self:filePath("exit-vote-reply.txt")
+  if not client or (play and play.connection ~= "joined") then
+    return writeReply(replyPath, cid, false, "seat_not_connected")
+  end
+  local op = words[2] and words[2]:lower() or ""
+  local doorStr = words[3] or ""
+  local door = doorStr ~= "" and tonumber(doorStr) or nil
+  local ok, why
+  if doorStr ~= "" and not door then
+    ok, why = nil, "invalid_door"
+  elseif type(client.exitVote) == "function" then
+    ok, why = client:exitVote(op, door)
+  else
+    ok, why = nil, "exitVote_unavailable"
+  end
+  local detail = ("seat=%s op=%s door=%s"):format(tostring(play and play.seat), op ~= "" and op or "none",
+    doorStr ~= "" and doorStr or "none")
+  if not ok then detail = detail .. " reason=" .. tostring(why or "failed"):gsub("%s+", "_") end
+  writeReply(replyPath, cid, ok == true, detail)
+end
+
+function AgentBridge:pollTalk(play, client, now)
+  local raw = readFile(self:filePath("talk.txt"))
+  if not raw then return end
+  local line = raw:match("^([^\r\n]+)") or ""
+  local words = {}
+  for w in line:gmatch("%S+") do words[#words + 1] = w end
+  local cid = words[1]
+  if not cid or cid == self.lastTalkCid then return end
+  self.lastTalkCid = cid
+  self.lastExternalAt = now
+
+  local replyPath = self:filePath("talk-reply.txt")
+  if not client or (play and play.connection ~= "joined") then
+    return writeReply(replyPath, cid, false, "seat_not_connected")
+  end
+  local op = words[2] and words[2]:lower() or ""
+  local kStr = words[3] or ""
+  local idx = kStr ~= "" and tonumber(kStr) or nil
+  local ok, why
+  if kStr ~= "" and not idx then
+    ok, why = nil, "invalid_choice"
+  elseif op == "advance" and type(client.talkAdvance) == "function" then
+    ok, why = client:talkAdvance()
+  elseif op == "vote" and type(client.talkVote) == "function" then
+    ok, why = client:talkVote(idx)
+  elseif op == "choose" and type(client.talkChoose) == "function" then
+    ok, why = client:talkChoose(idx)
+  elseif type(client.talk) == "function" then
+    ok, why = client:talk(op, idx)
+  else
+    ok, why = nil, "talk_unavailable"
+  end
+  local detail = ("seat=%s op=%s k=%s"):format(tostring(play and play.seat), op ~= "" and op or "none",
+    kStr ~= "" and kStr or "none")
+  if not ok then detail = detail .. " reason=" .. tostring(why or "failed"):gsub("%s+", "_") end
+  writeReply(replyPath, cid, ok == true, detail)
+end
+
+-- ---- Pure-player observation builder (D107 / cli.py build_player_view) ---
+
+local function displayNameOf(g, key)
+  if type(key) ~= "string" or key == "" then return nil end
+  if type(g) == "table" and type(g.GetDisplayName) == "function" then
+    local ok, txt = pcall(g.GetDisplayName, { Text = key })
+    if ok and type(txt) == "string" and txt ~= "" and txt ~= key then return txt end
+  end
+  return nil
+end
+
+local function normalizeBlockReasons(blk)
+  local out, seen = {}, {}
+  local function add(r)
+    if type(r) == "string" and r ~= "" and not seen[r] then
+      seen[r] = true
+      out[#out + 1] = r
+    end
+  end
+  if type(blk) == "string" then
+    add(blk)
+  elseif type(blk) == "table" then
+    for _, v in ipairs(blk) do add(v) end
+    for k, v in pairs(blk) do
+      if type(k) == "string" and v == true then add(k) end
+    end
+  end
+  table.sort(out)
+  return out
+end
+
+local function hasReason(list, target)
+  for _, r in ipairs(list) do
+    if r == target then return true end
+  end
+  return false
+end
+
+function AgentBridge:buildObserve(play, snap, now, g)
+  local view = type(play) == "table" and type(play.view) == "table" and play.view or {}
+  local own = type(play) == "table" and type(play.own) == "table" and play.own or {}
+  if not snap then
+    local snaps = type(view.snaps) == "table" and view.snaps or {}
+    snap = snaps[#snaps]
+  end
+  local seat = play and play.seat or view.seat
+  local room = type(snap) == "table" and type(snap.room) == "table" and snap.room or nil
+  local hud = type(snap) == "table" and type(snap.hud) == "table" and seat and snap.hud[seat] or nil
+  if type(hud) ~= "table" then hud = nil end
+
+  local bossById, bossBars = {}, {}
+  if room and type(room.boss) == "table" then
+    for _, b in ipairs(room.boss) do
+      if type(b) == "table" then
+        if type(b.id) == "number" then bossById[b.id] = b end
+        bossBars[#bossBars + 1] = {
+          id = b.id, name = b.name, hp = b.hp, maxHp = b.mhp,
+          armor = b.arm or 0, maxArmor = b.marm or 0,
+          shields = b.sh or 0, stage = b.st, stages = b.sts,
+          phase = b.ph, phases = b.phs, group = b.grp == true,
+          invulnerable = b.inv == true,
+        }
+      end
+    end
+  end
+
+  local hub = type(view.hub) == "table" and view.hub or nil
+  g = type(g) == "table" and g or self.lastGame
+  local isLocalHub = (hub and hub.mode == "local") or (room and room.mode == "local") or false
+  local localMap = (type(g) == "table" and type(g.CurrentHubRoom) == "table" and type(g.CurrentHubRoom.Name) == "string" and g.CurrentHubRoom.Name)
+    or (hub and type(hub.map) == "string" and hub.map) or nil
+
+  local heroEnt, heroKey = nil, nil
+  local allies, enemies, npcs, rewards, doors, shopItems, projectiles = {}, {}, {}, {}, {}, {}, {}
+  local ents = type(snap) == "table" and type(snap.ents) == "table" and snap.ents or {}
+
+  if not isLocalHub then
+    for _, e in ipairs(ents) do
+      if type(e) == "table" and e.c == "hero" and e.s == seat then
+        heroEnt, heroKey = e, e.k
+        break
+      end
+    end
+    for _, e in ipairs(ents) do
+      if type(e) == "table" then
+        if e.c == "hero" and e.s ~= seat then
+          local ahud = type(snap.hud) == "table" and e.s and snap.hud[e.s] or nil
+          if type(ahud) ~= "table" then ahud = nil end
+          allies[#allies + 1] = {
+            seat = e.s, key = e.k, id = e.id, x = e.x, y = e.y, facing = e.a,
+            name = (type(snap.names) == "table" and type(snap.names[e.s]) == "string" and snap.names[e.s]) or nil,
+            hp = ahud and ahud.hp or e.hp, maxHp = ahud and ahud.mhp or e.mhp,
+            alive = (e.al ~= false) and not (ahud and type(ahud.hp) == "number" and ahud.hp <= 0),
+          }
+        elseif e.c == "unit" then
+          local isEnemy = (type(e.hp) == "number" or type(e.mhp) == "number")
+          if isEnemy then
+            local bar = type(e.id) == "number" and bossById[e.id] or nil
+            local alive = (e.al ~= false) and (type(e.hp) ~= "number" or e.hp > 0)
+            -- D107: ONLY player-visible fields (never act/skills/attacks/aiState/cooldowns/abilities/behavior/nextAttack/weapon/moveSet).
+            enemies[#enemies + 1] = {
+              id = e.id, key = e.k, type = e.n or "Unknown",
+              x = e.x, y = e.y, hp = e.hp, maxHp = e.mhp,
+              armor = bar and bar.arm or 0,
+              alive = alive,
+            }
+          else
+            npcs[#npcs + 1] = {
+              key = e.k, id = e.id, type = e.n or "NPC",
+              x = e.x, y = e.y, facing = e.a, interactable = true,
+            }
+          end
+        elseif e.c == "obj" then
+          if e.sub == "door" then
+            doors[#doors + 1] = {
+              key = e.k, id = e.id, type = e.n or "Door", sub = e.sub,
+              state = e.st, x = e.x, y = e.y, interactable = (e.st == "unlocked"),
+            }
+          elseif e.sub == "loot" or e.sub == "pickup" then
+            rewards[#rewards + 1] = {
+              key = e.k, id = e.id, type = e.n or e.sub, sub = e.sub,
+              state = e.st, x = e.x, y = e.y, interactable = (e.st == "present"),
+            }
+          elseif e.sub == "shop" or e.sub == "well" or e.sub == "fountain" or e.st == "available" then
+            shopItems[#shopItems + 1] = {
+              key = e.k, id = e.id, type = e.n or e.sub or "Interactable", sub = e.sub,
+              state = e.st, x = e.x, y = e.y, interactable = (e.st == "present" or e.st == "unlocked" or e.st == "available"),
+            }
+          end
+        elseif e.c == "proj" then
+          if heroKey == nil or e.o ~= heroKey then
+            projectiles[#projectiles + 1] = {
+              key = e.k, type = e.n or "Projectile", owner = e.o,
+              hostile = true, x = e.x, y = e.y, angle = e.a, speed = e.spd, range = e.rng,
+            }
+          end
+        end
+      end
+    end
+  else
+    for _, peer in ipairs(hub and type(hub.peers) == "table" and hub.peers or {}) do
+      if type(peer) == "table" and peer.s ~= seat and (not localMap or peer.map == localMap) then
+        allies[#allies + 1] = {
+          seat = peer.s, key = "peer:" .. tostring(peer.s), id = peer.s,
+          name = (type(peer.name) == "string" and peer.name ~= "" and peer.name) or nil,
+          x = peer.x, y = peer.y, facing = peer.a,
+          hp = nil, maxHp = nil, alive = true,
+        }
+      end
+    end
+    if type(g) == "table" and type(g.MapState) == "table" and type(g.MapState.ActiveObstacles) == "table" and type(g.GetLocation) == "function" then
+      for oid, obj in pairs(g.MapState.ActiveObstacles) do
+        if type(obj) == "table" and (obj.OnUsedFunctionName == "DeathAreaSwitchRoom" or obj.OnUsedFunctionName == "UseEscapeDoor") then
+          local okLoc, pt = pcall(g.GetLocation, { Id = oid })
+          local dx = okLoc and type(pt) == "table" and (pt.X or pt.x) or nil
+          local dy = okLoc and type(pt) == "table" and (pt.Y or pt.y) or nil
+          if isFinite(dx) and isFinite(dy) then
+            local ox = isFinite(obj.InteractOffsetX) and obj.InteractOffsetX or 0
+            local oy = isFinite(obj.InteractOffsetY) and obj.InteractOffsetY or 0
+            local args = type(obj.OnUsedFunctionArgs) == "table" and obj.OnUsedFunctionArgs or {}
+            local blocked = obj.BlockedByNarrative == true
+            doors[#doors + 1] = {
+              key = "hubdoor:" .. tostring(oid), id = oid,
+              type = (type(obj.Name) == "string" and obj.Name ~= "" and obj.Name) or obj.OnUsedFunctionName,
+              sub = "hub_door", func = obj.OnUsedFunctionName,
+              targetMap = type(args.Name) == "string" and args.Name or nil,
+              startingBiome = type(args.StartingBiome) == "string" and args.StartingBiome or nil,
+              state = blocked and "locked" or "unlocked",
+              x = dx, y = dy, useX = dx + ox, useY = dy + oy,
+              interactDistance = isFinite(obj.InteractDistance) and obj.InteractDistance or 250,
+              interactable = not blocked,
+            }
+          end
+        end
+      end
+    end
+  end
+
+  local traits, weapon = {}, nil
+  local ownCfg = type(view.ownConfig) == "table" and type(view.ownConfig.cfg) == "table" and view.ownConfig.cfg or nil
+  if ownCfg then
+    weapon = ownCfg.w
+    for _, tr in ipairs(type(ownCfg.tr) == "table" and ownCfg.tr or {}) do
+      if type(tr) == "table" and type(tr.n) == "string" then
+        traits[#traits + 1] = { name = tr.n, rarity = tr.r, level = tr.l }
+      end
+    end
+  end
+
+  local wallet = {}
+  local wal = type(view.ownWallet) == "table" and view.ownWallet or nil
+  local resMap = wal and (type(wal.resources) == "table" and wal.resources or (type(wal.r) == "table" and wal.r)) or nil
+  if type(resMap) == "table" then
+    for k, v in pairs(resMap) do
+      if type(k) == "string" and isFinite(v) then wallet[k] = v end
+    end
+  end
+
+  local boonModal = nil
+  if type(view.ownBoon) == "table" and type(view.ownBoon.opts) == "table" and #view.ownBoon.opts > 0 then
+    local opts = {}
+    for i, o in ipairs(view.ownBoon.opts) do
+      opts[#opts + 1] = {
+        index = i, name = o.n, displayName = displayNameOf(g, o.n),
+        rarity = o.r or "Common", level = o.l or 1, replaces = o.rep,
+      }
+    end
+    boonModal = {
+      opportunity = view.ownBoon.op,
+      loot = view.ownBoon.loot,
+      lootDisplayName = displayNameOf(g, view.ownBoon.loot),
+      stack = view.ownBoon.stack == true,
+      options = arr(opts),
+    }
+  end
+
+  local dlgModal = nil
+  if room and type(room.dlg) == "table" then
+    dlgModal = { shared = true, data = room.dlg }
+  elseif type(view.talkLocal) == "table" and view.talkLocal.active then
+    dlgModal = { shared = false, active = true }
+  end
+
+  local exitModal = room and type(room.exit) == "table" and room.exit or nil
+  local clearModal = room and type(room.clear) == "table" and room.clear or nil
+  local roomIntro = type(view.roomIntro) == "table" and view.roomIntro or nil
+  local roomIntroActive = (roomIntro and type(roomIntro.active) == "table" and not roomIntro.active.cancelled) or false
+  local cutPlay = type(view.cutscenePlay) == "table" and view.cutscenePlay or nil
+  local cutPlayActive = (cutPlay and type(cutPlay.active) == "table" and not cutPlay.active.cancelled) or false
+  local hudBlkReasons = normalizeBlockReasons(hud and hud.blk or nil)
+  local hudHasCutscene = hasReason(hudBlkReasons, "cutscene") or hasReason(hudBlkReasons, "cutsceneBarrier")
+  local cutsceneLock = hudHasCutscene or cutPlayActive or (room and (room.fb ~= nil or room.cr ~= nil or room.cut ~= nil or room.cs ~= nil)) or false
+
+  local heroObj = nil
+  if isLocalHub then
+    local hx, hy, ha = hub and hub.lastLocalX or own.localX, hub and hub.lastLocalY or own.localY, own.localA
+    local game = type(play) == "table" and play.game or nil
+    if type(game) == "table" and type(game.LocalHeroLocation) == "function" then
+      local okLoc, gx, gy = pcall(game.LocalHeroLocation, game)
+      if okLoc and isFinite(gx) and isFinite(gy) then hx, hy = gx, gy end
+    end
+    if type(game) == "table" and type(game.LocalHeroFacing) == "function" then
+      local okAng, ga = pcall(game.LocalHeroFacing, game)
+      if okAng and isFinite(ga) then ha = ga end
+    end
+    local localBlk = (type(g) == "table" and g.PlayingTextLines == true) and "dialogue" or nil
+    local inputAllowed = true
+    if type(g) == "table" and type(g.IsInputAllowed) == "function" then
+      local okIn, allowed = pcall(g.IsInputAllowed, {})
+      if okIn and allowed == false then inputAllowed = false end
+    end
+    heroObj = {
+      seat = seat,
+      x = hx, y = hy, facing = ha,
+      hp = (hud and isFinite(hud.hp) and hud.hp) or 100,
+      maxHp = (hud and isFinite(hud.mhp) and hud.mhp) or 100,
+      mana = (hud and isFinite(hud.mp) and hud.mp) or 0,
+      maxMana = (hud and isFinite(hud.mmp) and hud.mmp) or 0,
+      lastStands = (hud and isFinite(hud.ls) and hud.ls) or 0,
+      weapon = weapon,
+      traits = arr(traits),
+      alive = true,
+      blocked = localBlk,
+      inputAllowed = inputAllowed,
+    }
+  elseif heroEnt or hud or own.localX then
+    local hp = (hud and hud.hp) or (heroEnt and heroEnt.hp) or nil
+    local mhp = (hud and hud.mhp) or (heroEnt and heroEnt.mhp) or nil
+    local lastStands = (hud and isFinite(hud.ls) and hud.ls) or (hud and isFinite(hud.dd) and hud.dd) or nil
+    heroObj = {
+      seat = seat,
+      x = (heroEnt and heroEnt.x) or own.authX or own.localX,
+      y = (heroEnt and heroEnt.y) or own.authY or own.localY,
+      facing = (heroEnt and heroEnt.a) or own.authA or own.localA,
+      hp = hp, maxHp = mhp,
+      mana = hud and hud.mp or 0, maxMana = hud and hud.mmp or 0,
+      lastStands = lastStands,
+      weapon = weapon,
+      traits = arr(traits),
+      alive = not (type(hp) == "number" and hp <= 0) and (not heroEnt or heroEnt.al ~= false),
+      blocked = hud and hud.blk or nil,
+      inputAllowed = true,
+    }
+  end
+
+  local controlReasons, controlSeen = {}, {}
+  local function addReason(r)
+    if type(r) == "string" and r ~= "" and not controlSeen[r] then
+      controlSeen[r] = true
+      controlReasons[#controlReasons + 1] = r
+    end
+  end
+  if isLocalHub then
+    if heroObj and type(heroObj.blocked) == "string" then addReason(heroObj.blocked) end
+    if heroObj and heroObj.inputAllowed == false then addReason("input_disallowed") end
+  else
+    for _, r in ipairs(hudBlkReasons) do addReason(r) end
+  end
+  if cutPlayActive and not controlSeen["cutscene"] and not controlSeen["cutsceneBarrier"] then addReason("cutscenePlay") end
+  if roomIntroActive then addReason("roomIntro") end
+  if cutsceneLock and not controlSeen["cutscene"] and not controlSeen["cutsceneBarrier"] and not controlSeen["cutscenePlay"] then
+    addReason("cutscene")
+  end
+  if dlgModal and not controlSeen["talk"] and not controlSeen["dialogue"] then addReason("talk") end
+  if heroObj and heroObj.alive == false then addReason("down") end
+  table.sort(controlReasons)
+
+  local hasFullLock = cutsceneLock or roomIntroActive or (dlgModal ~= nil)
+    or (heroObj ~= nil and (heroObj.alive == false or heroObj.inputAllowed == false))
+  local moveAllowed = (#controlReasons == 0)
+    or ((not isLocalHub) and (hud ~= nil and hud.bmv == true) and (not hasFullLock))
+  local locked = (#controlReasons > 0) and (not moveAllowed)
+  local operable = not locked
+  local inputControlObj = {
+    operable = operable,
+    locked = locked,
+    moveAllowed = moveAllowed,
+    reasons = arr(controlReasons),
+    primaryReason = controlReasons[1] or nil,
+  }
+
+  local curRoomName = (isLocalHub and localMap) or (room and room.name) or nil
+  local curInst = room and room.inst or nil
+  local encounterActive = (not isLocalHub) and (room and room.combat == true) or false
+  local encounterDone = (not isLocalHub) and (room and room.combat == false) or false
+  local exitsUnlocked = room and room.exits == true or false
+
+  local evState = self.events
+  local prev = evState.prev
+  local function pushEvent(kind, summary)
+    evState.seq = (evState.seq or 0) + 1
+    evState.list[#evState.list + 1] = {
+      seq = evState.seq, kind = kind, ts = now, room = curRoomName, summary = summary,
+    }
+    while #evState.list > AgentBridge.MAX_EVENTS do table.remove(evState.list, 1) end
+  end
+  if curRoomName and (curRoomName ~= prev.roomName or curInst ~= prev.roomInst) then
+    pushEvent("room_change", tostring(curRoomName))
+    prev.roomName, prev.roomInst = curRoomName, curInst
+    prev.combatSeen, prev.clearSeen, prev.exitsSeen = false, false, false
+  end
+  if evState.init then
+    if encounterActive and not prev.combatSeen then
+      prev.combatSeen = true
+      pushEvent("combat_start", "enemies=" .. tostring(#enemies))
+    end
+    if prev.combatSeen and not prev.clearSeen and not encounterActive and #enemies == 0 and (encounterDone or #rewards > 0 or exitsUnlocked) then
+      prev.clearSeen = true
+      pushEvent("room_clear", "rewards=" .. tostring(#rewards))
+    end
+    if exitsUnlocked and not prev.exitsSeen and not isLocalHub then
+      prev.exitsSeen = true
+      pushEvent("exits_unlocked", "doors=" .. tostring(#doors))
+    end
+  end
+  evState.init = true
+
+  local cx = (heroObj and heroObj.x) or own.localX
+  local cy = (heroObj and heroObj.y) or own.localY
+
+  return {
+    schema = 1,
+    ts = now,
+    connection = tostring(play and play.connection or "none"),
+    seat = seat,
+    tick = snap and snap.tick or 0,
+    room = (room or isLocalHub) and {
+      name = curRoomName,
+      inst = curInst,
+      hubLocal = isLocalHub,
+      encounterActive = encounterActive,
+      encounterDone = encounterDone,
+      exitsUnlocked = exitsUnlocked,
+    } or nil,
+    viewport = {
+      centerX = cx,
+      centerY = cy,
+      halfW = AgentBridge.VIEWPORT_HALF_W,
+      halfH = AgentBridge.VIEWPORT_HALF_H,
+    },
+    hero = heroObj,
+    inputControl = inputControlObj,
+    enemies = arr(enemies),
+    allies = arr(allies),
+    npcs = arr(npcs),
+    rewards = arr(rewards),
+    doors = arr(doors),
+    shopItems = arr(shopItems),
+    projectiles = arr(projectiles),
+    bossBars = arr(bossBars),
+    wallet = next(wallet) ~= nil and wallet or { _jsonEmptyObject = true },
+    events = arr(evState.list),
+    modals = {
+      boon = boonModal,
+      dialogue = dlgModal,
+      exitVote = exitModal,
+      cutsceneLock = cutsceneLock,
+      cutscenePlayActive = cutPlayActive,
+      roomIntroActive = roomIntroActive,
+      runClear = clearModal,
+    },
+    thought = self:activeThought(now),
+  }
+end
+
+-- ---- Per-frame driver (called from Guest.frame) ---------------------------
+
+function AgentBridge:step(play, client, snap, now, g)
+  now = type(now) == "number" and now or os.clock()
+  if type(g) == "table" then self.lastGame = g end
+  self:pollThought(now)
+  self:pollGuestUi(play, client, now, g)
+  self:pollExitVote(play, client, now)
+  self:pollTalk(play, client, now)
+  if now >= self.nextObserveAt then
+    self.nextObserveAt = now + self.observePeriod
+    local obs = self:buildObserve(play, snap, now, g)
+    local jsonText = AgentBridge.jsonEncode(obs)
+    if type(jsonText) == "string" then
+      local ok, err = atomicWrite(self:filePath("player-observe.json"), jsonText .. "\n")
+      self.lastWriteError = not ok and err or nil
+    end
+  end
+end
+
+return AgentBridge

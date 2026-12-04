@@ -47,6 +47,17 @@ local function warn(ctx, state, key, label, ok, err)
   state[key] = not ok and err or nil
 end
 
+local function stepAgentBridge(state, ctx, play, aiLocked, now)
+  if not aiLocked or not play then return end
+  if type(play.ensureAgentBridge) == "function" then play:ensureAgentBridge() end
+  local bridge = play.agentBridge
+  if not bridge then return end
+  local snaps = play.view and play.view.snaps
+  local newest = snaps and snaps[#snaps] or nil
+  local ok, err = pcall(bridge.step, bridge, play, play.client, newest, now, ctx and ctx.g or nil)
+  warn(ctx, state, "bridgeError", "agent bridge", ok, err)
+end
+
 -- One draw frame. ctx: g (stock game), play (client/play.lua object), game
 -- (the play side Game), gateState, modules (the active Gate, GateStatus,
 -- View, Own), config, log (rom.log: warnings only), puppetReport (the
@@ -141,6 +152,7 @@ function Guest.frame(state, ctx)
         game.localControls.taps = nil
       end
     end
+    stepAgentBridge(state, ctx, play, aiLocked, now)
     if ctx.config.diagnostics == true and now >= state.nextStatus then
       state.nextStatus = now + Guest.STATUS_PERIOD
       Guest.publish(state, ctx)
@@ -200,6 +212,7 @@ function Guest.frame(state, ctx)
       function(values) return game:ApplyOwnHud(values) end, padDriver)
     warn(ctx, state, "ownError", "own seat", ownOk, ownErr)
   end
+  stepAgentBridge(state, ctx, play, aiLocked, now)
   if ctx.config.diagnostics == true and now >= state.nextStatus then
     state.nextStatus = now + Guest.STATUS_PERIOD
     Guest.publish(state, ctx)
