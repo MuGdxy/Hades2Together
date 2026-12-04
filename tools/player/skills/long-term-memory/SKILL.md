@@ -35,7 +35,7 @@ applies_to: [slow]
 ```
 （同一轮确有多条高价值记忆时，也可输出 JSON 数组 `[ {...}, {...} ]`。）
 
-### 何时应该写入（白名单）
+### 推荐写入场景
 - `note`（写入 `MEMORY.md`）：玩家明确提出的长期新约定或重要置顶提醒；
 - `preference` / `build`（写入 `preferences.md`）：反复确认的构筑偏好、武器手感和双人配合默契（如“双人冰雷法阵连携清房极稳”）；
 - `boss`（写入 `boss_lessons.md`）：具体可复用的 Boss 阶段机制、翻车原因或克制打法（如“赫卡忒变羊弹需立刻横向冲刺躲开，勿贪刀”）；
@@ -45,7 +45,7 @@ applies_to: [slow]
 - **严禁记流水账**：普通小怪清房、进出门、常规捡金币、普通掉血等日常事件一律不写 `memoryWrite`（每局整体战报会由系统在局末自动落盘至 `runs/`）；
 - **严禁重复灌水**：`<long_term_memory>` 中已有的同义条目不要重复写入；记录同一主题时务必提供稳定可读的 `dedupeKey`（如 `hecate_clone_tell`、`duo_frost_cast_combo`），便于适配器幂等去重；
 - **严禁编造**：只写本局真实观测或玩家明确表达过的信息；
-- **字符与显示分工**：记忆文件本身完整保留自然流畅的简体中文 Markdown，但角色头顶实时气泡 `thought` 仍必须严格遵守 `gemini-persona` / `duo-coop-persona` 的字库安全与字数规范。
+- **自然表达与篇幅分工**：记忆文件本身完整保留自然流畅的简体中文 Markdown；角色头顶实时气泡 `thought` 保持精炼口语（遵循 `gemini-persona` / `duo-coop-persona` 篇幅风格），渲染层会自动兜底显示，语音播报直接朗读原始自然文本。
 
 ## 3. 记忆同步事件的人设化响应（`memory_sync_failed` / `memory_sync_ok`）
 长期记忆工作区支持自托管 Git / PR 分支同步，绝不默认覆盖玩家的 `main` 分支，并通过事件流向慢脑汇报结果：
