@@ -10,9 +10,25 @@ import {
 
 const locales = { en, "zh-CN": zhCN };
 const releaseApi = "https://api.github.com/repos/MuGdxy/Hades2Together/releases?per_page=100";
+const releasesPage = "https://github.com/MuGdxy/Hades2Together/releases";
 const installerName = "Hades2Together-Setup.exe";
-const modArchivePattern = /^Hades2Together-Mod-[0-9A-Za-z._-]+\.zip$/;
+const modArchivePattern = /^Hades2Together-(?:Launcher|Mod)-[0-9A-Za-z._-]+\.zip$/;
+const linuxAssetPattern = /^Hades2Together-[0-9A-Za-z._-]*(?:linux|steamos|deck)[0-9A-Za-z._-]*\.(?:tar\.gz|AppImage|zip)$/i;
+const macAssetPattern = /^Hades2Together-[0-9A-Za-z._-]*(?:mac|darwin|osx)[0-9A-Za-z._-]*\.(?:dmg|tar\.gz|zip)$/i;
 const assetPath = "/MuGdxy/Hades2Together/releases/download/";
+
+function detectUserOS() {
+  const ua = String(navigator.userAgent || "");
+  const plat = String(navigator.userAgentData?.platform || navigator.platform || "");
+  const combined = `${plat} ${ua}`.toLowerCase();
+  if (/steamdeck|steamos|valve/i.test(combined)) return { id: "steamdeck", label: "Steam Deck" };
+  if (/win/i.test(plat) || /windows/i.test(ua)) return { id: "windows", label: "Windows" };
+  if (/mac/i.test(plat) || /macintosh|mac os x/i.test(ua)) return { id: "macos", label: "macOS" };
+  if (/linux|x11/i.test(combined) && !/android/i.test(combined)) return { id: "linux", label: "Linux" };
+  return { id: "unknown", label: "Windows" };
+}
+
+const userOS = detectUserOS();
 
 const copyElements = document.querySelectorAll("[data-copy]");
 const languageButtons = document.querySelectorAll("[data-language]");
@@ -168,58 +184,93 @@ function renderLanguage() {
 function renderRelease() {
   const copy = locales[language];
   const releaseType = copy[release.prerelease ? "prerelease" : "release"];
-  const values = { tag: release.tag || "", releaseType, assetName: release.assetName || installerName };
-  const format = (template) => template.replace(/\{(tag|releaseType|assetName)\}/g, (_, key) => values[key]);
+  const values = {
+    tag: release.tag || "",
+    releaseType,
+    assetName: release.assetName || installerName,
+    os: userOS.label,
+  };
+  const format = (template) =>
+    String(template || "").replace(/\{(tag|releaseType|assetName|os)\}/g, (_, key) => values[key]);
 
-  releaseTitle.textContent = format(copy[`${release.status}Title`]);
-  releaseDetail.textContent = format(copy[`${release.status}Detail`]);
+  if (releaseTitle) releaseTitle.textContent = format(copy[`${release.status}Title`]);
+  if (releaseDetail) releaseDetail.textContent = format(copy[`${release.status}Detail`]);
 
-  if (release.url) {
-    installerLink.href = release.url;
-    if (heroDownloadBtn) {
-      heroDownloadBtn.href = release.url;
+  const directUrl = release.url || "";
+  if (installerLink) {
+    if (directUrl) installerLink.href = directUrl;
+    else installerLink.removeAttribute("href");
+    installerLink.hidden = !directUrl;
+  }
+
+  if (heroDownloadBtn) {
+    if (directUrl && release.nativeForOS) {
+      heroDownloadBtn.href = directUrl;
+      heroDownloadBtn.textContent = format(copy.heroDownloadOSReady);
+    } else if (directUrl) {
+      heroDownloadBtn.href = directUrl;
       heroDownloadBtn.textContent = format(copy.heroDownloadReady);
-    }
-    if (heroReleaseMeta) {
-      heroReleaseMeta.textContent = `${format(copy.readyTitle)} · ${format(copy.readyDetail)}`;
-    }
-  } else {
-    installerLink.removeAttribute("href");
-    if (heroDownloadBtn) {
-      heroDownloadBtn.href = release.status === "loading"
-        ? "#download"
-        : "https://github.com/MuGdxy/Hades2Together/releases";
-      heroDownloadBtn.textContent = copy.heroAction;
-    }
-    if (heroReleaseMeta) {
-      heroReleaseMeta.textContent = release.status === "loading"
-        ? copy.loadingTitle
-        : format(copy[`${release.status}Title`]);
+    } else {
+      heroDownloadBtn.href = releasesPage;
+      heroDownloadBtn.textContent = format(copy.heroActionOS);
     }
   }
-  installerLink.hidden = !release.url;
+
+  if (heroReleaseMeta) {
+    if (directUrl && release.nativeForOS) {
+      heroReleaseMeta.textContent = format(copy.heroMetaNative);
+    } else if (directUrl) {
+      heroReleaseMeta.textContent = format(copy.heroMetaOtherOS);
+    } else if (release.status === "loading") {
+      heroReleaseMeta.textContent = format(copy.heroMetaLoading);
+    } else {
+      heroReleaseMeta.textContent = format(copy.heroMetaFallback);
+    }
+  }
 }
 
 function findInstaller(assets) {
-  let fallbackMod = null;
+  let winExe = null;
+  let winZip = null;
+  let linuxAsset = null;
+  let macAsset = null;
+
   for (const asset of assets) {
     if (asset?.state !== "uploaded" || typeof asset?.name !== "string") continue;
-    const isExe = asset.name === installerName;
-    const isModZip = !isExe && modArchivePattern.test(asset.name);
-    if (!isExe && !isModZip) continue;
-
+    let href = "";
     try {
       const url = new URL(asset.browser_download_url);
       if (url.origin === "https://github.com" && url.pathname.startsWith(assetPath)
           && url.pathname.endsWith(`/${asset.name}`)) {
-        if (isExe) return { url: url.href, assetName: asset.name };
-        if (!fallbackMod) fallbackMod = { url: url.href, assetName: asset.name };
+        href = url.href;
       }
     } catch {
-      // Skip malformed download URLs.
+      continue;
+    }
+    if (!href) continue;
+
+    if (asset.name === installerName) {
+      winExe = { url: href, assetName: asset.name };
+    } else if (linuxAssetPattern.test(asset.name)) {
+      if (!linuxAsset) linuxAsset = { url: href, assetName: asset.name };
+    } else if (macAssetPattern.test(asset.name)) {
+      if (!macAsset) macAsset = { url: href, assetName: asset.name };
+    } else if (modArchivePattern.test(asset.name)) {
+      if (!winZip) winZip = { url: href, assetName: asset.name };
     }
   }
-  return fallbackMod;
+
+  const winPick = winExe || winZip;
+  if (userOS.id === "steamdeck" || userOS.id === "linux") {
+    if (linuxAsset) return { ...linuxAsset, nativeForOS: true };
+    if (winPick) return { ...winPick, nativeForOS: false };
+  } else if (userOS.id === "macos") {
+    if (macAsset) return { ...macAsset, nativeForOS: true };
+    if (winPick) return { ...winPick, nativeForOS: false };
+  } else if (winPick) {
+    return { ...winPick, nativeForOS: true };
+  }
+  return null;
 }
 
 async function fetchRelease() {
@@ -261,6 +312,7 @@ async function fetchRelease() {
           prerelease: item.prerelease,
           url: found.url,
           assetName: found.assetName,
+          nativeForOS: found.nativeForOS,
         };
       }
     }

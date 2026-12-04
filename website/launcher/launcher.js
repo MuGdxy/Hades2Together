@@ -13,8 +13,9 @@ const copy = {
     heroEyebrow: "V0.1.0 LAUNCHER · RUST + TAURI 2 · CLI-FIRST",
     heroTitle: "Launcher Guide: GUI Screenshots & Matching CLI Commands",
     heroDesc: "Every button in the Hades2Together desktop launcher calls the exact same Rust h2t-core logic as the standalone h2t CLI. Human players get one-click dark-gold controls; personal AI Agents get deterministic Unix subcommands with --json output and complete --help.",
-    heroDownloadCta: "Download Latest Release",
-    heroDownloadReady: "Download {tag}",
+    heroDownloadCta: "Download for {os}",
+    heroDownloadReady: "Download for {os} ({tag})",
+    heroDownloadFallback: "Download {tag}",
     heroWorkflowsCta: "Browse 6 GUI × CLI Workflows",
     heroRefCta: "Full CLI Command Table",
     statBinValue: "4.2 MB + 11.3 MB",
@@ -144,8 +145,9 @@ const copy = {
     heroEyebrow: "V0.1.0 跨平台启动器 · RUST + TAURI 2 · CLI-FIRST",
     heroTitle: "启动器使用方法：GUI 图形界面 × CLI 对应命令",
     heroDesc: "Hades2Together 桌面启动器的每一个按钮，底层都与独立 `h2t` 命令行工具调用同一套 Rust `h2t-core` 核心逻辑。人类玩家可直接点按暗金界面开黑；你的个人 Agent 也能通过标准 Unix 子命令、`--json` 输出与完备 `--help` 实现全自动配置与入房。",
-    heroDownloadCta: "立即下载最新版本",
-    heroDownloadReady: "立即下载 {tag}",
+    heroDownloadCta: "立即下载 {os} 版",
+    heroDownloadReady: "立即下载 {os} 版（{tag}）",
+    heroDownloadFallback: "立即下载 {tag}",
     heroWorkflowsCta: "查看 6 大功能图文与命令",
     heroRefCta: "CLI 全命令与退出码速查",
     statBinValue: "4.2 MB + 11.3 MB",
@@ -312,6 +314,18 @@ function applyLanguage(lang) {
   updateHeroDownload();
 }
 
+function detectUserOS() {
+  const ua = String(navigator.userAgent || "");
+  const plat = String(navigator.userAgentData?.platform || navigator.platform || "");
+  const combined = `${plat} ${ua}`.toLowerCase();
+  if (/steamdeck|steamos|valve/i.test(combined)) return { id: "steamdeck", label: "Steam Deck" };
+  if (/win/i.test(plat) || /windows/i.test(ua)) return { id: "windows", label: "Windows" };
+  if (/mac/i.test(plat) || /macintosh|mac os x/i.test(ua)) return { id: "macos", label: "macOS" };
+  if (/linux|x11/i.test(combined) && !/android/i.test(combined)) return { id: "linux", label: "Linux" };
+  return { id: "unknown", label: "Windows" };
+}
+
+const userOS = detectUserOS();
 let latestRelease = null;
 function updateHeroDownload() {
   const dl = document.getElementById("hero-download-link");
@@ -321,18 +335,21 @@ function updateHeroDownload() {
     dl.setAttribute("href", latestRelease.url);
     dl.removeAttribute("target");
     dl.removeAttribute("rel");
-    dl.textContent = dict.heroDownloadReady.replace("{tag}", latestRelease.tag);
+    const tpl = latestRelease.nativeForOS ? dict.heroDownloadReady : dict.heroDownloadFallback;
+    dl.textContent = tpl.replace("{os}", userOS.label).replace("{tag}", latestRelease.tag);
   } else {
     dl.setAttribute("href", "https://github.com/MuGdxy/Hades2Together/releases");
     dl.setAttribute("target", "_blank");
     dl.setAttribute("rel", "noopener noreferrer");
-    dl.textContent = dict.heroDownloadCta;
+    dl.textContent = dict.heroDownloadCta.replace("{os}", userOS.label);
   }
 }
 
 async function resolveLatestRelease() {
   const assetPath = "/MuGdxy/Hades2Together/releases/download/";
   const modPattern = /^Hades2Together-(?:Launcher|Mod)-[0-9A-Za-z._-]+\.zip$/;
+  const linuxPattern = /^Hades2Together-[0-9A-Za-z._-]*(?:linux|steamos|deck)[0-9A-Za-z._-]*\.(?:tar\.gz|AppImage|zip)$/i;
+  const macPattern = /^Hades2Together-[0-9A-Za-z._-]*(?:mac|darwin|osx)[0-9A-Za-z._-]*\.(?:dmg|tar\.gz|zip)$/i;
   try {
     const res = await fetch("https://api.github.com/repos/MuGdxy/Hades2Together/releases?per_page=20", {
       headers: { Accept: "application/vnd.github+json" },
@@ -343,23 +360,38 @@ async function resolveLatestRelease() {
     if (!Array.isArray(releases)) return;
     for (const rel of releases) {
       if (rel?.draft !== false || !rel.tag_name) continue;
-      let fallback = null;
+      let winExe = null, winZip = null, linuxAsset = null, macAsset = null;
       for (const a of rel.assets ?? []) {
         if (a?.state !== "uploaded" || typeof a?.name !== "string") continue;
-        const isExe = a.name === "Hades2Together-Setup.exe";
-        const isZip = !isExe && modPattern.test(a.name);
-        if (!isExe && !isZip) continue;
+        let href = "";
         try {
           const u = new URL(a.browser_download_url);
           if (u.origin === "https://github.com" && u.pathname.startsWith(assetPath) && u.pathname.endsWith(`/${a.name}`)) {
-            if (isExe) { latestRelease = { tag: rel.tag_name, url: u.href }; updateHeroDownload(); return; }
-            if (!fallback) fallback = { tag: rel.tag_name, url: u.href };
+            href = u.href;
           }
         } catch {
-          // ignore malformed asset URL
+          continue;
         }
+        if (!href) continue;
+        if (a.name === "Hades2Together-Setup.exe") winExe = href;
+        else if (linuxPattern.test(a.name) && !linuxAsset) linuxAsset = href;
+        else if (macPattern.test(a.name) && !macAsset) macAsset = href;
+        else if (modPattern.test(a.name) && !winZip) winZip = href;
       }
-      if (fallback) { latestRelease = fallback; updateHeroDownload(); return; }
+      const winPick = winExe || winZip;
+      if ((userOS.id === "steamdeck" || userOS.id === "linux") && linuxAsset) {
+        latestRelease = { tag: rel.tag_name, url: linuxAsset, nativeForOS: true };
+        updateHeroDownload(); return;
+      }
+      if (userOS.id === "macos" && macAsset) {
+        latestRelease = { tag: rel.tag_name, url: macAsset, nativeForOS: true };
+        updateHeroDownload(); return;
+      }
+      if (winPick) {
+        const nativeForOS = userOS.id === "windows" || userOS.id === "unknown";
+        latestRelease = { tag: rel.tag_name, url: winPick, nativeForOS };
+        updateHeroDownload(); return;
+      }
     }
   } catch {
     // offline fallback keeps GitHub Releases link

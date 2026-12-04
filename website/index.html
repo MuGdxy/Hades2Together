@@ -6,8 +6,8 @@
   <meta name="description" content="" data-copy="description" data-attribute="content">
   <meta name="theme-color" content="#101613">
   <title data-copy="title">Hades2Together</title>
-  <link rel="stylesheet" href="./assets/site.css?v=m0-6">
-  <script type="module" src="./assets/site.js?v=m0-4"></script>
+  <link rel="stylesheet" href="./assets/site.css?v=m0-8">
+  <script type="module" src="./assets/site.js?v=m0-5"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-copy="skip"></a>
@@ -18,13 +18,9 @@
         <span data-copy="brand"></span>
       </a>
       <nav aria-label="" data-copy="navigation" data-attribute="aria-label">
-        <a href="#showcase" data-copy="navShowcase"></a>
-        <a href="#features" data-copy="navFeatures"></a>
         <a href="./launcher/" data-launcher-link data-copy="navLauncher"></a>
         <a href="./tech/" data-tech-link data-copy="navTech"></a>
-        <a href="#milestones" data-copy="navMilestones"></a>
-        <a href="#download" data-copy="navDownload"></a>
-        <a href="#guide" data-copy="navGuide"></a>
+        <button type="button" class="nav-link-btn" id="milestones-entry" data-open-milestones aria-haspopup="dialog" aria-controls="story-warning" data-copy="navMilestones" disabled></button>
       </nav>
       <div class="languages" role="group" aria-label="" data-copy="languageLabel" data-attribute="aria-label">
         <button type="button" lang="en" data-language="en" data-copy="english" aria-pressed="false"></button>
@@ -34,7 +30,7 @@
   </header>
 
   <main id="main" tabindex="-1">
-    <section class="hero" aria-labelledby="hero-title">
+    <section class="hero hero-minimal" aria-labelledby="hero-title">
       <div class="frame hero-inner">
         <p class="eyebrow" data-copy="heroLabel"></p>
         <h1 id="hero-title">
@@ -43,102 +39,13 @@
         </h1>
         <p class="hero-description" data-copy="heroDescription"></p>
         <div class="hero-actions">
-          <a id="hero-download-btn" class="button button-primary" href="#download" data-copy="heroAction"></a>
-          <a class="button button-secondary" href="./launcher/" data-launcher-link data-copy="launcherBannerAction"></a>
-          <a class="button button-secondary" href="#showcase" data-copy="heroShowcaseAction"></a>
-          <button type="button" class="button button-secondary" data-open-milestones aria-haspopup="dialog" aria-controls="story-warning" data-copy="heroStoryAction" disabled></button>
+          <a id="hero-download-btn" class="button button-primary button-hero-dl" href="https://github.com/MuGdxy/Hades2Together/releases" data-copy="heroAction"></a>
         </div>
         <p class="hero-release-meta" id="hero-release-meta" role="status" aria-live="polite"></p>
-        <dl class="hero-stats">
-          <div>
-            <dt data-copy="statChecksValue"></dt>
-            <dd data-copy="statChecksLabel"></dd>
-          </div>
-          <div>
-            <dt data-copy="statArcsValue"></dt>
-            <dd data-copy="statArcsLabel"></dd>
-          </div>
-          <div>
-            <dt data-copy="statVideosValue"></dt>
-            <dd data-copy="statVideosLabel"></dd>
-          </div>
-          <div>
-            <dt data-copy="statSavesValue"></dt>
-            <dd data-copy="statSavesLabel"></dd>
-          </div>
-        </dl>
       </div>
     </section>
 
     <div class="frame content">
-      <section id="showcase" class="showcase" aria-labelledby="showcase-title">
-        <div class="section-head">
-          <p class="eyebrow" data-copy="showcaseEyebrow"></p>
-          <h2 id="showcase-title" data-copy="showcaseTitle"></h2>
-          <p class="section-intro" data-copy="showcaseIntro"></p>
-        </div>
-
-        <figure class="showcase-stage">
-          <div class="showcase-video-frame">
-            <video
-              id="showcase-video"
-              class="showcase-video"
-              controls
-              playsinline
-              webkit-playsinline
-              preload="metadata"
-              poster="./assets/showcase-poster-1280.jpg"
-              data-video-src="/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/agentplayer-20261204-020906-188801.mp4"
-              data-release-asset="agentplayer-20261204-020906-188801.mp4"
-              data-copy="showcaseVideoLabel"
-              data-attribute="aria-label"
-            ></video>
-          </div>
-          <figcaption class="showcase-bar">
-            <div class="showcase-panes" aria-label="Dual-window layout">
-              <span class="pane-pill pane-g1" data-copy="showcasePaneTopLeft"></span>
-              <span class="pane-pill pane-g2" data-copy="showcasePaneTopRight"></span>
-              <span class="pane-pill pane-auth" data-copy="showcasePaneBottom"></span>
-            </div>
-            <div class="showcase-meta-row">
-              <span class="showcase-meta" data-copy="showcaseMeta"></span>
-              <a id="showcase-video-link" class="showcase-open-link" target="_blank" rel="noopener noreferrer" data-copy="showcaseOpenVideo"></a>
-            </div>
-          </figcaption>
-        </figure>
-
-        <ol class="showcase-steps">
-          <li class="showcase-step">
-            <span class="step-num" aria-hidden="true">01</span>
-            <div>
-              <h3 data-copy="showcaseStep1Title"></h3>
-              <p data-copy="showcaseStep1Body"></p>
-            </div>
-          </li>
-          <li class="showcase-step">
-            <span class="step-num" aria-hidden="true">02</span>
-            <div>
-              <h3 data-copy="showcaseStep2Title"></h3>
-              <p data-copy="showcaseStep2Body"></p>
-            </div>
-          </li>
-          <li class="showcase-step">
-            <span class="step-num" aria-hidden="true">03</span>
-            <div>
-              <h3 data-copy="showcaseStep3Title"></h3>
-              <p data-copy="showcaseStep3Body"></p>
-            </div>
-          </li>
-          <li class="showcase-step">
-            <span class="step-num" aria-hidden="true">04</span>
-            <div>
-              <h3 data-copy="showcaseStep4Title"></h3>
-              <p data-copy="showcaseStep4Body"></p>
-            </div>
-          </li>
-        </ol>
-      </section>
-
       <section id="why" class="why-h2t" aria-labelledby="why-title">
         <div class="section-head">
           <p class="eyebrow" data-copy="whyEyebrow"></p>
@@ -168,159 +75,29 @@
         </div>
       </section>
 
-      <section id="features" class="features" aria-labelledby="features-title">
-        <div class="section-head">
-          <p class="eyebrow" data-copy="featuresEyebrow"></p>
-          <h2 id="features-title" data-copy="featuresTitle"></h2>
-          <p class="section-intro" data-copy="featuresIntro"></p>
+      <section id="showcase" class="showcase showcase-minimal" aria-labelledby="showcase-title">
+        <div class="section-head showcase-head-minimal">
+          <h2 id="showcase-title" data-copy="showcaseMinimalTitle"></h2>
+          <a id="showcase-video-link" class="showcase-open-link" target="_blank" rel="noopener noreferrer" data-copy="showcaseOpenVideo"></a>
         </div>
-        <div class="feature-grid">
-          <article class="feature-card">
-            <p class="feature-tag" data-copy="feature1Tag"></p>
-            <h3 data-copy="feature1Title"></h3>
-            <p data-copy="feature1Body"></p>
-          </article>
-          <article class="feature-card">
-            <p class="feature-tag" data-copy="feature2Tag"></p>
-            <h3 data-copy="feature2Title"></h3>
-            <p data-copy="feature2Body"></p>
-          </article>
-          <article class="feature-card">
-            <p class="feature-tag" data-copy="feature3Tag"></p>
-            <h3 data-copy="feature3Title"></h3>
-            <p data-copy="feature3Body"></p>
-          </article>
-          <article class="feature-card feature-card-highlight">
-            <p class="feature-tag" data-copy="feature4Tag"></p>
-            <h3 data-copy="feature4Title"></h3>
-            <p data-copy="feature4Body"></p>
-          </article>
-        </div>
-      </section>
 
-      <section id="milestones" class="milestone-banner" aria-labelledby="milestone-banner-title">
-        <div class="milestone-banner-copy">
-          <p class="eyebrow" data-copy="milestoneBannerLabel"></p>
-          <h2 id="milestone-banner-title" data-copy="milestoneBannerTitle"></h2>
-          <p class="milestone-banner-detail" data-copy="milestoneBannerDetail"></p>
-          <div class="tier-pills">
-            <button type="button" class="tier-pill tier-opening" data-open-milestones data-tier="opening" aria-haspopup="dialog" aria-controls="story-warning" disabled>
-              <span class="tier-dot" aria-hidden="true"></span>
-              <span data-copy="milestoneTierOpening"></span>
-            </button>
-            <button type="button" class="tier-pill tier-surface" data-open-milestones data-tier="surface" aria-haspopup="dialog" aria-controls="story-warning" disabled>
-              <span class="tier-dot" aria-hidden="true"></span>
-              <span data-copy="milestoneTierSurface"></span>
-            </button>
-            <button type="button" class="tier-pill tier-endgame" data-open-milestones data-tier="endgame" aria-haspopup="dialog" aria-controls="story-warning" disabled>
-              <span class="tier-dot" aria-hidden="true"></span>
-              <span data-copy="milestoneTierEndgame"></span>
-            </button>
-            <button type="button" class="tier-pill tier-coop" data-open-milestones data-tier="coop" aria-haspopup="dialog" aria-controls="story-warning" disabled>
-              <span class="tier-dot" aria-hidden="true"></span>
-              <span data-copy="milestoneTierCoop"></span>
-            </button>
+        <figure class="showcase-stage">
+          <div class="showcase-video-frame">
+            <video
+              id="showcase-video"
+              class="showcase-video"
+              controls
+              playsinline
+              webkit-playsinline
+              preload="metadata"
+              poster="./assets/showcase-poster-1280.jpg"
+              data-video-src="/site/Es3xLA5-iG7B/jnocuSjdodw8im0Rv7xpLD/h2t-videos/videos/agentplayer-20261204-020906-188801.mp4"
+              data-release-asset="agentplayer-20261204-020906-188801.mp4"
+              data-copy="showcaseVideoLabel"
+              data-attribute="aria-label"
+            ></video>
           </div>
-        </div>
-        <div class="milestone-banner-cta">
-          <button type="button" id="milestones-banner-entry" class="button button-primary" data-open-milestones aria-haspopup="dialog" aria-controls="story-warning" data-copy="storyEntry" disabled></button>
-        </div>
-      </section>
-
-      <section id="tech" class="tech-banner" aria-labelledby="tech-banner-title">
-        <div class="tech-banner-copy">
-          <p class="eyebrow" data-copy="techBannerLabel"></p>
-          <h2 id="tech-banner-title" data-copy="techBannerTitle"></h2>
-          <p class="tech-banner-detail" data-copy="techBannerDetail"></p>
-          <div class="tech-tags">
-            <span class="tech-tag" data-copy="techTagGraph"></span>
-            <span class="tech-tag" data-copy="techTagNetflow"></span>
-            <span class="tech-tag" data-copy="techTagVisual"></span>
-            <span class="tech-tag" data-copy="techTagSerialcheck"></span>
-          </div>
-        </div>
-        <div class="tech-banner-cta">
-          <a class="button button-secondary" href="./tech/" data-tech-link data-copy="techBannerAction"></a>
-        </div>
-      </section>
-
-      <section id="launcher-guide" class="tech-banner" aria-labelledby="launcher-banner-title">
-        <div class="tech-banner-copy">
-          <p class="eyebrow" data-copy="launcherBannerLabel"></p>
-          <h2 id="launcher-banner-title" data-copy="launcherBannerTitle"></h2>
-          <p class="tech-banner-detail" data-copy="launcherBannerDetail"></p>
-          <div class="tech-tags">
-            <span class="tech-tag" data-copy="launcherTagGui"></span>
-            <span class="tech-tag" data-copy="launcherTagCli"></span>
-            <span class="tech-tag" data-copy="launcherTagPresets"></span>
-            <span class="tech-tag" data-copy="launcherTagRuntime"></span>
-          </div>
-        </div>
-        <div class="tech-banner-cta">
-          <a class="button button-primary" href="./launcher/" data-launcher-link data-copy="launcherBannerAction"></a>
-        </div>
-      </section>
-
-      <section id="download" class="download" aria-labelledby="download-title">
-        <div class="download-main">
-          <p class="eyebrow" data-copy="downloadLabel"></p>
-          <h2 id="download-title" data-copy="downloadTitle"></h2>
-          <div class="release-status" role="status" aria-atomic="true">
-            <p class="release-title" id="release-title"></p>
-            <p class="release-detail" id="release-detail"></p>
-          </div>
-          <div class="release-actions">
-            <a id="installer-link" class="button button-primary" data-copy="downloadAction" hidden></a>
-            <a class="button button-secondary" href="./launcher/" data-launcher-link data-copy="launcherBannerAction"></a>
-            <a class="button button-secondary" href="https://github.com/MuGdxy/Hades2Together/releases" target="_blank" rel="noopener noreferrer" data-copy="releasesAction"></a>
-            <button type="button" id="milestones-entry" class="button button-secondary" data-open-milestones aria-haspopup="dialog" aria-controls="story-warning" data-copy="storyEntry" disabled></button>
-          </div>
-          <p class="license-note" data-copy="licenseNotice"></p>
-        </div>
-        <aside class="compatibility" aria-labelledby="compatibility-title">
-          <h3 id="compatibility-title" data-copy="compatibilityTitle"></h3>
-          <dl>
-            <div><dt data-copy="platformLabel"></dt><dd data-copy="platformValue"></dd></div>
-            <div><dt data-copy="gameLabel"></dt><dd data-copy="gameValue"></dd></div>
-            <div><dt data-copy="networkLabel"></dt><dd data-copy="networkValue"></dd></div>
-            <div><dt data-copy="savesLabel"></dt><dd data-copy="savesValue"></dd></div>
-            <div><dt data-copy="licenseLabel"></dt><dd data-copy="licenseValue"></dd></div>
-          </dl>
-          <p data-copy="previewScope"></p>
-        </aside>
-      </section>
-
-      <section id="guide" class="guide" aria-labelledby="guide-title">
-        <div class="section-head">
-          <p class="eyebrow" data-copy="guideEyebrow"></p>
-          <h2 id="guide-title" data-copy="guideTitle"></h2>
-        </div>
-        <div class="guide-grid">
-          <section class="guide-card" aria-labelledby="install-title">
-            <h3 id="install-title" data-copy="installTitle"></h3>
-            <ol>
-              <li data-copy="installDownload"></li>
-              <li data-copy="installChoose"></li>
-              <li data-copy="installLaunch"></li>
-            </ol>
-          </section>
-          <section class="guide-card" aria-labelledby="coop-title">
-            <h3 id="coop-title" data-copy="coopTitle"></h3>
-            <ol>
-              <li data-copy="coopHost"></li>
-              <li data-copy="coopJoin"></li>
-              <li data-copy="coopRules"></li>
-            </ol>
-          </section>
-          <section class="guide-card" aria-labelledby="uninstall-title">
-            <h3 id="uninstall-title" data-copy="uninstallTitle"></h3>
-            <ol>
-              <li data-copy="uninstallClose"></li>
-              <li data-copy="uninstallSettings"></li>
-              <li data-copy="uninstallConfirm"></li>
-            </ol>
-          </section>
-        </div>
+        </figure>
       </section>
     </div>
   </main>
