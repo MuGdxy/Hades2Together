@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.2 (2026-12-04)
+
+- **60 Hz Closed-Loop Guest Pause Locomotion & Stale InputBlock Fix (D125)**:
+  - Replaced zero-velocity `Teleport` gliding and divergent `g.Move()` during authority-driven pauses (`seatNav` scatter, scripted `MoveHeroToRoomPosition`) with 60 Hz closed-loop `localPad` proportional velocity tracking + bounded 1-step velocity feedforward in `src/client/own_seat.lua`, `src/client/local_seat.lua`, and `src/client/guest.lua`, with virtual-stick echo suppression in `src/client/play.lua`. Both local heroes now run with genuine `MelinoeRun` stride, `snap = 0`, and sub-4px steady-state sync (`1.13–3.49 px`) matching remote puppets.
+  - Fixed cross-map stale engine `InputBlock` persistence on guest clients in `src/hack/guest_gate.lua` (`Gate.start` now clears stale blocks with `RemoveInputBlock({ All = true })` before handing control to the room).
+  - Upgraded `src/hack/flashback.lua` (`FlashbackEnd`) and `tools/testpkg/npc.lua` (`TestNpcBring`) from bare `g.Teleport` to three-stage `TeleportAction.run` (disappear VFX + SFX → coordinate move → appear VFX).
+- **160° Forward Scatter Cone, ±20° Heading Jitter & Lyapunov Monotonic Approach (D125)**:
+  - Added configurable 160° forward scatter cone (`scatterConeDeg = 160`, convex second-order cone penalty avoiding behind placements with graceful dead-wall degradation) and rotation-invariant deterministic final heading variation (`scatterHeadingJitterDeg = 20`) in `src/authority/nav_scatter.lua` and `src/hack/seat_nav.lua`.
+  - Replaced looping rear-detour approach with strict Lyapunov monotonic contraction ($\mathbf{v}\cdot\hat{\mathbf{u}} \ge 0.65$, zero orbiting/U-turns).
+- **Canonical Action Basis (`{I} a {I}`) & Zero-Magic-Number Config Schema (D126)**:
+  - Consolidated 36 tunable numeric parameters across `nav_scatter` (15), `seat_nav` (8), `own_seat` (10), and `authority_obs` (3) into a single declarative `Config.SCHEMA` in `src/config.lua` with `[min, max]` clamping (`Config.resolve`), documented in `docs/design/parameters.md` with CI zero-doc-drift enforcement (`tests/canonical_basis.lua`).
+  - Formalized the Canonical Action Basis (`docs/design/d125-human-legible-actions.md`, `tools/testpkg/legible_actions.lua`) and machine-checked 6-rule post-action invariant gate (`tools/testpkg/canonical_invariant.lua`: `locks_clean`, `phasing_clean`, `sync_bounded`, `rest_stable`, `context_clean`, `save_isolated`), verified live across the composed `Scatter → Free Room Run` video (`v0.1.2-d126-scatter-to-run-demo.mp4`, CP1 6/6 PASS & CP2 6/6 PASS).
+
 ## 0.1.1 (2026-12-04)
 
 - **Flood-Fill Connected Domain + Constrained QP Scatter + Corner-Safe A\* & `SeatNav` Input Lock (D123)**:
