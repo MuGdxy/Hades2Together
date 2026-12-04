@@ -12,6 +12,7 @@ pub mod error;
 pub mod lobby;
 pub mod room;
 pub mod runtime;
+pub mod steam;
 pub mod update;
 pub mod voice;
 

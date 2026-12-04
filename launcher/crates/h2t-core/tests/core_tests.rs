@@ -2758,3 +2758,238 @@ fn d131_launcher_native_room_multi_peer_including_no_game_guest() {
     drop(stale_guest);
     short_server.stop();
 }
+
+#[test]
+fn d132_launcher_steam_session_lobby_friends_sorting_and_invite() {
+    use h2t_core::steam::{
+        find_steam_api_dll, persona_state_label, LauncherSteamSession, LobbyCreatePoll,
+        SteamBackend, SteamFriendInfo, SteamLobbyMember,
+    };
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct MockSteamState {
+        logged_on: bool,
+        local_id: u64,
+        local_name: String,
+        create_polls_remaining: usize,
+        created_lobby_id: u64,
+        lobby_data: Vec<(u64, String, String)>,
+        invited: Vec<(u64, u64)>,
+        left_lobbies: Vec<u64>,
+        overlay_opened: Vec<u64>,
+        shutdown_calls: usize,
+        friends: Vec<SteamFriendInfo>,
+        members: Vec<SteamLobbyMember>,
+    }
+
+    struct MockSteamBackend {
+        st: Arc<Mutex<MockSteamState>>,
+    }
+
+    impl SteamBackend for MockSteamBackend {
+        fn run_callbacks(&mut self) {}
+        fn is_logged_on(&self) -> bool {
+            self.st.lock().unwrap().logged_on
+        }
+        fn local_steam_id64(&self) -> u64 {
+            self.st.lock().unwrap().local_id
+        }
+        fn local_persona_name(&self) -> String {
+            self.st.lock().unwrap().local_name.clone()
+        }
+        fn create_lobby(&mut self, _lobby_type: i32, _max_members: i32) -> h2t_core::error::H2tResult<u64> {
+            Ok(4242)
+        }
+        fn poll_create_lobby(&mut self, _api_call: u64) -> LobbyCreatePoll {
+            let mut g = self.st.lock().unwrap();
+            if g.create_polls_remaining > 0 {
+                g.create_polls_remaining -= 1;
+                LobbyCreatePoll::Pending
+            } else {
+                LobbyCreatePoll::Created(g.created_lobby_id)
+            }
+        }
+        fn leave_lobby(&mut self, lobby_id: u64) {
+            self.st.lock().unwrap().left_lobbies.push(lobby_id);
+        }
+        fn set_lobby_data(&mut self, lobby_id: u64, key: &str, value: &str) -> bool {
+            self.st
+                .lock()
+                .unwrap()
+                .lobby_data
+                .push((lobby_id, key.to_string(), value.to_string()));
+            true
+        }
+        fn lobby_members(&self, _lobby_id: u64) -> Vec<SteamLobbyMember> {
+            self.st.lock().unwrap().members.clone()
+        }
+        fn list_friends(&self) -> Vec<SteamFriendInfo> {
+            self.st.lock().unwrap().friends.clone()
+        }
+        fn invite_user_to_lobby(&mut self, lobby_id: u64, friend_steam_id64: u64) -> bool {
+            self.st
+                .lock()
+                .unwrap()
+                .invited
+                .push((lobby_id, friend_steam_id64));
+            true
+        }
+        fn open_invite_dialog(&mut self, lobby_id: u64) -> bool {
+            self.st.lock().unwrap().overlay_opened.push(lobby_id);
+            true
+        }
+        fn shutdown(&mut self) {
+            self.st.lock().unwrap().shutdown_calls += 1;
+        }
+    }
+
+    // 1. Offline / logged-out Steam client fails cleanly and invokes shutdown()
+    let logged_out_state = Arc::new(Mutex::new(MockSteamState {
+        logged_on: false,
+        ..MockSteamState::default()
+    }));
+    let err = LauncherSteamSession::from_backend(Box::new(MockSteamBackend {
+        st: logged_out_state.clone(),
+    }))
+    .unwrap_err();
+    assert!(err.to_string().contains("not logged in"));
+    assert_eq!(logged_out_state.lock().unwrap().shutdown_calls, 1);
+
+    // 2. Logged-in session: create_lobby pending -> hosting + metadata flush + Steam URI
+    let mk_friend = |id: &str, name: &str, state: i32| {
+        let (lbl, online) = persona_state_label(state);
+        SteamFriendInfo {
+            steam_id64: id.to_string(),
+            name: name.to_string(),
+            persona_state: state,
+            state_label: lbl.to_string(),
+            online,
+        }
+    };
+    let shared = Arc::new(Mutex::new(MockSteamState {
+        logged_on: true,
+        local_id: 76561198000000101,
+        local_name: "HostMelinoe".to_string(),
+        create_polls_remaining: 1,
+        created_lobby_id: 109775241000123456,
+        friends: vec![
+            mk_friend("76561198000000201", "ZagreusOff", 0),
+            mk_friend("76561198000000202", "NemesisAway", 3),
+            mk_friend("76561198000000203", "CharonOnline", 1),
+            mk_friend("76561198000000204", "ArtemisOnline", 1),
+            mk_friend("76561198000000205", "HecateBusy", 2),
+        ],
+        members: vec![
+            SteamLobbyMember {
+                steam_id64: "76561198000000101".to_string(),
+                name: "HostMelinoe".to_string(),
+                is_owner: true,
+            },
+            SteamLobbyMember {
+                steam_id64: "76561198000000204".to_string(),
+                name: "ArtemisOnline".to_string(),
+                is_owner: false,
+            },
+        ],
+        ..MockSteamState::default()
+    }));
+
+    let mut session = LauncherSteamSession::from_backend(Box::new(MockSteamBackend {
+        st: shared.clone(),
+    }))
+    .unwrap();
+    session.set_metadata("h2t_room_uri", "h2t://room?host=192.168.1.9&port=27782&room=H2T-STEAM1");
+    session.create_lobby(4, "friends_only").unwrap();
+
+    // Inviting before lobby finishes creation must return validation error
+    assert_eq!(
+        session.invite_friend("76561198000000204").unwrap_err().code_str(),
+        "steam_lobby_not_ready"
+    );
+
+    let p1 = session.poll();
+    assert!(p1.available);
+    assert_eq!(p1.state, "creating");
+    assert_eq!(p1.lobby_id, None);
+
+    let p2 = session.poll();
+    assert!(p2.available);
+    assert_eq!(p2.state, "hosting");
+    assert_eq!(p2.lobby_id.as_deref(), Some("109775241000123456"));
+    assert_eq!(
+        p2.steam_invite_uri.as_deref(),
+        Some("steam://joinlobby/1145350/109775241000123456/76561198000000101")
+    );
+    assert_eq!(p2.members.len(), 2);
+
+    // Queued metadata must have been published onto the new Steam lobby
+    {
+        let g = shared.lock().unwrap();
+        assert!(g.lobby_data.iter().any(|(lid, k, v)| {
+            *lid == 109775241000123456
+                && k == "h2t_room_uri"
+                && v == "h2t://room?host=192.168.1.9&port=27782&room=H2T-STEAM1"
+        }));
+        assert!(g
+            .lobby_data
+            .iter()
+            .any(|(lid, k, _)| *lid == 109775241000123456 && k == "h2t_ver"));
+    }
+
+    // 3. Friends list sorting: Online (alpha) -> Busy -> Away -> Offline
+    let all_friends = session.list_friends(None);
+    let ordered_names: Vec<&str> = all_friends.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(
+        ordered_names,
+        vec![
+            "ArtemisOnline",
+            "CharonOnline",
+            "HecateBusy",
+            "NemesisAway",
+            "ZagreusOff"
+        ]
+    );
+
+    // Search filter (case-insensitive name & numeric SteamID64)
+    let filtered = session.list_friends(Some("artemis"));
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].steam_id64, "76561198000000204");
+    let by_id = session.list_friends(Some("0000205"));
+    assert_eq!(by_id.len(), 1);
+    assert_eq!(by_id[0].name, "HecateBusy");
+
+    // 4. Direct invite dispatch + input validation
+    assert!(session.invite_friend("76561198000000204").unwrap());
+    assert_eq!(
+        session.invite_friend("not-a-number").unwrap_err().code_str(),
+        "invalid_steam_id"
+    );
+    assert_eq!(
+        session.invite_friend("0").unwrap_err().code_str(),
+        "invalid_steam_id"
+    );
+    assert!(session.open_invite_dialog().unwrap());
+
+    // 5. Idempotent shutdown leaves lobby and shuts down backend exactly once
+    session.shutdown();
+    session.shutdown();
+    drop(session);
+    {
+        let g = shared.lock().unwrap();
+        assert_eq!(g.invited, vec![(109775241000123456, 76561198000000204)]);
+        assert_eq!(g.overlay_opened, vec![109775241000123456]);
+        assert_eq!(g.left_lobbies, vec![109775241000123456]);
+        assert_eq!(g.shutdown_calls, 1);
+    }
+
+    // 6. find_steam_api_dll checks direct Ship/ dir and parent game dir cleanly
+    let tmp = tempdir().unwrap();
+    assert_eq!(find_steam_api_dll(tmp.path()), None);
+    let ship = tmp.path().join("Ship");
+    fs::create_dir_all(&ship).unwrap();
+    let dll = ship.join("steam_api64.dll");
+    fs::write(&dll, b"stub").unwrap();
+    assert_eq!(find_steam_api_dll(&ship).as_deref(), Some(dll.as_path()));
+    assert_eq!(find_steam_api_dll(tmp.path()).as_deref(), Some(dll.as_path()));
+}

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.6 (2026-12-04)
+
+- **Launcher-Native Steamworks Lobby & Direct Steam Friends Invite (D132)**:
+  - Dynamically loads the player's local `<Hades II>/Ship/steam_api64.dll` directly inside `h2t-core::steam` (`LauncherSteamSession`, never bundles Valve's DLL and stays strictly D040-compliant) so hosting in Steam mode immediately creates a real Steam Lobby (`steam://joinlobby/1145350/<lobbyId>/<hostSteamId>`) **without launching `Hades2.exe`**.
+  - Added an in-launcher **Steam Friends Invite Panel** (`cmd_list_steam_friends`, `cmd_invite_steam_friend`) inside `#simple-lobby`: click **Invite Steam Friends** to browse online/busy/away/offline Steam friends with live search and send direct Steam chat lobby invite cards (`ISteamMatchmaking::InviteUserToLobby`) in one click.
+  - Preserves both invite channels simultaneously: `steam://joinlobby/...` as the primary link for Steam friends plus a secondary copyable `h2t://room?...` link so friends without *Hades II* installed or on LAN can join the exact same pre-game room.
+  - Cleanly degrades if Steam or `steam_api64.dll` is unavailable (showing a retry button without blocking the native room), leaves the Steam lobby and calls `SteamAPI_Shutdown()` on room close or launcher exit, and adds full deterministic offline mock unit tests (`d132_launcher_steam_session_lobby_friends_sorting_and_invite`).
+
 ## 0.1.5 (2026-12-04)
 
 - **Launcher-Native Pre-Game Room & No-Game Guest Support (D131)**:

@@ -16,7 +16,7 @@
       <div>
         <h1>
           <span data-i18n="app.brand">Hades2Together</span>
-          <span class="badge" id="app-version-badge" data-i18n="app.badge">v0.1.5</span>
+          <span class="badge" id="app-version-badge" data-i18n="app.badge">v0.1.6</span>
         </h1>
         <p class="subtitle" data-i18n="app.subtitle"></p>
       </div>
@@ -129,10 +129,26 @@
             <button type="button" id="btn-copy-invite" class="primary" disabled data-i18n="simple.copyInviteBtn"></button>
             <button type="button" id="btn-steam-invite" data-i18n="simple.steamInviteBtn"></button>
           </div>
+          <div class="alt-invite-row" id="lobby-alt-invite-row" hidden>
+            <span class="alt-invite-label" data-i18n="simple.altRoomLinkLabel"></span>
+            <input id="lobby-alt-invite-input" type="text" readonly value="">
+            <button type="button" id="btn-copy-alt-invite" class="btn-sm" data-i18n="simple.copyAltLinkBtn"></button>
+          </div>
           <div class="copy-feedback" id="lobby-copy-feedback" hidden></div>
           <div class="steam-notice" id="lobby-steam-notice" hidden>
             <span id="lobby-steam-hint"></span>
             <button type="button" class="btn-sm" id="btn-retry-steam-lobby" hidden data-i18n="simple.retrySteamBtn"></button>
+          </div>
+          <div class="steam-friends-panel" id="steam-friends-panel" hidden>
+            <div class="steam-friends-head">
+              <strong data-i18n="simple.steamFriendsTitle"></strong>
+              <div class="steam-friends-controls">
+                <input id="steam-friends-search" type="text" value="" data-i18n-placeholder="simple.steamFriendsSearchPlaceholder">
+                <button type="button" id="btn-refresh-steam-friends" class="btn-sm" data-i18n="simple.steamFriendsRefreshBtn"></button>
+              </div>
+            </div>
+            <div class="steam-friends-status" id="steam-friends-status" hidden></div>
+            <div class="steam-friends-list" id="steam-friends-list"></div>
           </div>
         </div>
 

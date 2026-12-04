@@ -42,6 +42,12 @@
   let lastParsedJoinError = false;
   let copyFeedbackTimer = null;
   let modDownloading = false;
+  let steamFriendsOpen = false;
+  let steamFriendsLoading = false;
+  let steamFriendsList = [];
+  let steamFriendsError = "";
+  let steamFriendsSearchDebounce = null;
+  const invitedSteamIds = new Set();
 
   const DEFAULT_AI_PRESETS = [
     { id: "guide-newcomer", nameEn: "Newcomer Underworld Guide" },
@@ -443,8 +449,143 @@
   function memberKindLabel(kind) {
     if (kind === "host") return t("simple.memberKindHost");
     if (kind === "friend") return t("simple.memberKindFriend");
+    if (kind === "steam") return t("simple.memberKindSteam");
     if (kind === "ai") return t("simple.memberKindAi");
     return t("simple.memberKindPlayer");
+  }
+
+  function steamFriendStateLabel(stateLabel) {
+    if (stateLabel === "online") return t("simple.steamFriendOnline");
+    if (stateLabel === "busy") return t("simple.steamFriendBusy");
+    if (stateLabel === "away") return t("simple.steamFriendAway");
+    return t("simple.steamFriendOffline");
+  }
+
+  function resetSteamFriendsUi() {
+    steamFriendsOpen = false;
+    steamFriendsLoading = false;
+    steamFriendsList = [];
+    steamFriendsError = "";
+    invitedSteamIds.clear();
+    const searchEl = document.getElementById("steam-friends-search");
+    if (searchEl) searchEl.value = "";
+    renderSteamFriendsPanel();
+  }
+
+  function renderSteamFriendsPanel() {
+    const panel = document.getElementById("steam-friends-panel");
+    const statusEl = document.getElementById("steam-friends-status");
+    const listEl = document.getElementById("steam-friends-list");
+    if (!panel || !statusEl || !listEl) return;
+
+    const st = lastLobbyStatus;
+    const canShow = Boolean(
+      steamFriendsOpen &&
+        st &&
+        st.mode === "steam" &&
+        st.isHost !== false &&
+        st.steamAvailable &&
+        st.lobbyId
+    );
+    panel.hidden = !canShow;
+    if (!canShow) return;
+
+    listEl.textContent = "";
+    if (steamFriendsLoading && steamFriendsList.length === 0) {
+      statusEl.hidden = false;
+      statusEl.textContent = t("simple.steamFriendsLoading");
+      return;
+    }
+    if (steamFriendsError) {
+      statusEl.hidden = false;
+      statusEl.textContent = steamFriendsError;
+      return;
+    }
+    if (!Array.isArray(steamFriendsList) || steamFriendsList.length === 0) {
+      statusEl.hidden = false;
+      statusEl.textContent = t("simple.steamFriendsEmpty");
+      return;
+    }
+    statusEl.hidden = true;
+    statusEl.textContent = "";
+
+    steamFriendsList.forEach((friend) => {
+      const row = document.createElement("div");
+      const stateCls = friend.stateLabel || "offline";
+      row.className = `steam-friend-row ${stateCls}`;
+
+      const meta = document.createElement("div");
+      meta.className = "steam-friend-meta";
+
+      const dot = document.createElement("span");
+      dot.className = `steam-friend-dot ${stateCls}`;
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "steam-friend-name";
+      nameEl.textContent = friend.name || friend.steamId64;
+
+      const stateEl = document.createElement("span");
+      stateEl.className = "steam-friend-state";
+      stateEl.textContent = steamFriendStateLabel(stateCls);
+
+      meta.appendChild(dot);
+      meta.appendChild(nameEl);
+      meta.appendChild(stateEl);
+
+      const inviteBtn = document.createElement("button");
+      inviteBtn.type = "button";
+      const alreadyInvited = invitedSteamIds.has(friend.steamId64);
+      inviteBtn.className = `btn-sm steam-friend-invite-btn${alreadyInvited ? " invited" : ""}`;
+      inviteBtn.textContent = alreadyInvited
+        ? t("simple.steamFriendInvitedBtn")
+        : t("simple.steamFriendInviteBtn");
+      inviteBtn.addEventListener("click", async () => {
+        showSimpleError("");
+        inviteBtn.disabled = true;
+        inviteBtn.textContent = t("simple.steamFriendSendingBtn");
+        try {
+          await invoke("cmd_invite_steam_friend", { steamId64: friend.steamId64 });
+          invitedSteamIds.add(friend.steamId64);
+          inviteBtn.classList.add("invited");
+          inviteBtn.textContent = t("simple.steamFriendInvitedBtn");
+          flashCopyFeedback(
+            t("simple.steamFriendSentFeedback", {
+              name: friend.name || friend.steamId64,
+            })
+          );
+        } catch (err) {
+          showSimpleError(formatFriendlyError(err));
+          inviteBtn.textContent = t("simple.steamFriendInviteBtn");
+        } finally {
+          inviteBtn.disabled = false;
+        }
+      });
+
+      row.appendChild(meta);
+      row.appendChild(inviteBtn);
+      listEl.appendChild(row);
+    });
+  }
+
+  async function refreshSteamFriends() {
+    if (!hasTauri) return;
+    const searchEl = document.getElementById("steam-friends-search");
+    const query = searchEl ? searchEl.value.trim() : "";
+    steamFriendsLoading = true;
+    steamFriendsError = "";
+    renderSteamFriendsPanel();
+    try {
+      const list = await invoke("cmd_list_steam_friends", {
+        query: query || null,
+      });
+      steamFriendsList = Array.isArray(list) ? list : [];
+    } catch (err) {
+      steamFriendsError = formatFriendlyError(err);
+      steamFriendsList = [];
+    } finally {
+      steamFriendsLoading = false;
+      renderSteamFriendsPanel();
+    }
   }
 
   function renderSimpleLobbyState() {
@@ -545,26 +686,34 @@
       copyBtn.disabled = !bestUri;
     }
 
+    const altRow = document.getElementById("lobby-alt-invite-row");
+    const altInput = document.getElementById("lobby-alt-invite-input");
+    const showAltLink = Boolean(st.inviteUri && st.h2tUri && st.inviteUri !== st.h2tUri);
+    if (altRow && altInput) {
+      altRow.hidden = !showAltLink;
+      altInput.value = showAltLink ? st.h2tUri : "";
+    }
+
     const isSteamMode = st.mode === "steam";
     if (steamBtn) {
-      steamBtn.hidden = !isSteamMode || (isNativeRoom && !st.steamAvailable);
+      steamBtn.hidden = !(isSteamMode && isHost);
       steamBtn.disabled = !(st.reachable && st.steamAvailable && st.lobbyId);
     }
 
     if (steamNotice && steamHint && retrySteamBtn) {
-      if (isNativeRoom && st.steamState === "native_room") {
+      if (isNativeRoom && st.steamState === "native_room" && !st.error) {
         steamNotice.hidden = true;
         retrySteamBtn.hidden = true;
-      } else if (isSteamMode && st.reachable && (!st.steamAvailable || !st.lobbyId || st.error)) {
+      } else if (isSteamMode && isHost && st.reachable && (!st.steamAvailable || !st.lobbyId || st.error)) {
         steamNotice.hidden = false;
-        if (!st.steamAvailable) {
+        if (st.error) {
+          steamHint.textContent = t("simple.steamActionError", { error: st.error });
+          retrySteamBtn.hidden = Boolean(st.lobbyId);
+        } else if (!st.steamAvailable) {
           steamHint.textContent = t("simple.steamUnavailableHint", {
             state: st.steamState || "unavailable",
           });
           retrySteamBtn.hidden = false;
-        } else if (st.error) {
-          steamHint.textContent = t("simple.steamActionError", { error: st.error });
-          retrySteamBtn.hidden = Boolean(st.lobbyId);
         } else {
           steamHint.textContent = t("simple.steamCreatingHint");
           retrySteamBtn.hidden = false;
@@ -574,6 +723,8 @@
         retrySteamBtn.hidden = true;
       }
     }
+
+    renderSteamFriendsPanel();
 
     if (membersEl) {
       membersEl.textContent = "";
@@ -753,6 +904,7 @@
         stopSessionPolling();
         stopLobbyPolling();
         lastLobbyStatus = null;
+        resetSteamFriendsUi();
         renderSimpleLobbyState();
       }
       return status;
@@ -1541,6 +1693,7 @@
     const res = await invoke("cmd_stop_session");
     lastSession = res;
     lastLobbyStatus = null;
+    resetSteamFriendsUi();
     stopSessionPolling();
     stopLobbyPolling();
     renderSessionStatus();
@@ -1664,6 +1817,7 @@
     if (createLobbyBtn) {
       createLobbyBtn.addEventListener("click", async () => {
         showSimpleError("");
+        resetSteamFriendsUi();
         createLobbyBtn.disabled = true;
         createLobbyBtn.textContent = t("simple.creatingLobbyBtn");
         const mode = simpleModeSel ? simpleModeSel.value : "steam";
@@ -1807,25 +1961,48 @@
       });
     }
 
+        const copyAltBtn = document.getElementById("btn-copy-alt-invite");
+    if (copyAltBtn) {
+      copyAltBtn.addEventListener("click", async () => {
+        const altInput = document.getElementById("lobby-alt-invite-input");
+        const value = altInput ? altInput.value.trim() : "";
+        if (!value) return;
+        const ok = await copyTextToClipboard(value);
+        flashCopyFeedback(ok ? t("simple.copiedFeedback") : t("simple.copyFailed"));
+      });
+    }
+
     const steamInviteBtn = document.getElementById("btn-steam-invite");
     if (steamInviteBtn) {
       steamInviteBtn.addEventListener("click", async () => {
         showSimpleError("");
-        steamInviteBtn.disabled = true;
-        steamInviteBtn.textContent = t("simple.steamInvitingBtn");
-        try {
-          const status = await invoke("cmd_lobby_steam_action", { action: "invite" });
-          lastLobbyStatus = status;
-          renderSimpleLobbyState();
-          if (status && !status.error) {
-            flashCopyFeedback(t("simple.steamInviteOpened"));
-          }
-        } catch (err) {
-          showSimpleError(formatFriendlyError(err));
-        } finally {
-          steamInviteBtn.textContent = t("simple.steamInviteBtn");
-          renderSimpleLobbyState();
+        steamFriendsOpen = !steamFriendsOpen;
+        renderSteamFriendsPanel();
+        if (steamFriendsOpen) {
+          await refreshSteamFriends();
         }
+      });
+    }
+
+    const steamFriendsSearch = document.getElementById("steam-friends-search");
+    if (steamFriendsSearch) {
+      steamFriendsSearch.addEventListener("input", () => {
+        if (steamFriendsSearchDebounce !== null) {
+          clearTimeout(steamFriendsSearchDebounce);
+        }
+        steamFriendsSearchDebounce = setTimeout(() => {
+          steamFriendsSearchDebounce = null;
+          if (steamFriendsOpen) {
+            refreshSteamFriends();
+          }
+        }, 120);
+      });
+    }
+
+    const refreshSteamFriendsBtn = document.getElementById("btn-refresh-steam-friends");
+    if (refreshSteamFriendsBtn) {
+      refreshSteamFriendsBtn.addEventListener("click", () => {
+        refreshSteamFriends();
       });
     }
 

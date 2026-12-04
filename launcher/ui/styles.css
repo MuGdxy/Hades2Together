@@ -625,6 +625,146 @@ h3 {
   gap: 10px;
 }
 
+.alt-invite-row {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.alt-invite-label {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.alt-invite-row input {
+  flex: 1 1 240px;
+  margin-top: 0;
+  padding: 6px 9px;
+  font-family: Consolas, "JetBrains Mono", monospace;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.steam-friends-panel {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(228, 189, 132, 0.35);
+  background: var(--panel-deep);
+}
+
+.steam-friends-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.steam-friends-head strong {
+  font-size: 13px;
+  color: var(--gold);
+}
+
+.steam-friends-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  justify-content: flex-end;
+}
+
+.steam-friends-controls input {
+  margin-top: 0;
+  max-width: 240px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.steam-friends-status {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 8px 4px;
+}
+
+.steam-friends-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.steam-friend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.steam-friend-row.offline {
+  opacity: 0.65;
+}
+
+.steam-friend-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.steam-friend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #6c7785;
+}
+
+.steam-friend-dot.online {
+  background: var(--go);
+  box-shadow: 0 0 8px rgba(56, 193, 114, 0.65);
+}
+
+.steam-friend-dot.busy {
+  background: #e56b6f;
+}
+
+.steam-friend-dot.away {
+  background: var(--warn);
+}
+
+.steam-friend-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--paper);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.steam-friend-state {
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.steam-friend-invite-btn.invited {
+  border-color: #3f6b53;
+  background: rgba(56, 193, 114, 0.16);
+  color: var(--mint);
+}
+
 .members-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));

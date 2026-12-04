@@ -30,6 +30,7 @@ use h2t_core::runtime::{
     check_runtimes, install_runtime_live, RuntimeCheckReport, RuntimeInstallOptions,
     RuntimeInstallResult,
 };
+use h2t_core::steam::{LauncherSteamSession, SteamFriendInfo, SteamSessionSnapshot};
 use h2t_core::update::{
     apply_update_live, check_for_update_live, install_mod_from_release_live, list_releases_live,
     resolve_rollback_target_live, ModInstallOptions, ModInstallResult, ReleaseCatalogReport,
@@ -63,27 +64,32 @@ struct SessionInner {
     host_room: Option<LobbyRoomServer>,
     guest_room: Option<LobbyRoomClient>,
     guest_last_snapshot: Option<RoomSnapshot>,
+    steam_session: Option<LauncherSteamSession>,
+    steam_init_error: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn snapshot_to_lobby_status(
     snap: &RoomSnapshot,
     is_host: bool,
     my_member_id: Option<&str>,
     my_has_game: bool,
     game_client_running: bool,
-    steam_available: bool,
-    steam_state: String,
-    lobby_id: Option<String>,
-    host_steam_id64: Option<String>,
-    error: Option<String>,
+    steam_snap: Option<&SteamSessionSnapshot>,
+    steam_fallback_error: Option<String>,
 ) -> LobbyLiveStatus {
-    let members: Vec<LobbyMemberInfo> = snap
+    let local_steam_id = steam_snap.and_then(|s| s.local_steam_id64.clone());
+    let mut members: Vec<LobbyMemberInfo> = snap
         .members
         .iter()
         .map(|m| LobbyMemberInfo {
             member_id: Some(m.member_id.clone()),
             name: m.name.clone(),
-            steam_id64: None,
+            steam_id64: if m.is_owner {
+                local_steam_id.clone()
+            } else {
+                None
+            },
             seat: None,
             is_owner: m.is_owner,
             online: m.online,
@@ -92,6 +98,32 @@ fn snapshot_to_lobby_status(
             ready: Some(m.ready),
         })
         .collect();
+
+    if let Some(ss) = steam_snap {
+        for sm in &ss.members {
+            if sm.is_owner {
+                continue;
+            }
+            let already_present = members.iter().any(|existing| {
+                existing.steam_id64.as_deref() == Some(sm.steam_id64.as_str())
+                    || existing.name.eq_ignore_ascii_case(&sm.name)
+            });
+            if !already_present {
+                members.push(LobbyMemberInfo {
+                    member_id: Some(format!("steam-{}", sm.steam_id64)),
+                    name: sm.name.clone(),
+                    steam_id64: Some(sm.steam_id64.clone()),
+                    seat: None,
+                    is_owner: false,
+                    online: true,
+                    kind: "steam".to_string(),
+                    has_game: Some(true),
+                    ready: None,
+                });
+            }
+        }
+    }
+
     let my_ready = my_member_id.and_then(|id| {
         snap.members
             .iter()
@@ -104,6 +136,36 @@ fn snapshot_to_lobby_status(
         .find(|m| m.is_owner)
         .map(|m| m.name.clone());
     let game_join_uri = snap.game_join.as_ref().map(|g| g.connect_uri.clone());
+
+    let (steam_available, steam_state, lobby_id, host_steam_id64, steam_uri, steam_err) =
+        if let Some(ss) = steam_snap {
+            (
+                ss.available,
+                ss.state.clone(),
+                ss.lobby_id.clone(),
+                ss.local_steam_id64.clone(),
+                ss.steam_invite_uri.clone(),
+                ss.error.clone().or(steam_fallback_error),
+            )
+        } else if snap.mode == ConnectionMode::Steam && is_host {
+            (
+                false,
+                if steam_fallback_error.is_some() {
+                    "unavailable".to_string()
+                } else {
+                    "native_room".to_string()
+                },
+                None,
+                None,
+                None,
+                steam_fallback_error,
+            )
+        } else {
+            (false, "native_room".to_string(), None, None, None, None)
+        };
+
+    let member_count = members.len().max(snap.member_count);
+    let invite_uri = steam_uri.or_else(|| Some(snap.invite_uri.clone()));
 
     LobbyLiveStatus {
         reachable: snap.phase != "closed",
@@ -121,12 +183,33 @@ fn snapshot_to_lobby_status(
         lobby_id,
         host_steam_id64,
         host_name,
-        invite_uri: Some(snap.invite_uri.clone()),
+        invite_uri,
         h2t_uri: Some(snap.invite_uri.clone()),
-        member_count: snap.member_count,
+        member_count,
         max_players: snap.max_players,
         members,
-        error,
+        error: steam_err,
+    }
+}
+
+fn try_connect_launcher_steam(
+    ship_dir: &Path,
+    room_uri: &str,
+    room_id: &str,
+    max_players: u8,
+) -> (Option<LauncherSteamSession>, Option<String>) {
+    match LauncherSteamSession::connect_live(ship_dir) {
+        Ok(mut ss) => {
+            ss.set_metadata("h2t_room_uri", room_uri);
+            ss.set_metadata("h2t_room_id", room_id);
+            let create_err = ss
+                .create_lobby(max_players, "friends_only")
+                .err()
+                .map(|e| e.to_string());
+            let _ = ss.poll();
+            (Some(ss), create_err)
+        }
+        Err(err) => (None, Some(err.to_string())),
     }
 }
 
@@ -564,7 +647,21 @@ async fn cmd_create_lobby(
         })
         .map_err(map_err)?;
 
+        // D132: In Steam mode, initialize Steamworks directly inside the launcher so a real
+        // Steam Lobby + Friends Invite list is ready immediately without launching Hades2.exe.
+        // If Steam or steam_api64.dll is absent, degrade cleanly while keeping the native room.
+        let (steam_session, steam_init_error) = if mode == ConnectionMode::Steam {
+            try_connect_launcher_steam(&ship_dir, server.invite_uri(), server.room_id(), max_players)
+        } else {
+            (None, None)
+        };
+
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        if let Some(mut prev_steam) = guard.steam_session.take() {
+            prev_steam.shutdown();
+        }
+        guard.steam_session = steam_session;
+        guard.steam_init_error = steam_init_error;
         guard.host_room = Some(server);
         guard.guest_room = None;
         guard.guest_last_snapshot = None;
@@ -665,17 +762,16 @@ async fn cmd_toggle_room_ready(
                 .find(|m| m.is_owner)
                 .map(|m| m.has_game)
                 .unwrap_or(false);
+            let steam_snap = guard.steam_session.as_mut().map(|ss| ss.poll());
+            let fallback_err = guard.steam_init_error.clone();
             return Ok(snapshot_to_lobby_status(
                 &snap,
                 true,
                 Some("host"),
                 host_has_game,
                 game_client_running,
-                false,
-                "native_room".to_string(),
-                None,
-                None,
-                None,
+                steam_snap.as_ref(),
+                fallback_err,
             ));
         }
         if let Some(guest_room) = guard.guest_room.as_mut() {
@@ -692,9 +788,6 @@ async fn cmd_toggle_room_ready(
                 Some(&member_id),
                 has_game,
                 game_client_running,
-                false,
-                "native_room".to_string(),
-                None,
                 None,
                 None,
             ));
@@ -713,7 +806,7 @@ async fn cmd_poll_lobby_status(
 ) -> Result<LobbyLiveStatus, String> {
     let shared = state.0.clone();
     run_blocking(move || {
-        // 1. Host-owned launcher-native room (instant, zero blocking HTTP)
+        // 1. Host-owned launcher-native room (instant, zero blocking HTTP; polls D132 Steam bridge)
         let host_snap_and_meta = {
             let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
             let (auth_alive, client_alive) = match guard.session.as_mut() {
@@ -724,31 +817,34 @@ async fn cmd_poll_lobby_status(
                 None => (false, false),
             };
             if let Some(host_room) = guard.host_room.as_ref() {
+                let snap = host_room.snapshot();
+                let steam_snap = guard.steam_session.as_mut().map(|ss| ss.poll());
+                let steam_err = guard.steam_init_error.clone();
                 Some((
-                    host_room.snapshot(),
+                    snap,
                     auth_alive,
                     client_alive,
                     guard.lobby_meta.clone(),
+                    steam_snap,
+                    steam_err,
                 ))
             } else {
                 None
             }
         };
 
-        if let Some((snap, auth_alive, client_alive, meta_opt)) = host_snap_and_meta {
+        if let Some((snap, auth_alive, client_alive, meta_opt, mut steam_snap, steam_fallback_err)) =
+            host_snap_and_meta
+        {
             let host_has_game = snap
                 .members
                 .iter()
                 .find(|m| m.is_owner)
                 .map(|m| m.has_game)
                 .unwrap_or(false);
-            let mut steam_avail = false;
-            let mut steam_state = "native_room".to_string();
-            let mut lobby_id = None;
-            let mut host_steam_id64 = None;
-            let mut steam_err = None;
 
-            if auth_alive {
+            // If authority is alive and launcher-native Steam had no lobby yet, merge authority lobby info.
+            if auth_alive && steam_snap.as_ref().and_then(|s| s.lobby_id.as_ref()).is_none() {
                 if let Some(meta) = meta_opt.as_ref() {
                     if meta.mode == ConnectionMode::Steam {
                         let base_url = lobby_base_url(meta);
@@ -761,12 +857,17 @@ async fn cmd_poll_lobby_status(
                             true,
                             client_alive,
                         );
-                        if live.reachable {
-                            steam_avail = live.steam_available;
-                            steam_state = live.steam_state;
-                            lobby_id = live.lobby_id.clone();
-                            host_steam_id64 = live.host_steam_id64.clone();
-                            steam_err = live.error;
+                        if live.reachable && live.lobby_id.is_some() {
+                            steam_snap = Some(SteamSessionSnapshot {
+                                available: live.steam_available,
+                                state: live.steam_state,
+                                local_steam_id64: live.host_steam_id64.clone(),
+                                local_name: live.host_name.clone(),
+                                lobby_id: live.lobby_id.clone(),
+                                steam_invite_uri: live.invite_uri.clone(),
+                                members: Vec::new(),
+                                error: live.error,
+                            });
                             if let (Some(lid), Some(steam_uri)) =
                                 (live.lobby_id.clone(), live.invite_uri.clone())
                             {
@@ -796,11 +897,8 @@ async fn cmd_poll_lobby_status(
                 Some("host"),
                 host_has_game,
                 client_alive,
-                steam_avail,
-                steam_state,
-                lobby_id,
-                host_steam_id64,
-                steam_err,
+                steam_snap.as_ref(),
+                steam_fallback_err,
             ));
         }
 
@@ -832,9 +930,6 @@ async fn cmd_poll_lobby_status(
                             Some(&member_id),
                             has_game,
                             client_alive,
-                            false,
-                            "native_room".to_string(),
-                            None,
                             None,
                             None,
                         ));
@@ -967,6 +1062,90 @@ async fn cmd_lobby_steam_action(
 ) -> Result<LobbyLiveStatus, String> {
     let shared = state.0.clone();
     run_blocking(move || {
+        // D132: Handle launcher-native Steamworks session first when host_room is active.
+        let host_ctx = {
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            let client_alive = guard
+                .session
+                .as_mut()
+                .map(|s| s.has_alive_role("client"))
+                .unwrap_or(false);
+            if let Some(host_room) = guard.host_room.as_ref() {
+                Some((
+                    host_room.snapshot(),
+                    host_room.invite_uri().to_string(),
+                    host_room.room_id().to_string(),
+                    guard.lobby_meta.clone(),
+                    client_alive,
+                ))
+            } else {
+                None
+            }
+        };
+
+        if let Some((snap, room_uri, room_id, meta_opt, client_alive)) = host_ctx {
+            let host_has_game = snap
+                .members
+                .iter()
+                .find(|m| m.is_owner)
+                .map(|m| m.has_game)
+                .unwrap_or(false);
+            let act = action.trim().to_ascii_lowercase();
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            match act.as_str() {
+                "create_lobby" => {
+                    if guard.steam_session.is_none() {
+                        if let Some(meta) = meta_opt.as_ref() {
+                            let (ss, err) = try_connect_launcher_steam(
+                                &meta.ship_dir,
+                                &room_uri,
+                                &room_id,
+                                meta.max_players,
+                            );
+                            guard.steam_session = ss;
+                            guard.steam_init_error = err;
+                        }
+                    } else if let Some(ss) = guard.steam_session.as_mut() {
+                        let max_p = meta_opt.as_ref().map(|m| m.max_players).unwrap_or(snap.max_players);
+                        guard.steam_init_error = ss
+                            .create_lobby(max_p, "friends_only")
+                            .err()
+                            .map(|e| e.to_string());
+                    }
+                }
+                "invite" => {
+                    if let Some(ss) = guard.steam_session.as_mut() {
+                        let _ = ss.open_invite_dialog();
+                    }
+                }
+                "leave_lobby" => {
+                    if let Some(mut ss) = guard.steam_session.take() {
+                        ss.shutdown();
+                    }
+                    guard.steam_init_error = None;
+                }
+                _ => {
+                    return Err(map_err(H2tError::validation_field(
+                        "invalid_steam_action",
+                        "action",
+                        format!("unsupported Steam action {action:?}"),
+                    )));
+                }
+            }
+            let steam_snap = guard.steam_session.as_mut().map(|ss| ss.poll());
+            let fallback_err = guard.steam_init_error.clone();
+            return Ok(snapshot_to_lobby_status(
+                &snap,
+                true,
+                Some("host"),
+                host_has_game,
+                client_alive,
+                steam_snap.as_ref(),
+                fallback_err,
+            ));
+        }
+
+        // Legacy authority-only fallback
         let (authority_running, game_client_running, meta_opt) = {
             let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
             let (auth, client) = match guard.session.as_mut() {
@@ -1019,6 +1198,47 @@ async fn cmd_lobby_steam_action(
             status.error = action_error;
         }
         Ok(status)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cmd_list_steam_friends(
+    state: tauri::State<'_, SessionState>,
+    query: Option<String>,
+) -> Result<Vec<SteamFriendInfo>, String> {
+    let shared = state.0.clone();
+    run_blocking(move || {
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        let Some(ss) = guard.steam_session.as_mut() else {
+            return Err(map_err(H2tError::validation(
+                "steam_not_connected",
+                guard
+                    .steam_init_error
+                    .clone()
+                    .unwrap_or_else(|| "Steam is not connected in this room".to_string()),
+            )));
+        };
+        Ok(ss.list_friends(query.as_deref()))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cmd_invite_steam_friend(
+    state: tauri::State<'_, SessionState>,
+    steam_id64: String,
+) -> Result<bool, String> {
+    let shared = state.0.clone();
+    run_blocking(move || {
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        let Some(ss) = guard.steam_session.as_mut() else {
+            return Err(map_err(H2tError::validation(
+                "steam_not_connected",
+                "Steam is not connected in this room",
+            )));
+        };
+        ss.invite_friend(&steam_id64).map_err(map_err)
     })
     .await
 }
@@ -1104,13 +1324,28 @@ async fn cmd_start_lobby_game(
         }
 
         // Host path: start game processes on demand (and broadcast GameJoinTarget to room members)
-        let (meta, has_host_room, authority_alive, client_alive, advertised_host) = {
+        let (
+            meta,
+            has_host_room,
+            authority_alive,
+            client_alive,
+            advertised_host,
+            steam_lobby_id,
+            steam_host_id,
+        ) = {
             let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
             let has_room = guard.host_room.is_some();
             let adv_host = guard
                 .host_room
                 .as_ref()
                 .map(|r| r.advertised_host().to_string());
+            let (s_lid, s_hid) = match guard.steam_session.as_mut() {
+                Some(ss) => {
+                    let snap = ss.poll();
+                    (snap.lobby_id, snap.local_steam_id64)
+                }
+                None => (None, None),
+            };
             let (auth_alive, cli_alive) = match guard.session.as_mut() {
                 Some(session) => (
                     session.has_alive_role("authority"),
@@ -1133,7 +1368,7 @@ async fn cmd_start_lobby_game(
                     "active lobby metadata is missing; recreate the room",
                 ))
             })?;
-            (meta, has_room, auth_alive, cli_alive, adv_host)
+            (meta, has_room, auth_alive, cli_alive, adv_host, s_lid, s_hid)
         };
         let _ = client_alive;
 
@@ -1165,8 +1400,8 @@ async fn cmd_start_lobby_game(
                 ai_preset_id: effective_ai_preset,
                 ai_high_graphics: meta.ai_high_graphics,
                 ai_audio: meta.ai_audio,
-                lobby_id: None,
-                host_steam_id: None,
+                lobby_id: steam_lobby_id.clone(),
+                host_steam_id: steam_host_id.clone(),
                 join_code: meta.join_code.clone(),
                 cloud_gateway_url: meta.cloud_gateway_url.clone(),
                 lan_host: effective_lan_host.clone(),
@@ -1183,28 +1418,43 @@ async fn cmd_start_lobby_game(
                 &meta.web_bind,
                 meta.web_port,
                 meta.max_players,
-                None,
+                steam_host_id.as_deref(),
             )
             .map_err(map_err)?;
             let session = spawn_launch_plan(&assembled, &meta.work_dir.join("logs"))
                 .map_err(map_err)?;
 
-            let connect_uri = format!(
-                "h2t://join?mode=lan&host={}&port={}",
-                effective_lan_host, meta.player_port
-            );
+            let (target_mode, connect_uri) = if let (Some(lid), Some(hid)) =
+                (steam_lobby_id.as_deref(), steam_host_id.as_deref())
+            {
+                (
+                    ConnectionMode::Steam,
+                    format!(
+                        "steam://joinlobby/{}/{lid}/{hid}",
+                        h2t_core::HADES2_STEAM_APP_ID
+                    ),
+                )
+            } else {
+                (
+                    ConnectionMode::Lan,
+                    format!(
+                        "h2t://join?mode=lan&host={}&port={}",
+                        effective_lan_host, meta.player_port
+                    ),
+                )
+            };
             let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
             guard.session = Some(session);
             if has_host_room {
                 if let Some(hr) = guard.host_room.as_ref() {
                     hr.set_host_has_game(true);
                     hr.publish_game_launch(GameJoinTarget {
-                        mode: ConnectionMode::Lan,
+                        mode: target_mode,
                         connect_uri,
                         host: Some(effective_lan_host),
                         player_port: meta.player_port,
-                        lobby_id: None,
-                        host_steam_id64: None,
+                        lobby_id: steam_lobby_id,
+                        host_steam_id64: steam_host_id,
                         join_code: meta.join_code.clone(),
                         launched_at_ms: std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
@@ -1415,6 +1665,10 @@ async fn cmd_stop_session(
     run_blocking(move || {
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
         guard.lobby_meta = None;
+        if let Some(mut ss) = guard.steam_session.take() {
+            ss.shutdown();
+        }
+        guard.steam_init_error = None;
         if let Some(mut host_room) = guard.host_room.take() {
             host_room.stop();
         }
@@ -1915,6 +2169,8 @@ pub fn run() {
             cmd_toggle_room_ready,
             cmd_poll_lobby_status,
             cmd_lobby_steam_action,
+            cmd_list_steam_friends,
+            cmd_invite_steam_friend,
             cmd_start_lobby_game,
             cmd_plan_join,
             cmd_launch_join,
@@ -1950,6 +2206,10 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<SessionState>() {
                 if let Ok(mut guard) = state.0.lock() {
+                    if let Some(mut ss) = guard.steam_session.take() {
+                        ss.shutdown();
+                    }
+                    guard.steam_init_error = None;
                     if let Some(mut host_room) = guard.host_room.take() {
                         host_room.stop();
                     }
