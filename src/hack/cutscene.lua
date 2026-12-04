@@ -515,6 +515,7 @@ end
 function Game:CutsceneAbandon(reason, now)
   local hadDepth = (self.cutsceneHoldingIntro or 0) > 0 or (self.cutsceneMajorDepth or 0) > 0
   self.cutsceneHoldingIntro = 0
+  self.cutsceneIntroThreads = nil
   self.cutsceneMajorDepth = 0
   local st = self.cutsceneBarrier
   if not st or not st.active then
@@ -541,9 +542,13 @@ end
 
 -- Coroutine helper for SetupAI / DoAttack / AIWait: pauses AI while a locking
 -- intro or cutscene barrier is active, wakes instantly on release.
+-- Never pause the coroutine that is currently executing CutsceneAutoEntry itself
+-- (e.g. TyphonHeadStageTransition calling SetupUnit -> SetupAI synchronously),
+-- which would self-deadlock waiting for its own return.
 local function waitBarrier(self, g, includeIntro)
   local co, main = coroutine.running()
   if not co or main or type(g) ~= "table" or type(g.wait) ~= "function" then return end
+  if self.cutsceneIntroThreads and (self.cutsceneIntroThreads[co] or 0) > 0 then return end
   while (includeIntro and (self.cutsceneHoldingIntro or 0) > 0) or self:CutsceneBarrierActive() do
     if type(g.waitUntil) == "function" then
       g.waitUntil(Part.NOTIFY_DONE)
@@ -566,9 +571,18 @@ function Game:CutsceneAutoEntry(name, kind, nextFn, ...)
       return nextFn(...)
     end
   end
+  local co, main = coroutine.running()
+  if co and not main then
+    self.cutsceneIntroThreads = self.cutsceneIntroThreads or setmetatable({}, { __mode = "k" })
+    self.cutsceneIntroThreads[co] = (self.cutsceneIntroThreads[co] or 0) + 1
+  end
   self.cutsceneHoldingIntro = (self.cutsceneHoldingIntro or 0) + 1
   local results = table.pack(pcall(nextFn, ...))
   self.cutsceneHoldingIntro = math.max(0, (self.cutsceneHoldingIntro or 1) - 1)
+  if co and not main and self.cutsceneIntroThreads then
+    local left = (self.cutsceneIntroThreads[co] or 1) - 1
+    self.cutsceneIntroThreads[co] = left > 0 and left or nil
+  end
   if not results[1] then
     if self.cutsceneHoldingIntro == 0 and not self:CutsceneBarrierActive() then
       notifyDone(g, nil)

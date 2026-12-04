@@ -145,6 +145,14 @@ function Advance-Until([scriptblock]$Done, [int]$Seconds = 90) {
     $until = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
         if (& $Done) { return $true }
+        $cb = ServerLine 'cutsceneBarrier'
+        if ($cb -and $cb -cmatch 'active=true id=(\d+) .* watching=([0-9,]+) .* cue=none\b') {
+            $cid = $Matches[1]
+            foreach ($seat in ($Matches[2] -split ',')) {
+                if ($seat -cmatch '\A[1-9]\d*\z') { $null = Trio @('cutscene', 'done', $seat, $cid) -Soft }
+            }
+            continue
+        }
         $t = Trio @('talk', 'status') -Soft
         $line = if ($t) { @($t.rows | Where-Object { $_ -cmatch '\AtalkLine ' })[0] } else { $null }
         if ($line -and $line -cmatch 'seat=(\d+) .*wait=advance') { $null = Trio @('talk', $Matches[1], 'advance') -Soft; continue }
@@ -332,7 +340,7 @@ function Push-LastStageWithTalk($g) {
             continue
         }
         if ($end -cmatch '\Ahealth:') {
-            $phaseArgs = @('boss', 'phase', "$($stage + 1)")
+            $phaseArgs = @('boss', 'phase', "$($stage + 1)", '--timeout', '30')
             if ($g.line -and $stage -eq 1) { $phaseArgs += @('--unit', $g.line) } else { $phaseArgs += @('--unit', $g.boss) }
             $null = Trio $phaseArgs
         } elseif ($end -cmatch '\Aspawned:') {
@@ -366,9 +374,10 @@ function Run-BossDropBoth([string]$DropName, [string]$Resource) {
 
 # 全员倒地回营并推进死亡对白（莫洛斯 D085 共享房间事件）
 function Wipe-WithMoros([string]$ExpectedLine) {
+    $null = Trio @('wait', 'cleared', '--timeout', '30') -Soft
     $null = Trio @('god', 'all', 'off')
-    $null = Trio @('hp', '1', '1'); $null = Trio @('hurt', '1', '5')
-    $null = Until { (ServerLine 'down') -cmatch '1:down' } 15
+    $null = Trio @('hp', '1', '1')
+    $null = Until { if ((ServerLine 'down') -cmatch '1:down') { $true } else { $null = Trio @('hurt', '1', '5') -Soft; (ServerLine 'down') -cmatch '1:down' } } 15
     $null = Trio @('hp', '2', '1'); $null = Trio @('hurt', '2', '5')
     $seen1 = $false; $seen2 = $false; $adv = 0
     $until = [DateTime]::UtcNow.AddSeconds(120)

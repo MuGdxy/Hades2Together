@@ -145,10 +145,19 @@ function TraitText([int]$Seat) { return Field (HeroRow $Seat) 'traits' }
 function HpText([int]$Seat) { return Field (HeroRow $Seat) 'hp' }
 
 # 推进当前任何正在播放的共享对话直到条件满足（D053：按状态轮询，不盲睡）
+# 同时自动放行 cue=none 的 D093 首领入场/阶段转场屏障（不触碰 D095 cue!=none 大过场）
 function Advance-Until([scriptblock]$Done, [int]$Seconds = 90) {
     $until = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
         if (& $Done) { return $true }
+        $cb = ServerLine 'cutsceneBarrier'
+        if ($cb -and $cb -cmatch 'active=true id=(\d+) .* watching=([0-9,]+) .* cue=none\b') {
+            $cid = $Matches[1]
+            foreach ($seat in ($Matches[2] -split ',')) {
+                if ($seat -cmatch '\A[1-9]\d*\z') { $null = Trio @('cutscene', 'done', $seat, $cid) -Soft }
+            }
+            continue
+        }
         $t = Trio @('talk', 'status') -Soft
         $line = if ($t) { @($t.rows | Where-Object { $_ -cmatch '\AtalkLine ' })[0] } else { $null }
         if ($line -and $line -cmatch 'seat=(\d+) .*wait=advance') {
@@ -312,7 +321,7 @@ function Push-LastStageWithTalk($g) {
             continue
         }
         if ($end -cmatch '\Ahealth:') {
-            $phaseArgs = @('boss', 'phase', "$($stage + 1)")
+            $phaseArgs = @('boss', 'phase', "$($stage + 1)", '--timeout', '30')
             if ($g.line -and $stage -eq 1) { $phaseArgs += @('--unit', $g.line) } else { $phaseArgs += @('--unit', $g.boss) }
             $null = Trio $phaseArgs
         } elseif ($end -cmatch '\Aspawned:') {
@@ -495,8 +504,8 @@ try {
         $null = Trio @('reset', 'new', 'F_Combat01', '--preset', 'P1-pre')
         $null = Trio @('wait', 'guests=F_Combat01', '--timeout', '60')
         $null = Trio @('god', 'all', 'lock'); $null = Trio @('env', 'clear'); $null = Claim-RoomRewards; $null = Trio @('god', 'all', 'off')
-        $null = Trio @('hp', '1', '1'); $null = Trio @('hurt', '1', '5')
-        $null = Until { (ServerLine 'down') -cmatch '1:down' } 15
+        $null = Trio @('hp', '1', '1')
+        $null = Until { if ((ServerLine 'down') -cmatch '1:down') { $true } else { $null = Trio @('hurt', '1', '5') -Soft; (ServerLine 'down') -cmatch '1:down' } } 15
         $null = Trio @('hp', '2', '1')
         $b = Baseline
         $null = Trio @('hurt', '2', '5')
@@ -524,8 +533,8 @@ try {
         $killRec = (Read-State @('CurrentRun.EnemyKills.Hecate'))['CurrentRun.EnemyKills.Hecate']
         # 回营：双席倒地进 Hub_Main（不触发 Flashback01 因为 CompletedRunsCache=0）
         $null = Trio @('god', 'all', 'off')
-        $null = Trio @('hp', '1', '1'); $null = Trio @('hurt', '1', '5')
-        $null = Until { (ServerLine 'down') -cmatch '1:down' } 15
+        $null = Trio @('hp', '1', '1')
+        $null = Until { if ((ServerLine 'down') -cmatch '1:down') { $true } else { $null = Trio @('hurt', '1', '5') -Soft; (ServerLine 'down') -cmatch '1:down' } } 15
         $null = Trio @('hp', '2', '1'); $null = Trio @('hurt', '2', '5')
         $null = Until { (ServerLine 'hubLocal') -cmatch 'mode=local' -and (ServerLine 'hubLocal') -cmatch 'map=Hub_Main' } 60
         $null = Until { (GuestViewInfo 1).hubMode -ceq 'local' -and (GuestViewInfo 2).hubMode -ceq 'local' -and (GuestViewInfo 1).localHub -ceq 'Hub_Main' -and (GuestViewInfo 2).localHub -ceq 'Hub_Main' } 60

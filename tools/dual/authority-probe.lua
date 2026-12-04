@@ -1028,4 +1028,57 @@ do
     return result, err
   end
 end
+-- D111/M5.2 headless authority heartbeat fallback: when H4 skips Present,
+-- H2T-DualProbe's add_always_draw_imgui callback does not tick, so Server:step
+-- (driven by H3 App::Update) keeps dual-heartbeat.txt fresh every 0.5 s.
+do
+  local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
+  local prevStep = Server.step
+  local hbFrames, hbNext = 0, 0
+
+  local function isHeadlessNullRender()
+    local data = type(rom) == "table" and rom.data or nil
+    if type(data) == "table" and type(data.h2t_headless_status) == "function" then
+      local ok, st = pcall(data.h2t_headless_status)
+      if ok and type(st) == "table" and (st.nullRender == true or st.appUpdatePump == true) then
+        return true
+      end
+    end
+    return type(H2TReload) == "table" and H2TReload.pumpMode == "app_update"
+  end
+
+  local function roomNameOf()
+    local g = type(rom) == "table" and rom.game or nil
+    if type(g) ~= "table" then return "none" end
+    local hub = g.CurrentHubRoom
+    if type(hub) == "table" and hub.Name then return hub.Name end
+    local run = g.CurrentRun
+    local room = type(run) == "table" and run.CurrentRoom
+    return type(room) == "table" and room.Name or "none"
+  end
+
+  function Server:step(inputTick)
+    local result, err = prevStep(self, inputTick)
+    if isHeadlessNullRender() then
+      hbFrames = hbFrames + 1
+      local now = os.clock()
+      if now >= hbNext then
+        hbNext = now + 0.5
+        local g = type(rom) == "table" and rom.game or nil
+        local hasWorld, world = pcall(function() return g and g._worldTime end)
+        if not hasWorld then world = nil end
+        local ok, room = pcall(roomNameOf)
+        local line = ("frames=%d worldTime=%s room=%s utc=%d\n"):format(
+          hbFrames,
+          type(world) == "number" and ("%.3f"):format(world) or "none",
+          ok and room or "error",
+          os.time()
+        )
+        local f = io.open(root .. "dual-heartbeat.txt", "w")
+        if f then f:write(line); f:close() end
+      end
+    end
+    return result, err
+  end
+end
 -- END tools/dual/authority-probe.lua

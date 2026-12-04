@@ -161,6 +161,14 @@ function Advance-TalkUntil([scriptblock]$StopCond, [int[]]$Seats = @(1, 2), [int
         if ((Field $v1 'shown') -ceq 'true' -and -not $seen1) { $seen1 = $v1 }
         if ((Field $v2 'shown') -ceq 'true' -and -not $seen2) { $seen2 = $v2 }
         if (& $StopCond) { return @{ ok = $true; adv = $adv; g1 = $seen1; g2 = $seen2 } }
+        $cb = ServerLine 'cutsceneBarrier '
+        if ($cb -and $cb -cmatch 'active=true id=(\d+) .* watching=([0-9,]+) .* cue=none\b') {
+            $cid = $Matches[1]
+            foreach ($seat in ($Matches[2] -split ',')) {
+                if ($seat -cmatch '\A[1-9]\d*\z') { $null = Trio @('cutscene', 'done', $seat, $cid) -Soft }
+            }
+            continue
+        }
         foreach ($s in $Seats) {
             $null = Trio @('talk', "$s", 'advance') -Soft
         }
@@ -309,6 +317,14 @@ Section 's9' {
             $null = Trio @('wait', 'boss', 'stage', '>', "$($u.stage)", '--unit', 'Chronos', '--timeout', '30') -Soft
         }
     }
+    # Release any D093 PhaseTransition cutscene barrier (cue=none, invulnHeroes) before lethal hits.
+    $cbUntil = [DateTime]::UtcNow.AddSeconds(15)
+    do {
+        Clear-BossCutsceneBarrier
+        $cb = ServerLine 'cutsceneBarrier '
+        if (-not $cb -or $cb -cnotmatch 'active=true') { break }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $cbUntil)
     $b = Baseline
     # Trigger two consecutive lethal hits on seat 2 with god off: must survive via InfiniteDeathDefiance (heals ~90% MaxHealth, increments LastStandsUsed, never goes down)
     $ls0 = [int](Num ((Trio @('state', 'get', '--seat', '2', 'CurrentRun.Hero.LastStandsUsed') -Soft).values.'CurrentRun.Hero.LastStandsUsed'))
@@ -322,6 +338,7 @@ Section 's9' {
         $lsCur = $ls0
         $lastHurtAt = [DateTime]::MinValue
         do {
+            Clear-BossCutsceneBarrier
             if (([DateTime]::UtcNow - $lastHurtAt).TotalSeconds -ge 2.0 -and $lsCur -lt $wantLs) {
                 $null = Trio @('hp', '2', '1')
                 $hurtRes = Trio @('hurt', '2', '50')

@@ -618,6 +618,9 @@ local function destroy(state, g, p, silent)
     if not instantDetonate and state.gate and state.gate.viewProjectiles and p.pid then
       state.gate.viewProjectiles[p.pid] = nil
     end
+    if state.gate and state.gate.viewObstacleIds and p.id then
+      state.gate.viewObstacleIds[p.id] = nil
+    end
     state.destroyed = state.destroyed + 1
     if p.id then state.byId[p.id] = nil end
     state.byKey[p.k] = nil
@@ -650,6 +653,7 @@ function Puppet.room(state, g, inst)
     state.tempFxAnchors, state.endedProj, state.nativeSlots = {}, {}, {}
     if state.gate then
       state.gate.viewProjectiles = {}
+      state.gate.viewObstacleIds = {}
       state.gate.nativeHeroIds = {}
     end
     state.mapLoad, state.mapState, state.inst = load, g.SessionMapState, inst

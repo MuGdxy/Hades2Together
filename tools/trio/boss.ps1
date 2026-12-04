@@ -1,4 +1,4 @@
-# Test-only guardian phases and the run-clear screen of `trio` (docs/milestone.md section 7, M0 G8/G9):
+﻿# Test-only guardian phases and the run-clear screen of `trio` (docs/milestone.md section 7, M0 G8/G9):
 #   trio boss status [--unit <sel>]
 #   trio boss hp <n|p%> [--unit <sel>] [--seat <1|2>]
 #   trio boss phase <k> [--unit <sel>] [--seat <1|2>] [--timeout s]   cross the line that ends stage k-1, poll stage >= k
@@ -104,6 +104,23 @@ function Get-TrioBossSuffix($Opts) {
     return $s
 }
 
+# D093 boss intro / phase transition barriers have cue=none and hold StagedAI until all online seats
+# confirm done/skip (or 60s timeout). Release cue=none barriers during automated boss progression while
+# leaving D095 major cutscenes (cue!=none) untouched.
+function Clear-TrioCueNoneCutsceneBarrier($Info) {
+    $status = Read-DualText "$(Get-TrioProfile $Info 'server')\status.txt"
+    if ($status -cmatch '(?m)^cutsceneBarrier active=true id=(\d+) kind=(\S+) watching=([0-9,]+) .* cue=none\b') {
+        $cid = $Matches[1]
+        foreach ($seat in ($Matches[3] -split ',')) {
+            if ($seat -cmatch '\A[1-9]\d*\z') {
+                try { $null = Invoke-TrioControl $Info "cutscene done $seat $cid" 5000 } catch { }
+            }
+        }
+        return $true
+    }
+    return $false
+}
+
 function Invoke-TrioBossAction([string[]]$Words) {
     $usage = 'Use trio boss status [--unit <sel>] | hp <n|p%> [--unit <sel>] [--seat 1|2] | phase <k> [--unit <sel>] [--seat 1|2] [--timeout s] | kill [--unit <sel>] [--seat 1|2] [--timeout s] | spawns [--unit <sel>] [--timeout s] | weapon <WeaponName> [--unit <sel>].'
     if ($Words.Count -lt 2) { throw $usage }
@@ -140,7 +157,10 @@ function Invoke-TrioBossAction([string[]]$Words) {
                 $stagePolls++
                 $now = @($ids | ForEach-Object { (Invoke-TrioBossLine $info "boss status --unit $_").units | Select-Object -First 1 })
                 $done = @($now | Where-Object { $_ -and $_.stage -cmatch '\A\d+\z' -and [int]$_.stage -ge $k }).Count -eq $ids.Count
-                if (!$done) { Start-Sleep -Milliseconds 100 }
+                if (!$done) {
+                    $null = Clear-TrioCueNoneCutsceneBarrier $info
+                    Start-Sleep -Milliseconds 100
+                }
             } while (!$done -and [DateTime]::UtcNow -lt $deadline)
             $stageMs = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds
             $after = Get-TrioBossReadback $info $o.unit 5
@@ -158,7 +178,10 @@ function Invoke-TrioBossAction([string[]]$Words) {
             do {
                 $now = Invoke-TrioBossLine $info ('boss status' + $(if ($o.unit) { " --unit $($o.unit)" } else { '' }))
                 $dead = $now.units.Count -gt 0 -and @($now.units | Where-Object { $_.dead -cne 'true' }).Count -eq 0
-                if (!$dead) { Start-Sleep -Milliseconds 100 }
+                if (!$dead) {
+                    $null = Clear-TrioCueNoneCutsceneBarrier $info
+                    Start-Sleep -Milliseconds 100
+                }
             } while (!$dead -and [DateTime]::UtcNow -lt $deadline)
             $after = Get-TrioBossReadback $info $o.unit 5
             if (!$dead) { throw "trio boss kill: not dead within $timeout s: $(($now.units | ForEach-Object { "id=$($_.id) hp=$($_.hp) stage=$($_.stage) phase=$($_.phase) end=$($_.end)" }) -join '; ') damage: $(($r.damage | ForEach-Object { "stop=$($_.stop) after=$($_.after)" }) -join '; ')" }
@@ -189,7 +212,10 @@ function Invoke-TrioBossAction([string[]]$Words) {
                 foreach ($s in $r.spawns) { $killed += [int]$s.killed }
                 $u = $r.units | Select-Object -First 1
                 $done = $u -and ($u.spawnedDone -ceq 'true' -or $u.stage -cne $stage[0])
-                if (!$done) { Start-Sleep -Milliseconds 250 }
+                if (!$done) {
+                    $null = Clear-TrioCueNoneCutsceneBarrier $info
+                    Start-Sleep -Milliseconds 250
+                }
             } while (!$done -and [DateTime]::UtcNow -lt $deadline)
             if (!$done) { throw "trio boss spawns: spawned encounter not done within $timeout s ($killed killed in $rounds rounds): $($u | ConvertTo-Json -Compress)" }
             return [ordered]@{ action = "boss spawns$suffix"; killed = $killed; rounds = $rounds; ms = [int]([DateTime]::UtcNow - $begin).TotalMilliseconds

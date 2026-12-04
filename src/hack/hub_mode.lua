@@ -358,6 +358,17 @@ function Game:HubLocalHooks()
   return {
     { "StartDeathLoop", function(nextFn, ...) return self:ObserveHubEntry(nextFn, ...) end },
     { "DeathAreaRoomTransition", function(nextFn, ...) return self:ObserveHubEntry(nextFn, ...) end },
+    { "DeathAreaSwitchRoom", function(nextFn, source, args, ...)
+      if self.session and Session.isAuthority(self.session) then
+        local mode = self:HubMode()
+        local st = self:HubLocalState()
+        local departing = st.depart and st.depart.state == "executing"
+        if mode == "local" and not departing and type(source) == "table" and source.AutoActivate == true then
+          return
+        end
+      end
+      return nextFn(source, args, ...)
+    end },
     { "ConcludeFlashback", function(nextFn, ...) return self:HubConcludeFlashback(nextFn, ...) end },
   }
 end

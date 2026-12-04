@@ -1,4 +1,4 @@
-# Test-only window helpers for the dual-instance probe: list a process's
+﻿# Test-only window helpers for the dual-instance probe: list a process's
 # titled top-level windows, place a window, and capture its client area with
 # PrintWindow(PW_RENDERFULLCONTENT), which also works for covered windows.
 Add-Type -AssemblyName System.Drawing
@@ -20,6 +20,11 @@ public static class H2TDualWindow {
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int cmdShow);
+
+    public static bool Hide(IntPtr hwnd) {
+        return ShowWindow(hwnd, 0); // SW_HIDE
+    }
 
     public static string[] List(uint pid) {
         var rows = new List<string>();

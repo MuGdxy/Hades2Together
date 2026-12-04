@@ -33,6 +33,7 @@ local Stream = import("authority/hub_stream.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local Puppet = import("hack/puppet.lua")
 local TeleportAction = import("hack/teleport_action.lua")
+local CutscenePlay = import("client/cutscene_play.lua")
 
 -- Fixed-frame sync check (D069-3, docs/research/hub-local.md §3.1): every
 -- CHECK_TICKS snap2 ticks while local (config.hubCheckTicks), and once right
@@ -611,6 +612,33 @@ function HubLocal.leave(st, g, Gate, gateState, up)
     g.SessionState.InFlashback = false
     if type(g.ShowCombatUI) == "function" then pcall(g.ShowCombatUI, "Flashback") end
   end
+  -- Kill leftover non-persistent retail Hub coroutines (e.g. StartDeathLoopPresentation,
+  -- ShrineReturnPresentationEnd) before clearing CurrentHubRoom so none wake up
+  -- on the outgoing Hub map and crash dereferencing CurrentHubRoom.
+  local function keepThread(entry)
+    if type(entry) ~= "table" then return false end
+    if entry.Persist then return true end
+    local tag = entry.tag or entry.Tag
+    return type(tag) == "string" and tag:sub(1, 3) == "H2T"
+  end
+  for _, list in ipairs({ g._threads, g._workingThreads }) do
+    if type(list) == "table" then
+      for i = #list, 1, -1 do
+        if not keepThread(list[i]) then table.remove(list, i) end
+      end
+    end
+  end
+  if type(g._eventListeners) == "table" then
+    for ev, listeners in pairs(g._eventListeners) do
+      if type(listeners) == "table" then
+        local kept = {}
+        for _, l in pairs(listeners) do
+          if keepThread(l) then kept[#kept + 1] = l end
+        end
+        g._eventListeners[ev] = #kept > 0 and kept or nil
+      end
+    end
+  end
   -- D096: leaving Crossroads local mode clears CurrentHubRoom/PreviousDeathAreaRoom
   -- (retail StartOver clears both in DeathLoopLogic.lua:570-571; guests skip StartOver).
   g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
@@ -656,6 +684,7 @@ function HubLocal.frame(st, view, g, Gate, gateState)
     if not ok then st.errors, st.error = st.errors + 1, "install: " .. tostring(err) end
     st.checkDue = true
   elseif newest and not localRoom and st.mode == "local" then
+    if view and view.cutscenePlay then pcall(CutscenePlay.cancel, view.cutscenePlay, g, "room_change") end
     local ok, err = pcall(HubLocal.leave, st, g, Gate, gateState, up)
     if not ok then st.errors, st.error = st.errors + 1, "leave: " .. tostring(err) end
   end

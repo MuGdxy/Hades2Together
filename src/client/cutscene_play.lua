@@ -683,6 +683,10 @@ function CutscenePlay.cancel(st, g, reason)
   if task then
     did = true
     task.cancelled = true
+    if type(g) == "table" then
+      if task.tag and type(g.killTaggedThreads) == "function" then pcall(g.killTaggedThreads, task.tag) end
+      if isHubOp(task.op) and type(g.killWaitUntilThreads) == "function" then pcall(g.killWaitUntilThreads, "MelAwake") end
+    end
     unregisterTask(st, task)
     runCleanupOnce(g, task)
     st.cancelled = (st.cancelled or 0) + 1
@@ -840,7 +844,7 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
     return table.unpack(results, 2, results.n)
   else
     finishTask(st, g, task, false, results[2], st.sendCutscene)
-    if results[2] == CANCEL_SENTINEL then return nil end
+    if task.cancelled or results[2] == CANCEL_SENTINEL or (isHubOp(op) and g.CurrentHubRoom == nil) then return nil end
     error(results[2], 0)
   end
 end
@@ -864,24 +868,30 @@ function CutscenePlay.attach(gateState, g, st)
     { "wait", function(nextFn, dur, tag, persist, ...)
       local t = taskOf()
       if not t then return nextFn(dur, tag, persist, ...) end
+      if isHubOp(t.op) and g.CurrentHubRoom == nil then t.cancelled = true end
       abortIfCancelled(t)
       local res = table.pack(nextFn(dur, tag or t.tag, persist, ...))
+      if isHubOp(t.op) and g.CurrentHubRoom == nil then t.cancelled = true end
       abortIfCancelled(t)
       return table.unpack(res, 1, res.n)
     end },
     { "waitUnmodified", function(nextFn, dur, tag, persist, ...)
       local t = taskOf()
       if not t then return nextFn(dur, tag, persist, ...) end
+      if isHubOp(t.op) and g.CurrentHubRoom == nil then t.cancelled = true end
       abortIfCancelled(t)
       local res = table.pack(nextFn(dur, tag or t.tag, persist, ...))
+      if isHubOp(t.op) and g.CurrentHubRoom == nil then t.cancelled = true end
       abortIfCancelled(t)
       return table.unpack(res, 1, res.n)
     end },
     { "waitUntil", function(nextFn, event, tag, persist, ...)
       local t = taskOf()
       if not t then return nextFn(event, tag, persist, ...) end
+      if isHubOp(t.op) and g.CurrentHubRoom == nil then t.cancelled = true end
       abortIfCancelled(t)
       local res = table.pack(nextFn(event, tag or t.tag, persist, ...))
+      if isHubOp(t.op) and g.CurrentHubRoom == nil then t.cancelled = true end
       abortIfCancelled(t)
       return table.unpack(res, 1, res.n)
     end },

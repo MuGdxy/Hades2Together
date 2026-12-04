@@ -66,9 +66,36 @@ function Get-TrioRenderKey { $r = Get-TrioRender; return "$($r.server)/$($r.gues
 
 function Test-TrioRenderValue([string]$Value) { return $Value -ceq 'native' -or ($Value -cmatch '\A(\d{3,4})x(\d{3,4})\z' -and [int]$Matches[1] -ge 320 -and [int]$Matches[2] -ge 180) }
 
+# D111 headless authority mode for the trio server instance only (guests always render full foreground).
+function Test-TrioServerHeadless {
+    return $env:H2T_TRIO_HEADLESS -cin '1', 'true'
+}
+
+# Unified v0.1.0 loader DLL (host-input + headless H1-H6 + steam-bridge) used by the headless server.
+function Get-TrioHeadlessLoaderPath {
+    if ($env:H2T_HEADLESS_LOADER_DLL -and (Test-Path -LiteralPath $env:H2T_HEADLESS_LOADER_DLL -PathType Leaf)) {
+        return (Resolve-Path -LiteralPath $env:H2T_HEADLESS_LOADER_DLL).Path
+    }
+    $repo = (Get-Item "$PSScriptRoot\..\..").FullName
+    $candidate = Join-Path (Split-Path $repo -Parent) 'h2t-v010-loader\build\d3d12_.dll'
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $candidate).Path
+    }
+    return $null
+}
+
 # The launch options of one instance (server | guest1 | guest2).
 function Get-TrioRenderOptions([string]$Name) {
+    $opts = @()
     $value = (Get-TrioRender)[$(if ($Name -ceq 'server') { 'server' } else { 'guest' })]
+    if ($Name -ceq 'server' -and (Test-TrioServerHeadless)) {
+        $opts += @(
+            '/NoBorder=true', '/VSync=false', '/FpsLimit=60',
+            '/DisableAudio=true', '/MSAA=false',
+            '/X=320', '/Y=180', '/WindowX=320', '/WindowY=180'
+        )
+        return $opts
+    }
     if ($value -ceq 'native' -or $value -cnotmatch '\A(\d+)x(\d+)\z') { return @() }
     $w = $Matches[1]; $h = $Matches[2]
     return @("/X=$w", "/Y=$h", "/WindowX=$w", "/WindowY=$h")
