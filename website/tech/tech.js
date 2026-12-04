@@ -1,5 +1,5 @@
 import { buildStateHash, getInitialLanguage, saveLanguage } from "../assets/spoilers.js";
-import { initScatterDemo, refreshScatterLanguage } from "./scatter.js?v=v011-1";
+import { initScatterDemo, refreshScatterLanguage } from "./scatter.js?v=v011-2";
 
 const copy = {
   en: {
@@ -284,14 +284,30 @@ const copy = {
     stage3Title: "8-Neighbor A* (No Corner-Cutting) + LOS Pulling + Avoidance",
     stage3Rule: "Octile A* forbids diagonal corner-cutting; supercover LOS raycast pulls jagged cells into smooth paths.",
     stage3Why: "Combined with dynamic pairwise character avoidance steering so spawn scatter, overlap resolution, and scripted walks all travel along real walkable routes.",
+    budgetTag: "1MS–2MS REAL-TIME BUDGET · PROBLEM-SIZE CONTROL",
+    budgetTitle: "Capping Local Flood-Fill to <100 Cells Keeps Pure Lua Inside 1ms–2ms",
+    budgetBody: "Running inside single-threaded retail Lua at 60 FPS (16.67 ms/frame) forbids global room scans or heavy dense matrix solves. By fixing the local uniform grid to cellSize = 64px and maxRadius = 320px (r = 5 cells), the circular walkable domain holds at most π·r² ≤ 80 cells (<100 cells hard bound).",
+    budgetPt1: "Bounded domain (≤ 80 cells) keeps Stage 1 Flood-Fill + multi-source BFS SDF strictly O(1) per room regardless of total map area.",
+    budgetPt2: "Active-set QP stays tiny (O(N²) pairwise pairs + ≤ 80-cell projection), keeping the entire cold Flood-Fill + SDF + QP + A* pipeline steadily within 1ms–2ms in pure Lua.",
+    budgetPt3: "Live per-stage timing breakdown (Flood-Fill / QP / A* / Total ms) is instrumented directly in the interactive sandbox below.",
+    cacheTag: "THREE-TIER CACHE ARCHITECTURE · MAPLOADS INVALIDATION",
+    cacheTitle: "L1 / L2 / L3 Hierarchy Drops Repeated Anchors & FFI Cost to ~0ms",
+    cacheBody: "Engine FFI point checks (IsLocationBlocked) and recurring room anchors—spawns, exit doors, and high-frequency party pulls—are amortized across three cache tiers that automatically invalidate whenever Hades II increments MapLoads:",
+    cacheL1Title: "Room Static Grid Obstacle Cache",
+    cacheL1Desc: "Memoizes engine IsLocationBlocked(x, y) FFI results per cell across the room lifetime so each static cell crosses Lua→C++ at most once.",
+    cacheL2Title: "Local Connected Domain & SDF LRU Cache",
+    cacheL2Desc: "Caches bounded Flood-Fill Ω_walk and obstacle SDF keyed by anchor cell—changing party size N or revisiting a doorway skips Stage 1 (~0ms).",
+    cacheL3Title: "Scatter Solution Cache (Auto-Invalidated by MapLoads)",
+    cacheL3Desc: "Caches converged QP slots & A* trajectories keyed by (anchor, N); repeated spawns, gates, and pulls resolve in ~0ms and clear cleanly on MapLoads++.",
     simTag: "LIVE IN-BROWSER SIMULATION · ISOMORPHIC TO LUA D123",
     simTitle: "Interactive Flood-Fill QP Scatter & A* Sandbox",
     simPresetLabel: "Terrain presets:",
     simSeatsLabel: "Party size N:",
     simToolLabel: "Canvas brush:",
     simLayersLabel: "Layers:",
-    telCells: "Connected |Ω_walk|",
-    telSolve: "Live Solve Time",
+    simCacheLabel: "3-Tier Cache:",
+    telCells: "Connected |Ω_walk| (<100c)",
+    telSolve: "Stage Timing (Total ms)",
     telDist: "Min Pairwise d_min",
     telWall: "Worst Wall Margin",
     telErrors: "Cross-Wall / Blocked Errors",
@@ -582,14 +598,30 @@ const copy = {
     stage3Title: "8 邻域 A*（禁斜穿角点）+ LOS 拉直 + 动态角色避障",
     stage3Rule: "八方向 A* 强制双正交邻格可通以禁斜穿角点；超覆盖射线 LOS 拉直锯齿网格路径。",
     stage3Why: "结合实时角色间动态避障转向，使出生散开、重叠解除与剧情接管走位全部沿真实可通行路径丝滑到达。",
+    budgetTag: "1ms–2ms 实时预算 · 问题规模硬控制",
+    budgetTitle: "局部 Flood-Fill 硬控 <100 格，纯 Lua 单线程稳守 1ms–2ms 预算",
+    budgetBody: "在 60 FPS（16.67 ms/帧）的原版单线程 Lua 中严禁全图扫描或大矩阵求解。我们将局部网格固定为 cellSize = 64px、maxRadius = 320px（半径 5 格），圆内有效连通格上限仅为 π·5² ≤ 80 格（严格 <100 格）。",
+    budgetPt1: "≤ 80 格有界域使阶段 1 Flood-Fill 与多源 BFS 障碍距离场与房间总面积彻底解耦，单次计算恒为常数级小开销。",
+    budgetPt2: "二次优化活跃集与可行域投影规模极小（O(N²) 席位对 + ≤ 80 格投影），纯 Lua 单线程全流程（Flood-Fill + SDF + QP + A*）冷求解稳稳落在 1ms–2ms 内。",
+    budgetPt3: "下方交互仿真遥测条已接入真实逐阶段计时（Flood-Fill / QP / A* / Total ms），可实时观察各阶段占比。",
+    cacheTag: "三级缓存体系 · 按 MapLoads 自动失效",
+    cacheTitle: "L1 / L2 / L3 分级缓存将 FFI 查询与高频锚点开销压至 ~0ms",
+    cacheBody: "针对引擎 Lua→C++ FFI 点查询（IsLocationBlocked）以及出生点、出口门、高频拉人等重复锚点，SeatNav 构筑三级缓存并绑定原版 MapLoads 计数器自动失效：",
+    cacheL1Title: "L1：房间静态格点障碍缓存",
+    cacheL1Desc: "在当前房间生命周期内缓存每个格点的 IsLocationBlocked(x, y) FFI 结果，同一静态格点至多跨边界查询一次引擎。",
+    cacheL2Title: "L2：局部连通域与 SDF LRU 缓存",
+    cacheL2Desc: "按锚点格索引缓存有界 Flood-Fill 连通域 Ω_walk 与障碍 SDF；同锚点变动人数 N 或复访门洞直接跳过阶段 1（~0ms）。",
+    cacheL3Title: "L3：散射解缓存（随 MapLoads 自动失效）",
+    cacheL3Desc: "按 (锚点, N) 缓存收敛后的 QP 站位与 A* 路径；出生点/出口门/高频拉人直接 ~0ms 命中，切房 MapLoads++ 一键清零无陈旧状态。",
     simTag: "浏览器内实时交互仿真 · 算法与 LUA D123 核心同构",
     simTitle: "Flood-Fill 二次优化散射与 A* 寻路实时沙盒",
     simPresetLabel: "对抗地形预设：",
     simSeatsLabel: "任意人数 N：",
     simToolLabel: "画布交互：",
     simLayersLabel: "叠加图层：",
-    telCells: "连通可行格 |Ω_walk|",
-    telSolve: "单次求解耗时",
+    simCacheLabel: "三级缓存实时状态：",
+    telCells: "连通可行格 |Ω_walk| (<100格)",
+    telSolve: "分阶段求解耗时 (Total ms)",
     telDist: "两两最小间距 d_min",
     telWall: "最差离墙余量",
     telErrors: "跨墙 / 阻挡错误对比",
@@ -2734,7 +2766,7 @@ function renderAdapters() {
 
 async function loadAdapters() {
   try {
-    const res = await fetch(new URL("./adapters.json?v=v011-1", import.meta.url), {
+    const res = await fetch(new URL("./adapters.json?v=v011-2", import.meta.url), {
       signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

@@ -3,12 +3,12 @@
 
 export const GRID_COLS = 36;
 export const GRID_ROWS = 24;
-export const CELL_UNITS = 60; // 1 grid cell = 60 Hades II world units
+export const CELL_UNITS = 64; // cellSize = 64px (Hades II world units)
 
 export const DEFAULT_PARAMS = {
-  floodRadius: 15,
-  dMin: 2.2, // cells (132 world units)
-  rWall: 1.35, // cells from nearest obstacle center (81 world units)
+  floodRadius: 5.0, // maxRadius = 320px (5 * 64px) -> pi * 5^2 <= 80 cells (<100 cell hard budget)
+  dMin: 2.05, // cells (~131px minimum pairwise spacing)
+  rWall: 1.28, // cells (~82px obstacle clearance from nearest wall center)
   wAnchor: 1.0,
   wInertia: 0.28,
   wSep: 15.0,
@@ -31,10 +31,100 @@ const SEAT_PALETTE = [
   "#96f0c8", // S12 seafoam
 ];
 
+// ------------------------------------------------------------------ Three-Tier Cache (MapLoads-keyed)
+
+export class ScatterCache {
+  constructor({ l2Cap = 16, l3Cap = 32 } = {}) {
+    this.l2Cap = l2Cap;
+    this.l3Cap = l3Cap;
+    this.mapLoads = 1;
+    this.l1 = new Map(); // cellIdx -> 0 | 1 (static obstacle cache replacing repeated IsLocationBlocked FFI)
+    this.l2 = new Map(); // "c:r:rad" -> local domain + SDF (LRU)
+    this.l3 = new Map(); // "qx:qy:n:prevSig" -> { seats, rawPaths, smoothPaths } (LRU)
+    this.totals = {
+      l1Hits: 0,
+      l1Ffi: 0,
+      l2Hits: 0,
+      l2Misses: 0,
+      l3Hits: 0,
+      l3Misses: 0,
+    };
+  }
+
+  invalidate(bumpMapLoads = true) {
+    if (bumpMapLoads) this.mapLoads++;
+    this.l1.clear();
+    this.l2.clear();
+    this.l3.clear();
+    this.totals.l1Hits = 0;
+    this.totals.l1Ffi = 0;
+    this.totals.l2Hits = 0;
+    this.totals.l2Misses = 0;
+    this.totals.l3Hits = 0;
+    this.totals.l3Misses = 0;
+  }
+
+  _lruGet(map, key) {
+    if (!map.has(key)) return undefined;
+    const val = map.get(key);
+    map.delete(key);
+    map.set(key, val);
+    return val;
+  }
+
+  _lruSet(map, key, val, cap) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, val);
+    if (map.size > cap) {
+      const oldest = map.keys().next().value;
+      map.delete(oldest);
+    }
+  }
+
+  queryBlocked(grid, c, r, runCounters) {
+    if (!inBounds(c, r)) return true;
+    const idx = cellIndex(c, r);
+    if (this.l1.has(idx)) {
+      this.totals.l1Hits++;
+      if (runCounters) runCounters.l1Hits++;
+      return this.l1.get(idx) !== 0;
+    }
+    // Simulated engine FFI call: IsLocationBlocked(x, y)
+    const blocked = grid[idx] !== 0 ? 1 : 0;
+    this.l1.set(idx, blocked);
+    this.totals.l1Ffi++;
+    if (runCounters) runCounters.l1Ffi++;
+    return blocked !== 0;
+  }
+
+  getL2(key) {
+    const val = this._lruGet(this.l2, key);
+    if (val !== undefined) this.totals.l2Hits++;
+    else this.totals.l2Misses++;
+    return val;
+  }
+
+  setL2(key, val) {
+    this._lruSet(this.l2, key, val, this.l2Cap);
+  }
+
+  getL3(key) {
+    const val = this._lruGet(this.l3, key);
+    if (val !== undefined) this.totals.l3Hits++;
+    else this.totals.l3Misses++;
+    return val;
+  }
+
+  setL3(key, val) {
+    this._lruSet(this.l3, key, val, this.l3Cap);
+  }
+}
+
+// ------------------------------------------------------------------ Terrain Presets
+
 function createEmptyGrid(fillBlocked = false) {
   const grid = new Uint8Array(GRID_COLS * GRID_ROWS);
   if (fillBlocked) grid.fill(1);
-  // Outer border is always blocked
   for (let c = 0; c < GRID_COLS; c++) {
     grid[c] = 1;
     grid[(GRID_ROWS - 1) * GRID_COLS + c] = 1;
@@ -60,7 +150,6 @@ function setRect(grid, c0, r0, c1, r1, val) {
 
 function buildArena() {
   const grid = createEmptyGrid(false);
-  // Chamfered octagonal corners
   for (let r = 1; r <= 5; r++) {
     for (let c = 1; c <= 6 - r; c++) {
       grid[r * GRID_COLS + c] = 1;
@@ -74,7 +163,6 @@ function buildArena() {
 
 function buildCorridor() {
   const grid = createEmptyGrid(true);
-  // Narrow 3-cell-wide horizontal corridor + small end vestibules
   setRect(grid, 2, 10, 33, 12, 0);
   setRect(grid, 2, 7, 6, 15, 0);
   setRect(grid, 29, 7, 33, 15, 0);
@@ -83,26 +171,21 @@ function buildCorridor() {
 
 function buildLHallway() {
   const grid = createEmptyGrid(true);
-  // 4-cell-wide horizontal arm + 4-cell-wide vertical arm meeting in an L-bend
   setRect(grid, 4, 15, 24, 18, 0);
   setRect(grid, 21, 3, 24, 18, 0);
-  // Small side niche near top-right to highlight natural bend
   setRect(grid, 24, 3, 28, 6, 0);
   return { grid, anchor: { x: 21.4, y: 15.6 } };
 }
 
 function buildThinWall() {
   const grid = createEmptyGrid(false);
-  // 1-cell-thick vertical partition wall completely separating left & right walkable chambers
   for (let r = 1; r < GRID_ROWS - 1; r++) {
     grid[r * GRID_COLS + 18] = 1;
   }
-  // Decorative columns far from anchor in both chambers for spatial depth
   setRect(grid, 6, 5, 7, 6, 1);
   setRect(grid, 6, 17, 7, 18, 1);
   setRect(grid, 28, 5, 29, 6, 1);
   setRect(grid, 28, 17, 29, 18, 1);
-  // Anchor positioned right beside the 1-cell thin wall on the left side
   return { grid, anchor: { x: 17.75, y: 12.0 } };
 }
 
@@ -128,14 +211,11 @@ function buildPillars() {
 
 function buildAlcove() {
   const grid = createEmptyGrid(true);
-  // Main chamber below
   setRect(grid, 3, 9, 32, 21, 0);
-  // Recessed doorway alcove along top wall (3 cells wide)
   setRect(grid, 16, 2, 18, 9, 0);
-  // Flanking doorway jambs + two interior torches/pillars
   setRect(grid, 10, 14, 11, 15, 1);
   setRect(grid, 24, 14, 25, 15, 1);
-  return { grid, anchor: { x: 17.5, y: 4.6 } };
+  return { grid, anchor: { x: 17.5, y: 5.8 } };
 }
 
 export const PRESETS = [
@@ -160,17 +240,19 @@ export function isBlockedCell(grid, c, r) {
   return grid[cellIndex(c, r)] !== 0;
 }
 
-function snapAnchorCell(grid, ax, ay) {
-  let sc = Math.max(0, Math.min(GRID_COLS - 1, Math.floor(ax)));
-  let sr = Math.max(0, Math.min(GRID_ROWS - 1, Math.floor(ay)));
-  if (!isBlockedCell(grid, sc, sr)) {
+function snapAnchorCell(grid, ax, ay, cache = null, runCounters = null) {
+  const sc = Math.max(0, Math.min(GRID_COLS - 1, Math.floor(ax)));
+  const sr = Math.max(0, Math.min(GRID_ROWS - 1, Math.floor(ay)));
+  const blockedStart = cache ? cache.queryBlocked(grid, sc, sr, runCounters) : isBlockedCell(grid, sc, sr);
+  if (!blockedStart) {
     return { c: sc, r: sr, x: ax, y: ay, snapped: false };
   }
   let best = null;
   let bestD2 = Infinity;
   for (let r = 0; r < GRID_ROWS; r++) {
     for (let c = 0; c < GRID_COLS; c++) {
-      if (isBlockedCell(grid, c, r)) continue;
+      const blk = cache ? cache.queryBlocked(grid, c, r, runCounters) : isBlockedCell(grid, c, r);
+      if (blk) continue;
       const dx = c + 0.5 - ax;
       const dy = r + 0.5 - ay;
       const d2 = dx * dx + dy * dy;
@@ -184,16 +266,26 @@ function snapAnchorCell(grid, ax, ay) {
 }
 
 /**
- * Stage 1: Bounded 4-connected Flood-Fill walkable domain + exact multi-source BFS Obstacle SDF.
+ * Stage 1: Bounded 4-connected Flood-Fill walkable domain (<= 80 cells at R=5c / 320px)
+ * + local-window exact multi-source BFS Obstacle SDF.
  */
-export function buildDomain(grid, anchor, floodRadius = DEFAULT_PARAMS.floodRadius) {
+export function buildDomain(grid, anchor, floodRadius = DEFAULT_PARAMS.floodRadius, cache = null, runCounters = null) {
   const size = GRID_COLS * GRID_ROWS;
   const domainMask = new Uint8Array(size);
   const floodDist = new Int16Array(size);
   floodDist.fill(-1);
 
-  const snapped = snapAnchorCell(grid, anchor.x, anchor.y);
+  const snapped = snapAnchorCell(grid, anchor.x, anchor.y, cache, runCounters);
   const cells = [];
+
+  const query = (c, r) => (cache ? cache.queryBlocked(grid, c, r, runCounters) : isBlockedCell(grid, c, r));
+
+  // Local bounding box for both Flood-Fill and SDF so work strictly scales with <100-cell radius
+  const padWin = Math.ceil(floodRadius) + 2;
+  const minC = snapped ? Math.max(0, snapped.c - padWin) : 0;
+  const maxC = snapped ? Math.min(GRID_COLS - 1, snapped.c + padWin) : GRID_COLS - 1;
+  const minR = snapped ? Math.max(0, snapped.r - padWin) : 0;
+  const maxR = snapped ? Math.min(GRID_ROWS - 1, snapped.r + padWin) : GRID_ROWS - 1;
 
   if (snapped) {
     const startIdx = cellIndex(snapped.c, snapped.r);
@@ -229,10 +321,11 @@ export function buildDomain(grid, anchor, floodRadius = DEFAULT_PARAMS.floodRadi
         const nr = r + dirs4[k][1];
         if (!inBounds(nc, nr)) continue;
         const nIdx = cellIndex(nc, nr);
-        if (domainMask[nIdx] || grid[nIdx] !== 0) continue;
+        if (domainMask[nIdx]) continue;
         const dx = nc + 0.5 - snapped.x;
         const dy = nr + 0.5 - snapped.y;
         if (dx * dx + dy * dy > r2Max) continue;
+        if (query(nc, nr)) continue;
         domainMask[nIdx] = 1;
         floodDist[nIdx] = d + 1;
         qC[tail] = nc;
@@ -242,36 +335,33 @@ export function buildDomain(grid, anchor, floodRadius = DEFAULT_PARAMS.floodRadi
     }
   }
 
-  // Multi-source obstacle SDF (exact nearest blocked cell propagation via 8-neighbor wavefront + 2-pass sweep)
+  // Local-window multi-source obstacle SDF (exact nearest blocked cell propagation inside local window)
   const nearX = new Int16Array(size);
   const nearY = new Int16Array(size);
   const sdf = new Float32Array(size);
-  sdf.fill(1e6);
+  nearX.fill(-1);
+  nearY.fill(-1);
+  sdf.fill(padWin + 2);
 
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
+  for (let r = minR; r <= maxR; r++) {
+    for (let c = minC; c <= maxC; c++) {
       const idx = cellIndex(c, r);
-      if (grid[idx] !== 0) {
+      if (domainMask[idx] === 1) continue;
+      if (query(c, r)) {
         nearX[idx] = c;
         nearY[idx] = r;
         sdf[idx] = 0;
-      } else {
-        nearX[idx] = -1;
-        nearY[idx] = -1;
       }
     }
   }
 
-  // Fast 2-pass Euclidean Distance Transform (Danielsson-style 8SED) — exact & O(W*H)
   const relax = (c, r, nc, nr) => {
-    if (!inBounds(nc, nr)) return;
+    if (nc < minC || nc > maxC || nr < minR || nr > maxR) return;
     const nIdx = cellIndex(nc, nr);
     const ox = nearX[nIdx];
     if (ox < 0) return;
     const oy = nearY[nIdx];
-    const dx = c - ox;
-    const dy = r - oy;
-    const dist = Math.hypot(dx, dy);
+    const dist = Math.hypot(c - ox, r - oy);
     const idx = cellIndex(c, r);
     if (dist < sdf[idx]) {
       sdf[idx] = dist;
@@ -280,9 +370,8 @@ export function buildDomain(grid, anchor, floodRadius = DEFAULT_PARAMS.floodRadi
     }
   };
 
-  // Forward sweep
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
+  for (let r = minR; r <= maxR; r++) {
+    for (let c = minC; c <= maxC; c++) {
       if (sdf[cellIndex(c, r)] === 0) continue;
       relax(c, r, c - 1, r);
       relax(c, r, c, r - 1);
@@ -290,9 +379,8 @@ export function buildDomain(grid, anchor, floodRadius = DEFAULT_PARAMS.floodRadi
       relax(c, r, c + 1, r - 1);
     }
   }
-  // Backward sweep
-  for (let r = GRID_ROWS - 1; r >= 0; r--) {
-    for (let c = GRID_COLS - 1; c >= 0; c--) {
+  for (let r = maxR; r >= minR; r--) {
+    for (let c = maxC; c >= minC; c--) {
       if (sdf[cellIndex(c, r)] === 0) continue;
       relax(c, r, c + 1, r);
       relax(c, r, c, r + 1);
@@ -300,9 +388,8 @@ export function buildDomain(grid, anchor, floodRadius = DEFAULT_PARAMS.floodRadi
       relax(c, r, c - 1, r + 1);
     }
   }
-  // Second pass guarantees exactness around concave corners
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
+  for (let r = minR; r <= maxR; r++) {
+    for (let c = minC; c <= maxC; c++) {
       if (sdf[cellIndex(c, r)] === 0) continue;
       relax(c, r, c - 1, r);
       relax(c, r, c, r - 1);
@@ -319,7 +406,10 @@ export function buildDomain(grid, anchor, floodRadius = DEFAULT_PARAMS.floodRadi
 
   return {
     grid,
-    anchor: snapped ? { x: snapped.x, y: snapped.y, c: snapped.c, r: snapped.r } : { x: anchor.x, y: anchor.y, c: -1, r: -1 },
+    floodRadius,
+    anchor: snapped
+      ? { x: snapped.x, y: snapped.y, c: snapped.c, r: snapped.r }
+      : { x: anchor.x, y: anchor.y, c: -1, r: -1 },
     domainMask,
     floodDist,
     cells,
@@ -352,7 +442,6 @@ function projectToDomain(domain, x, y) {
   const c = Math.floor(x);
   const r = Math.floor(y);
   if (inBounds(c, r) && domain.domainMask[cellIndex(c, r)] === 1) {
-    // Keep slightly clear of adjacent blocked cell boundaries inside this walkable cell
     let px = x;
     let py = y;
     const pad = 0.22;
@@ -362,7 +451,6 @@ function projectToDomain(domain, x, y) {
     if (isBlockedCell(domain.grid, c, r + 1)) py = Math.min(py, r + 1 - pad);
     return { x: px, y: py };
   }
-  // Nearest point inside any reachable cell in Omega_walk
   let bestX = domain.anchor.x;
   let bestY = domain.anchor.y;
   let bestD2 = Infinity;
@@ -397,12 +485,9 @@ export function solveScatter(domain, count, prevPositions = null, opts = {}) {
   const N = Math.max(1, Math.floor(count));
   if (!domain.cells.length) return [];
 
-  // Deterministic seed initialization: prefer cells close to anchor with good wall clearance,
-  // using greedy farthest-point spacing when fresh, or warm-starting from prevPositions (inertia).
   const cur = new Array(N);
   const pos = new Array(N);
 
-  // Rank candidate cells deterministically
   const ranked = domain.cells.slice().sort((a, b) => {
     const da = Math.hypot(a.x - domain.anchor.x, a.y - domain.anchor.y) - 0.55 * Math.min(domain.sdf[a.idx], cfg.rWall * 1.5);
     const db = Math.hypot(b.x - domain.anchor.x, b.y - domain.anchor.y) - 0.55 * Math.min(domain.sdf[b.idx], cfg.rWall * 1.5);
@@ -418,7 +503,6 @@ export function solveScatter(domain, count, prevPositions = null, opts = {}) {
       pos[i] = { x: proj.x, y: proj.y };
       continue;
     }
-    // Greedy deterministic seed within top pool of connected cells
     const poolLen = Math.min(ranked.length, Math.max(N * 6, 36));
     let bestCell = ranked[i % ranked.length];
     let bestScore = -Infinity;
@@ -438,7 +522,6 @@ export function solveScatter(domain, count, prevPositions = null, opts = {}) {
         bestCell = cand;
       }
     }
-    // Slight deterministic offset if domain has fewer cells than N
     const angle = (2 * Math.PI * i) / N;
     const jitter = chosenSeeds.some((s) => s.idx === bestCell.idx) ? 0.16 : 0.0;
     const sx = bestCell.x + jitter * Math.cos(angle);
@@ -449,7 +532,6 @@ export function solveScatter(domain, count, prevPositions = null, opts = {}) {
     pos[i] = { x: proj.x, y: proj.y };
   }
 
-  // Projected Gauss-Seidel / Active-Set QP sweeps
   const wa = cfg.wAnchor;
   const wm = prevPositions ? cfg.wInertia : cfg.wInertia * 0.25;
   const ws = cfg.wSep;
@@ -465,11 +547,10 @@ export function solveScatter(domain, count, prevPositions = null, opts = {}) {
       let gy = wa * (domain.anchor.y - pi.y) + wm * (cur[i].y - pi.y);
       let h = wa + wm;
 
-      // Active pairwise separation constraints
       for (let j = 0; j < N; j++) {
         if (i === j) continue;
-        let dx = pi.x - pos[j].x;
-        let dy = pi.y - pos[j].y;
+        const dx = pi.x - pos[j].x;
+        const dy = pi.y - pos[j].y;
         let dist = Math.hypot(dx, dy);
         if (dist < dMin) {
           let ux;
@@ -490,7 +571,6 @@ export function solveScatter(domain, count, prevPositions = null, opts = {}) {
         }
       }
 
-      // Active obstacle SDF margin constraint
       const wall = sampleSdfAndGrad(domain, pi.x, pi.y);
       if (wall.dist < rWall) {
         const pen = rWall - wall.dist;
@@ -499,7 +579,6 @@ export function solveScatter(domain, count, prevPositions = null, opts = {}) {
         h += wb;
       }
 
-      // Damped Gauss-Seidel step + strict feasible domain projection
       const stepX = (gx / h) * omega;
       const stepY = (gy / h) * omega;
       const clampedMag = Math.hypot(stepX, stepY);
@@ -526,11 +605,6 @@ export function solveScatter(domain, count, prevPositions = null, opts = {}) {
   });
 }
 
-/**
- * Supercover grid line-of-sight check between two continuous points.
- * Returns true iff no blocked cell (or out-of-domain cell when requireDomain) is touched,
- * with corner-grazing rejection so pulled paths never clip obstacle corners.
- */
 export function hasClearLOS(domain, x0, y0, x1, y1, requireDomain = true) {
   const dx = x1 - x0;
   const dy = y1 - y0;
@@ -546,7 +620,6 @@ export function hasClearLOS(domain, x0, y0, x1, y1, requireDomain = true) {
     const t = s / steps;
     const px = x0 + dx * t;
     const py = y0 + dy * t;
-    // Check center ray plus two narrow flank offsets to prevent grazing obstacle corners
     const samples =
       s === 0 || s === steps
         ? [[px, py]]
@@ -565,9 +638,6 @@ export function hasClearLOS(domain, x0, y0, x1, y1, requireDomain = true) {
   return true;
 }
 
-/**
- * Check if straight segment pierces any blocked cell (for legacy fixed-ring cross-wall detection).
- */
 function segmentHitsWall(grid, x0, y0, x1, y1) {
   const dx = x1 - x0;
   const dy = y1 - y0;
@@ -582,12 +652,9 @@ function segmentHitsWall(grid, x0, y0, x1, y1) {
   return false;
 }
 
-/**
- * Evaluate traditional fixed-ring offset formation around anchor x_0.
- */
 export function evalLegacyRing(domain, count) {
   const N = Math.max(1, Math.floor(count));
-  const ringR = Math.min(3.3, 2.35 + Math.max(0, N - 4) * 0.12);
+  const ringR = Math.min(3.2, 2.35 + Math.max(0, N - 4) * 0.11);
   const points = [];
   let blockedErrors = 0;
   let crossWallErrors = 0;
@@ -618,9 +685,6 @@ export function evalLegacyRing(domain, count) {
   };
 }
 
-/**
- * Stage 3a: 8-neighbor A* pathfinding strictly inside Omega_walk with NO diagonal corner-cutting.
- */
 export function findPathAStar(domain, startPt, goalPt) {
   const sc = Math.max(0, Math.min(GRID_COLS - 1, Math.floor(startPt.x)));
   const sr = Math.max(0, Math.min(GRID_ROWS - 1, Math.floor(startPt.y)));
@@ -645,7 +709,6 @@ export function findPathAStar(domain, startPt, goalPt) {
   const cameFrom = new Int32Array(size);
   cameFrom.fill(-1);
   const closed = new Uint8Array(size);
-  const inOpen = new Uint8Array(size);
 
   const octile = (c, r) => {
     const dx = Math.abs(c - gc);
@@ -653,7 +716,6 @@ export function findPathAStar(domain, startPt, goalPt) {
     return Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy);
   };
 
-  // Binary min-heap keyed by fScore
   const heap = [];
   const pushHeap = (idx) => {
     heap.push(idx);
@@ -693,7 +755,6 @@ export function findPathAStar(domain, startPt, goalPt) {
   gScore[startIdx] = 0;
   fScore[startIdx] = octile(sc, sr);
   pushHeap(startIdx);
-  inOpen[startIdx] = 1;
 
   const dirs8 = [
     [1, 0, 1.0],
@@ -728,7 +789,6 @@ export function findPathAStar(domain, startPt, goalPt) {
       const nIdx = cellIndex(nc, nr);
       if (closed[nIdx] || domain.domainMask[nIdx] !== 1) continue;
 
-      // Strict no diagonal corner-cutting rule: BOTH orthogonal neighbors must be walkable
       if (dc !== 0 && dr !== 0) {
         if (isBlockedCell(domain.grid, cc + dc, cr) || isBlockedCell(domain.grid, cc, cr + dr)) {
           continue;
@@ -741,7 +801,6 @@ export function findPathAStar(domain, startPt, goalPt) {
         gScore[nIdx] = tentativeG;
         fScore[nIdx] = tentativeG + octile(nc, nr);
         pushHeap(nIdx);
-        inOpen[nIdx] = 1;
       }
     }
   }
@@ -767,9 +826,6 @@ export function findPathAStar(domain, startPt, goalPt) {
   return raw;
 }
 
-/**
- * Stage 3b: Greedy LOS string-pulling on the A* waypoint sequence.
- */
 export function smoothPathLOS(domain, rawPath) {
   if (!rawPath || rawPath.length <= 2) return rawPath ? rawPath.slice() : [];
   const smoothed = [rawPath[0]];
@@ -789,21 +845,91 @@ export function smoothPathLOS(domain, rawPath) {
 }
 
 /**
- * Full pipeline run + telemetry metrics.
+ * Full pipeline run with per-stage timing (Flood-Fill/SDF, QP, A*+LOS, Total)
+ * and optional MapLoads-keyed 3-tier cache (L1 Grid FFI -> L2 Domain/SDF LRU -> L3 Scatter Solution).
  */
-export function runScatterPipeline(grid, anchor, seatCount, prevPositions = null) {
-  const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
-  const domain = buildDomain(grid, anchor, DEFAULT_PARAMS.floodRadius);
-  const seats = solveScatter(domain, seatCount, prevPositions);
-  const rawPaths = [];
-  const smoothPaths = [];
-  for (let i = 0; i < seats.length; i++) {
-    const raw = findPathAStar(domain, domain.anchor, seats[i]);
-    const smooth = smoothPathLOS(domain, raw);
-    rawPaths.push(raw);
-    smoothPaths.push(smooth);
+export function runScatterPipeline(grid, anchor, seatCount, prevPositions = null, cache = null) {
+  const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+  const tStart = now();
+  const rad = DEFAULT_PARAMS.floodRadius;
+
+  const runCounters = { l1Hits: 0, l1Ffi: 0 };
+  const l1SizeBefore = cache ? cache.l1.size : 0;
+  const ac = Math.max(0, Math.min(GRID_COLS - 1, Math.floor(anchor.x)));
+  const ar = Math.max(0, Math.min(GRID_ROWS - 1, Math.floor(anchor.y)));
+  const l2Key = `${ac}:${ar}:${rad}`;
+  const qx = Math.round(anchor.x * 10);
+  const qy = Math.round(anchor.y * 10);
+  const prevSig = prevPositions ? "warm" : "fresh";
+  const l3Key = `${qx}:${qy}:${seatCount}:${prevSig}`;
+
+  let l2Hit = false;
+  let l3Hit = false;
+  let domain;
+  let seats;
+  let rawPaths;
+  let smoothPaths;
+
+  let floodSdfMs = 0;
+  let qpMs = 0;
+  let astarMs = 0;
+
+  // Stage 1: L2 Domain/SDF LRU lookup or bounded Flood-Fill + SDF build (using L1 FFI cache)
+  const t1Start = now();
+  if (cache) {
+    const cachedDomain = cache.getL2(l2Key);
+    if (cachedDomain) {
+      l2Hit = true;
+      domain = {
+        ...cachedDomain,
+        anchor: { x: anchor.x, y: anchor.y, c: cachedDomain.anchor.c, r: cachedDomain.anchor.r },
+      };
+    }
   }
-  const t1 = typeof performance !== "undefined" ? performance.now() : Date.now();
+  if (!domain) {
+    domain = buildDomain(grid, anchor, rad, cache, runCounters);
+    if (cache && domain.anchor.c >= 0) {
+      cache.setL2(`${domain.anchor.c}:${domain.anchor.r}:${rad}`, domain);
+    }
+  }
+  const t1End = now();
+  floodSdfMs = t1End - t1Start;
+
+  // Stage 2 & 3: L3 Scatter Solution lookup or QP + A* + LOS compute
+  if (cache && !prevPositions) {
+    const cachedSol = cache.getL3(l3Key);
+    if (cachedSol) {
+      l3Hit = true;
+      seats = cachedSol.seats;
+      rawPaths = cachedSol.rawPaths;
+      smoothPaths = cachedSol.smoothPaths;
+    }
+  }
+
+  if (!l3Hit) {
+    const t2Start = now();
+    seats = solveScatter(domain, seatCount, prevPositions);
+    const t2End = now();
+    qpMs = t2End - t2Start;
+
+    const t3Start = now();
+    rawPaths = [];
+    smoothPaths = [];
+    for (let i = 0; i < seats.length; i++) {
+      const raw = findPathAStar(domain, domain.anchor, seats[i]);
+      const smooth = smoothPathLOS(domain, raw);
+      rawPaths.push(raw);
+      smoothPaths.push(smooth);
+    }
+    const t3End = now();
+    astarMs = t3End - t3Start;
+
+    if (cache && !prevPositions) {
+      cache.setL3(l3Key, { seats, rawPaths, smoothPaths });
+    }
+  }
+
+  const totalMs = now() - tStart;
   const legacy = evalLegacyRing(domain, seatCount);
 
   let minPairDist = Infinity;
@@ -826,15 +952,45 @@ export function runScatterPipeline(grid, anchor, seatCount, prevPositions = null
   }
   if (!Number.isFinite(worstWallMargin)) worstWallMargin = 0;
 
+  const tierHit = l3Hit
+    ? "L3"
+    : l2Hit
+    ? "L2"
+    : l1SizeBefore === 0
+    ? "COLD"
+    : runCounters.l1Hits > 0 && runCounters.l1Ffi === 0
+    ? "L1"
+    : runCounters.l1Hits > 0
+    ? "L1_PARTIAL"
+    : "COLD";
+
   return {
     domain,
     seats,
     rawPaths,
     smoothPaths,
     legacy,
+    cacheInfo: cache
+      ? {
+          mapLoads: cache.mapLoads,
+          tierHit,
+          l1Hits: runCounters.l1Hits,
+          l1Ffi: runCounters.l1Ffi,
+          l1Entries: cache.l1.size,
+          l2Hit,
+          l2Entries: cache.l2.size,
+          l2HitsTotal: cache.totals.l2Hits,
+          l3Hit,
+          l3Entries: cache.l3.size,
+          l3HitsTotal: cache.totals.l3Hits,
+        }
+      : null,
     metrics: {
       walkableCells: domain.cells.length,
-      solveMs: t1 - t0,
+      floodSdfMs,
+      qpMs,
+      astarMs,
+      solveMs: totalMs,
       minPairDistCells: minPairDist,
       minPairDistUnits: minPairDist * CELL_UNITS,
       worstWallCells: worstWallMargin,
@@ -860,10 +1016,10 @@ const SIM_COPY = {
       alcove: "Wall Doorway Alcove",
     },
     presetNotes: {
-      arena: "Spacious octagonal arena: QP settles into symmetric bubble-mesh packing around x₀ for any party size N.",
-      corridor: "3-cell narrow corridor: fixed rings clip solid walls, while projected QP elongates gracefully into a staggered queue.",
+      arena: "Spacious octagonal arena: local 320px Flood-Fill caps domain to <=80 cells; QP settles into symmetric bubble-mesh packing around x₀.",
+      corridor: "3-cell narrow corridor: fixed rings clip solid walls, while projected QP elongates gracefully into a staggered corridor queue.",
       l_hallway: "L-shaped corner: slots wrap naturally around the bend and 8-neighbor A* + LOS avoids diagonal corner-cutting.",
-      thin_wall: "1-cell thin wall between two walkable rooms: legacy ring teleports seats across the wall (red ✕); Flood-Fill strictly locks to x₀'s chamber (0 errors).",
+      thin_wall: "1-cell thin wall between two walkable rooms: legacy ring teleports seats across the wall (red ✕); bounded Flood-Fill locks to x₀'s chamber (0 errors).",
       pillars: "Dense pillar hall: QP distributes seats into high-clearance Voronoi pockets with smooth A* weaving around columns.",
       alcove: "Recessed doorway alcove (Hades II gate): seats spill cleanly out of the threshold into the main hall without jamming jambs.",
     },
@@ -873,23 +1029,46 @@ const SIM_COPY = {
     btnReset: "Reset Terrain",
     btnPlay: "Play Scatter",
     btnPlaying: "Scattering…",
-    lblFlood: "Flood-Fill Domain",
+    btnClearCache: "Invalidate (MapLoads++)",
+    lblFlood: "Flood-Fill Domain (R=320px, <=80c)",
     lblSdf: "Obstacle SDF Heatmap",
     lblLegacy: "Legacy Fixed Ring (Red ✕)",
     lblPaths: "A* + LOS Pulled Paths",
     seatsCount: (n) => `N = ${n}`,
-    mCells: (n) => `${n} cells`,
+    mCells: (n) => `${n} / <=80 cells`,
     mMs: (ms) => `${ms.toFixed(2)} ms`,
-    mDist: (u, c) => `${Math.round(u)} u (${c.toFixed(2)} c)`,
-    mWall: (u, c) => `${Math.round(u)} u (${c.toFixed(2)} c)`,
+    mStageBreak: (f, q, a) => `Flood/SDF ${f.toFixed(2)} · QP ${q.toFixed(2)} · A* ${a.toFixed(2)} ms`,
+    mDist: (u, c) => `${Math.round(u)}px (${c.toFixed(2)} c)`,
+    mWall: (u, c) => `${Math.round(u)}px (${c.toFixed(2)} c)`,
     mErrLegacy: (total, cross, blk) =>
       total === 0 ? "Legacy 0" : `Legacy ${total} (${cross} cross-wall · ${blk} wall)`,
     mErrD123: (n) => `D123: ${n}`,
-    canvasTagUnreachable: "Unreachable Room",
+    cacheMapLoads: (n) => `MapLoads #${n}`,
+    cacheL1: (info) =>
+      info.l2Hit || info.l3Hit
+        ? `L1 Grid: bypassed (${info.l1Entries}c cached)`
+        : info.l1Ffi === 0 && info.l1Hits > 0
+        ? `L1 Grid: HIT (${info.l1Hits} FFI saved)`
+        : info.l1Hits > 0
+        ? `L1 Grid: ${info.l1Hits} hit / ${info.l1Ffi} FFI`
+        : `L1 Grid: COLD (${info.l1Ffi} FFI)`,
+    cacheL2: (info) =>
+      info.l2Hit
+        ? `L2 Domain/SDF: HIT (×${info.l2HitsTotal})`
+        : `L2 Domain/SDF: MISS (${info.l2Entries} LRU)`,
+    cacheL3: (info) =>
+      info.l3Hit
+        ? `L3 Scatter Sol.: HIT ~0ms (×${info.l3HitsTotal})`
+        : `L3 Scatter Sol.: MISS (${info.l3Entries} LRU)`,
+    cacheTipCold: "Cold build populated L1/L2/L3 — change N to trigger L2 HIT, or click Play Scatter / switch back to trigger L3 HIT (~0ms)!",
+    cacheTipL1: "L1 Grid cache absorbed repeated IsLocationBlocked FFI queries on overlapping room cells.",
+    cacheTipL2: "L2 HIT! Flood-Fill + Obstacle SDF reused from LRU (~0ms Stage 1) while solving fresh N.",
+    cacheTipL3: "L3 HIT! Full QP scatter & A* solution served directly from cache (~0ms online cost).",
+    canvasTagUnreachable: "Unreachable / Out of 320px",
     canvasTagAnchor: "x₀ Anchor",
-    hintAnchor: "Click or drag on any open cell to move anchor x₀ · Switch brush to paint custom walls",
-    hintDraw: "Click and drag to paint obstacle walls · Domain, QP scatter & A* recompute live",
-    hintErase: "Click and drag to erase walls · Open a breach in the thin wall to watch Flood-Fill flow through!",
+    hintAnchor: "Click/drag open cells to move x₀ · Change N for L2 HIT · Click Play Scatter for L3 HIT",
+    hintDraw: "Click/drag to paint walls · Automatically increments MapLoads and invalidates L1/L2/L3 cache",
+    hintErase: "Click/drag to erase walls · Breach the thin wall to watch Flood-Fill flow into the other room!",
   },
   "zh-CN": {
     presets: {
@@ -901,7 +1080,7 @@ const SIM_COPY = {
       alcove: "靠墙门洞凹室",
     },
     presetNotes: {
-      arena: "开阔八角竞技场：二次优化自然收敛为对称的 Bubble Mesh / CVT 六边形紧密排布，适配任意人数 N。",
+      arena: "开阔八角竞技场：局部 320px Flood-Fill 将规模硬控在 <=80 格（<100 格），二次优化收敛为对称 Bubble Mesh 排布。",
       corridor: "3 格窄走廊：传统固定圆环直接卡入上下墙体，投影 QP 自动优雅退化为走廊错位纵队。",
       l_hallway: "L 型拐角通道：编队沿连通域顺拐角分布，8 邻域 A* + LOS 拉直严格禁止斜穿内墙角点。",
       thin_wall: "单格薄墙隔断双室：传统圆环会跨墙落入对面房间（红叉标记）；有界 Flood-Fill 严格锁定本侧连通域（0 错点）。",
@@ -914,23 +1093,46 @@ const SIM_COPY = {
     btnReset: "重置地形",
     btnPlay: "播放散开动画",
     btnPlaying: "散开演示中…",
-    lblFlood: "Flood-Fill 连通域",
+    btnClearCache: "清空缓存（MapLoads++）",
+    lblFlood: "Flood-Fill 连通域（R=320px，<=80 格）",
     lblSdf: "障碍距离场 SDF 热力",
     lblLegacy: "传统固定环对比（红叉）",
     lblPaths: "A* 寻路 + LOS 拉直",
     seatsCount: (n) => `N = ${n} 人`,
-    mCells: (n) => `${n} 格`,
+    mCells: (n) => `${n} / <=80 格`,
     mMs: (ms) => `${ms.toFixed(2)} ms`,
-    mDist: (u, c) => `${Math.round(u)} u (${c.toFixed(2)} 格)`,
-    mWall: (u, c) => `${Math.round(u)} u (${c.toFixed(2)} 格)`,
+    mStageBreak: (f, q, a) => `Flood/SDF ${f.toFixed(2)} · QP ${q.toFixed(2)} · A* ${a.toFixed(2)} ms`,
+    mDist: (u, c) => `${Math.round(u)}px (${c.toFixed(2)} 格)`,
+    mWall: (u, c) => `${Math.round(u)}px (${c.toFixed(2)} 格)`,
     mErrLegacy: (total, cross, blk) =>
       total === 0 ? "传统环 0 错" : `传统环 ${total} 错（${cross} 跨墙 · ${blk} 嵌墙）`,
     mErrD123: (n) => `D123: ${n} 错`,
-    canvasTagUnreachable: "不可达隔室",
+    cacheMapLoads: (n) => `MapLoads #${n}`,
+    cacheL1: (info) =>
+      info.l2Hit || info.l3Hit
+        ? `L1 格点障碍：免查（已缓存 ${info.l1Entries} 格）`
+        : info.l1Ffi === 0 && info.l1Hits > 0
+        ? `L1 格点障碍：命中（省 ${info.l1Hits} 次 FFI）`
+        : info.l1Hits > 0
+        ? `L1 格点障碍：${info.l1Hits} 命中 / ${info.l1Ffi} FFI`
+        : `L1 格点障碍：冷构建（${info.l1Ffi} 次 FFI）`,
+    cacheL2: (info) =>
+      info.l2Hit
+        ? `L2 连通域/SDF：命中（累计 ×${info.l2HitsTotal}）`
+        : `L2 连通域/SDF：未命中（LRU ${info.l2Entries}）`,
+    cacheL3: (info) =>
+      info.l3Hit
+        ? `L3 散射解：命中 ~0ms（累计 ×${info.l3HitsTotal}）`
+        : `L3 散射解：未命中（LRU ${info.l3Entries}）`,
+    cacheTipCold: "冷构建已写入 L1/L2/L3 — 试试切换人数 N 触发 L2 命中，或点「播放散开动画」/ 切回原人数触发 L3 命中（~0ms）！",
+    cacheTipL1: "L1 房间静态格点缓存已拦截重叠区域内的重复 IsLocationBlocked FFI 点查询。",
+    cacheTipL2: "L2 命中！直接复用局部 Flood-Fill 连通域与 SDF（阶段 1 ~0ms），仅对新人数 N 执行轻量 QP。",
+    cacheTipL3: "L3 命中！直接复用完整二次优化散射解与 A* 路径，在线开销降至接近 0ms！",
+    canvasTagUnreachable: "不可达 / 超 320px 界",
     canvasTagAnchor: "x₀ 锚点",
-    hintAnchor: "点击或拖拽可行格移动锚点 x₀ · 切换画笔可手绘/擦除墙体实时观察重算",
-    hintDraw: "按下并拖拽绘制墙体障碍 · Flood-Fill、二次优化与 A* 实时重算",
-    hintErase: "按下并拖拽擦除墙体 · 试试擦开薄墙缺口，看 Flood-Fill 瞬间连通双室！",
+    hintAnchor: "点击/拖拽可行格移动锚点 x₀ · 改人数 N 观察 L2 命中 · 点「播放散开动画」观察 L3 命中",
+    hintDraw: "按下拖拽绘制墙体 · 自动推进 MapLoads 并失效全部三级缓存",
+    hintErase: "按下拖拽擦除墙体 · 试试擦开薄墙缺口，看 Flood-Fill 瞬间连通双室！",
   },
 };
 
@@ -948,6 +1150,9 @@ function loadPreset(presetId, { keepCount = true } = {}) {
   uiState.grid = built.grid;
   uiState.anchor = { x: built.anchor.x, y: built.anchor.y };
   if (!keepCount) uiState.seatCount = 6;
+  // Switching terrain mimics entering a new room (MapLoads++) -> invalidates L1/L2/L3 cache
+  uiState.cache.invalidate(uiState.initialized);
+  uiState.initialized = true;
   stopAnimation();
   recompute(null);
   syncPresetButtons();
@@ -955,7 +1160,7 @@ function loadPreset(presetId, { keepCount = true } = {}) {
 }
 
 function recompute(prevPositions = null) {
-  uiState.result = runScatterPipeline(uiState.grid, uiState.anchor, uiState.seatCount, prevPositions);
+  uiState.result = runScatterPipeline(uiState.grid, uiState.anchor, uiState.seatCount, prevPositions, uiState.cache);
   uiState.anchor = { x: uiState.result.domain.anchor.x, y: uiState.result.domain.anchor.y };
   updateTelemetry();
   drawSim();
@@ -983,10 +1188,12 @@ function updatePlayButton() {
 function startScatterAnimation() {
   if (!uiState || !uiState.result) return;
   stopAnimation();
+  // Re-query through the 3-tier cache so replaying on the same terrain/anchor visibly demonstrates L3 HIT (~0ms)!
+  recompute(null);
+
   const { domain, seats, smoothPaths } = uiState.result;
   const N = seats.length;
 
-  // Spawn all N seats tightly overlapped at anchor x_0 (simulating room spawn / teleport stack)
   const agents = seats.map((target, idx) => {
     const ang = (2 * Math.PI * idx) / Math.max(N, 1);
     const sx = domain.anchor.x + 0.08 * Math.cos(ang);
@@ -1020,7 +1227,7 @@ function startScatterAnimation() {
     uiState.anim.lastTs = now;
     uiState.anim.elapsed += dt;
 
-    const speed = 5.4; // cells/sec
+    const speed = 5.4;
     const avoidR = 1.05;
     let allDone = true;
 
@@ -1033,7 +1240,6 @@ function startScatterAnimation() {
       let dy = wp.y - ag.y;
       let dist = Math.hypot(dx, dy);
 
-      // Advance waypoint if reached
       while (dist < 0.14 && ag.wpIdx < ag.path.length - 1) {
         ag.wpIdx++;
         const nextWp = ag.path[ag.wpIdx];
@@ -1054,7 +1260,6 @@ function startScatterAnimation() {
       let vx = dist > 1e-5 ? (dx / dist) * speed : 0;
       let vy = dist > 1e-5 ? (dy / dist) * speed : 0;
 
-      // Dynamic pairwise character avoidance steering (attenuated near final target)
       const distFinal = Math.hypot(ag.targetX - ag.x, ag.targetY - ag.y);
       const steerScale = Math.min(1.0, distFinal / 1.2);
       if (steerScale > 0.05) {
@@ -1125,6 +1330,7 @@ function updateTelemetry() {
   if (!uiState || !uiState.result) return;
   const s = str();
   const m = uiState.result.metrics;
+  const ci = uiState.result.cacheInfo;
 
   const setText = (id, text) => {
     const node = document.getElementById(id);
@@ -1132,6 +1338,7 @@ function updateTelemetry() {
   };
   setText("scatter-m-cells", s.mCells(m.walkableCells));
   setText("scatter-m-ms", s.mMs(m.solveMs));
+  setText("scatter-m-stages", s.mStageBreak(m.floodSdfMs, m.qpMs, m.astarMs));
   setText("scatter-m-dist", s.mDist(m.minPairDistUnits, m.minPairDistCells));
   setText("scatter-m-wall", s.mWall(m.worstWallUnits, m.worstWallCells));
 
@@ -1144,6 +1351,38 @@ function updateTelemetry() {
   const errD123El = document.getElementById("scatter-m-err-d123");
   if (errD123El) {
     errD123El.textContent = s.mErrD123(m.d123Errors);
+  }
+
+  // Update 3-tier Cache Telemetry Strip
+  if (ci) {
+    setText("scatter-cache-epoch", s.cacheMapLoads(ci.mapLoads));
+    const l1El = document.getElementById("scatter-cache-l1");
+    const l2El = document.getElementById("scatter-cache-l2");
+    const l3El = document.getElementById("scatter-cache-l3");
+    const tipEl = document.getElementById("scatter-cache-tip");
+
+    if (l1El) {
+      l1El.textContent = s.cacheL1(ci);
+      l1El.dataset.state = ci.l2Hit || ci.l3Hit || (ci.l1Hits > 0 && ci.l1Ffi === 0) ? "hit" : ci.l1Hits > 0 ? "warm" : "miss";
+    }
+    if (l2El) {
+      l2El.textContent = s.cacheL2(ci);
+      l2El.dataset.state = ci.l2Hit ? "hit" : "miss";
+    }
+    if (l3El) {
+      l3El.textContent = s.cacheL3(ci);
+      l3El.dataset.state = ci.l3Hit ? "hit" : "miss";
+    }
+    if (tipEl) {
+      tipEl.textContent =
+        ci.tierHit === "L3"
+          ? s.cacheTipL3
+          : ci.tierHit === "L2"
+          ? s.cacheTipL2
+          : ci.tierHit === "L1" || ci.tierHit === "L1_PARTIAL"
+          ? s.cacheTipL1
+          : s.cacheTipCold;
+    }
   }
 }
 
@@ -1190,6 +1429,7 @@ function updateCopyLabels() {
     ["[data-scatter-mode='draw']", s.modeDraw],
     ["[data-scatter-mode='erase']", s.modeErase],
     ["#scatter-reset-btn", s.btnReset],
+    ["#scatter-clear-cache-btn", s.btnClearCache],
     ["#scatter-lbl-flood", s.lblFlood],
     ["#scatter-lbl-sdf", s.lblSdf],
     ["#scatter-lbl-legacy", s.lblLegacy],
@@ -1236,14 +1476,13 @@ function drawSim() {
   const cellH = cssH / GRID_ROWS;
   const scale = Math.min(cellW, cellH);
 
-  // Background obsidian
   ctx.fillStyle = "#0b110e";
   ctx.fillRect(0, 0, cssW, cssH);
 
-  // 1. Render cells (walls, unreachable floor, Flood-Fill domain, SDF heatmap)
-  let unreachableSumX = 0;
-  let unreachableSumY = 0;
-  let unreachableCount = 0;
+  // Track unreachable right-chamber centroid for Thin-Wall badge
+  let rightUnreachSumX = 0;
+  let rightUnreachSumY = 0;
+  let rightUnreachCount = 0;
 
   for (let r = 0; r < GRID_ROWS; r++) {
     for (let c = 0; c < GRID_COLS; c++) {
@@ -1253,13 +1492,11 @@ function drawSim() {
       const blocked = domain.grid[idx] !== 0;
 
       if (blocked) {
-        // Obsidian carved wall block
         ctx.fillStyle = "#1c2622";
         ctx.fillRect(x, y, cellW + 0.5, cellH + 0.5);
         ctx.strokeStyle = "#2b3b34";
         ctx.lineWidth = 0.75;
         ctx.strokeRect(x + 0.5, y + 0.5, cellW - 1, cellH - 1);
-        // Subtle diagonal stone bevel
         ctx.strokeStyle = "rgba(255,255,255,0.035)";
         ctx.beginPath();
         ctx.moveTo(x + 2, y + cellH - 2);
@@ -1270,42 +1507,39 @@ function drawSim() {
 
       const inDomain = domain.domainMask[idx] === 1;
       if (!inDomain) {
-        // Walkable floor, but UNREACHABLE from anchor x_0 (disconnected or beyond flood radius)
-        ctx.fillStyle = "#121719";
+        ctx.fillStyle = "#111618";
         ctx.fillRect(x, y, cellW + 0.5, cellH + 0.5);
-        // Subtle diagonal hatch indicating unreachable floor
-        ctx.strokeStyle = "rgba(148, 163, 175, 0.08)";
+        ctx.strokeStyle = "rgba(148, 163, 175, 0.075)";
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(x, y + cellH);
         ctx.lineTo(x + cellW, y);
         ctx.stroke();
-        unreachableSumX += c + 0.5;
-        unreachableSumY += r + 0.5;
-        unreachableCount++;
+        if (uiState.presetId === "thin_wall" && c > 18) {
+          rightUnreachSumX += c + 0.5;
+          rightUnreachSumY += r + 0.5;
+          rightUnreachCount++;
+        }
       } else {
-        // Inside Flood-Fill connected walkable domain Omega_walk
         if (layers.sdf) {
-          const norm = Math.min(1, domain.sdf[idx] / Math.max(3.6, domain.maxSdf * 0.75));
-          // Deep amber-slate close to walls -> underworld teal-mint in open interiors
-          const red = Math.round(34 * (1 - norm) + 18 * norm);
-          const grn = Math.round(40 * (1 - norm) + 86 * norm);
-          const blu = Math.round(36 * (1 - norm) + 70 * norm);
-          const alpha = layers.flood ? 0.55 + 0.35 * norm : 0.42 + 0.3 * norm;
+          const norm = Math.min(1, domain.sdf[idx] / Math.max(3.2, domain.maxSdf * 0.8));
+          const red = Math.round(36 * (1 - norm) + 18 * norm);
+          const grn = Math.round(42 * (1 - norm) + 92 * norm);
+          const blu = Math.round(36 * (1 - norm) + 74 * norm);
+          const alpha = layers.flood ? 0.58 + 0.34 * norm : 0.44 + 0.3 * norm;
           ctx.fillStyle = `rgba(${red}, ${grn}, ${blu}, ${alpha.toFixed(2)})`;
           ctx.fillRect(x, y, cellW + 0.5, cellH + 0.5);
         } else if (layers.flood) {
-          ctx.fillStyle = "rgba(38, 110, 84, 0.28)";
+          ctx.fillStyle = "rgba(38, 118, 90, 0.32)";
           ctx.fillRect(x, y, cellW + 0.5, cellH + 0.5);
         } else {
           ctx.fillStyle = "#101815";
           ctx.fillRect(x, y, cellW + 0.5, cellH + 0.5);
         }
 
-        // Flood-Fill domain boundary crisp highlight edge where neighbor is outside domain
         if (layers.flood) {
-          ctx.strokeStyle = "rgba(104, 218, 174, 0.28)";
-          ctx.lineWidth = 1;
+          ctx.strokeStyle = "rgba(104, 218, 174, 0.42)";
+          ctx.lineWidth = 1.15;
           if (r > 0 && domain.domainMask[cellIndex(c, r - 1)] === 0 && domain.grid[cellIndex(c, r - 1)] === 0) {
             ctx.beginPath();
             ctx.moveTo(x, y + 0.5);
@@ -1333,23 +1567,42 @@ function drawSim() {
         }
       }
 
-      // Subtle gridlines
       ctx.strokeStyle = "rgba(184, 232, 198, 0.045)";
       ctx.lineWidth = 0.6;
       ctx.strokeRect(x, y, cellW, cellH);
     }
   }
 
-  // Unreachable chamber subtle badge (great on thin-wall preset!)
-  if (layers.flood && unreachableCount > 30) {
-    const ux = (unreachableSumX / unreachableCount) * cellW;
-    const uy = (unreachableSumY / unreachableCount) * cellH;
-    ctx.font = `600 ${Math.max(10, Math.round(scale * 0.56))}px system-ui, sans-serif`;
+  // Bounded 320px (5-cell) Flood-Fill radius guide ring
+  if (layers.flood) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(104, 218, 174, 0.34)";
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.ellipse(
+      domain.anchor.x * cellW,
+      domain.anchor.y * cellH,
+      domain.floodRadius * cellW,
+      domain.floodRadius * cellH,
+      0,
+      0,
+      Math.PI * 2,
+    );
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Unreachable opposite chamber label on Thin-Wall preset
+  if (layers.flood && rightUnreachCount > 30) {
+    const ux = (rightUnreachSumX / rightUnreachCount) * cellW;
+    const uy = (rightUnreachSumY / rightUnreachCount) * cellH;
+    ctx.font = `600 ${Math.max(10, Math.round(scale * 0.54))}px system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const label = s.canvasTagUnreachable;
     const tw = ctx.measureText(label).width + 14;
-    ctx.fillStyle = "rgba(16, 22, 24, 0.78)";
+    ctx.fillStyle = "rgba(16, 22, 24, 0.82)";
     ctx.strokeStyle = "rgba(150, 165, 175, 0.35)";
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -1381,7 +1634,6 @@ function drawSim() {
       const lx = lp.x * cellW;
       const ly = lp.y * cellH;
       if (lp.status !== "ok") {
-        // Error ray from anchor to bad legacy placement
         ctx.strokeStyle = lp.status === "cross_wall" ? "rgba(255, 86, 86, 0.55)" : "rgba(239, 128, 71, 0.45)";
         ctx.lineWidth = 1.25;
         ctx.setLineDash([3, 3]);
@@ -1391,7 +1643,6 @@ function drawSim() {
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Bold Red X marker
         const sz = Math.max(5.5, scale * 0.3);
         ctx.fillStyle = "rgba(58, 18, 20, 0.88)";
         ctx.beginPath();
@@ -1406,7 +1657,6 @@ function drawSim() {
         ctx.lineTo(lx - sz, ly + sz);
         ctx.stroke();
       } else {
-        // Valid legacy point shown as muted hollow ring for reference
         ctx.strokeStyle = "rgba(239, 94, 91, 0.45)";
         ctx.lineWidth = 1.3;
         ctx.beginPath();
@@ -1424,7 +1674,6 @@ function drawSim() {
       const smooth = smoothPaths[i];
       const seat = seats[i];
 
-      // Faint dotted raw 8-neighbor A* path
       if (raw && raw.length > 1) {
         ctx.save();
         ctx.strokeStyle = "rgba(184, 232, 198, 0.18)";
@@ -1439,7 +1688,6 @@ function drawSim() {
         ctx.restore();
       }
 
-      // Crisp LOS string-pulled trajectory
       if (smooth && smooth.length > 1) {
         ctx.save();
         ctx.strokeStyle = seat.color;
@@ -1454,7 +1702,6 @@ function drawSim() {
         }
         ctx.stroke();
 
-        // Intermediate pulled waypoint nodes
         ctx.fillStyle = seat.color;
         for (let k = 1; k < smooth.length - 1; k++) {
           ctx.beginPath();
@@ -1494,7 +1741,7 @@ function drawSim() {
     ctx.restore();
   }
 
-  // 5. Target slot rings (shown beneath animated agents during scatter playback)
+  // 5. Target slot rings & trails during scatter playback
   if (anim && anim.agents) {
     for (const seat of seats) {
       const sx = seat.x * cellW;
@@ -1510,7 +1757,6 @@ function drawSim() {
       ctx.stroke();
       ctx.restore();
     }
-    // Draw live motion trails
     for (const ag of anim.agents) {
       if (ag.trail.length < 2) continue;
       ctx.save();
@@ -1528,21 +1774,19 @@ function drawSim() {
     }
   }
 
-  // 6. Seats (either static QP optimal slots or live animated agents)
+  // 6. Seats
   const renderList = anim && anim.agents ? anim.agents : seats;
   const seatR = Math.max(8, scale * 0.42);
   for (const item of renderList) {
     const sx = item.x * cellW;
     const sy = item.y * cellH;
     ctx.save();
-    // Outer soft aura
     ctx.fillStyle = item.color;
     ctx.globalAlpha = 0.22;
     ctx.beginPath();
     ctx.arc(sx, sy, seatR + 4.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Solid seat disc
     ctx.globalAlpha = 1;
     ctx.fillStyle = "#0e1713";
     ctx.strokeStyle = item.color;
@@ -1552,7 +1796,6 @@ function drawSim() {
     ctx.fill();
     ctx.stroke();
 
-    // Seat label S1..SN
     ctx.fillStyle = "#f2eee3";
     ctx.font = `750 ${Math.max(9, Math.round(scale * 0.44))}px system-ui, sans-serif`;
     ctx.textAlign = "center";
@@ -1606,13 +1849,11 @@ function applyPointerAction(ev, isDrag) {
     return;
   }
 
-  // Wall painting / erasing (keep 1-cell outer border intact)
   if (pt.c <= 0 || pt.c >= GRID_COLS - 1 || pt.r <= 0 || pt.r >= GRID_ROWS - 1) return;
   const idx = cellIndex(pt.c, pt.r);
   const newVal = uiState.mode === "draw" ? 1 : 0;
   if (uiState.grid[idx] === newVal) return;
 
-  // Prevent painting over the last walkable cell if painting a wall
   if (newVal === 1) {
     let openCount = 0;
     for (let i = 0; i < uiState.grid.length; i++) {
@@ -1624,6 +1865,8 @@ function applyPointerAction(ev, isDrag) {
 
   stopAnimation();
   uiState.grid[idx] = newVal;
+  // Mutating terrain topology increments MapLoads and invalidates all 3 cache tiers
+  uiState.cache.invalidate(true);
   const prev = !isDrag && uiState.result ? uiState.result.seats : null;
   recompute(prev);
 }
@@ -1644,11 +1887,13 @@ export function initScatterDemo(getLang) {
     cssW: 720,
     cssH: 480,
     dpr: 1,
+    initialized: false,
     presetId: "thin_wall",
     grid: null,
     anchor: { x: 17.75, y: 12.0 },
     seatCount: 6,
     mode: "anchor",
+    cache: new ScatterCache({ l2Cap: 16, l3Cap: 32 }),
     layers: {
       flood: true,
       sdf: true,
@@ -1695,6 +1940,15 @@ export function initScatterDemo(getLang) {
   const resetBtn = document.getElementById("scatter-reset-btn");
   if (resetBtn) {
     resetBtn.addEventListener("click", () => loadPreset(uiState.presetId, { keepCount: true }));
+  }
+
+  const clearCacheBtn = document.getElementById("scatter-clear-cache-btn");
+  if (clearCacheBtn) {
+    clearCacheBtn.addEventListener("click", () => {
+      stopAnimation();
+      uiState.cache.invalidate(true);
+      recompute(null);
+    });
   }
 
   const playBtn = document.getElementById("scatter-play-btn");

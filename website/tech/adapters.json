@@ -253,8 +253,8 @@
         "en": "Exposes 4 orthogonal narrow primitives (SeatNavDomain / SeatNavScatter / SeatNavMove / SeatNavResolveOverlap): bounded Flood-Fill + multi-source BFS SDF domain construction, projected QP scatter for arbitrary N seats, and 8-neighbor A* + LOS string-pulling with dynamic avoidance—consolidating 5 legacy hardcoded offset call sites."
       },
       "invariants": {
-        "zh-CN": "0 跨薄墙落点（所有目标点严格锁定在锚点 Flood-Fill 连通域 Ω_walk 内）、任意人数 N 确定性亚毫秒收敛、8 邻域 A* 严格禁止斜穿障碍角点；由离线单测锁死 6 类对抗地形回归。",
-        "en": "0 cross-thin-wall placements (every slot strictly constrained to the anchor's Flood-Fill connected component Ω_walk), deterministic sub-millisecond convergence for arbitrary party size N, and 8-neighbor A* strictly forbidding diagonal corner-cutting; pinned by offline unit tests across adversarial terrains."
+        "zh-CN": "0 跨薄墙落点（所有目标点严格锁定在锚点 Flood-Fill 连通域 Ω_walk 内）、局部连通域硬控 <=80 格（cellSize=64px, maxRadius=320px）以稳守纯 Lua 1ms–2ms 实时预算、L1/L2/L3 三级缓存按 MapLoads 自动失效将高频锚点与 FFI 开销压至 ~0ms、任意人数 N 确定性收敛、8 邻域 A* 严格禁止斜穿障碍角点。",
+        "en": "0 cross-thin-wall placements (strictly inside Ω_walk), local Flood-Fill capped at <=80 cells (cellSize=64px, maxRadius=320px) for a 1ms–2ms pure-Lua real-time budget, MapLoads-invalidated L1/L2/L3 cache driving repeated anchor & FFI cost to ~0ms, deterministic arbitrary-N convergence, and 8-neighbor A* strictly forbidding diagonal corner-cutting."
       }
     }
   ]

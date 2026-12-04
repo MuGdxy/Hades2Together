@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#101613">
   <title>Tech: Minimal Sync Computation Graph | Hades2Together</title>
   <link rel="stylesheet" href="../assets/site.css?v=m0-2">
-  <link rel="stylesheet" href="./tech.css?v=v011-1">
-  <script type="module" src="./tech.js?v=v011-1"></script>
+  <link rel="stylesheet" href="./tech.css?v=v011-2">
+  <script type="module" src="./tech.js?v=v011-2"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
@@ -557,6 +557,48 @@
           </article>
         </div>
 
+        <div class="two-col scatter-perf-grid">
+          <article class="detail-card">
+            <p class="feature-tag" data-t="budgetTag">1MS–2MS REAL-TIME BUDGET · PROBLEM-SIZE CONTROL</p>
+            <h3 data-t="budgetTitle">Capping Local Flood-Fill to &lt;100 Cells Keeps Pure Lua Inside 1ms–2ms</h3>
+            <p data-t="budgetBody">Running inside single-threaded retail Lua at 60 FPS (16.67 ms/frame) forbids global room scans or heavy dense matrix solves. By fixing the local uniform grid to cellSize = 64px and maxRadius = 320px (r = 5 cells), the circular walkable domain holds at most &pi;&thinsp;r&sup2; &le; 80 cells (&lt;100 cells hard bound).</p>
+            <ul class="metric-list">
+              <li data-t="budgetPt1">Bounded domain (&le; 80 cells) keeps Stage 1 Flood-Fill + multi-source BFS SDF strictly O(1) per room regardless of total map area.</li>
+              <li data-t="budgetPt2">Active-set QP stays tiny (O(N&sup2;) pairwise pairs + &le; 80-cell projection), keeping the entire cold Flood-Fill + SDF + QP + A* pipeline steadily within 1ms–2ms in pure Lua.</li>
+              <li data-t="budgetPt3">Live per-stage timing breakdown (Flood-Fill / QP / A* / Total ms) is instrumented directly in the interactive sandbox below.</li>
+            </ul>
+          </article>
+
+          <article class="detail-card">
+            <p class="feature-tag" data-t="cacheTag">THREE-TIER CACHE ARCHITECTURE · MAPLOADS INVALIDATION</p>
+            <h3 data-t="cacheTitle">L1 / L2 / L3 Hierarchy Drops Repeated Anchors &amp; FFI Cost to ~0ms</h3>
+            <p data-t="cacheBody">Engine FFI point checks (IsLocationBlocked) and recurring room anchors—spawns, exit doors, and high-frequency party pulls—are amortized across three cache tiers that automatically invalidate whenever Hades II increments MapLoads:</p>
+            <ul class="cache-tier-list">
+              <li>
+                <span class="tier-pill tier-l1">L1</span>
+                <div>
+                  <strong data-t="cacheL1Title">Room Static Grid Obstacle Cache</strong>
+                  <p data-t="cacheL1Desc">Memoizes engine IsLocationBlocked(x, y) FFI results per cell across the room lifetime so each static cell crosses Lua→C++ at most once.</p>
+                </div>
+              </li>
+              <li>
+                <span class="tier-pill tier-l2">L2</span>
+                <div>
+                  <strong data-t="cacheL2Title">Local Connected Domain &amp; SDF LRU Cache</strong>
+                  <p data-t="cacheL2Desc">Caches bounded Flood-Fill &Omega;_walk and obstacle SDF keyed by anchor cell—changing party size N or revisiting a doorway skips Stage 1 (~0ms).</p>
+                </div>
+              </li>
+              <li>
+                <span class="tier-pill tier-l3">L3</span>
+                <div>
+                  <strong data-t="cacheL3Title">Scatter Solution Cache (Auto-Invalidated by MapLoads)</strong>
+                  <p data-t="cacheL3Desc">Caches converged QP slots &amp; A* trajectories keyed by (anchor, N); repeated spawns, gates, and pulls resolve in ~0ms and clear cleanly on MapLoads++.</p>
+                </div>
+              </li>
+            </ul>
+          </article>
+        </div>
+
         <div class="scatter-sim-shell">
           <div class="scatter-sim-header">
             <div>
@@ -614,12 +656,13 @@
 
           <dl class="scatter-telemetry" aria-live="polite">
             <div>
-              <dt data-t="telCells">Connected |Ω_walk|</dt>
+              <dt data-t="telCells">Connected |Ω_walk| (&lt;100c)</dt>
               <dd id="scatter-m-cells">—</dd>
             </div>
-            <div>
-              <dt data-t="telSolve">Live Solve Time</dt>
+            <div class="tel-timing">
+              <dt data-t="telSolve">Stage Timing (Total ms)</dt>
               <dd id="scatter-m-ms">—</dd>
+              <dd id="scatter-m-stages" class="tel-sub">—</dd>
             </div>
             <div>
               <dt data-t="telDist">Min Pairwise d_min</dt>
@@ -638,6 +681,18 @@
               </dd>
             </div>
           </dl>
+
+          <div class="scatter-cache-bar" aria-live="polite">
+            <div class="scatter-cache-top">
+              <span class="group-title" data-t="simCacheLabel">3-Tier Cache:</span>
+              <span id="scatter-cache-epoch" class="cache-epoch-pill">MapLoads #1</span>
+              <span id="scatter-cache-l1" class="cache-status-pill" data-state="miss">L1</span>
+              <span id="scatter-cache-l2" class="cache-status-pill" data-state="miss">L2</span>
+              <span id="scatter-cache-l3" class="cache-status-pill" data-state="miss">L3</span>
+              <button type="button" id="scatter-clear-cache-btn" class="ins-btn cache-clear-btn">Invalidate (MapLoads++)</button>
+            </div>
+            <p id="scatter-cache-tip" class="scatter-cache-tip"></p>
+          </div>
 
           <div class="scatter-canvas-wrap">
             <canvas id="scatter-canvas" aria-label="Interactive Flood-Fill quadratic scatter and A* pathfinding canvas"></canvas>
