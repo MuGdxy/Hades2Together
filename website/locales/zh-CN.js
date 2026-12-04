@@ -98,7 +98,7 @@ export default {
   "techTagNetflow": "急需同步点 p95 降 85%–93%",
   "techTagVisual": "479 脚本 → 7 类纯可见性汇节点",
   "techTagSerialcheck": "11 条运行时可串行化违例",
-  "launcherBannerLabel": "V0.1.1 跨平台启动器 · RUST + TAURI 2 · CLI-FIRST",
+  "launcherBannerLabel": "V0.1.2 跨平台启动器 · RUST + TAURI 2 · CLI-FIRST",
   "launcherBannerTitle": "启动器使用方法：GUI 界面截图 × CLI 对应命令",
   "launcherBannerDetail": "完整收录 6 大高频场景的真实启动器 GUI 截图与等价 Unix 风格 `h2t` 命令行对照：Steam 好友邀请与无头开房、三套内置 AI 人格预设、Antigravity 按需弹窗安装、9 套原版礼服与描边、开放声线包、长期记忆与 Debug-to-PR。",
   "launcherBannerAction": "查看启动器指南（GUI + CLI）",

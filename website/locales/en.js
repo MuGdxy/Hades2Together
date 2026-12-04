@@ -98,7 +98,7 @@ export default {
   "techTagNetflow": "-85% to -93% urgent sync p95",
   "techTagVisual": "479 scripts → 7 visibility sink families",
   "techTagSerialcheck": "11 runtime violations traced",
-  "launcherBannerLabel": "V0.1.1 CROSS-PLATFORM LAUNCHER · RUST + TAURI 2 · CLI-FIRST",
+  "launcherBannerLabel": "V0.1.2 CROSS-PLATFORM LAUNCHER · RUST + TAURI 2 · CLI-FIRST",
   "launcherBannerTitle": "Launcher Usage Guide: Real GUI Screenshots × CLI Commands",
   "launcherBannerDetail": "Side-by-side desktop GUI screenshots and exact Unix `h2t` CLI equivalents across all 6 core workflows: Steam invites & headless hosting, 3 built-in AI presets, on-demand Antigravity install prompt, 9 retail costumes & outlines, open voice packs, and Memory / Debug-to-PR.",
   "launcherBannerAction": "Open Launcher Guide (GUI + CLI)",

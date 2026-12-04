@@ -7,7 +7,7 @@
   <title>Tech: Minimal Sync Computation Graph | Hades2Together</title>
   <link rel="stylesheet" href="../assets/site.css?v=m0-2">
   <link rel="stylesheet" href="./tech.css?v=v012-2">
-  <script type="module" src="./tech.js?v=v012-1"></script>
+  <script type="module" src="./tech.js?v=v012-2"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
@@ -567,10 +567,10 @@
         <div class="two-col scatter-perf-grid">
           <article class="detail-card">
             <p class="feature-tag" data-t="budgetTag">&lt;100-CELL SCALE · 1–2MS REAL-TIME BUDGET</p>
-            <h3 data-t="budgetTitle">CPU L1-Resident Small Active Set Beats GPU Launch Overhead Inside 1–2ms</h3>
+            <h3 data-t="budgetTitle">CPU L1-Resident Small Active Set Stays Well Inside 1–2ms</h3>
             <p data-t="budgetBody">Running inside single-threaded retail Lua at 60 FPS (16.67 ms/frame) forbids global room scans or heavy dense matrix solves. Fixing the local uniform grid to cellSize = 64px and maxRadius = 320px (r = 5 cells) caps the circular walkable domain at &pi;&thinsp;r&sup2; &le; 80 cells (&lt;100 cells hard bound).</p>
             <ul class="metric-list">
-              <li data-t="budgetPt1">The entire active set and &le; 80-cell domain fit squarely inside CPU L1 Cache: pure Lua QP math runs well under 1ms—faster than a single GPU kernel launch plus readback!</li>
+              <li data-t="budgetPt1">The entire active set and &le; 80-cell domain fit squarely inside CPU L1 Cache, keeping pure Lua QP convergence well under 1ms with zero external native solver overhead.</li>
               <li data-t="budgetPt2">Cold end-to-end execution (Flood-Fill + SDF + Active-Set QP + 8-neighbor A* + LOS) stays steadily within a 1–2ms real-time budget regardless of total room size.</li>
               <li data-t="budgetPt3">Live 4-stage timing telemetry (Flood-Fill / SDF / QP / A* / Total ms) is instrumented directly in the interactive sandbox below.</li>
             </ul>
