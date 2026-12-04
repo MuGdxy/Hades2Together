@@ -5,6 +5,7 @@ local Edges = import("authority/input_edges.lua")
 local Actions = import("protocol/actions.lua")
 local ClosureFile = import("client/closure_file.lua")
 local PartyVoiceRelay = import("client/party_voice_relay.lua")
+local AiCompanion = import("client/ai_companion.lua")
 
 local Play = {}
 Play.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live play client
@@ -23,6 +24,7 @@ function Play.new(socket, config, report, steamOpts)
     connection = "connecting", sentSeq = 0, report = report,
     view = view, own = Own.new(config),
     partyVoice = partyVoice, _voiceRxCfg = rxCfg, _voiceTxCfg = txCfg,
+    aiCompanion = (config and config.aiCompanion == true) and AiCompanion.new(config) or nil,
     steamApi = steamOpts.api, steamLobby = steamOpts.lobby, steamTarget = nil }, Play)
   if play.steamLobby and not play.steamLobby.onJoinHost then
     play.steamLobby.onJoinHost = function(hostSteamId64, virtualPort, lobbyId)
@@ -129,8 +131,15 @@ function Play:step(game, menuOpen)
       -- A missing local hero/control reader releases the last held sample.
       local state, unavailable
       local own = self.own
-      -- A test package's CLI script sample (D029, Play.scriptSample), else the local controls.
+      -- A test package's CLI script sample (D029, Play.scriptSample), else built-in
+      -- pure-player AI companion (D134) when config.aiCompanion == true, else local controls.
       local scripted = own and self.scriptSample and self:scriptSample(now, menuOpen)
+      if not scripted and self.aiCompanion then
+        local aiOk, aiSample = pcall(self.aiCompanion.step, self.aiCompanion, self, now)
+        if aiOk and type(aiSample) == "table" then
+          scripted = aiSample
+        end
+      end
       local pausePadSilenced = own and (own.pausePadDriving == true or (own.pauseNeutralUntil ~= nil and now < own.pauseNeutralUntil))
       if scripted then
         state = scripted

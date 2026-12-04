@@ -69,16 +69,33 @@ fn resolve_player_display_name(cfg: &LauncherConfig, steam_name: Option<&str>) -
     cfg.player_name.clone()
 }
 
-fn stamp_ai_name_on_plan(plan: &mut LaunchPlan, ai_display_name: &str) {
+fn stamp_ai_name_on_plan(
+    plan: &mut LaunchPlan,
+    ai_display_name: &str,
+    preset_id: &str,
+    cfg: &LauncherConfig,
+) {
     let trimmed = ai_display_name.trim();
-    if trimmed.is_empty() {
-        return;
-    }
+    let preset_style = agent::find_preset(preset_id, &cfg.custom_presets)
+        .ok()
+        .map(|p| p.combat_style);
     for proc_spec in &mut plan.processes {
         if proc_spec.role == "ai_client" {
-            proc_spec
-                .env
-                .insert("H2T_AI_NAME".to_string(), trimmed.to_string());
+            if !trimmed.is_empty() {
+                proc_spec
+                    .env
+                    .insert("H2T_AI_NAME".to_string(), trimmed.to_string());
+            }
+            if let Some(style) = &preset_style {
+                proc_spec.env.insert(
+                    "H2T_AI_PREFERRED_RANGE".to_string(),
+                    style.preferred_range_px.to_string(),
+                );
+                proc_spec.env.insert(
+                    "H2T_AI_PRIMARY_SKILL".to_string(),
+                    style.primary_skill.clone(),
+                );
+            }
         }
     }
 }
@@ -692,7 +709,7 @@ async fn cmd_launch_host(
         };
         let mut plan = plan_host(&opts).map_err(map_err)?;
         if let Some(ai_name) = ai_display_name.as_deref() {
-            stamp_ai_name_on_plan(&mut plan, ai_name);
+            stamp_ai_name_on_plan(&mut plan, ai_name, &ai_preset, &cfg);
         }
         let bind_addr = if mode == ConnectionMode::Lan {
             "0.0.0.0"
@@ -1903,7 +1920,7 @@ async fn cmd_start_lobby_game(
             };
             let mut plan = plan_host(&opts).map_err(map_err)?;
             if let Some(an) = effective_ai_name.as_deref() {
-                stamp_ai_name_on_plan(&mut plan, an);
+                stamp_ai_name_on_plan(&mut plan, an, &opts.ai_preset_id, &cfg);
             }
             let (assembled, _prepared) = assemble_launch_plan(
                 &plan,
@@ -2019,7 +2036,7 @@ async fn cmd_start_lobby_game(
             processes: client_specs,
         };
         if let Some(an) = effective_ai_name.as_deref() {
-            stamp_ai_name_on_plan(&mut client_only_plan, an);
+            stamp_ai_name_on_plan(&mut client_only_plan, an, &opts.ai_preset_id, &cfg);
         }
         let (assembled, _prepared) = assemble_launch_plan(
             &client_only_plan,

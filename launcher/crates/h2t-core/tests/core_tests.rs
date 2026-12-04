@@ -1690,6 +1690,10 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
             max_players: 4,
             h2t_save_dir: Some(PathBuf::from(r"C:\Temp\H2T\Save")),
             headless_audio_stub: true,
+            ai_companion: false,
+            ai_preset: None,
+            ai_preferred_range: None,
+            ai_primary_skill: None,
         },
     );
     assert!(rendered.starts_with("local config = (function()\n"));
@@ -1818,6 +1822,10 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
             max_players: 4,
             h2t_save_dir: None,
             headless_audio_stub: true,
+            ai_companion: false,
+            ai_preset: None,
+            ai_preferred_range: None,
+            ai_primary_skill: None,
         },
     )
     .unwrap();
@@ -1853,6 +1861,10 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
             max_players: 4,
             h2t_save_dir: None,
             headless_audio_stub: false,
+            ai_companion: false,
+            ai_preset: None,
+            ai_preferred_range: None,
+            ai_primary_skill: None,
         },
     )
     .unwrap_err();
@@ -3349,4 +3361,134 @@ fn d133_steam_name_and_ai_own_display_name_resolution() {
         .iter()
         .any(|m| m.kind == "ai" && m.name == "星月法师搭档"));
     srv.stop();
+}
+
+#[test]
+fn d134_ai_client_directload_local_tcp_and_companion_config() {
+    use h2t_core::room::{
+        assemble_launch_plan, build_ai_client_args, check_launch_readiness, plan_host, plan_join,
+        ConnectionMode, HostOptions, JoinOptions,
+    };
+
+    // 1. AI client CLI switches MUST skip the main title/login screen automatically
+    let ai_args = build_ai_client_args(false, false, &["+h2t_connect=127.0.0.1:27780".into()]);
+    assert!(ai_args.iter().any(|a| a == "/DirectLoad=F_Reprieve01"));
+    assert!(ai_args.iter().any(|a| a == "/DirectLoadShell=false"));
+    assert!(ai_args.iter().any(|a| a == "/AutoAdvanceNarration=true"));
+    assert!(ai_args.iter().any(|a| a == "/RequireFocusToUpdate=false"));
+
+    // 2. Steam host launch: authority keeps Steam SDR, while local client + ai_client use loopback TCP
+    let tmp = tempdir().unwrap();
+    let ship = tmp.path().join("Game").join("Ship");
+    let content = tmp.path().join("Game").join("Content");
+    let mod_dir = tmp.path().join("Mod");
+    let work_dir = tmp.path().join("Runtime");
+    fs::create_dir_all(&ship).unwrap();
+    fs::create_dir_all(&content).unwrap();
+    fs::create_dir_all(&mod_dir).unwrap();
+    fs::write(ship.join("Hades2.exe"), b"stub").unwrap();
+    fs::write(ship.join("d3d12.dll"), b"stub").unwrap();
+    fs::write(mod_dir.join("main.lua"), b"-- mod").unwrap();
+    fs::write(mod_dir.join("config.lua"), b"return { role = \"play\" }\n").unwrap();
+
+    let readiness = check_launch_readiness(&ship, &work_dir, &[mod_dir]).unwrap();
+    assert!(readiness.ready);
+
+    let mut host_plan = plan_host(&HostOptions {
+        mode: ConnectionMode::Steam,
+        ship_dir: ship.clone(),
+        work_dir: work_dir.clone(),
+        player_port: 27780,
+        web_bind: "127.0.0.1".into(),
+        web_port: 27781,
+        max_players: 4,
+        with_client: true,
+        with_ai_client: true,
+        ai_preset_id: "guide-newcomer".into(),
+        ai_high_graphics: false,
+        ai_audio: false,
+        lobby_id: Some("109775241999888777".into()),
+        host_steam_id: Some("76561198000001001".into()),
+        join_code: None,
+        cloud_gateway_url: "https://relay.example.invalid".into(),
+        lan_host: "127.0.0.1".into(),
+        dry_run: false,
+    })
+    .unwrap();
+    for p in &mut host_plan.processes {
+        if p.role == "ai_client" {
+            p.env.insert("H2T_AI_NAME".into(), "零基础新手向导".into());
+            p.env.insert("H2T_AI_PREFERRED_RANGE".into(), "330".into());
+            p.env.insert("H2T_AI_PRIMARY_SKILL".into(), "special".into());
+        }
+    }
+
+    let (_assembled, prepared) = assemble_launch_plan(
+        &host_plan,
+        &readiness,
+        "SteamHostMuGdxy",
+        27780,
+        "0.0.0.0",
+        "127.0.0.1",
+        "127.0.0.1",
+        27781,
+        4,
+        Some("76561198000001001"),
+    )
+    .unwrap();
+    assert_eq!(prepared.len(), 3);
+
+    let auth_cfg = fs::read_to_string(&prepared[0].config_lua_path).unwrap();
+    assert!(auth_cfg.contains("config.transport = \"steam\""));
+    assert!(auth_cfg.contains("config.steamEnabled = true"));
+
+    let host_client_cfg = fs::read_to_string(&prepared[1].config_lua_path).unwrap();
+    assert!(host_client_cfg.contains("config.playerName = \"SteamHostMuGdxy\""));
+    assert!(host_client_cfg.contains("config.transport = \"tcp\""));
+    assert!(host_client_cfg.contains("config.steamEnabled = false"));
+    assert!(host_client_cfg.contains("config.serverAddress = \"127.0.0.1\""));
+
+    let ai_cfg = fs::read_to_string(&prepared[2].config_lua_path).unwrap();
+    assert!(ai_cfg.contains("config.playerName = \"零基础新手向导\""));
+    assert!(ai_cfg.contains("config.transport = \"tcp\""));
+    assert!(ai_cfg.contains("config.steamEnabled = false"));
+    assert!(ai_cfg.contains("config.serverAddress = \"127.0.0.1\""));
+    assert!(ai_cfg.contains("config.aiCompanion = true"));
+    assert!(ai_cfg.contains("config.aiPreset = \"guide-newcomer\""));
+    assert!(ai_cfg.contains("config.aiPreferredRange = 330"));
+    assert!(ai_cfg.contains("config.aiPrimarySkill = \"special\""));
+
+    // 3. Remote Steam guest join MUST still use Steam SDR transport + host SteamID64
+    let join_plan = plan_join(&JoinOptions {
+        mode: ConnectionMode::Steam,
+        ship_dir: ship,
+        work_dir,
+        lobby_id: Some("109775241999888777".into()),
+        host_steam_id: Some("76561198000001001".into()),
+        join_code: None,
+        gateway_url: None,
+        host: None,
+        port: 27780,
+        dry_run: false,
+    })
+    .unwrap();
+    let (_j_asm, j_prep) = assemble_launch_plan(
+        &join_plan,
+        &readiness,
+        "RemoteSteamFriend",
+        27780,
+        "127.0.0.1",
+        "127.0.0.1",
+        "127.0.0.1",
+        27781,
+        4,
+        Some("76561198000001001"),
+    )
+    .unwrap();
+    let join_cfg = fs::read_to_string(&j_prep[0].config_lua_path).unwrap();
+    assert!(join_cfg.contains("config.playerName = \"RemoteSteamFriend\""));
+    assert!(join_cfg.contains("config.transport = \"steam\""));
+    assert!(join_cfg.contains("config.steamEnabled = true"));
+    assert!(join_cfg.contains("config.steamHostId = \"76561198000001001\""));
+    assert!(!join_cfg.contains("config.aiCompanion = true"));
 }

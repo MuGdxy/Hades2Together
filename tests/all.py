@@ -155,6 +155,7 @@ MANIFEST: list[Test] = [
     lua("env_cage"),
     lua("milestone_state"),
     lua("boss"),
+    lua("ai_companion", label="lua/ai_companion (D134 built-in pure-player AI companion combat, evasion, follow & cooperative modals)"),
     lua("milestone_presets_stock", SCRIPTS),
     lua("milestone_presets_a", SCRIPTS, label="lua/milestone_presets_a (M0 P0-P5 invariants and retail gating requirements)"),
     lua("milestone_presets_b", SCRIPTS, label="lua/milestone_presets_b (M0 S6-S11 area presets P6_base..P11 invariants & retail gates)"),

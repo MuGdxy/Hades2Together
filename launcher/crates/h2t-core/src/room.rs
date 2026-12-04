@@ -592,7 +592,15 @@ pub fn build_ai_client_args(
         "/NoBorder=true".to_string(),
         "/RequireFocusToUpdate=false".to_string(),
         "/AllowSaveLoad=false".to_string(),
+        "/DirectLoad=F_Reprieve01".to_string(),
+        "/DirectLoadShell=false".to_string(),
+        "/AutoAdvanceNarration=true".to_string(),
         "/EnableCloudSaves=false".to_string(),
+        "/UseAnalytics=false".to_string(),
+        "/CheckForCrashReports=false".to_string(),
+        "/AssetErrorAsserts=false".to_string(),
+        "/ShowSaveErrors=false".to_string(),
+        "/ShowLogFileError=false".to_string(),
         "/alternateloglocation=true".to_string(),
     ];
 
@@ -838,7 +846,7 @@ pub fn plan_lobby_client_processes(
         ai_env.insert("rom_enabled".into(), "true".into());
         ai_env.insert("H2T_HEADLESS".into(), "0".into());
         ai_env.insert("H2T_HEADLESS_ALLOW_WARP".into(), "0".into());
-        ai_env.insert("H2T_HEADLESS_NO_MINIMIZE_PAUSE".into(), "0".into());
+        ai_env.insert("H2T_HEADLESS_NO_MINIMIZE_PAUSE".into(), "1".into());
         ai_env.insert("H2T_HEADLESS_APP_UPDATE_PUMP".into(), "0".into());
         ai_env.insert("H2T_HEADLESS_NULL_RENDER".into(), "0".into());
         ai_env.insert("H2T_HEADLESS_NULL_TEXTURE".into(), "0".into());
@@ -1138,6 +1146,14 @@ pub struct InstanceConfigOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h2t_save_dir: Option<PathBuf>,
     pub headless_audio_stub: bool,
+    #[serde(default)]
+    pub ai_companion: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_preferred_range: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_primary_skill: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1555,6 +1571,29 @@ pub fn render_instance_config_lua(
         "config.headlessAudioStub = {}\n",
         if ov.headless_audio_stub { "true" } else { "false" }
     ));
+    if ov.ai_companion {
+        out.push_str("config.aiCompanion = true\n");
+        if let Some(preset) = ov.ai_preset.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            out.push_str(&format!(
+                "config.aiPreset = \"{}\"\n",
+                escape_lua_string(preset)
+            ));
+        }
+        if let Some(range) = ov.ai_preferred_range {
+            out.push_str(&format!("config.aiPreferredRange = {range}\n"));
+        }
+        if let Some(skill) = ov
+            .ai_primary_skill
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.push_str(&format!(
+                "config.aiPrimarySkill = \"{}\"\n",
+                escape_lua_string(skill)
+            ));
+        }
+    }
     out.push_str("return config\n");
     out
 }
@@ -1749,12 +1788,21 @@ pub fn prepare_isolated_instance(
     fs::create_dir_all(&h2t_save_dir)?;
 
     // 1. Populate Ship/ via hard link (falling back to copy) for top-level retail Ship files.
+    // Never hardlink d3d12.dll or steam_appid.txt so Step 2 always writes an independent copy
+    // without mutating retail Ship/ or hitting Windows self-hardlink sharing violations.
     for entry in fs::read_dir(ship_dir)? {
         let entry = entry?;
+        let fname = entry.file_name();
+        let fname_str = fname.to_string_lossy();
+        if fname_str.eq_ignore_ascii_case("steam_appid.txt")
+            || (loader_dll_source.is_some() && fname_str.eq_ignore_ascii_case(LOADER_DLL_NAME))
+        {
+            continue;
+        }
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
         if meta.is_file() {
-            let dst = instance_ship.join(entry.file_name());
+            let dst = instance_ship.join(fname);
             hardlink_or_copy(&path, &dst)?;
         }
     }
@@ -1763,6 +1811,9 @@ pub fn prepare_isolated_instance(
     if let Some(dll_src) = loader_dll_source {
         if dll_src.is_file() {
             let dst_dll = instance_ship.join(LOADER_DLL_NAME);
+            if dst_dll.exists() {
+                let _ = fs::remove_file(&dst_dll);
+            }
             fs::copy(dll_src, &dst_dll)?;
         }
     }
@@ -1906,15 +1957,62 @@ pub fn assemble_launch_plan(
                 ),
             };
 
+        // D134: On the host machine, the local authority listens on BOTH local TCP (127.0.0.1)
+        // and Steam SDR simultaneously. Host's own local `client` and `ai_client` MUST use
+        // loopback TCP (`transport = "tcp"`, `steamEnabled = false`) so they never attempt to
+        // Steam-SDR-connect to their own Steam account on the same machine; only remote join
+        // clients (`plan.action == "join"`) use Steam SDR.
+        let is_local_host_peer =
+            proc_spec.role == "ai_client" || (proc_spec.role == "client" && plan.action == "host");
+        let proc_transport = if is_local_host_peer { "tcp" } else { transport };
+        let proc_steam_enabled = !is_local_host_peer && plan.mode == ConnectionMode::Steam;
+        let proc_server_addr = if is_local_host_peer {
+            "127.0.0.1"
+        } else {
+            server_address
+        };
+        let proc_steam_host_id = if proc_steam_enabled {
+            host_steam_id.map(ToString::to_string)
+        } else {
+            None
+        };
+        let is_ai_role = proc_spec.role == "ai_client";
+        let ai_preset_val = if is_ai_role {
+            proc_spec
+                .env
+                .get("H2T_AI_PRESET")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        let ai_preferred_range = if is_ai_role {
+            proc_spec
+                .env
+                .get("H2T_AI_PREFERRED_RANGE")
+                .and_then(|s| s.trim().parse::<u32>().ok())
+        } else {
+            None
+        };
+        let ai_primary_skill = if is_ai_role {
+            proc_spec
+                .env
+                .get("H2T_AI_PRIMARY_SKILL")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+
         let overrides = InstanceConfigOverrides {
             role: lua_role.to_string(),
             player_name: inst_name,
             player_port,
             bind_address: bind_address.to_string(),
-            server_address: server_address.to_string(),
-            transport: transport.to_string(),
-            steam_enabled: plan.mode == ConnectionMode::Steam,
-            steam_host_id: host_steam_id.map(ToString::to_string),
+            server_address: proc_server_addr.to_string(),
+            transport: proc_transport.to_string(),
+            steam_enabled: proc_steam_enabled,
+            steam_host_id: proc_steam_host_id,
             steam_auto_lobby,
             web_enabled,
             web_bind: web_bind.to_string(),
@@ -1922,6 +2020,10 @@ pub fn assemble_launch_plan(
             max_players,
             h2t_save_dir: None,
             headless_audio_stub,
+            ai_companion: is_ai_role,
+            ai_preset: ai_preset_val,
+            ai_preferred_range,
+            ai_primary_skill,
         };
 
         let prepared = prepare_isolated_instance(

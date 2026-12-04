@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.9 (2026-12-04)
+
+- **Out-of-the-Box Working AI Teammate & Local Loopback Fix (D134)**:
+  - Fixed AI teammate `Hades2.exe` getting stuck on the title/login screen by adding `/DirectLoad=F_Reprieve01`, `/DirectLoadShell=false`, `/AutoAdvanceNarration=true`, non-blocking diagnostic flags, and `H2T_HEADLESS_NO_MINIMIZE_PAUSE=1` in `build_ai_client_args`.
+  - Fixed Steam-mode local loopback connection in `assemble_launch_plan`: the host's local `client-host` and local `ai-guest` now always connect to the local authority via `transport = "tcp"` (`127.0.0.1:<playerPort>`, `steamEnabled = false`) instead of attempting to Steam-SDR-connect to their own Steam account, while the authority keeps dual TCP + Steam SDR active for remote Steam friends.
+  - Added a built-in pure-player AI companion driver (`src/client/ai_companion.lua`) enabled automatically on `ai-guest` instances (`config.aiCompanion = true`): reads only its own synced view snapshot, fights according to the selected AI preset's preferred range & primary skill, dodges close hostile projectiles, collects unclaimed loot, follows the human ally across rooms, and automatically cooperates on door exit votes, boon picks, cutscene barriers, and run-clear modals (yielding cleanly if an external dual-brain controller attaches).
+  - Fixed a Windows hardlink sharing violation in `prepare_isolated_instance` when retail `Ship/` already contains an existing `d3d12.dll` or `steam_appid.txt`.
+
 ## 0.1.8 (2026-12-04)
 
 - **Steam Persona Display Names & AI Companion Own Names**:

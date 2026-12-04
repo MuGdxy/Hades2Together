@@ -427,6 +427,8 @@ local CONFIG_KEYS = {
     "steamEnabled", "steamVirtualPort", "steamLobbyType",
     -- D114/D128: local client partyVoice JSONL relay paths (never under Saved Games).
     "partyVoiceRxPath", "partyVoiceTxPath",
+    -- D134: built-in pure-player AI companion driver on ai-guest play clients.
+    "aiCompanion", "aiPreset", "aiPreferredRange", "aiPrimarySkill",
   },
   summary = {
     "role", "bindAddress", "playerPort", "transport",
@@ -498,6 +500,11 @@ local cfg = {
   -- partyVoice companion CLI (must never point inside Saved Games).
   partyVoiceRxPath = nil,
   partyVoiceTxPath = nil,
+  -- D134: built-in pure-player AI companion driver (enabled only on ai-guest instances).
+  aiCompanion = false,
+  aiPreset = nil,
+  aiPreferredRange = nil,
+  aiPrimarySkill = nil,
   -- D036: seconds the room-entry barrier waits for every seat's roomReady.
   roomSyncTimeout = 30,
   -- D093/D079: timeout protection (seconds) for locking cutscene barriers.
