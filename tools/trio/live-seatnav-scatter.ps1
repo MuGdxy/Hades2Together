@@ -1,20 +1,27 @@
-﻿# D123 / v0.1.1 Live Demo & Verification on Trio (Headless Authority + 2 Real Guest Windows):
-# Demonstrates and verifies end-to-end:
-#   Scene 1 (F_Opening01): Original spawn point overlap (0 px) -> SeatNavResolveOverlap
-#     (unified seatInputBlock=seatNav + H2TSeatNav temporary phasing + A* waypoints)
-#     -> joystick input neutralized (neutralInputs increases) -> Proper Scatter endpoint
-#     -> unlock (seatInputBlock=none) + free movement restored.
-#   Scene 2 (F_Combat01): Second terrain (pillars + unlocked exit door) -> spawn overlap
-#     -> GatherAtDoor (locked A* walk across room) -> Proper Scatter in front of door
-#     -> unlock + free movement.
+﻿# D123 / D125 Live Demo & Verification on Trio (Headless Authority + 2 Real Guest Windows):
+# Demonstrates and verifies end-to-end (strictly A-class human-legible actions on camera):
+#   Scene 1 (F_Opening01 — ON CAMERA):
+#     Pre-record staging (B-class, before OBS start): reset new F_Opening01 -> god -> seatnav spawnoverlap (0px).
+#     On-camera showcase (A-class only):
+#       1) Original spawn point overlap (0 px) [v2_01_spawn_overlap.jpg]
+#       2) SeatNavResolveOverlap (unified seatInputBlock=seatNav + H2TSeatNav temporary phasing
+#          + A* real physical velocity on BOTH authority & guests via engine Move/Stop, zero slide)
+#          + conflicting joystick pulse neutralized (neutralInputs increases) [v2_02_mid_scatter_locked.jpg]
+#       3) Arrival + smooth facing restore to original room-facing angle BEFORE unlock -> Proper Scatter
+#          [v2_03_proper_scatter_unlocked.jpg]
+#       4) Unlocked free movement along the wide-open SE walkway of F_Opening01 (zero wall grinding!)
+#          [v2_04_free_move_clean.jpg]
+#   Scene 2 (F_Combat01 — OFF CAMERA telemetry verification after OBS stop):
+#     Pillars + exit door -> stage-gather -> GatherAtDoor (locked A* walk + face door + neutralInputs + inputControl).
 #   Hard Guard: SHA-256 snapshot of real Saved Games\Hades II before & after (DiffCount == 0).
 #
 # Run inside the trio lock:
 #   $env:H2T_TRIO_HEADLESS = '1'; $env:H2T_RECORD_LAYOUT = 'guests-stack'
-#   .\tools\h2t.ps1 trio run --trio 1 --owner scatter-demo --expect 6m --wait 300 --cmd "& .\tools\trio\live-seatnav-scatter.ps1"
+#   .\tools\h2t.ps1 trio run --trio 1 --owner scatter-demo-v2 --expect 6m --wait 300 --cmd "& .\tools\trio\live-seatnav-scatter.ps1 -Label d123-scatter-lock-demo-v2 -Prefix v2_"
 param(
     [string]$Out = "$env:USERPROFILE\Hades2Together\d123-scatter-demo",
-    [string]$Label = 'd123-scatter-lock-demo',
+    [string]$Label = 'd123-scatter-lock-demo-v2',
+    [string]$Prefix = 'v2_',
     [ValidateSet('guests-stack', 'guests', 'trio')]
     [string]$Layout = 'guests-stack'
 )
@@ -192,28 +199,29 @@ try {
     $telemetry.neutralInputsBefore = NeutralInputsCount
     Write-Host "  before scatter: seat1=($($p1Before['1'].x),$($p1Before['1'].y)) seat2=($($p1Before['2'].x),$($p1Before['2'].y)) pairDist=${d1Before}px"
 
-    # Start OBS recording (guests-stack 960x1080)
+    # Start OBS recording (guests-stack 960x1080) — ONLY A-class human-legible actions on camera!
     $null = Trio @('record', 'start', $Label, '--layout', $Layout)
     $script:recording = $true
     $script:recStart = Get-Date
-    Start-Sleep -Milliseconds 900
+    Start-Sleep -Milliseconds 850
     Mark '01_spawn_overlap'
-    Start-Sleep -Milliseconds 1100
+    Start-Sleep -Milliseconds 750
 
-    # Trigger SeatNavResolveOverlap (minSep=220 so A* dispersal is unmistakably visible!)
-    $resOv = ServerCmd 'seatnav overlap 220 4.0'
+    # Trigger SeatNavResolveOverlap (minSep=280 so locked A* run + real physical MelinoeRun
+    # strides on BOTH local heroes & remote puppets + facing restore are unmistakably visible!)
+    $resOv = ServerCmd 'seatnav overlap 280 4.5'
     Write-Host "  seatnav overlap: $resOv"
-    # Immediately fire a short conflicting joystick pulse while locked to prove seatInputBlock blocks player input!
-    $null = Trio @('input', '1', 'script', '0,1,0,0.35')
-    $null = Trio @('input', '2', 'script', '0,-1,0,0.35')
+    # Immediately fire a conflicting joystick pulse while locked to prove seatInputBlock blocks player input!
+    $null = Trio @('input', '1', 'script', '0,1,0,0.45')
+    $null = Trio @('input', '2', 'script', '0,-1,0,0.45')
 
     $markedMid1 = $false
     $s1LockSamples = @()
-    $tEnd1 = (Get-Date).AddSeconds(3.5)
+    $tEnd1 = (Get-Date).AddSeconds(4.0)
     $tStart1 = Get-Date
     while ((Get-Date) -lt $tEnd1) {
         $elapsed = ((Get-Date) - $tStart1).TotalSeconds
-        if (-not $markedMid1 -and $elapsed -ge 0.22) {
+        if (-not $markedMid1 -and $elapsed -ge 0.50) {
             Mark '02_mid_scatter_locked'
             $markedMid1 = $true
         }
@@ -236,11 +244,11 @@ try {
                 situation = $obs1.inputControl.situation
             }
         }
-        if ($elapsed -ge 0.6 -and $blk -match 'seatInputBlock none' -and $nav -match 'locks=none\(0\)') { break }
+        if ($elapsed -ge 0.75 -and $blk -match 'seatInputBlock none' -and $nav -match 'locks=none\(0\)') { break }
         Start-Sleep -Milliseconds 50
     }
 
-    Start-Sleep -Milliseconds 900
+    Start-Sleep -Milliseconds 850
     Mark '03_proper_scatter_unlocked'
     $p1After = ServerHeroPositions
     $d1After = PairDist $p1After
@@ -248,24 +256,38 @@ try {
     $telemetry.scene1.afterPairDist = $d1After
     $telemetry.scene1.lockSamples = $s1LockSamples
     $telemetry.scene1.statusAfter = (ServerLine 'seatInputBlock') + ' | ' + (ServerLine 'seatNav')
+    $telemetry.scene1.guest1OwnSeat = @((SharedRead "$trioRoot\guest1\profile\Hades2Together\view-status.txt") -split "`r?`n" | Where-Object { $_ -cmatch '\AownSeat ' })[0]
+    $telemetry.scene1.guest2OwnSeat = @((SharedRead "$trioRoot\guest2\profile\Hades2Together\view-status.txt") -split "`r?`n" | Where-Object { $_ -cmatch '\AownSeat ' })[0]
     Write-Host "  after scatter: seat1=($($p1After['1'].x),$($p1After['1'].y)) seat2=($($p1After['2'].x),$($p1After['2'].y)) pairDist=${d1After}px"
     Write-Host "  statusAfter: $($telemetry.scene1.statusAfter)"
-    Start-Sleep -Milliseconds 900
+    Write-Host "  guest1 ownSeat: $($telemetry.scene1.guest1OwnSeat)"
+    Write-Host "  guest2 ownSeat: $($telemetry.scene1.guest2OwnSeat)"
+    Start-Sleep -Milliseconds 700
 
-    # Demonstrate restored free movement & collision after unlock
-    Write-Host "  -> free movement check (scene 1)"
-    $null = Trio @('input', '1', 'script', '1,0,0,0.55', '0,1,0,0.55')
-    $null = Trio @('input', '2', 'script', '-1,0,0,0.55', '0,-1,0,0.55')
-    Start-Sleep -Milliseconds 1600
-    Mark '04_free_move_restored'
+    # Demonstrate restored free movement along the wide-open SE walkway of F_Opening01
+    # (zero archway/wall contact; both seats run smoothly in parallel across open floor).
+    Write-Host "  -> free movement check (scene 1, open SE path)"
+    $null = Trio @('input', '1', 'script', '0.78,0.62,0,0.65', '0.92,0.38,0,0.55')
+    $null = Trio @('input', '2', 'script', '0.68,0.73,0,0.65', '0.88,0.47,0,0.55')
+    Start-Sleep -Milliseconds 1150
+    Mark '04_free_move_clean'
+    Start-Sleep -Milliseconds 550
     $p1Free = ServerHeroPositions
     $telemetry.scene1.afterFreeMovePos = $p1Free
     Write-Host "  after free move: seat1=($($p1Free['1'].x),$($p1Free['1'].y)) seat2=($($p1Free['2'].x),$($p1Free['2'].y))"
+    Start-Sleep -Milliseconds 450
+
+    # Stop OBS BEFORE Scene 2 B-class staging (reset / kill-all / stage-gather) so zero
+    # staging commands or loading screens appear in the human-facing showcase video!
+    $script:recording = $false
+    $stopRes = Trio @('record', 'stop')
+    $script:rawVideo = $stopRes.file
+    Write-Host "[OBS] raw recording stopped (end of A-class showcase): $($script:rawVideo)"
 
     # =========================================================================
-    # Scene 2: F_Combat01 — Second Terrain (Pillars + Door) -> Locked A* Gather + Scatter
+    # Scene 2 (Off-Camera Telemetry Verification): F_Combat01 Pillars + Exit Door Gather
     # =========================================================================
-    Write-Host "`n=== Scene 2: F_Combat01 (Second Terrain: Pillars + Exit Door A* Gather & Scatter) ==="
+    Write-Host "`n=== Scene 2 (Off-Camera Telemetry): F_Combat01 (Pillars + Exit Door A* Gather & Scatter) ==="
     $null = Trio @('reset', 'new', 'F_Combat01', '--preset', 'P1')
     $null = Trio @('wait', 'barrier=running', '--timeout', '45')
     $null = Trio @('god', 'all', 'lock')
@@ -275,18 +297,17 @@ try {
     $null = Trio @('env', 'kill-all')
     Start-Sleep -Milliseconds 1500
 
-    $ov2 = ServerCmd 'seatnav spawnoverlap'
-    Write-Host "  scene 2 spawnoverlap: $ov2"
-    Start-Sleep -Milliseconds 1200
+    # Use explicit B-class staging command `seatnav stage-gather 420` before A-class `seatnav gather 5.5`
+    $st2 = ServerCmd 'seatnav stage-gather 420'
+    Write-Host "  scene 2 stage-gather: $st2"
+    Start-Sleep -Milliseconds 800
     $p2Before = ServerHeroPositions
     $d2Before = PairDist $p2Before
     $telemetry.scene2.beforePos = $p2Before
     $telemetry.scene2.beforePairDist = $d2Before
-    Mark '05_scene2_spawn_overlap'
-    Start-Sleep -Milliseconds 800
 
-    # Place overlapping heroes ~420px from the unlocked exit door, then walk via GatherAtDoor (locked A* scatter!)
-    $resGather = ServerCmd 'seatnav gather 5.5 420'
+    # Trigger pure A-class GatherAtDoor (locked A* scatter + face door!)
+    $resGather = ServerCmd 'seatnav gather 5.5'
     Write-Host "  seatnav gather: $resGather"
     # Immediately send opposing stick inputs during the ~1.5-2.5s locked A* walk!
     $null = Trio @('input', '1', 'script', '0,1,0,0.85')
@@ -372,9 +393,10 @@ $sizeBytes = (Get-Item -LiteralPath $finalMp4).Length
 
 $inv = [Globalization.CultureInfo]::InvariantCulture
 $kfSpec = @(
-    @{ file = '01_spawn_overlap.jpg'; mark = '01_spawn_overlap'; fallback = 1.2 },
-    @{ file = '02_mid_scatter_locked.jpg'; mark = '02_mid_scatter_locked'; fallback = 2.4 },
-    @{ file = '03_proper_scatter_unlocked.jpg'; mark = '03_proper_scatter_unlocked'; fallback = 4.2 }
+    @{ file = "${Prefix}01_spawn_overlap.jpg"; mark = '01_spawn_overlap'; fallback = 0.85 },
+    @{ file = "${Prefix}02_mid_scatter_locked.jpg"; mark = '02_mid_scatter_locked'; fallback = 1.95 },
+    @{ file = "${Prefix}03_proper_scatter_unlocked.jpg"; mark = '03_proper_scatter_unlocked'; fallback = 3.50 },
+    @{ file = "${Prefix}04_free_move_clean.jpg"; mark = '04_free_move_clean'; fallback = 5.10 }
 )
 $keyframes = [ordered]@{}
 foreach ($kf in $kfSpec) {
@@ -410,7 +432,7 @@ $report = [ordered]@{
     telemetry = $telemetry
     savedGames = $sgVerify
 }
-$reportPath = Join-Path $Out 'demo-report.json'
+$reportPath = Join-Path $Out "${Label}-report.json"
 $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $reportPath -Encoding UTF8
 Write-Host "`n[DONE] Report written to $reportPath"
 $report | ConvertTo-Json -Depth 6
