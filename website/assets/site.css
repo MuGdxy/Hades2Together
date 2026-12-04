@@ -260,7 +260,7 @@ h1 span + span { color: var(--mint); font-style: italic; }
 button.button { cursor: pointer; }
 button.button:disabled { opacity: .55; cursor: wait; }
 
-.showcase, .features, .milestone-banner, .download, .guide { scroll-margin-top: 5.5rem; }
+.showcase, .why-h2t, .features, .milestone-banner, .download, .guide { scroll-margin-top: 5.5rem; }
 
 .section-head {
   max-width: 46rem;
@@ -410,6 +410,62 @@ h3 { font-size: clamp(1.25rem, 2.1vw, 1.55rem); }
   color: var(--muted);
   font-size: .88rem;
   line-height: 1.5;
+}
+
+.why-h2t {
+  padding-block: clamp(2.1rem, 4.5vw, 3.4rem) clamp(1rem, 2.8vw, 1.8rem);
+}
+
+.audience-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+.audience-card {
+  position: relative;
+  padding: clamp(1.35rem, 2.8vw, 1.95rem);
+  border: 1px solid #42594d;
+  border-top: 2px solid var(--gold);
+  border-radius: .5rem;
+  background: radial-gradient(ellipse at 92% 0%, #24392e, transparent 68%),
+    linear-gradient(160deg, #1b2a22 0%, var(--panel-deep) 100%);
+  box-shadow: 0 12px 30px #060b084d;
+  transition: border-color .18s ease, transform .18s ease;
+}
+
+.audience-card:hover {
+  border-color: #6b8d7a;
+  transform: translateY(-2px);
+}
+
+.audience-coop { border-top-color: var(--mint); }
+.audience-solo { border-top-color: var(--gold); }
+.audience-newcomer { border-top-color: var(--tier-coop); }
+.audience-veteran { border-top-color: var(--tier-endgame); }
+
+.audience-tag {
+  color: var(--gold);
+  font-size: .78rem;
+  font-weight: 780;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+.audience-coop .audience-tag { color: var(--mint); }
+.audience-newcomer .audience-tag { color: var(--tier-coop); }
+.audience-veteran .audience-tag { color: #f49b95; }
+
+.audience-card h3 {
+  margin: .45rem 0 .7rem;
+  font-size: clamp(1.3rem, 2.2vw, 1.6rem);
+  color: var(--paper);
+}
+
+.audience-body {
+  color: #dfe7de;
+  font-size: 1rem;
+  line-height: 1.68;
 }
 
 .features {
@@ -668,6 +724,7 @@ h3 { font-size: clamp(1.25rem, 2.1vw, 1.55rem); }
 @media (max-width: 49rem) {
   .header-inner { gap: 1rem; }
   nav { gap: 1rem; }
+  .audience-grid { grid-template-columns: 1fr; }
   .feature-grid { grid-template-columns: 1fr; }
   .showcase-steps { grid-template-columns: 1fr; }
 }
