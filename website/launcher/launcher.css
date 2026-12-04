@@ -1,5 +1,10 @@
 /* Hades2Together Launcher Guide (GUI Screenshots x CLI Reference) */
 
+html,
+body {
+  overflow-x: clip;
+}
+
 .launcher-hero {
   position: relative;
   padding: 56px 0 44px;
@@ -125,6 +130,8 @@
   display: flex;
   flex-direction: column;
   gap: 44px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .workflow-card {
@@ -136,6 +143,9 @@
   flex-direction: column;
   gap: 20px;
   scroll-margin-top: 86px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .workflow-head {
@@ -181,6 +191,8 @@
   grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
   gap: 22px;
   align-items: start;
+  width: 100%;
+  min-width: 0;
 }
 
 .gui-pane,
@@ -188,13 +200,16 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .pane-label {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 10px;
   font-size: 0.82rem;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -208,11 +223,15 @@
   letter-spacing: 0;
   color: var(--muted, #9aa89f);
   font-size: 0.8rem;
+  word-break: break-word;
 }
 
 .shot-frame {
   position: relative;
   margin: 0;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   border-radius: 12px;
   overflow: hidden;
   border: 1px solid rgba(228, 189, 132, 0.3);
@@ -224,7 +243,9 @@
 .shot-frame img {
   display: block;
   width: 100%;
+  max-width: 100%;
   height: auto;
+  object-fit: contain;
   transition: transform 0.22s ease;
 }
 
@@ -258,6 +279,9 @@
 
 .cli-box {
   position: relative;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   border-radius: 12px;
   border: 1px solid rgba(61, 214, 140, 0.24);
   background: #0b110e;
@@ -299,12 +323,16 @@
 .cli-box pre {
   margin: 0;
   padding: 14px 16px;
+  width: 100%;
+  max-width: 100%;
   overflow-x: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.84rem;
   line-height: 1.62;
   color: #dcebe2;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .cli-tip {
@@ -386,13 +414,15 @@
 
 /* Lightbox dialog */
 .shot-lightbox {
-  max-width: min(94vw, 1360px);
+  width: min(94vw, 1320px);
+  max-width: 94vw;
   max-height: 92vh;
   padding: 14px;
   border: 1px solid rgba(228, 189, 132, 0.4);
   border-radius: 14px;
   background: #0d1310;
   color: #eef1ec;
+  overflow: hidden;
 }
 .shot-lightbox::backdrop {
   background: rgba(5, 9, 7, 0.84);
@@ -409,20 +439,26 @@
   margin: 0;
   font-size: 0.96rem;
   color: var(--gold, #e4bd84);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .shot-lightbox img {
   display: block;
+  width: 100%;
   max-width: 100%;
-  max-height: calc(90vh - 64px);
+  max-height: calc(90vh - 72px);
+  height: auto;
+  object-fit: contain;
   border-radius: 8px;
 }
 
 @media (max-width: 980px) {
   .principle-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .workflow-pair {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .exit-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -431,9 +467,12 @@
 
 @media (max-width: 600px) {
   .workflow-card {
-    padding: 18px;
+    padding: 16px;
+  }
+  .ref-section {
+    padding: 16px;
   }
   .exit-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
