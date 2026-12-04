@@ -55,6 +55,8 @@ LAYOUTS = {
     # role -> cell (x, y, w, h) on the canvas; canvas size per layout
     # trio (tools/trio, D048): the two guests side by side, the server below (fit centres it).
     "trio": ((1920, 1080), {"guest": (0, 0, 960, 540), "guest2": (960, 0, 960, 540), "authority": (0, 540, 1920, 540)}),
+    # guests (showcase): pure 2-guest side-by-side 1:1 (no authority window below, no black bars).
+    "guests": ((1920, 540), {"guest": (0, 0, 960, 540), "guest2": (960, 0, 960, 540)}),
 }
 FPS = 30
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -377,7 +379,8 @@ def profile_ini(out_dir: str, canvas: tuple[int, int]) -> str:
 
 
 def ensure_h2t_files(out_dir: str, canvas: tuple[int, int]) -> list[str]:
-    """Create the H2T collection and profile if missing. Returns created paths."""
+    """Create the H2T collection and profile if missing, and keep the H2T profile's canvas
+    dimensions synchronized with the requested layout. Returns newly created paths."""
     created = []
     scenes = obs_config() / "basic" / "scenes" / f"{NAME}.json"
     if not scenes.exists():
@@ -389,6 +392,14 @@ def ensure_h2t_files(out_dir: str, canvas: tuple[int, int]) -> list[str]:
         profile.parent.mkdir(parents=True, exist_ok=True)
         profile.write_text(profile_ini(out_dir, canvas), encoding="utf-8")
         created.append(str(profile))
+    else:
+        w, h = canvas
+        text = profile.read_text(encoding="utf-8")
+        updated = text
+        for key, val in (("BaseCX", w), ("BaseCY", h), ("OutputCX", w), ("OutputCY", h)):
+            updated = re.sub(rf"(?m)^{key}=\d+$", f"{key}={val}", updated)
+        if updated != text:
+            profile.write_text(updated, encoding="utf-8")
     return created
 
 

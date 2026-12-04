@@ -1,0 +1,2789 @@
+"""Offline unit tests for H2T D094 Pure-Player Agent System (tools/player/)."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import struct
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+PLAYER_DIR = ROOT / "tools" / "player"
+if str(PLAYER_DIR) not in sys.path:
+    sys.path.insert(0, str(PLAYER_DIR))
+
+import agy_client  # noqa: E402
+import blackboard  # noqa: E402
+import cli  # noqa: E402
+import navigator  # noqa: E402
+import run_dual_brain as dual  # noqa: E402
+import run_dual_showcase as showcase  # noqa: E402
+import skills as player_skills  # noqa: E402
+import voice_stream  # noqa: E402
+import window_capture  # noqa: E402
+
+
+def _make_tone_pcm(freq_hz: float, duration_sec: float, amp: int, sample_rate: int = 16000) -> bytes:
+    n = int(sample_rate * duration_sec)
+    samples = [int(amp * math.sin(2.0 * math.pi * freq_hz * i / sample_rate)) for i in range(n)]
+    return struct.pack(f"<{n}h", *samples)
+
+
+class TestBlackboard(unittest.TestCase):
+    def test_plan_stance_and_overhead_thought_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            bb = blackboard.Blackboard(Path(td) / "state")
+            p0 = bb.read_plan()
+            self.assertEqual(p0["combatTactic"]["stance"], "balanced")
+            self.assertEqual(p0["persona"], "gemini_community")
+
+            p1 = bb.write_plan(
+                {
+                    "combatTactic": {"stance": "dodge", "keepDistance": 240},
+                    "thought": "先拉开身位躲弹幕，稳住再反打~",
+                    "thoughtStance": "dodge_first",
+                },
+                source="slow-brain",
+            )
+            self.assertEqual(p1["combatTactic"]["stance"], "dodge_first")
+            self.assertEqual(p1["combatTactic"]["keepDistance"], 240)
+            self.assertEqual(p1["version"], 2)
+
+            guest_dir = Path(td) / "guest1"
+            res = blackboard.write_thought_file(guest_dir, "冲呀！这波直接火力全开~", stance="high_dps", ttl=15.0, thought_id=1001)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["text"].startswith("(高输出)"))
+            raw = (guest_dir / "player-thought.txt").read_text(encoding="utf-8")
+            lines = raw.splitlines()
+            self.assertEqual(lines[0], "1001 high_dps 15.0")
+            self.assertIn("火力全开", lines[1])
+
+            res_clear = blackboard.write_thought_file(guest_dir, "", stance="clear", ttl=0.0, thought_id=1002)
+            self.assertEqual(res_clear["stance"], "clear")
+            self.assertEqual((guest_dir / "player-thought.txt").read_text(encoding="utf-8").splitlines()[0], "1002 clear 0.0")
+
+    def test_independent_cursors_and_concurrency(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            bb = blackboard.Blackboard(Path(td))
+            bb.push_event("combat_start", "开战")
+            bb.push_event("boon_modal", "祝福弹出", priority="critical")
+            e_slow = bb.read_events(consumer="slow", advance=True)
+            self.assertEqual(len(e_slow), 2)
+            self.assertEqual(len(bb.read_events(consumer="slow", advance=True)), 0)
+            # Fast consumer still sees both events independently
+            self.assertEqual(len(bb.read_events(consumer="fast", advance=True)), 2)
+
+            bb.append_voice_segment(Path(td) / "a.wav", -10.0, -18.0, 0.8)
+            self.assertEqual(len(bb.read_voice_segments(consumer="fast", advance=True)), 1)
+            self.assertEqual(len(bb.read_voice_segments(consumer="fast", advance=True)), 0)
+            self.assertEqual(len(bb.read_voice_segments(consumer="slow", advance=True)), 1)
+
+            errors: list[Exception] = []
+
+            def writer(idx: int) -> None:
+                try:
+                    for i in range(15):
+                        bb.write_plan({"combatTactic": {"stance": "high_dps" if i % 2 else "dodge_first"}}, source=f"w{idx}")
+                        bb.push_event("tick", f"{idx}-{i}")
+                except Exception as exc:
+                    errors.append(exc)
+
+            def reader() -> None:
+                try:
+                    for _ in range(25):
+                        p = bb.read_plan()
+                        self.assertIn(p["combatTactic"]["stance"], blackboard.VALID_STANCES)
+                        bb.read_events(limit=5)
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=writer, args=(0,)), threading.Thread(target=writer, args=(1,)), threading.Thread(target=reader)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(errors, [])
+
+
+class TestVoiceStream(unittest.TestCase):
+    def test_dbfs_filtering_and_wav_roundtrip(self) -> None:
+        silence = _make_tone_pcm(440.0, 0.1, amp=4)     # ~ -78 dBFS
+        speech = _make_tone_pcm(440.0, 0.1, amp=12000)  # ~ -11.7 dBFS
+        s_rms, _ = voice_stream.pcm16_levels_db(silence)
+        v_rms, v_peak = voice_stream.pcm16_levels_db(speech)
+        self.assertLess(s_rms, -55.0)
+        self.assertGreater(v_rms, -20.0)
+        self.assertGreater(v_peak, -12.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            bb = blackboard.Blackboard(Path(td) / "bb")
+            cfg = voice_stream.VoiceFilterConfig(
+                sample_rate=16000,
+                chunk_ms=100,
+                threshold_db=-35.0,
+                pre_roll_chunks=1,
+                hangover_chunks=2,
+                min_duration_sec=0.25,
+            )
+            seg = voice_stream.VoiceSegmenter(bb, config=cfg)
+
+            # 5 silent chunks -> all dropped, 0 segments saved
+            for _ in range(5):
+                self.assertIsNone(seg.feed(silence))
+            self.assertEqual(seg.segments_saved, 0)
+            self.assertEqual(seg.frames_dropped_silent, 5)
+
+            # 4 speech chunks + 2 silent hangover chunks -> flushes 1 WAV segment
+            for _ in range(4):
+                self.assertIsNone(seg.feed(speech))
+            self.assertIsNone(seg.feed(silence))
+            entry = seg.feed(silence)
+            self.assertIsNotNone(entry)
+            assert entry is not None
+            self.assertTrue(Path(entry["wavPath"]).is_file())
+            self.assertGreater(entry["rmsDb"], -35.0)
+            self.assertGreaterEqual(entry["durationSec"], 0.25)
+
+            # Verify WAV file round-trips via read_wav_chunks
+            sr, chunks = voice_stream.read_wav_chunks(Path(entry["wavPath"]), chunk_ms=100)
+            self.assertEqual(sr, 16000)
+            self.assertGreaterEqual(len(chunks), 3)
+
+
+class TestPurePlayerCliAndCapture(unittest.TestCase):
+    def test_relative_observation_and_anti_cheat_guard(self) -> None:
+        raw = {
+            "schema": 1,
+            "connection": "joined",
+            "seat": 1,
+            "tick": 120,
+            "room": {"name": "F_Combat01", "inst": 2, "encounterActive": True, "encounterDone": False, "exitsUnlocked": False},
+            "hero": {"seat": 1, "x": 100.0, "y": 200.0, "hp": 35, "maxHp": 50, "weapon": "WeaponStaffSwing", "alive": True},
+            "enemies": [
+                {"key": "e_far", "type": "Wretch", "x": 400.0, "y": 200.0, "hp": 60, "maxHp": 60, "alive": True},
+                {"key": "e_near", "type": "Brawler", "x": 100.0, "y": 100.0, "hp": 80, "maxHp": 80, "alive": True},
+                {"key": "e_dead", "type": "Wretch", "x": 110.0, "y": 200.0, "hp": 0, "maxHp": 60, "alive": False},
+            ],
+            "npcs": [{"key": "n1", "type": "NPC_Hecate_01", "x": 160.0, "y": 200.0, "interactable": True}],
+            "rewards": [{"key": "r1", "type": "ApolloUpgrade", "state": "present", "x": 100.0, "y": 320.0, "interactable": True}],
+            "doors": [{"key": "d1", "id": 555001, "type": "ErebusDoor", "state": "locked", "x": 600.0, "y": 200.0, "interactable": False}],
+            "modals": {},
+        }
+        view = cli.build_player_view(raw)
+        self.assertEqual(view["enemyCount"], 2)
+        self.assertEqual(view["enemies"][0]["key"], "e_near")
+        self.assertEqual(view["enemies"][0]["dist"], 100.0)
+        self.assertEqual(view["enemies"][0]["angleDeg"], 90.0)  # straight up (dy = -100)
+        self.assertEqual(view["enemies"][1]["key"], "e_far")
+        self.assertEqual(view["enemies"][1]["angleDeg"], 0.0)   # straight right (dx = +300)
+        self.assertAlmostEqual(view["hero"]["hpPct"], 0.7)
+        txt = cli.format_observe_text(view)
+        self.assertIn("F_Combat01", txt)
+        self.assertIn("Brawler", txt)
+        self.assertIn("ApolloUpgrade", txt)
+
+        for forbidden in ("god", "kill-all", "teleport", "reward-take", "state-set"):
+            with self.assertRaises(SystemExit):
+                cli._reject_cheat_if_any(["--seat", "1", forbidden])
+
+    def test_png_encoder_produces_valid_png(self) -> None:
+        rgb = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255])  # 2x2
+        png = window_capture.encode_png_rgb(2, 2, rgb)
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertIn(b"IHDR", png)
+        self.assertIn(b"IDAT", png)
+        self.assertTrue(png.endswith(b"IEND\xaeB`\x82"))
+
+
+class TestAgyClientAccountRouting(unittest.TestCase):
+    def test_gemini_dir_forwarding_and_json_extraction(self) -> None:
+        fake_dir = r"C:\accounts\personal\.gemini"
+        cmd, env = agy_client.build_acp_launch(
+            env_in={"AGENT_ANTIGRAVITY_GEMINI_DIR": fake_dir},
+            agy_bin="agy.exe",
+        )
+        self.assertEqual(cmd[:2], ["agy.exe", "acp"])
+        self.assertIn("--gemini-dir", cmd)
+        self.assertEqual(cmd[cmd.index("--gemini-dir") + 1], fake_dir)
+        self.assertIn("--app-data-dir", cmd)
+        self.assertEqual(cmd[cmd.index("--app-data-dir") + 1], "antigravity-cli")
+        self.assertEqual(env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), "1")
+
+        cmd_default, _ = agy_client.build_acp_launch(env_in={}, agy_bin="agy.exe")
+        self.assertNotIn("--gemini-dir", cmd_default)
+
+        p_env = agy_client.build_print_env({"AGENT_ANTIGRAVITY_GEMINI_DIR": fake_dir})
+        self.assertEqual(p_env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"], "1")
+        self.assertTrue(p_env["USERPROFILE"].endswith("personal"))
+
+        self.assertEqual(agy_client.extract_json_object('```json\n{"a": 1, "b": "ok"}\n```'), {"a": 1, "b": "ok"})
+        self.assertEqual(agy_client.extract_json_object('Sure! {"stance":"dodge_first"} thanks'), {"stance": "dodge_first"})
+
+
+class TestSlowBrainDecisionsAndPersona(unittest.TestCase):
+    def test_gemini_persona_and_boon_shop_door_decisions(self) -> None:
+        slow_preamble, slow_names = dual.build_role_preamble("slow")
+        self.assertIn("Gemini", slow_preamble)
+        self.assertIn("dodge_first", slow_preamble)
+        self.assertIn("high_dps", slow_preamble)
+        self.assertIn("boonDecision", slow_preamble)
+        self.assertIn("shopDecision", slow_preamble)
+        self.assertIn("doorDecision", slow_preamble)
+        self.assertIn("gemini-persona", slow_names)
+        self.assertIn("boon-economy", slow_names)
+
+        with tempfile.TemporaryDirectory() as td:
+            bb = blackboard.Blackboard(Path(td))
+            # 1. Boon 3-choose-1 decision
+            boon_view = {
+                "room": {"name": "F_Combat01", "encounterActive": False, "encounterDone": True},
+                "hero": {"hp": 42, "maxHp": 50, "hpPct": 0.84, "weapon": "WeaponStaffSwing"},
+                "modals": {
+                    "boon": {
+                        "opportunity": "1/2/3",
+                        "loot": "ApolloUpgrade",
+                        "options": [
+                            {"index": 1, "name": "ApolloSprintBoon", "rarity": "Common"},
+                            {"index": 2, "name": "ApolloWeaponBoon", "rarity": "Epic"},
+                            {"index": 3, "name": "ApolloCastBoon", "rarity": "Rare"},
+                        ],
+                    }
+                },
+            }
+            updated = dual.apply_slow_decision(
+                bb,
+                {
+                    "thought": "史诗阿波罗主攻太香啦，星光钦点第2个！",
+                    "thoughtStance": "decision",
+                    "combatTactic": {"stance": "high_dps", "advice": "拿到史诗主攻后放心打满连招"},
+                    "boonDecision": {"opportunity": "1/2/3", "index": 2, "name": "ApolloWeaponBoon", "reason": "史诗主攻契合法杖"},
+                },
+                boon_view,
+                trigger="boon_modal",
+            )
+            self.assertEqual(updated["boonDecision"]["index"], 2)
+            self.assertEqual(updated["boonDecision"]["name"], "ApolloWeaponBoon")
+            self.assertTrue(updated["thought"].startswith("(星光决策)"))
+
+            # 2. Shop / Cauldron purchase decision (explicit D094 unit-test requirement)
+            shop_view = {
+                "room": {"name": "F_Shop01", "encounterActive": False, "encounterDone": True},
+                "hero": {"hp": 22, "maxHp": 50, "hpPct": 0.44, "weapon": "WeaponStaffSwing"},
+                "wallet": {"Money": 180},
+                "shopItems": [
+                    {"key": "s1", "id": 7001, "type": "RoomRewardHealDrop", "cost": 50, "dx": 80.0, "dy": 0.0, "dist": 80.0, "interactable": True},
+                    {"key": "s2", "id": 7002, "type": "ZeusUpgrade", "cost": 150, "dx": 180.0, "dy": 0.0, "dist": 180.0, "interactable": True},
+                ],
+                "modals": {},
+            }
+            prompt = dual.build_slow_prompt(shop_view, updated, trigger="shop_modal", events=[], voice_segments=[], shop_context={"items": shop_view["shopItems"], "gold": 180})
+            self.assertIn("shopDecision", prompt)
+            self.assertIn("RoomRewardHealDrop", prompt)
+            shop_plan = dual.apply_slow_decision(
+                bb,
+                {
+                    "thought": "血量有点告急，先买回血再囤宙斯祝福，稳稳哒~",
+                    "thoughtStance": "decision",
+                    "combatTactic": {"stance": "dodge_first"},
+                    "shopDecision": {"action": "buy", "index": 1, "item": "RoomRewardHealDrop", "cost": 50, "reason": "半血优先回血保续航"},
+                },
+                shop_view,
+                trigger="shop_modal",
+            )
+            self.assertEqual(shop_plan["shopDecision"]["action"], "buy")
+            self.assertEqual(shop_plan["shopDecision"]["item"], "RoomRewardHealDrop")
+            # Motor actuator executes shop purchase via pure-player Use when standing next to chosen item
+            ms = dual.MotorState()
+            step = dual.compute_motor_step(shop_view, shop_plan, {"intent": "buy_shop"}, ms, now=10.0)
+            self.assertEqual(step["type"], "pad")
+            self.assertEqual(step["buttons"], cli.BUTTON_BITS["use"])
+            self.assertEqual(step["reason"], "buy_shop_item")
+
+            # 3. Door decision
+            door_view = {
+                "room": {"name": "F_Combat01", "encounterActive": False, "encounterDone": True, "exitsUnlocked": True},
+                "hero": {"hp": 45, "maxHp": 50, "hpPct": 0.9, "alive": True},
+                "doors": [{"key": "d1", "id": 557401, "type": "ErebusDoor", "state": "unlocked", "interactable": True, "dx": 200, "dy": 0, "dist": 200}],
+                "modals": {},
+            }
+            door_plan = dual.apply_slow_decision(
+                bb,
+                {
+                    "thought": "左边这扇门通往祝福房，走起！",
+                    "thoughtStance": "decision",
+                    "combatTactic": {"stance": "balanced"},
+                    "doorDecision": {"doorId": 557401, "reason": "优先拿祝福强化构筑"},
+                },
+                door_view,
+                trigger="room_clear",
+            )
+            step_door = dual.compute_motor_step(door_view, door_plan, {"intent": "vote_door"}, dual.MotorState(), now=12.0)
+            self.assertEqual(step_door["type"], "door_vote")
+            self.assertEqual(step_door["doorId"], 557401)
+
+
+class TestFastBrainStanceAndEndToEndLoop(unittest.TestCase):
+    def test_stance_changes_combat_behavior(self) -> None:
+        base_view = {
+            "hero": {"hp": 40, "maxHp": 50, "hpPct": 0.8, "alive": True, "facing": 0.0},
+            "enemies": [{"key": "e1", "type": "Wretch", "dx": 175.0, "dy": 0.0, "dist": 175.0, "angleDeg": 0.0, "alive": True}],
+            "hostileProjectiles": [],
+            "modals": {},
+        }
+        plan_dodge = {"combatTactic": {"stance": "dodge_first", "keepDistance": 290, "useDash": True, "useCast": False, "useSpecial": True}}
+        plan_dps = {"combatTactic": {"stance": "high_dps", "keepDistance": 185, "useDash": True, "useCast": False, "useSpecial": False}}
+
+        step_dodge = dual.compute_motor_step(base_view, plan_dodge, {"intent": "kite_dodge"}, dual.MotorState(), now=5.0)
+        self.assertEqual(step_dodge["buttons"], cli.BUTTON_BITS["dash"])
+        self.assertEqual(step_dodge["reason"], "dash_dodge_first")
+        self.assertLess(step_dodge["moveX"], 0.0)  # dashes AWAY from close enemy
+
+        step_dps = dual.compute_motor_step(base_view, plan_dps, {"intent": "burst_combo"}, dual.MotorState(), now=5.0)
+        self.assertEqual(step_dps["buttons"], cli.BUTTON_BITS["primary"])
+        self.assertEqual(step_dps["reason"], "attack_high_dps")
+        self.assertGreater(step_dps["moveX"], 0.0)  # leans IN toward enemy
+
+    def test_dual_brain_runner_full_combat_reward_boon_flow(self) -> None:
+        class MockFastBrain:
+            model_id = "mock-hydrogen-low"
+
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
+                return {
+                    "ok": True,
+                    "cancelled": False,
+                    "latencyMs": 12.0,
+                    "data": {"intent": "engage", "attackKind": "combo", "strafeSign": 1, "reason": "ok"},
+                }
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": "session/cancel+preempt"}
+
+            def close(self) -> None:
+                pass
+
+        class MockSlowBrain:
+            model_id = "gemini-4-neon-high"
+            steer_mode = "session/cancel+preempt"
+
+            def __init__(self) -> None:
+                self.n = 0
+
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
+                self.n += 1
+                if "boon_modal" in prompt_text:
+                    return {
+                        "ok": True,
+                        "cancelled": False,
+                        "latencyMs": 20.0,
+                        "outputTokens": 42,
+                        "data": {
+                            "thought": "史诗阿波罗主攻太帅啦，马上选第2个!",
+                            "thoughtStance": "decision",
+                            "combatTactic": {"stance": "high_dps"},
+                            "boonDecision": {"opportunity": "1/10/20", "index": 2, "name": "ApolloWeaponBoon", "reason": "史诗主攻"},
+                        },
+                    }
+                if "arrived_interact" in prompt_text:
+                    return {
+                        "ok": True,
+                        "cancelled": False,
+                        "latencyMs": 16.0,
+                        "outputTokens": 28,
+                        "data": {
+                            "thought": "到位啦，马上领取阿波罗祝福!",
+                            "thoughtStance": "decision",
+                            "combatTactic": {"stance": "balanced"},
+                            "interact": {"targetKind": "reward", "reason": "领取掉落祝福"},
+                        },
+                    }
+                return {
+                    "ok": True,
+                    "cancelled": False,
+                    "latencyMs": 18.0,
+                    "outputTokens": 30,
+                    "data": {
+                        "thought": "先拉开距离稳一手，看准破绽再冲~",
+                        "thoughtStance": "dodge_first",
+                        "combatTactic": {"stance": "dodge_first", "keepDistance": 285},
+                    },
+                }
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": self.steer_mode}
+
+            def close(self) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            state_dir = Path(td) / "state"
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=state_dir)
+
+            phase = {"stage": "combat", "attacks": 0}
+
+            def write_obs() -> None:
+                if phase["stage"] == "combat":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": 1, "tick": 10,
+                        "room": {"name": "F_Combat01", "inst": 1, "encounterActive": True, "encounterDone": False},
+                        "hero": {"seat": 1, "x": 100, "y": 100, "hp": 45, "maxHp": 50, "alive": True},
+                        "enemies": [{"key": "e1", "type": "Wretch", "x": 220, "y": 100, "hp": 40, "maxHp": 40, "alive": True}],
+                        "rewards": [], "doors": [], "modals": {},
+                    }
+                elif phase["stage"] == "reward":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": 1, "tick": 20,
+                        "room": {"name": "F_Combat01", "inst": 1, "encounterActive": False, "encounterDone": True},
+                        "hero": {"seat": 1, "x": 100, "y": 100, "hp": 45, "maxHp": 50, "alive": True},
+                        "enemies": [],
+                        "rewards": [{"key": "r1", "type": "ApolloUpgrade", "state": "present", "x": 150, "y": 100, "interactable": True}],
+                        "doors": [], "modals": {},
+                    }
+                elif phase["stage"] == "boon":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": 1, "tick": 30,
+                        "room": {"name": "F_Combat01", "inst": 1, "encounterActive": False, "encounterDone": True},
+                        "hero": {"seat": 1, "x": 150, "y": 100, "hp": 45, "maxHp": 50, "alive": True},
+                        "enemies": [], "rewards": [], "doors": [],
+                        "modals": {
+                            "boon": {
+                                "opportunity": "1/10/20",
+                                "loot": "ApolloUpgrade",
+                                "options": [
+                                    {"index": 1, "name": "ApolloCastBoon", "rarity": "Common"},
+                                    {"index": 2, "name": "ApolloWeaponBoon", "rarity": "Epic"},
+                                ],
+                            }
+                        },
+                    }
+                else:
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": 1, "tick": 40,
+                        "room": {"name": "F_Combat01", "inst": 1, "encounterActive": False, "encounterDone": True},
+                        "hero": {"seat": 1, "x": 150, "y": 100, "hp": 45, "maxHp": 50, "alive": True},
+                        "enemies": [], "rewards": [], "doors": [],
+                        "modals": {"lastGrant": {"seq": 1, "loot": "ApolloUpgrade", "name": "ApolloWeaponBoon"}},
+                    }
+                (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+
+            # Intercept send_pad & boon_choose to advance simulated game state
+            orig_pad = client.send_pad
+
+            def sim_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.35, aim_deg: Any = None) -> dict[str, Any]:
+                res = orig_pad(mx, my, buttons=buttons, seconds=seconds, aim_deg=aim_deg)
+                if phase["stage"] == "combat":
+                    phase["attacks"] += 1
+                    if phase["attacks"] >= 3:
+                        phase["stage"] = "reward"
+                        write_obs()
+                elif phase["stage"] == "reward" and (buttons & cli.BUTTON_BITS["use"]):
+                    phase["stage"] = "boon"
+                    write_obs()
+                return res
+
+            def sim_boon(choice: Any, opportunity: Any = None, timeout: float = 3.0) -> dict[str, Any]:
+                self.assertEqual(int(choice), 2)
+                phase["stage"] = "granted"
+                write_obs()
+                return {"ok": True, "reply": "1 ok"}
+
+            client.send_pad = sim_pad  # type: ignore[method-assign]
+            client.boon_choose = sim_boon  # type: ignore[method-assign]
+            write_obs()
+
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=MockFastBrain(),
+                slow_brain=MockSlowBrain(),
+                goal="clear_and_boon",
+                max_seconds=12.0,
+                slow_interval=1.0,
+                fast_interval=0.4,
+                boon_preview_sec=0.1,
+                enable_voice=False,
+            )
+            summary = runner.run()
+            self.assertTrue(summary["goalAchieved"], summary)
+            self.assertTrue(summary["roomCleared"])
+            self.assertTrue(summary["rewardInteracted"])
+            self.assertTrue(summary["boonModalSeen"])
+            self.assertTrue(summary["boonChosen"])
+            self.assertEqual(summary["boonGranted"]["name"], "ApolloWeaponBoon")
+            self.assertIsNotNone(summary["boonDecisionE2ESec"])
+            self.assertIn("dodge_first", summary["stancesObserved"])
+            self.assertGreaterEqual(len(summary["thoughtsShown"]), 3)
+            self.assertTrue((prof / "player-thought.txt").is_file())
+
+
+class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
+    def test_skills_discovery_role_filtering_and_xml_injection(self) -> None:
+        all_docs = player_skills.load_skills()
+        self.assertEqual(
+            player_skills.skill_names(all_docs),
+            ["boon-economy", "combat-tempo", "duo-coop-persona", "gemini-persona", "hades2-world-lore", "player-cli-contract"],
+        )
+        fast_docs = player_skills.load_skills(role="fast")
+        self.assertEqual(player_skills.skill_names(fast_docs), ["combat-tempo", "player-cli-contract"])
+        slow_docs = player_skills.load_skills(role="slow")
+        self.assertEqual(
+            player_skills.skill_names(slow_docs),
+            ["boon-economy", "combat-tempo", "duo-coop-persona", "gemini-persona", "hades2-world-lore", "player-cli-contract"],
+        )
+
+        xml = player_skills.render_injected_skills(slow_docs, role="slow")
+        self.assertIn('<injected_skills role="slow" count="6">', xml)
+        self.assertIn('<skill name="duo-coop-persona"', xml)
+        self.assertIn('<skill name="gemini-persona"', xml)
+        self.assertIn('<skill name="hades2-world-lore"', xml)
+        self.assertIn("墨利诺厄", xml)
+        self.assertIn("猫娘", xml)
+        self.assertNotIn("茸", "\n".join(p["initial_thought"] for p in showcase.DUO_PROFILES.values()))
+        self.assertIn("自主判断思考深度", xml)
+        self.assertIn("[STEER INTERRUPT]", xml)
+        self.assertIn("</injected_skills>", xml)
+
+        # Custom --skills-dir override
+        with tempfile.TemporaryDirectory() as td:
+            custom = Path(td) / "demo-skill"
+            custom.mkdir()
+            (custom / "SKILL.md").write_text(
+                "---\nname: custom-tempo\ndescription: Custom test skill\napplies_to: [slow]\n---\nBe snappy.\n",
+                encoding="utf-8",
+            )
+            preamble, names = dual.build_role_preamble("slow", skills_dir=td)
+            self.assertEqual(names, ["custom-tempo"])
+            self.assertIn("Be snappy.", preamble)
+            _, fast_names = dual.build_role_preamble("fast", skills_dir=td)
+            self.assertEqual(fast_names, [])
+
+    def test_steering_capability_detection_and_ondemand_screenshot(self) -> None:
+        self.assertEqual(agy_client.SLOW_MODEL_DEFAULT, "gemini-4-neon-high")
+        self.assertTrue(
+            agy_client.detect_steering_support(
+                {"result": {"agentCapabilities": {"_meta": {"steering": {"supported": True}}}}}
+            )
+        )
+        self.assertFalse(
+            agy_client.detect_steering_support(
+                {"result": {"agentCapabilities": {"_meta": {"antigravity": {"tier": True}}}}}
+            )
+        )
+
+        # On-demand boon screenshot: False when localized displayNames already exist, True if missing or forced
+        complete_view = {
+            "modals": {
+                "boon": {
+                    "options": [
+                        {"index": 1, "name": "ApolloWeaponBoon", "displayName": "光耀打击"},
+                        {"index": 2, "name": "ApolloSprintBoon", "displayName": "炫目奔行"},
+                    ]
+                }
+            }
+        }
+        missing_name_view = {
+            "modals": {"boon": {"options": [{"index": 1, "name": "ApolloWeaponBoon"}]}}
+        }
+        self.assertFalse(dual.needs_boon_screenshot(complete_view, force_image=False))
+        self.assertTrue(dual.needs_boon_screenshot(complete_view, force_image=True))
+        self.assertTrue(dual.needs_boon_screenshot(missing_name_view, force_image=False))
+
+    def test_steer_preempts_inflight_stance_review_for_boon_modal(self) -> None:
+        """Verify boon_modal interrupts an active low-priority stance_review on neon-high and discards stale output."""
+        started_stale = threading.Event()
+        cancel_ev = threading.Event()
+        steer_prompts: list[str] = []
+
+        class PreemptableMockSlowBrain:
+            model_id = "gemini-4-neon-high"
+            steer_mode = "session/cancel+preempt"
+
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
+                if "stance_review" in prompt_text or "combat_start" in prompt_text:
+                    started_stale.set()
+                    cancelled = cancel_ev.wait(timeout=4.0)
+                    if cancelled:
+                        return {"ok": False, "cancelled": True, "latencyMs": 15.0, "model": self.model_id, "steerMode": self.steer_mode}
+                    return {
+                        "ok": True,
+                        "cancelled": False,
+                        "latencyMs": 4000.0,
+                        "data": {"thought": "不应该被写入的过时战局", "combatTactic": {"stance": "dodge_first"}},
+                    }
+                steer_prompts.append(prompt_text)
+                return {
+                    "ok": True,
+                    "cancelled": False,
+                    "latencyMs": 22.0,
+                    "model": self.model_id,
+                    "steerMode": self.steer_mode,
+                    "data": {
+                        "thought": "抢占成功!拿下光耀打击!",
+                        "thoughtStance": "decision",
+                        "combatTactic": {"stance": "high_dps"},
+                        "boonDecision": {"opportunity": "9/1/1", "index": 2, "name": "ApolloWeaponBoon", "reason": "极速抢占决策"},
+                    },
+                }
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                cancel_ev.set()
+                return {"preempted": True, "mode": self.steer_mode, "newPriority": new_priority}
+
+            def close(self) -> None:
+                cancel_ev.set()
+
+        class QuietMockFastBrain:
+            model_id = "gemini-4-hydrogen-low"
+
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
+                return {"ok": True, "cancelled": False, "latencyMs": 5.0, "data": {"intent": "choose_boon", "boonChoiceIndex": 2}}
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": "session/cancel+preempt"}
+
+            def close(self) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+
+            combat_obs = {
+                "schema": 1, "connection": "joined", "seat": 1, "tick": 10,
+                "room": {"name": "F_Combat01", "inst": 1, "encounterActive": True, "encounterDone": False},
+                "hero": {"seat": 1, "x": 100, "y": 100, "hp": 30, "maxHp": 30, "alive": True},
+                "enemies": [{"key": "e1", "type": "Wretch", "x": 220, "y": 100, "hp": 20, "maxHp": 40, "alive": True}],
+                "rewards": [], "doors": [], "modals": {},
+            }
+            boon_obs = {
+                "schema": 1, "connection": "joined", "seat": 1, "tick": 20,
+                "room": {"name": "F_Combat01", "inst": 1, "encounterActive": False, "encounterDone": True},
+                "hero": {"seat": 1, "x": 100, "y": 100, "hp": 30, "maxHp": 30, "alive": True},
+                "enemies": [], "rewards": [], "doors": [],
+                "modals": {
+                    "boon": {
+                        "opportunity": "9/1/1",
+                        "loot": "ApolloUpgrade",
+                        "options": [
+                            {"index": 1, "name": "ApolloSprintBoon", "displayName": "炫目奔行", "rarity": "Common"},
+                            {"index": 2, "name": "ApolloWeaponBoon", "displayName": "光耀打击", "rarity": "Epic"},
+                        ],
+                    }
+                },
+            }
+            (prof / "player-observe.json").write_text(json.dumps(combat_obs), encoding="utf-8")
+
+            chosen_indices: list[int] = []
+
+            def sim_boon(choice: Any, opportunity: Any = None, timeout: float = 3.0) -> dict[str, Any]:
+                chosen_indices.append(int(choice))
+                granted_obs = dict(boon_obs)
+                granted_obs["modals"] = {"lastGrant": {"seq": 1, "loot": "ApolloUpgrade", "name": "ApolloWeaponBoon"}}
+                (prof / "player-observe.json").write_text(json.dumps(granted_obs), encoding="utf-8")
+                return {"ok": True, "reply": "1 ok"}
+
+            client.boon_choose = sim_boon  # type: ignore[method-assign]
+
+            def trigger_boon_midflight() -> None:
+                if started_stale.wait(timeout=3.0):
+                    time.sleep(0.05)
+                    (prof / "player-observe.json").write_text(json.dumps(boon_obs), encoding="utf-8")
+
+            inj = threading.Thread(target=trigger_boon_midflight, daemon=True)
+            inj.start()
+
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=QuietMockFastBrain(),
+                slow_brain=PreemptableMockSlowBrain(),
+                goal="clear_and_boon",
+                max_seconds=8.0,
+                slow_interval=0.5,
+                fast_interval=0.5,
+                boon_preview_sec=0.05,
+                injected_skills={"fast": ["combat-tempo", "player-cli-contract"], "slow": ["boon-economy", "combat-tempo", "gemini-persona", "player-cli-contract"]},
+                enable_voice=False,
+            )
+            summary = runner.run()
+            inj.join(timeout=2.0)
+
+            self.assertTrue(summary["goalAchieved"], summary)
+            self.assertEqual(summary["slowModel"], "gemini-4-neon-high")
+            self.assertGreaterEqual(summary["steersSent"], 1)
+            self.assertGreaterEqual(summary["staleCancelled"], 1)
+            self.assertEqual(summary["steerMode"], "session/cancel+preempt")
+            self.assertEqual(chosen_indices, [2])
+            self.assertTrue(any("[STEER INTERRUPT]" in p for p in steer_prompts))
+            self.assertFalse(any("不应该被写入" in t["text"] for t in summary["thoughtsShown"]))
+            self.assertLess(summary["boonDecisionE2ESec"], 3.0)
+
+
+class TestDualShowcaseAndHubNavigation(unittest.TestCase):
+    def test_hub_local_doors_use_offset_anti_stuck_and_room_intro(self) -> None:
+        raw_main = {
+            "schema": 1,
+            "connection": "joined",
+            "seat": 1,
+            "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+            "hero": {"seat": 1, "x": 100.0, "y": 100.0, "hp": 100, "maxHp": 100, "alive": True},
+            "allies": [{"seat": 2, "key": "peer:2", "x": 140.0, "y": 100.0, "alive": True}],
+            "doors": [
+                {
+                    "key": "hubdoor:391697",
+                    "id": 391697,
+                    "type": "PreRunExit",
+                    "func": "DeathAreaSwitchRoom",
+                    "targetMap": "Hub_PreRun",
+                    "state": "unlocked",
+                    "x": 900.0,
+                    "y": 100.0,
+                    "useX": 820.0,
+                    "useY": 100.0,
+                    "interactDistance": 250.0,
+                    "interactable": True,
+                }
+            ],
+            "modals": {},
+        }
+        view = cli.build_player_view(raw_main)
+        self.assertEqual(view["doors"][0]["useDist"], 720.0)
+        self.assertEqual(view["doors"][0]["useDx"], 720.0)
+        txt = cli.format_observe_text(view)
+        self.assertIn("hubLocal=True", txt)
+        self.assertIn("to=Hub_PreRun", txt)
+
+        ms = dual.MotorState()
+        # 1. Pool greet hold on initial Hub_Main arrival
+        s_greet = dual.compute_motor_step(view, {}, {}, ms, now=10.0, hub_greet_sec=2.0, navigate_hub=True)
+        self.assertEqual(s_greet["type"], "stop")
+        self.assertEqual(s_greet["reason"], "hub_pool_greet")
+
+        # 2. Smooth MelinoeRun (buttons == 0) after greet window
+        s_run = dual.compute_motor_step(view, {}, {}, ms, now=12.5, hub_greet_sec=2.0, navigate_hub=True)
+        self.assertEqual(s_run["type"], "pad")
+        self.assertEqual(s_run["buttons"], 0)
+        self.assertGreater(s_run["moveX"], 0.9)
+        self.assertEqual(s_run["reason"], "hub_run_to_prerun")
+
+        # 2b. D108: Deprecated hub_lane_bias never applies blind vector rotation in Crossroads
+        ms_left = dual.MotorState()
+        ms_right = dual.MotorState()
+        s_l = dual.compute_motor_step(view, {}, {}, ms_left, now=10.0, hub_greet_sec=0.0, navigate_hub=True, hub_lane_bias=0.30)
+        s_r = dual.compute_motor_step(view, {}, {}, ms_right, now=10.0, hub_greet_sec=0.0, navigate_hub=True, hub_lane_bias=-0.30)
+        self.assertLess(abs(s_l["moveY"]), 0.05)
+        self.assertLess(abs(s_r["moveY"]), 0.05)
+        self.assertGreater(s_l["moveX"], 0.95)
+        self.assertGreater(s_r["moveX"], 0.95)
+
+        # 3. Anti-stuck detour (D108: strictly buttons == 0, zero blind Dash in non-combat hub!)
+        #    if hero doesn't make progress for >= 0.65s, and resumes normal running once the detour window ends.
+        s_stuck = dual.compute_motor_step(view, {}, {}, ms, now=13.3, hub_greet_sec=2.0, navigate_hub=True)
+        self.assertEqual(s_stuck["type"], "pad")
+        self.assertEqual(s_stuck["reason"], "hub_unstuck_detour")
+        self.assertEqual(s_stuck["buttons"], 0)
+        self.assertGreater(abs(s_stuck["moveY"]), 0.5)
+        s_resume = dual.compute_motor_step(view, {}, {}, ms, now=14.1, hub_greet_sec=2.0, navigate_hub=True)
+        self.assertEqual(s_resume["reason"], "hub_run_to_prerun")
+
+        # 4. In Hub_PreRun, strictly prefer Underworld door (StartingBiome == 'F') over Surface ('N')
+        raw_prerun = {
+            "schema": 1,
+            "connection": "joined",
+            "seat": 1,
+            "room": {"name": "Hub_PreRun", "localHub": "Hub_PreRun", "hubLocal": True},
+            "hero": {"seat": 1, "x": 500.0, "y": 500.0, "hp": 100, "maxHp": 100, "alive": True},
+            "doors": [
+                {
+                    "key": "hubdoor:555784", "id": 555784, "type": "SurfaceDoor",
+                    "func": "UseEscapeDoor", "startingBiome": "N", "state": "unlocked",
+                    "x": 510.0, "y": 500.0, "useX": 510.0, "useY": 500.0, "interactDistance": 250.0, "interactable": True,
+                },
+                {
+                    "key": "hubdoor:420947", "id": 420947, "type": "UnderworldDoor",
+                    "func": "UseEscapeDoor", "startingBiome": "F", "state": "unlocked",
+                    "x": 650.0, "y": 400.0, "useX": 550.0, "useY": 570.0, "interactDistance": 350.0, "interactable": True,
+                },
+            ],
+            "modals": {},
+        }
+        prerun_view = cli.build_player_view(raw_prerun)
+        chosen = dual.select_hub_target_door("Hub_PreRun", prerun_view["doors"])
+        self.assertIsNotNone(chosen)
+        self.assertEqual(chosen["id"], 420947)
+        s_depart = dual.compute_motor_step(prerun_view, {}, {}, ms, now=20.0, navigate_hub=True)
+        self.assertEqual(s_depart["type"], "pad")
+        self.assertEqual(s_depart["buttons"], cli.BUTTON_BITS["use"])
+        self.assertEqual(s_depart["reason"], "hub_use_escape_door")
+
+        # 5. Respect D098 roomIntroActive (no input jitter during Erebus magic circle / banner)
+        intro_view = {
+            "room": {"name": "F_Opening01", "hubLocal": False},
+            "hero": {"seat": 1, "x": 100.0, "y": 100.0, "alive": True},
+            "modals": {"roomIntroActive": True, "roomIntroFn": "RoomEntranceMaterialize", "roomIntroBanner": "Location_BiomeF"},
+        }
+        s_intro = dual.compute_motor_step(intro_view, {}, {}, ms, now=25.0, navigate_hub=True)
+        self.assertEqual(s_intro["type"], "wait")
+        self.assertEqual(s_intro["reason"], "room_intro_materialize")
+
+    def test_dual_showcase_parallel_seats_hub_to_erebus_boon_and_combat(self) -> None:
+        class MockDuoBrain:
+            def __init__(self, seat_num: int, role: str, model_id: str) -> None:
+                self.seat_num = seat_num
+                self.role = role
+                self.model_id = model_id
+                self.steer_mode = "session/cancel+preempt"
+
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
+                if self.role == "fast":
+                    return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 18, "data": {"tool": "combat_engage", "attackKind": "combo", "strafeSign": 1 if self.seat_num == 1 else -1}}
+                if "boon_modal" in prompt_text:
+                    idx = 1 if self.seat_num == 1 else 2
+                    name = "ApolloWeaponBoon" if idx == 1 else "ApolloSpecialBoon"
+                    return {
+                        "ok": True, "cancelled": False, "latencyMs": 18.0, "outputTokens": 40, "model": self.model_id,
+                        "data": {
+                            "thought": "主攻加成直接拉满!" if self.seat_num == 1 else "特技增伤配合控场!",
+                            "thoughtStance": "decision",
+                            "combatTactic": {"stance": "high_dps" if self.seat_num == 1 else "balanced"},
+                            "boonDecision": {"opportunity": "1/1/1", "index": idx, "name": name, "reason": "双人分工"},
+                        },
+                    }
+                if "arrived_interact" in prompt_text:
+                    kind = "reward" if "reward" in prompt_text else "door"
+                    return {
+                        "ok": True, "cancelled": False, "latencyMs": 12.0, "outputTokens": 24, "model": self.model_id,
+                        "data": {
+                            "thought": "已到位马上交互!" if self.seat_num == 1 else "紧跟触发交互!",
+                            "thoughtStance": "decision",
+                            "combatTactic": {"stance": "high_dps" if self.seat_num == 1 else "dodge_first"},
+                            "interact": {"targetKind": kind, "reason": "慢脑亲自执行交互"},
+                        },
+                    }
+                return {
+                    "ok": True, "cancelled": False, "latencyMs": 14.0, "outputTokens": 26, "model": self.model_id,
+                    "data": {
+                        "thought": "前锋就位一起冲!" if self.seat_num == 1 else "收到掩护跟紧你~",
+                        "thoughtStance": "balanced",
+                        "combatTactic": {"stance": "high_dps" if self.seat_num == 1 else "dodge_first"},
+                        "interact": {"targetKind": "door", "reason": "准许进门"},
+                    },
+                }
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": self.steer_mode}
+
+            def close(self) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            p1 = Path(td) / "g1"
+            p2 = Path(td) / "g2"
+            p1.mkdir()
+            p2.mkdir()
+            # Shared simulation of Hub_Main -> Hub_PreRun -> F_Opening01 (OpeningGeneratedF: Boon -> Combat -> Clear)
+            sim_lock = threading.Lock()
+            sim = {
+                1: {"stage": "hub_main", "boon_done": False, "attacks": 0},
+                2: {"stage": "hub_main", "boon_done": False, "attacks": 0},
+                "enemies_alive": True,
+            }
+
+            def write_seat_obs(seat_num: int) -> None:
+                prof = p1 if seat_num == 1 else p2
+                st = sim[seat_num]["stage"]
+                if st == "hub_main":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 1,
+                        "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 100, "maxHp": 100, "alive": True},
+                        "doors": [{"key": "d1", "id": 391697, "type": "PreRunExit", "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "x": 560, "y": 500, "useX": 560, "useY": 500, "interactDistance": 250, "interactable": True}],
+                        "modals": {},
+                    }
+                elif st == "hub_prerun":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 2,
+                        "room": {"name": "Hub_PreRun", "localHub": "Hub_PreRun", "hubLocal": True},
+                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 100, "maxHp": 100, "alive": True},
+                        "doors": [{"key": "d2", "id": 420947, "type": "UnderworldDoor", "func": "UseEscapeDoor", "startingBiome": "F", "x": 550, "y": 500, "useX": 550, "useY": 500, "interactDistance": 350, "interactable": True}],
+                        "modals": {},
+                    }
+                elif st == "erebus_reward":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 3,
+                        "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "encounterActive": False, "encounterDone": False, "exitsUnlocked": False},
+                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 50, "maxHp": 50, "alive": True},
+                        "enemies": [],
+                        "rewards": [{"key": "r1", "type": "ApolloUpgrade", "state": "present", "x": 540, "y": 500, "interactable": True}],
+                        "doors": [],
+                        "modals": {"roomIntroActive": False, "roomIntroFn": "RoomEntranceMaterialize", "roomIntroBanner": "Location_BiomeF"},
+                    }
+                elif st == "erebus_boon":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 4,
+                        "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "encounterActive": False, "encounterDone": False, "exitsUnlocked": False},
+                        "hero": {"seat": seat_num, "x": 540, "y": 500, "hp": 50, "maxHp": 50, "alive": True},
+                        "enemies": [], "rewards": [], "doors": [],
+                        "modals": {
+                            "boon": {
+                                "opportunity": "1/1/1", "loot": "ApolloUpgrade",
+                                "options": [
+                                    {"index": 1, "name": "ApolloWeaponBoon", "displayName": "光耀打击", "rarity": "Epic"},
+                                    {"index": 2, "name": "ApolloSpecialBoon", "displayName": "光耀特技", "rarity": "Rare"},
+                                ],
+                            }
+                        },
+                    }
+                elif st == "erebus_combat":
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 5,
+                        "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "encounterActive": True, "encounterDone": False, "exitsUnlocked": False},
+                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 45, "maxHp": 50, "alive": True},
+                        "enemies": [{"key": "e1", "type": "Wretch", "x": 620, "y": 500, "hp": 30, "maxHp": 30, "alive": True}],
+                        "rewards": [], "doors": [],
+                        "modals": {"lastGrant": {"seq": 1, "loot": "ApolloUpgrade", "name": "ApolloWeaponBoon" if seat_num == 1 else "ApolloSpecialBoon"}},
+                    }
+                else:
+                    obs = {
+                        "schema": 1, "connection": "joined", "seat": seat_num, "tick": 6,
+                        "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "encounterActive": False, "encounterDone": True, "exitsUnlocked": True},
+                        "hero": {"seat": seat_num, "x": 500, "y": 500, "hp": 45, "maxHp": 50, "alive": True},
+                        "enemies": [], "rewards": [], "doors": [],
+                        "modals": {"lastGrant": {"seq": 1, "loot": "ApolloUpgrade", "name": "ApolloWeaponBoon" if seat_num == 1 else "ApolloSpecialBoon"}},
+                    }
+                (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+
+            write_seat_obs(1)
+            write_seat_obs(2)
+
+            # Hook PlayerSeatClient methods via monkeypatch during test
+            orig_send_pad = cli.PlayerSeatClient.send_pad
+            orig_boon_choose = cli.PlayerSeatClient.boon_choose
+
+            def patched_pad(self_c: Any, mx: float, my: float, buttons: int = 0, seconds: float = 0.35, aim_deg: Any = None) -> dict[str, Any]:
+                res = orig_send_pad(self_c, mx, my, buttons=buttons, seconds=seconds, aim_deg=aim_deg)
+                s = self_c.seat
+                with sim_lock:
+                    st = sim[s]["stage"]
+                    if st == "hub_main" and (buttons & cli.BUTTON_BITS["use"]):
+                        sim[s]["stage"] = "hub_prerun"
+                        write_seat_obs(s)
+                    elif st == "hub_prerun" and (buttons & cli.BUTTON_BITS["use"]):
+                        sim[s]["depart_ready"] = True
+                        if sim[1].get("depart_ready") and sim[2].get("depart_ready"):
+                            sim[1]["stage"] = "erebus_reward"
+                            sim[2]["stage"] = "erebus_reward"
+                            write_seat_obs(1)
+                            write_seat_obs(2)
+                    elif st == "erebus_reward" and (buttons & cli.BUTTON_BITS["use"]):
+                        sim[s]["stage"] = "erebus_boon"
+                        write_seat_obs(s)
+                    elif st == "erebus_combat":
+                        sim[s]["attacks"] += 1
+                        if sim[1]["attacks"] >= 2 and sim[2]["attacks"] >= 2:
+                            sim[1]["stage"] = "erebus_done"
+                            sim[2]["stage"] = "erebus_done"
+                            write_seat_obs(1)
+                            write_seat_obs(2)
+                return res
+
+            def patched_boon(self_c: Any, choice: Any, opportunity: Any = None, timeout: float = 3.0) -> dict[str, Any]:
+                s = self_c.seat
+                with sim_lock:
+                    sim[s]["boon_done"] = True
+                    sim[s]["stage"] = "erebus_combat"
+                    write_seat_obs(s)
+                return {"ok": True, "reply": "1 ok"}
+
+            cli.PlayerSeatClient.send_pad = patched_pad  # type: ignore[method-assign]
+            cli.PlayerSeatClient.boon_choose = patched_boon  # type: ignore[method-assign]
+            try:
+                summary = showcase.run_dual_showcase(
+                    state_dir=Path(td) / "state",
+                    max_seconds=12.0,
+                    slow_interval=1.0,
+                    fast_interval=0.5,
+                    boon_preview_sec=0.05,
+                    hub_greet_sec=0.1,
+                    victory_hold_sec=0.4,
+                    seat1_profile_dir=p1,
+                    seat2_profile_dir=p2,
+                    brain_factory=lambda s, r, m, pre, cwd: MockDuoBrain(s, r, m),
+                )
+            finally:
+                cli.PlayerSeatClient.send_pad = orig_send_pad  # type: ignore[method-assign]
+                cli.PlayerSeatClient.boon_choose = orig_boon_choose  # type: ignore[method-assign]
+
+            self.assertTrue(summary["bothGoalsAchieved"], summary)
+            self.assertEqual(summary["slowModel"], "gemini-4-neon-high")
+            for k, tag in (("seat1", "(星光-"), ("seat2", "(墨渊-")):
+                sdata = summary[k]
+                self.assertTrue(sdata["hubMainSeen"])
+                self.assertTrue(sdata["hubPreRunSeen"])
+                self.assertIn("F_Opening01", sdata["dungeonRoomsEntered"])
+                self.assertTrue(sdata["boonChosen"])
+                self.assertTrue(sdata["sawCombat"])
+                self.assertTrue(sdata["roomCleared"])
+                self.assertTrue(any(t["text"].startswith(tag) for t in sdata["thoughtsShown"]))
+            self.assertTrue(Path(summary["duoChatPath"]).is_file())
+
+
+class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
+    """Verify general real-time obstacle avoidance (blocked heading taboo, sustained corner escape, local taboo spots)."""
+
+    @staticmethod
+    def _step_with_obstacles(
+        hx: float,
+        hy: float,
+        mx: float,
+        my: float,
+        speed: float,
+        dt: float,
+        obstacles: list[tuple[float, float, float, float]],
+        radius: float = 20.0,
+    ) -> tuple[float, float]:
+        """Advance hero with axis-separated AABB collision (realistic wall sliding + dead-end trapping)."""
+        def collides(px: float, py: float) -> bool:
+            for x0, y0, x1, y1 in obstacles:
+                if (x0 - radius) <= px <= (x1 + radius) and (y0 - radius) <= py <= (y1 + radius):
+                    return True
+            return False
+
+        nx = hx + mx * speed * dt
+        if not collides(nx, hy):
+            hx = nx
+        ny = hy + my * speed * dt
+        if not collides(hx, ny):
+            hy = ny
+        return hx, hy
+
+    def test_crossroads_concave_u_pocket_escape_and_goal_reach(self) -> None:
+        """Hero trapped inside a U-shaped concave dead-end must back out, record taboo memory, arc around, and reach the door."""
+        # Concave U-shaped pocket open ONLY toward -X (left), directly between hero (400, 500) and door (1150, 500):
+        # Back wall at x in [500, 560], y in [340, 660]; top wing x in [240, 560], y in [340, 390]; bottom wing x in [240, 560], y in [610, 660]
+        u_pocket = [
+            (500.0, 340.0, 560.0, 660.0),  # East wall blocking straight +X path
+            (240.0, 340.0, 560.0, 390.0),  # North wing trapping +60 deg attempts
+            (240.0, 610.0, 560.0, 660.0),  # South wing trapping -60 deg attempts
+        ]
+        hx, hy = 400.0, 500.0
+        door_x, door_y = 1150.0, 500.0
+        ms = dual.MotorState()
+        dt = 0.1
+        now = 0.0
+        reached_use = False
+        saw_escape = False
+        max_taboo_spots = 0
+        max_blocked_headings = 0
+        min_x_reached = hx
+
+        for _ in range(260):  # up to 26.0s simulated at 10Hz (walk-only, zero blind dash)
+            raw = {
+                "schema": 1, "connection": "joined", "seat": 1,
+                "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+                "hero": {"seat": 1, "x": hx, "y": hy, "hp": 100, "maxHp": 100, "alive": True},
+                "doors": [{
+                    "key": "hubdoor:391697", "id": 391697, "type": "PreRunExit",
+                    "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "state": "unlocked",
+                    "x": door_x, "y": door_y, "useX": door_x, "useY": door_y,
+                    "interactDistance": 220.0, "interactable": True,
+                }],
+                "modals": {},
+            }
+            view = cli.build_player_view(raw)
+            act = dual.compute_motor_step(view, {}, {}, ms, now=now, hub_greet_sec=0.0, navigate_hub=True)
+            max_taboo_spots = max(max_taboo_spots, len(ms.avoider.taboo_spots))
+            max_blocked_headings = max(max_blocked_headings, len(ms.avoider.blocked_headings))
+            if act.get("reason") == "hub_unstuck_detour":
+                saw_escape = True
+            if act.get("reason") == "hub_use_prerun_door":
+                reached_use = True
+                break
+            if act["type"] == "pad":
+                spd = 420.0 if (act.get("buttons", 0) & cli.BUTTON_BITS["dash"]) else 300.0
+                hx, hy = self._step_with_obstacles(hx, hy, act["moveX"], act["moveY"], spd, dt, u_pocket)
+                min_x_reached = min(min_x_reached, hx)
+            now += dt
+
+        self.assertTrue(saw_escape, "Expected corner escape to engage inside U-pocket")
+        self.assertGreaterEqual(max_blocked_headings, 2, "Expected multiple blocked heading sectors to be memorized")
+        self.assertGreaterEqual(max_taboo_spots, 1, "Expected stuck coordinates to be recorded in local taboo obstacle memory")
+        self.assertLess(min_x_reached, 240.0, "Expected sustained escape to pull completely out of the concave U-pocket mouth")
+        self.assertTrue(reached_use, f"Hero failed to escape U-pocket and reach door; ended at ({hx:.1f}, {hy:.1f})")
+
+    def test_dungeon_reward_and_combat_corner_escape(self) -> None:
+        """Verify ObstacleAvoider also escapes dead-end barriers during dungeon reward pickup and combat kiting."""
+        # L-shaped barrier blocking direct approach to a Boon reward
+        barrier = [
+            (480.0, 360.0, 530.0, 640.0),
+            (320.0, 360.0, 530.0, 410.0),
+        ]
+        hx, hy = 410.0, 480.0
+        rew_x, rew_y = 760.0, 480.0
+        ms = dual.MotorState()
+        dt = 0.1
+        now = 0.0
+        used_reward = False
+        saw_detour = False
+
+        for _ in range(140):
+            raw = {
+                "schema": 1, "connection": "joined", "seat": 1,
+                "room": {"name": "F_Combat01", "inst": 2, "hubLocal": False, "encounterDone": True},
+                "hero": {"seat": 1, "x": hx, "y": hy, "hp": 50, "maxHp": 50, "alive": True},
+                "enemies": [],
+                "rewards": [{"key": "r1", "type": "DemeterUpgrade", "state": "present", "x": rew_x, "y": rew_y, "interactable": True}],
+                "doors": [], "modals": {},
+            }
+            view = cli.build_player_view(raw)
+            act = dual.compute_motor_step(view, {}, {}, ms, now=now, navigate_hub=False)
+            if act.get("reason") == "approach_reward_detour":
+                saw_detour = True
+            if act.get("reason") == "use_reward":
+                used_reward = True
+                break
+            if act["type"] == "pad":
+                spd = 420.0 if (act.get("buttons", 0) & cli.BUTTON_BITS["dash"]) else 300.0
+                hx, hy = self._step_with_obstacles(hx, hy, act["moveX"], act["moveY"], spd, dt, barrier)
+            now += dt
+
+        self.assertTrue(saw_detour, "Expected approach_reward_detour when blocked by dungeon barrier")
+        self.assertTrue(used_reward, f"Expected hero to navigate around barrier to reward; ended at ({hx:.1f}, {hy:.1f})")
+
+        # Combat kiting stuck against room wall should trigger kite_escape_*
+        ms_combat = dual.MotorState()
+        plan = {"combatTactic": {"stance": "balanced", "useDash": False, "useCast": False, "useSpecial": False}}
+        combat_raw = {
+            "schema": 1, "connection": "joined", "seat": 1,
+            "room": {"name": "F_Combat02", "inst": 3, "hubLocal": False, "encounterActive": True},
+            "hero": {"seat": 1, "x": 100.0, "y": 500.0, "hp": 50, "maxHp": 50, "alive": True},
+            "enemies": [{"key": "e1", "type": "Wretch", "x": 210.0, "y": 500.0, "hp": 40, "maxHp": 40, "alive": True}],
+            "rewards": [], "doors": [], "modals": {},
+        }
+        cview = cli.build_player_view(combat_raw)
+        c1 = dual.compute_motor_step(cview, plan, {}, ms_combat, now=0.0)
+        self.assertEqual(c1["reason"], "kite_balanced")
+        # Hero stays pinned at (100, 500) for > 0.60s -> must trigger kite_escape_balanced
+        c2 = dual.compute_motor_step(cview, plan, {}, ms_combat, now=0.70)
+        self.assertEqual(c2["reason"], "kite_escape_balanced")
+        self.assertGreaterEqual(len(ms_combat.avoider.blocked_headings), 1)
+        self.assertGreaterEqual(len(ms_combat.avoider.taboo_spots), 1)
+
+    def test_navigator_online_occupancy_grid_and_astar_reroute(self) -> None:
+        """Verify standalone tools/player/navigator.py builds free/blocked cells, runs A*, and honors navOverride."""
+        import navigator as nav_mod
+
+        nav = nav_mod.LocalNavigator()
+        nav.sync_room("Hub_Main:1")
+        # Mark hero's current cell as free and paint a vertical wall of blocked cells directly between hero and goal
+        nav.observe_pose(100.0, 300.0, now=0.0, target_key="door:1", target_dist=600.0, actively_navigating=True)
+        self.assertGreaterEqual(len(nav.free_cells), 1)
+        for wy in (150.0, 225.0, 300.0, 375.0, 450.0):
+            nav.blocked_cells[nav._to_cell(250.0, wy)] = 30.0
+        # Steer from (100, 300) toward (650, 300) -> A* must route vertically around the blocked wall
+        mx, my, escaping, _ = nav.steer(100.0, 300.0, 1.0, 0.0, now=0.1, target_x=650.0, target_y=300.0)
+        self.assertFalse(escaping)
+        self.assertGreater(nav.last_astar_path_len, 2, "Expected online A* to compute multi-cell detour around blocked wall")
+        self.assertGreater(abs(my), 0.25, f"Expected A* lookahead to deflect around wall, got ({mx:.2f}, {my:.2f})")
+
+        # Fast-brain steer_dir override (detourDirection=south) steers +Y until expiry
+        ov = {"detourDirection": "south", "expiresAt": 5.0, "reason": "绕开药架"}
+        mx2, my2, _, _ = nav.steer(100.0, 300.0, 1.0, 0.0, now=0.2, nav_override=ov)
+        self.assertGreater(my2, 0.85, f"Expected navOverride south to steer +Y, got ({mx2:.2f}, {my2:.2f})")
+
+    def test_forbid_dash_into_blocked_stump_or_wall(self) -> None:
+        """D105: Navigator must refuse dashing (Rush) into known blocked wall/stump sectors."""
+        import navigator as nav_mod
+
+        nav = nav_mod.LocalNavigator()
+        nav.sync_room("F_Combat01:5")
+        # Simulate stalling into a stump at east (+X) from (500, 500)
+        nav.steer(500.0, 500.0, 1.0, 0.0, now=0.0, allow_escape=False)
+        nav.steer(500.0, 500.0, 1.0, 0.0, now=0.65, allow_escape=False)
+        self.assertTrue(nav.is_heading_blocked(1.0, 0.0, 500.0, 500.0, now=0.70))
+        self.assertFalse(nav.is_heading_blocked(0.0, 1.0, 500.0, 500.0, now=0.70))
+
+        # Attempting to dash east into the stump must strip BUTTON_BITS["dash"]
+        filtered = nav.filter_dash(500.0, 500.0, 1.0, 0.0, cli.BUTTON_BITS["dash"], now=0.70)
+        self.assertEqual(filtered & cli.BUTTON_BITS["dash"], 0)
+        self.assertEqual(nav.dash_blocked_count, 1)
+
+        # Dashing south (clear sector) remains allowed
+        ok_dash = nav.filter_dash(500.0, 500.0, 0.0, 1.0, cli.BUTTON_BITS["dash"], now=0.70)
+        self.assertEqual(ok_dash & cli.BUTTON_BITS["dash"], cli.BUTTON_BITS["dash"])
+
+    def test_side_by_side_comparison_png_stitcher_and_tps_metrics(self) -> None:
+        """D105: Verify pure-Python [t-3s | now] comparison PNG stitcher and ACP usage TPS extraction."""
+        w, h = 16, 10
+        left_rgb = bytes([20, 40, 200] * (w * h))
+        right_rgb = bytes([200, 50, 30] * (w * h))
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "cmp.png"
+            res = window_capture.write_comparison_png(left_rgb, right_rgb, w, h, out, divider_px=4)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["width"], w * 2 + 4)
+            self.assertEqual(res["height"], h)
+            raw = out.read_bytes()
+            self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        m_acp = agy_client.extract_usage_metrics({"outputTokens": 120, "thoughtTokens": 30, "inputTokens": 500}, '{"ok":true}', 2000.0)
+        self.assertEqual(m_acp["usageSource"], "acp")
+        self.assertEqual(m_acp["outputTokens"], 150)
+        self.assertEqual(m_acp["tps"], 75.0)
+        m_est = agy_client.extract_usage_metrics({}, '{"tool":"steer_dir","steerDirection":"south"}', 1000.0)
+        self.assertEqual(m_est["usageSource"], "estimated")
+        self.assertGreater(m_est["outputTokens"], 0)
+        self.assertGreater(m_est["tps"], 0.0)
+
+    def test_d105_fast_brain_hub_always_on_efficiency_and_strict_interact_boundary(self) -> None:
+        """D105: FastBrain runs in Hub_Main with eta_move + dual-frame PNG, NEVER presses Use; SlowBrain executes interact."""
+        fast_calls: list[dict[str, Any]] = []
+        slow_calls: list[dict[str, Any]] = []
+        cmp_seen = threading.Event()
+        arrived_seen = threading.Event()
+        use_buttons_before_slow: list[int] = []
+        slow_authorized = threading.Event()
+
+        class D105MockFastBrain:
+            model_id = "gemini-4-hydrogen-low"
+
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
+                fast_calls.append({"prompt": prompt_text, "image_path": image_path})
+                if image_path:
+                    cmp_seen.set()
+                # Deliberately attempt forbidden `interact` on first turn to verify runner strips it!
+                tool = "interact" if len(fast_calls) == 1 else "steer_dir"
+                return {
+                    "ok": True,
+                    "cancelled": False,
+                    "latencyMs": 15.0,
+                    "outputTokens": 25,
+                    "tps": 1666.7,
+                    "data": {"tool": tool, "steerDirection": "south", "durationSec": 2.0, "reason": "避开障碍"},
+                }
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": "session/cancel+preempt"}
+
+            def close(self) -> None:
+                pass
+
+        class D105MockSlowBrain:
+            model_id = "gemini-4-neon-high"
+            steer_mode = "session/cancel+preempt"
+
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
+                slow_calls.append({"prompt": prompt_text, "image_path": image_path, "priority": priority})
+                if "arrived_interact" in prompt_text:
+                    arrived_seen.set()
+                    slow_authorized.set()
+                    return {
+                        "ok": True,
+                        "cancelled": False,
+                        "latencyMs": 20.0,
+                        "outputTokens": 36,
+                        "data": {
+                            "thought": "到位啦，由慢脑亲自推门进备战区!",
+                            "thoughtStance": "decision",
+                            "combatTactic": {"stance": "balanced"},
+                            "interact": {"targetId": 391697, "targetKind": "door", "reason": "进入备战区"},
+                        },
+                    }
+                return {
+                    "ok": True,
+                    "cancelled": False,
+                    "latencyMs": 15.0,
+                    "outputTokens": 24,
+                    "data": {
+                        "thought": "出发前往备战区!",
+                        "combatTactic": {"stance": "balanced"},
+                        "directFast": {"objective": "go_to_door", "targetId": 391697, "targetKind": "door"},
+                    },
+                }
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": self.steer_mode}
+
+            def close(self) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+
+            # Stage 1: hero far from door & stuck (eta_move -> 0) so FastBrain runs in Hub_Main with comparison PNG
+            far_obs = {
+                "schema": 1, "connection": "joined", "seat": 1, "tick": 1,
+                "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+                "hero": {"seat": 1, "x": 3420.0, "y": 7107.0, "hp": 100, "maxHp": 100, "alive": True, "inputAllowed": True},
+                "doors": [{
+                    "key": "hubdoor:391697", "id": 391697, "type": "PreRunExit",
+                    "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "state": "unlocked",
+                    "x": 7823.0, "y": 10891.0, "useX": 7823.0, "useY": 10891.0,
+                    "interactDistance": 250.0, "interactable": True,
+                }],
+                "modals": {},
+            }
+            near_obs = json.loads(json.dumps(far_obs))
+            near_obs["hero"]["x"], near_obs["hero"]["y"] = 7760.0, 10840.0
+            (prof / "player-observe.json").write_text(json.dumps(far_obs), encoding="utf-8")
+
+            rgb_frame = {"ok": True, "rgb": bytes([40, 80, 120] * (16 * 10)), "width": 16, "height": 10}
+            client.capture_frame_rgb = lambda max_width=400: dict(rgb_frame)  # type: ignore[method-assign]
+            orig_send = client.send_pad
+
+            def spy_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.35, aim_deg: Any = None) -> dict[str, Any]:
+                if not slow_authorized.is_set() and (buttons & cli.BUTTON_BITS["use"]):
+                    use_buttons_before_slow.append(buttons)
+                return orig_send(mx, my, buttons=buttons, seconds=seconds, aim_deg=aim_deg)
+
+            client.send_pad = spy_pad  # type: ignore[method-assign]
+            stop_ev = threading.Event()
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=D105MockFastBrain(),
+                slow_brain=D105MockSlowBrain(),
+                goal="hub_to_first_combat_and_boon",
+                max_seconds=8.0,
+                fast_interval=0.45,
+                hub_greet_sec=0.0,
+                require_slow_interact=True,
+                interact_fallback_sec=6.0,
+                enable_voice=False,
+                external_stop=stop_ev,
+            )
+
+            def driver() -> None:
+                # Wait until FastBrain ran in Hub_Main with low etaMove + comparison PNG, then move hero to door
+                cmp_seen.wait(timeout=3.8)
+                (prof / "player-observe.json").write_text(json.dumps(near_obs), encoding="utf-8")
+                if arrived_seen.wait(timeout=2.5):
+                    time.sleep(0.35)
+                stop_ev.set()
+
+            t_drv = threading.Thread(target=driver, daemon=True)
+            t_drv.start()
+            summary = runner.run()
+            t_drv.join(timeout=1.0)
+
+            self.assertGreaterEqual(summary["fastCalls"], 2, "FastBrain must run continuously in Hub_Main")
+            self.assertGreaterEqual(summary["comparisonScreenshotsCaptured"], 1, "Expected [t-3s|now] dual-frame PNG on low etaMove")
+            self.assertIn("arrived", summary["fastToolsExecuted"], "Forbidden FastBrain `interact` must be stripped to `arrived`")
+            self.assertEqual(use_buttons_before_slow, [], "FastBrain must NEVER press Use before SlowBrain authorizes interact")
+            self.assertGreaterEqual(summary["slowInteractsExecuted"], 1, "SlowBrain must execute interact on arrived_interact")
+            self.assertGreater(summary["fastOutputTokens"], 0)
+            self.assertGreater(summary["slowOutputTokens"], 0)
+            self.assertGreater(summary.get("fastTps", 0), 0.0)
+            self.assertGreater(summary.get("slowTps", 0), 0.0)
+            self.assertTrue(any("etaMove" in c["prompt"] for c in fast_calls))
+            self.assertTrue(any("触发: arrived_interact" in c["prompt"] for c in slow_calls))
+
+
+    def test_game_event_stream_steers_slow_brain_with_coalescing(self) -> None:
+        """D105: Routine events[] coalesce (~0.35s) while critical events (dialogue_open/boon_open) steer immediately."""
+        slow_prompts: list[str] = []
+        steer_calls: list[dict[str, Any]] = []
+        first_turn_started = threading.Event()
+        critical_done = threading.Event()
+
+        class EventMockFastBrain:
+            model_id = "gemini-4-hydrogen-low"
+
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
+                return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 12, "data": {"tool": "combat_engage"}}
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": "session/cancel+preempt"}
+
+            def close(self) -> None:
+                pass
+
+        class EventMockSlowBrain:
+            model_id = "gemini-4-neon-high"
+            steer_mode = "session/cancel+preempt"
+
+            def __init__(self) -> None:
+                self._cancel = threading.Event()
+                self._active_prio = -1
+
+            def ask_json(self, prompt_text: str, image_path: Any = None,
+                         priority: int = 0, timeout_sec: Any = None) -> dict[str, Any]:
+                self._cancel.clear()
+                self._active_prio = priority
+                slow_prompts.append(prompt_text)
+                if "触发: dialogue_open" in prompt_text or "触发: boon_modal" in prompt_text:
+                    critical_done.set()
+                    return {
+                        "ok": True, "cancelled": False, "latencyMs": 12.0, "outputTokens": 28,
+                        "data": {
+                            "thought": "阿波罗来送祝福啦喵!",
+                            "thoughtStance": "decision",
+                            "combatTactic": {"stance": "balanced"},
+                            "dialogueDecision": {"op": "advance", "reason": "继续剧情"},
+                        },
+                    }
+                first_turn_started.set()
+                if self._cancel.wait(timeout=1.2):
+                    return {"ok": False, "cancelled": True, "latencyMs": 20.0, "steerMode": self.steer_mode}
+                return {
+                    "ok": True, "cancelled": False, "latencyMs": 15.0, "outputTokens": 20,
+                    "data": {"thought": "听见赫卡忒叮嘱啦喵~", "combatTactic": {"stance": "balanced"}},
+                }
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                steer_calls.append({"priority": new_priority, "text": steer_text})
+                if new_priority > self._active_prio:
+                    self._cancel.set()
+                    return {"preempted": True, "mode": self.steer_mode}
+                return {"preempted": False, "mode": self.steer_mode}
+
+            def close(self) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+            base_obs = {
+                "schema": 1, "connection": "joined", "seat": 1, "tick": 1,
+                "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False, "encounterActive": False},
+                "hero": {"seat": 1, "x": 500.0, "y": 500.0, "hp": 50, "maxHp": 50, "alive": True, "inputAllowed": True},
+                "enemies": [], "rewards": [], "doors": [], "modals": {},
+                "events": [
+                    {"seq": 1, "kind": "room_change", "ts": 1.0, "room": "F_Opening01", "summary": "进入房间 F_Opening01"},
+                    {"seq": 2, "kind": "banner", "ts": 1.05, "room": "F_Opening01", "summary": "区域横幅 厄瑞波斯"},
+                    {"seq": 3, "kind": "speech", "ts": 1.10, "room": "F_Opening01", "summary": "语音播报 /VO/Melinoe_001"},
+                ],
+            }
+            (prof / "player-observe.json").write_text(json.dumps(base_obs), encoding="utf-8")
+
+            stop_ev = threading.Event()
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=EventMockFastBrain(),
+                slow_brain=EventMockSlowBrain(),
+                goal="duration",
+                max_seconds=6.0,
+                fast_interval=1.5,
+                enable_voice=False,
+                external_stop=stop_ev,
+            )
+            runner._event_coalesce_sec = 0.25
+
+            def driver() -> None:
+                # Wait for coalesced routine event turn to begin, then push critical dialogue_open -> must steer!
+                if first_turn_started.wait(timeout=2.0):
+                    crit_obs = json.loads(json.dumps(base_obs))
+                    crit_obs["modals"]["dialogue"] = {"shared": True, "data": {"sp": "Hecate", "n": 1}}
+                    crit_obs["events"].append(
+                        {"seq": 4, "kind": "dialogue_open", "ts": 1.5, "room": "F_Opening01", "summary": "对话 Hecate"}
+                    )
+                    (prof / "player-observe.json").write_text(json.dumps(crit_obs), encoding="utf-8")
+                    critical_done.wait(timeout=2.0)
+                    time.sleep(0.15)
+                stop_ev.set()
+
+            t = threading.Thread(target=driver, daemon=True)
+            t.start()
+            summary = runner.run()
+            t.join(timeout=1.0)
+
+            self.assertEqual(summary["gameEventsProcessed"], 4)
+            self.assertEqual(summary["eventSteersTriggered"], 2, "Routine batch (seq 1..3) should coalesce into 1 turn, critical seq 4 into 2nd turn")
+            self.assertGreaterEqual(summary["steersSent"], 1, "Critical dialogue_open must steer/preempt active routine turn")
+            self.assertTrue(any("=== 游戏推送事件流 ===" in p and "#2 banner" in p and "#3 speech" in p for p in slow_prompts))
+            self.assertTrue(any("触发: dialogue_open" in p and "#4 dialogue_open" in p for p in slow_prompts))
+
+    def test_dynamic_slow_model_tier_routing_and_room_scoped_interact_parity(self) -> None:
+        """Run 8 optimization: routine/boon/interact triggers route to gemini-4-neon-low via ~1ms set_model; heavy decisions escalate."""
+        # 1. Verify trigger -> thinking-tier routing table
+        for trig in ("arrived_interact", "boon_modal", "reward_ready", "erebus_enter", "hub_prerun", "hub_greet", "game_event", "combat_start", "room_clear"):
+            self.assertEqual(
+                dual.resolve_slow_model_for_trigger(trig, {}, base_model=agy_client.SLOW_MODEL_HIGH),
+                agy_client.SLOW_MODEL_LOW,
+                f"Expected {trig} to route to gemini-4-neon-low",
+            )
+        # Multi-item shop escalates to high; single-item shop uses medium
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger(
+                "shop_modal",
+                {"shopItems": [{"id": 1, "interactable": True}, {"id": 2, "interactable": True}]},
+                base_model=agy_client.SLOW_MODEL_HIGH,
+            ),
+            agy_client.SLOW_MODEL_HIGH,
+        )
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger(
+                "shop_modal",
+                {"shopItems": [{"id": 1, "interactable": True}]},
+                base_model=agy_client.SLOW_MODEL_HIGH,
+            ),
+            agy_client.SLOW_MODEL_MEDIUM,
+        )
+        # Branching dialogue escalates to high; linear dialogue stays low
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger(
+                "dialogue_open",
+                {"modals": {"dialogue": {"shared": True, "data": {"choices": ["A", "B"]}}}},
+                base_model=agy_client.SLOW_MODEL_HIGH,
+            ),
+            agy_client.SLOW_MODEL_HIGH,
+        )
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger(
+                "dialogue_open",
+                {"modals": {"dialogue": {"shared": True, "data": {"sp": "Hecate", "n": 1}}}},
+                base_model=agy_client.SLOW_MODEL_HIGH,
+            ),
+            agy_client.SLOW_MODEL_LOW,
+        )
+        # Multi-door choice escalates to medium; single door stays low
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger(
+                "door_choice",
+                {"doors": [{"id": 1, "interactable": True}, {"id": 2, "interactable": True}]},
+                base_model=agy_client.SLOW_MODEL_HIGH,
+            ),
+            agy_client.SLOW_MODEL_MEDIUM,
+        )
+        # Custom non-neon base model is preserved verbatim
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger("boon_modal", {}, base_model="custom-model-v1"),
+            "custom-model-v1",
+        )
+
+        # 2. Verify AgyBrainSession._ensure_model sends session/set_model and counts switches without restart
+        sess = agy_client.AgyBrainSession(model_id=agy_client.SLOW_MODEL_HIGH, name="test-tier")
+        sess._session_id = "sid-1"
+        sess._current_model_id = agy_client.SLOW_MODEL_HIGH
+        rpc_log: list[tuple[str, dict[str, Any]]] = []
+
+        def fake_rpc(method: str, params: dict[str, Any], timeout: float, **kwargs: Any) -> tuple[dict[str, Any], str, bool]:
+            rpc_log.append((method, params))
+            return {"result": {}}, "", False
+
+        sess._rpc = fake_rpc  # type: ignore[method-assign]
+        sess._ensure_model(agy_client.SLOW_MODEL_LOW)
+        sess._ensure_model(agy_client.SLOW_MODEL_LOW)  # no-op when unchanged
+        sess._ensure_model(agy_client.SLOW_MODEL_HIGH)
+        self.assertEqual(len(rpc_log), 2)
+        self.assertEqual(rpc_log[0], ("session/set_model", {"sessionId": "sid-1", "modelId": agy_client.SLOW_MODEL_LOW}))
+        self.assertEqual(rpc_log[1], ("session/set_model", {"sessionId": "sid-1", "modelId": agy_client.SLOW_MODEL_HIGH}))
+        self.assertEqual(sess.model_switches, 2)
+
+        # 3. Verify DualBrainRunner passes model_id=gemini-4-neon-low for arrived_interact & boon_modal
+        #    and resets arrived_since on room change so fallback never leaks across rooms.
+        seen_models: list[tuple[str, str | None]] = []
+        boon_done = threading.Event()
+
+        class TierMockFastBrain:
+            model_id = agy_client.FAST_MODEL_DEFAULT
+
+            def ask_json(self, prompt_text: str, image_path: Any = None, priority: int = 0, timeout_sec: Any = None, model_id: Any = None) -> dict[str, Any]:
+                return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 12, "data": {"tool": "arrived"}}
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": "session/cancel+preempt"}
+
+            def close(self) -> None:
+                pass
+
+        class TierMockSlowBrain:
+            model_id = agy_client.SLOW_MODEL_HIGH
+            steer_mode = "session/cancel+preempt"
+            model_switches = 1
+
+            def ask_json(self, prompt_text: str, image_path: Any = None, priority: int = 0, timeout_sec: Any = None, model_id: Any = None) -> dict[str, Any]:
+                trig = "boon_modal" if "触发: boon_modal" in prompt_text else ("arrived_interact" if "触发: arrived_interact" in prompt_text else "other")
+                seen_models.append((trig, model_id))
+                if trig == "boon_modal":
+                    boon_done.set()
+                    return {
+                        "ok": True, "cancelled": False, "latencyMs": 15.0, "outputTokens": 24, "model": model_id,
+                        "data": {
+                            "thought": "秒选冰霜打击喵!", "thoughtStance": "decision",
+                            "combatTactic": {"stance": "high_dps"},
+                            "boonDecision": {"opportunity": "23/1/1", "index": 1, "name": "DemeterWeaponBoon", "reason": "核心普攻"},
+                        },
+                    }
+                return {
+                    "ok": True, "cancelled": False, "latencyMs": 12.0, "outputTokens": 20, "model": model_id,
+                    "data": {
+                        "thought": "慢脑亲自开祝福啦喵!", "thoughtStance": "decision",
+                        "combatTactic": {"stance": "high_dps"},
+                        "interact": {"targetId": "r1", "targetKind": "reward", "reason": "打开祝福"},
+                    },
+                }
+
+            def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": self.steer_mode}
+
+            def close(self) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+            stage = {"s": "reward"}
+
+            def write_obs() -> None:
+                modals: dict[str, Any] = {}
+                rewards: list[dict[str, Any]] = []
+                if stage["s"] == "reward":
+                    rewards = [{"key": "r1", "id": 101, "type": "DemeterUpgrade", "state": "present", "x": 520.0, "y": 500.0, "interactable": True}]
+                elif stage["s"] == "boon":
+                    modals["boon"] = {
+                        "opportunity": "23/1/1", "loot": "DemeterUpgrade",
+                        "options": [{"index": 1, "name": "DemeterWeaponBoon", "displayName": "冰霜打击", "rarity": "Common"}],
+                    }
+                obs = {
+                    "schema": 1, "connection": "joined", "seat": 1, "tick": 10,
+                    "room": {"name": "F_Opening02", "inst": 23, "hubLocal": False, "encounterActive": False},
+                    "hero": {"seat": 1, "x": 500.0, "y": 500.0, "hp": 30, "maxHp": 30, "alive": True, "inputAllowed": True},
+                    "enemies": [], "rewards": rewards, "doors": [], "modals": modals,
+                }
+                (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+
+            def sim_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
+                if buttons & cli.BUTTON_BITS["use"] and stage["s"] == "reward":
+                    stage["s"] = "boon"
+                    write_obs()
+                return {"ok": True}
+
+            def sim_boon(idx: int) -> dict[str, Any]:
+                stage["s"] = "done"
+                write_obs()
+                return {"ok": True}
+
+            client.send_pad = sim_pad  # type: ignore[method-assign]
+            client.boon_choose = sim_boon  # type: ignore[method-assign]
+            write_obs()
+            stop_ev = threading.Event()
+            runner = dual.DualBrainRunner(
+                client=client, fast_brain=TierMockFastBrain(), slow_brain=TierMockSlowBrain(),
+                goal="duration", max_seconds=5.0, fast_interval=1.2, boon_preview_sec=0.05,
+                require_slow_interact=True, interact_fallback_sec=8.0, enable_voice=False, external_stop=stop_ev,
+            )
+
+            def stopper() -> None:
+                if boon_done.wait(timeout=3.5):
+                    time.sleep(0.25)
+                stop_ev.set()
+
+            t = threading.Thread(target=stopper, daemon=True)
+            t.start()
+            summary = runner.run()
+            t.join(timeout=1.0)
+
+            self.assertEqual(summary["slowInteractsExecuted"], 1, "SlowBrain must execute reward interact without fallback")
+            self.assertEqual(summary["fallbackInteractsExecuted"], 0)
+            self.assertTrue(summary["boonChosen"])
+            self.assertIn(("arrived_interact", agy_client.SLOW_MODEL_LOW), seen_models)
+            self.assertIn(("boon_modal", agy_client.SLOW_MODEL_LOW), seen_models)
+            self.assertGreaterEqual(summary["slowModelCounts"].get(agy_client.SLOW_MODEL_LOW, 0), 2)
+
+    def test_d107_radar_grid_ingestion_open_deflection_and_forbid_blocked_dash(self) -> None:
+        """D107: 8-dir nearbyClearance populates occupancy grid, deflects smoothly to open sectors, forbids dash into blocked dirs, and sidesteps on blocked projectile LOS."""
+        import navigator as nav_mod
+
+        nav = nav_mod.LocalNavigator()
+        nav.sync_room("Hub_Main:1")
+        radar = {
+            "blocked": ["E", "NE", "SE"],
+            "open": ["S", "SW", "W", "NW", "N"],
+            "freeDistPx": {"N": 220, "NE": 0, "E": 0, "SE": 100, "S": 220, "SW": 220, "W": 220, "NW": 220},
+            "targetProjectileLos": False,
+        }
+        nav.ingest_radar(500.0, 500.0, radar, now=1.0)
+        # Blocked directions must be written into live occupancy grid
+        self.assertGreaterEqual(len(nav.blocked_cells), 2)
+        self.assertIn(nav._to_cell(595.0, 500.0), nav.blocked_cells)
+
+        # Strictly forbid Dash into radar-blocked directions (E, NE, SE)
+        for dx, dy in ((1.0, 0.0), (0.707, -0.707), (0.707, 0.707)):
+            filtered = nav.filter_dash(500.0, 500.0, dx, dy, cli.BUTTON_BITS["dash"], now=1.1)
+            self.assertEqual(filtered & cli.BUTTON_BITS["dash"], 0, f"Dash must be blocked for radar-blocked vec ({dx},{dy})")
+        self.assertEqual(nav.dash_blocked_count, 3)
+
+        # Open direction (S) remains allowed for Dash
+        ok_dash = nav.filter_dash(500.0, 500.0, 0.0, 1.0, cli.BUTTON_BITS["dash"], now=1.1)
+        self.assertEqual(ok_dash & cli.BUTTON_BITS["dash"], cli.BUTTON_BITS["dash"])
+
+        # Steering east into blocked sector immediately deflects into open S/N direction without waiting for stall
+        sx, sy, escaping, _ = nav.steer(500.0, 500.0, 1.0, 0.0, now=1.1, allow_escape=True)
+        self.assertFalse(escaping)
+        self.assertGreater(abs(sy), 0.55, f"Expected immediate radar deflection away from blocked E, got ({sx:.2f},{sy:.2f})")
+
+        # Combat targetProjectileLos=False triggers smooth open-sector sidestep (`clear_los_*`)
+        ms = dual.MotorState()
+        combat_raw = {
+            "schema": 1, "connection": "joined", "seat": 1,
+            "room": {"name": "F_Combat01", "inst": 2, "hubLocal": False, "encounterActive": True},
+            "hero": {"seat": 1, "x": 500.0, "y": 500.0, "hp": 30, "maxHp": 30, "alive": True},
+            "nearbyClearance": radar,
+            "enemies": [{"key": "e1", "id": 10, "type": "Wretch", "x": 760.0, "y": 500.0, "hp": 40, "maxHp": 40, "alive": True}],
+            "rewards": [], "doors": [], "modals": {},
+        }
+        cview = cli.build_player_view(combat_raw)
+        step = dual.compute_motor_step(cview, {"combatTactic": {"stance": "balanced", "useDash": False, "useCast": False}}, {}, ms, now=1.2)
+        self.assertEqual(step["reason"], "clear_los_balanced")
+        self.assertGreater(abs(step["moveY"]), 0.5)
+
+    def test_d107_viewport_tiering_inreach_interact_guard_and_zero_enemy_attack_leak(self) -> None:
+        """D107: Viewport filtering, inReach/near/visible tiering, inReach-only SlowBrain interact, offscreen lore explore, and zero enemy attack/AI leak."""
+        raw = {
+            "schema": 1, "connection": "joined", "seat": 1,
+            "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+            "viewport": {"centerX": 1000.0, "centerY": 1000.0, "halfW": 1050.0, "halfH": 650.0},
+            "hero": {"seat": 1, "x": 1000.0, "y": 1000.0, "hp": 30, "maxHp": 30, "alive": True, "inputAllowed": True},
+            "nearbyClearance": {"blocked": ["N"], "open": ["SE", "S", "E"], "freeDistPx": {"N": 0, "SE": 220, "S": 220, "E": 220}},
+            "enemies": [
+                {
+                    "key": "e_vis", "id": 1, "type": "Wretch", "x": 1300.0, "y": 1000.0, "hp": 40, "maxHp": 40, "armor": 5, "alive": True,
+                    "act": {"weapon": "SecretSlam", "phase": "windup"}, "skills": ["Slam"], "aiState": "Charging", "cooldowns": {"slam": 1.2},
+                },
+                {"key": "e_far", "id": 2, "type": "OffscreenMob", "x": 3500.0, "y": 1000.0, "hp": 40, "maxHp": 40, "alive": True},
+            ],
+            "npcs": [{"key": "npc1", "id": 11, "type": "Hecate", "x": 1120.0, "y": 1000.0, "interactable": True}],  # 120px -> inReach
+            "shopItems": [{"key": "s1", "id": 22, "type": "Cauldron", "x": 1350.0, "y": 1000.0, "interactable": True}],  # 350px -> near
+            "rewards": [{"key": "r1", "id": 33, "type": "DemeterUpgrade", "state": "present", "x": 1800.0, "y": 1000.0, "interactable": True}],  # 800px -> visible
+            "doors": [{"key": "hubdoor:391697", "id": 391697, "type": "PreRunExit", "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "state": "unlocked", "x": 4500.0, "y": 4200.0, "useX": 4500.0, "useY": 4200.0, "interactable": True}],  # offscreen!
+            "modals": {},
+        }
+        view = cli.build_player_view(raw)
+        # 1. Viewport filters offscreen enemy & strictly strips internal attack/AI/cooldown keys
+        self.assertEqual(len(view["enemies"]), 1)
+        en = view["enemies"][0]
+        self.assertEqual(en["key"], "e_vis")
+        for forbidden in ("act", "skills", "attacks", "aiState", "cooldowns", "abilities", "behavior"):
+            self.assertNotIn(forbidden, en)
+        obs_txt = cli.format_observe_text(view)
+        fast_txt = cli.format_fast_observe_text(view)
+        self.assertNotIn("SecretSlam", obs_txt)
+        self.assertNotIn("SecretSlam", fast_txt)
+        self.assertIn("NearbyClearance:", fast_txt)
+
+        # 2. Interactables strictly tiered into inReach (<=180), near (180-550), visible (>550 inside viewport); offscreen door excluded
+        inter = view["interactables"]
+        self.assertEqual([x["id"] for x in inter["inReach"]], [11])
+        self.assertEqual([x["id"] for x in inter["near"]], [22])
+        self.assertEqual([x["id"] for x in inter["visible"]], [33])
+        self.assertEqual(view["doors"], [], "Offscreen door outside viewport must not appear in visible doors")
+
+        # 3. SlowBrain interact strictly allowed ONLY for inReach (<=180px)
+        plan_npc = {"interact": {"targetId": 11, "targetKind": "npc", "room": "Hub_Main"}}
+        plan_shop = {"interact": {"targetId": 22, "targetKind": "shop", "room": "Hub_Main"}}
+        plan_rew = {"interact": {"targetId": 33, "targetKind": "reward", "room": "Hub_Main"}}
+        self.assertTrue(dual._slow_interact_authorized(plan_npc, "Hub_Main", "npc", 11, view=view, target_dist=120.0))
+        self.assertFalse(dual._slow_interact_authorized(plan_shop, "Hub_Main", "shop", 22, view=view, target_dist=350.0))
+        self.assertFalse(dual._slow_interact_authorized(plan_rew, "Hub_Main", "reward", 33, view=view, target_dist=800.0))
+
+        # 4. When Hub_Main door is offscreen, Motor smoothly explores along SlowBrain's lore exploreDirection ("se")
+        raw_hub = dict(raw)
+        raw_hub["enemies"] = []
+        hub_view = cli.build_player_view(raw_hub)
+        ms = dual.MotorState()
+        act = dual.compute_motor_step(
+            hub_view,
+            {"directFast": {"objective": "explore", "exploreDirection": "se"}},
+            {},
+            ms,
+            now=1.0,
+            hub_greet_sec=0.0,
+            navigate_hub=True,
+        )
+        self.assertEqual(act["type"], "pad")
+        self.assertEqual(act["reason"], "hub_run_to_prerun")
+        self.assertGreater(act["moveX"], 0.25)
+        self.assertGreater(act["moveY"], 0.4)
+
+    def test_d107_combat_plan_inspect_self_and_hp_drop_event_stream(self) -> None:
+        """D107: SlowBrain combatPlan drives FastBrain range/skill, inspect_self returns read-only own state, and hp_drop/low_hp/last_stand_used/ally_down steer SlowBrain."""
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            obs = {
+                "schema": 1, "connection": "joined", "seat": 1, "tick": 20,
+                "room": {"name": "F_Combat01", "inst": 2, "hubLocal": False, "encounterActive": True},
+                "hero": {
+                    "seat": 1, "x": 500.0, "y": 500.0, "hp": 22, "maxHp": 30, "mana": 45, "maxMana": 50,
+                    "lastStands": 1, "weapon": "WeaponStaffSwing",
+                    "traits": [{"name": "DemeterSpecialBoon", "rarity": "Rare", "level": 1}],
+                    "alive": True, "inputAllowed": True,
+                },
+                "nearbyClearance": {"blocked": ["W"], "open": ["N", "E", "S"], "freeDistPx": {"W": 0, "N": 220, "E": 220, "S": 220}, "targetProjectileLos": True},
+                "wallet": {"Money": 35},
+                "enemies": [{"key": "e1", "id": 10, "type": "Wretch", "x": 760.0, "y": 500.0, "hp": 40, "maxHp": 40, "alive": True}],
+                "rewards": [], "doors": [], "modals": {},
+            }
+            (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+
+            # 1. Read-only inspect_self returns own HP/Mana/LastStands/Weapon/Traits/Wallet/Clearance
+            self_info = client.inspect_self()
+            self.assertEqual(self_info["seat"], 1)
+            self.assertEqual(self_info["hp"], 22)
+            self.assertEqual(self_info["lastStands"], 1)
+            self.assertEqual(self_info["weapon"], "WeaponStaffSwing")
+            self.assertEqual(self_info["traits"][0]["name"], "DemeterSpecialBoon")
+            self.assertEqual(self_info["wallet"]["Money"], 35)
+            self.assertEqual(self_info["nearbyClearance"]["blocked"], ["W"])
+
+            # 2. SlowBrain combatPlan switches FastBrain preferred range & primarySkill (special vs attack)
+            bb = client.blackboard
+            view = client.observe(capture=False)
+            updated = dual.apply_slow_decision(
+                bb,
+                {
+                    "thought": "拿到冰霜绝技啦，拉开340px用特技风筝喵!",
+                    "combatPlan": {
+                        "stance": "balanced",
+                        "preferredRangePx": 340,
+                        "primarySkill": "special",
+                        "targetPriority": "先清远程",
+                        "tacticalNote": "冰霜绝技拉中远距离冻结输出",
+                    },
+                },
+                view,
+                trigger="combat_start",
+            )
+            self.assertEqual(updated["combatPlan"]["preferredRangePx"], 340.0)
+            self.assertEqual(updated["combatPlan"]["primarySkill"], "special")
+            sp_spec = dual.stance_parameters(updated)
+            self.assertEqual(sp_spec["keep_dist"], 340.0)
+            self.assertEqual(sp_spec["primary_skill"], "special")
+            # At dist=260 (< 340 - 45 = 295), hero kites AND fires Special!
+            ms = dual.MotorState()
+            step_kite = dual.compute_motor_step(view, updated, {}, ms, now=2.0)
+            self.assertEqual(step_kite["reason"], "kite_balanced")
+            self.assertEqual(step_kite["buttons"], cli.BUTTON_BITS["special"])
+            # Now switch combatPlan to close-range attack (160px, primarySkill=attack) -> hero attacks with primary!
+            updated_atk = dual.apply_slow_decision(
+                bb,
+                {
+                    "thought": "切换普攻近身压制喵!",
+                    "combatPlan": {"stance": "high_dps", "preferredRangePx": 160, "primarySkill": "attack"},
+                },
+                view,
+                trigger="combat_start",
+            )
+            obs_close = json.loads(json.dumps(obs))
+            obs_close["enemies"][0]["x"] = 725.0  # dist = 225 (inside melee_range=245, outside auto-cast snare 215)
+            view_close = cli.build_player_view(obs_close)
+            ms2 = dual.MotorState()
+            step_atk = dual.compute_motor_step(view_close, updated_atk, {}, ms2, now=2.0)
+            self.assertEqual(step_atk["reason"], "attack_high_dps")
+            self.assertEqual(step_atk["buttons"], cli.BUTTON_BITS["primary"])
+
+            # 3. Unified events[] maps hp_drop / low_hp / last_stand_used / ally_down / ally_revived
+            runner = dual.DualBrainRunner(
+                client=client, fast_brain=None, slow_brain=None,  # type: ignore[arg-type]
+                goal="duration", enable_voice=False,
+            )
+            self.assertEqual(runner._event_to_trigger({"kind": "hp_drop"}, False), "hp_drop")
+            self.assertEqual(runner._event_to_trigger({"kind": "low_hp"}, False), "low_hp")
+            self.assertEqual(runner._event_to_trigger({"kind": "last_stand_used"}, False), "last_stand_used")
+            self.assertEqual(runner._event_to_trigger({"kind": "ally_down"}, False), "ally_down")
+            self.assertEqual(runner._event_to_trigger({"kind": "ally_revived"}, False), "ally_revived")
+            for crit in ("low_hp", "last_stand_used", "ally_down"):
+                self.assertIn(crit, dual.CRITICAL_GAME_EVENTS)
+
+            # 4. Non-hub dungeon explore_room executes FastBrain steer_dir when rewards/enemies are outside viewport
+            obs_empty_room = {
+                "room": {"name": "F_Opening02", "hubLocal": False, "inCombat": False},
+                "hero": {"id": 40000, "x": 1000.0, "y": 1000.0, "hp": 100, "maxHp": 100, "blocked": False},
+                "viewport": {"centerX": 1000.0, "centerY": 1000.0, "halfW": 1220.0, "halfH": 720.0},
+                "nearbyClearance": {"blocked": ["W", "NW"], "open": ["SW", "S", "SE", "E"], "freeDistPx": {"SW": 220, "W": 0}},
+                "enemies": [],
+                "rewards": [{"id": 9001, "name": "DemeterUpgrade", "x": -1000.0, "y": 2500.0, "dist": 2500.0, "interactable": True}],
+                "modals": {},
+            }
+            view_empty = cli.build_player_view(obs_empty_room)
+            self.assertEqual(view_empty["rewards"], [])  # filtered out by viewport
+            # D107b hard tool gate: when attackableEnemies == 0, FastBrain steer_dir is strictly no-op;
+            # SlowBrain directFast.exploreDirection drives explore_room cleanly via continuous local A*.
+            ms_exp = dual.MotorState()
+            step_exp = dual.compute_motor_step(
+                view_empty,
+                {},
+                {"tool": "steer_dir", "steerDirection": "SW", "_expiresAt": 10.0},
+                ms_exp,
+                now=2.0,
+            )
+            self.assertEqual(step_exp["type"], "stop")
+            self.assertEqual(step_exp["reason"], "idle")
+            ms_exp2 = dual.MotorState()
+            step_exp2 = dual.compute_motor_step(
+                view_empty,
+                {"directFast": {"exploreDirection": "SE"}},
+                {},
+                ms_exp2,
+                now=2.0,
+            )
+            self.assertEqual(step_exp2["type"], "pad")
+            self.assertEqual(step_exp2["reason"], "explore_room")
+            self.assertGreater(step_exp2["moveX"], 0.0)
+
+    def test_d107b_prerun_zero_return_door_bounce_and_continuous_astar_navigation(self) -> None:
+        """D107b: Hub_PreRun forbids stepping onto 421119 return door (220px A* disk), exits SE, and runs smooth A* without FastBrain interruptions."""
+        # 1. Spawning in Hub_PreRun right next to AutoActivate return door 421119 (NW of hero):
+        #    even if SlowBrain hints SW, hero MUST step away SE and NEVER step/dash onto 421119!
+        obs_prerun_spawn = {
+            "room": {"name": "Hub_PreRun", "localHub": "Hub_PreRun", "hubLocal": True},
+            "hero": {"id": 40000, "x": 1000.0, "y": 1000.0, "hp": 100, "maxHp": 100, "alive": True, "inputAllowed": True},
+            "viewport": {"centerX": 1000.0, "centerY": 1000.0, "halfW": 1129.0, "halfH": 635.0},
+            "nearbyClearance": {"blocked": ["NW"], "open": ["N", "NE", "E", "SE", "S", "SW", "W"], "freeDistPx": {"SE": 340, "E": 340, "S": 340, "NW": 0}},
+            "doors": [
+                {
+                    "key": "hubdoor:421119", "id": 421119, "type": "PreRunReturn",
+                    "func": "DeathAreaSwitchRoom", "targetMap": "Hub_Main",
+                    "autoActivate": True, "state": "unlocked",
+                    "x": 910.0, "y": 940.0, "useX": 910.0, "useY": 940.0,
+                    "interactDistance": 200.0, "interactable": True,
+                }
+            ],
+            "modals": {},
+        }
+        view_spawn = cli.build_player_view(obs_prerun_spawn)
+        ms = dual.MotorState()
+        step = dual.compute_motor_step(
+            view_spawn,
+            {"directFast": {"exploreDirection": "sw", "room": "Hub_PreRun"}},
+            {"tool": "steer_dir", "steerDirection": "NW", "_expiresAt": 20.0},
+            ms,
+            now=2.0,
+            navigate_hub=True,
+        )
+        self.assertEqual(step["type"], "pad")
+        self.assertGreater(len(ms.avoider.forbidden_zones), 0, "Return door 421119 must be registered as a 220px forbidden zone")
+        # Must move SE (away from 421119 at 910,940): positive moveX and positive moveY
+        self.assertGreater(step["moveX"], 0.25, f"Expected SE departure away from 421119, got {step}")
+        self.assertGreater(step["moveY"], 0.25, f"Expected SE departure away from 421119, got {step}")
+        # Dash directly toward 421119 must be strictly stripped by filter_dash
+        dash_toward_421119 = ms.avoider.filter_dash(1000.0, 1000.0, -0.8, -0.6, cli.BUTTON_BITS["dash"], now=2.0)
+        self.assertEqual(dash_toward_421119 & cli.BUTTON_BITS["dash"], 0)
+
+        # 2. Simulate hero approaching UseEscapeDoor (420947) with 421119 sitting directly between hero and 420947:
+        #    continuous local A* MUST curve around the 220px forbidden disk and never enter < 190px of 421119,
+        #    AND must ignore a conflicting routine FastBrain `steer_dir: N` while making healthy progress!
+        hx, hy = 1350.0, 1000.0
+        ms_nav = dual.MotorState()
+        min_dist_to_return = 9999.0
+        for i in range(45):
+            t_now = 1.0 + i * 0.2
+            obs_step = {
+                "room": {"name": "Hub_PreRun", "localHub": "Hub_PreRun", "hubLocal": True},
+                "hero": {"id": 40000, "x": hx, "y": hy, "hp": 100, "maxHp": 100, "alive": True, "inputAllowed": True},
+                "viewport": {"centerX": hx, "centerY": hy, "halfW": 1129.0, "halfH": 635.0},
+                "nearbyClearance": {"blocked": [], "open": ["N", "NE", "E", "SE", "S", "SW", "W", "NW"], "freeDistPx": {d: 340 for d in ("N", "NE", "E", "SE", "S", "SW", "W", "NW")}},
+                "doors": [
+                    {
+                        "key": "hubdoor:421119", "id": 421119, "type": "PreRunReturn",
+                        "func": "DeathAreaSwitchRoom", "targetMap": "Hub_Main",
+                        "autoActivate": True, "state": "unlocked",
+                        "x": 1000.0, "y": 1000.0, "useX": 1000.0, "useY": 1000.0,
+                        "interactDistance": 200.0, "interactable": True,
+                    },
+                    {
+                        "key": "hubdoor:420947", "id": 420947, "type": "UnderworldDoor",
+                        "func": "UseEscapeDoor", "startingBiome": "F",
+                        "autoActivate": False, "state": "unlocked",
+                        "x": 650.0, "y": 1000.0, "useX": 650.0, "useY": 1000.0,
+                        "interactDistance": 250.0, "interactable": True,
+                    },
+                ],
+                "modals": {},
+            }
+            v_step = cli.build_player_view(obs_step)
+            # Routine conflicting FastBrain steer_dir=N must be ignored while healthy A* is moving!
+            act = dual.compute_motor_step(
+                v_step,
+                {},
+                {"tool": "steer_dir", "steerDirection": "N", "_expiresAt": 50.0},
+                ms_nav,
+                now=t_now,
+                navigate_hub=True,
+                require_slow_interact=True,
+            )
+            if act["type"] == "stop" and act["reason"] == "fast_arrived_wait_slow_interact":
+                break
+            self.assertEqual(act["type"], "pad")
+            hx += float(act["moveX"]) * 60.0
+            hy += float(act["moveY"]) * 60.0
+            min_dist_to_return = min(min_dist_to_return, math.hypot(hx - 1000.0, hy - 1000.0))
+
+        self.assertLess(math.hypot(hx - 650.0, hy - 1000.0), 175.0, "Continuous local A* must reach UseEscapeDoor 420947")
+        self.assertGreater(min_dist_to_return, 190.0, f"A* path must stay clear of 421119 forbidden disk, got min_dist={min_dist_to_return:.1f}")
+
+        # 3. Verify FastBrain worker skips LLM calls during healthy non-combat A* progress (zero jitter + token savings),
+        #    while staying active in combat!
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+            fast_calls_nc: list[str] = []
+
+            class CountingFastBrain:
+                model_id = agy_client.FAST_MODEL_DEFAULT
+
+                def ask_json(self, prompt_text: str, image_path: Any = None, priority: int = 0, timeout_sec: Any = None, model_id: Any = None) -> dict[str, Any]:
+                    fast_calls_nc.append(prompt_text)
+                    return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 12, "data": {"tool": "steer_dir", "steerDirection": "N"}}
+
+                def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                    return {"preempted": False}
+
+                def close(self) -> None:
+                    pass
+
+            class QuietSlowBrain:
+                model_id = agy_client.SLOW_MODEL_HIGH
+                steer_mode = "session/cancel+preempt"
+
+                def ask_json(self, prompt_text: str, image_path: Any = None, priority: int = 0, timeout_sec: Any = None, model_id: Any = None) -> dict[str, Any]:
+                    return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 12, "data": {"thought": "稳步跑图喵~", "combatTactic": {"stance": "balanced"}}}
+
+                def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                    return {"preempted": False, "mode": self.steer_mode}
+
+                def close(self) -> None:
+                    pass
+
+            pos = {"x": 3420.0, "y": 7107.0}
+
+            def write_moving_obs() -> None:
+                obs_m = {
+                    "schema": 1, "connection": "joined", "seat": 1, "tick": 1,
+                    "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+                    "hero": {"seat": 1, "x": pos["x"], "y": pos["y"], "hp": 100, "maxHp": 100, "alive": True, "inputAllowed": True},
+                    "doors": [{
+                        "key": "hubdoor:391697", "id": 391697, "type": "PreRunExit",
+                        "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "state": "unlocked",
+                        "x": 4500.0, "y": 8200.0, "useX": 4500.0, "useY": 8200.0,
+                        "interactDistance": 250.0, "interactable": True,
+                    }],
+                    "modals": {},
+                }
+                (prof / "player-observe.json").write_text(json.dumps(obs_m), encoding="utf-8")
+
+            write_moving_obs()
+            orig_send = client.send_pad
+
+            def move_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
+                pos["x"] += mx * 32.0
+                pos["y"] += my * 32.0
+                write_moving_obs()
+                return orig_send(mx, my, buttons=buttons, seconds=seconds, aim_deg=aim_deg)
+
+            client.send_pad = move_pad  # type: ignore[method-assign]
+            stop_ev = threading.Event()
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=CountingFastBrain(),
+                slow_brain=QuietSlowBrain(),
+                goal="hub_to_first_combat_and_boon",
+                max_seconds=1.6,
+                fast_interval=0.3,
+                hub_greet_sec=0.0,
+                enable_voice=False,
+                external_stop=stop_ev,
+            )
+            summary = runner.run()
+            self.assertEqual(summary["fastCalls"], 0, "Healthy non-combat continuous A* must NOT be interrupted by FastBrain LLM calls")
+            self.assertEqual(summary["hubPreRunBounces"], 0)
+            self.assertGreater(pos["x"], 3550.0, "Hero must have advanced smoothly via LocalNavigator A*")
+
+    def test_d107b_reward_arrival_hysteresis_braking_standoff_and_zh_glyph_sanitizer(self) -> None:
+        """D107b: Reward arrival hysteresis (<=145px stop, hold <=180px), arrival braking (<240px), seat standoff (+-55px), and zh-CN glyph sanitizer."""
+        def make_reward_view(seat: int, hx: float, hy: float, rx: float = 1000.0, ry: float = 1000.0) -> dict[str, Any]:
+            return cli.build_player_view({
+                "room": {"name": "F_Opening02", "hubLocal": False, "encounterActive": False},
+                "hero": {"seat": seat, "id": 40000, "x": hx, "y": hy, "hp": 30, "maxHp": 30, "alive": True},
+                "viewport": {"centerX": rx, "centerY": ry, "halfW": 1200.0, "halfH": 675.0},
+                "enemies": [],
+                "rewards": [{"key": "rew:1", "id": 2000038, "type": "DemeterUpgrade", "state": "present", "x": rx, "y": ry, "interactable": True}],
+                "modals": {},
+            })
+
+        # 1. Arrival Braking (<240px): attenuated stick magnitude (0.35..0.65) + short 0.14s pulse, ignoring FastBrain override
+        ms1 = dual.MotorState()
+        step_brake = dual.compute_motor_step(
+            make_reward_view(1, 1000.0, 1200.0),  # dist = 200px (< 240px)
+            {},
+            {"tool": "steer_dir", "steerDirection": "E", "_expiresAt": 20.0},
+            ms1,
+            now=1.0,
+            require_slow_interact=True,
+        )
+        self.assertEqual(step_brake["type"], "pad")
+        self.assertEqual(step_brake["reason"], "approach_reward")
+        self.assertLessEqual(step_brake["seconds"], 0.15)
+        mag_brake = math.hypot(step_brake["moveX"], step_brake["moveY"])
+        self.assertGreaterEqual(mag_brake, 0.34)
+        self.assertLessEqual(mag_brake, 0.66)
+        self.assertEqual(step_brake["_navTarget"]["x"], 1000.0)
+
+        # 2. Arrival Hysteresis: arrive at 140px (<= 145px) -> stop; if bumped out to 155px or 175px (<= 180px),
+        #    MUST remain strictly stopped without re-entering approach_reward (zero orb spinning)!
+        step_arr = dual.compute_motor_step(make_reward_view(1, 1000.0, 1140.0), {}, {}, ms1, now=2.0, require_slow_interact=True)
+        self.assertEqual(step_arr["type"], "stop")
+        self.assertEqual(step_arr["reason"], "fast_arrived_wait_slow_interact")
+        for bumped_d in (150.0, 165.0, 178.0):
+            step_hold = dual.compute_motor_step(
+                make_reward_view(1, 1000.0, 1000.0 + bumped_d), {}, {}, ms1, now=2.5, require_slow_interact=True
+            )
+            self.assertEqual(step_hold["type"], "stop", f"Must hold stop at bumped dist={bumped_d}px, got {step_hold}")
+            self.assertEqual(step_hold["reason"], "fast_arrived_wait_slow_interact")
+        # Only beyond IN_REACH_DIST (> 180px) does it release hold and gently re-approach
+        step_far = dual.compute_motor_step(make_reward_view(1, 1000.0, 1195.0), {}, {}, ms1, now=3.0, require_slow_interact=True)
+        self.assertEqual(step_far["type"], "pad")
+        self.assertEqual(step_far["reason"], "approach_reward")
+
+        # 3. Hades II zh-CN glyph sanitizer: '叼'/'岚'/'茸' & any out-of-atlas CJK char eliminated -> 0 '*' glyphs!
+        glyphs = blackboard.load_hades2_zh_glyphs()
+        self.assertGreater(len(glyphs), 3000)
+        self.assertNotIn("叼", glyphs)
+        self.assertIn("喵", glyphs)
+        cleaned = blackboard.format_overhead_thought("厄瑞波斯开局德墨忒尔祝福，快叼过来看看喵!", "decision", persona_tag="星光")
+        self.assertNotIn("叼", cleaned)
+        self.assertIn("拿", cleaned)
+        self.assertIn("喵", cleaned)
+        cleaned_rare = blackboard.sanitize_hades2_zh_text("岚茸饕餮喵!")
+        self.assertNotIn("岚", cleaned_rare)
+        self.assertNotIn("茸", cleaned_rare)
+        for ch in cleaned_rare:
+            if "\u4e00" <= ch <= "\u9fff":
+                self.assertIn(ch, glyphs, f"Out-of-atlas CJK char leaked: {ch!r}")
+
+        # 4. D107b hard tool gate + rejection feedback stream to FastBrain when attackableEnemies == 0
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+            obs_no_enemy = {
+                "schema": 1, "connection": "joined", "seat": 1, "tick": 1,
+                "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
+                "hero": {"seat": 1, "x": 3420.0, "y": 7107.0, "hp": 100, "maxHp": 100, "alive": True, "inputAllowed": True},
+                "enemies": [],
+                "doors": [{
+                    "key": "hubdoor:391697", "id": 391697, "type": "PreRunExit",
+                    "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "state": "unlocked",
+                    "x": 7823.0, "y": 10891.0, "useX": 7823.0, "useY": 10891.0,
+                    "interactDistance": 250.0, "interactable": True,
+                }],
+                "modals": {},
+            }
+            (prof / "player-observe.json").write_text(json.dumps(obs_no_enemy), encoding="utf-8")
+            fast_prompts_seen: list[str] = []
+            stop_ev = threading.Event()
+
+            class RejectTestFastBrain:
+                model_id = agy_client.FAST_MODEL_DEFAULT
+
+                def ask_json(self, prompt_text: str, image_path: Any = None, priority: int = 0, timeout_sec: Any = None, model_id: Any = None) -> dict[str, Any]:
+                    fast_prompts_seen.append(prompt_text)
+                    if len(fast_prompts_seen) >= 2:
+                        stop_ev.set()
+                        return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 12, "data": {"tool": "arrived"}}
+                    return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 12, "data": {"tool": "steer_dir", "steerDirection": "NW"}}
+
+                def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                    return {"preempted": False}
+
+                def close(self) -> None:
+                    pass
+
+            class DummySlowBrain:
+                model_id = agy_client.SLOW_MODEL_HIGH
+                steer_mode = "session/cancel+preempt"
+
+                def ask_json(self, prompt_text: str, image_path: Any = None, priority: int = 0, timeout_sec: Any = None, model_id: Any = None) -> dict[str, Any]:
+                    return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 12, "data": {"thought": "稳步跑图喵~", "combatTactic": {"stance": "balanced"}}}
+
+                def steer_or_cancel(self, new_priority: int, steer_text: Any = None) -> dict[str, Any]:
+                    return {"preempted": False, "mode": self.steer_mode}
+
+                def close(self) -> None:
+                    pass
+
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=RejectTestFastBrain(),
+                slow_brain=DummySlowBrain(),
+                goal="hub_to_first_combat_and_boon",
+                max_seconds=4.5,
+                fast_interval=0.35,
+                hub_greet_sec=0.0,
+                enable_voice=False,
+                external_stop=stop_ev,
+            )
+            summary = runner.run()
+            self.assertGreaterEqual(summary["fastToolsRejected"], 1, "steer_dir must be hard-rejected when attackableEnemies == 0")
+            self.assertNotIn("steer_dir", summary["fastToolsExecuted"])
+            self.assertGreaterEqual(len(fast_prompts_seen), 2)
+            self.assertIn("attackableEnemies=0", fast_prompts_seen[1])
+            self.assertIn("nonCombatPathfinding=true", fast_prompts_seen[1])
+            self.assertIn("tool_rejected", fast_prompts_seen[1])
+            self.assertIn("no_attackable_units", fast_prompts_seen[1])
+
+    def test_d107b_escape_door_interact_distance_hold_no_slide_back(self) -> None:
+        """D107b: UseEscapeDoor (420947, interactDistance=280) holds stop after arriving at 155px even if inertia slides to 195px-240px."""
+        def make_door_view(dist_px: float) -> dict[str, Any]:
+            return cli.build_player_view({
+                "room": {"name": "Hub_PreRun", "localHub": "Hub_PreRun", "hubLocal": True},
+                "hero": {"seat": 2, "id": 40000, "x": 1000.0 + dist_px, "y": 1000.0, "hp": 30, "maxHp": 30, "alive": True, "inputAllowed": True},
+                "viewport": {"centerX": 1000.0, "centerY": 1000.0, "halfW": 1129.0, "halfH": 635.0},
+                "doors": [{
+                    "key": "hubdoor:420947", "id": 420947, "type": "UnderworldDoor",
+                    "sub": "hub_door", "func": "UseEscapeDoor", "startingBiome": "F",
+                    "state": "unlocked", "x": 1000.0, "y": 1000.0, "useX": 1000.0, "useY": 1000.0,
+                    "interactDistance": 280.0, "interactable": True,
+                }],
+                "modals": {},
+            })
+
+        ms = dual.MotorState()
+        # Arrive at 155px -> enters stop waiting for SlowBrain
+        step_arr = dual.compute_motor_step(make_door_view(155.0), {}, {}, ms, now=1.0, navigate_hub=True, require_slow_interact=True)
+        self.assertEqual(step_arr["type"], "stop")
+        self.assertEqual(step_arr["reason"], "fast_arrived_wait_slow_interact")
+
+        # Inertia slides hero out to 195px and 240px (still <= hold_dist = 280*0.92 = 257.6px):
+        # MUST remain strictly stopped, NEVER re-entering avoider.steer / backing away!
+        for slid_d in (185.0, 195.0, 240.0):
+            v_slid = make_door_view(slid_d)
+            in_reach_ids = [it["id"] for it in v_slid["interactables"]["inReach"]]
+            self.assertIn(420947, in_reach_ids, f"Door 420947 must stay inReach at {slid_d}px (interactDistance=280)")
+            step_hold = dual.compute_motor_step(v_slid, {}, {}, ms, now=1.5, navigate_hub=True, require_slow_interact=True)
+            self.assertEqual(step_hold["type"], "stop", f"Must stay stopped on inertia slide to {slid_d}px, got {step_hold}")
+            self.assertEqual(step_hold["reason"], "fast_arrived_wait_slow_interact")
+
+        # When SlowBrain authorizes interact at 195px, Motor presses Use directly without stepping back
+        plan_auth = {"interact": {"targetId": 420947, "targetKind": "door", "room": "Hub_PreRun"}}
+        step_use = dual.compute_motor_step(make_door_view(195.0), plan_auth, {}, ms, now=2.0, navigate_hub=True, require_slow_interact=True)
+        self.assertEqual(step_use["type"], "pad")
+        self.assertEqual(step_use["reason"], "hub_use_escape_door")
+        self.assertEqual(step_use["buttons"], cli.BUTTON_BITS["use"])
+        # Immediately after Use cooldown in Hub_PreRun, waits cleanly without stepping into stairs
+        step_wait = dual.compute_motor_step(make_door_view(195.0), plan_auth, {}, ms, now=2.2, navigate_hub=True, require_slow_interact=True)
+        self.assertEqual(step_wait["type"], "stop")
+        self.assertEqual(step_wait["reason"], "hub_wait_door_transition")
+
+    def test_d108_stop_neutral_frame_and_single_edge_release(self) -> None:
+        """D108: cli.stop() writes explicit neutral frame 0.000 0.000 0 0.050 and DualBrainRunner emits stop ONCE on pad->stop edge."""
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+            res = client.stop()
+            self.assertTrue(res["ok"])
+            own_txt = (prof / "own-input.txt").read_text(encoding="utf-8")
+            lines = [ln.strip() for ln in own_txt.splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 2, f"stop() must write commandId + 1 neutral release segment, got: {lines}")
+            self.assertEqual(lines[1], "0.000 0.000 0 0.050")
+
+            # Verify DualBrainRunner calls client.stop() ONCE on pad->stop edge (NOT 10 Hz spam while waiting at reward!)
+            stop_calls: list[float] = []
+            pad_calls: list[tuple[float, float, int]] = []
+            obs_state = {"hero_x": 200.0}
+
+            def write_obs() -> None:
+                obs = {
+                    "schema": 1, "connection": "joined", "seat": 1, "tick": 10,
+                    "room": {"name": "F_Opening02", "inst": 23, "hubLocal": False, "encounterActive": False},
+                    "hero": {"seat": 1, "x": obs_state["hero_x"], "y": 500.0, "hp": 30, "maxHp": 30, "alive": True, "inputAllowed": True},
+                    "enemies": [],
+                    "rewards": [{"key": "r1", "id": 101, "type": "DemeterUpgrade", "state": "present", "x": 500.0, "y": 500.0, "interactable": True}],
+                    "doors": [], "modals": {},
+                }
+                (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+
+            def sim_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
+                pad_calls.append((mx, my, buttons))
+                # Step hero directly into reward arrival radius so next ticks stay in stop:fast_arrived_wait_slow_interact
+                obs_state["hero_x"] = 460.0
+                write_obs()
+                return {"ok": True}
+
+            def sim_stop() -> dict[str, Any]:
+                stop_calls.append(time.monotonic())
+                return {"ok": True}
+
+            class QuietBrain:
+                model_id = agy_client.FAST_MODEL_DEFAULT
+                steer_mode = "session/cancel+preempt"
+                model_switches = 0
+
+                def ask_json(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+                    time.sleep(0.05)
+                    return {"ok": True, "cancelled": False, "latencyMs": 10.0, "outputTokens": 5, "data": {"thought": "稳住等队友喵!"}}
+
+                def steer_or_cancel(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+                    return {"preempted": False, "mode": "session/cancel+preempt"}
+
+                def close(self) -> None:
+                    pass
+
+            client.send_pad = sim_pad  # type: ignore[method-assign]
+            client.stop = sim_stop  # type: ignore[method-assign]
+            write_obs()
+            stop_ev = threading.Event()
+            runner = dual.DualBrainRunner(
+                client=client, fast_brain=QuietBrain(), slow_brain=QuietBrain(),
+                goal="duration", max_seconds=1.2, fast_interval=2.0,
+                require_slow_interact=True, interact_fallback_sec=10.0,
+                enable_voice=False, external_stop=stop_ev,
+            )
+
+            def stopper() -> None:
+                time.sleep(0.75)
+                stop_ev.set()
+
+            t = threading.Thread(target=stopper, daemon=True)
+            t.start()
+            runner.run()
+            t.join(timeout=1.0)
+
+            self.assertEqual(len(pad_calls), 1, "Hero approaches reward in 1 step")
+            # At most 1 edge-triggered stop during the ~0.6s hold + 1 final cleanup stop in finally
+            self.assertLessEqual(len(stop_calls), 2, f"Must not spam stop() at 10 Hz while stopped, got {len(stop_calls)} calls")
+            self.assertGreaterEqual(len(stop_calls), 1, "Must emit edge-triggered neutral stop when leaving pad")
+
+    def test_d108_static_terrain_grid_astar_string_pull_and_disk_cache(self) -> None:
+        """D108: Whole-room static terrain 2D grid A* + RTS string-pulling + disk cache + non-target door forbidden zones."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            grid_src = root / "nav-grid-Hub_Main.json"
+            cache_dir = root / "nav_cache"
+            # 16x11 grid (cellSize=80, minGx=0, minGy=0):
+            # Central wall pillar at x=6..8, y=3..7; open corridors above (y=1..2) and below (y=8..9).
+            rows: list[str] = []
+            for gy in range(11):
+                line = []
+                for gx in range(16):
+                    if gx in (0, 15) or gy in (0, 10):
+                        line.append("#")
+                    elif 6 <= gx <= 8 and 3 <= gy <= 7:
+                        line.append("#")
+                    else:
+                        line.append(".")
+                rows.append("".join(line))
+            grid_src.write_text(json.dumps({
+                "schema": 1, "room": "Hub_Main", "cellSize": 80,
+                "minGx": 0, "minGy": 0, "cols": 16, "rows": 11,
+                "walkable": sum(r.count(".") for r in rows),
+                "blocked": sum(r.count("#") for r in rows),
+                "grid": "\n".join(rows),
+            }), encoding="utf-8")
+
+            nav = navigator.LocalNavigator()
+            nav.sync_room("Hub_Main:1")
+            self.assertTrue(nav.load_static_grid(grid_src, "Hub_Main", cache_dir=cache_dir))
+            self.assertTrue(nav.static_loaded)
+            self.assertTrue((cache_dir / "nav-grid-Hub_Main.json").is_file(), "Must mirror grid into temp cache_dir")
+
+            # Second navigator loads cleanly from cache_dir even when grid_path is None (0ms disk cache reuse)
+            nav2 = navigator.LocalNavigator()
+            nav2.sync_room("Hub_Main:2")
+            self.assertTrue(nav2.load_static_grid(None, "Hub_Main", cache_dir=cache_dir))
+            self.assertEqual(len(nav2.static_walkable), len(nav.static_walkable))
+
+            # Place a 220px non-target AutoActivate door forbidden zone blocking the upper corridor (x=600, y=160)
+            # Hero at (160, 440) heading to target door at (1080, 440): MUST route cleanly through the LOWER corridor (sy > 0)!
+            nav.set_forbidden_zones([(600.0, 160.0, 220.0, "non_target_door:421119")])
+            sx, sy, escaping, _ = nav.steer(160.0, 440.0, 1.0, 0.0, now=1.0, target_x=1080.0, target_y=440.0)
+            self.assertFalse(escaping)
+            self.assertGreater(sy, 0.25, f"A* + string-pull must route south around central pillar & north forbidden zone, got ({sx:.2f}, {sy:.2f})")
+            self.assertGreater(nav.last_astar_path_len, 4)
+            self.assertGreater(nav.last_string_pulled_dist, 120.0, "RTS string-pulling must pull waypoint beyond 1 cell")
+
+            # Exploration (target_x=None) along SE on static grid picks a smooth open walkable target without false escape
+            ex, ey, esc_e, _ = nav.steer(160.0, 440.0, 0.707, 0.707, now=1.2)
+            self.assertFalse(esc_e)
+            self.assertGreater(ex, 0.2)
+            self.assertGreater(ey, 0.2)
+
+            # Corrupt/mid-transition grid with blocked=0 must be rejected (never poisons A*)
+            bad_grid = root / "nav-grid-BadRoom.json"
+            bad_grid.write_text(json.dumps({
+                "schema": 1, "room": "BadRoom", "cellSize": 80,
+                "minGx": 0, "minGy": 0, "cols": 6, "rows": 6,
+                "walkable": 36, "blocked": 0,
+                "grid": "\n".join(["......"] * 6),
+            }), encoding="utf-8")
+            nav3 = navigator.LocalNavigator()
+            nav3.sync_room("BadRoom:1")
+            self.assertFalse(nav3.load_static_grid(bad_grid, "BadRoom"))
+            self.assertFalse(nav3.static_loaded)
+
+    def test_d108_hub_main_spawn_pool_zero_dash_zero_detour_both_seats(self) -> None:
+        """D108: Both Seat 1 & Seat 2 exit circular Hub_Main spawn pool past eastern dead-end tent with 0 dash, 0 hub_unstuck_detour, 0 circling."""
+        self.assertEqual(showcase.DUO_PROFILES[1]["hub_lane_bias"], 0.0)
+        self.assertEqual(showcase.DUO_PROFILES[2]["hub_lane_bias"], 0.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            grid_file = Path(td) / "nav-grid-Hub_Main.json"
+            # 18x16 static 2D terrain grid (cellSize=80):
+            # - Circular spawn pool at cols 2..6, rows 2..6 (hero spawns at cell (4,4) -> (360,360))
+            # - Eastern dead-end tent alcove at cols 7..10, rows 3..4 (walled on N/E/S!)
+            # - Narrow SE exit throat at cols 5..7, rows 6..8 opening into wide SE stone plaza cols 7..15, rows 8..14
+            # - Disconnected unreachable pocket at cols 14..15, rows 2..3 (must be ignored by BFS component filter)
+            W, H = 18, 16
+            cells = [["#" for _ in range(W)] for _ in range(H)]
+            for gy in range(2, 7):
+                for gx in range(2, 7):
+                    if math.hypot(gx - 4.0, gy - 4.0) <= 2.4:
+                        cells[gy][gx] = "."
+            # Eastern dead-end tent alcove
+            for gy in (3, 4):
+                for gx in range(6, 10):
+                    cells[gy][gx] = "."
+            # Narrow SE exit corridor + wide open SE plaza
+            for gy in range(6, 9):
+                for gx in range(5, 8):
+                    cells[gy][gx] = "."
+            for gy in range(8, 15):
+                for gx in range(7, 16):
+                    cells[gy][gx] = "."
+            # Disconnected island
+            for gy in (2, 3):
+                for gx in (14, 15):
+                    cells[gy][gx] = "."
+
+            grid_text = "\n".join("".join(row) for row in cells)
+            grid_file.write_text(json.dumps({
+                "schema": 1, "room": "Hub_Main", "cellSize": 80,
+                "minGx": 0, "minGy": 0, "cols": W, "rows": H,
+                "walkable": grid_text.count("."),
+                "blocked": grid_text.count("#"),
+                "grid": grid_text,
+            }), encoding="utf-8")
+
+            def is_walkable_px(px: float, py: float) -> bool:
+                gx, gy = int(px // 80), int(py // 80)
+                return 0 <= gx < W and 0 <= gy < H and cells[gy][gx] == "."
+
+            for seat in (1, 2):
+                ms = dual.MotorState()
+                hx, hy = 360.0, 360.0
+                now = 0.0
+                dashes = 0
+                detours = 0
+                prev_x, prev_y = hx, hy
+                reversals = 0
+                for _ in range(90):
+                    raw = {
+                        "schema": 1, "connection": "joined", "seat": seat,
+                        "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True, "navGridPath": str(grid_file)},
+                        "hero": {"seat": seat, "x": hx, "y": hy, "hp": 30, "maxHp": 30, "alive": True, "inputAllowed": True},
+                        "doors": [],
+                        "modals": {},
+                    }
+                    view = cli.build_player_view(raw)
+                    act = dual.compute_motor_step(
+                        view, {}, {}, ms, now=now,
+                        hub_greet_sec=0.0, navigate_hub=True,
+                        hub_lane_bias=showcase.DUO_PROFILES[seat]["hub_lane_bias"],
+                    )
+                    if act.get("buttons", 0) & cli.BUTTON_BITS["dash"]:
+                        dashes += 1
+                    if act.get("reason") == "hub_unstuck_detour":
+                        detours += 1
+                    if act["type"] == "pad":
+                        nx_p = hx + act["moveX"] * 300.0 * 0.1
+                        ny_p = hy + act["moveY"] * 300.0 * 0.1
+                        if is_walkable_px(nx_p, hy):
+                            hx = nx_p
+                        if is_walkable_px(hx, ny_p):
+                            hy = ny_p
+                        if (hx - prev_x) < -15.0 and (hy - prev_y) < -15.0:
+                            reversals += 1
+                        prev_x, prev_y = hx, hy
+                    now += 0.1
+                    if hx >= 920.0 and hy >= 920.0:
+                        break
+
+                self.assertEqual(dashes, 0, f"Seat {seat} must NEVER dash in Hub_Main spawn pool")
+                self.assertEqual(detours, 0, f"Seat {seat} must exit Hub_Main spawn pool with 0 hub_unstuck_detour")
+                self.assertEqual(reversals, 0, f"Seat {seat} must not reverse/circle inside spawn pool")
+                self.assertGreaterEqual(hx, 920.0, f"Seat {seat} failed to exit SE plaza, ended at ({hx:.1f}, {hy:.1f})")
+                self.assertGreaterEqual(hy, 920.0, f"Seat {seat} failed to exit SE plaza, ended at ({hx:.1f}, {hy:.1f})")
+
+
+class TestGuestProbeIntegrity(unittest.TestCase):
+    def test_guest_probe_lua_exports_observe_and_overhead_thought_no_bom(self) -> None:
+        probe_path = ROOT / "tools" / "dual" / "guest-probe.lua"
+        raw = probe_path.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "guest-probe.lua must not have UTF-8 BOM")
+        text = raw.decode("utf-8")
+        self.assertIn("player-observe.json", text)
+        self.assertIn("player-thought.txt", text)
+        self.assertIn('local GROUP = "Overlay"', text)
+        self.assertIn("CreateScreenObstacle", text)
+        self.assertIn("CreateTextBox", text)
+        self.assertIn('VerticalJustification = "Top"', text)
+        self.assertIn("local FONT_SIZE = 19", text)
+        self.assertIn("local TOP_Y = 20", text)
+        self.assertIn("OutlineThickness", text)
+        self.assertIn("DeathAreaSwitchRoom", text)
+        self.assertIn("UseEscapeDoor", text)
+        self.assertIn("roomIntroActive", text)
+        self.assertIn("playerEvents", text)
+        self.assertIn("events = arr(evState.list)", text)
+        self.assertIn("dialogue_open", text)
+        self.assertIn("boon_open", text)
+        # D107 nearby obstacle radar, targetProjectileLos, D040 H2TView probe, self/ally HP events & zero enemy act leak
+        self.assertIn("nearbyClearance", text)
+        self.assertIn("HasLineOfSight", text)
+        self.assertIn("IsLocationBlocked", text)
+        self.assertIn("StopsUnits = true", text)
+        self.assertIn("StopsProjectiles = true", text)
+        self.assertIn("targetProjectileLos", text)
+        self.assertIn("H2TView = true", text)
+        self.assertIn("destroyRadarProbe", text)
+        self.assertIn('"hp_drop"', text)
+        self.assertIn('"low_hp"', text)
+        self.assertIn('"last_stand_used"', text)
+        self.assertIn('"ally_down"', text)
+        self.assertIn('"ally_revived"', text)
+        self.assertIn("speakerName", text)
+        self.assertIn("resolveCueText", text)
+        self.assertIn("dlgChoices", text)
+        self.assertIn("view.camera", text)
+        self.assertIn("autoActivate", text)
+        self.assertIn("hxR + ux * 340", text)
+        self.assertNotIn("act = type(e.act)", text)
+        # D108 whole-room static terrain 2D grid scan + disk cache
+        self.assertIn("nav-grid-", text)
+        self.assertIn("navGridPath", text)
+        self.assertIn("navGridCache", text)
+
+        # D108 own_input.lua neutral release frame on 0-segment stop (fixes SubmitLocalPad spin) & no BOM
+        own_in_path = ROOT / "tools" / "testpkg" / "own_input.lua"
+        raw_own = own_in_path.read_bytes()
+        self.assertFalse(raw_own.startswith(b"\xef\xbb\xbf"), "own_input.lua must not have UTF-8 BOM")
+        own_text = raw_own.decode("utf-8")
+        self.assertIn("releasePending", own_text)
+        self.assertIn("moveX = 0, moveY = 0, buttons = 0", own_text)
+
+        # Run 11e: guest-probe banner/door_hud + readable placeName + firstVisit + ally name
+        self.assertIn("resolvePlaceName", text)
+        self.assertIn('"door_hud"', text)
+        self.assertIn("firstVisit", text)
+        self.assertIn("placeName", text)
+        self.assertIn("Location_BiomeF", text)
+        self.assertIn("三岔路口", text)
+        self.assertIn("厄瑞玻斯", text)
+
+    def test_run11e_banner_hud_wakeup_first_visit_and_lore_skills(self) -> None:
+        """Run 11e: readable placeName mapping, banner_hud priority ~74 wakeup, firstVisit tracking, and immersion meta-knowledge skills."""
+        # 1. Place name mapping (zh-CN glyph-safe)
+        self.assertEqual(blackboard.resolve_place_name("Location_BiomeF"), "厄瑞玻斯")
+        self.assertEqual(blackboard.resolve_place_name("Hub_Main"), "三岔路口")
+        self.assertEqual(blackboard.resolve_place_name("Hub_PreRun"), "备战区")
+        self.assertEqual(blackboard.resolve_place_name("F_Opening02"), "厄瑞玻斯")
+        self.assertEqual(blackboard.resolve_place_name("Location_BiomeG"), "俄刻阿诺斯")
+        self.assertEqual(blackboard.resolve_place_name("Location_BiomeI"), "塔耳塔洛斯")
+
+        # 2. Priority ordering & critical event immediate flush
+        self.assertEqual(dual.TRIGGER_PRIORITY["banner_hud"], 74)
+        self.assertGreater(dual.TRIGGER_PRIORITY["boon_modal"], dual.TRIGGER_PRIORITY["banner_hud"])
+        self.assertGreater(dual.TRIGGER_PRIORITY["arrived_interact"], dual.TRIGGER_PRIORITY["banner_hud"])
+        self.assertGreater(dual.TRIGGER_PRIORITY["banner_hud"], dual.TRIGGER_PRIORITY["hp_drop"])
+        self.assertGreater(dual.TRIGGER_PRIORITY["banner_hud"], dual.TRIGGER_PRIORITY["room_clear"])
+        self.assertGreater(dual.TRIGGER_PRIORITY["banner_hud"], dual.TRIGGER_PRIORITY["game_event"])
+        self.assertIn("banner", dual.CRITICAL_GAME_EVENTS)
+        self.assertIn("door_hud", dual.CRITICAL_GAME_EVENTS)
+        self.assertIn("banner_hud", dual.LOW_TIER_SLOW_TRIGGERS)
+
+        # 3. Runner event ingest: door_hud previews firstVisit without consuming it; banner consumes firstVisit
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest1"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+            dispatched: list[tuple[str, list[dict[str, Any]]]] = []
+
+            class DummyBrain:
+                model_id = "dummy"
+                def ask_json(self, *a, **kw): return {"ok": True, "data": {}}
+                def steer_or_cancel(self, *a, **kw): return {"preempted": False}
+                def close(self): pass
+
+            runner = dual.DualBrainRunner(
+                client=client, fast_brain=DummyBrain(), slow_brain=DummyBrain(),
+                goal="duration", max_seconds=5.0, enable_voice=False,
+            )
+            runner._trigger_slow = lambda reason, screenshot_path=None, game_events=None: dispatched.append((reason, list(game_events or []))) or True
+
+            # Door HUD preview for Erebus -> firstVisit=True, does NOT mark Erebus visited yet
+            view1 = {
+                "room": {"name": "Hub_PreRun", "inst": 1, "hubLocal": True},
+                "hero": {"x": 100.0, "y": 100.0, "hp": 50, "maxHp": 50},
+                "events": [{"seq": 1, "kind": "door_hud", "room": "Hub_PreRun", "summary": "过门提示", "data": {"targetMap": "Location_BiomeF"}}],
+            }
+            trigs1 = runner._ingest_game_events(view1, now=1.0, navigate_hub=True)
+            self.assertEqual(trigs1, ["banner_hud"])
+            self.assertEqual(dispatched[-1][1][0]["data"]["placeName"], "厄瑞玻斯")
+            self.assertTrue(dispatched[-1][1][0]["data"]["firstVisit"])
+
+            # Actual Erebus banner arrival -> STILL firstVisit=True, and marks Erebus visited
+            view2 = {
+                "room": {"name": "F_Opening02", "inst": 2, "hubLocal": False},
+                "hero": {"x": 500.0, "y": 500.0, "hp": 50, "maxHp": 50},
+                "events": [{"seq": 2, "kind": "banner", "room": "F_Opening02", "summary": "区域横幅", "data": {"banner": "Location_BiomeF"}}],
+            }
+            trigs2 = runner._ingest_game_events(view2, now=2.0, navigate_hub=True)
+            self.assertEqual(trigs2, ["banner_hud"])
+            self.assertEqual(dispatched[-1][1][0]["data"]["placeName"], "厄瑞玻斯")
+            self.assertTrue(dispatched[-1][1][0]["data"]["firstVisit"])
+
+            # Second banner for Erebus -> firstVisit=False (returning familiarity)
+            view3 = {
+                "room": {"name": "F_Combat01", "inst": 3, "hubLocal": False},
+                "hero": {"x": 500.0, "y": 500.0, "hp": 50, "maxHp": 50},
+                "events": [{"seq": 3, "kind": "banner", "room": "F_Combat01", "summary": "区域横幅", "data": {"banner": "Location_BiomeF"}}],
+            }
+            runner._ingest_game_events(view3, now=3.0, navigate_hub=True)
+            self.assertFalse(dispatched[-1][1][0]["data"]["firstVisit"])
+            self.assertEqual(runner.stats["bannerHudTriggers"], 3)
+            self.assertIn("厄瑞玻斯", runner.stats["bannerPlacesSeen"])
+
+            # Prompt builder surfaces Chinese placeName + firstVisit + immersion instruction
+            prompt = dual.build_slow_prompt(
+                view2, blackboard.DEFAULT_PLAN, "banner_hud", [], [],
+                game_events=dispatched[1][1],
+            )
+            self.assertIn("地名[厄瑞玻斯](首次抵达)", prompt)
+            self.assertIn("好奇心与探索欲", prompt)
+
+        # 4. Immersion meta-knowledge skills: all 3 pillars present, ZERO font-atlas/glyph restrictions in ANY SKILL.md,
+        # and asymmetric rookie Seat 1 (no hades2-world-lore) vs veteran guide Seat 2 (full hades2-world-lore).
+        lore_skill = (ROOT / "tools" / "player" / "skills" / "hades2-world-lore" / "SKILL.md").read_text(encoding="utf-8")
+        persona_skill = (ROOT / "tools" / "player" / "skills" / "duo-coop-persona" / "SKILL.md").read_text(encoding="utf-8")
+        for needle in ("过门 HUD / 大区横幅沉浸联想", "初见探索欲 vs 熟门熟路", "NPC 情感记忆与送礼熟稔度成长", "三岔路口", "厄瑞玻斯", "花蜜", "firstVisit=true"):
+            self.assertIn(needle, lore_skill)
+        for needle in ("banner_hud", "firstVisit=true", "花蜜", "赫卡忒", "萌新", "向导"):
+            self.assertIn(needle, persona_skill)
+        for sk_path in sorted((ROOT / "tools" / "player" / "skills").glob("*/SKILL.md")):
+            sk_txt = sk_path.read_text(encoding="utf-8")
+            for forbidden in ("3523", "字库", "生僻字", "缺字", "白名单", "安全集"):
+                self.assertNotIn(forbidden, sk_txt, f"{sk_path.name} must not burden LLM with font-atlas restriction '{forbidden}'")
+
+        self.assertIn("hades2-world-lore", showcase.DUO_PROFILES[1].get("exclude_slow_skills", ()))
+        self.assertNotIn("hades2-world-lore", showcase.DUO_PROFILES[2].get("exclude_slow_skills", ()))
+        s1_pre, s1_sk = dual.build_role_preamble("slow", exclude_skills=showcase.DUO_PROFILES[1].get("exclude_slow_skills"))
+        s2_pre, s2_sk = dual.build_role_preamble("slow", exclude_skills=showcase.DUO_PROFILES[2].get("exclude_slow_skills"))
+        self.assertNotIn("hades2-world-lore", s1_sk)
+        self.assertNotIn("hades2-world-lore", s1_pre)
+        self.assertIn("hades2-world-lore", s2_sk)
+        self.assertIn("hades2-world-lore", s2_pre)
+
+    def test_run11e_nameplate_personas_and_guests_layout_wiring(self) -> None:
+        """Run 11e: 星光/墨渊 glyphs are in official zh-CN whitelist; nameplate font, rename command, and --layout guests are wired cleanly."""
+        glyphs = blackboard.load_hades2_zh_glyphs()
+        for ch in "星光墨渊":
+            self.assertIn(ch, glyphs, f"Nameplate glyph {ch} must be in official zh-CN font atlas")
+        self.assertEqual(blackboard.sanitize_hades2_zh_text("星光"), "星光")
+        self.assertEqual(blackboard.sanitize_hades2_zh_text("墨渊"), "墨渊")
+
+        nameplates_lua = (ROOT / "src" / "hack" / "nameplates.lua").read_text(encoding="utf-8")
+        self.assertIn('Font = "LatoBold"', nameplates_lua)
+
+        auth_probe = (ROOT / "tools" / "dual" / "authority-probe.lua")
+        self.assertFalse(auth_probe.read_bytes().startswith(b"\xef\xbb\xbf"), "authority-probe.lua must not have UTF-8 BOM")
+        auth_text = auth_probe.read_text(encoding="utf-8")
+        self.assertIn("^rename (%d+) (.+)$", auth_text)
+        self.assertIn("dual-rename-status.txt", auth_text)
+        self.assertIn("hubSt.peersSent = {}", auth_text)
+
+        dual_ps1 = (ROOT / "tools" / "dual" / "dual.ps1").read_text(encoding="utf-8")
+        self.assertIn("UTF8Encoding $false", dual_ps1)
+
+        trio_ps1 = (ROOT / "tools" / "trio" / "trio.ps1").read_text(encoding="utf-8")
+        self.assertIn("'rename'", trio_ps1)
+        self.assertIn("'--layout'", trio_ps1)
+        self.assertIn("'guests'", trio_ps1)
+
+        live_ps1_bytes = (ROOT / "tools" / "player" / "live-dual-showcase.ps1").read_bytes()
+        live_ps1 = live_ps1_bytes.decode("utf-8-sig")
+        self.assertIn("'rename', '1', '星光'", live_ps1)
+        self.assertIn("'rename', '2', '墨渊'", live_ps1)
+        self.assertIn("'rename', '1', 'Guest1'", live_ps1)
+        self.assertIn("'rename', '2', 'Guest2'", live_ps1)
+        self.assertIn("'--layout', 'guests'", live_ps1)
+
+    def test_run11f_asymmetric_combat_styles_melee_rookie_vs_ranged_cast_guide(self) -> None:
+        """Run 11f: Seat 1 (星光) fights pure close-range basic attacks (no Cast/Special); Seat 2 (墨渊) kites mid/long range with Cast + Special."""
+        p1 = showcase.DUO_PROFILES[1]
+        p2 = showcase.DUO_PROFILES[2]
+        t1 = p1["initial_combat_tactic"]
+        t2 = p2["initial_combat_tactic"]
+        c1 = p1["initial_combat_plan"]
+        c2 = p2["initial_combat_plan"]
+
+        # Profile config assertions
+        self.assertFalse(t1["useCast"])
+        self.assertFalse(t1["useSpecial"])
+        self.assertLessEqual(t1["keepDistance"], 185)
+        self.assertEqual(c1["primarySkill"], "attack")
+
+        self.assertTrue(t2["useCast"])
+        self.assertTrue(t2["useSpecial"])
+        self.assertGreaterEqual(t2["keepDistance"], 300)
+        self.assertEqual(c2["primarySkill"], "special")
+
+        # Motor behavior: Seat 1 approaches from 280px (doesn't whiff air) and only uses primary melee at 180px (never Cast/Special)
+        plan1 = {"combatTactic": t1, "combatPlan": c1}
+        ms1 = dual.MotorState()
+        view_far = {
+            "room": {"name": "F_Opening02", "inst": 2, "hubLocal": False},
+            "hero": {"x": 500.0, "y": 500.0, "hp": 30, "maxHp": 30, "hpPct": 1.0, "alive": True},
+            "enemies": [{"key": "e1", "id": 1, "x": 780.0, "y": 500.0, "dx": 280.0, "dy": 0.0, "dist": 280.0, "hp": 100, "maxHp": 100}],
+            "hostileProjectiles": [], "modals": {},
+        }
+        act1_far = dual.compute_motor_step(view_far, plan1, {}, ms1, now=10.0)
+        self.assertIn("approach", act1_far["reason"], "Melee rookie must close distance instead of swinging air at 280px")
+        self.assertEqual(act1_far["buttons"] & (cli.BUTTON_BITS["cast"] | cli.BUTTON_BITS["special"]), 0)
+
+        view_melee = json.loads(json.dumps(view_far))
+        view_melee["enemies"][0].update({"x": 680.0, "dx": 180.0, "dist": 180.0})
+        for step_i in range(6):
+            act1 = dual.compute_motor_step(view_melee, plan1, {}, ms1, now=11.0 + step_i * 0.4)
+            self.assertEqual(act1["buttons"] & cli.BUTTON_BITS["cast"], 0, "Melee rookie must not press Cast")
+            self.assertEqual(act1["buttons"] & cli.BUTTON_BITS["special"], 0, "Melee rookie must not press Special")
+            if act1["buttons"]:
+                self.assertEqual(act1["buttons"], cli.BUTTON_BITS["primary"])
+
+        # Motor behavior: Seat 2 drops Cast snare when enemy enters <= 285px and uses ranged Special at 340px
+        plan2 = {"combatTactic": t2, "combatPlan": c2}
+        ms2 = dual.MotorState()
+        view_cast = json.loads(json.dumps(view_far))
+        view_cast["enemies"][0].update({"x": 760.0, "dx": 260.0, "dist": 260.0})
+        act2_cast = dual.compute_motor_step(view_cast, plan2, {}, ms2, now=10.0)
+        self.assertEqual(act2_cast["buttons"], cli.BUTTON_BITS["cast"], "Ranged guide should drop Cast snare on approaching enemy")
+
+        view_range = json.loads(json.dumps(view_far))
+        view_range["enemies"][0].update({"x": 840.0, "dx": 340.0, "dist": 340.0})
+        act2_spec = dual.compute_motor_step(view_range, plan2, {}, ms2, now=10.5)
+        self.assertEqual(act2_spec["buttons"], cli.BUTTON_BITS["special"], "Ranged guide should sling Special at 340px")
+
+
+if __name__ == "__main__":
+    unittest.main()

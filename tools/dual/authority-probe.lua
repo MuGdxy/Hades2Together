@@ -312,6 +312,7 @@ do
       local metName = line:match("^met ([%w_]+)$")
       local godKeep = line:match("^godkeep (%a+)$")
       local hpSeat, hpValue = line:match("^hp (%d+) (%w+)$")
+      local renameSeat, renameVal = line:match("^rename (%d+) (.+)$")
       if hpSeat then
         -- Test-only pre-state (D035): write a seat hero's HP (a number or max).
         local ok, result = pcall(function()
@@ -326,8 +327,37 @@ do
           return ("hp seat=%d unit=%d hp=%s/%s tick=%d"):format(s, unit.ObjectId, tostring(unit.Health), tostring(unit.MaxHealth), server.tick)
         end)
         write("dual-hp-status.txt", ok and result or ("failed " .. tostring(result):gsub("%c", " "):sub(1, 200)))
-      end
-      if godKeep == "on" or godKeep == "off" then
+      elseif renameSeat then
+        -- Test-only seat display-name override (e.g. showcase personas 星光 / 墨渊; restored to Guest1/Guest2 after).
+        local ok, result = pcall(function()
+          local s = tonumber(renameSeat)
+          local newName = tostring(renameVal or ""):match("^%s*(.-)%s*$")
+          local validName = (Messages and type(Messages.validPlayerName) == "function")
+            and Messages.validPlayerName(newName)
+            or (type(newName) == "string" and #newName <= 64 and newName:find("%S") ~= nil and not newName:find("%c"))
+          if not validName then return "failed invalid name" end
+          local slots = server.session and server.session.slots
+          local slot = slots and slots[s]
+          if type(slot) ~= "table" then return "failed no slot for seat " .. tostring(s) end
+          for other, oslot in pairs(slots) do
+            if other ~= s and type(oslot) == "table" and oslot.name == newName then
+              return "failed duplicate name on seat " .. tostring(other)
+            end
+          end
+          local prevName = tostring(slot.name or "")
+          slot.name = newName
+          -- Immediately re-broadcast hubPeers so standing Crossroads guests refresh teammate nameplates on next tick.
+          if server.game and type(server.game.HubLocalState) == "function" then
+            local okHub, hubSt = pcall(server.game.HubLocalState, server.game)
+            if okHub and type(hubSt) == "table" then
+              hubSt.posSerial = (hubSt.posSerial or 0) + 1
+              hubSt.peersSent = {}
+            end
+          end
+          return ("rename seat=%d prev=%s name=%s tick=%d"):format(s, prevName, newName, server.tick)
+        end)
+        write("dual-rename-status.txt", ok and result or ("failed " .. tostring(result):gsub("%c", " "):sub(1, 200)))
+      elseif godKeep == "on" or godKeep == "off" then
         d.godKeep = godKeep == "on" or nil
         write("dual-godkeep-status.txt", "godkeep=" .. godKeep .. " " .. God.line(d.god, g, server.game))
       elseif metName then

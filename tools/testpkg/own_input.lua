@@ -68,7 +68,12 @@ function OwnInput.start(own, command, now)
   own.commandId = command.id
   own.segments, own.segment, own.segmentAt = command.segments, 1, now
   own.segmentFresh = true
-  if #command.segments == 0 then own.segments = nil end
+  if #command.segments == 0 then
+    own.segments = nil
+    own.releasePending = true
+  else
+    own.releasePending = nil
+  end
   Own.resetStats(own, command.id)
   own.lastInputAt, own.scriptStart = now, now
 end
@@ -77,7 +82,14 @@ end
 -- neutral sample so the authority and the local pad release).
 function OwnInput.sample(own, now)
   local segments = own.segments
-  if not segments then return nil end
+  if not segments then
+    if own.releasePending then
+      own.releasePending = nil
+      own.scriptEnd, own.scriptHeld = now, 0
+      return { moveX = 0, moveY = 0, buttons = 0, aimX = 0, aimY = 0 }, true
+    end
+    return nil
+  end
   local seg = segments[own.segment]
   -- Press edges from the last sample's buttons through every segment passed
   -- since (a segment shorter than the sample period is not lost).

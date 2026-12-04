@@ -103,8 +103,34 @@ class FrameTests(unittest.TestCase):
     def test_layouts_cover_canvas(self):
         for name, (canvas, cells) in obs.LAYOUTS.items():
             self.assertEqual(sum(w * h for _, _, w, h in cells.values()), canvas[0] * canvas[1], name)
-        self.assertEqual(sorted(obs.LAYOUTS), ["trio"])
+        self.assertEqual(sorted(obs.LAYOUTS), ["guests", "trio"])
         self.assertEqual(sorted(obs.LAYOUTS["trio"][1]), ["authority", "guest", "guest2"])
+        self.assertEqual(obs.LAYOUTS["guests"][0], (1920, 540))
+        self.assertEqual(sorted(obs.LAYOUTS["guests"][1]), ["guest", "guest2"])
+        self.assertEqual(obs.LAYOUTS["guests"][1]["guest"], (0, 0, 960, 540))
+        self.assertEqual(obs.LAYOUTS["guests"][1]["guest2"], (960, 0, 960, 540))
+
+    def test_ensure_h2t_files_updates_existing_profile_canvas(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            saved = os.environ.get("APPDATA")
+            os.environ["APPDATA"] = root
+            try:
+                created1 = obs.ensure_h2t_files(r"C:\rec", (1920, 1080))
+                self.assertEqual(len(created1), 2)
+                prof = Path(root) / "obs-studio" / "basic" / "profiles" / obs.NAME / "basic.ini"
+                self.assertIn("BaseCY=1080", prof.read_text(encoding="utf-8"))
+                created2 = obs.ensure_h2t_files(r"C:\rec", (1920, 540))
+                self.assertEqual(created2, [])
+                updated = prof.read_text(encoding="utf-8")
+                for line in ("BaseCX=1920", "BaseCY=540", "OutputCX=1920", "OutputCY=540"):
+                    self.assertIn(line, updated.splitlines())
+            finally:
+                if saved is None:
+                    del os.environ["APPDATA"]
+                else:
+                    os.environ["APPDATA"] = saved
 
     def test_config_files_name_h2t(self):
         ini = obs.profile_ini(r"C:\rec", (1920, 540))
@@ -315,6 +341,35 @@ class UniqueTitleTests(unittest.TestCase):
         self.assertEqual(sorted(c.split(":")[0] for c in created),
                          ["Hades II [1-guest1]", "Hades II [1-guest2]", "Hades II [1-server]"])
         self.assertEqual(self.renamed, [])
+
+    def test_setup_guests_layout_binds_only_two_guests_at_1920x540(self):
+        created = []
+        video_settings = []
+
+        class Fake:
+            def call(self, kind, data=None, allow_fail=False):
+                if kind == "SetVideoSettings":
+                    video_settings.append(data)
+                if kind == "GetSceneList":
+                    return {"scenes": [{"sceneName": obs.NAME}]}
+                if kind == "GetInputList":
+                    return {"inputs": [{"inputName": obs.INPUTS["authority"]}]}
+                if kind == "CreateInput":
+                    created.append(data["inputSettings"]["window"])
+                    return {"sceneItemId": len(created)}
+                if kind == "GetSceneItemTransform":
+                    return {"sceneItemTransform": {"sourceWidth": 960, "sourceHeight": 540}}
+                return {}
+        windows = {role: {"hwnd": 100 + i, "pid": 10 + i, "class": "c", "exe": "Hades2.exe", "title": obs.unique_title(role)}
+                   for i, role in enumerate(("guest", "guest2"))}
+        items = obs.setup_scene(Fake(), "guests", windows)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(sorted(c.split(":")[0] for c in created),
+                         ["Hades II [1-guest1]", "Hades II [1-guest2]"])
+        self.assertEqual(video_settings[0]["baseWidth"], 1920)
+        self.assertEqual(video_settings[0]["baseHeight"], 540)
+        self.assertEqual(video_settings[0]["outputWidth"], 1920)
+        self.assertEqual(video_settings[0]["outputHeight"], 540)
 
 
 class RebindTests(unittest.TestCase):

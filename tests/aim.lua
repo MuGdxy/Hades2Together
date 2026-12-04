@@ -304,5 +304,26 @@ test("own seat frame turns the local hero and reports the facing line", function
   assert(text:find("aimMode useMouse=false", 1, true), text)
 end)
 
+test("own seat turning in phase lag does not overshoot or spin", function()
+  local own = Own.new({})
+  local g = stock()
+  g.GetLocation = function() return { X = 0, Y = 0 } end
+  g.Teleport = function() end
+  -- Hero started turning from 0° to 150°: authority is 1 frame ahead on seq=1,
+  -- while the local hero has already converged to 150° by seq=2.
+  Own.record(own, 1, 0, 0, 0, true, 0)
+  Own.record(own, 2, 0, 0, 0.05, true, 150)
+  g.angles[5] = 150
+  Own.frame(own, g, 0.1, snap(1, 0, 0, 150), 2, 5, false, nil, nil)
+  eq(g.angles[5], 150, "already converged to authority facing: must not overshoot to 300")
+  eq(own.turns, 0, "no redundant corrective turn when live facing already matches authority")
+  eq(own.history[2].a, 150, "subsequent moving record must not be shifted by +da")
+  -- Next snapshot acking seq=2 sees 0° error and still stays cleanly at 150°.
+  Own.frame(own, g, 0.15, snap(2, 0, 0, 150), 2, 5, false, nil, nil)
+  eq(g.angles[5], 150, "stays smoothly at 150 without counter-spin")
+  eq(own.turns, 0)
+  eq(own.lastAngleErr, 0)
+end)
+
 print(("aim: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

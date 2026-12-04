@@ -1,0 +1,945 @@
+"""Pure-player perspective CLI and client library for H2T D094.
+
+Strict player-perspective contract:
+  1. ZERO cheat primitives: never touches authority commands (god, kill-all,
+     teleport, state set, reward take) or authority-only status files.
+  2. 100% pure-player observation: reads ONLY this guest seat's own synced view
+     (`<guestN>/profile/Hades2Together/player-observe.json`, exported read-only
+     by tools/dual/guest-probe.lua) + optional screenshot of ONLY this guest's
+     own game window (tools/player/window_capture.py).
+  3. 100% pure-player actions: drives ONLY stock player input/UI channels:
+     - own-input.txt (moveX, moveY, buttons bitmask, duration, aimDegrees)
+     - guestui-cmd.txt (boon click/choose, runclear close, cutscene skip)
+     - exit-vote.txt (door vote start/confirm/cancel)
+     - talk.txt (dialogue advance/vote/choose)
+     - player-thought.txt (pure local overhead thought display, D040-safe)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from blackboard import (  # noqa: E402
+    Blackboard,
+    default_state_dir,
+    normalize_stance,
+    write_thought_file,
+)
+from window_capture import (  # noqa: E402
+    capture_window_png,
+    capture_window_rgb,
+    find_guest_window,
+    write_comparison_png,
+)
+
+# Stock protocol/actions.lua bitmask values
+BUTTON_BITS: dict[str, int] = {
+    "cast": 1,       # Attack1
+    "attack1": 1,
+    "primary": 2,    # Attack2
+    "attack2": 2,
+    "attack": 2,
+    "special": 4,    # Attack3
+    "attack3": 4,
+    "dash": 8,       # Rush
+    "rush": 8,
+    "use": 16,       # Use
+    "interact": 16,
+    "shout": 32,     # Shout
+    "hex": 32,
+}
+
+FORBIDDEN_CHEAT_VERBS: frozenset[str] = frozenset({
+    "god",
+    "kill-all",
+    "kill_all",
+    "killall",
+    "teleport",
+    "tp",
+    "reward-take",
+    "reward_take",
+    "state-set",
+    "state_set",
+    "noclip",
+    "cheat",
+})
+
+
+def default_trio_root() -> Path:
+    env = os.environ.get("H2T_TRIO_ROOT")
+    if env:
+        return Path(env)
+    return Path(os.environ.get("USERPROFILE", ".")) / "Hades2Together" / "trio-shared"
+
+
+def resolve_guest_profile(seat: int, trio_root: str | Path | None = None,
+                          profile_dir: str | Path | None = None) -> tuple[Path, Path | None]:
+    """Return (guest_h2t_dir, package_root) for the target guest seat ONLY."""
+    if profile_dir is not None:
+        return Path(profile_dir), None
+    if seat not in (1, 2):
+        raise ValueError(f"Guest seat must be 1 or 2, got {seat}")
+    store = Path(trio_root) if trio_root is not None else default_trio_root()
+    pkg = store / "package"
+    guest_dir = pkg / f"guest{seat}" / "profile" / "Hades2Together"
+    return guest_dir, pkg
+
+
+def screen_angle_deg(dx: float, dy: float) -> float:
+    """Stock Hades II angle frame: 0=right, 90=up (world y grows downward)."""
+    return round(math.degrees(math.atan2(-dy, dx)) % 360.0, 1)
+
+
+def normalize_vec(dx: float, dy: float) -> tuple[float, float]:
+    mag = math.hypot(dx, dy)
+    if mag < 1e-6:
+        return 0.0, 0.0
+    return max(-1.0, min(1.0, dx / mag)), max(-1.0, min(1.0, dy / mag))
+
+
+def _annotate_relative(items: list[dict[str, Any]], hx: float | None, hy: float | None) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        ix, iy = item.get("x"), item.get("y")
+        if hx is not None and hy is not None and isinstance(ix, (int, float)) and isinstance(iy, (int, float)):
+            dx = float(ix) - hx
+            dy = float(iy) - hy
+            row["dx"] = round(dx, 1)
+            row["dy"] = round(dy, 1)
+            row["dist"] = round(math.hypot(dx, dy), 1)
+            row["angleDeg"] = screen_angle_deg(dx, dy)
+        else:
+            row["dist"] = 999999.0
+        ux, uy = item.get("useX"), item.get("useY")
+        if hx is not None and hy is not None and isinstance(ux, (int, float)) and isinstance(uy, (int, float)):
+            udx = float(ux) - hx
+            udy = float(uy) - hy
+            row["useDx"] = round(udx, 1)
+            row["useDy"] = round(udy, 1)
+            row["useDist"] = round(math.hypot(udx, udy), 1)
+            row["useAngleDeg"] = screen_angle_deg(udx, udy)
+        elif "dx" in row and "dy" in row:
+            row["useDx"] = row["dx"]
+            row["useDy"] = row["dy"]
+            row["useDist"] = row["dist"]
+            row["useAngleDeg"] = row["angleDeg"]
+        out.append(row)
+    out.sort(key=lambda r: (r.get("dist", 999999.0), str(r.get("key") or r.get("id") or "")))
+    return out
+
+
+VIEWPORT_HALF_W = 1050.0
+VIEWPORT_HALF_H = 650.0
+IN_REACH_DIST = 180.0
+NEAR_DIST = 550.0
+
+# D107: Strictly strip internal enemy attack/skill/AI/cooldown fields (visible info only)
+FORBIDDEN_ENEMY_KEYS: frozenset[str] = frozenset({
+    "act",
+    "skills",
+    "attacks",
+    "aiState",
+    "ai_state",
+    "cooldowns",
+    "abilities",
+    "behavior",
+    "nextAttack",
+    "weapon",
+    "moveSet",
+})
+
+
+def _sanitize_enemy(e: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in e.items() if k not in FORBIDDEN_ENEMY_KEYS}
+
+
+def _in_viewport(
+    item: dict[str, Any],
+    cx: float | None,
+    cy: float | None,
+    half_w: float,
+    half_h: float,
+) -> bool:
+    if cx is None or cy is None:
+        return True
+    ix = item.get("useX") if isinstance(item.get("useX"), (int, float)) else item.get("x")
+    iy = item.get("useY") if isinstance(item.get("useY"), (int, float)) else item.get("y")
+    if not isinstance(ix, (int, float)) or not isinstance(iy, (int, float)):
+        return True
+    return abs(float(ix) - cx) <= half_w and abs(float(iy) - cy) <= half_h
+
+
+def effective_in_reach_dist(item: dict[str, Any] | None = None, kind: str = "") -> float:
+    """Return true interactable hold/inReach radius (respects door/object interactDistance up to 270px)."""
+    if isinstance(item, dict) and isinstance(item.get("interactDistance"), (int, float)):
+        interact_r = float(item["interactDistance"])
+        if kind == "door" or item.get("sub") == "hub_door" or item.get("func") in ("UseEscapeDoor", "DeathAreaSwitchRoom"):
+            return max(IN_REACH_DIST, min(interact_r * 0.92, 270.0))
+    return IN_REACH_DIST
+
+
+def _distance_tier(dist: float | None, reach_dist: float = IN_REACH_DIST) -> str:
+    if dist is None:
+        return "visible"
+    if dist <= reach_dist:
+        return "inReach"
+    if dist <= NEAR_DIST:
+        return "near"
+    return "visible"
+
+
+def _tier_interactables(
+    npcs: list[dict[str, Any]],
+    rewards: list[dict[str, Any]],
+    doors: list[dict[str, Any]],
+    shop_items: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    buckets: dict[str, list[dict[str, Any]]] = {"inReach": [], "near": [], "visible": []}
+    for kind, items in (("reward", rewards), ("door", doors), ("shop", shop_items), ("npc", npcs)):
+        for it in items:
+            eff_dist = it.get("useDist") if isinstance(it.get("useDist"), (int, float)) else it.get("dist")
+            reach_d = effective_in_reach_dist(it, kind)
+            tier = _distance_tier(float(eff_dist) if isinstance(eff_dist, (int, float)) else None, reach_dist=reach_d)
+            it["tier"] = tier
+            entry: dict[str, Any] = {
+                "kind": kind,
+                "id": it.get("id"),
+                "key": it.get("key"),
+                "type": it.get("type"),
+                "state": it.get("state"),
+                "interactable": it.get("interactable", True),
+                "dist": eff_dist,
+                "dx": it.get("useDx", it.get("dx")),
+                "dy": it.get("useDy", it.get("dy")),
+                "angleDeg": it.get("useAngleDeg", it.get("angleDeg")),
+                "tier": tier,
+            }
+            if isinstance(it.get("interactDistance"), (int, float)):
+                entry["interactDistance"] = float(it["interactDistance"])
+            if it.get("targetMap"):
+                entry["targetMap"] = it.get("targetMap")
+            if it.get("startingBiome"):
+                entry["startingBiome"] = it.get("startingBiome")
+            buckets[tier].append(entry)
+    for b in buckets.values():
+        b.sort(key=lambda r: (float(r.get("dist") or 999999.0), str(r.get("kind") or ""), str(r.get("id") or "")))
+    return buckets
+
+
+def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Transform raw guest-probe observation into D107 viewport-framed pure-player perspective."""
+    hero = raw.get("hero") if isinstance(raw.get("hero"), dict) else None
+    hx = float(hero["x"]) if hero and isinstance(hero.get("x"), (int, float)) else None
+    hy = float(hero["y"]) if hero and isinstance(hero.get("y"), (int, float)) else None
+
+    vp_raw = raw.get("viewport") if isinstance(raw.get("viewport"), dict) else {}
+    cx = float(vp_raw["centerX"]) if isinstance(vp_raw.get("centerX"), (int, float)) else hx
+    cy = float(vp_raw["centerY"]) if isinstance(vp_raw.get("centerY"), (int, float)) else hy
+    half_w = float(vp_raw["halfW"]) if isinstance(vp_raw.get("halfW"), (int, float)) else VIEWPORT_HALF_W
+    half_h = float(vp_raw["halfH"]) if isinstance(vp_raw.get("halfH"), (int, float)) else VIEWPORT_HALF_H
+    viewport = {"centerX": cx, "centerY": cy, "halfW": half_w, "halfH": half_h}
+
+    enemies_all = [_sanitize_enemy(e) for e in _annotate_relative(raw.get("enemies") or [], hx, hy)]
+    alive_enemies = [
+        e for e in enemies_all
+        if e.get("alive", True) and _in_viewport(e, cx, cy, half_w, half_h)
+    ]
+    allies = _annotate_relative(raw.get("allies") or [], hx, hy)
+    npcs = [n for n in _annotate_relative(raw.get("npcs") or [], hx, hy) if _in_viewport(n, cx, cy, half_w, half_h)]
+    rewards = [r for r in _annotate_relative(raw.get("rewards") or [], hx, hy) if _in_viewport(r, cx, cy, half_w, half_h)]
+    doors = [d for d in _annotate_relative(raw.get("doors") or [], hx, hy) if _in_viewport(d, cx, cy, half_w, half_h)]
+    shop_items = [s for s in _annotate_relative(raw.get("shopItems") or [], hx, hy) if _in_viewport(s, cx, cy, half_w, half_h)]
+    interactables = _tier_interactables(npcs, rewards, doors, shop_items)
+    projectiles = _annotate_relative(
+        [
+            p for p in (raw.get("projectiles") or [])
+            if isinstance(p, dict) and p.get("hostile", True) and _in_viewport(p, cx, cy, half_w, half_h)
+        ],
+        hx,
+        hy,
+    )
+
+    hero_summary = None
+    if hero:
+        hp = hero.get("hp")
+        mhp = hero.get("maxHp")
+        hp_pct = round(float(hp) / float(mhp), 3) if isinstance(hp, (int, float)) and isinstance(mhp, (int, float)) and mhp > 0 else None
+        hero_summary = {
+            "seat": hero.get("seat"),
+            "x": hero.get("x"),
+            "y": hero.get("y"),
+            "facing": hero.get("facing"),
+            "hp": hp,
+            "maxHp": mhp,
+            "hpPct": hp_pct,
+            "mana": hero.get("mana"),
+            "maxMana": hero.get("maxMana"),
+            "lastStands": hero.get("lastStands"),
+            "weapon": hero.get("weapon"),
+            "traits": hero.get("traits") or [],
+            "alive": hero.get("alive", True),
+            "blocked": hero.get("blocked"),
+            "inputAllowed": hero.get("inputAllowed", True),
+        }
+
+    nc_raw = raw.get("nearbyClearance")
+    nearby_clearance = nc_raw if isinstance(nc_raw, dict) else None
+
+    modals = raw.get("modals") if isinstance(raw.get("modals"), dict) else {}
+    view: dict[str, Any] = {
+        "schema": raw.get("schema", 1),
+        "ts": raw.get("ts"),
+        "connection": raw.get("connection"),
+        "seat": raw.get("seat"),
+        "tick": raw.get("tick"),
+        "room": raw.get("room"),
+        "viewport": viewport,
+        "hero": hero_summary,
+        "nearbyClearance": nearby_clearance,
+        "wallet": raw.get("wallet") or {},
+        "enemyCount": len(alive_enemies),
+        "enemies": alive_enemies,
+        "npcs": npcs,
+        "rewards": rewards,
+        "doors": doors,
+        "shopItems": shop_items,
+        "interactables": interactables,
+        "allies": allies,
+        "hostileProjectiles": projectiles,
+        "bossBars": raw.get("bossBars") or [],
+        "events": raw.get("events") or [],
+        "modals": modals,
+        "thought": raw.get("thought"),
+    }
+    if screenshot_info is not None:
+        view["screenshot"] = screenshot_info
+    return view
+
+
+def inspect_self(view: dict[str, Any]) -> dict[str, Any]:
+    """D107 read-only self-inspection snapshot for FastBrain / SlowBrain (own seat only)."""
+    hero = view.get("hero") if isinstance(view.get("hero"), dict) else {}
+    room = view.get("room") if isinstance(view.get("room"), dict) else {}
+    return {
+        "seat": view.get("seat"),
+        "connection": view.get("connection"),
+        "room": {
+            "name": room.get("name"),
+            "hubLocal": room.get("hubLocal"),
+            "encounterActive": room.get("encounterActive"),
+            "exitsUnlocked": room.get("exitsUnlocked"),
+        },
+        "hp": hero.get("hp"),
+        "maxHp": hero.get("maxHp"),
+        "hpPct": hero.get("hpPct"),
+        "mana": hero.get("mana"),
+        "maxMana": hero.get("maxMana"),
+        "lastStands": hero.get("lastStands"),
+        "weapon": hero.get("weapon"),
+        "traits": hero.get("traits") or [],
+        "wallet": view.get("wallet") or {},
+        "alive": hero.get("alive", True),
+        "blocked": hero.get("blocked"),
+        "nearbyClearance": view.get("nearbyClearance"),
+    }
+
+
+def _format_clearance_line(nc: dict[str, Any] | None) -> str | None:
+    if not isinstance(nc, dict):
+        return None
+    open_d = nc.get("open") or []
+    blk_d = nc.get("blocked") or []
+    los = nc.get("targetProjectileLos")
+    los_s = f" targetProjectileLos={los}" if los is not None else ""
+    return f"NearbyClearance: open={open_d} blocked={blk_d}{los_s}"
+
+
+def format_observe_text(view: dict[str, Any]) -> str:
+    """Compact pure-player text representation for terminal & SlowBrain LLM prompts."""
+    room = view.get("room") or {}
+    hero = view.get("hero") or {}
+    lines = [
+        f"Seat {view.get('seat')} | Conn={view.get('connection')} | Room={room.get('name')} (hubLocal={room.get('hubLocal')}, inst={room.get('inst')}, combat={room.get('encounterActive')}, done={room.get('encounterDone')}, exitsUnlocked={room.get('exitsUnlocked')})",
+        f"Hero: HP={hero.get('hp')}/{hero.get('maxHp')} ({hero.get('hpPct')}) Mana={hero.get('mana')}/{hero.get('maxMana')} LastStands={hero.get('lastStands')} Weapon={hero.get('weapon')} Facing={hero.get('facing')} Alive={hero.get('alive')} Blocked={hero.get('blocked')}",
+    ]
+    traits = hero.get("traits") or []
+    if traits:
+        lines.append("Traits: " + ", ".join(
+            f"{t.get('name')}({t.get('rarity') or 'Common'},Lv{t.get('level') or 1})"
+            for t in traits[:10] if isinstance(t, dict)
+        ))
+    nc_line = _format_clearance_line(view.get("nearbyClearance"))
+    if nc_line:
+        lines.append(nc_line)
+    allies = view.get("allies") or []
+    if allies:
+        lines.append("Allies: " + "; ".join(
+            f"Seat{a.get('seat')}(dist={a.get('dist')}, rel=({a.get('dx')},{a.get('dy')}), alive={a.get('alive')})"
+            for a in allies[:4]
+        ))
+    if view.get("wallet"):
+        wallet_str = ", ".join(f"{k}={v}" for k, v in sorted(view["wallet"].items()))
+        lines.append(f"Wallet: {wallet_str}")
+    enemies = view.get("enemies") or []
+    if enemies:
+        lines.append(f"Enemies ({len(enemies)}, visible in viewport):")
+        for e in enemies[:8]:
+            lines.append(
+                f"  - {e.get('type')} dist={e.get('dist')} rel=({e.get('dx')},{e.get('dy')}) ang={e.get('angleDeg')} hp={e.get('hp')}/{e.get('maxHp')} arm={e.get('armor', 0)}"
+            )
+    else:
+        lines.append("Enemies: none")
+    inter = view.get("interactables")
+    if isinstance(inter, dict):
+        def _fmt_it(it: dict[str, Any]) -> str:
+            extra = ""
+            if it.get("targetMap"):
+                extra += f",to={it.get('targetMap')}"
+            if it.get("startingBiome"):
+                extra += f",biome={it.get('startingBiome')}"
+            return f"{it.get('kind')}:{it.get('type')}#{it.get('id')}(dist={it.get('dist')}{extra},rel=({it.get('dx')},{it.get('dy')}))"
+        for label, key in (("InReach(<=180px)", "inReach"), ("Near(180-550px)", "near"), ("Visible(>550px)", "visible")):
+            arr_it = inter.get(key) or []
+            if arr_it:
+                lines.append(f"{label}: " + "; ".join(_fmt_it(x) for x in arr_it[:6]))
+    doors = view.get("doors") or []
+    if doors:
+        def _door_desc(d: dict[str, Any]) -> str:
+            extra = ""
+            if d.get("targetMap"):
+                extra += f", to={d.get('targetMap')}"
+            if d.get("startingBiome"):
+                extra += f", biome={d.get('startingBiome')}"
+            return f"{d.get('type')}#{d.get('id')}(st={d.get('state')}{extra}, tier={d.get('tier', 'visible')}, dist={d.get('useDist', d.get('dist'))}, rel=({d.get('useDx', d.get('dx'))},{d.get('useDy', d.get('dy'))}))"
+        lines.append("Doors: " + "; ".join(_door_desc(d) for d in doors[:6]))
+    modals = view.get("modals") or {}
+    if modals.get("roomIntroActive"):
+        lines.append(f"MODAL ROOM_INTRO: active (fn={modals.get('roomIntroFn')}, banner={modals.get('roomIntroBanner')})")
+    if modals.get("boon"):
+        bm = modals["boon"]
+        opts = ", ".join(
+            f"[{o.get('index')}] {o.get('displayName') or o.get('name')} ({o.get('name')}, {o.get('rarity')})"
+            for o in (bm.get("options") or [])
+        )
+        lines.append(f"MODAL BOON ({bm.get('lootDisplayName') or bm.get('loot')}): {opts}")
+    if modals.get("dialogue"):
+        lines.append("MODAL DIALOGUE: active")
+    if modals.get("exitVote"):
+        lines.append(f"MODAL EXIT_VOTE: {modals['exitVote']}")
+    if modals.get("cutsceneLock"):
+        lines.append("MODAL CUTSCENE_LOCK: active")
+    game_events = view.get("events") or []
+    if game_events:
+        lines.append(
+            "RecentEvents: "
+            + "; ".join(f"#{e.get('seq')} {e.get('kind')}:{e.get('summary')}" for e in game_events[-3:])
+        )
+    return "\n".join(lines)
+
+
+def format_fast_observe_text(view: dict[str, Any]) -> str:
+    """D107 FastBrain view: minimal close-range sensing out of combat; viewport enemies + LOS in combat."""
+    room = view.get("room") or {}
+    hero = view.get("hero") or {}
+    lines = [
+        f"Room={room.get('name')} (hubLocal={room.get('hubLocal')}, combat={room.get('encounterActive')}) | Hero: HP={hero.get('hp')}/{hero.get('maxHp')} Facing={hero.get('facing')} Blocked={hero.get('blocked')}",
+    ]
+    nc = view.get("nearbyClearance")
+    nc_line = _format_clearance_line(nc)
+    if nc_line:
+        lines.append(nc_line)
+        if isinstance(nc, dict) and isinstance(nc.get("freeDistPx"), dict):
+            lines.append("FreeDistPx: " + json.dumps(nc["freeDistPx"], ensure_ascii=False))
+    inter = view.get("interactables") if isinstance(view.get("interactables"), dict) else {}
+    in_reach = inter.get("inReach") or []
+    near = inter.get("near") or []
+    if in_reach:
+        lines.append("InReach(<=180px): " + "; ".join(f"{x.get('kind')}:{x.get('type')}#{x.get('id')}(dist={x.get('dist')})" for x in in_reach[:4]))
+    if near:
+        lines.append("Near(180-550px): " + "; ".join(f"{x.get('kind')}:{x.get('type')}#{x.get('id')}(dist={x.get('dist')},rel=({x.get('dx')},{x.get('dy')}))" for x in near[:4]))
+    enemies = view.get("enemies") or []
+    if enemies:
+        lines.append(f"VisibleEnemies ({len(enemies)}):")
+        for e in enemies[:6]:
+            lines.append(
+                f"  - {e.get('type')} key={e.get('key')} dist={e.get('dist')} rel=({e.get('dx')},{e.get('dy')}) hp={e.get('hp')}/{e.get('maxHp')} arm={e.get('armor', 0)}"
+            )
+        projs = view.get("hostileProjectiles") or []
+        if projs:
+            lines.append(f"HostileProjectiles: {len(projs)} nearest dist={projs[0].get('dist')}")
+    return "\n".join(lines)
+
+
+def _atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_bytes(text.encode(encoding))
+    for attempt in range(30):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 29:
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(0.008)
+
+
+def _read_json_retry(path: Path, attempts: int = 15) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    for idx in range(attempts):
+        try:
+            raw = path.read_text(encoding="utf-8")
+            if raw.strip():
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    return data
+        except (PermissionError, OSError, json.JSONDecodeError):
+            pass
+        if idx < attempts - 1:
+            time.sleep(0.015)
+    return None
+
+
+class PlayerSeatClient:
+    """Pure-player controller bound to ONE guest seat (never touches authority)."""
+
+    def __init__(
+        self,
+        seat: int = 1,
+        trio_root: str | Path | None = None,
+        profile_dir: str | Path | None = None,
+        state_dir: str | Path | None = None,
+        duo_chat_path: str | Path | None = None,
+    ):
+        self.seat = int(seat)
+        self.profile_dir, self.package_root = resolve_guest_profile(self.seat, trio_root, profile_dir)
+        self.blackboard = Blackboard(state_dir or default_state_dir(), duo_chat_path=duo_chat_path)
+        self._cmd_id = int(time.time() * 1000)
+
+    def _next_id(self) -> int:
+        self._cmd_id = max(self._cmd_id + 1, int(time.time() * 1000))
+        return self._cmd_id
+
+    # ----------------------------------------------------------- observation --
+
+    def read_raw_observe(self) -> dict[str, Any]:
+        obs_path = self.profile_dir / "player-observe.json"
+        data = _read_json_retry(obs_path)
+        if data is None:
+            raise FileNotFoundError(
+                f"Pure-player observation file not found or unreadable: {obs_path}. "
+                "Ensure trio is running and reloaded with guest-probe.lua."
+            )
+        return data
+
+    def observe(self, capture: bool = False, screenshot_path: Path | None = None,
+                max_width: int = 640) -> dict[str, Any]:
+        raw = self.read_raw_observe()
+        shot = None
+        if capture:
+            shot = self.capture_screenshot(out_path=screenshot_path, max_width=max_width)
+        return build_player_view(raw, screenshot_info=shot)
+
+    def capture_screenshot(self, out_path: Path | None = None, max_width: int = 640) -> dict[str, Any]:
+        hwnd, title = find_guest_window(self.package_root, self.seat)
+        if hwnd is None:
+            return {"ok": False, "error": f"guest{self.seat}_window_not_found"}
+        target = out_path or (self.blackboard.root / "screenshots" / f"guest{self.seat}_{int(time.time() * 1000)}.png")
+        res = capture_window_png(hwnd, target, max_width=max_width)
+        res["windowTitle"] = title
+        return res
+
+    def capture_frame_rgb(self, max_width: int = 440) -> dict[str, Any]:
+        hwnd, title = find_guest_window(self.package_root, self.seat)
+        if hwnd is None:
+            return {"ok": False, "error": f"guest{self.seat}_window_not_found"}
+        res = capture_window_rgb(hwnd, max_width=max_width)
+        res["windowTitle"] = title
+        return res
+
+    def write_comparison_screenshot(
+        self,
+        prev_frame: dict[str, Any],
+        curr_frame: dict[str, Any],
+        out_path: Path | None = None,
+    ) -> dict[str, Any]:
+        if not (prev_frame.get("ok") and curr_frame.get("ok")):
+            return {"ok": False, "error": "invalid_frames"}
+        if prev_frame.get("width") != curr_frame.get("width") or prev_frame.get("height") != curr_frame.get("height"):
+            return {"ok": False, "error": "frame_size_mismatch"}
+        target = out_path or (self.blackboard.root / "screenshots" / f"guest{self.seat}_cmp_{int(time.time() * 1000)}.png")
+        return write_comparison_png(
+            prev_frame["rgb"],
+            curr_frame["rgb"],
+            int(curr_frame["width"]),
+            int(curr_frame["height"]),
+            target,
+        )
+
+    # ------------------------------------------------------ pure-player pad --
+
+    def send_pad(
+        self,
+        move_x: float,
+        move_y: float,
+        buttons: int = 0,
+        seconds: float = 0.35,
+        aim_deg: float | None = None,
+    ) -> dict[str, Any]:
+        mx = max(-1.0, min(1.0, float(move_x)))
+        my = max(-1.0, min(1.0, float(move_y)))
+        btn = int(buttons)
+        if btn < 0 or btn > 63:
+            raise ValueError(f"Invalid pure-player combat button mask: {btn}")
+        sec = max(0.02, min(10.0, float(seconds)))
+        cid = self._next_id()
+        tail = f" {float(aim_deg) % 360.0:.1f}" if aim_deg is not None else ""
+        text = f"{cid}\n{mx:.3f} {my:.3f} {btn} {sec:.3f}{tail}\n"
+        _atomic_write_text(self.profile_dir / "own-input.txt", text, encoding="ascii")
+        return {
+            "ok": True,
+            "id": cid,
+            "moveX": round(mx, 3),
+            "moveY": round(my, 3),
+            "buttons": btn,
+            "seconds": round(sec, 3),
+            "aimDeg": round(float(aim_deg) % 360.0, 1) if aim_deg is not None else None,
+        }
+
+    def send_pad_segments(self, segments: list[tuple[float, float, int, float, float | None]]) -> dict[str, Any]:
+        """Write a multi-segment pure-player input script to own-input.txt."""
+        cid = self._next_id()
+        lines = [str(cid)]
+        for mx, my, btn, sec, aim in segments:
+            mx_c = max(-1.0, min(1.0, float(mx)))
+            my_c = max(-1.0, min(1.0, float(my)))
+            btn_i = int(btn)
+            if btn_i < 0 or btn_i > 63:
+                raise ValueError(f"Invalid button mask: {btn_i}")
+            sec_c = max(0.02, min(10.0, float(sec)))
+            tail = f" {float(aim) % 360.0:.1f}" if aim is not None else ""
+            lines.append(f"{mx_c:.3f} {my_c:.3f} {btn_i} {sec_c:.3f}{tail}")
+        _atomic_write_text(self.profile_dir / "own-input.txt", "\n".join(lines) + "\n", encoding="ascii")
+        return {"ok": True, "id": cid, "segments": len(segments)}
+
+    def stop(self) -> dict[str, Any]:
+        cid = self._next_id()
+        # Explicit short neutral release frame so SubmitLocalPad & authority always receive (0, 0, 0)
+        _atomic_write_text(self.profile_dir / "own-input.txt", f"{cid}\n0.000 0.000 0 0.050\n", encoding="ascii")
+        return {"ok": True, "id": cid, "stopped": True}
+
+    def move(self, dx: float, dy: float, seconds: float = 0.35, aim_deg: float | None = None,
+             dash: bool = False) -> dict[str, Any]:
+        nx, ny = normalize_vec(dx, dy)
+        btn = BUTTON_BITS["dash"] if dash else 0
+        return self.send_pad(nx, ny, buttons=btn, seconds=seconds, aim_deg=aim_deg)
+
+    def attack(self, kind: str = "primary", dx: float = 0.0, dy: float = 0.0,
+               aim_deg: float | None = None, seconds: float = 0.22) -> dict[str, Any]:
+        k = kind.strip().lower()
+        if k not in BUTTON_BITS:
+            raise ValueError(f"Unknown attack/button kind: {kind}")
+        nx, ny = normalize_vec(dx, dy)
+        if aim_deg is None and (abs(nx) > 1e-3 or abs(ny) > 1e-3):
+            aim_deg = screen_angle_deg(nx, ny)
+        # Keep slight facing deflection along aim while swinging/casting
+        return self.send_pad(nx * 0.25, ny * 0.25, buttons=BUTTON_BITS[k], seconds=seconds, aim_deg=aim_deg)
+
+    def use(self, seconds: float = 0.25) -> dict[str, Any]:
+        return self.send_pad(0.0, 0.0, buttons=BUTTON_BITS["use"], seconds=seconds)
+
+    # ---------------------------------------------------- pure-player modals --
+
+    def _send_file_rpc(self, cmd_file: str, reply_file: str, body: str,
+                       timeout: float = 3.0) -> dict[str, Any]:
+        cid = self._next_id()
+        line = f"{cid} {body}\n"
+        _atomic_write_text(self.profile_dir / cmd_file, line, encoding="ascii")
+        reply_path = self.profile_dir / reply_file
+        deadline = time.monotonic() + timeout
+        prefix = f"{cid} "
+        while time.monotonic() < deadline:
+            if reply_path.exists():
+                try:
+                    txt = reply_path.read_text(encoding="utf-8", errors="replace").strip()
+                    if txt.startswith(prefix):
+                        rest = txt[len(prefix):]
+                        return {"ok": rest.startswith("ok"), "id": cid, "reply": txt}
+                except OSError:
+                    pass
+            time.sleep(0.04)
+        return {"ok": False, "id": cid, "reply": "timeout"}
+
+    def boon_choose(self, choice: str | int, opportunity: str | None = None,
+                    timeout: float = 3.0) -> dict[str, Any]:
+        """Choose a boon option purely through this guest's BoonMenu/Client:chooseBoon."""
+        s = str(choice).strip()
+        if s.isdigit():
+            return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", f"click boon {s}", timeout=timeout)
+        body = f"boon {s}" + (f" {opportunity}" if opportunity else "")
+        return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", body, timeout=timeout)
+
+    def door_vote(self, op: str, door_id: int | None = None, timeout: float = 3.0) -> dict[str, Any]:
+        op_clean = op.strip().lower()
+        if op_clean not in ("start", "confirm", "cancel"):
+            raise ValueError(f"door_vote op must be start|confirm|cancel, got {op}")
+        body = op_clean if door_id is None else f"{op_clean} {int(door_id)}"
+        return self._send_file_rpc("exit-vote.txt", "exit-vote-reply.txt", body, timeout=timeout)
+
+    def talk(self, op: str = "advance", k: int | None = None, timeout: float = 3.0) -> dict[str, Any]:
+        op_clean = op.strip().lower()
+        if op_clean not in ("advance", "vote", "choose"):
+            raise ValueError(f"talk op must be advance|vote|choose, got {op}")
+        body = op_clean if k is None else f"{op_clean} {int(k)}"
+        return self._send_file_rpc("talk.txt", "talk-reply.txt", body, timeout=timeout)
+
+    def cutscene_skip(self, timeout: float = 3.0) -> dict[str, Any]:
+        return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", "cutscene skip", timeout=timeout)
+
+    def runclear_close(self, timeout: float = 3.0) -> dict[str, Any]:
+        return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", "runclear close", timeout=timeout)
+
+    # ---------------------------------------------- local overhead thought --
+
+    def set_thought(
+        self,
+        text: str,
+        stance: str = "balanced",
+        ttl: float = 20.0,
+        persona_tag: str | None = None,
+    ) -> dict[str, Any]:
+        cid = self._next_id()
+        return write_thought_file(
+            self.profile_dir,
+            text=text,
+            stance=stance,
+            ttl=ttl,
+            thought_id=cid,
+            persona_tag=persona_tag,
+        )
+
+    def clear_thought(self) -> dict[str, Any]:
+        cid = self._next_id()
+        return write_thought_file(self.profile_dir, text="", stance="clear", ttl=0.0, thought_id=cid)
+
+    def inspect_self(self) -> dict[str, Any]:
+        """D107 read-only self-inspection tool returning own HP/Mana/LastStands/Weapon/Traits/Wallet/Clearance."""
+        return inspect_self(self.observe(capture=False))
+
+
+def _reject_cheat_if_any(argv: list[str]) -> None:
+    for token in argv:
+        low = token.strip().lower()
+        if low in FORBIDDEN_CHEAT_VERBS:
+            raise SystemExit(
+                f"REFUSED: '{token}' is a cheat/authority primitive forbidden in pure-player CLI (D094)."
+            )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="player",
+        description="H2T D094 Pure-Player Perspective CLI (strictly zero cheat primitives).",
+    )
+    parser.add_argument("--seat", type=int, default=1, choices=(1, 2), help="Guest seat number (1 or 2)")
+    parser.add_argument("--trio-root", default=None, help="Override trio root directory")
+    parser.add_argument("--profile-dir", default=None, help="Override guest Hades2Together directory")
+    parser.add_argument("--state-dir", default=None, help="Override blackboard state directory")
+
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_obs = sub.add_parser("observe", help="Read pure-player view from this guest seat")
+    p_obs.add_argument("--capture", action="store_true", help="Also capture this guest's own window PNG")
+    p_obs.add_argument("--out", default=None, help="Optional screenshot PNG path")
+    p_obs.add_argument("--format", choices=("json", "text"), default="json")
+
+    sub.add_parser("inspect-self", help="Read-only self-inspection (HP/Mana/LastStands/Weapon/Traits/Wallet/Clearance)")
+
+    p_shot = sub.add_parser("screenshot", help="Capture ONLY this guest seat's own game window PNG")
+    p_shot.add_argument("--out", default=None)
+    p_shot.add_argument("--max-width", type=int, default=640)
+
+    p_move = sub.add_parser("move", help="Send pure-player stick movement (optionally with Rush dash)")
+    p_move.add_argument("--dx", type=float, required=True)
+    p_move.add_argument("--dy", type=float, required=True)
+    p_move.add_argument("--seconds", type=float, default=0.35)
+    p_move.add_argument("--aim", type=float, default=None)
+    p_move.add_argument("--dash", action="store_true")
+
+    p_atk = sub.add_parser("attack", help="Send pure-player combat button input")
+    p_atk.add_argument("--kind", default="primary", choices=sorted(set(BUTTON_BITS.keys())))
+    p_atk.add_argument("--dx", type=float, default=0.0)
+    p_atk.add_argument("--dy", type=float, default=0.0)
+    p_atk.add_argument("--aim", type=float, default=None)
+    p_atk.add_argument("--seconds", type=float, default=0.22)
+
+    p_use = sub.add_parser("use", help="Press stock Use/Interact button")
+    p_use.add_argument("--seconds", type=float, default=0.25)
+
+    sub.add_parser("stop", help="Release all movement and combat inputs")
+
+    p_boon = sub.add_parser("boon", help="Choose a boon option via guest UI")
+    p_boon.add_argument("action", choices=("choose",))
+    p_boon.add_argument("choice", help="1-based option index or boon trait name")
+    p_boon.add_argument("--opportunity", default=None)
+
+    p_door = sub.add_parser("door", help="Vote on exit door via guest exit-vote channel")
+    p_door.add_argument("op", choices=("start", "confirm", "cancel"))
+    p_door.add_argument("door_id", nargs="?", type=int, default=None)
+
+    p_talk = sub.add_parser("talk", help="Advance or vote in dialogue")
+    p_talk.add_argument("op", choices=("advance", "vote", "choose"))
+    p_talk.add_argument("choice", nargs="?", type=int, default=None)
+
+    p_cut = sub.add_parser("cutscene", help="Skip active cutscene via guest UI")
+    p_cut.add_argument("action", choices=("skip",))
+
+    p_th = sub.add_parser("thought", help="Update pure-local overhead thought & stance display on ownHero")
+    p_th.add_argument("action", choices=("set", "clear"))
+    p_th.add_argument("--text", default="")
+    p_th.add_argument("--stance", default="balanced")
+    p_th.add_argument("--ttl", type=float, default=20.0)
+
+    p_plan = sub.add_parser("plan", help="Read or patch shared blackboard strategic plan")
+    p_plan.add_argument("action", choices=("read", "write"))
+    p_plan.add_argument("--json", dest="patch_json", default=None)
+    p_plan.add_argument("--stance", default=None)
+    p_plan.add_argument("--thought", default=None)
+    p_plan.add_argument("--sync-overhead", action="store_true")
+
+    p_ev = sub.add_parser("event", help="Push or read shared blackboard events")
+    p_ev.add_argument("action", choices=("push", "read"))
+    p_ev.add_argument("--kind", default="note")
+    p_ev.add_argument("--summary", default="")
+    p_ev.add_argument("--priority", default="normal")
+    p_ev.add_argument("--consumer", default=None)
+    p_ev.add_argument("--advance", action="store_true")
+
+    p_voice = sub.add_parser("voice", help="Read high-dBFS voice segments from blackboard")
+    p_voice.add_argument("--consumer", default="fast")
+    p_voice.add_argument("--advance", action="store_true")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    _reject_cheat_if_any(raw_argv)
+    parser = build_parser()
+    args = parser.parse_args(raw_argv)
+
+    client = PlayerSeatClient(
+        seat=args.seat,
+        trio_root=args.trio_root,
+        profile_dir=args.profile_dir,
+        state_dir=args.state_dir,
+    )
+
+    if args.cmd == "observe":
+        view = client.observe(
+            capture=args.capture,
+            screenshot_path=Path(args.out) if args.out else None,
+        )
+        if args.format == "text":
+            print(format_observe_text(view))
+        else:
+            print(json.dumps(view, ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "inspect-self":
+        print(json.dumps(client.inspect_self(), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "screenshot":
+        res = client.capture_screenshot(
+            out_path=Path(args.out) if args.out else None,
+            max_width=args.max_width,
+        )
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "move":
+        res = client.move(args.dx, args.dy, seconds=args.seconds, aim_deg=args.aim, dash=args.dash)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    if args.cmd == "attack":
+        res = client.attack(args.kind, dx=args.dx, dy=args.dy, aim_deg=args.aim, seconds=args.seconds)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    if args.cmd == "use":
+        res = client.use(seconds=args.seconds)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    if args.cmd == "stop":
+        print(json.dumps(client.stop(), ensure_ascii=False))
+        return 0
+    if args.cmd == "boon":
+        res = client.boon_choose(args.choice, opportunity=args.opportunity)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "door":
+        res = client.door_vote(args.op, door_id=args.door_id)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "talk":
+        res = client.talk(args.op, k=args.choice)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "cutscene":
+        res = client.cutscene_skip()
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "thought":
+        if args.action == "clear":
+            res = client.clear_thought()
+        else:
+            res = client.set_thought(args.text, stance=args.stance, ttl=args.ttl)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    if args.cmd == "plan":
+        if args.action == "read":
+            print(json.dumps(client.blackboard.read_plan(), ensure_ascii=False, indent=2))
+            return 0
+        patch: dict[str, Any] = json.loads(args.patch_json) if args.patch_json else {}
+        if args.stance:
+            patch.setdefault("combatTactic", {})["stance"] = normalize_stance(args.stance)
+            patch["thoughtStance"] = normalize_stance(args.stance)
+        if args.thought:
+            patch["thought"] = args.thought
+        updated = client.blackboard.write_plan(patch, source="cli")
+        if args.sync_overhead and updated.get("thought"):
+            st = updated.get("thoughtStance") or (updated.get("combatTactic") or {}).get("stance", "balanced")
+            client.set_thought(updated["thought"], stance=st, ttl=float(updated.get("thoughtTtl") or 20.0))
+        print(json.dumps(updated, ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "event":
+        if args.action == "push":
+            ev = client.blackboard.push_event(args.kind, args.summary, priority=args.priority)
+            print(json.dumps(ev, ensure_ascii=False))
+            return 0
+        rows = client.blackboard.read_events(consumer=args.consumer, advance=args.advance)
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "voice":
+        rows = client.blackboard.read_voice_segments(consumer=args.consumer, advance=args.advance)
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
