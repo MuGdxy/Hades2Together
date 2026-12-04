@@ -2143,3 +2143,418 @@ fn d129_update_setup_exe_matching_handoff_registry_sync_and_mod_install() {
     .unwrap();
     assert!(ready.ready, "expected ready after mod install, got {:?}", ready.issues);
 }
+
+#[test]
+fn d130_mock_auth_web_lobby_status_steam_actions_and_fallback() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use h2t_core::room::{poll_authority_lobby_status, send_authority_steam_action};
+
+    #[derive(Clone)]
+    struct MockState {
+        status_json: String,
+        steam_resp_json: String,
+        recorded_requests: Vec<(String, String, String, String)>, // (req_line, origin, content_type, body)
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+
+    let status_with_steam = serde_json::json!({
+        "role": "serve",
+        "onlineCount": 2,
+        "maxPlayers": 4,
+        "steam": {
+            "available": true,
+            "state": "hosting",
+            "lobbyId": "109775241000012345",
+            "hostSteamId64": "76561198000012345",
+            "user": {
+                "name": "HostMelinoe",
+                "steamId64": "76561198000012345"
+            },
+            "members": [
+                { "name": "HostMelinoe", "steamId64": "76561198000012345", "owner": true },
+                { "name": "FriendZagreus", "steamId64": "76561198000099999", "owner": false }
+            ],
+            "steamPeers": 1
+        },
+        "seats": [
+            { "seat": 1, "name": "HostMelinoe", "online": true },
+            { "seat": 2, "name": "FriendZagreus", "online": true },
+            { "seat": 3, "name": "Melinoe-AI", "online": true },
+            { "seat": 4, "name": "OfflineGhost", "online": false }
+        ]
+    })
+    .to_string();
+
+    let state = Arc::new(Mutex::new(MockState {
+        status_json: status_with_steam,
+        steam_resp_json: serde_json::json!({ "ok": true, "steam": { "state": "hosting" } })
+            .to_string(),
+        recorded_requests: Vec::new(),
+    }));
+
+    let server_state = Arc::clone(&state);
+    let server_handle = thread::spawn(move || {
+        // Serve 3 expected HTTP requests cleanly then exit.
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let hdr_str = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr_str.lines().skip(1) {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(hend) = header_end {
+                    if buf.len() >= hend + content_len {
+                        break;
+                    }
+                }
+            }
+
+            let hend = header_end.unwrap_or(buf.len());
+            let hdr_text = String::from_utf8_lossy(&buf[..hend]).to_string();
+            let body_text = String::from_utf8_lossy(&buf[hend..]).to_string();
+            let req_line = hdr_text.lines().next().unwrap_or("").to_string();
+            let mut origin = String::new();
+            let mut ct = String::new();
+            for line in hdr_text.lines().skip(1) {
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("origin") {
+                        origin = v.trim().to_string();
+                    } else if k.trim().eq_ignore_ascii_case("content-type") {
+                        ct = v.trim().to_string();
+                    }
+                }
+            }
+
+            let (status_line, resp_body) = {
+                let mut guard = server_state.lock().unwrap();
+                guard
+                    .recorded_requests
+                    .push((req_line.clone(), origin.clone(), ct.clone(), body_text.clone()));
+                if req_line.starts_with("GET /api/status ") {
+                    ("HTTP/1.1 200 OK", guard.status_json.clone())
+                } else if req_line.starts_with("POST /api/steam ") {
+                    // Enforce same-origin Origin header matching src/authority/web.lua originAllowed!
+                    let expected_origin = format!("http://{addr}");
+                    if !origin.eq_ignore_ascii_case(&expected_origin) {
+                        (
+                            "HTTP/1.1 403 Forbidden",
+                            r#"{"ok":false,"error":"cross-origin request forbidden"}"#.to_string(),
+                        )
+                    } else if !ct.to_ascii_lowercase().starts_with("application/json") {
+                        (
+                            "HTTP/1.1 415 Unsupported Media Type",
+                            r#"{"ok":false,"error":"Content-Type must be application/json"}"#
+                                .to_string(),
+                        )
+                    } else {
+                        ("HTTP/1.1 200 OK", guard.steam_resp_json.clone())
+                    }
+                } else {
+                    ("HTTP/1.1 404 Not Found", r#"{"ok":false}"#.to_string())
+                }
+            };
+
+            let resp = format!(
+                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    // 1. Poll live Steam lobby status -> parses Steam members + deduplicates seats + builds steam:// URI
+    let live = poll_authority_lobby_status(
+        &base_url,
+        ConnectionMode::Steam,
+        "192.168.1.50",
+        27780,
+        4,
+        true,
+        false,
+    );
+    assert!(live.reachable);
+    assert!(live.authority_running);
+    assert!(!live.game_client_running);
+    assert!(live.steam_available);
+    assert_eq!(live.steam_state, "hosting");
+    assert_eq!(live.lobby_id.as_deref(), Some("109775241000012345"));
+    assert_eq!(live.host_steam_id64.as_deref(), Some("76561198000012345"));
+    assert_eq!(live.host_name.as_deref(), Some("HostMelinoe"));
+    assert_eq!(
+        live.invite_uri.as_deref(),
+        Some("steam://joinlobby/1145350/109775241000012345/76561198000012345")
+    );
+    assert_eq!(
+        live.h2t_uri.as_deref(),
+        Some("h2t://join?mode=steam&lobby=109775241000012345&host=76561198000012345&vport=27780")
+    );
+    assert_eq!(live.max_players, 4);
+    // Deduplicated: HostMelinoe (steam+seat1), FriendZagreus (steam+seat2), Melinoe-AI (seat3); OfflineGhost skipped!
+    assert_eq!(live.member_count, 3);
+    assert_eq!(live.members.len(), 3);
+    assert_eq!(live.members[0].name, "HostMelinoe");
+    assert!(live.members[0].is_owner);
+    assert_eq!(live.members[0].kind, "host");
+    assert_eq!(live.members[0].seat, Some(1));
+    assert_eq!(live.members[1].name, "FriendZagreus");
+    assert!(!live.members[1].is_owner);
+    assert_eq!(live.members[1].kind, "friend");
+    assert_eq!(live.members[1].seat, Some(2));
+    assert_eq!(live.members[2].name, "Melinoe-AI");
+    assert_eq!(live.members[2].kind, "ai");
+    assert_eq!(live.members[2].seat, Some(3));
+
+    // 2. POST /api/steam enforces action whitelist & sends same-origin Origin header
+    let bad_action = send_authority_steam_action(&base_url, "drop_tables", None, None).unwrap_err();
+    assert_eq!(bad_action.code_str(), "invalid_steam_action");
+    assert_eq!(bad_action.exit_code(), ExitCode::ValidationError);
+
+    let act_res =
+        send_authority_steam_action(&base_url, "invite", Some(4), Some("friends_only")).unwrap();
+    assert_eq!(act_res.get("ok").and_then(|v| v.as_bool()), Some(true));
+
+    // 3. Steam unavailable graceful degradation -> falls back to h2t://join?mode=lan...
+    {
+        let mut guard = state.lock().unwrap();
+        guard.status_json = serde_json::json!({
+            "role": "serve",
+            "onlineCount": 1,
+            "maxPlayers": 3,
+            "steam": {
+                "available": false,
+                "state": "unavailable",
+                "members": []
+            },
+            "seats": [
+                { "seat": 1, "name": "LanHost", "online": true }
+            ]
+        })
+        .to_string();
+    }
+    let degraded = poll_authority_lobby_status(
+        &base_url,
+        ConnectionMode::Steam,
+        "192.168.1.50",
+        27780,
+        3,
+        true,
+        true,
+    );
+    assert!(degraded.reachable);
+    assert!(!degraded.steam_available);
+    assert_eq!(degraded.steam_state, "unavailable");
+    assert!(degraded.lobby_id.is_none());
+    assert_eq!(
+        degraded.invite_uri.as_deref(),
+        Some("h2t://join?mode=lan&host=192.168.1.50&port=27780")
+    );
+    assert_eq!(
+        degraded.h2t_uri.as_deref(),
+        Some("h2t://join?mode=lan&host=192.168.1.50&port=27780")
+    );
+    assert_eq!(degraded.member_count, 1);
+    assert_eq!(degraded.members[0].name, "LanHost");
+    assert_eq!(degraded.members[0].kind, "player");
+    assert!(degraded.game_client_running);
+
+    server_handle.join().unwrap();
+
+    // Verify Origin & JSON payload recorded on the POST /api/steam request
+    let recorded = state.lock().unwrap().recorded_requests.clone();
+    assert_eq!(recorded.len(), 3);
+    assert!(recorded[1].0.starts_with("POST /api/steam "));
+    assert_eq!(recorded[1].1, base_url);
+    assert!(recorded[1].2.starts_with("application/json"));
+    let parsed_body: serde_json::Value = serde_json::from_str(&recorded[1].3).unwrap();
+    assert_eq!(parsed_body["action"], "invite");
+    assert_eq!(parsed_body["maxPlayers"], 4);
+    assert_eq!(parsed_body["lobbyType"], "friends_only");
+
+    // 4. Unreachable authority -> graceful reachable=false without panic
+    let closed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let unused_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+    let booting = poll_authority_lobby_status(
+        &format!("http://127.0.0.1:{unused_port}"),
+        ConnectionMode::Steam,
+        "127.0.0.1",
+        27780,
+        4,
+        true,
+        false,
+    );
+    assert!(!booting.reachable);
+    assert!(booting.authority_running);
+    assert!(booting.error.is_some());
+    assert!(booting.invite_uri.is_none());
+}
+
+#[test]
+fn d130_two_stage_lobby_plan_append_specs_and_stop_all() {
+    use std::time::Duration;
+    use h2t_core::room::{
+        plan_lobby_client_processes, spawn_launch_plan_with_delay, LaunchPlan, ProcessLaunchSpec,
+    };
+
+    let tmp = tempdir().unwrap();
+    let ship_dir = tmp.path().join("Hades II").join("Ship");
+    let work_dir = tmp.path().join("runtime");
+    let logs_dir = tmp.path().join("logs");
+
+    // 1. plan_lobby_client_processes builds ONLY foreground client (+ optional AI) with live lobby ID
+    let opts = HostOptions {
+        mode: ConnectionMode::Steam,
+        ship_dir: ship_dir.clone(),
+        work_dir: work_dir.clone(),
+        player_port: 27780,
+        web_bind: "127.0.0.1".into(),
+        web_port: 27781,
+        max_players: 4,
+        with_client: true,
+        with_ai_client: true,
+        ai_preset_id: "guide-newcomer".into(),
+        ai_high_graphics: false,
+        ai_audio: false,
+        lobby_id: None,
+        host_steam_id: None,
+        join_code: None,
+        cloud_gateway_url: "https://cloud.hades2together.dev".into(),
+        lan_host: "127.0.0.1".into(),
+        dry_run: false,
+    };
+    let client_specs = plan_lobby_client_processes(&opts, Some("109775241000055555")).unwrap();
+    assert_eq!(client_specs.len(), 2);
+    assert_eq!(client_specs[0].role, "client");
+    assert_eq!(client_specs[1].role, "ai_client");
+    assert!(
+        client_specs.iter().all(|s| s.role != "authority"),
+        "stage 2 must never re-create authority"
+    );
+    assert!(client_specs[0]
+        .args
+        .windows(2)
+        .any(|w| w[0] == "+connect_lobby" && w[1] == "109775241000055555"));
+    assert_eq!(
+        client_specs[0].env.get("H2T_STEAM_LOBBY_ID").map(String::as_str),
+        Some("109775241000055555")
+    );
+
+    // Saved Games guard still enforced on plan_lobby_client_processes
+    let mut bad_opts = opts.clone();
+    bad_opts.work_dir = tmp.path().join("Saved Games").join("Hades II").join("runtime");
+    assert_eq!(
+        plan_lobby_client_processes(&bad_opts, None)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+
+    // 2. Two-stage process lifecycle: Stage 1 authority -> Stage 2 append client -> stop_all kills both
+    #[cfg(target_os = "windows")]
+    let (exe, args) = (
+        PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+        vec![
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            "Start-Sleep -Seconds 30".to_string(),
+        ],
+    );
+    #[cfg(not(target_os = "windows"))]
+    let (exe, args) = (
+        PathBuf::from("/bin/sh"),
+        vec!["-c".to_string(), "sleep 30".to_string()],
+    );
+
+    let stage1_plan = LaunchPlan {
+        action: "host".into(),
+        mode: ConnectionMode::Steam,
+        dry_run: false,
+        with_client: false,
+        with_ai_client: false,
+        ai_high_graphics: false,
+        ai_audio: false,
+        invite: None,
+        processes: vec![ProcessLaunchSpec {
+            role: "authority".into(),
+            label: "Stage 1 Silent Authority".into(),
+            executable: exe.clone(),
+            args: args.clone(),
+            env: BTreeMap::new(),
+            command_line_preview: "authority".into(),
+        }],
+    };
+
+    let mut session =
+        spawn_launch_plan_with_delay(&stage1_plan, &logs_dir, Duration::ZERO).unwrap();
+    assert!(session.has_alive_role("authority"));
+    assert!(!session.has_alive_role("client"));
+    let auth_pid = session.records()[0].pid;
+
+    // Appending empty specs is rejected without disturbing authority
+    assert_eq!(
+        session.append_specs(&[]).unwrap_err().code_str(),
+        "empty_launch_plan"
+    );
+    assert!(session.has_alive_role("authority"));
+
+    // Stage 2: append foreground client without restarting authority
+    let appended = session
+        .append_specs(&[ProcessLaunchSpec {
+            role: "client".into(),
+            label: "Stage 2 Foreground Client".into(),
+            executable: exe,
+            args,
+            env: BTreeMap::new(),
+            command_line_preview: "client".into(),
+        }])
+        .unwrap();
+    assert_eq!(appended.len(), 1);
+    assert_eq!(appended[0].role, "client");
+    assert!(appended[0].alive);
+    assert_ne!(appended[0].pid, auth_pid);
+
+    assert!(session.has_alive_role("authority"));
+    assert!(session.has_alive_role("client"));
+    let mid_status = session.poll_status();
+    assert!(mid_status.active);
+    assert_eq!(mid_status.running_count, 2);
+    assert_eq!(mid_status.processes.len(), 2);
+    assert_eq!(mid_status.processes[0].pid, auth_pid);
+    assert!(mid_status.processes[0].alive);
+    assert!(mid_status.processes[1].alive);
+
+    // Stop all cleanly terminates both Stage 1 & Stage 2 processes
+    let stopped = session.stop_all();
+    assert!(!stopped.active);
+    assert_eq!(stopped.running_count, 0);
+    assert!(!session.has_alive_role("authority"));
+    assert!(!session.has_alive_role("client"));
+    assert!(stopped.processes.iter().all(|p| !p.alive));
+}

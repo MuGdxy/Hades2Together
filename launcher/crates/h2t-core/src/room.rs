@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -13,9 +14,12 @@ use crate::update::SemVer;
 use crate::HADES2_STEAM_APP_ID;
 
 pub const DEFAULT_AUTHORITY_STAGGER_MS: u64 = 500;
+pub const DEFAULT_LOBBY_POLL_TIMEOUT_MS: u64 = 1500;
+pub const DEFAULT_STEAM_ACTION_TIMEOUT_MS: u64 = 2000;
 pub const H2T_PLUGIN_DIR_NAME: &str = "MuGdxy-Hades2Together";
 pub const LOADER_DLL_NAME: &str = "d3d12.dll";
 pub const MOD_CACHE_SUBDIR: &str = "mod-cache";
+const MAX_AUTH_WEB_BODY_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -717,10 +721,44 @@ pub fn plan_host(opts: &HostOptions) -> H2tResult<LaunchPlan> {
         )?),
     };
 
-    // 2. Local human player client (-WithClient)
+    // 2. Local human player client (-WithClient) + optional AI teammate guest client
+    let client_procs = plan_lobby_client_processes(opts, None)?;
+    processes.extend(client_procs);
+
+    Ok(LaunchPlan {
+        action: "host".into(),
+        mode: opts.mode,
+        dry_run: opts.dry_run,
+        with_client: opts.with_client,
+        with_ai_client: opts.with_ai_client,
+        ai_high_graphics: opts.ai_high_graphics,
+        ai_audio: opts.ai_audio,
+        invite,
+        processes,
+    })
+}
+
+/// Plans only the foreground local human player client (and optional AI teammate) processes
+/// for an already-created lobby, without creating an `authority` process.
+///
+/// Reused by both `plan_host` (one-shot launch) and Stage 2 of two-stage lobby launch
+/// (`RunningSession::append_specs`).
+pub fn plan_lobby_client_processes(
+    opts: &HostOptions,
+    live_lobby_id: Option<&str>,
+) -> H2tResult<Vec<ProcessLaunchSpec>> {
+    ensure_not_saved_games(&opts.work_dir)?;
+    let exe = opts.ship_dir.join("Hades2.exe");
+    let effective_lobby_id = live_lobby_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| opts.lobby_id.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+
+    let mut processes = Vec::new();
+
     if opts.with_client {
-        let connect_args = match (&opts.mode, &opts.lobby_id) {
-            (ConnectionMode::Steam, Some(lid)) => vec!["+connect_lobby".into(), lid.clone()],
+        let connect_args = match (&opts.mode, effective_lobby_id) {
+            (ConnectionMode::Steam, Some(lid)) => vec!["+connect_lobby".into(), lid.to_string()],
             _ => vec![format!("+h2t_connect=127.0.0.1:{}", opts.player_port)],
         };
         let client_args = build_human_client_args(&connect_args);
@@ -732,6 +770,11 @@ pub fn plan_host(opts: &HostOptions) -> H2tResult<LaunchPlan> {
             "H2T_CONNECT_TARGET".into(),
             format!("127.0.0.1:{}", opts.player_port),
         );
+        if opts.mode == ConnectionMode::Steam {
+            if let Some(lid) = effective_lobby_id {
+                client_env.insert("H2T_STEAM_LOBBY_ID".into(), lid.to_string());
+            }
+        }
         client_env.insert(
             "H2T_SAVED_GAMES_DIR".into(),
             opts.work_dir
@@ -750,7 +793,6 @@ pub fn plan_host(opts: &HostOptions) -> H2tResult<LaunchPlan> {
         });
     }
 
-    // 3. Optional AI teammate guest client
     if opts.with_ai_client {
         let ai_connect = vec![format!("+h2t_connect=127.0.0.1:{}", opts.player_port)];
         let ai_args = build_ai_client_args(opts.ai_high_graphics, opts.ai_audio, &ai_connect);
@@ -794,17 +836,7 @@ pub fn plan_host(opts: &HostOptions) -> H2tResult<LaunchPlan> {
         });
     }
 
-    Ok(LaunchPlan {
-        action: "host".into(),
-        mode: opts.mode,
-        dry_run: opts.dry_run,
-        with_client: opts.with_client,
-        with_ai_client: opts.with_ai_client,
-        ai_high_graphics: opts.ai_high_graphics,
-        ai_audio: opts.ai_audio,
-        invite,
-        processes,
-    })
+    Ok(processes)
 }
 
 /// Builds a guest join launch plan for Steam, Cloud, or LAN modes.
@@ -1953,8 +1985,135 @@ impl RunningSession {
         report
     }
 
+    /// Returns whether at least one managed child process with the given `role` is still alive.
+    pub fn has_alive_role(&mut self, role: &str) -> bool {
+        let mut found_alive = false;
+        for mp in &mut self.children {
+            if mp.record.role != role {
+                continue;
+            }
+            if mp.record.alive {
+                match mp.child.try_wait() {
+                    Ok(Some(status)) => {
+                        mp.record.alive = false;
+                        mp.record.exit_code = status.code();
+                    }
+                    Ok(None) => {
+                        found_alive = true;
+                    }
+                    Err(_) => {
+                        mp.record.alive = false;
+                    }
+                }
+            }
+        }
+        found_alive
+    }
+
+    /// Spawns additional processes (e.g. Stage 2 foreground `client` and optional `ai_client`)
+    /// without restarting or disturbing existing processes such as the background `authority`,
+    /// and registers them into this session's PID tracking and `stop_all()` lifecycle.
+    pub fn append_specs(
+        &mut self,
+        specs: &[ProcessLaunchSpec],
+    ) -> H2tResult<Vec<SpawnedProcessRecord>> {
+        if specs.is_empty() {
+            return Err(H2tError::validation(
+                "empty_launch_plan",
+                "no processes provided to append to running session",
+            ));
+        }
+        ensure_not_saved_games(&self.logs_dir)?;
+        for spec in specs {
+            if !spec.executable.is_file() {
+                return Err(H2tError::not_found(
+                    "executable_missing",
+                    format!(
+                        "executable for role {:?} does not exist: {}",
+                        spec.role,
+                        spec.executable.display()
+                    ),
+                ));
+            }
+        }
+        fs::create_dir_all(&self.logs_dir)?;
+
+        let mut spawned: Vec<ManagedProcess> = Vec::with_capacity(specs.len());
+        for spec in specs {
+            match spawn_single_process(spec, &self.logs_dir) {
+                Ok(mp) => spawned.push(mp),
+                Err(err) => {
+                    // Roll back only processes started in this append call; leave existing authority intact.
+                    for mut prev in spawned {
+                        let _ = prev.child.kill();
+                        let _ = prev.child.wait();
+                    }
+                    return Err(err);
+                }
+            }
+        }
+
+        let new_records: Vec<SpawnedProcessRecord> =
+            spawned.iter().map(|mp| mp.record.clone()).collect();
+        self.children.extend(spawned);
+        Ok(new_records)
+    }
+
     pub fn records(&self) -> Vec<SpawnedProcessRecord> {
         self.children.iter().map(|c| c.record.clone()).collect()
+    }
+}
+
+fn spawn_single_process(spec: &ProcessLaunchSpec, logs_dir: &Path) -> H2tResult<ManagedProcess> {
+    let safe_log_stem: String = spec
+        .role
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let log_path = logs_dir.join(format!("{safe_log_stem}.log"));
+    let stdout_file = fs::File::create(&log_path)?;
+    let stderr_file = stdout_file.try_clone()?;
+
+    let mut cmd = Command::new(&spec.executable);
+    cmd.args(&spec.args)
+        .envs(&spec.env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file));
+
+    if let Some(work_parent) = spec.executable.parent() {
+        if work_parent.is_dir() {
+            cmd.current_dir(work_parent);
+        }
+    }
+
+    match cmd.spawn() {
+        Ok(child) => {
+            let pid = child.id();
+            Ok(ManagedProcess {
+                record: SpawnedProcessRecord {
+                    role: spec.role.clone(),
+                    label: spec.label.clone(),
+                    pid,
+                    executable: spec.executable.clone(),
+                    log_path,
+                    alive: true,
+                    exit_code: None,
+                },
+                child,
+            })
+        }
+        Err(err) => Err(H2tError::Bridge(format!(
+            "failed spawning {} ({}): {err}",
+            spec.role,
+            spec.executable.display()
+        ))),
     }
 }
 
@@ -2007,55 +2166,15 @@ pub fn spawn_launch_plan_with_delay(
     let total = plan.processes.len();
 
     for (idx, spec) in plan.processes.iter().enumerate() {
-        let safe_log_stem: String = spec
-            .role
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-            .collect();
-        let log_path = logs_dir.join(format!("{safe_log_stem}.log"));
-        let stdout_file = fs::File::create(&log_path)?;
-        let stderr_file = stdout_file.try_clone()?;
-
-        let mut cmd = Command::new(&spec.executable);
-        cmd.args(&spec.args)
-            .envs(&spec.env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(stdout_file))
-            .stderr(Stdio::from(stderr_file));
-
-        if let Some(work_parent) = spec.executable.parent() {
-            if work_parent.is_dir() {
-                cmd.current_dir(work_parent);
-            }
-        }
-
-        match cmd.spawn() {
-            Ok(child) => {
-                let pid = child.id();
-                spawned.push(ManagedProcess {
-                    record: SpawnedProcessRecord {
-                        role: spec.role.clone(),
-                        label: spec.label.clone(),
-                        pid,
-                        executable: spec.executable.clone(),
-                        log_path,
-                        alive: true,
-                        exit_code: None,
-                    },
-                    child,
-                });
-            }
+        match spawn_single_process(spec, logs_dir) {
+            Ok(mp) => spawned.push(mp),
             Err(err) => {
                 // Roll back any already-spawned processes so we never leak orphans on partial failure.
                 for mut prev in spawned {
                     let _ = prev.child.kill();
                     let _ = prev.child.wait();
                 }
-                return Err(H2tError::Bridge(format!(
-                    "failed spawning {} ({}): {err}",
-                    spec.role,
-                    spec.executable.display()
-                )));
+                return Err(err);
             }
         }
 
@@ -2071,4 +2190,453 @@ pub fn spawn_launch_plan_with_delay(
         logs_dir: logs_dir.to_path_buf(),
         children: spawned,
     })
+}
+
+// ============================================================================
+// D130: Live lobby polling & Steam action client against authority authWeb
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LobbyMemberInfo {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_id64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<u8>,
+    pub is_owner: bool,
+    pub online: bool,
+    /// `"host" | "friend" | "player" | "ai"`
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LobbyLiveStatus {
+    pub reachable: bool,
+    pub authority_running: bool,
+    pub game_client_running: bool,
+    pub mode: ConnectionMode,
+    pub steam_available: bool,
+    pub steam_state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lobby_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_steam_id64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h2t_uri: Option<String>,
+    pub member_count: usize,
+    pub max_players: u8,
+    pub members: Vec<LobbyMemberInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+fn parse_base_url_host_port(base_url: &str) -> (String, u16) {
+    let stripped = base_url
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| base_url.trim().strip_prefix("https://"))
+        .unwrap_or(base_url.trim());
+    let host_port = stripped.split('/').next().unwrap_or("");
+    if let Some((host, port_str)) = host_port.rsplit_once(':') {
+        if let Ok(port) = port_str.parse::<u16>() {
+            let h = if host.is_empty() { "127.0.0.1" } else { host };
+            return (h.to_string(), port);
+        }
+    }
+    if !host_port.is_empty() {
+        return (host_port.to_string(), 27781);
+    }
+    ("127.0.0.1".to_string(), 27781)
+}
+
+fn non_empty_json_str(val: Option<&serde_json::Value>) -> Option<String> {
+    val.and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn unreachable_lobby_status(
+    mode: ConnectionMode,
+    max_players: u8,
+    authority_running: bool,
+    game_client_running: bool,
+    err: String,
+) -> LobbyLiveStatus {
+    LobbyLiveStatus {
+        reachable: false,
+        authority_running,
+        game_client_running,
+        mode,
+        steam_available: false,
+        steam_state: if authority_running {
+            "starting".to_string()
+        } else {
+            "stopped".to_string()
+        },
+        lobby_id: None,
+        host_steam_id64: None,
+        host_name: None,
+        invite_uri: None,
+        h2t_uri: None,
+        member_count: 0,
+        max_players,
+        members: Vec::new(),
+        error: Some(err),
+    }
+}
+
+/// Polls the running authority's `authWeb` (`GET {base_url}/api/status`) with a 1.5s timeout
+/// and parses Steam Lobby + online seat membership aligned with `src/authority/web.lua`.
+///
+/// Never blocks or panics if the authority is still starting up: returns `reachable: false`
+/// with a diagnostic `error` message.
+#[allow(clippy::too_many_arguments)]
+pub fn poll_authority_lobby_status(
+    base_url: &str,
+    mode: ConnectionMode,
+    lan_host: &str,
+    player_port: u16,
+    max_players: u8,
+    authority_running: bool,
+    game_client_running: bool,
+) -> LobbyLiveStatus {
+    let trimmed_base = base_url.trim().trim_end_matches('/');
+    if trimmed_base.is_empty() {
+        return unreachable_lobby_status(
+            mode,
+            max_players,
+            authority_running,
+            game_client_running,
+            "authority web base_url is empty".to_string(),
+        );
+    }
+
+    let url = format!("{trimmed_base}/api/status");
+    let resp = match ureq::get(&url)
+        .timeout(Duration::from_millis(DEFAULT_LOBBY_POLL_TIMEOUT_MS))
+        .call()
+    {
+        Ok(r) => r,
+        Err(err) => {
+            return unreachable_lobby_status(
+                mode,
+                max_players,
+                authority_running,
+                game_client_running,
+                format!("authority status unreachable: {err}"),
+            );
+        }
+    };
+
+    let mut body = String::new();
+    if let Err(err) = resp
+        .into_reader()
+        .take(MAX_AUTH_WEB_BODY_BYTES)
+        .read_to_string(&mut body)
+    {
+        return unreachable_lobby_status(
+            mode,
+            max_players,
+            authority_running,
+            game_client_running,
+            format!("failed reading authority status body: {err}"),
+        );
+    }
+
+    let json: serde_json::Value = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(err) => {
+            return unreachable_lobby_status(
+                mode,
+                max_players,
+                authority_running,
+                game_client_running,
+                format!("invalid JSON from authority status: {err}"),
+            );
+        }
+    };
+
+    let reported_max = json
+        .get("maxPlayers")
+        .and_then(|v| v.as_u64())
+        .map(|n| n.clamp(1, 16) as u8)
+        .unwrap_or(max_players);
+
+    let steam = json.get("steam");
+    let steam_available = steam
+        .and_then(|s| s.get("available"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let steam_state = steam
+        .and_then(|s| s.get("state"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if steam_available { "idle" } else { "unavailable" })
+        .to_string();
+    let lobby_id = steam.and_then(|s| non_empty_json_str(s.get("lobbyId")));
+    let steam_user = steam.and_then(|s| s.get("user"));
+    let host_steam_id64 = steam
+        .and_then(|s| non_empty_json_str(s.get("hostSteamId64")))
+        .or_else(|| steam_user.and_then(|u| non_empty_json_str(u.get("steamId64"))));
+    let mut host_name = steam_user.and_then(|u| non_empty_json_str(u.get("name")));
+
+    let steam_error = steam.and_then(|s| {
+        non_empty_json_str(s.get("lastError"))
+            .or_else(|| non_empty_json_str(s.get("listenerError")))
+    });
+
+    // Merge Steam Lobby members + online seats (deduped by steamId64 or case-insensitive name).
+    let mut members: Vec<LobbyMemberInfo> = Vec::new();
+
+    if let Some(steam_members) = steam
+        .and_then(|s| s.get("members"))
+        .and_then(|v| v.as_array())
+    {
+        for m in steam_members {
+            let sid = non_empty_json_str(m.get("steamId64"));
+            let name = non_empty_json_str(m.get("name"))
+                .or_else(|| sid.clone())
+                .unwrap_or_else(|| "Steam Player".to_string());
+            let is_owner = m
+                .get("owner")
+                .or_else(|| m.get("isOwner"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+                || (sid.is_some() && sid == host_steam_id64);
+
+            let dup = members.iter().any(|existing| {
+                if let (Some(a), Some(b)) = (&existing.steam_id64, &sid) {
+                    if a == b {
+                        return true;
+                    }
+                }
+                existing.name.eq_ignore_ascii_case(&name)
+            });
+            if dup {
+                continue;
+            }
+            members.push(LobbyMemberInfo {
+                name,
+                steam_id64: sid,
+                seat: None,
+                is_owner,
+                online: true,
+                kind: if is_owner {
+                    "host".to_string()
+                } else {
+                    "friend".to_string()
+                },
+            });
+        }
+    }
+
+    if let Some(seats) = json.get("seats").and_then(|v| v.as_array()) {
+        for s in seats {
+            let online = s.get("online").and_then(|v| v.as_bool()).unwrap_or(false);
+            if !online {
+                continue;
+            }
+            let seat_num = s
+                .get("seat")
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u8::try_from(n).ok());
+            let sid = non_empty_json_str(s.get("steamId64"));
+            let name = non_empty_json_str(s.get("name")).unwrap_or_else(|| match seat_num {
+                Some(n) => format!("Seat {n}"),
+                None => "Player".to_string(),
+            });
+
+            let matched = members.iter_mut().find(|existing| {
+                if let (Some(a), Some(b)) = (&existing.steam_id64, &sid) {
+                    if a == b {
+                        return true;
+                    }
+                }
+                existing.name.eq_ignore_ascii_case(&name)
+            });
+
+            if let Some(existing) = matched {
+                if existing.seat.is_none() {
+                    existing.seat = seat_num;
+                }
+                if existing.steam_id64.is_none() {
+                    existing.steam_id64 = sid;
+                }
+                existing.online = true;
+            } else {
+                let lower = name.to_ascii_lowercase();
+                let kind = if name.ends_with("-AI") || lower.contains("[ai]") {
+                    "ai".to_string()
+                } else {
+                    "player".to_string()
+                };
+                members.push(LobbyMemberInfo {
+                    name,
+                    steam_id64: sid,
+                    seat: seat_num,
+                    is_owner: false,
+                    online: true,
+                    kind,
+                });
+            }
+        }
+    }
+
+    // Keep lobby owner at the top while preserving order for other members.
+    members.sort_by(|a, b| b.is_owner.cmp(&a.is_owner));
+
+    if host_name.is_none() {
+        host_name = members
+            .iter()
+            .find(|m| m.is_owner)
+            .map(|m| m.name.clone());
+    }
+
+    let member_count = members.len();
+    let (web_bind, web_port) = parse_base_url_host_port(trimmed_base);
+    let effective_lan_host = if lan_host.trim().is_empty() {
+        "127.0.0.1"
+    } else {
+        lan_host.trim()
+    };
+
+    let mut invite_uri: Option<String> = None;
+    let mut h2t_uri: Option<String> = None;
+
+    if let Some(lid) = lobby_id.as_deref() {
+        if let Ok(bundle) = build_invite_bundle(
+            ConnectionMode::Steam,
+            Some(lid),
+            host_steam_id64.as_deref(),
+            None,
+            None,
+            effective_lan_host,
+            player_port,
+            &web_bind,
+            web_port,
+        ) {
+            invite_uri = bundle.steam_uri;
+            h2t_uri = Some(bundle.h2t_uri);
+        }
+    }
+
+    if invite_uri.is_none()
+        && (!steam_available || mode == ConnectionMode::Lan || mode == ConnectionMode::Cloud)
+    {
+        if let Ok(bundle) = build_invite_bundle(
+            ConnectionMode::Lan,
+            None,
+            None,
+            None,
+            None,
+            effective_lan_host,
+            player_port,
+            &web_bind,
+            web_port,
+        ) {
+            invite_uri = Some(bundle.h2t_uri.clone());
+            h2t_uri = Some(bundle.h2t_uri);
+        }
+    }
+
+    LobbyLiveStatus {
+        reachable: true,
+        authority_running,
+        game_client_running,
+        mode,
+        steam_available,
+        steam_state,
+        lobby_id,
+        host_steam_id64,
+        host_name,
+        invite_uri,
+        h2t_uri,
+        member_count,
+        max_players: reported_max,
+        members,
+        error: steam_error,
+    }
+}
+
+/// Sends a whitelisted Steam Lobby action (`POST {base_url}/api/steam`) with same-origin
+/// `Origin` header required by `src/authority/web.lua`'s `originAllowed` guard.
+pub fn send_authority_steam_action(
+    base_url: &str,
+    action: &str,
+    max_players: Option<u8>,
+    lobby_type: Option<&str>,
+) -> H2tResult<serde_json::Value> {
+    let trimmed_action = action.trim();
+    if !matches!(
+        trimmed_action,
+        "create_lobby" | "invite" | "leave_lobby" | "status" | "init_relay"
+    ) {
+        return Err(H2tError::validation_field(
+            "invalid_steam_action",
+            "action",
+            format!(
+                "steam action {action:?} is not allowed; expected one of create_lobby | invite | leave_lobby | status | init_relay"
+            ),
+        ));
+    }
+
+    let trimmed_base = base_url.trim().trim_end_matches('/');
+    if (!trimmed_base.starts_with("http://") && !trimmed_base.starts_with("https://"))
+        || trimmed_base
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(H2tError::validation_field(
+            "invalid_base_url",
+            "baseUrl",
+            format!("invalid authority base URL {base_url:?}"),
+        ));
+    }
+
+    let mut payload = serde_json::json!({ "action": trimmed_action });
+    if let Some(mp) = max_players {
+        payload["maxPlayers"] = serde_json::json!(mp.clamp(1, 16));
+    }
+    if let Some(lt) = lobby_type.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["lobbyType"] = serde_json::json!(lt);
+    }
+    let body_str = serde_json::to_string(&payload)
+        .map_err(|e| H2tError::Bridge(format!("failed serializing steam action payload: {e}")))?;
+    let url = format!("{trimmed_base}/api/steam");
+
+    let resp = ureq::post(&url)
+        .set("Content-Type", "application/json")
+        .set("Origin", trimmed_base)
+        .timeout(Duration::from_millis(DEFAULT_STEAM_ACTION_TIMEOUT_MS))
+        .send_string(&body_str)
+        .map_err(|err| match err {
+            ureq::Error::Status(code, r) => {
+                let mut err_body = String::new();
+                let _ = r.into_reader().take(4096).read_to_string(&mut err_body);
+                H2tError::Bridge(format!(
+                    "authority /api/steam returned HTTP {code}: {}",
+                    err_body.trim()
+                ))
+            }
+            ureq::Error::Transport(t) => {
+                H2tError::Bridge(format!("authority /api/steam request failed: {t}"))
+            }
+        })?;
+
+    let mut resp_body = String::new();
+    resp.into_reader()
+        .take(MAX_AUTH_WEB_BODY_BYTES)
+        .read_to_string(&mut resp_body)?;
+    let parsed: serde_json::Value = serde_json::from_str(&resp_body).map_err(|e| {
+        H2tError::Bridge(format!("invalid JSON response from authority /api/steam: {e}"))
+    })?;
+    Ok(parsed)
 }
