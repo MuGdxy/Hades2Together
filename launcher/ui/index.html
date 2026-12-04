@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Hades2Together Launcher v0.1.0</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="sigil" aria-hidden="true">H2T</div>
+      <div>
+        <h1>Hades2Together <span class="badge">v0.1.0 · CLI-First</span></h1>
+        <p class="subtitle">暗金冥界跨平台启动器 · Rust `h2t-core` + Unix `h2t` CLI + Tauri 2</p>
+      </div>
+    </div>
+    <div class="env-pill" id="env-status">正在检测 Hades II 环境…</div>
+  </header>
+
+  <div class="shell">
+    <nav class="sidebar" aria-label="功能导航">
+      <button class="nav-btn active" data-tab="room">联机开房 / 入房</button>
+      <button class="nav-btn" data-tab="agent">AI 搭档与人格</button>
+      <button class="nav-btn" data-tab="appearance">礼服与描边外观</button>
+      <button class="nav-btn" data-tab="voice">开放声线包 (D114)</button>
+      <button class="nav-btn" data-tab="bridge">记忆库与 Debug</button>
+      <button class="nav-btn" data-tab="env">环境检测与配置</button>
+    </nav>
+
+    <main class="content">
+      <!-- 1. Room -->
+      <section class="panel active" id="tab-room">
+        <div class="panel-header">
+          <h2>联机开房、Steam 好友邀请与一键入房</h2>
+          <span class="hint">绝不修改原版 Saved Games · 支持无头权威 + `-WithClient` + AI 队友</span>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3>发起开房 (Host Plan)</h3>
+            <label>联机传输模式
+              <select id="host-mode">
+                <option value="steam">Steam 好友邀请 / Valve SDR</option>
+                <option value="cloud">云端无头房间码 (joinCode)</option>
+                <option value="lan">局域网 / 直连 IP (TCP)</option>
+              </select>
+            </label>
+            <div class="row-2">
+              <label>权威端口 <input id="host-port" type="number" value="27780"></label>
+              <label>authWeb 端口 <input id="host-web-port" type="number" value="27781"></label>
+            </div>
+            <label>Steam Lobby ID / 云端房间码 (可选)
+              <input id="host-code" type="text" placeholder="如 109775241000000001 或 H2T-ALPHA-1">
+            </label>
+            <div class="checks">
+              <label class="check"><input id="host-with-client" type="checkbox" checked> 同时启动本机玩家客机 (<code>-WithClient</code>)</label>
+              <label class="check"><input id="host-with-ai" type="checkbox"> 同时启动 AI 队友客机</label>
+              <label class="check"><input id="host-ai-high-gfx" type="checkbox"> 主播高画质模式 (<code>--ai-high-graphics</code>，默认低画质省显存)</label>
+              <label class="check"><input id="host-ai-audio" type="checkbox"> AI 客机有声模式 (<code>--ai-audio</code>，默认 <code>/DisableAudio=true</code> 静音)</label>
+            </div>
+            <button id="btn-plan-host" class="primary">生成开房启动计划 (--dry-run)</button>
+          </div>
+
+          <div class="card">
+            <h3>一键入房 / 解析邀请链接</h3>
+            <label>邀请链接 (<code>steam://joinlobby/1145350/...</code> 或 <code>h2t://join?...</code>)
+              <input id="join-uri" type="text" value="steam://joinlobby/1145350/109775241000000001/76561198000000001">
+            </label>
+            <div class="btn-row">
+              <button id="btn-parse-uri">解析 URI</button>
+              <button id="btn-plan-join" class="primary">生成入房命令计划</button>
+            </div>
+            <pre class="console" id="room-output">点击按钮预览确定性启动计划与完整命令行参数…</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Agent -->
+      <section class="panel" id="tab-agent">
+        <div class="panel-header">
+          <h2>三套内置主打 AI 搭档人格预设</h2>
+          <span class="hint">零字库限制 · 支持自定义 JSON / Markdown Prompt</span>
+        </div>
+        <div class="cards-3" id="preset-cards"></div>
+        <div class="card mt">
+          <h3>AI 队友启动计划预览</h3>
+          <div class="row-3">
+            <label>已选预设 <input id="agent-selected" type="text" value="guide-newcomer" readonly></label>
+            <label class="check"><input id="agent-high-gfx" type="checkbox"> 主播高画质 (<code>--ai-high-graphics</code>)</label>
+            <label class="check"><input id="agent-audio" type="checkbox"> 开启音效 (<code>--ai-audio</code>)</label>
+          </div>
+          <button id="btn-agent-plan" class="primary">生成 AI 搭档启动计划</button>
+          <pre class="console" id="agent-output">选择预设后点击生成启动计划…</pre>
+        </div>
+      </section>
+
+      <!-- 3. Appearance -->
+      <section class="panel" id="tab-appearance">
+        <div class="panel-header">
+          <h2>D120 原版 9 套礼服贴图与角色描边</h2>
+          <span class="hint">零新增美术资源 · 兼容全部武器动画</span>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>选择礼服与描边色</h3>
+            <label>礼服贴图 (9 套)
+              <select id="app-costume"></select>
+            </label>
+            <label>描边颜色 (8 种官方预设或 #RRGGBB)
+              <select id="app-tint"></select>
+            </label>
+            <label class="check"><input id="app-seat-ring" type="checkbox" checked> 开启脚底席位光环 (<code>seatRing</code>)</label>
+            <button id="btn-save-appearance" class="primary">保存外观配置</button>
+          </div>
+          <div class="card">
+            <h3>8 席默认外观循环 (D120)</h3>
+            <div id="seat-defaults-list" class="list-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Voice -->
+      <section class="panel" id="tab-voice">
+        <div class="panel-header">
+          <h2>D114 开放声线包标准 (<code>h2t-voice-prompt-v1</code>)</h2>
+          <span class="hint">纯数据 JSON · SHA-256 确定性 voiceHash · Zip-Slip 安全防护</span>
+        </div>
+        <div class="cards-2" id="voice-cards"></div>
+        <div class="card mt">
+          <h3>播放策略与实时 Schema 校验</h3>
+          <div class="row-2">
+            <label>队内 TTS 播放策略 (<code>playbackMode</code>)
+              <select id="voice-playback-mode">
+                <option value="agents_only">agents_only (仅播放 AI 搭档声线)</option>
+                <option value="everyone">everyone (全员文字转声线播报)</option>
+                <option value="off">off (关闭本地 TTS)</option>
+              </select>
+            </label>
+            <div class="btn-end">
+              <button id="btn-equip-voice" class="primary">装备当前选中声线包</button>
+            </div>
+          </div>
+          <label>粘贴任意 `*.voice.json` 验证 Schema &amp; `voiceHash`
+            <textarea id="voice-json-input" rows="5" placeholder='{"schemaVersion":"h2t-voice-prompt-v1", ...}'></textarea>
+          </label>
+          <button id="btn-validate-voice">校验 JSON</button>
+          <pre class="console" id="voice-output">点击校验或装备查看结果…</pre>
+        </div>
+      </section>
+
+      <!-- 5. Memory & Debug -->
+      <section class="panel" id="tab-bridge">
+        <div class="panel-header">
+          <h2>长期记忆库 (D113) 与自修复 Debug 桥接 (D121)</h2>
+          <span class="hint">直接对接本地 Python 工具链 · 完整支持 --dry-run 契约校验</span>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>长期记忆库 (<code>memory_workspace.py</code>)</h3>
+            <label>记忆工作区目录 (留空默认使用独立配置目录)
+              <input id="mem-dir" type="text" placeholder="如 D:\H2T_Memory\xingguang">
+            </label>
+            <div class="btn-row">
+              <button id="btn-mem-status" class="primary">预览状态查询命令</button>
+              <button id="btn-mem-push-pr">预览 Push PR 命令</button>
+            </div>
+            <pre class="console" id="mem-output">等待桥接预览…</pre>
+          </div>
+
+          <div class="card">
+            <h3>自修复 Debug-to-PR (<code>tools/debug_agent/cli.py</code>)</h3>
+            <label>运行 Profile
+              <select id="debug-profile">
+                <option value="player">player (默认：修前询问 Token / 上传前脱敏预览 / 无 gh 导出离线包)</option>
+                <option value="developer">developer (开发者免询问：autofix-pr + 自动提交 Draft PR)</option>
+              </select>
+            </label>
+            <label>问题描述 / 语音触发摘录
+              <input id="debug-report-text" type="text" placeholder="例：厄瑞玻斯过门投票卡住 30 秒未传送">
+            </label>
+            <button id="btn-debug-report" class="primary">生成 Debug Triage 命令计划 (--dry-run)</button>
+            <pre class="console" id="debug-output">等待桥接预览…</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. Env & Config -->
+      <section class="panel" id="tab-env">
+        <div class="panel-header">
+          <h2>游戏路径检测与独立配置</h2>
+          <span class="hint">CLI-First：所有 GUI 按钮与 `h2t` 命令行完全等价</span>
+        </div>
+        <div class="card">
+          <div class="row-2">
+            <label>手动覆盖 Hades II 目录 (可选)
+              <input id="env-game-dir" type="text" placeholder="C:\Program Files (x86)\Steam\steamapps\common\Hades II">
+            </label>
+            <div class="btn-end">
+              <button id="btn-detect-env" class="primary">重新检测环境</button>
+            </div>
+          </div>
+          <pre class="console" id="env-output">点击重新检测查看详情…</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- On-demand Antigravity runtime confirmation modal (never blocks pure human co-op) -->
+  <div class="modal-backdrop" id="runtime-modal" hidden role="dialog" aria-modal="true" aria-labelledby="runtime-modal-title">
+    <div class="modal-card">
+      <h3 id="runtime-modal-title">按需检测：未找到本地 Agent 运行时</h3>
+      <p id="runtime-modal-message">未检测到 Antigravity（现已支持香港等地区），是否由启动器自动下载并安装？</p>
+      <p class="subtitle">纯人类联机（Steam 建房/入房、无头权威、9 套礼服）完全无需安装；绝不静默下载。</p>
+      <pre class="console" id="runtime-modal-log" hidden></pre>
+      <div class="modal-actions">
+        <button id="btn-runtime-auto-install" class="primary">自动下载安装 Antigravity</button>
+        <button id="btn-runtime-manual-cli">改用其他已安装 CLI / 手动配置</button>
+        <button id="btn-runtime-dismiss">暂不安装</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
