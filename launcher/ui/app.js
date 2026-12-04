@@ -29,10 +29,138 @@
   let lastReadiness = null;
   let lastSession = null;
   let sessionPollTimer = null;
+  let currentView = "simple"; // simple | advanced
+  let simpleMaxPlayers = 4;
+  let lastLobbyStatus = null;
+  let lobbyPollTimer = null;
+  let lobbyModeHint = "steam";
+  let simpleJoinParseSeq = 0;
+  let simpleJoinDebounce = null;
+  let lastParsedJoin = null;
+  let lastParsedJoinError = false;
+  let copyFeedbackTimer = null;
+  let modDownloading = false;
+
+  const DEFAULT_AI_PRESETS = [
+    { id: "guide-newcomer", nameEn: "Newcomer Underworld Guide", nameZh: "零基础新手向导" },
+    { id: "guide-veteran", nameEn: "Co-op Mechanics Guide", nameZh: "老玩家联机向导" },
+    { id: "rookie", nameEn: "Curious Rookie Partner", nameZh: "萌新小白搭档" },
+  ];
+
+  function formatFriendlyError(err) {
+    const raw = err instanceof Error ? err.message : String(err || "");
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed.message === "string" && parsed.message.trim()) {
+          return parsed.message.trim();
+        }
+      } catch (_) {
+        // fall through to raw string
+      }
+    }
+    return trimmed;
+  }
+
+  function showSimpleError(msg) {
+    const el = document.getElementById("simple-error-bar");
+    if (!el) return;
+    const text = (msg || "").trim();
+    if (!text) {
+      el.hidden = true;
+      el.textContent = "";
+    } else {
+      el.hidden = false;
+      el.textContent = text;
+    }
+  }
+
+  function setView(viewName) {
+    currentView = viewName === "advanced" ? "advanced" : "simple";
+    const simpleEl = document.getElementById("view-simple");
+    const advEl = document.getElementById("view-advanced");
+    const toggleBtn = document.getElementById("btn-toggle-view");
+    if (simpleEl) simpleEl.hidden = currentView !== "simple";
+    if (advEl) advEl.hidden = currentView !== "advanced";
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("in-advanced", currentView === "advanced");
+      toggleBtn.textContent =
+        currentView === "advanced" ? t("app.viewSimpleBtn") : t("app.viewAdvancedBtn");
+    }
+  }
+
+  function openAdvancedTab(tabName) {
+    setView("advanced");
+    switchTab(tabName);
+  }
 
   function openRoomDetails() {
     const details = document.getElementById("room-details");
     if (details) details.open = true;
+  }
+
+  function renderTopReadinessAndSimpleBanner() {
+    const topPill = document.getElementById("top-readiness-pill");
+    const quickBtn = document.getElementById("btn-top-quick-fix");
+    const banner = document.getElementById("simple-readiness-banner");
+    const bannerText = document.getElementById("simple-readiness-text");
+    const simpleDlBtn = document.getElementById("btn-simple-download-mod");
+    const simpleLocBtn = document.getElementById("btn-simple-locate-game");
+
+    if (!lastReadiness) {
+      if (topPill) {
+        topPill.className = "ready-pill";
+        topPill.textContent = hasTauri ? t("app.readyPillChecking") : t("app.readyPillPreview");
+      }
+      if (quickBtn) quickBtn.hidden = true;
+      if (banner) banner.hidden = true;
+      return;
+    }
+
+    const gameOk = Boolean(lastReadiness.gameExeFound && lastReadiness.gameContentFound);
+    const modOk = Boolean(lastReadiness.modSource && lastReadiness.loaderDllFound);
+
+    if (gameOk && modOk) {
+      if (topPill) {
+        topPill.className = "ready-pill ok";
+        topPill.textContent = t("app.readyPillOk");
+        topPill.title = lastReadiness.shipDir || "";
+      }
+      if (quickBtn) quickBtn.hidden = true;
+      if (banner) banner.hidden = true;
+      return;
+    }
+
+    if (topPill) {
+      topPill.className = "ready-pill warn";
+      topPill.textContent = !gameOk ? t("app.readyPillMissingGame") : t("app.readyPillMissingMod");
+    }
+    if (quickBtn) {
+      quickBtn.hidden = false;
+      quickBtn.disabled = modDownloading;
+      if (!modOk) {
+        quickBtn.dataset.action = "download-mod";
+        quickBtn.textContent = modDownloading ? t("room.downloadingMod") : t("app.quickDownloadMod");
+      } else {
+        quickBtn.dataset.action = "locate-game";
+        quickBtn.textContent = t("app.quickLocateGame");
+      }
+    }
+    if (banner && bannerText) {
+      banner.hidden = false;
+      bannerText.textContent = !gameOk
+        ? t("simple.readinessAlertGame")
+        : t("simple.readinessAlertMod");
+    }
+    if (simpleDlBtn) {
+      simpleDlBtn.hidden = modOk;
+      simpleDlBtn.disabled = modDownloading;
+      simpleDlBtn.textContent = modDownloading ? t("room.downloadingMod") : t("app.quickDownloadMod");
+    }
+    if (simpleLocBtn) {
+      simpleLocBtn.hidden = gameOk;
+    }
   }
 
   function renderReadinessBar() {
@@ -52,6 +180,7 @@
       }
       if (dlModBtn) dlModBtn.hidden = true;
       if (issuesBar) issuesBar.hidden = true;
+      renderTopReadinessAndSimpleBanner();
       return;
     }
 
@@ -85,6 +214,7 @@
         });
       }
     }
+    renderTopReadinessAndSimpleBanner();
   }
 
   function formatProcessRole(role, fallbackLabel) {
@@ -163,6 +293,358 @@
         });
       }
     }
+    renderSimpleLobbyState();
+  }
+
+  function renderSimpleMaxPlayersButtons() {
+    document.querySelectorAll("#simple-max-players-group .seg-btn").forEach((btn) => {
+      const n = Number(btn.dataset.maxPlayers || 4);
+      btn.textContent = t("simple.playersOption", { n });
+      btn.classList.toggle("active", n === simpleMaxPlayers);
+      btn.setAttribute("aria-pressed", String(n === simpleMaxPlayers));
+    });
+  }
+
+  function renderSimpleAiPresetPills() {
+    const wrap = document.getElementById("simple-ai-presets");
+    if (!wrap) return;
+    const list = Array.isArray(cachedPresets) && cachedPresets.length > 0 ? cachedPresets : DEFAULT_AI_PRESETS;
+    const isEn = getLang() === "en";
+    wrap.textContent = "";
+    list.forEach((p) => {
+      const fallbackName = isEn ? (p.nameEn || p.nameZh || p.id) : (p.nameZh || p.nameEn || p.id);
+      const label = t(`preset.${p.id}.name`, null, fallbackName);
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = "preset-pill" + (p.id === selectedPresetId ? " active" : "");
+      pill.textContent = label;
+      pill.addEventListener("click", () => {
+        selectedPresetId = p.id;
+        const advInput = document.getElementById("agent-selected");
+        if (advInput) advInput.value = p.id;
+        renderSimpleAiPresetPills();
+        renderPresets();
+      });
+      wrap.appendChild(pill);
+    });
+  }
+
+  function renderSimpleJoinPreview() {
+    const input = document.getElementById("simple-join-uri");
+    const box = document.getElementById("simple-join-preview");
+    if (!box) return;
+    const raw = input ? input.value.trim() : "";
+    box.classList.remove("ok", "invalid");
+    if (!raw) {
+      box.textContent = t("simple.joinPreviewEmpty");
+      return;
+    }
+    if (lastParsedJoinError) {
+      box.classList.add("invalid");
+      box.textContent = t("simple.joinPreviewInvalid");
+      return;
+    }
+    if (!lastParsedJoin) {
+      box.textContent = t("simple.joinPreviewEmpty");
+      return;
+    }
+    box.classList.add("ok");
+    if (lastParsedJoin.mode === "steam") {
+      box.textContent = t("simple.joinPreviewSteam", {
+        lobby: lastParsedJoin.lobbyId || "",
+      });
+    } else if (lastParsedJoin.mode === "cloud") {
+      box.textContent = t("simple.joinPreviewCloud", {
+        code: lastParsedJoin.joinCode || "",
+      });
+    } else {
+      box.textContent = t("simple.joinPreviewLan", {
+        host: lastParsedJoin.host || "127.0.0.1",
+        port: lastParsedJoin.port || 27780,
+      });
+    }
+  }
+
+  function parseJoinUriFallback(raw) {
+    const mSteam = /^steam:\/\/joinlobby\/1145350\/([1-9]\d{4,19})(?:\/([1-9]\d{4,19}))?$/.exec(raw);
+    if (mSteam) {
+      return { mode: "steam", lobbyId: mSteam[1], hostSteamId: mSteam[2] || null };
+    }
+    if (raw.startsWith("h2t://join?")) {
+      const qs = new URLSearchParams(raw.slice("h2t://join?".length));
+      const mode = (qs.get("mode") || "steam").toLowerCase();
+      if (mode === "steam" && /^[1-9]\d{4,19}$/.test(qs.get("lobby") || "")) {
+        return { mode: "steam", lobbyId: qs.get("lobby") };
+      }
+      if (mode === "lan" && (qs.get("host") || "").trim()) {
+        return { mode: "lan", host: qs.get("host").trim(), port: Number(qs.get("port") || 27780) };
+      }
+      if (mode === "cloud" && /^[A-Za-z0-9_-]{4,32}$/.test(qs.get("code") || "")) {
+        return { mode: "cloud", joinCode: qs.get("code") };
+      }
+    }
+    return null;
+  }
+
+  async function parseSimpleJoinUriLive() {
+    const input = document.getElementById("simple-join-uri");
+    const raw = input ? input.value.trim() : "";
+    const seq = ++simpleJoinParseSeq;
+    if (!raw) {
+      lastParsedJoin = null;
+      lastParsedJoinError = false;
+      renderSimpleJoinPreview();
+      return;
+    }
+    if (!hasTauri) {
+      const fb = parseJoinUriFallback(raw);
+      lastParsedJoin = fb;
+      lastParsedJoinError = !fb;
+      renderSimpleJoinPreview();
+      return;
+    }
+    try {
+      const parsed = await invoke("cmd_parse_uri", { uri: raw });
+      if (seq !== simpleJoinParseSeq) return;
+      lastParsedJoin = parsed;
+      lastParsedJoinError = false;
+      renderSimpleJoinPreview();
+    } catch (_) {
+      if (seq !== simpleJoinParseSeq) return;
+      lastParsedJoin = null;
+      lastParsedJoinError = true;
+      renderSimpleJoinPreview();
+    }
+  }
+
+  function memberKindLabel(kind) {
+    if (kind === "host") return t("simple.memberKindHost");
+    if (kind === "friend") return t("simple.memberKindFriend");
+    if (kind === "ai") return t("simple.memberKindAi");
+    return t("simple.memberKindPlayer");
+  }
+
+  function renderSimpleLobbyState() {
+    const idleEl = document.getElementById("simple-idle");
+    const lobbyEl = document.getElementById("simple-lobby");
+    const joinedEl = document.getElementById("simple-joined");
+    if (!idleEl || !lobbyEl || !joinedEl) return;
+
+    const sessionActive = Boolean(lastSession && lastSession.active);
+    const sessionAction = lastSession ? lastSession.action : "idle";
+    const lobbyRunning = Boolean(
+      (lastLobbyStatus && lastLobbyStatus.authorityRunning) ||
+        (sessionActive && sessionAction === "host")
+    );
+    const joinedRunning = Boolean(!lobbyRunning && sessionActive && sessionAction === "join");
+
+    idleEl.hidden = lobbyRunning || joinedRunning;
+    lobbyEl.hidden = !lobbyRunning;
+    joinedEl.hidden = !joinedRunning;
+
+    if (joinedRunning) {
+      const badge = document.getElementById("simple-joined-procs-badge");
+      if (badge) {
+        badge.textContent = t("simple.joinedProcsBadge", {
+          count: lastSession ? Number(lastSession.runningCount || 1) : 1,
+        });
+      }
+      return;
+    }
+
+    if (!lobbyRunning) return;
+
+    const st = lastLobbyStatus || {
+      reachable: false,
+      authorityRunning: true,
+      gameClientRunning: Boolean(
+        lastSession &&
+          Array.isArray(lastSession.processes) &&
+          lastSession.processes.some((p) => p.role === "client" && p.alive)
+      ),
+      mode: lobbyModeHint || "steam",
+      steamAvailable: false,
+      steamState: "starting",
+      lobbyId: null,
+      inviteUri: null,
+      h2tUri: null,
+      memberCount: 0,
+      maxPlayers: simpleMaxPlayers,
+      members: [],
+      error: null,
+    };
+
+    const dot = document.getElementById("lobby-phase-dot");
+    const phaseEl = document.getElementById("lobby-phase-badge");
+    const countEl = document.getElementById("lobby-count-badge");
+    const inviteInput = document.getElementById("lobby-invite-input");
+    const copyBtn = document.getElementById("btn-copy-invite");
+    const steamBtn = document.getElementById("btn-steam-invite");
+    const steamNotice = document.getElementById("lobby-steam-notice");
+    const steamHint = document.getElementById("lobby-steam-hint");
+    const retrySteamBtn = document.getElementById("btn-retry-steam-lobby");
+    const membersEl = document.getElementById("lobby-members-list");
+    const startBtn = document.getElementById("btn-simple-start-game");
+
+    if (dot && phaseEl) {
+      dot.classList.remove("ready", "playing");
+      if (st.gameClientRunning) {
+        dot.classList.add("playing");
+        phaseEl.textContent = t("simple.lobbyPhasePlaying");
+      } else if (st.reachable) {
+        dot.classList.add("ready");
+        phaseEl.textContent = t("simple.lobbyPhaseReady");
+      } else {
+        phaseEl.textContent = t("simple.lobbyPhaseInit");
+      }
+    }
+
+    if (countEl) {
+      countEl.textContent = t("simple.lobbyCountBadge", {
+        count: Number(st.memberCount || 0),
+        max: Number(st.maxPlayers || simpleMaxPlayers),
+      });
+    }
+
+    const bestUri = st.inviteUri || st.h2tUri || "";
+    if (inviteInput) {
+      inviteInput.value = bestUri;
+    }
+    if (copyBtn) {
+      copyBtn.disabled = !bestUri;
+    }
+
+    const isSteamMode = st.mode === "steam";
+    if (steamBtn) {
+      steamBtn.hidden = !isSteamMode;
+      steamBtn.disabled = !(st.reachable && st.steamAvailable && st.lobbyId);
+    }
+
+    if (steamNotice && steamHint && retrySteamBtn) {
+      if (isSteamMode && st.reachable && (!st.steamAvailable || !st.lobbyId || st.error)) {
+        steamNotice.hidden = false;
+        if (!st.steamAvailable) {
+          steamHint.textContent = t("simple.steamUnavailableHint", {
+            state: st.steamState || "unavailable",
+          });
+          retrySteamBtn.hidden = false;
+        } else if (st.error) {
+          steamHint.textContent = t("simple.steamActionError", { error: st.error });
+          retrySteamBtn.hidden = Boolean(st.lobbyId);
+        } else {
+          steamHint.textContent = t("simple.steamCreatingHint");
+          retrySteamBtn.hidden = false;
+        }
+      } else {
+        steamNotice.hidden = true;
+        retrySteamBtn.hidden = true;
+      }
+    }
+
+    if (membersEl) {
+      membersEl.textContent = "";
+      const members = Array.isArray(st.members) ? st.members : [];
+      if (members.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "members-empty";
+        empty.textContent = st.reachable
+          ? t("simple.membersReadyEmpty")
+          : t("simple.membersWaiting");
+        membersEl.appendChild(empty);
+      } else {
+        members.forEach((m) => {
+          const card = document.createElement("div");
+          card.className = "member-card";
+
+          const avatar = document.createElement("div");
+          avatar.className = "member-avatar";
+          const displayName = (m.name || "?").trim();
+          avatar.textContent = Array.from(displayName)[0] ? Array.from(displayName)[0].toUpperCase() : "?";
+
+          const info = document.createElement("div");
+          info.className = "member-info";
+
+          const nameEl = document.createElement("div");
+          nameEl.className = "member-name";
+          nameEl.textContent = displayName;
+
+          const tags = document.createElement("div");
+          tags.className = "member-tags";
+
+          const kindTag = document.createElement("span");
+          const kindKey = m.isOwner ? "host" : (m.kind || "player");
+          kindTag.className = `member-kind-tag ${kindKey}`;
+          kindTag.textContent = memberKindLabel(kindKey);
+          tags.appendChild(kindTag);
+
+          if (m.seat !== null && m.seat !== undefined) {
+            const seatTag = document.createElement("span");
+            seatTag.className = "member-kind-tag";
+            seatTag.textContent = t("simple.memberSeatTag", { seat: m.seat });
+            tags.appendChild(seatTag);
+          }
+
+          info.appendChild(nameEl);
+          info.appendChild(tags);
+
+          const onlineDot = document.createElement("span");
+          onlineDot.className = "member-online-dot";
+          onlineDot.title = t("simple.memberOnline");
+
+          card.appendChild(avatar);
+          card.appendChild(info);
+          if (m.online !== false) {
+            card.appendChild(onlineDot);
+          }
+          membersEl.appendChild(card);
+        });
+      }
+    }
+
+    if (startBtn) {
+      if (st.gameClientRunning) {
+        startBtn.disabled = true;
+        startBtn.textContent = t("simple.gameRunningBtn");
+      } else if (!startBtn.dataset.launching) {
+        startBtn.disabled = false;
+        startBtn.textContent = t("simple.startGameBtn");
+      }
+    }
+  }
+
+  function stopLobbyPolling() {
+    if (lobbyPollTimer !== null) {
+      clearInterval(lobbyPollTimer);
+      lobbyPollTimer = null;
+    }
+  }
+
+  async function pollLobbyOnce() {
+    if (!hasTauri) {
+      renderSimpleLobbyState();
+      return null;
+    }
+    try {
+      const status = await invoke("cmd_poll_lobby_status");
+      lastLobbyStatus = status;
+      renderSimpleLobbyState();
+      if (!status || !status.authorityRunning) {
+        stopLobbyPolling();
+      }
+      return status;
+    } catch (_) {
+      stopLobbyPolling();
+      return null;
+    }
+  }
+
+  function startLobbyPolling() {
+    stopLobbyPolling();
+    if (!hasTauri) return;
+    pollLobbyOnce();
+    lobbyPollTimer = setInterval(() => {
+      pollLobbyOnce();
+    }, 1500);
   }
 
   function stopSessionPolling() {
@@ -181,8 +663,14 @@
       const status = await invoke("cmd_session_status");
       lastSession = status;
       renderSessionStatus();
+      if (status && status.active && status.action === "host" && lobbyPollTimer === null) {
+        startLobbyPolling();
+      }
       if (!status || !status.active) {
         stopSessionPolling();
+        stopLobbyPolling();
+        lastLobbyStatus = null;
+        renderSimpleLobbyState();
       }
       return status;
     } catch (_) {
@@ -814,9 +1302,11 @@
         document.getElementById("agent-selected").value = p.id;
         container.querySelectorAll(".card").forEach((c) => c.classList.remove("selected"));
         card.classList.add("selected");
+        renderSimpleAiPresetPills();
       });
       container.appendChild(card);
     });
+    renderSimpleAiPresetPills();
   }
 
   async function refreshPresets() {
@@ -925,12 +1415,406 @@
     }
   }
 
+  async function triggerModDownload() {
+    if (modDownloading) return;
+    modDownloading = true;
+    showSimpleError("");
+    const advDlBtn = document.getElementById("btn-download-mod");
+    if (advDlBtn) {
+      advDlBtn.disabled = true;
+      advDlBtn.textContent = t("room.downloadingMod");
+    }
+    renderTopReadinessAndSimpleBanner();
+    try {
+      const res = await invoke("cmd_install_mod_from_release", {
+        targetVersion: null,
+        yes: true,
+      });
+      setJson("room-output", res);
+      if (!res || !res.ok) {
+        openRoomDetails();
+        if (res && res.message) showSimpleError(res.message);
+      }
+      await refreshReadiness(null);
+    } catch (err) {
+      const msg = formatFriendlyError(err);
+      setJson("room-output", String(err));
+      openRoomDetails();
+      showSimpleError(msg);
+    } finally {
+      modDownloading = false;
+      if (advDlBtn) {
+        advDlBtn.disabled = false;
+        advDlBtn.textContent = t("room.downloadModBtn");
+      }
+      renderTopReadinessAndSimpleBanner();
+    }
+  }
+
+  async function stopCurrentSession() {
+    showSimpleError("");
+    const res = await invoke("cmd_stop_session");
+    lastSession = res;
+    lastLobbyStatus = null;
+    stopSessionPolling();
+    stopLobbyPolling();
+    renderSessionStatus();
+    setJson("room-output", res);
+    return res;
+  }
+
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {
+        // fallback below
+      }
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function flashCopyFeedback(message) {
+    const el = document.getElementById("lobby-copy-feedback");
+    if (!el) return;
+    el.hidden = false;
+    el.textContent = message;
+    if (copyFeedbackTimer !== null) {
+      clearTimeout(copyFeedbackTimer);
+    }
+    copyFeedbackTimer = setTimeout(() => {
+      el.hidden = true;
+      copyFeedbackTimer = null;
+    }, 3500);
+  }
+
+  function bindSimpleActions() {
+    const toggleBtn = document.getElementById("btn-toggle-view");
+    if (toggleBtn) {
+      toggleBtn.addEventListener("click", () => {
+        setView(currentView === "simple" ? "advanced" : "simple");
+      });
+    }
+
+    const topPill = document.getElementById("top-readiness-pill");
+    if (topPill) {
+      topPill.addEventListener("click", () => {
+        if (topPill.classList.contains("warn")) {
+          openAdvancedTab("env");
+        }
+      });
+    }
+
+    const quickFixBtn = document.getElementById("btn-top-quick-fix");
+    if (quickFixBtn) {
+      quickFixBtn.addEventListener("click", () => {
+        if (quickFixBtn.dataset.action === "download-mod") {
+          triggerModDownload();
+        } else {
+          openAdvancedTab("env");
+        }
+      });
+    }
+
+    const simpleDlBtn = document.getElementById("btn-simple-download-mod");
+    if (simpleDlBtn) {
+      simpleDlBtn.addEventListener("click", () => {
+        triggerModDownload();
+      });
+    }
+
+    const simpleLocBtn = document.getElementById("btn-simple-locate-game");
+    if (simpleLocBtn) {
+      simpleLocBtn.addEventListener("click", () => {
+        openAdvancedTab("env");
+      });
+    }
+
+    const simpleModeSel = document.getElementById("simple-host-mode");
+    const cloudWrap = document.getElementById("simple-cloud-code-wrap");
+    if (simpleModeSel) {
+      simpleModeSel.addEventListener("change", () => {
+        lobbyModeHint = simpleModeSel.value;
+        if (cloudWrap) {
+          cloudWrap.hidden = simpleModeSel.value !== "cloud";
+        }
+      });
+    }
+
+    document.querySelectorAll("#simple-max-players-group .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        simpleMaxPlayers = Number(btn.dataset.maxPlayers || 4);
+        renderSimpleMaxPlayersButtons();
+      });
+    });
+
+    const simpleWithAi = document.getElementById("simple-with-ai");
+    const simpleAiPresets = document.getElementById("simple-ai-presets");
+    if (simpleWithAi) {
+      simpleWithAi.addEventListener("change", () => {
+        const checked = Boolean(simpleWithAi.checked);
+        if (simpleAiPresets) simpleAiPresets.hidden = !checked;
+        if (checked) {
+          renderSimpleAiPresetPills();
+          maybePromptAntigravityRuntime();
+        }
+      });
+    }
+
+    const createLobbyBtn = document.getElementById("btn-simple-create-lobby");
+    if (createLobbyBtn) {
+      createLobbyBtn.addEventListener("click", async () => {
+        showSimpleError("");
+        createLobbyBtn.disabled = true;
+        createLobbyBtn.textContent = t("simple.creatingLobbyBtn");
+        const mode = simpleModeSel ? simpleModeSel.value : "steam";
+        lobbyModeHint = mode;
+        const cloudCodeEl = document.getElementById("simple-cloud-code");
+        const cloudCode = mode === "cloud" && cloudCodeEl ? cloudCodeEl.value.trim() : "";
+        const withAi = Boolean(simpleWithAi && simpleWithAi.checked);
+        try {
+          const status = await invoke("cmd_create_lobby", {
+            req: {
+              mode,
+              withClient: false,
+              withAi,
+              aiPreset: selectedPresetId,
+              aiHighGraphics: false,
+              aiAudio: false,
+              port: null,
+              webPort: null,
+              maxPlayers: simpleMaxPlayers,
+              lobbyId: null,
+              hostSteamId: null,
+              joinCode: cloudCode || null,
+              shipDir: null,
+              dryRun: false,
+            },
+          });
+          lastSession = status;
+          lastLobbyStatus = {
+            reachable: false,
+            authorityRunning: true,
+            gameClientRunning: false,
+            mode,
+            steamAvailable: false,
+            steamState: "starting",
+            lobbyId: null,
+            hostSteamId64: null,
+            hostName: null,
+            inviteUri: null,
+            h2tUri: null,
+            memberCount: 0,
+            maxPlayers: simpleMaxPlayers,
+            members: [],
+            error: null,
+          };
+          renderSessionStatus();
+          setJson("room-output", status);
+          if (status && status.active) {
+            startSessionPolling();
+            startLobbyPolling();
+          }
+        } catch (err) {
+          const msg = formatFriendlyError(err);
+          showSimpleError(msg);
+          setJson("room-output", String(err));
+          refreshReadiness(null);
+        } finally {
+          createLobbyBtn.disabled = false;
+          createLobbyBtn.textContent = t("simple.createLobbyBtn");
+        }
+      });
+    }
+
+    const simpleJoinInput = document.getElementById("simple-join-uri");
+    if (simpleJoinInput) {
+      simpleJoinInput.addEventListener("input", () => {
+        showSimpleError("");
+        if (simpleJoinDebounce !== null) clearTimeout(simpleJoinDebounce);
+        simpleJoinDebounce = setTimeout(() => {
+          simpleJoinDebounce = null;
+          parseSimpleJoinUriLive();
+        }, 120);
+      });
+    }
+
+    const simpleJoinBtn = document.getElementById("btn-simple-join");
+    if (simpleJoinBtn) {
+      simpleJoinBtn.addEventListener("click", async () => {
+        showSimpleError("");
+        const uri = simpleJoinInput ? simpleJoinInput.value.trim() : "";
+        if (!uri) {
+          lastParsedJoin = null;
+          lastParsedJoinError = true;
+          renderSimpleJoinPreview();
+          return;
+        }
+        simpleJoinBtn.disabled = true;
+        simpleJoinBtn.textContent = t("simple.joiningBtn");
+        try {
+          const status = await invoke("cmd_launch_join", {
+            req: {
+              uri,
+              mode: null,
+              lobbyId: null,
+              hostSteamId: null,
+              joinCode: null,
+              host: null,
+              port: null,
+              dryRun: false,
+            },
+          });
+          lastSession = status;
+          lastLobbyStatus = null;
+          stopLobbyPolling();
+          renderSessionStatus();
+          setJson("room-output", status);
+          if (status && status.active) {
+            startSessionPolling();
+          }
+        } catch (err) {
+          const msg = formatFriendlyError(err);
+          showSimpleError(msg);
+          setJson("room-output", String(err));
+          refreshReadiness(null);
+        } finally {
+          simpleJoinBtn.disabled = false;
+          simpleJoinBtn.textContent = t("simple.joinBtn");
+        }
+      });
+    }
+
+    const copyBtn = document.getElementById("btn-copy-invite");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async () => {
+        const input = document.getElementById("lobby-invite-input");
+        const value = input ? input.value.trim() : "";
+        if (!value) return;
+        const ok = await copyTextToClipboard(value);
+        flashCopyFeedback(ok ? t("simple.copiedFeedback") : t("simple.copyFailed"));
+      });
+    }
+
+    const steamInviteBtn = document.getElementById("btn-steam-invite");
+    if (steamInviteBtn) {
+      steamInviteBtn.addEventListener("click", async () => {
+        showSimpleError("");
+        steamInviteBtn.disabled = true;
+        steamInviteBtn.textContent = t("simple.steamInvitingBtn");
+        try {
+          const status = await invoke("cmd_lobby_steam_action", { action: "invite" });
+          lastLobbyStatus = status;
+          renderSimpleLobbyState();
+          if (status && !status.error) {
+            flashCopyFeedback(t("simple.steamInviteOpened"));
+          }
+        } catch (err) {
+          showSimpleError(formatFriendlyError(err));
+        } finally {
+          steamInviteBtn.textContent = t("simple.steamInviteBtn");
+          renderSimpleLobbyState();
+        }
+      });
+    }
+
+    const retrySteamBtn = document.getElementById("btn-retry-steam-lobby");
+    if (retrySteamBtn) {
+      retrySteamBtn.addEventListener("click", async () => {
+        showSimpleError("");
+        retrySteamBtn.disabled = true;
+        try {
+          const status = await invoke("cmd_lobby_steam_action", { action: "create_lobby" });
+          lastLobbyStatus = status;
+          renderSimpleLobbyState();
+        } catch (err) {
+          showSimpleError(formatFriendlyError(err));
+        } finally {
+          retrySteamBtn.disabled = false;
+        }
+      });
+    }
+
+    const startGameBtn = document.getElementById("btn-simple-start-game");
+    if (startGameBtn) {
+      startGameBtn.addEventListener("click", async () => {
+        showSimpleError("");
+        startGameBtn.dataset.launching = "1";
+        startGameBtn.disabled = true;
+        startGameBtn.textContent = t("simple.startingGameBtn");
+        const withAi = Boolean(simpleWithAi && simpleWithAi.checked);
+        try {
+          const status = await invoke("cmd_start_lobby_game", {
+            withAi,
+            aiPreset: selectedPresetId,
+          });
+          lastSession = status;
+          renderSessionStatus();
+          setJson("room-output", status);
+          await pollLobbyOnce();
+        } catch (err) {
+          showSimpleError(formatFriendlyError(err));
+          setJson("room-output", String(err));
+        } finally {
+          delete startGameBtn.dataset.launching;
+          renderSimpleLobbyState();
+        }
+      });
+    }
+
+    const closeLobbyBtn = document.getElementById("btn-simple-close-lobby");
+    if (closeLobbyBtn) {
+      closeLobbyBtn.addEventListener("click", async () => {
+        closeLobbyBtn.disabled = true;
+        closeLobbyBtn.textContent = t("simple.closingLobbyBtn");
+        try {
+          await stopCurrentSession();
+        } catch (err) {
+          showSimpleError(formatFriendlyError(err));
+        } finally {
+          closeLobbyBtn.disabled = false;
+          closeLobbyBtn.textContent = t("simple.closeLobbyBtn");
+        }
+      });
+    }
+
+    const stopJoinedBtn = document.getElementById("btn-simple-stop-joined");
+    if (stopJoinedBtn) {
+      stopJoinedBtn.addEventListener("click", async () => {
+        stopJoinedBtn.disabled = true;
+        try {
+          await stopCurrentSession();
+        } catch (err) {
+          showSimpleError(formatFriendlyError(err));
+        } finally {
+          stopJoinedBtn.disabled = false;
+        }
+      });
+    }
+  }
+
   function bindActions() {
+    bindSimpleActions();
+
     const gameChip = document.getElementById("readiness-game-chip");
     if (gameChip) {
       gameChip.addEventListener("click", () => {
         if (gameChip.classList.contains("warn")) {
-          switchTab("env");
+          openAdvancedTab("env");
         }
       });
     }
@@ -945,26 +1829,8 @@
 
     const downloadModBtn = document.getElementById("btn-download-mod");
     if (downloadModBtn) {
-      downloadModBtn.addEventListener("click", async () => {
-        downloadModBtn.disabled = true;
-        downloadModBtn.textContent = t("room.downloadingMod");
-        try {
-          const res = await invoke("cmd_install_mod_from_release", {
-            targetVersion: null,
-            yes: true,
-          });
-          setJson("room-output", res);
-          if (!res || !res.ok) {
-            openRoomDetails();
-          }
-          await refreshReadiness(null);
-        } catch (err) {
-          setJson("room-output", String(err));
-          openRoomDetails();
-        } finally {
-          downloadModBtn.disabled = false;
-          downloadModBtn.textContent = t("room.downloadModBtn");
-        }
+      downloadModBtn.addEventListener("click", () => {
+        triggerModDownload();
       });
     }
 
@@ -973,11 +1839,7 @@
       stopGameBtn.addEventListener("click", async () => {
         stopGameBtn.disabled = true;
         try {
-          const res = await invoke("cmd_stop_session");
-          lastSession = res;
-          stopSessionPolling();
-          renderSessionStatus();
-          setJson("room-output", res);
+          await stopCurrentSession();
         } catch (err) {
           setJson("room-output", String(err));
           openRoomDetails();
@@ -999,6 +1861,7 @@
           setJson("room-output", status);
           if (status && status.active) {
             startSessionPolling();
+            startLobbyPolling();
           }
         } catch (err) {
           setJson("room-output", String(err));
@@ -1195,7 +2058,7 @@
       const modal = document.getElementById("runtime-modal");
       if (modal) modal.hidden = true;
       runtimePromptDismissed = true;
-      switchTab("env");
+      openAdvancedTab("env");
     });
 
     document.getElementById("btn-runtime-dismiss").addEventListener("click", () => {
@@ -1219,7 +2082,7 @@
         ) {
           openLatestUpdateModal();
         } else {
-          switchTab("env");
+          openAdvancedTab("env");
           checkUpdates(false);
         }
       });
@@ -1397,15 +2260,25 @@
     if (window.H2T_I18N) {
       await window.H2T_I18N.init();
       window.H2T_I18N.onChange(() => {
+        setView(currentView);
         renderEnvPill();
         renderReadinessBar();
         renderSessionStatus();
+        renderSimpleMaxPlayersButtons();
+        renderSimpleAiPresetPills();
+        renderSimpleJoinPreview();
+        renderSimpleLobbyState();
         renderUpdateUi();
         renderPresets();
         renderAppearance();
         renderVoices();
       });
     }
+    setView("simple");
+    renderSimpleMaxPlayersButtons();
+    renderSimpleAiPresetPills();
+    renderSimpleJoinPreview();
+    renderSimpleLobbyState();
     refreshEnv(null);
     refreshReadiness(null);
     pollSessionOnce();

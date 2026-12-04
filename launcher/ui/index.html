@@ -22,16 +22,153 @@
       </div>
     </div>
     <div class="topbar-right">
-      <div class="env-pill" id="env-status" data-i18n="env.detecting"></div>
+      <span class="ready-pill" id="top-readiness-pill" data-i18n="app.readyPillChecking"></span>
+      <button type="button" class="btn-sm primary" id="btn-top-quick-fix" hidden></button>
       <button type="button" class="update-pill" id="btn-top-update" data-i18n="update.topCheck"></button>
       <div class="lang-switch" role="group" data-i18n-aria="app.langAria">
         <button type="button" class="lang-btn" data-lang-btn="en" aria-pressed="false">EN</button>
         <button type="button" class="lang-btn" data-lang-btn="zh-CN" aria-pressed="false">中文</button>
       </div>
+      <button type="button" class="view-toggle-btn" id="btn-toggle-view" data-i18n="app.viewAdvancedBtn"></button>
     </div>
   </header>
 
-  <div class="shell">
+  <!-- Default View: Simple Player Lobby (Rooms · Invite · Start Game) -->
+  <main class="simple-view" id="view-simple">
+    <div class="simple-container">
+      <div class="simple-alert warn" id="simple-readiness-banner" hidden>
+        <span id="simple-readiness-text"></span>
+        <div class="simple-alert-actions">
+          <button type="button" class="btn-sm primary" id="btn-simple-download-mod" hidden data-i18n="app.quickDownloadMod"></button>
+          <button type="button" class="btn-sm" id="btn-simple-locate-game" hidden data-i18n="app.quickLocateGame"></button>
+        </div>
+      </div>
+
+      <div class="simple-alert error" id="simple-error-bar" hidden></div>
+
+      <!-- Sub-state A: Idle (Create Room + Join Room) -->
+      <section class="simple-idle-grid" id="simple-idle">
+        <div class="card simple-card">
+          <div class="simple-card-head">
+            <h2 data-i18n="simple.hostTitle"></h2>
+            <p class="simple-guide" data-i18n="simple.hostGuide"></p>
+          </div>
+
+          <div class="simple-fields">
+            <label>
+              <span data-i18n="simple.modeLabel"></span>
+              <select id="simple-host-mode">
+                <option value="steam" data-i18n="simple.modeSteam"></option>
+                <option value="lan" data-i18n="simple.modeLan"></option>
+                <option value="cloud" data-i18n="simple.modeCloud"></option>
+              </select>
+            </label>
+
+            <div class="simple-field-block">
+              <span class="field-caption" data-i18n="simple.maxPlayersLabel"></span>
+              <div class="seg-group" id="simple-max-players-group" role="group">
+                <button type="button" class="seg-btn" data-max-players="2">2</button>
+                <button type="button" class="seg-btn" data-max-players="3">3</button>
+                <button type="button" class="seg-btn active" data-max-players="4">4</button>
+              </div>
+            </div>
+
+            <label id="simple-cloud-code-wrap" hidden>
+              <span data-i18n="simple.cloudCodeLabel"></span>
+              <input id="simple-cloud-code" type="text" data-i18n-placeholder="simple.cloudCodePlaceholder">
+            </label>
+
+            <div class="simple-ai-box">
+              <label class="check compact-check">
+                <input id="simple-with-ai" type="checkbox">
+                <span data-i18n="simple.withAiLabel"></span>
+              </label>
+              <div class="ai-preset-pills" id="simple-ai-presets" hidden></div>
+            </div>
+          </div>
+
+          <div class="simple-card-footer">
+            <button type="button" id="btn-simple-create-lobby" class="primary big-cta" data-i18n="simple.createLobbyBtn"></button>
+          </div>
+        </div>
+
+        <div class="card simple-card">
+          <div class="simple-card-head">
+            <h2 data-i18n="simple.joinTitle"></h2>
+            <p class="simple-guide" data-i18n="simple.joinGuide"></p>
+          </div>
+
+          <div class="simple-fields">
+            <label>
+              <span data-i18n="simple.joinUriLabel"></span>
+              <input id="simple-join-uri" type="text" value="" autocomplete="off" spellcheck="false" data-i18n-placeholder="simple.joinUriPlaceholder">
+            </label>
+            <div class="uri-preview" id="simple-join-preview" data-i18n="simple.joinPreviewEmpty"></div>
+          </div>
+
+          <div class="simple-card-footer">
+            <button type="button" id="btn-simple-join" class="primary big-cta" data-i18n="simple.joinBtn"></button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Sub-state B: Lobby Gathering (Invite + Live Members + Start Game) -->
+      <section class="simple-lobby" id="simple-lobby" hidden>
+        <div class="card lobby-header-card">
+          <div class="lobby-phase-wrap">
+            <span class="phase-dot" id="lobby-phase-dot"></span>
+            <span class="lobby-phase-text" id="lobby-phase-badge" data-i18n="simple.lobbyPhaseInit"></span>
+          </div>
+          <div class="lobby-count-badge" id="lobby-count-badge"></div>
+        </div>
+
+        <div class="card lobby-section">
+          <h3 data-i18n="simple.lobbyInviteTitle"></h3>
+          <div class="invite-bar">
+            <input id="lobby-invite-input" type="text" readonly value="" data-i18n-placeholder="simple.lobbyInviteWaiting">
+            <button type="button" id="btn-copy-invite" class="primary" disabled data-i18n="simple.copyInviteBtn"></button>
+            <button type="button" id="btn-steam-invite" data-i18n="simple.steamInviteBtn"></button>
+          </div>
+          <div class="copy-feedback" id="lobby-copy-feedback" hidden></div>
+          <div class="steam-notice" id="lobby-steam-notice" hidden>
+            <span id="lobby-steam-hint"></span>
+            <button type="button" class="btn-sm" id="btn-retry-steam-lobby" hidden data-i18n="simple.retrySteamBtn"></button>
+          </div>
+        </div>
+
+        <div class="card lobby-section">
+          <div class="panel-header compact">
+            <h3 data-i18n="simple.membersTitle"></h3>
+            <span class="hint" data-i18n="simple.membersRefreshHint"></span>
+          </div>
+          <div class="members-grid" id="lobby-members-list"></div>
+        </div>
+
+        <div class="lobby-launch-bar">
+          <button type="button" id="btn-simple-start-game" class="launch-go-cta" data-i18n="simple.startGameBtn"></button>
+          <button type="button" id="btn-simple-close-lobby" class="danger big-secondary-cta" data-i18n="simple.closeLobbyBtn"></button>
+        </div>
+      </section>
+
+      <!-- Sub-state C: Joined Guest Running -->
+      <section class="card simple-joined-card" id="simple-joined" hidden>
+        <div class="joined-head">
+          <span class="phase-dot playing"></span>
+          <div>
+            <h2 data-i18n="simple.joinedTitle"></h2>
+            <p class="simple-guide" data-i18n="simple.joinedSubtitle"></p>
+          </div>
+          <span class="badge" id="simple-joined-procs-badge"></span>
+        </div>
+        <div class="joined-actions">
+          <button type="button" id="btn-simple-stop-joined" class="danger big-secondary-cta" data-i18n="simple.stopJoinedBtn"></button>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Secondary View: Full 6-Tab Advanced Settings -->
+  <div class="shell" id="view-advanced" hidden>
     <nav class="sidebar" data-i18n-aria="app.navAria">
       <button class="nav-btn active" data-tab="room" data-i18n="nav.room"></button>
       <button class="nav-btn" data-tab="agent" data-i18n="nav.agent"></button>
@@ -106,7 +243,7 @@
             <h3 data-i18n="room.joinCard"></h3>
             <label>
               <span data-i18n="room.joinUriLabel"></span>
-              <input id="join-uri" type="text" value="steam://joinlobby/1145350/109775241000000001/76561198000000001">
+              <input id="join-uri" type="text" value="" data-i18n-placeholder="room.joinUriPlaceholder">
             </label>
             <div class="btn-row">
               <button type="button" id="btn-launch-join" class="primary play-cta" data-i18n="room.launchJoinBtn"></button>
@@ -246,6 +383,7 @@
           <span class="hint" data-i18n="env.hint"></span>
         </div>
         <div class="card">
+          <p class="env-status-line" id="env-status" data-i18n="env.detecting"></p>
           <div class="row-2">
             <label>
               <span data-i18n="env.gameDirLabel"></span>
