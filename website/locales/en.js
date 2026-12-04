@@ -125,7 +125,7 @@ export default {
   "reqOsLabel": "OS",
   "reqOsValue": "Windows 10 / 11",
   "reqGameLabel": "Game",
-  "reqGameValue": "Hades II on Steam",
+  "reqGameValue": "Steam Hades II v1.143476",
   "reqSpecLabel": "Co-op",
   "reqSpecValue": "Same as Hades II",
   "reqAiSpecLabel": "AI Companion",

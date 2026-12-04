@@ -125,7 +125,7 @@ export default {
   "reqOsLabel": "系统",
   "reqOsValue": "Windows 10 / 11",
   "reqGameLabel": "游戏",
-  "reqGameValue": "Steam 版《哈迪斯 II》",
+  "reqGameValue": "Steam《哈迪斯 II》v1.143476",
   "reqSpecLabel": "联机配置",
   "reqSpecValue": "与原版游戏一致",
   "reqAiSpecLabel": "AI 搭档",
