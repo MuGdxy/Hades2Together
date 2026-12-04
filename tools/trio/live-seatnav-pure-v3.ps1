@@ -146,7 +146,171 @@ function Dist2D([double]$ax, [double]$ay, [double]$bx, [double]$by) {
     return [math]::Round([math]::Sqrt([math]::Pow($ax - $bx, 2) + [math]::Pow($ay - $by, 2)), 2)
 }
 
+function AngleDiffDeg([double]$a, [double]$b) {
+    $d = [math]::Abs((($a - $b) % 360.0 + 360.0) % 360.0)
+    if ($d -gt 180.0) { $d = 360.0 - $d }
+    return [math]::Round($d, 2)
+}
+
+function Parse-OwnField([string]$Line, [string]$Key) {
+    if (-not $Line) { return $null }
+    if ($Line -match "(?:^|\s)$([regex]::Escape($Key))=([^\s]+)") { return $Matches[1] }
+    return $null
+}
+
+function Invoke-CanonicalInvariantCheck {
+    param(
+        [hashtable]$BeforePos,
+        [hashtable]$AfterPos,
+        [double]$RestIntervalSec = 0.8,
+        [hashtable]$SavedGames = $null,
+        [double]$PosEps = 12.0,
+        [double]$AngleEps = 15.0,
+        [double]$DriftEps = 2.0
+    )
+    $passed = @()
+    $violations = @()
+
+    $authInvReply = ''
+    try { $authInvReply = ServerCmd 'seatnav invariant' } catch { $authInvReply = "ERR $_" }
+    $blkLine = ServerLine 'seatInputBlock'
+    $navLine = ServerLine 'seatNav'
+    $o1 = GuestObserve 1
+    $o2 = GuestObserve 2
+    $own1 = GuestViewLine 1 'ownSeat'
+    $own2 = GuestViewLine 2 'ownSeat'
+    $fac1 = GuestViewLine 1 'ownFacing'
+    $fac2 = GuestViewLine 2 'ownFacing'
+
+    # 1. locks_clean
+    $locksOk = $true
+    if (-not ($blkLine -match '^seatInputBlock\s+none(\s|$)')) {
+        $locksOk = $false
+        $violations += [ordered]@{ rule = 'locks_clean'; detail = "authority seatInputBlock not clean: $blkLine" }
+    }
+    if ($navLine -match 'locks=([^\s]+)' -and $Matches[1] -cne 'none(0)') {
+        $locksOk = $false
+        $violations += [ordered]@{ rule = 'locks_clean'; detail = "authority seatNav locks=$($Matches[1])" }
+    }
+    foreach ($pair in @(@(1, $o1), @(2, $o2))) {
+        $seat = $pair[0]; $obs = $pair[1]
+        if ($obs -and $obs.inputControl -and $obs.inputControl.locked -eq $true) {
+            $locksOk = $false
+            $violations += [ordered]@{ rule = 'locks_clean'; detail = "guest seat $seat inputControl.locked=true" }
+        }
+        if ($obs -and $obs.inputControl -and $null -ne $obs.inputControl.isInputAllowed -and $obs.inputControl.isInputAllowed -eq $false) {
+            $locksOk = $false
+            $violations += [ordered]@{ rule = 'locks_clean'; detail = "guest seat $seat IsInputAllowed=false" }
+        }
+    }
+    if ($locksOk) { $passed += 'locks_clean' }
+
+    # 2. phasing_clean
+    $phasingOk = $true
+    if ($authInvReply -match 'phasing_clean:') {
+        $phasingOk = $false
+        $violations += [ordered]@{ rule = 'phasing_clean'; detail = "authority reported phasing violation: $authInvReply" }
+    }
+    if ($phasingOk) { $passed += 'phasing_clean' }
+
+    # 3. sync_bounded
+    $syncOk = $true
+    $maxPosErr = 0.0
+    $maxAngErr = 0.0
+    foreach ($pair in @(@(1, $o1, $fac1), @(2, $o2, $fac2))) {
+        $seat = "$($pair[0])"; $obs = $pair[1]; $facLine = $pair[2]
+        if ($AfterPos -and $AfterPos.Contains($seat) -and $obs -and $obs.hero -and $null -ne $obs.hero.localX) {
+            $pe = Dist2D $AfterPos[$seat].x $AfterPos[$seat].y ([double]$obs.hero.localX) ([double]$obs.hero.localY)
+            if ($pe -gt $maxPosErr) { $maxPosErr = $pe }
+            if ($pe -gt $PosEps) {
+                $syncOk = $false
+                $violations += [ordered]@{ rule = 'sync_bounded'; detail = "guest seat $seat posErr=${pe}px > ${PosEps}px" }
+            }
+        }
+        $la = Parse-OwnField $facLine 'local'
+        $aa = Parse-OwnField $facLine 'authority'
+        if ($la -cmatch '^-?\d+(?:\.\d+)?$' -and $aa -cmatch '^-?\d+(?:\.\d+)?$') {
+            $ae = AngleDiffDeg ([double]$la) ([double]$aa)
+            if ($ae -gt $maxAngErr) { $maxAngErr = $ae }
+            if ($ae -gt $AngleEps) {
+                $syncOk = $false
+                $violations += [ordered]@{ rule = 'sync_bounded'; detail = "guest seat $seat angleErr=${ae}deg > ${AngleEps}deg" }
+            }
+        }
+    }
+    if ($syncOk) { $passed += 'sync_bounded' }
+
+    # 4. rest_stable
+    $restOk = $true
+    $maxDrift = 0.0
+    foreach ($pair in @(@(1, $own1), @(2, $own2))) {
+        if ($pair[1] -and $pair[1].Contains('pauseMoving=true')) {
+            $restOk = $false
+            $violations += [ordered]@{ rule = 'rest_stable'; detail = "guest seat $($pair[0]) pauseMoving=true at rest" }
+        }
+    }
+    if ($BeforePos -and $AfterPos) {
+        foreach ($seat in @('1', '2')) {
+            if ($BeforePos.Contains($seat) -and $AfterPos.Contains($seat)) {
+                $dr = Dist2D $BeforePos[$seat].x $BeforePos[$seat].y $AfterPos[$seat].x $AfterPos[$seat].y
+                if ($dr -gt $maxDrift) { $maxDrift = $dr }
+                if ($dr -gt $DriftEps) {
+                    $restOk = $false
+                    $violations += [ordered]@{ rule = 'rest_stable'; detail = "seat $seat postStillDrift=${dr}px > ${DriftEps}px" }
+                }
+            }
+        }
+    }
+    if ($restOk) { $passed += 'rest_stable' }
+
+    # 5. context_clean
+    $ctxOk = $true
+    $leakVal = 0; $fwVal = 0
+    if ($authInvReply -match 'leak=(\d+)') { $leakVal = [int]$Matches[1] }
+    if ($authInvReply -match 'foreignWrite=(\d+)') { $fwVal = [int]$Matches[1] }
+    if ($leakVal -ne 0 -or $fwVal -ne 0 -or $authInvReply -match 'context_clean:') {
+        $ctxOk = $false
+        $violations += [ordered]@{ rule = 'context_clean'; detail = "seatContext leak=$leakVal foreignWrite=$fwVal" }
+    }
+    if ($ctxOk) { $passed += 'context_clean' }
+
+    # 6. save_isolated
+    $saveOk = $true
+    if ($null -ne $SavedGames) {
+        if (-not $SavedGames.equal -or $SavedGames.diffCount -ne 0) {
+            $saveOk = $false
+            $violations += [ordered]@{ rule = 'save_isolated'; detail = "savedGames equal=$($SavedGames.equal) diffCount=$($SavedGames.diffCount)" }
+        }
+    }
+    if ($saveOk) { $passed += 'save_isolated' }
+
+    $allOk = ($violations.Count -eq 0)
+    $summary = if ($allOk) {
+        "PASS $($passed.Count)/6 ($($passed -join ','))"
+    } else {
+        $vStr = ($violations | ForEach-Object { "$($_.rule):$($_.detail)" }) -join '; '
+        "FAIL $($violations.Count)/6 [$vStr]"
+    }
+    return [ordered]@{
+        ok = $allOk
+        passed = $passed
+        violations = $violations
+        summary = $summary
+        authorityReply = $authInvReply
+        metrics = [ordered]@{
+            maxPosErr = $maxPosErr
+            maxAngleErr = $maxAngErr
+            maxDrift = $maxDrift
+            restIntervalSec = $RestIntervalSec
+            posEps = $PosEps
+            angleEps = $AngleEps
+            driftEps = $DriftEps
+        }
+    }
+}
+
 $script:recording = $false
+$script:invariantReport = $null
 $script:rawVideo = $null
 $script:recStart = $null
 $script:marks = [ordered]@{}
@@ -304,6 +468,9 @@ try {
     $telemetry.guest1OwnFacing = GuestViewLine 1 'ownFacing'
     $telemetry.guest2OwnSeat = GuestViewLine 2 'ownSeat'
     $telemetry.guest2OwnFacing = GuestViewLine 2 'ownFacing'
+    $sgMidCheck = Compare-SavedGamesHashes $sgBefore (Get-SavedGamesHashes)
+    $script:invariantReport = Invoke-CanonicalInvariantCheck -BeforePos $settledAnchor -AfterPos $pAfter -RestIntervalSec 2.2 -SavedGames $sgMidCheck
+    Write-Host "[CanonicalInvariant] $($script:invariantReport.summary)"
 } finally {
     if ($script:recording) {
         $script:recording = $false
@@ -375,6 +542,7 @@ $report = [ordered]@{
     }
     marks = $script:marks
     telemetry = $telemetry
+    invariantReport = $script:invariantReport
     samples10Hz = $script:samples10Hz
     savedGames = $sgVerify
 }
@@ -390,4 +558,10 @@ Write-Host "  guest1 ownSeat: $($telemetry.guest1OwnSeat)"
 Write-Host "  guest2 ownSeat: $($telemetry.guest2OwnSeat)"
 Write-Host "  guest1 ownFacing: $($telemetry.guest1OwnFacing)"
 Write-Host "  guest2 ownFacing: $($telemetry.guest2OwnFacing)"
+if ($script:invariantReport) {
+    Write-Host "  invariantReport: $($script:invariantReport.summary)"
+}
 if (-not $sgVerify.equal) { throw "Saved Games modified! DiffCount=$($sgVerify.diffCount)" }
+if ($script:invariantReport -and -not $script:invariantReport.ok) {
+    throw "CanonicalInvariant.check(I) failed: $($script:invariantReport.summary)"
+}

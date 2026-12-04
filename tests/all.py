@@ -128,6 +128,7 @@ MANIFEST: list[Test] = [
     lua("speech_sync", label="lua/speech_sync (D041/D065/D078 PlaySpeech ev2 sync, authority subtitle suppression & guest replay)"),
     lua("teleport"),
     lua("nav_scatter", label="lua/nav_scatter (D123 Flood-Fill connected domain, QP scatter, corner-safe A*, avoidance & 5 hack sites)"),
+    lua("canonical_basis", label="lua/canonical_basis (D126 zero-magic-number Config.SCHEMA, parameters.md zero-drift & CanonicalInvariant.check)"),
     lua("present", label="lua/present (repo only)"),
     lua("room_sync"),
     lua("cutscene_barrier", label="lua/cutscene_barrier (D093 locking cutscene global barrier, per-seat states, world lock, D065 guest UI)"),
