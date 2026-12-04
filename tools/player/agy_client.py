@@ -40,18 +40,44 @@ SLOW_MODEL_HIGH = "gemini-4-neon-high"
 SLOW_MODEL_DEFAULT = SLOW_MODEL_HIGH
 
 
-def resolve_agy_binary() -> str:
-    override = os.environ.get("AGENT_ANTIGRAVITY_BIN") or os.environ.get("H2T_AGY_BIN")
-    if override and Path(override).is_file():
-        return override
-    found = shutil.which("agy")
-    if found:
-        return found
+def resolve_agy_binary(env_in: dict[str, str] | None = None) -> str:
+    env = os.environ if env_in is None else env_in
+    override = (env.get("AGENT_ANTIGRAVITY_BIN") or env.get("H2T_AGY_BIN") or "").strip()
+    path_env = env.get("PATH")
+    if override:
+        if Path(override).is_file():
+            return override
+        found_override = shutil.which(override, path=path_env)
+        if found_override:
+            return found_override
+
     if os.name == "nt":
-        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        candidate = Path(local_app) / "agy" / "bin" / "agy.exe"
-        if candidate.is_file():
-            return str(candidate)
+        for exe_name in ("agy.exe", "agy.cmd", "agy.bat", "agy"):
+            found = shutil.which(exe_name, path=path_env)
+            if found:
+                p = Path(found)
+                if p.suffix.lower() in (".exe", ".cmd", ".bat"):
+                    return found
+                for ext in (".exe", ".cmd", ".bat"):
+                    sib = p.with_suffix(ext)
+                    if sib.is_file():
+                        return str(sib)
+                return found
+        local_app = env.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        app_data = env.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        for candidate in (
+            Path(local_app) / "agy" / "bin" / "agy.exe",
+            Path(local_app) / "agy" / "bin" / "agy.cmd",
+            Path(local_app) / "Programs" / "Antigravity" / "bin" / "agy.cmd",
+            Path(local_app) / "Programs" / "Antigravity" / "bin" / "agy.exe",
+            Path(app_data) / "npm" / "agy.cmd",
+        ):
+            if candidate.is_file():
+                return str(candidate)
+    else:
+        found = shutil.which("agy", path=path_env)
+        if found:
+            return found
     return "agy"
 
 
@@ -62,7 +88,7 @@ def build_acp_launch(
     """Build argv + env for `agy acp`, forwarding AGENT_ANTIGRAVITY_GEMINI_DIR when present."""
     env = dict(os.environ if env_in is None else env_in)
     gemini_dir = (env.get("AGENT_ANTIGRAVITY_GEMINI_DIR") or "").strip()
-    cmd = [agy_bin or resolve_agy_binary(), "acp"]
+    cmd = [agy_bin or resolve_agy_binary(env), "acp"]
     if gemini_dir:
         cmd.extend(["--gemini-dir", gemini_dir, "--app-data-dir", "antigravity-cli"])
         env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
