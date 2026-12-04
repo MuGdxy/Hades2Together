@@ -1,0 +1,1479 @@
+use std::path::{Path, PathBuf};
+
+use clap::{Args, Parser, Subcommand};
+use serde::Serialize;
+
+use h2t_core::agent::{
+    export_preset, find_preset, import_custom_preset_to_dir, list_presets,
+    load_custom_prompt_file, ExportFormat,
+};
+use h2t_core::appearance::{self, SeatAppearanceOverride};
+use h2t_core::bridge::{self, DebugReportOptions};
+use h2t_core::config::{
+    config_file_path, load_config, resolve_config_dir, save_config, set_config_key, LauncherConfig,
+};
+use h2t_core::env::detect_game_installation;
+use h2t_core::error::{ExitCode, H2tError, H2tResult};
+use h2t_core::room::{
+    build_agent_launch_plan, build_invite_bundle, parse_join_uri, plan_host, plan_join,
+    ConnectionMode, HostOptions, JoinOptions,
+};
+use h2t_core::runtime::{
+    check_runtimes, install_runtime_live, RuntimeInstallOptions,
+};
+use h2t_core::voice::{
+    self, fetch_voice_pack, import_voice_source, list_voice_packs, load_pack_file, PlaybackMode,
+};
+
+const ROOT_EXIT_CODES: &str = "\
+EXIT CODES:
+  0  Success
+  1  General runtime or I/O error
+  2  Invalid CLI usage / arguments
+  3  Validation, schema, or URI parse failure
+  4  Security refusal (Zip-Slip, symlink, Saved Games path guard, unsafe URL)
+  5  Awaiting explicit user confirmation (e.g. missing --yes on runtime install)
+  6  Requested resource not found
+  7  External bridge tool or network failure
+
+EXAMPLES:
+  h2t env detect --json
+  h2t room host --mode steam --with-client --with-ai --dry-run --json
+  h2t room parse-uri steam://joinlobby/1145350/109775241000000001/76561198000000001 --json
+  h2t agent presets list --json
+  h2t agent runtime check --json
+  h2t agent runtime install --runtime antigravity --dry-run --json
+  h2t appearance list --json
+  h2t voice list --json
+  h2t debug report --profile player --dry-run --json";
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "h2t",
+    version,
+    about = "Hades2Together cross-platform CLI-first launcher (D116)",
+    long_about = "Hades2Together (h2t) is a pure POSIX/Unix-style CLI launcher for Hades II co-op.\n\
+                  Every resource follows `h2t <resource> <action> [flags]`, supports `--json` for\n\
+                  machine-readable agent automation, never touches retail Saved Games, and emits\n\
+                  deterministic exit codes.",
+    after_long_help = ROOT_EXIT_CODES
+)]
+pub struct Cli {
+    /// Emit machine-readable JSON to stdout (recommended for agents and scripts).
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Override independent launcher config directory (never inside Saved Games).
+    #[arg(long, global = true, value_name = "DIR")]
+    pub config_dir: Option<PathBuf>,
+
+    /// Override Hades2Together repository root used for Python tool bridges.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub repo_dir: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: ResourceCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ResourceCommand {
+    /// Detect Hades II Steam installation and mod loader status.
+    #[command(after_long_help = "EXAMPLES:\n  h2t env detect\n  h2t env detect --game-dir \"D:\\SteamLibrary\\steamapps\\common\\Hades II\" --json")]
+    Env(EnvCmd),
+
+    /// Inspect or update persistent launcher configuration (stored outside Saved Games).
+    #[command(after_long_help = "EXAMPLES:\n  h2t config show --json\n  h2t config set player.name Melinoe\n  h2t config set agent.ai_high_graphics true")]
+    Config(ConfigCmd),
+
+    /// Plan hosting, joining, Steam/Cloud/LAN invites, and join URI parsing.
+    #[command(after_long_help = "EXAMPLES:\n  h2t room host --mode steam --with-client --with-ai --dry-run\n  h2t room join --uri steam://joinlobby/1145350/109775241000000001/76561198000000001 --dry-run\n  h2t room invite --mode steam --lobby-id 109775241000000001 --host-steam-id 76561198000000001\n  h2t room parse-uri h2t://join?mode=cloud&code=H2T-ALPHA-1")]
+    Room(RoomCmd),
+
+    /// Manage built-in / custom AI teammate personas, runtime checks, and launch plans.
+    #[command(after_long_help = "EXAMPLES:\n  h2t agent presets list --json\n  h2t agent presets show guide-veteran\n  h2t agent presets export rookie --out rookie.md --format md\n  h2t agent runtime check --json\n  h2t agent runtime install --runtime antigravity --yes --dry-run --json\n  h2t agent launch-plan --preset guide-newcomer --ai-high-graphics --ai-audio --json")]
+    Agent(AgentCmd),
+
+    /// Browse and configure D120 retail costumes (9 dresses), outline tints, and seat ring.
+    #[command(after_long_help = "EXAMPLES:\n  h2t appearance list --json\n  h2t appearance set --costume arachne_b --tint ice --seat-ring true")]
+    Appearance(AppearanceCmd),
+
+    /// Manage D114 open voice prompt packs (h2t-voice-prompt-v1), validate, import, fetch, and equip.
+    #[command(after_long_help = "EXAMPLES:\n  h2t voice list --json\n  h2t voice validate ./custom.voice.json --json\n  h2t voice import ./pack.zip --dest ./voices --dry-run\n  h2t voice fetch https://github.com/org/repo/blob/main/my.voice.json --dry-run --json\n  h2t voice equip starlight_catgirl --playback-mode agents_only")]
+    Voice(VoiceCmd),
+
+    /// Bridge to D113 AgentPlayer long-term memory workspace (status, zip export/import, git push-pr).
+    #[command(after_long_help = "EXAMPLES:\n  h2t memory status --dir ./mem --dry-run --json\n  h2t memory export --dir ./mem --out ./backup.zip --dry-run\n  h2t memory import ./backup.zip --dir ./mem --mode merge --dry-run\n  h2t memory push-pr --dir ./mem --base-branch main --dry-run")]
+    Memory(MemoryCmd),
+
+    /// Bridge to D121 privileged Debug-to-PR black-box triage & autofix pipeline.
+    #[command(after_long_help = "EXAMPLES:\n  h2t debug report --profile player --report \"Boss phase stuck\" --dry-run --json\n  h2t debug report --profile developer --mode autofix-pr --upload yes --dry-run")]
+    Debug(DebugCmd),
+}
+
+// ------------------------------------------------------------------ env ---
+
+#[derive(Debug, Args)]
+pub struct EnvCmd {
+    #[command(subcommand)]
+    pub action: EnvAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum EnvAction {
+    /// Auto-detect Hades II Steam installation across Windows, Linux/Steam Deck, and macOS.
+    #[command(after_long_help = "EXIT CODES: 0 always (check `found` field in JSON), 1 I/O error.\nEXAMPLES:\n  h2t env detect\n  h2t env detect --game-dir \"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Hades II\" --json")]
+    Detect {
+        /// Explicit Hades II root or Ship directory to inspect instead of auto-detection.
+        #[arg(long, short = 'g', value_name = "DIR")]
+        game_dir: Option<PathBuf>,
+    },
+}
+
+// ------------------------------------------------------------------ config ---
+
+#[derive(Debug, Args)]
+pub struct ConfigCmd {
+    #[command(subcommand)]
+    pub action: ConfigAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Print the current launcher configuration.
+    #[command(after_long_help = "EXAMPLES:\n  h2t config show\n  h2t config show --json")]
+    Show,
+
+    /// Update a dotted config key and persist atomically to launcher-config.json.
+    #[command(after_long_help = "SUPPORTED KEYS:\n  game.dir, repo.dir, player.name, room.mode, room.port, room.web_bind, room.web_port,\n  room.max_players, room.cloud_gateway_url, room.lan_host, appearance.costume,\n  appearance.tint, appearance.seat_ring, voice.pack, voice.playback_mode,\n  voice.community_index_url, agent.preset, agent.custom_prompt_path,\n  agent.ai_high_graphics, agent.ai_audio, memory.dir, memory.git_remote,\n  memory.base_branch, debug.profile, debug.upstream_repo, debug.fork_owner\n\nEXAMPLES:\n  h2t config set room.mode steam\n  h2t config set appearance.costume arachne_d")]
+    Set {
+        /// Dotted configuration key (e.g. `player.name`, `room.port`, `agent.ai_audio`).
+        key: String,
+        /// New value to assign.
+        value: String,
+    },
+
+    /// Show the resolved path of the independent config file.
+    #[command(after_long_help = "EXAMPLES:\n  h2t config path --json")]
+    Path,
+}
+
+// ------------------------------------------------------------------ room ---
+
+#[derive(Debug, Args)]
+pub struct RoomCmd {
+    #[command(subcommand)]
+    pub action: RoomAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RoomAction {
+    /// Build a launch plan for hosting a room (headless authority + optional local client & AI guest).
+    #[command(after_long_help = "AI GUEST DEFAULTS:\n  By default an AI teammate guest starts with low-VRAM graphics and `/DisableAudio=true`.\n  Pass `--ai-high-graphics` and/or `--ai-audio` to switch into streamer high-quality audio mode.\n\nEXAMPLES:\n  h2t room host --mode steam --with-client --dry-run --json\n  h2t room host --mode lan --with-client --with-ai --ai-preset rookie --dry-run\n  h2t room host --mode cloud --join-code H2T-7788 --with-ai --ai-high-graphics --ai-audio --dry-run")]
+    Host {
+        /// Connection transport mode: steam | cloud | lan.
+        #[arg(long, short = 'm')]
+        mode: Option<String>,
+        /// Also launch local foreground human player client (-WithClient).
+        #[arg(long)]
+        with_client: bool,
+        /// Also launch an AI teammate guest window.
+        #[arg(long)]
+        with_ai: bool,
+        /// Agent persona preset id for the AI guest (default from config: guide-newcomer).
+        #[arg(long)]
+        ai_preset: Option<String>,
+        /// Switch AI guest from low-VRAM mode to high-graphics streamer rendering.
+        #[arg(long)]
+        ai_high_graphics: bool,
+        /// Enable game audio (`/DisableAudio=false`) on the AI guest window.
+        #[arg(long)]
+        ai_audio: bool,
+        /// Override Hades II Ship directory.
+        #[arg(long, value_name = "DIR")]
+        ship_dir: Option<PathBuf>,
+        /// Override isolated runtime working directory (never Saved Games).
+        #[arg(long, value_name = "DIR")]
+        work_dir: Option<PathBuf>,
+        /// Authority player TCP/virtual port (default 27780).
+        #[arg(long, short = 'p')]
+        port: Option<u16>,
+        /// Authority built-in authWeb HTTP port (default 27781).
+        #[arg(long)]
+        web_port: Option<u16>,
+        /// Maximum seats (1..=16, default 4).
+        #[arg(long)]
+        max_players: Option<u8>,
+        /// Steam lobby id (when publishing Steam invite alongside host plan).
+        #[arg(long)]
+        lobby_id: Option<String>,
+        /// Host SteamID64 (optional for steam://joinlobby).
+        #[arg(long)]
+        host_steam_id: Option<String>,
+        /// Cloud headless room join code.
+        #[arg(long)]
+        join_code: Option<String>,
+        /// Preview the full launch plan without spawning game processes.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Build a launch plan to join an existing Steam, Cloud, or LAN room.
+    #[command(after_long_help = "EXAMPLES:\n  h2t room join --uri steam://joinlobby/1145350/109775241000000001/76561198000000001 --dry-run\n  h2t room join --mode cloud --join-code H2T-ROOM-42 --dry-run\n  h2t room join --mode lan --host 192.168.1.25 --port 27780 --dry-run")]
+    Join {
+        /// A `steam://joinlobby/1145350/...` or `h2t://join?...` invite URI.
+        #[arg(long, short = 'u')]
+        uri: Option<String>,
+        /// Connection mode: steam | cloud | lan (auto-inferred when --uri is provided).
+        #[arg(long, short = 'm')]
+        mode: Option<String>,
+        /// Steam lobby id (for steam mode).
+        #[arg(long)]
+        lobby_id: Option<String>,
+        /// Host SteamID64 (optional for steam mode).
+        #[arg(long)]
+        host_steam_id: Option<String>,
+        /// Cloud room join code (for cloud mode).
+        #[arg(long)]
+        join_code: Option<String>,
+        /// Cloud gateway HTTPS URL.
+        #[arg(long)]
+        gateway: Option<String>,
+        /// LAN host IP or hostname (for lan mode).
+        #[arg(long)]
+        host: Option<String>,
+        /// Server port (default 27780).
+        #[arg(long, short = 'p')]
+        port: Option<u16>,
+        /// Override Hades II Ship directory.
+        #[arg(long, value_name = "DIR")]
+        ship_dir: Option<PathBuf>,
+        /// Override isolated runtime working directory.
+        #[arg(long, value_name = "DIR")]
+        work_dir: Option<PathBuf>,
+        /// Preview join command line without launching the game.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Generate shareable `steam://` + `h2t://` invite links and `authWeb` HTTP bridge payloads.
+    #[command(after_long_help = "EXAMPLES:\n  h2t room invite --mode steam --lobby-id 109775241000000001 --host-steam-id 76561198000000001 --json\n  h2t room invite --mode cloud --join-code H2T-ABC123 --json\n  h2t room invite --mode lan --host 192.168.1.10 --port 27780")]
+    Invite {
+        /// Connection mode: steam | cloud | lan.
+        #[arg(long, short = 'm')]
+        mode: Option<String>,
+        /// Steam lobby id (required for steam mode).
+        #[arg(long)]
+        lobby_id: Option<String>,
+        /// Host SteamID64 (optional for steam mode).
+        #[arg(long)]
+        host_steam_id: Option<String>,
+        /// Cloud join code (required for cloud mode).
+        #[arg(long)]
+        join_code: Option<String>,
+        /// Cloud gateway URL.
+        #[arg(long)]
+        gateway: Option<String>,
+        /// LAN host IP/hostname.
+        #[arg(long)]
+        host: Option<String>,
+        /// Server/virtual port (default 27780).
+        #[arg(long, short = 'p')]
+        port: Option<u16>,
+        /// Authority authWeb HTTP port (default 27781).
+        #[arg(long)]
+        auth_web_port: Option<u16>,
+    },
+
+    /// Parse and validate a `steam://joinlobby/1145350/...` or `h2t://join?...` URI.
+    #[command(after_long_help = "EXAMPLES:\n  h2t room parse-uri steam://joinlobby/1145350/109775241000000001/76561198000000001 --json\n  h2t room parse-uri \"h2t://join?mode=lan&host=10.0.0.5&port=27780\" --json")]
+    ParseUri {
+        /// URI string to parse and validate.
+        uri: String,
+    },
+}
+
+// ------------------------------------------------------------------ agent ---
+
+#[derive(Debug, Args)]
+pub struct AgentCmd {
+    #[command(subcommand)]
+    pub action: AgentAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentAction {
+    /// Inspect, export, or import AI teammate persona presets.
+    #[command(after_long_help = "BUILT-IN PRESETS:\n  guide-newcomer  零基础新手向导 (手把手教操作与世界观，中远程控场掩护)\n  guide-veteran   老玩家联机向导 (直讲跨图投票/合资/倒地拉人/80%仇恨/源起双诅咒)\n  rookie          萌新小白搭档 (零百科注入，近战平A爱发问)\n\nEXAMPLES:\n  h2t agent presets list --json\n  h2t agent presets show guide-newcomer\n  h2t agent presets export rookie --out rookie.md --format md")]
+    Presets(AgentPresetsCmd),
+
+    /// Check or install Agent CLI runtimes (Antigravity/agy, Claude, Codex) with explicit consent.
+    #[command(after_long_help = "CONSENT POLICY:\n  Never downloads silently. `install` without `--yes` returns `awaiting_confirmation` (exit code 5).\n\nEXAMPLES:\n  h2t agent runtime check --json\n  h2t agent runtime install --runtime antigravity --json\n  h2t agent runtime install --runtime antigravity --yes --dry-run --json")]
+    Runtime(AgentRuntimeCmd),
+
+    /// Generate a complete AI teammate launch plan (game client + dual-brain runner).
+    #[command(after_long_help = "EXAMPLES:\n  h2t agent launch-plan --preset guide-newcomer --json\n  h2t agent launch-plan --preset rookie --ai-high-graphics --ai-audio --json\n  h2t agent launch-plan --prompt-file ./my-persona.md --voice starlight_catgirl")]
+    LaunchPlan {
+        /// Persona preset id (guide-newcomer | guide-veteran | rookie | imported custom id).
+        #[arg(long)]
+        preset: Option<String>,
+        /// Optional path to a custom JSON or Markdown prompt file (overrides --preset).
+        #[arg(long, value_name = "FILE")]
+        prompt_file: Option<PathBuf>,
+        /// Override voice pack id (defaults to preset's defaultVoicePack).
+        #[arg(long)]
+        voice: Option<String>,
+        /// Override costume id (default, arachne_a..arachne_h).
+        #[arg(long)]
+        costume: Option<String>,
+        /// Override outline tint name or #RRGGBB.
+        #[arg(long)]
+        tint: Option<String>,
+        /// Optional D113 memory workspace directory.
+        #[arg(long, value_name = "DIR")]
+        memory_dir: Option<PathBuf>,
+        /// Switch AI guest from low-VRAM mode to high-graphics streamer mode.
+        #[arg(long)]
+        ai_high_graphics: bool,
+        /// Enable game audio (`/DisableAudio=false`) on the AI guest window.
+        #[arg(long)]
+        ai_audio: bool,
+        /// Authority host address to connect to (default 127.0.0.1).
+        #[arg(long)]
+        host: Option<String>,
+        /// Authority port (default 27780).
+        #[arg(long, short = 'p')]
+        port: Option<u16>,
+        /// Override Hades II Ship directory.
+        #[arg(long, value_name = "DIR")]
+        ship_dir: Option<PathBuf>,
+        /// Override isolated runtime working directory.
+        #[arg(long, value_name = "DIR")]
+        work_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct AgentPresetsCmd {
+    #[command(subcommand)]
+    pub action: AgentPresetsAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentPresetsAction {
+    /// List all built-in and imported custom persona presets.
+    #[command(after_long_help = "EXAMPLES:\n  h2t agent presets list\n  h2t agent presets list --json")]
+    List,
+
+    /// Show full metadata, combat style, and system prompt for a preset.
+    #[command(after_long_help = "EXAMPLES:\n  h2t agent presets show guide-newcomer\n  h2t agent presets show guide-veteran --json")]
+    Show {
+        /// Preset id (`guide-newcomer`, `guide-veteran`, `rookie`, or custom id).
+        id: String,
+    },
+
+    /// Export a preset to JSON or Markdown with YAML frontmatter for customization.
+    #[command(after_long_help = "EXAMPLES:\n  h2t agent presets export guide-newcomer --out ./newcomer.json --format json\n  h2t agent presets export rookie --out ./rookie.md --format md")]
+    Export {
+        /// Preset id to export.
+        id: String,
+        /// Output file path.
+        #[arg(long, short = 'o', value_name = "FILE")]
+        out: PathBuf,
+        /// Output format: json | md (default json).
+        #[arg(long, short = 'f', default_value = "json")]
+        format: String,
+    },
+
+    /// Import and register a player-authored JSON or Markdown prompt file into launcher config.
+    #[command(after_long_help = "EXAMPLES:\n  h2t agent presets import ./my-catgirl.md --id my-catgirl --name \"我的搭档\" --json")]
+    Import {
+        /// Path to custom `.json` or `.md` prompt file.
+        file: PathBuf,
+        /// Override preset id.
+        #[arg(long)]
+        id: Option<String>,
+        /// Override display name.
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct AgentRuntimeCmd {
+    #[command(subcommand)]
+    pub action: AgentRuntimeAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentRuntimeAction {
+    /// Probe whether Antigravity (`agy`/`antigravity`) or optional CLIs (`claude`/`codex`) are installed.
+    #[command(after_long_help = "EXAMPLES:\n  h2t agent runtime check\n  h2t agent runtime check --json")]
+    Check,
+
+    /// Consent-gated official runtime installation flow (never downloads silently without `--yes`).
+    #[command(after_long_help = "EXIT CODES:\n  0  Planned (--dry-run), downloaded, or gracefully degraded to manual official URL\n  5  Awaiting user confirmation (--yes was omitted; zero network requests performed)\n  4  Security refusal (SHA-256 mismatch or forbidden Saved Games destination)\n\nEXAMPLES:\n  h2t agent runtime install --runtime antigravity --json\n  h2t agent runtime install --runtime antigravity --yes --dry-run --json")]
+    Install {
+        /// Runtime to install: antigravity (default) | claude | codex.
+        #[arg(long, short = 'r', default_value = "antigravity")]
+        runtime: String,
+        /// Explicit user consent to download/install from official channels (omitting returns exit 5).
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Preview installation plan and progress stages without downloading over the network.
+        #[arg(long)]
+        dry_run: bool,
+        /// Optional download destination directory (defaults to `<config_dir>/downloads`).
+        #[arg(long, short = 'd', value_name = "DIR")]
+        dest: Option<PathBuf>,
+        /// Optional expected 64-hex SHA-256 checksum for downloaded installer verification.
+        #[arg(long)]
+        expected_sha256: Option<String>,
+    },
+}
+
+// ------------------------------------------------------------------ appearance ---
+
+#[derive(Debug, Args)]
+pub struct AppearanceCmd {
+    #[command(subcommand)]
+    pub action: AppearanceAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AppearanceAction {
+    /// List all 9 D120 retail costumes, 8 named outline tints, and 8-seat defaults.
+    #[command(after_long_help = "EXAMPLES:\n  h2t appearance list\n  h2t appearance list --json")]
+    List,
+
+    /// Configure local costume, outline tint (#RRGGBB or named), seat ring, or per-seat override.
+    #[command(after_long_help = "EXAMPLES:\n  h2t appearance set --costume arachne_b --tint ice --seat-ring true\n  h2t appearance set --seat 2 --costume arachne_f --tint \"#FF69C8\" --json")]
+    Set {
+        /// Costume id: default | arachne_a .. arachne_h.
+        #[arg(long, short = 'c')]
+        costume: Option<String>,
+        /// Outline tint name (emerald|ice|violet|crimson|gold|orange|rose|lime) or #RRGGBB hex.
+        #[arg(long, short = 't')]
+        tint: Option<String>,
+        /// Enable or disable the ground seat ring (`true` | `false`).
+        #[arg(long)]
+        seat_ring: Option<bool>,
+        /// Optional 1-based seat number to store a per-seat override.
+        #[arg(long, short = 's')]
+        seat: Option<u8>,
+    },
+}
+
+// ------------------------------------------------------------------ voice ---
+
+#[derive(Debug, Args)]
+pub struct VoiceCmd {
+    #[command(subcommand)]
+    pub action: VoiceAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum VoiceAction {
+    /// List built-in official voice packs and any installed community packs.
+    #[command(after_long_help = "EXAMPLES:\n  h2t voice list\n  h2t voice list --dir ./community_voices --json")]
+    List {
+        /// Additional directory to scan for `*.voice.json` packs.
+        #[arg(long, short = 'd', value_name = "DIR")]
+        dir: Vec<PathBuf>,
+    },
+
+    /// Strictly validate a `*.voice.json` file against the D114 `h2t-voice-prompt-v1` schema.
+    #[command(after_long_help = "EXIT CODES: 0 valid, 3 schema/hash validation error, 4 security refusal, 5 not found.\nEXAMPLES:\n  h2t voice validate ./starlight_catgirl.voice.json --json")]
+    Validate {
+        /// Path to a `*.voice.json` file.
+        file: PathBuf,
+    },
+
+    /// Safely import a `*.voice.json` or `.zip` voice pack bundle (Zip-Slip & foreign-file guarded).
+    #[command(after_long_help = "EXAMPLES:\n  h2t voice import ./pack.zip --dry-run --json\n  h2t voice import ./pack.zip --dest ./voices --overwrite")]
+    Import {
+        /// Path to a `.voice.json` file or `.zip` archive.
+        source: PathBuf,
+        /// Destination folder (defaults to `<config_dir>/voice_packs`).
+        #[arg(long, short = 'd', value_name = "DIR")]
+        dest: Option<PathBuf>,
+        /// Overwrite existing `<id>.voice.json` in destination folder.
+        #[arg(long)]
+        overwrite: bool,
+        /// Validate archive without writing files to disk.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Fetch a voice pack or zip bundle from HTTPS / GitHub Release URL (rewrites GitHub blob links).
+    #[command(after_long_help = "EXAMPLES:\n  h2t voice fetch https://github.com/org/repo/blob/main/my.voice.json --dry-run --json\n  h2t voice fetch https://example.com/pack.zip --expect-hash 172b78907684 --dest ./voices")]
+    Fetch {
+        /// HTTPS URL to a `.voice.json` or `.zip` voice pack bundle.
+        url: String,
+        /// Destination folder (defaults to `<config_dir>/voice_packs`).
+        #[arg(long, short = 'd', value_name = "DIR")]
+        dest: Option<PathBuf>,
+        /// Expected 12-hex `voiceHash` for integrity pinning.
+        #[arg(long)]
+        expect_hash: Option<String>,
+        /// Overwrite existing `<id>.voice.json`.
+        #[arg(long)]
+        overwrite: bool,
+        /// Validate and normalize URL without performing network I/O.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Equip a voice pack id and optionally set party TTS `playbackMode`.
+    #[command(after_long_help = "EXAMPLES:\n  h2t voice equip moyuan_guide --playback-mode agents_only\n  h2t voice equip starlight_catgirl --playback-mode everyone --json")]
+    Equip {
+        /// Voice pack id to equip (e.g. bright_companion, calm_tactician, moyuan_guide, starlight_catgirl).
+        pack_id: String,
+        /// Optional playback policy: agents_only | everyone | off.
+        #[arg(long, short = 'p')]
+        playback_mode: Option<String>,
+    },
+}
+
+// ------------------------------------------------------------------ memory ---
+
+#[derive(Debug, Args)]
+pub struct MemoryCmd {
+    #[command(subcommand)]
+    pub action: MemoryAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MemoryAction {
+    /// Inspect a D113 AgentPlayer memory workspace via `tools/player/memory_workspace.py`.
+    #[command(after_long_help = "EXAMPLES:\n  h2t memory status --dir ./memory_ws --dry-run --json")]
+    Status {
+        /// Memory workspace directory (falls back to config `memory.dir` or `<config_dir>/memory`).
+        #[arg(long, short = 'd', value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// Print exact bridge command without invoking Python.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Export a verified `.zip` snapshot of the AgentPlayer memory workspace.
+    #[command(after_long_help = "EXAMPLES:\n  h2t memory export --dir ./memory_ws --out ./mem-backup.zip --dry-run --json")]
+    Export {
+        /// Output `.zip` archive path.
+        #[arg(long, short = 'o', value_name = "ZIP")]
+        out: PathBuf,
+        /// Memory workspace directory.
+        #[arg(long, short = 'd', value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// Include archived runs in the export.
+        #[arg(long)]
+        include_archive: bool,
+        /// Preview bridge command without running Python.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Import a memory `.zip` archive into the workspace (`merge` or `replace`).
+    #[command(after_long_help = "EXAMPLES:\n  h2t memory import ./mem-backup.zip --dir ./memory_ws --mode merge --dry-run --json")]
+    Import {
+        /// Input `.zip` archive path.
+        zip: PathBuf,
+        /// Memory workspace directory.
+        #[arg(long, short = 'd', value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// Import strategy: merge | replace (default merge).
+        #[arg(long, short = 'm', default_value = "merge")]
+        mode: String,
+        /// Preview bridge command without running Python.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Push memory edits to a dedicated Git PR branch (never overwriting base branch).
+    #[command(after_long_help = "EXAMPLES:\n  h2t memory push-pr --dir ./memory_ws --base-branch main --dry-run --json")]
+    PushPr {
+        /// Memory workspace directory.
+        #[arg(long, short = 'd', value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// Optional PR branch name.
+        #[arg(long)]
+        branch: Option<String>,
+        /// Base branch name to keep clean (default from config: main).
+        #[arg(long)]
+        base_branch: Option<String>,
+        /// Optional commit & PR title.
+        #[arg(long)]
+        title: Option<String>,
+        /// Push branch only without opening a GitHub PR via `gh`.
+        #[arg(long)]
+        no_pr: bool,
+        /// Preview bridge command without running Python.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+// ------------------------------------------------------------------ debug ---
+
+#[derive(Debug, Args)]
+pub struct DebugCmd {
+    #[command(subcommand)]
+    pub action: DebugAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DebugAction {
+    /// Invoke D121 Debug-to-PR triage pipeline (`tools/debug_agent/cli.py`).
+    #[command(after_long_help = "PROFILES:\n  player     (default) ask before autofix tokens and upload; export anonymous offline bundle if gh missing\n  developer  non-interactive autofix-pr + upload\n\nEXAMPLES:\n  h2t debug report --profile player --report \"Exit vote stuck\" --dry-run --json\n  h2t debug report --profile developer --mode autofix-pr --upload yes --dry-run")]
+    Report {
+        /// Pipeline profile: player | developer (defaults to config `debug.profile`).
+        #[arg(long, short = 'p')]
+        profile: Option<String>,
+        /// Free-text bug description or voice transcript trigger.
+        #[arg(long, short = 'r')]
+        report: Option<String>,
+        /// Override triage mode: ask | issue-only | autofix-pr.
+        #[arg(long, short = 'm')]
+        mode: Option<String>,
+        /// Override upload policy: ask | yes | no.
+        #[arg(long, short = 'u')]
+        upload: Option<String>,
+        /// Preview exact bridge command without spawning Python.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+// ------------------------------------------------------------------ dispatch ---
+
+fn emit_json<T: Serialize>(value: &T) -> H2tResult<()> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|e| H2tError::Config(format!("JSON serialization failed: {e}")))?;
+    println!("{text}");
+    Ok(())
+}
+
+fn default_ship_dir(cfg: &LauncherConfig, override_dir: Option<PathBuf>) -> PathBuf {
+    if let Some(d) = override_dir {
+        return d;
+    }
+    if let Some(g) = &cfg.game_dir {
+        if g.join("Ship").is_dir() {
+            return g.join("Ship");
+        }
+        return g.clone();
+    }
+    PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\Hades II\Ship")
+}
+
+fn default_work_dir(config_dir: &Path, override_dir: Option<PathBuf>) -> PathBuf {
+    override_dir.unwrap_or_else(|| config_dir.join("runtime"))
+}
+
+fn default_memory_dir(config_dir: &Path, cfg: &LauncherConfig, override_dir: Option<PathBuf>) -> PathBuf {
+    override_dir
+        .or_else(|| cfg.memory.workspace_dir.clone())
+        .unwrap_or_else(|| config_dir.join("memory"))
+}
+
+pub fn run(cli: Cli) -> H2tResult<ExitCode> {
+    let config_dir = resolve_config_dir(cli.config_dir.as_deref())?;
+    let mut cfg = load_config(&config_dir)?;
+    let repo_root = bridge::resolve_repo_root(cli.repo_dir.as_deref(), cfg.repo_dir.as_deref());
+
+    match cli.command {
+        ResourceCommand::Env(env_cmd) => match env_cmd.action {
+            EnvAction::Detect { game_dir } => {
+                let det = detect_game_installation(game_dir.as_deref(), cfg.game_dir.as_deref())?;
+                if cli.json {
+                    emit_json(&det)?;
+                } else if det.found {
+                    println!("Hades II detected ({}, source={})", det.platform, det.source);
+                    if let Some(g) = &det.game_dir {
+                        println!("  gameDir:     {}", g.display());
+                    }
+                    if let Some(e) = &det.executable {
+                        println!("  executable:  {}", e.display());
+                    }
+                    println!(
+                        "  components:  steam_api={} mod_loader={} h2t_plugin={}",
+                        det.has_steam_api, det.has_mod_loader, det.has_h2t_plugin
+                    );
+                } else {
+                    println!(
+                        "Hades II not found (platform={}, searched {} locations). Pass --game-dir <DIR> or run `h2t config set game.dir <DIR>`.",
+                        det.platform,
+                        det.searched_paths.len()
+                    );
+                }
+            }
+        },
+
+        ResourceCommand::Config(cfg_cmd) => match cfg_cmd.action {
+            ConfigAction::Show => {
+                if cli.json {
+                    emit_json(&cfg)?;
+                } else {
+                    let path = config_file_path(&config_dir)?;
+                    println!("Config file: {}", path.display());
+                    println!("  player.name:            {}", cfg.player_name);
+                    println!("  room.mode:              {}", cfg.room.default_mode.as_str());
+                    println!("  room.port:              {}", cfg.room.player_port);
+                    println!("  room.web_port:          {}", cfg.room.web_port);
+                    println!("  appearance.costume:     {}", cfg.appearance.costume);
+                    println!("  appearance.tint:        {}", cfg.appearance.tint);
+                    println!("  appearance.seat_ring:   {}", cfg.appearance.seat_ring);
+                    println!("  voice.pack:             {}", cfg.voice.equipped_pack_id);
+                    println!("  voice.playback_mode:    {}", cfg.voice.playback_mode.as_str());
+                    println!("  agent.preset:           {}", cfg.agent.default_preset);
+                    println!("  agent.ai_high_graphics: {}", cfg.agent.ai_high_graphics);
+                    println!("  agent.ai_audio:         {}", cfg.agent.ai_audio);
+                    println!("  debug.profile:          {}", cfg.debug.default_profile);
+                }
+            }
+            ConfigAction::Set { key, value } => {
+                set_config_key(&mut cfg, &key, &value)?;
+                let saved = save_config(&config_dir, &cfg)?;
+                if cli.json {
+                    emit_json(&serde_json::json!({
+                        "ok": true,
+                        "key": key,
+                        "value": value,
+                        "configPath": saved,
+                        "config": cfg,
+                    }))?;
+                } else {
+                    println!("Updated {key} = {value} (saved to {})", saved.display());
+                }
+            }
+            ConfigAction::Path => {
+                let path = config_file_path(&config_dir)?;
+                if cli.json {
+                    emit_json(&serde_json::json!({
+                        "configDir": config_dir,
+                        "configPath": path,
+                        "exists": path.exists(),
+                    }))?;
+                } else {
+                    println!("{}", path.display());
+                }
+            }
+        },
+
+        ResourceCommand::Room(room_cmd) => match room_cmd.action {
+            RoomAction::Host {
+                mode,
+                with_client,
+                with_ai,
+                ai_preset,
+                ai_high_graphics,
+                ai_audio,
+                ship_dir,
+                work_dir,
+                port,
+                web_port,
+                max_players,
+                lobby_id,
+                host_steam_id,
+                join_code,
+                dry_run,
+            } => {
+                let resolved_mode = match mode {
+                    Some(m) => ConnectionMode::parse_str(&m)?,
+                    None => cfg.room.default_mode,
+                };
+                let opts = HostOptions {
+                    mode: resolved_mode,
+                    ship_dir: default_ship_dir(&cfg, ship_dir),
+                    work_dir: default_work_dir(&config_dir, work_dir),
+                    player_port: port.unwrap_or(cfg.room.player_port),
+                    web_bind: cfg.room.web_bind.clone(),
+                    web_port: web_port.unwrap_or(cfg.room.web_port),
+                    max_players: max_players.unwrap_or(cfg.room.max_players),
+                    with_client,
+                    with_ai_client: with_ai,
+                    ai_preset_id: ai_preset.unwrap_or_else(|| cfg.agent.default_preset.clone()),
+                    ai_high_graphics: ai_high_graphics || cfg.agent.ai_high_graphics,
+                    ai_audio: ai_audio || cfg.agent.ai_audio,
+                    lobby_id,
+                    host_steam_id,
+                    join_code,
+                    cloud_gateway_url: cfg.room.cloud_gateway_url.clone(),
+                    lan_host: cfg.room.lan_host.clone(),
+                    dry_run,
+                };
+                let plan = plan_host(&opts)?;
+                if cli.json {
+                    emit_json(&plan)?;
+                } else {
+                    println!(
+                        "Host Launch Plan (mode={}, dry_run={}, processes={}):",
+                        plan.mode.as_str(),
+                        plan.dry_run,
+                        plan.processes.len()
+                    );
+                    for p in &plan.processes {
+                        println!("  [{}] {}", p.role, p.label);
+                        println!("    cmd: {}", p.command_line_preview);
+                    }
+                    if let Some(inv) = &plan.invite {
+                        println!("  h2t URI:   {}", inv.h2t_uri);
+                        if let Some(s) = &inv.steam_uri {
+                            println!("  steam URI: {s}");
+                        }
+                    }
+                }
+            }
+            RoomAction::Join {
+                uri,
+                mode,
+                lobby_id,
+                host_steam_id,
+                join_code,
+                gateway,
+                host,
+                port,
+                ship_dir,
+                work_dir,
+                dry_run,
+            } => {
+                let parsed = match uri.as_deref() {
+                    Some(u) => Some(parse_join_uri(u)?),
+                    None => None,
+                };
+                let resolved_mode = if let Some(m) = mode {
+                    ConnectionMode::parse_str(&m)?
+                } else if let Some(p) = &parsed {
+                    p.mode
+                } else {
+                    cfg.room.default_mode
+                };
+                let opts = JoinOptions {
+                    mode: resolved_mode,
+                    ship_dir: default_ship_dir(&cfg, ship_dir),
+                    work_dir: default_work_dir(&config_dir, work_dir),
+                    lobby_id: lobby_id.or_else(|| parsed.as_ref().and_then(|p| p.lobby_id.clone())),
+                    host_steam_id: host_steam_id
+                        .or_else(|| parsed.as_ref().and_then(|p| p.host_steam_id.clone())),
+                    join_code: join_code
+                        .or_else(|| parsed.as_ref().and_then(|p| p.join_code.clone())),
+                    gateway_url: gateway
+                        .or_else(|| parsed.as_ref().and_then(|p| p.gateway_url.clone()))
+                        .or_else(|| Some(cfg.room.cloud_gateway_url.clone())),
+                    host: host.or_else(|| parsed.as_ref().and_then(|p| p.host.clone())),
+                    port: port
+                        .or_else(|| parsed.as_ref().and_then(|p| p.port))
+                        .unwrap_or(cfg.room.player_port),
+                    dry_run,
+                };
+                let plan = plan_join(&opts)?;
+                if cli.json {
+                    emit_json(&plan)?;
+                } else {
+                    println!("Join Launch Plan (mode={}, dry_run={}):", plan.mode.as_str(), plan.dry_run);
+                    for p in &plan.processes {
+                        println!("  [{}] {}", p.role, p.label);
+                        println!("    cmd: {}", p.command_line_preview);
+                    }
+                }
+            }
+            RoomAction::Invite {
+                mode,
+                lobby_id,
+                host_steam_id,
+                join_code,
+                gateway,
+                host,
+                port,
+                auth_web_port,
+            } => {
+                let resolved_mode = match mode {
+                    Some(m) => ConnectionMode::parse_str(&m)?,
+                    None => cfg.room.default_mode,
+                };
+                let bundle = build_invite_bundle(
+                    resolved_mode,
+                    lobby_id.as_deref(),
+                    host_steam_id.as_deref(),
+                    join_code.as_deref(),
+                    gateway.as_deref().or(Some(&cfg.room.cloud_gateway_url)),
+                    host.as_deref().unwrap_or(&cfg.room.lan_host),
+                    port.unwrap_or(cfg.room.player_port),
+                    &cfg.room.web_bind,
+                    auth_web_port.unwrap_or(cfg.room.web_port),
+                )?;
+                if cli.json {
+                    emit_json(&bundle)?;
+                } else {
+                    println!("Invite Bundle (mode={}):", bundle.mode.as_str());
+                    if let Some(s) = &bundle.steam_uri {
+                        println!("  steam://   {s}");
+                    }
+                    println!("  h2t://     {}", bundle.h2t_uri);
+                    println!("  args:      {}", bundle.connect_args.join(" "));
+                    println!("  authWeb:   POST {}", bundle.auth_web.cmd_url);
+                }
+            }
+            RoomAction::ParseUri { uri } => {
+                let parsed = parse_join_uri(&uri)?;
+                if cli.json {
+                    emit_json(&parsed)?;
+                } else {
+                    println!("Parsed URI (scheme={}, mode={}):", parsed.scheme, parsed.mode.as_str());
+                    if let Some(l) = &parsed.lobby_id {
+                        println!("  lobbyId:     {l}");
+                    }
+                    if let Some(h) = &parsed.host_steam_id {
+                        println!("  hostSteamId: {h}");
+                    }
+                    if let Some(c) = &parsed.join_code {
+                        println!("  joinCode:    {c}");
+                    }
+                    if let Some(h) = &parsed.host {
+                        println!("  host:        {h}");
+                    }
+                    if let Some(p) = parsed.port {
+                        println!("  port:        {p}");
+                    }
+                    println!("  connectArgs: {}", parsed.connect_args.join(" "));
+                }
+            }
+        },
+
+        ResourceCommand::Agent(agent_cmd) => match agent_cmd.action {
+            AgentAction::Presets(presets_cmd) => match presets_cmd.action {
+                AgentPresetsAction::List => {
+                    let presets = list_presets(&cfg.custom_presets);
+                    if cli.json {
+                        emit_json(&presets)?;
+                    } else {
+                        println!("Agent Persona Presets ({}):", presets.len());
+                        for p in &presets {
+                            println!(
+                                "  {:<16} {:<16} voice={} costume={} lore={}",
+                                p.id, p.name_zh, p.default_voice_pack, p.default_costume, p.inject_world_lore
+                            );
+                            println!("    {}", p.tagline);
+                        }
+                    }
+                }
+                AgentPresetsAction::Show { id } => {
+                    let preset = find_preset(&id, &cfg.custom_presets)?;
+                    if cli.json {
+                        emit_json(&preset)?;
+                    } else {
+                        println!("{} ({}) [{}]", preset.name_zh, preset.name_en, preset.id);
+                        println!("  audience: {}", preset.audience);
+                        println!("  voice:    {}", preset.default_voice_pack);
+                        println!("  costume:  {} ({})", preset.default_costume, preset.default_tint);
+                        println!("  combat:   {}", preset.combat_style.summary);
+                        println!("\n{}", preset.system_prompt);
+                    }
+                }
+                AgentPresetsAction::Export { id, out, format } => {
+                    let preset = find_preset(&id, &cfg.custom_presets)?;
+                    let fmt = ExportFormat::parse_str(&format)?;
+                    let written = export_preset(&preset, &out, fmt)?;
+                    if cli.json {
+                        emit_json(&serde_json::json!({
+                            "ok": true,
+                            "id": preset.id,
+                            "format": format,
+                            "path": written,
+                        }))?;
+                    } else {
+                        println!("Exported preset {} to {}", preset.id, written.display());
+                    }
+                }
+                AgentPresetsAction::Import { file, id, name } => {
+                    let presets_dir = config_dir.join("presets");
+                    let (preset, stored) = import_custom_preset_to_dir(
+                        &file,
+                        &presets_dir,
+                        id.as_deref(),
+                        name.as_deref(),
+                    )?;
+                    cfg.custom_presets.insert(preset.id.clone(), stored.clone());
+                    save_config(&config_dir, &cfg)?;
+                    if cli.json {
+                        emit_json(&serde_json::json!({
+                            "ok": true,
+                            "preset": preset,
+                            "storedPath": stored,
+                        }))?;
+                    } else {
+                        println!("Imported custom preset {} ({}) -> {}", preset.id, preset.name_zh, stored.display());
+                    }
+                }
+            },
+            AgentAction::Runtime(rt_cmd) => match rt_cmd.action {
+                AgentRuntimeAction::Check => {
+                    let report = check_runtimes(None);
+                    if cli.json {
+                        emit_json(&report)?;
+                    } else {
+                        println!(
+                            "Agent Runtime Check (platform={}, antigravityReady={}, anyAgentReady={}):",
+                            report.platform, report.antigravity_ready, report.any_agent_ready
+                        );
+                        for rt in &report.runtimes {
+                            let path_str = rt
+                                .executable_path
+                                .as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_else(|| "not installed".to_string());
+                            println!(
+                                "  {:<12} {:<26} installed={:<5} {}",
+                                rt.id, rt.display_name, rt.installed, path_str
+                            );
+                        }
+                        if report.needs_install_prompt {
+                            println!("\n{}", report.prompt_message_zh);
+                            println!(
+                                "Official download: {}",
+                                report.official_install_plan.official_download_url
+                            );
+                        }
+                    }
+                }
+                AgentRuntimeAction::Install {
+                    runtime,
+                    yes,
+                    dry_run,
+                    dest,
+                    expected_sha256,
+                } => {
+                    let opts = RuntimeInstallOptions {
+                        runtime,
+                        yes,
+                        dry_run,
+                        dest_dir: dest.unwrap_or_else(|| config_dir.join("downloads")),
+                        expected_sha256,
+                        download_url_override: None,
+                    };
+                    let res = install_runtime_live(&opts)?;
+                    if cli.json {
+                        emit_json(&res)?;
+                    } else {
+                        println!(
+                            "Runtime Install [{}] status={} confirmed={} dry_run={}",
+                            res.runtime, res.status, res.confirmed, res.dry_run
+                        );
+                        for ev in &res.progress_events {
+                            println!("  [{:>3}%] {}: {}", ev.percent, ev.stage, ev.message);
+                        }
+                        if res.status == "awaiting_confirmation" {
+                            println!("Confirm with: {}", res.next_command);
+                        } else if res.degraded {
+                            println!("Manual official download: {}", res.official_download_url);
+                        }
+                    }
+                    if res.exit_code == ExitCode::AwaitingConfirmation.as_i32() {
+                        return Ok(ExitCode::AwaitingConfirmation);
+                    }
+                }
+            },
+            AgentAction::LaunchPlan {
+                preset,
+                prompt_file,
+                voice,
+                costume,
+                tint,
+                memory_dir,
+                ai_high_graphics,
+                ai_audio,
+                host,
+                port,
+                ship_dir,
+                work_dir,
+            } => {
+                let resolved_preset = if let Some(pf) = prompt_file.as_deref() {
+                    load_custom_prompt_file(pf, None, None)?
+                } else {
+                    let pid = preset
+                        .as_deref()
+                        .unwrap_or(cfg.agent.default_preset.as_str());
+                    find_preset(pid, &cfg.custom_presets)?
+                };
+                let voice_id = voice.unwrap_or_else(|| resolved_preset.default_voice_pack.clone());
+                voice::validate_pack_id(&voice_id)?;
+                let costume_id = costume.unwrap_or_else(|| resolved_preset.default_costume.clone());
+                appearance::validate_costume_id(&costume_id)?;
+                let tint_val = tint.unwrap_or_else(|| resolved_preset.default_tint.clone());
+                appearance::parse_color(&tint_val)?;
+
+                let plan = build_agent_launch_plan(
+                    &resolved_preset,
+                    &default_ship_dir(&cfg, ship_dir),
+                    &repo_root,
+                    &default_work_dir(&config_dir, work_dir),
+                    &voice_id,
+                    &costume_id,
+                    &tint_val,
+                    memory_dir.as_ref().or(cfg.memory.workspace_dir.as_ref()),
+                    host.as_deref().unwrap_or("127.0.0.1"),
+                    port.unwrap_or(cfg.room.player_port),
+                    ai_high_graphics || cfg.agent.ai_high_graphics,
+                    ai_audio || cfg.agent.ai_audio,
+                )?;
+                if cli.json {
+                    emit_json(&plan)?;
+                } else {
+                    println!(
+                        "Agent Launch Plan: {} ({}) [highGraphics={}, audio={}]",
+                        plan.preset_name, plan.preset_id, plan.ai_high_graphics, plan.ai_audio
+                    );
+                    println!("  [game]   {}", plan.game_client.command_line_preview);
+                    println!("  [runner] {}", plan.agent_runner.command_line_preview);
+                }
+            }
+        },
+
+        ResourceCommand::Appearance(app_cmd) => match app_cmd.action {
+            AppearanceAction::List => {
+                let catalog = appearance::full_catalog();
+                if cli.json {
+                    emit_json(&serde_json::json!({
+                        "current": cfg.appearance,
+                        "catalog": catalog,
+                    }))?;
+                } else {
+                    println!(
+                        "Current Appearance: costume={} tint={} seatRing={}",
+                        cfg.appearance.costume, cfg.appearance.tint, cfg.appearance.seat_ring
+                    );
+                    println!("\nCostumes (9 retail D120 textures):");
+                    for c in &catalog.costumes {
+                        println!("  {:<12} {:<16} {}", c.id, c.name_zh, c.texture_path);
+                    }
+                    println!("\nNamed Tints (8):");
+                    for t in &catalog.tints {
+                        println!("  {:<10} {:<8} {}", t.id, t.name_zh, t.hex);
+                    }
+                }
+            }
+            AppearanceAction::Set {
+                costume,
+                tint,
+                seat_ring,
+                seat,
+            } => {
+                if let Some(c) = costume.as_deref() {
+                    appearance::validate_costume_id(c)?;
+                }
+                if let Some(t) = tint.as_deref() {
+                    appearance::parse_color(t)?;
+                }
+                if let Some(sr) = seat_ring {
+                    cfg.appearance.seat_ring = sr;
+                }
+                if let Some(seat_num) = seat {
+                    if seat_num == 0 {
+                        return Err(H2tError::validation_field(
+                            "invalid_seat",
+                            "seat",
+                            "seat number must be >= 1",
+                        ));
+                    }
+                    let entry = cfg
+                        .appearance
+                        .seat_overrides
+                        .entry(seat_num)
+                        .or_insert(SeatAppearanceOverride {
+                            costume: None,
+                            tint: None,
+                        });
+                    if let Some(c) = costume {
+                        entry.costume = Some(c);
+                    }
+                    if let Some(t) = tint {
+                        entry.tint = Some(t);
+                    }
+                } else {
+                    if let Some(c) = costume {
+                        cfg.appearance.costume = c;
+                    }
+                    if let Some(t) = tint {
+                        cfg.appearance.tint = t;
+                    }
+                }
+                let saved = save_config(&config_dir, &cfg)?;
+                let resolved = appearance::resolve_seat_appearance(seat.unwrap_or(1), &cfg.appearance)?;
+                if cli.json {
+                    emit_json(&serde_json::json!({
+                        "ok": true,
+                        "resolved": resolved,
+                        "appearance": cfg.appearance,
+                        "configPath": saved,
+                    }))?;
+                } else {
+                    println!(
+                        "Updated appearance (seat {}): costume={} tint={} seatRing={}",
+                        resolved.seat, resolved.costume, resolved.tint, resolved.seat_ring
+                    );
+                }
+            }
+        },
+
+        ResourceCommand::Voice(voice_cmd) => match voice_cmd.action {
+            VoiceAction::List { dir } => {
+                let mut dirs = vec![config_dir.join("voice_packs")];
+                dirs.extend(cfg.voice.extra_pack_dirs.clone());
+                dirs.extend(dir);
+                let packs = list_voice_packs(&dirs);
+                if cli.json {
+                    emit_json(&serde_json::json!({
+                        "equippedPackId": cfg.voice.equipped_pack_id,
+                        "playbackMode": cfg.voice.playback_mode,
+                        "packs": packs,
+                    }))?;
+                } else {
+                    println!(
+                        "Voice Packs (equipped={}, playbackMode={}):",
+                        cfg.voice.equipped_pack_id,
+                        cfg.voice.playback_mode.as_str()
+                    );
+                    for p in &packs {
+                        println!(
+                            "  {:<20} {:<16} hash={} lang={} [{}]",
+                            p.id, p.name, p.voice_hash, p.language, p.source
+                        );
+                    }
+                }
+            }
+            VoiceAction::Validate { file } => {
+                let pack = load_pack_file(&file)?;
+                if cli.json {
+                    emit_json(&serde_json::json!({
+                        "ok": true,
+                        "pack": pack,
+                    }))?;
+                } else {
+                    println!(
+                        "VALID h2t-voice-prompt-v1: id={} hash={} lang={}",
+                        pack.id, pack.voice_hash, pack.language
+                    );
+                }
+            }
+            VoiceAction::Import {
+                source,
+                dest,
+                overwrite,
+                dry_run,
+            } => {
+                let dest_dir = dest.unwrap_or_else(|| config_dir.join("voice_packs"));
+                let report = import_voice_source(
+                    &source,
+                    if dry_run { None } else { Some(dest_dir.as_path()) },
+                    overwrite,
+                    dry_run,
+                )?;
+                if cli.json {
+                    emit_json(&report)?;
+                } else {
+                    println!(
+                        "Imported {} voice pack(s) (dry_run={})",
+                        report.installed.len(),
+                        report.dry_run
+                    );
+                    for p in &report.installed {
+                        println!("  {} (hash={})", p.id, p.voice_hash);
+                    }
+                }
+            }
+            VoiceAction::Fetch {
+                url,
+                dest,
+                expect_hash,
+                overwrite,
+                dry_run,
+            } => {
+                let dest_dir = dest.unwrap_or_else(|| config_dir.join("voice_packs"));
+                let report = fetch_voice_pack(
+                    &url,
+                    if dry_run { None } else { Some(dest_dir.as_path()) },
+                    expect_hash.as_deref(),
+                    overwrite,
+                    dry_run,
+                )?;
+                if cli.json {
+                    emit_json(&report)?;
+                } else {
+                    println!(
+                        "Voice Fetch (dry_run={}): {} -> {}",
+                        report.dry_run, report.original_url, report.resolved_url
+                    );
+                    for p in &report.installed {
+                        println!("  installed {} (hash={})", p.id, p.voice_hash);
+                    }
+                }
+            }
+            VoiceAction::Equip {
+                pack_id,
+                playback_mode,
+            } => {
+                voice::validate_pack_id(&pack_id)?;
+                let mut dirs = vec![config_dir.join("voice_packs")];
+                dirs.extend(cfg.voice.extra_pack_dirs.clone());
+                let packs = list_voice_packs(&dirs);
+                let found = packs.into_iter().find(|p| p.id == pack_id).ok_or_else(|| {
+                    H2tError::not_found(
+                        "voice_pack_not_found",
+                        format!("voice pack {pack_id:?} not found; run `h2t voice list`"),
+                    )
+                })?;
+                cfg.voice.equipped_pack_id = found.id.clone();
+                if let Some(pm) = playback_mode {
+                    cfg.voice.playback_mode = PlaybackMode::parse_str(&pm)?;
+                }
+                let saved = save_config(&config_dir, &cfg)?;
+                if cli.json {
+                    emit_json(&serde_json::json!({
+                        "ok": true,
+                        "equipped": found,
+                        "playbackMode": cfg.voice.playback_mode,
+                        "configPath": saved,
+                    }))?;
+                } else {
+                    println!(
+                        "Equipped voice pack {} (hash={}, playbackMode={})",
+                        found.id,
+                        found.voice_hash,
+                        cfg.voice.playback_mode.as_str()
+                    );
+                }
+            }
+        },
+
+        ResourceCommand::Memory(mem_cmd) => match mem_cmd.action {
+            MemoryAction::Status { dir, dry_run } => {
+                let ws = default_memory_dir(&config_dir, &cfg, dir);
+                let res = bridge::memory_status(&repo_root, &ws, dry_run)?;
+                if cli.json {
+                    emit_json(&res)?;
+                } else {
+                    println!("Memory status bridge (dry_run={}): {}", res.dry_run, res.command_line_preview);
+                    if let Some(out) = &res.stdout {
+                        print!("{out}");
+                    }
+                }
+            }
+            MemoryAction::Export {
+                out,
+                dir,
+                include_archive,
+                dry_run,
+            } => {
+                let ws = default_memory_dir(&config_dir, &cfg, dir);
+                let res = bridge::memory_export(&repo_root, &ws, &out, include_archive, dry_run)?;
+                if cli.json {
+                    emit_json(&res)?;
+                } else {
+                    println!("Memory export bridge (dry_run={}): {}", res.dry_run, res.command_line_preview);
+                }
+            }
+            MemoryAction::Import {
+                zip,
+                dir,
+                mode,
+                dry_run,
+            } => {
+                let ws = default_memory_dir(&config_dir, &cfg, dir);
+                let res = bridge::memory_import(&repo_root, &ws, &zip, &mode, dry_run)?;
+                if cli.json {
+                    emit_json(&res)?;
+                } else {
+                    println!("Memory import bridge (dry_run={}): {}", res.dry_run, res.command_line_preview);
+                }
+            }
+            MemoryAction::PushPr {
+                dir,
+                branch,
+                base_branch,
+                title,
+                no_pr,
+                dry_run,
+            } => {
+                let ws = default_memory_dir(&config_dir, &cfg, dir);
+                let base = base_branch.as_deref().unwrap_or(&cfg.memory.base_branch);
+                let res = bridge::memory_push_pr(
+                    &repo_root,
+                    &ws,
+                    branch.as_deref(),
+                    base,
+                    title.as_deref(),
+                    no_pr,
+                    dry_run,
+                )?;
+                if cli.json {
+                    emit_json(&res)?;
+                } else {
+                    println!("Memory push-pr bridge (dry_run={}): {}", res.dry_run, res.command_line_preview);
+                }
+            }
+        },
+
+        ResourceCommand::Debug(dbg_cmd) => match dbg_cmd.action {
+            DebugAction::Report {
+                profile,
+                report,
+                mode,
+                upload,
+                dry_run,
+            } => {
+                let opts = DebugReportOptions {
+                    profile: profile.unwrap_or_else(|| cfg.debug.default_profile.clone()),
+                    report_text: report,
+                    mode,
+                    upload,
+                    upstream_repo: cfg.debug.upstream_repo.clone(),
+                    fork_owner: cfg.debug.fork_owner.clone(),
+                    dry_run,
+                };
+                let res = bridge::debug_report(&repo_root, &opts)?;
+                if cli.json {
+                    emit_json(&res)?;
+                } else {
+                    println!(
+                        "Debug-to-PR bridge (profile={}, dry_run={}): {}",
+                        opts.profile, res.dry_run, res.command_line_preview
+                    );
+                    if let Some(out) = &res.stdout {
+                        print!("{out}");
+                    }
+                }
+            }
+        },
+    }
+
+    Ok(ExitCode::Ok)
+}
+
+pub fn execute_cli() -> i32 {
+    let args: Vec<String> = std::env::args().collect();
+    let wants_json = args.iter().any(|a| a == "--json");
+
+    match Cli::try_parse_from(&args) {
+        Ok(cli) => match run(cli) {
+            Ok(code) => code.as_i32(),
+            Err(err) => {
+                if wants_json {
+                    if let Ok(s) = serde_json::to_string_pretty(&err.to_payload()) {
+                        println!("{s}");
+                    }
+                } else {
+                    eprintln!("error: {err}");
+                }
+                err.exit_code().as_i32()
+            }
+        },
+        Err(clap_err) => {
+            let code = clap_err.exit_code();
+            let _ = clap_err.print();
+            code
+        }
+    }
+}
+
+fn main() {
+    std::process::exit(execute_cli());
+}

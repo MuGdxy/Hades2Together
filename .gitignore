@@ -4,3 +4,7 @@ packages/
 tcli.exe
 .control/
 __pycache__/
+launcher/target/
+launcher/src-tauri/gen/
+**/target/
+
