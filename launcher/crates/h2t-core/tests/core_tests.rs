@@ -3532,11 +3532,20 @@ fn d135_boot_args_sdl_isolation_saved_games_root_and_room_save_dir() {
 
     assert_eq!(DEFAULT_BOOT_MAP, "F_Opening01");
 
-    // 1. All three process roles MUST include /AllowControlHotSwap=false + /AllowSaveLoad=false +
-    //    /DirectLoad=F_Opening01 + /DirectLoadShell=false + /EnableCloudSaves=false.
+    // 1. authority & ai_client MUST include /AllowControlHotSwap=false, while human client MUST NOT
+    //    (so players can freely hot-swap / plug controllers mid-session; puppet.lua handles seat 2).
+    //    All three process roles MUST include /AllowSaveLoad=false + /DirectLoad=F_Opening01 +
+    //    /DirectLoadShell=false + /EnableCloudSaves=false.
     let auth_args = build_headless_authority_args(60, 2);
     let human_args = build_human_client_args(&["+h2t_connect=127.0.0.1:27780".into()]);
     let ai_args = build_ai_client_args(false, false, &["+h2t_connect=127.0.0.1:27780".into()]);
+
+    assert!(auth_args.iter().any(|a| a == "/AllowControlHotSwap=false"));
+    assert!(ai_args.iter().any(|a| a == "/AllowControlHotSwap=false"));
+    assert!(
+        !human_args.iter().any(|a| a == "/AllowControlHotSwap=false"),
+        "human client must preserve stock AllowControlHotSwap for controller hot-swap: {human_args:?}"
+    );
 
     for (role, args) in [
         ("authority", &auth_args),
@@ -3544,7 +3553,6 @@ fn d135_boot_args_sdl_isolation_saved_games_root_and_room_save_dir() {
         ("ai_client", &ai_args),
     ] {
         for required in [
-            "/AllowControlHotSwap=false",
             "/AllowSaveLoad=false",
             "/DirectLoad=F_Opening01",
             "/DirectLoadShell=false",
@@ -4089,6 +4097,10 @@ fn d135_agent_bridge_dir_and_room_agent_runner_agy_wiring() {
     let runner = runner_opt.expect("expected agent_runner spec");
     assert_eq!(runner.role, "agent_runner");
     assert_eq!(runner.executable, py_bin);
+    assert_eq!(
+        runner.env.get("PYTHONUNBUFFERED").map(String::as_str),
+        Some("1")
+    );
     assert_eq!(
         runner.env.get("H2T_AGY_BIN").map(String::as_str),
         Some(agy_bin.to_string_lossy().as_ref())

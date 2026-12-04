@@ -620,7 +620,6 @@ pub fn build_human_client_args_with_map(
     let mut args = vec![
         "/windowed".into(),
         "/RequireFocusToUpdate=false".into(),
-        "/AllowControlHotSwap=false".into(),
         "/AllowSaveLoad=false".into(),
         format!("/DirectLoad={map}"),
         "/DirectLoadShell=false".into(),
