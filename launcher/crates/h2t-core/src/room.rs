@@ -1,12 +1,21 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentPreset;
 use crate::config::ensure_not_saved_games;
 use crate::error::{H2tError, H2tResult};
+use crate::update::SemVer;
 use crate::HADES2_STEAM_APP_ID;
+
+pub const DEFAULT_AUTHORITY_STAGGER_MS: u64 = 500;
+pub const H2T_PLUGIN_DIR_NAME: &str = "MuGdxy-Hades2Together";
+pub const LOADER_DLL_NAME: &str = "d3d12.dll";
+pub const MOD_CACHE_SUBDIR: &str = "mod-cache";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -992,5 +1001,1074 @@ pub fn build_agent_launch_plan(
         inject_world_lore: preset.inject_world_lore,
         game_client,
         agent_runner,
+    })
+}
+
+// ============================================================================
+// D129: Launch readiness check, isolated runtime assembly, and process session
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadinessIssue {
+    pub code: String,
+    /// `"error"` | `"warning"`
+    pub severity: String,
+    pub message: String,
+    pub action_hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchReadinessReport {
+    pub ready: bool,
+    pub ship_dir: PathBuf,
+    pub work_dir: PathBuf,
+    pub game_exe_found: bool,
+    pub game_content_found: bool,
+    pub loader_dll_found: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loader_dll_source: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mod_source: Option<PathBuf>,
+    pub searched_mod_dirs: Vec<PathBuf>,
+    pub issues: Vec<ReadinessIssue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceConfigOverrides {
+    /// `"serve"` | `"play"`
+    pub role: String,
+    pub player_name: String,
+    pub player_port: u16,
+    pub bind_address: String,
+    pub server_address: String,
+    /// `"tcp"` | `"steam"`
+    pub transport: String,
+    pub steam_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_host_id: Option<String>,
+    pub steam_auto_lobby: bool,
+    pub web_enabled: bool,
+    pub web_bind: String,
+    pub web_port: u16,
+    pub max_players: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h2t_save_dir: Option<PathBuf>,
+    pub headless_audio_stub: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedInstance {
+    pub role_dir_name: String,
+    pub instance_dir: PathBuf,
+    pub ship_dir: PathBuf,
+    pub content_dir: PathBuf,
+    pub executable: PathBuf,
+    pub plugin_dir: PathBuf,
+    pub config_lua_path: PathBuf,
+    pub saved_games_dir: PathBuf,
+    pub h2t_save_dir: PathBuf,
+    pub content_linked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnedProcessRecord {
+    pub role: String,
+    pub label: String,
+    pub pid: u32,
+    pub executable: PathBuf,
+    pub log_path: PathBuf,
+    pub alive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStatusReport {
+    pub active: bool,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ConnectionMode>,
+    pub running_count: usize,
+    pub processes: Vec<SpawnedProcessRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<InviteBundle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logs_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl SessionStatusReport {
+    pub fn idle() -> Self {
+        Self {
+            active: false,
+            action: "idle".to_string(),
+            mode: None,
+            running_count: 0,
+            processes: Vec::new(),
+            invite: None,
+            logs_dir: None,
+            message: None,
+        }
+    }
+}
+
+/// Builds the default prioritized Mod search directories:
+/// 1. `<exe_dir>/mod`
+/// 2. `<config_dir>/mod-cache`
+/// 3. `<repo_dir>/src`
+/// 4. `<ship_dir>/ReturnOfModding/plugins/MuGdxy-Hades2Together`
+pub fn default_mod_search_dirs(
+    exe_dir: Option<&Path>,
+    config_dir: &Path,
+    repo_dir: Option<&Path>,
+    ship_dir: &Path,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    };
+    if let Some(ed) = exe_dir {
+        push_unique(ed.join("mod"));
+    }
+    push_unique(config_dir.join(MOD_CACHE_SUBDIR));
+    if let Some(rd) = repo_dir {
+        push_unique(rd.join("src"));
+    }
+    push_unique(
+        ship_dir
+            .join("ReturnOfModding")
+            .join("plugins")
+            .join(H2T_PLUGIN_DIR_NAME),
+    );
+    dirs
+}
+
+fn resolve_game_root_from_ship(ship_dir: &Path) -> PathBuf {
+    let is_ship = ship_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case("Ship"))
+        .unwrap_or(false);
+    if is_ship {
+        ship_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| ship_dir.to_path_buf())
+    } else {
+        ship_dir.to_path_buf()
+    }
+}
+
+fn is_valid_mod_plugin_dir(dir: &Path) -> bool {
+    dir.is_dir() && dir.join("main.lua").is_file() && dir.join("config.lua").is_file()
+}
+
+fn find_mod_dir_direct(candidate: &Path) -> Option<PathBuf> {
+    let probe_paths = [
+        candidate.to_path_buf(),
+        candidate
+            .join("Ship")
+            .join("ReturnOfModding")
+            .join("plugins")
+            .join(H2T_PLUGIN_DIR_NAME),
+        candidate
+            .join("ReturnOfModding")
+            .join("plugins")
+            .join(H2T_PLUGIN_DIR_NAME),
+        candidate.join("plugins").join(H2T_PLUGIN_DIR_NAME),
+        candidate.join(H2T_PLUGIN_DIR_NAME),
+        candidate.join("src"),
+    ];
+    for p in probe_paths {
+        if is_valid_mod_plugin_dir(&p) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn resolve_mod_source_in_dir(candidate: &Path) -> Option<PathBuf> {
+    if !candidate.exists() {
+        return None;
+    }
+    if let Some(found) = find_mod_dir_direct(candidate) {
+        return Some(found);
+    }
+    if !candidate.is_dir() {
+        return None;
+    }
+    // Support versioned cache directories like `<config_dir>/mod-cache/v0.1.2/...`
+    let mut versioned: Vec<(SemVer, PathBuf)> = Vec::new();
+    let mut fallback_dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(entries) = fs::read_dir(candidate) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.starts_with('.') {
+                continue;
+            }
+            if let Ok(ver) = SemVer::parse(&name_str) {
+                versioned.push((ver, path));
+            } else {
+                fallback_dirs.push(path);
+            }
+        }
+    }
+    versioned.sort_by(|(a, _), (b, _)| b.cmp(a));
+    for (_, dir) in versioned {
+        if let Some(found) = find_mod_dir_direct(&dir) {
+            return Some(found);
+        }
+    }
+    fallback_dirs.sort();
+    for dir in fallback_dirs {
+        if let Some(found) = find_mod_dir_direct(&dir) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_loader_dll_source(
+    ship_dir: &Path,
+    mod_source: Option<&Path>,
+    mod_search_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    let direct_ship = ship_dir.join(LOADER_DLL_NAME);
+    if direct_ship.is_file() {
+        return Some(direct_ship);
+    }
+    if let Some(ms) = mod_source {
+        for ancestor in ms.ancestors().take(5) {
+            let ship_dll = ancestor.join("Ship").join(LOADER_DLL_NAME);
+            if ship_dll.is_file() {
+                return Some(ship_dll);
+            }
+            let flat_dll = ancestor.join(LOADER_DLL_NAME);
+            if flat_dll.is_file() {
+                return Some(flat_dll);
+            }
+        }
+    }
+    for dir in mod_search_dirs {
+        let ship_dll = dir.join("Ship").join(LOADER_DLL_NAME);
+        if ship_dll.is_file() {
+            return Some(ship_dll);
+        }
+        let flat_dll = dir.join(LOADER_DLL_NAME);
+        if flat_dll.is_file() {
+            return Some(flat_dll);
+        }
+    }
+    None
+}
+
+fn find_return_of_modding_source(ship_dir: &Path, mod_source: Option<&Path>) -> Option<PathBuf> {
+    let ship_rom = ship_dir.join("ReturnOfModding");
+    if ship_rom.is_dir() {
+        return Some(ship_rom);
+    }
+    if let Some(ms) = mod_source {
+        for ancestor in ms.ancestors().take(5) {
+            let candidate = ancestor.join("ReturnOfModding");
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+            let ship_candidate = ancestor.join("Ship").join("ReturnOfModding");
+            if ship_candidate.is_dir() {
+                return Some(ship_candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Checks whether the game installation, Content folder, loader DLL (`d3d12.dll`),
+/// and Hades2Together Mod Lua package are ready to launch.
+pub fn check_launch_readiness(
+    ship_dir: &Path,
+    work_dir: &Path,
+    mod_search_dirs: &[PathBuf],
+) -> H2tResult<LaunchReadinessReport> {
+    ensure_not_saved_games(work_dir)?;
+
+    let game_root = resolve_game_root_from_ship(ship_dir);
+    let game_exe_found = ship_dir.join("Hades2.exe").is_file()
+        || game_root
+            .join("Hades2.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("Hades2")
+            .is_file();
+    let game_content_found = game_root.join("Content").is_dir();
+
+    let mut mod_source: Option<PathBuf> = None;
+    for candidate in mod_search_dirs {
+        if let Some(found) = resolve_mod_source_in_dir(candidate) {
+            mod_source = Some(found);
+            break;
+        }
+    }
+
+    let loader_dll_source =
+        find_loader_dll_source(ship_dir, mod_source.as_deref(), mod_search_dirs);
+    let loader_dll_found = loader_dll_source.is_some();
+
+    let mut issues = Vec::new();
+    if !game_exe_found {
+        issues.push(ReadinessIssue {
+            code: "game_exe_missing".to_string(),
+            severity: "error".to_string(),
+            message: format!(
+                "Hades2.exe was not found in {}",
+                ship_dir.display()
+            ),
+            action_hint: "Set your Hades II installation folder in Game Path & Settings (or via `h2t config set game.dir <DIR>`).".to_string(),
+        });
+    }
+    if !game_content_found {
+        issues.push(ReadinessIssue {
+            code: "game_content_missing".to_string(),
+            severity: "error".to_string(),
+            message: format!(
+                "Hades II Content directory was not found at {}",
+                game_root.join("Content").display()
+            ),
+            action_hint: "Verify your Hades II Steam installation files and check that game.dir points to the Hades II folder.".to_string(),
+        });
+    }
+    if !loader_dll_found {
+        issues.push(ReadinessIssue {
+            code: "loader_dll_missing".to_string(),
+            severity: "error".to_string(),
+            message: format!(
+                "Mod loader `{LOADER_DLL_NAME}` was not found in {} or the Mod package",
+                ship_dir.display()
+            ),
+            action_hint: "Install the official Hades2Together Mod release (which includes d3d12.dll and ReturnOfModding) or click Download Mod.".to_string(),
+        });
+    }
+    if mod_source.is_none() {
+        issues.push(ReadinessIssue {
+            code: "mod_source_missing".to_string(),
+            severity: "error".to_string(),
+            message: "Hades2Together Mod Lua package (main.lua & config.lua) was not found in any search directory.".to_string(),
+            action_hint: "Click 'Download Mod' to fetch the matching official release into your launcher mod cache.".to_string(),
+        });
+    }
+
+    let ready = game_exe_found && game_content_found && loader_dll_found && mod_source.is_some();
+
+    Ok(LaunchReadinessReport {
+        ready,
+        ship_dir: ship_dir.to_path_buf(),
+        work_dir: work_dir.to_path_buf(),
+        game_exe_found,
+        game_content_found,
+        loader_dll_found,
+        loader_dll_source,
+        mod_source,
+        searched_mod_dirs: mod_search_dirs.to_vec(),
+        issues,
+    })
+}
+
+/// Safely escapes an arbitrary UTF-8 string for embedding inside a double-quoted Lua literal.
+pub fn escape_lua_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\000"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\{:03}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Wraps the base `config.lua` (preserving its `SCHEMA`/`KEYS` metatable from `src/config.lua`)
+/// and applies role-specific launcher overrides before returning `config`.
+pub fn render_instance_config_lua(
+    base_config_lua: &str,
+    ov: &InstanceConfigOverrides,
+) -> String {
+    let mut out = String::with_capacity(base_config_lua.len() + 512);
+    out.push_str("local config = (function()\n");
+    out.push_str(base_config_lua);
+    if !base_config_lua.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("end)()\n");
+    out.push_str("-- Auto-generated by Hades2Together Launcher (D129 isolated runtime)\n");
+    out.push_str(&format!("config.role = \"{}\"\n", escape_lua_string(&ov.role)));
+    out.push_str(&format!(
+        "config.playerName = \"{}\"\n",
+        escape_lua_string(&ov.player_name)
+    ));
+    out.push_str(&format!("config.playerPort = {}\n", ov.player_port));
+    out.push_str(&format!(
+        "config.bindAddress = \"{}\"\n",
+        escape_lua_string(&ov.bind_address)
+    ));
+    out.push_str(&format!(
+        "config.serverAddress = \"{}\"\n",
+        escape_lua_string(&ov.server_address)
+    ));
+    out.push_str(&format!(
+        "config.transport = \"{}\"\n",
+        escape_lua_string(&ov.transport)
+    ));
+    out.push_str(&format!(
+        "config.steamEnabled = {}\n",
+        if ov.steam_enabled { "true" } else { "false" }
+    ));
+    if let Some(host_id) = &ov.steam_host_id {
+        if !host_id.trim().is_empty() {
+            out.push_str(&format!(
+                "config.steamHostId = \"{}\"\n",
+                escape_lua_string(host_id.trim())
+            ));
+        }
+    }
+    out.push_str(&format!(
+        "config.steamAutoLobby = {}\n",
+        if ov.steam_auto_lobby { "true" } else { "false" }
+    ));
+    out.push_str(&format!(
+        "config.webEnabled = {}\n",
+        if ov.web_enabled { "true" } else { "false" }
+    ));
+    out.push_str(&format!(
+        "config.webBind = \"{}\"\n",
+        escape_lua_string(&ov.web_bind)
+    ));
+    out.push_str(&format!("config.webPort = {}\n", ov.web_port));
+    out.push_str(&format!("config.maxPlayers = {}\n", ov.max_players));
+    if let Some(save_dir) = &ov.h2t_save_dir {
+        out.push_str(&format!(
+            "config.h2tSaveDir = \"{}\"\n",
+            escape_lua_string(&save_dir.to_string_lossy())
+        ));
+    }
+    out.push_str(&format!(
+        "config.headlessAudioStub = {}\n",
+        if ov.headless_audio_stub { "true" } else { "false" }
+    ));
+    out.push_str("return config\n");
+    out
+}
+
+fn validate_role_dir_name(role_dir_name: &str) -> H2tResult<&str> {
+    let trimmed = role_dir_name.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 48
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(H2tError::validation_field(
+            "invalid_instance_role",
+            "role",
+            format!("invalid isolated instance role name {role_dir_name:?}"),
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn hardlink_or_copy(src: &Path, dst: &Path) -> H2tResult<()> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if dst.exists() {
+        let _ = fs::remove_file(dst);
+    }
+    if fs::hard_link(src, dst).is_err() {
+        fs::copy(src, dst)?;
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive_filtered(
+    src_root: &Path,
+    dst_root: &Path,
+    skip_relative_dirs: &[&str],
+) -> H2tResult<()> {
+    fs::create_dir_all(dst_root)?;
+    copy_dir_inner(src_root, src_root, dst_root, skip_relative_dirs)
+}
+
+fn copy_dir_inner(
+    root: &Path,
+    current: &Path,
+    dst_root: &Path,
+    skip_relative_dirs: &[&str],
+) -> H2tResult<()> {
+    for entry in fs::read_dir(current)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str == ".git" || name_str == "sync.hold" || name_str == ".DS_Store" {
+            continue;
+        }
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|e| H2tError::Config(format!("failed computing relative path: {e}")))?;
+        let rel_norm = rel.to_string_lossy().replace('\\', "/");
+        if skip_relative_dirs
+            .iter()
+            .any(|skip| rel_norm.eq_ignore_ascii_case(skip))
+        {
+            continue;
+        }
+        let dst = dst_root.join(rel);
+        if meta.is_dir() {
+            fs::create_dir_all(&dst)?;
+            copy_dir_inner(root, &path, dst_root, skip_relative_dirs)?;
+        } else if meta.is_file() {
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&path, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+fn link_content_dir(content_src: &Path, instance_content: &Path) -> H2tResult<()> {
+    let target_canon = fs::canonicalize(content_src).unwrap_or_else(|_| content_src.to_path_buf());
+
+    if fs::symlink_metadata(instance_content).is_ok() {
+        if let Ok(existing_canon) = fs::canonicalize(instance_content) {
+            if existing_canon == target_canon {
+                return Ok(());
+            }
+        }
+        // Safe removal of existing junction/symlink (never recurses into target contents).
+        let meta = fs::symlink_metadata(instance_content)?;
+        if meta.file_type().is_symlink() || meta.is_dir() {
+            fs::remove_dir(instance_content).map_err(|e| {
+                H2tError::Config(format!(
+                    "failed replacing stale Content link {}: {e}",
+                    instance_content.display()
+                ))
+            })?;
+        } else {
+            fs::remove_file(instance_content)?;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let output = Command::new("cmd")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["/C", "mklink", "/J"])
+            .arg(instance_content)
+            .arg(content_src)
+            .output()
+            .map_err(|e| {
+                H2tError::Bridge(format!(
+                    "failed invoking mklink /J for {}: {e}",
+                    instance_content.display()
+                ))
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(H2tError::Bridge(format!(
+                "mklink /J failed ({}): {} {}",
+                output.status,
+                stdout.trim(),
+                stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(content_src, instance_content)?;
+        Ok(())
+    }
+}
+
+/// Assembles a lightweight isolated Hades II instance under `<work_dir>/instances/<role_dir_name>/`
+/// without mutating retail Steam `Hades II` files or touching retail `Saved Games\Hades II`.
+pub fn prepare_isolated_instance(
+    ship_dir: &Path,
+    work_dir: &Path,
+    role_dir_name: &str,
+    mod_source: &Path,
+    loader_dll_source: Option<&Path>,
+    overrides: &InstanceConfigOverrides,
+) -> H2tResult<PreparedInstance> {
+    ensure_not_saved_games(work_dir)?;
+    let safe_role = validate_role_dir_name(role_dir_name)?;
+    if overrides.role != "serve" && overrides.role != "play" {
+        return Err(H2tError::validation_field(
+            "invalid_lua_role",
+            "role",
+            format!("Lua config role must be \"serve\" or \"play\", got {:?}", overrides.role),
+        ));
+    }
+    if !ship_dir.is_dir() {
+        return Err(H2tError::not_found(
+            "ship_dir_missing",
+            format!("game Ship directory not found: {}", ship_dir.display()),
+        ));
+    }
+    if !mod_source.is_dir() {
+        return Err(H2tError::not_found(
+            "mod_source_missing",
+            format!("mod source directory not found: {}", mod_source.display()),
+        ));
+    }
+
+    let instance_dir = work_dir.join("instances").join(safe_role);
+    let instance_ship = instance_dir.join("Ship");
+    let instance_content = instance_dir.join("Content");
+    let saved_games_dir = instance_dir.join("SavedGames").join("Hades II");
+    let h2t_save_dir = overrides
+        .h2t_save_dir
+        .clone()
+        .unwrap_or_else(|| instance_dir.join("H2TSave"));
+
+    ensure_not_saved_games(&instance_dir)?;
+    ensure_not_saved_games(&saved_games_dir)?;
+    ensure_not_saved_games(&h2t_save_dir)?;
+
+    fs::create_dir_all(&instance_ship)?;
+    fs::create_dir_all(&saved_games_dir)?;
+    fs::create_dir_all(&h2t_save_dir)?;
+
+    // 1. Populate Ship/ via hard link (falling back to copy) for top-level retail Ship files.
+    for entry in fs::read_dir(ship_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.is_file() {
+            let dst = instance_ship.join(entry.file_name());
+            hardlink_or_copy(&path, &dst)?;
+        }
+    }
+
+    // 2. Ensure d3d12.dll loader is present in isolated Ship/.
+    if let Some(dll_src) = loader_dll_source {
+        if dll_src.is_file() {
+            let dst_dll = instance_ship.join(LOADER_DLL_NAME);
+            fs::copy(dll_src, &dst_dll)?;
+        }
+    }
+
+    // 3. Copy ReturnOfModding dependencies (excluding MuGdxy-Hades2Together which we stage cleanly).
+    if let Some(rom_src) = find_return_of_modding_source(ship_dir, Some(mod_source)) {
+        let dst_rom = instance_ship.join("ReturnOfModding");
+        let skip_plugin = format!("plugins/{H2T_PLUGIN_DIR_NAME}");
+        copy_dir_recursive_filtered(&rom_src, &dst_rom, &[skip_plugin.as_str(), "LogOutput.log"])?;
+    }
+
+    // 4. Mount retail Content/ via junction (Windows) or symlink (Unix) with zero disk bloat.
+    let game_root = resolve_game_root_from_ship(ship_dir);
+    let content_src = game_root.join("Content");
+    let content_linked = if content_src.is_dir() {
+        link_content_dir(&content_src, &instance_content)?;
+        true
+    } else {
+        false
+    };
+
+    // 5. Copy Mod Lua files and generate role-specific config.lua.
+    let plugin_dir = instance_ship
+        .join("ReturnOfModding")
+        .join("plugins")
+        .join(H2T_PLUGIN_DIR_NAME);
+    copy_dir_recursive_filtered(mod_source, &plugin_dir, &[])?;
+
+    let base_config_path = mod_source.join("config.lua");
+    let base_config_lua = if base_config_path.is_file() {
+        fs::read_to_string(&base_config_path)?
+    } else {
+        "return {}\n".to_string()
+    };
+
+    let mut effective_overrides = overrides.clone();
+    if effective_overrides.h2t_save_dir.is_none() {
+        effective_overrides.h2t_save_dir = Some(h2t_save_dir.clone());
+    }
+    let config_lua_path = plugin_dir.join("config.lua");
+    let rendered = render_instance_config_lua(&base_config_lua, &effective_overrides);
+    fs::write(&config_lua_path, rendered)?;
+
+    let executable = instance_ship.join("Hades2.exe");
+
+    Ok(PreparedInstance {
+        role_dir_name: safe_role.to_string(),
+        instance_dir,
+        ship_dir: instance_ship,
+        content_dir: instance_content,
+        executable,
+        plugin_dir,
+        config_lua_path,
+        saved_games_dir,
+        h2t_save_dir,
+        content_linked,
+    })
+}
+
+/// Prepares isolated instances for every process in `plan` and returns an executable `LaunchPlan`
+/// whose paths point strictly to the isolated `Ship/Hades2.exe` and isolated `SavedGames` dirs.
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_launch_plan(
+    plan: &LaunchPlan,
+    readiness: &LaunchReadinessReport,
+    player_name: &str,
+    player_port: u16,
+    bind_address: &str,
+    server_address: &str,
+    web_bind: &str,
+    web_port: u16,
+    max_players: u8,
+    host_steam_id: Option<&str>,
+) -> H2tResult<(LaunchPlan, Vec<PreparedInstance>)> {
+    if !readiness.ready {
+        let summary = readiness
+            .issues
+            .iter()
+            .map(|i| format!("[{}] {}", i.code, i.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(H2tError::validation(
+            "launch_not_ready",
+            format!("launcher environment is not ready to start game: {summary}"),
+        ));
+    }
+    let mod_source = readiness.mod_source.as_deref().ok_or_else(|| {
+        H2tError::not_found(
+            "mod_source_missing",
+            "mod source directory missing from readiness report",
+        )
+    })?;
+
+    let transport = match plan.mode {
+        ConnectionMode::Steam => "steam",
+        ConnectionMode::Cloud | ConnectionMode::Lan => "tcp",
+    };
+
+    let mut assembled = plan.clone();
+    assembled.dry_run = false;
+    let mut prepared_list = Vec::with_capacity(assembled.processes.len());
+
+    for proc_spec in &mut assembled.processes {
+        let (role_dir_name, lua_role, inst_name, web_enabled, headless_audio_stub, steam_auto_lobby) =
+            match proc_spec.role.as_str() {
+                "authority" => (
+                    "authority",
+                    "serve",
+                    "Server".to_string(),
+                    true,
+                    true,
+                    plan.mode == ConnectionMode::Steam,
+                ),
+                "client" => {
+                    let dir = if plan.action == "host" {
+                        "client-host"
+                    } else {
+                        "client-guest"
+                    };
+                    (dir, "play", player_name.to_string(), false, false, false)
+                }
+                "ai_client" => (
+                    "ai-guest",
+                    "play",
+                    format!("{player_name}-AI"),
+                    false,
+                    false,
+                    false,
+                ),
+                other => (
+                    other,
+                    "play",
+                    player_name.to_string(),
+                    false,
+                    false,
+                    false,
+                ),
+            };
+
+        let overrides = InstanceConfigOverrides {
+            role: lua_role.to_string(),
+            player_name: inst_name,
+            player_port,
+            bind_address: bind_address.to_string(),
+            server_address: server_address.to_string(),
+            transport: transport.to_string(),
+            steam_enabled: plan.mode == ConnectionMode::Steam,
+            steam_host_id: host_steam_id.map(ToString::to_string),
+            steam_auto_lobby,
+            web_enabled,
+            web_bind: web_bind.to_string(),
+            web_port,
+            max_players,
+            h2t_save_dir: None,
+            headless_audio_stub,
+        };
+
+        let prepared = prepare_isolated_instance(
+            &readiness.ship_dir,
+            &readiness.work_dir,
+            role_dir_name,
+            mod_source,
+            readiness.loader_dll_source.as_deref(),
+            &overrides,
+        )?;
+
+        proc_spec.executable = prepared.executable.clone();
+        proc_spec.command_line_preview =
+            format_command_preview(&proc_spec.executable, &proc_spec.args);
+        proc_spec.env.insert(
+            "H2T_SAVED_GAMES_DIR".to_string(),
+            prepared.saved_games_dir.to_string_lossy().to_string(),
+        );
+        proc_spec.env.insert(
+            "H2T_INSTANCE_DIR".to_string(),
+            prepared.instance_dir.to_string_lossy().to_string(),
+        );
+        prepared_list.push(prepared);
+    }
+
+    Ok((assembled, prepared_list))
+}
+
+#[derive(Debug)]
+struct ManagedProcess {
+    record: SpawnedProcessRecord,
+    child: Child,
+}
+
+/// Manages the lifecycle of real game processes spawned by a launch plan.
+#[derive(Debug)]
+pub struct RunningSession {
+    action: String,
+    mode: ConnectionMode,
+    invite: Option<InviteBundle>,
+    logs_dir: PathBuf,
+    children: Vec<ManagedProcess>,
+}
+
+impl RunningSession {
+    /// Polls every spawned child process (`try_wait`) and returns an up-to-date status report.
+    pub fn poll_status(&mut self) -> SessionStatusReport {
+        let mut running_count = 0usize;
+        let mut records = Vec::with_capacity(self.children.len());
+        for mp in &mut self.children {
+            if mp.record.alive {
+                match mp.child.try_wait() {
+                    Ok(Some(status)) => {
+                        mp.record.alive = false;
+                        mp.record.exit_code = status.code();
+                    }
+                    Ok(None) => {
+                        running_count += 1;
+                    }
+                    Err(_) => {
+                        mp.record.alive = false;
+                    }
+                }
+            }
+            records.push(mp.record.clone());
+        }
+
+        SessionStatusReport {
+            active: running_count > 0,
+            action: self.action.clone(),
+            mode: Some(self.mode),
+            running_count,
+            processes: records,
+            invite: self.invite.clone(),
+            logs_dir: Some(self.logs_dir.clone()),
+            message: None,
+        }
+    }
+
+    /// Gracefully terminates every still-running process spawned by this session.
+    pub fn stop_all(&mut self) -> SessionStatusReport {
+        for mp in &mut self.children {
+            if !mp.record.alive {
+                continue;
+            }
+            if let Ok(Some(status)) = mp.child.try_wait() {
+                mp.record.alive = false;
+                mp.record.exit_code = status.code();
+                continue;
+            }
+
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let _ = Command::new("taskkill")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .args(["/PID", &mp.record.pid.to_string(), "/T", "/F"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+
+            let _ = mp.child.kill();
+            if let Ok(status) = mp.child.wait() {
+                mp.record.exit_code = status.code();
+            }
+            mp.record.alive = false;
+        }
+
+        let mut report = self.poll_status();
+        report.message = Some("All launcher-managed game processes have been stopped.".to_string());
+        report
+    }
+
+    pub fn records(&self) -> Vec<SpawnedProcessRecord> {
+        self.children.iter().map(|c| c.record.clone()).collect()
+    }
+}
+
+/// Spawns all processes in a non-dry-run `LaunchPlan` with a 500ms stagger after the authority.
+pub fn spawn_launch_plan(plan: &LaunchPlan, logs_dir: &Path) -> H2tResult<RunningSession> {
+    spawn_launch_plan_with_delay(
+        plan,
+        logs_dir,
+        Duration::from_millis(DEFAULT_AUTHORITY_STAGGER_MS),
+    )
+}
+
+/// Spawns all processes in a non-dry-run `LaunchPlan` with a configurable post-authority delay.
+pub fn spawn_launch_plan_with_delay(
+    plan: &LaunchPlan,
+    logs_dir: &Path,
+    authority_stagger: Duration,
+) -> H2tResult<RunningSession> {
+    if plan.dry_run {
+        return Err(H2tError::validation(
+            "dry_run_cannot_spawn",
+            "cannot spawn a LaunchPlan with dry_run=true",
+        ));
+    }
+    ensure_not_saved_games(logs_dir)?;
+    if plan.processes.is_empty() {
+        return Err(H2tError::validation(
+            "empty_launch_plan",
+            "launch plan contains no processes to spawn",
+        ));
+    }
+
+    // Validate every executable exists BEFORE spawning any child process.
+    for spec in &plan.processes {
+        if !spec.executable.is_file() {
+            return Err(H2tError::not_found(
+                "executable_missing",
+                format!(
+                    "executable for role {:?} does not exist: {}",
+                    spec.role,
+                    spec.executable.display()
+                ),
+            ));
+        }
+    }
+
+    fs::create_dir_all(logs_dir)?;
+
+    let mut spawned: Vec<ManagedProcess> = Vec::with_capacity(plan.processes.len());
+    let total = plan.processes.len();
+
+    for (idx, spec) in plan.processes.iter().enumerate() {
+        let safe_log_stem: String = spec
+            .role
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let log_path = logs_dir.join(format!("{safe_log_stem}.log"));
+        let stdout_file = fs::File::create(&log_path)?;
+        let stderr_file = stdout_file.try_clone()?;
+
+        let mut cmd = Command::new(&spec.executable);
+        cmd.args(&spec.args)
+            .envs(&spec.env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout_file))
+            .stderr(Stdio::from(stderr_file));
+
+        if let Some(work_parent) = spec.executable.parent() {
+            if work_parent.is_dir() {
+                cmd.current_dir(work_parent);
+            }
+        }
+
+        match cmd.spawn() {
+            Ok(child) => {
+                let pid = child.id();
+                spawned.push(ManagedProcess {
+                    record: SpawnedProcessRecord {
+                        role: spec.role.clone(),
+                        label: spec.label.clone(),
+                        pid,
+                        executable: spec.executable.clone(),
+                        log_path,
+                        alive: true,
+                        exit_code: None,
+                    },
+                    child,
+                });
+            }
+            Err(err) => {
+                // Roll back any already-spawned processes so we never leak orphans on partial failure.
+                for mut prev in spawned {
+                    let _ = prev.child.kill();
+                    let _ = prev.child.wait();
+                }
+                return Err(H2tError::Bridge(format!(
+                    "failed spawning {} ({}): {err}",
+                    spec.role,
+                    spec.executable.display()
+                )));
+            }
+        }
+
+        if spec.role == "authority" && idx + 1 < total && !authority_stagger.is_zero() {
+            std::thread::sleep(authority_stagger);
+        }
+    }
+
+    Ok(RunningSession {
+        action: plan.action.clone(),
+        mode: plan.mode,
+        invite: plan.invite.clone(),
+        logs_dir: logs_dir.to_path_buf(),
+        children: spawned,
     })
 }

@@ -15,7 +15,8 @@ use h2t_core::config::{
 use h2t_core::env::detect_game_installation;
 use h2t_core::error::{ExitCode, H2tError, H2tResult};
 use h2t_core::room::{
-    build_agent_launch_plan, build_invite_bundle, parse_join_uri, plan_host, plan_join,
+    assemble_launch_plan, build_agent_launch_plan, build_invite_bundle, check_launch_readiness,
+    default_mod_search_dirs, parse_join_uri, plan_host, plan_join, spawn_launch_plan,
     ConnectionMode, HostOptions, JoinOptions,
 };
 use h2t_core::runtime::{
@@ -97,8 +98,8 @@ pub enum ResourceCommand {
     #[command(after_long_help = "EXAMPLES:\n  h2t config show --json\n  h2t config set player.name Melinoe\n  h2t config set agent.ai_high_graphics true")]
     Config(ConfigCmd),
 
-    /// Plan hosting, joining, Steam/Cloud/LAN invites, and join URI parsing.
-    #[command(after_long_help = "EXAMPLES:\n  h2t room host --mode steam --with-client --with-ai --dry-run\n  h2t room join --uri steam://joinlobby/1145350/109775241000000001/76561198000000001 --dry-run\n  h2t room invite --mode steam --lobby-id 109775241000000001 --host-steam-id 76561198000000001\n  h2t room parse-uri h2t://join?mode=cloud&code=H2T-ALPHA-1")]
+    /// Plan hosting, joining, readiness checks, invites, and launching isolated instances.
+    #[command(after_long_help = "EXAMPLES:\n  h2t room readiness --json\n  h2t room host --mode steam --with-client --with-ai --dry-run\n  h2t room host --mode lan --with-client --launch --json\n  h2t room join --uri steam://joinlobby/1145350/109775241000000001/76561198000000001 --dry-run\n  h2t room invite --mode steam --lobby-id 109775241000000001 --host-steam-id 76561198000000001\n  h2t room parse-uri h2t://join?mode=cloud&code=H2T-ALPHA-1")]
     Room(RoomCmd),
 
     /// Manage built-in / custom AI teammate personas, runtime checks, and launch plans.
@@ -183,8 +184,19 @@ pub struct RoomCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum RoomAction {
-    /// Build a launch plan for hosting a room (headless authority + optional local client & AI guest).
-    #[command(after_long_help = "AI GUEST DEFAULTS:\n  By default an AI teammate guest starts with low-VRAM graphics and `/DisableAudio=true`.\n  Pass `--ai-high-graphics` and/or `--ai-audio` to switch into streamer high-quality audio mode.\n\nEXAMPLES:\n  h2t room host --mode steam --with-client --dry-run --json\n  h2t room host --mode lan --with-client --with-ai --ai-preset rookie --dry-run\n  h2t room host --mode cloud --join-code H2T-7788 --with-ai --ai-high-graphics --ai-audio --dry-run")]
+    /// Check whether Hades II, Content, d3d12.dll loader, and H2T Mod files are ready to launch.
+    #[command(after_long_help = "EXAMPLES:\n  h2t room readiness --json\n  h2t room readiness --ship-dir \"D:\\SteamLibrary\\steamapps\\common\\Hades II\\Ship\" --json")]
+    Readiness {
+        /// Override Hades II Ship directory.
+        #[arg(long, value_name = "DIR")]
+        ship_dir: Option<PathBuf>,
+        /// Override isolated runtime working directory (never Saved Games).
+        #[arg(long, value_name = "DIR")]
+        work_dir: Option<PathBuf>,
+    },
+
+    /// Build a launch plan (or assemble & launch with `--launch`) for hosting a room.
+    #[command(after_long_help = "AI GUEST DEFAULTS:\n  By default an AI teammate guest starts with low-VRAM graphics and `/DisableAudio=true`.\n  Pass `--ai-high-graphics` and/or `--ai-audio` to switch into streamer high-quality audio mode.\n  Without `--launch`, only prints the launch plan without spawning processes.\n\nEXAMPLES:\n  h2t room host --mode steam --with-client --with-ai --dry-run --json\n  h2t room host --mode lan --with-client --launch --json\n  h2t room host --mode cloud --join-code H2T-7788 --with-ai --ai-high-graphics --ai-audio --dry-run")]
     Host {
         /// Connection transport mode: steam | cloud | lan.
         #[arg(long, short = 'm')]
@@ -231,10 +243,13 @@ pub enum RoomAction {
         /// Preview the full launch plan without spawning game processes.
         #[arg(long)]
         dry_run: bool,
+        /// Assemble isolated instances and actually launch the game processes.
+        #[arg(long)]
+        launch: bool,
     },
 
-    /// Build a launch plan to join an existing Steam, Cloud, or LAN room.
-    #[command(after_long_help = "EXAMPLES:\n  h2t room join --uri steam://joinlobby/1145350/109775241000000001/76561198000000001 --dry-run\n  h2t room join --mode cloud --join-code H2T-ROOM-42 --dry-run\n  h2t room join --mode lan --host 192.168.1.25 --port 27780 --dry-run")]
+    /// Build a launch plan (or assemble & launch with `--launch`) to join an existing room.
+    #[command(after_long_help = "EXAMPLES:\n  h2t room join --uri steam://joinlobby/1145350/109775241000000001/76561198000000001 --dry-run\n  h2t room join --mode lan --host 192.168.1.25 --port 27780 --launch --json\n  h2t room join --mode cloud --join-code H2T-ROOM-42 --dry-run")]
     Join {
         /// A `steam://joinlobby/1145350/...` or `h2t://join?...` invite URI.
         #[arg(long, short = 'u')]
@@ -269,6 +284,9 @@ pub enum RoomAction {
         /// Preview join command line without launching the game.
         #[arg(long)]
         dry_run: bool,
+        /// Assemble an isolated guest instance and actually launch Hades II.
+        #[arg(long)]
+        launch: bool,
     },
 
     /// Generate shareable `steam://` + `h2t://` invite links and `authWeb` HTTP bridge payloads.
@@ -827,6 +845,9 @@ fn emit_json<T: Serialize>(value: &T) -> H2tResult<()> {
 
 fn default_ship_dir(cfg: &LauncherConfig, override_dir: Option<PathBuf>) -> PathBuf {
     if let Some(d) = override_dir {
+        if d.join("Ship").is_dir() && !d.join("Hades2.exe").is_file() {
+            return d.join("Ship");
+        }
         return d;
     }
     if let Some(g) = &cfg.game_dir {
@@ -835,7 +856,19 @@ fn default_ship_dir(cfg: &LauncherConfig, override_dir: Option<PathBuf>) -> Path
         }
         return g.clone();
     }
+    if let Ok(det) = detect_game_installation(None, None) {
+        if let Some(s) = det.ship_dir {
+            return s;
+        }
+    }
     PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\Hades II\Ship")
+}
+
+fn cli_mod_search_dirs(config_dir: &Path, repo_root: &Path, ship_dir: &Path) -> Vec<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    default_mod_search_dirs(exe_dir.as_deref(), config_dir, Some(repo_root), ship_dir)
 }
 
 fn default_work_dir(config_dir: &Path, override_dir: Option<PathBuf>) -> PathBuf {
@@ -943,6 +976,37 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
         },
 
         ResourceCommand::Room(room_cmd) => match room_cmd.action {
+            RoomAction::Readiness { ship_dir, work_dir } => {
+                let resolved_ship = default_ship_dir(&cfg, ship_dir);
+                let resolved_work = default_work_dir(&config_dir, work_dir);
+                let search_dirs = cli_mod_search_dirs(&config_dir, &repo_root, &resolved_ship);
+                let report = check_launch_readiness(&resolved_ship, &resolved_work, &search_dirs)?;
+                if cli.json {
+                    emit_json(&report)?;
+                } else {
+                    println!(
+                        "Launch Readiness: {}",
+                        if report.ready { "READY" } else { "NOT READY" }
+                    );
+                    println!("  shipDir:     {}", report.ship_dir.display());
+                    println!("  workDir:     {}", report.work_dir.display());
+                    println!(
+                        "  components:  exe={} content={} loader_dll={} mod={}",
+                        report.game_exe_found,
+                        report.game_content_found,
+                        report.loader_dll_found,
+                        report
+                            .mod_source
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "missing".to_string())
+                    );
+                    for issue in &report.issues {
+                        println!("  [{}] {}: {}", issue.severity, issue.code, issue.message);
+                        println!("    hint: {}", issue.action_hint);
+                    }
+                }
+            }
             RoomAction::Host {
                 mode,
                 with_client,
@@ -959,33 +1023,87 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                 host_steam_id,
                 join_code,
                 dry_run,
+                launch,
             } => {
+                if launch && dry_run {
+                    return Err(H2tError::validation(
+                        "conflicting_flags",
+                        "--launch and --dry-run cannot be used together",
+                    ));
+                }
                 let resolved_mode = match mode {
                     Some(m) => ConnectionMode::parse_str(&m)?,
                     None => cfg.room.default_mode,
                 };
+                let resolved_ship = default_ship_dir(&cfg, ship_dir);
+                let resolved_work = default_work_dir(&config_dir, work_dir);
+                let resolved_port = port.unwrap_or(cfg.room.player_port);
+                let resolved_web_port = web_port.unwrap_or(cfg.room.web_port);
+                let resolved_max = max_players.unwrap_or(cfg.room.max_players);
                 let opts = HostOptions {
                     mode: resolved_mode,
-                    ship_dir: default_ship_dir(&cfg, ship_dir),
-                    work_dir: default_work_dir(&config_dir, work_dir),
-                    player_port: port.unwrap_or(cfg.room.player_port),
+                    ship_dir: resolved_ship.clone(),
+                    work_dir: resolved_work.clone(),
+                    player_port: resolved_port,
                     web_bind: cfg.room.web_bind.clone(),
-                    web_port: web_port.unwrap_or(cfg.room.web_port),
-                    max_players: max_players.unwrap_or(cfg.room.max_players),
+                    web_port: resolved_web_port,
+                    max_players: resolved_max,
                     with_client,
                     with_ai_client: with_ai,
                     ai_preset_id: ai_preset.unwrap_or_else(|| cfg.agent.default_preset.clone()),
                     ai_high_graphics: ai_high_graphics || cfg.agent.ai_high_graphics,
                     ai_audio: ai_audio || cfg.agent.ai_audio,
                     lobby_id,
-                    host_steam_id,
+                    host_steam_id: host_steam_id.clone(),
                     join_code,
                     cloud_gateway_url: cfg.room.cloud_gateway_url.clone(),
                     lan_host: cfg.room.lan_host.clone(),
-                    dry_run,
+                    dry_run: if launch { false } else { dry_run },
                 };
                 let plan = plan_host(&opts)?;
-                if cli.json {
+                if launch {
+                    let search_dirs = cli_mod_search_dirs(&config_dir, &repo_root, &resolved_ship);
+                    let readiness =
+                        check_launch_readiness(&resolved_ship, &resolved_work, &search_dirs)?;
+                    let bind_addr = if resolved_mode == ConnectionMode::Lan {
+                        "0.0.0.0"
+                    } else {
+                        "127.0.0.1"
+                    };
+                    let (assembled, _prepared) = assemble_launch_plan(
+                        &plan,
+                        &readiness,
+                        &cfg.player_name,
+                        resolved_port,
+                        bind_addr,
+                        "127.0.0.1",
+                        &cfg.room.web_bind,
+                        resolved_web_port,
+                        resolved_max,
+                        host_steam_id.as_deref(),
+                    )?;
+                    let mut session =
+                        spawn_launch_plan(&assembled, &resolved_work.join("logs"))?;
+                    let status = session.poll_status();
+                    if cli.json {
+                        emit_json(&status)?;
+                    } else {
+                        println!(
+                            "Launched Host Session (mode={}, running={}):",
+                            resolved_mode.as_str(),
+                            status.running_count
+                        );
+                        for p in &status.processes {
+                            println!(
+                                "  [{}] pid={} alive={} log={}",
+                                p.role,
+                                p.pid,
+                                p.alive,
+                                p.log_path.display()
+                            );
+                        }
+                    }
+                } else if cli.json {
                     emit_json(&plan)?;
                 } else {
                     println!(
@@ -1018,7 +1136,14 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                 ship_dir,
                 work_dir,
                 dry_run,
+                launch,
             } => {
+                if launch && dry_run {
+                    return Err(H2tError::validation(
+                        "conflicting_flags",
+                        "--launch and --dry-run cannot be used together",
+                    ));
+                }
                 let parsed = match uri.as_deref() {
                     Some(u) => Some(parse_join_uri(u)?),
                     None => None,
@@ -1030,26 +1155,69 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                 } else {
                     cfg.room.default_mode
                 };
+                let resolved_ship = default_ship_dir(&cfg, ship_dir);
+                let resolved_work = default_work_dir(&config_dir, work_dir);
+                let resolved_host_steam_id = host_steam_id
+                    .or_else(|| parsed.as_ref().and_then(|p| p.host_steam_id.clone()));
+                let resolved_host = host.or_else(|| parsed.as_ref().and_then(|p| p.host.clone()));
+                let resolved_port = port
+                    .or_else(|| parsed.as_ref().and_then(|p| p.port))
+                    .unwrap_or(cfg.room.player_port);
                 let opts = JoinOptions {
                     mode: resolved_mode,
-                    ship_dir: default_ship_dir(&cfg, ship_dir),
-                    work_dir: default_work_dir(&config_dir, work_dir),
+                    ship_dir: resolved_ship.clone(),
+                    work_dir: resolved_work.clone(),
                     lobby_id: lobby_id.or_else(|| parsed.as_ref().and_then(|p| p.lobby_id.clone())),
-                    host_steam_id: host_steam_id
-                        .or_else(|| parsed.as_ref().and_then(|p| p.host_steam_id.clone())),
+                    host_steam_id: resolved_host_steam_id.clone(),
                     join_code: join_code
                         .or_else(|| parsed.as_ref().and_then(|p| p.join_code.clone())),
                     gateway_url: gateway
                         .or_else(|| parsed.as_ref().and_then(|p| p.gateway_url.clone()))
                         .or_else(|| Some(cfg.room.cloud_gateway_url.clone())),
-                    host: host.or_else(|| parsed.as_ref().and_then(|p| p.host.clone())),
-                    port: port
-                        .or_else(|| parsed.as_ref().and_then(|p| p.port))
-                        .unwrap_or(cfg.room.player_port),
-                    dry_run,
+                    host: resolved_host.clone(),
+                    port: resolved_port,
+                    dry_run: if launch { false } else { dry_run },
                 };
                 let plan = plan_join(&opts)?;
-                if cli.json {
+                if launch {
+                    let search_dirs = cli_mod_search_dirs(&config_dir, &repo_root, &resolved_ship);
+                    let readiness =
+                        check_launch_readiness(&resolved_ship, &resolved_work, &search_dirs)?;
+                    let server_addr = resolved_host.as_deref().unwrap_or("127.0.0.1");
+                    let (assembled, _prepared) = assemble_launch_plan(
+                        &plan,
+                        &readiness,
+                        &cfg.player_name,
+                        resolved_port,
+                        "127.0.0.1",
+                        server_addr,
+                        &cfg.room.web_bind,
+                        cfg.room.web_port,
+                        cfg.room.max_players,
+                        resolved_host_steam_id.as_deref(),
+                    )?;
+                    let mut session =
+                        spawn_launch_plan(&assembled, &resolved_work.join("logs"))?;
+                    let status = session.poll_status();
+                    if cli.json {
+                        emit_json(&status)?;
+                    } else {
+                        println!(
+                            "Launched Join Session (mode={}, running={}):",
+                            resolved_mode.as_str(),
+                            status.running_count
+                        );
+                        for p in &status.processes {
+                            println!(
+                                "  [{}] pid={} alive={} log={}",
+                                p.role,
+                                p.pid,
+                                p.alive,
+                                p.log_path.display()
+                            );
+                        }
+                    }
+                } else if cli.json {
                     emit_json(&plan)?;
                 } else {
                     println!("Join Launch Plan (mode={}, dry_run={}):", plan.mode.as_str(), plan.dry_run);

@@ -27,6 +27,7 @@ fn every_command_and_subcommand_provides_complete_help() {
         &["config", "set", "--help"],
         &["config", "path", "--help"],
         &["room", "--help"],
+        &["room", "readiness", "--help"],
         &["room", "host", "--help"],
         &["room", "join", "--help"],
         &["room", "invite", "--help"],
@@ -827,4 +828,101 @@ fn cli_d127_version_list_offline_rollback_switch_and_pin_e2e() {
         &feed_str,
     ]);
     assert_eq!(sg_out.status.code(), Some(4));
+}
+
+#[test]
+fn cli_d129_room_readiness_and_launch_guards_e2e() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let cfg_str = cfg_dir.to_string_lossy().to_string();
+    let game_dir = tmp.path().join("Hades II");
+    let ship_dir = game_dir.join("Ship");
+    let work_dir = tmp.path().join("runtime");
+
+    fs::create_dir_all(&ship_dir).unwrap();
+    fs::create_dir_all(game_dir.join("Content")).unwrap();
+    fs::write(ship_dir.join("Hades2.exe"), b"MZ").unwrap();
+
+    // 1. Readiness without d3d12.dll & without mod -> ready=false (exit 0 with JSON report)
+    let r1 = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--repo-dir",
+        &tmp.path().join("empty-repo").to_string_lossy(),
+        "--json",
+        "room",
+        "readiness",
+        "--ship-dir",
+        &ship_dir.to_string_lossy(),
+        "--work-dir",
+        &work_dir.to_string_lossy(),
+    ]);
+    assert_eq!(r1.status.code(), Some(0));
+    let r1_json: serde_json::Value = serde_json::from_slice(&r1.stdout).unwrap();
+    assert_eq!(r1_json["ready"], false);
+    assert_eq!(r1_json["gameExeFound"], true);
+    assert_eq!(r1_json["gameContentFound"], true);
+    assert_eq!(r1_json["loaderDllFound"], false);
+
+    // 2. Stage d3d12.dll + mod in `<config_dir>/mod-cache/v0.1.2/` -> ready=true
+    let mod_dir = cfg_dir
+        .join("mod-cache")
+        .join("v0.1.2")
+        .join("Ship")
+        .join("ReturnOfModding")
+        .join("plugins")
+        .join("MuGdxy-Hades2Together");
+    fs::create_dir_all(&mod_dir).unwrap();
+    fs::write(cfg_dir.join("mod-cache").join("v0.1.2").join("Ship").join("d3d12.dll"), b"MZ").unwrap();
+    fs::write(mod_dir.join("main.lua"), b"-- main\n").unwrap();
+    fs::write(mod_dir.join("config.lua"), b"return {}\n").unwrap();
+
+    let r2 = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--repo-dir",
+        &tmp.path().join("empty-repo").to_string_lossy(),
+        "--json",
+        "room",
+        "readiness",
+        "--ship-dir",
+        &ship_dir.to_string_lossy(),
+        "--work-dir",
+        &work_dir.to_string_lossy(),
+    ]);
+    assert_eq!(r2.status.code(), Some(0));
+    let r2_json: serde_json::Value = serde_json::from_slice(&r2.stdout).unwrap();
+    assert_eq!(r2_json["ready"], true);
+    assert_eq!(r2_json["loaderDllFound"], true);
+
+    // 3. Conflicting --launch and --dry-run -> exit 3
+    let conflict = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "room",
+        "host",
+        "--mode",
+        "lan",
+        "--dry-run",
+        "--launch",
+    ]);
+    assert_eq!(conflict.status.code(), Some(3));
+    let conflict_json: serde_json::Value = serde_json::from_slice(&conflict.stdout).unwrap();
+    assert_eq!(conflict_json["code"], "conflicting_flags");
+
+    // 4. Saved Games work-dir -> exit 4
+    let sg_work = tmp.path().join("Saved Games").join("Hades II").join("runtime");
+    let sg = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "room",
+        "readiness",
+        "--ship-dir",
+        &ship_dir.to_string_lossy(),
+        "--work-dir",
+        &sg_work.to_string_lossy(),
+    ]);
+    assert_eq!(sg.status.code(), Some(4));
 }

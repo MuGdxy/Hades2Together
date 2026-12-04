@@ -26,6 +26,231 @@
   let cachedCatalog = null;
   let pendingModalAction = null;
   let updateState = "idle"; // idle | checking | ready | failed
+  let lastReadiness = null;
+  let lastSession = null;
+  let sessionPollTimer = null;
+
+  function openRoomDetails() {
+    const details = document.getElementById("room-details");
+    if (details) details.open = true;
+  }
+
+  function renderReadinessBar() {
+    const gameChip = document.getElementById("readiness-game-chip");
+    const modChip = document.getElementById("readiness-mod-chip");
+    const dlModBtn = document.getElementById("btn-download-mod");
+    const issuesBar = document.getElementById("readiness-issues-bar");
+
+    if (!lastReadiness) {
+      if (gameChip) {
+        gameChip.className = "status-chip";
+        gameChip.textContent = hasTauri ? t("room.readinessChecking") : t("env.previewFallback");
+      }
+      if (modChip) {
+        modChip.className = "status-chip";
+        modChip.textContent = t("room.modPending");
+      }
+      if (dlModBtn) dlModBtn.hidden = true;
+      if (issuesBar) issuesBar.hidden = true;
+      return;
+    }
+
+    const gameOk = Boolean(lastReadiness.gameExeFound && lastReadiness.gameContentFound);
+    const modOk = Boolean(lastReadiness.modSource && lastReadiness.loaderDllFound);
+
+    if (gameChip) {
+      gameChip.className = "status-chip " + (gameOk ? "ok" : "warn");
+      gameChip.textContent = gameOk ? t("room.gameReady") : t("room.gameMissing");
+      gameChip.title = lastReadiness.shipDir || "";
+    }
+    if (modChip) {
+      modChip.className = "status-chip " + (modOk ? "ok" : "warn");
+      modChip.textContent = modOk ? t("room.modReady") : t("room.modMissing");
+      modChip.title = lastReadiness.modSource || "";
+    }
+    if (dlModBtn) {
+      dlModBtn.hidden = modOk;
+    }
+    if (issuesBar) {
+      const issues = Array.isArray(lastReadiness.issues) ? lastReadiness.issues : [];
+      issuesBar.textContent = "";
+      if (issues.length === 0) {
+        issuesBar.hidden = true;
+      } else {
+        issuesBar.hidden = false;
+        issues.forEach((issue) => {
+          const line = document.createElement("div");
+          line.textContent = `• ${issue.message} — ${issue.actionHint}`;
+          issuesBar.appendChild(line);
+        });
+      }
+    }
+  }
+
+  function formatProcessRole(role, fallbackLabel) {
+    if (role === "authority") return t("room.roleAuthority");
+    if (role === "client") return t("room.roleClient");
+    if (role === "ai_client") return t("room.roleAiClient");
+    return fallbackLabel || role;
+  }
+
+  function renderSessionStatus() {
+    const chip = document.getElementById("session-state-chip");
+    const stopBtn = document.getElementById("btn-stop-game");
+    const card = document.getElementById("session-processes-card");
+    const badge = document.getElementById("session-running-badge");
+    const list = document.getElementById("session-processes-list");
+
+    const procs = lastSession && Array.isArray(lastSession.processes) ? lastSession.processes : [];
+    const active = Boolean(lastSession && lastSession.active);
+    const runningCount = lastSession ? Number(lastSession.runningCount || 0) : 0;
+
+    if (chip) {
+      if (active) {
+        const pids = procs
+          .filter((p) => p.alive)
+          .map((p) => p.pid)
+          .join(", ");
+        chip.className = "status-chip running";
+        chip.textContent = t("room.sessionRunning", { count: runningCount, pids });
+      } else {
+        chip.className = "status-chip";
+        chip.textContent = t("room.sessionIdle");
+      }
+    }
+
+    if (stopBtn) {
+      stopBtn.hidden = !active;
+    }
+
+    if (card && list) {
+      if (procs.length === 0) {
+        card.hidden = true;
+        list.textContent = "";
+      } else {
+        card.hidden = false;
+        if (badge) {
+          badge.textContent = active
+            ? t("room.processesRunningBadge", { count: runningCount })
+            : t("room.processesStoppedBadge");
+        }
+        list.textContent = "";
+        procs.forEach((proc) => {
+          const row = document.createElement("div");
+          row.className = "process-row";
+
+          const left = document.createElement("div");
+          const title = document.createElement("div");
+          title.className = "proc-title";
+          title.textContent = `${formatProcessRole(proc.role, proc.label)} (PID ${proc.pid})`;
+          const meta = document.createElement("div");
+          meta.className = "proc-meta";
+          meta.textContent = t("room.processLogPath", { path: proc.logPath || "" });
+          left.appendChild(title);
+          left.appendChild(meta);
+
+          const statusBadge = document.createElement("span");
+          statusBadge.className = "proc-badge " + (proc.alive ? "alive" : "exited");
+          statusBadge.textContent = proc.alive
+            ? t("room.procAlive")
+            : t("room.procExited", {
+                code: proc.exitCode === null || proc.exitCode === undefined ? "-" : proc.exitCode,
+              });
+
+          row.appendChild(left);
+          row.appendChild(statusBadge);
+          list.appendChild(row);
+        });
+      }
+    }
+  }
+
+  function stopSessionPolling() {
+    if (sessionPollTimer !== null) {
+      clearInterval(sessionPollTimer);
+      sessionPollTimer = null;
+    }
+  }
+
+  async function pollSessionOnce() {
+    if (!hasTauri) {
+      renderSessionStatus();
+      return null;
+    }
+    try {
+      const status = await invoke("cmd_session_status");
+      lastSession = status;
+      renderSessionStatus();
+      if (!status || !status.active) {
+        stopSessionPolling();
+      }
+      return status;
+    } catch (_) {
+      stopSessionPolling();
+      return null;
+    }
+  }
+
+  function startSessionPolling() {
+    stopSessionPolling();
+    if (!hasTauri) return;
+    sessionPollTimer = setInterval(() => {
+      pollSessionOnce();
+    }, 2000);
+  }
+
+  async function refreshReadiness(overrideShipDir = null) {
+    if (!hasTauri) {
+      lastReadiness = null;
+      renderReadinessBar();
+      return null;
+    }
+    try {
+      lastReadiness = await invoke("cmd_check_launch_readiness", {
+        shipDir: overrideShipDir || null,
+      });
+      renderReadinessBar();
+      return lastReadiness;
+    } catch (err) {
+      lastReadiness = null;
+      renderReadinessBar();
+      setJson("room-output", String(err));
+      return null;
+    }
+  }
+
+  function buildHostRequest(dryRun) {
+    const mode = document.getElementById("host-mode").value;
+    const code = document.getElementById("host-code").value.trim();
+    return {
+      mode,
+      withClient: document.getElementById("host-with-client").checked,
+      withAi: document.getElementById("host-with-ai").checked,
+      aiPreset: selectedPresetId,
+      aiHighGraphics: document.getElementById("host-ai-high-gfx").checked,
+      aiAudio: document.getElementById("host-ai-audio").checked,
+      port: Number(document.getElementById("host-port").value) || 27780,
+      webPort: Number(document.getElementById("host-web-port").value) || 27781,
+      lobbyId: mode === "steam" && code ? code : null,
+      hostSteamId: null,
+      joinCode: mode === "cloud" && code ? code : null,
+      shipDir: null,
+      dryRun,
+    };
+  }
+
+  function buildJoinRequest(dryRun) {
+    return {
+      uri: document.getElementById("join-uri").value.trim(),
+      mode: null,
+      lobbyId: null,
+      hostSteamId: null,
+      joinCode: null,
+      host: null,
+      port: null,
+      dryRun,
+    };
+  }
 
   function setJson(elId, data) {
     const el = document.getElementById(elId);
@@ -551,10 +776,12 @@
       lastEnv = await invoke("cmd_detect_env", { gameDir: overrideDir || null });
       renderEnvPill();
       setJson("env-output", lastEnv);
+      refreshReadiness(lastEnv && lastEnv.shipDir ? lastEnv.shipDir : null);
     } catch (err) {
       lastEnv = null;
       renderEnvPill();
       setJson("env-output", String(err));
+      refreshReadiness(null);
     }
   }
 
@@ -699,32 +926,125 @@
   }
 
   function bindActions() {
+    const gameChip = document.getElementById("readiness-game-chip");
+    if (gameChip) {
+      gameChip.addEventListener("click", () => {
+        if (gameChip.classList.contains("warn")) {
+          switchTab("env");
+        }
+      });
+    }
+
+    const refreshReadyBtn = document.getElementById("btn-refresh-readiness");
+    if (refreshReadyBtn) {
+      refreshReadyBtn.addEventListener("click", () => {
+        refreshReadiness(null);
+        pollSessionOnce();
+      });
+    }
+
+    const downloadModBtn = document.getElementById("btn-download-mod");
+    if (downloadModBtn) {
+      downloadModBtn.addEventListener("click", async () => {
+        downloadModBtn.disabled = true;
+        downloadModBtn.textContent = t("room.downloadingMod");
+        try {
+          const res = await invoke("cmd_install_mod_from_release", {
+            targetVersion: null,
+            yes: true,
+          });
+          setJson("room-output", res);
+          if (!res || !res.ok) {
+            openRoomDetails();
+          }
+          await refreshReadiness(null);
+        } catch (err) {
+          setJson("room-output", String(err));
+          openRoomDetails();
+        } finally {
+          downloadModBtn.disabled = false;
+          downloadModBtn.textContent = t("room.downloadModBtn");
+        }
+      });
+    }
+
+    const stopGameBtn = document.getElementById("btn-stop-game");
+    if (stopGameBtn) {
+      stopGameBtn.addEventListener("click", async () => {
+        stopGameBtn.disabled = true;
+        try {
+          const res = await invoke("cmd_stop_session");
+          lastSession = res;
+          stopSessionPolling();
+          renderSessionStatus();
+          setJson("room-output", res);
+        } catch (err) {
+          setJson("room-output", String(err));
+          openRoomDetails();
+        } finally {
+          stopGameBtn.disabled = false;
+        }
+      });
+    }
+
+    const launchHostBtn = document.getElementById("btn-launch-host");
+    if (launchHostBtn) {
+      launchHostBtn.addEventListener("click", async () => {
+        launchHostBtn.disabled = true;
+        launchHostBtn.textContent = t("room.launchingBtn");
+        try {
+          const status = await invoke("cmd_launch_host", { req: buildHostRequest(false) });
+          lastSession = status;
+          renderSessionStatus();
+          setJson("room-output", status);
+          if (status && status.active) {
+            startSessionPolling();
+          }
+        } catch (err) {
+          setJson("room-output", String(err));
+          openRoomDetails();
+          refreshReadiness(null);
+        } finally {
+          launchHostBtn.disabled = false;
+          launchHostBtn.textContent = t("room.launchHostBtn");
+        }
+      });
+    }
+
     document.getElementById("btn-plan-host").addEventListener("click", async () => {
       try {
-        const mode = document.getElementById("host-mode").value;
-        const code = document.getElementById("host-code").value.trim();
-        const plan = await invoke("cmd_plan_host", {
-          req: {
-            mode,
-            withClient: document.getElementById("host-with-client").checked,
-            withAi: document.getElementById("host-with-ai").checked,
-            aiPreset: selectedPresetId,
-            aiHighGraphics: document.getElementById("host-ai-high-gfx").checked,
-            aiAudio: document.getElementById("host-ai-audio").checked,
-            port: Number(document.getElementById("host-port").value) || 27780,
-            webPort: Number(document.getElementById("host-web-port").value) || 27781,
-            lobbyId: mode === "steam" && code ? code : null,
-            hostSteamId: null,
-            joinCode: mode === "cloud" && code ? code : null,
-            shipDir: null,
-            dryRun: true,
-          },
-        });
+        const plan = await invoke("cmd_plan_host", { req: buildHostRequest(true) });
         setJson("room-output", plan);
+        openRoomDetails();
       } catch (err) {
         setJson("room-output", String(err));
+        openRoomDetails();
       }
     });
+
+    const launchJoinBtn = document.getElementById("btn-launch-join");
+    if (launchJoinBtn) {
+      launchJoinBtn.addEventListener("click", async () => {
+        launchJoinBtn.disabled = true;
+        launchJoinBtn.textContent = t("room.launchingBtn");
+        try {
+          const status = await invoke("cmd_launch_join", { req: buildJoinRequest(false) });
+          lastSession = status;
+          renderSessionStatus();
+          setJson("room-output", status);
+          if (status && status.active) {
+            startSessionPolling();
+          }
+        } catch (err) {
+          setJson("room-output", String(err));
+          openRoomDetails();
+          refreshReadiness(null);
+        } finally {
+          launchJoinBtn.disabled = false;
+          launchJoinBtn.textContent = t("room.launchJoinBtn");
+        }
+      });
+    }
 
     document.getElementById("btn-parse-uri").addEventListener("click", async () => {
       try {
@@ -732,28 +1052,21 @@
           uri: document.getElementById("join-uri").value.trim(),
         });
         setJson("room-output", res);
+        openRoomDetails();
       } catch (err) {
         setJson("room-output", String(err));
+        openRoomDetails();
       }
     });
 
     document.getElementById("btn-plan-join").addEventListener("click", async () => {
       try {
-        const res = await invoke("cmd_plan_join", {
-          req: {
-            uri: document.getElementById("join-uri").value.trim(),
-            mode: null,
-            lobbyId: null,
-            hostSteamId: null,
-            joinCode: null,
-            host: null,
-            port: null,
-            dryRun: true,
-          },
-        });
+        const res = await invoke("cmd_plan_join", { req: buildJoinRequest(true) });
         setJson("room-output", res);
+        openRoomDetails();
       } catch (err) {
         setJson("room-output", String(err));
+        openRoomDetails();
       }
     });
 
@@ -1085,6 +1398,8 @@
       await window.H2T_I18N.init();
       window.H2T_I18N.onChange(() => {
         renderEnvPill();
+        renderReadinessBar();
+        renderSessionStatus();
         renderUpdateUi();
         renderPresets();
         renderAppearance();
@@ -1092,6 +1407,8 @@
       });
     }
     refreshEnv(null);
+    refreshReadiness(null);
+    pollSessionOnce();
     refreshPresets();
     refreshAppearance();
     refreshVoices();
