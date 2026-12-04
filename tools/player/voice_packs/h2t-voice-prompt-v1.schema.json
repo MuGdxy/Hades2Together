@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hades2together.dev/schemas/h2t-voice-prompt-v1.schema.json",
+  "title": "H2T voice prompt pack (h2t-voice-prompt-v1)",
+  "description": "Pure-data voice description. voicePrompt drives Qwen3-TTS VoiceDesign on GPU clients; fallback names a Kokoro speaker (zf_001 or sid:N) and/or an Edge TTS neural voice for CPU clients. voiceHash = first 12 hex of SHA-256 over canonical JSON of {schemaVersion, language, voicePrompt, fallback}. Control characters are rejected in every string.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "author",
+    "language",
+    "description",
+    "voicePrompt",
+    "fallback"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "h2t-voice-prompt-v1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$",
+      "maxLength": 64
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "language": {
+      "type": "string",
+      "pattern": "^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "voicePrompt": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240
+    },
+    "fallback": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "kokoro": {
+          "type": "string",
+          "pattern": "^(?:[a-z]{2}_[a-z0-9]{1,16}|sid:\\d{1,3})$"
+        },
+        "edge": {
+          "type": "string",
+          "pattern": "^[a-z]{2,3}-[A-Z]{2}(?:-[A-Za-z]+)?-[A-Za-z]+Neural$"
+        }
+      }
+    },
+    "tags": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 32
+      }
+    },
+    "sampleUrl": {
+      "type": "string",
+      "pattern": "^https://",
+      "maxLength": 512
+    },
+    "voiceHash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{12}$"
+    }
+  }
+}
