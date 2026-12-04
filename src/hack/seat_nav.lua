@@ -24,6 +24,7 @@
 --   L3  Scatter solution LRU cache (cap 32), keyed by
 --       (domainId, N, actorSignature, minSep, wallClearance, qAnchorX, qAnchorY).
 
+local Aim = import("hack/aim.lua")
 local Hooks = import("hack/hooks.lua")
 local Input = import("client/input.lua")
 local NavScatter = import("authority/nav_scatter.lua")
@@ -489,7 +490,7 @@ function Game:SeatNavDomain(anchorIdOrXY, opts)
   return domain, false
 end
 
-local function buildL3Key(domainId, anchorX, anchorY, solveActors, minSep, wallClearance)
+local function buildL3Key(domainId, anchorX, anchorY, solveActors, minSep, wallClearance, opts)
   local parts = {
     tostring(domainId),
     tostring(math.floor(anchorX / 4 + 0.5)),
@@ -498,6 +499,22 @@ local function buildL3Key(domainId, anchorX, anchorY, solveActors, minSep, wallC
     tostring(math.floor(minSep + 0.5)),
     tostring(math.floor(wallClearance + 0.5)),
   }
+  if type(opts) == "table" then
+    local coneHalf = (finite(opts.coneHalfAngleDeg) and opts.coneHalfAngleDeg)
+      or (finite(opts.coneAngleDeg) and opts.coneAngleDeg * 0.5)
+      or (NavScatter.DEFAULT_CONE_DEG * 0.5)
+    local dh = opts.desiredHeading
+    if type(dh) == "table" and finite(dh.x) and finite(dh.y) then
+      parts[#parts + 1] = ("H:%d,%d:%d"):format(
+        math.floor(dh.x * 100 + 0.5),
+        math.floor(dh.y * 100 + 0.5),
+        math.floor(coneHalf + 0.5))
+    elseif finite(opts.desiredAngle) then
+      parts[#parts + 1] = ("A:%d:%d"):format(
+        math.floor((opts.desiredAngle % 360) + 0.5),
+        math.floor(coneHalf + 0.5))
+    end
+  end
   for i = 1, #solveActors do
     local a = solveActors[i]
     local fx = a.fixed and "F" or "M"
@@ -582,12 +599,13 @@ function Game:SeatNavScatter(anchorIdOrXY, seats, opts)
   local wallClearance = (finite(opts.wallClearance) and opts.wallClearance >= 0) and opts.wallClearance or NavScatter.DEFAULT_WALL_CLEARANCE
   local canL3 = opts.noCache ~= true and domain and domain.id ~= nil and not domain.relative
     and opts.anchorWeight == nil and opts.moveWeight == nil and opts.sepWeight == nil and opts.wallWeight == nil
+    and opts.coneWeight == nil
 
   local l3Key
   local solved, diag
   local l3Hit = false
   if canL3 then
-    l3Key = buildL3Key(domain.id, targetAx, targetAy, solveActors, minSep, wallClearance)
+    l3Key = buildL3Key(domain.id, targetAx, targetAy, solveActors, minSep, wallClearance, opts)
     local cached = st.l3Map[l3Key]
     if cached then
       st.stats.l3Hits = st.stats.l3Hits + 1
@@ -666,6 +684,44 @@ local function collectOtherSeatActors(self, excludeUnitId, excludeSeat)
   return others
 end
 
+local function resolveFinalAngle(self, g, unitId, origAngle, opts)
+  if type(opts) == "table" and finite(opts.finalAngle) then
+    return opts.finalAngle % 360
+  end
+  if type(opts) == "table" and stockId(opts.faceTargetId) then
+    local ux, uy = self:location(unitId)
+    local tx, ty = self:location(opts.faceTargetId)
+    if finite(ux) and finite(uy) and finite(tx) and finite(ty) then
+      local ang = Aim.angle(tx - ux, ty - uy)
+      if finite(ang) then return ang end
+    end
+  end
+  if (type(opts) ~= "table" or opts.restoreFacing ~= false) and finite(origAngle) then
+    return origAngle % 360
+  end
+  return nil
+end
+
+local function applyFinalFacing(g, unitId, targetAngle, opts)
+  if type(g) ~= "table" or not stockId(unitId) or not finite(targetAngle) then return false end
+  opts = type(opts) == "table" and opts or {}
+  local dur = finite(opts.turnDuration) and opts.turnDuration >= 0 and opts.turnDuration or 0.12
+  local turned = false
+  if type(g.SetAngle) == "function" then
+    local ok = pcall(g.SetAngle, { Id = unitId, Angle = targetAngle, Duration = dur })
+    if ok then turned = true end
+  end
+  if type(g.SetGoalAngle) == "function" then
+    local ok = pcall(g.SetGoalAngle, { Id = unitId, Angle = targetAngle, CompleteAngle = true })
+    if ok then turned = true end
+  end
+  if turned and opts.turnWait ~= false and type(g.wait) == "function" then
+    local waitSec = finite(opts.turnWait) and opts.turnWait or dur
+    if waitSec > 0 then pcall(g.wait, waitSec) end
+  end
+  return turned
+end
+
 -- Drives `seat`'s unit to (goalX, goalY) along A* + supercover string-pulled
 -- waypoints using retail MoveHeroToRoomPosition, acquiring the unified
 -- `seatNav` per-seat input lock (and temporary `H2TSeatNav` unit phasing when
@@ -689,6 +745,7 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
   if not stockId(unitId) then return false, "invalid unit id" end
 
   local hero = resolveSeatHero(self, g, seat, seatNum, unitId)
+  local origAngle = Aim.facing(g, unitId)
   local hooks = type(self.Hooks) == "function" and self:Hooks() or nil
   local moveFn = opts.moveFn or (hooks and Hooks.original(hooks, g, "MoveHeroToRoomPosition")) or g.MoveHeroToRoomPosition
   local fallbackTeleport = opts.fallbackTeleport ~= false
@@ -840,7 +897,25 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
             return doTeleportFallback("stalled")
           end
           local ux, uy = dx / dist, dy / dist
-          if not phasingToken then
+          -- D125: turn-while-walking curved terminal approach on the final leg
+          -- (last ~110px) so the hero enters the goal tangent to targetAngle
+          -- without a stiff post-stop in-place pivot.
+          local curvedApproach = false
+          if isFinal and opts.turnWhileWalking ~= false then
+            local targetAngle = resolveFinalAngle(self, g, unitId, origAngle, opts)
+            if targetAngle ~= nil then
+              local app = NavScatter.computeApproachVelocity(curX, curY, wp.x, wp.y, targetAngle, {
+                domain = domain,
+                approachDist = opts.approachDist or 110,
+                tangentGain = opts.tangentGain,
+              })
+              if app.curved then
+                ux, uy = app.dirX, app.dirY
+                curvedApproach = true
+              end
+            end
+          end
+          if not phasingToken and not curvedApproach then
             local freshOthers = collectOtherSeatActors(self, unitId, seatNum)
             if #freshOthers > 0 and dist > 48 then
               local avoid = NavScatter.stepAvoidance(
@@ -951,12 +1026,27 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
     return true, "arrived"
   end)
 
-  -- Guaranteed finally cleanup: always halt steer, release temporary phasing, and release seatNav lock.
+  -- Guaranteed finally cleanup: halt steer, restore/align target facing while
+  -- seatNav lock is still held so authority snapshots sync final authA to guests,
+  -- then release temporary phasing and release seatNav lock.
   if usedNativeSteer then
     pushNativeSteer(0, 0)
     if type(g.Stop) == "function" then pcall(g.Stop, { Id = unitId }) end
   elseif st and type(st.activeSteer) == "table" and type(seatNum) == "number" then
     st.activeSteer[seatNum] = nil
+  end
+  if okRun and resOk then
+    local targetAngle = resolveFinalAngle(self, g, unitId, origAngle, opts)
+    if targetAngle ~= nil then
+      -- D125: turn-while-walking already aligns facing during the final run arc;
+      -- only apply a brief residual SetAngle polish when extreme narrow terrain
+      -- prevented curved entry and left > residualTurnTol (default 25 deg) error.
+      local curAngle = Aim.facing(g, unitId)
+      local residualTol = (finite(opts.residualTurnTol) and opts.residualTurnTol >= 0) and opts.residualTurnTol or 25.0
+      if curAngle == nil or Aim.diff(curAngle, targetAngle) > residualTol then
+        applyFinalFacing(g, unitId, targetAngle, opts)
+      end
+    end
   end
   releasePhasing(self, g, phasingToken)
   releaseNavLock(self, lockToken)
@@ -989,11 +1079,38 @@ function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
           unitId = unitId,
           x = ux,
           y = uy,
+          origAngle = Aim.facing(g, unitId),
           fixed = type(entry) == "table" and entry.fixed == true or false,
         }
       end
     end
   end
+
+  -- D125: capture unified pre-scatter facing from explicit finalAngle, anchor
+  -- hero, or first actor so dispersed teammates turn back to face the room
+  -- together (with rotation-invariant per-seat +/-jitterDeg randomization)
+  -- before unlocking input.
+  local anchorX, anchorY, anchorId = resolveAnchor(self, anchorIdOrXY)
+  local sharedOrigAngle = (finite(opts.finalAngle) and (opts.finalAngle % 360))
+    or (stockId(anchorId) and Aim.facing(g, anchorId))
+    or (actors[1] and actors[1].origAngle)
+    or nil
+
+  local cfg = (type(self.config) == "table" and self.config) or (type(config) == "table" and config) or nil
+  local coneAngleDeg = (finite(opts.coneAngleDeg) and opts.coneAngleDeg)
+    or (finite(opts.coneHalfAngleDeg) and opts.coneHalfAngleDeg * 2)
+    or (cfg and finite(cfg.scatterConeDeg) and cfg.scatterConeDeg)
+    or NavScatter.DEFAULT_CONE_DEG
+  local headingJitterDeg
+  if finite(opts.headingJitterDeg) then
+    headingJitterDeg = math.max(0, opts.headingJitterDeg)
+  elseif cfg and finite(cfg.scatterHeadingJitterDeg) then
+    headingJitterDeg = math.max(0, cfg.scatterHeadingJitterDeg)
+  else
+    headingJitterDeg = NavScatter.DEFAULT_HEADING_JITTER_DEG
+  end
+  local jitterSeedBase = finite(opts.headingJitterSeed) and opts.headingJitterSeed or (st.load or 0)
+  local anchorQuantized = math.floor((anchorX or 0) / 16 + 0.5) * 4096 + math.floor((anchorY or 0) / 16 + 0.5)
 
   if #actors < 2 and opts.force ~= true then
     return 0, nil, { skipped = true, minPairDist = math.huge }
@@ -1013,7 +1130,12 @@ function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
     return 0, nil, { skipped = true, minPairDist = curMinDist }
   end
 
-  local results, diag, domain = (self.SeatNavScatter or Game.SeatNavScatter)(self, anchorIdOrXY, actors, opts)
+  local scatterOpts = copyTable(opts)
+  scatterOpts.coneAngleDeg = coneAngleDeg
+  if scatterOpts.desiredHeading == nil and scatterOpts.desiredAngle == nil and sharedOrigAngle ~= nil and opts.restoreFacing ~= false then
+    scatterOpts.desiredAngle = sharedOrigAngle
+  end
+  local results, diag, domain = (self.SeatNavScatter or Game.SeatNavScatter)(self, anchorIdOrXY, actors, scatterOpts)
   local moveNavFn = self.SeatNavMove or Game.SeatNavMove
   local moved = 0
   for idx, res in ipairs(results) do
@@ -1022,11 +1144,23 @@ function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
       local dx, dy = res.x - a.x, res.y - a.y
       if dx * dx + dy * dy > 64 then
         moved = moved + 1
+        local seatFinalAngle = opts.finalAngle
+        if seatFinalAngle == nil and opts.restoreFacing ~= false and opts.faceTargetId == nil then
+          local baseAng = sharedOrigAngle or a.origAngle
+          if finite(baseAng) then
+            seatFinalAngle = NavScatter.jitterHeadingAngle(
+              baseAng, headingJitterDeg, jitterSeedBase, anchorQuantized, a.seat or a.unitId or idx)
+          end
+        end
         if opts.teleport == true then
           TeleportAction.run(g, a.unitId, {
             OffsetX = math.floor(res.x + 0.5),
             OffsetY = math.floor(res.y + 0.5),
           }, opts.teleportOpts)
+          local targetAngle = resolveFinalAngle(self, g, a.unitId, seatFinalAngle or sharedOrigAngle or a.origAngle, opts)
+          if targetAngle ~= nil then
+            applyFinalFacing(g, a.unitId, targetAngle, { turnDuration = 0, turnWait = false })
+          end
         else
           local moveOpts = {
             domain = domain,
@@ -1039,6 +1173,14 @@ function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
             phasing = opts.phasing ~= false,
             overlapRadius = overlapRadius,
             successDistance = opts.successDistance,
+            finalAngle = opts.restoreFacing == false and opts.finalAngle or seatFinalAngle,
+            faceTargetId = opts.faceTargetId,
+            restoreFacing = opts.restoreFacing,
+            turnDuration = opts.turnDuration,
+            turnWait = opts.turnWait,
+            residualTurnTol = opts.residualTurnTol,
+            approachDist = opts.approachDist,
+            tangentGain = opts.tangentGain,
           }
           local runMove = function()
             moveNavFn(self, a.seat or a.unitId, res.x, res.y, moveOpts)

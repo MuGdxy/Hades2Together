@@ -2,6 +2,7 @@
 -- checks, carrying out a decision with the stock door use and the authority
 -- window's prompt. Part of the Game class (hack/game.lua).
 
+local Aim = import("hack/aim.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local ExitVote = import("authority/exit_vote.lua")
@@ -233,11 +234,17 @@ function Game:GatherAtDoor(door, opts)
             timeout = opts.timeout or 1.5,
             fallbackTeleport = true,
             teleportArgs = tpArgs,
+            faceTargetId = door.ObjectId,
           })
         end
       end
       if not walked and type(g.Teleport) == "function" then
         TeleportAction.run(g, id, tpArgs)
+        local fx, fy = self:location(id)
+        if finite(fx) and finite(fy) and finite(dx) and finite(dy) then
+          local doorAng = Aim.angle(dx - fx, dy - fy)
+          if finite(doorAng) then Aim.face(g, id, doorAng) end
+        end
       end
 
       local x, y = self:location(id)

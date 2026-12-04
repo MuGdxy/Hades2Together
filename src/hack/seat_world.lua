@@ -354,6 +354,8 @@ function Game:SeatWorldMove(nextFn, args, ...)
         unitId = other.hero.ObjectId,
         fallbackDestinationId = args.DestinationId,
         fallbackTeleport = args.DisableCollision ~= true,
+        finalAngle = args.Angle,
+        faceTargetId = args.AngleTowardId,
       })
     end)
     bump(st, ok and "fan:MoveHeroToRoomPosition" or "fanError")

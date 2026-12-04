@@ -1144,18 +1144,39 @@ test("16. SeatNavResolveOverlap applies H2TSeatNav phasing during dispersal and 
   eq(collideState[102], false, "seat 2 CollideWithUnits stays false while H2TInert is active")
 end)
 
-test("17. own_seat pause smoothly interpolates authority walk, turns to authA, and toggles MelinoeRun/MelinoeIdle", function()
+test("17. own_seat pause drives real engine Move/Stop velocity (zero Teleport slide, clean Stop & unlock)", function()
   local Own = import("client/own_seat.lua")
   local own = Own.new({})
   local pos = { x = 100, y = 100 }
   local facing = 180
-  local anims = {}
+  local anims, moves, stops, destroyed = {}, {}, {}, {}
+  local heroTeleports = 0
+  local markers, nextId = {}, 8000
   local g = {
     GetLocation = function() return { X = pos.x, Y = pos.y } end,
     GetAngle = function() return facing end,
     SetAngle = function(args) facing = args.Angle end,
     SetGoalAngle = function(args) facing = args.Angle end,
-    Teleport = function(args) pos.x, pos.y = args.OffsetX, args.OffsetY end,
+    SpawnObstacle = function(args)
+      nextId = nextId + 1
+      markers[nextId] = { x = args.LocationX, y = args.LocationY, alive = true, h2tView = args.H2TView }
+      return nextId
+    end,
+    IdExists = function(args) return markers[args.Id] and markers[args.Id].alive == true or false end,
+    Destroy = function(args)
+      if markers[args.Id] then markers[args.Id].alive = false end
+      destroyed[#destroyed + 1] = args.Id
+    end,
+    Teleport = function(args)
+      if args.Id == 40000 then
+        heroTeleports = heroTeleports + 1
+        pos.x, pos.y = args.OffsetX, args.OffsetY
+      elseif markers[args.Id] then
+        markers[args.Id].x, markers[args.Id].y = args.OffsetX, args.OffsetY
+      end
+    end,
+    Move = function(args) moves[#moves + 1] = args end,
+    Stop = function(args) stops[#stops + 1] = args.Id end,
     SetAnimation = function(args) anims[#anims + 1] = args.Name end,
     AddInputBlock = function() end,
     RemoveInputBlock = function() end,
@@ -1170,25 +1191,74 @@ test("17. own_seat pause smoothly interpolates authority walk, turns to authA, a
     }
   end
 
-  -- Frame 1: authority starts seatNav walk east (a=0, +30px)
+  -- Frame 1: authority starts seatNav walk east (+30px) -> engine Move issued, zero hero Teleport, zero SetAnimation hack
   local s1 = mkSnap(10, 130, 100, 0, { "seatNav" })
   Own.frame(own, g, 1.00, s1, 1, 40000, false, nil, nil)
   eq(own.lastAction, "pause")
   eq(own.blocked, true)
-  eq(facing, 0, "local hero turned to authority facing 0 deg during pause walk")
-  ok(own.turns >= 1, "turn counter incremented")
-  eq(anims[#anims], "MelinoeRun", "MelinoeRun started on paused authority walk")
+  eq(heroTeleports, 0, "no Teleport slide during pause walk")
+  eq(#anims, 0, "no SetAnimation hack during pause walk")
+  eq(#moves, 1, "engine Move issued toward H2TView marker")
+  eq(markers[moves[1].DestinationId].h2tView, true, "marker tagged H2TView")
+  eq(own.pauseMoving, true)
 
-  -- Intermediate draw frames (same snapshot s1) glide smoothly toward (130, 100)
-  Own.frame(own, g, 1.03, s1, 1, 40000, false, nil, nil)
-  ok(pos.x > 105 and pos.x < 129, "smoothly interpolating mid-interval: x=" .. tostring(pos.x))
-  Own.frame(own, g, 1.07, s1, 1, 40000, false, nil, nil)
-  ok(math.abs(pos.x - 130) < 0.5, "arrived smoothly at authority snapshot pos: x=" .. tostring(pos.x))
+  -- Simulate physical velocity advancing hero into deadzone after authority stops at (130, 100)
+  pos.x = 125
+  Own.frame(own, g, 1.06, mkSnap(11, 130, 100, 0, { "seatNav" }), 1, 40000, false, nil, nil)
+  eq(#stops, 1, "engine Stop called when hero enters deadzone")
+  eq(own.pauseMoving, nil)
+  eq(facing, 0, "facing aligned to authA once settled")
 
-  -- Unlock snapshot clears block and restores MelinoeIdle
-  Own.frame(own, g, 1.12, mkSnap(11, 130, 100, 0, nil), 1, 40000, false, nil, nil)
+  -- Unlock snapshot clears block and destroys marker
+  Own.frame(own, g, 1.12, mkSnap(12, 130, 100, 0, nil), 1, 40000, false, nil, nil)
   eq(own.blocked, nil, "input block cleared after unlock")
-  eq(anims[#anims], "MelinoeIdle", "MelinoeIdle restored on unlock")
+  eq(#destroyed, 1, "pause marker destroyed on unlock")
+end)
+
+test("19. D125 FlashbackEnd uses three-stage TeleportAction.run (disappear FX + SFX + Teleport + appear FX)", function()
+  local env = makeMockEnv({
+    seats = 3,
+    locations = {
+      [101] = { X = 0, Y = 0 },
+      [102] = { X = 300, Y = 300 },
+      [103] = { X = 300, Y = 300 },
+    },
+    isBlocked = TERRAINS.open.isBlocked,
+  })
+  local fxCalls, soundCalls = {}, {}
+  env.g.CreateAnimation = function(args) fxCalls[#fxCalls + 1] = args end
+  env.g.PlaySound = function(args) soundCalls[#soundCalls + 1] = args end
+  env.game.flashback = { by = 1, why = "initiator", form = "Chronos", ph = "back", load = 1, hidden = { 2, 3 }, started = 1 }
+  env.game:FlashbackEnd("back")
+  eq(#env.teleportCalls, 2, "both hidden watchers teleported back")
+  eq(#soundCalls, 2, "TeleportAction played teleport SFX for each returning watcher")
+  local starts, ends = 0, 0
+  for _, fx in ipairs(fxCalls) do
+    if fx.Name == "TeleportDisappear" then starts = starts + 1 end
+    if fx.Name == "ThanatosTeleport" then ends = ends + 1 end
+  end
+  eq(starts, 2, "origin TeleportDisappear VFX played for each watcher")
+  eq(ends, 2, "destination ThanatosTeleport VFX played for each watcher")
+end)
+
+test("20. D125 testpkg legible_actions & seatnav classification cleanly separate A/B/R commands", function()
+  local Legible = assert(loadfile(root .. "/tools/testpkg/legible_actions.lua"))()
+  eq(Legible.classify("input 1 1 0"), "legible")
+  eq(Legible.classify("seatnav overlap 240 4.0"), "legible")
+  eq(Legible.classify("seatnav gather 5.0"), "legible")
+  eq(Legible.classify("seatnav gather 5.0 420"), "staging_only", "gather with approachDist>0 is staging_only")
+  eq(Legible.classify("seatnav spawnoverlap"), "staging_only")
+  eq(Legible.classify("seatnav stage-gather 420"), "staging_only")
+  eq(Legible.classify("god all lock"), "staging_only")
+  eq(Legible.classify("env kill-all"), "staging_only")
+  eq(Legible.classify("teleport 1 100,200"), "staging_only")
+  eq(Legible.classify("npc bring 1 NPC_Hecate_01"), "staging_only")
+  eq(Legible.classify("seatnav status"), "readback")
+  eq(Legible.classify("seatnav actions"), "readback")
+  eq(Legible.isCameraSafe("seatnav overlap 240"), true)
+  eq(Legible.isCameraSafe("seatnav spawnoverlap"), false)
+  eq(Legible.isCameraSafe("env kill-all"), false)
+  eq(Legible.isCameraSafe("seatnav status"), true)
 end)
 
 test("18. SeatNavMove closed-loop native steering drives A* waypoints while SubmitInput blocks player stick", function()
@@ -1239,6 +1309,244 @@ test("18. SeatNavMove closed-loop native steering drives A* waypoints while Subm
   local lastPushed = pushed[#pushed]
   eq(lastPushed.moveX, 0, "final neutral frame sent on arrival")
   eq(lastPushed.moveY, 0, "final neutral frame sent on arrival")
+end)
+
+test("21. D125 SeatNavMove & SeatNavResolveOverlap restore original facing (or faceTargetId) BEFORE releasing seatNav lock", function()
+  local env = makeMockEnv({
+    seats = 2,
+    locations = {
+      [101] = { X = 0, Y = 0 },
+      [102] = { X = 0, Y = 0 },
+      [300] = { X = 200, Y = 0 },
+    },
+    isBlocked = TERRAINS.open.isBlocked,
+  })
+  local game = env.game
+  local angles = { [101] = 315, [102] = 315 }
+  local turnEvents = {}
+  local waitsWhileLocked = 0
+  env.g.GetAngle = function(args) return angles[args.Id] end
+  env.g.SetAngle = function(args)
+    local seatForId = args.Id == 101 and 1 or 2
+    turnEvents[#turnEvents + 1] = {
+      id = args.Id,
+      angle = args.Angle,
+      dur = args.Duration,
+      lockedAtTurn = game:SeatNavBlocks(seatForId),
+    }
+    angles[args.Id] = args.Angle
+  end
+  env.g.SetGoalAngle = function(args) angles[args.Id] = args.Angle end
+  local origMove = env.g.MoveHeroToRoomPosition
+  env.g.MoveHeroToRoomPosition = function(args)
+    -- Simulate walking in another direction changing the hero's facing to 135 deg
+    angles[args.MoverId] = 135
+    return origMove(args)
+  end
+  env.g.wait = function(_)
+    if game:SeatNavBlocks(1) or game:SeatNavBlocks(2) then
+      waitsWhileLocked = waitsWhileLocked + 1
+    end
+  end
+
+  local moved = game:SeatNavResolveOverlap(101, { 1, 2 }, { async = false, minSep = 120, headingJitterDeg = 0 })
+  ok(moved >= 1, "coincident heroes dispersed: moved=" .. tostring(moved))
+  ok(#turnEvents >= 1, "final facing turn executed")
+  for _, ev in ipairs(turnEvents) do
+    eq(ev.lockedAtTurn, true, "facing restored BEFORE seatNav lock was released")
+    ok(math.abs(ev.angle - 315) <= 0.5, "restored unified original spawn facing 315 deg: " .. tostring(ev.angle))
+    ok(math.abs(ev.dur - 0.12) <= 0.01, "smooth turn duration 0.12s: " .. tostring(ev.dur))
+  end
+  ok(waitsWhileLocked >= 1, "brief wait executed while seatNav lock held so authA syncs to guests")
+  ok(math.abs(angles[101] - 315) <= 0.5, "seat 1 final facing restored")
+  ok(math.abs(angles[102] - 315) <= 0.5, "seat 2 final facing restored")
+  eq(game:SeatNavBlocks(1), false, "seat 1 unlocked after facing restore")
+  eq(game:SeatNavBlocks(2), false, "seat 2 unlocked after facing restore")
+
+  -- Explicit faceTargetId (e.g. GatherAtDoor facing door 300 at (200,0) from (0,0) -> angle 0 deg)
+  env.locations[101] = { X = 0, Y = 0 }
+  angles[101] = 180
+  local okFace = game:SeatNavMove(1, 100, 0, { faceTargetId = 300 })
+  eq(okFace, true)
+  ok(math.abs(angles[101] - 0) <= 1.0, "faceTargetId turned seat 1 toward door 300 (0 deg): " .. tostring(angles[101]))
+end)
+
+test("22. D125 160-deg forward cone convex penalty avoids rear directions and degrades cleanly on dead front wall", function()
+  -- Open field: desired heading +x (angle 0 deg), half-angle 80 deg (160 deg cone).
+  local openDom = NavScatter.buildLocalDomain(0, 0, TERRAINS.open.isBlocked, { cellSize = CS, maxRadius = RMAX })
+  local actors = {}
+  for i = 1, 4 do actors[i] = { id = i, x = 0, y = 0, fixed = false } end
+  local solved = NavScatter.solveScatter(openDom, actors, {
+    minSep = 120,
+    desiredAngle = 0, -- +x in world frame
+    coneHalfAngleDeg = 80,
+  })
+  local cos80 = math.cos(math.rad(80))
+  for i, p in ipairs(solved) do
+    local r = math.sqrt(p.x * p.x + p.y * p.y)
+    if r > 15 then
+      local dot = p.x / r
+      ok(dot >= cos80 - 0.05, ("open-field seat %d inside 160-deg forward cone: cos=%.3f at (%.1f,%.1f)"):format(i, dot, p.x, p.y))
+    end
+  end
+
+  -- Dead front wall: everything x > 0 is blocked while desired heading is +x!
+  -- Feasible domain constraint MUST dominate: zero wall clipping, zero NaN, valid separation behind wall.
+  local deadFrontWall = function(x, _) return cellIndex(x) >= 1 end
+  local wallDom = NavScatter.buildLocalDomain(0, 0, deadFrontWall, { cellSize = CS, maxRadius = RMAX })
+  local solvedWall = NavScatter.solveScatter(wallDom, actors, {
+    minSep = 110,
+    desiredAngle = 0,
+    coneHalfAngleDeg = 80,
+  })
+  for i, p in ipairs(solvedWall) do
+    ok(finite(p.x) and finite(p.y), "dead-wall endpoint finite")
+    ok(not deadFrontWall(p.x, p.y), ("dead-wall seat %d strictly unblocked: (%.1f,%.1f)"):format(i, p.x, p.y))
+  end
+  for i = 1, 4 do
+    for j = i + 1, 4 do
+      ok(dist(solvedWall[i].x, solvedWall[i].y, solvedWall[j].x, solvedWall[j].y) >= 85, "dead-wall seats still separated")
+    end
+  end
+end)
+
+test("23. D125 turn-while-walking computeApproachVelocity aligns terminal tangent in open space and skips post-stop SetAngle", function()
+  local Aim = import("hack/aim.lua")
+  local openDom = NavScatter.buildLocalDomain(0, 0, TERRAINS.open.isBlocked, { cellSize = CS, maxRadius = RMAX })
+
+  -- Simulate closed-loop kinematics from three challenging entry angles (90 deg, 135 deg, 180 deg)
+  -- heading toward (120, 0) with desired terminal heading south (270 deg => (0, +1)).
+  local cases = {
+    { label = "90deg",  sx = 0,   sy = 0,   gx = 120, gy = 0,   wantDeg = 270 },
+    { label = "135deg", sx = 0,   sy = 80,  gx = 120, gy = 0,   wantDeg = 270 },
+    { label = "180deg", sx = 120, sy = 110, gx = 120, gy = 0,   wantDeg = 270 },
+  }
+  for _, c in ipairs(cases) do
+    local x, y = c.sx, c.sy
+    local lastAng = nil
+    local steps = 0
+    while dist(x, y, c.gx, c.gy) > 16 and steps < 80 do
+      steps = steps + 1
+      local app = NavScatter.computeApproachVelocity(x, y, c.gx, c.gy, c.wantDeg, {
+        domain = openDom,
+        approachDist = 110,
+      })
+      x = x + app.dirX * 10
+      y = y + app.dirY * 10
+      lastAng = Aim.angle(app.dirX, app.dirY)
+    end
+    ok(dist(x, y, c.gx, c.gy) <= 18, c.label .. " arrived smoothly at goal: d=" .. tostring(dist(x, y, c.gx, c.gy)))
+    local errDeg = Aim.diff(lastAng, c.wantDeg)
+    ok(errDeg <= 22, ("%s terminal velocity tangent aligned with desired heading (err=%.1f deg <= 22)"):format(c.label, errDeg))
+  end
+
+  -- End-to-end SeatNavMove with closed-loop native steer: hero arrives already aligned (<25 deg),
+  -- so ZERO stiff post-stop SetAngle pivot is called!
+  local env = makeMockEnv({
+    seats = 2,
+    locations = { [101] = { X = 0, Y = 0 }, [102] = { X = 400, Y = 400 } },
+    isBlocked = TERRAINS.open.isBlocked,
+  })
+  local game = env.game
+  local fakeT = 0.0
+  local curAngle = 270 -- originally facing south (270 deg)
+  local setAngleCalls = 0
+  env.g.GetAngle = function() return curAngle end
+  env.g.SetAngle = function(args) setAngleCalls = setAngleCalls + 1; curAngle = args.Angle end
+  env.g.SetGoalAngle = function(args) curAngle = args.Angle end
+  function game:InputStatus() return "ready" end
+  function game:PushInput(playerId, frame)
+    if playerId == 1 and (frame.moveX ~= 0 or frame.moveY ~= 0) then
+      env.locations[101].X = env.locations[101].X + frame.moveX * 14
+      env.locations[101].Y = env.locations[101].Y + frame.moveY * 14
+      curAngle = Aim.angle(frame.moveX, frame.moveY) or curAngle
+    end
+    return true
+  end
+  env.g.wait = function(dt) fakeT = fakeT + dt end
+
+  local okWalk, whyWalk = game:SeatNavMove(1, 130, 0, { timeout = 4.0, clock = function() return fakeT end })
+  eq(okWalk, true, "curved walk arrived: " .. tostring(whyWalk))
+  ok(Aim.diff(curAngle, 270) <= 25, "hero arrived naturally facing original 270 deg while walking: cur=" .. tostring(curAngle))
+  eq(setAngleCalls, 0, "ZERO post-stop SetAngle spin needed when curved approach already aligned facing")
+
+  -- Narrow 1-cell horizontal corridor: curved lookahead hits north/south walls -> backtracks to k=0 (no wall hit!).
+  local corrDom = NavScatter.buildLocalDomain(0, 0, TERRAINS.corridor1.isBlocked, { cellSize = CS, maxRadius = RMAX })
+  local appCorr = NavScatter.computeApproachVelocity(0, 0, 100, 0, 270, { domain = corrDom, approachDist = 110 })
+  eq(appCorr.curved, false, "1-cell corridor cleanly suppresses wall-clipping curve")
+  ok(math.abs(appCorr.dirX - 1.0) < 1e-6 and math.abs(appCorr.dirY) < 1e-6, "1-cell corridor walks straight down corridor")
+end)
+
+test("24. D125 configurable scatterConeDeg (default 160) & rotation-invariant scatterHeadingJitterDeg (default +/-20)", function()
+  local Aim = import("hack/aim.lua")
+  local Config = import("config.lua")
+  eq(Config.scatterConeDeg, 160, "config default scatterConeDeg = 160")
+  eq(Config.scatterHeadingJitterDeg, 20, "config default scatterHeadingJitterDeg = 20")
+  eq(NavScatter.DEFAULT_CONE_DEG, 160)
+  eq(NavScatter.DEFAULT_HEADING_JITTER_DEG, 20)
+
+  -- Rotation invariance: delta at baseAngle=0 and baseAngle=300 must be identical!
+  local a0, d0 = NavScatter.jitterHeadingAngle(0, 20, 7, 12345, 2)
+  local a300, d300 = NavScatter.jitterHeadingAngle(300, 20, 7, 12345, 2)
+  ok(math.abs(d0 - d300) < 1e-9, "jitter delta is strictly rotation-invariant across 0 deg and 300 deg")
+  ok(Aim.diff(a0, 0) <= 20.0 + 1e-6, "default +/-20 deg bound at 0 deg")
+  ok(Aim.diff(a300, 300) <= 20.0 + 1e-6, "default +/-20 deg bound at 300 deg")
+
+  -- Different seats get distinct natural headings (not clone-like identical alignment), deterministic per seed
+  local seatAngles = {}
+  for seat = 1, 4 do
+    local ang, delta = NavScatter.jitterHeadingAngle(315, 20, 3, 9999, seat)
+    ok(math.abs(delta) <= 20.0 + 1e-6, "seat " .. seat .. " within +/-20 deg")
+    seatAngles[seat] = ang
+  end
+  ok(math.abs(seatAngles[1] - seatAngles[2]) > 0.1 or math.abs(seatAngles[2] - seatAngles[3]) > 0.1,
+    "multi-seat jitter produces distinct natural headings")
+  local repeatAng = NavScatter.jitterHeadingAngle(315, 20, 3, 9999, 2)
+  eq(repeatAng, seatAngles[2], "jitter is 100% deterministic for same (load, anchor, seat)")
+
+  -- Jitter = 0 disables randomization cleanly; custom override +/-8 deg respected
+  local exactAng, exactDelta = NavScatter.jitterHeadingAngle(315, 0, 3, 9999, 2)
+  eq(exactAng, 315); eq(exactDelta, 0)
+  local _, customDelta = NavScatter.jitterHeadingAngle(315, 8, 3, 9999, 2)
+  ok(math.abs(customDelta) <= 8.0 + 1e-6, "custom jitter override +/-8 deg respected")
+
+  -- Custom coneAngleDeg override (tight 90 deg cone => half-angle +/-45 deg)
+  local openDom = NavScatter.buildLocalDomain(0, 0, TERRAINS.open.isBlocked, { cellSize = CS, maxRadius = RMAX })
+  local solvedTight = NavScatter.solveScatter(openDom, {
+    { id = 1, x = 0, y = 0, fixed = false },
+    { id = 2, x = 0, y = 0, fixed = false },
+  }, { minSep = 110, desiredAngle = 0, coneAngleDeg = 90 })
+  local cos45 = math.cos(math.rad(45))
+  for i, p in ipairs(solvedTight) do
+    local r = math.sqrt(p.x * p.x + p.y * p.y)
+    if r > 15 then
+      ok(p.x / r >= cos45 - 0.08, ("custom 90-deg cone seat %d within +/-45 deg: cos=%.3f"):format(i, p.x / r))
+    end
+  end
+
+  -- End-to-end SeatNavResolveOverlap reads config.scatterHeadingJitterDeg (default +/-20 deg)
+  local env = makeMockEnv({
+    seats = 3,
+    locations = { [101] = { X = 0, Y = 0 }, [102] = { X = 0, Y = 0 }, [103] = { X = 0, Y = 0 } },
+    isBlocked = TERRAINS.open.isBlocked,
+  })
+  env.game.config = { scatterConeDeg = 160, scatterHeadingJitterDeg = 20 }
+  local curAngles = { [101] = 315, [102] = 315, [103] = 315 }
+  env.g.GetAngle = function(args) return curAngles[args.Id] end
+  env.g.SetAngle = function(args) curAngles[args.Id] = args.Angle end
+  env.g.SetGoalAngle = function(args) curAngles[args.Id] = args.Angle end
+  local origMove = env.g.MoveHeroToRoomPosition
+  env.g.MoveHeroToRoomPosition = function(args)
+    curAngles[args.MoverId] = 135
+    return origMove(args)
+  end
+  local moved = env.game:SeatNavResolveOverlap(101, { 1, 2, 3 }, { async = false, minSep = 120, headingJitterSeed = 42 })
+  ok(moved >= 2, "all seats dispersed")
+  for id = 101, 103 do
+    ok(Aim.diff(curAngles[id], 315) <= 20.5, ("unit %d final heading within +/-20 deg of 315: %.1f"):format(id, curAngles[id]))
+  end
+  ok(Aim.diff(curAngles[101], curAngles[102]) > 0.1 or Aim.diff(curAngles[102], curAngles[103]) > 0.1,
+    "SeatNavResolveOverlap seats do not align robotically identically")
 end)
 
 print(("nav_scatter: %d passed, %d failed"):format(passed, failed))

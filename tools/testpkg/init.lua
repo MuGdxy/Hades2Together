@@ -30,8 +30,11 @@ local Bossmp = import("test/bossmp.lua")
 local SerialTrace = import("test/serialtrace.lua")
 local PresDemo = import("test/pres_demo.lua")
 local SeatNavCmd = import("test/seatnav.lua")
+local Legible = import("test/legible_actions.lua")
 
-local TestPackage = {}
+local TestPackage = {
+  LEGIBLE_ACTIONS = Legible.REGISTRY,
+}
 
 -- candidate: the reload candidate (Game, Menu, Session, and Play on a play client).
 function TestPackage.install(candidate)

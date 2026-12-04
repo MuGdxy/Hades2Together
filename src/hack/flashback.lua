@@ -36,6 +36,7 @@
 local SeatContext = import("hack/seat_context.lua")
 local SeatNav = import("hack/seat_nav.lua")
 local Session = import("protocol/session.lua")
+local TeleportAction = import("hack/teleport_action.lua")
 local Util = import("hack/game_util.lua")
 local finite = Util.finite
 
@@ -173,7 +174,13 @@ function Game:FlashbackEnd(why)
         local pt = solved and solved[idx]
         local ox = (pt and finite(pt.dx)) and math.floor(pt.dx + 0.5) or 0
         local oy = (pt and finite(pt.dy)) and math.floor(pt.dy + 0.5) or 0
-        pcall(g.Teleport, { Id = item.hero.ObjectId, DestinationId = actorHero.ObjectId, OffsetX = ox, OffsetY = oy })
+        -- D100/D125: returning flashback watchers appear via full three-stage
+        -- TeleportAction (disappear VFX + SFX -> Teleport -> appear VFX).
+        TeleportAction.run(g, item.hero.ObjectId, {
+          DestinationId = actorHero.ObjectId,
+          OffsetX = ox,
+          OffsetY = oy,
+        })
       end
     end
   end

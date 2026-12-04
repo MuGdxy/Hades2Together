@@ -40,6 +40,7 @@
 local Session = import("protocol/session.lua")
 local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
+local TeleportAction = import("hack/teleport_action.lua")
 
 local Npc = {}
 local Game = {}
@@ -184,7 +185,9 @@ function Game:TestNpcBring(seat, target)
   if not npc then return nil, "no npc " .. tostring(target) .. " in this room" end
   local heroId = seatHeroId(self, seat)
   if not heroId then return nil, "seat " .. seat .. " has no hero here" end
-  g.Teleport({ Id = heroId, DestinationId = npc.ObjectId, OffsetX = -120, OffsetY = 0 })
+  -- D100/D125: staging teleport uses TeleportAction.run (never bare g.Teleport).
+  local ok, err = TeleportAction.run(g, heroId, { DestinationId = npc.ObjectId, OffsetX = -120, OffsetY = 0 })
+  if not ok then return nil, tostring(err) end
   local hx, hy = self:location(heroId)
   local nx, ny = self:location(npc.ObjectId)
   local distance = hx and nx and math.sqrt((hx - nx) ^ 2 + (hy - ny) ^ 2) or nil

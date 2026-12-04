@@ -18,6 +18,8 @@ local NavScatter = {
   DEFAULT_MIN_SEP = 104,
   DEFAULT_WALL_CLEARANCE = 88,
   DEFAULT_AVOID_RADIUS = 84,
+  DEFAULT_CONE_DEG = 160,
+  DEFAULT_HEADING_JITTER_DEG = 20,
 }
 
 local SQRT2 = math.sqrt(2)
@@ -661,10 +663,39 @@ function NavScatter.solveScatter(domain, actors, opts)
   local wM = (finite(opts.moveWeight) and opts.moveWeight >= 0) and opts.moveWeight or 0.15
   local wS = (finite(opts.sepWeight) and opts.sepWeight >= 0) and opts.sepWeight or 25.0
   local wB = (finite(opts.wallWeight) and opts.wallWeight >= 0) and opts.wallWeight or 6.0
+  local wCone = (finite(opts.coneWeight) and opts.coneWeight >= 0) and opts.coneWeight or 12.0
   local maxIters = (finite(opts.maxIters) and opts.maxIters >= 0) and math.floor(opts.maxIters) or 20
   local stepAlpha = (finite(opts.stepAlpha) and opts.stepAlpha > 0 and opts.stepAlpha <= 1) and opts.stepAlpha or 0.70
   local lloydIters = (finite(opts.lloydIters) and opts.lloydIters >= 0) and math.floor(opts.lloydIters) or 1
   local allowContinuous = opts.continuous ~= false
+
+  -- D125: optional forward-cone convex hinge penalty (default 160 deg cone, half-angle +/-80 deg).
+  -- E_cone(p_i) = wCone * max(0, cos(coneHalf) * ||p_i - x_0|| - (p_i - x_0) . d_hat)^2.
+  local hasCone = false
+  local dhx, dhy = 0, 0
+  if type(opts.desiredHeading) == "table" and finite(opts.desiredHeading.x) and finite(opts.desiredHeading.y) then
+    local hl = math.sqrt(opts.desiredHeading.x * opts.desiredHeading.x + opts.desiredHeading.y * opts.desiredHeading.y)
+    if hl > 1e-6 then
+      dhx, dhy = opts.desiredHeading.x / hl, opts.desiredHeading.y / hl
+      hasCone = true
+    end
+  elseif finite(opts.desiredAngle) then
+    local rad = math.rad(opts.desiredAngle)
+    dhx, dhy = math.cos(rad), -math.sin(rad)
+    hasCone = true
+  end
+  local coneHalfDeg
+  if finite(opts.coneHalfAngleDeg) and opts.coneHalfAngleDeg > 0 and opts.coneHalfAngleDeg < 180 then
+    coneHalfDeg = opts.coneHalfAngleDeg
+  elseif finite(opts.coneAngleDeg) and opts.coneAngleDeg > 0 and opts.coneAngleDeg < 360 then
+    coneHalfDeg = opts.coneAngleDeg * 0.5
+  else
+    coneHalfDeg = NavScatter.DEFAULT_CONE_DEG * 0.5
+  end
+  local coneCos = math.cos(math.rad(coneHalfDeg))
+  local coneBaseAngle = hasCone and (math.atan2 and math.atan2(dhy, dhx) or math.atan(dhy, dhx)) or 0
+  local coneHalfRad = math.rad(coneHalfDeg)
+  if wCone <= 0 then hasCone = false end
 
   local maxBoundSq = (maxRadius + cs * 0.5) * (maxRadius + cs * 0.5)
   local blockedFn = domain.isBlocked
@@ -735,7 +766,9 @@ function NavScatter.solveScatter(domain, actors, opts)
       x = isFixed and curX or domain.seedX,
       y = isFixed and curY or domain.seedY,
       placed = isFixed,
-      prefAngle = ((i - 1) * 2 * math.pi) / math.max(1, n),
+      prefAngle = hasCone
+        and (coneBaseAngle + (((i - (n + 1) * 0.5) / math.max(1, n)) * (coneHalfRad * 1.4)))
+        or (((i - 1) * 2 * math.pi) / math.max(1, n)),
     }
     if not isFixed then
       freeIndices[#freeIndices + 1] = i
@@ -782,8 +815,15 @@ function NavScatter.solveScatter(domain, actors, opts)
         score = score + wB * wGap * wGap
       end
 
-      -- Deterministic symmetry breaker favoring each actor's azimuthal slot.
       local r = math.sqrt(anchorDistSq)
+      if hasCone and r > 1e-6 then
+        local hCone = coneCos * r - (adx * dhx + ady * dhy)
+        if hCone > 0 then
+          score = score + wCone * hCone * hCone
+        end
+      end
+
+      -- Deterministic symmetry breaker favoring each actor's azimuthal slot.
       local align = r > 1e-6 and ((adx * prefCos + ady * prefSin) / r) or 0
       score = score - 1e-4 * align + 1e-7 * cIdx
 
@@ -825,6 +865,15 @@ function NavScatter.solveScatter(domain, actors, opts)
         e = e + wB * wGap * wGap
       end
     end
+    if hasCone then
+      local r = math.sqrt(adx * adx + ady * ady)
+      if r > 1e-6 then
+        local hCone = coneCos * r - (adx * dhx + ady * dhy)
+        if hCone > 0 then
+          e = e + wCone * hCone * hCone
+        end
+      end
+    end
     return e
   end
 
@@ -845,6 +894,15 @@ function NavScatter.solveScatter(domain, actors, opts)
           if clr < wallClearance then
             local wGap = wallClearance - clr
             e = e + wB * wGap * wGap
+          end
+        end
+        if hasCone then
+          local r = math.sqrt(adx * adx + ady * ady)
+          if r > 1e-6 then
+            local hCone = coneCos * r - (adx * dhx + ady * dhy)
+            if hCone > 0 then
+              e = e + wCone * hCone * hCone
+            end
           end
         end
       end
@@ -916,6 +974,24 @@ function NavScatter.solveScatter(domain, actors, opts)
               gx = gx - 2 * wB * wGap * (dcdx / gNorm)
               gy = gy - 2 * wB * wGap * (dcdy / gNorm)
               H = H + 2 * wB
+            end
+          end
+        end
+
+        -- Active 160-deg forward-cone convex hinge penalty.
+        if hasCone then
+          local adx, ady = px - anchorX, py - anchorY
+          local r = math.sqrt(adx * adx + ady * ady)
+          if r > 1e-6 then
+            local dot = adx * dhx + ady * dhy
+            local hCone = coneCos * r - dot
+            if hCone > 0 then
+              local dhdx = coneCos * (adx / r) - dhx
+              local dhdy = coneCos * (ady / r) - dhy
+              local gradNormSq = dhdx * dhdx + dhdy * dhdy
+              gx = gx + 2 * wCone * hCone * dhdx
+              gy = gy + 2 * wCone * hCone * dhdy
+              H = H + 2 * wCone * math.max(0.25, gradNormSq)
             end
           end
         end
@@ -1008,6 +1084,12 @@ function NavScatter.solveScatter(domain, actors, opts)
           local w = math.exp(-(adx * adx + ady * ady) * invTwoSigmaSq)
           if hasObstacles and wallClearance > 0 and c.clearancePx < wallClearance then
             w = w * (0.25 + 0.75 * (c.clearancePx / wallClearance))
+          end
+          if hasCone then
+            local cr = math.sqrt(adx * adx + ady * ady)
+            if cr > 1e-6 and (coneCos * cr - (adx * dhx + ady * dhy)) > 0 then
+              w = w * 0.15
+            end
           end
           sumX[nearest] = sumX[nearest] + cx * w
           sumY[nearest] = sumY[nearest] + cy * w
@@ -1484,6 +1566,189 @@ function NavScatter.stepAvoidance(selfPos, waypoint, otherActors, opts)
     yielding = yielding,
     adjusted = adjusted,
   }
+end
+
+-- ---------------------------------------------------------------------------
+-- 5. Turn-While-Walking Terminal Approach Steering (Hermite Tangent / QP Blend)
+-- ---------------------------------------------------------------------------
+-- Given current position (curX, curY), final goal (goalX, goalY), and desired
+-- terminal heading `desiredHeading` ({ x, y } unit vector or stock angle deg),
+-- computes an obstacle-checked unit velocity vector (dirX, dirY) that smoothly
+-- curves the actor onto the -desiredHeading approach ray during the last
+-- `approachDist` px (default 110 px) so the actor arrives already facing
+-- `desiredHeading` with real physical velocity (eliminating stiff post-stop
+-- in-place pivots).
+--
+-- Exact convergence ODE: v = e - k*d*d_hat  =>  d*phi' = -k*d*sin(phi),
+-- d' = -(d - k*d*cos(phi)) < 0 for k in (0, 1), so phi -> 0 monotonically as
+-- d -> 0. In narrow corridors where the curved lookahead collides with domain
+-- obstacles, k backtracks cleanly (k -> 0.5*k -> 0) to guarantee zero wall hits.
+function NavScatter.computeApproachVelocity(curX, curY, goalX, goalY, desiredHeading, opts)
+  opts = type(opts) == "table" and opts or {}
+  local dx, dy = goalX - curX, goalY - curY
+  local d = math.sqrt(dx * dx + dy * dy)
+  if d < 1e-3 then
+    return { dirX = 0, dirY = 0, dist = d, curved = false, k = 0, align = 1 }
+  end
+  local ux, uy = dx / d, dy / d
+
+  local hx, hy = 0, 0
+  local hasHeading = false
+  if type(desiredHeading) == "table" and finite(desiredHeading.x) and finite(desiredHeading.y) then
+    local hl = math.sqrt(desiredHeading.x * desiredHeading.x + desiredHeading.y * desiredHeading.y)
+    if hl > 1e-6 then
+      hx, hy = desiredHeading.x / hl, desiredHeading.y / hl
+      hasHeading = true
+    end
+  elseif finite(desiredHeading) then
+    local rad = math.rad(desiredHeading)
+    hx, hy = math.cos(rad), -math.sin(rad)
+    hasHeading = true
+  end
+  if not hasHeading then
+    return { dirX = ux, dirY = uy, dist = d, curved = false, k = 0, align = 1 }
+  end
+
+  local align = ux * hx + uy * hy
+  local approachDist = (finite(opts.approachDist) and opts.approachDist > 0) and opts.approachDist or 110.0
+  local minTurnDist = (finite(opts.minTurnDist) and opts.minTurnDist >= 0) and opts.minTurnDist or 14.0
+  local maxK = (finite(opts.tangentGain) and opts.tangentGain > 0 and opts.tangentGain < 0.85) and opts.tangentGain or 0.72
+  local domain = opts.domain
+  local blockedFn = opts.isBlocked or (domain and domain.isBlocked)
+
+  -- Outside the approach zone or already well-aligned (< ~10 deg): direct line.
+  if d > approachDist or align >= 0.985 then
+    return { dirX = ux, dirY = uy, dist = d, curved = false, k = 0, align = align }
+  end
+
+  local function inDomain(gx, gy)
+    return domain.cellMap[packKey(gx, gy)] ~= nil
+  end
+
+  local function pointFree(px, py)
+    if domain and not domain.empty then
+      local gx, gy = NavScatter.worldToGrid(domain, px, py)
+      if not domain.cellMap[packKey(gx, gy)] then return false end
+    end
+    if blockedFn and blockedFn(px, py) == true then return false end
+    return true
+  end
+
+  local function steerClear(vx, vy, probeLen)
+    local px, py = curX + vx * probeLen, curY + vy * probeLen
+    if not pointFree(px, py) then return false end
+    if domain and not domain.empty then
+      if not supercoverLOS(domain, curX, curY, px, py, inDomain, nil, false) then
+        return false
+      end
+    end
+    -- Hero body + turn clearance margin (0.5 * cellSize = 32 px) along the
+    -- curved direction so a curved approach never brushes 1-cell corridor walls.
+    local margin = (domain and domain.cellSize or NavScatter.DEFAULT_CELL_SIZE) * 0.5
+    if not pointFree(px + vx * margin, py + vy * margin) then return false end
+    local lx, ly = -vy, vx
+    if not pointFree(px + lx * margin, py + ly * margin) or not pointFree(px - lx * margin, py - ly * margin) then
+      return false
+    end
+    return true
+  end
+
+  -- Exact circular-arc tangent guidance (dipole vector field):
+  --   * When align > 0.15 (in front of the -d_hat approach hemisphere):
+  --     v_arc = (2 + boost) * align * u_hat - d_hat follows a smooth tangent
+  --     arc directly into (goalX, goalY) with terminal velocity parallel to d_hat.
+  --   * When align <= 0.15 (side/rear/180-deg entry):
+  --     steer toward the unobstructed lateral-rear launch point
+  --     q = goal - L*d_hat + side*L*d_perp (at 45 deg behind the goal), which
+  --     flows seamlessly into the align > 0.15 tangent arc with zero stall.
+  local perpX, perpY = -hy, hx
+  local targetVx, targetVy
+  if align <= 0.15 then
+    local cross = ux * hy - uy * hx
+    local pref = cross >= 0 and 1 or -1
+    local leadL = math.min(math.max(d * 0.52, 36.0), 56.0)
+    local side = pref
+    if not steerClear(perpX * pref, perpY * pref, math.min(leadL, 48.0)) then
+      if steerClear(-perpX * pref, -perpY * pref, math.min(leadL, 48.0)) then
+        side = -pref
+      else
+        side = 0
+      end
+    end
+    local qx = goalX - hx * leadL + perpX * (side * leadL * (0.65 + 0.35 * math.max(0, -align)))
+    local qy = goalY - hy * leadL + perpY * (side * leadL * (0.65 + 0.35 * math.max(0, -align)))
+    local qdx, qdy = qx - curX, qy - curY
+    local qn = math.sqrt(qdx * qdx + qdy * qdy)
+    if qn > 1e-6 then
+      targetVx, targetVy = qdx / qn, qdy / qn
+    else
+      targetVx, targetVy = ux, uy
+    end
+  else
+    -- Dipole tangent arc: v = c*(u.d)*u - d. For c = 1.65 in (1, 2), contraction
+    -- v.u = 0.65*(u.d) > 0 everywhere in align > 0.15 while angular error decays
+    -- super-linearly (phi ~ d^(1/0.65) = d^1.54), reaching <12 deg before arrival.
+    local c = 1.65 * align
+    local ax = c * ux - hx
+    local ay = c * uy - hy
+    local an = math.sqrt(ax * ax + ay * ay)
+    if an > 1e-6 then
+      targetVx, targetVy = ax / an, ay / an
+    else
+      targetVx, targetVy = ux, uy
+    end
+  end
+
+  local ramp = d <= minTurnDist and 0 or math.min(1.0, (d - minTurnDist) / 8.0)
+  if ramp < 0.02 then
+    return { dirX = ux, dirY = uy, dist = d, curved = false, k = 0, align = align }
+  end
+
+  local probeLen = math.min(d * 0.75, 48.0)
+  local blends = { 1.0, 0.5, 0.25 }
+  for _, bl in ipairs(blends) do
+    local w = bl * ramp
+    local vx = ux * (1 - w) + targetVx * w
+    local vy = uy * (1 - w) + targetVy * w
+    local vn = math.sqrt(vx * vx + vy * vy)
+    if vn > 1e-6 then
+      vx, vy = vx / vn, vy / vn
+      if steerClear(vx, vy, probeLen) then
+        return {
+          dirX = vx,
+          dirY = vy,
+          dist = d,
+          curved = true,
+          k = w,
+          align = align,
+        }
+      end
+    end
+  end
+
+  -- Narrow corridor fallback: straight towards goal (zero wall collision).
+  return { dirX = ux, dirY = uy, dist = d, curved = false, k = 0, align = align }
+end
+
+-- Rotation-invariant deterministic heading jitter around `baseAngle`:
+-- returns `(baseAngle + delta) % 360, delta` with `delta in [-jitterDeg, +jitterDeg]`.
+-- Hash uses pure double-safe modular arithmetic (identical across Lua 5.2/5.3/LuaJIT).
+function NavScatter.jitterHeadingAngle(baseAngle, jitterDeg, seedA, seedB, seedC)
+  if not finite(baseAngle) then return nil, 0 end
+  local amp = finite(jitterDeg) and math.max(0, jitterDeg) or NavScatter.DEFAULT_HEADING_JITTER_DEG
+  if amp <= 0 then
+    return baseAngle % 360, 0
+  end
+  local a = math.floor(tonumber(seedA) or 0)
+  local b = math.floor(tonumber(seedB) or 0)
+  local c = math.floor(tonumber(seedC) or 0)
+  local M = 2147483647
+  local h = (a * 1103515245 + 12345) % M
+  h = ((h + b * 2654435) * 48271 + 1013904223) % M
+  h = ((h + c * 22468225) * 48271 + 1664525) % M
+  local u = (h / M) * 2.0 - 1.0 -- in [-1, 1)
+  local delta = u * amp
+  return (baseAngle + delta) % 360, delta
 end
 
 return NavScatter

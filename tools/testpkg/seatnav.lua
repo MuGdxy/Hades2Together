@@ -1,15 +1,27 @@
 -- Test package (D029; installed as test/seatnav.lua, never part of the release
--- mod): deterministic authority console triggers for live D123 SeatNav
+-- mod): deterministic authority console triggers for live D123/D125 SeatNav
 -- verification & recording (spawn overlap -> locked A* scatter -> proper scatter).
---   seatnav spawnoverlap          place all online heroes at original room spawn point (0px overlap)
---   seatnav overlap [minSep] [to] invoke Game:SeatNavResolveOverlap (async locked A* scatter)
---   seatnav gather [timeout]      invoke Game:GatherAtDoor in a coroutine with allowWalk=true
---   seatnav status                report SeatNavLine, SeatInputBlockLine, hero positions & pair dist
+--   [staging_only] seatnav spawnoverlap             place all online heroes at original room spawn point (0px overlap)
+--   [staging_only] seatnav stage-gather [dist]      place overlapping heroes `dist` px from exit door (pre-record only)
+--   [legible]      seatnav overlap [minSep] [to]    invoke Game:SeatNavResolveOverlap (async locked A* scatter)
+--   [legible]      seatnav gather [timeout] [dist]  invoke Game:GatherAtDoor in a coroutine with allowWalk=true (dist>0 is staging_only)
+--   [readback]     seatnav status                   report SeatNavLine, SeatInputBlockLine, hero positions & pair dist
+--   [readback]     seatnav actions [class]          list D125 action classifications (legible | staging_only | readback)
 
 local Session = import("protocol/session.lua")
 local TeleportAction = import("hack/teleport_action.lua")
+local Legible = import("test/legible_actions.lua")
 
-local SeatNavCmd = {}
+local SeatNavCmd = {
+  CLASSIFICATION = {
+    spawnoverlap = "staging_only",
+    ["stage-gather"] = "staging_only",
+    overlap = "legible",
+    gather = "legible",
+    status = "readback",
+    actions = "readback",
+  },
+}
 
 local function reqTail(words)
   local last = words[#words]
@@ -145,6 +157,54 @@ function SeatNavCmd.cmd(_, words, handlers)
     return ("OK seatnav gather door=%d x=%.1f y=%.1f%s"):format(
       door.ObjectId, dx or 0, dy or 0, tail)
 
+  elseif sub == "stage-gather" then
+    local approachDist = tonumber(clean[3]) or 420
+    local doors = type(g.MapState) == "table" and g.MapState.OfferedExitDoors or nil
+    local door
+    if type(doors) == "table" then
+      local ids = {}
+      for id, d in pairs(doors) do
+        if type(d) == "table" and d.ObjectId == id then ids[#ids + 1] = id end
+      end
+      table.sort(ids)
+      for _, id in ipairs(ids) do
+        local cand = doors[id]
+        if cand.ReadyToUse then door = cand; break end
+      end
+      if not door and ids[1] then door = doors[ids[1]] end
+    end
+    if not door then return "ERR seatnav no_exit_door" .. tail end
+    local dx, dy = game:location(door.ObjectId)
+    if type(dx) ~= "number" or type(dy) ~= "number" then return "ERR seatnav no_door_location" .. tail end
+    local dom = game:SeatNavDomain(door.ObjectId, { maxRadius = math.max(420, approachDist + 160), maxCells = 240 })
+    local bestCell, bestErr = nil, math.huge
+    for _, c in ipairs(dom and dom.cells or {}) do
+      local cd = math.sqrt((c.x - dx) ^ 2 + (c.y - dy) ^ 2)
+      local err = math.abs(cd - approachDist) - (c.clearancePx or 0) * 0.15
+      if cd >= approachDist * 0.65 and err < bestErr then
+        bestErr, bestCell = err, c
+      end
+    end
+    if not bestCell then return "ERR seatnav no_stage_cell" .. tail end
+    local moved = 0
+    for _, h in ipairs(heroPositions(game)) do
+      if TeleportAction.run(g, h.id, { OffsetX = math.floor(bestCell.x + 0.5), OffsetY = math.floor(bestCell.y + 0.5) }) then
+        moved = moved + 1
+      end
+    end
+    local after = heroPositions(game)
+    return ("OK seatnav stage-gather class=staging_only door=%d x=%.1f y=%.1f moved=%d pairDist=%.1f%s"):format(
+      door.ObjectId, bestCell.x, bestCell.y, moved, minPairDist(after), tail)
+
+  elseif sub == "actions" then
+    local filter = clean[3]
+    if filter and not Legible.CLASSES[filter] then
+      return "ERR usage: seatnav actions [legible|staging_only|readback]" .. tail
+    end
+    local keys = Legible.listByClass(filter)
+    return ("OK seatnav actions class=%s count=%d list=%s%s"):format(
+      filter or "all", #keys, table.concat(keys, ","), tail)
+
   elseif sub == "status" then
     local pos = heroPositions(game)
     local pStr = {}
@@ -157,7 +217,7 @@ function SeatNavCmd.cmd(_, words, handlers)
       minPairDist(pos), #pStr > 0 and table.concat(pStr, ";") or "none", navLine, blkLine, tail)
   end
 
-  return "ERR usage: seatnav spawnoverlap | overlap [minSep] [timeout] | gather [timeout] | status" .. tail
+  return "ERR usage: seatnav spawnoverlap | stage-gather [dist] | overlap [minSep] [timeout] | gather [timeout] | status | actions [class]" .. tail
 end
 
 return SeatNavCmd

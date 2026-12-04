@@ -11,6 +11,7 @@ local CONFIG_KEYS = {
     "authorityPresentation", "headlessAudioStub", "headlessUpdatePump",
     "aggroLastAttacker", "seatContextRepresentative",
     "seatAppearance", "seatRing",
+    "scatterConeDeg", "scatterHeadingJitterDeg",
     "steamEnabled", "steamVirtualPort", "steamLobbyType",
   },
   summary = {
@@ -24,6 +25,7 @@ local CONFIG_KEYS = {
     "authorityPresentation", "headlessAudioStub", "headlessUpdatePump",
     "h2tSaveEnabled", "h2tSaveRestore",
     "diagnostics", "seatContextRepresentative", "aggroLastAttacker",
+    "scatterConeDeg", "scatterHeadingJitterDeg",
   },
 }
 
@@ -133,6 +135,11 @@ local cfg = {
   seatAppearance = nil,
   -- D120 (each window): the seat's foot ring under every hero; false = outline and texture only.
   seatRing = true,
+  -- D125: forward scatter cone total angle (degrees; default 160 => +/-80 deg
+  -- half-angle) and rotation-invariant per-seat final heading randomization
+  -- (+/-20 deg around original facing; 0 disables jitter).
+  scatterConeDeg = 160,
+  scatterHeadingJitterDeg = 20,
   scale = {
     enabled = true,
     hp = { 1.0, 1.5, 2.0, 2.5 },
