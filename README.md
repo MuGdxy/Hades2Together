@@ -4,7 +4,7 @@
 [![Free & Open Source](https://img.shields.io/badge/%E6%A8%A1%E7%BB%84%E6%9C%AC%E4%BD%93-%E6%B0%B8%E4%B9%85%E5%BC%80%E6%BA%90%E5%85%8D%E8%B4%B9-brightgreen.svg?style=flat-square)](LICENSE)
 
 > **Shared-world online co-op & AI Companion Mod for *Hades II*** · **GNU GPLv3 永久开源免费**  
-> 一人权威运行唯一原版冥界，至多四名玩家（或你的 AI 搭档）通过计算图最小同步与原版引擎原生呈现实时共斗——完整实机跑通从三岔路口新档到真结局片尾与尾声全流程。
+> 一人权威运行唯一原版冥界，默认推荐至多 4 名玩家（或你的 AI 搭档；**代码层不写死人数上限，可按配置突破**，更大规模联机可依托专用服务器端分担上下行扇出流量）通过计算图最小同步与原版引擎原生呈现实时共斗——完整实机跑通从三岔路口新档到真结局片尾与尾声全流程。
 
 <p align="center">
   <a href="https://mugdxy.github.io/Hades2Together/">
