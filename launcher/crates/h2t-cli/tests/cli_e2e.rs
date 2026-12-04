@@ -36,6 +36,7 @@ fn every_command_and_subcommand_provides_complete_help() {
         &["save", "list", "--help"],
         &["save", "create", "--help"],
         &["save", "delete", "--help"],
+        &["logs", "--help"],
         &["agent", "--help"],
         &["agent", "presets", "--help"],
         &["agent", "presets", "list", "--help"],
@@ -305,6 +306,22 @@ fn cli_end_to_end_json_workflows_and_exit_codes() {
         &created_id,
     ]);
     assert_eq!(save_del_out.status.code(), Some(0));
+
+    let logs_out = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "logs",
+        "--tail",
+        "5",
+    ]);
+    assert_eq!(logs_out.status.code(), Some(0));
+    let logs_json: serde_json::Value = serde_json::from_slice(&logs_out.stdout).unwrap();
+    let logs_arr = logs_json.as_array().unwrap();
+    assert_eq!(logs_arr.len(), 2);
+    assert_eq!(logs_arr[0]["source"], "cli");
+    assert_eq!(logs_arr[0]["action"], "create_room_save");
+    assert_eq!(logs_arr[1]["action"], "delete_room_save");
     let rt_no_yes_json: serde_json::Value = serde_json::from_slice(&rt_no_yes.stdout).unwrap();
     assert_eq!(rt_no_yes_json["status"], "awaiting_confirmation");
     assert_eq!(rt_no_yes_json["downloaded"], false);

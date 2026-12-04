@@ -1697,6 +1697,7 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
             ai_preset: None,
             ai_preferred_range: None,
             ai_primary_skill: None,
+            agent_bridge_dir: None,
         },
     );
     assert!(rendered.starts_with("local config = (function()\n"));
@@ -1834,6 +1835,7 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
             ai_preset: None,
             ai_preferred_range: None,
             ai_primary_skill: None,
+            agent_bridge_dir: None,
         },
     )
     .unwrap();
@@ -1873,6 +1875,7 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
             ai_preset: None,
             ai_preferred_range: None,
             ai_primary_skill: None,
+            agent_bridge_dir: None,
         },
     )
     .unwrap_err();
@@ -3911,4 +3914,335 @@ fn d135_lobby_room_and_steam_snapshot_carry_save_metadata() {
     let guest_ss_snap = guest_ss.poll();
     assert_eq!(guest_ss_snap.save_id.as_deref(), Some("save-123-1"));
     assert_eq!(guest_ss_snap.save_name.as_deref(), Some("Tartarus Run"));
+}
+
+#[test]
+fn d135_agent_bridge_dir_and_room_agent_runner_agy_wiring() {
+    use h2t_core::agent::find_preset;
+    use h2t_core::room::{
+        assemble_launch_plan, build_agent_launch_plan, check_launch_readiness, escape_lua_string,
+        maybe_build_room_agent_runner_spec_with_probe, plan_host, ConnectionMode, HostOptions,
+    };
+    use h2t_core::runtime::{check_runtimes, official_install_plan_for, DetectedRuntime, RuntimeCheckReport};
+    use std::collections::BTreeMap;
+
+    let tmp = tempdir().unwrap();
+    let ship = tmp.path().join("Game").join("Ship");
+    let content = tmp.path().join("Game").join("Content");
+    let mod_dir = tmp.path().join("Mod");
+    let work_dir = tmp.path().join("Runtime");
+    let repo_dir = tmp.path().join("Repo");
+    let agy_dir = tmp.path().join("AgyBin");
+    let py_dir = tmp.path().join("PyBin");
+
+    fs::create_dir_all(&ship).unwrap();
+    fs::create_dir_all(&content).unwrap();
+    fs::create_dir_all(&mod_dir).unwrap();
+    fs::create_dir_all(repo_dir.join("tools").join("player")).unwrap();
+    fs::create_dir_all(&agy_dir).unwrap();
+    fs::create_dir_all(&py_dir).unwrap();
+
+    fs::write(ship.join("Hades2.exe"), b"stub").unwrap();
+    fs::write(ship.join("d3d12.dll"), b"stub").unwrap();
+    fs::write(mod_dir.join("main.lua"), b"-- mod").unwrap();
+    fs::write(mod_dir.join("config.lua"), b"return { role = \"play\" }\n").unwrap();
+    let runner_script = repo_dir.join("tools").join("player").join("run_dual_brain.py");
+    fs::write(&runner_script, b"# dual brain\n").unwrap();
+
+    #[cfg(target_os = "windows")]
+    let (agy_bin, py_bin) = (agy_dir.join("agy.cmd"), py_dir.join("python.exe"));
+    #[cfg(not(target_os = "windows"))]
+    let (agy_bin, py_bin) = (agy_dir.join("agy"), py_dir.join("python3"));
+    fs::write(&agy_bin, b"stub").unwrap();
+    fs::write(&py_bin, b"stub").unwrap();
+
+    // 1. assemble_launch_plan configures config.agentBridgeDir + H2T_AGENT_BRIDGE_DIR ONLY on ai_client
+    let readiness = check_launch_readiness(&ship, &work_dir, &[mod_dir]).unwrap();
+    let mut host_plan = plan_host(&HostOptions {
+        mode: ConnectionMode::Lan,
+        ship_dir: ship.clone(),
+        work_dir: work_dir.clone(),
+        player_port: 27780,
+        web_bind: "127.0.0.1".into(),
+        web_port: 27781,
+        max_players: 4,
+        with_client: true,
+        with_ai_client: true,
+        ai_preset_id: "guide-newcomer".into(),
+        ai_high_graphics: false,
+        ai_audio: false,
+        lobby_id: None,
+        host_steam_id: None,
+        join_code: None,
+        cloud_gateway_url: "https://cloud.hades2together.dev".into(),
+        lan_host: "127.0.0.1".into(),
+        save_id: None,
+        save_name: None,
+        h2t_save_dir: None,
+        dry_run: false,
+    })
+    .unwrap();
+    for p in &mut host_plan.processes {
+        if p.role == "ai_client" {
+            p.env.insert("H2T_AI_NAME".into(), "墨渊向导".into());
+        }
+    }
+
+    let (assembled, prepared) = assemble_launch_plan(
+        &host_plan,
+        &readiness,
+        "HostPlayer",
+        27780,
+        "0.0.0.0",
+        "127.0.0.1",
+        "127.0.0.1",
+        27781,
+        4,
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(prepared.len(), 3);
+    assert!(prepared[0].agent_bridge_dir.is_none());
+    assert!(prepared[1].agent_bridge_dir.is_none());
+    let expected_bridge = work_dir.join("instances").join("ai-guest").join("AgentBridge");
+    assert_eq!(prepared[2].agent_bridge_dir.as_ref(), Some(&expected_bridge));
+    assert!(expected_bridge.is_dir());
+    assert_eq!(
+        assembled.processes[2].env.get("H2T_AGENT_BRIDGE_DIR").map(String::as_str),
+        Some(expected_bridge.to_string_lossy().as_ref())
+    );
+    let ai_cfg = fs::read_to_string(&prepared[2].config_lua_path).unwrap();
+    let expected_lua_bridge = format!(
+        "config.agentBridgeDir = \"{}\"\n",
+        escape_lua_string(&expected_bridge.to_string_lossy())
+    );
+    assert!(ai_cfg.contains(&expected_lua_bridge));
+    let auth_cfg = fs::read_to_string(&prepared[0].config_lua_path).unwrap();
+    assert!(!auth_cfg.contains("config.agentBridgeDir"));
+
+    // 2. build_agent_launch_plan emits all aligned run_dual_brain.py flags
+    let preset = find_preset("guide-newcomer", &BTreeMap::new()).unwrap();
+    let agent_plan = build_agent_launch_plan(
+        &preset,
+        &ship,
+        &repo_dir,
+        &work_dir,
+        "moyuan_guide",
+        "default",
+        "gold",
+        None,
+        "127.0.0.1",
+        27780,
+        false,
+        false,
+    )
+    .unwrap();
+    for pair in [
+        ["--profile-dir", &expected_bridge.to_string_lossy()],
+        ["--seat", "0"],
+        ["--goal", "duration"],
+        ["--max-seconds", "0"],
+        ["--wait-observe-sec", "90"],
+        ["--preset", "guide-newcomer"],
+        ["--ai-name", &preset.name_zh],
+        ["--preferred-range", &preset.combat_style.preferred_range_px.to_string()],
+        ["--primary-skill", &preset.combat_style.primary_skill],
+        ["--voice-pack", "moyuan_guide"],
+        ["--party-voice-url", "http://127.0.0.1:27781"],
+    ] {
+        assert!(
+            agent_plan.agent_runner.args.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1]),
+            "build_agent_launch_plan missing {:?} in {:?}",
+            pair,
+            agent_plan.agent_runner.args
+        );
+    }
+    assert_eq!(
+        agent_plan.agent_runner.env.get("PYTHONUNBUFFERED").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        agent_plan.agent_runner.env.get("H2T_AGENT_BRIDGE_DIR").map(String::as_str),
+        Some(expected_bridge.to_string_lossy().as_ref())
+    );
+
+    // 3. maybe_build_room_agent_runner_spec_with_probe: connected when agy + python + script present
+    let rt_ready = check_runtimes(Some(&[agy_dir]));
+    assert!(rt_ready.antigravity_ready);
+    let (runner_opt, status) = maybe_build_room_agent_runner_spec_with_probe(
+        true,
+        &preset,
+        "墨渊向导",
+        "moyuan_guide",
+        &expected_bridge,
+        Some(&repo_dir),
+        None,
+        Some("0.0.0.0"),
+        Some(27781),
+        None,
+        &rt_ready,
+        Some(&py_bin),
+    )
+    .unwrap();
+    assert_eq!(status, "agy_connected");
+    let runner = runner_opt.expect("expected agent_runner spec");
+    assert_eq!(runner.role, "agent_runner");
+    assert_eq!(runner.executable, py_bin);
+    assert_eq!(
+        runner.env.get("H2T_AGY_BIN").map(String::as_str),
+        Some(agy_bin.to_string_lossy().as_ref())
+    );
+    for pair in [
+        ["--profile-dir", &expected_bridge.to_string_lossy()],
+        ["--seat", "0"],
+        ["--goal", "duration"],
+        ["--max-seconds", "0"],
+        ["--wait-observe-sec", "90"],
+        ["--preset", "guide-newcomer"],
+        ["--ai-name", "墨渊向导"],
+        ["--preferred-range", &preset.combat_style.preferred_range_px.to_string()],
+        ["--primary-skill", &preset.combat_style.primary_skill],
+        ["--voice-pack", "moyuan_guide"],
+        ["--party-voice-url", "http://127.0.0.1:27781"],
+    ] {
+        assert!(
+            runner.args.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1]),
+            "room agent_runner missing {:?} in {:?}",
+            pair,
+            runner.args
+        );
+    }
+
+    // 4. Missing agy or missing script degrades gracefully to builtin Lua without error
+    let rt_missing = RuntimeCheckReport {
+        platform: "windows".into(),
+        antigravity_ready: false,
+        any_agent_ready: false,
+        recommended_runtime: "antigravity".into(),
+        needs_install_prompt: true,
+        prompt_message_zh: String::new(),
+        runtimes: vec![DetectedRuntime {
+            id: "antigravity".into(),
+            display_name: "Antigravity".into(),
+            primary: true,
+            installed: false,
+            executable_path: None,
+            candidates_checked: vec![],
+            official_download_url: String::new(),
+        }],
+        official_install_plan: official_install_plan_for("antigravity", "windows").unwrap(),
+    };
+    let (none_agy, why_agy) = maybe_build_room_agent_runner_spec_with_probe(
+        true,
+        &preset,
+        "墨渊向导",
+        "moyuan_guide",
+        &expected_bridge,
+        Some(&repo_dir),
+        None,
+        Some("127.0.0.1"),
+        Some(27781),
+        None,
+        &rt_missing,
+        Some(&py_bin),
+    )
+    .unwrap();
+    assert!(none_agy.is_none());
+    assert!(why_agy.starts_with("fallback_builtin_lua:"));
+
+    let (none_script, why_script) = maybe_build_room_agent_runner_spec_with_probe(
+        true,
+        &preset,
+        "墨渊向导",
+        "moyuan_guide",
+        &expected_bridge,
+        Some(&tmp.path().join("MissingRepo")),
+        None,
+        Some("127.0.0.1"),
+        Some(27781),
+        None,
+        &rt_ready,
+        Some(&py_bin),
+    )
+    .unwrap();
+    assert!(none_script.is_none());
+    assert!(why_script.starts_with("fallback_builtin_lua:"));
+}
+
+#[test]
+fn d135_ring_log_wrap_around_monotonic_seq_and_saved_games_guard() {
+    use h2t_core::ring_log::{
+        append_launcher_log, append_launcher_log_with_capacity, read_launcher_logs,
+        ring_log_path, LauncherLogInput, DEFAULT_RING_CAPACITY,
+    };
+
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let forbidden = tmp.path().join("Saved Games").join("Hades II");
+
+    assert_eq!(DEFAULT_RING_CAPACITY, 256);
+
+    // 1. Saved Games guard
+    assert_eq!(
+        ring_log_path(&forbidden).unwrap_err().exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        append_launcher_log(
+            &forbidden,
+            LauncherLogInput {
+                source: "gui".into(),
+                action: "test".into(),
+                cli_equiv: "h2t test".into(),
+                ok: true,
+                summary: "nope".into(),
+                error: None,
+            },
+        )
+        .unwrap_err()
+        .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        read_launcher_logs(&forbidden, None).unwrap_err().exit_code(),
+        ExitCode::SecurityRefusal
+    );
+
+    // 2. Empty read returns empty Vec
+    assert!(read_launcher_logs(&cfg_dir, None).unwrap().is_empty());
+
+    // 3. Write 300 entries into capacity 256 -> wraps cleanly, retains 45..=300
+    for i in 1..=300u64 {
+        let entry = append_launcher_log_with_capacity(
+            &cfg_dir,
+            LauncherLogInput {
+                source: if i % 2 == 0 { "gui" } else { "cli" }.into(),
+                action: format!("act_{i}"),
+                cli_equiv: format!("h2t act {i}"),
+                ok: i % 10 != 0,
+                summary: format!("step {i}"),
+                error: if i % 10 == 0 { Some(format!("err {i}")) } else { None },
+            },
+            DEFAULT_RING_CAPACITY,
+        )
+        .unwrap();
+        assert_eq!(entry.seq, i);
+    }
+
+    let all = read_launcher_logs(&cfg_dir, None).unwrap();
+    assert_eq!(all.len(), 256);
+    assert_eq!(all.first().unwrap().seq, 45);
+    assert_eq!(all.last().unwrap().seq, 300);
+    for pair in all.windows(2) {
+        assert_eq!(pair[1].seq, pair[0].seq + 1);
+    }
+
+    let last5 = read_launcher_logs(&cfg_dir, Some(5)).unwrap();
+    assert_eq!(last5.len(), 5);
+    assert_eq!(last5[0].seq, 296);
+    assert_eq!(last5[4].seq, 300);
+    assert!(!last5[4].ok);
+    assert_eq!(last5[4].error.as_deref(), Some("err 300"));
+    assert!(read_launcher_logs(&cfg_dir, Some(0)).unwrap().is_empty());
 }

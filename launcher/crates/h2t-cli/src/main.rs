@@ -14,10 +14,11 @@ use h2t_core::config::{
 };
 use h2t_core::env::detect_game_installation;
 use h2t_core::error::{ExitCode, H2tError, H2tResult};
+use h2t_core::ring_log::{append_launcher_log, read_launcher_logs, LauncherLogInput};
 use h2t_core::room::{
     assemble_launch_plan, build_agent_launch_plan, build_invite_bundle, check_launch_readiness,
-    default_mod_search_dirs, parse_join_uri, plan_host, plan_join, spawn_launch_plan,
-    ConnectionMode, HostOptions, JoinOptions,
+    default_mod_search_dirs, maybe_build_room_agent_runner_spec, parse_join_uri, plan_host,
+    plan_join, spawn_launch_plan, ConnectionMode, HostOptions, JoinOptions,
 };
 use h2t_core::runtime::{
     check_runtimes, install_runtime_live, RuntimeInstallOptions,
@@ -49,6 +50,7 @@ EXAMPLES:
   h2t room host --mode steam --with-client --with-ai --dry-run --json
   h2t save list --json
   h2t save create \"My First Co-op\" --json
+  h2t logs --tail 20 --json
   h2t room parse-uri steam://joinlobby/1145350/109775241000000001/76561198000000001 --json
   h2t agent presets list --json
   h2t agent runtime check --json
@@ -108,6 +110,10 @@ pub enum ResourceCommand {
     /// Manage per-room co-op world saves (stored under `<config_dir>/saves/`, never Saved Games).
     #[command(after_long_help = "EXAMPLES:\n  h2t save list --json\n  h2t save create \"Underworld Run 1\" --json\n  h2t save delete save-1234-1 --json")]
     Save(SaveCmd),
+
+    /// Inspect the launcher GUI/CLI ring buffer log (`<config_dir>/runtime/logs/launcher-ring.jsonl`).
+    #[command(after_long_help = "EXAMPLES:\n  h2t logs\n  h2t logs --tail 25 --json")]
+    Logs(LogsCmd),
 
     /// Manage built-in / custom AI teammate personas, runtime checks, and launch plans.
     #[command(after_long_help = "EXAMPLES:\n  h2t agent presets list --json\n  h2t agent presets show guide-veteran\n  h2t agent presets export rookie --out rookie.md --format md\n  h2t agent runtime check --json\n  h2t agent runtime install --runtime antigravity --yes --dry-run --json\n  h2t agent launch-plan --preset guide-newcomer --ai-high-graphics --ai-audio --json")]
@@ -205,7 +211,8 @@ pub enum RoomAction {
     /// Build a launch plan (or assemble & launch with `--launch`) for hosting a room.
     #[command(after_long_help = "AI GUEST DEFAULTS:\n  By default an AI teammate guest starts with low-VRAM graphics and `/DisableAudio=true`.\n  Pass `--ai-high-graphics` and/or `--ai-audio` to switch into streamer high-quality audio mode.\n  Without `--launch`, only prints the launch plan without spawning processes.\n\nEXAMPLES:\n  h2t room host --mode steam --with-client --with-ai --dry-run --json
   h2t save list --json
-  h2t save create \"My First Co-op\" --json\n  h2t room host --mode lan --with-client --launch --json\n  h2t room host --mode cloud --join-code H2T-7788 --with-ai --ai-high-graphics --ai-audio --dry-run")]
+  h2t save create \"My First Co-op\" --json
+  h2t logs --tail 20 --json\n  h2t room host --mode lan --with-client --launch --json\n  h2t room host --mode cloud --join-code H2T-7788 --with-ai --ai-high-graphics --ai-audio --dry-run")]
     Host {
         /// Connection transport mode: steam | cloud | lan.
         #[arg(long, short = 'm')]
@@ -368,6 +375,15 @@ pub enum SaveAction {
         /// Save id to remove.
         id: String,
     },
+}
+
+// ------------------------------------------------------------------ logs ---
+
+#[derive(Debug, Args)]
+pub struct LogsCmd {
+    /// Return only the newest N entries (omit for all buffered entries, up to 256).
+    #[arg(long, short = 'n', value_name = "N")]
+    pub tail: Option<usize>,
 }
 
 // ------------------------------------------------------------------ agent ---
@@ -1128,7 +1144,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                     } else {
                         "127.0.0.1"
                     };
-                    let (assembled, _prepared) = assemble_launch_plan(
+                    let (mut assembled, prepared) = assemble_launch_plan(
                         &plan,
                         &readiness,
                         &cfg.player_name,
@@ -1140,9 +1156,70 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                         resolved_max,
                         host_steam_id.as_deref(),
                     )?;
+                    let mut agent_runner_status = "ai_disabled".to_string();
+                    if with_ai {
+                        let preset_id = opts.ai_preset_id.clone();
+                        if let Ok(preset) = find_preset(&preset_id, &cfg.custom_presets) {
+                            let bridge_dir = prepared
+                                .iter()
+                                .find(|p| p.role_dir_name == "ai-guest")
+                                .and_then(|p| p.agent_bridge_dir.clone())
+                                .unwrap_or_else(|| {
+                                    resolved_work
+                                        .join("instances")
+                                        .join("ai-guest")
+                                        .join("AgentBridge")
+                                });
+                            let exe_dir = std::env::current_exe()
+                                .ok()
+                                .and_then(|p| p.parent().map(Path::to_path_buf));
+                            let (runner_opt, status) = maybe_build_room_agent_runner_spec(
+                                true,
+                                &preset,
+                                &preset.name_zh,
+                                &cfg.voice.equipped_pack_id,
+                                &bridge_dir,
+                                Some(&repo_root),
+                                exe_dir.as_deref(),
+                                Some(&cfg.room.web_bind),
+                                Some(resolved_web_port),
+                                cfg.memory.workspace_dir.as_deref(),
+                            )?;
+                            agent_runner_status = status;
+                            if let Some(runner_spec) = runner_opt {
+                                if let Some(ai_idx) =
+                                    assembled.processes.iter().position(|p| p.role == "ai_client")
+                                {
+                                    assembled.processes.insert(ai_idx + 1, runner_spec);
+                                } else {
+                                    assembled.processes.push(runner_spec);
+                                }
+                            }
+                        } else {
+                            agent_runner_status =
+                                format!("fallback_builtin_lua: preset {preset_id:?} not found");
+                        }
+                    }
                     let mut session =
                         spawn_launch_plan(&assembled, &resolved_work.join("logs"))?;
                     let status = session.poll_status();
+                    let _ = append_launcher_log(
+                        &config_dir,
+                        LauncherLogInput {
+                            source: "cli".to_string(),
+                            action: "room_host".to_string(),
+                            cli_equiv: format!(
+                                "h2t room host --mode {} --launch",
+                                resolved_mode.as_str()
+                            ),
+                            ok: true,
+                            summary: format!(
+                                "CLI launched host (running={}, agent_runner={agent_runner_status})",
+                                status.running_count
+                            ),
+                            error: None,
+                        },
+                    );
                     if cli.json {
                         emit_json(&status)?;
                     } else {
@@ -2228,6 +2305,17 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
             }
             SaveAction::Create { name } => {
                 let created = create_room_save(&config_dir, &name)?;
+                let _ = append_launcher_log(
+                    &config_dir,
+                    LauncherLogInput {
+                        source: "cli".to_string(),
+                        action: "create_room_save".to_string(),
+                        cli_equiv: format!("h2t save create {:?}", created.name),
+                        ok: true,
+                        summary: format!("Created room save {} ({})", created.id, created.name),
+                        error: None,
+                    },
+                );
                 if cli.json {
                     emit_json(&created)?;
                 } else {
@@ -2241,6 +2329,17 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
             }
             SaveAction::Delete { id } => {
                 delete_room_save(&config_dir, &id)?;
+                let _ = append_launcher_log(
+                    &config_dir,
+                    LauncherLogInput {
+                        source: "cli".to_string(),
+                        action: "delete_room_save".to_string(),
+                        cli_equiv: format!("h2t save delete {id}"),
+                        ok: true,
+                        summary: format!("Deleted room save {id}"),
+                        error: None,
+                    },
+                );
                 if cli.json {
                     emit_json(&serde_json::json!({
                         "ok": true,
@@ -2251,6 +2350,29 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                 }
             }
         },
+
+        ResourceCommand::Logs(logs_cmd) => {
+            let entries = read_launcher_logs(&config_dir, logs_cmd.tail)?;
+            if cli.json {
+                emit_json(&entries)?;
+            } else if entries.is_empty() {
+                println!(
+                    "No launcher ring log entries yet ({})",
+                    h2t_core::ring_log::ring_log_path(&config_dir)?.display()
+                );
+            } else {
+                for e in &entries {
+                    let status = if e.ok { "OK" } else { "ERR" };
+                    println!(
+                        "#{} [{} {} {}] {} | cli: {} | {}",
+                        e.seq, e.ts_ms, e.source, status, e.action, e.cli_equiv, e.summary
+                    );
+                    if let Some(err) = &e.error {
+                        println!("    error: {err}");
+                    }
+                }
+            }
+        }
     }
 
     Ok(ExitCode::Ok)

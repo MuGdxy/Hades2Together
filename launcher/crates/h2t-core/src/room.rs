@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::AgentPreset;
 use crate::config::ensure_not_saved_games;
 use crate::error::{H2tError, H2tResult};
+use crate::runtime::{check_agent_runtime, RuntimeCheckReport};
 use crate::update::SemVer;
 use crate::HADES2_STEAM_APP_ID;
 
@@ -1132,43 +1133,27 @@ pub fn build_agent_launch_plan(
         env: game_env,
     };
 
-    let py_exe = PathBuf::from("python");
+    let agent_bridge_dir = work_dir
+        .join("instances")
+        .join("ai-guest")
+        .join("AgentBridge");
+    ensure_not_saved_games(&agent_bridge_dir)?;
+
+    let runtime_report = check_agent_runtime();
+    let py_exe = find_python_executable().unwrap_or_else(|| PathBuf::from("python"));
     let runner_script = repo_dir.join("tools").join("player").join("run_dual_brain.py");
-    let mut runner_args = vec![
-        runner_script.to_string_lossy().to_string(),
-        "--preset".into(),
-        preset.id.clone(),
-        "--voice-pack".into(),
-        voice_pack_id.to_string(),
-        "--preferred-range".into(),
-        preset.combat_style.preferred_range_px.to_string(),
-        "--primary-skill".into(),
-        preset.combat_style.primary_skill.clone(),
-    ];
-    if !preset.inject_world_lore {
-        runner_args.push("--no-world-lore".into());
-    }
-    if let Some(src) = &preset.source_path {
-        runner_args.push("--prompt-file".into());
-        runner_args.push(src.to_string_lossy().to_string());
-    }
-    if let Some(mem) = memory_dir {
-        runner_args.push("--memory-dir".into());
-        runner_args.push(mem.to_string_lossy().to_string());
-    }
-
-    let mut runner_env = BTreeMap::new();
-    runner_env.insert("H2T_AGENT_PRESET".into(), preset.id.clone());
-    runner_env.insert("H2T_VOICE_PACK".into(), voice_pack_id.to_string());
-
-    let agent_runner = ProcessLaunchSpec {
-        role: "agent_runner".into(),
-        label: format!("AgentPlayer Dual-Brain Runner ({})", preset.name_zh),
-        executable: py_exe.clone(),
-        command_line_preview: format_command_preview(&py_exe, &runner_args),
-        args: runner_args,
-        env: runner_env,
-    };
+    let party_voice_url = format!("http://127.0.0.1:{}", 27781);
+    let agent_runner = build_agent_runner_spec(
+        &py_exe,
+        &runner_script,
+        preset,
+        &preset.name_zh,
+        voice_pack_id,
+        &agent_bridge_dir,
+        Some(&party_voice_url),
+        memory_dir.map(PathBuf::as_path),
+        &runtime_report,
+    );
 
     Ok(AgentLaunchPlan {
         preset_id: preset.id.clone(),
@@ -1182,6 +1167,244 @@ pub fn build_agent_launch_plan(
         game_client,
         agent_runner,
     })
+}
+
+/// Probes for a usable Python interpreter on `PATH` (skipping empty Windows Store aliases).
+pub fn find_python_executable() -> Option<PathBuf> {
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for p in std::env::split_paths(&path_var) {
+            if !p.as_os_str().is_empty() && !search_dirs.contains(&p) {
+                search_dirs.push(p);
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    let names: &[&str] = &["python.exe", "python3.exe"];
+    #[cfg(not(target_os = "windows"))]
+    let names: &[&str] = &["python3", "python"];
+
+    for dir in &search_dirs {
+        let norm = dir.to_string_lossy().to_ascii_lowercase();
+        if norm.contains("windowsapps") {
+            continue;
+        }
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_dual_brain_script(
+    repo_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(rd) = repo_dir {
+        let candidate = rd.join("tools").join("player").join("run_dual_brain.py");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Some(ed) = exe_dir {
+        let candidate = ed.join("agent-tools").join("player").join("run_dual_brain.py");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_agent_runner_spec(
+    py_exe: &Path,
+    runner_script: &Path,
+    preset: &AgentPreset,
+    ai_display_name: &str,
+    voice_pack_id: &str,
+    agent_bridge_dir: &Path,
+    party_voice_url: Option<&str>,
+    memory_dir: Option<&Path>,
+    runtime_report: &RuntimeCheckReport,
+) -> ProcessLaunchSpec {
+    let effective_ai_name = if ai_display_name.trim().is_empty() {
+        preset.name_zh.clone()
+    } else {
+        ai_display_name.trim().to_string()
+    };
+
+    let mut runner_args = vec![
+        runner_script.to_string_lossy().to_string(),
+        "--profile-dir".into(),
+        agent_bridge_dir.to_string_lossy().to_string(),
+        "--seat".into(),
+        "0".into(),
+        "--goal".into(),
+        "duration".into(),
+        "--max-seconds".into(),
+        "0".into(),
+        "--wait-observe-sec".into(),
+        "90".into(),
+        "--preset".into(),
+        preset.id.clone(),
+        "--ai-name".into(),
+        effective_ai_name.clone(),
+        "--preferred-range".into(),
+        preset.combat_style.preferred_range_px.to_string(),
+        "--primary-skill".into(),
+        preset.combat_style.primary_skill.clone(),
+        "--voice-pack".into(),
+        voice_pack_id.to_string(),
+    ];
+    if let Some(url) = party_voice_url.map(str::trim).filter(|s| !s.is_empty()) {
+        runner_args.push("--party-voice-url".into());
+        runner_args.push(url.to_string());
+    }
+    if !preset.inject_world_lore {
+        runner_args.push("--no-world-lore".into());
+    }
+    if let Some(src) = &preset.source_path {
+        runner_args.push("--prompt-file".into());
+        runner_args.push(src.to_string_lossy().to_string());
+    }
+    if let Some(mem) = memory_dir {
+        runner_args.push("--memory-dir".into());
+        runner_args.push(mem.to_string_lossy().to_string());
+    }
+
+    let mut runner_env = BTreeMap::new();
+    runner_env.insert("PYTHONUNBUFFERED".into(), "1".into());
+    runner_env.insert("H2T_AGENT_PRESET".into(), preset.id.clone());
+    runner_env.insert("H2T_VOICE_PACK".into(), voice_pack_id.to_string());
+    runner_env.insert(
+        "H2T_AGENT_BRIDGE_DIR".into(),
+        agent_bridge_dir.to_string_lossy().to_string(),
+    );
+    if let Some(agy_bin) = runtime_report
+        .runtimes
+        .iter()
+        .find(|r| r.id == "antigravity" && r.installed)
+        .and_then(|r| r.executable_path.as_ref())
+    {
+        runner_env.insert(
+            "H2T_AGY_BIN".into(),
+            agy_bin.to_string_lossy().to_string(),
+        );
+    }
+
+    let py_buf = py_exe.to_path_buf();
+    ProcessLaunchSpec {
+        role: "agent_runner".into(),
+        label: format!("AgentPlayer Dual-Brain Runner ({effective_ai_name})"),
+        command_line_preview: format_command_preview(&py_buf, &runner_args),
+        executable: py_buf,
+        args: runner_args,
+        env: runner_env,
+    }
+}
+
+/// Builds an optional `agent_runner` (`run_dual_brain.py` + `agy`) spec for a room with AI,
+/// gracefully returning `(None, "fallback_builtin_lua: <reason>")` if `agy`, `python`, or
+/// `run_dual_brain.py` is unavailable.
+#[allow(clippy::too_many_arguments)]
+pub fn maybe_build_room_agent_runner_spec(
+    with_ai: bool,
+    preset: &AgentPreset,
+    ai_display_name: &str,
+    voice_pack_id: &str,
+    agent_bridge_dir: &Path,
+    repo_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+    web_bind: Option<&str>,
+    web_port: Option<u16>,
+    memory_dir: Option<&Path>,
+) -> H2tResult<(Option<ProcessLaunchSpec>, String)> {
+    let runtime_report = check_agent_runtime();
+    let python_exe = find_python_executable();
+    maybe_build_room_agent_runner_spec_with_probe(
+        with_ai,
+        preset,
+        ai_display_name,
+        voice_pack_id,
+        agent_bridge_dir,
+        repo_dir,
+        exe_dir,
+        web_bind,
+        web_port,
+        memory_dir,
+        &runtime_report,
+        python_exe.as_deref(),
+    )
+}
+
+/// Deterministic probe-injected variant of `maybe_build_room_agent_runner_spec` for unit tests.
+#[allow(clippy::too_many_arguments)]
+pub fn maybe_build_room_agent_runner_spec_with_probe(
+    with_ai: bool,
+    preset: &AgentPreset,
+    ai_display_name: &str,
+    voice_pack_id: &str,
+    agent_bridge_dir: &Path,
+    repo_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+    web_bind: Option<&str>,
+    web_port: Option<u16>,
+    memory_dir: Option<&Path>,
+    runtime_report: &RuntimeCheckReport,
+    python_exe: Option<&Path>,
+) -> H2tResult<(Option<ProcessLaunchSpec>, String)> {
+    if !with_ai {
+        return Ok((None, "ai_disabled".to_string()));
+    }
+    ensure_not_saved_games(agent_bridge_dir)?;
+    if let Some(mem) = memory_dir {
+        ensure_not_saved_games(mem)?;
+    }
+
+    let Some(runner_script) = resolve_dual_brain_script(repo_dir, exe_dir) else {
+        return Ok((
+            None,
+            "fallback_builtin_lua: run_dual_brain.py not found".to_string(),
+        ));
+    };
+
+    if !runtime_report.antigravity_ready {
+        return Ok((
+            None,
+            "fallback_builtin_lua: antigravity (agy) runtime not installed".to_string(),
+        ));
+    }
+
+    let Some(py_exe) = python_exe else {
+        return Ok((
+            None,
+            "fallback_builtin_lua: python executable not found on PATH".to_string(),
+        ));
+    };
+
+    let party_voice_url = web_port.map(|port| {
+        let host = web_bind
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "0.0.0.0")
+            .unwrap_or("127.0.0.1");
+        format!("http://{host}:{port}")
+    });
+
+    let spec = build_agent_runner_spec(
+        py_exe,
+        &runner_script,
+        preset,
+        ai_display_name,
+        voice_pack_id,
+        agent_bridge_dir,
+        party_voice_url.as_deref(),
+        memory_dir,
+        runtime_report,
+    );
+    Ok((Some(spec), "agy_connected".to_string()))
 }
 
 // ============================================================================
@@ -1245,6 +1468,8 @@ pub struct InstanceConfigOverrides {
     pub ai_preferred_range: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_primary_skill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_bridge_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1259,6 +1484,8 @@ pub struct PreparedInstance {
     pub config_lua_path: PathBuf,
     pub saved_games_dir: PathBuf,
     pub h2t_save_dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_bridge_dir: Option<PathBuf>,
     pub content_linked: bool,
 }
 
@@ -1685,6 +1912,12 @@ pub fn render_instance_config_lua(
             ));
         }
     }
+    if let Some(bridge_dir) = &ov.agent_bridge_dir {
+        out.push_str(&format!(
+            "config.agentBridgeDir = \"{}\"\n",
+            escape_lua_string(&bridge_dir.to_string_lossy())
+        ));
+    }
     out.push_str("return config\n");
     out
 }
@@ -1877,10 +2110,16 @@ pub fn prepare_isolated_instance(
     ensure_not_saved_games(&saved_games_root)?;
     ensure_not_saved_games(&saved_games_app_dir)?;
     ensure_not_saved_games(&h2t_save_dir)?;
+    if let Some(bridge_dir) = overrides.agent_bridge_dir.as_ref() {
+        ensure_not_saved_games(bridge_dir)?;
+    }
 
     fs::create_dir_all(&instance_ship)?;
     fs::create_dir_all(&saved_games_app_dir)?;
     fs::create_dir_all(&h2t_save_dir)?;
+    if let Some(bridge_dir) = overrides.agent_bridge_dir.as_ref() {
+        fs::create_dir_all(bridge_dir)?;
+    }
 
     // 1. Populate Ship/ via hard link (falling back to copy) for top-level retail Ship files.
     // Never hardlink d3d12.dll or steam_appid.txt so Step 2 always writes an independent copy
@@ -1966,6 +2205,7 @@ pub fn prepare_isolated_instance(
         config_lua_path,
         saved_games_dir: saved_games_root,
         h2t_save_dir,
+        agent_bridge_dir: overrides.agent_bridge_dir.clone(),
         content_linked,
     })
 }
@@ -2116,6 +2356,18 @@ pub fn assemble_launch_plan(
             None
         };
 
+        let agent_bridge_dir = if is_ai_role {
+            let bridge_path = readiness
+                .work_dir
+                .join("instances")
+                .join(role_dir_name)
+                .join("AgentBridge");
+            ensure_not_saved_games(&bridge_path)?;
+            Some(bridge_path)
+        } else {
+            None
+        };
+
         let overrides = InstanceConfigOverrides {
             role: lua_role.to_string(),
             player_name: inst_name,
@@ -2136,6 +2388,7 @@ pub fn assemble_launch_plan(
             ai_preset: ai_preset_val,
             ai_preferred_range,
             ai_primary_skill,
+            agent_bridge_dir,
         };
 
         let prepared = prepare_isolated_instance(
@@ -2162,6 +2415,12 @@ pub fn assemble_launch_plan(
             "H2T_INSTANCE_ID".to_string(),
             prepared.role_dir_name.clone(),
         );
+        if let Some(bridge_dir) = prepared.agent_bridge_dir.as_ref() {
+            proc_spec.env.insert(
+                "H2T_AGENT_BRIDGE_DIR".to_string(),
+                bridge_dir.to_string_lossy().to_string(),
+            );
+        }
         proc_spec.env.insert("rom_enabled".to_string(), "true".to_string());
         let isolated_ship_str = prepared.ship_dir.to_string_lossy().to_string();
         proc_spec.env.insert("rom_modding_root_folder".to_string(), isolated_ship_str.clone());
@@ -2365,7 +2624,20 @@ fn spawn_single_process(spec: &ProcessLaunchSpec, logs_dir: &Path) -> H2tResult<
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
 
-    if let Some(work_parent) = spec.executable.parent() {
+    #[cfg(target_os = "windows")]
+    if spec.role == "agent_runner" {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    if spec.role == "agent_runner" {
+        if let Some(bridge_dir) = spec.env.get("H2T_AGENT_BRIDGE_DIR").map(PathBuf::from) {
+            if bridge_dir.is_dir() {
+                cmd.current_dir(&bridge_dir);
+            }
+        }
+    } else if let Some(work_parent) = spec.executable.parent() {
         if work_parent.is_dir() {
             cmd.current_dir(work_parent);
         }

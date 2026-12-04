@@ -19,13 +19,17 @@ use h2t_core::lobby::{
     GameJoinTarget, LobbyRoomClient, LobbyRoomServer, RoomCreateOptions, RoomSnapshot,
     DEFAULT_ROOM_PORT, DEFAULT_STALE_MEMBER_MS,
 };
+use h2t_core::ring_log::{
+    append_launcher_log, read_launcher_logs, LauncherLogEntry, LauncherLogInput,
+};
 use h2t_core::room::{
     assemble_launch_plan, build_agent_launch_plan, build_invite_bundle, check_launch_readiness,
-    default_mod_search_dirs, fetch_authority_save_progress, parse_join_uri, plan_host, plan_join,
-    plan_lobby_client_processes, poll_authority_lobby_status, send_authority_steam_action,
-    spawn_launch_plan, AgentLaunchPlan, ConnectionMode, HostOptions, InviteBundle, JoinOptions,
-    LaunchPlan, LaunchReadinessReport, LobbyLiveStatus, LobbyMemberInfo, ParsedJoinUri,
-    RunningSession, SessionStatusReport, MOD_CACHE_SUBDIR,
+    default_mod_search_dirs, fetch_authority_save_progress, maybe_build_room_agent_runner_spec,
+    parse_join_uri, plan_host, plan_join, plan_lobby_client_processes,
+    poll_authority_lobby_status, send_authority_steam_action, spawn_launch_plan, AgentLaunchPlan,
+    ConnectionMode, HostOptions, InviteBundle, JoinOptions, LaunchPlan, LaunchReadinessReport,
+    LobbyLiveStatus, LobbyMemberInfo, ParsedJoinUri, PreparedInstance, RunningSession,
+    SessionStatusReport, MOD_CACHE_SUBDIR,
 };
 use h2t_core::runtime::{
     check_runtimes, install_runtime_live, RuntimeCheckReport, RuntimeInstallOptions,
@@ -553,6 +557,118 @@ pub struct HostRequest {
     pub dry_run: bool,
 }
 
+fn record_gui_log(
+    config_dir: Option<&Path>,
+    action: &str,
+    cli_equiv: String,
+    ok: bool,
+    summary: String,
+    error: Option<&str>,
+) {
+    let owned_dir;
+    let dir = match config_dir {
+        Some(d) => d,
+        None => match resolve_config_dir(None) {
+            Ok(d) => {
+                owned_dir = d;
+                &owned_dir
+            }
+            Err(_) => return,
+        },
+    };
+    let _ = append_launcher_log(
+        dir,
+        LauncherLogInput {
+            source: "gui".to_string(),
+            action: action.to_string(),
+            cli_equiv,
+            ok,
+            summary,
+            error: error.map(ToString::to_string),
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn maybe_append_room_agent_runner(
+    assembled: &mut LaunchPlan,
+    prepared: &[PreparedInstance],
+    with_ai: bool,
+    ai_preset_id: &str,
+    ai_name: Option<&str>,
+    cfg: &LauncherConfig,
+    repo_root: &Path,
+    work_dir: &Path,
+    web_bind: &str,
+    web_port: u16,
+) -> String {
+    if !with_ai {
+        return "ai_disabled".to_string();
+    }
+    let Ok(preset) = agent::find_preset(ai_preset_id, &cfg.custom_presets) else {
+        return format!("fallback_builtin_lua: preset {ai_preset_id:?} not found");
+    };
+    let bridge_dir = prepared
+        .iter()
+        .find(|p| p.role_dir_name == "ai-guest")
+        .and_then(|p| p.agent_bridge_dir.clone())
+        .unwrap_or_else(|| work_dir.join("instances").join("ai-guest").join("AgentBridge"));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let ai_display = ai_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&preset.name_zh);
+    match maybe_build_room_agent_runner_spec(
+        true,
+        &preset,
+        ai_display,
+        &cfg.voice.equipped_pack_id,
+        &bridge_dir,
+        Some(repo_root),
+        exe_dir.as_deref(),
+        Some(web_bind),
+        Some(web_port),
+        cfg.memory.workspace_dir.as_deref(),
+    ) {
+        Ok((Some(spec), status)) => {
+            if let Some(ai_idx) = assembled.processes.iter().position(|p| p.role == "ai_client") {
+                assembled.processes.insert(ai_idx + 1, spec);
+            } else {
+                assembled.processes.push(spec);
+            }
+            status
+        }
+        Ok((None, reason)) => reason,
+        Err(err) => format!("fallback_builtin_lua: {err}"),
+    }
+}
+
+fn format_host_cli_equiv(
+    mode: &str,
+    save_id: Option<&str>,
+    with_client: bool,
+    with_ai: bool,
+    launch: bool,
+) -> String {
+    let mut parts = vec!["h2t room host".to_string(), "--mode".to_string(), mode.to_string()];
+    if let Some(sid) = save_id.filter(|s| !s.trim().is_empty()) {
+        parts.push("--save-id".to_string());
+        parts.push(sid.to_string());
+    }
+    if with_client {
+        parts.push("--with-client".to_string());
+    }
+    if with_ai {
+        parts.push("--with-ai".to_string());
+    }
+    if launch {
+        parts.push("--launch".to_string());
+    }
+    parts.join(" ")
+}
+
 #[tauri::command]
 fn cmd_list_room_saves() -> Result<Vec<RoomSaveInfo>, String> {
     let (config_dir, _cfg, _repo) = load_ctx()?;
@@ -562,13 +678,69 @@ fn cmd_list_room_saves() -> Result<Vec<RoomSaveInfo>, String> {
 #[tauri::command]
 fn cmd_create_room_save(name: String) -> Result<RoomSaveInfo, String> {
     let (config_dir, _cfg, _repo) = load_ctx()?;
-    create_room_save(&config_dir, &name).map_err(map_err)
+    let cli_equiv = format!("h2t save create {:?}", name.trim());
+    match create_room_save(&config_dir, &name) {
+        Ok(info) => {
+            record_gui_log(
+                Some(&config_dir),
+                "create_room_save",
+                cli_equiv,
+                true,
+                format!("Created room save {} ({})", info.id, info.name),
+                None,
+            );
+            Ok(info)
+        }
+        Err(err) => {
+            let msg = map_err(err);
+            record_gui_log(
+                Some(&config_dir),
+                "create_room_save",
+                cli_equiv,
+                false,
+                "Failed creating room save".to_string(),
+                Some(&msg),
+            );
+            Err(msg)
+        }
+    }
 }
 
 #[tauri::command]
 fn cmd_delete_room_save(save_id: String) -> Result<(), String> {
     let (config_dir, _cfg, _repo) = load_ctx()?;
-    delete_room_save(&config_dir, &save_id).map_err(map_err)
+    let cli_equiv = format!("h2t save delete {}", save_id.trim());
+    match delete_room_save(&config_dir, &save_id) {
+        Ok(()) => {
+            record_gui_log(
+                Some(&config_dir),
+                "delete_room_save",
+                cli_equiv,
+                true,
+                format!("Deleted room save {}", save_id.trim()),
+                None,
+            );
+            Ok(())
+        }
+        Err(err) => {
+            let msg = map_err(err);
+            record_gui_log(
+                Some(&config_dir),
+                "delete_room_save",
+                cli_equiv,
+                false,
+                format!("Failed deleting room save {}", save_id.trim()),
+                Some(&msg),
+            );
+            Err(msg)
+        }
+    }
+}
+
+#[tauri::command]
+fn cmd_get_launcher_logs(tail: Option<usize>) -> Result<Vec<LauncherLogEntry>, String> {
+    let (config_dir, _cfg, _repo) = load_ctx()?;
+    read_launcher_logs(&config_dir, tail).map_err(map_err)
 }
 
 #[tauri::command]
@@ -778,7 +950,7 @@ async fn cmd_launch_host(
         } else {
             "127.0.0.1"
         };
-        let (assembled, _prepared) = assemble_launch_plan(
+        let (mut assembled, prepared) = assemble_launch_plan(
             &plan,
             &readiness,
             &player_display_name,
@@ -792,8 +964,53 @@ async fn cmd_launch_host(
         )
         .map_err(map_err)?;
 
-        let mut session = spawn_launch_plan(&assembled, &work_dir.join("logs")).map_err(map_err)?;
+        let agent_runner_status = maybe_append_room_agent_runner(
+            &mut assembled,
+            &prepared,
+            req.with_ai,
+            &ai_preset,
+            ai_display_name.as_deref(),
+            &cfg,
+            &repo_root,
+            &work_dir,
+            &cfg.room.web_bind,
+            web_port,
+        );
+
+        let cli_equiv = format_host_cli_equiv(
+            mode.as_str(),
+            Some(&resolved_save.id),
+            req.with_client,
+            req.with_ai,
+            true,
+        );
+        let mut session = match spawn_launch_plan(&assembled, &work_dir.join("logs")) {
+            Ok(s) => s,
+            Err(err) => {
+                let msg = map_err(err);
+                record_gui_log(
+                    Some(&config_dir),
+                    "launch_host",
+                    cli_equiv,
+                    false,
+                    format!("Failed launching host (agent_runner={agent_runner_status})"),
+                    Some(&msg),
+                );
+                return Err(msg);
+            }
+        };
         let report = session.poll_status();
+        record_gui_log(
+            Some(&config_dir),
+            "launch_host",
+            cli_equiv,
+            true,
+            format!(
+                "Launched host (save={}, running={}, agent_runner={agent_runner_status})",
+                resolved_save.id, report.running_count
+            ),
+            None,
+        );
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
         guard.session = Some(session);
         guard.lobby_meta = Some(ActiveLobbyMeta {
@@ -966,6 +1183,8 @@ async fn cmd_create_lobby(
         guard.guest_last_snapshot = None;
         guard.last_save_sync_at = None;
         guard.last_save_sync_sig = None;
+        let save_id_str = resolved_save.id.clone();
+        let save_name_str = resolved_save.name.clone();
         guard.lobby_meta = Some(ActiveLobbyMeta {
             mode,
             player_port,
@@ -986,7 +1205,23 @@ async fn cmd_create_lobby(
             save_name: Some(resolved_save.name),
             h2t_save_dir: Some(resolved_save.dir),
         });
-        Ok(current_session_report_locked(&mut guard))
+        let report = current_session_report_locked(&mut guard);
+        drop(guard);
+        record_gui_log(
+            Some(&config_dir),
+            "create_lobby",
+            format_host_cli_equiv(mode.as_str(), Some(&save_id_str), false, req.with_ai, false),
+            true,
+            format!(
+                "Created lobby (mode={}, save={} / {}, withAi={})",
+                mode.as_str(),
+                save_id_str,
+                save_name_str,
+                req.with_ai
+            ),
+            None,
+        );
+        Ok(report)
     })
     .await
 }
@@ -1057,10 +1292,31 @@ async fn cmd_join_room(
             if let Some(ss) = guard.steam_session.as_mut() {
                 ss.set_member_has_game(has_game);
                 ss.set_member_ready(false);
-                ss.join_lobby(&lobby_id).map_err(map_err)?;
+                if let Err(err) = ss.join_lobby(&lobby_id) {
+                    let msg = map_err(err);
+                    record_gui_log(
+                        Some(&config_dir),
+                        "join_room",
+                        format!("h2t room join --uri {:?}", trimmed),
+                        false,
+                        format!("Failed joining Steam lobby {lobby_id}"),
+                        Some(&msg),
+                    );
+                    return Err(msg);
+                }
                 let _ = ss.poll();
             }
-            return Ok(current_session_report_locked(&mut guard));
+            let report = current_session_report_locked(&mut guard);
+            drop(guard);
+            record_gui_log(
+                Some(&config_dir),
+                "join_room",
+                format!("h2t room join --uri {:?}", trimmed),
+                true,
+                format!("Joined Steam pre-game lobby {lobby_id}"),
+                None,
+            );
+            return Ok(report);
         }
 
         let steam_name = shared.lock().ok().and_then(|g| {
@@ -1070,15 +1326,39 @@ async fn cmd_join_room(
                 .map(ToString::to_string)
         });
         let join_display_name = resolve_player_display_name(&cfg, steam_name.as_deref());
-        let (client, snapshot) =
-            LobbyRoomClient::join(trimmed, &join_display_name, has_game).map_err(map_err)?;
+        let (client, snapshot) = match LobbyRoomClient::join(trimmed, &join_display_name, has_game) {
+            Ok(pair) => pair,
+            Err(err) => {
+                let msg = map_err(err);
+                record_gui_log(
+                    Some(&config_dir),
+                    "join_room",
+                    format!("h2t room join --uri {:?}", trimmed),
+                    false,
+                    "Failed joining native room".to_string(),
+                    Some(&msg),
+                );
+                return Err(msg);
+            }
+        };
 
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        let room_id = snapshot.room_id.clone();
         guard.guest_room = Some(client);
         guard.guest_last_snapshot = Some(snapshot);
         guard.host_room = None;
         guard.lobby_meta = None;
-        Ok(current_session_report_locked(&mut guard))
+        let report = current_session_report_locked(&mut guard);
+        drop(guard);
+        record_gui_log(
+            Some(&config_dir),
+            "join_room",
+            format!("h2t room join --uri {:?}", trimmed),
+            true,
+            format!("Joined launcher room {room_id}"),
+            None,
+        );
+        Ok(report)
     })
     .await
 }
@@ -1117,6 +1397,15 @@ async fn cmd_toggle_room_ready(
                 ss.poll()
             });
             let fallback_err = guard.steam_init_error.clone();
+            drop(guard);
+            record_gui_log(
+                None,
+                "toggle_room_ready",
+                format!("h2t room ready --state {next}"),
+                true,
+                format!("Host ready={next}"),
+                None,
+            );
             return Ok(snapshot_to_lobby_status(
                 &snap,
                 true,
@@ -1135,6 +1424,15 @@ async fn cmd_toggle_room_ready(
                 .poll_heartbeat(Some(next), None)
                 .map_err(map_err)?;
             guard.guest_last_snapshot = Some(snap.clone());
+            drop(guard);
+            record_gui_log(
+                None,
+                "toggle_room_ready",
+                format!("h2t room ready --state {next}"),
+                true,
+                format!("Guest ready={next}"),
+                None,
+            );
             return Ok(snapshot_to_lobby_status(
                 &snap,
                 false,
@@ -1150,6 +1448,15 @@ async fn cmd_toggle_room_ready(
                 let next = ready.unwrap_or(!ss.my_ready());
                 ss.set_member_ready(next);
                 let snap = ss.poll();
+                drop(guard);
+                record_gui_log(
+                    None,
+                    "toggle_room_ready",
+                    format!("h2t room ready --state {next}"),
+                    true,
+                    format!("Steam guest ready={next}"),
+                    None,
+                );
                 return Ok(steam_guest_snapshot_to_lobby_status(&snap, game_client_running));
             }
         }
@@ -1625,6 +1932,15 @@ async fn cmd_lobby_steam_action(
                 .as_ref()
                 .map(|hr| hr.snapshot())
                 .unwrap_or(snap);
+            drop(guard);
+            record_gui_log(
+                None,
+                "lobby_steam_action",
+                format!("h2t room steam-action {act}"),
+                fallback_err.is_none(),
+                format!("Steam lobby action {act}"),
+                fallback_err.as_deref(),
+            );
             return Ok(snapshot_to_lobby_status(
                 &updated_snap,
                 true,
@@ -1688,6 +2004,14 @@ async fn cmd_lobby_steam_action(
         if status.error.is_none() {
             status.error = action_error;
         }
+        record_gui_log(
+            None,
+            "lobby_steam_action",
+            format!("h2t room steam-action {}", action.trim()),
+            status.error.is_none(),
+            format!("Authority Steam action {}", action.trim()),
+            status.error.as_deref(),
+        );
         Ok(status)
     })
     .await
@@ -1724,12 +2048,41 @@ async fn cmd_invite_steam_friend(
     run_blocking(move || {
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
         let Some(ss) = guard.steam_session.as_mut() else {
-            return Err(map_err(H2tError::validation(
+            let msg = map_err(H2tError::validation(
                 "steam_not_connected",
                 "Steam is not connected in this room",
-            )));
+            ));
+            record_gui_log(
+                None,
+                "invite_steam_friend",
+                format!("h2t room steam-invite {}", steam_id64.trim()),
+                false,
+                "Steam invite failed: not connected".to_string(),
+                Some(&msg),
+            );
+            return Err(msg);
         };
-        ss.invite_friend(&steam_id64).map_err(map_err)
+        let res = ss.invite_friend(&steam_id64).map_err(map_err);
+        drop(guard);
+        match &res {
+            Ok(sent) => record_gui_log(
+                None,
+                "invite_steam_friend",
+                format!("h2t room steam-invite {}", steam_id64.trim()),
+                true,
+                format!("Invited Steam friend {} (sent={sent})", steam_id64.trim()),
+                None,
+            ),
+            Err(err) => record_gui_log(
+                None,
+                "invite_steam_friend",
+                format!("h2t room steam-invite {}", steam_id64.trim()),
+                false,
+                format!("Failed inviting Steam friend {}", steam_id64.trim()),
+                Some(err),
+            ),
+        }
+        res
     })
     .await
 }
@@ -1977,7 +2330,17 @@ async fn cmd_start_lobby_game(
                 spawn_launch_plan(&assembled, &work_dir.join("logs")).map_err(map_err)?;
             let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
             guard.session = Some(session);
-            return Ok(current_session_report_locked(&mut guard));
+            let report = current_session_report_locked(&mut guard);
+            drop(guard);
+            record_gui_log(
+                Some(&config_dir),
+                "start_lobby_game",
+                format!("h2t room join --uri {:?} --launch", target.connect_uri),
+                true,
+                format!("Guest launched game into {}", target.connect_uri),
+                None,
+            );
+            return Ok(report);
         }
 
         // Host path: start game processes on demand (and broadcast GameJoinTarget to room members)
@@ -2092,7 +2455,7 @@ async fn cmd_start_lobby_game(
             if let Some(an) = effective_ai_name.as_deref() {
                 stamp_ai_name_on_plan(&mut plan, an, &opts.ai_preset_id, &cfg);
             }
-            let (assembled, _prepared) = assemble_launch_plan(
+            let (mut assembled, prepared) = assemble_launch_plan(
                 &plan,
                 &readiness,
                 &host_display_name,
@@ -2105,8 +2468,40 @@ async fn cmd_start_lobby_game(
                 steam_host_id.as_deref(),
             )
             .map_err(map_err)?;
-            let session = spawn_launch_plan(&assembled, &meta.work_dir.join("logs"))
-                .map_err(map_err)?;
+            let agent_runner_status = maybe_append_room_agent_runner(
+                &mut assembled,
+                &prepared,
+                effective_with_ai,
+                &opts.ai_preset_id,
+                effective_ai_name.as_deref(),
+                &cfg,
+                &repo_root,
+                &meta.work_dir,
+                &meta.web_bind,
+                meta.web_port,
+            );
+            let cli_equiv = format_host_cli_equiv(
+                meta.mode.as_str(),
+                meta.save_id.as_deref(),
+                true,
+                effective_with_ai,
+                true,
+            );
+            let session = match spawn_launch_plan(&assembled, &meta.work_dir.join("logs")) {
+                Ok(s) => s,
+                Err(err) => {
+                    let msg = map_err(err);
+                    record_gui_log(
+                        Some(&config_dir),
+                        "start_lobby_game",
+                        cli_equiv,
+                        false,
+                        format!("Failed starting game from lobby (agent_runner={agent_runner_status})"),
+                        Some(&msg),
+                    );
+                    return Err(msg);
+                }
+            };
 
             let (target_mode, connect_uri) = if let (Some(lid), Some(hid)) =
                 (steam_lobby_id.as_deref(), steam_host_id.as_deref())
@@ -2152,7 +2547,21 @@ async fn cmd_start_lobby_game(
                     });
                 }
             }
-            return Ok(current_session_report_locked(&mut guard));
+            let report = current_session_report_locked(&mut guard);
+            drop(guard);
+            record_gui_log(
+                Some(&config_dir),
+                "start_lobby_game",
+                cli_equiv,
+                true,
+                format!(
+                    "Started lobby game (save={}, running={}, agent_runner={agent_runner_status})",
+                    meta.save_id.as_deref().unwrap_or("default"),
+                    report.running_count
+                ),
+                None,
+            );
+            return Ok(report);
         }
 
         // Authority is already running: append foreground client (+ optional AI) without restarting authority.
@@ -2211,7 +2620,7 @@ async fn cmd_start_lobby_game(
         if let Some(an) = effective_ai_name.as_deref() {
             stamp_ai_name_on_plan(&mut client_only_plan, an, &opts.ai_preset_id, &cfg);
         }
-        let (assembled, _prepared) = assemble_launch_plan(
+        let (mut assembled, prepared) = assemble_launch_plan(
             &client_only_plan,
             &readiness,
             &host_display_name,
@@ -2224,6 +2633,25 @@ async fn cmd_start_lobby_game(
             live_host_steam_id.as_deref(),
         )
         .map_err(map_err)?;
+        let agent_runner_status = maybe_append_room_agent_runner(
+            &mut assembled,
+            &prepared,
+            effective_with_ai,
+            &opts.ai_preset_id,
+            effective_ai_name.as_deref(),
+            &cfg,
+            &repo_root,
+            &meta.work_dir,
+            &meta.web_bind,
+            meta.web_port,
+        );
+        let cli_equiv = format_host_cli_equiv(
+            meta.mode.as_str(),
+            meta.save_id.as_deref(),
+            true,
+            effective_with_ai,
+            true,
+        );
 
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
         let Some(session) = guard.session.as_mut() else {
@@ -2233,9 +2661,34 @@ async fn cmd_start_lobby_game(
             )));
         };
         if !session.has_alive_role("client") {
-            session.append_specs(&assembled.processes).map_err(map_err)?;
+            if let Err(err) = session.append_specs(&assembled.processes) {
+                let msg = map_err(err);
+                drop(guard);
+                record_gui_log(
+                    Some(&config_dir),
+                    "start_lobby_game",
+                    cli_equiv,
+                    false,
+                    format!("Failed appending client/AI (agent_runner={agent_runner_status})"),
+                    Some(&msg),
+                );
+                return Err(msg);
+            }
         }
-        Ok(current_session_report_locked(&mut guard))
+        let report = current_session_report_locked(&mut guard);
+        drop(guard);
+        record_gui_log(
+            Some(&config_dir),
+            "start_lobby_game",
+            cli_equiv,
+            true,
+            format!(
+                "Attached host client/AI to running authority (running={}, agent_runner={agent_runner_status})",
+                report.running_count
+            ),
+            None,
+        );
+        Ok(report)
     })
     .await
 }
@@ -2342,6 +2795,20 @@ async fn cmd_launch_join(
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
         guard.session = Some(session);
         guard.lobby_meta = None;
+        drop(guard);
+        let cli_equiv = if let Some(u) = req.uri.as_deref().filter(|s| !s.trim().is_empty()) {
+            format!("h2t room join --uri {:?} --launch", u.trim())
+        } else {
+            format!("h2t room join --mode {} --launch", mode.as_str())
+        };
+        record_gui_log(
+            Some(&config_dir),
+            "launch_join",
+            cli_equiv,
+            true,
+            format!("Launched join client (mode={}, running={})", mode.as_str(), report.running_count),
+            None,
+        );
         Ok(report)
     })
     .await
@@ -2378,10 +2845,22 @@ async fn cmd_stop_session(
             let _ = guest_room.leave();
         }
         guard.guest_last_snapshot = None;
-        match guard.session.as_mut() {
-            Some(session) => Ok(session.stop_all()),
-            None => Ok(SessionStatusReport::idle()),
-        }
+        guard.last_save_sync_at = None;
+        guard.last_save_sync_sig = None;
+        let report = match guard.session.as_mut() {
+            Some(session) => session.stop_all(),
+            None => SessionStatusReport::idle(),
+        };
+        drop(guard);
+        record_gui_log(
+            None,
+            "stop_session",
+            "h2t room stop".to_string(),
+            true,
+            "Stopped active room and game processes".to_string(),
+            None,
+        );
+        Ok(report)
     })
     .await
 }
@@ -2867,6 +3346,7 @@ pub fn run() {
             cmd_list_room_saves,
             cmd_create_room_save,
             cmd_delete_room_save,
+            cmd_get_launcher_logs,
             cmd_plan_host,
             cmd_launch_host,
             cmd_create_lobby,

@@ -288,6 +288,12 @@ fn probe_candidates(search_dirs: &[PathBuf], base_names: &[&str]) -> (Option<Pat
     (None, checked)
 }
 
+/// Probes whether `antigravity`/`agy` (and optional CLIs `claude`, `codex`) are installed
+/// using the current process environment and standard OS install paths.
+pub fn check_agent_runtime() -> RuntimeCheckReport {
+    check_runtimes(None)
+}
+
 /// Probes whether `antigravity`/`agy` (and optional CLIs `claude`, `codex`) are installed.
 /// Pass `Some(&[...])` for deterministic isolated unit testing.
 pub fn check_runtimes(search_dirs_override: Option<&[PathBuf]>) -> RuntimeCheckReport {
