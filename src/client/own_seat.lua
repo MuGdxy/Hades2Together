@@ -188,12 +188,11 @@ local function forget(own, upTo)
   own.order = keep
 end
 
-local function shift(own, after, dx, dy, da)
+local function shift(own, after, dx, dy)
   for _, s in ipairs(own.order) do
     if s > after then
       local r = own.history[s]
       r.x, r.y = r.x + dx, r.y + dy
-      if da and r.a then r.a = (r.a + da) % 360 end
     end
   end
 end
@@ -288,7 +287,18 @@ function Own.reconcile(own, snap, seat, now, menuOpen)
     if #list > Own.SAMPLES then table.remove(list, 1) end
     if math.abs(da) > own.turn then
       turn = da
-      shift(own, at, 0, 0, da)
+      -- Facing is a convergent target, not an additive integral: only update
+      -- subsequent stationary records still sitting at the old facing so
+      -- actively-turning moving records are never shifted by +da into a spin.
+      local targetA = ent.a % 360
+      for _, s in ipairs(own.order) do
+        if s > at then
+          local r = own.history[s]
+          if r and r.a and not r.moving and math.abs(Own.turn(r.a, rec.a)) <= own.turn then
+            r.a = targetA
+          end
+        end
+      end
     end
   end
   if tpChanged then
@@ -511,9 +521,11 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
       elseif jx then
         moveBy(g, heroId, jx, jy)
       end
-      if action.turn then
+      if action.turn and finite(own.authA) then
         local a = Aim.facing(g, heroId)
-        if a and Aim.face(g, heroId, (a + action.turn) % 360) then own.turns = own.turns + 1 end
+        if a and math.abs(Own.turn(a, own.authA)) > own.turn then
+          if Aim.face(g, heroId, own.authA % 360) then own.turns = own.turns + 1 end
+        end
       end
     end
   end
