@@ -13,7 +13,7 @@
       <div>
         <h1>
           <span data-i18n="app.brand">Hades2Together</span>
-          <span class="badge" data-i18n="app.badge">v0.1.2</span>
+          <span class="badge" id="app-version-badge" data-i18n="app.badge">v0.1.2</span>
         </h1>
         <p class="subtitle" data-i18n="app.subtitle"></p>
       </div>
@@ -227,13 +227,31 @@
         <div class="card mt">
           <h3 data-i18n="update.cardTitle"></h3>
           <p class="update-status-line" id="update-status-text"></p>
-          <label class="check">
-            <input id="update-auto-check" type="checkbox" checked>
-            <span data-i18n="update.autoCheckLabel"></span>
+          <div class="pin-bar" id="update-pin-bar" hidden>
+            <span id="update-pin-text"></span>
+            <button type="button" id="btn-unpin-version" class="btn-sm" data-i18n="update.unpinBtn"></button>
+          </div>
+          <p class="offline-banner" id="update-offline-notice" hidden></p>
+          <div class="checks">
+            <label class="check">
+              <input id="update-auto-check" type="checkbox" checked>
+              <span data-i18n="update.autoCheckLabel"></span>
+            </label>
+            <label class="check">
+              <input id="update-include-prerelease" type="checkbox">
+              <span data-i18n="update.includePrereleaseLabel"></span>
+            </label>
+          </div>
+          <label>
+            <span data-i18n="update.versionSelectLabel"></span>
+            <select id="update-version-select"></select>
           </label>
-          <div class="btn-row">
-            <button id="btn-check-update" class="primary" data-i18n="update.checkBtn"></button>
-            <button id="btn-install-update" disabled data-i18n="update.installBtn"></button>
+          <div class="mod-align-box" id="update-selected-mod" hidden></div>
+          <pre class="console update-notes-preview" id="update-selected-notes" data-i18n="update.notesPlaceholder"></pre>
+          <div class="btn-row mt-sm">
+            <button type="button" id="btn-check-update" class="primary" data-i18n="update.checkBtn"></button>
+            <button type="button" id="btn-switch-version" disabled data-i18n="update.switchBtn"></button>
+            <button type="button" id="btn-rollback-prev" disabled data-i18n="update.rollbackBtn"></button>
           </div>
           <pre class="console" id="update-output" data-i18n="update.outputPlaceholder"></pre>
         </div>
@@ -256,18 +274,21 @@
     </div>
   </div>
 
-  <!-- Launcher self-update confirmation modal -->
+  <!-- Launcher version switch / rollback / update confirmation modal -->
   <div class="modal-backdrop" id="update-modal" hidden role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
     <div class="modal-card">
-      <h3 id="update-modal-title" data-i18n="update.modalTitle"></h3>
+      <h3 id="update-modal-title" data-i18n="update.modalTitleUpgrade"></h3>
       <p id="update-modal-summary"></p>
+      <p class="subtitle" id="update-modal-source"></p>
+      <p class="pin-warning" id="update-modal-pin-note" hidden></p>
+      <div class="mod-align-box" id="update-modal-mod-box" hidden></div>
       <p class="subtitle" data-i18n="update.modalNote"></p>
       <pre class="console" id="update-modal-notes"></pre>
       <pre class="console" id="update-modal-log" hidden></pre>
       <div class="modal-actions">
-        <button id="btn-update-confirm" class="primary" data-i18n="update.modalConfirmBtn"></button>
-        <button id="btn-update-open-page" data-i18n="update.modalOpenBtn"></button>
-        <button id="btn-update-dismiss" data-i18n="update.modalLaterBtn"></button>
+        <button type="button" id="btn-update-confirm" class="primary" data-i18n="update.modalConfirmUpgrade"></button>
+        <button type="button" id="btn-update-open-page" data-i18n="update.modalOpenBtn"></button>
+        <button type="button" id="btn-update-dismiss" data-i18n="update.modalLaterBtn"></button>
       </div>
     </div>
   </div>

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use h2t_core::agent::{self, AgentPreset};
 use h2t_core::appearance::{self, AppearanceCatalog, AppearanceConfig, SeatAppearanceOverride};
@@ -22,8 +22,9 @@ use h2t_core::runtime::{
     RuntimeInstallResult,
 };
 use h2t_core::update::{
-    apply_update_live, check_for_update_live, UpdateApplyOptions, UpdateApplyResult,
-    UpdateCheckOptions, UpdateCheckReport,
+    apply_update_live, check_for_update_live, list_releases_live, resolve_rollback_target_live,
+    ReleaseCatalogReport, ReleaseListOptions, UpdateApplyOptions, UpdateApplyResult,
+    UpdateCheckOptions, UpdateCheckReport, DEFAULT_VERSIONS_SUBDIR,
 };
 use h2t_core::voice::{self, PlaybackMode, VoicePack};
 
@@ -420,27 +421,93 @@ fn cmd_install_agent_runtime(
     install_runtime_live(&opts).map_err(map_err)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherInfo {
+    pub version: String,
+    pub platform: String,
+}
+
+#[tauri::command]
+fn cmd_get_launcher_info() -> Result<LauncherInfo, String> {
+    Ok(LauncherInfo {
+        version: h2t_core::LAUNCHER_VERSION.to_string(),
+        platform: h2t_core::env::current_platform().to_string(),
+    })
+}
+
+#[tauri::command]
+fn cmd_list_releases(include_prerelease: Option<bool>) -> Result<ReleaseCatalogReport, String> {
+    let (config_dir, cfg, _repo) = load_ctx()?;
+    let opts = ReleaseListOptions {
+        current_version: h2t_core::LAUNCHER_VERSION.to_string(),
+        platform: h2t_core::env::current_platform().to_string(),
+        include_prerelease: include_prerelease.unwrap_or(cfg.update.include_prerelease),
+        pinned_version: cfg.update.pinned_version.clone(),
+        versions_dir: Some(config_dir.join(DEFAULT_VERSIONS_SUBDIR)),
+        api_url_override: None,
+    };
+    list_releases_live(&opts).map_err(map_err)
+}
+
 #[tauri::command]
 fn cmd_check_update(include_prerelease: Option<bool>) -> Result<UpdateCheckReport, String> {
-    let (_dir, cfg, _repo) = load_ctx()?;
+    let (config_dir, cfg, _repo) = load_ctx()?;
     let opts = UpdateCheckOptions {
         current_version: h2t_core::LAUNCHER_VERSION.to_string(),
         platform: h2t_core::env::current_platform().to_string(),
         include_prerelease: include_prerelease.unwrap_or(cfg.update.include_prerelease),
+        pinned_version: cfg.update.pinned_version.clone(),
+        versions_dir: Some(config_dir.join(DEFAULT_VERSIONS_SUBDIR)),
         api_url_override: None,
     };
     check_for_update_live(&opts).map_err(map_err)
 }
 
+fn persist_pin_after_apply(
+    config_dir: &PathBuf,
+    cfg: &mut LauncherConfig,
+    res: &UpdateApplyResult,
+    yes: bool,
+    dry_run: bool,
+    pin_on_downgrade: Option<bool>,
+) -> Result<(), String> {
+    if !yes || dry_run || (res.status != "staged" && res.status != "handoff_spawned") {
+        return Ok(());
+    }
+    if res.direction == "downgrade" && pin_on_downgrade != Some(false) {
+        cfg.update.pinned_version = res.target_version.clone();
+        save_config(config_dir, cfg).map_err(map_err)?;
+    } else if res.direction == "upgrade" && cfg.update.pinned_version.is_some() {
+        cfg.update.pinned_version = None;
+        save_config(config_dir, cfg).map_err(map_err)?;
+    }
+    Ok(())
+}
+
+fn maybe_schedule_exit(app: &tauri::AppHandle, res: &UpdateApplyResult) {
+    if res.status == "handoff_spawned" {
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            handle.exit(0);
+        });
+    }
+}
+
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn cmd_apply_update(
     app: tauri::AppHandle,
     yes: bool,
     dry_run: bool,
     include_prerelease: Option<bool>,
     launch_handoff: Option<bool>,
+    target_version: Option<String>,
+    pin_on_downgrade: Option<bool>,
+    force: Option<bool>,
 ) -> Result<UpdateApplyResult, String> {
-    let (config_dir, cfg, _repo) = load_ctx()?;
+    let (config_dir, mut cfg, _repo) = load_ctx()?;
     let install_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|parent| parent.to_path_buf()))
@@ -450,6 +517,60 @@ fn cmd_apply_update(
         current_version: h2t_core::LAUNCHER_VERSION.to_string(),
         platform: h2t_core::env::current_platform().to_string(),
         include_prerelease: include_prerelease.unwrap_or(cfg.update.include_prerelease),
+        yes,
+        dry_run,
+        force: force.unwrap_or(false),
+        staging_dir: config_dir.join("updates"),
+        install_dir,
+        launch_handoff: do_handoff,
+        relaunch: true,
+        wait_pid: if do_handoff {
+            Some(std::process::id())
+        } else {
+            None
+        },
+        expected_sha256: None,
+        api_url_override: None,
+        target_version: target_version.filter(|s| !s.trim().is_empty()),
+        versions_dir: Some(config_dir.join(DEFAULT_VERSIONS_SUBDIR)),
+        max_cached_versions: cfg.update.max_cached_versions,
+        prefer_local_cache: true,
+        pinned_version: cfg.update.pinned_version.clone(),
+    };
+    let res = apply_update_live(&opts).map_err(map_err)?;
+    persist_pin_after_apply(&config_dir, &mut cfg, &res, yes, dry_run, pin_on_downgrade)?;
+    maybe_schedule_exit(&app, &res);
+    Ok(res)
+}
+
+#[tauri::command]
+fn cmd_rollback_update(
+    app: tauri::AppHandle,
+    yes: bool,
+    dry_run: bool,
+    launch_handoff: Option<bool>,
+    pin_on_downgrade: Option<bool>,
+) -> Result<UpdateApplyResult, String> {
+    let (config_dir, mut cfg, _repo) = load_ctx()?;
+    let versions_dir = config_dir.join(DEFAULT_VERSIONS_SUBDIR);
+    let list_opts = ReleaseListOptions {
+        current_version: h2t_core::LAUNCHER_VERSION.to_string(),
+        platform: h2t_core::env::current_platform().to_string(),
+        include_prerelease: cfg.update.include_prerelease,
+        pinned_version: cfg.update.pinned_version.clone(),
+        versions_dir: Some(versions_dir.clone()),
+        api_url_override: None,
+    };
+    let target = resolve_rollback_target_live(&list_opts).map_err(map_err)?;
+    let install_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|parent| parent.to_path_buf()))
+        .unwrap_or_else(|| config_dir.join("bin"));
+    let do_handoff = launch_handoff.unwrap_or(true) && yes && !dry_run;
+    let opts = UpdateApplyOptions {
+        current_version: h2t_core::LAUNCHER_VERSION.to_string(),
+        platform: h2t_core::env::current_platform().to_string(),
+        include_prerelease: cfg.update.include_prerelease,
         yes,
         dry_run,
         force: false,
@@ -464,16 +585,27 @@ fn cmd_apply_update(
         },
         expected_sha256: None,
         api_url_override: None,
+        target_version: Some(target.version),
+        versions_dir: Some(versions_dir),
+        max_cached_versions: cfg.update.max_cached_versions,
+        prefer_local_cache: true,
+        pinned_version: cfg.update.pinned_version.clone(),
     };
     let res = apply_update_live(&opts).map_err(map_err)?;
-    if res.status == "handoff_spawned" {
-        let handle = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(350));
-            handle.exit(0);
-        });
-    }
+    persist_pin_after_apply(&config_dir, &mut cfg, &res, yes, dry_run, pin_on_downgrade)?;
+    maybe_schedule_exit(&app, &res);
     Ok(res)
+}
+
+#[tauri::command]
+fn cmd_set_pinned_version(version: Option<String>) -> Result<LauncherConfig, String> {
+    let (config_dir, mut cfg, _repo) = load_ctx()?;
+    match version.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => set_config_key(&mut cfg, "update.pinned_version", v).map_err(map_err)?,
+        None => cfg.update.pinned_version = None,
+    }
+    save_config(&config_dir, &cfg).map_err(map_err)?;
+    Ok(cfg)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -500,8 +632,12 @@ pub fn run() {
             cmd_debug_report_plan,
             cmd_check_agent_runtime,
             cmd_install_agent_runtime,
+            cmd_get_launcher_info,
+            cmd_list_releases,
             cmd_check_update,
             cmd_apply_update,
+            cmd_rollback_update,
+            cmd_set_pinned_version,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hades2Together Tauri 2 launcher");

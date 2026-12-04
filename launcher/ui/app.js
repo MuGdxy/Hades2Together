@@ -21,9 +21,11 @@
   let cachedAppearance = null;
   let cachedConfig = null;
   let cachedVoices = null;
+  let launcherInfo = null;
   let lastUpdateReport = null;
+  let cachedCatalog = null;
+  let pendingModalAction = null;
   let updateState = "idle"; // idle | checking | ready | failed
-  const CURRENT_VERSION = "0.1.0";
 
   function setJson(elId, data) {
     const el = document.getElementById(elId);
@@ -53,14 +55,273 @@
       : t("env.notFound", { platform: lastEnv.platform });
   }
 
+  function getCurrentVersion() {
+    if (launcherInfo && launcherInfo.version) return launcherInfo.version;
+    if (cachedCatalog && cachedCatalog.currentVersion) return cachedCatalog.currentVersion;
+    if (lastUpdateReport && lastUpdateReport.currentVersion) return lastUpdateReport.currentVersion;
+    const badge = document.getElementById("app-version-badge");
+    if (badge && badge.textContent) {
+      const stripped = badge.textContent.trim().replace(/^v/i, "");
+      if (stripped) return stripped;
+    }
+    return "0.0.0";
+  }
+
+  function getPinnedVersion() {
+    if (cachedConfig && cachedConfig.update && cachedConfig.update.pinnedVersion) {
+      return cachedConfig.update.pinnedVersion;
+    }
+    if (cachedCatalog && cachedCatalog.pinnedVersion) return cachedCatalog.pinnedVersion;
+    if (lastUpdateReport && lastUpdateReport.pinnedVersion) return lastUpdateReport.pinnedVersion;
+    return null;
+  }
+
+  function parseSemVer(raw) {
+    const clean = String(raw || "").trim().replace(/^v/i, "").split("+")[0];
+    const dash = clean.indexOf("-");
+    const core = dash >= 0 ? clean.slice(0, dash) : clean;
+    const pre = dash >= 0 ? clean.slice(dash + 1) : "";
+    const parts = core.split(".").map((n) => Number.parseInt(n, 10));
+    if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return null;
+    return { major: parts[0], minor: parts[1], patch: parts[2], pre: pre || null };
+  }
+
+  function compareSemVer(aRaw, bRaw) {
+    const a = parseSemVer(aRaw);
+    const b = parseSemVer(bRaw);
+    if (!a || !b) return String(aRaw || "").localeCompare(String(bRaw || ""));
+    if (a.major !== b.major) return a.major - b.major;
+    if (a.minor !== b.minor) return a.minor - b.minor;
+    if (a.patch !== b.patch) return a.patch - b.patch;
+    if (!a.pre && !b.pre) return 0;
+    if (!a.pre && b.pre) return 1;
+    if (a.pre && !b.pre) return -1;
+    const ap = a.pre.split(".");
+    const bp = b.pre.split(".");
+    const len = Math.min(ap.length, bp.length);
+    for (let i = 0; i < len; i++) {
+      const an = /^\d+$/.test(ap[i]) ? Number.parseInt(ap[i], 10) : null;
+      const bn = /^\d+$/.test(bp[i]) ? Number.parseInt(bp[i], 10) : null;
+      if (an !== null && bn !== null) {
+        if (an !== bn) return an - bn;
+      } else if (an !== null) {
+        return -1;
+      } else if (bn !== null) {
+        return 1;
+      } else if (ap[i] !== bp[i]) {
+        return ap[i] < bp[i] ? -1 : 1;
+      }
+    }
+    return ap.length - bp.length;
+  }
+
+  function getVersionDirection(currentVer, targetVer) {
+    const cmp = compareSemVer(targetVer, currentVer);
+    if (cmp > 0) return "upgrade";
+    if (cmp < 0) return "downgrade";
+    return "reinstall";
+  }
+
+  function isTrustedGithubUrl(url) {
+    return typeof url === "string" && url.startsWith("https://github.com/MuGdxy/Hades2Together/");
+  }
+
+  function renderModAssetBox(el, modAsset) {
+    if (!el) return;
+    el.textContent = "";
+    if (!modAsset || !modAsset.name) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    const title = document.createElement("div");
+    title.textContent = t("update.modAlignLabel", { name: modAsset.name });
+    el.appendChild(title);
+
+    const links = document.createElement("div");
+    if (isTrustedGithubUrl(modAsset.downloadUrl)) {
+      const dlLink = document.createElement("a");
+      dlLink.href = modAsset.downloadUrl;
+      dlLink.target = "_blank";
+      dlLink.rel = "noopener noreferrer";
+      dlLink.textContent = t("update.modDownloadLink");
+      links.appendChild(dlLink);
+    }
+    if (isTrustedGithubUrl(modAsset.sha256Url)) {
+      const shaLink = document.createElement("a");
+      shaLink.href = modAsset.sha256Url;
+      shaLink.target = "_blank";
+      shaLink.rel = "noopener noreferrer";
+      shaLink.textContent = t("update.modShaLink");
+      links.appendChild(shaLink);
+    }
+    el.appendChild(links);
+
+    const hint = document.createElement("div");
+    hint.className = "subtitle";
+    hint.textContent = t("update.modAlignHint");
+    el.appendChild(hint);
+  }
+
+  function syncVersionBadge() {
+    if (!launcherInfo || !launcherInfo.version) return;
+    const badge = document.getElementById("app-version-badge");
+    if (badge) {
+      badge.textContent = `v${launcherInfo.version}`;
+    }
+  }
+
+  function findRollbackCandidate() {
+    if (!cachedCatalog || !Array.isArray(cachedCatalog.entries)) return null;
+    const cur = getCurrentVersion();
+    for (const entry of cachedCatalog.entries) {
+      if (compareSemVer(entry.version, cur) < 0 && (entry.cachedLocally || entry.asset)) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  function getSelectedCatalogEntry() {
+    const sel = document.getElementById("update-version-select");
+    if (!sel || !cachedCatalog || !Array.isArray(cachedCatalog.entries)) return null;
+    const ver = sel.value;
+    return cachedCatalog.entries.find((e) => e.version === ver) || null;
+  }
+
+  function renderSelectedVersionPreview() {
+    const entry = getSelectedCatalogEntry();
+    const notesEl = document.getElementById("update-selected-notes");
+    const modEl = document.getElementById("update-selected-mod");
+    const switchBtn = document.getElementById("btn-switch-version");
+    if (switchBtn) {
+      switchBtn.disabled = !entry;
+    }
+    if (notesEl) {
+      if (!entry) {
+        notesEl.textContent = t("update.notesPlaceholder");
+      } else {
+        const body = (entry.releaseNotes || "").trim();
+        notesEl.textContent = body ? body.slice(0, 1200) : t("update.modalNotesEmpty");
+      }
+    }
+    renderModAssetBox(modEl, entry ? entry.modAsset : null);
+  }
+
+  function renderVersionSelect() {
+    const sel = document.getElementById("update-version-select");
+    if (!sel) return;
+    const prevValue = sel.value;
+    sel.textContent = "";
+    const entries = cachedCatalog && Array.isArray(cachedCatalog.entries) ? cachedCatalog.entries : [];
+    if (entries.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = t("update.versionEmpty");
+      sel.appendChild(opt);
+      sel.disabled = true;
+      renderSelectedVersionPreview();
+      return;
+    }
+    sel.disabled = false;
+    entries.forEach((entry) => {
+      const tags = [];
+      if (entry.isCurrent) tags.push(`[${t("update.tagCurrent")}]`);
+      if (entry.isLatest) tags.push(`[${t("update.tagLatest")}]`);
+      if (entry.isPinned) tags.push(`[${t("update.tagPinned")}]`);
+      if (entry.cachedLocally) tags.push(`[${t("update.tagCached")}]`);
+      if (entry.prerelease) tags.push(`[${t("update.tagPrerelease")}]`);
+      const dateStr = entry.publishedAt ? String(entry.publishedAt).slice(0, 10) : "";
+      const parts = [`v${entry.version}`];
+      if (tags.length > 0) parts.push(tags.join(" "));
+      if (dateStr) parts.push(`(${dateStr})`);
+      const opt = document.createElement("option");
+      opt.value = entry.version;
+      opt.textContent = parts.join(" ");
+      sel.appendChild(opt);
+    });
+    if (prevValue && entries.some((e) => e.version === prevValue)) {
+      sel.value = prevValue;
+    } else {
+      sel.value = entries[0].version;
+    }
+    renderSelectedVersionPreview();
+  }
+
+  function renderUpdateModalContent() {
+    if (!pendingModalAction) return;
+    const { entry, mode } = pendingModalAction;
+    const cur = getCurrentVersion();
+    const target = entry.version;
+    const titleEl = document.getElementById("update-modal-title");
+    const summaryEl = document.getElementById("update-modal-summary");
+    const sourceEl = document.getElementById("update-modal-source");
+    const pinNoteEl = document.getElementById("update-modal-pin-note");
+    const modBoxEl = document.getElementById("update-modal-mod-box");
+    const notesEl = document.getElementById("update-modal-notes");
+    const confirmBtn = document.getElementById("btn-update-confirm");
+
+    const titleKey =
+      mode === "downgrade"
+        ? "update.modalTitleDowngrade"
+        : mode === "reinstall"
+          ? "update.modalTitleReinstall"
+          : "update.modalTitleUpgrade";
+    const summaryKey =
+      mode === "downgrade"
+        ? "update.modalSummaryDowngrade"
+        : mode === "reinstall"
+          ? "update.modalSummaryReinstall"
+          : "update.modalSummaryUpgrade";
+    const confirmKey =
+      mode === "downgrade"
+        ? "update.modalConfirmDowngrade"
+        : mode === "reinstall"
+          ? "update.modalConfirmReinstall"
+          : "update.modalConfirmUpgrade";
+
+    if (titleEl) titleEl.textContent = t(titleKey);
+    if (summaryEl) summaryEl.textContent = t(summaryKey, { current: cur, target });
+    if (sourceEl) {
+      sourceEl.textContent = entry.cachedLocally
+        ? t("update.modalSourceLocal")
+        : t("update.modalSourceRemote");
+    }
+    if (pinNoteEl) {
+      if (mode === "downgrade") {
+        pinNoteEl.hidden = false;
+        pinNoteEl.textContent = t("update.modalPinNotice", { target });
+      } else {
+        pinNoteEl.hidden = true;
+        pinNoteEl.textContent = "";
+      }
+    }
+    renderModAssetBox(modBoxEl, entry.modAsset || null);
+    if (notesEl) {
+      const body = (entry.releaseNotes || "").trim();
+      notesEl.textContent = body ? body.slice(0, 1200) : t("update.modalNotesEmpty");
+    }
+    if (confirmBtn) confirmBtn.textContent = t(confirmKey);
+  }
+
   function renderUpdateUi() {
+    syncVersionBadge();
+    const cur = getCurrentVersion();
+    const pinned = getPinnedVersion();
     const topBtn = document.getElementById("btn-top-update");
     const statusLine = document.getElementById("update-status-text");
-    const installBtn = document.getElementById("btn-install-update");
+    const pinBar = document.getElementById("update-pin-bar");
+    const pinText = document.getElementById("update-pin-text");
+    const offlineNotice = document.getElementById("update-offline-notice");
+    const rollbackBtn = document.getElementById("btn-rollback-prev");
+
     if (topBtn) {
-      topBtn.classList.remove("has-update", "up-to-date");
+      topBtn.classList.remove("has-update", "up-to-date", "pinned");
       if (updateState === "checking") {
         topBtn.textContent = t("update.topChecking");
+      } else if (pinned) {
+        topBtn.textContent = t("update.topPinned", { version: pinned });
+        topBtn.classList.add("pinned");
       } else if (lastUpdateReport && lastUpdateReport.updateAvailable) {
         topBtn.textContent = t("update.topAvailable", {
           version: lastUpdateReport.latestVersion || "",
@@ -73,54 +334,112 @@
         topBtn.textContent = t("update.topCheck");
       }
     }
+
     if (statusLine) {
       if (updateState === "checking") {
         statusLine.textContent = t("update.statusChecking");
       } else if (updateState === "failed") {
         statusLine.textContent = t("update.statusFailed");
+      } else if (pinned && lastUpdateReport && lastUpdateReport.latestVersion) {
+        statusLine.textContent = t("update.statusPinned", {
+          current: cur,
+          pinned,
+          latest: lastUpdateReport.latestVersion,
+        });
       } else if (lastUpdateReport && lastUpdateReport.updateAvailable) {
         statusLine.textContent = t("update.statusAvailable", {
           latest: lastUpdateReport.latestVersion || "",
-          current: lastUpdateReport.currentVersion || CURRENT_VERSION,
+          current: cur,
         });
       } else if (lastUpdateReport && lastUpdateReport.status === "up_to_date") {
-        statusLine.textContent = t("update.statusUpToDate", {
-          version: lastUpdateReport.currentVersion || CURRENT_VERSION,
-        });
+        statusLine.textContent = t("update.statusUpToDate", { version: cur });
       } else if (lastUpdateReport && lastUpdateReport.status === "no_releases") {
-        statusLine.textContent = t("update.statusNoReleases", {
-          version: lastUpdateReport.currentVersion || CURRENT_VERSION,
-        });
+        statusLine.textContent = t("update.statusNoReleases", { version: cur });
       } else {
-        statusLine.textContent = t("update.statusIdle", { version: CURRENT_VERSION });
+        statusLine.textContent = t("update.statusIdle", { version: cur });
       }
     }
-    if (installBtn) {
-      installBtn.disabled = !(lastUpdateReport && lastUpdateReport.updateAvailable);
+
+    if (pinBar && pinText) {
+      if (pinned) {
+        pinBar.hidden = false;
+        pinText.textContent = t("update.pinBanner", { version: pinned });
+      } else {
+        pinBar.hidden = true;
+        pinText.textContent = "";
+      }
+    }
+
+    if (offlineNotice) {
+      if (cachedCatalog && cachedCatalog.offlineFallback) {
+        offlineNotice.hidden = false;
+        offlineNotice.textContent = t("update.offlineFallback");
+      } else {
+        offlineNotice.hidden = true;
+        offlineNotice.textContent = "";
+      }
+    }
+
+    renderVersionSelect();
+
+    if (rollbackBtn) {
+      rollbackBtn.disabled = !findRollbackCandidate();
+    }
+
+    const modal = document.getElementById("update-modal");
+    if (modal && !modal.hidden && pendingModalAction) {
+      renderUpdateModalContent();
     }
   }
 
-  function openUpdateModal() {
-    if (!lastUpdateReport || !lastUpdateReport.updateAvailable) return;
-    const modal = document.getElementById("update-modal");
-    const summary = document.getElementById("update-modal-summary");
-    const notes = document.getElementById("update-modal-notes");
+  function openVersionModal(entry, viaRollbackCmd = false) {
+    if (!entry || !entry.version) return;
+    const cur = getCurrentVersion();
+    const mode = viaRollbackCmd ? "downgrade" : getVersionDirection(cur, entry.version);
+    pendingModalAction = { entry, mode, viaRollbackCmd };
+    renderUpdateModalContent();
     const log = document.getElementById("update-modal-log");
-    if (summary) {
-      summary.textContent = t("update.modalSummary", {
-        latest: lastUpdateReport.latestVersion || "",
-        current: lastUpdateReport.currentVersion || CURRENT_VERSION,
-      });
-    }
-    if (notes) {
-      const body = (lastUpdateReport.releaseNotes || "").trim();
-      notes.textContent = body ? body.slice(0, 1200) : t("update.modalNotesEmpty");
-    }
     if (log) {
       log.hidden = true;
       log.textContent = "";
     }
+    const modal = document.getElementById("update-modal");
     if (modal) modal.hidden = false;
+  }
+
+  function openLatestUpdateModal() {
+    if (!lastUpdateReport || !lastUpdateReport.updateAvailable || !lastUpdateReport.latestVersion) return;
+    const fromCatalog =
+      cachedCatalog && Array.isArray(cachedCatalog.entries)
+        ? cachedCatalog.entries.find((e) => e.version === lastUpdateReport.latestVersion)
+        : null;
+    const entry = fromCatalog || {
+      version: lastUpdateReport.latestVersion,
+      releaseUrl: lastUpdateReport.releaseUrl,
+      releaseNotes: lastUpdateReport.releaseNotes,
+      cachedLocally: false,
+      asset: lastUpdateReport.asset || null,
+      modAsset: lastUpdateReport.modAsset || null,
+    };
+    openVersionModal(entry, false);
+  }
+
+  async function refreshReleaseCatalog(silent = false) {
+    if (!hasTauri) {
+      renderUpdateUi();
+      return null;
+    }
+    try {
+      const catalog = await invoke("cmd_list_releases", { includePrerelease: null });
+      cachedCatalog = catalog;
+      renderUpdateUi();
+      return catalog;
+    } catch (err) {
+      if (!silent) {
+        setJson("update-output", String(err));
+      }
+      return null;
+    }
   }
 
   async function checkUpdates(silent = false) {
@@ -133,22 +452,33 @@
     }
     updateState = "checking";
     renderUpdateUi();
+
+    let checkErr = null;
     try {
-      const report = await invoke("cmd_check_update", { includePrerelease: null });
-      lastUpdateReport = report;
+      lastUpdateReport = await invoke("cmd_check_update", { includePrerelease: null });
+    } catch (err) {
+      checkErr = err;
+    }
+
+    const catalog = await refreshReleaseCatalog(silent);
+    if (!checkErr || catalog) {
       updateState = "ready";
       renderUpdateUi();
       if (!silent) {
-        setJson("update-output", report);
-        if (report && report.updateAvailable) {
-          openUpdateModal();
+        setJson("update-output", catalog || lastUpdateReport);
+        if (
+          lastUpdateReport &&
+          lastUpdateReport.updateAvailable &&
+          !lastUpdateReport.suppressedByPin
+        ) {
+          openLatestUpdateModal();
         }
       }
-    } catch (err) {
+    } else {
       updateState = silent ? "idle" : "failed";
       renderUpdateUi();
       if (!silent) {
-        setJson("update-output", String(err));
+        setJson("update-output", String(checkErr));
       }
     }
   }
@@ -159,14 +489,23 @@
       return;
     }
     try {
-      const cfg = cachedConfig || (await invoke("cmd_get_config"));
+      const [info, cfg] = await Promise.all([
+        invoke("cmd_get_launcher_info"),
+        cachedConfig ? Promise.resolve(cachedConfig) : invoke("cmd_get_config"),
+      ]);
+      launcherInfo = info;
       cachedConfig = cfg;
       const autoEl = document.getElementById("update-auto-check");
+      const preEl = document.getElementById("update-include-prerelease");
       const autoOn = !(cfg && cfg.update && cfg.update.autoCheck === false);
+      const preOn = Boolean(cfg && cfg.update && cfg.update.includePrerelease);
       if (autoEl) autoEl.checked = autoOn;
+      if (preEl) preEl.checked = preOn;
       renderUpdateUi();
       if (autoOn) {
         checkUpdates(true);
+      } else {
+        refreshReleaseCatalog(true);
       }
     } catch {
       renderUpdateUi();
@@ -559,8 +898,13 @@
     const topUpdateBtn = document.getElementById("btn-top-update");
     if (topUpdateBtn) {
       topUpdateBtn.addEventListener("click", () => {
-        if (lastUpdateReport && lastUpdateReport.updateAvailable) {
-          openUpdateModal();
+        if (
+          lastUpdateReport &&
+          lastUpdateReport.updateAvailable &&
+          !lastUpdateReport.suppressedByPin &&
+          !getPinnedVersion()
+        ) {
+          openLatestUpdateModal();
         } else {
           switchTab("env");
           checkUpdates(false);
@@ -575,10 +919,56 @@
       });
     }
 
-    const installUpdateBtn = document.getElementById("btn-install-update");
-    if (installUpdateBtn) {
-      installUpdateBtn.addEventListener("click", () => {
-        openUpdateModal();
+    const versionSelect = document.getElementById("update-version-select");
+    if (versionSelect) {
+      versionSelect.addEventListener("change", () => {
+        renderSelectedVersionPreview();
+      });
+    }
+
+    const switchVersionBtn = document.getElementById("btn-switch-version");
+    if (switchVersionBtn) {
+      switchVersionBtn.addEventListener("click", () => {
+        const entry = getSelectedCatalogEntry();
+        if (entry) {
+          openVersionModal(entry, false);
+        }
+      });
+    }
+
+    const rollbackPrevBtn = document.getElementById("btn-rollback-prev");
+    if (rollbackPrevBtn) {
+      rollbackPrevBtn.addEventListener("click", () => {
+        const candidate = findRollbackCandidate();
+        if (candidate) {
+          openVersionModal(candidate, true);
+        }
+      });
+    }
+
+    const unpinBtn = document.getElementById("btn-unpin-version");
+    if (unpinBtn) {
+      unpinBtn.addEventListener("click", async () => {
+        if (!hasTauri) return;
+        try {
+          cachedConfig = await invoke("cmd_set_pinned_version", { version: null });
+          if (lastUpdateReport) {
+            lastUpdateReport.pinnedVersion = null;
+            lastUpdateReport.suppressedByPin = false;
+          }
+          if (cachedCatalog) {
+            cachedCatalog.pinnedVersion = null;
+            if (Array.isArray(cachedCatalog.entries)) {
+              cachedCatalog.entries.forEach((e) => {
+                e.isPinned = false;
+              });
+            }
+          }
+          renderUpdateUi();
+          setJson("update-output", cachedConfig.update);
+        } catch (err) {
+          setJson("update-output", String(err));
+        }
       });
     }
 
@@ -597,6 +987,22 @@
       });
     }
 
+    const includePreEl = document.getElementById("update-include-prerelease");
+    if (includePreEl) {
+      includePreEl.addEventListener("change", async (ev) => {
+        if (!hasTauri) return;
+        try {
+          cachedConfig = await invoke("cmd_set_config_key", {
+            key: "update.include_prerelease",
+            value: ev.target.checked ? "true" : "false",
+          });
+          await checkUpdates(false);
+        } catch (err) {
+          setJson("update-output", String(err));
+        }
+      });
+    }
+
     const confirmUpdateBtn = document.getElementById("btn-update-confirm");
     if (confirmUpdateBtn) {
       confirmUpdateBtn.addEventListener("click", async () => {
@@ -607,12 +1013,26 @@
         }
         confirmUpdateBtn.disabled = true;
         try {
-          const res = await invoke("cmd_apply_update", {
-            yes: true,
-            dryRun: false,
-            includePrerelease: null,
-            launchHandoff: true,
-          });
+          const action = pendingModalAction;
+          let res;
+          if (action && action.viaRollbackCmd) {
+            res = await invoke("cmd_rollback_update", {
+              yes: true,
+              dryRun: false,
+              launchHandoff: true,
+              pinOnDowngrade: true,
+            });
+          } else {
+            res = await invoke("cmd_apply_update", {
+              yes: true,
+              dryRun: false,
+              includePrerelease: null,
+              launchHandoff: true,
+              targetVersion: action && action.entry ? action.entry.version : null,
+              pinOnDowngrade: true,
+              force: Boolean(action && action.mode === "reinstall"),
+            });
+          }
           setJson("update-output", res);
           if (res && res.status === "handoff_spawned") {
             if (log) log.textContent = t("update.restarting");
@@ -624,6 +1044,10 @@
             }
           } else if (log) {
             log.textContent = JSON.stringify(res, null, 2);
+          }
+          if (res && (res.status === "staged" || res.status === "handoff_spawned")) {
+            cachedConfig = await invoke("cmd_get_config").catch(() => cachedConfig);
+            renderUpdateUi();
           }
         } catch (err) {
           if (log) log.textContent = String(err);
@@ -637,6 +1061,7 @@
     if (openPageBtn) {
       openPageBtn.addEventListener("click", () => {
         const url =
+          (pendingModalAction && pendingModalAction.entry && pendingModalAction.entry.releaseUrl) ||
           (lastUpdateReport && lastUpdateReport.releaseUrl) ||
           "https://github.com/MuGdxy/Hades2Together/releases";
         window.open(url, "_blank", "noopener,noreferrer");
@@ -648,6 +1073,7 @@
       dismissUpdateBtn.addEventListener("click", () => {
         const modal = document.getElementById("update-modal");
         if (modal) modal.hidden = true;
+        pendingModalAction = null;
       });
     }
   }
