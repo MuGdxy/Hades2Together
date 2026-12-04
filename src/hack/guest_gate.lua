@@ -435,6 +435,9 @@ function Gate.startRoom(state, g, run, room, hub)
   call(state, g, "FadeOut", { Color = g.Color and g.Color.Black or { 0, 0, 0, 1 }, Duration = 0 })
   if not hub then call(state, g, "SetupRoomArt", run, room) end
   camera(state, g, run, hub and {} or room, roomData)
+  -- Engine input blocks survive LoadMap (reset.lua:145); clear any stale
+  -- block from a previous room/hub/presentation before handing control to Own.
+  call(state, g, "RemoveInputBlock", { All = true })
   call(state, g, "RemoveInputBlock", { Name = "StartRoom" })
   call(state, g, "UpdateWeaponMana")
   call(state, g, "RefillMana")

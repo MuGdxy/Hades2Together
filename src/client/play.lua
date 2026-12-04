@@ -112,8 +112,14 @@ function Play:step(game, menuOpen)
       local own = self.own
       -- A test package's CLI script sample (D029, Play.scriptSample), else the local controls.
       local scripted = own and self.scriptSample and self:scriptSample(now, menuOpen)
+      local pausePadSilenced = own and (own.pausePadDriving == true or (own.pauseNeutralUntil ~= nil and now < own.pauseNeutralUntil))
       if scripted then
         state = scripted
+      elseif pausePadSilenced then
+        -- D125: never read back our own localPad pause-tracking stick from
+        -- IsControlDown and echo it upstream to the authority!
+        state = { moveX = 0, moveY = 0, buttons = 0 }
+        if game.localControls then game.localControls.taps = nil end
       elseif not menuOpen then
         -- A failing control read sends the released sample and is raised
         -- after the step's frame went out (the stream never stops on it).
@@ -233,7 +239,7 @@ function Play:ownSent(game, now, state, scripted)
     if own.padEdges and #own.padEdges.queue > 0 then
       own.padEdges.queue = {}
     end
-    if own.padActive and game.SubmitLocalPad then
+    if own.padActive and not own.pausePadDriving and game.SubmitLocalPad then
       own.padSeq = (own.padSeq or 0) + 1
       local accepted = game:SubmitLocalPad({ moveX = 0, moveY = 0, aimX = 0, aimY = 0, buttons = 0 }, own.padSeq)
       if accepted then own.padActive = nil end

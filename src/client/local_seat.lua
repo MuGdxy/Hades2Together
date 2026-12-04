@@ -27,6 +27,27 @@ function Game:UpdateLocalPad()
   return state and (state.failure or state.phase) or "waiting for a started room and hero", state and state.applied
 end
 
+-- D125: production closed-loop local pad driver for authority-paused own-seat
+-- tracking (e.g., seatNav), using the exact same native virtual-pad movement
+-- pipeline as the authority without depending on testpkg.
+function Game:LocalPadReady()
+  local state = self.hostInput
+  return self.localPad ~= nil and type(state) == "table" and state.phase == "ready" and not state.failure
+end
+
+function Game:DriveLocalPad(moveX, moveY, seq)
+  if not self.localPad then return false, "no local pad" end
+  local frame = {
+    seq = seq,
+    moveX = moveX or 0,
+    moveY = moveY or 0,
+    aimX = 0,
+    aimY = 0,
+    buttons = 0,
+  }
+  return HostInput.submit(self, frame)
+end
+
 function Game:PadRoomReady(room)
   if self.localPad then
     if type(room) ~= "table" then return false end

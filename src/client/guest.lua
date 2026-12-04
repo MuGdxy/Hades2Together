@@ -183,9 +183,13 @@ function Guest.frame(state, ctx)
     local newest = view.snaps[#view.snaps]
     local aligned = newest and not loading and room and newest.room.name == room.Name
       and view.alignedInst == newest.room.inst and newest or nil
+    local padDriver = (type(game.LocalPadReady) == "function" and type(game.DriveLocalPad) == "function") and {
+      ready = function() return game:LocalPadReady() end,
+      drive = function(mx, my, seq) return game:DriveLocalPad(mx, my, seq) end,
+    } or nil
     local ownOk, ownErr = pcall(m.Own.frame, own, g, now, aligned, play.seat, game:HeroId(),
       ctx.gui.is_open() or (m.GuestUi and m.GuestUi.modalOpen(view) or false), view,
-      function(values) return game:ApplyOwnHud(values) end)
+      function(values) return game:ApplyOwnHud(values) end, padDriver)
     warn(ctx, state, "ownError", "own seat", ownOk, ownErr)
   end
   if ctx.config.diagnostics == true and now >= state.nextStatus then

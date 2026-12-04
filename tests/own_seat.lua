@@ -480,5 +480,123 @@ test("D125 Play:ownSent suppresses local pad submits while paused and releases l
   eq(submitted[3].moveX, -1)
 end)
 
+test("D125 Own.frame 60Hz closed-loop localPad pause tracking eliminates Move/Stop divergence", function()
+  local own = Own.new()
+  local g = engine(100, 100)
+  local heroTeleports = 0
+  local moveCalls = 0
+  local stopCalls = 0
+  local combatBlocks = {}
+  g.Teleport = function(a)
+    if a.Id == 40000 then
+      heroTeleports = heroTeleports + 1
+      g.pos.x, g.pos.y = a.OffsetX, a.OffsetY
+    end
+  end
+  g.Move = function() moveCalls = moveCalls + 1 end
+  g.Stop = function() stopCalls = stopCalls + 1 end
+  g.ToggleCombatControl = function(keys, enabled, name)
+    combatBlocks[#combatBlocks + 1] = { enabled = enabled, name = name, count = #keys }
+  end
+  g.ClearCombatControlBlock = function(name)
+    combatBlocks[#combatBlocks + 1] = { cleared = true, name = name }
+  end
+
+  local padLog = {}
+  local padDriver = {
+    ready = function() return true end,
+    drive = function(mx, my, seq)
+      padLog[#padLog + 1] = { mx = mx, my = my, seq = seq }
+      -- Simulate physical hero run speed (~8 px per 16ms frame at full stick)
+      g.pos.x = g.pos.x + mx * 8
+      g.pos.y = g.pos.y + my * 8
+      return true
+    end,
+  }
+
+  local function mkSnap(tick, x, y, blk, a)
+    local s = snap(tick, 0, x, y, { hp = 30, mhp = 30, mp = 50, mmp = 50, blk = blk })
+    s.ents[2].a = a or 315
+    return s
+  end
+
+  -- Snapshot 1: authority starts seatNav walk southeast (+24, +24) -> localPad takes over, ZERO Move(), ZERO Teleport!
+  local s1 = mkSnap(10, 124, 124, { "seatNav" }, 315)
+  Own.frame(own, g, 1.000, s1, SEAT, 40000, false, nil, hudWriter(g), padDriver)
+  eq(own.blocked, true)
+  eq(own.blockMode, "pad_drive", "pad_drive mode active for localPad")
+  eq(moveCalls, 0, "did not use AI Move() when localPad ready")
+  eq(heroTeleports, 0, "zero Teleport glide")
+  eq(own.pausePadDriving, true)
+  assert(#padLog == 1 and padLog[1].mx > 0.5 and padLog[1].my > 0.5, "submitted proportional southeast stick")
+
+  -- Intermediate 60Hz frames with NO new snapshot still run closed-loop tracking and converge inside PAUSE_DEADZONE!
+  for step = 1, 8 do
+    Own.frame(own, g, 1.000 + step * 0.016, s1, SEAT, 40000, false, nil, hudWriter(g), padDriver)
+  end
+  local rem = math.sqrt((g.pos.x - 124) ^ 2 + (g.pos.y - 124) ^ 2)
+  assert(rem <= Own.PAUSE_DEADZONE, "converged within PAUSE_DEADZONE: rem=" .. tostring(rem))
+  eq(own.pausePadDriving, nil, "released pad stick once inside deadzone")
+  eq(padLog[#padLog].mx, 0, "neutral release submitted")
+  eq(padLog[#padLog].my, 0, "neutral release submitted")
+  assert(stopCalls >= 1, "Stop braked residual momentum")
+  eq(own.blockMode, "input", "re-engaged full AddInputBlock once stationary")
+
+  -- Unlock cleanly removes all blocks and resets pause state.
+  Own.frame(own, g, 1.200, mkSnap(11, 124, 124, nil, 315), SEAT, 40000, false, nil, hudWriter(g), padDriver)
+  eq(own.blocked, nil)
+  eq(own.pausePadDriving, nil)
+  eq(heroTeleports, 0)
+end)
+
+test("D125 Play:step silences ReadLocalInput while localPad pause tracking is active (no feedback echo)", function()
+  local Play = environment.import("client/play.lua")
+  local now = 10.0
+  local play = Play.new({ gettime = function() return now end }, { playerName = "G1" })
+  local sent = {}
+  play.client = {
+    playerId = 1,
+    seq = 0,
+    streamMark = function() return 0 end,
+    poll = function() return {} end,
+    sendInput = function(self, st)
+      self.seq = self.seq + 1
+      sent[#sent + 1] = { moveX = st.moveX or 0, moveY = st.moveY or 0, buttons = st.buttons or 0 }
+      return true
+    end,
+    keepStream = function() return true end,
+  }
+  local readCalls = 0
+  local game = {
+    ReadLocalInput = function()
+      readCalls = readCalls + 1
+      return { moveX = 1, moveY = -1, buttons = 0 }
+    end,
+    LocalHeroLocation = function() return 100, 100 end,
+    LocalHeroFacing = function() return 315 end,
+  }
+
+  -- Active pausePadDriving: must NOT read back IsControlDown or echo (1,-1) to authority.
+  play.own.pausePadDriving = true
+  play.own.pauseNeutralUntil = now + 0.15
+  play:step(game, false)
+  eq(readCalls, 0, "ReadLocalInput bypassed while pausePadDriving")
+  eq(#sent, 1)
+  eq(sent[1].moveX, 0); eq(sent[1].moveY, 0); eq(sent[1].buttons, 0)
+
+  -- Right after releasing pausePadDriving (within pauseNeutralUntil grace): still neutral!
+  play.own.pausePadDriving = nil
+  now = 10.05
+  play:step(game, false)
+  eq(readCalls, 0, "ReadLocalInput bypassed during post-release neutral grace")
+  eq(sent[2].moveX, 0); eq(sent[2].moveY, 0)
+
+  -- Once grace expires, normal ReadLocalInput resumes.
+  now = 10.25
+  play:step(game, false)
+  eq(readCalls, 1, "ReadLocalInput resumes cleanly after grace")
+  eq(sent[3].moveX, 1); eq(sent[3].moveY, -1)
+end)
+
 print(("own_seat: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end
