@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.1 (2026-12-04)
+
+- **Flood-Fill Connected Domain + Constrained QP Scatter + Corner-Safe A\* & `SeatNav` Input Lock (D123)**:
+  - Pure-Lua `src/authority/nav_scatter.lua`: bounded Dijkstra Flood-Fill walkable domain (`<= 80` cells at `cellSize=64, maxRadius=320`) + 8-neighbor Chamfer obstacle clearance SDF + arbitrary-$N$ projected Gauss-Seidel / active-set QP scatter with monotonic energy descent & tangential wall sliding + corner-safe 8-connected A\* + Amanatides-Woo supercover DDA string-pulling + dynamic inter-hero avoidance.
+  - Narrow engine adapter `src/hack/seat_nav.lua` with room-scoped 3-level caching (`L1` static tile probes, `L2` domain+SDF LRU, `L3` scatter solution LRU — cold `0.30–0.83ms` for 2–4 players, L3 warm `10–30µs`, auto-cleared on `MapLoads` change), replacing all 5 legacy fixed/ring offsets in `seat_bind.lua`, `seat_world.lua`, `exit_door.lua`, and `flashback.lua`.
+  - Registered `seatNav` in unified `Part.LOCK_SOURCES` (`src/hack/input_route.lua`) so taken-over A\* movement locks player input across authority, `snap2` (`hud[seat].blk`), and guest clients; added orthogonal `H2TSeatNav` phasing during overlap dispersion, 30Hz closed-loop native-channel steering, and smooth facing/locomotion interpolation during `own_seat.lua` paused authority walks.
+- **AgentPlayer Control Lock/Unlock Notification Split**:
+  - Normalized `inputControl` (`operable`, `locked`, `moveAllowed`, `reasons`, `situation`) and edge events (`control_locked`, `control_unlocked`) in `tools/dual/guest-probe.lua`, strictly separating FastBrain (pure binary lock/unlock gating with paused `LocalNavigator` stall learning) from SlowBrain (human-readable situation descriptions).
+- **Zero-Hack Cutscene Presentation & Authority Observability (D122)**:
+  - Upgraded `PresMirror` (`src/hack/pres_mirror.lua` + `src/client/pres_mirror.lua`) with general narrative camera (`cam_fx`, `cam_clamp`), static map-obstacle visual (`map_obj`), and fullscreen fade primitives—eliminating per-cutscene enumeration hacks and synchronizing `DreamBedPresentation` / `TimeMirrorPresentation` and all similar in-run scenes automatically.
+  - Eliminated the 60s Crossroads return stall via `HubStream` `4 MB/s` sync-point burst (`COMMIT`/`SYNC`) decoupled from `64 KB/s` background prewarm, fixed `HubLocal.leave` stale room-name & dimmer cleanup, and filtered non-combat story units from `WorldView.readBossBars`.
+  - Added real-time authority bandwidth monitoring (`src/authority/net_traffic.lua`) and bounded O(1) ring-buffer logging (`src/authority/ring_log.lua` + `GET /api/logs`).
+- **Engineering Constitution & Contributing Guide (D122 / D124)**:
+  - Added bilingual `CONTRIBUTING.md` codifying Mapping-First mathematical modeling, the Zero-Hack Narrow-Adapter Constitution, and the 4-question mathematical PR review bar.
+
 ## 0.1.0 (2026-12-04)
 
 - **Cross-Platform Rust + Tauri 2 Launcher (`h2t-launcher.exe` + `h2t.exe`)**:
