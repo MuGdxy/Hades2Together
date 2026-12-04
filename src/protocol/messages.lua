@@ -72,7 +72,7 @@ function Messages.validAxis(value)
 end
 
 function Messages.validPlayerName(name)
-  return type(name) == "string" and #name <= 64 and name:find("%S") ~= nil and not name:find("%c")
+  return type(name) == "string" and #name <= 64 and name:find("%S") ~= nil and not name:find("[%z\1-\31\127]")
 end
 
 function Messages.validHello(msg)
@@ -159,25 +159,25 @@ end
 -- Stock audio cue path (D041/D065): e.g. "/VO/Melinoe_0001". Never localized text.
 function Messages.validCue(cue)
   return type(cue) == "string" and #cue >= 2 and #cue <= 128
-    and cue:match("^/[%w_/%- ]+$") ~= nil and not cue:find("%c")
+    and cue:match("^/[%w_/%- ]+$") ~= nil and not cue:find("[%z\1-\31\127]")
 end
 
 -- Stock animation identifier (D099: allows hyphenated SJSON names like "FireFootstepL-Spawner").
 function Messages.validAnimName(name)
   return type(name) == "string" and #name >= 1 and #name <= 96
-    and name:match("^[%w_%-%.:]+$") ~= nil and not name:find("%c")
+    and name:match("^[%w_%-%.:]+$") ~= nil and not name:find("[%z\1-\31\127]")
 end
 
 -- Stock asset/icon path (D099: e.g. "GUI\\Icons\\Currency" or "GUI/Icons/Currency").
 function Messages.validAssetPath(path)
   return type(path) == "string" and #path >= 1 and #path <= 128
-    and path:match("^[%w_%-%./\\]+$") ~= nil and not path:find("..", 1, true) and not path:find("%c")
+    and path:match("^[%w_%-%./\\]+$") ~= nil and not path:find("..", 1, true) and not path:find("[%z\1-\31\127]")
 end
 
 -- Stock text/localization key (D099: overhead / in-combat text keys, never free prose).
 function Messages.validTextKey(text)
   return type(text) == "string" and #text >= 1 and #text <= 128
-    and text:match("^[%w_%-%.:/@\\!{}+%% ]+$") ~= nil and not text:find("%c")
+    and text:match("^[%w_%-%.:/@\\!{}+%% ]+$") ~= nil and not text:find("[%z\1-\31\127]")
 end
 
 -- A seat block reason (Game:SeatInputBlock): talk, cutscene, or stock:<retail
@@ -485,7 +485,7 @@ end
 Messages.MAX_TALK_CHOICES = 8
 
 function Messages.validRawText(text)
-  return type(text) == "string" and #text >= 1 and #text <= 1024 and not text:find("%c")
+  return type(text) == "string" and #text >= 1 and #text <= 1024 and not text:find("[%z\1-\31\127]")
 end
 
 function Messages.validDialogue(d)
@@ -1116,7 +1116,7 @@ Messages.HUB_CHUNK = 8 * 1024
 Messages.HUB_UNITS = 1024
 
 local function unitName(value)
-  return type(value) == "string" and #value >= 1 and #value <= 128 and not value:find("%c")
+  return type(value) == "string" and #value >= 1 and #value <= 128 and not value:find("[%z\1-\31\127]")
 end
 local function digestText(value)
   return type(value) == "string" and #value >= 1 and #value <= 64 and value:match("^%x+$") ~= nil
@@ -1559,14 +1559,14 @@ local function utf8CharCount(s)
 end
 
 local function validPartyText(value, maxBytes, allowEmpty)
-  if type(value) ~= "string" or #value > maxBytes or value:find("%c") ~= nil then return false end
+  if type(value) ~= "string" or #value > maxBytes or value:find("[%z\1-\31\127]") ~= nil then return false end
   if not allowEmpty and value:find("%S") == nil then return false end
   return true
 end
 
 local function validPartyPrompt(value)
   if type(value) ~= "string" or #value == 0 or #value > Messages.MAX_PARTY_VOICE_PROMPT_BYTES
-    or value:find("%c") ~= nil or value:find("%S") == nil then
+    or value:find("[%z\1-\31\127]") ~= nil or value:find("%S") == nil then
     return false
   end
   return utf8CharCount(value) <= Messages.MAX_PARTY_VOICE_PROMPT_CHARS
@@ -1579,7 +1579,7 @@ local function validPartyFallback(fb)
     if Messages.PARTY_VOICE_FORBIDDEN_KEYS[k] then return false end
     if not Messages.PARTY_VOICE_FALLBACK_KEYS[k] then return false end
     if type(v) ~= "string" or #v < 1 or #v > Messages.MAX_PARTY_VOICE_FALLBACK_VAL_BYTES
-      or v:find("%c") ~= nil or v:find("%S") == nil then
+      or v:find("[%z\1-\31\127]") ~= nil or v:find("%S") == nil then
       return false
     end
     count = count + 1

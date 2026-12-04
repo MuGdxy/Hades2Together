@@ -622,12 +622,12 @@ local function stopPauseMove(own, g, heroId, destroyMarker, padDriver, now)
     submitPausePad(own, padDriver, 0, 0, now)
     own.pausePadDriving = nil
     own.pauseMoving = nil
-    if type(g.Stop) == "function" then
+    if heroId ~= nil and type(g.Stop) == "function" then
       pcall(g.Stop, { Id = heroId })
     end
   elseif own.pauseMoving then
     own.pauseMoving = nil
-    if type(g.Stop) == "function" then
+    if heroId ~= nil and type(g.Stop) == "function" then
       pcall(g.Stop, { Id = heroId })
     end
   end
@@ -662,6 +662,16 @@ local function startPauseMove(own, g, heroId, tx, ty, continueToGoal)
     pcall(g.Teleport, { Id = heroId, OffsetX = tx, OffsetY = ty })
   end
   return false
+end
+
+function Own.release(own, g, padDriver, heroId, now)
+  if type(own) ~= "table" or type(g) ~= "table" then return end
+  if own.pauseMoving or own.pausePadDriving or own.pauseMarker then
+    stopPauseMove(own, g, heroId, true, padDriver, now)
+  end
+  clearPauseState(own)
+  own.pausedBy = nil
+  block(own, g, nil)
 end
 
 -- Per draw frame after View.update. snap is the newest whole snapshot of the

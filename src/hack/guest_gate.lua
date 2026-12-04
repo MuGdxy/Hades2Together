@@ -276,7 +276,7 @@ local function call(state, g, name, ...)
   end
   local ok, result = pcall(fn, ...)
   if not ok then
-    state.failures[name] = tostring(result):gsub("%c", " "):sub(1, 160)
+    state.failures[name] = tostring(result):gsub("[%z\1-\31\127]", " "):sub(1, 160)
     if state.stepErrors then state.stepErrors[name] = state.failures[name] end
     return
   end

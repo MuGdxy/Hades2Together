@@ -141,7 +141,7 @@ local function try(state, label, fn, args)
   end
   local ok, reason = pcall(fn, args)
   if not ok then
-    state.failures[label] = tostring(reason):gsub("%c", " "):sub(1, 160)
+    state.failures[label] = tostring(reason):gsub("[%z\1-\31\127]", " "):sub(1, 160)
     return false
   end
   return true
@@ -613,7 +613,7 @@ local function makeLabel(state, g, target, text, kind)
   local add = kind == "arrow" and Nameplates.addArrow or Nameplates.addLabel
   local ok, id = pcall(add, g, target, text)
   if not ok or not present(g, id) then
-    state.failures["label " .. kind] = tostring(id):gsub("%c", " "):sub(1, 160)
+    state.failures["label " .. kind] = tostring(id):gsub("[%z\1-\31\127]", " "):sub(1, 160)
     return nil
   end
   state.labelsMade = (state.labelsMade or 0) + 1
@@ -1287,7 +1287,7 @@ spawnProjectile = function(state, g, key, info, fromSnap, time)
     pcall(g.Destroy, { Id = anchorId })
   end
   if not ok then
-    state.failures["nativeProj:" .. tostring(info.n)] = tostring(pid):gsub("%c", " "):sub(1, 160)
+    state.failures["nativeProj:" .. tostring(info.n)] = tostring(pid):gsub("[%z\1-\31\127]", " "):sub(1, 160)
   end
   return spawnFallbackProjectile(state, g, key, info, fromSnap, time, meta)
 end

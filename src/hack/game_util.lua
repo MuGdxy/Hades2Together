@@ -20,7 +20,7 @@ local function finite(value)
 end
 
 local function stockName(value)
-  return type(value) == "string" and #value > 0 and #value <= 128 and not value:find("%c")
+  return type(value) == "string" and #value > 0 and #value <= 128 and not value:find("[%z\1-\31\127]")
 end
 
 local function stockId(value)

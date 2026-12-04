@@ -92,7 +92,7 @@ function ShotGuard.arm(memory)
       state.reason = "patch did not apply"
     end
   end)
-  if not ok then state.reason = "error: " .. tostring(err):gsub("%c", " ") end
+  if not ok then state.reason = "error: " .. tostring(err):gsub("[%z\1-\31\127]", " ") end
   return state
 end
 

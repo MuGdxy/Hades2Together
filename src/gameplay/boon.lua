@@ -4,7 +4,7 @@ local Session = import("protocol/session.lua")
 local Boon = {}
 
 local function validName(name)
-  return type(name) == "string" and #name > 0 and #name <= 128 and not name:find("%c")
+  return type(name) == "string" and #name > 0 and #name <= 128 and not name:find("[%z\1-\31\127]")
 end
 
 local function contains(options, choice)

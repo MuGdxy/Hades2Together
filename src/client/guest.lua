@@ -47,6 +47,27 @@ local function warn(ctx, state, key, label, ok, err)
   state[key] = not ok and err or nil
 end
 
+local function makePadDriver(game)
+  if type(game) ~= "table" or type(game.LocalPadReady) ~= "function" or type(game.DriveLocalPad) ~= "function" then
+    return nil
+  end
+  return {
+    ready = function() return game:LocalPadReady() end,
+    drive = function(mx, my, seq) return game:DriveLocalPad(mx, my, seq) end,
+  }
+end
+
+local function updateLocalPad(own, game, needsLocalPad)
+  if needsLocalPad then
+    local padOk, phase, applied = pcall(game.UpdateLocalPad, game)
+    own.padPhase = padOk and phase or ("error: " .. tostring(phase))
+    own.padApplied = padOk and applied or nil
+  else
+    own.padPhase = "human-native"
+    own.padApplied = nil
+  end
+end
+
 local function stepAgentBridge(state, ctx, play, aiLocked, now)
   if not aiLocked or not play then return end
   if type(play.ensureAgentBridge) == "function" then play:ensureAgentBridge() end
@@ -67,6 +88,8 @@ function Guest.frame(state, ctx)
   local g, play, game, gateState, m, now = ctx.g, ctx.play, ctx.game, ctx.gateState, ctx.modules, ctx.now
   local aiLocked = (ctx.config and ctx.config.aiCompanion == true)
     or (play ~= nil and type(play.isAiLocked) == "function" and play:isAiLocked())
+  local needsLocalPad = aiLocked or (play ~= nil and play.scriptSample ~= nil)
+    or (ctx.config ~= nil and ctx.config.diagnostics == true)
   local modalOpen = m.GuestUi and m.GuestUi.modalOpen(play.view) or false
   local menuOpen = (not aiLocked) and ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or modalOpen) or false
   if now >= state.nextNet then
@@ -108,6 +131,12 @@ function Guest.frame(state, ctx)
   local hubOk, localMode = pcall(HubLocal.frame, play.view.hub, play.view, g, m.Gate, gateState)
   warn(ctx, state, "hubError", "crossroads local mode", hubOk, localMode)
   if hubOk and localMode then
+    -- Release any residual H2TOwnSeat block/pause state when returning to Crossroads local mode (e.g. after death).
+    local own = play.own
+    if own and (own.blocked or own.blockMode) and m.Own and type(m.Own.release) == "function" then
+      local heroId = game and type(game.HeroId) == "function" and game:HeroId() or nil
+      pcall(m.Own.release, own, g, makePadDriver(game), heroId, now)
+    end
     -- The authority room's events are not played while local.
     play.view.events = {}
     if play.view.roomIntro then RoomIntro.cancel(play.view.roomIntro, g, "hub_local") end
@@ -140,11 +169,8 @@ function Guest.frame(state, ctx)
     -- D101: keep the local native gamepad channel alive in Crossroads local
     -- mode (drives local own-input joystick/Use and unlocks native H2TGuest
     -- peer units without running dungeon View.update or Own.reconcile).
-    local own = play.own
     if own and play.view.hub.mode == "local" then
-      local padOk, phase, applied = pcall(game.UpdateLocalPad, game)
-      own.padPhase = padOk and phase or ("error: " .. tostring(phase))
-      own.padApplied = padOk and applied or nil
+      updateLocalPad(own, game, needsLocalPad)
       if not aiLocked and type(game.SampleLocalControls) == "function" then
         local inputOk, inputErr = pcall(game.SampleLocalControls, game)
         warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
@@ -184,9 +210,7 @@ function Guest.frame(state, ctx)
   if own then
     -- The own seat (client/own_seat.lua): the local stock pad sampler, then
     -- reconciliation and HUD against the newest aligned snapshot.
-    local padOk, phase, applied = pcall(game.UpdateLocalPad, game)
-    own.padPhase = padOk and phase or ("error: " .. tostring(phase))
-    own.padApplied = padOk and applied or nil
+    updateLocalPad(own, game, needsLocalPad)
     local view = play.view
     -- Real device press edges between two input samples (audit B #2) and the
     -- local hero built by the seat's configuration (hack/own_config.lua).
@@ -203,10 +227,7 @@ function Guest.frame(state, ctx)
     local newest = view.snaps[#view.snaps]
     local aligned = newest and not loading and room and newest.room.name == room.Name
       and view.alignedInst == newest.room.inst and newest or nil
-    local padDriver = (type(game.LocalPadReady) == "function" and type(game.DriveLocalPad) == "function") and {
-      ready = function() return game:LocalPadReady() end,
-      drive = function(mx, my, seq) return game:DriveLocalPad(mx, my, seq) end,
-    } or nil
+    local padDriver = makePadDriver(game)
     local ownOk, ownErr = pcall(m.Own.frame, own, g, now, aligned, play.seat, game:HeroId(),
       menuOpen, view,
       function(values) return game:ApplyOwnHud(values) end, padDriver)
@@ -240,8 +261,8 @@ function Guest.publish(state, ctx)
   end
   if play.view.hub then pcall(HubLocal.lines, play.view.hub, ctx.g, extra) end
   if state.viewError then
-    extra[#extra + 1] = "viewError=" .. tostring(state.viewError):gsub("%c", " "):sub(1, 200)
-    if play.view.errorTrace then extra[#extra + 1] = "viewErrorTrace=" .. tostring(play.view.errorTrace):gsub("%c+", " | "):sub(1, 600) end
+    extra[#extra + 1] = "viewError=" .. tostring(state.viewError):gsub("[%z\1-\31\127]", " "):sub(1, 200)
+    if play.view.errorTrace then extra[#extra + 1] = "viewErrorTrace=" .. tostring(play.view.errorTrace):gsub("[%z\1-\31\127]+", " | "):sub(1, 600) end
   end
   if play.own then
     pcall(m.Own.lines, play.own, ctx.now, extra)
@@ -254,9 +275,9 @@ function Guest.publish(state, ctx)
       local ok, line = pcall(game.GuestHudLine, game)
       extra[#extra + 1] = ok and line or ("guestHud error=" .. tostring(line):gsub("%s", "_"):sub(1, 160))
     end
-    if state.configError then extra[#extra + 1] = "configError=" .. tostring(state.configError):gsub("%c", " "):sub(1, 200) end
-    if state.inputError then extra[#extra + 1] = "inputError=" .. tostring(state.inputError):gsub("%c", " "):sub(1, 200) end
-    if state.ownError then extra[#extra + 1] = "ownError=" .. tostring(state.ownError):gsub("%c", " "):sub(1, 200) end
+    if state.configError then extra[#extra + 1] = "configError=" .. tostring(state.configError):gsub("[%z\1-\31\127]", " "):sub(1, 200) end
+    if state.inputError then extra[#extra + 1] = "inputError=" .. tostring(state.inputError):gsub("[%z\1-\31\127]", " "):sub(1, 200) end
+    if state.ownError then extra[#extra + 1] = "ownError=" .. tostring(state.ownError):gsub("[%z\1-\31\127]", " "):sub(1, 200) end
   end
   return pcall(m.View.publish, (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\view-status.txt",
     play.view, ctx.g, m.GateStatus, ctx.gateState, extra)
