@@ -213,6 +213,18 @@ Part.MAJOR_CUTSCENES = {
   ShowMemorySequence = function()
     return { op = "flashback_memory", allowSkip = true }, "FlashbackMemory", 120
   end,
+  DreamBedPresentation = function(_, g)
+    local gs = type(g) == "table" and type(g.GameState) == "table" and g.GameState or nil
+    local rec = gs and type(gs.TextLinesRecord) == "table" and gs.TextLinesRecord or nil
+    local firstPlay = not (rec and rec.ZagreusPastFirstMeeting)
+    return { op = "dream_bed", allowSkip = true, firstPlay = firstPlay }, "DreamBed", 60
+  end,
+  TimeMirrorPresentation = function()
+    return { op = "time_mirror", allowSkip = true }, "TimeMirror", 60
+  end,
+  UseHadesSpearPresentation = function()
+    return { op = "hades_spear", allowSkip = true }, "HadesSpear", 30
+  end,
 }
 
 local function cutsceneClock(self)

@@ -1121,6 +1121,8 @@ function WorldView.readBossBars(g)
       for id, u in pairs(type(g[listName]) == "table" and g[listName] or {}) do
         if stockId(id) and type(u) == "table" and not u.IsDead and not seen[id]
           and u.UseBossHealthBar == true and u.HideHealthBar ~= true
+          and not ((u.EarlyExit == true or u.OnUsedFunctionName == "UseNPC") and u.HasHealthBar ~= true)
+          and (type(g.IdExists) ~= "function" or g.IdExists({ Id = id }) == true)
           and finite(u.MaxHealth) and u.MaxHealth > 0 then
           seen[id] = true
           units[#units + 1] = u

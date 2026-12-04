@@ -750,6 +750,10 @@ update = function(view, g, now, seat, heroId, localRoom)
   if localRoom ~= newest.room.name or stale then
     if view.roomIntro then RoomIntro.onRoomChange(view.roomIntro, g, newest.room.inst) end
     if view.presMirror then PresMirror.onRoomChange(view.presMirror, g, newest.room.inst) end
+    if view.bossBar and view.bossBar.inst ~= newest.room.inst then
+      BossBar.clear(view.bossBar, g)
+      view.bossBar.inst = newest.room.inst
+    end
     view.roomMismatch = newest.room.name .. "~=" .. tostring(localRoom) .. (stale and "(stale)" or "")
     view.follow = { name = newest.room.name, inst = newest.room.inst }
     if stale then view.staleFollows = (view.staleFollows or 0) + 1 end

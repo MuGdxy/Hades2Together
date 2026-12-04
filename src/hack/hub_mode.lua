@@ -99,12 +99,13 @@ local function sessionNames(g)
     previous = type(previous) == "table" and previous.Name or nil }
 end
 
--- Stream budgets (config): network bytes per second per seat, and encoded
--- bytes scanned per server step (CPU), and the scan cycle period.
+-- Stream budgets (config): background network bytes per second per seat,
+-- encoded bytes scanned per server step (CPU), scan cycle period, and burst
+-- network bytes per second for blocking sync-point commits.
 local function budgets()
   local c = type(config) == "table" and config or {}
   return tonumber(c.hubStreamBytesPerSecond) or 64 * 1024, tonumber(c.hubStreamScanBytes) or 16 * 1024,
-    tonumber(c.hubStreamPeriod) or 1
+    tonumber(c.hubStreamPeriod) or 1, tonumber(c.hubStreamCommitBytesPerSecond) or Stream.COMMIT_BURST_RATE
 end
 Part.budgets = budgets
 
@@ -383,7 +384,7 @@ function Game:HubStreamStep(seat, conn, now, dt)
   if type(g.GameState) ~= "table" or type(g.CurrentRun) ~= "table" then return {} end
   local st = self:HubLocalState()
   local stream = self:HubStreamOf(seat, conn)
-  local rate, cpu, period = budgets()
+  local rate, cpu, period, commitRate = budgets()
   local mode, map = self:HubMode()
   local departing = st.depart and st.depart.state == "executing"
   self:HubParkStep(mode == "local" and not departing)
@@ -422,7 +423,7 @@ function Game:HubStreamStep(seat, conn, now, dt)
     local ok, err = pcall(Stream.scan, stream, names, encode, cpu, now, period, scanPartial)
     if not ok then st.errors, st.lastError = st.errors + 1, "scan " .. seat .. ": " .. tostring(err) end
   end
-  return Stream.take(stream, rate, now, dt)
+  return Stream.take(stream, rate, now, dt, commitRate)
 end
 
 -- The digests of a seat's partitions on the authority (D069-3): personal =

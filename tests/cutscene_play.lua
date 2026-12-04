@@ -1062,5 +1062,140 @@ test("guest CutscenePlay: BiomeMap, Restoration, FlashbackMemory + mid-playback 
   Gate.uninstall(gate, g)
 end)
 
+test("D095 I_PostBoss01 & s9 fixes: DreamBed, TimeMirror (ownsHeroMove), HadesSpear, Restoration RestoredCameraClamps + HallwayDimmers, and Hub DeathBacking cleanup", function()
+  local CutsceneHack = env.import("hack/cutscene.lua")
+  -- 1. Protocol & authority MAJOR_CUTSCENES hooks for DreamBed, TimeMirror, UseHadesSpear.
+  for _, op in ipairs({ "dream_bed", "time_mirror", "hades_spear" }) do
+    eq(Messages.CUTSCENE_CUE_OPS[op], true, "CUTSCENE_CUE_OPS includes " .. op)
+    eq(Messages.validCutsceneCue({ op = op, allowSkip = true }), true, "validCutsceneCue " .. op)
+  end
+  local gAuth = { GameState = { TextLinesRecord = {} } }
+  local dreamCue, dreamKind = CutsceneHack.MAJOR_CUTSCENES.DreamBedPresentation(nil, gAuth)
+  eq(dreamCue.op, "dream_bed"); eq(dreamCue.firstPlay, true); eq(dreamKind, "DreamBed")
+  gAuth.GameState.TextLinesRecord.ZagreusPastFirstMeeting = true
+  local dreamCue2 = CutsceneHack.MAJOR_CUTSCENES.DreamBedPresentation(nil, gAuth)
+  eq(dreamCue2.firstPlay, false, "second DreamBed skips first-meeting wait")
+  local mirrorCue, mirrorKind = CutsceneHack.MAJOR_CUTSCENES.TimeMirrorPresentation(nil, gAuth)
+  eq(mirrorCue.op, "time_mirror"); eq(mirrorKind, "TimeMirror")
+  local spearCue, spearKind = CutsceneHack.MAJOR_CUTSCENES.UseHadesSpearPresentation(nil, gAuth)
+  eq(spearCue.op, "hades_spear"); eq(spearKind, "HadesSpear")
+
+  -- 2. Guest replay of DreamBed, TimeMirror, UseHadesSpear + D040 zero persistence/AddResource.
+  local g = mockGuestGame("zh-CN")
+  local clampedIds, hallwayFaded, addResourceCalls, secretMusicCalls, mirrorAnims = nil, 0, 0, 0, {}
+  g.RoomData.I_DeathAreaRestored = {
+    SoftClamp = 0.75,
+    RestoredCameraClamps = { 555717, 422050, 422049 },
+  }
+  g.SetCameraClamp = function(args) clampedIds = args and args.Ids end
+  g.GetIds = function(args)
+    if args and args.Names and args.Names[1] == "HallwayDimmers01" then return { 601, 602 } end
+    if args and args.Name == "MirrorKiraIds" then return { 603 } end
+    if args and args.Name == "MirrorCollision" then return { 604 } end
+    if args and args.Name == "TentIntroDimmer_01" then return { 605 } end
+    return {}
+  end
+  local origSetAlpha = g.SetAlpha
+  g.SetAlpha = function(args)
+    if args and type(args.Ids) == "table" and args.Ids[1] == 601 and args.Fraction == 0 then
+      hallwayFaded = hallwayFaded + 1
+    end
+    return origSetAlpha(args)
+  end
+  g.SetAnimation = function(args)
+    if args and args.DestinationId == 390021 then mirrorAnims[#mirrorAnims + 1] = args.Name end
+  end
+  g.AddResource = function() addResourceCalls = addResourceCalls + 1 end
+  g.SecretMusicPlayer = function() secretMusicCalls = secretMusicCalls + 1 end
+  g.AdjustRadialBlurDistance = function() end
+  g.AdjustRadialBlurStrength = function() end
+  g.AngleTowardTarget = function() end
+  g.DoRumble = function() end
+  g.FullScreenFadeOutAnimation = function() g.ScreenAnchors.Transition = g.CreateScreenObstacle({ Name = "BlankObstacle" }) end
+  g.FullScreenFadeInAnimation = function() end
+  g.SetPlayerDarkside = function() end
+  g.NightmareScreenEffects = function()
+    g.ScreenAnchors.FullscreenAlertFxAnchor = g.CreateScreenObstacle({ Name = "BlankObstacle" })
+  end
+  g.DreamBedPresentation = function()
+    g.FullScreenFadeOutAnimation()
+    g.thread(g.NightmareScreenEffects)
+    g.wait(1.0)
+    g.FullScreenFadeInAnimation()
+  end
+  g.TimeMirrorPresentation = function()
+    g.SecretMusicPlayer("/Music/MusicExploration4_MC_Mirror")
+    g.SetAlpha({ Ids = nil, Fraction = 0.0 }) -- nil Ids guard
+    g.wait(1.0)
+  end
+  g.UseHadesSpearPresentation = function()
+    g.AddResource("HadesSpearPoints", 1)
+    g.wait(0.5)
+  end
+
+  local gate = Gate.new()
+  Gate.install(gate, g, "load")
+  local cp = CutscenePlay.new()
+  CutscenePlay.attach(gate, g, cp)
+  local sent = {}
+  local sendFn = function(id, op) sent[#sent + 1] = { id = id, op = op }; return true end
+
+  -- DreamBed plays & cleans up transition/vignette while applying mirror visuals.
+  CutscenePlay.update(cp, g, { id = 20, kind = "DreamBed", states = { [1] = "watching" }, left = 58, cue = dreamCue }, 1, sendFn, 40)
+  eq(cp.state, "playing"); eq(cp.op, "dream_bed")
+  g._stepAllWaits()
+  eq(cp.state, "done")
+  eq(g.ScreenAnchors.Transition, nil, "DreamBed Transition destroyed")
+  eq(g.ScreenAnchors.FullscreenAlertFxAnchor, nil, "DreamBed vignette destroyed")
+  eq(mirrorAnims[#mirrorAnims], "HouseMirror02", "MirrorOnPresentation visuals applied")
+  eq(sent[#sent].id, 20); eq(sent[#sent].op, "done")
+
+  -- TimeMirror sets ownsHeroMove = true (prevents Own.frame pause teleport snap-back) and suppresses SecretMusicPlayer.
+  CutscenePlay.update(cp, g, { id = 21, kind = "TimeMirror", states = { [1] = "watching" }, left = 58, cue = mirrorCue }, 1, sendFn, 40)
+  eq(cp.state, "playing"); eq(cp.op, "time_mirror")
+  eq(cp.active.ownsHeroMove, true, "TimeMirror marks ownsHeroMove = true")
+  eq(secretMusicCalls, 0, "SecretMusicPlayer suppressed so PresMirror stays single BGM authority")
+  g._stepAllWaits()
+  eq(cp.state, "done")
+  eq(sent[#sent].id, 21); eq(sent[#sent].op, "done")
+
+  -- UseHadesSpear suppresses AddResource (D040).
+  CutscenePlay.update(cp, g, { id = 22, kind = "HadesSpear", states = { [1] = "watching" }, left = 28, cue = spearCue }, 1, sendFn, 40)
+  eq(cp.state, "playing")
+  eq(addResourceCalls, 0, "AddResource suppressed on guest during UseHadesSpearPresentation")
+  g._stepAllWaits()
+  eq(cp.state, "done")
+  eq(sent[#sent].id, 22); eq(sent[#sent].op, "done")
+
+  -- Restoration illustration applies RestoredCameraClamps + fades HallwayDimmers01/02 on completion!
+  CutscenePlay.update(cp, g, {
+    id = 23, kind = "RestorationIllustration", states = { [1] = "watching" }, left = 88,
+    cue = { op = "restoration_illustration", allowSkip = true },
+  }, 1, sendFn, 41)
+  g._stepAllWaits()
+  eq(cp.state, "done")
+  eq(clampedIds and clampedIds[1], 555717, "RestoredCameraClamps applied on completion")
+  eq(hallwayFaded, 1, "HallwayDimmers01/02 faded out")
+
+  -- Retail StartDeathLoopPresentation clears any pending DeathBacking from previous DeathPresentation.
+  g.ScreenAnchors.DeathBacking = g.CreateScreenObstacle({ Name = "rectangle01" })
+  cp.pendingCleanup = { cleaned = false, ownedIds = {}, soundIds = {}, cleanup = function(game)
+    if game.ScreenAnchors.DeathBacking then
+      game.Destroy({ Id = game.ScreenAnchors.DeathBacking })
+      game.ScreenAnchors.DeathBacking = nil
+    end
+  end }
+  Gate.setMode(gate, g, "local")
+  g.CurrentHubRoom = g.HubRoomData.Hub_Main
+  g.SessionState.MapLoads = 99
+  g.thread(function() g.StartDeathLoopPresentation(g.CurrentRun) end)
+  eq(g.ScreenAnchors.DeathBacking, nil, "pending DeathBacking destroyed before StartDeathLoopPresentation")
+  g._stepAllWaits()
+  eq(cp.errors, 0)
+  eq(GateStatus.total(gate, Gate.PERSIST), 0)
+  eq(GateStatus.total(gate, Gate.PLATFORM), 0)
+  Gate.uninstall(gate, g)
+end)
+
 print(("cutscene_play: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

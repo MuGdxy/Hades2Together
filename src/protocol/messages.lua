@@ -281,7 +281,10 @@ Messages.CUTSCENE_CUE_OPS = set(
   "hub_post_credits",
   "biome_map",
   "restoration_illustration",
-  "flashback_memory"
+  "flashback_memory",
+  "dream_bed",
+  "time_mirror",
+  "hades_spear"
 )
 local CUT_CUE_TABLES = set("RunIntroData", "GameOutroData", "QuestData", "RoomData", "HubRoomData", "ScreenData")
 local CUT_CUE_FIELDS = set(

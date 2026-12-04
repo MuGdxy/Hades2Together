@@ -500,6 +500,27 @@ test("world_view: readBossBars handles single boss, group boss bar, and dead rem
   eq(bars2[1].name, "Scylla_Group"); eq(bars2[1].hp, 1000); eq(bars2[1].mhp, 2000); eq(bars2[1].grp, true)
   eq(bars2[1].st, 2); eq(bars2[1].sts, 2)
   eq(Messages.validBossBar(bars2[1]), true)
+
+  -- Non-combat story NPC with UseBossHealthBar (NPC_Chronos_Story_01 in I_PostBoss01 /
+  -- I_DeathAreaRestored) and destroyed units MUST NOT emit fake boss health bars.
+  local g3 = {
+    CurrentRun = { CurrentRoom = { Name = "I_PostBoss01", Encounter = { Name = "Story_Chronos" } } },
+    IdExists = function(args) return args and args.Id ~= 507 end,
+    ActiveEnemies = {
+      [505] = { ObjectId = 505, Name = "NPC_Chronos_Story_01", HealthBarTextId = "Chronos_Full",
+        UseBossHealthBar = true, EarlyExit = true, OnUsedFunctionName = "UseNPC", Health = 99999, MaxHealth = 99999 },
+      [506] = { ObjectId = 506, Name = "NPC_Chronos_01", HealthBarTextId = "Chronos_Full",
+        UseBossHealthBar = true, OnUsedFunctionName = "UseNPC", Health = 99999, MaxHealth = 99999 },
+      [507] = { ObjectId = 507, Name = "DestroyedChronos", HealthBarTextId = "Chronos_Full",
+        UseBossHealthBar = true, Health = 99999, MaxHealth = 99999 },
+    },
+  }
+  eq(WorldView.readBossBars(g3), nil, "non-combat Chronos NPC & destroyed unit produce no fake boss bar")
+  -- If HasHealthBar == true on an EarlyExit boss (real combat bar created), still shown.
+  g3.ActiveEnemies[505].HasHealthBar = true
+  local bars3 = WorldView.readBossBars(g3)
+  eq(#bars3, 1, "active HasHealthBar unit still renders")
+  eq(bars3[1].id, 505)
 end)
 
 -- ---------------------------------------------------------- 4. All 7 UI flows
