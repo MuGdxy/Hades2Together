@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#101613">
   <title>Tech: Minimal Sync Computation Graph | Hades2Together</title>
   <link rel="stylesheet" href="../assets/site.css?v=m0-2">
-  <link rel="stylesheet" href="./tech.css?v=v011-3">
-  <script type="module" src="./tech.js?v=v011-3"></script>
+  <link rel="stylesheet" href="./tech.css?v=v012-1">
+  <script type="module" src="./tech.js?v=v012-1"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
@@ -25,6 +25,7 @@
         <a href="#visual" data-t="navVisual">Visibility Subgraph</a>
         <a href="#adapters" data-t="navAdapters">Narrow Adapters</a>
         <a href="#scatter" data-t="navScatter">Formation &amp; A*</a>
+        <a href="#basis" data-t="navBasis">Action Basis</a>
         <a id="nav-milestones-link" href="../milestones/" data-t="navMilestones">M0 Milestones</a>
       </nav>
       <div class="languages" role="group" aria-label="Language">
@@ -44,6 +45,7 @@
         <div class="hero-actions">
           <a class="button button-primary" href="#explorer" data-t="heroCtaExplorer">Open interactive graph explorer</a>
           <a class="button button-secondary" href="#scatter" data-t="heroCtaScatter">Formation QP &amp; A* live simulator</a>
+          <a class="button button-secondary" href="#basis" data-t="heroCtaBasis">Canonical action basis &amp; zero magic numbers</a>
           <a class="button button-secondary" href="#visual" data-t="heroCtaVisual">Visibility-only subgraph (479 scripts)</a>
           <a class="button button-secondary" href="#adapters" data-t="heroCtaAdapters">Narrow-interface adapters &amp; releases</a>
           <a class="button button-secondary" href="#theory" data-t="heroCtaTheory">Read theory &amp; benchmarks</a>
@@ -526,6 +528,11 @@
               <p data-t="termHDesc">Projects every iterate onto Flood-Fill Ω_walk(x₀), structurally eliminating thin-wall leaks and stuck spawns.</p>
             </div>
           </div>
+
+          <p class="scatter-evolve-note">
+            <span class="evolve-badge" data-t="scatterEvolveBadge">v0.1.1+ Evolution (D125)</span>
+            <span data-t="scatterEvolveText">Extended with a configurable 160° forward scatter cone (scatterConeDeg = 160, avoiding backward placements), rotation-invariant ±20° final heading jitter (scatterHeadingJitterDeg = 20), and Lyapunov monotonic-contraction terminal approach (v · û ≥ 0.65) for smooth turn-while-walking without looping.</span>
+          </p>
         </article>
 
         <div class="class-grid scatter-stage-grid">
@@ -707,6 +714,186 @@
               <span><i class="sc-lg sc-lg-unreach"></i><span data-t="scLgUnreach">Unreachable Floor</span></span>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section id="basis" class="tech-section basis-section" aria-labelledby="basis-title">
+        <div class="section-head">
+          <p class="eyebrow" data-t="basisEyebrow">MODULE F · CANONICAL ACTION BASIS &amp; ZERO MAGIC NUMBERS (D125 / D126)</p>
+          <h2 id="basis-title" data-t="basisTitle">Canonical Action Basis, Hoare Invariant Closure &amp; Zero-Magic-Number Schema</h2>
+          <p class="section-intro" data-t="basisIntro">Eliminating O(m^k) multi-action combinatorial explosion in co-op engines and test harnesses by collapsing player-visible operations into an orthogonal basis A whose atoms each satisfy {I} a {I}, enforced by a 6-check machine invariant gate and a single zero-magic-number Config.SCHEMA.</p>
+        </div>
+
+        <article class="callout-card">
+          <p class="feature-tag" data-t="basisProbTag">THE O(m^k) COMBINATORIAL EXPLOSION TRAP</p>
+          <h3 data-t="basisProbTitle">Why Chaining Co-op Actions Triggers Unexplainable Drift, Stuck Locks &amp; Mystery Teleports</h3>
+          <p data-t="basisProbBody">Traditional co-op mods and multi-step demo scripts easily fall into an O(m^k) testing trap: individual actions appear fine in isolation, yet chaining k actions suddenly causes phantom drift, stuck input locks, or unexplained teleports—so even frame-by-frame video review cannot tell which layer broke. The root cause is that one action quietly violates the global state invariant I (e.g., an engine InputBlock surviving LoadMap, paused takeover feeding its own virtual stick back to the authority, or silent staging teleports leaking into visible locomotion), poisoning every subsequent action.</p>
+        </article>
+
+        <article class="detail-card math-paper-card">
+          <p class="feature-tag" data-t="basisMathTag">HOARE LOGIC · INVARIANT CLOSURE THEOREM</p>
+          <h3 data-t="basisMathTitle">Collapsing Verification &amp; Debugging Complexity from O(m^k) to O(m)</h3>
+
+          <div class="math-block basis-hoare-block" role="region" aria-label="Hoare invariant closure theorem">
+            <div class="math-eq-line basis-theorem-line">
+              <span class="math-term term-a">&forall;&thinsp;<i>a</i> &isin; <span class="math-cal">&#x1D49C;</span>:&nbsp; {<i>I</i>}&thinsp;<i>a</i>&thinsp;{<i>I</i>}</span>
+              <span class="math-implies" aria-hidden="true">&Longrightarrow;</span>
+              <span class="math-term term-s">&forall;&thinsp;<i>a</i><sub>1</sub>, &hellip;, <i>a</i><sub><i>k</i></sub> &isin; <span class="math-cal">&#x1D49C;</span>:&nbsp; {<i>I</i>}&thinsp;(<i>a</i><sub>1</sub> &compfn; <i>a</i><sub>2</sub> &compfn; &hellip; &compfn; <i>a</i><sub><i>k</i></sub>)&thinsp;{<i>I</i>}</span>
+            </div>
+            <div class="math-constraint-line">
+              <span class="math-st" data-t="basisComplexityTag">COMPLEXITY COLLAPSE</span>
+              <span class="math-hard"><i>O</i>(<i>m</i><sup><i>k</i></sup>) &rarr; <i>O</i>(<i>m</i>)</span>
+              <span class="math-hard-note" data-t="basisTheoremNote">If every atomic action in basis A preserves global invariant I, any serial composition is provably valid by induction—reducing verification from exponential sequence testing to linear per-atom gating.</span>
+            </div>
+          </div>
+
+          <p class="basis-corollary" data-t="basisMathCorollary">Engineering corollary: compress all player-visible interactions and test CLI operations into a small, orthogonal Canonical Action Basis A (size m). When every atom a ∈ A independently satisfies {I} a {I}—starting in a clean state and restoring I before returning—any k-step composition a₁ ∘ a₂ ∘ … ∘ aₖ is guaranteed valid without enumerating m^k sequences, and any defect is isolated to the single failing atom in O(m) effort.</p>
+        </article>
+
+        <article class="detail-card">
+          <p class="feature-tag" data-t="basisInvTag">D126 · MACHINE-CHECKED INVARIANT GATE</p>
+          <h3 data-t="basisInvTitle">assertInvariant(I): Six Orthogonal Post-Conditions Checked After Every Atom</h3>
+          <p data-t="basisInvIntro">Implemented in CanonicalInvariant.check (and exposed read-only via seatnav invariant), these six checks replace subjective visual guesswork with deterministic pass/fail telemetry across authority and guest windows:</p>
+
+          <div class="inv-grid">
+            <div class="inv-card">
+              <span class="inv-pill">locks_clean</span>
+              <h4 data-t="invLocksTitle">Clean Input Control &amp; Locks</h4>
+              <p data-t="invLocksDesc">seatInputBlock == none with zero stale seatNav/talk/cutscene locks, and authority/guest IsInputAllowed strictly agree across room loads.</p>
+            </div>
+            <div class="inv-card">
+              <span class="inv-pill">phasing_clean</span>
+              <h4 data-t="invPhasingTitle">Zero Leftover Temporary Phasing</h4>
+              <p data-t="invPhasingDesc">Temporary H2TSeatNav anti-jamming phasing is 100% cleared on every exit path, while orthogonal downed H2TInert phasing remains intact.</p>
+            </div>
+            <div class="inv-card">
+              <span class="inv-pill">sync_bounded</span>
+              <h4 data-t="invSyncTitle">Bounded Dual-End Synchronization</h4>
+              <p data-t="invSyncDesc">Terminal divergence stays bounded (|local − auth| ≤ ε), facing angles match within tolerance, and zero runaway snap teleports occur.</p>
+            </div>
+            <div class="inv-card">
+              <span class="inv-pill">rest_stable</span>
+              <h4 data-t="invRestTitle">Zero Drift at Rest</h4>
+              <p data-t="invRestDesc">Velocity decays cleanly to zero into MelinoeIdle upon stopping, with post-stop stationary drift strictly equal to 0 px.</p>
+            </div>
+            <div class="inv-card">
+              <span class="inv-pill">context_clean</span>
+              <h4 data-t="invContextTitle">Clean SeatContext Isolation</h4>
+              <p data-t="invContextDesc">Coroutine hero-swapping unwinds completely with seatContext leak = 0 and cross-seat foreignWrite = 0.</p>
+            </div>
+            <div class="inv-card">
+              <span class="inv-pill">save_isolated</span>
+              <h4 data-t="invSaveTitle">Retail Save Isolation</h4>
+              <p data-t="invSaveDesc">User's real Saved Games\Hades II directory passes full SHA-256 verification (13/13 files, 0 bytes modified) before and after every run.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="detail-card basis-tax-wrap">
+          <p class="feature-tag" data-t="basisTaxTag">D125 · ACTION TAXONOMY &amp; HUMAN-LEGIBLE COHERENCE</p>
+          <h3 data-t="basisTaxTitle">Three-Class Action Partition (A / B / R) &amp; Five-Dimensional Coherence</h3>
+          <p data-t="basisTaxIntro">Every runtime action and CLI command is declaratively classified into one of three disjoint tiers so human-visible gameplay footage never mixes in silent test scaffolding:</p>
+
+          <div class="five-dim-strip" role="list" aria-label="Five dimensions of human-legible action coherence">
+            <span class="five-dim-label" data-t="dimLabel">5-Dim Coherence:</span>
+            <span class="five-dim-pill" role="listitem" data-t="dim1">1. Animation (MelinoeRun / Idle)</span>
+            <span class="five-dim-pill" role="listitem" data-t="dim2">2. Physics Velocity (60 Hz localPad)</span>
+            <span class="five-dim-pill" role="listitem" data-t="dim3">3. VFX / SFX (3-Stage TeleportAction)</span>
+            <span class="five-dim-pill" role="listitem" data-t="dim4">4. Facing (160° Cone &amp; ±20° Jitter)</span>
+            <span class="five-dim-pill" role="listitem" data-t="dim5">5. Input Lock (seatInputBlock)</span>
+          </div>
+
+          <div class="class-grid basis-tax-grid">
+            <article class="class-card class-c1">
+              <div class="class-card-head">
+                <span class="class-badge c1" data-t="taxABadge">Class A · Basis</span>
+              </div>
+              <h3 data-t="taxATitle">Human-Legible Whitelist (Canonical Basis A)</h3>
+              <p class="class-rule" data-t="taxARule">100% coherent across all five dimensions: Animation, Physics Velocity, VFX/SFX, Facing, and Input Lock.</p>
+              <p class="class-why" data-t="taxAWhy">Teleports always run 3-stage TeleportAction (depart VFX/SFX → relocate → arrive VFX) so humans recognize intentional travel rather than a snap bug; takeover walks lock player input and drive 60 Hz localPad real-velocity running along the 160° forward cone with Lyapunov monotonic contraction.</p>
+            </article>
+
+            <article class="class-card class-c3">
+              <div class="class-card-head">
+                <span class="class-badge c3" data-t="taxBBadge">Class B · Staging</span>
+              </div>
+              <h3 data-t="taxBTitle">Off-Camera Staging &amp; Debug Primitives</h3>
+              <p class="class-rule" data-t="taxBRule">Silent overlap setup, reset, god, kill-all, stage-gather — strictly isolated outside recorded gameplay frames.</p>
+              <p class="class-why" data-t="taxBWhy">Tagged staging_only in legible_actions.lua so test scripts construct exact reproducible room preconditions off-camera without ever leaking silent displacements into visible player motion.</p>
+            </article>
+
+            <article class="class-card class-c2">
+              <div class="class-card-head">
+                <span class="class-badge c2" data-t="taxRBadge">Class R · Read-Only</span>
+              </div>
+              <h3 data-t="taxRTitle">Zero-Side-Effect Diagnostic Primitives</h3>
+              <p class="class-rule" data-t="taxRRule">seatnav invariant, seatnav status, seatnav actions, status.txt — pure observation with an empty write set.</p>
+              <p class="class-why" data-t="taxRWhy">Safe to query at any cadence between or during atomic actions to audit assertInvariant(I), cache hit rates, and dual-end telemetry without perturbing physics, locks, or gameplay state.</p>
+            </article>
+          </div>
+        </article>
+
+        <div class="two-col basis-evidence-grid">
+          <article class="detail-card">
+            <p class="feature-tag" data-t="caseTag">D125 v2 → v3 · REAL ATOM-ISOLATION CASE STUDY</p>
+            <h3 data-t="caseTitle">Isolating One Atom ("Takeover + Scatter") Exposed 3 Hidden Root Causes</h3>
+            <p data-t="caseBody">Splitting a chained multi-action video back to the single canonical atom "Takeover + Scatter" immediately surfaced and eliminated three deep engine-boundary defects that had previously blurred together:</p>
+            <ul class="metric-list">
+              <li data-t="casePt1">g.Move() reverse obstacle detour (+70 px): stock pathfinding pushed Guest 2 backward during paused tracking → replaced with 60 Hz closed-loop localPad real-velocity tracking.</li>
+              <li data-t="casePt2">Stale cross-map InputBlock in Gate.start: engine AddInputBlock persisted across LoadMap and muted guest sticks → cleared via RemoveInputBlock({ All = true }) on room handoff.</li>
+              <li data-t="casePt3">Play:step virtual stick echo to authority: ReadLocalInput read back guest-injected localPad samples and echoed them upstream → muted during pausePadDriving plus a bounded settle grace window.</li>
+            </ul>
+            <div class="basis-kpi-row">
+              <div class="kpi">
+                <strong class="kpi-val">1.13 px / 1.27 px</strong>
+                <span data-t="caseKpiErr">Terminal dual-end error (Seat 1 / Seat 2)</span>
+              </div>
+              <div class="kpi">
+                <strong class="kpi-val">0 px</strong>
+                <span data-t="caseKpiDrift">Post-stop stationary drift (snap = 0)</span>
+              </div>
+            </div>
+          </article>
+
+          <article class="detail-card">
+            <p class="feature-tag" data-t="schemaTag">D126 · ZERO-MAGIC-NUMBER PARAMETER SCHEMA</p>
+            <h3 data-t="schemaTitle">36 Numeric Parameters Centralized in Config.SCHEMA with Zero-Drift Gate</h3>
+            <p data-t="schemaBody">Zero scattered numeric literals: all 36 tunable parameters across nav_scatter, seat_nav, own_seat, and authority_obs are declaratively registered in src/config.lua Config.SCHEMA with explicit default / [min, max] / unit / meaning and automatic clamping, enforced by offline unit tests for zero drift against docs/design/parameters.md.</p>
+            <div class="table-scroll schema-table-wrap">
+              <table class="bench-table schema-mini-table">
+                <thead>
+                  <tr>
+                    <th data-t="schemaThModule">Subsystem</th>
+                    <th data-t="schemaThParams">Representative Config.SCHEMA Entries</th>
+                    <th data-t="schemaThContract">Bounds &amp; Guard</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>nav_scatter</code></td>
+                    <td><code>scatterConeDeg=160</code> · <code>scatterHeadingJitterDeg=20</code> · <code>scatterMinSep=104</code> · <code>scatterWallClearance=88</code> · <code>scatterAvoidRadius=84</code></td>
+                    <td data-t="schemaRow1Contract">Clamped [min, max] + deg / px units</td>
+                  </tr>
+                  <tr>
+                    <td><code>seat_nav</code></td>
+                    <td><code>approachDist=75</code> · <code>legSuccess=18</code> · <code>v·û ≥ 0.65</code></td>
+                    <td data-t="schemaRow2Contract">Monotonic contraction &amp; timeout bounds</td>
+                  </tr>
+                  <tr>
+                    <td><code>own_seat</code></td>
+                    <td><code>pauseDeadzone=6</code> · <code>pauseLeadMax=26</code> · <code>ownPauseSettleGraceSec=0.10</code></td>
+                    <td data-t="schemaRow3Contract">60 Hz localPad stability &amp; grace clamp</td>
+                  </tr>
+                  <tr>
+                    <td><code>authority_obs</code></td>
+                    <td><code>ringLogCapacity=512 [16, 8192]</code> · <code>hub_stream</code> budgets</td>
+                    <td data-t="schemaRow4Contract">O(1) ring bound &amp; bandwidth cap</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="table-note" data-t="schemaNote">Single source of truth: src/config.lua (Config.SCHEMA, 36 parameters) ↔ docs/design/parameters.md, verified on every offline test run.</p>
+          </article>
         </div>
       </section>
     </div>

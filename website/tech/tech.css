@@ -16,6 +16,13 @@
   border-bottom: 1px solid #2b3c34;
 }
 
+.site-header nav {
+  gap: 1.05rem;
+  flex-wrap: wrap;
+  row-gap: .35rem;
+  font-size: .89rem;
+}
+
 .tech-hero-inner {
   padding-block: clamp(2rem, 5vw, 3.8rem) clamp(2.4rem, 5vw, 3.8rem);
 }
@@ -2001,4 +2008,186 @@
 @media (max-width: 39rem) {
   .term-legend-grid { grid-template-columns: 1fr; }
   .scatter-telemetry { grid-template-columns: 1fr; }
+}
+
+/* ---------------- Module E Evolution Note & Module F: Canonical Action Basis (D125 / D126) ---------------- */
+.scatter-evolve-note {
+  margin-top: 1.05rem;
+  padding: .72rem .95rem;
+  border: 1px solid #2e4b3d;
+  border-left: 3px solid var(--mint);
+  border-radius: .36rem;
+  background: #0e1813;
+  color: #cfe0d4 !important;
+  font-size: .88rem !important;
+  line-height: 1.56;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .45rem .65rem;
+}
+
+.evolve-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: .14rem .52rem;
+  border-radius: 999px;
+  background: #163a2c;
+  border: 1px solid #2e8462;
+  color: #7ef2c2;
+  font-size: .75rem;
+  font-weight: 740;
+  letter-spacing: .03em;
+  white-space: nowrap;
+}
+
+.basis-hoare-block {
+  margin-top: .85rem;
+}
+
+.basis-theorem-line {
+  font-family: "Cambria Math", "STIX Two Math", "Segoe UI Symbol", Georgia, "Times New Roman", serif;
+  font-size: clamp(1.04rem, 1.7vw, 1.26rem);
+  gap: .55rem .75rem;
+  align-items: center;
+}
+
+.math-cal {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--gold);
+}
+
+.math-implies {
+  color: var(--gold);
+  font-size: 1.25em;
+  font-weight: 700;
+  padding-inline: .15rem;
+}
+
+.basis-corollary {
+  margin-top: .95rem;
+  color: #d3ded5 !important;
+  font-size: .93rem !important;
+  line-height: 1.62;
+}
+
+.inv-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .85rem;
+  margin-top: 1rem;
+}
+
+.inv-card {
+  padding: .95rem 1.05rem;
+  border: 1px solid #2b4036;
+  border-top: 2px solid var(--c1);
+  border-radius: .38rem;
+  background: #0f1814;
+}
+
+.inv-pill {
+  display: inline-block;
+  padding: .14rem .5rem;
+  border-radius: .24rem;
+  background: #153528;
+  border: 1px solid #2e7c5c;
+  color: #82f3c4;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: .76rem;
+  font-weight: 700;
+}
+
+.inv-card h4 {
+  margin: .48rem 0 .34rem;
+  font-size: .96rem;
+  color: var(--paper);
+}
+
+.inv-card p {
+  font-size: .85rem !important;
+  color: var(--muted);
+  line-height: 1.52;
+  margin: 0;
+}
+
+.five-dim-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem .55rem;
+  margin: .95rem 0 1.15rem;
+  padding: .68rem .85rem;
+  border: 1px solid #2a3e34;
+  border-radius: .38rem;
+  background: #0e1612;
+}
+
+.five-dim-label {
+  color: var(--gold);
+  font-size: .82rem;
+  font-weight: 740;
+  margin-right: .15rem;
+  white-space: nowrap;
+}
+
+.five-dim-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: .18rem .56rem;
+  border-radius: 999px;
+  border: 1px solid #324a3e;
+  background: #15221c;
+  color: #d7e6db;
+  font-size: .79rem;
+  font-weight: 600;
+}
+
+.basis-tax-grid {
+  margin-bottom: 0;
+}
+
+.basis-evidence-grid .detail-card {
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.basis-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .75rem;
+  margin-top: 1.05rem;
+}
+
+.basis-kpi-row .kpi {
+  min-width: 0;
+}
+
+.schema-table-wrap {
+  margin-top: .95rem;
+}
+
+.schema-mini-table {
+  min-width: 24rem;
+  font-size: .84rem;
+}
+
+.schema-mini-table code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: .77rem;
+  color: #d8efe0;
+  background: #0c1410;
+  padding: .08rem .3rem;
+  border-radius: .2rem;
+}
+
+@media (max-width: 68rem) {
+  .inv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 39rem) {
+  .inv-grid { grid-template-columns: 1fr; }
+  .basis-kpi-row { grid-template-columns: 1fr; }
 }
