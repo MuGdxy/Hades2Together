@@ -57,6 +57,8 @@ LAYOUTS = {
     "trio": ((1920, 1080), {"guest": (0, 0, 960, 540), "guest2": (960, 0, 960, 540), "authority": (0, 540, 1920, 540)}),
     # guests (showcase): pure 2-guest side-by-side 1:1 (no authority window below, no black bars).
     "guests": ((1920, 540), {"guest": (0, 0, 960, 540), "guest2": (960, 0, 960, 540)}),
+    # guests-stack (default 2-window vertical stack): guest 1 top, guest 2 bottom (960x1080, zero black bars).
+    "guests-stack": ((960, 1080), {"guest": (0, 0, 960, 540), "guest2": (0, 540, 960, 540)}),
 }
 FPS = 30
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"

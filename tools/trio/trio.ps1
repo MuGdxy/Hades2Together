@@ -2374,9 +2374,10 @@ function Invoke-TrioAction([string[]]$Words) {
             if (!$instance) { $instance = 1 }
             $state = Join-Path (Get-RecordStore) $(if ($instance -gt 1) { "record-state-$instance.json" } else { 'record-state.json' })
             if ($Words.Count -ge 2 -and $Words[1] -ceq 'start') {
-                $layout = 'trio'
-                $validStart = ($Words.Count -eq 3) -or ($Words.Count -eq 5 -and $Words[3] -ceq '--layout' -and $Words[4] -cin @('trio', 'guests'))
-                if (!$validStart -or $Words[2] -cnotmatch '\A[A-Za-z0-9_-]{1,40}\z') { throw 'Use trio record start <label> [--layout trio|guests] | trio record stop.' }
+                $allowedLayouts = @('trio', 'guests', 'guests-stack')
+                $layout = if ($env:H2T_RECORD_LAYOUT -and $env:H2T_RECORD_LAYOUT -cin $allowedLayouts) { $env:H2T_RECORD_LAYOUT } else { 'trio' }
+                $validStart = ($Words.Count -eq 3) -or ($Words.Count -eq 5 -and $Words[3] -ceq '--layout' -and $Words[4] -cin $allowedLayouts)
+                if (!$validStart -or $Words[2] -cnotmatch '\A[A-Za-z0-9_-]{1,40}\z') { throw 'Use trio record start <label> [--layout trio|guests|guests-stack] | trio record stop.' }
                 if ($Words.Count -eq 5) { $layout = $Words[4] }
                 $argList = @('start', '--state', $state, '--label', $Words[2], '--layout', $layout, '--out', (Join-Path (Get-RecordStore) 'recordings'), '--instance', "$instance")
                 foreach ($pair in @(@('authority', 'server'), @('guest', 'guest1'), @('guest2', 'guest2'))) {

@@ -103,12 +103,16 @@ class FrameTests(unittest.TestCase):
     def test_layouts_cover_canvas(self):
         for name, (canvas, cells) in obs.LAYOUTS.items():
             self.assertEqual(sum(w * h for _, _, w, h in cells.values()), canvas[0] * canvas[1], name)
-        self.assertEqual(sorted(obs.LAYOUTS), ["guests", "trio"])
+        self.assertEqual(sorted(obs.LAYOUTS), ["guests", "guests-stack", "trio"])
         self.assertEqual(sorted(obs.LAYOUTS["trio"][1]), ["authority", "guest", "guest2"])
         self.assertEqual(obs.LAYOUTS["guests"][0], (1920, 540))
         self.assertEqual(sorted(obs.LAYOUTS["guests"][1]), ["guest", "guest2"])
         self.assertEqual(obs.LAYOUTS["guests"][1]["guest"], (0, 0, 960, 540))
         self.assertEqual(obs.LAYOUTS["guests"][1]["guest2"], (960, 0, 960, 540))
+        self.assertEqual(obs.LAYOUTS["guests-stack"][0], (960, 1080))
+        self.assertEqual(sorted(obs.LAYOUTS["guests-stack"][1]), ["guest", "guest2"])
+        self.assertEqual(obs.LAYOUTS["guests-stack"][1]["guest"], (0, 0, 960, 540))
+        self.assertEqual(obs.LAYOUTS["guests-stack"][1]["guest2"], (0, 540, 960, 540))
 
     def test_ensure_h2t_files_updates_existing_profile_canvas(self):
         import os
