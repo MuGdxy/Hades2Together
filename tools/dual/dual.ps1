@@ -81,16 +81,26 @@ function Get-DualLanguage([string]$Instance) {
 # $ExtraOptions: more stock launch options (engine config fields as /Field=value,
 # e.g. the trio render settings, tools/trio/render.ps1).
 # $Title: the unique window title this instance gives itself (trio: "Hades II [<set>-<name>]").
-function Start-DualInstance($Info, [string]$Name, $Tile, [string[]]$ExtraOptions = @(), [string]$Title = '') {
+# -Headless: run this instance (authority server only) with D111 H2T_HEADLESS=1 and hidden window;
+#            non-headless instances explicitly force H2T_HEADLESS=0 so guests always render normally.
+function Start-DualInstance($Info, [string]$Name, $Tile, [string[]]$ExtraOptions = @(), [string]$Title = '', [switch]$Headless) {
     $instance = "$($Info.Root)\$Name"
     $ship = "$instance\Ship"
     $profilePath = "$instance\profile"
     $savedGamesPath = [IO.Directory]::CreateDirectory("$instance\SavedGames").FullName
     $null = [IO.Directory]::CreateDirectory("$savedGamesPath\Hades II")
     $saved = @{}
-    foreach ($key in 'USERPROFILE', 'SteamAppId', 'H2T_SAMPLER_SCRATCH_SHIP', 'H2T_SAVED_GAMES_DIR', 'rom_enabled', 'rom_modding_root_folder') {
+    $envKeys = @(
+        'USERPROFILE', 'SteamAppId', 'H2T_SAMPLER_SCRATCH_SHIP', 'H2T_SAVED_GAMES_DIR',
+        'rom_enabled', 'rom_modding_root_folder',
+        'H2T_HEADLESS', 'H2T_HEADLESS_ALLOW_WARP', 'H2T_HEADLESS_NO_MINIMIZE_PAUSE',
+        'H2T_HEADLESS_APP_UPDATE_PUMP', 'H2T_HEADLESS_NULL_RENDER', 'H2T_HEADLESS_NULL_TEXTURE',
+        'H2T_HEADLESS_TARGET_FPS', 'H2T_INSTANCE_ID'
+    )
+    foreach ($key in $envKeys) {
         $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
     }
+    $launchUtc = [DateTime]::UtcNow
     try {
         $env:USERPROFILE = $profilePath
         $env:SteamAppId = '1145350'
@@ -99,6 +109,29 @@ function Start-DualInstance($Info, [string]$Name, $Tile, [string[]]$ExtraOptions
         # The v0.0.2 loader runs only when explicitly enabled; the root holds ReturnOfModding.
         $env:rom_enabled = 'true'
         $env:rom_modding_root_folder = $ship
+        # Keep H2T_INSTANCE_ID unset so trio's Close-DualMutex continues to manage Local\sg_Hades II.
+        [Environment]::SetEnvironmentVariable('H2T_INSTANCE_ID', $null, 'Process')
+        if ($Headless) {
+            # H1 (ALLOW_WARP) + H2 (NO_MINIMIZE_PAUSE) + lean CLI + post-boot SW_HIDE run
+            # cleanly at 60 FPS with 0 visible windows on unified d3d12_.dll (F45454B8).
+            # H3/H4/H5 can be opted in via H2T_TRIO_HEADLESS_FULL=1 once their C++ loader fixes land.
+            $fullHooks = $env:H2T_TRIO_HEADLESS_FULL -cin '1', 'true'
+            $env:H2T_HEADLESS = '1'
+            $env:H2T_HEADLESS_ALLOW_WARP = '1'
+            $env:H2T_HEADLESS_NO_MINIMIZE_PAUSE = '1'
+            $env:H2T_HEADLESS_APP_UPDATE_PUMP = if ($fullHooks) { '1' } else { '0' }
+            $env:H2T_HEADLESS_NULL_RENDER = if ($fullHooks) { '1' } else { '0' }
+            $env:H2T_HEADLESS_NULL_TEXTURE = if ($fullHooks) { '1' } else { '0' }
+            $env:H2T_HEADLESS_TARGET_FPS = '60'
+        } else {
+            $env:H2T_HEADLESS = '0'
+            $env:H2T_HEADLESS_ALLOW_WARP = '0'
+            $env:H2T_HEADLESS_NO_MINIMIZE_PAUSE = '0'
+            $env:H2T_HEADLESS_APP_UPDATE_PUMP = '0'
+            $env:H2T_HEADLESS_NULL_RENDER = '0'
+            $env:H2T_HEADLESS_NULL_TEXTURE = '0'
+            [Environment]::SetEnvironmentVariable('H2T_HEADLESS_TARGET_FPS', $null, 'Process')
+        }
         $options = @('/AllowSaveLoad=false', '/UseDevSaves=true', ('/DevSavePathStr="' + $profilePath + '"'),
             "/DirectLoad=$($Info.Map)", '/DirectLoadShell=false', '/AutoAdvanceNarration=true', '/RequireFocusToUpdate=false',
             '/AllowControlHotSwap=false', '/Windowed=true',
@@ -110,7 +143,13 @@ function Start-DualInstance($Info, [string]$Name, $Tile, [string[]]$ExtraOptions
         $language = Get-DualLanguage $instance
         if ($language) { $options += "/lang=$language" }
         $options += @($ExtraOptions | Where-Object { $_ })
-        $process = Start-Process -FilePath "$ship\Hades2.exe" -WorkingDirectory $ship -ArgumentList $options -PassThru
+        $startArgs = @{
+            FilePath = "$ship\Hades2.exe"
+            WorkingDirectory = $ship
+            ArgumentList = $options
+            PassThru = $true
+        }
+        $process = Start-Process @startArgs
     } finally {
         foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
     }
@@ -126,7 +165,31 @@ function Start-DualInstance($Info, [string]$Name, $Tile, [string[]]$ExtraOptions
     if ($process.HasExited) { throw "$Name Hades II exited during startup with code $($process.ExitCode)." }
     if (!$closed.Count) { throw "$Name Hades II did not create its instance mutex within 90 s." }
     $log = "$($Info.Root)\dual-events.txt"
-    [IO.File]::AppendAllText($log, ("{0} start {1} pid={2} mutex={3}`r`n" -f [DateTime]::UtcNow.ToString('o'), $Name, $process.Id, ($closed -join ';')))
+    [IO.File]::AppendAllText($log, ("{0} start {1} pid={2} headless={3} mutex={4}`r`n" -f [DateTime]::UtcNow.ToString('o'), $Name, $process.Id, ([bool]$Headless), ($closed -join ';')))
+    if ($Headless) {
+        # Let D3D12 initialize its device and start ticking, then immediately SW_HIDE the
+        # authority window (H2 keeps it updating at full 60 FPS with zero visible window).
+        $hbPath = "$profilePath\Hades2Together\dual-heartbeat.txt"
+        $deadline = [DateTime]::UtcNow.AddSeconds(90)
+        $ready = $false; $hiddenCount = 0
+        while ([DateTime]::UtcNow -lt $deadline -and !$process.HasExited) {
+            if ((Test-Path -LiteralPath $hbPath) -and (Get-Item -LiteralPath $hbPath).LastWriteTimeUtc -gt $launchUtc) {
+                $ready = $true
+                foreach ($w in @(Get-DualWindows $process.Id)) {
+                    if ($Title -and (Test-DualGameTitle $w.Title) -and $w.Title -cne $Title) {
+                        $null = [H2TDualTitle]::Set([IntPtr]$w.Handle, $Title)
+                    }
+                    $null = [H2TDualWindow]::Hide([IntPtr]$w.Handle)
+                    $hiddenCount++
+                }
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        if ($process.HasExited) { throw "$Name headless Hades II exited during boot with code $($process.ExitCode)." }
+        [IO.File]::AppendAllText($log, ("{0} headless-ready {1} pid={2} ready={3} hiddenWindows={4}`r`n" -f [DateTime]::UtcNow.ToString('o'), $Name, $process.Id, $ready, $hiddenCount))
+        return [ordered]@{ name = $Name; pid = $process.Id; headless = $true; ready = $ready; hiddenWindows = $hiddenCount; mutex = $closed; window = $null }
+    }
     # Fit the game window into its tile once it exists. The game maximizes a
     # /Windowed=true window over the whole work area, so both would overlap.
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
@@ -146,7 +209,7 @@ function Start-DualInstance($Info, [string]$Name, $Tile, [string[]]$ExtraOptions
         }
         Start-Sleep -Milliseconds 250
     }
-    return [ordered]@{ name = $Name; pid = $process.Id; mutex = $closed; window = $placed }
+    return [ordered]@{ name = $Name; pid = $process.Id; headless = $false; mutex = $closed; window = $placed }
 }
 
 function Get-DualInstanceStatus($Info, [string]$Name) {

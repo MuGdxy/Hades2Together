@@ -199,8 +199,10 @@ try {
         $r9 = CheckRule9 $b 'X2' @(1)
         $null = Trio @('net', '2', 'rejoin'); $script:leftSeat2 = $false
         $null = Trio @('wait', 'presence', '2', 'online', '--timeout', '30')
-        $null = Trio @('config', 'set', 'exitVoteSeconds', '1')
-        $script:voteChanged = $false
+        if ($Only -notcontains 'X3') {
+            $null = Trio @('config', 'set', 'exitVoteSeconds', '1')
+            $script:voteChanged = $false
+        }
         $ok = @((Check $voting "X2 voting started ($vBefore)"),
             (Check ($decided -and $last -cmatch 'result=go') "X2 seat 2 offline cleared block -> go ($last)"),
             (Check ($nextMap -cne 'F_Combat02') "X2 arrived at $nextMap"),
@@ -214,8 +216,10 @@ try {
     if ($Only -contains 'X3') {
         Note "`n## X3 dialogue choice split vote -> tie goes to initiator (D057-1)"
         $choiceLine = 'NemesisBecomingCloserGetFreeItem01'
-        $null = Trio @('config', 'set', 'exitVoteSeconds', '20')
-        $script:voteChanged = $true
+        if (-not $script:voteChanged) {
+            $null = Trio @('config', 'set', 'exitVoteSeconds', '20')
+            $script:voteChanged = $true
+        }
         $null = Trio @('godkeep', 'on'); $null = Trio @('god', 'all', 'lock')
         $null = Trio @('reset', 'new', 'F_Story01', '--preset', 'P2')
         $null = Trio @('wait', 'guests=F_Story01', '--timeout', '60')
@@ -233,9 +237,12 @@ try {
         $null = Trio @('wait', 'talkseat', '1', 'choice', '--timeout', '15')
         # 分票：发起者席 1 投选项 2，席 2 投选项 1 -> 1:1 平票取发起者（选项 2）
         $null = Trio @('talk', '1', 'vote', '2')
-        $null = Trio @('talk', '2', 'vote', '1')
-        $null = Trio @('wait', 'talkseat', '1', 'decided', '--timeout', '30')
+        $vote2 = Trio @('talk', '2', 'vote', '1')
+        if (-not ($vote2 -and $vote2.status -ceq 'decided')) {
+            $null = Trio @('wait', 'talkseat', '1', 'decided', '--timeout', '30') -Soft
+        }
         $null = Trio @('wait', 'talkline', '1', '3', '--timeout', '15') -Soft
+        $null = Until { (ServerLine 'talkLastLine') -cmatch 'result=\d+' } 10
         $lastLine = ServerLine 'talkLastLine'
         $null = Until {
             $t = Trio @('talk', 'status') -Soft
@@ -243,8 +250,6 @@ try {
             else { $null = Trio @('talk', '1', 'advance') -Soft; $false }
         } 45
         $null = Trio @('talk', 'mainline', 'clear') -Soft
-        $null = Trio @('config', 'set', 'exitVoteSeconds', '1')
-        $script:voteChanged = $false
         $r9 = CheckRule9 $b 'X3'
         $ok = @((Check ($lastLine -cmatch 'result=2\b' -and $lastLine -cmatch 'reason=tie_talker') "X3 tie went to initiator option 2 ($lastLine)"),
             $r9[0]) -notcontains $false
@@ -273,9 +278,9 @@ try {
         # 回到十字路口 -> 入座并复制一名在线席个人状态 (D087/D088)
         $null = Trio @('wallet', 'set', '1', 'MetaCurrency', '777')
         $null = Trio @('wallet', 'set', '2', 'MetaCurrency', '333')
-        $null = Trio @('godkeep', 'off'); $null = Trio @('env', 'clear'); $null = Trio @('god', 'all', 'off')
-        $null = Trio @('hp', '1', '1'); $null = Trio @('hurt', '1', '5')
-        $null = Until { (ServerLine 'down') -cmatch '1:down' } 15
+        $null = Trio @('godkeep', 'off'); $null = Trio @('env', 'clear'); $null = Trio @('wait', 'cleared', '--timeout', '30') -Soft; $null = Trio @('god', 'all', 'off')
+        $null = Trio @('hp', '1', '1')
+        $null = Until { if ((ServerLine 'down') -cmatch '1:down') { $true } else { $null = Trio @('hurt', '1', '5') -Soft; (ServerLine 'down') -cmatch '1:down' } } 15
         $null = Trio @('hp', '2', '1'); $null = Trio @('hurt', '2', '5')
         $joined = Until {
             if ((Read-Shared $ncStatus) -cmatch 'state=joined') { $true }
@@ -313,11 +318,11 @@ try {
         $null = Trio @('godkeep', 'off'); $null = Trio @('god', 'all', 'lock')
         $null = Trio @('reset', 'new', 'F_Combat02', '--preset', 'P2')
         $null = Trio @('wait', 'guests=F_Combat02', '--timeout', '60')
-        $null = Trio @('env', 'clear'); $null = Trio @('god', 'all', 'off')
+        $null = Trio @('env', 'clear'); $null = Trio @('wait', 'cleared', '--timeout', '30') -Soft; $null = Trio @('god', 'all', 'off')
         $rep0 = Field (ServerLine 'seatContext') 'repSeat'
         $b = Baseline
-        $null = Trio @('hp', '1', '1'); $null = Trio @('hurt', '1', '5')
-        $downOk = Until { (ServerLine 'down') -cmatch '1:down' } 15
+        $null = Trio @('hp', '1', '1')
+        $downOk = Until { if ((ServerLine 'down') -cmatch '1:down') { $true } else { $null = Trio @('hurt', '1', '5') -Soft; (ServerLine 'down') -cmatch '1:down' } } 15
         $repOk = Until { (Field (ServerLine 'seatContext') 'repSeat') -ceq '2' } 10
         $rep1 = Field (ServerLine 'seatContext') 'repSeat'
         # 房间事件对白以代表席（席 2）为主语推进
@@ -355,6 +360,9 @@ try {
         $stop = Trio @('record', 'stop') -Soft
         if ($stop -and $stop.file) { $script:videoFile = $stop.file }
     }
+    $xOk = ($script:failures.Count -eq 0) -and (@($script:rows | Where-Object { !$_.ok }).Count -eq 0)
+    $xVideos = @([ordered]@{ section = 'x1-x5'; key = 'mrun/x'; ok = $xOk; file = $script:videoFile; rows = $script:rows.Count })
+    [IO.File]::WriteAllText((Join-Path $Out 'videos.json'), (ConvertTo-Json -InputObject $xVideos -Depth 5), $utf8)
     & python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-after.json') after | Out-Null
     & python "$Repo\tools\trace\isolation.py" compare (Join-Path $Out 'saved-before.json') (Join-Path $Out 'saved-after.json') > (Join-Path $Out 'saved-compare.json')
     $isoCode = $LASTEXITCODE

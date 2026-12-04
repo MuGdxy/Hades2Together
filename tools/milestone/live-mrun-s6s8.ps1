@@ -161,6 +161,14 @@ function Advance-TalkUntil([scriptblock]$StopCond, [int[]]$Seats = @(1, 2), [int
         if ((Field $v1 'shown') -ceq 'true' -and -not $seen1) { $seen1 = $v1 }
         if ((Field $v2 'shown') -ceq 'true' -and -not $seen2) { $seen2 = $v2 }
         if (& $StopCond) { return @{ ok = $true; adv = $adv; g1 = $seen1; g2 = $seen2 } }
+        $cb = ServerLine 'cutsceneBarrier '
+        if ($cb -and $cb -cmatch 'active=true id=(\d+) .* watching=([0-9,]+) .* cue=none\b') {
+            $cid = $Matches[1]
+            foreach ($seat in ($Matches[2] -split ',')) {
+                if ($seat -cmatch '\A[1-9]\d*\z') { $null = Trio @('cutscene', 'done', $seat, $cid) -Soft }
+            }
+            continue
+        }
         foreach ($s in $Seats) {
             $null = Trio @('talk', "$s", 'advance') -Soft
         }

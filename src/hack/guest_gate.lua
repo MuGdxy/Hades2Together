@@ -242,6 +242,7 @@ function Gate.new()
     startFailed = 0, exitFromDoor = { uses = 0, sent = 0, failed = 0 }, followTimeouts = 0,
     mode = "view", modes = { ["local"] = 0, view = 0 }, localPassed = 0,
     viewProjectiles = {}, spawningViewProjectile = false, viewProjTriggersSkipped = 0,
+    viewObstacleIds = {}, viewTriggersSkipped = 0,
     nativeHeroIds = {}, nativeHeroTriggersSkipped = 0 }
 end
 
@@ -905,7 +906,12 @@ local function watchSpawn(state, g, name, args, ...)
   if type(args) == "table" and args.H2TView then
     args.H2TView = nil
     state.spawns.view = state.spawns.view + 1
-    return retail(args, ...)
+    local id = retail(args, ...)
+    if type(id) == "number" and id > 0 then
+      state.viewObstacleIds = state.viewObstacleIds or {}
+      state.viewObstacleIds[id] = true
+    end
+    return id
   end
   local unit = name == "SpawnUnit"
   if not unit and not gameplayObject(g, args) then
@@ -988,6 +994,13 @@ function route.resume(state, g, co, threads, func, triggerArgs, ...)
         tostring(userNil), tostring(foreignUser))
       if foreignUser then
         state.nativeHeroTriggersSkipped = (state.nativeHeroTriggersSkipped or 0) + 1
+        return
+      end
+    end
+    local vo = state.viewObstacleIds
+    if triggerArgs.TriggeredByTable == nil and type(vo) == "table" and next(vo) ~= nil then
+      if vo[triggerArgs.triggeredById] or vo[triggerArgs.TriggeredById] then
+        state.viewTriggersSkipped = (state.viewTriggersSkipped or 0) + 1
         return
       end
     end

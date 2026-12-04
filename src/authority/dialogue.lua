@@ -386,7 +386,7 @@ function Dialogue.lines(d, now, maxPlayers)
       (last.endedAt or 0) - (last.t0 or 0))
   end
   local ll = s.lastLine
-  if ll and last then
+  if ll and (cur or last) then
     out[#out + 1] = ("talkLastLine seat=%d n=%d wait=%s key=%s mainline=%s advanced=%s advancedTick=%s result=%s reason=%s deliveredTick=%s doneTick=%s"):format(
       (cur or last).by, ll.n, tostring(ll.wait), words(ll.key or (ll.raw and "raw")), tostring(ll.vote ~= nil),
       tostring(ll.advanced or "none"), tostring(ll.advancedTick or "none"), tostring(ll.result or "none"),

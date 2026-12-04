@@ -325,24 +325,56 @@ function Start-TrioLocked($Info) {
     return $result
 }
 
+# Sync the unified v0.1.0 loader DLL (host-input + headless H1-H6 + steam-bridge) onto the
+# stopped server instance when H2T_TRIO_HEADLESS=1. Returns its 8-char SHA-256 prefix (or '').
+function Sync-TrioHeadlessLoader($Info) {
+    $src = Get-TrioHeadlessLoaderPath
+    if (!$src) { throw 'H2T_TRIO_HEADLESS=1 requires unified d3d12_.dll (set H2T_HEADLESS_LOADER_DLL or build h2t-v010-loader/build/d3d12_.dll).' }
+    $dst = "$($Info.Root)\server\Ship\d3d12.dll"
+    $srcHash = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash
+    $dstHash = if (Test-Path -LiteralPath $dst -PathType Leaf) { (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash } else { '' }
+    if ($dstHash -cne $srcHash) {
+        if (Get-DualProcess $Info 'server') { throw 'Cannot replace server Ship/d3d12.dll while server is running.' }
+        Copy-Item -LiteralPath $src -Destination $dst -Force
+        Write-TrioEvent $Info "headless-loader synced server d3d12.dll sha256=$($srcHash.Substring(0, 12)) from=$src"
+    }
+    return $srcHash.Substring(0, 8)
+}
+
+function Get-TrioLaunchSignature([string]$Name) {
+    $options = @(Get-TrioRenderOptions $Name)
+    $sig = $options -join ' '
+    if ($Name -ceq 'server' -and (Test-TrioServerHeadless)) {
+        $src = Get-TrioHeadlessLoaderPath
+        $tag = if ($src) { (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.Substring(0, 8) } else { 'missing' }
+        $sig = ($sig + " [headless=1 loader=$tag]").Trim()
+    }
+    return $sig
+}
+
 # One instance with the pool's render settings (pool.ps1 Get-TrioRenderOptions) and its
-# unique window title; launch.txt records the options it started with.
+# unique window title; launch.txt records the options (and headless marker) it started with.
 function Start-TrioInstance($Info, [string]$Name, $Tile) {
     $options = @(Get-TrioRenderOptions $Name)
-    $row = Start-DualInstance $Info $Name $Tile $options (Get-TrioWindowTitle $Name)
-    [IO.File]::WriteAllText("$($Info.Root)\$Name\launch.txt", ($options -join ' '))
-    $row.options = $options -join ' '
+    $headless = ($Name -ceq 'server') -and (Test-TrioServerHeadless)
+    if ($headless) {
+        $null = Sync-TrioHeadlessLoader $Info
+    }
+    $row = Start-DualInstance $Info $Name $Tile $options (Get-TrioWindowTitle $Name) -Headless:$headless
+    $sig = Get-TrioLaunchSignature $Name
+    [IO.File]::WriteAllText("$($Info.Root)\$Name\launch.txt", $sig)
+    $row.options = $sig
     return $row
 }
 
-# Instances that run with other render options than configured (launch.txt): name -> "had -> wants".
+# Instances that run with other render/headless options than configured (launch.txt): name -> "had -> wants".
 function Get-TrioRenderDrift($Info) {
     $drift = [ordered]@{}
     foreach ($name in $script:TrioNames) {
         if (!(Get-DualProcess $Info $name)) { continue }
         $had = Read-DualText "$($Info.Root)\$name\launch.txt"
         if ($null -eq $had) { $had = '' }
-        $wants = (@(Get-TrioRenderOptions $name)) -join ' '
+        $wants = Get-TrioLaunchSignature $name
         if ($had -cne $wants) { $drift[$name] = "'$had' -> '$wants'" }
     }
     return $drift
@@ -695,6 +727,9 @@ function Repair-Trio($Info, [string]$Reason) {
     Write-TrioEvent $Info "recover reason=$($Reason -replace '\s+', '_')"
     $null = Stop-Trio $Info
     $info = Get-TrioInfo
+    # Sync the current checkout's plugin files while stopped so freshly started instances
+    # (including headless authority with H3 App::Update pump + heartbeat) boot on this repo's src/.
+    $null = Invoke-TrioReload $info
     $null = Start-Trio $info
     return $info
 }
@@ -2398,7 +2433,7 @@ function Invoke-TrioAction([string[]]$Words) {
                 return $started
             }
             if ($Words.Count -eq 2 -and $Words[1] -ceq 'stop') { return Invoke-RecordPython @('stop', '--state', $state, '--instance', "$instance") }
-            throw 'Use trio record start <label> [--layout trio|guests] | trio record stop.'
+            throw 'Use trio record start <label> [--layout trio|guests|guests-stack] | trio record stop.'
         }
         default {
             return [ordered]@{ usage = 'trio run --owner <task> --expect <duration> [--wait s] [--reset safe|<cp>] --cmd "<command>" | status | attach | lock | lock extend --owner <task> --by <duration> | release --owner <task> | fingerprint | isolation | shots | parity [out.md] | tile ' +

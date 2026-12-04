@@ -288,12 +288,17 @@ try {
     $null = Trio @('reset', 'new', 'F_Combat01', '--preset', 'P1')
     $null = Trio @('wait', 'guests=F_Combat01', '--timeout', '60')
     $null = Trio @('env', 'clear')
+    $null = Trio @('wait', 'cleared', '--timeout', '30') -Soft
+    $null = Trio @('wait', 'reward', '--timeout', '15') -Soft
     $null = Trio @('god', 'all', 'off')
 
     $g1Pre = GuestSnapshot 1; $g2Pre = GuestSnapshot 2
     $null = Trio @('hp', '1', '1')
-    $null = Trio @('hurt', '1', '5')
-    $s1Down = Until { (ServerLine 'down') -cmatch '1:down' } 10
+    $s1Down = Until {
+        if ((ServerLine 'down') -cmatch '1:down') { return $true }
+        $null = TrioSoft @('hurt', '1', '5')
+        return ((ServerLine 'down') -cmatch '1:down')
+    } 15
     Check $P 'Seat 1 downed first' $s1Down (ServerLine 'down')
     $null = Trio @('hp', '2', '1')
     $null = Trio @('hurt', '2', '5')
@@ -417,6 +422,8 @@ try {
         [IO.File]::WriteAllText("$Out\video.txt", "$($script:videoFile)`n", $utf8)
         Note "video: $($script:videoFile)"
     }
+    $cbVideos = @([ordered]@{ section = 'cutscenebarrier'; key = 'cutscene/major'; ok = ($script:failures.Count -eq 0); file = $script:videoFile; rows = $script:rows.Count })
+    [IO.File]::WriteAllText((Join-Path $Out 'videos.json'), (ConvertTo-Json -InputObject $cbVideos -Depth 5), $utf8)
     if ($Publish -and $script:videoFile) {
         $sha = (& git -C $Repo rev-parse --short HEAD)
         $pubPy = @'

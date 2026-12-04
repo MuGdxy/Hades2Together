@@ -337,6 +337,23 @@ local function maybePreemptBackground(st, urgentPrio)
   return true
 end
 
+-- Supersedes an incomplete unsent queue when a full (non-partial) commitNow
+-- arrives while earlier uncommitted/superseded versions are still queued: every
+-- unit is about to be re-encoded fresh, so dropping the stale unsent tail and
+-- rebasing on completedV/completedDigests avoids unbounded multi-version backlog
+-- (e.g. rapid hub loads during reset --night) while preserving D074 atomicity.
+local function supersedeQueuedForFullCommit(st)
+  if not st.queue[1] then return false end
+  st.queue = {}
+  st.inflight = {}
+  st.deferred = nil
+  st.commit = nil
+  st.digests = copyMap(st.completedDigests or {})
+  st.baseOverride = st.completedV or 0
+  st.prioReorders = (st.prioReorders or 0) + 1
+  return true
+end
+
 -- A sync point: a full cycle now (one consistent version of this moment),
 -- then its commit. info: { kind, map, current, previous }.
 -- partial: `names` is a subset (a world reinstall needs the world state units
@@ -346,7 +363,11 @@ end
 -- Optional `opts`: { priority, deadline, policies, priorities, deadlines }.
 function Stream.commitNow(st, names, encode, info, now, partial, opts)
   local prio = commitPriority(info, partial, opts)
-  maybePreemptBackground(st, prio)
+  if not partial and st.commit and st.queue[1] then
+    supersedeQueuedForFullCommit(st)
+  else
+    maybePreemptBackground(st, prio)
+  end
   local beginOpts = {
     isCommit = true,
     priority = prio,

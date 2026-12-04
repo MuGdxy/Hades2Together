@@ -375,6 +375,42 @@ class UniqueTitleTests(unittest.TestCase):
         self.assertEqual(video_settings[0]["outputWidth"], 1920)
         self.assertEqual(video_settings[0]["outputHeight"], 540)
 
+    def test_setup_guests_stack_ignores_headless_authority_and_binds_960x1080(self):
+        created = []
+        transforms = []
+        video_settings = []
+
+        class Fake:
+            def call(self, kind, data=None, allow_fail=False):
+                if kind == "SetVideoSettings":
+                    video_settings.append(data)
+                if kind == "GetSceneList":
+                    return {"scenes": [{"sceneName": obs.NAME}]}
+                if kind == "GetInputList":
+                    return {"inputs": [{"inputName": obs.INPUTS["authority"]}]}
+                if kind == "CreateInput":
+                    created.append((data["inputName"], data["inputSettings"]["window"]))
+                    return {"sceneItemId": len(created)}
+                if kind == "GetSceneItemTransform":
+                    return {"sceneItemTransform": {"sourceWidth": 960, "sourceHeight": 540}}
+                if kind == "SetSceneItemTransform":
+                    transforms.append((data["sceneItemId"], data["sceneItemTransform"]))
+                return {}
+
+        windows = {
+            role: {"hwnd": 200 + i, "pid": 20 + i, "class": "c", "exe": "Hades2.exe", "title": obs.unique_title(role)}
+            for i, role in enumerate(("guest", "guest2"))
+        }
+        items = obs.setup_scene(Fake(), "guests-stack", windows)
+        self.assertEqual(len(items), 2)
+        self.assertEqual([name for name, _ in created], ["H2T guest", "H2T guest2"])
+        self.assertEqual(video_settings[0]["baseWidth"], 960)
+        self.assertEqual(video_settings[0]["baseHeight"], 1080)
+        self.assertEqual(video_settings[0]["outputWidth"], 960)
+        self.assertEqual(video_settings[0]["outputHeight"], 1080)
+        self.assertEqual((transforms[0][1]["positionX"], transforms[0][1]["positionY"]), (0.0, 0.0))
+        self.assertEqual((transforms[1][1]["positionX"], transforms[1][1]["positionY"]), (0.0, 540.0))
+
 
 class RebindTests(unittest.TestCase):
     """Instances restarted while their set records (perseat h2tsave: trio stop + recover went black):

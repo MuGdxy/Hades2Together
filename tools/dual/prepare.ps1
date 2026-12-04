@@ -19,6 +19,8 @@ param(
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/plugin.ps1"
 $LoaderHash = 'F8290228E5EB8E8A19DECEC1BD2C5524F17FD55C85C6BBA8D418E4A1365AAE53'  # nativeinput Ship/d3d12.dll
+$UnifiedLoaderHash = 'F45454B81534DC2025053532C5A6DBBDC0F4462BD5277C1BC1C42BF8D1EB67BD'  # v0.1.0 unified host-input + headless H1-H6 + steam-bridge d3d12_.dll
+$AllowedLoaderHashes = @($LoaderHash, $UnifiedLoaderHash)
 $repo = (Get-Item "$PSScriptRoot/../..").FullName
 $game = (Resolve-Path -LiteralPath $GameRoot).Path.TrimEnd('\')
 $outPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
@@ -61,7 +63,8 @@ if ($LoaderDll) {
         if (Test-Path -LiteralPath $companion -PathType Leaf) { $loader = [IO.File]::ReadAllBytes($companion) }
     }
 }
-if (([BitConverter]::ToString($sha.ComputeHash($loader)) -replace '-') -ne $LoaderHash) { throw "Loader DLL does not match pinned hash $LoaderHash." }
+$actualLoaderHash = ([BitConverter]::ToString($sha.ComputeHash($loader)) -replace '-')
+if ($actualLoaderHash -cnotin $AllowedLoaderHashes) { throw "Loader DLL does not match pinned hash $LoaderHash (or unified $UnifiedLoaderHash): got $actualLoaderHash." }
 $dependencies = @($archive.Entries | Where-Object {
     $_.FullName -match '\AReturnOfModding/(plugins/(Hell2Modding-GLOBAL|LuaENVY-ENVY)/|config/)' -and $_.Name })
 
@@ -108,7 +111,7 @@ foreach ($name in $roles.Keys) {
 $archive.Dispose()
 $prepared = [ordered]@{
     Root = $root; Topology = 'trio'; Map = $Map; GuestView = $true; Endpoint = "127.0.0.1:$PlayerPort"
-    ProxyPorts = [ordered]@{ guest1 = $PlayerPort + 1; guest2 = $PlayerPort + 2 }; LoaderSha256 = $LoaderHash
+    ProxyPorts = [ordered]@{ guest1 = $PlayerPort + 1; guest2 = $PlayerPort + 2 }; LoaderSha256 = $actualLoaderHash
     SetupSha256 = (Get-FileHash -LiteralPath $SetupExe).Hash
     Server = "$root\server"; Guest1 = "$root\guest1"; Guest2 = "$root\guest2"
 }

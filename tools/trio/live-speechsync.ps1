@@ -217,6 +217,8 @@ try {
     }
     Save-Rows
     [IO.File]::WriteAllText((Join-Path $Out 'live.json'), (ConvertTo-Json -InputObject $results -Depth 8), $utf8)
+    $spVideos = @([ordered]@{ section = 'speechsync'; key = 'speechsync/live'; ok = $allOk; file = $videoFile; rows = $Rows.Count })
+    [IO.File]::WriteAllText((Join-Path $Out 'videos.json'), (ConvertTo-Json -InputObject $spVideos -Depth 5), $utf8)
 }
 
 python "$Repo\tools\trace\isolation.py" snapshot (Join-Path $Out 'saved-after.json') after | Out-Null
