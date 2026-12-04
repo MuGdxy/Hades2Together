@@ -1,7 +1,7 @@
 {
   "schema": "h2t-narrow-adapters-v1",
   "principleDecision": "D122",
-  "releases": ["v0.0.1", "v0.0.2", "v0.0.3", "v0.1.0", "v0.1.1-next"],
+  "releases": ["v0.0.1", "v0.0.2", "v0.0.3", "v0.1.0", "v0.1.1"],
   "adapters": [
     {
       "id": "seat-context",
@@ -91,7 +91,7 @@
     {
       "id": "hub-local-stream",
       "introducedIn": "v0.0.2",
-      "evolvedIn": ["v0.0.3", "v0.1.1-next"],
+      "evolvedIn": ["v0.0.3", "v0.1.1"],
       "layer": "lua",
       "decisions": "D068 · D074 · D076 · D122",
       "files": [
@@ -120,7 +120,7 @@
     {
       "id": "authsink-cutscene",
       "introducedIn": "v0.0.3",
-      "evolvedIn": ["v0.1.0", "v0.1.1-next"],
+      "evolvedIn": ["v0.1.0", "v0.1.1"],
       "layer": "lua",
       "decisions": "D078 · D093 · D095 · D098",
       "files": [
@@ -149,7 +149,7 @@
     {
       "id": "pres-mirror",
       "introducedIn": "v0.0.3",
-      "evolvedIn": ["v0.1.0", "v0.1.1-next"],
+      "evolvedIn": ["v0.1.0", "v0.1.1"],
       "layer": "lua",
       "decisions": "D097 · D099 · D122",
       "files": [
@@ -166,8 +166,8 @@
         "en": "Hundreds of combat VFX, in-room story camera pans, and map-obstacle animations (DreamBed, TimeMirror, FortressDoor, PalaceForcefield, DoomAppearance) exist across retail scripts; per-function whitelisting is an unmaintainable hack."
       },
       "narrowInterface": {
-        "zh-CN": "以声明式原语表捕获引擎级可视化汇节点（全屏后处理、浮字/表情、动态 BGM/SFX、实体视觉、无害弹体/红圈，以及 v0.1.1-next 补齐的叙事镜头 PanCamera/FocusCamera 与地图静态物体 SetAlpha/SetAnimation/Destroy），直接经 ev2 交客机原版引擎执行。",
-        "en": "Declarative capture of engine-level visibility sinks (screen FX, overhead text, dynamic BGM/SFX, entity FX, harmless projectiles/reticles, plus narrative camera pans and map-obstacle visual state in v0.1.1-next) executed natively on guests."
+        "zh-CN": "以声明式原语表捕获引擎级可视化汇节点（全屏后处理、浮字/表情、动态 BGM/SFX、实体视觉、无害弹体/红圈，以及 v0.1.1 补齐的叙事镜头 PanCamera/FocusCamera 与地图静态物体 SetAlpha/SetAnimation/Destroy），直接经 ev2 交客机原版引擎执行。",
+        "en": "Declarative capture of engine-level visibility sinks (screen FX, overhead text, dynamic BGM/SFX, entity FX, harmless projectiles/reticles, plus narrative camera pans and map-obstacle visual state in v0.1.1) executed natively on guests."
       },
       "invariants": {
         "zh-CN": "严格零出边（纯可见性汇节点，绝不回写共享玩法状态）；切房自动清零全部屏幕后处理、镜头锁与残余特效。",
@@ -232,7 +232,7 @@
     },
     {
       "id": "seat-nav",
-      "introducedIn": "v0.1.1-next",
+      "introducedIn": "v0.1.1",
       "evolvedIn": [],
       "layer": "lua",
       "decisions": "D122 · D123",
