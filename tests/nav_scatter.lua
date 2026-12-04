@@ -811,9 +811,9 @@ test("12. 3-level cache (L1 tile probes, L2 domain LRU, L3 scatter LRU), defensi
   ok(stats.l2.hits >= 2, "L2 hits recorded: " .. stats.l2.hits)
   ok(stats.l3.hits >= 2, "L3 hits recorded: " .. stats.l3.hits)
 
-  -- 4) SeatNavLine matches status contract.
+  -- 4) SeatNavLine matches status contract (including locks=...).
   local line = game:SeatNavLine()
-  ok(line:match("^seatNav p50=[%d%.]+ms max=[%d%.]+ms last=[%d%.]+ms flood=[%d%.]+ms sdf=[%d%.]+ms qp=[%d%.]+ms astar=[%d%.]+ms l1=%d+/%d+%(%d+%%%) l2=%d+/%d+%(%d+%%%) l3=%d+/%d+%(%d+%%%)$") ~= nil,
+  ok(line:match("^seatNav p50=[%d%.]+ms max=[%d%.]+ms last=[%d%.]+ms flood=[%d%.]+ms sdf=[%d%.]+ms qp=[%d%.]+ms astar=[%d%.]+ms l1=%d+/%d+%(%d+%%%) l2=%d+/%d+%(%d+%%%) l3=%d+/%d+%(%d+%%%) locks=none%(0%)$") ~= nil,
     "SeatNavLine contract: " .. tostring(line))
   print("     " .. line)
 
@@ -934,6 +934,311 @@ test("13. Performance Benchmark: Cold vs Warm (L2/L3) across N={2,4,8} and 4 ter
   end
   print(("     [Summary] worstColdP50=%.3fms (budget <=2.0ms), worstWarmL3P50=%.3fms (budget <=0.25ms)"):format(
     worstColdP50, worstWarmL3P50))
+end)
+
+-- ---------------------------------------------------------------------------
+-- 7. v0.1.1 Unified seatNav Input Lock, snap2 hud.blk, Phasing & OwnSeat Pause
+-- ---------------------------------------------------------------------------
+
+test("14. SeatNavMove locks seatInputBlock(seatNav), zeroes SubmitInput, and 100% releases on arrival/timeout/error/MapLoads", function()
+  local env = makeMockEnv({
+    seats = 2,
+    locations = {
+      [101] = { X = 0, Y = 0 },
+      [102] = { X = 300, Y = 0 },
+    },
+    isBlocked = TERRAINS.open.isBlocked,
+  })
+  local game = env.game
+  local pushedFrames = {}
+  function game:PushInput(playerId, frame)
+    pushedFrames[#pushedFrames + 1] = frame
+    return true
+  end
+
+  local sawLocked, sawLineLocked, sawStatsLocked, sawZeroed = false, false, false, false
+  env.g.MoveHeroToRoomPosition = function(args)
+    env.moveCalls[#env.moveCalls + 1] = args
+    -- Verify unified SeatInputBlock + SubmitInput neutralization mid-move!
+    local blk = game:SeatInputBlock(1)
+    if blk and blk.reasons and blk.reasons.seatNav == true and blk.stop == true then
+      sawLocked = true
+    end
+    local navLine = game:SeatNavLine()
+    if navLine:find("locks=1(1)", 1, true) then sawLineLocked = true end
+    local navStats = game:SeatNavStats()
+    if navStats.lockCount == 1 and navStats.lockedSeats[1] == 1 then sawStatsLocked = true end
+
+    local blkLine = game:SeatInputBlockLine()
+    ok(blkLine:find("1:seatNav", 1, true) ~= nil, "SeatInputBlockLine shows 1:seatNav: " .. blkLine)
+
+    local okSub = game:SubmitInput(10, 1, { moveX = 1, moveY = -0.5, buttons = 15 })
+    eq(okSub, true, "SubmitInput accepted while locked (neutralized)")
+    local lastFrame = pushedFrames[#pushedFrames]
+    if lastFrame and lastFrame.moveX == 0 and lastFrame.moveY == 0 and lastFrame.buttons == 0 then
+      sawZeroed = true
+    end
+
+    local dest = env.locations[args.DestinationId]
+    if dest then env.locations[args.MoverId] = { X = dest.X, Y = dest.Y } end
+  end
+
+  -- 14a. Normal arrival releases lock cleanly.
+  local okMove, reason = game:SeatNavMove(1, 160, 0, { timeout = 2.0 })
+  eq(okMove, true, "normal move succeeded")
+  eq(reason, "arrived")
+  eq(sawLocked, true, "SeatInputBlock active during SeatNavMove")
+  eq(sawLineLocked, true, "SeatNavLine exposed locks=1(1) during move")
+  eq(sawStatsLocked, true, "SeatNavStats exposed lockedSeats={1} during move")
+  eq(sawZeroed, true, "SubmitInput zeroed stick and buttons during move")
+  ok((game.seatBlockedInputs or 0) >= 1, "seatBlockedInputs incremented")
+  eq(game:SeatNavBlocks(1), false, "lock released after normal arrival")
+  eq(game:SeatInputBlock(1), nil, "SeatInputBlock nil after normal arrival")
+
+  -- 14b. Timeout fallback releases lock cleanly.
+  env.locations[101] = { X = 0, Y = 0 }
+  local fakeT = 100.0
+  local fakeClock = function() fakeT = fakeT + 0.5; return fakeT end
+  env.g.MoveHeroToRoomPosition = function() end
+  local okTo, reasonTo = game:SeatNavMove(1, 160, 0, { timeout = 0.2, clock = fakeClock })
+  eq(okTo, true, "timeout fell back to TeleportAction")
+  ok(tostring(reasonTo):find("teleport:", 1, true) ~= nil, "reason indicates teleport fallback: " .. tostring(reasonTo))
+  eq(game:SeatNavBlocks(1), false, "lock released after timeout fallback")
+
+  -- 14c. Unexpected exception inside MoveHeroToRoomPosition / SpawnObstacle releases lock cleanly.
+  env.locations[101] = { X = 0, Y = 0 }
+  local savedSpawn = env.g.SpawnObstacle
+  env.g.SpawnObstacle = function() error("boom_spawn") end
+  local okErr, reasonErr = game:SeatNavMove(1, 160, 0, { fallbackTeleport = false })
+  env.g.SpawnObstacle = savedSpawn
+  eq(okErr, false, "spawn error returns false")
+  ok(tostring(reasonErr):find("spawn_marker_failed", 1, true) ~= nil, "spawn error reported: " .. tostring(reasonErr))
+  eq(game:SeatNavBlocks(1), false, "lock released after error")
+
+  -- Even an uncaught error in self:location releases lock via pcall-finally!
+  local savedLoc = game.location
+  game.location = function() error("boom_location") end
+  local okBoom, reasonBoom = game:SeatNavMove(1, 160, 0, { fallbackTeleport = false })
+  game.location = savedLoc
+  eq(okBoom, false, "uncaught body error returned false safely")
+  ok(tostring(reasonBoom):find("boom_location", 1, true) ~= nil, "error propagated cleanly")
+  eq(game:SeatNavBlocks(1), false, "lock 100% released via finally even on uncaught error")
+
+  -- 14d. MapLoads transition invalidates any active lock so locks NEVER cross rooms.
+  env.locations[101] = { X = 0, Y = 0 }
+  local sawClearedOnRoomChange = false
+  env.g.MoveHeroToRoomPosition = function(args)
+    eq(game:SeatNavBlocks(1), true, "locked before room transition")
+    env.g.SessionState.MapLoads = env.g.SessionState.MapLoads + 1
+    sawClearedOnRoomChange = (game:SeatNavBlocks(1) == false and game:SeatInputBlock(1) == nil)
+    local dest = env.locations[args.DestinationId]
+    if dest then env.locations[args.MoverId] = { X = dest.X, Y = dest.Y } end
+  end
+  game:SeatNavMove(1, 160, 0)
+  eq(sawClearedOnRoomChange, true, "MapLoads change auto-clears active seatNav lock")
+  eq(game:SeatNavBlocks(1), false, "stays unlocked after room change")
+end)
+
+test("15. world_view snap2 propagates seatNav into hud[seat].blk during SeatNavMove and clears after", function()
+  local WorldView = import("hack/world_view.lua")
+  local Messages = import("protocol/messages.lua")
+  eq(Messages.validBlockReason("seatNav"), true, "protocol accepts seatNav block reason")
+
+  local env = makeMockEnv({
+    seats = 2,
+    locations = {
+      [101] = { X = 0, Y = 0 },
+      [102] = { X = 250, Y = 0 },
+    },
+    isBlocked = TERRAINS.open.isBlocked,
+  })
+  local game = env.game
+  local actors = {
+    room = { id = 1, name = "F_Combat01", exitsUnlocked = false },
+    heroes = {
+      { playerId = 1, id = 101, kind = "_PlayerUnit", x = 0, y = 0, hp = 100, maxHp = 100, alive = true, facing = 0, displayName = "P1" },
+      { playerId = 2, id = 102, kind = "_PlayerUnit", x = 250, y = 0, hp = 100, maxHp = 100, alive = true, facing = 0, displayName = "P2" },
+    },
+  }
+  local snapDuring = nil
+  env.g.MoveHeroToRoomPosition = function(args)
+    snapDuring = WorldView.snapshot(game, env.g, actors, 10, 2, { 1, 1 })
+    local dest = env.locations[args.DestinationId]
+    if dest then env.locations[args.MoverId] = { X = dest.X, Y = dest.Y } end
+  end
+
+  local okMove = game:SeatNavMove(1, 160, 0)
+  eq(okMove, true, "move completed")
+  ok(snapDuring ~= nil and type(snapDuring.hud) == "table", "snap2 captured during move")
+  eq(Messages.validSnap2(snapDuring, 2), true, "snap2 with seatNav blk passes protocol validation")
+  ok(type(snapDuring.hud[1].blk) == "table" and snapDuring.hud[1].blk[1] == "seatNav",
+    "hud[1].blk contains seatNav during SeatNavMove")
+  eq(snapDuring.hud[1].bmv, nil, "seatNav is a full input lock (bmv nil)")
+  eq(snapDuring.hud[2].blk, nil, "uninvolved seat 2 is not locked")
+
+  local snapAfter = WorldView.snapshot(game, env.g, actors, 11, 2, { 1, 1 })
+  eq(snapAfter.hud[1].blk, nil, "hud[1].blk cleared immediately after SeatNavMove finishes")
+end)
+
+test("16. SeatNavResolveOverlap applies H2TSeatNav phasing during dispersal and preserves H2TInert", function()
+  local env = makeMockEnv({
+    seats = 2,
+    locations = {
+      [101] = { X = 0, Y = 0 },
+      [102] = { X = 0, Y = 0 }, -- exact coincident spawn overlap!
+    },
+    isBlocked = TERRAINS.open.isBlocked,
+  })
+  local game = env.game
+  local collideState = { [101] = true, [102] = true }
+  env.seatHeroes[1].PhasingFlags = {}
+  env.seatHeroes[2].PhasingFlags = { H2TInert = true } -- simulate downed/inert flag from down.lua!
+  collideState[102] = false
+
+  env.g.SetUnitProperty = function(args)
+    if args.Property == "CollideWithUnits" then
+      collideState[args.DestinationId] = args.Value
+    end
+  end
+  env.g.SetPlayerPhasing = function(flag)
+    local h = env.g.CurrentRun.Hero
+    h.PhasingFlags[flag] = true
+    env.g.SetUnitProperty({ DestinationId = h.ObjectId, Property = "CollideWithUnits", Value = false })
+  end
+  env.g.SetPlayerUnphasing = function(flag)
+    local h = env.g.CurrentRun.Hero
+    h.PhasingFlags[flag] = nil
+    if next(h.PhasingFlags) == nil then
+      env.g.SetUnitProperty({ DestinationId = h.ObjectId, Property = "CollideWithUnits", Value = true })
+    end
+  end
+  local sctx = SeatContext.new("on")
+  sctx.installed = true
+  sctx.run = env.g.CurrentRun
+  sctx.stock = env.seatHeroes[1]
+  sctx.stockSeat = 1
+  sctx.seats = env.seatHeroes
+  sctx.seatOf = { [env.seatHeroes[1]] = 1, [env.seatHeroes[2]] = 2 }
+  sctx.online = { [1] = true, [2] = true }
+  game.seatContext = sctx
+
+  local sawPhasing = { [101] = false, [102] = false }
+  env.g.MoveHeroToRoomPosition = function(args)
+    local id = args.MoverId
+    local h = (id == 101) and env.seatHeroes[1] or env.seatHeroes[2]
+    if h.PhasingFlags and h.PhasingFlags.H2TSeatNav == true and collideState[id] == false then
+      sawPhasing[id] = true
+    end
+    local dest = env.locations[args.DestinationId]
+    if dest then env.locations[id] = { X = dest.X, Y = dest.Y } end
+  end
+
+  local moved, _, diag = game:SeatNavResolveOverlap(101, { 1, 2 }, { async = false, minSep = 104 })
+  ok(moved >= 1, "coincident seats dispersed: moved=" .. tostring(moved))
+  ok(diag.minPairDist >= 94, "proper scatter separation achieved: " .. tostring(diag.minPairDist))
+  ok(sawPhasing[101] or sawPhasing[102], "H2TSeatNav phasing active during overlap dispersal")
+  eq(env.seatHeroes[1].PhasingFlags.H2TSeatNav, nil, "seat 1 H2TSeatNav flag cleaned up")
+  eq(collideState[101], true, "seat 1 CollideWithUnits restored to true")
+  eq(env.seatHeroes[2].PhasingFlags.H2TSeatNav, nil, "seat 2 H2TSeatNav flag cleaned up")
+  eq(env.seatHeroes[2].PhasingFlags.H2TInert, true, "seat 2 down.lua H2TInert flag strictly preserved!")
+  eq(collideState[102], false, "seat 2 CollideWithUnits stays false while H2TInert is active")
+end)
+
+test("17. own_seat pause smoothly interpolates authority walk, turns to authA, and toggles MelinoeRun/MelinoeIdle", function()
+  local Own = import("client/own_seat.lua")
+  local own = Own.new({})
+  local pos = { x = 100, y = 100 }
+  local facing = 180
+  local anims = {}
+  local g = {
+    GetLocation = function() return { X = pos.x, Y = pos.y } end,
+    GetAngle = function() return facing end,
+    SetAngle = function(args) facing = args.Angle end,
+    SetGoalAngle = function(args) facing = args.Angle end,
+    Teleport = function(args) pos.x, pos.y = args.OffsetX, args.OffsetY end,
+    SetAnimation = function(args) anims[#anims + 1] = args.Name end,
+    AddInputBlock = function() end,
+    RemoveInputBlock = function() end,
+  }
+  local function mkSnap(tick, x, y, a, blk)
+    return {
+      tick = tick, time = tick * 0.05,
+      room = { name = "F_Opening01", inst = 1 },
+      ack = { 1, 1 },
+      hud = { { hp = 50, mhp = 50, mp = 100, mmp = 100, blk = blk }, false },
+      ents = { { k = "1:1", c = "hero", s = 1, x = x, y = y, a = a } },
+    }
+  end
+
+  -- Frame 1: authority starts seatNav walk east (a=0, +30px)
+  local s1 = mkSnap(10, 130, 100, 0, { "seatNav" })
+  Own.frame(own, g, 1.00, s1, 1, 40000, false, nil, nil)
+  eq(own.lastAction, "pause")
+  eq(own.blocked, true)
+  eq(facing, 0, "local hero turned to authority facing 0 deg during pause walk")
+  ok(own.turns >= 1, "turn counter incremented")
+  eq(anims[#anims], "MelinoeRun", "MelinoeRun started on paused authority walk")
+
+  -- Intermediate draw frames (same snapshot s1) glide smoothly toward (130, 100)
+  Own.frame(own, g, 1.03, s1, 1, 40000, false, nil, nil)
+  ok(pos.x > 105 and pos.x < 129, "smoothly interpolating mid-interval: x=" .. tostring(pos.x))
+  Own.frame(own, g, 1.07, s1, 1, 40000, false, nil, nil)
+  ok(math.abs(pos.x - 130) < 0.5, "arrived smoothly at authority snapshot pos: x=" .. tostring(pos.x))
+
+  -- Unlock snapshot clears block and restores MelinoeIdle
+  Own.frame(own, g, 1.12, mkSnap(11, 130, 100, 0, nil), 1, 40000, false, nil, nil)
+  eq(own.blocked, nil, "input block cleared after unlock")
+  eq(anims[#anims], "MelinoeIdle", "MelinoeIdle restored on unlock")
+end)
+
+test("18. SeatNavMove closed-loop native steering drives A* waypoints while SubmitInput blocks player stick", function()
+  local env = makeMockEnv({
+    seats = 2,
+    locations = {
+      [101] = { X = 0, Y = 0 },
+      [102] = { X = 400, Y = 0 },
+    },
+    isBlocked = TERRAINS.open.isBlocked,
+  })
+  local game = env.game
+  local fakeT = 0.0
+  local pushed = {}
+  local playerInjected = false
+  local stopCalled = false
+  function game:InputStatus(seat) return "ready" end
+  function game:PushInput(playerId, frame)
+    pushed[#pushed + 1] = frame
+    if playerId == 1 then
+      env.locations[101].X = env.locations[101].X + frame.moveX * 40
+      env.locations[101].Y = env.locations[101].Y + frame.moveY * 40
+    end
+    return true
+  end
+  env.g.Stop = function(args) if args.Id == 101 then stopCalled = true end end
+  env.g.wait = function(dt)
+    fakeT = fakeT + dt
+    if not playerInjected then
+      playerInjected = true
+      -- Simulate conflicting player stick + Attack button arriving while seatNav owns seat 1!
+      local okSub = game:SubmitInput(10, 1, { moveX = -1, moveY = 1, buttons = 15 })
+      eq(okSub, true)
+      local f = pushed[#pushed]
+      ok(f.moveX > 0.5 and f.buttons == 0, "SubmitInput discarded player stick/buttons and preserved seatNav steer")
+    end
+  end
+
+  local okMove, reason = game:SeatNavMove(1, 160, 0, { timeout = 3.0, clock = function() return fakeT end })
+  eq(okMove, true, "closed-loop native steering arrived cleanly: " .. tostring(reason))
+  eq(reason, "arrived")
+  ok(dist(env.locations[101].X, env.locations[101].Y, 160, 0) <= 32, "hero walked to goal (160,0)")
+  eq(playerInjected, true, "conflicting player input tested mid-walk")
+  ok((game.seatBlockedInputs or 0) >= 1, "neutralInputs incremented for blocked player packet")
+  eq(game:SeatNavBlocks(1), false, "seatNav lock released on arrival")
+  eq(game:SeatNavSteer(1), nil, "seatNav steer cleared on arrival")
+  eq(stopCalled, true, "Stop called on arrival")
+  local lastPushed = pushed[#pushed]
+  eq(lastPushed.moveX, 0, "final neutral frame sent on arrival")
+  eq(lastPushed.moveY, 0, "final neutral frame sent on arrival")
 end)
 
 print(("nav_scatter: %d passed, %d failed"):format(passed, failed))

@@ -256,6 +256,7 @@ function Game:AlignSeatsToRoomEntrance(room)
   local maxDistSq = Part.MAX_SPAWN_POINT_DIST * Part.MAX_SPAWN_POINT_DIST
   local fixedPoints = { { id = stockHero.ObjectId, x = ax, y = ay } }
   local seats = self:OnlineSeats()
+  local liveSeats = { stockSeat }
   local far = {}
   local farActors = {}
   for _, seat in ipairs(seats) do
@@ -265,6 +266,7 @@ function Game:AlignSeatsToRoomEntrance(room)
         and (type(g.IdExists) ~= "function" or g.IdExists({ Id = unit.ObjectId }) == true) then
         local ux, uy = self:location(unit.ObjectId)
         if finite(ux) and finite(uy) then
+          liveSeats[#liveSeats + 1] = seat
           local dx, dy = ux - ax, uy - ay
           if dx * dx + dy * dy > maxDistSq then
             far[#far + 1] = unit
@@ -277,22 +279,37 @@ function Game:AlignSeatsToRoomEntrance(room)
     end
   end
 
-  if #far == 0 then return 0 end
-
-  local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
-  local solved = scatterFn(self, { id = anchorId, x = ax, y = ay }, farActors, {
-    fixedPoints = fixedPoints,
-    maxRadius = Part.MAX_SPAWN_POINT_DIST,
-    minSep = 104,
-  })
-
   local moved = 0
-  for idx, unit in ipairs(far) do
-    local res = solved and solved[idx]
-    if res and finite(res.x) and finite(res.y) then
-      local tx, ty = math.floor(res.x + 0.5), math.floor(res.y + 0.5)
-      local ok = TeleportAction.run(g, unit.ObjectId, { OffsetX = tx, OffsetY = ty })
-      if ok then moved = moved + 1 end
+  if #far > 0 then
+    local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
+    local solved = scatterFn(self, { id = anchorId, x = ax, y = ay }, farActors, {
+      fixedPoints = fixedPoints,
+      maxRadius = Part.MAX_SPAWN_POINT_DIST,
+      minSep = 104,
+    })
+
+    for idx, unit in ipairs(far) do
+      local res = solved and solved[idx]
+      if res and finite(res.x) and finite(res.y) then
+        local tx, ty = math.floor(res.x + 0.5), math.floor(res.y + 0.5)
+        local ok = TeleportAction.run(g, unit.ObjectId, { OffsetX = tx, OffsetY = ty })
+        if ok then moved = moved + 1 end
+      end
+    end
+  end
+
+  -- D123: if seats still overlap at the room entrance (e.g. spawned/aligned on
+  -- HeroStartPoint / HeroEndPoint), disperse them along locked A* paths with
+  -- temporary phasing to optimal connected scatter endpoints.
+  if #liveSeats >= 2 then
+    local resolveFn = self.SeatNavResolveOverlap or SeatNav.methods.SeatNavResolveOverlap
+    local dispersed = resolveFn(self, { id = anchorId, x = ax, y = ay }, liveSeats, {
+      async = true,
+      minSep = 104,
+      maxRadius = Part.MAX_SPAWN_POINT_DIST,
+    })
+    if type(dispersed) == "number" and dispersed > 0 then
+      moved = moved + dispersed
     end
   end
   return moved

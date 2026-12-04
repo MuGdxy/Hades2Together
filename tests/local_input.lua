@@ -127,10 +127,10 @@ assert(#facedAngles == 1 and facedAngles[1].angle == 270, "local hero faced curs
 -- 3. Dead per-frame BlockUnsupportedControls removed in D104a.
 assert(capture.BlockUnsupportedControls == nil, "BlockUnsupportedControls removed")
 
--- B13: unified SeatInputBlock registry priority & partial button merging.
+-- B13 / D123: unified SeatInputBlock registry priority & partial button merging.
 do
   local InputRoute = environment.import("hack/input_route.lua")
-  assert(type(InputRoute.LOCK_SOURCES) == "table" and #InputRoute.LOCK_SOURCES == 5, "5 unified lock sources")
+  assert(type(InputRoute.LOCK_SOURCES) == "table" and #InputRoute.LOCK_SOURCES == 6, "6 unified lock sources")
   local dummy = setmetatable({}, { __index = InputRoute.methods })
   assert(dummy:SeatInputBlock(1) == nil)
   dummy.SeatStockBlocks = function()
@@ -138,6 +138,9 @@ do
   end
   local b1 = dummy:SeatInputBlock(1)
   assert(b1.first == "stock:LastStand" and not b1.stop and not b1.move and b1.buttons.Attack1)
+  dummy.SeatNavBlocks = function() return true end
+  local bNav = dummy:SeatInputBlock(1)
+  assert(bNav.first == "seatNav" and bNav.stop and bNav.move and bNav.buttons == nil and bNav.reasons.seatNav == true)
   dummy.CutsceneBlock = function() return true, { seat = 2, name = "Use" } end
   local b2 = dummy:SeatInputBlock(1)
   assert(b2.first == "cutscene" and b2.stop and b2.move and b2.buttons == nil and b2.reasons.cutscene == "2:Use")
@@ -147,7 +150,7 @@ do
   assert(dummy:SeatInputBlock(1).first == "cutsceneBarrier")
   dummy.TalkBlocks = function() return true end
   local b3 = dummy:SeatInputBlock(1)
-  assert(b3.first == "talk" and b3.reasons.talk and b3.reasons.cutsceneBarrier and b3.reasons.flashback and b3.reasons["stock:LastStand"])
+  assert(b3.first == "talk" and b3.reasons.talk and b3.reasons.cutsceneBarrier and b3.reasons.flashback and b3.reasons.seatNav and b3.reasons["stock:LastStand"])
 end
 
 print("local input capture passed")

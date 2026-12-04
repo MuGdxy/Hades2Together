@@ -25,7 +25,9 @@
 --       (domainId, N, actorSignature, minSep, wallClearance, qAnchorX, qAnchorY).
 
 local Hooks = import("hack/hooks.lua")
+local Input = import("client/input.lua")
 local NavScatter = import("authority/nav_scatter.lua")
+local SeatContext = import("hack/seat_context.lua")
 local TeleportAction = import("hack/teleport_action.lua")
 local Util = import("hack/game_util.lua")
 local finite = Util.finite
@@ -39,6 +41,7 @@ local Part = {
   PROFILE_WINDOW = 64,
   DEFAULT_ARRIVAL_TOL = 96,
   DEFAULT_OVERLAP_RADIUS = 64,
+  PHASING_FLAG = "H2TSeatNav",
 }
 local Game = Part.methods
 
@@ -88,6 +91,9 @@ local function ensureState(self, g)
     st = {
       load = load,
       nextDomainId = 1,
+      activeMoves = {},
+      activeSteer = {},
+      phasingCounts = {},
       l1 = {},
       l1Count = 0,
       l2Map = {},
@@ -107,6 +113,9 @@ local function ensureState(self, g)
     self.seatNav = st
   elseif st.load ~= load then
     st.load = load
+    st.activeMoves = {}
+    st.activeSteer = {}
+    st.phasingCounts = {}
     st.l1 = {}
     st.l1Count = 0
     st.l2Map = {}
@@ -114,7 +123,138 @@ local function ensureState(self, g)
     st.l3Map = {}
     st.l3Order = {}
   end
+  st.activeMoves = st.activeMoves or {}
+  st.activeSteer = st.activeSteer or {}
+  st.phasingCounts = st.phasingCounts or {}
   return st
+end
+
+-- Room-scoped reference-counted input lock for SeatNavMove (integrated with
+-- Part.LOCK_SOURCES in hack/input_route.lua). Automatically cleared on MapLoads
+-- transitions so a lock can never leak across rooms.
+local function acquireNavLock(self, st, seatNum)
+  if type(seatNum) ~= "number" then return nil end
+  local load = st.load
+  st.activeMoves[seatNum] = (st.activeMoves[seatNum] or 0) + 1
+  return { seat = seatNum, load = load, released = false }
+end
+
+local function releaseNavLock(self, token)
+  if type(token) ~= "table" or token.released then return end
+  token.released = true
+  local st = self.seatNav
+  if not st or st.load ~= token.load or type(st.activeMoves) ~= "table" then return end
+  local n = (st.activeMoves[token.seat] or 0) - 1
+  if n > 0 then
+    st.activeMoves[token.seat] = n
+  else
+    st.activeMoves[token.seat] = nil
+  end
+end
+
+-- Narrow query used by hack/input_route.lua Part.LOCK_SOURCES ("seatNav").
+function Game:SeatNavBlocks(seat)
+  if type(seat) ~= "number" then return false end
+  local st = self.seatNav
+  if not st or type(st.activeMoves) ~= "table" then return false end
+  local g = rom and rom.game
+  if st.load ~= mapLoadOf(g) then
+    st.activeMoves = {}
+    st.activeSteer = {}
+    st.phasingCounts = {}
+    return false
+  end
+  return (st.activeMoves[seat] or 0) > 0
+end
+
+-- Returns the current closed-loop autopilot stick vector (moveX, moveY) for a
+-- seat actively driven by SeatNavMove, so SubmitInput preserves autopilot motion
+-- while discarding player stick/button input under the unified seatNav lock.
+function Game:SeatNavSteer(seat)
+  if type(seat) ~= "number" then return nil end
+  local st = self.seatNav
+  if not st or type(st.activeSteer) ~= "table" then return nil end
+  local g = rom and rom.game
+  if st.load ~= mapLoadOf(g) then
+    st.activeSteer = {}
+    return nil
+  end
+  local v = st.activeSteer[seat]
+  if type(v) == "table" and finite(v.x) and finite(v.y) then
+    return v.x, v.y
+  end
+  return nil
+end
+
+local function resolveSeatHero(self, g, seat, seatNum, unitId)
+  if type(seat) == "table" and stockId(seat.ObjectId) then return seat end
+  if type(seatNum) == "number" and type(self.SeatHero) == "function" then
+    local h = self:SeatHero(seatNum)
+    if type(h) == "table" then return h end
+  end
+  local run = type(g) == "table" and g.CurrentRun
+  local hero = type(run) == "table" and run.Hero
+  if type(hero) == "table" and hero.ObjectId == unitId then return hero end
+  return nil
+end
+
+-- Temporary orthogonal unit phasing (PhasingFlags["H2TSeatNav"]) so heroes
+-- dispersing from an overlapping spawn never body-block each other, while
+-- preserving unrelated phasing flags such as down.lua's "H2TInert".
+local function acquirePhasing(self, g, st, hero, unitId)
+  if type(g) ~= "table" or not stockId(unitId) then return nil end
+  local load = st.load
+  local prev = st.phasingCounts[unitId] or 0
+  st.phasingCounts[unitId] = prev + 1
+  if prev == 0 then
+    if type(hero) == "table" then
+      hero.PhasingFlags = hero.PhasingFlags or {}
+      local run = g.CurrentRun
+      if type(run) == "table" and type(g.SetPlayerPhasing) == "function" and type(self.SeatContext) == "function" then
+        pcall(SeatContext.scoped, self:SeatContext(), run, hero, g.SetPlayerPhasing, Part.PHASING_FLAG)
+      else
+        hero.PhasingFlags[Part.PHASING_FLAG] = true
+        if type(g.SetUnitProperty) == "function" then
+          pcall(g.SetUnitProperty, { DestinationId = unitId, Property = "CollideWithUnits", Value = false })
+        end
+      end
+    elseif type(g.SetUnitProperty) == "function" then
+      pcall(g.SetUnitProperty, { DestinationId = unitId, Property = "CollideWithUnits", Value = false })
+    end
+  end
+  return { hero = hero, unitId = unitId, load = load, released = false }
+end
+
+local function releasePhasing(self, g, token)
+  if type(token) ~= "table" or token.released then return end
+  token.released = true
+  local st = self.seatNav
+  if not st or st.load ~= token.load or type(st.phasingCounts) ~= "table" then return end
+  local n = (st.phasingCounts[token.unitId] or 0) - 1
+  if n > 0 then
+    st.phasingCounts[token.unitId] = n
+    return
+  end
+  st.phasingCounts[token.unitId] = nil
+  if type(g) ~= "table" then return end
+  local hero = token.hero
+  if type(hero) == "table" then
+    hero.PhasingFlags = hero.PhasingFlags or {}
+    local run = g.CurrentRun
+    local unphaseFn = (type(g.SetPlayerUnphasing) == "function" and g.SetPlayerUnphasing)
+      or (type(g.ClearPlayerPhasing) == "function" and g.ClearPlayerPhasing)
+      or nil
+    if type(run) == "table" and unphaseFn and type(self.SeatContext) == "function" then
+      pcall(SeatContext.scoped, self:SeatContext(), run, hero, unphaseFn, Part.PHASING_FLAG)
+    else
+      hero.PhasingFlags[Part.PHASING_FLAG] = nil
+      if next(hero.PhasingFlags) == nil and type(g.SetUnitProperty) == "function" then
+        pcall(g.SetUnitProperty, { DestinationId = token.unitId, Property = "CollideWithUnits", Value = true })
+      end
+    end
+  elseif type(g.SetUnitProperty) == "function" then
+    pcall(g.SetUnitProperty, { DestinationId = token.unitId, Property = "CollideWithUnits", Value = true })
+  end
 end
 
 local function recordTiming(st, floodMs, sdfMs, qpMs, astarMs, totalMs)
@@ -527,9 +667,10 @@ local function collectOtherSeatActors(self, excludeUnitId, excludeSeat)
 end
 
 -- Drives `seat`'s unit to (goalX, goalY) along A* + supercover string-pulled
--- waypoints using retail MoveHeroToRoomPosition, applying dynamic inter-hero
--- avoidance between legs and bounded timeout fallback to TeleportAction.run so
--- story/cutscene coroutines never deadlock.
+-- waypoints using retail MoveHeroToRoomPosition, acquiring the unified
+-- `seatNav` per-seat input lock (and temporary `H2TSeatNav` unit phasing when
+-- dispersing overlapping heroes) with guaranteed pcall-finally release so
+-- story/cutscene/scatter coroutines never deadlock or leak locks.
 function Game:SeatNavMove(seat, goalX, goalY, opts)
   opts = type(opts) == "table" and opts or {}
   local g = rom and rom.game
@@ -539,15 +680,20 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
   local clockFn = clockOf(self, opts)
 
   local seatNum = type(seat) == "number" and seat or opts.seat
+  if seatNum == nil and type(seat) == "table" and type(self.SeatOfHero) == "function" then
+    seatNum = self:SeatOfHero(seat)
+  end
   local unitId = opts.unitId
     or (type(seat) == "table" and seat.ObjectId)
     or (seatNum and type(self.BindHero) == "function" and self:BindHero(seatNum))
   if not stockId(unitId) then return false, "invalid unit id" end
 
+  local hero = resolveSeatHero(self, g, seat, seatNum, unitId)
   local hooks = type(self.Hooks) == "function" and self:Hooks() or nil
   local moveFn = opts.moveFn or (hooks and Hooks.original(hooks, g, "MoveHeroToRoomPosition")) or g.MoveHeroToRoomPosition
   local fallbackTeleport = opts.fallbackTeleport ~= false
   local arrivalTol = (finite(opts.arrivalTolerance) and opts.arrivalTolerance > 0) and opts.arrivalTolerance or Part.DEFAULT_ARRIVAL_TOL
+  local overlapRadius = (finite(opts.overlapRadius) and opts.overlapRadius > 0) and opts.overlapRadius or Part.DEFAULT_OVERLAP_RADIUS
 
   local function doTeleportFallback(reason)
     if not fallbackTeleport then return false, reason end
@@ -566,129 +712,259 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
     return false, tostring(err or reason)
   end
 
-  local startX, startY = self:location(unitId)
-  local hasCoords = finite(startX) and finite(startY) and finite(goalX) and finite(goalY)
+  local lockToken = acquireNavLock(self, st, seatNum)
+  local phasingToken = nil
+  local usedNativeSteer = false
 
-  if not hasCoords then
-    if type(moveFn) == "function" and stockId(opts.fallbackDestinationId) then
-      local own = copyTable(opts.moveArgs)
-      own.MoverId = unitId
-      own.DestinationId = opts.fallbackDestinationId
-      own.SkipInputBlock = true
-      local ok, err = pcall(moveFn, own)
-      if ok then return true, "direct_move" end
-      return false, tostring(err)
+  local function pushNativeSteer(mx, my)
+    if type(seatNum) ~= "number" or type(self.PushInput) ~= "function" then return false end
+    if mx == 0 and my == 0 then
+      if st and type(st.activeSteer) == "table" then st.activeSteer[seatNum] = nil end
+    else
+      if st and type(st.activeSteer) == "table" then st.activeSteer[seatNum] = { x = mx, y = my } end
     end
-    return doTeleportFallback("no_location")
+    self.inputSequences = self.inputSequences or {}
+    local seq = (self.inputSequences[seatNum] or 0) + 1
+    self.inputSequences[seatNum] = seq
+    local frame = Input.frame(0, seatNum, { moveX = mx, moveY = my, buttons = 0 }, seq)
+    if not frame then return false end
+    local okPush, accepted = pcall(self.PushInput, self, seatNum, frame)
+    return okPush and accepted ~= false
   end
 
-  local initDx, initDy = goalX - startX, goalY - startY
-  local initDist = math.sqrt(initDx * initDx + initDy * initDy)
-  if initDist <= (opts.successDistance or 32) then
-    return true, "already_there"
-  end
+  local okRun, resOk, resReason = pcall(function()
+    local startX, startY = self:location(unitId)
+    local hasCoords = finite(startX) and finite(startY) and finite(goalX) and finite(goalY)
 
-  if type(moveFn) ~= "function" or type(g.SpawnObstacle) ~= "function" then
-    return doTeleportFallback("move_unavailable")
-  end
+    if not hasCoords then
+      if opts.phasing == true then
+        phasingToken = acquirePhasing(self, g, st, hero, unitId)
+      end
+      if type(moveFn) == "function" and stockId(opts.fallbackDestinationId) then
+        local own = copyTable(opts.moveArgs)
+        own.MoverId = unitId
+        own.DestinationId = opts.fallbackDestinationId
+        own.SkipInputBlock = true
+        local ok, err = pcall(moveFn, own)
+        if ok then return true, "direct_move" end
+        return false, tostring(err)
+      end
+      return doTeleportFallback("no_location")
+    end
 
-  local domain = opts.domain or (self.SeatNavDomain or Game.SeatNavDomain)(self, { x = goalX, y = goalY, id = opts.anchorId }, opts)
-  local otherActors = collectOtherSeatActors(self, unitId, seatNum)
-  local path = NavScatter.findPath(domain, startX, startY, goalX, goalY, {
-    expand = opts.expand ~= false,
-    dynamicActors = otherActors,
-    maxExpansions = opts.maxExpansions,
-    clock = clockFn,
-  })
-  recordTiming(st, nil, nil, nil, path.astarMs or 0, nil)
+    local initDx, initDy = goalX - startX, goalY - startY
+    local initDist = math.sqrt(initDx * initDx + initDy * initDy)
+    if initDist <= (opts.successDistance or 32) then
+      return true, "already_there"
+    end
 
-  if not path.reachable or #path.waypoints == 0 then
-    return doTeleportFallback("unreachable:" .. tostring(path.reason))
-  end
+    local canNativeSteer = opts.moveFn == nil
+      and opts.useNativeSteer ~= false
+      and type(seatNum) == "number"
+      and type(self.InputStatus) == "function"
+      and self:InputStatus(seatNum) == "ready"
+      and type(self.PushInput) == "function"
+      and type(g.wait) == "function"
 
-  local startedAt = clockFn()
-  local totalTimeout = (finite(opts.timeout) and opts.timeout > 0) and opts.timeout
-    or (type(opts.moveArgs) == "table" and finite(opts.moveArgs.Timeout) and opts.moveArgs.Timeout)
-    or 5.0
-  local baseSuccess = (finite(opts.successDistance) and opts.successDistance > 0) and opts.successDistance
-    or (type(opts.moveArgs) == "table" and finite(opts.moveArgs.SuccessDistance) and opts.moveArgs.SuccessDistance)
-    or 32
+    if not canNativeSteer and (type(moveFn) ~= "function" or type(g.SpawnObstacle) ~= "function") then
+      return doTeleportFallback("move_unavailable")
+    end
 
-  local function moveLegTo(wx, wy, isFinal, remainingTime)
-    local markerOk, marker = pcall(g.SpawnObstacle, {
-      Name = "InvisibleTarget",
-      Group = "Scripting",
-      LocationX = math.floor(wx + 0.5),
-      LocationY = math.floor(wy + 0.5),
+    local otherActors = collectOtherSeatActors(self, unitId, seatNum)
+    local startsOverlapping = false
+    for _, oa in ipairs(otherActors) do
+      local odx, ody = oa.x - startX, oa.y - startY
+      if odx * odx + ody * ody < overlapRadius * overlapRadius then
+        startsOverlapping = true
+        break
+      end
+    end
+    if opts.phasing ~= false and (opts.phasing == true or startsOverlapping) then
+      phasingToken = acquirePhasing(self, g, st, hero, unitId)
+    end
+
+    local domain = opts.domain or (self.SeatNavDomain or Game.SeatNavDomain)(self, { x = goalX, y = goalY, id = opts.anchorId }, opts)
+    local path = NavScatter.findPath(domain, startX, startY, goalX, goalY, {
+      expand = opts.expand ~= false,
+      dynamicActors = phasingToken and nil or otherActors,
+      maxExpansions = opts.maxExpansions,
+      clock = clockFn,
     })
-    if not markerOk or not stockId(marker) then
-      return false, "spawn_marker_failed"
-    end
-    local legArgs = copyTable(opts.moveArgs)
-    legArgs.MoverId = unitId
-    legArgs.DestinationId = marker
-    legArgs.SkipInputBlock = true
-    legArgs.SuccessDistance = isFinal and baseSuccess or math.max(baseSuccess, 40)
-    legArgs.NotifyDistance = legArgs.SuccessDistance + 8
-    legArgs.ContinueToGoal = not isFinal
-    legArgs.Timeout = math.max(0.25, remainingTime)
-    local ok, err = pcall(moveFn, legArgs)
-    destroyMarker(g, marker)
-    return ok, err
-  end
+    recordTiming(st, nil, nil, nil, path.astarMs or 0, nil)
 
-  local waypoints = path.waypoints
-  for i = 2, #waypoints do
-    local elapsed = clockFn() - startedAt
-    local remaining = totalTimeout - elapsed
-    if remaining <= 0.05 then
-      return doTeleportFallback("timeout")
+    if not path.reachable or #path.waypoints == 0 then
+      return doTeleportFallback("unreachable:" .. tostring(path.reason))
     end
 
-    local wp = waypoints[i]
-    local isFinal = (i == #waypoints)
-    local curX, curY = self:location(unitId)
-    if finite(curX) and finite(curY) then
-      local freshOthers = collectOtherSeatActors(self, unitId, seatNum)
-      local distToWp = math.sqrt((wp.x - curX) * (wp.x - curX) + (wp.y - curY) * (wp.y - curY))
-      if #freshOthers > 0 and distToWp > 48 then
-        local avoid = NavScatter.stepAvoidance(
-          { id = seatNum or unitId, priority = seatNum or 0, x = curX, y = curY, radius = 44 },
-          wp,
-          freshOthers,
-          { domain = domain, stepDist = math.min(distToWp * 0.6, 120) }
-        )
-        if avoid.adjusted and avoid.speedScale > 0 then
-          local okAvoid = moveLegTo(avoid.x, avoid.y, false, math.min(remaining * 0.5, 1.0))
-          if not okAvoid then
-            return doTeleportFallback("avoid_leg_failed")
-          end
-          remaining = totalTimeout - (clockFn() - startedAt)
-          if remaining <= 0.05 then
+    local startedAt = clockFn()
+    local totalTimeout = (finite(opts.timeout) and opts.timeout > 0) and opts.timeout
+      or (type(opts.moveArgs) == "table" and finite(opts.moveArgs.Timeout) and opts.moveArgs.Timeout)
+      or 5.0
+    local baseSuccess = (finite(opts.successDistance) and opts.successDistance > 0) and opts.successDistance
+      or (type(opts.moveArgs) == "table" and finite(opts.moveArgs.SuccessDistance) and opts.moveArgs.SuccessDistance)
+      or 32
+
+    local waypoints = path.waypoints
+
+    -- Closed-loop native virtual-pad waypoint tracking: drives both stock and
+    -- guest PlayerUnits identically with real retail locomotion (MelinoeRun),
+    -- avoiding retail Move() vs zero-stick virtual-pad cancellation.
+    if canNativeSteer then
+      usedNativeSteer = true
+      local stepWait = (finite(opts.steerStep) and opts.steerStep > 0) and opts.steerStep or 0.03
+      local stallLimit = (finite(opts.stallTimeout) and opts.stallTimeout > 0) and opts.stallTimeout or 0.75
+      for i = 2, #waypoints do
+        local wp = waypoints[i]
+        local isFinal = (i == #waypoints)
+        local legSuccess = isFinal and math.max(18, math.min(baseSuccess, 28)) or math.max(baseSuccess, 36)
+        local bestDist = math.huge
+        local lastProgressAt = clockFn()
+        while true do
+          local nowT = clockFn()
+          if (nowT - startedAt) >= totalTimeout then
             return doTeleportFallback("timeout")
+          end
+          local curX, curY = self:location(unitId)
+          if not finite(curX) or not finite(curY) then
+            return doTeleportFallback("lost_location")
+          end
+          local dx, dy = wp.x - curX, wp.y - curY
+          local dist = math.sqrt(dx * dx + dy * dy)
+          if dist <= legSuccess then
+            break
+          end
+          if dist < bestDist - 3 then
+            bestDist = dist
+            lastProgressAt = nowT
+          elseif (nowT - lastProgressAt) >= stallLimit then
+            return doTeleportFallback("stalled")
+          end
+          local ux, uy = dx / dist, dy / dist
+          if not phasingToken then
+            local freshOthers = collectOtherSeatActors(self, unitId, seatNum)
+            if #freshOthers > 0 and dist > 48 then
+              local avoid = NavScatter.stepAvoidance(
+                { id = seatNum or unitId, priority = seatNum or 0, x = curX, y = curY, radius = 44 },
+                wp,
+                freshOthers,
+                { domain = domain, stepDist = math.min(dist * 0.6, 120) }
+              )
+              if avoid.adjusted and avoid.speedScale > 0 and (avoid.dirX ~= 0 or avoid.dirY ~= 0) then
+                ux, uy = avoid.dirX, avoid.dirY
+              end
+            end
+          end
+          local mag = isFinal and math.min(1.0, math.max(0.45, dist / 64)) or 1.0
+          if not pushNativeSteer(ux * mag, uy * mag) then
+            return doTeleportFallback("steer_refused")
+          end
+          g.wait(stepWait)
+        end
+      end
+      pushNativeSteer(0, 0)
+      local endX, endY = self:location(unitId)
+      if finite(endX) and finite(endY) then
+        local remDx, remDy = goalX - endX, goalY - endY
+        local remDist = math.sqrt(remDx * remDx + remDy * remDy)
+        if remDist > arrivalTol then
+          return doTeleportFallback("stalled")
+        end
+      end
+      return true, "arrived"
+    end
+
+    local function moveLegTo(wx, wy, isFinal, remainingTime)
+      local markerOk, marker = pcall(g.SpawnObstacle, {
+        Name = "InvisibleTarget",
+        Group = "Scripting",
+        LocationX = math.floor(wx + 0.5),
+        LocationY = math.floor(wy + 0.5),
+      })
+      if not markerOk or not stockId(marker) then
+        return false, "spawn_marker_failed"
+      end
+      local legArgs = copyTable(opts.moveArgs)
+      legArgs.MoverId = unitId
+      legArgs.DestinationId = marker
+      legArgs.SkipInputBlock = true
+      legArgs.SuccessDistance = isFinal and baseSuccess or math.max(baseSuccess, 40)
+      legArgs.NotifyDistance = legArgs.SuccessDistance + 8
+      legArgs.ContinueToGoal = not isFinal
+      legArgs.Timeout = math.max(0.25, remainingTime)
+      local ok, err = pcall(moveFn, legArgs)
+      destroyMarker(g, marker)
+      return ok, err
+    end
+
+    for i = 2, #waypoints do
+      local elapsed = clockFn() - startedAt
+      local remaining = totalTimeout - elapsed
+      if remaining <= 0.05 then
+        return doTeleportFallback("timeout")
+      end
+
+      local wp = waypoints[i]
+      local isFinal = (i == #waypoints)
+      if not phasingToken then
+        local curX, curY = self:location(unitId)
+        if finite(curX) and finite(curY) then
+          local freshOthers = collectOtherSeatActors(self, unitId, seatNum)
+          local distToWp = math.sqrt((wp.x - curX) * (wp.x - curX) + (wp.y - curY) * (wp.y - curY))
+          if #freshOthers > 0 and distToWp > 48 then
+            local avoid = NavScatter.stepAvoidance(
+              { id = seatNum or unitId, priority = seatNum or 0, x = curX, y = curY, radius = 44 },
+              wp,
+              freshOthers,
+              { domain = domain, stepDist = math.min(distToWp * 0.6, 120) }
+            )
+            if avoid.adjusted and avoid.speedScale > 0 then
+              local okAvoid = moveLegTo(avoid.x, avoid.y, false, math.min(remaining * 0.5, 1.0))
+              if not okAvoid then
+                return doTeleportFallback("avoid_leg_failed")
+              end
+              remaining = totalTimeout - (clockFn() - startedAt)
+              if remaining <= 0.05 then
+                return doTeleportFallback("timeout")
+              end
+            end
           end
         end
       end
+
+      local legsLeft = #waypoints - i + 1
+      local legBudget = isFinal and remaining or math.max(0.5, remaining / legsLeft * 1.35)
+      local okLeg, errLeg = moveLegTo(wp.x, wp.y, isFinal, math.min(remaining, legBudget))
+      if not okLeg then
+        return doTeleportFallback("move_error:" .. tostring(errLeg))
+      end
     end
 
-    local legsLeft = #waypoints - i + 1
-    local legBudget = isFinal and remaining or math.max(0.5, remaining / legsLeft * 1.35)
-    local okLeg, errLeg = moveLegTo(wp.x, wp.y, isFinal, math.min(remaining, legBudget))
-    if not okLeg then
-      return doTeleportFallback("move_error:" .. tostring(errLeg))
+    local endX, endY = self:location(unitId)
+    if finite(endX) and finite(endY) then
+      local remDx, remDy = goalX - endX, goalY - endY
+      local remDist = math.sqrt(remDx * remDx + remDy * remDy)
+      if remDist > arrivalTol then
+        return doTeleportFallback("stalled")
+      end
     end
+
+    return true, "arrived"
+  end)
+
+  -- Guaranteed finally cleanup: always halt steer, release temporary phasing, and release seatNav lock.
+  if usedNativeSteer then
+    pushNativeSteer(0, 0)
+    if type(g.Stop) == "function" then pcall(g.Stop, { Id = unitId }) end
+  elseif st and type(st.activeSteer) == "table" and type(seatNum) == "number" then
+    st.activeSteer[seatNum] = nil
   end
+  releasePhasing(self, g, phasingToken)
+  releaseNavLock(self, lockToken)
 
-  local endX, endY = self:location(unitId)
-  if finite(endX) and finite(endY) then
-    local remDx, remDy = goalX - endX, goalY - endY
-    local remDist = math.sqrt(remDx * remDx + remDy * remDy)
-    if remDist > arrivalTol then
-      return doTeleportFallback("stalled")
-    end
+  if not okRun then
+    return false, "error:" .. tostring(resOk)
   end
-
-  return true, "arrived"
+  return resOk, resReason
 end
 
 -- Detects overlapping seats around `anchorIdOrXY` and disperses them to
@@ -755,17 +1031,32 @@ function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
           local moveOpts = {
             domain = domain,
             unitId = a.unitId,
+            seat = a.seat,
             timeout = opts.timeout or 2.5,
             fallbackTeleport = opts.fallbackTeleport ~= false,
             teleportOpts = opts.teleportOpts,
             clock = opts.clock,
+            phasing = opts.phasing ~= false,
+            overlapRadius = overlapRadius,
+            successDistance = opts.successDistance,
           }
-          if opts.async ~= false and type(g) == "table" and type(g.thread) == "function" then
-            g.thread(function()
-              moveNavFn(self, a.seat or a.unitId, res.x, res.y, moveOpts)
-            end)
-          else
+          local runMove = function()
             moveNavFn(self, a.seat or a.unitId, res.x, res.y, moveOpts)
+          end
+          local hero = resolveSeatHero(self, g, nil, a.seat, a.unitId)
+          local run = type(g) == "table" and g.CurrentRun or nil
+          if opts.async ~= false and type(g) == "table" and type(g.thread) == "function" then
+            if type(run) == "table" and type(hero) == "table" and type(self.SeatContext) == "function" then
+              pcall(SeatContext.scoped, self:SeatContext(), run, hero, g.thread, runMove)
+            else
+              g.thread(runMove)
+            end
+          else
+            if type(run) == "table" and type(hero) == "table" and type(self.SeatContext) == "function" then
+              SeatContext.scoped(self:SeatContext(), run, hero, runMove)
+            else
+              runMove()
+            end
           end
         end
       end
@@ -775,13 +1066,14 @@ function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
   return moved, results, diag
 end
 
--- Returns structured performance profile & 3-level cache telemetry for
--- authority status.txt, /api/status, and RingLog diagnostics.
+-- Returns structured performance profile, 3-level cache telemetry, and active
+-- seatNav lock diagnostics for authority status.txt, /api/status, and RingLog.
 function Game:SeatNavStats()
+  local curLoad = mapLoadOf(rom and rom.game)
   local st = self.seatNav
   if not st then
     return {
-      load = mapLoadOf(rom and rom.game),
+      load = curLoad,
       p50Ms = 0, maxMs = 0, lastMs = 0,
       last = { floodFillMs = 0, sdfMs = 0, qpSolveMs = 0, astarMs = 0, totalMs = 0 },
       max  = { floodFillMs = 0, sdfMs = 0, qpSolveMs = 0, astarMs = 0, totalMs = 0 },
@@ -789,7 +1081,18 @@ function Game:SeatNavStats()
       l2 = { hits = 0, misses = 0, hitRate = 0, entries = 0 },
       l3 = { hits = 0, misses = 0, hitRate = 0, entries = 0 },
       calls = { domain = 0, scatter = 0, move = 0, overlap = 0 },
+      lockedSeats = {},
+      lockCount = 0,
     }
+  end
+  local lockedSeats = {}
+  if st.load == curLoad and type(st.activeMoves) == "table" then
+    for s, cnt in pairs(st.activeMoves) do
+      if type(cnt) == "number" and cnt > 0 then
+        lockedSeats[#lockedSeats + 1] = s
+      end
+    end
+    table.sort(lockedSeats)
   end
   local stats = st.stats
   local sorted = {}
@@ -815,6 +1118,8 @@ function Game:SeatNavStats()
     l2 = { hits = stats.l2Hits, misses = stats.l2Misses, hitRate = rate(stats.l2Hits, stats.l2Misses), entries = #st.l2Order },
     l3 = { hits = stats.l3Hits, misses = stats.l3Misses, hitRate = rate(stats.l3Hits, stats.l3Misses), entries = #st.l3Order },
     calls = copyTable(stats.calls),
+    lockedSeats = lockedSeats,
+    lockCount = #lockedSeats,
   }
 end
 
@@ -824,10 +1129,14 @@ function Game:SeatNavLine()
     local total = c.hits + c.misses
     return ("%d/%d(%.0f%%)"):format(c.hits, total, c.hitRate * 100)
   end
-  return ("seatNav p50=%.2fms max=%.2fms last=%.2fms flood=%.2fms sdf=%.2fms qp=%.2fms astar=%.2fms l1=%s l2=%s l3=%s"):format(
+  local lockParts = {}
+  for _, seat in ipairs(s.lockedSeats or {}) do lockParts[#lockParts + 1] = tostring(seat) end
+  local lockStr = #lockParts > 0 and table.concat(lockParts, ",") or "none"
+  return ("seatNav p50=%.2fms max=%.2fms last=%.2fms flood=%.2fms sdf=%.2fms qp=%.2fms astar=%.2fms l1=%s l2=%s l3=%s locks=%s(%d)"):format(
     s.p50Ms, s.maxMs, s.lastMs,
     s.last.floodFillMs, s.last.sdfMs, s.last.qpSolveMs, s.last.astarMs,
-    fmtCache(s.l1), fmtCache(s.l2), fmtCache(s.l3)
+    fmtCache(s.l1), fmtCache(s.l2), fmtCache(s.l3),
+    lockStr, s.lockCount or 0
   )
 end
 

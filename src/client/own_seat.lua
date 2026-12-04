@@ -37,6 +37,10 @@ local Own = {
   STEADY = 1.0, -- seconds without input before the steady state (kept by D079: the definition of
                -- "the player is idle" for the steady-state error readback, not a completion test)
   TURN = 20, -- degrees; config.ownTurnThreshold: facing errors above it turn the local hero
+  PAUSE_SMOOTH = 0.06, -- seconds to glide across one snapshot interval while authority drives a paused hero
+  PAUSE_MOVE_EPS = 2.0, -- units per snapshot needed to play locomotion clip while paused
+  PAUSE_STOP_GRACE = 0.15, -- seconds before returning to MelinoeIdle after paused motion stops
+  PAUSE_TURN = 2.0, -- degrees; keep paused hero aligned with authority facing
   BLOCK = "H2TOwnSeat",
   -- D093: combat/movement controls frozen during a cutscene barrier without
   -- AddInputBlock so UI exit interactions (Skip Cutscene button) remain live.
@@ -240,7 +244,7 @@ function Own.reconcile(own, snap, seat, now, menuOpen)
   if down or menuOpen or blocked then
     own.lastTp = tp
     own.pausedBy = down and "down" or (blocked and "blocked" or "menu")
-    return { kind = "pause", reason = own.pausedBy, x = ent.x, y = ent.y }
+    return { kind = "pause", reason = own.pausedBy, x = ent.x, y = ent.y, tp = tp, tpChanged = tpChanged or nil }
   end
   own.pausedBy = nil
   local function teleportSnapAbsolute()
@@ -448,6 +452,23 @@ function Own.applyHud(own, hud, writer)
   own.hudWrites = (own.hudWrites or 0) + (writes or 0)
 end
 
+local function localPresentationActive(view)
+  if type(view) ~= "table" then return false end
+  local cp = view.cutscenePlay
+  if type(cp) == "table" and cp.active ~= nil and not cp.active.cancelled then return true end
+  local ri = view.roomIntro
+  if type(ri) == "table" and ri.active ~= nil and not ri.active.cancelled then return true end
+  return false
+end
+
+local function stopPauseRun(own, g, heroId)
+  if not own.pauseRunAnim then return end
+  own.pauseRunAnim = nil
+  if type(g.SetAnimation) == "function" then
+    pcall(g.SetAnimation, { DestinationId = heroId, Name = "MelinoeIdle" })
+  end
+end
+
 -- Per draw frame after View.update. snap is the newest whole snapshot of the
 -- current room (nil while none), heroId the local hero, hudWriter the HUD
 -- writer (Game:ApplyOwnHud). g gives only GetLocation, Teleport, the input
@@ -459,6 +480,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
     -- A new room instance or alignment: the old records are another frame.
     if view.alignedInst ~= own.alignedInst or view.alignments ~= own.alignments then
       own.alignedInst, own.alignments = view.alignedInst, view.alignments
+      own.pauseRunAnim, own.pauseMovedAt = nil, nil
       Own.clear(own)
     end
     -- The authority damaged this seat (ev2 dmg on its key, client/view.lua).
@@ -508,10 +530,44 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
       local mode = ((action.reason == "blocked" or action.reason == "down") and isCutsceneCombatOnly(hud, view)) and "combat" or "input"
       block(own, g, mode)
       Own.clear(own)
-      if x and (math.abs(x - action.x) > 0.5 or math.abs(y - action.y) > 0.5) then
-        g.Teleport({ Id = heroId, OffsetX = action.x, OffsetY = action.y })
+      own.lastTp = action.tp or 0
+      if x and y then
+        local dx, dy = action.x - x, action.y - y
+        local dist = math.sqrt(dx * dx + dy * dy)
+        if dist > 0.5 then
+          if action.reason == "down" or action.tpChanged or dist > own.threshold then
+            g.Teleport({ Id = heroId, OffsetX = action.x, OffsetY = action.y })
+            if action.reason ~= "down" then stopPauseRun(own, g, heroId) end
+          else
+            -- Authority is smoothly walking this paused seat: interpolate across
+            -- one snapshot interval and drive locomotion clip when idle.
+            own.rx, own.ry, own.rt = dx, dy, math.min(own.smooth, Own.PAUSE_SMOOTH)
+            if dist > Own.PAUSE_MOVE_EPS and not localPresentationActive(view) then
+              own.pauseMovedAt = now
+              if not own.pauseRunAnim and type(g.SetAnimation) == "function" then
+                if pcall(g.SetAnimation, { DestinationId = heroId, Name = "MelinoeRun" }) then
+                  own.pauseRunAnim = true
+                end
+              end
+            end
+          end
+        end
+      end
+      if action.reason ~= "down" and finite(own.authA) then
+        local a = Aim.facing(g, heroId)
+        if a == nil or math.abs(Own.turn(a, own.authA)) > Own.PAUSE_TURN then
+          if Aim.face(g, heroId, own.authA % 360) then own.turns = own.turns + 1 end
+        end
       end
     else
+      if own.blocked then
+        if own.rx ~= 0 or own.ry ~= 0 then
+          moveBy(g, heroId, own.rx, own.ry)
+          own.rx, own.ry, own.rt = 0, 0, 0
+        end
+        own.pauseMovedAt = nil
+        stopPauseRun(own, g, heroId)
+      end
       block(own, g, nil)
       if action.kind == "skip" then own.skipped = own.skipped + 1 end
       local jx, jy, ax, ay = Own.schedule(own, action)
@@ -529,9 +585,10 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
       end
     end
   end
-  if not own.blocked then
-    local mx, my = Own.step(own, dt)
-    if mx ~= 0 or my ~= 0 then moveBy(g, heroId, mx, my) end
+  local mx, my = Own.step(own, dt)
+  if mx ~= 0 or my ~= 0 then moveBy(g, heroId, mx, my) end
+  if own.blocked and own.pauseRunAnim and (not own.pauseMovedAt or (now - own.pauseMovedAt) > Own.PAUSE_STOP_GRACE) then
+    stopPauseRun(own, g, heroId)
   end
 end
 

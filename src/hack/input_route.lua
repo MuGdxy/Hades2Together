@@ -294,6 +294,14 @@ Part.LOCK_SOURCES = {
     end,
   },
   {
+    name = "seatNav",
+    check = function(self, seat)
+      if type(self.SeatNavBlocks) == "function" and self:SeatNavBlocks(seat) then
+        return { reasons = { seatNav = true }, stop = true }
+      end
+    end,
+  },
+  {
     name = "stock",
     check = function(self, seat)
       if type(self.SeatStockBlocks) == "function" then
@@ -396,6 +404,15 @@ function Game:SubmitInput(tick, playerId, state)
   if block then
     state = Part.blockedState(block, state)
     self.seatBlockedInputs = (self.seatBlockedInputs or 0) + 1
+    -- When seatNav is the sole/highest active lock, preserve its closed-loop
+    -- autopilot waypoint vector so blocked player packets never send (0,0) and
+    -- cancel active authority-driven walking.
+    if block.first == "seatNav" and type(self.SeatNavSteer) == "function" then
+      local sx, sy = self:SeatNavSteer(playerId)
+      if sx and sy then
+        state.moveX, state.moveY, state.buttons, state.aimX, state.aimY = sx, sy, 0, 0, 0
+      end
+    end
   end
   self.inputSequences = self.inputSequences or {}
   local seq = (self.inputSequences[playerId] or 0) + 1
