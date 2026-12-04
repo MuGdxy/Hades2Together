@@ -170,7 +170,7 @@ end
 -- Stock asset/icon path (D099: e.g. "GUI\\Icons\\Currency" or "GUI/Icons/Currency").
 function Messages.validAssetPath(path)
   return type(path) == "string" and #path >= 1 and #path <= 128
-    and path:match("^[%w_%-%./\\]+$") ~= nil and not path:find("%.%.", 1, true) and not path:find("%c")
+    and path:match("^[%w_%-%./\\]+$") ~= nil and not path:find("..", 1, true) and not path:find("%c")
 end
 
 -- Stock text/localization key (D099: overhead / in-combat text keys, never free prose).

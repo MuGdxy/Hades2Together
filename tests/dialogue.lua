@@ -1348,5 +1348,35 @@ test("guest: Client:talk and the D075 sends are whitelisted; talkLocal reaches t
   eq(action.kind, "pause"); eq(own.pausedBy, "blocked")
 end)
 
+test("v0.1.0 fixes: validAssetPath blocks .., portrait alias loads Hecate, cancel restores records", function()
+  eq(Messages.validAssetPath("GUI/Icons/Currency"), true)
+  eq(Messages.validAssetPath("GUI\\Icons\\Currency"), true)
+  eq(Messages.validAssetPath("GUI/../secret"), false, "plain .. traversal must be rejected")
+  eq(Messages.validAssetPath(".."), false)
+
+  local gg, comps = nativeDialogueGlobals()
+  local origHist = { marker = "orig-hist" }
+  local origSpeech = { marker = "orig-speech" }
+  gg.CurrentRun = { LineHistory = origHist, SpeechRecord = origSpeech, CurrentRoom = { SpeechRecord = origSpeech } }
+  gg.GameState = { SpeechRecord = origSpeech, TextLinesChoiceRecord = {} }
+  local killed = {}
+  gg.killTaggedThreads = function(tag) killed[#killed + 1] = tag; gg.waitCo = nil end
+
+  local st = DialogueView.new()
+  local dlg = {
+    id = 77, name = "HecateChat01", n = 1, sp = "NPC_Hecate_01",
+    key = "Hecate_0001", pt = "Portrait_Hec_Default_01", wait = "advance", by = 1,
+  }
+  DialogueView.sync(st, gg, dlg, 1, 10, nil, {})
+  eq(comps.package, "Hecate", "abbreviated Portrait_Hec_* loads full Hecate package")
+  eq(gg.GameState.SpeechRecord ~= origSpeech, true, "sandboxed table active while suspended")
+
+  -- Cancel while DisplayTextLine coroutine is suspended (simulates killTaggedThreads dropping the thread)
+  DialogueView.sync(st, gg, nil, 1, 11, nil, {})
+  eq(#killed >= 1, true, "killTaggedThreads invoked on cancel")
+  eq(gg.CurrentRun.LineHistory, origHist, "LineHistory restored even when coroutine is killed")
+  eq(gg.GameState.SpeechRecord, origSpeech, "GameState.SpeechRecord restored even when coroutine is killed")
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

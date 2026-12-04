@@ -96,6 +96,11 @@ local function clearLineParts(state, g)
     pcall(g.killTaggedThreads, state.lineTag)
   end
   state.lineTag = nil
+  if type(state.restoreRecords) == "function" then
+    local restore = state.restoreRecords
+    state.restoreRecords = nil
+    restore()
+  end
   if state.speechId and type(g) == "table" and type(g.StopSound) == "function" then
     pcall(g.StopSound, { Id = state.speechId, Duration = 0.15 })
   end
@@ -174,9 +179,40 @@ local function ensureDialogScreen(state, g, dlgId)
   return screen
 end
 
+-- Retail Hades II portrait names often abbreviate the character token
+-- (e.g. Portrait_Hec_Default_01 -> package "Hecate", Portrait_Mel_* -> "Melinoe").
+local PORTRAIT_PACKAGE_ALIASES = {
+  Hec = "Hecate",
+  Mel = "Melinoe",
+  Zag = "Zagreus",
+  Ody = "Odysseus",
+  Nem = "Nemesis",
+  Mor = "Moros",
+  Char = "Charon",
+  Skel = "Skelly",
+  Aph = "Aphrodite",
+  Apo = "Apollo",
+  Art = "Artemis",
+  Dem = "Demeter",
+  Heph = "Hephaestus",
+  Herm = "Hermes",
+  Hest = "Hestia",
+  Pos = "Poseidon",
+  Sel = "Selene",
+  Arach = "Arachne",
+  Narc = "Narcissus",
+  Icar = "Icarus",
+  Herac = "Heracles",
+  Perse = "Persephone",
+  Cerb = "Cerberus",
+  Hyp = "Hypnos",
+  Dion = "Dionysus",
+}
+
 local function loadPortraitPackage(state, g, pt)
   if type(pt) ~= "string" then return end
-  local character = pt:match("^Portrait_(%a+)_")
+  local token = pt:match("^Portrait_(%a+)_")
+  local character = token and (PORTRAIT_PACKAGE_ALIASES[token] or token) or nil
   if character and type(g.LoadPackages) == "function" and not state.packages[character] then
     state.packages[character] = pcall(g.LoadPackages, { Name = character, IgnoreAssert = true }) and "loaded" or "failed"
   end
@@ -306,7 +342,10 @@ local function runNativeLine(state, g, dlg, seat, now, names, talk)
   g.GameState.TextLinesChoiceRecord = {}
   g.CurrentRun.TextLinesChoiceRecord = {}
 
+  local recordsRestored = false
   local function restoreRecords()
+    if recordsRestored then return end
+    recordsRestored = true
     g.CurrentRun.LineHistory = savedLineHist
     g.GameState.SpeechRecord = savedGsSpeech
     g.CurrentRun.SpeechRecord = savedRunSpeech
@@ -314,6 +353,7 @@ local function runNativeLine(state, g, dlg, seat, now, names, talk)
     g.GameState.TextLinesChoiceRecord = savedGsChoice
     g.CurrentRun.TextLinesChoiceRecord = savedRunChoice
   end
+  state.restoreRecords = restoreRecords
 
   state.gen = (state.gen or 0) + 1
   local tag = "H2TSharedDlg#" .. state.gen
@@ -450,6 +490,7 @@ local function runNativeLine(state, g, dlg, seat, now, names, talk)
   UiHelper.spawnScoped(g, scope, function()
     g.DisplayTextLine(screen, source, line, parent, nil, { Group = DialogueView.GROUP })
   end, function(ok, err)
+    if state.restoreRecords == restoreRecords then state.restoreRecords = nil end
     restoreRecords()
     if state.scope == scope then state.scope = nil end
     if not ok and err ~= UiHelper.CANCEL_SENTINEL then
