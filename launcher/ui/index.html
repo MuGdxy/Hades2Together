@@ -4,12 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Hades2Together Launcher</title>
+  <link rel="icon" type="image/png" href="assets/icon.png">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <div class="sigil" aria-hidden="true">H2T</div>
+      <div class="sigil" aria-hidden="true">
+        <img src="assets/icon.png" alt="Hades2Together" class="sigil-img">
+      </div>
       <div>
         <h1>
           <span data-i18n="app.brand">Hades2Together</span>
@@ -46,7 +49,29 @@
           <span class="hint" data-i18n="room.hint"></span>
         </div>
 
-        <div class="grid-2">
+        <div class="card status-strip" id="room-status-strip">
+          <div class="status-chips">
+            <span class="status-chip" id="readiness-game-chip" data-i18n="room.readinessChecking"></span>
+            <span class="status-chip" id="readiness-mod-chip" data-i18n="room.readinessChecking"></span>
+            <span class="status-chip" id="session-state-chip" data-i18n="room.sessionIdle"></span>
+          </div>
+          <div class="status-actions">
+            <button type="button" id="btn-download-mod" class="btn-sm primary" hidden data-i18n="room.downloadModBtn"></button>
+            <button type="button" id="btn-refresh-readiness" class="btn-sm" data-i18n="room.refreshReadinessBtn"></button>
+            <button type="button" id="btn-stop-game" class="danger btn-sm" hidden data-i18n="room.stopGameBtn"></button>
+          </div>
+        </div>
+        <div class="readiness-issues" id="readiness-issues-bar" hidden></div>
+
+        <div class="card mt" id="session-processes-card" hidden>
+          <div class="panel-header compact">
+            <h3 data-i18n="room.processesTitle"></h3>
+            <span class="badge" id="session-running-badge"></span>
+          </div>
+          <div class="process-list" id="session-processes-list"></div>
+        </div>
+
+        <div class="grid-2 mt">
           <div class="card">
             <h3 data-i18n="room.hostCard"></h3>
             <label>
@@ -71,7 +96,10 @@
               <label class="check"><input id="host-ai-high-gfx" type="checkbox"> <span data-i18n="room.aiHighGfx"></span></label>
               <label class="check"><input id="host-ai-audio" type="checkbox"> <span data-i18n="room.aiAudio"></span></label>
             </div>
-            <button id="btn-plan-host" class="primary" data-i18n="room.planHostBtn"></button>
+            <div class="btn-row">
+              <button type="button" id="btn-launch-host" class="primary play-cta" data-i18n="room.launchHostBtn"></button>
+              <button type="button" id="btn-plan-host" data-i18n="room.previewCmdBtn"></button>
+            </div>
           </div>
 
           <div class="card">
@@ -81,12 +109,18 @@
               <input id="join-uri" type="text" value="steam://joinlobby/1145350/109775241000000001/76561198000000001">
             </label>
             <div class="btn-row">
-              <button id="btn-parse-uri" data-i18n="room.parseUriBtn"></button>
-              <button id="btn-plan-join" class="primary" data-i18n="room.planJoinBtn"></button>
+              <button type="button" id="btn-launch-join" class="primary play-cta" data-i18n="room.launchJoinBtn"></button>
+              <button type="button" id="btn-parse-uri" data-i18n="room.parseUriBtn"></button>
+              <button type="button" id="btn-plan-join" data-i18n="room.previewJoinBtn"></button>
             </div>
-            <pre class="console" id="room-output" data-i18n="room.outputPlaceholder"></pre>
+            <p class="subtitle" data-i18n="room.joinHint"></p>
           </div>
         </div>
+
+        <details class="details-card mt" id="room-details">
+          <summary data-i18n="room.detailsSummary"></summary>
+          <pre class="console" id="room-output" data-i18n="room.outputPlaceholder"></pre>
+        </details>
       </section>
 
       <!-- 2. Agent -->

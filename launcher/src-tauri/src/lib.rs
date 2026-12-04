@@ -2,9 +2,11 @@
 //!
 //! Zero duplicated business logic: every `#[tauri::command]` delegates directly to `h2t_core`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 
 use h2t_core::agent::{self, AgentPreset};
 use h2t_core::appearance::{self, AppearanceCatalog, AppearanceConfig, SeatAppearanceOverride};
@@ -13,20 +15,24 @@ use h2t_core::config::{load_config, resolve_config_dir, save_config, set_config_
 use h2t_core::env::{detect_game_installation, GameDetection};
 use h2t_core::error::H2tError;
 use h2t_core::room::{
-    build_agent_launch_plan, build_invite_bundle, parse_join_uri, plan_host, plan_join,
+    assemble_launch_plan, build_agent_launch_plan, build_invite_bundle, check_launch_readiness,
+    default_mod_search_dirs, parse_join_uri, plan_host, plan_join, spawn_launch_plan,
     AgentLaunchPlan, ConnectionMode, HostOptions, InviteBundle, JoinOptions, LaunchPlan,
-    ParsedJoinUri,
+    LaunchReadinessReport, ParsedJoinUri, RunningSession, SessionStatusReport, MOD_CACHE_SUBDIR,
 };
 use h2t_core::runtime::{
     check_runtimes, install_runtime_live, RuntimeCheckReport, RuntimeInstallOptions,
     RuntimeInstallResult,
 };
 use h2t_core::update::{
-    apply_update_live, check_for_update_live, list_releases_live, resolve_rollback_target_live,
-    ReleaseCatalogReport, ReleaseListOptions, UpdateApplyOptions, UpdateApplyResult,
-    UpdateCheckOptions, UpdateCheckReport, DEFAULT_VERSIONS_SUBDIR,
+    apply_update_live, check_for_update_live, install_mod_from_release_live, list_releases_live,
+    resolve_rollback_target_live, ModInstallOptions, ModInstallResult, ReleaseCatalogReport,
+    ReleaseListOptions, UpdateApplyOptions, UpdateApplyResult, UpdateCheckOptions,
+    UpdateCheckReport, DEFAULT_VERSIONS_SUBDIR,
 };
 use h2t_core::voice::{self, PlaybackMode, VoicePack};
+
+struct SessionState(Mutex<Option<RunningSession>>);
 
 fn map_err(err: H2tError) -> String {
     serde_json::to_string(&err.to_payload()).unwrap_or_else(|_| err.to_string())
@@ -41,7 +47,11 @@ fn load_ctx() -> Result<(PathBuf, LauncherConfig, PathBuf), String> {
 
 fn resolve_ship_dir(cfg: &LauncherConfig, override_dir: Option<String>) -> PathBuf {
     if let Some(d) = override_dir.filter(|s| !s.trim().is_empty()) {
-        return PathBuf::from(d);
+        let p = PathBuf::from(d);
+        if p.join("Ship").is_dir() && !p.join("Hades2.exe").is_file() {
+            return p.join("Ship");
+        }
+        return p;
     }
     if let Some(g) = &cfg.game_dir {
         if g.join("Ship").is_dir() {
@@ -49,7 +59,19 @@ fn resolve_ship_dir(cfg: &LauncherConfig, override_dir: Option<String>) -> PathB
         }
         return g.clone();
     }
+    if let Ok(det) = detect_game_installation(None, None) {
+        if let Some(s) = det.ship_dir {
+            return s;
+        }
+    }
     PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\Hades II\Ship")
+}
+
+fn build_mod_search_dirs(config_dir: &Path, repo_root: &Path, ship_dir: &Path) -> Vec<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    default_mod_search_dirs(exe_dir.as_deref(), config_dir, Some(repo_root), ship_dir)
 }
 
 #[tauri::command]
@@ -176,6 +198,227 @@ fn cmd_plan_join(req: JoinRequest) -> Result<LaunchPlan, String> {
         dry_run: req.dry_run,
     };
     plan_join(&opts).map_err(map_err)
+}
+
+#[tauri::command]
+fn cmd_check_launch_readiness(ship_dir: Option<String>) -> Result<LaunchReadinessReport, String> {
+    let (config_dir, cfg, repo_root) = load_ctx()?;
+    let resolved_ship = resolve_ship_dir(&cfg, ship_dir);
+    let work_dir = config_dir.join("runtime");
+    let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &resolved_ship);
+    check_launch_readiness(&resolved_ship, &work_dir, &search_dirs).map_err(map_err)
+}
+
+#[tauri::command]
+fn cmd_launch_host(
+    state: tauri::State<'_, SessionState>,
+    req: HostRequest,
+) -> Result<SessionStatusReport, String> {
+    let mut guard = state.0.lock().map_err(|_| "session lock poisoned".to_string())?;
+    if let Some(existing) = guard.as_mut() {
+        let prev = existing.poll_status();
+        if prev.active {
+            return Err(map_err(H2tError::validation(
+                "session_already_running",
+                format!(
+                    "a game session is already running ({} active process(es)); stop it before starting a new room",
+                    prev.running_count
+                ),
+            )));
+        }
+    }
+
+    let (config_dir, cfg, repo_root) = load_ctx()?;
+    let mode = ConnectionMode::parse_str(&req.mode).map_err(map_err)?;
+    let ship_dir = resolve_ship_dir(&cfg, req.ship_dir);
+    let work_dir = config_dir.join("runtime");
+    let player_port = req.port.unwrap_or(cfg.room.player_port);
+    let web_port = req.web_port.unwrap_or(cfg.room.web_port);
+
+    let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &ship_dir);
+    let readiness = check_launch_readiness(&ship_dir, &work_dir, &search_dirs).map_err(map_err)?;
+
+    let host_steam_id = req.host_steam_id.filter(|s| !s.trim().is_empty());
+    let opts = HostOptions {
+        mode,
+        ship_dir: ship_dir.clone(),
+        work_dir: work_dir.clone(),
+        player_port,
+        web_bind: cfg.room.web_bind.clone(),
+        web_port,
+        max_players: cfg.room.max_players,
+        with_client: req.with_client,
+        with_ai_client: req.with_ai,
+        ai_preset_id: req
+            .ai_preset
+            .unwrap_or_else(|| cfg.agent.default_preset.clone()),
+        ai_high_graphics: req.ai_high_graphics,
+        ai_audio: req.ai_audio,
+        lobby_id: req.lobby_id.filter(|s| !s.trim().is_empty()),
+        host_steam_id: host_steam_id.clone(),
+        join_code: req.join_code.filter(|s| !s.trim().is_empty()),
+        cloud_gateway_url: cfg.room.cloud_gateway_url.clone(),
+        lan_host: cfg.room.lan_host.clone(),
+        dry_run: false,
+    };
+    let plan = plan_host(&opts).map_err(map_err)?;
+    let bind_addr = if mode == ConnectionMode::Lan {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    };
+    let (assembled, _prepared) = assemble_launch_plan(
+        &plan,
+        &readiness,
+        &cfg.player_name,
+        player_port,
+        bind_addr,
+        "127.0.0.1",
+        &cfg.room.web_bind,
+        web_port,
+        cfg.room.max_players,
+        host_steam_id.as_deref(),
+    )
+    .map_err(map_err)?;
+
+    let mut session = spawn_launch_plan(&assembled, &work_dir.join("logs")).map_err(map_err)?;
+    let report = session.poll_status();
+    *guard = Some(session);
+    Ok(report)
+}
+
+#[tauri::command]
+fn cmd_launch_join(
+    state: tauri::State<'_, SessionState>,
+    req: JoinRequest,
+) -> Result<SessionStatusReport, String> {
+    let mut guard = state.0.lock().map_err(|_| "session lock poisoned".to_string())?;
+    if let Some(existing) = guard.as_mut() {
+        let prev = existing.poll_status();
+        if prev.active {
+            return Err(map_err(H2tError::validation(
+                "session_already_running",
+                format!(
+                    "a game session is already running ({} active process(es)); stop it before joining a room",
+                    prev.running_count
+                ),
+            )));
+        }
+    }
+
+    let (config_dir, cfg, repo_root) = load_ctx()?;
+    let parsed = match req.uri.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(u) => Some(parse_join_uri(u).map_err(map_err)?),
+        None => None,
+    };
+    let mode = if let Some(m) = req.mode.as_deref().filter(|s| !s.trim().is_empty()) {
+        ConnectionMode::parse_str(m).map_err(map_err)?
+    } else if let Some(p) = &parsed {
+        p.mode
+    } else {
+        cfg.room.default_mode
+    };
+    let ship_dir = resolve_ship_dir(&cfg, None);
+    let work_dir = config_dir.join("runtime");
+    let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &ship_dir);
+    let readiness = check_launch_readiness(&ship_dir, &work_dir, &search_dirs).map_err(map_err)?;
+
+    let host_steam_id = req
+        .host_steam_id
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| parsed.as_ref().and_then(|p| p.host_steam_id.clone()));
+    let host = req
+        .host
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| parsed.as_ref().and_then(|p| p.host.clone()));
+    let port = req
+        .port
+        .or_else(|| parsed.as_ref().and_then(|p| p.port))
+        .unwrap_or(cfg.room.player_port);
+
+    let opts = JoinOptions {
+        mode,
+        ship_dir: ship_dir.clone(),
+        work_dir: work_dir.clone(),
+        lobby_id: req
+            .lobby_id
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| parsed.as_ref().and_then(|p| p.lobby_id.clone())),
+        host_steam_id: host_steam_id.clone(),
+        join_code: req
+            .join_code
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| parsed.as_ref().and_then(|p| p.join_code.clone())),
+        gateway_url: parsed
+            .as_ref()
+            .and_then(|p| p.gateway_url.clone())
+            .or_else(|| Some(cfg.room.cloud_gateway_url.clone())),
+        host: host.clone(),
+        port,
+        dry_run: false,
+    };
+    let plan = plan_join(&opts).map_err(map_err)?;
+    let server_addr = host.as_deref().unwrap_or("127.0.0.1");
+    let (assembled, _prepared) = assemble_launch_plan(
+        &plan,
+        &readiness,
+        &cfg.player_name,
+        port,
+        "127.0.0.1",
+        server_addr,
+        &cfg.room.web_bind,
+        cfg.room.web_port,
+        cfg.room.max_players,
+        host_steam_id.as_deref(),
+    )
+    .map_err(map_err)?;
+
+    let mut session = spawn_launch_plan(&assembled, &work_dir.join("logs")).map_err(map_err)?;
+    let report = session.poll_status();
+    *guard = Some(session);
+    Ok(report)
+}
+
+#[tauri::command]
+fn cmd_session_status(
+    state: tauri::State<'_, SessionState>,
+) -> Result<SessionStatusReport, String> {
+    let mut guard = state.0.lock().map_err(|_| "session lock poisoned".to_string())?;
+    match guard.as_mut() {
+        Some(session) => Ok(session.poll_status()),
+        None => Ok(SessionStatusReport::idle()),
+    }
+}
+
+#[tauri::command]
+fn cmd_stop_session(
+    state: tauri::State<'_, SessionState>,
+) -> Result<SessionStatusReport, String> {
+    let mut guard = state.0.lock().map_err(|_| "session lock poisoned".to_string())?;
+    match guard.as_mut() {
+        Some(session) => {
+            let report = session.stop_all();
+            Ok(report)
+        }
+        None => Ok(SessionStatusReport::idle()),
+    }
+}
+
+#[tauri::command]
+fn cmd_install_mod_from_release(
+    target_version: Option<String>,
+    yes: bool,
+) -> Result<ModInstallResult, String> {
+    let (config_dir, cfg, _repo) = load_ctx()?;
+    let opts = ModInstallOptions {
+        target_version: target_version.filter(|s| !s.trim().is_empty()),
+        include_prerelease: cfg.update.include_prerelease,
+        yes,
+        mod_cache_dir: config_dir.join(MOD_CACHE_SUBDIR),
+        expected_sha256: None,
+        api_url_override: None,
+    };
+    install_mod_from_release_live(&opts).map_err(map_err)
 }
 
 #[tauri::command]
@@ -610,13 +853,20 @@ fn cmd_set_pinned_version(version: Option<String>) -> Result<LauncherConfig, Str
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        .manage(SessionState(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
             cmd_detect_env,
             cmd_get_config,
             cmd_set_config_key,
+            cmd_check_launch_readiness,
             cmd_plan_host,
+            cmd_launch_host,
             cmd_plan_join,
+            cmd_launch_join,
+            cmd_session_status,
+            cmd_stop_session,
+            cmd_install_mod_from_release,
             cmd_build_invite,
             cmd_parse_uri,
             cmd_list_presets,
@@ -639,6 +889,18 @@ pub fn run() {
             cmd_rollback_update,
             cmd_set_pinned_version,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Hades2Together Tauri 2 launcher");
+        .build(tauri::generate_context!())
+        .expect("error while building Hades2Together Tauri 2 launcher");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<SessionState>() {
+                if let Ok(mut guard) = state.0.lock() {
+                    if let Some(session) = guard.as_mut() {
+                        let _ = session.stop_all();
+                    }
+                }
+            }
+        }
+    });
 }
