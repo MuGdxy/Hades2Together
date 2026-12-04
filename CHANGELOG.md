@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.7 (2026-12-04)
+
+- **Cross-Internet Steam Guest Pre-Game Lobby & Live Steam Invite Listener (D133)**:
+  - Upgraded `h2t-core::steam` (`LauncherSteamSession`) with `ISteamMatchmaking::JoinLobby` (`LobbyEnter_t`), `GetLobbyData`, `SetLobbyMemberData` / `GetLobbyMemberData`, and official Valve `ManualDispatch` (`SteamAPI_ManualDispatch_*`) to capture `GameLobbyJoinRequested_t` (callback `333`) live inside the launcher.
+  - Friends with `h2t-launcher.exe` open now listen automatically for incoming Steam chat invites: clicking **Accept Invite** in Steam chat (or pasting `steam://joinlobby/1145350/...` into **Join Room**) joins the host's Steam Lobby directly inside the launcher **across the Internet without launching `Hades2.exe`**.
+  - Live member roster, per-member Ready/Waiting badges (`h2t_ready`), and the host's **Start Game** signal (`h2t_phase=in_game` + `h2t_game_join`) all synchronize automatically over Steam servers (zero port forwarding required). Once the host starts the game, guests click **Join Running Game** to launch isolated modded *Hades II* over Steam SDR.
+  - Added full two-peer mock integration test (`d133_steam_guest_join_lobby_ready_broadcast_and_invite_callback`).
+
 ## 0.1.6 (2026-12-04)
 
 - **Launcher-Native Steamworks Lobby & Direct Steam Friends Invite (D132)**:

@@ -765,6 +765,17 @@ h3 {
   color: var(--mint);
 }
 
+.steam-listener-pill {
+  margin-top: 8px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 193, 114, 0.4);
+  background: rgba(56, 193, 114, 0.1);
+  color: var(--mint);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .members-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));

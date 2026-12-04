@@ -2810,6 +2810,12 @@ fn d132_launcher_steam_session_lobby_friends_sorting_and_invite() {
                 LobbyCreatePoll::Created(g.created_lobby_id)
             }
         }
+        fn join_lobby(&mut self, _lobby_id: u64) -> h2t_core::error::H2tResult<u64> {
+            Ok(5252)
+        }
+        fn poll_join_lobby(&mut self, _api_call: u64) -> h2t_core::steam::LobbyJoinPoll {
+            h2t_core::steam::LobbyJoinPoll::Joined(self.st.lock().unwrap().created_lobby_id)
+        }
         fn leave_lobby(&mut self, lobby_id: u64) {
             self.st.lock().unwrap().left_lobbies.push(lobby_id);
         }
@@ -2820,6 +2826,31 @@ fn d132_launcher_steam_session_lobby_friends_sorting_and_invite() {
                 .lobby_data
                 .push((lobby_id, key.to_string(), value.to_string()));
             true
+        }
+        fn get_lobby_data(&self, lobby_id: u64, key: &str) -> Option<String> {
+            self.st
+                .lock()
+                .unwrap()
+                .lobby_data
+                .iter()
+                .rev()
+                .find(|(lid, k, _)| *lid == lobby_id && k == key)
+                .map(|(_, _, v)| v.clone())
+        }
+        fn set_lobby_member_data(&mut self, _lobby_id: u64, _key: &str, _value: &str) {}
+        fn get_lobby_member_data(
+            &self,
+            _lobby_id: u64,
+            _member_id: u64,
+            _key: &str,
+        ) -> Option<String> {
+            None
+        }
+        fn get_lobby_member_limit(&self, _lobby_id: u64) -> Option<u8> {
+            Some(4)
+        }
+        fn get_lobby_owner(&self, _lobby_id: u64) -> u64 {
+            self.st.lock().unwrap().local_id
         }
         fn lobby_members(&self, _lobby_id: u64) -> Vec<SteamLobbyMember> {
             self.st.lock().unwrap().members.clone()
@@ -2838,6 +2869,9 @@ fn d132_launcher_steam_session_lobby_friends_sorting_and_invite() {
         fn open_invite_dialog(&mut self, lobby_id: u64) -> bool {
             self.st.lock().unwrap().overlay_opened.push(lobby_id);
             true
+        }
+        fn drain_join_requests(&mut self) -> Vec<(u64, u64)> {
+            Vec::new()
         }
         fn shutdown(&mut self) {
             self.st.lock().unwrap().shutdown_calls += 1;
@@ -2885,11 +2919,15 @@ fn d132_launcher_steam_session_lobby_friends_sorting_and_invite() {
                 steam_id64: "76561198000000101".to_string(),
                 name: "HostMelinoe".to_string(),
                 is_owner: true,
+                ready: Some(true),
+                has_game: Some(true),
             },
             SteamLobbyMember {
                 steam_id64: "76561198000000204".to_string(),
                 name: "ArtemisOnline".to_string(),
                 is_owner: false,
+                ready: Some(false),
+                has_game: Some(true),
             },
         ],
         ..MockSteamState::default()
@@ -2992,4 +3030,265 @@ fn d132_launcher_steam_session_lobby_friends_sorting_and_invite() {
     fs::write(&dll, b"stub").unwrap();
     assert_eq!(find_steam_api_dll(&ship).as_deref(), Some(dll.as_path()));
     assert_eq!(find_steam_api_dll(tmp.path()).as_deref(), Some(dll.as_path()));
+}
+
+#[test]
+fn d133_steam_guest_join_lobby_ready_broadcast_and_invite_callback() {
+    use h2t_core::steam::{
+        parse_bool_meta, LauncherSteamSession, LobbyCreatePoll, LobbyJoinPoll, SteamBackend,
+        SteamFriendInfo, SteamLobbyMember, LOBBY_KEY_MAX_PLAYERS, LOBBY_KEY_PHASE,
+        LOBBY_KEY_ROOM_ID, LOBBY_KEY_ROOM_URI, MEMBER_KEY_HAS_GAME, MEMBER_KEY_READY,
+    };
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    // Shared in-memory Steam lobby backend simulating two launchers (Host + Guest) over the Internet.
+    #[derive(Default)]
+    struct SharedSteamCloud {
+        lobby_id: u64,
+        owner_id: u64,
+        max_members: u8,
+        lobby_data: BTreeMap<String, String>,
+        members: BTreeMap<u64, String>,
+        member_data: BTreeMap<(u64, String), String>,
+        invites_for: BTreeMap<u64, Vec<(u64, u64)>>,
+        shutdown_counts: BTreeMap<u64, usize>,
+    }
+
+    struct PeerBackend {
+        cloud: Arc<Mutex<SharedSteamCloud>>,
+        local_id: u64,
+        local_name: String,
+    }
+
+    impl SteamBackend for PeerBackend {
+        fn run_callbacks(&mut self) {}
+        fn is_logged_on(&self) -> bool {
+            true
+        }
+        fn local_steam_id64(&self) -> u64 {
+            self.local_id
+        }
+        fn local_persona_name(&self) -> String {
+            self.local_name.clone()
+        }
+        fn create_lobby(
+            &mut self,
+            _lobby_type: i32,
+            max_members: i32,
+        ) -> h2t_core::error::H2tResult<u64> {
+            let mut c = self.cloud.lock().unwrap();
+            c.lobby_id = 109775241999888777;
+            c.owner_id = self.local_id;
+            c.max_members = max_members.clamp(1, 16) as u8;
+            c.members.insert(self.local_id, self.local_name.clone());
+            Ok(1001)
+        }
+        fn poll_create_lobby(&mut self, _api_call: u64) -> LobbyCreatePoll {
+            LobbyCreatePoll::Created(self.cloud.lock().unwrap().lobby_id)
+        }
+        fn join_lobby(&mut self, lobby_id: u64) -> h2t_core::error::H2tResult<u64> {
+            let mut c = self.cloud.lock().unwrap();
+            if c.lobby_id != lobby_id {
+                return Err(h2t_core::error::H2tError::not_found(
+                    "lobby_missing",
+                    "unknown lobby",
+                ));
+            }
+            c.members.insert(self.local_id, self.local_name.clone());
+            Ok(2002)
+        }
+        fn poll_join_lobby(&mut self, _api_call: u64) -> LobbyJoinPoll {
+            LobbyJoinPoll::Joined(self.cloud.lock().unwrap().lobby_id)
+        }
+        fn leave_lobby(&mut self, _lobby_id: u64) {
+            let mut c = self.cloud.lock().unwrap();
+            c.members.remove(&self.local_id);
+        }
+        fn set_lobby_data(&mut self, _lobby_id: u64, key: &str, value: &str) -> bool {
+            self.cloud
+                .lock()
+                .unwrap()
+                .lobby_data
+                .insert(key.to_string(), value.to_string());
+            true
+        }
+        fn get_lobby_data(&self, _lobby_id: u64, key: &str) -> Option<String> {
+            self.cloud.lock().unwrap().lobby_data.get(key).cloned()
+        }
+        fn set_lobby_member_data(&mut self, _lobby_id: u64, key: &str, value: &str) {
+            self.cloud
+                .lock()
+                .unwrap()
+                .member_data
+                .insert((self.local_id, key.to_string()), value.to_string());
+        }
+        fn get_lobby_member_data(
+            &self,
+            _lobby_id: u64,
+            member_id: u64,
+            key: &str,
+        ) -> Option<String> {
+            self.cloud
+                .lock()
+                .unwrap()
+                .member_data
+                .get(&(member_id, key.to_string()))
+                .cloned()
+        }
+        fn get_lobby_member_limit(&self, _lobby_id: u64) -> Option<u8> {
+            Some(self.cloud.lock().unwrap().max_members)
+        }
+        fn get_lobby_owner(&self, _lobby_id: u64) -> u64 {
+            self.cloud.lock().unwrap().owner_id
+        }
+        fn lobby_members(&self, _lobby_id: u64) -> Vec<SteamLobbyMember> {
+            let c = self.cloud.lock().unwrap();
+            c.members
+                .iter()
+                .map(|(sid, name)| SteamLobbyMember {
+                    steam_id64: sid.to_string(),
+                    name: name.clone(),
+                    is_owner: *sid == c.owner_id,
+                    ready: parse_bool_meta(
+                        c.member_data
+                            .get(&(*sid, MEMBER_KEY_READY.to_string()))
+                            .cloned(),
+                    ),
+                    has_game: parse_bool_meta(
+                        c.member_data
+                            .get(&(*sid, MEMBER_KEY_HAS_GAME.to_string()))
+                            .cloned(),
+                    ),
+                })
+                .collect()
+        }
+        fn list_friends(&self) -> Vec<SteamFriendInfo> {
+            Vec::new()
+        }
+        fn invite_user_to_lobby(&mut self, lobby_id: u64, friend_steam_id64: u64) -> bool {
+            self.cloud
+                .lock()
+                .unwrap()
+                .invites_for
+                .entry(friend_steam_id64)
+                .or_default()
+                .push((lobby_id, self.local_id));
+            true
+        }
+        fn open_invite_dialog(&mut self, _lobby_id: u64) -> bool {
+            true
+        }
+        fn drain_join_requests(&mut self) -> Vec<(u64, u64)> {
+            self.cloud
+                .lock()
+                .unwrap()
+                .invites_for
+                .remove(&self.local_id)
+                .unwrap_or_default()
+        }
+        fn shutdown(&mut self) {
+            *self
+                .cloud
+                .lock()
+                .unwrap()
+                .shutdown_counts
+                .entry(self.local_id)
+                .or_insert(0) += 1;
+        }
+    }
+
+    let cloud = Arc::new(Mutex::new(SharedSteamCloud::default()));
+    let host_id = 76561198000001001;
+    let guest_id = 76561198000001002;
+
+    let mut host = LauncherSteamSession::from_backend(Box::new(PeerBackend {
+        cloud: cloud.clone(),
+        local_id: host_id,
+        local_name: "HostLaptop".to_string(),
+    }))
+    .unwrap();
+    let mut guest = LauncherSteamSession::from_backend(Box::new(PeerBackend {
+        cloud: cloud.clone(),
+        local_id: guest_id,
+        local_name: "FriendDesktop".to_string(),
+    }))
+    .unwrap();
+
+    // 1. Host opens room, publishes pre-game metadata & invites Guest
+    host.set_metadata(LOBBY_KEY_ROOM_ID, "H2T-D133OK");
+    host.set_metadata(LOBBY_KEY_MAX_PLAYERS, "4");
+    host.set_metadata(LOBBY_KEY_PHASE, "waiting");
+    host.set_metadata(
+        LOBBY_KEY_ROOM_URI,
+        "h2t://room?host=192.168.1.20&port=27782&room=H2T-D133OK",
+    );
+    host.set_member_ready(true);
+    host.set_member_has_game(true);
+    host.create_lobby(4, "friends_only").unwrap();
+    let h_snap = host.poll();
+    assert_eq!(h_snap.state, "hosting");
+    assert!(h_snap.is_host);
+    assert_eq!(h_snap.lobby_id.as_deref(), Some("109775241999888777"));
+
+    assert!(host.invite_friend(&guest_id.to_string()).unwrap());
+
+    // 2. Guest receives GameLobbyJoinRequested_t while idle and auto-joins Steam lobby!
+    let g_idle = guest.poll();
+    assert_eq!(g_idle.state, "idle");
+    let req = guest
+        .take_pending_join_request()
+        .expect("guest must receive GameLobbyJoinRequested_t");
+    assert_eq!(req.lobby_id, "109775241999888777");
+    assert_eq!(req.friend_steam_id64, host_id.to_string());
+    assert!(guest.take_pending_join_request().is_none());
+
+    guest.set_member_has_game(true);
+    guest.set_member_ready(false);
+    guest.join_lobby(&req.lobby_id).unwrap();
+    let g_joined = guest.poll();
+    assert_eq!(g_joined.state, "joined");
+    assert!(!g_joined.is_host);
+    assert_eq!(g_joined.room_id.as_deref(), Some("H2T-D133OK"));
+    assert_eq!(g_joined.room_phase.as_deref(), Some("waiting"));
+    assert_eq!(g_joined.max_players, Some(4));
+    assert_eq!(g_joined.members.len(), 2);
+    assert_eq!(g_joined.my_ready, Some(false));
+
+    // 3. Guest toggles Ready -> Host sees Guest ready immediately!
+    guest.set_member_ready(true);
+    let h_see_ready = host.poll();
+    let guest_row = h_see_ready
+        .members
+        .iter()
+        .find(|m| m.steam_id64 == guest_id.to_string())
+        .expect("host must see joined Steam guest");
+    assert_eq!(guest_row.name, "FriendDesktop");
+    assert_eq!(guest_row.ready, Some(true));
+    assert_eq!(guest_row.has_game, Some(true));
+
+    // 4. Host starts game -> broadcasts h2t_phase="in_game" + game_join_uri across Steam!
+    let join_uri = format!("steam://joinlobby/1145350/109775241999888777/{host_id}");
+    host.publish_game_join(&join_uri);
+    let g_live = guest.poll();
+    assert_eq!(g_live.room_phase.as_deref(), Some("in_game"));
+    assert_eq!(g_live.game_join_uri.as_deref(), Some(join_uri.as_str()));
+    assert_eq!(g_live.host_steam_id64.as_deref(), Some(host_id.to_string().as_str()));
+
+    // 5. Guest leaves lobby without shutting down Steam listener, then shuts down cleanly
+    guest.leave_current_lobby();
+    assert!(!guest.is_in_lobby());
+    let g_after_leave = guest.poll();
+    assert!(g_after_leave.available);
+    assert_eq!(g_after_leave.state, "idle");
+    assert_eq!(
+        cloud.lock().unwrap().shutdown_counts.get(&guest_id).copied().unwrap_or(0),
+        0
+    );
+    assert_eq!(host.poll().members.len(), 1);
+
+    guest.shutdown();
+    host.shutdown();
+    assert_eq!(cloud.lock().unwrap().shutdown_counts.get(&guest_id), Some(&1));
+    assert_eq!(cloud.lock().unwrap().shutdown_counts.get(&host_id), Some(&1));
 }

@@ -48,6 +48,9 @@
   let steamFriendsError = "";
   let steamFriendsSearchDebounce = null;
   const invitedSteamIds = new Set();
+  let steamListenerStatus = null;
+  let steamListenerInFlight = false;
+  let steamListenerTimer = null;
 
   const DEFAULT_AI_PRESETS = [
     { id: "guide-newcomer", nameEn: "Newcomer Underworld Guide" },
@@ -914,6 +917,55 @@
     } finally {
       sessionPollInFlight = false;
     }
+  }
+
+  function renderSteamListenerPill() {
+    const el = document.getElementById("steam-listener-pill");
+    if (!el) return;
+    if (steamListenerStatus && steamListenerStatus.connected) {
+      el.hidden = false;
+      el.textContent = t("simple.steamListenerReady", {
+        name: steamListenerStatus.localName || "Steam",
+      });
+    } else {
+      el.hidden = true;
+      el.textContent = "";
+    }
+  }
+
+  async function pollSteamListenerOnce(connect = false) {
+    if (!hasTauri || steamListenerInFlight) return null;
+    steamListenerInFlight = true;
+    try {
+      const res = await invoke("cmd_steam_listener_poll", { connect });
+      steamListenerStatus = res || null;
+      renderSteamListenerPill();
+      if (res && res.autoJoinedLobbyId) {
+        await pollSessionOnce();
+        startSessionPolling();
+        startLobbyPolling();
+        flashCopyFeedback(
+          t("simple.steamAutoJoinedNotice", { lobby: res.autoJoinedLobbyId })
+        );
+      }
+      return res;
+    } catch (_) {
+      return null;
+    } finally {
+      steamListenerInFlight = false;
+    }
+  }
+
+  function startSteamListenerPolling() {
+    if (!hasTauri) return;
+    if (steamListenerTimer !== null) {
+      clearInterval(steamListenerTimer);
+      steamListenerTimer = null;
+    }
+    pollSteamListenerOnce(true);
+    steamListenerTimer = setInterval(() => {
+      pollSteamListenerOnce(false);
+    }, 1500);
   }
 
   function startSessionPolling() {
@@ -1904,10 +1956,13 @@
           return;
         }
         simpleJoinBtn.disabled = true;
-        const isNativeRoomUri = uri.startsWith("h2t://room?");
-        simpleJoinBtn.textContent = isNativeRoomUri ? t("simple.joiningRoomBtn") : t("simple.joiningBtn");
+        const isPreGameRoomUri =
+          uri.startsWith("h2t://room?") ||
+          uri.startsWith("steam://joinlobby/") ||
+          (uri.startsWith("h2t://join?") && uri.includes("mode=steam"));
+        simpleJoinBtn.textContent = isPreGameRoomUri ? t("simple.joiningRoomBtn") : t("simple.joiningBtn");
         try {
-          if (isNativeRoomUri) {
+          if (isPreGameRoomUri) {
             const status = await invoke("cmd_join_room", { uri });
             lastSession = status;
             renderSessionStatus();
@@ -2557,6 +2612,7 @@
         renderSimpleMaxPlayersButtons();
         renderSimpleAiPresetPills();
         renderSimpleJoinPreview();
+        renderSteamListenerPill();
         renderSimpleLobbyState();
         renderUpdateUi();
         renderPresets();
@@ -2572,6 +2628,7 @@
     refreshEnv(null);
     refreshReadiness(null);
     pollSessionOnce();
+    startSteamListenerPolling();
     refreshPresets();
     refreshAppearance();
     refreshVoices();

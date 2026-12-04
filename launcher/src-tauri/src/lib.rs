@@ -30,7 +30,11 @@ use h2t_core::runtime::{
     check_runtimes, install_runtime_live, RuntimeCheckReport, RuntimeInstallOptions,
     RuntimeInstallResult,
 };
-use h2t_core::steam::{LauncherSteamSession, SteamFriendInfo, SteamSessionSnapshot};
+use h2t_core::steam::{
+    find_steam_api_dll, LauncherSteamSession, SteamFriendInfo, SteamSessionSnapshot,
+    LOBBY_KEY_MAX_PLAYERS, LOBBY_KEY_PHASE, LOBBY_KEY_ROOM_ID, LOBBY_KEY_ROOM_URI,
+    LOBBY_KEY_STATE, LOBBY_KEY_VPORT,
+};
 use h2t_core::update::{
     apply_update_live, check_for_update_live, install_mod_from_release_live, list_releases_live,
     resolve_rollback_target_live, ModInstallOptions, ModInstallResult, ReleaseCatalogReport,
@@ -104,23 +108,29 @@ fn snapshot_to_lobby_status(
             if sm.is_owner {
                 continue;
             }
-            let already_present = members.iter().any(|existing| {
+            if let Some(existing) = members.iter_mut().find(|existing| {
                 existing.steam_id64.as_deref() == Some(sm.steam_id64.as_str())
                     || existing.name.eq_ignore_ascii_case(&sm.name)
-            });
-            if !already_present {
-                members.push(LobbyMemberInfo {
-                    member_id: Some(format!("steam-{}", sm.steam_id64)),
-                    name: sm.name.clone(),
-                    steam_id64: Some(sm.steam_id64.clone()),
-                    seat: None,
-                    is_owner: false,
-                    online: true,
-                    kind: "steam".to_string(),
-                    has_game: Some(true),
-                    ready: None,
-                });
+            }) {
+                if existing.steam_id64.is_none() {
+                    existing.steam_id64 = Some(sm.steam_id64.clone());
+                }
+                if let Some(r) = sm.ready {
+                    existing.ready = Some(r);
+                }
+                continue;
             }
+            members.push(LobbyMemberInfo {
+                member_id: Some(format!("steam-{}", sm.steam_id64)),
+                name: sm.name.clone(),
+                steam_id64: Some(sm.steam_id64.clone()),
+                seat: None,
+                is_owner: false,
+                online: true,
+                kind: "steam".to_string(),
+                has_game: sm.has_game.or(Some(true)),
+                ready: sm.ready,
+            });
         }
     }
 
@@ -192,25 +202,96 @@ fn snapshot_to_lobby_status(
     }
 }
 
-fn try_connect_launcher_steam(
-    ship_dir: &Path,
+fn steam_guest_snapshot_to_lobby_status(
+    ss: &SteamSessionSnapshot,
+    game_client_running: bool,
+) -> LobbyLiveStatus {
+    let members: Vec<LobbyMemberInfo> = ss
+        .members
+        .iter()
+        .map(|sm| LobbyMemberInfo {
+            member_id: Some(format!("steam-{}", sm.steam_id64)),
+            name: sm.name.clone(),
+            steam_id64: Some(sm.steam_id64.clone()),
+            seat: None,
+            is_owner: sm.is_owner,
+            online: true,
+            kind: if sm.is_owner {
+                "host".to_string()
+            } else {
+                "steam".to_string()
+            },
+            has_game: sm.has_game.or(Some(true)),
+            ready: sm.ready,
+        })
+        .collect();
+    let host_name = ss
+        .members
+        .iter()
+        .find(|m| m.is_owner)
+        .map(|m| m.name.clone());
+    let room_phase = ss
+        .room_phase
+        .clone()
+        .unwrap_or_else(|| "waiting".to_string());
+    let in_lobby = ss.available && (ss.state == "joined" || ss.state == "joining");
+    let game_join_uri = if room_phase == "in_game" {
+        ss.game_join_uri
+            .clone()
+            .or_else(|| ss.steam_invite_uri.clone())
+    } else {
+        None
+    };
+
+    LobbyLiveStatus {
+        reachable: ss.available && ss.state == "joined",
+        authority_running: in_lobby,
+        game_client_running,
+        mode: ConnectionMode::Steam,
+        steam_available: ss.available,
+        steam_state: ss.state.clone(),
+        room_id: ss.room_id.clone().or_else(|| ss.lobby_id.clone()),
+        room_phase: Some(room_phase),
+        is_host: false,
+        my_ready: ss.my_ready,
+        my_has_game: ss.my_has_game,
+        game_join_uri,
+        lobby_id: ss.lobby_id.clone(),
+        host_steam_id64: ss.host_steam_id64.clone(),
+        host_name,
+        invite_uri: ss.steam_invite_uri.clone(),
+        h2t_uri: ss.h2t_room_uri.clone(),
+        member_count: members.len(),
+        max_players: ss.max_players.unwrap_or(4),
+        members,
+        error: ss.error.clone(),
+    }
+}
+
+fn configure_host_steam_lobby(
+    ss: &mut LauncherSteamSession,
     room_uri: &str,
     room_id: &str,
     max_players: u8,
-) -> (Option<LauncherSteamSession>, Option<String>) {
-    match LauncherSteamSession::connect_live(ship_dir) {
-        Ok(mut ss) => {
-            ss.set_metadata("h2t_room_uri", room_uri);
-            ss.set_metadata("h2t_room_id", room_id);
-            let create_err = ss
-                .create_lobby(max_players, "friends_only")
-                .err()
-                .map(|e| e.to_string());
-            let _ = ss.poll();
-            (Some(ss), create_err)
-        }
-        Err(err) => (None, Some(err.to_string())),
-    }
+    player_port: u16,
+    host_has_game: bool,
+) -> Option<String> {
+    ss.leave_current_lobby();
+    ss.clear_pending_metadata();
+    ss.set_metadata(LOBBY_KEY_ROOM_URI, room_uri);
+    ss.set_metadata(LOBBY_KEY_ROOM_ID, room_id);
+    ss.set_metadata(LOBBY_KEY_MAX_PLAYERS, max_players.to_string());
+    ss.set_metadata(LOBBY_KEY_VPORT, player_port.to_string());
+    ss.set_metadata(LOBBY_KEY_PHASE, "waiting");
+    ss.set_metadata(LOBBY_KEY_STATE, "open");
+    ss.set_member_ready(true);
+    ss.set_member_has_game(host_has_game);
+    let create_err = ss
+        .create_lobby(max_players, "friends_only")
+        .err()
+        .map(|e| e.to_string());
+    let _ = ss.poll();
+    create_err
 }
 
 fn current_session_report_locked(guard: &mut SessionInner) -> SessionStatusReport {
@@ -233,6 +314,15 @@ fn current_session_report_locked(guard: &mut SessionInner) -> SessionStatusRepor
         report.active = true;
         report.action = "room_guest".to_string();
         report.mode = Some(mode);
+    } else if guard
+        .steam_session
+        .as_ref()
+        .map(|ss| ss.is_in_lobby() && !ss.is_host())
+        .unwrap_or(false)
+    {
+        report.active = true;
+        report.action = "room_guest".to_string();
+        report.mode = Some(ConnectionMode::Steam);
     }
     report
 }
@@ -647,20 +737,44 @@ async fn cmd_create_lobby(
         })
         .map_err(map_err)?;
 
-        // D132: In Steam mode, initialize Steamworks directly inside the launcher so a real
-        // Steam Lobby + Friends Invite list is ready immediately without launching Hades2.exe.
-        // If Steam or steam_api64.dll is absent, degrade cleanly while keeping the native room.
-        let (steam_session, steam_init_error) = if mode == ConnectionMode::Steam {
-            try_connect_launcher_steam(&ship_dir, server.invite_uri(), server.room_id(), max_players)
-        } else {
-            (None, None)
-        };
-
+        // D132/D133: In Steam mode, reuse or initialize Steamworks directly inside the launcher so
+        // a real Steam Lobby + Friends Invite list + cross-internet ready/start sync is ready
+        // immediately without launching Hades2.exe. Degrades cleanly if Steam is absent.
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
-        if let Some(mut prev_steam) = guard.steam_session.take() {
-            prev_steam.shutdown();
-        }
-        guard.steam_session = steam_session;
+        let steam_init_error = if mode == ConnectionMode::Steam {
+            if guard.steam_session.is_none() {
+                match LauncherSteamSession::connect_live(&ship_dir) {
+                    Ok(ss) => {
+                        guard.steam_session = Some(ss);
+                        None
+                    }
+                    Err(e) => Some(e.to_string()),
+                }
+            } else {
+                None
+            }
+        } else {
+            if let Some(ss) = guard.steam_session.as_mut() {
+                ss.leave_current_lobby();
+            }
+            None
+        };
+        let steam_init_error = if mode == ConnectionMode::Steam {
+            if let Some(ss) = guard.steam_session.as_mut() {
+                configure_host_steam_lobby(
+                    ss,
+                    server.invite_uri(),
+                    server.room_id(),
+                    max_players,
+                    player_port,
+                    host_has_game,
+                )
+            } else {
+                steam_init_error
+            }
+        } else {
+            None
+        };
         guard.steam_init_error = steam_init_error;
         guard.host_room = Some(server);
         guard.guest_room = None;
@@ -695,7 +809,12 @@ async fn cmd_join_room(
     run_blocking(move || {
         {
             let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
-            if guard.host_room.is_some() || guard.guest_room.is_some() {
+            let in_steam_lobby = guard
+                .steam_session
+                .as_ref()
+                .map(|ss| ss.is_in_lobby())
+                .unwrap_or(false);
+            if guard.host_room.is_some() || guard.guest_room.is_some() || in_steam_lobby {
                 return Err(map_err(H2tError::validation(
                     "session_already_running",
                     "already in an active room; leave or close it first",
@@ -720,8 +839,41 @@ async fn cmd_join_room(
             .map(|r| r.game_exe_found)
             .unwrap_or(false);
 
+        let trimmed = uri.trim();
+        // D133: Steam invite links (`steam://joinlobby/1145350/...` or `h2t://join?mode=steam&lobby=...`)
+        // join the host's Steam Lobby directly inside the launcher across the Internet without
+        // spawning Hades2.exe until the host starts the game.
+        if trimmed.starts_with("steam://joinlobby/")
+            || (trimmed.starts_with("h2t://join?") && trimmed.contains("mode=steam"))
+        {
+            let parsed = parse_join_uri(trimmed).map_err(map_err)?;
+            let Some(lobby_id) = parsed.lobby_id.filter(|s| !s.trim().is_empty()) else {
+                return Err(map_err(H2tError::validation(
+                    "missing_lobby_id",
+                    "Steam invite link is missing a lobby ID",
+                )));
+            };
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            if guard.steam_session.is_none() {
+                let ss = LauncherSteamSession::connect_live(&ship_dir).map_err(map_err)?;
+                guard.steam_session = Some(ss);
+            }
+            guard.steam_init_error = None;
+            guard.host_room = None;
+            guard.guest_room = None;
+            guard.guest_last_snapshot = None;
+            guard.lobby_meta = None;
+            if let Some(ss) = guard.steam_session.as_mut() {
+                ss.set_member_has_game(has_game);
+                ss.set_member_ready(false);
+                ss.join_lobby(&lobby_id).map_err(map_err)?;
+                let _ = ss.poll();
+            }
+            return Ok(current_session_report_locked(&mut guard));
+        }
+
         let (client, snapshot) =
-            LobbyRoomClient::join(uri.trim(), &cfg.player_name, has_game).map_err(map_err)?;
+            LobbyRoomClient::join(trimmed, &cfg.player_name, has_game).map_err(map_err)?;
 
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
         guard.guest_room = Some(client);
@@ -762,7 +914,10 @@ async fn cmd_toggle_room_ready(
                 .find(|m| m.is_owner)
                 .map(|m| m.has_game)
                 .unwrap_or(false);
-            let steam_snap = guard.steam_session.as_mut().map(|ss| ss.poll());
+            let steam_snap = guard.steam_session.as_mut().map(|ss| {
+                ss.set_member_ready(next);
+                ss.poll()
+            });
             let fallback_err = guard.steam_init_error.clone();
             return Ok(snapshot_to_lobby_status(
                 &snap,
@@ -791,6 +946,14 @@ async fn cmd_toggle_room_ready(
                 None,
                 None,
             ));
+        }
+        if let Some(ss) = guard.steam_session.as_mut() {
+            if ss.is_in_lobby() && !ss.is_host() {
+                let next = ready.unwrap_or(!ss.my_ready());
+                ss.set_member_ready(next);
+                let snap = ss.poll();
+                return Ok(steam_guest_snapshot_to_lobby_status(&snap, game_client_running));
+            }
         }
         Err(map_err(H2tError::validation(
             "lobby_not_running",
@@ -861,11 +1024,21 @@ async fn cmd_poll_lobby_status(
                             steam_snap = Some(SteamSessionSnapshot {
                                 available: live.steam_available,
                                 state: live.steam_state,
+                                is_host: true,
                                 local_steam_id64: live.host_steam_id64.clone(),
                                 local_name: live.host_name.clone(),
                                 lobby_id: live.lobby_id.clone(),
+                                host_steam_id64: live.host_steam_id64.clone(),
                                 steam_invite_uri: live.invite_uri.clone(),
+                                room_id: Some(snap.room_id.clone()),
+                                room_phase: Some(snap.phase.clone()),
+                                max_players: Some(meta.max_players),
+                                h2t_room_uri: Some(snap.invite_uri.clone()),
+                                game_join_uri: live.invite_uri.clone(),
+                                my_ready: Some(true),
+                                my_has_game: Some(host_has_game),
                                 members: Vec::new(),
+                                pending_invite: None,
                                 error: live.error,
                             });
                             if let (Some(lid), Some(steam_uri)) =
@@ -970,6 +1143,22 @@ async fn cmd_poll_lobby_status(
                             error: Some(err.to_string()),
                         });
                     }
+                }
+            }
+        }
+
+        // 2.5. D133 Steam Guest inside a host's Steam Lobby (works across the Internet!)
+        {
+            let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            let client_alive = guard
+                .session
+                .as_mut()
+                .map(|s| s.has_alive_role("client"))
+                .unwrap_or(false);
+            if let Some(ss) = guard.steam_session.as_mut() {
+                if ss.is_in_lobby() && !ss.is_host() {
+                    let snap = ss.poll();
+                    return Ok(steam_guest_snapshot_to_lobby_status(&snap, client_alive));
                 }
             }
         }
@@ -1094,23 +1283,28 @@ async fn cmd_lobby_steam_action(
             let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
             match act.as_str() {
                 "create_lobby" => {
-                    if guard.steam_session.is_none() {
-                        if let Some(meta) = meta_opt.as_ref() {
-                            let (ss, err) = try_connect_launcher_steam(
-                                &meta.ship_dir,
+                    if let Some(meta) = meta_opt.as_ref() {
+                        if guard.steam_session.is_none() {
+                            match LauncherSteamSession::connect_live(&meta.ship_dir) {
+                                Ok(ss) => {
+                                    guard.steam_session = Some(ss);
+                                    guard.steam_init_error = None;
+                                }
+                                Err(e) => {
+                                    guard.steam_init_error = Some(e.to_string());
+                                }
+                            }
+                        }
+                        if let Some(ss) = guard.steam_session.as_mut() {
+                            guard.steam_init_error = configure_host_steam_lobby(
+                                ss,
                                 &room_uri,
                                 &room_id,
                                 meta.max_players,
+                                meta.player_port,
+                                host_has_game,
                             );
-                            guard.steam_session = ss;
-                            guard.steam_init_error = err;
                         }
-                    } else if let Some(ss) = guard.steam_session.as_mut() {
-                        let max_p = meta_opt.as_ref().map(|m| m.max_players).unwrap_or(snap.max_players);
-                        guard.steam_init_error = ss
-                            .create_lobby(max_p, "friends_only")
-                            .err()
-                            .map(|e| e.to_string());
                     }
                 }
                 "invite" => {
@@ -1119,8 +1313,8 @@ async fn cmd_lobby_steam_action(
                     }
                 }
                 "leave_lobby" => {
-                    if let Some(mut ss) = guard.steam_session.take() {
-                        ss.shutdown();
+                    if let Some(ss) = guard.steam_session.as_mut() {
+                        ss.leave_current_lobby();
                     }
                     guard.steam_init_error = None;
                 }
@@ -1243,6 +1437,132 @@ async fn cmd_invite_steam_friend(
     .await
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamListenerStatus {
+    pub connected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_steam_id64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_joined_lobby_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invited_by_steam_id64: Option<String>,
+}
+
+#[tauri::command]
+async fn cmd_steam_listener_poll(
+    state: tauri::State<'_, SessionState>,
+    connect: Option<bool>,
+) -> Result<SteamListenerStatus, String> {
+    let shared = state.0.clone();
+    run_blocking(move || {
+        if std::env::var("H2T_DISABLE_STEAM_AUTO_CONNECT")
+            .ok()
+            .as_deref()
+            == Some("1")
+        {
+            return Ok(SteamListenerStatus {
+                connected: false,
+                local_name: None,
+                local_steam_id64: None,
+                auto_joined_lobby_id: None,
+                invited_by_steam_id64: None,
+            });
+        }
+
+        let need_connect = connect.unwrap_or(false) && {
+            let guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            guard.steam_session.is_none()
+        };
+
+        let mut ship_and_has_game: Option<(PathBuf, bool)> = None;
+        if need_connect {
+            if let Ok((config_dir, cfg, repo_root)) = load_ctx() {
+                let ship_dir = resolve_ship_dir(&cfg, None);
+                if find_steam_api_dll(&ship_dir).is_some() {
+                    let work_dir = config_dir.join("runtime");
+                    let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &ship_dir);
+                    let has_game = check_launch_readiness(&ship_dir, &work_dir, &search_dirs)
+                        .map(|r| r.game_exe_found)
+                        .unwrap_or(false);
+                    ship_and_has_game = Some((ship_dir.clone(), has_game));
+                    if let Ok(mut ss) = LauncherSteamSession::connect_live(&ship_dir) {
+                        ss.set_member_has_game(has_game);
+                        let mut guard =
+                            shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+                        if guard.steam_session.is_none() {
+                            guard.steam_session = Some(ss);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        let inner = &mut *guard;
+        let game_running = inner
+            .session
+            .as_mut()
+            .map(|s| s.poll_status().active)
+            .unwrap_or(false);
+        let Some(ss) = inner.steam_session.as_mut() else {
+            return Ok(SteamListenerStatus {
+                connected: false,
+                local_name: None,
+                local_steam_id64: None,
+                auto_joined_lobby_id: None,
+                invited_by_steam_id64: None,
+            });
+        };
+
+        let snap = ss.poll();
+        let mut auto_joined = None;
+        let mut invited_by = None;
+
+        // D133: If a Steam chat invite (`GameLobbyJoinRequested_t`) arrived while idle or in a
+        // waiting room (no game process active), automatically join the invited Steam lobby right
+        // inside the launcher so friends never accidentally launch unmodded retail Hades2.exe!
+        if !game_running {
+            if let Some(req) = ss.take_pending_join_request() {
+                let has_game = ship_and_has_game
+                    .map(|(_, hg)| hg)
+                    .unwrap_or_else(|| ss.my_has_game());
+                ss.set_member_has_game(has_game);
+                ss.set_member_ready(false);
+                if ss.join_lobby(&req.lobby_id).is_ok() {
+                    let _ = ss.poll();
+                    if let Some(mut host_room) = inner.host_room.take() {
+                        host_room.stop();
+                    }
+                    if let Some(mut guest_room) = inner.guest_room.take() {
+                        let _ = guest_room.leave();
+                    }
+                    inner.guest_last_snapshot = None;
+                    inner.lobby_meta = None;
+                    inner.steam_init_error = None;
+                    auto_joined = Some(req.lobby_id);
+                    invited_by = if req.friend_steam_id64 != "0" {
+                        Some(req.friend_steam_id64)
+                    } else {
+                        None
+                    };
+                }
+            }
+        }
+
+        Ok(SteamListenerStatus {
+            connected: snap.available,
+            local_name: snap.local_name,
+            local_steam_id64: snap.local_steam_id64,
+            auto_joined_lobby_id: auto_joined,
+            invited_by_steam_id64: invited_by,
+        })
+    })
+    .await
+}
+
 #[tauri::command]
 async fn cmd_start_lobby_game(
     state: tauri::State<'_, SessionState>,
@@ -1251,7 +1571,7 @@ async fn cmd_start_lobby_game(
 ) -> Result<SessionStatusReport, String> {
     let shared = state.0.clone();
     run_blocking(move || {
-        // Check if this launcher is a Guest inside a host-owned native room
+        // Check if this launcher is a Guest inside a host-owned native room OR a Steam Lobby (D133)
         let guest_join_target = {
             let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
             if guard.guest_room.is_some() {
@@ -1267,6 +1587,38 @@ async fn cmd_start_lobby_game(
                     .guest_last_snapshot
                     .as_ref()
                     .and_then(|s| s.game_join.clone());
+                Some(target)
+            } else if guard
+                .steam_session
+                .as_ref()
+                .map(|ss| ss.is_in_lobby() && !ss.is_host())
+                .unwrap_or(false)
+            {
+                if guard
+                    .session
+                    .as_mut()
+                    .map(|s| s.has_alive_role("client"))
+                    .unwrap_or(false)
+                {
+                    return Ok(current_session_report_locked(&mut guard));
+                }
+                let target = guard.steam_session.as_mut().and_then(|ss| {
+                    let snap = ss.poll();
+                    if snap.room_phase.as_deref() != Some("in_game") {
+                        return None;
+                    }
+                    let connect_uri = snap.game_join_uri.or(snap.steam_invite_uri)?;
+                    Some(GameJoinTarget {
+                        mode: ConnectionMode::Steam,
+                        connect_uri,
+                        host: None,
+                        player_port: 27780,
+                        lobby_id: snap.lobby_id,
+                        host_steam_id64: snap.host_steam_id64,
+                        join_code: None,
+                        launched_at_ms: 0,
+                    })
+                });
                 Some(target)
             } else {
                 None
@@ -1445,6 +1797,11 @@ async fn cmd_start_lobby_game(
             };
             let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
             guard.session = Some(session);
+            if let Some(ss) = guard.steam_session.as_mut() {
+                if ss.is_in_lobby() && ss.is_host() {
+                    ss.publish_game_join(&connect_uri);
+                }
+            }
             if has_host_room {
                 if let Some(hr) = guard.host_room.as_ref() {
                     hr.set_host_has_game(true);
@@ -1665,8 +2022,8 @@ async fn cmd_stop_session(
     run_blocking(move || {
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
         guard.lobby_meta = None;
-        if let Some(mut ss) = guard.steam_session.take() {
-            ss.shutdown();
+        if let Some(ss) = guard.steam_session.as_mut() {
+            ss.leave_current_lobby();
         }
         guard.steam_init_error = None;
         if let Some(mut host_room) = guard.host_room.take() {
@@ -2171,6 +2528,7 @@ pub fn run() {
             cmd_lobby_steam_action,
             cmd_list_steam_friends,
             cmd_invite_steam_friend,
+            cmd_steam_listener_poll,
             cmd_start_lobby_game,
             cmd_plan_join,
             cmd_launch_join,
