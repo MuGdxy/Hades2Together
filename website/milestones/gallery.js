@@ -186,7 +186,6 @@ function renderPhotoFigure(item, chapterLabel) {
   figure.append(button);
 
   const caption = el("figcaption", capText);
-  if (originText) caption.append(el("span", originText, "media-origin"));
   figure.append(caption);
 
   const metaRow = el("div", "", "media-meta-row");
@@ -224,7 +223,6 @@ function renderVideoFigure(item) {
   figure.append(video);
 
   const caption = el("figcaption", capText);
-  if (originText) caption.append(el("span", originText, "media-origin"));
   figure.append(caption);
 
   const metaRow = el("div", "", "media-meta-row");
@@ -233,10 +231,6 @@ function renderVideoFigure(item) {
   dlLink.target = "_blank";
   dlLink.rel = "noopener noreferrer";
   metaRow.append(dlLink);
-
-  if (item.releaseAsset) {
-    metaRow.append(el("span", `${strings.releaseAssetPrefix} ${item.releaseAsset}`, "media-asset-tag"));
-  }
   figure.append(metaRow);
 
   return figure;
@@ -251,8 +245,6 @@ function renderChapter(chapter, tierMap) {
   section.id = chapter.id;
 
   const top = el("div", "", "chapter-top");
-  top.append(el("span", chapter.code, "chip chip-code"));
-  if (chapter.badge) top.append(el("span", chapter.badge, "chip chip-pass"));
   if (tierInfo) {
     const tierChip = el("span", "", `chip chip-tier tier-${chapter.tier}`);
     tierChip.append(el("span", "", "tier-dot"), el("span", localized(tierInfo.shortLabel)));
@@ -266,29 +258,10 @@ function renderChapter(chapter, tierMap) {
   section.append(el("h3", loc.title));
   if (loc.summary) section.append(el("p", loc.summary, "chapter-summary"));
 
-  const details = el("div", "", "chapter-details");
-  const facts = el("dl");
-  for (const key of ["before", "action", "after"]) {
-    const pair = el("div");
-    pair.append(el("dt", strings[key]), el("dd", loc[key]));
-    facts.append(pair);
-  }
-  details.append(facts);
-
-  if (Array.isArray(loc.highlights) && loc.highlights.length) {
-    const hlBox = el("div", "", "chapter-highlights");
-    hlBox.append(el("h4", strings.highlights));
-    const list = el("ul");
-    for (const point of loc.highlights) list.append(el("li", point));
-    hlBox.append(list);
-    details.append(hlBox);
-  }
-  section.append(details);
-
   const mediaLayout = el("div", "", "media-layout");
   const videoWrap = el("div", "", "media-video-wrap");
   const photosWrap = el("div", "", "media-photos");
-  const chapterLabel = `${chapter.code} · ${loc.title}`;
+  const chapterLabel = loc.title;
 
   for (const entry of chapter.media ?? []) {
     if (entry.kind === "video") {
@@ -370,7 +343,7 @@ function renderCatalog() {
     const loc = ch[language] || ch.en;
     const jump = el("a", "", "chapter-jump");
     jump.href = `#${encodeURIComponent(ch.id)}`;
-    jump.append(el("span", ch.code, "chapter-jump-code"), el("span", loc.title));
+    jump.append(el("span", loc.title));
     jump.addEventListener("click", (event) => {
       event.preventDefault();
       $(ch.id)?.scrollIntoView({ behavior: "smooth", block: "start" });
