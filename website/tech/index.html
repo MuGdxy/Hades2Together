@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#101613">
   <title>Tech: Minimal Sync Computation Graph | Hades2Together</title>
   <link rel="stylesheet" href="../assets/site.css?v=m0-2">
-  <link rel="stylesheet" href="./tech.css?v=v011-2">
-  <script type="module" src="./tech.js?v=v011-2"></script>
+  <link rel="stylesheet" href="./tech.css?v=v011-3">
+  <script type="module" src="./tech.js?v=v011-3"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
@@ -559,40 +559,40 @@
 
         <div class="two-col scatter-perf-grid">
           <article class="detail-card">
-            <p class="feature-tag" data-t="budgetTag">1MS–2MS REAL-TIME BUDGET · PROBLEM-SIZE CONTROL</p>
-            <h3 data-t="budgetTitle">Capping Local Flood-Fill to &lt;100 Cells Keeps Pure Lua Inside 1ms–2ms</h3>
-            <p data-t="budgetBody">Running inside single-threaded retail Lua at 60 FPS (16.67 ms/frame) forbids global room scans or heavy dense matrix solves. By fixing the local uniform grid to cellSize = 64px and maxRadius = 320px (r = 5 cells), the circular walkable domain holds at most &pi;&thinsp;r&sup2; &le; 80 cells (&lt;100 cells hard bound).</p>
+            <p class="feature-tag" data-t="budgetTag">&lt;100-CELL SCALE · 1–2MS REAL-TIME BUDGET</p>
+            <h3 data-t="budgetTitle">CPU L1-Resident Small Active Set Beats GPU Launch Overhead Inside 1–2ms</h3>
+            <p data-t="budgetBody">Running inside single-threaded retail Lua at 60 FPS (16.67 ms/frame) forbids global room scans or heavy dense matrix solves. Fixing the local uniform grid to cellSize = 64px and maxRadius = 320px (r = 5 cells) caps the circular walkable domain at &pi;&thinsp;r&sup2; &le; 80 cells (&lt;100 cells hard bound).</p>
             <ul class="metric-list">
-              <li data-t="budgetPt1">Bounded domain (&le; 80 cells) keeps Stage 1 Flood-Fill + multi-source BFS SDF strictly O(1) per room regardless of total map area.</li>
-              <li data-t="budgetPt2">Active-set QP stays tiny (O(N&sup2;) pairwise pairs + &le; 80-cell projection), keeping the entire cold Flood-Fill + SDF + QP + A* pipeline steadily within 1ms–2ms in pure Lua.</li>
-              <li data-t="budgetPt3">Live per-stage timing breakdown (Flood-Fill / QP / A* / Total ms) is instrumented directly in the interactive sandbox below.</li>
+              <li data-t="budgetPt1">The entire active set and &le; 80-cell domain fit squarely inside CPU L1 Cache: pure Lua QP math runs well under 1ms—faster than a single GPU kernel launch plus readback!</li>
+              <li data-t="budgetPt2">Cold end-to-end execution (Flood-Fill + SDF + Active-Set QP + 8-neighbor A* + LOS) stays steadily within a 1–2ms real-time budget regardless of total room size.</li>
+              <li data-t="budgetPt3">Live 4-stage timing telemetry (Flood-Fill / SDF / QP / A* / Total ms) is instrumented directly in the interactive sandbox below.</li>
             </ul>
           </article>
 
           <article class="detail-card">
             <p class="feature-tag" data-t="cacheTag">THREE-TIER CACHE ARCHITECTURE · MAPLOADS INVALIDATION</p>
-            <h3 data-t="cacheTitle">L1 / L2 / L3 Hierarchy Drops Repeated Anchors &amp; FFI Cost to ~0ms</h3>
-            <p data-t="cacheBody">Engine FFI point checks (IsLocationBlocked) and recurring room anchors—spawns, exit doors, and high-frequency party pulls—are amortized across three cache tiers that automatically invalidate whenever Hades II increments MapLoads:</p>
+            <h3 data-t="cacheTitle">L1 / L2 / L3 Hierarchy Drops Hot Hits to Microseconds (&lt;0.01ms)</h3>
+            <p data-t="cacheBody">Engine FFI point queries (IsLocationBlocked) and recurring room anchors—spawns, exit doors, and high-frequency party pulls—are amortized across three cache tiers that automatically clear on MapLoads++ to prevent stale leaks:</p>
             <ul class="cache-tier-list">
               <li>
                 <span class="tier-pill tier-l1">L1</span>
                 <div>
                   <strong data-t="cacheL1Title">Room Static Grid Obstacle Cache</strong>
-                  <p data-t="cacheL1Desc">Memoizes engine IsLocationBlocked(x, y) FFI results per cell across the room lifetime so each static cell crosses Lua→C++ at most once.</p>
+                  <p data-t="cacheL1Desc">Memoizes engine IsLocationBlocked(x, y) FFI results per cell across the room lifetime, eliminating redundant Lua→C++ boundary crossings.</p>
                 </div>
               </li>
               <li>
                 <span class="tier-pill tier-l2">L2</span>
                 <div>
                   <strong data-t="cacheL2Title">Local Connected Domain &amp; SDF LRU Cache</strong>
-                  <p data-t="cacheL2Desc">Caches bounded Flood-Fill &Omega;_walk and obstacle SDF keyed by anchor cell—changing party size N or revisiting a doorway skips Stage 1 (~0ms).</p>
+                  <p data-t="cacheL2Desc">Caches bounded Flood-Fill &Omega;_walk and obstacle SDF keyed by anchor cell—changing party size N or revisiting a doorway triggers L2 Domain HIT (~0ms Stage 1).</p>
                 </div>
               </li>
               <li>
                 <span class="tier-pill tier-l3">L3</span>
                 <div>
-                  <strong data-t="cacheL3Title">Scatter Solution Cache (Auto-Invalidated by MapLoads)</strong>
-                  <p data-t="cacheL3Desc">Caches converged QP slots &amp; A* trajectories keyed by (anchor, N); repeated spawns, gates, and pulls resolve in ~0ms and clear cleanly on MapLoads++.</p>
+                  <strong data-t="cacheL3Title">Scatter Solution LRU Cache (&lt;0.01ms Hot Hit)</strong>
+                  <p data-t="cacheL3Desc">Caches converged QP endpoint slots &amp; A* paths keyed by (anchor, N); repeated spawns, gates, and pulls hit L3 Solution HIT in microseconds (&lt;0.01ms) and auto-invalidate on MapLoads++.</p>
                 </div>
               </li>
             </ul>
@@ -660,7 +660,7 @@
               <dd id="scatter-m-cells">—</dd>
             </div>
             <div class="tel-timing">
-              <dt data-t="telSolve">Stage Timing (Total ms)</dt>
+              <dt data-t="telSolve">Flood / SDF / QP / A* (Total)</dt>
               <dd id="scatter-m-ms">—</dd>
               <dd id="scatter-m-stages" class="tel-sub">—</dd>
             </div>

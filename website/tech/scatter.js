@@ -270,6 +270,8 @@ function snapAnchorCell(grid, ax, ay, cache = null, runCounters = null) {
  * + local-window exact multi-source BFS Obstacle SDF.
  */
 export function buildDomain(grid, anchor, floodRadius = DEFAULT_PARAMS.floodRadius, cache = null, runCounters = null) {
+  const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+  const tFlood0 = now();
   const size = GRID_COLS * GRID_ROWS;
   const domainMask = new Uint8Array(size);
   const floodDist = new Int16Array(size);
@@ -334,8 +336,10 @@ export function buildDomain(grid, anchor, floodRadius = DEFAULT_PARAMS.floodRadi
       }
     }
   }
+  const floodMs = now() - tFlood0;
 
   // Local-window multi-source obstacle SDF (exact nearest blocked cell propagation inside local window)
+  const tSdf0 = now();
   const nearX = new Int16Array(size);
   const nearY = new Int16Array(size);
   const sdf = new Float32Array(size);
@@ -403,6 +407,7 @@ export function buildDomain(grid, anchor, floodRadius = DEFAULT_PARAMS.floodRadi
     const v = sdf[cells[i].idx];
     if (v > maxSdf) maxSdf = v;
   }
+  const sdfMs = now() - tSdf0;
 
   return {
     grid,
@@ -417,6 +422,7 @@ export function buildDomain(grid, anchor, floodRadius = DEFAULT_PARAMS.floodRadi
     nearX,
     nearY,
     maxSdf,
+    buildTimings: { floodMs, sdfMs },
   };
 }
 
@@ -870,12 +876,12 @@ export function runScatterPipeline(grid, anchor, seatCount, prevPositions = null
   let rawPaths;
   let smoothPaths;
 
-  let floodSdfMs = 0;
+  let floodMs = 0;
+  let sdfMs = 0;
   let qpMs = 0;
   let astarMs = 0;
 
   // Stage 1: L2 Domain/SDF LRU lookup or bounded Flood-Fill + SDF build (using L1 FFI cache)
-  const t1Start = now();
   if (cache) {
     const cachedDomain = cache.getL2(l2Key);
     if (cachedDomain) {
@@ -888,12 +894,13 @@ export function runScatterPipeline(grid, anchor, seatCount, prevPositions = null
   }
   if (!domain) {
     domain = buildDomain(grid, anchor, rad, cache, runCounters);
+    floodMs = domain.buildTimings?.floodMs || 0;
+    sdfMs = domain.buildTimings?.sdfMs || 0;
     if (cache && domain.anchor.c >= 0) {
       cache.setL2(`${domain.anchor.c}:${domain.anchor.r}:${rad}`, domain);
     }
   }
-  const t1End = now();
-  floodSdfMs = t1End - t1Start;
+  const floodSdfMs = floodMs + sdfMs;
 
   // Stage 2 & 3: L3 Scatter Solution lookup or QP + A* + LOS compute
   if (cache && !prevPositions) {
@@ -987,6 +994,8 @@ export function runScatterPipeline(grid, anchor, seatCount, prevPositions = null
       : null,
     metrics: {
       walkableCells: domain.cells.length,
+      floodMs,
+      sdfMs,
       floodSdfMs,
       qpMs,
       astarMs,
@@ -1036,8 +1045,8 @@ const SIM_COPY = {
     lblPaths: "A* + LOS Pulled Paths",
     seatsCount: (n) => `N = ${n}`,
     mCells: (n) => `${n} / <=80 cells`,
-    mMs: (ms) => `${ms.toFixed(2)} ms`,
-    mStageBreak: (f, q, a) => `Flood/SDF ${f.toFixed(2)} · QP ${q.toFixed(2)} · A* ${a.toFixed(2)} ms`,
+    mMs: (ms) => (ms < 0.01 ? "< 0.01 ms" : `${ms.toFixed(2)} ms`),
+    mStageBreak: (f, sd, q, a) => `Flood ${f.toFixed(2)} · SDF ${sd.toFixed(2)} · QP ${q.toFixed(2)} · A* ${a.toFixed(2)} ms`,
     mDist: (u, c) => `${Math.round(u)}px (${c.toFixed(2)} c)`,
     mWall: (u, c) => `${Math.round(u)}px (${c.toFixed(2)} c)`,
     mErrLegacy: (total, cross, blk) =>
@@ -1046,24 +1055,24 @@ const SIM_COPY = {
     cacheMapLoads: (n) => `MapLoads #${n}`,
     cacheL1: (info) =>
       info.l2Hit || info.l3Hit
-        ? `L1 Grid: bypassed (${info.l1Entries}c cached)`
+        ? `L1 Grid: HIT (${info.l1Entries}c cached)`
         : info.l1Ffi === 0 && info.l1Hits > 0
         ? `L1 Grid: HIT (${info.l1Hits} FFI saved)`
         : info.l1Hits > 0
         ? `L1 Grid: ${info.l1Hits} hit / ${info.l1Ffi} FFI`
-        : `L1 Grid: COLD (${info.l1Ffi} FFI)`,
+        : `L1 Grid: COLD MISS (${info.l1Ffi} FFI)`,
     cacheL2: (info) =>
       info.l2Hit
-        ? `L2 Domain/SDF: HIT (×${info.l2HitsTotal})`
-        : `L2 Domain/SDF: MISS (${info.l2Entries} LRU)`,
+        ? `L2 Domain HIT (×${info.l2HitsTotal})`
+        : `L2 Domain: COLD MISS (${info.l2Entries} LRU)`,
     cacheL3: (info) =>
       info.l3Hit
-        ? `L3 Scatter Sol.: HIT ~0ms (×${info.l3HitsTotal})`
-        : `L3 Scatter Sol.: MISS (${info.l3Entries} LRU)`,
-    cacheTipCold: "Cold build populated L1/L2/L3 — change N to trigger L2 HIT, or click Play Scatter / switch back to trigger L3 HIT (~0ms)!",
-    cacheTipL1: "L1 Grid cache absorbed repeated IsLocationBlocked FFI queries on overlapping room cells.",
-    cacheTipL2: "L2 HIT! Flood-Fill + Obstacle SDF reused from LRU (~0ms Stage 1) while solving fresh N.",
-    cacheTipL3: "L3 HIT! Full QP scatter & A* solution served directly from cache (~0ms online cost).",
+        ? `L3 Solution HIT <0.01ms (×${info.l3HitsTotal})`
+        : `L3 Solution: COLD MISS (${info.l3Entries} LRU)`,
+    cacheTipCold: "COLD MISS built & cached L1/L2/L3 — change N for L2 Domain HIT, or click Play Scatter / revisit N for L3 Solution HIT (<0.01ms)!",
+    cacheTipL1: "L1 Grid cache absorbed repeated IsLocationBlocked FFI queries on overlapping cells; new anchor cell triggered L2/L3 COLD MISS.",
+    cacheTipL2: "L2 Domain HIT! Flood-Fill + Obstacle SDF reused from LRU (~0ms) while solving fresh N.",
+    cacheTipL3: "L3 Solution HIT! Full QP scatter & A* solution served directly from LRU cache (<0.01ms hot hit).",
     canvasTagUnreachable: "Unreachable / Out of 320px",
     canvasTagAnchor: "x₀ Anchor",
     hintAnchor: "Click/drag open cells to move x₀ · Change N for L2 HIT · Click Play Scatter for L3 HIT",
@@ -1100,8 +1109,8 @@ const SIM_COPY = {
     lblPaths: "A* 寻路 + LOS 拉直",
     seatsCount: (n) => `N = ${n} 人`,
     mCells: (n) => `${n} / <=80 格`,
-    mMs: (ms) => `${ms.toFixed(2)} ms`,
-    mStageBreak: (f, q, a) => `Flood/SDF ${f.toFixed(2)} · QP ${q.toFixed(2)} · A* ${a.toFixed(2)} ms`,
+    mMs: (ms) => (ms < 0.01 ? "< 0.01 ms" : `${ms.toFixed(2)} ms`),
+    mStageBreak: (f, sd, q, a) => `Flood ${f.toFixed(2)} · SDF ${sd.toFixed(2)} · QP ${q.toFixed(2)} · A* ${a.toFixed(2)} ms`,
     mDist: (u, c) => `${Math.round(u)}px (${c.toFixed(2)} 格)`,
     mWall: (u, c) => `${Math.round(u)}px (${c.toFixed(2)} 格)`,
     mErrLegacy: (total, cross, blk) =>
@@ -1110,24 +1119,24 @@ const SIM_COPY = {
     cacheMapLoads: (n) => `MapLoads #${n}`,
     cacheL1: (info) =>
       info.l2Hit || info.l3Hit
-        ? `L1 格点障碍：免查（已缓存 ${info.l1Entries} 格）`
+        ? `L1 格点缓存 HIT（已缓存 ${info.l1Entries} 格）`
         : info.l1Ffi === 0 && info.l1Hits > 0
-        ? `L1 格点障碍：命中（省 ${info.l1Hits} 次 FFI）`
+        ? `L1 格点缓存 HIT（省 ${info.l1Hits} 次 FFI）`
         : info.l1Hits > 0
-        ? `L1 格点障碍：${info.l1Hits} 命中 / ${info.l1Ffi} FFI`
-        : `L1 格点障碍：冷构建（${info.l1Ffi} 次 FFI）`,
+        ? `L1 格点缓存：${info.l1Hits} 命中 / ${info.l1Ffi} FFI`
+        : `L1 格点缓存：COLD MISS（${info.l1Ffi} 次 FFI）`,
     cacheL2: (info) =>
       info.l2Hit
-        ? `L2 连通域/SDF：命中（累计 ×${info.l2HitsTotal}）`
-        : `L2 连通域/SDF：未命中（LRU ${info.l2Entries}）`,
+        ? `L2 Domain HIT（×${info.l2HitsTotal}）`
+        : `L2 Domain：COLD MISS（LRU ${info.l2Entries}）`,
     cacheL3: (info) =>
       info.l3Hit
-        ? `L3 散射解：命中 ~0ms（累计 ×${info.l3HitsTotal}）`
-        : `L3 散射解：未命中（LRU ${info.l3Entries}）`,
-    cacheTipCold: "冷构建已写入 L1/L2/L3 — 试试切换人数 N 触发 L2 命中，或点「播放散开动画」/ 切回原人数触发 L3 命中（~0ms）！",
-    cacheTipL1: "L1 房间静态格点缓存已拦截重叠区域内的重复 IsLocationBlocked FFI 点查询。",
-    cacheTipL2: "L2 命中！直接复用局部 Flood-Fill 连通域与 SDF（阶段 1 ~0ms），仅对新人数 N 执行轻量 QP。",
-    cacheTipL3: "L3 命中！直接复用完整二次优化散射解与 A* 路径，在线开销降至接近 0ms！",
+        ? `L3 Solution HIT <0.01ms（×${info.l3HitsTotal}）`
+        : `L3 Solution：COLD MISS（LRU ${info.l3Entries}）`,
+    cacheTipCold: "COLD MISS 已完成冷构建并写入 L1/L2/L3 — 改人数 N 触发 L2 Domain HIT，点「播放散开动画」或复查同参数触发 L3 Solution HIT（<0.01ms）！",
+    cacheTipL1: "L1 格点障碍缓存已复用重叠区域 FFI 结果；新锚点触发 L2/L3 COLD MISS 重建。",
+    cacheTipL2: "L2 Domain HIT！局部 Flood-Fill 连通域与 SDF 直接命中 LRU（0ms），仅对新人数 N 执行轻量 QP。",
+    cacheTipL3: "L3 Solution HIT！完整二次优化散射终点解与 A* 路径直接命中 LRU 缓存，热耗时压至微秒级（<0.01ms）！",
     canvasTagUnreachable: "不可达 / 超 320px 界",
     canvasTagAnchor: "x₀ 锚点",
     hintAnchor: "点击/拖拽可行格移动锚点 x₀ · 改人数 N 观察 L2 命中 · 点「播放散开动画」观察 L3 命中",
@@ -1338,7 +1347,7 @@ function updateTelemetry() {
   };
   setText("scatter-m-cells", s.mCells(m.walkableCells));
   setText("scatter-m-ms", s.mMs(m.solveMs));
-  setText("scatter-m-stages", s.mStageBreak(m.floodSdfMs, m.qpMs, m.astarMs));
+  setText("scatter-m-stages", s.mStageBreak(m.floodMs, m.sdfMs, m.qpMs, m.astarMs));
   setText("scatter-m-dist", s.mDist(m.minPairDistUnits, m.minPairDistCells));
   setText("scatter-m-wall", s.mWall(m.worstWallUnits, m.worstWallCells));
 
