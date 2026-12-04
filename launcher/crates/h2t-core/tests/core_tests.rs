@@ -19,7 +19,8 @@ use h2t_core::bridge::{
     memory_status, DebugReportOptions,
 };
 use h2t_core::config::{
-    ensure_not_saved_games, load_config, save_config, set_config_key, LauncherConfig,
+    ensure_not_saved_games, get_config_key, load_config, save_config, set_config_key,
+    LauncherConfig, DEFAULT_MAX_CACHED_VERSIONS, MAX_CACHED_VERSIONS, MIN_CACHED_VERSIONS,
 };
 use h2t_core::env::{detect_game_installation, parse_library_folders_vdf};
 use h2t_core::error::ExitCode;
@@ -873,7 +874,7 @@ fn launcher_self_update_semver_security_staging_and_handoff() {
             current_version: "0.1.0".into(),
             platform: "windows".into(),
             include_prerelease: false,
-            api_url_override: None,
+            ..UpdateCheckOptions::default()
         },
         &feed,
     )
@@ -890,7 +891,7 @@ fn launcher_self_update_semver_security_staging_and_handoff() {
             current_version: "0.1.0".into(),
             platform: "windows".into(),
             include_prerelease: true,
-            api_url_override: None,
+            ..UpdateCheckOptions::default()
         },
         &feed,
     )
@@ -936,9 +937,7 @@ fn launcher_self_update_semver_security_staging_and_handoff() {
             install_dir: install.clone(),
             launch_handoff: false,
             relaunch: true,
-            wait_pid: None,
-            expected_sha256: None,
-            api_url_override: None,
+            ..UpdateApplyOptions::default()
         },
         &feed,
         &dl_ok,
@@ -961,9 +960,7 @@ fn launcher_self_update_semver_security_staging_and_handoff() {
             install_dir: install.clone(),
             launch_handoff: false,
             relaunch: true,
-            wait_pid: None,
-            expected_sha256: None,
-            api_url_override: None,
+            ..UpdateApplyOptions::default()
         },
         &feed,
         &dl_ok,
@@ -987,7 +984,7 @@ fn launcher_self_update_semver_security_staging_and_handoff() {
             relaunch: true,
             wait_pid: Some(99999),
             expected_sha256: Some(zip_sha.clone()),
-            api_url_override: None,
+            ..UpdateApplyOptions::default()
         },
         &feed,
         &dl_ok,
@@ -995,6 +992,8 @@ fn launcher_self_update_semver_security_staging_and_handoff() {
     .unwrap();
     assert!(staged.ok);
     assert_eq!(staged.status, "staged");
+    assert_eq!(staged.direction, "upgrade");
+    assert_eq!(staged.source, "remote_release");
     assert_eq!(staged.sha256.as_deref(), Some(zip_sha.as_str()));
     assert_eq!(dl_ok.calls.load(Ordering::SeqCst), 1);
     assert!(staged.extracted_dir.as_ref().unwrap().join("h2t-launcher.exe").is_file());
@@ -1017,9 +1016,8 @@ fn launcher_self_update_semver_security_staging_and_handoff() {
             install_dir: install.clone(),
             launch_handoff: false,
             relaunch: true,
-            wait_pid: None,
             expected_sha256: Some("f".repeat(64)),
-            api_url_override: None,
+            ..UpdateApplyOptions::default()
         },
         &feed,
         &dl_ok,
@@ -1052,9 +1050,7 @@ fn launcher_self_update_semver_security_staging_and_handoff() {
             install_dir: install.clone(),
             launch_handoff: false,
             relaunch: true,
-            wait_pid: None,
-            expected_sha256: None,
-            api_url_override: None,
+            ..UpdateApplyOptions::default()
         },
         &feed,
         &dl_ok,
@@ -1079,9 +1075,7 @@ fn launcher_self_update_semver_security_staging_and_handoff() {
             install_dir: install,
             launch_handoff: false,
             relaunch: true,
-            wait_pid: None,
-            expected_sha256: None,
-            api_url_override: None,
+            ..UpdateApplyOptions::default()
         },
         &feed,
         &dl_fail,
@@ -1090,4 +1084,518 @@ fn launcher_self_update_semver_security_staging_and_handoff() {
     assert!(!fallback.ok);
     assert!(fallback.degraded);
     assert_eq!(fallback.status, "fallback_manual_url");
+}
+
+#[test]
+fn d127_config_update_pin_max_cached_and_legacy_compat() {
+    assert_eq!(DEFAULT_MAX_CACHED_VERSIONS, 5);
+    assert_eq!(MIN_CACHED_VERSIONS, 1);
+    assert_eq!(MAX_CACHED_VERSIONS, 20);
+
+    // Legacy launcher-config.json without pinnedVersion / maxCachedVersions must deserialize cleanly
+    let dir = tempdir().unwrap();
+    let legacy_json = serde_json::json!({
+        "schemaVersion": 1,
+        "playerName": "LegacyPlayer",
+        "room": LauncherConfig::default().room,
+        "appearance": LauncherConfig::default().appearance,
+        "voice": LauncherConfig::default().voice,
+        "agent": LauncherConfig::default().agent,
+        "memory": LauncherConfig::default().memory,
+        "debug": LauncherConfig::default().debug,
+        "update": {
+            "autoCheck": false,
+            "includePrerelease": true
+        }
+    });
+    fs::write(
+        dir.path().join("launcher-config.json"),
+        serde_json::to_string_pretty(&legacy_json).unwrap(),
+    )
+    .unwrap();
+
+    let mut cfg = load_config(dir.path()).unwrap();
+    assert!(!cfg.update.auto_check);
+    assert!(cfg.update.include_prerelease);
+    assert_eq!(cfg.update.pinned_version, None);
+    assert_eq!(cfg.update.max_cached_versions, DEFAULT_MAX_CACHED_VERSIONS);
+
+    // set_config_key & get_config_key for pinned_version
+    set_config_key(&mut cfg, "update.pinned_version", "v0.1.1").unwrap();
+    assert_eq!(cfg.update.pinned_version.as_deref(), Some("0.1.1"));
+    assert_eq!(
+        get_config_key(&cfg, "update.pinned_version").unwrap().as_deref(),
+        Some("0.1.1")
+    );
+    assert!(set_config_key(&mut cfg, "update.pinned_version", "not-semver").is_err());
+
+    for clear_val in ["", "none", "null", "NONE"] {
+        set_config_key(&mut cfg, "update.pinned_version", "0.1.2").unwrap();
+        set_config_key(&mut cfg, "update.pinned_version", clear_val).unwrap();
+        assert_eq!(cfg.update.pinned_version, None);
+        assert_eq!(get_config_key(&cfg, "update.pinned_version").unwrap(), None);
+    }
+
+    // set_config_key & get_config_key for max_cached_versions range [1, 20]
+    set_config_key(&mut cfg, "update.max_cached_versions", "1").unwrap();
+    assert_eq!(get_config_key(&cfg, "update.max_cached_versions").unwrap().as_deref(), Some("1"));
+    set_config_key(&mut cfg, "update.max_cached_versions", "20").unwrap();
+    assert_eq!(get_config_key(&cfg, "update.max_cached_versions").unwrap().as_deref(), Some("20"));
+    assert_eq!(
+        set_config_key(&mut cfg, "update.max_cached_versions", "0").unwrap_err().exit_code(),
+        ExitCode::ValidationError
+    );
+    assert_eq!(
+        set_config_key(&mut cfg, "update.max_cached_versions", "21").unwrap_err().exit_code(),
+        ExitCode::ValidationError
+    );
+    assert_eq!(
+        set_config_key(&mut cfg, "update.max_cached_versions", "abc").unwrap_err().exit_code(),
+        ExitCode::ValidationError
+    );
+
+    save_config(dir.path(), &cfg).unwrap();
+    let reloaded = load_config(dir.path()).unwrap();
+    assert_eq!(reloaded, cfg);
+}
+
+#[test]
+fn d127_catalog_mod_asset_offline_fallback_and_pin_suppression() {
+    use h2t_core::update::{
+        check_for_update, list_releases, select_mod_asset, ReleaseFeedAsset, ReleaseFeedEntry,
+        ReleaseFeedFetcher, ReleaseListOptions, UpdateCheckOptions,
+    };
+
+    struct StaticFeed(Result<Vec<ReleaseFeedEntry>, String>);
+    impl ReleaseFeedFetcher for StaticFeed {
+        fn fetch_releases(&self, _api_url: &str) -> Result<Vec<ReleaseFeedEntry>, String> {
+            self.0.clone()
+        }
+    }
+
+    let make_release = |ver: &str, pre: bool, date: &str| ReleaseFeedEntry {
+        tag_name: format!("v{ver}"),
+        name: Some(format!("Hades2Together v{ver}")),
+        draft: false,
+        prerelease: pre,
+        html_url: Some(format!("https://github.com/MuGdxy/Hades2Together/releases/tag/v{ver}")),
+        published_at: Some(date.into()),
+        body: Some(format!("Notes for v{ver}")),
+        assets: vec![
+            ReleaseFeedAsset {
+                name: format!("Hades2Together-Launcher-v{ver}-win64.zip"),
+                state: "uploaded".into(),
+                size: 4096,
+                browser_download_url: format!(
+                    "https://github.com/MuGdxy/Hades2Together/releases/download/v{ver}/Hades2Together-Launcher-v{ver}-win64.zip"
+                ),
+            },
+            ReleaseFeedAsset {
+                name: format!("Hades2Together-Mod-v{ver}.zip"),
+                state: "uploaded".into(),
+                size: 2048,
+                browser_download_url: format!(
+                    "https://github.com/MuGdxy/Hades2Together/releases/download/v{ver}/Hades2Together-Mod-v{ver}.zip"
+                ),
+            },
+            ReleaseFeedAsset {
+                name: "SHA256SUMS.txt".into(),
+                state: "uploaded".into(),
+                size: 256,
+                browser_download_url: format!(
+                    "https://github.com/MuGdxy/Hades2Together/releases/download/v{ver}/SHA256SUMS.txt"
+                ),
+            },
+        ],
+    };
+
+    // 1. select_mod_asset identifies official Mod zip + SHA256SUMS.txt and ignores untrusted URLs
+    let rel_012 = make_release("0.1.2", false, "2026-12-04T00:00:00Z");
+    let mod_a = select_mod_asset(&rel_012.assets).unwrap();
+    assert_eq!(mod_a.name, "Hades2Together-Mod-v0.1.2.zip");
+    assert!(mod_a.sha256_url.as_deref().unwrap().ends_with("/SHA256SUMS.txt"));
+
+    let untrusted = vec![ReleaseFeedAsset {
+        name: "Hades2Together-Mod-v0.1.2.zip".into(),
+        state: "uploaded".into(),
+        size: 100,
+        browser_download_url: "https://evil.example.com/Hades2Together-Mod-v0.1.2.zip".into(),
+    }];
+    assert!(select_mod_asset(&untrusted).is_none());
+
+    // 2. Local cached snapshot for v0.1.0 + v0.1.1 merged with remote releases
+    let tmp = tempdir().unwrap();
+    let versions_dir = tmp.path().join("versions");
+    fs::create_dir_all(versions_dir.join("v0.1.0")).unwrap();
+    fs::write(versions_dir.join("v0.1.0").join("h2t-launcher.exe"), b"bin-010").unwrap();
+    fs::create_dir_all(versions_dir.join("v0.1.1")).unwrap();
+    fs::write(versions_dir.join("v0.1.1").join("h2t-launcher.exe"), b"bin-011").unwrap();
+
+    let online_feed = StaticFeed(Ok(vec![
+        make_release("0.2.0-rc.1", true, "2026-12-05T00:00:00Z"),
+        make_release("0.1.2", false, "2026-12-04T00:00:00Z"),
+        make_release("0.1.1", false, "2026-12-02T00:00:00Z"),
+    ]));
+
+    let catalog = list_releases(
+        &ReleaseListOptions {
+            current_version: "0.1.1".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            pinned_version: Some("0.1.1".into()),
+            versions_dir: Some(versions_dir.clone()),
+            api_url_override: None,
+        },
+        &online_feed,
+    )
+    .unwrap();
+    assert!(catalog.ok);
+    assert!(!catalog.offline_fallback);
+    assert_eq!(catalog.latest_version.as_deref(), Some("0.1.2"));
+    assert_eq!(catalog.pinned_version.as_deref(), Some("0.1.1"));
+    let vers: Vec<&str> = catalog.entries.iter().map(|e| e.version.as_str()).collect();
+    assert_eq!(vers, vec!["0.1.2", "0.1.1", "0.1.0"]);
+    assert!(catalog.entries[0].is_latest);
+    assert!(!catalog.entries[0].cached_locally);
+    assert!(catalog.entries[0].mod_asset.is_some());
+    assert!(catalog.entries[1].is_current);
+    assert!(catalog.entries[1].is_pinned);
+    assert!(catalog.entries[1].cached_locally);
+    assert!(catalog.entries[2].cached_locally);
+    assert!(catalog.entries[2].asset.is_none());
+
+    // 3. check_for_update reports suppressed_by_pin + cached_versions + mod_asset
+    let chk = check_for_update(
+        &UpdateCheckOptions {
+            current_version: "0.1.1".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            pinned_version: Some("v0.1.1".into()),
+            versions_dir: Some(versions_dir.clone()),
+            api_url_override: None,
+        },
+        &online_feed,
+    )
+    .unwrap();
+    assert!(chk.update_available);
+    assert_eq!(chk.latest_version.as_deref(), Some("0.1.2"));
+    assert_eq!(chk.pinned_version.as_deref(), Some("0.1.1"));
+    assert!(chk.suppressed_by_pin);
+    assert_eq!(chk.cached_versions, vec!["0.1.1", "0.1.0"]);
+    assert_eq!(chk.mod_asset.as_ref().unwrap().name, "Hades2Together-Mod-v0.1.2.zip");
+
+    // 4. Offline fallback when network fails but local versions_dir has cached snapshots
+    let offline_feed = StaticFeed(Err("DNS lookup failed".into()));
+    let offline_cat = list_releases(
+        &ReleaseListOptions {
+            current_version: "0.1.2".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            pinned_version: None,
+            versions_dir: Some(versions_dir),
+            api_url_override: None,
+        },
+        &offline_feed,
+    )
+    .unwrap();
+    assert!(offline_cat.ok);
+    assert!(offline_cat.offline_fallback);
+    assert!(offline_cat.warning.as_deref().unwrap().contains("DNS"));
+    let off_vers: Vec<&str> = offline_cat.entries.iter().map(|e| e.version.as_str()).collect();
+    assert_eq!(off_vers, vec!["0.1.1", "0.1.0"]);
+
+    // 5. Network failure with empty local cache still returns Network error
+    let empty_versions = tmp.path().join("empty_versions");
+    let net_err = list_releases(
+        &ReleaseListOptions {
+            current_version: "0.1.2".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            pinned_version: None,
+            versions_dir: Some(empty_versions),
+            api_url_override: None,
+        },
+        &offline_feed,
+    )
+    .unwrap_err();
+    assert_eq!(net_err.exit_code(), ExitCode::BridgeError);
+}
+
+#[test]
+fn d127_backup_prune_protection_and_arbitrary_switch_offline_rollback() {
+    use h2t_core::update::{
+        apply_update, backup_current_install_with_target, resolve_rollback_target,
+        scan_cached_versions, ReleaseFeedAsset, ReleaseFeedEntry, ReleaseFeedFetcher,
+        ReleaseListOptions, UpdateApplyOptions, VersionBackupManifest, VERSION_MANIFEST_FILE,
+    };
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Feed(Result<Vec<ReleaseFeedEntry>, String>);
+    impl ReleaseFeedFetcher for Feed {
+        fn fetch_releases(&self, _api_url: &str) -> Result<Vec<ReleaseFeedEntry>, String> {
+            self.0.clone()
+        }
+    }
+
+    struct MockDl {
+        calls: AtomicUsize,
+        result: Result<DownloadOutcome, String>,
+    }
+    impl RuntimeDownloader for MockDl {
+        fn download(&self, _url: &str) -> Result<DownloadOutcome, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.result.clone()
+        }
+    }
+
+    let tmp = tempdir().unwrap();
+    let versions_dir = tmp.path().join("versions");
+    let install_dir = tmp.path().join("install");
+    let stage_dir = tmp.path().join("updates");
+
+    // 1. Seed install_dir with files + hidden temp backup dir (which must be skipped)
+    fs::create_dir_all(install_dir.join(".h2t-update-backup")).unwrap();
+    fs::write(install_dir.join(".h2t-update-backup").join("stale.bin"), b"skip-me").unwrap();
+    fs::write(install_dir.join("h2t-launcher.exe"), b"launcher-v010").unwrap();
+    fs::write(install_dir.join("h2t.exe"), b"cli-v010").unwrap();
+
+    let bak_010 = backup_current_install_with_target(
+        &install_dir,
+        &versions_dir,
+        "0.1.0",
+        5,
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(bak_010.join("h2t-launcher.exe").is_file());
+    assert!(!bak_010.join(".h2t-update-backup").exists());
+    let manifest_raw = fs::read_to_string(bak_010.join(VERSION_MANIFEST_FILE)).unwrap();
+    let manifest: VersionBackupManifest = serde_json::from_str(&manifest_raw).unwrap();
+    assert_eq!(manifest.version, "0.1.0");
+    assert_eq!(manifest.files.len(), 2);
+
+    // 2. Prune protection: max_cached=2 must NEVER delete current, target, or pinned
+    for (ver, content) in [("0.1.1", b"v011" as &[u8]), ("0.1.2", b"v012"), ("0.1.3", b"v013")] {
+        fs::write(install_dir.join("h2t-launcher.exe"), content).unwrap();
+        backup_current_install_with_target(&install_dir, &versions_dir, ver, 10, None, None)
+            .unwrap();
+    }
+    fs::write(install_dir.join("h2t-launcher.exe"), b"v014").unwrap();
+    backup_current_install_with_target(
+        &install_dir,
+        &versions_dir,
+        "0.1.4",
+        2,
+        Some("0.1.0"), // pinned
+        Some("0.1.1"), // target
+    )
+    .unwrap();
+    let kept: Vec<String> = scan_cached_versions(&versions_dir)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.version)
+        .collect();
+    assert!(kept.contains(&"0.1.4".to_string()), "current must be kept: {kept:?}");
+    assert!(kept.contains(&"0.1.0".to_string()), "pinned must be kept: {kept:?}");
+    assert!(kept.contains(&"0.1.1".to_string()), "target must be kept: {kept:?}");
+    assert_eq!(kept.len(), 3, "unprotected v0.1.2 and v0.1.3 should be pruned: {kept:?}");
+
+    // 3. Offline rollback from v0.1.4 -> resolves v0.1.1 (strictly older newest cached) with broken network
+    let broken_feed = Feed(Err("offline".into()));
+    let broken_dl = MockDl {
+        calls: AtomicUsize::new(0),
+        result: Err("offline".into()),
+    };
+    let rb_target = resolve_rollback_target(
+        &ReleaseListOptions {
+            current_version: "0.1.4".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            pinned_version: Some("0.1.0".into()),
+            versions_dir: Some(versions_dir.clone()),
+            api_url_override: None,
+        },
+        &broken_feed,
+    )
+    .unwrap();
+    assert_eq!(rb_target.version, "0.1.1");
+    assert_eq!(rb_target.source, "local_cache");
+    assert!(rb_target.cached_locally);
+
+    // Without --yes -> exit 5, zero writes
+    let rb_unconfirmed = apply_update(
+        &UpdateApplyOptions {
+            current_version: "0.1.4".into(),
+            platform: "windows".into(),
+            yes: false,
+            dry_run: false,
+            staging_dir: stage_dir.clone(),
+            install_dir: install_dir.clone(),
+            target_version: Some(rb_target.version.clone()),
+            versions_dir: Some(versions_dir.clone()),
+            ..UpdateApplyOptions::default()
+        },
+        &broken_feed,
+        &broken_dl,
+    )
+    .unwrap();
+    assert_eq!(rb_unconfirmed.status, "awaiting_confirmation");
+    assert_eq!(rb_unconfirmed.exit_code, ExitCode::AwaitingConfirmation.as_i32());
+    assert_eq!(rb_unconfirmed.direction, "downgrade");
+    assert_eq!(rb_unconfirmed.source, "local_cache");
+    assert_eq!(broken_dl.calls.load(Ordering::SeqCst), 0);
+
+    // With --yes (offline!) -> restores v0.1.1 from local_cache, backs up v0.1.4, stages handoff
+    let rb_staged = apply_update(
+        &UpdateApplyOptions {
+            current_version: "0.1.4".into(),
+            platform: "windows".into(),
+            yes: true,
+            dry_run: false,
+            staging_dir: stage_dir.clone(),
+            install_dir: install_dir.clone(),
+            target_version: Some("0.1.1".into()),
+            versions_dir: Some(versions_dir.clone()),
+            pinned_version: Some("0.1.0".into()),
+            ..UpdateApplyOptions::default()
+        },
+        &broken_feed,
+        &broken_dl,
+    )
+    .unwrap();
+    assert!(rb_staged.ok);
+    assert_eq!(rb_staged.status, "staged");
+    assert_eq!(rb_staged.direction, "downgrade");
+    assert_eq!(rb_staged.source, "local_cache");
+    assert!(!rb_staged.downloaded);
+    assert_eq!(broken_dl.calls.load(Ordering::SeqCst), 0);
+    assert!(rb_staged.backup_dir.is_some());
+    let ext = rb_staged.extracted_dir.as_ref().unwrap();
+    assert_eq!(fs::read(ext.join("h2t-launcher.exe")).unwrap(), b"v011");
+    assert!(!ext.join(VERSION_MANIFEST_FILE).exists(), "manifest.json must not leak into install payload");
+    assert!(rb_staged.handoff_script.as_ref().unwrap().is_file());
+
+    // 4. Tampered local cache file -> SecurityRefusal (cached_sha256_mismatch)
+    fs::write(versions_dir.join("v0.1.0").join("h2t-launcher.exe"), b"TAMPERED").unwrap();
+    let tamper_err = apply_update(
+        &UpdateApplyOptions {
+            current_version: "0.1.4".into(),
+            platform: "windows".into(),
+            yes: true,
+            dry_run: false,
+            staging_dir: stage_dir.clone(),
+            install_dir: install_dir.clone(),
+            target_version: Some("0.1.0".into()),
+            versions_dir: Some(versions_dir.clone()),
+            ..UpdateApplyOptions::default()
+        },
+        &broken_feed,
+        &broken_dl,
+    )
+    .unwrap_err();
+    assert_eq!(tamper_err.exit_code(), ExitCode::SecurityRefusal);
+    assert_eq!(tamper_err.code_str(), "cached_sha256_mismatch");
+
+    // 5. Same version without force -> noop; explicit prerelease target -> matches even if include_prerelease=false
+    let noop = apply_update(
+        &UpdateApplyOptions {
+            current_version: "0.1.4".into(),
+            platform: "windows".into(),
+            yes: true,
+            dry_run: false,
+            force: false,
+            staging_dir: stage_dir.clone(),
+            install_dir: install_dir.clone(),
+            target_version: Some("0.1.4".into()),
+            versions_dir: Some(versions_dir.clone()),
+            ..UpdateApplyOptions::default()
+        },
+        &broken_feed,
+        &broken_dl,
+    )
+    .unwrap();
+    assert_eq!(noop.status, "up_to_date");
+    assert_eq!(noop.direction, "noop");
+
+    let mut pre_zip = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut pre_zip);
+        zw.start_file("h2t-launcher.exe", SimpleFileOptions::default()).unwrap();
+        zw.write_all(b"launcher-rc1").unwrap();
+        zw.finish().unwrap();
+    }
+    let pre_bytes = pre_zip.into_inner();
+    let pre_sha = hex::encode(Sha256::digest(&pre_bytes));
+    let pre_feed = Feed(Ok(vec![ReleaseFeedEntry {
+        tag_name: "v0.3.0-rc.1".into(),
+        name: Some("v0.3.0-rc.1".into()),
+        draft: false,
+        prerelease: true,
+        html_url: Some("https://github.com/MuGdxy/Hades2Together/releases/tag/v0.3.0-rc.1".into()),
+        published_at: Some("2026-12-06T00:00:00Z".into()),
+        body: Some("RC".into()),
+        assets: vec![ReleaseFeedAsset {
+            name: "Hades2Together-Launcher-v0.3.0-rc.1-win64.zip".into(),
+            state: "uploaded".into(),
+            size: pre_bytes.len() as u64,
+            browser_download_url: "https://github.com/MuGdxy/Hades2Together/releases/download/v0.3.0-rc.1/Hades2Together-Launcher-v0.3.0-rc.1-win64.zip".into(),
+        }],
+    }]));
+    let pre_dl = MockDl {
+        calls: AtomicUsize::new(0),
+        result: Ok(DownloadOutcome {
+            status_code: 200,
+            content_type: "application/zip".into(),
+            bytes: pre_bytes,
+        }),
+    };
+    let pre_staged = apply_update(
+        &UpdateApplyOptions {
+            current_version: "0.1.4".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            yes: true,
+            dry_run: false,
+            staging_dir: stage_dir.clone(),
+            install_dir: install_dir.clone(),
+            target_version: Some("v0.3.0-rc.1".into()),
+            versions_dir: Some(versions_dir.clone()),
+            expected_sha256: Some(pre_sha),
+            ..UpdateApplyOptions::default()
+        },
+        &pre_feed,
+        &pre_dl,
+    )
+    .unwrap();
+    assert!(pre_staged.ok);
+    assert_eq!(pre_staged.direction, "upgrade");
+    assert_eq!(pre_staged.source, "remote_release");
+    assert_eq!(pre_staged.target_version.as_deref(), Some("0.3.0-rc.1"));
+
+    // 6. no_rollback_target when no older version exists
+    let empty_vers = tmp.path().join("no_older");
+    let no_rb = resolve_rollback_target(
+        &ReleaseListOptions {
+            current_version: "0.1.0".into(),
+            platform: "windows".into(),
+            include_prerelease: false,
+            pinned_version: None,
+            versions_dir: Some(empty_vers),
+            api_url_override: None,
+        },
+        &pre_feed,
+    )
+    .unwrap_err();
+    assert_eq!(no_rb.exit_code(), ExitCode::ValidationError);
+    assert_eq!(no_rb.code_str(), "no_rollback_target");
+
+    // 7. Saved Games guard on versions_dir
+    let sg_vers = tmp.path().join("Saved Games").join("Hades II").join("versions");
+    assert_eq!(
+        scan_cached_versions(&sg_vers).unwrap_err().exit_code(),
+        ExitCode::SecurityRefusal
+    );
 }

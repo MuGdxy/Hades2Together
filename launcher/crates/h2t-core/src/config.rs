@@ -11,6 +11,17 @@ use crate::voice::{self, PlaybackMode};
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 pub const CONFIG_FILE_NAME: &str = "launcher-config.json";
+pub const DEFAULT_MAX_CACHED_VERSIONS: usize = 5;
+pub const MIN_CACHED_VERSIONS: usize = 1;
+pub const MAX_CACHED_VERSIONS: usize = 20;
+
+fn default_auto_check() -> bool {
+    true
+}
+
+fn default_max_cached_versions() -> usize {
+    DEFAULT_MAX_CACHED_VERSIONS
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -125,8 +136,14 @@ impl Default for DebugConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateConfig {
+    #[serde(default = "default_auto_check")]
     pub auto_check: bool,
+    #[serde(default)]
     pub include_prerelease: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_version: Option<String>,
+    #[serde(default = "default_max_cached_versions")]
+    pub max_cached_versions: usize,
 }
 
 impl Default for UpdateConfig {
@@ -134,6 +151,8 @@ impl Default for UpdateConfig {
         Self {
             auto_check: true,
             include_prerelease: false,
+            pinned_version: None,
+            max_cached_versions: DEFAULT_MAX_CACHED_VERSIONS,
         }
     }
 }
@@ -517,6 +536,46 @@ pub fn set_config_key(cfg: &mut LauncherConfig, key: &str, value: &str) -> H2tRe
         "update.include_prerelease" | "update.includePrerelease" => {
             cfg.update.include_prerelease = parse_bool(val, clean_key)?;
         }
+        "update.pinned_version" | "update.pinnedVersion" => {
+            if val.is_empty()
+                || val.eq_ignore_ascii_case("none")
+                || val.eq_ignore_ascii_case("null")
+            {
+                cfg.update.pinned_version = None;
+            } else {
+                let parsed = crate::update::SemVer::parse(val).map_err(|_| {
+                    H2tError::validation_field(
+                        "invalid_semver",
+                        clean_key,
+                        format!(
+                            "update.pinned_version must be a valid semantic version (e.g. 0.1.1) or empty/none/null, got {val:?}"
+                        ),
+                    )
+                })?;
+                cfg.update.pinned_version = Some(parsed.normalized());
+            }
+        }
+        "update.max_cached_versions" | "update.maxCachedVersions" => {
+            let n: usize = val.parse().map_err(|_| {
+                H2tError::validation_field(
+                    "invalid_max_cached_versions",
+                    clean_key,
+                    format!(
+                        "update.max_cached_versions must be an integer {MIN_CACHED_VERSIONS}..={MAX_CACHED_VERSIONS}"
+                    ),
+                )
+            })?;
+            if !(MIN_CACHED_VERSIONS..=MAX_CACHED_VERSIONS).contains(&n) {
+                return Err(H2tError::validation_field(
+                    "invalid_max_cached_versions",
+                    clean_key,
+                    format!(
+                        "update.max_cached_versions must be between {MIN_CACHED_VERSIONS} and {MAX_CACHED_VERSIONS}"
+                    ),
+                ));
+            }
+            cfg.update.max_cached_versions = n;
+        }
         _ => {
             return Err(H2tError::validation_field(
                 "unknown_config_key",
@@ -525,10 +584,77 @@ pub fn set_config_key(cfg: &mut LauncherConfig, key: &str, value: &str) -> H2tRe
                     "unknown config key {clean_key:?}; try game.dir, player.name, room.mode, \
                      room.port, room.web_port, appearance.costume, appearance.tint, \
                      appearance.seat_ring, voice.pack, voice.playback_mode, agent.preset, \
-                     agent.ai_high_graphics, agent.ai_audio, memory.dir, debug.profile"
+                     agent.ai_high_graphics, agent.ai_audio, memory.dir, debug.profile, \
+                     update.auto_check, update.include_prerelease, update.pinned_version, \
+                     update.max_cached_versions"
                 ),
             ));
         }
     }
     Ok(())
+}
+
+/// Reads a dotted configuration key from `LauncherConfig`.
+pub fn get_config_key(cfg: &LauncherConfig, key: &str) -> H2tResult<Option<String>> {
+    let clean_key = key.trim();
+    let val = match clean_key {
+        "game.dir" | "gameDir" => cfg.game_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        "repo.dir" | "repoDir" => cfg.repo_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        "player.name" | "playerName" => Some(cfg.player_name.clone()),
+        "room.mode" | "room.defaultMode" => Some(cfg.room.default_mode.as_str().to_string()),
+        "room.port" | "room.playerPort" => Some(cfg.room.player_port.to_string()),
+        "room.web_bind" | "room.webBind" => Some(cfg.room.web_bind.clone()),
+        "room.web_port" | "room.webPort" => Some(cfg.room.web_port.to_string()),
+        "room.max_players" | "room.maxPlayers" => Some(cfg.room.max_players.to_string()),
+        "room.cloud_gateway_url" | "room.cloudGatewayUrl" => {
+            Some(cfg.room.cloud_gateway_url.clone())
+        }
+        "room.lan_host" | "room.lanHost" => Some(cfg.room.lan_host.clone()),
+        "appearance.costume" => Some(cfg.appearance.costume.clone()),
+        "appearance.tint" | "appearance.color" => Some(cfg.appearance.tint.clone()),
+        "appearance.seat_ring" | "appearance.seatRing" => Some(cfg.appearance.seat_ring.to_string()),
+        "voice.pack" | "voice.equippedPackId" => Some(cfg.voice.equipped_pack_id.clone()),
+        "voice.playback_mode" | "voice.playbackMode" => {
+            Some(cfg.voice.playback_mode.as_str().to_string())
+        }
+        "voice.community_index_url" | "voice.communityIndexUrl" => {
+            cfg.voice.community_index_url.clone()
+        }
+        "agent.preset" | "agent.defaultPreset" => Some(cfg.agent.default_preset.clone()),
+        "agent.custom_prompt_path" | "agent.customPromptPath" => cfg
+            .agent
+            .custom_prompt_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+        "agent.ai_high_graphics" | "agent.aiHighGraphics" => {
+            Some(cfg.agent.ai_high_graphics.to_string())
+        }
+        "agent.ai_audio" | "agent.aiAudio" => Some(cfg.agent.ai_audio.to_string()),
+        "memory.dir" | "memory.workspaceDir" => cfg
+            .memory
+            .workspace_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+        "memory.git_remote" | "memory.gitRemote" => cfg.memory.git_remote.clone(),
+        "memory.base_branch" | "memory.baseBranch" => Some(cfg.memory.base_branch.clone()),
+        "debug.profile" | "debug.defaultProfile" => Some(cfg.debug.default_profile.clone()),
+        "debug.upstream_repo" | "debug.upstreamRepo" => Some(cfg.debug.upstream_repo.clone()),
+        "debug.fork_owner" | "debug.forkOwner" => cfg.debug.fork_owner.clone(),
+        "update.auto_check" | "update.autoCheck" => Some(cfg.update.auto_check.to_string()),
+        "update.include_prerelease" | "update.includePrerelease" => {
+            Some(cfg.update.include_prerelease.to_string())
+        }
+        "update.pinned_version" | "update.pinnedVersion" => cfg.update.pinned_version.clone(),
+        "update.max_cached_versions" | "update.maxCachedVersions" => {
+            Some(cfg.update.max_cached_versions.to_string())
+        }
+        _ => {
+            return Err(H2tError::validation_field(
+                "unknown_config_key",
+                clean_key,
+                format!("unknown config key {clean_key:?}"),
+            ));
+        }
+    };
+    Ok(val)
 }
