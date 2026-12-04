@@ -1,0 +1,1419 @@
+"""H2T party voice bus (D114): text-bandwidth voice chat for every client.
+
+Raw party audio is never transmitted. Each client runs local ASR and sends only tiny
+text events; each client renders the speech it wants to hear with a local TTS model
+in the speaker's own voice, described once per seat by a ``h2t-voice-prompt-v1``
+descriptor. The same bus serves clients with no Agent and clients hosting 1..N
+Agent players.
+
+Wire events (UTF-8 JSON, ``v`` = 1, ``origin`` = sending endpoint id)::
+
+    voice_descriptor  {seat, senderName, voicePreset, voicePrompt, fallbackVoice,
+                       voiceHash, language, kind, hello}   -- on join / voice change
+    interim           {utteranceId, seat, senderName, text, [done]}
+                                                          -- throttled live caption
+    final             {utteranceId, seat, senderName, voiceHash, text, source,
+                       [replyTo], [depth]}                -- chat history + Agent push
+
+``interim`` only refreshes the caption bar; ``final`` lands in history, wakes
+subscribed Agents (``addressed`` when their name is mentioned) and may be spoken
+according to the local ``PlaybackPolicy`` (``agents_only`` / ``everyone`` / ``off``,
+muted seats, ``skip_self``). GPU clients voice remote seats with Qwen3-TTS
+VoiceDesign from ``voicePrompt`` (profiles cached per ``voiceHash``); CPU clients
+fall back to ``fallbackVoice.kokoro`` then ``fallbackVoice.edge``.
+
+Transports: ``InMemoryPartyHub`` (tests, one process), ``LoopbackTransport.pair()``
+(two endpoints, no hub), ``JsonlFileTransport`` (append-only shared log that a
+launcher, TCP/SDR chat frame relay or Rust CLI can tail and append to).
+
+CLI::
+
+    python tools/player/party_voice_bus.py say --log FILE --seat N --name NAME --voice ID TEXT [--source text|agent] [--json]
+    python tools/player/party_voice_bus.py tail --log FILE [--json]
+"""
+
+from __future__ import annotations
+
+import abc
+import argparse
+import json
+import os
+import re
+import sys
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+import voice_pack  # noqa: E402
+from voice_pack import (  # noqa: E402
+    HASH_RE,
+    LANGUAGE_RE,
+    VoicePack,
+    VoicePackError,
+    compute_voice_hash,
+    qwen3_language_for,
+    resolve_kokoro_sid,
+)
+from voice_io import (  # noqa: E402
+    SynthesizedAudio,
+    TTSBackend,
+    VoiceOutput,
+    VoiceProfile,
+)
+
+WIRE_VERSION = 1
+EVENT_DESCRIPTOR = "voice_descriptor"
+EVENT_INTERIM = "interim"
+EVENT_FINAL = "final"
+EVENT_TYPES = (EVENT_DESCRIPTOR, EVENT_INTERIM, EVENT_FINAL)
+SOURCES = ("voice", "text", "agent")
+KINDS = ("human", "agent")
+PLAYBACK_MODES = ("agents_only", "everyone", "off")
+TTS_TIERS = ("qwen3", "kokoro", "edge")
+
+MAX_TEXT_CHARS = 500
+MAX_SENDER_CHARS = 32
+MAX_SEAT = 16
+MAX_DEPTH = 8
+MAX_EVENT_BYTES = 4096
+DEFAULT_INTERIM_INTERVAL_SEC = 0.25
+DEFAULT_EDGE_VOICE = "zh-CN-XiaoyiNeural"
+DEFAULT_KOKORO_SID = 3
+
+UTTERANCE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+ORIGIN_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+# Audio never rides the party bus: any event carrying one of these keys is refused.
+FORBIDDEN_PAYLOAD_KEYS = frozenset({"audio", "pcm", "wav", "opus", "mp3", "samples", "audioB64", "audio_b64"})
+ALL_MENTIONS = ("@all", "@everyone", "@全体")
+
+PlaybackMode = Literal["agents_only", "everyone", "off"]
+
+
+class PartyEventError(ValueError):
+    """A wire event was malformed, oversized, spoofed or carried audio."""
+
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(f"[{code}] {message}")
+
+
+# ------------------------------------------------------------ data model ---
+
+
+@dataclass(frozen=True)
+class SeatVoice:
+    """One seat's voice descriptor, synced once on join or voice change."""
+
+    seat: int
+    sender_name: str
+    voice_preset: str
+    voice_prompt: str
+    fallback: tuple[tuple[str, str], ...]
+    voice_hash: str
+    language: str = "zh-CN"
+    kind: str = "human"
+
+    @property
+    def fallback_map(self) -> dict[str, str]:
+        return dict(self.fallback)
+
+    @classmethod
+    def from_pack(cls, seat: int, sender_name: str, pack: VoicePack, kind: str = "human") -> "SeatVoice":
+        return cls(
+            seat=int(seat),
+            sender_name=sender_name,
+            voice_preset=pack.id,
+            voice_prompt=pack.voice_prompt,
+            fallback=pack.fallback,
+            voice_hash=pack.voice_hash,
+            language=pack.language,
+            kind=kind,
+        )
+
+    def to_event(self, hello: bool = False) -> dict[str, Any]:
+        return {
+            "type": EVENT_DESCRIPTOR,
+            "seat": self.seat,
+            "senderName": self.sender_name,
+            "voicePreset": self.voice_preset,
+            "voicePrompt": self.voice_prompt,
+            "fallbackVoice": self.fallback_map,
+            "voiceHash": self.voice_hash,
+            "language": self.language,
+            "kind": self.kind,
+            "hello": bool(hello),
+        }
+
+
+@dataclass(frozen=True)
+class PartyMessage:
+    """A finalized chat line (voice transcript, typed text or Agent speech)."""
+
+    utterance_id: str
+    seat: int
+    sender_name: str
+    voice_hash: str
+    text: str
+    source: str
+    ts: float = 0.0
+    origin: str = ""
+    reply_to: str | None = None
+    depth: int = 0
+
+    def to_event(self) -> dict[str, Any]:
+        ev: dict[str, Any] = {
+            "type": EVENT_FINAL,
+            "utteranceId": self.utterance_id,
+            "seat": self.seat,
+            "senderName": self.sender_name,
+            "voiceHash": self.voice_hash,
+            "text": self.text,
+            "source": self.source,
+            "ts": round(self.ts, 3),
+        }
+        if self.reply_to:
+            ev["replyTo"] = self.reply_to
+        if self.depth:
+            ev["depth"] = self.depth
+        return ev
+
+    def to_dict(self) -> dict[str, Any]:
+        d = self.to_event()
+        d.pop("type")
+        d["origin"] = self.origin
+        return d
+
+
+@dataclass(frozen=True)
+class Caption:
+    """Live subtitle bar entry; replaced by every interim, removed by the final."""
+
+    utterance_id: str
+    seat: int
+    sender_name: str
+    text: str
+    ts: float
+
+
+@dataclass(frozen=True)
+class AgentNotice:
+    """Pushed to a subscribed Agent slow brain for every final chat line."""
+
+    message: PartyMessage
+    agent_seat: int
+    agent_name: str
+    addressed: bool
+    mentions: tuple[int, ...]
+    can_reply: bool
+    history_tail: tuple[PartyMessage, ...]
+
+
+@dataclass
+class PlaybackPolicy:
+    mode: PlaybackMode = "agents_only"
+    muted_seats: set[int] = field(default_factory=set)
+    skip_self: bool = True
+
+    def __post_init__(self) -> None:
+        if self.mode not in PLAYBACK_MODES:
+            raise ValueError(f"playback mode must be one of {PLAYBACK_MODES}, got {self.mode!r}")
+        self.muted_seats = {int(s) for s in self.muted_seats}
+
+
+# ------------------------------------------------------------- wire codec ---
+
+
+def _clean_line(text: Any, limit: int = MAX_TEXT_CHARS) -> str:
+    """Normalize local text before sending: single line, no control chars, bounded."""
+    s = str(text or "").replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    s = "".join(ch for ch in s if ch.isprintable() and ch not in voice_pack.FORBIDDEN_FORMAT_CHARS)
+    s = re.sub(r" {2,}", " ", s).strip()
+    return s[:limit]
+
+
+def _req_int(ev: Mapping[str, Any], key: str, lo: int, hi: int) -> int:
+    v = ev.get(key)
+    if isinstance(v, bool) or not isinstance(v, int) or not (lo <= v <= hi):
+        raise PartyEventError("bad_field", f"{key} must be an integer in [{lo}, {hi}]")
+    return v
+
+
+def _req_id(ev: Mapping[str, Any], key: str, pattern: re.Pattern[str] = UTTERANCE_RE) -> str:
+    v = ev.get(key)
+    if not isinstance(v, str) or not pattern.match(v):
+        raise PartyEventError("bad_field", f"{key} must match {pattern.pattern}")
+    return v
+
+
+def _req_text(ev: Mapping[str, Any], key: str, limit: int, allow_empty: bool = False) -> str:
+    try:
+        return voice_pack._check_text(ev.get(key), key, limit, source="wire", allow_empty=allow_empty)
+    except VoicePackError as exc:
+        raise PartyEventError("bad_field", exc.message) from None
+
+
+def validate_event(event: Any) -> dict[str, Any]:
+    """Validate an inbound/outbound wire event and return its normalized form.
+
+    Unknown keys are dropped (forward compatible); audio payload keys are refused;
+    a descriptor whose voiceHash does not match its content is refused (no cache
+    poisoning or voice spoofing).
+    """
+    if not isinstance(event, dict):
+        raise PartyEventError("not_object", "event must be a JSON object")
+    audio = sorted(FORBIDDEN_PAYLOAD_KEYS & set(event))
+    if audio:
+        raise PartyEventError("audio_forbidden", f"raw audio is never sent on the party bus: {audio}")
+    etype = event.get("type")
+    if etype not in EVENT_TYPES:
+        raise PartyEventError("bad_type", f"unknown event type {etype!r}")
+    if event.get("v", WIRE_VERSION) != WIRE_VERSION:
+        raise PartyEventError("bad_version", f"unsupported wire version {event.get('v')!r}")
+    out: dict[str, Any] = {"v": WIRE_VERSION, "type": etype}
+    if "origin" in event:
+        out["origin"] = _req_id(event, "origin", ORIGIN_RE)
+    out["seat"] = _req_int(event, "seat", 1, MAX_SEAT)
+    out["senderName"] = _req_text(event, "senderName", MAX_SENDER_CHARS)
+    ts = event.get("ts")
+    if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+        out["ts"] = float(ts)
+
+    if etype == EVENT_DESCRIPTOR:
+        try:
+            out["voicePreset"] = voice_pack.validate_pack_id(event.get("voicePreset"), field_name="voicePreset")
+            out["voicePrompt"] = voice_pack.validate_voice_prompt(event.get("voicePrompt"))
+            out["fallbackVoice"] = voice_pack.validate_fallback(event.get("fallbackVoice"))
+        except VoicePackError as exc:
+            raise PartyEventError("bad_descriptor", exc.message) from None
+        lang = event.get("language", "zh-CN")
+        if not isinstance(lang, str) or not LANGUAGE_RE.match(lang):
+            raise PartyEventError("bad_descriptor", "language must be a BCP-47 tag")
+        out["language"] = lang
+        vh = _req_id(event, "voiceHash", HASH_RE)
+        expect = compute_voice_hash(lang, out["voicePrompt"], out["fallbackVoice"])
+        if vh != expect:
+            raise PartyEventError("hash_mismatch", f"descriptor voiceHash {vh} != computed {expect}")
+        out["voiceHash"] = vh
+        kind = event.get("kind", "human")
+        if kind not in KINDS:
+            raise PartyEventError("bad_field", f"kind must be one of {KINDS}")
+        out["kind"] = kind
+        out["hello"] = bool(event.get("hello", False))
+        return out
+
+    out["utteranceId"] = _req_id(event, "utteranceId")
+    if etype == EVENT_INTERIM:
+        done = bool(event.get("done", False))
+        out["text"] = _req_text(event, "text", MAX_TEXT_CHARS, allow_empty=done)
+        if done:
+            out["done"] = True
+        return out
+
+    out["text"] = _req_text(event, "text", MAX_TEXT_CHARS)
+    out["voiceHash"] = _req_id(event, "voiceHash", HASH_RE)
+    source = event.get("source")
+    if source not in SOURCES:
+        raise PartyEventError("bad_field", f"source must be one of {SOURCES}")
+    out["source"] = source
+    if event.get("replyTo") is not None:
+        out["replyTo"] = _req_id(event, "replyTo")
+    if event.get("depth") is not None:
+        out["depth"] = _req_int(event, "depth", 0, MAX_DEPTH)
+    return out
+
+
+def encode_event(event: Mapping[str, Any]) -> bytes:
+    norm = validate_event(dict(event))
+    data = json.dumps(norm, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(data) > MAX_EVENT_BYTES:
+        raise PartyEventError("too_large", f"event is {len(data)} bytes, limit {MAX_EVENT_BYTES}")
+    return data
+
+
+def decode_event(data: bytes | str) -> dict[str, Any]:
+    raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+    if len(raw) > MAX_EVENT_BYTES:
+        raise PartyEventError("too_large", f"event is {len(raw)} bytes, limit {MAX_EVENT_BYTES}")
+    try:
+        obj = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise PartyEventError("bad_json", str(exc)) from None
+    return validate_event(obj)
+
+
+# ------------------------------------------------------------- mentions ---
+
+
+def _is_word_char(ch: str) -> bool:
+    return ch.isascii() and (ch.isalnum() or ch == "_")
+
+
+def find_mentions(text: str, names: Mapping[int, Sequence[str]], *, all_seats: Iterable[int] = ()) -> tuple[int, ...]:
+    """Seats whose name/alias appears in text. Longest names claim their span first, so
+    ``星光二号`` does not also mention ``星光``; ASCII names need word boundaries."""
+    lowered = text.lower()
+    candidates: list[tuple[str, int]] = []
+    for seat, seat_names in names.items():
+        for n in seat_names:
+            n = (n or "").strip()
+            if n:
+                candidates.append((n.lower(), seat))
+    candidates.sort(key=lambda c: len(c[0]), reverse=True)
+    claimed = [False] * len(lowered)
+    found: set[int] = set()
+    for name, seat in candidates:
+        start = 0
+        while True:
+            i = lowered.find(name, start)
+            if i < 0:
+                break
+            j = i + len(name)
+            start = i + 1
+            if any(claimed[i:j]):
+                continue
+            if _is_word_char(name[0]) and i > 0 and _is_word_char(lowered[i - 1]):
+                continue
+            if _is_word_char(name[-1]) and j < len(lowered) and _is_word_char(lowered[j]):
+                continue
+            for k in range(i, j):
+                claimed[k] = True
+            found.add(seat)
+    if any(tag in lowered for tag in ALL_MENTIONS):
+        found.update(all_seats)
+    return tuple(sorted(found))
+
+
+# ---------------------------------------------------- TTS tier selection ---
+
+
+@dataclass
+class PartyVoiceProfile(VoiceProfile):
+    """VoiceProfile built from a seat descriptor, tagged with the chosen local TTS tier."""
+
+    tts_tier: str = "edge"
+    voice_hash: str = ""
+    voice_preset: str = ""
+    reference_wav: str | None = None
+
+
+@dataclass(frozen=True)
+class DesignedVoice:
+    voice_hash: str
+    reference_wav: str | None
+
+
+class VoiceDesignCache:
+    """Per-voiceHash cache of Qwen3 VoiceDesign results.
+
+    ``designer(seat_voice) -> wav bytes`` (optional) renders a reference clip once per
+    voiceHash; it is stored as ``<root>/<voiceHash>.wav`` so later sessions reuse it.
+    Without a designer the cache only memoizes the voiceHash (prompt-driven design).
+    """
+
+    def __init__(self, root: str | Path | None = None, designer: Callable[[SeatVoice], bytes] | None = None):
+        self.root = Path(root) if root is not None else None
+        self.designer = designer
+        self._mem: dict[str, DesignedVoice] = {}
+        self.design_calls = 0
+        self._lock = threading.Lock()
+
+    def get_or_design(self, voice: SeatVoice) -> DesignedVoice:
+        vh = voice.voice_hash
+        if not HASH_RE.match(vh):
+            raise ValueError(f"bad voiceHash {vh!r}")
+        with self._lock:
+            hit = self._mem.get(vh)
+            if hit is not None:
+                return hit
+            ref: str | None = None
+            if self.root is not None:
+                path = self.root / f"{vh}.wav"
+                if path.is_file():
+                    ref = str(path)
+            if ref is None and self.designer is not None:
+                self.design_calls += 1
+                wav = self.designer(voice)
+                if self.root is not None and wav:
+                    self.root.mkdir(parents=True, exist_ok=True)
+                    path = self.root / f"{vh}.wav"
+                    tmp = path.with_suffix(".wav.tmp")
+                    tmp.write_bytes(wav)
+                    os.replace(tmp, path)
+                    ref = str(path)
+            designed = DesignedVoice(voice_hash=vh, reference_wav=ref)
+            self._mem[vh] = designed
+            return designed
+
+
+class TTSTierRouter:
+    """Picks the best local TTS tier per seat and builds (cached) profiles.
+
+    Preference: qwen3 (voicePrompt, GPU) > kokoro (fallback.kokoro, CPU) > edge
+    (fallback.edge, online). A tier is used only if this client has it and the
+    descriptor supports it; otherwise the first available tier with a default voice.
+    """
+
+    def __init__(self, available_tiers: Iterable[str] = ("edge",), design_cache: VoiceDesignCache | None = None):
+        tiers = [t for t in TTS_TIERS if t in set(available_tiers)]
+        unknown = set(available_tiers) - set(TTS_TIERS)
+        if unknown:
+            raise ValueError(f"unknown TTS tiers {sorted(unknown)}")
+        self.available_tiers: tuple[str, ...] = tuple(tiers)
+        self.design_cache = design_cache or VoiceDesignCache()
+        self._profiles: dict[tuple[str, str, int, str], PartyVoiceProfile] = {}
+
+    @classmethod
+    def from_backends(cls, backends: Mapping[str, TTSBackend], design_cache: VoiceDesignCache | None = None) -> "TTSTierRouter":
+        avail = []
+        for tier, backend in backends.items():
+            try:
+                if backend.is_available():
+                    avail.append(tier)
+            except Exception:
+                continue
+        return cls(avail, design_cache=design_cache)
+
+    def choose_tier(self, voice: SeatVoice) -> str | None:
+        fb = voice.fallback_map
+        for tier in self.available_tiers:
+            if tier == "qwen3" and voice.voice_prompt:
+                return tier
+            if tier == "kokoro" and resolve_kokoro_sid(fb.get("kokoro")) is not None:
+                return tier
+            if tier == "edge" and fb.get("edge"):
+                return tier
+        return self.available_tiers[0] if self.available_tiers else None
+
+    def profile_for(self, voice: SeatVoice) -> PartyVoiceProfile | None:
+        tier = self.choose_tier(voice)
+        if tier is None:
+            return None
+        key = (voice.voice_hash, tier, voice.seat, voice.sender_name)
+        cached = self._profiles.get(key)
+        if cached is not None:
+            return cached
+        fb = voice.fallback_map
+        ref = None
+        if tier == "qwen3":
+            ref = self.design_cache.get_or_design(voice).reference_wav
+        sid = resolve_kokoro_sid(fb.get("kokoro"))
+        profile = PartyVoiceProfile(
+            seat=voice.seat,
+            name=voice.sender_name,
+            persona_style=voice.voice_preset,
+            edge_voice=fb.get("edge") or DEFAULT_EDGE_VOICE,
+            edge_pitch="+0Hz",
+            edge_rate="+0%",
+            kokoro_sid=sid if sid is not None else DEFAULT_KOKORO_SID,
+            kokoro_speed=1.0,
+            qwen3_voice_instruct=voice.voice_prompt,
+            qwen3_speaker=None,
+            qwen3_language=qwen3_language_for(voice.language),
+            tts_tier=tier,
+            voice_hash=voice.voice_hash,
+            voice_preset=voice.voice_preset,
+            reference_wav=ref,
+        )
+        self._profiles[key] = profile
+        return profile
+
+
+class TieredTTSBackend(TTSBackend):
+    """Dispatches each synthesis to the backend of the profile's ``tts_tier``."""
+
+    name = "party_tiered"
+
+    def __init__(self, backends: Mapping[str, TTSBackend], default_tier: str | None = None):
+        unknown = set(backends) - set(TTS_TIERS)
+        if unknown:
+            raise ValueError(f"unknown TTS tiers {sorted(unknown)}")
+        if not backends:
+            raise ValueError("TieredTTSBackend needs at least one backend")
+        self.backends = dict(backends)
+        self.default_tier = default_tier or next(t for t in TTS_TIERS if t in self.backends)
+
+    def is_available(self) -> bool:
+        return any(b.is_available() for b in self.backends.values())
+
+    def synthesize(self, text: str, profile: VoiceProfile) -> SynthesizedAudio:
+        tier = getattr(profile, "tts_tier", None) or self.default_tier
+        backend = self.backends.get(tier) or self.backends[self.default_tier]
+        audio = backend.synthesize(text, profile)
+        audio.meta = dict(audio.meta or {})
+        audio.meta["tts_tier"] = tier
+        return audio
+
+    def close(self) -> None:
+        for b in self.backends.values():
+            b.close()
+
+
+def detect_available_tiers(kokoro_model_dir: str | Path | None = None) -> tuple[str, ...]:
+    """Probe this machine: qwen3 needs qwen_tts + torch CUDA, kokoro needs sherpa-onnx and a
+    model dir, edge needs the edge-tts package. Never downloads anything."""
+    import voice_io
+
+    tiers: list[str] = []
+    try:
+        if voice_io.Qwen3TTSBackend().is_available():
+            import torch  # type: ignore[import-not-found]
+
+            if torch.cuda.is_available():
+                tiers.append("qwen3")
+    except Exception:
+        pass
+    if kokoro_model_dir is not None:
+        try:
+            if voice_io.SherpaKokoroTTSBackend(kokoro_model_dir).is_available():
+                tiers.append("kokoro")
+        except Exception:
+            pass
+    try:
+        if voice_io.EdgeTTSBackend().is_available():
+            tiers.append("edge")
+    except Exception:
+        pass
+    return tuple(tiers)
+
+
+# ------------------------------------------------------------ transports ---
+
+
+Receiver = Callable[[dict[str, Any]], None]
+
+
+class PartyTransport(abc.ABC):
+    """Moves encoded text events between endpoints. Never carries audio."""
+
+    def __init__(self, endpoint_id: str):
+        if not ORIGIN_RE.match(endpoint_id):
+            raise ValueError(f"bad endpoint id {endpoint_id!r}")
+        self.endpoint_id = endpoint_id
+        self._receiver: Receiver | None = None
+        self.bytes_sent = 0
+        self.events_sent = 0
+        self.rejected = 0
+
+    def set_receiver(self, receiver: Receiver) -> None:
+        self._receiver = receiver
+
+    def _deliver_bytes(self, data: bytes) -> bool:
+        """Decode and hand one event to the receiver; True if it was delivered."""
+        try:
+            ev = decode_event(data)
+        except PartyEventError:
+            self.rejected += 1
+            return False
+        if ev.get("origin") == self.endpoint_id or self._receiver is None:
+            return False
+        self._receiver(ev)
+        return True
+
+    def send(self, event: Mapping[str, Any]) -> bytes:
+        ev = dict(event)
+        ev["origin"] = self.endpoint_id
+        data = encode_event(ev)
+        self.bytes_sent += len(data)
+        self.events_sent += 1
+        self._send_bytes(data)
+        return data
+
+    @abc.abstractmethod
+    def _send_bytes(self, data: bytes) -> None: ...
+
+    def poll(self) -> int:
+        """Pull transports read new events here; push transports return 0."""
+        return 0
+
+    def close(self) -> None:
+        self._receiver = None
+
+
+class InMemoryPartyHub:
+    """Synchronous in-process broadcast hub (tests, local multi-seat demos)."""
+
+    def __init__(self) -> None:
+        self._endpoints: dict[str, "InMemoryTransport"] = {}
+        self._lock = threading.Lock()
+        self.wire_log: list[bytes] = []
+
+    def connect(self, endpoint_id: str) -> "InMemoryTransport":
+        with self._lock:
+            if endpoint_id in self._endpoints:
+                raise ValueError(f"endpoint {endpoint_id!r} already connected")
+            t = InMemoryTransport(endpoint_id, self)
+            self._endpoints[endpoint_id] = t
+            return t
+
+    def disconnect(self, endpoint_id: str) -> None:
+        with self._lock:
+            self._endpoints.pop(endpoint_id, None)
+
+    def broadcast(self, sender: str, data: bytes) -> None:
+        with self._lock:
+            self.wire_log.append(data)
+            targets = [t for eid, t in self._endpoints.items() if eid != sender]
+        for t in targets:
+            t._deliver_bytes(data)
+
+
+class InMemoryTransport(PartyTransport):
+    def __init__(self, endpoint_id: str, hub: InMemoryPartyHub):
+        super().__init__(endpoint_id)
+        self.hub = hub
+
+    def _send_bytes(self, data: bytes) -> None:
+        self.hub.broadcast(self.endpoint_id, data)
+
+    def close(self) -> None:
+        self.hub.disconnect(self.endpoint_id)
+        super().close()
+
+
+class LoopbackTransport(PartyTransport):
+    """Direct two-endpoint link without a hub: ``a, b = LoopbackTransport.pair()``."""
+
+    def __init__(self, endpoint_id: str):
+        super().__init__(endpoint_id)
+        self.peer: LoopbackTransport | None = None
+
+    @classmethod
+    def pair(cls, a_id: str = "loop-a", b_id: str = "loop-b") -> tuple["LoopbackTransport", "LoopbackTransport"]:
+        a, b = cls(a_id), cls(b_id)
+        a.peer, b.peer = b, a
+        return a, b
+
+    def _send_bytes(self, data: bytes) -> None:
+        if self.peer is not None:
+            self.peer._deliver_bytes(data)
+
+
+class JsonlFileTransport(PartyTransport):
+    """Append-only shared JSONL log. ``send`` appends one line; ``poll`` delivers lines
+    appended by other endpoints since the last poll. Malformed lines are counted and
+    skipped. A launcher or TCP/SDR relay bridges by tailing/appending the same file."""
+
+    def __init__(self, path: str | Path, endpoint_id: str, *, from_start: bool = True):
+        super().__init__(endpoint_id)
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.touch(exist_ok=True)
+        self._offset = 0 if from_start else self.path.stat().st_size
+        self._lock = threading.Lock()
+
+    def _send_bytes(self, data: bytes) -> None:
+        with self._lock, self.path.open("ab") as fh:
+            fh.write(data + b"\n")
+
+    def poll(self) -> int:
+        with self._lock:
+            with self.path.open("rb") as fh:
+                fh.seek(self._offset)
+                chunk = fh.read()
+            end = chunk.rfind(b"\n")
+            if end < 0:
+                return 0
+            complete = chunk[: end + 1]
+            self._offset += len(complete)
+        delivered = 0
+        for line in complete.splitlines():
+            line = line.strip()
+            if line and self._deliver_bytes(line):
+                delivered += 1
+        return delivered
+
+
+# ------------------------------------------------------------------- bus ---
+
+
+AgentCallback = Callable[[AgentNotice], "str | None"]
+
+
+@dataclass
+class _LocalParticipant:
+    seat: int
+    kind: str
+    voice: SeatVoice
+    aliases: tuple[str, ...] = ()
+    on_message: AgentCallback | None = None
+    notify: str = "all"
+
+
+@dataclass
+class _InterimState:
+    utterance_id: str
+    last_sent_at: float
+    last_sent_text: str
+    pending_text: str | None = None
+
+
+class PartyVoiceBus:
+    """Party-wide text voice bus for one client endpoint.
+
+    The client registers its local participants (at most one human plus any number
+    of Agent players), publishes ASR interims/finals or typed text, and receives
+    everybody else's events through the transport.
+    """
+
+    def __init__(
+        self,
+        transport: PartyTransport,
+        *,
+        playback: PlaybackPolicy | None = None,
+        voice_output: VoiceOutput | None = None,
+        router: TTSTierRouter | None = None,
+        interim_interval_sec: float = DEFAULT_INTERIM_INTERVAL_SEC,
+        clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
+        max_history: int = 200,
+        max_agent_chain: int = 2,
+        on_caption: Callable[[Caption | None, int], None] | None = None,
+        on_message: Callable[[PartyMessage], None] | None = None,
+    ):
+        self.transport = transport
+        self.endpoint_id = transport.endpoint_id
+        self.playback = playback or PlaybackPolicy()
+        self.voice_output = voice_output
+        self.router = router or TTSTierRouter(("edge",))
+        self.interim_interval_sec = float(interim_interval_sec)
+        self.clock = clock
+        self.wall_clock = wall_clock
+        self.max_history = max(1, int(max_history))
+        self.max_agent_chain = max(0, int(max_agent_chain))
+        self.on_caption = on_caption
+        self.on_message = on_message
+
+        self._lock = threading.RLock()
+        self.local: dict[int, _LocalParticipant] = {}
+        self.roster: dict[int, SeatVoice] = {}
+        self.history: list[PartyMessage] = []
+        self.captions: dict[int, Caption] = {}
+        self._interims: dict[int, _InterimState] = {}
+        self._finalized: dict[str, None] = {}
+        self._applied_profiles: dict[int, tuple[str, str]] = {}
+
+        self.raw_audio_enabled = False  # D114: party audio is never transmitted
+        self.stats: dict[str, int] = {
+            "interim_sent": 0,
+            "interim_suppressed": 0,
+            "interim_received": 0,
+            "finals_sent": 0,
+            "finals_received": 0,
+            "descriptors_sent": 0,
+            "descriptors_received": 0,
+            "rejected": 0,
+            "seat_conflicts": 0,
+            "duplicates": 0,
+            "agent_notices": 0,
+            "agent_replies": 0,
+        }
+        self.spoken: list[dict[str, Any]] = []
+        transport.set_receiver(self.handle_event)
+
+    # ------------------------------------------------------- participants --
+
+    def add_participant(
+        self,
+        seat: int,
+        sender_name: str,
+        pack: VoicePack,
+        *,
+        kind: str = "human",
+        aliases: Sequence[str] = (),
+        on_message: AgentCallback | None = None,
+        notify: str = "all",
+        announce: bool = False,
+    ) -> SeatVoice:
+        if kind not in KINDS:
+            raise ValueError(f"kind must be one of {KINDS}")
+        if notify not in ("all", "addressed"):
+            raise ValueError("notify must be 'all' or 'addressed'")
+        seat = int(seat)
+        if not 1 <= seat <= MAX_SEAT:
+            raise ValueError(f"seat must be in [1, {MAX_SEAT}]")
+        name = _clean_line(sender_name, MAX_SENDER_CHARS)
+        if not name:
+            raise ValueError("sender_name must not be empty")
+        voice = SeatVoice.from_pack(seat, name, pack, kind=kind)
+        with self._lock:
+            if kind == "human" and any(p.kind == "human" and p.seat != seat for p in self.local.values()):
+                raise ValueError("a client hosts at most one local human seat")
+            self.local[seat] = _LocalParticipant(
+                seat=seat,
+                kind=kind,
+                voice=voice,
+                aliases=tuple(a for a in (_clean_line(x, MAX_SENDER_CHARS) for x in aliases) if a),
+                on_message=on_message,
+                notify=notify,
+            )
+            self.roster[seat] = voice
+        self._apply_voice(voice)
+        if announce:
+            self._send(voice.to_event(hello=False))
+            self.stats["descriptors_sent"] += 1
+        return voice
+
+    def set_voice(self, seat: int, pack: VoicePack) -> SeatVoice:
+        """Change a local seat's voice and broadcast the new descriptor once."""
+        with self._lock:
+            part = self.local.get(int(seat))
+            if part is None:
+                raise KeyError(f"seat {seat} is not hosted on this client")
+            voice = SeatVoice.from_pack(part.seat, part.voice.sender_name, pack, kind=part.kind)
+            part.voice = voice
+            self.roster[part.seat] = voice
+        self._apply_voice(voice)
+        self._send(voice.to_event(hello=False))
+        self.stats["descriptors_sent"] += 1
+        return voice
+
+    def join(self) -> None:
+        """Announce every local seat; peers answer ``hello`` with their own descriptors."""
+        with self._lock:
+            voices = [p.voice for p in self.local.values()]
+        for v in voices:
+            self._send(v.to_event(hello=True))
+            self.stats["descriptors_sent"] += 1
+
+    @property
+    def local_human_seats(self) -> set[int]:
+        with self._lock:
+            return {s for s, p in self.local.items() if p.kind == "human"}
+
+    @property
+    def agent_seats(self) -> set[int]:
+        with self._lock:
+            return {s for s, v in self.roster.items() if v.kind == "agent"}
+
+    def set_playback_mode(self, mode: PlaybackMode) -> None:
+        if mode not in PLAYBACK_MODES:
+            raise ValueError(f"playback mode must be one of {PLAYBACK_MODES}")
+        self.playback.mode = mode
+
+    def mute(self, seat: int) -> None:
+        self.playback.muted_seats.add(int(seat))
+
+    def unmute(self, seat: int) -> None:
+        self.playback.muted_seats.discard(int(seat))
+
+    # ------------------------------------------------------ local publish --
+
+    def _local_part(self, seat: int) -> _LocalParticipant:
+        part = self.local.get(int(seat))
+        if part is None:
+            raise KeyError(f"seat {seat} is not hosted on this client")
+        return part
+
+    @staticmethod
+    def make_utterance_id(seat: int, raw: str | None = None) -> str:
+        raw = raw or uuid.uuid4().hex[:12]
+        uid = f"s{int(seat)}-{raw}"
+        if not UTTERANCE_RE.match(uid):
+            uid = f"s{int(seat)}-{uuid.uuid5(uuid.NAMESPACE_OID, raw).hex[:16]}"
+        return uid
+
+    def publish_interim(self, seat: int, utterance_id: str, text: str) -> bool:
+        """Update the live caption; send to peers at most every ``interim_interval_sec``.
+
+        Returns True if an event went on the wire. Interims never enter history."""
+        text = _clean_line(text)
+        if not text:
+            return False
+        now = self.clock()
+        with self._lock:
+            part = self._local_part(seat)
+            if utterance_id in self._finalized:
+                return False
+            caption = Caption(utterance_id, part.seat, part.voice.sender_name, text, self.wall_clock())
+            self.captions[part.seat] = caption
+            st = self._interims.get(part.seat)
+            send = False
+            if st is None or st.utterance_id != utterance_id:
+                st = _InterimState(utterance_id, now, text)
+                self._interims[part.seat] = st
+                send = True
+            elif text == st.last_sent_text:
+                st.pending_text = None
+            elif now - st.last_sent_at >= self.interim_interval_sec:
+                st.last_sent_at, st.last_sent_text, st.pending_text = now, text, None
+                send = True
+            else:
+                st.pending_text = text
+            if not send:
+                self.stats["interim_suppressed"] += 1
+            name = part.voice.sender_name
+        self._emit_caption(caption, caption.seat)
+        if send:
+            self._send(
+                {"type": EVENT_INTERIM, "utteranceId": utterance_id, "seat": int(seat), "senderName": name, "text": text}
+            )
+            self.stats["interim_sent"] += 1
+        return send
+
+    def flush_interims(self) -> int:
+        """Send throttled-away trailing interims whose interval has elapsed (UI tick)."""
+        now = self.clock()
+        out: list[dict[str, Any]] = []
+        with self._lock:
+            for seat, st in self._interims.items():
+                if st.pending_text and now - st.last_sent_at >= self.interim_interval_sec:
+                    out.append(
+                        {
+                            "type": EVENT_INTERIM,
+                            "utteranceId": st.utterance_id,
+                            "seat": seat,
+                            "senderName": self.local[seat].voice.sender_name,
+                            "text": st.pending_text,
+                        }
+                    )
+                    st.last_sent_at, st.last_sent_text, st.pending_text = now, st.pending_text, None
+        for ev in out:
+            self._send(ev)
+            self.stats["interim_sent"] += 1
+        return len(out)
+
+    def cancel_interim(self, seat: int, utterance_id: str) -> None:
+        """Drop a caption whose utterance produced no final text (noise, empty ASR)."""
+        with self._lock:
+            part = self._local_part(seat)
+            self._finalize_id(utterance_id)
+            self._interims.pop(part.seat, None)
+            had = self.captions.get(part.seat)
+            if had is not None and had.utterance_id == utterance_id:
+                del self.captions[part.seat]
+            name = part.voice.sender_name
+        self._emit_caption(None, part.seat)
+        self._send({"type": EVENT_INTERIM, "utteranceId": utterance_id, "seat": part.seat, "senderName": name, "text": "", "done": True})
+
+    def publish_final(
+        self,
+        seat: int,
+        utterance_id: str | None,
+        text: str,
+        *,
+        source: str = "voice",
+        reply_to: str | None = None,
+        depth: int = 0,
+    ) -> PartyMessage | None:
+        """Commit a chat line from a local seat: history, peers, Agents, local playback."""
+        if source not in SOURCES:
+            raise ValueError(f"source must be one of {SOURCES}")
+        clean = _clean_line(text)
+        uid = utterance_id or self.make_utterance_id(seat)
+        if not clean:
+            self.cancel_interim(seat, uid)
+            return None
+        with self._lock:
+            part = self._local_part(seat)
+            if uid in self._finalized:
+                self.stats["duplicates"] += 1
+                return None
+            msg = PartyMessage(
+                utterance_id=uid,
+                seat=part.seat,
+                sender_name=part.voice.sender_name,
+                voice_hash=part.voice.voice_hash,
+                text=clean,
+                source=source,
+                ts=self.wall_clock(),
+                origin=self.endpoint_id,
+                reply_to=reply_to,
+                depth=max(0, min(MAX_DEPTH, int(depth))),
+            )
+        # Record locally before sending so synchronous transports that deliver a
+        # remote reply inside send() still keep this line first in local history.
+        if not self._record_final(msg):
+            return None
+        self._send(msg.to_event())
+        self.stats["finals_sent"] += 1
+        self._after_final(msg)
+        return msg
+
+    def send_text(self, seat: int, text: str) -> PartyMessage | None:
+        return self.publish_final(seat, None, text, source="text")
+
+    def agent_say(self, seat: int, text: str, *, reply_to: str | None = None, depth: int = 1) -> PartyMessage | None:
+        with self._lock:
+            part = self._local_part(seat)
+            if part.kind != "agent":
+                raise ValueError(f"seat {seat} is not an Agent seat")
+        return self.publish_final(seat, None, text, source="agent", reply_to=reply_to, depth=depth)
+
+    # ----------------------------------------------------------- inbound --
+
+    def handle_event(self, event: dict[str, Any]) -> None:
+        """Entry point for events from the transport (already decoded)."""
+        try:
+            ev = validate_event(event)
+        except PartyEventError:
+            self.stats["rejected"] += 1
+            return
+        if ev.get("origin") == self.endpoint_id:
+            return
+        seat = ev["seat"]
+        with self._lock:
+            hosted_here = seat in self.local
+        if hosted_here:
+            self.stats["seat_conflicts"] += 1
+            return
+        if ev["type"] == EVENT_DESCRIPTOR:
+            self._on_descriptor(ev)
+        elif ev["type"] == EVENT_INTERIM:
+            self._on_interim(ev)
+        else:
+            self._on_final(ev)
+
+    def _on_descriptor(self, ev: dict[str, Any]) -> None:
+        fb = ev["fallbackVoice"]
+        voice = SeatVoice(
+            seat=ev["seat"],
+            sender_name=ev["senderName"],
+            voice_preset=ev["voicePreset"],
+            voice_prompt=ev["voicePrompt"],
+            fallback=tuple((k, fb[k]) for k in voice_pack.FALLBACK_KEYS if k in fb),
+            voice_hash=ev["voiceHash"],
+            language=ev["language"],
+            kind=ev["kind"],
+        )
+        with self._lock:
+            self.roster[voice.seat] = voice
+            replies = [p.voice for p in self.local.values()] if ev.get("hello") else []
+        self.stats["descriptors_received"] += 1
+        self._apply_voice(voice)
+        for v in replies:
+            self._send(v.to_event(hello=False))
+            self.stats["descriptors_sent"] += 1
+
+    def _on_interim(self, ev: dict[str, Any]) -> None:
+        seat, uid = ev["seat"], ev["utteranceId"]
+        with self._lock:
+            if uid in self._finalized:
+                return
+            self.stats["interim_received"] += 1
+            if ev.get("done"):
+                self._finalize_id(uid)
+                cur = self.captions.get(seat)
+                if cur is not None and cur.utterance_id == uid:
+                    del self.captions[seat]
+                caption = None
+            else:
+                caption = Caption(uid, seat, ev["senderName"], ev["text"], ev.get("ts", self.wall_clock()))
+                self.captions[seat] = caption
+        self._emit_caption(caption, seat)
+
+    def _on_final(self, ev: dict[str, Any]) -> None:
+        msg = PartyMessage(
+            utterance_id=ev["utteranceId"],
+            seat=ev["seat"],
+            sender_name=ev["senderName"],
+            voice_hash=ev["voiceHash"],
+            text=ev["text"],
+            source=ev["source"],
+            ts=ev.get("ts", self.wall_clock()),
+            origin=ev.get("origin", ""),
+            reply_to=ev.get("replyTo"),
+            depth=ev.get("depth", 0),
+        )
+        with self._lock:
+            if msg.utterance_id in self._finalized:
+                self.stats["duplicates"] += 1
+                return
+        if self._record_final(msg):
+            self.stats["finals_received"] += 1
+            self._after_final(msg)
+
+    # ----------------------------------------------------------- commit ---
+
+    def _finalize_id(self, uid: str) -> None:
+        self._finalized[uid] = None
+        while len(self._finalized) > 4096:
+            self._finalized.pop(next(iter(self._finalized)))
+
+    def _record_final(self, msg: PartyMessage) -> bool:
+        """Append to history and clear the caption; False if already finalized."""
+        with self._lock:
+            if msg.utterance_id in self._finalized:
+                return False
+            self._finalize_id(msg.utterance_id)
+            self.history.append(msg)
+            if len(self.history) > self.max_history:
+                del self.history[: len(self.history) - self.max_history]
+            st = self._interims.get(msg.seat)
+            if st is not None and st.utterance_id == msg.utterance_id:
+                del self._interims[msg.seat]
+            cur = self.captions.get(msg.seat)
+            cleared = cur is not None and cur.utterance_id == msg.utterance_id
+            if cleared:
+                del self.captions[msg.seat]
+        if cleared:
+            self._emit_caption(None, msg.seat)
+        return True
+
+    def _after_final(self, msg: PartyMessage) -> None:
+        """Side effects of a recorded final: message hook, local playback, Agent push."""
+        if self.on_message is not None:
+            try:
+                self.on_message(msg)
+            except Exception:
+                pass
+        self._maybe_speak(msg)
+        self._notify_agents(msg)
+
+    def should_speak(self, msg: PartyMessage) -> bool:
+        pol = self.playback
+        if pol.mode == "off" or not msg.text:
+            return False
+        if pol.skip_self and msg.seat in self.local_human_seats:
+            return False
+        if msg.seat in pol.muted_seats:
+            return False
+        if pol.mode == "agents_only":
+            return msg.source == "agent"
+        return True
+
+    def _maybe_speak(self, msg: PartyMessage) -> None:
+        if not self.should_speak(msg):
+            return
+        with self._lock:
+            voice = self.roster.get(msg.seat)
+        if voice is None:
+            # Descriptor not seen yet: speak with a neutral profile built from defaults.
+            voice = SeatVoice(
+                seat=msg.seat,
+                sender_name=msg.sender_name,
+                voice_preset="unknown",
+                voice_prompt="自然清晰的中文声线",
+                fallback=(("edge", DEFAULT_EDGE_VOICE),),
+                voice_hash=compute_voice_hash("zh-CN", "自然清晰的中文声线", {"edge": DEFAULT_EDGE_VOICE}),
+            )
+            self._apply_voice(voice)
+        profile = self.router.profile_for(voice)
+        if profile is None:
+            return
+        entry = {
+            "utteranceId": msg.utterance_id,
+            "seat": msg.seat,
+            "text": msg.text,
+            "source": msg.source,
+            "tier": profile.tts_tier,
+            "voiceHash": voice.voice_hash,
+            "requestId": "",
+        }
+        if self.voice_output is not None:
+            entry["requestId"] = self.voice_output.speak(msg.text, seat=msg.seat)
+        self.spoken.append(entry)
+
+    def _apply_voice(self, voice: SeatVoice) -> None:
+        profile = self.router.profile_for(voice)
+        if profile is None or self.voice_output is None:
+            return
+        key = (voice.voice_hash, profile.tts_tier)
+        if self._applied_profiles.get(voice.seat) == key and self.voice_output.profiles.get(voice.seat) is profile:
+            return
+        self.voice_output.set_profile(voice.seat, profile)
+        self._applied_profiles[voice.seat] = key
+
+    def _mention_names(self) -> dict[int, list[str]]:
+        names: dict[int, list[str]] = {}
+        with self._lock:
+            for seat, v in self.roster.items():
+                names.setdefault(seat, []).append(v.sender_name)
+                names[seat].append(f"@seat{seat}")
+            for seat, p in self.local.items():
+                names.setdefault(seat, []).extend(p.aliases)
+        return names
+
+    def _notify_agents(self, msg: PartyMessage) -> None:
+        with self._lock:
+            agents = [p for p in self.local.values() if p.kind == "agent" and p.on_message is not None]
+            tail = tuple(self.history[-8:])
+        if not agents:
+            return
+        mentions = find_mentions(msg.text, self._mention_names(), all_seats=self.agent_seats)
+        for agent in agents:
+            if agent.seat == msg.seat:
+                continue
+            addressed = agent.seat in mentions
+            if agent.notify == "addressed" and not addressed:
+                continue
+            notice = AgentNotice(
+                message=msg,
+                agent_seat=agent.seat,
+                agent_name=agent.voice.sender_name,
+                addressed=addressed,
+                mentions=mentions,
+                can_reply=msg.depth < self.max_agent_chain,
+                history_tail=tail,
+            )
+            self.stats["agent_notices"] += 1
+            try:
+                reply = agent.on_message(notice) if agent.on_message else None
+            except Exception:
+                reply = None
+            if reply and notice.can_reply:
+                self.stats["agent_replies"] += 1
+                self.agent_say(agent.seat, str(reply), reply_to=msg.utterance_id, depth=msg.depth + 1)
+
+    # ------------------------------------------------------------- misc ---
+
+    def _send(self, event: dict[str, Any]) -> None:
+        event = dict(event)
+        event.setdefault("ts", round(self.wall_clock(), 3))
+        self.transport.send(event)
+
+    def _emit_caption(self, caption: Caption | None, seat: int) -> None:
+        if self.on_caption is not None:
+            try:
+                self.on_caption(caption, seat)
+            except Exception:
+                pass
+
+    def poll(self) -> int:
+        return self.transport.poll()
+
+    def transcript(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [m.to_dict() for m in self.history]
+
+    def attach_voice_input(self, voice_input: Any, seat: int) -> None:
+        """Route a D106 ``StreamingVoiceInput``'s partial/final callbacks onto this bus.
+
+        Existing callbacks keep running first (Blackboard steer etc.)."""
+        self._local_part(seat)
+        prev_partial = voice_input.on_partial
+        prev_final = voice_input.on_final
+
+        def _on_partial(text: str, meta: dict[str, Any]) -> None:
+            if prev_partial is not None:
+                prev_partial(text, meta)
+            raw = str(meta.get("utterance_id") or "")
+            self.publish_interim(seat, self.make_utterance_id(seat, raw or None), text)
+
+        def _on_final(text: str, meta: dict[str, Any]) -> None:
+            if prev_final is not None:
+                prev_final(text, meta)
+            raw = str(meta.get("utterance_id") or "")
+            self.publish_final(seat, self.make_utterance_id(seat, raw or None), text, source="voice")
+
+        voice_input.on_partial = _on_partial
+        voice_input.on_final = _on_final
+
+
+def blackboard_agent_sink(
+    blackboard: Any,
+    reply: Callable[[AgentNotice], "str | None"] | None = None,
+) -> AgentCallback:
+    """Agent callback that pushes every final line to the slow brain's Blackboard as a
+    ``party_chat`` event (``urgent`` when the Agent is addressed by name)."""
+
+    def _sink(notice: AgentNotice) -> str | None:
+        m = notice.message
+        blackboard.push_event(
+            kind="party_chat",
+            summary=f"[party_chat] {m.sender_name}: {m.text}",
+            data={
+                "agentSeat": notice.agent_seat,
+                "addressed": notice.addressed,
+                "mentions": list(notice.mentions),
+                **m.to_dict(),
+            },
+            priority="urgent" if notice.addressed else "normal",
+        )
+        return reply(notice) if reply is not None else None
+
+    return _sink
+
+
+# -------------------------------------------------------------------- CLI ---
+
+
+def _read_log(path: Path) -> tuple[list[dict[str, Any]], int]:
+    events: list[dict[str, Any]] = []
+    bad = 0
+    if not path.exists():
+        return events, bad
+    for line in path.read_bytes().splitlines():
+        if not line.strip():
+            continue
+        try:
+            events.append(decode_event(line))
+        except PartyEventError:
+            bad += 1
+    return events, bad
+
+
+def main(argv: Sequence[str] | None = None, *, stdout: Any = None) -> int:
+    out = stdout or sys.stdout
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--log", required=True, metavar="FILE", help="shared party JSONL log")
+    common.add_argument("--json", action="store_true", help="machine-readable JSON output")
+    parser = argparse.ArgumentParser(
+        prog="party_voice_bus",
+        description="Append to / read an H2T party voice JSONL log (text events only, never audio).",
+        epilog="Exit codes: 0 ok, 1 invalid input, 2 usage error.",
+    )
+    sub = parser.add_subparsers(dest="cmd", metavar="COMMAND")
+    sub.required = True
+    p = sub.add_parser("say", parents=[common], help="append a seat descriptor (once) and a final chat line")
+    p.add_argument("--seat", type=int, required=True)
+    p.add_argument("--name", required=True)
+    p.add_argument("--voice", default="starlight_catgirl", help="voice pack id")
+    p.add_argument("--voice-dir", action="append", default=[], metavar="DIR")
+    p.add_argument("--source", choices=("text", "agent"), default="text")
+    p.add_argument("--endpoint", default=None, help="endpoint id (default cli-<seat>)")
+    p.add_argument("text")
+    sub.add_parser("tail", parents=[common], help="print the chat history in the log")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    path = Path(args.log)
+    try:
+        if args.cmd == "say":
+            reg = voice_pack.VoicePackRegistry.default(args.voice_dir)
+            pack = reg.get(args.voice)
+            if pack is None:
+                raise PartyEventError("unknown_voice", f"no voice pack {args.voice!r}")
+            events, _bad = _read_log(path)
+            transport = JsonlFileTransport(path, args.endpoint or f"cli-{args.seat}", from_start=False)
+            bus = PartyVoiceBus(transport, playback=PlaybackPolicy(mode="off"))
+            kind = "agent" if args.source == "agent" else "human"
+            voice = bus.add_participant(args.seat, args.name, pack, kind=kind)
+            known = [e for e in events if e["type"] == EVENT_DESCRIPTOR and e["seat"] == args.seat]
+            if not known or known[-1]["voiceHash"] != voice.voice_hash or known[-1]["senderName"] != voice.sender_name:
+                bus.join()
+            msg = bus.publish_final(args.seat, None, args.text, source=args.source)
+            if msg is None:
+                raise PartyEventError("empty", "text is empty after cleaning")
+            if args.json:
+                out.write(json.dumps({"ok": True, "message": msg.to_dict()}, ensure_ascii=False) + "\n")
+            else:
+                out.write(f"[{msg.seat}] {msg.sender_name}: {msg.text}\n")
+            return 0
+        events, bad = _read_log(path)
+        finals = [e for e in events if e["type"] == EVENT_FINAL]
+        if args.json:
+            out.write(json.dumps({"ok": True, "messages": finals, "rejectedLines": bad}, ensure_ascii=False, indent=2) + "\n")
+        else:
+            for e in finals:
+                out.write(f"[{e['seat']}] {e['senderName']} ({e['source']}): {e['text']}\n")
+        return 0
+    except (PartyEventError, VoicePackError, ValueError) as exc:
+        if getattr(args, "json", False):
+            out.write(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False) + "\n")
+        else:
+            out.write(f"error: {exc}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    sys.exit(main())
