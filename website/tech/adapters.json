@@ -1,0 +1,234 @@
+{
+  "schema": "h2t-narrow-adapters-v1",
+  "principleDecision": "D122",
+  "releases": ["v0.0.1", "v0.0.2", "v0.0.3", "v0.1.0", "v0.1.1-next"],
+  "adapters": [
+    {
+      "id": "seat-context",
+      "introducedIn": "v0.0.1",
+      "evolvedIn": ["v0.0.2", "v0.0.3"],
+      "layer": "lua",
+      "decisions": "D047 · D058 · D061",
+      "files": [
+        "src/hack/seat_context.lua",
+        "src/hack/seat_bind.lua",
+        "src/hack/seat_personal.lua"
+      ],
+      "name": {
+        "zh-CN": "席位上下文轮换与个人状态分区（SeatContext / SeatPersonal）",
+        "en": "Coroutine SeatContext Rotation & Per-Seat State Partition"
+      },
+      "whyUnavoidable": {
+        "zh-CN": "《哈迪斯 II》闭源引擎与 479 个零售 Lua 脚本在约 4,870 处写死了唯一全局英雄 CurrentRun.Hero 与单人 GameState，无法修改原版源码把所有函数改成显式传 seatId。",
+        "en": "Closed-source Hades II and its 479 retail Lua scripts hardcode a single global CurrentRun.Hero (~4,870 sites) and single-player GameState; stock source cannot be rewritten to thread seatId everywhere."
+      },
+      "narrowInterface": {
+        "zh-CN": "仅通过 ThreadInSeatContext 协程作用域切换当前英雄，个人表写入统一收口到 applyOps / writeEach 唯一入口；同一份未修改的原版玩法脚本平等服务每一席。",
+        "en": "Coroutine-scoped hero swapping via ThreadInSeatContext plus single-entry personal state writers (applyOps / writeEach), letting unmodified stock scripts serve every seat equally."
+      },
+      "invariants": {
+        "zh-CN": "新发现的单英雄全局字段一律纳入此统一机制，严禁在业务处写按席特判；离线回归 tests/seat_context.lua 与 tests/seat_personal.lua 锁死边界。",
+        "en": "Any newly discovered single-hero global must join this unified swap table—never ad-hoc per-seat checks; pinned by tests/seat_context.lua & tests/seat_personal.lua."
+      }
+    },
+    {
+      "id": "guest-gate",
+      "introducedIn": "v0.0.1",
+      "evolvedIn": ["v0.0.2", "v0.0.3"],
+      "layer": "lua",
+      "decisions": "D040 · D060",
+      "files": [
+        "src/hack/guest_gate.lua",
+        "src/hack/puppet.lua",
+        "src/hack/hooks.lua"
+      ],
+      "name": {
+        "zh-CN": "访客默认拒绝隔离门禁与木偶边界（GuestGate / Hooks）",
+        "en": "Default-Deny Guest Isolation Gate & Hook Registry"
+      },
+      "whyUnavoidable": {
+        "zh-CN": "原版引擎没有「纯视图客机」模式；直接启动第二个客户端跑原版脚本会改写玩家真实 Saved Games、触发本地 AI 刷怪或误写 Steam 成就与统计。",
+        "en": "Stock Hades II has no view-only client mode; running retail scripts directly on a guest would mutate real Saved Games, run local combat AI, or fire Steam achievements."
+      },
+      "narrowInterface": {
+        "zh-CN": "通过带优先级的统一钩子注册表（hooks.lua）施加默认拒绝门禁：在视图模式拦截全部持久化、平台副作用与本地战斗模拟，仅放行明确声明的只读渲染原语与视图木偶。",
+        "en": "Priority-ordered hook registry applying a default-deny gate: blocks persistence, platform side effects, and local combat simulation in view mode, admitting only explicit read-only view primitives."
+      },
+      "invariants": {
+        "zh-CN": "D040 红线：真实 Saved Games 13/13 文件零改动、viewGuard +0/+0、零 Steam 误写；门禁状态随热更新可完整卸载重装。",
+        "en": "D040 invariant: 0 bytes modified in real Saved Games, +0/+0 viewGuard errors, 0 Steam leaks; cleanly uninstalls and rebinds on hot reload."
+      }
+    },
+    {
+      "id": "native-input-save-redirect",
+      "introducedIn": "v0.0.1",
+      "evolvedIn": ["v0.0.3", "v0.1.0"],
+      "layer": "native",
+      "decisions": "D044 · D086 · D040",
+      "files": [
+        "native/host-input/loader.patch",
+        "src/hack/input_route.lua",
+        "src/hack/host_input.lua",
+        "src/hack/guest_input.lua"
+      ],
+      "name": {
+        "zh-CN": "原生多席输入、访客换武与存档目录重定向（Hell2Modding C++20）",
+        "en": "Native Multi-Seat Input, Weapon Equip & Saved Games Redirect (C++20)"
+      },
+      "whyUnavoidable": {
+        "zh-CN": "闭源 C++ 引擎只暴露单路本机输入、无法纯靠 Lua 给非默认英雄实体切换全套暗夜武器，且 Win32 SHGetKnownFolderPath 写死了用户真实 Saved Games\\Hades II 目录。",
+        "en": "Closed-source C++ exposes only one local input device, cannot equip arbitrary weapons onto guest hero units from Lua alone, and hardcodes Saved Games\\Hades II via SHGetKnownFolderPath."
+      },
+      "narrowInterface": {
+        "zh-CN": "在 Hell2Modding（d3d12.dll）暴露 3 个极窄 Lua 原生绑定：h2t_local_device（本机设备采样）、h2t_guest_equip_weapon（多席原生武器装配）、h2t_saved_games_redirect（独立隔离存档路径），绝不触碰任何 DRM。",
+        "en": "Three narrow Lua bindings in Hell2Modding (d3d12.dll): h2t_local_device, h2t_guest_equip_weapon, and h2t_saved_games_redirect. Zero DRM modification."
+      },
+      "invariants": {
+        "zh-CN": "进程级硬隔离真实存档；每席输入经统一 InputChannel + InputEdges 边沿队列路由，零丢短按。",
+        "en": "Process-level hard isolation of retail saves; all seat inputs flow through one InputChannel + InputEdges pipeline with zero dropped short presses."
+      }
+    },
+    {
+      "id": "hub-local-stream",
+      "introducedIn": "v0.0.2",
+      "evolvedIn": ["v0.0.3", "v0.1.1-next"],
+      "layer": "lua",
+      "decisions": "D068 · D074 · D076 · D122",
+      "files": [
+        "src/hack/hub_mode.lua",
+        "src/client/hub_local.lua",
+        "src/authority/hub_stream.lua",
+        "src/authority/ring_log.lua"
+      ],
+      "name": {
+        "zh-CN": "本地十字路口分区、分优先级串流与环形观测（HubLocal / HubStream）",
+        "en": "Local Crossroads Mode, Priority Streaming & Ring Observability"
+      },
+      "whyUnavoidable": {
+        "zh-CN": "《哈迪斯 II》引擎进程级单图约束（LoadMapInternal 同时只能载入一张地图），无法在单权威进程内同时模拟处于 Hub_Main 与 Hub_PreRun 两张不同营地地图的玩家。",
+        "en": "Process-wide single-map LoadMapInternal constraint prevents one authority process from simultaneously simulating players across Hub_Main and Hub_PreRun."
+      },
+      "narrowInterface": {
+        "zh-CN": "营地切换为各席本地独立运行 + 权威仲裁同步点（hubCommit / merge / buy / talk / depart）；后台预热与阻塞切图同步点解耦限流，配套权威端实时流量监控（netTraffic）与固定容量环形日志（RingLog）。",
+        "en": "Per-seat local Crossroads execution with authority sync points (hubCommit / merge / buy / talk / depart); decoupled burst flush for blocking transitions plus real-time netTraffic and O(1) RingLog."
+      },
+      "invariants": {
+        "zh-CN": "离开本地 Hub 统一清理原版非持久化 Hub 协程与暗罩（TentIntroDimmer）；切图同步点 < 0.5s 完成，彻底消除旧 64 KB/s 造成的 60s 过场罚站。",
+        "en": "HubLocal.leave purges leftover non-persistent retail Hub coroutines and dimmers; blocking sync commits drain in <0.5s, eliminating the 60s cutscene stall."
+      }
+    },
+    {
+      "id": "authsink-cutscene",
+      "introducedIn": "v0.0.3",
+      "evolvedIn": ["v0.1.0", "v0.1.1-next"],
+      "layer": "lua",
+      "decisions": "D078 · D093 · D095 · D098",
+      "files": [
+        "src/hack/auth_sink.lua",
+        "src/hack/cutscene.lua",
+        "src/authority/cutscene.lua",
+        "src/client/cutscene_play.lua"
+      ],
+      "name": {
+        "zh-CN": "权威演出沉没槽与全局过场同步屏障（AuthSink / CutsceneBarrier）",
+        "en": "Authority Presentation Sink & Locking Cutscene Sync Barrier"
+      },
+      "whyUnavoidable": {
+        "zh-CN": "原版脚本把状态修改、wait() 阻塞和全屏过场/转场动画交织在同一协程内，权威端无法直接删除原版演出而不破坏事件触发时序。",
+        "en": "Retail scripts interleave gameplay state mutations, coroutine wait() timing, and full-screen cutscenes in one coroutine; blindly skipping them breaks quest and phase triggers."
+      },
+      "narrowInterface": {
+        "zh-CN": "权威端用协程级 AuthSink 静默消化纯视觉/音频调用并保留逻辑时序；锁操作大过场（BossIntro、阶段转场、插画、回营、大地图）通过统一 Barrier/Consensus 状态机同步全员进度与跳过投票，由客机本地调用原版演出播放。",
+        "en": "Coroutine-scoped AuthSink absorbs pure visual/audio work on authority while preserving timing; locking cutscenes sync via unified Barrier/Consensus and replay natively on guests."
+      },
+      "invariants": {
+        "zh-CN": "转场协程自持锁不阻塞自身（防止堤丰等 Boss 阶段自死锁）；任何客机异常或掉线均由 D080 豁免安全放行，永不卡死整队。",
+        "en": "Cutscene entry coroutines never self-deadlock (e.g. Typhon transitions); offline/erroring seats are exempted under D080 so the party never wedges."
+      }
+    },
+    {
+      "id": "pres-mirror",
+      "introducedIn": "v0.0.3",
+      "evolvedIn": ["v0.1.0", "v0.1.1-next"],
+      "layer": "lua",
+      "decisions": "D097 · D099 · D122",
+      "files": [
+        "src/hack/pres_mirror.lua",
+        "src/client/pres_mirror.lua",
+        "src/hack/native_fx.lua"
+      ],
+      "name": {
+        "zh-CN": "通用呈现原语声明式镜像层（PresMirror / NativeFX）",
+        "en": "Unified Declarative Presentation Primitive Mirror (PresMirror)"
+      },
+      "whyUnavoidable": {
+        "zh-CN": "全游戏存在数百处战斗特效、局内剧情镜头与静态机关动画（如睡梦床、时间之镜、堡垒大门、宫殿力场、厄运降临），按演出函数名逐个手写白名单必然遗漏且沦为不可维护的 Hack。",
+        "en": "Hundreds of combat VFX, in-room story camera pans, and map-obstacle animations (DreamBed, TimeMirror, FortressDoor, PalaceForcefield, DoomAppearance) exist across retail scripts; per-function whitelisting is an unmaintainable hack."
+      },
+      "narrowInterface": {
+        "zh-CN": "以声明式原语表捕获引擎级可视化汇节点（全屏后处理、浮字/表情、动态 BGM/SFX、实体视觉、无害弹体/红圈，以及 v0.1.1-next 补齐的叙事镜头 PanCamera/FocusCamera 与地图静态物体 SetAlpha/SetAnimation/Destroy），直接经 ev2 交客机原版引擎执行。",
+        "en": "Declarative capture of engine-level visibility sinks (screen FX, overhead text, dynamic BGM/SFX, entity FX, harmless projectiles/reticles, plus narrative camera pans and map-obstacle visual state in v0.1.1-next) executed natively on guests."
+      },
+      "invariants": {
+        "zh-CN": "严格零出边（纯可见性汇节点，绝不回写共享玩法状态）；切房自动清零全部屏幕后处理、镜头锁与残余特效。",
+        "en": "Strictly zero outgoing write edges into gameplay state; room transitions automatically reset all screen FX, narrative camera locks, and transient effects."
+      }
+    },
+    {
+      "id": "native-steam-headless",
+      "introducedIn": "v0.1.0",
+      "evolvedIn": [],
+      "layer": "native",
+      "decisions": "D108 · D111 · D112",
+      "files": [
+        "native/steam-bridge/",
+        "native/headless/loader.patch",
+        "src/net/steam_transport.lua",
+        "src/net/steam_lobby.lua"
+      ],
+      "name": {
+        "zh-CN": "原生 Steam SDR 中继与后台无头权威钩子（C++20）",
+        "en": "Native Steam SDR Transport & Headless Authority Hooks (C++20)"
+      },
+      "whyUnavoidable": {
+        "zh-CN": "原版《哈迪斯 II》未向 Lua 暴露 Steamworks 大厅/SDR 中继接口，且 DX12 窗口最小化或遮挡后会暂停主循环，闭源客户端也无法直接编译为无界面独立服务端。",
+        "en": "Retail Hades II does not expose Steam Lobby/SDR APIs to Lua, pauses its DX12 loop when minimized, and cannot be recompiled as a headless dedicated server from source."
+      },
+      "narrowInterface": {
+        "zh-CN": "通过 Hell2Modding 编译期补丁暴露 Steam Lobby/SDR 传输原语（h2t_steam_*，与 TCP 共享统一非阻塞流接口）以及安全无头钩子（H1 ALLOW_WARP、H2 NO_MINIMIZE_PAUSE + 320×180 SW_HIDE），零拆壳、零绕过 DRM。",
+        "en": "Compile-time Hell2Modding extensions exposing Steam Lobby/SDR primitives (h2t_steam_*, sharing the same stream contract as TCP) and safe headless hooks (H1 ALLOW_WARP, H2 NO_MINIMIZE_PAUSE + hidden 320×180). Zero DRM bypass."
+      },
+      "invariants": {
+        "zh-CN": "实机验证 0 可见权威窗稳定 60.0 FPS 通过全主线 15 章含真结局 3D 击杀演出；未验证的引擎裁剪开关（如 /skipzpass）严禁默认开启。",
+        "en": "Verified steady 60.0 FPS with 0 visible host windows across all 15 chapters including the true-ending 3D kill; unverified engine culling flags remain disabled by default."
+      }
+    },
+    {
+      "id": "per-seat-appearance",
+      "introducedIn": "v0.1.0",
+      "evolvedIn": [],
+      "layer": "lua",
+      "decisions": "D120",
+      "files": [
+        "src/hack/appearance.lua",
+        "src/client/appearance.lua"
+      ],
+      "name": {
+        "zh-CN": "每席原版礼服贴图与描边辨识适配器（Appearance）",
+        "en": "Per-Seat Retail Costume Texture & Outline Adapter"
+      },
+      "whyUnavoidable": {
+        "zh-CN": "原版游戏只有一套主角模型与默认贴图，多人同屏混战时无法快速分辨自己与队友，且模组坚持不分发任何原版美术资产。",
+        "en": "Stock Hades II renders one Melinoe mesh/texture set, making 2–4 players indistinguishable in chaotic fights, while the mod refuses to redistribute retail art assets."
+      },
+      "narrowInterface": {
+        "zh-CN": "通过原生 SetThingProperty(GrannyTexture) 与 AddOutline 复用玩家本机正版自带的 9 套贴图（默认装 + 8 套阿剌克涅礼服）并附每席描边色与脚底席位环，经 snap2 元数据同步。",
+        "en": "Reuses 9 local retail textures (default + 8 Arachne dresses) via native SetThingProperty(GrannyTexture) and AddOutline with per-seat rings synced in snap2."
+      },
+      "invariants": {
+        "zh-CN": "局内拾取真实阿剌克涅祝福礼服时自动让位给原版祝福效果（Trait precedence），不影响任何武器动画与数值。",
+        "en": "Automatically yields to real in-run Arachne boon traits with zero impact on weapon animations or stats."
+      }
+    }
+  ]
+}

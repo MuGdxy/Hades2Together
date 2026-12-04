@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#101613">
   <title>Tech: Minimal Sync Computation Graph | Hades2Together</title>
   <link rel="stylesheet" href="../assets/site.css?v=m0-2">
-  <link rel="stylesheet" href="./tech.css?v=m0-3">
-  <script type="module" src="./tech.js?v=m0-6"></script>
+  <link rel="stylesheet" href="./tech.css?v=v010-2">
+  <script type="module" src="./tech.js?v=v010-2"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
@@ -23,6 +23,7 @@
         <a href="#theory" data-t="navTheory">Minimal Sync</a>
         <a href="#explorer" data-t="navExplorer">Graph Explorer</a>
         <a href="#visual" data-t="navVisual">Visibility Subgraph</a>
+        <a href="#adapters" data-t="navAdapters">Narrow Adapters</a>
         <a id="nav-milestones-link" href="../milestones/" data-t="navMilestones">M0 Milestones</a>
       </nav>
       <div class="languages" role="group" aria-label="Language">
@@ -42,6 +43,7 @@
         <div class="hero-actions">
           <a class="button button-primary" href="#explorer" data-t="heroCtaExplorer">Open interactive graph explorer</a>
           <a class="button button-secondary" href="#visual" data-t="heroCtaVisual">Visibility-only subgraph (479 scripts)</a>
+          <a class="button button-secondary" href="#adapters" data-t="heroCtaAdapters">Narrow-interface adapters &amp; releases</a>
           <a class="button button-secondary" href="#theory" data-t="heroCtaTheory">Read theory &amp; benchmarks</a>
         </div>
         <dl class="hero-stats">
@@ -404,6 +406,27 @@
             </table>
           </div>
         </div>
+      </section>
+
+      <section id="adapters" class="tech-section" aria-labelledby="adapters-title">
+        <div class="section-head">
+          <p class="eyebrow" data-t="adaptersEyebrow">MODULE D · ZERO-HACK CONSTITUTION &amp; NARROW-INTERFACE ADAPTER LEDGER (D122)</p>
+          <h2 id="adapters-title" data-t="adaptersTitle">Mechanized Narrow-Interface Adapters &amp; Release Provenance</h2>
+          <p class="section-intro" data-t="adaptersIntro">Hades2Together rejects ad-hoc hacks, per-room special cases, and hardcoded cutscene whitelists. Every engine adaptation required by the closed-source Hades II runtime must live inside a small, orthogonal mechanism with a narrow interface, explicit invariants, and documented release provenance.</p>
+        </div>
+
+        <article class="callout-card">
+          <p class="feature-tag" data-t="adaptersRuleTag">D122 · ZERO-HACK ENGINEERING CONSTITUTION</p>
+          <h3 data-t="adaptersRuleTitle">Root-Cause Only · Mechanized Narrow Interfaces · Mandatory Necessity Docs</h3>
+          <p data-t="adaptersRuleBody">1) Never patch individual rooms, bosses, or cutscenes—fix the underlying mechanism or general primitive layer. 2) Confine unavoidable closed-source engine adaptations to narrow, documented boundaries (src/hack/ and native/). 3) Every adapter must document WHY it cannot be avoided (e.g., closed-source Hades II engine cannot be modified) and which release introduced it.</p>
+        </article>
+
+        <div class="adapters-toolbar">
+          <div class="vp-cat-bar" id="adapters-rel-bar" role="group" aria-label="Filter adapters by release"></div>
+          <span class="live-status" id="adapters-count" aria-live="polite">Loading adapters.json…</span>
+        </div>
+
+        <div id="adapters-grid" class="adapters-grid"></div>
       </section>
     </div>
   </main>

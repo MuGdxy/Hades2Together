@@ -8,13 +8,15 @@ const copy = {
     navTheory: "Minimal Sync",
     navExplorer: "Graph Explorer",
     navVisual: "Visibility Subgraph",
-    navMilestones: "M0 Milestones",
+    navAdapters: "Narrow Adapters",
+    navMilestones: "Live Proof",
     back: "Back to downloads",
     heroEyebrow: "TECH DEEP DIVE · COMPUTATION-GRAPH MINIMAL SYNCHRONIZATION",
     heroTitle: "Minimal Synchronization via Computation Graph",
     heroDesc: "Formalizing Hades II co-op as a single minimal-synchronization problem on the program computation graph: Class 1/2/3 shared-state ordering, deadline-aware min-cost flow streaming, runtime conflict-graph checking, and collection & abstraction of visibility-only sink primitives executed directly on the guest's native engine.",
     heroCtaExplorer: "Open interactive graph explorer",
     heroCtaVisual: "Visibility-only subgraph (479 scripts)",
+    heroCtaAdapters: "Narrow-interface adapters & releases",
     heroCtaTheory: "Read theory & benchmarks",
     statNodesLabel: "Traced nodes (112 actions · 836 states · 6 sync points)",
     statEdgesLabel: "Edges (113 mem_fence · 279 conflicts · 1,822 R/W)",
@@ -223,6 +225,23 @@ const copy = {
     vpDetailStatus: "Current status",
     vpDetailStrategy: "Minimal sync cut & native sink execution",
     vpCount: (shown, total) => `Showing ${shown} / ${total} primitives`,
+    adaptersEyebrow: "MODULE D · ZERO-HACK CONSTITUTION & NARROW-INTERFACE ADAPTER LEDGER (D122)",
+    adaptersTitle: "Mechanized Narrow-Interface Adapters & Release Provenance",
+    adaptersIntro: "Hades2Together rejects ad-hoc hacks, per-room special cases, and hardcoded cutscene whitelists. Every engine adaptation forced by the closed-source Hades II runtime must live inside a documented, orthogonal mechanism with a narrow interface and clear release provenance.",
+    adaptersRuleTag: "D122 · ZERO-HACK ENGINEERING CONSTITUTION",
+    adaptersRuleTitle: "Root-Cause Only · Mechanized Narrow Interfaces · Documented Necessity",
+    adaptersRuleBody: "1) Never patch individual rooms, bosses, or cutscenes—fix the underlying mechanism or general primitive layer. 2) Confine unavoidable closed-source engine adaptations to narrow, orthogonal boundaries (src/hack/ & native/). 3) Explicitly document why each adapter is unavoidable (e.g., closed-source Hades II engine cannot be modified) and which release introduced it.",
+    adaptersAllReleases: "All releases",
+    adaptersCount: (shown, total) => `Showing ${shown} / ${total} mechanized adapter boundaries`,
+    adaptersFailed: "Could not load adapters.json.",
+    adaptersIntroduced: "Introduced",
+    adaptersEvolved: "Evolved",
+    adaptersLayerLua: "Lua Narrow Boundary (src/hack)",
+    adaptersLayerNative: "C++20 Native Bridge (d3d12.dll)",
+    adaptersWhyLabel: "Why Unavoidable (Closed-Source Constraint)",
+    adaptersInterfaceLabel: "Narrow Interface & Mechanism",
+    adaptersInvariantsLabel: "Invariants & Regression Gate",
+    adaptersFilesLabel: "Boundary Files",
   },
   "zh-CN": {
     pageTitle: "技术分享：基于计算图的最小同步｜Hades2Together",
@@ -231,13 +250,15 @@ const copy = {
     navTheory: "最小同步理论",
     navExplorer: "计算图浏览器",
     navVisual: "纯可见性子图",
-    navMilestones: "M0 剧情里程碑",
+    navAdapters: "机制化适配总账",
+    navMilestones: "全流程实机",
     back: "返回下载页",
     heroEyebrow: "技术分享 · 基于计算图的最小同步",
     heroTitle: "基于计算图的最小同步",
     heroDesc: "将《哈迪斯 II》联机统一建模为同一个程序计算图上的最小同步问题：以 1/2/3 类读写集划分、带期限最小费用流串流与运行时冲突图保障可串行化，并对 479 个原版脚本中的纯可见性汇节点（呈现原语）完成收集与抽象，直接交还原版引擎执行。",
     heroCtaExplorer: "进入交互式计算图浏览器",
     heroCtaVisual: "纯可见性子图（479 脚本）",
+    heroCtaAdapters: "机制化窄接口适配总账",
     heroCtaTheory: "阅读理论与实测数据",
     statNodesLabel: "真实追踪节点（112 行为 · 836 状态 · 6 同步点）",
     statEdgesLabel: "真实依赖边（113 mem_fence · 279 冲突 · 1,822 读写）",
@@ -446,6 +467,23 @@ const copy = {
     vpDetailStatus: "当前进展",
     vpDetailStrategy: "最小同步切面与原生汇节点执行",
     vpCount: (shown, total) => `当前显示 ${shown} / ${total} 项原语`,
+    adaptersEyebrow: "模块 D · 零 Hack 工程宪法与机制化窄接口适配总账（D122）",
+    adaptersTitle: "机制化窄接口适配文档与发行版演进账本",
+    adaptersIntro: "Hades2Together 拒绝任何零散 Hack、单房间特判与逐演出手工白名单。所有因《哈迪斯 II》闭源引擎约束而必须存在的适配层，必须收束为成体系、正交的极窄接口，并显式文档化其不可替代的必要性与引入发行版。",
+    adaptersRuleTag: "D122 · 开发铁律：不接受任何 Hack，只能治本",
+    adaptersRuleTitle: "只做治本 · 成体系极窄接口 · 强制显式文档化必要性",
+    adaptersRuleBody: "1) 严禁针对单个房间、Boss 或演出名打补丁，必须追到机制层与通用原语层一次性治本；2) 所有必要的底层适配必须集中在有限正交的窄接口体系中（src/hack/ 与 native/）；3) 每一条适配都必须写明为何无法绕开（例如《哈迪斯 II》闭源引擎源代码无法修改）以及是在哪个发行版引入的。",
+    adaptersAllReleases: "全部发行版",
+    adaptersCount: (shown, total) => `当前显示 ${shown} / ${total} 个机制化窄接口边界`,
+    adaptersFailed: "读取 adapters.json 失败。",
+    adaptersIntroduced: "引入版本",
+    adaptersEvolved: "后续演进",
+    adaptersLayerLua: "Lua 窄接口边界（src/hack）",
+    adaptersLayerNative: "C++20 原生桥接（d3d12.dll）",
+    adaptersWhyLabel: "必要性说明（原版闭源约束）",
+    adaptersInterfaceLabel: "极窄机制化接口",
+    adaptersInvariantsLabel: "不变量与测试门禁",
+    adaptersFilesLabel: "边界模块文件",
   },
 };
 
@@ -621,6 +659,9 @@ function applyTranslations() {
   }
   if (vpData) {
     renderVisualPrimitives();
+  }
+  if (adaptersData) {
+    renderAdapters();
   }
 }
 
@@ -2463,6 +2504,136 @@ async function loadVisualPrimitives() {
   }
 }
 
+// ------------------------------------------------------------------ Module D: Narrow Adapters (D122)
+
+let adaptersData = null;
+let adaptersReleaseFilter = "all";
+
+function renderAdapters() {
+  if (!adaptersData) return;
+  const strings = copy[language];
+  const relBar = $("adapters-rel-bar");
+  const grid = $("adapters-grid");
+  const countEl = $("adapters-count");
+  if (!relBar || !grid) return;
+
+  const list = adaptersData.adapters || [];
+  const releases = adaptersData.releases || [];
+
+  relBar.replaceChildren();
+  const mkPill = (value, label) => {
+    const btn = el("button", label, "vp-pill");
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(adaptersReleaseFilter === value));
+    btn.addEventListener("click", () => {
+      adaptersReleaseFilter = value;
+      renderAdapters();
+    });
+    return btn;
+  };
+  relBar.append(mkPill("all", `${strings.adaptersAllReleases} (${list.length})`));
+  for (const rel of releases) {
+    const n = list.filter(
+      (a) => a.introducedIn === rel || (a.evolvedIn || []).includes(rel),
+    ).length;
+    relBar.append(mkPill(rel, `${rel} (${n})`));
+  }
+
+  const filtered =
+    adaptersReleaseFilter === "all"
+      ? list
+      : list.filter(
+          (a) =>
+            a.introducedIn === adaptersReleaseFilter ||
+            (a.evolvedIn || []).includes(adaptersReleaseFilter),
+        );
+
+  if (countEl) {
+    countEl.textContent = strings.adaptersCount(filtered.length, list.length);
+  }
+
+  grid.replaceChildren();
+  for (const a of filtered) {
+    const card = el("article", "", "detail-card adapter-card");
+    const head = el("div", "", "adapter-head");
+    const badges = el("div", "", "adapter-badges");
+    badges.append(
+      el("span", `${strings.adaptersIntroduced}: ${a.introducedIn}`, "adapter-ver-badge"),
+    );
+    if (Array.isArray(a.evolvedIn) && a.evolvedIn.length) {
+      badges.append(
+        el(
+          "span",
+          `${strings.adaptersEvolved}: ${a.evolvedIn.join(" · ")}`,
+          "adapter-evolve-badge",
+        ),
+      );
+    }
+    badges.append(
+      el(
+        "span",
+        a.layer === "native" ? strings.adaptersLayerNative : strings.adaptersLayerLua,
+        `adapter-layer-badge layer-${a.layer}`,
+      ),
+    );
+    if (a.decisions) {
+      badges.append(el("span", a.decisions, "adapter-dec-badge"));
+    }
+    head.append(badges);
+    card.append(head);
+
+    card.append(el("h3", a.name?.[language] || a.name?.en || a.id));
+
+    const dl = el("dl", "", "adapter-dl");
+    const addRow = (dtText, ddText, cls) => {
+      const wrap = el("div", "", cls || "");
+      wrap.append(el("dt", dtText), el("dd", ddText));
+      dl.append(wrap);
+    };
+    addRow(
+      strings.adaptersWhyLabel,
+      a.whyUnavoidable?.[language] || a.whyUnavoidable?.en || "",
+      "adapter-row-why",
+    );
+    addRow(
+      strings.adaptersInterfaceLabel,
+      a.narrowInterface?.[language] || a.narrowInterface?.en || "",
+    );
+    addRow(
+      strings.adaptersInvariantsLabel,
+      a.invariants?.[language] || a.invariants?.en || "",
+    );
+    if (Array.isArray(a.files) && a.files.length) {
+      const wrap = el("div", "", "adapter-row-files");
+      wrap.append(el("dt", strings.adaptersFilesLabel));
+      const dd = el("dd");
+      for (const f of a.files) {
+        dd.append(el("code", f, "adapter-file-pill"));
+      }
+      wrap.append(dd);
+      dl.append(wrap);
+    }
+    card.append(dl);
+    grid.append(card);
+  }
+}
+
+async function loadAdapters() {
+  try {
+    const res = await fetch(new URL("./adapters.json?v=v010-2", import.meta.url), {
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (!Array.isArray(data.adapters)) throw new Error("Invalid adapters.json");
+    adaptersData = data;
+    renderAdapters();
+  } catch (err) {
+    const countEl = $("adapters-count");
+    if (countEl) countEl.textContent = `${t("adaptersFailed")} (${err.message || err})`;
+  }
+}
+
 // ------------------------------------------------------------------ init
 async function init() {
   for (const btn of document.querySelectorAll("[data-language]")) {
@@ -2534,6 +2705,7 @@ async function init() {
   applyTranslations();
   resizeCanvas();
   loadVisualPrimitives();
+  loadAdapters();
 
   try {
     const res = await fetch(new URL("./graph.json", import.meta.url), {

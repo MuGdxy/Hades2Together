@@ -1211,3 +1211,135 @@
   .scan-stats { grid-template-columns: 1fr; }
   .scan-stats div + div { border-left: 0; border-top: 1px solid #2e4237; padding-left: 0; padding-top: .75rem; }
 }
+
+/* ---------------- Module D: Narrow-Interface Adapter Ledger (D122) ---------------- */
+.adapters-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem 1rem;
+  margin-bottom: 1.2rem;
+  padding: .85rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: .46rem;
+  background: #141f1a;
+}
+
+.adapters-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.15rem;
+}
+
+.adapter-card {
+  display: flex;
+  flex-direction: column;
+  gap: .65rem;
+  min-width: 0;
+}
+
+.adapter-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+
+.adapter-ver-badge,
+.adapter-evolve-badge,
+.adapter-layer-badge,
+.adapter-dec-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: .18rem .58rem;
+  border-radius: 999px;
+  font-size: .75rem;
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+
+.adapter-ver-badge {
+  background: rgba(228, 189, 132, 0.18);
+  border: 1px solid #9e7f4e;
+  color: var(--gold);
+}
+
+.adapter-evolve-badge {
+  background: #162620;
+  border: 1px solid #355444;
+  color: var(--mint);
+}
+
+.adapter-layer-badge.layer-lua {
+  background: #1a2433;
+  border: 1px solid #3c5d85;
+  color: #9ecbff;
+}
+
+.adapter-layer-badge.layer-native {
+  background: #301f1b;
+  border: 1px solid #8a4a38;
+  color: #ffb89e;
+}
+
+.adapter-dec-badge {
+  background: #131c18;
+  border: 1px solid #2e4036;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.adapter-dl {
+  display: grid;
+  gap: .6rem;
+  margin: .2rem 0 0;
+}
+
+.adapter-dl > div {
+  padding: .65rem .8rem;
+  border-radius: .35rem;
+  border: 1px solid #273830;
+  background: #101814;
+}
+
+.adapter-dl > div.adapter-row-why {
+  border-left: 3px solid var(--gold);
+}
+
+.adapter-dl dt {
+  font-size: .78rem;
+  font-weight: 740;
+  color: var(--gold);
+  margin-bottom: .22rem;
+  letter-spacing: .02em;
+}
+
+.adapter-dl dd {
+  margin: 0;
+  font-size: .88rem;
+  color: #d6dfd5;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.adapter-row-files dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin-top: .25rem;
+}
+
+.adapter-file-pill {
+  display: inline-block;
+  padding: .14rem .48rem;
+  border-radius: .28rem;
+  border: 1px solid #31473c;
+  background: #16221c;
+  color: var(--mint);
+  font-size: .77rem;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+@media (max-width: 58rem) {
+  .adapters-grid { grid-template-columns: 1fr; }
+}
