@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101613">
   <title>Launcher Guide: GUI &amp; CLI Reference | Hades2Together</title>
-  <link rel="stylesheet" href="../assets/site.css?v=m0-7">
-  <link rel="stylesheet" href="./launcher.css?v=010-3">
-  <script type="module" src="./launcher.js?v=010-3"></script>
+  <link rel="stylesheet" href="../assets/site.css?v=m0-9">
+  <link rel="stylesheet" href="./launcher.css?v=010-4">
+  <script type="module" src="./launcher.js?v=010-4"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
@@ -20,8 +20,8 @@
       </a>
       <nav aria-label="Launcher guide navigation">
         <a id="nav-home-link" href="../" data-t="navHome">Downloads</a>
-        <a href="#workflows" data-t="navWorkflows">GUI × CLI Guide</a>
-        <a href="#cli-ref" data-t="navCliRef">CLI Reference</a>
+        <a href="#workflows" data-t="navWorkflows">Launcher Guide</a>
+        <a href="#cli-ref" class="cli-only" data-t="navCliRef">CLI Reference</a>
         <a id="nav-tech-link" href="../tech/" data-t="navTech">Tech</a>
         <a id="nav-milestones-link" href="../milestones/" data-t="navMilestones">M0 Milestones</a>
       </nav>
@@ -39,8 +39,12 @@
         <p class="eyebrow" data-t="heroEyebrow">V0.1.0 LAUNCHER · RUST + TAURI 2 · CLI-FIRST</p>
         <h1 id="launcher-title" data-t="heroTitle">Launcher Guide: GUI Screenshots &amp; Matching CLI Commands</h1>
         <p class="launcher-hero-desc" data-t="heroDesc"></p>
-        <div class="hero-actions">
+        <div class="hero-actions hero-actions-bar">
           <a class="button button-primary button-hero-dl" id="hero-download-link" href="https://github.com/MuGdxy/Hades2Together/releases" target="_blank" rel="noopener noreferrer" data-t="heroDownloadCta">Download Now</a>
+          <label class="cli-toggle-pill" for="toggle-show-cli">
+            <input type="checkbox" id="toggle-show-cli">
+            <span data-t="toggleCliLabel">Show CLI commands (for developers &amp; AI Agents)</span>
+          </label>
         </div>
         <div class="quick-jumps" aria-label="Jump to workflow">
           <a class="jump-pill" href="#wf-room"><span class="jump-num">01</span><span data-t="jump1"></span></a>
@@ -98,7 +102,7 @@
                 <li data-t="w1Note3"></li>
               </ul>
             </div>
-            <div class="cli-pane">
+            <div class="cli-pane cli-only">
               <div class="pane-label">
                 <span data-t="cliPaneLabel"></span>
                 <span class="pane-sub">h2t room &lt;host|invite|join|parse-uri&gt;</span>
@@ -148,7 +152,7 @@ h2t room join --uri "steam://joinlobby/1145350/109775241000000001/76561198000000
                 <li data-t="w2Note3"></li>
               </ul>
             </div>
-            <div class="cli-pane">
+            <div class="cli-pane cli-only">
               <div class="pane-label">
                 <span data-t="cliPaneLabel"></span>
                 <span class="pane-sub">h2t agent &lt;presets|launch-plan&gt;</span>
@@ -201,7 +205,7 @@ h2t agent launch-plan --preset guide-veteran --ai-high-graphics --ai-audio --jso
                 <li data-t="w3Note3"></li>
               </ul>
             </div>
-            <div class="cli-pane">
+            <div class="cli-pane cli-only">
               <div class="pane-label">
                 <span data-t="cliPaneLabel"></span>
                 <span class="pane-sub">h2t agent runtime &lt;check|install&gt;</span>
@@ -253,7 +257,7 @@ h2t agent runtime install --runtime antigravity --yes</pre>
                 <li data-t="w4Note3"></li>
               </ul>
             </div>
-            <div class="cli-pane">
+            <div class="cli-pane cli-only">
               <div class="pane-label">
                 <span data-t="cliPaneLabel"></span>
                 <span class="pane-sub">h2t appearance &lt;list|set&gt;</span>
@@ -302,7 +306,7 @@ h2t appearance set --costume arachne_d --tint "#C084FC" --seat-ring true</pre>
                 <li data-t="w5Note3"></li>
               </ul>
             </div>
-            <div class="cli-pane">
+            <div class="cli-pane cli-only">
               <div class="pane-label">
                 <span data-t="cliPaneLabel"></span>
                 <span class="pane-sub">h2t voice &lt;list|validate|import|fetch|equip&gt;</span>
@@ -354,7 +358,7 @@ h2t voice equip starlight_catgirl --playback-mode agents_only</pre>
                 <li data-t="w6Note3"></li>
               </ul>
             </div>
-            <div class="cli-pane">
+            <div class="cli-pane cli-only">
               <div class="pane-label">
                 <span data-t="cliPaneLabel"></span>
                 <span class="pane-sub">h2t memory / h2t debug</span>
@@ -383,7 +387,7 @@ h2t debug report --profile developer --mode autofix-pr --upload yes --report "..
       </section>
 
       <!-- Complete CLI Reference Matrix -->
-      <section id="cli-ref" class="ref-section" aria-labelledby="ref-title">
+      <section id="cli-ref" class="ref-section cli-only" aria-labelledby="ref-title">
         <p class="eyebrow" data-t="refEyebrow"></p>
         <h2 id="ref-title" data-t="refTitle"></h2>
         <p class="section-intro" data-t="refIntro"></p>

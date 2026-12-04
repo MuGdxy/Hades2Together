@@ -5,6 +5,46 @@ body {
   overflow-x: clip;
 }
 
+/* Default GUI-only mode for ordinary players; CLI revealed when #toggle-show-cli is checked */
+body:not(.show-cli) .cli-only {
+  display: none !important;
+}
+
+.hero-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 20px;
+}
+
+.cli-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 15px;
+  border-radius: 999px;
+  border: 1px solid rgba(228, 189, 132, 0.32);
+  background: rgba(18, 27, 22, 0.82);
+  color: var(--text, #eef1ec);
+  font-size: 0.9rem;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.cli-toggle-pill:hover {
+  border-color: var(--gold, #e4bd84);
+  background: rgba(228, 189, 132, 0.12);
+}
+
+.cli-toggle-pill input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: #3dd68c;
+  cursor: pointer;
+  margin: 0;
+}
+
 .launcher-hero {
   position: relative;
   padding: 26px 0 28px;
@@ -188,11 +228,19 @@ body {
 
 .workflow-pair {
   display: grid;
-  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 22px;
   align-items: start;
   width: 100%;
   min-width: 0;
+}
+
+body.show-cli .workflow-pair {
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
+}
+
+body:not(.show-cli) .shot-frame {
+  max-width: 920px;
 }
 
 .gui-pane,
@@ -457,7 +505,8 @@ body {
   .principle-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .workflow-pair {
+  .workflow-pair,
+  body.show-cli .workflow-pair {
     grid-template-columns: minmax(0, 1fr);
   }
   .exit-grid {

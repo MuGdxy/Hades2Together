@@ -2,17 +2,18 @@ import { buildStateHash, getInitialLanguage, saveLanguage } from "../assets/spoi
 
 const copy = {
   en: {
-    pageTitle: "Launcher Guide: GUI & CLI Reference | Hades2Together",
+    pageTitle: "Launcher Guide | Hades2Together",
     skip: "Skip to content",
     navHome: "Downloads",
-    navWorkflows: "GUI × CLI Guide",
+    navWorkflows: "Launcher Guide",
     navCliRef: "CLI Reference",
     navTech: "Tech",
     navMilestones: "M0 Milestones",
     back: "Back to downloads",
-    heroEyebrow: "V0.1.0 LAUNCHER · RUST + TAURI 2 · CLI-FIRST",
-    heroTitle: "Launcher Guide: GUI Screenshots & Matching CLI Commands",
-    heroDesc: "Every button in the Hades2Together desktop launcher calls the exact same Rust h2t-core logic as the standalone h2t CLI. Human players get one-click dark-gold controls; personal AI Agents get deterministic Unix subcommands with --json output and complete --help.",
+    heroEyebrow: "V0.1.0 DESKTOP LAUNCHER",
+    heroTitle: "Hades2Together Launcher Guide",
+    heroDesc: "Click-to-play desktop launcher for Steam co-op, AI companion presets, 9 retail costumes, open voice packs, and self-healing bug reports. Check \"Show CLI commands\" anytime if you use terminal scripts or personal AI Agents.",
+    toggleCliLabel: "Show CLI commands (developers & AI Agents)",
     heroDownloadCta: "Download for {os}",
     heroDownloadReady: "Download for {os} ({tag})",
     heroDownloadFallback: "Download {tag}",
@@ -134,17 +135,18 @@ const copy = {
     sourceAction: "Source on GitHub",
   },
   "zh-CN": {
-    pageTitle: "启动器使用指南：GUI 截图与 CLI 命令对照｜Hades2Together",
+    pageTitle: "启动器使用指南｜Hades2Together",
     skip: "跳到主要内容",
     navHome: "返回下载页",
-    navWorkflows: "GUI × CLI 教程",
+    navWorkflows: "使用指南",
     navCliRef: "CLI 命令速查",
     navTech: "技术分享",
     navMilestones: "M0 剧情验收",
     back: "返回下载页",
-    heroEyebrow: "V0.1.0 跨平台启动器 · RUST + TAURI 2 · CLI-FIRST",
-    heroTitle: "启动器使用方法：GUI 图形界面 × CLI 对应命令",
-    heroDesc: "Hades2Together 桌面启动器的每一个按钮，底层都与独立 `h2t` 命令行工具调用同一套 Rust `h2t-core` 核心逻辑。人类玩家可直接点按暗金界面开黑；你的个人 Agent 也能通过标准 Unix 子命令、`--json` 输出与完备 `--help` 实现全自动配置与入房。",
+    heroEyebrow: "V0.1.0 跨平台桌面启动器",
+    heroTitle: "Hades2Together 启动器使用指南",
+    heroDesc: "打开桌面启动器即可一键完成 Steam 好友开黑、选择 AI 搭档人格、更换 9 套原版礼服与声线包。如果你是开发者或需要个人 Agent 通过命令行操作，可随时勾选下方显示 CLI 命令。",
+    toggleCliLabel: "显示 CLI 命令行（供开发者 / 个人 Agent）",
     heroDownloadCta: "立即下载 {os} 版",
     heroDownloadReady: "立即下载 {os} 版（{tag}）",
     heroDownloadFallback: "立即下载 {tag}",
@@ -274,6 +276,23 @@ const lightbox = document.getElementById("shot-lightbox");
 const lightboxImg = document.getElementById("shot-lightbox-img");
 const lightboxTitle = document.getElementById("shot-lightbox-title");
 const lightboxClose = document.getElementById("shot-lightbox-close");
+const cliToggle = document.getElementById("toggle-show-cli");
+
+function setShowCli(enabled) {
+  const on = Boolean(enabled);
+  document.body.classList.toggle("show-cli", on);
+  if (cliToggle) cliToggle.checked = on;
+}
+
+if (cliToggle) {
+  cliToggle.addEventListener("change", () => {
+    setShowCli(cliToggle.checked);
+  });
+}
+
+// Default to clean GUI-only view unless explicitly enabled via checkbox or ?cli=1
+const initialShowCli = new URLSearchParams(location.search).get("cli") === "1";
+setShowCli(initialShowCli);
 
 let currentLang = getInitialLanguage();
 
