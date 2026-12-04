@@ -10,9 +10,12 @@ local CONFIG_KEYS = {
     "diagnostics", "scale", "webEnabled", "webBind", "webPort",
     "authorityPresentation", "aggroLastAttacker", "seatContextRepresentative",
     "seatAppearance", "seatRing",
+    "steamEnabled", "steamVirtualPort", "steamLobbyType",
   },
   summary = {
-    "role", "bindAddress", "playerPort", "webEnabled", "webBind", "webPort",
+    "role", "bindAddress", "playerPort", "transport",
+    "steamEnabled", "steamVirtualPort", "steamLobbyType", "steamHostId", "steamAutoLobby",
+    "webEnabled", "webBind", "webPort",
     "maxPlayers", "exitVoteSeconds", "runClearSeconds", "worldBuySeconds",
     "roomSyncTimeout", "roomSyncIdleSeconds", "cutsceneTimeout",
     "followTimeout", "presenceSuspectSeconds", "presenceOfflineSeconds",
@@ -31,6 +34,17 @@ local cfg = {
   playerPort = 27780, -- Shared by play and the live authority. false disables player networking.
   bindAddress = "127.0.0.1", -- Set to the authority's LAN address for remote players.
   serverAddress = "127.0.0.1", -- play connects here.
+  -- D108: Steam Lobby + Friends Invite + Valve SDR relay transport.
+  -- transport = "tcp" (default) | "steam". When steamEnabled is true and Steam
+  -- is logged in, the authority also listens on Steam P2P (steamVirtualPort) so
+  -- local loopback clients and remote Steam friends can connect simultaneously.
+  -- Degrades 100% transparently to TCP when Steam is absent or offline.
+  transport = "tcp",
+  steamEnabled = true,
+  steamVirtualPort = 0,
+  steamLobbyType = "friends_only", -- "friends_only" | "private" | "public"
+  steamHostId = nil, -- optional host steamId64 string when transport == "steam"
+  steamAutoLobby = false, -- authority creates a Steam lobby automatically on startup when true
   allowWatch = false, -- Test only: accept seatless read-only view connections (tools/trace).
   playerName = "Player",
   maxPlayers = 4,

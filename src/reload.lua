@@ -13,6 +13,7 @@ local playerServer
 local playerClient
 local playerClock
 local playerError
+local steamLobby
 local webServer
 local webError
 local nextPlayerUpdate = 0
@@ -136,11 +137,13 @@ local function candidateRuntime()
     if config.role == "play" then
       candidate.Play = env.import("client/play.lua")
       candidate.Client = env.import("client/connection.lua")
+      candidate.SteamLobby = env.import("net/steam_lobby.lua")
       assert(type(candidate.Play.new) == "function" and type(candidate.Play.step) == "function",
         "client/play.lua is missing new or step")
       assert(type(candidate.Client.connect) == "function", "client/connection.lua is missing connect")
     else
       candidate.Server = env.import("authority/server.lua")
+      candidate.SteamLobby = env.import("net/steam_lobby.lua")
       assert(type(candidate.Server.live) == "function" and type(candidate.Server.step) == "function",
         "authority/server.lua is missing live or step")
     end
@@ -203,6 +206,9 @@ local function frame()
   local now = playerClock and playerClock() or os.clock()
   local hostActors
   if playerServer then
+    if steamLobby and type(steamLobby.poll) == "function" then
+      pcall(steamLobby.poll, steamLobby)
+    end
     local ok, result = pcall(stepServer, now)
     if not ok and result ~= playerError then
       rom.log.warning("[Hades2Together] player network failed: " .. tostring(result))
@@ -249,10 +255,18 @@ end
 
 local function startPlayers()
   local socket = require("socket")
+  if config.steamEnabled ~= false and active.SteamLobby
+    and type(rom) == "table" and type(rom.data) == "table" and type(rom.data.h2t_steam_available) == "function" then
+    steamLobby = active.SteamLobby.new({
+      virtualPort = config.steamVirtualPort or 0,
+      maxPlayers = config.maxPlayers or 4,
+      lobbyType = config.steamLobbyType or "friends_only",
+    })
+  end
   if config.role == "play" then
     playerClient = active.Play.new(socket, config, function(line)
       rom.log.info("[H2T-play] " .. line)
-    end)
+    end, { lobby = steamLobby })
     -- D039/D037: the one guest entry for an exit vote (prompt buttons, the
     -- refused local door use, the test CLI probe).
     public.exitVote = function(op, door)
@@ -305,8 +319,18 @@ local function startPlayers()
       return playerClient.client:cutscene(idOrOp, op)
     end
   else
-    playerServer = assert(active.Server.live(socket, config.playerPort, gameState, config.bindAddress))
+    local steamOpts = config.steamEnabled ~= false and {
+      enabled = true,
+      virtualPort = config.steamVirtualPort or 0,
+    } or nil
+    playerServer = assert(active.Server.live(socket, config.playerPort, gameState, config.bindAddress, steamOpts))
     rom.log.info("[Hades2Together] player listener " .. (config.bindAddress or "127.0.0.1") .. ":" .. playerServer:port())
+    if playerServer.steamListener then
+      rom.log.info("[Hades2Together] steam SDR P2P listener ready vport=" .. tostring(playerServer.steamListener:port()))
+      if steamLobby and config.steamAutoLobby == true then
+        steamLobby:create(config.maxPlayers or 4, config.steamLobbyType or "friends_only")
+      end
+    end
   end
   playerClock = socket.gettime
 end
@@ -340,12 +364,16 @@ local function rebind(previous, candidate)
       game = gameState,
       control = control,
       server = playerServer,
+      steamLobby = steamLobby,
       config = config,
       menu = candidate.Menu,
       reloadInfo = pluginEnv.H2TReload,
       pluginPath = _PLUGIN and _PLUGIN.plugins_mod_folder_path or nil,
       clock = playerClock,
     })
+  end
+  if steamLobby and candidate.SteamLobby then
+    swap(steamLobby, previous and previous.SteamLobby, candidate.SteamLobby, "steamLobby")
   end
   if playerClient then
     swap(playerClient, previous and previous.Play, candidate.Play, "play")
@@ -415,6 +443,7 @@ local function syncAuthWeb(isStartup)
     game = gameState,
     control = control,
     server = playerServer,
+    steamLobby = steamLobby,
     config = config,
     menu = active.Menu,
     reloadInfo = pluginEnv.H2TReload,

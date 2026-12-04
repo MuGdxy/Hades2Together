@@ -254,6 +254,27 @@ UI.HTML = [===[<!doctype html>
     </section>
 
     <section class="panel">
+      <h2>Steam 好友联机与 SDR 中继（D108） <span id="steamBadge" class="badge muted">检测中…</span></h2>
+      <div class="row">
+        <select id="steamLobbyType">
+          <option value="friends_only">仅好友可加入 (friends_only)</option>
+          <option value="private">仅受邀可加入 (private)</option>
+          <option value="public">公开房间 (public)</option>
+        </select>
+        <button type="button" id="steamCreateBtn" class="primary">创建好友房</button>
+        <button type="button" id="steamInviteBtn">邀请 Steam 好友</button>
+        <button type="button" id="steamLeaveBtn" class="danger">离开房间</button>
+        <button type="button" id="steamRelayBtn">初始化 SDR 中继</button>
+      </div>
+      <div class="row">
+        <input type="text" id="steamJoinLobbyInput" placeholder="输入 Steam Lobby ID（如 109775241...）加入好友房">
+        <button type="button" id="steamJoinBtn">加入 Lobby</button>
+      </div>
+      <dl id="steamDl"></dl>
+      <pre id="steamOut" style="margin-top:8px;max-height:110px" hidden></pre>
+    </section>
+
+    <section class="panel">
       <h2>在线席位与名册 <span id="seatCount" class="muted-text"></span></h2>
       <div id="seatsWrap" class="cards"><p class="muted-text">等待读取…</p></div>
     </section>
@@ -408,6 +429,22 @@ UI.HTML = [===[<!doctype html>
 
       renderSeats(data);
 
+      const sm = data.steam || {};
+      const smAvail = sm.available === true;
+      $("steamBadge").textContent = smAvail ? ("已就绪 · " + (sm.state || "idle")) : "未检测到 Steam（TCP 正常可用）";
+      $("steamBadge").className = "badge " + (smAvail ? (sm.lobbyId ? "ok" : "warn") : "muted");
+      const smRelay = sm.relay || {};
+      const smMembers = Array.isArray(sm.members) ? sm.members.map((m) => (m.name || m.steamId64 || "?") + (m.owner ? " [房主]" : "")).join(", ") : "";
+      setDl("steamDl", [
+        ["Steam 可用性", smAvail ? "已登录" : "未登录 / 离线模式（自动退化为本地 TCP）"],
+        ["本机账号", sm.user ? ((sm.user.name || "") + " (" + (sm.user.steamId64 || "") + ")") : "—"],
+        ["Lobby ID / 角色", sm.lobbyId ? (sm.lobbyId + " (" + (sm.role || "-") + ", " + (sm.lobbyType || "-") + ")") : "尚未创建或加入"],
+        ["SDR 中继状态", (smRelay.status || "unavailable") + (smRelay.debug ? " — " + smRelay.debug : "")],
+        ["P2P 监听 / 好友连接", (sm.listening ? ("监听 vport=" + (sm.virtualPort ?? 0)) : "未监听") + " · Steam 连接数=" + (sm.steamPeers ?? 0)],
+        ["房间成员", smMembers || "无"],
+        ["最近错误", sm.lastError || sm.listenerError || "无"],
+      ]);
+
       const rs = data.roomSync || {};
       setDl("roomSyncDl", [
         ["阶段", rs.phase],
@@ -514,8 +551,34 @@ UI.HTML = [===[<!doctype html>
       }
     }
 
+    async function runSteam(payload) {
+      $("steamOut").hidden = false;
+      $("steamOut").textContent = "执行中：" + payload.action + "…";
+      try {
+        const res = await fetch("/api/steam", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        $("steamOut").textContent = "[" + (data.ok ? "OK" : "ERR") + " HTTP " + res.status + "] " + (data.error || JSON.stringify(data.steam || data));
+        if (data.status) render(data.status);
+        else refresh();
+      } catch (e) {
+        $("steamOut").textContent = "Steam 请求异常：" + (e && e.message ? e.message : String(e));
+      }
+    }
+
     document.querySelectorAll(".cmd-btn").forEach((btn) => {
       btn.addEventListener("click", () => runCmd(btn.dataset.cmd));
+    });
+    $("steamCreateBtn").addEventListener("click", () => runSteam({ action: "create_lobby", lobbyType: $("steamLobbyType").value }));
+    $("steamInviteBtn").addEventListener("click", () => runSteam({ action: "invite" }));
+    $("steamLeaveBtn").addEventListener("click", () => runSteam({ action: "leave_lobby" }));
+    $("steamRelayBtn").addEventListener("click", () => runSteam({ action: "init_relay" }));
+    $("steamJoinBtn").addEventListener("click", () => {
+      const lobbyId = $("steamJoinLobbyInput").value.trim();
+      if (lobbyId) runSteam({ action: "join_lobby", lobbyId });
     });
     $("exitStartBtn").addEventListener("click", () => runCmd("exit start " + ($("opSeat").value || "1")));
     $("exitConfirmBtn").addEventListener("click", () => runCmd("exit confirm " + ($("opSeat").value || "1")));
