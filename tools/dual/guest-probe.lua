@@ -2023,18 +2023,22 @@ do
     end
   end
 end
--- Pure-local overhead thought & combat-stance display on ownHero (D094):
+-- Pure-local top-edge thought & combat-stance subtitle (D094 + Run 11f):
 -- Reads <USERPROFILE>\Hades2Together\player-thought.txt every 0.1 s:
 --   Line 1: <id> <stance> <ttlSeconds>   (stance: dodge_first|high_dps|balanced|decision|clear)
 --   Line 2: <UTF-8 short Chinese thought text>
--- Renders a native Combat_UI_World CreateTextBox attached above ownHero's
--- nameplate/arrow (OffsetY = -215, black outline for crisp OBS readability).
+-- Renders a crisp single-line screen-space CreateScreenObstacle + CreateTextBox in the
+-- "Overlay" group (strictly above Combat_Menu / boon_menu.lua / biome banners) pinned at
+-- the top edge (Y = 20, FontSize = 19, Width = 1600, Top-aligned), so thoughts stay 100%
+-- visible during Boon 3-choose-1 menus without occluding titles/cards or shaking on dash.
 -- Strictly local visual only: zero gameplay/persistence/platform mutation (D040).
 do
   local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
   local thoughtStep = Play.step
-  local GROUP = "Combat_UI_World"
-  local OFFSET_Y = -240
+  local GROUP = "Overlay"
+  local TOP_Y = 20
+  local FONT_SIZE = 19
+  local TEXT_WIDTH = 1600
   local STANCE_COLOR = {
     dodge_first = { 0.55, 0.98, 1.0, 1 },
     high_dps    = { 1.0, 0.80, 0.30, 1 },
@@ -2048,6 +2052,7 @@ do
 
   local function destroyBubble(g, st)
     if st.obstacleId and present(g, st.obstacleId) then
+      if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = st.obstacleId }) end
       pcall(g.Destroy, { Id = st.obstacleId })
     end
     st.obstacleId = nil
@@ -2066,25 +2071,31 @@ do
     end
   end
 
-  local function spawnBubble(g, heroId, stance, text)
-    if type(g.SpawnObstacle) ~= "function" or type(g.Attach) ~= "function" or type(g.CreateTextBox) ~= "function" then
+  local function spawnBubble(g, stance, text)
+    if type(g.CreateScreenObstacle) ~= "function" or type(g.CreateTextBox) ~= "function" then
       return nil
     end
-    local id = g.SpawnObstacle({ Name = "BlankObstacleNoTimeModifier", Group = GROUP, DestinationId = heroId })
+    local cx = (type(g.ScreenCenterX) == "number" and g.ScreenCenterX > 0) and g.ScreenCenterX or 960
+    local id = g.CreateScreenObstacle({
+      Name = "BlankObstacle",
+      Group = GROUP,
+      X = cx,
+      Y = TOP_Y,
+      H2TView = true,
+    })
     if not present(g, id) then return nil end
     local color = STANCE_COLOR[stance] or STANCE_COLOR.balanced
     local ok, err = pcall(function()
-      g.Attach({ Id = id, DestinationId = heroId, OffsetY = OFFSET_Y })
       g.CreateTextBox({
         Id = id,
         RawText = text,
         Font = "LatoBold",
-        FontSize = 26,
-        Width = 960,
+        FontSize = FONT_SIZE,
+        Width = TEXT_WIDTH,
         Justification = "Center",
-        VerticalJustification = "Bottom",
+        VerticalJustification = "Top",
         Color = color,
-        OutlineThickness = 4,
+        OutlineThickness = 3,
         OutlineColor = { 0.02, 0.04, 0.06, 1 },
         ShadowOffset = { 0, 2 },
         ShadowColor = { 0, 0, 0, 1 },
@@ -2145,7 +2156,7 @@ do
     if not present(g, heroId) then
       heroId = isLocalHub and ownPuppetId or localHeroId
     end
-    if not wantShow or not present(g, heroId) then
+    if not wantShow then
       if st.obstacleId or st.dirty then
         destroyBubble(g, st)
         st.dirty = false
@@ -2154,13 +2165,13 @@ do
       return
     end
 
-    local needRespawn = st.dirty or (not present(g, st.obstacleId)) or (st.attachedTo ~= heroId)
+    local needRespawn = st.dirty or (not present(g, st.obstacleId))
     if needRespawn then
       destroyBubble(g, st)
-      local id = spawnBubble(g, heroId, st.stance, st.text)
+      local id = spawnBubble(g, st.stance, st.text)
       if id then
         st.obstacleId = id
-        st.attachedTo = heroId
+        st.attachedTo = present(g, heroId) and heroId or 0
         st.active = true
       end
       st.dirty = false

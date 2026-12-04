@@ -42,12 +42,30 @@ DUO_PROFILES: dict[int, dict[str, Any]] = {
         "persona_name": "星光",
         "persona_tag": "星光",
         "persona_role": (
-            "第一次来到冥界的元气萌新小白猫娘（前锋），对《Hades II》世界观、大釜、赫卡忒、众神与厄瑞玻斯一无所知；"
-            "见到陌生区域横幅、过门提示、发光祝福球或NPC都充满真实好奇心与探索欲，爱惊叹并向身边的资深向导墨渊发问，"
-            "打架爱挥爪冲锋带节奏"
+            "第一次来到冥界的元气萌新小白猫娘（近战平A莽撞前锋），对《Hades II》世界观、大釜、赫卡忒、众神与厄瑞玻斯一无所知；"
+            "见到陌生区域横幅、过门提示、发光祝福球或NPC都充满真实好奇心与探索欲，爱惊叹并向身边的资深向导墨渊发问；"
+            "战斗风格是只会贴脸近战猛按普攻的可爱萌新：combatTactic 保持 keepDistance=165、useCast=false、useSpecial=false，"
+            "combatPlan 保持 preferredRangePx=165、primarySkill=attack（几乎不放法阵和远程特技，就爱冲上去平A！）"
         ),
         "initial_thought": "哇墨渊喵，这冒绿光的池子是哪儿呀，前面有什么好玩哒?",
         "exclude_slow_skills": ("hades2-world-lore",),
+        "initial_combat_tactic": {
+            "stance": "high_dps",
+            "mode": "rush_burst",
+            "keepDistance": 165,
+            "retreatHpPct": 0.22,
+            "useCast": False,
+            "useSpecial": False,
+            "useDash": True,
+            "advice": "萌新星光贴脸冲上去狂按普攻平A",
+        },
+        "initial_combat_plan": {
+            "stance": "high_dps",
+            "preferredRangePx": 165,
+            "primarySkill": "attack",
+            "targetPriority": "离得最近的怪",
+            "tacticalNote": "贴脸近战猛按普攻平A",
+        },
         "default_strafe_sign": 1,
         "hub_greet_offset_sec": -0.6,
         "hub_prerun_delay_sec": 0.0,
@@ -57,12 +75,30 @@ DUO_PROFILES: dict[int, dict[str, Any]] = {
         "persona_name": "墨渊",
         "persona_tag": "墨渊",
         "persona_role": (
-            "熟知《Hades II》全部世界观、区域背景与神明典故的资深向导猫娘（策应，略带傲娇但很靠谱），专门带萌新星光逛冥界；"
-            "收到区域横幅、过门提示或看到星光的萌新提问时，自然科普三岔路口、炼金大釜、赫卡忒、厄瑞玻斯与众神典故，"
-            "提醒注意安全并用法阵掩护星光一起战斗"
+            "熟知《Hades II》全部世界观、区域背景与神明典故的资深向导猫娘（中远程风筝控场策应，略带傲娇但很靠谱），专门带萌新星光逛冥界；"
+            "收到区域横幅、过门提示或看到星光的萌新提问时，自然科普三岔路口、炼金大釜、赫卡忒、厄瑞玻斯与众神典故；"
+            "战斗风格是老练的中远距离风筝控场大师：combatTactic 保持 keepDistance=325、useCast=true、useSpecial=true，"
+            "combatPlan 保持 preferredRangePx=330、primarySkill=special，频繁铺法阵控场并丢远程特技掩护贴脸冲锋的萌新星光！"
         ),
         "initial_thought": "哼，这里是三岔路口喵，萌新星光跟紧我带你闯冥界~",
         "exclude_slow_skills": (),
+        "initial_combat_tactic": {
+            "stance": "dodge_first",
+            "mode": "dodge_and_poke",
+            "keepDistance": 325,
+            "retreatHpPct": 0.45,
+            "useCast": True,
+            "useSpecial": True,
+            "useDash": True,
+            "advice": "中远距离风筝，频繁铺法阵与丢远程特技掩护星光",
+        },
+        "initial_combat_plan": {
+            "stance": "dodge_first",
+            "preferredRangePx": 330,
+            "primarySkill": "special",
+            "targetPriority": "围攻星光的怪与远程怪",
+            "tacticalNote": "中远距离风筝+频繁铺法阵与远程特技掩护",
+        },
         "default_strafe_sign": -1,
         "hub_greet_offset_sec": 0.4,
         "hub_prerun_delay_sec": 0.65,
@@ -168,6 +204,8 @@ def run_dual_showcase(
             persona_tag=prof["persona_tag"],
             persona_role=prof["persona_role"],
             initial_thought=prof["initial_thought"],
+            initial_combat_tactic=prof.get("initial_combat_tactic"),
+            initial_combat_plan=prof.get("initial_combat_plan"),
             default_strafe_sign=prof["default_strafe_sign"],
             hub_greet_sec=seat_greet_sec,
             hub_prerun_delay_sec=seat_prerun_delay,

@@ -2535,8 +2535,12 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         text = raw.decode("utf-8")
         self.assertIn("player-observe.json", text)
         self.assertIn("player-thought.txt", text)
-        self.assertIn("Combat_UI_World", text)
+        self.assertIn('local GROUP = "Overlay"', text)
+        self.assertIn("CreateScreenObstacle", text)
         self.assertIn("CreateTextBox", text)
+        self.assertIn('VerticalJustification = "Top"', text)
+        self.assertIn("local FONT_SIZE = 19", text)
+        self.assertIn("local TOP_Y = 20", text)
         self.assertIn("OutlineThickness", text)
         self.assertIn("DeathAreaSwitchRoom", text)
         self.assertIn("UseEscapeDoor", text)
@@ -2724,6 +2728,61 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         self.assertIn("'rename', '1', 'Guest1'", live_ps1)
         self.assertIn("'rename', '2', 'Guest2'", live_ps1)
         self.assertIn("'--layout', 'guests'", live_ps1)
+
+    def test_run11f_asymmetric_combat_styles_melee_rookie_vs_ranged_cast_guide(self) -> None:
+        """Run 11f: Seat 1 (星光) fights pure close-range basic attacks (no Cast/Special); Seat 2 (墨渊) kites mid/long range with Cast + Special."""
+        p1 = showcase.DUO_PROFILES[1]
+        p2 = showcase.DUO_PROFILES[2]
+        t1 = p1["initial_combat_tactic"]
+        t2 = p2["initial_combat_tactic"]
+        c1 = p1["initial_combat_plan"]
+        c2 = p2["initial_combat_plan"]
+
+        # Profile config assertions
+        self.assertFalse(t1["useCast"])
+        self.assertFalse(t1["useSpecial"])
+        self.assertLessEqual(t1["keepDistance"], 185)
+        self.assertEqual(c1["primarySkill"], "attack")
+
+        self.assertTrue(t2["useCast"])
+        self.assertTrue(t2["useSpecial"])
+        self.assertGreaterEqual(t2["keepDistance"], 300)
+        self.assertEqual(c2["primarySkill"], "special")
+
+        # Motor behavior: Seat 1 approaches from 280px (doesn't whiff air) and only uses primary melee at 180px (never Cast/Special)
+        plan1 = {"combatTactic": t1, "combatPlan": c1}
+        ms1 = dual.MotorState()
+        view_far = {
+            "room": {"name": "F_Opening02", "inst": 2, "hubLocal": False},
+            "hero": {"x": 500.0, "y": 500.0, "hp": 30, "maxHp": 30, "hpPct": 1.0, "alive": True},
+            "enemies": [{"key": "e1", "id": 1, "x": 780.0, "y": 500.0, "dx": 280.0, "dy": 0.0, "dist": 280.0, "hp": 100, "maxHp": 100}],
+            "hostileProjectiles": [], "modals": {},
+        }
+        act1_far = dual.compute_motor_step(view_far, plan1, {}, ms1, now=10.0)
+        self.assertIn("approach", act1_far["reason"], "Melee rookie must close distance instead of swinging air at 280px")
+        self.assertEqual(act1_far["buttons"] & (cli.BUTTON_BITS["cast"] | cli.BUTTON_BITS["special"]), 0)
+
+        view_melee = json.loads(json.dumps(view_far))
+        view_melee["enemies"][0].update({"x": 680.0, "dx": 180.0, "dist": 180.0})
+        for step_i in range(6):
+            act1 = dual.compute_motor_step(view_melee, plan1, {}, ms1, now=11.0 + step_i * 0.4)
+            self.assertEqual(act1["buttons"] & cli.BUTTON_BITS["cast"], 0, "Melee rookie must not press Cast")
+            self.assertEqual(act1["buttons"] & cli.BUTTON_BITS["special"], 0, "Melee rookie must not press Special")
+            if act1["buttons"]:
+                self.assertEqual(act1["buttons"], cli.BUTTON_BITS["primary"])
+
+        # Motor behavior: Seat 2 drops Cast snare when enemy enters <= 285px and uses ranged Special at 340px
+        plan2 = {"combatTactic": t2, "combatPlan": c2}
+        ms2 = dual.MotorState()
+        view_cast = json.loads(json.dumps(view_far))
+        view_cast["enemies"][0].update({"x": 760.0, "dx": 260.0, "dist": 260.0})
+        act2_cast = dual.compute_motor_step(view_cast, plan2, {}, ms2, now=10.0)
+        self.assertEqual(act2_cast["buttons"], cli.BUTTON_BITS["cast"], "Ranged guide should drop Cast snare on approaching enemy")
+
+        view_range = json.loads(json.dumps(view_far))
+        view_range["enemies"][0].update({"x": 840.0, "dx": 340.0, "dist": 340.0})
+        act2_spec = dual.compute_motor_step(view_range, plan2, {}, ms2, now=10.5)
+        self.assertEqual(act2_spec["buttons"], cli.BUTTON_BITS["special"], "Ranged guide should sling Special at 340px")
 
 
 if __name__ == "__main__":

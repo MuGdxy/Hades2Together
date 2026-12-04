@@ -633,6 +633,9 @@ def stance_parameters(plan: dict[str, Any]) -> dict[str, Any]:
         p["prefer_special"] = 0.95
     elif primary_skill in ("attack", "primary"):
         p["prefer_special"] = 0.10
+    if tactic.get("useSpecial") is False and primary_skill in ("attack", "primary", ""):
+        # Pure melee rookie: close into melee staff range before swinging instead of whiffing from 340px
+        p["attack_enter"] = min(p["attack_enter"], max(210.0, p["keep_dist"] + 50.0))
     return p
 
 
@@ -1176,7 +1179,8 @@ def compute_motor_step(
         hp_pct = hero.get("hpPct")
         low_hp = isinstance(hp_pct, (int, float)) and hp_pct < sp["retreat_hp"]
 
-        if use_cast and (now - ms.last_cast_at >= sp["cast_cooldown"]) and nearest_dist <= 215.0:
+        cast_snare_dist = 265.0 if stance == "dodge_first" else 215.0
+        if use_cast and (now - ms.last_cast_at >= sp["cast_cooldown"]) and nearest_dist <= cast_snare_dist:
             ms.last_cast_at = now
             ex_x, ex_y = normalize_vec(rep_x + px * 0.6 + pull_x, rep_y + py * 0.6 + pull_y)
             return {
@@ -1580,6 +1584,8 @@ class DualBrainRunner:
         persona_tag: str | None = None,
         persona_role: str | None = None,
         initial_thought: str | None = None,
+        initial_combat_tactic: dict[str, Any] | None = None,
+        initial_combat_plan: dict[str, Any] | None = None,
         default_strafe_sign: int = 1,
         hub_greet_sec: float = 0.0,
         hub_prerun_delay_sec: float = 0.0,
@@ -1615,6 +1621,8 @@ class DualBrainRunner:
             else (f"席位{client.seat}「{persona_name}」" if persona_name else None)
         )
         self.initial_thought = initial_thought
+        self.initial_combat_tactic = dict(initial_combat_tactic) if isinstance(initial_combat_tactic, dict) else None
+        self.initial_combat_plan = dict(initial_combat_plan) if isinstance(initial_combat_plan, dict) else None
         self.hub_greet_sec = max(0.0, float(hub_greet_sec))
         self.hub_prerun_delay_sec = max(0.0, float(hub_prerun_delay_sec))
         self.hub_lane_bias = float(hub_lane_bias)
@@ -2325,6 +2333,13 @@ class DualBrainRunner:
             )
             self.voice_thread.start()
 
+        if self.initial_combat_tactic or self.initial_combat_plan:
+            seed_patch: dict[str, Any] = {}
+            if self.initial_combat_tactic:
+                seed_patch["combatTactic"] = dict(self.initial_combat_tactic)
+            if self.initial_combat_plan:
+                seed_patch["combatPlan"] = dict(self.initial_combat_plan)
+            self.bb.write_plan(seed_patch, source="profile-init")
         init_plan = self.bb.read_plan()
         init_thought = self.initial_thought or init_plan.get("thought") or "星光喵就位啦!竖起猫耳稳步走位，一起拿下~"
         self._show_thought(init_thought, stance="balanced", trigger="startup", ttl=20.0)

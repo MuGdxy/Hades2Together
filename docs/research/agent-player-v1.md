@@ -248,6 +248,16 @@ V1 玩家 Agent 系统严格遵循 **纯玩家视角** 与 **D040 访客零持�
     - 全程 `1920×540` 纯双客机 1:1 紧贴并排、零权威窗、零大黑边，左右两屏队友头顶均清晰显示 **`墨渊`** / **`星光`**（零 `Guest1`/`Guest2`、零 `*` 缺字）；
     - `t=6/10 s`（三岔路口）、`t=24/28 s`（备战区与冥界门）、`t=44 s`（双屏原生 **`厄瑞玻斯`** 大字横幅同框）实时触发 `banner_hud`（席 1 = `6` 次 / 席 2 = `5` 次），现场自然演绎萌新发问 × 向导科普（如「哇前面是备战区，墨渊里面有啥呀喵?」↔「前面是备战区，带你看暗夜武器别走丢喵!」、「好耶，厄瑞玻斯的试炼听起来好刺激喵!」↔「哼萌新别乱冲，厄瑞玻斯是赫卡忒试炼喵!」）；
     - `t=54 s` 双席同步 D102 得墨忒尔祝福三选一（星光 `DemeterWeaponBoon` 冰霜打击 + 墨渊 **史诗** `DemeterCastBoon` 冰雪之环），`t=95 s` 旗舰封面帧双法阵叠放冰晶雪花特效 + 双方同时跳出 `40` 伤与左侧双祝福栏点亮，`t=114 s` 零作弊（`god=OFF`）合火清房收官（星光 `21/30`、墨渊 `30/30`）；`hubPreRunBounces = 0 / 0`、`fallbackInteractsExecuted = 0 / 0`、D040 `puppets=22, foreign=0, vg+0`、真实 `C:\Users\81946\Saved Games\Hades II`（13 文件）`equal = true`。
+- **Run 11f `v0.0.3` 最终发布版：页顶 `Overlay` 常驻小行字 + 「近战平 A 莽撞萌新 × 中远程法阵特技向导」双风格分化（job `xexX8lAHUQxP`，exit 0，全片 **`84.9 s`** / 主流程 **`79.37 s`**，`26.9 MB`）**：
+  - **页顶 `Overlay` 常驻小行字（`tools/dual/guest-probe.lua`）**：将 `player-thought` 从英雄头顶 `Combat_UI_World` 改为屏幕顶边 `CreateScreenObstacle({ Name = "BlankObstacle", Group = "Overlay", X = ScreenCenterX or 960, Y = 20, H2TView = true })` + `LatoBold` `FontSize = 19` `Width = 1600` `VerticalJustification = "Top"`；实测 `Overlay` 层严格高于得墨忒尔祝福三选一菜单（`Combat_Menu`）与大区横幅，打开祝福弹窗时思考文字 **100% 清晰可见、绝不消失、不遮挡标题与卡片**，冲刺亦零晃动，跨图按 `MapLoads` 重置不毁回收 ID（严格满足 D040）。
+  - **双席战斗风格鲜明分化（`tools/player/run_dual_showcase.py`、`tools/player/run_dual_brain.py`、`tools/player/skills/duo-coop-persona/SKILL.md`）**：
+    - **Seat 1「星光」（近战平 A 莽撞萌新）**：`keepDistance=165`、`primarySkill="attack"`、`useCast=false`、`useSpecial=false`，收紧纯近战起手距离，实机选 `DemeterWeaponBoon`（冰霜打击）全程贴脸近战平 A；
+    - **Seat 2「墨渊」（中远程法阵特技控场向导）**：`keepDistance=325/330`、`primarySkill="special"`、`useCast=true`、`useSpecial=true`，放宽 `dodge_first` `cast_snare` 距至 `265px`，实机选 `DemeterSpecialBoon`（冰霜绝技）全程中远距离风筝 + 高频铺法阵与远程特技掩护星光；全量单测 **63/63 Python PASS**。
+  - **终版主展示视频（`--key agentplayer/showcase`）**：**`videos/agentplayer-20261204-020906-188801.mp4`**（**`84.9 s`**，`26.9 MB`，`1920×540 @ 30fps`，NVENC，`rebinds = 0`，`notBlack = true`，`userObsFilesUnchanged = true`）。
+  - **22 帧全片目视质检全零缺陷**：
+    - **`t=54/58/60 s`（祝福弹窗实证帧）**：双屏正打开 `得墨忒尔的祝福` 三选一菜单，页顶 `Overlay` 小行字清晰显示 `(星光-星光决策) 哇发光的冰霜球好漂亮，我摸摸看喵!` 与 `(墨渊-星光决策) 这是德墨忒尔的冰霜赐福，先拿来控场喵!`，稳贴顶边零遮挡标题/卡片/立绘；
+    - **`t=70/74 s`（双风格实战同屏 + 旗舰主封面）**：左侧萌新星光贴脸平 A 轰出 `56` 冰霜伤害（左侧主攻祝福栏点亮），右侧向导墨渊中远距离铺出大法阵并横贯屏幕甩出白色冰霜特技射线掩护（左侧特技祝福栏点亮），双方名牌 **`墨渊`** / **`星光`** 与页顶小行字清晰锐利；
+    - **`t=8/26/41/83 s`**：`三岔路口` / `备战区` / `厄瑞玻斯` 横幅与 `banner_hud`（`5 / 6` 次）全程一问一答、出生池 0 冲刺 0 绕圈、`hubPreRunBounces = 0 / 0`、进房 0 蜷曲 0 自转、`fallbackInteractsExecuted = 0 / 0`、零作弊（`god=OFF`）`27/30 & 27/30` 合火清房，结束后席位名已恢复 `Guest1` / `Guest2`，D040 `puppets=22, foreign=0, vg+0`，真实 `C:\Users\81946\Saved Games\Hades II`（13 文件）`equal = true`。
 
 ### 4.7 已知边界与后续方向
 - 常驻录音流 `tools/player/voice_stream.py` 在本机无物理麦克风或静音环境下自动静默降级并在黑板保持 0 误触发，dBFS 过滤、切段与 WAV 回环由离线单测完整覆盖；后续接入真实队伍语音后可直接由 `voice_index.jsonl` 实时唤醒快慢双脑。
