@@ -310,6 +310,10 @@ function applyLanguage(lang) {
     const key = el.dataset.altT;
     if (key && dict[key]) el.setAttribute("alt", dict[key]);
   }
+  for (const img of document.querySelectorAll("img[data-shot]")) {
+    const fname = img.getAttribute("data-shot");
+    if (fname) img.setAttribute("src", `./screenshots/${currentLang}/${fname}`);
+  }
   for (const btn of languageButtons) {
     btn.setAttribute("aria-pressed", String(btn.dataset.language === currentLang));
   }
