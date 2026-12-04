@@ -1,4 +1,8 @@
 -- Polls the queue on game updates. The control page runs in its own process.
+--
+-- D122 closed-source engine necessity: Hades II has no native external control
+-- or telemetry IPC; this file bridges the authority game loop with the control
+-- directory status/ring-log files and console commands.
 
 local Bridge = import("dev/bridge.lua")
 local Console = import("dev/console.lua")
@@ -8,6 +12,7 @@ local Camera = import("gameplay/camera.lua")
 local CameraHack = import("hack/camera.lua")
 local Nameplates = import("hack/nameplates.lua")
 local WorldView = import("hack/world_view.lua")
+local RingLog = import("authority/ring_log.lua")
 
 local Menu = {}
 
@@ -101,6 +106,10 @@ function Menu.publish(control, game, state, force)
     if game.GuestUiLine then emit(game:GuestUiLine() .. "\n") end
     -- Built-in HTTP status & ops server (D055, authority/web.lua).
     if control.authWebLine then emit(control.authWebLine .. "\n") end
+    -- Fixed-capacity O(1) ring log bounded snapshot (D122, authority/ring_log.lua).
+    if game.ringLog then
+      RingLog.flush(game.ringLog, nil, force)
+    end
     -- Authority presentation slimming (D078/D079, hack/authlean.lua).
     if game.AuthleanLine then emit(game:AuthleanLine() .. "\n") end
     -- Speech/subtitle ev2 sync counters (D041/D065/D078, hack/world_view.lua).

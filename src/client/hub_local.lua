@@ -538,8 +538,33 @@ local function load(g, Gate, gateState, map)
   g.thread(fn, { Name = map })
 end
 
+local DEATH_ANCHOR_KEYS = { "DeathBacking", "DeathBackground", "DeathFxBack", "DeathFxFront", "Transition" }
+
+local function clearHubScreenArtifacts(g)
+  if type(g) ~= "table" then return end
+  if type(g.ScreenAnchors) == "table" then
+    for _, key in ipairs(DEATH_ANCHOR_KEYS) do
+      local id = g.ScreenAnchors[key]
+      if type(id) == "number" and id > 0 then
+        if type(g.IdExists) ~= "function" or g.IdExists({ Id = id }) == true then
+          if type(g.DestroyTextBox) == "function" then pcall(g.DestroyTextBox, { Id = id }) end
+          if type(g.Destroy) == "function" then pcall(g.Destroy, { Id = id }) end
+        end
+      end
+      g.ScreenAnchors[key] = nil
+    end
+  end
+  if type(g.GetIds) == "function" and type(g.SetAlpha) == "function" then
+    local okD, dimmerIds = pcall(g.GetIds, { Name = "TentIntroDimmer_01" })
+    if okD and type(dimmerIds) == "table" and #dimmerIds > 0 then
+      pcall(g.SetAlpha, { Ids = dimmerIds, Fraction = 0, Duration = 0 })
+    end
+  end
+end
+
 -- Installs the ready state (see the header).
 function HubLocal.install(st, g, Gate, gateState, up)
+  clearHubScreenArtifacts(g)
   local ready = st.ready
   local head, value = ready.head, ready.value
   -- A resume (a reconnect, a later load of the hub) keeps this seat's own
@@ -639,8 +664,24 @@ function HubLocal.leave(st, g, Gate, gateState, up)
       end
     end
   end
+  -- Clear any residual tent dimmer, death backdrop, color grading, or fade
+  -- from an interrupted StartDeathLoopPresentation / DeathPresentation.
+  clearHubScreenArtifacts(g)
+  if type(g.AdjustColorGrading) == "function" then pcall(g.AdjustColorGrading, { Name = "Off", Duration = 0 }) end
+  if type(g.AdjustFullscreenBloom) == "function" then pcall(g.AdjustFullscreenBloom, { Name = "Off", Duration = 0 }) end
+  if type(g.FadeIn) == "function" then pcall(g.FadeIn, { Duration = 0.1 }) end
   -- D096: leaving Crossroads local mode clears CurrentHubRoom/PreviousDeathAreaRoom
   -- (retail StartOver clears both in DeathLoopLogic.lua:570-571; guests skip StartOver).
+  -- Also replace CurrentRun.CurrentRoom with the outgoing hub map name: HubLocal.install
+  -- copied the authority's previous-night CurrentRun (whose CurrentRoom.Name was the
+  -- previous night's ending dungeon room, e.g. I_PostBoss01). Leaving that stale name
+  -- would trick View.update into thinking the guest is already on that dungeon map when
+  -- the next run enters the same room name, skipping Gate.follow and trapping the guest
+  -- on the outgoing Hub_Main map.
+  local leftMap = (type(g.CurrentHubRoom) == "table" and g.CurrentHubRoom.Name) or st.map or "Hub_Main"
+  if type(g.CurrentRun) == "table" then
+    g.CurrentRun.CurrentRoom = { Name = leftMap, H2TLeftHub = true }
+  end
   g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
   Gate.setMode(gateState, g, "view")
   st.mode, st.installedId, st.installedSerial = "view", nil, nil

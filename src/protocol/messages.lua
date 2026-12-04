@@ -367,7 +367,7 @@ local BANNER_CUES = { "revealSfx", "subRevealSfx", "appearSfx" }
 -- primitive forwarding (ev2 k="pres"). Every op and parameter is strictly
 -- whitelisted and bounded.
 local BGM_FIELDS = set("track", "sec", "paused", "secret", "spaused", "stems", "muted", "boss", "gen")
-Messages.PRES_OPS = set("overhead", "combat_text", "emote", "toast", "entity_fx", "screen_fx", "sound", "trait_ui")
+Messages.PRES_OPS = set("overhead", "combat_text", "emote", "toast", "entity_fx", "screen_fx", "sound", "trait_ui", "cam_fx", "cam_clamp", "map_obj")
 Messages.ENTITY_FX_FNS = set(
   "Flash", "StopFlashing", "Shake", "AdjustZLocation", "SetHSV", "SetRGB",
   "SetScaleX", "SetScaleY", "FlipHorizontal", "AddOutline", "RemoveOutline",
@@ -375,8 +375,12 @@ Messages.ENTITY_FX_FNS = set(
 )
 Messages.SCREEN_FX_FNS = set(
   "ShakeScreen", "AdjustColorGrading", "AdjustFullscreenBloom",
-  "AdjustRadialBlurStrength", "AdjustRadialBlurDistance", "FadeIn", "FadeOut"
+  "AdjustRadialBlurStrength", "AdjustRadialBlurDistance", "FadeIn", "FadeOut",
+  "FullScreenFadeOutAnimation", "FullScreenFadeInAnimation"
 )
+Messages.CAM_FX_FNS = set("PanCamera", "FocusCamera", "LockCamera")
+Messages.CAM_CLAMP_FNS = set("SetCameraClamp", "ClearCameraClamp")
+Messages.MAP_OBJ_FNS = set("SetAlpha", "SetAnimation", "CreateAnimation", "StopAnimation", "Destroy")
 Messages.TRAIT_UI_FNS = set("activate", "number")
 local SOUND_FNS = set("play", "stop")
 local EMOTE_MODES = set("simple", "emote", "source")
@@ -394,10 +398,13 @@ local PRES_OP_FIELDS = {
   entity_fx = set("k", "op", "fn", "e", "spd", "minF", "maxF", "col", "dur", "exp",
     "dist", "fall", "a", "easeIn", "easeOut", "hsv", "vct", "val",
     "r", "gr", "b", "opa", "thk", "thr", "name", "inst", "dest", "rev"),
-  screen_fx = set("k", "op", "fn", "spd", "dist", "dur", "fall", "a", "name", "val", "col"),
+  screen_fx = set("k", "op", "fn", "spd", "dist", "dur", "fall", "a", "name", "dest", "val", "col"),
   sound = set("k", "op", "fn", "cue", "sid", "e", "delay", "dur", "vol", "s", "own"),
   trait_ui = set("k", "op", "fn", "s", "name", "anim", "sp", "dur", "flash", "ignFl", "g",
     "uses", "rem", "stack", "mana", "heal", "rar"),
+  cam_fx = set("k", "op", "fn", "tid", "e", "hero", "dur", "ox", "oy", "frac", "ztype", "fromCur", "retarget", "easeIn", "easeOut"),
+  cam_clamp = set("k", "op", "fn", "ids", "soft"),
+  map_obj = set("k", "op", "fn", "ids", "val", "dur", "easeIn", "easeOut", "anim", "g", "ox", "oy", "oz", "sc"),
 }
 local PRES_ALL_FIELDS = {}
 for _, fset in pairs(PRES_OP_FIELDS) do
@@ -773,14 +780,57 @@ function Messages.validPresEvent(ev)
     if not Messages.SCREEN_FX_FNS[fn] then return false end
     if (fn == "AdjustColorGrading" or fn == "AdjustFullscreenBloom") and not Messages.validResourceName(ev.name) then return false end
     if (fn == "AdjustRadialBlurStrength" or fn == "AdjustRadialBlurDistance") and not numberRange(0, 10)(ev.val) then return false end
-    return optional(ev.spd, numberRange(0, 10000))
+    local isFadeAnim = fn == "FullScreenFadeOutAnimation" or fn == "FullScreenFadeInAnimation"
+    local nameOk = isFadeAnim and optional(ev.name, Messages.validAnimName) or optional(ev.name, Messages.validResourceName)
+    return nameOk
+      and optional(ev.dest, Messages.validResourceName)
+      and optional(ev.spd, numberRange(0, 10000))
       and optional(ev.dist, numberRange(0, 500))
       and optional(ev.dur, numberRange(0, 60))
       and optional(ev.fall, numberRange(0, 50000))
       and optional(ev.a, numberRange(-360, 720))
-      and optional(ev.name, Messages.validResourceName)
       and optional(ev.val, numberRange(0, 10))
       and optional(ev.col, validColor)
+  elseif op == "cam_fx" then
+    local fn = ev.fn
+    if not Messages.CAM_FX_FNS[fn] then return false end
+    if fn == "FocusCamera" and not numberRange(0.1, 4, true)(ev.frac) then return false end
+    return optional(ev.tid, isId)
+      and optional(ev.e, Messages.validEntityKey)
+      and optional(ev.hero, isBoolean)
+      and optional(ev.dur, numberRange(0, 30))
+      and optional(ev.ox, numberRange(-4000, 4000))
+      and optional(ev.oy, numberRange(-4000, 4000))
+      and optional(ev.frac, numberRange(0.1, 4, true))
+      and optional(ev.ztype, Messages.validResourceName)
+      and optional(ev.fromCur, isBoolean)
+      and optional(ev.retarget, isBoolean)
+      and optional(ev.easeIn, numberRange(0, 1))
+      and optional(ev.easeOut, numberRange(0, 1))
+  elseif op == "cam_clamp" then
+    local fn = ev.fn
+    if not Messages.CAM_CLAMP_FNS[fn] then return false end
+    if fn == "SetCameraClamp" and not (denseArray(ev.ids, 64, isId) and #ev.ids >= 1) then return false end
+    if fn == "ClearCameraClamp" and ev.ids ~= nil then return false end
+    return optional(ev.soft, numberRange(0, 10))
+  elseif op == "map_obj" then
+    local fn = ev.fn
+    if not Messages.MAP_OBJ_FNS[fn] then return false end
+    if not (denseArray(ev.ids, 64, isId) and #ev.ids >= 1) then return false end
+    if fn == "SetAlpha" and not numberRange(0, 1)(ev.val) then return false end
+    if (fn == "SetAnimation" or fn == "CreateAnimation" or fn == "StopAnimation") and not Messages.validAnimName(ev.anim) then
+      return false
+    end
+    return optional(ev.val, numberRange(0, 1))
+      and optional(ev.dur, numberRange(0, 60))
+      and optional(ev.easeIn, numberRange(0, 1))
+      and optional(ev.easeOut, numberRange(0, 1))
+      and optional(ev.anim, Messages.validAnimName)
+      and optional(ev.g, Messages.validResourceName)
+      and optional(ev.ox, numberRange(-2000, 2000))
+      and optional(ev.oy, numberRange(-2000, 2000))
+      and optional(ev.oz, numberRange(-2000, 2000))
+      and optional(ev.sc, numberRange(0, 10, true))
   elseif op == "sound" then
     if not SOUND_FNS[ev.fn] then return false end
     if ev.fn == "play" and not Messages.validCue(ev.cue) then return false end

@@ -1,9 +1,15 @@
--- Authority-side declarative presentation primitive mirror (D099).
+-- Authority-side declarative presentation primitive mirror (D099 + D122).
 -- Part of the Game class (hack/game.lua); registry owner "presMirror"
 -- (priority 48: before worldView=50 and authlean=55, never mutating retail
 -- state, caller tables, or simulation timing).
 --
--- Covers 5 presentation domains in one unified, zero-hardcoding capture layer:
+-- D122 closed-source engine necessity: Hades II renders camera pans/clamps,
+-- static map obstacle visuals, fullscreen fade transitions, and SFX directly
+-- inside closed-source C++ engine calls with no native replication hook.
+-- Observing these engine-level presentation primitives once at the authority
+-- boundary avoids per-room / per-cutscene hardcoding while keeping guests D040-pure.
+--
+-- Covers 8 presentation domains in one unified, zero-hardcoding capture layer:
 --   1. Overhead text / combat text / emotes / info toast
 --      (PopOverheadText, InCombatTextArgs, PlayEmote, PlayEmoteSimple,
 --       PlayEmoteAnimFromSource, DisplayInfoToast)
@@ -11,13 +17,18 @@
 --      Flash, StopFlashing, Shake, AdjustZLocation, SetHSV, SetRGB,
 --      SetScaleX, SetScaleY, FlipHorizontal, AddOutline, RemoveOutline,
 --      SetAnimationFrameTarget, SwapAnimation
---   3. Fullscreen post-processing & camera shake (declarative table):
+--   3. Fullscreen post-processing, camera shake & animated transitions:
 --      ShakeScreen, AdjustColorGrading, AdjustFullscreenBloom,
---      AdjustRadialBlurStrength, AdjustRadialBlurDistance, FadeIn, FadeOut
+--      AdjustRadialBlurStrength, AdjustRadialBlurDistance, FadeIn, FadeOut,
+--      FullScreenFadeOutAnimation, FullScreenFadeInAnimation
 --   4. Dynamic BGM state (snap2 room.bgm via AudioState + music hooks) and
 --      deduplicated, budgeted global/world SFX (PlaySound / StopSound)
 --   5. Per-seat sidebar boon activation flash & stack/use number updates
 --      (TraitUIActivateTrait, UpdateTraitNumber)
+--   6. Camera presentation primitives (PanCamera, FocusCamera, LockCamera)
+--   7. Room camera clamp updates (SetCameraClamp, ClearCameraClamp)
+--   8. Static map obstacle visual primitives (SetAlpha, SetAnimation,
+--      CreateAnimation, StopAnimation, Destroy on non-entity map Things)
 
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
@@ -38,7 +49,11 @@ Part.BUDGET = {
   screen_fx = 16,
   sound = 12,
   trait_ui = 16,
+  cam_fx = 12,
+  cam_clamp = 4,
+  map_obj = 32,
 }
+Part.STATIC_MAP_ID_MAX = 1000000
 Part.MAX_SOUND_HANDLES = 256
 
 local OWN_SFX_PREFIXES = {
@@ -161,6 +176,7 @@ local function stateOf(self)
       counts = {
         overhead = 0, combatText = 0, emote = 0, toast = 0,
         entityFx = 0, screenFx = 0, sound = 0, traitUi = 0, bgm = 0,
+        camFx = 0, camClamp = 0, mapObj = 0,
         dedup = 0, throttled = 0,
       },
       inOverhead = setmetatable({}, { __mode = "k" }),
@@ -168,6 +184,7 @@ local function stateOf(self)
       inEmote = setmetatable({}, { __mode = "k" }),
       inToast = setmetatable({}, { __mode = "k" }),
       inMusic = setmetatable({}, { __mode = "k" }),
+      inFullScreenFade = setmetatable({}, { __mode = "k" }),
       soundIds = {},
       soundOrder = {},
       soundInst = nil,
@@ -184,6 +201,7 @@ local function stateOf(self)
   st.inEmote = st.inEmote or setmetatable({}, { __mode = "k" })
   st.inToast = st.inToast or setmetatable({}, { __mode = "k" })
   st.inMusic = st.inMusic or setmetatable({}, { __mode = "k" })
+  st.inFullScreenFade = st.inFullScreenFade or setmetatable({}, { __mode = "k" })
   st.soundIds = st.soundIds or {}
   st.soundOrder = st.soundOrder or {}
   st.counts = st.counts or {}
@@ -649,6 +667,8 @@ Part.SCREEN_FX_NAMES = SCREEN_FX_NAMES
 
 local function captureScreenFx(self, st, fn, args)
   if type(args) ~= "table" then return end
+  local co = coKey()
+  if st.inFullScreenFade[co] then return end
   local spec = SCREEN_FX_SPECS[fn]
   local fields = spec and spec(args)
   if not fields then return end
@@ -656,6 +676,151 @@ local function captureScreenFx(self, st, fn, args)
   for k, v in pairs(fields) do ev[k] = v end
   local dkey = "sfx:" .. fn .. ":" .. tostring(ev.name or ev.val or ev.dist or "")
   emitPres(self, st, "screenFx", ev, dkey)
+end
+
+local function captureFullScreenFade(self, st, fn, animationName, colorGradeName, colorGradeFadeDuration)
+  local ev = {
+    op = "screen_fx",
+    fn = fn,
+    name = validAnim(animationName),
+    dest = validName(colorGradeName),
+    dur = clamp(colorGradeFadeDuration, 0, 60),
+  }
+  emitPres(self, st, "screenFx", ev, "fsf:" .. fn .. ":" .. tostring(ev.name or "default"))
+end
+
+------------------------------------------------- Module 6/7/8: Camera, Clamps & Static Map Objects --
+
+local function isScreenAnchorId(g, id)
+  local anchors = type(g) == "table" and type(g.ScreenAnchors) == "table" and g.ScreenAnchors or nil
+  if not anchors then return false end
+  for _, v in pairs(anchors) do
+    if v == id then return true end
+    if type(v) == "table" then
+      for _, sub in ipairs(v) do
+        if sub == id then return true end
+      end
+    end
+  end
+  return false
+end
+
+local function isTrackedDynamicEntity(self, g, id)
+  if seatOfId(self, id) ~= nil or id == heroIdOf(g) then return true end
+  if type(g) == "table" then
+    if type(g.ActiveEnemies) == "table" and g.ActiveEnemies[id] ~= nil then return true end
+    if type(g.RequiredKillEnemies) == "table" and g.RequiredKillEnemies[id] ~= nil then return true end
+    if type(g.LootObjects) == "table" and g.LootObjects[id] ~= nil then return true end
+    local ms = type(g.MapState) == "table" and g.MapState or nil
+    if ms and type(ms.OfferedExitDoors) == "table" and ms.OfferedExitDoors[id] ~= nil then return true end
+  end
+  if WorldView.entityKey(self, g, id) ~= nil then return true end
+  return false
+end
+
+local function staticMapIds(self, g, args)
+  local out, seen = {}, {}
+  for _, id in ipairs(targetsOf(args)) do
+    if stockId(id) and id < Part.STATIC_MAP_ID_MAX and not seen[id]
+      and not isScreenAnchorId(g, id) and not isTrackedDynamicEntity(self, g, id) then
+      seen[id] = true
+      out[#out + 1] = id
+      if #out >= 64 then break end
+    end
+  end
+  return out
+end
+
+local function captureCamFx(self, st, g, fn, args)
+  if type(args) ~= "table" then return end
+  if fn == "LockCamera" then
+    if self.authorityCamera and self.authorityCamera._inFrame == true then return end
+    if type(args.Ids) == "table" and #args.Ids > 1 then return end
+  end
+  local ev = {
+    op = "cam_fx",
+    fn = fn,
+    dur = clamp(args.Duration, 0, 30),
+    ox = clamp(args.OffsetX, -4000, 4000),
+    oy = clamp(args.OffsetY, -4000, 4000),
+    fromCur = args.FromCurrentLocation == true or nil,
+    retarget = args.Retarget == true or nil,
+    easeIn = clamp(args.EaseIn, 0, 1),
+    easeOut = clamp(args.EaseOut, 0, 1),
+  }
+  if fn == "FocusCamera" then
+    ev.frac = clamp(args.Fraction, 0.1, 4, true)
+    if ev.frac == nil then return end
+    ev.ztype = validName(args.ZoomType)
+  else
+    local id = stockId(args.Id) and args.Id
+      or (type(args.Ids) == "table" and #args.Ids == 1 and stockId(args.Ids[1]) and args.Ids[1] or nil)
+    if not id then return end
+    if seatOfId(self, id) ~= nil or id == heroIdOf(g) then
+      ev.hero = true
+    else
+      local key = WorldView.entityKey(self, g, id)
+      if key then
+        ev.e = key
+      elseif id < Part.STATIC_MAP_ID_MAX then
+        ev.tid = id
+      else
+        return
+      end
+    end
+  end
+  local dkey = "cam:" .. fn .. ":" .. tostring(ev.tid or ev.e or (ev.hero and "hero") or ev.frac or "")
+  emitPres(self, st, "camFx", ev, dkey)
+end
+
+local function captureCamClamp(self, st, fn, args)
+  local ev = { op = "cam_clamp", fn = fn }
+  if fn == "SetCameraClamp" then
+    if type(args) ~= "table" or type(args.Ids) ~= "table" then return end
+    local ids = {}
+    for _, id in ipairs(args.Ids) do
+      if stockId(id) then
+        ids[#ids + 1] = id
+        if #ids >= 64 then break end
+      end
+    end
+    if #ids == 0 then return end
+    ev.ids = ids
+    ev.soft = clamp(args.SoftClamp, 0, 10)
+  end
+  local dkey = "clamp:" .. fn .. ":" .. tostring(ev.ids and ev.ids[1] or "clr") .. ":" .. tostring(ev.ids and #ev.ids or 0)
+  emitPres(self, st, "camClamp", ev, dkey)
+end
+
+local MAP_OBJ_NAMES = { "SetAlpha", "SetAnimation", "CreateAnimation", "StopAnimation", "Destroy" }
+Part.MAP_OBJ_NAMES = MAP_OBJ_NAMES
+
+local function captureMapObj(self, st, g, fn, args)
+  if type(args) ~= "table" then return end
+  local co = coKey()
+  if inHighLevelPresentation(st, co) or st.inFullScreenFade[co] then return end
+  local ids = staticMapIds(self, g, args)
+  if #ids == 0 then return end
+  local ev = { op = "map_obj", fn = fn, ids = ids }
+  if fn == "SetAlpha" then
+    ev.val = clamp(args.Fraction, 0, 1)
+    if ev.val == nil then return end
+    ev.dur = clamp(args.Duration, 0, 60)
+    ev.easeIn = clamp(args.EaseIn, 0, 1)
+    ev.easeOut = clamp(args.EaseOut, 0, 1)
+  elseif fn == "SetAnimation" or fn == "CreateAnimation" or fn == "StopAnimation" then
+    ev.anim = validAnim(args.Name)
+    if not ev.anim then return end
+    if fn == "CreateAnimation" then
+      ev.g = validName(args.Group)
+      ev.ox = clamp(args.OffsetX, -2000, 2000)
+      ev.oy = clamp(args.OffsetY, -2000, 2000)
+      ev.oz = clamp(args.OffsetZ, -2000, 2000)
+      ev.sc = clamp(args.Scale, 0, 10, true)
+    end
+  end
+  local dkey = "mo:" .. fn .. ":" .. tostring(ids[1]) .. ":" .. tostring(#ids) .. ":" .. tostring(ev.anim or ev.val or "")
+  emitPres(self, st, "mapObj", ev, dkey)
 end
 
 ------------------------------------------------- Module 4: Dynamic BGM & SFX --
@@ -884,6 +1049,45 @@ function Game:PresMirrorHooks()
       return nextFn(args, ...)
     end }
   end
+  for _, fn in ipairs({ "FullScreenFadeOutAnimation", "FullScreenFadeInAnimation" }) do
+    local name = fn
+    specs[#specs + 1] = { name, function(nextFn, animationName, colorGradeName, colorGradeFadeDuration, ...)
+      local st = stateOf(self)
+      return guarded(st, "inFullScreenFade", function(a, cg, dur)
+        captureFullScreenFade(self, st, name, a, cg, dur)
+      end, nextFn, animationName, colorGradeName, colorGradeFadeDuration, ...)
+    end }
+  end
+
+  -- Module 6: Camera presentation primitives (PanCamera, FocusCamera, LockCamera).
+  for _, fn in ipairs({ "PanCamera", "FocusCamera", "LockCamera" }) do
+    local name = fn
+    specs[#specs + 1] = { name, function(nextFn, args, ...)
+      local st, g = stateOf(self), rom and rom.game
+      pcall(captureCamFx, self, st, g, name, args)
+      return nextFn(args, ...)
+    end }
+  end
+
+  -- Module 7: Room camera clamps (SetCameraClamp, ClearCameraClamp).
+  for _, fn in ipairs({ "SetCameraClamp", "ClearCameraClamp" }) do
+    local name = fn
+    specs[#specs + 1] = { name, function(nextFn, args, ...)
+      local st = stateOf(self)
+      pcall(captureCamClamp, self, st, name, args)
+      return nextFn(args, ...)
+    end }
+  end
+
+  -- Module 8: Static map obstacle visual primitives (non-entity map Things only).
+  for _, fn in ipairs(MAP_OBJ_NAMES) do
+    local name = fn
+    specs[#specs + 1] = { name, function(nextFn, args, ...)
+      local st, g = stateOf(self), rom and rom.game
+      pcall(captureMapObj, self, st, g, name, args)
+      return nextFn(args, ...)
+    end }
+  end
 
   -- Module 4: Music state hooks (suppresses nested PlaySound/StopSound & bumps bgmGen).
   for _, fn in ipairs(MUSIC_HOOKS) do
@@ -913,10 +1117,10 @@ end
 function Game:PresMirrorLine()
   local st = self.presMirror
   local c = st and st.counts or {}
-  return ("presMirror overhead=%d combatText=%d emote=%d toast=%d entityFx=%d screenFx=%d sound=%d bgm=%d traitUi=%d dedup=%d throttled=%d"):format(
+  return ("presMirror overhead=%d combatText=%d emote=%d toast=%d entityFx=%d screenFx=%d sound=%d bgm=%d traitUi=%d dedup=%d throttled=%d camFx=%d camClamp=%d mapObj=%d"):format(
     c.overhead or 0, c.combatText or 0, c.emote or 0, c.toast or 0,
     c.entityFx or 0, c.screenFx or 0, c.sound or 0, c.bgm or 0, c.traitUi or 0,
-    c.dedup or 0, c.throttled or 0)
+    c.dedup or 0, c.throttled or 0, c.camFx or 0, c.camClamp or 0, c.mapObj or 0)
 end
 
 return Part

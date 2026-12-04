@@ -1062,5 +1062,41 @@ test("guest CutscenePlay: BiomeMap, Restoration, FlashbackMemory + mid-playback 
   Gate.uninstall(gate, g)
 end)
 
+test("D122 zero-hardcoding check + Hub DeathBacking cleanup before StartDeathLoopPresentation", function()
+  local CutsceneHack = env.import("hack/cutscene.lua")
+  -- 1. Verify no per-cutscene I_PostBoss01 hardcodes remain in MAJOR_CUTSCENES / CUTSCENE_CUE_OPS.
+  for _, op in ipairs({ "dream_bed", "time_mirror", "hades_spear" }) do
+    eq(Messages.CUTSCENE_CUE_OPS[op], nil, "no hardcoded CUTSCENE_CUE_OPS " .. op)
+  end
+  eq(CutsceneHack.MAJOR_CUTSCENES.DreamBedPresentation, nil)
+  eq(CutsceneHack.MAJOR_CUTSCENES.TimeMirrorPresentation, nil)
+  eq(CutsceneHack.MAJOR_CUTSCENES.UseHadesSpearPresentation, nil)
+
+  -- 2. Retail StartDeathLoopPresentation clears any pending DeathBacking from previous DeathPresentation.
+  local g = mockGuestGame("zh-CN")
+  local gate = Gate.new()
+  Gate.install(gate, g, "load")
+  local cp = CutscenePlay.new()
+  CutscenePlay.attach(gate, g, cp)
+
+  g.ScreenAnchors.DeathBacking = g.CreateScreenObstacle({ Name = "rectangle01" })
+  cp.pendingCleanup = { cleaned = false, ownedIds = {}, soundIds = {}, cleanup = function(game)
+    if game.ScreenAnchors.DeathBacking then
+      game.Destroy({ Id = game.ScreenAnchors.DeathBacking })
+      game.ScreenAnchors.DeathBacking = nil
+    end
+  end }
+  Gate.setMode(gate, g, "local")
+  g.CurrentHubRoom = g.HubRoomData.Hub_Main
+  g.SessionState.MapLoads = 99
+  g.thread(function() g.StartDeathLoopPresentation(g.CurrentRun) end)
+  eq(g.ScreenAnchors.DeathBacking, nil, "pending DeathBacking destroyed before StartDeathLoopPresentation")
+  g._stepAllWaits()
+  eq(cp.errors, 0)
+  eq(GateStatus.total(gate, Gate.PERSIST), 0)
+  eq(GateStatus.total(gate, Gate.PLATFORM), 0)
+  Gate.uninstall(gate, g)
+end)
+
 print(("cutscene_play: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

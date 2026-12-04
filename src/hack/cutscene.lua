@@ -1,6 +1,11 @@
 -- Locking cutscene / presentation global synchronization barrier (D093 + D093
 -- addendum), authority wiring. Part of the Game class (hack/game.lua).
 --
+-- D122 closed-source engine necessity: Hades II exposes no native cutscene
+-- synchronization barrier or coroutine pause hook; wrapping stock presentation
+-- entries on the authority is the minimal engine bridge required to hold combat
+-- until every online seat finishes or skips a full-screen cutscene.
+--
 -- Whenever a locking cutscene/presentation finishes its authority-side logic
 -- (BossIntro, guardian phase transitions, or an explicit `cutscene start`), the
 -- authority holds combat until every online seat reports "done" or "skipped"

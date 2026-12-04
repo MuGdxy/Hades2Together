@@ -2,6 +2,11 @@
 -- stream (ev2). See docs/research/guest-render.md section 9 and
 -- docs/view-protocol.md for the wire format and its implementation notes.
 --
+-- D122 closed-source engine necessity: Hades II exposes no engine-level
+-- replication stream or dirty-entity observer; wrapping stock Lua presentation
+-- and spawn functions on the authority is the minimal bridge required to build
+-- read-only snapshots and ev2 events without altering retail rules.
+--
 -- The stock rules are untouched. Wrappers record a call and then run the
 -- original with the same arguments and results. Their state lives on the Game
 -- instance (game.worldView), which survives a Lua reload; the first call into
@@ -1121,6 +1126,8 @@ function WorldView.readBossBars(g)
       for id, u in pairs(type(g[listName]) == "table" and g[listName] or {}) do
         if stockId(id) and type(u) == "table" and not u.IsDead and not seen[id]
           and u.UseBossHealthBar == true and u.HideHealthBar ~= true
+          and not ((u.EarlyExit == true or u.OnUsedFunctionName == "UseNPC") and u.HasHealthBar ~= true)
+          and (type(g.IdExists) ~= "function" or g.IdExists({ Id = id }) == true)
           and finite(u.MaxHealth) and u.MaxHealth > 0 then
           seen[id] = true
           units[#units + 1] = u

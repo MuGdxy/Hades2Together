@@ -11,6 +11,8 @@ local SeatWallet = import("gameplay/seat_wallet.lua")
 local Presence = import("protocol/presence.lua")
 local Closure = import("gameplay/closure.lua")
 local Appearance = import("client/appearance.lua")
+local NetTraffic = import("authority/net_traffic.lua")
+local RingLog = import("authority/ring_log.lua")
 
 local Server = {}
 Server.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live server: peers, seats, edge queues
@@ -106,19 +108,39 @@ function Server:port()
   return tonumber(port)
 end
 
-local function reply(peer, message)
-  local ok, err = peer.stream:send(message.t, message)
+local function recordLog(server, level, src, msg, now)
+  local rl = server and server.game and server.game.ringLog
+  if rl then RingLog.push(rl, level, src, msg, now or (server.clock and server.clock())) end
+end
+
+local function sendMsg(server, peer, message, now)
+  local ok, nbytesOrErr = peer.stream:send(message.t, message)
   if not ok then
-    peer.stream:close(err)
+    peer.stream:close(nbytesOrErr)
+    return false
   end
+  if server then
+    server.traffic = server.traffic or NetTraffic.new()
+    local nbytes = type(nbytesOrErr) == "number" and nbytesOrErr or 0
+    if nbytes <= 0 then
+      local okEnc, encoded = pcall(Codec.encode, message)
+      if okEnc and type(encoded) == "string" then nbytes = 4 + #encoded end
+    end
+    NetTraffic.record(server.traffic, peer.playerId or 0, message.t, nbytes, now or (server.clock and server.clock()))
+  end
+  return true
 end
 
-local function reject(peer, reason)
-  reply(peer, Messages.error(reason))
+local function reply(peer, message, server, now)
+  sendMsg(server, peer, message, now)
 end
 
-local function refuse(peer, reason, now)
-  reject(peer, reason)
+local function reject(peer, reason, server, now)
+  reply(peer, Messages.error(reason), server, now)
+end
+
+local function refuse(peer, reason, now, server)
+  reject(peer, reason, server, now)
   peer.stream:finish(reason, now + HANDSHAKE_SECONDS)
 end
 
@@ -200,7 +222,9 @@ function Server:join(peer, message, now)
   self.ackConn[playerId] = nil
   peer.view = Messages.VIEW
   local maxPlayers = Session.capacity(self.session)
-  reply(peer, Messages.welcome(playerId, maxPlayers ~= Session.MAX_PLAYERS and maxPlayers or nil))
+  reply(peer, Messages.welcome(playerId, maxPlayers ~= Session.MAX_PLAYERS and maxPlayers or nil), self, now)
+  recordLog(self, "info", "server", ("seat=%d joined name=%s how=%s conn=%d"):format(
+    playerId, tostring(message.name), tostring(how), peer.conn or 0), now)
 end
 
 local function ownsSeat(server, peer)
@@ -389,6 +413,8 @@ local function noteClosed(server, peer, now)
     server.closedBySeat = server.closedBySeat or {}
     server.closedBySeat[peer.playerId] = (server.closedBySeat[peer.playerId] or 0) + 1
   end
+  recordLog(server, "info", "server", ("seat=%s conn=%s closed reason=%s"):format(
+    tostring(peer.playerId or "-"), tostring(peer.conn or "-"), tostring(peer.stream.closed)), now)
 end
 
 function Server:poll()
@@ -559,16 +585,16 @@ function Server:step(inputTick)
       elseif request.t == "closure" then
         -- D088: written over this identity's personal record (world entries dropped).
         local result = self.game:AdoptClosure(peer.playerId, request.text)
-        peer.stream:send("closureAck", Messages.closureAck(request.id, result and "adopted" or "refused",
-          result and result.applied or 0, result and result.refused or 0, result and result.dropped or 0))
+        sendMsg(self, peer, Messages.closureAck(request.id, result and "adopted" or "refused",
+          result and result.applied or 0, result and result.refused or 0, result and result.dropped or 0), now)
       elseif request.t == "leave" then
         -- D088: the seat's personal closure to its window only, then the connection ends
         -- (the seat goes offline, closed); nothing else of the world leaves.
         local id, parts = self.game:ClosureParts(peer.playerId)
         if id then
-          for i, s in ipairs(parts) do peer.stream:send("closure", Messages.closurePart(id, i, #parts, s)) end
+          for i, s in ipairs(parts) do sendMsg(self, peer, Messages.closurePart(id, i, #parts, s), now) end
         else
-          reject(peer, "leave: " .. tostring(parts))
+          reject(peer, "leave: " .. tostring(parts), self, now)
         end
         peer.stream:finish("left", now + HANDSHAKE_SECONDS)
         break
@@ -607,10 +633,10 @@ function Server:step(inputTick)
   for _, peer in ipairs(self.peers) do
     -- D075: the messages the game has for this seat's guest (talkLocal, seatAck).
     local out = ownsSeat(self, peer) and type(self.game.TakeSeatMessages) == "function" and self.game:TakeSeatMessages(peer.playerId)
-    for _, msg in ipairs(out or {}) do peer.stream:send(msg.t, msg) end
+    for _, msg in ipairs(out or {}) do sendMsg(self, peer, msg, now) end
     if (peer.watch and not peer.stream.closing) or ownsSeat(self, peer) then
       self:sendHubStream(peer, now)
-      self:sendView(peer, result.view)
+      self:sendView(peer, result.view, now)
       peer.stream:flush()
     end
   end
@@ -692,6 +718,11 @@ function Server:netLines(now)
   end
   table.sort(configs)
   lines[#lines + 1] = "ownConfig " .. (#configs > 0 and table.concat(configs, ",") or "none")
+  -- D122: global & per-seat real-time traffic telemetry (snap2/ev2/hubStream/other).
+  self.traffic = self.traffic or NetTraffic.new()
+  for _, line in ipairs(NetTraffic.lines(self.traffic, now)) do
+    lines[#lines + 1] = line
+  end
   return lines
 end
 
@@ -814,10 +845,11 @@ local function ownPart(server, peer, part)
   return out
 end
 
-function Server:sendView(peer, view)
+function Server:sendView(peer, view, now)
   if not view or peer.view ~= Messages.VIEW then return end
-  for index, part in ipairs(view.snap) do reply(peer, index == 1 and ownPart(self, peer, part) or part) end
-  for _, part in ipairs(view.events) do reply(peer, part) end
+  now = now or (self.clock and self.clock())
+  for index, part in ipairs(view.snap) do sendMsg(self, peer, index == 1 and ownPart(self, peer, part) or part, now) end
+  for _, part in ipairs(view.events) do sendMsg(self, peer, part, now) end
 end
 
 -- The Crossroads state stream (D068/D074, hack/hub_mode.lua): every step a
@@ -830,13 +862,14 @@ function Server:sendHubStream(peer, now)
   if not ok then
     self.hubStreamErrors = (self.hubStreamErrors or 0) + 1
     self.hubStreamError = messages
+    recordLog(self, "warn", "hubStream", "step error: " .. tostring(messages), now)
     return
   end
-  for _, message in ipairs(messages) do reply(peer, message) end
+  for _, message in ipairs(messages) do sendMsg(self, peer, message, now) end
   -- The presence relay (H3): the other seats' positions, when changed.
   if type(game.HubPeersFor) == "function" then
     local okPeers, peers = pcall(game.HubPeersFor, game, peer.playerId)
-    if okPeers and peers then reply(peer, peers) end
+    if okPeers and peers then sendMsg(self, peer, peers, now) end
   end
 end
 

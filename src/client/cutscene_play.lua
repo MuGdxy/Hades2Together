@@ -493,10 +493,19 @@ local function makeHubCleanup(g, heroId, initialSpeed)
       call(game, "PanCamera", { Id = hid, Duration = 0.5, FromCurrentLocation = true })
       call(game, "LockCamera", { Id = hid, Duration = 0.5 })
     end
+    if type(game.ScreenAnchors) == "table" then
+      for _, key in ipairs({ "DeathBacking", "DeathBackground", "DeathFxBack", "DeathFxFront", "Transition" }) do
+        if game.ScreenAnchors[key] ~= nil then
+          destroyId(game, game.ScreenAnchors[key])
+          game.ScreenAnchors[key] = nil
+        end
+      end
+    end
     if type(game.GetIds) == "function" then
       local okD, dimmerIds = pcall(game.GetIds, { Name = "TentIntroDimmer_01" })
       if okD and type(dimmerIds) == "table" then
-        call(game, "SetAlpha", { Ids = dimmerIds, Fraction = 0, Duration = 0.3 })
+        local dur = (task and task.cancelled) and 0 or 0.3
+        call(game, "SetAlpha", { Ids = dimmerIds, Fraction = 0, Duration = dur })
       end
     end
     if task and type(task.fadedIds) == "table" and #task.fadedIds > 0 then
@@ -612,6 +621,8 @@ local function playRestoration(g, cue, task)
       game.ScreenAnchors.Transition = nil
     end
     call(game, "AltAspectRatioFramesHide")
+    call(game, "AdjustColorGrading", { Name = "Off", Duration = 0.35 })
+    call(game, "AdjustFullscreenBloom", { Name = "Off", Duration = 0.35 })
     call(game, "FadeIn", { Duration = 0.35 })
   end
   if type(g.DeathAreaRestorationIllustrationPresentation) == "function" then
@@ -809,6 +820,10 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
   end
   if localLoad ~= nil and st.hubPlayedLoads and st.hubPlayedLoads[localLoad] == op then
     return nil
+  end
+  if st.pendingCleanup then
+    runCleanupOnce(g, st.pendingCleanup)
+    st.pendingCleanup = nil
   end
   st.gen = (st.gen or 0) + 1
   local gen = st.gen

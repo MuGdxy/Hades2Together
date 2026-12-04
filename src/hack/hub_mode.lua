@@ -1,6 +1,11 @@
 -- The Crossroads local mode on the authority (D068/D069, docs/research/hub-local.md
 -- §0, §2). Part of the Game class (hack/game.lua).
 --
+-- D122 closed-source engine necessity: Hades II loads Hub_Main directly through
+-- closed-source map load events (StartDeathLoop / DeathAreaRoomTransition) with
+-- no native state-sync hook; wrapping these entry points on the authority is the
+-- minimal engine boundary required to snapshot and commit pre-hub state.
+--
 -- While the authority's loaded room is a hub map and no sync point is running,
 -- the room is in local mode: every seat runs its own Crossroads in its own
 -- process (client/hub_local.lua), and the authority keeps the world and
@@ -99,12 +104,13 @@ local function sessionNames(g)
     previous = type(previous) == "table" and previous.Name or nil }
 end
 
--- Stream budgets (config): network bytes per second per seat, and encoded
--- bytes scanned per server step (CPU), and the scan cycle period.
+-- Stream budgets (config): background network bytes per second per seat,
+-- encoded bytes scanned per server step (CPU), scan cycle period, and burst
+-- network bytes per second for blocking sync-point commits.
 local function budgets()
   local c = type(config) == "table" and config or {}
   return tonumber(c.hubStreamBytesPerSecond) or 64 * 1024, tonumber(c.hubStreamScanBytes) or 16 * 1024,
-    tonumber(c.hubStreamPeriod) or 1
+    tonumber(c.hubStreamPeriod) or 1, tonumber(c.hubStreamCommitBytesPerSecond) or Stream.COMMIT_BURST_RATE
 end
 Part.budgets = budgets
 
@@ -383,7 +389,7 @@ function Game:HubStreamStep(seat, conn, now, dt)
   if type(g.GameState) ~= "table" or type(g.CurrentRun) ~= "table" then return {} end
   local st = self:HubLocalState()
   local stream = self:HubStreamOf(seat, conn)
-  local rate, cpu, period = budgets()
+  local rate, cpu, period, commitRate = budgets()
   local mode, map = self:HubMode()
   local departing = st.depart and st.depart.state == "executing"
   self:HubParkStep(mode == "local" and not departing)
@@ -422,7 +428,7 @@ function Game:HubStreamStep(seat, conn, now, dt)
     local ok, err = pcall(Stream.scan, stream, names, encode, cpu, now, period, scanPartial)
     if not ok then st.errors, st.lastError = st.errors + 1, "scan " .. seat .. ": " .. tostring(err) end
   end
-  return Stream.take(stream, rate, now, dt)
+  return Stream.take(stream, rate, now, dt, commitRate)
 end
 
 -- The digests of a seat's partitions on the authority (D069-3): personal =

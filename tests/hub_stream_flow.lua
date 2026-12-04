@@ -231,5 +231,45 @@ test("nack recovery, hot-reload legacy state migration, and observable Stream.li
   assert(line:match("prioReorders=%d+$"), line)
 end)
 
+-- ---------------------------------------------------------------------------
+-- 4. Blocking commit burst rate vs background warmup rate cap
+-- ---------------------------------------------------------------------------
+test("commit burst: entry commit bursts at 4 MB/s (<1s for 1.5 MB) then clamps credit back to 64 KB/s background rate", function()
+  local st = Stream.new()
+  local guest = HubLocal.new()
+  local receipts = {}
+  guest.send = function(msg) receipts[#receipts + 1] = msg end
+  local view = {
+    GameState = { Big = string.rep("A", 1500 * 1024) },
+    CurrentRun = { CurrentRoom = { Name = "I_PostBoss01" } },
+  }
+  local names, encode = makeCodec(view)
+
+  -- Urgent entry commit: bursts at Stream.COMMIT_BURST_RATE (4 MB/s).
+  Stream.commitNow(st, names(), encode, { kind = "entry", map = "Hub_Main", load = 7 }, 0)
+  local now = 0
+  local steps = 0
+  while (st.queue[1] or st.commit) and steps < 100 do
+    steps = steps + 1
+    now = now + 0.05
+    for _, msg in ipairs(Stream.take(st, 64 * 1024, now, 0.05, Stream.COMMIT_BURST_RATE)) do
+      assert(HubLocal.receive(guest, msg, now) ~= false)
+    end
+  end
+  assert(guest.ready ~= nil, "entry commit received")
+  eq(guest.ready.head.kind, "entry", "commit kind")
+  assert(now < 0.8, "1.5 MB entry commit finished in <0.8s (was " .. string.format("%.2fs", now) .. ")")
+  assert(st.credit <= Stream.CHUNK + 256, "burst credit clamped after commit completed: " .. tostring(st.credit))
+
+  -- Subsequent background scan MUST still obey the 64 KB/s background cap.
+  view.GameState.Big = string.rep("B", 200 * 1024)
+  Stream.scan(st, names, encode, 1e9, now + 0.05, 1)
+  local bgBytes = 0
+  for _, msg in ipairs(Stream.take(st, 64 * 1024, now + 0.1, 0.05, Stream.COMMIT_BURST_RATE)) do
+    bgBytes = bgBytes + (msg.part and #msg.part or 0)
+  end
+  assert(bgBytes <= Stream.CHUNK + 256 + 64 * 1024 * 0.05 + 512, "background warmup stays rate-limited: " .. bgBytes)
+end)
+
 print(("hub_stream_flow: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

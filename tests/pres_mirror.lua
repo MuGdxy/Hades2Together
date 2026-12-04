@@ -692,6 +692,126 @@ test("8. View.migrate fills presMirror cleanly and diagnostic lines match contra
   eq(#lines, 1)
   ok(lines[1]:match("^presMirror overhead=%d+ combatText=%d+ emote=%d+ toast=%d+ entityFx=%d+ screenFx=%d+ sound=%d+ bgm=%d+ traitUi=%d+ errors=%d+") ~= nil,
     "presMirror diagnostic line format: " .. tostring(lines[1]))
+  ok(lines[1]:match("camFx=%d+ camClamp=%d+ mapObj=%d+$") ~= nil, "includes D122 camFx/camClamp/mapObj counters")
+end)
+
+------------------------------------------ 9. D122 General Primitives (cam_fx, cam_clamp, map_obj, FullScreenFade) --
+
+test("9. D122 general primitives: PanCamera/FocusCamera/LockCamera, SetCameraClamp, static map_obj (D040 protected), and FullScreenFadeOut/In", function()
+  local Hooks = import("hack/hooks.lua")
+  local game, g = makeAuthorityWorld()
+  WorldView.drain(game)
+  g.PanCamera = function() end
+  g.FocusCamera = function() end
+  g.LockCamera = function() end
+  g.SetCameraClamp = function() end
+  g.ClearCameraClamp = function() end
+  g.SetAlpha = function() end
+  g.SetAnimation = function() end
+  g.CreateAnimation = function() end
+  g.StopAnimation = function() end
+  g.Destroy = function() end
+  g.FullScreenFadeOutAnimation = function()
+    -- Internal AdjustColorGrading inside FullScreenFadeOutAnimation must NOT double-emit!
+    g.AdjustColorGrading({ Name = "Rain", Duration = 1.0 })
+  end
+  g.FullScreenFadeInAnimation = function()
+    g.AdjustColorGrading({ Name = "Off", Duration = 1.0 })
+  end
+  g.ScreenAnchors = { Transition = 90001 }
+
+  local reg = Hooks.new()
+  Hooks.sync(reg, g, "presMirror", game:PresMirrorHooks())
+
+  -- 1) Authority frame-all LockCamera (_inFrame = true) must NOT be echoed; retail PanCamera/FocusCamera/LockCamera MUST be echoed.
+  game.authorityCamera = { _inFrame = true }
+  g.LockCamera({ Id = 101, Duration = 0.4 })
+  game.authorityCamera._inFrame = false
+  g.PanCamera({ Id = 800300, Duration = 5.0, FromCurrentLocation = true })
+  g.FocusCamera({ Fraction = 0.9, Duration = 3.0 })
+  g.LockCamera({ Id = 101, Duration = 0.5, Retarget = true })
+
+  -- 2) SetCameraClamp + ClearCameraClamp.
+  g.SetCameraClamp({ Ids = { 555717, 422050, 422049 }, SoftClamp = 0.75 })
+  g.ClearCameraClamp()
+
+  -- 3) Static map objects (< 1,000,000, non-entity, non-ScreenAnchor) vs protected dynamic entities / runtime UI.
+  g.SetAlpha({ Ids = { 746879, 800279, 101, 90001, 1000042 }, Fraction = 1.0, Duration = 0.25 })
+  g.SetAnimation({ DestinationId = 390021, Name = "HouseMirror02" })
+  g.CreateAnimation({ DestinationId = 390021, Name = "ZagMirrorPortalLoop", OffsetZ = 0 })
+  g.StopAnimation({ DestinationId = 390021, Name = "ZagMirrorPortalLoop" })
+  g.Destroy({ Ids = { 800606, 800607 } })
+
+  -- 4) FullScreenFadeOutAnimation & FullScreenFadeInAnimation (no double AdjustColorGrading).
+  g.FullScreenFadeOutAnimation("RoomTransitionIn_Right", "Rain", 1.0)
+  g.FullScreenFadeInAnimation("RoomTransitionOut_Down", "Off", 0.5)
+
+  local msgs = WorldView.drain(game)
+  local byOp = {}
+  for _, m in ipairs(msgs) do
+    for _, ev in ipairs(m.list) do
+      if ev.k == "pres" then
+        ok(Messages.validViewEvent(ev), "valid wire event op=" .. tostring(ev.op) .. " fn=" .. tostring(ev.fn))
+        byOp[ev.op] = byOp[ev.op] or {}
+        byOp[ev.op][#byOp[ev.op] + 1] = ev
+      end
+    end
+  end
+
+  eq(#(byOp.cam_fx or {}), 3, "only 3 retail cam_fx events (authority _inFrame LockCamera suppressed)")
+  eq(byOp.cam_fx[1].fn, "PanCamera"); eq(byOp.cam_fx[1].tid, 800300)
+  eq(byOp.cam_fx[2].fn, "FocusCamera"); eq(byOp.cam_fx[2].frac, 0.9)
+  eq(byOp.cam_fx[3].fn, "LockCamera"); eq(byOp.cam_fx[3].hero, true)
+
+  eq(#(byOp.cam_clamp or {}), 2, "SetCameraClamp + ClearCameraClamp captured")
+  eq(#byOp.cam_clamp[1].ids, 3); eq(byOp.cam_clamp[1].soft, 0.75)
+
+  eq(#(byOp.map_obj or {}), 5, "all 5 static map_obj ops captured")
+  eq(#byOp.map_obj[1].ids, 2, "hero 101, ScreenAnchor 90001, and runtime ID 1000042 filtered out")
+  eq(byOp.map_obj[1].ids[1], 746879); eq(byOp.map_obj[1].ids[2], 800279)
+
+  eq(#(byOp.screen_fx or {}), 2, "only FullScreenFadeOut/In emitted (nested AdjustColorGrading suppressed)")
+  eq(byOp.screen_fx[1].fn, "FullScreenFadeOutAnimation"); eq(byOp.screen_fx[1].name, "RoomTransitionIn_Right")
+  eq(byOp.screen_fx[2].fn, "FullScreenFadeInAnimation"); eq(byOp.screen_fx[2].name, "RoomTransitionOut_Down")
+
+  -- Replay on guest and verify camera hold, clamp persistence during cutscene, D040 protection, and fade cleanup!
+  local view, gg, called = makeGuestEnv(1, "1:1", {})
+  local rec = {}
+  local function track(name)
+    gg[name] = function(...) rec[#rec + 1] = { name = name, args = { ... } } end
+  end
+  for _, name in ipairs({ "PanCamera", "FocusCamera", "LockCamera", "SetCameraClamp", "ClearCameraClamp",
+    "SetAlpha", "SetAnimation", "CreateAnimation", "StopAnimation", "Destroy",
+    "FullScreenFadeOutAnimation", "FullScreenFadeInAnimation" }) do
+    track(name)
+  end
+  gg.IdExists = function() return true end
+  gg.ScreenAnchors = { Transition = 77777 }
+
+  -- PanCamera sets camera hold; LockCamera releases it.
+  PresMirror.onEvent(view.presMirror, view, gg, byOp.cam_fx[1], { now = 10.0 })
+  ok(PresMirror.camera(view.presMirror, 12.0) ~= nil, "PanCamera holds guest camera during pan")
+  PresMirror.onEvent(view.presMirror, view, gg, byOp.cam_fx[3], { now = 12.5 })
+  eq(PresMirror.camera(view.presMirror, 12.5), nil, "LockCamera releases guest camera hold")
+
+  -- SetCameraClamp applies even while cutsceneActive == true!
+  PresMirror.onEvent(view.presMirror, view, gg, byOp.cam_clamp[1], { cutsceneActive = true, now = 13.0 })
+  eq(view.presMirror.counts.camClamp, 1, "cam_clamp applied regardless of cutsceneActive")
+
+  -- map_obj executes on static map IDs, and NEVER touches ownHero or ScreenAnchor (77777)!
+  local ownId = view.puppets.ownHero
+  PresMirror.onEvent(view.presMirror, view, gg, { k = "pres", op = "map_obj", fn = "Destroy", ids = { ownId, 77777, 800606 } }, {})
+  local lastRec = rec[#rec]
+  eq(lastRec.name, "Destroy")
+  eq(#lastRec.args[1].Ids, 1, "ownHero and ScreenAnchor protected on guest D040")
+  eq(lastRec.args[1].Ids[1], 800606)
+
+  -- FullScreenFadeOutAnimation marks transition dirty -> room change cleans up ScreenAnchors.Transition!
+  PresMirror.onEvent(view.presMirror, view, gg, byOp.screen_fx[1], { now = 14.0 })
+  eq(view.presMirror.screenDirty.transition, true)
+  PresMirror.cleanup(view.presMirror, gg, "room_change")
+  eq(view.presMirror.screenDirty.transition, false)
+  eq(gg.ScreenAnchors.Transition, nil, "Transition destroyed on room_change cleanup")
 end)
 
 if failed > 0 then

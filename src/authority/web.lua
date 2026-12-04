@@ -8,6 +8,8 @@ local Menu = import("hack/menu.lua")
 local Session = import("protocol/session.lua")
 local Presence = import("protocol/presence.lua")
 local UI = import("authority/web_ui.lua")
+local NetTraffic = import("authority/net_traffic.lua")
+local RingLog = import("authority/ring_log.lua")
 
 local Web = {
   STATE_SCHEMA = 1,
@@ -664,6 +666,11 @@ function Web:statusSnapshot(now)
     if server.steamError then steamData.listenerError = server.steamError end
   end
 
+  -- D122: global & per-seat real-time network traffic + ring log summary.
+  local trafficData = server and NetTraffic.snapshot(server.traffic, now) or nil
+  local rl = self.ringLog or (game and game.ringLog)
+  local ringLogData = rl and RingLog.summary(rl) or nil
+
   return {
     role = session and session.role or cfg.role or "serve",
     onlineCount = onlineCount,
@@ -687,6 +694,8 @@ function Web:statusSnapshot(now)
     h2tSave = saveData,
     closure = closureData,
     steam = steamData,
+    netTraffic = trafficData,
+    ringLog = ringLogData,
     build = buildData,
     authWeb = {
       state = self.state,
@@ -785,6 +794,24 @@ local function splitLines(text)
   return out
 end
 
+local function parseQuery(target)
+  local q = type(target) == "string" and target:match("%?([^#]*)") or nil
+  local out = {}
+  if not q or q == "" then return out end
+  local function decode(s)
+    return (s:gsub("+", " "):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+  end
+  for pair in (q .. "&"):gmatch("([^&]*)&") do
+    if pair ~= "" then
+      local k, v = pair:match("^([^=]*)=(.*)$")
+      if k and k ~= "" then
+        out[decode(k)] = decode(v or "")
+      end
+    end
+  end
+  return out
+end
+
 function Web:handleRequest(method, target, headers, body, now)
   self.requests = self.requests + 1
   local path = target:match("^([^?#]*)") or target
@@ -806,6 +833,40 @@ function Web:handleRequest(method, target, headers, body, now)
       return jsonResponse(self, 500, { ok = false, error = tostring(snap) })
     end
     return jsonResponse(self, 200, snap)
+  end
+
+  if path == "/api/logs" then
+    if method ~= "GET" then
+      return jsonResponse(self, 405, { ok = false, error = "Method Not Allowed" }, { Allow = "GET" })
+    end
+    local rl = self.ringLog or (self.game and self.game.ringLog)
+    if not rl then
+      return jsonResponse(self, 200, {
+        ok = true,
+        capacity = RingLog.DEFAULT_CAPACITY,
+        count = 0,
+        seq = 0,
+        dropped = 0,
+        entries = arr({}),
+      })
+    end
+    local q = parseQuery(target)
+    local entries = RingLog.query(rl, {
+      limit = tonumber(q.limit),
+      sinceSeq = tonumber(q.since),
+      level = q.level,
+      source = q.src or q.source,
+    })
+    local sum = RingLog.summary(rl)
+    return jsonResponse(self, 200, {
+      ok = true,
+      capacity = sum.capacity,
+      count = sum.count,
+      seq = sum.seq,
+      dropped = sum.dropped,
+      snapshotPath = sum.snapshotPath,
+      entries = arr(entries),
+    })
   end
 
   if path == "/api/cmd" then
@@ -1121,6 +1182,7 @@ function Web.listen(socketApi, opts)
     control = opts.control,
     server = opts.server,
     steamLobby = opts.steamLobby,
+    ringLog = opts.ringLog,
     config = cfg,
     menu = opts.menu or Menu,
     reloadInfo = opts.reloadInfo,
@@ -1200,6 +1262,7 @@ function Web.adopt(instance, opts)
     if opts.control ~= nil then instance.control = opts.control end
     if opts.server ~= nil then instance.server = opts.server end
     if opts.steamLobby ~= nil then instance.steamLobby = opts.steamLobby end
+    if opts.ringLog ~= nil then instance.ringLog = opts.ringLog end
     if opts.config ~= nil then instance.config = opts.config end
     if opts.menu ~= nil then instance.menu = opts.menu end
     if opts.reloadInfo ~= nil then instance.reloadInfo = opts.reloadInfo end

@@ -1917,5 +1917,48 @@ test("D101: Gate resume guard blocks AutoActivate/OnUsed triggers from isolated 
   eq(dispatched, 2, "normal coroutine wakeup passes")
 end)
 
+test("HubLocal.leave clears DeathBacking/TentIntroDimmer and replaces stale CurrentRoom so returning to same dungeon room triggers Gate.follow", function()
+  local destroyed, alphaCalls, fadeIns, colorGrades, blooms = {}, {}, 0, {}, {}
+  local g = {
+    CurrentHubRoom = { Name = "Hub_Main" },
+    CurrentRun = {
+      Hero = { ObjectId = 40000 },
+      CurrentRoom = { Name = "I_PostBoss01" }, -- copied from previous night before Hub_Main
+    },
+    ScreenAnchors = { DeathBacking = 901, DeathBackground = 902, Transition = 903 },
+    IdExists = function(args) return args and args.Id and args.Id >= 900 end,
+    Destroy = function(args) if args and args.Id then destroyed[args.Id] = true end end,
+    GetIds = function(args)
+      if args and args.Name == "TentIntroDimmer_01" then return { 777 } end
+      return {}
+    end,
+    SetAlpha = function(args) alphaCalls[#alphaCalls + 1] = args end,
+    AdjustColorGrading = function(args) colorGrades[#colorGrades + 1] = args.Name end,
+    AdjustFullscreenBloom = function(args) blooms[#blooms + 1] = args.Name end,
+    FadeIn = function() fadeIns = fadeIns + 1 end,
+  }
+  local gs = Gate.new()
+  Gate.install(gs, g, "test")
+  Gate.setMode(gs, g, "local")
+  local hl = HubLocal.new()
+  hl.mode = "local"
+
+  HubLocal.leave(hl, g, Gate, gs)
+
+  eq(g.CurrentHubRoom, nil, "CurrentHubRoom cleared")
+  eq(g.CurrentRun.CurrentRoom.Name, "Hub_Main", "stale I_PostBoss01 replaced with Hub_Main so Gate.follow loads I_PostBoss01")
+  eq(g.CurrentRun.CurrentRoom.H2TLeftHub, true, "marked as left hub")
+  eq(destroyed[901], true, "DeathBacking destroyed")
+  eq(destroyed[902], true, "DeathBackground destroyed")
+  eq(destroyed[903], true, "Transition destroyed")
+  eq(g.ScreenAnchors.DeathBacking, nil)
+  eq(#alphaCalls, 1, "TentIntroDimmer_01 alpha reset")
+  eq(alphaCalls[1].Fraction, 0)
+  eq(alphaCalls[1].Duration, 0)
+  eq(fadeIns, 1, "FadeIn called on HubLocal.leave")
+  eq(colorGrades[1], "Off")
+  eq(blooms[1], "Off")
+end)
+
 print(("hub_local: %d passed, %d failed"):format(passed, failures))
 os.exit(failures == 0 and 0 or 1)

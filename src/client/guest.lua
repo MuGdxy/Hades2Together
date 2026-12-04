@@ -15,6 +15,7 @@ local CutscenePlay = import("client/cutscene_play.lua")
 local CutsceneView = import("client/cutscene_view.lua")
 local RoomIntro = import("client/room_intro.lua")
 local PresMirror = import("client/pres_mirror.lua")
+local BossBar = import("client/boss_bar.lua")
 
 local Guest = {}
 Guest.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest pipeline state (Guest.migrate)
@@ -60,7 +61,6 @@ function Guest.frame(state, ctx)
     local ok, err = pcall(play.step, play, game, menuOpen)
     warn(ctx, state, "netError", "player network failed", ok, err)
   end
-  local room = g.CurrentRun and g.CurrentRun.CurrentRoom
   -- The puppet log is the coordinator's (ctx.puppetReport, src/reload.lua).
   -- A closure here that only calls an upvalue has no _ENV, and Hell2Modding's
   -- rom.log.* then raises "Optional has no value" (purge-1 regression: every
@@ -99,6 +99,9 @@ function Guest.frame(state, ctx)
     play.view.events = {}
     if play.view.roomIntro then RoomIntro.cancel(play.view.roomIntro, g, "hub_local") end
     if play.view.presMirror then PresMirror.cleanup(play.view.presMirror, g, "hub_local") end
+    if play.view.bossBar and (play.view.bossBar.shown or next(play.view.bossBar.bars or {}) ~= nil) then
+      BossBar.clear(play.view.bossBar, g)
+    end
     -- A shared dialogue (a main story sync point, hub H7, §4) and hub-entry
     -- cutscenes (D095: StartDeathLoopPresentation / HubPostCreditsStartPresentation):
     -- this window presents them in its own Crossroads from the newest snap2.
@@ -140,6 +143,7 @@ function Guest.frame(state, ctx)
     end
     return
   end
+  local room = g.CurrentRun and g.CurrentRun.CurrentRoom
   local updated, reason = pcall(m.View.update, play.view, g, now, play.seat, game:HeroId(),
     not loading and room and room.Name or nil)
   if updated and reason and gateState and not loading then

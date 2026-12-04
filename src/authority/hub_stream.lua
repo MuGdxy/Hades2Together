@@ -33,6 +33,11 @@ local Messages = import("protocol/messages.lua")
 local Stream = {}
 
 Stream.CHUNK = 8 * 1024
+-- High-speed burst budget for sync-point commits (entry / resume / reinstall /
+-- claim / merge / mirror): drains a multi-MB hub entry state in < 0.5-1 s
+-- during room transitions while keeping background/delta warmup at 64 KB/s.
+Stream.COMMIT_BURST_RATE = 4 * 1024 * 1024
+Stream.COMMIT_STEP_CAP = 512 * 1024
 
 -- Scheduling priority tiers (lower integer = higher urgency).
 Stream.PRIORITY = {
@@ -391,12 +396,22 @@ function Stream.commitNow(st, names, encode, info, now, partial, opts)
 end
 
 -- Queued messages the token bucket allows (rate: bytes per second, dt: this
--- step's seconds; the bucket holds at most one chunk and a manifest), then
--- the commit if its chunks are all out. now: the clock (1 s peak window).
-function Stream.take(st, rate, now, dt)
+-- step's seconds; the bucket holds at most one chunk and a manifest for
+-- background/delta traffic, or up to COMMIT_STEP_CAP at commitRate when a
+-- sync-point commit is actively draining), then the commit if its chunks are
+-- all out. now: the clock (1 s peak window).
+function Stream.take(st, rate, now, dt, commitRate)
   local out, used = {}, 0
-  local cap = Stream.CHUNK + 256
-  st.credit = math.min(cap, (st.credit or 0) + rate * (dt or 0.05))
+  local stepDt = dt or 0.05
+  local baseCap = Stream.CHUNK + 256
+  local urgentCommit = st.commit ~= nil
+    and (st.commit.priority or Stream.PRIORITY.SYNC) <= Stream.PRIORITY.SYNC
+    and type(commitRate) == "number" and commitRate > rate
+  local effRate = urgentCommit and commitRate or rate
+  local cap = urgentCommit
+    and math.max(baseCap, math.min(commitRate * math.max(stepDt, 0.05), Stream.COMMIT_STEP_CAP))
+    or baseCap
+  st.credit = math.min(cap, (st.credit or 0) + effRate * stepDt)
   while st.queue[1] and bytesOf(st.queue[1]) <= st.credit do
     local msg = table.remove(st.queue, 1)
     local n = bytesOf(msg)
@@ -423,6 +438,8 @@ function Stream.take(st, rate, now, dt)
     used = used + 96
     st.commit, st.pendingAck = nil, { v = commit.v, asked = commit.asked }
     st.commits = st.commits + 1
+    -- Never carry burst credit into subsequent background warmup scans.
+    st.credit = math.min(st.credit, baseCap)
   end
   if not st.queue[1] and not st.commit and st.deferred then
     flushDeferred(st)
