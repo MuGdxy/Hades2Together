@@ -6,8 +6,8 @@
   <meta name="description" content="" data-copy="description" data-attribute="content">
   <meta name="theme-color" content="#101613">
   <title data-copy="title">Hades2Together</title>
-  <link rel="stylesheet" href="./assets/site.css?v=m0-8">
-  <script type="module" src="./assets/site.js?v=m0-5"></script>
+  <link rel="stylesheet" href="./assets/site.css?v=m0-9">
+  <script type="module" src="./assets/site.js?v=m0-6"></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-copy="skip"></a>
@@ -31,17 +31,43 @@
 
   <main id="main" tabindex="-1">
     <section class="hero hero-minimal" aria-labelledby="hero-title">
-      <div class="frame hero-inner">
-        <p class="eyebrow" data-copy="heroLabel"></p>
-        <h1 id="hero-title">
-          <span data-copy="heroLineOne"></span>
-          <span data-copy="heroLineTwo"></span>
-        </h1>
-        <p class="hero-description" data-copy="heroDescription"></p>
-        <div class="hero-actions">
-          <a id="hero-download-btn" class="button button-primary button-hero-dl" href="https://github.com/MuGdxy/Hades2Together/releases" data-copy="heroAction"></a>
+      <div class="frame hero-inner hero-with-card">
+        <div class="hero-top">
+          <p class="eyebrow" data-copy="heroLabel"></p>
+          <h1 id="hero-title">
+            <span data-copy="heroLineOne"></span>
+            <span data-copy="heroLineTwo"></span>
+          </h1>
+          <p class="hero-description" data-copy="heroDescription"></p>
         </div>
-        <p class="hero-release-meta" id="hero-release-meta" role="status" aria-live="polite"></p>
+
+        <section id="download" class="download hero-download-card" aria-labelledby="download-title">
+          <div class="download-main download-main-centered">
+            <p class="eyebrow" id="release-os-label" data-copy="downloadLabel"></p>
+            <h2 id="download-title" data-copy="downloadTitle"></h2>
+            <div class="release-status" role="status" aria-atomic="true">
+              <p class="release-title" id="release-title"></p>
+              <p class="release-detail" id="release-detail"></p>
+            </div>
+            <div class="release-actions release-actions-centered">
+              <a id="installer-link" class="button button-primary button-hero-dl" href="https://github.com/MuGdxy/Hades2Together/releases" data-copy="heroAction"></a>
+            </div>
+            <p class="hero-release-links">
+              <a href="https://github.com/MuGdxy/Hades2Together/releases" target="_blank" rel="noopener noreferrer" data-copy="releasesAction"></a>
+            </p>
+            <p class="license-note" data-copy="licenseNotice"></p>
+          </div>
+          <aside class="compatibility" aria-labelledby="compatibility-title">
+            <h3 id="compatibility-title" data-copy="requirementsTitle"></h3>
+            <dl>
+              <div><dt data-copy="reqOsLabel"></dt><dd data-copy="reqOsValue"></dd></div>
+              <div><dt data-copy="reqGameLabel"></dt><dd data-copy="reqGameValue"></dd></div>
+              <div><dt data-copy="reqSpecLabel"></dt><dd data-copy="reqSpecValue"></dd></div>
+              <div><dt data-copy="reqAiSpecLabel"></dt><dd data-copy="reqAiSpecValue"></dd></div>
+              <div><dt data-copy="licenseLabel"></dt><dd data-copy="licenseValue"></dd></div>
+            </dl>
+          </aside>
+        </section>
       </div>
     </section>
 
@@ -73,32 +99,6 @@
             <p class="audience-body" data-copy="why4Body"></p>
           </article>
         </div>
-      </section>
-
-      <section id="download" class="download" aria-labelledby="download-title">
-        <div class="download-main">
-          <p class="eyebrow" data-copy="downloadLabel"></p>
-          <h2 id="download-title" data-copy="downloadTitle"></h2>
-          <div class="release-status" role="status" aria-atomic="true">
-            <p class="release-title" id="release-title"></p>
-            <p class="release-detail" id="release-detail"></p>
-          </div>
-          <div class="release-actions">
-            <a id="installer-link" class="button button-primary" data-copy="downloadAction" hidden></a>
-            <a class="button button-secondary" href="https://github.com/MuGdxy/Hades2Together/releases" target="_blank" rel="noopener noreferrer" data-copy="releasesAction"></a>
-          </div>
-          <p class="license-note" data-copy="licenseNotice"></p>
-        </div>
-        <aside class="compatibility" aria-labelledby="compatibility-title">
-          <h3 id="compatibility-title" data-copy="requirementsTitle"></h3>
-          <dl>
-            <div><dt data-copy="reqOsLabel"></dt><dd data-copy="reqOsValue"></dd></div>
-            <div><dt data-copy="reqGameLabel"></dt><dd data-copy="reqGameValue"></dd></div>
-            <div><dt data-copy="reqSpecLabel"></dt><dd data-copy="reqSpecValue"></dd></div>
-            <div><dt data-copy="reqAiSpecLabel"></dt><dd data-copy="reqAiSpecValue"></dd></div>
-            <div><dt data-copy="licenseLabel"></dt><dd data-copy="licenseValue"></dd></div>
-          </dl>
-        </aside>
       </section>
 
       <section id="showcase" class="showcase showcase-minimal" aria-labelledby="showcase-title">

@@ -198,9 +198,23 @@ function renderRelease() {
 
   const directUrl = release.url || "";
   if (installerLink) {
-    if (directUrl) installerLink.href = directUrl;
-    else installerLink.removeAttribute("href");
-    installerLink.hidden = !directUrl;
+    installerLink.hidden = false;
+    if (directUrl && release.nativeForOS) {
+      installerLink.href = directUrl;
+      installerLink.textContent = format(copy.heroDownloadOSReady);
+    } else if (directUrl) {
+      installerLink.href = directUrl;
+      installerLink.textContent = format(copy.heroDownloadReady);
+    } else {
+      installerLink.href = releasesPage;
+      installerLink.textContent = format(copy.heroActionOS);
+    }
+  }
+
+  if (releaseDetail && directUrl && !release.nativeForOS) {
+    releaseDetail.textContent = format(copy.heroMetaOtherOS);
+  } else if (releaseDetail && directUrl && release.nativeForOS) {
+    releaseDetail.textContent = format(copy.heroMetaNative);
   }
 
   if (heroDownloadBtn) {
