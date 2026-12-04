@@ -777,22 +777,22 @@ class TestDualShowcaseAndHubNavigation(unittest.TestCase):
         self.assertGreater(s_run["moveX"], 0.9)
         self.assertEqual(s_run["reason"], "hub_run_to_prerun")
 
-        # 2b. Opposite lateral lane biases separate Seat 1 vs Seat 2 paths smoothly in Crossroads
+        # 2b. D108: Deprecated hub_lane_bias never applies blind vector rotation in Crossroads
         ms_left = dual.MotorState()
         ms_right = dual.MotorState()
         s_l = dual.compute_motor_step(view, {}, {}, ms_left, now=10.0, hub_greet_sec=0.0, navigate_hub=True, hub_lane_bias=0.30)
         s_r = dual.compute_motor_step(view, {}, {}, ms_right, now=10.0, hub_greet_sec=0.0, navigate_hub=True, hub_lane_bias=-0.30)
-        self.assertGreater(s_l["moveY"], 0.15)
-        self.assertLess(s_r["moveY"], -0.15)
-        self.assertGreater(s_l["moveX"], 0.85)
-        self.assertGreater(s_r["moveX"], 0.85)
+        self.assertLess(abs(s_l["moveY"]), 0.05)
+        self.assertLess(abs(s_r["moveY"]), 0.05)
+        self.assertGreater(s_l["moveX"], 0.95)
+        self.assertGreater(s_r["moveX"], 0.95)
 
-        # 3. Anti-stuck perpendicular detour + dash if hero doesn't make progress for >= 0.65s,
-        #    and resumes normal running once the detour window ends (re-anchoring hub_best_dist).
+        # 3. Anti-stuck detour (D108: strictly buttons == 0, zero blind Dash in non-combat hub!)
+        #    if hero doesn't make progress for >= 0.65s, and resumes normal running once the detour window ends.
         s_stuck = dual.compute_motor_step(view, {}, {}, ms, now=13.3, hub_greet_sec=2.0, navigate_hub=True)
         self.assertEqual(s_stuck["type"], "pad")
         self.assertEqual(s_stuck["reason"], "hub_unstuck_detour")
-        self.assertEqual(s_stuck["buttons"], cli.BUTTON_BITS["dash"])
+        self.assertEqual(s_stuck["buttons"], 0)
         self.assertGreater(abs(s_stuck["moveY"]), 0.5)
         s_resume = dual.compute_motor_step(view, {}, {}, ms, now=14.1, hub_greet_sec=2.0, navigate_hub=True)
         self.assertEqual(s_resume["reason"], "hub_run_to_prerun")
@@ -1089,7 +1089,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
         max_blocked_headings = 0
         min_x_reached = hx
 
-        for _ in range(180):  # up to 18.0s simulated at 10Hz
+        for _ in range(260):  # up to 26.0s simulated at 10Hz (walk-only, zero blind dash)
             raw = {
                 "schema": 1, "connection": "joined", "seat": 1,
                 "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True},
@@ -2432,6 +2432,99 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             nav3.sync_room("BadRoom:1")
             self.assertFalse(nav3.load_static_grid(bad_grid, "BadRoom"))
             self.assertFalse(nav3.static_loaded)
+
+    def test_d108_hub_main_spawn_pool_zero_dash_zero_detour_both_seats(self) -> None:
+        """D108: Both Seat 1 & Seat 2 exit circular Hub_Main spawn pool past eastern dead-end tent with 0 dash, 0 hub_unstuck_detour, 0 circling."""
+        self.assertEqual(showcase.DUO_PROFILES[1]["hub_lane_bias"], 0.0)
+        self.assertEqual(showcase.DUO_PROFILES[2]["hub_lane_bias"], 0.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            grid_file = Path(td) / "nav-grid-Hub_Main.json"
+            # 18x16 static 2D terrain grid (cellSize=80):
+            # - Circular spawn pool at cols 2..6, rows 2..6 (hero spawns at cell (4,4) -> (360,360))
+            # - Eastern dead-end tent alcove at cols 7..10, rows 3..4 (walled on N/E/S!)
+            # - Narrow SE exit throat at cols 5..7, rows 6..8 opening into wide SE stone plaza cols 7..15, rows 8..14
+            # - Disconnected unreachable pocket at cols 14..15, rows 2..3 (must be ignored by BFS component filter)
+            W, H = 18, 16
+            cells = [["#" for _ in range(W)] for _ in range(H)]
+            for gy in range(2, 7):
+                for gx in range(2, 7):
+                    if math.hypot(gx - 4.0, gy - 4.0) <= 2.4:
+                        cells[gy][gx] = "."
+            # Eastern dead-end tent alcove
+            for gy in (3, 4):
+                for gx in range(6, 10):
+                    cells[gy][gx] = "."
+            # Narrow SE exit corridor + wide open SE plaza
+            for gy in range(6, 9):
+                for gx in range(5, 8):
+                    cells[gy][gx] = "."
+            for gy in range(8, 15):
+                for gx in range(7, 16):
+                    cells[gy][gx] = "."
+            # Disconnected island
+            for gy in (2, 3):
+                for gx in (14, 15):
+                    cells[gy][gx] = "."
+
+            grid_text = "\n".join("".join(row) for row in cells)
+            grid_file.write_text(json.dumps({
+                "schema": 1, "room": "Hub_Main", "cellSize": 80,
+                "minGx": 0, "minGy": 0, "cols": W, "rows": H,
+                "walkable": grid_text.count("."),
+                "blocked": grid_text.count("#"),
+                "grid": grid_text,
+            }), encoding="utf-8")
+
+            def is_walkable_px(px: float, py: float) -> bool:
+                gx, gy = int(px // 80), int(py // 80)
+                return 0 <= gx < W and 0 <= gy < H and cells[gy][gx] == "."
+
+            for seat in (1, 2):
+                ms = dual.MotorState()
+                hx, hy = 360.0, 360.0
+                now = 0.0
+                dashes = 0
+                detours = 0
+                prev_x, prev_y = hx, hy
+                reversals = 0
+                for _ in range(90):
+                    raw = {
+                        "schema": 1, "connection": "joined", "seat": seat,
+                        "room": {"name": "Hub_Main", "localHub": "Hub_Main", "hubLocal": True, "navGridPath": str(grid_file)},
+                        "hero": {"seat": seat, "x": hx, "y": hy, "hp": 30, "maxHp": 30, "alive": True, "inputAllowed": True},
+                        "doors": [],
+                        "modals": {},
+                    }
+                    view = cli.build_player_view(raw)
+                    act = dual.compute_motor_step(
+                        view, {}, {}, ms, now=now,
+                        hub_greet_sec=0.0, navigate_hub=True,
+                        hub_lane_bias=showcase.DUO_PROFILES[seat]["hub_lane_bias"],
+                    )
+                    if act.get("buttons", 0) & cli.BUTTON_BITS["dash"]:
+                        dashes += 1
+                    if act.get("reason") == "hub_unstuck_detour":
+                        detours += 1
+                    if act["type"] == "pad":
+                        nx_p = hx + act["moveX"] * 300.0 * 0.1
+                        ny_p = hy + act["moveY"] * 300.0 * 0.1
+                        if is_walkable_px(nx_p, hy):
+                            hx = nx_p
+                        if is_walkable_px(hx, ny_p):
+                            hy = ny_p
+                        if (hx - prev_x) < -15.0 and (hy - prev_y) < -15.0:
+                            reversals += 1
+                        prev_x, prev_y = hx, hy
+                    now += 0.1
+                    if hx >= 920.0 and hy >= 920.0:
+                        break
+
+                self.assertEqual(dashes, 0, f"Seat {seat} must NEVER dash in Hub_Main spawn pool")
+                self.assertEqual(detours, 0, f"Seat {seat} must exit Hub_Main spawn pool with 0 hub_unstuck_detour")
+                self.assertEqual(reversals, 0, f"Seat {seat} must not reverse/circle inside spawn pool")
+                self.assertGreaterEqual(hx, 920.0, f"Seat {seat} failed to exit SE plaza, ended at ({hx:.1f}, {hy:.1f})")
+                self.assertGreaterEqual(hy, 920.0, f"Seat {seat} failed to exit SE plaza, ended at ({hx:.1f}, {hy:.1f})")
 
 
 class TestGuestProbeIntegrity(unittest.TestCase):

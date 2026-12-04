@@ -18,6 +18,7 @@ import heapq
 import json
 import math
 import re
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -168,6 +169,9 @@ class LocalNavigator:
     static_walkable: set[tuple[int, int]] = field(default_factory=set)
     static_blocked: set[tuple[int, int]] = field(default_factory=set)
     static_bounds: tuple[int, int, int, int] | None = None
+    static_component: set[tuple[int, int]] = field(default_factory=set)
+    static_explore_target: tuple[float, float] | None = None
+    static_explore_dir: tuple[float, float] | None = None
     static_loaded: bool = False
     static_cache_dir: Path | None = None
     last_string_pulled_dist: float = 0.0
@@ -223,6 +227,9 @@ class LocalNavigator:
         self.static_walkable.clear()
         self.static_blocked.clear()
         self.static_bounds = None
+        self.static_component.clear()
+        self.static_explore_target = None
+        self.static_explore_dir = None
         self.static_loaded = False
         self.last_string_pulled_dist = 0.0
 
@@ -288,6 +295,9 @@ class LocalNavigator:
         self.static_walkable = walkable
         self.static_blocked = blocked
         self.static_bounds = (min(xs), max(xs), min(ys), max(ys))
+        self.static_component.clear()
+        self.static_explore_target = None
+        self.static_explore_dir = None
         self.static_loaded = True
         # Mirror into temp cache_dir (never touching Saved Games) for instant 0ms reuse across seats/runs
         if self.static_cache_dir is not None:
@@ -403,6 +413,26 @@ class LocalNavigator:
         min_x, max_x, min_y, max_y = self.static_bounds
         return (min_x - 4) <= gx <= (max_x + 4) and (min_y - 4) <= gy <= (max_y + 4)
 
+    def _get_static_component(self, start_cell: tuple[int, int]) -> set[tuple[int, int]]:
+        """Return the BFS-reachable connected component in static_walkable containing start_cell (O(1) cached)."""
+        seed = self._snap_to_walkable(start_cell, max_ring=4)
+        if seed in self.static_component:
+            return self.static_component
+        if seed not in self.static_walkable:
+            return self.static_walkable
+        comp: set[tuple[int, int]] = {seed}
+        q: deque[tuple[int, int]] = deque([seed])
+        walk = self.static_walkable
+        while q:
+            cx, cy = q.popleft()
+            for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nb = (cx + ox, cy + oy)
+                if nb in walk and nb not in comp:
+                    comp.add(nb)
+                    q.append(nb)
+        self.static_component = comp
+        return comp
+
     def _pick_static_explore_target(
         self,
         hx: float,
@@ -410,12 +440,28 @@ class LocalNavigator:
         nx: float,
         ny: float,
     ) -> tuple[float, float] | None:
-        """Pick a long-range walkable goal inside the static 2D grid along explore direction (nx, ny)."""
+        """Pick a hysteresis-locked, open-walkway goal from the hero's BFS-reachable static connected component."""
         if not self._hero_in_static_bounds(hx, hy) or not self.static_walkable:
             return None
+        # Target hysteresis lock: keep the locked far-corridor target while still >300px away and direction unchanged
+        if self.static_explore_target is not None and self.static_explore_dir is not None:
+            tx, ty = self.static_explore_target
+            dir_dot = nx * self.static_explore_dir[0] + ny * self.static_explore_dir[1]
+            tdist = math.hypot(tx - hx, ty - hy)
+            tcell = self._to_cell(tx, ty)
+            in_forb_locked = any(
+                math.hypot(tx - zx, ty - zy) < rad + self.FORBIDDEN_DOOR_MARGIN
+                for zx, zy, rad, _ in self.forbidden_zones
+            )
+            if dir_dot >= 0.85 and tdist >= 300.0 and tcell not in self.blocked_cells and not in_forb_locked:
+                return self.static_explore_target
+
+        comp = self._get_static_component(self._to_cell(hx, hy))
         best_pt: tuple[float, float] | None = None
         best_score = -1e18
-        for c in self.static_walkable:
+        for c in comp:
+            if c in self.blocked_cells:
+                continue
             cx, cy = self._cell_center(c)
             dx = cx - hx
             dy = cy - hy
@@ -432,12 +478,34 @@ class LocalNavigator:
                     break
             if in_forb:
                 continue
-            # Prefer open-walkway centerlines over wall-hugging cells
-            wall_adj = any((c[0] + ox, c[1] + oy) in self.static_blocked for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)))
-            score = d * (dot ** 1.6) * (0.88 if wall_adj else 1.0)
+            # Score open-space clearance to avoid dead-end tents/alcoves:
+            # 8-neighbor count in comp + cardinal wall adjacency penalty.
+            open_nb = 0
+            card_walls = 0
+            for ox in (-1, 0, 1):
+                for oy in (-1, 0, 1):
+                    if ox == 0 and oy == 0:
+                        continue
+                    nb = (c[0] + ox, c[1] + oy)
+                    if nb in comp and nb not in self.blocked_cells:
+                        open_nb += 1
+                    elif abs(ox) + abs(oy) == 1:
+                        card_walls += 1
+            if card_walls >= 3 or open_nb <= 3:
+                open_mult = 0.30  # dead-end pocket / tent corner
+            elif card_walls == 2 or open_nb <= 5:
+                open_mult = 0.68  # tight corner
+            elif card_walls == 1:
+                open_mult = 0.90  # corridor edge
+            else:
+                open_mult = 1.15  # wide open stone walkway centerline
+            score = d * (dot ** 1.6) * open_mult
             if score > best_score:
                 best_score = score
                 best_pt = (cx, cy)
+        if best_pt is not None:
+            self.static_explore_target = best_pt
+            self.static_explore_dir = (nx, ny)
         return best_pt
 
     def set_forbidden_zones(self, zones: list[tuple[float, float, float, str]] | None) -> None:
@@ -1232,7 +1300,19 @@ class LocalNavigator:
                 self._mark_blocked_ahead(hx_f, hy_f, ux, uy, now)
                 self._add_blocked_heading(blocked_ang, hx_f, hy_f, now)
                 self._add_taboo_spot(hx_f, hy_f, now)
-                if allow_escape:
+                # D108: When the whole-room static terrain grid is loaded, prefer immediate A*
+                # local rerouting around the newly marked temporary blocked cell instead of
+                # blind reverse (-105°/180°) circling escape!
+                rerouted_by_astar = False
+                if self._hero_in_static_bounds(hx_f, hy_f):
+                    self.static_explore_target = None
+                    if isinstance(target_x, (int, float)) and isinstance(target_y, (int, float)):
+                        rerouted_by_astar = self._astar_lookahead(hx_f, hy_f, float(target_x), float(target_y), now) is not None
+                    else:
+                        exp_reroute = self._pick_static_explore_target(hx_f, hy_f, nx, ny)
+                        if exp_reroute is not None:
+                            rerouted_by_astar = self._astar_lookahead(hx_f, hy_f, exp_reroute[0], exp_reroute[1], now) is not None
+                if allow_escape and not rerouted_by_astar:
                     self.escape_count += 1
                     self.escape_level += 1
                     if self.escape_level % 2 == 0:

@@ -913,11 +913,6 @@ def compute_motor_step(
             # guided in real time by 8-direction nearbyClearance obstacle radar until door enters viewport!
             hx_hub, hy_hub = hero.get("x"), hero.get("y")
             ex, ey, exp_dir = _resolve_hub_explore_vec(rname, plan)
-            if abs(hub_lane_bias) > 1e-4 and unstuck_nav_override is None and not ms.avoider.forbidden_zones:
-                cap = 0.10 if ms.avoider.static_loaded else 0.24
-                bias = max(-cap, min(cap, float(hub_lane_bias)))
-                px, py = -ey, ex
-                ex, ey = normalize_vec(ex + px * bias, ey + py * bias)
             ms.avoider.observe_pose(
                 hx_hub, hy_hub, now,
                 target_key=f"hub_explore:{rname}:{exp_dir}",
@@ -929,12 +924,8 @@ def compute_motor_step(
                 nav_override=unstuck_nav_override,
                 allow_escape=True,
             )
+            # D108: Strictly forbid blind Dash in non-combat hub pathfinding/detour
             btn = 0
-            if escaping and escape_started and now - ms.last_dash_at >= 0.75:
-                cand_btn = ms.avoider.filter_dash(hx_hub, hy_hub, sx, sy, BUTTON_BITS["dash"], now)
-                if cand_btn & BUTTON_BITS["dash"]:
-                    ms.last_dash_at = now
-                    btn = cand_btn
             return {
                 "type": "pad",
                 "moveX": sx,
@@ -1022,13 +1013,6 @@ def compute_motor_step(
         )
         nx, ny = normalize_vec(udx, udy)
         braking_door = udist < 240.0
-        arc_min = 340.0 if rname == "Hub_Main" else 240.0
-        arc_span = 520.0 if rname == "Hub_Main" else 360.0
-        if not braking_door and abs(hub_lane_bias) > 1e-4 and udist > arc_min and unstuck_nav_override is None and not ms.avoider.forbidden_zones:
-            taper = min(1.0, (udist - arc_min) / arc_span)
-            bias = max(-0.48, min(0.48, float(hub_lane_bias))) * taper
-            px, py = -ny, nx
-            nx, ny = normalize_vec(nx + px * bias, ny + py * bias)
 
         nav_meta = {
             "key": f"hub:{rname}:{door.get('id')}",
@@ -1047,12 +1031,8 @@ def compute_motor_step(
         if escaping:
             ms.hub_unstuck_until = ms.avoider.escape_until
             ms.hub_unstuck_count = ms.avoider.escape_count
+            # D108: Strictly forbid blind Dash in non-combat hub pathfinding/detour
             btn = 0
-            if escape_started and now - ms.last_dash_at >= 0.75:
-                cand_btn = ms.avoider.filter_dash(hx_hub, hy_hub, sx, sy, BUTTON_BITS["dash"], now)
-                if cand_btn & BUTTON_BITS["dash"]:
-                    ms.last_dash_at = now
-                    btn = cand_btn
             return {
                 "type": "pad",
                 "moveX": sx,
@@ -1420,12 +1400,8 @@ def compute_motor_step(
         if escaping:
             ms.rew_unstuck_until = ms.avoider.escape_until
             ms.rew_unstuck_count = ms.avoider.escape_count
+            # D108: Strictly forbid blind Dash in non-combat reward pathfinding/detour
             btn = 0
-            if esc_started and now - ms.last_dash_at >= 0.65:
-                cand_btn = ms.avoider.filter_dash(hero.get("x"), hero.get("y"), sx, sy, BUTTON_BITS["dash"], now)
-                if cand_btn & BUTTON_BITS["dash"]:
-                    ms.last_dash_at = now
-                    btn = cand_btn
             return {
                 "type": "pad",
                 "moveX": sx,

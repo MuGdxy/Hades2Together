@@ -840,5 +840,53 @@ test("guest: View.update integrates snap2 room.bnr + snap2 room.intro + View.mig
   okAssert(found:find("errors=0", 1, true) ~= nil, "roomIntro errors=0: " .. found)
 end)
 
+test("guest: RoomEntranceMaterialize restores MelinoeIdle on normal completion and hero_moved cancel (zero weapon fire)", function()
+  local function lastHeroAnim(log, heroId)
+    local anim = nil
+    for _, ev in ipairs(log) do
+      if ev.fn == "SetAnimation" and ev.id == heroId then anim = ev.name end
+    end
+    return anim
+  end
+
+  -- 1) Normal completion: stock sets MelinoeDeathReEnter then calls FireWeaponFromUnit(WeaponBlink).
+  local fx1 = makeGuestFixture({ async = false })
+  fx1.g.RoomEntranceMaterialize = function(run, room)
+    fx1.g.SetAnimation({ DestinationId = run.Hero.ObjectId, Name = "MelinoeDeathReEnter" })
+    fx1.g.wait(0.8)
+    fx1.g.FireWeaponFromUnit({ Weapon = "WeaponBlink", Id = run.Hero.ObjectId })
+    fx1.g.wait(0.2)
+  end
+  local st1 = RoomIntro.new()
+  RoomIntro.update(st1, fx1.g, {
+    name = "F_Opening02", inst = 61,
+    intro = { fn = "RoomEntranceMaterialize", camStart = 550001, camEnd = 550002 },
+  }, 1, 7001, { blocked = true })
+  eq(fx1.stats().weaponFired, 0, "FireWeaponFromUnit stays strictly blocked (zero D040 weapon side effect)")
+  eq(lastHeroAnim(fx1.log, 7001), "MelinoeIdle", "hero animation restored to MelinoeIdle on normal completion")
+
+  -- 2) Early hero_moved interrupt while still crouched in MelinoeDeathReEnter before FireWeaponFromUnit runs.
+  local fx2 = makeGuestFixture({ async = true })
+  fx2.g.RoomEntranceMaterialize = function(run, room)
+    fx2.g.SetAnimation({ DestinationId = run.Hero.ObjectId, Name = "MelinoeDeathReEnter" })
+    fx2.g.wait(1.5)
+    fx2.g.FireWeaponFromUnit({ Weapon = "WeaponBlink", Id = run.Hero.ObjectId })
+  end
+  local st2 = RoomIntro.new()
+  local room2 = {
+    name = "F_Opening02", inst = 62,
+    intro = { fn = "RoomEntranceMaterialize", camStart = 550001, camEnd = 550002 },
+  }
+  RoomIntro.update(st2, fx2.g, room2, 1, 7001, { blocked = true })
+  eq(lastHeroAnim(fx2.log, 7001), "MelinoeDeathReEnter", "hero crouched mid-intro before cancel")
+  -- Unblocked baseline position captured, then hero moves freely -> RoomIntro cancels with hero_moved and must restore MelinoeIdle!
+  RoomIntro.update(st2, fx2.g, room2, 1, 7001, { blocked = false })
+  fx2.heroPos.X = fx2.heroPos.X + 20
+  RoomIntro.update(st2, fx2.g, room2, 1, 7001, { blocked = false })
+  eq(st2.active, nil, "intro cancelled on hero_moved")
+  eq(fx2.stats().weaponFired, 0, "zero weapon fire on cancel path too")
+  eq(lastHeroAnim(fx2.log, 7001), "MelinoeIdle", "cleanupTask restores MelinoeIdle on hero_moved interrupt")
+end)
+
 print(("room_intro: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

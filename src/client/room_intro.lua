@@ -179,6 +179,10 @@ local function cleanupTask(g, task, cancelled)
       groundHeroZ(g, heroId)
       task.raisedZ = false
     end
+    if task.touchedHeroAnim then
+      call(g, "SetAnimation", { DestinationId = heroId, Name = "MelinoeIdle" })
+      task.touchedHeroAnim = false
+    end
   end
   if task.touchedColorGrade then
     call(g, "AdjustColorGrading", { Name = "Off", Duration = cancelled and 0.1 or 0.25 })
@@ -349,7 +353,21 @@ local function startIntro(st, g, inst, intro, roomName, heroId)
 
   local scope = UiHelper.newScope({
     -- Zero D040 gameplay/persistence/VO side effects.
-    FireWeaponFromUnit = false,
+    -- Stock RoomEntranceMaterialize sets MelinoeDeathReEnter and relies on
+    -- FireWeaponFromUnit(WeaponBlink) to stand Melinoe back up; keep weapon
+    -- firing strictly blocked while restoring MelinoeIdle in the same frame.
+    FireWeaponFromUnit = function(_, args)
+      if type(args) == "table" and resolvedHeroId and args.Id == resolvedHeroId then
+        call(g, "SetAnimation", { DestinationId = resolvedHeroId, Name = "MelinoeIdle" })
+      end
+      return nil
+    end,
+    SetAnimation = function(nextFn, args, ...)
+      if type(args) == "table" and resolvedHeroId and args.DestinationId == resolvedHeroId then
+        task.touchedHeroAnim = true
+      end
+      return nextFn(args, ...)
+    end,
     PlayVoiceLines = false,
     PlayFirstEligibleVoiceLines = false,
     AddInputBlock = false,

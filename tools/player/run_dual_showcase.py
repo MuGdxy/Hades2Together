@@ -46,7 +46,7 @@ DUO_PROFILES: dict[int, dict[str, Any]] = {
         "default_strafe_sign": 1,
         "hub_greet_offset_sec": -0.6,
         "hub_prerun_delay_sec": 0.0,
-        "hub_lane_bias": 0.14,
+        "hub_lane_bias": 0.0,
     },
     2: {
         "persona_name": "墨渊",
@@ -56,7 +56,7 @@ DUO_PROFILES: dict[int, dict[str, Any]] = {
         "default_strafe_sign": -1,
         "hub_greet_offset_sec": 0.4,
         "hub_prerun_delay_sec": 0.65,
-        "hub_lane_bias": -0.14,
+        "hub_lane_bias": 0.0,
     },
 }
 
