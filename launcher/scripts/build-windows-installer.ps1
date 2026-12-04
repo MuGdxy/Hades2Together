@@ -27,7 +27,8 @@
 [CmdletBinding()]
 param(
     [string]$OutDir = "",
-    [string]$Version = ""
+    [string]$Version = "",
+    [string]$ModBundleDir = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -82,10 +83,22 @@ try {
         throw "Expected CLI binary not found at $H2tCliExe"
     }
 
-    # 2. Write temporary Tauri config override to bundle h2t.exe right next to h2t-launcher.exe
+    # 2. Write temporary Tauri config override to bundle h2t.exe (and optional mod runtime) right next to h2t-launcher.exe
     $OverrideConfigPath = Join-Path $StageDir 'tauri.bundle.override.json'
     $ResourcesMap = [ordered]@{}
     $ResourcesMap['../target/release/h2t.exe'] = 'h2t.exe'
+    $ResolvedModDir = ""
+    if ($ModBundleDir -and (Test-Path -LiteralPath $ModBundleDir -PathType Container)) {
+        $ResolvedModDir = (Resolve-Path -LiteralPath $ModBundleDir).Path
+        $ModStageForTauri = Join-Path $LauncherDir 'target\release\_mod_resource_stage'
+        if (Test-Path -LiteralPath $ModStageForTauri) { Remove-Item -Recurse -Force -LiteralPath $ModStageForTauri }
+        New-Item -ItemType Directory -Force -Path $ModStageForTauri | Out-Null
+        Copy-Item -Path (Join-Path $ResolvedModDir '*') -Destination $ModStageForTauri -Recurse -Force
+        foreach ($mf in (Get-ChildItem -LiteralPath $ModStageForTauri -Recurse -File)) {
+            $rel = $mf.FullName.Substring($ModStageForTauri.Length).TrimStart('\', '/').Replace('\', '/')
+            $ResourcesMap["../target/release/_mod_resource_stage/$rel"] = "mod/$rel"
+        }
+    }
     $OverrideObj = [ordered]@{
         bundle = [ordered]@{
             resources = $ResourcesMap
@@ -139,6 +152,11 @@ try {
     New-Item -ItemType Directory -Force -Path $ZipStageDir | Out-Null
     Copy-Item -Force -LiteralPath $LauncherExe -Destination (Join-Path $ZipStageDir 'h2t-launcher.exe')
     Copy-Item -Force -LiteralPath $H2tCliExe -Destination (Join-Path $ZipStageDir 'h2t.exe')
+    if ($ResolvedModDir) {
+        $ZipModDir = Join-Path $ZipStageDir 'mod'
+        New-Item -ItemType Directory -Force -Path $ZipModDir | Out-Null
+        Copy-Item -Path (Join-Path $ResolvedModDir '*') -Destination $ZipModDir -Recurse -Force
+    }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory(
