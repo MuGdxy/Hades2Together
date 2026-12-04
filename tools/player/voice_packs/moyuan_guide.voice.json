@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "h2t-voice-prompt-v1",
+  "id": "moyuan_guide",
+  "name": "墨渊 · 慵懒向导",
+  "author": "Hades2Together",
+  "language": "zh-CN",
+  "description": "官方默认声线：清甜略慵懒、带点傲娇吐槽的轻御猫娘向导。",
+  "voicePrompt": "音色清甜柔亮、略带慵懒和傲娇感的中文二次元猫娘少女声线，语气灵动温柔又带点小吐槽，说话从容自然、尾音软糯。",
+  "fallback": {
+    "kokoro": "zf_002",
+    "edge": "zh-CN-XiaoxiaoNeural"
+  },
+  "tags": [
+    "official",
+    "catgirl",
+    "tsundere",
+    "female"
+  ],
+  "voiceHash": "a98b32108514"
+}

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "h2t-voice-prompt-v1",
+  "id": "starlight_catgirl",
+  "name": "星光 · 元气猫娘",
+  "author": "Hades2Together",
+  "language": "zh-CN",
+  "description": "官方默认声线：元气俏皮的甜美猫娘搭档，适合动作游戏实时报点与鼓劲。",
+  "voicePrompt": "清亮甜美、元气满满的中文二次元猫娘少女声线，语速略快，语气俏皮活泼，尾音带一点撒娇上扬感，适合动作游戏直播搭档。",
+  "fallback": {
+    "kokoro": "zf_001",
+    "edge": "zh-CN-XiaoyiNeural"
+  },
+  "tags": [
+    "official",
+    "catgirl",
+    "energetic",
+    "female"
+  ],
+  "voiceHash": "172b78907684"
+}

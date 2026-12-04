@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "h2t-voice-prompt-v1",
+  "id": "bright_companion",
+  "name": "阳光伙伴",
+  "author": "Hades2Together",
+  "language": "zh-CN",
+  "description": "官方默认声线：开朗爽快的少年搭档，适合轻松闲聊与庆祝。",
+  "voicePrompt": "明亮开朗、充满朝气的中文少年声线，音色干净清爽，语速轻快，语气热情真诚、爱笑，像一起开黑的好朋友在旁边兴奋地加油打气。",
+  "fallback": {
+    "kokoro": "sid:5",
+    "edge": "zh-CN-YunxiNeural"
+  },
+  "tags": [
+    "official",
+    "bright",
+    "friendly",
+    "male"
+  ],
+  "voiceHash": "a299f6227df7"
+}
