@@ -648,7 +648,10 @@ pub fn select_launcher_asset(
                     Some(100)
                 } else if lower.starts_with("hades2together-launcher-") && lower.ends_with(".zip") {
                     Some(90)
-                } else if lower == "hades2together-setup.exe" {
+                } else if (lower.starts_with("hades2together-setup")
+                    || (lower.starts_with("hades2together") && lower.contains("setup")))
+                    && lower.ends_with(".exe")
+                {
                     Some(80)
                 } else {
                     None
@@ -1492,6 +1495,28 @@ pub fn write_handoff_script(
     wait_pid: Option<u32>,
     relaunch: bool,
 ) -> H2tResult<PathBuf> {
+    write_handoff_script_with_version(
+        script_dir,
+        platform,
+        payload_dir,
+        install_dir,
+        wait_pid,
+        relaunch,
+        None,
+    )
+}
+
+/// Same as `write_handoff_script`, additionally syncing the per-user NSIS uninstall registry
+/// `DisplayVersion` on Windows when `target_version` is known (silently ignored on portable installs).
+pub fn write_handoff_script_with_version(
+    script_dir: &Path,
+    platform: &str,
+    payload_dir: &Path,
+    install_dir: &Path,
+    wait_pid: Option<u32>,
+    relaunch: bool,
+    target_version: Option<&str>,
+) -> H2tResult<PathBuf> {
     ensure_not_saved_games(script_dir)?;
     ensure_not_saved_games(install_dir)?;
     fs::create_dir_all(script_dir)?;
@@ -1502,12 +1527,14 @@ pub fn write_handoff_script(
         let relaunch_flag = if relaunch { "$true" } else { "$false" };
         let payload_q = ps_single_quote(&payload_dir.to_string_lossy());
         let install_q = ps_single_quote(&install_dir.to_string_lossy());
+        let target_ver_q = ps_single_quote(target_version.unwrap_or("").trim());
         let content = format!(
             "# Hades2Together atomic launcher updater handoff script\r\n\
              $ErrorActionPreference = 'Stop'\r\n\
              $ParentPid = {pid_val}\r\n\
              $PayloadDir = {payload_q}\r\n\
              $InstallDir = {install_q}\r\n\
+             $TargetVersion = {target_ver_q}\r\n\
              $Relaunch = {relaunch_flag}\r\n\
              if ($ParentPid -gt 0) {{\r\n\
                for ($i = 0; $i -lt 40; $i++) {{\r\n\
@@ -1543,6 +1570,14 @@ pub fn write_handoff_script(
                  }}\r\n\
                }}\r\n\
                throw\r\n\
+             }}\r\n\
+             if ($TargetVersion) {{\r\n\
+               try {{\r\n\
+                 $UninstallKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Hades2Together'\r\n\
+                 if (Test-Path $UninstallKey) {{\r\n\
+                   Set-ItemProperty -Path $UninstallKey -Name 'DisplayVersion' -Value $TargetVersion -ErrorAction SilentlyContinue\r\n\
+                 }}\r\n\
+               }} catch {{ }}\r\n\
              }}\r\n\
              if ($Relaunch) {{\r\n\
                $LauncherExe = Join-Path $InstallDir 'h2t-launcher.exe'\r\n\
@@ -1757,13 +1792,14 @@ fn apply_from_local_snapshot(
         });
     }
 
-    let handoff = write_handoff_script(
+    let handoff = write_handoff_script_with_version(
         &version_stage,
         &opts.platform,
         &extracted_dir,
         &opts.install_dir,
         opts.wait_pid,
         opts.relaunch,
+        Some(target_norm),
     )?;
 
     let status = if opts.launch_handoff {
@@ -2097,13 +2133,14 @@ fn apply_from_remote_release(
         });
     }
 
-    let handoff = write_handoff_script(
+    let handoff = write_handoff_script_with_version(
         &version_stage,
         &opts.platform,
         &payload_dir,
         &opts.install_dir,
         opts.wait_pid,
         opts.relaunch,
+        Some(target_norm),
     )?;
 
     let status = if opts.launch_handoff {
@@ -2384,4 +2421,234 @@ pub fn apply_update_live(opts: &UpdateApplyOptions) -> H2tResult<UpdateApplyResu
         timeout_secs: DEFAULT_DOWNLOAD_TIMEOUT_SECS,
     };
     apply_update(opts, &fetcher, &downloader)
+}
+
+// ============================================================================
+// D129: Official Mod package download into `<config_dir>/mod-cache/v<ver>/`
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModInstallOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_version: Option<String>,
+    pub include_prerelease: bool,
+    pub yes: bool,
+    pub mod_cache_dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_url_override: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModInstallResult {
+    pub ok: bool,
+    /// `"awaiting_confirmation"` | `"installed"` | `"fallback_manual_url"`
+    pub status: String,
+    pub exit_code: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub release_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<SelectedUpdateAsset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_downloaded: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Downloads the matching official `Hades2Together-Mod-*.zip` release asset, verifies its
+/// SHA-256 checksum, and safely extracts it into `<mod_cache_dir>/v<ver>/` (never touching Saved Games).
+pub fn install_mod_from_release(
+    opts: &ModInstallOptions,
+    fetcher: &dyn ReleaseFeedFetcher,
+    downloader: &dyn RuntimeDownloader,
+) -> H2tResult<ModInstallResult> {
+    ensure_not_saved_games(&opts.mod_cache_dir)?;
+
+    let desired_ver = opts
+        .target_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(SemVer::parse)
+        .transpose()?;
+
+    let api_url = opts
+        .api_url_override
+        .as_deref()
+        .unwrap_or(DEFAULT_RELEASES_API_URL);
+    let releases = fetcher
+        .fetch_releases(api_url)
+        .map_err(H2tError::Network)?;
+
+    let preferred_cur = SemVer::parse(LAUNCHER_VERSION).ok();
+    let mut chosen: Option<(SemVer, &ReleaseFeedEntry, SelectedUpdateAsset)> = None;
+    let mut exact_current: Option<(SemVer, &ReleaseFeedEntry, SelectedUpdateAsset)> = None;
+    for rel in &releases {
+        if rel.draft {
+            continue;
+        }
+        let Ok(ver) = SemVer::parse(&rel.tag_name) else {
+            continue;
+        };
+        if let Some(target) = &desired_ver {
+            if &ver != target {
+                continue;
+            }
+        } else if (rel.prerelease || ver.is_prerelease()) && !opts.include_prerelease {
+            continue;
+        }
+        let Some(mod_asset) = select_mod_asset(&rel.assets) else {
+            continue;
+        };
+        if desired_ver.is_none() && preferred_cur.as_ref() == Some(&ver) {
+            exact_current = Some((ver.clone(), rel, mod_asset.clone()));
+        }
+        match &chosen {
+            None => chosen = Some((ver, rel, mod_asset)),
+            Some((best_ver, _, _)) if ver > *best_ver => chosen = Some((ver, rel, mod_asset)),
+            _ => {}
+        }
+    }
+    if desired_ver.is_none() && exact_current.is_some() {
+        chosen = exact_current;
+    }
+
+    let Some((ver, rel, asset)) = chosen else {
+        let ver_hint = desired_ver
+            .as_ref()
+            .map(|v| format!("v{}", v.normalized()))
+            .unwrap_or_else(|| "latest".to_string());
+        return Ok(ModInstallResult {
+            ok: false,
+            status: "fallback_manual_url".to_string(),
+            exit_code: ExitCode::NotFound.as_i32(),
+            version: desired_ver.map(|v| v.normalized()),
+            release_url: DEFAULT_RELEASES_PAGE_URL.to_string(),
+            asset: None,
+            installed_dir: None,
+            sha256: None,
+            bytes_downloaded: None,
+            error: Some(format!(
+                "no official Hades2Together-Mod-*.zip asset found for {ver_hint}"
+            )),
+        });
+    };
+
+    let ver_norm = ver.normalized();
+    let release_url = trusted_release_html_url(rel);
+    validate_release_asset_url(&asset.download_url, &asset.name)?;
+
+    if !opts.yes {
+        return Ok(ModInstallResult {
+            ok: false,
+            status: "awaiting_confirmation".to_string(),
+            exit_code: ExitCode::AwaitingConfirmation.as_i32(),
+            version: Some(ver_norm),
+            release_url,
+            asset: Some(asset),
+            installed_dir: None,
+            sha256: None,
+            bytes_downloaded: None,
+            error: None,
+        });
+    }
+
+    let outcome = match downloader.download(&asset.download_url) {
+        Ok(o) if (200..300).contains(&o.status_code) && !o.bytes.is_empty() => o,
+        Ok(o) => {
+            return Ok(ModInstallResult {
+                ok: false,
+                status: "fallback_manual_url".to_string(),
+                exit_code: ExitCode::BridgeError.as_i32(),
+                version: Some(ver_norm),
+                release_url,
+                asset: Some(asset),
+                installed_dir: None,
+                sha256: None,
+                bytes_downloaded: None,
+                error: Some(format!("HTTP {} downloading mod package", o.status_code)),
+            });
+        }
+        Err(err) => {
+            return Ok(ModInstallResult {
+                ok: false,
+                status: "fallback_manual_url".to_string(),
+                exit_code: ExitCode::BridgeError.as_i32(),
+                version: Some(ver_norm),
+                release_url,
+                asset: Some(asset),
+                installed_dir: None,
+                sha256: None,
+                bytes_downloaded: None,
+                error: Some(err),
+            });
+        }
+    };
+
+    if outcome.bytes.len() as u64 > MAX_UPDATE_DOWNLOAD_BYTES {
+        return Err(H2tError::security(
+            "mod_size_limit_exceeded",
+            format!("mod download exceeds max size ({MAX_UPDATE_DOWNLOAD_BYTES} bytes)"),
+        ));
+    }
+
+    let computed_sha256 = hex::encode(Sha256::digest(&outcome.bytes));
+    let expected_sha = if let Some(exp) = &opts.expected_sha256 {
+        Some(exp.trim().to_ascii_lowercase())
+    } else if let Some(sha_url) = &asset.sha256_url {
+        downloader
+            .download(sha_url)
+            .ok()
+            .filter(|o| (200..300).contains(&o.status_code))
+            .and_then(|o| String::from_utf8(o.bytes).ok())
+            .and_then(|text| parse_sha256_for_asset(&text, &asset.name))
+    } else {
+        None
+    };
+
+    if let Some(expected) = expected_sha {
+        if expected != computed_sha256 {
+            return Err(H2tError::security(
+                "sha256_mismatch",
+                format!(
+                    "mod package SHA-256 mismatch: expected {expected}, got {computed_sha256}"
+                ),
+            ));
+        }
+    }
+
+    let dest_dir = opts
+        .mod_cache_dir
+        .join(format!("{VERSION_DIR_PREFIX}{ver_norm}"));
+    ensure_not_saved_games(&dest_dir)?;
+    extract_zip_safely(&outcome.bytes, &dest_dir)?;
+
+    Ok(ModInstallResult {
+        ok: true,
+        status: "installed".to_string(),
+        exit_code: ExitCode::Ok.as_i32(),
+        version: Some(ver_norm),
+        release_url,
+        asset: Some(asset),
+        installed_dir: Some(dest_dir),
+        sha256: Some(computed_sha256),
+        bytes_downloaded: Some(outcome.bytes.len() as u64),
+        error: None,
+    })
+}
+
+pub fn install_mod_from_release_live(opts: &ModInstallOptions) -> H2tResult<ModInstallResult> {
+    let fetcher = HttpReleaseFeedFetcher::default();
+    let downloader = HttpRuntimeDownloader {
+        timeout_secs: DEFAULT_DOWNLOAD_TIMEOUT_SECS,
+    };
+    install_mod_from_release(opts, &fetcher, &downloader)
 }

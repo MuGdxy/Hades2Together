@@ -1599,3 +1599,547 @@ fn d127_backup_prune_protection_and_arbitrary_switch_offline_rollback() {
         ExitCode::SecurityRefusal
     );
 }
+
+#[test]
+fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() {
+    use h2t_core::room::{
+        assemble_launch_plan, check_launch_readiness, default_mod_search_dirs, escape_lua_string,
+        prepare_isolated_instance, render_instance_config_lua, InstanceConfigOverrides,
+    };
+
+    let tmp = tempdir().unwrap();
+    let game_root = tmp.path().join("FakeSteam").join("Hades II");
+    let ship_dir = game_root.join("Ship");
+    let content_dir = game_root.join("Content");
+    let config_dir = tmp.path().join("launcher_cfg");
+    let work_dir = config_dir.join("runtime");
+
+    fs::create_dir_all(content_dir.join("Maps")).unwrap();
+    fs::write(content_dir.join("Maps").join("F_Reprieve01.map_text"), b"map-data").unwrap();
+    fs::create_dir_all(
+        ship_dir
+            .join("ReturnOfModding")
+            .join("plugins")
+            .join("LuaENVY-ENVY"),
+    )
+    .unwrap();
+    fs::write(ship_dir.join("Hades2.exe"), b"MZ-FAKE-HADES2").unwrap();
+    fs::write(ship_dir.join("steam_api64.dll"), b"MZ-STEAM").unwrap();
+    fs::write(
+        ship_dir
+            .join("ReturnOfModding")
+            .join("plugins")
+            .join("LuaENVY-ENVY")
+            .join("main.lua"),
+        b"return {}",
+    )
+    .unwrap();
+
+    // 1. Missing d3d12.dll and Mod -> readiness false with actionable issues
+    let search_dirs = default_mod_search_dirs(None, &config_dir, None, &ship_dir);
+    let not_ready = check_launch_readiness(&ship_dir, &work_dir, &search_dirs).unwrap();
+    assert!(!not_ready.ready);
+    assert!(not_ready.game_exe_found);
+    assert!(not_ready.game_content_found);
+    assert!(!not_ready.loader_dll_found);
+    assert!(not_ready.mod_source.is_none());
+    let codes: Vec<&str> = not_ready.issues.iter().map(|i| i.code.as_str()).collect();
+    assert!(codes.contains(&"loader_dll_missing"));
+    assert!(codes.contains(&"mod_source_missing"));
+
+    // 2. Stage Mod + d3d12.dll in `<config_dir>/mod-cache/v0.1.2/` (without touching retail Ship!)
+    let cached_mod_root = config_dir.join("mod-cache").join("v0.1.2");
+    let cached_plugin = cached_mod_root
+        .join("Ship")
+        .join("ReturnOfModding")
+        .join("plugins")
+        .join("MuGdxy-Hades2Together");
+    fs::create_dir_all(cached_plugin.join("authority")).unwrap();
+    fs::write(cached_mod_root.join("Ship").join("d3d12.dll"), b"MZ-LOADER-DLL").unwrap();
+    fs::write(cached_plugin.join("main.lua"), b"-- main\n").unwrap();
+    fs::write(
+        cached_plugin.join("config.lua"),
+        "local cfg = { role = \"play\", playerPort = 27780 }\nreturn setmetatable(cfg, { __index = { KEYS = { reload = {} } } })\n",
+    )
+    .unwrap();
+    fs::write(cached_plugin.join("authority").join("server.lua"), b"return {}\n").unwrap();
+
+    let ready = check_launch_readiness(&ship_dir, &work_dir, &search_dirs).unwrap();
+    assert!(ready.ready, "expected ready, got issues: {:?}", ready.issues);
+    assert!(ready.loader_dll_found);
+    assert_eq!(ready.mod_source.as_deref(), Some(cached_plugin.as_path()));
+    assert!(!ship_dir.join("d3d12.dll").exists(), "retail Ship must stay untouched");
+
+    // 3. Lua string escaping & config rendering preserves metatable wrapper
+    assert_eq!(escape_lua_string("A\"B\\C\nD"), "A\\\"B\\\\C\\nD");
+    let rendered = render_instance_config_lua(
+        "local cfg = { role = \"play\" }\nreturn cfg\n",
+        &InstanceConfigOverrides {
+            role: "serve".into(),
+            player_name: "Host \"One\"\\Test".into(),
+            player_port: 27790,
+            bind_address: "0.0.0.0".into(),
+            server_address: "127.0.0.1".into(),
+            transport: "tcp".into(),
+            steam_enabled: false,
+            steam_host_id: None,
+            steam_auto_lobby: false,
+            web_enabled: true,
+            web_bind: "127.0.0.1".into(),
+            web_port: 27791,
+            max_players: 4,
+            h2t_save_dir: Some(PathBuf::from(r"C:\Temp\H2T\Save")),
+            headless_audio_stub: true,
+        },
+    );
+    assert!(rendered.starts_with("local config = (function()\n"));
+    assert!(rendered.contains("config.role = \"serve\"\n"));
+    assert!(rendered.contains("config.playerName = \"Host \\\"One\\\"\\\\Test\"\n"));
+    assert!(rendered.contains("config.playerPort = 27790\n"));
+    assert!(rendered.contains("config.webPort = 27791\n"));
+    assert!(rendered.contains("config.h2tSaveDir = \"C:\\\\Temp\\\\H2T\\\\Save\"\n"));
+    assert!(rendered.ends_with("return config\n"));
+
+    // 4. Assemble full host plan (authority + client-host) into isolated directories
+    let host_opts = HostOptions {
+        mode: ConnectionMode::Lan,
+        ship_dir: ship_dir.clone(),
+        work_dir: work_dir.clone(),
+        player_port: 27790,
+        web_bind: "127.0.0.1".into(),
+        web_port: 27791,
+        max_players: 4,
+        with_client: true,
+        with_ai_client: false,
+        ai_preset_id: "guide-newcomer".into(),
+        ai_high_graphics: false,
+        ai_audio: false,
+        lobby_id: None,
+        host_steam_id: None,
+        join_code: None,
+        cloud_gateway_url: "https://cloud.hades2together.dev".into(),
+        lan_host: "127.0.0.1".into(),
+        dry_run: false,
+    };
+    let raw_plan = plan_host(&host_opts).unwrap();
+    let (assembled, prepared) = assemble_launch_plan(
+        &raw_plan,
+        &ready,
+        "Melinoe\"Coop",
+        27790,
+        "0.0.0.0",
+        "127.0.0.1",
+        "127.0.0.1",
+        27791,
+        4,
+        None,
+    )
+    .unwrap();
+
+    assert!(!assembled.dry_run);
+    assert_eq!(prepared.len(), 2);
+    assert_eq!(prepared[0].role_dir_name, "authority");
+    assert_eq!(prepared[1].role_dir_name, "client-host");
+    assert!(prepared[0].content_linked);
+    assert!(prepared[1].content_linked);
+    assert_eq!(
+        fs::read(prepared[0].content_dir.join("Maps").join("F_Reprieve01.map_text")).unwrap(),
+        b"map-data"
+    );
+    assert!(prepared[0].ship_dir.join("d3d12.dll").is_file());
+    assert!(prepared[0].plugin_dir.join("authority").join("server.lua").is_file());
+    assert!(prepared[0]
+        .ship_dir
+        .join("ReturnOfModding")
+        .join("plugins")
+        .join("LuaENVY-ENVY")
+        .join("main.lua")
+        .is_file());
+
+    let auth_cfg = fs::read_to_string(&prepared[0].config_lua_path).unwrap();
+    assert!(auth_cfg.contains("config.role = \"serve\""));
+    assert!(auth_cfg.contains("config.webEnabled = true"));
+    let client_cfg = fs::read_to_string(&prepared[1].config_lua_path).unwrap();
+    assert!(client_cfg.contains("config.role = \"play\""));
+    assert!(client_cfg.contains("config.playerName = \"Melinoe\\\"Coop\""));
+    assert!(client_cfg.contains("config.webEnabled = false"));
+
+    assert_eq!(assembled.processes[0].executable, prepared[0].executable);
+    assert_eq!(assembled.processes[1].executable, prepared[1].executable);
+    assert!(prepared[0].saved_games_dir.is_dir());
+
+    // Re-running prepare_isolated_instance reuses existing Content junction cleanly
+    let re_prepared = prepare_isolated_instance(
+        &ship_dir,
+        &work_dir,
+        "authority",
+        &cached_plugin,
+        ready.loader_dll_source.as_deref(),
+        &InstanceConfigOverrides {
+            role: "serve".into(),
+            player_name: "Server".into(),
+            player_port: 27790,
+            bind_address: "127.0.0.1".into(),
+            server_address: "127.0.0.1".into(),
+            transport: "tcp".into(),
+            steam_enabled: false,
+            steam_host_id: None,
+            steam_auto_lobby: false,
+            web_enabled: true,
+            web_bind: "127.0.0.1".into(),
+            web_port: 27791,
+            max_players: 4,
+            h2t_save_dir: None,
+            headless_audio_stub: true,
+        },
+    )
+    .unwrap();
+    assert!(re_prepared.content_linked);
+
+    // 5. Hard guards: refuse Saved Games\Hades II and unsafe role names
+    let sg_work = tmp.path().join("Saved Games").join("Hades II").join("runtime");
+    assert_eq!(
+        check_launch_readiness(&ship_dir, &sg_work, &search_dirs)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    let bad_role = prepare_isolated_instance(
+        &ship_dir,
+        &work_dir,
+        "../escape",
+        &cached_plugin,
+        None,
+        &InstanceConfigOverrides {
+            role: "play".into(),
+            player_name: "X".into(),
+            player_port: 27780,
+            bind_address: "127.0.0.1".into(),
+            server_address: "127.0.0.1".into(),
+            transport: "tcp".into(),
+            steam_enabled: false,
+            steam_host_id: None,
+            steam_auto_lobby: false,
+            web_enabled: false,
+            web_bind: "127.0.0.1".into(),
+            web_port: 27781,
+            max_players: 4,
+            h2t_save_dir: None,
+            headless_audio_stub: false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(bad_role.exit_code(), ExitCode::ValidationError);
+}
+
+#[test]
+fn d129_real_process_spawn_poll_and_stop_lifecycle() {
+    use std::time::Duration;
+    use h2t_core::room::{
+        spawn_launch_plan_with_delay, LaunchPlan, ProcessLaunchSpec,
+    };
+
+    let tmp = tempdir().unwrap();
+    let logs_dir = tmp.path().join("logs");
+
+    // 1. Refuse dry_run=true
+    let dry_plan = LaunchPlan {
+        action: "host".into(),
+        mode: ConnectionMode::Lan,
+        dry_run: true,
+        with_client: false,
+        with_ai_client: false,
+        ai_high_graphics: false,
+        ai_audio: false,
+        invite: None,
+        processes: vec![],
+    };
+    assert_eq!(
+        spawn_launch_plan_with_delay(&dry_plan, &logs_dir, Duration::ZERO)
+            .unwrap_err()
+            .code_str(),
+        "dry_run_cannot_spawn"
+    );
+
+    // 2. Refuse Saved Games logs_dir
+    let sg_logs = tmp.path().join("Saved Games").join("Hades II").join("logs");
+    let missing_plan = LaunchPlan {
+        action: "host".into(),
+        mode: ConnectionMode::Lan,
+        dry_run: false,
+        with_client: false,
+        with_ai_client: false,
+        ai_high_graphics: false,
+        ai_audio: false,
+        invite: None,
+        processes: vec![ProcessLaunchSpec {
+            role: "authority".into(),
+            label: "Missing".into(),
+            executable: tmp.path().join("does-not-exist.exe"),
+            args: vec![],
+            env: BTreeMap::new(),
+            command_line_preview: "missing".into(),
+        }],
+    };
+    assert_eq!(
+        spawn_launch_plan_with_delay(&missing_plan, &sg_logs, Duration::ZERO)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        spawn_launch_plan_with_delay(&missing_plan, &logs_dir, Duration::ZERO)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::NotFound
+    );
+
+    // 3. Spawn a real lightweight child process, poll status, then stop_all cleanly
+    #[cfg(target_os = "windows")]
+    let (exe, args) = (
+        PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+        vec![
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            "Write-Output 'h2t-spawn-ok'; Start-Sleep -Seconds 30".to_string(),
+        ],
+    );
+    #[cfg(not(target_os = "windows"))]
+    let (exe, args) = (
+        PathBuf::from("/bin/sh"),
+        vec![
+            "-c".to_string(),
+            "echo h2t-spawn-ok; sleep 30".to_string(),
+        ],
+    );
+
+    let live_plan = LaunchPlan {
+        action: "host".into(),
+        mode: ConnectionMode::Lan,
+        dry_run: false,
+        with_client: false,
+        with_ai_client: false,
+        ai_high_graphics: false,
+        ai_audio: false,
+        invite: None,
+        processes: vec![ProcessLaunchSpec {
+            role: "authority".into(),
+            label: "Test Sleeper".into(),
+            executable: exe,
+            args,
+            env: BTreeMap::new(),
+            command_line_preview: "sleeper".into(),
+        }],
+    };
+
+    let mut session =
+        spawn_launch_plan_with_delay(&live_plan, &logs_dir, Duration::ZERO).unwrap();
+    let active_report = session.poll_status();
+    assert!(active_report.active);
+    assert_eq!(active_report.running_count, 1);
+    assert_eq!(active_report.processes.len(), 1);
+    assert!(active_report.processes[0].pid > 0);
+    assert!(active_report.processes[0].alive);
+    assert!(active_report.processes[0].log_path.is_file());
+
+    let stopped_report = session.stop_all();
+    assert!(!stopped_report.active);
+    assert_eq!(stopped_report.running_count, 0);
+    assert!(!stopped_report.processes[0].alive);
+}
+
+#[test]
+fn d129_update_setup_exe_matching_handoff_registry_sync_and_mod_install() {
+    use sha2::{Digest, Sha256};
+    use h2t_core::room::check_launch_readiness;
+    use h2t_core::update::{
+        install_mod_from_release, select_launcher_asset, write_handoff_script_with_version,
+        ModInstallOptions, ReleaseFeedAsset, ReleaseFeedEntry, ReleaseFeedFetcher,
+    };
+
+    // 1. select_launcher_asset on Windows: zip (100) beats setup.exe (80), setup.exe patterns match
+    let assets_both = vec![
+        ReleaseFeedAsset {
+            name: "Hades2Together-Setup-v0.1.3.exe".into(),
+            state: "uploaded".into(),
+            size: 12_000_000,
+            browser_download_url: "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.3/Hades2Together-Setup-v0.1.3.exe".into(),
+        },
+        ReleaseFeedAsset {
+            name: "Hades2Together-Launcher-v0.1.3-win64.zip".into(),
+            state: "uploaded".into(),
+            size: 9_000_000,
+            browser_download_url: "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.3/Hades2Together-Launcher-v0.1.3-win64.zip".into(),
+        },
+    ];
+    let picked = select_launcher_asset(&assets_both, "windows").unwrap();
+    assert_eq!(picked.name, "Hades2Together-Launcher-v0.1.3-win64.zip");
+
+    let assets_setup_only = vec![ReleaseFeedAsset {
+        name: "Hades2Together_0.1.3_x64-setup.exe".into(),
+        state: "uploaded".into(),
+        size: 12_000_000,
+        browser_download_url: "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.3/Hades2Together_0.1.3_x64-setup.exe".into(),
+    }];
+    let picked_setup = select_launcher_asset(&assets_setup_only, "windows").unwrap();
+    assert_eq!(picked_setup.name, "Hades2Together_0.1.3_x64-setup.exe");
+
+    // 2. write_handoff_script_with_version syncs HKCU NSIS Uninstall DisplayVersion silently
+    let tmp = tempdir().unwrap();
+    let script_path = write_handoff_script_with_version(
+        &tmp.path().join("stage"),
+        "windows",
+        &tmp.path().join("payload"),
+        &tmp.path().join("install"),
+        Some(1234),
+        true,
+        Some("0.1.3"),
+    )
+    .unwrap();
+    let script = fs::read_to_string(&script_path).unwrap();
+    assert!(script.contains("$TargetVersion = '0.1.3'"));
+    assert!(script.contains(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hades2Together"));
+    assert!(script.contains("DisplayVersion"));
+
+    // 3. install_mod_from_release downloads, checks SHA-256, extracts to mod-cache/v<ver>/
+    let mut mod_zip = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut mod_zip);
+        zw.start_file("Ship/d3d12.dll", SimpleFileOptions::default()).unwrap();
+        zw.write_all(b"MZ-MOD-LOADER").unwrap();
+        zw.start_file(
+            "Ship/ReturnOfModding/plugins/MuGdxy-Hades2Together/main.lua",
+            SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zw.write_all(b"-- main\n").unwrap();
+        zw.start_file(
+            "Ship/ReturnOfModding/plugins/MuGdxy-Hades2Together/config.lua",
+            SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zw.write_all(b"return { role = 'play' }\n").unwrap();
+        zw.finish().unwrap();
+    }
+    let mod_zip_bytes = mod_zip.into_inner();
+    let mod_sha = hex::encode(Sha256::digest(&mod_zip_bytes));
+
+    struct StaticFeed(Vec<ReleaseFeedEntry>);
+    impl ReleaseFeedFetcher for StaticFeed {
+        fn fetch_releases(&self, _api_url: &str) -> Result<Vec<ReleaseFeedEntry>, String> {
+            Ok(self.0.clone())
+        }
+    }
+    struct MapDl(BTreeMap<String, Vec<u8>>);
+    impl RuntimeDownloader for MapDl {
+        fn download(&self, url: &str) -> Result<DownloadOutcome, String> {
+            self.0
+                .get(url)
+                .map(|b| DownloadOutcome {
+                    status_code: 200,
+                    content_type: "application/octet-stream".into(),
+                    bytes: b.clone(),
+                })
+                .ok_or_else(|| format!("404 {url}"))
+        }
+    }
+
+    let mod_url = "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.2/Hades2Together-Mod-v0.1.2.zip";
+    let sha_url = "https://github.com/MuGdxy/Hades2Together/releases/download/v0.1.2/Hades2Together-Mod-v0.1.2.zip.sha256";
+    let feed = StaticFeed(vec![ReleaseFeedEntry {
+        tag_name: "v0.1.2".into(),
+        name: Some("v0.1.2".into()),
+        draft: false,
+        prerelease: false,
+        html_url: Some("https://github.com/MuGdxy/Hades2Together/releases/tag/v0.1.2".into()),
+        published_at: Some("2026-12-04T00:00:00Z".into()),
+        body: Some("Mod".into()),
+        assets: vec![
+            ReleaseFeedAsset {
+                name: "Hades2Together-Mod-v0.1.2.zip".into(),
+                state: "uploaded".into(),
+                size: mod_zip_bytes.len() as u64,
+                browser_download_url: mod_url.into(),
+            },
+            ReleaseFeedAsset {
+                name: "Hades2Together-Mod-v0.1.2.zip.sha256".into(),
+                state: "uploaded".into(),
+                size: 128,
+                browser_download_url: sha_url.into(),
+            },
+        ],
+    }]);
+    let mut dl_map = BTreeMap::new();
+    dl_map.insert(mod_url.to_string(), mod_zip_bytes);
+    dl_map.insert(
+        sha_url.to_string(),
+        format!("{mod_sha}  Hades2Together-Mod-v0.1.2.zip\n").into_bytes(),
+    );
+    let dl = MapDl(dl_map);
+
+    let mod_cache = tmp.path().join("mod-cache");
+    // Missing yes -> awaiting_confirmation (exit 5)
+    let awaiting = install_mod_from_release(
+        &ModInstallOptions {
+            target_version: Some("0.1.2".into()),
+            include_prerelease: false,
+            yes: false,
+            mod_cache_dir: mod_cache.clone(),
+            expected_sha256: None,
+            api_url_override: None,
+        },
+        &feed,
+        &dl,
+    )
+    .unwrap();
+    assert_eq!(awaiting.status, "awaiting_confirmation");
+    assert_eq!(awaiting.exit_code, ExitCode::AwaitingConfirmation.as_i32());
+
+    // Wrong SHA-256 -> SecurityRefusal
+    let bad_sha = install_mod_from_release(
+        &ModInstallOptions {
+            target_version: Some("0.1.2".into()),
+            include_prerelease: false,
+            yes: true,
+            mod_cache_dir: mod_cache.clone(),
+            expected_sha256: Some("0".repeat(64)),
+            api_url_override: None,
+        },
+        &feed,
+        &dl,
+    )
+    .unwrap_err();
+    assert_eq!(bad_sha.exit_code(), ExitCode::SecurityRefusal);
+
+    // Valid download & extraction
+    let installed = install_mod_from_release(
+        &ModInstallOptions {
+            target_version: Some("0.1.2".into()),
+            include_prerelease: false,
+            yes: true,
+            mod_cache_dir: mod_cache.clone(),
+            expected_sha256: None,
+            api_url_override: None,
+        },
+        &feed,
+        &dl,
+    )
+    .unwrap();
+    assert!(installed.ok);
+    assert_eq!(installed.status, "installed");
+    assert_eq!(installed.sha256.as_deref(), Some(mod_sha.as_str()));
+    assert!(mod_cache.join("v0.1.2").is_dir());
+
+    // Readiness check now discovers the newly installed Mod + d3d12.dll automatically!
+    let fake_game = tmp.path().join("Hades II");
+    fs::create_dir_all(fake_game.join("Ship")).unwrap();
+    fs::create_dir_all(fake_game.join("Content")).unwrap();
+    fs::write(fake_game.join("Ship").join("Hades2.exe"), b"MZ").unwrap();
+    let ready = check_launch_readiness(
+        &fake_game.join("Ship"),
+        &tmp.path().join("runtime"),
+        &[mod_cache],
+    )
+    .unwrap();
+    assert!(ready.ready, "expected ready after mod install, got {:?}", ready.issues);
+}
