@@ -7,9 +7,11 @@ local Console = import("dev/console.lua")
 local Menu = import("hack/menu.lua")
 local Session = import("protocol/session.lua")
 local Presence = import("protocol/presence.lua")
+local Messages = import("protocol/messages.lua")
 local UI = import("authority/web_ui.lua")
 local NetTraffic = import("authority/net_traffic.lua")
 local RingLog = import("authority/ring_log.lua")
+local PartyVoice = import("authority/party_voice.lua")
 
 local Web = {
   STATE_SCHEMA = 1,
@@ -728,6 +730,7 @@ local STATUS_REASONS = {
   [405] = "Method Not Allowed",
   [413] = "Payload Too Large",
   [415] = "Unsupported Media Type",
+  [429] = "Too Many Requests",
   [500] = "Internal Server Error",
   [503] = "Service Unavailable",
 }
@@ -867,6 +870,85 @@ function Web:handleRequest(method, target, headers, body, now)
       snapshotPath = sum.snapshotPath,
       entries = arr(entries),
     })
+  end
+
+  if path == "/api/voice" then
+    local session = self.game and self.game.session
+    local maxPlayers = (session and Session.capacity(session))
+      or (self.config and type(self.config.maxPlayers) == "number" and self.config.maxPlayers)
+      or PartyVoice.DEFAULT_MAX_PLAYERS
+    local function ensureVoice()
+      if self.server and type(self.server.ensurePartyVoice) == "function" then
+        return self.server:ensurePartyVoice()
+      end
+      if not self.partyVoice then
+        self.partyVoice = PartyVoice.new({ maxPlayers = maxPlayers })
+      else
+        self.partyVoice:setMaxPlayers(maxPlayers)
+      end
+      return self.partyVoice
+    end
+
+    if method == "GET" then
+      local q = parseQuery(target)
+      local sinceSeq = tonumber(q.since) or 0
+      local snap
+      if self.server and type(self.server.partyVoiceSnapshot) == "function" then
+        snap = self.server:partyVoiceSnapshot(sinceSeq)
+      else
+        snap = ensureVoice():snapshot(sinceSeq)
+      end
+      return jsonResponse(self, 200, {
+        ok = true,
+        seq = snap.seq or 0,
+        descriptors = arr(snap.descriptors),
+        events = arr(snap.events),
+      })
+    end
+
+    if method == "POST" then
+      if not originAllowed(self, headers) then
+        return jsonResponse(self, 403, { ok = false, error = "cross-origin request forbidden" })
+      end
+      local ct = (headers["content-type"] or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+      if ct ~= "application/json" and not ct:match("^application/json%s*;") then
+        return jsonResponse(self, 415, { ok = false, error = "Content-Type must be application/json" })
+      end
+      local payload, err = Web.jsonDecode(body)
+      if type(payload) ~= "table" then
+        return jsonResponse(self, 400, { ok = false, error = "invalid JSON body", detail = err })
+      end
+      local hasAudio, badKey = Messages.hasForbiddenPartyVoiceKey(payload)
+      if hasAudio then
+        return jsonResponse(self, 400, { ok = false, error = "audio payload forbidden: " .. tostring(badKey) })
+      end
+      local seat = payload.seat
+      if type(seat) ~= "number" or seat < 1 or seat > maxPlayers or seat % 1 ~= 0 then
+        return jsonResponse(self, 400, { ok = false, error = "invalid or missing seat" })
+      end
+      if not Messages.validPartyVoice(payload, maxPlayers) then
+        return jsonResponse(self, 400, { ok = false, error = "invalid partyVoice payload" })
+      end
+      local frame, why
+      if self.server and type(self.server.publishPartyVoice) == "function" then
+        frame, why = self.server:publishPartyVoice(seat, payload, now)
+      else
+        frame, why = ensureVoice():accept(seat, payload, now)
+      end
+      if not frame then
+        if why == "throttled" then
+          return jsonResponse(self, 429, { ok = false, throttled = true, error = "throttled" })
+        end
+        return jsonResponse(self, 400, { ok = false, error = tostring(why or "rejected") })
+      end
+      return jsonResponse(self, 200, {
+        ok = true,
+        seq = frame.seq,
+        event = frame,
+      })
+    end
+
+    return jsonResponse(self, 405, { ok = false, error = "Method Not Allowed" }, { Allow = "GET, POST" })
   end
 
   if path == "/api/cmd" then

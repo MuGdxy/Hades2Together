@@ -425,6 +425,8 @@ local CONFIG_KEYS = {
     -- Group 4: authority_obs
     "hubStreamBgBytesPerSec", "hubStreamSyncBurstBytesPerSec", "ringLogCapacity",
     "steamEnabled", "steamVirtualPort", "steamLobbyType",
+    -- D114/D128: local client partyVoice JSONL relay paths (never under Saved Games).
+    "partyVoiceRxPath", "partyVoiceTxPath",
   },
   summary = {
     "role", "bindAddress", "playerPort", "transport",
@@ -492,6 +494,10 @@ local cfg = {
   h2tSaveEnabled = true,
   h2tSaveRestore = true,
   h2tSaveDir = nil,
+  -- D114/D128: optional local JSONL relay paths on play clients for cross-machine
+  -- partyVoice companion CLI (must never point inside Saved Games).
+  partyVoiceRxPath = nil,
+  partyVoiceTxPath = nil,
   -- D036: seconds the room-entry barrier waits for every seat's roomReady.
   roomSyncTimeout = 30,
   -- D093/D079: timeout protection (seconds) for locking cutscene barriers.

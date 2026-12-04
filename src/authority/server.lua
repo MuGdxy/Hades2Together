@@ -13,6 +13,7 @@ local Closure = import("gameplay/closure.lua")
 local Appearance = import("client/appearance.lua")
 local NetTraffic = import("authority/net_traffic.lua")
 local RingLog = import("authority/ring_log.lua")
+local PartyVoice = import("authority/party_voice.lua")
 
 local Server = {}
 Server.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live server: peers, seats, edge queues
@@ -44,6 +45,7 @@ local function listen(socket, port, session, address)
     clock = socket.gettime,
     session = session,
     peers = {},
+    partyVoice = PartyVoice.new({ maxPlayers = Session.capacity(session) }),
   }, Server)
 end
 
@@ -94,6 +96,7 @@ function Server.liveSteam(steamApi, virtualPort, game, clock)
     clock = clockFn,
     session = game.session,
     peers = {},
+    partyVoice = PartyVoice.new({ maxPlayers = Session.capacity(game.session) }),
     game = game,
     readActors = function() return game:ReadActors() end,
     tick = 0,
@@ -144,6 +147,28 @@ local function refuse(peer, reason, now, server)
   peer.stream:finish(reason, now + HANDSHAKE_SECONDS)
 end
 
+-- D114/D128: lazily ensure the authority partyVoice router exists (hot-reload safe).
+function Server:ensurePartyVoice()
+  local cap = Session.capacity(self.session)
+  if not self.partyVoice then
+    self.partyVoice = PartyVoice.new({ maxPlayers = cap })
+  else
+    self.partyVoice:setMaxPlayers(cap)
+  end
+  return self.partyVoice
+end
+
+local function sendPartyVoiceDescriptors(server, peer, now)
+  local pv = server:ensurePartyVoice()
+  for _, desc in ipairs(pv:descriptorsList()) do
+    sendMsg(server, peer, desc, now)
+  end
+end
+
+function Server:partyVoiceSnapshot(sinceSeq)
+  return self:ensurePartyVoice():snapshot(sinceSeq)
+end
+
 local function watchers(server)
   local total = 0
   for _, other in ipairs(server.peers) do
@@ -177,7 +202,8 @@ function Server:join(peer, message, now)
     if watchers(self) >= MAX_WATCHERS then return refuse(peer, "too many watch connections", now) end
     peer.watch = true
     peer.view = Messages.VIEW
-    reply(peer, { t = "welcome", protocol = Messages.PROTOCOL, watch = true })
+    reply(peer, { t = "welcome", protocol = Messages.PROTOCOL, watch = true }, self, now)
+    sendPartyVoiceDescriptors(self, peer, now)
     return
   end
   local reserved = Session.findSeat(self.session, message.name)
@@ -223,6 +249,7 @@ function Server:join(peer, message, now)
   peer.view = Messages.VIEW
   local maxPlayers = Session.capacity(self.session)
   reply(peer, Messages.welcome(playerId, maxPlayers ~= Session.MAX_PLAYERS and maxPlayers or nil), self, now)
+  sendPartyVoiceDescriptors(self, peer, now)
   recordLog(self, "info", "server", ("seat=%d joined name=%s how=%s conn=%d"):format(
     playerId, tostring(message.name), tostring(how), peer.conn or 0), now)
 end
@@ -231,6 +258,31 @@ local function ownsSeat(server, peer)
   local slot = server.session.slots[peer.playerId]
   return slot and slot == peer.slot and Session.slotOnline(slot)
     and (slot.connectionGeneration or 1) == peer.generation
+end
+
+function Server:broadcastPartyVoice(frame, now)
+  now = now or (self.clock and self.clock())
+  local sent = 0
+  for _, peer in ipairs(self.peers or {}) do
+    local stream = peer.stream
+    if stream and not stream.closing and not stream.closed
+      and (peer.watch or (peer.playerId and ownsSeat(self, peer))) then
+      if sendMsg(self, peer, frame, now) then
+        stream:flush()
+        sent = sent + 1
+      end
+    end
+  end
+  return sent
+end
+
+function Server:publishPartyVoice(seat, msg, now)
+  now = now or (self.clock and self.clock())
+  local pv = self:ensurePartyVoice()
+  local frame, why = pv:accept(seat, msg, now)
+  if not frame then return nil, why end
+  self:broadcastPartyVoice(frame, now)
+  return frame
 end
 
 -- roomReady counts at arrival (D036); it never enters the input queue.
@@ -324,6 +376,14 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
   -- D080: the minimal stream frame only counts as arrival (heard in poll).
   if msg.t == "up" then
     if not Messages.validUp(msg) then return reject(peer, "invalid up") end
+    return
+  end
+  -- D114/D128: text-bandwidth party voice relay (seat bound to peer.playerId).
+  if msg.t == "partyVoice" then
+    local frame, why = server:publishPartyVoice(peer.playerId, msg, now)
+    if not frame and why ~= "throttled" then
+      return reject(peer, "invalid partyVoice: " .. tostring(why), server, now)
+    end
     return
   end
   if #peer.pending >= Server.MAX_REQUESTS then

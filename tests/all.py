@@ -105,6 +105,7 @@ MANIFEST: list[Test] = [
     lua("hub_party", "seats", label="lua/hub_party seats", needs=("luasocket",)),
     lua("hub_party", "reconnect", label="lua/hub_party reconnect", needs=("luasocket",)),
     lua("auth_web", label="lua/auth_web (D055 built-in non-blocking HTTP status & ops server)", needs=("luasocket",)),
+    lua("party_voice", label="lua/party_voice (D114/D128 partyVoice protocol, authority relay, authWeb /api/voice & client JSONL bridge)", needs=("luasocket",)),
     lua("local_input"),
     lua("guest_view"),
     lua("appearance", label="lua/appearance (D120 seat costumes, outline tint, foot ring, snap2 app, D040 gate, Arachne trait precedence)"),
