@@ -132,6 +132,7 @@ const copy = {
     ex5Title: "Exit 5 · Consent Required",
     ex5Desc: "Runtime install or debug upload paused awaiting explicit --yes confirmation.",
     footer: "Hades2Together · GNU GPLv3 Free & Open Source Forever · Unofficial community mod for Hades II",
+    kookAction: "Join KOOK Community",
     sourceAction: "Source on GitHub",
   },
   "zh-CN": {
@@ -265,6 +266,7 @@ const copy = {
     ex5Title: "退出码 5 · 等待用户明确授权",
     ex5Desc: "运行时下载安装或 Debug 上传未传 --yes，安全暂停等待玩家确认。",
     footer: "Hades2Together · GNU GPLv3 永久开源免费 · 《哈迪斯 II》非官方社区联机模组",
+    kookAction: "加入 KOOK 社群",
     sourceAction: "在 GitHub 查看源代码",
   },
 };

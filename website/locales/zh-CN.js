@@ -158,6 +158,7 @@ export default {
   "licenseValue": "GNU GPLv3 · 永久开源免费",
   "licenseNotice": "GNU GPLv3 永久开源免费 · 非官方社区模组，不含原版游戏文件。",
   "licenseLinkAction": "GPLv3 开源协议",
+  "kookAction": "加入 KOOK 社群",
   "sourceAction": "在 GitHub 查看源代码",
   "loadingTitle": "正在查询 GitHub 发布信息…",
   "loadingDetail": "正在查找最新的 Windows 安装程序。",

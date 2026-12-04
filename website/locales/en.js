@@ -158,6 +158,7 @@ export default {
   "licenseValue": "GNU GPLv3 · Free & Open Source Forever",
   "licenseNotice": "GNU GPLv3 Free & Open Source · Unofficial community mod; includes no retail game files.",
   "licenseLinkAction": "GNU GPLv3 License",
+  "kookAction": "Join KOOK Community",
   "sourceAction": "Source on GitHub",
   "loadingTitle": "Checking GitHub Releases…",
   "loadingDetail": "Looking for the latest Windows installer.",
