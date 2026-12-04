@@ -22,6 +22,7 @@ import json
 import math
 import os
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -38,6 +39,7 @@ from blackboard import (  # noqa: E402
     write_thought_file,
 )
 from window_capture import (  # noqa: E402
+    _list_windows_for_pid,
     capture_window_png,
     capture_window_rgb,
     find_guest_window,
@@ -87,7 +89,7 @@ def default_trio_root() -> Path:
 def resolve_guest_profile(seat: int, trio_root: str | Path | None = None,
                           profile_dir: str | Path | None = None) -> tuple[Path, Path | None]:
     """Return (guest_h2t_dir, package_root) for the target guest seat ONLY."""
-    if profile_dir is not None:
+    if profile_dir is not None and str(profile_dir).strip() != "":
         return Path(profile_dir), None
     if seat not in (1, 2):
         raise ValueError(f"Guest seat must be 1 or 2, got {seat}")
@@ -661,13 +663,21 @@ class PlayerSeatClient:
 
     def __init__(
         self,
-        seat: int = 1,
+        seat: int = 0,
         trio_root: str | Path | None = None,
         profile_dir: str | Path | None = None,
         state_dir: str | Path | None = None,
         duo_chat_path: str | Path | None = None,
+        window_pid: int | None = None,
     ):
-        self.seat = int(seat)
+        has_profile_dir = profile_dir is not None and str(profile_dir).strip() != ""
+        raw_seat = int(seat)
+        if not has_profile_dir and raw_seat == 0:
+            raw_seat = 1
+        if raw_seat < 0 or raw_seat > 16:
+            raise ValueError(f"Seat must be in 0..16, got {raw_seat}")
+        self.seat = raw_seat
+        self.window_pid: int | None = int(window_pid) if window_pid is not None and int(window_pid) > 0 else None
         self.profile_dir, self.package_root = resolve_guest_profile(self.seat, trio_root, profile_dir)
         self.blackboard = Blackboard(state_dir or default_state_dir(), duo_chat_path=duo_chat_path)
         self._cmd_id = int(time.time() * 1000)
@@ -678,15 +688,55 @@ class PlayerSeatClient:
 
     # ----------------------------------------------------------- observation --
 
+    def _sync_seat_from_raw(self, data: dict[str, Any]) -> None:
+        raw_seat = data.get("seat")
+        if (
+            isinstance(raw_seat, (int, float))
+            and not isinstance(raw_seat, bool)
+            and int(raw_seat) == raw_seat
+        ):
+            seat_i = int(raw_seat)
+            if 1 <= seat_i <= 16 and (self.seat <= 0 or self.seat != seat_i):
+                self.seat = seat_i
+
     def read_raw_observe(self) -> dict[str, Any]:
         obs_path = self.profile_dir / "player-observe.json"
         data = _read_json_retry(obs_path)
         if data is None:
             raise FileNotFoundError(
                 f"Pure-player observation file not found or unreadable: {obs_path}. "
-                "Ensure trio is running and reloaded with guest-probe.lua."
+                "Ensure game is running and AgentBridge / guest-probe.lua is active."
             )
+        self._sync_seat_from_raw(data)
         return data
+
+    def wait_for_observe(
+        self,
+        timeout_sec: float = 60.0,
+        poll_sec: float = 0.5,
+        stop_event: threading.Event | None = None,
+    ) -> dict[str, Any] | None:
+        """Wait patiently during game startup until player-observe.json exists and is readable."""
+        obs_path = self.profile_dir / "player-observe.json"
+        poll = max(0.02, float(poll_sec))
+        timeout = max(0.0, float(timeout_sec))
+        deadline = time.monotonic() + timeout
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                return None
+            data = _read_json_retry(obs_path, attempts=3)
+            if data is not None:
+                self._sync_seat_from_raw(data)
+                return data
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                return None
+            sleep_s = min(poll, remaining)
+            if stop_event is not None:
+                if stop_event.wait(timeout=sleep_s):
+                    return None
+            else:
+                time.sleep(sleep_s)
 
     def observe(self, capture: bool = False, screenshot_path: Path | None = None,
                 max_width: int = 640) -> dict[str, Any]:
@@ -696,19 +746,32 @@ class PlayerSeatClient:
             shot = self.capture_screenshot(out_path=screenshot_path, max_width=max_width)
         return build_player_view(raw, screenshot_info=shot)
 
-    def capture_screenshot(self, out_path: Path | None = None, max_width: int = 640) -> dict[str, Any]:
+    def _resolve_own_window(self) -> tuple[int | None, str | None, str | None]:
+        if self.package_root is None:
+            if self.window_pid is not None and os.name == "nt":
+                for hwnd, title in _list_windows_for_pid(self.window_pid):
+                    if "Hades II" in title and "server" not in title.lower():
+                        return hwnd, title, None
+                return None, None, f"guest{self.seat}_window_not_found"
+            return None, None, "window_capture_unavailable_in_profile_dir_mode"
         hwnd, title = find_guest_window(self.package_root, self.seat)
         if hwnd is None:
-            return {"ok": False, "error": f"guest{self.seat}_window_not_found"}
+            return None, None, f"guest{self.seat}_window_not_found"
+        return hwnd, title, None
+
+    def capture_screenshot(self, out_path: Path | None = None, max_width: int = 640) -> dict[str, Any]:
+        hwnd, title, err = self._resolve_own_window()
+        if hwnd is None:
+            return {"ok": False, "error": err or f"guest{self.seat}_window_not_found"}
         target = out_path or (self.blackboard.root / "screenshots" / f"guest{self.seat}_{int(time.time() * 1000)}.png")
         res = capture_window_png(hwnd, target, max_width=max_width)
         res["windowTitle"] = title
         return res
 
     def capture_frame_rgb(self, max_width: int = 440) -> dict[str, Any]:
-        hwnd, title = find_guest_window(self.package_root, self.seat)
+        hwnd, title, err = self._resolve_own_window()
         if hwnd is None:
-            return {"ok": False, "error": f"guest{self.seat}_window_not_found"}
+            return {"ok": False, "error": err or f"guest{self.seat}_window_not_found"}
         res = capture_window_rgb(hwnd, max_width=max_width)
         res["windowTitle"] = title
         return res
@@ -897,7 +960,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="player",
         description="H2T D094 Pure-Player Perspective CLI (strictly zero cheat primitives).",
     )
-    parser.add_argument("--seat", type=int, default=1, choices=(1, 2), help="Guest seat number (1 or 2)")
+    parser.add_argument("--seat", type=int, default=1, choices=range(0, 17), metavar="SEAT",
+                        help="Guest seat number (0=auto with --profile-dir, or 1..16)")
     parser.add_argument("--trio-root", default=None, help="Override trio root directory")
     parser.add_argument("--profile-dir", default=None, help="Override guest Hades2Together directory")
     parser.add_argument("--state-dir", default=None, help="Override blackboard state directory")

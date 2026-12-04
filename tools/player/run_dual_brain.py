@@ -211,17 +211,161 @@ FAST_JSON_SCHEMA_FOOTER = """严格输出单个紧凑 JSON 对象（严禁调用
 }"""
 
 
+MAX_PROMPT_FILE_BYTES: int = 128 * 1024
+
+BUILTIN_LAUNCHER_PRESETS: dict[str, dict[str, Any]] = {
+    "guide-newcomer": {
+        "name_zh": "零基础新手向导",
+        "stance": "dodge_first",
+        "mode": "dodge_and_poke",
+        "preferred_range": 330.0,
+        "primary_skill": "special",
+        "use_cast": True,
+        "use_special": True,
+        "advice": "中远程风筝 + 高频法阵定怪 + 特技远程掩护",
+    },
+    "guide-veteran": {
+        "name_zh": "老玩家联机向导",
+        "stance": "balanced",
+        "mode": "engage_and_kite",
+        "preferred_range": 300.0,
+        "primary_skill": "special",
+        "use_cast": True,
+        "use_special": True,
+        "advice": "中距战术协同 + 主动挂第二诅咒触发源起 + 轮换拉怪",
+    },
+    "rookie": {
+        "name_zh": "萌新小白搭档",
+        "stance": "high_dps",
+        "mode": "rush_burst",
+        "preferred_range": 165.0,
+        "primary_skill": "attack",
+        "use_cast": False,
+        "use_special": False,
+        "advice": "贴脸近战平 A 前锋 + 爱冲锋",
+    },
+}
+
+
+def ensure_not_saved_games_path(path: str | Path, label: str = "path") -> Path:
+    """Refuse any path under a Windows/POSIX `Saved Games` directory (D040 hard isolation)."""
+    p = Path(path)
+    candidates = [p]
+    try:
+        candidates.append(p.resolve(strict=False))
+    except OSError:
+        pass
+    for cand in candidates:
+        parts_lower = [part.strip().lower() for part in cand.parts]
+        norm = str(cand).replace("/", "\\").lower()
+        if (
+            "saved games" in parts_lower
+            or "\\saved games\\" in norm
+            or norm.endswith("\\saved games")
+            or norm.startswith("saved games\\")
+            or norm == "saved games"
+        ):
+            raise ValueError(f"{label} must not be under Saved Games: {path}")
+    return p
+
+
+def _read_prompt_file_safe(prompt_file: str | Path, max_bytes: int = MAX_PROMPT_FILE_BYTES) -> str:
+    """Read a custom persona prompt Markdown/text file safely read-only."""
+    p = Path(prompt_file)
+    if not p.is_file():
+        return ""
+    try:
+        raw_bytes = p.read_bytes()
+    except OSError:
+        return ""
+    if len(raw_bytes) > max_bytes:
+        raw_bytes = raw_bytes[:max_bytes]
+    return raw_bytes.decode("utf-8-sig", errors="replace").strip()
+
+
+def _build_launcher_persona_block(
+    *,
+    preset: str | None = None,
+    ai_name: str | None = None,
+    preferred_range: float | None = None,
+    primary_skill: str | None = None,
+    no_world_lore: bool = False,
+    prompt_file: str | Path | None = None,
+    memory_dir: str | Path | None = None,
+) -> str:
+    """Render concise `<launcher_persona>` XML section when launcher overrides are present."""
+    preset_s = str(preset).strip() if preset is not None and str(preset).strip() else None
+    name_s = str(ai_name).strip() if ai_name is not None and str(ai_name).strip() else None
+    skill_s = str(primary_skill).strip().lower() if primary_skill is not None and str(primary_skill).strip() else None
+    range_val = float(preferred_range) if preferred_range is not None else None
+    mem_path = (
+        ensure_not_saved_games_path(memory_dir, "memory_dir")
+        if memory_dir is not None and str(memory_dir).strip()
+        else None
+    )
+    prompt_s = _read_prompt_file_safe(prompt_file) if prompt_file is not None and str(prompt_file).strip() else ""
+    has_prompt_arg = prompt_file is not None and str(prompt_file).strip() != ""
+
+    if not any((preset_s, name_s, skill_s, range_val is not None, no_world_lore, has_prompt_arg, mem_path is not None)):
+        return ""
+
+    lines = ["<launcher_persona>"]
+    if preset_s:
+        preset_meta = BUILTIN_LAUNCHER_PRESETS.get(preset_s)
+        if preset_meta:
+            lines.append(f"预设人格: {preset_s}（{preset_meta['name_zh']}）")
+        else:
+            lines.append(f"预设人格: {preset_s}")
+    if name_s:
+        lines.append(f"AI显示名: {name_s}")
+    if range_val is not None:
+        clamped_r = max(110.0, min(520.0, range_val))
+        lines.append(f"偏好战斗距离: {clamped_r:.0f}px")
+    if skill_s:
+        lines.append(f"主力技能: {skill_s}")
+    if no_world_lore:
+        lines.append("世界观百科注入: 已关闭（保持初见体验，勿剧透未见剧情与设定）")
+    if mem_path is not None:
+        lines.append(f"长期记忆工作区: {mem_path}")
+    if prompt_s:
+        lines.append("<custom_prompt>")
+        lines.append(prompt_s)
+        lines.append("</custom_prompt>")
+    lines.append("</launcher_persona>")
+    return "\n".join(lines)
+
+
 def build_role_preamble(
     role: str,
     skills_dir: str | Path | None = None,
     exclude_skills: tuple[str, ...] | list[str] | set[str] | None = None,
+    preset: str | None = None,
+    ai_name: str | None = None,
+    preferred_range: float | None = None,
+    primary_skill: str | None = None,
+    no_world_lore: bool = False,
+    prompt_file: str | Path | None = None,
+    memory_dir: str | Path | None = None,
 ) -> tuple[str, list[str]]:
     """Load role-matched SKILL.md files and build the one-time warm-session preamble."""
-    docs = load_skills(skills_dir=skills_dir, role=role, exclude_names=exclude_skills)
+    excl: set[str] = {str(x).strip() for x in (exclude_skills or ()) if str(x).strip()}
+    if no_world_lore:
+        excl.add("hades2-world-lore")
+    docs = load_skills(skills_dir=skills_dir, role=role, exclude_names=excl or None)
     names = skill_names(docs)
     skills_xml = render_injected_skills(docs, role=role)
+    persona_xml = _build_launcher_persona_block(
+        preset=preset,
+        ai_name=ai_name,
+        preferred_range=preferred_range,
+        primary_skill=primary_skill,
+        no_world_lore=no_world_lore,
+        prompt_file=prompt_file,
+        memory_dir=memory_dir,
+    )
     footer = SLOW_JSON_SCHEMA_FOOTER if role == "slow" else FAST_JSON_SCHEMA_FOOTER
-    preamble = f"{skills_xml}\n\n{footer}".strip() if skills_xml else footer
+    sections = [s for s in (skills_xml, persona_xml, footer) if s]
+    preamble = "\n\n".join(sections).strip()
     return preamble, names
 
 
@@ -1665,6 +1809,7 @@ class DualBrainRunner:
         voice_output: Any = None,
         asr_backend: Any = None,
         audio_player: Any = None,
+        wait_observe_sec: float = 60.0,
     ):
         self.client = client
         self.ally_client = ally_client
@@ -1674,6 +1819,7 @@ class DualBrainRunner:
         self.slow_brain = slow_brain
         self.goal = goal
         self.max_seconds = float(max_seconds)
+        self.wait_observe_sec = max(0.0, float(wait_observe_sec))
         self.slow_interval = float(slow_interval)
         self.fast_interval = float(fast_interval)
         self.boon_preview_sec = max(0.0, float(boon_preview_sec))
@@ -1685,11 +1831,8 @@ class DualBrainRunner:
         self.persona_name = persona_name
         self.persona_tag = persona_tag
         self.persona_role = persona_role
-        self.persona_label = (
-            f"席位{client.seat}「{persona_name}」（{persona_role}）"
-            if persona_name and persona_role
-            else (f"席位{client.seat}「{persona_name}」" if persona_name else None)
-        )
+        self.persona_label: str | None = None
+        self._refresh_persona_label()
         self.initial_thought = initial_thought
         self.initial_combat_tactic = dict(initial_combat_tactic) if isinstance(initial_combat_tactic, dict) else None
         self.initial_combat_plan = dict(initial_combat_plan) if isinstance(initial_combat_plan, dict) else None
@@ -1879,6 +2022,19 @@ class DualBrainRunner:
         self._initial_grant_seq: int | None = None
         self._visited_places: set[str] = set()
         self._control_situation: str = "已恢复可操作"
+
+    def _refresh_persona_label(self) -> None:
+        if self.persona_name and self.persona_role:
+            self.persona_label = f"席位{self.client.seat}「{self.persona_name}」（{self.persona_role}）"
+        elif self.persona_name:
+            self.persona_label = f"席位{self.client.seat}「{self.persona_name}」"
+        else:
+            self.persona_label = None
+
+    def _sync_seat_stats(self) -> None:
+        if self.client.seat != self.stats.get("seat"):
+            self.stats["seat"] = self.client.seat
+            self._refresh_persona_label()
 
     def _log(self, msg: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -2776,6 +2932,23 @@ class DualBrainRunner:
 
     def run(self) -> dict[str, Any]:
         started = time.monotonic()
+        if hasattr(self.client, "wait_for_observe"):
+            first_obs = self.client.wait_for_observe(
+                timeout_sec=self.wait_observe_sec,
+                poll_sec=0.5,
+                stop_event=self.external_stop,
+            )
+            if first_obs is None:
+                if self.external_stop is not None and self.external_stop.is_set():
+                    self.stats["stopReason"] = "external_stop"
+                else:
+                    self.stats["stopReason"] = "observe_timeout"
+                    self._log(
+                        f"Timed out after {self.wait_observe_sec:.1f}s waiting for player-observe.json; stopping cleanly."
+                    )
+                self.stats["durationSec"] = round(time.monotonic() - started, 2)
+                return self.stats
+        self._sync_seat_stats()
         self._start_voice_pipeline()
 
         if self.initial_combat_tactic or self.initial_combat_plan:
@@ -2815,7 +2988,7 @@ class DualBrainRunner:
         navigate_hub = self.goal == "hub_to_first_combat_and_boon"
 
         try:
-            while time.monotonic() - started < self.max_seconds:
+            while self.max_seconds <= 0.0 or (time.monotonic() - started < self.max_seconds):
                 if self.external_stop is not None and self.external_stop.is_set():
                     if not self.stats["stopReason"]:
                         self.stats["stopReason"] = "external_stop"
@@ -2832,6 +3005,7 @@ class DualBrainRunner:
                 except FileNotFoundError:
                     time.sleep(0.2)
                     continue
+                self._sync_seat_stats()
 
                 with self._view_lock:
                     self._latest_view = view
@@ -3188,6 +3362,9 @@ class DualBrainRunner:
                     time.sleep(0.1 - dt)
             else:
                 self.stats["stopReason"] = "timeout"
+        except KeyboardInterrupt:
+            if not self.stats["stopReason"]:
+                self.stats["stopReason"] = "keyboard_interrupt"
         finally:
             self._stop.set()
             self._slow_wake.set()
@@ -3228,9 +3405,81 @@ class DualBrainRunner:
         return self.stats
 
 
+def _parse_seat_arg(raw: str) -> int:
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid seat integer: {raw!r}") from exc
+    if val < 0 or val > 16:
+        raise argparse.ArgumentTypeError(f"seat must be in 0..16, got {val}")
+    return val
+
+
+def _parse_positive_seat_arg(raw: str) -> int:
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid seat integer: {raw!r}") from exc
+    if val < 1 or val > 16:
+        raise argparse.ArgumentTypeError(f"ally seat must be in 1..16, got {val}")
+    return val
+
+
+def build_launcher_runner_overrides(args: argparse.Namespace) -> dict[str, Any]:
+    """Derive persona labels and initial combat plan/tactic overrides from launcher CLI flags."""
+    preset_id = str(args.preset).strip() if getattr(args, "preset", None) else None
+    preset_meta = BUILTIN_LAUNCHER_PRESETS.get(preset_id or "", {})
+    ai_name = str(args.ai_name).strip() if getattr(args, "ai_name", None) else None
+    persona_name = ai_name or preset_meta.get("name_zh")
+    persona_tag = ai_name
+    persona_role = preset_meta.get("name_zh") if preset_meta else preset_id
+
+    pref_range = getattr(args, "preferred_range", None)
+    primary_skill = str(args.primary_skill).strip().lower() if getattr(args, "primary_skill", None) else None
+
+    initial_tactic: dict[str, Any] | None = None
+    initial_plan: dict[str, Any] | None = None
+    if preset_meta or pref_range is not None or primary_skill:
+        eff_range = float(pref_range) if pref_range is not None else float(preset_meta.get("preferred_range", 240.0))
+        eff_range = round(max(110.0, min(520.0, eff_range)), 1)
+        eff_skill = primary_skill or str(preset_meta.get("primary_skill") or "primary")
+        stance = str(preset_meta.get("stance") or ("high_dps" if eff_range <= 190.0 else ("dodge_first" if eff_range >= 285.0 else "balanced")))
+        initial_tactic = {
+            "stance": stance,
+            "mode": str(preset_meta.get("mode") or ("rush_burst" if stance == "high_dps" else ("dodge_and_poke" if stance == "dodge_first" else "engage_and_kite"))),
+            "keepDistance": eff_range,
+            "useCast": bool(preset_meta.get("use_cast", True)),
+            "useSpecial": bool(preset_meta.get("use_special", True)),
+            "useDash": True,
+        }
+        if preset_meta.get("advice"):
+            initial_tactic["advice"] = str(preset_meta["advice"])
+        initial_plan = {
+            "stance": stance,
+            "preferredRangePx": eff_range,
+            "primarySkill": eff_skill,
+        }
+        if preset_meta.get("advice"):
+            initial_plan["tacticalNote"] = str(preset_meta["advice"])
+
+    return {
+        "persona_name": persona_name,
+        "persona_tag": persona_tag,
+        "persona_role": persona_role,
+        "initial_combat_tactic": initial_tactic,
+        "initial_combat_plan": initial_plan,
+    }
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="H2T D094 Real Antigravity Fast-Slow Dual-Brain Player Runner.")
-    parser.add_argument("--seat", type=int, default=1, choices=(1, 2))
+    parser.add_argument(
+        "--seat",
+        type=_parse_seat_arg,
+        default=0,
+        metavar="SEAT",
+        help="Guest seat number (0=auto-detect from player-observe.json with --profile-dir, or 1..16)",
+    )
     parser.add_argument("--trio-root", default=None)
     parser.add_argument("--profile-dir", default=None)
     parser.add_argument("--state-dir", default=None)
@@ -3239,7 +3488,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--slow-model", default=SLOW_MODEL_DEFAULT)
     parser.add_argument("--attach-boon-image", action="store_true", help="Force attaching PNG screenshot even when localized boon names are present")
     parser.add_argument("--goal", choices=("clear_and_boon", "combat_only", "duration"), default="clear_and_boon")
-    parser.add_argument("--max-seconds", type=float, default=120.0)
+    parser.add_argument("--max-seconds", type=float, default=120.0, help="Max run duration in seconds (<= 0 means unlimited until stopped)")
+    parser.add_argument("--wait-observe-sec", type=float, default=60.0, help="Seconds to wait for initial player-observe.json during cold startup")
+    parser.add_argument("--preset", default=None, help="Launcher AI persona preset id (e.g. guide-newcomer, guide-veteran, rookie)")
+    parser.add_argument("--ai-name", default=None, help="AI teammate display name")
+    parser.add_argument("--preferred-range", type=float, default=None, help="Preferred combat engagement range in pixels")
+    parser.add_argument("--primary-skill", default=None, help="Preferred primary combat skill (primary|attack|special|cast)")
+    parser.add_argument("--no-world-lore", action="store_true", help="Skip injecting hades2-world-lore skill")
+    parser.add_argument("--prompt-file", default=None, help="Read-only custom persona Markdown/text prompt file")
+    parser.add_argument("--memory-dir", default=None, help="Long-term memory workspace directory (must not be under Saved Games)")
     parser.add_argument("--slow-interval", type=float, default=6.5)
     parser.add_argument("--fast-interval", type=float, default=1.6)
     parser.add_argument("--boon-preview-sec", "--boon-pause", dest="boon_preview_sec", type=float, default=0.4)
@@ -3294,7 +3551,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=os.environ.get("H2T_PARTY_VOICE_TX"),
         help="Optional guest client relay outbound JSONL path",
     )
-    parser.add_argument("--ally-seat", type=int, default=None, choices=(1, 2), help="Optional second pure-player co-op seat")
+    parser.add_argument("--ally-seat", type=_parse_positive_seat_arg, default=None, metavar="SEAT", help="Optional second pure-player co-op seat (1..16)")
     parser.add_argument("--summary-out", default=None)
     return parser
 
@@ -3303,19 +3560,40 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
+    if args.memory_dir and str(args.memory_dir).strip():
+        try:
+            ensure_not_saved_games_path(args.memory_dir, "--memory-dir")
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+
+    has_profile_dir = bool(args.profile_dir and str(args.profile_dir).strip())
+    effective_seat = int(args.seat)
+    if not has_profile_dir and effective_seat == 0:
+        effective_seat = 1
+
     state_dir = Path(args.state_dir) if args.state_dir else default_state_dir()
     skills_dir = Path(args.skills_dir) if args.skills_dir else DEFAULT_SKILLS_DIR
-    fast_preamble, fast_skill_names = build_role_preamble("fast", skills_dir=skills_dir)
-    slow_preamble, slow_skill_names = build_role_preamble("slow", skills_dir=skills_dir)
+    preamble_kwargs: dict[str, Any] = {
+        "preset": args.preset,
+        "ai_name": args.ai_name,
+        "preferred_range": args.preferred_range,
+        "primary_skill": args.primary_skill,
+        "no_world_lore": bool(args.no_world_lore),
+        "prompt_file": args.prompt_file,
+        "memory_dir": args.memory_dir,
+    }
+    fast_preamble, fast_skill_names = build_role_preamble("fast", skills_dir=skills_dir, **preamble_kwargs)
+    slow_preamble, slow_skill_names = build_role_preamble("slow", skills_dir=skills_dir, **preamble_kwargs)
 
     client = PlayerSeatClient(
-        seat=args.seat,
+        seat=effective_seat,
         trio_root=args.trio_root,
         profile_dir=args.profile_dir,
         state_dir=state_dir,
     )
     ally_client = None
-    if args.ally_seat is not None and args.ally_seat != args.seat:
+    if args.ally_seat is not None and args.ally_seat != effective_seat:
         ally_client = PlayerSeatClient(
             seat=args.ally_seat,
             trio_root=args.trio_root,
@@ -3337,12 +3615,14 @@ def main(argv: list[str] | None = None) -> int:
         system_preamble=slow_preamble,
     )
 
+    overrides = build_launcher_runner_overrides(args)
     runner = DualBrainRunner(
         client=client,
         fast_brain=fast_brain,
         slow_brain=slow_brain,
         goal=args.goal,
         max_seconds=args.max_seconds,
+        wait_observe_sec=args.wait_observe_sec,
         slow_interval=args.slow_interval,
         fast_interval=args.fast_interval,
         boon_preview_sec=args.boon_preview_sec,
@@ -3352,6 +3632,11 @@ def main(argv: list[str] | None = None) -> int:
         voice_wav=Path(args.voice_wav) if args.voice_wav else None,
         screenshot_dir=state_dir / "screenshots",
         ally_client=ally_client,
+        persona_name=overrides["persona_name"],
+        persona_tag=overrides["persona_tag"],
+        persona_role=overrides["persona_role"],
+        initial_combat_tactic=overrides["initial_combat_tactic"],
+        initial_combat_plan=overrides["initial_combat_plan"],
         voice_pack=args.voice_pack,
         voice_playback=args.voice_playback,
         voice_tts=args.voice_tts,
