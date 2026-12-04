@@ -2198,10 +2198,11 @@ class DualBrainRunner:
                 self.voice_tts_resolved = "unavailable"
         else:
             self.voice_router = pvb.TTSTierRouter(pvb.TTS_TIERS)
-            sv = pvb.SeatVoice.from_pack(self.client.seat, agent_name, self.voice_pack_obj, kind="agent")
-            prof = self.voice_router.profile_for(sv)
-            if prof is not None:
-                self.voice_output.set_profile(self.client.seat, prof)
+            if self.client.seat >= 1:
+                sv = pvb.SeatVoice.from_pack(self.client.seat, agent_name, self.voice_pack_obj, kind="agent")
+                prof = self.voice_router.profile_for(sv)
+                if prof is not None:
+                    self.voice_output.set_profile(self.client.seat, prof)
         self.stats["voiceTtsBackend"] = self.voice_tts_resolved
 
         # Optional cross-machine PartyVoiceBus
@@ -2236,33 +2237,45 @@ class DualBrainRunner:
                 transport = None
 
         if transport is not None:
-            self.party_voice_bus = pvb.PartyVoiceBus(
-                transport,
-                playback=pvb.PlaybackPolicy(mode=self.voice_playback),
-                voice_output=self.voice_output,
-                router=self.voice_router,
-            )
-            raw_aliases = [
-                self.persona_name or "",
-                self.persona_tag or "",
-                self.voice_pack_obj.name,
-                f"seat{self.client.seat}",
-            ]
-            aliases = tuple(dict.fromkeys(a.strip() for a in raw_aliases if a and a.strip()))
-            self.party_voice_bus.add_participant(
-                seat=self.client.seat,
-                sender_name=agent_name,
-                pack=self.voice_pack_obj,
-                kind="agent",
-                aliases=aliases,
-                on_message=self._on_party_voice_message,
-                notify="all",
-            )
-            self.party_voice_bus.join()
-            self._log(
-                f"PartyVoiceBus attached seat={self.client.seat} pack={self.voice_pack_obj.id} "
-                f"playback={self.voice_playback} tts={self.voice_tts_resolved}"
-            )
+            if self.client.seat < 1:
+                self._log(
+                    f"PartyVoiceBus skipped: unresolved seat={self.client.seat} (< 1); "
+                    "cannot join party voice until a valid seat (1..16) is assigned."
+                )
+                if self._owns_party_transport:
+                    try:
+                        transport.close()
+                    except Exception:
+                        pass
+                    self._owns_party_transport = False
+            else:
+                self.party_voice_bus = pvb.PartyVoiceBus(
+                    transport,
+                    playback=pvb.PlaybackPolicy(mode=self.voice_playback),
+                    voice_output=self.voice_output,
+                    router=self.voice_router,
+                )
+                raw_aliases = [
+                    self.persona_name or "",
+                    self.persona_tag or "",
+                    self.voice_pack_obj.name,
+                    f"seat{self.client.seat}",
+                ]
+                aliases = tuple(dict.fromkeys(a.strip() for a in raw_aliases if a and a.strip()))
+                self.party_voice_bus.add_participant(
+                    seat=self.client.seat,
+                    sender_name=agent_name,
+                    pack=self.voice_pack_obj,
+                    kind="agent",
+                    aliases=aliases,
+                    on_message=self._on_party_voice_message,
+                    notify="all",
+                )
+                self.party_voice_bus.join()
+                self._log(
+                    f"PartyVoiceBus attached seat={self.client.seat} pack={self.voice_pack_obj.id} "
+                    f"playback={self.voice_playback} tts={self.voice_tts_resolved}"
+                )
 
         # Streaming voice input (voice_io.attach_to_blackboard) with VoiceStreamThread fallback
         if self.enable_voice:
@@ -2933,10 +2946,18 @@ class DualBrainRunner:
     def run(self) -> dict[str, Any]:
         started = time.monotonic()
         if hasattr(self.client, "wait_for_observe"):
+            need_seat = self.client.seat <= 0
+            obs_file = getattr(self.client, "profile_dir", None)
+            obs_missing = isinstance(obs_file, Path) and not (obs_file / "player-observe.json").is_file()
+            if need_seat or obs_missing:
+                self._log(
+                    f"Waiting for player-observe.json (timeout={self.wait_observe_sec:.1f}s, require_seat={need_seat})..."
+                )
             first_obs = self.client.wait_for_observe(
                 timeout_sec=self.wait_observe_sec,
                 poll_sec=0.5,
                 stop_event=self.external_stop,
+                require_seat=need_seat,
             )
             if first_obs is None:
                 if self.external_stop is not None and self.external_stop.is_set():
@@ -2944,10 +2965,14 @@ class DualBrainRunner:
                 else:
                     self.stats["stopReason"] = "observe_timeout"
                     self._log(
-                        f"Timed out after {self.wait_observe_sec:.1f}s waiting for player-observe.json; stopping cleanly."
+                        f"Timed out after {self.wait_observe_sec:.1f}s waiting for player-observe.json "
+                        f"(require_seat={need_seat}); stopping cleanly."
                     )
                 self.stats["durationSec"] = round(time.monotonic() - started, 2)
                 return self.stats
+            self._sync_seat_stats()
+            if need_seat:
+                self._log(f"Resolved seat={self.client.seat} from player-observe.json; starting runner pipelines.")
         self._sync_seat_stats()
         self._start_voice_pipeline()
 
@@ -3557,6 +3582,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            reconf = getattr(stream, "reconfigure", None)
+            if callable(reconf):
+                reconf(line_buffering=True)
+        except Exception:
+            pass
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
@@ -3651,7 +3683,7 @@ def main(argv: list[str] | None = None) -> int:
         out_p = Path(args.summary_out)
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
     return 0 if (summary.get("goalAchieved") or args.goal == "duration") else 1
 
 
