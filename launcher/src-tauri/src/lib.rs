@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
@@ -20,20 +21,24 @@ use h2t_core::lobby::{
 };
 use h2t_core::room::{
     assemble_launch_plan, build_agent_launch_plan, build_invite_bundle, check_launch_readiness,
-    default_mod_search_dirs, parse_join_uri, plan_host, plan_join, plan_lobby_client_processes,
-    poll_authority_lobby_status, send_authority_steam_action, spawn_launch_plan, AgentLaunchPlan,
-    ConnectionMode, HostOptions, InviteBundle, JoinOptions, LaunchPlan, LaunchReadinessReport,
-    LobbyLiveStatus, LobbyMemberInfo, ParsedJoinUri, RunningSession, SessionStatusReport,
-    MOD_CACHE_SUBDIR,
+    default_mod_search_dirs, fetch_authority_save_progress, parse_join_uri, plan_host, plan_join,
+    plan_lobby_client_processes, poll_authority_lobby_status, send_authority_steam_action,
+    spawn_launch_plan, AgentLaunchPlan, ConnectionMode, HostOptions, InviteBundle, JoinOptions,
+    LaunchPlan, LaunchReadinessReport, LobbyLiveStatus, LobbyMemberInfo, ParsedJoinUri,
+    RunningSession, SessionStatusReport, MOD_CACHE_SUBDIR,
 };
 use h2t_core::runtime::{
     check_runtimes, install_runtime_live, RuntimeCheckReport, RuntimeInstallOptions,
     RuntimeInstallResult,
 };
+use h2t_core::save::{
+    create_room_save, delete_room_save, list_room_saves, resolve_room_save, room_save_dir,
+    touch_room_save_metadata, RoomSaveInfo,
+};
 use h2t_core::steam::{
     find_steam_api_dll, LauncherSteamSession, SteamFriendInfo, SteamSessionSnapshot,
     LOBBY_KEY_AI_NAME, LOBBY_KEY_MAX_PLAYERS, LOBBY_KEY_PHASE, LOBBY_KEY_ROOM_ID,
-    LOBBY_KEY_ROOM_URI, LOBBY_KEY_STATE, LOBBY_KEY_VPORT,
+    LOBBY_KEY_ROOM_URI, LOBBY_KEY_SAVE_ID, LOBBY_KEY_SAVE_NAME, LOBBY_KEY_STATE, LOBBY_KEY_VPORT,
 };
 use h2t_core::update::{
     apply_update_live, check_for_update_live, install_mod_from_release_live, list_releases_live,
@@ -60,6 +65,9 @@ struct ActiveLobbyMeta {
     ai_name: Option<String>,
     ai_high_graphics: bool,
     ai_audio: bool,
+    save_id: Option<String>,
+    save_name: Option<String>,
+    h2t_save_dir: Option<PathBuf>,
 }
 
 fn resolve_player_display_name(cfg: &LauncherConfig, steam_name: Option<&str>) -> String {
@@ -109,6 +117,8 @@ struct SessionInner {
     guest_last_snapshot: Option<RoomSnapshot>,
     steam_session: Option<LauncherSteamSession>,
     steam_init_error: Option<String>,
+    last_save_sync_at: Option<Instant>,
+    last_save_sync_sig: Option<(String, Option<String>, Vec<String>)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -234,6 +244,8 @@ fn snapshot_to_lobby_status(
         steam_state,
         room_id: Some(snap.room_id.clone()),
         room_phase: Some(snap.phase.clone()),
+        save_id: snap.save_id.clone(),
+        save_name: snap.save_name.clone(),
         is_host,
         my_ready,
         my_has_game: Some(my_has_game),
@@ -318,6 +330,8 @@ fn steam_guest_snapshot_to_lobby_status(
         steam_state: ss.state.clone(),
         room_id: ss.room_id.clone().or_else(|| ss.lobby_id.clone()),
         room_phase: Some(room_phase),
+        save_id: ss.save_id.clone(),
+        save_name: ss.save_name.clone(),
         is_host: false,
         my_ready: ss.my_ready,
         my_has_game: ss.my_has_game,
@@ -342,6 +356,8 @@ fn configure_host_steam_lobby(
     player_port: u16,
     host_has_game: bool,
     ai_member_name: Option<&str>,
+    save_id: Option<&str>,
+    save_name: Option<&str>,
 ) -> Option<String> {
     ss.leave_current_lobby();
     ss.clear_pending_metadata();
@@ -353,6 +369,12 @@ fn configure_host_steam_lobby(
     ss.set_metadata(LOBBY_KEY_STATE, "open");
     if let Some(ai_name) = ai_member_name.map(str::trim).filter(|s| !s.is_empty()) {
         ss.set_metadata(LOBBY_KEY_AI_NAME, ai_name);
+    }
+    if let Some(sid) = save_id.map(str::trim).filter(|s| !s.is_empty()) {
+        ss.set_metadata(LOBBY_KEY_SAVE_ID, sid);
+    }
+    if let Some(sname) = save_name.map(str::trim).filter(|s| !s.is_empty()) {
+        ss.set_metadata(LOBBY_KEY_SAVE_NAME, sname);
     }
     ss.set_member_ready(true);
     ss.set_member_has_game(host_has_game);
@@ -524,13 +546,41 @@ pub struct HostRequest {
     pub join_code: Option<String>,
     pub ship_dir: Option<String>,
     #[serde(default)]
+    pub save_id: Option<String>,
+    #[serde(default)]
+    pub save_name: Option<String>,
+    #[serde(default)]
     pub dry_run: bool,
+}
+
+#[tauri::command]
+fn cmd_list_room_saves() -> Result<Vec<RoomSaveInfo>, String> {
+    let (config_dir, _cfg, _repo) = load_ctx()?;
+    list_room_saves(&config_dir).map_err(map_err)
+}
+
+#[tauri::command]
+fn cmd_create_room_save(name: String) -> Result<RoomSaveInfo, String> {
+    let (config_dir, _cfg, _repo) = load_ctx()?;
+    create_room_save(&config_dir, &name).map_err(map_err)
+}
+
+#[tauri::command]
+fn cmd_delete_room_save(save_id: String) -> Result<(), String> {
+    let (config_dir, _cfg, _repo) = load_ctx()?;
+    delete_room_save(&config_dir, &save_id).map_err(map_err)
 }
 
 #[tauri::command]
 fn cmd_plan_host(req: HostRequest) -> Result<LaunchPlan, String> {
     let (config_dir, cfg, _repo) = load_ctx()?;
     let mode = ConnectionMode::parse_str(&req.mode).map_err(map_err)?;
+    let save_id = req.save_id.filter(|s| !s.trim().is_empty());
+    let save_name = req.save_name.filter(|s| !s.trim().is_empty());
+    let h2t_save_dir = match save_id.as_deref() {
+        Some(sid) => Some(room_save_dir(&config_dir, sid).map_err(map_err)?),
+        None => None,
+    };
     let opts = HostOptions {
         mode,
         ship_dir: resolve_ship_dir(&cfg, req.ship_dir),
@@ -549,6 +599,9 @@ fn cmd_plan_host(req: HostRequest) -> Result<LaunchPlan, String> {
         join_code: req.join_code.filter(|s| !s.trim().is_empty()),
         cloud_gateway_url: cfg.room.cloud_gateway_url.clone(),
         lan_host: cfg.room.lan_host.clone(),
+        save_id,
+        save_name,
+        h2t_save_dir,
         dry_run: req.dry_run,
     };
     plan_host(&opts).map_err(map_err)
@@ -687,6 +740,12 @@ async fn cmd_launch_host(
                     .map(ToString::to_string)
             });
         let player_display_name = resolve_player_display_name(&cfg, steam_name.as_deref());
+        let resolved_save = resolve_room_save(
+            &config_dir,
+            req.save_id.as_deref(),
+            req.save_name.as_deref(),
+        )
+        .map_err(map_err)?;
         let opts = HostOptions {
             mode,
             ship_dir: ship_dir.clone(),
@@ -705,6 +764,9 @@ async fn cmd_launch_host(
             join_code: join_code.clone(),
             cloud_gateway_url: cfg.room.cloud_gateway_url.clone(),
             lan_host: cfg.room.lan_host.clone(),
+            save_id: Some(resolved_save.id.clone()),
+            save_name: Some(resolved_save.name.clone()),
+            h2t_save_dir: Some(resolved_save.dir.clone()),
             dry_run: false,
         };
         let mut plan = plan_host(&opts).map_err(map_err)?;
@@ -750,7 +812,12 @@ async fn cmd_launch_host(
             ai_name: ai_display_name,
             ai_high_graphics: req.ai_high_graphics,
             ai_audio: req.ai_audio,
+            save_id: Some(resolved_save.id),
+            save_name: Some(resolved_save.name),
+            h2t_save_dir: Some(resolved_save.dir),
         });
+        guard.last_save_sync_at = None;
+        guard.last_save_sync_sig = None;
         Ok(report)
     })
     .await
@@ -851,6 +918,13 @@ async fn cmd_create_lobby(
                 .and_then(|ss| ss.local_persona_name()),
         );
 
+        let resolved_save = resolve_room_save(
+            &config_dir,
+            req.save_id.as_deref(),
+            req.save_name.as_deref(),
+        )
+        .map_err(map_err)?;
+
         let server = LobbyRoomServer::start(RoomCreateOptions {
             host_name: host_display_name,
             room_name: None,
@@ -861,6 +935,8 @@ async fn cmd_create_lobby(
             port: DEFAULT_ROOM_PORT,
             host_has_game,
             ai_member_name: ai_member_name.clone(),
+            save_id: Some(resolved_save.id.clone()),
+            save_name: Some(resolved_save.name.clone()),
             stale_member_ms: DEFAULT_STALE_MEMBER_MS,
         })
         .map_err(map_err)?;
@@ -875,6 +951,8 @@ async fn cmd_create_lobby(
                     player_port,
                     host_has_game,
                     ai_member_name.as_deref(),
+                    Some(&resolved_save.id),
+                    Some(&resolved_save.name),
                 )
             } else {
                 steam_connect_error
@@ -886,6 +964,8 @@ async fn cmd_create_lobby(
         guard.host_room = Some(server);
         guard.guest_room = None;
         guard.guest_last_snapshot = None;
+        guard.last_save_sync_at = None;
+        guard.last_save_sync_sig = None;
         guard.lobby_meta = Some(ActiveLobbyMeta {
             mode,
             player_port,
@@ -902,6 +982,9 @@ async fn cmd_create_lobby(
             ai_name: ai_member_name,
             ai_high_graphics: req.ai_high_graphics,
             ai_audio: req.ai_audio,
+            save_id: Some(resolved_save.id),
+            save_name: Some(resolved_save.name),
+            h2t_save_dir: Some(resolved_save.dir),
         });
         Ok(current_session_report_locked(&mut guard))
     })
@@ -1078,6 +1161,66 @@ async fn cmd_toggle_room_ready(
     .await
 }
 
+fn maybe_spawn_save_meta_sync(shared: &Arc<Mutex<SessionInner>>, meta: &ActiveLobbyMeta) {
+    let Some(save_id) = meta.save_id.clone() else {
+        return;
+    };
+    let should_sync = {
+        let Ok(mut guard) = shared.lock() else {
+            return;
+        };
+        if let Some(last) = guard.last_save_sync_at {
+            if last.elapsed() < Duration::from_secs(3) {
+                return;
+            }
+        }
+        guard.last_save_sync_at = Some(Instant::now());
+        true
+    };
+    if !should_sync {
+        return;
+    }
+    let base_url = lobby_base_url(meta);
+    let shared_clone = Arc::clone(shared);
+    std::thread::spawn(move || {
+        let Some(progress) = fetch_authority_save_progress(&base_url, 600) else {
+            return;
+        };
+        if progress.saves_count == 0 && progress.last_map.is_none() {
+            return;
+        }
+        let sig = (save_id.clone(), progress.last_map.clone(), progress.players.clone());
+        let already_synced = shared_clone
+            .lock()
+            .ok()
+            .and_then(|g| g.last_save_sync_sig.clone())
+            .as_ref()
+            == Some(&sig);
+        if already_synced {
+            return;
+        }
+        if let Ok(config_dir) = resolve_config_dir(None) {
+            let players_opt = if progress.players.is_empty() {
+                None
+            } else {
+                Some(progress.players.as_slice())
+            };
+            if touch_room_save_metadata(
+                &config_dir,
+                &save_id,
+                progress.last_map.as_deref(),
+                players_opt,
+            )
+            .is_ok()
+            {
+                if let Ok(mut guard) = shared_clone.lock() {
+                    guard.last_save_sync_sig = Some(sig);
+                }
+            }
+        }
+    });
+}
+
 #[tauri::command]
 async fn cmd_poll_lobby_status(
     state: tauri::State<'_, SessionState>,
@@ -1151,6 +1294,8 @@ async fn cmd_poll_lobby_status(
                                 h2t_room_uri: Some(snap.invite_uri.clone()),
                                 game_join_uri: live.invite_uri.clone(),
                                 ai_member_name: None,
+                                save_id: snap.save_id.clone(),
+                                save_name: snap.save_name.clone(),
                                 my_ready: Some(true),
                                 my_has_game: Some(host_has_game),
                                 members: Vec::new(),
@@ -1177,6 +1322,12 @@ async fn cmd_poll_lobby_status(
                             }
                         }
                     }
+                }
+            }
+
+            if auth_alive {
+                if let Some(meta) = meta_opt.as_ref() {
+                    maybe_spawn_save_meta_sync(&shared, meta);
                 }
             }
 
@@ -1244,6 +1395,8 @@ async fn cmd_poll_lobby_status(
                             steam_state: "disconnected".to_string(),
                             room_id: None,
                             room_phase: Some("closed".to_string()),
+                            save_id: None,
+                            save_name: None,
                             is_host: false,
                             my_ready: None,
                             my_has_game: Some(has_game),
@@ -1302,6 +1455,8 @@ async fn cmd_poll_lobby_status(
                 steam_state: "idle".to_string(),
                 room_id: None,
                 room_phase: None,
+                save_id: None,
+                save_name: None,
                 is_host: true,
                 my_ready: None,
                 my_has_game: None,
@@ -1328,6 +1483,8 @@ async fn cmd_poll_lobby_status(
                 steam_state: "stopped".to_string(),
                 room_id: None,
                 room_phase: None,
+                save_id: meta.save_id.clone(),
+                save_name: meta.save_name.clone(),
                 is_host: true,
                 my_ready: None,
                 my_has_game: None,
@@ -1354,6 +1511,11 @@ async fn cmd_poll_lobby_status(
             true,
             game_client_running,
         );
+        status.save_id = meta.save_id.clone();
+        status.save_name = meta.save_name.clone();
+        if status.reachable {
+            maybe_spawn_save_meta_sync(&shared, &meta);
+        }
         enrich_cloud_lobby_invite(&mut status, &meta);
         Ok(status)
     })
@@ -1431,6 +1593,8 @@ async fn cmd_lobby_steam_action(
                                 meta.player_port,
                                 host_has_game,
                                 ai_name_opt,
+                                meta.save_id.as_deref(),
+                                meta.save_name.as_deref(),
                             );
                         }
                     }
@@ -1897,6 +2061,9 @@ async fn cmd_start_lobby_game(
         let bind_addr = "0.0.0.0";
 
         if !authority_alive {
+            if let Some(sid) = meta.save_id.as_deref() {
+                let _ = touch_room_save_metadata(&config_dir, sid, None, None);
+            }
             // Host room was lightweight (zero Hades2.exe): launch authority + host client (+ AI) now!
             let opts = HostOptions {
                 mode: meta.mode,
@@ -1916,6 +2083,9 @@ async fn cmd_start_lobby_game(
                 join_code: meta.join_code.clone(),
                 cloud_gateway_url: meta.cloud_gateway_url.clone(),
                 lan_host: effective_lan_host.clone(),
+                save_id: meta.save_id.clone(),
+                save_name: meta.save_name.clone(),
+                h2t_save_dir: meta.h2t_save_dir.clone(),
                 dry_run: false,
             };
             let mut plan = plan_host(&opts).map_err(map_err)?;
@@ -2020,6 +2190,9 @@ async fn cmd_start_lobby_game(
             join_code: meta.join_code.clone(),
             cloud_gateway_url: meta.cloud_gateway_url.clone(),
             lan_host: effective_lan_host.clone(),
+            save_id: meta.save_id.clone(),
+            save_name: meta.save_name.clone(),
+            h2t_save_dir: meta.h2t_save_dir.clone(),
             dry_run: false,
         };
         let client_specs =
@@ -2691,6 +2864,9 @@ pub fn run() {
             cmd_get_config,
             cmd_set_config_key,
             cmd_check_launch_readiness,
+            cmd_list_room_saves,
+            cmd_create_room_save,
+            cmd_delete_room_save,
             cmd_plan_host,
             cmd_launch_host,
             cmd_create_lobby,

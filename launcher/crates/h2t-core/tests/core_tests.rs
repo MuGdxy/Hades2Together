@@ -199,6 +199,9 @@ fn host_plan_ai_low_vram_muted_default_vs_streamer_overrides() {
         join_code: None,
         cloud_gateway_url: "https://cloud.hades2together.dev".into(),
         lan_host: "127.0.0.1".into(),
+        save_id: None,
+        save_name: None,
+        h2t_save_dir: None,
         dry_run: true,
     };
 
@@ -1615,7 +1618,7 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
     let work_dir = config_dir.join("runtime");
 
     fs::create_dir_all(content_dir.join("Maps")).unwrap();
-    fs::write(content_dir.join("Maps").join("F_Reprieve01.map_text"), b"map-data").unwrap();
+    fs::write(content_dir.join("Maps").join("F_Opening01.map_text"), b"map-data").unwrap();
     fs::create_dir_all(
         ship_dir
             .join("ReturnOfModding")
@@ -1723,6 +1726,9 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
         join_code: None,
         cloud_gateway_url: "https://cloud.hades2together.dev".into(),
         lan_host: "127.0.0.1".into(),
+        save_id: None,
+        save_name: None,
+        h2t_save_dir: None,
         dry_run: false,
     };
     let raw_plan = plan_host(&host_opts).unwrap();
@@ -1747,7 +1753,7 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
     assert!(prepared[0].content_linked);
     assert!(prepared[1].content_linked);
     assert_eq!(
-        fs::read(prepared[0].content_dir.join("Maps").join("F_Reprieve01.map_text")).unwrap(),
+        fs::read(prepared[0].content_dir.join("Maps").join("F_Opening01.map_text")).unwrap(),
         b"map-data"
     );
     assert!(prepared[0].ship_dir.join("d3d12.dll").is_file());
@@ -1755,7 +1761,7 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
         fs::read_to_string(prepared[0].ship_dir.join("steam_appid.txt")).unwrap().trim(),
         "1145350"
     );
-    assert!(assembled.processes[0].args.iter().any(|a| a == "/DirectLoad=F_Reprieve01"));
+    assert!(assembled.processes[0].args.iter().any(|a| a == "/DirectLoad=F_Opening01"));
     assert!(assembled.processes[0].args.iter().any(|a| a == "/DirectLoadShell=false"));
     assert!(assembled.processes[0].args.iter().any(|a| a == "/AutoAdvanceNarration=true"));
     assert!(prepared[0].plugin_dir.join("authority").join("server.lua").is_file());
@@ -1798,6 +1804,8 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
     assert_eq!(assembled.processes[0].executable, prepared[0].executable);
     assert_eq!(assembled.processes[1].executable, prepared[1].executable);
     assert!(prepared[0].saved_games_dir.is_dir());
+    assert!(prepared[0].saved_games_dir.ends_with("SavedGames"));
+    assert!(prepared[0].saved_games_dir.join("Hades II").is_dir());
 
     // Re-running prepare_isolated_instance reuses existing Content junction cleanly
     let re_prepared = prepare_isolated_instance(
@@ -2486,6 +2494,9 @@ fn d130_two_stage_lobby_plan_append_specs_and_stop_all() {
         join_code: None,
         cloud_gateway_url: "https://cloud.hades2together.dev".into(),
         lan_host: "127.0.0.1".into(),
+        save_id: None,
+        save_name: None,
+        h2t_save_dir: None,
         dry_run: false,
     };
     let client_specs = plan_lobby_client_processes(&opts, Some("109775241000055555")).unwrap();
@@ -2645,6 +2656,8 @@ fn d131_launcher_native_room_multi_peer_including_no_game_guest() {
         port: 0,
         host_has_game: true,
         ai_member_name: Some("Guide-AI".to_string()),
+        save_id: None,
+        save_name: None,
         stale_member_ms: 15_000,
     })
     .unwrap();
@@ -2756,6 +2769,8 @@ fn d131_launcher_native_room_multi_peer_including_no_game_guest() {
         port: 0,
         host_has_game: false, // Even a host without Hades II can create a waiting room!
         ai_member_name: None,
+        save_id: None,
+        save_name: None,
         stale_member_ms: 120,
     })
     .unwrap();
@@ -3346,6 +3361,8 @@ fn d133_steam_name_and_ai_own_display_name_resolution() {
         port: 0,
         host_has_game: true,
         ai_member_name: Some(custom_name.clone()),
+        save_id: None,
+        save_name: None,
         stale_member_ms: 5000,
     })
     .unwrap();
@@ -3372,7 +3389,7 @@ fn d134_ai_client_directload_local_tcp_and_companion_config() {
 
     // 1. AI client CLI switches MUST skip the main title/login screen automatically
     let ai_args = build_ai_client_args(false, false, &["+h2t_connect=127.0.0.1:27780".into()]);
-    assert!(ai_args.iter().any(|a| a == "/DirectLoad=F_Reprieve01"));
+    assert!(ai_args.iter().any(|a| a == "/DirectLoad=F_Opening01"));
     assert!(ai_args.iter().any(|a| a == "/DirectLoadShell=false"));
     assert!(ai_args.iter().any(|a| a == "/AutoAdvanceNarration=true"));
     assert!(ai_args.iter().any(|a| a == "/RequireFocusToUpdate=false"));
@@ -3412,6 +3429,9 @@ fn d134_ai_client_directload_local_tcp_and_companion_config() {
         join_code: None,
         cloud_gateway_url: "https://relay.example.invalid".into(),
         lan_host: "127.0.0.1".into(),
+        save_id: None,
+        save_name: None,
+        h2t_save_dir: None,
         dry_run: false,
     })
     .unwrap();
@@ -3491,4 +3511,404 @@ fn d134_ai_client_directload_local_tcp_and_companion_config() {
     assert!(join_cfg.contains("config.steamEnabled = true"));
     assert!(join_cfg.contains("config.steamHostId = \"76561198000001001\""));
     assert!(!join_cfg.contains("config.aiCompanion = true"));
+}
+
+#[test]
+fn d135_boot_args_sdl_isolation_saved_games_root_and_room_save_dir() {
+    use h2t_core::agent::find_preset;
+    use h2t_core::room::{
+        assemble_launch_plan, build_agent_launch_plan, build_ai_client_args,
+        build_ai_client_args_with_map, build_headless_authority_args,
+        build_headless_authority_args_with_map, build_human_client_args,
+        build_human_client_args_with_map, check_launch_readiness, plan_host, plan_join,
+        plan_lobby_client_processes, ConnectionMode, HostOptions, JoinOptions, DEFAULT_BOOT_MAP,
+        SDL_DISABLE_PHYSICAL_GAMEPADS_ENV,
+    };
+    use h2t_core::save::create_room_save;
+    use std::collections::BTreeMap;
+
+    assert_eq!(DEFAULT_BOOT_MAP, "F_Opening01");
+
+    // 1. All three process roles MUST include /AllowControlHotSwap=false + /AllowSaveLoad=false +
+    //    /DirectLoad=F_Opening01 + /DirectLoadShell=false + /EnableCloudSaves=false.
+    let auth_args = build_headless_authority_args(60, 2);
+    let human_args = build_human_client_args(&["+h2t_connect=127.0.0.1:27780".into()]);
+    let ai_args = build_ai_client_args(false, false, &["+h2t_connect=127.0.0.1:27780".into()]);
+
+    for (role, args) in [
+        ("authority", &auth_args),
+        ("client", &human_args),
+        ("ai_client", &ai_args),
+    ] {
+        for required in [
+            "/AllowControlHotSwap=false",
+            "/AllowSaveLoad=false",
+            "/DirectLoad=F_Opening01",
+            "/DirectLoadShell=false",
+            "/EnableCloudSaves=false",
+        ] {
+            assert!(
+                args.iter().any(|a| a == required),
+                "{role} args missing {required}: {args:?}"
+            );
+        }
+    }
+
+    // Human client keeps full narrative & audio (never auto-skipped or muted)
+    assert!(!human_args.iter().any(|a| a == "/AutoAdvanceNarration=true"));
+    assert!(!human_args.iter().any(|a| a == "/DisableAudio=true"));
+    assert!(human_args.iter().any(|a| a == "/UseAnalytics=false"));
+    assert!(human_args.iter().any(|a| a == "/CheckForCrashReports=false"));
+    assert!(human_args.iter().any(|a| a == "/AssetErrorAsserts=false"));
+    assert!(human_args.iter().any(|a| a == "/ShowSaveErrors=false"));
+    assert!(human_args.iter().any(|a| a == "/ShowLogFileError=false"));
+
+    // Custom boot_map variants work across all three builders
+    assert!(build_headless_authority_args_with_map(60, 2, "Hub_Main")
+        .iter()
+        .any(|a| a == "/DirectLoad=Hub_Main"));
+    assert!(build_human_client_args_with_map(&[], "Hub_Main")
+        .iter()
+        .any(|a| a == "/DirectLoad=Hub_Main"));
+    assert!(build_ai_client_args_with_map(false, false, &[], "Hub_Main")
+        .iter()
+        .any(|a| a == "/DirectLoad=Hub_Main"));
+
+    // 2. SDL physical gamepad isolation env vars on authority + ai_client, NEVER on human client
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("launcher_cfg");
+    let ship = tmp.path().join("Game").join("Ship");
+    let content = tmp.path().join("Game").join("Content");
+    let mod_dir = tmp.path().join("Mod");
+    let work_dir = cfg_dir.join("runtime");
+    fs::create_dir_all(&ship).unwrap();
+    fs::create_dir_all(&content).unwrap();
+    fs::create_dir_all(&mod_dir).unwrap();
+    fs::write(ship.join("Hades2.exe"), b"stub").unwrap();
+    fs::write(ship.join("d3d12.dll"), b"stub").unwrap();
+    fs::write(mod_dir.join("main.lua"), b"-- mod").unwrap();
+    fs::write(mod_dir.join("config.lua"), b"return { role = \"play\" }\n").unwrap();
+
+    let room_save = create_room_save(&cfg_dir, "Night One").unwrap();
+    assert_eq!(room_save.dir, cfg_dir.join("saves").join(&room_save.id));
+
+    let host_opts = HostOptions {
+        mode: ConnectionMode::Lan,
+        ship_dir: ship.clone(),
+        work_dir: work_dir.clone(),
+        player_port: 27780,
+        web_bind: "127.0.0.1".into(),
+        web_port: 27781,
+        max_players: 4,
+        with_client: true,
+        with_ai_client: true,
+        ai_preset_id: "guide-newcomer".into(),
+        ai_high_graphics: false,
+        ai_audio: false,
+        lobby_id: None,
+        host_steam_id: None,
+        join_code: None,
+        cloud_gateway_url: "https://cloud.hades2together.dev".into(),
+        lan_host: "127.0.0.1".into(),
+        save_id: Some(room_save.id.clone()),
+        save_name: Some(room_save.name.clone()),
+        h2t_save_dir: Some(room_save.dir.clone()),
+        dry_run: false,
+    };
+
+    let host_plan = plan_host(&host_opts).unwrap();
+    assert_eq!(host_plan.processes.len(), 3);
+    for (k, v) in SDL_DISABLE_PHYSICAL_GAMEPADS_ENV {
+        assert_eq!(
+            host_plan.processes[0].env.get(*k).map(String::as_str),
+            Some(*v),
+            "authority missing SDL isolation {k}"
+        );
+        assert!(
+            !host_plan.processes[1].env.contains_key(*k),
+            "human client must NOT have SDL isolation {k}"
+        );
+        assert_eq!(
+            host_plan.processes[2].env.get(*k).map(String::as_str),
+            Some(*v),
+            "ai_client in plan_host missing SDL isolation {k}"
+        );
+    }
+
+    let stage2_specs = plan_lobby_client_processes(&host_opts, None).unwrap();
+    assert_eq!(stage2_specs.len(), 2);
+    for (k, v) in SDL_DISABLE_PHYSICAL_GAMEPADS_ENV {
+        assert!(!stage2_specs[0].env.contains_key(*k));
+        assert_eq!(stage2_specs[1].env.get(*k).map(String::as_str), Some(*v));
+    }
+
+    let join_plan = plan_join(&JoinOptions {
+        mode: ConnectionMode::Lan,
+        ship_dir: ship.clone(),
+        work_dir: work_dir.clone(),
+        lobby_id: None,
+        host_steam_id: None,
+        join_code: None,
+        gateway_url: None,
+        host: Some("127.0.0.1".into()),
+        port: 27780,
+        dry_run: false,
+    })
+    .unwrap();
+    for (k, _) in SDL_DISABLE_PHYSICAL_GAMEPADS_ENV {
+        assert!(!join_plan.processes[0].env.contains_key(*k));
+    }
+
+    let preset = find_preset("guide-newcomer", &BTreeMap::new()).unwrap();
+    let agent_plan = build_agent_launch_plan(
+        &preset,
+        &ship,
+        &tmp.path().to_path_buf(),
+        &work_dir,
+        "moyuan_guide",
+        "default",
+        "gold",
+        None,
+        "127.0.0.1",
+        27780,
+        false,
+        false,
+    )
+    .unwrap();
+    for (k, v) in SDL_DISABLE_PHYSICAL_GAMEPADS_ENV {
+        assert_eq!(
+            agent_plan.game_client.env.get(*k).map(String::as_str),
+            Some(*v)
+        );
+    }
+
+    // 3. assemble_launch_plan: H2T_SAVED_GAMES_DIR points to <instance>/SavedGames (no trailing
+    //    `Hades II`) AND authority config.lua sets config.h2tSaveDir to `<config_dir>/saves/<id>`.
+    let readiness = check_launch_readiness(&ship, &work_dir, &[mod_dir]).unwrap();
+    let (assembled, prepared) = assemble_launch_plan(
+        &host_plan,
+        &readiness,
+        "HostPlayer",
+        27780,
+        "0.0.0.0",
+        "127.0.0.1",
+        "127.0.0.1",
+        27781,
+        4,
+        None,
+    )
+    .unwrap();
+
+    for (idx, spec) in assembled.processes.iter().enumerate() {
+        let sg_env = PathBuf::from(spec.env.get("H2T_SAVED_GAMES_DIR").unwrap());
+        assert_eq!(sg_env, prepared[idx].saved_games_dir);
+        assert!(sg_env.ends_with("SavedGames"));
+        assert!(!sg_env.ends_with("Hades II"));
+        assert!(sg_env.join("Hades II").is_dir());
+    }
+
+    assert_eq!(prepared[0].h2t_save_dir, room_save.dir);
+    let auth_cfg = fs::read_to_string(&prepared[0].config_lua_path).unwrap();
+    let expected_lua_line = format!(
+        "config.h2tSaveDir = \"{}\"\n",
+        h2t_core::room::escape_lua_string(&room_save.dir.to_string_lossy())
+    );
+    assert!(
+        auth_cfg.contains(&expected_lua_line),
+        "expected {expected_lua_line:?} in authority config.lua:\n{auth_cfg}"
+    );
+}
+
+#[test]
+fn d135_room_save_crud_validation_and_saved_games_guard() {
+    use h2t_core::save::{
+        create_room_save, delete_room_save, list_room_saves, resolve_room_save,
+        touch_room_save_metadata, validate_save_id, DEFAULT_NEW_SAVE_NAME,
+    };
+
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+
+    // 1. Validation & traversal rejection
+    assert_eq!(validate_save_id("save_01-AB").unwrap(), "save_01-AB");
+    for bad in ["", "  ", "../etc", "a/b", "a\\b", "bad.id", &"x".repeat(49)] {
+        assert_eq!(
+            validate_save_id(bad).unwrap_err().exit_code(),
+            ExitCode::ValidationError,
+            "expected validation failure for {bad:?}"
+        );
+    }
+
+    // 2. Retail Saved Games guard on all save operations
+    let forbidden = tmp.path().join("Saved Games").join("Hades II");
+    assert_eq!(
+        list_room_saves(&forbidden).unwrap_err().exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        create_room_save(&forbidden, "Forbidden").unwrap_err().exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        resolve_room_save(&forbidden, None, Some("Forbidden"))
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+    assert_eq!(
+        delete_room_save(&forbidden, "save-1").unwrap_err().exit_code(),
+        ExitCode::SecurityRefusal
+    );
+
+    // 3. Resolve on empty dir creates default save
+    let auto_first = resolve_room_save(&cfg_dir, None, None).unwrap();
+    assert_eq!(auto_first.name, DEFAULT_NEW_SAVE_NAME);
+    assert!(!auto_first.has_h2t_save);
+    assert!(auto_first.dir.is_dir());
+
+    // 4. Create second save, write mock h2tsave.cur, touch metadata, verify listing order & header parse
+    let second = create_room_save(&cfg_dir, "Erebus Duo").unwrap();
+    fs::write(
+        second.dir.join("h2tsave.cur"),
+        "h2t-graph 2\n1\n1 s:map s:F_Combat02\n1 s:savedAt n:1800000000\n2\n",
+    )
+    .unwrap();
+    let touched = touch_room_save_metadata(
+        &cfg_dir,
+        &second.id,
+        Some("F_Combat03"),
+        Some(&["Host".into(), "Nemesis".into(), "host".into()]),
+    )
+    .unwrap();
+    assert!(touched.has_h2t_save);
+    assert_eq!(touched.players, vec!["Host".to_string(), "Nemesis".to_string()]);
+
+    let listed = list_room_saves(&cfg_dir).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, second.id);
+    assert_eq!(listed[0].last_map.as_deref(), Some("F_Combat02"));
+    assert!(listed[0].has_h2t_save);
+
+    // 5. Resolve by explicit ID, by new name, and missing ID error
+    let by_id = resolve_room_save(&cfg_dir, Some(&auto_first.id), None).unwrap();
+    assert_eq!(by_id.id, auto_first.id);
+    let by_new = resolve_room_save(&cfg_dir, None, Some("Surface Run")).unwrap();
+    assert_eq!(by_new.name, "Surface Run");
+    assert_eq!(
+        resolve_room_save(&cfg_dir, Some("nonexistent-save"), None)
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::NotFound
+    );
+
+    // 6. Delete save removes only that directory
+    delete_room_save(&cfg_dir, &auto_first.id).unwrap();
+    assert!(!auto_first.dir.exists());
+    assert_eq!(list_room_saves(&cfg_dir).unwrap().len(), 2);
+}
+
+#[test]
+fn d135_lobby_room_and_steam_snapshot_carry_save_metadata() {
+    use h2t_core::lobby::{LobbyRoomClient, LobbyRoomServer, RoomCreateOptions};
+    use h2t_core::room::ConnectionMode;
+    use h2t_core::steam::{
+        LauncherSteamSession, LobbyCreatePoll, LobbyJoinPoll, SteamBackend, SteamFriendInfo,
+        SteamLobbyMember, LOBBY_KEY_SAVE_ID, LOBBY_KEY_SAVE_NAME,
+    };
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    let mut srv = LobbyRoomServer::start(RoomCreateOptions {
+        host_name: "HostPlayer".into(),
+        room_name: None,
+        mode: ConnectionMode::Lan,
+        max_players: 4,
+        bind_ip: "127.0.0.1".into(),
+        advertised_host: Some("127.0.0.1".into()),
+        port: 0,
+        host_has_game: true,
+        ai_member_name: None,
+        save_id: Some("save-123-1".into()),
+        save_name: Some("Tartarus Run".into()),
+        stale_member_ms: 15_000,
+    })
+    .unwrap();
+
+    let host_snap = srv.snapshot();
+    assert_eq!(host_snap.save_id.as_deref(), Some("save-123-1"));
+    assert_eq!(host_snap.save_name.as_deref(), Some("Tartarus Run"));
+
+    let (mut guest, guest_snap) =
+        LobbyRoomClient::join(srv.invite_uri(), "GuestFriend", true).unwrap();
+    assert_eq!(guest_snap.save_id.as_deref(), Some("save-123-1"));
+    assert_eq!(guest_snap.save_name.as_deref(), Some("Tartarus Run"));
+    let hb_snap = guest.poll_heartbeat(Some(true), None).unwrap();
+    assert_eq!(hb_snap.save_id.as_deref(), Some("save-123-1"));
+    assert_eq!(hb_snap.save_name.as_deref(), Some("Tartarus Run"));
+    guest.leave().unwrap();
+    srv.stop();
+
+    // Steam lobby metadata sync carries save_id & save_name
+    #[derive(Default)]
+    struct SaveMockSteam {
+        lobby_data: Arc<Mutex<BTreeMap<String, String>>>,
+        is_host: bool,
+    }
+    impl SteamBackend for SaveMockSteam {
+        fn run_callbacks(&mut self) {}
+        fn is_logged_on(&self) -> bool { true }
+        fn local_steam_id64(&self) -> u64 {
+            if self.is_host { 76561198000000001 } else { 76561198000000002 }
+        }
+        fn local_persona_name(&self) -> String { "Player".into() }
+        fn create_lobby(&mut self, _t: i32, _m: i32) -> h2t_core::H2tResult<u64> { Ok(1) }
+        fn poll_create_lobby(&mut self, _c: u64) -> LobbyCreatePoll {
+            LobbyCreatePoll::Created(109775241000000999)
+        }
+        fn join_lobby(&mut self, _l: u64) -> h2t_core::H2tResult<u64> { Ok(2) }
+        fn poll_join_lobby(&mut self, _c: u64) -> LobbyJoinPoll {
+            LobbyJoinPoll::Joined(109775241000000999)
+        }
+        fn leave_lobby(&mut self, _l: u64) {}
+        fn set_lobby_data(&mut self, _l: u64, key: &str, value: &str) -> bool {
+            self.lobby_data.lock().unwrap().insert(key.into(), value.into());
+            true
+        }
+        fn get_lobby_data(&self, _l: u64, key: &str) -> Option<String> {
+            self.lobby_data.lock().unwrap().get(key).cloned()
+        }
+        fn set_lobby_member_data(&mut self, _l: u64, _k: &str, _v: &str) {}
+        fn get_lobby_member_data(&self, _l: u64, _m: u64, _k: &str) -> Option<String> { None }
+        fn get_lobby_member_limit(&self, _l: u64) -> Option<u8> { Some(4) }
+        fn get_lobby_owner(&self, _l: u64) -> u64 { 76561198000000001 }
+        fn lobby_members(&self, _l: u64) -> Vec<SteamLobbyMember> { Vec::new() }
+        fn list_friends(&self) -> Vec<SteamFriendInfo> { Vec::new() }
+        fn invite_user_to_lobby(&mut self, _l: u64, _f: u64) -> bool { true }
+        fn open_invite_dialog(&mut self, _l: u64) -> bool { true }
+        fn drain_join_requests(&mut self) -> Vec<(u64, u64)> { Vec::new() }
+        fn shutdown(&mut self) {}
+    }
+
+    let shared_data = Arc::new(Mutex::new(BTreeMap::new()));
+    let mut host_ss = LauncherSteamSession::from_backend(Box::new(SaveMockSteam {
+        lobby_data: shared_data.clone(),
+        is_host: true,
+    }))
+    .unwrap();
+    host_ss.set_metadata(LOBBY_KEY_SAVE_ID, "save-123-1");
+    host_ss.set_metadata(LOBBY_KEY_SAVE_NAME, "Tartarus Run");
+    host_ss.create_lobby(4, "friends_only").unwrap();
+    let host_ss_snap = host_ss.poll();
+    assert_eq!(host_ss_snap.save_id.as_deref(), Some("save-123-1"));
+    assert_eq!(host_ss_snap.save_name.as_deref(), Some("Tartarus Run"));
+
+    let mut guest_ss = LauncherSteamSession::from_backend(Box::new(SaveMockSteam {
+        lobby_data: shared_data,
+        is_host: false,
+    }))
+    .unwrap();
+    guest_ss.join_lobby("109775241000000999").unwrap();
+    let guest_ss_snap = guest_ss.poll();
+    assert_eq!(guest_ss_snap.save_id.as_deref(), Some("save-123-1"));
+    assert_eq!(guest_ss_snap.save_name.as_deref(), Some("Tartarus Run"));
 }

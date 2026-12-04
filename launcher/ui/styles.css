@@ -574,6 +574,23 @@ h3 {
   color: var(--paper);
 }
 
+.lobby-header-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lobby-save-badge {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 193, 114, 0.45);
+  background: rgba(56, 193, 114, 0.12);
+  color: var(--mint);
+}
+
 .lobby-count-badge {
   font-size: 15px;
   font-weight: 700;

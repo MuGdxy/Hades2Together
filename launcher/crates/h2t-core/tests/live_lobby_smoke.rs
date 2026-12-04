@@ -106,6 +106,9 @@ fn live_v015_two_stage_lobby_and_client_smoke() {
         join_code: None,
         cloud_gateway_url: "https://cloud.hades2together.dev".to_string(),
         lan_host: "127.0.0.1".to_string(),
+        save_id: None,
+        save_name: None,
+        h2t_save_dir: None,
         dry_run: false,
     };
 
@@ -265,6 +268,7 @@ fn live_v015_two_stage_lobby_and_client_smoke() {
             if line.contains("Hades2Together")
                 || line.contains("steam")
                 || line.contains("Steam")
+                || line.contains("F_Opening01")
                 || line.contains("F_Reprieve01")
                 || line.contains("made it")
                 || line.contains("Window Inactive")

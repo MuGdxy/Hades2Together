@@ -22,6 +22,7 @@ use h2t_core::room::{
 use h2t_core::runtime::{
     check_runtimes, install_runtime_live, RuntimeInstallOptions,
 };
+use h2t_core::save::{create_room_save, delete_room_save, list_room_saves, resolve_room_save};
 use h2t_core::update::{
     apply_update, apply_update_live, check_for_update, check_for_update_live, list_releases,
     list_releases_live, resolve_rollback_target, resolve_rollback_target_live, ReleaseFeedEntry,
@@ -46,6 +47,8 @@ EXIT CODES:
 EXAMPLES:
   h2t env detect --json
   h2t room host --mode steam --with-client --with-ai --dry-run --json
+  h2t save list --json
+  h2t save create \"My First Co-op\" --json
   h2t room parse-uri steam://joinlobby/1145350/109775241000000001/76561198000000001 --json
   h2t agent presets list --json
   h2t agent runtime check --json
@@ -101,6 +104,10 @@ pub enum ResourceCommand {
     /// Plan hosting, joining, readiness checks, invites, and launching isolated instances.
     #[command(after_long_help = "EXAMPLES:\n  h2t room readiness --json\n  h2t room host --mode steam --with-client --with-ai --dry-run\n  h2t room host --mode lan --with-client --launch --json\n  h2t room join --uri steam://joinlobby/1145350/109775241000000001/76561198000000001 --dry-run\n  h2t room invite --mode steam --lobby-id 109775241000000001 --host-steam-id 76561198000000001\n  h2t room parse-uri h2t://join?mode=cloud&code=H2T-ALPHA-1")]
     Room(RoomCmd),
+
+    /// Manage per-room co-op world saves (stored under `<config_dir>/saves/`, never Saved Games).
+    #[command(after_long_help = "EXAMPLES:\n  h2t save list --json\n  h2t save create \"Underworld Run 1\" --json\n  h2t save delete save-1234-1 --json")]
+    Save(SaveCmd),
 
     /// Manage built-in / custom AI teammate personas, runtime checks, and launch plans.
     #[command(after_long_help = "EXAMPLES:\n  h2t agent presets list --json\n  h2t agent presets show guide-veteran\n  h2t agent presets export rookie --out rookie.md --format md\n  h2t agent runtime check --json\n  h2t agent runtime install --runtime antigravity --yes --dry-run --json\n  h2t agent launch-plan --preset guide-newcomer --ai-high-graphics --ai-audio --json")]
@@ -196,7 +203,9 @@ pub enum RoomAction {
     },
 
     /// Build a launch plan (or assemble & launch with `--launch`) for hosting a room.
-    #[command(after_long_help = "AI GUEST DEFAULTS:\n  By default an AI teammate guest starts with low-VRAM graphics and `/DisableAudio=true`.\n  Pass `--ai-high-graphics` and/or `--ai-audio` to switch into streamer high-quality audio mode.\n  Without `--launch`, only prints the launch plan without spawning processes.\n\nEXAMPLES:\n  h2t room host --mode steam --with-client --with-ai --dry-run --json\n  h2t room host --mode lan --with-client --launch --json\n  h2t room host --mode cloud --join-code H2T-7788 --with-ai --ai-high-graphics --ai-audio --dry-run")]
+    #[command(after_long_help = "AI GUEST DEFAULTS:\n  By default an AI teammate guest starts with low-VRAM graphics and `/DisableAudio=true`.\n  Pass `--ai-high-graphics` and/or `--ai-audio` to switch into streamer high-quality audio mode.\n  Without `--launch`, only prints the launch plan without spawning processes.\n\nEXAMPLES:\n  h2t room host --mode steam --with-client --with-ai --dry-run --json
+  h2t save list --json
+  h2t save create \"My First Co-op\" --json\n  h2t room host --mode lan --with-client --launch --json\n  h2t room host --mode cloud --join-code H2T-7788 --with-ai --ai-high-graphics --ai-audio --dry-run")]
     Host {
         /// Connection transport mode: steam | cloud | lan.
         #[arg(long, short = 'm')]
@@ -240,6 +249,12 @@ pub enum RoomAction {
         /// Cloud headless room join code.
         #[arg(long)]
         join_code: Option<String>,
+        /// Existing room save id to resume (`<config_dir>/saves/<id>`).
+        #[arg(long, value_name = "ID")]
+        save_id: Option<String>,
+        /// Create a new room save with this display name before hosting.
+        #[arg(long, value_name = "NAME")]
+        save_name: Option<String>,
         /// Preview the full launch plan without spawning game processes.
         #[arg(long)]
         dry_run: bool,
@@ -323,6 +338,35 @@ pub enum RoomAction {
     ParseUri {
         /// URI string to parse and validate.
         uri: String,
+    },
+}
+
+// ------------------------------------------------------------------ save ---
+
+#[derive(Debug, Args)]
+pub struct SaveCmd {
+    #[command(subcommand)]
+    pub action: SaveAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SaveAction {
+    /// List all co-op world saves under `<config_dir>/saves/`.
+    #[command(after_long_help = "EXAMPLES:\n  h2t save list\n  h2t save list --json")]
+    List,
+
+    /// Create a new empty co-op world save under `<config_dir>/saves/`.
+    #[command(after_long_help = "EXAMPLES:\n  h2t save create \"Co-op Run 1\"\n  h2t save create \"Co-op Run 1\" --json")]
+    Create {
+        /// Human-readable display name for the room save.
+        name: String,
+    },
+
+    /// Delete a co-op world save directory by its id.
+    #[command(after_long_help = "EXAMPLES:\n  h2t save delete save-1234-1\n  h2t save delete save-1234-1 --json")]
+    Delete {
+        /// Save id to remove.
+        id: String,
     },
 }
 
@@ -1022,6 +1066,8 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                 lobby_id,
                 host_steam_id,
                 join_code,
+                save_id,
+                save_name,
                 dry_run,
                 launch,
             } => {
@@ -1040,6 +1086,15 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                 let resolved_port = port.unwrap_or(cfg.room.player_port);
                 let resolved_web_port = web_port.unwrap_or(cfg.room.web_port);
                 let resolved_max = max_players.unwrap_or(cfg.room.max_players);
+                let resolved_save = if launch || save_id.is_some() || save_name.is_some() {
+                    Some(resolve_room_save(
+                        &config_dir,
+                        save_id.as_deref(),
+                        save_name.as_deref(),
+                    )?)
+                } else {
+                    None
+                };
                 let opts = HostOptions {
                     mode: resolved_mode,
                     ship_dir: resolved_ship.clone(),
@@ -1058,6 +1113,9 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                     join_code,
                     cloud_gateway_url: cfg.room.cloud_gateway_url.clone(),
                     lan_host: cfg.room.lan_host.clone(),
+                    save_id: resolved_save.as_ref().map(|s| s.id.clone()),
+                    save_name: resolved_save.as_ref().map(|s| s.name.clone()),
+                    h2t_save_dir: resolved_save.as_ref().map(|s| s.dir.clone()),
                     dry_run: if launch { false } else { dry_run },
                 };
                 let plan = plan_host(&opts)?;
@@ -2143,6 +2201,53 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                     }))?;
                 } else {
                     println!("Cleared pinned launcher version (saved to {})", saved.display());
+                }
+            }
+        },
+
+        ResourceCommand::Save(save_cmd) => match save_cmd.action {
+            SaveAction::List => {
+                let saves = list_room_saves(&config_dir)?;
+                if cli.json {
+                    emit_json(&saves)?;
+                } else if saves.is_empty() {
+                    println!("No room saves found under {}", config_dir.join("saves").display());
+                } else {
+                    println!("Room Saves ({}):", saves.len());
+                    for s in &saves {
+                        println!(
+                            "  {}  name={:?}  map={}  has_save={}  dir={}",
+                            s.id,
+                            s.name,
+                            s.last_map.as_deref().unwrap_or("new"),
+                            s.has_h2t_save,
+                            s.dir.display()
+                        );
+                    }
+                }
+            }
+            SaveAction::Create { name } => {
+                let created = create_room_save(&config_dir, &name)?;
+                if cli.json {
+                    emit_json(&created)?;
+                } else {
+                    println!(
+                        "Created room save {} ({}) at {}",
+                        created.id,
+                        created.name,
+                        created.dir.display()
+                    );
+                }
+            }
+            SaveAction::Delete { id } => {
+                delete_room_save(&config_dir, &id)?;
+                if cli.json {
+                    emit_json(&serde_json::json!({
+                        "ok": true,
+                        "deletedId": id,
+                    }))?;
+                } else {
+                    println!("Deleted room save {id}");
                 }
             }
         },

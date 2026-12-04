@@ -32,6 +32,10 @@ fn every_command_and_subcommand_provides_complete_help() {
         &["room", "join", "--help"],
         &["room", "invite", "--help"],
         &["room", "parse-uri", "--help"],
+        &["save", "--help"],
+        &["save", "list", "--help"],
+        &["save", "create", "--help"],
+        &["save", "delete", "--help"],
         &["agent", "--help"],
         &["agent", "presets", "--help"],
         &["agent", "presets", "list", "--help"],
@@ -248,6 +252,59 @@ fn cli_end_to_end_json_workflows_and_exit_codes() {
         "antigravity",
     ]);
     assert_eq!(rt_no_yes.status.code(), Some(5));
+
+    // 5c. Room saves CLI create -> list -> room host --save-id -> delete
+    let save_create_out = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "save",
+        "create",
+        "CLI Co-op Save",
+    ]);
+    assert_eq!(save_create_out.status.code(), Some(0));
+    let created_save: serde_json::Value = serde_json::from_slice(&save_create_out.stdout).unwrap();
+    let created_id = created_save["id"].as_str().unwrap().to_string();
+    assert_eq!(created_save["name"], "CLI Co-op Save");
+
+    let save_list_out = run_h2t(&["--config-dir", &cfg_str, "--json", "save", "list"]);
+    assert_eq!(save_list_out.status.code(), Some(0));
+    let listed_saves: serde_json::Value = serde_json::from_slice(&save_list_out.stdout).unwrap();
+    assert_eq!(listed_saves.as_array().unwrap().len(), 1);
+    assert_eq!(listed_saves[0]["id"], created_id);
+
+    let host_with_save = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "room",
+        "host",
+        "--mode",
+        "lan",
+        "--save-id",
+        &created_id,
+        "--dry-run",
+    ]);
+    assert_eq!(host_with_save.status.code(), Some(0));
+    let host_save_json: serde_json::Value = serde_json::from_slice(&host_with_save.stdout).unwrap();
+    assert_eq!(
+        host_save_json["processes"][0]["env"]["H2T_SAVE_ID"],
+        created_id
+    );
+    assert!(host_save_json["processes"][0]["env"]["H2T_SAVE_DIR"]
+        .as_str()
+        .unwrap()
+        .contains(&created_id));
+
+    let save_del_out = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "save",
+        "delete",
+        &created_id,
+    ]);
+    assert_eq!(save_del_out.status.code(), Some(0));
     let rt_no_yes_json: serde_json::Value = serde_json::from_slice(&rt_no_yes.stdout).unwrap();
     assert_eq!(rt_no_yes_json["status"], "awaiting_confirmation");
     assert_eq!(rt_no_yes_json["downloaded"], false);

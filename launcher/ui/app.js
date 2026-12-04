@@ -18,6 +18,7 @@
   let runtimePromptDismissed = false;
   let lastEnv = null;
   let cachedPresets = null;
+  let cachedRoomSaves = [];
   let cachedAppearance = null;
   let cachedConfig = null;
   let cachedVoices = null;
@@ -305,6 +306,58 @@
       }
     }
     renderSimpleLobbyState();
+  }
+
+  function renderRoomSaveSelect() {
+    const sel = document.getElementById("simple-room-save");
+    const newWrap = document.getElementById("simple-new-save-wrap");
+    if (!sel) return;
+    const prevValue = sel.value;
+    sel.textContent = "";
+
+    const saves = Array.isArray(cachedRoomSaves) ? cachedRoomSaves : [];
+    saves.forEach((save) => {
+      const opt = document.createElement("option");
+      opt.value = save.id;
+      const statusText = save.lastMap ? save.lastMap : t("simple.roomSaveNewWorld");
+      opt.textContent = t("simple.roomSaveOption", {
+        name: save.name || save.id,
+        status: statusText,
+      });
+      sel.appendChild(opt);
+    });
+
+    const createOpt = document.createElement("option");
+    createOpt.value = "__new__";
+    createOpt.textContent = t("simple.roomSaveCreateOption");
+    sel.appendChild(createOpt);
+
+    if (prevValue && (prevValue === "__new__" || saves.some((s) => s.id === prevValue))) {
+      sel.value = prevValue;
+    } else if (saves.length > 0) {
+      sel.value = saves[0].id;
+    } else {
+      sel.value = "__new__";
+    }
+
+    if (newWrap) {
+      newWrap.hidden = sel.value !== "__new__";
+    }
+  }
+
+  async function refreshRoomSaves() {
+    if (!hasTauri) {
+      cachedRoomSaves = [];
+      renderRoomSaveSelect();
+      return;
+    }
+    try {
+      const list = await invoke("cmd_list_room_saves");
+      cachedRoomSaves = Array.isArray(list) ? list : [];
+    } catch (_) {
+      cachedRoomSaves = [];
+    }
+    renderRoomSaveSelect();
   }
 
   function renderSimpleMaxPlayersButtons() {
@@ -655,6 +708,7 @@
 
     const dot = document.getElementById("lobby-phase-dot");
     const phaseEl = document.getElementById("lobby-phase-badge");
+    const saveBadgeEl = document.getElementById("lobby-save-badge");
     const countEl = document.getElementById("lobby-count-badge");
     const inviteInput = document.getElementById("lobby-invite-input");
     const copyBtn = document.getElementById("btn-copy-invite");
@@ -683,6 +737,17 @@
           : t("simple.lobbyPhaseReady");
       } else {
         phaseEl.textContent = t("simple.lobbyPhaseInit");
+      }
+    }
+
+    if (saveBadgeEl) {
+      const saveLabel = (st.saveName || "").trim();
+      if (saveLabel) {
+        saveBadgeEl.hidden = false;
+        saveBadgeEl.textContent = t("simple.lobbySaveBadge", { name: saveLabel });
+      } else {
+        saveBadgeEl.hidden = true;
+        saveBadgeEl.textContent = "";
       }
     }
 
@@ -1763,6 +1828,7 @@
     stopLobbyPolling();
     renderSessionStatus();
     setJson("room-output", res);
+    refreshRoomSaves();
     return res;
   }
 
@@ -1858,6 +1924,21 @@
       });
     }
 
+    const roomSaveSel = document.getElementById("simple-room-save");
+    const newSaveWrap = document.getElementById("simple-new-save-wrap");
+    const newSaveInput = document.getElementById("simple-new-save-name");
+    if (roomSaveSel) {
+      roomSaveSel.addEventListener("change", () => {
+        const isNew = roomSaveSel.value === "__new__";
+        if (newSaveWrap) {
+          newSaveWrap.hidden = !isNew;
+        }
+        if (isNew && newSaveInput) {
+          newSaveInput.focus();
+        }
+      });
+    }
+
     document.querySelectorAll("#simple-max-players-group .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         simpleMaxPlayers = Number(btn.dataset.maxPlayers || 4);
@@ -1890,6 +1971,16 @@
         const cloudCodeEl = document.getElementById("simple-cloud-code");
         const cloudCode = mode === "cloud" && cloudCodeEl ? cloudCodeEl.value.trim() : "";
         const withAi = Boolean(simpleWithAi && simpleWithAi.checked);
+        const selectedSaveVal = roomSaveSel ? roomSaveSel.value : "__new__";
+        const isCreatingNewSave = !selectedSaveVal || selectedSaveVal === "__new__";
+        const saveId = isCreatingNewSave ? null : selectedSaveVal;
+        const typedSaveName = newSaveInput ? newSaveInput.value.trim() : "";
+        const saveName = isCreatingNewSave
+          ? (typedSaveName || t("simple.defaultNewSaveName"))
+          : null;
+        const optimisticSaveName = saveId
+          ? ((cachedRoomSaves.find((s) => s.id === saveId) || {}).name || null)
+          : saveName;
         try {
           const status = await invoke("cmd_create_lobby", {
             req: {
@@ -1907,6 +1998,8 @@
               hostSteamId: null,
               joinCode: cloudCode || null,
               shipDir: null,
+              saveId,
+              saveName,
               dryRun: false,
             },
           });
@@ -1918,6 +2011,8 @@
             mode,
             steamAvailable: false,
             steamState: "starting",
+            saveId,
+            saveName: optimisticSaveName,
             lobbyId: null,
             hostSteamId64: null,
             hostName: null,
@@ -1928,7 +2023,11 @@
             members: [],
             error: null,
           };
+          if (isCreatingNewSave && newSaveInput) {
+            newSaveInput.value = "";
+          }
           renderSessionStatus();
+          refreshRoomSaves();
           setJson("room-output", status);
           if (status && status.active) {
             startSessionPolling();
@@ -2625,6 +2724,7 @@
         renderReadinessBar();
         renderSessionStatus();
         renderSimpleMaxPlayersButtons();
+        renderRoomSaveSelect();
         renderSimpleAiPresetPills();
         renderSimpleJoinPreview();
         renderSteamListenerPill();
@@ -2637,11 +2737,13 @@
     }
     setView("simple");
     renderSimpleMaxPlayersButtons();
+    renderRoomSaveSelect();
     renderSimpleAiPresetPills();
     renderSimpleJoinPreview();
     renderSimpleLobbyState();
     refreshEnv(null);
     refreshReadiness(null);
+    refreshRoomSaves();
     pollSessionOnce();
     startSteamListenerPolling();
     refreshPresets();

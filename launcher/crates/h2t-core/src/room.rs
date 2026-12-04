@@ -13,13 +13,40 @@ use crate::error::{H2tError, H2tResult};
 use crate::update::SemVer;
 use crate::HADES2_STEAM_APP_ID;
 
+pub const DEFAULT_BOOT_MAP: &str = "F_Opening01";
 pub const DEFAULT_AUTHORITY_STAGGER_MS: u64 = 500;
+pub const DEFAULT_CLIENT_BEFORE_AI_STAGGER_MS: u64 = 400;
 pub const DEFAULT_LOBBY_POLL_TIMEOUT_MS: u64 = 1500;
 pub const DEFAULT_STEAM_ACTION_TIMEOUT_MS: u64 = 2000;
 pub const H2T_PLUGIN_DIR_NAME: &str = "MuGdxy-Hades2Together";
 pub const LOADER_DLL_NAME: &str = "d3d12.dll";
 pub const MOD_CACHE_SUBDIR: &str = "mod-cache";
 const MAX_AUTH_WEB_BODY_BYTES: u64 = 1024 * 1024;
+
+/// SDL2 environment variables that disable physical gamepad polling while keeping virtual
+/// `SDL_JoystickAttachVirtualEx` gamepads working (D135: isolate authority & AI from host controllers).
+pub const SDL_DISABLE_PHYSICAL_GAMEPADS_ENV: &[(&str, &str)] = &[
+    ("SDL_XINPUT_ENABLED", "0"),
+    ("SDL_DIRECTINPUT_ENABLED", "0"),
+    ("SDL_JOYSTICK_HIDAPI", "0"),
+    ("SDL_JOYSTICK_WGI", "0"),
+    ("SDL_JOYSTICK_RAWINPUT", "0"),
+];
+
+fn inject_sdl_physical_gamepad_isolation(env: &mut BTreeMap<String, String>) {
+    for (k, v) in SDL_DISABLE_PHYSICAL_GAMEPADS_ENV {
+        env.insert((*k).to_string(), (*v).to_string());
+    }
+}
+
+fn effective_boot_map(boot_map: &str) -> &str {
+    let trimmed = boot_map.trim();
+    if trimmed.is_empty() {
+        DEFAULT_BOOT_MAP
+    } else {
+        trimmed
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -143,6 +170,12 @@ pub struct HostOptions {
     pub join_code: Option<String>,
     pub cloud_gateway_url: String,
     pub lan_host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h2t_save_dir: Option<PathBuf>,
     pub dry_run: bool,
 }
 
@@ -536,8 +569,13 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-/// D111 headless authority CLI switches (verified across all 15 story chapters incl. true-ending Chronos kill).
-pub fn build_headless_authority_args(target_fps: u16, max_worker_threads: u8) -> Vec<String> {
+/// D111/D135 headless authority CLI switches with configurable `/DirectLoad=<boot_map>`.
+pub fn build_headless_authority_args_with_map(
+    target_fps: u16,
+    max_worker_threads: u8,
+    boot_map: &str,
+) -> Vec<String> {
+    let map = effective_boot_map(boot_map);
     vec![
         "/windowed".into(),
         "/NoBorder=true".into(),
@@ -550,8 +588,9 @@ pub fn build_headless_authority_args(target_fps: u16, max_worker_threads: u8) ->
         "/RequireFocusToUpdate=false".into(),
         "/DisableAudio=true".into(),
         "/MSAA=false".into(),
+        "/AllowControlHotSwap=false".into(),
         "/AllowSaveLoad=false".into(),
-        "/DirectLoad=F_Reprieve01".into(),
+        format!("/DirectLoad={map}"),
         "/DirectLoadShell=false".into(),
         "/AutoAdvanceNarration=true".into(),
         "/EnableCloudSaves=false".into(),
@@ -565,34 +604,57 @@ pub fn build_headless_authority_args(target_fps: u16, max_worker_threads: u8) ->
     ]
 }
 
-/// Human foreground player client CLI switches (full graphics & full audio).
-pub fn build_human_client_args(extra_connect_args: &[String]) -> Vec<String> {
+/// D111 headless authority CLI switches (defaults to `DEFAULT_BOOT_MAP`).
+pub fn build_headless_authority_args(target_fps: u16, max_worker_threads: u8) -> Vec<String> {
+    build_headless_authority_args_with_map(target_fps, max_worker_threads, DEFAULT_BOOT_MAP)
+}
+
+/// Human foreground player client CLI switches with configurable `/DirectLoad=<boot_map>`
+/// (full graphics, full audio, and normal narrative presentation).
+pub fn build_human_client_args_with_map(
+    extra_connect_args: &[String],
+    boot_map: &str,
+) -> Vec<String> {
+    let map = effective_boot_map(boot_map);
     let mut args = vec![
         "/windowed".into(),
         "/RequireFocusToUpdate=false".into(),
+        "/AllowControlHotSwap=false".into(),
+        "/AllowSaveLoad=false".into(),
+        format!("/DirectLoad={map}"),
+        "/DirectLoadShell=false".into(),
+        "/EnableCloudSaves=false".into(),
+        "/UseAnalytics=false".into(),
+        "/CheckForCrashReports=false".into(),
+        "/AssetErrorAsserts=false".into(),
+        "/ShowSaveErrors=false".into(),
+        "/ShowLogFileError=false".into(),
         "/alternateloglocation=true".into(),
     ];
     args.extend(extra_connect_args.iter().cloned());
     args
 }
 
-/// AI teammate guest client CLI switches.
-///
-/// Default (`ai_high_graphics = false`, `ai_audio = false`): low-VRAM graphics +
-/// `/DisableAudio=true` muted mode.
-/// Streamer mode (`--ai-high-graphics` and/or `--ai-audio`): switches independently to
-/// high-resolution rendering and/or `/DisableAudio=false`.
-pub fn build_ai_client_args(
+/// Human foreground player client CLI switches (defaults to `DEFAULT_BOOT_MAP`).
+pub fn build_human_client_args(extra_connect_args: &[String]) -> Vec<String> {
+    build_human_client_args_with_map(extra_connect_args, DEFAULT_BOOT_MAP)
+}
+
+/// AI teammate guest client CLI switches with configurable `/DirectLoad=<boot_map>`.
+pub fn build_ai_client_args_with_map(
     ai_high_graphics: bool,
     ai_audio: bool,
     extra_connect_args: &[String],
+    boot_map: &str,
 ) -> Vec<String> {
+    let map = effective_boot_map(boot_map);
     let mut args = vec![
         "/windowed".to_string(),
         "/NoBorder=true".to_string(),
         "/RequireFocusToUpdate=false".to_string(),
+        "/AllowControlHotSwap=false".to_string(),
         "/AllowSaveLoad=false".to_string(),
-        "/DirectLoad=F_Reprieve01".to_string(),
+        format!("/DirectLoad={map}"),
         "/DirectLoadShell=false".to_string(),
         "/AutoAdvanceNarration=true".to_string(),
         "/EnableCloudSaves=false".to_string(),
@@ -640,6 +702,20 @@ pub fn build_ai_client_args(
 
     args.extend(extra_connect_args.iter().cloned());
     args
+}
+
+/// AI teammate guest client CLI switches (defaults to `DEFAULT_BOOT_MAP`).
+///
+/// Default (`ai_high_graphics = false`, `ai_audio = false`): low-VRAM graphics +
+/// `/DisableAudio=true` muted mode.
+/// Streamer mode (`--ai-high-graphics` and/or `--ai-audio`): switches independently to
+/// high-resolution rendering and/or `/DisableAudio=false`.
+pub fn build_ai_client_args(
+    ai_high_graphics: bool,
+    ai_audio: bool,
+    extra_connect_args: &[String],
+) -> Vec<String> {
+    build_ai_client_args_with_map(ai_high_graphics, ai_audio, extra_connect_args, DEFAULT_BOOT_MAP)
 }
 
 pub fn format_command_preview(exe: &PathBuf, args: &[String]) -> String {
@@ -698,6 +774,19 @@ pub fn plan_host(opts: &HostOptions) -> H2tResult<LaunchPlan> {
             .to_string_lossy()
             .to_string(),
     );
+    if let Some(save_dir) = opts.h2t_save_dir.as_ref() {
+        ensure_not_saved_games(save_dir)?;
+        auth_env.insert("H2T_SAVE_DIR".into(), save_dir.to_string_lossy().to_string());
+    }
+    if let Some(save_id) = opts
+        .save_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        auth_env.insert("H2T_SAVE_ID".into(), save_id.to_string());
+    }
+    inject_sdl_physical_gamepad_isolation(&mut auth_env);
 
     processes.push(ProcessLaunchSpec {
         role: "authority".into(),
@@ -868,6 +957,7 @@ pub fn plan_lobby_client_processes(
                 .to_string_lossy()
                 .to_string(),
         );
+        inject_sdl_physical_gamepad_isolation(&mut ai_env);
 
         let mode_label = match (opts.ai_high_graphics, opts.ai_audio) {
             (false, false) => "AI Teammate Guest (Low-VRAM + Muted Default)",
@@ -1027,6 +1117,7 @@ pub fn build_agent_launch_plan(
             .to_string_lossy()
             .to_string(),
     );
+    inject_sdl_physical_gamepad_isolation(&mut game_env);
 
     let game_client = ProcessLaunchSpec {
         role: "ai_client".into(),
@@ -1773,18 +1864,22 @@ pub fn prepare_isolated_instance(
     let instance_dir = work_dir.join("instances").join(safe_role);
     let instance_ship = instance_dir.join("Ship");
     let instance_content = instance_dir.join("Content");
-    let saved_games_dir = instance_dir.join("SavedGames").join("Hades II");
+    // D135: H2T_SAVED_GAMES_DIR must point to `<instance>/SavedGames` (without trailing `\Hades II`)
+    // because native `known-folder-redirect.hpp` appends `\Hades II` internally.
+    let saved_games_root = instance_dir.join("SavedGames");
+    let saved_games_app_dir = saved_games_root.join("Hades II");
     let h2t_save_dir = overrides
         .h2t_save_dir
         .clone()
         .unwrap_or_else(|| instance_dir.join("H2TSave"));
 
     ensure_not_saved_games(&instance_dir)?;
-    ensure_not_saved_games(&saved_games_dir)?;
+    ensure_not_saved_games(&saved_games_root)?;
+    ensure_not_saved_games(&saved_games_app_dir)?;
     ensure_not_saved_games(&h2t_save_dir)?;
 
     fs::create_dir_all(&instance_ship)?;
-    fs::create_dir_all(&saved_games_dir)?;
+    fs::create_dir_all(&saved_games_app_dir)?;
     fs::create_dir_all(&h2t_save_dir)?;
 
     // 1. Populate Ship/ via hard link (falling back to copy) for top-level retail Ship files.
@@ -1869,7 +1964,7 @@ pub fn prepare_isolated_instance(
         executable,
         plugin_dir,
         config_lua_path,
-        saved_games_dir,
+        saved_games_dir: saved_games_root,
         h2t_save_dir,
         content_linked,
     })
@@ -2004,6 +2099,23 @@ pub fn assemble_launch_plan(
             None
         };
 
+        let h2t_save_dir = if proc_spec.role == "authority" {
+            if let Some(raw_dir) = proc_spec
+                .env
+                .get("H2T_SAVE_DIR")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                let path = PathBuf::from(raw_dir);
+                ensure_not_saved_games(&path)?;
+                Some(path)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let overrides = InstanceConfigOverrides {
             role: lua_role.to_string(),
             player_name: inst_name,
@@ -2018,7 +2130,7 @@ pub fn assemble_launch_plan(
             web_bind: web_bind.to_string(),
             web_port,
             max_players,
-            h2t_save_dir: None,
+            h2t_save_dir,
             headless_audio_stub,
             ai_companion: is_ai_role,
             ai_preset: ai_preset_val,
@@ -2202,7 +2314,7 @@ impl RunningSession {
         fs::create_dir_all(&self.logs_dir)?;
 
         let mut spawned: Vec<ManagedProcess> = Vec::with_capacity(specs.len());
-        for spec in specs {
+        for (idx, spec) in specs.iter().enumerate() {
             match spawn_single_process(spec, &self.logs_dir) {
                 Ok(mp) => spawned.push(mp),
                 Err(err) => {
@@ -2213,6 +2325,9 @@ impl RunningSession {
                     }
                     return Err(err);
                 }
+            }
+            if spec.role == "client" && specs[idx + 1..].iter().any(|s| s.role == "ai_client") {
+                std::thread::sleep(Duration::from_millis(DEFAULT_CLIENT_BEFORE_AI_STAGGER_MS));
             }
         }
 
@@ -2273,6 +2388,8 @@ fn spawn_single_process(spec: &ProcessLaunchSpec, logs_dir: &Path) -> H2tResult<
                     .and_then(|s| s.parse::<u16>().ok())
                     .unwrap_or(27781);
                 schedule_hide_headless_windows(pid, web_bind, web_port);
+            } else if spec.role == "ai_client" {
+                schedule_lock_ai_client_window(pid);
             }
             Ok(ManagedProcess {
                 record: SpawnedProcessRecord {
@@ -2422,6 +2539,107 @@ fn schedule_hide_headless_windows(pid: u32, web_bind: String, web_port: u16) {
 #[cfg(not(windows))]
 fn schedule_hide_headless_windows(_pid: u32, _web_bind: String, _web_port: u16) {}
 
+/// D135: Hard-locks Win32 input on the AI client window (`EnableWindow(hwnd, 0)` +
+/// `WS_EX_NOACTIVATE` + `HWND_BOTTOM`) so keyboard/mouse clicks never control the AI
+/// or steal focus from the foreground human player window, while keeping rendering intact.
+#[cfg(windows)]
+fn schedule_lock_ai_client_window(pid: u32) {
+    type Hwnd = *mut std::ffi::c_void;
+    type Bool = i32;
+    type Lparam = isize;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_NOACTIVATE: i32 = 0x0800_0000;
+    const HWND_BOTTOM: Hwnd = 1usize as Hwnd;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const MAX_LOCK_POLLS: usize = 300; // up to 90s at 300ms cadence
+    const LOCK_POLL_INTERVAL_MS: u64 = 300;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(
+            cb: unsafe extern "system" fn(Hwnd, Lparam) -> Bool,
+            lparam: Lparam,
+        ) -> Bool;
+        fn GetWindowThreadProcessId(hwnd: Hwnd, lpdw_process_id: *mut u32) -> u32;
+        fn IsWindowVisible(hwnd: Hwnd) -> Bool;
+        fn EnableWindow(hwnd: Hwnd, b_enable: Bool) -> Bool;
+        fn GetWindowLongW(hwnd: Hwnd, n_index: i32) -> i32;
+        fn SetWindowLongW(hwnd: Hwnd, n_index: i32, dw_new_long: i32) -> i32;
+        fn SetWindowPos(
+            hwnd: Hwnd,
+            hwnd_insert_after: Hwnd,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> Bool;
+    }
+
+    struct LockCtx {
+        target_pid: u32,
+        locked_count: usize,
+    }
+
+    unsafe extern "system" fn enum_lock_cb(hwnd: Hwnd, lparam: Lparam) -> Bool {
+        let ctx = &mut *(lparam as *mut LockCtx);
+        let mut win_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut win_pid);
+        if win_pid == ctx.target_pid && IsWindowVisible(hwnd) != 0 {
+            EnableWindow(hwnd, 0);
+            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            if (ex_style & WS_EX_NOACTIVATE) == 0 {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_NOACTIVATE);
+            }
+            SetWindowPos(
+                hwnd,
+                HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            ctx.locked_count += 1;
+        }
+        1
+    }
+
+    std::thread::spawn(move || {
+        let mut found = false;
+        for _ in 0..MAX_LOCK_POLLS {
+            let mut ctx = LockCtx {
+                target_pid: pid,
+                locked_count: 0,
+            };
+            unsafe {
+                EnumWindows(enum_lock_cb, (&mut ctx as *mut LockCtx) as Lparam);
+            }
+            if ctx.locked_count > 0 {
+                found = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(LOCK_POLL_INTERVAL_MS));
+        }
+        if found {
+            // Re-check 1s later in case a splash or recreated window replaced the initial HWND.
+            std::thread::sleep(Duration::from_millis(1000));
+            let mut follow = LockCtx {
+                target_pid: pid,
+                locked_count: 0,
+            };
+            unsafe {
+                EnumWindows(enum_lock_cb, (&mut follow as *mut LockCtx) as Lparam);
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn schedule_lock_ai_client_window(_pid: u32) {}
+
 /// Spawns all processes in a non-dry-run `LaunchPlan` with a 500ms stagger after the authority.
 pub fn spawn_launch_plan(plan: &LaunchPlan, logs_dir: &Path) -> H2tResult<RunningSession> {
     spawn_launch_plan_with_delay(
@@ -2485,6 +2703,11 @@ pub fn spawn_launch_plan_with_delay(
 
         if spec.role == "authority" && idx + 1 < total && !authority_stagger.is_zero() {
             std::thread::sleep(authority_stagger);
+        } else if spec.role == "client"
+            && !authority_stagger.is_zero()
+            && plan.processes[idx + 1..].iter().any(|s| s.role == "ai_client")
+        {
+            std::thread::sleep(Duration::from_millis(DEFAULT_CLIENT_BEFORE_AI_STAGGER_MS));
         }
     }
 
@@ -2538,6 +2761,10 @@ pub struct LobbyLiveStatus {
     pub room_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_name: Option<String>,
     #[serde(default = "default_true")]
     pub is_host: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2609,6 +2836,8 @@ fn unreachable_lobby_status(
         },
         room_id: None,
         room_phase: None,
+        save_id: None,
+        save_name: None,
         is_host: true,
         my_ready: None,
         my_has_game: None,
@@ -2895,6 +3124,8 @@ pub fn poll_authority_lobby_status(
         steam_state,
         room_id: None,
         room_phase: None,
+        save_id: None,
+        save_name: None,
         is_host: true,
         my_ready: None,
         my_has_game: None,
@@ -2984,4 +3215,59 @@ pub fn send_authority_steam_action(
         H2tError::Bridge(format!("invalid JSON response from authority /api/steam: {e}"))
     })?;
     Ok(parsed)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthoritySaveProgress {
+    pub saves_count: u64,
+    pub last_map: Option<String>,
+    pub players: Vec<String>,
+}
+
+/// Lightweight probe of `GET {base_url}/api/status` extracting `h2tSave` (`last.map`/`restore.map`)
+/// and online seat player names so the launcher can update `<save_dir>/save.json`.
+pub fn fetch_authority_save_progress(
+    base_url: &str,
+    timeout_ms: u64,
+) -> Option<AuthoritySaveProgress> {
+    let trimmed_base = base_url.trim().trim_end_matches('/');
+    if trimmed_base.is_empty() {
+        return None;
+    }
+    let url = format!("{trimmed_base}/api/status");
+    let resp = ureq::get(&url)
+        .timeout(Duration::from_millis(timeout_ms.max(100)))
+        .call()
+        .ok()?;
+    let mut body = String::new();
+    resp.into_reader()
+        .take(MAX_AUTH_WEB_BODY_BYTES)
+        .read_to_string(&mut body)
+        .ok()?;
+    let json: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let h2t_save = json.get("h2tSave")?;
+    let saves_count = h2t_save
+        .get("saves")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let last_map = non_empty_json_str(h2t_save.pointer("/last/map"))
+        .or_else(|| non_empty_json_str(h2t_save.pointer("/restore/map")));
+    let mut players = Vec::new();
+    if let Some(seats) = json.get("seats").and_then(|v| v.as_array()) {
+        for seat in seats {
+            if seat.get("online").and_then(|v| v.as_bool()) != Some(true) {
+                continue;
+            }
+            if let Some(name) = non_empty_json_str(seat.get("name")) {
+                if !players.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&name)) {
+                    players.push(name);
+                }
+            }
+        }
+    }
+    Some(AuthoritySaveProgress {
+        saves_count,
+        last_map,
+        players,
+    })
 }

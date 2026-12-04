@@ -218,6 +218,10 @@ pub struct RoomSnapshot {
     pub members: Vec<RoomMember>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_join: Option<GameJoinTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_name: Option<String>,
     pub events: Vec<RoomEvent>,
     pub updated_at_ms: u64,
 }
@@ -244,6 +248,8 @@ pub struct RoomCreateOptions {
     pub port: u16,
     pub host_has_game: bool,
     pub ai_member_name: Option<String>,
+    pub save_id: Option<String>,
+    pub save_name: Option<String>,
     pub stale_member_ms: u64,
 }
 
@@ -259,6 +265,8 @@ impl Default for RoomCreateOptions {
             port: DEFAULT_ROOM_PORT,
             host_has_game: true,
             ai_member_name: None,
+            save_id: None,
+            save_name: None,
             stale_member_ms: DEFAULT_STALE_MEMBER_MS,
         }
     }
@@ -370,6 +378,8 @@ struct RoomState {
     stale_member_ms: u64,
     members: Vec<MemberEntry>,
     game_join: Option<GameJoinTarget>,
+    save_id: Option<String>,
+    save_name: Option<String>,
     events: Vec<RoomEvent>,
     next_event_seq: u64,
 }
@@ -441,6 +451,8 @@ impl RoomState {
             member_count,
             members,
             game_join: self.game_join.clone(),
+            save_id: self.save_id.clone(),
+            save_name: self.save_name.clone(),
             events: self.events.clone(),
             updated_at_ms: now,
         }
@@ -540,6 +552,18 @@ impl LobbyRoomServer {
             }
         }
 
+        let save_id = opts
+            .save_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let save_name = opts
+            .save_name
+            .as_deref()
+            .map(|s| sanitize_display_name(s, ""))
+            .filter(|s| !s.is_empty());
+
         let mut initial_state = RoomState {
             room_id: room_id.clone(),
             room_name,
@@ -552,6 +576,8 @@ impl LobbyRoomServer {
             stale_member_ms: opts.stale_member_ms,
             members,
             game_join: None,
+            save_id,
+            save_name,
             events: Vec::new(),
             next_event_seq: 0,
         };

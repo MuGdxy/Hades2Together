@@ -64,6 +64,16 @@
               </select>
             </label>
 
+            <label>
+              <span data-i18n="simple.roomSaveLabel"></span>
+              <select id="simple-room-save"></select>
+            </label>
+
+            <label id="simple-new-save-wrap" hidden>
+              <span data-i18n="simple.newSaveNameLabel"></span>
+              <input id="simple-new-save-name" type="text" maxlength="48" data-i18n-placeholder="simple.newSaveNamePlaceholder">
+            </label>
+
             <div class="simple-field-block">
               <span class="field-caption" data-i18n="simple.maxPlayersLabel"></span>
               <div class="seg-group" id="simple-max-players-group" role="group">
@@ -120,7 +130,10 @@
             <span class="phase-dot" id="lobby-phase-dot"></span>
             <span class="lobby-phase-text" id="lobby-phase-badge" data-i18n="simple.lobbyPhaseInit"></span>
           </div>
-          <div class="lobby-count-badge" id="lobby-count-badge"></div>
+          <div class="lobby-header-badges">
+            <div class="lobby-save-badge" id="lobby-save-badge" hidden></div>
+            <div class="lobby-count-badge" id="lobby-count-badge"></div>
+          </div>
         </div>
 
         <div class="card lobby-section">

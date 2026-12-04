@@ -62,6 +62,8 @@ pub const LOBBY_KEY_ROOM_URI: &str = "h2t_room_uri";
 pub const LOBBY_KEY_MAX_PLAYERS: &str = "h2t_max_players";
 pub const LOBBY_KEY_GAME_JOIN: &str = "h2t_game_join";
 pub const LOBBY_KEY_AI_NAME: &str = "h2t_ai_name";
+pub const LOBBY_KEY_SAVE_ID: &str = "h2t_save_id";
+pub const LOBBY_KEY_SAVE_NAME: &str = "h2t_save_name";
 
 pub const MEMBER_KEY_READY: &str = "h2t_ready";
 pub const MEMBER_KEY_HAS_GAME: &str = "h2t_has_game";
@@ -127,6 +129,10 @@ pub struct SteamSessionSnapshot {
     pub game_join_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_member_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub my_ready: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -462,6 +468,8 @@ impl LauncherSteamSession {
                 h2t_room_uri: None,
                 game_join_uri: None,
                 ai_member_name: None,
+                save_id: None,
+                save_name: None,
                 my_ready: None,
                 my_has_game: None,
                 members: Vec::new(),
@@ -558,6 +566,8 @@ impl LauncherSteamSession {
             h2t_room_uri,
             game_join_uri,
             ai_member_name,
+            save_id,
+            save_name,
             members,
         ) = if let Some(lid) = self.lobby_id.filter(|_| logged_on) {
             let data_host = self
@@ -607,6 +617,14 @@ impl LauncherSteamSession {
                 .backend
                 .get_lobby_data(lid, LOBBY_KEY_AI_NAME)
                 .filter(|s| !s.trim().is_empty());
+            let s_id = self
+                .backend
+                .get_lobby_data(lid, LOBBY_KEY_SAVE_ID)
+                .filter(|s| !s.trim().is_empty());
+            let s_name = self
+                .backend
+                .get_lobby_data(lid, LOBBY_KEY_SAVE_NAME)
+                .filter(|s| !s.trim().is_empty());
             let mems = self.backend.lobby_members(lid);
             (
                 resolved_host,
@@ -616,6 +634,8 @@ impl LauncherSteamSession {
                 room_uri,
                 game_uri,
                 ai_name,
+                s_id,
+                s_name,
                 mems,
             )
         } else {
@@ -625,6 +645,8 @@ impl LauncherSteamSession {
                 } else {
                     None
                 },
+                None,
+                None,
                 None,
                 None,
                 None,
@@ -663,6 +685,8 @@ impl LauncherSteamSession {
             h2t_room_uri,
             game_join_uri,
             ai_member_name,
+            save_id,
+            save_name,
             my_ready: if self.is_in_lobby() {
                 Some(self.my_ready)
             } else {
