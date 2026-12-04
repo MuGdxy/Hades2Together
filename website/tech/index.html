@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#101613">
   <title>Tech: Minimal Sync Computation Graph | Hades2Together</title>
   <link rel="stylesheet" href="../assets/site.css?v=m0-2">
-  <link rel="stylesheet" href="./tech.css?v=v012-1">
+  <link rel="stylesheet" href="./tech.css?v=v012-2">
   <script type="module" src="./tech.js?v=v012-1"></script>
 </head>
 <body>
@@ -612,7 +612,6 @@
               <p class="feature-tag" data-t="simTag">LIVE IN-BROWSER SIMULATION · ISOMORPHIC TO LUA D123</p>
               <h3 data-t="simTitle">Interactive Flood-Fill QP Scatter &amp; A* Sandbox</h3>
             </div>
-            <button type="button" id="scatter-play-btn" class="button button-primary scatter-play-btn" aria-pressed="false">Play Scatter</button>
           </div>
 
           <div class="scatter-preset-bar" role="group" aria-label="Adversarial terrain presets">
@@ -706,7 +705,10 @@
           </div>
 
           <div class="scatter-canvas-footer">
-            <span id="scatter-canvas-hint" class="scatter-hint-text"></span>
+            <div class="scatter-footer-left">
+              <button type="button" id="scatter-play-btn" class="button button-primary scatter-play-btn" aria-pressed="false">Play Scatter</button>
+              <span id="scatter-canvas-hint" class="scatter-hint-text"></span>
+            </div>
             <div class="scatter-legend-inline">
               <span><i class="sc-lg sc-lg-anchor"></i><span data-t="scLgAnchor">Anchor x₀</span></span>
               <span><i class="sc-lg sc-lg-seat"></i><span data-t="scLgSeat">D123 Optimal Slot</span></span>
