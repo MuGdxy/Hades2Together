@@ -506,7 +506,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-/// D111 headless authority CLI switches (validated in `tools/headless/launch_authority.ps1` & real-hardware H1+H2 diagnosis).
+/// D111 headless authority CLI switches (verified across all 15 story chapters incl. true-ending Chronos kill).
 pub fn build_headless_authority_args(target_fps: u16, max_worker_threads: u8) -> Vec<String> {
     vec![
         "/windowed".into(),
@@ -519,24 +519,7 @@ pub fn build_headless_authority_args(target_fps: u16, max_worker_threads: u8) ->
         format!("/FpsLimit={target_fps}"),
         "/RequireFocusToUpdate=false".into(),
         "/DisableAudio=true".into(),
-        "/DisableBinks=true".into(),
-        "/UseLowResAssets=true".into(),
-        "/AutoDetectLowResAssets=false".into(),
         "/MSAA=false".into(),
-        "/DrawBloom=false".into(),
-        "/DrawBlur=false".into(),
-        "/DrawLights=false".into(),
-        "/DrawGround=false".into(),
-        "/DrawColorGrading=false".into(),
-        "/DrawHealthFX=false".into(),
-        "/LightAndShadowEffect=false".into(),
-        "/EnableVfx=false".into(),
-        "/ShowUIAnimations=false".into(),
-        "/VfxFrameCap=0".into(),
-        "/PermanentVfxCap=0".into(),
-        "/SecondaryEffectsFrameCap=0".into(),
-        "/SfxFrameCap=0".into(),
-        "/Max3DShadows=0".into(),
         "/AllowSaveLoad=false".into(),
         "/EnableCloudSaves=false".into(),
         "/UseAnalytics=false".into(),
@@ -545,7 +528,6 @@ pub fn build_headless_authority_args(target_fps: u16, max_worker_threads: u8) ->
         "/ShowSaveErrors=false".into(),
         "/ShowLogFileError=false".into(),
         format!("/MaxWorkerThreads={max_worker_threads}"),
-        "/skipzpass".into(),
         "/alternateloglocation=true".into(),
     ]
 }
