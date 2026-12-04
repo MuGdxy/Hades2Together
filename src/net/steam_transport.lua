@@ -257,14 +257,15 @@ function Stream:send(kind, msg)
     return nil, "send backlog full"
   end
   local queue = self.queue
+  local frameBytes = 4 + #bytes
   queue[#queue + 1] = {
     bytes = header(#bytes) .. bytes,
     kind = latest and kind or nil,
     tick = latest and msg.tick or nil,
   }
-  self.queued = self.queued + 4 + #bytes
+  self.queued = self.queued + frameBytes
   if self:pending() > self.peak then self.peak = self:pending() end
-  return true
+  return true, frameBytes
 end
 
 function Stream:flush()

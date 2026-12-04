@@ -1,6 +1,11 @@
 -- Locking cutscene / presentation global synchronization barrier (D093 + D093
 -- addendum), authority wiring. Part of the Game class (hack/game.lua).
 --
+-- D122 closed-source engine necessity: Hades II exposes no native cutscene
+-- synchronization barrier or coroutine pause hook; wrapping stock presentation
+-- entries on the authority is the minimal engine bridge required to hold combat
+-- until every online seat finishes or skips a full-screen cutscene.
+--
 -- Whenever a locking cutscene/presentation finishes its authority-side logic
 -- (BossIntro, guardian phase transitions, or an explicit `cutscene start`), the
 -- authority holds combat until every online seat reports "done" or "skipped"
@@ -212,18 +217,6 @@ Part.MAJOR_CUTSCENES = {
   end,
   ShowMemorySequence = function()
     return { op = "flashback_memory", allowSkip = true }, "FlashbackMemory", 120
-  end,
-  DreamBedPresentation = function(_, g)
-    local gs = type(g) == "table" and type(g.GameState) == "table" and g.GameState or nil
-    local rec = gs and type(gs.TextLinesRecord) == "table" and gs.TextLinesRecord or nil
-    local firstPlay = not (rec and rec.ZagreusPastFirstMeeting)
-    return { op = "dream_bed", allowSkip = true, firstPlay = firstPlay }, "DreamBed", 60
-  end,
-  TimeMirrorPresentation = function()
-    return { op = "time_mirror", allowSkip = true }, "TimeMirror", 60
-  end,
-  UseHadesSpearPresentation = function()
-    return { op = "hades_spear", allowSkip = true }, "HadesSpear", 30
   end,
 }
 

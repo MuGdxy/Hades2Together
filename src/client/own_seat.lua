@@ -508,9 +508,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter)
       local mode = ((action.reason == "blocked" or action.reason == "down") and isCutsceneCombatOnly(hud, view)) and "combat" or "input"
       block(own, g, mode)
       Own.clear(own)
-      local cutActive = view and view.cutscenePlay and view.cutscenePlay.active
-      local ownsHeroMove = cutActive and not cutActive.cancelled and cutActive.ownsHeroMove == true
-      if not ownsHeroMove and x and (math.abs(x - action.x) > 0.5 or math.abs(y - action.y) > 0.5) then
+      if x and (math.abs(x - action.x) > 0.5 or math.abs(y - action.y) > 0.5) then
         g.Teleport({ Id = heroId, OffsetX = action.x, OffsetY = action.y })
       end
     else

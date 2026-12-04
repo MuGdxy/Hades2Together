@@ -490,6 +490,7 @@ local function play(view, g, item, renderTime)
     PresMirror.onEvent(view.presMirror, view, g, ev, {
       cutsceneActive = CutscenePlay.isActive(view.cutscenePlay),
       roomIntroActive = RoomIntro.isActive(view.roomIntro),
+      now = view.lastNow,
     })
   end
 end
@@ -902,10 +903,12 @@ update = function(view, g, now, seat, heroId, localRoom)
   Puppet.sweepTempAnchors(puppets, g, renderTime)
   -- The story scenes (M0 G12/G13): this window's own hero and the credits' scroll.
   StoryView.update(view.story, g, a.room, seat, heroId)
+  view.lastNow = now
   -- D047 P5 frame-all: this window's camera holds its own hero and the other live seats.
   view.camera = view.camera or Camera.new()
   local okCamera, errCamera = pcall(CameraWindow.guest, view.camera, g, heroId, seat, a, puppets, localRoom, now,
-    CutscenePlay.camera(view.cutscenePlay) or StoryView.camera(view.story, a.room, seat) or RoomIntro.camera(view.roomIntro))
+    CutscenePlay.camera(view.cutscenePlay) or StoryView.camera(view.story, a.room, seat)
+      or RoomIntro.camera(view.roomIntro) or PresMirror.camera(view.presMirror, now))
   if not okCamera then view.camera.error = tostring(errCamera) end
   View.damageNumbers(view, g, view.presentTick, heroId)
   local queue = view.events

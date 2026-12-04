@@ -23,10 +23,11 @@ local function ensureState(st)
   st.counts = st.counts or {
     overhead = 0, combatText = 0, emote = 0, toast = 0,
     entityFx = 0, screenFx = 0, sound = 0, bgm = 0, traitUi = 0,
+    camFx = 0, camClamp = 0, mapObj = 0,
     skipped = 0, errors = 0,
   }
   st.screenDirty = st.screenDirty or {
-    color = false, bloom = false, radialStrength = false, radialDist = false, fade = false,
+    color = false, bloom = false, radialStrength = false, radialDist = false, fade = false, transition = false,
   }
   st.soundMap = st.soundMap or {}
   st.soundOrder = st.soundOrder or {}
@@ -409,11 +410,196 @@ local function playScreenFx(st, g, ev, ctx)
     bump(st, "skipped")
     return
   end
+  if ev.fn == "FullScreenFadeOutAnimation" or ev.fn == "FullScreenFadeInAnimation" then
+    local fn = g[ev.fn]
+    if type(fn) ~= "function" then return end
+    if ev.fn == "FullScreenFadeOutAnimation" then
+      st.screenDirty.transition = true
+      st.screenDirty.color = true
+    else
+      st.screenDirty.transition = false
+      st.screenDirty.color = false
+      st.screenDirty.bloom = false
+    end
+    if runThreaded(st, ev.fn, g, fn, ev.name, ev.dest, ev.dur) then
+      bump(st, "screenFx")
+    end
+    return
+  end
   local builder = SCREEN_FX_DISPATCH[ev.fn]
   if not builder then return end
   local fn, args = builder(st, g, ev)
   if call(st, ev.fn, fn, args) then
     bump(st, "screenFx")
+  end
+end
+
+------------------------------------------------- Module 6/7/8: Camera, Clamps & Static Map Objects --
+
+-- Camera hold for CameraWindow.guest while a mirrored PanCamera/FocusCamera runs.
+function PresMirror.camera(st, now)
+  if not st or not st.camHoldUntil then return nil end
+  local t = type(now) == "number" and now or 0
+  if t < st.camHoldUntil then
+    return { hold = "pres:cam" }
+  end
+  st.camHoldUntil = nil
+  return nil
+end
+
+local function playCamFx(st, view, g, ev, ctx)
+  if ctx.cutsceneActive or ctx.roomIntroActive then
+    bump(st, "skipped")
+    return
+  end
+  local now = type(ctx.now) == "number" and ctx.now or 0
+  if ev.fn == "FocusCamera" then
+    if call(st, "FocusCamera", g.FocusCamera, {
+      Fraction = ev.frac,
+      Duration = ev.dur,
+      ZoomType = ev.ztype,
+    }) then
+      local hold = math.min(12, (ev.dur or 1.0) + 0.5)
+      st.camHoldUntil = math.max(st.camHoldUntil or 0, now + hold)
+      bump(st, "camFx")
+    end
+    return
+  end
+  local targetId
+  if ev.hero then
+    local own = view and view.puppets and view.puppets.ownHero
+    if exists(g, own) then targetId = own end
+  elseif ev.e then
+    targetId = resolveTarget(view, g, ev.e, true)
+  elseif ev.tid and exists(g, ev.tid) then
+    targetId = ev.tid
+  end
+  if not targetId then
+    bump(st, "skipped")
+    return
+  end
+  if ev.fn == "PanCamera" then
+    if call(st, "PanCamera", g.PanCamera, {
+      Id = targetId,
+      Duration = ev.dur,
+      OffsetX = ev.ox,
+      OffsetY = ev.oy,
+      FromCurrentLocation = ev.fromCur,
+      Retarget = ev.retarget,
+      EaseIn = ev.easeIn,
+      EaseOut = ev.easeOut,
+    }) then
+      local hold = math.min(12, (ev.dur or 1.0) + 0.5)
+      st.camHoldUntil = math.max(st.camHoldUntil or 0, now + hold)
+      bump(st, "camFx")
+    end
+  elseif ev.fn == "LockCamera" then
+    st.camHoldUntil = nil
+    if call(st, "LockCamera", g.LockCamera, {
+      Id = targetId,
+      Duration = ev.dur,
+      Retarget = ev.retarget,
+      FromCurrentLocation = ev.fromCur,
+    }) then
+      bump(st, "camFx")
+    end
+  end
+end
+
+local function playCamClamp(st, g, ev)
+  -- Persistent room camera clamp: never skipped during cutscene/intro transitions.
+  if ev.fn == "ClearCameraClamp" then
+    if call(st, "ClearCameraClamp", g.ClearCameraClamp) then
+      bump(st, "camClamp")
+    end
+    return
+  end
+  local ids = {}
+  for _, id in ipairs(ev.ids or {}) do
+    if exists(g, id) then ids[#ids + 1] = id end
+  end
+  if #ids == 0 then
+    bump(st, "skipped")
+    return
+  end
+  if call(st, "SetCameraClamp", g.SetCameraClamp, { Ids = ids, SoftClamp = ev.soft }) then
+    bump(st, "camClamp")
+  end
+end
+
+local function isGuestProtectedId(view, g, id)
+  local puppets = view and view.puppets
+  if puppets then
+    if puppets.ownHero == id then return true end
+    if puppets.byId and puppets.byId[id] ~= nil then return true end
+  end
+  local anchors = type(g) == "table" and type(g.ScreenAnchors) == "table" and g.ScreenAnchors or nil
+  if anchors then
+    for _, v in pairs(anchors) do
+      if v == id then return true end
+    end
+  end
+  return false
+end
+
+local function playMapObj(st, view, g, ev)
+  -- Strictly D040 visual-only operations on static map Things (never heroes, puppets, or UI).
+  local ids = {}
+  for _, id in ipairs(ev.ids or {}) do
+    if not isGuestProtectedId(view, g, id) and exists(g, id) then
+      ids[#ids + 1] = id
+    end
+  end
+  if #ids == 0 then
+    bump(st, "skipped")
+    return
+  end
+  local fn = ev.fn
+  if fn == "SetAlpha" then
+    if call(st, "SetAlpha", g.SetAlpha, {
+      Ids = ids,
+      Fraction = ev.val,
+      Duration = ev.dur,
+      EaseIn = ev.easeIn,
+      EaseOut = ev.easeOut,
+    }) then
+      bump(st, "mapObj")
+    end
+  elseif fn == "SetAnimation" then
+    local args = #ids == 1
+      and { DestinationId = ids[1], Name = ev.anim }
+      or { DestinationIds = ids, Name = ev.anim }
+    if call(st, "SetAnimation", g.SetAnimation, args) then
+      bump(st, "mapObj")
+    end
+  elseif fn == "CreateAnimation" then
+    local any = false
+    for _, id in ipairs(ids) do
+      if call(st, "CreateAnimation", g.CreateAnimation, {
+        Name = ev.anim,
+        DestinationId = id,
+        Group = ev.g,
+        OffsetX = ev.ox,
+        OffsetY = ev.oy,
+        OffsetZ = ev.oz,
+        Scale = ev.sc,
+      }) then
+        any = true
+      end
+    end
+    if any then bump(st, "mapObj") end
+  elseif fn == "StopAnimation" then
+    local any = false
+    for _, id in ipairs(ids) do
+      if call(st, "StopAnimation", g.StopAnimation, { Name = ev.anim, DestinationId = id }) then
+        any = true
+      end
+    end
+    if any then bump(st, "mapObj") end
+  elseif fn == "Destroy" then
+    if call(st, "Destroy", g.Destroy, { Ids = ids }) then
+      bump(st, "mapObj")
+    end
   end
 end
 
@@ -634,6 +820,9 @@ function PresMirror.onEvent(st, view, g, ev, ctx)
   elseif op == "screen_fx" then playScreenFx(st, g, ev, ctx)
   elseif op == "sound" then playSound(st, view, g, ev, ctx)
   elseif op == "trait_ui" then playTraitUi(st, view, g, ev)
+  elseif op == "cam_fx" then playCamFx(st, view, g, ev, ctx)
+  elseif op == "cam_clamp" then playCamClamp(st, g, ev)
+  elseif op == "map_obj" then playMapObj(st, view, g, ev)
   end
 end
 
@@ -646,12 +835,23 @@ function PresMirror.cleanup(st, g, reason)
     if d.radialStrength then call(st, "AdjustRadialBlurStrength", g.AdjustRadialBlurStrength, { Fraction = 0, Duration = 0 }); d.radialStrength = false end
     if d.radialDist then call(st, "AdjustRadialBlurDistance", g.AdjustRadialBlurDistance, { Fraction = 0, Duration = 0 }); d.radialDist = false end
     if d.fade then call(st, "FadeIn", g.FadeIn, { Duration = 0 }); d.fade = false end
+    if d.transition then
+      if type(g.ScreenAnchors) == "table" and g.ScreenAnchors.Transition ~= nil then
+        if exists(g, g.ScreenAnchors.Transition) then
+          call(st, "Destroy", g.Destroy, { Id = g.ScreenAnchors.Transition })
+        end
+        g.ScreenAnchors.Transition = nil
+      end
+      call(st, "FadeIn", g.FadeIn, { Duration = 0 })
+      d.transition = false
+    end
     if st.toastActive then
       call(st, "RemoveInputBlock", g.RemoveInputBlock, { Name = "DisplayInfoToast" })
       st.toastActive = false
     end
   end
   st.soundMap, st.soundOrder = {}, {}
+  st.camHoldUntil = nil
   if reason == "hub_local" then
     PresMirror.releaseBgm(st, g, false)
   elseif reason == "reset" then
@@ -671,11 +871,12 @@ function PresMirror.lines(st, lines)
   st = ensureState(st or PresMirror.new())
   local c = st.counts
   local track = st.bgm and (st.bgm.secret or st.bgm.track) or "none"
-  lines[#lines + 1] = ("presMirror overhead=%d combatText=%d emote=%d toast=%d entityFx=%d screenFx=%d sound=%d bgm=%d traitUi=%d errors=%d skipped=%d track=%s sec=%s"):format(
+  lines[#lines + 1] = ("presMirror overhead=%d combatText=%d emote=%d toast=%d entityFx=%d screenFx=%d sound=%d bgm=%d traitUi=%d errors=%d skipped=%d track=%s sec=%s camFx=%d camClamp=%d mapObj=%d"):format(
     c.overhead or 0, c.combatText or 0, c.emote or 0, c.toast or 0,
     c.entityFx or 0, c.screenFx or 0, c.sound or 0, c.bgm or 0,
     c.traitUi or 0, c.errors or 0, c.skipped or 0,
-    tostring(track):gsub("%s", "_"), tostring(st.bgm and st.bgm.sec or "none"))
+    tostring(track):gsub("%s", "_"), tostring(st.bgm and st.bgm.sec or "none"),
+    c.camFx or 0, c.camClamp or 0, c.mapObj or 0)
 end
 
 return PresMirror

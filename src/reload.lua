@@ -16,6 +16,7 @@ local playerError
 local steamLobby
 local webServer
 local webError
+local ringLog
 local nextPlayerUpdate = 0
 local nextHudUpdate = 0
 local hudError
@@ -152,6 +153,8 @@ local function candidateRuntime()
   end
   if config.role == "serve" then
     candidate.AuthWeb = env.import("authority/web.lua")
+    candidate.RingLog = env.import("authority/ring_log.lua")
+    candidate.Bridge = env.import("dev/bridge.lua")
     for _, method in ipairs({ "listen", "adopt", "step", "close", "statusLine" }) do
       assert(type(candidate.AuthWeb[method]) == "function", "authority/web.lua is missing " .. method)
     end
@@ -197,11 +200,18 @@ local function updateHud(now, hostActors)
   end
 end
 
+local function pushRing(level, src, msg)
+  if ringLog and active and active.RingLog then
+    active.RingLog.push(ringLog, level, src, msg, playerClock and playerClock() or os.clock())
+  end
+end
+
 local function frame()
   if control then
     local ok, err = pcall(active.Menu.pump, control, gameState)
     if not ok and not frameError then
       frameError = true
+      pushRing("warn", "control", "control sync failed: " .. tostring(err))
       rom.log.warning("[Hades2Together] control sync failed: " .. tostring(err))
     end
   end
@@ -213,6 +223,7 @@ local function frame()
     end
     local ok, result = pcall(stepServer, now)
     if not ok and result ~= playerError then
+      pushRing("warn", "network", "player network failed: " .. tostring(result))
       rom.log.warning("[Hades2Together] player network failed: " .. tostring(result))
     end
     playerError = not ok and result or nil
@@ -221,6 +232,7 @@ local function frame()
   if webServer then
     local okWeb, errWeb = pcall(webServer.step, webServer, now)
     if not okWeb and errWeb ~= webError then
+      pushRing("warn", "authWeb", "authWeb failed: " .. tostring(errWeb))
       rom.log.warning("[Hades2Together] authWeb failed: " .. tostring(errWeb))
     end
     webError = not okWeb and errWeb or nil
@@ -367,6 +379,7 @@ local function rebind(previous, candidate)
       control = control,
       server = playerServer,
       steamLobby = steamLobby,
+      ringLog = ringLog,
       config = config,
       menu = candidate.Menu,
       reloadInfo = pluginEnv.H2TReload,
@@ -494,6 +507,7 @@ local function syncAuthWeb(isStartup)
     control = control,
     server = playerServer,
     steamLobby = steamLobby,
+    ringLog = ringLog,
     config = config,
     menu = active.Menu,
     reloadInfo = pluginEnv.H2TReload,
@@ -540,6 +554,13 @@ function Reload.load()
       control, gameState = newControl, newGame
     end
     active = candidate
+    if config.role == "serve" and active.RingLog then
+      if not ringLog then
+        local logPath = active.Bridge and (active.Bridge.controlRoot() .. "\\authority-ring.log") or nil
+        ringLog = active.RingLog.new(config.ringLogCapacity, logPath)
+      end
+      if gameState then gameState.ringLog = ringLog end
+    end
     publishReload(rebound)
     frameError = nil
   elseif not refused then
@@ -566,6 +587,9 @@ function Reload.load()
     local webOk, webErr = pcall(syncAuthWeb, true)
     if not webOk then rom.log.warning("[Hades2Together] authWeb startup failed: " .. tostring(webErr)) end
     if not control then return end
+    pushRing("info", "startup", ("authority ready role=%s port=%s web=%s:%s"):format(
+      tostring(gameState.session.role), tostring(config.playerPort or false),
+      tostring(config.webBind or "127.0.0.1"), tostring(config.webPort or false)))
     active.Menu.publish(control, gameState, "waiting for first game update")
     print("[Hades2Together] status " .. control.statusPath)
     rom.log.info(string.format(
@@ -575,6 +599,8 @@ function Reload.load()
   elseif ok then
     local webOk, webErr = pcall(syncAuthWeb, false)
     if not webOk then rom.log.warning("[Hades2Together] authWeb reload failed: " .. tostring(webErr)) end
+    pushRing("info", "reload", ("Lua reloaded generation=%d rebound=%s"):format(generation,
+      pluginEnv.H2TReload and pluginEnv.H2TReload.rebound or ""))
     rom.log.info(("[Hades2Together] Lua reloaded generation=%d rebound=%s"):format(generation,
       pluginEnv.H2TReload and pluginEnv.H2TReload.rebound or ""))
   end

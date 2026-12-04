@@ -639,6 +639,107 @@ test("reload lifecycle binds, rebinds without EADDRINUSE, re-ports on config cha
   checkNew:close()
 end)
 
+test("D122 NetTraffic (per-seat & category KB/s, 1s peak, cumulative bytes) and RingLog (O(1) 512-cap, bounded file, GET /api/logs)", function()
+  local NetTraffic = import("authority/net_traffic.lua")
+  local RingLog = import("authority/ring_log.lua")
+
+  -- 1. NetTraffic classification, per-seat/category rates, 1s peak, and status.txt formatting.
+  local tr = NetTraffic.new()
+  eq(NetTraffic.classify("snap2"), "snap2")
+  eq(NetTraffic.classify("ev2"), "ev2")
+  eq(NetTraffic.classify("hubChunk"), "hubStream")
+  eq(NetTraffic.classify("hubCommit"), "hubStream")
+  eq(NetTraffic.classify("welcome"), "other")
+
+  NetTraffic.record(tr, 1, "snap2", 4096, 100.0)
+  NetTraffic.record(tr, 1, "ev2", 1024, 100.2)
+  NetTraffic.record(tr, 2, "hubChunk", 16384, 100.4)
+  NetTraffic.record(tr, 2, "welcome", 512, 100.5)
+  local snap = NetTraffic.snapshot(tr, 100.5)
+  eq(snap.total.bytes, 4096 + 1024 + 16384 + 512)
+  eq(snap.byKind.snap2.bytes, 4096)
+  eq(snap.byKind.ev2.bytes, 1024)
+  eq(snap.byKind.hubStream.bytes, 16384)
+  eq(snap.byKind.other.bytes, 512)
+  eq(snap.seats["1"].total.bytes, 5120)
+  eq(snap.seats["2"].total.bytes, 16896)
+  assert(snap.total.peakKbps >= 21.0, "1s peak >= 21 KB/s: " .. tostring(snap.total.peakKbps))
+
+  -- Idle after >=2s decays real-time kbps to 0 while preserving peakKbps and cumulative bytes.
+  local idleSnap = NetTraffic.snapshot(tr, 103.0)
+  eq(idleSnap.total.kbps, 0)
+  assert(idleSnap.total.peakKbps >= 21.0)
+  eq(idleSnap.total.bytes, 22016)
+
+  local tlines = NetTraffic.lines(tr, 100.5)
+  eq(#tlines, 3, "global + 2 seat lines")
+  assert(tlines[1]:match("^netTraffic totalKBps=[%d%.]+ peakKBps=[%d%.]+ totalBytes=22016 snap2="), tlines[1])
+  assert(tlines[2]:match("^netTrafficSeat seat=1 "), tlines[2])
+  assert(tlines[3]:match("^netTrafficSeat seat=2 "), tlines[3])
+
+  -- 2. RingLog fixed capacity O(1) overwrite, chronological query, filters, and bounded snapshot overwrite.
+  local tmpLog = (os.getenv("AGENT_SERVER_TMP") or os.getenv("TEMP") or ".") .. "\\test-authority-ring.log"
+  local rl = RingLog.new(16, tmpLog)
+  for i = 1, 25 do
+    RingLog.push(rl, i % 5 == 0 and "warn" or "info", i % 2 == 0 and "server" or "hubStream", "entry #" .. i, 200 + i * 0.1)
+  end
+  eq(rl.cap, 16)
+  eq(rl.count, 16, "never exceeds capacity")
+  eq(rl.seq, 25)
+  eq(rl.dropped, 9, "25 - 16 = 9 dropped")
+
+  local all = RingLog.query(rl)
+  eq(#all, 16)
+  eq(all[1].seq, 10, "oldest surviving seq is 10")
+  eq(all[16].seq, 25, "newest seq is 25")
+
+  local warns = RingLog.query(rl, { level = "warn", sinceSeq = 12, limit = 2 })
+  eq(#warns, 2)
+  eq(warns[1].seq, 20)
+  eq(warns[2].seq, 25)
+
+  local flushed, countWritten = RingLog.flush(rl, nil, true, 210)
+  eq(flushed, true)
+  eq(countWritten, 16)
+  -- Flushing again with more entries OVERWRITES (never appends -> still <= 16 lines!).
+  RingLog.push(rl, "error", "network", "burst", 211)
+  local flushed2, countWritten2 = RingLog.flush(rl, nil, true, 212)
+  eq(flushed2, true)
+  eq(countWritten2, 16)
+  local f = assert(io.open(tmpLog, "rb"))
+  local content = f:read("*a")
+  f:close()
+  os.remove(tmpLog)
+  local lineCount = 0
+  for _ in content:gmatch("[^\n]+") do lineCount = lineCount + 1 end
+  eq(lineCount, 16, "authority-ring.log strictly bounded to cap lines")
+
+  -- 3. HTTP /api/status exposes netTraffic & ringLog, and GET /api/logs serves filtered JSON (POST -> 405).
+  local web = makeFixture({ clock = function() return 100.5 end })
+  web.ringLog = rl
+  web.server.traffic = tr
+  local hostHeader = "127.0.0.1:" .. web:port()
+
+  local sSt, _, bSt = httpExchange(web, ("GET /api/status HTTP/1.1\r\nHost: %s\r\n\r\n"):format(hostHeader))
+  eq(sSt, 200)
+  local stObj = assert(Web.jsonDecode(bSt))
+  assert(type(stObj.netTraffic) == "table" and stObj.netTraffic.total.bytes == 22016, "netTraffic in /api/status")
+  assert(type(stObj.ringLog) == "table" and stObj.ringLog.capacity == 16 and stObj.ringLog.seq == 26, "ringLog in /api/status")
+
+  local sLg, _, bLg = httpExchange(web, ("GET /api/logs?limit=3&level=error HTTP/1.1\r\nHost: %s\r\n\r\n"):format(hostHeader))
+  eq(sLg, 200)
+  local lgObj = assert(Web.jsonDecode(bLg))
+  eq(lgObj.ok, true)
+  eq(lgObj.capacity, 16)
+  eq(#lgObj.entries, 1)
+  eq(lgObj.entries[1].src, "network")
+  eq(lgObj.entries[1].level, "error")
+
+  local s405 = httpExchange(web, ("POST /api/logs HTTP/1.1\r\nHost: %s\r\nContent-Length: 0\r\n\r\n"):format(hostHeader))
+  eq(s405, 405, "POST /api/logs returns 405")
+  web:close()
+end)
+
 if failures > 0 then
   print(failures .. " failed")
   os.exit(1)

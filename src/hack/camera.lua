@@ -3,6 +3,11 @@
 -- the authority window (all online live seat heroes, hack/menu.lua). Retail
 -- camera calls only: LockCamera with every live seat's unit, AdjustZoom.
 --
+-- D122 closed-source engine necessity: Hades II camera framing is driven by
+-- closed-source C++ LockCamera/AdjustZoom calls with no multi-seat camera API;
+-- this module invokes stock camera primitives and marks `_inFrame` so
+-- PresMirror distinguishes authority frame-all from retail presentation pans.
+--
 -- The camera is left alone while retail directs it: an input block (a
 -- presentation, FreezePlayerUnit), an open screen, a dialogue, the death
 -- presentation or a room being left. When that ends it is applied again
@@ -74,8 +79,10 @@ function Part.frame(state, g, units, roomName, scene, now, storyHold)
   if #ids == 0 then return plan end
   local why = Camera.due(state, ids, fraction, now, fresh)
   if not why then return plan end
+  state._inFrame = true
   local okLock, errLock = call(g, "LockCamera", { Ids = ids, Duration = why == "fresh" and 0 or 0.4, Retarget = true })
   local okZoom, errZoom = call(g, "AdjustZoom", { Fraction = fraction, LerpTime = why == "fresh" and 0 or 0.4 })
+  state._inFrame = false
   state.scene = scene
   if okLock and okZoom then
     state.error = nil

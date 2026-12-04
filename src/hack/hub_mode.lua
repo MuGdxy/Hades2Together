@@ -1,6 +1,11 @@
 -- The Crossroads local mode on the authority (D068/D069, docs/research/hub-local.md
 -- §0, §2). Part of the Game class (hack/game.lua).
 --
+-- D122 closed-source engine necessity: Hades II loads Hub_Main directly through
+-- closed-source map load events (StartDeathLoop / DeathAreaRoomTransition) with
+-- no native state-sync hook; wrapping these entry points on the authority is the
+-- minimal engine boundary required to snapshot and commit pre-hub state.
+--
 -- While the authority's loaded room is a hub map and no sync point is running,
 -- the room is in local mode: every seat runs its own Crossroads in its own
 -- process (client/hub_local.lua), and the authority keeps the world and
