@@ -33,6 +33,7 @@ TEXT_SUFFIXES = {".html", ".css", ".js", ".json"}
 JS_FILES = [
     "assets/site.js",
     "assets/spoilers.js",
+    "launcher/launcher.js",
     "milestones/gallery.js",
     "tech/tech.js",
     "locales/en.js",

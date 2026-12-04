@@ -20,6 +20,7 @@
       <nav aria-label="" data-copy="navigation" data-attribute="aria-label">
         <a href="#showcase" data-copy="navShowcase"></a>
         <a href="#features" data-copy="navFeatures"></a>
+        <a href="./launcher/" data-launcher-link data-copy="navLauncher"></a>
         <a href="./tech/" data-tech-link data-copy="navTech"></a>
         <a href="#milestones" data-copy="navMilestones"></a>
         <a href="#download" data-copy="navDownload"></a>
@@ -241,6 +242,23 @@
         </div>
       </section>
 
+      <section id="launcher-guide" class="tech-banner" aria-labelledby="launcher-banner-title">
+        <div class="tech-banner-copy">
+          <p class="eyebrow" data-copy="launcherBannerLabel"></p>
+          <h2 id="launcher-banner-title" data-copy="launcherBannerTitle"></h2>
+          <p class="tech-banner-detail" data-copy="launcherBannerDetail"></p>
+          <div class="tech-tags">
+            <span class="tech-tag" data-copy="launcherTagGui"></span>
+            <span class="tech-tag" data-copy="launcherTagCli"></span>
+            <span class="tech-tag" data-copy="launcherTagPresets"></span>
+            <span class="tech-tag" data-copy="launcherTagRuntime"></span>
+          </div>
+        </div>
+        <div class="tech-banner-cta">
+          <a class="button button-primary" href="./launcher/" data-launcher-link data-copy="launcherBannerAction"></a>
+        </div>
+      </section>
+
       <section id="download" class="download" aria-labelledby="download-title">
         <div class="download-main">
           <p class="eyebrow" data-copy="downloadLabel"></p>
@@ -251,6 +269,7 @@
           </div>
           <div class="release-actions">
             <a id="installer-link" class="button button-primary" data-copy="downloadAction" hidden></a>
+            <a class="button button-secondary" href="./launcher/" data-launcher-link data-copy="launcherBannerAction"></a>
             <a class="button button-secondary" href="https://github.com/MuGdxy/Hades2Together/releases" target="_blank" rel="noopener noreferrer" data-copy="releasesAction"></a>
             <button type="button" id="milestones-entry" class="button button-secondary" data-open-milestones aria-haspopup="dialog" aria-controls="story-warning" data-copy="storyEntry" disabled></button>
           </div>

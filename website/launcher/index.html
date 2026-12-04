@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101613">
+  <title>Launcher Guide: GUI &amp; CLI Reference | Hades2Together</title>
+  <link rel="stylesheet" href="../assets/site.css?v=m0-5">
+  <link rel="stylesheet" href="./launcher.css?v=010-1">
+  <script type="module" src="./launcher.js?v=010-1"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-t="skip">Skip to content</a>
+
+  <header class="site-header">
+    <div class="frame header-inner">
+      <a class="brand" id="brand-link" href="../">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Hades2Together</span>
+      </a>
+      <nav aria-label="Launcher guide navigation">
+        <a id="nav-home-link" href="../" data-t="navHome">Downloads</a>
+        <a href="#workflows" data-t="navWorkflows">GUI × CLI Guide</a>
+        <a href="#cli-ref" data-t="navCliRef">CLI Reference</a>
+        <a id="nav-tech-link" href="../tech/" data-t="navTech">Tech</a>
+        <a id="nav-milestones-link" href="../milestones/" data-t="navMilestones">M0 Milestones</a>
+      </nav>
+      <div class="languages" role="group" aria-label="Language">
+        <button type="button" data-language="en" lang="en" aria-pressed="false">English</button>
+        <button type="button" data-language="zh-CN" lang="zh-CN" aria-pressed="false">简体中文</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="launcher-hero" aria-labelledby="launcher-title">
+      <div class="frame launcher-hero-inner">
+        <a class="back-link" id="back-link" href="../" data-t="back">Back to downloads</a>
+        <p class="eyebrow" data-t="heroEyebrow">V0.1.0 LAUNCHER · RUST + TAURI 2 · CLI-FIRST</p>
+        <h1 id="launcher-title" data-t="heroTitle">Launcher Guide: GUI Screenshots &amp; Matching CLI Commands</h1>
+        <p class="launcher-hero-desc" data-t="heroDesc"></p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="#workflows" data-t="heroWorkflowsCta">Browse 6 GUI × CLI Workflows</a>
+          <a class="button button-secondary" href="#cli-ref" data-t="heroRefCta">Full CLI Command Table</a>
+          <a class="button button-secondary" id="hero-download-link" href="../#download" data-t="heroDownloadCta">Go to Downloads</a>
+        </div>
+        <dl class="hero-stats">
+          <div>
+            <dt data-t="statBinValue">4.2 MB + 11.3 MB</dt>
+            <dd data-t="statBinLabel"></dd>
+          </div>
+          <div>
+            <dt data-t="statPlatformValue">Win / Deck / macOS</dt>
+            <dd data-t="statPlatformLabel"></dd>
+          </div>
+          <div>
+            <dt data-t="statPresetsValue">3 Built-in</dt>
+            <dd data-t="statPresetsLabel"></dd>
+          </div>
+          <div>
+            <dt data-t="statGuardValue">Exit 4 / Exit 5</dt>
+            <dd data-t="statGuardLabel"></dd>
+          </div>
+        </dl>
+        <div class="quick-jumps" aria-label="Jump to workflow">
+          <a class="jump-pill" href="#wf-room"><span class="jump-num">01</span><span data-t="jump1"></span></a>
+          <a class="jump-pill" href="#wf-presets"><span class="jump-num">02</span><span data-t="jump2"></span></a>
+          <a class="jump-pill" href="#wf-runtime"><span class="jump-num">03</span><span data-t="jump3"></span></a>
+          <a class="jump-pill" href="#wf-appearance"><span class="jump-num">04</span><span data-t="jump4"></span></a>
+          <a class="jump-pill" href="#wf-voice"><span class="jump-num">05</span><span data-t="jump5"></span></a>
+          <a class="jump-pill" href="#wf-bridge"><span class="jump-num">06</span><span data-t="jump6"></span></a>
+        </div>
+      </div>
+    </section>
+
+    <div class="frame launcher-body">
+      <section class="principle-grid" aria-label="Launcher architecture principles">
+        <article class="principle-card">
+          <p class="principle-tag" data-t="p1Tag"></p>
+          <h3 data-t="p1Title"></h3>
+          <p data-t="p1Body"></p>
+        </article>
+        <article class="principle-card">
+          <p class="principle-tag" data-t="p2Tag"></p>
+          <h3 data-t="p2Title"></h3>
+          <p data-t="p2Body"></p>
+        </article>
+        <article class="principle-card">
+          <p class="principle-tag" data-t="p3Tag"></p>
+          <h3 data-t="p3Title"></h3>
+          <p data-t="p3Body"></p>
+        </article>
+      </section>
+
+      <section id="workflows" class="workflow-list" aria-label="GUI and CLI step-by-step workflows">
+        <!-- 01. Room Host & Steam Invite -->
+        <article id="wf-room" class="workflow-card">
+          <div class="workflow-head">
+            <div class="workflow-title-group">
+              <span class="workflow-step" data-t="w1Step"></span>
+              <h2 data-t="w1Title"></h2>
+            </div>
+          </div>
+          <p class="workflow-desc" data-t="w1Desc"></p>
+          <div class="workflow-pair">
+            <div class="gui-pane">
+              <div class="pane-label">
+                <span data-t="guiPaneLabel"></span>
+                <span class="pane-sub" data-t="w1GuiSub"></span>
+              </div>
+              <figure class="shot-frame">
+                <img src="./screenshots/01-room-host.png" alt="Room Host GUI" data-alt-t="w1Alt" loading="lazy">
+                <span class="shot-zoom-badge" data-t="zoomHint"></span>
+              </figure>
+              <ul class="gui-notes">
+                <li data-t="w1Note1"></li>
+                <li data-t="w1Note2"></li>
+                <li data-t="w1Note3"></li>
+              </ul>
+            </div>
+            <div class="cli-pane">
+              <div class="pane-label">
+                <span data-t="cliPaneLabel"></span>
+                <span class="pane-sub">h2t room &lt;host|invite|join|parse-uri&gt;</span>
+              </div>
+              <div class="cli-box">
+                <div class="cli-box-bar">
+                  <span>PowerShell / Bash · Unix CLI</span>
+                  <button type="button" class="copy-btn">Copy</button>
+                </div>
+                <pre># 1. Host with headless authority + local client + AI guest (low-VRAM &amp; muted default)
+h2t room host --mode steam --with-client --with-ai --dry-run --json
+
+# 2. Generate shareable Steam &amp; h2t:// invite URIs
+h2t room invite --mode steam --lobby-id 109775241000000001 --host-steam-id 76561198000000001
+
+# 3. Validate a friend's invite link &amp; build join launch plan
+h2t room parse-uri "steam://joinlobby/1145350/109775241000000001/76561198000000001"
+h2t room join --uri "steam://joinlobby/1145350/109775241000000001/76561198000000001" --dry-run</pre>
+              </div>
+              <p class="cli-tip" data-t="w1Tip"></p>
+            </div>
+          </div>
+        </article>
+
+        <!-- 02. 3 Built-in AI Presets -->
+        <article id="wf-presets" class="workflow-card">
+          <div class="workflow-head">
+            <div class="workflow-title-group">
+              <span class="workflow-step" data-t="w2Step"></span>
+              <h2 data-t="w2Title"></h2>
+            </div>
+          </div>
+          <p class="workflow-desc" data-t="w2Desc"></p>
+          <div class="workflow-pair">
+            <div class="gui-pane">
+              <div class="pane-label">
+                <span data-t="guiPaneLabel"></span>
+                <span class="pane-sub" data-t="w2GuiSub"></span>
+              </div>
+              <figure class="shot-frame">
+                <img src="./screenshots/02-agent-presets.png" alt="AI Presets GUI" data-alt-t="w2Alt" loading="lazy">
+                <span class="shot-zoom-badge" data-t="zoomHint"></span>
+              </figure>
+              <ul class="gui-notes">
+                <li data-t="w2Note1"></li>
+                <li data-t="w2Note2"></li>
+                <li data-t="w2Note3"></li>
+              </ul>
+            </div>
+            <div class="cli-pane">
+              <div class="pane-label">
+                <span data-t="cliPaneLabel"></span>
+                <span class="pane-sub">h2t agent &lt;presets|launch-plan&gt;</span>
+              </div>
+              <div class="cli-box">
+                <div class="cli-box-bar">
+                  <span>PowerShell / Bash · Unix CLI</span>
+                  <button type="button" class="copy-btn">Copy</button>
+                </div>
+                <pre># List all 3 built-in presets (guide-newcomer / guide-veteran / rookie)
+h2t agent presets list --json
+
+# Inspect or export a preset to Markdown for custom prompt editing
+h2t agent presets show guide-veteran
+h2t agent presets export rookie --out ./my-rookie.md --format md
+
+# Generate an AI teammate launch plan (default low-VRAM &amp; silent)
+h2t agent launch-plan --preset guide-newcomer --json
+
+# Streamer mode: high graphics + game audio enabled
+h2t agent launch-plan --preset guide-veteran --ai-high-graphics --ai-audio --json</pre>
+              </div>
+              <p class="cli-tip" data-t="w2Tip"></p>
+            </div>
+          </div>
+        </article>
+
+        <!-- 03. On-demand Antigravity Runtime Prompt -->
+        <article id="wf-runtime" class="workflow-card">
+          <div class="workflow-head">
+            <div class="workflow-title-group">
+              <span class="workflow-step" data-t="w3Step"></span>
+              <h2 data-t="w3Title"></h2>
+            </div>
+          </div>
+          <p class="workflow-desc" data-t="w3Desc"></p>
+          <div class="workflow-pair">
+            <div class="gui-pane">
+              <div class="pane-label">
+                <span data-t="guiPaneLabel"></span>
+                <span class="pane-sub" data-t="w3GuiSub"></span>
+              </div>
+              <figure class="shot-frame">
+                <img src="./screenshots/03-antigravity-modal.png" alt="Antigravity Install Prompt GUI" data-alt-t="w3Alt" loading="lazy">
+                <span class="shot-zoom-badge" data-t="zoomHint"></span>
+              </figure>
+              <ul class="gui-notes">
+                <li data-t="w3Note1"></li>
+                <li data-t="w3Note2"></li>
+                <li data-t="w3Note3"></li>
+              </ul>
+            </div>
+            <div class="cli-pane">
+              <div class="pane-label">
+                <span data-t="cliPaneLabel"></span>
+                <span class="pane-sub">h2t agent runtime &lt;check|install&gt;</span>
+              </div>
+              <div class="cli-box">
+                <div class="cli-box-bar">
+                  <span>PowerShell / Bash · Consent-Gated</span>
+                  <button type="button" class="copy-btn">Copy</button>
+                </div>
+                <pre># 1. Probe installed Agent CLIs (antigravity/agy, claude, codex)
+h2t agent runtime check --json
+
+# 2. Without --yes: refuses silent download (exit code 5, awaiting_confirmation)
+h2t agent runtime install --runtime antigravity --json
+
+# 3. Preview official installer plan without downloading
+h2t agent runtime install --runtime antigravity --yes --dry-run --json
+
+# 4. Execute official download &amp; install after explicit user consent
+h2t agent runtime install --runtime antigravity --yes</pre>
+              </div>
+              <p class="cli-tip" data-t="w3Tip"></p>
+            </div>
+          </div>
+        </article>
+
+        <!-- 04. D120 Costumes & Outlines -->
+        <article id="wf-appearance" class="workflow-card">
+          <div class="workflow-head">
+            <div class="workflow-title-group">
+              <span class="workflow-step" data-t="w4Step"></span>
+              <h2 data-t="w4Title"></h2>
+            </div>
+          </div>
+          <p class="workflow-desc" data-t="w4Desc"></p>
+          <div class="workflow-pair">
+            <div class="gui-pane">
+              <div class="pane-label">
+                <span data-t="guiPaneLabel"></span>
+                <span class="pane-sub" data-t="w4GuiSub"></span>
+              </div>
+              <figure class="shot-frame">
+                <img src="./screenshots/04-appearance.png" alt="D120 Appearance GUI" data-alt-t="w4Alt" loading="lazy">
+                <span class="shot-zoom-badge" data-t="zoomHint"></span>
+              </figure>
+              <ul class="gui-notes">
+                <li data-t="w4Note1"></li>
+                <li data-t="w4Note2"></li>
+                <li data-t="w4Note3"></li>
+              </ul>
+            </div>
+            <div class="cli-pane">
+              <div class="pane-label">
+                <span data-t="cliPaneLabel"></span>
+                <span class="pane-sub">h2t appearance &lt;list|set&gt;</span>
+              </div>
+              <div class="cli-box">
+                <div class="cli-box-bar">
+                  <span>PowerShell / Bash · D120 Looks</span>
+                  <button type="button" class="copy-btn">Copy</button>
+                </div>
+                <pre># List all 9 retail costumes, 8 outline tints, and 8-seat defaults
+h2t appearance list --json
+
+# Equip Arachne Azure dress (arachne_b) + ice outline + seat foot ring
+h2t appearance set --costume arachne_b --tint ice --seat-ring true
+
+# Or specify any custom hex outline tint (#RRGGBB)
+h2t appearance set --costume arachne_d --tint "#C084FC" --seat-ring true</pre>
+              </div>
+              <p class="cli-tip" data-t="w4Tip"></p>
+            </div>
+          </div>
+        </article>
+
+        <!-- 05. D114 Open Voice Packs -->
+        <article id="wf-voice" class="workflow-card">
+          <div class="workflow-head">
+            <div class="workflow-title-group">
+              <span class="workflow-step" data-t="w5Step"></span>
+              <h2 data-t="w5Title"></h2>
+            </div>
+          </div>
+          <p class="workflow-desc" data-t="w5Desc"></p>
+          <div class="workflow-pair">
+            <div class="gui-pane">
+              <div class="pane-label">
+                <span data-t="guiPaneLabel"></span>
+                <span class="pane-sub" data-t="w5GuiSub"></span>
+              </div>
+              <figure class="shot-frame">
+                <img src="./screenshots/05-voice-packs.png" alt="D114 Open Voice Packs GUI" data-alt-t="w5Alt" loading="lazy">
+                <span class="shot-zoom-badge" data-t="zoomHint"></span>
+              </figure>
+              <ul class="gui-notes">
+                <li data-t="w5Note1"></li>
+                <li data-t="w5Note2"></li>
+                <li data-t="w5Note3"></li>
+              </ul>
+            </div>
+            <div class="cli-pane">
+              <div class="pane-label">
+                <span data-t="cliPaneLabel"></span>
+                <span class="pane-sub">h2t voice &lt;list|validate|import|fetch|equip&gt;</span>
+              </div>
+              <div class="cli-box">
+                <div class="cli-box-bar">
+                  <span>PowerShell / Bash · h2t-voice-prompt-v1</span>
+                  <button type="button" class="copy-btn">Copy</button>
+                </div>
+                <pre># List all built-in official &amp; installed community voice packs
+h2t voice list --json
+
+# Validate a custom *.voice.json schema &amp; deterministic SHA-256 voiceHash
+h2t voice validate ./custom.voice.json --json
+
+# Fetch a community voice pack from HTTPS / GitHub Release (Zip-Slip guarded)
+h2t voice fetch https://github.com/org/repo/blob/main/my.voice.json --json
+
+# Equip a voice pack and choose local TTS playback policy
+h2t voice equip starlight_catgirl --playback-mode agents_only</pre>
+              </div>
+              <p class="cli-tip" data-t="w5Tip"></p>
+            </div>
+          </div>
+        </article>
+
+        <!-- 06. D113 Memory & D121 Debug-to-PR -->
+        <article id="wf-bridge" class="workflow-card">
+          <div class="workflow-head">
+            <div class="workflow-title-group">
+              <span class="workflow-step" data-t="w6Step"></span>
+              <h2 data-t="w6Title"></h2>
+            </div>
+          </div>
+          <p class="workflow-desc" data-t="w6Desc"></p>
+          <div class="workflow-pair">
+            <div class="gui-pane">
+              <div class="pane-label">
+                <span data-t="guiPaneLabel"></span>
+                <span class="pane-sub" data-t="w6GuiSub"></span>
+              </div>
+              <figure class="shot-frame">
+                <img src="./screenshots/06-memory-debug.png" alt="Memory and Debug-to-PR GUI" data-alt-t="w6Alt" loading="lazy">
+                <span class="shot-zoom-badge" data-t="zoomHint"></span>
+              </figure>
+              <ul class="gui-notes">
+                <li data-t="w6Note1"></li>
+                <li data-t="w6Note2"></li>
+                <li data-t="w6Note3"></li>
+              </ul>
+            </div>
+            <div class="cli-pane">
+              <div class="pane-label">
+                <span data-t="cliPaneLabel"></span>
+                <span class="pane-sub">h2t memory / h2t debug</span>
+              </div>
+              <div class="cli-box">
+                <div class="cli-box-bar">
+                  <span>PowerShell / Bash · D113 + D121 Bridges</span>
+                  <button type="button" class="copy-btn">Copy</button>
+                </div>
+                <pre># D113 Long-Term Memory: inspect, backup/restore Zip, push Git PR branch
+h2t memory status --dir ./mem --json
+h2t memory export --dir ./mem --out ./memory-backup.zip
+h2t memory import ./memory-backup.zip --dir ./mem --mode merge
+h2t memory push-pr --dir ./mem --base-branch main
+
+# D121 Debug-to-PR: player profile (default: asks repair &amp; upload consent; offline .patch fallback)
+h2t debug report --profile player --report "Erebus exit vote stuck" --dry-run --json
+
+# D121 Debug-to-PR: developer profile (zero-prompt isolated autofix + Draft PR)
+h2t debug report --profile developer --mode autofix-pr --upload yes --report "..."</pre>
+              </div>
+              <p class="cli-tip" data-t="w6Tip"></p>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- Complete CLI Reference Matrix -->
+      <section id="cli-ref" class="ref-section" aria-labelledby="ref-title">
+        <p class="eyebrow" data-t="refEyebrow"></p>
+        <h2 id="ref-title" data-t="refTitle"></h2>
+        <p class="section-intro" data-t="refIntro"></p>
+
+        <div class="ref-table-wrap">
+          <table class="ref-table">
+            <thead>
+              <tr>
+                <th data-t="thGroup"></th>
+                <th data-t="thSub"></th>
+                <th data-t="thPurpose"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>h2t env</code></td>
+                <td><code>detect</code></td>
+                <td data-t="rEnv"></td>
+              </tr>
+              <tr>
+                <td><code>h2t config</code></td>
+                <td><code>show</code> · <code>init</code> · <code>set</code></td>
+                <td data-t="rConfig"></td>
+              </tr>
+              <tr>
+                <td><code>h2t room</code></td>
+                <td><code>host</code> · <code>join</code> · <code>invite</code> · <code>parse-uri</code></td>
+                <td data-t="rRoom"></td>
+              </tr>
+              <tr>
+                <td><code>h2t agent</code></td>
+                <td><code>presets</code> · <code>runtime</code> · <code>launch-plan</code></td>
+                <td data-t="rAgent"></td>
+              </tr>
+              <tr>
+                <td><code>h2t appearance</code></td>
+                <td><code>list</code> · <code>set</code></td>
+                <td data-t="rApp"></td>
+              </tr>
+              <tr>
+                <td><code>h2t voice</code></td>
+                <td><code>list</code> · <code>validate</code> · <code>import</code> · <code>fetch</code> · <code>equip</code></td>
+                <td data-t="rVoice"></td>
+              </tr>
+              <tr>
+                <td><code>h2t memory</code></td>
+                <td><code>status</code> · <code>export</code> · <code>import</code> · <code>push-pr</code></td>
+                <td data-t="rMem"></td>
+              </tr>
+              <tr>
+                <td><code>h2t debug</code></td>
+                <td><code>report</code></td>
+                <td data-t="rDbg"></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="exit-grid">
+          <div class="exit-pill">
+            <strong data-t="ex0Title"></strong>
+            <span data-t="ex0Desc"></span>
+          </div>
+          <div class="exit-pill">
+            <strong data-t="ex2Title"></strong>
+            <span data-t="ex2Desc"></span>
+          </div>
+          <div class="exit-pill">
+            <strong data-t="ex4Title"></strong>
+            <span data-t="ex4Desc"></span>
+          </div>
+          <div class="exit-pill">
+            <strong data-t="ex5Title"></strong>
+            <span data-t="ex5Desc"></span>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="frame footer-inner">
+      <p data-t="footer"></p>
+      <div class="footer-links">
+        <a href="https://github.com/MuGdxy/Hades2Together" target="_blank" rel="noopener noreferrer" data-t="sourceAction"></a>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="shot-lightbox" class="shot-lightbox" aria-labelledby="shot-lightbox-title">
+    <div class="shot-lightbox-head">
+      <h3 id="shot-lightbox-title" class="shot-lightbox-title"></h3>
+      <button type="button" id="shot-lightbox-close" class="button button-secondary" data-t="closeBtn">Close</button>
+    </div>
+    <img id="shot-lightbox-img" src="" alt="">
+  </dialog>
+</body>
+</html>

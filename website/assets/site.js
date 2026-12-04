@@ -21,6 +21,7 @@ const releaseDetail = document.querySelector("#release-detail");
 const installerLink = document.querySelector("#installer-link");
 const storyTriggers = document.querySelectorAll("[data-open-milestones]");
 const techLinks = document.querySelectorAll("[data-tech-link]");
+const launcherLinks = document.querySelectorAll("[data-launcher-link]");
 const storyWarning = document.querySelector("#story-warning");
 const showcaseVideo = document.querySelector("#showcase-video");
 const showcaseVideoLink = document.querySelector("#showcase-video-link");
@@ -152,6 +153,11 @@ function renderLanguage() {
   const techHref = `./tech/${buildStateHash({ lang: language })}`;
   for (const anchor of techLinks) {
     anchor.href = techHref;
+  }
+
+  const launcherHref = `./launcher/${buildStateHash({ lang: language })}`;
+  for (const anchor of launcherLinks) {
+    anchor.href = launcherHref;
   }
 
   renderRelease();
