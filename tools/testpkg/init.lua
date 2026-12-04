@@ -29,6 +29,7 @@ local Fault = import("test/fault.lua")
 local Bossmp = import("test/bossmp.lua")
 local SerialTrace = import("test/serialtrace.lua")
 local PresDemo = import("test/pres_demo.lua")
+local SeatNavCmd = import("test/seatnav.lua")
 
 local TestPackage = {}
 
@@ -73,6 +74,7 @@ function TestPackage.install(candidate)
   Console.extend("bossmp", Bossmp.bossmp)
   Console.extend("serialtrace", SerialTrace.console)
   Console.extend("presdemo", PresDemo.cmd)
+  Console.extend("seatnav", SeatNavCmd.cmd)
   -- A guest: the gate state (its hook registry) for the guest trace, captured
   -- each frame (Gate.watchFollow runs every frame with it, client/guest.lua).
   local Gate = candidate.Gate
