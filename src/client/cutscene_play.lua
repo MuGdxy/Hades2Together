@@ -172,30 +172,39 @@ local function safeWait(g, task, dur, unmodified)
 end
 
 -- Resolves stock data for an "interstitial" cue.
--- D136 F2: never silently fall back to RunIntroData[1] when cue.tbl or key/idx
--- is absent/unmatched; record an explicit fallback and return nil so the caller
--- fails loudly instead of silently replaying the wrong interstitial.
+-- D136 F2 + R13-3: never silently fall back to RunIntroData[1] when cue.tbl or
+-- key/idx is absent/unmatched; always return a concrete deep copy via
+-- UiHelper.readOnlyProxy so retail UIPresentation.lua:259 writes (`Animations[1].Id`)
+-- never mutate shared global RunIntroData / GameOutroData / QuestData tables.
 function CutscenePlay.resolveInterstitial(g, cue, st)
   if type(g) ~= "table" or type(cue) ~= "table" then return nil end
   local bucket = type(st) == "table" and (st.fallbacks or Fallback.newBucket()) or nil
   if type(st) == "table" then st.fallbacks = bucket end
   if cue.tbl == "RunIntroData" and type(g.RunIntroData) == "table" then
-    if cue.idx and type(g.RunIntroData[cue.idx]) == "table" then return g.RunIntroData[cue.idx] end
+    if cue.idx and type(g.RunIntroData[cue.idx]) == "table" then
+      return UiHelper.readOnlyProxy(g.RunIntroData[cue.idx], {})
+    end
     if cue.key then
       for _, entry in ipairs(g.RunIntroData) do
-        if type(entry) == "table" and entry.Header == cue.key then return entry end
+        if type(entry) == "table" and entry.Header == cue.key then
+          return UiHelper.readOnlyProxy(entry, {})
+        end
       end
     end
     recordFallback(st, "interstitial_entry_missing",
       ("tbl=RunIntroData idx=%s key=%s"):format(tostring(cue.idx), tostring(cue.key)))
     return nil
   elseif cue.tbl == "GameOutroData" and type(g.GameOutroData) == "table" then
-    if cue.key and type(g.GameOutroData[cue.key]) == "table" then return g.GameOutroData[cue.key] end
+    if cue.key and type(g.GameOutroData[cue.key]) == "table" then
+      return UiHelper.readOnlyProxy(g.GameOutroData[cue.key], {})
+    end
     recordFallback(st, "interstitial_entry_missing", "tbl=GameOutroData key=" .. tostring(cue.key))
     return nil
   elseif cue.tbl == "QuestData" and type(g.QuestData) == "table" then
     local q = cue.key and g.QuestData[cue.key]
-    if type(q) == "table" and type(q.InterstitialData) == "table" then return q.InterstitialData end
+    if type(q) == "table" and type(q.InterstitialData) == "table" then
+      return UiHelper.readOnlyProxy(q.InterstitialData, {})
+    end
     recordFallback(st, "interstitial_entry_missing", "tbl=QuestData key=" .. tostring(cue.key))
     return nil
   end
@@ -204,7 +213,7 @@ function CutscenePlay.resolveInterstitial(g, cue, st)
   return nil
 end
 
--- Resolves stock BiomeMapPresentation args for a "biome_map" cue.
+-- Resolves stock BiomeMapPresentation args for a "biome_map" cue (deep-copied, R13-3).
 function CutscenePlay.resolveBiomeMap(g, cue)
   if type(g) ~= "table" or type(cue) ~= "table" then return nil end
   local rooms = type(g.RoomData) == "table" and g.RoomData or nil
@@ -226,23 +235,23 @@ function CutscenePlay.resolveBiomeMap(g, cue)
   end
   if cue.key and rooms[cue.key] then
     local found = fromRoom(rooms[cue.key])
-    if found then return found end
+    if type(found) == "table" then return UiHelper.readOnlyProxy(found, {}) end
   end
   for _, roomData in pairs(rooms) do
     local found = fromRoom(roomData)
-    if found then return found end
+    if type(found) == "table" then return UiHelper.readOnlyProxy(found, {}) end
   end
   return nil
 end
 
--- Resolves PresentationFunctionArgs for HubPostCreditsStartPresentation from HubRoomData.Hub_Main.
+-- Resolves PresentationFunctionArgs for HubPostCreditsStartPresentation from HubRoomData.Hub_Main (deep-copied, R13-3).
 local function resolveHubPostCreditsArgs(g)
   local hub = type(g) == "table" and type(g.HubRoomData) == "table" and g.HubRoomData.Hub_Main or nil
   local events = type(hub) == "table" and hub.OnLoadEvents or nil
   for _, ev in ipairs(type(events) == "table" and events or {}) do
     if type(ev) == "table" and type(ev.Args) == "table"
       and ev.Args.PresentationFunctionName == "HubPostCreditsStartPresentation" then
-      return ev.Args.PresentationFunctionArgs
+      return UiHelper.readOnlyProxy(ev.Args.PresentationFunctionArgs, {})
     end
   end
   return {}
@@ -497,10 +506,10 @@ local function playInterstitial(g, cue, task, st)
   g.ScreenAnchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors or {}
 
   task.cleanup = function(game, t)
-    if type(game.SessionMapState) == "table" then game.SessionMapState.PlayingInterstitial = nil end
-    call(game, "ResumeMusic")
-    call(game, "ToggleCombatControl", { "AdvancedTooltip" }, true, "Interstitial")
-    call(game, "RemoveInputBlock", { Name = "ShowingInterstitial" })
+    -- D136 S1 / R13-2: RunInterstitialPresentation runs inside isolated
+    -- SessionMapState / AudioState with PauseMusic/ResumeMusic/input locks
+    -- blocked; cleanup must NEVER clear external SessionMapState.PlayingInterstitial
+    -- or call ResumeMusic() on externally paused background tracks!
     call(game, "UnblockCombatUI", "ShowingInterstitial")
     resetCutsceneVisuals(game, nil, {
       anchors = { "Interstitial" },
@@ -769,6 +778,8 @@ makePresentationGuards = function(g, task, extraOverrides)
     StopSpeech = ownedSoundStop,
     PauseSound = ownedSoundCtrl,
     ResumeSound = ownedSoundCtrl,
+    PauseMusic = false,
+    ResumeMusic = false,
     SetSoundCueValue = ownedSoundCtrl,
     SetVolume = ownedSoundCtrl,
     -- D136 S1 / R7-4 + R8-1 + R9-1 + R9-2: Block all input, combat, invulnerability,
@@ -1063,6 +1074,14 @@ local function readInitialSpeed(g, heroId, st)
   return nil
 end
 
+local function makeHubScopedOverrides(g, task)
+  local hubOverrides = makePresentationGuards(g, task)
+  -- Hub respawn runs in local Crossroads mode where stock StartDeathLoopPresentation
+  -- legitimately toggles hero Speed / CollideWithObstacles during the wake-up walk.
+  hubOverrides.SetUnitProperty = nil
+  return hubOverrides
+end
+
 local function playHubRespawn(g, cue, task, st)
   local _, heroId = currentHero(g)
   local initialSpeed = readInitialSpeed(g, heroId, st)
@@ -1071,13 +1090,9 @@ local function playHubRespawn(g, cue, task, st)
   local retail = task.retailFn or g[fnName]
   if type(retail) == "function" then
     local runProxy = UiHelper.readOnlyProxy(g.CurrentRun, {})
-    local hubOverrides = makePresentationGuards(g, task)
-    -- Hub respawn runs in local Crossroads mode where stock StartDeathLoopPresentation
-    -- legitimately toggles hero Speed / CollideWithObstacles during the wake-up walk.
-    hubOverrides.SetUnitProperty = nil
     local ok, err = UiHelper.runWithScopedGlobals(g, buildCutsceneGlobalViews(g, {
       CurrentRun = runProxy,
-    }), hubOverrides, function()
+    }), makeHubScopedOverrides(g, task), function()
       if cue.op == "hub_post_credits" then
         retail(runProxy, resolveHubPostCreditsArgs(g))
       else
@@ -1433,7 +1448,24 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
     st.tasks[co] = task
     task.ownedCos[co] = true
   end
-  local results = table.pack(pcall(nextFn, ...))
+  -- D136 S1 / R13-1 + R13-3: share the exact same isolated global views,
+  -- ownership guards, and deep-copied table arguments as playHubRespawn so
+  -- mode=local retail Hub_Main entry hooks never leak AudioState/ScreenAnchors
+  -- or mutate caller data tables.
+  local callArgs = table.pack(...)
+  for i = 1, callArgs.n do
+    if type(callArgs[i]) == "table" then
+      callArgs[i] = UiHelper.readOnlyProxy(callArgs[i], {})
+    end
+  end
+  local results = table.pack(UiHelper.runWithScopedGlobals(
+    g,
+    buildCutsceneGlobalViews(g),
+    makeHubScopedOverrides(g, task),
+    function()
+      return nextFn(table.unpack(callArgs, 1, callArgs.n))
+    end
+  ))
   task.finished = true
   if co then
     task.ownedCos[co] = nil
@@ -1443,8 +1475,9 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
     finishTask(st, g, task, true, nil, st.sendCutscene)
     return table.unpack(results, 2, results.n)
   else
-    finishTask(st, g, task, false, results[2], st.sendCutscene)
-    if task.cancelled or results[2] == CANCEL_SENTINEL or (isHubOp(op) and g.CurrentHubRoom == nil) then return nil end
+    local errVal = (results[2] == UiHelper.CANCEL_SENTINEL) and CANCEL_SENTINEL or results[2]
+    finishTask(st, g, task, false, errVal, st.sendCutscene)
+    if task.cancelled or errVal == CANCEL_SENTINEL or (isHubOp(op) and g.CurrentHubRoom == nil) then return nil end
     error(results[2], 0)
   end
 end

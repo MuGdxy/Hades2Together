@@ -3063,6 +3063,234 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
       eq(gFailClosed.ScreenAnchors.DeathFxFront, extAnchor, "R12-2(b): external component anchor preserved")
       eq(gFailClosed.ScreenAnchors.Interstitial, 96002, "R12-2(b): external scalar anchor preserved")
     end
+
+    -- (r) Round 14 R13-1: mode=local retail Hub_Main hooks (onRetailHubPresentation) share the
+    -- exact same runWithScopedGlobals + buildCutsceneGlobalViews + makeHubScopedOverrides isolation
+    -- as playHubRespawn! Covers StartDeathLoopPresentation & HubPostCreditsStartPresentation
+    -- across BOTH normal completion and mid-wait cancel (4 paths).
+    for _, fnName in ipairs({ "StartDeathLoopPresentation", "HubPostCreditsStartPresentation" }) do
+      for _, mode in ipairs({ "complete", "cancel" }) do
+        local playing = { [79002] = true }
+        local stopped = {}
+        local pendingCo = nil
+        local realAudio = {}
+        local realArgs = { PortraitArgs = { Tag = "orig" } }
+        local gR131 = {
+          CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+          CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+          SessionState = { MapLoads = 55 },
+          AudioState = realAudio,
+          ScreenAnchors = {},
+          GetUnitDataValue = function() return 540 end,
+        }
+        gR131.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+        gR131.wait = function() pendingCo = assert(coroutine.running()); coroutine.yield() end
+        gR131.waitUnmodified = gR131.wait
+        gR131.waitUntil = function() coroutine.yield() end
+        gR131.killTaggedThreads = function() end
+        gR131.killWaitUntilThreads = function() end
+        gR131.notifyExistingWaiters = function() end
+        gR131.PlaySound = function() playing[87000] = true; return 87000 end
+        gR131.StopSound = function(args)
+          if type(args) == "table" and args.Id then
+            stopped[args.Id] = (stopped[args.Id] or 0) + 1
+            playing[args.Id] = false
+          end
+        end
+        gR131.IdExists = function() return false end
+        for _, noopFn in ipairs({ "SetUnitProperty", "SetCameraClamp", "UnzeroMouseTether",
+          "FadeIn", "AdjustColorGrading", "AdjustFullscreenBloom", "SetColor", "SetAlpha",
+          "SetAnimation", "PanCamera", "LockCamera", "ShowCombatUI" }) do
+          gR131[noopFn] = function() end
+        end
+        local retailBody = function(_, pArgs)
+          local sid = gR131.PlaySound({ Name = "/Music/HubRespawn" })
+          gR131.AudioState.RespawnSoundId = sid
+          gR131.AudioState.PostCreditsMusicId = sid
+          if type(pArgs) == "table" and type(pArgs.PortraitArgs) == "table" then
+            pArgs.PortraitArgs.Tag = "mutated_in_retail_hub"
+          end
+          gR131.wait(0.01)
+        end
+        gR131.StartDeathLoopPresentation = retailBody
+        gR131.HubPostCreditsStartPresentation = retailBody
+
+        local gateR131 = Gate.new()
+        Gate.install(gateR131, gR131, "load")
+        Gate.setMode(gateR131, gR131, "local")
+        local cpR131 = CutscenePlay.new()
+        CutscenePlay.attach(gateR131, gR131, cpR131)
+
+        -- Invoke retail Hub entry directly through Hooks in mode=local!
+        gR131.thread(function()
+          gR131[fnName](gR131.CurrentRun, realArgs)
+        end)
+        -- During first wait yield: real AudioState MUST NOT be polluted by 87000!
+        eq(realAudio.PostCreditsMusicId, nil, "R13-1 (" .. fnName .. "/" .. mode .. "): real PostCreditsMusicId nil during wait")
+        eq(realAudio.RespawnSoundId, nil, "R13-1 (" .. fnName .. "/" .. mode .. "): real RespawnSoundId nil during wait")
+        -- External code now writes RespawnSoundId = 79002 while yielded!
+        realAudio.RespawnSoundId = 79002
+
+        if mode == "complete" then
+          assert(pendingCo and coroutine.resume(pendingCo))
+          eq(cpR131.completed, 1)
+        else
+          CutscenePlay.cancel(cpR131, gR131, "skipped")
+          eq(cpR131.cancelled, 1)
+        end
+        eq(cpR131.errors, 0, "R13-1 (" .. fnName .. "/" .. mode .. "): zero errors")
+        eq(stopped[79002] or 0, 0, "R13-1 (" .. fnName .. "/" .. mode .. "): external 79002 stopped 0 times")
+        eq(playing[79002], true, "R13-1 (" .. fnName .. "/" .. mode .. "): external 79002 still playing")
+        eq(realAudio.RespawnSoundId, 79002, "R13-1 (" .. fnName .. "/" .. mode .. "): real RespawnSoundId 79002 preserved")
+        eq(realAudio.PostCreditsMusicId, nil, "R13-1 (" .. fnName .. "/" .. mode .. "): real PostCreditsMusicId stays nil")
+        eq(realArgs.PortraitArgs.Tag, "orig", "R13-1/R13-3: caller table argument never mutated")
+        eq(stopped[87000] or 0, 1, "R13-1 (" .. fnName .. "/" .. mode .. "): own hub sound 87000 stopped strictly once")
+        eq(playing[87000], false)
+        Gate.uninstall(gateR131, gR131)
+      end
+    end
+
+    -- (s) Round 14 R13-2 & R13-3: RunInterstitialPresentation (UIData.lua:2283-2314 + UIPresentation.lua:259)
+    -- MUST NOT resume externally paused music (79002), MUST NOT clear external SessionMapState.PlayingInterstitial,
+    -- and MUST NOT mutate global RunIntroData[1].Animations[1].Id or QuestData.InterstitialData!
+    for _, case in ipairs({
+      { tbl = "RunIntroData", idx = 1, key = "Intro_Hades", mode = "complete" },
+      { tbl = "RunIntroData", idx = 1, key = "Intro_Hades", mode = "cancel" },
+      { tbl = "QuestData", key = "QuestTest", mode = "complete" },
+    }) do
+      local musicPaused = true
+      local resumeSound79002 = 0
+      local pendingCo = nil
+      local nextObs = 9101
+      local destroyed = {}
+      local realSms = {}
+      local realIntroEntry = { Header = "Intro_Hades", Animations = { { Name = "IntroAnim" } } }
+      local realQuestInter = { Header = "QuestHdr", Animations = { { Name = "QuestAnim" } } }
+      local gR132 = {
+        CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "F_Opening01" } },
+        GameState = { TextLinesRecord = {} },
+        SessionMapState = realSms,
+        AudioState = { MusicId = 79002 },
+        ScreenAnchors = {},
+        RunIntroData = { realIntroEntry },
+        QuestData = { QuestTest = { InterstitialData = realQuestInter } },
+      }
+      gR132.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+      gR132.wait = function() pendingCo = assert(coroutine.running()); coroutine.yield() end
+      gR132.waitUnmodified = gR132.wait
+      gR132.waitUntil = function() coroutine.yield() end
+      gR132.killTaggedThreads = function() end
+      gR132.killWaitUntilThreads = function() end
+      gR132.CreateScreenObstacle = function() nextObs = nextObs + 1; return nextObs end
+      gR132.IdExists = function() return true end
+      gR132.Destroy = function(args)
+        if type(args) == "table" and args.Id then destroyed[args.Id] = (destroyed[args.Id] or 0) + 1 end
+      end
+      gR132.PauseMusic = function() musicPaused = true end
+      gR132.ResumeMusic = function()
+        musicPaused = false
+        resumeSound79002 = resumeSound79002 + 1
+      end
+      for _, noopFn in ipairs({ "FadeIn", "FadeOut", "AltAspectRatioFramesShow", "AltAspectRatioFramesHide",
+        "UnblockCombatUI", "ShowCombatUI", "ToggleCombatControl", "AddInputBlock", "RemoveInputBlock",
+        "StopSpeech" }) do
+        gR132[noopFn] = function() end
+      end
+      local createdAnimId = nil
+      gR132.RunInterstitialPresentation = function(data)
+        gR132.SessionMapState.PlayingInterstitial = true
+        gR132.PauseMusic()
+        -- Retail UIPresentation.lua:259 writes AnimationData.Id = CreateScreenObstacle(...) directly onto `data`!
+        createdAnimId = gR132.CreateScreenObstacle({ Name = "BlankObstacle" })
+        data.Animations[1].Id = createdAnimId
+        gR132.wait(1.0, "RunInterstitial")
+        gR132.Destroy({ Id = data.Animations[1].Id })
+        gR132.ResumeMusic()
+        gR132.SessionMapState.PlayingInterstitial = nil
+      end
+
+      local gateR132 = Gate.new()
+      local cpR132 = CutscenePlay.new()
+      CutscenePlay.attach(gateR132, gR132, cpR132)
+      CutscenePlay.update(cpR132, gR132, {
+        id = 132,
+        cue = { op = "interstitial", tbl = case.tbl, idx = case.idx, key = case.key, allowSkip = true },
+      }, 1, function() end, 1)
+
+      -- Checkpoint 1 (first update, while yielded): shared global data tables MUST NOT be mutated!
+      eq(realIntroEntry.Animations[1].Id, nil, "R13-3 (" .. case.tbl .. "/" .. case.mode .. "): RunIntroData untouched on first update")
+      eq(realQuestInter.Animations[1].Id, nil, "R13-3 (" .. case.tbl .. "/" .. case.mode .. "): QuestData untouched on first update")
+      -- External code sets SessionMapState.PlayingInterstitial = true while yielded!
+      realSms.PlayingInterstitial = true
+
+      if case.mode == "complete" then
+        assert(pendingCo and coroutine.resume(pendingCo))
+        eq(cpR132.completed, 1)
+      else
+        CutscenePlay.cancel(cpR132, gR132, "skipped")
+        eq(cpR132.cancelled, 1)
+      end
+      eq(cpR132.errors, 0, "R13-2/R13-3 (" .. case.tbl .. "/" .. case.mode .. "): zero errors")
+      eq(resumeSound79002, 0, "R13-2 (" .. case.tbl .. "/" .. case.mode .. "): ResumeMusic / ResumeSound(79002) == 0")
+      eq(musicPaused, true, "R13-2 (" .. case.tbl .. "/" .. case.mode .. "): external MusicPaused remains true")
+      eq(realSms.PlayingInterstitial, true, "R13-2 (" .. case.tbl .. "/" .. case.mode .. "): external SessionMapState.PlayingInterstitial preserved")
+      eq(realIntroEntry.Animations[1].Id, nil, "R13-3 (" .. case.tbl .. "/" .. case.mode .. "): RunIntroData[1].Animations[1].Id stays nil")
+      eq(realQuestInter.Animations[1].Id, nil, "R13-3 (" .. case.tbl .. "/" .. case.mode .. "): QuestData.InterstitialData stays clean")
+      ok((destroyed[createdAnimId] or 0) >= 1, "R13-2/R13-3: presentation's own interstitial obstacle destroyed")
+    end
+
+    -- (t) Round 14 R13-4: Synchronous thread(child) after parent mutates scalar LastLinePlayed
+    -- MUST capture top frame before push/pop so child AND returning parent both read "private",
+    -- while external sees "base" (or nil -> external replacement) during wait and after exit!
+    do
+      local function runSyncChildScalarTest(initialVal, externalReplacement)
+        local pendingParent = nil
+        local gR134 = {
+          LastLinePlayed = initialVal,
+          thread = function(fn, ...)
+            local co = coroutine.create(fn)
+            assert(coroutine.resume(co, ...))
+            return co
+          end,
+          wait = function()
+            pendingParent = assert(coroutine.running())
+            coroutine.yield()
+          end,
+          killTaggedThreads = function() end,
+          killWaitUntilThreads = function() end,
+        }
+        local childSaw, parentAfterSpawn, parentAfterWait = nil, nil, nil
+        gR134.thread(function()
+          local views = {
+            LastLinePlayed = (gR134.LastLinePlayed ~= nil) and gR134.LastLinePlayed or UiHelper.NIL_VIEW,
+          }
+          UiHelper.runWithScopedGlobals(gR134, views, {}, function()
+            gR134.LastLinePlayed = "private"
+            gR134.thread(function()
+              childSaw = gR134.LastLinePlayed
+            end)
+            parentAfterSpawn = gR134.LastLinePlayed
+            gR134.wait(0.05)
+            parentAfterWait = gR134.LastLinePlayed
+          end)
+        end)
+        -- During wait: external MUST see original value!
+        eq(gR134.LastLinePlayed, initialVal, "R13-4: external sees original value during wait")
+        if externalReplacement ~= nil then
+          gR134.LastLinePlayed = externalReplacement
+        end
+        assert(pendingParent and coroutine.resume(pendingParent))
+        eq(childSaw, "private", "R13-4: synchronous read-only child saw parent's 'private' scalar write")
+        eq(parentAfterSpawn, "private", "R13-4: parent retained 'private' immediately after child returned")
+        eq(parentAfterWait, "private", "R13-4: parent retained 'private' after wait() resume")
+        eq(gR134.LastLinePlayed, (externalReplacement ~= nil) and externalReplacement or initialVal,
+          "R13-4: external real LastLinePlayed restored cleanly after exit")
+      end
+      runSyncChildScalarTest("base", nil)
+      runSyncChildScalarTest(nil, nil)
+      runSyncChildScalarTest(nil, "ext_replaced")
+      runSyncChildScalarTest("base", "ext_replaced")
+    end
   end
 
   -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.

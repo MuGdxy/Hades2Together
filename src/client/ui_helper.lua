@@ -189,7 +189,30 @@ local function applyExecStack(st, g)
   end
 end
 
+-- Captures the live values of all currently overlaid keys from `g` back into
+-- whichever active stack frame currently owns each key (topmost frame wins per
+-- key). Called before pushExecFrame, popExecFrame, and popAllExecFramesForCo so
+-- synchronous thread(child) spawns and wait* yields never lose private scalar
+-- mutations (D136 S1 / R13-4).
+local function captureTopFrame(st, g)
+  local stack = st.execStack
+  local n = #stack
+  if n == 0 then return end
+  local seenTop = {}
+  for i = n, 1, -1 do
+    local f = stack[i]
+    for k in pairs(f.views) do
+      if not seenTop[k] then
+        seenTop[k] = true
+        local cur = rawget(g, k)
+        f.views[k] = (cur == nil) and NIL_VIEW or cur
+      end
+    end
+  end
+end
+
 local function pushExecFrame(st, g, coKey, views, scopeTag)
+  captureTopFrame(st, g)
   st.execStack[#st.execStack + 1] = { co = coKey, views = views, scope = scopeTag }
   applyExecStack(st, g)
 end
@@ -199,6 +222,7 @@ local function popExecFrame(st, g, coKey, scopeTag)
   for i = #stack, 1, -1 do
     local f = stack[i]
     if f.co == coKey and (scopeTag == nil or f.scope == scopeTag) then
+      captureTopFrame(st, g)
       table.remove(stack, i)
       applyExecStack(st, g)
       return f
@@ -214,19 +238,7 @@ end
 -- wait() while real globals are restored and external writes are preserved.
 local function popAllExecFramesForCo(st, g, coKey)
   local stack = st.execStack
-  local seenTop = {}
-  for i = #stack, 1, -1 do
-    local f = stack[i]
-    for k in pairs(f.views) do
-      if not seenTop[k] then
-        seenTop[k] = true
-        if f.co == coKey then
-          local cur = rawget(g, k)
-          f.views[k] = (cur == nil) and NIL_VIEW or cur
-        end
-      end
-    end
-  end
+  captureTopFrame(st, g)
   local removed = {}
   local i = 1
   while i <= #stack do
