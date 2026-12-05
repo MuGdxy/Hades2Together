@@ -24,6 +24,39 @@ function BoonMenu.new()
   }
 end
 
+local function restoreLinkedSecondaryWeapons(g)
+  if type(g) ~= "table" or type(g.SetWeaponProperty) ~= "function" then return end
+  local heroId = type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero.ObjectId
+  local linked = type(g.WeaponSetLookups) == "table" and g.WeaponSetLookups.HeroSecondaryWeaponsLinked
+  local equipped = type(g.MapState) == "table" and g.MapState.EquippedWeapons
+  if type(heroId) ~= "number" or type(linked) ~= "table" or type(equipped) ~= "table" then return end
+  for weaponName in pairs(linked) do
+    if equipped[weaponName] then
+      pcall(g.SetWeaponProperty, { WeaponName = weaponName, DestinationId = heroId, Property = "Enabled", Value = true })
+    end
+  end
+end
+
+local function releaseUpgradeChoiceBlocks(g, screenName)
+  if type(g) ~= "table" then return end
+  local name = (type(screenName) == "string" and screenName ~= "") and screenName or "UpgradeChoice"
+  local sm = type(g.SessionMapState) == "table" and g.SessionMapState or nil
+  local stuck = (type(g.ActiveScreens) == "table" and g.ActiveScreens[name] ~= nil)
+    or (sm and type(sm.PlayerMoveBlocks) == "table" and sm.PlayerMoveBlocks[name] ~= nil)
+  if not stuck and sm and type(sm.PlayerControlBlocks) == "table" then
+    for _, flags in pairs(sm.PlayerControlBlocks) do
+      if type(flags) == "table" and flags[name] ~= nil then stuck = true; break end
+    end
+  end
+  if stuck then
+    if type(g.DisableGamepadCursor) == "function" then pcall(g.DisableGamepadCursor, name) end
+    if type(g.UnfreezePlayerUnit) == "function" then pcall(g.UnfreezePlayerUnit, name) end
+    if type(g.ActiveScreens) == "table" then g.ActiveScreens[name] = nil end
+    if type(g.ShowCombatUI) == "function" then pcall(g.ShowCombatUI, name) end
+  end
+  restoreLinkedSecondaryWeapons(g)
+end
+
 local function closeNativeScreen(state, g, screen)
   screen = screen or state.screen
   if type(screen) ~= "table" then return end
@@ -36,16 +69,23 @@ local function closeNativeScreen(state, g, screen)
   end
   if type(g.killTaggedThreads) == "function" then pcall(g.killTaggedThreads, "RarifyPulse") end
   if type(g.OnScreenCloseStarted) == "function" then pcall(g.OnScreenCloseStarted, screen) end
+  -- Synchronous teardown: never call yielding retail CloseScreen (waitUnmodified(0.2)),
+  -- which gets killed by BoonMenu.clear on fast localhost grants before OnScreenCloseFinished
+  -- / UnfreezePlayerUnit("UpgradeChoice") can run, permanently freezing local Move & Combat!
+  if type(g.HideTopMenuScreenTooltips) == "function" then pcall(g.HideTopMenuScreenTooltips, {}) end
   if #ids > 0 then
-    if type(g.CloseScreen) == "function" then
-      pcall(g.CloseScreen, ids, 0.0)
+    if type(g.Destroy) == "function" then
+      pcall(g.Destroy, { Ids = ids })
+      state.destroyed = state.destroyed + #ids
     else
       for _, id in ipairs(ids) do
         if UiHelper.destroyId(g, id) then state.destroyed = state.destroyed + 1 end
       end
     end
+    if type(g.ClearUseTarget) == "function" then pcall(g.ClearUseTarget, {}) end
   end
   if type(g.AltAspectRatioFramesHide) == "function" then pcall(g.AltAspectRatioFramesHide) end
+  restoreLinkedSecondaryWeapons(g)
   if type(g.OnScreenCloseFinished) == "function" then pcall(g.OnScreenCloseFinished, screen) end
   if type(g.ShowCombatUI) == "function" then pcall(g.ShowCombatUI, screen.Name or "UpgradeChoice") end
   if type(g.ScreenAnchors) == "table" and g.ScreenAnchors.ChoiceScreen == screen then
@@ -54,6 +94,7 @@ local function closeNativeScreen(state, g, screen)
 end
 
 function BoonMenu.clear(state, g)
+  local screenName = type(state.screen) == "table" and state.screen.Name or "UpgradeChoice"
   UiHelper.cancelWaiter(state, g)
   if state.scope then
     UiHelper.cancelScope(g, state.scope)
@@ -65,6 +106,7 @@ function BoonMenu.clear(state, g)
   state.taskTag = nil
   if type(g) == "table" then
     closeNativeScreen(state, g, state.screen)
+    releaseUpgradeChoiceBlocks(g, screenName)
     for _, id in pairs(state.ids or {}) do
       if UiHelper.destroyId(g, id) then state.destroyed = state.destroyed + 1 end
     end

@@ -42,14 +42,17 @@ local function closeNativeScreen(state, g, screen)
       local id = type(comp) == "table" and comp.Id or comp
       if type(id) == "number" and id > 0 then ids[#ids + 1] = id end
     end
+    if type(g.HideTopMenuScreenTooltips) == "function" then pcall(g.HideTopMenuScreenTooltips, {}) end
     if #ids > 0 then
-      if type(g.CloseScreen) == "function" then
-        pcall(g.CloseScreen, ids)
+      if type(g.Destroy) == "function" then
+        pcall(g.Destroy, { Ids = ids })
+        state.destroyed = state.destroyed + #ids
       else
         for _, id in ipairs(ids) do
           if UiHelper.destroyId(g, id) then state.destroyed = state.destroyed + 1 end
         end
       end
+      if type(g.ClearUseTarget) == "function" then pcall(g.ClearUseTarget, {}) end
     end
     if type(g.AltAspectRatioFramesHide) == "function" then pcall(g.AltAspectRatioFramesHide) end
     if type(g.ShowMoneyUI) == "function" then pcall(g.ShowMoneyUI) end

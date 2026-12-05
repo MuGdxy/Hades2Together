@@ -1288,5 +1288,80 @@ test("LivePause: Play enables h2t_set_live_pause on join, resets on leave/discon
   if not okAll then error(errAll, 0) end
 end)
 
+test("BoonMenu closes synchronously without yielding CloseScreen so UpgradeChoice freeze & linked weapons always release", function()
+  local g = mockGame()
+  g.ActiveScreens = {}
+  g.SessionMapState = { PlayerMoveBlocks = {}, PlayerControlBlocks = { Attack1 = {}, Rush = {} } }
+  g.CurrentRun = { Hero = { ObjectId = 40000 } }
+  g.MapState = { EquippedWeapons = { WeaponStaffBall = true } }
+  g.WeaponSetLookups = { HeroSecondaryWeaponsLinked = { WeaponStaffBall = true } }
+  local weaponEnabled = { WeaponStaffBall = true }
+  local closeScreenCalls = 0
+  local closeFinishedCalls = 0
+  local unfrozenFlags = {}
+
+  g.SetWeaponProperty = function(args)
+    if type(args) == "table" and args.WeaponName and args.Property == "Enabled" then
+      weaponEnabled[args.WeaponName] = args.Value
+    end
+  end
+  g.UnfreezePlayerUnit = function(flag)
+    unfrozenFlags[#unfrozenFlags + 1] = flag
+    g.SessionMapState.PlayerMoveBlocks[flag] = nil
+    for _, blk in pairs(g.SessionMapState.PlayerControlBlocks) do blk[flag] = nil end
+  end
+  g.OnScreenOpened = function(screen)
+    g.ActiveScreens[screen.Name] = screen
+    g.SessionMapState.PlayerMoveBlocks[screen.Name] = true
+    g.SessionMapState.PlayerControlBlocks.Attack1[screen.Name] = true
+    g.SessionMapState.PlayerControlBlocks.Rush[screen.Name] = true
+  end
+  g.OnScreenCloseFinished = function(screen)
+    closeFinishedCalls = closeFinishedCalls + 1
+    g.ActiveScreens[screen.Name] = nil
+    g.UnfreezePlayerUnit(screen.Name)
+  end
+  -- Retail CloseScreen yields via waitUnmodified(0.2): calling it inside HandleUpgradeChoiceSelection
+  -- used to get killed by BoonMenu.clear on fast localhost grants before OnScreenCloseFinished ran!
+  g.CloseScreen = function(ids)
+    closeScreenCalls = closeScreenCalls + 1
+    g.waitUnmodified(0.2)
+    g.Destroy({ Ids = ids })
+  end
+  local origOpen = g.OpenUpgradeChoiceMenu
+  g.OpenUpgradeChoiceMenu = function(source, ...)
+    g.SetWeaponProperty({ WeaponName = "WeaponStaffBall", DestinationId = 40000, Property = "Enabled", Value = false })
+    return origOpen(source, ...)
+  end
+
+  local bm = BoonMenu.new()
+  local chosen = {}
+  local boon = { op = "4/2/1", loot = "ApolloUpgrade", opts = { { n = "ApolloWeaponBoon", r = "Common" } } }
+  BoonMenu.update(bm, g, boon, function(choice, op) chosen[#chosen + 1] = { c = choice, op = op } end, 4)
+  eq(BoonMenu.isOpen(bm), true, "BoonMenu opened")
+  eq(g.SessionMapState.PlayerMoveBlocks.UpgradeChoice, true, "UpgradeChoice freezes move while open")
+  eq(weaponEnabled.WeaponStaffBall, false, "linked secondary weapon disabled while menu open")
+
+  -- Player clicks boon card, then authority immediately sends own.boon=nil (16ms localhost grant).
+  g._triggerInteract("UpgradeChoiceInput", bm.buttons[1].id)
+  eq(#chosen, 1, "choice sent to authority")
+  eq(closeScreenCalls, 0, "must not call yielding retail CloseScreen")
+  eq(closeFinishedCalls, 1, "OnScreenCloseFinished ran synchronously before grant arrived")
+  eq(g.SessionMapState.PlayerMoveBlocks.UpgradeChoice, nil, "UpgradeChoice move block released immediately")
+  eq(g.SessionMapState.PlayerControlBlocks.Attack1.UpgradeChoice, nil, "UpgradeChoice Attack1 block released immediately")
+  eq(g.SessionMapState.PlayerControlBlocks.Rush.UpgradeChoice, nil, "UpgradeChoice Rush block released immediately")
+  eq(weaponEnabled.WeaponStaffBall, true, "linked secondary weapon re-enabled on close")
+
+  -- Simulate stale UpgradeChoice freeze (e.g. coroutine killed mid-open before selection): BoonMenu.clear still releases it!
+  g.SessionMapState.PlayerMoveBlocks.UpgradeChoice = true
+  g.SessionMapState.PlayerControlBlocks.Rush.UpgradeChoice = true
+  weaponEnabled.WeaponStaffBall = false
+  BoonMenu.update(bm, g, nil, nil, 4)
+  eq(BoonMenu.isOpen(bm), false, "BoonMenu cleared")
+  eq(g.SessionMapState.PlayerMoveBlocks.UpgradeChoice, nil, "BoonMenu.clear defensively releases UpgradeChoice move block")
+  eq(g.SessionMapState.PlayerControlBlocks.Rush.UpgradeChoice, nil, "BoonMenu.clear defensively releases UpgradeChoice combat block")
+  eq(weaponEnabled.WeaponStaffBall, true, "BoonMenu.clear defensively re-enables linked secondary weapon")
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end
