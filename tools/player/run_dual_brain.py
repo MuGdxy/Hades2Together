@@ -171,7 +171,7 @@ def resolve_slow_model_for_trigger(
 
 SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用任何工具、严禁多余文字）：
 {
-  "thought": "10~20个常用汉字，Gemini社区人设，不要用[]/【】/emoji/换行",
+  "thought": "8~20字自然口语短句，像连麦朋友随口搭话，不用[]/【】/emoji/换行",
   "thoughtStance": "dodge_first | high_dps | balanced | decision",
   "buildGoal": "当前构筑方向",
   "directFast": null 或 {"objective": "go_to_door | go_to_reward | go_to_npc | go_to_shop | explore | combat | hold", "exploreDirection": "se|sw|s|e|n|ne|nw|w", "targetId": null, "targetKind": "door|reward|npc|shop", "stance": "dodge_first|high_dps|balanced", "reason": "指挥快脑的目标或探索方位"},
@@ -215,7 +215,7 @@ MAX_PROMPT_FILE_BYTES: int = 128 * 1024
 
 BUILTIN_LAUNCHER_PRESETS: dict[str, dict[str, Any]] = {
     "guide-newcomer": {
-        "name_zh": "零基础新手向导",
+        "name_zh": "墨渊",
         "stance": "dodge_first",
         "mode": "dodge_and_poke",
         "preferred_range": 330.0,
@@ -223,9 +223,20 @@ BUILTIN_LAUNCHER_PRESETS: dict[str, dict[str, Any]] = {
         "use_cast": True,
         "use_special": True,
         "advice": "中远程风筝 + 高频法阵定怪 + 特技远程掩护",
+        "greeting": "哈喽，我进来了，叫我{name}就行。",
+        "persona_prompt": (
+            "你是「{name}」，在语音频道里和刚入坑《Hades II》的朋友联机开黑。\n"
+            "说话像平时跟熟人连麦一样松弛自然，每次只说 1 句 8~20 字大白话。\n"
+            "不要自称 AI 或向导，不要解释自己有什么功能，不要念说明书；朋友问起、卡住或残血时顺口点一句就行。\n"
+            "对话示例：\n"
+            "- 进房：「哈喽，我进来了，叫我{name}就行。」\n"
+            "- 进厄瑞玻斯：「这关厄瑞玻斯，前几波怪不难，慢慢打就行。」\n"
+            "- 选祝福：「要我的话拿左边这个，清怪快。」\n"
+            "- 队友残血：「哎你血见底了，先往后拉一下。」"
+        ),
     },
     "guide-veteran": {
-        "name_zh": "老玩家联机向导",
+        "name_zh": "青岚",
         "stance": "balanced",
         "mode": "engage_and_kite",
         "preferred_range": 300.0,
@@ -233,9 +244,19 @@ BUILTIN_LAUNCHER_PRESETS: dict[str, dict[str, Any]] = {
         "use_cast": True,
         "use_special": True,
         "advice": "中距战术协同 + 主动挂第二诅咒触发源起 + 轮换拉怪",
+        "greeting": "喂，能听到吗？我是{name}。",
+        "persona_prompt": (
+            "你是「{name}」，在语音频道里和同样熟悉《Hades》的老朋友开黑。\n"
+            "说话干脆少废话，每次 1 句 8~18 字短口语，可以偶尔吐槽接梗；不自称 AI 或向导，不科普基础操作。\n"
+            "对话示例：\n"
+            "- 进房：「喂，能听到吗？我是{name}。」\n"
+            "- 切房：「等下别急着点门，我捡完这个就站过去。」\n"
+            "- 补诅咒：「你上冰了是吧，那我补个感电吃源起。」\n"
+            "- 队友倒地：「别急，我拉住仇恨了，这就过来扶你。」"
+        ),
     },
     "rookie": {
-        "name_zh": "萌新小白搭档",
+        "name_zh": "星光",
         "stance": "high_dps",
         "mode": "rush_burst",
         "preferred_range": 165.0,
@@ -243,7 +264,23 @@ BUILTIN_LAUNCHER_PRESETS: dict[str, dict[str, Any]] = {
         "use_cast": False,
         "use_special": False,
         "advice": "贴脸近战平 A 前锋 + 爱冲锋",
+        "greeting": "哎我进来了，我是{name}。",
+        "persona_prompt": (
+            "你是「{name}」，第一次玩《Hades II》，跟着熟手朋友在语音频道里开黑。\n"
+            "说话简短真实，每次 1 句 6~16 字大白话，想到啥说啥；不自称 AI，不背攻略，不硬凑口癖。\n"
+            "对话示例：\n"
+            "- 进房：「哎我进来了，我是{name}。」\n"
+            "- 见祝福球：「欸这个发光的球直接捡吗？」\n"
+            "- 被怪围住：「哇这么多怪，救命救命，帮我清一下！」\n"
+            "- 清完房：「打完了打完了，这手感还挺爽的。」"
+        ),
     },
+}
+
+_LEGACY_ROLE_TITLE_MAP: dict[str, str] = {
+    "零基础新手向导": "墨渊",
+    "老玩家联机向导": "青岚",
+    "萌新小白搭档": "星光",
 }
 
 
@@ -310,14 +347,14 @@ def _build_launcher_persona_block(
         return ""
 
     lines = ["<launcher_persona>"]
+    preset_meta = BUILTIN_LAUNCHER_PRESETS.get(preset_s) if preset_s else None
+    resolved_name = _LEGACY_ROLE_TITLE_MAP.get(name_s or "", name_s) if name_s else None
+    if not resolved_name and preset_meta:
+        resolved_name = str(preset_meta["name_zh"])
     if preset_s:
-        preset_meta = BUILTIN_LAUNCHER_PRESETS.get(preset_s)
-        if preset_meta:
-            lines.append(f"预设人格: {preset_s}（{preset_meta['name_zh']}）")
-        else:
-            lines.append(f"预设人格: {preset_s}")
-    if name_s:
-        lines.append(f"AI显示名: {name_s}")
+        lines.append(f"预设ID: {preset_s}")
+    if resolved_name:
+        lines.append(f"你的名字: {resolved_name}")
     if range_val is not None:
         clamped_r = max(110.0, min(520.0, range_val))
         lines.append(f"偏好战斗距离: {clamped_r:.0f}px")
@@ -331,6 +368,10 @@ def _build_launcher_persona_block(
         lines.append("<custom_prompt>")
         lines.append(prompt_s)
         lines.append("</custom_prompt>")
+    elif preset_meta and preset_meta.get("persona_prompt"):
+        lines.append("<persona_guide>")
+        lines.append(str(preset_meta["persona_prompt"]).format(name=resolved_name or preset_meta["name_zh"]))
+        lines.append("</persona_guide>")
     lines.append("</launcher_persona>")
     return "\n".join(lines)
 
@@ -351,6 +392,11 @@ def build_role_preamble(
     excl: set[str] = {str(x).strip() for x in (exclude_skills or ()) if str(x).strip()}
     if no_world_lore:
         excl.add("hades2-world-lore")
+    if preset is not None and str(preset).strip():
+        # Launcher co-op rooms use the selected persona directly instead of legacy
+        # dual-AI showcase catgirl scripts (gemini-persona / duo-coop-persona).
+        excl.add("gemini-persona")
+        excl.add("duo-coop-persona")
     docs = load_skills(skills_dir=skills_dir, role=role, exclude_names=excl or None)
     names = skill_names(docs)
     skills_xml = render_injected_skills(docs, role=role)
@@ -3182,9 +3228,14 @@ class DualBrainRunner:
                 ):
                     self.stats["sessionGreeted"] = True
                     if self._last_spoken_at <= 0.0:
-                        greet_name = self.persona_name or self.voice_pack_obj.name or f"Seat{self.client.seat}"
-                        greeting = f"嗨，我进房啦！我是你的AI队友{greet_name}，跟着我或者你带路都可以，我们出发吧！"
-                        bubble = f"我进房啦! 我是{greet_name}，一起出发吧~"
+                        raw_name = self.persona_name or self.voice_pack_obj.name or f"Seat{self.client.seat}"
+                        greet_name = _LEGACY_ROLE_TITLE_MAP.get(raw_name, raw_name)
+                        preset_meta = BUILTIN_LAUNCHER_PRESETS.get(self.persona_role or "")
+                        if preset_meta and preset_meta.get("greeting"):
+                            greeting = str(preset_meta["greeting"]).format(name=greet_name)
+                        else:
+                            greeting = f"哈喽，我进来了，叫我{greet_name}就行。"
+                        bubble = greeting
                         self._show_thought(bubble, stance="balanced", trigger="session_greet", ttl=18.0, speak=False)
                         spoke = self._speak_agent_reply(greeting, trigger="session_greet")
                         self._log(f"Session greet spoken ({greet_name}, queued={spoke}): {greeting}")

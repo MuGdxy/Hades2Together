@@ -647,8 +647,9 @@ class TestAgentBridgeCli(unittest.TestCase):
             self.assertTrue(summary["sessionGreeted"], summary)
             self.assertGreaterEqual(summary["voiceSpokenCount"], 1, summary)
             self.assertGreaterEqual(len(null_player.played), 1, "skip_self must NOT suppress AI teammate's own voice")
-            self.assertTrue(any("我是你的AI队友墨渊" in call[0] for call in mock_tts.calls))
-            self.assertTrue(any("我是你的AI队友墨渊" in m.text for m in human_bus.history))
+            self.assertTrue(any("墨渊" in call[0] for call in mock_tts.calls), mock_tts.calls)
+            self.assertFalse(any("AI队友" in call[0] or "零基础" in call[0] for call in mock_tts.calls), mock_tts.calls)
+            self.assertTrue(any("墨渊" in m.text for m in human_bus.history))
             self.assertTrue(
                 any("VoiceOutput end: completed=True" in str(ev.get("msg") or "") for ev in summary["timeline"]),
                 summary["timeline"],
