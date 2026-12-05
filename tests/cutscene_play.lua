@@ -504,7 +504,7 @@ local function mockGuestGame(lang)
     unloadPkg = 0, loadPkg = 0, altShow = 0, altHide = 0,
     banners = {}, soundsPlayed = {}, soundsStopped = {},
     combatOff = 0, combatOn = 0, moveOff = 0, moveOn = 0,
-    heroProps = {}, heroGroup = "Standing", heroAlpha = 1.0,
+    heroProps = { Speed = 540, CollideWithObstacles = true }, heroGroup = "Standing", heroAlpha = 1.0,
     hubRespawnRuns = 0,
   }
   local g = {

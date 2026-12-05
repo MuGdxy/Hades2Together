@@ -3291,6 +3291,280 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
       runSyncChildScalarTest(nil, "ext_replaced")
       runSyncChildScalarTest("base", "ext_replaced")
     end
+
+    -- (u) Round 15 R14-1: Skipping retail Hub presentation (StartDeathLoopPresentation /
+    -- HubPostCreditsStartPresentation) at EITHER wait #1 OR wait #2 MUST kill ONLY the
+    -- inner presentation coroutine and wake outer StartDeathLoop (DeathLoopLogic.lua:269-285)
+    -- so it waits for real input and unlocks DeathLoopStart while keeping other locks!
+    for _, fnName in ipairs({ "StartDeathLoopPresentation", "HubPostCreditsStartPresentation" }) do
+      for _, skipAt in ipairs({ 1, 2 }) do
+        local timed = {}
+        local combatLocks = { OtherLock = true }
+        local afterWait1, afterWait2 = false, false
+        local waitingRealInput, loopFinished = false, false
+        local gR141 = {
+          _eventListeners = {},
+          CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+          CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+          SessionState = { MapLoads = 61 },
+          AudioState = {},
+          ScreenAnchors = {},
+        }
+        gR141.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+        gR141.wait = function(dur, tag)
+          timed[#timed + 1] = { co = assert(coroutine.running()), tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR141.waitUnmodified = gR141.wait
+        gR141.waitUntil = function(ev, tag)
+          local list = gR141._eventListeners[ev]
+          if not list then list = {}; gR141._eventListeners[ev] = list end
+          list[#list + 1] = { Event = ev, Thread = assert(coroutine.running()), Tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR141.killTaggedThreads = function(tag)
+          for i = #timed, 1, -1 do if timed[i].tag == tag then table.remove(timed, i) end end
+        end
+        gR141.killWaitUntilThreads = function(ev) gR141._eventListeners[ev] = nil end
+        gR141.notifyExistingWaiters = function(ev)
+          local list = gR141._eventListeners[ev]
+          gR141._eventListeners[ev] = nil
+          for _, entry in ipairs(list or {}) do
+            if coroutine.status(entry.Thread) == "suspended" then assert(coroutine.resume(entry.Thread)) end
+          end
+        end
+        gR141.ToggleCombatControl = function(_, on, name)
+          if on then combatLocks[name] = nil else combatLocks[name] = true end
+        end
+        gR141.IdExists = function() return false end
+        for _, noopFn in ipairs({ "SetCameraClamp", "FadeIn", "AdjustColorGrading",
+          "AdjustFullscreenBloom", "SetColor", "SetAlpha", "SetAnimation", "PanCamera", "LockCamera" }) do
+          gR141[noopFn] = function() end
+        end
+        local presBody = function()
+          gR141.wait(0.5)
+          afterWait1 = true
+          gR141.wait(0.5)
+          afterWait2 = true
+        end
+        gR141.StartDeathLoopPresentation = presBody
+        gR141.HubPostCreditsStartPresentation = presBody
+
+        local gateR141 = Gate.new()
+        Gate.install(gateR141, gR141, "load")
+        Gate.setMode(gateR141, gR141, "local")
+        local cpR141 = CutscenePlay.new()
+        CutscenePlay.attach(gateR141, gR141, cpR141)
+
+        -- Retail DeathLoopLogic.lua:269-285 outer StartDeathLoop coroutine:
+        gR141.thread(function()
+          gR141.ToggleCombatControl({ "Rush", "Attack1" }, false, "DeathLoopStart")
+          gR141[fnName](gR141.CurrentRun, {})
+          waitingRealInput = true
+          gR141.waitUntil("PlayerMoveInput")
+          gR141.ToggleCombatControl({ "Rush", "Attack1" }, true, "DeathLoopStart")
+          loopFinished = true
+        end)
+
+        eq(combatLocks.DeathLoopStart, true, "R14-1 (" .. fnName .. "/w" .. skipAt .. "): DeathLoopStart locked initially")
+        if skipAt == 2 then
+          -- Advance past wait #1 into wait #2 before skipping!
+          local item = table.remove(timed, 1)
+          assert(item and coroutine.resume(item.co))
+          eq(afterWait1, true, "R14-1 (" .. fnName .. "/w2): reached wait #2")
+        end
+        -- Trigger online cutscene skip!
+        CutscenePlay.cancel(cpR141, gR141, "skipped")
+        eq(cpR141.errors, 0, "R14-1 (" .. fnName .. "/w" .. skipAt .. "): zero errors on skip")
+        eq(waitingRealInput, true, "R14-1 (" .. fnName .. "/w" .. skipAt .. "): outer StartDeathLoop woke and reached post-presentation input wait")
+        eq(combatLocks.DeathLoopStart, true, "R14-1 (" .. fnName .. "/w" .. skipAt .. "): DeathLoopStart stays locked until real player input")
+        eq(combatLocks.OtherLock, true, "R14-1 (" .. fnName .. "/w" .. skipAt .. "): unrelated OtherLock untouched")
+        -- Deliver real player input -> StartDeathLoop unlocks DeathLoopStart cleanly!
+        gR141.notifyExistingWaiters("PlayerMoveInput")
+        eq(loopFinished, true, "R14-1 (" .. fnName .. "/w" .. skipAt .. "): StartDeathLoop completed lines 280-285")
+        eq(combatLocks.DeathLoopStart, nil, "R14-1 (" .. fnName .. "/w" .. skipAt .. "): DeathLoopStart unlocked cleanly (no permanent deadlock)")
+        eq(combatLocks.OtherLock, true, "R14-1 (" .. fnName .. "/w" .. skipAt .. "): unrelated OtherLock still preserved")
+        -- Stale inner presentation tail NEVER ran!
+        eq(afterWait2, false, "R14-1 (" .. fnName .. "/w" .. skipAt .. "): skipped inner presentation body never ran")
+        if skipAt == 1 then eq(afterWait1, false) end
+        Gate.uninstall(gateR141, gR141)
+      end
+    end
+
+    -- (v) Round 15 R14-2 + R14-4: Hub cleanup & cancel MUST NOT touch external "MelAwake" /
+    -- "ReattachCameraOnInput" event queues AND MUST NOT overwrite external hero Speed=777 /
+    -- CollideWithObstacles=false!
+    for _, opName in ipairs({ "hub_respawn", "hub_post_credits" }) do
+      for _, mode in ipairs({ "complete", "cancel" }) do
+        local timed = {}
+        local melAwakeRuns, reattachRuns = 0, 0
+        local heroState = { Speed = 445, CollideWithObstacles = true }
+        local heroUnitPropWrites = 0
+        local gR142 = {
+          _eventListeners = {},
+          CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+          CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+          HubRoomData = {
+            Hub_Main = {
+              OnLoadEvents = {
+                { FunctionName = "StartDeathLoop", Args = { PresentationFunctionName = "HubPostCreditsStartPresentation", PresentationFunctionArgs = {} } },
+              },
+            },
+          },
+          SessionState = { MapLoads = 62 },
+          AudioState = {},
+          ScreenAnchors = {},
+          GetUnitDataValue = function() return 445 end,
+        }
+        gR142.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+        gR142.wait = function(dur, tag)
+          timed[#timed + 1] = { co = assert(coroutine.running()), tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR142.waitUnmodified = gR142.wait
+        gR142.waitUntil = function(ev, tag)
+          local list = gR142._eventListeners[ev]
+          if not list then list = {}; gR142._eventListeners[ev] = list end
+          list[#list + 1] = { Event = ev, Thread = assert(coroutine.running()), Tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR142.killTaggedThreads = function(tag)
+          for i = #timed, 1, -1 do if timed[i].tag == tag then table.remove(timed, i) end end
+        end
+        gR142.killWaitUntilThreads = function(ev) gR142._eventListeners[ev] = nil end
+        gR142.notifyExistingWaiters = function(ev)
+          local list = gR142._eventListeners[ev]
+          gR142._eventListeners[ev] = nil
+          for _, entry in ipairs(list or {}) do
+            if coroutine.status(entry.Thread) == "suspended" then assert(coroutine.resume(entry.Thread)) end
+          end
+        end
+        gR142.SetUnitProperty = function(args)
+          if type(args) == "table" and (args.DestinationId == 40000 or args.Id == 40000) then
+            heroUnitPropWrites = heroUnitPropWrites + 1
+            heroState[args.Property] = args.Value
+          end
+        end
+        gR142.IdExists = function() return false end
+        for _, noopFn in ipairs({ "SetCameraClamp", "FadeIn", "AdjustColorGrading",
+          "AdjustFullscreenBloom", "SetColor", "SetAlpha", "SetAnimation", "PanCamera", "LockCamera" }) do
+          gR142[noopFn] = function() end
+        end
+        local hubBody = function(run)
+          gR142.SetUnitProperty({ Property = "Speed", Value = 0, DestinationId = run.Hero.ObjectId })
+          gR142.SetUnitProperty({ Property = "CollideWithObstacles", Value = false, DestinationId = run.Hero.ObjectId })
+          gR142.wait(0.1)
+          gR142.SetUnitProperty({ Property = "Speed", Value = 445, DestinationId = run.Hero.ObjectId })
+          gR142.SetUnitProperty({ Property = "CollideWithObstacles", Value = true, DestinationId = run.Hero.ObjectId })
+        end
+        gR142.StartDeathLoopPresentation = hubBody
+        gR142.HubPostCreditsStartPresentation = hubBody
+
+        -- External listeners on "MelAwake" & "ReattachCameraOnInput" registered BEFORE presentation!
+        gR142.thread(function() gR142.waitUntil("MelAwake"); melAwakeRuns = melAwakeRuns + 1 end)
+        gR142.thread(function() gR142.waitUntil("ReattachCameraOnInput"); reattachRuns = reattachRuns + 1 end)
+
+        local gateR142 = Gate.new()
+        Gate.install(gateR142, gR142, "load")
+        Gate.setMode(gateR142, gR142, "local")
+        local cpR142 = CutscenePlay.new()
+        CutscenePlay.attach(gateR142, gR142, cpR142)
+
+        CutscenePlay.update(cpR142, gR142, {
+          id = 142, cue = { op = opName, load = 62, allowSkip = true },
+        }, 1, function() end, 1, { localMode = true, hubMode = "local", loading = false })
+
+        -- While yielded, external gameplay changes hero Speed=777 & CollideWithObstacles=false!
+        heroState.Speed = 777
+        heroState.CollideWithObstacles = false
+
+        if mode == "complete" then
+          local item = table.remove(timed, 1)
+          assert(item and coroutine.resume(item.co))
+          eq(cpR142.completed, 1)
+        else
+          CutscenePlay.cancel(cpR142, gR142, "skipped")
+          eq(cpR142.cancelled, 1)
+        end
+
+        eq(cpR142.errors, 0, "R14-2/R14-4 (" .. opName .. "/" .. mode .. "): zero errors")
+        -- R14-2: external event listeners untouched (not prematurely triggered, not deleted)!
+        eq(reattachRuns, 0, "R14-2 (" .. opName .. "/" .. mode .. "): external ReattachCameraOnInput NOT prematurely fired")
+        eq(melAwakeRuns, 0, "R14-2 (" .. opName .. "/" .. mode .. "): external MelAwake NOT prematurely fired")
+        gR142.notifyExistingWaiters("MelAwake")
+        gR142.notifyExistingWaiters("ReattachCameraOnInput")
+        eq(melAwakeRuns, 1, "R14-2 (" .. opName .. "/" .. mode .. "): external MelAwake listener survived and ran once")
+        eq(reattachRuns, 1, "R14-2 (" .. opName .. "/" .. mode .. "): external ReattachCameraOnInput listener survived and ran once")
+        -- R14-4: zero hero SetUnitProperty writes & external Speed=777 / CollideWithObstacles=false preserved!
+        eq(heroUnitPropWrites, 0, "R14-4 (" .. opName .. "/" .. mode .. "): 0 hero SetUnitProperty writes")
+        eq(heroState.Speed, 777, "R14-4 (" .. opName .. "/" .. mode .. "): external Speed=777 preserved")
+        eq(heroState.CollideWithObstacles, false, "R14-4 (" .. opName .. "/" .. mode .. "): external CollideWithObstacles=false preserved")
+        Gate.uninstall(gateR142, gR142)
+      end
+    end
+
+    -- (w) Round 15 R14-3: Interstitial & Death playback + cleanup MUST NOT mutate external
+    -- MapState.CombatUIHide / MapState.ObjectiveUIHide or call UnblockCombatUI / ShowCombatUI!
+    for _, mode in ipairs({ "complete", "cancel" }) do
+      local pendingCo = nil
+      local hudCalls = 0
+      local realMapState = {
+        CombatUIHide = { ShowingInterstitial = true },
+        ObjectiveUIHide = { ShowingInterstitial = true },
+      }
+      local gR143 = {
+        CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "F_Opening01" } },
+        GameState = { TextLinesRecord = {} },
+        SessionMapState = {},
+        MapState = realMapState,
+        AudioState = {},
+        ScreenAnchors = {},
+        RunIntroData = { { Header = "Intro_Hades" } },
+      }
+      gR143.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+      gR143.wait = function() pendingCo = assert(coroutine.running()); coroutine.yield() end
+      gR143.waitUnmodified = gR143.wait
+      gR143.waitUntil = function() coroutine.yield() end
+      gR143.killTaggedThreads = function() end
+      gR143.killWaitUntilThreads = function() end
+      gR143.UnblockCombatUI = function(name)
+        hudCalls = hudCalls + 1
+        realMapState.CombatUIHide[name] = nil
+        realMapState.ObjectiveUIHide[name] = nil
+      end
+      gR143.ShowCombatUI = function() hudCalls = hudCalls + 1 end
+      gR143.HideCombatUI = function() hudCalls = hudCalls + 1 end
+      gR143.BlockCombatUI = function() hudCalls = hudCalls + 1 end
+      gR143.IdExists = function() return false end
+      for _, noopFn in ipairs({ "FadeIn", "FadeOut", "AltAspectRatioFramesShow", "AltAspectRatioFramesHide" }) do
+        gR143[noopFn] = function() end
+      end
+      gR143.RunInterstitialPresentation = function()
+        gR143.HideCombatUI("ShowingInterstitial")
+        gR143.wait(1.0)
+        gR143.UnblockCombatUI("ShowingInterstitial")
+        gR143.ShowCombatUI("ShowingInterstitial")
+      end
+
+      local gateR143 = Gate.new()
+      local cpR143 = CutscenePlay.new()
+      CutscenePlay.attach(gateR143, gR143, cpR143)
+      CutscenePlay.update(cpR143, gR143, {
+        id = 143, cue = { op = "interstitial", tbl = "RunIntroData", idx = 1, key = "Intro_Hades", allowSkip = true },
+      }, 1, function() end, 1)
+
+      if mode == "complete" then
+        assert(pendingCo and coroutine.resume(pendingCo))
+        eq(cpR143.completed, 1)
+      else
+        CutscenePlay.cancel(cpR143, gR143, "skipped")
+        eq(cpR143.cancelled, 1)
+      end
+      eq(cpR143.errors, 0, "R14-3 (" .. mode .. "): zero errors")
+      eq(hudCalls, 0, "R14-3 (" .. mode .. "): 0 HUD visibility calls (Block/Unblock/Hide/ShowCombatUI)")
+      eq(realMapState.CombatUIHide.ShowingInterstitial, true, "R14-3 (" .. mode .. "): external CombatUIHide.ShowingInterstitial preserved")
+      eq(realMapState.ObjectiveUIHide.ShowingInterstitial, true, "R14-3 (" .. mode .. "): external ObjectiveUIHide.ShowingInterstitial preserved")
+    end
   end
 
   -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.

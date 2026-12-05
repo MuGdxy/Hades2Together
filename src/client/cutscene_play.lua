@@ -458,9 +458,6 @@ local function resetCutsceneVisuals(game, heroId, opts)
   if heroId and opts.resetZoom then
     call(game, "AdjustZoom", { Fraction = 1.0, LerpTime = 0 })
   end
-  if opts.showCombatUi then
-    call(game, "ShowCombatUI", nil, {})
-  end
   call(game, "FadeIn", { Duration = 0 })
 end
 
@@ -506,11 +503,10 @@ local function playInterstitial(g, cue, task, st)
   g.ScreenAnchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors or {}
 
   task.cleanup = function(game, t)
-    -- D136 S1 / R13-2: RunInterstitialPresentation runs inside isolated
-    -- SessionMapState / AudioState with PauseMusic/ResumeMusic/input locks
-    -- blocked; cleanup must NEVER clear external SessionMapState.PlayingInterstitial
-    -- or call ResumeMusic() on externally paused background tracks!
-    call(game, "UnblockCombatUI", "ShowingInterstitial")
+    -- D136 S1 / R13-2 + R14-3: RunInterstitialPresentation runs inside isolated
+    -- SessionMapState / MapState / AudioState with PauseMusic/ResumeMusic/HUD/
+    -- input locks blocked; cleanup performs ONLY owned resource teardown and
+    -- pure visual reset (zero UnblockCombatUI/ShowCombatUI/ResumeMusic writes!).
     resetCutsceneVisuals(game, nil, {
       anchors = { "Interstitial" },
       ownedSet = t and (t.cleanupOwnedSet or t.ownedSet) or {},
@@ -520,7 +516,6 @@ local function playInterstitial(g, cue, task, st)
       ownedSoundIds = t and t.cleanupOwnedSoundIds or {},
       stoppedSoundIds = t and t.cleanupStoppedSoundIds or {},
       altHide = true,
-      showCombatUi = true,
     })
   end
 
@@ -782,12 +777,21 @@ makePresentationGuards = function(g, task, extraOverrides)
     ResumeMusic = false,
     SetSoundCueValue = ownedSoundCtrl,
     SetVolume = ownedSoundCtrl,
-    -- D136 S1 / R7-4 + R8-1 + R9-1 + R9-2: Block all input, combat, invulnerability,
-    -- freeze, weapon, scheduler retiming, simulation speed, ammo, and damage primitives.
+    -- D136 S1 / R7-4 + R8-1 + R9-1 + R9-2 + R14-3: Block all input, HUD visibility,
+    -- combat, invulnerability, freeze, weapon, scheduler retiming, simulation speed,
+    -- ammo, camera-motion lock, and damage primitives.
     ToggleCombatControl = false,
     TogglePlayerMove = false,
     AddInputBlock = false,
     RemoveInputBlock = false,
+    BlockCombatUI = false,
+    UnblockCombatUI = false,
+    HideCombatUI = false,
+    ShowCombatUI = false,
+    ZeroMouseTether = false,
+    UnzeroMouseTether = false,
+    LockCameraMotion = false,
+    UnlockCameraMotion = false,
     SetInvulnerable = false,
     SetVulnerable = false,
     SetPlayerInvulnerable = false,
@@ -934,8 +938,6 @@ local function playDeath(g, cue, task, st)
       call(game, "SetThingProperty", { Property = "AddColor", Value = "false", DestinationId = heroId })
     end
     call(game, "SetConfigOption", { Name = "UseOcclusion", Value = true })
-    call(game, "UnlockCameraMotion", "DeathPresentation")
-    call(game, "UnblockCombatUI", "Death")
     resetCutsceneVisuals(game, heroId, {
       anchors = { "DeathBacking", "DeathBackground", "DeathFxBack", "DeathFxFront", "Transition" },
       ownedSet = t and t.cleanupOwnedSet or {},
@@ -945,7 +947,6 @@ local function playDeath(g, cue, task, st)
       ownedSoundIds = t and t.cleanupOwnedSoundIds or {},
       stoppedSoundIds = t and t.cleanupStoppedSoundIds or {},
       resetHeroVisual = true,
-      showCombatUi = true,
     })
   end
 
@@ -994,18 +995,13 @@ local function playDeath(g, cue, task, st)
   abortIfCancelled(task)
 end
 
--- D136 S1 + X-2: single unified atomic visual cleanup shared by both normal
--- completion and mid-playback cancel (zero duplicate cleanup paths, zero input
--- locks held/released by the visual replay coroutine).
-local function makeHubCleanup(g, heroId, initialSpeed)
+-- D136 S1 + X-2 + R14-2 + R14-3 + R14-4: single unified atomic visual cleanup
+-- shared by both normal completion and mid-playback cancel. Strictly limited to:
+-- owned visual/audio teardown + pure visual resets (ZERO global MelAwake /
+-- ReattachCameraOnInput event mutations, ZERO hero Speed / CollideWithObstacles
+-- physics writes, ZERO HUD/mouse-tether/input-lock mutations!).
+local function makeHubCleanup(g, heroId)
   return function(game, task)
-    if type(game.killWaitUntilThreads) == "function" then
-      pcall(game.killWaitUntilThreads, "MelAwake")
-    end
-    if type(game.notifyExistingWaiters) == "function" then
-      pcall(game.notifyExistingWaiters, "MelAwake")
-      pcall(game.notifyExistingWaiters, "ReattachCameraOnInput")
-    end
     if type(game.AudioState) == "table" and type(game.AudioState.RespawnSoundId) == "number" then
       local respawnId = game.AudioState.RespawnSoundId
       local ownedSounds = task and (task.cleanupOwnedSoundIds or task.ownedSoundIds) or nil
@@ -1022,12 +1018,6 @@ local function makeHubCleanup(g, heroId, initialSpeed)
     end
     local _, curHeroId = currentHero(game)
     local hid = curHeroId or heroId
-    if hid then
-      if type(initialSpeed) == "number" and initialSpeed > 0 then
-        call(game, "SetUnitProperty", { Property = "Speed", Value = initialSpeed, DestinationId = hid })
-      end
-      call(game, "SetUnitProperty", { Property = "CollideWithObstacles", Value = true, DestinationId = hid })
-    end
     if type(game.GetIds) == "function" then
       local okD, dimmerIds = pcall(game.GetIds, { Name = "TentIntroDimmer_01" })
       if okD and type(dimmerIds) == "table" then
@@ -1047,7 +1037,6 @@ local function makeHubCleanup(g, heroId, initialSpeed)
       end
       if clamps then call(game, "SetCameraClamp", { Ids = clamps, SoftClamp = hub.SoftClamp }) end
     end
-    call(game, "UnzeroMouseTether", "DeathPresentation")
     resetCutsceneVisuals(game, hid, {
       anchors = { "DeathBacking", "DeathBackground", "DeathFxBack", "DeathFxFront", "Transition" },
       ownedSet = task and (task.cleanupOwnedSet or task.ownedSet) or {},
@@ -1056,43 +1045,20 @@ local function makeHubCleanup(g, heroId, initialSpeed)
       reattachCamera = true,
       colorGradeOff = true,
       bloomOff = true,
-      showCombatUi = true,
     })
   end
 end
 
--- D136 F1: read stock hero Speed from engine/HeroData; never silently return 540.
-local function readInitialSpeed(g, heroId, st)
-  if heroId and type(g.GetUnitDataValue) == "function" then
-    local ok, sp = pcall(g.GetUnitDataValue, { Id = heroId, Property = "Speed" })
-    if ok and type(sp) == "number" and sp > 0 then return sp end
-  end
-  if type(g.HeroData) == "table" and type(g.HeroData.Speed) == "number" and g.HeroData.Speed > 0 then
-    return g.HeroData.Speed
-  end
-  recordFallback(st, "hero_speed_missing", "heroId=" .. tostring(heroId))
-  return nil
-end
-
-local function makeHubScopedOverrides(g, task)
-  local hubOverrides = makePresentationGuards(g, task)
-  -- Hub respawn runs in local Crossroads mode where stock StartDeathLoopPresentation
-  -- legitimately toggles hero Speed / CollideWithObstacles during the wake-up walk.
-  hubOverrides.SetUnitProperty = nil
-  return hubOverrides
-end
-
 local function playHubRespawn(g, cue, task, st)
   local _, heroId = currentHero(g)
-  local initialSpeed = readInitialSpeed(g, heroId, st)
-  task.cleanup = makeHubCleanup(g, heroId, initialSpeed)
+  task.cleanup = makeHubCleanup(g, heroId)
   local fnName = cue.op == "hub_post_credits" and "HubPostCreditsStartPresentation" or "StartDeathLoopPresentation"
   local retail = task.retailFn or g[fnName]
   if type(retail) == "function" then
     local runProxy = UiHelper.readOnlyProxy(g.CurrentRun, {})
     local ok, err = UiHelper.runWithScopedGlobals(g, buildCutsceneGlobalViews(g, {
       CurrentRun = runProxy,
-    }), makeHubScopedOverrides(g, task), function()
+    }), makePresentationGuards(g, task), function()
       if cue.op == "hub_post_credits" then
         retail(runProxy, resolveHubPostCreditsArgs(g))
       else
@@ -1264,10 +1230,6 @@ function CutscenePlay.cancel(st, g, reason)
   if task then
     did = true
     task.cancelled = true
-    if type(g) == "table" then
-      if task.tag and type(g.killTaggedThreads) == "function" then pcall(g.killTaggedThreads, task.tag) end
-      if isHubOp(task.op) and type(g.killWaitUntilThreads) == "function" then pcall(g.killWaitUntilThreads, "MelAwake") end
-    end
     unregisterTask(st, task)
     runCleanupOnce(g, task)
     st.cancelled = (st.cancelled or 0) + 1
@@ -1278,6 +1240,11 @@ function CutscenePlay.cancel(st, g, reason)
       st.state = "idle"
       st.cutId = nil
       st.op = nil
+    end
+    if type(task.onCancel) == "function" then
+      local cb = task.onCancel
+      task.onCancel = nil
+      pcall(cb)
     end
   elseif reason == "reset" or reason == "released" or reason == "room_change" then
     st.state = "idle"
@@ -1416,12 +1383,22 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
   st.gen = (st.gen or 0) + 1
   local gen = st.gen
   local _, heroId = currentHero(g)
-  local initialSpeed = readInitialSpeed(g, heroId, st)
+  local taskTag = "H2TCutscenePlay#" .. gen
+  local doneEv = "H2TRetailHubDone:" .. taskTag
+  local done = false
+  local innerResults = nil
+  local function wakeCaller()
+    if done then return end
+    done = true
+    if type(g.notifyExistingWaiters) == "function" then
+      pcall(g.notifyExistingWaiters, doneEv)
+    end
+  end
   local task = {
     id = st.pendingHubCutId,
     op = op,
     source = "retail_hub",
-    tag = "H2TCutscenePlay#" .. gen,
+    tag = taskTag,
     childTag = "H2TCutscenePlayChild#" .. gen,
     cancelled = false,
     finished = false,
@@ -1434,7 +1411,8 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
     soundIds = {},
     localLoad = localLoad,
     sendCutscene = st.sendCutscene,
-    cleanup = makeHubCleanup(g, heroId, initialSpeed),
+    cleanup = makeHubCleanup(g, heroId),
+    onCancel = wakeCaller,
   }
   st.active = task
   st.cutId = task.id
@@ -1443,43 +1421,82 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
   st.state = "playing"
   st.played = (st.played or 0) + 1
   st.tasks = st.tasks or setmetatable({}, { __mode = "k" })
-  local co = coroutine.running()
-  if co then
-    st.tasks[co] = task
-    task.ownedCos[co] = true
-  end
-  -- D136 S1 / R13-1 + R13-3: share the exact same isolated global views,
-  -- ownership guards, and deep-copied table arguments as playHubRespawn so
-  -- mode=local retail Hub_Main entry hooks never leak AudioState/ScreenAnchors
-  -- or mutate caller data tables.
+
+  -- D136 S1 / R13-1 + R13-3 + R14-1: run the retail hub presentation inside a
+  -- dedicated inner coroutine under buildCutsceneGlobalViews + makePresentationGuards
+  -- so the outer caller (retail StartDeathLoop, DeathLoopLogic.lua:269-285) is NEVER
+  -- added to task.ownedCos or task.privateTags. Cancelling/skipping kills ONLY the
+  -- inner coroutine and wakes StartDeathLoop via private `doneEv` so lines 280-285
+  -- always execute cleanly and unlock DeathLoopStart on real player input!
   local callArgs = table.pack(...)
   for i = 1, callArgs.n do
     if type(callArgs[i]) == "table" then
       callArgs[i] = UiHelper.readOnlyProxy(callArgs[i], {})
     end
   end
-  local results = table.pack(UiHelper.runWithScopedGlobals(
-    g,
-    buildCutsceneGlobalViews(g),
-    makeHubScopedOverrides(g, task),
-    function()
-      return nextFn(table.unpack(callArgs, 1, callArgs.n))
+
+  local outerCo = coroutine.running()
+  local canIsolateCoroutine = (outerCo ~= nil)
+    and type(g.thread) == "function"
+    and type(g.waitUntil) == "function"
+    and type(g.notifyExistingWaiters) == "function"
+
+  local function runInner()
+    local co = coroutine.running()
+    if co then
+      st.tasks[co] = task
+      task.ownedCos[co] = true
     end
-  ))
-  task.finished = true
-  if co then
-    task.ownedCos[co] = nil
-    if st.tasks[co] == task then st.tasks[co] = nil end
+    local results = table.pack(UiHelper.runWithScopedGlobals(
+      g,
+      buildCutsceneGlobalViews(g),
+      makePresentationGuards(g, task),
+      function()
+        return nextFn(table.unpack(callArgs, 1, callArgs.n))
+      end
+    ))
+    task.finished = true
+    if co then
+      task.ownedCos[co] = nil
+      if st.tasks[co] == task then st.tasks[co] = nil end
+    end
+    innerResults = results
+    if results[1] then
+      finishTask(st, g, task, true, nil, st.sendCutscene)
+    else
+      local errVal = (results[2] == UiHelper.CANCEL_SENTINEL) and CANCEL_SENTINEL or results[2]
+      finishTask(st, g, task, false, errVal, st.sendCutscene)
+    end
+    wakeCaller()
   end
-  if results[1] then
-    finishTask(st, g, task, true, nil, st.sendCutscene)
-    return table.unpack(results, 2, results.n)
+
+  if canIsolateCoroutine then
+    local okSpawn, spawnErr = pcall(g.thread, runInner)
+    if not okSpawn then
+      task.finished = true
+      finishTask(st, g, task, false, spawnErr, st.sendCutscene)
+      error(spawnErr, 0)
+    end
+    while not done do
+      g.waitUntil(doneEv)
+    end
   else
-    local errVal = (results[2] == UiHelper.CANCEL_SENTINEL) and CANCEL_SENTINEL or results[2]
-    finishTask(st, g, task, false, errVal, st.sendCutscene)
-    if task.cancelled or errVal == CANCEL_SENTINEL or (isHubOp(op) and g.CurrentHubRoom == nil) then return nil end
-    error(results[2], 0)
+    runInner()
   end
+
+  if task.cancelled or (innerResults and not innerResults[1] and (
+      innerResults[2] == CANCEL_SENTINEL
+      or innerResults[2] == UiHelper.CANCEL_SENTINEL
+      or (isHubOp(op) and g.CurrentHubRoom == nil))) then
+    return nil
+  end
+  if innerResults and innerResults[1] then
+    return table.unpack(innerResults, 2, innerResults.n)
+  end
+  if innerResults and not innerResults[1] then
+    error(innerResults[2], 0)
+  end
+  return nil
 end
 
 -- Installs lightweight coroutine-scoped guest hooks on gateState.hooks (owner
