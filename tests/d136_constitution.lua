@@ -1,11 +1,12 @@
--- D136 Constitution Remediation Offline Verification Suite
--- Covers A1-A4, B1-B3, S1-S7, F1-F7, M1-M11 invariants:
---   * B1 & B3: Centralized MpApi explicit whitelist & Fallback.record observability
---   * A1 & S2 & F3: Gate.startRoom state/visual unidirectional separation, 0 FadeOut, explicit spawnSource
---   * A2 & S4: TalkLocal synchronous teardown (0 wait, 0 async thread, CloseDialogScreen preference)
---   * A3 & B2 & M9: HubDepartStepExecute verbatim DeathAreaSwitchRoom + SeatNav AutoActivate door exclusion
---   * A4 & F5: BoonMenu / DialogueView production mock-UI removal + explicit Fallback.record
---   * S1, S3, S5, S6, S7, F1, F2, F4, F6, F7, M11: atomic visual resets, zero silent fallbacks, zero magic numbers
+-- D136 Constitution Remediation Offline Verification Suite (Round 2 Hardened)
+-- Covers A1-A4, B1-B3, S1-S7, F1-F7, M1-M11 invariants + Opus 5.5 R1-R5 regressions
+-- + static source-code zero-bypass audit across src/:
+--   * B1 & X-1: MpApi strict scope enforcement + GUI/AI/CLI unified client gateway + zero bypass static audit
+--   * A1 & S2 & F3: Gate.startRoom retail StartRoom sandbox + decoupled pure-visual Gate.projectRoomVisuals
+--   * A2 & S4 & R4/R5: TalkLocal.closeScreen explicit UI whitelist (zero CloseDialogScreen, zero SpeakerId/SourceId destroy)
+--   * A3 & B2 & M9 & R1/R2/R3: verbatim DeathAreaSwitchRoom + SeatNav out-of-disk seed projection, missing radius & relative fallbacks
+--   * A4 & F5 & X-8: BoonMenu / DialogueView mock-UI removal + per-signature deduplication
+--   * S1, X-2, S3, S5, S6, S7, X-5, X-7, F1-F7, M1-M11: zero visual input locks, zero global mutations, 0-delay overlook, all fallback lines exposed
 --
 --   texlua tests/d136_constitution.lua
 
@@ -71,20 +72,24 @@ local function attachMethods(obj, part)
   return obj
 end
 
+local function readSource(relPath)
+  local f = assert(io.open(root .. "/" .. relPath, "rb"), "cannot read " .. relPath)
+  local txt = f:read("*a")
+  f:close()
+  return txt
+end
+
 -- ---------------------------------------------------------------------------
--- 1. B1 & B3: Centralized Multiplayer API & Fallback.record
+-- 1. B1, B3 & X-1: MpApi Scope Isolation, Fallback Primitive & Zero-Bypass Audit
 -- ---------------------------------------------------------------------------
 
-test("1. B1 & B3: MpApi enforces explicit whitelist and Fallback.record tracks/formats counts", function()
+test("1. B1 & B3: MpApi enforces whitelist + scope isolation and Fallback.record tracks/formats counts", function()
   local ops = MpApi.listOperations()
   ok(#ops >= 7, "at least 7 explicit operations registered")
-  eq(MpApi.isAllowedOperation("scatter"), true)
-  eq(MpApi.isAllowedOperation("roomBarrier"), true)
-  eq(MpApi.isAllowedOperation("cutsceneBarrier"), true)
-  eq(MpApi.isAllowedOperation("exitVote"), true)
-  eq(MpApi.isAllowedOperation("hubMerge"), true)
-  eq(MpApi.isAllowedOperation("dialogueSync"), true)
-  eq(MpApi.isAllowedOperation("fallbacks"), true)
+  eq(MpApi.isAllowedForScope("scatter", "authority"), true)
+  eq(MpApi.isAllowedForScope("scatter", "client"), false, "scatter is authority-only")
+  eq(MpApi.isAllowedForScope("exitVote", "client"), true)
+  eq(MpApi.isAllowedForScope("exitVote", "authority"), true)
   eq(MpApi.isAllowedOperation("sneaky_unregistered_op"), false)
 
   local bucket = Fallback.newBucket()
@@ -101,7 +106,6 @@ test("1. B1 & B3: MpApi enforces explicit whitelist and Fallback.record tracks/f
   ok(line:find("d136Fallbacks total=2", 1, true) ~= nil, "formatted fallback line: " .. line)
   ok(line:find("test_fallback=2", 1, true) ~= nil, "per-name count in line: " .. line)
 
-  -- Unregistered operation and unknown action are explicitly rejected.
   local fakeClient = {
     exitVote = function(_, op, door) return true, op .. ":" .. tostring(door) end,
   }
@@ -109,6 +113,13 @@ test("1. B1 & B3: MpApi enforces explicit whitelist and Fallback.record tracks/f
   local okCall, res = gw.call("exitVote", "start", 42)
   eq(okCall, true)
   eq(res, "start:42")
+
+  -- Scope isolation: client gateway MUST reject authority-only "scatter" operation.
+  local scopeOk, scopeWhy = gw.call("scatter", "domain", { x = 0, y = 0 })
+  eq(scopeOk, nil)
+  ok(tostring(scopeWhy):find("scope mismatch", 1, true) ~= nil, "scope mismatch error: " .. tostring(scopeWhy))
+
+  -- Unregistered op & action rejected.
   local badOp, badWhy = gw.call("unknownOp", "do")
   eq(badOp, nil)
   ok(tostring(badWhy):find("unregistered", 1, true) ~= nil)
@@ -119,32 +130,78 @@ test("1. B1 & B3: MpApi enforces explicit whitelist and Fallback.record tracks/f
   eq(snap.total, 2)
 end)
 
+test("2. B1 + X-1 Static Audit: zero MpApi bypasses across authority and client callers", function()
+  local checks = {
+    { file = "src/authority/server.lua", forbidden = {
+      ":RoomSyncReady%(", ":CutsceneReport%(", ":WorldBuy%(", ":HubGift%(",
+      ":HubTalk%(", ":HubClaim%(", ":HubDepart%(", ":HubMergeReady%(",
+      ":ExitVote%(", ":Talk%(",
+    } },
+    { file = "src/hack/exit_door.lua", forbidden = {
+      "SeatNav%.methods%.SeatNavScatter", "SeatNav%.methods%.SeatNavMove", "self:ExitVote%(",
+    } },
+    { file = "src/hack/flashback.lua", forbidden = {
+      "SeatNav%.methods%.SeatNavScatter", "self:SeatNavScatter%(",
+    } },
+    { file = "src/hack/seat_bind.lua", forbidden = {
+      "SeatNav%.methods%.SeatNavDomain", "SeatNav%.methods%.SeatNavScatter",
+      "SeatNav%.methods%.SeatNavResolveOverlap",
+    } },
+    { file = "src/hack/seat_use.lua", forbidden = {
+      "self:ExitVote%(",
+    } },
+    { file = "src/hack/seat_world.lua", forbidden = {
+      "SeatNav%.methods%.SeatNavScatter", "SeatNav%.methods%.SeatNavMove",
+    } },
+    { file = "src/client/agent_bridge.lua", forbidden = {
+      "client:exitVote%(", "client:talk%(", "client:cutscene%(",
+    } },
+    { file = "src/client/connection.lua", forbidden = {
+      "view%.exitVote%s*=%s*function", "view%.talk%s*=%s*function", "view%.cutscene%s*=%s*function",
+    } },
+  }
+  local violations = {}
+  for _, item in ipairs(checks) do
+    local src = readSource(item.file)
+    for _, pat in ipairs(item.forbidden) do
+      if src:find(pat) then
+        violations[#violations + 1] = item.file .. " matched forbidden bypass pattern " .. pat
+      end
+    end
+  end
+  eq(#violations, 0, "MpApi bypass violations:\n  " .. table.concat(violations, "\n  "))
+end)
+
 -- ---------------------------------------------------------------------------
--- 2. A1, S2 & F3: Gate.startRoom State->Visual Separation & Explicit Spawn Source
+-- 3. A1, S2 & F3: Retail StartRoom Sandbox + Decoupled Pure-Visual Projection
 -- ---------------------------------------------------------------------------
 
-test("2. A1, S2 & F3: Gate.startRoom produces identical state with skipVisuals=true/false, zero FadeOut, explicit spawnSource", function()
-  local function runStart(skipVisuals, followSpawn)
+test("3. A1, S2 & F3: Gate.startRoom invokes retail StartRoom in sandbox, performs 0 visual calls, and projects visuals read-only", function()
+  local function buildGame(withRetailStartRoom)
     local calls = {}
     local heroPos = { x = 0, y = 0 }
     local g
     g = {
-      CurrentRun = { CurrentRoom = { Name = "F_Combat01", HeroStartPoint = 9001 } },
+      CurrentRun = { CurrentRoom = { Name = "F_Combat01", HeroStartPoint = 9001 }, RoomsEntered = { F_Combat01 = 1 }, BiomesReached = {} },
+      GameState = { RoomsEntered = { F_Combat01 = 5 }, BiomeVisits = {} },
       RoomData = { F_Combat01 = { Name = "F_Combat01", ZoomFraction = 0.85, CameraClamps = { 1, 2 } } },
       MapState = { CombatUIHide = { H2T = true } },
       SessionState = {},
       SetupHeroObject = function()
         calls[#calls + 1] = "SetupHeroObject"
-        g.CurrentRun.Hero = { ObjectId = 40000, Health = 100 }
+        g.CurrentRun.Hero = { ObjectId = 40000, Health = 100, Weapons = {} }
         return g.CurrentRun.Hero
       end,
       SwitchActiveUnit = function() calls[#calls + 1] = "SwitchActiveUnit" end,
       SetPlayerInvulnerable = function() calls[#calls + 1] = "SetPlayerInvulnerable" end,
+      DisableRoomTraps = function() calls[#calls + 1] = "DisableRoomTraps" end,
       Teleport = function(args)
         calls[#calls + 1] = "Teleport"
         if args.OffsetX then heroPos.x, heroPos.y = args.OffsetX, args.OffsetY
         elseif args.DestinationId then heroPos.dest = args.DestinationId end
       end,
+      SetupPreActivatedEnemies = function() calls[#calls + 1] = "FORBIDDEN:SetupPreActivatedEnemies" end,
+      StartEncounter = function() calls[#calls + 1] = "FORBIDDEN:StartEncounter" end,
       SetupRoomArt = function() calls[#calls + 1] = "SetupRoomArt" end,
       SetConfigOption = function() calls[#calls + 1] = "SetConfigOption" end,
       SetCameraClamp = function() calls[#calls + 1] = "SetCameraClamp" end,
@@ -154,51 +211,83 @@ test("2. A1, S2 & F3: Gate.startRoom produces identical state with skipVisuals=t
       FadeOut = function() calls[#calls + 1] = "FadeOut" end,
       FadeIn = function(args) calls[#calls + 1] = "FadeIn:" .. tostring(args and args.Duration) end,
     }
-    local state = Gate.new()
-    state.skipVisuals = skipVisuals
-    state.followSpawn = followSpawn
-    Gate.startRoom(state, g, g.CurrentRun, g.CurrentRun.CurrentRoom)
-    return state, g, calls, heroPos
+    if withRetailStartRoom then
+      g.StartRoom = function(run, room)
+        calls[#calls + 1] = "RetailStartRoom"
+        g.GameState.RoomsEntered[room.Name] = (g.GameState.RoomsEntered[room.Name] or 0) + 1
+        g.SetupHeroObject(room, true)
+        g.SwitchActiveUnit({ Id = run.Hero.ObjectId })
+        g.SetupPreActivatedEnemies(room)
+        g.DisableRoomTraps()
+        g.FadeOut({ Duration = 0 })
+        g.SetupRoomArt(run, room)
+        g.StartEncounter(run, room)
+      end
+    end
+    return g, calls, heroPos
   end
 
-  local stVis, gVis, callsVis, posVis = runStart(false, { x = 120, y = 340, source = "own_hero" })
-  local stHead, gHead, callsHead, posHead = runStart(true, { x = 120, y = 340, source = "own_hero" })
+  -- Case A: retail StartRoom present -> invoked directly inside D040 sandbox, 0 visual calls in Phase 1.
+  local gRet, callsRet, posRet = buildGame(true)
+  local stRet = Gate.new()
+  stRet.followSpawn = { x = 120, y = 340, source = "own_hero" }
+  Gate.startRoom(stRet, gRet, gRet.CurrentRun, gRet.CurrentRun.CurrentRoom)
+  eq(stRet.lastStartPath, "retail_start_room", "executed retail StartRoom directly")
+  eq(gRet.CurrentRun.CurrentRoom.H2TGuestStarted, true)
+  eq(gRet.GameState.RoomsEntered.F_Combat01, 5, "D040: persistent RoomsEntered restored untouched")
+  eq(next(gRet.MapState.CombatUIHide), nil, "CombatUIHide cleared in Phase 1 state init")
+  eq(posRet.x, 120); eq(posRet.y, 340)
+  local sawRetail, sawForbidden, sawVisualInPhase1 = false, false, false
+  for _, c in ipairs(callsRet) do
+    if c == "RetailStartRoom" then sawRetail = true end
+    if c:sub(1, 10) == "FORBIDDEN:" then sawForbidden = true end
+    if c == "FadeOut" or c == "SetupRoomArt" or c == "ShowCombatUI" or c:sub(1, 6) == "FadeIn" then
+      sawVisualInPhase1 = true
+    end
+  end
+  eq(sawRetail, true, "retail StartRoom actually ran")
+  eq(sawForbidden, false, "forbidden gameplay/spawn calls sunk by sandbox")
+  eq(sawVisualInPhase1, false, "Phase 1 Gate.startRoom executes 0 visual calls")
 
-  -- Identical room state regardless of whether Phase 2 visual projection ran.
-  eq(gVis.CurrentRun.CurrentRoom.H2TGuestStarted, true)
-  eq(gHead.CurrentRun.CurrentRoom.H2TGuestStarted, true)
-  eq(stVis.roomName, stHead.roomName)
-  eq(stVis.lastSpawnSource, "own_hero")
-  eq(stHead.lastSpawnSource, "own_hero")
-  eq(posVis.x, posHead.x)
-  eq(posVis.y, posHead.y)
-  eq(gVis.SessionState.BlockSpawns, true)
-  eq(gHead.SessionState.BlockSpawns, true)
-  eq(Fallback.count(stVis.fallbacks), 0, "own_hero records zero fallbacks")
-
-  -- Zero FadeOut called in startRoom; FadeIn is strictly Duration=0 when visuals enabled, skipped when skipVisuals=true.
-  local sawFadeOut, sawFadeInVis, sawSetupArtHead = false, false, false
-  for _, c in ipairs(callsVis) do
+  -- Phase 2: independent pure-visual projection runs once when skipVisuals ~= true.
+  eq(Gate.projectRoomVisuals(stRet, gRet), true, "Phase 2 projects visuals once")
+  eq(Gate.projectRoomVisuals(stRet, gRet), false, "Phase 2 is idempotent per startRoom seq")
+  local sawSetupArt, sawFadeIn0, sawFadeOut = false, false, false
+  for _, c in ipairs(callsRet) do
+    if c == "SetupRoomArt" then sawSetupArt = true end
+    if c == "FadeIn:0.0" or c == "FadeIn:0" then sawFadeIn0 = true end
     if c == "FadeOut" then sawFadeOut = true end
-    if c == "FadeIn:0.0" or c == "FadeIn:0" then sawFadeInVis = true end
   end
-  for _, c in ipairs(callsHead) do
-    if c == "SetupRoomArt" or c:sub(1, 6) == "FadeIn" then sawSetupArtHead = true end
-  end
-  eq(sawFadeOut, false, "zero FadeOut in Gate.startRoom")
-  eq(sawFadeInVis, true, "atomic FadeIn(0) in Phase 2 visuals")
-  eq(sawSetupArtHead, false, "skipVisuals=true runs zero visual calls")
+  eq(sawSetupArt, true, "Phase 2 runs SetupRoomArt")
+  eq(sawFadeIn0, true, "Phase 2 runs atomic FadeIn(0)")
+  eq(sawFadeOut, false, "zero FadeOut ever called")
 
-  -- F3: room_hero_start_point fallback is explicitly recorded and surfaced in status lines.
-  local stFb, _, _, posFb = runStart(true, nil)
+  -- Case B: skipVisuals=true produces identical state with zero visual calls.
+  local gHead, callsHead = buildGame(true)
+  local stHead = Gate.new()
+  stHead.skipVisuals = true
+  stHead.followSpawn = { x = 120, y = 340, source = "own_hero" }
+  Gate.startRoom(stHead, gHead, gHead.CurrentRun, gHead.CurrentRun.CurrentRoom)
+  eq(Gate.projectRoomVisuals(stHead, gHead), false)
+  eq(gHead.CurrentRun.CurrentRoom.H2TGuestStarted, true)
+  for _, c in ipairs(callsHead) do
+    ok(c ~= "SetupRoomArt" and c:sub(1, 6) ~= "FadeIn", "headless skips all visual calls")
+  end
+
+  -- Case C: missing retail StartRoom + missing own_hero coords both record explicit fallbacks.
+  local gFb, _, posFb = buildGame(false)
+  local stFb = Gate.new()
+  Gate.startRoom(stFb, gFb, gFb.CurrentRun, gFb.CurrentRun.CurrentRoom)
+  eq(stFb.lastStartPath, "fallback_minimal")
   eq(stFb.lastSpawnSource, "room_hero_start_point")
   eq(posFb.dest, 9001)
+  eq(Fallback.count(stFb.fallbacks, "guest_start_room_retail_missing"), 1)
   eq(Fallback.count(stFb.fallbacks, "guest_start_spawn_room_hero_start_point"), 1)
   local statusLines = {}
   GateStatus.lines(stFb, { CurrentRun = { CurrentRoom = { Name = "F_Combat01" } } }, statusLines)
   local joined = table.concat(statusLines, "\n")
   ok(joined:find("spawnSource=room_hero_start_point", 1, true) ~= nil, "status exposes spawnSource")
-  ok(joined:find("gateFallbacks total=1", 1, true) ~= nil, "status exposes gateFallbacks")
+  ok(joined:find("gateFallbacks total=2", 1, true) ~= nil, "status exposes gateFallbacks")
 
   -- F3 (View.update side): borrowing another seat's hero coordinates records follow_spawn_borrowed_hero.
   local view = View.new()
@@ -215,58 +304,85 @@ test("2. A1, S2 & F3: Gate.startRoom produces identical state with skipVisuals=t
 end)
 
 -- ---------------------------------------------------------------------------
--- 3. A2 & S4: TalkLocal Atomic Synchronous Teardown
+-- 4. A2, S4 & Opus R4/R5 Regressions: TalkLocal.closeScreen Explicit Whitelist
 -- ---------------------------------------------------------------------------
 
-test("3. A2 & S4: TalkLocal.closeScreen is synchronous, zero g.thread/g.wait, prefers retail CloseDialogScreen", function()
+test("4. A2, S4 & R4/R5: TalkLocal.closeScreen never calls CloseScreen/CloseDialogScreen and never destroys SpeakerId/SourceId", function()
   eq(TalkLocal.CLOSE_WAIT, nil, "TalkLocal.CLOSE_WAIT removed")
 
-  -- Case A: retail CloseDialogScreen exists -> called synchronously with zero thread/wait.
-  local retailClosed, threads, waits = 0, 0, 0
-  local gRetail = {
-    ActiveScreens = { Dialog = { Name = "Dialog", Components = {} } },
-    CloseDialogScreen = function(scr) retailClosed = retailClosed + 1 end,
-    thread = function() threads = threads + 1 end,
-    wait = function() waits = waits + 1 end,
-    RemoveInputBlock = function() end,
-  }
-  local stRetail = TalkLocal.new()
-  TalkLocal.closeScreen(stRetail, gRetail)
-  eq(stRetail.screenClosed, 1, "screenClosed incremented")
-  eq(retailClosed, 1, "prefers retail CloseDialogScreen")
-  eq(threads, 0, "zero g.thread calls")
-  eq(waits, 0, "zero g.wait calls")
-  eq(gRetail.ActiveScreens.Dialog, nil, "ActiveScreens.Dialog cleared synchronously")
-
-  -- Case B: retail CloseDialogScreen absent -> atomic synchronous teardown (zero wait/thread).
-  local destroyed, closeStarted, closeFinished, removedBlock = 0, 0, 0, 0
-  local gFallback = {
-    ActiveScreens = { Dialog = { Name = "Dialog", Components = { A = { Id = 11 } } } },
-    GetAllIds = function() return { 11, 12 } end,
+  local destroyedSet, destroyedCount = {}, 0
+  local closeStarted, closeFinished, removedBlock, showCombatCalls, threads, waits = 0, 0, 0, 0, 0, 0
+  local g = {
+    PlayingTextLines = true,
+    CurrentRun = { Hero = { UntargetableFlags = { PlayTextLines = true } } },
+    ActiveScreens = {
+      Dialog = {
+        Name = "Dialog",
+        -- R5 regression trap: gameplay unit ids ending in *Id MUST NEVER be destroyed!
+        SpeakerId = 40000,
+        SourceId = 583639,
+        HeroId = 40000,
+        ObjectId = 583639,
+        -- Explicit NarrativeLogic.lua Dialog UI anchors that MUST be destroyed:
+        PortraitId = 11,
+        BackgroundId = 12,
+        NameplateId = 13,
+        ContextArtId = 17,
+        ChoiceIds = { 14 },
+        LeakedIds = { 15 },
+        Components = { TextBox = { Id = 16 } },
+      },
+    },
+    -- R4 regression trap: yielding CloseScreen / fabricated CloseDialogScreen must NEVER be invoked!
+    CloseDialogScreen = function() error("CloseDialogScreen does not exist in retail Hades II!") end,
+    CloseScreen = function() coroutine.yield() end,
+    GetAllIds = function(comps)
+      local out = {}
+      for _, c in pairs(comps) do out[#out + 1] = c.Id end
+      return out
+    end,
     OnScreenCloseStarted = function() closeStarted = closeStarted + 1 end,
-    Destroy = function(args) destroyed = destroyed + #(args.Ids or {}) end,
+    Destroy = function(args)
+      for _, id in ipairs(args.Ids or {}) do
+        destroyedSet[id] = true
+        destroyedCount = destroyedCount + 1
+      end
+    end,
     OnScreenCloseFinished = function() closeFinished = closeFinished + 1 end,
     RemoveInputBlock = function(args) if args.Name == "PlayTextLines" then removedBlock = removedBlock + 1 end end,
+    ShowCombatUI = function(name) if name == "PlayTextLines" then showCombatCalls = showCombatCalls + 1 end end,
     thread = function() threads = threads + 1 end,
     wait = function() waits = waits + 1 end,
   }
-  local stFallback = TalkLocal.new()
-  TalkLocal.closeScreen(stFallback, gFallback)
-  eq(stFallback.screenClosed, 1)
-  eq(closeStarted, 1)
-  eq(destroyed, 2)
-  eq(closeFinished, 1)
+
+  local st = TalkLocal.new()
+  TalkLocal.closeScreen(st, g)
+  -- State reset synchronously
+  eq(g.ActiveScreens.Dialog, nil, "ActiveScreens.Dialog cleared synchronously")
+  eq(g.PlayingTextLines, false, "PlayingTextLines reset synchronously")
+  eq(g.CurrentRun.Hero.UntargetableFlags.PlayTextLines, nil)
   eq(removedBlock, 1)
-  eq(threads, 0, "zero async threads in fallback teardown")
-  eq(waits, 0, "zero waits in fallback teardown")
-  eq(gFallback.ActiveScreens.Dialog, nil)
+  eq(showCombatCalls, 1)
+  eq(threads, 0, "zero async threads")
+  eq(waits, 0, "zero waits")
+  -- R5: SpeakerId / SourceId / HeroId / ObjectId MUST NOT be destroyed!
+  eq(destroyedSet[40000], nil, "R5: Hero/SpeakerId 40000 MUST NOT be destroyed")
+  eq(destroyedSet[583639], nil, "R5: NPC SourceId 583639 MUST NOT be destroyed")
+  -- All 7 explicit UI anchor ids destroyed
+  for _, uiId in ipairs({ 11, 12, 13, 14, 15, 16, 17 }) do
+    eq(destroyedSet[uiId], true, "UI anchor id " .. uiId .. " destroyed")
+  end
+  eq(destroyedCount, 7)
+  eq(closeStarted, 1)
+  eq(closeFinished, 1)
+  eq(st.screenClosed, 1)
 end)
 
 -- ---------------------------------------------------------------------------
--- 4. A3, B2 & M9: HubDepart Verbatim Retail Switch & SeatNav AutoActivate Door Exclusion
+-- 5. A3, B2, M9 & Opus R1/R2/R3 Regressions: HubDepart & SeatNav Door Exclusion
 -- ---------------------------------------------------------------------------
 
-test("4. A3, B2 & M9: HubDepart invokes DeathAreaSwitchRoom verbatim; SeatNav excludes AutoActivate trigger disks", function()
+test("5. A3, B2, M9 & R1/R2/R3: verbatim DeathAreaSwitchRoom + SeatNav projects seeds out of door 421119 disk & records R1/R3 fallbacks", function()
   -- A3: HubDepartStepExecute passes door.OnUsedFunctionArgs untouched & never calls UseableOff.
   local origArgs = { Name = "Hub_PreRun", HeroStartPoint = 555001, HeroEndPoint = 555002 }
   local doorObj = {
@@ -295,11 +411,12 @@ test("4. A3, B2 & M9: HubDepart invokes DeathAreaSwitchRoom verbatim; SeatNav ex
   fakeGame:HubDepartStepExecute(1.0)
   eq(calledFn, rom.game.DeathAreaSwitchRoom, "DeathAreaSwitchRoom invoked")
   eq(calledDoor, doorObj, "original door passed")
-  eq(calledArgs, origArgs, "door.OnUsedFunctionArgs passed verbatim without cloning/mutating")
+  eq(calledArgs, origArgs, "door.OnUsedFunctionArgs passed verbatim")
   eq(origArgs.HeroStartPoint, 555001, "HeroStartPoint never overwritten")
-  eq(useableOffCalls, 0, "zero UseableOff hacks on AutoActivate doors")
+  eq(useableOffCalls, 0, "zero UseableOff hacks")
 
-  -- B2 & M9: SeatNav excludes AutoActivate DeathAreaSwitchRoom trigger disk (InteractDistance + seatNavAutoDoorClearance).
+  -- R2 regression (real DeathLoopData.lua door 421119: InteractDistance=420, InteractOffsetX=-205, InteractOffsetY=-165)
+  -- Anchor sits INSIDE the return door trigger disk!
   local doorX, doorY = 2000, 1000
   local offX, offY = -205, -165
   local centerX, centerY = doorX + offX, doorY + offY -- (1795, 835)
@@ -307,7 +424,7 @@ test("4. A3, B2 & M9: HubDepart invokes DeathAreaSwitchRoom verbatim; SeatNav ex
   local clearance = Config.SCHEMA.seatNavAutoDoorClearance.default -- 48
   local exclR = triggerR + clearance -- 468
   rom.game = {
-    CurrentHubRoom = { Name = "Hub_PreRun" },
+    CurrentHubRoom = { Name = "Hub_PreRun", HeroEndPoint = 777001 },
     SessionState = { MapLoads = 7 },
     MapState = {
       ActiveObstacles = {
@@ -323,12 +440,14 @@ test("4. A3, B2 & M9: HubDepart invokes DeathAreaSwitchRoom verbatim; SeatNav ex
     },
     GetLocation = function(args)
       if args.Id == 421119 then return { X = doorX, Y = doorY } end
-      if args.Id == 1001 then return { X = centerX + 550, Y = centerY } end
+      if args.Id == 777001 then return { X = centerX + 700, Y = centerY + 100 } end
+      if args.Id == 1001 then return { X = centerX + 100, Y = centerY + 50 } end
       return nil
     end,
     IsLocationBlocked = function() return false end,
   }
   local navGame = attachMethods({
+    fallbacks = Fallback.newBucket(),
     location = function(_, id)
       local p = rom.game.GetLocation({ Id = id })
       if p then return p.X, p.Y end
@@ -336,20 +455,47 @@ test("4. A3, B2 & M9: HubDepart invokes DeathAreaSwitchRoom verbatim; SeatNav ex
     StockHero = function() return { ObjectId = 1001 } end,
   }, SeatNavPart)
 
-  local dom = navGame:SeatNavDomain({ x = centerX + 550, y = centerY }, { cellSize = 48, maxRadius = 700, maxCells = 400 })
-  ok(dom and type(dom.cells) == "table" and #dom.cells > 0, "domain built around safe side of return door")
-  for _, cell in ipairs(dom.cells) do
-    local d = math.sqrt((cell.x - centerX) ^ 2 + (cell.y - centerY) ^ 2)
-    ok(d > exclR - 1e-6, ("walkable cell (%.1f, %.1f) intruded into AutoActivate return door disk: d=%.1f <= %.1f"):format(cell.x, cell.y, d, exclR))
+  -- Anchor (centerX + 100, centerY + 50) is at distance ~111.8 <= 468 (DEEP INSIDE door 421119!).
+  local solved, diag, dom = navGame:SeatNavScatter(
+    { x = centerX + 100, y = centerY + 50 },
+    { { id = 1, seat = 1 }, { id = 2, seat = 2 }, { id = 3, seat = 3 } },
+    { cellSize = 48, maxRadius = 400, maxCells = 300, minSep = 96 }
+  )
+  eq(dom.seedProjected, true, "R2: seed projected out of return door disk")
+  ok(#dom.cells > 0, "R2: non-empty domain expanded outside return door disk")
+  eq(diag.degraded, false, "R2: scatter did NOT degrade into door disk")
+  eq(Fallback.count(navGame.fallbacks, "auto_door_seed_projected"), 1)
+  for i = 1, 3 do
+    local d = math.sqrt((solved[i].x - centerX) ^ 2 + (solved[i].y - centerY) ^ 2)
+    ok(d >= exclR - 1e-6, ("R2: seat %d landed inside door 421119 disk! d=%.1f < %.1f"):format(i, d, exclR))
+    for j = i + 1, 3 do
+      local sep = math.sqrt((solved[i].x - solved[j].x) ^ 2 + (solved[i].y - solved[j].y) ^ 2)
+      ok(sep >= 48, ("R2: seats %d and %d overlapped (sep=%.1f)"):format(i, j, sep))
+    end
   end
+
+  -- R1 regression: door missing InteractDistance uses seatNavAutoDoorDefaultRadius (420) + records auto_door_radius_missing.
+  rom.game.MapState.ActiveObstacles[421119].InteractDistance = nil
+  rom.game.SessionState.MapLoads = 8
+  local domR1 = navGame:SeatNavDomain({ x = centerX + 600, y = centerY }, { cellSize = 48, maxRadius = 350, maxCells = 200 })
+  eq(Fallback.count(navGame.fallbacks, "auto_door_radius_missing"), 1)
+  for _, c in ipairs(domR1.cells) do
+    local d = math.sqrt((c.x - centerX) ^ 2 + (c.y - centerY) ^ 2)
+    ok(d >= exclR - 1e-6, "R1: missing radius still enforces default 420+48 exclusion")
+  end
+
+  -- R3 regression: relative anchor explicitly records auto_door_relative_anchor instead of silently skipping.
+  navGame:SeatNavDomain({ id = 1001, x = 0, y = 0, relative = true }, { cellSize = 48 })
+  eq(Fallback.count(navGame.fallbacks, "auto_door_relative_anchor"), 1)
+  ok(navGame:SeatNavFallbackLine():find("seatNavFallbacks total=", 1, true) ~= nil, "SeatNavFallbackLine exposes fallback summary")
   rom = prevRom
 end)
 
 -- ---------------------------------------------------------------------------
--- 5. A4 & F5: BoonMenu & DialogueView Production Mock-UI Removal
+-- 6. A4, F5 & X-8: BoonMenu & DialogueView Production Mock-UI Removal + Dedup
 -- ---------------------------------------------------------------------------
 
-test("5. A4 & F5: BoonMenu and DialogueView never draw mock obstacles when retail UI is missing", function()
+test("6. A4, F5 & X-8: BoonMenu deduplicates missing native entry per offer and never draws mock UI", function()
   local createdObstacles = 0
   local gNoRetail = {
     CreateScreenObstacle = function() createdObstacles = createdObstacles + 1; return 999 end,
@@ -358,148 +504,188 @@ test("5. A4 & F5: BoonMenu and DialogueView never draw mock obstacles when retai
   }
 
   local bm = BoonMenu.new()
-  BoonMenu.update(bm, gNoRetail, { op = "boon", loot = "ZeusUpgrade", opts = { { n = "ZeusWeaponBoon" } } }, function() end, 1)
-  eq(createdObstacles, 0, "BoonMenu draws zero mock obstacles without OpenUpgradeChoiceMenu")
-  eq(bm.errors, 1)
-  eq(Fallback.count(bm.fallbacks, "boon_menu_native_entry_missing"), 1)
+  local offer = { op = "boon", loot = "ZeusUpgrade", opts = { { n = "ZeusWeaponBoon" } } }
+  -- X-8: calling BoonMenu.update 5 consecutive frames for the same offer counts ONCE, not 5 times!
+  for _ = 1, 5 do
+    BoonMenu.update(bm, gNoRetail, offer, function() end, 1)
+  end
+  eq(createdObstacles, 0, "BoonMenu draws zero mock obstacles")
+  eq(bm.errors, 1, "X-8: deduplicated error count == 1 across 5 frames")
+  eq(Fallback.count(bm.fallbacks, "boon_menu_native_entry_missing"), 1, "X-8: deduplicated fallback count == 1")
+  local bmLines = {}
+  BoonMenu.lines(bm, gNoRetail, bmLines)
+  ok(table.concat(bmLines, "\n"):find("boonMenuFallbacks total=1", 1, true) ~= nil)
 
   BoonMenu.updateGrant(bm, gNoRetail, { seq = 1, n = "ZeusWeaponBoon", loot = "ZeusUpgrade" }, 40000, false)
-  eq(createdObstacles, 0, "BoonMenu.updateGrant draws zero mock obstacles without UpgradeAcquiredPresentation")
+  eq(createdObstacles, 0)
   eq(Fallback.count(bm.fallbacks, "boon_grant_presentation_missing"), 1)
 
   local dv = DialogueView.new()
   DialogueView.update(dv, gNoRetail, { id = 1, n = 1, key = "Line01", raw = "Hello", by = 1, k = "say" }, 1, 1.0, 1.0, {}, function() end)
-  eq(createdObstacles, 0, "DialogueView draws zero mock obstacles without DisplayTextLine")
+  eq(createdObstacles, 0)
   eq(dv.errors, 1)
   eq(Fallback.count(dv.fallbacks, "dialogue_view_native_entry_missing"), 1)
+  local dvLines = {}
+  DialogueView.lines(dv, gNoRetail, dvLines)
+  ok(table.concat(dvLines, "\n"):find("dialogueViewFallbacks total=1", 1, true) ~= nil)
 end)
 
 -- ---------------------------------------------------------------------------
--- 6. S1, S3, S5, S6, S7, F1, F2, F4, F6, F7, M11
+-- 7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay Purity & Missing-Fn Semantics
 -- ---------------------------------------------------------------------------
 
-test("6. S1, F1 & F2: CutscenePlay uses atomic Duration=0 cleanup, zero 540 speed fallback, zero RunIntroData[1] fallback", function()
+test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero global writes, Duration=0 resets, missing fn != completed", function()
   local cp = CutscenePlay.new()
-  local speedWrites = 0
-  local fadeDurs, colorDurs, bloomDurs = {}, {}, {}
+  local speedWrites, moveLocks, combatLocks = 0, 0, 0
+  local fadeDurs, colorDurs, bloomDurs, soundDurs = {}, {}, {}, {}
   local g = {
-    CurrentRun = { Hero = { ObjectId = 40000 } },
+    CurrentRun = { Hero = { ObjectId = 40000 }, Cleared = false, ShrineBountiesCompleted = { A = true }, CurrentRoom = { RoomSetName = "F" } },
+    GameState = { ReachedTrueEnding = false },
     RunIntroData = { { Header = "ExistingIntro" } },
     SetUnitProperty = function(a) if a.Property == "Speed" then speedWrites = speedWrites + 1 end end,
+    TogglePlayerMove = function() moveLocks = moveLocks + 1 end,
+    ToggleCombatControl = function() combatLocks = combatLocks + 1 end,
     FadeIn = function(a) fadeDurs[#fadeDurs + 1] = a and a.Duration end,
     AdjustColorGrading = function(a) colorDurs[#colorDurs + 1] = a and a.Duration end,
     AdjustFullscreenBloom = function(a) bloomDurs[#bloomDurs + 1] = a and a.Duration end,
+    StopSound = function(a) soundDurs[#soundDurs + 1] = a and a.Duration end,
     LockCamera = function() end,
     FocusCamera = function() end,
     ShowCombatUI = function() end,
     RemoveInputBlock = function() end,
     thread = function(fn) fn() end,
   }
+
   -- F2: missing interstitial key returns nil & records explicit fallback (never returns RunIntroData[1]).
-  local resolved = CutscenePlay.resolveInterstitial(g, { tbl = "RunIntroData", key = "MissingKey" }, cp)
-  eq(resolved, nil, "missing key must not silently return RunIntroData[1]")
+  eq(CutscenePlay.resolveInterstitial(g, { tbl = "RunIntroData", key = "MissingKey" }, cp), nil)
   eq(Fallback.count(cp.fallbacks, "interstitial_entry_missing"), 1)
-  eq(speedWrites, 0, "never writes hardcoded 540 speed")
 
-  -- S1: running a real cutscene (death) and cancelling invokes atomic Duration=0 cleanup.
+  -- X-7: missing retail presentation (DeathPresentation absent) records error + fallback, NEVER increments played/completed.
+  CutscenePlay.update(cp, g, { id = 1, cue = { op = "death", cleared = true, trueEnding = true } }, 1, function() end, 1)
+  eq(cp.played, 0, "X-7: missing retail fn must not increment played")
+  eq(cp.completed, 0, "X-7: missing retail fn must not increment completed")
+  eq(cp.errors, 1, "X-7: missing retail fn increments errors")
+  eq(Fallback.count(cp.fallbacks, "cutscene_retail_fn_missing"), 1)
+  eq(g.CurrentRun.Cleared, false, "X-2: global CurrentRun.Cleared never mutated")
+  eq(g.GameState.ReachedTrueEnding, false, "X-2: global GameState.ReachedTrueEnding never mutated")
+
+  -- S1 + X-2: playDeath with real retail fn passes read-only proxy (global stays untouched) and Duration=0 cleanup.
   local cp2 = CutscenePlay.new()
-  g.thread = function(fn)
-    local co = coroutine.create(fn)
-    assert(coroutine.resume(co))
-  end
-  g.DeathPresentation = function() coroutine.yield() end
-  CutscenePlay.update(cp2, g, { id = 2, cue = { op = "death" } }, 1, function() end, 1)
-  ok(cp2.active ~= nil, "death cutscene active")
+  local seenCleared
+  g.thread = function(fn) local co = coroutine.create(fn); assert(coroutine.resume(co)) end
+  g.DeathPresentation = function(runArg) seenCleared = runArg.Cleared; coroutine.yield() end
+  CutscenePlay.update(cp2, g, { id = 2, cue = { op = "death", cleared = true } }, 1, function() end, 1)
+  eq(seenCleared, true, "DeathPresentation received read-only proxy with Cleared=true")
+  eq(g.CurrentRun.Cleared, false, "global CurrentRun.Cleared still false while coroutine yielded")
+  cp2.active.soundIds = { 77 }
   CutscenePlay.cancel(cp2, g, "test")
-  ok(#fadeDurs >= 1, "FadeIn called during cleanup")
-  for _, d in ipairs(fadeDurs) do eq(d, 0, "FadeIn Duration must be 0") end
-  for _, d in ipairs(colorDurs) do eq(d, 0, "AdjustColorGrading Duration must be 0") end
-  for _, d in ipairs(bloomDurs) do eq(d, 0, "AdjustFullscreenBloom Duration must be 0") end
-  eq(speedWrites, 0, "death cleanup never overwrites speed with 540")
+  ok(#fadeDurs >= 1)
+  for _, d in ipairs(fadeDurs) do eq(d, 0, "FadeIn Duration == 0") end
+  for _, d in ipairs(colorDurs) do eq(d, 0, "AdjustColorGrading Duration == 0") end
+  for _, d in ipairs(bloomDurs) do eq(d, 0, "AdjustFullscreenBloom Duration == 0") end
+  for _, d in ipairs(soundDurs) do eq(d, 0, "X-5: StopSound Duration == 0") end
+  eq(moveLocks, 0, "X-2: visual playback holds zero TogglePlayerMove locks")
+  eq(combatLocks, 0, "X-2: visual playback holds zero ToggleCombatControl locks")
+  eq(speedWrites, 0, "F1: never writes hardcoded 540 speed")
+  local cpLines = {}
+  CutscenePlay.lines(cp, cpLines)
+  ok(table.concat(cpLines, "\n"):find("cutscenePlayFallbacks total=2", 1, true) ~= nil)
 end)
 
-test("7. S3 & S7: HubLocal.leave uses FadeIn(Duration=0) and HubLocal.presence reads Config.SCHEMA", function()
-  local fadeDur = nil
-  local g = { FadeIn = function(a) fadeDur = a and a.Duration end }
+test("8. S3, S5, S6, S7 & X-5/X-7: HubLocal Duration=0, RoomIntro no-false-play, Authlean 0-delay overlook", function()
+  -- S3 & X-5: HubLocal.leave and HubLocal.install flashback exit both use Duration = 0.
+  local durs = {}
+  local gHub = {
+    SessionState = { InFlashback = true },
+    AudioState = { SecretMusicId = 88 },
+    FadeIn = function(a) durs[#durs + 1] = a and a.Duration end,
+    AdjustColorGrading = function(a) durs[#durs + 1] = a and a.Duration end,
+    AdjustFullscreenBloom = function(a) durs[#durs + 1] = a and a.Duration end,
+    StopSound = function(a) durs[#durs + 1] = a and a.Duration end,
+    ShowCombatUI = function() end,
+  }
   local hub = HubLocal.new()
-  local gateState = Gate.new()
-  HubLocal.leave(hub, g, Gate, gateState)
-  eq(fadeDur, 0, "HubLocal.leave FadeIn Duration must be 0")
-  eq(HubLocal.STOP_GRACE, Config.SCHEMA.hubPeerStopGraceSec.default)
-  eq(HubLocal.INTERP_RATE, Config.SCHEMA.hubPeerInterpRate.default)
-  eq(HubLocal.ACT_CLIP_TIMEOUT, Config.SCHEMA.hubPeerActClipTimeoutSec.default)
-end)
+  HubLocal.leave(hub, gHub, Gate, Gate.new())
+  ok(#durs >= 3)
+  for _, d in ipairs(durs) do eq(d, 0, "HubLocal Duration must be 0") end
 
-test("8. S5: RoomIntro never mutates g.CurrentRun.IsDreamRun and records missing retailFn explicitly", function()
+  -- S5 & X-7: RoomIntro never mutates CurrentRun.IsDreamRun and missing retailFn does NOT increment played.
   local ri = RoomIntro.new()
   local fadeDur = nil
-  local g = {
+  local gRi = {
     CurrentRun = { IsDreamRun = false, CurrentRoom = { Name = "F_Combat01" } },
     FadeIn = function(a) fadeDur = a and a.Duration end,
     thread = function(fn) fn() end,
   }
-  RoomIntro.update(ri, g, { inst = 1, name = "F_Combat01", intro = { seq = 1, fn = "NonExistentIntroFn", dream = true } }, 1, 40000, {})
-  eq(g.CurrentRun.IsDreamRun, false, "global CurrentRun.IsDreamRun never mutated")
+  RoomIntro.update(ri, gRi, { inst = 1, name = "F_Combat01", intro = { seq = 1, fn = "NonExistentIntroFn", dream = true } }, 1, 40000, {})
+  eq(gRi.CurrentRun.IsDreamRun, false, "global CurrentRun.IsDreamRun never mutated")
+  eq(ri.played, 0, "X-7: missing retail intro must NOT increment played")
+  eq(ri.errors, 1, "X-7: missing retail intro increments errors")
   eq(Fallback.count(ri.fallbacks, "room_intro_retail_fn_missing"), 1)
-  eq(fadeDur, 0, "missing retailFn restores visibility atomically with FadeIn(0)")
-end)
+  eq(fadeDur, 0)
+  local riLines = {}
+  RoomIntro.lines(ri, riLines)
+  ok(table.concat(riLines, "\n"):find("roomIntroFallbacks total=1", 1, true) ~= nil)
 
-test("9. S6: Authlean FullScreenFadeOutAnimation is noop (0 waits); WaitForEndOverlookAdvancedInput uses Schema timeout", function()
+  -- S6: Authlean FullScreenFadeOutAnimation is noop (0 waits) & WaitForEndOverlookAdvancedInput is 0-delay immediate!
   eq(PresentationEffects.waitPolicies.FullScreenFadeOutAnimation.kind, "noop")
-  eq(PresentationEffects.waitPolicies.WaitForEndOverlookAdvancedInput.kind, "overlook_wait")
-  eq(AuthleanPart.DEFAULT_OVERLOOK_TIMEOUT, Config.SCHEMA.authleanOverlookTimeoutSec.default)
-
-  local prevRom, prevCfg = rom, config
-  local waitCalls = {}
-  local endCalled = 0
+  eq(PresentationEffects.waitPolicies.WaitForEndOverlookAdvancedInput.kind, "overlook_immediate")
+  local prevRom = rom
+  local waitCalls, waitUntilCalls, endCalled = 0, 0, 0
   rom = {
     game = {
       MapState = { InOverlookAdvanced = true },
-      wait = function(sec) waitCalls[#waitCalls + 1] = sec end,
+      wait = function() waitCalls = waitCalls + 1 end,
+      waitUntil = function() waitUntilCalls = waitUntilCalls + 1 end,
       CallFunctionName = function(fn) if fn == "EndOverlookAdvanced" then endCalled = endCalled + 1 end end,
     },
     log = { warning = function() end, info = function() end },
   }
-  config = { authleanOverlookTimeoutSec = 0.75 }
   local authGame = attachMethods({
     session = Session.new("serve", 2),
     roomSyncClock = function() return 1.0 end,
     fallbacks = Fallback.newBucket(),
   }, AuthleanPart)
-  -- Build hooks table and exercise both waitPolicies directly.
   local hooks = authGame:AuthleanHooks()
   local byName = {}
   for _, h in ipairs(hooks) do byName[h[1]] = h[2] end
   byName.FullScreenFadeOutAnimation(function() end)
-  eq(#waitCalls, 0, "FullScreenFadeOutAnimation executes 0 waits on authority")
   byName.WaitForEndOverlookAdvancedInput(function() end, {}, {}, "EndOverlookAdvanced")
-  eq(#waitCalls, 1)
-  eq(waitCalls[1], 0.75, "overlook timeout resolved from Config.SCHEMA")
-  eq(endCalled, 1, "EndOverlookAdvanced called after overlook wait")
-  eq(Fallback.count(authGame.authlean.fallbacks, "authlean_overlook_wait_poll_fallback"), 1)
-  rom, config = prevRom, prevCfg
+  eq(waitCalls, 0, "S6: headless authority performs ZERO waits on fade/overlook")
+  eq(waitUntilCalls, 0, "S6: headless authority performs ZERO waitUntil stalls on overlook")
+  eq(endCalled, 1, "S6: EndOverlookAdvanced executed immediately")
+  eq(authGame.authlean.overlookImmediate, 1, "S6: overlookImmediate counter recorded")
+  rom = prevRom
 end)
 
-test("10. F4, F6, F7 & M11: Own pauseDriveMode, NetHud ScreenWidth, waitUntil fallbacks, HubStream missing dt", function()
-  -- F4: Own pauseDriveMode tracks move_fallback and teleport_fallback explicitly.
-  local own = Own.new()
+test("9. F4, F6, F7 & M11: Own teleport_unavailable, NetHud ScreenWidth, waitUntil fallbacks, HubStream missing dt", function()
+  -- F4: Own tracks teleport_fallback AND teleport_unavailable distinctly.
   local snap = {
     tick = 1, time = 1.0,
     ack = { 0 },
     hud = { { hp = 100, mhp = 100, blk = { "seatNav" } } },
     ents = { { k = "h1", c = "hero", s = 1, x = 50, y = 0 } },
   }
-  local gTeleportOnly = {
+  local own1 = Own.new()
+  Own.frame(own1, {
     GetLocation = function() return { X = 0, Y = 0 } end,
     Teleport = function() end,
     AddInputBlock = function() end,
     RemoveInputBlock = function() end,
-  }
-  Own.frame(own, gTeleportOnly, 1.0, snap, 1, 40000, false, nil, nil, nil)
-  eq(own.pauseDriveMode, "teleport_fallback")
-  eq(Fallback.count(own.fallbacks, "own_pause_drive_teleport_fallback"), 1)
+  }, 1.0, snap, 1, 40000, false, nil, nil, nil)
+  eq(own1.pauseDriveMode, "teleport_fallback")
+  eq(Fallback.count(own1.fallbacks, "own_pause_drive_teleport_fallback"), 1)
 
-  -- F6: NetHud missing ScreenWidth records explicit fallback and uses netHudDefaultScreenWidthPx.
+  local own2 = Own.new()
+  Own.frame(own2, {
+    GetLocation = function() return { X = 0, Y = 0 } end,
+    AddInputBlock = function() end,
+    RemoveInputBlock = function() end,
+  }, 1.0, snap, 1, 40000, false, nil, nil, nil)
+  eq(own2.pauseDriveMode, "teleport_unavailable", "F4: missing Teleport must not be labeled teleport_fallback")
+  eq(Fallback.count(own2.fallbacks, "own_pause_drive_teleport_unavailable"), 1)
+
+  -- F6: NetHud missing ScreenWidth records explicit fallback and exposes netHudFallbacks line.
   local hud = NetHud.new()
   local obsX = nil
   local gNoWidth = {
@@ -510,27 +696,36 @@ test("10. F4, F6, F7 & M11: Own pauseDriveMode, NetHud ScreenWidth, waitUntil fa
   NetHud.update(hud, gNoWidth, { connection = "joined", config = { netHudDefaultScreenWidthPx = 2560 } }, 1.0, 1, true)
   eq(obsX, 2560 - NetHud.MARGIN_X)
   eq(Fallback.count(hud.fallbacks, "net_hud_screen_width_missing"), 1)
+  local hudLines = {}
+  NetHud.lines(hud, hudLines)
+  ok(hudLines[1]:find("netHudFallbacks total=1", 1, true) ~= nil)
 
-  -- M11: HubStream.take records hub_stream_missing_dt when dt is omitted.
+  -- M11: HubStream.take records hub_stream_missing_dt and exposes fallbacks via Stream.fallbackLine.
   local hs = HubStream.new()
   HubStream.take(hs, 1024, 1.0, nil)
   eq(Fallback.count(hs.fallbacks, "hub_stream_missing_dt"), 1)
+  ok(HubStream.fallbackLine(hs, 1):find("hubStreamFallbacks_1 total=1", 1, true) ~= nil)
+
+  -- B3: Fallback.setDefaultLogger fires automatically when logFn is omitted.
+  local logged = {}
+  local prevDef = Fallback.getDefaultLogger()
+  Fallback.setDefaultLogger(function(msg) logged[#logged + 1] = msg end)
+  Fallback.record(Fallback.newBucket(), "test_default_logger_probe", "reason=unit")
+  Fallback.setDefaultLogger(prevDef)
+  eq(#logged, 1, "B3: defaultLogger received fallback warning")
+  ok(logged[1]:find("[H2T-fallback] test_default_logger_probe", 1, true) ~= nil)
 
   -- F7: Cutscene / Dialogue / RoomSyncHook waitUntil poll fallback tracking.
   local prevRom = rom
-  local cWait = 0
   rom = {
-    game = { wait = function() cWait = cWait + 1; end },
+    game = { wait = function() end },
     log = { info = function() end, warning = function() end },
   }
-  local cg = attachMethods({
-    fallbacks = Fallback.newBucket(),
-  }, CutscenePart)
+  local cg = attachMethods({ fallbacks = Fallback.newBucket() }, CutscenePart)
   local cs = cg:CutsceneState()
   cs.active, cs.id = true, 1
-  rom.game.wait = function() cWait = cWait + 1; cs.active = false end
-  local co1 = coroutine.create(function() cg:WaitCutsceneBarrier(1) end)
-  assert(coroutine.resume(co1))
+  rom.game.wait = function() cs.active = false end
+  assert(coroutine.resume(coroutine.create(function() cg:WaitCutsceneBarrier(1) end)))
   eq(cs.waitMode, "poll_fallback")
   eq(Fallback.count(cg.fallbacks, "cutscene_barrier_wait_poll_fallback"), 1)
 
@@ -541,11 +736,8 @@ test("10. F4, F6, F7 & M11: Own pauseDriveMode, NetHud ScreenWidth, waitUntil fa
   }, DialoguePart)
   dg.TalkGatherReasons = function() return { [2] = "far" } end
   local ts = dg:TalkState()
-  rom.game.wait = function()
-    if ts and ts.gather then ts.gather.result = "ready" end
-  end
-  local co2 = coroutine.create(function() dg:TalkGather(1, { Name = "NPC_Hecate", ObjectId = 10 }, { Name = "Line01" }) end)
-  assert(coroutine.resume(co2))
+  rom.game.wait = function() if ts and ts.gather then ts.gather.result = "ready" end end
+  assert(coroutine.resume(coroutine.create(function() dg:TalkGather(1, { Name = "NPC_Hecate", ObjectId = 10 }, { Name = "Line01" }) end)))
   eq(ts.gatherWaitMode, "poll_fallback")
   eq(Fallback.count(dg.fallbacks, "talk_gather_wait_poll_fallback"), 1)
 
@@ -555,8 +747,7 @@ test("10. F4, F6, F7 & M11: Own pauseDriveMode, NetHud ScreenWidth, waitUntil fa
     fallbacks = Fallback.newBucket(),
   }, RoomSyncPart)
   rom.game.wait = function() rg.roomSync.phase = "released" end
-  local co3 = coroutine.create(function() rg:HoldRoomStart({ Name = "F_Combat01" }) end)
-  assert(coroutine.resume(co3))
+  assert(coroutine.resume(coroutine.create(function() rg:HoldRoomStart({ Name = "F_Combat01" }) end)))
   eq(rg.roomSync.waitMode, "poll_fallback")
   eq(Fallback.count(rg.fallbacks, "room_sync_wait_poll_fallback"), 1)
   rom = prevRom

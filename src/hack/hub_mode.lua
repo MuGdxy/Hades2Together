@@ -822,7 +822,10 @@ function Game:HubLocalLines()
   local seats = {}
   for seat in pairs(st.streams) do seats[#seats + 1] = seat end
   table.sort(seats)
-  for _, seat in ipairs(seats) do lines[#lines + 1] = Stream.line(st.streams[seat].stream, seat, rate) end
+  for _, seat in ipairs(seats) do
+    lines[#lines + 1] = Stream.line(st.streams[seat].stream, seat, rate)
+    lines[#lines + 1] = Stream.fallbackLine(st.streams[seat].stream, seat)
+  end
   local positions = {}
   for seat, pos in pairs(st.positions or {}) do
     positions[#positions + 1] = ("%d:%s:%d,%d"):format(seat, pos.map, math.floor(pos.x), math.floor(pos.y))

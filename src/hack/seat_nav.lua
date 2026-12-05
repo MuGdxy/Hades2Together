@@ -29,6 +29,8 @@ local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
 local Hooks = import("hack/hooks.lua")
 local Input = import("client/input.lua")
+local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
 local NavScatter = import("authority/nav_scatter.lua")
 local SeatContext = import("hack/seat_context.lua")
 local TeleportAction = import("hack/teleport_action.lua")
@@ -72,6 +74,7 @@ local Part = {
   DEFAULT_STALL_TIMEOUT = schemaDefault("seatNavStallTimeoutSec", 0.75),
   DEFAULT_TIMEOUT = schemaDefault("seatNavDefaultTimeoutSec", 5.0),
   DEFAULT_AUTO_DOOR_CLEARANCE = schemaDefault("seatNavAutoDoorClearance", 48),
+  DEFAULT_AUTO_DOOR_RADIUS = schemaDefault("seatNavAutoDoorDefaultRadius", 420),
   PHASING_FLAG = "H2TSeatNav",
 }
 local Game = Part.methods
@@ -377,11 +380,24 @@ end
 -- This mathematically prevents multi-seat scatter from ever placing a hero
 -- inside an AutoActivate return door (e.g. Hub_PreRun door 421119 -> Hub_Main)
 -- without tampering with retail DeathAreaSwitchRoom args or disabling doors.
-local function collectAutoSwitchDoorZones(self, g, clearance)
+local function navLogFn()
+  return type(rom) == "table" and type(rom.log) == "table" and rom.log.warning or nil
+end
+
+local function recordNavFallback(self, name, detail)
+  if type(self) == "table" then
+    self.fallbacks = self.fallbacks or Fallback.newBucket()
+    return Fallback.record(self.fallbacks, name, detail, navLogFn())
+  end
+  return Fallback.record(nil, name, detail, navLogFn())
+end
+
+local function collectAutoSwitchDoorZones(self, g, clearance, defaultRadius)
   local zones = {}
   local obstacles = type(g) == "table" and type(g.MapState) == "table" and g.MapState.ActiveObstacles or nil
   if type(obstacles) ~= "table" then return zones end
   local margin = finite(clearance) and math.max(0, clearance) or Part.DEFAULT_AUTO_DOOR_CLEARANCE
+  local fallbackRadius = finite(defaultRadius) and defaultRadius > 0 and defaultRadius or Part.DEFAULT_AUTO_DOOR_RADIUS
   for oid, obj in pairs(obstacles) do
     if type(obj) == "table" and obj.AutoActivate == true and obj.OnUsedFunctionName == "DeathAreaSwitchRoom"
       and obj.ReadyToUse ~= false and obj.UseableOff ~= true then
@@ -407,7 +423,12 @@ local function collectAutoSwitchDoorZones(self, g, clearance)
             or (finite(obj.AutoActivateDistance) and obj.AutoActivateDistance > 0 and obj.AutoActivateDistance)
             or (finite(obj.TriggerDistance) and obj.TriggerDistance > 0 and obj.TriggerDistance)
             or (finite(obj.UseDistance) and obj.UseDistance > 0 and obj.UseDistance)
-            or 0
+            or nil
+          if not baseR then
+            baseR = fallbackRadius
+            recordNavFallback(self, "auto_door_radius_missing",
+              ("door=%s defaultRadius=%.0f"):format(tostring(id or oid), baseR))
+          end
           local radius = baseR + margin
           if radius > 0 then
             zones[#zones + 1] = {
@@ -433,10 +454,75 @@ local function inAutoDoorZones(zones, x, y)
     local z = zones[i]
     local dx, dy = x - z.x, y - z.y
     if dx * dx + dy * dy <= z.radiusSq then
-      return true
+      return true, z
     end
   end
-  return false
+  return false, nil
+end
+
+-- D136 B2 (R2 fix): when a spawn anchor (e.g. retail HeroStartPoint) lies inside
+-- an AutoActivate DeathAreaSwitchRoom trigger disk, deterministically project the
+-- Flood-Fill seed radially outside the exclusion disk (+ cellSize) and sweep
+-- outward angles if static terrain blocks the primary radial point, guaranteeing
+-- the connected domain expands strictly outside the return door.
+local function projectOutOfAutoDoorZones(self, g, ax, ay, zones, cellSize, probeFn, opts)
+  local inside, zone = inAutoDoorZones(zones, ax, ay)
+  if not inside then return ax, ay, false end
+
+  local ux, uy = ax - zone.x, ay - zone.y
+  local d = math.sqrt(ux * ux + uy * uy)
+  if d > 1e-3 then
+    ux, uy = ux / d, uy / d
+  else
+    -- Anchor coincides with trigger disk center: prefer direction toward room HeroEndPoint,
+    -- else desiredHeading / desiredAngle, else +X.
+    local room = type(g) == "table" and (g.CurrentHubRoom or (type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom)) or nil
+    local endId = type(room) == "table" and room.HeroEndPoint or nil
+    local ex, ey
+    if stockId(endId) and type(self.location) == "function" then
+      ex, ey = self:location(endId)
+    end
+    if finite(ex) and finite(ey) and ((ex - zone.x) ^ 2 + (ey - zone.y) ^ 2) > 1 then
+      local ed = math.sqrt((ex - zone.x) ^ 2 + (ey - zone.y) ^ 2)
+      ux, uy = (ex - zone.x) / ed, (ey - zone.y) / ed
+    elseif type(opts) == "table" and type(opts.desiredHeading) == "table" and finite(opts.desiredHeading.x) and finite(opts.desiredHeading.y) then
+      local hd = math.sqrt(opts.desiredHeading.x ^ 2 + opts.desiredHeading.y ^ 2)
+      if hd > 1e-3 then ux, uy = opts.desiredHeading.x / hd, opts.desiredHeading.y / hd else ux, uy = 1, 0 end
+    elseif type(opts) == "table" and finite(opts.desiredAngle) then
+      local rad = math.rad(opts.desiredAngle)
+      ux, uy = math.cos(rad), math.sin(rad)
+    else
+      ux, uy = 1, 0
+    end
+  end
+
+  local baseAngle = math.atan2 and math.atan2(uy, ux) or math.atan(uy, ux)
+  local step = finite(cellSize) and cellSize > 0 and cellSize or NavScatter.DEFAULT_CELL_SIZE
+  local chosenX, chosenY
+  for ring = 1, 3 do
+    local targetR = zone.radius + ring * step
+    for stepIdx = 0, 12 do
+      local offsets = stepIdx == 0 and { 0 } or { stepIdx * (math.pi / 12), -stepIdx * (math.pi / 12) }
+      for _, off in ipairs(offsets) do
+        local ang = baseAngle + off
+        local cx = zone.x + math.cos(ang) * targetR
+        local cy = zone.y + math.sin(ang) * targetR
+        if not inAutoDoorZones(zones, cx, cy) and (type(probeFn) ~= "function" or probeFn(cx, cy) ~= true) then
+          chosenX, chosenY = cx, cy
+          break
+        end
+      end
+      if chosenX then break end
+    end
+    if chosenX then break end
+  end
+  if not chosenX then
+    chosenX = zone.x + ux * (zone.radius + step)
+    chosenY = zone.y + uy * (zone.radius + step)
+  end
+  recordNavFallback(self, "auto_door_seed_projected",
+    ("door=%s from=%.0f,%.0f to=%.0f,%.0f r=%.0f"):format(tostring(zone.id), ax, ay, chosenX, chosenY, zone.radius))
+  return chosenX, chosenY, true
 end
 
 -- Builds a static-obstacle probe backed by retail IsLocationBlocked({ ..., CheckUnits = false }),
@@ -450,8 +536,20 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
     finite(opts.autoDoorClearance) and opts.autoDoorClearance >= 0 and opts.autoDoorClearance or nil,
     Part.DEFAULT_AUTO_DOOR_CLEARANCE
   )
-  local autoDoorZones = (opts.ignoreAutoDoors == true or relative) and {}
-    or collectAutoSwitchDoorZones(self, g, autoDoorClearance)
+  local autoDoorDefaultRadius = resolveParam(
+    self, opts, "seatNavAutoDoorDefaultRadius",
+    finite(opts.autoDoorDefaultRadius) and opts.autoDoorDefaultRadius > 0 and opts.autoDoorDefaultRadius or nil,
+    Part.DEFAULT_AUTO_DOOR_RADIUS
+  )
+  local autoDoorZones = {}
+  if opts.ignoreAutoDoors ~= true then
+    if relative then
+      -- D136 B2 (R3 fix): never silently skip AutoActivate door exclusion on relative anchors.
+      recordNavFallback(self, "auto_door_relative_anchor", "anchor=" .. tostring(anchorId))
+    else
+      autoDoorZones = collectAutoSwitchDoorZones(self, g, autoDoorClearance, autoDoorDefaultRadius)
+    end
+  end
   local hasAutoDoors = #autoDoorZones > 0
   local rawFn, hasProbe
 
@@ -571,6 +669,10 @@ function Game:SeatNavDomain(anchorIdOrXY, opts)
 
   local canCache = opts.noCache ~= true and opts.isBlocked == nil and opts.checkUnits ~= true and not relative
   local probeFn, hasProbe, autoDoorZones = makeBlockedProbe(self, g, st, cs, anchorId, ax, ay, relative, opts)
+  local seedX, seedY, seedProjected = ax, ay, false
+  if #autoDoorZones > 0 and not relative then
+    seedX, seedY, seedProjected = projectOutOfAutoDoorZones(self, g, ax, ay, autoDoorZones, cs, probeFn, opts)
+  end
   local doorSig = "0"
   if #autoDoorZones > 0 then
     local parts = {}
@@ -583,10 +685,13 @@ function Game:SeatNavDomain(anchorIdOrXY, opts)
 
   -- Snap cacheable domain origins to the shared room lattice (qx*cs, qy*cs) so
   -- both L1 tile probes and L2 connected domains reuse across nearby anchors!
-  local qx = math.floor(ax / cs + 0.5)
-  local qy = math.floor(ay / cs + 0.5)
-  local originX = canCache and (qx * cs) or ax
-  local originY = canCache and (qy * cs) or ay
+  local qx = math.floor(seedX / cs + 0.5)
+  local qy = math.floor(seedY / cs + 0.5)
+  local originX = canCache and (qx * cs) or seedX
+  local originY = canCache and (qy * cs) or seedY
+  if seedProjected and inAutoDoorZones(autoDoorZones, originX, originY) then
+    originX, originY = seedX, seedY
+  end
 
   local l2Key
   if canCache then
@@ -616,6 +721,8 @@ function Game:SeatNavDomain(anchorIdOrXY, opts)
   domain.anchorId = anchorId
   domain.relative = relative
   domain.load = st.load
+  domain.seedProjected = seedProjected == true
+  domain.autoDoorZones = autoDoorZones
 
   if canCache and l2Key then
     lruPut(st.l2Map, st.l2Order, l2Limit, l2Key, domain)
@@ -681,8 +788,8 @@ function Game:SeatNavScatter(anchorIdOrXY, seats, opts)
     domain, l2Hit = (self.SeatNavDomain or Game.SeatNavDomain)(self, anchorIdOrXY, opts)
   end
 
-  local targetAx = (not relative and finite(exactAx)) and exactAx or domain.anchorX
-  local targetAy = (not relative and finite(exactAy)) and exactAy or domain.anchorY
+  local targetAx = (not relative and not (domain and domain.seedProjected) and finite(exactAx)) and exactAx or domain.anchorX
+  local targetAy = (not relative and not (domain and domain.seedProjected) and finite(exactAy)) and exactAy or domain.anchorY
 
   local solveActors = {}
   local fixedCount = 0
@@ -765,6 +872,10 @@ function Game:SeatNavScatter(anchorIdOrXY, seats, opts)
     solveOpts.config = activeConfig(self, opts)
     solved, diag = NavScatter.solveScatter(domain, solveActors, solveOpts)
     diag.cacheHit = l2Hit and "L2" or "none"
+    if diag and diag.degraded == true then
+      recordNavFallback(self, "scatter_degraded",
+        ("seats=%d empty=%s projected=%s"):format(#seats, tostring(domain and domain.empty == true), tostring(domain and domain.seedProjected == true)))
+    end
     if canL3 and l3Key then
       local cachedSolved = {}
       for i = 1, #solved do cachedSolved[i] = copyTable(solved[i]) end
@@ -1421,6 +1532,10 @@ function Game:SeatNavLine()
     fmtCache(s.l1), fmtCache(s.l2), fmtCache(s.l3),
     lockStr, s.lockCount or 0
   )
+end
+
+function Game:SeatNavFallbackLine()
+  return Fallback.line(self.fallbacks, "seatNavFallbacks")
 end
 
 return Part

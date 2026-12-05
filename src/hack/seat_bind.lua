@@ -5,6 +5,7 @@
 
 local GuestInput = import("hack/guest_input.lua")
 local Hooks = import("hack/hooks.lua")
+local MpApi = import("gameplay/mp_api.lua")
 local NavScatter = import("authority/nav_scatter.lua")
 local Personal = import("hack/seat_personal.lua")
 local SeatContext = import("hack/seat_context.lua")
@@ -127,9 +128,10 @@ function Game:GuestSpawnPoint(hero, joining)
       if id and not occupy(id) then return end
     end
   end
-  local domainFn = self.SeatNavDomain or SeatNav.methods.SeatNavDomain
-  local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
-  local domain = domainFn(self, hero, { maxRadius = Part.MAX_SPAWN_POINT_DIST + 24 })
+  if type(self.SeatNavDomain) ~= "function" then
+    for k, v in pairs(SeatNav.methods) do if self[k] == nil then self[k] = v end end
+  end
+  local domain = MpApi.authorityCall(self, "scatter", "domain", hero, { maxRadius = Part.MAX_SPAWN_POINT_DIST + 24 })
   local function connected(x, y)
     if not domain or domain.empty or domain.relative then return true end
     local gx, gy = NavScatter.worldToGrid(domain, x, y)
@@ -181,7 +183,7 @@ function Game:GuestSpawnPoint(hero, joining)
     return nil
   end
 
-  local solved = scatterFn(self, hero, {
+  local solved = MpApi.authorityCall(self, "scatter", "solve", hero, {
     { id = joining.seatId or "joining", x = hx, y = hy, fixed = false },
   }, {
     domain = domain,
@@ -270,8 +272,10 @@ function Game:AlignSeatsToRoomEntrance(room)
 
   local moved = 0
   if #far > 0 then
-    local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
-    local solved = scatterFn(self, { id = anchorId, x = ax, y = ay }, farActors, {
+    if type(self.SeatNavScatter) ~= "function" then
+      for k, v in pairs(SeatNav.methods) do if self[k] == nil then self[k] = v end end
+    end
+    local solved = MpApi.authorityCall(self, "scatter", "solve", { id = anchorId, x = ax, y = ay }, farActors, {
       fixedPoints = fixedPoints,
       maxRadius = alignMaxDist,
       minSep = 104,
@@ -291,8 +295,10 @@ function Game:AlignSeatsToRoomEntrance(room)
   -- HeroStartPoint / HeroEndPoint), disperse them along locked A* paths with
   -- temporary phasing to optimal connected scatter endpoints.
   if #liveSeats >= 2 then
-    local resolveFn = self.SeatNavResolveOverlap or SeatNav.methods.SeatNavResolveOverlap
-    local dispersed = resolveFn(self, { id = anchorId, x = ax, y = ay }, liveSeats, {
+    if type(self.SeatNavResolveOverlap) ~= "function" then
+      for k, v in pairs(SeatNav.methods) do if self[k] == nil then self[k] = v end end
+    end
+    local dispersed = MpApi.authorityCall(self, "scatter", "resolveOverlap", { id = anchorId, x = ax, y = ay }, liveSeats, {
       async = true,
       minSep = 104,
       maxRadius = alignMaxDist,

@@ -21,6 +21,15 @@
 --     No ad-hoc multiplayer mechanism may bypass this contract or silently fall
 --     back without recording through Fallback.record().
 
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
+
+local function schemaDefault(key, fallback)
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  if type(spec) == "table" and type(spec.default) == "number" then return spec.default end
+  return fallback
+end
+
 local MpApi = {}
 
 -- ---------------------------------------------------------------------------
@@ -28,7 +37,7 @@ local MpApi = {}
 -- ---------------------------------------------------------------------------
 
 local Fallback = {
-  MAX_RECENT = 32,
+  MAX_RECENT = schemaDefault("fallbackMaxRecent", 32),
 }
 
 local function makeBucket()
@@ -41,6 +50,7 @@ local function makeBucket()
 end
 
 local globalBucket = makeBucket()
+local defaultLogger = nil
 
 function Fallback.newBucket()
   return makeBucket()
@@ -53,6 +63,15 @@ end
 function Fallback.resetGlobal()
   globalBucket = makeBucket()
   return globalBucket
+end
+
+function Fallback.setDefaultLogger(fn)
+  defaultLogger = type(fn) == "function" and fn or nil
+  return defaultLogger
+end
+
+function Fallback.getDefaultLogger()
+  return defaultLogger
 end
 
 -- Records one explicit fallback occurrence into `bucket` (or the process-wide
@@ -74,9 +93,11 @@ function Fallback.record(bucket, name, detail, logFn)
     count = target.byName[name],
     total = target.total,
   }
+  local maxRecent = Config and Config.resolve and Config.resolve(nil, "fallbackMaxRecent") or Fallback.MAX_RECENT
+  if type(maxRecent) ~= "number" or maxRecent < 1 then maxRecent = Fallback.MAX_RECENT end
   target.last = entry
   target.recent[#target.recent + 1] = entry
-  while #target.recent > Fallback.MAX_RECENT do
+  while #target.recent > maxRecent do
     table.remove(target.recent, 1)
   end
   if target ~= globalBucket then
@@ -84,17 +105,18 @@ function Fallback.record(bucket, name, detail, logFn)
     globalBucket.byName[name] = (globalBucket.byName[name] or 0) + 1
     globalBucket.last = entry
     globalBucket.recent[#globalBucket.recent + 1] = entry
-    while #globalBucket.recent > Fallback.MAX_RECENT do
+    while #globalBucket.recent > maxRecent do
       table.remove(globalBucket.recent, 1)
     end
   end
-  if type(logFn) == "function" then
+  local logger = type(logFn) == "function" and logFn or defaultLogger
+  if type(logger) == "function" then
     local msg = ("[H2T-fallback] %s count=%d%s"):format(
       name,
       entry.count,
       detailStr and (" detail=" .. detailStr) or ""
     )
-    pcall(logFn, msg)
+    pcall(logger, msg)
   end
   return entry
 end
@@ -175,8 +197,8 @@ MpApi.OPERATIONS = {
   },
   dialogueSync = {
     scope = "both",
-    description = "Shared mainline dialogue advancement and choice voting (D056/D057)",
-    actions = { "advance", "vote", "choose" },
+    description = "Shared mainline dialogue advancement, cancellation and choice voting (D056/D057)",
+    actions = { "advance", "vote", "choose", "cancel" },
   },
   fallbacks = {
     scope = "both",
@@ -198,12 +220,24 @@ function MpApi.listOperations()
   return out
 end
 
+function MpApi.isAllowedForScope(op, scope)
+  local spec = type(op) == "string" and MpApi.OPERATIONS[op] or nil
+  if not spec then return false end
+  if scope == nil or spec.scope == "both" then return true end
+  return spec.scope == scope
+end
+
 -- Dispatches strictly through the whitelisted Multiplayer API contract.
--- Any unregistered operation or action is explicitly refused.
-function MpApi.dispatch(op, action, handlers, ...)
+-- Enforces operation whitelist, scope isolation (client vs authority), and
+-- action whitelist; any violation is explicitly refused.
+function MpApi.dispatchScoped(scope, op, action, handlers, ...)
   local spec = type(op) == "string" and MpApi.OPERATIONS[op] or nil
   if not spec then
     return nil, "mp_api: unregistered operation " .. tostring(op)
+  end
+  if scope ~= nil and spec.scope ~= "both" and spec.scope ~= scope then
+    return nil, ("mp_api: scope mismatch for %s (required=%s, actual=%s)"):format(
+      op, tostring(spec.scope), tostring(scope))
   end
   local validAction = false
   for _, allowed in ipairs(spec.actions) do
@@ -223,6 +257,11 @@ function MpApi.dispatch(op, action, handlers, ...)
   return fn(...)
 end
 
+function MpApi.dispatch(op, action, handlers, ...)
+  local scope = type(handlers) == "table" and handlers._scope or nil
+  return MpApi.dispatchScoped(scope, op, action, handlers, ...)
+end
+
 -- Client-side centralized Multiplayer API gateway bound to a live play client
 -- provider function `getClient() -> (client, joined)`.
 function MpApi.newClientGateway(getClient, fallbackBucket)
@@ -237,6 +276,7 @@ function MpApi.newClientGateway(getClient, fallbackBucket)
   end
 
   local handlers = {
+    _scope = "client",
     exitVote = {
       start = function(door)
         local c, err = joinedClient()
@@ -269,6 +309,11 @@ function MpApi.newClientGateway(getClient, fallbackBucket)
         local c, err = joinedClient()
         if not c then return nil, err end
         return c:talk("choose", k)
+      end,
+      cancel = function()
+        local c, err = joinedClient()
+        if not c then return nil, err end
+        return c:talk("cancel")
       end,
     },
     cutsceneBarrier = {
@@ -339,31 +384,37 @@ function MpApi.newClientGateway(getClient, fallbackBucket)
     operations = MpApi.listOperations(),
   }
   function gateway.call(op, action, ...)
-    return MpApi.dispatch(op, action, handlers, ...)
+    return MpApi.dispatchScoped("client", op, action, handlers, ...)
+  end
+  function gateway.roomReady(inst)
+    return MpApi.dispatchScoped("client", "roomBarrier", "ready", handlers, inst)
   end
   function gateway.exitVote(op, door)
-    return MpApi.dispatch("exitVote", op, handlers, door)
+    return MpApi.dispatchScoped("client", "exitVote", op, handlers, door)
   end
   function gateway.talk(op, k)
-    return MpApi.dispatch("dialogueSync", op, handlers, k)
+    return MpApi.dispatchScoped("client", "dialogueSync", op, handlers, k)
   end
   function gateway.cutscene(idOrOp, op)
-    return MpApi.dispatch("cutsceneBarrier", "report", handlers, idOrOp, op)
+    return MpApi.dispatchScoped("client", "cutsceneBarrier", "report", handlers, idOrOp, op)
   end
   function gateway.hubClaim(kind, target, arg, multi, acts, onAnswer)
-    return MpApi.dispatch("hubMerge", "claim", handlers, kind, target, arg, multi, acts, onAnswer)
+    return MpApi.dispatchScoped("client", "hubMerge", "claim", handlers, kind, target, arg, multi, acts, onAnswer)
   end
   function gateway.hubGift(npc, resource, amount, lines)
-    return MpApi.dispatch("hubMerge", "gift", handlers, npc, resource, amount, lines)
+    return MpApi.dispatchScoped("client", "hubMerge", "gift", handlers, npc, resource, amount, lines)
   end
   function gateway.hubBuy(op, item)
-    return MpApi.dispatch("hubMerge", "buy", handlers, op, item)
+    return MpApi.dispatchScoped("client", "hubMerge", "buy", handlers, op, item)
   end
   function gateway.hubTalk(npc, lines, x, y)
-    return MpApi.dispatch("hubMerge", "talk", handlers, npc, lines, x, y)
+    return MpApi.dispatchScoped("client", "hubMerge", "talk", handlers, npc, lines, x, y)
   end
   function gateway.hubDepart(kind, door, map, x, y, reach)
-    return MpApi.dispatch("hubMerge", "depart", handlers, kind, door, map, x, y, reach)
+    return MpApi.dispatchScoped("client", "hubMerge", "depart", handlers, kind, door, map, x, y, reach)
+  end
+  function gateway.hubMergeReady(msg)
+    return MpApi.dispatchScoped("client", "hubMerge", "mergeReady", handlers, msg)
   end
   return gateway
 end
@@ -375,37 +426,98 @@ function MpApi.newAuthorityGateway(game, fallbackBucket)
   game.fallbacks = bucket
 
   local handlers = {
+    _scope = "authority",
     scatter = {
-      domain = function(anchor, opts) return game:SeatNavDomain(anchor, opts) end,
-      solve = function(anchor, seats, opts) return game:SeatNavScatter(anchor, seats, opts) end,
-      move = function(seat, gx, gy, opts) return game:SeatNavMove(seat, gx, gy, opts) end,
-      resolveOverlap = function(anchor, seats, opts) return game:SeatNavResolveOverlap(anchor, seats, opts) end,
+      domain = function(anchor, opts)
+        if type(game.SeatNavDomain) ~= "function" then return nil, "seatNav domain unavailable" end
+        return game:SeatNavDomain(anchor, opts)
+      end,
+      solve = function(anchor, seats, opts)
+        if type(game.SeatNavScatter) ~= "function" then return nil, "seatNav scatter unavailable" end
+        return game:SeatNavScatter(anchor, seats, opts)
+      end,
+      move = function(seat, gx, gy, opts)
+        if type(game.SeatNavMove) ~= "function" then return nil, "seatNav move unavailable" end
+        return game:SeatNavMove(seat, gx, gy, opts)
+      end,
+      resolveOverlap = function(anchor, seats, opts)
+        if type(game.SeatNavResolveOverlap) ~= "function" then return nil, "seatNav resolveOverlap unavailable" end
+        return game:SeatNavResolveOverlap(anchor, seats, opts)
+      end,
     },
     roomBarrier = {
-      ready = function(seat, inst, now) return game:RoomSyncReady(seat, inst, now) end,
+      ready = function(seat, inst, now)
+        if type(game.RoomSyncReady) ~= "function" then return nil, "roomReady unavailable" end
+        return game:RoomSyncReady(seat, inst, now)
+      end,
       status = function() return type(game.RoomSync) == "function" and game:RoomSync() or nil end,
     },
     cutsceneBarrier = {
-      report = function(seat, id, op, now, source) return game:CutsceneReport(seat, id, op, now, source) end,
+      report = function(seat, id, op, now, source)
+        if type(game.CutsceneReport) ~= "function" then return nil, "cutscene unavailable" end
+        return game:CutsceneReport(seat, id, op, now, source)
+      end,
       status = function() return type(game.CutsceneState) == "function" and game:CutsceneState() or nil end,
     },
     exitVote = {
-      start = function(seat, door, source) return game:ExitVote(seat, "start", door, source) end,
-      confirm = function(seat, door, source) return game:ExitVote(seat, "confirm", door, source) end,
-      cancel = function(seat, door, source) return game:ExitVote(seat, "cancel", door, source) end,
+      start = function(seat, door, source)
+        if type(game.ExitVote) ~= "function" then return nil, "exitVote unavailable" end
+        return game:ExitVote(seat, "start", door, source)
+      end,
+      confirm = function(seat, door, source)
+        if type(game.ExitVote) ~= "function" then return nil, "exitVote unavailable" end
+        return game:ExitVote(seat, "confirm", door, source)
+      end,
+      cancel = function(seat, door, source)
+        if type(game.ExitVote) ~= "function" then return nil, "exitVote unavailable" end
+        return game:ExitVote(seat, "cancel", door, source)
+      end,
     },
     hubMerge = {
-      claim = function(seat, msg, now) return game:HubClaim(seat, msg, now) end,
-      gift = function(seat, msg, now) return game:HubGift(seat, msg, now) end,
-      buy = function(op, seat, item) return game:WorldBuy(op, seat, item) end,
-      talk = function(seat, msg, now) return game:HubTalk(seat, msg, now) end,
-      depart = function(seat, msg, now) return game:HubDepart(seat, msg, now) end,
-      mergeReady = function(seat, msg, now) return game:HubMergeReady(seat, msg, now) end,
+      claim = function(seat, msg, now)
+        if type(game.HubClaim) ~= "function" then return nil, "hub claim unavailable" end
+        return game:HubClaim(seat, msg, now)
+      end,
+      gift = function(seat, msg, now)
+        if type(game.HubGift) ~= "function" then return nil, "hub gift unavailable" end
+        return game:HubGift(seat, msg, now)
+      end,
+      buy = function(op, seat, item)
+        if type(game.WorldBuy) ~= "function" then return nil, "world purchase unavailable" end
+        return game:WorldBuy(op, seat, item)
+      end,
+      talk = function(seat, msg, now)
+        if type(game.HubTalk) ~= "function" then return nil, "hub talk unavailable" end
+        return game:HubTalk(seat, msg, now)
+      end,
+      depart = function(seat, msg, now)
+        if type(game.HubDepart) ~= "function" then return nil, "hub departure unavailable" end
+        return game:HubDepart(seat, msg, now)
+      end,
+      mergeReady = function(seat, msg, now)
+        if type(game.HubMergeReady) ~= "function" then return nil, "hub merge unavailable" end
+        return game:HubMergeReady(seat, msg, now)
+      end,
     },
     dialogueSync = {
-      advance = function(seat, source) return game:Talk(seat, "advance", nil, source) end,
-      vote = function(seat, k, source) return game:Talk(seat, "vote", k, source) end,
-      choose = function(seat, k, source) return game:Talk(seat, "choose", k, source) end,
+      advance = function(seat, kOrSource, maybeSource)
+        if type(game.Talk) ~= "function" then return nil, "talk unavailable" end
+        local source = maybeSource ~= nil and maybeSource or (type(kOrSource) == "string" and kOrSource or nil)
+        return game:Talk(seat, "advance", nil, source)
+      end,
+      vote = function(seat, k, source)
+        if type(game.Talk) ~= "function" then return nil, "talk unavailable" end
+        return game:Talk(seat, "vote", k, source)
+      end,
+      choose = function(seat, k, source)
+        if type(game.Talk) ~= "function" then return nil, "talk unavailable" end
+        return game:Talk(seat, "choose", k, source)
+      end,
+      cancel = function(seat, kOrSource, maybeSource)
+        if type(game.Talk) ~= "function" then return nil, "talk unavailable" end
+        local source = maybeSource ~= nil and maybeSource or (type(kOrSource) == "string" and kOrSource or nil)
+        return game:Talk(seat, "cancel", nil, source)
+      end,
     },
     fallbacks = {
       record = function(name, detail, logFn) return Fallback.record(bucket, name, detail, logFn) end,
@@ -421,9 +533,29 @@ function MpApi.newAuthorityGateway(game, fallbackBucket)
     operations = MpApi.listOperations(),
   }
   function gateway.call(op, action, ...)
-    return MpApi.dispatch(op, action, handlers, ...)
+    return MpApi.dispatchScoped("authority", op, action, handlers, ...)
   end
   return gateway
+end
+
+-- Unified authority dispatch helper: routes through game:MpApi() when available
+-- (or caches an authority gateway on partial/test game tables) so zero call sites
+-- ever bypass Interface #2.
+function MpApi.authorityCall(game, op, action, ...)
+  if type(game) ~= "table" then
+    return nil, "mp_api: authority game unavailable"
+  end
+  local gw
+  if type(game.MpApi) == "function" then
+    gw = game:MpApi()
+  else
+    gw = game._mpApi
+    if type(gw) ~= "table" or type(gw.call) ~= "function" then
+      gw = MpApi.newAuthorityGateway(game)
+      game._mpApi = gw
+    end
+  end
+  return gw.call(op, action, ...)
 end
 
 return MpApi

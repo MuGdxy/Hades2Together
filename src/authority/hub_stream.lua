@@ -49,8 +49,10 @@ Stream.BG_RATE = schemaDefault("hubStreamBgBytesPerSec", 64 * 1024)
 -- claim / merge / mirror): drains a multi-MB hub entry state in < 0.5-1 s
 -- during room transitions while keeping background/delta warmup at BG_RATE.
 Stream.COMMIT_BURST_RATE = schemaDefault("hubStreamSyncBurstBytesPerSec", 4 * 1024 * 1024)
-Stream.COMMIT_STEP_CAP = 512 * 1024
-Stream.DEFAULT_STEP_DT = schemaDefault("serverStepDtDefaultSec", 0.05)
+Stream.COMMIT_STEP_CAP = schemaDefault("hubStreamCommitStepCapBytes", 512 * 1024)
+Stream.MANIFEST_HEADROOM = schemaDefault("hubStreamManifestHeadroomBytes", 256)
+Stream.MISSING_DT_DEFAULT = schemaDefault("hubStreamMissingDtSec", 0.05)
+Stream.BURST_MIN_WINDOW = schemaDefault("hubStreamBurstMinWindowSec", 0.05)
 
 -- Resolves (bgBytesPerSec, syncBurstBytesPerSec) from config via Config.SCHEMA,
 -- keeping backward compatibility with legacy hubStreamBytesPerSecond /
@@ -431,28 +433,35 @@ end
 -- background/delta traffic, or up to COMMIT_STEP_CAP at commitRate when a
 -- sync-point commit is actively draining), then the commit if its chunks are
 -- all out. now: the clock (1 s peak window).
+local function resolveStreamParam(key, fallback)
+  if Config and type(Config.resolve) == "function" then
+    local val = Config.resolve(type(config) == "table" and config or nil, key)
+    if type(val) == "number" and val > 0 then return val end
+  end
+  return schemaDefault(key, fallback)
+end
+
 function Stream.take(st, rate, now, dt, commitRate)
   local out, used = {}, 0
   rate = tonumber(rate) or Stream.BG_RATE
-  local defaultDt = Stream.DEFAULT_STEP_DT
-  if Config and type(Config.resolve) == "function" then
-    local resolved = Config.resolve(type(config) == "table" and config or nil, "serverStepDtDefaultSec")
-    if type(resolved) == "number" and resolved > 0 then defaultDt = resolved end
-  end
+  local missingDt = resolveStreamParam("hubStreamMissingDtSec", Stream.MISSING_DT_DEFAULT)
+  local burstMinWin = resolveStreamParam("hubStreamBurstMinWindowSec", Stream.BURST_MIN_WINDOW)
+  local commitStepCap = resolveStreamParam("hubStreamCommitStepCapBytes", Stream.COMMIT_STEP_CAP)
+  local manifestHeadroom = resolveStreamParam("hubStreamManifestHeadroomBytes", Stream.MANIFEST_HEADROOM)
   local stepDt = dt
   if type(stepDt) ~= "number" or stepDt ~= stepDt or stepDt <= 0 then
     st.fallbacks = st.fallbacks or Fallback.newBucket()
     Fallback.record(st.fallbacks, "hub_stream_missing_dt",
-      "dt=" .. tostring(dt) .. " default=" .. tostring(defaultDt))
-    stepDt = defaultDt
+      "dt=" .. tostring(dt) .. " default=" .. tostring(missingDt))
+    stepDt = missingDt
   end
-  local baseCap = Stream.CHUNK + 256
+  local baseCap = Stream.CHUNK + manifestHeadroom
   local urgentCommit = st.commit ~= nil
     and (st.commit.priority or Stream.PRIORITY.SYNC) <= Stream.PRIORITY.SYNC
     and type(commitRate) == "number" and commitRate > rate
   local effRate = urgentCommit and commitRate or rate
   local cap = urgentCommit
-    and math.max(baseCap, math.min(commitRate * math.max(stepDt, defaultDt), Stream.COMMIT_STEP_CAP))
+    and math.max(baseCap, math.min(commitRate * math.max(stepDt, burstMinWin), commitStepCap))
     or baseCap
   st.credit = math.min(cap, (st.credit or 0) + effRate * stepDt)
   while st.queue[1] and bytesOf(st.queue[1]) <= st.credit do
@@ -528,6 +537,10 @@ function Stream.line(st, seat, budget)
     st.commits, tostring(st.committed or "none"), tostring(st.lastCommitMs or "none"), st.nacks,
     #(st.lastUnits or {}), #last > 0 and table.concat(last, ",") or "none",
     st.prioReorders or 0)
+end
+
+function Stream.fallbackLine(st, seat)
+  return Fallback.line(st and st.fallbacks, "hubStreamFallbacks_" .. tostring(seat or 0))
 end
 
 return Stream

@@ -35,6 +35,7 @@
 -- neutral (Game:SeatInputBlock reason "cutscene", hack/input_route.lua), so the
 -- others hold still and watch the initiator's presentation (D047-3).
 
+local MpApi = import("gameplay/mp_api.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local StockBoon = import("hack/stock_boon.lua")
@@ -557,7 +558,7 @@ function Game:SeatUse(seat, target)
       local taken, reason = StockReward.take(self, seat, row.id)
       result, why = taken and ("share " .. taken) or nil, reason
     elseif row.kind == "door" or row.kind == "vote" then
-      local status, reason = self:ExitVote(seat, "start", row.id, "use")
+      local status, reason = MpApi.authorityCall(self, "exitVote", "start", seat, row.id, "use")
       result, why = status and (row.kind .. " " .. status) or nil, reason
     elseif row.kind == "npc" then
       -- NPC dialogue (D056/D057/D063/D066, hack/dialogue.lua): its talk session

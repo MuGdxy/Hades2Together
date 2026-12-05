@@ -331,9 +331,12 @@ local function startPlayers()
       rom.log.info("[H2T-play] " .. line)
     end, { lobby = steamLobby })
     -- D136 Interface #2: single centralized client Multiplayer API gateway.
-    local mpApi = active.MpApi.newClientGateway(function()
+    -- D136 B1 + X-1: share the exact same client MpApi gateway across GUI, AI (AgentBridge), Gate, and CLI.
+    local mpApi = playerClient.mpApi or active.MpApi.newClientGateway(function()
       return playerClient.client, playerClient.connection == "joined"
     end)
+    playerClient.mpApi = mpApi
+    if playerClient.view then playerClient.view.mpApi = mpApi end
     public.mpApi = mpApi
     -- D039/D037: the one guest entry for an exit vote (prompt buttons, the
     -- refused local door use, the test CLI probe).
@@ -606,6 +609,13 @@ function Reload.load()
       control, gameState = newControl, newGame
     end
     active = candidate
+    if active.MpApi and active.MpApi.Fallback and type(active.MpApi.Fallback.setDefaultLogger) == "function" then
+      active.MpApi.Fallback.setDefaultLogger(function(msg)
+        if type(rom) == "table" and type(rom.log) == "table" and type(rom.log.warning) == "function" then
+          pcall(rom.log.warning, msg)
+        end
+      end)
+    end
     if type(public) == "table" and config.role ~= "play" and gameState and type(gameState.MpApi) == "function" then
       public.mpApi = gameState:MpApi()
     end

@@ -90,9 +90,8 @@ return {
       reason = "blocks on local Shout input solely to flash a HUD icon",
     },
     WaitForEndOverlookAdvancedInput = {
-      kind = "overlook_wait",
-      timeoutKey = "authleanOverlookTimeoutSec",
-      reason = "D122/D136 S6 closed-source necessity: retail HubPresentation.lua:4824 blocks on local NotifyOnControlPressed before calling returnFunction (which clears MapState.InOverlookAdvanced and releases Overlook input blocks); headless authority has no local keyboard/gamepad and requires event wake + Config.SCHEMA.authleanOverlookTimeoutSec D079 guard",
+      kind = "overlook_immediate",
+      reason = "D122/D136 S6: retail HubPresentation.lua:4824 blocks on local NotifyOnControlPressed before calling returnFunction (EndOverlookAdvanced); headless authority has no local input and invokes returnFunction immediately (0-delay wait) so visual/UI input never stalls authority state",
     },
   },
 }

@@ -13,22 +13,9 @@
 --                    unhook via empty spec list).
 
 local AuthSink = import("hack/auth_sink.lua")
-local okCfg, Config = pcall(import, "config.lua")
-Config = (okCfg and type(Config) == "table") and Config or nil
 local Fallback = import("gameplay/mp_api.lua").Fallback
 local PresentationEffects = import("gameplay/presentation_effects.lua")
 local Session = import("protocol/session.lua")
-
-local function resolveOverlookTimeout(policy)
-  local key = (type(policy) == "table" and policy.timeoutKey) or "authleanOverlookTimeoutSec"
-  local cfgTable = (type(config) == "table" and config) or Config
-  if Config and type(Config.resolve) == "function" then
-    local val = Config.resolve(cfgTable, key, type(policy) == "table" and policy.timeout or nil)
-    if type(val) == "number" and val > 0 then return val end
-  end
-  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
-  return (type(spec) == "table" and spec.default) or 1.0
-end
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -44,7 +31,6 @@ table.sort(SORTED_WAIT_NAMES)
 
 local OVERLOOK_EVENT = "H2TAuthleanOverlookEnd"
 Part.OVERLOOK_EVENT = OVERLOOK_EVENT
-Part.DEFAULT_OVERLOOK_TIMEOUT = resolveOverlookTimeout(WAIT_POLICIES.WaitForEndOverlookAdvancedInput)
 
 local function notifyOverlookEnd(g)
   if type(g) == "table" and type(g.notifyExistingWaiters) == "function" then
@@ -92,40 +78,14 @@ function Game:AuthleanWaitEvent(name, policy, nextFn, ...)
   st.waitEvents = (st.waitEvents or 0) + 1
   local g = rom.game
 
-  if policy.kind == "overlook_wait" then
+  if policy.kind == "overlook_immediate" then
     -- WaitForEndOverlookAdvancedInput(room, overlookData, returnFunction):
-    -- D122/D136 S6 closed-source necessity: retail HubPresentation.lua:4824
-    -- blocks on local NotifyOnControlPressed before calling returnFunction
-    -- (EndOverlookAdvanced clears MapState.InOverlookAdvanced and releases
-    -- Overlook input blocks). Headless authority wakes on waitUntil(OVERLOOK_EVENT)
-    -- via EndOverlookAdvanced or bounded Config.SCHEMA.authleanOverlookTimeoutSec.
+    -- D136 S6: headless authority has no local keyboard/gamepad input to end
+    -- overlook; execute returnFunction immediately with 0-delay wait so visual
+    -- input never stalls state progression.
     local room, overlookData, returnFunction = ...
-    local timeout = resolveOverlookTimeout(policy)
-    if type(g.MapState) == "table" and g.MapState.InOverlookAdvanced then
-      if type(g.waitUntil) == "function" and type(g.notifyExistingWaiters) == "function" then
-        st.overlookWaitMode = "event"
-        local done = false
-        if type(g.thread) == "function" and type(g.wait) == "function" then
-          g.thread(function()
-            g.wait(timeout, "H2TAuthleanOverlookTimeout")
-            if not done then
-              done = true
-              notifyOverlookEnd(g)
-            end
-          end)
-        end
-        if not done and type(g.MapState) == "table" and g.MapState.InOverlookAdvanced then
-          g.waitUntil(OVERLOOK_EVENT, "H2TAuthleanOverlook")
-        end
-        done = true
-      elseif type(g.wait) == "function" then
-        st.overlookWaitMode = "poll_fallback"
-        st.fallbacks = st.fallbacks or Fallback.newBucket()
-        Fallback.record(st.fallbacks, "authlean_overlook_wait_poll_fallback",
-          "timeout=" .. tostring(timeout), rom and rom.log and rom.log.warning)
-        g.wait(timeout)
-      end
-    end
+    st.overlookWaitMode = "immediate"
+    st.overlookImmediate = (st.overlookImmediate or 0) + 1
     if returnFunction ~= nil and type(g.CallFunctionName) == "function" then
       if type(g.MapState) ~= "table" or g.MapState.InOverlookAdvanced ~= false then
         return g.CallFunctionName(returnFunction, room, overlookData)

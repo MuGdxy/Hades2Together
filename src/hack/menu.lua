@@ -8,6 +8,8 @@ local Bridge = import("dev/bridge.lua")
 local Console = import("dev/console.lua")
 
 local Session = import("protocol/session.lua")
+local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
 local Camera = import("gameplay/camera.lua")
 local CameraHack = import("hack/camera.lua")
 local Nameplates = import("hack/nameplates.lua")
@@ -124,6 +126,9 @@ function Menu.publish(control, game, state, force)
     emit(CameraHack.line(game.authorityCamera or Camera.new(), "camera") .. "\n")
     -- D123: Flood-Fill / QP scatter / A* profile & L1/L2/L3 cache telemetry (hack/seat_nav.lua).
     if game.SeatNavLine then emit(game:SeatNavLine() .. "\n") end
+    -- D136 B3: explicit authority and global fallback telemetry.
+    emit(Fallback.line(game.fallbacks, "authorityFallbacks") .. "\n")
+    emit(Fallback.line(Fallback.global(), "globalFallbacks") .. "\n")
   end
   for _, hero in ipairs(heroes) do emit(Bridge.actorLine("hero", hero) .. "\n") end
   local plates = {}

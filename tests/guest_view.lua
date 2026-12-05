@@ -52,10 +52,25 @@ local function stockGame()
       return result
     end
   end
-  for _, name in ipairs({ "StartRoom", "RestoreUnlockRoomExits", "StartEncounter", "SetupUnit", "Kill", "SpawnRoomReward",
+  for _, name in ipairs({ "RestoreUnlockRoomExits", "StartEncounter", "SetupUnit", "Kill", "SpawnRoomReward",
     "UnlockRoomExits", "RequestSave", "SaveCheckpoint", "Save", "ValidateCheckpoint", "SetupPreActivatedEnemies",
     "LeaveRoom", "DamageHero", "PlayTextLines", "PlayTextLine" }) do
     spy(name, "stock " .. name)
+  end
+  g.StartRoom = function(currentRun, currentRoom)
+    calls[#calls + 1] = "StartRoom"
+    calls.StartRoom = (calls.StartRoom or 0) + 1
+    g.SetupHeroObject(currentRun)
+    g.SwitchActiveUnit({ Id = currentRun.Hero.ObjectId })
+    g.DisableRoomTraps()
+    g.LoadSpawnPackages({ Room = currentRoom })
+    g.SetupPreActivatedEnemies(currentRun, currentRoom)
+    g.SetupRoomArt(currentRun, currentRoom)
+    g.FadeIn({ Duration = 0.5 })
+    g.StartEncounter(currentRun, currentRoom)
+    g.SpawnRoomReward(currentRoom)
+    g.UnlockRoomExits(currentRun, currentRoom)
+    return "stock StartRoom"
   end
   for _, name in ipairs({ "CreateCameraWalls", "AddInputBlock", "SetupHeroObject", "ValidateMaxHealth", "ValidateMaxMana",
     "SwitchActiveUnit", "DisableRoomTraps", "LoadSpawnPackages", "FadeOut", "SetupRoomArt", "SetConfigOption",
@@ -95,19 +110,25 @@ test("gate wraps every stock entry, refuses and counts, and replaces StartRoom",
   eq(g.calls.StartEncounter, nil, "stock StartEncounter body ran")
   eq(g.calls.Kill, nil, "stock Kill body ran")
   eq(g.calls.RequestSave, nil)
-  -- OnAnyLoad -> StartRoom runs the guest version.
+  -- OnAnyLoad -> StartRoom runs retail StartRoom inside D040 sandbox (D136 A1 & S2):
+  -- Phase 1 performs room state setup with ZERO visual calls and ZERO forbidden spawns/encounters.
   g.StartRoom(g.CurrentRun, g.CurrentRun.CurrentRoom)
-  eq(g.calls.StartRoom, nil, "stock StartRoom ran")
+  eq(g.calls.StartRoom, 1, "retail StartRoom ran inside D040 sandbox")
   eq(state.startRoom, 1)
   eq(g.calls.SetupHeroObject, 1)
   eq(g.calls.SwitchActiveUnit, 1)
   eq(g.calls.ToggleCombatControl, 1)
-  eq(g.calls.LockCamera, 1)
-  eq(g.calls.FadeIn, 1)
+  eq(g.calls.LockCamera, nil, "D136 S2: Phase 1 makes zero camera calls")
+  eq(g.calls.FadeIn, nil, "D136 S2: Phase 1 makes zero FadeIn calls")
   eq(g.calls.LoadSpawnPackages, 1)
   eq(g.calls.SetupPreActivatedEnemies, nil, "map units were set up")
+  eq(g.calls.StartEncounter, nil, "sandboxed StartEncounter did not run")
   eq(g.calls.SpawnRoomReward, nil)
   eq(g.calls.UnlockRoomExits, nil)
+  -- Phase 2: standalone read-only visual projection pass executes camera & fade.
+  eq(Gate.projectRoomVisuals(state, g), true)
+  eq(g.calls.LockCamera, 1)
+  eq(g.calls.FadeIn, 1)
   eq(g.SessionMapState.DeferredUnitInitialization, nil)
   eq(g.SessionState.BlockSpawns, true)
   eq(g.SessionState.BlockHeroDeath, true)
@@ -779,12 +800,14 @@ test("GuestStartRoom teleports directly to authority snap2 entrance coordinates 
   eq(followRoom, "F_Combat10")
   eq(view.follow.x, 1450); eq(view.follow.y, 620)
 
-  -- Gate.follow passes exact coordinates to GuestStartRoom -> Teleport + immediate FadeIn(0)!
+  -- Gate.follow passes exact coordinates to GuestStartRoom -> Teleport in Phase 1, then immediate FadeIn(0) in Phase 2!
   Gate.follow(gs, g, followRoom, 100.15, view.follow)
   Gate.startRoom(gs, g, g.CurrentRun, g.CurrentRun.CurrentRoom, false)
   eq(#teleports, 1, "teleported directly to authority door coordinates")
   eq(teleports[1].OffsetX, 1450); eq(teleports[1].OffsetY, 620)
-  eq(fades, 1, "FadeIn runs immediately with zero artificial black-screen hold")
+  eq(fades, 0, "D136 S2: Phase 1 state init makes zero FadeIn calls")
+  eq(Gate.projectRoomVisuals(gs, g), true)
+  eq(fades, 1, "FadeIn runs immediately in Phase 2 with zero artificial black-screen hold")
 end)
 
 test("World::Stop pause (>1s arrival gap) resets View.arrivals window without corrupting view.rate", function()

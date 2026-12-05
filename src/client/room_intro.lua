@@ -155,7 +155,7 @@ local function cleanupTask(g, task, cancelled)
   end
   if cancelled and type(g) == "table" and type(g.StopSound) == "function" then
     for _, sid in ipairs(task.soundIds or {}) do
-      pcall(g.StopSound, { Id = sid, Duration = 0.1 })
+      pcall(g.StopSound, { Id = sid, Duration = 0 })
     end
   end
   task.soundIds = {}
@@ -303,11 +303,13 @@ local function startIntro(st, g, inst, intro, roomName, heroId)
 
   local retailFn = type(g) == "table" and type(intro.fn) == "string" and g[intro.fn] or nil
   if type(retailFn) ~= "function" then
-    -- D136 S5: explicit fallback recording + atomic Duration = 0 visual reset.
+    -- D136 S5 + X-7: record explicit fallback + error (never count missing fn as played)
+    -- and perform atomic Duration = 0 visibility reset.
     Fallback.record(st.fallbacks, "room_intro_retail_fn_missing", "fn=" .. tostring(intro.fn))
+    st.errors = (st.errors or 0) + 1
+    st.lastError = "missing retail intro: " .. tostring(intro.fn)
     call(g, "FadeIn", { Duration = 0 })
-    st.played = st.played + 1
-    return true
+    return false
   end
 
   local runProxy, roomProxy, argsProxy, resolvedHeroId = RoomIntro.buildEntranceProxies(g, roomName, intro, heroId)
@@ -629,6 +631,7 @@ function RoomIntro.lines(st, lines)
     tostring(RoomIntro.isActive(st)),
     st and st.errors or 0,
     st and st.lastError and tostring(st.lastError):gsub("%s", "_"):sub(1, 120) or "none")
+  lines[#lines + 1] = Fallback.line(st and st.fallbacks, "roomIntroFallbacks")
 end
 
 return RoomIntro

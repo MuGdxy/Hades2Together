@@ -12,6 +12,7 @@ local Aim = import("hack/aim.lua")
 local Actions = import("protocol/actions.lua")
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
+local MpApi = import("gameplay/mp_api.lua")
 local BoonMenu = import("client/boon_menu.lua")
 local CutscenePlay = import("client/cutscene_play.lua")
 local CutsceneView = import("client/cutscene_view.lua")
@@ -37,9 +38,9 @@ end
 
 local AgentBridge = {
   OBSERVE_PERIOD = schemaDefault("agentObservePeriodSec", 0.10),          -- ~10 Hz observation export
-  INPUT_PERIOD = 0.04,                                                    -- ~25 Hz input & RPC polling
+  INPUT_PERIOD = schemaDefault("agentInputPeriodSec", 0.04),              -- ~25 Hz input & RPC polling
   EXTERNAL_IDLE_GRACE_SEC = schemaDefault("agentExternalIdleGraceSec", 8.0), -- seconds after last external agy activity before modal fallback resumes
-  MAX_EVENTS = 32,
+  MAX_EVENTS = schemaDefault("agentMaxEvents", 32),
   VIEWPORT_HALF_W = schemaDefault("agentViewportHalfW", 1050),
   VIEWPORT_HALF_H = schemaDefault("agentViewportHalfH", 650),
   NEAR_INTERACTABLE_DIST_PX = schemaDefault("agentNearInteractableDistPx", 380),
@@ -350,8 +351,9 @@ function AgentBridge.new(opts)
     dir = cleanDir,
     explicitObservePeriod = tonumber(opts.observePeriod),
     observePeriod = resolveCfg(cfgTable, "agentObservePeriodSec", tonumber(opts.observePeriod), AgentBridge.OBSERVE_PERIOD),
-    inputPeriod = tonumber(opts.inputPeriod) or AgentBridge.INPUT_PERIOD,
+    inputPeriod = resolveCfg(cfgTable, "agentInputPeriodSec", tonumber(opts.inputPeriod), AgentBridge.INPUT_PERIOD),
     idleGraceSec = resolveCfg(cfgTable, "agentExternalIdleGraceSec", tonumber(opts.idleGraceSec), AgentBridge.EXTERNAL_IDLE_GRACE_SEC),
+    maxEvents = resolveCfg(cfgTable, "agentMaxEvents", tonumber(opts.maxEvents), AgentBridge.MAX_EVENTS),
     viewportHalfW = resolveCfg(cfgTable, "agentViewportHalfW", tonumber(opts.viewportHalfW), AgentBridge.VIEWPORT_HALF_W),
     viewportHalfH = resolveCfg(cfgTable, "agentViewportHalfH", tonumber(opts.viewportHalfH), AgentBridge.VIEWPORT_HALF_H),
     nearInteractableDistPx = resolveCfg(cfgTable, "agentNearInteractableDistPx", tonumber(opts.nearInteractableDistPx), AgentBridge.NEAR_INTERACTABLE_DIST_PX),
@@ -800,13 +802,17 @@ function AgentBridge:pollGuestUi(play, client, now, g)
     if words[3] == "skip" and view.cutscenePlay then
       pcall(CutscenePlay.cancel, view.cutscenePlay, type(g) == "table" and g or self.lastGame, "skipped")
     end
+    local mpApi = (play and play.mpApi) or (client and client.mpApi) or (view and view.mpApi)
+    if not mpApi and client then
+      mpApi = MpApi.newClientGateway(function() return client, true end, view and view.fallbacks)
+    end
     if words[3] == "skip" and type(client.cutsceneSkip) == "function" then
       ok, why = client:cutsceneSkip()
-    elseif type(client.cutscene) == "function" then
+    elseif mpApi and type(mpApi.cutscene) == "function" then
       if words[4] and tonumber(words[4]) then
-        ok, why = client:cutscene(tonumber(words[4]), words[3])
+        ok, why = mpApi.cutscene(tonumber(words[4]), words[3])
       else
-        ok, why = client:cutscene(words[3])
+        ok, why = mpApi.cutscene(words[3])
       end
     else
       ok, why = nil, "cutscene_unavailable"
@@ -871,11 +877,15 @@ function AgentBridge:pollExitVote(play, client, now)
   local op = words[2] and words[2]:lower() or ""
   local doorStr = words[3] or ""
   local door = doorStr ~= "" and tonumber(doorStr) or nil
+  local mpApi = (play and play.mpApi) or (client and client.mpApi) or (play and play.view and play.view.mpApi)
+  if not mpApi and client then
+    mpApi = MpApi.newClientGateway(function() return client, true end, play and play.view and play.view.fallbacks)
+  end
   local ok, why
   if doorStr ~= "" and not door then
     ok, why = nil, "invalid_door"
-  elseif type(client.exitVote) == "function" then
-    ok, why = client:exitVote(op, door)
+  elseif mpApi and type(mpApi.exitVote) == "function" then
+    ok, why = mpApi.exitVote(op, door)
   else
     ok, why = nil, "exitVote_unavailable"
   end
@@ -903,6 +913,10 @@ function AgentBridge:pollTalk(play, client, now)
   local op = words[2] and words[2]:lower() or ""
   local kStr = words[3] or ""
   local idx = kStr ~= "" and tonumber(kStr) or nil
+  local mpApi = (play and play.mpApi) or (client and client.mpApi) or (play and play.view and play.view.mpApi)
+  if not mpApi and client then
+    mpApi = MpApi.newClientGateway(function() return client, true end, play and play.view and play.view.fallbacks)
+  end
   local ok, why
   if kStr ~= "" and not idx then
     ok, why = nil, "invalid_choice"
@@ -912,8 +926,8 @@ function AgentBridge:pollTalk(play, client, now)
     ok, why = client:talkVote(idx)
   elseif op == "choose" and type(client.talkChoose) == "function" then
     ok, why = client:talkChoose(idx)
-  elseif type(client.talk) == "function" then
-    ok, why = client:talk(op, idx)
+  elseif mpApi and type(mpApi.talk) == "function" then
+    ok, why = mpApi.talk(op, idx)
   else
     ok, why = nil, "talk_unavailable"
   end
@@ -2023,7 +2037,8 @@ function AgentBridge:buildObserve(play, snap, now, g)
     evState.list[#evState.list + 1] = {
       seq = evState.seq, kind = kind, ts = now, room = curRoomName, summary = summary,
     }
-    while #evState.list > AgentBridge.MAX_EVENTS do table.remove(evState.list, 1) end
+    local maxEv = self.maxEvents or AgentBridge.MAX_EVENTS
+    while #evState.list > maxEv do table.remove(evState.list, 1) end
   end
   if curRoomName and (curRoomName ~= prev.roomName or curInst ~= prev.roomInst) then
     pushEvent("room_change", tostring(curRoomName))

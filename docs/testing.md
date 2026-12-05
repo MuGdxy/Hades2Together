@@ -75,5 +75,5 @@
 **约定（lead，flaky）。** 访客隐藏的本地物件在下一个访客帧销毁：原版调用方在同一任务里 `wait` 之后再用这个 id 不安全（物件可能已被销毁，旧的 0.02 s 同样如此）；目前没有这样的原版路径，以后发现时用该任务结束作信号，不加长等待（注释在 `hack/guest_gate.lua`）。
 
 **保留（有理由，不是完成判据）。**
-- `src/client/talk_local.lua` `TalkLocal.CLOSE_WAIT = 0.3`：原版 `CloseDialogScreen` 在 `_Out`/`_Exit` 之后 `waitUnmodified(0.1)` + `waitUnmodified(0.2)`（NarrativeLogic.lua 266-282），属于 D079 澄清里“原版规则的游戏时间”，照原版呈现。
-- `src/client/own_seat.lua` `Own.STEADY = 1.0`：“玩家空闲”的语义定义（脚本结束且 1 s 无输入为稳态，用于稳态误差读回），不是某个动作完成的判据。
+- `src/client/talk_local.lua`（D136 A2/S4 已移除旧 `TalkLocal.CLOSE_WAIT = 0.3` 异步等待协程）：中断私聊时同步立即释放状态与输入锁，并仅按原版 `NarrativeLogic.lua` 显式 UI 锚点白名单同步销毁对话 UI 组件，零悬空等待、零视觉延迟驱动状态。
+- `src/client/own_seat.lua` `Own.STEADY`（`Config.SCHEMA.ownSteadyIdleSec = 1.0`）：“玩家空闲”的语义定义（脚本结束且 1 s 无输入为稳态，用于稳态误差读回），不是某个动作完成的判据。

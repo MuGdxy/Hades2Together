@@ -25,13 +25,34 @@ local Effects = import("gameplay/talk_effects.lua")
 local TalkLines = import("gameplay/talk_lines.lua")
 local Hooks = import("hack/hooks.lua")
 local Messages = import("protocol/messages.lua")
+local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
 local SeatUplink = import("client/seat_uplink.lua")
 
-local TalkLocal = {}
+local TalkLocal = {
+  -- Explicit NarrativeLogic.lua Dialog UI anchor whitelist (D136 A2 & S4):
+  -- never wildcard-match *Id keys (which would destroy SpeakerId/SourceId units).
+  DIALOG_UI_ID_KEYS = {
+    "ContextArtId",
+    "PortraitId",
+    "BackgroundId",
+    "NameplateId",
+    "NameplateDescriptionId",
+    "PromptId",
+    "DialogueGlowBackgroundId",
+  },
+  DIALOG_UI_LIST_KEYS = {
+    "ChoiceIds",
+    "LeakedIds",
+  },
+}
 
 -- uplink: the seat's one uplink (the view's, shared with the Crossroads local play).
 function TalkLocal.new(uplink)
-  return { queue = {}, current = nil, last = nil, counts = {}, hooks = nil, wrapped = false, uplink = uplink }
+  return {
+    queue = {}, current = nil, last = nil, counts = {}, hooks = nil, wrapped = false,
+    uplink = uplink, fallbacks = Fallback.newBucket(),
+  }
 end
 
 local function uplinkOf(st)
@@ -136,63 +157,92 @@ end
 
 -- Every frame on the guest: starts a queued dialogue, finishes a played one.
 -- send(msg) -> ok (Client:sendLocal); gate: the guest gate state.
--- Synchronous atomic close of an interrupted private dialogue (D136 A2 & S4):
--- Prefers retail CloseDialogScreen when present; otherwise tears down the active
--- Dialog screen synchronously in 0 delay via retail screen hooks (GetAllIds /
--- OnScreenCloseStarted / Destroy / OnScreenCloseFinished / AltAspectRatioFramesHide)
--- and releases PlayTextLines input blocks atomically. Zero async wait(0.3) coroutine.
+-- Synchronous atomic close of an interrupted private dialogue (D136 A2 & S4).
+--
+-- Retail NarrativeLogic.lua:261-310 closes Dialog inline at the end of the
+-- PlayTextLines coroutine using waitUnmodified(0.1)+waitUnmodified(0.2), and
+-- UILogic.lua:943 CloseScreen also yields via waitUnmodified (unsafe inside
+-- non-coroutine TalkLocal.frame). Therefore:
+--   1) State layer resets synchronously & immediately (ActiveScreens.Dialog,
+--      PlayingTextLines, PlayTextLines input/freeze/invulnerability/untargetable
+--      locks, ShowCombatUI).
+--   2) UI teardown synchronously destroys ONLY screen.Components (via retail
+--      GetAllIds) and the explicit NarrativeLogic.lua Dialog UI anchor whitelist
+--      (never wildcard-matching *Id so SpeakerId/SourceId are never destroyed),
+--      and records any teardown failure via Fallback.record + warning log.
 function TalkLocal.closeScreen(st, g)
-  local screen = type(g.ActiveScreens) == "table" and g.ActiveScreens.Dialog or nil
-  local function call(name, ...) if type(g[name]) == "function" then pcall(g[name], ...) end end
-  if type(screen) == "table" then
-    if type(g.CloseDialogScreen) == "function" then
-      call("CloseDialogScreen", screen, { Instant = true })
-    else
-      local ids, seen = {}, {}
-      local function addId(id)
-        if type(id) == "number" and id > 0 and not seen[id] then
-          seen[id] = true
-          ids[#ids + 1] = id
-        end
-      end
-      if type(screen.Components) == "table" then
-        if type(g.GetAllIds) == "function" then
-          local okIds, all = pcall(g.GetAllIds, screen.Components)
-          if okIds and type(all) == "table" then
-            for _, id in ipairs(all) do addId(id) end
-          end
-        else
-          for _, comp in pairs(screen.Components) do
-            addId(type(comp) == "table" and comp.Id or comp)
-          end
-        end
-      end
-      for k, v in pairs(screen) do
-        if type(k) == "string" then
-          if k:sub(-2) == "Id" then
-            addId(v)
-          elseif k:sub(-3) == "Ids" and type(v) == "table" then
-            for _, id in ipairs(v) do addId(id) end
-          end
-        end
-      end
-      call("OnScreenCloseStarted", screen)
-      if #ids > 0 then call("Destroy", { Ids = ids }) end
-      call("OnScreenCloseFinished", screen)
-      call("AltAspectRatioFramesHide")
+  local function recordErr(step, err)
+    if type(st) == "table" then
+      st.fallbacks = st.fallbacks or Fallback.newBucket()
+      Fallback.record(st.fallbacks, "talk_local_close_error",
+        ("step=%s err=%s"):format(tostring(step), tostring(err)))
+      bump(st, "closeErrors")
     end
-    if type(g.ActiveScreens) == "table" and g.ActiveScreens.Dialog == screen then
-      g.ActiveScreens.Dialog = nil
-    end
-    st.screenClosed = (st.screenClosed or 0) + 1
   end
-  call("RemoveInputBlock", { Name = "PlayTextLines" })
-  call("UnfreezePlayerUnit", "PlayTextLines")
-  call("SetPlayerVulnerable", "PlayTextLines")
+  local function safeCall(name, ...)
+    if type(g[name]) == "function" then
+      local ok, err = pcall(g[name], ...)
+      if not ok then recordErr(name, err) end
+      return ok
+    end
+    return true
+  end
+
+  local screen = type(g.ActiveScreens) == "table" and g.ActiveScreens.Dialog or nil
+
+  -- 1. State layer: release dialogue state and player input/combat locks immediately.
+  if type(g.ActiveScreens) == "table" and screen ~= nil and g.ActiveScreens.Dialog == screen then
+    g.ActiveScreens.Dialog = nil
+  end
+  g.PlayingTextLines = false
+  safeCall("RemoveInputBlock", { Name = "PlayTextLines" })
+  safeCall("UnfreezePlayerUnit", "PlayTextLines")
+  safeCall("SetPlayerVulnerable", "PlayTextLines")
   if type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and type(g.CurrentRun.Hero.UntargetableFlags) == "table" then
     g.CurrentRun.Hero.UntargetableFlags.PlayTextLines = nil
   end
-  g.PlayingTextLines = false
+  safeCall("ShowCombatUI", "PlayTextLines")
+
+  -- 2. UI teardown: synchronous destruction of explicit Dialog UI anchor ids only.
+  if type(screen) == "table" then
+    local ids, seen = {}, {}
+    local function addId(id)
+      if type(id) == "number" and id > 0 and not seen[id] then
+        seen[id] = true
+        ids[#ids + 1] = id
+      end
+    end
+    if type(screen.Components) == "table" then
+      if type(g.GetAllIds) == "function" then
+        local okIds, all = pcall(g.GetAllIds, screen.Components)
+        if okIds and type(all) == "table" then
+          for _, id in ipairs(all) do addId(id) end
+        elseif not okIds then
+          recordErr("GetAllIds", all)
+        end
+      else
+        for _, comp in pairs(screen.Components) do
+          addId(type(comp) == "table" and comp.Id or comp)
+        end
+      end
+    end
+    for _, key in ipairs(TalkLocal.DIALOG_UI_ID_KEYS) do
+      addId(screen[key])
+    end
+    for _, key in ipairs(TalkLocal.DIALOG_UI_LIST_KEYS) do
+      local list = screen[key]
+      if type(list) == "table" then
+        for _, id in ipairs(list) do addId(id) end
+      end
+    end
+    safeCall("OnScreenCloseStarted", screen)
+    if #ids > 0 then safeCall("Destroy", { Ids = ids }) end
+    safeCall("OnScreenCloseFinished", screen)
+    safeCall("AltAspectRatioFramesHide")
+    if type(st) == "table" then
+      st.screenClosed = (st.screenClosed or 0) + 1
+    end
+  end
 end
 
 local function mapLoad(g)
@@ -326,6 +376,9 @@ function TalkLocal.lines(st, lines)
     call and #call.effects > 0 and table.concat(call.effects, ",") or "none",
     call and call.inputs and #call.inputs > 0 and table.concat(call.inputs, ",") or "none",
     #counts > 0 and table.concat(counts, ",") or "none")
+  if st and st.fallbacks then
+    lines[#lines + 1] = Fallback.line(st.fallbacks, "talkLocalFallbacks")
+  end
 end
 
 return TalkLocal

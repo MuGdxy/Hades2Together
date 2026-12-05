@@ -55,6 +55,7 @@
 
 local Aim = import("hack/aim.lua")
 local Hooks = import("hack/hooks.lua")
+local MpApi = import("gameplay/mp_api.lua")
 local NavScatter = import("authority/nav_scatter.lua")
 local SeatContext = import("hack/seat_context.lua")
 local SeatNav = import("hack/seat_nav.lua")
@@ -274,8 +275,10 @@ function Game:SeatWorldTeleport(nextFn, args, ...)
           fixed = false,
         }
       end
-      local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
-      local solved = scatterFn(self, anchorSpec, otherActors, {
+      if type(self.SeatNavScatter) ~= "function" then
+        for k, v in pairs(SeatNav.methods) do if self[k] == nil then self[k] = v end end
+      end
+      local solved = MpApi.authorityCall(self, "scatter", "solve", anchorSpec, otherActors, {
         fixedPoints = { { id = hero.ObjectId, x = ax, y = ay } },
         minSep = 112,
       })
@@ -349,9 +352,10 @@ function Game:SeatWorldMove(nextFn, args, ...)
     entranceAngle = Aim.facing(g, hero.ObjectId)
   end
 
-  local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
-  local moveNavFn = self.SeatNavMove or SeatNav.methods.SeatNavMove
-  local solved, _, domain = scatterFn(self, anchorSpec, otherActors, {
+  if type(self.SeatNavScatter) ~= "function" then
+    for k, v in pairs(SeatNav.methods) do if self[k] == nil then self[k] = v end end
+  end
+  local solved, _, domain = MpApi.authorityCall(self, "scatter", "solve", anchorSpec, otherActors, {
     fixedPoints = { { id = hero.ObjectId, x = hasDestLoc and ax or 0, y = hasDestLoc and ay or 0 } },
     minSep = 112,
     coneAngleDeg = NavScatter.DEFAULT_CONE_DEG,
@@ -368,7 +372,7 @@ function Game:SeatWorldMove(nextFn, args, ...)
         entranceAngle, NavScatter.DEFAULT_HEADING_JITTER_DEG, 0, 0, other.seat or other.hero.ObjectId or k)
     end
     local ok, err = pcall(SeatContext.scoped, s, run, other.hero, g.thread, asFan, st, function()
-      moveNavFn(self, other.seat, goalX, goalY, {
+      MpApi.authorityCall(self, "scatter", "move", other.seat, goalX, goalY, {
         domain = hasDestLoc and domain or nil,
         moveFn = nextFn,
         moveArgs = args,

@@ -219,4 +219,8 @@ function NetHud.update(state, g, play, now, inst, enabled)
   state.shown = ok and present(g, state.id)
 end
 
+function NetHud.lines(state, lines)
+  lines[#lines + 1] = Fallback.line(state and state.fallbacks, "netHudFallbacks")
+end
+
 return NetHud

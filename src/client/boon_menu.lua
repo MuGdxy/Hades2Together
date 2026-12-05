@@ -114,7 +114,7 @@ function BoonMenu.clear(state, g)
     end
   end
   state.ids, state.buttons, state.buttonById = {}, {}, {}
-  state.shown, state.native, state.op, state.loot, state.opts = false, false, nil, nil, nil
+  state.shown, state.native, state.op, state.loot, state.opts, state.missingSig = false, false, nil, nil, nil, nil
 end
 
 function BoonMenu.isOpen(state)
@@ -315,16 +315,19 @@ function BoonMenu.update(state, g, boon, call, inst)
     return
   end
   local sig = signature(boon)
-  if state.sig == sig and state.shown then return end
+  if state.sig == sig and (state.shown or state.missingSig == sig) then return end
   BoonMenu.clear(state, g)
   state.op, state.loot, state.opts, state.sig = boon.op, boon.loot, boon.opts, sig
   if type(g.OpenUpgradeChoiceMenu) == "function" then
+    state.missingSig = nil
     local ok, err = pcall(openNative, state, g, boon, call)
     if not ok then
       state.errors, state.error = state.errors + 1, tostring(err)
       state.shown = false
     end
   else
+    -- D136 X-8: deduplicate missing-entry errors per boon signature (once per offer, never per frame).
+    state.missingSig = sig
     state.errors = (state.errors or 0) + 1
     state.error = "missing native OpenUpgradeChoiceMenu"
     state.shown, state.native = false, false
@@ -398,6 +401,7 @@ function BoonMenu.lines(state, g, lines)
     lg and ("%d:%s:%s"):format(lg.seq, tostring(lg.loot), tostring(lg.n or "none")) or "none",
     state and state.created or 0, state and state.destroyed or 0, state and state.errors or 0,
     state and state.error and state.error:gsub("%s", "_"):sub(1, 120) or "none")
+  lines[#lines + 1] = Fallback.line(state and state.fallbacks, "boonMenuFallbacks")
 end
 
 return BoonMenu

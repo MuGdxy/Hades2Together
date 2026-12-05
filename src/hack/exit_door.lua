@@ -8,6 +8,7 @@ local Session = import("protocol/session.lua")
 local ExitVote = import("authority/exit_vote.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
 local Hooks = import("hack/hooks.lua")
+local MpApi = import("gameplay/mp_api.lua")
 local SeatContext = import("hack/seat_context.lua")
 local SeatNav = import("hack/seat_nav.lua")
 local TeleportAction = import("hack/teleport_action.lua")
@@ -197,11 +198,12 @@ function Game:GatherAtDoor(door, opts)
     end
   end
 
-  local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
-  local moveNavFn = self.SeatNavMove or SeatNav.methods.SeatNavMove
   local solved, _, domain
   if #actors > 0 then
-    solved, _, domain = scatterFn(self, door.ObjectId, actors, {
+    if type(self.SeatNavScatter) ~= "function" then
+      for k, v in pairs(SeatNav.methods) do if self[k] == nil then self[k] = v end end
+    end
+    solved, _, domain = MpApi.authorityCall(self, "scatter", "solve", door.ObjectId, actors, {
       minSep = 96,
       maxRadius = 240,
     })
@@ -228,7 +230,7 @@ function Game:GatherAtDoor(door, opts)
       if canWalk and res and finite(res.x) and finite(res.y) and finite(meta.sx) and finite(meta.sy) then
         local dGoal = math.sqrt((res.x - meta.sx) ^ 2 + (res.y - meta.sy) ^ 2)
         if dGoal <= walkMaxDist then
-          walked = moveNavFn(self, seat, res.x, res.y, {
+          walked = MpApi.authorityCall(self, "scatter", "move", seat, res.x, res.y, {
             domain = domain,
             unitId = id,
             timeout = opts.timeout or 1.5,
@@ -378,7 +380,7 @@ function Game:ExitVoteCommand(words)
   if not (self.session and self.session.slots[seat]) then
     return "ERR exit " .. verb .. " seat=" .. seat .. " is not in the roster" .. tail
   end
-  local status, why = self:ExitVote(seat, verb, door, "cli")
+  local status, why = MpApi.authorityCall(self, "exitVote", verb, seat, door, "cli")
   local request = "exit " .. verb .. " seat=" .. seat .. (door and (" door=" .. door) or "")
   if not status then return reply("ERR " .. request .. " " .. tostring(why)) end
   return reply("OK " .. request .. " status=" .. status)
@@ -399,7 +401,7 @@ function Game:InterceptDoorUse(original, door, args, user, ...)
   local seat = self:SeatOfHero(user) or self:SeatOfHero(SeatContext.taskHero(rom.game))
   if not seat then return original(door, args, user, ...) end
   self.exitDoorUses = (self.exitDoorUses or 0) + 1
-  local status, why = self:ExitVote(seat, "start", door.ObjectId, "door")
+  local status, why = MpApi.authorityCall(self, "exitVote", "start", seat, door.ObjectId, "door")
   if not status and rom.log then rom.log.info("[H2T-exit] seat " .. seat .. " door use: " .. tostring(why)) end
 end
 

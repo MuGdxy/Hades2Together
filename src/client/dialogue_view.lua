@@ -681,6 +681,7 @@ function DialogueView.lines(state, g, lines)
     lines[#lines + 1] = ("talkViewPart key=%s id=%d exists=%s text=%s"):format(key, id, tostring(present(g, id)),
       words(state.texts[key == "box" and "text" or key]))
   end
+  lines[#lines + 1] = Fallback.line(state and state.fallbacks, "dialogueViewFallbacks")
 end
 
 return DialogueView

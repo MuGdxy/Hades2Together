@@ -50,6 +50,8 @@
 -- with that seat as initiator and gathers no one (a room event).
 -- Without a player server (stock single player) every hook passes through.
 
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
 local Dialogue = import("authority/dialogue.lua")
@@ -445,9 +447,13 @@ function Game:TalkGather(seat, source, textLines)
     Fallback.record(self.fallbacks, "talk_gather_wait_poll_fallback",
       "npc=" .. tostring(source and source.Name), rom and rom.log and rom.log.warning)
   end
+  local pollSec = (Config and type(Config.resolve) == "function"
+    and Config.resolve(type(config) == "table" and config or nil, "talkGatherWaitPollSec"))
+    or (Config and Config.SCHEMA and Config.SCHEMA.talkGatherWaitPollSec and Config.SCHEMA.talkGatherWaitPollSec.default)
+    or 0.1
   while not gt.result do
     if useWaitUntil then g.waitUntil(GATHER_EVENT, "H2TTalkGather")
-    else g.wait(0.1) end
+    else g.wait(pollSec) end
   end
   Dialogue.gatherEnd(t)
   if gt.result ~= "ready" then
@@ -1066,7 +1072,7 @@ function Game:TalkCommand(words)
   if not (self.session and self.session.slots[seat]) then
     return "ERR talk " .. verb .. " seat=" .. seat .. " is not in the roster" .. tail
   end
-  local status, why = self:Talk(seat, verb, k, "cli")
+  local status, why = MpApi.authorityCall(self, "dialogueSync", verb, seat, k, "cli")
   local request = "talk " .. verb .. " seat=" .. seat .. (k and (" k=" .. k) or "")
   if not status then return reply("ERR " .. request .. " " .. tostring(why)) end
   return reply("OK " .. request .. " status=" .. status)

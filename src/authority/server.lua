@@ -1,5 +1,6 @@
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
+local MpApi = import("gameplay/mp_api.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
@@ -53,7 +54,7 @@ Server.__index = Server
 -- Requests kept per connection between two server steps. Inputs beyond it
 -- drop the oldest input (only the newest samples matter after a stall);
 -- other requests beyond it are refused.
-Server.MAX_REQUESTS = 64
+Server.MAX_REQUESTS = schemaDefault("serverMaxRequestsPerPoll", 64)
 
 -- Seatless read-only connections (hello watch = true) are a test capability.
 -- server.allowWatch overrides the plugin config (tests use it).
@@ -342,7 +343,7 @@ local function roomReady(server, peer, msg, now)
   if not server.game or type(server.game.RoomSyncReady) ~= "function" then return reject(peer, "roomReady unavailable") end
   if peer.view ~= Messages.VIEW then return reject(peer, "roomReady requires view 2") end
   if not Messages.validRoomReady(msg) then return reject(peer, "invalid roomReady") end
-  server.game:RoomSyncReady(peer.playerId, msg.inst, now)
+  MpApi.authorityCall(server.game, "roomBarrier", "ready", peer.playerId, msg.inst, now)
 end
 
 -- The Crossroads stream receipts (D074) count at arrival, like roomReady.
@@ -368,7 +369,7 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
   if msg.t == "cutscene" then
     if not server.game or type(server.game.CutsceneReport) ~= "function" then return reject(peer, "cutscene unavailable") end
     if not Messages.validCutscene(msg) then return reject(peer, "invalid cutscene") end
-    server.game:CutsceneReport(peer.playerId, msg.id, msg.op, now, "guest")
+    MpApi.authorityCall(server.game, "cutsceneBarrier", "report", peer.playerId, msg.id, msg.op, now, "guest")
     return
   end
   if msg.t == "hubAck" or msg.t == "hubNack" then return hubReceipt(server, peer, msg, now) end
@@ -381,42 +382,42 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
   if msg.t == "hubBuy" then
     if not server.game or type(server.game.WorldBuy) ~= "function" then return reject(peer, "world purchase unavailable") end
     if not Messages.validHubBuy(msg) then return reject(peer, "invalid hubBuy") end
-    local status, why = server.game:WorldBuy(msg.op, peer.playerId, msg.item)
+    local status, why = MpApi.authorityCall(server.game, "hubMerge", "buy", msg.op, peer.playerId, msg.item)
     if status == nil then reject(peer, "hubBuy: " .. tostring(why)) end
     return
   end
   if msg.t == "hubGift" then
     if not server.game or type(server.game.HubGift) ~= "function" then return reject(peer, "hub gift unavailable") end
     if not Messages.validHubGift(msg) then return reject(peer, "invalid hubGift") end
-    local status, why = server.game:HubGift(peer.playerId, msg, now)
+    local status, why = MpApi.authorityCall(server.game, "hubMerge", "gift", peer.playerId, msg, now)
     if status == nil then reject(peer, "hubGift: " .. tostring(why)) end
     return
   end
   if msg.t == "hubTalk" then
     if not server.game or type(server.game.HubTalk) ~= "function" then return reject(peer, "hub talk unavailable") end
     if not Messages.validHubTalk(msg) then return reject(peer, "invalid hubTalk") end
-    local status, why = server.game:HubTalk(peer.playerId, msg, now)
+    local status, why = MpApi.authorityCall(server.game, "hubMerge", "talk", peer.playerId, msg, now)
     if status == nil then reject(peer, "hubTalk: " .. tostring(why)) end
     return
   end
   if msg.t == "hubClaim" then
     if not server.game or type(server.game.HubClaim) ~= "function" then return reject(peer, "hub claim unavailable") end
     if not Messages.validHubClaim(msg) then return reject(peer, "invalid hubClaim") end
-    local status, why = server.game:HubClaim(peer.playerId, msg, now)
+    local status, why = MpApi.authorityCall(server.game, "hubMerge", "claim", peer.playerId, msg, now)
     if status == nil then reject(peer, "hubClaim: " .. tostring(why)) end
     return
   end
   if msg.t == "hubDepart" then
     if not server.game or type(server.game.HubDepart) ~= "function" then return reject(peer, "hub departure unavailable") end
     if not Messages.validHubDepart(msg) then return reject(peer, "invalid hubDepart") end
-    local status, why = server.game:HubDepart(peer.playerId, msg, now)
+    local status, why = MpApi.authorityCall(server.game, "hubMerge", "depart", peer.playerId, msg, now)
     if status == nil then reject(peer, "hubDepart: " .. tostring(why)) end
     return
   end
   if msg.t == "hubMergeReady" then
     if not server.game or type(server.game.HubMergeReady) ~= "function" then return reject(peer, "hub merge unavailable") end
     if not Messages.validHubMergeReady(msg) then return reject(peer, "invalid hubMergeReady") end
-    server.game:HubMergeReady(peer.playerId, msg, now)
+    MpApi.authorityCall(server.game, "hubMerge", "mergeReady", peer.playerId, msg, now)
     return
   end
   if msg.t == "hubCheck" then
@@ -445,7 +446,8 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
     end
     return
   end
-  if #peer.pending >= Server.MAX_REQUESTS then
+  local maxRequests = resolveParam(activeCfg(server), "serverMaxRequestsPerPoll", Server.MAX_REQUESTS)
+  if #peer.pending >= maxRequests then
     -- After a stall the newest samples replace the oldest unapplied one.
     local oldest
     for index, request in ipairs(peer.pending) do
@@ -690,12 +692,12 @@ function Server:step(inputTick)
     for _, request in ipairs(pending) do
       if not ownsSeat(self, peer) then break end
       if request.t == "exitVote" then
-        -- D039: the same authority function as the CLI and the host's door use.
-        local status, why = self.game:ExitVote(peer.playerId, request.op, request.door, "guest")
+        -- D039/D136: unified authority MpApi entry for guest, CLI, and door use.
+        local status, why = MpApi.authorityCall(self.game, "exitVote", request.op, peer.playerId, request.door, "guest")
         if status == nil then reject(peer, "exitVote " .. request.op .. ": " .. tostring(why)) end
       elseif request.t == "talk" then
-        -- D056/D057: the same authority function as the CLI and the host's buttons.
-        local status, why = self.game:Talk(peer.playerId, request.op, request.k, "guest")
+        -- D056/D057/D136: unified authority MpApi entry for guest, CLI, and host buttons.
+        local status, why = MpApi.authorityCall(self.game, "dialogueSync", request.op, peer.playerId, request.k, "guest")
         if status == nil then reject(peer, "talk " .. request.op .. ": " .. tostring(why)) end
       elseif request.t == "boon" then
         -- D037: the same StockReward.choose path as CLI `reward choose`.

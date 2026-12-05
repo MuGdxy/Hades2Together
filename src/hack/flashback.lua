@@ -33,6 +33,7 @@
 -- form = "Chronos", ph = "on" | "back" } while it lasts; each window dresses
 -- the actor's hero (its own local hero or the puppet) with retail's own
 -- property list and hides the others (client/story_view.lua).
+local MpApi = import("gameplay/mp_api.lua")
 local SeatContext = import("hack/seat_context.lua")
 local SeatNav = import("hack/seat_nav.lua")
 local Session = import("protocol/session.lua")
@@ -165,8 +166,10 @@ function Game:FlashbackEnd(why)
           fixed = false,
         }
       end
-      local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
-      local solved = scatterFn(self, actorHero.ObjectId, hiddenActors, {
+      if type(self.SeatNavScatter) ~= "function" then
+        for k, v in pairs(SeatNav.methods) do if self[k] == nil then self[k] = v end end
+      end
+      local solved = MpApi.authorityCall(self, "scatter", "solve", actorHero.ObjectId, hiddenActors, {
         fixedPoints = { { id = actorHero.ObjectId, x = finite(ax) and ax or 0, y = finite(ay) and ay or 0 } },
         minSep = 112,
       })

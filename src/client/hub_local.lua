@@ -47,8 +47,29 @@ local SeatUplink = import("client/seat_uplink.lua")
 local SeatConfig = import("gameplay/seat_config.lua")
 local WorldMerge = import("gameplay/world_merge.lua")
 
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
+
+local function schemaDefault(key, fallback)
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  if type(spec) == "table" and type(spec.default) == "number" then return spec.default end
+  return fallback
+end
+
+local function resolveVisualParam(st, key, fallback)
+  local cfgTable = (type(st) == "table" and type(st.config) == "table" and st.config)
+    or (type(config) == "table" and config)
+    or Config
+  if Config and type(Config.resolve) == "function" then
+    local val = Config.resolve(cfgTable, key)
+    if type(val) == "number" then return val end
+  end
+  if type(cfgTable) == "table" and type(cfgTable[key]) == "number" then return cfgTable[key] end
+  return schemaDefault(key, fallback)
+end
+
 local HubLocal = {}
-HubLocal.CHECK_TICKS = 100
+HubLocal.CHECK_TICKS = schemaDefault("hubCheckTicksDefault", 100)
 
 function HubLocal.new()
   return { mode = "view", installs = 0, leaves = 0, chunks = 0, bytes = 0, versions = 0, commits = 0, nacks = 0,
@@ -392,7 +413,16 @@ local function mergeStep(st, up, g)
     local ok, ready = pcall(uplinkStep, st, up, g)
     if not ok then st.errors, st.error = st.errors + 1, "merge uplink: " .. tostring(ready) end
     if ok and ready and SeatUplink.idle(up) then
-      send(st, Messages.hubMergeReady(m.id, up.v))
+      local mergeMsg = Messages.hubMergeReady(m.id, up.v)
+      if type(st.mpApi) == "table" and type(st.mpApi.hubMergeReady) == "function" then
+        local okM, errM = pcall(st.mpApi.hubMergeReady, mergeMsg)
+        if not okM then
+          st.errors = (st.errors or 0) + 1
+          st.error = "send hubMergeReady: " .. tostring(errM)
+        end
+      else
+        send(st, mergeMsg)
+      end
       m.state = "ready"
     end
   elseif m.state == "ready" and m.doneV and st.installedId and st.installedId >= m.doneV then
@@ -608,9 +638,9 @@ function HubLocal.install(st, g, Gate, gateState, up)
   if type(g.SessionState) == "table" and g.SessionState.InFlashback and not tostring(head.map or ""):match("^Flashback_") then
     g.SessionState.InFlashback = false
     if type(g.ShowCombatUI) == "function" then pcall(g.ShowCombatUI, "Flashback") end
-    if type(g.AdjustColorGrading) == "function" then pcall(g.AdjustColorGrading, { Name = "Off", Duration = 0.3 }) end
+    if type(g.AdjustColorGrading) == "function" then pcall(g.AdjustColorGrading, { Name = "Off", Duration = 0 }) end
     if type(g.StopSound) == "function" and type(g.AudioState) == "table" and g.AudioState.SecretMusicId then
-      pcall(g.StopSound, { Id = g.AudioState.SecretMusicId, Duration = 1 })
+      pcall(g.StopSound, { Id = g.AudioState.SecretMusicId, Duration = 0 })
       g.AudioState.SecretMusicId, g.AudioState.SecretMusicName = nil, nil
     end
   end
@@ -777,7 +807,8 @@ function HubLocal.frame(st, view, g, Gate, gateState)
     st.merge = nil
   end
   if st.mode == "local" and newest and type(newest.tick) == "number" then
-    local every = type(config) == "table" and tonumber(config.hubCheckTicks) or HubLocal.CHECK_TICKS
+    local every = type(config) == "table" and tonumber(config.hubCheckTicks)
+      or resolveVisualParam(st, "hubCheckTicksDefault", HubLocal.CHECK_TICKS)
     local slot = math.floor(newest.tick / every)
     if st.checkDue or (st.checkSlot and slot ~= st.checkSlot) then
       -- At each check slot the seat's changes go up first; the check waits
@@ -803,36 +834,16 @@ function HubLocal.frame(st, view, g, Gate, gateState)
   return st.mode == "local"
 end
 
-local okCfg, Config = pcall(import, "config.lua")
-Config = (okCfg and type(Config) == "table") and Config or nil
-
-local function schemaDefault(key, fallback)
-  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
-  if type(spec) == "table" and type(spec.default) == "number" then return spec.default end
-  return fallback
-end
-
-local function resolveVisualParam(st, key, fallback)
-  local cfgTable = (type(st) == "table" and type(st.config) == "table" and st.config)
-    or (type(config) == "table" and config)
-    or Config
-  if Config and type(Config.resolve) == "function" then
-    local val = Config.resolve(cfgTable, key)
-    if type(val) == "number" then return val end
-  end
-  if type(cfgTable) == "table" and type(cfgTable[key]) == "number" then return cfgTable[key] end
-  return schemaDefault(key, fallback)
-end
-
 -- The presence relay (H3; D073 display data): this seat's local hero
 -- position goes up at most every PRESENCE_SECONDS when it changed; the other
 -- seats on this seat's map are drawn as hero puppets with their name labels.
 -- D100 / D136 S7 & M10: pure unidirectional visual projection (Visual = f(State))
--- driven exclusively by Config.SCHEMA parameters (hubPeerStopGraceSec,
--- hubPeerInterpRate, hubPeerActClipTimeoutSec); never mutates gameplay state.
-HubLocal.PRESENCE_SECONDS = 0.05
-HubLocal.TELEPORT_JUMP = 220
-HubLocal.MOVE_EPS = 2.0
+-- driven exclusively by Config.SCHEMA parameters; never mutates gameplay state.
+HubLocal.PRESENCE_SECONDS = schemaDefault("hubPeerPresenceSec", 0.05)
+HubLocal.TELEPORT_JUMP = schemaDefault("hubPeerTeleportJumpPx", 220)
+HubLocal.MOVE_EPS = schemaDefault("hubPeerMoveEpsPx", 2.0)
+HubLocal.CONVERGE_EPS_SQ = schemaDefault("hubPeerConvergeEpsPx", 0.25)
+HubLocal.INTERP_ALPHA_CAP = schemaDefault("hubPeerInterpAlphaCap", 0.99)
 HubLocal.STOP_GRACE = schemaDefault("hubPeerStopGraceSec", 0.15)
 HubLocal.MOVE_CLIP = "MelinoeRun"
 HubLocal.IDLE_CLIP = "MelinoeIdle"
@@ -955,6 +966,11 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
   local now = type(nowOverride) == "number" and nowOverride or clock()
   local hub, hero = g.CurrentHubRoom, g.CurrentRun and g.CurrentRun.Hero
   local map = type(hub) == "table" and hub.Name or nil
+  local presenceSec = resolveVisualParam(st, "hubPeerPresenceSec", HubLocal.PRESENCE_SECONDS)
+  local teleportJump = resolveVisualParam(st, "hubPeerTeleportJumpPx", HubLocal.TELEPORT_JUMP)
+  local moveEps = resolveVisualParam(st, "hubPeerMoveEpsPx", HubLocal.MOVE_EPS)
+  local convergeEpsSq = resolveVisualParam(st, "hubPeerConvergeEpsPx", HubLocal.CONVERGE_EPS_SQ)
+  local alphaCap = resolveVisualParam(st, "hubPeerInterpAlphaCap", HubLocal.INTERP_ALPHA_CAP)
   if map and hero and hero.ObjectId and type(g.GetLocation) == "function" then
     local actWpn, actSeq = detectLocalWeaponFire(st, g, map)
     if now >= (st.nextPos or 0) then
@@ -966,7 +982,7 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
           st.tpMarked = nil
         elseif st.lastLocalMap == map and type(st.lastLocalX) == "number" and type(st.lastLocalY) == "number" then
           local dx, dy = x - st.lastLocalX, y - st.lastLocalY
-          if dx * dx + dy * dy > HubLocal.TELEPORT_JUMP * HubLocal.TELEPORT_JUMP then
+          if dx * dx + dy * dy > teleportJump * teleportJump then
             st.localTp = (st.localTp or 0) + 1
           end
         end
@@ -977,7 +993,7 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
         local key = ("%s:%.1f:%.1f:%.1f:%s:%s:%s:%s:%s"):format(
           map, x, y, a, tostring(busy), tostring(tp), tostring(wpn), tostring(actWpn), tostring(actSeq))
         if key ~= st.posKey then
-          st.posKey, st.nextPos = key, now + HubLocal.PRESENCE_SECONDS
+          st.posKey, st.nextPos = key, now + presenceSec
           st.posSent = (st.posSent or 0) + 1
           send(st, Messages.hubPos(map, x, y, a, busy, tp, wpn, actWpn, actSeq))
         end
@@ -1001,8 +1017,8 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
   st.peerMotion = st.peerMotion or {}
   local seenPeers = {}
   st.drawn = 0
-  local jumpSq = HubLocal.TELEPORT_JUMP * HubLocal.TELEPORT_JUMP
-  local moveSq = HubLocal.MOVE_EPS * HubLocal.MOVE_EPS
+  local jumpSq = teleportJump * teleportJump
+  local moveSq = moveEps * moveEps
   local stopGrace = resolveVisualParam(st, "hubPeerStopGraceSec", HubLocal.STOP_GRACE)
   local interpRate = resolveVisualParam(st, "hubPeerInterpRate", HubLocal.INTERP_RATE)
   local actClipTimeout = resolveVisualParam(st, "hubPeerActClipTimeoutSec", HubLocal.ACT_CLIP_TIMEOUT)
@@ -1069,7 +1085,7 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
             -- so peers glide cleanly instead of 20fps stepping.
             local alpha = dtFrame > 0 and (1 - math.exp(-interpRate * dtFrame)) or 1
             local rdx, rdy = m.x - (m.rx or m.x), m.y - (m.ry or m.y)
-            if (rdx * rdx + rdy * rdy) <= 0.25 or alpha >= 0.99 then
+            if (rdx * rdx + rdy * rdy) <= convergeEpsSq or alpha >= alphaCap then
               m.rx, m.ry, m.ra = m.x, m.y, m.a
             else
               m.rx = (m.rx or m.x) + rdx * alpha

@@ -103,7 +103,10 @@ test("Gate.follow and Gate.startRoom clear CurrentHubRoom/PreviousDeathAreaRoom/
   eq(g.CurrentRun.SpellCharge, 0, "Gate.startRoom initializes SpellCharge")
   eq(g.SessionMapState.BlockSpellCharge, true, "Gate.startRoom blocks local spell charge")
   eq(g.SessionMapState.WeaponsDisabled, nil, "Gate.startRoom clears WeaponsDisabled")
-  eq(showCombatCalls, 1, "ShowCombatUI ran once")
+  -- D136 S2: visual projection runs independently on the render pass, never inside Gate.startRoom.
+  eq(showCombatCalls, 0, "Gate.startRoom makes zero visual ShowCombatUI calls")
+  Gate.projectRoomVisuals(state, g)
+  eq(showCombatCalls, 1, "Gate.projectRoomVisuals runs ShowCombatUI once")
   eq(g.ShowingCombatUI, true)
 
   -- Hub path in Gate.startRoom still passes hub to SetupHeroObject without corrupting hub mode.

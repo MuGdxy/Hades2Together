@@ -1,6 +1,7 @@
 local BinWire = import("protocol/bin_wire.lua")
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
+local MpApi = import("gameplay/mp_api.lua")
 local Gate = import("hack/guest_gate.lua")
 local Input = import("client/input.lua")
 local Messages = import("protocol/messages.lua")
@@ -126,8 +127,14 @@ local function initClient(stream, socketApi, hello, view)
   -- merge holds, and orphaned inflight uplinks belonging to the previous socket.
   HubLocal.onEpochChange(view.hub, view.uplink, view.epoch)
   local client = setmetatable({ transport = stream, socket = socketApi, seq = 0, tick = 0, view = view, sent = sent }, Client)
+  -- D136 B1 + X-1: GUI / AI / CLI share one centralized scoped Client MpApi gateway.
+  local mpApi = (type(view.mpApi) == "table" and view.mpApi.scope == "client" and view.mpApi)
+    or MpApi.newClientGateway(function() return client, client.playerId ~= nil end, view.fallbacks)
+  client.mpApi = mpApi
+  view.mpApi = mpApi
   if view.hub then
     view.hub.send = function(receipt) return client:hubReceipt(receipt) end
+    view.hub.mpApi = mpApi
   end
   -- Room-entry barrier (D036): view.lua reports each frame in which the local
   -- map matches the newest authority room; poll sends roomReady once the local
@@ -135,16 +142,16 @@ local function initClient(stream, socketApi, hello, view)
   view.onRoom = function(inst, name, g)
     if client.roomReadyInst ~= inst then client.loadedRoom = { inst = inst, name = name, g = g } end
   end
-  -- D039/D037: the prompt buttons, the local door use (Gate) and the CLI all call this.
-  view.exitVote = function(op, door) return client:exitVote(op, door) end
-  -- D056/D057: the dialogue buttons and the CLI call this.
-  view.talk = function(op, k) return client:talk(op, k) end
+  -- D039/D037/D136: GUI buttons, local door use, AI AgentBridge, and CLI all route via mpApi.
+  view.exitVote = mpApi.exitVote
+  -- D056/D057/D136: dialogue buttons, AI, and CLI all route via mpApi.
+  view.talk = mpApi.talk
   -- D037/D041: the boon menu cards and the CLI call this.
   view.chooseBoon = function(choice, op) return client:chooseBoon(choice, op) end
   -- D061-2/D037: the run-clear screen Close button and the CLI call this.
   view.closeRunClear = function() return client:closeRunClear() end
-  -- D093/D037: the cutscene skip button, local playback completion and CLI call this.
-  view.cutscene = function(idOrOp, op) return client:cutscene(idOrOp, op) end
+  -- D093/D037/D136: cutscene skip button, local playback completion, AI, and CLI route via mpApi.
+  view.cutscene = mpApi.cutscene
   return client
 end
 
@@ -376,7 +383,13 @@ function Client:checkRoomReady()
   if not pending or not self.playerId then return end
   if self.roomReadyInst == pending.inst then self.loadedRoom = nil; return end
   if not Gate.started(pending.g, pending.name, pending.inst, self.view.stream) then return end
-  if self:sendRoomReady(pending.inst) then
+  local sentOk
+  if type(self.mpApi) == "table" and type(self.mpApi.roomReady) == "function" then
+    sentOk = self.mpApi.roomReady(pending.inst)
+  else
+    sentOk = self:sendRoomReady(pending.inst)
+  end
+  if sentOk then
     self.roomReadyInst, self.roomReadyAt, self.loadedRoom = pending.inst, self.socket.gettime(), nil
   end
 end

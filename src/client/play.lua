@@ -1,4 +1,5 @@
 local Connection = import("client/connection.lua")
+local MpApi = import("gameplay/mp_api.lua")
 local View = import("client/view.lua")
 local Own = import("client/own_seat.lua")
 local Edges = import("authority/input_edges.lua")
@@ -45,6 +46,11 @@ function Play.new(socket, config, report, steamOpts)
     partyVoice = partyVoice, _voiceRxCfg = rxCfg, _voiceTxCfg = txCfg,
     aiCompanion = (config and config.aiCompanion == true) and AiCompanion.new(config) or nil,
     steamApi = steamOpts.api, steamLobby = steamOpts.lobby, steamTarget = nil }, Play)
+  -- D136 B1 + X-1: one shared client MpApi gateway for GUI, AI (AgentBridge), and CLI.
+  play.mpApi = MpApi.newClientGateway(function()
+    return play.client, play.client ~= nil and (play.connection == "joined" or play.client.playerId ~= nil)
+  end, view.fallbacks)
+  view.mpApi = play.mpApi
   if play.steamLobby and not play.steamLobby.onJoinHost then
     play.steamLobby.onJoinHost = function(hostSteamId64, virtualPort, lobbyId)
       play:joinSteamHost(hostSteamId64, virtualPort, lobbyId)

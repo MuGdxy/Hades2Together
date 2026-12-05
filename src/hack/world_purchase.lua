@@ -35,6 +35,7 @@
 -- LifetimeResourcesSpent) are evaluated on the team's holding: per resource
 -- the largest amount any online seat holds (any seat satisfies "has at
 -- least"; "has none" means no seat has any).
+local MpApi = import("gameplay/mp_api.lua")
 local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")
 local Session = import("protocol/session.lua")
@@ -337,7 +338,7 @@ function Game:WorldBuyCommand(words)
   if not seat or (op == "start" and (n ~= 4 or not tostring(item):match("^[%w_]+$"))) or (op ~= "start" and n ~= 3) then
     return usage
   end
-  local result, why = self:WorldBuy(op, seat, item)
+  local result, why = MpApi.authorityCall(self, "hubMerge", "buy", op, seat, item)
   if not result then return "ERR buy " .. op .. " seat=" .. seat .. " " .. tostring(why) .. tail end
   return ("OK buy %s seat=%d state=%s%s\n  %s"):format(op, seat, result.result or "pending", tail, self:WorldBuyLine())
 end
@@ -441,7 +442,7 @@ function Game:RouteGhostAdminPurchase(nextFn, screen, button, ...)
   local seat = self:SeatOfHero(SeatContext.taskHero(rom.game))
   if type(data) ~= "table" or not seat then return nextFn(screen, button, ...) end
   self.worldBuyRouted = (self.worldBuyRouted or 0) + 1
-  return self:WorldBuy("start", seat, data.Name)
+  return MpApi.authorityCall(self, "hubMerge", "buy", "start", seat, data.Name)
 end
 
 function Game:SeatIdentity(seat) return Personal.identity(ctx(self).personal, seat) end

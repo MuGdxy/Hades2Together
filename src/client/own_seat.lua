@@ -53,8 +53,8 @@ local Own = {
   DEADBAND = schemaDefault("ownDeadband", 4), -- px; config.ownDeadband
   SMOOTH = schemaDefault("ownSmoothSeconds", 0.10), -- s; config.ownSmoothSeconds
   HIT_HOLD = schemaDefault("ownHitHoldSec", 0.5), -- s; config.ownHitHoldSec: seconds after an authority dmg on the seat: errors snap
-  HISTORY = 256, -- seq records kept
-  SAMPLES = 4096, -- error samples kept per run for the percentiles
+  HISTORY = schemaDefault("ownHistoryLimit", 256), -- seq records kept; config.ownHistoryLimit
+  SAMPLES = schemaDefault("ownErrorSampleLimit", 4096), -- error samples kept per run; config.ownErrorSampleLimit
   STEADY = schemaDefault("ownSteadyIdleSec", 1.0), -- s; config.ownSteadyIdleSec: seconds without input before steady state (D079)
   TURN = schemaDefault("ownTurnThreshold", 20), -- deg; config.ownTurnThreshold: facing errors above it turn the local hero
   PAUSE_DEADZONE = schemaDefault("ownPauseDeadzone", 6), -- px; config.ownPauseDeadzone
@@ -83,6 +83,8 @@ function Own.new(config)
     deadband = resolveParam(config, "ownDeadband", Own.DEADBAND),
     smooth = resolveParam(config, "ownSmoothSeconds", Own.SMOOTH),
     hitHold = resolveParam(config, "ownHitHoldSec", Own.HIT_HOLD),
+    historyLimit = resolveParam(config, "ownHistoryLimit", Own.HISTORY),
+    sampleLimit = resolveParam(config, "ownErrorSampleLimit", Own.SAMPLES),
     steadyIdle = resolveParam(config, "ownSteadyIdleSec", Own.STEADY),
     turn = resolveParam(config, "ownTurnThreshold", Own.TURN),
     pauseDeadzone = resolveParam(config, "ownPauseDeadzone", Own.PAUSE_DEADZONE),
@@ -209,7 +211,8 @@ function Own.record(own, seq, x, y, now, moving, angle)
   own.history[seq] = { x = px, y = py, at = now, moving = moving, a = finite(angle) and angle or nil }
   local order = own.order
   order[#order + 1] = seq
-  while #order > Own.HISTORY do own.history[table.remove(order, 1)] = nil end
+  local histLimit = own.historyLimit or Own.HISTORY
+  while #order > histLimit do own.history[table.remove(order, 1)] = nil end
 end
 
 -- Seals a previously sent input seq with the local hero's post-integration
@@ -263,7 +266,8 @@ local function sample(own, e)
   own.samples = own.samples + 1
   local list = own.errors
   list[#list + 1] = e
-  if #list > Own.SAMPLES then table.remove(list, 1) end
+  local limit = own.sampleLimit or Own.SAMPLES
+  while #list > limit do table.remove(list, 1) end
 end
 
 -- The seat's entity and hud in a snapshot.
@@ -347,7 +351,8 @@ function Own.reconcile(own, snap, seat, now, menuOpen)
     own.angleSamples = own.angleSamples + 1
     local list = own.angleErrors
     list[#list + 1] = math.abs(da)
-    if #list > Own.SAMPLES then table.remove(list, 1) end
+    local limit = own.sampleLimit or Own.SAMPLES
+    while #list > limit do table.remove(list, 1) end
     if math.abs(da) > own.turn then
       turn = da
       -- Facing is a convergent target, not an additive integral: only update
@@ -703,10 +708,13 @@ local function startPauseMove(own, g, heroId, tx, ty, continueToGoal, reason)
     end
   end
   -- D136 F4: explicit fallback when neither localPad nor engine Move/SpawnObstacle are available.
-  Fallback.record(own.fallbacks, "own_pause_drive_teleport_fallback", tostring(reason or "move_unavailable"))
-  own.pauseDriveMode = "teleport_fallback"
   if type(g.Teleport) == "function" then
+    Fallback.record(own.fallbacks, "own_pause_drive_teleport_fallback", tostring(reason or "move_unavailable"))
+    own.pauseDriveMode = "teleport_fallback"
     pcall(g.Teleport, { Id = heroId, OffsetX = tx, OffsetY = ty })
+  else
+    Fallback.record(own.fallbacks, "own_pause_drive_teleport_unavailable", tostring(reason or "teleport_unavailable"))
+    own.pauseDriveMode = "teleport_unavailable"
   end
   return false
 end

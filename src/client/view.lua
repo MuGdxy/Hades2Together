@@ -71,9 +71,9 @@ end
 local View = {
   VERSION = Messages.VIEW,
   DELAY_PERIODS = schemaDefault("viewDelayPeriods", 2),
-  DEFAULT_PERIOD = schemaDefault("serverStepDtDefaultSec", 0.05),
-  KEEP = 40,
-  MAX_EVENTS = 8192,
+  DEFAULT_PERIOD = schemaDefault("viewDefaultPeriodSec", 0.05),
+  KEEP = schemaDefault("viewSnapshotKeep", 40),
+  MAX_EVENTS = schemaDefault("viewMaxEvents", 8192),
   OFFSET_WINDOW = schemaDefault("viewOffsetWindow", 20),
   MAX_FRAME_ENTS = Messages.VIEW_LIMITS.frameEnts,
   -- D136 M1-M3: clock/jitter/buffer/teleport constants resolved from Config.SCHEMA.
@@ -91,6 +91,7 @@ local View = {
   -- and fallbackClip locomotion recovery grace window (seconds).
   TELEPORT_JUMP_DIST = schemaDefault("viewTeleportJumpDistPx", 350),
   TELEPORT_MAX_SPEED = schemaDefault("viewTeleportMaxSpeedPx", 2200),
+  TELEPORT_MIN_SPAN = schemaDefault("viewTeleportMinSpanSec", 0.10),
   FALLBACK_MOVE_RECOVER = schemaDefault("viewFallbackMoveRecoverSec", 0.35),
 }
 View.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest view state (View.migrate fills new fields)
@@ -283,15 +284,16 @@ function View.snapshot(view, msg, now)
   local snaps = view.snaps
   local newest = snaps[#snaps]
   if newest and msg.time < newest.time then clearBuffer(view); snaps = view.snaps; newest = nil end
+  local cfg = activeCfg(view)
+  local keepLimit = resolveParam(cfg, "viewSnapshotKeep", View.KEEP)
   snaps[#snaps + 1] = index(msg)
   view.newestAt = now -- D039: the exit prompt counts down from this arrival.
-  if #snaps > View.KEEP then table.remove(snaps, 1) end
+  while #snaps > keepLimit do table.remove(snaps, 1) end
   view._period = nil
   view.received = view.received + 1
   -- Clock: the last OFFSET_WINDOW arrivals give the rate of authority time
   -- per local second (game time can run faster or slower than the wall) and
   -- the least delayed arrival anchors it.
-  local cfg = activeCfg(view)
   local clockJumpReset = resolveParam(cfg, "viewClockJumpResetSec", View.CLOCK_JUMP_RESET)
   local jitterSampleCap = resolveParam(cfg, "viewJitterSampleCapSec", View.JITTER_SAMPLE_CAP)
   local jitterAlpha = resolveParam(cfg, "viewJitterEwmaAlpha", View.JITTER_EWMA_ALPHA)
@@ -337,9 +339,10 @@ end
 
 function View.events(view, msg)
   if beforeInst(view, msg.tick, view.highInst) then drop(view, "lateEvents", #msg.list); return true end
+  local maxEvents = resolveParam(activeCfg(view), "viewMaxEvents", View.MAX_EVENTS)
   local queue = view.events
   for _, ev in ipairs(msg.list) do
-    if #queue >= View.MAX_EVENTS then table.remove(queue, 1) end
+    while #queue >= maxEvents do table.remove(queue, 1) end
     queue[#queue + 1] = { tick = msg.tick, ev = ev }
   end
   return true
@@ -353,7 +356,8 @@ function View.period(view)
   end
   local gaps = {}
   for i = 2, #snaps do gaps[#gaps + 1] = snaps[i].time - snaps[i - 1].time end
-  local p = #gaps == 0 and View.DEFAULT_PERIOD or nil
+  local defaultPeriod = resolveParam(activeCfg(view), "viewDefaultPeriodSec", View.DEFAULT_PERIOD)
+  local p = #gaps == 0 and defaultPeriod or nil
   if not p then
     table.sort(gaps)
     p = gaps[math.floor((#gaps + 1) / 2)]
@@ -469,7 +473,8 @@ function View.sample(a, b, f, k, cfg)
     local cfgTable = activeCfg(nil, cfg)
     local limit = resolveParam(cfgTable, "viewTeleportJumpDistPx", View.TELEPORT_JUMP_DIST)
     local maxSpeed = resolveParam(cfgTable, "viewTeleportMaxSpeedPx", View.TELEPORT_MAX_SPEED)
-    if span > 0.1 then limit = math.max(limit, span * maxSpeed) end
+    local minSpan = resolveParam(cfgTable, "viewTeleportMinSpanSec", View.TELEPORT_MIN_SPAN)
+    if span > minSpan then limit = math.max(limit, span * maxSpeed) end
     if dx * dx + dy * dy > limit * limit then stepped = true end
   end
   if stepped then
@@ -1192,6 +1197,8 @@ function View.lines(view, g, lines)
     end
   end
   lines[#lines + 1] = Fallback.line(view.fallbacks, "viewFallbacks")
+  if view.netHud then lines[#lines + 1] = Fallback.line(view.netHud.fallbacks, "netHudFallbacks") end
+  lines[#lines + 1] = Fallback.line(Fallback.global(), "globalFallbacks")
   Puppet.lines(view.puppets, g, lines)
 end
 

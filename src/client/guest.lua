@@ -134,6 +134,11 @@ function Guest.frame(state, ctx)
     -- Hidden local spawns of an earlier frame are destroyed now (D079: by frame, not by a wait).
     local framed, frameFailure = pcall(m.Gate.frame, gateState, g)
     if not framed then ctx.log.warning("[Hades2Together] guest gate frame: " .. tostring(frameFailure)) end
+    -- D136 S2: pure unidirectional room visual projection Visual = f(State) on the draw pass.
+    if ctx.headless ~= true and type(m.Gate.projectRoomVisuals) == "function" then
+      local projOk, projErr = pcall(m.Gate.projectRoomVisuals, gateState, g)
+      if not projOk then ctx.log.warning("[Hades2Together] guest room visual projection: " .. tostring(projErr)) end
+    end
     local watched, failure = pcall(m.Gate.watchFollow, gateState, g, now, ctx.config.followTimeout)
     if not watched then ctx.log.warning("[Hades2Together] guest view follow watch: " .. tostring(failure)) end
   end

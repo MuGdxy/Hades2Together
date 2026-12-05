@@ -1,6 +1,8 @@
 -- Room-entry barrier (D036) wiring: the barrier state and the hold inside
 -- the stock StartRoom. Part of the Game class (hack/game.lua).
 
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
 local Session = import("protocol/session.lua")
 local RoomSync = import("authority/room_sync.lua")
 local MpApi = import("gameplay/mp_api.lua")
@@ -128,7 +130,11 @@ function Game:HoldRoomStart(room)
       Fallback.record(self.fallbacks, "room_sync_wait_poll_fallback",
         "room=" .. tostring(type(room) == "table" and room.Name or room), rom and rom.log and rom.log.warning)
     end
-    while RoomSync.holding(sync, clock()) do g.wait(0.001, "H2TRoomSync") end
+    local pollSec = (Config and type(Config.resolve) == "function"
+      and Config.resolve(type(config) == "table" and config or nil, "roomSyncWaitPollSec"))
+      or (Config and Config.SCHEMA and Config.SCHEMA.roomSyncWaitPollSec and Config.SCHEMA.roomSyncWaitPollSec.default)
+      or 0.001
+    while RoomSync.holding(sync, clock()) do g.wait(pollSec, "H2TRoomSync") end
   end
   RoomSync.released(sync, clock(), sync.tick)
   rom.log.info("[H2T-sync] " .. RoomSync.line(sync))

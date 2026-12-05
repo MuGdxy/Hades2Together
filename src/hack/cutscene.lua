@@ -17,6 +17,8 @@
 --     (ElapsedTimeMultiplier = 0, Stop/Halt) and SetupAI/DoAttack/AIWait pause
 --     on H2TCutsceneBarrierDone until release, then cleanly restored.
 
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
 local Cutscene = import("authority/cutscene.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
@@ -28,8 +30,18 @@ local roomInstance = Util.roomInstance
 local Part = { methods = {} }
 local Game = Part.methods
 
+local function cutsceneWaitPollSec()
+  if Config and type(Config.resolve) == "function" then
+    local val = Config.resolve(type(config) == "table" and config or nil, "cutsceneWaitPollSec")
+    if type(val) == "number" and val > 0 then return val end
+  end
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA.cutsceneWaitPollSec
+  return type(spec) == "table" and spec.default or 0.05
+end
+
 Part.BLOCK_NAME = "H2TCutsceneBarrier"
 Part.NOTIFY_DONE = "H2TCutsceneBarrierDone"
+Part.WAIT_POLL_SEC = cutsceneWaitPollSec()
 
 -- Fallback Class C locking cutscene entries used when retail EnemyData is
 -- absent (stubbed tests). Live game dynamically derives phase transitions
@@ -454,7 +466,7 @@ function Game:WaitCutsceneBarrier(id)
     if useWaitUntil then
       g.waitUntil(Part.NOTIFY_DONE .. "#" .. tostring(id))
     else
-      g.wait(0.05, Part.BLOCK_NAME)
+      g.wait(cutsceneWaitPollSec(), Part.BLOCK_NAME)
     end
   end
   return st.reason
@@ -577,7 +589,7 @@ local function waitBarrier(self, g, includeIntro)
         Fallback.record(self.fallbacks, "cutscene_ai_wait_poll_fallback",
           "intro=" .. tostring(includeIntro == true), rom and rom.log and rom.log.warning)
       end
-      g.wait(0.05)
+      g.wait(cutsceneWaitPollSec())
     end
   end
 end
@@ -759,7 +771,7 @@ function Game:CutsceneCommand(words)
     if not (self.session and self.session.slots[seat]) then
       return "ERR cutscene " .. verb .. " seat=" .. seat .. " is not in the roster" .. tail
     end
-    local ok, status = self:CutsceneReport(seat, id, verb, nil, "cli")
+    local ok, status = MpApi.authorityCall(self, "cutsceneBarrier", "report", seat, id, verb, nil, "cli")
     if not ok then
       return reply("ERR cutscene " .. verb .. " seat=" .. seat .. " " .. tostring(status))
     end

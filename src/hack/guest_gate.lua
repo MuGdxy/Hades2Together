@@ -343,26 +343,35 @@ local function placeHeroAtEntrance(state, g, hero, room, hub)
 end
 
 -- Phase 2 (Pure Visual Projection = f(State), D136 A1 & S2):
--- Applies room art, camera clamps/lock/zoom, HUD visibility, and atomic
--- FadeIn(Duration=0) strictly as a read-only visual projection of the already
--- initialized room state (zero FadeOut(Black, 0) sandwich, zero state writes).
-local function projectRoomVisuals(state, g, run, room, roomData, hero, hub)
-  if state.skipVisuals == true then return end
-  if not hub then call(state, g, "SetupRoomArt", run, room) end
+-- Standalone, idempotent, read-only visual projection driven strictly by
+-- `state.pendingVisualRoom` (populated only after Phase 1 room state init
+-- marks `room.H2TGuestStarted == true`). Zero gameplay state writes, zero
+-- FadeOut(0) sandwich, atomic FadeIn(0). Skipped cleanly in headless / skipVisuals.
+function Gate.projectRoomVisuals(state, g)
+  if type(state) ~= "table" or type(g) ~= "table" then return false end
+  if state.skipVisuals == true then return false end
+  local req = state.pendingVisualRoom
+  if type(req) ~= "table" or req.seq == state.projectedVisualSeq then return false end
+  local room = req.room
+  if type(room) == "table" and room.H2TGuestStarted == false then return false end
+  state.projectedVisualSeq = req.seq
+  local roomData = req.roomData or {}
+  local hub = req.hub
+  if not hub then call(state, g, "SetupRoomArt", req.run, room) end
   call(state, g, "SetConfigOption", { Name = "FullscreenEffectGroup", Value = roomData.FullscreenEffectGroup or "Vignette" })
   if not roomData.IgnoreClamps then
     local clamps = roomData.CameraClamps or call(state, g, "GetDefaultClampIds")
     if clamps then call(state, g, "SetCameraClamp", { Ids = clamps, SoftClamp = roomData.SoftClamp }) end
   end
-  if hero and hero.ObjectId ~= nil then
-    call(state, g, "LockCamera", { Id = hero.ObjectId, Duration = 0 })
+  local heroId = req.heroId
+  if heroId ~= nil then
+    call(state, g, "LockCamera", { Id = heroId, Duration = 0 })
   end
   call(state, g, "AdjustZoom", { Fraction = roomData.ZoomFraction or 1.0 })
-  if not hub and type(g.MapState) == "table" and type(g.MapState.CombatUIHide) == "table" then
-    for k in pairs(g.MapState.CombatUIHide) do g.MapState.CombatUIHide[k] = nil end
-  end
   call(state, g, "ShowCombatUI", nil, {})
   call(state, g, "FadeIn", { Duration = 0.0 })
+  state.visualProjections = (state.visualProjections or 0) + 1
+  return true
 end
 
 -- Removes an object from the local gameplay registries and makes it unusable.
@@ -411,32 +420,80 @@ local function stashSafeTraits(g)
   return previous, #kept > 0 and kept or nil
 end
 
--- Phase 1 (Room State Initialization) + Phase 2 (Unidirectional Visual Projection)
--- for a guest room load (D136 A1 & S2).
+local NOOP = function() end
+
+local function copyShallow(t)
+  if type(t) ~= "table" then return nil end
+  local out = {}
+  for k, v in pairs(t) do out[k] = v end
+  return out
+end
+
+local function restoreShallow(target, snap)
+  if type(target) ~= "table" or type(snap) ~= "table" then return end
+  for k in pairs(target) do target[k] = nil end
+  for k, v in pairs(snap) do target[k] = v end
+end
+
+local function withSandbox(g, overrides, fn)
+  local saved = {}
+  for k, v in pairs(overrides) do
+    saved[k] = rawget(g, k)
+    rawset(g, k, v == false and NOOP or v)
+  end
+  local ok, res = pcall(fn)
+  for k, v in pairs(saved) do
+    rawset(g, k, v)
+  end
+  return ok, res
+end
+
+local function retailStartRoomFn(state, g)
+  local chain = state and state.hooks and state.hooks.chains and state.hooks.chains.StartRoom
+  if type(chain) == "table" and type(chain.original) == "function" then return chain.original end
+  local raw = type(g) == "table" and rawget(g, "StartRoom") or nil
+  if type(raw) == "function" then return raw end
+  return nil
+end
+
+-- Phase 1 (Room State Initialization only; zero visual projection calls, D136 A1 & S2).
 --
--- D122 Necessity Statement:
---   Closed-source Hades II's OnAnyLoad calls retail StartRoom (RoomLogic.lua:1067)
---   directly. On a guest view client, retail StartRoom would start local encounters,
---   spawn enemies/rewards, mutate run history/RNG, unlock exits, and write saves
---   (violating D040). GuestGate therefore runs the deterministic non-gameplay state
---   setup subset of retail StartRoom first, then invokes projectRoomVisuals as a
---   strictly unidirectional Visual = f(State) pass with zero FadeOut(0) sandwich.
+-- D136 A1 (Return to Retail Native Interface):
+--   When retail StartRoom (RoomLogic.lua:1067) is available on a non-hub guest
+--   load, execute retail StartRoom directly inside a strict D040 sandbox that
+--   sinks only forbidden gameplay/spawn/reward/persistence/visual sub-calls
+--   (so retail itself runs CreateCameraWalls, AddInputBlock, SetupHeroObject,
+--   ValidateMaxHealth/Mana, SwitchActiveUnit, DisableRoomTraps, LoadSpawnPackages,
+--   CheckDashOverride, etc.). Only when retail StartRoom is absent (stubbed
+--   offline test doubles) or on the hub load path does Gate run the minimal
+--   explicit fallback (recorded via Fallback.record when retail StartRoom is
+--   missing).
+--
+-- D136 S2 (State -> Visual Unidirectional Separation):
+--   Phase 1 performs ZERO visual calls (no SetupRoomArt, no FadeOut/FadeIn, no
+--   camera/HUD presentation). Once state init completes, it publishes
+--   `state.pendingVisualRoom` for the independent pure-visual projection pass
+--   `Gate.projectRoomVisuals(state, g)` invoked from the draw/render pipeline.
 -- hub: the HubRoomData record when the load took the hub path.
 function Gate.startRoom(state, g, run, room, hub)
   state.startRoom = state.startRoom + 1
   state.stepErrors = {}
+  state.fallbacks = state.fallbacks or Fallback.newBucket()
   local name = hub and (hub.Name or state.following or (room and room.Name)) or (room and room.Name)
   local seq = event(state, ("GuestStartRoom room=%s%s"):format(tostring(name), hub and " hub" or ""))
   if not state.firstStartRoomSeq then state.firstStartRoomSeq = seq end
   room = room or {}
   local roomData = hub or (g.RoomData and g.RoomData[room.Name]) or room
 
-  -- ---- Phase 1: Room State Initialization (zero visual fade calls) ----
+  -- ---- Phase 1: Room State Initialization (zero visual calls) ----
   if not hub then
     -- D096: guests skip retail StartOver (DeathLoopLogic.lua:570-571), so
-    -- clear any leftover hub room and dead-hero flag before SetupHeroObject.
+    -- clear any leftover hub room, stale CombatUIHide flags, and dead-hero flag.
     g.CurrentHubRoom = nil
     g.PreviousDeathAreaRoom = nil
+    if type(g.MapState) == "table" and type(g.MapState.CombatUIHide) == "table" then
+      for k in pairs(g.MapState.CombatUIHide) do g.MapState.CombatUIHide[k] = nil end
+    end
     if type(run) == "table" and run.SpellCharge == nil then run.SpellCharge = 0 end
     local preHero = SeatContext.taskHero(g)
     if type(preHero) == "table" then
@@ -448,27 +505,172 @@ function Gate.startRoom(state, g, run, room, hub)
       end
     end
   end
-  if room.CameraWalls and not hub then call(state, g, "CreateCameraWalls", {}) end
-  call(state, g, "AddInputBlock", { Name = "StartRoom" })
-  local history = run.RoomHistory
-  local first = type(history) ~= "table" or next(history) == nil
-  if hub then
-    -- SetupHeroObject reads CurrentHubRoom (RoomLogic.lua:1657); a saved
-    -- global, so only for the duration of the call.
-    local previous = g.CurrentHubRoom
-    g.CurrentHubRoom = hub
-    call(state, g, "SetupHeroObject", hub)
-    g.CurrentHubRoom = previous
-    if type(hub.LoadPackages) == "table" then call(state, g, "LoadPackages", { Names = hub.LoadPackages }) end
-  else
-    call(state, g, "SetupHeroObject", room, first)
-    if first then
-      call(state, g, "ValidateMaxHealth")
-      call(state, g, "ValidateMaxMana")
+
+  local retailFn = (not hub) and retailStartRoomFn(state, g) or nil
+  if retailFn then
+    state.lastStartPath = "retail_start_room"
+    -- Snapshot D040 counters mutated by retail StartRoom so guest view never drifts persistent counts.
+    local runRoomsSnap = type(run) == "table" and copyShallow(run.RoomsEntered) or nil
+    local runBiomesSnap = type(run) == "table" and copyShallow(run.BiomesReached) or nil
+    local gsRoomsSnap = type(g.GameState) == "table" and copyShallow(g.GameState.RoomsEntered) or nil
+    local gsBiomesSnap = type(g.GameState) == "table" and copyShallow(g.GameState.BiomeVisits) or nil
+    local prevEncounter = room.Encounter
+    if room.Encounter == nil then room.Encounter = {} end
+    local prevEncounterData = g.EncounterData
+    if g.EncounterData == nil then g.EncounterData = {} end
+    local prevRoomData = g.RoomData
+    if g.RoomData == nil then g.RoomData = {} end
+    local prevRoomEventData = g.RoomEventData
+    if g.RoomEventData == nil then g.RoomEventData = {} end
+    if type(run) == "table" then
+      run.BiomesReached = run.BiomesReached or {}
+      run.RoomsEntered = run.RoomsEntered or {}
     end
+    if type(g.GameState) == "table" then
+      g.GameState.BiomeVisits = g.GameState.BiomeVisits or {}
+      g.GameState.RoomsEntered = g.GameState.RoomsEntered or {}
+    end
+    local origSetupHero = g.SetupHeroObject
+    local origSwitchUnit = g.SwitchActiveUnit
+    local origDisableTraps = g.DisableRoomTraps
+    local overrides = {
+      -- Capture critical steps via Gate.call semantics so Gate.CRITICAL stays authoritative.
+      SetupHeroObject = function(...)
+        if type(origSetupHero) ~= "function" then return nil end
+        local okH, resH = pcall(origSetupHero, ...)
+        if not okH then
+          local msg = tostring(resH):gsub("[%z\1-\31\127]", " "):sub(1, 160)
+          state.failures.SetupHeroObject = msg
+          if state.stepErrors then state.stepErrors.SetupHeroObject = msg end
+          return nil
+        end
+        local h = SeatContext.taskHero(g)
+        if type(h) == "table" and h.Weapons == nil then h.Weapons = {} end
+        return resH
+      end,
+      SwitchActiveUnit = function(...)
+        if type(origSwitchUnit) ~= "function" then return nil end
+        local okS, resS = pcall(origSwitchUnit, ...)
+        if not okS then
+          local msg = tostring(resS):gsub("[%z\1-\31\127]", " "):sub(1, 160)
+          state.failures.SwitchActiveUnit = msg
+          if state.stepErrors then state.stepErrors.SwitchActiveUnit = msg end
+          return nil
+        end
+        return resS
+      end,
+      -- Ensure DisableRoomTraps always runs on guest view (SessionState.BlockSpawns).
+      DisableRoomTraps = function(...)
+        if type(origDisableTraps) == "function" then return pcall(origDisableTraps, ...) end
+      end,
+      -- D040 gameplay / spawn / reward / platform / persistence blocks inside retail StartRoom.
+      DebugAssert = false,
+      DebugPrint = false,
+      SetRichPresence = false,
+      AddTimerBlock = false,
+      RemoveTimerBlock = false,
+      UpdateWeaponHistory = false,
+      SetupPreActivatedEnemies = false,
+      AssignObstacles = false,
+      LoadBountyPackages = false,
+      HandleSecretSpawns = false,
+      CheckChallengeSwitchItemValidity = false,
+      StartRoomPreLoadBinks = false,
+      RestoreObjectStates = false,
+      GatherRoomPresentationObjects = false,
+      GetInactiveIds = function() return {} end,
+      ChooseNextRewardStore = false,
+      PickRoomEliteAttributes = false,
+      RunEventsGeneric = false,
+      RunThreadedEvents = false,
+      ApplyTraitSetupFunctions = false,
+      GetNumShrineUpgrades = function() return 0 end,
+      HeroHasTrait = function() return false end,
+      StartRoomPresentation = false,
+      StartEncounter = false,
+      SpawnRoomReward = false,
+      UnlockRoomExits = false,
+      CheckRoomExitsReady = false,
+      DoUnlockRoomExits = false,
+      EndEncounterEffects = false,
+      HandleNextRoomLoad = false,
+      RequestSave = false,
+      SaveCheckpoint = false,
+      InvalidateCheckpoint = false,
+      thread = false,
+      wait = false,
+      waitUnmodified = false,
+      -- D136 S2: sink ALL visual calls inside StartRoom; Phase 2 projects visuals separately.
+      FadeOut = false,
+      FadeIn = false,
+      SetupRoomArt = false,
+      ShowCombatUI = false,
+      SetCameraClamp = false,
+      LockCamera = false,
+      AdjustZoom = false,
+      SetConfigOption = false,
+    }
+    local prevBlockSpawns = type(g.SessionState) == "table" and g.SessionState.BlockSpawns or nil
+    if type(g.SessionState) == "table" then g.SessionState.BlockSpawns = true end
+    local okRun, runErr = withSandbox(g, overrides, function()
+      retailFn(run, room)
+    end)
+    if type(g.SessionState) == "table" and prevBlockSpawns == nil then
+      g.SessionState.BlockSpawns = nil
+    end
+    room.Encounter = prevEncounter
+    g.EncounterData = prevEncounterData
+    g.RoomData = prevRoomData
+    g.RoomEventData = prevRoomEventData
+    if runRoomsSnap then restoreShallow(run.RoomsEntered, runRoomsSnap) end
+    if runBiomesSnap then restoreShallow(run.BiomesReached, runBiomesSnap) end
+    if gsRoomsSnap then restoreShallow(g.GameState.RoomsEntered, gsRoomsSnap) end
+    if gsBiomesSnap then restoreShallow(g.GameState.BiomeVisits, gsBiomesSnap) end
+    if not okRun then
+      local msg = tostring(runErr):gsub("[%z\1-\31\127]", " "):sub(1, 160)
+      state.failures.StartRoom = msg
+      Fallback.record(state.fallbacks, "guest_start_room_retail_error",
+        ("room=%s err=%s"):format(tostring(name), msg), state.report)
+    end
+  else
+    if hub then
+      state.lastStartPath = "hub_transition"
+    else
+      state.lastStartPath = "fallback_minimal"
+      Fallback.record(state.fallbacks, "guest_start_room_retail_missing",
+        "room=" .. tostring(name), state.report)
+    end
+    if room.CameraWalls and not hub then call(state, g, "CreateCameraWalls", {}) end
+    call(state, g, "AddInputBlock", { Name = "StartRoom" })
+    local history = type(run) == "table" and run.RoomHistory or nil
+    local first = type(history) ~= "table" or next(history) == nil
+    if hub then
+      -- SetupHeroObject reads CurrentHubRoom (RoomLogic.lua:1657); a saved
+      -- global, so only for the duration of the call.
+      local previous = g.CurrentHubRoom
+      g.CurrentHubRoom = hub
+      call(state, g, "SetupHeroObject", hub)
+      g.CurrentHubRoom = previous
+      if type(hub.LoadPackages) == "table" then call(state, g, "LoadPackages", { Names = hub.LoadPackages }) end
+    else
+      call(state, g, "SetupHeroObject", room, first)
+      if first then
+        call(state, g, "ValidateMaxHealth")
+        call(state, g, "ValidateMaxMana")
+      end
+    end
+    local preUnitHero = SeatContext.taskHero(g)
+    if preUnitHero then call(state, g, "SwitchActiveUnit", { Id = preUnitHero.ObjectId }) end
+    call(state, g, "DisableRoomTraps")
+    if not hub then
+      for _, encounter in ipairs(room.Encounters or { room.Encounter }) do
+        call(state, g, "LoadSpawnPackages", encounter)
+      end
+    end
+    if not hub then call(state, g, "CheckDashOverride", room) end
   end
+
   local hero = SeatContext.taskHero(g)
-  call(state, g, "SwitchActiveUnit", { Id = hero.ObjectId })
   heroGuard(state, g, true)
   if type(g.SessionMapState) == "table" then
     g.SessionMapState.DeferredUnitInitialization = nil
@@ -478,13 +680,9 @@ function Gate.startRoom(state, g, run, room, hub)
       if not roomData.BlockCombat then g.SessionMapState.WeaponsDisabled = nil end
     end
   end
-  call(state, g, "DisableRoomTraps")
-  if not hub then
-    for _, encounter in ipairs(room.Encounters or { room.Encounter }) do
-      call(state, g, "LoadSpawnPackages", encounter)
-    end
+  if hero then
+    placeHeroAtEntrance(state, g, hero, hub and {} or room, hub)
   end
-  placeHeroAtEntrance(state, g, hero, hub and {} or room, hub)
   -- Engine input blocks survive LoadMap (reset.lua:145); clear any stale
   -- block from a previous room/hub/presentation before handing control to Own.
   call(state, g, "RemoveInputBlock", { All = true })
@@ -492,13 +690,13 @@ function Gate.startRoom(state, g, run, room, hub)
   call(state, g, "UpdateWeaponMana")
   call(state, g, "RefillMana")
   call(state, g, "ToggleCombatControl", g.CombatControlsDefaults, true, roomData.Name or name)
-  if not hub then call(state, g, "CheckDashOverride", room) end
   -- Nothing local stays registered (set up before the gate, or by a stock
   -- helper above).
   local map = g.MapState
+  local heroId = hero and hero.ObjectId or nil
   for _, registry in ipairs({ "ActiveObstacles", "RoomRequiredObjects" }) do
     for id in pairs(type(map) == "table" and type(map[registry]) == "table" and map[registry] or {}) do
-      if id ~= hero.ObjectId then
+      if id ~= heroId then
         Gate.disarm(g, id)
         state.purged = (state.purged or 0) + 1
       end
@@ -518,15 +716,23 @@ function Gate.startRoom(state, g, run, room, hub)
     room.H2TGuestStarted = false
     state.startFailed = (state.startFailed or 0) + 1
     state.startError = table.concat(errors, " | ")
+    state.pendingVisualRoom = nil
     event(state, "GuestStartRoom failed " .. state.startError)
   else
     room.H2TGuestStarted = true
     state.startError = nil
+    -- Publish room state snapshot for the independent pure-visual projection pass
+    -- Gate.projectRoomVisuals(state, g) (D136 S2: zero visual calls inside startRoom).
+    state.pendingVisualRoom = {
+      seq = state.startRoom,
+      run = run,
+      room = hub and {} or room,
+      roomData = roomData,
+      heroId = heroId,
+      hub = hub,
+    }
     event(state, "GuestStartRoom done")
   end
-
-  -- ---- Phase 2: Pure Visual Projection (Visual = f(State), zero state feedback) ----
-  projectRoomVisuals(state, g, run, hub and {} or room, roomData, hero, hub)
 end
 
 local function count(state, name)
