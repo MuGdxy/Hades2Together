@@ -651,5 +651,62 @@ test("Own.release clears H2TOwnSeat block upon returning from down state to Cros
   eq(play.own.padPhase, "human-native", "human client leaves SDL Index 0 free")
 end)
 
+test("BoonMenu / menuOpen forces combat-only block (never AddInputBlock or pad_drive) even when hud.blk ~= nil", function()
+  local function engineCombat(x, y)
+    local g = engine(x, y)
+    g.ToggleCombatControl = function(keys, enabled, name)
+      g.calls[#g.calls + 1] = ("ToggleCombatControl %s %s"):format(tostring(enabled), tostring(name))
+    end
+    g.TogglePlayerMove = function(enabled, name)
+      g.calls[#g.calls + 1] = ("TogglePlayerMove %s %s"):format(tostring(enabled), tostring(name))
+    end
+    g.ClearCombatControlBlock = function(name)
+      g.calls[#g.calls + 1] = "ClearCombatControlBlock " .. tostring(name)
+    end
+    return g
+  end
+
+  -- Case 1: menuOpen == true, hud.blk == nil (reason == "menu") -> combat only, no AddInputBlock, resumes when closed.
+  local own1 = Own.new({})
+  local g1 = engineCombat(100, 100)
+  Own.frame(own1, g1, 1.0, snap(40, 3, 100, 100), SEAT, 40000, true, nil, hudWriter(g1))
+  eq(own1.pausedBy, "menu")
+  eq(own1.blockMode, "combat", "menuOpen with hud.blk == nil uses combat block")
+  eq(count(g1.calls, "AddInputBlock"), 0, "AddInputBlock must NOT be called when menuOpen == true")
+  eq(count(g1.calls, "ToggleCombatControl false H2TOwnSeat"), 1)
+  eq(count(g1.calls, "TogglePlayerMove false H2TOwnSeat"), 1)
+  Own.frame(own1, g1, 1.05, snap(41, 3, 100, 100), SEAT, 40000, false, nil, hudWriter(g1))
+  eq(own1.blocked, nil, "block cleared when menuOpen returns false")
+  eq(own1.blockMode, nil)
+  eq(count(g1.calls, "ClearCombatControlBlock H2TOwnSeat"), 1)
+  eq(count(g1.calls, "TogglePlayerMove true H2TOwnSeat"), 1)
+
+  -- Case 2: menuOpen == true AND hud.blk ~= nil (reason == "blocked", real multiplayer BoonMenu!):
+  -- even after an earlier AddInputBlock frame and with an active padDriver, must switch to combat, remove H2TOwnSeat, and never drive pad.
+  local own2 = Own.new({})
+  local g2 = engineCombat(100, 100)
+  local padCalls = 0
+  local padDriver = {
+    ready = function() return true end,
+    drive = function() padCalls = padCalls + 1; return true end,
+  }
+  Own.frame(own2, g2, 1.0, snap(50, 3, 100, 100, { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = { boon = true } }), SEAT, 40000, false, nil, hudWriter(g2), padDriver)
+  eq(own2.blockMode, "input", "without menuOpen, authority blk starts input block")
+  eq(count(g2.calls, "AddInputBlock H2TOwnSeat"), 1)
+
+  Own.frame(own2, g2, 1.05, snap(51, 3, 100, 100, { hp = 30, mhp = 30, mp = 0, mmp = 0, blk = { boon = true } }), SEAT, 40000, true, nil, hudWriter(g2), padDriver)
+  eq(own2.pausedBy, "blocked")
+  eq(own2.blockMode, "combat", "menuOpen + hud.blk must switch from input to combat")
+  eq(own2.pauseAllowPad, nil, "pad_drive disabled while menuOpen == true")
+  eq(padCalls, 0, "virtual pad never called while menuOpen == true")
+  eq(count(g2.calls, "AddInputBlock H2TOwnSeat"), 1, "no new AddInputBlock while menuOpen == true")
+  eq(count(g2.calls, "RemoveInputBlock H2TOwnSeat"), 1, "prior AddInputBlock removed immediately")
+
+  -- Closing BoonMenu and releasing authority blk resumes normal play cleanly.
+  Own.frame(own2, g2, 1.10, snap(52, 3, 100, 100), SEAT, 40000, false, nil, hudWriter(g2), padDriver)
+  eq(own2.blocked, nil)
+  eq(own2.blockMode, nil)
+end)
+
 print(("own_seat: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

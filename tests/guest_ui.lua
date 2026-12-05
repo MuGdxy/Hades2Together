@@ -848,5 +848,86 @@ test("D040: all 7 guest UI flows under real guest_gate produce 0 persist, 0 plat
   Gate.uninstall(gate, g)
 end)
 
+test("Guest.frame passes post-View.update menuOpen to Own.frame on BoonMenu open frame and preserves gamepad cursor APIs", function()
+  local Own = env.import("client/own_seat.lua")
+  local Guest = env.import("client/guest.lua")
+  local Play = env.import("client/play.lua")
+
+  local g = mockGame("en")
+  g._alive[40000] = { Name = "_PlayerUnit" }
+  g.Teleport = function() end
+  g.GetAngle = function() return 0 end
+  local calls = {}
+  local cursorEnabled, teleportedTo, handledScreens = 0, {}, 0
+  g.ToggleCombatControl = function(_, enabled, name) calls[#calls + 1] = ("combat:%s:%s"):format(tostring(enabled), tostring(name)) end
+  g.TogglePlayerMove = function(enabled, name) calls[#calls + 1] = ("move:%s:%s"):format(tostring(enabled), tostring(name)) end
+  g.ClearCombatControlBlock = function(name) calls[#calls + 1] = "clearCombat:" .. tostring(name) end
+  g.AddInputBlock = function(args) calls[#calls + 1] = "addInputBlock:" .. tostring(args and args.Name) end
+  g.RemoveInputBlock = function(args) calls[#calls + 1] = "removeInputBlock:" .. tostring(args and args.Name) end
+  g.EnableGamepadCursor = function() cursorEnabled = cursorEnabled + 1 end
+  g.TeleportCursor = function(args) teleportedTo[#teleportedTo + 1] = args.DestinationId end
+  g.HandleScreenInput = function() handledScreens = handledScreens + 1 end
+  local origOpen = g.OpenUpgradeChoiceMenu
+  g.OpenUpgradeChoiceMenu = function(source, ...)
+    g.EnableGamepadCursor()
+    g.TeleportCursor({ DestinationId = 99901, ForceUseCheck = true })
+    g.HandleScreenInput(source)
+    return origOpen(source, ...)
+  end
+
+  local now = 10.0
+  local cfg = { playerName = "Host", diagnostics = false, welcomeSeconds = 20 }
+  local play = Play.new({ gettime = function() return now end }, cfg)
+  play.seat = 2
+  g.CurrentRun.CurrentRoom = {
+    Name = "F_Combat01",
+    H2TGuestView = true,
+    H2TGuestInst = 5,
+    H2TGuestStream = play.view.stream,
+    H2TGuestStarted = true,
+  }
+  play.client = {
+    playerId = 2, seq = 0, maxPlayers = 4,
+    streamMark = function() return 0 end,
+    poll = function() return {}, nil end,
+    sendInput = function(c, st) c.seq = c.seq + 1; return true end,
+    keepStream = function() return false end,
+    close = function() end,
+  }
+  local snap1 = Messages.snap2(9, 9.95, { name = "F_Combat01", inst = 5, exits = false, combat = true },
+    { 0, 7 }, { { k = "5:2", c = "hero", s = 2, x = 100, y = 100 } },
+    { false, { hp = 50, mhp = 50, mp = 0, mmp = 0 } }, { "Host1", "Host2" })
+  local snap2 = Messages.snap2(10, 10.0, { name = "F_Combat01", inst = 5, exits = false, combat = true },
+    { 0, 7 }, { { k = "5:2", c = "hero", s = 2, x = 100, y = 100 } },
+    { false, { hp = 50, mhp = 50, mp = 0, mmp = 0, blk = { "upgrade" } } }, { "Host1", "Host2" })
+  snap2.own = { s = 2, v = 1, boon = { op = "5/2/1", loot = "ApolloUpgrade", opts = { { n = "ApolloWeaponBoon", r = "Rare", l = 1 } } } }
+  View.snapshot(play.view, snap1, now - 0.05, 2)
+  View.snapshot(play.view, snap2, now, 2)
+
+  local game = {
+    HeroId = function() return 40000 end,
+    SampleLocalControls = function() end,
+    UpdateOwnConfig = function() end,
+    LocalWeaponFires = function() return nil end,
+    ApplyOwnHud = function() return nil, 0 end,
+    LocalHeroLocation = function() return 100, 100 end,
+    LocalHeroFacing = function() return 0 end,
+  }
+  Guest.frame(Guest.new(), {
+    g = g, play = play, game = game, gateState = nil,
+    modules = { View = View, Own = Own, GuestUi = GuestUi },
+    config = cfg, log = { warning = function() end }, puppetReport = function() end,
+    gui = { is_open = function() return false end }, generation = 1, now = now + 0.5,
+  })
+  eq(BoonMenu.isOpen(play.view.boonMenu), true, "BoonMenu opened inside Guest.frame")
+  eq(play.own.blockMode, "combat", "same-frame Own.frame uses combat-only block when BoonMenu opens")
+  for _, c in ipairs(calls) do
+    assert(not c:match("^addInputBlock:"), "AddInputBlock forbidden on BoonMenu open frame: " .. c)
+  end
+  eq(cursorEnabled, 1, "EnableGamepadCursor not blocked")
+  eq(#teleportedTo, 1, "TeleportCursor not blocked")
+  eq(handledScreens, 1, "HandleScreenInput not blocked")
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

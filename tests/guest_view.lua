@@ -589,5 +589,117 @@ test("D103: guest_gate target lists have zero duplicates across all categories w
   end
 end)
 
+test("Bug 1: exitDoor and room interactables (loot/pickup/fountain) attach UseText + inert D040 prompt while breakables stay UseableOff", function()
+  local g, view = world(), View.new()
+  local Puppet = env.import("hack/puppet.lua")
+  g.MapState = { ActiveObstacles = {}, OfferedExitDoors = {}, RoomRequiredObjects = {} }
+  g.LootObjects = {}
+  g.attached = {}
+  g.interactProps = {}
+  g.AttachLua = function(args) g.attached[args.Id] = args.Table end
+  g.UseableOn = function(args) g.objects[args.Id].useable = true end
+  g.SetInteractProperty = function(args) g.interactProps[args.DestinationId] = args end
+  g.LootData = {
+    BaseLoot = { UseText = "UseLoot", InteractDistance = 210 },
+    ApolloUpgrade = { InheritFrom = { "BaseLoot" } },
+  }
+  g.ConsumableData = {
+    MaxHealthDrop = { UseText = "UseMaxHealthDrop", InteractDistance = 185 },
+  }
+  g.ObstacleData.ErebusExitDoor = {
+    UnlockedAnimation = "ErebusExitDoorUnlocked",
+    UnlockedUseText = "UseLeaveRoom",
+    InteractDistance = 240,
+    UsePromptOffsetY = -40,
+  }
+  g.ObstacleData.HealthFountain = {
+    AvailableUseText = "UseFountain",
+    InteractDistance = 200,
+  }
+  g.objects[600001] = { kind = "map", name = "HealthFountain", X = 400, Y = 500, groups = {}, props = {} }
+  g.objects[600002] = { kind = "map", name = "BreakableUrn01", X = 450, Y = 500, groups = {}, props = {} }
+  view.puppets.doorUse = function() return true end
+
+  local ents = {
+    peer(300, 400),
+    own(1000, 800),
+    { k = "7:12", id = 557401, c = "obj", n = "ErebusExitDoor", sub = "door", st = "unlocked", x = 1500, y = 300 },
+    { k = "7:20", id = 700001, c = "obj", n = "ApolloUpgrade", sub = "loot", st = "present", x = 600, y = 600 },
+    { k = "7:21", id = 700002, c = "obj", n = "MaxHealthDrop", sub = "pickup", st = "present", x = 650, y = 600 },
+    { k = "7:23", id = 600002, c = "obj", n = "BreakableUrn01", sub = "breakable", st = "intact", x = 450, y = 500 },
+  }
+  drive(view, g, { snap(1, 10.0, 7, ents), snap(2, 10.05, 7, ents) }, 100.30)
+
+  -- Native fountain / well / shop prompt binding (sub = "fountain" | "well" | "shop", st = "available" -> "used")
+  local pFount = Puppet.ensure(view.puppets, g,
+    { k = "7:22", id = 600001, c = "obj", n = "HealthFountain", sub = "fountain", st = "available", x = 400, y = 500 }, 40000, 100.30)
+  Puppet.objectState(view.puppets, g, pFount, "available")
+
+  -- Exit door unlocked -> UseText, InteractDistance, DOOR_HANDLER, UseableOn
+  local doorTbl = g.attached[557401]
+  eq(doorTbl and doorTbl.UseText, "UseLeaveRoom", "door UseText")
+  eq(doorTbl and doorTbl.InteractDistance, 240, "door InteractDistance")
+  eq(doorTbl and doorTbl.UsePromptOffsetY, -40, "door prompt offset")
+  eq(doorTbl and doorTbl.OnUsedFunctionName, Puppet.DOOR_HANDLER)
+  eq(g.interactProps[557401] and g.interactProps[557401].Value, 240)
+  eq(g.objects[557401].useable, true, "unlocked door useable")
+
+  -- Loot & pickup & available fountain -> UseText + INERT_USE_HANDLER + UseableOn
+  local pLoot = view.puppets.byKey["7:20"]
+  local lootTbl = g.attached[pLoot.id]
+  eq(lootTbl and lootTbl.UseText, "UseLoot", "inherited loot UseText")
+  eq(lootTbl and lootTbl.InteractDistance, 210)
+  eq(lootTbl and lootTbl.OnUsedFunctionName, Puppet.INERT_USE_HANDLER)
+  eq(g.objects[pLoot.id].useable, true, "loot useable")
+
+  local pPickup = view.puppets.byKey["7:21"]
+  local pickupTbl = g.attached[pPickup.id]
+  eq(pickupTbl and pickupTbl.UseText, "UseMaxHealthDrop", "consumable UseText")
+  eq(pickupTbl and pickupTbl.OnUsedFunctionName, Puppet.INERT_USE_HANDLER)
+  eq(g.objects[pPickup.id].useable, true, "pickup useable")
+
+  -- Fallback UseText when LootData / ConsumableData omit custom UseText
+  local pFallbackLoot = { c = "obj", n = "UnknownBoon", sub = "loot", id = 700003 }
+  local fbSt = { byKey = {}, byId = {}, failures = {} }
+  local fbG = { AttachLua = function(a) fbSt[a.Id] = a.Table end, UseableOn = function() return true end, UseableOff = function() end }
+  Puppet.interactPrompt(fbSt, fbG, pFallbackLoot, "present")
+  eq(fbSt[700003] and fbSt[700003].UseText, "UseLoot", "loot fallback UseText")
+  local pFallbackPickup = { c = "obj", n = "UnknownDrop", sub = "pickup", id = 700004 }
+  Puppet.interactPrompt(fbSt, fbG, pFallbackPickup, "present")
+  eq(fbSt[700004] and fbSt[700004].UseText, "UseResourcePickup", "pickup fallback UseText")
+
+  local fountTbl = g.attached[600001]
+  eq(fountTbl and fountTbl.UseText, "UseFountain", "fountain AvailableUseText")
+  eq(fountTbl and fountTbl.OnUsedFunctionName, Puppet.INERT_USE_HANDLER)
+  eq(g.objects[600001].useable, true, "available fountain useable")
+
+  -- Triggering H2TGuestPromptOnly causes zero gameplay mutation (D040)
+  local beforeObs, beforeLoot = #g.MapState.ActiveObstacles, #g.LootObjects
+  g[Puppet.INERT_USE_HANDLER](lootTbl)
+  eq(#g.MapState.ActiveObstacles, beforeObs, "D040: ActiveObstacles untouched")
+  eq(#g.LootObjects, beforeLoot, "D040: LootObjects untouched")
+
+  -- Breakable stays UseableOff and gets no prompt
+  eq(g.objects[600002].useable, false, "breakable stays UseableOff")
+  eq(g.attached[600002], nil, "breakable gets no prompt AttachLua")
+
+  -- Locking door and marking loot/fountain taken/used disables prompts cleanly
+  local lockedEnts = {
+    peer(300, 400),
+    own(1000, 800),
+    { k = "7:12", id = 557401, c = "obj", n = "ErebusExitDoor", sub = "door", st = "locked", x = 1500, y = 300 },
+    { k = "7:20", id = 700001, c = "obj", n = "ApolloUpgrade", sub = "loot", st = "present", x = 600, y = 600 },
+  }
+  drive(view, g, { snap(3, 10.10, 7, lockedEnts) }, 100.40)
+  Puppet.objectState(view.puppets, g, pLoot, "taken")
+  Puppet.objectState(view.puppets, g, pFount, "used")
+  eq(g.objects[557401].useable, false, "relocked door UseableOff")
+  eq(g.attached[557401].UseText, nil, "relocked door clears UseText")
+  eq(g.objects[pLoot.id].useable, false, "taken loot UseableOff")
+  eq(g.attached[pLoot.id].UseText, nil, "taken loot clears UseText")
+  eq(g.objects[600001].useable, false, "used fountain UseableOff")
+  eq(g.attached[600001].UseText, nil, "used fountain clears UseText")
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end
