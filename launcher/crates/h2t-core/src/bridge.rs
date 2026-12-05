@@ -58,8 +58,15 @@ fn execute_plan(mut plan: BridgeCommandPlan) -> H2tResult<BridgeCommandPlan> {
             ),
         ));
     }
-    let output = Command::new(&plan.program)
-        .args(&plan.args)
+    let mut cmd = Command::new(&plan.program);
+    cmd.args(&plan.args);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
         .output()
         .map_err(|e| H2tError::Bridge(format!("failed to spawn {}: {e}", plan.program)))?;
 

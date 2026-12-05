@@ -242,14 +242,22 @@ pub fn candidate_steam_roots() -> Vec<PathBuf> {
 
 #[cfg(target_os = "windows")]
 fn query_windows_steam_registry() -> Option<PathBuf> {
-    use std::process::Command;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let queries = [
         (r"HKCU\Software\Valve\Steam", "SteamPath"),
         (r"HKLM\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
     ];
     for (key, value) in queries {
-        if let Ok(output) = Command::new("reg").args(["query", key, "/v", value]).output() {
+        if let Ok(output) = Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["query", key, "/v", value])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
             if output.status.success() {
                 let text = String::from_utf8_lossy(&output.stdout);
                 for line in text.lines() {

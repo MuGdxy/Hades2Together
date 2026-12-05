@@ -121,35 +121,48 @@ impl ObsProbeEnv {
             push_unique(PathBuf::from(
                 r"C:\Program Files (x86)\Steam\steamapps\common\OBS Studio\bin\64bit\obs64.exe",
             ));
+            drop(push_unique);
 
-            let steam_roots = candidate_steam_roots();
-            let mut libraries = Vec::new();
-            for root in &steam_roots {
-                if !libraries.contains(root) {
-                    libraries.push(root.clone());
-                }
-                let vdf_path = root.join("steamapps").join("libraryfolders.vdf");
-                if let Ok(text) = fs::read_to_string(&vdf_path) {
-                    for lib in parse_library_folders_vdf(&text) {
-                        if !libraries.contains(&lib) {
-                            libraries.push(lib);
+            let fast_found = env_obs_exe.as_deref().is_some_and(Path::is_file)
+                || candidate_exes.iter().any(|p| p.is_file());
+            if !fast_found {
+                let steam_roots = candidate_steam_roots();
+                let mut libraries = Vec::new();
+                for root in &steam_roots {
+                    if !libraries.contains(root) {
+                        libraries.push(root.clone());
+                    }
+                    let vdf_path = root.join("steamapps").join("libraryfolders.vdf");
+                    if let Ok(text) = fs::read_to_string(&vdf_path) {
+                        for lib in parse_library_folders_vdf(&text) {
+                            if !libraries.contains(&lib) {
+                                libraries.push(lib);
+                            }
                         }
                     }
                 }
-            }
-            for lib in libraries {
-                push_unique(
-                    lib.join("steamapps")
+                for lib in libraries {
+                    let p = lib
+                        .join("steamapps")
                         .join("common")
                         .join("OBS Studio")
                         .join("bin")
                         .join("64bit")
-                        .join(OBS_EXE_NAME),
-                );
+                        .join(OBS_EXE_NAME);
+                    if !p.as_os_str().is_empty() && !candidate_exes.contains(&p) {
+                        candidate_exes.push(p);
+                    }
+                }
             }
         }
 
-        let registry_exes = query_windows_obs_registry();
+        let fast_found = env_obs_exe.as_deref().is_some_and(Path::is_file)
+            || candidate_exes.iter().any(|p| p.is_file());
+        let registry_exes = if fast_found {
+            Vec::new()
+        } else {
+            query_windows_obs_registry()
+        };
 
         let mut path_dirs = Vec::new();
         if let Some(path_var) = std::env::var_os("PATH") {
