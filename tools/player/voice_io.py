@@ -697,6 +697,7 @@ class PTTKeyMonitor:
             else None
         )
         self.last_trigger_channel: str | None = None
+        self.last_trigger_button: str | None = None
 
     def _is_vk_pressed(self, vk: int) -> bool:
         if self._key_state_fn is not None:
@@ -721,6 +722,7 @@ class PTTKeyMonitor:
         for name, vk in zip(self.key_names, self.vk_codes):
             if self._is_vk_pressed(vk):
                 self.last_trigger_channel = f"keyboard:{name}"
+                self.last_trigger_button = name
                 return self.last_trigger_channel
 
         if self.gamepad_combined_mask != 0:
@@ -728,9 +730,22 @@ class PTTKeyMonitor:
             for idx in indices:
                 buttons = self._read_xinput_buttons(idx)
                 if buttons is not None and (buttons & self.gamepad_combined_mask):
+                    matched_btn: str | None = None
+                    for bname, bmask in zip(self.gamepad_button_names, self.gamepad_masks):
+                        if buttons & bmask:
+                            matched_btn = bname
+                            break
                     self.last_trigger_channel = f"xinput:pad{idx}"
+                    self.last_trigger_button = matched_btn or f"0x{buttons:04X}"
                     return self.last_trigger_channel
         return None
+
+    def poll_channel_detail(self) -> tuple[str, str] | None:
+        """Return (channel, button_name) if a PTT channel is currently held, or None."""
+        ch = self.poll_channel()
+        if ch is None:
+            return None
+        return ch, (self.last_trigger_button or ch)
 
     def is_pressed(self) -> bool:
         return self.poll_channel() is not None
@@ -1065,6 +1080,77 @@ class SenseVoiceOfflineASR(StreamingASRBackend):
         return _SenseVoiceStream(self._ensure_recognizer(), enable_window_partial=self.enable_window_partial)
 
 
+def _candidate_model_subdirs(root_dir: str | Path) -> list[Path]:
+    root = Path(root_dir)
+    if not root.is_dir():
+        return []
+    dirs = [root]
+    try:
+        for child in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+            if child.is_dir():
+                dirs.append(child)
+    except OSError:
+        pass
+    return dirs
+
+
+def _is_nonempty_file(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def resolve_sensevoice_model_dir(root_dir: str | Path) -> dict[str, Path] | None:
+    """Resolve SenseVoice `model(.int8).onnx` + `tokens.txt` under root_dir or 1-level subdirs."""
+    for d in _candidate_model_subdirs(root_dir):
+        tokens = d / "tokens.txt"
+        if not _is_nonempty_file(tokens):
+            continue
+        for model_name in ("model.int8.onnx", "model.onnx"):
+            model_path = d / model_name
+            if _is_nonempty_file(model_path):
+                return {"model": model_path, "tokens": tokens}
+    return None
+
+
+def resolve_sherpa_streaming_model_dir(root_dir: str | Path) -> dict[str, Any] | None:
+    """Resolve Sherpa streaming `tokens.txt`, `*encoder*.onnx`, `*decoder*.onnx`, optional `*joiner*.onnx`."""
+    def _pick_onnx(d: Path, keyword: str) -> Path | None:
+        matches: list[Path] = []
+        try:
+            for p in sorted(d.glob("*.onnx"), key=lambda x: (0 if "int8" in x.name.lower() else 1, x.name.lower())):
+                if keyword in p.name.lower() and _is_nonempty_file(p):
+                    matches.append(p)
+        except OSError:
+            return None
+        return matches[0] if matches else None
+
+    for d in _candidate_model_subdirs(root_dir):
+        tokens = d / "tokens.txt"
+        if not _is_nonempty_file(tokens):
+            continue
+        encoder = _pick_onnx(d, "encoder")
+        decoder = _pick_onnx(d, "decoder")
+        if not encoder or not decoder:
+            continue
+        joiner = _pick_onnx(d, "joiner")
+        if joiner is not None:
+            model_type = "transducer"
+        elif "paraformer" in d.name.lower() or "paraformer" in encoder.name.lower():
+            model_type = "paraformer"
+        else:
+            continue
+        return {
+            "tokens": tokens,
+            "encoder": encoder,
+            "decoder": decoder,
+            "joiner": joiner,
+            "model_type": model_type,
+        }
+    return None
+
+
 class _MockASRStream(StreamingASRStream):
     def __init__(
         self,
@@ -1216,7 +1302,7 @@ class VoiceInputConfig:
     trigger_mode: Literal["ptt", "vad", "both"] = "both"
     ptt_key: str | None = None
     ptt_keys: tuple[str, ...] = ("V", "F13")
-    ptt_gamepad_buttons: tuple[str, ...] = ("R3",)
+    ptt_gamepad_buttons: tuple[str, ...] = ("R3", "DPAD_DOWN")
     ptt_xinput_index: int | None = None
     threshold_db: float = -35.0
     echo_suppression: Literal["block", "raise_threshold", "off"] = "block"
@@ -1277,6 +1363,7 @@ class StreamingVoiceInput:
         on_speech_start: Callable[[dict[str, Any]], None] | None = None,
         on_partial: Callable[[str, dict[str, Any]], None] | None = None,
         on_final: Callable[[str, dict[str, Any]], None] | None = None,
+        on_ptt_change: Callable[[bool], None] | None = None,
     ):
         self.cfg = config or VoiceInputConfig()
         if self.cfg.trigger_mode not in ("ptt", "vad", "both"):
@@ -1303,6 +1390,8 @@ class StreamingVoiceInput:
         self.on_speech_start = on_speech_start
         self.on_partial = on_partial
         self.on_final = on_final
+        self.on_ptt_change = on_ptt_change
+        self._prev_ptt_down: bool = False
 
         pre_roll_chunks = max(1, int(math.ceil(self.cfg.pre_roll_ms / max(1, self.cfg.chunk_ms))))
         self._pre_roll: deque[bytes] = deque(maxlen=pre_roll_chunks)
@@ -1505,6 +1594,13 @@ class StreamingVoiceInput:
 
         allow_ptt = self.cfg.trigger_mode in ("ptt", "both")
         allow_vad = self.cfg.trigger_mode in ("vad", "both")
+        if allow_ptt and ptt_down != self._prev_ptt_down:
+            self._prev_ptt_down = ptt_down
+            if self.on_ptt_change is not None:
+                try:
+                    self.on_ptt_change(ptt_down)
+                except Exception:
+                    pass
 
         # Half-duplex echo suppression: suppress VAD when AI is speaking unless PTT is held.
         echo_blocked = False
@@ -2665,6 +2761,94 @@ class VoiceOutput:
 # ------------------------------------------------- One-line Blackboard API --
 
 
+def _synthesize_tone_pcm(
+    freq_start_hz: float,
+    freq_end_hz: float,
+    duration_ms: float,
+    sample_rate: int = 24000,
+    amp: float = 0.22,
+    fade_ms: float = 8.0,
+) -> list[int]:
+    n = max(1, int(round(sample_rate * (duration_ms / 1000.0))))
+    fade_n = max(1, min(n // 2, int(round(sample_rate * (fade_ms / 1000.0)))))
+    peak = max(1.0, min(30000.0, 32767.0 * amp))
+    phase = 0.0
+    out: list[int] = []
+    for i in range(n):
+        frac = i / max(1, n - 1)
+        freq = freq_start_hz + (freq_end_hz - freq_start_hz) * frac
+        phase += 2.0 * math.pi * freq / sample_rate
+        env = 1.0
+        if i < fade_n:
+            env = (i + 1) / fade_n
+        elif i >= n - fade_n:
+            env = max(0.0, (n - i) / fade_n)
+        out.append(int(round(peak * env * math.sin(phase))))
+    return out
+
+
+def synthesize_ptt_cue(
+    kind: Literal["start", "stop", "error"],
+    sample_rate: int = 24000,
+) -> SynthesizedAudio:
+    """Synthesize a crisp, zero-dependency PTT feedback cue WAV ('start' | 'stop' | 'error')."""
+    sr = max(8000, int(sample_rate))
+    k = str(kind or "").strip().lower()
+    samples: list[int] = []
+    if k == "start":
+        samples.extend(_synthesize_tone_pcm(660.0, 660.0, 55.0, sample_rate=sr, amp=0.22, fade_ms=8.0))
+        samples.extend(_synthesize_tone_pcm(880.0, 880.0, 65.0, sample_rate=sr, amp=0.24, fade_ms=8.0))
+    elif k == "stop":
+        samples.extend(_synthesize_tone_pcm(520.0, 400.0, 65.0, sample_rate=sr, amp=0.20, fade_ms=8.0))
+    elif k == "error":
+        samples.extend(_synthesize_tone_pcm(300.0, 300.0, 55.0, sample_rate=sr, amp=0.25, fade_ms=8.0))
+        samples.extend([0] * max(1, int(round(sr * 0.045))))
+        samples.extend(_synthesize_tone_pcm(260.0, 260.0, 75.0, sample_rate=sr, amp=0.25, fade_ms=8.0))
+    else:
+        raise ValueError(f"Unknown PTT cue kind: {kind!r} (expected 'start'|'stop'|'error')")
+
+    pcm = struct.pack(f"<{len(samples)}h", *samples)
+    wav_bytes = pcm16_to_wav_bytes(pcm, sample_rate=sr, channels=1)
+    dur = round(len(samples) / sr, 4)
+    return SynthesizedAudio(
+        audio_bytes=wav_bytes,
+        format="wav",
+        sample_rate=sr,
+        channels=1,
+        duration_sec=dur,
+        gen_sec=0.0,
+        rtf=0.0,
+        backend="ptt_cue",
+        vram_peak_mb=0.0,
+        meta={"cue": k},
+    )
+
+
+def play_ptt_cue_async(
+    kind: Literal["start", "stop", "error"],
+    player: AudioPlayer | None = None,
+    sample_rate: int = 24000,
+) -> threading.Thread | None:
+    """Play a PTT cue asynchronously in a daemon thread; silently degrades if no audio output exists."""
+    try:
+        audio = synthesize_ptt_cue(kind, sample_rate=sample_rate)
+    except Exception:
+        return None
+
+    def _worker() -> None:
+        try:
+            target = player
+            if target is None:
+                target = WinMMWaveOutPlayer() if os.name == "nt" else NullAudioPlayer()
+            target.play(audio, threading.Event())
+        except Exception:
+            pass
+
+    t = threading.Thread(target=_worker, name=f"h2t-ptt-cue-{kind}", daemon=True)
+    t.start()
+    return t
+
+
 class VoiceIOBridge:
     """Unified bridge connecting StreamingVoiceInput + VoiceOutput + Blackboard + SlowBrain steer."""
 
@@ -2716,6 +2900,7 @@ def attach_to_blackboard(
     ptt_monitor: PTTKeyMonitor | None = None,
     vad: EnergySileroVAD | None = None,
     live_transport: LiveAudioTransport | None = None,
+    on_ptt_change: Callable[[bool], None] | None = None,
 ) -> VoiceIOBridge:
     """One-line integration helper for run_dual_brain.py.
 
@@ -2777,5 +2962,6 @@ def attach_to_blackboard(
         live_transport=live_transport,
         on_partial=_handle_partial,
         on_final=_handle_final,
+        on_ptt_change=on_ptt_change,
     )
     return VoiceIOBridge(blackboard=blackboard, voice_input=inp, voice_output=out, on_steer=on_steer)

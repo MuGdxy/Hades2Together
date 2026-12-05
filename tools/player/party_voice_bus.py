@@ -1829,6 +1829,48 @@ def build_tts_output(
     return out, router, chosen_tiers[0]
 
 
+def discover_asr_model_dirs(kind: str) -> list[Path]:
+    """Return ordered candidate directories for local offline ASR models (excluding Saved Games)."""
+    k = str(kind or "").strip().lower()
+    raw_candidates: list[str | Path] = []
+    if k == "sensevoice":
+        for env_key in ("H2T_SENSEVOICE_DIR", "H2T_ASR_MODEL_DIR"):
+            val = (os.environ.get(env_key) or "").strip()
+            if val:
+                raw_candidates.append(val)
+        sub_name = "sensevoice"
+    elif k == "sherpa":
+        for env_key in ("H2T_SHERPA_ASR_DIR", "H2T_ASR_MODEL_DIR"):
+            val = (os.environ.get(env_key) or "").strip()
+            if val:
+                raw_candidates.append(val)
+        sub_name = "sherpa-asr"
+    else:
+        return []
+
+    appdata = (os.environ.get("APPDATA") or "").strip()
+    local_appdata = (os.environ.get("LOCALAPPDATA") or "").strip()
+    if appdata:
+        raw_candidates.append(Path(appdata) / "Hades2Together" / "models" / sub_name)
+    if local_appdata:
+        raw_candidates.append(Path(local_appdata) / "Hades2Together" / "models" / sub_name)
+    raw_candidates.append(Path.home() / ".cache" / "hades2together" / "models" / sub_name)
+
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for item in raw_candidates:
+        p = Path(item)
+        try:
+            check_safe_voice_path(p)
+        except PartyEventError:
+            continue
+        key = str(p).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(p)
+    return unique
+
+
 def build_asr_backend(
     asr_mode: str = "auto",
     *,
@@ -1846,21 +1888,35 @@ def build_asr_backend(
     if mode == "mock":
         return voice_io.MockASRBackend(scripts=list(mock_script) if mock_script is not None else None), "mock"
 
-    sherpa_dir = os.environ.get("H2T_SHERPA_ASR_DIR") or os.environ.get("H2T_ASR_MODEL_DIR")
-    sense_dir = os.environ.get("H2T_SENSEVOICE_DIR")
-    order = ("sherpa", "sensevoice") if mode == "auto" else (mode,)
+    order = ("sensevoice", "sherpa") if mode == "auto" else (mode,)
     for kind in order:
-        try:
-            if kind == "sherpa" and sherpa_dir:
-                b = voice_io.SherpaOnnxStreamingASR(sherpa_dir)
-                if b.is_available():
-                    return b, "sherpa"
-            if kind == "sensevoice" and sense_dir:
-                b = voice_io.SenseVoiceOfflineASR(sense_dir)
-                if b.is_available():
-                    return b, "sensevoice"
-        except Exception:
-            continue
+        for cand_dir in discover_asr_model_dirs(kind):
+            try:
+                if kind == "sensevoice":
+                    resolved = voice_io.resolve_sensevoice_model_dir(cand_dir)
+                    if not resolved:
+                        continue
+                    b = voice_io.SenseVoiceOfflineASR(
+                        model=resolved["model"],
+                        tokens=resolved["tokens"],
+                    )
+                    if b.is_available():
+                        return b, "sensevoice"
+                elif kind == "sherpa":
+                    resolved = voice_io.resolve_sherpa_streaming_model_dir(cand_dir)
+                    if not resolved:
+                        continue
+                    b = voice_io.SherpaOnnxStreamingASR(
+                        tokens=resolved["tokens"],
+                        encoder=resolved["encoder"],
+                        decoder=resolved["decoder"],
+                        joiner=resolved["joiner"],
+                        model_type=resolved["model_type"],
+                    )
+                    if b.is_available():
+                        return b, "sherpa"
+            except Exception:
+                continue
     return None, "unavailable"
 
 
