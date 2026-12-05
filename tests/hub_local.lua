@@ -1023,6 +1023,62 @@ test("rejoin: the uplink waits for the new connection's commit; a resume install
   eq(sent[1].t, "seatDelta"); eq(sent[1].ops[1].path[3], "OfflineLine")
 end)
 
+test("rejoin with orphaned hub inflight uplink: resume install clears stale inflight so hubMerge never deadlocks H2TMerge", function()
+  local st = HubLocal.new()
+  st.mode = "local"
+  st.uplinkBase = { GameState = { TextLinesRecord = { A = true } }, CurrentRun = {} }
+  local blocks, unblocks = {}, {}
+  local gg = {
+    GameState = { TextLinesRecord = { A = true, OfflineLine = true } },
+    CurrentRun = {}, HubRoomData = {},
+    thread = function() end, LoadMap = function() end,
+    AddInputBlock = function(a) blocks[#blocks + 1] = a.Name end,
+    RemoveInputBlock = function(a) unblocks[#unblocks + 1] = a.Name end,
+  }
+  -- Simulate an inflight hub uplink orphaned when the previous TCP connection died,
+  -- plus an open stale merge hold from the dead connection.
+  local up = SeatUplink.new()
+  up.v = 82
+  up.inflight = { v = 83, base = 82, ops = {}, owner = "hub" }
+  st.merge = { id = 3, map = "Hub_PreRun", state = "flush", held = true }
+
+  HubLocal.resetStream(st)
+  eq(st.merge.stale, true, "old merge marked stale on reconnect")
+
+  -- Next frame before resume installs: stale H2TMerge lock is immediately released
+  local gs = Gate.new()
+  Gate.install(gs, gg, "test")
+  local view = { snaps = { { tick = 100, room = { name = "Hub_Main", inst = 6, mode = "local", ld = 6 } } }, uplink = up }
+  HubLocal.frame(st, view, gg, Gate, gs)
+  eq(st.merge, nil, "stale merge cleared")
+  eq(unblocks[#unblocks], "H2TMerge", "stale H2TMerge input block released")
+
+  -- Resume commit installs on Hub_Main: clears orphaned hub inflight & rebases OfflineLine
+  local sent = {}
+  st.send = function(msg) sent[#sent + 1] = msg end
+  st.ready = { id = 10, serial = 1, head = { kind = "resume", map = "Hub_Main", load = 6 },
+    value = { GameState = { TextLinesRecord = { A = true } }, CurrentRun = {} } }
+  HubLocal.install(st, gg, Gate, gs, up)
+  eq(SeatUplink.idle(up), true, "orphaned hub inflight cleared on resume install")
+
+  -- Now hubMergeReq(4) arrives on Hub_Main: must flush rebased diff, ack, send hubMergeReady, and unlock!
+  HubLocal.mergeMessage(st, Messages.hubMergeReq(4, "Hub_Main"))
+  HubLocal.frame(st, view, gg, Gate, gs) -- sends rebased seatDelta/seatCommit (v=83) and holds H2TMerge
+  eq(blocks[#blocks], "H2TMerge")
+  eq(SeatUplink.idle(up), false, "fresh rebased uplink in flight")
+
+  SeatUplink.receive(up, Messages.seatAck(83))
+  HubLocal.frame(st, view, gg, Gate, gs) -- acked -> sends hubMergeReady(4, 83)
+  local sawReady = false
+  for _, m in ipairs(sent) do if m.t == "hubMergeReady" and m.id == 4 then sawReady = true end end
+  eq(sawReady, true, "hubMergeReady sent without deadlock")
+
+  HubLocal.mergeMessage(st, Messages.hubMergeDone(4, 10))
+  HubLocal.frame(st, view, gg, Gate, gs)
+  eq(st.merge, nil, "merge completed cleanly")
+  eq(unblocks[#unblocks], "H2TMerge", "H2TMerge input block unlocked after merge")
+end)
+
 -- ---- main story dialogue as a sync point in local mode (H7) -----------------------------------
 test("talk sync: in local mode a main story PlayTextLines becomes a request; other lines play locally", function()
   local played, asked = {}, {}

@@ -435,9 +435,11 @@ function HubLocal.claimResult(st, msg)
 end
 
 -- A new connection: its stream starts from nothing; the uplink waits for
--- this connection's commit (uplinkStep).
+-- this connection's commit (uplinkStep), and any merge hold from the dead
+-- connection is marked stale so HubLocal.frame releases H2TMerge immediately.
 function HubLocal.resetStream(st)
   if st.mode == "local" then st.uplinkHold = true end
+  if st.merge then st.merge.stale = true end
   st.staged, st.stagedV, st.open, st.pendingCommit, st.stagedDigests = {}, 0, nil, nil, {}
 end
 
@@ -605,7 +607,10 @@ function HubLocal.install(st, g, Gate, gateState, up)
   -- The authority's copy of this seat's partition: the uplink diffs against it (H4).
   st.uplinkBase, st.uplinkSent = SeatState.extract(value.GameState, value.CurrentRun), nil
   st.worldBase, st.worldSent = WorldMerge.snapshot(value.GameState, value.CurrentRun), nil
-  if head.kind == "entry" and up and up.inflight and up.inflight.owner == "hub" then
+  if (head.kind == "entry" or head.kind == "resume") and up and up.inflight and up.inflight.owner == "hub" then
+    -- An entry starts fresh; a resume already rebased all unacknowledged local
+    -- changes onto the installed state above. Any hub uplink still inflight
+    -- from a dropped connection would never be acked and would deadlock hubMerge.
     up.inflight, up.resendFrom = nil, nil
   end
   for _, op in ipairs(pending or {}) do applyLive(g, op) end
@@ -732,11 +737,17 @@ function HubLocal.frame(st, view, g, Gate, gateState)
     if not ok then st.errors, st.error = st.errors + 1, "leave: " .. tostring(err) end
   end
   if st.mode == "local" then
+    if st.merge and st.merge.stale then
+      if st.merge.held and type(g.RemoveInputBlock) == "function" then pcall(g.RemoveInputBlock, HOLD) end
+      st.merge = nil
+    end
     if not st.present and view and view.present then st.present = view.present end
     local seat = st.seat or view.seat
     local ownName = newest and type(newest.names) == "table" and seat and type(newest.names[seat]) == "string" and newest.names[seat] or nil
-    local ok, err = pcall(HubLocal.presence, st, g, nil, ownName)
-    if not ok then st.errors, st.error = st.errors + 1, "presence: " .. tostring(err) end
+    if not st.uplinkHold then
+      local ok, err = pcall(HubLocal.presence, st, g, nil, ownName)
+      if not ok then st.errors, st.error = st.errors + 1, "presence: " .. tostring(err) end
+    end
     if st.merge then mergeStep(st, up, g) end
   elseif st.merge and st.merge.held then
     -- Left local mode (a sync point): the hold ends with it.
