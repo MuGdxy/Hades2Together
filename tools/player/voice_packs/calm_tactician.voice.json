@@ -8,7 +8,7 @@
   "voicePrompt": "沉稳低缓、吐字清晰的成年男性中文声线，音色温厚略带磁性，语速平稳偏慢，语气冷静克制、条理分明，像经验丰富的战术指挥在耳机里报点。",
   "fallback": {
     "kokoro": "sid:58",
-    "edge": "zh-CN-YunyangNeural"
+    "edge": "zh-CN-YunxiNeural"
   },
   "tags": [
     "official",
@@ -16,5 +16,5 @@
     "tactical",
     "male"
   ],
-  "voiceHash": "5b7631bcecc4"
+  "voiceHash": "bdb1e5a492d8"
 }

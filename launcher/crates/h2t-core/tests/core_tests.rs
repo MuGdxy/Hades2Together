@@ -385,7 +385,7 @@ fn d114_voice_pack_exact_hashes_and_security_validation() {
     // Exact hashes verified against D114 tools/player/voice_packs/*.voice.json
     let expected: BTreeMap<&str, &str> = [
         ("bright_companion", "a299f6227df7"),
-        ("calm_tactician", "5b7631bcecc4"),
+        ("calm_tactician", "bdb1e5a492d8"),
         ("moyuan_guide", "a98b32108514"),
         ("starlight_catgirl", "172b78907684"),
     ]

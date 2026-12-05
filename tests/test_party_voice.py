@@ -42,7 +42,7 @@ BUILTIN_IDS = {"starlight_catgirl", "moyuan_guide", "calm_tactician", "bright_co
 PINNED_HASHES = {
     "starlight_catgirl": "172b78907684",
     "moyuan_guide": "a98b32108514",
-    "calm_tactician": "5b7631bcecc4",
+    "calm_tactician": "bdb1e5a492d8",
     "bright_companion": "a299f6227df7",
 }
 
