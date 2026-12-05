@@ -288,6 +288,14 @@ local SCHEMA = {
     group = "seat_nav",
     meaning = "Per-seat walking timeout during exit door gathering before safe TeleportAction fallback / 出口门集结单席步行超时上限",
   },
+  seatNavResidualTurnTolDeg = {
+    default = 25.0,
+    min = 2.0,
+    max = 90.0,
+    unit = "deg",
+    group = "seat_nav",
+    meaning = "Final facing residual angle tolerance after curved approach before applying SetAngle polish / 末段曲线进近后的残余朝向角容差，超过才补一帧转向精修",
+  },
 
   -- ----------------------------------------------------------- Group 3: own_seat
   ownSnapThreshold = {
@@ -1134,7 +1142,7 @@ local CONFIG_KEYS = {
     "seatNavSpawnDomainMarginPx", "seatNavFormationMinSepPx",
     "seatNavEntranceAlignMinSepPx", "seatNavExitGatherMinSepPx",
     "seatNavExitGatherMaxRadiusPx", "seatNavExitGatherWalkMaxDistPx",
-    "seatNavExitGatherTimeoutSec",
+    "seatNavExitGatherTimeoutSec", "seatNavResidualTurnTolDeg",
     -- Group 3: own_seat
     "ownSnapThreshold", "ownDeadband", "ownSmoothSeconds", "ownTurnThreshold",
     "ownPauseDeadzone", "ownPauseFullStickDist", "ownPauseLeadMax",
@@ -1204,7 +1212,7 @@ local CONFIG_KEYS = {
     "seatNavSpawnDomainMarginPx", "seatNavFormationMinSepPx",
     "seatNavEntranceAlignMinSepPx", "seatNavExitGatherMinSepPx",
     "seatNavExitGatherMaxRadiusPx", "seatNavExitGatherWalkMaxDistPx",
-    "seatNavExitGatherTimeoutSec",
+    "seatNavExitGatherTimeoutSec", "seatNavResidualTurnTolDeg",
     -- Group 3: own_seat
     "ownSnapThreshold", "ownDeadband", "ownSmoothSeconds", "ownTurnThreshold",
     "ownPauseDeadzone", "ownPauseFullStickDist", "ownPauseLeadMax",
@@ -1391,6 +1399,7 @@ local cfg = {
   seatNavExitGatherMaxRadiusPx = SCHEMA.seatNavExitGatherMaxRadiusPx.default,
   seatNavExitGatherWalkMaxDistPx = SCHEMA.seatNavExitGatherWalkMaxDistPx.default,
   seatNavExitGatherTimeoutSec = SCHEMA.seatNavExitGatherTimeoutSec.default,
+  seatNavResidualTurnTolDeg = SCHEMA.seatNavResidualTurnTolDeg.default,
   -- Group 3: own_seat
   ownSnapThreshold = SCHEMA.ownSnapThreshold.default,
   ownDeadband = SCHEMA.ownDeadband.default,

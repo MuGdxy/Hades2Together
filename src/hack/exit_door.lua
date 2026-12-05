@@ -210,7 +210,7 @@ function Game:GatherAtDoor(door, opts)
     and opts.walk ~= false
     and type(g.MoveHeroToRoomPosition) == "function"
     and type(g.SpawnObstacle) == "function"
-  local walkMaxDist = MpApi.resolveConfig(self, "seatNavExitGatherWalkMaxDistPx", opts.walkMaxDist) or math.huge
+  local walkMaxDist = MpApi.resolveConfig(self, "seatNavExitGatherWalkMaxDistPx", opts.walkMaxDist)
   local walkTimeout = MpApi.resolveConfig(self, "seatNavExitGatherTimeoutSec", opts.timeout)
 
   local parts = {}
@@ -228,7 +228,7 @@ function Game:GatherAtDoor(door, opts)
         walked = true -- D136 B2 (R2d): refuse wall teleport when all outside-disk points and anchor are blocked
       elseif canWalk and res and finite(res.x) and finite(res.y) and finite(meta.sx) and finite(meta.sy) then
         local dGoal = math.sqrt((res.x - meta.sx) ^ 2 + (res.y - meta.sy) ^ 2)
-        if dGoal <= walkMaxDist then
+        if finite(walkMaxDist) and dGoal <= walkMaxDist then
           walked = MpApi.authorityCall(self, "scatter", "move", seat, res.x, res.y, {
             domain = domain,
             unitId = id,

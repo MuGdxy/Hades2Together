@@ -129,8 +129,31 @@ function Game:GuestSpawnPoint(hero, joining)
   end
   local spawnMargin = MpApi.resolveConfig(self, "seatNavSpawnDomainMarginPx") or 0
   local domain = MpApi.authorityCall(self, "scatter", "domain", hero, { maxRadius = Part.MAX_SPAWN_POINT_DIST + spawnMargin })
+  local function inAutoDoor(x, y)
+    local zones = domain and domain.autoDoorZones
+    if type(zones) ~= "table" or #zones == 0 then return false end
+    for _, z in ipairs(zones) do
+      local dx, dy = x - z.x, y - z.y
+      if dx * dx + dy * dy <= z.radius * z.radius then return true end
+    end
+    return false
+  end
+  local refAnchorX = (domain and domain.seedProjected and finite(domain.anchorX)) and domain.anchorX or hx
+  local refAnchorY = (domain and domain.seedProjected and finite(domain.anchorY)) and domain.anchorY or hy
+  local function nearAnchor(x, y)
+    if nearHero(x, y) then return true end
+    if domain and domain.seedProjected then
+      local dx, dy = x - refAnchorX, y - refAnchorY
+      return dx * dx + dy * dy <= maxDistSq
+    end
+    return false
+  end
   local function connected(x, y)
-    if not domain or domain.empty or domain.relative then return true end
+    if inAutoDoor(x, y) then return false end
+    if not domain or domain.relative then return true end
+    if domain.empty then
+      return not (domain.projectionBlocked == true or (domain.isBlocked and domain.isBlocked(x, y) == true))
+    end
     local gx, gy = NavScatter.worldToGrid(domain, x, y)
     if NavScatter.cellAt(domain, gx, gy) then return true end
     -- Allow points on the exact boundary of the connected cell lattice only if
@@ -148,8 +171,9 @@ function Game:GuestSpawnPoint(hero, joining)
   local function usable(point, requireNear, allowOverlap)
     if not stockId(point) or not g.IdExists({ Id = point }) then return false end
     local x, y = self:location(point)
-    return finite(x) and finite(y) and (allowOverlap or separated(x, y, 0))
-      and (not requireNear or nearHero(x, y))
+    return finite(x) and finite(y) and (not inAutoDoor(x, y))
+      and (allowOverlap or separated(x, y, 0))
+      and (not requireNear or nearAnchor(x, y))
       and connected(x, y)
       and g.IsLocationBlocked({ Id = point, CheckUnits = true }) == false
   end
@@ -164,6 +188,7 @@ function Game:GuestSpawnPoint(hero, joining)
 
   local function trySpawnAt(tx, ty, minClearance, allowOverlap)
     local ix, iy = math.floor(tx + 0.5), math.floor(ty + 0.5)
+    if inAutoDoor(ix, iy) then return nil end
     if not allowOverlap and not separated(ix, iy, minClearance) then return nil end
     if g.IsLocationBlocked({ Id = hero, OffsetX = ix - hx, OffsetY = iy - hy, CheckUnits = true }) ~= false then
       return nil
@@ -173,7 +198,9 @@ function Game:GuestSpawnPoint(hero, joining)
     if not stockId(marker) then return nil end
     joining.spawnMarker = marker
     local mx, my = self:location(marker)
-    if finite(mx) and finite(my) and (allowOverlap or separated(mx, my, minClearance)) and usable(marker, true, allowOverlap) then
+    if finite(mx) and finite(my) and (not inAutoDoor(mx, my))
+      and (allowOverlap or separated(mx, my, minClearance))
+      and usable(marker, true, allowOverlap) then
       return marker
     end
     self:ReleaseGuestSpawnPoint(joining)
@@ -189,7 +216,7 @@ function Game:GuestSpawnPoint(hero, joining)
     maxRadius = Part.MAX_SPAWN_POINT_DIST,
   })
   local pt = solved and solved[1]
-  if pt and finite(pt.x) and finite(pt.y) then
+  if pt and not pt.blocked and not pt.insideAutoDoor and finite(pt.x) and finite(pt.y) then
     local marker = trySpawnAt(pt.x, pt.y, 80) or trySpawnAt(pt.x, pt.y, 40)
     if marker then return marker end
   end
@@ -197,10 +224,10 @@ function Game:GuestSpawnPoint(hero, joining)
   -- If CheckUnits=true rejected the exact QP point (e.g. a dynamic NPC/enemy
   -- occupies it), scan connected domain cells nearest the solved optimum.
   if domain and not domain.empty and #domain.cells > 0 then
-    local refX, refY = (pt and pt.x) or hx, (pt and pt.y) or hy
+    local refX, refY = (pt and not pt.blocked and pt.x) or refAnchorX, (pt and not pt.blocked and pt.y) or refAnchorY
     local ranked = {}
     for _, cell in ipairs(domain.cells) do
-      if nearHero(cell.x, cell.y) then
+      if not inAutoDoor(cell.x, cell.y) and nearAnchor(cell.x, cell.y) then
         local dx, dy = cell.x - refX, cell.y - refY
         ranked[#ranked + 1] = { cell = cell, d2 = dx * dx + dy * dy }
       end
@@ -214,9 +241,18 @@ function Game:GuestSpawnPoint(hero, joining)
     end
   end
 
-  -- Extreme single-cell island: fall back to hero's own position so
-  -- SeatNavResolveOverlap disperses overlapping seats once live.
-  return trySpawnAt(hx, hy, 0, true)
+  -- Extreme single-cell island: fall back to hero's own position ONLY if it is
+  -- outside all AutoActivate door disks and not walled off (D136 B2 / F-R3-4).
+  if not (domain and domain.projectionBlocked) and not inAutoDoor(hx, hy) then
+    local islandMarker = trySpawnAt(hx, hy, 0, true)
+    if islandMarker then return islandMarker end
+  end
+  if domain and (domain.projectionBlocked or inAutoDoor(hx, hy)) then
+    self.fallbacks = self.fallbacks or MpApi.Fallback.newBucket()
+    MpApi.Fallback.record(self.fallbacks, "guest_spawn_point_blocked",
+      ("hero=%.0f,%.0f projBlocked=%s"):format(hx, hy, tostring(domain.projectionBlocked == true)))
+  end
+  return nil
 end
 
 -- D099/D123: after stock room entrances that teleport seat 1 from HeroStartPoint

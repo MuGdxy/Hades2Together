@@ -448,89 +448,43 @@ local function withSandbox(g, overrides, fn)
   return ok, res
 end
 
-local function hasNestedTable(t)
-  if type(t) ~= "table" then return false end
-  for _, v in pairs(t) do
-    if type(v) == "table" then return true end
+local function deepCopyIsolated(val, seen)
+  if type(val) ~= "table" then return val end
+  if seen[val] then return seen[val] end
+  local copy = {}
+  seen[val] = copy
+  for k, v in pairs(val) do
+    copy[deepCopyIsolated(k, seen)] = deepCopyIsolated(v, seen)
   end
-  return false
+  return copy
 end
 
--- D136 A1 (F-2 / F-R3-2): Recursive copy-on-write shadow table with __pairs.
--- Shares only explicit `sharedKeys` (live Hero / CurrentRoom); isolates writes
--- at every nesting depth (primitive-only tables use shallow copy so table.insert
--- / # work natively; tables with sub-tables recurse into makeIsolatedShadow).
-local function makeIsolatedShadow(base, sharedKeys, defaults)
-  local overlay = {}
-  local NIL_SENTINEL = {}
-  local function isolateValue(v)
-    if type(v) ~= "table" then return v end
-    if not hasNestedTable(v) then return copyShallow(v) end
-    return makeIsolatedShadow(v)
+-- D136 A1 (F-2 / F-R3-2): Concrete cycle-safe deep copy for sandboxed retail
+-- StartRoom (zero empty-proxy metatable traps under Lua 5.2 next()/IsEmpty()/
+-- pairs()/ipairs()/#/table.insert/false!). Shares ONLY explicit `sharedKeys`
+-- (live Hero & CurrentRoom); every other field & nested table is a real Lua
+-- table isolated from the caller's live CurrentRun / GameState.
+local function cloneIsolated(base, sharedKeys, defaults)
+  if type(base) ~= "table" then return base end
+  local seen = {}
+  local out = {}
+  seen[base] = out
+  for k, v in pairs(base) do
+    if sharedKeys and sharedKeys[k] then
+      out[k] = v
+      if type(v) == "table" then seen[v] = v end
+    else
+      out[k] = deepCopyIsolated(v, seen)
+    end
   end
   if type(defaults) == "table" then
     for k, v in pairs(defaults) do
-      if type(base) == "table" and base[k] ~= nil then
-        overlay[k] = isolateValue(base[k])
-      else
-        overlay[k] = v
+      if out[k] == nil then
+        out[k] = type(v) == "table" and deepCopyIsolated(v, {}) or v
       end
     end
   end
-  return setmetatable({}, {
-    __index = function(_, k)
-      if sharedKeys and sharedKeys[k] then
-        return type(base) == "table" and base[k] or nil
-      end
-      local ov = overlay[k]
-      if ov ~= nil then
-        if ov == NIL_SENTINEL then return nil end
-        return ov
-      end
-      local bv = type(base) == "table" and base[k] or nil
-      if type(bv) == "table" then
-        local wrapped = isolateValue(bv)
-        overlay[k] = wrapped
-        return wrapped
-      end
-      return bv
-    end,
-    __newindex = function(_, k, v)
-      if sharedKeys and sharedKeys[k] then
-        if type(base) == "table" then base[k] = v end
-        return
-      end
-      overlay[k] = (v == nil) and NIL_SENTINEL or v
-    end,
-    __len = function()
-      return type(base) == "table" and #base or 0
-    end,
-    __pairs = function(tbl)
-      local ordered = {}
-      local seen = {}
-      if type(base) == "table" then
-        for k in pairs(base) do
-          if overlay[k] ~= NIL_SENTINEL then
-            seen[k] = true
-            ordered[#ordered + 1] = k
-          end
-        end
-      end
-      for k, v in pairs(overlay) do
-        if not seen[k] and v ~= NIL_SENTINEL then
-          seen[k] = true
-          ordered[#ordered + 1] = k
-        end
-      end
-      local idx = 0
-      return function()
-        idx = idx + 1
-        local k = ordered[idx]
-        if k == nil then return nil end
-        return k, tbl[k]
-      end
-    end,
-  })
+  return out
 end
 
 local function retailStartRoomFn(state, g)
@@ -599,12 +553,12 @@ function Gate.startRoom(state, g, run, room, hub)
     -- RoomsEntered, BiomesReached, BiomeVisits, etc.) via copy-on-write shadow
     -- tables that share only live Hero & CurrentRoom, discarding all other writes
     -- on sandbox exit with zero leak.
-    local runShadow = type(run) == "table" and makeIsolatedShadow(run, { Hero = true, CurrentRoom = true }, {
+    local runShadow = type(run) == "table" and cloneIsolated(run, { Hero = true, CurrentRoom = true }, {
       RoomsEntered = {},
       BiomesReached = {},
       BiomeVisitOrder = {},
     }) or run
-    local gsShadow = type(g.GameState) == "table" and makeIsolatedShadow(g.GameState, nil, {
+    local gsShadow = type(g.GameState) == "table" and cloneIsolated(g.GameState, nil, {
       RoomsEntered = {},
       BiomeVisits = {},
     }) or nil
@@ -733,6 +687,9 @@ function Gate.startRoom(state, g, run, room, hub)
     local okRun, runErr = withSandbox(g, overrides, function()
       retailFn(runShadow, room)
     end)
+    if type(run) == "table" and type(runShadow) == "table" and runShadow.Hero ~= nil then
+      run.Hero = runShadow.Hero
+    end
     if type(g.SessionState) == "table" and prevBlockSpawns == nil then
       g.SessionState.BlockSpawns = nil
     end

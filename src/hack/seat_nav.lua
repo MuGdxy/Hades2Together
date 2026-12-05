@@ -77,6 +77,7 @@ local Part = {
   DEFAULT_AUTO_DOOR_RADIUS = schemaDefault("seatNavAutoDoorDefaultRadius", 420),
   DEFAULT_AUTO_DOOR_SEARCH_RINGS = schemaDefault("seatNavAutoDoorSearchRings", 3),
   DEFAULT_AUTO_DOOR_ANGLE_STEPS = schemaDefault("seatNavAutoDoorAngleSteps", 12),
+  DEFAULT_RESIDUAL_TURN_TOL = schemaDefault("seatNavResidualTurnTolDeg", 25.0),
   PHASING_FLAG = "H2TSeatNav",
 }
 local Game = Part.methods
@@ -1332,7 +1333,11 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
       -- only apply a brief residual SetAngle polish when extreme narrow terrain
       -- prevented curved entry and left > residualTurnTol (default 25 deg) error.
       local curAngle = Aim.facing(g, unitId)
-      local residualTol = (finite(opts.residualTurnTol) and opts.residualTurnTol >= 0) and opts.residualTurnTol or 25.0
+      local residualTol = resolveParam(
+        self, opts, "seatNavResidualTurnTolDeg",
+        (finite(opts.residualTurnTol) and opts.residualTurnTol >= 0) and opts.residualTurnTol or nil,
+        Part.DEFAULT_RESIDUAL_TURN_TOL
+      )
       if curAngle == nil or Aim.diff(curAngle, targetAngle) > residualTol then
         applyFinalFacing(g, unitId, targetAngle, opts)
       end

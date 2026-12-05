@@ -33,9 +33,12 @@ local RoomIntro = import("client/room_intro.lua")
 local Own = import("client/own_seat.lua")
 local NetHud = import("client/net_hud.lua")
 local View = import("client/view.lua")
+local UiHelper = import("client/ui_helper.lua")
+local Connection = import("client/connection.lua")
 local HubStream = import("authority/hub_stream.lua")
 local PresentationEffects = import("gameplay/presentation_effects.lua")
 local SeatNavPart = import("hack/seat_nav.lua")
+local SeatBindPart = import("hack/seat_bind.lua")
 local HubModePart = import("hack/hub_mode.lua")
 local CutscenePart = import("hack/cutscene.lua")
 local DialoguePart = import("hack/dialogue.lua")
@@ -193,23 +196,54 @@ test("2. B1 + X-1 Static Audit: zero MpApi bypasses and zero SeatNav monkey-patc
   end
   eq(#violations, 0, "MpApi bypass violations:\n  " .. table.concat(violations, "\n  "))
 
-  -- F-R3-3: ClientGateway hubMerge.{receipt,position,check} strictly enforce message types.
-  local sentHub = {}
+  -- F-R3-3 & Round 5 B1: Real Client + recording transport — valid messages pass,
+  -- cross-operation forgery (e.g. { t = "leave" }) is refused on EVERY client
+  -- gateway entry with 0 frames sent on transport!
+  local sentFrames = {}
+  local realClient = setmetatable({
+    playerId = 2,
+    transport = {
+      closed = false,
+      send = function(_, kind, msg)
+        sentFrames[#sentFrames + 1] = { kind = kind, t = type(msg) == "table" and msg.t or nil }
+        return true
+      end,
+      flush = function() end,
+    },
+  }, Connection)
   local cBucket = Fallback.newBucket()
-  local cgw = MpApi.newClientGateway(function()
-    return { hubReceipt = function(_, m) sentHub[#sentHub + 1] = m; return true end }, true
-  end, cBucket)
+  local cgw = MpApi.newClientGateway(function() return realClient, true end, cBucket)
+
+  -- Valid per-operation messages succeed:
   eq(cgw.hubReceipt({ t = "hubAck", v = 1 }), true)
-  eq(cgw.hubPos({ t = "hubPos", x = 1, y = 2 }), true)
-  eq(cgw.hubCheck({ t = "hubCheck", v = 1 }), true)
-  local badR, badRErr = cgw.hubReceipt({ t = "hubPos" })
-  eq(badR, nil); ok(tostring(badRErr):find("invalid hub receipt", 1, true) ~= nil)
-  local badP, badPErr = cgw.hubPos({ t = "hubAck" })
-  eq(badP, nil); ok(tostring(badPErr):find("invalid hub position", 1, true) ~= nil)
-  local badC, badCErr = cgw.hubCheck({ t = "bogus" })
-  eq(badC, nil); ok(tostring(badCErr):find("invalid hub check", 1, true) ~= nil)
-  eq(Fallback.count(cBucket, "mp_api_hub_invalid_message"), 3)
-  eq(#sentHub, 3)
+  eq(cgw.hubPos({ t = "hubPos", map = "Hub_Main", x = 1, y = 2 }), true)
+  eq(cgw.hubCheck({ t = "hubCheck", tick = 1, id = 1 }), true)
+  eq(cgw.hubMergeReady({ t = "hubMergeReady", id = 1 }), true)
+  eq(cgw.talkLocal({ t = "talkDone", id = 1 }), true)
+  eq(cgw.seatUplink({ t = "seatCommit", v = 1 }), true)
+  eq(#sentFrames, 6)
+
+  -- Cross-operation { t = "leave" } and mismatched types are ALL rejected (0 transport sends!):
+  local beforeBad = #sentFrames
+  local badCases = {
+    { cgw.hubMergeReady, { t = "leave" }, "hubMergeReady(leave)" },
+    { cgw.talkLocal, { t = "leave" }, "talkLocal(leave)" },
+    { cgw.seatUplink, { t = "leave" }, "seatUplink(leave)" },
+    { cgw.hubReceipt, { t = "leave" }, "hubReceipt(leave)" },
+    { cgw.hubPos, { t = "leave" }, "hubPos(leave)" },
+    { cgw.hubCheck, { t = "leave" }, "hubCheck(leave)" },
+    { cgw.hubReceipt, { t = "hubPos" }, "hubReceipt(hubPos)" },
+    { cgw.hubPos, { t = "hubAck" }, "hubPos(hubAck)" },
+    { cgw.hubCheck, { t = "bogus" }, "hubCheck(bogus)" },
+    { cgw.talkLocal, "not_a_table", "talkLocal(string)" },
+  }
+  for _, bc in ipairs(badCases) do
+    local r, err = bc[1](bc[2])
+    eq(r, nil, bc[3] .. " must be refused")
+    ok(type(err) == "string" and #err > 0, bc[3] .. " must return explicit error")
+  end
+  eq(#sentFrames, beforeBad, "Round 5 B1: ZERO cross-operation frames sent on real Client transport!")
+  eq(Fallback.count(cBucket, "mp_api_invalid_message"), #badCases)
 end)
 
 -- ---------------------------------------------------------------------------
@@ -349,6 +383,7 @@ test("3. A1, S2 & F3: Gate.startRoom invokes retail StartRoom in sandbox, perfor
   -- ForceNextRoom, deep Nested.Inner.x, pairs(CurrentRun)) are 100% isolated with zero leak.
   local godModeAdds, traitSetupCalls, heroSetupEvents, autoObjCalls, inspectCalls, inspectActivates, reduceUsesCalls = 0, 0, 0, 0, 0, 0, 0
   local pairsSeenKeys = 0
+  local sawFirstRoom, sawFlagFalse, sawIpairsCount, sawInsertedLen = nil, nil, 0, 0
   local heroSetupList = { { FunctionName = "HeroSetupFn" } }
   local gPA1
   gPA1 = {
@@ -370,6 +405,9 @@ test("3. A1, S2 & F3: Gate.startRoom invokes retail StartRoom in sandbox, perfor
       },
       EnteredBiomes = 1,
       BiomeVisitOrder = { "F" },
+      RoomHistory = { { Name = "F_Combat00" } },
+      FlagFalse = false,
+      Items = { { x = 1 }, { x = 2 } },
       RoomsEntered = { F_Combat01 = 1 },
       BiomesReached = { F = true },
       Nested = { Inner = { x = 1 } },
@@ -417,9 +455,17 @@ test("3. A1, S2 & F3: Gate.startRoom invokes retail StartRoom in sandbox, perfor
       gPA1.ForceNextEncounter = nil
       currentRoom.AllEncountersCompleted = true
       currentRun.Nested.Inner.x = 99
+      -- Round 5 A1 Lua 5.2 checks: next(RoomHistory), false fields, ipairs, #, table.insert
+      sawFirstRoom = (next(currentRun.RoomHistory) == nil)
+      sawFlagFalse = currentRun.FlagFalse
+      sawIpairsCount = 0
+      for _ in ipairs(currentRun.Items) do sawIpairsCount = sawIpairsCount + 1 end
+      table.insert(currentRun.Items, { x = 3 })
+      currentRun.Items[1].x = 99
+      sawInsertedLen = #currentRun.Items
       pairsSeenKeys = 0
       for _ in pairs(currentRun) do pairsSeenKeys = pairsSeenKeys + 1 end
-      gPA1.SetupHeroObject(currentRoom, false)
+      gPA1.SetupHeroObject(currentRoom, sawFirstRoom)
       gPA1.SwitchActiveUnit({ Id = currentRun.Hero.ObjectId })
       gPA1.ReduceTraitUses({ Name = "KeepsakeTrait" })
       gPA1.IncrementTableValue(currentRun, "EnteredBiomes")
@@ -442,7 +488,13 @@ test("3. A1, S2 & F3: Gate.startRoom invokes retail StartRoom in sandbox, perfor
   eq(#gPA1.CurrentRun.BiomeVisitOrder, 1, "F-2: CurrentRun.BiomeVisitOrder zero leak")
   eq(gPA1.CurrentRun.LeakedFlag, nil, "F-2: RunOverrides zero leak into real CurrentRun")
   eq(gPA1.CurrentRun.Nested.Inner.x, 1, "F-R3-2: deep nested table write isolated with zero leak")
-  ok(pairsSeenKeys >= 7, "F-R3-2: __pairs iterates real+overlay keys on shadow CurrentRun: " .. tostring(pairsSeenKeys))
+  eq(sawFirstRoom, false, "Round 5 A1: next(currentRun.RoomHistory) ~= nil (non-first room NOT misclassified!)")
+  eq(sawFlagFalse, false, "Round 5 A1: false boolean field preserved (not nil)")
+  eq(sawIpairsCount, 2, "Round 5 A1: ipairs iterates concrete nested array")
+  eq(sawInsertedLen, 3, "Round 5 A1: table.insert + # works on nested array inside sandbox")
+  eq(#gPA1.CurrentRun.Items, 2, "Round 5 A1: real CurrentRun.Items length untouched")
+  eq(gPA1.CurrentRun.Items[1].x, 1, "Round 5 A1: real CurrentRun.Items[1].x untouched")
+  ok(pairsSeenKeys >= 7, "F-R3-2: pairs iterates real keys on concrete cloned CurrentRun: " .. tostring(pairsSeenKeys))
   eq(reduceUsesCalls, 0, "F-R3-2: ReduceTraitUses blocked")
   eq(gPA1.CurrentRun.CurrentRoom.AllEncountersCompleted, false, "F-R3-2: room.AllEncountersCompleted restored")
   eq(gPA1.ForceNextRoom, "F_KeepMe", "F-R3-2: g.ForceNextRoom restored")
@@ -686,6 +738,88 @@ test("5. A3, B2, M9 & R1/R2/R3: verbatim DeathAreaSwitchRoom + SeatNav projects 
     { cellSize = 48, isBlocked = function() return true end }
   )
   eq(solvedAllBlk[1].blocked, true, "R2d: all-blocked anchor marks result.blocked=true")
+
+  -- Round 5 B2: GuestSpawnPoint real door 421119 geometry (all 4 paths):
+  --   1) outside-disk walled off -> returns nil & records guest_spawn_point_blocked (never spawns inside 421119!)
+  --   2) stale joining.spawnMarker inside door 421119 -> released, never reused!
+  --   3) missing hero coordinates -> returns nil cleanly
+  --   4) outside-disk walkable -> spawns marker cleanly OUTSIDE door 421119 disk (dist >= exclR)!
+  local nextMarkerId = 6000
+  local markers = {}
+  local heroLoc = { X = centerX + 100, Y = centerY + 50 } -- 111.8px from door 421119 center (inside 420px disk!)
+  local wallOutside = true
+  rom.game.SessionState.MapLoads = 11
+  rom.game.CurrentRun = { CurrentRoom = { Name = "Hub_PreRun" }, Hero = { ObjectId = 1001 } }
+  rom.game.GetLocation = function(args)
+    if args.Id == 421119 then return { X = doorX, Y = doorY } end
+    if args.Id == 777001 then return { X = centerX + 700, Y = centerY + 100 } end
+    if args.Id == 1001 then return heroLoc end
+    return markers[args.Id]
+  end
+  rom.game.IdExists = function(args)
+    return args.Id == 1001 or markers[args.Id] ~= nil
+  end
+  rom.game.GetName = function(args) return markers[args.Id] and "InvisibleTarget" or "Hero" end
+  rom.game.SpawnObstacle = function(args)
+    nextMarkerId = nextMarkerId + 1
+    markers[nextMarkerId] = { X = args.LocationX, Y = args.LocationY }
+    return nextMarkerId
+  end
+  rom.game.Destroy = function(args) markers[args.Id] = nil end
+  rom.game.IsLocationBlocked = function(args)
+    local px, py
+    if args.Id == 1001 and heroLoc then
+      px, py = heroLoc.X + (args.OffsetX or 0), heroLoc.Y + (args.OffsetY or 0)
+    elseif markers[args.Id] then
+      px, py = markers[args.Id].X, markers[args.Id].Y
+    else
+      return true
+    end
+    if wallOutside then
+      return math.sqrt((px - centerX) ^ 2 + (py - centerY) ^ 2) >= exclR - 1e-6
+    end
+    return false
+  end
+  local bindGame = attachMethods({
+    fallbacks = Fallback.newBucket(),
+    guestInputs = {},
+    ActiveRoom = function(_, g) return g.CurrentHubRoom or (g.CurrentRun and g.CurrentRun.CurrentRoom) end,
+    location = function(_, id)
+      local p = rom.game.GetLocation({ Id = id })
+      if p then return p.X, p.Y end
+    end,
+    StockHero = function() return { ObjectId = 1001 } end,
+  }, SeatNavPart)
+  attachMethods(bindGame, SeatBindPart)
+
+  -- Path 1: outside-disk walled off -> GuestSpawnPoint returns nil (never places inside 421119 disk)
+  local j1 = { seatId = 2 }
+  eq(bindGame:GuestSpawnPoint(1001, j1), nil, "Round 5 B2: walled-off door 421119 refuses spawn inside disk")
+  eq(j1.spawnMarker, nil)
+  eq(Fallback.count(bindGame.fallbacks, "guest_spawn_point_blocked"), 1)
+
+  -- Path 2: stale joining.spawnMarker inside door 421119 -> released, NOT reused!
+  markers[5999] = { X = centerX + 80, Y = centerY + 30 }
+  local j2 = { seatId = 2, spawnMarker = 5999, room = rom.game.CurrentHubRoom, load = 11 }
+  eq(bindGame:GuestSpawnPoint(1001, j2), nil, "Round 5 B2: stale marker inside door disk released, not reused")
+  eq(j2.spawnMarker, nil, "Round 5 B2: stale marker reference cleared")
+  eq(markers[5999], nil, "Round 5 B2: stale marker destroyed")
+
+  -- Path 3: missing hero coordinates -> returns nil cleanly
+  local savedHeroLoc = heroLoc
+  heroLoc = nil
+  eq(bindGame:GuestSpawnPoint(1001, { seatId = 2 }), nil, "Round 5 B2: missing hero coords returns nil")
+  heroLoc = savedHeroLoc
+
+  -- Path 4: outside-disk walkable -> places spawn marker cleanly OUTSIDE door 421119 disk!
+  wallOutside = false
+  rom.game.SessionState.MapLoads = 12
+  local j4 = { seatId = 2 }
+  local m4 = bindGame:GuestSpawnPoint(1001, j4)
+  ok(type(m4) == "number" and markers[m4] ~= nil, "Round 5 B2: walkable outside-disk spawns marker")
+  local d4 = math.sqrt((markers[m4].X - centerX) ^ 2 + (markers[m4].Y - centerY) ^ 2)
+  ok(d4 >= exclR - 1e-6, ("Round 5 B2: marker outside door 421119 disk (d=%.1f >= %.1f)"):format(d4, exclR))
+
   ok(navGame:SeatNavFallbackLine():find("seatNavFallbacks total=", 1, true) ~= nil, "SeatNavFallbackLine exposes fallback summary")
   rom = prevRom
 end)
@@ -929,14 +1063,17 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
     end
   end)
 
-  -- Case 3: Parent resumes BEFORE child (parent waits 0.01, child waits 0.02) — zero leak after parent exits!
-  runSchedulerScenario("P-S1.3 parent-resumes-before-child", function(gs, cpS)
+  -- Case 3: Parent resumes & exits BEFORE child (parent waits 0.01, child waits 0.02):
+  --   * While yielded, external ticks see realRun (0 leak).
+  --   * After parent exits normally, surviving child STILL keeps its isolated view (true, true, true)!
+  --   * Once last child finishes, hooks uninstall and realRun is intact.
+  runSchedulerScenario("P-S1.3 parent-exits-before-surviving-child", function(gs, cpS)
     local seenParent = false
-    local childFinished = false
+    local seenChildAfterParentExit = false
     gs.DeathPresentation = function()
       gs.thread(function()
         gs.waitUnmodified(0.02)
-        childFinished = true
+        seenChildAfterParentExit = gs.CurrentRun.Cleared == true and gs.GameState.ReachedTrueEnding == true
       end)
       gs.wait(0.01)
       seenParent = gs.CurrentRun.Cleared == true and gs.GameState.ReachedTrueEnding == true
@@ -944,9 +1081,104 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
     CutscenePlay.update(cpS, gs, { id = 13, cue = { op = "death", cleared = true, trueEnding = true } }, 1, function() end, 1)
     return function()
       eq(seenParent, true)
-      eq(childFinished, true)
+      eq(seenChildAfterParentExit, true, "Round 5 S1: surviving child retains isolated view after parent exits")
     end
   end)
+
+  -- Round 5 S1 Counterexample 1: External replacement of g.CurrentRun during ordinary wait() is retained!
+  do
+    local runOld = { id = "old", Cleared = false }
+    local runNew = { id = "new", Cleared = false }
+    local waitCo = nil
+    local gRep = {
+      CurrentRun = runOld,
+      wait = function() waitCo = coroutine.running(); coroutine.yield() end,
+    }
+    local co = coroutine.create(function()
+      UiHelper.runWithScopedGlobals(gRep, { CurrentRun = UiHelper.readOnlyProxy(runOld, { Cleared = true }) }, {}, function()
+        eq(gRep.CurrentRun.Cleared, true)
+        gRep.wait(0.1)
+        eq(gRep.CurrentRun.Cleared, true)
+      end)
+    end)
+    assert(coroutine.resume(co))
+    eq(gRep.CurrentRun, runOld, "restored to runOld while yielded")
+    gRep.CurrentRun = runNew -- external code replaces CurrentRun during wait!
+    assert(coroutine.resume(waitCo))
+    eq(gRep.CurrentRun, runNew, "Round 5 S1: external CurrentRun replacement during wait() is retained!")
+  end
+
+  -- Round 5 S1 Counterexample 2: Same-coroutine 2-layer nested runWithScopedGlobals + killTaggedThreads:
+  --   * While yielded, execStack == 0 so g.CurrentRun.tick = 1 writes directly to realRun (not proxy!).
+  --   * killTaggedThreads("KillNest") immediately tears down BOTH outer & inner hooks (g.wait == origWait).
+  do
+    local realRun = { id = "real", tick = 0 }
+    local origWait = function() coroutine.yield() end
+    local origKill = function() end
+    local gNest = {
+      CurrentRun = realRun,
+      wait = origWait,
+      killTaggedThreads = origKill,
+    }
+    local co = coroutine.create(function()
+      UiHelper.runWithScopedGlobals(gNest, { CurrentRun = UiHelper.readOnlyProxy(realRun, { layer = 1 }) }, {}, function()
+        UiHelper.runWithScopedGlobals(gNest, { CurrentRun = UiHelper.readOnlyProxy(realRun, { layer = 2 }) }, {}, function()
+          eq(gNest.CurrentRun.layer, 2)
+          gNest.wait(0.1, "KillNest")
+        end)
+      end)
+    end)
+    assert(coroutine.resume(co))
+    eq(gNest.CurrentRun, realRun, "Round 5 S1: 2-layer nested wait empties execStack cleanly")
+    gNest.CurrentRun.tick = 1
+    eq(realRun.tick, 1, "Round 5 S1: external write lands on realRun while nested coroutine is suspended")
+    gNest.killTaggedThreads("KillNest")
+    eq(gNest.wait, origWait, "Round 5 S1: killTaggedThreads restores original g.wait (waitHooks == 0)")
+    eq(gNest.killTaggedThreads, origKill, "Round 5 S1: killTaggedThreads itself cleanly unhooked")
+    eq(gNest.CurrentRun, realRun)
+  end
+
+  -- Round 5 S1 Counterexample 4: UiHelper.readOnlyProxy Lua 5.2 concrete table semantics
+  do
+    local base = { flag = false, n = { x = 1 }, arr = { { v = 10 }, { v = 20 } } }
+    local proxy = UiHelper.readOnlyProxy(base, { extra = true })
+    eq(proxy.flag, false, "Round 5 S1: false boolean preserved (not nil)")
+    ok(next(proxy) ~= nil, "Round 5 S1: next(proxy) non-nil")
+    local pCount, iCount = 0, 0
+    for _ in pairs(proxy) do pCount = pCount + 1 end
+    for _ in ipairs(proxy.arr) do iCount = iCount + 1 end
+    ok(pCount >= 4, "Round 5 S1: pairs(proxy) iterates all keys")
+    eq(iCount, 2, "Round 5 S1: ipairs(proxy.arr) iterates all elements")
+    eq(#proxy.arr, 2)
+    proxy.n.x = 99
+    table.insert(proxy.arr, { v = 30 })
+    eq(base.n.x, 1, "Round 5 S1: deep write proxy.n.x never leaks into base.n.x")
+    eq(#base.arr, 2, "Round 5 S1: table.insert never leaks into base.arr")
+  end
+
+  -- Round 5 S1 Counterexample 5: DeathPresentation never writes AllowAnyFire (neither during play nor cleanup)
+  do
+    local allowAnyFireWrites = 0
+    local gFire = {
+      CurrentRun = { Hero = { ObjectId = 40000 }, Cleared = false, CurrentRoom = { RoomSetName = "F" } },
+      GameState = { ReachedTrueEnding = false },
+      SetThingProperty = function(args)
+        if type(args) == "table" and args.Property == "AllowAnyFire" then
+          allowAnyFireWrites = allowAnyFireWrites + 1
+        end
+      end,
+      DeathPresentation = function()
+        gFire.SetThingProperty({ Property = "AllowAnyFire", Value = false, DestinationId = 40000 })
+      end,
+      FadeIn = function() end,
+      ShowCombatUI = function() end,
+      thread = function(fn) fn() end,
+    }
+    local cpFire = CutscenePlay.new()
+    CutscenePlay.update(cpFire, gFire, { id = 99, cue = { op = "death", cleared = false } }, 1, function() end, 1)
+    CutscenePlay.cancel(cpFire, gFire, "done")
+    eq(allowAnyFireWrites, 0, "Round 5 S1: zero AllowAnyFire writes during DeathPresentation playback and cleanup")
+  end
 
   -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.
   runSchedulerScenario("P-S1.4 error-and-cancel-exit", function(gs, cpS)

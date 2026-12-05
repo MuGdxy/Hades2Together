@@ -36,8 +36,10 @@ local function envOf(g)
       activeCount = {}, -- fnName -> integer
       saved = {}, -- fnName -> { prev = fn, wrapper = fn } (standalone mode)
       installed = {}, -- fnName -> true (Hooks registry mode)
+      liveScopes = {}, -- scope -> true (for lazy dead-coroutine reaping & killTaggedThreads cleanup)
+      coTags = setmetatable({}, { __mode = "k" }), -- coroutine -> { [tag] = true }
       execStack = {}, -- LIFO active execution frames for scoped global views
-      origGlobals = {}, -- key -> { value = origVal, refs = integer }
+      savedGlobals = {}, -- key -> savedVal (populated ONLY while #execStack > 0; cleared at 0)
     }
     ENVS[g] = st
   end
@@ -119,13 +121,183 @@ end
 
 -- --------------------------------------------------- coroutine-scoped hooks
 
+local NIL_SAVED = {}
+local MAIN_CO_KEY = {}
+
+local function currentCoKey()
+  return coroutine.running() or MAIN_CO_KEY
+end
+
+local function applyExecStack(st, g)
+  local stack = st.execStack
+  local saved = st.savedGlobals
+  if #stack == 0 then
+    -- Stack 1 -> 0: immediately restore exact originals and clear savedGlobals
+    -- so external replacements during wait() are never overwritten and killed
+    -- threads leave zero pinned references.
+    for k, origVal in pairs(saved) do
+      rawset(g, k, origVal == NIL_SAVED and nil or origVal)
+      saved[k] = nil
+    end
+    return
+  end
+  local activeKeys = {}
+  for i = 1, #stack do
+    for k in pairs(stack[i].views) do
+      activeKeys[k] = true
+    end
+  end
+  -- Restore any key no longer overlaid by any frame in execStack.
+  for k, origVal in pairs(saved) do
+    if not activeKeys[k] then
+      rawset(g, k, origVal == NIL_SAVED and nil or origVal)
+      saved[k] = nil
+    end
+  end
+  -- Grab fresh current values for newly overlaid keys (0 -> 1 transition),
+  -- then apply the topmost frame's view for every active key.
+  for k in pairs(activeKeys) do
+    if saved[k] == nil then
+      local cur = rawget(g, k)
+      saved[k] = (cur == nil) and NIL_SAVED or cur
+    end
+    for i = #stack, 1, -1 do
+      local v = stack[i].views[k]
+      if v ~= nil then
+        rawset(g, k, v)
+        break
+      end
+    end
+  end
+end
+
+local function pushExecFrame(st, g, coKey, views, scopeTag)
+  st.execStack[#st.execStack + 1] = { co = coKey, views = views, scope = scopeTag }
+  applyExecStack(st, g)
+end
+
+local function popExecFrame(st, g, coKey, scopeTag)
+  local stack = st.execStack
+  for i = #stack, 1, -1 do
+    local f = stack[i]
+    if f.co == coKey and (scopeTag == nil or f.scope == scopeTag) then
+      table.remove(stack, i)
+      applyExecStack(st, g)
+      return f
+    end
+  end
+  return nil
+end
+
+-- Pops ALL frames belonging to `coKey` (preserving bottom-to-top order in the
+-- returned array) so nested scopes on the same coroutine empty execStack cleanly
+-- across every wait* yield.
+local function popAllExecFramesForCo(st, g, coKey)
+  local stack = st.execStack
+  local removed = {}
+  local i = 1
+  while i <= #stack do
+    if stack[i].co == coKey then
+      removed[#removed + 1] = table.remove(stack, i)
+    else
+      i = i + 1
+    end
+  end
+  if #removed > 0 then
+    applyExecStack(st, g)
+  end
+  return removed
+end
+
+local function purgeScopeExecFrames(st, g, scopeTag)
+  if not scopeTag then return end
+  scopeTag.released = true
+  local stack = st.execStack
+  local changed = false
+  for i = #stack, 1, -1 do
+    if stack[i].scope == scopeTag then
+      table.remove(stack, i)
+      changed = true
+    end
+  end
+  if changed then
+    applyExecStack(st, g)
+  end
+end
+
+local function reapDeadScopes(st, g)
+  local toRelease = nil
+  for scope in pairs(st.liveScopes) do
+    if scope.cancelled then
+      toRelease = toRelease or {}
+      toRelease[#toRelease + 1] = scope
+    elseif not scope.hasMain then
+      local anyAlive = false
+      for co in pairs(scope.coroutines) do
+        if type(co) == "thread" and coroutine.status(co) ~= "dead" then
+          anyAlive = true
+        else
+          scope.coroutines[co] = nil
+        end
+      end
+      if not anyAlive then
+        toRelease = toRelease or {}
+        toRelease[#toRelease + 1] = scope
+      end
+    end
+  end
+  if toRelease then
+    for _, scope in ipairs(toRelease) do
+      UiHelper.releaseScope(g, scope)
+    end
+  end
+end
+
+local function cancelScopesByTag(st, g, tag)
+  if type(tag) ~= "string" or tag == "" then return end
+  local killedCos = {}
+  for co, tags in pairs(st.coTags) do
+    if type(tags) == "table" and tags[tag] then
+      killedCos[co] = true
+      tags[tag] = nil
+    end
+  end
+  local toCancel = {}
+  for scope in pairs(st.liveScopes) do
+    if scope.tags and scope.tags[tag] then
+      toCancel[scope] = true
+    else
+      for co in pairs(killedCos) do
+        if scope.coroutines[co] then
+          toCancel[scope] = true
+          break
+        end
+      end
+    end
+  end
+  for co in pairs(killedCos) do
+    popAllExecFramesForCo(st, g, co)
+  end
+  for scope in pairs(toCancel) do
+    UiHelper.cancelScope(g, scope)
+  end
+end
+
 local function currentScope(st)
   local co = coroutine.running()
   if co then return st.scopes[co] end
   return st.mainScope
 end
 
-local function makeHookFn(st, name)
+local function makeHookFn(st, g, name)
+  if name == "killTaggedThreads" then
+    return function(nextFn, tag, ...)
+      local res = table.pack(nextFn(tag, ...))
+      cancelScopesByTag(st, g, tag)
+      reapDeadScopes(st, g)
+      return table.unpack(res, 1, res.n)
+    end
+  end
   if name == "thread" then
     return function(nextFn, fn, ...)
       local scope = currentScope(st)
@@ -137,6 +309,9 @@ local function makeHookFn(st, name)
         if type(handler) == "function" then return handler(nextFn, fn, ...) end
         return nextFn(fn, ...)
       end
+      -- Track child lifetime on scope so surviving child threads retain their
+      -- scoped hooks/views even if the parent coroutine exits first.
+      scope.liveCount = (scope.liveCount or 1) + 1
       local child = function(...)
         local co = coroutine.running()
         local prev
@@ -150,12 +325,28 @@ local function makeHookFn(st, name)
           st.scopes[co] = prev
           scope.coroutines[co] = nil
         end
+        scope.liveCount = math.max(0, (scope.liveCount or 1) - 1)
+        if scope.liveCount == 0 and scope.autoRelease then
+          UiHelper.releaseScope(g, scope)
+        end
         if not ok and err ~= CANCEL_SENTINEL then error(err, 0) end
       end
       if type(handler) == "function" then
-        return handler(nextFn, child, ...)
+        local okSpawn, resSpawn = pcall(handler, nextFn, child, ...)
+        if not okSpawn then
+          scope.liveCount = math.max(0, (scope.liveCount or 1) - 1)
+          if scope.liveCount == 0 and scope.autoRelease then UiHelper.releaseScope(g, scope) end
+          error(resSpawn, 0)
+        end
+        return resSpawn
       end
-      return nextFn(child, ...)
+      local okSpawn, resSpawn = pcall(nextFn, child, ...)
+      if not okSpawn then
+        scope.liveCount = math.max(0, (scope.liveCount or 1) - 1)
+        if scope.liveCount == 0 and scope.autoRelease then UiHelper.releaseScope(g, scope) end
+        error(resSpawn, 0)
+      end
+      return resSpawn
     end
   end
   return function(nextFn, ...)
@@ -173,7 +364,7 @@ local function retainHook(st, g, name)
   st.activeCount[name] = n
   if n > 1 then return end
   if type(g[name]) ~= "function" then return end
-  local hookFn = makeHookFn(st, name)
+  local hookFn = makeHookFn(st, g, name)
   if st.reg then
     Hooks.set(st.reg, g, name, UiHelper.HOOK_OWNER, hookFn, UiHelper.HOOK_PRIORITY)
     st.installed[name] = true
@@ -210,20 +401,31 @@ function UiHelper.newScope(overrides)
   return {
     overrides = overrides or {},
     coroutines = setmetatable({}, { __mode = "k" }),
+    tags = {},
+    liveCount = 0,
+    hasMain = false,
+    autoRelease = false,
     cancelled = false,
     retained = false,
     retainedNames = nil,
+    onRelease = nil,
   }
 end
 
 function UiHelper.retainScope(g, scope)
   if scope.retained then return end
   local st = envOf(g)
-  local names = {}
-  for name in pairs(scope.overrides) do names[#names + 1] = name end
-  if scope.overrides.thread == nil then names[#names + 1] = "thread" end
+  reapDeadScopes(st, g)
+  local names, seen = {}, {}
+  local function addName(n)
+    if not seen[n] then seen[n] = true; names[#names + 1] = n end
+  end
+  for name in pairs(scope.overrides) do addName(name) end
+  if scope.overrides.thread == nil then addName("thread") end
+  if type(g.killTaggedThreads) == "function" then addName("killTaggedThreads") end
   scope.retained = true
   scope.retainedNames = names
+  st.liveScopes[scope] = true
   for _, name in ipairs(names) do retainHook(st, g, name) end
 end
 
@@ -231,19 +433,40 @@ function UiHelper.releaseScope(g, scope)
   if not scope or not scope.retained then return end
   scope.retained = false
   local st = envOf(g)
+  st.liveScopes[scope] = nil
+  if type(scope.onRelease) == "function" then
+    local cb = scope.onRelease
+    scope.onRelease = nil
+    pcall(cb)
+  end
   for co in pairs(scope.coroutines) do
     if st.scopes[co] == scope then st.scopes[co] = nil end
     scope.coroutines[co] = nil
   end
   if st.mainScope == scope then st.mainScope = nil end
+  scope.hasMain = false
   for _, name in ipairs(scope.retainedNames or {}) do releaseHook(st, g, name) end
   scope.retainedNames = nil
+end
+
+function UiHelper.reapDeadScopes(g)
+  if type(g) ~= "table" then return end
+  reapDeadScopes(envOf(g), g)
+end
+
+function UiHelper.tagCoroutine(g, co, tag)
+  if type(g) ~= "table" or type(co) ~= "thread" or type(tag) ~= "string" or tag == "" then return end
+  local st = envOf(g)
+  st.coTags[co] = st.coTags[co] or {}
+  st.coTags[co][tag] = true
 end
 
 -- Executes fn(...) synchronously inside a coroutine-scoped hook context.
 function UiHelper.runScoped(g, overrides, fn, ...)
   local st = envOf(g)
   local scope = UiHelper.newScope(overrides)
+  scope.autoRelease = true
+  scope.liveCount = 1
   UiHelper.retainScope(g, scope)
   local co = coroutine.running()
   local prev
@@ -254,15 +477,20 @@ function UiHelper.runScoped(g, overrides, fn, ...)
   else
     prev = st.mainScope
     st.mainScope = scope
+    scope.hasMain = true
   end
   local res = table.pack(pcall(fn, ...))
   if co then
-    st.scopes[co] = prev
+    if st.scopes[co] == scope then st.scopes[co] = prev end
     scope.coroutines[co] = nil
   else
-    st.mainScope = prev
+    if st.mainScope == scope then st.mainScope = prev end
+    scope.hasMain = false
   end
-  UiHelper.releaseScope(g, scope)
+  scope.liveCount = math.max(0, (scope.liveCount or 1) - 1)
+  if scope.liveCount == 0 or scope.cancelled then
+    UiHelper.releaseScope(g, scope)
+  end
   if not res[1] then
     if res[2] == CANCEL_SENTINEL then return false, CANCEL_SENTINEL end
     return false, res[2]
@@ -319,97 +547,26 @@ function UiHelper.cancelScope(g, scope)
 end
 
 -- Executes fn(...) inside a coroutine-scoped hook context AND overlays
--- read-only proxy views onto specified keys of `g` ONLY while the scoped
--- coroutine (or its child threads) is actively executing.
+-- isolated concrete view tables onto specified keys of `g` ONLY while the
+-- scoped coroutine (or its surviving child threads) is actively executing.
 --
--- Maintains a per-environment LIFO active execution frame stack `execStack`:
---   * Entering a coroutine body pushes `{ co, views, scope }` and syncs `g`.
---   * Before any engine yield (wait / waitUnmodified / waitScreenTime / waitUntil),
---     only the yielding coroutine's frame is popped and `g` is re-synced to the
---     new top (so if a synchronous child thread yields inside `g.thread()`, the
---     parent frame remains on top and keeps its views; when the parent also
---     yields, the stack empties and exact original globals are restored with
---     zero frames leaked to other code).
---   * Resuming from wait* pushes `{ co, views, scope }` back (unless scope ended).
---   * Return, error, or cancellation pops the coroutine frame and purges the scope.
+-- Lifecycle invariants (Lua 5.2 safe, D136 S1 / F-R3-1):
+--   1. `savedGlobals` is grabbed freshly on stack 0 -> 1 and restored+cleared
+--      immediately on stack 1 -> 0 (including every wait* yield), so external
+--      replacements of globals during wait() are 100% preserved and killed
+--      coroutines leave zero pinned references or proxy leaks.
+--   2. Before any wait* yield, ALL frames belonging to the yielding coroutine
+--      (across arbitrarily nested scopes) are popped together and re-pushed in
+--      original order upon resume.
+--   3. Surviving child threads spawned via g.thread keep their isolated views
+--      until the last child completes (liveCount == 0) or the scope is cancelled
+--      / killed via killTaggedThreads.
 local YIELD_WAIT_FNS = { "wait", "waitUnmodified", "waitScreenTime", "waitUntil" }
-local MAIN_CO_KEY = {}
-
-local function currentCoKey()
-  return coroutine.running() or MAIN_CO_KEY
-end
-
-local function syncScopedGlobals(st, g)
-  local stack = st.execStack
-  local orig = st.origGlobals
-  for k, entry in pairs(orig) do
-    local val = entry.value
-    for i = #stack, 1, -1 do
-      local v = stack[i].views[k]
-      if v ~= nil then
-        val = v
-        break
-      end
-    end
-    rawset(g, k, val)
-  end
-end
-
-local function pushExecFrame(st, g, coKey, views, scopeTag)
-  st.execStack[#st.execStack + 1] = { co = coKey, views = views, scope = scopeTag }
-  syncScopedGlobals(st, g)
-end
-
-local function popExecFrame(st, g, coKey, scopeTag)
-  local stack = st.execStack
-  for i = #stack, 1, -1 do
-    local f = stack[i]
-    if f.co == coKey and (scopeTag == nil or f.scope == scopeTag) then
-      table.remove(stack, i)
-      syncScopedGlobals(st, g)
-      return f
-    end
-  end
-  return nil
-end
 
 function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
   local st = envOf(g)
   local views = type(globalViews) == "table" and globalViews or {}
-  local keys = {}
-  for k in pairs(views) do
-    keys[#keys + 1] = k
-    local entry = st.origGlobals[k]
-    if not entry then
-      st.origGlobals[k] = { value = rawget(g, k), refs = 1 }
-    else
-      entry.refs = entry.refs + 1
-    end
-  end
-
   local scopeTag = { released = false }
-
-  local function purgeScope()
-    if scopeTag.released then return end
-    scopeTag.released = true
-    local stack = st.execStack
-    for i = #stack, 1, -1 do
-      if stack[i].scope == scopeTag then
-        table.remove(stack, i)
-      end
-    end
-    for _, k in ipairs(keys) do
-      local entry = st.origGlobals[k]
-      if entry then
-        entry.refs = entry.refs - 1
-        if entry.refs <= 0 then
-          rawset(g, k, entry.value)
-          st.origGlobals[k] = nil
-        end
-      end
-    end
-    syncScopedGlobals(st, g)
-  end
 
   local merged = {}
   for k, v in pairs(overrides or {}) do merged[k] = v end
@@ -417,17 +574,32 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
   for _, waitName in ipairs(YIELD_WAIT_FNS) do
     local inner = merged[waitName]
     if inner ~= false then
-      merged[waitName] = function(nextFn, ...)
+      merged[waitName] = function(nextFn, a1, a2, ...)
         local co = currentCoKey()
-        local popped = popExecFrame(st, g, co, scopeTag)
+        local rawCo = coroutine.running()
+        local tag = type(a2) == "string" and a2 ~= "" and a2 or nil
+        if rawCo and tag then
+          st.coTags[rawCo] = st.coTags[rawCo] or {}
+          st.coTags[rawCo][tag] = true
+        end
+        local suspended = popAllExecFramesForCo(st, g, co)
         local res
         if type(inner) == "function" then
-          res = table.pack(pcall(inner, nextFn, ...))
+          res = table.pack(pcall(inner, nextFn, a1, a2, ...))
         else
-          res = table.pack(pcall(nextFn, ...))
+          res = table.pack(pcall(nextFn, a1, a2, ...))
         end
-        if popped and not scopeTag.released then
-          pushExecFrame(st, g, co, views, scopeTag)
+        if rawCo and tag and st.coTags[rawCo] then
+          st.coTags[rawCo][tag] = nil
+        end
+        for i = 1, #suspended do
+          local f = suspended[i]
+          if not f.scope.released then
+            st.execStack[#st.execStack + 1] = f
+          end
+        end
+        if #suspended > 0 then
+          applyExecStack(st, g)
         end
         if not res[1] then error(res[2], 0) end
         return table.unpack(res, 2, res.n)
@@ -458,40 +630,81 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
     end
   end
 
+  local scope = UiHelper.newScope(merged)
+  scope.autoRelease = true
+  scope.liveCount = 1
+  scope.onRelease = function()
+    purgeScopeExecFrames(st, g, scopeTag)
+  end
+  UiHelper.retainScope(g, scope)
+  local co = coroutine.running()
+  local prev
+  if co then
+    prev = st.scopes[co]
+    st.scopes[co] = scope
+    scope.coroutines[co] = true
+  else
+    prev = st.mainScope
+    st.mainScope = scope
+    scope.hasMain = true
+  end
+
   local runArgs = table.pack(...)
-  local ok, res = UiHelper.runScoped(g, merged, function()
-    local co = currentCoKey()
-    pushExecFrame(st, g, co, views, scopeTag)
-    local callRes = table.pack(pcall(fn, table.unpack(runArgs, 1, runArgs.n)))
-    popExecFrame(st, g, co, scopeTag)
-    purgeScope()
-    if not callRes[1] then error(callRes[2], 0) end
-    return table.unpack(callRes, 2, callRes.n)
-  end)
-  purgeScope()
-  return ok, res
+  local coK = currentCoKey()
+  pushExecFrame(st, g, coK, views, scopeTag)
+  local res = table.pack(pcall(fn, table.unpack(runArgs, 1, runArgs.n)))
+  popExecFrame(st, g, coK, scopeTag)
+
+  if co then
+    if st.scopes[co] == scope then st.scopes[co] = prev end
+    scope.coroutines[co] = nil
+  else
+    if st.mainScope == scope then st.mainScope = prev end
+    scope.hasMain = false
+  end
+  scope.liveCount = math.max(0, (scope.liveCount or 1) - 1)
+  if scope.liveCount == 0 or scope.cancelled then
+    UiHelper.releaseScope(g, scope)
+  end
+
+  if not res[1] then
+    if res[2] == CANCEL_SENTINEL then return false, CANCEL_SENTINEL end
+    return false, res[2]
+  end
+  return true, table.unpack(res, 2, res.n)
 end
 
--- Read-only proxy helper: reads from `overrides` first, falls back to `base`,
--- and isolates ALL writes (including nil assignments) into a local scratch
--- table via __newindex so `base` is never mutated.
+-- Concrete deep copy (cycle-safe) so Lua 5.2 next(), pairs(), ipairs(), #,
+-- table.insert, false booleans, and deep writes all behave 100% natively with
+-- zero mutation of `base` (D136 S1 / F-R3-1).
+local function deepCopyTable(val, seen)
+  if type(val) ~= "table" then return val end
+  if seen[val] then return seen[val] end
+  local copy = {}
+  seen[val] = copy
+  for k, v in pairs(val) do
+    copy[deepCopyTable(k, seen)] = deepCopyTable(v, seen)
+  end
+  return copy
+end
+
 function UiHelper.readOnlyProxy(base, overrides)
-  local scratch = {}
-  local NIL_SENTINEL = {}
-  for k, v in pairs(overrides or {}) do scratch[k] = v end
-  return setmetatable({}, {
-    __index = function(_, k)
-      local sv = scratch[k]
-      if sv ~= nil then
-        if sv == NIL_SENTINEL then return nil end
-        return sv
+  local seen = {}
+  local out = {}
+  if type(base) == "table" then
+    seen[base] = out
+    for k, v in pairs(base) do
+      if not (type(overrides) == "table" and overrides[k] ~= nil) then
+        out[k] = deepCopyTable(v, seen)
       end
-      return type(base) == "table" and base[k] or nil
-    end,
-    __newindex = function(_, k, v)
-      scratch[k] = (v == nil) and NIL_SENTINEL or v
-    end,
-  })
+    end
+  end
+  if type(overrides) == "table" then
+    for k, v in pairs(overrides) do
+      out[k] = type(v) == "table" and deepCopyTable(v, {}) or v
+    end
+  end
+  return out
 end
 
 -- SetConfigOption guard that lets runtime presentation options pass while

@@ -11,11 +11,11 @@
 1. **解析顺序（Precedence）**：调用侧显式传入 `opts.<param>` → 运行时 `config.<key>`（支持热重载 `CONFIG_KEYS.reload`）→ `Config.SCHEMA.<key>.default`。
 2. **自动边界校验与钳位（Clamping & Validation）**：
    - `Config.resolve(cfg, key, override)` 自动过滤 `NaN`/`±Inf`/非数值（回落到 `default`），对 `integer = true` 参数取整，并严格钳位至 `[min, max]`，同时返回 `(value, clamped, reason)`；
-   - `Config.validate(cfg)` 扫描全部 121 项 Schema 参数，返回结构化 `{ ok, checked, issues, clamped }` 报告；
+   - `Config.validate(cfg)` 扫描全部 122 项 Schema 参数，返回结构化 `{ ok, checked, issues, clamped }` 报告；
    - `SCHEMA`、`validate`、`resolve`、`KEYS` 均挂载在 `config` 的 metatable `__index` 上，确保 `pairs(config)` 仅遍历真实配置字段。
-3. **分组统计（6 Groups · 121 Parameters）**：
+3. **分组统计（6 Groups · 122 Parameters）**：
    - **Group 1 — `nav_scatter`**（15 项）：局部连通域 Flood-Fill、障碍距离场 SDF、带约束二次散射优化、动态避障与末段单调切线进近；
-   - **Group 2 — `seat_nav`**（19 项）：引擎窄适配、三级房间级缓存、活跃 `AutoActivate` 切图门排斥/出盘搜索、编队/入口/出口集结散射参数与权威闭环寻路控制；
+   - **Group 2 — `seat_nav`**（20 项）：引擎窄适配、三级房间级缓存、活跃 `AutoActivate` 切图门排斥/出盘搜索、编队/入口/出口集结散射参数与权威闭环寻路控制；
    - **Group 3 — `own_seat`**（17 项）：客机本地预测对账、历史/样本容量、受击瞬移窗口与 60 Hz 暂停闭环物理跟踪；
    - **Group 4 — `authority_obs`**（19 项）：十字路状态流控速率与突发桶参数、O(1) 环形缓冲日志容量、服务端连接/请求/步长控制、屏障显式轮询间隔与兜底环形缓冲容量；
    - **Group 5 — `agent_bridge`**（14 项）：AgentBridge 观测/输入轮询周期、视口半宽高、队友状态/交互判定阈值、外部 AI 失活宽限、快照/事件容量上限及全房 A\* 地形网格/雷达参数；
@@ -45,7 +45,7 @@
 
 ---
 
-## Group 2: `seat_nav`（引擎窄适配 + 三级缓存 + 闭环巡航，19 项）
+## Group 2: `seat_nav`（引擎窄适配 + 三级缓存 + 闭环巡航，20 项）
 
 | Key | Default | Range `[min, max]` | Unit | 模块 / Module | 物理/数学意义与调参影响 / Meaning & Tuning Impact |
 | --- | --- | --- | --- | --- | --- |
@@ -68,6 +68,7 @@
 | `seatNavExitGatherMaxRadiusPx` | `240` | `[96, 600]` | `px` | `src/hack/exit_door.lua` | 出口门前多席集结散射的最大半径。 |
 | `seatNavExitGatherWalkMaxDistPx` | `450` | `[120, 1200]` | `px` | `src/hack/exit_door.lua` | 出口门前集结允许步行趋近的最大距离，超过该距离直接走安全 `TeleportAction`。 |
 | `seatNavExitGatherTimeoutSec` | `1.5` | `[0.3, 10.0]` | `s` | `src/hack/exit_door.lua` | 出口门前集结单席步行超时上限，超时自动安全传送落位。 |
+| `seatNavResidualTurnTolDeg` | `25.0` | `[2.0, 90.0]` | `deg` | `src/hack/seat_nav.lua` | 末段曲线进近结束后的残余朝向角容差，仅当偏角超过此值时才执行收尾 `SetAngle` 精修。 |
 
 ---
 

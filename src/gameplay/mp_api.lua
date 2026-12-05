@@ -290,6 +290,24 @@ function MpApi.newClientGateway(getClient, fallbackBucket)
     return client
   end
 
+  local function requireMsgType(action, msg, allowed)
+    local t = type(msg) == "table" and msg.t or nil
+    if type(t) ~= "string" or not allowed[t] then
+      Fallback.record(bucket, "mp_api_invalid_message",
+        ("action=%s t=%s"):format(tostring(action), tostring(t or type(msg))))
+      return nil, ("mp_api: invalid message type for %s (got %s)"):format(
+        tostring(action), tostring(t or type(msg)))
+    end
+    return msg
+  end
+
+  local TALK_LOCAL_TYPES = { talkEffect = true, talkDone = true }
+  local SEAT_UPLINK_TYPES = { seatDelta = true, seatCommit = true }
+  local HUB_MERGE_READY_TYPES = { hubMergeReady = true }
+  local HUB_RECEIPT_TYPES = { hubAck = true, hubNack = true }
+  local HUB_POS_TYPES = { hubPos = true }
+  local HUB_CHECK_TYPES = { hubCheck = true }
+
   local handlers = {
     _scope = "client",
     exitVote = {
@@ -331,9 +349,11 @@ function MpApi.newClientGateway(getClient, fallbackBucket)
         return c:talk("cancel")
       end,
       localMessage = function(msg)
+        local okMsg, msgErr = requireMsgType("dialogueSync.localMessage", msg, TALK_LOCAL_TYPES)
+        if not okMsg then return nil, msgErr end
         local c, err = joinedClient()
         if not c then return nil, err end
-        return c:sendLocal(msg)
+        return c:sendLocal(okMsg)
       end,
     },
     boonChoice = {
@@ -352,9 +372,11 @@ function MpApi.newClientGateway(getClient, fallbackBucket)
     },
     seatUplink = {
       message = function(msg)
+        local okMsg, msgErr = requireMsgType("seatUplink.message", msg, SEAT_UPLINK_TYPES)
+        if not okMsg then return nil, msgErr end
         local c, err = joinedClient()
         if not c then return nil, err end
-        return c:sendLocal(msg)
+        return c:sendLocal(okMsg)
       end,
     },
     cutsceneBarrier = {
@@ -406,39 +428,32 @@ function MpApi.newClientGateway(getClient, fallbackBucket)
         return c:hubDepart(kind, door, map, x, y, reach)
       end,
       mergeReady = function(msg)
+        local okMsg, msgErr = requireMsgType("hubMerge.mergeReady", msg, HUB_MERGE_READY_TYPES)
+        if not okMsg then return nil, msgErr end
         local c, err = joinedClient()
         if not c then return nil, err end
-        return c:sendLocal(msg)
+        return c:sendLocal(okMsg)
       end,
       receipt = function(msg)
-        if type(msg) ~= "table" or (msg.t ~= "hubAck" and msg.t ~= "hubNack") then
-          Fallback.record(bucket, "mp_api_hub_invalid_message",
-            "action=receipt t=" .. tostring(type(msg) == "table" and msg.t or msg))
-          return nil, "invalid hub receipt message"
-        end
+        local okMsg, msgErr = requireMsgType("hubMerge.receipt", msg, HUB_RECEIPT_TYPES)
+        if not okMsg then return nil, msgErr end
         local c, err = joinedClient()
         if not c then return nil, err end
-        return c:hubReceipt(msg)
+        return c:hubReceipt(okMsg)
       end,
       position = function(msg)
-        if type(msg) ~= "table" or msg.t ~= "hubPos" then
-          Fallback.record(bucket, "mp_api_hub_invalid_message",
-            "action=position t=" .. tostring(type(msg) == "table" and msg.t or msg))
-          return nil, "invalid hub position message"
-        end
+        local okMsg, msgErr = requireMsgType("hubMerge.position", msg, HUB_POS_TYPES)
+        if not okMsg then return nil, msgErr end
         local c, err = joinedClient()
         if not c then return nil, err end
-        return c:hubReceipt(msg)
+        return c:hubReceipt(okMsg)
       end,
       check = function(msg)
-        if type(msg) ~= "table" or msg.t ~= "hubCheck" then
-          Fallback.record(bucket, "mp_api_hub_invalid_message",
-            "action=check t=" .. tostring(type(msg) == "table" and msg.t or msg))
-          return nil, "invalid hub check message"
-        end
+        local okMsg, msgErr = requireMsgType("hubMerge.check", msg, HUB_CHECK_TYPES)
+        if not okMsg then return nil, msgErr end
         local c, err = joinedClient()
         if not c then return nil, err end
-        return c:hubReceipt(msg)
+        return c:hubReceipt(okMsg)
       end,
     },
     fallbacks = {

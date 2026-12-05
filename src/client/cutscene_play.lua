@@ -236,6 +236,7 @@ local function destroyTaskResources(g, task)
     if task.tag then pcall(g.killTaggedThreads, task.tag) end
     if task.childTag then pcall(g.killTaggedThreads, task.childTag) end
   end
+  UiHelper.reapDeadScopes(g)
   if type(g.StopSound) == "function" then
     for _, sid in ipairs(task.soundIds or {}) do
       pcall(g.StopSound, { Id = sid, Duration = 0 })
@@ -368,6 +369,22 @@ local function guardNilTarget(nextFn, args, ...)
   return nextFn(args, ...)
 end
 
+-- D136 S1: visual presentation playback must never mutate hero firing or
+-- movement control properties (AllowAnyFire / AllowMovement / CanMove).
+local FORBIDDEN_VISUAL_THING_PROPS = {
+  AllowAnyFire = true,
+  AllowMovement = true,
+  CanMove = true,
+}
+
+local function guardVisualThingProperty(nextFn, args, ...)
+  if not hasTarget(args) then return nil end
+  if type(args) == "table" and FORBIDDEN_VISUAL_THING_PROPS[args.Property] then
+    return nil
+  end
+  return nextFn(args, ...)
+end
+
 -- Runs retail DeathPresentation(runProxy, {}, {}) under coroutine-scoped hooks
 -- (D040 + D102 + D136 S1/X-2): uses strictly read-only proxies for run/room/hero
 -- (zero mutation of global CurrentRun / GameState / MapState / RequiredKillEnemies).
@@ -410,7 +427,6 @@ local function playDeath(g, cue, task, st)
       call(game, "AddToGroup", { Id = heroId, Name = "Standing", DrawGroup = true })
       call(game, "SetThingProperty", { Property = "Graphic", Value = "Default", DestinationId = heroId })
       call(game, "SetThingProperty", { Property = "Grip", Value = "Default", DestinationId = heroId })
-      call(game, "SetThingProperty", { Property = "AllowAnyFire", Value = true, DestinationId = heroId, DataValue = false })
       call(game, "SetThingProperty", { Property = "AddColor", Value = "false", DestinationId = heroId })
     end
     call(game, "SetConfigOption", { Name = "UseOcclusion", Value = true })
@@ -439,6 +455,7 @@ local function playDeath(g, cue, task, st)
       TogglePlayerMove = false,
       AddInputBlock = false,
       RemoveInputBlock = false,
+      SetThingProperty = guardVisualThingProperty,
       -- Zero D040 gameplay/spawn/dialogue/persistence side effects.
       CleanupEnemies = false,
       DoomAppearancePresentation = false,
@@ -470,7 +487,7 @@ local function playDeath(g, cue, task, st)
       ClearEffect = guardNilTarget,
       RemoveFromGroup = guardNilTarget,
       AddToGroup = guardNilTarget,
-      SetThingProperty = guardNilTarget,
+      SetThingProperty = guardVisualThingProperty,
     }, function()
       g.DeathPresentation(runProxy, {}, {})
     end)
@@ -606,6 +623,7 @@ local function playBiomeMap(g, cue, task, st)
       TogglePlayerMove = false,
       AddInputBlock = false,
       RemoveInputBlock = false,
+      SetThingProperty = guardVisualThingProperty,
     }, function()
       g.BiomeMapPresentation({}, args, {})
     end)
@@ -804,7 +822,10 @@ local function startCue(st, g, cut, sendCutscene)
 
   local function runner()
     local co = coroutine.running()
-    if co then st.tasks[co] = task end
+    if co then
+      st.tasks[co] = task
+      if task.tag then UiHelper.tagCoroutine(g, co, task.tag) end
+    end
     local ok, err = pcall(player, g, cue, task, st)
     finishTask(st, g, task, ok, err, sendCutscene)
   end
