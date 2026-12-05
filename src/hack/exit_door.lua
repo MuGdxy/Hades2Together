@@ -2,8 +2,6 @@
 -- checks, carrying out a decision with the stock door use and the authority
 -- window's prompt. Part of the Game class (hack/game.lua).
 
-local okCfg, Config = pcall(import, "config.lua")
-Config = (okCfg and type(Config) == "table") and Config or nil
 local Aim = import("hack/aim.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
@@ -17,18 +15,6 @@ local Util = import("hack/game_util.lua")
 local finite = Util.finite
 local stockId = Util.stockId
 local roomInstance = Util.roomInstance
-
-local function resolveNavCfg(self, key, override)
-  local cfgTable = (type(self) == "table" and type(self.config) == "table" and self.config)
-    or (type(config) == "table" and config) or Config
-  if type(Config) == "table" and type(Config.resolve) == "function" then
-    return Config.resolve(cfgTable, key, override)
-  end
-  if type(override) == "number" then return override end
-  if type(cfgTable) == "table" and type(cfgTable[key]) == "number" then return cfgTable[key] end
-  local spec = type(Config) == "table" and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
-  return type(spec) == "table" and spec.default or nil
-end
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -214,8 +200,8 @@ function Game:GatherAtDoor(door, opts)
   local solved, _, domain
   if #actors > 0 then
     solved, _, domain = MpApi.authorityCall(self, "scatter", "solve", door.ObjectId, actors, {
-      minSep = resolveNavCfg(self, "seatNavExitGatherMinSepPx", opts.minSep),
-      maxRadius = resolveNavCfg(self, "seatNavExitGatherMaxRadiusPx", opts.maxRadius),
+      minSep = MpApi.resolveConfig(self, "seatNavExitGatherMinSepPx", opts.minSep),
+      maxRadius = MpApi.resolveConfig(self, "seatNavExitGatherMaxRadiusPx", opts.maxRadius),
     })
   end
 
@@ -224,8 +210,8 @@ function Game:GatherAtDoor(door, opts)
     and opts.walk ~= false
     and type(g.MoveHeroToRoomPosition) == "function"
     and type(g.SpawnObstacle) == "function"
-  local walkMaxDist = resolveNavCfg(self, "seatNavExitGatherWalkMaxDistPx", opts.walkMaxDist) or math.huge
-  local walkTimeout = resolveNavCfg(self, "seatNavExitGatherTimeoutSec", opts.timeout)
+  local walkMaxDist = MpApi.resolveConfig(self, "seatNavExitGatherWalkMaxDistPx", opts.walkMaxDist) or math.huge
+  local walkTimeout = MpApi.resolveConfig(self, "seatNavExitGatherTimeoutSec", opts.timeout)
 
   local parts = {}
   for _, seat in ipairs(seats) do

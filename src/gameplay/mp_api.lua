@@ -202,8 +202,8 @@ MpApi.OPERATIONS = {
   },
   boonChoice = {
     scope = "both",
-    description = "Per-seat boon / reward choice submission (D037)",
-    actions = { "choose" },
+    description = "Per-seat boon / reward choice & scoped claim submission (D037)",
+    actions = { "choose", "claim" },
   },
   runClear = {
     scope = "both",
@@ -411,16 +411,31 @@ function MpApi.newClientGateway(getClient, fallbackBucket)
         return c:sendLocal(msg)
       end,
       receipt = function(msg)
+        if type(msg) ~= "table" or (msg.t ~= "hubAck" and msg.t ~= "hubNack") then
+          Fallback.record(bucket, "mp_api_hub_invalid_message",
+            "action=receipt t=" .. tostring(type(msg) == "table" and msg.t or msg))
+          return nil, "invalid hub receipt message"
+        end
         local c, err = joinedClient()
         if not c then return nil, err end
         return c:hubReceipt(msg)
       end,
       position = function(msg)
+        if type(msg) ~= "table" or msg.t ~= "hubPos" then
+          Fallback.record(bucket, "mp_api_hub_invalid_message",
+            "action=position t=" .. tostring(type(msg) == "table" and msg.t or msg))
+          return nil, "invalid hub position message"
+        end
         local c, err = joinedClient()
         if not c then return nil, err end
         return c:hubReceipt(msg)
       end,
       check = function(msg)
+        if type(msg) ~= "table" or msg.t ~= "hubCheck" then
+          Fallback.record(bucket, "mp_api_hub_invalid_message",
+            "action=check t=" .. tostring(type(msg) == "table" and msg.t or msg))
+          return nil, "invalid hub check message"
+        end
         local c, err = joinedClient()
         if not c then return nil, err end
         return c:hubReceipt(msg)
@@ -617,6 +632,10 @@ function MpApi.newAuthorityGateway(game, fallbackBucket)
         if type(game.ChooseBoon) ~= "function" then return nil, "chooseBoon unavailable" end
         return game:ChooseBoon(seat, choice, op)
       end,
+      claim = function(seat, room, reward, round, choice)
+        if type(game.ClaimBoon) ~= "function" then return nil, "claimBoon unavailable" end
+        return game:ClaimBoon(seat, room, reward, round, choice)
+      end,
     },
     runClear = {
       close = function(seat, source)
@@ -667,6 +686,22 @@ function MpApi.authorityCall(game, op, action, ...)
     end
   end
   return gw.call(op, action, ...)
+end
+
+-- Shared declarative Config.SCHEMA parameter resolver safe under stripped
+-- reload-test configs (eliminates per-module resolveNavCfg copy-paste).
+function MpApi.resolveConfig(ownerOrCfg, key, override)
+  local cfgTable = (type(ownerOrCfg) == "table" and type(ownerOrCfg.config) == "table" and ownerOrCfg.config)
+    or (type(ownerOrCfg) == "table" and ownerOrCfg)
+    or (type(config) == "table" and config)
+    or Config
+  if type(Config) == "table" and type(Config.resolve) == "function" then
+    return Config.resolve(cfgTable, key, override)
+  end
+  if type(override) == "number" then return override end
+  if type(cfgTable) == "table" and type(cfgTable[key]) == "number" then return cfgTable[key] end
+  local spec = type(Config) == "table" and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  return type(spec) == "table" and spec.default or nil
 end
 
 return MpApi

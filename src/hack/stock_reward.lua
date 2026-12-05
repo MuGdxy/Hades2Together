@@ -25,6 +25,7 @@
 -- Game:ClaimBoon; any other stock pickup (consumables, hammer, pom ...) runs
 -- the stock OnUsed body in the taking seat's context, and a retail menu it
 -- opens answers that seat.
+local MpApi = import("gameplay/mp_api.lua")
 local Session = import("protocol/session.lua")
 local StockBoon = import("hack/stock_boon.lua")
 local Shares = import("gameplay/shares.lua")
@@ -430,7 +431,7 @@ function Reward.command(game, words)
     if not result then return "ERR reward take seat=" .. seat .. " id=" .. arg .. " " .. tostring(why) .. tail end
     return "OK reward take seat=" .. seat .. " id=" .. arg .. " " .. result .. tail
   elseif verb == "choose" then
-    local instance, why, dispatched = Reward.choose(game, seat, arg)
+    local instance, why, dispatched = MpApi.authorityCall(game, "boonChoice", "choose", seat, arg)
     local request = "reward choose seat=" .. seat .. " option=" .. arg
     if instance then return "OK " .. request .. " state=granted instance=" .. tostring(instance) .. tail end
     if dispatched then return "OK " .. request .. " state=dispatched (read back with reward list)" .. tail end

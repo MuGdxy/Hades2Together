@@ -155,9 +155,13 @@ function Menu.publish(control, game, state, force)
 end
 
 function Menu.handlers(game, tick, cfg)
+  local mpApi = type(game.MpApi) == "function" and game:MpApi() or nil
   return {
     input = function(playerId, state) return game:SubmitInput(tick or 0, playerId, state) end,
-    boon = function(seat, room, reward, round, choice) return game:ClaimBoon(seat, room, reward, round, choice) end,
+    boon = function(seat, room, reward, round, choice)
+      return MpApi.authorityCall(game, "boonChoice", "claim", seat, room, reward, round, choice)
+    end,
+    mpApi = mpApi,
     game = game,
     config = cfg,
     command = function(words)

@@ -36,6 +36,8 @@ local function envOf(g)
       activeCount = {}, -- fnName -> integer
       saved = {}, -- fnName -> { prev = fn, wrapper = fn } (standalone mode)
       installed = {}, -- fnName -> true (Hooks registry mode)
+      execStack = {}, -- LIFO active execution frames for scoped global views
+      origGlobals = {}, -- key -> { value = origVal, refs = integer }
     }
     ENVS[g] = st
   end
@@ -319,49 +321,94 @@ end
 -- Executes fn(...) inside a coroutine-scoped hook context AND overlays
 -- read-only proxy views onto specified keys of `g` ONLY while the scoped
 -- coroutine (or its child threads) is actively executing.
--- Across every engine yield (wait / waitUnmodified / waitScreenTime / waitUntil)
--- and upon return, error, or cancellation, the exact original globals on `g`
--- are restored so other coroutines and per-frame ticks never observe proxies
--- and real globals suffer zero mutation (D136 S1 / X-2 / F-3 / F-4).
+--
+-- Maintains a per-environment LIFO active execution frame stack `execStack`:
+--   * Entering a coroutine body pushes `{ co, views, scope }` and syncs `g`.
+--   * Before any engine yield (wait / waitUnmodified / waitScreenTime / waitUntil),
+--     only the yielding coroutine's frame is popped and `g` is re-synced to the
+--     new top (so if a synchronous child thread yields inside `g.thread()`, the
+--     parent frame remains on top and keeps its views; when the parent also
+--     yields, the stack empties and exact original globals are restored with
+--     zero frames leaked to other code).
+--   * Resuming from wait* pushes `{ co, views, scope }` back (unless scope ended).
+--   * Return, error, or cancellation pops the coroutine frame and purges the scope.
 local YIELD_WAIT_FNS = { "wait", "waitUnmodified", "waitScreenTime", "waitUntil" }
+local MAIN_CO_KEY = {}
+
+local function currentCoKey()
+  return coroutine.running() or MAIN_CO_KEY
+end
+
+local function syncScopedGlobals(st, g)
+  local stack = st.execStack
+  local orig = st.origGlobals
+  for k, entry in pairs(orig) do
+    local val = entry.value
+    for i = #stack, 1, -1 do
+      local v = stack[i].views[k]
+      if v ~= nil then
+        val = v
+        break
+      end
+    end
+    rawset(g, k, val)
+  end
+end
+
+local function pushExecFrame(st, g, coKey, views, scopeTag)
+  st.execStack[#st.execStack + 1] = { co = coKey, views = views, scope = scopeTag }
+  syncScopedGlobals(st, g)
+end
+
+local function popExecFrame(st, g, coKey, scopeTag)
+  local stack = st.execStack
+  for i = #stack, 1, -1 do
+    local f = stack[i]
+    if f.co == coKey and (scopeTag == nil or f.scope == scopeTag) then
+      table.remove(stack, i)
+      syncScopedGlobals(st, g)
+      return f
+    end
+  end
+  return nil
+end
 
 function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
+  local st = envOf(g)
   local views = type(globalViews) == "table" and globalViews or {}
-  local saved = {}
   local keys = {}
-  for k, v in pairs(views) do
+  for k in pairs(views) do
     keys[#keys + 1] = k
-    saved[k] = rawget(g, k)
-  end
-  local activeDepth = 0
-  local released = false
-
-  local function applyGlobals()
-    if released then return end
-    activeDepth = activeDepth + 1
-    if activeDepth == 1 then
-      for _, k in ipairs(keys) do
-        rawset(g, k, views[k])
-      end
+    local entry = st.origGlobals[k]
+    if not entry then
+      st.origGlobals[k] = { value = rawget(g, k), refs = 1 }
+    else
+      entry.refs = entry.refs + 1
     end
   end
 
-  local function restoreGlobals()
-    if activeDepth <= 0 then return end
-    activeDepth = activeDepth - 1
-    if activeDepth == 0 then
-      for _, k in ipairs(keys) do
-        rawset(g, k, saved[k])
+  local scopeTag = { released = false }
+
+  local function purgeScope()
+    if scopeTag.released then return end
+    scopeTag.released = true
+    local stack = st.execStack
+    for i = #stack, 1, -1 do
+      if stack[i].scope == scopeTag then
+        table.remove(stack, i)
       end
     end
-  end
-
-  local function forceRestoreAll()
-    released = true
-    activeDepth = 0
     for _, k in ipairs(keys) do
-      rawset(g, k, saved[k])
+      local entry = st.origGlobals[k]
+      if entry then
+        entry.refs = entry.refs - 1
+        if entry.refs <= 0 then
+          rawset(g, k, entry.value)
+          st.origGlobals[k] = nil
+        end
+      end
     end
+    syncScopedGlobals(st, g)
   end
 
   local merged = {}
@@ -371,24 +418,16 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
     local inner = merged[waitName]
     if inner ~= false then
       merged[waitName] = function(nextFn, ...)
-        local suspendedDepth = activeDepth
-        if suspendedDepth > 0 then
-          activeDepth = 0
-          for _, k in ipairs(keys) do
-            rawset(g, k, saved[k])
-          end
-        end
+        local co = currentCoKey()
+        local popped = popExecFrame(st, g, co, scopeTag)
         local res
         if type(inner) == "function" then
           res = table.pack(pcall(inner, nextFn, ...))
         else
           res = table.pack(pcall(nextFn, ...))
         end
-        if not released and suspendedDepth > 0 then
-          activeDepth = suspendedDepth
-          for _, k in ipairs(keys) do
-            rawset(g, k, views[k])
-          end
+        if popped and not scopeTag.released then
+          pushExecFrame(st, g, co, views, scopeTag)
         end
         if not res[1] then error(res[2], 0) end
         return table.unpack(res, 2, res.n)
@@ -404,9 +443,12 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
         return nextFn(childFn, ...)
       end
       local wrappedChild = function(...)
-        applyGlobals()
+        local co = currentCoKey()
+        if not scopeTag.released then
+          pushExecFrame(st, g, co, views, scopeTag)
+        end
         local okC, errC = pcall(childFn, ...)
-        restoreGlobals()
+        popExecFrame(st, g, co, scopeTag)
         if not okC then error(errC, 0) end
       end
       if type(innerThread) == "function" then
@@ -418,25 +460,38 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
 
   local runArgs = table.pack(...)
   local ok, res = UiHelper.runScoped(g, merged, function()
-    applyGlobals()
+    local co = currentCoKey()
+    pushExecFrame(st, g, co, views, scopeTag)
     local callRes = table.pack(pcall(fn, table.unpack(runArgs, 1, runArgs.n)))
-    forceRestoreAll()
+    popExecFrame(st, g, co, scopeTag)
+    purgeScope()
     if not callRes[1] then error(callRes[2], 0) end
     return table.unpack(callRes, 2, callRes.n)
   end)
-  forceRestoreAll()
+  purgeScope()
   return ok, res
 end
 
 -- Read-only proxy helper: reads from `overrides` first, falls back to `base`,
--- and isolates writes into a local shadow table so `base` is never mutated.
+-- and isolates ALL writes (including nil assignments) into a local scratch
+-- table via __newindex so `base` is never mutated.
 function UiHelper.readOnlyProxy(base, overrides)
-  local proxy = {}
-  for k, v in pairs(overrides or {}) do proxy[k] = v end
-  if type(base) == "table" then
-    setmetatable(proxy, { __index = base })
-  end
-  return proxy
+  local scratch = {}
+  local NIL_SENTINEL = {}
+  for k, v in pairs(overrides or {}) do scratch[k] = v end
+  return setmetatable({}, {
+    __index = function(_, k)
+      local sv = scratch[k]
+      if sv ~= nil then
+        if sv == NIL_SENTINEL then return nil end
+        return sv
+      end
+      return type(base) == "table" and base[k] or nil
+    end,
+    __newindex = function(_, k, v)
+      scratch[k] = (v == nil) and NIL_SENTINEL or v
+    end,
+  })
 end
 
 -- SetConfigOption guard that lets runtime presentation options pass while

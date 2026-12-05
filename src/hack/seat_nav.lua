@@ -908,13 +908,22 @@ function Game:SeatNavScatter(anchorIdOrXY, seats, opts)
   end
 
   local results = {}
-  local isBlockedDomain = domain and domain.projectionBlocked == true and domain.rawWallBlocked == true
-  if domain and domain.projectionBlocked == true then
+  local projBlocked = domain and domain.projectionBlocked == true
+  local rawWallBlocked = domain and domain.rawWallBlocked == true
+  local doorZones = domain and domain.autoDoorZones or nil
+  if projBlocked then
     diag.projectionBlocked = true
   end
   for idx = 1, #seats do
     local res = solved[fixedCount + idx]
     local m = meta[idx]
+    local insideDoor = (type(doorZones) == "table" and #doorZones > 0)
+      and inAutoDoorZones(doorZones, res.x, res.y) or false
+    -- D136 B2 (R2d / F-R3-4): when projection out of an AutoActivate door disk
+    -- was blocked by surrounding walls, mark both wall-blocked AND inside-door
+    -- fallback points `blocked = true` (with `insideAutoDoor`) so callers skip
+    -- teleporting seats into walls or into AutoActivate return-door disks.
+    local ptBlocked = (projBlocked and (rawWallBlocked or insideDoor)) or nil
     results[idx] = {
       id = m.id,
       seat = m.seat,
@@ -926,7 +935,8 @@ function Game:SeatNavScatter(anchorIdOrXY, seats, opts)
       fixed = res.fixed,
       clearance = res.clearance,
       distToAnchor = res.distToAnchor,
-      blocked = isBlockedDomain or nil,
+      blocked = ptBlocked,
+      insideAutoDoor = (projBlocked and insideDoor) or nil,
     }
   end
 

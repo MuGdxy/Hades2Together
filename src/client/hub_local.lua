@@ -28,6 +28,8 @@
 -- refuses Gate.PERSIST and Gate.PLATFORM in local mode as well).
 
 local GraphCodec = import("gameplay/value_graph.lua")
+local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
 local Messages = import("protocol/messages.lua")
 local Stream = import("authority/hub_stream.lua")
 local SeatState = import("gameplay/seat_state.lua")
@@ -88,7 +90,9 @@ local function send(st, msg)
   local t = type(msg) == "table" and msg.t or nil
   local fn = nil
   if type(mpApi) == "table" then
-    if t == "hubPos" and type(mpApi.hubPos) == "function" then
+    if (t == "hubAck" or t == "hubNack") and type(mpApi.hubReceipt) == "function" then
+      fn = mpApi.hubReceipt
+    elseif t == "hubPos" and type(mpApi.hubPos) == "function" then
       fn = mpApi.hubPos
     elseif t == "hubCheck" and type(mpApi.hubCheck) == "function" then
       fn = mpApi.hubCheck
@@ -96,11 +100,14 @@ local function send(st, msg)
       fn = mpApi.hubMergeReady
     elseif (t == "seatDelta" or t == "seatCommit") and type(mpApi.seatUplink) == "function" then
       fn = mpApi.seatUplink
-    elseif type(mpApi.hubReceipt) == "function" then
-      fn = mpApi.hubReceipt
+    else
+      st.fallbacks = st.fallbacks or Fallback.newBucket()
+      Fallback.record(st.fallbacks, "hub_local_unknown_message", "t=" .. tostring(t))
+      st.errors = (st.errors or 0) + 1
+      st.error = "send unknown hub message: " .. tostring(t)
+      return
     end
-  end
-  if not fn and type(st.send) == "function" then
+  elseif type(st.send) == "function" then
     fn = st.send
   end
   if type(fn) == "function" then

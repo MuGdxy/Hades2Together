@@ -3,7 +3,6 @@
 -- D122/D123: spatial placement delegates to the narrow SeatNav adapter
 -- (hack/seat_nav.lua + authority/nav_scatter.lua) rather than hardcoded rings.
 
-local Config = import("config.lua")
 local GuestInput = import("hack/guest_input.lua")
 local Hooks = import("hack/hooks.lua")
 local MpApi = import("gameplay/mp_api.lua")
@@ -17,17 +16,6 @@ local MAIN_HUB = Util.MAIN_HUB
 local finite = Util.finite
 local stockName = Util.stockName
 local stockId = Util.stockId
-
-local function resolveNavCfg(self, key)
-  local cfgTable = (type(self) == "table" and type(self.config) == "table" and self.config)
-    or (type(config) == "table" and config) or Config
-  if type(Config) == "table" and type(Config.resolve) == "function" then
-    return Config.resolve(cfgTable, key)
-  end
-  if type(cfgTable) == "table" and type(cfgTable[key]) == "number" then return cfgTable[key] end
-  local spec = type(Config) == "table" and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
-  return type(spec) == "table" and spec.default or nil
-end
 
 local Part = { methods = {}, MAX_SPAWN_POINT_DIST = 350, ENTRANCE_ALIGN_MAX_DIST = 220 }
 local Game = Part.methods
@@ -139,7 +127,7 @@ function Game:GuestSpawnPoint(hero, joining)
       if id and not occupy(id) then return end
     end
   end
-  local spawnMargin = resolveNavCfg(self, "seatNavSpawnDomainMarginPx") or 0
+  local spawnMargin = MpApi.resolveConfig(self, "seatNavSpawnDomainMarginPx") or 0
   local domain = MpApi.authorityCall(self, "scatter", "domain", hero, { maxRadius = Part.MAX_SPAWN_POINT_DIST + spawnMargin })
   local function connected(x, y)
     if not domain or domain.empty or domain.relative then return true end
@@ -197,7 +185,7 @@ function Game:GuestSpawnPoint(hero, joining)
   }, {
     domain = domain,
     fixedPoints = occupied,
-    minSep = resolveNavCfg(self, "seatNavFormationMinSepPx"),
+    minSep = MpApi.resolveConfig(self, "seatNavFormationMinSepPx"),
     maxRadius = Part.MAX_SPAWN_POINT_DIST,
   })
   local pt = solved and solved[1]
@@ -279,7 +267,7 @@ function Game:AlignSeatsToRoomEntrance(room)
     end
   end
 
-  local alignMinSep = resolveNavCfg(self, "seatNavEntranceAlignMinSepPx")
+  local alignMinSep = MpApi.resolveConfig(self, "seatNavEntranceAlignMinSepPx")
   local moved = 0
   if #far > 0 then
     local solved = MpApi.authorityCall(self, "scatter", "solve", { id = anchorId, x = ax, y = ay }, farActors, {

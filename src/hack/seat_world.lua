@@ -53,7 +53,6 @@
 -- A seat's own copy (the fan-out of a primitive, a per-seat mover) never
 -- fans out or widens again.
 
-local Config = import("config.lua")
 local Aim = import("hack/aim.lua")
 local Hooks = import("hack/hooks.lua")
 local MpApi = import("gameplay/mp_api.lua")
@@ -62,17 +61,6 @@ local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local Util = import("hack/game_util.lua")
 local finite = Util.finite
-
-local function resolveNavCfg(self, key)
-  local cfgTable = (type(self) == "table" and type(self.config) == "table" and self.config)
-    or (type(config) == "table" and config) or Config
-  if type(Config) == "table" and type(Config.resolve) == "function" then
-    return Config.resolve(cfgTable, key)
-  end
-  if type(cfgTable) == "table" and type(cfgTable[key]) == "number" then return cfgTable[key] end
-  local spec = type(Config) == "table" and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
-  return type(spec) == "table" and spec.default or nil
-end
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -288,7 +276,7 @@ function Game:SeatWorldTeleport(nextFn, args, ...)
       end
       local solved = MpApi.authorityCall(self, "scatter", "solve", anchorSpec, otherActors, {
         fixedPoints = { { id = hero.ObjectId, x = ax, y = ay } },
-        minSep = resolveNavCfg(self, "seatNavFormationMinSepPx"),
+        minSep = MpApi.resolveConfig(self, "seatNavFormationMinSepPx"),
       })
 
       for k, other in ipairs(others) do
@@ -364,7 +352,7 @@ function Game:SeatWorldMove(nextFn, args, ...)
 
   local solved, _, domain = MpApi.authorityCall(self, "scatter", "solve", anchorSpec, otherActors, {
     fixedPoints = { { id = hero.ObjectId, x = hasDestLoc and ax or 0, y = hasDestLoc and ay or 0 } },
-    minSep = resolveNavCfg(self, "seatNavFormationMinSepPx"),
+    minSep = MpApi.resolveConfig(self, "seatNavFormationMinSepPx"),
     coneAngleDeg = NavScatter.DEFAULT_CONE_DEG,
     desiredAngle = entranceAngle,
   })

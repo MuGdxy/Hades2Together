@@ -214,16 +214,22 @@ function Console.execute(console, line, handlers)
     return handlers.command(words)
   end
 
-  -- Scoped form of "reward choose": both end in Game:ClaimBoon.
+  -- Scoped form of "reward choose": routes through MpApi boonChoice.claim (D136 B1).
   if head == "boon" then
-    if not Session.isAuthority(session) or not handlers.boon then return "ERR boon requires local authority" end
+    local hasMp = type(handlers.mpApi) == "table" and type(handlers.mpApi.call) == "function"
+    if not Session.isAuthority(session) or (not hasMp and not handlers.boon) then return "ERR boon requires local authority" end
     local seat = tonumber((words[2] or ""):match("^[1-9]%d*$") or "")
     local room, reward, round = Messages.boonScope(words[3])
     if #words ~= 4 or not Session.validSeat(seat, Session.capacity(session)) or not room
       or #words[4] > 128 or not words[4]:match("^[%w_]+$") then
       return "ERR usage: boon <seat> <room/reward/round> <option>"
     end
-    local id, reason = handlers.boon(seat, room, reward, round, words[4])
+    local id, reason
+    if hasMp then
+      id, reason = handlers.mpApi.call("boonChoice", "claim", seat, room, reward, round, words[4])
+    else
+      id, reason = handlers.boon(seat, room, reward, round, words[4])
+    end
     local request = "boon seat=" .. seat .. " opportunity=" .. words[3] .. " option=" .. words[4]
     if not id then return "ERR " .. request .. " " .. tostring(reason) end
     return "OK " .. request .. " instance=" .. id

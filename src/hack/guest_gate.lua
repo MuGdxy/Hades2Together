@@ -448,13 +448,30 @@ local function withSandbox(g, overrides, fn)
   return ok, res
 end
 
+local function hasNestedTable(t)
+  if type(t) ~= "table" then return false end
+  for _, v in pairs(t) do
+    if type(v) == "table" then return true end
+  end
+  return false
+end
+
+-- D136 A1 (F-2 / F-R3-2): Recursive copy-on-write shadow table with __pairs.
+-- Shares only explicit `sharedKeys` (live Hero / CurrentRoom); isolates writes
+-- at every nesting depth (primitive-only tables use shallow copy so table.insert
+-- / # work natively; tables with sub-tables recurse into makeIsolatedShadow).
 local function makeIsolatedShadow(base, sharedKeys, defaults)
   local overlay = {}
   local NIL_SENTINEL = {}
+  local function isolateValue(v)
+    if type(v) ~= "table" then return v end
+    if not hasNestedTable(v) then return copyShallow(v) end
+    return makeIsolatedShadow(v)
+  end
   if type(defaults) == "table" then
     for k, v in pairs(defaults) do
       if type(base) == "table" and base[k] ~= nil then
-        overlay[k] = type(base[k]) == "table" and copyShallow(base[k]) or base[k]
+        overlay[k] = isolateValue(base[k])
       else
         overlay[k] = v
       end
@@ -472,9 +489,9 @@ local function makeIsolatedShadow(base, sharedKeys, defaults)
       end
       local bv = type(base) == "table" and base[k] or nil
       if type(bv) == "table" then
-        local copy = copyShallow(bv)
-        overlay[k] = copy
-        return copy
+        local wrapped = isolateValue(bv)
+        overlay[k] = wrapped
+        return wrapped
       end
       return bv
     end,
@@ -484,6 +501,34 @@ local function makeIsolatedShadow(base, sharedKeys, defaults)
         return
       end
       overlay[k] = (v == nil) and NIL_SENTINEL or v
+    end,
+    __len = function()
+      return type(base) == "table" and #base or 0
+    end,
+    __pairs = function(tbl)
+      local ordered = {}
+      local seen = {}
+      if type(base) == "table" then
+        for k in pairs(base) do
+          if overlay[k] ~= NIL_SENTINEL then
+            seen[k] = true
+            ordered[#ordered + 1] = k
+          end
+        end
+      end
+      for k, v in pairs(overlay) do
+        if not seen[k] and v ~= NIL_SENTINEL then
+          seen[k] = true
+          ordered[#ordered + 1] = k
+        end
+      end
+      local idx = 0
+      return function()
+        idx = idx + 1
+        local k = ordered[idx]
+        if k == nil then return nil end
+        return k, tbl[k]
+      end
     end,
   })
 end
@@ -565,6 +610,9 @@ function Gate.startRoom(state, g, run, room, hub)
     }) or nil
     local prevEncounter = room.Encounter
     if room.Encounter == nil then room.Encounter = {} end
+    local prevAllEncountersCompleted = room.AllEncountersCompleted
+    local prevForceNextRoom = rawget(g, "ForceNextRoom")
+    local prevForceNextEncounter = rawget(g, "ForceNextEncounter")
     local prevEncounterData = g.EncounterData
     if g.EncounterData == nil then g.EncounterData = {} end
     local prevRoomData = g.RoomData
@@ -639,6 +687,7 @@ function Gate.startRoom(state, g, run, room, hub)
       CheckAutoObjectiveSets = false,
       CheckInspectPoints = false,
       SetupInspectPoint = false,
+      ReduceTraitUses = false,
       SetupPreActivatedEnemies = false,
       AssignObstacles = false,
       LoadBountyPackages = false,
@@ -688,6 +737,9 @@ function Gate.startRoom(state, g, run, room, hub)
       g.SessionState.BlockSpawns = nil
     end
     room.Encounter = prevEncounter
+    room.AllEncountersCompleted = prevAllEncountersCompleted
+    rawset(g, "ForceNextRoom", prevForceNextRoom)
+    rawset(g, "ForceNextEncounter", prevForceNextEncounter)
     g.EncounterData = prevEncounterData
     g.RoomData = prevRoomData
     g.RoomEventData = prevRoomEventData

@@ -10,6 +10,7 @@
 -- seat closed or the countdown expired.
 
 local Messages = import("protocol/messages.lua")
+local MpApi = import("gameplay/mp_api.lua")
 local RunClear = import("authority/run_clear.lua")
 local Session = import("protocol/session.lua")
 local WorldView = import("hack/world_view.lua")
@@ -253,7 +254,7 @@ function Game:RunClearCommand(words)
     if not (self.session and self.session.slots[seat]) then
       return "ERR runclear close seat=" .. seat .. " is not in the roster" .. tail
     end
-    local status, why = self:RunClearClose(seat, "cli")
+    local status, why = MpApi.authorityCall(self, "runClear", "close", seat, "cli")
     if not status then return reply("ERR runclear close seat=" .. seat .. " " .. tostring(why)) end
     return reply("OK runclear close seat=" .. seat .. " status=" .. status)
   end

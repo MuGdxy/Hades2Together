@@ -167,6 +167,15 @@ test("2. B1 + X-1 Static Audit: zero MpApi bypasses and zero SeatNav monkey-patc
     { file = "src/client/guest.lua", forbidden = {
       "client:sendLocal%(",
     } },
+    { file = "src/hack/run_clear.lua", forbidden = {
+      "self:RunClearClose%(",
+    } },
+    { file = "src/hack/stock_reward.lua", forbidden = {
+      "Reward%.choose%(game, seat, arg%)",
+    } },
+    { file = "src/hack/menu.lua", forbidden = {
+      "game:ClaimBoon%(",
+    } },
     { file = "src/client/connection.lua", forbidden = {
       "view%.exitVote%s*=%s*function", "view%.talk%s*=%s*function", "view%.cutscene%s*=%s*function",
       "view%.chooseBoon%s*=%s*function", "view%.closeRunClear%s*=%s*function",
@@ -183,6 +192,24 @@ test("2. B1 + X-1 Static Audit: zero MpApi bypasses and zero SeatNav monkey-patc
     end
   end
   eq(#violations, 0, "MpApi bypass violations:\n  " .. table.concat(violations, "\n  "))
+
+  -- F-R3-3: ClientGateway hubMerge.{receipt,position,check} strictly enforce message types.
+  local sentHub = {}
+  local cBucket = Fallback.newBucket()
+  local cgw = MpApi.newClientGateway(function()
+    return { hubReceipt = function(_, m) sentHub[#sentHub + 1] = m; return true end }, true
+  end, cBucket)
+  eq(cgw.hubReceipt({ t = "hubAck", v = 1 }), true)
+  eq(cgw.hubPos({ t = "hubPos", x = 1, y = 2 }), true)
+  eq(cgw.hubCheck({ t = "hubCheck", v = 1 }), true)
+  local badR, badRErr = cgw.hubReceipt({ t = "hubPos" })
+  eq(badR, nil); ok(tostring(badRErr):find("invalid hub receipt", 1, true) ~= nil)
+  local badP, badPErr = cgw.hubPos({ t = "hubAck" })
+  eq(badP, nil); ok(tostring(badPErr):find("invalid hub position", 1, true) ~= nil)
+  local badC, badCErr = cgw.hubCheck({ t = "bogus" })
+  eq(badC, nil); ok(tostring(badCErr):find("invalid hub check", 1, true) ~= nil)
+  eq(Fallback.count(cBucket, "mp_api_hub_invalid_message"), 3)
+  eq(#sentHub, 3)
 end)
 
 -- ---------------------------------------------------------------------------
@@ -315,11 +342,13 @@ test("3. A1, S2 & F3: Gate.startRoom invokes retail StartRoom in sandbox, perfor
   eq(view.follow.source, "authority_stock_hero")
   eq(Fallback.count(view.fallbacks, "follow_spawn_borrowed_hero"), 1)
 
-  -- P-A1 Regression (F-1 / F-2): nested SetupHeroObject preserves HeroHasTrait /
+  -- P-A1 Regression (F-1 / F-2 / F-R3-2): nested SetupHeroObject preserves HeroHasTrait /
   -- ApplyTraitSetupFunctions / HeroData.SetupEvents (no GodModeTrait stacking!) while
   -- outer StartRoom mutations (EnteredBiomes, BiomeVisitOrder, RunOverrides,
-  -- CheckAutoObjectiveSets, CheckInspectPoints) are 100% isolated with zero leak.
-  local godModeAdds, traitSetupCalls, heroSetupEvents, autoObjCalls, inspectCalls, inspectActivates = 0, 0, 0, 0, 0, 0
+  -- CheckAutoObjectiveSets, CheckInspectPoints, ReduceTraitUses, AllEncountersCompleted,
+  -- ForceNextRoom, deep Nested.Inner.x, pairs(CurrentRun)) are 100% isolated with zero leak.
+  local godModeAdds, traitSetupCalls, heroSetupEvents, autoObjCalls, inspectCalls, inspectActivates, reduceUsesCalls = 0, 0, 0, 0, 0, 0, 0
+  local pairsSeenKeys = 0
   local heroSetupList = { { FunctionName = "HeroSetupFn" } }
   local gPA1
   gPA1 = {
@@ -328,18 +357,22 @@ test("3. A1, S2 & F3: Gate.startRoom invokes retail StartRoom in sandbox, perfor
     SessionState = {},
     MapState = { InspectPoints = {} },
     RoomData = { F_Combat01 = { Name = "F_Combat01" } },
+    ForceNextRoom = "F_KeepMe",
+    ForceNextEncounter = "Enc_KeepMe",
     CurrentRun = {
       Hero = { ObjectId = 40000, Health = 100, Traits = {}, Weapons = {} },
       CurrentRoom = {
         Name = "F_Combat01",
         RoomSetName = "F",
         HeroStartPoint = 9001,
+        AllEncountersCompleted = false,
         RunOverrides = { LeakedFlag = true },
       },
       EnteredBiomes = 1,
       BiomeVisitOrder = { "F" },
       RoomsEntered = { F_Combat01 = 1 },
       BiomesReached = { F = true },
+      Nested = { Inner = { x = 1 } },
     },
     HeroHasTrait = function(name)
       for _, tr in ipairs(gPA1.CurrentRun.Hero.Traits) do
@@ -352,6 +385,7 @@ test("3. A1, S2 & F3: Gate.startRoom invokes retail StartRoom in sandbox, perfor
       table.insert(gPA1.CurrentRun.Hero.Traits, { Name = args.TraitData.Name })
     end,
     ApplyTraitSetupFunctions = function() traitSetupCalls = traitSetupCalls + 1 end,
+    ReduceTraitUses = function() reduceUsesCalls = reduceUsesCalls + 1 end,
     RunEventsGeneric = function(events, source)
       if events == heroSetupList and source == gPA1.CurrentRun.Hero then
         heroSetupEvents = heroSetupEvents + 1
@@ -377,10 +411,17 @@ test("3. A1, S2 & F3: Gate.startRoom invokes retail StartRoom in sandbox, perfor
     DisableRoomTraps = function() end,
     SetPlayerInvulnerable = function() end,
     StartRoom = function(currentRun, currentRoom)
-      -- Exact RoomLogic.lua:1077,1280-1337 side effects:
+      -- Exact RoomLogic.lua:1077,1104-1105,1243-1337 side effects:
       gPA1.OverwriteTableKeys(currentRun, currentRoom.RunOverrides)
+      gPA1.ForceNextRoom = nil
+      gPA1.ForceNextEncounter = nil
+      currentRoom.AllEncountersCompleted = true
+      currentRun.Nested.Inner.x = 99
+      pairsSeenKeys = 0
+      for _ in pairs(currentRun) do pairsSeenKeys = pairsSeenKeys + 1 end
       gPA1.SetupHeroObject(currentRoom, false)
       gPA1.SwitchActiveUnit({ Id = currentRun.Hero.ObjectId })
+      gPA1.ReduceTraitUses({ Name = "KeepsakeTrait" })
       gPA1.IncrementTableValue(currentRun, "EnteredBiomes")
       table.insert(currentRun.BiomeVisitOrder, "G")
       gPA1.CheckAutoObjectiveSets(currentRun, currentRoom)
@@ -400,6 +441,12 @@ test("3. A1, S2 & F3: Gate.startRoom invokes retail StartRoom in sandbox, perfor
   eq(gPA1.CurrentRun.EnteredBiomes, 1, "F-2: CurrentRun.EnteredBiomes zero leak")
   eq(#gPA1.CurrentRun.BiomeVisitOrder, 1, "F-2: CurrentRun.BiomeVisitOrder zero leak")
   eq(gPA1.CurrentRun.LeakedFlag, nil, "F-2: RunOverrides zero leak into real CurrentRun")
+  eq(gPA1.CurrentRun.Nested.Inner.x, 1, "F-R3-2: deep nested table write isolated with zero leak")
+  ok(pairsSeenKeys >= 7, "F-R3-2: __pairs iterates real+overlay keys on shadow CurrentRun: " .. tostring(pairsSeenKeys))
+  eq(reduceUsesCalls, 0, "F-R3-2: ReduceTraitUses blocked")
+  eq(gPA1.CurrentRun.CurrentRoom.AllEncountersCompleted, false, "F-R3-2: room.AllEncountersCompleted restored")
+  eq(gPA1.ForceNextRoom, "F_KeepMe", "F-R3-2: g.ForceNextRoom restored")
+  eq(gPA1.ForceNextEncounter, "Enc_KeepMe", "F-R3-2: g.ForceNextEncounter restored")
   eq(autoObjCalls, 0, "F-2: CheckAutoObjectiveSets blocked")
   eq(inspectCalls, 0, "F-2: CheckInspectPoints blocked")
   eq(inspectActivates, 0, "F-2: SetupInspectPoint / Activate blocked")
@@ -600,7 +647,9 @@ test("5. A3, B2, M9 & R1/R2/R3: verbatim DeathAreaSwitchRoom + SeatNav projects 
   navGame:SeatNavDomain({ id = 1001, x = 0, y = 0, relative = true }, { cellSize = 48 })
   eq(Fallback.count(navGame.fallbacks, "auto_door_relative_anchor"), 1)
 
-  -- R2d regression: when every outside-disk candidate is walled off, NEVER project into a wall!
+  -- R2d & F-R3-4 regression: when every outside-disk candidate is walled off,
+  -- NEVER project into a wall AND mark inside-disk fallback points blocked=true /
+  -- insideAutoDoor=true so callers skip teleporting into walls OR door disks!
   rom.game.MapState.ActiveObstacles[421119].InteractDistance = triggerR
   rom.game.SessionState.MapLoads = 9
   local function allOutsideWall(px, py)
@@ -615,11 +664,19 @@ test("5. A3, B2, M9 & R1/R2/R3: verbatim DeathAreaSwitchRoom + SeatNav projects 
   eq(domR2d.projectionBlocked, true, "R2d: projectionBlocked flagged when all outside-disk points are walled")
   eq(diagR2d.projectionBlocked, true, "R2d: diagnostic exposes projectionBlocked")
   eq(Fallback.count(navGame.fallbacks, "auto_door_projection_blocked"), 1)
-  local blockedPts = 0
+  local blockedPts, insideDisk = 0, 0
   for i = 1, #solvedR2d do
-    if allOutsideWall(solvedR2d[i].x, solvedR2d[i].y) then blockedPts = blockedPts + 1 end
+    local pt = solvedR2d[i]
+    eq(pt.blocked, true, "F-R3-4: inside-door fallback point marked blocked=true")
+    eq(pt.insideAutoDoor, true, "F-R3-4: inside-door fallback point marked insideAutoDoor=true")
+    if not pt.blocked then
+      if allOutsideWall(pt.x, pt.y) then blockedPts = blockedPts + 1 end
+      local d = math.sqrt((pt.x - centerX) ^ 2 + (pt.y - centerY) ^ 2)
+      if d < exclR - 1e-6 then insideDisk = insideDisk + 1 end
+    end
   end
-  eq(blockedPts, 0, "R2d: ZERO seats projected into walls!")
+  eq(blockedPts, 0, "R2d: ZERO unblocked seats projected into walls")
+  eq(insideDisk, 0, "F-R3-4: ZERO unblocked seats placed inside AutoActivate door disk")
 
   -- When even the original anchor is inside a wall, result carries blocked = true so callers skip teleport.
   rom.game.SessionState.MapLoads = 10
@@ -764,6 +821,161 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
   eq(biomeSourceHasHero, false, "F-4: BiomeMapPresentation 1st arg is source={}, not CurrentRun")
   eq(biomeSeenBountiesCount, 0, "F-4: BiomeMapPresentation saw empty ShrineBountiesCompleted via scoped global proxy")
   eq(g.CurrentRun.ShrineBountiesCompleted.A, true, "F-4: real g.CurrentRun.ShrineBountiesCompleted untouched")
+
+  -- P-S1 Full Main.lua Scheduler Regression (F-R3-1: LIFO execStack across all 4 interleavings
+  -- + BiomeMapPresentation spawning yielding child thread PlayVoiceLines before reading globals).
+  local function runSchedulerScenario(name, setupFn)
+    local nowT = 0
+    local tasks = {}
+    local realToggle = 0
+    local realRun = { Cleared = false, Hero = { ObjectId = 40000 }, ShrineBountiesCompleted = { A = true }, CurrentRoom = { RoomSetName = "F" } }
+    local realGs = { ReachedTrueEnding = false }
+    local gs
+    local function scheduleWait(dur)
+      local co = assert(coroutine.running())
+      tasks[#tasks + 1] = { at = nowT + (dur or 0), co = co }
+      coroutine.yield()
+    end
+    gs = {
+      CurrentRun = realRun,
+      GameState = realGs,
+      RoomData = { F_PostBoss01 = { NextRoomSet = { "G" }, LeavePostPresentationEvents = { { FunctionName = "BiomeMapPresentation", Args = { BiomeStart = "BiomeF" } } } } },
+      wait = scheduleWait,
+      waitUnmodified = scheduleWait,
+      waitScreenTime = scheduleWait,
+      waitUntil = function() scheduleWait(0.05) end,
+      thread = function(fn, ...)
+        -- Exact Main.lua:413-418 semantics: synchronous immediate resume of child coroutine!
+        local co = coroutine.create(fn)
+        local okR, errR = coroutine.resume(co, ...)
+        if not okR then error(errR, 0) end
+        return co
+      end,
+      ToggleCombatControl = function() realToggle = realToggle + 1 end,
+      TogglePlayerMove = function() realToggle = realToggle + 1 end,
+      FadeIn = function() end,
+      AdjustColorGrading = function() end,
+      AdjustFullscreenBloom = function() end,
+      ShowCombatUI = function() end,
+      LockCamera = function() end,
+      FocusCamera = function() end,
+      RemoveInputBlock = function() end,
+    }
+    local cpS = CutscenePlay.new()
+    local checkResult = setupFn(gs, cpS)
+    local leakedFrames = 0
+    for step = 1, 60 do
+      nowT = step * 0.005
+      if gs.CurrentRun ~= realRun or gs.GameState ~= realGs then
+        leakedFrames = leakedFrames + 1
+      end
+      -- External code write test: must land on realRun while presentation is yielded.
+      gs.CurrentRun.ExternalTick = step
+      local i = 1
+      while i <= #tasks do
+        if tasks[i].at <= nowT then
+          local item = table.remove(tasks, i)
+          if coroutine.status(item.co) == "suspended" then
+            assert(coroutine.resume(item.co))
+          end
+        else
+          i = i + 1
+        end
+      end
+    end
+    eq(leakedFrames, 0, name .. ": framesWithProxyLeakedToOtherCode == 0")
+    eq(gs.CurrentRun == realRun, true, name .. ": finalRestored CurrentRun")
+    eq(gs.GameState == realGs, true, name .. ": finalRestored GameState")
+    eq(realRun.Cleared, false, name .. ": real CurrentRun.Cleared untouched")
+    eq(realGs.ReachedTrueEnding, false, name .. ": real GameState.ReachedTrueEnding untouched")
+    eq(realRun.ExternalTick, 60, name .. ": external writes preserved on real CurrentRun")
+    eq(realToggle, 0, name .. ": realToggle == 0")
+    checkResult()
+  end
+
+  -- Case 1: No child coroutine
+  runSchedulerScenario("P-S1.1 no-child", function(gs, cpS)
+    local seen = {}
+    gs.DeathPresentation = function()
+      seen[#seen + 1] = gs.CurrentRun.Cleared == true and gs.GameState.ReachedTrueEnding == true
+      gs.ToggleCombatControl({ "Attack1" }, false, "DeathPresentation")
+      gs.wait(0.02)
+      seen[#seen + 1] = gs.CurrentRun.Cleared == true and gs.GameState.ReachedTrueEnding == true
+    end
+    CutscenePlay.update(cpS, gs, { id = 11, cue = { op = "death", cleared = true, trueEnding = true } }, 1, function() end, 1)
+    return function() eq(#seen, 2); eq(seen[1], true); eq(seen[2], true) end
+  end)
+
+  -- Case 2: DeathPresentation spawns synchronous thread(DoRumble) that yields on waitUnmodified(0.02),
+  -- then parent reads CurrentRun.Cleared immediately on next line and waits 0.05 (child resumes first).
+  runSchedulerScenario("P-S1.2 child-yields-parent-reads-child-resumes-first", function(gs, cpS)
+    local seenParentAfterThread, seenParentAfterWait, seenChildAfterWait
+    gs.DeathPresentation = function()
+      gs.thread(function()
+        gs.waitUnmodified(0.02)
+        seenChildAfterWait = gs.CurrentRun.Cleared == true
+      end)
+      -- Critical RoomPresentation.lua:1367 read right after synchronous thread(DoRumble) yielded!
+      seenParentAfterThread = gs.CurrentRun.Cleared == true and gs.GameState.ReachedTrueEnding == true
+      gs.ToggleCombatControl({ "Attack1" }, false, "DeathPresentation")
+      gs.wait(0.05)
+      seenParentAfterWait = gs.CurrentRun.Cleared == true and gs.GameState.ReachedTrueEnding == true
+    end
+    CutscenePlay.update(cpS, gs, { id = 12, cue = { op = "death", cleared = true, trueEnding = true } }, 1, function() end, 1)
+    return function()
+      eq(seenParentAfterThread, true, "parent keeps proxy view right after DoRumble yields")
+      eq(seenChildAfterWait, true, "child sees proxy view on resume")
+      eq(seenParentAfterWait, true, "parent sees proxy view after wait resume")
+    end
+  end)
+
+  -- Case 3: Parent resumes BEFORE child (parent waits 0.01, child waits 0.02) — zero leak after parent exits!
+  runSchedulerScenario("P-S1.3 parent-resumes-before-child", function(gs, cpS)
+    local seenParent = false
+    local childFinished = false
+    gs.DeathPresentation = function()
+      gs.thread(function()
+        gs.waitUnmodified(0.02)
+        childFinished = true
+      end)
+      gs.wait(0.01)
+      seenParent = gs.CurrentRun.Cleared == true and gs.GameState.ReachedTrueEnding == true
+    end
+    CutscenePlay.update(cpS, gs, { id = 13, cue = { op = "death", cleared = true, trueEnding = true } }, 1, function() end, 1)
+    return function()
+      eq(seenParent, true)
+      eq(childFinished, true)
+    end
+  end)
+
+  -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.
+  runSchedulerScenario("P-S1.4 error-and-cancel-exit", function(gs, cpS)
+    gs.DeathPresentation = function()
+      gs.thread(function() gs.waitUnmodified(0.03) end)
+      gs.wait(0.01)
+      error("simulated_presentation_error")
+    end
+    CutscenePlay.update(cpS, gs, { id = 14, cue = { op = "death", cleared = true, trueEnding = true } }, 1, function() end, 1)
+    return function() eq(cpS.errors, 1) end
+  end)
+
+  -- Case 5: BiomeMapPresentation spawns thread(PlayVoiceLines) with wait(0.1), then reads
+  -- global CurrentRun.ShrineBountiesCompleted + verifies source={} (not CurrentRun).
+  runSchedulerScenario("P-S1.5 biome-map-with-yielding-voiceline-child", function(gs, cpS)
+    local sourceHasHero, seenBounties = nil, nil
+    gs.BiomeMapPresentation = function(source)
+      sourceHasHero = type(source) == "table" and source.Hero ~= nil
+      gs.thread(function() gs.wait(0.1) end)
+      seenBounties = 0
+      for _ in pairs(gs.CurrentRun.ShrineBountiesCompleted or {}) do seenBounties = seenBounties + 1 end
+    end
+    CutscenePlay.update(cpS, gs, { id = 15, cue = { op = "biome_map", key = "F_PostBoss01" } }, 1, function() end, 1)
+    return function()
+      eq(sourceHasHero, false, "BiomeMapPresentation 1st arg is source={}, not CurrentRun")
+      eq(seenBounties, 0, "BiomeMapPresentation still sees empty ShrineBountiesCompleted after child yield")
+      eq(gs.CurrentRun.ShrineBountiesCompleted.A, true, "real ShrineBountiesCompleted untouched")
+    end
+  end)
 
   -- Duration=0 cancel cleanup & zero locks
   local cpCancel = CutscenePlay.new()
