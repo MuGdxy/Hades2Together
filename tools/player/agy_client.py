@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -265,6 +266,7 @@ class AgyBrainSession:
         self._active_priority: int = -1
         self._active_chunks: list[str] = []
         self._cancel_requested_for: int | None = None
+        self._active_on_text_chunk: Callable[[str], None] | None = None
 
         # Probed capabilities
         self.steering_supported: bool = False
@@ -327,8 +329,19 @@ class AgyBrainSession:
                         content = upd.get("content") or {}
                         if content.get("type") == "text":
                             chunk = str(content.get("text") or "")
+                            cb: Callable[[str], None] | None = None
                             with self._state_lock:
                                 self._active_chunks.append(chunk)
+                                if (
+                                    self._active_prompt_id is not None
+                                    and self._cancel_requested_for != self._active_prompt_id
+                                ):
+                                    cb = self._active_on_text_chunk
+                            if cb is not None and chunk:
+                                try:
+                                    cb(chunk)
+                                except Exception:
+                                    pass
         finally:
             # Unblock any waiting RPCs if stdout closes unexpectedly
             with self._state_lock:
@@ -337,8 +350,15 @@ class AgyBrainSession:
                     slot["ev"].set()
                 self._pending.clear()
 
-    def _rpc(self, method: str, params: dict[str, Any], timeout: float,
-             is_prompt: bool = False, priority: int = 0) -> tuple[dict[str, Any] | None, str, bool]:
+    def _rpc(
+        self,
+        method: str,
+        params: dict[str, Any],
+        timeout: float,
+        is_prompt: bool = False,
+        priority: int = 0,
+        on_text_chunk: Callable[[str], None] | None = None,
+    ) -> tuple[dict[str, Any] | None, str, bool]:
         with self._state_lock:
             self._req_id += 1
             my_id = self._req_id
@@ -350,6 +370,7 @@ class AgyBrainSession:
                 self._active_priority = priority
                 self._active_chunks = []
                 self._cancel_requested_for = None
+                self._active_on_text_chunk = on_text_chunk
 
         try:
             self._write_json_line({"jsonrpc": "2.0", "id": my_id, "method": method, "params": params})
@@ -362,6 +383,7 @@ class AgyBrainSession:
                     self._active_prompt_id = None
                     self._active_priority = -1
                     self._cancel_requested_for = None
+                    self._active_on_text_chunk = None
             if not finished:
                 # Try graceful cancel first on timeout before resetting process
                 if is_prompt and self._session_id:
@@ -383,6 +405,7 @@ class AgyBrainSession:
                     self._active_prompt_id = None
                     self._active_priority = -1
                     self._cancel_requested_for = None
+                    self._active_on_text_chunk = None
             raise
 
     def _start_process(self, initial_model: str | None = None) -> None:
@@ -461,6 +484,7 @@ class AgyBrainSession:
                 return {"preempted": False, "alreadyRequested": True, "mode": self.steer_mode}
             if not self.steering_supported:
                 self._cancel_requested_for = active_id
+                self._active_on_text_chunk = None
 
         try:
             if self.steering_supported and steer_text:
@@ -499,6 +523,7 @@ class AgyBrainSession:
         priority: int = 0,
         timeout_sec: float | None = None,
         model_id: str | None = None,
+        on_text_chunk: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         """Send a prompt (+ optional PNG) on the warm ACP session; supports ~1ms dynamic set_model & preemption."""
         target_model = (model_id or self.model_id).strip()
@@ -532,6 +557,7 @@ class AgyBrainSession:
                     timeout=effective_timeout,
                     is_prompt=True,
                     priority=priority,
+                    on_text_chunk=on_text_chunk,
                 )
                 dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
                 self.last_latency_ms = dt_ms
@@ -624,6 +650,7 @@ class AgyBrainSession:
             self._active_prompt_id = None
             self._active_priority = -1
             self._cancel_requested_for = None
+            self._active_on_text_chunk = None
         proc = self._proc
         self._proc = None
         if proc is not None:
