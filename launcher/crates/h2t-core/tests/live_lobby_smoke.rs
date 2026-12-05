@@ -109,6 +109,7 @@ fn live_v015_two_stage_lobby_and_client_smoke() {
         save_id: None,
         save_name: None,
         h2t_save_dir: None,
+        language: None,
         dry_run: false,
     };
 

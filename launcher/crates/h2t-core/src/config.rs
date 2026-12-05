@@ -165,6 +165,8 @@ pub struct LauncherConfig {
     pub game_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     pub player_name: String,
     pub room: RoomConfig,
     pub appearance: AppearanceConfig,
@@ -184,6 +186,7 @@ impl Default for LauncherConfig {
             schema_version: CONFIG_SCHEMA_VERSION,
             game_dir: None,
             repo_dir: None,
+            language: None,
             player_name: "Melinoe".to_string(),
             room: RoomConfig::default(),
             appearance: AppearanceConfig::default(),
@@ -195,6 +198,41 @@ impl Default for LauncherConfig {
             custom_presets: BTreeMap::new(),
         }
     }
+}
+
+/// Validates and canonicalizes a game/UI language ID (`[A-Za-z0-9_-]`, 2..=16 chars)
+/// for safe `/lang=<id>` CLI passing to `Hades2.exe`.
+pub fn validate_game_language(raw: &str) -> H2tResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 2
+        || trimmed.len() > 16
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(H2tError::validation_field(
+            "invalid_language",
+            "language",
+            format!(
+                "language {raw:?} must be 2..=16 ASCII [A-Za-z0-9_-] characters"
+            ),
+        ));
+    }
+    let normalized = match trimmed.to_ascii_lowercase().as_str() {
+        "zh" | "zh-cn" | "zh_cn" | "zh-hans" | "zh_hans" => "zh-CN".to_string(),
+        "zh-tw" | "zh_tw" | "zh-hk" | "zh_hk" | "zh-hant" | "zh_hant" => "zh-TW".to_string(),
+        "en" | "en-us" | "en_us" | "en-gb" | "en_gb" => "en".to_string(),
+        "pt-br" | "pt_br" => "pt-BR".to_string(),
+        _ => trimmed.to_string(),
+    };
+    Ok(normalized)
+}
+
+/// Normalizes an optional language string to a safe Hades II `/lang=<id>` tag
+/// (`"zh-CN"`, `"en"`, `"zh-TW"`, `"ja"`, etc.), defaulting to `"zh-CN"` when empty/invalid.
+pub fn normalize_game_language(raw: Option<&str>) -> String {
+    raw.and_then(|s| validate_game_language(s).ok())
+        .unwrap_or_else(|| "zh-CN".to_string())
 }
 
 /// Ensures a launcher config or working directory NEVER points inside retail `Saved Games\Hades II`.
@@ -364,6 +402,13 @@ pub fn set_config_key(cfg: &mut LauncherConfig, key: &str, value: &str) -> H2tRe
                 let p = PathBuf::from(val);
                 ensure_not_saved_games(&p)?;
                 cfg.repo_dir = Some(p);
+            }
+        }
+        "language" | "app.language" => {
+            if val.is_empty() {
+                cfg.language = None;
+            } else {
+                cfg.language = Some(validate_game_language(val)?);
             }
         }
         "player.name" | "playerName" => {
@@ -600,6 +645,7 @@ pub fn get_config_key(cfg: &LauncherConfig, key: &str) -> H2tResult<Option<Strin
     let val = match clean_key {
         "game.dir" | "gameDir" => cfg.game_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
         "repo.dir" | "repoDir" => cfg.repo_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        "language" | "app.language" => cfg.language.clone(),
         "player.name" | "playerName" => Some(cfg.player_name.clone()),
         "room.mode" | "room.defaultMode" => Some(cfg.room.default_mode.as_str().to_string()),
         "room.port" | "room.playerPort" => Some(cfg.room.player_port.to_string()),

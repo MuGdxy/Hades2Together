@@ -12,7 +12,10 @@ use tauri::Manager;
 use h2t_core::agent::{self, AgentPreset};
 use h2t_core::appearance::{self, AppearanceCatalog, AppearanceConfig, SeatAppearanceOverride};
 use h2t_core::bridge::{self, BridgeCommandPlan, DebugReportOptions};
-use h2t_core::config::{load_config, resolve_config_dir, save_config, set_config_key, LauncherConfig};
+use h2t_core::config::{
+    load_config, normalize_game_language, resolve_config_dir, save_config, set_config_key,
+    validate_game_language, LauncherConfig,
+};
 use h2t_core::env::{detect_game_installation, GameDetection};
 use h2t_core::error::H2tError;
 use h2t_core::lobby::{
@@ -72,6 +75,7 @@ struct ActiveLobbyMeta {
     save_id: Option<String>,
     save_name: Option<String>,
     h2t_save_dir: Option<PathBuf>,
+    language: Option<String>,
 }
 
 fn resolve_player_display_name(cfg: &LauncherConfig, steam_name: Option<&str>) -> String {
@@ -526,6 +530,42 @@ fn cmd_set_config_key(key: String, value: String) -> Result<LauncherConfig, Stri
     Ok(cfg)
 }
 
+#[tauri::command]
+fn cmd_set_language(language: String) -> Result<LauncherConfig, String> {
+    let (config_dir, mut cfg, _repo) = load_ctx()?;
+    let normalized = validate_game_language(&language).map_err(map_err)?;
+    if cfg.language.as_deref() != Some(normalized.as_str()) {
+        cfg.language = Some(normalized);
+        save_config(&config_dir, &cfg).map_err(map_err)?;
+    }
+    Ok(cfg)
+}
+
+fn resolve_plan_language(cfg: &LauncherConfig, explicit: Option<&str>) -> Result<String, String> {
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return validate_game_language(raw).map_err(map_err);
+    }
+    if let Some(raw) = cfg.language.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return validate_game_language(raw).map_err(map_err);
+    }
+    Ok(normalize_game_language(None))
+}
+
+fn resolve_and_persist_launch_language(
+    config_dir: &Path,
+    cfg: &mut LauncherConfig,
+    explicit: Option<&str>,
+) -> Result<String, String> {
+    let resolved = resolve_plan_language(cfg, explicit)?;
+    if explicit.map(str::trim).is_some_and(|s| !s.is_empty())
+        && cfg.language.as_deref() != Some(resolved.as_str())
+    {
+        cfg.language = Some(resolved.clone());
+        save_config(config_dir, cfg).map_err(map_err)?;
+    }
+    Ok(resolved)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostRequest {
@@ -553,6 +593,8 @@ pub struct HostRequest {
     pub save_id: Option<String>,
     #[serde(default)]
     pub save_name: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
     #[serde(default)]
     pub dry_run: bool,
 }
@@ -650,6 +692,7 @@ fn format_host_cli_equiv(
     save_id: Option<&str>,
     with_client: bool,
     with_ai: bool,
+    language: Option<&str>,
     launch: bool,
 ) -> String {
     let mut parts = vec!["h2t room host".to_string(), "--mode".to_string(), mode.to_string()];
@@ -662,6 +705,10 @@ fn format_host_cli_equiv(
     }
     if with_ai {
         parts.push("--with-ai".to_string());
+    }
+    if let Some(lang) = language.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push("--lang".to_string());
+        parts.push(lang.to_string());
     }
     if launch {
         parts.push("--launch".to_string());
@@ -753,6 +800,7 @@ fn cmd_plan_host(req: HostRequest) -> Result<LaunchPlan, String> {
         Some(sid) => Some(room_save_dir(&config_dir, sid).map_err(map_err)?),
         None => None,
     };
+    let language = Some(resolve_plan_language(&cfg, req.language.as_deref())?);
     let opts = HostOptions {
         mode,
         ship_dir: resolve_ship_dir(&cfg, req.ship_dir),
@@ -774,6 +822,7 @@ fn cmd_plan_host(req: HostRequest) -> Result<LaunchPlan, String> {
         save_id,
         save_name,
         h2t_save_dir,
+        language,
         dry_run: req.dry_run,
     };
     plan_host(&opts).map_err(map_err)
@@ -789,6 +838,8 @@ pub struct JoinRequest {
     pub join_code: Option<String>,
     pub host: Option<String>,
     pub port: Option<u16>,
+    #[serde(default)]
+    pub language: Option<String>,
     pub dry_run: bool,
 }
 
@@ -806,6 +857,7 @@ fn cmd_plan_join(req: JoinRequest) -> Result<LaunchPlan, String> {
     } else {
         cfg.room.default_mode
     };
+    let language = Some(resolve_plan_language(&cfg, req.language.as_deref())?);
     let opts = JoinOptions {
         mode,
         ship_dir: resolve_ship_dir(&cfg, None),
@@ -834,6 +886,7 @@ fn cmd_plan_join(req: JoinRequest) -> Result<LaunchPlan, String> {
             .port
             .or_else(|| parsed.as_ref().and_then(|p| p.port))
             .unwrap_or(cfg.room.player_port),
+        language,
         dry_run: req.dry_run,
     };
     plan_join(&opts).map_err(map_err)
@@ -876,7 +929,9 @@ async fn cmd_launch_host(
             }
         }
 
-        let (config_dir, cfg, repo_root) = load_ctx()?;
+        let (config_dir, mut cfg, repo_root) = load_ctx()?;
+        let launch_language =
+            resolve_and_persist_launch_language(&config_dir, &mut cfg, req.language.as_deref())?;
         let mode = ConnectionMode::parse_str(&req.mode).map_err(map_err)?;
         let ship_dir = resolve_ship_dir(&cfg, req.ship_dir);
         let work_dir = config_dir.join("runtime");
@@ -939,6 +994,7 @@ async fn cmd_launch_host(
             save_id: Some(resolved_save.id.clone()),
             save_name: Some(resolved_save.name.clone()),
             h2t_save_dir: Some(resolved_save.dir.clone()),
+            language: Some(launch_language.clone()),
             dry_run: false,
         };
         let mut plan = plan_host(&opts).map_err(map_err)?;
@@ -982,6 +1038,7 @@ async fn cmd_launch_host(
             Some(&resolved_save.id),
             req.with_client,
             req.with_ai,
+            Some(&launch_language),
             true,
         );
         let mut session = match spawn_launch_plan(&assembled, &work_dir.join("logs")) {
@@ -1032,6 +1089,7 @@ async fn cmd_launch_host(
             save_id: Some(resolved_save.id),
             save_name: Some(resolved_save.name),
             h2t_save_dir: Some(resolved_save.dir),
+            language: Some(launch_language),
         });
         guard.last_save_sync_at = None;
         guard.last_save_sync_sig = None;
@@ -1069,7 +1127,9 @@ async fn cmd_create_lobby(
             }
         }
 
-        let (config_dir, cfg, repo_root) = load_ctx()?;
+        let (config_dir, mut cfg, repo_root) = load_ctx()?;
+        let launch_language =
+            resolve_and_persist_launch_language(&config_dir, &mut cfg, req.language.as_deref())?;
         let mode = ConnectionMode::parse_str(&req.mode).map_err(map_err)?;
         let ship_dir = resolve_ship_dir(&cfg, req.ship_dir);
         let work_dir = config_dir.join("runtime");
@@ -1204,13 +1264,21 @@ async fn cmd_create_lobby(
             save_id: Some(resolved_save.id),
             save_name: Some(resolved_save.name),
             h2t_save_dir: Some(resolved_save.dir),
+            language: Some(launch_language.clone()),
         });
         let report = current_session_report_locked(&mut guard);
         drop(guard);
         record_gui_log(
             Some(&config_dir),
             "create_lobby",
-            format_host_cli_equiv(mode.as_str(), Some(&save_id_str), false, req.with_ai, false),
+            format_host_cli_equiv(
+                mode.as_str(),
+                Some(&save_id_str),
+                false,
+                req.with_ai,
+                Some(&launch_language),
+                false,
+            ),
             true,
             format!(
                 "Created lobby (mode={}, save={} / {}, withAi={})",
@@ -2219,6 +2287,7 @@ async fn cmd_start_lobby_game(
     with_ai: Option<bool>,
     ai_preset: Option<String>,
     ai_name: Option<String>,
+    language: Option<String>,
 ) -> Result<SessionStatusReport, String> {
     let shared = state.0.clone();
     run_blocking(move || {
@@ -2283,7 +2352,12 @@ async fn cmd_start_lobby_game(
                     "waiting for the room host to start the game",
                 )));
             };
-            let (config_dir, cfg, repo_root) = load_ctx()?;
+            let (config_dir, mut cfg, repo_root) = load_ctx()?;
+            let launch_language = resolve_and_persist_launch_language(
+                &config_dir,
+                &mut cfg,
+                language.as_deref(),
+            )?;
             let ship_dir = resolve_ship_dir(&cfg, None);
             let work_dir = config_dir.join("runtime");
             let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &ship_dir);
@@ -2302,6 +2376,7 @@ async fn cmd_start_lobby_game(
                     .or_else(|| Some(cfg.room.cloud_gateway_url.clone())),
                 host: target.host.clone().or(parsed.host),
                 port: target.player_port,
+                language: Some(launch_language),
                 dry_run: false,
             };
             let plan = plan_join(&opts).map_err(map_err)?;
@@ -2392,7 +2467,12 @@ async fn cmd_start_lobby_game(
         };
         let _ = client_alive;
 
-        let (config_dir, cfg, repo_root) = load_ctx()?;
+        let (config_dir, mut cfg, repo_root) = load_ctx()?;
+        let launch_language = if language.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()) {
+            resolve_and_persist_launch_language(&config_dir, &mut cfg, language.as_deref())?
+        } else {
+            resolve_plan_language(&cfg, meta.language.as_deref())?
+        };
         let search_dirs = build_mod_search_dirs(&config_dir, &repo_root, &meta.ship_dir);
         let readiness =
             check_launch_readiness(&meta.ship_dir, &meta.work_dir, &search_dirs).map_err(map_err)?;
@@ -2449,6 +2529,7 @@ async fn cmd_start_lobby_game(
                 save_id: meta.save_id.clone(),
                 save_name: meta.save_name.clone(),
                 h2t_save_dir: meta.h2t_save_dir.clone(),
+                language: Some(launch_language.clone()),
                 dry_run: false,
             };
             let mut plan = plan_host(&opts).map_err(map_err)?;
@@ -2485,6 +2566,7 @@ async fn cmd_start_lobby_game(
                 meta.save_id.as_deref(),
                 true,
                 effective_with_ai,
+                Some(&launch_language),
                 true,
             );
             let session = match spawn_launch_plan(&assembled, &meta.work_dir.join("logs")) {
@@ -2602,6 +2684,7 @@ async fn cmd_start_lobby_game(
             save_id: meta.save_id.clone(),
             save_name: meta.save_name.clone(),
             h2t_save_dir: meta.h2t_save_dir.clone(),
+            language: Some(launch_language.clone()),
             dry_run: false,
         };
         let client_specs =
@@ -2650,6 +2733,7 @@ async fn cmd_start_lobby_game(
             meta.save_id.as_deref(),
             true,
             effective_with_ai,
+            Some(&launch_language),
             true,
         );
 
@@ -2716,7 +2800,9 @@ async fn cmd_launch_join(
             }
         }
 
-        let (config_dir, cfg, repo_root) = load_ctx()?;
+        let (config_dir, mut cfg, repo_root) = load_ctx()?;
+        let launch_language =
+            resolve_and_persist_launch_language(&config_dir, &mut cfg, req.language.as_deref())?;
         let parsed = match req.uri.as_deref().filter(|s| !s.trim().is_empty()) {
             Some(u) => Some(parse_join_uri(u).map_err(map_err)?),
             None => None,
@@ -2765,6 +2851,7 @@ async fn cmd_launch_join(
                 .or_else(|| Some(cfg.room.cloud_gateway_url.clone())),
             host: host.clone(),
             port,
+            language: Some(launch_language.clone()),
             dry_run: false,
         };
         let plan = plan_join(&opts).map_err(map_err)?;
@@ -2797,9 +2884,9 @@ async fn cmd_launch_join(
         guard.lobby_meta = None;
         drop(guard);
         let cli_equiv = if let Some(u) = req.uri.as_deref().filter(|s| !s.trim().is_empty()) {
-            format!("h2t room join --uri {:?} --launch", u.trim())
+            format!("h2t room join --uri {:?} --lang {} --launch", u.trim(), launch_language)
         } else {
-            format!("h2t room join --mode {} --launch", mode.as_str())
+            format!("h2t room join --mode {} --lang {} --launch", mode.as_str(), launch_language)
         };
         record_gui_log(
             Some(&config_dir),
@@ -3342,6 +3429,7 @@ pub fn run() {
             cmd_detect_env,
             cmd_get_config,
             cmd_set_config_key,
+            cmd_set_language,
             cmd_check_launch_readiness,
             cmd_list_room_saves,
             cmd_create_room_save,

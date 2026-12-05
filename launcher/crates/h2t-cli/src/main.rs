@@ -10,7 +10,8 @@ use h2t_core::agent::{
 use h2t_core::appearance::{self, SeatAppearanceOverride};
 use h2t_core::bridge::{self, DebugReportOptions};
 use h2t_core::config::{
-    config_file_path, load_config, resolve_config_dir, save_config, set_config_key, LauncherConfig,
+    config_file_path, load_config, normalize_game_language, resolve_config_dir, save_config,
+    set_config_key, validate_game_language, LauncherConfig,
 };
 use h2t_core::env::detect_game_installation;
 use h2t_core::error::{ExitCode, H2tError, H2tResult};
@@ -262,6 +263,9 @@ pub enum RoomAction {
         /// Create a new room save with this display name before hosting.
         #[arg(long, value_name = "NAME")]
         save_name: Option<String>,
+        /// Game UI/text language passed as `/lang=<LANG>` (default from config or zh-CN).
+        #[arg(long, value_name = "LANG")]
+        lang: Option<String>,
         /// Preview the full launch plan without spawning game processes.
         #[arg(long)]
         dry_run: bool,
@@ -303,6 +307,9 @@ pub enum RoomAction {
         /// Override isolated runtime working directory.
         #[arg(long, value_name = "DIR")]
         work_dir: Option<PathBuf>,
+        /// Game UI/text language passed as `/lang=<LANG>` (default from config or zh-CN).
+        #[arg(long, value_name = "LANG")]
+        lang: Option<String>,
         /// Preview join command line without launching the game.
         #[arg(long)]
         dry_run: bool,
@@ -903,6 +910,16 @@ fn emit_json<T: Serialize>(value: &T) -> H2tResult<()> {
     Ok(())
 }
 
+fn resolve_cli_language(cfg: &LauncherConfig, lang: Option<String>) -> H2tResult<String> {
+    if let Some(raw) = lang.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return validate_game_language(raw);
+    }
+    if let Some(raw) = cfg.language.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return validate_game_language(raw);
+    }
+    Ok(normalize_game_language(None))
+}
+
 fn default_ship_dir(cfg: &LauncherConfig, override_dir: Option<PathBuf>) -> PathBuf {
     if let Some(d) = override_dir {
         if d.join("Ship").is_dir() && !d.join("Hades2.exe").is_file() {
@@ -1084,6 +1101,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                 join_code,
                 save_id,
                 save_name,
+                lang,
                 dry_run,
                 launch,
             } => {
@@ -1093,6 +1111,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                         "--launch and --dry-run cannot be used together",
                     ));
                 }
+                let resolved_lang = resolve_cli_language(&cfg, lang)?;
                 let resolved_mode = match mode {
                     Some(m) => ConnectionMode::parse_str(&m)?,
                     None => cfg.room.default_mode,
@@ -1132,6 +1151,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                     save_id: resolved_save.as_ref().map(|s| s.id.clone()),
                     save_name: resolved_save.as_ref().map(|s| s.name.clone()),
                     h2t_save_dir: resolved_save.as_ref().map(|s| s.dir.clone()),
+                    language: Some(resolved_lang.clone()),
                     dry_run: if launch { false } else { dry_run },
                 };
                 let plan = plan_host(&opts)?;
@@ -1209,8 +1229,9 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                             source: "cli".to_string(),
                             action: "room_host".to_string(),
                             cli_equiv: format!(
-                                "h2t room host --mode {} --launch",
-                                resolved_mode.as_str()
+                                "h2t room host --mode {} --lang {} --launch",
+                                resolved_mode.as_str(),
+                                resolved_lang
                             ),
                             ok: true,
                             summary: format!(
@@ -1270,6 +1291,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                 port,
                 ship_dir,
                 work_dir,
+                lang,
                 dry_run,
                 launch,
             } => {
@@ -1279,6 +1301,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                         "--launch and --dry-run cannot be used together",
                     ));
                 }
+                let resolved_lang = resolve_cli_language(&cfg, lang)?;
                 let parsed = match uri.as_deref() {
                     Some(u) => Some(parse_join_uri(u)?),
                     None => None,
@@ -1311,6 +1334,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                         .or_else(|| Some(cfg.room.cloud_gateway_url.clone())),
                     host: resolved_host.clone(),
                     port: resolved_port,
+                    language: Some(resolved_lang),
                     dry_run: if launch { false } else { dry_run },
                 };
                 let plan = plan_join(&opts)?;
