@@ -234,15 +234,59 @@ local function resolveHubPostCreditsArgs(g)
   return {}
 end
 
+local function privateTagOf(task, tag)
+  local base = (type(task) == "table" and type(task.tag) == "string" and task.tag ~= "") and task.tag or "H2TCutscenePlay"
+  local raw = (type(tag) == "string" and tag ~= "") and tag or "Untagged"
+  return base .. "::" .. raw
+end
+
+-- D136 S1 / R8-2: surgically remove ONLY this presentation task's owned coroutines
+-- from retail `_eventListeners[ev]` and UiHelper's wait tracking, NEVER calling
+-- raw `killWaitUntilThreads(ev)` which would wipe unrelated external listeners
+-- sharing the same event name!
+local function killOwnedEventWaiters(g, task, ev)
+  if type(ev) ~= "string" or ev == "" or type(task) ~= "table" or type(task.ownedCos) ~= "table" then
+    return
+  end
+  if type(g) == "table" and type(g._eventListeners) == "table" then
+    local bucket = g._eventListeners[ev]
+    if type(bucket) == "table" then
+      local kept = {}
+      local iter = (#bucket > 0) and ipairs or pairs
+      for _, entry in iter(bucket) do
+        local entryCo = type(entry) == "table" and (entry.Thread or entry.thread or entry.co) or entry
+        if not (type(entryCo) == "thread" and task.ownedCos[entryCo]) then
+          kept[#kept + 1] = entry
+        end
+      end
+      g._eventListeners[ev] = (#kept > 0) and kept or nil
+    end
+  end
+  UiHelper.retireEventWaitersForCos(g, ev, task.ownedCos)
+end
+
 local function destroyTaskResources(g, task)
   if not task then return end
-  -- D136 S1 / R7-2: once a presentation task has finished and returned its
+  -- D136 S1 / R7-2 + R8-2: once a presentation task has finished and returned its
   -- coroutine to Main.lua's _coroutinePool (with zero live child threads),
   -- never broadcast killTaggedThreads(oldTag) during delayed pendingCleanup.
-  if (not task.finished or (task.liveChildren or 0) > 0) and type(g.killTaggedThreads) == "function" then
-    if task.tag then pcall(g.killTaggedThreads, task.tag) end
-    if task.childTag then pcall(g.killTaggedThreads, task.childTag) end
+  -- While active (or with live child threads), kill ONLY its own tag/childTag,
+  -- its private-namespaced timed tags, and its own coroutines' event listeners.
+  if not task.finished or (task.liveChildren or 0) > 0 then
+    if type(g.killTaggedThreads) == "function" then
+      if task.tag then pcall(g.killTaggedThreads, task.tag) end
+      if task.childTag then pcall(g.killTaggedThreads, task.childTag) end
+      for ptag in pairs(task.privateTags or {}) do
+        pcall(g.killTaggedThreads, ptag)
+      end
+    end
+    for ev in pairs(task.ownedEvents or {}) do
+      killOwnedEventWaiters(g, task, ev)
+    end
   end
+  task.privateTags = {}
+  task.ownedEvents = {}
+  task.ownedCos = setmetatable({}, { __mode = "k" })
   UiHelper.reapDeadScopes(g)
   if type(g.StopSound) == "function" then
     for _, sid in ipairs(task.soundIds or {}) do
@@ -456,31 +500,35 @@ local function guardOwnedDestroy(task)
   end
 end
 
--- D136 S1 / R7-3 + R7-4: shared coroutine-scoped override table for pure visual
--- presentations (DeathPresentation, BiomeMapPresentation). Blocks all movement,
--- combat, weapon, freeze, save/platform, and non-owned entity/thread control.
+-- D136 S1 / R7-3 + R7-4 + R8-1 + R8-2: shared coroutine-scoped override table
+-- for pure visual presentations (DeathPresentation, BiomeMapPresentation).
+-- Blocks all movement, combat, weapon, freeze, timer/sim-speed, save/platform,
+-- and non-owned entity/thread control; isolates timed wait tags into a private
+-- per-task namespace and filters killWaitUntilThreads strictly by coroutine ownership.
 local function makePresentationGuards(g, task, extraOverrides)
   task.ownedSet = task.ownedSet or {}
-  task.ownedTags = task.ownedTags or {}
+  task.privateTags = task.privateTags or {}
   task.ownedEvents = task.ownedEvents or {}
-  if task.tag then task.ownedTags[task.tag] = true end
-  if task.childTag then task.ownedTags[task.childTag] = true end
+  task.ownedCos = task.ownedCos or setmetatable({}, { __mode = "k" })
+  local curCo = coroutine.running()
+  if curCo then task.ownedCos[curCo] = true end
 
-  local function trackWaitTag(nextFn, a1, a2, ...)
-    if type(a2) == "string" and a2 ~= "" and a2 ~= "Untagged" then
-      task.ownedTags[a2] = true
-    end
-    return nextFn(a1, a2, ...)
+  -- D136 S1 / R8-2: rewrite all timed wait tags inside the presentation into
+  -- this task's private namespace (`task.tag .. "::" .. tag`) so presentation
+  -- killTaggedThreads can NEVER collide with or cancel an external task sharing
+  -- the same raw tag name.
+  local function scopedTimedWait(nextFn, dur, tag, ...)
+    local ptag = privateTagOf(task, tag)
+    task.privateTags[ptag] = true
+    return nextFn(dur, ptag, ...)
   end
 
-  local function trackWaitUntil(nextFn, ev, tag, ...)
+  local function scopedWaitUntil(nextFn, ev, tag, ...)
     if type(ev) == "string" and ev ~= "" then
       task.ownedEvents[ev] = true
     end
-    if type(tag) == "string" and tag ~= "" and tag ~= "Untagged" then
-      task.ownedTags[tag] = true
-    end
-    return nextFn(ev, tag, ...)
+    local ptag = privateTagOf(task, tag)
+    return nextFn(ev, ptag, ...)
   end
 
   local ov = {
@@ -498,7 +546,33 @@ local function makePresentationGuards(g, task, extraOverrides)
     CancelWeaponFireRequests = false,
     SetThingProperty = guardVisualThingProperty,
     SetUnitProperty = guardVisualThingProperty,
-    -- D136 S1 / R7-3: Strict presentation ownership boundaries (zero gameplay entity/thread kills).
+    -- D136 S1 / R8-1: Block external scheduler retiming, simulation speed, and
+    -- combat effect/modifier/ammo primitives inside pure visual presentations.
+    SetThreadWait = false,
+    hurryUpWaitingThreads = false,
+    KillNonPersistentThreads = false,
+    SetElapsedTimeMultiplier = false,
+    RemoveSimSpeedChange = false,
+    AddSimSpeedChange = false,
+    AdjustSimulationSpeed = false,
+    RemoveIncomingDamageModifier = false,
+    AddIncomingDamageModifier = false,
+    ClearEffect = false,
+    AddEffect = false,
+    DropStoredAmmoHero = false,
+    ChronosEndTimeSlowPresentation = false,
+    -- D136 S1 / R7-3 + R8-2: Strict presentation ownership boundaries.
+    thread = function(nextFn, fn, ...)
+      if type(fn) ~= "function" then return nextFn(fn, ...) end
+      local wrapped = function(...)
+        local co = coroutine.running()
+        if co then task.ownedCos[co] = true end
+        local okC, errC = pcall(fn, ...)
+        if co then task.ownedCos[co] = nil end
+        if not okC then error(errC, 0) end
+      end
+      return nextFn(wrapped, ...)
+    end,
     CreateScreenObstacle = function(nextFn, args, ...)
       local id = nextFn(args, ...)
       trackId(task, id)
@@ -516,19 +590,24 @@ local function makePresentationGuards(g, task, extraOverrides)
       return id
     end,
     Destroy = guardOwnedDestroy(task),
-    wait = trackWaitTag,
-    waitUnmodified = trackWaitTag,
-    waitScreenTime = trackWaitTag,
-    waitUntil = trackWaitUntil,
+    wait = scopedTimedWait,
+    waitUnmodified = scopedTimedWait,
+    waitScreenTime = scopedTimedWait,
+    waitUntil = scopedWaitUntil,
     killTaggedThreads = function(nextFn, tag, ...)
-      if type(tag) == "string" and task.ownedTags[tag] then
-        return nextFn(tag, ...)
+      if type(tag) ~= "string" or tag == "" then return nil end
+      local ptag = privateTagOf(task, tag)
+      if task.privateTags[ptag] then
+        return nextFn(ptag, ...)
       end
       return nil
     end,
-    killWaitUntilThreads = function(nextFn, ev, ...)
-      if type(ev) == "string" and task.ownedEvents[ev] then
-        return nextFn(ev, ...)
+    killWaitUntilThreads = function(_nextFn, ev, ...)
+      -- D136 S1 / R8-2: NEVER invoke retail killWaitUntilThreads(ev) (which wipes
+      -- the entire `_eventListeners[ev]` bucket including external listeners).
+      -- Surgically remove ONLY coroutines owned by this presentation task.
+      if type(ev) == "string" and ev ~= "" then
+        killOwnedEventWaiters(g, task, ev)
       end
       return nil
     end,
@@ -583,6 +662,10 @@ local function playDeath(g, cue, task, st)
   local gsProxy = UiHelper.readOnlyProxy(baseGs, {
     ReachedTrueEnding = cue.trueEnding == true,
   })
+  local baseSms = type(g.SessionMapState) == "table" and g.SessionMapState or {}
+  local smsProxy = UiHelper.readOnlyProxy(baseSms, {
+    ChronosTimeSlowActive = false,
+  })
 
   task.keepAfterDone = true -- keep DeathBacking cleanly until room transitions or barrier clears
   task.cleanup = function(game)
@@ -613,6 +696,7 @@ local function playDeath(g, cue, task, st)
     local ok, err = UiHelper.runWithScopedGlobals(g, {
       CurrentRun = runProxy,
       GameState = gsProxy,
+      SessionMapState = smsProxy,
       ActiveEnemies = {},
     }, makePresentationGuards(g, task, {
       -- Zero D040 gameplay/spawn/dialogue side effects specific to DeathPresentation.
@@ -634,7 +718,6 @@ local function playDeath(g, cue, task, st)
       Teleport = guardNilTarget,
       SetAlpha = guardNilTarget,
       StopAnimation = guardNilTarget,
-      ClearEffect = guardNilTarget,
       RemoveFromGroup = guardNilTarget,
       AddToGroup = guardNilTarget,
     }), function()
@@ -760,6 +843,8 @@ local function playBiomeMap(g, cue, task, st)
   local gsProxy = UiHelper.readOnlyProxy(baseGs, {
     BiomeMapRecord = UiHelper.readOnlyProxy(type(baseGs.BiomeMapRecord) == "table" and baseGs.BiomeMapRecord or {}, {}),
   })
+  local baseSms = type(g.SessionMapState) == "table" and g.SessionMapState or {}
+  local smsProxy = UiHelper.readOnlyProxy(baseSms, {})
 
   task.cleanup = function(game)
     resetCutsceneVisuals(game, heroId, {
@@ -774,6 +859,7 @@ local function playBiomeMap(g, cue, task, st)
     local ok, err = UiHelper.runWithScopedGlobals(g, {
       CurrentRun = runProxy,
       GameState = gsProxy,
+      SessionMapState = smsProxy,
       ActiveEnemies = {},
     }, makePresentationGuards(g, task), function()
       g.BiomeMapPresentation({}, args, {})
@@ -961,15 +1047,14 @@ local function startCue(st, g, cut, sendCutscene)
     liveChildren = 0,
     ownedIds = {},
     ownedSet = {},
-    ownedTags = {},
+    privateTags = {},
     ownedEvents = {},
+    ownedCos = setmetatable({}, { __mode = "k" }),
     soundIds = {},
     sendCutscene = sendCutscene,
     localLoad = isHubOp(cue.op) and currentMapLoad(g) or nil,
     retailFn = isHubOp(cue.op) and st.hubOriginals and st.hubOriginals[cue.op] or nil,
   }
-  task.ownedTags[task.tag] = true
-  task.ownedTags[task.childTag] = true
   st.active = task
   st.cutId = cut.id
   st.op = cue.op
@@ -982,10 +1067,14 @@ local function startCue(st, g, cut, sendCutscene)
     local co = coroutine.running()
     if co then
       st.tasks[co] = task
+      task.ownedCos[co] = true
     end
     local ok, err = pcall(player, g, cue, task, st)
     task.finished = true
-    if co and st.tasks[co] == task then st.tasks[co] = nil end
+    if co then
+      task.ownedCos[co] = nil
+      if st.tasks[co] == task then st.tasks[co] = nil end
+    end
     finishTask(st, g, task, ok, err, sendCutscene)
   end
 
@@ -1033,15 +1122,14 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
     liveChildren = 0,
     ownedIds = {},
     ownedSet = {},
-    ownedTags = {},
+    privateTags = {},
     ownedEvents = {},
+    ownedCos = setmetatable({}, { __mode = "k" }),
     soundIds = {},
     localLoad = localLoad,
     sendCutscene = st.sendCutscene,
     cleanup = makeHubCleanup(g, heroId, initialSpeed),
   }
-  task.ownedTags[task.tag] = true
-  task.ownedTags[task.childTag] = true
   st.active = task
   st.cutId = task.id
   st.op = op
@@ -1050,10 +1138,16 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
   st.played = (st.played or 0) + 1
   st.tasks = st.tasks or setmetatable({}, { __mode = "k" })
   local co = coroutine.running()
-  if co then st.tasks[co] = task end
+  if co then
+    st.tasks[co] = task
+    task.ownedCos[co] = true
+  end
   local results = table.pack(pcall(nextFn, ...))
   task.finished = true
-  if co and st.tasks[co] == task then st.tasks[co] = nil end
+  if co then
+    task.ownedCos[co] = nil
+    if st.tasks[co] == task then st.tasks[co] = nil end
+  end
   if results[1] then
     finishTask(st, g, task, true, nil, st.sendCutscene)
     return table.unpack(results, 2, results.n)
@@ -1117,10 +1211,16 @@ function CutscenePlay.attach(gateState, g, st)
       t.liveChildren = (t.liveChildren or 0) + 1
       local child = function(...)
         local co = coroutine.running()
-        if co then st.tasks[co] = t end
+        if co then
+          st.tasks[co] = t
+          if t.ownedCos then t.ownedCos[co] = true end
+        end
         local ok, err = pcall(fn, ...)
         t.liveChildren = math.max(0, (t.liveChildren or 1) - 1)
-        if co and st.tasks[co] == t then st.tasks[co] = nil end
+        if co then
+          if t.ownedCos then t.ownedCos[co] = nil end
+          if st.tasks[co] == t then st.tasks[co] = nil end
+        end
         if not ok and err ~= CANCEL_SENTINEL then error(err, 0) end
       end
       local okSpawn, res = pcall(nextFn, child, ...)

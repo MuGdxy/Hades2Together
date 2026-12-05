@@ -265,36 +265,14 @@ local function reapDeadScopes(st, g)
   end
 end
 
--- Retires ONLY coroutines matching the exact Main.lua scheduler bucket:
---   * kind == "timed" (killTaggedThreads, Main.lua:498-519): matches ONLY active
---     timed waits (wait/waitUnmodified/waitScreenTime) whose wait tag == `arg`.
---     NEVER retires waitUntil event listeners and NEVER reads stale tags from
---     earlier tasks on a reused _coroutinePool thread!
---   * kind == "event" (killWaitUntilThreads, Main.lua:370-376): matches ONLY
---     waitUntil listeners whose event name == `arg` (NEVER thread tags!).
--- Retirement is bound to the per-execution `runToken` on the scope (never permanently
--- on the coroutine object), so Main.lua thread-pool reuse always starts 100% clean.
-local function retireByKill(st, g, kind, arg)
-  if type(arg) ~= "string" or arg == "" then return end
-  local killedCos = {} -- co -> token (or true)
-  for co, w in pairs(st.coWait) do
-    if type(w) == "table" and w.kind == kind then
-      if kind == "timed" and w.tag == arg then
-        killedCos[co] = w.token or true
-        st.coWait[co] = nil
-      elseif kind == "event" and w.event == arg then
-        killedCos[co] = w.token or true
-        st.coWait[co] = nil
-      end
-    end
-  end
+local function retireKilledCos(st, g, kind, arg, killedCos, allowScopeTagCancel)
   for co in pairs(killedCos) do
     popAllExecFramesForCo(st, g, co)
   end
   local toCancel = {}
   local toRelease = {}
   for scope in pairs(st.liveScopes) do
-    if kind == "timed" and scope.tags and scope.tags[arg] then
+    if allowScopeTagCancel and kind == "timed" and scope.tags and scope.tags[arg] then
       toCancel[scope] = true
     else
       local retiredFromScope = 0
@@ -330,6 +308,54 @@ local function retireByKill(st, g, kind, arg)
       UiHelper.releaseScope(g, scope)
     end
   end
+end
+
+-- Retires ONLY coroutines matching the exact Main.lua scheduler bucket:
+--   * kind == "timed" (killTaggedThreads, Main.lua:498-519): matches ONLY active
+--     timed waits (wait/waitUnmodified/waitScreenTime) whose wait tag == `arg`.
+--     NEVER retires waitUntil event listeners and NEVER reads stale tags from
+--     earlier tasks on a reused _coroutinePool thread!
+--   * kind == "event" (killWaitUntilThreads, Main.lua:370-376): matches ONLY
+--     waitUntil listeners whose event name == `arg` (NEVER thread tags!).
+-- Retirement is bound to the per-execution `runToken` on the scope (never permanently
+-- on the coroutine object), so Main.lua thread-pool reuse always starts 100% clean.
+local function retireByKill(st, g, kind, arg)
+  if type(arg) ~= "string" or arg == "" then return end
+  local killedCos = {} -- co -> token (or true)
+  for co, w in pairs(st.coWait) do
+    if type(w) == "table" and w.kind == kind then
+      if kind == "timed" and w.tag == arg then
+        killedCos[co] = w.token or true
+        st.coWait[co] = nil
+      elseif kind == "event" and w.event == arg then
+        killedCos[co] = w.token or true
+        st.coWait[co] = nil
+      end
+    end
+  end
+  retireKilledCos(st, g, kind, arg, killedCos, true)
+end
+
+-- Retires ONLY event-waiting coroutines belonging to `ownedCos` for `eventName`,
+-- leaving external listeners on the same event name 100% untouched (D136 S1 / R8-2).
+function UiHelper.retireEventWaitersForCos(g, eventName, ownedCos)
+  if type(g) ~= "table" or type(eventName) ~= "string" or eventName == "" or type(ownedCos) ~= "table" then
+    return 0
+  end
+  local st = envOf(g)
+  local killedCos = {}
+  local count = 0
+  for co, w in pairs(st.coWait) do
+    if ownedCos[co] and type(w) == "table" and w.kind == "event" and w.event == eventName then
+      killedCos[co] = w.token or true
+      st.coWait[co] = nil
+      count = count + 1
+    end
+  end
+  if count > 0 then
+    retireKilledCos(st, g, "event", eventName, killedCos, false)
+  end
+  return count
 end
 
 local function currentScope(st)
@@ -674,25 +700,30 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
       merged[waitName] = function(nextFn, a1, a2, ...)
         local co = currentCoKey()
         local rawCo = coroutine.running()
-        -- Match retail Main.lua:46-57 & 198-204: timed waits vs waitUntil event listeners.
-        local tag = (type(a2) == "string" and a2 ~= "") and a2 or "Untagged"
+        -- Match retail Main.lua:46-57 & 198-204: record the ACTUAL event/tag
+        -- delivered to the underlying scheduler (including any private namespace
+        -- rewrite performed by `inner`, D136 S1 / R8-2).
         local runToken = (rawCo and scope and scope.coTokens and scope.coTokens[rawCo]) or {}
         local waitRec = nil
-        if rawCo then
-          waitRec = {
-            kind = isEventWait and "event" or "timed",
-            tag = tag,
-            event = (isEventWait and type(a1) == "string") and a1 or nil,
-            token = runToken,
-          }
-          st.coWait[rawCo] = waitRec
+        local function recordAndCall(callA1, callA2, ...)
+          if rawCo then
+            local actualTag = (type(callA2) == "string" and callA2 ~= "") and callA2 or "Untagged"
+            waitRec = {
+              kind = isEventWait and "event" or "timed",
+              tag = actualTag,
+              event = (isEventWait and type(callA1) == "string") and callA1 or nil,
+              token = runToken,
+            }
+            st.coWait[rawCo] = waitRec
+          end
+          return nextFn(callA1, callA2, ...)
         end
         local suspended = popAllExecFramesForCo(st, g, co)
         local res
         if type(inner) == "function" then
-          res = table.pack(pcall(inner, nextFn, a1, a2, ...))
+          res = table.pack(pcall(inner, recordAndCall, a1, a2, ...))
         else
-          res = table.pack(pcall(nextFn, a1, a2, ...))
+          res = table.pack(pcall(recordAndCall, a1, a2, ...))
         end
         if rawCo and waitRec and st.coWait[rawCo] == waitRec then
           st.coWait[rawCo] = nil

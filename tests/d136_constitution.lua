@@ -1796,7 +1796,8 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
       ok((destroyedIds[ownObsId] or 0) >= 1, "R7-3: presentation's own visual obstacle WAS destroyed cleanly")
       eq(killedTags["EnemyAI_88001"] or 0, 0, "R7-3: enemy AI thread received ZERO killTaggedThreads calls")
       eq(killedEvts["EnemyEvt_88001"] or 0, 0, "R7-3: external gameplay event received ZERO killWaitUntilThreads calls")
-      eq(killedTags["MyBiomeAnim"] or 0, 1, "R7-3: presentation's own animation tag allowed")
+      eq(killedTags["MyBiomeAnim"] or 0, 0, "R8-2: raw external tag 'MyBiomeAnim' NEVER killed directly")
+      ok((killedTags["H2TCutscenePlay#1::MyBiomeAnim"] or 0) >= 1, "R8-2: presentation's own animation tag killed ONLY in private namespace")
       eq(gR73.ActiveEnemies, realEnemies3, "R7-3: global ActiveEnemies cleanly restored")
 
       -- 2. DeathPresentation (R7-4)
@@ -1807,6 +1808,281 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
       eq(halts, 0, "R7-4: Halt({ Id = hero }) intercepted (halts == 0)")
       eq(freezes, 0, "R7-4: ElapsedTimeMultiplier=0 on GroundEnemies/FlyingEnemies intercepted (freezes == 0)")
       eq(graphicWrites, 1, "R7-4: legitimate visual Graphic write on hero still permitted")
+    end
+
+    -- (g) Round 9 R8-1: Controlled experiment reproducing RoomPresentation.lua:1228-1262
+    -- (RemoveSimSpeedChange, SessionMapState.PrevRequiredKillEnemies, SetThreadWait("DropStoredAmmoHero", 0))
+    -- comparing control (no presentation) vs experimental (DeathPresentation via CutscenePlay.attach/update).
+    do
+      local function runAmmoExperiment(withDeath)
+        local now = 0.0
+        local timed = {}
+        local simSpeedReqs = {}
+        local removeModCalls = 0
+        local hero = { ObjectId = 40000, StoredAmmo = { { Name = "Ammo1" } } }
+        local realSms = { SimSpeedChanges = { NemesisFreeShot = 0.5 }, ElapsedTimeMultiplierIgnores = {} }
+        local gExp = {
+          CurrentRun = { Hero = hero, CurrentRoom = { Name = "F_Combat01", ActiveEncounters = {} }, Cleared = false },
+          GameState = { ReachedTrueEnding = false },
+          SessionMapState = realSms,
+          RequiredKillEnemies = { [9001] = { Name = "Guard" } },
+          ActiveEnemies = {},
+          MapState = { EquippedWeapons = {} },
+          ScreenAnchors = {},
+          AudioState = {},
+        }
+        gExp.thread = function(fn, ...)
+          local co = coroutine.create(fn)
+          assert(coroutine.resume(co, ...))
+          return co
+        end
+        gExp.wait = function(dur, tag)
+          timed[#timed + 1] = { co = assert(coroutine.running()), resumeTime = now + (dur or 0), tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gExp.waitUnmodified = gExp.wait
+        gExp.waitUntil = function() coroutine.yield() end
+        gExp.killTaggedThreads = function(tag)
+          for i = #timed, 1, -1 do
+            if timed[i].tag == tag then table.remove(timed, i) end
+          end
+        end
+        gExp.killWaitUntilThreads = function() end
+        gExp.SetThreadWait = function(tag, dur)
+          for _, t in ipairs(timed) do
+            if t.tag == tag then t.resumeTime = now + (dur or 0) end
+          end
+        end
+        gExp.AdjustSimulationSpeed = function(args)
+          simSpeedReqs[#simSpeedReqs + 1] = args and args.Fraction or true
+        end
+        gExp.RemoveSimSpeedChange = function(name)
+          if gExp.SessionMapState.SimSpeedChanges then
+            gExp.SessionMapState.SimSpeedChanges[name] = nil
+          end
+          gExp.AdjustSimulationSpeed({ Fraction = 1 })
+        end
+        gExp.RemoveIncomingDamageModifier = function(_, name)
+          if name == "StoredAmmoVulnerability" then removeModCalls = removeModCalls + 1 end
+        end
+        gExp.ClearEffect = function() end
+        gExp.FadeIn = function() end
+        gExp.ShowCombatUI = function() end
+        gExp.UnblockCombatUI = function() end
+        gExp.UnlockCameraMotion = function() end
+        gExp.SetConfigOption = function() end
+        gExp.StopSpeech = function() end
+        gExp.RemoveFromGroup = function() end
+        gExp.AddToGroup = function() end
+        gExp.SetThingProperty = function() end
+        gExp.SetColor = function() end
+        gExp.SetAlpha = function() end
+        gExp.SetAnimation = function() end
+        gExp.IdExists = function() return false end
+        gExp.DeathPresentation = function()
+          -- Retail RoomPresentation.lua:1242, 1249, 1262 exact side effects:
+          gExp.RemoveSimSpeedChange("NemesisFreeShot", { LerpTime = 0.0 })
+          gExp.SessionMapState.PrevRequiredKillEnemies = { [9001] = true }
+          gExp.SetThreadWait("DropStoredAmmoHero", 0)
+        end
+
+        -- Schedule external 12s StoredAmmo drop timer (CombatLogic.lua:5248-5292).
+        gExp.thread(function()
+          gExp.wait(12.0, "DropStoredAmmoHero")
+          table.remove(hero.StoredAmmo, 1)
+          gExp.RemoveIncomingDamageModifier(hero, "StoredAmmoVulnerability")
+        end)
+
+        local gateExp = Gate.new()
+        local cpExp = CutscenePlay.new()
+        CutscenePlay.attach(gateExp, gExp, cpExp)
+
+        if withDeath then
+          CutscenePlay.update(cpExp, gExp, { id = 81, cue = { op = "death", cleared = false } }, 1, function() end, 1)
+          eq(cpExp.completed, 1, "R8-1: DeathPresentation completed")
+          eq(cpExp.errors, 0, "R8-1: DeathPresentation zero errors")
+        end
+
+        local function advanceTo(tTarget)
+          now = tTarget
+          local i = 1
+          while i <= #timed do
+            if timed[i].resumeTime <= now then
+              local item = table.remove(timed, i)
+              if coroutine.status(item.co) == "suspended" then
+                assert(coroutine.resume(item.co))
+              end
+            else
+              i = i + 1
+            end
+          end
+        end
+
+        advanceTo(0.02)
+        local deadlineAt002 = nil
+        for _, t in ipairs(timed) do
+          if t.tag == "DropStoredAmmoHero" then deadlineAt002 = t.resumeTime end
+        end
+        local snap002 = {
+          deadline = deadlineAt002,
+          ammoCount = #hero.StoredAmmo,
+          removeModCalls = removeModCalls,
+          hasNemesisSlow = (realSms.SimSpeedChanges.NemesisFreeShot == 0.5),
+          simSpeedReqCount = #simSpeedReqs,
+          prevReqWritten = (realSms.PrevRequiredKillEnemies ~= nil),
+        }
+
+        advanceTo(12.0)
+        return snap002, { ammoCount = #hero.StoredAmmo, removeModCalls = removeModCalls }
+      end
+
+      local ctrl002, ctrl12 = runAmmoExperiment(false)
+      local exp002, exp12 = runAmmoExperiment(true)
+      eq(exp002.deadline, ctrl002.deadline, "R8-1: ammo deadline remains 12.0s (not rewritten to 0)")
+      eq(exp002.deadline, 12.0, "R8-1: deadline == 12.0")
+      eq(exp002.ammoCount, ctrl002.ammoCount, "R8-1: remaining StoredAmmo matches control (1)")
+      eq(exp002.ammoCount, 1)
+      eq(exp002.removeModCalls, ctrl002.removeModCalls, "R8-1: StoredAmmoVulnerability removals == 0 at 0.02s")
+      eq(exp002.hasNemesisSlow, ctrl002.hasNemesisSlow, "R8-1: NemesisFreeShot sim-speed entry intact")
+      eq(exp002.hasNemesisSlow, true)
+      eq(exp002.simSpeedReqCount, ctrl002.simSpeedReqCount, "R8-1: zero AdjustSimulationSpeed requests")
+      eq(exp002.prevReqWritten, ctrl002.prevReqWritten, "R8-1: real SessionMapState.PrevRequiredKillEnemies untouched")
+      eq(exp002.prevReqWritten, false)
+      eq(exp12.ammoCount, 0, "R8-1: ammo drops normally at 12.0s")
+      eq(exp12.removeModCalls, 1, "R8-1: StoredAmmoVulnerability removed normally at 12.0s")
+      eq(ctrl12.ammoCount, 0)
+      eq(ctrl12.removeModCalls, 1)
+    end
+
+    -- (h) Round 9 R8-2: Shared timed wait tag AND shared waitUntil event name MUST NOT
+    -- cancel external tasks when the presentation kills its own waiters!
+    do
+      local now = 0.0
+      local timed = {}
+      local extTimedRuns, extTimedAt = 0, nil
+      local presChildTimedRuns = 0
+      local extEventRuns, presEventRuns = 0, 0
+
+      local gR82 = {
+        _eventListeners = {},
+        CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "F_Combat01" }, Cleared = false },
+        GameState = { ReachedTrueEnding = false },
+        SessionMapState = {},
+        ActiveEnemies = {},
+        ScreenAnchors = {},
+        AudioState = {},
+      }
+      gR82.thread = function(fn, ...)
+        local co = coroutine.create(fn)
+        assert(coroutine.resume(co, ...))
+        return co
+      end
+      gR82.wait = function(dur, tag)
+        timed[#timed + 1] = { co = assert(coroutine.running()), resumeTime = now + (dur or 0), tag = tag or "Untagged" }
+        coroutine.yield()
+      end
+      gR82.waitUnmodified = gR82.wait
+      gR82.waitUntil = function(ev, tag)
+        local list = gR82._eventListeners[ev]
+        if not list then list = {}; gR82._eventListeners[ev] = list end
+        list[#list + 1] = { Event = ev, Thread = assert(coroutine.running()), Tag = tag or "Untagged" }
+        coroutine.yield()
+      end
+      gR82.killTaggedThreads = function(tag)
+        for i = #timed, 1, -1 do
+          if timed[i].tag == tag then table.remove(timed, i) end
+        end
+      end
+      gR82.killWaitUntilThreads = function(ev)
+        gR82._eventListeners[ev] = nil
+      end
+      local function notifyR82(ev)
+        local list = gR82._eventListeners[ev]
+        gR82._eventListeners[ev] = nil
+        for _, entry in ipairs(list or {}) do
+          if coroutine.status(entry.Thread) == "suspended" then
+            assert(coroutine.resume(entry.Thread))
+          end
+        end
+      end
+      local function advanceR82(tTarget)
+        now = tTarget
+        local progressed = true
+        while progressed do
+          progressed = false
+          local i = 1
+          while i <= #timed do
+            if timed[i].resumeTime <= now then
+              local item = table.remove(timed, i)
+              progressed = true
+              if coroutine.status(item.co) == "suspended" then
+                assert(coroutine.resume(item.co))
+              end
+            else
+              i = i + 1
+            end
+          end
+        end
+      end
+      for _, noopName in ipairs({ "FadeIn", "ShowCombatUI", "UnblockCombatUI", "UnlockCameraMotion",
+        "SetConfigOption", "StopSpeech", "RemoveFromGroup", "AddToGroup", "SetThingProperty",
+        "SetColor", "SetAlpha", "SetAnimation" }) do
+        gR82[noopName] = function() end
+      end
+      gR82.IdExists = function() return false end
+
+      gR82.DeathPresentation = function()
+        -- Presentation spawns children on BOTH the shared timed tag AND the shared event name,
+        -- then kills both by raw name!
+        gR82.thread(function()
+          gR82.wait(0.05, "shared-animation")
+          presChildTimedRuns = presChildTimedRuns + 1
+        end)
+        gR82.thread(function()
+          gR82.waitUntil("shared-event")
+          presEventRuns = presEventRuns + 1
+        end)
+        gR82.wait(0.01, "shared-animation")
+        gR82.killTaggedThreads("shared-animation")
+        gR82.killWaitUntilThreads("shared-event")
+      end
+
+      -- External tasks start FIRST on "shared-animation" (0.2s) and "shared-event".
+      gR82.thread(function()
+        gR82.wait(0.2, "shared-animation")
+        extTimedRuns = extTimedRuns + 1
+        extTimedAt = now
+      end)
+      gR82.thread(function()
+        gR82.waitUntil("shared-event")
+        extEventRuns = extEventRuns + 1
+      end)
+
+      local gateR82 = Gate.new()
+      local cpR82 = CutscenePlay.new()
+      CutscenePlay.attach(gateR82, gR82, cpR82)
+      CutscenePlay.update(cpR82, gR82, { id = 82, cue = { op = "death", cleared = false } }, 1, function() end, 1)
+
+      advanceR82(0.02)
+      eq(cpR82.errors, 0, "R8-2: presentation zero errors")
+      eq(cpR82.completed, 1, "R8-2: presentation completed")
+      eq(extTimedRuns, 0, "R8-2: external 0.2s timer has not fired early at 0.02s")
+      -- Advance past presentation child's 0.05s deadline -> child MUST have been cancelled!
+      advanceR82(0.10)
+      eq(presChildTimedRuns, 0, "R8-2: presentation's own child timed wait WAS cancelled")
+      -- Advance to 0.20s -> external task MUST fire accurately once!
+      advanceR82(0.20)
+      eq(extTimedRuns, 1, "R8-2: external task on 'shared-animation' ran exactly once")
+      eq(extTimedAt, 0.20, "R8-2: external task fired at its exact 0.20s deadline")
+      advanceR82(0.30)
+      eq(extTimedRuns, 1, "R8-2: external task ran only once by 0.30s")
+      eq(presChildTimedRuns, 0, "R8-2: presentation child never ran")
+
+      -- Shared event listener: notify("shared-event") MUST wake ONLY the external listener!
+      notifyR82("shared-event")
+      eq(presEventRuns, 0, "R8-2: presentation child on 'shared-event' was surgically removed and never ran")
+      eq(extEventRuns, 1, "R8-2: external listener on 'shared-event' survived and ran exactly once")
+      eq(gR82._eventListeners["shared-event"], nil, "R8-2: event bucket empty after notify")
     end
   end
 
