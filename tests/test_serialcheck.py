@@ -1,5 +1,7 @@
 """tools/research/serialcheck.py: the D076 runtime checks on hand-made traces
 (docs/research/serialcheck.md), and the export through sync_graph."""
+import contextlib
+import io
 import json
 import shutil
 import subprocess
@@ -271,15 +273,17 @@ class SerialCheckTest(unittest.TestCase):
                                                         writes=[wr("GameState.Flags", "f", old=None, new=True)])])),
                      encoding="utf-8")
         out = Path(self.tmp.name) / "out"
-        base = [sys.executable, str(ROOT / "tools/research/serialcheck.py"), str(p), "--run", "cli",
+        base = [str(p), "--run", "cli",
                 "--partition", str(self.part_path), "--trace-out", str(out / "t.json"),
                 "--violations-out", str(out / "v.json"), "--report", str(out / "r.md")]
-        self.assertEqual(subprocess.run(base, capture_output=True).returncode, 1)
-        self.assertEqual(subprocess.run(base + ["--expect", "out_of_bounds_write"], capture_output=True).returncode, 0)
-        g = subprocess.run([sys.executable, str(ROOT / "tools/research/sync_graph.py"), "--partition", str(self.part_path),
-                            "--trace", str(out / "t.json"), "--violations", str(out / "v.json"), "--out", str(out / "g.json")],
-                           capture_output=True, text=True)
-        self.assertEqual(g.returncode, 0, g.stderr)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sc.main(base), 1)
+            self.assertEqual(sc.main(base + ["--expect", "out_of_bounds_write"]), 0)
+        g_out = io.StringIO()
+        with contextlib.redirect_stdout(g_out):
+            g_rc = sg.main(["--partition", str(self.part_path), "--trace", str(out / "t.json"),
+                            "--violations", str(out / "v.json"), "--out", str(out / "g.json")])
+        self.assertEqual(g_rc, 0, g_out.getvalue())
         self.assertEqual(len(json.loads((out / "g.json").read_text(encoding="utf-8"))["violations"]), 1)
         self.assertIn("越界写", (out / "r.md").read_text(encoding="utf-8"))
 

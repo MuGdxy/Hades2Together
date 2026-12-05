@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import importlib
 import io
 import json
 import os
@@ -405,34 +406,103 @@ class TestFlightRecorder(FlightRecorderFixture):
 # Pipeline (real local bare remote, mocked gh)
 # --------------------------------------------------------------------------
 
+def _inproc_run_cmd(self_pl: pl.DebugTriagePipeline, cmd: tuple[str, ...] | list[str], cwd: Path) -> tuple[int, str]:
+    """Fast in-process unittest runner for PipelineFixture gate commands; preserves exact pass/fail semantics."""
+    argv = list(cmd)
+    if len(argv) >= 3 and argv[0] == "{py}" and argv[1:3] == ["-m", "unittest"]:
+        cwd_str = str(cwd)
+        tests_str = str(cwd / "tests")
+        stale_names = {"calc", "test_regress_add", "test_calc_smoke", "test_smoke"}
+        for name in list(sys.modules):
+            if name in stale_names or (name.startswith("test_") and name not in _ORIG_TEST_MODULES):
+                sys.modules.pop(name, None)
+        old_path = list(sys.path)
+        old_dont_write_bytecode = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        sys.path[:0] = [cwd_str, tests_str]
+        importlib.invalidate_caches()
+        buf = io.StringIO()
+        try:
+            loader = unittest.TestLoader()
+            if len(argv) >= 5 and argv[3] == "discover" and argv[4] == "-s":
+                target_dir = cwd / argv[5]
+                suite = loader.discover(start_dir=str(target_dir))
+            else:
+                suite = unittest.TestSuite()
+                for rel in argv[3:]:
+                    tp = (cwd / rel).resolve()
+                    if tp.is_file():
+                        suite.addTests(loader.discover(start_dir=str(tp.parent), pattern=tp.name))
+                    else:
+                        buf.write(f"ERROR: test file not found: {rel}\n")
+                        return 1, buf.getvalue()
+            res = unittest.TextTestRunner(stream=buf, verbosity=1).run(suite)
+            return (0 if res.wasSuccessful() else 1), buf.getvalue()
+        finally:
+            sys.dont_write_bytecode = old_dont_write_bytecode
+            sys.path[:] = old_path
+            for name in list(sys.modules):
+                if name in stale_names or (name.startswith("test_") and name not in _ORIG_TEST_MODULES):
+                    sys.modules.pop(name, None)
+    return _ORIG_RUN_CMD(self_pl, cmd, cwd)
+
+
+_ORIG_RUN_CMD = pl.DebugTriagePipeline._run_cmd
+_ORIG_TEST_MODULES = frozenset(m for m in sys.modules if m.startswith("test_"))
+
+
 @unittest.skipUnless(HAS_GIT, "git not available")
 class PipelineFixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._class_tmp = tempfile.TemporaryDirectory(prefix="h2t-d121-tmpl-")
+        tmp = Path(cls._class_tmp.name)
+        cls._tmpl_env = hermetic_env(tmp)
+        with mock.patch.dict(os.environ, cls._tmpl_env):
+            cls._tmpl_remote = tmp / "fork.git"
+            run_git("init", "-q", "--bare", "-b", "main", cls._tmpl_remote.as_posix(), cwd=tmp)
+            cls._tmpl_work = tmp / "work"
+            cls._tmpl_work.mkdir()
+            run_git("init", "-q", "-b", "main", cwd=cls._tmpl_work)
+            write(cls._tmpl_work / "calc.py", BUGGY_CALC)
+            write(cls._tmpl_work / "tests" / "test_calc_smoke.py",
+                  "import unittest\n\nimport calc\n\n\nclass Smoke(unittest.TestCase):\n"
+                  "    def test_mul(self):\n        self.assertEqual(calc.mul(2, 3), 6)\n")
+            write(cls._tmpl_work / ".gitignore", "__pycache__/\n")
+            run_git("add", "-A", cwd=cls._tmpl_work)
+            run_git("commit", "-q", "-m", "init", cwd=cls._tmpl_work)
+            run_git("remote", "add", "origin", cls._tmpl_remote.as_posix(), cwd=cls._tmpl_work)
+            run_git("push", "-q", "origin", "main", cwd=cls._tmpl_work)
+            cls._tmpl_head = run_git("rev-parse", "HEAD", cwd=cls._tmpl_work).strip()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._class_tmp.cleanup()
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="h2t-d121-pl-")
         self.tmp = Path(self._tmp.name)
         self._env = mock.patch.dict(os.environ, hermetic_env(self.tmp))
         self._env.start()
+        self._gate_patch = mock.patch.object(pl.DebugTriagePipeline, "_run_cmd", _inproc_run_cmd)
+        self._gate_patch.start()
         self.remote = self.tmp / "fork.git"
-        run_git("init", "-q", "--bare", "-b", "main", str(self.remote), cwd=self.tmp)
         self.work = self.tmp / "work"
-        self.work.mkdir()
-        run_git("init", "-q", "-b", "main", cwd=self.work)
-        write(self.work / "calc.py", BUGGY_CALC)
-        write(self.work / "tests" / "test_calc_smoke.py",
-              "import unittest\n\nimport calc\n\n\nclass Smoke(unittest.TestCase):\n"
-              "    def test_mul(self):\n        self.assertEqual(calc.mul(2, 3), 6)\n")
-        write(self.work / ".gitignore", "__pycache__/\n")
-        run_git("add", "-A", cwd=self.work)
-        run_git("commit", "-q", "-m", "init", cwd=self.work)
-        run_git("remote", "add", "origin", str(self.remote), cwd=self.work)
-        run_git("push", "-q", "origin", "main", cwd=self.work)
-        self.head = run_git("rev-parse", "HEAD", cwd=self.work).strip()
+        shutil.copytree(self._tmpl_remote, self.remote)
+        shutil.copytree(self._tmpl_work, self.work)
+        git_cfg = self.work / ".git" / "config"
+        git_cfg.write_text(
+            git_cfg.read_text(encoding="utf-8").replace(self._tmpl_remote.as_posix(), self.remote.as_posix()),
+            encoding="utf-8",
+        )
+        self.head = self._tmpl_head
         self.state = self.tmp / "state"
         self.gh = FakeGh()
         self.summary = {**pl.empty_summary(), "bundle_id": "fr-test", "lua_errors": [], "suspects": [
             {"path": "calc.py", "line": 2, "hits": 3, "raw": "calc.py", "signature": "x"}]}
 
     def tearDown(self) -> None:
+        self._gate_patch.stop()
         self._env.stop()
         self._tmp.cleanup()
 
@@ -868,6 +938,14 @@ class TestCLI(FlightRecorderFixture):
                            text=True, encoding="utf-8", env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("{capture,scrub,triage,submit-pr,submit-issue,export-patch,export-report}", p.stdout)
+        # Verify real subprocess gate runner path once
+        rc, out = _ORIG_RUN_CMD(
+            pl.DebugTriagePipeline(pl.PipelineConfig(repo_root=self.repo, state_dir=self.tmp / "s")),
+            ("{py}", "-c", "print('gate-subproc-ok')"),
+            self.tmp,
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertIn("gate-subproc-ok", out)
 
     def test_scrub_json_and_check(self) -> None:
         dirty = write(self.tmp / "dirty.txt", dirty_text())
@@ -923,7 +1001,7 @@ class TestCLI(FlightRecorderFixture):
             return [c for c in (json.loads(x) for x in log.read_text(encoding="utf-8").splitlines())
                     if c[:2] != ["auth", "status"]]
 
-        with mock.patch.dict(os.environ, env):
+        with mock.patch.dict(os.environ, env), mock.patch.object(pl.DebugTriagePipeline, "_run_cmd", _inproc_run_cmd):
             run_git("init", "-q", "--bare", "-b", "main", str(remote), cwd=self.tmp)
             run_git("init", "-q", "-b", "main", cwd=work)
             write(work / "calc.py", BUGGY_CALC)

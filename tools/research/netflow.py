@@ -181,55 +181,69 @@ class MinCostFlowSolver:
                 if potential[i] == INF:
                     potential[i] = 0
 
+        # Flat adjacency lists of [to, rev_idx, rem_cap, cost] for fast inner loops.
+        f_adj: list[list[list[int]]] = [
+            [[e.to, e.rev, e.cap - e.flow, e.cost] for e in adj[u]] for u in range(n)
+        ]
+        heappop = heapq.heappop
+        heappush = heapq.heappush
+
         while max_flow is None or total_flow < max_flow:
             dist = [INF] * n
             parent_v = [-1] * n
-            parent_e: list[_Edge | None] = [None] * n
+            parent_e: list[list[int] | None] = [None] * n
             dist[source] = 0
             heap: list[tuple[int, int]] = [(0, source)]
 
             while heap:
-                d, u = heapq.heappop(heap)
+                d, u = heappop(heap)
                 if d != dist[u]:
                     continue
+                if u == sink:
+                    break
                 pu = potential[u]
-                for e in adj[u]:
-                    if e.cap > e.flow:
-                        rc = e.cost + pu - potential[e.to]
-                        nd = d + rc
-                        if nd < dist[e.to]:
-                            dist[e.to] = nd
-                            parent_v[e.to] = u
-                            parent_e[e.to] = e
-                            heapq.heappush(heap, (nd, e.to))
+                for fe in f_adj[u]:
+                    if fe[2] > 0:
+                        v = fe[0]
+                        nd = d + fe[3] + pu - potential[v]
+                        if nd < dist[v]:
+                            dist[v] = nd
+                            parent_v[v] = u
+                            parent_e[v] = fe
+                            heappush(heap, (nd, v))
 
-            if dist[sink] == INF:
+            d_sink = dist[sink]
+            if d_sink == INF:
                 break
 
             for i in range(n):
-                if dist[i] < INF:
-                    potential[i] += dist[i]
+                di = dist[i]
+                potential[i] += di if di < d_sink else d_sink
 
             push = INF if max_flow is None else (max_flow - total_flow)
             v = sink
             while v != source:
-                e = parent_e[v]
-                assert e is not None
-                rem = e.cap - e.flow
+                fe = parent_e[v]
+                assert fe is not None
+                rem = fe[2]
                 if rem < push:
                     push = rem
                 v = parent_v[v]
 
             v = sink
             while v != source:
-                e = parent_e[v]
-                assert e is not None
-                e.flow += push
-                adj[v][e.rev].flow -= push
+                fe = parent_e[v]
+                assert fe is not None
+                fe[2] -= push
+                f_adj[v][fe[1]][2] += push
                 v = parent_v[v]
 
             total_flow += push
             total_cost += push * potential[sink]
+
+        for u in range(n):
+            for e, fe in zip(adj[u], f_adj[u]):
+                e.flow = e.cap - fe[2]
 
         return total_flow, total_cost
 

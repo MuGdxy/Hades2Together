@@ -89,7 +89,7 @@ MANIFEST: list[Test] = [
     Test(
         "python/unittest",
         "offline",
-        [["{py}", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"]],
+        [["{py}", "tests/run_py_tests.py"]],
     ),
     lua("hooks"),
     lua("auth_sink", label="lua/auth_sink (B10/B12 authority headless visibility sink and per-seat combinators)"),
