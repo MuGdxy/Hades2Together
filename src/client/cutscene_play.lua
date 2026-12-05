@@ -456,6 +456,11 @@ local function playDeath(g, cue, task, st)
       AddInputBlock = false,
       RemoveInputBlock = false,
       RunWeaponMethod = false,
+      EndAutoSprint = false,
+      Halt = false,
+      EndRamWeapons = false,
+      SetWeaponProperty = false,
+      CancelWeaponFireRequests = false,
       SetThingProperty = guardVisualThingProperty,
       -- Zero D040 gameplay/spawn/dialogue/persistence side effects.
       CleanupEnemies = false,
@@ -625,6 +630,11 @@ local function playBiomeMap(g, cue, task, st)
       AddInputBlock = false,
       RemoveInputBlock = false,
       RunWeaponMethod = false,
+      EndAutoSprint = false,
+      Halt = false,
+      EndRamWeapons = false,
+      SetWeaponProperty = false,
+      CancelWeaponFireRequests = false,
       SetThingProperty = guardVisualThingProperty,
     }, function()
       g.BiomeMapPresentation({}, args, {})

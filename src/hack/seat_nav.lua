@@ -1446,11 +1446,19 @@ function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
     diag.sharedOrigAngle = sharedOrigAngle
     diag.coneAngleDeg = coneAngleDeg
   end
+  -- D136 B2 (Round 7 R6-3): refuse ALL overlap moves/teleports when active
+  -- AutoActivate doors have unreadable coordinates (unverified exclusion zone).
+  if (type(diag) == "table" and diag.autoDoorUnverified == true)
+    or (type(domain) == "table" and domain.autoDoorUnverified == true) then
+    recordNavFallback(self, "seat_nav_overlap_unverified_auto_door",
+      "seats=" .. tostring(#actors))
+    return 0, results, diag
+  end
   local moveNavFn = self.SeatNavMove or Game.SeatNavMove
   local moved = 0
   for idx, res in ipairs(results) do
     local a = actors[idx]
-    if not res.fixed then
+    if not res.fixed and not res.blocked and not res.autoDoorUnverified then
       local dx, dy = res.x - a.x, res.y - a.y
       if dx * dx + dy * dy > 64 then
         moved = moved + 1

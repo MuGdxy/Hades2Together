@@ -36,9 +36,9 @@ local function envOf(g)
       activeCount = {}, -- fnName -> integer
       saved = {}, -- fnName -> { prev = fn, wrapper = fn } (standalone mode)
       installed = {}, -- fnName -> true (Hooks registry mode)
-      liveScopes = {}, -- scope -> true (for lazy dead-coroutine reaping & killTaggedThreads cleanup)
-      coTags = setmetatable({}, { __mode = "k" }), -- coroutine -> { [tag] = true }
-      retiredCos = setmetatable({}, { __mode = "k" }), -- coroutine -> true (killed via killTaggedThreads)
+      liveScopes = {}, -- scope -> true (for lazy dead-coroutine reaping & killTaggedThreads/killWaitUntilThreads cleanup)
+      coStaticTags = setmetatable({}, { __mode = "k" }), -- coroutine -> { [tag] = true }
+      coWait = setmetatable({}, { __mode = "k" }), -- coroutine -> { kind = "timed"|"event", tag = str, event = str|nil, token = tbl }
       execStack = {}, -- LIFO active execution frames for scoped global views
       savedGlobals = {}, -- key -> savedVal (populated ONLY while #execStack > 0; cleared at 0)
     }
@@ -266,28 +266,61 @@ local function reapDeadScopes(st, g)
   end
 end
 
-local function cancelScopesByTag(st, g, tag)
-  if type(tag) ~= "string" or tag == "" then return end
-  local killedCos = {}
-  for co, tags in pairs(st.coTags) do
-    if type(tags) == "table" and tags[tag] then
-      killedCos[co] = true
-      tags[tag] = nil
+-- Retires ONLY coroutines matching the exact Main.lua scheduler bucket:
+--   * kind == "timed" (killTaggedThreads): matches timed waits (wait/waitUnmodified/
+--     waitScreenTime) with matching tag, or static coroutine tags when not in waitUntil;
+--     NEVER retires waitUntil event listeners!
+--   * kind == "event" (killWaitUntilThreads): matches waitUntil listeners whose
+--     event name or tag matches `arg`.
+-- Retirement is bound to the per-execution `runToken` on the scope (never permanently
+-- on the coroutine object), so Main.lua thread-pool reuse always starts 100% clean.
+local function retireByKill(st, g, kind, arg)
+  if type(arg) ~= "string" or arg == "" then return end
+  local killedCos = {} -- co -> token (or true)
+  for co, w in pairs(st.coWait) do
+    if type(w) == "table" and w.kind == kind then
+      if kind == "timed" and w.tag == arg then
+        killedCos[co] = w.token or true
+        st.coWait[co] = nil
+      elseif kind == "event" and (w.tag == arg or w.event == arg) then
+        killedCos[co] = w.token or true
+        st.coWait[co] = nil
+      end
+    end
+  end
+  if kind == "timed" then
+    for co, tags in pairs(st.coStaticTags) do
+      if type(tags) == "table" and tags[arg] then
+        local curW = st.coWait[co]
+        if not (type(curW) == "table" and curW.kind == "event") then
+          killedCos[co] = killedCos[co] or (curW and curW.token) or true
+          tags[arg] = nil
+          if curW and curW.kind == "timed" then st.coWait[co] = nil end
+        end
+      end
     end
   end
   for co in pairs(killedCos) do
-    st.retiredCos[co] = true
     popAllExecFramesForCo(st, g, co)
   end
   local toCancel = {}
   local toRelease = {}
   for scope in pairs(st.liveScopes) do
-    if scope.tags and scope.tags[tag] then
+    if kind == "timed" and scope.tags and scope.tags[arg] then
       toCancel[scope] = true
     else
       local retiredFromScope = 0
-      for co in pairs(killedCos) do
+      for co, tok in pairs(killedCos) do
         if scope.coroutines[co] then
+          if type(tok) == "table" then
+            scope.retiredTokens = scope.retiredTokens or {}
+            scope.retiredTokens[tok] = true
+          end
+          if scope.coTokens and scope.coTokens[co] then
+            scope.retiredTokens = scope.retiredTokens or {}
+            scope.retiredTokens[scope.coTokens[co]] = true
+            scope.coTokens[co] = nil
+          end
           scope.coroutines[co] = nil
           if st.scopes[co] == scope then st.scopes[co] = nil end
           retiredFromScope = retiredFromScope + 1
@@ -321,7 +354,15 @@ local function makeHookFn(st, g, name)
   if name == "killTaggedThreads" then
     return function(nextFn, tag, ...)
       local res = table.pack(nextFn(tag, ...))
-      cancelScopesByTag(st, g, tag)
+      retireByKill(st, g, "timed", tag)
+      reapDeadScopes(st, g)
+      return table.unpack(res, 1, res.n)
+    end
+  end
+  if name == "killWaitUntilThreads" then
+    return function(nextFn, arg, ...)
+      local res = table.pack(nextFn(arg, ...))
+      retireByKill(st, g, "event", arg)
       reapDeadScopes(st, g)
       return table.unpack(res, 1, res.n)
     end
@@ -349,13 +390,16 @@ local function makeHookFn(st, g, name)
           scope.coroutines[co] = true
         end
         local ok, err = pcall(fn, ...)
+        local wasTracked = (not co) or (scope.coroutines[co] == true)
         if co then
-          st.scopes[co] = prev
+          if st.scopes[co] == scope then st.scopes[co] = prev end
           scope.coroutines[co] = nil
         end
-        scope.liveCount = math.max(0, (scope.liveCount or 1) - 1)
-        if scope.liveCount == 0 and scope.autoRelease then
-          UiHelper.releaseScope(g, scope)
+        if wasTracked then
+          scope.liveCount = math.max(0, (scope.liveCount or 1) - 1)
+          if scope.liveCount == 0 and scope.autoRelease then
+            UiHelper.releaseScope(g, scope)
+          end
         end
         if not ok and err ~= CANCEL_SENTINEL then error(err, 0) end
       end
@@ -429,6 +473,8 @@ function UiHelper.newScope(overrides)
   return {
     overrides = overrides or {},
     coroutines = setmetatable({}, { __mode = "k" }),
+    coTokens = setmetatable({}, { __mode = "k" }),
+    retiredTokens = {},
     tags = {},
     liveCount = 0,
     hasMain = false,
@@ -451,6 +497,7 @@ function UiHelper.retainScope(g, scope)
   for name in pairs(scope.overrides) do addName(name) end
   if scope.overrides.thread == nil then addName("thread") end
   if type(g.killTaggedThreads) == "function" then addName("killTaggedThreads") end
+  if type(g.killWaitUntilThreads) == "function" then addName("killWaitUntilThreads") end
   scope.retained = true
   scope.retainedNames = names
   st.liveScopes[scope] = true
@@ -485,8 +532,8 @@ end
 function UiHelper.tagCoroutine(g, co, tag)
   if type(g) ~= "table" or type(co) ~= "thread" or type(tag) ~= "string" or tag == "" then return end
   local st = envOf(g)
-  st.coTags[co] = st.coTags[co] or {}
-  st.coTags[co][tag] = true
+  st.coStaticTags[co] = st.coStaticTags[co] or {}
+  st.coStaticTags[co][tag] = true
 end
 
 -- Executes fn(...) synchronously inside a coroutine-scoped hook context.
@@ -599,17 +646,26 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
   local merged = {}
   for k, v in pairs(overrides or {}) do merged[k] = v end
 
+  local scope
   for _, waitName in ipairs(YIELD_WAIT_FNS) do
     local inner = merged[waitName]
     if inner ~= false then
+      local isEventWait = (waitName == "waitUntil")
       merged[waitName] = function(nextFn, a1, a2, ...)
         local co = currentCoKey()
         local rawCo = coroutine.running()
-        -- Match retail Main.lua:46-57 default "Untagged" thread tag when omitted.
+        -- Match retail Main.lua:46-57 & 198-204: timed waits vs waitUntil event listeners.
         local tag = (type(a2) == "string" and a2 ~= "") and a2 or "Untagged"
+        local runToken = (rawCo and scope and scope.coTokens and scope.coTokens[rawCo]) or {}
+        local waitRec = nil
         if rawCo then
-          st.coTags[rawCo] = st.coTags[rawCo] or {}
-          st.coTags[rawCo][tag] = true
+          waitRec = {
+            kind = isEventWait and "event" or "timed",
+            tag = tag,
+            event = (isEventWait and type(a1) == "string") and a1 or nil,
+            token = runToken,
+          }
+          st.coWait[rawCo] = waitRec
         end
         local suspended = popAllExecFramesForCo(st, g, co)
         local res
@@ -618,19 +674,23 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
         else
           res = table.pack(pcall(nextFn, a1, a2, ...))
         end
-        if rawCo and st.coTags[rawCo] then
-          st.coTags[rawCo][tag] = nil
+        if rawCo and waitRec and st.coWait[rawCo] == waitRec then
+          st.coWait[rawCo] = nil
         end
-        if not (rawCo and st.retiredCos[rawCo]) then
-          for i = 1, #suspended do
-            local f = suspended[i]
-            if not f.scope.released then
-              st.execStack[#st.execStack + 1] = f
-            end
+        local retired = (scope and scope.retiredTokens and scope.retiredTokens[runToken] == true)
+          or scopeTag.released == true
+        if retired then
+          -- Never return into presentation code against real globals after kill/cancel.
+          error(CANCEL_SENTINEL, 0)
+        end
+        for i = 1, #suspended do
+          local f = suspended[i]
+          if not f.scope.released then
+            st.execStack[#st.execStack + 1] = f
           end
-          if #suspended > 0 then
-            applyExecStack(st, g)
-          end
+        end
+        if #suspended > 0 then
+          applyExecStack(st, g)
         end
         if not res[1] then error(res[2], 0) end
         return table.unpack(res, 2, res.n)
@@ -647,12 +707,22 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
       end
       local wrappedChild = function(...)
         local co = currentCoKey()
+        local rawCo = coroutine.running()
+        local childToken = {}
+        if rawCo then
+          st.coWait[rawCo] = nil
+          if scope and scope.coTokens then scope.coTokens[rawCo] = childToken end
+        end
         if not scopeTag.released then
           pushExecFrame(st, g, co, views, scopeTag)
         end
         local okC, errC = pcall(childFn, ...)
         popExecFrame(st, g, co, scopeTag)
-        if not okC then error(errC, 0) end
+        if rawCo then
+          if st.coWait[rawCo] and st.coWait[rawCo].token == childToken then st.coWait[rawCo] = nil end
+          if scope and scope.coTokens and scope.coTokens[rawCo] == childToken then scope.coTokens[rawCo] = nil end
+        end
+        if not okC and errC ~= CANCEL_SENTINEL then error(errC, 0) end
       end
       if type(innerThread) == "function" then
         return innerThread(nextFn, wrappedChild, ...)
@@ -661,7 +731,7 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
     end
   end
 
-  local scope = UiHelper.newScope(merged)
+  scope = UiHelper.newScope(merged)
   scope.autoRelease = true
   scope.liveCount = 1
   scope.onRelease = function()
@@ -669,11 +739,14 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
   end
   UiHelper.retainScope(g, scope)
   local co = coroutine.running()
+  local parentToken = {}
   local prev
   if co then
     prev = st.scopes[co]
     st.scopes[co] = scope
     scope.coroutines[co] = true
+    scope.coTokens[co] = parentToken
+    st.coWait[co] = nil
   else
     prev = st.mainScope
     st.mainScope = scope
@@ -687,13 +760,18 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
   popExecFrame(st, g, coK, scopeTag)
 
   if co then
+    if st.coWait[co] and st.coWait[co].token == parentToken then st.coWait[co] = nil end
+    if scope.coTokens[co] == parentToken then scope.coTokens[co] = nil end
     if st.scopes[co] == scope then st.scopes[co] = prev end
     scope.coroutines[co] = nil
   else
     if st.mainScope == scope then st.mainScope = prev end
     scope.hasMain = false
   end
-  scope.liveCount = math.max(0, (scope.liveCount or 1) - 1)
+  local alreadyRetired = scope.retiredTokens[parentToken] == true
+  if not alreadyRetired then
+    scope.liveCount = math.max(0, (scope.liveCount or 1) - 1)
+  end
   if scope.liveCount == 0 or scope.cancelled then
     UiHelper.releaseScope(g, scope)
   end

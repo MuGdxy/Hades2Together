@@ -350,15 +350,18 @@ function Game:SeatWorldMove(nextFn, args, ...)
     entranceAngle = Aim.facing(g, hero.ObjectId)
   end
 
-  local solved, _, domain = MpApi.authorityCall(self, "scatter", "solve", anchorSpec, otherActors, {
+  local solved, diag, domain = MpApi.authorityCall(self, "scatter", "solve", anchorSpec, otherActors, {
     fixedPoints = { { id = hero.ObjectId, x = hasDestLoc and ax or 0, y = hasDestLoc and ay or 0 } },
     minSep = MpApi.resolveConfig(self, "seatNavFormationMinSepPx"),
     coneAngleDeg = NavScatter.DEFAULT_CONE_DEG,
     desiredAngle = entranceAngle,
   })
+  local unverifiedAutoDoor = (type(diag) == "table" and diag.autoDoorUnverified == true)
+    or (type(domain) == "table" and domain.autoDoorUnverified == true)
 
   for k, other in ipairs(others) do
     local pt = solved and solved[k]
+    if not unverifiedAutoDoor and not (pt and (pt.blocked or pt.autoDoorUnverified)) then
     local goalX = (hasDestLoc and pt and finite(pt.x)) and pt.x or nil
     local goalY = (hasDestLoc and pt and finite(pt.y)) and pt.y or nil
     local seatFinalAngle = args.Angle
@@ -380,6 +383,7 @@ function Game:SeatWorldMove(nextFn, args, ...)
     end)
     bump(st, ok and "fan:MoveHeroToRoomPosition" or "fanError")
     st.last = "MoveHeroToRoomPosition@seat" .. other.seat .. (ok and "" or (":" .. tostring(err):gsub("%s+", "_"):sub(1, 120)))
+    end
   end
   return asFan(st, nextFn, args, ...)
 end

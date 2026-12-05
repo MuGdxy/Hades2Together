@@ -871,6 +871,85 @@ test("5. A3, B2, M9 & R1/R2/R3: verbatim DeathAreaSwitchRoom + SeatNav projects 
   local dRec = math.sqrt((markers[recoveredMarker].X - centerX) ^ 2 + (markers[recoveredMarker].Y - centerY) ^ 2)
   ok(dRec >= exclR - 1e-6, ("Round 6 B2: recovered marker strictly outside door 421119 disk (d=%.1f >= %.1f)"):format(dRec, exclR))
 
+  -- Round 7 R6-3: SeatNavResolveOverlap(teleport=true) AND AlignSeatsToRoomEntrance MUST refuse
+  -- ALL moves/teleports (moved==0, teleports==0, moves==0) while door 421119 coords are missing,
+  -- and recover cleanly outside door 421119 disk once GetLocation(421119) returns valid coordinates!
+  local seatPos = {
+    [1001] = { X = centerX + 100, Y = centerY + 50 },
+    [1002] = { X = centerX + 105, Y = centerY + 52 },
+  }
+  local tpCount, moveCount = 0, 0
+  doorLocVisible = false
+  rom.game.SessionState.MapLoads = 14
+  rom.game.GetLocation = function(args)
+    if args.Id == 421119 then
+      return doorLocVisible and { X = doorX, Y = doorY } or nil
+    end
+    if args.Id == 777001 then return { X = centerX + 700, Y = centerY + 100 } end
+    return seatPos[args.Id]
+  end
+  rom.game.IdExists = function(args) return seatPos[args.Id] ~= nil end
+  rom.game.Teleport = function(args)
+    tpCount = tpCount + 1
+    if seatPos[args.Id] and args.OffsetX and args.OffsetY then
+      seatPos[args.Id] = { X = args.OffsetX, Y = args.OffsetY }
+    end
+  end
+  rom.game.Move = function() moveCount = moveCount + 1 end
+  rom.game.IsLocationBlocked = function() return false end
+
+  local alignSession = Session.new("serve", 2)
+  assert(Session.join(alignSession, "P1", 1))
+  assert(Session.join(alignSession, "P2", 2))
+  local alignGame = attachMethods({
+    session = alignSession,
+    fallbacks = Fallback.newBucket(),
+    ActiveRoom = function(_, g) return g.CurrentHubRoom or (g.CurrentRun and g.CurrentRun.CurrentRoom) end,
+    StockSeat = function() return 1 end,
+    StockHero = function() return { ObjectId = 1001 } end,
+    OnlineSeats = function() return { 1, 2 } end,
+    SeatHero = function(_, s) return s == 1 and { ObjectId = 1001 } or { ObjectId = 1002 } end,
+    BindHero = function(_, s) return s == 1 and 1001 or 1002 end,
+    location = function(_, id)
+      local p = rom.game.GetLocation({ Id = id })
+      if p then return p.X, p.Y end
+    end,
+  }, SeatNavPart)
+  attachMethods(alignGame, SeatBindPart)
+  alignGame.BindHero = function(_, s) return s == 1 and 1001 or 1002 end
+  alignGame.SeatHero = function(_, s) return s == 1 and { ObjectId = 1001 } or { ObjectId = 1002 } end
+
+  -- (a) Door 421119 location missing -> SeatNavResolveOverlap(teleport=true) does 0 moves / 0 teleports!
+  local movedOvl, _, diagOvl = alignGame:SeatNavResolveOverlap(
+    { id = 1001, x = seatPos[1001].X, y = seatPos[1001].Y },
+    { 1, 2 },
+    { teleport = true, force = true }
+  )
+  eq(movedOvl, 0, "Round 7 R6-3: SeatNavResolveOverlap moved==0 when AutoActivate door unverified")
+  eq(diagOvl.autoDoorUnverified, true, "Round 7 R6-3: diag.autoDoorUnverified==true")
+  eq(tpCount, 0, "Round 7 R6-3: SeatNavResolveOverlap issued 0 teleports")
+  eq(moveCount, 0, "Round 7 R6-3: SeatNavResolveOverlap issued 0 moves")
+  ok(Fallback.count(alignGame.fallbacks, "seat_nav_overlap_unverified_auto_door") >= 1)
+
+  -- (b) Door 421119 location missing -> AlignSeatsToRoomEntrance does 0 moves / 0 teleports!
+  local movedAlign = alignGame:AlignSeatsToRoomEntrance(rom.game.CurrentHubRoom)
+  eq(movedAlign, 0, "Round 7 R6-3: AlignSeatsToRoomEntrance moved==0 when AutoActivate door unverified")
+  eq(tpCount, 0, "Round 7 R6-3: AlignSeatsToRoomEntrance issued 0 teleports")
+  eq(moveCount, 0, "Round 7 R6-3: AlignSeatsToRoomEntrance issued 0 moves")
+
+  -- (c) Restore door 421119 coordinates (same MapLoads!) -> overlap scatter recovers outside door 421119 disk!
+  doorLocVisible = true
+  local movedRec = alignGame:SeatNavResolveOverlap(
+    { id = 1001, x = seatPos[1001].X, y = seatPos[1001].Y },
+    { 1, 2 },
+    { teleport = true, force = true }
+  )
+  ok(movedRec >= 1 and tpCount >= 1, "Round 7 R6-3: recovers overlap scatter once door coords appear")
+  for _, uid in ipairs({ 1001, 1002 }) do
+    local d = math.sqrt((seatPos[uid].X - centerX) ^ 2 + (seatPos[uid].Y - centerY) ^ 2)
+    ok(d >= exclR - 1e-6, ("Round 7 R6-3: unit %d settled strictly outside door 421119 disk (d=%.1f >= %.1f)"):format(uid, d, exclR))
+  end
+
   ok(navGame:SeatNavFallbackLine():find("seatNavFallbacks total=", 1, true) ~= nil, "SeatNavFallbackLine exposes fallback summary")
   rom = prevRom
 end)
@@ -1207,24 +1286,35 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
     eq(#base.arr, 2, "Round 5 S1: table.insert never leaks into base.arr")
   end
 
-  -- Round 5/6 S1 Counterexample 5: DeathPresentation never writes AllowAnyFire or calls RunWeaponMethod!
+  -- Round 5/6/7 S1 Counterexample 5 & R6-2: DeathPresentation never writes AllowAnyFire,
+  -- never calls RunWeaponMethod, and never runs EndAutoSprint / Halt / EndRamWeapons / SetWeaponProperty!
   do
-    local allowAnyFireWrites, weaponMethodCalls, fadeInCleanupCalls = 0, 0, 0
+    local allowAnyFireWrites, weaponMethodCalls, weaponPropCalls, haltCalls, endRamCalls, fadeInCleanupCalls = 0, 0, 0, 0, 0, 0
     local retailBodyRan = false
     local gFire
     gFire = {
       CurrentRun = { Hero = { ObjectId = 40000 }, Cleared = false, CurrentRoom = { RoomSetName = "F" } },
       GameState = { ReachedTrueEnding = false },
+      SessionMapState = { WaitUntilAutoSprintInput = true },
       SetThingProperty = function(args)
         if type(args) == "table" and args.Property == "AllowAnyFire" then
           allowAnyFireWrites = allowAnyFireWrites + 1
         end
       end,
-      RunWeaponMethod = function()
-        weaponMethodCalls = weaponMethodCalls + 1
+      RunWeaponMethod = function() weaponMethodCalls = weaponMethodCalls + 1 end,
+      SetWeaponProperty = function() weaponPropCalls = weaponPropCalls + 1 end,
+      Halt = function() haltCalls = haltCalls + 1 end,
+      EndRamWeapons = function() endRamCalls = endRamCalls + 1 end,
+      EndAutoSprint = function()
+        -- Exact retail WeaponLogic.lua:156-170 side effects:
+        gFire.SessionMapState.EndAutoSprintThread = true
+        gFire.SetWeaponProperty({ WeaponName = "WeaponSprint", Property = "Enabled", Value = false })
+        gFire.Halt({ Id = 40000 })
+        gFire.EndRamWeapons({ Id = 40000 })
       end,
       DeathPresentation = function()
         retailBodyRan = true
+        gFire.EndAutoSprint({ Halt = true, EndWeapon = true })
         gFire.RunWeaponMethod({ Id = 40000, Weapon = "All", Method = "cancelCharge" })
         gFire.RunWeaponMethod({ Id = 40000, Weapon = "All", Method = "ForceControlRelease" })
         gFire.SetThingProperty({ Property = "AllowAnyFire", Value = false, DestinationId = 40000 })
@@ -1241,6 +1331,10 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
     eq(cpFire.completed, 1, "Round 6 S1: DeathPresentation completed cleanly")
     eq(allowAnyFireWrites, 0, "Round 6 S1: zero AllowAnyFire writes during playback and cleanup")
     eq(weaponMethodCalls, 0, "Round 6 S1: zero RunWeaponMethod control writes during playback")
+    eq(weaponPropCalls, 0, "Round 7 R6-2: zero SetWeaponProperty calls via EndAutoSprint")
+    eq(haltCalls, 0, "Round 7 R6-2: zero Halt calls via EndAutoSprint")
+    eq(endRamCalls, 0, "Round 7 R6-2: zero EndRamWeapons calls via EndAutoSprint")
+    eq(gFire.SessionMapState.EndAutoSprintThread, nil, "Round 7 R6-2: SessionMapState.EndAutoSprintThread never written")
     ok(fadeInCleanupCalls >= 1, "Round 6 S1: cleanup ran cleanly")
   end
 
@@ -1345,6 +1439,132 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
     eq(gUnt.wait, origWait, "Round 6 S1: killTaggedThreads('Untagged') restores g.wait (activeCount.wait == 0)")
     eq(gUnt.killTaggedThreads, origKill, "Round 6 S1: killTaggedThreads restored cleanly")
     eq(gUnt.CurrentRun, realRun)
+  end
+
+  -- Round 7 R6-1: Authentic Main.lua scheduler (_threads + _eventListeners + _threadPool reuse)!
+  --   (a) killTaggedThreads("namedEvent") & killTaggedThreads("Untagged") NEVER retire waitUntil
+  --       event listeners -> notify wakes them WITH isolated view intact (real eventWrite == 0)!
+  --   (b) Returning the coroutine object to _threadPool and running the NEXT independent task on
+  --       the EXACT SAME coroutine object across wait() retains its isolated view (pool real write == false)!
+  --   (c) killWaitUntilThreads cleans event listeners and drops activeCount to 0!
+  do
+    local realRun = { Cleared = false, eventWrite = 0, poolWrite = false }
+    local threads, listeners, pool = {}, {}, {}
+    local origWait, origWaitUntil, origKillTimed, origKillEvent
+    origWait = function(dur, tag)
+      threads[#threads + 1] = { co = assert(coroutine.running()), tag = tag or "Untagged" }
+      coroutine.yield()
+    end
+    origWaitUntil = function(ev, tag)
+      listeners[#listeners + 1] = { co = assert(coroutine.running()), ev = ev, tag = tag or "Untagged" }
+      coroutine.yield()
+    end
+    origKillTimed = function(tag)
+      for i = #threads, 1, -1 do
+        if threads[i].tag == tag then table.remove(threads, i) end
+      end
+    end
+    origKillEvent = function(arg)
+      for i = #listeners, 1, -1 do
+        if listeners[i].ev == arg or listeners[i].tag == arg then table.remove(listeners, i) end
+      end
+    end
+    local gPool
+    local function spawnPooled(fn)
+      local co = table.remove(pool)
+      if not co then
+        -- Authentic Main.lua:172-174 persistent pooled worker coroutine loop!
+        co = coroutine.create(function(firstFn)
+          local cur = firstFn
+          while cur do
+            cur()
+            pool[#pool + 1] = co
+            cur = coroutine.yield()
+          end
+        end)
+      end
+      assert(coroutine.resume(co, fn))
+      return co
+    end
+    local function notifyEvent(ev)
+      local i = 1
+      while i <= #listeners do
+        if listeners[i].ev == ev then
+          local item = table.remove(listeners, i)
+          assert(coroutine.resume(item.co))
+        else
+          i = i + 1
+        end
+      end
+    end
+    local function resumeTimedAll()
+      while #threads > 0 do
+        local item = table.remove(threads, 1)
+        assert(coroutine.resume(item.co))
+      end
+    end
+    gPool = {
+      CurrentRun = realRun,
+      wait = origWait,
+      waitUntil = origWaitUntil,
+      killTaggedThreads = origKillTimed,
+      killWaitUntilThreads = origKillEvent,
+    }
+
+    -- (a1) Named waitUntil tag + killTaggedThreads("namedEvent") -> notify still sees isolated view!
+    local eventView1 = false
+    local co1 = spawnPooled(function()
+      UiHelper.runWithScopedGlobals(gPool, { CurrentRun = UiHelper.readOnlyProxy(realRun, { Cleared = true }) }, {}, function()
+        gPool.waitUntil("Evt1", "namedEvent")
+        eventView1 = (gPool.CurrentRun.Cleared == true)
+        gPool.CurrentRun.eventWrite = gPool.CurrentRun.eventWrite + 1
+      end)
+    end)
+    gPool.killTaggedThreads("namedEvent") -- must NOT retire waitUntil listener!
+    notifyEvent("Evt1")
+    eq(eventView1, true, "Round 7 R6-1: named waitUntil listener keeps view after killTaggedThreads")
+    eq(realRun.eventWrite, 0, "Round 7 R6-1: real CurrentRun.eventWrite == 0")
+
+    -- (a2) Untagged waitUntil + killTaggedThreads("Untagged") on the REUSED pooled coroutine co1!
+    local eventView2 = false
+    local co2 = spawnPooled(function()
+      UiHelper.runWithScopedGlobals(gPool, { CurrentRun = UiHelper.readOnlyProxy(realRun, { Cleared = true }) }, {}, function()
+        gPool.waitUntil("Evt2") -- omitted tag ("Untagged")
+        eventView2 = (gPool.CurrentRun.Cleared == true)
+        gPool.CurrentRun.eventWrite = gPool.CurrentRun.eventWrite + 1
+      end)
+    end)
+    eq(co2, co1, "Round 7 R6-1: verified exact same coroutine reused from _threadPool")
+    gPool.killTaggedThreads("Untagged") -- must NOT retire untagged waitUntil listener!
+    notifyEvent("Evt2")
+    eq(eventView2, true, "Round 7 R6-1: untagged waitUntil listener keeps view after killTaggedThreads('Untagged')")
+    eq(realRun.eventWrite, 0, "Round 7 R6-1: real CurrentRun.eventWrite still 0")
+
+    -- (b) Next independent task reuses the SAME pooled coroutine across timed wait() -> full isolated view!
+    local poolNextView = false
+    local co3 = spawnPooled(function()
+      UiHelper.runWithScopedGlobals(gPool, { CurrentRun = UiHelper.readOnlyProxy(realRun, { Cleared = true }) }, {}, function()
+        gPool.wait(0.05, "poolTimed")
+        poolNextView = (gPool.CurrentRun.Cleared == true)
+        gPool.CurrentRun.poolWrite = true
+      end)
+    end)
+    eq(co3, co1, "Round 7 R6-1: 3rd task reuses exact same coroutine from _threadPool")
+    resumeTimedAll()
+    eq(poolNextView, true, "Round 7 R6-1: pooled next task retains isolated view across wait()")
+    eq(realRun.poolWrite, false, "Round 7 R6-1: pool real write == false")
+    eq(gPool.wait, origWait, "Round 7 R6-1: all hooks cleanly released after pooled tasks finish")
+
+    -- (c) killWaitUntilThreads retires waitUntil listener & releases hooks immediately!
+    spawnPooled(function()
+      UiHelper.runWithScopedGlobals(gPool, { CurrentRun = UiHelper.readOnlyProxy(realRun, { Cleared = true }) }, {}, function()
+        gPool.waitUntil("EvtKill", "evKillTag")
+      end)
+    end)
+    gPool.killWaitUntilThreads("evKillTag")
+    eq(gPool.waitUntil, origWaitUntil, "Round 7 R6-1: killWaitUntilThreads restores g.waitUntil (activeCount == 0)")
+    eq(gPool.killWaitUntilThreads, origKillEvent, "Round 7 R6-1: killWaitUntilThreads cleanly unhooked")
+    eq(gPool.CurrentRun, realRun)
   end
 
   -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.

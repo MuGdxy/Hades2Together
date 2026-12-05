@@ -318,18 +318,19 @@ function Game:AlignSeatsToRoomEntrance(room)
   local alignMinSep = MpApi.resolveConfig(self, "seatNavEntranceAlignMinSepPx")
   local moved = 0
   if #far > 0 then
-    local solved = MpApi.authorityCall(self, "scatter", "solve", { id = anchorId, x = ax, y = ay }, farActors, {
+    local solved, diag = MpApi.authorityCall(self, "scatter", "solve", { id = anchorId, x = ax, y = ay }, farActors, {
       fixedPoints = fixedPoints,
       maxRadius = alignMaxDist,
       minSep = alignMinSep,
     })
-
-    for idx, unit in ipairs(far) do
-      local res = solved and solved[idx]
-      if res and not res.blocked and finite(res.x) and finite(res.y) then
-        local tx, ty = math.floor(res.x + 0.5), math.floor(res.y + 0.5)
-        local ok = TeleportAction.run(g, unit.ObjectId, { OffsetX = tx, OffsetY = ty })
-        if ok then moved = moved + 1 end
+    if not (type(diag) == "table" and diag.autoDoorUnverified == true) then
+      for idx, unit in ipairs(far) do
+        local res = solved and solved[idx]
+        if res and not res.blocked and not res.autoDoorUnverified and finite(res.x) and finite(res.y) then
+          local tx, ty = math.floor(res.x + 0.5), math.floor(res.y + 0.5)
+          local ok = TeleportAction.run(g, unit.ObjectId, { OffsetX = tx, OffsetY = ty })
+          if ok then moved = moved + 1 end
+        end
       end
     end
   end
