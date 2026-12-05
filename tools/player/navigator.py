@@ -312,11 +312,35 @@ class LocalNavigator:
                     pass
         return True
 
-    def _snap_to_walkable(self, cell: tuple[int, int], max_ring: int = 5) -> tuple[int, int]:
-        """Snap a doorway/spawn-lip cell to the nearest walkable cell in the static 2D terrain grid."""
-        if not self.static_loaded or cell in self.static_walkable:
+    def _snap_to_walkable(
+        self,
+        cell: tuple[int, int],
+        max_ring: int = 5,
+        *,
+        reachable: set[tuple[int, int]] | None = None,
+        prefer_unblocked: bool = False,
+        target_xy: tuple[float, float] | None = None,
+    ) -> tuple[int, int]:
+        """Snap a doorway/spawn-lip/wall-edge cell to the nearest walkable cell in the static 2D terrain grid."""
+        if not self.static_loaded:
             return cell
+        valid_set = reachable if reachable else self.static_walkable
+        if not valid_set:
+            return cell
+
+        def _is_valid(cand: tuple[int, int]) -> bool:
+            if cand not in valid_set:
+                return False
+            if prefer_unblocked and cand in self.blocked_cells:
+                return False
+            return True
+
+        if _is_valid(cell):
+            return cell
+
         cx, cy = cell
+        tx_w = target_xy[0] if target_xy is not None else (cx + 0.5) * self.CELL_SIZE
+        ty_w = target_xy[1] if target_xy is not None else (cy + 0.5) * self.CELL_SIZE
         best: tuple[int, int] | None = None
         best_d2 = 1e18
         for r in range(1, max_ring + 1):
@@ -325,13 +349,33 @@ class LocalNavigator:
                     if max(abs(ox), abs(oy)) != r:
                         continue
                     cand = (cx + ox, cy + oy)
-                    if cand in self.static_walkable:
-                        d2 = ox * ox + oy * oy
+                    if _is_valid(cand):
+                        wx, wy = self._cell_center(cand)
+                        d2 = (wx - tx_w) ** 2 + (wy - ty_w) ** 2
                         if d2 < best_d2:
                             best_d2 = d2
                             best = cand
             if best is not None:
                 return best
+
+        for cand in valid_set:
+            if prefer_unblocked and cand in self.blocked_cells:
+                continue
+            wx, wy = self._cell_center(cand)
+            d2 = (wx - tx_w) ** 2 + (wy - ty_w) ** 2
+            if d2 < best_d2:
+                best_d2 = d2
+                best = cand
+        if best is not None:
+            return best
+        if prefer_unblocked:
+            return self._snap_to_walkable(
+                cell,
+                max_ring=max_ring,
+                reachable=reachable,
+                prefer_unblocked=False,
+                target_xy=target_xy,
+            )
         return cell
 
     def _is_cell_static_blocked(self, c: tuple[int, int]) -> bool:
@@ -939,15 +983,28 @@ class LocalNavigator:
             self.last_astar_path_len = 0
             return None
 
-        start = self._snap_to_walkable(self._to_cell(hx, hy), max_ring=3) if static_loaded else self._to_cell(hx, hy)
+        start = (
+            self._snap_to_walkable(self._to_cell(hx, hy), max_ring=3, target_xy=(hx, hy))
+            if static_loaded
+            else self._to_cell(hx, hy)
+        )
         raw_goal = self._to_cell(gx, gy)
+        goal_xy = (gx, gy)
         dx_g, dy_g = gx - hx, gy - hy
         dist_g = math.hypot(dx_g, dy_g)
         horizon_limit = 4500.0 if static_loaded else 1500.0
         if dist_g > horizon_limit:
             ux, uy = dx_g / dist_g, dy_g / dist_g
-            raw_goal = self._to_cell(hx + ux * (horizon_limit * 0.85), hy + uy * (horizon_limit * 0.85))
-        goal = self._snap_to_walkable(raw_goal, max_ring=5) if static_loaded else raw_goal
+            hx_lim = hx + ux * (horizon_limit * 0.85)
+            hy_lim = hy + uy * (horizon_limit * 0.85)
+            raw_goal = self._to_cell(hx_lim, hy_lim)
+            goal_xy = (hx_lim, hy_lim)
+        reachable = self._get_static_component(start) if static_loaded else None
+        goal = (
+            self._snap_to_walkable(raw_goal, max_ring=8, reachable=reachable, prefer_unblocked=True, target_xy=goal_xy)
+            if static_loaded
+            else raw_goal
+        )
         if start == goal:
             self.last_astar_path_len = 0
             return None

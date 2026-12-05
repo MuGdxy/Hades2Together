@@ -1784,7 +1784,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             "npcs": [{"key": "npc1", "id": 11, "type": "Hecate", "x": 1120.0, "y": 1000.0, "interactable": True}],  # 120px -> inReach
             "shopItems": [{"key": "s1", "id": 22, "type": "Cauldron", "x": 1350.0, "y": 1000.0, "interactable": True}],  # 350px -> near
             "rewards": [{"key": "r1", "id": 33, "type": "DemeterUpgrade", "state": "present", "x": 1800.0, "y": 1000.0, "interactable": True}],  # 800px -> visible
-            "doors": [{"key": "hubdoor:391697", "id": 391697, "type": "PreRunExit", "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "state": "unlocked", "x": 4500.0, "y": 4200.0, "useX": 4500.0, "useY": 4200.0, "interactable": True}],  # offscreen!
+            "doors": [{"key": "door:999001", "id": 999001, "type": "LockedExit", "func": "UseExitDoor", "state": "locked", "x": 4500.0, "y": 4200.0, "useX": 4500.0, "useY": 4200.0, "interactable": False}],  # locked non-hub offscreen door
             "modals": {},
         }
         view = cli.build_player_view(raw)
@@ -1800,12 +1800,19 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
         self.assertNotIn("SecretSlam", fast_txt)
         self.assertIn("NearbyClearance:", fast_txt)
 
-        # 2. Interactables strictly tiered into inReach (<=180), near (180-550), visible (>550 inside viewport); offscreen door excluded
+        # 2. Interactables strictly tiered into inReach (<=180), near (180-550), visible (>550 inside viewport); locked non-hub offscreen door excluded, while unlocked/hub_door offscreen doors are kept room-wide
         inter = view["interactables"]
         self.assertEqual([x["id"] for x in inter["inReach"]], [11])
         self.assertEqual([x["id"] for x in inter["near"]], [22])
         self.assertEqual([x["id"] for x in inter["visible"]], [33])
-        self.assertEqual(view["doors"], [], "Offscreen door outside viewport must not appear in visible doors")
+        self.assertEqual(view["doors"], [], "Locked non-hub offscreen door outside viewport must not appear in visible doors")
+
+        raw_unlocked_far = dict(raw)
+        raw_unlocked_far["doors"] = [
+            {"key": "hubdoor:391697", "id": 391697, "type": "PreRunExit", "sub": "hub_door", "func": "DeathAreaSwitchRoom", "targetMap": "Hub_PreRun", "state": "unlocked", "x": 4500.0, "y": 4200.0, "useX": 4500.0, "useY": 4200.0, "interactable": True}
+        ]
+        view_unlocked_far = cli.build_player_view(raw_unlocked_far)
+        self.assertEqual([d["id"] for d in view_unlocked_far["doors"]], [391697])
 
         # 3. SlowBrain interact strictly allowed ONLY for inReach (<=180px)
         plan_npc = {"interact": {"targetId": 11, "targetKind": "npc", "room": "Hub_Main"}}

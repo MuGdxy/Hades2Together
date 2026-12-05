@@ -376,7 +376,7 @@ SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用
   "thoughtStance": "dodge_first | high_dps | balanced | decision",
   "buildGoal": "当前构筑方向",
   "directFast": null 或 {"objective": "go_to_door | go_to_reward | go_to_npc | go_to_shop | explore | combat | hold", "exploreDirection": "se|sw|s|e|n|ne|nw|w", "targetId": null, "targetKind": "door|reward|npc|shop", "stance": "dodge_first|high_dps|balanced", "reason": "指挥快脑的目标或探索方位"},
-  "hubIntent": null 或 {"mode": "stay | follow_ally | goto_target | interact | explore", "targetId": null, "targetName": null, "direction": "se|...", "targetSeat": null, "reason": "营地自主行为意图"},
+  "hubIntent": null 或 {"mode": "stay | follow_ally | goto_target | interact | explore", "targetId": null, "targetName": null, "direction": "se|...", "targetSeat": null, "reason": "营地或地下城清房非战阶段的自主寻路意图（底层已接通全房A*绕障，兼容navIntent）"},
   "visionControl": null 或 {"captureIntervalSec": 2.0, "pushIntervalSec": 8.0, "captureNow": false, "reason": "自主调节截帧/推送视觉频率"},
   "toolCalls": null 或 [{"name": "inspect_ally_state | inspect_interactables | set_vision_cadence | capture_now | set_hub_intent", "args": {}}],
   "interact": null 或 {"targetId": null, "targetKind": "door | reward | npc | shop", "reason": "仅限 InReach(<=180px) 内对象由慢脑亲自触发交互"},
@@ -684,7 +684,7 @@ def build_slow_prompt(
     """Compact per-turn delta prompt (skills & schema already cached in warm ACP session)."""
     obs_text = format_observe_text(view, cfg=cfg)
     cur_tactic = plan.get("combatTactic") or {}
-    cur_hub_intent = plan.get("hubIntent") if isinstance(plan.get("hubIntent"), dict) else {"mode": "stay"}
+    cur_hub_intent = _extract_nav_intent(plan) or {"mode": "stay"}
     parts: list[str] = []
     if steer_interrupt:
         parts.append("[STEER INTERRUPT] 丢弃上一轮被取消的旧战局分析，立即响应以下最新高优先级事件!")
@@ -764,7 +764,7 @@ def build_slow_prompt(
         gm = (view.get("modals") or {}).get("gather")
         parts.append(
             f"队友正在等待集合({json.dumps(gm, ensure_ascii=False) if gm else 'gather_wait'})! "
-            "请由你自主决定是否立刻过去集合（需要的话在 hubIntent 中设 mode='goto_target' 并填 targetId/targetName），"
+            "请由你自主决定是否立刻过去集合（需要的话在 hubIntent/navIntent 中设 mode='goto_target' 并填 targetId/targetName，营地与清房地牢均直达A*绕障），"
             "同时输出一句自然口语回应队友，直给 JSON!"
         )
     elif trigger == "vision_push":
@@ -915,8 +915,8 @@ def apply_slow_decision(
     if isinstance(decision.get("dialogueDecision"), dict):
         patch["dialogueDecision"] = dict(decision["dialogueDecision"])
 
-    if isinstance(decision.get("hubIntent"), dict):
-        hi_in = decision["hubIntent"]
+    hi_in = decision.get("navIntent") if isinstance(decision.get("navIntent"), dict) else decision.get("hubIntent")
+    if isinstance(hi_in, dict):
         hi_res = set_hub_intent(
             patch,
             mode=str(hi_in.get("mode") or "stay"),
@@ -929,6 +929,7 @@ def apply_slow_decision(
         )
         if not hi_res.get("ok"):
             patch.pop("hubIntent", None)
+        patch.pop("navIntent", None)
 
     if isinstance(decision.get("visionControl"), dict):
         vc_in = dict(decision["visionControl"])
@@ -1279,6 +1280,19 @@ def _slow_interact_authorized(
     return False
 
 
+def _extract_nav_intent(plan: dict[str, Any] | None) -> dict[str, Any]:
+    """Return SlowBrain's unified non-combat navigation intent (`navIntent` alias or `hubIntent`)."""
+    if not isinstance(plan, dict):
+        return {}
+    ni = plan.get("navIntent")
+    if isinstance(ni, dict):
+        return ni
+    hi = plan.get("hubIntent")
+    if isinstance(hi, dict):
+        return hi
+    return {}
+
+
 def _resolve_hub_intent_target(
     view: dict[str, Any],
     hub_intent: dict[str, Any],
@@ -1336,7 +1350,7 @@ def _collect_forbidden_doors(
     inter_id = inter.get("targetId") if inter.get("room") in (None, rname) else None
     df = plan.get("directFast") if isinstance(plan.get("directFast"), dict) else {}
     wanted_map = str(df.get("targetMap") or "") if df.get("room") in (None, rname) else ""
-    hi = plan.get("hubIntent") if isinstance(plan.get("hubIntent"), dict) else {}
+    hi = _extract_nav_intent(plan)
     hi_id = hi.get("targetId", hi.get("target_id"))
     zones: list[tuple[float, float, float, str]] = []
     for d in doors:
@@ -1420,10 +1434,13 @@ def _extract_hub_ally_state(
         return None, "", False
 
     ally_hub_map = str(chosen.get("hubMap") or chosen.get("map") or "").strip()
+    is_hub_local = bool((view.get("room") or {}).get("hubLocal"))
     if "sameMap" in chosen and chosen.get("sameMap") is not None:
         same_map = bool(chosen.get("sameMap"))
     elif ally_hub_map and own_room:
         same_map = ally_hub_map == own_room
+    elif not is_hub_local and (chosen.get("x") is not None or chosen.get("dx") is not None):
+        same_map = True
     else:
         same_map = False
     return chosen, ally_hub_map, same_map
@@ -1451,7 +1468,7 @@ def _compute_hub_intent_step(
         why = hero.get("blocked") or ("cutscene_play" if modals.get("cutscenePlayActive") else "input_disallowed")
         return {"type": "wait", "reason": f"hub_blocked_{why}"}
 
-    hi = plan.get("hubIntent") if isinstance(plan.get("hubIntent"), dict) else {}
+    hi = _extract_nav_intent(plan)
     mode = str(hi.get("mode") or "stay").strip().lower()
     hx_h, hy_h = hero.get("x"), hero.get("y")
 
@@ -1763,12 +1780,15 @@ def compute_motor_step(
     fast_nav_override = _fast_intent_to_nav_override(fast_intent, now) if has_attackable_enemies else None
 
     hub_cfg = hub_config if isinstance(hub_config, HubAutonomyConfig) else HubAutonomyConfig()
-    hub_intent = plan.get("hubIntent") if isinstance(plan.get("hubIntent"), dict) else {}
+    hub_intent = _extract_nav_intent(plan)
     hub_intent_mode = str(hub_intent.get("mode") or "stay").strip().lower()
+    is_hub_local = bool(room.get("hubLocal"))
+    is_dungeon_noncombat = (not is_hub_local) and (not room.get("encounterActive")) and (not has_attackable_enemies)
+    nav_room_matches = hub_intent.get("room") in (None, "", rname_pre)
     resolved_hi_target: dict[str, Any] | None = None
     target_door_id_pre: Any = None
-    if room.get("hubLocal"):
-        if navigate_hub:
+    if is_hub_local or (is_dungeon_noncombat and nav_room_matches and hub_intent_mode in ("follow_ally", "goto_target", "interact", "explore")):
+        if is_hub_local and navigate_hub:
             target_hub_door_pre = select_hub_target_door(rname_pre, view.get("doors") or [])
             if isinstance(target_hub_door_pre, dict):
                 target_door_id_pre = target_hub_door_pre.get("id")
@@ -2271,6 +2291,24 @@ def compute_motor_step(
             "aimDeg": aim_deg,
             "reason": f"attack_{stance}",
         }
+
+    if (not enemies) and is_dungeon_noncombat and nav_room_matches:
+        explicit_dungeon_stay = (
+            hub_intent_mode == "stay"
+            and bool(hub_intent)
+            and hub_intent.get("room") == rname_pre
+            and hub_intent.get("reason") != "interact_dispatched"
+        )
+        if hub_intent_mode in ("follow_ally", "goto_target", "interact", "explore") or explicit_dungeon_stay:
+            return _compute_hub_intent_step(
+                view,
+                plan,
+                ms,
+                now,
+                hub_cfg=hub_cfg,
+                preferred_ally_seat=preferred_ally_seat,
+                resolved_target=resolved_hi_target,
+            )
 
     rewards = (
         []
@@ -3730,7 +3768,7 @@ class DualBrainRunner:
 
             if res.get("ok") and isinstance(res.get("data"), dict):
                 self.stats["slowOk"] += 1
-                prev_hi = plan.get("hubIntent") if isinstance(plan.get("hubIntent"), dict) else None
+                prev_hi = _extract_nav_intent(plan) or None
                 prev_tune_cnt = int(self.vision_controller.status_dict().get("tuneCount", 0))
                 raw_tool_calls = res["data"].get("toolCalls")
                 if isinstance(raw_tool_calls, list) and raw_tool_calls:
@@ -3747,7 +3785,7 @@ class DualBrainRunner:
                 new_tune_cnt = int(self.vision_controller.status_dict().get("tuneCount", 0))
                 if new_tune_cnt > prev_tune_cnt:
                     self.stats["visionSelfTunes"] += (new_tune_cnt - prev_tune_cnt)
-                new_hi = updated.get("hubIntent") if isinstance(updated.get("hubIntent"), dict) else None
+                new_hi = _extract_nav_intent(updated) or None
                 if new_hi and new_hi != prev_hi:
                     self.stats["hubIntentChanges"] += 1
                 stance = (updated.get("combatTactic") or {}).get("stance", "balanced")
@@ -4249,6 +4287,7 @@ class DualBrainRunner:
         first_entered_at: float | None = None
         hub_greet_ready_at: float | None = None
         last_gather_key: str | None = None
+        hero_down_logged = False
         nav_cache_dir = self.bb.root.parent / "nav_cache"
         navigate_hub = self.goal == "hub_to_first_combat_and_boon"
 
@@ -4404,10 +4443,19 @@ class DualBrainRunner:
                             self._trigger_slow("hp_drop")
                         last_hp_pct = hp_pct
 
-                if self.stats["sawCombat"] and hero.get("alive") is False:
-                    self._log("Hero died during no-cheat combat; stopping run cleanly.")
-                    self.stats["stopReason"] = "hero_died"
-                    break
+                hero_alive_now = hero.get("alive") is not False
+                if self.stats["sawCombat"] and not hero_alive_now:
+                    if self.max_seconds > 0.0 and self.goal != "duration":
+                        self._log("Hero died during no-cheat combat; stopping run cleanly.")
+                        self.stats["stopReason"] = "hero_died"
+                        break
+                    if not hero_down_logged:
+                        hero_down_logged = True
+                        self._log("Hero downed in long-lived coop session; staying alive for voice/spectate until next room or Crossroads.")
+                        self.bb.push_event("hero_down", "己方倒地观战中，保持语音陪伴等待复活或回营地", priority="high")
+                        self._trigger_slow("hero_down")
+                elif hero_alive_now:
+                    hero_down_logged = False
 
                 same_combat_room = (combat_room_name is None) or (room_name == combat_room_name)
                 encounter_truly_done = (not bool(room_info.get("encounterActive"))) and (
@@ -4599,7 +4647,10 @@ class DualBrainRunner:
                         self._log(f"SlowBrain interact ({step.get('_interactBy', 'slow_brain')}) pressed Use on Underworld Departure Door!")
                     if step.get("_hubIntentDone"):
                         self.bb.write_plan(
-                            {"hubIntent": {"mode": "stay", "reason": "interact_dispatched", "updatedAt": round(time.time(), 3)}},
+                            {
+                                "hubIntent": {"mode": "stay", "reason": "interact_dispatched", "updatedAt": round(time.time(), 3)},
+                                "navIntent": None,
+                            },
                             source="motor-hub-intent-done",
                         )
                 elif stype == "stop":

@@ -23,6 +23,7 @@ if str(PLAYER_DIR) not in sys.path:
 import agent_config  # noqa: E402
 import agent_tools  # noqa: E402
 import cli  # noqa: E402
+import navigator  # noqa: E402
 import run_dual_brain as dual  # noqa: E402
 import vision_controller as vc  # noqa: E402
 import window_capture  # noqa: E402
@@ -686,6 +687,114 @@ class TestDualBrainAutonomyAndVisionIntegration(unittest.TestCase):
         self.assertEqual(args.vision_push_sec, 4.0)
         self.assertEqual(args.vision_voice_mode, "always")
         self.assertTrue(args.vision_disabled)
+
+
+class TestRoomWideDoorsAndWalkableSnap(unittest.TestCase):
+    def test_offscreen_unlocked_door_preserved_in_doors_and_all_interactables(self) -> None:
+        raw = {
+            "schema": 1,
+            "connection": "joined",
+            "seat": 1,
+            "room": {"name": "F_Opening01", "hubLocal": False, "encounterActive": False, "exitsUnlocked": True},
+            "viewport": {"centerX": 100.0, "centerY": 100.0, "halfW": 1050.0, "halfH": 650.0},
+            "hero": {"seat": 1, "x": 100.0, "y": 100.0, "alive": True},
+            "doors": [
+                {
+                    "id": 560571,
+                    "key": "door:560571",
+                    "type": "RoomExitDoor",
+                    "sub": "door",
+                    "state": "unlocked",
+                    "x": 2000.0,  # 1900px away (> halfW=1050)
+                    "y": 100.0,
+                    "interactable": True,
+                },
+                {
+                    "id": 560572,
+                    "key": "door:560572",
+                    "type": "LockedExitDoor",
+                    "sub": "door",
+                    "state": "locked",
+                    "x": 2100.0,
+                    "y": 300.0,
+                    "interactable": False,
+                },
+            ],
+            "interactables": [
+                {
+                    "id": 560571,
+                    "key": "door:560571",
+                    "kind": "door",
+                    "type": "RoomExitDoor",
+                    "state": "unlocked",
+                    "x": 2000.0,
+                    "y": 100.0,
+                    "interactable": True,
+                },
+                {
+                    "id": 560572,
+                    "key": "door:560572",
+                    "kind": "door",
+                    "type": "LockedExitDoor",
+                    "state": "locked",
+                    "x": 2100.0,
+                    "y": 300.0,
+                    "interactable": False,
+                },
+            ],
+        }
+        view = cli.build_player_view(raw)
+        self.assertEqual([d["id"] for d in view["doors"]], [560571])
+        self.assertEqual(view["doors"][0]["dist"], 1900.0)
+        all_door_ids = [it["id"] for it in view["allInteractables"] if it.get("kind") == "door"]
+        self.assertIn(560571, all_door_ids)
+        tier_vis_ids = [it["id"] for it in view["interactables"]["visible"]]
+        self.assertIn(560571, tier_vis_ids)
+        self.assertNotIn(560572, tier_vis_ids)
+
+    def test_navigator_snaps_wall_edge_goal_to_nearest_reachable_walkable_cell(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            grid_file = Path(td) / "nav-grid-F_Opening01.json"
+            # 12x9 grid (cellSize=80):
+            # - Hero at cell (2,4) -> (200, 360)
+            # - Central wall pillar at x=5, y=2..6 forcing detour around pillar
+            # - Target door at cell (9,4) -> (760, 360) sits INSIDE wall '#'
+            # - Cell (10,4) is an UNREACHABLE '.' pocket behind the eastern wall, while (8,4) is REACHABLE '.'
+            rows = []
+            for gy in range(9):
+                line = []
+                for gx in range(12):
+                    if gx in (0, 9, 11) or gy in (0, 8):
+                        line.append("#")
+                    elif gx == 5 and 2 <= gy <= 6:
+                        line.append("#")
+                    else:
+                        line.append(".")
+                rows.append("".join(line))
+            grid_file.write_text(json.dumps({
+                "schema": 1,
+                "room": "F_Opening01",
+                "cellSize": 80,
+                "minGx": 0,
+                "minGy": 0,
+                "cols": 12,
+                "rows": 9,
+                "walkable": sum(r.count(".") for r in rows),
+                "blocked": sum(r.count("#") for r in rows),
+                "grid": "\n".join(rows),
+            }), encoding="utf-8")
+
+            nav = navigator.LocalNavigator()
+            nav.sync_room("F_Opening01:1")
+            self.assertTrue(nav.load_static_grid(grid_file, "F_Opening01"))
+            self.assertTrue(nav.static_loaded)
+
+            # Target at (775, 360) inside wall cell (9,4) is actually slightly closer to unreachable (10,4),
+            # yet must snap to reachable (8,4) and plan an obstacle-avoiding A* path around pillar x=5!
+            vec = nav._astar_lookahead(200.0, 360.0, 775.0, 360.0, now=1.0)
+            self.assertIsNotNone(vec, "Wall-edge target must snap to nearest reachable walkable cell and produce A* path")
+            self.assertGreater(nav.last_astar_path_len, 4)
+            self.assertGreater(abs(vec[1]), 0.15, f"A* path must detour north/south around pillar, got {vec}")
 
 
 if __name__ == "__main__":

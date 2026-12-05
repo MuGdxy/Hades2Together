@@ -573,7 +573,8 @@ TOOL_REGISTRY: dict[str, str] = {
     "inspect_interactables": "统一查询全房可交互物（支持按 kind/alert_only/near_seat 过滤，含中文名与叹号提示）",
     "set_vision_cadence": "动态调整截帧频率与定时推送频率，或立即抓拍一帧",
     "capture_now": "立即抓拍当前游戏窗口一帧画面",
-    "set_hub_intent": "设定营地自主行为意图（stay/follow_ally/goto_target/interact/explore）",
+    "set_hub_intent": "设定营地与地下城非战阶段自主寻路意图（stay/follow_ally/goto_target/interact/explore）",
+    "set_nav_intent": "set_hub_intent 的别名：设定营地与地下城非战阶段自主寻路意图",
 }
 
 
@@ -615,7 +616,7 @@ def execute_agent_tool(
         )
     if tool_name == "capture_now":
         return capture_now(vision_controller, reason=a.get("reason"))
-    if tool_name == "set_hub_intent":
+    if tool_name in ("set_hub_intent", "set_nav_intent"):
         return set_hub_intent(
             plan,
             mode=str(a.get("mode") or "stay"),

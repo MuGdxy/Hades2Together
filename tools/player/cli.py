@@ -193,6 +193,17 @@ def _in_viewport(
     return abs(float(ix) - cx) <= half_w and abs(float(iy) - cy) <= half_h
 
 
+def _is_room_wide_door(item: dict[str, Any]) -> bool:
+    """Unlocked, interactable, or hub exit doors remain visible room-wide beyond camera viewport."""
+    if not isinstance(item, dict):
+        return False
+    return bool(
+        item.get("interactable") is True
+        or item.get("state") == "unlocked"
+        or item.get("sub") == "hub_door"
+    )
+
+
 def effective_in_reach_dist(item: dict[str, Any] | None = None, kind: str = "") -> float:
     """Return true interactable hold/inReach radius (respects door/object interactDistance up to 270px)."""
     if isinstance(item, dict) and isinstance(item.get("interactDistance"), (int, float)):
@@ -450,7 +461,7 @@ def build_player_view(
 
     npcs = [n for n in npcs_all if _in_viewport(n, cx, cy, half_w, half_h)]
     rewards = [r for r in rewards_all if _in_viewport(r, cx, cy, half_w, half_h)]
-    doors = [d for d in doors_all if _in_viewport(d, cx, cy, half_w, half_h)]
+    doors = [d for d in doors_all if _in_viewport(d, cx, cy, half_w, half_h) or _is_room_wide_door(d)]
     shop_items = [s for s in shop_all if _in_viewport(s, cx, cy, half_w, half_h)]
 
     raw_unified = raw.get("interactables")
@@ -459,6 +470,7 @@ def build_player_view(
         extra_in_viewport = [
             it for it in all_interactables
             if _in_viewport(it, cx, cy, half_w, half_h)
+            or (str(it.get("kind") or "").lower() == "door" and _is_room_wide_door(it))
         ]
     else:
         all_interactables = []

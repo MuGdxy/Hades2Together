@@ -1663,6 +1663,244 @@ class TestAgentBridgeCli(unittest.TestCase):
         )
         self.assertEqual(triggered, ["urgent_voice"], "VAD duplicate final should not double-trigger SlowBrain")
 
+    def test_dungeon_cleared_room_nav_intent_and_hub_intent_use_static_astar_to_offscreen_door(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            grid_file = Path(td) / "nav-grid-F_Opening01.json"
+            # 28x11 grid (cellSize=80, x=0..2240, y=0..880):
+            # Hero at (200, 440); wall pillar at x=8..9, y=2..8; unlocked exit door 560571 at (2100, 440) -> 1900px away!
+            rows = []
+            for gy in range(11):
+                line = []
+                for gx in range(28):
+                    if gx in (0, 27) or gy in (0, 10):
+                        line.append("#")
+                    elif 8 <= gx <= 9 and 2 <= gy <= 8:
+                        line.append("#")
+                    else:
+                        line.append(".")
+                rows.append("".join(line))
+            grid_file.write_text(json.dumps({
+                "schema": 1,
+                "room": "F_Opening01",
+                "cellSize": 80,
+                "minGx": 0,
+                "minGy": 0,
+                "cols": 28,
+                "rows": 11,
+                "walkable": sum(r.count(".") for r in rows),
+                "blocked": sum(r.count("#") for r in rows),
+                "grid": "\n".join(rows),
+            }), encoding="utf-8")
+
+            raw_obs = {
+                "schema": 1,
+                "connection": "joined",
+                "seat": 1,
+                "room": {
+                    "name": "F_Opening01",
+                    "inst": 1,
+                    "hubLocal": False,
+                    "encounterActive": False,
+                    "encounterDone": True,
+                    "exitsUnlocked": True,
+                    "navGridPath": str(grid_file),
+                },
+                "viewport": {"centerX": 200.0, "centerY": 440.0, "halfW": 1050.0, "halfH": 650.0},
+                "hero": {"seat": 1, "x": 200.0, "y": 440.0, "alive": True, "inputAllowed": True},
+                "allies": [{"seat": 2, "x": 2020.0, "y": 440.0, "alive": True}],
+                "enemies": [],
+                "doors": [
+                    {
+                        "id": 560571,
+                        "key": "door:560571",
+                        "type": "RoomExitDoor",
+                        "sub": "door",
+                        "state": "unlocked",
+                        "x": 2100.0,
+                        "y": 440.0,
+                        "interactable": True,
+                    }
+                ],
+                "interactables": [
+                    {
+                        "id": 560571,
+                        "key": "door:560571",
+                        "kind": "door",
+                        "type": "RoomExitDoor",
+                        "sub": "door",
+                        "state": "unlocked",
+                        "x": 2100.0,
+                        "y": 440.0,
+                        "interactable": True,
+                    }
+                ],
+                "modals": {},
+            }
+            view = cli.build_player_view(raw_obs)
+            self.assertEqual([d["id"] for d in view["doors"]], [560571])
+
+            # 1. hubIntent goto_target -> door 560571 loads static A* grid & detours around pillar (|moveY| > 0.15)
+            ms1 = dual.MotorState()
+            step_goto = dual.compute_motor_step(
+                view,
+                {"hubIntent": {"mode": "goto_target", "targetId": 560571}},
+                {},
+                ms1,
+                now=10.0,
+            )
+            self.assertTrue(ms1.avoider.static_loaded)
+            self.assertEqual(step_goto["type"], "pad")
+            self.assertEqual(step_goto["reason"], "hub_intent_goto_target")
+            self.assertGreater(ms1.avoider.last_astar_path_len, 4)
+            self.assertGreater(abs(step_goto["moveY"]), 0.15, f"Expected A* detour around pillar, got {step_goto}")
+
+            # 2. navIntent alias follow_ally in cleared dungeon room also routes via static A*
+            ms2 = dual.MotorState()
+            step_follow = dual.compute_motor_step(
+                view,
+                {"navIntent": {"mode": "follow_ally", "targetSeat": 2}},
+                {},
+                ms2,
+                now=11.0,
+            )
+            self.assertTrue(ms2.avoider.static_loaded)
+            self.assertEqual(step_follow["type"], "pad")
+            self.assertEqual(step_follow["reason"], "hub_intent_follow_ally")
+            self.assertGreater(abs(step_follow["moveY"]), 0.15, f"Expected A* detour following ally, got {step_follow}")
+
+            # 3. Default empty plan in cleared dungeon room still stays idle without blocking rewards/explore
+            ms3 = dual.MotorState()
+            step_idle = dual.compute_motor_step(view, {}, {}, ms3, now=12.0)
+            self.assertEqual(step_idle["type"], "stop")
+            self.assertEqual(step_idle["reason"], "idle")
+
+            # 4. apply_slow_decision normalizes navIntent alias into plan['hubIntent']
+            bb = cli.Blackboard(Path(td) / "plan.json")
+            updated = dual.apply_slow_decision(
+                bb,
+                {"navIntent": {"mode": "goto_target", "targetId": 560571, "reason": "去出口门"}},
+                view,
+                trigger="voice_command",
+            )
+            self.assertEqual(updated["hubIntent"]["mode"], "goto_target")
+            self.assertEqual(updated["hubIntent"]["targetId"], 560571)
+            self.assertEqual(updated["hubIntent"]["room"], "F_Opening01")
+
+    def test_duration_goal_hero_down_stays_alive_triggers_hero_down_and_resumes_on_revive(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "AgentBridge"
+            prof.mkdir(parents=True, exist_ok=True)
+            state_dir = Path(td) / "state"
+
+            def _write_obs(*, room: str, hub_local: bool, alive: bool, enemies: list[dict[str, Any]], allies: list[dict[str, Any]]) -> None:
+                payload = {
+                    "schema": 1,
+                    "connection": "joined",
+                    "seat": 2,
+                    "tick": 10,
+                    "room": {"name": room, "hubLocal": hub_local, "encounterActive": bool(enemies), "inst": 1},
+                    "hero": {"seat": 2, "x": 100.0, "y": 100.0, "hp": 50 if alive else 0, "maxHp": 50, "alive": alive, "inputAllowed": alive},
+                    "enemies": enemies,
+                    "allies": allies,
+                    "modals": {},
+                    "events": [],
+                }
+                (prof / "player-observe.json").write_text(json.dumps(payload), encoding="utf-8")
+
+            _write_obs(
+                room="F_Combat01",
+                hub_local=False,
+                alive=True,
+                enemies=[{"key": "e1", "id": 1, "type": "Wretch", "x": 300.0, "y": 100.0, "hp": 40, "maxHp": 40, "alive": True}],
+                allies=[{"seat": 1, "x": 150.0, "y": 100.0, "alive": True}],
+            )
+
+            slow_triggers: list[str] = []
+
+            class _SlowMock:
+                model_id = "mock-slow"
+                steer_mode = "mock"
+
+                def ask_json(self, prompt_text: str, **kw: Any) -> dict[str, Any]:
+                    for line in prompt_text.splitlines():
+                        if line.startswith("=== 触发:"):
+                            slow_triggers.append(line)
+                    return {"ok": True, "data": {"thought": "我倒下了，你小心点！", "thoughtStance": "dodge_first"}}
+
+                def steer_or_cancel(self, *a: Any, **kw: Any) -> dict[str, Any]:
+                    return {"preempted": False, "mode": "mock"}
+
+                def close(self) -> None:
+                    pass
+
+            class _FastMock:
+                model_id = "mock-fast"
+
+                def ask_json(self, *a: Any, **kw: Any) -> dict[str, Any]:
+                    return {"ok": True, "data": {"tool": "arrived", "reason": "ok"}}
+
+                def steer_or_cancel(self, *a: Any, **kw: Any) -> dict[str, Any]:
+                    return {"preempted": False, "mode": "mock"}
+
+                def close(self) -> None:
+                    pass
+
+            client = cli.PlayerSeatClient(seat=0, profile_dir=prof, state_dir=state_dir)
+            stop_ev = threading.Event()
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=_FastMock(),
+                slow_brain=_SlowMock(),
+                goal="duration",
+                max_seconds=0.0,
+                enable_voice=False,
+                greet_delay_sec=0.0,
+                external_stop=stop_ev,
+            )
+
+            def _scenario() -> None:
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and not runner.stats.get("sawCombat"):
+                    time.sleep(0.03)
+                # Hero goes down during combat: runner MUST NOT exit!
+                _write_obs(
+                    room="F_Combat01",
+                    hub_local=False,
+                    alive=False,
+                    enemies=[{"key": "e1", "id": 1, "type": "Wretch", "x": 300.0, "y": 100.0, "hp": 40, "maxHp": 40, "alive": True}],
+                    allies=[{"seat": 1, "x": 150.0, "y": 100.0, "alive": True}],
+                )
+                deadline2 = time.monotonic() + 2.0
+                while time.monotonic() < deadline2 and not any("hero_down" in t for t in slow_triggers):
+                    time.sleep(0.03)
+                time.sleep(0.25)
+                self.assertFalse(stop_ev.is_set(), "Runner must remain alive while hero is down in duration/infinite mode")
+
+                # Revived in Hub_Main -> control resumes cleanly
+                _write_obs(
+                    room="Hub_Main",
+                    hub_local=True,
+                    alive=True,
+                    enemies=[],
+                    allies=[{"seat": 1, "hubMap": "Hub_Main", "sameMap": True, "x": 450.0, "y": 100.0, "alive": True}],
+                )
+                runner.bb.write_plan({"hubIntent": {"mode": "follow_ally", "targetSeat": 1}}, source="test")
+                cmds_before = runner.stats["padCommandsSent"]
+                deadline3 = time.monotonic() + 2.0
+                while time.monotonic() < deadline3 and runner.stats["padCommandsSent"] <= cmds_before:
+                    time.sleep(0.03)
+                stop_ev.set()
+
+            th = threading.Thread(target=_scenario, daemon=True)
+            th.start()
+            summary = runner.run()
+            th.join(timeout=2.0)
+
+            self.assertNotEqual(summary["stopReason"], "hero_died")
+            self.assertEqual(summary["stopReason"], "external_stop")
+            self.assertEqual(sum(1 for t in slow_triggers if "hero_down" in t), 1)
+            self.assertGreaterEqual(summary["padCommandsSent"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
