@@ -246,6 +246,8 @@ test("on-screen text in src comes from the text table or player names", function
     ["client/run_clear_view.lua"] = { RawText = 1 },
     ["client/cutscene_view.lua"] = { RawText = 1 },
     ["client/down_notice.lua"] = { RawText = 1 },
+    -- PartyVoice speech recognition & AI agent reply subtitles (player/agent text + senderName).
+    ["client/voice_subtitles.lua"] = { RawText = 1 },
     ["hack/nameplates.lua"] = { RawText = 1 },
   }
   local command = package.config:sub(1, 1) == "\\" and 'dir /s /b "src\\*.lua"' or 'find src -name "*.lua"'

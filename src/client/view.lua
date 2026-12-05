@@ -35,6 +35,7 @@ local CutscenePlay = import("client/cutscene_play.lua")
 local RoomIntro = import("client/room_intro.lua")
 local PresMirror = import("client/pres_mirror.lua")
 local DownNotice = import("client/down_notice.lua")
+local VoiceSubtitles = import("client/voice_subtitles.lua")
 local GuestUi = import("client/guest_ui.lua")
 local Appearance = import("client/appearance.lua")
 
@@ -77,7 +78,7 @@ function View.new(reader)
     fallbackClips = {}, exitPrompt = ExitPrompt.new(), talkView = DialogueView.new(), damageText = View.newDamageText(),
     bossBar = BossBar.new(), boonMenu = BoonMenu.new(), runClear = RunClearView.new(), cutsceneView = CutsceneView.new(),
     cutscenePlay = CutscenePlay.new(), roomIntro = RoomIntro.new(), presMirror = PresMirror.new(),
-    downNotice = DownNotice.new(), appearance = Appearance.new(),
+    downNotice = DownNotice.new(), voiceSubtitles = VoiceSubtitles.new(), appearance = Appearance.new(),
     imguiDraws = 0, speechPlayed = 0, tpObserved = 0, tpSteps = 0, fallbackRecovered = 0, hub = HubLocal.new() }
   view.puppets.present = view.present
   -- The seat's one uplink (client/seat_uplink.lua), shared by its private dialogue and its Crossroads local play.
@@ -131,6 +132,7 @@ function View.reset(view, g)
     if view.presMirror then PresMirror.cleanup(view.presMirror, g, "reset") end
     if view.cutsceneView then CutsceneView.clear(view.cutsceneView, g) end
     if view.downNotice then DownNotice.clear(view.downNotice, g) end
+    if view.voiceSubtitles then VoiceSubtitles.reset(view.voiceSubtitles, g) end
   end
   view.derived, view.presentTick, view.presentInst, view.snapProj = {}, nil, nil, nil
   local text = view.damageText or View.newDamageText()
@@ -792,6 +794,9 @@ update = function(view, g, now, seat, heroId, localRoom)
   -- Own-seat downed status notice (D026/D061-3).
   view.downNotice = view.downNotice or DownNotice.new()
   DownNotice.update(view.downNotice, g, newest.hud and newest.hud[seat], newest.room.inst)
+  -- In-game partyVoice subtitle overlay (D114/D128, Combat_Menu_Overlay).
+  view.voiceSubtitles = view.voiceSubtitles or VoiceSubtitles.new()
+  VoiceSubtitles.update(view.voiceSubtitles, g, view.partyVoice, now, newest.room.inst)
   -- The own seat's wallet (perseat, rule 9): this window's resources and HUD line.
   view.walletHud = view.walletHud or WalletHud.new()
   WalletHud.update(view.walletHud, g, view.ownWallet)

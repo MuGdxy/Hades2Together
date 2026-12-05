@@ -769,7 +769,8 @@ test("static audit: no legacy rom.gui.add_imgui sites in src/ and all Text.get k
 
   -- No other src/ file may call rom.gui.add_imgui.
   local files = { "client/exit_prompt.lua", "client/dialogue_view.lua", "client/boss_bar.lua",
-    "client/boon_menu.lua", "client/run_clear_view.lua", "client/down_notice.lua", "client/guest_ui.lua" }
+    "client/boon_menu.lua", "client/run_clear_view.lua", "client/down_notice.lua",
+    "client/voice_subtitles.lua", "client/guest_ui.lua" }
   for _, rel in ipairs(files) do
     local fh = assert(io.open(root .. "/src/" .. rel, "rb"))
     local body = fh:read("*a"); fh:close()
@@ -927,6 +928,183 @@ test("Guest.frame passes post-View.update menuOpen to Own.frame on BoonMenu open
   eq(cursorEnabled, 1, "EnableGamepadCursor not blocked")
   eq(#teleportedTo, 1, "TeleportCursor not blocked")
   eq(handledScreens, 1, "HandleScreenInput not blocked")
+end)
+
+test("VoiceSubtitles renders interim/final/agent overlays on Combat_Menu_Overlay, scrolls, expires, survives room changes, and passes D040 Gate", function()
+  local VoiceSubtitles = env.import("client/voice_subtitles.lua")
+  local PartyVoiceRelay = env.import("client/party_voice_relay.lua")
+  local Guest = env.import("client/guest.lua")
+  local Play = env.import("client/play.lua")
+
+  local g = mockGame("zh-CN")
+  local gate = Gate.new()
+  Gate.install(gate, g, "load")
+  g._alive[40000] = { Name = "_PlayerUnit" }
+  g.Teleport = function() end
+  g.GetAngle = function() return 0 end
+
+  local view = View.new()
+  view.partyVoice = PartyVoiceRelay.new()
+  local now = 100.0
+
+  -- Helper to collect live subtitle obstacles in order of Y coordinate
+  local function liveSubtitles()
+    local rows = {}
+    for id, obs in pairs(g._alive) do
+      if obs.Group == "Combat_Menu_Overlay" and g._texts[id] then
+        rows[#rows + 1] = { id = id, y = obs.Y, obs = obs, tb = g._texts[id] }
+      end
+    end
+    table.sort(rows, function(a, b) return a.y < b.y end)
+    return rows
+  end
+
+  -- Seed room & snapshots
+  g.CurrentRun.CurrentRoom = {
+    Name = "F_Combat01", H2TGuestView = true, H2TGuestInst = 7, H2TGuestStream = view.stream, H2TGuestStarted = true,
+  }
+  local s1 = Messages.snap2(1, 99.95, { name = "F_Combat01", inst = 7, exits = false, combat = true },
+    { 0, 0 }, { { k = "7:2", c = "hero", s = 2, x = 100, y = 100 } }, { false, false }, { "Player", "AI" })
+  local s2 = Messages.snap2(2, 100.0, { name = "F_Combat01", inst = 7, exits = false, combat = true },
+    { 0, 0 }, { { k = "7:2", c = "hero", s = 2, x = 100, y = 100 } }, { false, false }, { "Player", "AI" })
+  View.snapshot(view, s1, now - 0.05, 2)
+  View.snapshot(view, s2, now, 2)
+
+  -- voice_descriptor is ignored
+  view.partyVoice:onReceive({ kind = "voice_descriptor", seat = 1, senderName = "Player" }, now)
+  View.update(view, g, now + 0.5, 2, 40000, "F_Combat01")
+  eq(#liveSubtitles(), 0, "voice_descriptor produces no subtitle")
+
+  -- 1) Interim -> 1 line (light blue-gray) -> Final (voice) replaces interim -> Agent final adds 2nd line below
+  view.partyVoice:onReceive({
+    kind = "interim", seat = 1, senderName = "Player", utteranceId = "u1",
+    source = "voice", text = "正在收音...", done = false,
+  }, now)
+  View.update(view, g, now + 0.55, 2, 40000, "F_Combat01")
+  local rows1 = liveSubtitles()
+  eq(#rows1, 1, "interim renders 1 subtitle line")
+  eq(rows1[1].y, VoiceSubtitles.LINE_Y[1])
+  eq(rows1[1].tb.RawText, "[Player] 正在收音...")
+  eq(rows1[1].tb.Color[1], VoiceSubtitles.COLOR_INTERIM[1])
+  eq(rows1[1].tb.Font, "LatoBold")
+  eq(rows1[1].tb.FontSize, 24)
+  eq(rows1[1].tb.Width, 1100)
+
+  view.partyVoice:onReceive({
+    kind = "final", seat = 1, senderName = "Player", utteranceId = "u1",
+    source = "voice", text = "帮我拿阿波罗祝福", done = true,
+  }, now + 0.1)
+  View.update(view, g, now + 0.65, 2, 40000, "F_Combat01")
+  local rows2 = liveSubtitles()
+  eq(#rows2, 1, "final replaces matching interim instead of duplicating")
+  eq(rows2[1].tb.RawText, "[Player] 帮我拿阿波罗祝福")
+  eq(rows2[1].tb.Color[1], VoiceSubtitles.COLOR_HUMAN[1], "human final uses cyan-white")
+
+  view.partyVoice:onReceive({
+    kind = "final", seat = 2, senderName = "零基础新手向导", utteranceId = "u-ai-1",
+    source = "agent", text = "收到，这就去选阿波罗！", done = true,
+  }, now + 0.2)
+  View.update(view, g, now + 0.75, 2, 40000, "F_Combat01")
+  local rows3 = liveSubtitles()
+  eq(#rows3, 2, "human top + agent bottom = 2 lines")
+  eq(rows3[1].y, 930)
+  eq(rows3[1].tb.RawText, "[Player] 帮我拿阿波罗祝福")
+  eq(rows3[1].tb.Color[1], VoiceSubtitles.COLOR_HUMAN[1])
+  eq(rows3[2].y, 972)
+  eq(rows3[2].tb.RawText, "[零基础新手向导] 收到，这就去选阿波罗！")
+  eq(rows3[2].tb.Color[1], VoiceSubtitles.COLOR_AGENT[1], "agent final uses warm gold")
+
+  -- 2) 3rd final scrolls and keeps newest 2 lines
+  view.partyVoice:onReceive({
+    kind = "final", seat = 1, senderName = "Player", utteranceId = "u2",
+    source = "voice", text = "进下一扇门", done = true,
+  }, now + 0.3)
+  View.update(view, g, now + 0.85, 2, 40000, "F_Combat01")
+  local rows4 = liveSubtitles()
+  eq(#rows4, 2, "scrolls cleanly to keep newest 2 lines")
+  eq(rows4[1].tb.RawText, "[零基础新手向导] 收到，这就去选阿波罗！")
+  eq(rows4[2].tb.RawText, "[Player] 进下一扇门")
+
+  -- 3) interim done=true with empty text removes interim without adding line
+  view.partyVoice:onReceive({
+    kind = "interim", seat = 1, senderName = "Player", utteranceId = "u3",
+    source = "voice", text = "临时收音", done = false,
+  }, now + 0.4)
+  View.update(view, g, now + 0.90, 2, 40000, "F_Combat01")
+  eq(#liveSubtitles(), 2)
+  eq(liveSubtitles()[2].tb.RawText, "[Player] 临时收音")
+  view.partyVoice:onReceive({
+    kind = "interim", seat = 1, senderName = "Player", utteranceId = "u3",
+    source = "voice", text = "", done = true,
+  }, now + 0.45)
+  View.update(view, g, now + 0.95, 2, 40000, "F_Combat01")
+  local rows5 = liveSubtitles()
+  eq(#rows5, 1, "done=true empty interim removes interim cleanly")
+  eq(rows5[1].tb.RawText, "[Player] 进下一扇门")
+
+  -- 4) Switching room instance destroys old obstacle IDs and rebuilds unexpired subtitles
+  local oldId = rows5[1].id
+  local createdBefore = view.voiceSubtitles.created
+  local s3 = Messages.snap2(3, 100.5, { name = "F_Combat02", inst = 8, exits = false, combat = true },
+    { 0, 0 }, { { k = "8:2", c = "hero", s = 2, x = 100, y = 100 } }, { false, false }, { "Player", "AI" })
+  local s4 = Messages.snap2(4, 100.55, { name = "F_Combat02", inst = 8, exits = false, combat = true },
+    { 0, 0 }, { { k = "8:2", c = "hero", s = 2, x = 100, y = 100 } }, { false, false }, { "Player", "AI" })
+  g.CurrentRun.CurrentRoom = {
+    Name = "F_Combat02", H2TGuestView = true, H2TGuestInst = 8, H2TGuestStream = view.stream, H2TGuestStarted = true,
+  }
+  View.snapshot(view, s3, now + 0.5, 2)
+  View.snapshot(view, s4, now + 0.55, 2)
+  View.update(view, g, now + 1.05, 2, 40000, "F_Combat02")
+  eq(g.IdExists({ Id = oldId }), false, "old room subtitle obstacle destroyed on inst change")
+  local rows6 = liveSubtitles()
+  eq(#rows6, 1, "unexpired subtitle rebuilt in new room")
+  eq(rows6[1].tb.RawText, "[Player] 进下一扇门")
+  assert(view.voiceSubtitles.created > createdBefore, "new obstacle created for new room")
+
+  -- 5) Crossroads hub.mode == "local" also updates VoiceSubtitles cleanly
+  local play = Play.new({ gettime = function() return now + 1.2 end }, { playerName = "Player", diagnostics = false })
+  play.seat = 2
+  play.partyVoice = PartyVoiceRelay.new()
+  play.view.partyVoice = play.partyVoice
+  play.view.hub = {
+    mode = "local", map = "Hub_Main", peers = {},
+    installs = 1, leaves = 0, chunks = 0, bytes = 0, versions = 0, commits = 0, nacks = 0, errors = 0, staged = {}, stagedV = 0, checks = 0, reinstalls = 0,
+  }
+  play.view.snaps = { { tick = 10, room = { name = "Hub_Main", mode = "local" }, ents = {} } }
+  play.client = {
+    playerId = 2, seq = 0, maxPlayers = 4,
+    streamMark = function() return 0 end,
+    poll = function() return {}, nil end,
+    sendInput = function(c) c.seq = c.seq + 1; return true end,
+    keepStream = function() return false end,
+    close = function() end,
+  }
+  g.CurrentHubRoom = { Name = "Hub_Main" }
+  g.HubRoomData = { Hub_Main = { Name = "Hub_Main" } }
+  play.view.partyVoice:onReceive({
+    kind = "final", seat = 2, senderName = "AI", utteranceId = "u-hub", source = "agent", text = "十字路口见！",
+  }, now + 1.2)
+  Guest.frame(Guest.new(), {
+    g = g, play = play,
+    game = { ReadLocalInput = function() return { moveX = 0, moveY = 0, buttons = 0 } end, SampleLocalControls = function() end, HeroId = function() return 40000 end },
+    gateState = gate, modules = { View = View, Own = env.import("client/own_seat.lua"), GuestUi = GuestUi, Gate = Gate },
+    config = { diagnostics = false }, log = { warning = function() end }, puppetReport = function() end,
+    gui = { is_open = function() return false end }, generation = 1, now = now + 1.2,
+  })
+  assert(play.view.voiceSubtitles and #play.view.voiceSubtitles.entries == 1, "Crossroads local mode updates VoiceSubtitles")
+  eq(play.view.voiceSubtitles.entries[1].text, "[AI] 十字路口见！")
+
+  -- 6) Exceeding TTL destroys all obstacles with zero leaks
+  View.update(view, g, now + 20.0, 2, 40000, "F_Combat02")
+  VoiceSubtitles.reset(play.view.voiceSubtitles, g)
+  eq(#liveSubtitles(), 0, "all subtitle obstacles destroyed after TTL and reset")
+  eq(view.voiceSubtitles.errors, 0)
+  eq(GateStatus.total(gate, Gate.PERSIST), 0, "D040: 0 persist")
+  eq(GateStatus.total(gate, Gate.PLATFORM), 0, "D040: 0 platform")
+  eq(GateStatus.total(gate, Gate.REJECT), 0, "D040: 0 rejected")
+  eq(view.errors or 0, 0, "0 viewGuard errors")
+
+  Gate.uninstall(gate, g)
 end)
 
 print(("%d passed, %d failed"):format(passed, failures))
