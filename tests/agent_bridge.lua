@@ -1038,5 +1038,48 @@ test("10. dungeon navGrid ignores stale hub.map when GetMapName is absent & Skel
   eq(objObs.allies[1].action.seq, 3)
 end)
 
+test("11. AgentBridge screen close Dialog wakes NarrativeLineNextInput / NarrativeLineChoiceInput and refuses when idle", function()
+  local dir = tmpDir .. "/dialog_advance"
+  mkdir(dir)
+  local cfg = { playerName = "AI", aiCompanion = true, agentBridgeDir = dir }
+  local nowRef = { 400.0 }
+  local play = makeConnectedPlay(cfg, nowRef)
+  local woken = {}
+  local g = {
+    ActiveScreens = { Dialog = { Name = "Dialog" } },
+    PlayingTextLines = true,
+    NotifyResultsTable = {},
+    _eventListeners = { NarrativeLineNextInput = { { tag = "dlg" } } },
+    notifyExistingWaiters = function(name) woken[#woken + 1] = name end,
+  }
+  local snap = { tick = 10, room = { name = "Hub_Main", inst = 1, mode = "local" }, ents = {} }
+
+  -- 1) Normal NPC line -> wakes NarrativeLineNextInput (NOT ScreenInputDialog!)
+  writeText(dir .. "/guestui-cmd.txt", "101 screen close Dialog\n")
+  play.agentBridge:step(play, play.client, snap, nowRef[1], g)
+  local r1 = readText(dir .. "/guestui-reply.txt")
+  assert(r1:find("101 ok", 1, true), "normal dialog line advanced: " .. tostring(r1))
+  eq(woken[1], "NarrativeLineNextInput")
+
+  -- 2) Choice line -> wakes NarrativeLineChoiceInput with ChoiceIds[1]
+  g.ActiveScreens.Dialog.ChoiceIds = { 901, 902 }
+  g._eventListeners = { NarrativeLineChoiceInput = { { tag = "dlg" } } }
+  writeText(dir .. "/guestui-cmd.txt", "102 screen close Dialog\n")
+  play.agentBridge:step(play, play.client, snap, nowRef[1] + 0.2, g)
+  local r2 = readText(dir .. "/guestui-reply.txt")
+  assert(r2:find("102 ok", 1, true), "choice dialog selected: " .. tostring(r2))
+  eq(woken[2], "NarrativeLineChoiceInput")
+  eq(g.NotifyResultsTable["NarrativeLineChoiceInput"], 901)
+
+  -- 3) Nobody waiting (mid-voice / animation delay) -> returns err instead of fake ok!
+  g.ActiveScreens.Dialog.ChoiceIds = nil
+  g._eventListeners = {}
+  writeText(dir .. "/guestui-cmd.txt", "103 screen close Dialog\n")
+  play.agentBridge:step(play, play.client, snap, nowRef[1] + 0.4, g)
+  local r3 = readText(dir .. "/guestui-reply.txt")
+  assert(r3:find("103 err", 1, true), "idle dialog must not lie ok: " .. tostring(r3))
+  eq(#woken, 2, "must not fire fake ScreenInputDialog")
+end)
+
 print(("agent_bridge: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

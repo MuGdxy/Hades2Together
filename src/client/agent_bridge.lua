@@ -673,6 +673,12 @@ local function inspectActiveScreen(g)
   }
 end
 
+local function hasEventWaiters(g, eventName)
+  if type(g) ~= "table" or type(g._eventListeners) ~= "table" then return nil end
+  local list = g._eventListeners[eventName]
+  return type(list) == "table" and next(list) ~= nil
+end
+
 local function clickActiveScreen(g, targetArg, wantedName)
   if type(g) ~= "table" or type(g.ActiveScreens) ~= "table" then
     return nil, "no_active_screens"
@@ -685,8 +691,46 @@ local function clickActiveScreen(g, targetArg, wantedName)
   if type(screen) ~= "table" then return nil, "screen_missing" end
   local numId = tonumber(targetArg)
   local payload = numId or tostring(targetArg or "Cancel")
+
+  -- Retail NPC Dialog screen (NarrativeLogic.lua:984-1000) does NOT wait on
+  -- "ScreenInputDialog": normal lines waitUntil("NarrativeLineNextInput") and
+  -- branch choices waitUntil("NarrativeLineChoiceInput") with a ChoiceIds entry.
+  if (targetName == "Dialog" or screen.Name == "Dialog") and type(g.notifyExistingWaiters) == "function" then
+    local choiceWaiting = hasEventWaiters(g, "NarrativeLineChoiceInput")
+    local hasChoices = type(screen.ChoiceIds) == "table" and #screen.ChoiceIds > 0
+    if choiceWaiting == true or (choiceWaiting == nil and hasChoices) then
+      local chosen = nil
+      if numId and hasChoices then
+        for _, cid in ipairs(screen.ChoiceIds) do
+          if cid == numId then chosen = cid; break end
+        end
+        if not chosen and numId >= 1 and numId <= #screen.ChoiceIds then
+          chosen = screen.ChoiceIds[numId]
+        end
+      end
+      chosen = chosen or (hasChoices and screen.ChoiceIds[1]) or numId
+      if chosen ~= nil and type(g.NotifyResultsTable) == "table" then
+        g.NotifyResultsTable["NarrativeLineChoiceInput"] = chosen
+      end
+      local okC, errC = pcall(g.notifyExistingWaiters, "NarrativeLineChoiceInput")
+      if okC then return true, "Dialog:choice:" .. tostring(chosen) end
+      return nil, tostring(errC)
+    end
+    local nextWaiting = hasEventWaiters(g, "NarrativeLineNextInput")
+    if nextWaiting == true or (nextWaiting == nil and g.PlayingTextLines == true) then
+      local okL, errL = pcall(g.notifyExistingWaiters, "NarrativeLineNextInput")
+      if okL then return true, "Dialog:next" end
+      return nil, tostring(errL)
+    end
+    if nextWaiting == false then
+      return nil, "dialog_not_waiting_input"
+    end
+  end
+
   local notifyName = "ScreenInput" .. tostring(screen.Name or targetName)
-  if type(g.NotifyResultsTable) == "table" and type(g.notifyExistingWaiters) == "function" then
+  local screenWaiting = hasEventWaiters(g, notifyName)
+  if type(g.NotifyResultsTable) == "table" and type(g.notifyExistingWaiters) == "function"
+    and screenWaiting ~= false then
     g.NotifyResultsTable[notifyName] = payload
     local okN, errN = pcall(g.notifyExistingWaiters, notifyName)
     if okN then return true, tostring(targetName) .. ":" .. tostring(payload) end

@@ -140,6 +140,8 @@ function View.reset(view, g)
   text.hp, text.own, text.pending = {}, nil, {}
   view.damageText = text
   view.stream = (view.stream or 1) + 1
+  view.epoch = (view.epoch or 0) + 1
+  view.jitter, view.bufDelay, view._bufNow = nil, nil, nil
 end
 
 local function index(snap)
@@ -246,6 +248,14 @@ function View.snapshot(view, msg, now)
   local window = view.arrivals or {}
   view.arrivals = window
   local prevArr = window[#window]
+  -- World::Stop() / OS pause guard: a wall-clock jump > 1.0s invalidates old
+  -- arrival timestamps so view.rate and jitter estimator never skew on resume.
+  if prevArr and (now - prevArr.now) > 1.0 then
+    window = {}
+    view.arrivals = window
+    prevArr = nil
+    view._bufNow = nil
+  end
   if prevArr and msg.time > prevArr.time and now >= prevArr.now then
     local rate = (type(view.rate) == "number" and view.rate > 0) and view.rate or 1
     local expectedDt = (msg.time - prevArr.time) / rate
@@ -564,6 +574,12 @@ function View.align(view, g, snap, seat, heroId)
     end
     if ent.c == "hero" and ent.s == seat and type(heroId) == "number" and g.IdExists({ Id = heroId }) then
       g.Teleport({ Id = heroId, OffsetX = ent.x, OffsetY = ent.y })
+      if type(g.LockCamera) == "function" then
+        pcall(g.LockCamera, { Id = heroId, Duration = 0 })
+      end
+      if view.puppets and view.puppets.gate and type(Gate.completeAlignFade) == "function" then
+        Gate.completeAlignFade(view.puppets.gate, g)
+      end
       view.alignedInst, view.alignments = snap.room.inst, (view.alignments or 0) + 1
       view.alignedTick = snap.tick
       return true

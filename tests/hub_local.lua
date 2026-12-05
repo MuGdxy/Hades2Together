@@ -1079,6 +1079,21 @@ test("rejoin with orphaned hub inflight uplink: resume install clears stale infl
   eq(unblocks[#unblocks], "H2TMerge", "H2TMerge input block unlocked after merge")
 end)
 
+test("Connection Epoch: HubLocal.onEpochChange clears remote shrine lease and orphaned talk inflight in local mode", function()
+  local st = HubLocal.new()
+  st.mode = "local"
+  st.lease = 77
+  st.merge = { id = 9, map = "Hub_Main", state = "flush", held = true }
+  local up = SeatUplink.new()
+  up.v = 12
+  up.inflight = { v = 13, base = 12, ops = {}, owner = "talk" }
+  HubLocal.onEpochChange(st, up, 3)
+  eq(st.epoch, 3)
+  eq(st.lease, nil, "shrine lease invalidated on epoch change")
+  eq(st.merge.stale, true, "merge hold marked stale on epoch change")
+  eq(SeatUplink.idle(up), true, "orphaned talk inflight cleared in Crossroads local mode")
+end)
+
 -- ---- main story dialogue as a sync point in local mode (H7) -----------------------------------
 test("talk sync: in local mode a main story PlayTextLines becomes a request; other lines play locally", function()
   local played, asked = {}, {}

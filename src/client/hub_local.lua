@@ -443,6 +443,27 @@ function HubLocal.resetStream(st)
   st.staged, st.stagedV, st.open, st.pendingCommit, st.stagedDigests = {}, 0, nil, nil, {}
 end
 
+-- Centralized Connection Epoch transition (called once per new connection in
+-- Client initClient): invalidates every remote lease, merge hold, and orphaned
+-- inflight uplink belonging to the previous dead connection epoch.
+function HubLocal.onEpochChange(st, up, epoch)
+  if type(st) == "table" then
+    st.epoch = epoch or ((st.epoch or 0) + 1)
+    -- Any remote Vow Altar lease held on the dead connection ended with it.
+    st.lease = nil
+    HubLocal.resetStream(st)
+  end
+  if type(up) == "table" and up.inflight then
+    if type(st) == "table" and st.mode == "local" and up.inflight.owner == "talk" then
+      -- Private dialogue TalkLocal.frame does not run in Crossroads local mode;
+      -- dropping an orphaned talk inflight prevents it from blocking hubMerge.
+      up.inflight, up.resendFrom = nil, nil
+    elseif not up.resendFrom then
+      up.resendFrom = up.acked or up.v
+    end
+  end
+end
+
 local function nack(st, v, why)
   st.nacks = st.nacks + 1
   st.error = why

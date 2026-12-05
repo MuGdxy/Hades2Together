@@ -753,5 +753,46 @@ test("Adaptive jitter buffer converges near 1.15T at zero jitter and expands aut
   eq(view.bufDelay > lowBuf + 0.5 * T, true, ("jittered bufDelay=%.4f must expand above %.4f"):format(view.bufDelay, lowBuf + 0.5 * T))
 end)
 
+test("GuestStartRoom resolves HeroStart via GetIdsByType when HeroStartPoint is nil and defers FadeIn until View.align", function()
+  local g = stockGame()
+  local teleports, locks, fades = {}, 0, 0
+  g.GetIdsByType = function(a) return a.Name == "HeroStart" and { 555001 } or {} end
+  g.IdExists = function(a) return a.Id == 40000 or a.Id == 555001 end
+  g.Teleport = function(a) teleports[#teleports + 1] = a end
+  g.LockCamera = function(a) locks = locks + 1 end
+  g.FadeIn = function(a) fades = fades + 1 end
+
+  local gs = Gate.new()
+  gs.following = "F_Combat10"
+  Gate.install(gs, g, "RoomLogic.lua")
+  g.CurrentRun.CurrentRoom = { Name = "F_Combat10", Encounter = { Name = "Combat" } } -- HeroStartPoint is nil!
+  Gate.startRoom(gs, g, g.CurrentRun, g.CurrentRun.CurrentRoom, false)
+
+  -- Pre-positioned at HeroStart (555001) and FadeIn deferred until View.align!
+  eq(#teleports, 1, "teleported to GetIdsByType(HeroStart)")
+  eq(teleports[1].DestinationId, 555001)
+  eq(fades, 0, "FadeIn deferred while awaiting View.align")
+  eq(gs.pendingFadeIn ~= nil, true)
+
+  -- View.align teleports hero to authority door pos, snaps LockCamera, and completes FadeIn!
+  local view = View.new()
+  view.puppets.gate = gs
+  local s = snap(1, 10.0, 9, { own(1450, 620) })
+  View.align(view, g, s, 2, 40000)
+  eq(#teleports, 2, "View.align teleported hero")
+  eq(teleports[2].OffsetX, 1450); eq(teleports[2].OffsetY, 620)
+  eq(fades, 1, "FadeIn triggered right after View.align + LockCamera")
+  eq(gs.pendingFadeIn, nil)
+end)
+
+test("World::Stop pause (>1s arrival gap) resets View.arrivals window without corrupting view.rate", function()
+  local view = View.new()
+  for i = 0, 10 do View.snapshot(view, snap(i + 1, 10.0 + i * 0.033, 1, { own(100, 100) }), 100.0 + i * 0.033) end
+  -- 6-second World::Stop pause (without disconnect)
+  View.snapshot(view, snap(12, 10.363, 1, { own(100, 100) }), 106.363)
+  eq(#view.arrivals, 1, "stale pre-pause arrivals cleared")
+  eq(view.rate, 1, "rate reset cleanly to 1.0")
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

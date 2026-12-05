@@ -95,13 +95,9 @@ local function initClient(stream, socketApi, hello, view)
     return nil, stream.closed
   end
   View.reset(view); view.sent = sent
-  -- A new connection's Crossroads stream starts from nothing (D074).
-  if view.hub then HubLocal.resetStream(view.hub) end
-  -- Any seatUplink frame still inflight on the closed connection will never be
-  -- acked on the dead socket; trigger resend on the new connection if kept.
-  if view.uplink and view.uplink.inflight and not view.uplink.resendFrom then
-    view.uplink.resendFrom = view.uplink.acked or view.uplink.v
-  end
+  -- Centralized Connection Epoch transition: invalidates all remote leases,
+  -- merge holds, and orphaned inflight uplinks belonging to the previous socket.
+  HubLocal.onEpochChange(view.hub, view.uplink, view.epoch)
   local client = setmetatable({ transport = stream, socket = socketApi, seq = 0, tick = 0, view = view, sent = sent }, Client)
   if view.hub then
     view.hub.send = function(receipt) return client:hubReceipt(receipt) end
