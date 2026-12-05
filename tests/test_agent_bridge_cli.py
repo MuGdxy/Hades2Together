@@ -138,6 +138,8 @@ class TestAgentBridgeCli(unittest.TestCase):
             self.assertEqual(args.memory_dir, str(mem_dir))
             self.assertEqual(args.voice_pack, "moyuan_guide")
             self.assertEqual(args.party_voice_url, "http://127.0.0.1:27781")
+            self.assertEqual(args.voice_trigger, "ptt")
+            self.assertEqual(parser.parse_args(["--voice-trigger", "both"]).voice_trigger, "both")
             self.assertEqual(args.greet_delay_sec, 3.0)
             self.assertEqual(parser.parse_args(["--greet-delay-sec", "0"]).greet_delay_sec, 0.0)
 
@@ -802,15 +804,18 @@ class TestAgentBridgeCli(unittest.TestCase):
                     self.assertIn("正在听你说", (prof / "player-thought.txt").read_text(encoding="utf-8"))
 
                     held_vks.clear()
-                    runner_ok.voice_bridge.feed_chunk(pcm, ts=1.1)
+                    runner_ok.voice_bridge.feed_chunk(pcm, ts=1.35)
                     _wait_cues(cue_player, 2)
                     self.assertEqual(cue_player.played[1].meta.get("cue"), "stop")
                     self.assertTrue(any("[PTT] OFF (F13)" in e["msg"] for e in runner_ok.stats["timeline"]))
                     self.assertTrue(any('[ASR] heard: "注意躲避"' in e["msg"] for e in runner_ok.stats["timeline"]))
                     self.assertIn("收到: 注意躲避", (prof / "player-thought.txt").read_text(encoding="utf-8"))
                     self.assertTrue(
-                        any("VoiceInput status: ready=True mics=1 asr=custom ptt=F13/V/R3/DPAD_DOWN reason=ok" in e["msg"]
-                            for e in runner_ok.stats["timeline"])
+                        any(
+                            "VoiceInput status: ready=True mics=1 asr=custom trigger=ptt ptt=F13/V/R3/DPAD_DOWN reason=ok"
+                            in e["msg"]
+                            for e in runner_ok.stats["timeline"]
+                        )
                     )
                 finally:
                     runner_ok._stop_voice_pipeline()
@@ -836,7 +841,14 @@ class TestAgentBridgeCli(unittest.TestCase):
                     pad_buttons[0] = voice_io.XINPUT_BUTTONS["DPAD_DOWN"]
                     _wait_cues(cue_nomic, 1)
                     self.assertEqual(cue_nomic.played[0].meta.get("cue"), "error")
-                    self.assertIn("未检测到麦克风", (prof / "player-thought.txt").read_text(encoding="utf-8"))
+                    deadline_thought = time.monotonic() + 1.5
+                    thought_text = ""
+                    while time.monotonic() < deadline_thought:
+                        thought_text = (prof / "player-thought.txt").read_text(encoding="utf-8")
+                        if "未检测到麦克风" in thought_text:
+                            break
+                        time.sleep(0.01)
+                    self.assertIn("未检测到麦克风", thought_text)
                     self.assertTrue(
                         any("but voice input unavailable (no_microphone)" in e["msg"] for e in runner_nomic.stats["timeline"])
                     )
@@ -875,6 +887,167 @@ class TestAgentBridgeCli(unittest.TestCase):
                 voice_io.list_audio_devices = orig_list_devs  # type: ignore[assignment]
                 pvb.build_asr_backend = orig_build_asr  # type: ignore[assignment]
 
+    def test_voice_low_latency_routing_preemption_and_qwen3_max_new_tokens(self) -> None:
+        # 1. Default trigger_mode == "ptt" and min_ptt_sec == 0.25
+        cfg_default = voice_io.VoiceInputConfig()
+        self.assertEqual(cfg_default.trigger_mode, "ptt")
+        self.assertEqual(cfg_default.min_ptt_sec, 0.25)
+
+        # 2. Short <0.25s PTT tap is dropped without calling ASR finalize; >=0.25s passes
+        class _SpyASR(voice_io.MockASRBackend):
+            def __init__(self, scripts: list[tuple[list[tuple[float, str]], str]]):
+                super().__init__(scripts=scripts)
+                self.finalize_calls = 0
+
+            def create_stream(self) -> voice_io.StreamingASRStream:
+                base = super().create_stream()
+                outer = self
+
+                class _Wrap(voice_io.StreamingASRStream):
+                    def accept_pcm16(self, pcm_bytes: bytes, sample_rate: int = 16000) -> None:
+                        base.accept_pcm16(pcm_bytes, sample_rate=sample_rate)
+
+                    def decode_partial(self) -> str:
+                        return base.decode_partial()
+
+                    def finalize(self) -> str:
+                        outer.finalize_calls += 1
+                        return base.finalize()
+
+                return _Wrap()
+
+        asr_spy = _SpyASR(scripts=[([(0.1, "救我")], "救我")])
+        finals: list[str] = []
+        vin = voice_io.StreamingVoiceInput(
+            config=voice_io.VoiceInputConfig(chunk_ms=50, trigger_mode="ptt", min_ptt_sec=0.25),
+            asr_backend=asr_spy,
+            on_final=lambda t, _m: finals.append(t),
+        )
+        pcm = struct.pack("<800h", *([8000] * 800))
+        # Tap for 0.10s (< 0.25s) -> dropped, finalize_calls remains 0
+        vin.process_chunk(pcm, ts=1.0, ptt_pressed=True)
+        vin.process_chunk(pcm, ts=1.05, ptt_pressed=True)
+        evs_short = vin.process_chunk(pcm, ts=1.10, ptt_pressed=False)
+        self.assertEqual(evs_short, [])
+        self.assertEqual(asr_spy.finalize_calls, 0)
+        self.assertEqual(finals, [])
+
+        # Hold for 0.30s (>= 0.25s) -> passes through
+        vin.process_chunk(pcm, ts=2.0, ptt_pressed=True)
+        vin.process_chunk(pcm, ts=2.15, ptt_pressed=True)
+        evs_ok = vin.process_chunk(pcm, ts=2.30, ptt_pressed=False)
+        self.assertEqual([e.text for e in evs_ok], ["救我"])
+        self.assertEqual(asr_spy.finalize_calls, 1)
+
+        # 3. Transcript noise filter preserves Chinese commands & drops noise fragments
+        for noisy in ("", "   ", "...", "。", "？！", "a", "I", ".", "?", "お？", "The."):
+            self.assertEqual(voice_io.clean_asr_transcript(noisy), "", noisy)
+        for valid_zh in ("撤", "冲", "停", "等", "好", "救我", "走吧", "你好", "选左"):
+            self.assertEqual(voice_io.clean_asr_transcript(valid_zh), valid_zh, valid_zh)
+
+        # 4. resolve_slow_model_for_trigger routes urgent_voice/voice_command to FAST_MODEL_DEFAULT
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger("urgent_voice", {}, base_model=agy_client.SLOW_MODEL_HIGH),
+            agy_client.FAST_MODEL_DEFAULT,
+        )
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger("voice_command", {}, base_model=agy_client.SLOW_MODEL_HIGH),
+            agy_client.FAST_MODEL_DEFAULT,
+        )
+        # With boon modal active, urgent_voice keeps slow-tier handling; shop_modal keeps heavy model
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger(
+                "urgent_voice",
+                {"modals": {"boon": {"options": [{"index": 1}]}}},
+                base_model=agy_client.SLOW_MODEL_HIGH,
+            ),
+            agy_client.SLOW_MODEL_LOW,
+        )
+        self.assertEqual(
+            dual.resolve_slow_model_for_trigger(
+                "shop_modal",
+                {"shopItems": [{"id": 1, "interactable": True}, {"id": 2, "interactable": True}]},
+                base_model=agy_client.SLOW_MODEL_HIGH,
+            ),
+            agy_client.SLOW_MODEL_HIGH,
+        )
+
+        # 5. urgent_voice priority preempts combat/event turns & VoiceOutput priority>=2 evicts low-prio queue
+        self.assertGreaterEqual(dual.TRIGGER_PRIORITY["urgent_voice"], 97)
+        self.assertGreater(dual.TRIGGER_PRIORITY["urgent_voice"], dual.TRIGGER_PRIORITY["shop_modal"])
+        self.assertGreater(dual.TRIGGER_PRIORITY["boon_modal"], dual.TRIGGER_PRIORITY["urgent_voice"])
+
+        out_q = voice_io.VoiceOutput(
+            backend=voice_io.MockTTSBackend(duration_sec=0.01),
+            player=voice_io.NullAudioPlayer(),
+            max_pending=4,
+            auto_start=False,
+        )
+        out_q.speak("旧低优闲聊1", seat=2, priority=1)
+        out_q.speak("旧低优闲聊2", seat=2, priority=1)
+        self.assertEqual(out_q.pending_count(), 2)
+        out_q.speak("最新语音回复", seat=2, priority=2)
+        self.assertEqual(out_q.pending_count(), 1)
+        self.assertEqual(out_q.dropped_backlog_count, 2)
+
+        # DualBrainRunner._on_voice_io_steer interrupts active VoiceOutput on urgent user voice
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "AgentBridge"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=2, profile_dir=prof, state_dir=Path(td) / "state")
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=_MockFastBrain(),
+                slow_brain=_MockSlowBrain(),
+                enable_voice=False,
+                voice_output=out_q,
+            )
+            before_int = out_q.interrupt_count
+            runner._on_voice_io_steer({"kind": "user_voice", "text": "救我", "duplicate_of_partial": False})
+            self.assertEqual(out_q.interrupt_count, before_int + 1)
+            self.assertIn("收到: 救我", (prof / "player-thought.txt").read_text(encoding="utf-8"))
+
+        # 6. Qwen3TTSBackend dynamic max_new_tokens & inspect.signature safety
+        self.assertEqual(voice_io.Qwen3TTSBackend.compute_max_new_tokens("你好"), 96)
+        self.assertEqual(voice_io.Qwen3TTSBackend.compute_max_new_tokens("a" * 50), 256)
+        mid_toks = voice_io.Qwen3TTSBackend.compute_max_new_tokens("注意左边精英怪快躲开")
+        self.assertGreaterEqual(mid_toks, 96)
+        self.assertLessEqual(mid_toks, 256)
+
+        calls_kw: list[dict[str, Any]] = []
+        calls_strict: list[dict[str, Any]] = []
+
+        class _FlexModel:
+            def generate_voice_design(self, text: str, language: str, instruct: str, non_streaming_mode: bool = False, **kwargs: Any) -> Any:
+                calls_kw.append({"text": text, "non_streaming_mode": non_streaming_mode, **kwargs})
+                return ([[0.0, 0.1, -0.1]], 24000)
+
+        class _StrictModel:
+            def generate_voice_design(self, text: str, language: str, instruct: str) -> Any:
+                calls_strict.append({"text": text})
+                return ([[0.0, 0.1, -0.1]], 24000)
+
+        fake_torch = types.ModuleType("torch")
+        fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)  # type: ignore[attr-defined]
+        saved_torch = sys.modules.get("torch")
+        sys.modules["torch"] = fake_torch
+        try:
+            qb_flex = voice_io.Qwen3TTSBackend()
+            qb_flex._model = _FlexModel()
+            qb_flex.synthesize("注意左边精英怪快躲开", voice_io.VoiceProfile(seat=2, name="墨渊"))
+            self.assertEqual(calls_kw[0]["max_new_tokens"], mid_toks)
+            self.assertTrue(calls_kw[0]["non_streaming_mode"])
+
+            qb_strict = voice_io.Qwen3TTSBackend()
+            qb_strict._model = _StrictModel()
+            qb_strict.synthesize("你好", voice_io.VoiceProfile(seat=2, name="墨渊"))
+            self.assertEqual(len(calls_strict), 1)
+        finally:
+            if saved_torch is None:
+                sys.modules.pop("torch", None)
+            else:
+                sys.modules["torch"] = saved_torch
+
     def test_agy_client_windows_binary_resolution_without_gemini_dir(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             bin_dir = Path(td) / "bin"
@@ -898,6 +1071,180 @@ class TestAgentBridgeCli(unittest.TestCase):
             self.assertEqual(cmd[1:], ["acp", "--dangerously-skip-permissions"])
             self.assertNotIn("--gemini-dir", cmd)
             self.assertNotIn("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", env)
+
+    def test_dual_brain_runner_syncs_human_asr_and_ptt_subtitles_to_party_voice_bus(self) -> None:
+        class _RecordingTransport:
+            def __init__(self, inner: pvb.PartyTransport) -> None:
+                self.inner = inner
+                self.endpoint_id = inner.endpoint_id
+                self.sent: list[dict[str, Any]] = []
+                self.fail_send = False
+
+            def set_receiver(self, fn: Any) -> None:
+                self.inner.set_receiver(fn)
+
+            def send(self, event: dict[str, Any]) -> None:
+                self.sent.append(dict(event))
+                if self.fail_send:
+                    raise RuntimeError("http down")
+                self.inner.send(event)
+
+            def poll(self) -> int:
+                return self.inner.poll()
+
+            def close(self) -> None:
+                self.inner.close()
+
+        class _GatedTTS(voice_io.TTSBackend):
+            def __init__(self, gate: threading.Event) -> None:
+                self.name = "gated_mock"
+                self.gate = gate
+                self.calls: list[str] = []
+
+            def is_available(self) -> bool:
+                return True
+
+            def synthesize(self, text: str, profile: voice_io.VoiceProfile) -> voice_io.SynthesizedAudio:
+                self.calls.append(text)
+                self.gate.wait(timeout=2.0)
+                return voice_io.SynthesizedAudio(
+                    audio_bytes=b"\x00\x00" * 160,
+                    sample_rate=16000,
+                    channels=1,
+                    duration_sec=0.01,
+                    format="pcm",
+                )
+
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "AgentBridge"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=2, profile_dir=prof, state_dir=Path(td) / "state")
+
+            hub = pvb.InMemoryPartyHub()
+            tx_raw = hub.connect("agent-s2")
+            tx_rec = _RecordingTransport(tx_raw)
+            human_rx = hub.connect("human-s1")
+            human_bus = pvb.PartyVoiceBus(
+                human_rx,
+                playback=pvb.PlaybackPolicy(mode="off"),
+            )
+
+            tts_gate = threading.Event()
+            gated_tts = _GatedTTS(tts_gate)
+            null_player = voice_io.NullAudioPlayer()
+            voice_out = voice_io.VoiceOutput(backend=gated_tts, player=null_player, auto_start=True)
+
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=_MockFastBrain(),
+                slow_brain=_MockSlowBrain(),
+                enable_voice=False,
+                ally_seat=1,
+                party_transport=tx_rec,
+                voice_output=voice_out,
+                voice_pack="bright_companion",
+                voice_playback="everyone",
+                voice_asr="off",
+                cue_player=voice_io.NullAudioPlayer(),
+            )
+            runner._latest_view = {"allies": [{"seat": 1, "name": "Melinoe"}]}
+            runner._start_voice_pipeline()
+            try:
+                # 1. PTT ON -> interim ("正在收音...", done not set)
+                runner._on_ptt_change(True)
+                interims_on = [e for e in tx_rec.sent if e.get("type") == pvb.EVENT_INTERIM and not e.get("done")]
+                self.assertEqual(len(interims_on), 1, tx_rec.sent)
+                self.assertEqual(interims_on[0]["seat"], 1)
+                self.assertEqual(interims_on[0]["senderName"], "Melinoe")
+                self.assertEqual(interims_on[0]["text"], "正在收音...")
+                self.assertIn(1, human_bus.captions)
+                self.assertEqual(human_bus.captions[1].text, "正在收音...")
+
+                # PTT OFF -> terminating interim ("", done=True) clears caption
+                runner._on_ptt_change(False)
+                interims_done = [e for e in tx_rec.sent if e.get("type") == pvb.EVENT_INTERIM and e.get("done")]
+                self.assertEqual(len(interims_done), 1, tx_rec.sent)
+                self.assertEqual(interims_done[0]["utteranceId"], interims_on[0]["utteranceId"])
+                self.assertEqual(interims_done[0]["text"], "")
+                self.assertTrue(interims_done[0]["done"])
+                lua_done = pvb.to_lua_party_voice(interims_done[0])
+                self.assertEqual(lua_done["kind"], "interim")
+                self.assertTrue(lua_done.get("done"))
+                self.assertNotIn(1, human_bus.captions)
+
+                # 2. PTT ON + user_voice -> done interim + human final (source="voice"), never spoken locally, no loopback SlowBrain trigger
+                slow_triggers: list[str] = []
+                orig_trigger_slow = runner._trigger_slow
+
+                def _spy_trigger(reason: str, **kw: Any) -> bool:
+                    slow_triggers.append(reason)
+                    return orig_trigger_slow(reason, **kw)
+
+                runner._trigger_slow = _spy_trigger  # type: ignore[method-assign]
+                runner._on_ptt_change(True)
+                runner._on_voice_io_steer(
+                    {
+                        "kind": "user_voice",
+                        "text": "右边有个祝福",
+                        "utterance_id": "s1-utt001",
+                        "duplicate_of_partial": False,
+                    }
+                )
+                self.assertEqual(slow_triggers, ["urgent_voice"])
+                self.assertEqual(gated_tts.calls, [], "human ASR line must NEVER be spoken by AI VoiceOutput")
+                human_finals = [m for m in human_bus.history if m.seat == 1]
+                self.assertEqual(len(human_finals), 1)
+                hf = human_finals[0]
+                self.assertEqual(hf.source, "voice")
+                self.assertEqual(hf.sender_name, "Melinoe")
+                self.assertEqual(hf.text, "右边有个祝福")
+                self.assertEqual(hf.utterance_id, "s1-utt001")
+                self.assertRegex(hf.voice_hash, pvb.HASH_RE)
+
+                # Simulate Authority echo of the exact same human utteranceId returning to agent bus
+                self.assertIsNotNone(runner.party_voice_bus)
+                assert runner.party_voice_bus is not None
+                echo_notice = pvb.AgentNotice(
+                    message=hf,
+                    agent_seat=2,
+                    agent_name="Ink",
+                    addressed=False,
+                    mentions=(),
+                    can_reply=True,
+                    history_tail=(hf,),
+                )
+                runner._on_party_voice_message(echo_notice)
+                self.assertEqual(slow_triggers, ["urgent_voice"], "echo must NOT re-trigger SlowBrain")
+                self.assertEqual(runner.stats["partyVoiceReceived"], 0)
+
+                # 3. Agent reply posts final (source="agent") to PartyVoiceBus BEFORE async TTS finishes synthesizing
+                posted = runner._speak_agent_reply("收到，我先看右边", trigger="urgent_voice")
+                self.assertTrue(posted)
+                agent_finals = [m for m in human_bus.history if m.seat == 2 and m.source == "agent"]
+                self.assertEqual(len(agent_finals), 1, "agent final must hit PartyVoiceBus before TTS gate opens")
+                af = agent_finals[0]
+                self.assertEqual(af.text, "收到，我先看右边")
+                self.assertEqual(af.reply_to, "s1-utt001")
+                self.assertEqual(af.depth, 1)
+
+                tts_gate.set()
+                deadline = time.monotonic() + 2.0
+                while len(null_player.played) < 1 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertGreaterEqual(len(null_player.played), 1)
+
+                # 4. Silent degradation when transport.send fails
+                tx_rec.fail_send = True
+                runner._on_ptt_change(True)
+                runner._on_ptt_change(False)
+                runner._on_voice_io_steer({"kind": "user_voice", "text": "继续打", "duplicate_of_partial": False})
+                self.assertEqual(slow_triggers[-1], "urgent_voice")
+            finally:
+                tts_gate.set()
+                runner._stop_voice_pipeline()
+                human_rx.close()
+                tx_rec.close()
+                voice_out.close()
 
 
 if __name__ == "__main__":
