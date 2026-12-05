@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,8 @@ import agy_client  # noqa: E402
 import cli  # noqa: E402
 import party_voice_bus as pvb  # noqa: E402
 import run_dual_brain as dual  # noqa: E402
+import voice_io  # noqa: E402
+import voice_pack  # noqa: E402
 
 
 class _MockFastBrain:
@@ -134,6 +137,8 @@ class TestAgentBridgeCli(unittest.TestCase):
             self.assertEqual(args.memory_dir, str(mem_dir))
             self.assertEqual(args.voice_pack, "moyuan_guide")
             self.assertEqual(args.party_voice_url, "http://127.0.0.1:27781")
+            self.assertEqual(args.greet_delay_sec, 3.0)
+            self.assertEqual(parser.parse_args(["--greet-delay-sec", "0"]).greet_delay_sec, 0.0)
 
             for valid_seat in ("1", "2", "3", "4", "16"):
                 self.assertEqual(parser.parse_args(["--seat", valid_seat]).seat, int(valid_seat))
@@ -472,6 +477,181 @@ class TestAgentBridgeCli(unittest.TestCase):
             self.assertEqual(summary["seat"], 2)
             self.assertEqual(client_e2e.seat, 2)
             self.assertIsNotNone(runner_e2e.party_voice_bus)
+
+    def test_qwen3_weights_cached_and_build_tts_output_auto_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            hub_dir = Path(td) / "hf_hub"
+            hub_dir.mkdir(parents=True, exist_ok=True)
+            model_id = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+            repo_dir = hub_dir / "models--Qwen--Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+            blobs_dir = repo_dir / "blobs"
+            snap_dir = repo_dir / "snapshots" / "rev1"
+            blobs_dir.mkdir(parents=True, exist_ok=True)
+            snap_dir.mkdir(parents=True, exist_ok=True)
+
+            old_hf_hub = os.environ.get("HF_HUB_CACHE")
+            old_hf_home = os.environ.get("HF_HOME")
+            os.environ["HF_HUB_CACHE"] = str(hub_dir)
+            os.environ.pop("HF_HOME", None)
+            try:
+                qb = voice_io.Qwen3TTSBackend(model_id=model_id)
+                # Empty / .incomplete / 0-byte weights must return False
+                (blobs_dir / "abc.incomplete").write_bytes(b"")
+                (snap_dir / "model.safetensors.incomplete").write_bytes(b"123")
+                (snap_dir / "empty.safetensors").write_bytes(b"")
+                self.assertFalse(qb.is_weights_cached())
+
+                # Mock qwen_tts + torch(cuda=True) + edge_tts -> auto mode must skip uncached qwen3 and pick edge
+                fake_qwen_tts = types.ModuleType("qwen_tts")
+                fake_torch = types.ModuleType("torch")
+                fake_torch.cuda = types.SimpleNamespace(is_available=lambda: True)  # type: ignore[attr-defined]
+                fake_edge_tts = types.ModuleType("edge_tts")
+                saved_mods = {k: sys.modules.get(k) for k in ("qwen_tts", "torch", "edge_tts")}
+                sys.modules["qwen_tts"] = fake_qwen_tts
+                sys.modules["torch"] = fake_torch
+                sys.modules["edge_tts"] = fake_edge_tts
+                try:
+                    out_auto, router_auto, resolved_auto = pvb.build_tts_output(
+                        "auto",
+                        pack=voice_pack.VoicePackRegistry.default().require("moyuan_guide"),
+                        seat=2,
+                        audio_player=voice_io.NullAudioPlayer(),
+                        auto_start=False,
+                    )
+                    self.assertIsNotNone(out_auto)
+                    self.assertEqual(resolved_auto, "edge")
+                    self.assertEqual(router_auto.available_tiers, ("edge",))
+                    assert out_auto is not None
+                    self.assertEqual(out_auto.backend.name, "edge_tts")
+
+                    # Explicit tts_mode="qwen3" still registers qwen3 (allowing on-demand download)
+                    out_explicit, router_explicit, resolved_explicit = pvb.build_tts_output(
+                        "qwen3",
+                        pack=voice_pack.VoicePackRegistry.default().require("moyuan_guide"),
+                        seat=2,
+                        audio_player=voice_io.NullAudioPlayer(),
+                        auto_start=False,
+                    )
+                    self.assertIsNotNone(out_explicit)
+                    self.assertEqual(resolved_explicit, "qwen3")
+                    self.assertIn("qwen3", router_explicit.available_tiers)
+                finally:
+                    for k, v in saved_mods.items():
+                        if v is None:
+                            sys.modules.pop(k, None)
+                        else:
+                            sys.modules[k] = v
+
+                # Non-empty completed safetensors -> is_weights_cached() returns True
+                (snap_dir / "model.safetensors").write_bytes(b"weights_ok")
+                self.assertTrue(qb.is_weights_cached())
+
+                # Local directory model_id check
+                local_model = Path(td) / "local_qwen3"
+                local_model.mkdir(parents=True, exist_ok=True)
+                qb_local = voice_io.Qwen3TTSBackend(model_id=str(local_model))
+                self.assertFalse(qb_local.is_weights_cached())
+                (local_model / "pytorch_model.bin").write_bytes(b"bin_ok")
+                self.assertTrue(qb_local.is_weights_cached())
+            finally:
+                if old_hf_hub is None:
+                    os.environ.pop("HF_HUB_CACHE", None)
+                else:
+                    os.environ["HF_HUB_CACHE"] = old_hf_hub
+                if old_hf_home is not None:
+                    os.environ["HF_HOME"] = old_hf_home
+
+        # TieredTTSBackend.synthesize falls back to edge when qwen3 fails
+        class _FailQwenBackend(voice_io.TTSBackend):
+            name = "qwen3_tts"
+
+            def synthesize(self, text: str, profile: voice_io.VoiceProfile) -> voice_io.SynthesizedAudio:
+                raise RuntimeError("qwen3 download failed")
+
+        mock_edge = voice_io.MockTTSBackend(duration_sec=0.02)
+        tiered = pvb.TieredTTSBackend({"qwen3": _FailQwenBackend(), "edge": mock_edge}, default_tier="qwen3")
+        prof_q = voice_io.VoiceProfile(seat=2, name="墨渊")
+        prof_q.tts_tier = "qwen3"  # type: ignore[attr-defined]
+        audio = tiered.synthesize("测试语音回退", prof_q)
+        self.assertEqual(audio.meta.get("tts_tier"), "edge")
+        self.assertEqual(audio.meta.get("fallback_from"), "qwen3")
+        self.assertEqual(len(mock_edge.calls), 1)
+
+    def test_dual_brain_runner_session_greet_plays_voice_through_party_bus(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "AgentBridge"
+            prof.mkdir(parents=True, exist_ok=True)
+            state_dir = Path(td) / "state"
+            obs = {
+                "schema": 1,
+                "connection": "joined",
+                "seat": 2,
+                "tick": 10,
+                "room": {"name": "F_Opening01", "inst": 1, "encounterActive": False},
+                "hero": {"seat": 2, "x": 100.0, "y": 100.0, "hp": 50, "maxHp": 50, "alive": True},
+                "enemies": [],
+                "rewards": [],
+                "doors": [],
+                "modals": {},
+            }
+            (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+
+            client = cli.PlayerSeatClient(seat=2, profile_dir=prof, state_dir=state_dir)
+            hub = pvb.InMemoryPartyHub()
+            human_transport = hub.connect("human-seat1")
+            agent_transport = hub.connect("agent-seat2")
+            reg = voice_pack.VoicePackRegistry.default()
+            human_bus = pvb.PartyVoiceBus(human_transport, playback=pvb.PlaybackPolicy(mode="off"))
+            human_bus.add_participant(1, "Player1", reg.require("bright_companion"), kind="human")
+            human_bus.join()
+
+            null_player = voice_io.NullAudioPlayer()
+            mock_tts = voice_io.MockTTSBackend(duration_sec=0.01)
+            vout = voice_io.VoiceOutput(backend=mock_tts, player=null_player, auto_start=True)
+            stop_ev = threading.Event()
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=_MockFastBrain(),
+                slow_brain=_MockSlowBrain(),
+                goal="duration",
+                max_seconds=0.0,
+                wait_observe_sec=3.0,
+                greet_delay_sec=0.05,
+                persona_name="墨渊",
+                enable_voice=False,
+                voice_pack="moyuan_guide",
+                voice_playback="agents_only",
+                party_transport=agent_transport,
+                voice_output=vout,
+                external_stop=stop_ev,
+            )
+
+            def wait_for_greet_and_stop() -> None:
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    if runner.stats.get("sessionGreeted") and len(null_player.played) >= 1 and vout.spoken_count >= 1:
+                        time.sleep(0.05)
+                        break
+                    time.sleep(0.02)
+                stop_ev.set()
+
+            drv = threading.Thread(target=wait_for_greet_and_stop, daemon=True)
+            drv.start()
+            try:
+                summary = runner.run()
+            finally:
+                drv.join(timeout=1.0)
+                vout.close()
+
+            self.assertTrue(summary["sessionGreeted"], summary)
+            self.assertGreaterEqual(summary["voiceSpokenCount"], 1, summary)
+            self.assertGreaterEqual(len(null_player.played), 1, "skip_self must NOT suppress AI teammate's own voice")
+            self.assertTrue(any("我是你的AI队友墨渊" in call[0] for call in mock_tts.calls))
+            self.assertTrue(any("我是你的AI队友墨渊" in m.text for m in human_bus.history))
+            self.assertTrue(
+                any("VoiceOutput end: completed=True" in str(ev.get("msg") or "") for ev in summary["timeline"]),
+                summary["timeline"],
+            )
 
     def test_agy_client_windows_binary_resolution_without_gemini_dir(self) -> None:
         with tempfile.TemporaryDirectory() as td:
