@@ -14,7 +14,9 @@ use crate::runtime::{check_agent_runtime, RuntimeCheckReport};
 use crate::update::SemVer;
 use crate::HADES2_STEAM_APP_ID;
 
-pub const DEFAULT_BOOT_MAP: &str = "F_Opening01";
+/// Default initial boot map for new co-op rooms (`Hub_PreRun` weapons preparation courtyard).
+/// Existing room saves with `h2tsave.cur` restore their saved map on top of this initial boot.
+pub const DEFAULT_BOOT_MAP: &str = "Hub_PreRun";
 pub const DEFAULT_AUTHORITY_STAGGER_MS: u64 = 500;
 pub const DEFAULT_CLIENT_BEFORE_AI_STAGGER_MS: u64 = 400;
 pub const DEFAULT_LOBBY_POLL_TIMEOUT_MS: u64 = 1500;

@@ -6,7 +6,7 @@
 //!
 //! Verifies:
 //! 1. Isolated staging (`d3d12.dll`, `steam_appid.txt`, `Content/` junction, `config.lua`).
-//! 2. Stage 1 headless authority boots with `/DirectLoad=Hub_Main`, answers `GET /api/status`
+//! 2. Stage 1 headless authority boots with `/DirectLoad=Hub_PreRun`, answers `GET /api/status`
 //!    within 30s, survives deferred `SW_HIDE` (or off-screen fallback), and reports Steam status.
 //! 3. Stage 2 foreground client appends cleanly (`append_specs`) alongside authority with zero
 //!    single-instance mutex refusal (`H2T_INSTANCE_ID` H6 isolation).
@@ -269,6 +269,7 @@ fn live_v015_two_stage_lobby_and_client_smoke() {
             if line.contains("Hades2Together")
                 || line.contains("steam")
                 || line.contains("Steam")
+                || line.contains("Hub_PreRun")
                 || line.contains("F_Opening01")
                 || line.contains("F_Reprieve01")
                 || line.contains("made it")
