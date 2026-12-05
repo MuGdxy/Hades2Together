@@ -753,36 +753,38 @@ test("Adaptive jitter buffer converges near 1.15T at zero jitter and expands aut
   eq(view.bufDelay > lowBuf + 0.5 * T, true, ("jittered bufDelay=%.4f must expand above %.4f"):format(view.bufDelay, lowBuf + 0.5 * T))
 end)
 
-test("GuestStartRoom resolves HeroStart via GetIdsByType when HeroStartPoint is nil and defers FadeIn until View.align", function()
+test("GuestStartRoom teleports directly to authority snap2 entrance coordinates before immediate FadeIn (zero guessing, zero black-screen delay)", function()
   local g = stockGame()
-  local teleports, locks, fades = {}, 0, 0
-  g.GetIdsByType = function(a) return a.Name == "HeroStart" and { 555001 } or {} end
-  g.IdExists = function(a) return a.Id == 40000 or a.Id == 555001 end
+  local teleports, fades = {}, 0
+  g.IdExists = function(a) return a.Id == 40000 end
   g.Teleport = function(a) teleports[#teleports + 1] = a end
-  g.LockCamera = function(a) locks = locks + 1 end
+  g.LockCamera = function() end
   g.FadeIn = function(a) fades = fades + 1 end
+  g.RoomData.F_Combat10 = { Name = "F_Combat10" } -- HeroStartPoint is nil in retail RoomData!
+  g.LoadMap = function() end
+  g.thread = function(fn, ...) fn(...) end
 
   local gs = Gate.new()
-  gs.following = "F_Combat10"
   Gate.install(gs, g, "RoomLogic.lua")
-  g.CurrentRun.CurrentRoom = { Name = "F_Combat10", Encounter = { Name = "Combat" } } -- HeroStartPoint is nil!
-  Gate.startRoom(gs, g, g.CurrentRun, g.CurrentRun.CurrentRoom, false)
-
-  -- Pre-positioned at HeroStart (555001) and FadeIn deferred until View.align!
-  eq(#teleports, 1, "teleported to GetIdsByType(HeroStart)")
-  eq(teleports[1].DestinationId, 555001)
-  eq(fades, 0, "FadeIn deferred while awaiting View.align")
-  eq(gs.pendingFadeIn ~= nil, true)
-
-  -- View.align teleports hero to authority door pos, snaps LockCamera, and completes FadeIn!
   local view = View.new()
-  view.puppets.gate = gs
-  local s = snap(1, 10.0, 9, { own(1450, 620) })
-  View.align(view, g, s, 2, 40000)
-  eq(#teleports, 2, "View.align teleported hero")
-  eq(teleports[2].OffsetX, 1450); eq(teleports[2].OffsetY, 620)
-  eq(fades, 1, "FadeIn triggered right after View.align + LockCamera")
-  eq(gs.pendingFadeIn, nil)
+  local s1 = snap(1, 10.00, 9, { own(1450, 620) })
+  s1.room.name = "F_Combat10"
+  local s2 = snap(2, 10.05, 9, { own(1450, 620) })
+  s2.room.name = "F_Combat10"
+  View.snapshot(view, s1, 100.00)
+  View.snapshot(view, s2, 100.05)
+
+  -- View.update triggers follow with exact authority door coordinates (1450, 620)
+  local followRoom = View.update(view, g, 100.15, 2, 40000, "F_Opening01")
+  eq(followRoom, "F_Combat10")
+  eq(view.follow.x, 1450); eq(view.follow.y, 620)
+
+  -- Gate.follow passes exact coordinates to GuestStartRoom -> Teleport + immediate FadeIn(0)!
+  Gate.follow(gs, g, followRoom, 100.15, view.follow)
+  Gate.startRoom(gs, g, g.CurrentRun, g.CurrentRun.CurrentRoom, false)
+  eq(#teleports, 1, "teleported directly to authority door coordinates")
+  eq(teleports[1].OffsetX, 1450); eq(teleports[1].OffsetY, 620)
+  eq(fades, 1, "FadeIn runs immediately with zero artificial black-screen hold")
 end)
 
 test("World::Stop pause (>1s arrival gap) resets View.arrivals window without corrupting view.rate", function()

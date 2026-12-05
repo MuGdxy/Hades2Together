@@ -307,53 +307,25 @@ local function heroGuard(state, g, record)
   if hero and record then state.heroHp, state.heroId = hero.Health, hero.ObjectId end
 end
 
--- Resolves a room's entrance marker ID: explicit room.HeroStartPoint, else
--- retail map marker GetIdsByType("HeroStart") / "HeroEnd" (RoomPresentation.lua:1136).
-local function resolveHeroStartPoint(g, room)
-  if type(room) == "table" and type(room.HeroStartPoint) == "number" then
-    return room.HeroStartPoint
-  end
-  if type(g) == "table" and type(g.GetIdsByType) == "function" then
-    local okIds, ids = pcall(g.GetIdsByType, { Name = "HeroStart" })
-    if okIds and type(ids) == "table" and type(ids[1]) == "number" then return ids[1] end
-    local okEnd, ends = pcall(g.GetIdsByType, { Name = "HeroEnd" })
-    if okEnd and type(ends) == "table" and type(ends[1]) == "number" then return ends[1] end
-  end
-  return nil
-end
-
-local function camera(state, g, run, room, roomData, deferFadeIn)
+local function camera(state, g, run, room, roomData)
   call(state, g, "SetConfigOption", { Name = "FullscreenEffectGroup", Value = roomData.FullscreenEffectGroup or "Vignette" })
   if not roomData.IgnoreClamps then
     local clamps = roomData.CameraClamps or call(state, g, "GetDefaultClampIds")
     if clamps then call(state, g, "SetCameraClamp", { Ids = clamps, SoftClamp = roomData.SoftClamp }) end
   end
   local hero = SeatContext.taskHero(g)
-  local startId = resolveHeroStartPoint(g, room)
-  if startId ~= nil then
-    call(state, g, "Teleport", { Id = hero.ObjectId, DestinationId = startId, OnlyIfDestinationExits = true })
+  -- Place the local hero directly at the authority's exact entrance position
+  -- carried from the triggering snap2 (zero guessing, zero deferred black screen).
+  local spawn = state.followSpawn
+  state.followSpawn = nil
+  if type(spawn) == "table" and type(spawn.x) == "number" and type(spawn.y) == "number" then
+    call(state, g, "Teleport", { Id = hero.ObjectId, OffsetX = spawn.x, OffsetY = spawn.y })
+  elseif room.HeroStartPoint ~= nil then
+    call(state, g, "Teleport", { Id = hero.ObjectId, DestinationId = room.HeroStartPoint, OnlyIfDestinationExits = true })
   end
   call(state, g, "LockCamera", { Id = hero.ObjectId, Duration = 0 })
   call(state, g, "AdjustZoom", { Fraction = roomData.ZoomFraction or 1.0 })
-  if deferFadeIn then
-    -- Keep screen black until View.align snaps hero + camera to exact authority
-    -- door coordinates so the player never sees a 1-frame mid-room flash.
-    state.pendingFadeIn = os.clock()
-  else
-    state.pendingFadeIn = nil
-    call(state, g, "FadeIn", { Duration = 0.0 })
-  end
-end
-
--- Completes the deferred black-screen fade-in right after View.align teleports
--- the local hero and snaps LockCamera onto the authority room entrance.
-function Gate.completeAlignFade(state, g)
-  if type(state) ~= "table" or not state.pendingFadeIn then return false end
-  state.pendingFadeIn = nil
-  if type(g) == "table" and type(g.FadeIn) == "function" then
-    pcall(g.FadeIn, { Duration = 0.18 })
-  end
-  return true
+  call(state, g, "FadeIn", { Duration = 0.0 })
 end
 
 -- Removes an object from the local gameplay registries and makes it unusable.
@@ -468,8 +440,7 @@ function Gate.startRoom(state, g, run, room, hub)
   end
   call(state, g, "FadeOut", { Color = g.Color and g.Color.Black or { 0, 0, 0, 1 }, Duration = 0 })
   if not hub then call(state, g, "SetupRoomArt", run, room) end
-  local deferFadeIn = (not hub) and (state.following ~= nil)
-  camera(state, g, run, hub and {} or room, roomData, deferFadeIn)
+  camera(state, g, run, hub and {} or room, roomData)
   -- Engine input blocks survive LoadMap (reset.lua:145); clear any stale
   -- block from a previous room/hub/presentation before handing control to Own.
   call(state, g, "RemoveInputBlock", { All = true })
@@ -930,9 +901,6 @@ end
 -- moves on and every obstacle hidden in an earlier frame is destroyed.
 function Gate.frame(state, g)
   state.frame = (state.frame or 0) + 1
-  if state.pendingFadeIn and os.clock() - state.pendingFadeIn > 1.5 then
-    Gate.completeAlignFade(state, g)
-  end
   local due = {}
   for id, frame in pairs(state.pendingDestroy or {}) do
     if frame < state.frame then due[#due + 1] = id end
@@ -1236,7 +1204,7 @@ end
 -- CurrentRoom, then the stock LoadMap runs; OnAnyLoad leads to Gate.startRoom
 -- as usual. Returns the follow state ("loading" while the load runs).
 -- now: the caller's clock (seconds), for the follow timeout (Gate.watchFollow).
-function Gate.follow(state, g, name, now)
+function Gate.follow(state, g, name, now, spawnPos)
   if state.following then return "loading" end
   if not state.installed then return "gate off" end
   -- A hub map is never followed as a puppet room (D068: the Crossroads runs in
@@ -1274,6 +1242,8 @@ function Gate.follow(state, g, name, now)
   -- follow may be running) changes nothing.
   local token = state.follows
   state.followToken, state.followRoom, state.followTraits = token, room, keptTraits
+  state.followSpawn = (type(spawnPos) == "table" and type(spawnPos.x) == "number" and type(spawnPos.y) == "number")
+    and { x = spawnPos.x, y = spawnPos.y } or nil
   state.followStartedAt = type(now) == "number" and now or nil
   event(state, "follow LoadMap " .. name)
   run.CurrentRoom = room

@@ -577,9 +577,6 @@ function View.align(view, g, snap, seat, heroId)
       if type(g.LockCamera) == "function" then
         pcall(g.LockCamera, { Id = heroId, Duration = 0 })
       end
-      if view.puppets and view.puppets.gate and type(Gate.completeAlignFade) == "function" then
-        Gate.completeAlignFade(view.puppets.gate, g)
-      end
       view.alignedInst, view.alignments = snap.room.inst, (view.alignments or 0) + 1
       view.alignedTick = snap.tick
       return true
@@ -828,8 +825,19 @@ update = function(view, g, now, seat, heroId, localRoom)
       BossBar.clear(view.bossBar, g)
       view.bossBar.inst = newest.room.inst
     end
+    local spawnX, spawnY
+    for _, ent in ipairs(newest.ents or {}) do
+      if ent.c == "hero" and finite(ent.x) and finite(ent.y) then
+        if ent.s == seat then
+          spawnX, spawnY = ent.x, ent.y
+          break
+        elseif spawnX == nil then
+          spawnX, spawnY = ent.x, ent.y
+        end
+      end
+    end
     view.roomMismatch = newest.room.name .. "~=" .. tostring(localRoom) .. (stale and "(stale)" or "")
-    view.follow = { name = newest.room.name, inst = newest.room.inst }
+    view.follow = { name = newest.room.name, inst = newest.room.inst, x = spawnX, y = spawnY }
     if stale then view.staleFollows = (view.staleFollows or 0) + 1 end
     return newest.room.name
   end

@@ -229,7 +229,7 @@ function Guest.frame(state, ctx)
   local updated, reason = pcall(m.View.update, play.view, g, now, play.seat, game:HeroId(),
     not loading and room and room.Name or nil)
   if updated and reason and gateState and not loading then
-    local followed, failure = pcall(m.Gate.follow, gateState, g, reason, now)
+    local followed, failure = pcall(m.Gate.follow, gateState, g, reason, now, play.view.follow)
     if not followed then ctx.log.warning("[Hades2Together] guest view follow: " .. tostring(failure)) end
   end
   if not updated and reason ~= state.viewError and play.view.errorTrace then

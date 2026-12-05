@@ -82,28 +82,19 @@ function Game:HoldRoomStart(room)
   local useWaitUntil = type(g.waitUntil) == "function" and type(g.notifyExistingWaiters) == "function"
   if not clock or not Session.isAuthority(self.session) or (not useWaitUntil and type(g.wait) ~= "function")
     or not co or main then return end
-  -- Pre-position the stock hero at the room's entrance marker BEFORE holding at
-  -- the barrier so guest seats spawn at the entrance and never flash mid-room.
-  -- Retail combat rooms (F_Combat01, F_Combat10, ...) leave room.HeroStartPoint
-  -- nil until StartRoomPresentation -> SetupHeroStartPoints queries GetIdsByType("HeroStart").
-  if type(room) == "table" and type(g.Teleport) == "function" then
-    local startId = type(room.HeroStartPoint) == "number" and room.HeroStartPoint or nil
-    if startId == nil and type(g.GetIdsByType) == "function" then
-      local okIds, ids = pcall(g.GetIdsByType, { Name = "HeroStart" })
-      if okIds and type(ids) == "table" and type(ids[1]) == "number" then
-        startId = ids[1]
-      else
-        local okEnd, ends = pcall(g.GetIdsByType, { Name = "HeroEnd" })
-        if okEnd and type(ends) == "table" and type(ends[1]) == "number" then
-          startId = ends[1]
-        end
-      end
+  -- Select the room's exact retail entrance point BEFORE holding at the barrier
+  -- so stockHero sits at the final chosen door from tick 0 (and StartRoomPresentation
+  -- later sees room.HeroStartPoint ~= nil and keeps the exact same door without
+  -- re-rolling, matching RoomPresentation.lua:1135).
+  if type(room) == "table" then
+    if room.HeroStartPoint == nil and type(g.GatherRoomPresentationObjects) == "function" then
+      pcall(g.GatherRoomPresentationObjects, g.CurrentRun, room)
     end
-    if type(startId) == "number" then
+    if type(room.HeroStartPoint) == "number" and type(g.Teleport) == "function" then
       local hero = type(self.StockHero) == "function" and self:StockHero() or (type(g.CurrentRun) == "table" and g.CurrentRun.Hero)
-      local startExists = type(g.IdExists) ~= "function" or g.IdExists({ Id = startId }) == true
+      local startExists = type(g.IdExists) ~= "function" or g.IdExists({ Id = room.HeroStartPoint }) == true
       if type(hero) == "table" and type(hero.ObjectId) == "number" and startExists then
-        pcall(g.Teleport, { Id = hero.ObjectId, DestinationId = startId, OnlyIfDestinationExits = true })
+        pcall(g.Teleport, { Id = hero.ObjectId, DestinationId = room.HeroStartPoint, OnlyIfDestinationExits = true })
       end
     end
   end
