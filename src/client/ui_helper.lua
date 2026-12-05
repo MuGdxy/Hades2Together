@@ -37,7 +37,6 @@ local function envOf(g)
       saved = {}, -- fnName -> { prev = fn, wrapper = fn } (standalone mode)
       installed = {}, -- fnName -> true (Hooks registry mode)
       liveScopes = {}, -- scope -> true (for lazy dead-coroutine reaping & killTaggedThreads/killWaitUntilThreads cleanup)
-      coStaticTags = setmetatable({}, { __mode = "k" }), -- coroutine -> { [tag] = true }
       coWait = setmetatable({}, { __mode = "k" }), -- coroutine -> { kind = "timed"|"event", tag = str, event = str|nil, token = tbl }
       execStack = {}, -- LIFO active execution frames for scoped global views
       savedGlobals = {}, -- key -> savedVal (populated ONLY while #execStack > 0; cleared at 0)
@@ -267,11 +266,12 @@ local function reapDeadScopes(st, g)
 end
 
 -- Retires ONLY coroutines matching the exact Main.lua scheduler bucket:
---   * kind == "timed" (killTaggedThreads): matches timed waits (wait/waitUnmodified/
---     waitScreenTime) with matching tag, or static coroutine tags when not in waitUntil;
---     NEVER retires waitUntil event listeners!
---   * kind == "event" (killWaitUntilThreads): matches waitUntil listeners whose
---     event name or tag matches `arg`.
+--   * kind == "timed" (killTaggedThreads, Main.lua:498-519): matches ONLY active
+--     timed waits (wait/waitUnmodified/waitScreenTime) whose wait tag == `arg`.
+--     NEVER retires waitUntil event listeners and NEVER reads stale tags from
+--     earlier tasks on a reused _coroutinePool thread!
+--   * kind == "event" (killWaitUntilThreads, Main.lua:370-376): matches ONLY
+--     waitUntil listeners whose event name == `arg` (NEVER thread tags!).
 -- Retirement is bound to the per-execution `runToken` on the scope (never permanently
 -- on the coroutine object), so Main.lua thread-pool reuse always starts 100% clean.
 local function retireByKill(st, g, kind, arg)
@@ -282,21 +282,9 @@ local function retireByKill(st, g, kind, arg)
       if kind == "timed" and w.tag == arg then
         killedCos[co] = w.token or true
         st.coWait[co] = nil
-      elseif kind == "event" and (w.tag == arg or w.event == arg) then
+      elseif kind == "event" and w.event == arg then
         killedCos[co] = w.token or true
         st.coWait[co] = nil
-      end
-    end
-  end
-  if kind == "timed" then
-    for co, tags in pairs(st.coStaticTags) do
-      if type(tags) == "table" and tags[arg] then
-        local curW = st.coWait[co]
-        if not (type(curW) == "table" and curW.kind == "event") then
-          killedCos[co] = killedCos[co] or (curW and curW.token) or true
-          tags[arg] = nil
-          if curW and curW.kind == "timed" then st.coWait[co] = nil end
-        end
       end
     end
   end
@@ -353,16 +341,50 @@ end
 local function makeHookFn(st, g, name)
   if name == "killTaggedThreads" then
     return function(nextFn, tag, ...)
-      local res = table.pack(nextFn(tag, ...))
-      retireByKill(st, g, "timed", tag)
+      local scope = currentScope(st)
+      local handler = scope and scope.overrides.killTaggedThreads
+      if handler == false then return nil end
+      local res
+      if type(handler) == "function" then
+        local invoked, killedArg = false, tag
+        local wrappedNext = function(t2, ...)
+          invoked = true
+          killedArg = t2
+          return nextFn(t2, ...)
+        end
+        res = table.pack(handler(wrappedNext, tag, ...))
+        if invoked then
+          retireByKill(st, g, "timed", killedArg)
+        end
+      else
+        res = table.pack(nextFn(tag, ...))
+        retireByKill(st, g, "timed", tag)
+      end
       reapDeadScopes(st, g)
       return table.unpack(res, 1, res.n)
     end
   end
   if name == "killWaitUntilThreads" then
     return function(nextFn, arg, ...)
-      local res = table.pack(nextFn(arg, ...))
-      retireByKill(st, g, "event", arg)
+      local scope = currentScope(st)
+      local handler = scope and scope.overrides.killWaitUntilThreads
+      if handler == false then return nil end
+      local res
+      if type(handler) == "function" then
+        local invoked, killedArg = false, arg
+        local wrappedNext = function(a2, ...)
+          invoked = true
+          killedArg = a2
+          return nextFn(a2, ...)
+        end
+        res = table.pack(handler(wrappedNext, arg, ...))
+        if invoked then
+          retireByKill(st, g, "event", killedArg)
+        end
+      else
+        res = table.pack(nextFn(arg, ...))
+        retireByKill(st, g, "event", arg)
+      end
       reapDeadScopes(st, g)
       return table.unpack(res, 1, res.n)
     end
@@ -529,12 +551,10 @@ function UiHelper.reapDeadScopes(g)
   reapDeadScopes(envOf(g), g)
 end
 
-function UiHelper.tagCoroutine(g, co, tag)
-  if type(g) ~= "table" or type(co) ~= "thread" or type(tag) ~= "string" or tag == "" then return end
-  local st = envOf(g)
-  st.coStaticTags[co] = st.coStaticTags[co] or {}
-  st.coStaticTags[co][tag] = true
-end
+-- Deprecated no-op retained for API compatibility: wait tags are tracked
+-- strictly per active wait invocation (Main.lua:498-519), never pinned onto
+-- pooled coroutine objects across task lifetimes (D136 S1 / R7-2).
+function UiHelper.tagCoroutine() end
 
 -- Executes fn(...) synchronously inside a coroutine-scoped hook context.
 function UiHelper.runScoped(g, overrides, fn, ...)

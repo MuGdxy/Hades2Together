@@ -130,7 +130,11 @@ local function trackId(task, id)
   if not task then return end
   if type(id) == "table" and type(id.Id) == "number" then id = id.Id end
   if type(id) == "number" and id > 0 then
-    task.ownedIds[#task.ownedIds + 1] = id
+    task.ownedSet = task.ownedSet or {}
+    if not task.ownedSet[id] then
+      task.ownedSet[id] = true
+      task.ownedIds[#task.ownedIds + 1] = id
+    end
   end
 end
 
@@ -232,7 +236,10 @@ end
 
 local function destroyTaskResources(g, task)
   if not task then return end
-  if type(g.killTaggedThreads) == "function" then
+  -- D136 S1 / R7-2: once a presentation task has finished and returned its
+  -- coroutine to Main.lua's _coroutinePool (with zero live child threads),
+  -- never broadcast killTaggedThreads(oldTag) during delayed pendingCleanup.
+  if (not task.finished or (task.liveChildren or 0) > 0) and type(g.killTaggedThreads) == "function" then
     if task.tag then pcall(g.killTaggedThreads, task.tag) end
     if task.childTag then pcall(g.killTaggedThreads, task.childTag) end
   end
@@ -247,6 +254,7 @@ local function destroyTaskResources(g, task)
     destroyId(g, id)
   end
   task.ownedIds = {}
+  task.ownedSet = {}
 end
 
 local function runCleanupOnce(g, task)
@@ -369,20 +377,176 @@ local function guardNilTarget(nextFn, args, ...)
   return nextFn(args, ...)
 end
 
--- D136 S1: visual presentation playback must never mutate hero firing or
--- movement control properties (AllowAnyFire / AllowMovement / CanMove).
+-- D136 S1 / R7-4: visual presentation playback must never mutate hero firing,
+-- movement, or gameplay time-scale/freeze properties, nor write properties to
+-- gameplay unit groups (GroundEnemies / FlyingEnemies / HeroTeam / EnemyTeam).
 local FORBIDDEN_VISUAL_THING_PROPS = {
   AllowAnyFire = true,
   AllowMovement = true,
   CanMove = true,
+  ElapsedTimeMultiplier = true,
+  Speed = true,
+  CollideWithObstacles = true,
+  CollideWithUnits = true,
+  ImmuneToForce = true,
 }
+
+local FORBIDDEN_VISUAL_DEST_GROUPS = {
+  GroundEnemies = true,
+  FlyingEnemies = true,
+  HeroTeam = true,
+  EnemyTeam = true,
+  AllEnemies = true,
+  Standing = true,
+}
+
+local function targetsForbiddenGroup(destNames)
+  if type(destNames) == "string" then
+    return FORBIDDEN_VISUAL_DEST_GROUPS[destNames] == true
+  end
+  if type(destNames) == "table" then
+    for _, name in ipairs(destNames) do
+      if FORBIDDEN_VISUAL_DEST_GROUPS[name] then return true end
+    end
+  end
+  return false
+end
 
 local function guardVisualThingProperty(nextFn, args, ...)
   if not hasTarget(args) then return nil end
-  if type(args) == "table" and FORBIDDEN_VISUAL_THING_PROPS[args.Property] then
-    return nil
+  if type(args) == "table" then
+    if FORBIDDEN_VISUAL_THING_PROPS[args.Property] then
+      return nil
+    end
+    if args.DestinationNames ~= nil and targetsForbiddenGroup(args.DestinationNames) then
+      return nil
+    end
   end
   return nextFn(args, ...)
+end
+
+local function isOwnedVisualId(task, id)
+  if type(id) ~= "number" or id <= 0 then return false end
+  return type(task.ownedSet) == "table" and task.ownedSet[id] == true
+end
+
+-- D136 S1 / R7-3: presentation scopes may only Destroy visual objects created
+-- by the presentation task itself — never pre-existing gameplay units/enemies.
+local function guardOwnedDestroy(task)
+  return function(nextFn, args, ...)
+    if type(args) ~= "table" then return nil end
+    if args.Id ~= nil then
+      if not isOwnedVisualId(task, args.Id) then return nil end
+      return nextFn(args, ...)
+    end
+    if type(args.Ids) == "table" then
+      local kept = {}
+      for _, id in ipairs(args.Ids) do
+        if isOwnedVisualId(task, id) then
+          kept[#kept + 1] = id
+        end
+      end
+      if #kept == 0 then return nil end
+      local copy = {}
+      for k, v in pairs(args) do copy[k] = v end
+      copy.Ids = kept
+      return nextFn(copy, ...)
+    end
+    return nil
+  end
+end
+
+-- D136 S1 / R7-3 + R7-4: shared coroutine-scoped override table for pure visual
+-- presentations (DeathPresentation, BiomeMapPresentation). Blocks all movement,
+-- combat, weapon, freeze, save/platform, and non-owned entity/thread control.
+local function makePresentationGuards(g, task, extraOverrides)
+  task.ownedSet = task.ownedSet or {}
+  task.ownedTags = task.ownedTags or {}
+  task.ownedEvents = task.ownedEvents or {}
+  if task.tag then task.ownedTags[task.tag] = true end
+  if task.childTag then task.ownedTags[task.childTag] = true end
+
+  local function trackWaitTag(nextFn, a1, a2, ...)
+    if type(a2) == "string" and a2 ~= "" and a2 ~= "Untagged" then
+      task.ownedTags[a2] = true
+    end
+    return nextFn(a1, a2, ...)
+  end
+
+  local function trackWaitUntil(nextFn, ev, tag, ...)
+    if type(ev) == "string" and ev ~= "" then
+      task.ownedEvents[ev] = true
+    end
+    if type(tag) == "string" and tag ~= "" and tag ~= "Untagged" then
+      task.ownedTags[tag] = true
+    end
+    return nextFn(ev, tag, ...)
+  end
+
+  local ov = {
+    -- D136 S1 / R7-4: Visual layer holds zero input/combat/movement/freeze locks.
+    ToggleCombatControl = false,
+    TogglePlayerMove = false,
+    AddInputBlock = false,
+    RemoveInputBlock = false,
+    RunWeaponMethod = false,
+    EndAutoSprint = false,
+    Halt = false,
+    Stop = false,
+    EndRamWeapons = false,
+    SetWeaponProperty = false,
+    CancelWeaponFireRequests = false,
+    SetThingProperty = guardVisualThingProperty,
+    SetUnitProperty = guardVisualThingProperty,
+    -- D136 S1 / R7-3: Strict presentation ownership boundaries (zero gameplay entity/thread kills).
+    CreateScreenObstacle = function(nextFn, args, ...)
+      local id = nextFn(args, ...)
+      trackId(task, id)
+      return id
+    end,
+    CreateScreenComponent = function(nextFn, args, ...)
+      local res = nextFn(args, ...)
+      trackId(task, res)
+      return res
+    end,
+    SpawnObstacle = function(nextFn, args, ...)
+      if type(args) == "table" and args.H2TView == nil then args.H2TView = true end
+      local id = nextFn(args, ...)
+      trackId(task, id)
+      return id
+    end,
+    Destroy = guardOwnedDestroy(task),
+    wait = trackWaitTag,
+    waitUnmodified = trackWaitTag,
+    waitScreenTime = trackWaitTag,
+    waitUntil = trackWaitUntil,
+    killTaggedThreads = function(nextFn, tag, ...)
+      if type(tag) == "string" and task.ownedTags[tag] then
+        return nextFn(tag, ...)
+      end
+      return nil
+    end,
+    killWaitUntilThreads = function(nextFn, ev, ...)
+      if type(ev) == "string" and task.ownedEvents[ev] then
+        return nextFn(ev, ...)
+      end
+      return nil
+    end,
+    -- Zero D040 gameplay/persistence/platform side effects.
+    CleanupEnemies = false,
+    ExpireProjectiles = false,
+    SetPlayerInvulnerable = false,
+    RequestSave = false,
+    SaveCheckpoint = false,
+    InvalidateCheckpoint = false,
+    UnlockAchievement = false,
+    SetRichPresence = false,
+    SetConfigOption = UiHelper.safeSetConfigOption(g),
+  }
+  for k, v in pairs(extraOverrides or {}) do
+    ov[k] = v
+  end
+  return ov
 end
 
 -- Runs retail DeathPresentation(runProxy, {}, {}) under coroutine-scoped hooks
@@ -449,21 +613,9 @@ local function playDeath(g, cue, task, st)
     local ok, err = UiHelper.runWithScopedGlobals(g, {
       CurrentRun = runProxy,
       GameState = gsProxy,
-    }, {
-      -- D136 S1: Visual layer holds zero input/combat/movement locks (owned by OwnSeat/barrier).
-      ToggleCombatControl = false,
-      TogglePlayerMove = false,
-      AddInputBlock = false,
-      RemoveInputBlock = false,
-      RunWeaponMethod = false,
-      EndAutoSprint = false,
-      Halt = false,
-      EndRamWeapons = false,
-      SetWeaponProperty = false,
-      CancelWeaponFireRequests = false,
-      SetThingProperty = guardVisualThingProperty,
-      -- Zero D040 gameplay/spawn/dialogue/persistence side effects.
-      CleanupEnemies = false,
+      ActiveEnemies = {},
+    }, makePresentationGuards(g, task, {
+      -- Zero D040 gameplay/spawn/dialogue side effects specific to DeathPresentation.
       DoomAppearancePresentation = false,
       EasyModeLevelUpPresentation = false,
       ShouldIncrementEasyMode = function() return false end,
@@ -477,15 +629,7 @@ local function playDeath(g, cue, task, st)
       HadesSpeakingPresentation = false,
       PlayVoiceLines = false,
       WaitForSpeechFinished = false,
-      ExpireProjectiles = false,
-      SetPlayerInvulnerable = false,
       UnmuteSpeakerPermanent = false,
-      RequestSave = false,
-      SaveCheckpoint = false,
-      InvalidateCheckpoint = false,
-      UnlockAchievement = false,
-      SetRichPresence = false,
-      SetConfigOption = UiHelper.safeSetConfigOption(g),
       -- Nil-killer target guards (killer = {} has killer.ObjectId == nil).
       Teleport = guardNilTarget,
       SetAlpha = guardNilTarget,
@@ -493,8 +637,7 @@ local function playDeath(g, cue, task, st)
       ClearEffect = guardNilTarget,
       RemoveFromGroup = guardNilTarget,
       AddToGroup = guardNilTarget,
-      SetThingProperty = guardVisualThingProperty,
-    }, function()
+    }), function()
       g.DeathPresentation(runProxy, {}, {})
     end)
     if not ok then
@@ -605,12 +748,18 @@ local function playBiomeMap(g, cue, task, st)
   local _, heroId = currentHero(g)
   g.ScreenAnchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors or {}
 
-  -- D136 S1 + F-4: Retail BiomeMapPresentation(source, args, contextArgs)
-  -- (BiomeMapPresentation.lua:68-90,258-262) expects `source = {}` as its 1st arg
-  -- and reads global CurrentRun.ShrineBountiesCompleted + GetPreviousRoom(CurrentRun).
-  -- Overlay read-only CurrentRun proxy with empty ShrineBountiesCompleted ONLY
-  -- while this coroutine executes (zero global mutation, zero prevRoom==nil crash).
+  -- D136 S1 + F-4 + R7-3: Retail BiomeMapPresentation(source, args, contextArgs)
+  -- (BiomeMapPresentation.lua:68-103,258-262) expects `source = {}` as its 1st arg,
+  -- reads CurrentRun.ShrineBountiesCompleted + GetPreviousRoom(CurrentRun),
+  -- increments GameState.BiomeMapRecord[key], and iterates ActiveEnemies to call
+  -- Destroy / killTaggedThreads. Overlay isolated concrete copies of CurrentRun,
+  -- GameState (including BiomeMapRecord), and empty ActiveEnemies ONLY while this
+  -- coroutine executes, with strict presentation ownership guards.
   local runProxy = UiHelper.readOnlyProxy(g.CurrentRun, { ShrineBountiesCompleted = {} })
+  local baseGs = type(g.GameState) == "table" and g.GameState or {}
+  local gsProxy = UiHelper.readOnlyProxy(baseGs, {
+    BiomeMapRecord = UiHelper.readOnlyProxy(type(baseGs.BiomeMapRecord) == "table" and baseGs.BiomeMapRecord or {}, {}),
+  })
 
   task.cleanup = function(game)
     resetCutsceneVisuals(game, heroId, {
@@ -624,19 +773,9 @@ local function playBiomeMap(g, cue, task, st)
   if type(g.BiomeMapPresentation) == "function" then
     local ok, err = UiHelper.runWithScopedGlobals(g, {
       CurrentRun = runProxy,
-    }, {
-      ToggleCombatControl = false,
-      TogglePlayerMove = false,
-      AddInputBlock = false,
-      RemoveInputBlock = false,
-      RunWeaponMethod = false,
-      EndAutoSprint = false,
-      Halt = false,
-      EndRamWeapons = false,
-      SetWeaponProperty = false,
-      CancelWeaponFireRequests = false,
-      SetThingProperty = guardVisualThingProperty,
-    }, function()
+      GameState = gsProxy,
+      ActiveEnemies = {},
+    }, makePresentationGuards(g, task), function()
       g.BiomeMapPresentation({}, args, {})
     end)
     if not ok then
@@ -818,12 +957,19 @@ local function startCue(st, g, cut, sendCutscene)
     tag = "H2TCutscenePlay#" .. gen,
     childTag = "H2TCutscenePlayChild#" .. gen,
     cancelled = false,
+    finished = false,
+    liveChildren = 0,
     ownedIds = {},
+    ownedSet = {},
+    ownedTags = {},
+    ownedEvents = {},
     soundIds = {},
     sendCutscene = sendCutscene,
     localLoad = isHubOp(cue.op) and currentMapLoad(g) or nil,
     retailFn = isHubOp(cue.op) and st.hubOriginals and st.hubOriginals[cue.op] or nil,
   }
+  task.ownedTags[task.tag] = true
+  task.ownedTags[task.childTag] = true
   st.active = task
   st.cutId = cut.id
   st.op = cue.op
@@ -836,9 +982,10 @@ local function startCue(st, g, cut, sendCutscene)
     local co = coroutine.running()
     if co then
       st.tasks[co] = task
-      if task.tag then UiHelper.tagCoroutine(g, co, task.tag) end
     end
     local ok, err = pcall(player, g, cue, task, st)
+    task.finished = true
+    if co and st.tasks[co] == task then st.tasks[co] = nil end
     finishTask(st, g, task, ok, err, sendCutscene)
   end
 
@@ -882,12 +1029,19 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
     tag = "H2TCutscenePlay#" .. gen,
     childTag = "H2TCutscenePlayChild#" .. gen,
     cancelled = false,
+    finished = false,
+    liveChildren = 0,
     ownedIds = {},
+    ownedSet = {},
+    ownedTags = {},
+    ownedEvents = {},
     soundIds = {},
     localLoad = localLoad,
     sendCutscene = st.sendCutscene,
     cleanup = makeHubCleanup(g, heroId, initialSpeed),
   }
+  task.ownedTags[task.tag] = true
+  task.ownedTags[task.childTag] = true
   st.active = task
   st.cutId = task.id
   st.op = op
@@ -898,6 +1052,8 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
   local co = coroutine.running()
   if co then st.tasks[co] = task end
   local results = table.pack(pcall(nextFn, ...))
+  task.finished = true
+  if co and st.tasks[co] == task then st.tasks[co] = nil end
   if results[1] then
     finishTask(st, g, task, true, nil, st.sendCutscene)
     return table.unpack(results, 2, results.n)
@@ -958,14 +1114,21 @@ function CutscenePlay.attach(gateState, g, st)
       local t = taskOf()
       if not t or type(fn) ~= "function" then return nextFn(fn, ...) end
       if t.cancelled then return nil end
+      t.liveChildren = (t.liveChildren or 0) + 1
       local child = function(...)
         local co = coroutine.running()
         if co then st.tasks[co] = t end
         local ok, err = pcall(fn, ...)
+        t.liveChildren = math.max(0, (t.liveChildren or 1) - 1)
         if co and st.tasks[co] == t then st.tasks[co] = nil end
         if not ok and err ~= CANCEL_SENTINEL then error(err, 0) end
       end
-      return nextFn(child, ...)
+      local okSpawn, res = pcall(nextFn, child, ...)
+      if not okSpawn then
+        t.liveChildren = math.max(0, (t.liveChildren or 1) - 1)
+        error(res, 0)
+      end
+      return res
     end },
     { "CreateScreenObstacle", function(nextFn, args, ...)
       local t = taskOf()

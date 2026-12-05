@@ -1465,8 +1465,9 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
       end
     end
     origKillEvent = function(arg)
+      -- Retail Main.lua:370-376: killWaitUntilThreads matches ONLY event name, NEVER thread tag!
       for i = #listeners, 1, -1 do
-        if listeners[i].ev == arg or listeners[i].tag == arg then table.remove(listeners, i) end
+        if listeners[i].ev == arg then table.remove(listeners, i) end
       end
     end
     local gPool
@@ -1555,16 +1556,258 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
     eq(realRun.poolWrite, false, "Round 7 R6-1: pool real write == false")
     eq(gPool.wait, origWait, "Round 7 R6-1: all hooks cleanly released after pooled tasks finish")
 
-    -- (c) killWaitUntilThreads retires waitUntil listener & releases hooks immediately!
+    -- (c) killWaitUntilThreads retires waitUntil listener by event name & releases hooks!
     spawnPooled(function()
       UiHelper.runWithScopedGlobals(gPool, { CurrentRun = UiHelper.readOnlyProxy(realRun, { Cleared = true }) }, {}, function()
         gPool.waitUntil("EvtKill", "evKillTag")
       end)
     end)
-    gPool.killWaitUntilThreads("evKillTag")
+    gPool.killWaitUntilThreads("EvtKill")
     eq(gPool.waitUntil, origWaitUntil, "Round 7 R6-1: killWaitUntilThreads restores g.waitUntil (activeCount == 0)")
     eq(gPool.killWaitUntilThreads, origKillEvent, "Round 7 R6-1: killWaitUntilThreads cleanly unhooked")
     eq(gPool.CurrentRun, realRun)
+
+    -- (d) Round 8 R7-1: Event name colliding with another waiter's tag MUST NOT cancel survivor!
+    -- Two independent scopes wait on ("gone", "unused") and ("kept", "gone").
+    -- killWaitUntilThreads("gone") retires ONLY "gone"; notify("kept") runs survivor inside
+    -- its isolated view to completion, and hooks restore to 0 only after survivor finishes.
+    local keptOk, keptRan, keptView = nil, false, false
+    local goneRan = false
+    spawnPooled(function()
+      UiHelper.runWithScopedGlobals(gPool, { CurrentRun = UiHelper.readOnlyProxy(realRun, { Cleared = true }) }, {}, function()
+        gPool.waitUntil("gone", "unused")
+        goneRan = true
+      end)
+    end)
+    spawnPooled(function()
+      keptOk = UiHelper.runWithScopedGlobals(gPool, { CurrentRun = UiHelper.readOnlyProxy(realRun, { Cleared = true }) }, {}, function()
+        gPool.waitUntil("kept", "gone")
+        keptRan = true
+        keptView = (gPool.CurrentRun.Cleared == true)
+        gPool.CurrentRun.eventWrite = gPool.CurrentRun.eventWrite + 1
+      end)
+    end)
+    gPool.killWaitUntilThreads("gone")
+    eq(#listeners, 1, "R7-1: only 'gone' listener removed, 'kept' remains in _eventListeners")
+    eq(listeners[1].ev, "kept")
+    ok(gPool.waitUntil ~= origWaitUntil, "R7-1: waitUntil hook stays active while survivor 'kept' is still waiting")
+    notifyEvent("kept")
+    eq(goneRan, false, "R7-1: killed 'gone' waiter never ran")
+    eq(keptOk, true, "R7-1: survivor 'kept' returned ok=true (not cancelled)")
+    eq(keptRan, true, "R7-1: survivor 'kept' body executed")
+    eq(keptView, true, "R7-1: survivor 'kept' retained isolated view after resume")
+    eq(realRun.eventWrite, 0, "R7-1: survivor 'kept' did not mutate real CurrentRun")
+    eq(gPool.waitUntil, origWaitUntil, "R7-1: hooks cleanly restored to 0 after survivor finished")
+    eq(gPool.CurrentRun, realRun)
+
+    -- (e) Round 8 R7-2: CutscenePlay delayed pendingCleanup MUST NOT cancel next independent task
+    -- reusing the exact same coroutine object from Main.lua's _coroutinePool!
+    do
+      local gateR72 = Gate.new()
+      local cpR72 = CutscenePlay.new()
+      local realRun2 = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "F_Combat01" }, Cleared = false, poolMut = false }
+      local realGs2 = { ReachedTrueEnding = false }
+      local r72Pool, r72Threads = {}, {}
+      local r72DeathCo, r72NextCo = nil, nil
+      local function r72Spawn(fn, ...)
+        local args = table.pack(...)
+        local co = table.remove(r72Pool)
+        if not co then
+          co = coroutine.create(function(f, a)
+            local curF, curA = f, a
+            while curF do
+              curF(table.unpack(curA, 1, curA.n))
+              r72Pool[#r72Pool + 1] = co
+              curF, curA = coroutine.yield()
+            end
+          end)
+        end
+        assert(coroutine.resume(co, fn, args))
+        return co
+      end
+      local gR72 = {
+        CurrentRun = realRun2,
+        GameState = realGs2,
+        ScreenAnchors = {},
+        SessionMapState = {},
+        AudioState = {},
+        thread = r72Spawn,
+        wait = function(dur, tag)
+          r72Threads[#r72Threads + 1] = { co = assert(coroutine.running()), tag = tag or "Untagged" }
+          coroutine.yield()
+        end,
+        waitUnmodified = function(dur, tag)
+          r72Threads[#r72Threads + 1] = { co = assert(coroutine.running()), tag = tag or "Untagged" }
+          coroutine.yield()
+        end,
+        waitUntil = function() coroutine.yield() end,
+        killTaggedThreads = function(tag)
+          for i = #r72Threads, 1, -1 do
+            if r72Threads[i].tag == tag then table.remove(r72Threads, i) end
+          end
+        end,
+        killWaitUntilThreads = function() end,
+        DeathPresentation = function()
+          r72DeathCo = coroutine.running()
+          -- Completes cleanly, leaving pendingCleanup (keepAfterDone = true).
+        end,
+        FadeIn = function() end,
+        ShowCombatUI = function() end,
+        UnblockCombatUI = function() end,
+        UnlockCameraMotion = function() end,
+        SetConfigOption = function() end,
+        StopSpeech = function() end,
+        RemoveFromGroup = function() end,
+        AddToGroup = function() end,
+        SetThingProperty = function() end,
+        SetColor = function() end,
+        SetAlpha = function() end,
+        SetAnimation = function() end,
+        IdExists = function() return false end,
+      }
+      CutscenePlay.attach(gateR72, gR72, cpR72)
+      CutscenePlay.update(cpR72, gR72, { id = 72, cue = { op = "death", cleared = true } }, 1, function() end, 1)
+      eq(cpR72.completed, 1, "R7-2: DeathPresentation completed")
+      eq(cpR72.errors, 0, "R7-2: DeathPresentation zero errors")
+      ok(cpR72.pendingCleanup ~= nil, "R7-2: DeathPresentation kept pendingCleanup")
+
+      -- Next independent scoped task leases the EXACT same pooled coroutine and waits on "otherTask".
+      local bizRan, bizOk, bizView = false, nil, false
+      r72Spawn(function()
+        r72NextCo = coroutine.running()
+        bizOk = UiHelper.runWithScopedGlobals(gR72, { CurrentRun = UiHelper.readOnlyProxy(realRun2, { Cleared = true }) }, {}, function()
+          gR72.wait(0.01, "otherTask")
+          bizRan = true
+          bizView = (gR72.CurrentRun.Cleared == true)
+          gR72.CurrentRun.poolMut = true
+        end)
+      end)
+      eq(r72NextCo, r72DeathCo, "R7-2: verified exact same coroutine leased from _coroutinePool")
+
+      -- Trigger delayed cleanup of finished DeathPresentation while new task is waiting!
+      CutscenePlay.cancel(cpR72, gR72, "released")
+      eq(cpR72.pendingCleanup, nil, "R7-2: pendingCleanup drained cleanly")
+      while #r72Threads > 0 do
+        local item = table.remove(r72Threads, 1)
+        assert(coroutine.resume(item.co))
+      end
+      eq(bizRan, true, "R7-2: reused worker business body ran to completion")
+      eq(bizOk, true, "R7-2: reused worker finished ok=true (not cancelled by old cleanup)")
+      eq(bizView, true, "R7-2: reused worker preserved isolated view")
+      eq(realRun2.poolMut, false, "R7-2: real CurrentRun untouched by reused worker")
+    end
+
+    -- (f) Round 8 R7-3 & R7-4: Authentic BiomeMapPresentation.lua:1-103 (BiomeMapRecord + ActiveEnemies
+    -- Destroy/killTaggedThreads + direct enemy 88001 Destroy/kill) AND RoomPresentation.lua:1307-1309
+    -- (Stop({Id=hero}), Halt({Id=hero}), SetThingProperty ElapsedTimeMultiplier=0 on GroundEnemies/FlyingEnemies).
+    do
+      local gateR73 = Gate.new()
+      local cpR73 = CutscenePlay.new()
+      local nextObsId = 91000
+      local destroyedIds, killedTags, killedEvts = {}, {}, {}
+      local stops, halts, freezes, graphicWrites = 0, 0, 0, 0
+      local realGs3 = { BiomeMapRecord = { BiomeF = 2 }, ReachedTrueEnding = false }
+      local realEnemies3 = { [88001] = { ObjectId = 88001, AIThreadName = "EnemyAI_88001" } }
+      local gR73 = {
+        CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "F_PostBoss01" }, ShrineBountiesCompleted = { A = true } },
+        GameState = realGs3,
+        ActiveEnemies = realEnemies3,
+        ScreenAnchors = {},
+        SessionMapState = {},
+        AudioState = {},
+        RoomData = {
+          F_PostBoss01 = {
+            LeavePostPresentationEvents = {
+              { FunctionName = "BiomeMapPresentation", Args = { BiomeStart = "BiomeF", BiomeEnd = "BiomeG" } },
+            },
+          },
+        },
+        thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end,
+        wait = function() end,
+        waitUnmodified = function() end,
+        waitUntil = function() end,
+        CreateScreenObstacle = function() nextObsId = nextObsId + 1; return nextObsId end,
+        SpawnObstacle = function() nextObsId = nextObsId + 1; return nextObsId end,
+        IdExists = function() return true end,
+        Destroy = function(args)
+          if type(args) ~= "table" then return end
+          if args.Id then destroyedIds[args.Id] = (destroyedIds[args.Id] or 0) + 1 end
+          for _, id in ipairs(args.Ids or {}) do destroyedIds[id] = (destroyedIds[id] or 0) + 1 end
+        end,
+        killTaggedThreads = function(tag) killedTags[tag] = (killedTags[tag] or 0) + 1 end,
+        killWaitUntilThreads = function(ev) killedEvts[ev] = (killedEvts[ev] or 0) + 1 end,
+        Stop = function() stops = stops + 1 end,
+        Halt = function() halts = halts + 1 end,
+        SetThingProperty = function(args)
+          if type(args) == "table" and args.Property == "ElapsedTimeMultiplier" then
+            freezes = freezes + 1
+          elseif type(args) == "table" and args.Property == "Graphic" and args.Value == "MelinoeDeath" then
+            graphicWrites = graphicWrites + 1
+          end
+        end,
+        FadeIn = function() end,
+        StopSpeech = function() end,
+        LockCamera = function() end,
+        AdjustZoom = function() end,
+        ShowCombatUI = function() end,
+        UnblockCombatUI = function() end,
+        UnlockCameraMotion = function() end,
+        SetConfigOption = function() end,
+        RemoveFromGroup = function() end,
+        AddToGroup = function() end,
+        SetColor = function() end,
+        SetAlpha = function() end,
+        SetAnimation = function() end,
+      }
+      local ownObsId = nil
+      gR73.BiomeMapPresentation = function(_, args)
+        -- Retail BiomeMapPresentation.lua:78-103: iterates ActiveEnemies + increments GameState.BiomeMapRecord.
+        for _, enemy in pairs(gR73.ActiveEnemies) do
+          gR73.Destroy({ Id = enemy.ObjectId })
+          gR73.killTaggedThreads(enemy.AIThreadName)
+        end
+        gR73.GameState.BiomeMapRecord[args.BiomeStart] = (gR73.GameState.BiomeMapRecord[args.BiomeStart] or 0) + 1
+        -- Direct hostile attempts on pre-existing enemy 88001 & its AI thread (generic ownership boundary).
+        ownObsId = gR73.CreateScreenObstacle({ Name = "BlankObstacle" })
+        gR73.Destroy({ Id = 88001 })
+        gR73.Destroy({ Ids = { 88001, ownObsId } })
+        gR73.killTaggedThreads("EnemyAI_88001")
+        gR73.killWaitUntilThreads("EnemyEvt_88001")
+        -- Own visual wait tag IS allowed to be killed.
+        gR73.wait(0.01, "MyBiomeAnim")
+        gR73.killTaggedThreads("MyBiomeAnim")
+      end
+      gR73.DeathPresentation = function(currentRun)
+        -- Retail RoomPresentation.lua:1307-1309 exact statements:
+        gR73.Stop({ Id = currentRun.Hero.ObjectId })
+        gR73.Halt({ Id = currentRun.Hero.ObjectId })
+        gR73.SetThingProperty({ Property = "ElapsedTimeMultiplier", Value = 0, DestinationNames = { "GroundEnemies", "FlyingEnemies" } })
+        -- Legitimate hero visual property remains allowed:
+        gR73.SetThingProperty({ Property = "Graphic", Value = "MelinoeDeath", DestinationId = currentRun.Hero.ObjectId })
+      end
+
+      CutscenePlay.attach(gateR73, gR73, cpR73)
+      -- 1. BiomeMapPresentation (R7-3)
+      CutscenePlay.update(cpR73, gR73, { id = 73, cue = { op = "biome_map", key = "F_PostBoss01", biomeStart = "BiomeF", biomeEnd = "BiomeG" } }, 1, function() end, 1)
+      eq(cpR73.errors, 0, "R7-3: BiomeMapPresentation zero errors")
+      eq(cpR73.completed, 1, "R7-3: BiomeMapPresentation completed")
+      eq(realGs3.BiomeMapRecord.BiomeF, 2, "R7-3: real GameState.BiomeMapRecord.BiomeF stays 2 (never incremented)")
+      eq(destroyedIds[88001] or 0, 0, "R7-3: pre-existing enemy 88001 received ZERO Destroy calls")
+      ok((destroyedIds[ownObsId] or 0) >= 1, "R7-3: presentation's own visual obstacle WAS destroyed cleanly")
+      eq(killedTags["EnemyAI_88001"] or 0, 0, "R7-3: enemy AI thread received ZERO killTaggedThreads calls")
+      eq(killedEvts["EnemyEvt_88001"] or 0, 0, "R7-3: external gameplay event received ZERO killWaitUntilThreads calls")
+      eq(killedTags["MyBiomeAnim"] or 0, 1, "R7-3: presentation's own animation tag allowed")
+      eq(gR73.ActiveEnemies, realEnemies3, "R7-3: global ActiveEnemies cleanly restored")
+
+      -- 2. DeathPresentation (R7-4)
+      CutscenePlay.update(cpR73, gR73, { id = 74, cue = { op = "death", cleared = false } }, 1, function() end, 2)
+      eq(cpR73.errors, 0, "R7-4: DeathPresentation zero errors")
+      eq(cpR73.completed, 2, "R7-4: DeathPresentation completed")
+      eq(stops, 0, "R7-4: Stop({ Id = hero }) intercepted (stops == 0)")
+      eq(halts, 0, "R7-4: Halt({ Id = hero }) intercepted (halts == 0)")
+      eq(freezes, 0, "R7-4: ElapsedTimeMultiplier=0 on GroundEnemies/FlyingEnemies intercepted (freezes == 0)")
+      eq(graphicWrites, 1, "R7-4: legitimate visual Graphic write on hero still permitted")
+    end
   end
 
   -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.
