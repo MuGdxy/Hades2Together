@@ -531,6 +531,7 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
         self.assertEqual(
             player_skills.skill_names(all_docs),
             [
+                "ally-awareness-curiosity",
                 "boon-economy",
                 "combat-tempo",
                 "duo-coop-persona",
@@ -539,6 +540,7 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
                 "long-term-memory",
                 "player-cli-contract",
                 "squad-tactics",
+                "time-awareness",
                 "web-wiki-guide",
             ],
         )
@@ -548,6 +550,7 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
         self.assertEqual(
             player_skills.skill_names(slow_docs),
             [
+                "ally-awareness-curiosity",
                 "boon-economy",
                 "combat-tempo",
                 "duo-coop-persona",
@@ -556,13 +559,16 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
                 "long-term-memory",
                 "player-cli-contract",
                 "squad-tactics",
+                "time-awareness",
                 "web-wiki-guide",
             ],
         )
 
         xml = player_skills.render_injected_skills(slow_docs, role="slow")
-        self.assertIn('<injected_skills role="slow" count="9">', xml)
+        self.assertIn('<injected_skills role="slow" count="11">', xml)
         self.assertIn('<skill name="duo-coop-persona"', xml)
+        self.assertIn('<skill name="time-awareness"', xml)
+        self.assertIn('<skill name="ally-awareness-curiosity"', xml)
         self.assertIn('<skill name="gemini-persona"', xml)
         self.assertIn('<skill name="hades2-world-lore"', xml)
         self.assertIn("墨利诺厄", xml)
@@ -585,6 +591,68 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
             self.assertIn("Be snappy.", preamble)
             _, fast_names = dual.build_role_preamble("fast", skills_dir=td)
             self.assertEqual(fast_names, [])
+
+    def test_time_awareness_and_ally_curiosity_skills_and_telemetry(self) -> None:
+        preamble, slow_names = dual.build_role_preamble("slow", preset="guide-newcomer")
+        self.assertIn("time-awareness", slow_names)
+        self.assertIn("ally-awareness-curiosity", slow_names)
+        self.assertNotIn("gemini-persona", slow_names)
+        self.assertNotIn("duo-coop-persona", slow_names)
+        self.assertIn("时间上下文", preamble)
+        self.assertIn("好奇心", preamble)
+
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest2"
+            prof.mkdir(parents=True, exist_ok=True)
+            client = cli.PlayerSeatClient(seat=2, profile_dir=prof, state_dir=Path(td) / "state")
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=None,
+                slow_brain=None,
+                enable_voice=False,
+            )
+            view1 = {
+                "room": {"name": "Hub_Main", "inst": 1, "hubLocal": True},
+                "hero": {"x": 100.0, "y": 100.0, "hp": 50, "maxHp": 50},
+                "allies": [
+                    {
+                        "seat": 1,
+                        "name": "队友1",
+                        "x": 400.0,
+                        "y": 100.0,
+                        "dist": 300.0,
+                        "moving": False,
+                        "speed": 0.0,
+                        "sameMap": True,
+                        "nearInteractable": {"displayName": "赫卡忒"},
+                    }
+                ],
+            }
+            runner._update_temporal_state(view1, now=100.0)
+            runner._update_temporal_state(view1, now=145.0)
+            tc = runner._build_time_context(view1, now=145.0)
+            self.assertEqual(tc["roomDwellSec"], 45.0)
+            self.assertEqual(tc["allyIdle"][0]["idleSec"], 45.0)
+            self.assertEqual(tc["allyIdle"][0]["nearInteractable"], "赫卡忒")
+
+            prompt = dual.build_slow_prompt(
+                view1,
+                blackboard.DEFAULT_PLAN,
+                trigger="vision_push",
+                events=[],
+                voice_segments=[],
+                time_context=tc,
+            )
+            self.assertIn("时间上下文:", prompt)
+            self.assertIn("本房停留=45s", prompt)
+            self.assertIn("队友1静止45s(旁有赫卡忒，距300px)", prompt)
+
+            # Moving > threshold resets ally idle timer
+            view2 = dict(view1)
+            view2["allies"] = [dict(view1["allies"][0], x=460.0, moving=True, speed=180.0)]
+            runner._update_temporal_state(view2, now=150.0)
+            tc2 = runner._build_time_context(view2, now=152.0)
+            self.assertEqual(tc2["allyIdle"][0]["idleSec"], 2.0)
 
     def test_steering_capability_detection_and_ondemand_screenshot(self) -> None:
         self.assertEqual(agy_client.SLOW_MODEL_DEFAULT, "gemini-4-neon-high")

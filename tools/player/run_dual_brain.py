@@ -665,6 +665,19 @@ def _is_visual_voice_query(text: str | None) -> bool:
 
 # --------------------------------------------------- Slow Brain Prompt/Apply -
 
+def _format_duration_compact(sec: float | int | None) -> str:
+    if sec is None:
+        return "-"
+    s = max(0, int(round(float(sec))))
+    if s < 60:
+        return f"{s}s"
+    m, rem = divmod(s, 60)
+    if m < 60:
+        return f"{m}m{rem:02d}s"
+    h, m = divmod(m, 60)
+    return f"{h}h{m:02d}m"
+
+
 def build_slow_prompt(
     view: dict[str, Any],
     plan: dict[str, Any],
@@ -680,6 +693,7 @@ def build_slow_prompt(
     vision_status: dict[str, Any] | None = None,
     tool_results: list[dict[str, Any]] | None = None,
     cfg: AgentRuntimeConfig | None = None,
+    time_context: dict[str, Any] | None = None,
 ) -> str:
     """Compact per-turn delta prompt (skills & schema already cached in warm ACP session)."""
     obs_text = format_observe_text(view, cfg=cfg)
@@ -697,6 +711,40 @@ def build_slow_prompt(
             f"当前策略卡: stance={cur_tactic.get('stance', 'balanced')}, buildGoal={plan.get('buildGoal')}, hubIntent={json.dumps(cur_hub_intent, ensure_ascii=False)}",
         ]
     )
+    if isinstance(time_context, dict) and time_context:
+        tc_bits: list[str] = []
+        if time_context.get("localTime"):
+            tc_bits.append(f"当地时间={time_context['localTime']}")
+        if time_context.get("sessionSec") is not None:
+            tc_bits.append(f"本次联机={_format_duration_compact(time_context['sessionSec'])}")
+        if time_context.get("roomDwellSec") is not None:
+            tc_bits.append(f"本房停留={_format_duration_compact(time_context['roomDwellSec'])}")
+        if time_context.get("sinceLastTurnSec") is not None:
+            tc_bits.append(f"距上次思考={_format_duration_compact(time_context['sinceLastTurnSec'])}")
+        if time_context.get("sinceAllyVoiceSec") is not None:
+            tc_bits.append(f"距队友上次说话={_format_duration_compact(time_context['sinceAllyVoiceSec'])}")
+        ally_idle = time_context.get("allyIdle")
+        if isinstance(ally_idle, list) and ally_idle:
+            idle_strs: list[str] = []
+            for ai in ally_idle[:4]:
+                if not isinstance(ai, dict):
+                    continue
+                label = str(ai.get("label") or f"Seat{ai.get('seat')}")
+                idle_s = _format_duration_compact(ai.get("idleSec"))
+                detail_bits: list[str] = []
+                if ai.get("nearInteractable"):
+                    detail_bits.append(f"旁有{ai['nearInteractable']}")
+                if ai.get("distPx") is not None:
+                    dir_s = f",{ai['dir']}" if ai.get("dir") else ""
+                    detail_bits.append(f"距{int(round(float(ai['distPx'])))}px{dir_s}")
+                if ai.get("sameMap") is False and ai.get("hubMap"):
+                    detail_bits.append(f"在{ai['hubMap']}")
+                suffix = f"({'，'.join(detail_bits)})" if detail_bits else ""
+                idle_strs.append(f"{label}静止{idle_s}{suffix}")
+            if idle_strs:
+                tc_bits.append("队友状态=" + "; ".join(idle_strs))
+        if tc_bits:
+            parts.append("时间上下文: " + " | ".join(tc_bits))
     if isinstance(vision_status, dict):
         parts.append(
             "当前视觉通道: "
@@ -2643,6 +2691,12 @@ class DualBrainRunner:
         self._view_lock = threading.Lock()
         self._latest_view: dict[str, Any] | None = None
         self._latest_nav_target: dict[str, Any] = {}
+        self._session_start_mono: float = time.monotonic()
+        self._room_key: tuple[str, int | None] | None = None
+        self._room_enter_mono: float = self._session_start_mono
+        self._last_slow_turn_mono: float | None = None
+        self._last_ally_voice_mono: float | None = None
+        self._ally_motion_state: dict[str, dict[str, Any]] = {}
         self._fast_intent: dict[str, Any] = {
             "tool": "combat_engage",
             "intent": "engage",
@@ -3051,10 +3105,102 @@ class DualBrainRunner:
                 pass
         with self._voice_lock:
             self._last_voice_query_text = str(m.text or "")
+            self._last_ally_voice_mono = time.monotonic()
         shot_path = self._capture_voice_frame_if_needed(m.text, reason=trig)
         self._log(f"PartyVoice RX seat={m.seat} {m.sender_name} (addressed={notice.addressed}): {m.text}")
         self._trigger_slow(trig, screenshot_path=shot_path)
         return None
+
+    def _update_temporal_state(self, view: dict[str, Any], now: float) -> None:
+        """Track room dwell duration and per-ally stationary duration from live snapshots."""
+        room = view.get("room") if isinstance(view.get("room"), dict) else {}
+        rname = str(room.get("name") or "")
+        rinst = room.get("inst") if isinstance(room.get("inst"), int) else None
+        rkey = (rname, rinst)
+        if rname and rkey != self._room_key:
+            self._room_key = rkey
+            self._room_enter_mono = now
+            self._ally_motion_state.clear()
+
+        eps_px = float(self.runtime_config.perception.ally_move_speed_eps_px)
+        allies = view.get("allies") if isinstance(view.get("allies"), list) else []
+        for idx, entry in enumerate(allies):
+            if not isinstance(entry, dict):
+                continue
+            seat = entry.get("seat")
+            key = f"seat:{seat}" if seat is not None else f"idx:{idx}"
+            ax = entry.get("x")
+            ay = entry.get("y")
+            if not isinstance(ax, (int, float)) or not isinstance(ay, (int, float)):
+                continue
+            ax_f, ay_f = float(ax), float(ay)
+            prev = self._ally_motion_state.get(key)
+            spd = entry.get("speed")
+            moving = bool(entry.get("moving")) or (isinstance(spd, (int, float)) and float(spd) >= eps_px)
+            if prev is None:
+                self._ally_motion_state[key] = {"x": ax_f, "y": ay_f, "moved_mono": now}
+            else:
+                moved_dist = math.hypot(ax_f - float(prev["x"]), ay_f - float(prev["y"]))
+                if moving or moved_dist >= eps_px:
+                    prev["x"] = ax_f
+                    prev["y"] = ay_f
+                    prev["moved_mono"] = now
+
+    def _build_time_context(self, view: dict[str, Any], now: float) -> dict[str, Any]:
+        """Build real-time temporal and ally-dwell context for SlowBrain."""
+        with self._view_lock:
+            session_sec = max(0.0, now - self._session_start_mono)
+            room_dwell_sec = max(0.0, now - self._room_enter_mono)
+            since_last_turn = (
+                max(0.0, now - self._last_slow_turn_mono)
+                if self._last_slow_turn_mono is not None
+                else None
+            )
+            motion_snapshot = {k: dict(v) for k, v in self._ally_motion_state.items()}
+        with self._voice_lock:
+            since_ally_voice = (
+                max(0.0, now - self._last_ally_voice_mono)
+                if self._last_ally_voice_mono is not None
+                else None
+            )
+
+        ally_idle: list[dict[str, Any]] = []
+        allies = view.get("allies") if isinstance(view.get("allies"), list) else []
+        for idx, entry in enumerate(allies):
+            if not isinstance(entry, dict):
+                continue
+            seat = entry.get("seat")
+            key = f"seat:{seat}" if seat is not None else f"idx:{idx}"
+            st = motion_snapshot.get(key)
+            idle_sec = max(0.0, now - float(st["moved_mono"])) if st is not None else 0.0
+            label = str(entry.get("name") or (f"Seat{seat}" if seat is not None else f"Ally{idx + 1}"))
+            near_obj = entry.get("nearInteractable")
+            near_name = None
+            if isinstance(near_obj, dict):
+                near_name = near_obj.get("displayName") or near_obj.get("name") or near_obj.get("kind")
+            elif isinstance(near_obj, str) and near_obj.strip():
+                near_name = near_obj.strip()
+            ally_idle.append(
+                {
+                    "seat": seat,
+                    "label": label,
+                    "idleSec": round(idle_sec, 1),
+                    "nearInteractable": near_name,
+                    "distPx": entry.get("dist"),
+                    "dir": entry.get("dir"),
+                    "sameMap": entry.get("sameMap"),
+                    "hubMap": entry.get("hubMap"),
+                }
+            )
+
+        return {
+            "localTime": time.strftime("%H:%M"),
+            "sessionSec": round(session_sec, 1),
+            "roomDwellSec": round(room_dwell_sec, 1),
+            "sinceLastTurnSec": round(since_last_turn, 1) if since_last_turn is not None else None,
+            "sinceAllyVoiceSec": round(since_ally_voice, 1) if since_ally_voice is not None else None,
+            "allyIdle": ally_idle,
+        }
 
     def _capture_voice_frame_if_needed(self, text: str | None, *, reason: str = "urgent_voice") -> str | None:
         vc = getattr(self, "vision_controller", None)
@@ -3147,6 +3293,7 @@ class DualBrainRunner:
 
             with self._voice_lock:
                 self._last_voice_query_text = cleaned
+                self._last_ally_voice_mono = time.monotonic()
             if self.voice_trigger_mode == "ptt" or not payload.get("duplicate_of_partial"):
                 shot_path = self._capture_voice_frame_if_needed(cleaned, reason="urgent_voice")
                 self._trigger_slow("urgent_voice", screenshot_path=shot_path)
@@ -3664,6 +3811,11 @@ class DualBrainRunner:
                         )
                     shot_path = self._capture_voice_frame_if_needed(qtxt, reason=trigger)
 
+            now_slow = time.monotonic()
+            time_ctx = self._build_time_context(view, now_slow)
+            with self._view_lock:
+                self._last_slow_turn_mono = now_slow
+
             prompt = build_slow_prompt(
                 view,
                 plan,
@@ -3678,6 +3830,7 @@ class DualBrainRunner:
                 vision_status=vis_status,
                 tool_results=plan.get("lastToolResults"),
                 cfg=self.runtime_config,
+                time_context=time_ctx,
             )
 
             self._log(
@@ -4351,6 +4504,7 @@ class DualBrainRunner:
 
                 with self._view_lock:
                     self._latest_view = view
+                    self._update_temporal_state(view, loop_t0)
                     fast_intent = dict(self._fast_intent)
 
                 th_info = view.get("thought")
