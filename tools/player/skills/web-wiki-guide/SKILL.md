@@ -34,7 +34,7 @@ applies_to: [slow]
 
 ## 3. 收到 `guide_result` 事件后的处理与诚实原则
 - 当 `events[]` 中出现 `kind="guide_result"` 且 `ok=true`：
-  - 若 `source` 为在线 Wiki（如 `hades_wiki`），优先结合 `summary` 中的机制要点调整 `buildGoal` / `combatPlan` / 下次祝福路线，并用简洁自然的猫娘口吻把关键提示分享给队友；
+  - 若 `source` 为在线 Wiki（如 `hades_wiki`），优先结合 `summary` 中的机制要点调整 `buildGoal` / `combatPlan` / 下次祝福路线，并按当前人设口吻把关键提示分享给队友；
   - 若 `source="offline_fallback"`，说明当前网络不可达，结果来自内置离线速查笔记，可作参考但需留意版本细节差异。
 - **严禁编造数值，查失败坦诚说明**：
   - 绝不要捏造 `guide_result` 中未出现的精确伤害倍率、冷却秒数或前置祝福名；

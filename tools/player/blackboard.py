@@ -24,7 +24,7 @@ STANCE_LABELS: dict[str, str] = {
     "dodge_first": "闪避优先",
     "high_dps": "高输出",
     "balanced": "均衡",
-    "decision": "星光决策",
+    "decision": "决策",
 }
 
 DEFAULT_PLAN: dict[str, Any] = {
@@ -32,7 +32,7 @@ DEFAULT_PLAN: dict[str, Any] = {
     "updatedAt": 0.0,
     "source": "default",
     "persona": "gemini_community",
-    "thought": "(均衡) 星光就位! 先稳步走位，看准破绽一起拿下~",
+    "thought": "(均衡) 已就位，准备配合行动。",
     "thoughtStance": "balanced",
     "thoughtTtl": 20.0,
     "buildGoal": "无作弊稳健打通房间，优先强化核心输出与生存能力",

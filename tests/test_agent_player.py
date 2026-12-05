@@ -270,7 +270,7 @@ class TestSlowBrainDecisionsAndPersona(unittest.TestCase):
             )
             self.assertEqual(updated["boonDecision"]["index"], 2)
             self.assertEqual(updated["boonDecision"]["name"], "ApolloWeaponBoon")
-            self.assertTrue(updated["thought"].startswith("(星光决策)"))
+            self.assertTrue(updated["thought"].startswith("(决策)"))
 
             # 2. Shop / Cauldron purchase decision (explicit D094 unit-test requirement)
             shop_view = {

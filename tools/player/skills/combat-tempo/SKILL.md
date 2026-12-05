@@ -15,7 +15,7 @@ applies_to: [fast, slow]
 
 ## 2. 慢脑长线战略、战斗特性分析与自主判断思考深度（动态 `session/set_model`：`gemini-4-neon-low` / `medium` / `high`）
 - 慢脑负责长线决策、全部交互事务与**战斗期主动战术分析**（不操心逐帧避障），并自主判断思考深度：
-  - **战斗期主动输出 `combatPlan`**：开战、领完新祝福或收到 `hp_drop`/`low_hp`/`last_stand_used`/`ally_down` 等事件流推送时，结合本席当前装备武器、已获得祝福（`Traits` 名称/稀有度，可随时通过只读 `inspect_self` 自检）以及视野内可见怪物的种类/血量/护甲/距离分布（不含内部技能表，凭《Hades II》知识与实战观察分析），主动输出 `combatPlan`（`stance`、`preferredRangePx`、`primarySkill`、`targetPriority`、`tacticalNote`）驱动快脑动态切换理想交战距离与主攻技能，并将战术判断自然融入头顶猫娘气泡！
+  - **战斗期主动输出 `combatPlan`**：开战、领完新祝福或收到 `hp_drop`/`low_hp`/`last_stand_used`/`ally_down` 等事件流推送时，结合本席当前装备武器、已获得祝福（`Traits` 名称/稀有度，可随时通过只读 `inspect_self` 自检）以及视野内可见怪物的种类/血量/护甲/距离分布（不含内部技能表，凭《Hades II》知识与实战观察分析），主动输出 `combatPlan`（`stance`、`preferredRangePx`、`primarySkill`、`targetPriority`、`tacticalNote`）驱动快脑动态切换理想交战距离与主攻技能，并将战术判断自然融入头顶气泡！
   - **动态思考深度**：高频即时决策（`arrived_interact`、常规 3 选 1 `boon_modal`、`reward_ready`、`erebus_enter`、`hub_prerun`、普通 `game_event`、`hp_drop` 与战斗复盘）由 `gemini-4-neon-low` 极速 1 步直出 JSON；复杂多件商店经济权衡、多选剧情分支或复杂多门路线选择自动升档至 `medium`/`high` 按需深入思考。
 
 ## 3. `[STEER INTERRUPT]` 抢占规则

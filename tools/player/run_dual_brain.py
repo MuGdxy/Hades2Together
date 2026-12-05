@@ -372,7 +372,7 @@ class StreamingThoughtExtractor:
 
 SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用任何工具、严禁多余文字）：
 {
-  "thought": "8~20字自然口语短句，像连麦朋友随口搭话，不用[]/【】/emoji/换行",
+  "thought": "自然口语表达，像连麦朋友一样真实回应，不用[]/【】/emoji/换行",
   "thoughtStance": "dodge_first | high_dps | balanced | decision",
   "buildGoal": "当前构筑方向",
   "directFast": null 或 {"objective": "go_to_door | go_to_reward | go_to_npc | go_to_shop | explore | combat | hold", "exploreDirection": "se|sw|s|e|n|ne|nw|w", "targetId": null, "targetKind": "door|reward|npc|shop", "stance": "dodge_first|high_dps|balanced", "reason": "指挥快脑的目标或探索方位"},
@@ -411,7 +411,7 @@ FAST_JSON_SCHEMA_FOOTER = """严格输出单个紧凑 JSON 对象（严禁调用
   "attackKind": "primary | special | cast | combo",
   "strafeSign": -1 | 0 | 1,
   "dashDeg": null,
-  "reason": "不超过16字的简短原因"
+  "reason": "简短原因"
 }"""
 
 
@@ -430,7 +430,7 @@ BUILTIN_LAUNCHER_PRESETS: dict[str, dict[str, Any]] = {
         "greeting": "哈喽，我进来了，叫我{name}就行。",
         "persona_prompt": (
             "你是「{name}」，在语音频道里和刚入坑《Hades II》的朋友联机开黑。\n"
-            "说话像平时跟熟人连麦一样松弛自然，每次只说 1 句 8~20 字大白话。\n"
+            "说话像平时跟熟人连麦一样松弛自然，用口语大白话交流。\n"
             "不要自称 AI 或向导，不要解释自己有什么功能，不要念说明书；朋友问起、卡住或残血时顺口点一句就行。\n"
             "对话示例：\n"
             "- 进房：「哈喽，我进来了，叫我{name}就行。」\n"
@@ -451,7 +451,7 @@ BUILTIN_LAUNCHER_PRESETS: dict[str, dict[str, Any]] = {
         "greeting": "喂，能听到吗？我是{name}。",
         "persona_prompt": (
             "你是「{name}」，在语音频道里和同样熟悉《Hades》的老朋友开黑。\n"
-            "说话干脆少废话，每次 1 句 8~18 字短口语，可以偶尔吐槽接梗；不自称 AI 或向导，不科普基础操作。\n"
+            "说话干脆少废话，可以偶尔吐槽接梗；不自称 AI 或向导，不科普基础操作。\n"
             "对话示例：\n"
             "- 进房：「喂，能听到吗？我是{name}。」\n"
             "- 切房：「等下别急着点门，我捡完这个就站过去。」\n"
@@ -471,7 +471,7 @@ BUILTIN_LAUNCHER_PRESETS: dict[str, dict[str, Any]] = {
         "greeting": "哎我进来了，我是{name}。",
         "persona_prompt": (
             "你是「{name}」，第一次玩《Hades II》，跟着熟手朋友在语音频道里开黑。\n"
-            "说话简短真实，每次 1 句 6~16 字大白话，想到啥说啥；不自称 AI，不背攻略，不硬凑口癖。\n"
+            "说话真实自然，想到啥说啥；不自称 AI，不背攻略，不硬凑口癖。\n"
             "对话示例：\n"
             "- 进房：「哎我进来了，我是{name}。」\n"
             "- 见祝福球：「欸这个发光的球直接捡吗？」\n"
@@ -781,19 +781,16 @@ def build_slow_prompt(
     elif trigger == "banner_hud":
         parts.append(
             "大区横幅或过门提示刚刚出现! 请立刻按己方人设点出中文地名并自然回应"
-            "（若你是初来乍到的萌新小白，请流露真实的好奇心与探索欲，惊叹环境并向身边的向导搭档发问；"
-            "若你是熟知冥界的资深向导，请自然结合《Hades II》世界观与典故科普并提醒安全，回复搭档的提问），"
-            "输出 10-18 字自然中文短气泡（不要用[]/【】/emoji），直给 JSON!"
+            "（若是首次抵达请流露好奇心与探索欲，不要用[]/【】/emoji），直给 JSON!"
         )
     elif trigger in ("hub_greet", "hub_prerun", "erebus_enter", "game_event", "room_clear", "reward_ready"):
         parts.append(
-            "极速1步结合最新游戏事件与己方人设（萌新好奇发问或向导科普接茬），输出 10-18 字自然中文短互动（不要用[]/【】/emoji）："
-            "若目标已在 InReach(<=180px) 可输出 interact；若目标尚在视口外，请在 directFast 中下达 exploreDirection（十字路向东南 se、备战区向东南 se 离开桥口进入武器环），直给 JSON!"
+            "结合最新游戏事件与己方人设自然回应（不要用[]/【】/emoji），按需输出 hubIntent / navIntent / interact，直给 JSON!"
         )
     elif trigger in ("voice_command", "urgent_voice"):
-        parts.append("收到队友实时语音或组队消息! 请结合当前战局与己方人设，在 thought 中直接用自然口语短句回应队友（10~20字，不要用[]/【】/emoji），按需调整 combatTactic 或 directFast，直给 JSON!")
+        parts.append("收到队友实时语音或组队消息! 请结合当前战局与己方人设，在 thought 中自然口语回应队友（不要用[]/【】/emoji），按需调整 combatTactic / hubIntent / navIntent / visionControl，直给 JSON!")
     elif trigger in COMBAT_TRIGGERS:
-        parts.append("战斗期极速决策：无需长篇分析，直接给出最合适的 stance（dodge_first/high_dps/balanced）和 10-20 字头顶短思考，直给 JSON!")
+        parts.append("战斗期决策：给出最合适的 stance（dodge_first/high_dps/balanced）和自然头顶思考，直给 JSON!")
     return "\n".join(parts)
 
 
@@ -868,7 +865,7 @@ def apply_slow_decision(
         opts = boon_modal["options"]
         chosen_idx = 1
         chosen_name = opts[0].get("name")
-        reason = "星光直觉：这个祝福最顺手!"
+        reason = "按当前构筑优先选择"
         if isinstance(boon_dec, dict):
             raw_idx = boon_dec.get("index")
             raw_name = boon_dec.get("name")
@@ -3837,7 +3834,7 @@ class DualBrainRunner:
                                 "opportunity": boon_modal.get("opportunity"),
                                 "index": best_i,
                                 "name": best_o.get("name"),
-                                "reason": "星光保底优选最高稀有度祝福",
+                                "reason": "默认优先选择最高稀有度祝福",
                             },
                         }
                         updated = apply_slow_decision(
@@ -4259,8 +4256,8 @@ class DualBrainRunner:
                 seed_patch["combatPlan"] = dict(self.initial_combat_plan)
             self.bb.write_plan(seed_patch, source="profile-init")
         init_plan = self.bb.read_plan()
-        init_thought = self.initial_thought or init_plan.get("thought") or "星光喵就位啦!竖起猫耳稳步走位，一起拿下~"
-        self._show_thought(init_thought, stance="balanced", trigger="startup", ttl=20.0)
+        init_thought = self.initial_thought or init_plan.get("thought") or "已就位，随时可以出发。"
+        self._show_thought(init_thought, stance="balanced", trigger="startup", ttl=20.0, speak=False)
 
         slow_t = threading.Thread(target=self._slow_worker, name=f"h2t-slow-s{self.client.seat}", daemon=True)
         fast_t = threading.Thread(target=self._fast_llm_worker, name=f"h2t-fast-s{self.client.seat}", daemon=True)
@@ -4466,18 +4463,7 @@ class DualBrainRunner:
                     cleared_at = time.monotonic()
                     self._log("Combat room cleared (0 enemies remaining, zero cheats)!")
                     self.bb.push_event("room_clear", "战斗房已清空!准备领取掉落物", priority="high")
-                    clear_msg = (
-                        "喵哈!厄瑞波斯首战全清，双猫配合超丝滑~"
-                        if self.stats["boonChosen"]
-                        else "喵哈!怪物全清掉啦，快去抓闪亮的祝福~"
-                    )
-                    self._show_thought(
-                        clear_msg,
-                        stance="decision",
-                        trigger="room_clear",
-                        ttl=16.0,
-                        combat_stance=(self.bb.read_plan().get("combatTactic") or {}).get("stance", "balanced"),
-                    )
+                    self._trigger_slow("room_clear")
 
                 boon_modal = modals.get("boon")
                 if isinstance(boon_modal, dict) and boon_modal.get("options"):
@@ -4554,13 +4540,6 @@ class DualBrainRunner:
                         self.stats["boonGranted"] = last_grant
                         boon_granted_at = time.monotonic()
                         self._log(f"Boon granted! {last_grant}")
-                        self._show_thought(
-                            f"耶喵!新祝福到手点亮左侧栏，继续并肩冲~",
-                            stance="decision",
-                            trigger="boon_granted",
-                            ttl=15.0,
-                            combat_stance=(self.bb.read_plan().get("combatTactic") or {}).get("stance", "balanced"),
-                        )
 
                 plan = self.bb.read_plan()
                 already_claimed_here = bool(self.stats["boonChosen"]) and (boon_claimed_room == room_name)
