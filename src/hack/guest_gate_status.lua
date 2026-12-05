@@ -4,6 +4,7 @@
 -- the local registries and the gate's event log.
 
 local Gate = import("hack/guest_gate.lua")
+local Fallback = import("gameplay/mp_api.lua").Fallback
 
 local Status = {}
 
@@ -93,8 +94,10 @@ function Status.lines(state, g, lines)
     counts(state, Gate.LOCAL_SPAWN, "rejected") .. " " .. counts(state, Gate.SPAWN_WATCH, "rejected"),
     spawns.view or 0, spawns.passed or 0, spawns.hidden or 0, spawns.destroyed or 0, pending, state.frame or 0,
     #live > 0 and table.concat(live, ",") or "none")
-  lines[#lines + 1] = ("gateStart failed=%d error=%s migrated=%d"):format(state.startFailed or 0,
-    state.startError and tostring(state.startError):gsub("%s", "_") or "none", state.migrated or 0)
+  lines[#lines + 1] = ("gateStart failed=%d error=%s migrated=%d spawnSource=%s"):format(state.startFailed or 0,
+    state.startError and tostring(state.startError):gsub("%s", "_") or "none", state.migrated or 0,
+    tostring(state.lastSpawnSource or "none"))
+  lines[#lines + 1] = Fallback.line(state.fallbacks, "gateFallbacks")
   lines[#lines + 1] = "gateInteract " .. counts(state, Gate.INTERACT, "rejected")
   -- D075: the stock narrative passed in this seat's private dialogue task.
   local allowed = state.talkAllowed or {}

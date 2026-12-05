@@ -1,3 +1,5 @@
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
@@ -16,18 +18,42 @@ local NetTraffic = import("authority/net_traffic.lua")
 local RingLog = import("authority/ring_log.lua")
 local PartyVoice = import("authority/party_voice.lua")
 
-local Server = {}
+local function schemaDefault(key, fallback)
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  if type(spec) == "table" and type(spec.default) == "number" then return spec.default end
+  return fallback
+end
+
+local function resolveParam(cfg, key, fallback)
+  if Config and type(Config.resolve) == "function" then
+    local val = Config.resolve(cfg, key)
+    if type(val) == "number" then return val end
+  end
+  if type(cfg) == "table" and type(tonumber(cfg[key])) == "number" then return tonumber(cfg[key]) end
+  return schemaDefault(key, fallback)
+end
+
+local function activeCfg(server)
+  if type(server) == "table" and type(server.config) == "table" then return server.config end
+  return type(config) == "table" and config or nil
+end
+
+local Server = {
+  HANDSHAKE_SECONDS = schemaDefault("serverHandshakeTimeoutSec", 2.0),
+  MAX_WATCHERS = schemaDefault("serverMaxWatchers", 4),
+  INPUT_MAP_LIMIT = schemaDefault("serverInputMapLimit", 256),
+  ACCEPTS_PER_POLL = schemaDefault("serverAcceptsPerPoll", 16),
+  STEP_DT_MIN = schemaDefault("serverStepDtMinSec", 0.01),
+  STEP_DT_MAX = schemaDefault("serverStepDtMaxSec", 0.25),
+  STEP_DT_DEFAULT = schemaDefault("serverStepDtDefaultSec", 0.05),
+}
 Server.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live server: peers, seats, edge queues
 Server.__index = Server
 
-local HANDSHAKE_SECONDS = 2
-local MAX_WATCHERS = 4
-local INPUT_MAP_LIMIT = 256
 -- Requests kept per connection between two server steps. Inputs beyond it
 -- drop the oldest input (only the newest samples matter after a stall);
 -- other requests beyond it are refused.
 Server.MAX_REQUESTS = 64
-local ACCEPTS_PER_POLL = 16
 
 -- Seatless read-only connections (hello watch = true) are a test capability.
 -- server.allowWatch overrides the plugin config (tests use it).
@@ -164,7 +190,8 @@ end
 
 local function refuse(peer, reason, now, server)
   reject(peer, reason, server, now)
-  peer.stream:finish(reason, now + HANDSHAKE_SECONDS)
+  local handshakeSec = resolveParam(activeCfg(server), "serverHandshakeTimeoutSec", Server.HANDSHAKE_SECONDS)
+  peer.stream:finish(reason, now + handshakeSec)
 end
 
 -- D114/D128: lazily ensure the authority partyVoice router exists (hot-reload safe).
@@ -219,7 +246,8 @@ function Server:join(peer, message, now)
   if message.watch then
     if not allowsWatch(self) then return refuse(peer, "watch connections are disabled", now) end
     if not self.game then return refuse(peer, "watch requires the live authority", now) end
-    if watchers(self) >= MAX_WATCHERS then return refuse(peer, "too many watch connections", now) end
+    local maxWatchers = resolveParam(activeCfg(self), "serverMaxWatchers", Server.MAX_WATCHERS)
+    if watchers(self) >= maxWatchers then return refuse(peer, "too many watch connections", now, self) end
     peer.watch = true
     peer.view = Messages.VIEW
     local binVer = message.bin == BinWire.VERSION and BinWire.VERSION or nil
@@ -516,8 +544,11 @@ function Server:poll()
   local maxPlayers = Session.capacity(self.session)
   -- Keep room for handshakes without allowing an unbounded accept pass.
   local available = 2 * maxPlayers - (#self.peers - watchers(self))
+  local cfg = activeCfg(self)
+  local acceptsPerPoll = resolveParam(cfg, "serverAcceptsPerPoll", Server.ACCEPTS_PER_POLL)
+  local handshakeSec = resolveParam(cfg, "serverHandshakeTimeoutSec", Server.HANDSHAKE_SECONDS)
   if self.listener then
-    for _ = 1, math.min(available, ACCEPTS_PER_POLL) do
+    for _ = 1, math.min(available, acceptsPerPoll) do
       local raw, err = self.listener:accept()
       if not raw then
         if err ~= "timeout" then
@@ -529,7 +560,7 @@ function Server:poll()
       if stream then
         self.connections = (self.connections or 0) + 1
         self.peers[#self.peers + 1] = {
-          stream = stream, joinedBy = now + HANDSHAKE_SECONDS, seq = 0, pending = {},
+          stream = stream, joinedBy = now + handshakeSec, seq = 0, pending = {},
           conn = self.connections, transport = "tcp",
         }
       end
@@ -537,12 +568,12 @@ function Server:poll()
   end
   if self.steamListener and not self.steamListener.closed then
     local steamAvail = 2 * maxPlayers - (#self.peers - watchers(self))
-    for _ = 1, math.min(math.max(0, steamAvail), ACCEPTS_PER_POLL) do
+    for _ = 1, math.min(math.max(0, steamAvail), acceptsPerPoll) do
       local stream, remoteSteamId = self.steamListener:accept()
       if not stream then break end
       self.connections = (self.connections or 0) + 1
       self.peers[#self.peers + 1] = {
-        stream = stream, joinedBy = now + HANDSHAKE_SECONDS, seq = 0, pending = {},
+        stream = stream, joinedBy = now + handshakeSec, seq = 0, pending = {},
         conn = self.connections, transport = "steam", remoteSteamId64 = remoteSteamId,
       }
     end
@@ -645,8 +676,12 @@ function Server:step(inputTick)
     return { commands = {} }
   end
   local now = self.clock()
+  local cfg = activeCfg(self)
+  local dtMin = resolveParam(cfg, "serverStepDtMinSec", Server.STEP_DT_MIN)
+  local dtMax = math.max(dtMin, resolveParam(cfg, "serverStepDtMaxSec", Server.STEP_DT_MAX))
+  local dtDefault = resolveParam(cfg, "serverStepDtDefaultSec", Server.STEP_DT_DEFAULT)
   -- The step's length (the Crossroads stream budget is per second).
-  self.stepSeconds = self.lastStepAt and math.max(0.01, math.min(0.25, now - self.lastStepAt)) or 0.05
+  self.stepSeconds = self.lastStepAt and math.max(dtMin, math.min(dtMax, now - self.lastStepAt)) or dtDefault
   self.lastStepAt = now
   for _, peer in ipairs(self.peers) do
     local pending = peer.pending
@@ -687,7 +722,8 @@ function Server:step(inputTick)
         else
           reject(peer, "leave: " .. tostring(parts), self, now)
         end
-        peer.stream:finish("left", now + HANDSHAKE_SECONDS)
+        local handshakeSec = resolveParam(cfg, "serverHandshakeTimeoutSec", Server.HANDSHAKE_SECONDS)
+        peer.stream:finish("left", now + handshakeSec)
         break
       elseif SEAT_UPLINK[request.t] then
         -- A refused version is answered (seatAck resend) and reported.
@@ -827,7 +863,8 @@ function Server:mapInput(seat, clientSeq, conn)
   local map = self.inputMap[seat] or {}
   self.inputMap[seat] = map
   map[#map + 1] = { internal = internal, client = clientSeq, conn = conn }
-  if #map > INPUT_MAP_LIMIT then table.remove(map, 1) end
+  local inputMapLimit = resolveParam(activeCfg(self), "serverInputMapLimit", Server.INPUT_MAP_LIMIT)
+  while #map > inputMapLimit do table.remove(map, 1) end
 end
 
 function Server:acks()

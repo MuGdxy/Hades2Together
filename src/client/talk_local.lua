@@ -136,44 +136,55 @@ end
 
 -- Every frame on the guest: starts a queued dialogue, finishes a played one.
 -- send(msg) -> ok (Client:sendLocal); gate: the guest gate state.
--- The stock close of the dialogue screen (NarrativeLogic.lua 262-303) for a
--- private dialogue whose stock task ended without reaching it (a map load
--- dropped the task): the context art's _Out and the portrait's _Exit, the
--- stock wait, then Destroy of the art, the portrait, the leaked ids and the
--- interrupted line's own components (BackgroundId, nameplates, prompt,
--- choices: DisplayTextLine 1056-1063 would have destroyed them), the screen's
--- close and the stock releases of PlayTextLines (296-302). Nothing of the
--- dialogue stays on screen.
--- Kept by D079 (lead 2026-12-02): retail game time, not a completion test. Stock
--- CloseDialogScreen waits waitUnmodified(0.1) + waitUnmodified(0.2) after the
--- _Out/_Exit animations (NarrativeLogic.lua 266-282); the same fixed presentation
--- length keeps the stock look (docs/testing.md appendix).
-TalkLocal.CLOSE_WAIT = 0.3
+-- Synchronous atomic close of an interrupted private dialogue (D136 A2 & S4):
+-- Prefers retail CloseDialogScreen when present; otherwise tears down the active
+-- Dialog screen synchronously in 0 delay via retail screen hooks (GetAllIds /
+-- OnScreenCloseStarted / Destroy / OnScreenCloseFinished / AltAspectRatioFramesHide)
+-- and releases PlayTextLines input blocks atomically. Zero async wait(0.3) coroutine.
 function TalkLocal.closeScreen(st, g)
   local screen = type(g.ActiveScreens) == "table" and g.ActiveScreens.Dialog or nil
   local function call(name, ...) if type(g[name]) == "function" then pcall(g[name], ...) end end
   if type(screen) == "table" then
-    if screen.CurrentContextArt ~= nil then call("SetAnimation", { DestinationId = screen.ContextArtId, Name = screen.CurrentContextArt .. "_Out" }) end
-    if screen.CurrentPortrait ~= nil then call("SetAnimation", { DestinationId = screen.PortraitId, Name = screen.CurrentPortrait .. "_Exit" }) end
-    local function finish()
-      local ids = {}
-      for _, field in ipairs({ "ContextArtId", "PortraitId", "BackgroundId", "NameplateId", "NameplateDescriptionId",
-        "PromptId", "DialogueGlowBackgroundId" }) do
-        if screen[field] ~= nil then ids[#ids + 1] = screen[field] end
-      end
-      for _, list in ipairs({ screen.LeakedIds, screen.ChoiceIds }) do
-        for _, id in ipairs(type(list) == "table" and list or {}) do ids[#ids + 1] = id end
-      end
-      if #ids > 0 then call("Destroy", { Ids = ids }) end
-      call("OnScreenCloseStarted", screen)
-      call("OnScreenCloseFinished", screen)
-      st.screenClosed = (st.screenClosed or 0) + 1
-    end
-    if type(g.thread) == "function" and type(g.wait) == "function" then
-      pcall(g.thread, function() g.wait(TalkLocal.CLOSE_WAIT); finish() end)
+    if type(g.CloseDialogScreen) == "function" then
+      call("CloseDialogScreen", screen, { Instant = true })
     else
-      finish()
+      local ids, seen = {}, {}
+      local function addId(id)
+        if type(id) == "number" and id > 0 and not seen[id] then
+          seen[id] = true
+          ids[#ids + 1] = id
+        end
+      end
+      if type(screen.Components) == "table" then
+        if type(g.GetAllIds) == "function" then
+          local okIds, all = pcall(g.GetAllIds, screen.Components)
+          if okIds and type(all) == "table" then
+            for _, id in ipairs(all) do addId(id) end
+          end
+        else
+          for _, comp in pairs(screen.Components) do
+            addId(type(comp) == "table" and comp.Id or comp)
+          end
+        end
+      end
+      for k, v in pairs(screen) do
+        if type(k) == "string" then
+          if k:sub(-2) == "Id" then
+            addId(v)
+          elseif k:sub(-3) == "Ids" and type(v) == "table" then
+            for _, id in ipairs(v) do addId(id) end
+          end
+        end
+      end
+      call("OnScreenCloseStarted", screen)
+      if #ids > 0 then call("Destroy", { Ids = ids }) end
+      call("OnScreenCloseFinished", screen)
+      call("AltAspectRatioFramesHide")
     end
+    if type(g.ActiveScreens) == "table" and g.ActiveScreens.Dialog == screen then
+      g.ActiveScreens.Dialog = nil
+    end
+    st.screenClosed = (st.screenClosed or 0) + 1
   end
   call("RemoveInputBlock", { Name = "PlayTextLines" })
   call("UnfreezePlayerUnit", "PlayTextLines")

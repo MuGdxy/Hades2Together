@@ -12,6 +12,7 @@
 local Text = import("ui/text.lua")
 local UiHelper = import("client/ui_helper.lua")
 local TalkLocal = import("client/talk_local.lua")
+local Fallback = import("gameplay/mp_api.lua").Fallback
 local present = UiHelper.present
 
 local DialogueView = { GROUP = "Combat_Menu", CHOICE_Y = 395, CHOICE_LINE = 58 }
@@ -23,6 +24,7 @@ function DialogueView.new()
     screen = nil, activeDlgId = nil, scope = nil, lineTag = nil, gen = 0,
     buttons = {}, buttonById = {}, waiterGen = 0, notifyName = nil, clicks = 0,
     native = false,
+    fallbacks = Fallback.newBucket(),
   }
 end
 
@@ -537,72 +539,9 @@ local function triggerAutoTakeover(state, g, dlg, seat, now, talk)
   end
 end
 
--- Minimal fallback for offline mocks lacking retail DisplayTextLine.
-local function runMockFallback(state, g, dlg, seat, talk)
-  state.native = false
-  if type(g.CreateScreenObstacle) ~= "function" or type(g.CreateTextBox) ~= "function" then
-    state.shown = false
-    return
-  end
-  local cx, cy = UiHelper.center(g)
-  local boxId = g.CreateScreenObstacle({ Name = dlg.nar and "NarrationBubble" or "DialogueSpeechBubble",
-    Group = DialogueView.GROUP, X = cx, Y = cy + 264, H2TView = true })
-  if present(g, boxId) then
-    state.ids.box = boxId
-    state.created = state.created + 1
-    g.CreateTextBox({ Id = boxId, Text = dlg.key, RawText = dlg.raw, Group = DialogueView.GROUP })
-    state.texts.text = dlg.key or dlg.raw
-  end
-  state.buttons, state.buttonById = {}, {}
-  local ids = {}
-  local canChoose = dlg.wait == "choice" and (seat == dlg.by or dlg.vote ~= nil)
-  if canChoose then
-    for k, choice in ipairs(dlg.ch or {}) do
-      local id = g.CreateScreenObstacle({ Name = "ContextualActionButton", Group = DialogueView.GROUP,
-        X = cx, Y = cy + DialogueView.CHOICE_Y + (k - 1) * DialogueView.CHOICE_LINE, H2TView = true })
-      if present(g, id) then
-        state.ids["choice" .. k] = id
-        state.created = state.created + 1
-        state.buttons["choice" .. k] = id
-        state.buttonById[id] = { op = "vote", k = k }
-        ids[#ids + 1] = id
-        if type(g.UseableOn) == "function" then pcall(g.UseableOn, { Id = id }) end
-        g.CreateTextBox({ Id = id, Text = choice, Group = DialogueView.GROUP })
-      end
-    end
-  elseif dlg.wait == "advance" and not dlg.au and seat == dlg.by then
-    local id = g.CreateScreenObstacle({ Name = "ContextualActionButton", Group = DialogueView.GROUP,
-      X = cx + 310, Y = cy + 392, H2TView = true })
-    if present(g, id) then
-      state.ids.continueBtn = id
-      state.created = state.created + 1
-      state.buttons.continue = id
-      state.buttonById[id] = { op = "advance" }
-      ids[#ids + 1] = id
-      if type(g.UseableOn) == "function" then pcall(g.UseableOn, { Id = id }) end
-      g.CreateTextBox({ Id = id, RawText = T("talk.button.continue"), Group = DialogueView.GROUP })
-    end
-  end
-  if #ids > 0 and type(talk) == "function" then
-    local lk = state.lineKey
-    UiHelper.startButtonWaiter(state, g, {
-      ids = ids,
-      prefix = "H2TDialogueBtn#",
-      isAlive = function() return state.lineKey == lk end,
-      onHit = function(hit)
-        local action = hit and state.buttonById[hit]
-        if action then
-          if type(g.PlaySound) == "function" then pcall(g.PlaySound, { Name = "/SFX/Menu Sounds/GodBoonInteract" }) end
-          DialogueView.click(state, action.op, action.k, talk)
-          return action.op == "advance"
-        end
-      end,
-    })
-  end
-  state.shown = present(g, state.ids.box)
-end
-
 -- Once per frame. dlg: room.dlg of the newest snapshot (nil: none).
+-- D136 A4 & F5: production code invokes retail DisplayTextLine exclusively
+-- (no embedded mock UI). Missing native entry records an explicit error & fallback.
 function DialogueView.update(state, g, dlg, seat, now, receivedAt, names, talk)
   local mode
   dlg, mode = DialogueView.pick(dlg, seat)
@@ -626,7 +565,13 @@ function DialogueView.update(state, g, dlg, seat, now, receivedAt, names, talk)
       if type(g.DisplayTextLine) == "function" then
         runNativeLine(state, g, dlg, seat, now, names, talk)
       else
-        runMockFallback(state, g, dlg, seat, talk)
+        state.native = false
+        state.shown = false
+        state.errors = (state.errors or 0) + 1
+        state.error = "missing native DisplayTextLine"
+        state.fallbacks = state.fallbacks or Fallback.newBucket()
+        Fallback.record(state.fallbacks, "dialogue_view_native_entry_missing",
+          ("id=%s name=%s"):format(tostring(dlg.id), tostring(dlg.name)))
       end
     elseif dlg.au and dlg.ad == seat and state.autoKey ~= key .. "@" .. seat then
       triggerAutoTakeover(state, g, dlg, seat, now, talk)

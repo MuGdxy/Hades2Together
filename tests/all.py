@@ -132,6 +132,7 @@ MANIFEST: list[Test] = [
     lua("teleport"),
     lua("nav_scatter", label="lua/nav_scatter (D123 Flood-Fill connected domain, QP scatter, corner-safe A*, avoidance & 5 hack sites)"),
     lua("canonical_basis", label="lua/canonical_basis (D126 zero-magic-number Config.SCHEMA, parameters.md zero-drift & CanonicalInvariant.check)"),
+    lua("d136_constitution", label="lua/d136_constitution (D136 dual-interface constitution, state-visual separation, explicit fallbacks & AutoActivate door exclusion)"),
     lua("present", label="lua/present (repo only)"),
     lua("room_sync"),
     lua("cutscene_barrier", label="lua/cutscene_barrier (D093 locking cutscene global barrier, per-seat states, world lock, D065 guest UI)"),

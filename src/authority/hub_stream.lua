@@ -30,6 +30,8 @@
 
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
+local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
 local Messages = import("protocol/messages.lua")
 
 local function schemaDefault(key, fallback)
@@ -48,6 +50,7 @@ Stream.BG_RATE = schemaDefault("hubStreamBgBytesPerSec", 64 * 1024)
 -- during room transitions while keeping background/delta warmup at BG_RATE.
 Stream.COMMIT_BURST_RATE = schemaDefault("hubStreamSyncBurstBytesPerSec", 4 * 1024 * 1024)
 Stream.COMMIT_STEP_CAP = 512 * 1024
+Stream.DEFAULT_STEP_DT = schemaDefault("serverStepDtDefaultSec", 0.05)
 
 -- Resolves (bgBytesPerSec, syncBurstBytesPerSec) from config via Config.SCHEMA,
 -- keeping backward compatibility with legacy hubStreamBytesPerSecond /
@@ -107,6 +110,7 @@ function Stream.new()
     -- Netflow scheduling & observability state (all optional/defaulted for hot-reload safety)
     completedV = 0, completedDigests = {}, inflight = {}, deferred = nil,
     prioReorders = 0,
+    fallbacks = Fallback.newBucket(),
   }
 end
 
@@ -430,14 +434,25 @@ end
 function Stream.take(st, rate, now, dt, commitRate)
   local out, used = {}, 0
   rate = tonumber(rate) or Stream.BG_RATE
-  local stepDt = dt or 0.05
+  local defaultDt = Stream.DEFAULT_STEP_DT
+  if Config and type(Config.resolve) == "function" then
+    local resolved = Config.resolve(type(config) == "table" and config or nil, "serverStepDtDefaultSec")
+    if type(resolved) == "number" and resolved > 0 then defaultDt = resolved end
+  end
+  local stepDt = dt
+  if type(stepDt) ~= "number" or stepDt ~= stepDt or stepDt <= 0 then
+    st.fallbacks = st.fallbacks or Fallback.newBucket()
+    Fallback.record(st.fallbacks, "hub_stream_missing_dt",
+      "dt=" .. tostring(dt) .. " default=" .. tostring(defaultDt))
+    stepDt = defaultDt
+  end
   local baseCap = Stream.CHUNK + 256
   local urgentCommit = st.commit ~= nil
     and (st.commit.priority or Stream.PRIORITY.SYNC) <= Stream.PRIORITY.SYNC
     and type(commitRate) == "number" and commitRate > rate
   local effRate = urgentCommit and commitRate or rate
   local cap = urgentCommit
-    and math.max(baseCap, math.min(commitRate * math.max(stepDt, 0.05), Stream.COMMIT_STEP_CAP))
+    and math.max(baseCap, math.min(commitRate * math.max(stepDt, defaultDt), Stream.COMMIT_STEP_CAP))
     or baseCap
   st.credit = math.min(cap, (st.credit or 0) + effRate * stepDt)
   while st.queue[1] and bytesOf(st.queue[1]) <= st.credit do

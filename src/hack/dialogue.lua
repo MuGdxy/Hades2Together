@@ -62,6 +62,8 @@ local SeatState = import("gameplay/seat_state.lua")
 local Personal = import("hack/seat_personal.lua")
 local TaskAlias = import("hack/task_alias.lua")
 local AuthSink = import("hack/auth_sink.lua")
+local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -437,6 +439,12 @@ function Game:TalkGather(seat, source, textLines)
   Dialogue.gatherUpdate(t, self:TalkGatherReasons(source), clock(self), tick(self))
   -- B15: wake on gather completion/cancel/map-change via waitUntil + notifyExistingWaiters.
   local useWaitUntil = type(g.waitUntil) == "function" and type(g.notifyExistingWaiters) == "function"
+  t.gatherWaitMode = useWaitUntil and "event" or "poll_fallback"
+  if not useWaitUntil and not gt.result then
+    self.fallbacks = self.fallbacks or Fallback.newBucket()
+    Fallback.record(self.fallbacks, "talk_gather_wait_poll_fallback",
+      "npc=" .. tostring(source and source.Name), rom and rom.log and rom.log.warning)
+  end
   while not gt.result do
     if useWaitUntil then g.waitUntil(GATHER_EVENT, "H2TTalkGather")
     else g.wait(0.1) end

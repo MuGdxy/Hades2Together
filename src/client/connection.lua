@@ -1,4 +1,6 @@
 local BinWire = import("protocol/bin_wire.lua")
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
 local Gate = import("hack/guest_gate.lua")
 local Input = import("client/input.lua")
 local Messages = import("protocol/messages.lua")
@@ -12,7 +14,32 @@ local Closure = import("gameplay/closure.lua")
 local SeatUplink = import("client/seat_uplink.lua")
 local PartyVoiceRelay = import("client/party_voice_relay.lua")
 
-local Client = {}
+local function schemaDefault(key, fallback)
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  if type(spec) == "table" and type(spec.default) == "number" then return spec.default end
+  return fallback
+end
+
+local function resolveParam(cfg, key, fallback)
+  if Config and type(Config.resolve) == "function" then
+    local val = Config.resolve(cfg, key)
+    if type(val) == "number" then return val end
+  end
+  if type(cfg) == "table" and type(tonumber(cfg[key])) == "number" then return tonumber(cfg[key]) end
+  return schemaDefault(key, fallback)
+end
+
+local function activeCfg(client)
+  if type(client) == "table" and type(client.config) == "table" then return client.config end
+  return type(config) == "table" and config or nil
+end
+
+local Client = {
+  RTT_EWMA_ALPHA = schemaDefault("clientRttEwmaAlpha", 0.25),
+  PING_INIT_DELAY = schemaDefault("clientPingInitDelaySec", 0.5),
+  PING_INTERVAL = schemaDefault("clientPingIntervalSec", 1.0),
+  PING_WINDOW = schemaDefault("clientPingWindow", 16),
+}
 Client.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live connection and its send guard
 Client.__index = Client
 
@@ -200,10 +227,11 @@ function Client:accept(msg)
       self.pingSent[msg.id] = nil
       local now = self.socket.gettime()
       local sampleMs = math.max(0, (now - sentAt) * 1000)
+      local alpha = resolveParam(activeCfg(self), "clientRttEwmaAlpha", Client.RTT_EWMA_ALPHA)
       if self.rttMs == nil then
         self.rttMs = sampleMs
       else
-        self.rttMs = self.rttMs * 0.75 + sampleMs * 0.25
+        self.rttMs = self.rttMs * (1 - alpha) + sampleMs * alpha
       end
       self.lastPongAt = now
       if self.view then self.view.rttMs = self.rttMs end
@@ -547,24 +575,28 @@ function Client:keepStream(mark)
   return ok, reason
 end
 
--- 1 Hz lightweight RTT probe (~6 bytes) for live in-game ping display.
+-- Lightweight RTT probe (~6 bytes) for live in-game ping display.
 function Client:ping(now, force)
   if not self.playerId or self.transport.closed then return false end
   now = now or (self.socket and self.socket.gettime and self.socket.gettime())
   if type(now) ~= "number" then return false end
+  local cfg = activeCfg(self)
+  local initDelay = resolveParam(cfg, "clientPingInitDelaySec", Client.PING_INIT_DELAY)
+  local interval = resolveParam(cfg, "clientPingIntervalSec", Client.PING_INTERVAL)
+  local pingWindow = resolveParam(cfg, "clientPingWindow", Client.PING_WINDOW)
   if not force then
     if not self.nextPingAt then
-      self.nextPingAt = now + 0.5
+      self.nextPingAt = now + initDelay
       return false
     end
     if now < self.nextPingAt then return false end
   end
-  self.nextPingAt = now + 1.0
+  self.nextPingAt = now + interval
   self.pingSeq = (self.pingSeq or 0) + 1
   local id = self.pingSeq
   self.pingSent = self.pingSent or {}
   self.pingSent[id] = now
-  if id > 16 then self.pingSent[id - 16] = nil end
+  if id > pingWindow then self.pingSent[id - pingWindow] = nil end
   return sendRequest(self, Messages.ping(id))
 end
 

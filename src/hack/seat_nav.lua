@@ -71,6 +71,7 @@ local Part = {
   DEFAULT_STEER_STEP = schemaDefault("seatNavSteerStepSec", 0.03),
   DEFAULT_STALL_TIMEOUT = schemaDefault("seatNavStallTimeoutSec", 0.75),
   DEFAULT_TIMEOUT = schemaDefault("seatNavDefaultTimeoutSec", 5.0),
+  DEFAULT_AUTO_DOOR_CLEARANCE = schemaDefault("seatNavAutoDoorClearance", 48),
   PHASING_FLAG = "H2TSeatNav",
 }
 local Game = Part.methods
@@ -368,18 +369,100 @@ local function resolveAnchor(self, anchorIdOrXY)
   return 0, 0, nil, true
 end
 
+-- D136 B2: Models every active AutoActivate DeathAreaSwitchRoom door in the
+-- room as an explicit circular exclusion zone in the scatter/navigation
+-- feasible domain: center = (doorX + InteractOffsetX, doorY + InteractOffsetY),
+-- radius = door trigger radius (InteractDistance / AutoActivateDistance /
+-- TriggerDistance / UseDistance) + Config.SCHEMA.seatNavAutoDoorClearance.
+-- This mathematically prevents multi-seat scatter from ever placing a hero
+-- inside an AutoActivate return door (e.g. Hub_PreRun door 421119 -> Hub_Main)
+-- without tampering with retail DeathAreaSwitchRoom args or disabling doors.
+local function collectAutoSwitchDoorZones(self, g, clearance)
+  local zones = {}
+  local obstacles = type(g) == "table" and type(g.MapState) == "table" and g.MapState.ActiveObstacles or nil
+  if type(obstacles) ~= "table" then return zones end
+  local margin = finite(clearance) and math.max(0, clearance) or Part.DEFAULT_AUTO_DOOR_CLEARANCE
+  for oid, obj in pairs(obstacles) do
+    if type(obj) == "table" and obj.AutoActivate == true and obj.OnUsedFunctionName == "DeathAreaSwitchRoom"
+      and obj.ReadyToUse ~= false and obj.UseableOff ~= true then
+      local id = stockId(obj.ObjectId) and obj.ObjectId or (stockId(oid) and oid or nil)
+      local useable = true
+      if id and type(g.IsUseable) == "function" then
+        local okU, resU = pcall(g.IsUseable, { Id = id })
+        if okU and resU == false then useable = false end
+      end
+      if useable then
+        local dx, dy
+        if id and type(self.location) == "function" then
+          dx, dy = self:location(id)
+        end
+        if not (finite(dx) and finite(dy)) then
+          dx = finite(obj.LocationX) and obj.LocationX or (finite(obj.X) and obj.X or obj.x)
+          dy = finite(obj.LocationY) and obj.LocationY or (finite(obj.Y) and obj.Y or obj.y)
+        end
+        if finite(dx) and finite(dy) then
+          if finite(obj.InteractOffsetX) then dx = dx + obj.InteractOffsetX end
+          if finite(obj.InteractOffsetY) then dy = dy + obj.InteractOffsetY end
+          local baseR = (finite(obj.InteractDistance) and obj.InteractDistance > 0 and obj.InteractDistance)
+            or (finite(obj.AutoActivateDistance) and obj.AutoActivateDistance > 0 and obj.AutoActivateDistance)
+            or (finite(obj.TriggerDistance) and obj.TriggerDistance > 0 and obj.TriggerDistance)
+            or (finite(obj.UseDistance) and obj.UseDistance > 0 and obj.UseDistance)
+            or 0
+          local radius = baseR + margin
+          if radius > 0 then
+            zones[#zones + 1] = {
+              id = id or oid,
+              x = dx,
+              y = dy,
+              baseRadius = baseR,
+              clearance = margin,
+              radius = radius,
+              radiusSq = radius * radius,
+            }
+          end
+        end
+      end
+    end
+  end
+  table.sort(zones, function(a, b) return tostring(a.id) < tostring(b.id) end)
+  return zones
+end
+
+local function inAutoDoorZones(zones, x, y)
+  for i = 1, #zones do
+    local z = zones[i]
+    local dx, dy = x - z.x, y - z.y
+    if dx * dx + dy * dy <= z.radiusSq then
+      return true
+    end
+  end
+  return false
+end
+
 -- Builds a static-obstacle probe backed by retail IsLocationBlocked({ ..., CheckUnits = false }),
+-- augmented with D136 B2 AutoActivate DeathAreaSwitchRoom trigger-disk exclusion zones,
 -- wrapped in the room-scoped L1 quantized grid cache so different anchors in the same room
 -- never repeat engine FFI calls for the same tile.
 local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchorY, relative, opts)
   local useL1 = (opts.noCache ~= true) and (opts.checkUnits ~= true) and (not relative)
+  local autoDoorClearance = resolveParam(
+    self, opts, "seatNavAutoDoorClearance",
+    finite(opts.autoDoorClearance) and opts.autoDoorClearance >= 0 and opts.autoDoorClearance or nil,
+    Part.DEFAULT_AUTO_DOOR_CLEARANCE
+  )
+  local autoDoorZones = (opts.ignoreAutoDoors == true or relative) and {}
+    or collectAutoSwitchDoorZones(self, g, autoDoorClearance)
+  local hasAutoDoors = #autoDoorZones > 0
   local rawFn, hasProbe
 
   if type(opts.isBlocked) == "function" then
     rawFn, hasProbe = opts.isBlocked, true
     useL1 = opts.useL1 == true
   elseif relative or type(g) ~= "table" or type(g.IsLocationBlocked) ~= "function" then
-    return function() return false end, false
+    if hasAutoDoors then
+      return function(x, y) return inAutoDoorZones(autoDoorZones, x, y) end, true, autoDoorZones
+    end
+    return function() return false end, false, autoDoorZones
   else
     local refId, refX, refY
     if stockId(anchorId) and finite(anchorX) and finite(anchorY) then
@@ -396,7 +479,10 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
       end
     end
     if not refId then
-      return function() return false end, false
+      if hasAutoDoors then
+        return function(x, y) return inAutoDoorZones(autoDoorZones, x, y) end, true, autoDoorZones
+      end
+      return function() return false end, false, autoDoorZones
     end
 
     local checkUnits = opts.checkUnits == true
@@ -414,7 +500,13 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
   end
 
   if not useL1 then
-    return rawFn, hasProbe
+    if hasAutoDoors then
+      return function(x, y)
+        if inAutoDoorZones(autoDoorZones, x, y) then return true end
+        return rawFn(x, y) == true
+      end, true, autoDoorZones
+    end
+    return rawFn, hasProbe, autoDoorZones
   end
 
   local csBucket = math.floor(cellSize + 0.5)
@@ -427,6 +519,9 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
   local l1Limit = resolveParam(self, opts, "seatNavL1Limit", opts.l1Limit, Part.L1_LIMIT)
 
   return function(x, y)
+    if hasAutoDoors and inAutoDoorZones(autoDoorZones, x, y) then
+      return true
+    end
     local gx = math.floor(x / cellSize + 0.5)
     local gy = math.floor(y / cellSize + 0.5)
     local lx, ly = gx * cellSize, gy * cellSize
@@ -450,7 +545,7 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
       return res
     end
     return rawFn(x, y) == true
-  end, hasProbe
+  end, hasProbe or hasAutoDoors, autoDoorZones
 end
 
 function Game:SeatNavResetCache()
@@ -475,7 +570,16 @@ function Game:SeatNavDomain(anchorIdOrXY, opts)
   local l2Limit = resolveParam(self, opts, "seatNavL2Limit", opts.l2Limit, Part.L2_LIMIT)
 
   local canCache = opts.noCache ~= true and opts.isBlocked == nil and opts.checkUnits ~= true and not relative
-  local probeFn, hasProbe = makeBlockedProbe(self, g, st, cs, anchorId, ax, ay, relative, opts)
+  local probeFn, hasProbe, autoDoorZones = makeBlockedProbe(self, g, st, cs, anchorId, ax, ay, relative, opts)
+  local doorSig = "0"
+  if #autoDoorZones > 0 then
+    local parts = {}
+    for i = 1, #autoDoorZones do
+      local z = autoDoorZones[i]
+      parts[i] = ("%s:%d,%d:%d"):format(tostring(z.id), math.floor(z.x + 0.5), math.floor(z.y + 0.5), math.floor(z.radius + 0.5))
+    end
+    doorSig = table.concat(parts, ";")
+  end
 
   -- Snap cacheable domain origins to the shared room lattice (qx*cs, qy*cs) so
   -- both L1 tile probes and L2 connected domains reuse across nearby anchors!
@@ -486,7 +590,7 @@ function Game:SeatNavDomain(anchorIdOrXY, opts)
 
   local l2Key
   if canCache then
-    l2Key = ("%d:%d:%d:%d:%d:%d:%s"):format(qx, qy, math.floor(cs), math.floor(maxRadius), maxCells, seedRings, hasProbe and "1" or "0")
+    l2Key = ("%d:%d:%d:%d:%d:%d:%s:%s"):format(qx, qy, math.floor(cs), math.floor(maxRadius), maxCells, seedRings, hasProbe and "1" or "0", doorSig)
     local hit = st.l2Map[l2Key]
     if hit then
       st.stats.l2Hits = st.stats.l2Hits + 1

@@ -9,6 +9,7 @@
 -- cleanly on completion, cancellation, room change, or free hero movement.
 
 local UiHelper = import("client/ui_helper.lua")
+local Fallback = import("gameplay/mp_api.lua").Fallback
 
 local RoomIntro = {
   UI_BLOCK = "H2TRoomIntro",
@@ -80,6 +81,7 @@ local function ensureState(st)
   st.played = st.played or 0
   st.banners = st.banners or 0
   st.errors = st.errors or 0
+  st.fallbacks = st.fallbacks or Fallback.newBucket()
   return st
 end
 
@@ -100,6 +102,7 @@ function RoomIntro.new()
     lastBanner = nil,
     errors = 0,
     lastError = nil,
+    fallbacks = Fallback.newBucket(),
   }
 end
 
@@ -171,9 +174,9 @@ local function cleanupTask(g, task, cancelled)
   if type(g) ~= "table" then return end
   local hero, heroId = currentHero(g, task.heroId)
   if heroId and exists(g, heroId) then
-    call(g, "SetAlpha", { Id = heroId, Fraction = 1.0, Duration = cancelled and 0.0 or 0.15 })
+    call(g, "SetAlpha", { Id = heroId, Fraction = 1.0, Duration = 0.0 })
     if hero and type(hero.AttachedLightId) == "number" and exists(g, hero.AttachedLightId) then
-      call(g, "SetAlpha", { Id = hero.AttachedLightId, Fraction = 1.0, Duration = cancelled and 0.0 or 0.15 })
+      call(g, "SetAlpha", { Id = hero.AttachedLightId, Fraction = 1.0, Duration = 0.0 })
     end
     if task.raisedZ then
       groundHeroZ(g, heroId)
@@ -185,24 +188,24 @@ local function cleanupTask(g, task, cancelled)
     end
   end
   if task.touchedColorGrade then
-    call(g, "AdjustColorGrading", { Name = "Off", Duration = cancelled and 0.1 or 0.25 })
+    call(g, "AdjustColorGrading", { Name = "Off", Duration = 0 })
     task.touchedColorGrade = false
   end
   if task.touchedBloom then
-    call(g, "AdjustFullscreenBloom", { Name = "Off", Duration = cancelled and 0.1 or 0.25 })
+    call(g, "AdjustFullscreenBloom", { Name = "Off", Duration = 0 })
     task.touchedBloom = false
   end
   if task.touchedRadialBlur then
-    call(g, "AdjustRadialBlurDistance", { Fraction = 0, Duration = 0.15 })
-    call(g, "AdjustRadialBlurStrength", { Fraction = 0, Duration = 0.15 })
+    call(g, "AdjustRadialBlurDistance", { Fraction = 0, Duration = 0 })
+    call(g, "AdjustRadialBlurStrength", { Fraction = 0, Duration = 0 })
     task.touchedRadialBlur = false
   end
   if cancelled or task.fadedOut then
-    call(g, "FadeIn", { Duration = 0.1 })
+    call(g, "FadeIn", { Duration = 0 })
     task.fadedOut = false
   end
   if cancelled and task.zoomEnd then
-    call(g, "AdjustZoom", { Fraction = task.zoomEnd, LerpTime = 0.2 })
+    call(g, "AdjustZoom", { Fraction = task.zoomEnd, LerpTime = 0 })
   end
   if task.hidCombatUi then
     task.hidCombatUi = false
@@ -300,7 +303,9 @@ local function startIntro(st, g, inst, intro, roomName, heroId)
 
   local retailFn = type(g) == "table" and type(intro.fn) == "string" and g[intro.fn] or nil
   if type(retailFn) ~= "function" then
-    call(g, "FadeIn", { Duration = 0.1 })
+    -- D136 S5: explicit fallback recording + atomic Duration = 0 visual reset.
+    Fallback.record(st.fallbacks, "room_intro_retail_fn_missing", "fn=" .. tostring(intro.fn))
+    call(g, "FadeIn", { Duration = 0 })
     st.played = st.played + 1
     return true
   end
@@ -308,19 +313,9 @@ local function startIntro(st, g, inst, intro, roomName, heroId)
   local runProxy, roomProxy, argsProxy, resolvedHeroId = RoomIntro.buildEntranceProxies(g, roomName, intro, heroId)
   if not resolvedHeroId then return false end
 
-  -- Temporarily ensure globals read directly by retail RoomEntrance* functions
-  -- (CurrentRun.IsDreamRun, CurrentRun.CurrentRoom.ZoomFraction) match snapshot.
-  local curRun = type(g.CurrentRun) == "table" and g.CurrentRun or nil
-  local savedDream = curRun and curRun.IsDreamRun
-  local curRoom = curRun and type(curRun.CurrentRoom) == "table" and curRun.CurrentRoom or nil
-  local savedZoom = curRoom and curRoom.ZoomFraction
-  local savedEncounter = curRoom and curRoom.Encounter
-  if curRun then curRun.IsDreamRun = intro.dream == true end
-  if curRoom then
-    if curRoom.ZoomFraction == nil then curRoom.ZoomFraction = roomProxy.ZoomFraction end
-    if curRoom.Encounter == nil then curRoom.Encounter = {} end
-  end
-
+  -- D136 S5: strict State -> Visual separation. Never mutate g.CurrentRun.IsDreamRun
+  -- or g.CurrentRun.CurrentRoom from the visual layer; retailFn receives read-only
+  -- runProxy / roomProxy / argsProxy exclusively.
   st.gen = st.gen + 1
   local task = {
     inst = inst,
@@ -333,13 +328,6 @@ local function startIntro(st, g, inst, intro, roomName, heroId)
     cleaned = false,
     ownedIds = {},
     soundIds = {},
-    restoreFn = function()
-      if curRun then curRun.IsDreamRun = savedDream end
-      if curRoom then
-        curRoom.ZoomFraction = savedZoom
-        curRoom.Encounter = savedEncounter
-      end
-    end,
   }
   st.active = task
   st.played = st.played + 1

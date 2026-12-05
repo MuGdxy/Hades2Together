@@ -22,6 +22,7 @@
 
 local Hooks = import("hack/hooks.lua")
 local UiHelper = import("client/ui_helper.lua")
+local Fallback = import("gameplay/mp_api.lua").Fallback
 
 local CutscenePlay = {
   HOOK_OWNER = "cutscenePlay",
@@ -86,6 +87,7 @@ function CutscenePlay.new()
     errors = 0,
     lastOp = nil,
     lastError = nil,
+    fallbacks = Fallback.newBucket(),
   }
 end
 
@@ -166,8 +168,13 @@ local function safeWait(g, task, dur, unmodified)
 end
 
 -- Resolves stock data for an "interstitial" cue.
-function CutscenePlay.resolveInterstitial(g, cue)
+-- D136 F2: never silently fall back to RunIntroData[1] when cue.tbl or key/idx
+-- is absent/unmatched; record an explicit fallback and return nil so the caller
+-- fails loudly instead of silently replaying the wrong interstitial.
+function CutscenePlay.resolveInterstitial(g, cue, st)
   if type(g) ~= "table" or type(cue) ~= "table" then return nil end
+  local bucket = type(st) == "table" and (st.fallbacks or Fallback.newBucket()) or nil
+  if type(st) == "table" then st.fallbacks = bucket end
   if cue.tbl == "RunIntroData" and type(g.RunIntroData) == "table" then
     if cue.idx and type(g.RunIntroData[cue.idx]) == "table" then return g.RunIntroData[cue.idx] end
     if cue.key then
@@ -175,17 +182,21 @@ function CutscenePlay.resolveInterstitial(g, cue)
         if type(entry) == "table" and entry.Header == cue.key then return entry end
       end
     end
-    return g.RunIntroData[1]
+    Fallback.record(bucket, "interstitial_entry_missing",
+      ("tbl=RunIntroData idx=%s key=%s"):format(tostring(cue.idx), tostring(cue.key)))
+    return nil
   elseif cue.tbl == "GameOutroData" and type(g.GameOutroData) == "table" then
     if cue.key and type(g.GameOutroData[cue.key]) == "table" then return g.GameOutroData[cue.key] end
+    Fallback.record(bucket, "interstitial_entry_missing", "tbl=GameOutroData key=" .. tostring(cue.key))
+    return nil
   elseif cue.tbl == "QuestData" and type(g.QuestData) == "table" then
     local q = cue.key and g.QuestData[cue.key]
     if type(q) == "table" and type(q.InterstitialData) == "table" then return q.InterstitialData end
+    Fallback.record(bucket, "interstitial_entry_missing", "tbl=QuestData key=" .. tostring(cue.key))
+    return nil
   end
-  -- Fallback: first RunIntroData entry if tbl omitted.
-  if type(g.RunIntroData) == "table" and type(g.RunIntroData[1]) == "table" then
-    return g.RunIntroData[1]
-  end
+  Fallback.record(bucket, "interstitial_tbl_missing",
+    ("tbl=%s key=%s"):format(tostring(cue.tbl), tostring(cue.key)))
   return nil
 end
 
@@ -260,10 +271,61 @@ local function runCleanupOnce(g, task)
   end
 end
 
+-- D136 S1: Single atomic visual-reset primitive shared across all 7 cutscene ops.
+-- Every visual restoration executes with Duration = 0 / LerpTime = 0 (never
+-- masking state transitions with 0.25/0.3/0.35s fade-ins or color-grade lerps).
+local function resetCutsceneVisuals(game, heroId, opts)
+  opts = opts or {}
+  if type(game.ScreenAnchors) == "table" then
+    for _, key in ipairs(opts.anchors or {}) do
+      if game.ScreenAnchors[key] ~= nil then
+        local anchor = game.ScreenAnchors[key]
+        if type(anchor) == "table" then
+          for _, id in ipairs(anchor) do destroyId(game, id) end
+        else
+          destroyId(game, anchor)
+        end
+        game.ScreenAnchors[key] = nil
+      end
+    end
+  end
+  if opts.stopSpeech and type(game.StopSpeech) == "function" then
+    pcall(game.StopSpeech, { Duration = 0 })
+  end
+  if opts.altHide then
+    call(game, "AltAspectRatioFramesHide")
+  end
+  if opts.colorGradeOff then
+    call(game, "AdjustColorGrading", { Name = "Off", Duration = 0 })
+  end
+  if opts.bloomOff then
+    call(game, "AdjustFullscreenBloom", { Name = "Off", Duration = 0 })
+  end
+  if heroId and opts.resetHeroVisual then
+    local white = type(game.Color) == "table" and game.Color.White or { 1, 1, 1, 1 }
+    call(game, "SetColor", { Id = heroId, Color = white, Duration = 0 })
+    call(game, "SetAlpha", { Id = heroId, Fraction = 1.0, Duration = 0 })
+    call(game, "SetAnimation", { DestinationId = heroId, Name = "MelinoeIdle" })
+  end
+  if heroId and opts.reattachCamera then
+    call(game, "PanCamera", { Id = heroId, Duration = 0, FromCurrentLocation = true })
+    call(game, "LockCamera", { Id = heroId, Duration = 0 })
+  elseif heroId and opts.lockCamera then
+    call(game, "LockCamera", { Id = heroId, Duration = 0 })
+  end
+  if heroId and opts.resetZoom then
+    call(game, "AdjustZoom", { Fraction = 1.0, LerpTime = 0 })
+  end
+  if opts.showCombatUi then
+    call(game, "ShowCombatUI", nil, {})
+  end
+  call(game, "FadeIn", { Duration = 0 })
+end
+
 -- ---------------------------------------------------------------- op players
 
-local function playInterstitial(g, cue, task)
-  local data = CutscenePlay.resolveInterstitial(g, cue)
+local function playInterstitial(g, cue, task, st)
+  local data = CutscenePlay.resolveInterstitial(g, cue, st)
   if not data then error("interstitial data not found for " .. tostring(cue.tbl) .. ":" .. tostring(cue.key), 0) end
   g.GameState = type(g.GameState) == "table" and g.GameState or {}
   g.GameState.TextLinesRecord = type(g.GameState.TextLinesRecord) == "table" and g.GameState.TextLinesRecord or {}
@@ -280,18 +342,16 @@ local function playInterstitial(g, cue, task)
     if type(game.killWaitUntilThreads) == "function" then
       pcall(game.killWaitUntilThreads, "InterstitialWaitForInput")
     end
-    if type(game.StopSpeech) == "function" then pcall(game.StopSpeech, { Duration = 0.2 }) end
-    if type(game.ScreenAnchors) == "table" and type(game.ScreenAnchors.Interstitial) == "table" then
-      for _, id in ipairs(game.ScreenAnchors.Interstitial) do destroyId(game, id) end
-      game.ScreenAnchors.Interstitial = nil
-    end
     call(game, "ResumeMusic")
     call(game, "ToggleCombatControl", { "AdvancedTooltip" }, true, "Interstitial")
     call(game, "RemoveInputBlock", { Name = "ShowingInterstitial" })
     call(game, "UnblockCombatUI", "ShowingInterstitial")
-    call(game, "ShowCombatUI", nil, {})
-    call(game, "AltAspectRatioFramesHide")
-    call(game, "FadeIn", { Duration = 0.35 })
+    resetCutsceneVisuals(game, nil, {
+      anchors = { "Interstitial" },
+      stopSpeech = true,
+      altHide = true,
+      showCombatUi = true,
+    })
   end
 
   if type(g.RunInterstitialPresentation) == "function" then
@@ -302,12 +362,13 @@ local function playInterstitial(g, cue, task)
       IgnoreAltAspectRatioFrames = cue.ignoreFrames == true,
     })
   else
-    safeWait(g, task, 0.05, false)
+    st.fallbacks = st.fallbacks or Fallback.newBucket()
+    Fallback.record(st.fallbacks, "cutscene_retail_fn_missing", "fn=RunInterstitialPresentation")
   end
   abortIfCancelled(task)
   -- Stock RunInterstitialPresentation ends with FadeOut(Black) because StartRoom
-  -- calls FadeIn later; on a guest StartRoom already finished, so fade back in!
-  call(g, "FadeIn", { Duration = 0.35 })
+  -- calls FadeIn later; atomically clear fade (Duration = 0) on completion.
+  call(g, "FadeIn", { Duration = 0 })
 end
 
 local function hasTarget(args)
@@ -324,7 +385,7 @@ end
 -- (D040 + D102): suppresses CleanupEnemies, DoomAppearancePresentation,
 -- EasyModeLevelUpPresentation, HadesSpeakingPresentation, RunEventsGeneric,
 -- and guards nil killer.ObjectId targets cleanly.
-local function playDeath(g, cue, task)
+local function playDeath(g, cue, task, st)
   local hero, heroId = currentHero(g)
   g.ScreenAnchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors or {}
   g.CurrentRun = type(g.CurrentRun) == "table" and g.CurrentRun or {}
@@ -333,7 +394,6 @@ local function playDeath(g, cue, task)
   g.MapState = type(g.MapState) == "table" and g.MapState or {}
   g.SessionMapState = type(g.SessionMapState) == "table" and g.SessionMapState or {}
   g.AudioState = type(g.AudioState) == "table" and g.AudioState or {}
-  local white = type(g.Color) == "table" and g.Color.White or { 1, 1, 1, 1 }
 
   local run, room, gs, ms = g.CurrentRun, g.CurrentRun.CurrentRoom, g.GameState, g.MapState
   local savedRun = {
@@ -391,15 +451,6 @@ local function playDeath(g, cue, task)
   task.keepAfterDone = true -- keep DeathBacking cleanly until room transitions or barrier clears
   task.cleanup = function(game)
     restoreGlobals()
-    if type(game.ScreenAnchors) == "table" then
-      for _, key in ipairs({ "DeathBacking", "DeathBackground", "DeathFxBack", "DeathFxFront", "Transition" }) do
-        if game.ScreenAnchors[key] ~= nil then
-          destroyId(game, game.ScreenAnchors[key])
-          game.ScreenAnchors[key] = nil
-        end
-      end
-    end
-    if type(game.StopSpeech) == "function" then pcall(game.StopSpeech, { Duration = 0.1 }) end
     if heroId then
       call(game, "RemoveFromGroup", { Id = heroId, Name = "Combat_Menu" })
       call(game, "AddToGroup", { Id = heroId, Name = "Standing", DrawGroup = true })
@@ -407,16 +458,17 @@ local function playDeath(g, cue, task)
       call(game, "SetThingProperty", { Property = "Grip", Value = "Default", DestinationId = heroId })
       call(game, "SetThingProperty", { Property = "AllowAnyFire", Value = true, DestinationId = heroId, DataValue = false })
       call(game, "SetThingProperty", { Property = "AddColor", Value = "false", DestinationId = heroId })
-      call(game, "SetColor", { Id = heroId, Color = white, Duration = 0.0 })
-      call(game, "SetAlpha", { Id = heroId, Fraction = 1.0, Duration = 0.0 })
-      call(game, "SetAnimation", { DestinationId = heroId, Name = "MelinoeIdle" })
     end
     call(game, "SetConfigOption", { Name = "UseOcclusion", Value = true })
     call(game, "UnlockCameraMotion", "DeathPresentation")
     call(game, "ToggleCombatControl", game.CombatControlsDefaults or COMBAT_KEYS, true, "DeathPresentation")
     call(game, "UnblockCombatUI", "Death")
-    call(game, "ShowCombatUI", nil, {})
-    call(game, "FadeIn", { Duration = 0.25 })
+    resetCutsceneVisuals(game, heroId, {
+      anchors = { "DeathBacking", "DeathBackground", "DeathFxBack", "DeathFxFront", "Transition" },
+      stopSpeech = true,
+      resetHeroVisual = true,
+      showCombatUi = true,
+    })
   end
 
   if type(g.DeathPresentation) == "function" then
@@ -461,7 +513,8 @@ local function playDeath(g, cue, task)
       error(err, 0)
     end
   else
-    safeWait(g, task, 0.05, false)
+    st.fallbacks = st.fallbacks or Fallback.newBucket()
+    Fallback.record(st.fallbacks, "cutscene_retail_fn_missing", "fn=DeathPresentation")
   end
   abortIfCancelled(task)
   restoreGlobals()
@@ -477,7 +530,7 @@ local function makeHubCleanup(g, heroId, initialSpeed)
       pcall(game.notifyExistingWaiters, "ReattachCameraOnInput")
     end
     if type(game.AudioState) == "table" and game.AudioState.RespawnSoundId then
-      call(game, "StopSound", { Id = game.AudioState.RespawnSoundId, Duration = 0.25 })
+      call(game, "StopSound", { Id = game.AudioState.RespawnSoundId, Duration = 0 })
       game.AudioState.RespawnSoundId = nil
     end
     local _, curHeroId = currentHero(game)
@@ -487,29 +540,15 @@ local function makeHubCleanup(g, heroId, initialSpeed)
         call(game, "SetUnitProperty", { Property = "Speed", Value = initialSpeed, DestinationId = hid })
       end
       call(game, "SetUnitProperty", { Property = "CollideWithObstacles", Value = true, DestinationId = hid })
-      call(game, "SetColor", { Id = hid, Color = { 1, 1, 1, 1 }, Duration = 0.0 })
-      call(game, "SetAlpha", { Id = hid, Fraction = 1.0, Duration = 0.0 })
-      call(game, "SetAnimation", { DestinationId = hid, Name = "MelinoeIdle" })
-      call(game, "PanCamera", { Id = hid, Duration = 0.5, FromCurrentLocation = true })
-      call(game, "LockCamera", { Id = hid, Duration = 0.5 })
-    end
-    if type(game.ScreenAnchors) == "table" then
-      for _, key in ipairs({ "DeathBacking", "DeathBackground", "DeathFxBack", "DeathFxFront", "Transition" }) do
-        if game.ScreenAnchors[key] ~= nil then
-          destroyId(game, game.ScreenAnchors[key])
-          game.ScreenAnchors[key] = nil
-        end
-      end
     end
     if type(game.GetIds) == "function" then
       local okD, dimmerIds = pcall(game.GetIds, { Name = "TentIntroDimmer_01" })
       if okD and type(dimmerIds) == "table" then
-        local dur = (task and task.cancelled) and 0 or 0.3
-        call(game, "SetAlpha", { Ids = dimmerIds, Fraction = 0, Duration = dur })
+        call(game, "SetAlpha", { Ids = dimmerIds, Fraction = 0, Duration = 0 })
       end
     end
     if task and type(task.fadedIds) == "table" and #task.fadedIds > 0 then
-      call(game, "SetAlpha", { Ids = task.fadedIds, Fraction = 1, Duration = 0.3 })
+      call(game, "SetAlpha", { Ids = task.fadedIds, Fraction = 1, Duration = 0 })
       task.fadedIds = {}
     end
     local hub = type(game.CurrentHubRoom) == "table" and game.CurrentHubRoom or nil
@@ -521,28 +560,39 @@ local function makeHubCleanup(g, heroId, initialSpeed)
       end
       if clamps then call(game, "SetCameraClamp", { Ids = clamps, SoftClamp = hub.SoftClamp }) end
     end
-    call(game, "AdjustColorGrading", { Name = "Off", Duration = 0.3 })
-    call(game, "AdjustFullscreenBloom", { Name = "Off", Duration = 0.3 })
     call(game, "UnzeroMouseTether", "DeathPresentation")
     call(game, "RemoveInputBlock", { Name = "DeathWalkBlock" })
     call(game, "ToggleCombatControl", game.CombatControlsDefaults or COMBAT_KEYS, true, "DeathLoopStart")
     lockLocalMovement(game, false)
-    call(game, "ShowCombatUI", nil, {})
-    call(game, "FadeIn", { Duration = 0.3 })
+    resetCutsceneVisuals(game, hid, {
+      anchors = { "DeathBacking", "DeathBackground", "DeathFxBack", "DeathFxFront", "Transition" },
+      resetHeroVisual = true,
+      reattachCamera = true,
+      colorGradeOff = true,
+      bloomOff = true,
+      showCombatUi = true,
+    })
   end
 end
 
-local function readInitialSpeed(g, heroId)
+-- D136 F1: read stock hero Speed from engine/HeroData; never silently return 540.
+local function readInitialSpeed(g, heroId, st)
   if heroId and type(g.GetUnitDataValue) == "function" then
     local ok, sp = pcall(g.GetUnitDataValue, { Id = heroId, Property = "Speed" })
     if ok and type(sp) == "number" and sp > 0 then return sp end
   end
-  return 540
+  if type(g.HeroData) == "table" and type(g.HeroData.Speed) == "number" and g.HeroData.Speed > 0 then
+    return g.HeroData.Speed
+  end
+  local bucket = type(st) == "table" and (st.fallbacks or Fallback.newBucket()) or nil
+  if type(st) == "table" then st.fallbacks = bucket end
+  Fallback.record(bucket, "hero_speed_missing", "heroId=" .. tostring(heroId))
+  return nil
 end
 
-local function playHubRespawn(g, cue, task)
+local function playHubRespawn(g, cue, task, st)
   local _, heroId = currentHero(g)
-  local initialSpeed = readInitialSpeed(g, heroId)
+  local initialSpeed = readInitialSpeed(g, heroId, st)
   task.cleanup = makeHubCleanup(g, heroId, initialSpeed)
   lockLocalMovement(g, true)
   local fnName = cue.op == "hub_post_credits" and "HubPostCreditsStartPresentation" or "StartDeathLoopPresentation"
@@ -554,25 +604,28 @@ local function playHubRespawn(g, cue, task)
       retail(g.CurrentRun)
     end
   else
-    safeWait(g, task, 0.05, false)
+    st.fallbacks = st.fallbacks or Fallback.newBucket()
+    Fallback.record(st.fallbacks, "cutscene_retail_fn_missing", "fn=" .. tostring(fnName))
   end
   abortIfCancelled(task)
-  -- Restore local movement & camera cleanly after respawn presentation finishes.
+  -- Restore local movement & camera atomically after respawn presentation finishes.
   lockLocalMovement(g, false)
   if heroId then
-    call(g, "SetUnitProperty", { Property = "Speed", Value = initialSpeed, DestinationId = heroId })
+    if type(initialSpeed) == "number" and initialSpeed > 0 then
+      call(g, "SetUnitProperty", { Property = "Speed", Value = initialSpeed, DestinationId = heroId })
+    end
     call(g, "SetUnitProperty", { Property = "CollideWithObstacles", Value = true, DestinationId = heroId })
-    call(g, "PanCamera", { Id = heroId, Duration = 0.8, FromCurrentLocation = true })
-    call(g, "LockCamera", { Id = heroId, Duration = 0.8 })
   end
   call(g, "RemoveInputBlock", { Name = "DeathWalkBlock" })
   call(g, "UnzeroMouseTether", "DeathPresentation")
   call(g, "ToggleCombatControl", g.CombatControlsDefaults or COMBAT_KEYS, true, "DeathLoopStart")
-  call(g, "ShowCombatUI", nil, {})
-  call(g, "FadeIn", { Duration = 0.3 })
+  resetCutsceneVisuals(g, heroId, {
+    reattachCamera = true,
+    showCombatUi = true,
+  })
 end
 
-local function playBiomeMap(g, cue, task)
+local function playBiomeMap(g, cue, task, st)
   local args = CutscenePlay.resolveBiomeMap(g, cue)
   if not args then error("biome_map args not found for " .. tostring(cue.key or cue.biomeStart), 0) end
   local _, heroId = currentHero(g)
@@ -590,70 +643,65 @@ local function playBiomeMap(g, cue, task)
 
   task.cleanup = function(game)
     if run then run.ShrineBountiesCompleted = savedBounties end
-    if type(game.ScreenAnchors) == "table" and game.ScreenAnchors.Transition ~= nil then
-      destroyId(game, game.ScreenAnchors.Transition)
-      game.ScreenAnchors.Transition = nil
-    end
-    if type(game.StopSpeech) == "function" then pcall(game.StopSpeech, { Duration = 0.1 }) end
     call(game, "RemoveInputBlock", { Name = "BiomeMapPresentation" })
-    if heroId then
-      call(game, "LockCamera", { Id = heroId, Duration = 0 })
-      call(game, "AdjustZoom", { Fraction = 1.0, LerpTime = 0 })
-    end
-    call(game, "FadeIn", { Duration = 0.3 })
+    resetCutsceneVisuals(game, heroId, {
+      anchors = { "Transition" },
+      stopSpeech = true,
+      lockCamera = true,
+      resetZoom = true,
+    })
   end
 
   if type(g.BiomeMapPresentation) == "function" then
     g.BiomeMapPresentation({}, args, {})
   else
-    safeWait(g, task, 0.05, false)
+    st.fallbacks = st.fallbacks or Fallback.newBucket()
+    Fallback.record(st.fallbacks, "cutscene_retail_fn_missing", "fn=BiomeMapPresentation")
   end
   abortIfCancelled(task)
   -- Destroy biome map obstacles cleanly on completion (in case we remain in room).
   runCleanupOnce(g, task)
 end
 
-local function playRestoration(g, cue, task)
+local function playRestoration(g, cue, task, st)
   g.ScreenAnchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors or {}
   task.cleanup = function(game)
-    if type(game.ScreenAnchors) == "table" and game.ScreenAnchors.Transition ~= nil then
-      destroyId(game, game.ScreenAnchors.Transition)
-      game.ScreenAnchors.Transition = nil
-    end
-    call(game, "AltAspectRatioFramesHide")
-    call(game, "AdjustColorGrading", { Name = "Off", Duration = 0.35 })
-    call(game, "AdjustFullscreenBloom", { Name = "Off", Duration = 0.35 })
-    call(game, "FadeIn", { Duration = 0.35 })
+    resetCutsceneVisuals(game, nil, {
+      anchors = { "Transition" },
+      altHide = true,
+      colorGradeOff = true,
+      bloomOff = true,
+    })
   end
   if type(g.DeathAreaRestorationIllustrationPresentation) == "function" then
     g.DeathAreaRestorationIllustrationPresentation()
   else
-    safeWait(g, task, 0.05, true)
+    st.fallbacks = st.fallbacks or Fallback.newBucket()
+    Fallback.record(st.fallbacks, "cutscene_retail_fn_missing", "fn=DeathAreaRestorationIllustrationPresentation")
   end
   abortIfCancelled(task)
   runCleanupOnce(g, task)
 end
 
-local function playFlashbackMemory(g, cue, task)
+local function playFlashbackMemory(g, cue, task, st)
   g.ScreenAnchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors or {}
   g.AudioState = type(g.AudioState) == "table" and g.AudioState or {}
   task.cleanup = function(game)
-    if type(game.ScreenAnchors) == "table" and game.ScreenAnchors.Transition ~= nil then
-      destroyId(game, game.ScreenAnchors.Transition)
-      game.ScreenAnchors.Transition = nil
-    end
-    if type(game.StopSpeech) == "function" then pcall(game.StopSpeech, { Duration = 0.2 }) end
-    call(game, "AltAspectRatioFramesHide")
-    call(game, "AdjustFullscreenBloom", { Name = "Off", Duration = 0.2 })
-    call(game, "AdjustColorGrading", { Name = "Off", Duration = 0.2 })
     call(game, "RemoveInputBlock", { Name = "Flashback03MemoryPresentation" })
-    call(game, "FadeIn", { Duration = 0.35 })
+    resetCutsceneVisuals(game, nil, {
+      anchors = { "Transition" },
+      stopSpeech = true,
+      altHide = true,
+      colorGradeOff = true,
+      bloomOff = true,
+    })
   end
   call(g, "AltAspectRatioFramesShow")
   if type(g.ShowMemorySequence) == "function" then
     g.ShowMemorySequence()
   else
-    safeWait(g, task, 0.05, true)
+    st.fallbacks = st.fallbacks or Fallback.newBucket()
+    Fallback.record(st.fallbacks, "cutscene_retail_fn_missing", "fn=ShowMemorySequence")
   end
   abortIfCancelled(task)
   runCleanupOnce(g, task)
@@ -792,7 +840,7 @@ local function startCue(st, g, cut, sendCutscene)
   local function runner()
     local co = coroutine.running()
     if co then st.tasks[co] = task end
-    local ok, err = pcall(player, g, cue, task)
+    local ok, err = pcall(player, g, cue, task, st)
     finishTask(st, g, task, ok, err, sendCutscene)
   end
 

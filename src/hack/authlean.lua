@@ -13,8 +13,22 @@
 --                    unhook via empty spec list).
 
 local AuthSink = import("hack/auth_sink.lua")
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
+local Fallback = import("gameplay/mp_api.lua").Fallback
 local PresentationEffects = import("gameplay/presentation_effects.lua")
 local Session = import("protocol/session.lua")
+
+local function resolveOverlookTimeout(policy)
+  local key = (type(policy) == "table" and policy.timeoutKey) or "authleanOverlookTimeoutSec"
+  local cfgTable = (type(config) == "table" and config) or Config
+  if Config and type(Config.resolve) == "function" then
+    local val = Config.resolve(cfgTable, key, type(policy) == "table" and policy.timeout or nil)
+    if type(val) == "number" and val > 0 then return val end
+  end
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  return (type(spec) == "table" and spec.default) or 1.0
+end
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -30,6 +44,7 @@ table.sort(SORTED_WAIT_NAMES)
 
 local OVERLOOK_EVENT = "H2TAuthleanOverlookEnd"
 Part.OVERLOOK_EVENT = OVERLOOK_EVENT
+Part.DEFAULT_OVERLOOK_TIMEOUT = resolveOverlookTimeout(WAIT_POLICIES.WaitForEndOverlookAdvancedInput)
 
 local function notifyOverlookEnd(g)
   if type(g) == "table" and type(g.notifyExistingWaiters) == "function" then
@@ -79,12 +94,16 @@ function Game:AuthleanWaitEvent(name, policy, nextFn, ...)
 
   if policy.kind == "overlook_wait" then
     -- WaitForEndOverlookAdvancedInput(room, overlookData, returnFunction):
-    -- B15: wait on waitUntil(OVERLOOK_EVENT) woken by EndOverlookAdvanced or a
-    -- single D079 timeout thread (zero busy-polling).
+    -- D122/D136 S6 closed-source necessity: retail HubPresentation.lua:4824
+    -- blocks on local NotifyOnControlPressed before calling returnFunction
+    -- (EndOverlookAdvanced clears MapState.InOverlookAdvanced and releases
+    -- Overlook input blocks). Headless authority wakes on waitUntil(OVERLOOK_EVENT)
+    -- via EndOverlookAdvanced or bounded Config.SCHEMA.authleanOverlookTimeoutSec.
     local room, overlookData, returnFunction = ...
-    local timeout = policy.timeout or 1.0
+    local timeout = resolveOverlookTimeout(policy)
     if type(g.MapState) == "table" and g.MapState.InOverlookAdvanced then
       if type(g.waitUntil) == "function" and type(g.notifyExistingWaiters) == "function" then
+        st.overlookWaitMode = "event"
         local done = false
         if type(g.thread) == "function" and type(g.wait) == "function" then
           g.thread(function()
@@ -100,6 +119,10 @@ function Game:AuthleanWaitEvent(name, policy, nextFn, ...)
         end
         done = true
       elseif type(g.wait) == "function" then
+        st.overlookWaitMode = "poll_fallback"
+        st.fallbacks = st.fallbacks or Fallback.newBucket()
+        Fallback.record(st.fallbacks, "authlean_overlook_wait_poll_fallback",
+          "timeout=" .. tostring(timeout), rom and rom.log and rom.log.warning)
         g.wait(timeout)
       end
     end
@@ -112,16 +135,6 @@ function Game:AuthleanWaitEvent(name, policy, nextFn, ...)
   end
 
   if policy.kind == "noop" then
-    return nil
-  end
-
-  if policy.kind == "fade_wait" then
-    -- FullScreenFadeOutAnimation: skips ScreenAnchors.Transition +
-    -- NotifyOnAnimationTimeRemaining while preserving the 0.05s buffer wait.
-    local dur = policy.duration or 0.05
-    if dur > 0 and type(g.wait) == "function" then
-      g.wait(dur)
-    end
     return nil
   end
 

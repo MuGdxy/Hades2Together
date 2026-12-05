@@ -238,9 +238,9 @@ test("on-screen text in src comes from the text table or player names", function
   local expected = {
     -- Exit prompt: header/timer/votes lines and stock Confirm/Cancel button labels (Text.get).
     ["client/exit_prompt.lua"] = { RawText = 2 },
-    -- The dialogue view: multi-seat vote overlay, watcher wait hint, gather prompt, and
-    -- minimal mock fallback lines (all from Text.get or stock dlg.raw; plus IgnoreRawText field).
-    ["client/dialogue_view.lua"] = { RawText = 6 },
+    -- The dialogue view: multi-seat vote overlay, watcher wait hint, gather prompt
+    -- (all from Text.get; plus IgnoreRawText field; mock UI removed under D136 A4).
+    ["client/dialogue_view.lua"] = { RawText = 4 },
     -- Run clear multi-seat status/timer overlay & waiting banner, cutscene waiting overlay,
     -- downed notice, and seat nameplates (B2/B7/B8 retired all hand-drawn RawText sites).
     ["client/run_clear_view.lua"] = { RawText = 1 },

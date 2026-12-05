@@ -20,6 +20,8 @@
 local Cutscene = import("authority/cutscene.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
+local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
 local Util = import("hack/game_util.lua")
 local roomInstance = Util.roomInstance
 
@@ -441,8 +443,15 @@ function Game:WaitCutsceneBarrier(id)
     return nil
   end
   local st = self:CutsceneState()
+  local useWaitUntil = type(g.waitUntil) == "function"
+  st.waitMode = useWaitUntil and "event" or "poll_fallback"
+  if not useWaitUntil and st.active and st.id == id then
+    self.fallbacks = self.fallbacks or Fallback.newBucket()
+    Fallback.record(self.fallbacks, "cutscene_barrier_wait_poll_fallback", "id=" .. tostring(id),
+      rom and rom.log and rom.log.warning)
+  end
   while st.active and st.id == id do
-    if type(g.waitUntil) == "function" then
+    if useWaitUntil then
       g.waitUntil(Part.NOTIFY_DONE .. "#" .. tostring(id))
     else
       g.wait(0.05, Part.BLOCK_NAME)
@@ -554,10 +563,20 @@ local function waitBarrier(self, g, includeIntro)
   local co, main = coroutine.running()
   if not co or main or type(g) ~= "table" or type(g.wait) ~= "function" then return end
   if self.cutsceneIntroThreads and (self.cutsceneIntroThreads[co] or 0) > 0 then return end
+  local useWaitUntil = type(g.waitUntil) == "function"
+  local st = self.cutsceneBarrier
+  if type(st) == "table" then st.aiWaitMode = useWaitUntil and "event" or "poll_fallback" end
+  local recordedFallback = false
   while (includeIntro and (self.cutsceneHoldingIntro or 0) > 0) or self:CutsceneBarrierActive() do
-    if type(g.waitUntil) == "function" then
+    if useWaitUntil then
       g.waitUntil(Part.NOTIFY_DONE)
     else
+      if not recordedFallback then
+        recordedFallback = true
+        self.fallbacks = self.fallbacks or Fallback.newBucket()
+        Fallback.record(self.fallbacks, "cutscene_ai_wait_poll_fallback",
+          "intro=" .. tostring(includeIntro == true), rom and rom.log and rom.log.warning)
+      end
       g.wait(0.05)
     end
   end

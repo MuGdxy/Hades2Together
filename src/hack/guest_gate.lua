@@ -27,6 +27,8 @@
 -- hack/guest_gate_status.lua (config.diagnostics).
 
 local Hooks = import("hack/hooks.lua")
+local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
 local SeatContext = import("hack/seat_context.lua")
 local Migrate = import("migrate.lua")
 
@@ -243,7 +245,8 @@ function Gate.new()
     mode = "view", modes = { ["local"] = 0, view = 0 }, localPassed = 0,
     viewProjectiles = {}, spawningViewProjectile = false, viewProjTriggersSkipped = 0,
     viewObstacleIds = {}, viewTriggersSkipped = 0,
-    nativeHeroIds = {}, nativeHeroTriggersSkipped = 0 }
+    nativeHeroIds = {}, nativeHeroTriggersSkipped = 0,
+    lastSpawnSource = "none", fallbacks = Fallback.newBucket() }
 end
 
 -- A state made by an earlier release (hot reload) lacks the newer fields:
@@ -307,24 +310,58 @@ local function heroGuard(state, g, record)
   if hero and record then state.heroHp, state.heroId = hero.Health, hero.ObjectId end
 end
 
-local function camera(state, g, run, room, roomData)
+-- Phase 1 (State): deterministic hero entrance placement with explicit spawnSource
+-- tracking and D136 F3 fallback recording whenever own_hero coords are absent.
+local function placeHeroAtEntrance(state, g, hero, room, hub)
+  local spawn = state.followSpawn
+  state.followSpawn = nil
+  state.fallbacks = state.fallbacks or Fallback.newBucket()
+  local reportFn = state.report
+  if type(spawn) == "table" and type(spawn.x) == "number" and type(spawn.y) == "number" then
+    local source = type(spawn.source) == "string" and spawn.source or "own_hero"
+    state.lastSpawnSource = source
+    if source ~= "own_hero" then
+      Fallback.record(state.fallbacks, "guest_start_spawn_" .. source,
+        ("room=%s x=%.1f y=%.1f"):format(tostring(room and room.Name), spawn.x, spawn.y), reportFn)
+    end
+    call(state, g, "Teleport", { Id = hero.ObjectId, OffsetX = spawn.x, OffsetY = spawn.y })
+    return source
+  end
+  if not hub and room.HeroStartPoint ~= nil then
+    state.lastSpawnSource = "room_hero_start_point"
+    Fallback.record(state.fallbacks, "guest_start_spawn_room_hero_start_point",
+      ("room=%s point=%s"):format(tostring(room.Name), tostring(room.HeroStartPoint)), reportFn)
+    call(state, g, "Teleport", { Id = hero.ObjectId, DestinationId = room.HeroStartPoint, OnlyIfDestinationExits = true })
+    return "room_hero_start_point"
+  end
+  state.lastSpawnSource = "none"
+  if not hub then
+    Fallback.record(state.fallbacks, "guest_start_spawn_missing",
+      "room=" .. tostring(room and room.Name), reportFn)
+  end
+  return "none"
+end
+
+-- Phase 2 (Pure Visual Projection = f(State), D136 A1 & S2):
+-- Applies room art, camera clamps/lock/zoom, HUD visibility, and atomic
+-- FadeIn(Duration=0) strictly as a read-only visual projection of the already
+-- initialized room state (zero FadeOut(Black, 0) sandwich, zero state writes).
+local function projectRoomVisuals(state, g, run, room, roomData, hero, hub)
+  if state.skipVisuals == true then return end
+  if not hub then call(state, g, "SetupRoomArt", run, room) end
   call(state, g, "SetConfigOption", { Name = "FullscreenEffectGroup", Value = roomData.FullscreenEffectGroup or "Vignette" })
   if not roomData.IgnoreClamps then
     local clamps = roomData.CameraClamps or call(state, g, "GetDefaultClampIds")
     if clamps then call(state, g, "SetCameraClamp", { Ids = clamps, SoftClamp = roomData.SoftClamp }) end
   end
-  local hero = SeatContext.taskHero(g)
-  -- Place the local hero directly at the authority's exact entrance position
-  -- carried from the triggering snap2 (zero guessing, zero deferred black screen).
-  local spawn = state.followSpawn
-  state.followSpawn = nil
-  if type(spawn) == "table" and type(spawn.x) == "number" and type(spawn.y) == "number" then
-    call(state, g, "Teleport", { Id = hero.ObjectId, OffsetX = spawn.x, OffsetY = spawn.y })
-  elseif room.HeroStartPoint ~= nil then
-    call(state, g, "Teleport", { Id = hero.ObjectId, DestinationId = room.HeroStartPoint, OnlyIfDestinationExits = true })
+  if hero and hero.ObjectId ~= nil then
+    call(state, g, "LockCamera", { Id = hero.ObjectId, Duration = 0 })
   end
-  call(state, g, "LockCamera", { Id = hero.ObjectId, Duration = 0 })
   call(state, g, "AdjustZoom", { Fraction = roomData.ZoomFraction or 1.0 })
+  if not hub and type(g.MapState) == "table" and type(g.MapState.CombatUIHide) == "table" then
+    for k in pairs(g.MapState.CombatUIHide) do g.MapState.CombatUIHide[k] = nil end
+  end
+  call(state, g, "ShowCombatUI", nil, {})
   call(state, g, "FadeIn", { Duration = 0.0 })
 end
 
@@ -374,8 +411,16 @@ local function stashSafeTraits(g)
   return previous, #kept > 0 and kept or nil
 end
 
--- The StartRoom of a guest: only the sections of the stock StartRoom
--- (RoomLogic.lua:1067-1342) docs/guest-view.md lists as kept.
+-- Phase 1 (Room State Initialization) + Phase 2 (Unidirectional Visual Projection)
+-- for a guest room load (D136 A1 & S2).
+--
+-- D122 Necessity Statement:
+--   Closed-source Hades II's OnAnyLoad calls retail StartRoom (RoomLogic.lua:1067)
+--   directly. On a guest view client, retail StartRoom would start local encounters,
+--   spawn enemies/rewards, mutate run history/RNG, unlock exits, and write saves
+--   (violating D040). GuestGate therefore runs the deterministic non-gameplay state
+--   setup subset of retail StartRoom first, then invokes projectRoomVisuals as a
+--   strictly unidirectional Visual = f(State) pass with zero FadeOut(0) sandwich.
 -- hub: the HubRoomData record when the load took the hub path.
 function Gate.startRoom(state, g, run, room, hub)
   state.startRoom = state.startRoom + 1
@@ -385,10 +430,11 @@ function Gate.startRoom(state, g, run, room, hub)
   if not state.firstStartRoomSeq then state.firstStartRoomSeq = seq end
   room = room or {}
   local roomData = hub or (g.RoomData and g.RoomData[room.Name]) or room
+
+  -- ---- Phase 1: Room State Initialization (zero visual fade calls) ----
   if not hub then
     -- D096: guests skip retail StartOver (DeathLoopLogic.lua:570-571), so
-    -- clear any leftover hub room and dead-hero flag before SetupHeroObject
-    -- and ShowCombatUI / ShowTraitUI run.
+    -- clear any leftover hub room and dead-hero flag before SetupHeroObject.
     g.CurrentHubRoom = nil
     g.PreviousDeathAreaRoom = nil
     if type(run) == "table" and run.SpellCharge == nil then run.SpellCharge = 0 end
@@ -438,9 +484,7 @@ function Gate.startRoom(state, g, run, room, hub)
       call(state, g, "LoadSpawnPackages", encounter)
     end
   end
-  call(state, g, "FadeOut", { Color = g.Color and g.Color.Black or { 0, 0, 0, 1 }, Duration = 0 })
-  if not hub then call(state, g, "SetupRoomArt", run, room) end
-  camera(state, g, run, hub and {} or room, roomData)
+  placeHeroAtEntrance(state, g, hero, hub and {} or room, hub)
   -- Engine input blocks survive LoadMap (reset.lua:145); clear any stale
   -- block from a previous room/hub/presentation before handing control to Own.
   call(state, g, "RemoveInputBlock", { All = true })
@@ -448,10 +492,6 @@ function Gate.startRoom(state, g, run, room, hub)
   call(state, g, "UpdateWeaponMana")
   call(state, g, "RefillMana")
   call(state, g, "ToggleCombatControl", g.CombatControlsDefaults, true, roomData.Name or name)
-  if not hub and type(g.MapState) == "table" and type(g.MapState.CombatUIHide) == "table" then
-    for k in pairs(g.MapState.CombatUIHide) do g.MapState.CombatUIHide[k] = nil end
-  end
-  call(state, g, "ShowCombatUI", nil, {})
   if not hub then call(state, g, "CheckDashOverride", room) end
   -- Nothing local stays registered (set up before the gate, or by a stock
   -- helper above).
@@ -484,6 +524,9 @@ function Gate.startRoom(state, g, run, room, hub)
     state.startError = nil
     event(state, "GuestStartRoom done")
   end
+
+  -- ---- Phase 2: Pure Visual Projection (Visual = f(State), zero state feedback) ----
+  projectRoomVisuals(state, g, run, hub and {} or room, roomData, hero, hub)
 end
 
 local function count(state, name)
@@ -1243,7 +1286,7 @@ function Gate.follow(state, g, name, now, spawnPos)
   local token = state.follows
   state.followToken, state.followRoom, state.followTraits = token, room, keptTraits
   state.followSpawn = (type(spawnPos) == "table" and type(spawnPos.x) == "number" and type(spawnPos.y) == "number")
-    and { x = spawnPos.x, y = spawnPos.y } or nil
+    and { x = spawnPos.x, y = spawnPos.y, source = type(spawnPos.source) == "string" and spawnPos.source or "own_hero" } or nil
   state.followStartedAt = type(now) == "number" and now or nil
   event(state, "follow LoadMap " .. name)
   run.CurrentRoom = room

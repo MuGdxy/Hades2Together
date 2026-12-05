@@ -38,7 +38,7 @@ end
 local AgentBridge = {
   OBSERVE_PERIOD = schemaDefault("agentObservePeriodSec", 0.10),          -- ~10 Hz observation export
   INPUT_PERIOD = 0.04,                                                    -- ~25 Hz input & RPC polling
-  EXTERNAL_IDLE_GRACE_SEC = 8.0,                                          -- seconds after last external agy activity before modal fallback resumes
+  EXTERNAL_IDLE_GRACE_SEC = schemaDefault("agentExternalIdleGraceSec", 8.0), -- seconds after last external agy activity before modal fallback resumes
   MAX_EVENTS = 32,
   VIEWPORT_HALF_W = schemaDefault("agentViewportHalfW", 1050),
   VIEWPORT_HALF_H = schemaDefault("agentViewportHalfH", 650),
@@ -351,7 +351,7 @@ function AgentBridge.new(opts)
     explicitObservePeriod = tonumber(opts.observePeriod),
     observePeriod = resolveCfg(cfgTable, "agentObservePeriodSec", tonumber(opts.observePeriod), AgentBridge.OBSERVE_PERIOD),
     inputPeriod = tonumber(opts.inputPeriod) or AgentBridge.INPUT_PERIOD,
-    idleGraceSec = tonumber(opts.idleGraceSec) or AgentBridge.EXTERNAL_IDLE_GRACE_SEC,
+    idleGraceSec = resolveCfg(cfgTable, "agentExternalIdleGraceSec", tonumber(opts.idleGraceSec), AgentBridge.EXTERNAL_IDLE_GRACE_SEC),
     viewportHalfW = resolveCfg(cfgTable, "agentViewportHalfW", tonumber(opts.viewportHalfW), AgentBridge.VIEWPORT_HALF_W),
     viewportHalfH = resolveCfg(cfgTable, "agentViewportHalfH", tonumber(opts.viewportHalfH), AgentBridge.VIEWPORT_HALF_H),
     nearInteractableDistPx = resolveCfg(cfgTable, "agentNearInteractableDistPx", tonumber(opts.nearInteractableDistPx), AgentBridge.NEAR_INTERACTABLE_DIST_PX),

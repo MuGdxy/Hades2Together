@@ -82,9 +82,8 @@ return {
   -- and therefore run their retail Lua directly without entries here.
   waitPolicies = {
     FullScreenFadeOutAnimation = {
-      kind = "fade_wait",
-      duration = 0.05,
-      reason = "skips ScreenAnchors.Transition + NotifyOnAnimationTimeRemaining; preserves 0.05s buffer wait",
+      kind = "noop",
+      reason = "D136 S6: pure-visual screen wipe (RoomPresentation.lua:635-655) with zero gameplay writes; headless authority never blocks state on visual fade buffer",
     },
     SpellHintPresentation = {
       kind = "noop",
@@ -92,8 +91,8 @@ return {
     },
     WaitForEndOverlookAdvancedInput = {
       kind = "overlook_wait",
-      timeout = 1.0,
-      reason = "blocks on local NotifyOnControlPressed before calling returnFunction; uses B15 waitUntil + timeout",
+      timeoutKey = "authleanOverlookTimeoutSec",
+      reason = "D122/D136 S6 closed-source necessity: retail HubPresentation.lua:4824 blocks on local NotifyOnControlPressed before calling returnFunction (which clears MapState.InOverlookAdvanced and releases Overlook input blocks); headless authority has no local keyboard/gamepad and requires event wake + Config.SCHEMA.authleanOverlookTimeoutSec D079 guard",
     },
   },
 }

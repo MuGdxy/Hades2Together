@@ -694,10 +694,11 @@ function HubLocal.leave(st, g, Gate, gateState, up)
   end
   -- Clear any residual tent dimmer, death backdrop, color grading, or fade
   -- from an interrupted StartDeathLoopPresentation / DeathPresentation.
+  -- D136 S3: atomic Duration = 0 visual reset (no 0.1s fade masking mode switch).
   clearHubScreenArtifacts(g)
   if type(g.AdjustColorGrading) == "function" then pcall(g.AdjustColorGrading, { Name = "Off", Duration = 0 }) end
   if type(g.AdjustFullscreenBloom) == "function" then pcall(g.AdjustFullscreenBloom, { Name = "Off", Duration = 0 }) end
-  if type(g.FadeIn) == "function" then pcall(g.FadeIn, { Duration = 0.1 }) end
+  if type(g.FadeIn) == "function" then pcall(g.FadeIn, { Duration = 0 }) end
   -- D096: leaving Crossroads local mode clears CurrentHubRoom/PreviousDeathAreaRoom
   -- (retail StartOver clears both in DeathLoopLogic.lua:570-571; guests skip StartOver).
   -- Also replace CurrentRun.CurrentRoom with the outgoing hub map name: HubLocal.install
@@ -802,17 +803,37 @@ function HubLocal.frame(st, view, g, Gate, gateState)
   return st.mode == "local"
 end
 
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
+
+local function schemaDefault(key, fallback)
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  if type(spec) == "table" and type(spec.default) == "number" then return spec.default end
+  return fallback
+end
+
+local function resolveVisualParam(st, key, fallback)
+  local cfgTable = (type(st) == "table" and type(st.config) == "table" and st.config)
+    or (type(config) == "table" and config)
+    or Config
+  if Config and type(Config.resolve) == "function" then
+    local val = Config.resolve(cfgTable, key)
+    if type(val) == "number" then return val end
+  end
+  if type(cfgTable) == "table" and type(cfgTable[key]) == "number" then return cfgTable[key] end
+  return schemaDefault(key, fallback)
+end
+
 -- The presence relay (H3; D073 display data): this seat's local hero
 -- position goes up at most every PRESENCE_SECONDS when it changed; the other
 -- seats on this seat's map are drawn as hero puppets with their name labels.
--- D100: tracks peer movement/teleport state so walking peers play MelinoeRun
--- (with a STOP_GRACE anti-jitter window before returning to MelinoeIdle), while
--- explicit/large teleports (> TELEPORT_JUMP or bumped tp) jump directly with
--- start/end teleport VFX and MelinoeIdle (never standing-slide).
+-- D100 / D136 S7 & M10: pure unidirectional visual projection (Visual = f(State))
+-- driven exclusively by Config.SCHEMA parameters (hubPeerStopGraceSec,
+-- hubPeerInterpRate, hubPeerActClipTimeoutSec); never mutates gameplay state.
 HubLocal.PRESENCE_SECONDS = 0.05
 HubLocal.TELEPORT_JUMP = 220
 HubLocal.MOVE_EPS = 2.0
-HubLocal.STOP_GRACE = 0.15
+HubLocal.STOP_GRACE = schemaDefault("hubPeerStopGraceSec", 0.15)
 HubLocal.MOVE_CLIP = "MelinoeRun"
 HubLocal.IDLE_CLIP = "MelinoeIdle"
 local function clock() return os.clock() end
@@ -825,9 +846,9 @@ local function lerpAngleDeg(a, b, t)
 end
 
 -- Per-frame hub peer smoothing rate (1/s) for 20Hz hubPos -> 60/120Hz smooth rendering.
-HubLocal.INTERP_RATE = 18.0
+HubLocal.INTERP_RATE = schemaDefault("hubPeerInterpRate", 18.0)
 -- Fallback non-native hero puppet attack clip display timeout before returning to idle.
-HubLocal.ACT_CLIP_TIMEOUT = 0.35
+HubLocal.ACT_CLIP_TIMEOUT = schemaDefault("hubPeerActClipTimeoutSec", 0.35)
 
 local function validClipName(v)
   return type(v) == "string" and v ~= "" and v ~= "null" and v:match("^[%w_]+$") and v or nil
@@ -982,6 +1003,9 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
   st.drawn = 0
   local jumpSq = HubLocal.TELEPORT_JUMP * HubLocal.TELEPORT_JUMP
   local moveSq = HubLocal.MOVE_EPS * HubLocal.MOVE_EPS
+  local stopGrace = resolveVisualParam(st, "hubPeerStopGraceSec", HubLocal.STOP_GRACE)
+  local interpRate = resolveVisualParam(st, "hubPeerInterpRate", HubLocal.INTERP_RATE)
+  local actClipTimeout = resolveVisualParam(st, "hubPeerActClipTimeoutSec", HubLocal.ACT_CLIP_TIMEOUT)
   for _, peer in ipairs(st.peers or {}) do
     if peer.s ~= st.seat and peer.map == map then
       local key = "peer:" .. peer.s
@@ -1030,7 +1054,7 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
               if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.MOVE_CLIP) end
             else
               m.x, m.y, m.a = peer.x, peer.y, peer.a
-              if m.moving and m.lastMoveAt and (now - m.lastMoveAt) >= HubLocal.STOP_GRACE then
+              if m.moving and m.lastMoveAt and (now - m.lastMoveAt) >= stopGrace then
                 m.moving = false
                 st.peerIdles = (st.peerIdles or 0) + 1
                 if not p.nativeHero and not (m.actUntil and now < m.actUntil) then
@@ -1043,7 +1067,7 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
             end
             -- Smoothly interpolate 20Hz hubPos samples across high-FPS render frames
             -- so peers glide cleanly instead of 20fps stepping.
-            local alpha = dtFrame > 0 and (1 - math.exp(-HubLocal.INTERP_RATE * dtFrame)) or 1
+            local alpha = dtFrame > 0 and (1 - math.exp(-interpRate * dtFrame)) or 1
             local rdx, rdy = m.x - (m.rx or m.x), m.y - (m.ry or m.y)
             if (rdx * rdx + rdy * rdy) <= 0.25 or alpha >= 0.99 then
               m.rx, m.ry, m.ra = m.x, m.y, m.a
@@ -1063,7 +1087,7 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
                 p.clip = nil
                 if Puppet.anim(puppets, g, p, clip) then
                   st.peerAttacks = (st.peerAttacks or 0) + 1
-                  m.actUntil = now + HubLocal.ACT_CLIP_TIMEOUT
+                  m.actUntil = now + actClipTimeout
                 end
               end
             end

@@ -89,9 +89,10 @@ local function candidateRuntime()
 
   -- The runtime module graph, built without registering callbacks or polling.
   local candidate = { Session = env.import("protocol/session.lua"), Menu = env.import("hack/menu.lua"),
-    Game = env.import("hack/game.lua") }
+    Game = env.import("hack/game.lua"), MpApi = env.import("gameplay/mp_api.lua") }
   candidate.Nameplates = env.import("hack/nameplates.lua")
   local required = {
+    ["gameplay/mp_api.lua"] = { "isAllowedOperation", "listOperations", "dispatch", "newClientGateway", "newAuthorityGateway" },
     ["hack/menu.lua"] = { "new", "pump", "publish" },
     ["hack/nameplates.lua"] = { "update", "write" },
     ["hack/game.lua"] = { "new", "Install", "OnMap", "PushInput", "SubmitInput", "UpdateInputOwner", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
@@ -329,57 +330,38 @@ local function startPlayers()
     playerClient = active.Play.new(socket, config, function(line)
       rom.log.info("[H2T-play] " .. line)
     end, { lobby = steamLobby })
+    -- D136 Interface #2: single centralized client Multiplayer API gateway.
+    local mpApi = active.MpApi.newClientGateway(function()
+      return playerClient.client, playerClient.connection == "joined"
+    end)
+    public.mpApi = mpApi
     -- D039/D037: the one guest entry for an exit vote (prompt buttons, the
     -- refused local door use, the test CLI probe).
-    public.exitVote = function(op, door)
-      if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
-      return playerClient.client:exitVote(op, door)
-    end
+    public.exitVote = mpApi.exitVote
     if gateState then
-      gateState.exitVoteFromDoor = public.exitVote
+      gateState.exitVoteFromDoor = mpApi.exitVote
       -- H5: a world write request from the local Crossroads (the gate's routed use).
-      gateState.hubClaim = function(kind, target, arg, multi, acts, onAnswer)
-        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
-        return playerClient.client:hubClaim(kind, target, arg, multi, acts, onAnswer)
-      end
+      gateState.hubClaim = mpApi.hubClaim
       -- H7: a main story gift from the local Crossroads.
-      gateState.hubGift = function(npc, resource, amount, lines)
-        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
-        return playerClient.client:hubGift(npc, resource, amount, lines)
-      end
+      gateState.hubGift = mpApi.hubGift
       -- H7: a world purchase from the local Crossroads.
-      gateState.hubBuy = function(op, item)
-        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
-        return playerClient.client:hubBuy(op, item)
-      end
+      gateState.hubBuy = mpApi.hubBuy
       -- H7/D089: main story lines chosen in the local Crossroads become a sync request.
-      gateState.hubTalk = function(npc, lines, x, y)
-        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
-        return playerClient.client:hubTalk(npc, lines, x, y)
-      end
+      gateState.hubTalk = mpApi.hubTalk
       -- Test marks (trio hub mainline): a line treated as main story or not on this window.
       gateState.isMainlineTest = function(name)
         local hub = playerClient.view and playerClient.view.hub
         return hub and hub.mainlineTest and hub.mainlineTest[name]
       end
       -- H6: a departure door used in the local Crossroads becomes a departure request.
-      gateState.hubDepart = function(kind, door, map, x, y, reach)
-        if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
-        return playerClient.client:hubDepart(kind, door, map, x, y, reach)
-      end
+      gateState.hubDepart = mpApi.hubDepart
       -- The door table hack/puppet.lua binds to an unlocked exit: counted by the gate, then Client:exitVote.
       playerClient.view.puppets.doorUse = function(id) return active.Gate.exitVoteFromDoor(gateState, id) end
     end
     -- D056/D057/D037: the one guest entry for a dialogue advance or vote (dialogue buttons, test CLI probe).
-    public.talk = function(op, k)
-      if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
-      return playerClient.client:talk(op, k)
-    end
+    public.talk = mpApi.talk
     -- D093/D037: the one guest entry for reporting cutscene done or skip.
-    public.cutscene = function(idOrOp, op)
-      if not playerClient.client or playerClient.connection ~= "joined" then return nil, "seat not connected" end
-      return playerClient.client:cutscene(idOrOp, op)
-    end
+    public.cutscene = mpApi.cutscene
   else
     local steamOpts = config.steamEnabled ~= false and {
       enabled = true,
@@ -624,6 +606,9 @@ function Reload.load()
       control, gameState = newControl, newGame
     end
     active = candidate
+    if type(public) == "table" and config.role ~= "play" and gameState and type(gameState.MpApi) == "function" then
+      public.mpApi = gameState:MpApi()
+    end
     if config.role == "serve" and active.RingLog then
       if not ringLog then
         local logPath = active.Bridge and (active.Bridge.controlRoot() .. "\\authority-ring.log") or nil

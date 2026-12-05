@@ -12,6 +12,7 @@ local HubRoom = import("hack/hub_room.lua")
 local WorldNight = import("hack/world_night.lua")
 local Down = import("hack/down.lua")
 local Session = import("protocol/session.lua")
+local MpApi = import("gameplay/mp_api.lua")
 local WorldView = import("hack/world_view.lua")
 local Util = import("hack/game_util.lua")
 local trackRoom = import("hack/room_track.lua").trackRoom
@@ -84,7 +85,17 @@ function Game.new(session)
     session = session,
     guestBoonSeed = os.time and os.time() or math.floor(os.clock() * 1000000),
     installed = false,
+    fallbacks = MpApi.Fallback.newBucket(),
   }, { __index = Game })
+end
+
+-- D136 Interface #2: centralized authority Multiplayer API facade.
+function Game:MpApi()
+  if not self._mpApi then
+    self.fallbacks = self.fallbacks or MpApi.Fallback.newBucket()
+    self._mpApi = MpApi.newAuthorityGateway(self, self.fallbacks)
+  end
+  return self._mpApi
 end
 
 -- D080: the online seats (online or suspect presence, protocol/presence.lua),

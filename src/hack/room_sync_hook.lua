@@ -3,6 +3,8 @@
 
 local Session = import("protocol/session.lua")
 local RoomSync = import("authority/room_sync.lua")
+local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -101,6 +103,7 @@ function Game:HoldRoomStart(room)
   local sync = self:RoomSync()
   RoomSync.hold(sync, room, clock(), sync.tick, config and config.roomSyncTimeout, config and config.roomSyncIdleSeconds)
   sync.seen = clock() -- the server step that follows refreshes it
+  sync.waitMode = useWaitUntil and "event" or "poll_fallback"
   if useWaitUntil then
     -- B15: event-driven waitUntil wakeup via notifyExistingWaiters("H2TRoomSync")
     -- instead of 1ms busy-polling. A single idle-guard thread wakes the waiter if
@@ -120,6 +123,11 @@ function Game:HoldRoomStart(room)
     while RoomSync.holding(sync, clock()) do g.waitUntil(ROOM_SYNC_EVENT, "H2TRoomSync") end
     sync.guardGen = (sync.guardGen or 0) + 1
   else
+    if RoomSync.holding(sync, clock()) then
+      self.fallbacks = self.fallbacks or Fallback.newBucket()
+      Fallback.record(self.fallbacks, "room_sync_wait_poll_fallback",
+        "room=" .. tostring(type(room) == "table" and room.Name or room), rom and rom.log and rom.log.warning)
+    end
     while RoomSync.holding(sync, clock()) do g.wait(0.001, "H2TRoomSync") end
   end
   RoomSync.released(sync, clock(), sync.tick)

@@ -11,14 +11,15 @@
 1. **解析顺序（Precedence）**：调用侧显式传入 `opts.<param>` → 运行时 `config.<key>`（支持热重载 `CONFIG_KEYS.reload`）→ `Config.SCHEMA.<key>.default`。
 2. **自动边界校验与钳位（Clamping & Validation）**：
    - `Config.resolve(cfg, key, override)` 自动过滤 `NaN`/`±Inf`/非数值（回落到 `default`），对 `integer = true` 参数取整，并严格钳位至 `[min, max]`，同时返回 `(value, clamped, reason)`；
-   - `Config.validate(cfg)` 扫描全部 47 项 Schema 参数，返回结构化 `{ ok, checked, issues, clamped }` 报告；
+   - `Config.validate(cfg)` 扫描全部 89 项 Schema 参数，返回结构化 `{ ok, checked, issues, clamped }` 报告；
    - `SCHEMA`、`validate`、`resolve`、`KEYS` 均挂载在 `config` 的 metatable `__index` 上，确保 `pairs(config)` 仅遍历真实配置字段。
-3. **分组统计（5 Groups · 47 Parameters）**：
+3. **分组统计（6 Groups · 89 Parameters）**：
    - **Group 1 — `nav_scatter`**（15 项）：局部连通域 Flood-Fill、障碍距离场 SDF、带约束二次散射优化、动态避障与末段单调切线进近；
-   - **Group 2 — `seat_nav`**（8 项）：引擎窄适配、三级房间级缓存与权威闭环寻路控制；
-   - **Group 3 — `own_seat`**（10 项）：客机本地预测对账与 60 Hz 暂停闭环物理跟踪；
-   - **Group 4 — `authority_obs`**（3 项）：十字路状态流控速率与 O(1) 环形缓冲日志容量；
-   - **Group 5 — `agent_bridge`**（11 项）：AgentBridge 观测导出频率、视口半宽高、队友状态/交互判定阈值、快照容量上限及全房 A\* 地形网格/雷达参数。
+   - **Group 2 — `seat_nav`**（9 项）：引擎窄适配、三级房间级缓存、活跃 `AutoActivate` 切图门排斥安全余量与权威闭环寻路控制；
+   - **Group 3 — `own_seat`**（15 项）：客机本地预测对账、受击瞬移窗口与 60 Hz 暂停闭环物理跟踪；
+   - **Group 4 — `authority_obs`**（11 项）：十字路状态流控速率、O(1) 环形缓冲日志容量、服务端连接/步长控制与无头闭源等待超时；
+   - **Group 5 — `agent_bridge`**（12 项）：AgentBridge 观测导出频率、视口半宽高、队友状态/交互判定阈值、外部 AI 失活宽限、快照容量上限及全房 A\* 地形网格/雷达参数；
+   - **Group 6 — `net_sync`**（27 项）：客户端时钟同步、RFC-3550 自适应抖动缓冲、瞬移判定、RTT 探测、网络状态 HUD 与十字路口队友纯视觉插值参数。
 
 ---
 
@@ -44,7 +45,7 @@
 
 ---
 
-## Group 2: `seat_nav`（引擎窄适配 + 三级缓存 + 闭环巡航，8 项）
+## Group 2: `seat_nav`（引擎窄适配 + 三级缓存 + 闭环巡航，9 项）
 
 | Key | Default | Range `[min, max]` | Unit | 模块 / Module | 物理/数学意义与调参影响 / Meaning & Tuning Impact |
 | --- | --- | --- | --- | --- | --- |
@@ -56,10 +57,11 @@
 | `seatNavSteerStepSec` | `0.03` | `[0.01, 0.10]` | `s` | `src/hack/seat_nav.lua` | 权威 ~30 Hz 闭环比例控制步进周期。越小响应越细密但协程调度更频繁，过大易在弯道过冲。 |
 | `seatNavStallTimeoutSec` | `0.75` | `[0.20, 5.0]` | `s` | `src/hack/seat_nav.lua` | 无进展卡滞判定超时。若连续此时间内距当前路点未缩进 `> 3 px`，立即转入 `TeleportAction` 安全兜底并释放锁。 |
 | `seatNavDefaultTimeoutSec` | `5.0` | `[0.5, 30.0]` | `s` | `src/hack/seat_nav.lua` | 单次 `SeatNavMove` 接管寻路的默认总超时保护，保证极端地形下也必在有限时间内释放 `seatNav` 输入锁。 |
+| `seatNavAutoDoorClearance` | `48` | `[0, 240]` | `px` | `src/hack/seat_nav.lua` | 房间内活跃 `AutoActivate` `DeathAreaSwitchRoom` 门触发圆盘外扩安全排斥余量（与门自身 `InteractDistance` 相加），从可行域层面杜绝多人散射误触返回门。 |
 
 ---
 
-## Group 3: `own_seat`（客机本地预测与 60 Hz 暂停闭环跟踪，10 项）
+## Group 3: `own_seat`（客机本地预测与 60 Hz 暂停闭环跟踪，15 项）
 
 | Key | Default | Range `[min, max]` | Unit | 模块 / Module | 物理/数学意义与调参影响 / Meaning & Tuning Impact |
 | --- | --- | --- | --- | --- | --- |
@@ -73,20 +75,33 @@
 | `ownPauseSettleGraceSec` | `0.10` | `[0.02, 0.50]` | `s` | `src/client/own_seat.lua` | 权威停步后的刹停确认宽限时间。在此宽限后确认权威不再移动，调用 `Stop()` 并切回 `AddInputBlock` 静止态。 |
 | `ownPauseReleaseGraceSec` | `0.15` | `[0.02, 0.50]` | `s` | `src/client/own_seat.lua` | 暂停驱动释放后的上行静默防回传缓冲时间（`pauseNeutralUntil`），杜绝客机将自身 `localPad` 残余轴值误回传给权威。 |
 | `ownPauseTurnDeg` | `2.0` | `[0.5, 20]` | `deg` | `src/client/own_seat.lua` | 暂停静止态朝向精修角度死区。停稳后将本地英雄朝向对齐至权威最终朝向 `authA` 的容差。 |
+| `ownHitHoldSec` | `0.5` | `[0.05, 3.0]` | `s` | `src/client/own_seat.lua` | 权威报告本席受击后的瞬移纠偏保持窗口，防止击退期间平滑滤波引入残差。 |
+| `ownPauseMinStick` | `0.32` | `[0.05, 1.0]` | `1` | `src/client/own_seat.lua` | 暂停闭环死区外虚拟摇杆最小推力幅值，保证近距收敛利落停稳不爬行。 |
+| `ownPauseLeadGain` | `0.65` | `[0.0, 2.0]` | `1` | `src/client/own_seat.lua` | 权威移动期间暂停闭环 1-step 速度前馈比例增益。 |
+| `ownPauseMoveSuccessDist` | `6` | `[1, 32]` | `px` | `src/client/own_seat.lua` | 暂停闭环因 `localPad` 不可用显式降级至引擎 `Move()` 时的 `SuccessDistance` 到达阈值。 |
+| `ownSteadyIdleSec` | `1.0` | `[0.1, 10.0]` | `s` | `src/client/own_seat.lua` | 连续无输入判定进入稳态误差读数的静止时长阈值（D079 定义）。 |
 
 ---
 
-## Group 4: `authority_obs`（流控与环形日志，3 项）
+## Group 4: `authority_obs`（流控、服务端参数、环形日志与无头兜底，11 项）
 
 | Key | Default | Range `[min, max]` | Unit | 模块 / Module | 物理/数学意义与调参影响 / Meaning & Tuning Impact |
 | --- | --- | --- | --- | --- | --- |
 | `hubStreamBgBytesPerSec` | `65536` | `[8192, 1048576]` (int) | `B/s` | `src/authority/hub_stream.lua`, `src/hack/hub_mode.lua` | 后台预热与增量十字路状态流控速率（默认 `64 KB/s`），避免后台同步挤占战斗帧带宽；兼容旧键 `hubStreamBytesPerSecond`。 |
 | `hubStreamSyncBurstBytesPerSec` | `4194304` | `[262144, 33554432]` (int) | `B/s` | `src/authority/hub_stream.lua`, `src/hack/hub_mode.lua` | 同步点阻塞提交（进房/重装/声明/合流）的突发流控速率（默认 `4 MB/s`），确保多 MB 十字路状态在 `< 0.5–1 s` 内完成提交；兼容旧键 `hubStreamCommitBytesPerSecond`。 |
 | `ringLogCapacity` | `512` | `[16, 8192]` (int) | `entries` | `src/authority/ring_log.lua`, `src/reload.lua` | 权威 O(1) 固定容量环形缓冲日志条数上限（同时决定 `authority-ring.log` 覆盖写入最大行数与 `/api/logs` 最大保留条数），杜绝内存与磁盘无限增长。 |
+| `serverHandshakeTimeoutSec` | `2.0` | `[0.5, 30.0]` | `s` | `src/authority/server.lua` | 新连接完成 `hello` 握手及拒绝/离场优雅关闭的最长等待期限。 |
+| `serverMaxWatchers` | `4` | `[0, 32]` (int) | `peers` | `src/authority/server.lua` | 权威端允许并发接入的最大只读 `watch` 观察连接数量。 |
+| `serverInputMapLimit` | `256` | `[32, 2048]` (int) | `entries` | `src/authority/server.lua` | 单席位客户端输入 `seq` 到权威内部 `SubmitInput` 序号映射表容量上限。 |
+| `serverAcceptsPerPoll` | `16` | `[1, 128]` (int) | `conns` | `src/authority/server.lua` | 单次 `Server:poll` 循环最多接受的新 TCP/Steam 连接数，防止连接风暴拖慢主线程。 |
+| `serverStepDtMinSec` | `0.01` | `[0.001, 0.10]` | `s` | `src/authority/server.lua` | 权威每步流控令牌桶时间步长 `stepSeconds` 的钳位下界。 |
+| `serverStepDtMaxSec` | `0.25` | `[0.05, 2.0]` | `s` | `src/authority/server.lua` | 权威每步流控令牌桶时间步长 `stepSeconds` 的钳位上界，防止主线程卡顿后瞬时透支大量带宽。 |
+| `serverStepDtDefaultSec` | `0.05` | `[0.01, 0.25]` | `s` | `src/authority/server.lua`, `src/authority/hub_stream.lua` | 权威首步（无上帧时间戳）及 `Stream.take` 缺省 `dt` 显式兜底时的默认步长时间。 |
+| `authleanOverlookTimeoutSec` | `1.0` | `[0.1, 10.0]` | `s` | `src/hack/authlean.lua`, `src/gameplay/presentation_effects.lua` | 无头权威因闭源 `WaitForEndOverlookAdvancedInput` 阻塞等待本地 `NotifyOnControlPressed` 时的 D079 兜底超时保护。 |
 
 ---
 
-## Group 5: `agent_bridge`（纯玩家观测桥接、队友感知与 A\* 导航参数，11 项）
+## Group 5: `agent_bridge`（纯玩家观测桥接、队友感知与 A\* 导航参数，12 项）
 
 | Key | Default | Range `[min, max]` | Unit | 模块 / Module | 物理/数学意义与调参影响 / Meaning & Tuning Impact |
 | --- | --- | --- | --- | --- | --- |
@@ -101,3 +116,38 @@
 | `agentNavGridMaxCells` | `3600` | `[256, 16384]` (int) | `cells` | `src/client/agent_bridge.lua` | 单房静态地形 BFS 烘焙的最大访问格数上限，控制单次切图建图耗时上界与网格文件体积。 |
 | `agentNavGridMaxRadiusPx` | `7600` | `[1000, 20000]` (int) | `px` | `src/client/agent_bridge.lua` | 全房静态地形 BFS 从英雄出生点出发的最大扫描半径（像素），覆盖大型地牢与十字路口全场域。 |
 | `agentRadarProbeDistPx` | `160` | `[60, 500]` (int) | `px` | `src/client/agent_bridge.lua` | 8 方向局部障碍雷达 `nearbyClearance` 基准探测距离（三环探测距离为 `0.625x / 1.375x / 2.125x`，默认 `100 / 220 / 340 px`）。 |
+| `agentExternalIdleGraceSec` | `8.0` | `[0.5, 60.0]` | `s` | `src/client/agent_bridge.lua` | 外部 `agy` AI 停止发送控制或文件 RPC 后的宽限时长；超过此值后内置 `ai_companion` 模态兜底自动恢复接管。 |
+
+---
+
+## Group 6: `net_sync`（时钟同步、自适应抖动缓冲、RTT、HUD 与十字路口纯视觉插值，27 项）
+
+| Key | Default | Range `[min, max]` | Unit | 模块 / Module | 物理/数学意义与调参影响 / Meaning & Tuning Impact |
+| --- | --- | --- | --- | --- | --- |
+| `viewClockJumpResetSec` | `1.0` | `[0.2, 10.0]` | `s` | `src/client/view.lua` | 本地挂钟跳变超过此阈值（如系统休眠或 `World::Stop()` 恢复）时重置到达样本窗，防止污染速率与抖动估计。 |
+| `viewJitterSampleCapSec` | `0.25` | `[0.05, 2.0]` | `s` | `src/client/view.lua` | 单次快照到达间隔抖动样本的钳位上限，防止单帧瞬时卡顿将 EWMA 抖动长期拉爆。 |
+| `viewJitterEwmaAlpha` | `0.0625` | `[0.01, 0.5]` | `1` | `src/client/view.lua` | RFC-3550 到达抖动估计的 EWMA 权重系数（默认 `1/16 = 0.0625`）。 |
+| `viewRateMinWindowSec` | `0.2` | `[0.05, 2.0]` | `s` | `src/client/view.lua` | 计算权威时钟与本地时钟比率 `view.rate` 所需的最小样本时间跨度。 |
+| `viewBufferInitJitterFactor` | `0.5` | `[0.0, 2.0]` | `1` | `src/client/view.lua` | 尚未收到足够抖动样本前，自适应缓冲使用的初始抖动估计（以快照周期倍计）。 |
+| `viewBufferMinPeriods` | `1.15` | `[0.5, 3.0]` | `periods` | `src/client/view.lua` | 自适应抖动缓冲的最小渲染延迟下界（以快照周期计）。 |
+| `viewBufferMaxPeriods` | `4.0` | `[1.5, 12.0]` | `periods` | `src/client/view.lua` | 自适应抖动缓冲的最大渲染延迟上界（以快照周期计）。 |
+| `viewBufferJitterGain` | `3.0` | `[0.5, 8.0]` | `1` | `src/client/view.lua` | 自适应目标缓冲公式 `minDelay + gain * J * rate` 中的抖动增益系数。 |
+| `viewBufferShrinkRate` | `0.02` | `[0.001, 0.25]` | `1/s` | `src/client/view.lua` | 网络抖动回落时自适应缓冲窗口平滑收缩的最大斜率，避免渲染时间突跳。 |
+| `viewBufferStarveBumpPeriods` | `0.25` | `[0.05, 2.0]` | `periods` | `src/client/view.lua` | 发生渲染缓冲饥饿（`renderTime > newest.time`）时向抖动估计叠加的惩罚步长（周期倍）。 |
+| `viewTeleportJumpDistPx` | `350` | `[100, 1500]` | `px` | `src/client/view.lua` | 非弹体实体单步位移超过此阈值时跳过线性插值直接步进，防止未挂钩瞬移造成穿墙滑行。 |
+| `viewTeleportMaxSpeedPx` | `2200` | `[600, 8000]` | `px/s` | `src/client/view.lua` | 跨长帧间隔计算非瞬移最大允许速度上限，用于动态放大单步瞬移距离阈值。 |
+| `viewFallbackMoveRecoverSec` | `0.35` | `[0.05, 2.0]` | `s` | `src/client/view.lua` | 处于事件兜底动画的木偶持续移动超过此时间后恢复派生步态动画，防止滑步卡姿。 |
+| `viewDelayPeriods` | `2` | `[1, 8]` (int) | `periods` | `src/client/view.lua` | 未启用自适应缓冲时的固定快照插值延迟周期数。 |
+| `viewOffsetWindow` | `20` | `[4, 120]` (int) | `samples` | `src/client/view.lua` | 用于估算权威时钟偏移与速率的最近快照到达时间戳滑动窗口容量。 |
+| `clientRttEwmaAlpha` | `0.25` | `[0.05, 1.0]` | `1` | `src/client/connection.lua` | 客户端 `ping`/`pong` 实测 RTT 的指数滑动平均权重。 |
+| `clientPingInitDelaySec` | `0.5` | `[0.05, 5.0]` | `s` | `src/client/connection.lua` | 客户端入房连接后发出首个 RTT `ping` 探测包前的初始延迟。 |
+| `clientPingIntervalSec` | `1.0` | `[0.2, 10.0]` | `s` | `src/client/connection.lua` | 客户端周期性发送轻量 RTT `ping` 探测包的时间间隔。 |
+| `clientPingWindow` | `16` | `[4, 128]` (int) | `probes` | `src/client/connection.lua` | 客户端在内存中保留用于匹配 `pong` 的最近 `ping` 序号发送时间窗长度。 |
+| `netHudRefreshSec` | `0.5` | `[0.1, 5.0]` | `s` | `src/client/net_hud.lua` | 局内右上角网络状态 HUD 的最小文本刷新间隔，避免每帧重建 `TextBox`。 |
+| `netHudBwSampleSec` | `0.25` | `[0.05, 2.0]` | `s` | `src/client/net_hud.lua` | 计算下行字节速率（KB/s）的最小时间采样跨度。 |
+| `netHudRttWarnMs` | `50` | `[10, 500]` | `ms` | `src/client/net_hud.lua` | 网络 HUD RTT 颜色由绿转黄（警告）的毫秒阈值。 |
+| `netHudRttBadMs` | `120` | `[30, 1000]` | `ms` | `src/client/net_hud.lua` | 网络 HUD RTT 颜色由黄转红（高延迟）的毫秒阈值。 |
+| `netHudDefaultScreenWidthPx` | `1920` | `[640, 7680]` (int) | `px` | `src/client/net_hud.lua` | 引擎未提供 `ScreenWidth` 时网络 HUD 计算右上角坐标使用的显式兜底屏幕宽度（同时触发 `Fallback.record`）。 |
+| `hubPeerStopGraceSec` | `0.15` | `[0.02, 1.0]` | `s` | `src/client/hub_local.lua` | 十字路口队友木偶纯视觉防抖宽限：停步超过此时间后再由 `MelinoeRun` 切回 `MelinoeIdle`。 |
+| `hubPeerInterpRate` | `18.0` | `[2.0, 60.0]` | `1/s` | `src/client/hub_local.lua` | 十字路口队友木偶 20 Hz 位置采样到高帧率渲染的纯视觉指数插值平滑速率。 |
+| `hubPeerActClipTimeoutSec` | `0.35` | `[0.05, 2.0]` | `s` | `src/client/hub_local.lua` | 十字路口非原生队友木偶播放武器攻击动画后的纯视觉自动回待机超时。 |

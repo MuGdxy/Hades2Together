@@ -41,6 +41,7 @@ local DialogueView = env.import("client/dialogue_view.lua")
 local BossBar = env.import("client/boss_bar.lua")
 local BoonMenu = env.import("client/boon_menu.lua")
 local RunClearView = env.import("client/run_clear_view.lua")
+local MockRetailUi = dofile(root .. "/tests/lib/mock_retail_ui.lua")
 local DownNotice = env.import("client/down_notice.lua")
 local GuestUi = env.import("client/guest_ui.lua")
 local View = env.import("client/view.lua")
@@ -308,6 +309,14 @@ local function mockGame(lang)
       waiters[args.Notify] = { ids = args.Ids }
     end
   end
+  g._controlNotifies = {}
+  g.NotifyOnControlPressed = function(args)
+    if args and args.Notify then
+      g._controlNotifies[args.Notify] = args
+      waiters[args.Notify] = { names = args.Names }
+    end
+  end
+  MockRetailUi.attachDisplayTextLine(g)
   g.waitUntil = function(notify)
     local co = coroutine.running()
     waiters[notify] = waiters[notify] or {}
@@ -591,33 +600,37 @@ test("boss bar: retail CreateBossHealthBar/UpdateHealthBar/RemoveEnemyHealthBar 
   end
 end)
 
-test("dialogue view: stock Continue (initiator only) and Choice vote buttons call Client:talk (D037)", function()
+test("dialogue view: native DisplayTextLine advance (initiator only) and Choice vote buttons call Client:talk (D037/D136)", function()
   local g = mockGame("zh-CN")
   local calls = {}
   local function talk(op, k) calls[#calls + 1] = { op = op, k = k }; return true end
 
   inLanguage("zh-CN", function()
     env.GetDisplayName = g.GetDisplayName
-    -- Advance line: seat 1 (initiator) gets Continue button; seat 2 does not.
+    -- Advance line: seat 1 (initiator) gets NarrativeLineNextInput Confirm control; seat 2 does not.
     local adv = { id = 1, name = "Intro01", by = 1, n = 1, key = "TestLine", wait = "advance", sh = true }
     local s1 = DialogueView.new()
     DialogueView.update(s1, g, adv, 1, 10, 10, { "P1", "P2" }, talk)
-    eq(s1.buttons.continue ~= nil, true, "initiator gets Continue button")
-    g._triggerInteract(s1.notifyName, s1.buttons.continue)
+    eq(s1.native, true, "opened via retail DisplayTextLine (D136 A4)")
+    eq(g._controlNotifies.NarrativeLineNextInput ~= nil, true, "initiator gets Confirm advance binding")
+    g._triggerInteract(s1.notifyName, nil)
     eq(#calls, 1); eq(calls[1].op, "advance")
     DialogueView.update(s1, g, nil, 1, 11, 11, { "P1", "P2" }, talk)
     eq(g._aliveCount(), 0)
 
+    g._controlNotifies = {}
     local s2 = DialogueView.new()
     DialogueView.update(s2, g, adv, 2, 10, 10, { "P1", "P2" }, talk)
-    eq(s2.buttons.continue, nil, "non-initiator has no Continue button")
+    eq(s2.native, true)
+    eq(g._controlNotifies.NarrativeLineNextInput, nil, "non-initiator has no Confirm advance binding")
     DialogueView.update(s2, g, nil, 2, 11, 11, { "P1", "P2" }, talk)
     eq(g._aliveCount(), 0)
 
-    -- Shared choice vote: both seats get clickable choice buttons.
+    -- Shared choice vote: both seats get clickable choice buttons via retail DisplayTextLine.
     local choice = { id = 2, name = "Choice01", by = 1, n = 1, key = "TestLine", nar = true, wait = "choice", sh = true,
       ch = { "Choice_A", "Choice_B" }, vote = { left = 20, votes = { 0, 0 } } }
     DialogueView.update(s2, g, choice, 2, 20, 20, { "P1", "P2" }, talk)
+    eq(s2.native, true)
     eq(s2.buttons.choice1 ~= nil, true)
     eq(s2.buttons.choice2 ~= nil, true)
     g._triggerInteract(s2.notifyName, s2.buttons.choice2)

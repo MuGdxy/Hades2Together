@@ -24,6 +24,11 @@ local HubStream = import("authority/hub_stream.lua")
 local RingLog = import("authority/ring_log.lua")
 local SeatNavPart = import("hack/seat_nav.lua")
 local AgentBridge = import("client/agent_bridge.lua")
+local View = import("client/view.lua")
+local Client = import("client/connection.lua")
+local NetHud = import("client/net_hud.lua")
+local HubLocal = import("client/hub_local.lua")
+local Server = import("authority/server.lua")
 local Legible = assert(loadfile(root .. "/tools/testpkg/legible_actions.lua"))()
 local CanonicalInvariant = assert(loadfile(root .. "/tools/testpkg/canonical_invariant.lua"))()
 
@@ -56,7 +61,7 @@ end
 -- 1. Config Schema Completeness, Range Clamping, Validation & Metatable Hygiene
 -- ---------------------------------------------------------------------------
 
-test("1. Config.SCHEMA covers all 5 groups (47 params) with valid metadata & bounds", function()
+test("1. Config.SCHEMA covers all 6 groups (89 params) with valid metadata & bounds", function()
   ok(type(Config.SCHEMA) == "table", "Config.SCHEMA exposed on metatable")
   ok(type(Config.validate) == "function", "Config.validate exposed on metatable")
   ok(type(Config.resolve) == "function", "Config.resolve exposed on metatable")
@@ -64,12 +69,13 @@ test("1. Config.SCHEMA covers all 5 groups (47 params) with valid metadata & bou
 
   local expectedGroups = {
     nav_scatter = 15,
-    seat_nav = 8,
-    own_seat = 10,
-    authority_obs = 3,
-    agent_bridge = 11,
+    seat_nav = 9,
+    own_seat = 15,
+    authority_obs = 11,
+    agent_bridge = 12,
+    net_sync = 27,
   }
-  local groupCounts = { nav_scatter = 0, seat_nav = 0, own_seat = 0, authority_obs = 0, agent_bridge = 0 }
+  local groupCounts = { nav_scatter = 0, seat_nav = 0, own_seat = 0, authority_obs = 0, agent_bridge = 0, net_sync = 0 }
   local total = 0
 
   local reloadSet, summarySet = {}, {}
@@ -100,7 +106,7 @@ test("1. Config.SCHEMA covers all 5 groups (47 params) with valid metadata & bou
     ok(summarySet[key], key .. " registered in CONFIG_KEYS.summary")
   end
 
-  eq(total, 47, "total schema parameters")
+  eq(total, 89, "total schema parameters")
   for grp, want in pairs(expectedGroups) do
     eq(groupCounts[grp], want, "group count " .. grp)
   end
@@ -108,7 +114,7 @@ test("1. Config.SCHEMA covers all 5 groups (47 params) with valid metadata & bou
   -- Default config validates 100% clean.
   local v = Config.validate(Config)
   eq(v.ok, true, "default config validates ok")
-  eq(v.checked, 47, "validated all 47 schema keys")
+  eq(v.checked, 89, "validated all 89 schema keys")
   eq(#v.issues, 0, "zero issues on default config")
 end)
 
@@ -197,31 +203,85 @@ test("4. Modules consume Config.SCHEMA defaults & clamped overrides cleanly", fu
   eq(SeatNavPart.DEFAULT_STEER_STEP, Config.SCHEMA.seatNavSteerStepSec.default)
   eq(SeatNavPart.DEFAULT_STALL_TIMEOUT, Config.SCHEMA.seatNavStallTimeoutSec.default)
   eq(SeatNavPart.DEFAULT_TIMEOUT, Config.SCHEMA.seatNavDefaultTimeoutSec.default)
+  eq(SeatNavPart.DEFAULT_AUTO_DOOR_CLEARANCE, Config.SCHEMA.seatNavAutoDoorClearance.default)
 
-  -- Own.new resolves & clamps all 10 own_seat parameters
+  -- Own.new resolves & clamps all 15 own_seat parameters
+  eq(Own.HIT_HOLD, Config.SCHEMA.ownHitHoldSec.default)
+  eq(Own.PAUSE_MIN_STICK, Config.SCHEMA.ownPauseMinStick.default)
+  eq(Own.PAUSE_LEAD_GAIN, Config.SCHEMA.ownPauseLeadGain.default)
+  eq(Own.PAUSE_MOVE_SUCCESS, Config.SCHEMA.ownPauseMoveSuccessDist.default)
+  eq(Own.STEADY, Config.SCHEMA.ownSteadyIdleSec.default)
   local own = Own.new({
     ownSnapThreshold = 999,
     ownDeadband = -5,
+    ownHitHoldSec = 9.0,
     ownPauseDeadzone = 10,
+    ownPauseMinStick = 0.01,
+    ownPauseLeadGain = 5.0,
     ownPauseLeadMax = 100,
+    ownPauseMoveSuccessDist = 999,
     ownPauseSettleGraceSec = 0.001,
     ownPauseReleaseGraceSec = 0.25,
     ownPauseTurnDeg = 5.0,
+    ownSteadyIdleSec = 99,
   })
   eq(own.threshold, 320, "ownSnapThreshold clamped to max 320")
   eq(own.deadband, 0, "ownDeadband clamped to min 0")
+  eq(own.hitHold, Config.SCHEMA.ownHitHoldSec.max)
   eq(own.pauseDeadzone, 10)
+  eq(own.pauseMinStick, Config.SCHEMA.ownPauseMinStick.min)
+  eq(own.pauseLeadGain, Config.SCHEMA.ownPauseLeadGain.max)
   eq(own.pauseLeadMax, 64, "ownPauseLeadMax clamped to max 64")
+  eq(own.pauseMoveSuccessDist, Config.SCHEMA.ownPauseMoveSuccessDist.max)
   eq(own.pauseSettleGrace, 0.02, "ownPauseSettleGraceSec clamped to min 0.02")
   eq(own.pauseReleaseGrace, 0.25)
   eq(own.pauseTurn, 5.0)
+  eq(own.steadyIdle, Config.SCHEMA.ownSteadyIdleSec.max)
 
-  -- HubStream & RingLog
+  -- HubStream, Server, RingLog
   eq(HubStream.BG_RATE, Config.SCHEMA.hubStreamBgBytesPerSec.default)
   eq(HubStream.COMMIT_BURST_RATE, Config.SCHEMA.hubStreamSyncBurstBytesPerSec.default)
+  eq(HubStream.DEFAULT_STEP_DT, Config.SCHEMA.serverStepDtDefaultSec.default)
   local bg, burst = HubStream.resolveRates({ hubStreamBgBytesPerSec = 100, hubStreamSyncBurstBytesPerSec = 999999999 })
   eq(bg, Config.SCHEMA.hubStreamBgBytesPerSec.min)
   eq(burst, Config.SCHEMA.hubStreamSyncBurstBytesPerSec.max)
+
+  eq(Server.HANDSHAKE_SECONDS, Config.SCHEMA.serverHandshakeTimeoutSec.default)
+  eq(Server.MAX_WATCHERS, Config.SCHEMA.serverMaxWatchers.default)
+  eq(Server.INPUT_MAP_LIMIT, Config.SCHEMA.serverInputMapLimit.default)
+  eq(Server.ACCEPTS_PER_POLL, Config.SCHEMA.serverAcceptsPerPoll.default)
+  eq(Server.STEP_DT_MIN, Config.SCHEMA.serverStepDtMinSec.default)
+  eq(Server.STEP_DT_MAX, Config.SCHEMA.serverStepDtMaxSec.default)
+  eq(Server.STEP_DT_DEFAULT, Config.SCHEMA.serverStepDtDefaultSec.default)
+
+  -- View, Client, NetHud, HubLocal (Group 6: net_sync)
+  eq(View.CLOCK_JUMP_RESET, Config.SCHEMA.viewClockJumpResetSec.default)
+  eq(View.JITTER_SAMPLE_CAP, Config.SCHEMA.viewJitterSampleCapSec.default)
+  eq(View.JITTER_EWMA_ALPHA, Config.SCHEMA.viewJitterEwmaAlpha.default)
+  eq(View.RATE_MIN_WINDOW, Config.SCHEMA.viewRateMinWindowSec.default)
+  eq(View.BUFFER_INIT_JITTER_FACTOR, Config.SCHEMA.viewBufferInitJitterFactor.default)
+  eq(View.BUFFER_MIN_PERIODS, Config.SCHEMA.viewBufferMinPeriods.default)
+  eq(View.BUFFER_MAX_PERIODS, Config.SCHEMA.viewBufferMaxPeriods.default)
+  eq(View.BUFFER_JITTER_GAIN, Config.SCHEMA.viewBufferJitterGain.default)
+  eq(View.BUFFER_SHRINK_RATE, Config.SCHEMA.viewBufferShrinkRate.default)
+  eq(View.BUFFER_STARVE_BUMP_PERIODS, Config.SCHEMA.viewBufferStarveBumpPeriods.default)
+  eq(View.TELEPORT_JUMP_DIST, Config.SCHEMA.viewTeleportJumpDistPx.default)
+  eq(View.TELEPORT_MAX_SPEED, Config.SCHEMA.viewTeleportMaxSpeedPx.default)
+  eq(View.FALLBACK_MOVE_RECOVER, Config.SCHEMA.viewFallbackMoveRecoverSec.default)
+  eq(View.DELAY_PERIODS, Config.SCHEMA.viewDelayPeriods.default)
+  eq(View.OFFSET_WINDOW, Config.SCHEMA.viewOffsetWindow.default)
+  eq(Client.RTT_EWMA_ALPHA, Config.SCHEMA.clientRttEwmaAlpha.default)
+  eq(Client.PING_INIT_DELAY, Config.SCHEMA.clientPingInitDelaySec.default)
+  eq(Client.PING_INTERVAL, Config.SCHEMA.clientPingIntervalSec.default)
+  eq(Client.PING_WINDOW, Config.SCHEMA.clientPingWindow.default)
+  eq(NetHud.REFRESH_SECONDS, Config.SCHEMA.netHudRefreshSec.default)
+  eq(NetHud.BW_SAMPLE_SEC, Config.SCHEMA.netHudBwSampleSec.default)
+  eq(NetHud.RTT_WARN_MS, Config.SCHEMA.netHudRttWarnMs.default)
+  eq(NetHud.RTT_BAD_MS, Config.SCHEMA.netHudRttBadMs.default)
+  eq(NetHud.DEFAULT_SCREEN_WIDTH, Config.SCHEMA.netHudDefaultScreenWidthPx.default)
+  eq(HubLocal.STOP_GRACE, Config.SCHEMA.hubPeerStopGraceSec.default)
+  eq(HubLocal.INTERP_RATE, Config.SCHEMA.hubPeerInterpRate.default)
+  eq(HubLocal.ACT_CLIP_TIMEOUT, Config.SCHEMA.hubPeerActClipTimeoutSec.default)
 
   eq(RingLog.DEFAULT_CAPACITY, Config.SCHEMA.ringLogCapacity.default)
   eq(RingLog.MIN_CAPACITY, Config.SCHEMA.ringLogCapacity.min)
@@ -232,6 +292,7 @@ test("4. Modules consume Config.SCHEMA defaults & clamped overrides cleanly", fu
 
   -- AgentBridge defaults & clamped overrides
   eq(AgentBridge.OBSERVE_PERIOD, Config.SCHEMA.agentObservePeriodSec.default)
+  eq(AgentBridge.EXTERNAL_IDLE_GRACE_SEC, Config.SCHEMA.agentExternalIdleGraceSec.default)
   eq(AgentBridge.VIEWPORT_HALF_W, Config.SCHEMA.agentViewportHalfW.default)
   eq(AgentBridge.VIEWPORT_HALF_H, Config.SCHEMA.agentViewportHalfH.default)
   eq(AgentBridge.NEAR_INTERACTABLE_DIST_PX, Config.SCHEMA.agentNearInteractableDistPx.default)
@@ -246,6 +307,7 @@ test("4. Modules consume Config.SCHEMA defaults & clamped overrides cleanly", fu
     dir = "C:\\temp\\h2t-bridge-check",
     config = {
       agentObservePeriodSec = 0.001,
+      agentExternalIdleGraceSec = 999,
       agentViewportHalfW = 99999,
       agentViewportHalfH = 10,
       agentNearInteractableDistPx = 5000,
@@ -259,6 +321,7 @@ test("4. Modules consume Config.SCHEMA defaults & clamped overrides cleanly", fu
     },
   }))
   eq(br.observePeriod, Config.SCHEMA.agentObservePeriodSec.min)
+  eq(br.idleGraceSec, Config.SCHEMA.agentExternalIdleGraceSec.max)
   eq(br.viewportHalfW, Config.SCHEMA.agentViewportHalfW.max)
   eq(br.viewportHalfH, Config.SCHEMA.agentViewportHalfH.min)
   eq(br.nearInteractableDistPx, Config.SCHEMA.agentNearInteractableDistPx.max)

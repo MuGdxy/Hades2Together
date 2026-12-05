@@ -5,10 +5,33 @@
 -- by real measured RTT (green <50ms, yellow 50-120ms, red >=120ms / offline).
 
 local Text = import("ui/text.lua")
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
+local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
+
+local function schemaDefault(key, fallback)
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  if type(spec) == "table" and type(spec.default) == "number" then return spec.default end
+  return fallback
+end
+
+local function resolveParam(cfg, key, fallback)
+  if Config and type(Config.resolve) == "function" then
+    local v = Config.resolve(cfg, key)
+    if type(v) == "number" then return v end
+  end
+  if type(cfg) == "table" and type(tonumber(cfg[key])) == "number" then return tonumber(cfg[key]) end
+  return schemaDefault(key, fallback)
+end
 
 local NetHud = {
   GROUP = "Combat_Menu_Overlay",
-  REFRESH_SECONDS = 0.5,
+  REFRESH_SECONDS = schemaDefault("netHudRefreshSec", 0.5),
+  BW_SAMPLE_SEC = schemaDefault("netHudBwSampleSec", 0.25),
+  RTT_WARN_MS = schemaDefault("netHudRttWarnMs", 50),
+  RTT_BAD_MS = schemaDefault("netHudRttBadMs", 120),
+  DEFAULT_SCREEN_WIDTH = schemaDefault("netHudDefaultScreenWidthPx", 1920),
   MARGIN_X = 24,
   Y = 24,
   FONT = "LatoBold",
@@ -38,6 +61,7 @@ function NetHud.new()
     destroyed = 0,
     errors = 0,
     error = nil,
+    fallbacks = Fallback.newBucket(),
   }
 end
 
@@ -46,8 +70,20 @@ local function present(g, id)
     and type(g.IdExists) == "function" and g.IdExists({ Id = id }) == true
 end
 
-local function rightX(g)
-  local w = type(g) == "table" and type(g.ScreenWidth) == "number" and g.ScreenWidth or 1920
+local function activeCfg(play)
+  if type(play) == "table" and type(play.config) == "table" then return play.config end
+  return type(config) == "table" and config or nil
+end
+
+local function rightX(state, g, cfg)
+  local w = type(g) == "table" and type(g.ScreenWidth) == "number" and g.ScreenWidth > 0 and g.ScreenWidth or nil
+  if not w then
+    w = resolveParam(cfg, "netHudDefaultScreenWidthPx", NetHud.DEFAULT_SCREEN_WIDTH)
+    if type(state) == "table" then
+      state.fallbacks = state.fallbacks or Fallback.newBucket()
+      Fallback.record(state.fallbacks, "net_hud_screen_width_missing", "default=" .. tostring(w))
+    end
+  end
   return w - NetHud.MARGIN_X
 end
 
@@ -65,16 +101,17 @@ function NetHud.clear(state, g)
   state.id, state.text, state.colorKey, state.shown = nil, nil, nil, false
 end
 
-local function sampleDownlink(state, play, now)
+local function sampleDownlink(state, play, now, cfg)
   local stream = play and play.client and play.client.transport
   local readBytes = stream and type(stream.readBytes) == "number" and stream.readBytes or nil
   if not readBytes then
     state.lastBytes, state.lastBytesAt, state.downKBps = nil, nil, 0
     return 0
   end
+  local bwSampleSec = resolveParam(cfg, "netHudBwSampleSec", NetHud.BW_SAMPLE_SEC)
   if state.lastBytes ~= nil and state.lastBytesAt ~= nil and readBytes >= state.lastBytes then
     local dt = now - state.lastBytesAt
-    if dt >= 0.25 then
+    if dt >= bwSampleSec then
       state.downKBps = (readBytes - state.lastBytes) / (1024 * dt)
       state.lastBytes, state.lastBytesAt = readBytes, now
     end
@@ -84,7 +121,8 @@ local function sampleDownlink(state, play, now)
   return state.downKBps or 0
 end
 
-function NetHud.format(play, downKBps)
+function NetHud.format(play, downKBps, cfg)
+  cfg = cfg or activeCfg(play)
   local conn = play and play.connection or "connecting"
   if conn ~= "joined" and conn ~= "connected" then
     if conn == "queued" then
@@ -104,10 +142,12 @@ function NetHud.format(play, downKBps)
   if type(downKBps) == "number" and downKBps > 0 then
     parts[#parts + 1] = Text.get("nethud.bw", downKBps)
   end
+  local warnMs = resolveParam(cfg, "netHudRttWarnMs", NetHud.RTT_WARN_MS)
+  local badMs = resolveParam(cfg, "netHudRttBadMs", NetHud.RTT_BAD_MS)
   local color = NetHud.COLOR_GOOD
-  if rttMs and rttMs >= 120 then
+  if rttMs and rttMs >= badMs then
     color = NetHud.COLOR_BAD
-  elseif rttMs and rttMs >= 50 then
+  elseif rttMs and rttMs >= warnMs then
     color = NetHud.COLOR_WARN
   end
   return table.concat(parts, " | "), color
@@ -131,10 +171,11 @@ function NetHud.update(state, g, play, now, inst, enabled)
   if state.shown and present(g, state.id) and now < (state.nextAt or 0) then
     return
   end
-  state.nextAt = now + NetHud.REFRESH_SECONDS
+  local cfg = activeCfg(play)
+  state.nextAt = now + resolveParam(cfg, "netHudRefreshSec", NetHud.REFRESH_SECONDS)
 
-  local downKBps = sampleDownlink(state, play, now)
-  local text, color = NetHud.format(play, downKBps)
+  local downKBps = sampleDownlink(state, play, now, cfg)
+  local text, color = NetHud.format(play, downKBps, cfg)
   local cKey = colorKey(color)
 
   local ok, err = pcall(function()
@@ -143,7 +184,7 @@ function NetHud.update(state, g, play, now, inst, enabled)
       id = g.CreateScreenObstacle({
         Name = "BlankObstacle",
         Group = NetHud.GROUP,
-        X = rightX(g),
+        X = rightX(state, g, cfg),
         Y = NetHud.Y,
         H2TView = true,
       })

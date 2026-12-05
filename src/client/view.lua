@@ -13,6 +13,10 @@
 -- (ack/hud are arrays of length maxPlayers; a large snap2 comes in parts).
 
 local Migrate = import("migrate.lua")
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
+local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
 local Messages = import("protocol/messages.lua")
 local Puppet = import("hack/puppet.lua")
 local Present = import("client/present.lua")
@@ -43,11 +47,52 @@ local function finite(value)
   return type(value) == "number" and value == value and math.abs(value) < math.huge
 end
 
-local View = { VERSION = Messages.VIEW, DELAY_PERIODS = 2, DEFAULT_PERIOD = 0.05, KEEP = 40, MAX_EVENTS = 8192, OFFSET_WINDOW = 20,
+local function schemaDefault(key, fallback)
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  if type(spec) == "table" and finite(spec.default) then return spec.default end
+  return fallback
+end
+
+local function resolveParam(cfg, key, fallback)
+  if Config and type(Config.resolve) == "function" then
+    local val = Config.resolve(cfg, key)
+    if finite(val) then return val end
+  end
+  if type(cfg) == "table" and finite(tonumber(cfg[key])) then return tonumber(cfg[key]) end
+  return schemaDefault(key, fallback)
+end
+
+local function activeCfg(view, explicit)
+  if type(explicit) == "table" then return explicit end
+  if type(view) == "table" and type(view.config) == "table" then return view.config end
+  return type(config) == "table" and config or nil
+end
+
+local View = {
+  VERSION = Messages.VIEW,
+  DELAY_PERIODS = schemaDefault("viewDelayPeriods", 2),
+  DEFAULT_PERIOD = schemaDefault("serverStepDtDefaultSec", 0.05),
+  KEEP = 40,
+  MAX_EVENTS = 8192,
+  OFFSET_WINDOW = schemaDefault("viewOffsetWindow", 20),
   MAX_FRAME_ENTS = Messages.VIEW_LIMITS.frameEnts,
+  -- D136 M1-M3: clock/jitter/buffer/teleport constants resolved from Config.SCHEMA.
+  CLOCK_JUMP_RESET = schemaDefault("viewClockJumpResetSec", 1.0),
+  JITTER_SAMPLE_CAP = schemaDefault("viewJitterSampleCapSec", 0.25),
+  JITTER_EWMA_ALPHA = schemaDefault("viewJitterEwmaAlpha", 0.0625),
+  RATE_MIN_WINDOW = schemaDefault("viewRateMinWindowSec", 0.2),
+  BUFFER_INIT_JITTER_FACTOR = schemaDefault("viewBufferInitJitterFactor", 0.5),
+  BUFFER_MIN_PERIODS = schemaDefault("viewBufferMinPeriods", 1.15),
+  BUFFER_MAX_PERIODS = schemaDefault("viewBufferMaxPeriods", 4.0),
+  BUFFER_JITTER_GAIN = schemaDefault("viewBufferJitterGain", 3.0),
+  BUFFER_SHRINK_RATE = schemaDefault("viewBufferShrinkRate", 0.02),
+  BUFFER_STARVE_BUMP_PERIODS = schemaDefault("viewBufferStarveBumpPeriods", 0.25),
   -- D100: safety jump threshold for unhooked internal teleports (non-projectiles)
   -- and fallbackClip locomotion recovery grace window (seconds).
-  TELEPORT_JUMP_DIST = 350, TELEPORT_MAX_SPEED = 2200, FALLBACK_MOVE_RECOVER = 0.35 }
+  TELEPORT_JUMP_DIST = schemaDefault("viewTeleportJumpDistPx", 350),
+  TELEPORT_MAX_SPEED = schemaDefault("viewTeleportMaxSpeedPx", 2200),
+  FALLBACK_MOVE_RECOVER = schemaDefault("viewFallbackMoveRecoverSec", 0.35),
+}
 View.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest view state (View.migrate fills new fields)
 
 -- Messages.validSnap2 plus what only the seat's client knows: ack and hud
@@ -79,7 +124,8 @@ function View.new(reader)
     bossBar = BossBar.new(), boonMenu = BoonMenu.new(), runClear = RunClearView.new(), cutsceneView = CutsceneView.new(),
     cutscenePlay = CutscenePlay.new(), roomIntro = RoomIntro.new(), presMirror = PresMirror.new(),
     downNotice = DownNotice.new(), voiceSubtitles = VoiceSubtitles.new(), appearance = Appearance.new(),
-    imguiDraws = 0, speechPlayed = 0, tpObserved = 0, tpSteps = 0, fallbackRecovered = 0, hub = HubLocal.new() }
+    imguiDraws = 0, speechPlayed = 0, tpObserved = 0, tpSteps = 0, fallbackRecovered = 0, hub = HubLocal.new(),
+    fallbacks = Fallback.newBucket() }
   view.puppets.present = view.present
   -- The seat's one uplink (client/seat_uplink.lua), shared by its private dialogue and its Crossroads local play.
   view.uplink = SeatUplink.new()
@@ -245,12 +291,18 @@ function View.snapshot(view, msg, now)
   -- Clock: the last OFFSET_WINDOW arrivals give the rate of authority time
   -- per local second (game time can run faster or slower than the wall) and
   -- the least delayed arrival anchors it.
+  local cfg = activeCfg(view)
+  local clockJumpReset = resolveParam(cfg, "viewClockJumpResetSec", View.CLOCK_JUMP_RESET)
+  local jitterSampleCap = resolveParam(cfg, "viewJitterSampleCapSec", View.JITTER_SAMPLE_CAP)
+  local jitterAlpha = resolveParam(cfg, "viewJitterEwmaAlpha", View.JITTER_EWMA_ALPHA)
+  local offsetWindow = resolveParam(cfg, "viewOffsetWindow", View.OFFSET_WINDOW)
+  local rateMinWindow = resolveParam(cfg, "viewRateMinWindowSec", View.RATE_MIN_WINDOW)
   local window = view.arrivals or {}
   view.arrivals = window
   local prevArr = window[#window]
-  -- World::Stop() / OS pause guard: a wall-clock jump > 1.0s invalidates old
+  -- World::Stop() / OS pause guard: a wall-clock jump > clockJumpReset invalidates old
   -- arrival timestamps so view.rate and jitter estimator never skew on resume.
-  if prevArr and (now - prevArr.now) > 1.0 then
+  if prevArr and (now - prevArr.now) > clockJumpReset then
     window = {}
     view.arrivals = window
     prevArr = nil
@@ -261,17 +313,17 @@ function View.snapshot(view, msg, now)
     local expectedDt = (msg.time - prevArr.time) / rate
     local actualDt = now - prevArr.now
     local d = math.abs(actualDt - expectedDt)
-    if d > 0.25 then d = 0.25 end
+    if d > jitterSampleCap then d = jitterSampleCap end
     local j = view.jitter
-    if j == nil then j = d else j = j + (d - j) / 16 end
+    if j == nil then j = d else j = j + (d - j) * jitterAlpha end
     view.jitter = j
     view.jitterSamples = (view.jitterSamples or 0) + 1
   end
   window[#window + 1] = { now = now, time = msg.time }
-  if #window > View.OFFSET_WINDOW then table.remove(window, 1) end
+  while #window > offsetWindow do table.remove(window, 1) end
   local first, last = window[1], window[#window]
   view.rate = 1
-  if last.now - first.now > 0.2 and last.time > first.time then view.rate = (last.time - first.time) / (last.now - first.now) end
+  if last.now - first.now > rateMinWindow and last.time > first.time then view.rate = (last.time - first.time) / (last.now - first.now) end
   view.offset = true
   return true
 end
@@ -326,41 +378,50 @@ end
 
 function View.renderTime(view, now)
   if not view.offset or not view.arrivals then return nil end
+  local cfg = activeCfg(view)
   local period = View.period(view)
+  local delayPeriods = resolveParam(cfg, "viewDelayPeriods", View.DELAY_PERIODS)
+  local jitterSampleCap = resolveParam(cfg, "viewJitterSampleCapSec", View.JITTER_SAMPLE_CAP)
   local delay
   if view.adaptiveBuffer then
     -- RFC-3550 EWMA adaptive jitter buffer (zero address/transport hardcoding):
-    -- target = clamp(1.15*T + 3*J*rate, 1.15*T, 4.0*T); fast-attack on jitter
-    -- spikes, smooth 2% slew-rate decay when network stabilizes.
+    -- target = clamp(minPeriods*T + jitterGain*J*rate, minPeriods*T, maxPeriods*T);
+    -- fast-attack on jitter spikes, smooth shrinkRate slew-rate decay when stable.
+    local initJitterFactor = resolveParam(cfg, "viewBufferInitJitterFactor", View.BUFFER_INIT_JITTER_FACTOR)
+    local minPeriods = resolveParam(cfg, "viewBufferMinPeriods", View.BUFFER_MIN_PERIODS)
+    local maxPeriods = resolveParam(cfg, "viewBufferMaxPeriods", View.BUFFER_MAX_PERIODS)
+    local jitterGain = resolveParam(cfg, "viewBufferJitterGain", View.BUFFER_JITTER_GAIN)
+    local shrinkRate = resolveParam(cfg, "viewBufferShrinkRate", View.BUFFER_SHRINK_RATE)
     local rate = (type(view.rate) == "number" and view.rate > 0) and view.rate or 1
     local j = view.jitter
-    if j == nil then j = 0.5 * period end
-    local minDelay = 1.15 * period
-    local maxDelay = 4.0 * period
-    local target = minDelay + 3.0 * j * rate
+    if j == nil then j = initJitterFactor * period end
+    local minDelay = minPeriods * period
+    local maxDelay = math.max(minDelay, maxPeriods * period)
+    local target = minDelay + jitterGain * j * rate
     if target < minDelay then target = minDelay elseif target > maxDelay then target = maxDelay end
     local cur = view.bufDelay
     if cur == nil then
-      cur = View.DELAY_PERIODS * period
+      cur = delayPeriods * period
     elseif target > cur then
       cur = target
     else
       local dtWall = view._bufNow and math.max(0, now - view._bufNow) or 0
-      local maxDrop = 0.02 * dtWall * rate
+      local maxDrop = shrinkRate * dtWall * rate
       if cur - target > maxDrop then cur = cur - maxDrop else cur = target end
     end
     view.bufDelay = cur
     view._bufNow = now
     delay = cur
   else
-    delay = View.DELAY_PERIODS * period
+    delay = delayPeriods * period
   end
   local t = View.authorityNow(view, now) - delay
   local newest = view.snaps[#view.snaps]
   if newest and t > newest.time then
     view.starved = (view.starved or 0) + 1
     if view.adaptiveBuffer then
-      view.jitter = math.min(0.25, (view.jitter or 0) + 0.25 * period)
+      local starveBump = resolveParam(cfg, "viewBufferStarveBumpPeriods", View.BUFFER_STARVE_BUMP_PERIODS)
+      view.jitter = math.min(jitterSampleCap, (view.jitter or 0) + starveBump * period)
     end
     t = newest.time
   end
@@ -397,7 +458,7 @@ end
 -- non-projectile single-step displacement exceeds the sprint/dash safety
 -- ceiling), never linearly interpolate — hold from while f < 1 and step
 -- directly to to at f >= 1 (or once the bracket enters b).
-function View.sample(a, b, f, k)
+function View.sample(a, b, f, k, cfg)
   local from, to = a.byKey[k], b.byKey[k]
   if not from then return nil end
   if not to or not from.x or not to.x then return from.x, from.y, from.a end
@@ -405,8 +466,10 @@ function View.sample(a, b, f, k)
   if not stepped and from.c ~= "proj" then
     local dx, dy = to.x - from.x, to.y - from.y
     local span = (type(a.time) == "number" and type(b.time) == "number") and (b.time - a.time) or 0
-    local limit = View.TELEPORT_JUMP_DIST
-    if span > 0.1 then limit = math.max(limit, span * View.TELEPORT_MAX_SPEED) end
+    local cfgTable = activeCfg(nil, cfg)
+    local limit = resolveParam(cfgTable, "viewTeleportJumpDistPx", View.TELEPORT_JUMP_DIST)
+    local maxSpeed = resolveParam(cfgTable, "viewTeleportMaxSpeedPx", View.TELEPORT_MAX_SPEED)
+    if span > 0.1 then limit = math.max(limit, span * maxSpeed) end
     if dx * dx + dy * dy > limit * limit then stepped = true end
   end
   if stepped then
@@ -723,9 +786,10 @@ local function present(view, g, p, ent, renderTime)
       p.derivedClip, p.fallbackAt, p.fallbackHadAct, p.fallbackMoveSince = nil, nil, nil, nil
       view.fallbackRecovered = (view.fallbackRecovered or 0) + 1
     elseif rec.moving then
+      local recoverSec = resolveParam(activeCfg(view), "viewFallbackMoveRecoverSec", View.FALLBACK_MOVE_RECOVER)
       if p.fallbackMoveSince == nil then
         p.fallbackMoveSince = renderTime
-      elseif type(renderTime) == "number" and (renderTime - p.fallbackMoveSince) + 1e-6 >= View.FALLBACK_MOVE_RECOVER then
+      elseif type(renderTime) == "number" and (renderTime - p.fallbackMoveSince) + 1e-6 >= recoverSec then
         p.derivedClip, p.fallbackAt, p.fallbackHadAct, p.fallbackMoveSince = nil, nil, nil, nil
         view.fallbackRecovered = (view.fallbackRecovered or 0) + 1
       end
@@ -825,19 +889,37 @@ update = function(view, g, now, seat, heroId, localRoom)
       BossBar.clear(view.bossBar, g)
       view.bossBar.inst = newest.room.inst
     end
-    local spawnX, spawnY
+    local spawnX, spawnY, spawnSource, borrowedSeat
     for _, ent in ipairs(newest.ents or {}) do
       if ent.c == "hero" and finite(ent.x) and finite(ent.y) then
         if ent.s == seat then
-          spawnX, spawnY = ent.x, ent.y
+          spawnX, spawnY, spawnSource = ent.x, ent.y, "own_hero"
           break
         elseif spawnX == nil then
-          spawnX, spawnY = ent.x, ent.y
+          spawnX, spawnY, spawnSource, borrowedSeat = ent.x, ent.y, "authority_stock_hero", ent.s
+        end
+      end
+    end
+    if not spawnSource then
+      spawnSource = "room_hero_start_point"
+    end
+    if spawnSource ~= "own_hero" then
+      local prevFollow = view.follow
+      local sameFollow = type(prevFollow) == "table" and prevFollow.inst == newest.room.inst
+        and prevFollow.source == spawnSource
+      if not sameFollow then
+        view.fallbacks = view.fallbacks or Fallback.newBucket()
+        if spawnSource == "authority_stock_hero" then
+          Fallback.record(view.fallbacks, "follow_spawn_borrowed_hero",
+            ("room=%s inst=%s seat=%s fromSeat=%s"):format(tostring(newest.room.name), tostring(newest.room.inst), tostring(seat), tostring(borrowedSeat)))
+        else
+          Fallback.record(view.fallbacks, "follow_spawn_missing_hero",
+            ("room=%s inst=%s seat=%s"):format(tostring(newest.room.name), tostring(newest.room.inst), tostring(seat)))
         end
       end
     end
     view.roomMismatch = newest.room.name .. "~=" .. tostring(localRoom) .. (stale and "(stale)" or "")
-    view.follow = { name = newest.room.name, inst = newest.room.inst, x = spawnX, y = spawnY }
+    view.follow = { name = newest.room.name, inst = newest.room.inst, x = spawnX, y = spawnY, source = spawnSource }
     if stale then view.staleFollows = (view.staleFollows or 0) + 1 end
     return newest.room.name
   end
@@ -963,7 +1045,7 @@ update = function(view, g, now, seat, heroId, localRoom)
           p.tp = entTp
           view.tpObserved = (view.tpObserved or 0) + 1
         end
-        local x, y, angle, stepped = View.sample(a, b, f, ent.k)
+        local x, y, angle, stepped = View.sample(a, b, f, ent.k, activeCfg(view))
         if stepped and p.lastStepTick ~= b.tick then
           p.lastStepTick = b.tick
           view.tpSteps = (view.tpSteps or 0) + 1
@@ -1109,6 +1191,7 @@ function View.lines(view, g, lines)
         type(hud.blk) == "table" and table.concat(hud.blk, ",") or "none", tostring(hud.bmv == true))
     end
   end
+  lines[#lines + 1] = Fallback.line(view.fallbacks, "viewFallbacks")
   Puppet.lines(view.puppets, g, lines)
 end
 

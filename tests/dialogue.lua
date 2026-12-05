@@ -1046,8 +1046,9 @@ test("guest: a map load ends this window's private dialogue (talkDone played=fal
   TalkLocal.frame(st, gg, send, nil, nil, {})
   TalkLocal.frame(st, gg, send, nil, nil, {})
   eq(st.current, nil); eq(out[#out].t, "talkDone"); eq(out[#out].played, false); eq(out[#out].why, "map")
-  -- The stock close (NarrativeLogic.lua 262-303): the portrait's _Exit, every component destroyed, the screen closed.
-  eq(list(anims), "11:Portrait_Test_01_Exit")
+  -- D136 A2 & S4: synchronous atomic teardown (zero portrait exit delay, zero async wait(0.3));
+  -- every component destroyed and screen closed synchronously.
+  eq(list(anims), "")
   table.sort(destroyed); eq(list(destroyed), "11,12,13,14,15")
   eq(closed, 1); eq(gg.ActiveScreens.Dialog, nil); eq(st.screenClosed, 1)
 end)

@@ -9,6 +9,7 @@
 -- authority via `call(choice, op)` (Client:chooseBoon).
 
 local UiHelper = import("client/ui_helper.lua")
+local Fallback = import("gameplay/mp_api.lua").Fallback
 local present = UiHelper.present
 
 local BoonMenu = { GROUP = "Combat_Menu" }
@@ -21,6 +22,7 @@ function BoonMenu.new()
     waiterGen = 0, notifyName = nil, gen = 0,
     clicks = 0, created = 0, destroyed = 0, errors = 0,
     lastGrantSeq = nil, grantFxCount = 0, lastGrant = nil,
+    fallbacks = Fallback.newBucket(),
   }
 end
 
@@ -299,46 +301,9 @@ local function openNative(state, g, boon, call)
   end)
 end
 
--- Minimal crash-free fallback for offline Lua mocks lacking OpenUpgradeChoiceMenu.
-local function openMockFallback(state, g, boon, call)
-  if type(g.CreateScreenObstacle) ~= "function" or type(g.CreateTextBox) ~= "function" then
-    state.shown = false
-    return
-  end
-  local cx = UiHelper.center(g)
-  state.buttons, state.buttonById = {}, {}
-  local ids = {}
-  for index, opt in ipairs(boon.opts or {}) do
-    local btnId = g.CreateScreenObstacle({ Name = "BoonSlotBase", Group = BoonMenu.GROUP, X = cx, Y = 320 + (index - 1) * 160, H2TView = true })
-    if present(g, btnId) then
-      state.ids["btn" .. index] = btnId
-      state.created = state.created + 1
-      if type(g.UseableOn) == "function" then pcall(g.UseableOn, { Id = btnId }) end
-      g.CreateTextBox({ Id = btnId, Text = opt.n, Group = BoonMenu.GROUP })
-      state.buttons[index] = { id = btnId, index = index, name = opt.n, rarity = opt.r }
-      state.buttonById[btnId] = index
-      ids[#ids + 1] = btnId
-    end
-  end
-  state.shown, state.native = #state.buttons > 0, false
-  if state.shown and type(call) == "function" then
-    UiHelper.startButtonWaiter(state, g, {
-      ids = ids,
-      prefix = "H2TBoonMenu#",
-      isAlive = function() return state.shown end,
-      onHit = function(hit)
-        local idx = hit and state.buttonById[hit]
-        if idx then
-          if type(g.PlaySound) == "function" then pcall(g.PlaySound, { Name = "/SFX/HeatRewardDrop", Id = hit }) end
-          BoonMenu.click(state, idx, call)
-          return true
-        end
-      end,
-    })
-  end
-end
-
 -- Once per frame with view.ownBoon (nil when closed) and view.chooseBoon.
+-- D136 A4 & F5: production code invokes retail OpenUpgradeChoiceMenu exclusively
+-- (no embedded mock UI). Missing native entry records an explicit error & fallback.
 function BoonMenu.update(state, g, boon, call, inst)
   if state.inst ~= inst then
     BoonMenu.clear(state, g)
@@ -360,11 +325,12 @@ function BoonMenu.update(state, g, boon, call, inst)
       state.shown = false
     end
   else
-    local ok, err = pcall(openMockFallback, state, g, boon, call)
-    if not ok then
-      state.errors, state.error = state.errors + 1, tostring(err)
-      state.shown = false
-    end
+    state.errors = (state.errors or 0) + 1
+    state.error = "missing native OpenUpgradeChoiceMenu"
+    state.shown, state.native = false, false
+    state.fallbacks = state.fallbacks or Fallback.newBucket()
+    Fallback.record(state.fallbacks, "boon_menu_native_entry_missing",
+      ("loot=%s op=%s"):format(tostring(boon.loot), tostring(boon.op)))
   end
 end
 
@@ -411,17 +377,11 @@ function BoonMenu.updateGrant(state, g, grant, heroId, initial)
     return true
   end
 
-  -- Minimal offline mock path when UpgradeAcquiredPresentation is absent.
-  local ok, err = pcall(function()
-    if type(g.PlaySound) == "function" then
-      pcall(g.PlaySound, { Name = lootProxy.ConfirmSound or "/SFX/Menu Sounds/GodBoonChoiceConfirm" })
-    end
-    if type(g.ShakeScreen) == "function" then
-      pcall(g.ShakeScreen, { Speed = 1000, Distance = 2, Duration = 0.3 })
-    end
-  end)
-  if not ok then state.errors, state.error = state.errors + 1, tostring(err) end
-  return true
+  -- D136 A4 & F5: no hand-coded mock presentation in production when retail entry is absent.
+  state.fallbacks = state.fallbacks or Fallback.newBucket()
+  Fallback.record(state.fallbacks, "boon_grant_presentation_missing",
+    ("seq=%d loot=%s"):format(grant.seq, tostring(grant.loot)))
+  return false
 end
 
 function BoonMenu.lines(state, g, lines)

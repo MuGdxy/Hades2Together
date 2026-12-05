@@ -27,6 +27,8 @@
 local Aim = import("hack/aim.lua")
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
+local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
 local Migrate = import("migrate.lua")
 
 local function finite(v) return type(v) == "number" and v == v and math.abs(v) < math.huge end
@@ -50,18 +52,17 @@ local Own = {
   THRESHOLD = schemaDefault("ownSnapThreshold", 96), -- px; config.ownSnapThreshold
   DEADBAND = schemaDefault("ownDeadband", 4), -- px; config.ownDeadband
   SMOOTH = schemaDefault("ownSmoothSeconds", 0.10), -- s; config.ownSmoothSeconds
-  HIT_HOLD = 0.5, -- seconds after an authority dmg on the seat: errors snap
+  HIT_HOLD = schemaDefault("ownHitHoldSec", 0.5), -- s; config.ownHitHoldSec: seconds after an authority dmg on the seat: errors snap
   HISTORY = 256, -- seq records kept
   SAMPLES = 4096, -- error samples kept per run for the percentiles
-  STEADY = 1.0, -- seconds without input before the steady state (kept by D079: the definition of
-               -- "the player is idle" for the steady-state error readback, not a completion test)
+  STEADY = schemaDefault("ownSteadyIdleSec", 1.0), -- s; config.ownSteadyIdleSec: seconds without input before steady state (D079)
   TURN = schemaDefault("ownTurnThreshold", 20), -- deg; config.ownTurnThreshold: facing errors above it turn the local hero
   PAUSE_DEADZONE = schemaDefault("ownPauseDeadzone", 6), -- px; config.ownPauseDeadzone
   PAUSE_FULL_STICK_DIST = schemaDefault("ownPauseFullStickDist", 18), -- px; config.ownPauseFullStickDist
-  PAUSE_MIN_STICK = 0.32, -- minimum stick magnitude above deadzone so hero settles crisply without creep
-  PAUSE_LEAD_GAIN = 0.65, -- bounded 1-snapshot velocity feedforward while authority is actively walking
+  PAUSE_MIN_STICK = schemaDefault("ownPauseMinStick", 0.32), -- config.ownPauseMinStick: minimum stick magnitude above deadzone
+  PAUSE_LEAD_GAIN = schemaDefault("ownPauseLeadGain", 0.65), -- config.ownPauseLeadGain: bounded 1-snapshot velocity feedforward
   PAUSE_LEAD_MAX = schemaDefault("ownPauseLeadMax", 26), -- px; config.ownPauseLeadMax
-  PAUSE_MOVE_SUCCESS = 6, -- px: engine Move() SuccessDistance fallback when localPad is unavailable
+  PAUSE_MOVE_SUCCESS = schemaDefault("ownPauseMoveSuccessDist", 6), -- px; config.ownPauseMoveSuccessDist: engine Move() SuccessDistance fallback
   PAUSE_SETTLE_GRACE = schemaDefault("ownPauseSettleGraceSec", 0.10), -- s; config.ownPauseSettleGraceSec
   PAUSE_RELEASE_GRACE = schemaDefault("ownPauseReleaseGraceSec", 0.15), -- s; config.ownPauseReleaseGraceSec
   PAUSE_TURN = schemaDefault("ownPauseTurnDeg", 2.0), -- deg; config.ownPauseTurnDeg
@@ -81,13 +82,20 @@ function Own.new(config)
     threshold = resolveParam(config, "ownSnapThreshold", Own.THRESHOLD),
     deadband = resolveParam(config, "ownDeadband", Own.DEADBAND),
     smooth = resolveParam(config, "ownSmoothSeconds", Own.SMOOTH),
+    hitHold = resolveParam(config, "ownHitHoldSec", Own.HIT_HOLD),
+    steadyIdle = resolveParam(config, "ownSteadyIdleSec", Own.STEADY),
     turn = resolveParam(config, "ownTurnThreshold", Own.TURN),
     pauseDeadzone = resolveParam(config, "ownPauseDeadzone", Own.PAUSE_DEADZONE),
     pauseFullStickDist = resolveParam(config, "ownPauseFullStickDist", Own.PAUSE_FULL_STICK_DIST),
+    pauseMinStick = resolveParam(config, "ownPauseMinStick", Own.PAUSE_MIN_STICK),
+    pauseLeadGain = resolveParam(config, "ownPauseLeadGain", Own.PAUSE_LEAD_GAIN),
     pauseLeadMax = resolveParam(config, "ownPauseLeadMax", Own.PAUSE_LEAD_MAX),
+    pauseMoveSuccessDist = resolveParam(config, "ownPauseMoveSuccessDist", Own.PAUSE_MOVE_SUCCESS),
     pauseSettleGrace = resolveParam(config, "ownPauseSettleGraceSec", Own.PAUSE_SETTLE_GRACE),
     pauseReleaseGrace = resolveParam(config, "ownPauseReleaseGraceSec", Own.PAUSE_RELEASE_GRACE),
     pauseTurn = resolveParam(config, "ownPauseTurnDeg", Own.PAUSE_TURN),
+    pauseDriveMode = "none",
+    fallbacks = Fallback.newBucket(),
     history = {}, order = {}, rx = 0, ry = 0, rt = 0, lastTp = 0,
     commandId = nil, segments = nil,
   }
@@ -622,6 +630,7 @@ local function clearPauseState(own)
   own.pauseMoving = nil
   own.pausePadDriving = nil
   own.pauseAllowPad = nil
+  own.pauseDriveMode = "none"
   own.pauseMarker = nil
   own.pauseGoalX, own.pauseGoalY, own.pauseGoalMoving = nil, nil, nil
   own.pauseLeadX, own.pauseLeadY = 0, 0
@@ -650,11 +659,13 @@ local function stopPauseMove(own, g, heroId, destroyMarker, padDriver, now)
     submitPausePad(own, padDriver, 0, 0, now)
     own.pausePadDriving = nil
     own.pauseMoving = nil
+    own.pauseDriveMode = "none"
     if heroId ~= nil and type(g.Stop) == "function" then
       pcall(g.Stop, { Id = heroId })
     end
   elseif own.pauseMoving then
     own.pauseMoving = nil
+    own.pauseDriveMode = "none"
     if heroId ~= nil and type(g.Stop) == "function" then
       pcall(g.Stop, { Id = heroId })
     end
@@ -668,24 +679,32 @@ local function stopPauseMove(own, g, heroId, destroyMarker, padDriver, now)
   end
 end
 
-local function startPauseMove(own, g, heroId, tx, ty, continueToGoal)
+local function startPauseMove(own, g, heroId, tx, ty, continueToGoal, reason)
+  own.fallbacks = own.fallbacks or Fallback.newBucket()
+  local successDist = own.pauseMoveSuccessDist or Own.PAUSE_MOVE_SUCCESS
   if type(g.Move) == "function" and type(g.SpawnObstacle) == "function" then
     local marker = ensurePauseMarker(own, g, tx, ty)
     if marker then
       local ok = pcall(g.Move, {
         Id = heroId,
         DestinationId = marker,
-        SuccessDistance = Own.PAUSE_MOVE_SUCCESS,
+        SuccessDistance = successDist,
         ContinueToGoal = continueToGoal == true,
       })
       if ok then
         own.pauseMoving = true
         own.pauseMoves = (own.pauseMoves or 0) + 1
+        if own.pauseDriveMode ~= "move_fallback" then
+          Fallback.record(own.fallbacks, "own_pause_drive_move_fallback", tostring(reason or "pad_unavailable"))
+        end
+        own.pauseDriveMode = "move_fallback"
         return true
       end
     end
   end
-  -- Minimal engine-double fallback when Move/SpawnObstacle are not provided.
+  -- D136 F4: explicit fallback when neither localPad nor engine Move/SpawnObstacle are available.
+  Fallback.record(own.fallbacks, "own_pause_drive_teleport_fallback", tostring(reason or "move_unavailable"))
+  own.pauseDriveMode = "teleport_fallback"
   if type(g.Teleport) == "function" then
     pcall(g.Teleport, { Id = heroId, OffsetX = tx, OffsetY = ty })
   end
@@ -721,7 +740,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
     -- The authority damaged this seat (ev2 dmg on its key, client/view.lua).
     if (view.ownHits or 0) ~= (own.seenHits or 0) then
       own.seenHits = view.ownHits
-      own.hitUntil, own.hits = now + Own.HIT_HOLD, (own.hits or 0) + 1
+      own.hitUntil, own.hits = now + (own.hitHold or Own.HIT_HOLD), (own.hits or 0) + 1
     end
   end
   if type(heroId) ~= "number" then return end
@@ -774,7 +793,8 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
       own.pauseAuthX, own.pauseAuthY = action.x, action.y
       if authMoved then
         own.pauseMovedAt = now
-        local lead = math.min(own.pauseLeadMax or Own.PAUSE_LEAD_MAX, authStep * Own.PAUSE_LEAD_GAIN)
+        local leadGain = own.pauseLeadGain or Own.PAUSE_LEAD_GAIN
+        local lead = math.min(own.pauseLeadMax or Own.PAUSE_LEAD_MAX, authStep * leadGain)
         own.pauseLeadX = (authDx / authStep) * lead
         own.pauseLeadY = (authDy / authStep) * lead
       else
@@ -799,7 +819,8 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
         own.pauseGoalX, own.pauseGoalY, own.pauseGoalMoving = drive.x, drive.y, authMoved
         if not usePad then
           block(own, g, restMode)
-          startPauseMove(own, g, heroId, drive.x, drive.y, authMoved)
+          local fbReason = menuOpen and "menu_open" or (cutsceneCombat and "cutscene_combat" or (action.reason ~= "blocked" and tostring(action.reason) or "pad_unavailable"))
+          startPauseMove(own, g, heroId, drive.x, drive.y, authMoved, fbReason)
         else
           -- Driven once per frame (60Hz) by the closed-loop localPad block below.
           block(own, g, "pad_drive")
@@ -869,17 +890,20 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
     local pdist = math.sqrt(pdx * pdx + pdy * pdy)
     if pdist > pauseDeadzone and rawDist <= own.threshold then
       block(own, g, "pad_drive")
-      local mag = math.min(1.0, math.max(Own.PAUSE_MIN_STICK, pdist / pauseFullStickDist))
+      local minStick = own.pauseMinStick or Own.PAUSE_MIN_STICK
+      local mag = math.min(1.0, math.max(minStick, pdist / pauseFullStickDist))
       if submitPausePad(own, padDriver, (pdx / pdist) * mag, (pdy / pdist) * mag, now) then
         if not own.pausePadDriving then own.pauseMoves = (own.pauseMoves or 0) + 1 end
         own.pausePadDriving = true
         own.pauseMoving = true
+        own.pauseDriveMode = "local_pad"
       end
     elseif rawDist <= pauseDeadzone then
       if own.pausePadDriving then
         submitPausePad(own, padDriver, 0, 0, now)
         own.pausePadDriving = nil
         own.pauseMoving = nil
+        own.pauseDriveMode = "none"
         if (not own.pauseGoalMoving or not own.pauseMovedAt or (now - own.pauseMovedAt) >= settleGrace) and type(g.Stop) == "function" then
           pcall(g.Stop, { Id = heroId })
         end
@@ -909,7 +933,7 @@ local function fmt(v, f)
 end
 
 function Own.steady(own, now)
-  return own.lastInputAt == nil or (not own.segments and now - own.lastInputAt >= Own.STEADY)
+  return own.lastInputAt == nil or (not own.segments and now - own.lastInputAt >= (own.steadyIdle or Own.STEADY))
 end
 
 function Own.lines(own, now, lines)
@@ -917,7 +941,7 @@ function Own.lines(own, now, lines)
   local ex, ey
   if own.localX and own.authX then ex, ey = own.localX - own.authX, own.localY - own.authY end
   local hl, ha = own.hudLocal or {}, own.hudAuthority or {}
-  lines[#lines + 1] = ("ownSeat run=%s local=%s,%s authority=%s,%s authTick=%s ack=%s err=%s errNow=%s samples=%d errMedian=%s errP95=%s errMax=%s smooth=%d snap=%d pause=%d skipped=%d pausedBy=%s blocked=%s steady=%s threshold=%s deadband=%s smoothSeconds=%s hudLocalHp=%s hudAuthHp=%s hudLocalMhp=%s hudAuthMhp=%s hudLocalMp=%s hudAuthMp=%s hudLocalMmp=%s hudAuthMmp=%s hudTooltip=%s hudWrites=%d hits=%d tpSnaps=%d lastTp=%d pauseMoves=%d pauseMoving=%s pausePadSubmits=%d pauseMaxErr=%s"):format(
+  lines[#lines + 1] = ("ownSeat run=%s local=%s,%s authority=%s,%s authTick=%s ack=%s err=%s errNow=%s samples=%d errMedian=%s errP95=%s errMax=%s smooth=%d snap=%d pause=%d skipped=%d pausedBy=%s blocked=%s steady=%s threshold=%s deadband=%s smoothSeconds=%s hudLocalHp=%s hudAuthHp=%s hudLocalMhp=%s hudAuthMhp=%s hudLocalMp=%s hudAuthMp=%s hudLocalMmp=%s hudAuthMmp=%s hudTooltip=%s hudWrites=%d hits=%d tpSnaps=%d lastTp=%d pauseMoves=%d pauseMoving=%s pausePadSubmits=%d pauseMaxErr=%s pauseDriveMode=%s"):format(
     tostring(own.run or "none"), fmt(own.localX), fmt(own.localY), fmt(own.authX), fmt(own.authY),
     tostring(own.authTick or "none"), tostring(own.ack or "none"), fmt(own.lastErr, "%.2f"),
     ex and ("%.2f"):format(math.sqrt(ex * ex + ey * ey)) or "none",
@@ -928,7 +952,7 @@ function Own.lines(own, now, lines)
     tostring(hl.hp), tostring(ha.hp), tostring(hl.mhp), tostring(ha.mhp), tostring(hl.mp), tostring(ha.mp),
     tostring(hl.mmp), tostring(ha.mmp), tostring(hl.tooltip), own.hudWrites or 0, own.hits or 0,
     own.tpSnaps or 0, own.lastTp or 0, own.pauseMoves or 0, tostring(own.pauseMoving == true),
-    own.pausePadSubmits or 0, fmt(own.pauseMaxErr or 0, "%.2f"))
+    own.pausePadSubmits or 0, fmt(own.pauseMaxErr or 0, "%.2f"), tostring(own.pauseDriveMode or "none"))
   local function lat(list)
     return ("%s/%s/%s/n%d"):format(fmt(Own.percentile(list, 0.5)), fmt(Own.percentile(list, 0.95)),
       fmt(Own.percentile(list, 1)), #list)
@@ -973,6 +997,7 @@ function Own.lines(own, now, lines)
     pad and pad.taps or 0, pad and pad.expanded or 0, pad and pad.waits or 0, pad and pad.resets or 0,
     #unsupported > 0 and table.concat(unsupported, ",") or "none")
   lines[#lines + 1] = ("ownTimeScale value=%s applied=%d"):format(tostring(own.timeScaleValue or 1), own.timeScaleApplied or 0)
+  lines[#lines + 1] = Fallback.line(own.fallbacks, "ownFallbacks")
 end
 
 return Own
