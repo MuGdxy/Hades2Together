@@ -717,6 +717,79 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
             self.assertIn("距上次开口=9s", prompt)
             self.assertIn("保持静默", prompt)
 
+    def test_skelly_training_target_attack_and_sticky_stay(self) -> None:
+        """Hub_PreRun TrainingTarget (Skelly) can be attacked via hubIntent.mode='attack_target', and stop alias normalizes to stay."""
+        plan: dict[str, Any] = {}
+        r_atk = dual.set_hub_intent(plan, mode="attack", target_id=420928, target_name="瑟勒米乌斯", attack_kind="attack")
+        self.assertTrue(r_atk["ok"])
+        self.assertEqual(plan["hubIntent"]["mode"], "attack_target")
+        self.assertEqual(plan["hubIntent"]["attackKind"], "attack")
+
+        # Far from Skelly -> approaches with hub_intent_goto_attack
+        view_far = {
+            "room": {"name": "Hub_PreRun", "inst": 1, "hubLocal": True},
+            "hero": {"x": 100.0, "y": 100.0, "hp": 50, "maxHp": 50, "alive": True},
+            "enemies": [],
+            "interactables": {
+                "all": [
+                    {
+                        "id": 420928,
+                        "kind": "npc",
+                        "type": "NPC_Skelly_01",
+                        "displayName": "瑟勒米乌斯",
+                        "trainingTarget": True,
+                        "attackable": True,
+                        "x": 500.0,
+                        "y": 100.0,
+                        "dist": 400.0,
+                        "dx": 400.0,
+                        "dy": 0.0,
+                    }
+                ],
+                "inReach": [],
+                "near": [
+                    {
+                        "id": 420928,
+                        "kind": "npc",
+                        "type": "NPC_Skelly_01",
+                        "displayName": "瑟勒米乌斯",
+                        "trainingTarget": True,
+                        "attackable": True,
+                        "x": 500.0,
+                        "y": 100.0,
+                        "dist": 400.0,
+                        "dx": 400.0,
+                        "dy": 0.0,
+                    }
+                ],
+                "visible": [],
+            },
+        }
+        obs_txt = cli.format_observe_text(view_far)
+        self.assertIn("[可攻击练手]", obs_txt)
+
+        ms = dual.MotorState()
+        step_far = dual.compute_motor_step(view_far, plan, {}, ms, now=10.0)
+        self.assertEqual(step_far["type"], "pad")
+        self.assertEqual(step_far["reason"], "hub_intent_goto_attack")
+        self.assertGreater(step_far["moveX"], 0.3)
+
+        # Within range of Skelly -> fires primary attack aimed at Skelly
+        view_near = dict(view_far)
+        view_near["hero"] = {"x": 380.0, "y": 100.0, "hp": 50, "maxHp": 50, "alive": True}
+        step_near = dual.compute_motor_step(view_near, plan, {}, ms, now=11.0)
+        self.assertEqual(step_near["type"], "pad")
+        self.assertEqual(step_near["reason"], "hub_intent_attack_target")
+        self.assertEqual(step_near["buttons"], dual.BUTTON_BITS["primary"])
+
+        # Stop alias normalizes to stay and halts immediately
+        r_stop = dual.set_hub_intent(plan, mode="stop")
+        self.assertTrue(r_stop["ok"])
+        self.assertEqual(plan["hubIntent"]["mode"], "stay")
+        step_stop = dual.compute_motor_step(view_near, plan, {}, ms, now=11.2)
+        self.assertEqual(step_stop["type"], "stop")
+        self.assertEqual(step_stop["reason"], "hub_intent_stay")
+
     def test_steering_capability_detection_and_ondemand_screenshot(self) -> None:
         self.assertEqual(agy_client.SLOW_MODEL_DEFAULT, "gemini-4-neon-high")
         self.assertTrue(

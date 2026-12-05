@@ -1251,8 +1251,15 @@ test("presence: a local guest sends its position when it changes and draws only 
   eq(things[p.id].x, 300, "placed x")
   eq(things[p.id].y, 400, "placed y")
   st.peers[1].x = 350
+  -- Advance frame clock past smoothing settle window so interpolated peer converges to 350
+  st.peerMotion["peer:1"].at = (st.peerMotion["peer:1"].at or 0) - 0.25
   HubLocal.presence(st, g)
-  eq(things[p.id].x, 350, "follows the relay")
+  assert(things[p.id].x > 300 and things[p.id].x <= 350, "follows the relay smoothly: " .. tostring(things[p.id].x))
+  for _ = 1, 12 do
+    st.peerMotion["peer:1"].at = (st.peerMotion["peer:1"].at or 0) - 0.05
+    HubLocal.presence(st, g)
+  end
+  assert(math.abs(things[p.id].x - 350) < 0.5, "converges to relay x=350: " .. tostring(things[p.id].x))
   st.peers[1].map = "Hub_PreRun"
   HubLocal.presence(st, g)
   eq(st.drawn, 0, "seat 1 left for another map")

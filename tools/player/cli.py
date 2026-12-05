@@ -284,6 +284,8 @@ def _tier_interactables(
                 "hasAlert",
                 "canTalk",
                 "canGift",
+                "trainingTarget",
+                "attackable",
                 "cost",
                 "func",
             ):
@@ -690,9 +692,10 @@ def format_observe_text(view: dict[str, Any], cfg: AgentRuntimeConfig | Percepti
             if it.get("useText"):
                 extra += f",use={it.get('useText')}"
             alert = "[!]" if it.get("hasAlert") else ""
+            atk_tag = "[可攻击练手]" if (it.get("attackable") or it.get("trainingTarget")) else ""
             lbl = it.get("displayName") or it.get("type")
             type_suffix = f"/{it.get('type')}" if it.get("displayName") and it.get("type") and it.get("displayName") != it.get("type") else ""
-            return f"{it.get('kind')}:{lbl}{type_suffix}{alert}#{it.get('id')}(dist={it.get('dist')}{extra},rel=({it.get('dx')},{it.get('dy')}))"
+            return f"{it.get('kind')}:{lbl}{type_suffix}{alert}{atk_tag}#{it.get('id')}(dist={it.get('dist')}{extra},rel=({it.get('dx')},{it.get('dy')}))"
         for label, key in (("InReach(<=180px)", "inReach"), ("Near(180-550px)", "near"), ("Visible(>550px)", "visible")):
             arr_it = inter.get(key) or []
             if arr_it:
@@ -701,6 +704,7 @@ def format_observe_text(view: dict[str, Any], cfg: AgentRuntimeConfig | Percepti
     if unified_all:
         def _fmt_u(it: dict[str, Any]) -> str:
             alert = "[!]" if it.get("hasAlert") else ""
+            atk_tag = "[可攻击练手]" if (it.get("attackable") or it.get("trainingTarget")) else ""
             lbl = it.get("displayName") or it.get("type") or "-"
             u_txt = f" '{it['useText']}'" if it.get("useText") else ""
             extra = ""
@@ -708,7 +712,7 @@ def format_observe_text(view: dict[str, Any], cfg: AgentRuntimeConfig | Percepti
                 extra += f",to={it['targetMap']}"
             if it.get("cost") is not None:
                 extra += f",cost={it['cost']}"
-            return f"{it.get('kind')}:{lbl}{alert}#{it.get('id')}(d={it.get('useDist', it.get('dist'))},st={it.get('state')}{extra}{u_txt})"
+            return f"{it.get('kind')}:{lbl}{alert}{atk_tag}#{it.get('id')}(d={it.get('useDist', it.get('dist'))},st={it.get('state')}{extra}{u_txt})"
         lines.append(
             f"RoomInteractables ({len(unified_all)}): "
             + "; ".join(_fmt_u(x) for x in unified_all[: pcfg.max_prompt_interactables])
@@ -727,6 +731,34 @@ def format_observe_text(view: dict[str, Any], cfg: AgentRuntimeConfig | Percepti
     modals = view.get("modals") or {}
     if modals.get("roomIntroActive"):
         lines.append(f"MODAL ROOM_INTRO: active (fn={modals.get('roomIntroFn')}, banner={modals.get('roomIntroBanner')})")
+    active_screen = modals.get("activeScreen")
+    active_screens = modals.get("activeScreens")
+    if isinstance(active_screen, dict) and active_screen.get("name"):
+        btns = active_screen.get("buttons") or []
+        btn_lines = []
+        for b in btns[:24]:
+            if not isinstance(b, dict):
+                continue
+            tags = []
+            if b.get("equipped") is True:
+                tags.append("已装备")
+            if b.get("unlocked") is False:
+                tags.append("未解锁")
+            if b.get("usable") is False:
+                tags.append("不可点")
+            if b.get("cost") is not None:
+                tags.append(f"cost={b['cost']}")
+            if b.get("hotkey"):
+                tags.append(f"hotkey={b['hotkey']}")
+            tag_s = f"({','.join(tags)})" if tags else ""
+            btn_lines.append(f"[id={b.get('id')}]{b.get('label') or b.get('key')}{tag_s}")
+        lines.append(
+            f"MODAL ACTIVE_SCREEN ({active_screen.get('name')}): "
+            + ("; ".join(btn_lines) if btn_lines else "无可用按钮")
+            + " (可用 screenAction={op:'click',buttonId:...} 精确点选，或 op:'close' 退出)"
+        )
+    elif isinstance(active_screens, list) and active_screens:
+        lines.append("MODAL ACTIVE_SCREENS: " + ", ".join(str(s) for s in active_screens) + " (可输出 screenAction={op:'close'} 按Cancel退出)")
     if modals.get("boon"):
         bm = modals["boon"]
         opts = ", ".join(
@@ -1085,6 +1117,16 @@ class PlayerSeatClient:
 
     def runclear_close(self, timeout: float = 3.0) -> dict[str, Any]:
         return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", "runclear close", timeout=timeout)
+
+    def close_screen(self, screen_name: str | None = None, timeout: float = 2.0) -> dict[str, Any]:
+        """Press native Cancel/Esc on the topmost open local screen (e.g. Arcana Altar, Cauldron, Weapon Pool)."""
+        cmd = f"screen close {screen_name}" if screen_name else "screen close"
+        return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", cmd, timeout=timeout)
+
+    def screen_click(self, target: int | str, screen_name: str | None = None, timeout: float = 2.0) -> dict[str, Any]:
+        """Click a button ID or hotkey (e.g. 'Cancel') on the topmost open native screen via ScreenInput."""
+        cmd = f"screen click {target} {screen_name}" if screen_name else f"screen click {target}"
+        return self._send_file_rpc("guestui-cmd.txt", "guestui-reply.txt", cmd, timeout=timeout)
 
     # ---------------------------------------------- local overhead thought --
 

@@ -881,5 +881,131 @@ test("9. nearbyClearance 8-dir radar + whole-room navGridPath BFS bake, readines
   assert(diskDelta <= 24, "disk cache reuse must skip BFS, delta=" .. tostring(diskDelta))
 end)
 
+test("10. dungeon navGrid ignores stale hub.map when GetMapName is absent & Skelly TrainingTarget is attackable", function()
+  local dir = tmpDir .. "/dungeon_nav_skelly"
+  mkdir(dir)
+  local cfg = {
+    playerName = "AI",
+    aiCompanion = true,
+    agentBridgeDir = dir,
+    agentObservePeriodSec = 0.01,
+    agentNavGridStepPx = 80,
+    agentNavGridMaxCells = 512,
+    agentNavGridMaxRadiusPx = 2400,
+    agentRadarProbeDistPx = 160,
+  }
+  local nowRef = { 300.0 }
+  local play = makeConnectedPlay(cfg, nowRef)
+  play.view.puppets = { ownHero = 40002 }
+  -- Stale hub.map left over from Hub_PreRun after departing into dungeon F_Combat03!
+  play.view.hub = { mode = "view", map = "Hub_PreRun" }
+  play.view.loadedRoomName = "F_Combat03"
+
+  local function pointBlocked(px, py)
+    return px < 100 or px > 700 or py < 100 or py > 500
+  end
+  local probes = {}
+  local nextId = 80000
+  local g = {
+    SessionMapState = { MapLoads = 9 },
+    SpawnObstacle = function(args)
+      nextId = nextId + 1
+      probes[nextId] = { x = args.LocationX or 0, y = args.LocationY or 0 }
+      return nextId
+    end,
+    IdExists = function(args) return probes[args.Id] ~= nil end,
+    Destroy = function(args) probes[args.Id] = nil end,
+    Teleport = function(args)
+      local p = probes[args.Id]
+      if p then p.x = args.OffsetX or p.x; p.y = args.OffsetY or p.y end
+    end,
+    IsLocationBlocked = function(args)
+      local p = probes[args.Id]
+      if not p then return true end
+      return pointBlocked(p.x, p.y)
+    end,
+    HasLineOfSight = function() return true end,
+  }
+  local snap = {
+    tick = 50,
+    room = { name = "F_Combat03", inst = 5, combat = false, exits = true },
+    ents = {
+      { k = "5:1", c = "hero", s = 2, id = 40002, x = 250, y = 250, a = 0, hp = 100, mhp = 100, al = true },
+      { k = "5:2", c = "obj", id = 560571, n = "ErebusExitDoor", sub = "door", st = "unlocked", x = 620, y = 250 },
+    },
+  }
+  play.agentBridge:step(play, play.client, snap, nowRef[1], g)
+  local obs = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  local expected = play.agentBridge:filePath("nav-grid-F_Combat03.json")
+  eq(obs.room.navGridPath, expected, "dungeon navGrid must bake via CurrentRun.CurrentRoom.Name despite stale hub.map")
+
+  -- Hub_PreRun Skelly TrainingTarget is exported with attackable=true & trainingTarget=true
+  local playHub = makeConnectedPlay(cfg, nowRef)
+  playHub.view.hub = { mode = "local", map = "Hub_PreRun", peers = {} }
+  local gHub = {
+    CurrentHubRoom = { Name = "Hub_PreRun" },
+    CurrentRun = { Hero = { ObjectId = 40002, Health = 50, MaxHealth = 50, Mana = 50, MaxMana = 50 } },
+    MapState = { ActiveObstacles = {}, WeaponKits = {}, OfferedExitDoors = {} },
+    LootObjects = {},
+    ActiveEnemies = {
+      [420928] = {
+        ObjectId = 420928,
+        Name = "NPC_Skelly_01",
+        TrainingTarget = true,
+        Health = 1320,
+        MaxHealth = 1320,
+        IsDead = false,
+        UseText = "UseTalkToNPC",
+      },
+    },
+    GetLocation = function(args)
+      if args.Id == 40002 then return { X = 100, Y = 100 } end
+      if args.Id == 420928 then return { X = 300, Y = 100 } end
+    end,
+    IdExists = function() return true end,
+    IsUseable = function() return true end,
+    GetDisplayName = function(args) return args.Text == "NPC_Skelly_01" and "瑟勒米乌斯" or args.Text end,
+  }
+  playHub.agentBridge:step(playHub, playHub.client, { tick = 60, room = { name = "Hub_PreRun", inst = 1, mode = "local" } }, nowRef[1] + 0.5, gHub)
+  local hubObs = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  local foundSkelly = nil
+  for _, it in ipairs(hubObs.interactables or {}) do
+    if it.id == 420928 then foundSkelly = it; break end
+  end
+  assert(foundSkelly ~= nil, "Skelly exported in Hub_PreRun interactables")
+  eq(foundSkelly.trainingTarget, true, "Skelly flagged trainingTarget=true")
+  eq(foundSkelly.attackable, true, "Skelly flagged attackable=true")
+  eq(foundSkelly.maxHp, 1320)
+
+  -- ActiveScreen structured UI tree + screen click / screen close RPC
+  local notified = {}
+  gHub.ActiveScreens = {
+    MetaUpgradeCardUpgradeLayout = {
+      Name = "MetaUpgradeCardUpgradeLayout",
+      Components = {
+        Card1 = { Id = 589801, CardName = "MetaUpgrade_Titan", OnPressedFunctionName = "EquipMetaUpgradeCard", Unlocked = true, Equipped = false, Cost = 1 },
+        CloseButton = { Id = 589899, Name = "Close", OnPressedFunctionName = "CloseMetaUpgradeCardScreen", ControlHotkeys = { "Cancel" } },
+      },
+    },
+  }
+  gHub.ActiveScreenOrder = { "MetaUpgradeCardUpgradeLayout" }
+  gHub.NotifyResultsTable = {}
+  gHub.notifyExistingWaiters = function(name)
+    notified[#notified + 1] = { name = name, result = gHub.NotifyResultsTable[name] }
+  end
+  playHub.agentBridge:step(playHub, playHub.client, { tick = 61, room = { name = "Hub_PreRun", inst = 1, mode = "local" } }, nowRef[1] + 1.0, gHub)
+  local scrObs = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  eq(scrObs.modals.activeScreen.name, "MetaUpgradeCardUpgradeLayout")
+  eq(#scrObs.modals.activeScreen.buttons, 2, "structured UI tree exports clickable buttons")
+  writeText(dir .. "/guestui-cmd.txt", "901 screen click 589801\n")
+  playHub.agentBridge:pollGuestUi(playHub, playHub.client, nowRef[1] + 1.1, gHub)
+  eq(notified[1].name, "ScreenInputMetaUpgradeCardUpgradeLayout")
+  eq(notified[1].result, 589801)
+  writeText(dir .. "/guestui-cmd.txt", "902 screen close\n")
+  playHub.agentBridge:pollGuestUi(playHub, playHub.client, nowRef[1] + 1.2, gHub)
+  eq(notified[2].name, "ScreenInputMetaUpgradeCardUpgradeLayout")
+  eq(notified[2].result, "Cancel")
+end)
+
 print(("agent_bridge: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

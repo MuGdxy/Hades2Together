@@ -751,6 +751,7 @@ update = function(view, g, now, seat, heroId, localRoom)
   local stale = localRoom == newest.room.name and Gate.stale(g, localRoom, newest.room.inst, view.stream)
   -- The caller follows the authority room (Gate.follow) while this is set.
   if localRoom ~= newest.room.name or stale then
+    view.loadedRoomName = nil
     if view.roomIntro then RoomIntro.onRoomChange(view.roomIntro, g, newest.room.inst) end
     if view.presMirror then PresMirror.onRoomChange(view.presMirror, g, newest.room.inst) end
     if view.bossBar and view.bossBar.inst ~= newest.room.inst then
@@ -762,6 +763,7 @@ update = function(view, g, now, seat, heroId, localRoom)
     if stale then view.staleFollows = (view.staleFollows or 0) + 1 end
     return newest.room.name
   end
+  view.loadedRoomName = localRoom
   view.roomMismatch = nil
   -- Room-entry barrier (D036): the local map matches this authority room instance.
   if view.onRoom then view.onRoom(newest.room.inst, newest.room.name, g) end

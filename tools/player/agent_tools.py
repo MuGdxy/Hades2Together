@@ -24,7 +24,17 @@ VALID_HUB_INTENT_MODES: tuple[str, ...] = (
     "goto_target",
     "interact",
     "explore",
+    "attack_target",
 )
+
+_HUB_INTENT_MODE_ALIASES: dict[str, str] = {
+    "attack": "attack_target",
+    "practice": "attack_target",
+    "hit": "attack_target",
+    "stop": "stay",
+    "wait": "stay",
+    "hold": "stay",
+}
 
 _ALERT_STATUS_TOKENS: frozenset[str] = frozenset({
     "!",
@@ -387,6 +397,10 @@ def inspect_interactables(
             "hasAlert": has_alert,
             "canTalk": item.get("canTalk"),
             "canGift": item.get("canGift"),
+            "trainingTarget": bool(item.get("trainingTarget")),
+            "attackable": bool(item.get("attackable") or item.get("trainingTarget")),
+            "hp": item.get("hp"),
+            "maxHp": item.get("maxHp"),
             "targetMap": item.get("targetMap"),
             "startingBiome": item.get("startingBiome"),
             "cost": item.get("cost"),
@@ -478,9 +492,11 @@ def set_hub_intent(
     reason: str | None = None,
     target_seat: int | None = None,
     room: str | None = None,
+    attack_kind: str | None = None,
 ) -> dict[str, Any]:
-    """Validate and update `plan['hubIntent']` for Crossroads autonomous movement."""
-    mode_clean = str(mode or "").strip().lower()
+    """Validate and update `plan['hubIntent']` for Crossroads / non-combat autonomous movement & training attacks."""
+    raw_mode = str(mode or "").strip().lower()
+    mode_clean = _HUB_INTENT_MODE_ALIASES.get(raw_mode, raw_mode)
     if mode_clean not in VALID_HUB_INTENT_MODES:
         return {
             "ok": False,
@@ -504,6 +520,10 @@ def set_hub_intent(
         intent["targetSeat"] = int(target_seat)
     if room is not None and str(room).strip():
         intent["room"] = str(room).strip()
+    if attack_kind is not None and str(attack_kind).strip():
+        ak = str(attack_kind).strip().lower()
+        if ak in ("attack", "primary", "special", "cast", "combo"):
+            intent["attackKind"] = ak
 
     if isinstance(plan, dict):
         plan["hubIntent"] = intent

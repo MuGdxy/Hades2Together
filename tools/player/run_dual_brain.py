@@ -100,6 +100,7 @@ TRIGGER_PRIORITY: dict[str, int] = {
     "shop_modal": 95,
     "dialogue_open": 92,
     "gather_wait": 91,
+    "screen_open": 89,
     "door_choice": 90,
     "arrived_interact": 88,
     "ally_down": 82,
@@ -376,10 +377,12 @@ SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用
   "thoughtStance": "dodge_first | high_dps | balanced | decision",
   "buildGoal": "当前构筑方向",
   "directFast": null 或 {"objective": "go_to_door | go_to_reward | go_to_npc | go_to_shop | explore | combat | hold", "exploreDirection": "se|sw|s|e|n|ne|nw|w", "targetId": null, "targetKind": "door|reward|npc|shop", "stance": "dodge_first|high_dps|balanced", "reason": "指挥快脑的目标或探索方位"},
-  "hubIntent": null 或 {"mode": "stay | follow_ally | goto_target | interact | explore", "targetId": null, "targetName": null, "direction": "se|...", "targetSeat": null, "reason": "营地或地下城清房非战阶段的自主寻路意图（底层已接通全房A*绕障，兼容navIntent）"},
+  "hubIntent": null 或 {"mode": "stay | follow_ally | goto_target | interact | explore | attack_target", "targetId": null, "targetName": null, "attackKind": "combo|attack|special|cast", "direction": "se|...", "targetSeat": null, "reason": "营地或清房非战阶段的自主移动/停步/练手攻击意图（粘性生效：想停下站定必须显式设为 mode='stay'；对备战区骷髅头等[可攻击练手]目标可设 mode='attack_target'直接挥武器打）"},
   "visionControl": null 或 {"captureIntervalSec": 2.0, "pushIntervalSec": 8.0, "captureNow": false, "reason": "自主调节截帧/推送视觉频率"},
   "toolCalls": null 或 [{"name": "inspect_ally_state | inspect_interactables | set_vision_cadence | capture_now | set_hub_intent", "args": {}}],
   "interact": null 或 {"targetId": null, "targetKind": "door | reward | npc | shop", "reason": "仅限 InReach(<=180px) 内对象由慢脑亲自触发交互"},
+  "screenAction": null 或 {"op": "click | close", "buttonId": 12345, "hotkey": null, "screen": null, "reason": "操作当前 MODAL ACTIVE_SCREEN（阿卡那祭坛/大釜/银辉之池/信物柜等）的结构化按钮列表，op='click' 填 buttonId 精确点选，op='close' 按 Cancel 退出"},
+  "closeScreen": false 或 true（screenAction={op:'close'} 的简写）,
   "combatTactic": {
     "stance": "dodge_first | high_dps | balanced",
     "mode": "engage_and_kite | dodge_and_poke | rush_burst",
@@ -810,6 +813,11 @@ def build_slow_prompt(
         parts.append("极速1步为当前 modals.boon 做出三选一决定（填 boonDecision 的 opportunity、1-based index、name、reason），thoughtStance 设为 decision，不要长考直给 JSON!")
     elif trigger == "dialogue_open":
         parts.append("检测到剧情/NPC对话弹窗，请结合哈迪斯2世界观做出 dialogueDecision（advance/choose）并顺口搭话，直给 JSON!")
+    elif trigger == "screen_open":
+        parts.append(
+            "检测到本地功能界面已打开（见上方 MODAL ACTIVE_SCREEN 结构化按钮列表，如阿卡那祭坛/大釜/银辉之池/信物柜等）。"
+            "无需读图即可直接按按钮 id 用 screenAction={op:'click', buttonId:...} 点选/切换，或用 screenAction={op:'close'} 退出，直给 JSON!"
+        )
     elif trigger == "gather_wait":
         gm = (view.get("modals") or {}).get("gather")
         parts.append(
@@ -839,7 +847,7 @@ def build_slow_prompt(
             "结合最新游戏事件与己方人设自然回应（不要用[]/【】/emoji），按需输出 hubIntent / navIntent / interact，直给 JSON!"
         )
     elif trigger in ("voice_command", "urgent_voice"):
-        parts.append("收到队友实时语音或组队消息! 请结合当前战局与己方人设，在 thought 中自然口语回应队友（不要用[]/【】/emoji），按需调整 combatTactic / hubIntent / navIntent / visionControl，直给 JSON!")
+        parts.append("收到队友实时语音或组队消息! 请结合当前战局与己方人设，在 thought 中自然口语回应队友（不要用[]/【】/emoji），按需调整 combatTactic / hubIntent / navIntent / visionControl（注意 hubIntent 会持续生效：若队友让你停下/站着别动，务必显式输出 hubIntent.mode='stay'；若要打备战区骷髅头等[可攻击练手]目标，直接设 hubIntent.mode='attack_target' 并填 targetId/targetName），直给 JSON!")
     elif trigger in COMBAT_TRIGGERS:
         parts.append("战斗期决策：给出最合适的 stance（dodge_first/high_dps/balanced）和自然头顶思考，直给 JSON!")
     return "\n".join(parts)
@@ -963,6 +971,23 @@ def apply_slow_decision(
     if isinstance(decision.get("dialogueDecision"), dict):
         patch["dialogueDecision"] = dict(decision["dialogueDecision"])
 
+    if isinstance(decision.get("screenAction"), dict):
+        sa = decision["screenAction"]
+        op = str(sa.get("op") or "close").strip().lower()
+        patch["screenAction"] = {
+            "op": "click" if op == "click" else "close",
+            "buttonId": sa.get("buttonId", sa.get("id")),
+            "hotkey": sa.get("hotkey"),
+            "screen": sa.get("screen"),
+            "requestedAt": round(time.time(), 3),
+        }
+    if decision.get("closeScreen"):
+        cs_val = decision.get("closeScreen")
+        patch["closeScreen"] = {
+            "screen": str(cs_val).strip() if isinstance(cs_val, str) and cs_val.strip() else None,
+            "requestedAt": round(time.time(), 3),
+        }
+
     hi_in = decision.get("navIntent") if isinstance(decision.get("navIntent"), dict) else decision.get("hubIntent")
     if isinstance(hi_in, dict):
         hi_res = set_hub_intent(
@@ -974,6 +999,7 @@ def apply_slow_decision(
             reason=hi_in.get("reason"),
             target_seat=hi_in.get("targetSeat", hi_in.get("target_seat")),
             room=hi_in.get("room") or (view.get("room") or {}).get("name"),
+            attack_kind=hi_in.get("attackKind", hi_in.get("attack_kind")),
         )
         if not hi_res.get("ok"):
             patch.pop("hubIntent", None)
@@ -1629,7 +1655,7 @@ def _compute_hub_intent_step(
                 "moveX": sx_a * mag_a,
                 "moveY": sy_a * mag_a,
                 "buttons": 0,
-                "seconds": 0.22,
+                "seconds": 0.50,
                 "aimDeg": screen_angle_deg(sx_a, sy_a),
                 "reason": "hub_intent_follow_ally_detour" if escaping_a else "hub_intent_follow_ally",
             }
@@ -1639,7 +1665,7 @@ def _compute_hub_intent_step(
         ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
         return {"type": "stop", "reason": "hub_intent_follow_ally_idle"}
 
-    if mode in ("goto_target", "interact"):
+    if mode in ("goto_target", "interact", "attack_target"):
         target = resolved_target if resolved_target is not None else _resolve_hub_intent_target(view, hi)
         if target is None:
             ms.avoider.reset_window()
@@ -1648,6 +1674,8 @@ def _compute_hub_intent_step(
 
         tx = target.get("useX") if isinstance(target.get("useX"), (int, float)) else target.get("x")
         ty = target.get("useY") if isinstance(target.get("useY"), (int, float)) else target.get("y")
+        if mode == "attack_target" and isinstance(target.get("x"), (int, float)) and isinstance(target.get("y"), (int, float)):
+            tx, ty = target.get("x"), target.get("y")
         if isinstance(hx_h, (int, float)) and isinstance(hy_h, (int, float)) and isinstance(tx, (int, float)) and isinstance(ty, (int, float)):
             tdx = float(tx) - float(hx_h)
             tdy = float(ty) - float(hy_h)
@@ -1667,7 +1695,51 @@ def _compute_hub_intent_step(
             "dist": round(tdist, 1),
         }
 
-        if mode == "interact":
+        if mode == "attack_target":
+            ak = str(hi.get("attackKind") or "combo").strip().lower()
+            attack_range = max(hub_cfg.goto_arrive_dist_px + 40.0, 220.0)
+            if ak in ("special", "cast"):
+                attack_range = max(attack_range, 320.0)
+            if tdist <= attack_range:
+                ms.arrived_hold_key = hold_key
+                ms.avoider.reset_window()
+                ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
+                aim_deg = screen_angle_deg(tdx, tdy) if tdist > 1.0 else hero.get("facing")
+                btn = 0
+                if now >= ms.next_press:
+                    ms.swing_count += 1
+                    if ak == "special":
+                        btn = BUTTON_BITS["special"]
+                        ms.last_special_at = now
+                    elif ak == "cast":
+                        btn = BUTTON_BITS["cast"]
+                        ms.last_cast_at = now
+                    elif ak in ("attack", "primary"):
+                        btn = BUTTON_BITS["primary"]
+                    else:
+                        if ms.swing_count % 4 == 0:
+                            btn = BUTTON_BITS["special"]
+                            ms.last_special_at = now
+                        elif ms.swing_count % 3 == 0 and now - ms.last_cast_at >= 2.0:
+                            btn = BUTTON_BITS["cast"]
+                            ms.last_cast_at = now
+                        else:
+                            btn = BUTTON_BITS["primary"]
+                    ms.active_button = btn
+                    ms.press_until = now + 0.14
+                    ms.next_press = ms.press_until + 0.18
+                buttons_now = ms.active_button if now < ms.press_until else 0
+                return {
+                    "type": "pad",
+                    "moveX": 0.0,
+                    "moveY": 0.0,
+                    "buttons": buttons_now,
+                    "seconds": 0.20,
+                    "aimDeg": aim_deg,
+                    "reason": "hub_intent_attack_target",
+                    "_navTarget": nav_meta,
+                }
+        elif mode == "interact":
             raw_ir = target.get("interactDistance")
             if isinstance(raw_ir, (int, float)):
                 reach_r = max(
@@ -1720,13 +1792,18 @@ def _compute_hub_intent_step(
             allow_escape=True,
         )
         mag_t = hub_cfg.goto_slow_mag if tdist < hub_cfg.goto_slow_dist_px else hub_cfg.goto_fast_mag
-        base_reason = "hub_intent_goto_interact" if mode == "interact" else "hub_intent_goto_target"
+        if mode == "interact":
+            base_reason = "hub_intent_goto_interact"
+        elif mode == "attack_target":
+            base_reason = "hub_intent_goto_attack"
+        else:
+            base_reason = "hub_intent_goto_target"
         return {
             "type": "pad",
             "moveX": sx_t * mag_t,
             "moveY": sy_t * mag_t,
             "buttons": 0,
-            "seconds": 0.20,
+            "seconds": 0.50,
             "aimDeg": screen_angle_deg(sx_t, sy_t),
             "reason": f"{base_reason}_detour" if escaping_t else base_reason,
             "_navTarget": nav_meta,
@@ -1748,7 +1825,7 @@ def _compute_hub_intent_step(
             "moveX": sx_e * mag_e,
             "moveY": sy_e * mag_e,
             "buttons": 0,
-            "seconds": 0.26,
+            "seconds": 0.50,
             "aimDeg": screen_angle_deg(sx_e, sy_e),
             "reason": "hub_intent_explore_detour" if escaping_e else "hub_intent_explore",
         }
@@ -1840,12 +1917,12 @@ def compute_motor_step(
     nav_room_matches = hub_intent.get("room") in (None, "", rname_pre)
     resolved_hi_target: dict[str, Any] | None = None
     target_door_id_pre: Any = None
-    if is_hub_local or (is_dungeon_noncombat and nav_room_matches and hub_intent_mode in ("follow_ally", "goto_target", "interact", "explore")):
+    if is_hub_local or (is_dungeon_noncombat and nav_room_matches and hub_intent_mode in ("follow_ally", "goto_target", "interact", "explore", "attack_target")):
         if is_hub_local and navigate_hub:
             target_hub_door_pre = select_hub_target_door(rname_pre, view.get("doors") or [])
             if isinstance(target_hub_door_pre, dict):
                 target_door_id_pre = target_hub_door_pre.get("id")
-        elif hub_intent_mode in ("goto_target", "interact"):
+        elif hub_intent_mode in ("goto_target", "interact", "attack_target"):
             resolved_hi_target = _resolve_hub_intent_target(view, hub_intent)
             if isinstance(resolved_hi_target, dict) and str(resolved_hi_target.get("kind") or "").lower() == "door":
                 target_door_id_pre = resolved_hi_target.get("id")
@@ -2350,9 +2427,9 @@ def compute_motor_step(
             hub_intent_mode == "stay"
             and bool(hub_intent)
             and hub_intent.get("room") == rname_pre
-            and hub_intent.get("reason") != "interact_dispatched"
+            and hub_intent.get("reason") not in ("interact_dispatched", "room_change_reset")
         )
-        if hub_intent_mode in ("follow_ally", "goto_target", "interact", "explore") or explicit_dungeon_stay:
+        if hub_intent_mode in ("follow_ally", "goto_target", "interact", "explore", "attack_target") or explicit_dungeon_stay:
             return _compute_hub_intent_step(
                 view,
                 plan,
@@ -4291,10 +4368,11 @@ class DualBrainRunner:
                 or float(nav_tel.get("stuckForSec", 0.0)) >= 2.2
                 or (int(dmg_tel.get("attackCommands", 0)) >= 4 and float(dmg_tel.get("etaDmg", 1.0)) <= 0.01)
             )
-            # D107b: In non-combat pathfinding, let LocalNavigator continuous local A* drive smoothly without
-            # 2-second FastBrain interruptions; wake FastBrain in combat or when genuinely stalled (need_cmp_img).
+            # D107b: In non-combat rooms (attackableEnemies == 0), LocalNavigator continuous A*
+            # and SlowBrain hubIntent own 100% of movement; never wake FastBrain during live co-op
+            # non-combat (keep legacy showcase navigate_hub stall diagnostic intact for D105/D107b tests).
             in_combat_now = bool(view.get("enemies")) or bool((view.get("room") or {}).get("inCombat"))
-            if not in_combat_now and not need_cmp_img:
+            if not in_combat_now and not ((self.goal == "hub_to_first_combat_and_boon") and need_cmp_img):
                 self._stop.wait(timeout=0.40)
                 continue
             cmp_shot_path: str | None = None
@@ -4459,6 +4537,7 @@ class DualBrainRunner:
         first_entered_at: float | None = None
         hub_greet_ready_at: float | None = None
         last_gather_key: str | None = None
+        last_active_screen_name: str | None = None
         hero_down_logged = False
         nav_cache_dir = self.bb.root.parent / "nav_cache"
         navigate_hub = self.goal == "hub_to_first_combat_and_boon"
@@ -4560,12 +4639,32 @@ class DualBrainRunner:
                     if last_room_name == "Hub_PreRun" and room_name == "Hub_Main":
                         self.stats["hubPreRunBounces"] = int(self.stats.get("hubPreRunBounces", 0)) + 1
                         self._log(f"WARNING: Unexpected Hub_PreRun -> Hub_Main bounce #{self.stats['hubPreRunBounces']}!")
+                    prev_room = last_room_name
                     last_room_name = room_name
                     arrived_since.clear()
                     arrived_triggered.clear()
                     self.motor_state.arrived_hold_key = None
                     with self._view_lock:
                         self._fast_intent = {}
+                    # Clear ONLY stale target-specific hubIntent/interact from the previous room
+                    # (preserve room-agnostic follow_ally / stay across room transitions).
+                    if prev_room is not None:
+                        cur_plan_rc = self.bb.read_plan()
+                        rc_patch: dict[str, Any] = {}
+                        cur_hi_rc = _extract_nav_intent(cur_plan_rc)
+                        cur_hi_mode = str(cur_hi_rc.get("mode") or "stay").lower()
+                        if cur_hi_mode in ("goto_target", "interact", "attack_target") and cur_hi_rc.get("room") in (None, "", prev_room):
+                            rc_patch["hubIntent"] = {
+                                "mode": "stay",
+                                "room": room_name,
+                                "reason": "room_change_reset",
+                                "updatedAt": round(time.time(), 3),
+                            }
+                        cur_inter_rc = cur_plan_rc.get("interact")
+                        if isinstance(cur_inter_rc, dict) and cur_inter_rc.get("room") != room_name:
+                            rc_patch["interact"] = None
+                        if rc_patch:
+                            self.bb.write_plan(rc_patch, source="room-change-reset")
                 is_hub_local = bool(room_info.get("hubLocal"))
                 hp_pct = hero.get("hpPct")
 
@@ -4845,6 +4944,33 @@ class DualBrainRunner:
                         self.client.talk(step.get("op", "advance"))
                     elif stype == "cutscene_skip":
                         self.client.cutscene_skip()
+                active_screens_now = modals.get("activeScreens") if isinstance(modals.get("activeScreens"), list) else []
+                top_active_screen = active_screens_now[-1] if active_screens_now else None
+                if top_active_screen and top_active_screen != last_active_screen_name and not modals.get("boon") and not modals.get("dialogue"):
+                    last_active_screen_name = top_active_screen
+                    self._trigger_slow("screen_open")
+                elif not top_active_screen:
+                    last_active_screen_name = None
+                if active_screens_now:
+                    sa_req = plan.get("screenAction")
+                    cs_req = plan.get("closeScreen")
+                    hi_now = _extract_nav_intent(plan)
+                    hi_wants_move = str(hi_now.get("mode") or "stay").lower() in ("goto_target", "follow_ally", "attack_target", "explore")
+                    if isinstance(sa_req, dict) and sa_req.get("requestedAt"):
+                        if sa_req.get("op") == "click" and (sa_req.get("buttonId") is not None or sa_req.get("hotkey")):
+                            tgt = sa_req["buttonId"] if sa_req.get("buttonId") is not None else sa_req["hotkey"]
+                            res_sc = self.client.screen_click(tgt, screen_name=sa_req.get("screen"))
+                            self._log(f"Clicked ActiveScreen ({active_screens_now[-1]}) target={tgt}: {res_sc}")
+                        else:
+                            res_sc = self.client.close_screen(sa_req.get("screen"))
+                            self._log(f"Closed local ActiveScreen ({active_screens_now[-1]}): {res_sc}")
+                        self.bb.write_plan({"screenAction": None}, source="motor-screen-action-done")
+                    elif (isinstance(cs_req, dict) and cs_req.get("requestedAt")) or hi_wants_move or bool(modals.get("gather")):
+                        scr_arg = cs_req.get("screen") if isinstance(cs_req, dict) else None
+                        res_cs = self.client.close_screen(scr_arg)
+                        self._log(f"Closed local ActiveScreen ({active_screens_now[-1]}): {res_cs}")
+                        if isinstance(cs_req, dict):
+                            self.bb.write_plan({"closeScreen": None}, source="motor-close-screen-done")
 
                 if self.ally_client is not None:
                     try:

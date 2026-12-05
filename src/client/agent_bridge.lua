@@ -574,6 +574,148 @@ local function writeReply(path, cid, ok, detail)
   atomicWrite(path, ("%s %s%s\n"):format(tostring(cid), tag, suffix))
 end
 
+local function listActiveScreens(g)
+  if type(g) ~= "table" or type(g.ActiveScreens) ~= "table" then return {} end
+  local out, seen = {}, {}
+  if type(g.ActiveScreenOrder) == "table" then
+    for _, name in ipairs(g.ActiveScreenOrder) do
+      if type(name) == "string" and name ~= "" and name ~= "HUDScreen" and g.ActiveScreens[name] ~= nil and not seen[name] then
+        seen[name] = true
+        out[#out + 1] = name
+      end
+    end
+  end
+  local extra = {}
+  for name, scr in pairs(g.ActiveScreens) do
+    if type(name) == "string" and name ~= "" and name ~= "HUDScreen" and scr ~= nil and not seen[name] then
+      extra[#extra + 1] = name
+    end
+  end
+  table.sort(extra)
+  for _, name in ipairs(extra) do out[#out + 1] = name end
+  return out
+end
+
+local function buttonLabelOf(g, key, comp)
+  local data = type(comp.Data) == "table" and comp.Data or nil
+  local raw = comp.CardName
+    or comp.WeaponName
+    or comp.TraitName
+    or comp.ItemName
+    or comp.UpgradeName
+    or (data and (data.DisplayName or data.Name or data.ItemName))
+    or comp.DisplayName
+    or comp.Text
+    or comp.Name
+    or key
+  if type(raw) == "string" and raw ~= "" then
+    if type(g) == "table" and type(g.GetDisplayName) == "function" then
+      local okD, disp = pcall(g.GetDisplayName, { Text = raw })
+      if okD and type(disp) == "string" and disp ~= "" then
+        return disp
+      end
+    end
+    return raw
+  end
+  return tostring(key or comp.Id or "")
+end
+
+local function inspectActiveScreen(g)
+  local screens = listActiveScreens(g)
+  if #screens == 0 then return nil end
+  local topName = screens[#screens]
+  local screen = g.ActiveScreens[topName]
+  if type(screen) ~= "table" then return nil end
+  local comps = type(screen.Components) == "table" and screen.Components or {}
+  local hasExists = type(g.IdExists) == "function"
+  local hasUseable = type(g.IsUseable) == "function"
+  local keys = {}
+  for k in pairs(comps) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  local buttons = {}
+  for _, k in ipairs(keys) do
+    local comp = comps[k]
+    if type(comp) == "table" and type(comp.Id) == "number" and comp.Id > 0 and type(comp.OnPressedFunctionName) == "string" and comp.OnPressedFunctionName ~= "" then
+      local existsOk = true
+      if hasExists then
+        local okEx, ex = pcall(g.IdExists, { Id = comp.Id })
+        existsOk = (okEx and ex == true)
+      end
+      if existsOk then
+        local usable = true
+        if hasUseable then
+          local okUs, us = pcall(g.IsUseable, { Id = comp.Id })
+          if okUs and type(us) == "boolean" then usable = us end
+        end
+        local hotkey = type(comp.ControlHotkey) == "string" and comp.ControlHotkey ~= "" and comp.ControlHotkey or nil
+        if not hotkey and type(comp.ControlHotkeys) == "table" and type(comp.ControlHotkeys[1]) == "string" then
+          hotkey = comp.ControlHotkeys[1]
+        end
+        local data = type(comp.Data) == "table" and comp.Data or nil
+        buttons[#buttons + 1] = {
+          id = comp.Id,
+          key = tostring(k),
+          label = buttonLabelOf(g, k, comp),
+          usable = usable,
+          hotkey = hotkey,
+          equipped = (comp.Equipped == true) or (data and data.Equipped == true) or nil,
+          unlocked = (comp.Unlocked ~= nil and (comp.Unlocked == true)) or (data and data.Unlocked ~= nil and (data.Unlocked == true)) or nil,
+          cost = (isFinite(comp.Cost) and comp.Cost) or (data and isFinite(data.Cost) and data.Cost) or nil,
+          fn = comp.OnPressedFunctionName,
+        }
+        if #buttons >= 40 then break end
+      end
+    end
+  end
+  return {
+    name = tostring(screen.Name or topName),
+    buttons = arr(buttons),
+  }
+end
+
+local function clickActiveScreen(g, targetArg, wantedName)
+  if type(g) ~= "table" or type(g.ActiveScreens) ~= "table" then
+    return nil, "no_active_screens"
+  end
+  local screens = listActiveScreens(g)
+  if #screens == 0 then return nil, "no_open_screen" end
+  local targetName = (type(wantedName) == "string" and wantedName ~= "" and g.ActiveScreens[wantedName] ~= nil)
+    and wantedName or screens[#screens]
+  local screen = g.ActiveScreens[targetName]
+  if type(screen) ~= "table" then return nil, "screen_missing" end
+  local numId = tonumber(targetArg)
+  local payload = numId or tostring(targetArg or "Cancel")
+  local notifyName = "ScreenInput" .. tostring(screen.Name or targetName)
+  if type(g.NotifyResultsTable) == "table" and type(g.notifyExistingWaiters) == "function" then
+    g.NotifyResultsTable[notifyName] = payload
+    local okN, errN = pcall(g.notifyExistingWaiters, notifyName)
+    if okN then return true, tostring(targetName) .. ":" .. tostring(payload) end
+    return nil, tostring(errN)
+  end
+  if type(screen.Components) == "table" and type(g.CallFunctionName) == "function" then
+    for _, comp in pairs(screen.Components) do
+      if type(comp) == "table" and type(comp.OnPressedFunctionName) == "string" then
+        local matched = (numId and comp.Id == numId) or (not numId and comp.ControlHotkey == payload)
+        if not matched and not numId and type(comp.ControlHotkeys) == "table" then
+          for _, hk in ipairs(comp.ControlHotkeys) do
+            if hk == payload then matched = true; break end
+          end
+        end
+        if matched then
+          local okC, errC = pcall(g.CallFunctionName, comp.OnPressedFunctionName, screen, comp)
+          if okC then return true, tostring(targetName) .. ":" .. tostring(payload) end
+          return nil, tostring(errC)
+        end
+      end
+    end
+  end
+  return nil, "screen_button_not_found"
+end
+
+local function closeActiveScreen(g, wantedName)
+  return clickActiveScreen(g, "Cancel", wantedName)
+end
+
 function AgentBridge:pollGuestUi(play, client, now, g)
   local raw = readFile(self:filePath("guestui-cmd.txt"))
   if not raw then return end
@@ -633,6 +775,10 @@ function AgentBridge:pollGuestUi(play, client, now, g)
     else
       ok, why = nil, "runclear_unavailable"
     end
+  elseif verb == "screen" and words[3] == "close" then
+    ok, why = closeActiveScreen(type(g) == "table" and g or self.lastGame, words[4])
+  elseif verb == "screen" and words[3] == "click" and words[4] then
+    ok, why = clickActiveScreen(type(g) == "table" and g or self.lastGame, words[4], words[5])
   elseif verb == "click" then
     local kind = words[3]
     if kind == "exit" and words[4] and view.exitPrompt then
@@ -871,7 +1017,7 @@ local function scanHubInteractables(g, hx, hy, maxInteractables)
         local func = type(obj.OnUsedFunctionName) == "string" and obj.OnUsedFunctionName ~= "" and obj.OnUsedFunctionName or nil
         local eligible = true
         if sourceKind == "enemy" then
-          eligible = (obj.IsDead ~= true) and (func == "UseNPC" or type(obj.NextInteractLines) == "table" or obj.CanReceiveGift == true)
+          eligible = (obj.IsDead ~= true) and (obj.TrainingTarget == true or func == "UseNPC" or type(obj.NextInteractLines) == "table" or obj.CanReceiveGift == true)
         elseif sourceKind == "obstacle" then
           local hasUseHook = (func ~= nil) or (type(obj.OnUseEvents) == "table") or (type(obj.UseText) == "string" and obj.UseText ~= "")
           eligible = isDoorFunc(func) or hasUseHook
@@ -884,12 +1030,13 @@ local function scanHubInteractables(g, hx, hy, maxInteractables)
           end
           if existsOk then
             local isDoor = (sourceKind == "door") or isDoorFunc(func)
+            local isTraining = (sourceKind == "enemy") and (obj.TrainingTarget == true)
             local usable = true
             if hasUseable then
               local okUs, us = pcall(g.IsUseable, { Id = id })
               if okUs and type(us) == "boolean" then usable = us end
             end
-            if isDoor or usable then
+            if isDoor or isTraining or usable then
               local dx, dy = objLocation(g, id, obj)
               if isFinite(dx) and isFinite(dy) then
                 seen[id] = true
@@ -913,6 +1060,7 @@ local function scanHubInteractables(g, hx, hy, maxInteractables)
                 local statusIcon = type(obj.StatusAnimation) == "string" and obj.StatusAnimation ~= "" and obj.StatusAnimation or nil
                 local canTalk = (type(obj.NextInteractLines) == "table")
                 local canGift = (obj.CanReceiveGift == true)
+                local isTrainingTarget = (sourceKind == "enemy") and (obj.TrainingTarget == true)
                 local hasAlert = hasAlertStatus(statusIcon, canTalk)
                 local displayName = displayNameOf(g, obj.Name)
                 local useText = displayNameOf(g, obj.UseText)
@@ -935,6 +1083,11 @@ local function scanHubInteractables(g, hx, hy, maxInteractables)
                   hasAlert = hasAlert,
                   canTalk = canTalk,
                   canGift = canGift,
+                  trainingTarget = isTrainingTarget or nil,
+                  attackable = isTrainingTarget or nil,
+                  hp = isTrainingTarget and isFinite(obj.Health) and obj.Health or nil,
+                  maxHp = isTrainingTarget and isFinite(obj.MaxHealth) and obj.MaxHealth or nil,
+                  alive = isTrainingTarget and (obj.IsDead ~= true) or nil,
                   targetMap = targetMap,
                   startingBiome = startingBiome,
                   state = stateStr,
@@ -964,6 +1117,9 @@ local function scanHubInteractables(g, hx, hy, maxInteractables)
                     displayName = displayName, useText = useText,
                     statusIcon = statusIcon, hasAlert = hasAlert,
                     canTalk = canTalk, canGift = canGift,
+                    trainingTarget = isTrainingTarget or nil,
+                    attackable = isTrainingTarget or nil,
+                    hp = item.hp, maxHp = item.maxHp, alive = item.alive,
                     x = dx, y = dy, interactable = interactable,
                   }
                 elseif kind == "reward" then
@@ -1228,7 +1384,11 @@ function AgentBridge:sampleClearanceAndBakeNavGrid(play, g, opts)
     if okM and type(mn) == "string" and mn ~= "" then loadedMap = mn end
   end
   if not loadedMap then
-    loadedMap = localMap or opts.loadedRoomName or nil
+    if opts.isLocalHub == true then
+      loadedMap = localMap or opts.loadedRoomName or nil
+    else
+      loadedMap = opts.loadedRoomName or nil
+    end
   end
   local mapReady = (loadedMap == curRoomName) and (heroObj.inputAllowed ~= false) and (not roomIntroActive) and (not cutsceneLock)
   if isBlkFn and mapReady and type(curRoomName) == "string" and curRoomName ~= "" then
@@ -1804,6 +1964,7 @@ function AgentBridge:buildObserve(play, snap, now, g)
   local nearbyClearance = self:sampleClearanceAndBakeNavGrid(play, g, {
     curRoomName = curRoomName,
     curInst = curInst,
+    isLocalHub = isLocalHub,
     localMap = localMap,
     loadedRoomName = view and type(view.loadedRoomName) == "string" and view.loadedRoomName or nil,
     heroObj = heroObj,
@@ -1867,6 +2028,8 @@ function AgentBridge:buildObserve(play, snap, now, g)
       cutscenePlayActive = cutPlayActive,
       roomIntroActive = roomIntroActive,
       runClear = clearModal,
+      activeScreens = arr(listActiveScreens(g)),
+      activeScreen = inspectActiveScreen(g),
     },
     thought = self:activeThought(now),
   }

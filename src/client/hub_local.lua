@@ -783,6 +783,16 @@ HubLocal.MOVE_CLIP = "MelinoeRun"
 HubLocal.IDLE_CLIP = "MelinoeIdle"
 local function clock() return os.clock() end
 
+local function lerpAngleDeg(a, b, t)
+  if type(a) ~= "number" then return b end
+  if type(b) ~= "number" then return a end
+  local delta = (b - a + 180) % 360 - 180
+  return (a + delta * t) % 360
+end
+
+-- Per-frame hub peer smoothing rate (1/s) for 20Hz hubPos -> 60/120Hz smooth rendering.
+HubLocal.INTERP_RATE = 18.0
+
 function HubLocal.markTeleport(st)
   if type(st) ~= "table" then return nil end
   st.localTp = (st.localTp or 0) + 1
@@ -886,11 +896,17 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
         local peerTp = type(peer.tp) == "number" and peer.tp or 0
         local m = st.peerMotion[key]
         if not m or (p.id and m.puppetId ~= p.id) then
-          m = { puppetId = p.id, x = peer.x, y = peer.y, at = now, tp = peerTp, moving = false, lastMoveAt = nil }
+          m = {
+            puppetId = p.id,
+            x = peer.x, y = peer.y, a = peer.a,
+            rx = peer.x, ry = peer.y, ra = peer.a,
+            at = now, tp = peerTp, moving = false, lastMoveAt = nil,
+          }
           st.peerMotion[key] = m
           Puppet.place(puppets, g, p, peer.x, peer.y, peer.a, true)
           if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP) end
         else
+          local dtFrame = math.max(0, math.min(0.25, now - (m.at or now)))
           local dx, dy = peer.x - m.x, peer.y - m.y
           local distSq = dx * dx + dy * dy
           local teleported = (peerTp ~= m.tp) or (distSq > jumpSq)
@@ -898,26 +914,41 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
             TeleportAction.playStartFx(g, m.x, m.y)
             Puppet.place(puppets, g, p, peer.x, peer.y, peer.a, true)
             if p.id then TeleportAction.playEndFx(g, p.id) end
-            m.x, m.y, m.at, m.tp = peer.x, peer.y, now, peerTp
+            m.x, m.y, m.a = peer.x, peer.y, peer.a
+            m.rx, m.ry, m.ra = peer.x, peer.y, peer.a
+            m.at, m.tp = now, peerTp
             m.moving, m.lastMoveAt = false, nil
             if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP) end
             st.peerTeleports = (st.peerTeleports or 0) + 1
-          elseif distSq > moveSq then
-            Puppet.place(puppets, g, p, peer.x, peer.y, peer.a, false)
-            m.x, m.y, m.at, m.lastMoveAt = peer.x, peer.y, now, now
-            if not m.moving then
-              m.moving = true
-              st.peerRuns = (st.peerRuns or 0) + 1
-            end
-            if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.MOVE_CLIP) end
           else
-            Puppet.place(puppets, g, p, peer.x, peer.y, peer.a, false)
-            m.at = now
-            if m.moving and m.lastMoveAt and (now - m.lastMoveAt) >= HubLocal.STOP_GRACE then
-              m.moving = false
-              st.peerIdles = (st.peerIdles or 0) + 1
-              if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP) end
+            if distSq > moveSq then
+              m.x, m.y, m.a, m.lastMoveAt = peer.x, peer.y, peer.a, now
+              if not m.moving then
+                m.moving = true
+                st.peerRuns = (st.peerRuns or 0) + 1
+              end
+              if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.MOVE_CLIP) end
+            else
+              m.x, m.y, m.a = peer.x, peer.y, peer.a
+              if m.moving and m.lastMoveAt and (now - m.lastMoveAt) >= HubLocal.STOP_GRACE then
+                m.moving = false
+                st.peerIdles = (st.peerIdles or 0) + 1
+                if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP) end
+              end
             end
+            -- Smoothly interpolate 20Hz hubPos samples across high-FPS render frames
+            -- so peers glide cleanly instead of 20fps stepping.
+            local alpha = dtFrame > 0 and (1 - math.exp(-HubLocal.INTERP_RATE * dtFrame)) or 1
+            local rdx, rdy = m.x - (m.rx or m.x), m.y - (m.ry or m.y)
+            if (rdx * rdx + rdy * rdy) <= 0.25 or alpha >= 0.99 then
+              m.rx, m.ry, m.ra = m.x, m.y, m.a
+            else
+              m.rx = (m.rx or m.x) + rdx * alpha
+              m.ry = (m.ry or m.y) + rdy * alpha
+              m.ra = lerpAngleDeg(m.ra, m.a, alpha)
+            end
+            m.at = now
+            Puppet.place(puppets, g, p, m.rx, m.ry, m.ra, false)
           end
         end
         Puppet.label(puppets, g, p, peer.name)
