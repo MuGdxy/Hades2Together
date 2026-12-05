@@ -1994,5 +1994,83 @@ test("HubLocal.leave clears DeathBacking/TentIntroDimmer and replaces stale Curr
   eq(blooms[1], "Off")
 end)
 
+test("HubLocal presence relays weapon attacks (act, aseq) via WeaponsFiredRecord and plays peer swing clip", function()
+  -- 1. Protocol validation accepts optional act/aseq and rejects malformed ones
+  assert(Messages.validHubPos(Messages.hubPos("Hub_PreRun", 10, 20, 0, nil, nil, "WeaponStaffSwing", "WeaponStaffSwing", 1)), "hubPos with act/aseq valid")
+  assert(not Messages.validHubPos(Messages.hubPos("Hub_PreRun", 10, 20, 0, nil, nil, "WeaponStaffSwing", "bad name!", 1)), "invalid act rejected")
+  assert(not Messages.validHubPos(Messages.hubPos("Hub_PreRun", 10, 20, 0, nil, nil, "WeaponStaffSwing", "WeaponStaffSwing", 0)), "aseq=0 rejected")
+  assert(Messages.validHubPeers(Messages.hubPeers({ { s = 1, map = "Hub_PreRun", x = 10, y = 20, a = 90, act = "WeaponStaffSwing", aseq = 2 } })), "hubPeers with act/aseq valid")
+
+  -- 2. HubPosition -> HubPeersFor forwards act/aseq
+  local gAuth, game = authority()
+  env.rom.game = gAuth
+  gAuth.hubRoom = gAuth.HubRoomData.Hub_PreRun
+  game.session.slots[1].name, game.session.slots[2].name = "Host", "Guest"
+  game:HubPosition(1, Messages.hubPos("Hub_PreRun", 100, 200, 45, nil, nil, "WeaponStaffSwing", "WeaponStaffSwing", 4), 1)
+  local m2 = assert(game:HubPeersFor(2), "seat 2 receives peer attack")
+  assert(Messages.validHubPeers(m2), "forwarded hubPeers valid")
+  eq(m2.peers[1].act, "WeaponStaffSwing")
+  eq(m2.peers[1].aseq, 4)
+
+  -- 3. Local WeaponsFiredRecord deltas trigger immediate hubPos with act/aseq (historical baseline ignored)
+  local things, animLog, nextId = {}, {}, 50000
+  local g = {
+    CurrentHubRoom = { Name = "Hub_PreRun" },
+    CurrentRun = {
+      Hero = { ObjectId = 40000, Weapons = { WeaponStaffSwing = true } },
+      WeaponsFiredRecord = { WeaponStaffSwing = 5 }, -- historical count before entering map
+    },
+    WeaponData = {
+      WeaponStaffSwing = { FireGraphic = "Melinoe_Staff_Attack1_Fire" },
+    },
+    SessionState = { MapLoads = 4 },
+  }
+  things[40000] = { x = 100, y = 200, a = 0 }
+  g.GetLocation = function(args) local t = things[args.Id]; return t and { X = t.x, Y = t.y } end
+  g.GetAngle = function(args) return things[args.Id] and things[args.Id].a or 0 end
+  g.IdExists = function(args) return things[args.Id] ~= nil end
+  g.SpawnObstacle = function(args) nextId = nextId + 1; things[nextId] = { x = args.LocationX or 0, y = args.LocationY or 0, a = 0 }; return nextId end
+  g.Teleport = function(args) local t = things[args.Id]; if t then t.x, t.y = args.OffsetX, args.OffsetY end end
+  g.SetAngle = function(args) if things[args.Id] then things[args.Id].a = args.Angle end end
+  g.SetAnimation = function(args) animLog[#animLog + 1] = { id = args.DestinationId, name = args.Name } end
+  g.Destroy = function(args) things[args.Id] = nil end
+  for _, name in ipairs({ "SetThingProperty", "SetScale", "SetAlpha", "UseableOff", "SetInvulnerable",
+    "RemoveFromGroup", "SetUnitProperty", "Attach", "CreateTextBox", "ModifyTextBox", "SetColor", "StopAnimation",
+    "CreateAnimation", "SetUntargetable", "IgnoreGravity", "AddOutline" }) do g[name] = g[name] or function() return 1 end end
+
+  local st = HubLocal.new()
+  st.mode, st.seat = "local", 2
+  local sent = {}
+  st.send = function(msg) sent[#sent + 1] = msg end
+  HubLocal.presence(st, g, 1.0)
+  eq(#sent, 1, "initial hubPos sent")
+  eq(sent[1].aseq, nil, "historical WeaponsFiredRecord count does not emit spurious attack")
+
+  -- Fire WeaponStaffSwing once (even before nextPos cadence expires -> immediate relay!)
+  g.CurrentRun.WeaponsFiredRecord.WeaponStaffSwing = 6
+  HubLocal.presence(st, g, 1.01)
+  eq(#sent, 2, "weapon fire relays immediately")
+  eq(sent[2].act, "WeaponStaffSwing")
+  eq(sent[2].aseq, 1)
+
+  -- Peer puppet spawns with historical aseq=1 (no replay), then swings twice (aseq=2, aseq=3)
+  st.peers = { { s = 1, map = "Hub_PreRun", x = 300, y = 200, a = 15, name = "Host", act = "WeaponStaffSwing", aseq = 1 } }
+  HubLocal.presence(st, g, 1.1)
+  eq(st.peerAttacks or 0, 0, "initial peer spawn does not replay historical attack")
+  animLog = {}
+  st.peers[1].aseq = 2
+  HubLocal.presence(st, g, 1.2)
+  eq(st.peerAttacks, 1, "aseq bump plays peer attack clip")
+  eq(animLog[#animLog].name, "Melinoe_Staff_Attack1_Fire")
+  -- Repeated swing with same weapon restarts animation cleanly
+  st.peers[1].aseq = 3
+  HubLocal.presence(st, g, 1.3)
+  eq(st.peerAttacks, 2, "repeated swing of same weapon restarts clip")
+  eq(animLog[#animLog].name, "Melinoe_Staff_Attack1_Fire")
+  -- After ACT_CLIP_TIMEOUT while idle, fallback puppet returns to MelinoeIdle
+  HubLocal.presence(st, g, 1.8)
+  eq(animLog[#animLog].name, HubLocal.IDLE_CLIP, "returns to idle after ACT_CLIP_TIMEOUT")
+end)
+
 print(("hub_local: %d passed, %d failed"):format(passed, failures))
 os.exit(failures == 0 and 0 or 1)

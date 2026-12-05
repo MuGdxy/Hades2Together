@@ -890,6 +890,61 @@ local function displayNameOf(g, key)
   return nil
 end
 
+local function readActiveObjectives(g)
+  local list = {}
+  if type(g) ~= "table" or type(g.ScreenState) ~= "table" or type(g.ScreenState.ActiveObjectives) ~= "table" then
+    return list
+  end
+  local active = g.ScreenState.ActiveObjectives
+  local setName = type(g.GameState) == "table" and type(g.GameState.ActiveObjectiveSet) == "string"
+    and g.GameState.ActiveObjectiveSet or nil
+  local swaps = type(g.SessionState) == "table" and type(g.SessionState.ObjectiveSwaps) == "table"
+    and g.SessionState.ObjectiveSwaps or nil
+
+  local ordered, seen = {}, {}
+  if setName and type(g.ObjectiveSetData) == "table" and type(g.ObjectiveSetData[setName]) == "table" then
+    local setData = g.ObjectiveSetData[setName]
+    local stepIdx = type(setData.ObjectiveIndex) == "number" and setData.ObjectiveIndex or 1
+    local stepList = type(setData.Objectives) == "table" and setData.Objectives[stepIdx] or nil
+    if type(stepList) == "table" then
+      for _, name in ipairs(stepList) do
+        if type(name) == "string" and type(active[name]) == "table" and not seen[name] then
+          seen[name] = true
+          ordered[#ordered + 1] = name
+        end
+      end
+    end
+  end
+  local extra = {}
+  for name, obj in pairs(active) do
+    if type(name) == "string" and type(obj) == "table" and not seen[name] then
+      extra[#extra + 1] = name
+    end
+  end
+  table.sort(extra)
+  for _, name in ipairs(extra) do ordered[#ordered + 1] = name end
+
+  for _, name in ipairs(ordered) do
+    local obj = active[name]
+    if type(obj) == "table" then
+      local descKey = (swaps and type(swaps[name]) == "string" and swaps[name])
+        or (type(obj.Description) == "string" and obj.Description ~= "" and obj.Description)
+        or (type(obj.Name) == "string" and obj.Name ~= "" and obj.Name)
+        or name
+      local status = type(obj.Status) == "string" and obj.Status ~= "" and obj.Status or "Active"
+      list[#list + 1] = {
+        name = name,
+        set = setName,
+        text = displayNameOf(g, descKey) or descKey,
+        status = status,
+        goal = isFinite(obj.GoalValue) and obj.GoalValue or nil,
+      }
+      if #list >= 16 then break end
+    end
+  end
+  return list
+end
+
 local function normalizeBlockReasons(blk)
   local out, seen = {}, {}
   local function add(r)
@@ -1721,7 +1776,7 @@ function AgentBridge:buildObserve(play, snap, now, g)
             busy = type(peer.busy) == "string" and peer.busy or nil,
             blocked = blk,
             moveBlocked = (ahud ~= nil and blk ~= nil and ahud.bmv ~= true) and true or false,
-            action = nil,
+            action = type(peer.act) == "string" and { weapon = peer.act, seq = peer.aseq } or nil,
             weapon = wpn,
             weaponDisplayName = displayNameOf(g, wpn),
             traits = arr(allyTraits),
@@ -1735,6 +1790,7 @@ function AgentBridge:buildObserve(play, snap, now, g)
           if peer.y ~= nil then entry.y = peer.y end
           if peer.a ~= nil then entry.facing = peer.a end
           if type(peer.busy) == "string" then entry.busy = peer.busy end
+          if type(peer.act) == "string" then entry.action = { weapon = peer.act, seq = peer.aseq } end
           if type(peer.wpn) == "string" and peer.wpn ~= "" then
             entry.weapon = peer.wpn
             entry.weaponDisplayName = displayNameOf(g, peer.wpn)
@@ -2017,6 +2073,7 @@ function AgentBridge:buildObserve(play, snap, now, g)
     shopItems = arr(shopItems),
     projectiles = arr(projectiles),
     bossBars = arr(bossBars),
+    objectives = arr(readActiveObjectives(g)),
     wallet = next(wallet) ~= nil and wallet or { _jsonEmptyObject = true },
     events = arr(evState.list),
     modals = {

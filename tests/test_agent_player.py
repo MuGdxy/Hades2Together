@@ -3204,6 +3204,52 @@ class TestInputControlNotifications(unittest.TestCase):
             self.assertIn("状况说明: 操作已锁定：原版引擎锁定(stock:BossIntro)", prompt)
             self.assertIn("InputControl: operable=False locked=True", prompt)
 
+    def test_hud_objectives_pass_through_and_format(self) -> None:
+        raw = {
+            "seat": 2,
+            "connection": "joined",
+            "room": {"name": "Hub_PreRun", "inst": 1, "hubLocal": True},
+            "hero": {"seat": 2, "x": 100.0, "y": 100.0, "hp": 100, "maxHp": 100, "alive": True},
+            "objectives": [
+                {"name": "HitSkelly", "set": "HitSkelly", "text": "击中瑟勒米乌斯", "status": "Active", "goal": 20},
+                {"name": "WeaponStaffSwing", "set": "HitSkelly", "text": "使用攻击", "status": "Complete"},
+            ],
+            "modals": {},
+        }
+        view = cli.build_player_view(raw)
+        self.assertEqual(len(view["objectives"]), 2)
+        txt = cli.format_observe_text(view)
+        self.assertIn("Objectives (HitSkelly): 击中瑟勒米乌斯[待完成,goal=20]; 使用攻击[已完成]", txt)
+
+    def test_agent_runtime_voice_volume_control(self) -> None:
+        import struct
+        import voice_io
+
+        pcm = struct.pack("<4h", 10000, -10000, 20000, -20000)
+        half = struct.unpack("<4h", voice_io.scale_pcm16_volume(pcm, 0.5))
+        self.assertEqual(half, (5000, -5000, 10000, -10000))
+        muted = struct.unpack("<4h", voice_io.scale_pcm16_volume(pcm, 0.0))
+        self.assertEqual(muted, (0, 0, 0, 0))
+        boosted = struct.unpack("<4h", voice_io.scale_pcm16_volume(pcm, 2.0))
+        self.assertEqual(boosted, (20000, -20000, 32767, -32768))
+
+        player = voice_io.NullAudioPlayer()
+        out = voice_io.VoiceOutput(
+            backend=voice_io.MockTTSBackend(),
+            player=player,
+            auto_start=False,
+            volume=1.0,
+        )
+        self.assertEqual(out.get_volume(), 1.0)
+        self.assertEqual(out.adjust_volume("down"), 0.7)
+        self.assertEqual(player.get_volume(), 0.7)
+        self.assertEqual(out.adjust_volume("up"), 1.0)
+        self.assertEqual(out.adjust_volume("50%"), 0.5)
+        self.assertEqual(out.adjust_volume(150), 1.5)
+        self.assertEqual(out.adjust_volume("mute"), 0.0)
+        self.assertEqual(out.adjust_volume("normal"), 1.0)
+        self.assertIsNone(out.adjust_volume("invalid_spec"))
+
 
 if __name__ == "__main__":
     unittest.main()

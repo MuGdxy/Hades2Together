@@ -1217,19 +1217,20 @@ end
 -- seat's local hero is. busy: talk | screen (the D066 gathering reads it).
 local HUB_BUSY = set("talk", "screen")
 local function finitePos(v) return type(v) == "number" and v == v and v > -1e7 and v < 1e7 end
-function Messages.hubPos(map, x, y, a, busy, tp, wpn)
-  return { t = "hubPos", map = map, x = x, y = y, a = a, busy = busy, tp = tp, wpn = wpn }
+function Messages.hubPos(map, x, y, a, busy, tp, wpn, act, aseq)
+  return { t = "hubPos", map = map, x = x, y = y, a = a, busy = busy, tp = tp, wpn = wpn, act = act, aseq = aseq }
 end
 function Messages.validHubPos(msg)
-  return type(msg) == "table" and msg.t == "hubPos" and onlyKeys(msg, set("t", "map", "x", "y", "a", "busy", "tp", "wpn"))
+  return type(msg) == "table" and msg.t == "hubPos" and onlyKeys(msg, set("t", "map", "x", "y", "a", "busy", "tp", "wpn", "act", "aseq"))
     and Messages.validResourceName(msg.map) and finitePos(msg.x) and finitePos(msg.y) and finitePos(msg.a)
     and (msg.busy == nil or HUB_BUSY[msg.busy] == true) and optional(msg.tp, isId)
     and optional(msg.wpn, Messages.validResourceName)
+    and optional(msg.act, Messages.validResourceName) and optional(msg.aseq, isId)
 end
 
 -- Authority -> guest: every other seat's newest position (any map; the guest
--- draws the ones on its own map). peers: dense array of { s, map, x, y, a, busy, name, tp, wpn }.
-local PEER_FIELDS = set("s", "map", "x", "y", "a", "busy", "name", "tp", "wpn")
+-- draws the ones on its own map). peers: dense array of { s, map, x, y, a, busy, name, tp, wpn, act, aseq }.
+local PEER_FIELDS = set("s", "map", "x", "y", "a", "busy", "name", "tp", "wpn", "act", "aseq")
 function Messages.hubPeers(peers) return { t = "hubPeers", peers = peers } end
 function Messages.validHubPeers(msg)
   return type(msg) == "table" and msg.t == "hubPeers" and onlyKeys(msg, set("t", "peers"))
@@ -1238,6 +1239,7 @@ function Messages.validHubPeers(msg)
         and finitePos(p.x) and finitePos(p.y) and finitePos(p.a) and (p.busy == nil or HUB_BUSY[p.busy] == true)
         and (p.name == nil or Messages.validPlayerName(p.name)) and optional(p.tp, isId)
         and optional(p.wpn, Messages.validResourceName)
+        and optional(p.act, Messages.validResourceName) and optional(p.aseq, isId)
     end)
 end
 

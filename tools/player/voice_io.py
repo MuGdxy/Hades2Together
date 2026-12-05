@@ -31,6 +31,7 @@ Architecture:
 from __future__ import annotations
 
 import abc
+import array
 import asyncio
 import ctypes
 import inspect
@@ -148,6 +149,83 @@ def float32_to_pcm16_bytes(samples: Iterable[float]) -> bytes:
         v = int(max(-1.0, min(1.0, float(x))) * 32767.0)
         ints.append(v)
     return struct.pack(f"<{len(ints)}h", *ints)
+
+
+def clamp_voice_volume(volume: float) -> float:
+    """Clamp TTS output volume multiplier to [0.0, 2.0] (0=mute, 1.0=100%, 2.0=200%)."""
+    try:
+        v = float(volume)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(v):
+        return 1.0
+    return round(max(0.0, min(2.0, v)), 3)
+
+
+def parse_voice_volume_spec(spec: Any, current: float = 1.0) -> float | None:
+    """Resolve an absolute/percentage/relative volume request into a [0.0, 2.0] multiplier."""
+    if spec is None or isinstance(spec, bool):
+        return None
+    cur = clamp_voice_volume(current)
+    if isinstance(spec, (int, float)):
+        val = float(spec)
+        if not math.isfinite(val):
+            return None
+        if 2.0 < val <= 200.0:
+            val = val / 100.0
+        return clamp_voice_volume(val)
+    if isinstance(spec, str):
+        s = spec.strip().lower()
+        if not s:
+            return None
+        if s.endswith("%"):
+            try:
+                return clamp_voice_volume(float(s[:-1].strip()) / 100.0)
+            except ValueError:
+                return None
+        if s in ("mute", "silent", "off", "静音", "闭嘴"):
+            return 0.0
+        if s in ("normal", "default", "reset", "正常", "默认", "恢复"):
+            return 1.0
+        if s in ("up", "louder", "higher", "increase", "大声", "调大", "大点"):
+            return clamp_voice_volume(cur + 0.3)
+        if s in ("down", "quieter", "lower", "softer", "decrease", "小声", "调小", "小点", "轻声"):
+            return clamp_voice_volume(max(0.15, cur - 0.3))
+        try:
+            val = float(s)
+            if 2.0 < val <= 200.0:
+                val = val / 100.0
+            return clamp_voice_volume(val)
+        except ValueError:
+            return None
+    return None
+
+
+def scale_pcm16_volume(pcm: bytes, volume: float) -> bytes:
+    """Scale signed 16-bit little-endian PCM bytes by volume in [0.0, 2.0] with hard clipping."""
+    vol = clamp_voice_volume(volume)
+    if not pcm or abs(vol - 1.0) < 1e-4:
+        return pcm
+    usable = len(pcm) - (len(pcm) % 2)
+    if usable <= 0:
+        return pcm
+    if vol <= 0.0:
+        return b"\x00" * usable + pcm[usable:]
+    samples = array.array("h")
+    samples.frombytes(pcm[:usable])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    for i, s in enumerate(samples):
+        scaled = int(round(s * vol))
+        if scaled > 32767:
+            scaled = 32767
+        elif scaled < -32768:
+            scaled = -32768
+        samples[i] = scaled
+    if sys.byteorder != "little":
+        samples.byteswap()
+    out = samples.tobytes()
+    return out if usable == len(pcm) else (out + pcm[usable:])
 
 
 def pcm16_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1) -> bytes:
@@ -2601,15 +2679,34 @@ class AudioPlayer(abc.ABC):
     def stop(self) -> None:
         """Immediately halt active audio output (millisecond barge-in)."""
 
+    def set_volume(self, volume: float) -> float:
+        """Set playback volume multiplier in [0.0, 2.0]."""
+        return clamp_voice_volume(volume)
+
+    def get_volume(self) -> float:
+        """Return current playback volume multiplier."""
+        return 1.0
+
 
 class WinMMWaveOutPlayer(AudioPlayer):
     """Zero-dependency Windows winmm.dll waveOut player with <15ms waveOutReset interruption."""
 
-    def __init__(self, chunk_ms: int = 40, device: str | int | None = None):
+    def __init__(self, chunk_ms: int = 40, device: str | int | None = None, volume: float = 1.0):
         self.chunk_ms = max(20, int(chunk_ms))
         self.device = device
         self._lock = threading.Lock()
         self._active_hwo: ctypes.c_void_p | None = None
+        self._volume: float = clamp_voice_volume(volume)
+
+    def set_volume(self, volume: float) -> float:
+        v = clamp_voice_volume(volume)
+        with self._lock:
+            self._volume = v
+        return v
+
+    def get_volume(self) -> float:
+        with self._lock:
+            return self._volume
 
     def stop(self) -> None:
         if os.name != "nt":
@@ -2698,7 +2795,7 @@ class WinMMWaveOutPlayer(AudioPlayer):
         for offset in range(0, len(pcm), chunk_bytes):
             if cancel_event.is_set():
                 return True
-            piece = pcm[offset : offset + chunk_bytes]
+            piece = scale_pcm16_volume(pcm[offset : offset + chunk_bytes], self.get_volume())
             buf = ctypes.create_string_buffer(piece, len(piece))
             hdr = _WAVEHDR_OUT(lpData=ctypes.cast(buf, ctypes.c_void_p), dwBufferLength=len(piece))
             winmm.waveOutPrepareHeader(hwo, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR_OUT))
@@ -2795,6 +2892,15 @@ class MultiDeviceAudioPlayer(AudioPlayer):
         if not self.players:
             raise ValueError("MultiDeviceAudioPlayer requires at least one output player")
 
+    def set_volume(self, volume: float) -> float:
+        v = clamp_voice_volume(volume)
+        for p in self.players:
+            p.set_volume(v)
+        return v
+
+    def get_volume(self) -> float:
+        return self.players[0].get_volume()
+
     def stop(self) -> None:
         for p in self.players:
             try:
@@ -2835,8 +2941,16 @@ class MultiDeviceAudioPlayer(AudioPlayer):
 class SoundDevicePlayer(AudioPlayer):
     """Optional interruptible audio player using sounddevice."""
 
-    def __init__(self) -> None:
+    def __init__(self, volume: float = 1.0) -> None:
         self._stop_req = threading.Event()
+        self._volume: float = clamp_voice_volume(volume)
+
+    def set_volume(self, volume: float) -> float:
+        self._volume = clamp_voice_volume(volume)
+        return self._volume
+
+    def get_volume(self) -> float:
+        return self._volume
 
     def stop(self) -> None:
         self._stop_req.set()
@@ -2863,19 +2977,27 @@ class SoundDevicePlayer(AudioPlayer):
                 if cancel_event.is_set() or self._stop_req.is_set():
                     stream.abort()
                     return False
-                stream.write(pcm[offset : offset + block_bytes])
+                stream.write(scale_pcm16_volume(pcm[offset : offset + block_bytes], self.get_volume()))
         return True
 
 
 class NullAudioPlayer(AudioPlayer):
     """Simulated interruptible player for headless runs and unit tests."""
 
-    def __init__(self, simulate_realtime: bool = False, fixed_play_sec: float | None = None):
+    def __init__(self, simulate_realtime: bool = False, fixed_play_sec: float | None = None, volume: float = 1.0):
         self.simulate_realtime = bool(simulate_realtime)
         self.fixed_play_sec = fixed_play_sec
         self.played: list[SynthesizedAudio] = []
         self.interrupted_count: int = 0
         self._stop_event = threading.Event()
+        self._volume: float = clamp_voice_volume(volume)
+
+    def set_volume(self, volume: float) -> float:
+        self._volume = clamp_voice_volume(volume)
+        return self._volume
+
+    def get_volume(self) -> float:
+        return self._volume
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -2983,21 +3105,28 @@ class VoiceOutput:
         auto_start: bool = True,
         on_utterance_start: Callable[[dict[str, Any]], None] | None = None,
         on_utterance_end: Callable[[dict[str, Any]], None] | None = None,
+        volume: float | None = None,
     ):
         self.backend: TTSBackend = backend or EdgeTTSBackend()
         self.output_devices: tuple[str | int, ...] = (
             tuple(output_devices) if output_devices is not None else ("default",)
         )
+        init_vol = volume
+        if init_vol is None:
+            env_vol = str(os.environ.get("H2T_VOICE_VOLUME") or "").strip()
+            init_vol = parse_voice_volume_spec(env_vol, 1.0) if env_vol else 1.0
+        self._volume: float = clamp_voice_volume(1.0 if init_vol is None else init_vol)
         if player is not None:
             self.player: AudioPlayer = player
         else:
             factory = player_factory or (
-                (lambda dev: WinMMWaveOutPlayer(device=dev))
+                (lambda dev: WinMMWaveOutPlayer(device=dev, volume=self._volume))
                 if os.name == "nt"
-                else (lambda _dev: NullAudioPlayer())
+                else (lambda _dev: NullAudioPlayer(volume=self._volume))
             )
             routes = [factory(dev) for dev in self.output_devices]
             self.player = routes[0] if len(routes) == 1 else MultiDeviceAudioPlayer(routes)
+        self.player.set_volume(self._volume)
         self.profiles: dict[int, VoiceProfile] = dict(DEFAULT_CATGIRL_PROFILES)
         if profiles:
             self.profiles.update(profiles)
@@ -3045,6 +3174,24 @@ class VoiceOutput:
 
     def set_profile(self, seat: int, profile: VoiceProfile) -> None:
         self.profiles[int(seat)] = profile
+
+    def get_volume(self) -> float:
+        with self._lock:
+            return self._volume
+
+    def set_volume(self, volume: float) -> float:
+        v = clamp_voice_volume(volume)
+        with self._lock:
+            self._volume = v
+        self.player.set_volume(v)
+        return v
+
+    def adjust_volume(self, spec: Any) -> float | None:
+        """Adjust TTS playback volume from a float (0.0~2.0 / 0~200%), or 'up'/'down'/'mute'/'normal'."""
+        resolved = parse_voice_volume_spec(spec, current=self.get_volume())
+        if resolved is None:
+            return None
+        return self.set_volume(resolved)
 
     def is_speaking(self) -> bool:
         with self._lock:

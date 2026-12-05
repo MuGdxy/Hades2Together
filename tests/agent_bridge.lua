@@ -1005,6 +1005,37 @@ test("10. dungeon navGrid ignores stale hub.map when GetMapName is absent & Skel
   playHub.agentBridge:pollGuestUi(playHub, playHub.client, nowRef[1] + 1.2, gHub)
   eq(notified[2].name, "ScreenInputMetaUpgradeCardUpgradeLayout")
   eq(notified[2].result, "Cancel")
+
+  -- Pure-player HUD ActiveObjectives + hub peer attack action visibility
+  gHub.GameState = { ActiveObjectiveSet = "HitSkelly" }
+  gHub.ObjectiveSetData = {
+    HitSkelly = { ObjectiveIndex = 1, Objectives = { { "HitSkelly", "KillSkelly" } } },
+  }
+  gHub.ScreenState = {
+    ActiveObjectives = {
+      HitSkelly = { Name = "HitSkelly", Description = "Objective_HitSkelly", Status = "Active", GoalValue = 20 },
+      KillSkelly = { Name = "KillSkelly", Description = "Objective_KillSkelly", Status = "Complete" },
+    },
+  }
+  gHub.GetDisplayName = function(args)
+    if args.Text == "Objective_HitSkelly" then return "击中瑟勒米乌斯" end
+    if args.Text == "Objective_KillSkelly" then return "击败瑟勒米乌斯" end
+    return args.Text
+  end
+  playHub.view.hub.peers = {
+    { s = 1, map = "Hub_PreRun", x = 220, y = 100, a = 0, name = "Host", wpn = "WeaponStaffSwing", act = "WeaponStaffSwing", aseq = 3 },
+  }
+  playHub.agentBridge:step(playHub, playHub.client, { tick = 62, room = { name = "Hub_PreRun", inst = 1, mode = "local" } }, nowRef[1] + 1.6, gHub)
+  local objObs = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  eq(#objObs.objectives, 2, "exports active HUD objectives in set order")
+  eq(objObs.objectives[1].name, "HitSkelly")
+  eq(objObs.objectives[1].text, "击中瑟勒米乌斯")
+  eq(objObs.objectives[1].status, "Active")
+  eq(objObs.objectives[1].goal, 20)
+  eq(objObs.objectives[2].name, "KillSkelly")
+  eq(objObs.objectives[2].status, "Complete")
+  eq(objObs.allies[1].action.weapon, "WeaponStaffSwing")
+  eq(objObs.allies[1].action.seq, 3)
 end)
 
 print(("agent_bridge: %d passed, %d failed"):format(passed, failed))

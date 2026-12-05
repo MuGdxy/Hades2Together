@@ -379,6 +379,7 @@ SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用
   "directFast": null 或 {"objective": "go_to_door | go_to_reward | go_to_npc | go_to_shop | explore | combat | hold", "exploreDirection": "se|sw|s|e|n|ne|nw|w", "targetId": null, "targetKind": "door|reward|npc|shop", "stance": "dodge_first|high_dps|balanced", "reason": "指挥快脑的目标或探索方位"},
   "hubIntent": null 或 {"mode": "stay | follow_ally | goto_target | interact | explore | attack_target", "targetId": null, "targetName": null, "attackKind": "combo|attack|special|cast", "direction": "se|...", "targetSeat": null, "reason": "营地或清房非战阶段的自主移动/停步/练手攻击意图（粘性生效：想停下站定必须显式设为 mode='stay'；对备战区骷髅头等[可攻击练手]目标可设 mode='attack_target'直接挥武器打）"},
   "visionControl": null 或 {"captureIntervalSec": 2.0, "pushIntervalSec": 8.0, "captureNow": false, "reason": "自主调节截帧/推送视觉频率"},
+  "voiceVolume": null 或 0.0~2.0（如 0.5 调小一半、1.0 正常、1.5 放大、0.0 静音）或 "up"|"down"|"mute"|"normal"（队友嫌声音大/小或想悄悄说话时可自主调节自己语音音量）,
   "toolCalls": null 或 [{"name": "inspect_ally_state | inspect_interactables | set_vision_cadence | capture_now | set_hub_intent", "args": {}}],
   "interact": null 或 {"targetId": null, "targetKind": "door | reward | npc | shop", "reason": "仅限 InReach(<=180px) 内对象由慢脑亲自触发交互"},
   "screenAction": null 或 {"op": "click | close", "buttonId": 12345, "hotkey": null, "screen": null, "reason": "操作当前 MODAL ACTIVE_SCREEN（阿卡那祭坛/大釜/银辉之池/信物柜等）的结构化按钮列表，op='click' 填 buttonId 精确点选，op='close' 按 Cancel 退出"},
@@ -728,6 +729,8 @@ def build_slow_prompt(
             tc_bits.append(f"距上次开口={_format_duration_compact(time_context['sinceLastSpokenSec'])}")
         if time_context.get("sinceAllyVoiceSec") is not None:
             tc_bits.append(f"距队友上次说话={_format_duration_compact(time_context['sinceAllyVoiceSec'])}")
+        if time_context.get("voiceVolumePct") is not None:
+            tc_bits.append(f"当前语音音量={int(time_context['voiceVolumePct'])}%")
         ally_idle = time_context.get("allyIdle")
         if isinstance(ally_idle, list) and ally_idle:
             idle_strs: list[str] = []
@@ -3907,6 +3910,11 @@ class DualBrainRunner:
 
             now_slow = time.monotonic()
             time_ctx = self._build_time_context(view, now_slow)
+            if self.voice_output is not None and hasattr(self.voice_output, "get_volume"):
+                try:
+                    time_ctx["voiceVolumePct"] = int(round(float(self.voice_output.get_volume()) * 100.0))
+                except Exception:
+                    pass
             with self._view_lock:
                 self._last_slow_turn_mono = now_slow
 
@@ -4014,6 +4022,15 @@ class DualBrainRunner:
 
             if res.get("ok") and isinstance(res.get("data"), dict):
                 self.stats["slowOk"] += 1
+                raw_vol = res["data"].get("voiceVolume")
+                if raw_vol is not None and self.voice_output is not None and hasattr(self.voice_output, "adjust_volume"):
+                    try:
+                        new_vol = self.voice_output.adjust_volume(raw_vol)
+                        if new_vol is not None:
+                            self.stats["voiceVolume"] = new_vol
+                            self._log(f"VoiceOutput volume adjusted by SlowBrain: {raw_vol!r} -> {int(round(new_vol * 100))}%")
+                    except Exception as exc:
+                        self._log(f"VoiceOutput volume adjust failed: {exc}")
                 prev_hi = _extract_nav_intent(plan) or None
                 prev_tune_cnt = int(self.vision_controller.status_dict().get("tuneCount", 0))
                 raw_tool_calls = res["data"].get("toolCalls")

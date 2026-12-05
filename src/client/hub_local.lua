@@ -32,6 +32,7 @@ local Messages = import("protocol/messages.lua")
 local Stream = import("authority/hub_stream.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local Puppet = import("hack/puppet.lua")
+local Present = import("client/present.lua")
 local TeleportAction = import("hack/teleport_action.lua")
 local CutscenePlay = import("client/cutscene_play.lua")
 
@@ -731,6 +732,7 @@ function HubLocal.frame(st, view, g, Gate, gateState)
     if not ok then st.errors, st.error = st.errors + 1, "leave: " .. tostring(err) end
   end
   if st.mode == "local" then
+    if not st.present and view and view.present then st.present = view.present end
     local seat = st.seat or view.seat
     local ownName = newest and type(newest.names) == "table" and seat and type(newest.names[seat]) == "string" and newest.names[seat] or nil
     local ok, err = pcall(HubLocal.presence, st, g, nil, ownName)
@@ -792,6 +794,65 @@ end
 
 -- Per-frame hub peer smoothing rate (1/s) for 20Hz hubPos -> 60/120Hz smooth rendering.
 HubLocal.INTERP_RATE = 18.0
+-- Fallback non-native hero puppet attack clip display timeout before returning to idle.
+HubLocal.ACT_CLIP_TIMEOUT = 0.35
+
+local function validClipName(v)
+  return type(v) == "string" and v ~= "" and v ~= "null" and v:match("^[%w_]+$") and v or nil
+end
+
+-- Detects local weapon fires from stock CurrentRun.WeaponsFiredRecord deltas.
+-- Snapshots existing counts on map entry so historical fires are never replayed.
+local function detectLocalWeaponFire(st, g, map)
+  local rec = type(g) == "table" and type(g.CurrentRun) == "table" and type(g.CurrentRun.WeaponsFiredRecord) == "table"
+    and g.CurrentRun.WeaponsFiredRecord or nil
+  if not rec then return nil, nil end
+  if st.lastFiredMap ~= map or type(st.lastFiredRecord) ~= "table" then
+    local snap = {}
+    for w, n in pairs(rec) do
+      if type(w) == "string" and type(n) == "number" then snap[w] = n end
+    end
+    st.lastFiredMap = map
+    st.lastFiredRecord = snap
+    return st.localActWpn, st.localActSeq
+  end
+  local fired = {}
+  for w, n in pairs(rec) do
+    if type(w) == "string" and type(n) == "number" then
+      local prev = st.lastFiredRecord[w] or 0
+      if n > prev and Messages.validResourceName(w) then
+        fired[#fired + 1] = w
+      end
+      st.lastFiredRecord[w] = n
+    end
+  end
+  if #fired > 0 then
+    table.sort(fired, function(a, b)
+      local ab = (a == "WeaponBlink") and 1 or 0
+      local bb = (b == "WeaponBlink") and 1 or 0
+      if ab ~= bb then return ab < bb end
+      return a < b
+    end)
+    st.localActSeq = (st.localActSeq or 0) + 1
+    st.localActWpn = fired[1]
+    st.nextPos = 0
+  end
+  return st.localActWpn, st.localActSeq
+end
+
+local function resolveHeroActClip(st, g, weaponName)
+  if type(weaponName) ~= "string" or weaponName == "" then return nil end
+  st.present = st.present or Present.new()
+  local d = Present.unit(st.present, g, "hero", "_PlayerUnit")
+  local clip = Present.actClip(st.present, g, d, { w = weaponName, ph = "fire" })
+    or Present.actClip(st.present, g, d, { w = weaponName, ph = "charge" })
+  if clip then return clip end
+  local wd = type(g) == "table" and type(g.WeaponData) == "table" and g.WeaponData[weaponName] or nil
+  if type(wd) == "table" then
+    return validClipName(wd.FireGraphic) or validClipName(wd.ChargeStartAnimation)
+  end
+  return nil
+end
 
 function HubLocal.markTeleport(st)
   if type(st) ~= "table" then return nil end
@@ -842,6 +903,7 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
   local hub, hero = g.CurrentHubRoom, g.CurrentRun and g.CurrentRun.Hero
   local map = type(hub) == "table" and hub.Name or nil
   if map and hero and hero.ObjectId and type(g.GetLocation) == "function" then
+    local actWpn, actSeq = detectLocalWeaponFire(st, g, map)
     if now >= (st.nextPos or 0) then
       local point = g.GetLocation({ Id = hero.ObjectId })
       local x, y = point and (point.X or point.x), point and (point.Y or point.y)
@@ -859,11 +921,12 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
         local busy = g.PlayingTextLines == true and "talk" or nil
         local tp = st.localTp
         local wpn = localHeroWeapon(g, hero)
-        local key = ("%s:%.1f:%.1f:%.1f:%s:%s:%s"):format(map, x, y, a, tostring(busy), tostring(tp), tostring(wpn))
+        local key = ("%s:%.1f:%.1f:%.1f:%s:%s:%s:%s:%s"):format(
+          map, x, y, a, tostring(busy), tostring(tp), tostring(wpn), tostring(actWpn), tostring(actSeq))
         if key ~= st.posKey then
           st.posKey, st.nextPos = key, now + HubLocal.PRESENCE_SECONDS
           st.posSent = (st.posSent or 0) + 1
-          send(st, Messages.hubPos(map, x, y, a, busy, tp, wpn))
+          send(st, Messages.hubPos(map, x, y, a, busy, tp, wpn, actWpn, actSeq))
         end
       end
     end
@@ -894,13 +957,15 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
       if p then
         seenPeers[key] = true
         local peerTp = type(peer.tp) == "number" and peer.tp or 0
+        local peerAseq = type(peer.aseq) == "number" and peer.aseq or 0
         local m = st.peerMotion[key]
         if not m or (p.id and m.puppetId ~= p.id) then
           m = {
             puppetId = p.id,
             x = peer.x, y = peer.y, a = peer.a,
             rx = peer.x, ry = peer.y, ra = peer.a,
-            at = now, tp = peerTp, moving = false, lastMoveAt = nil,
+            at = now, tp = peerTp, aseq = peerAseq, actUntil = nil,
+            moving = false, lastMoveAt = nil,
           }
           st.peerMotion[key] = m
           Puppet.place(puppets, g, p, peer.x, peer.y, peer.a, true)
@@ -910,6 +975,8 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
           local dx, dy = peer.x - m.x, peer.y - m.y
           local distSq = dx * dx + dy * dy
           local teleported = (peerTp ~= m.tp) or (distSq > jumpSq)
+          local attackTriggered = peerAseq > (m.aseq or 0) and type(peer.act) == "string"
+          if peerAseq > (m.aseq or 0) then m.aseq = peerAseq end
           if teleported then
             TeleportAction.playStartFx(g, m.x, m.y)
             Puppet.place(puppets, g, p, peer.x, peer.y, peer.a, true)
@@ -917,12 +984,13 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
             m.x, m.y, m.a = peer.x, peer.y, peer.a
             m.rx, m.ry, m.ra = peer.x, peer.y, peer.a
             m.at, m.tp = now, peerTp
-            m.moving, m.lastMoveAt = false, nil
+            m.moving, m.lastMoveAt, m.actUntil = false, nil, nil
             if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP) end
             st.peerTeleports = (st.peerTeleports or 0) + 1
           else
             if distSq > moveSq then
               m.x, m.y, m.a, m.lastMoveAt = peer.x, peer.y, peer.a, now
+              m.actUntil = nil
               if not m.moving then
                 m.moving = true
                 st.peerRuns = (st.peerRuns or 0) + 1
@@ -933,6 +1001,11 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
               if m.moving and m.lastMoveAt and (now - m.lastMoveAt) >= HubLocal.STOP_GRACE then
                 m.moving = false
                 st.peerIdles = (st.peerIdles or 0) + 1
+                if not p.nativeHero and not (m.actUntil and now < m.actUntil) then
+                  Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP)
+                end
+              elseif not m.moving and m.actUntil and now >= m.actUntil then
+                m.actUntil = nil
                 if not p.nativeHero then Puppet.anim(puppets, g, p, HubLocal.IDLE_CLIP) end
               end
             end
@@ -949,6 +1022,19 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
             end
             m.at = now
             Puppet.place(puppets, g, p, m.rx, m.ry, m.ra, false)
+            if attackTriggered then
+              local clip = resolveHeroActClip(st, g, peer.act)
+              if clip and p.id then
+                if p.nativeHero and type(peer.a) == "number" and type(g.SetGoalAngle) == "function" then
+                  pcall(g.SetGoalAngle, { Id = p.id, Angle = peer.a, CompleteAngle = true })
+                end
+                p.clip = nil
+                if Puppet.anim(puppets, g, p, clip) then
+                  st.peerAttacks = (st.peerAttacks or 0) + 1
+                  m.actUntil = now + HubLocal.ACT_CLIP_TIMEOUT
+                end
+              end
+            end
           end
         end
         Puppet.label(puppets, g, p, peer.name)
@@ -1009,11 +1095,11 @@ function HubLocal.lines(st, g, out)
   table.sort(clips)
   local skippedHeroTriggers = st.gate and st.gate.nativeHeroTriggersSkipped or 0
   local lastAuto = st.gate and st.gate.lastAutoActivate or "none"
-  out[#out + 1] = ("hubMotion runs=%d idles=%d teleports=%d clips=%s nativeActive=%d nativeSpawned=%d nativeSubmits=%d skippedTriggers=%d lastAuto=%s"):format(
+  out[#out + 1] = ("hubMotion runs=%d idles=%d teleports=%d clips=%s nativeActive=%d nativeSpawned=%d nativeSubmits=%d skippedTriggers=%d lastAuto=%s attacks=%d"):format(
     st.peerRuns or 0, st.peerIdles or 0, st.peerTeleports or 0,
     #clips > 0 and table.concat(clips, ",") or "none",
     nativeActive, st.puppets and st.puppets.nativeHeroesSpawned or 0, st.puppets and st.puppets.nativeHeroSubmits or 0,
-    skippedHeroTriggers, tostring(lastAuto))
+    skippedHeroTriggers, tostring(lastAuto), st.peerAttacks or 0)
 end
 
 return HubLocal

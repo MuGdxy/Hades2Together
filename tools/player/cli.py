@@ -555,6 +555,7 @@ def build_player_view(
         "allies": allies,
         "hostileProjectiles": projectiles,
         "bossBars": raw.get("bossBars") or [],
+        "objectives": [o for o in (raw.get("objectives") or []) if isinstance(o, dict) and (o.get("text") or o.get("name"))],
         "events": raw.get("events") or [],
         "modals": modals,
         "thought": raw.get("thought"),
@@ -672,6 +673,23 @@ def format_observe_text(view: dict[str, Any], cfg: AgentRuntimeConfig | Percepti
     if view.get("wallet"):
         wallet_str = ", ".join(f"{k}={v}" for k, v in sorted(view["wallet"].items()))
         lines.append(f"Wallet: {wallet_str}")
+    objectives = view.get("objectives") or []
+    if objectives:
+        obj_set = next((o.get("set") for o in objectives if isinstance(o, dict) and o.get("set")), None)
+        obj_parts: list[str] = []
+        for o in objectives[:12]:
+            if not isinstance(o, dict):
+                continue
+            txt = str(o.get("text") or o.get("name") or "").strip()
+            if not txt:
+                continue
+            st = str(o.get("status") or "Active")
+            st_tag = "已完成" if st == "Complete" else "待完成"
+            goal_tag = f",goal={o['goal']}" if isinstance(o.get("goal"), (int, float)) else ""
+            obj_parts.append(f"{txt}[{st_tag}{goal_tag}]")
+        if obj_parts:
+            set_hdr = f" ({obj_set})" if obj_set else ""
+            lines.append(f"Objectives{set_hdr}: " + "; ".join(obj_parts))
     enemies = view.get("enemies") or []
     if enemies:
         lines.append(f"Enemies ({len(enemies)}, visible in viewport):")
