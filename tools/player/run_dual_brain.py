@@ -33,6 +33,7 @@ import re
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -1793,6 +1794,7 @@ class DualBrainRunner:
         voice_wav: Path | None = None,
         screenshot_dir: Path | None = None,
         ally_client: PlayerSeatClient | None = None,
+        ally_seat: int | None = None,
         persona_name: str | None = None,
         persona_tag: str | None = None,
         persona_role: str | None = None,
@@ -1829,6 +1831,7 @@ class DualBrainRunner:
     ):
         self.client = client
         self.ally_client = ally_client
+        self.ally_seat: int | None = int(ally_seat) if ally_seat is not None else getattr(ally_client, "seat", None)
         self.ally_motor_state = MotorState()
         self.bb = client.blackboard
         self.fast_brain = fast_brain
@@ -1970,6 +1973,10 @@ class DualBrainRunner:
         self._last_partial_steer_at: float = -100.0
         self._last_party_reply_to: str | None = None
         self._last_party_depth: int = 0
+        self._local_published_human_utterances: set[str] = set()
+        self._local_published_human_queue: deque[str] = deque(maxlen=256)
+        self._active_ptt_utterance_id: str | None = None
+        self._ptt_interim_seq: int = 0
         self._voice_lock = threading.Lock()
 
         self.stats: dict[str, Any] = {
@@ -2157,9 +2164,99 @@ class DualBrainRunner:
                 self._log(f"VoiceOutput speak degraded: {exc}")
         return False
 
+    @staticmethod
+    def _truncate_utf8(text: str, max_bytes: int = 64) -> str:
+        cleaned = pvb._clean_line(text, limit=max_bytes)
+        if not cleaned:
+            return ""
+        out_chars: list[str] = []
+        used = 0
+        for ch in cleaned:
+            ch_len = len(ch.encode("utf-8"))
+            if used + ch_len > max_bytes:
+                break
+            out_chars.append(ch)
+            used += ch_len
+        return "".join(out_chars).strip()
+
+    def _resolve_human_party_seat_and_name(self) -> tuple[int, str]:
+        with self._view_lock:
+            view = dict(self._latest_view) if isinstance(self._latest_view, dict) else {}
+        allies = view.get("allies") if isinstance(view.get("allies"), list) else []
+        self_seat = int(getattr(self.client, "seat", 0) or 0)
+
+        def _valid_human_seat(raw: Any) -> int | None:
+            try:
+                val = int(raw)
+            except (TypeError, ValueError):
+                return None
+            if 1 <= val <= pvb.MAX_SEAT and val != self_seat:
+                return val
+            return None
+
+        human_seat = _valid_human_seat(self.ally_seat)
+        if human_seat is None:
+            human_seat = _valid_human_seat(getattr(self.ally_client, "seat", None))
+
+        candidate_name = ""
+        for entry in allies:
+            if not isinstance(entry, dict):
+                continue
+            seat_num = _valid_human_seat(entry.get("seat"))
+            if seat_num is None:
+                continue
+            if human_seat is None:
+                human_seat = seat_num
+            if seat_num == human_seat and not candidate_name:
+                raw_name = (
+                    entry.get("senderName")
+                    or entry.get("name")
+                    or entry.get("persona")
+                    or ""
+                )
+                candidate_name = self._truncate_utf8(str(raw_name), 64)
+                if candidate_name:
+                    break
+
+        if human_seat is None:
+            human_seat = 1 if self_seat != 1 else 2
+        if not candidate_name:
+            candidate_name = "你"
+        return human_seat, self._truncate_utf8(candidate_name, 64) or "你"
+
+    def _ensure_human_party_participant(self, seat: int, sender_name: str) -> None:
+        bus = self.party_voice_bus
+        if bus is None:
+            return
+        seat = int(seat)
+        with bus._lock:
+            already = seat in bus.local
+        if already:
+            return
+        bus.add_participant(
+            seat=seat,
+            sender_name=sender_name,
+            pack=self.voice_pack_obj,
+            kind="human",
+            announce=True,
+        )
+
+    def _remember_local_human_utterance(self, uid: str) -> None:
+        with self._voice_lock:
+            if uid in self._local_published_human_utterances:
+                return
+            if len(self._local_published_human_queue) == self._local_published_human_queue.maxlen:
+                evicted = self._local_published_human_queue.popleft()
+                self._local_published_human_utterances.discard(evicted)
+            self._local_published_human_queue.append(uid)
+            self._local_published_human_utterances.add(uid)
+
     def _on_party_voice_message(self, notice: pvb.AgentNotice) -> str | None:
         """PartyVoiceBus callback: inject remote teammate final line into Blackboard and trigger SlowBrain."""
         m = notice.message
+        with self._voice_lock:
+            if m.utterance_id in self._local_published_human_utterances:
+                return None
         self.stats["partyVoiceReceived"] = int(self.stats.get("partyVoiceReceived", 0)) + 1
         with self._voice_lock:
             self._last_party_reply_to = m.utterance_id
@@ -2219,6 +2316,46 @@ class DualBrainRunner:
             self._log(f'[ASR] heard: "{cleaned}"')
             self._show_thought(f"收到: {cleaned}", stance="balanced", trigger="asr_heard", ttl=8.0, speak=False)
             self.stats["voiceSegmentsSeen"] = int(self.stats.get("voiceSegmentsSeen", 0)) + 1
+
+            bus = self.party_voice_bus
+            if bus is not None:
+                try:
+                    human_seat, human_name = self._resolve_human_party_seat_and_name()
+                    self._ensure_human_party_participant(human_seat, human_name)
+                    raw_uid = str(payload.get("utterance_id") or "").strip()
+                    if raw_uid and pvb.UTTERANCE_RE.match(raw_uid):
+                        human_uid = raw_uid
+                    else:
+                        human_uid = bus.make_utterance_id(human_seat)
+                    self._remember_local_human_utterance(human_uid)
+                    with self._voice_lock:
+                        self._last_party_reply_to = human_uid
+                        self._last_party_depth = 0
+                        active_ptt_uid = self._active_ptt_utterance_id
+                        self._active_ptt_utterance_id = None
+                    if active_ptt_uid:
+                        try:
+                            bus.publish_interim(
+                                human_seat,
+                                active_ptt_uid,
+                                "",
+                                done=True,
+                                sender_name=human_name,
+                            )
+                        except Exception:
+                            pass
+                    bus.publish_final(
+                        human_seat,
+                        human_uid,
+                        cleaned,
+                        source="voice",
+                        sender_name=human_name,
+                        speak_local=False,
+                    )
+                    self.stats["partyVoiceSent"] = int(bus.stats.get("finals_sent", 0))
+                except Exception as exc:
+                    self._log(f"PartyVoiceBus human final degraded: {exc}")
+
             if not payload.get("duplicate_of_partial"):
                 self._trigger_slow("urgent_voice")
 
@@ -2227,13 +2364,49 @@ class DualBrainRunner:
         if self.voice_bridge is not None:
             trig_btn = str(getattr(self.voice_bridge.input.ptt, "last_trigger_button", "") or "")
         suffix = f" ({trig_btn})" if trig_btn else ""
+        bus = self.party_voice_bus
         if active:
             voice_io.play_ptt_cue_async("start", player=self._cue_player)
             self._log(f"[PTT] ON{suffix} -> listening...")
             self._show_thought("正在听你说...", stance="balanced", trigger="ptt_on", ttl=8.0, speak=False)
+            if bus is not None:
+                try:
+                    human_seat, human_name = self._resolve_human_party_seat_and_name()
+                    self._ensure_human_party_participant(human_seat, human_name)
+                    with self._voice_lock:
+                        self._ptt_interim_seq += 1
+                        seq = self._ptt_interim_seq
+                        ptt_uid = bus.make_utterance_id(human_seat, f"ptt{seq}-{int(time.monotonic() * 1000) % 100000}")
+                        self._active_ptt_utterance_id = ptt_uid
+                    bus.publish_interim(
+                        human_seat,
+                        ptt_uid,
+                        "正在收音...",
+                        done=False,
+                        sender_name=human_name,
+                    )
+                except Exception as exc:
+                    self._log(f"PartyVoiceBus PTT start interim degraded: {exc}")
         else:
             voice_io.play_ptt_cue_async("stop", player=self._cue_player)
             self._log(f"[PTT] OFF{suffix}")
+            if bus is not None:
+                try:
+                    with self._voice_lock:
+                        ptt_uid = self._active_ptt_utterance_id
+                        self._active_ptt_utterance_id = None
+                    if ptt_uid:
+                        human_seat, human_name = self._resolve_human_party_seat_and_name()
+                        self._ensure_human_party_participant(human_seat, human_name)
+                        bus.publish_interim(
+                            human_seat,
+                            ptt_uid,
+                            "",
+                            done=True,
+                            sender_name=human_name,
+                        )
+                except Exception as exc:
+                    self._log(f"PartyVoiceBus PTT stop interim degraded: {exc}")
 
     def _start_ptt_fallback_loop(self, reason: str, bubble_msg: str) -> None:
         if self._ptt_fallback_thread is not None and self._ptt_fallback_thread.is_alive():
@@ -3875,6 +4048,7 @@ def main(argv: list[str] | None = None) -> int:
         voice_wav=Path(args.voice_wav) if args.voice_wav else None,
         screenshot_dir=state_dir / "screenshots",
         ally_client=ally_client,
+        ally_seat=args.ally_seat,
         persona_name=overrides["persona_name"],
         persona_tag=overrides["persona_tag"],
         persona_role=overrides["persona_role"],

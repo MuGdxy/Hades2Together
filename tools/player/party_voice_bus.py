@@ -1308,19 +1308,54 @@ class PartyVoiceBus:
             uid = f"s{int(seat)}-{uuid.uuid5(uuid.NAMESPACE_OID, raw).hex[:16]}"
         return uid
 
-    def publish_interim(self, seat: int, utterance_id: str, text: str) -> bool:
+    def publish_interim(
+        self,
+        seat: int,
+        utterance_id: str,
+        text: str,
+        *,
+        done: bool = False,
+        sender_name: str | None = None,
+    ) -> bool:
         """Update the live caption; send to peers at most every ``interim_interval_sec``.
 
+        When ``done=True``, clears the active interim caption and dispatches a terminating
+        interim event (empty ``text`` allowed) immediately.
         Returns True if an event went on the wire. Interims never enter history."""
         text = _clean_line(text)
-        if not text:
+        if not text and not done:
             return False
+        custom_name = _clean_line(sender_name, MAX_SENDER_CHARS) if sender_name is not None else ""
         now = self.clock()
+        if done:
+            with self._lock:
+                part = self._local_part(seat)
+                name = custom_name or part.voice.sender_name
+                st = self._interims.get(part.seat)
+                if st is not None and st.utterance_id == utterance_id:
+                    del self._interims[part.seat]
+                had = self.captions.get(part.seat)
+                if had is not None and had.utterance_id == utterance_id:
+                    del self.captions[part.seat]
+            self._emit_caption(None, part.seat)
+            self._send(
+                {
+                    "type": EVENT_INTERIM,
+                    "utteranceId": utterance_id,
+                    "seat": int(part.seat),
+                    "senderName": name,
+                    "text": text,
+                    "done": True,
+                }
+            )
+            self.stats["interim_sent"] += 1
+            return True
         with self._lock:
             part = self._local_part(seat)
             if utterance_id in self._finalized:
                 return False
-            caption = Caption(utterance_id, part.seat, part.voice.sender_name, text, self.wall_clock())
+            name = custom_name or part.voice.sender_name
+            caption = Caption(utterance_id, part.seat, name, text, self.wall_clock())
             self.captions[part.seat] = caption
             st = self._interims.get(part.seat)
             send = False
@@ -1337,7 +1372,6 @@ class PartyVoiceBus:
                 st.pending_text = text
             if not send:
                 self.stats["interim_suppressed"] += 1
-            name = part.voice.sender_name
         self._emit_caption(caption, caption.seat)
         if send:
             self._send(
@@ -1391,6 +1425,8 @@ class PartyVoiceBus:
         reply_to: str | None = None,
         depth: int = 0,
         tts_priority: int | None = None,
+        sender_name: str | None = None,
+        speak_local: bool = True,
     ) -> PartyMessage | None:
         """Commit a chat line from a local seat: history, peers, Agents, local playback."""
         if source not in SOURCES:
@@ -1400,6 +1436,7 @@ class PartyVoiceBus:
         if not clean:
             self.cancel_interim(seat, uid)
             return None
+        custom_name = _clean_line(sender_name, MAX_SENDER_CHARS) if sender_name is not None else ""
         with self._lock:
             part = self._local_part(seat)
             if uid in self._finalized:
@@ -1408,7 +1445,7 @@ class PartyVoiceBus:
             msg = PartyMessage(
                 utterance_id=uid,
                 seat=part.seat,
-                sender_name=part.voice.sender_name,
+                sender_name=custom_name or part.voice.sender_name,
                 voice_hash=part.voice.voice_hash,
                 text=clean,
                 source=source,
@@ -1423,7 +1460,7 @@ class PartyVoiceBus:
             return None
         self._send(msg.to_event())
         self.stats["finals_sent"] += 1
-        self._after_final(msg, tts_priority=tts_priority)
+        self._after_final(msg, tts_priority=tts_priority, speak_local=speak_local)
         return msg
 
     def send_text(self, seat: int, text: str) -> PartyMessage | None:
@@ -1554,14 +1591,15 @@ class PartyVoiceBus:
             self._emit_caption(None, msg.seat)
         return True
 
-    def _after_final(self, msg: PartyMessage, *, tts_priority: int | None = None) -> None:
+    def _after_final(self, msg: PartyMessage, *, tts_priority: int | None = None, speak_local: bool = True) -> None:
         """Side effects of a recorded final: message hook, local playback, Agent push."""
         if self.on_message is not None:
             try:
                 self.on_message(msg)
             except Exception:
                 pass
-        self._maybe_speak(msg, tts_priority=tts_priority)
+        if speak_local:
+            self._maybe_speak(msg, tts_priority=tts_priority)
         self._notify_agents(msg)
 
     def should_speak(self, msg: PartyMessage) -> bool:
