@@ -304,10 +304,13 @@ end
 local function runCleanupOnce(g, task)
   if not task or task.cleaned then return end
   task.cleaned = true
+  local ownedSnapshot = task.ownedSet
   destroyTaskResources(g, task)
+  task.cleanupOwnedSet = ownedSnapshot
   if type(task.cleanup) == "function" then
     pcall(task.cleanup, g, task)
   end
+  task.cleanupOwnedSet = nil
 end
 
 -- D136 S1: Single atomic visual-reset primitive shared across all 7 cutscene ops.
@@ -316,15 +319,26 @@ end
 local function resetCutsceneVisuals(game, heroId, opts)
   opts = opts or {}
   if type(game.ScreenAnchors) == "table" then
+    local owned = opts.ownedSet
     for _, key in ipairs(opts.anchors or {}) do
       if game.ScreenAnchors[key] ~= nil then
         local anchor = game.ScreenAnchors[key]
         if type(anchor) == "table" then
-          for _, id in ipairs(anchor) do destroyId(game, id) end
+          local allOwned = true
+          for _, id in ipairs(anchor) do
+            if not owned or owned[id] then
+              destroyId(game, id)
+            else
+              allOwned = false
+            end
+          end
+          if allOwned then game.ScreenAnchors[key] = nil end
         else
-          destroyId(game, anchor)
+          if not owned or owned[anchor] then
+            destroyId(game, anchor)
+            game.ScreenAnchors[key] = nil
+          end
         end
-        game.ScreenAnchors[key] = nil
       end
     end
   end
@@ -421,57 +435,66 @@ local function guardNilTarget(nextFn, args, ...)
   return nextFn(args, ...)
 end
 
--- D136 S1 / R7-4: visual presentation playback must never mutate hero firing,
--- movement, or gameplay time-scale/freeze properties, nor write properties to
--- gameplay unit groups (GroundEnemies / FlyingEnemies / HeroTeam / EnemyTeam).
-local FORBIDDEN_VISUAL_THING_PROPS = {
-  AllowAnyFire = true,
-  AllowMovement = true,
-  CanMove = true,
-  ElapsedTimeMultiplier = true,
-  Speed = true,
-  CollideWithObstacles = true,
-  CollideWithUnits = true,
-  ImmuneToForce = true,
-}
+local function isOwnedVisualId(task, id)
+  if type(id) ~= "number" or id <= 0 then return false end
+  return type(task) == "table" and type(task.ownedSet) == "table" and task.ownedSet[id] == true
+end
 
-local FORBIDDEN_VISUAL_DEST_GROUPS = {
-  GroundEnemies = true,
-  FlyingEnemies = true,
-  HeroTeam = true,
-  EnemyTeam = true,
-  AllEnemies = true,
-  Standing = true,
-}
-
-local function targetsForbiddenGroup(destNames)
-  if type(destNames) == "string" then
-    return FORBIDDEN_VISUAL_DEST_GROUPS[destNames] == true
+local function targetsOnlyOwned(task, args)
+  if type(args) ~= "table" or type(task) ~= "table" or type(task.ownedSet) ~= "table" then
+    return false
   end
-  if type(destNames) == "table" then
-    for _, name in ipairs(destNames) do
-      if FORBIDDEN_VISUAL_DEST_GROUPS[name] then return true end
+  if args.DestinationNames ~= nil then return false end
+  local single = args.DestinationId or args.Id
+  if single ~= nil then
+    return isOwnedVisualId(task, single)
+  end
+  if type(args.Ids) == "table" and #args.Ids > 0 then
+    for _, id in ipairs(args.Ids) do
+      if not isOwnedVisualId(task, id) then return false end
     end
+    return true
   end
   return false
 end
 
-local function guardVisualThingProperty(nextFn, args, ...)
-  if not hasTarget(args) then return nil end
-  if type(args) == "table" then
-    if FORBIDDEN_VISUAL_THING_PROPS[args.Property] then
-      return nil
+-- D136 S1 / R9-2: strict narrow pure-visual whitelist for non-owned objects
+-- (such as real hero 40000 or map/combat entities). Every physics, movement,
+-- orientation, timing, or firing property (Grip, Speed, AllowAnyFire,
+-- ElapsedTimeMultiplier, ...) and every DestinationNames write on non-owned
+-- targets is blocked by default as a no-op.
+local ALLOWED_NON_OWNED_VISUAL_THING_PROPS = {
+  Graphic = true,
+  AddColor = true,
+  SortMode = true,
+  Ambient = true,
+  DrawVfxOnTop = true,
+}
+
+local function guardVisualThingProperty(task)
+  return function(nextFn, args, ...)
+    if not hasTarget(args) then return nil end
+    if targetsOnlyOwned(task, args) then
+      return nextFn(args, ...)
     end
-    if args.DestinationNames ~= nil and targetsForbiddenGroup(args.DestinationNames) then
-      return nil
+    if type(args) == "table"
+      and args.DestinationNames == nil
+      and ALLOWED_NON_OWNED_VISUAL_THING_PROPS[args.Property] == true then
+      return nextFn(args, ...)
     end
+    return nil
   end
-  return nextFn(args, ...)
 end
 
-local function isOwnedVisualId(task, id)
-  if type(id) ~= "number" or id <= 0 then return false end
-  return type(task.ownedSet) == "table" and task.ownedSet[id] == true
+-- D136 S1 / R9-2: only permit movement/orientation/physics/unit-property calls
+-- when targeting visual objects created & owned by this presentation task.
+local function guardOwnedOnly(task)
+  return function(nextFn, args, ...)
+    if targetsOnlyOwned(task, args) then
+      return nextFn(args, ...)
+    end
+    return nil
+  end
 end
 
 -- D136 S1 / R7-3: presentation scopes may only Destroy visual objects created
@@ -500,9 +523,10 @@ local function guardOwnedDestroy(task)
   end
 end
 
--- D136 S1 / R7-3 + R7-4 + R8-1 + R8-2: shared coroutine-scoped override table
--- for pure visual presentations (DeathPresentation, BiomeMapPresentation).
--- Blocks all movement, combat, weapon, freeze, timer/sim-speed, save/platform,
+-- D136 S1 / R7-3 + R7-4 + R8-1 + R8-2 + R9-1 + R9-2: shared coroutine-scoped
+-- override table for pure visual presentations (DeathPresentation, BiomeMapPresentation).
+-- Enforces strict visual whitelist on non-owned targets, blocks all movement,
+-- orientation, physics, combat, weapon, freeze, timer/sim-speed, save/platform,
 -- and non-owned entity/thread control; isolates timed wait tags into a private
 -- per-task namespace and filters killWaitUntilThreads strictly by coroutine ownership.
 local function makePresentationGuards(g, task, extraOverrides)
@@ -531,23 +555,39 @@ local function makePresentationGuards(g, task, extraOverrides)
     return nextFn(ev, ptag, ...)
   end
 
+  local ownedOnly = guardOwnedOnly(task)
+
   local ov = {
-    -- D136 S1 / R7-4: Visual layer holds zero input/combat/movement/freeze locks.
+    -- D136 S1 / R9-2: Strict visual whitelist on non-owned objects (zero Grip/Speed/
+    -- AllowAnyFire/ElapsedTimeMultiplier/orientation/physics/movement mutations).
+    SetThingProperty = guardVisualThingProperty(task),
+    SetUnitProperty = ownedOnly,
+    SetGoalAngle = ownedOnly,
+    SetAngle = ownedOnly,
+    AngleTowardTarget = ownedOnly,
+    Move = ownedOnly,
+    Stop = ownedOnly,
+    Halt = ownedOnly,
+    ApplyForce = ownedOnly,
+    Teleport = ownedOnly,
+    -- D136 S1 / R7-4 + R8-1 + R9-1 + R9-2: Block all input, combat, invulnerability,
+    -- freeze, weapon, scheduler retiming, simulation speed, ammo, and damage primitives.
     ToggleCombatControl = false,
     TogglePlayerMove = false,
     AddInputBlock = false,
     RemoveInputBlock = false,
+    SetInvulnerable = false,
+    SetVulnerable = false,
+    SetPlayerInvulnerable = false,
+    SetPlayerVulnerable = false,
+    FreezePlayerUnit = false,
+    UnfreezePlayerUnit = false,
+    FireWeaponFromUnit = false,
     RunWeaponMethod = false,
-    EndAutoSprint = false,
-    Halt = false,
-    Stop = false,
-    EndRamWeapons = false,
     SetWeaponProperty = false,
+    EndAutoSprint = false,
+    EndRamWeapons = false,
     CancelWeaponFireRequests = false,
-    SetThingProperty = guardVisualThingProperty,
-    SetUnitProperty = guardVisualThingProperty,
-    -- D136 S1 / R8-1: Block external scheduler retiming, simulation speed, and
-    -- combat effect/modifier/ammo primitives inside pure visual presentations.
     SetThreadWait = false,
     hurryUpWaitingThreads = false,
     KillNonPersistentThreads = false,
@@ -560,6 +600,11 @@ local function makePresentationGuards(g, task, extraOverrides)
     ClearEffect = false,
     AddEffect = false,
     DropStoredAmmoHero = false,
+    ClearCastEmbededAnchors = false,
+    CastEmbeddedPresentationEnd = false,
+    Kill = false,
+    Damage = false,
+    Heal = false,
     ChronosEndTimeSlowPresentation = false,
     -- D136 S1 / R7-3 + R8-2: Strict presentation ownership boundaries.
     thread = function(nextFn, fn, ...)
@@ -614,7 +659,6 @@ local function makePresentationGuards(g, task, extraOverrides)
     -- Zero D040 gameplay/persistence/platform side effects.
     CleanupEnemies = false,
     ExpireProjectiles = false,
-    SetPlayerInvulnerable = false,
     RequestSave = false,
     SaveCheckpoint = false,
     InvalidateCheckpoint = false,
@@ -666,14 +710,17 @@ local function playDeath(g, cue, task, st)
   local smsProxy = UiHelper.readOnlyProxy(baseSms, {
     ChronosTimeSlowActive = false,
   })
+  local mapStateProxy = UiHelper.readOnlyProxy(type(g.MapState) == "table" and g.MapState or {}, {})
+  local audioStateProxy = UiHelper.readOnlyProxy(type(g.AudioState) == "table" and g.AudioState or {}, {})
 
   task.keepAfterDone = true -- keep DeathBacking cleanly until room transitions or barrier clears
-  task.cleanup = function(game)
+  task.cleanup = function(game, t)
     if heroId then
       call(game, "RemoveFromGroup", { Id = heroId, Name = "Combat_Menu" })
       call(game, "AddToGroup", { Id = heroId, Name = "Standing", DrawGroup = true })
+      -- D136 S1 / R9-2: restore ONLY pure visual properties (never overwrite hero physics
+      -- such as Grip, Speed, AllowAnyFire, or SetGoalAngle!).
       call(game, "SetThingProperty", { Property = "Graphic", Value = "Default", DestinationId = heroId })
-      call(game, "SetThingProperty", { Property = "Grip", Value = "Default", DestinationId = heroId })
       call(game, "SetThingProperty", { Property = "AddColor", Value = "false", DestinationId = heroId })
     end
     call(game, "SetConfigOption", { Name = "UseOcclusion", Value = true })
@@ -681,6 +728,7 @@ local function playDeath(g, cue, task, st)
     call(game, "UnblockCombatUI", "Death")
     resetCutsceneVisuals(game, heroId, {
       anchors = { "DeathBacking", "DeathBackground", "DeathFxBack", "DeathFxFront", "Transition" },
+      ownedSet = t and t.cleanupOwnedSet or {},
       stopSpeech = true,
       resetHeroVisual = true,
       showCombatUi = true,
@@ -688,16 +736,19 @@ local function playDeath(g, cue, task, st)
   end
 
   if type(g.DeathPresentation) == "function" then
-    -- D136 S1/F-3: Retail DeathPresentation (RoomPresentation.lua:1301-1477) reads
-    -- global CurrentRun.Cleared/IsDreamRun/BountyCleared/ActiveBounty/CurrentRoom
-    -- and GameState.ReachedTrueEnding rather than its parameter. Overlay read-only
-    -- proxies ONLY while this coroutine executes (restored across every wait/yield
-    -- and on exit), and sink all input/combat control locks to no-op.
+    -- D136 S1 / F-3 / R9-1: Overlay isolated concrete copies of ALL mutable game
+    -- state tables (CurrentRun, GameState, SessionMapState, MapState, AudioState,
+    -- empty ScreenAnchors / ActiveEnemies / RequiredKillEnemies) ONLY while this
+    -- coroutine executes, and enforce the strict visual whitelist on non-owned targets.
     local ok, err = UiHelper.runWithScopedGlobals(g, {
       CurrentRun = runProxy,
       GameState = gsProxy,
       SessionMapState = smsProxy,
+      MapState = mapStateProxy,
+      AudioState = audioStateProxy,
+      ScreenAnchors = {},
       ActiveEnemies = {},
+      RequiredKillEnemies = {},
     }, makePresentationGuards(g, task, {
       -- Zero D040 gameplay/spawn/dialogue side effects specific to DeathPresentation.
       DoomAppearancePresentation = false,
@@ -715,7 +766,6 @@ local function playDeath(g, cue, task, st)
       WaitForSpeechFinished = false,
       UnmuteSpeakerPermanent = false,
       -- Nil-killer target guards (killer = {} has killer.ObjectId == nil).
-      Teleport = guardNilTarget,
       SetAlpha = guardNilTarget,
       StopAnimation = guardNilTarget,
       RemoveFromGroup = guardNilTarget,
@@ -845,10 +895,13 @@ local function playBiomeMap(g, cue, task, st)
   })
   local baseSms = type(g.SessionMapState) == "table" and g.SessionMapState or {}
   local smsProxy = UiHelper.readOnlyProxy(baseSms, {})
+  local mapStateProxy = UiHelper.readOnlyProxy(type(g.MapState) == "table" and g.MapState or {}, {})
+  local audioStateProxy = UiHelper.readOnlyProxy(type(g.AudioState) == "table" and g.AudioState or {}, {})
 
-  task.cleanup = function(game)
+  task.cleanup = function(game, t)
     resetCutsceneVisuals(game, heroId, {
       anchors = { "Transition" },
+      ownedSet = t and t.cleanupOwnedSet or {},
       stopSpeech = true,
       lockCamera = true,
       resetZoom = true,
@@ -860,7 +913,11 @@ local function playBiomeMap(g, cue, task, st)
       CurrentRun = runProxy,
       GameState = gsProxy,
       SessionMapState = smsProxy,
+      MapState = mapStateProxy,
+      AudioState = audioStateProxy,
+      ScreenAnchors = {},
       ActiveEnemies = {},
+      RequiredKillEnemies = {},
     }, makePresentationGuards(g, task), function()
       g.BiomeMapPresentation({}, args, {})
     end)
@@ -880,9 +937,10 @@ end
 
 local function playRestoration(g, cue, task, st)
   g.ScreenAnchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors or {}
-  task.cleanup = function(game)
+  task.cleanup = function(game, t)
     resetCutsceneVisuals(game, nil, {
       anchors = { "Transition" },
+      ownedSet = t and t.cleanupOwnedSet or {},
       altHide = true,
       colorGradeOff = true,
       bloomOff = true,
@@ -902,9 +960,10 @@ end
 local function playFlashbackMemory(g, cue, task, st)
   g.ScreenAnchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors or {}
   g.AudioState = type(g.AudioState) == "table" and g.AudioState or {}
-  task.cleanup = function(game)
+  task.cleanup = function(game, t)
     resetCutsceneVisuals(game, nil, {
       anchors = { "Transition" },
+      ownedSet = t and t.cleanupOwnedSet or {},
       stopSpeech = true,
       altHide = true,
       colorGradeOff = true,

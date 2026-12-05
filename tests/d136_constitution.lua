@@ -1907,7 +1907,8 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
           now = tTarget
           local i = 1
           while i <= #timed do
-            if timed[i].resumeTime <= now then
+            -- Retail Main.lua:500 strict inequality: resumeTime < checkTime.
+            if timed[i].resumeTime < now then
               local item = table.remove(timed, i)
               if coroutine.status(item.co) == "suspended" then
                 assert(coroutine.resume(item.co))
@@ -1932,7 +1933,7 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
           prevReqWritten = (realSms.PrevRequiredKillEnemies ~= nil),
         }
 
-        advanceTo(12.0)
+        advanceTo(12.000001)
         return snap002, { ammoCount = #hero.StoredAmmo, removeModCalls = removeModCalls }
       end
 
@@ -2012,7 +2013,8 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
           progressed = false
           local i = 1
           while i <= #timed do
-            if timed[i].resumeTime <= now then
+            -- Retail Main.lua:500 strict inequality: resumeTime < checkTime.
+            if timed[i].resumeTime < now then
               local item = table.remove(timed, i)
               progressed = true
               if coroutine.status(item.co) == "suspended" then
@@ -2070,10 +2072,10 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
       -- Advance past presentation child's 0.05s deadline -> child MUST have been cancelled!
       advanceR82(0.10)
       eq(presChildTimedRuns, 0, "R8-2: presentation's own child timed wait WAS cancelled")
-      -- Advance to 0.20s -> external task MUST fire accurately once!
-      advanceR82(0.20)
+      -- Advance past 0.20s (strict inequality Main.lua:500) -> external task MUST fire accurately once!
+      advanceR82(0.200001)
       eq(extTimedRuns, 1, "R8-2: external task on 'shared-animation' ran exactly once")
-      eq(extTimedAt, 0.20, "R8-2: external task fired at its exact 0.20s deadline")
+      eq(extTimedAt, 0.200001, "R8-2: external task fired right past its 0.20s deadline")
       advanceR82(0.30)
       eq(extTimedRuns, 1, "R8-2: external task ran only once by 0.30s")
       eq(presChildTimedRuns, 0, "R8-2: presentation child never ran")
@@ -2083,6 +2085,322 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
       eq(presEventRuns, 0, "R8-2: presentation child on 'shared-event' was surgically removed and never ran")
       eq(extEventRuns, 1, "R8-2: external listener on 'shared-event' survived and ran exactly once")
       eq(gR82._eventListeners["shared-event"], nil, "R8-2: event bucket empty after notify")
+    end
+
+    -- (i) Round 10 R9-1: Dual-ammo controlled experiment (2 embedded ammo at 12s & 20s,
+    -- icons 9001/9002 + BloodstoneVignetteId in ScreenAnchors, 1.5x StoredAmmoVulnerability).
+    -- Runs through RoomPresentation.lua:1264 (ClearCastEmbededAnchors + ScreenAnchors/MapState/AudioState writes)
+    -- and proves 0.26s, 12.000001s, and 20.26s snapshots match control 100%!
+    do
+      local function runDualAmmoExperiment(withDeath)
+        local now = 0.0
+        local timed = {}
+        local destroyed = {}
+        local removeModReqs = 0
+        local hero = {
+          ObjectId = 40000,
+          StoredAmmo = { { Id = 1, IconId = 9001 }, { Id = 2, IconId = 9002 } },
+          IncomingDamageModifiers = { { Name = "StoredAmmoVulnerability", ValidWeapons = {}, NonPlayerMultiplier = 1.5 } },
+        }
+        local realAnchors = { StoredAmmo = { 9001, 9002 }, BloodstoneVignetteId = 9099 }
+        local realMapState = { ManaChargeIndicatorIds = { BackingId = 9150 }, EquippedWeapons = {} }
+        local realAudioState = { SecretMusicId = 777, AmbientMusicId = 778 }
+        local gR91 = {
+          CurrentRun = { Hero = hero, CurrentRoom = { Name = "F_Combat01", ActiveEncounters = {} }, Cleared = false },
+          GameState = { ReachedTrueEnding = false },
+          SessionMapState = { SimSpeedChanges = { NemesisFreeShot = 0.5 } },
+          MapState = realMapState,
+          AudioState = realAudioState,
+          ScreenAnchors = realAnchors,
+          ActiveEnemies = {},
+          RequiredKillEnemies = { [9901] = true },
+        }
+        gR91.thread = function(fn, ...)
+          local co = coroutine.create(fn)
+          assert(coroutine.resume(co, ...))
+          return co
+        end
+        gR91.wait = function(dur, tag)
+          timed[#timed + 1] = { co = assert(coroutine.running()), resumeTime = now + (dur or 0), tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR91.waitUnmodified = gR91.wait
+        gR91.waitUntil = function() coroutine.yield() end
+        gR91.killTaggedThreads = function(tag)
+          for i = #timed, 1, -1 do
+            if timed[i].tag == tag then table.remove(timed, i) end
+          end
+        end
+        gR91.killWaitUntilThreads = function() end
+        gR91.IdExists = function() return true end
+        gR91.Destroy = function(args)
+          if type(args) ~= "table" then return end
+          if args.Id then destroyed[args.Id] = (destroyed[args.Id] or 0) + 1 end
+          for _, id in ipairs(args.Ids or {}) do destroyed[id] = (destroyed[id] or 0) + 1 end
+        end
+        gR91.RemoveIncomingDamageModifier = function(unit, name)
+          if name == "StoredAmmoVulnerability" then
+            removeModReqs = removeModReqs + 1
+            for i = #(unit.IncomingDamageModifiers or {}), 1, -1 do
+              if unit.IncomingDamageModifiers[i].Name == name then
+                table.remove(unit.IncomingDamageModifiers, i)
+              end
+            end
+          end
+        end
+        -- Authentic retail ClearCastEmbededAnchors (destroys ScreenAnchors.StoredAmmo & BloodstoneVignetteId!).
+        gR91.ClearCastEmbededAnchors = function()
+          if type(gR91.ScreenAnchors.StoredAmmo) == "table" then
+            gR91.Destroy({ Ids = gR91.ScreenAnchors.StoredAmmo })
+            gR91.ScreenAnchors.StoredAmmo = nil
+          end
+          if gR91.ScreenAnchors.BloodstoneVignetteId then
+            gR91.Destroy({ Id = gR91.ScreenAnchors.BloodstoneVignetteId })
+            gR91.ScreenAnchors.BloodstoneVignetteId = nil
+          end
+        end
+        local nextObs = 95000
+        gR91.CreateScreenObstacle = function() nextObs = nextObs + 1; return nextObs end
+        for _, fnName in ipairs({ "SetThreadWait", "RemoveSimSpeedChange", "ClearEffect", "FadeIn",
+          "ShowCombatUI", "UnblockCombatUI", "UnlockCameraMotion", "SetConfigOption", "StopSpeech",
+          "RemoveFromGroup", "AddToGroup", "SetThingProperty", "SetColor", "SetAlpha", "SetAnimation" }) do
+          gR91[fnName] = function() end
+        end
+
+        -- Schedule 2 embedded ammo drop coroutines: ammo #1 at 12s (icon 9001), ammo #2 at 20s (icon 9002).
+        local function scheduleDrop(dur, iconId)
+          gR91.thread(function()
+            gR91.wait(dur, "DropStoredAmmoHero")
+            table.remove(hero.StoredAmmo, 1)
+            if type(gR91.ScreenAnchors.StoredAmmo) == "table" then
+              for i, id in ipairs(gR91.ScreenAnchors.StoredAmmo) do
+                if id == iconId then table.remove(gR91.ScreenAnchors.StoredAmmo, i); break end
+              end
+            end
+            gR91.Destroy({ Id = iconId })
+            -- Retail CombatLogic: removes StoredAmmoVulnerability ONLY when ScreenAnchors.StoredAmmo is empty!
+            if not gR91.ScreenAnchors.StoredAmmo or #gR91.ScreenAnchors.StoredAmmo == 0 then
+              gR91.RemoveIncomingDamageModifier(hero, "StoredAmmoVulnerability")
+            end
+          end)
+        end
+        scheduleDrop(12.0, 9001)
+        scheduleDrop(20.0, 9002)
+
+        gR91.DeathPresentation = function()
+          -- Retail RoomPresentation.lua:1249-1285 including ClearCastEmbededAnchors & direct ScreenAnchors/MapState/AudioState writes!
+          gR91.SessionMapState.PrevRequiredKillEnemies = { [9901] = true }
+          gR91.SetThreadWait("DropStoredAmmoHero", 0)
+          gR91.ClearCastEmbededAnchors()
+          -- Even direct hostile mutation of ScreenAnchors / MapState / AudioState MUST hit only isolated copies:
+          gR91.ScreenAnchors.StoredAmmo = nil
+          gR91.ScreenAnchors.BloodstoneVignetteId = nil
+          gR91.MapState.ManaChargeIndicatorIds = nil
+          gR91.AudioState.SecretMusicId = nil
+          gR91.ScreenAnchors.DeathBacking = gR91.CreateScreenObstacle({ Name = "rectangle01" })
+        end
+
+        local gateR91 = Gate.new()
+        local cpR91 = CutscenePlay.new()
+        CutscenePlay.attach(gateR91, gR91, cpR91)
+
+        if withDeath then
+          CutscenePlay.update(cpR91, gR91, { id = 91, cue = { op = "death", cleared = false } }, 1, function() end, 1)
+          eq(cpR91.completed, 1, "R9-1: DeathPresentation completed")
+          eq(cpR91.errors, 0, "R9-1: DeathPresentation zero errors")
+          CutscenePlay.cancel(cpR91, gR91, "released")
+        end
+
+        local function advanceR91(tTarget)
+          now = tTarget
+          local i = 1
+          while i <= #timed do
+            if timed[i].resumeTime < now then
+              local item = table.remove(timed, i)
+              if coroutine.status(item.co) == "suspended" then
+                assert(coroutine.resume(item.co))
+              end
+            else
+              i = i + 1
+            end
+          end
+        end
+
+        advanceR91(0.26)
+        local s026 = {
+          ammo = #hero.StoredAmmo,
+          icons = #(realAnchors.StoredAmmo or {}),
+          vignette = realAnchors.BloodstoneVignetteId,
+          mods = #hero.IncomingDamageModifiers,
+          removeReqs = removeModReqs,
+          d9001 = destroyed[9001] or 0,
+          d9002 = destroyed[9002] or 0,
+          dVig = destroyed[9099] or 0,
+          mapIntact = (realMapState.ManaChargeIndicatorIds ~= nil),
+          audioIntact = (realAudioState.SecretMusicId == 777),
+        }
+        advanceR91(12.000001)
+        local s12 = {
+          ammo = #hero.StoredAmmo,
+          icons = #(realAnchors.StoredAmmo or {}),
+          mods = #hero.IncomingDamageModifiers,
+          removeReqs = removeModReqs,
+          d9001 = destroyed[9001] or 0,
+          d9002 = destroyed[9002] or 0,
+        }
+        advanceR91(20.26)
+        local s20 = {
+          ammo = #hero.StoredAmmo,
+          icons = #(realAnchors.StoredAmmo or {}),
+          mods = #hero.IncomingDamageModifiers,
+          removeReqs = removeModReqs,
+          d9001 = destroyed[9001] or 0,
+          d9002 = destroyed[9002] or 0,
+        }
+        return s026, s12, s20
+      end
+
+      local c026, c12, c20 = runDualAmmoExperiment(false)
+      local e026, e12, e20 = runDualAmmoExperiment(true)
+      -- At 0.26s: 2/2 ammo, 2/2 icons, vignette intact, 1 mod, 0 destroys, MapState & AudioState intact!
+      eq(e026.ammo, c026.ammo); eq(e026.ammo, 2, "R9-1: 2/2 ammo at 0.26s")
+      eq(e026.icons, c026.icons); eq(e026.icons, 2, "R9-1: 2/2 ScreenAnchors.StoredAmmo icons intact at 0.26s")
+      eq(e026.vignette, 9099, "R9-1: real BloodstoneVignetteId untouched")
+      eq(e026.mods, 1, "R9-1: StoredAmmoVulnerability active at 0.26s")
+      eq(e026.d9001, 0); eq(e026.d9002, 0); eq(e026.dVig, 0)
+      eq(e026.mapIntact, true, "R9-1: real MapState untouched")
+      eq(e026.audioIntact, true, "R9-1: real AudioState untouched")
+      -- At 12.000001s: 1/1 ammo & icon remaining, vulnerability STILL active (1)!
+      eq(e12.ammo, c12.ammo); eq(e12.ammo, 1, "R9-1: 1/2 ammo remaining at 12.000001s")
+      eq(e12.icons, c12.icons); eq(e12.icons, 1, "R9-1: 1/2 icon remaining at 12.000001s")
+      eq(e12.mods, c12.mods); eq(e12.mods, 1, "R9-1: StoredAmmoVulnerability STILL active while 2nd ammo embedded")
+      eq(e12.removeReqs, c12.removeReqs); eq(e12.removeReqs, 0)
+      eq(e12.d9001, 1); eq(e12.d9002, 0)
+      -- At 20.26s: both dropped, cumulative remove-mod == 1, icons 9001 & 9002 each destroyed exactly once!
+      eq(e20.ammo, c20.ammo); eq(e20.ammo, 0)
+      eq(e20.icons, c20.icons); eq(e20.icons, 0)
+      eq(e20.mods, c20.mods); eq(e20.mods, 0)
+      eq(e20.removeReqs, c20.removeReqs); eq(e20.removeReqs, 1, "R9-1: remove-mod fired exactly once after both drop")
+      eq(e20.d9001, 1, "R9-1: icon 9001 destroyed exactly once")
+      eq(e20.d9002, 1, "R9-1: icon 9002 destroyed exactly once")
+    end
+
+    -- (j) Round 10 R9-2: Strict visual whitelist on non-owned hero 40000 across
+    -- RoomPresentation.lua:1419-1435 (SetGoalAngle=315, Grip=99999, ElapsedTimeMultiplier=1.0,
+    -- SetUnitProperty, SetAnimation) AND delayed cancel("released") cleanup (NO Grip="Default"!),
+    -- covering both pre-existing non-default Grip and external gameplay mutations mid-presentation!
+    do
+      local heroState = { Grip = 4200, Angle = 90, Speed = 540 }
+      local heroGripWrites, heroAngleWrites, heroUnitPropWrites, heroAnimWrites = 0, 0, 0, 0
+      local ownedThingWrites, ownedDestroyed = 0, 0
+      local nextId = 96000
+      local aliveObs = {}
+      local pendingWait = nil
+
+      local gR92 = {
+        CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "F_Combat01" }, Cleared = false },
+        GameState = { ReachedTrueEnding = false },
+        SessionMapState = {},
+        MapState = {},
+        AudioState = {},
+        ScreenAnchors = {},
+        ActiveEnemies = {},
+      }
+      gR92.thread = function(fn, ...)
+        local co = coroutine.create(fn)
+        assert(coroutine.resume(co, ...))
+        return co
+      end
+      gR92.wait = function()
+        pendingWait = assert(coroutine.running())
+        coroutine.yield()
+      end
+      gR92.waitUnmodified = gR92.wait
+      gR92.waitUntil = function() coroutine.yield() end
+      gR92.killTaggedThreads = function() end
+      gR92.killWaitUntilThreads = function() end
+      gR92.CreateScreenObstacle = function() nextId = nextId + 1; aliveObs[nextId] = true; return nextId end
+      gR92.CreateScreenComponent = function() local id = gR92.CreateScreenObstacle(); return { Id = id } end
+      gR92.IdExists = function(args) return args and args.Id and aliveObs[args.Id] == true or false end
+      gR92.Destroy = function(args)
+        if type(args) == "table" and args.Id and aliveObs[args.Id] then
+          aliveObs[args.Id] = nil
+          ownedDestroyed = ownedDestroyed + 1
+        end
+      end
+      gR92.SetThingProperty = function(args)
+        if type(args) ~= "table" then return end
+        local dst = args.DestinationId or args.Id
+        if dst == 40000 then
+          if args.Property == "Grip" then
+            heroGripWrites = heroGripWrites + 1
+            heroState.Grip = args.Value
+          end
+        elseif dst and aliveObs[dst] then
+          ownedThingWrites = ownedThingWrites + 1
+        end
+      end
+      gR92.SetUnitProperty = function(args)
+        if type(args) == "table" and (args.DestinationId == 40000 or args.Id == 40000) then
+          heroUnitPropWrites = heroUnitPropWrites + 1
+          if args.Property == "Speed" then heroState.Speed = args.Value end
+        end
+      end
+      gR92.SetGoalAngle = function(args)
+        if type(args) == "table" and (args.Id == 40000 or args.DestinationId == 40000) then
+          heroAngleWrites = heroAngleWrites + 1
+          heroState.Angle = args.Angle
+        end
+      end
+      gR92.SetAnimation = function(args)
+        if type(args) == "table" and args.DestinationId == 40000 then
+          heroAnimWrites = heroAnimWrites + 1
+        end
+      end
+      for _, fnName in ipairs({ "FadeIn", "ShowCombatUI", "UnblockCombatUI", "UnlockCameraMotion",
+        "SetConfigOption", "StopSpeech", "RemoveFromGroup", "AddToGroup", "SetColor", "SetAlpha" }) do
+        gR92[fnName] = function() end
+      end
+
+      gR92.DeathPresentation = function(currentRun)
+        local ownBg = gR92.CreateScreenObstacle({ Name = "rectangle01" })
+        gR92.SetThingProperty({ Property = "SortMode", Value = "Id", DestinationId = ownBg })
+        -- Retail RoomPresentation.lua:1419-1435 exact statements on hero 40000:
+        gR92.SetGoalAngle({ Id = currentRun.Hero.ObjectId, Angle = 315, CompleteAngle = true })
+        gR92.SetThingProperty({ Property = "Grip", Value = 99999, DestinationId = currentRun.Hero.ObjectId })
+        gR92.SetThingProperty({ Property = "ElapsedTimeMultiplier", Value = 1.0, DestinationNames = { "HeroTeam" } })
+        gR92.SetGoalAngle({ Id = currentRun.Hero.ObjectId, Angle = 315, CompleteAngle = true })
+        gR92.SetUnitProperty({ Property = "Speed", Value = 0, DestinationId = currentRun.Hero.ObjectId })
+        gR92.SetAnimation({ DestinationId = currentRun.Hero.ObjectId, Name = "MelinoeDeathEscape" })
+        gR92.wait(0.05)
+        -- Retail line 1541 attempts to write Grip = "Default":
+        gR92.SetThingProperty({ Property = "Grip", Value = "Default", DestinationId = currentRun.Hero.ObjectId })
+      end
+
+      local gateR92 = Gate.new()
+      local cpR92 = CutscenePlay.new()
+      CutscenePlay.attach(gateR92, gR92, cpR92)
+      CutscenePlay.update(cpR92, gR92, { id = 92, cue = { op = "death", cleared = false } }, 1, function() end, 1)
+
+      -- External gameplay mutates hero Grip & Angle while presentation is yielded!
+      heroState.Grip = 7777
+      heroState.Angle = 180
+      assert(pendingWait and coroutine.resume(pendingWait))
+      eq(cpR92.errors, 0, "R9-2: DeathPresentation zero errors")
+      eq(cpR92.completed, 1, "R9-2: DeathPresentation completed")
+
+      -- Delayed release cleanup MUST NOT reset Grip="Default" or alter Angle/Speed!
+      CutscenePlay.cancel(cpR92, gR92, "released")
+
+      eq(heroGripWrites, 0, "R9-2: ZERO Grip writes on hero 40000 (playback + cleanup)")
+      eq(heroAngleWrites, 0, "R9-2: ZERO SetGoalAngle writes on hero 40000")
+      eq(heroUnitPropWrites, 0, "R9-2: ZERO SetUnitProperty writes on hero 40000")
+      eq(heroState.Grip, 7777, "R9-2: external mid-presentation Grip mutation preserved intact")
+      eq(heroState.Angle, 180, "R9-2: external mid-presentation Angle mutation preserved intact")
+      eq(heroState.Speed, 540, "R9-2: hero Speed untouched")
+      ok(heroAnimWrites >= 1, "R9-2: pure visual SetAnimation on hero still permitted")
+      eq(ownedThingWrites, 1, "R9-2: property write on presentation-owned obstacle still permitted")
+      eq(ownedDestroyed, 1, "R9-2: presentation-owned obstacle cleanly destroyed on release")
     end
   end
 
