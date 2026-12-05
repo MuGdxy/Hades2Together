@@ -360,5 +360,25 @@
   "voiceModels.statusTtsMissing": "未下载（默认用在线语音）",
   "voiceModels.statusAsrMissing": "未下载",
   "voiceModels.statusDownloading": "下载中 {pct}% ({dl} / {total})",
-  "voiceModels.statusError": "下载失败：{err}"
+  "voiceModels.statusError": "下载失败：{err}",
+
+  "obs.title": "OBS 自动录制",
+  "obs.subtitle": "开局自动调用 OBS Studio 录制对局，退出游戏时优雅封包停录",
+  "obs.badgeChecking": "检测中…",
+  "obs.badgeInstalled": "已安装 OBS Studio",
+  "obs.badgeMissing": "未检测到 OBS Studio",
+  "obs.badgeRecording": "正在录制中",
+  "obs.badgeInstalling": "正在安装 OBS…",
+  "obs.installBtn": "下载安装 OBS",
+  "obs.installingBtn": "安装中…",
+  "obs.officialDownloadBtn": "官网下载",
+  "obs.redetectBtn": "重新检测",
+  "obs.autoRecordToggle": "游戏启动后自动录制",
+  "obs.stopRecordingBtn": "停止录制",
+  "obs.headphoneHint": "建议戴耳机，OBS 桌面音频将同时录下游戏音效与 AI 语音，麦克风录下你的语音。",
+  "obs.installingProgress": "{msg}（{pct}%）",
+  "obs.errorPrefix": "OBS 提示：{err}",
+  "obs.lobbyMissingShort": "未检测到 OBS Studio",
+  "obs.lobbyAutoRecordShort": "游戏启动后自动录制",
+  "obs.lobbyInstallLink": "一键安装 OBS"
 }

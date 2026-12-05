@@ -10,6 +10,7 @@ pub mod config;
 pub mod env;
 pub mod error;
 pub mod lobby;
+pub mod obs;
 pub mod ring_log;
 pub mod room;
 pub mod runtime;

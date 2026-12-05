@@ -4537,3 +4537,208 @@ fn d135_voice_models_probe_saved_games_guard_hf_endpoint_and_dry_run_plan() {
     assert!(dl_status.install_dir.join("model.int8.onnx").is_file());
     assert!(!dl_status.install_dir.join("model.int8.onnx.tmp").exists());
 }
+
+#[test]
+fn obs_recording_config_defaults_backward_compat_and_set_key() {
+    use h2t_core::config::{get_config_key, load_config, set_config_key, LauncherConfig, RecordingConfig};
+
+    let def = RecordingConfig::default();
+    assert!(!def.auto_record);
+    assert!(def.obs_path.is_none());
+    assert!(def.minimize_to_tray);
+    assert!(def.auto_stop_on_exit);
+
+    // Backward compatibility: legacy launcher-config.json without `recording` field
+    let tmp = tempdir().unwrap();
+    let mut legacy_json = serde_json::to_value(LauncherConfig::default()).unwrap();
+    legacy_json.as_object_mut().unwrap().remove("recording");
+    fs::write(
+        tmp.path().join("launcher-config.json"),
+        serde_json::to_string_pretty(&legacy_json).unwrap(),
+    )
+    .unwrap();
+    let loaded = load_config(tmp.path()).unwrap();
+    assert_eq!(loaded.recording, RecordingConfig::default());
+
+    let mut cfg = LauncherConfig::default();
+    set_config_key(&mut cfg, "recording.autoRecord", "true").unwrap();
+    assert!(cfg.recording.auto_record);
+    assert_eq!(
+        get_config_key(&cfg, "recording.autoRecord").unwrap().as_deref(),
+        Some("true")
+    );
+
+    set_config_key(&mut cfg, "recording.minimizeToTray", "false").unwrap();
+    assert!(!cfg.recording.minimize_to_tray);
+
+    set_config_key(&mut cfg, "recording.autoStopOnExit", "false").unwrap();
+    assert!(!cfg.recording.auto_stop_on_exit);
+
+    let custom_obs = tmp.path().join("obs-studio").join("bin").join("64bit").join("obs64.exe");
+    set_config_key(&mut cfg, "recording.obsPath", &custom_obs.to_string_lossy()).unwrap();
+    assert_eq!(cfg.recording.obs_path.as_deref(), Some(custom_obs.as_path()));
+
+    // Reject retail Saved Games path
+    let bad_path = tmp.path().join("Saved Games").join("Hades II").join("obs64.exe");
+    assert_eq!(
+        set_config_key(&mut cfg, "recording.obsPath", &bad_path.to_string_lossy())
+            .unwrap_err()
+            .exit_code(),
+        ExitCode::SecurityRefusal
+    );
+
+    set_config_key(&mut cfg, "recording.obsPath", "").unwrap();
+    assert!(cfg.recording.obs_path.is_none());
+}
+
+#[test]
+fn obs_detect_with_env_priority_and_not_found() {
+    use h2t_core::config::RecordingConfig;
+    use h2t_core::obs::{detect_obs_with_env, ObsProbeEnv};
+
+    let tmp = tempdir().unwrap();
+
+    // Create fake obs64.exe files in isolated temp folders
+    let cfg_exe = tmp.path().join("cfg-obs").join("bin").join("64bit").join("obs64.exe");
+    let env_exe = tmp.path().join("env-obs").join("bin").join("64bit").join("obs64.exe");
+    let cand_exe = tmp.path().join("cand-obs").join("bin").join("64bit").join("obs64.exe");
+    let reg_exe = tmp.path().join("reg-obs").join("bin").join("64bit").join("obs64.exe");
+    let path_dir = tmp.path().join("path-obs");
+    let path_exe = path_dir.join("obs64.exe");
+
+    for p in [&cfg_exe, &env_exe, &cand_exe, &reg_exe, &path_exe] {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, b"stub").unwrap();
+    }
+
+    // 1. Not found when nothing configured or present
+    let empty_probe = ObsProbeEnv {
+        winget_available: Some(false),
+        ..Default::default()
+    };
+    let none_det = detect_obs_with_env(&RecordingConfig::default(), &empty_probe);
+    assert!(!none_det.installed);
+    assert!(none_det.obs_exe.is_none());
+    assert!(none_det.install_dir.is_none());
+    assert!(!none_det.winget_available);
+
+    // 2. PATH fallback
+    let path_probe = ObsProbeEnv {
+        path_dirs: vec![path_dir.clone()],
+        winget_available: Some(true),
+        ..Default::default()
+    };
+    let path_det = detect_obs_with_env(&RecordingConfig::default(), &path_probe);
+    assert!(path_det.installed);
+    assert_eq!(path_det.obs_exe.as_deref(), Some(path_exe.as_path()));
+    assert!(path_det.winget_available);
+
+    // 3. Registry beats PATH; candidate beats registry; env beats candidate; cfg beats env
+    let full_probe = ObsProbeEnv {
+        env_obs_exe: Some(env_exe.clone()),
+        candidate_exes: vec![cand_exe.clone()],
+        registry_exes: vec![reg_exe.clone()],
+        path_dirs: vec![path_dir],
+        winget_available: Some(true),
+    };
+    let env_det = detect_obs_with_env(&RecordingConfig::default(), &full_probe);
+    assert_eq!(env_det.obs_exe.as_deref(), Some(env_exe.as_path()));
+    assert_eq!(
+        env_det.install_dir.as_deref(),
+        Some(tmp.path().join("env-obs").as_path())
+    );
+
+    let cfg = RecordingConfig {
+        obs_path: Some(cfg_exe.clone()),
+        ..Default::default()
+    };
+    let cfg_det = detect_obs_with_env(&cfg, &full_probe);
+    assert_eq!(cfg_det.obs_exe.as_deref(), Some(cfg_exe.as_path()));
+    assert_eq!(
+        cfg_det.install_dir.as_deref(),
+        Some(tmp.path().join("cfg-obs").as_path())
+    );
+}
+
+#[test]
+fn obs_build_launch_spec_sets_parent_current_dir_and_flags() {
+    use h2t_core::config::RecordingConfig;
+    use h2t_core::obs::build_obs_launch_spec;
+
+    let obs_exe = PathBuf::from(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe");
+    let cfg_tray = RecordingConfig {
+        minimize_to_tray: true,
+        ..Default::default()
+    };
+    let spec = build_obs_launch_spec(&obs_exe, &cfg_tray).unwrap();
+    assert_eq!(spec.program, obs_exe);
+    assert_eq!(spec.current_dir, obs_exe.parent().unwrap());
+    assert!(spec.args.contains(&"--startrecording".to_string()));
+    assert!(spec.args.contains(&"--disable-updater".to_string()));
+    assert!(spec.args.contains(&"--multi".to_string()));
+    assert!(spec.args.contains(&"--minimize-to-tray".to_string()));
+
+    let cfg_no_tray = RecordingConfig {
+        minimize_to_tray: false,
+        ..Default::default()
+    };
+    let spec_no_tray = build_obs_launch_spec(&obs_exe, &cfg_no_tray).unwrap();
+    assert!(!spec_no_tray.args.contains(&"--minimize-to-tray".to_string()));
+
+    assert!(build_obs_launch_spec(std::path::Path::new(""), &cfg_tray).is_err());
+}
+
+#[test]
+fn obs_pick_windows_installer_asset_matches_x64_release() {
+    use h2t_core::obs::pick_windows_installer_asset;
+
+    let release = serde_json::json!({
+        "tag_name": "31.0.1",
+        "assets": [
+            {
+                "name": "OBS-Studio-31.0.1-Windows-x64.zip",
+                "browser_download_url": "https://github.com/obsproject/obs-studio/releases/download/31.0.1/OBS-Studio-31.0.1-Windows-x64.zip"
+            },
+            {
+                "name": "OBS-Studio-31.0.1-Windows-x64-pdbs.zip",
+                "browser_download_url": "https://github.com/obsproject/obs-studio/releases/download/31.0.1/OBS-Studio-31.0.1-Windows-x64-pdbs.zip"
+            },
+            {
+                "name": "OBS-Studio-31.0.1-macOS-Apple.dmg",
+                "browser_download_url": "https://github.com/obsproject/obs-studio/releases/download/31.0.1/OBS-Studio-31.0.1-macOS-Apple.dmg"
+            },
+            {
+                "name": "OBS-Studio-31.0.1-Windows-x64-Installer.exe",
+                "browser_download_url": "https://github.com/obsproject/obs-studio/releases/download/31.0.1/OBS-Studio-31.0.1-Windows-x64-Installer.exe"
+            }
+        ]
+    });
+
+    let picked = pick_windows_installer_asset(&release).unwrap();
+    assert_eq!(picked.0, "OBS-Studio-31.0.1-Windows-x64-Installer.exe");
+    assert_eq!(
+        picked.1,
+        "https://github.com/obsproject/obs-studio/releases/download/31.0.1/OBS-Studio-31.0.1-Windows-x64-Installer.exe"
+    );
+
+    let legacy_release = serde_json::json!({
+        "assets": [
+            {
+                "name": "OBS-Studio-29.1.3-Full-Installer-x64.exe",
+                "browser_download_url": "https://github.com/obsproject/obs-studio/releases/download/29.1.3/OBS-Studio-29.1.3-Full-Installer-x64.exe"
+            }
+        ]
+    });
+    let picked_legacy = pick_windows_installer_asset(&legacy_release).unwrap();
+    assert_eq!(picked_legacy.0, "OBS-Studio-29.1.3-Full-Installer-x64.exe");
+
+    let no_win = serde_json::json!({
+        "assets": [
+            {
+                "name": "OBS-Studio-31.0.1-macOS-Apple.dmg",
+                "browser_download_url": "https://github.com/obsproject/obs-studio/releases/download/31.0.1/OBS-Studio-31.0.1-macOS-Apple.dmg"
+            }
+        ]
+    });
+    assert!(pick_windows_installer_asset(&no_win).is_none());
+}

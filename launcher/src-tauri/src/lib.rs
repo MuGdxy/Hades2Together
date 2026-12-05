@@ -22,6 +22,9 @@ use h2t_core::lobby::{
     GameJoinTarget, LobbyRoomClient, LobbyRoomServer, RoomCreateOptions, RoomSnapshot,
     DEFAULT_ROOM_PORT, DEFAULT_STALE_MEMBER_MS,
 };
+use h2t_core::obs::{
+    detect_obs, install_obs_sync, ObsRecorder, ObsStatusReport, OBS_DOWNLOAD_PAGE_URL,
+};
 use h2t_core::ring_log::{
     append_launcher_log, read_launcher_logs, LauncherLogEntry, LauncherLogInput,
 };
@@ -134,6 +137,14 @@ struct VoiceModelsProgressMap {
     asr: VoiceModelDownloadEntry,
 }
 
+#[derive(Debug, Default, Clone)]
+struct ObsInstallState {
+    installing: bool,
+    progress_pct: Option<u8>,
+    status_message: Option<String>,
+    error: Option<String>,
+}
+
 #[derive(Default)]
 struct SessionInner {
     session: Option<RunningSession>,
@@ -146,6 +157,8 @@ struct SessionInner {
     last_save_sync_at: Option<Instant>,
     last_save_sync_sig: Option<(String, Option<String>, Vec<String>)>,
     voice_models_progress: Arc<Mutex<VoiceModelsProgressMap>>,
+    obs_recorder: Option<ObsRecorder>,
+    obs_install_state: Arc<Mutex<ObsInstallState>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -650,6 +663,138 @@ fn record_gui_log(
     );
 }
 
+fn build_obs_status_report(inner: &mut SessionInner, cfg: &LauncherConfig) -> ObsStatusReport {
+    let det = detect_obs(&cfg.recording);
+    let recording = if inner
+        .obs_recorder
+        .as_mut()
+        .is_some_and(|rec| rec.is_running())
+    {
+        true
+    } else {
+        inner.obs_recorder = None;
+        false
+    };
+    let (installing, progress_pct, status_message, error) = inner
+        .obs_install_state
+        .lock()
+        .map(|s| {
+            (
+                s.installing,
+                s.progress_pct,
+                s.status_message.clone(),
+                s.error.clone(),
+            )
+        })
+        .unwrap_or((false, None, None, None));
+
+    ObsStatusReport {
+        installed: det.installed,
+        obs_exe: det.obs_exe,
+        install_dir: det.install_dir,
+        download_url: OBS_DOWNLOAD_PAGE_URL.to_string(),
+        winget_available: det.winget_available,
+        auto_record: cfg.recording.auto_record,
+        minimize_to_tray: cfg.recording.minimize_to_tray,
+        auto_stop_on_exit: cfg.recording.auto_stop_on_exit,
+        recording,
+        installing,
+        progress_pct,
+        status_message,
+        error,
+    }
+}
+
+fn maybe_start_obs_recording(inner: &mut SessionInner, cfg: &LauncherConfig, config_dir: &Path) {
+    if !cfg.recording.auto_record {
+        return;
+    }
+    if inner
+        .obs_recorder
+        .as_mut()
+        .is_some_and(|rec| rec.is_running())
+    {
+        return;
+    }
+    inner.obs_recorder = None;
+
+    let det = detect_obs(&cfg.recording);
+    let Some(obs_exe) = det.obs_exe else {
+        record_gui_log(
+            Some(config_dir),
+            "obs_auto_record",
+            "obs64.exe --startrecording".to_string(),
+            false,
+            "OBS auto-record enabled, but OBS Studio was not detected (game launch unaffected)"
+                .to_string(),
+            Some("obs_not_installed"),
+        );
+        return;
+    };
+
+    match ObsRecorder::start(&obs_exe, &cfg.recording) {
+        Ok(rec) => {
+            let pid = rec.pid();
+            inner.obs_recorder = Some(rec);
+            record_gui_log(
+                Some(config_dir),
+                "obs_auto_record",
+                format!("{} --startrecording", obs_exe.display()),
+                true,
+                format!("Started OBS auto-recording (pid={pid})"),
+                None,
+            );
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            record_gui_log(
+                Some(config_dir),
+                "obs_auto_record",
+                format!("{} --startrecording", obs_exe.display()),
+                false,
+                "Failed starting OBS auto-recording (game launch unaffected)".to_string(),
+                Some(&msg),
+            );
+        }
+    }
+}
+
+fn stop_obs_recorder_bg(recorder: Option<ObsRecorder>, config_dir: Option<PathBuf>) {
+    let Some(mut rec) = recorder else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let pid = rec.pid();
+        let stopped = rec.stop_gracefully(Duration::from_secs(10));
+        record_gui_log(
+            config_dir.as_deref(),
+            "obs_stop_recording",
+            format!("WM_CLOSE pid={pid}"),
+            stopped,
+            if stopped {
+                format!("Gracefully stopped OBS recording (pid={pid})")
+            } else {
+                format!("Timed out waiting for OBS (pid={pid}) to exit gracefully; left running to avoid file corruption")
+            },
+            if stopped {
+                None
+            } else {
+                Some("obs_stop_timeout")
+            },
+        );
+    });
+}
+
+fn maybe_stop_obs_recording(inner: &mut SessionInner, cfg: &LauncherConfig, config_dir: &Path) {
+    if !cfg.recording.auto_stop_on_exit {
+        return;
+    }
+    if inner.obs_recorder.is_none() {
+        return;
+    }
+    stop_obs_recorder_bg(inner.obs_recorder.take(), Some(config_dir.to_path_buf()));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn maybe_append_room_agent_runner(
     assembled: &mut LaunchPlan,
@@ -1090,6 +1235,7 @@ async fn cmd_launch_host(
         );
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
         guard.session = Some(session);
+        maybe_start_obs_recording(&mut guard, &cfg, &config_dir);
         guard.lobby_meta = Some(ActiveLobbyMeta {
             mode,
             player_port,
@@ -2426,6 +2572,7 @@ async fn cmd_start_lobby_game(
                 spawn_launch_plan(&assembled, &work_dir.join("logs")).map_err(map_err)?;
             let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
             guard.session = Some(session);
+            maybe_start_obs_recording(&mut guard, &cfg, &config_dir);
             let report = current_session_report_locked(&mut guard);
             drop(guard);
             record_gui_log(
@@ -2628,6 +2775,7 @@ async fn cmd_start_lobby_game(
             };
             let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
             guard.session = Some(session);
+            maybe_start_obs_recording(&mut guard, &cfg, &config_dir);
             if let Some(ss) = guard.steam_session.as_mut() {
                 if ss.is_in_lobby() && ss.is_host() {
                     ss.publish_game_join(&connect_uri);
@@ -2780,6 +2928,7 @@ async fn cmd_start_lobby_game(
                 );
                 return Err(msg);
             }
+            maybe_start_obs_recording(&mut guard, &cfg, &config_dir);
         }
         let report = current_session_report_locked(&mut guard);
         drop(guard);
@@ -2903,6 +3052,7 @@ async fn cmd_launch_join(
         let report = session.poll_status();
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
         guard.session = Some(session);
+        maybe_start_obs_recording(&mut guard, &cfg, &config_dir);
         guard.lobby_meta = None;
         drop(guard);
         let cli_equiv = if let Some(u) = req.uri.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -2930,7 +3080,15 @@ async fn cmd_session_status(
     let shared = state.0.clone();
     run_blocking(move || {
         let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
-        Ok(current_session_report_locked(&mut guard))
+        let report = current_session_report_locked(&mut guard);
+        let game_exited = guard.session.is_some() && report.running_count == 0;
+        let has_recorder = guard.obs_recorder.is_some();
+        if game_exited && has_recorder {
+            if let Ok((config_dir, cfg, _repo)) = load_ctx() {
+                maybe_stop_obs_recording(&mut guard, &cfg, &config_dir);
+            }
+        }
+        Ok(report)
     })
     .await
 }
@@ -2960,6 +3118,9 @@ async fn cmd_stop_session(
             Some(session) => session.stop_all(),
             None => SessionStatusReport::idle(),
         };
+        if let Ok((config_dir, cfg, _repo)) = load_ctx() {
+            maybe_stop_obs_recording(&mut guard, &cfg, &config_dir);
+        }
         drop(guard);
         record_gui_log(
             None,
@@ -3609,6 +3770,158 @@ fn cmd_set_pinned_version(version: Option<String>) -> Result<LauncherConfig, Str
     Ok(cfg)
 }
 
+#[tauri::command]
+async fn obs_status(state: tauri::State<'_, SessionState>) -> Result<ObsStatusReport, String> {
+    let shared = state.0.clone();
+    run_blocking(move || {
+        let (_config_dir, cfg, _repo) = load_ctx()?;
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        Ok(build_obs_status_report(&mut guard, &cfg))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_auto_record(
+    state: tauri::State<'_, SessionState>,
+    enabled: bool,
+) -> Result<ObsStatusReport, String> {
+    let shared = state.0.clone();
+    run_blocking(move || {
+        let (config_dir, mut cfg, _repo) = load_ctx()?;
+        set_config_key(
+            &mut cfg,
+            "recording.autoRecord",
+            if enabled { "true" } else { "false" },
+        )
+        .map_err(map_err)?;
+        save_config(&config_dir, &cfg).map_err(map_err)?;
+        record_gui_log(
+            Some(&config_dir),
+            "set_auto_record",
+            format!("h2t config set recording.autoRecord {enabled}"),
+            true,
+            format!("Set OBS auto_record={enabled}"),
+            None,
+        );
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        Ok(build_obs_status_report(&mut guard, &cfg))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn install_obs(state: tauri::State<'_, SessionState>) -> Result<ObsStatusReport, String> {
+    let shared = state.0.clone();
+    run_blocking(move || {
+        let (config_dir, cfg, _repo) = load_ctx()?;
+        let install_arc = {
+            let guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+            guard.obs_install_state.clone()
+        };
+
+        let should_spawn = {
+            let mut st = install_arc
+                .lock()
+                .map_err(|_| "obs install state lock poisoned".to_string())?;
+            if st.installing {
+                false
+            } else {
+                st.installing = true;
+                st.progress_pct = Some(5);
+                st.status_message = Some("Starting OBS Studio installation...".to_string());
+                st.error = None;
+                true
+            }
+        };
+
+        if should_spawn {
+            record_gui_log(
+                Some(&config_dir),
+                "install_obs",
+                "winget install --id OBSProject.OBSStudio --exact".to_string(),
+                true,
+                "Started background OBS Studio installation".to_string(),
+                None,
+            );
+            let state_bg = install_arc.clone();
+            let cfg_dir_bg = config_dir.clone();
+            std::thread::spawn(move || {
+                let res = install_obs_sync(|pct, msg| {
+                    if let Ok(mut s) = state_bg.lock() {
+                        if pct.is_some() {
+                            s.progress_pct = pct;
+                        }
+                        s.status_message = Some(msg.to_string());
+                    }
+                });
+                match res {
+                    Ok(det) => {
+                        if let Ok(mut s) = state_bg.lock() {
+                            s.installing = false;
+                            s.progress_pct = Some(100);
+                            s.error = None;
+                            s.status_message = Some(if det.installed {
+                                "OBS Studio installed and detected.".to_string()
+                            } else {
+                                "OBS installer launched. Complete setup and click Re-detect."
+                                    .to_string()
+                            });
+                        }
+                        record_gui_log(
+                            Some(&cfg_dir_bg),
+                            "install_obs",
+                            "winget install --id OBSProject.OBSStudio --exact".to_string(),
+                            true,
+                            format!("Finished OBS install step (installed={})", det.installed),
+                            None,
+                        );
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        if let Ok(mut s) = state_bg.lock() {
+                            s.installing = false;
+                            s.error = Some(msg.clone());
+                            s.status_message = None;
+                        }
+                        record_gui_log(
+                            Some(&cfg_dir_bg),
+                            "install_obs",
+                            "winget install --id OBSProject.OBSStudio --exact".to_string(),
+                            false,
+                            "OBS Studio installation failed".to_string(),
+                            Some(&msg),
+                        );
+                    }
+                }
+            });
+        }
+
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        Ok(build_obs_status_report(&mut guard, &cfg))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_obs_download_page() -> Result<(), String> {
+    run_blocking(move || h2t_core::obs::open_obs_download_page().map_err(map_err)).await
+}
+
+#[tauri::command]
+async fn obs_stop_recording(
+    state: tauri::State<'_, SessionState>,
+) -> Result<ObsStatusReport, String> {
+    let shared = state.0.clone();
+    run_blocking(move || {
+        let (config_dir, cfg, _repo) = load_ctx()?;
+        let mut guard = shared.lock().map_err(|_| "session lock poisoned".to_string())?;
+        stop_obs_recorder_bg(guard.obs_recorder.take(), Some(config_dir));
+        Ok(build_obs_status_report(&mut guard, &cfg))
+    })
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -3662,6 +3975,11 @@ pub fn run() {
             cmd_apply_update,
             cmd_rollback_update,
             cmd_set_pinned_version,
+            obs_status,
+            set_auto_record,
+            install_obs,
+            open_obs_download_page,
+            obs_stop_recording,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hades2Together Tauri 2 launcher");
@@ -3682,6 +4000,11 @@ pub fn run() {
                     }
                     if let Some(session) = guard.session.as_mut() {
                         let _ = session.stop_all();
+                    }
+                    if let Some(mut obs_rec) = guard.obs_recorder.take() {
+                        if obs_rec.is_running() {
+                            let _ = obs_rec.stop_gracefully(Duration::from_secs(10));
+                        }
                     }
                     guard.lobby_meta = None;
                     guard.guest_last_snapshot = None;

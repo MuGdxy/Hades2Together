@@ -360,5 +360,25 @@
   "voiceModels.statusTtsMissing": "Not downloaded (uses online TTS)",
   "voiceModels.statusAsrMissing": "Not downloaded",
   "voiceModels.statusDownloading": "Downloading {pct}% ({dl} / {total})",
-  "voiceModels.statusError": "Download failed: {err}"
+  "voiceModels.statusError": "Download failed: {err}",
+
+  "obs.title": "OBS Auto Recording",
+  "obs.subtitle": "Automatically starts OBS Studio when your game launches and stops cleanly on exit",
+  "obs.badgeChecking": "Checking…",
+  "obs.badgeInstalled": "OBS Studio Installed",
+  "obs.badgeMissing": "OBS Studio Not Found",
+  "obs.badgeRecording": "Recording",
+  "obs.badgeInstalling": "Installing OBS…",
+  "obs.installBtn": "Download & Install OBS",
+  "obs.installingBtn": "Installing…",
+  "obs.officialDownloadBtn": "Official Site",
+  "obs.redetectBtn": "Re-detect",
+  "obs.autoRecordToggle": "Auto-record after game starts",
+  "obs.stopRecordingBtn": "Stop Recording",
+  "obs.headphoneHint": "Headphones recommended: OBS desktop audio captures both game audio and AI voice while your mic records yours.",
+  "obs.installingProgress": "{msg} ({pct}%)",
+  "obs.errorPrefix": "OBS notice: {err}",
+  "obs.lobbyMissingShort": "OBS Studio not detected",
+  "obs.lobbyAutoRecordShort": "Auto-record after game starts",
+  "obs.lobbyInstallLink": "Install OBS"
 }

@@ -23,6 +23,10 @@ fn default_max_cached_versions() -> usize {
     DEFAULT_MAX_CACHED_VERSIONS
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomConfig {
@@ -159,6 +163,30 @@ impl Default for UpdateConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct RecordingConfig {
+    #[serde(default)]
+    pub auto_record: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obs_path: Option<PathBuf>,
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub auto_stop_on_exit: bool,
+}
+
+impl Default for RecordingConfig {
+    fn default() -> Self {
+        Self {
+            auto_record: false,
+            obs_path: None,
+            minimize_to_tray: true,
+            auto_stop_on_exit: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct LauncherConfig {
     pub schema_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,6 +204,8 @@ pub struct LauncherConfig {
     pub debug: DebugConfig,
     #[serde(default)]
     pub update: UpdateConfig,
+    #[serde(default)]
+    pub recording: RecordingConfig,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_presets: BTreeMap<String, PathBuf>,
 }
@@ -195,6 +225,7 @@ impl Default for LauncherConfig {
             memory: MemoryConfig::default(),
             debug: DebugConfig::default(),
             update: UpdateConfig::default(),
+            recording: RecordingConfig::default(),
             custom_presets: BTreeMap::new(),
         }
     }
@@ -621,6 +652,25 @@ pub fn set_config_key(cfg: &mut LauncherConfig, key: &str, value: &str) -> H2tRe
             }
             cfg.update.max_cached_versions = n;
         }
+        "recording.auto_record" | "recording.autoRecord" => {
+            cfg.recording.auto_record = parse_bool(val, clean_key)?;
+        }
+        "recording.minimize_to_tray" | "recording.minimizeToTray" => {
+            cfg.recording.minimize_to_tray = parse_bool(val, clean_key)?;
+        }
+        "recording.auto_stop_on_exit" | "recording.autoStopOnExit" => {
+            cfg.recording.auto_stop_on_exit = parse_bool(val, clean_key)?;
+        }
+        "recording.obs_path" | "recording.obsPath" => {
+            if val.is_empty() || val.eq_ignore_ascii_case("none") || val.eq_ignore_ascii_case("null")
+            {
+                cfg.recording.obs_path = None;
+            } else {
+                let p = PathBuf::from(val);
+                ensure_not_saved_games(&p)?;
+                cfg.recording.obs_path = Some(p);
+            }
+        }
         _ => {
             return Err(H2tError::validation_field(
                 "unknown_config_key",
@@ -631,7 +681,8 @@ pub fn set_config_key(cfg: &mut LauncherConfig, key: &str, value: &str) -> H2tRe
                      appearance.seat_ring, voice.pack, voice.playback_mode, agent.preset, \
                      agent.ai_high_graphics, agent.ai_audio, memory.dir, debug.profile, \
                      update.auto_check, update.include_prerelease, update.pinned_version, \
-                     update.max_cached_versions"
+                     update.max_cached_versions, recording.auto_record, \
+                     recording.minimize_to_tray, recording.auto_stop_on_exit, recording.obs_path"
                 ),
             ));
         }
@@ -694,6 +745,20 @@ pub fn get_config_key(cfg: &LauncherConfig, key: &str) -> H2tResult<Option<Strin
         "update.max_cached_versions" | "update.maxCachedVersions" => {
             Some(cfg.update.max_cached_versions.to_string())
         }
+        "recording.auto_record" | "recording.autoRecord" => {
+            Some(cfg.recording.auto_record.to_string())
+        }
+        "recording.minimize_to_tray" | "recording.minimizeToTray" => {
+            Some(cfg.recording.minimize_to_tray.to_string())
+        }
+        "recording.auto_stop_on_exit" | "recording.autoStopOnExit" => {
+            Some(cfg.recording.auto_stop_on_exit.to_string())
+        }
+        "recording.obs_path" | "recording.obsPath" => cfg
+            .recording
+            .obs_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
         _ => {
             return Err(H2tError::validation_field(
                 "unknown_config_key",

@@ -161,6 +161,40 @@
         </div>
       </section>
 
+      <section class="card simple-obs-record-card" id="simple-obs-record-card">
+        <div class="obs-card-head">
+          <div class="obs-card-title-wrap">
+            <h3 data-i18n="obs.title"></h3>
+            <p class="simple-guide" data-i18n="obs.subtitle"></p>
+          </div>
+          <span class="obs-status-badge missing" id="obs-status-badge" data-i18n="obs.badgeChecking"></span>
+        </div>
+
+        <div class="obs-actions-row" id="obs-missing-actions">
+          <button type="button" class="btn-sm primary" id="btn-obs-install" data-i18n="obs.installBtn"></button>
+          <button type="button" class="btn-sm" id="btn-obs-official" data-i18n="obs.officialDownloadBtn"></button>
+          <button type="button" class="btn-sm" id="btn-obs-redetect-missing" data-i18n="obs.redetectBtn"></button>
+        </div>
+
+        <div class="obs-actions-row" id="obs-installed-actions" hidden>
+          <label class="check compact-check obs-toggle-label">
+            <input id="obs-auto-record-toggle" type="checkbox">
+            <span data-i18n="obs.autoRecordToggle"></span>
+          </label>
+          <div class="obs-installed-btns">
+            <button type="button" class="btn-sm danger" id="btn-obs-stop-recording" hidden data-i18n="obs.stopRecordingBtn"></button>
+            <button type="button" class="btn-sm" id="btn-obs-redetect-installed" data-i18n="obs.redetectBtn"></button>
+          </div>
+        </div>
+
+        <div class="voice-model-progress" id="obs-install-progress" hidden>
+          <div class="voice-model-progress-fill" id="obs-install-progress-fill"></div>
+        </div>
+        <div class="obs-status-detail" id="obs-install-status" hidden></div>
+        <div class="voice-model-error" id="obs-error" hidden></div>
+        <p class="obs-hint" data-i18n="obs.headphoneHint"></p>
+      </section>
+
       <!-- Sub-state B: Lobby Gathering (Invite + Live Members + Start Game) -->
       <section class="simple-lobby" id="simple-lobby" hidden>
         <div class="card lobby-header-card">
@@ -210,6 +244,21 @@
             <span class="hint" data-i18n="simple.membersRefreshHint"></span>
           </div>
           <div class="members-grid" id="lobby-members-list"></div>
+        </div>
+
+        <div class="lobby-obs-bar" id="lobby-obs-bar">
+          <div class="lobby-obs-left">
+            <span class="obs-status-badge missing" id="lobby-obs-badge" data-i18n="obs.badgeChecking"></span>
+            <label class="check compact-check obs-toggle-label" id="lobby-obs-toggle-wrap" hidden>
+              <input id="lobby-obs-auto-record-toggle" type="checkbox">
+              <span data-i18n="obs.lobbyAutoRecordShort"></span>
+            </label>
+            <span class="obs-lobby-missing" id="lobby-obs-missing-text" data-i18n="obs.lobbyMissingShort"></span>
+          </div>
+          <div class="lobby-obs-right">
+            <button type="button" class="btn-sm primary" id="btn-lobby-obs-install" data-i18n="obs.lobbyInstallLink"></button>
+            <button type="button" class="btn-sm danger" id="btn-lobby-obs-stop" hidden data-i18n="obs.stopRecordingBtn"></button>
+          </div>
         </div>
 
         <div class="lobby-launch-bar">

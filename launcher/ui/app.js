@@ -64,6 +64,9 @@
   let lastVoiceModels = null;
   let voiceModelsPollTimer = null;
   let voiceModelsPollInFlight = false;
+  let lastObsStatus = null;
+  let obsPollTimer = null;
+  let obsPollInFlight = false;
 
   const DEFAULT_AI_PRESETS = [
     { id: "guide-newcomer", characterNameEn: "Moyuan", nameEn: "Newcomer Underworld Guide" },
@@ -696,6 +699,7 @@
   function renderSimpleLobbyState() {
     const idleEl = document.getElementById("simple-idle");
     const voiceCardEl = document.getElementById("simple-voice-models-card");
+    const obsCardEl = document.getElementById("simple-obs-record-card");
     const lobbyEl = document.getElementById("simple-lobby");
     const joinedEl = document.getElementById("simple-joined");
     if (!idleEl || !lobbyEl || !joinedEl) return;
@@ -711,6 +715,9 @@
     idleEl.hidden = lobbyRunning || joinedRunning;
     if (voiceCardEl) {
       voiceCardEl.hidden = lobbyRunning || joinedRunning;
+    }
+    if (obsCardEl) {
+      obsCardEl.hidden = lobbyRunning || joinedRunning;
     }
     lobbyEl.hidden = !lobbyRunning;
     joinedEl.hidden = !joinedRunning;
@@ -1027,6 +1034,9 @@
         lastLobbyStatus = null;
         resetSteamFriendsUi();
         renderSimpleLobbyState();
+        refreshObsStatus();
+      } else if (lastObsStatus && lastObsStatus.recording) {
+        refreshObsStatus();
       }
       return status;
     } catch (_) {
@@ -1969,6 +1979,201 @@
     }
   }
 
+  function applyObsBadgeStyle(el, st) {
+    if (!el) return;
+    el.classList.remove("installed", "missing", "installing", "recording");
+    if (!st) {
+      el.classList.add("missing");
+      el.textContent = hasTauri ? t("obs.badgeChecking") : t("obs.badgeMissing");
+      return;
+    }
+    if (st.recording) {
+      el.classList.add("recording");
+      el.textContent = t("obs.badgeRecording");
+    } else if (st.installing) {
+      el.classList.add("installing");
+      el.textContent = t("obs.badgeInstalling");
+    } else if (st.installed) {
+      el.classList.add("installed");
+      el.textContent = t("obs.badgeInstalled");
+    } else {
+      el.classList.add("missing");
+      el.textContent = t("obs.badgeMissing");
+    }
+  }
+
+  function renderObsStatus() {
+    const st = lastObsStatus;
+    const badgeEl = document.getElementById("obs-status-badge");
+    const missingRow = document.getElementById("obs-missing-actions");
+    const installedRow = document.getElementById("obs-installed-actions");
+    const installBtn = document.getElementById("btn-obs-install");
+    const toggleEl = document.getElementById("obs-auto-record-toggle");
+    const stopBtn = document.getElementById("btn-obs-stop-recording");
+    const progressWrap = document.getElementById("obs-install-progress");
+    const progressFill = document.getElementById("obs-install-progress-fill");
+    const statusDetailEl = document.getElementById("obs-install-status");
+    const errorEl = document.getElementById("obs-error");
+
+    const lobbyBadge = document.getElementById("lobby-obs-badge");
+    const lobbyToggleWrap = document.getElementById("lobby-obs-toggle-wrap");
+    const lobbyToggle = document.getElementById("lobby-obs-auto-record-toggle");
+    const lobbyMissingText = document.getElementById("lobby-obs-missing-text");
+    const lobbyInstallBtn = document.getElementById("btn-lobby-obs-install");
+    const lobbyStopBtn = document.getElementById("btn-lobby-obs-stop");
+
+    applyObsBadgeStyle(badgeEl, st);
+    applyObsBadgeStyle(lobbyBadge, st);
+
+    const installed = Boolean(st && st.installed);
+    const installing = Boolean(st && st.installing);
+    const recording = Boolean(st && st.recording);
+    const autoRecord = Boolean(st && st.autoRecord);
+
+    if (missingRow) missingRow.hidden = installed;
+    if (installedRow) installedRow.hidden = !installed;
+
+    if (installBtn) {
+      installBtn.disabled = installing;
+      installBtn.textContent = installing ? t("obs.installingBtn") : t("obs.installBtn");
+    }
+    if (toggleEl) {
+      toggleEl.checked = autoRecord;
+    }
+    if (stopBtn) {
+      stopBtn.hidden = !recording;
+    }
+
+    if (progressWrap && progressFill) {
+      if (installing) {
+        const pct = Math.max(5, Math.min(100, Number(st.progressPct ?? 10)));
+        progressWrap.hidden = false;
+        progressFill.style.width = `${pct}%`;
+      } else {
+        progressWrap.hidden = true;
+      }
+    }
+
+    if (statusDetailEl) {
+      if (st && st.statusMessage && (installing || !installed)) {
+        statusDetailEl.hidden = false;
+        if (installing && st.progressPct !== null && st.progressPct !== undefined) {
+          statusDetailEl.textContent = t("obs.installingProgress", {
+            msg: st.statusMessage,
+            pct: st.progressPct,
+          });
+        } else {
+          statusDetailEl.textContent = st.statusMessage;
+        }
+      } else {
+        statusDetailEl.hidden = true;
+        statusDetailEl.textContent = "";
+      }
+    }
+
+    if (errorEl) {
+      if (st && st.error) {
+        errorEl.hidden = false;
+        errorEl.textContent = t("obs.errorPrefix", { err: st.error });
+      } else {
+        errorEl.hidden = true;
+        errorEl.textContent = "";
+      }
+    }
+
+    if (lobbyToggleWrap) lobbyToggleWrap.hidden = !installed;
+    if (lobbyToggle) lobbyToggle.checked = autoRecord;
+    if (lobbyMissingText) lobbyMissingText.hidden = installed;
+    if (lobbyInstallBtn) {
+      lobbyInstallBtn.hidden = installed;
+      lobbyInstallBtn.disabled = installing;
+      lobbyInstallBtn.textContent = installing ? t("obs.installingBtn") : t("obs.lobbyInstallLink");
+    }
+    if (lobbyStopBtn) {
+      lobbyStopBtn.hidden = !recording;
+    }
+  }
+
+  function syncObsPolling() {
+    const active = Boolean(lastObsStatus && (lastObsStatus.installing || lastObsStatus.recording));
+    if (active && !obsPollTimer) {
+      obsPollTimer = setInterval(() => {
+        refreshObsStatus();
+      }, 1500);
+    } else if (!active && obsPollTimer) {
+      clearInterval(obsPollTimer);
+      obsPollTimer = null;
+    }
+  }
+
+  async function refreshObsStatus() {
+    if (!hasTauri || obsPollInFlight) {
+      if (!hasTauri) renderObsStatus();
+      return;
+    }
+    obsPollInFlight = true;
+    try {
+      lastObsStatus = await invoke("obs_status");
+      renderObsStatus();
+      syncObsPolling();
+    } catch (_err) {
+      // Keep UI responsive on transient probe errors.
+    } finally {
+      obsPollInFlight = false;
+    }
+  }
+
+  async function toggleAutoRecord(enabled) {
+    if (!hasTauri) return;
+    try {
+      lastObsStatus = await invoke("set_auto_record", { enabled: Boolean(enabled) });
+      renderObsStatus();
+      syncObsPolling();
+    } catch (err) {
+      showSimpleError(formatFriendlyError(err));
+      await refreshObsStatus();
+    }
+  }
+
+  async function triggerInstallObs() {
+    if (!hasTauri) return;
+    const errorEl = document.getElementById("obs-error");
+    if (errorEl) errorEl.hidden = true;
+    try {
+      lastObsStatus = await invoke("install_obs");
+      renderObsStatus();
+      syncObsPolling();
+    } catch (err) {
+      if (errorEl) {
+        errorEl.hidden = false;
+        errorEl.textContent = t("obs.errorPrefix", { err: formatFriendlyError(err) });
+      }
+    }
+  }
+
+  async function triggerOpenObsDownloadPage() {
+    if (!hasTauri) {
+      window.open("https://obsproject.com/download", "_blank", "noopener,noreferrer");
+      return;
+    }
+    try {
+      await invoke("open_obs_download_page");
+    } catch (err) {
+      showSimpleError(formatFriendlyError(err));
+    }
+  }
+
+  async function triggerStopObsRecording() {
+    if (!hasTauri) return;
+    try {
+      lastObsStatus = await invoke("obs_stop_recording");
+      renderObsStatus();
+      syncObsPolling();
+    } catch (err) {
+      showSimpleError(formatFriendlyError(err));
+    }
+  }
+
   async function triggerModDownload() {
     if (modDownloading) return;
     modDownloading = true;
@@ -2016,6 +2221,7 @@
     renderSessionStatus();
     setJson("room-output", res);
     refreshRoomSaves();
+    refreshObsStatus();
     return res;
   }
 
@@ -2144,6 +2350,69 @@
     if (asrDownloadBtn) {
       asrDownloadBtn.addEventListener("click", () => {
         downloadVoiceModel("asr");
+      });
+    }
+
+    const obsInstallBtn = document.getElementById("btn-obs-install");
+    if (obsInstallBtn) {
+      obsInstallBtn.addEventListener("click", () => {
+        triggerInstallObs();
+      });
+    }
+
+    const lobbyObsInstallBtn = document.getElementById("btn-lobby-obs-install");
+    if (lobbyObsInstallBtn) {
+      lobbyObsInstallBtn.addEventListener("click", () => {
+        triggerInstallObs();
+      });
+    }
+
+    const obsOfficialBtn = document.getElementById("btn-obs-official");
+    if (obsOfficialBtn) {
+      obsOfficialBtn.addEventListener("click", () => {
+        triggerOpenObsDownloadPage();
+      });
+    }
+
+    const obsRedetectMissingBtn = document.getElementById("btn-obs-redetect-missing");
+    if (obsRedetectMissingBtn) {
+      obsRedetectMissingBtn.addEventListener("click", () => {
+        refreshObsStatus();
+      });
+    }
+
+    const obsRedetectInstalledBtn = document.getElementById("btn-obs-redetect-installed");
+    if (obsRedetectInstalledBtn) {
+      obsRedetectInstalledBtn.addEventListener("click", () => {
+        refreshObsStatus();
+      });
+    }
+
+    const obsToggle = document.getElementById("obs-auto-record-toggle");
+    if (obsToggle) {
+      obsToggle.addEventListener("change", (ev) => {
+        toggleAutoRecord(Boolean(ev.target.checked));
+      });
+    }
+
+    const lobbyObsToggle = document.getElementById("lobby-obs-auto-record-toggle");
+    if (lobbyObsToggle) {
+      lobbyObsToggle.addEventListener("change", (ev) => {
+        toggleAutoRecord(Boolean(ev.target.checked));
+      });
+    }
+
+    const obsStopBtn = document.getElementById("btn-obs-stop-recording");
+    if (obsStopBtn) {
+      obsStopBtn.addEventListener("click", () => {
+        triggerStopObsRecording();
+      });
+    }
+
+    const lobbyObsStopBtn = document.getElementById("btn-lobby-obs-stop");
+    if (lobbyObsStopBtn) {
+      lobbyObsStopBtn.addEventListener("click", () => {
+        triggerStopObsRecording();
       });
     }
 
@@ -2304,6 +2573,7 @@
             lastLobbyStatus = null;
             stopLobbyPolling();
             renderSessionStatus();
+            refreshObsStatus();
             setJson("room-output", status);
             if (status && status.active) {
               startSessionPolling();
@@ -2428,6 +2698,7 @@
           lastSession = status;
           renderSessionStatus();
           setJson("room-output", status);
+          refreshObsStatus();
           await pollLobbyOnce();
         } catch (err) {
           showSimpleError(formatFriendlyError(err));
@@ -2521,6 +2792,7 @@
           const status = await invoke("cmd_launch_host", { req: buildHostRequest(false) });
           lastSession = status;
           renderSessionStatus();
+          refreshObsStatus();
           setJson("room-output", status);
           if (status && status.active) {
             startSessionPolling();
@@ -2557,6 +2829,7 @@
           const status = await invoke("cmd_launch_join", { req: buildJoinRequest(false) });
           lastSession = status;
           renderSessionStatus();
+          refreshObsStatus();
           setJson("room-output", status);
           if (status && status.active) {
             startSessionPolling();
@@ -2936,6 +3209,7 @@
         renderSteamListenerPill();
         renderSimpleLobbyState();
         renderVoiceModels();
+        renderObsStatus();
         renderUpdateUi();
         renderPresets();
         renderAppearance();
@@ -2949,10 +3223,12 @@
     renderSimpleJoinPreview();
     renderSimpleLobbyState();
     renderVoiceModels();
+    renderObsStatus();
     refreshEnv(null);
     refreshReadiness(null);
     refreshRoomSaves();
     refreshVoiceModels();
+    refreshObsStatus();
     pollSessionOnce();
     startSteamListenerPolling();
     refreshPresets();
