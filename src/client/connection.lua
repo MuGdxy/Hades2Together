@@ -45,8 +45,8 @@ Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote 
   -- This seat's personal state changes (client/seat_uplink.lua: a dialogue's
   -- records, the Crossroads local play).
   seatDelta = "uplink", seatCommit = "uplink",
-  -- D080: the minimal upstream stream frame (Client:keepStream).
-  up = "stream",
+  -- D080: the minimal upstream stream frame (Client:keepStream) & RTT probe.
+  up = "stream", ping = "stream",
   -- D088: the player's own closure it brings on joining, and its leave.
   closure = "closure", leave = "closure",
   -- D114/D128: text-bandwidth party voice events (never audio).
@@ -188,6 +188,23 @@ function Client:accept(msg)
     local applied = View.snapshot(self.view, msg, self.socket.gettime())
     if applied then self.tick = math.max(self.tick, msg.tick) end
     return applied
+  end
+  if msg.t == "pong" then
+    if not Messages.validPong(msg) then return false end
+    local sentAt = self.pingSent and self.pingSent[msg.id]
+    if sentAt then
+      self.pingSent[msg.id] = nil
+      local now = self.socket.gettime()
+      local sampleMs = math.max(0, (now - sentAt) * 1000)
+      if self.rttMs == nil then
+        self.rttMs = sampleMs
+      else
+        self.rttMs = self.rttMs * 0.75 + sampleMs * 0.25
+      end
+      self.lastPongAt = now
+      if self.view then self.view.rttMs = self.rttMs end
+    end
+    return true
   end
   if msg.t == "ev2" then
     if not View.validEv2(msg, self.maxPlayers) then return false end
@@ -524,6 +541,27 @@ function Client:keepStream(mark)
   local ok, reason = sendRequest(self, msg)
   if ok then self.upFrames = (self.upFrames or 0) + 1 end
   return ok, reason
+end
+
+-- 1 Hz lightweight RTT probe (~6 bytes) for live in-game ping display.
+function Client:ping(now, force)
+  if not self.playerId or self.transport.closed then return false end
+  now = now or (self.socket and self.socket.gettime and self.socket.gettime())
+  if type(now) ~= "number" then return false end
+  if not force then
+    if not self.nextPingAt then
+      self.nextPingAt = now + 0.5
+      return false
+    end
+    if now < self.nextPingAt then return false end
+  end
+  self.nextPingAt = now + 1.0
+  self.pingSeq = (self.pingSeq or 0) + 1
+  local id = self.pingSeq
+  self.pingSent = self.pingSent or {}
+  self.pingSent[id] = now
+  if id > 16 then self.pingSent[id - 16] = nil end
+  return sendRequest(self, Messages.ping(id))
 end
 
 function Client:close()

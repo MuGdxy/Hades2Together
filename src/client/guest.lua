@@ -17,6 +17,7 @@ local RoomIntro = import("client/room_intro.lua")
 local PresMirror = import("client/pres_mirror.lua")
 local BossBar = import("client/boss_bar.lua")
 local VoiceSubtitles = import("client/voice_subtitles.lua")
+local NetHud = import("client/net_hud.lua")
 
 local Guest = {}
 Guest.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest pipeline state (Guest.migrate)
@@ -195,6 +196,9 @@ function Guest.frame(state, ctx)
       play.view.voiceSubtitles = play.view.voiceSubtitles or VoiceSubtitles.new()
       local okSub, subErr = pcall(VoiceSubtitles.update, play.view.voiceSubtitles, g, play.view.partyVoice, now, "hub_local")
       warn(ctx, state, "voiceSubtitlesError", "voice subtitles", okSub, subErr)
+      play.view.netHud = play.view.netHud or NetHud.new()
+      local okHud, hudErr = pcall(NetHud.update, play.view.netHud, g, play, now, "hub_local", ctx.config.showNetHud ~= false)
+      warn(ctx, state, "netHudError", "net hud", okHud, hudErr)
     end
     -- D101: keep the local native gamepad channel alive in Crossroads local
     -- mode (drives local own-input joystick/Use and unlocks native H2TGuest
@@ -208,7 +212,13 @@ function Guest.frame(state, ctx)
         game.localControls.taps = nil
       end
     end
-    stepAgentBridge(state, ctx, play, aiLocked, now)
+    if not loading and play.view then
+    play.view.netHud = play.view.netHud or NetHud.new()
+    local hudInst = play.view.snaps[#play.view.snaps] and play.view.snaps[#play.view.snaps].room and play.view.snaps[#play.view.snaps].room.inst or "dungeon"
+    local okHud, hudErr = pcall(NetHud.update, play.view.netHud, g, play, now, hudInst, ctx.config.showNetHud ~= false)
+    warn(ctx, state, "netHudError", "net hud", okHud, hudErr)
+  end
+  stepAgentBridge(state, ctx, play, aiLocked, now)
     if ctx.config.diagnostics == true and now >= state.nextStatus then
       state.nextStatus = now + Guest.STATUS_PERIOD
       Guest.publish(state, ctx)
@@ -267,6 +277,12 @@ function Guest.frame(state, ctx)
       ownMenuOpen, view,
       function(values) return game:ApplyOwnHud(values) end, padDriver)
     warn(ctx, state, "ownError", "own seat", ownOk, ownErr)
+  end
+  if not loading and play.view then
+    play.view.netHud = play.view.netHud or NetHud.new()
+    local hudInst = play.view.snaps[#play.view.snaps] and play.view.snaps[#play.view.snaps].room and play.view.snaps[#play.view.snaps].room.inst or "dungeon"
+    local okHud, hudErr = pcall(NetHud.update, play.view.netHud, g, play, now, hudInst, ctx.config.showNetHud ~= false)
+    warn(ctx, state, "netHudError", "net hud", okHud, hudErr)
   end
   stepAgentBridge(state, ctx, play, aiLocked, now)
   if ctx.config.diagnostics == true and now >= state.nextStatus then

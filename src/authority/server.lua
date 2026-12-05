@@ -402,6 +402,13 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
     if not Messages.validUp(msg) then return reject(peer, "invalid up") end
     return
   end
+  -- Lightweight RTT probe echoed immediately during Server:poll (60 Hz) so
+  -- the client measures pure network ping independent of 30 Hz sim cadence.
+  if msg.t == "ping" then
+    if not Messages.validPing(msg) then return reject(peer, "invalid ping") end
+    reply(peer, Messages.pong(msg.id), server, now)
+    return
+  end
   -- D114/D128: text-bandwidth party voice relay (seat bound to peer.playerId).
   if msg.t == "partyVoice" then
     local frame, why = server:publishPartyVoice(peer.playerId, msg, now)

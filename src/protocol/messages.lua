@@ -47,6 +47,14 @@ function Messages.welcome(playerId, maxPlayers, bin)
   return { t = "welcome", protocol = Messages.PROTOCOL, playerId = playerId, maxPlayers = maxPlayers, bin = bin }
 end
 
+function Messages.ping(id)
+  return { t = "ping", id = id }
+end
+
+function Messages.pong(id)
+  return { t = "pong", id = id }
+end
+
 function Messages.error(reason)
   return { t = "error", reason = reason }
 end
@@ -67,6 +75,18 @@ end
 
 local function integer(value, min, max)
   return type(value) == "number" and value >= min and value <= max and value % 1 == 0
+end
+
+function Messages.validPing(msg)
+  if type(msg) ~= "table" or msg.t ~= "ping" then return false end
+  for k in pairs(msg) do if k ~= "t" and k ~= "id" then return false end end
+  return integer(msg.id, 1, 9007199254740991)
+end
+
+function Messages.validPong(msg)
+  if type(msg) ~= "table" or msg.t ~= "pong" then return false end
+  for k in pairs(msg) do if k ~= "t" and k ~= "id" then return false end end
+  return integer(msg.id, 1, 9007199254740991)
 end
 
 function Messages.validAxis(value)

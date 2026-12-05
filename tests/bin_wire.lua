@@ -22,6 +22,7 @@ local Client = env.import("client/connection.lua")
 local Session = env.import("protocol/session.lua")
 local Tcp = env.import("net/tcp.lua")
 local View = env.import("client/view.lua")
+local NetHud = env.import("client/net_hud.lua")
 
 local passed, failed = 0, 0
 local function test(name, fn)
@@ -256,6 +257,62 @@ test("Server and Client negotiate L2 binary wire and slow-peer LATEST drops resy
   eq(cli2.transport.closed, nil, "SlowPeer stayed open after LATEST eviction resync")
   eq(view2.highTick, 6, "SlowPeer cleanly resynced to tick 6")
   eq(view2.snaps[#view2.snaps].ents[1].x, 130, "SlowPeer pose exact after resync")
+
+  -- Live 1 Hz ping/pong RTT probe echoed immediately during Server:poll()
+  local okPing = cli1:ping(now, true)
+  eq(okPing, true, "Client:ping sent")
+  now = now + 0.014 -- simulate 14 ms network RTT
+  srv:poll()
+  cli1:poll()
+  eq(math.abs(cli1.rttMs - 14) < 0.01, true, "measured RTT=" .. tostring(cli1.rttMs))
+  eq(math.abs(view1.rttMs - 14) < 0.01, true, "view.rttMs mirrored")
+end)
+
+-- 6. NetHud in-game latency & bandwidth overlay
+test("NetHud renders top-right ping/buf/KBps with RTT color thresholds, 0.5s throttle and clean disable", function()
+  local obs, boxes, nextId = {}, {}, 8000
+  local createBoxCalls = 0
+  local g = {
+    ScreenWidth = 1920,
+    SessionState = { MapLoads = 1 },
+    IdExists = function(a) return obs[a.Id] == true end,
+    CreateScreenObstacle = function(a) nextId = nextId + 1; obs[nextId] = true; return nextId end,
+    Destroy = function(a) obs[a.Id] = nil end,
+    CreateTextBox = function(a) createBoxCalls = createBoxCalls + 1; boxes[a.Id] = a end,
+    DestroyTextBox = function(a) boxes[a.Id] = nil end,
+  }
+  local hud = NetHud.new()
+  local play = {
+    connection = "connected",
+    client = { rttMs = 8.4, transport = { readBytes = 10240 } },
+    view = { rttMs = 8.4, bufDelay = 0.038 },
+  }
+  NetHud.update(hud, g, play, 10.0, 1, true)
+  eq(hud.shown, true)
+  eq(createBoxCalls, 1)
+  eq(boxes[hud.id].RawText, "8 ms | buf 38ms")
+  eq(boxes[hud.id].Color, NetHud.COLOR_GOOD)
+
+  -- Intermediate frame within 0.5s refresh window: zero TextBox churn
+  NetHud.update(hud, g, play, 10.1, 1, true)
+  eq(createBoxCalls, 1, "no redraw within 0.5s")
+
+  -- After 0.5s with 65 ms RTT and +2560 B received (5.0 KB/s): yellow color & live KB/s
+  play.client.rttMs, play.view.rttMs = 65, 65
+  play.client.transport.readBytes = 10240 + 2560
+  NetHud.update(hud, g, play, 10.5, 1, true)
+  eq(createBoxCalls, 2)
+  eq(boxes[hud.id].RawText, "65 ms | buf 38ms | 5.0 KB/s")
+  eq(boxes[hud.id].Color, NetHud.COLOR_WARN)
+
+  -- High RTT >= 120ms -> red
+  play.client.rttMs, play.view.rttMs = 145, 145
+  NetHud.update(hud, g, play, 11.1, 1, true)
+  eq(boxes[hud.id].Color, NetHud.COLOR_BAD)
+
+  -- Disabled -> cleanly destroyed
+  NetHud.update(hud, g, play, 11.2, 1, false)
+  eq(hud.shown, false); eq(hud.id, nil)
 end)
 
 -- 5. Truncation / corruption fuzzing

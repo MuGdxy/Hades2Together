@@ -130,6 +130,12 @@ return {
     -- Debug-only ImGui panel (shown only when H2M GUI is open).
     ["debug.window"] = "Hades2Together | Guest UI Debug",
     ["debug.status"] = "Exit=%s Talk=%s Boon=%s Clear=%s Boss=%d Down=%s",
+    ["nethud.queued"] = "Net: Queued",
+    ["nethud.reconnecting"] = "Net: Reconnecting",
+    ["nethud.rtt"] = "%d ms",
+    ["nethud.rtt.pending"] = "-- ms",
+    ["nethud.buf"] = "buf %dms",
+    ["nethud.bw"] = "%.1f KB/s",
   },
   ["zh-CN"] = {
     ["seat.label"] = "%d 号席",
@@ -242,5 +248,11 @@ return {
     ["cutscene.timer"] = "超时保护 %d 秒",
     ["debug.window"] = "Hades2Together | 访客界面调试",
     ["debug.status"] = "出门=%s 对话=%s 祝福=%s 结算=%s 守卫=%d 倒地=%s",
+    ["nethud.queued"] = "网络：排队中",
+    ["nethud.reconnecting"] = "网络：重连中",
+    ["nethud.rtt"] = "%d ms",
+    ["nethud.rtt.pending"] = "-- ms",
+    ["nethud.buf"] = "缓冲 %dms",
+    ["nethud.bw"] = "%.1f KB/s",
   },
 }
