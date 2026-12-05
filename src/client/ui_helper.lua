@@ -122,6 +122,8 @@ end
 -- --------------------------------------------------- coroutine-scoped hooks
 
 local NIL_SAVED = {}
+local NIL_VIEW = {}
+UiHelper.NIL_VIEW = NIL_VIEW
 local MAIN_CO_KEY = {}
 
 local function currentCoKey()
@@ -176,7 +178,11 @@ local function applyExecStack(st, g)
     for i = #stack, 1, -1 do
       local v = stack[i].views[k]
       if v ~= nil then
-        rawset(g, k, v)
+        if v == NIL_VIEW then
+          rawset(g, k, nil)
+        else
+          rawset(g, k, v)
+        end
         break
       end
     end
@@ -203,9 +209,24 @@ end
 
 -- Pops ALL frames belonging to `coKey` (preserving bottom-to-top order in the
 -- returned array) so nested scopes on the same coroutine empty execStack cleanly
--- across every wait* yield.
+-- across every wait* yield. Captures any scalar/table writes made by `coKey`
+-- into its active frame views before popping so private state persists across
+-- wait() while real globals are restored and external writes are preserved.
 local function popAllExecFramesForCo(st, g, coKey)
   local stack = st.execStack
+  local seenTop = {}
+  for i = #stack, 1, -1 do
+    local f = stack[i]
+    for k in pairs(f.views) do
+      if not seenTop[k] then
+        seenTop[k] = true
+        if f.co == coKey then
+          local cur = rawget(g, k)
+          f.views[k] = (cur == nil) and NIL_VIEW or cur
+        end
+      end
+    end
+  end
   local removed = {}
   local i = 1
   while i <= #stack do

@@ -2830,6 +2830,239 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
         Gate.uninstall(gateR112, gR112)
       end
     end
+
+    -- (p) Round 13 R12-1: Controlled experiment for LastLinePlayed, SessionState.GlobalCooldowns,
+    -- DeferredPlayVoiceLines, and UiHelper.NIL_VIEW (AudioLogic.lua:850, 1025-1051 + UtilityLogic.lua:859-864).
+    -- Covers both non-nil initial LastLinePlayed AND nil initial LastLinePlayed (NIL_VIEW) +
+    -- external mid-wait legitimate gameplay updates!
+    do
+      local function runVoiceCooldownExperiment(withPresentation, initialLastLine, externalMidWaitUpdate)
+        local now = 1.0
+        local timed = {}
+        local realSessionState = { GlobalCooldowns = {}, MapLoads = 5 }
+        local gR121 = {
+          CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "F_PostBoss01" }, ShrineBountiesCompleted = {} },
+          GameState = { BiomeMapRecord = {} },
+          SessionMapState = {},
+          MapState = {},
+          SessionState = realSessionState,
+          LastLinePlayed = initialLastLine,
+          DeferredPlayVoiceLines = {},
+          AudioState = { ActiveSpeechIds = {} },
+          ScreenAnchors = {},
+          ActiveEnemies = {},
+          RoomData = {
+            F_PostBoss01 = {
+              LeavePostPresentationEvents = {
+                { FunctionName = "BiomeMapPresentation", Args = { BiomeStart = "BiomeF", BiomeEnd = "BiomeG" } },
+              },
+            },
+          },
+        }
+        -- Retail UtilityLogic.lua:859-864 CheckCooldownNoTrigger:
+        local function checkCooldownNoTrigger(name, duration)
+          local last = gR121.SessionState.GlobalCooldowns[name]
+          if last == nil then return true end
+          return (now - last) >= duration
+        end
+        gR121.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+        gR121.wait = function(dur, tag)
+          timed[#timed + 1] = { co = assert(coroutine.running()), resumeTime = now + (dur or 0), tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR121.waitUnmodified = gR121.wait
+        gR121.waitUntil = function() coroutine.yield() end
+        gR121.killTaggedThreads = function(tag)
+          for i = #timed, 1, -1 do if timed[i].tag == tag then table.remove(timed, i) end end
+        end
+        gR121.killWaitUntilThreads = function() end
+        gR121.PlaySpeech = function() return 82010 end
+        gR121.StopSpeech = function() end
+        gR121.IdExists = function() return false end
+        for _, fnName in ipairs({ "FadeIn", "LockCamera", "AdjustZoom" }) do gR121[fnName] = function() end end
+
+        local presSawOwnLineAfterWait = nil
+        gR121.BiomeMapPresentation = function()
+          -- Retail AudioLogic.lua:850 + 1025-1051:
+          local sid = gR121.PlaySpeech({ Name = "/VO/MelinoeField_2533" })
+          gR121.AudioState.ActiveSpeechIds[sid] = true
+          gR121.LastLinePlayed = "/VO/MelinoeField_2533"
+          gR121.SessionState.GlobalCooldowns["LeftBiomeSpeech"] = now
+          gR121.SessionState.GlobalCooldowns["/VO/MelinoeField_2533"] = now
+          gR121.DeferredPlayVoiceLines[#gR121.DeferredPlayVoiceLines + 1] = { Cue = "/VO/Deferred" }
+          gR121.wait(1.0)
+          presSawOwnLineAfterWait = gR121.LastLinePlayed
+        end
+
+        local gateR121 = Gate.new()
+        local cpR121 = CutscenePlay.new()
+        CutscenePlay.attach(gateR121, gR121, cpR121)
+
+        if withPresentation then
+          CutscenePlay.update(cpR121, gR121, { id = 121, cue = { op = "biome_map", key = "F_PostBoss01", biomeStart = "BiomeF", biomeEnd = "BiomeG" } }, 1, function() end, 1)
+        end
+
+        -- At t = 1.5s (while presentation is yielded in wait(1.0)), external gameplay may update!
+        now = 1.5
+        if externalMidWaitUpdate then
+          gR121.LastLinePlayed = "/VO/External_MidWait"
+          gR121.SessionState.GlobalCooldowns["ExternalCd"] = 1.5
+        end
+
+        now = 3.1
+        while #timed > 0 do
+          local item = table.remove(timed, 1)
+          if item.resumeTime < now and coroutine.status(item.co) == "suspended" then
+            assert(coroutine.resume(item.co))
+          end
+        end
+
+        if withPresentation then
+          eq(cpR121.errors, 0, "R12-1: BiomeMapPresentation zero errors")
+          eq(cpR121.completed, 1, "R12-1: BiomeMapPresentation completed")
+          eq(presSawOwnLineAfterWait, "/VO/MelinoeField_2533", "R12-1: presentation retained private LastLinePlayed across wait()")
+        end
+        return {
+          lastLine = gR121.LastLinePlayed,
+          leftBiomeCd = realSessionState.GlobalCooldowns["LeftBiomeSpeech"],
+          fieldCd = realSessionState.GlobalCooldowns["/VO/MelinoeField_2533"],
+          extCd = realSessionState.GlobalCooldowns["ExternalCd"],
+          canTriggerLeftBiome = checkCooldownNoTrigger("LeftBiomeSpeech", 10),
+          deferredLen = #gR121.DeferredPlayVoiceLines,
+        }
+      end
+
+      -- Case A: Control vs Experimental (initial LastLinePlayed = "/VO/Melinoe_0071", no mid-wait external update)
+      local ctrlA = runVoiceCooldownExperiment(false, "/VO/Melinoe_0071", false)
+      local expA = runVoiceCooldownExperiment(true, "/VO/Melinoe_0071", false)
+      eq(expA.lastLine, ctrlA.lastLine, "R12-1: real LastLinePlayed matches control")
+      eq(expA.lastLine, "/VO/Melinoe_0071")
+      eq(expA.leftBiomeCd, ctrlA.leftBiomeCd, "R12-1: LeftBiomeSpeech cooldown untouched")
+      eq(expA.leftBiomeCd, nil)
+      eq(expA.fieldCd, nil, "R12-1: line cooldown untouched")
+      eq(expA.canTriggerLeftBiome, ctrlA.canTriggerLeftBiome, "R12-1: CheckCooldownNoTrigger('LeftBiomeSpeech', 10) matches control")
+      eq(expA.canTriggerLeftBiome, true)
+      eq(expA.deferredLen, 0, "R12-1: real DeferredPlayVoiceLines untouched")
+
+      -- Case B: Initial LastLinePlayed == nil (UiHelper.NIL_VIEW) + no external update -> restores nil cleanly!
+      local expNil = runVoiceCooldownExperiment(true, nil, false)
+      eq(expNil.lastLine, nil, "R12-1: UiHelper.NIL_VIEW restores real LastLinePlayed back to nil")
+      eq(expNil.canTriggerLeftBiome, true)
+
+      -- Case C: External gameplay legitimately updates LastLinePlayed & cooldown while presentation is yielded!
+      local ctrlC = runVoiceCooldownExperiment(false, "/VO/Melinoe_0071", true)
+      local expC = runVoiceCooldownExperiment(true, "/VO/Melinoe_0071", true)
+      eq(expC.lastLine, ctrlC.lastLine, "R12-1: external mid-wait LastLinePlayed update preserved")
+      eq(expC.lastLine, "/VO/External_MidWait")
+      eq(expC.extCd, 1.5, "R12-1: external mid-wait GlobalCooldowns update preserved")
+      eq(expC.leftBiomeCd, nil, "R12-1: presentation cooldown still never leaked")
+      eq(expC.canTriggerLeftBiome, true)
+    end
+
+    -- (q) Round 13 R12-2: (a) makeHubCleanup strictly checks ownedSoundIds before stopping/clearing
+    -- AudioState.RespawnSoundId (protecting external handle 95001 while stopping own 94001 once);
+    -- (b) resetCutsceneVisuals with ownedSet == nil and stopSpeech == true is strictly fail-closed!
+    for _, opName in ipairs({ "hub_respawn", "hub_post_credits" }) do
+      for _, mode in ipairs({ "complete", "cancel" }) do
+        local playing = { [95001] = true }
+        local stopped = {}
+        local pendingCo = nil
+        local realAudio = {}
+        local gR122 = {
+          CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+          CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+          HubRoomData = {
+            Hub_Main = {
+              OnLoadEvents = {
+                { FunctionName = "StartDeathLoop", Args = { PresentationFunctionName = "HubPostCreditsStartPresentation", PresentationFunctionArgs = {} } },
+              },
+            },
+          },
+          SessionState = { MapLoads = 43 },
+          AudioState = realAudio,
+          ScreenAnchors = {},
+          GetUnitDataValue = function() return 540 end,
+        }
+        gR122.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+        gR122.wait = function() pendingCo = assert(coroutine.running()); coroutine.yield() end
+        gR122.waitUnmodified = gR122.wait
+        gR122.waitUntil = function() coroutine.yield() end
+        gR122.killTaggedThreads = function() end
+        gR122.killWaitUntilThreads = function() end
+        gR122.notifyExistingWaiters = function() end
+        gR122.PlaySound = function() playing[94001] = true; return 94001 end
+        gR122.StopSound = function(args)
+          if type(args) == "table" and args.Id then
+            stopped[args.Id] = (stopped[args.Id] or 0) + 1
+            playing[args.Id] = false
+          end
+        end
+        gR122.IdExists = function() return false end
+        for _, fnName in ipairs({ "SetUnitProperty", "SetCameraClamp", "UnzeroMouseTether",
+          "FadeIn", "AdjustColorGrading", "AdjustFullscreenBloom", "SetColor", "SetAlpha",
+          "SetAnimation", "PanCamera", "LockCamera", "ShowCombatUI" }) do
+          gR122[fnName] = function() end
+        end
+        local body = function()
+          local sid = gR122.PlaySound({ Name = "/SFX/RespawnAmbience" })
+          gR122.AudioState.RespawnSoundId = sid
+          gR122.wait(0.01)
+        end
+        gR122.StartDeathLoopPresentation = body
+        gR122.HubPostCreditsStartPresentation = body
+
+        local gateR122 = Gate.new()
+        Gate.install(gateR122, gR122, "load")
+        Gate.setMode(gateR122, gR122, "local")
+        local cpR122 = CutscenePlay.new()
+        CutscenePlay.attach(gateR122, gR122, cpR122)
+
+        CutscenePlay.update(cpR122, gR122, {
+          id = 122, cue = { op = opName, load = 43, allowSkip = true },
+        }, 1, function() end, 1, { localMode = true, hubMode = "local", loading = false })
+
+        -- While yielded, EXTERNAL code sets real AudioState.RespawnSoundId = 95001!
+        realAudio.RespawnSoundId = 95001
+
+        if mode == "complete" then
+          assert(pendingCo and coroutine.resume(pendingCo))
+          eq(cpR122.completed, 1)
+        else
+          CutscenePlay.cancel(cpR122, gR122, "skipped")
+          eq(cpR122.cancelled, 1)
+        end
+        eq(cpR122.errors, 0, "R12-2 (" .. opName .. "/" .. mode .. "): zero errors")
+        eq(stopped[95001] or 0, 0, "R12-2 (" .. opName .. "/" .. mode .. "): external RespawnSoundId 95001 stopped 0 times")
+        eq(playing[95001], true, "R12-2 (" .. opName .. "/" .. mode .. "): external 95001 still playing")
+        eq(realAudio.RespawnSoundId, 95001, "R12-2 (" .. opName .. "/" .. mode .. "): real AudioState.RespawnSoundId 95001 preserved")
+        eq(stopped[94001] or 0, 1, "R12-2 (" .. opName .. "/" .. mode .. "): own hub sound 94001 stopped strictly once")
+        eq(playing[94001], false)
+        Gate.uninstall(gateR122, gR122)
+      end
+    end
+
+    -- R12-2(b): Direct call to resetCutsceneVisuals with ownedSet == nil and stopSpeech == true
+    -- MUST be strictly fail-closed: 0 global StopSpeech calls and 0 ScreenAnchors mutations!
+    do
+      local stopSpeechCalls, destroyCalls = 0, 0
+      local extAnchor = { Id = 96001, Name = "KeepAnchor" }
+      local gFailClosed = {
+        ScreenAnchors = { DeathFxFront = extAnchor, Interstitial = 96002 },
+        StopSpeech = function() stopSpeechCalls = stopSpeechCalls + 1 end,
+        Destroy = function() destroyCalls = destroyCalls + 1 end,
+        IdExists = function() return true end,
+        FadeIn = function() end,
+      }
+      CutscenePlay._resetCutsceneVisuals(gFailClosed, nil, {
+        anchors = { "DeathFxFront", "Interstitial" },
+        ownedSet = nil,
+        stopSpeech = true,
+      })
+      eq(stopSpeechCalls, 0, "R12-2(b): resetCutsceneVisuals(ownedSet=nil, stopSpeech=true) emits 0 global StopSpeech calls")
+      eq(destroyCalls, 0, "R12-2(b): resetCutsceneVisuals(ownedSet=nil) destroys 0 anchors")
+      eq(gFailClosed.ScreenAnchors.DeathFxFront, extAnchor, "R12-2(b): external component anchor preserved")
+      eq(gFailClosed.ScreenAnchors.Interstitial, 96002, "R12-2(b): external scalar anchor preserved")
+    end
   end
 
   -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.
