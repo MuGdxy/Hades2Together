@@ -1554,11 +1554,31 @@ def _compute_hub_intent_step(
     mode = str(hi.get("mode") or "stay").strip().lower()
     hx_h, hy_h = hero.get("x"), hero.get("y")
 
+    clear_stale_interact = False
+    inter = plan.get("interact") if isinstance(plan.get("interact"), dict) else None
+    if inter is not None:
+        inter_room = inter.get("room")
+        auth_at = inter.get("authorizedAt")
+        inter_age = (time.time() - float(auth_at)) if isinstance(auth_at, (int, float)) else 0.0
+        room_ok = (inter_room is None) or (not rname_pre) or (str(inter_room) == rname_pre)
+        if (not room_ok) or inter_age > 12.0:
+            clear_stale_interact = True
+        elif mode == "stay":
+            hi = {
+                "mode": "interact",
+                "targetId": inter.get("targetId"),
+                "targetName": inter.get("targetName") or inter.get("targetKind"),
+            }
+            mode = "interact"
+
     if mode == "stay":
         ms.arrived_hold_key = None
         ms.avoider.reset_window()
         ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
-        return {"type": "stop", "reason": "hub_intent_stay"}
+        out_stay: dict[str, Any] = {"type": "stop", "reason": "hub_intent_stay"}
+        if clear_stale_interact:
+            out_stay["_clearStaleInteract"] = True
+        return out_stay
 
     if mode == "follow_ally":
         pref_seat = hi.get("targetSeat", hi.get("target_seat")) or preferred_ally_seat
@@ -1673,7 +1693,10 @@ def _compute_hub_intent_step(
         if target is None:
             ms.avoider.reset_window()
             ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
-            return {"type": "stop", "reason": "hub_intent_target_not_found"}
+            out_nf: dict[str, Any] = {"type": "stop", "reason": "hub_intent_target_not_found"}
+            if mode == "interact" and inter is not None:
+                out_nf["_clearStaleInteract"] = True
+            return out_nf
 
         tx = target.get("useX") if isinstance(target.get("useX"), (int, float)) else target.get("x")
         ty = target.get("useY") if isinstance(target.get("useY"), (int, float)) else target.get("y")
@@ -4923,10 +4946,15 @@ class DualBrainRunner:
                             {
                                 "hubIntent": {"mode": "stay", "reason": "interact_dispatched", "updatedAt": round(time.time(), 3)},
                                 "navIntent": None,
+                                "interact": None,
                             },
                             source="motor-hub-intent-done",
                         )
+                    elif reason in ("use_reward", "hub_use_escape_door", "hub_use_prerun_door"):
+                        self.bb.write_plan({"interact": None}, source="motor-interact-dispatched")
                 elif stype == "stop":
+                    if step.get("_clearStaleInteract"):
+                        self.bb.write_plan({"interact": None}, source="motor-interact-expired")
                     # Edge-triggered neutral release: emit stop() ONCE when leaving active pad motion/buttons,
                     # avoiding 10 Hz own-input.txt commandId spam while already stopped.
                     if pad_active:

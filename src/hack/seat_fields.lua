@@ -368,7 +368,10 @@ end
 
 local CONTAINERS = { "CurrentRun", "CurrentRoom", "PreviousRoom", "Encounter", "ChallengeEncounter", "MapState",
   "SessionMapState", "SessionState", "local" }
-local NIL = {} -- a stored nil
+local NIL = { __h2tNilSentinel = true } -- a stored nil (survives hot-reload across module reloads)
+local function isNilSentinel(v)
+  return v == NIL or (type(v) == "table" and v.__h2tNilSentinel == true)
+end
 
 local function weakKeys() return setmetatable({}, { __mode = "k" }) end
 
@@ -478,7 +481,7 @@ local function stored(F, hero, box, key)
   local values = byBox and byBox[box]
   local value = values and values[key]
   if value == nil then return nil, false end
-  if value == NIL then return nil, true end
+  if isNilSentinel(value) then return nil, true end
   return value, true
 end
 
@@ -487,7 +490,7 @@ local function keep(F, hero, box, key, value)
   if not byBox then byBox = weakKeys(); F.store[hero] = byBox end
   local values = byBox[box]
   if not values then values = {}; byBox[box] = values end
-  if value == nil then values[key] = NIL else values[key] = value end
+  if value == nil or isNilSentinel(value) then values[key] = NIL else values[key] = value end
 end
 
 -- Moves the world's per-seat values from F.owner to `to`. Call with the

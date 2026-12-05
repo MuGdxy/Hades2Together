@@ -3250,6 +3250,85 @@ class TestInputControlNotifications(unittest.TestCase):
         self.assertEqual(out.adjust_volume("normal"), 1.0)
         self.assertIsNone(out.adjust_volume("invalid_spec"))
 
+    def test_sensevoice_defaults_zh_and_filters_silent_hallucination(self) -> None:
+        import struct
+        import voice_io
+
+        asr = voice_io.SenseVoiceOfflineASR(model="m.onnx", tokens="tokens.txt")
+        self.assertEqual(asr.language, "zh")
+
+        class _FakeResult:
+            text = "Yeah."
+
+        class _FakeStream:
+            result = _FakeResult()
+
+            def accept_waveform(self, _sr: int, _samples: list[float]) -> None:
+                pass
+
+        class _FakeRec:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def create_stream(self) -> _FakeStream:
+                return _FakeStream()
+
+            def decode_stream(self, _s: _FakeStream) -> None:
+                self.calls += 1
+
+        rec = _FakeRec()
+        stream = voice_io._SenseVoiceStream(rec)
+        # Silent / floor-noise PTT tap must NOT invoke SenseVoice or return "Yeah."
+        stream.accept_pcm16(b"\x00\x00" * 1600, 16000)
+        self.assertEqual(stream.finalize(), "")
+        self.assertEqual(rec.calls, 0)
+
+        # Loud speech signal passes energy floor and decodes normally
+        loud_pcm = struct.pack("<1600h", *([6000, -6000] * 800))
+        stream2 = voice_io._SenseVoiceStream(rec)
+        stream2.accept_pcm16(loud_pcm, 16000)
+        self.assertEqual(stream2.finalize(), "Yeah.")
+        self.assertEqual(rec.calls, 1)
+
+    def test_hub_intent_stay_executes_fresh_interact_and_clears_stale_interact(self) -> None:
+        view = {
+            "room": {"name": "Hub_PreRun", "inst": 1, "hubLocal": True},
+            "hero": {"seat": 1, "x": 100.0, "y": 100.0, "hp": 30, "maxHp": 30, "alive": True},
+            "allInteractables": [
+                {
+                    "id": 589766,
+                    "kind": "facility",
+                    "type": "MetaUpgradeScreen",
+                    "displayName": "阿卡那祭坛",
+                    "x": 160.0,
+                    "y": 100.0,
+                    "useX": 160.0,
+                    "useY": 100.0,
+                    "dist": 60.0,
+                    "interactDistance": 220.0,
+                    "interactable": True,
+                }
+            ],
+            "modals": {},
+        }
+        ms = dual.MotorState()
+        fresh_plan = {
+            "hubIntent": {"mode": "stay"},
+            "interact": {"targetId": 589766, "targetKind": "facility", "room": "Hub_PreRun", "authorizedAt": time.time()},
+        }
+        step = dual._compute_hub_intent_step(view, fresh_plan, ms, now=10.0, hub_cfg=dual.HubAutonomyConfig())
+        self.assertEqual(step["type"], "pad")
+        self.assertEqual(step["buttons"], cli.BUTTON_BITS["use"])
+        self.assertTrue(step.get("_hubIntentDone"))
+
+        stale_plan = {
+            "hubIntent": {"mode": "stay"},
+            "interact": {"targetId": 589766, "targetKind": "facility", "room": "Hub_PreRun", "authorizedAt": time.time() - 30.0},
+        }
+        step_stale = dual._compute_hub_intent_step(view, stale_plan, ms, now=12.0, hub_cfg=dual.HubAutonomyConfig())
+        self.assertEqual(step_stale["type"], "stop")
+        self.assertTrue(step_stale.get("_clearStaleInteract"))
+
 
 if __name__ == "__main__":
     unittest.main()

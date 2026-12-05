@@ -1584,5 +1584,57 @@ test("24. D125 configurable scatterConeDeg (default 160) & rotation-invariant sc
     "SeatNavResolveOverlap seats do not align robotically identically")
 end)
 
+test("25. SeatWorldMove fans teammates into forward 160-deg cone along entrance direction & seat_fields NIL survives hot-reload", function()
+  local Aim = import("hack/aim.lua")
+  -- 1. SeatWorldMove passes entrance heading + 160-deg cone to SeatNavScatter so door entry fans forward
+  local env = makeMockEnv({
+    seats = 2,
+    locations = { [101] = { X = 0, Y = 0 }, [102] = { X = 0, Y = 0 }, [500] = { X = 200, Y = 0 } },
+    isBlocked = TERRAINS.open.isBlocked,
+  })
+  local sctx = SeatContext.new("on")
+  sctx.installed = true
+  sctx.run = env.g.CurrentRun
+  sctx.stock = env.g.CurrentRun.Hero
+  sctx.stockSeat = 1
+  sctx.seats = env.seatHeroes
+  sctx.seatOf = {}
+  sctx.online = { [1] = true, [2] = true }
+  for seat, h in pairs(env.seatHeroes) do sctx.seatOf[h] = seat end
+  env.game.seatContext = sctx
+  function env.game:SeatBlockInAll() return true end
+  function env.game:SeatBlockEntryName() return "StartRoomPresentation" end
+  local capturedOpts = nil
+  local origScatter = env.game.SeatNavScatter
+  env.game.SeatNavScatter = function(self, anchor, actors, opts)
+    capturedOpts = opts
+    return origScatter(self, anchor, actors, opts)
+  end
+  env.game:SeatWorldMove(env.g.MoveHeroToRoomPosition, { DestinationId = 500, SkipInputBlock = true })
+  ok(capturedOpts ~= nil, "SeatWorldMove invoked SeatNavScatter")
+  eq(capturedOpts.coneAngleDeg, NavScatter.DEFAULT_CONE_DEG, "SeatWorldMove uses forward 160-deg fan cone")
+  ok(capturedOpts.desiredAngle ~= nil and Aim.diff(capturedOpts.desiredAngle, 0) < 1.0,
+    "SeatWorldMove derives entrance heading from hero -> DestinationId: " .. tostring(capturedOpts.desiredAngle))
+  local p2 = env.locations[102]
+  local dx2, dy2 = p2.X - 200, p2.Y
+  local r2 = math.sqrt(dx2 * dx2 + dy2 * dy2)
+  ok(r2 >= 80, "seat 2 fanned out from HeroEndPoint: r=" .. tostring(r2))
+  ok(dx2 / r2 >= math.cos(math.rad(85)), ("seat 2 landed in forward fan cone (cos=%.3f)"):format(dx2 / r2))
+
+  -- 2. seat_fields.lua NIL sentinel survives hot-reload (never leaks a table into MapState.AttachedStormProjectileId)
+  local Fields1 = assert(loadfile("src/hack/seat_fields.lua", "t", _G))()
+  local Fields2 = assert(loadfile("src/hack/seat_fields.lua", "t", _G))()
+  local F = Fields1.new()
+  local h1, h2 = { ObjectId = 101 }, { ObjectId = 102 }
+  local run = { Hero = h1 }
+  local g = { CurrentRun = run, MapState = {}, SessionMapState = {}, SessionState = {} }
+  -- Seat 1 -> Seat 2 stores seat 1's nil AttachedStormProjectileId using Fields1's NIL sentinel
+  Fields1.switch(F, g, run, h2)
+  run.Hero = h2
+  -- Simulate hot-reload: Fields2 has a fresh local NIL table, switch back to seat 1
+  Fields2.switch(F, g, run, h1)
+  eq(g.MapState.AttachedStormProjectileId, nil, "reloaded Fields2 restores nil (not old NIL table) to MapState.AttachedStormProjectileId")
+end)
+
 print(("nav_scatter: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

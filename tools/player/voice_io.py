@@ -1072,9 +1072,17 @@ class SherpaOnnxStreamingASR(StreamingASRBackend):
 
 
 class _SenseVoiceStream(StreamingASRStream):
-    def __init__(self, recognizer: Any, enable_window_partial: bool = True):
+    def __init__(
+        self,
+        recognizer: Any,
+        enable_window_partial: bool = True,
+        min_speech_rms_db: float = -42.0,
+        min_speech_peak_db: float = -30.0,
+    ):
         self._rec = recognizer
         self._enable_window_partial = enable_window_partial
+        self._min_speech_rms_db = float(min_speech_rms_db)
+        self._min_speech_peak_db = float(min_speech_peak_db)
         self._chunks: list[bytes] = []
         self._sr: int = 16000
         self._last_decoded_bytes: int = 0
@@ -1088,6 +1096,12 @@ class _SenseVoiceStream(StreamingASRStream):
     def _run_offline(self) -> str:
         pcm = b"".join(self._chunks)
         if len(pcm) < 320:
+            return ""
+        # Guard against SenseVoice hallucinating "Yeah." on silent/floor-noise PTT taps.
+        rms_db, peak_db = pcm16_levels_db(pcm)
+        if rms_db < self._min_speech_rms_db and peak_db < self._min_speech_peak_db:
+            self._last_decoded_bytes = len(pcm)
+            self._last_text = ""
             return ""
         samples = pcm16_bytes_to_float32_list(pcm)
         stream = self._rec.create_stream()
@@ -1119,19 +1133,24 @@ class SenseVoiceOfflineASR(StreamingASRBackend):
         self,
         model: str | Path,
         tokens: str | Path,
-        language: str = "auto",
+        language: str | None = None,
         use_itn: bool = True,
         num_threads: int = 2,
         provider: str = "cpu",
         enable_window_partial: bool = True,
+        min_speech_rms_db: float = -42.0,
+        min_speech_peak_db: float = -30.0,
     ):
         self.model = str(model)
         self.tokens = str(tokens)
-        self.language = language
+        raw_lang = language if language is not None else os.environ.get("H2T_ASR_LANGUAGE", "zh")
+        self.language = str(raw_lang or "zh").strip() or "zh"
         self.use_itn = use_itn
         self.num_threads = num_threads
         self.provider = provider
         self.enable_window_partial = enable_window_partial
+        self.min_speech_rms_db = float(min_speech_rms_db)
+        self.min_speech_peak_db = float(min_speech_peak_db)
         self._recognizer: Any = None
 
     def _ensure_recognizer(self) -> Any:
@@ -1157,7 +1176,12 @@ class SenseVoiceOfflineASR(StreamingASRBackend):
         return Path(self.model).is_file() and Path(self.tokens).is_file()
 
     def create_stream(self) -> StreamingASRStream:
-        return _SenseVoiceStream(self._ensure_recognizer(), enable_window_partial=self.enable_window_partial)
+        return _SenseVoiceStream(
+            self._ensure_recognizer(),
+            enable_window_partial=self.enable_window_partial,
+            min_speech_rms_db=self.min_speech_rms_db,
+            min_speech_peak_db=self.min_speech_peak_db,
+        )
 
 
 def _candidate_model_subdirs(root_dir: str | Path) -> list[Path]:

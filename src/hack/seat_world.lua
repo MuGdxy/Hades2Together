@@ -53,7 +53,9 @@
 -- A seat's own copy (the fan-out of a primitive, a per-seat mover) never
 -- fans out or widens again.
 
+local Aim = import("hack/aim.lua")
 local Hooks = import("hack/hooks.lua")
+local NavScatter = import("authority/nav_scatter.lua")
 local SeatContext = import("hack/seat_context.lua")
 local SeatNav = import("hack/seat_nav.lua")
 local Session = import("protocol/session.lua")
@@ -335,17 +337,36 @@ function Game:SeatWorldMove(nextFn, args, ...)
       fixed = false,
     }
   end
+  local heroX, heroY = self:location(hero.ObjectId)
+  local entranceAngle = finite(args.Angle) and (args.Angle % 360) or nil
+  if entranceAngle == nil and hasDestLoc and finite(heroX) and finite(heroY) then
+    local edx, edy = ax - heroX, ay - heroY
+    if edx * edx + edy * edy > 4 then
+      entranceAngle = Aim.angle(edx, edy)
+    end
+  end
+  if entranceAngle == nil then
+    entranceAngle = Aim.facing(g, hero.ObjectId)
+  end
+
   local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
   local moveNavFn = self.SeatNavMove or SeatNav.methods.SeatNavMove
   local solved, _, domain = scatterFn(self, anchorSpec, otherActors, {
     fixedPoints = { { id = hero.ObjectId, x = hasDestLoc and ax or 0, y = hasDestLoc and ay or 0 } },
     minSep = 112,
+    coneAngleDeg = NavScatter.DEFAULT_CONE_DEG,
+    desiredAngle = entranceAngle,
   })
 
   for k, other in ipairs(others) do
     local pt = solved and solved[k]
     local goalX = (hasDestLoc and pt and finite(pt.x)) and pt.x or nil
     local goalY = (hasDestLoc and pt and finite(pt.y)) and pt.y or nil
+    local seatFinalAngle = args.Angle
+    if seatFinalAngle == nil and args.AngleTowardId == nil and entranceAngle ~= nil then
+      seatFinalAngle = NavScatter.jitterHeadingAngle(
+        entranceAngle, NavScatter.DEFAULT_HEADING_JITTER_DEG, 0, 0, other.seat or other.hero.ObjectId or k)
+    end
     local ok, err = pcall(SeatContext.scoped, s, run, other.hero, g.thread, asFan, st, function()
       moveNavFn(self, other.seat, goalX, goalY, {
         domain = hasDestLoc and domain or nil,
@@ -354,7 +375,7 @@ function Game:SeatWorldMove(nextFn, args, ...)
         unitId = other.hero.ObjectId,
         fallbackDestinationId = args.DestinationId,
         fallbackTeleport = args.DisableCollision ~= true,
-        finalAngle = args.Angle,
+        finalAngle = seatFinalAngle,
         faceTargetId = args.AngleTowardId,
       })
     end)
