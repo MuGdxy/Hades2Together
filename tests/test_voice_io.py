@@ -143,6 +143,7 @@ class TestStreamingVoiceInput(unittest.TestCase):
             pre_roll_ms=200,
             partial_interval_ms=250,
             trigger_mode="ptt",
+            min_ptt_sec=0.0,
         )
         starts: list[dict[str, Any]] = []
         finals: list[tuple[str, dict[str, Any]]] = []
@@ -318,6 +319,7 @@ class TestStreamingVoiceInput(unittest.TestCase):
                 hangover_ms=150,
                 trigger_mode="both",
                 echo_suppression="block",
+                min_ptt_sec=0.0,
             )
             vin = voice_io.StreamingVoiceInput(config=cfg, asr_backend=asr, voice_output=out)
 

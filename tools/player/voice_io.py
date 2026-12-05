@@ -33,6 +33,7 @@ from __future__ import annotations
 import abc
 import asyncio
 import ctypes
+import inspect
 import io
 import math
 import os
@@ -43,6 +44,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 import wave
 from collections import deque
@@ -1288,6 +1290,27 @@ class LiveAudioTransport(abc.ABC):
 # --------------------------------------------------- Streaming Voice Input --
 
 
+_NOISE_EN_WORDS: frozenset[str] = frozenset({"the", "and", "but", "for", "you", "hmm", "umm", "huh"})
+
+
+def clean_asr_transcript(text: str) -> str:
+    """Filter empty/punctuation-only/short non-CJK noise while preserving all CJK commands."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    core = "".join(ch for ch in raw if unicodedata.category(ch)[0] not in ("P", "Z", "S", "C"))
+    if not core:
+        return ""
+    has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in core)
+    if has_cjk:
+        return raw
+    if len(core) <= 2:
+        return ""
+    if core.lower() in _NOISE_EN_WORDS:
+        return ""
+    return raw
+
+
 @dataclass
 class VoiceInputConfig:
     sample_rate: int = 16000
@@ -1298,8 +1321,9 @@ class VoiceInputConfig:
     partial_interval_ms: int = 250
     min_partial_chars: int = 2
     min_utterance_ms: int = 150
+    min_ptt_sec: float = 0.25
     max_utterance_sec: float = 15.0
-    trigger_mode: Literal["ptt", "vad", "both"] = "both"
+    trigger_mode: Literal["ptt", "vad", "both"] = "ptt"
     ptt_key: str | None = None
     ptt_keys: tuple[str, ...] = ("V", "F13")
     ptt_gamepad_buttons: tuple[str, ...] = ("R3", "DPAD_DOWN")
@@ -1399,6 +1423,7 @@ class StreamingVoiceInput:
         # Active utterance state
         self._active: bool = False
         self._started_by_ptt: bool = False
+        self._ptt_started_at: float = 0.0
         self._utterance_id: str = ""
         self._speech_start_emitted: bool = False
         self._pending_vad_chunks: list[bytes] = []
@@ -1459,6 +1484,7 @@ class StreamingVoiceInput:
         events: list[VoiceUtteranceEvent] = []
         self._active = True
         self._started_by_ptt = trigger_source == "ptt"
+        self._ptt_started_at = ts if self._started_by_ptt else 0.0
         self._utterance_id = f"utt_{int(ts * 1000)}_{uuid.uuid4().hex[:6]}"
         self._speech_start_emitted = False
         self._silent_tail_ms = 0.0
@@ -1494,7 +1520,7 @@ class StreamingVoiceInput:
         if not force and self._elapsed_since_partial_ms < self.cfg.partial_interval_ms:
             return None
         self._elapsed_since_partial_ms = 0.0
-        text = self._stream.decode_partial().strip()
+        text = clean_asr_transcript(self._stream.decode_partial())
         if len(text) < self.cfg.min_partial_chars:
             return None
         norm = normalize_transcript_for_dedup(text)
@@ -1528,6 +1554,7 @@ class StreamingVoiceInput:
         rms_db, peak_db = pcm16_levels_db(pcm)
         peak_db = max(peak_db, self._active_peak_db)
         trigger_source = "ptt" if self._started_by_ptt else "vad"
+        ptt_hold_sec = max(0.0, ts - self._ptt_started_at) if self._started_by_ptt else duration_sec
         utterance_id = self._utterance_id
         pre_roll_bytes = self._active_pre_roll_bytes
         last_partial_norm = self._last_partial_norm
@@ -1536,6 +1563,7 @@ class StreamingVoiceInput:
         # Reset active state before invoking user callback
         self._active = False
         self._started_by_ptt = False
+        self._ptt_started_at = 0.0
         self._utterance_id = ""
         self._speech_start_emitted = False
         self._active_chunks = []
@@ -1548,10 +1576,14 @@ class StreamingVoiceInput:
         self._partial_seq = 0
         self._stream = None
 
+        if trigger_source == "ptt" and self.cfg.min_ptt_sec > 0.0 and ptt_hold_sec < self.cfg.min_ptt_sec:
+            return None
         if duration_sec * 1000.0 < self.cfg.min_utterance_ms and trigger_source != "ptt":
             return None
 
-        final_text = stream.finalize().strip() if stream is not None else ""
+        final_text = clean_asr_transcript(stream.finalize()) if stream is not None else ""
+        if not final_text:
+            return None
         final_norm = normalize_transcript_for_dedup(final_text)
         duplicate_of_partial = bool(last_partial_norm and final_norm and final_norm == last_partial_norm)
 
@@ -1681,6 +1713,7 @@ class StreamingVoiceInput:
         if allow_ptt and ptt_down and not self._started_by_ptt:
             # User grabbed PTT mid-VAD utterance -> promote to PTT control
             self._started_by_ptt = True
+            self._ptt_started_at = now
 
         # Check PTT release -> immediate finalize
         if self._started_by_ptt and not ptt_down:
@@ -2163,10 +2196,41 @@ class Qwen3TTSBackend(TTSBackend):
             "device_map": self.device,
             "dtype": torch_dtype,
         }
-        if self.attn_implementation:
-            kwargs["attn_implementation"] = self.attn_implementation
-        self._model = Qwen3TTSModel.from_pretrained(self.model_id, **kwargs)
+        attn_impl = self.attn_implementation or "sdpa"
+        if attn_impl:
+            kwargs["attn_implementation"] = attn_impl
+        try:
+            self._model = Qwen3TTSModel.from_pretrained(self.model_id, **kwargs)
+        except (TypeError, ValueError):
+            kwargs.pop("attn_implementation", None)
+            self._model = Qwen3TTSModel.from_pretrained(self.model_id, **kwargs)
         return self._model
+
+    @staticmethod
+    def compute_max_new_tokens(text: str) -> int:
+        """Compute bounded Qwen3-TTS token cap from text length (~14 tok/char, [96, 256])."""
+        compact_len = len("".join(str(text or "").split()))
+        return max(96, min(256, compact_len * 14))
+
+    @staticmethod
+    def _call_generate_compat(gen_fn: Any, base_kwargs: dict[str, Any], text: str) -> Any:
+        extra_kwargs: dict[str, Any] = {}
+        try:
+            sig = inspect.signature(gen_fn)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if "max_new_tokens" in params or has_var_kw:
+                extra_kwargs["max_new_tokens"] = Qwen3TTSBackend.compute_max_new_tokens(text)
+            if "non_streaming_mode" in params:
+                extra_kwargs["non_streaming_mode"] = True
+        except (TypeError, ValueError):
+            pass
+        if extra_kwargs:
+            try:
+                return gen_fn(**base_kwargs, **extra_kwargs)
+            except TypeError:
+                pass
+        return gen_fn(**base_kwargs)
 
     def synthesize(self, text: str, profile: VoiceProfile) -> SynthesizedAudio:
         import torch  # type: ignore[import-not-found]
@@ -2180,18 +2244,26 @@ class Qwen3TTSBackend(TTSBackend):
         t0 = time.perf_counter()
         if self.mode == "voice_design":
             instruct = profile.qwen3_voice_instruct or "甜美元气的中文二次元猫娘少女声线"
-            wavs, sr = model.generate_voice_design(
-                text=text,
-                language=profile.qwen3_language or "Chinese",
-                instruct=instruct,
+            wavs, sr = self._call_generate_compat(
+                model.generate_voice_design,
+                {
+                    "text": text,
+                    "language": profile.qwen3_language or "Chinese",
+                    "instruct": instruct,
+                },
+                text,
             )
         else:
             speaker = profile.qwen3_speaker or "Vivian"
-            wavs, sr = model.generate_custom_voice(
-                text=text,
-                language=profile.qwen3_language or "Chinese",
-                speaker=speaker,
-                instruct=profile.qwen3_voice_instruct or "",
+            wavs, sr = self._call_generate_compat(
+                model.generate_custom_voice,
+                {
+                    "text": text,
+                    "language": profile.qwen3_language or "Chinese",
+                    "speaker": speaker,
+                    "instruct": profile.qwen3_voice_instruct or "",
+                },
+                text,
             )
         if use_cuda:
             torch.cuda.synchronize()
@@ -2647,6 +2719,13 @@ class VoiceOutput:
                 self._current_cancel.set()
                 self.player.stop()
                 self.interrupt_count += 1
+            elif int(priority) >= 2 and self._pending:
+                # High-priority user voice replies evict stale queued lower-priority lines
+                kept = deque(item for item in self._pending if item.priority >= int(priority))
+                dropped = len(self._pending) - len(kept)
+                if dropped > 0:
+                    self._pending = kept
+                    self.dropped_backlog_count += dropped
 
             # Latest-priority anti-backlog: keep queue bounded to max_pending
             while len(self._pending) >= self.max_pending:

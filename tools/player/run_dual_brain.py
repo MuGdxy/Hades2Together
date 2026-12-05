@@ -87,7 +87,7 @@ TRIGGER_PRIORITY: dict[str, int] = {
     "dialogue_open": 92,
     "door_choice": 90,
     "arrived_interact": 88,
-    "urgent_voice": 85,
+    "urgent_voice": 97,
     "ally_down": 82,
     "low_hp": 78,
     "banner_hud": 74,
@@ -141,17 +141,29 @@ def resolve_slow_model_for_trigger(
 ) -> str:
     """Dynamic thinking-tier routing via warm ACP `session/set_model` (~1ms).
 
-    Uses `gemini-4-neon-low` for routine/time-critical turns (`arrived_interact`,
-    standard 3-choose-1 `boon_modal`, `reward_ready`, `erebus_enter`, `hub_prerun`,
-    `game_event`, combat tempo) so both seats finish picking boons in ~6-8s and
-    join combat side-by-side. Escalates to `medium` / `high` (`base_model`) for
-    heavy multi-item shop tradeoffs, branching dialogues, or multi-door routing.
+    Routes real-time conversational `urgent_voice` / `voice_command` (when no
+    complex modal is open) to `FAST_MODEL_DEFAULT` (`gemini-4-hydrogen-low`)
+    for ~1.2-1.8s replies; uses `gemini-4-neon-low` for routine turns and
+    escalates to `medium` / `high` (`base_model`) for multi-item shops,
+    branching dialogues, or multi-door routing.
     """
     base = (base_model or SLOW_MODEL_DEFAULT).strip()
     if not base.startswith("gemini-4-neon"):
         return base
     v = view if isinstance(view, dict) else {}
     trig = str(trigger or "").strip().lower()
+    modals = v.get("modals") if isinstance(v.get("modals"), dict) else {}
+    has_complex_modal = bool(
+        (isinstance(modals.get("boon"), dict) and modals["boon"].get("options"))
+        or modals.get("shop")
+        or (
+            isinstance(modals.get("dialogue"), dict)
+            and isinstance((modals["dialogue"].get("data") or {}).get("choices") or (modals["dialogue"].get("data") or {}).get("ch"), list)
+            and len((modals["dialogue"].get("data") or {}).get("choices") or (modals["dialogue"].get("data") or {}).get("ch") or []) >= 2
+        )
+    )
+    if trig in ("urgent_voice", "voice_command") and not has_complex_modal:
+        return FAST_MODEL_DEFAULT
     if trig == "shop_modal":
         shop_items = [s for s in (v.get("shopItems") or []) if isinstance(s, dict) and s.get("interactable", True)]
         return base if len(shop_items) >= 2 else SLOW_MODEL_MEDIUM
@@ -1800,6 +1812,7 @@ class DualBrainRunner:
         voice_playback: str | None = None,
         voice_tts: str | None = None,
         voice_asr: str | None = None,
+        voice_trigger: str | None = None,
         voice_dirs: list[str] | tuple[str, ...] | None = None,
         party_voice_url: str | None = None,
         party_voice_log: str | Path | None = None,
@@ -1933,6 +1946,9 @@ class DualBrainRunner:
         raw_asr = voice_asr if voice_asr is not None else os.environ.get("H2T_VOICE_ASR", "auto")
         self.voice_asr_mode: str = str(raw_asr or "auto").strip().lower()
         self.voice_asr_resolved: str = "off" if (not enable_voice or self.voice_asr_mode == "off") else self.voice_asr_mode
+        raw_trig = voice_trigger if voice_trigger is not None else os.environ.get("H2T_VOICE_TRIGGER", "ptt")
+        norm_trig = str(raw_trig or "ptt").strip().lower()
+        self.voice_trigger_mode: str = norm_trig if norm_trig in ("ptt", "vad", "both") else "ptt"
         self.party_voice_url: str | None = party_voice_url or os.environ.get("H2T_PARTY_VOICE_URL") or None
         self.party_voice_log: Path | None = (
             Path(party_voice_log)
@@ -2106,6 +2122,7 @@ class DualBrainRunner:
                 self._last_party_reply_to = None
                 self._last_party_depth = 0
 
+        prio = 2 if trigger in ("urgent_voice", "voice_command", "session_greet") else 1
         if self.party_voice_bus is not None:
             try:
                 msg = self.party_voice_bus.agent_say(
@@ -2113,6 +2130,7 @@ class DualBrainRunner:
                     speech,
                     reply_to=reply_to,
                     depth=depth,
+                    tts_priority=prio,
                 )
                 if msg is not None:
                     self.stats["partyVoiceSent"] = int(self.party_voice_bus.stats.get("finals_sent", 0))
@@ -2160,6 +2178,11 @@ class DualBrainRunner:
             priority="urgent" if is_urgent else "normal",
         )
         trig = "urgent_voice" if notice.addressed else "voice_command"
+        if trig == "urgent_voice" and self.voice_output is not None:
+            try:
+                self.voice_output.interrupt(reason="user_voice")
+            except Exception:
+                pass
         self._log(f"PartyVoice RX seat={m.seat} {m.sender_name} (addressed={notice.addressed}): {m.text}")
         self._trigger_slow(trig)
         return None
@@ -2172,12 +2195,29 @@ class DualBrainRunner:
             return
         now = time.monotonic()
         if kind == "user_voice_partial":
+            cleaned_p = voice_io.clean_asr_transcript(text)
+            if not cleaned_p:
+                return
             if (now - self._last_partial_steer_at) >= 0.45:
                 self._last_partial_steer_at = now
+                if self.voice_output is not None:
+                    try:
+                        self.voice_output.interrupt(reason="user_voice_partial")
+                    except Exception:
+                        pass
                 self._trigger_slow("urgent_voice")
         elif kind == "user_voice":
-            self._log(f'[ASR] heard: "{text}"')
-            self._show_thought(f"收到: {text}", stance="balanced", trigger="asr_heard", ttl=8.0, speak=False)
+            cleaned = voice_io.clean_asr_transcript(text)
+            if not cleaned:
+                self._log(f"[ASR] filtered noise/short fragment: {text!r}")
+                return
+            if self.voice_output is not None:
+                try:
+                    self.voice_output.interrupt(reason="user_voice")
+                except Exception:
+                    pass
+            self._log(f'[ASR] heard: "{cleaned}"')
+            self._show_thought(f"收到: {cleaned}", stance="balanced", trigger="asr_heard", ttl=8.0, speak=False)
             self.stats["voiceSegmentsSeen"] = int(self.stats.get("voiceSegmentsSeen", 0)) + 1
             if not payload.get("duplicate_of_partial"):
                 self._trigger_slow("urgent_voice")
@@ -2426,7 +2466,10 @@ class DualBrainRunner:
                         self.bb,
                         on_steer=self._on_voice_io_steer,
                         voice_output=out_for_bridge,
-                        input_config=voice_io.VoiceInputConfig(save_wav=False),
+                        input_config=voice_io.VoiceInputConfig(
+                            save_wav=False,
+                            trigger_mode=self.voice_trigger_mode,  # type: ignore[arg-type]
+                        ),
                         asr_backend=asr_obj,
                         ptt_monitor=self._injected_ptt_monitor,
                         on_ptt_change=self._on_ptt_change,
@@ -2442,7 +2485,8 @@ class DualBrainRunner:
             voice_ready = bool(self.voice_bridge is not None and can_listen)
             self._log(
                 f"VoiceInput status: ready={voice_ready} mics={len(mic_inputs)} "
-                f"asr={self.voice_asr_resolved} ptt=F13/V/R3/DPAD_DOWN reason={unavail_reason}"
+                f"asr={self.voice_asr_resolved} trigger={self.voice_trigger_mode} "
+                f"ptt=F13/V/R3/DPAD_DOWN reason={unavail_reason}"
             )
 
             if not voice_ready and self.voice_asr_mode != "off":
@@ -3715,6 +3759,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Streaming voice input ASR backend (default $H2T_VOICE_ASR or auto)",
     )
     parser.add_argument(
+        "--voice-trigger",
+        choices=("ptt", "vad", "both"),
+        default=os.environ.get("H2T_VOICE_TRIGGER", "ptt")
+        if os.environ.get("H2T_VOICE_TRIGGER") in ("ptt", "vad", "both")
+        else "ptt",
+        help="Voice input trigger mode (default $H2T_VOICE_TRIGGER or ptt)",
+    )
+    parser.add_argument(
         "--party-voice-url",
         default=os.environ.get("H2T_PARTY_VOICE_URL"),
         help="Optional authority authWeb URL (e.g. http://127.0.0.1:27781) for cross-machine partyVoice",
@@ -3832,6 +3884,7 @@ def main(argv: list[str] | None = None) -> int:
         voice_playback=args.voice_playback,
         voice_tts=args.voice_tts,
         voice_asr=args.voice_asr,
+        voice_trigger=args.voice_trigger,
         party_voice_url=args.party_voice_url,
         party_voice_log=args.party_voice_log,
         party_voice_rx=args.party_voice_rx,

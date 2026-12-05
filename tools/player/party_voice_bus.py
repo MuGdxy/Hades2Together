@@ -1390,6 +1390,7 @@ class PartyVoiceBus:
         source: str = "voice",
         reply_to: str | None = None,
         depth: int = 0,
+        tts_priority: int | None = None,
     ) -> PartyMessage | None:
         """Commit a chat line from a local seat: history, peers, Agents, local playback."""
         if source not in SOURCES:
@@ -1422,18 +1423,26 @@ class PartyVoiceBus:
             return None
         self._send(msg.to_event())
         self.stats["finals_sent"] += 1
-        self._after_final(msg)
+        self._after_final(msg, tts_priority=tts_priority)
         return msg
 
     def send_text(self, seat: int, text: str) -> PartyMessage | None:
         return self.publish_final(seat, None, text, source="text")
 
-    def agent_say(self, seat: int, text: str, *, reply_to: str | None = None, depth: int = 1) -> PartyMessage | None:
+    def agent_say(
+        self,
+        seat: int,
+        text: str,
+        *,
+        reply_to: str | None = None,
+        depth: int = 1,
+        tts_priority: int | None = None,
+    ) -> PartyMessage | None:
         with self._lock:
             part = self._local_part(seat)
             if part.kind != "agent":
                 raise ValueError(f"seat {seat} is not an Agent seat")
-        return self.publish_final(seat, None, text, source="agent", reply_to=reply_to, depth=depth)
+        return self.publish_final(seat, None, text, source="agent", reply_to=reply_to, depth=depth, tts_priority=tts_priority)
 
     # ----------------------------------------------------------- inbound --
 
@@ -1545,14 +1554,14 @@ class PartyVoiceBus:
             self._emit_caption(None, msg.seat)
         return True
 
-    def _after_final(self, msg: PartyMessage) -> None:
+    def _after_final(self, msg: PartyMessage, *, tts_priority: int | None = None) -> None:
         """Side effects of a recorded final: message hook, local playback, Agent push."""
         if self.on_message is not None:
             try:
                 self.on_message(msg)
             except Exception:
                 pass
-        self._maybe_speak(msg)
+        self._maybe_speak(msg, tts_priority=tts_priority)
         self._notify_agents(msg)
 
     def should_speak(self, msg: PartyMessage) -> bool:
@@ -1567,7 +1576,7 @@ class PartyVoiceBus:
             return msg.source == "agent"
         return True
 
-    def _maybe_speak(self, msg: PartyMessage) -> None:
+    def _maybe_speak(self, msg: PartyMessage, *, tts_priority: int | None = None) -> None:
         if not self.should_speak(msg):
             return
         with self._lock:
@@ -1596,7 +1605,8 @@ class PartyVoiceBus:
             "requestId": "",
         }
         if self.voice_output is not None:
-            entry["requestId"] = self.voice_output.speak(msg.text, seat=msg.seat)
+            prio = int(tts_priority) if tts_priority is not None else (2 if (msg.reply_to or msg.depth > 0) else 1)
+            entry["requestId"] = self.voice_output.speak(msg.text, seat=msg.seat, priority=prio)
         self.spoken.append(entry)
 
     def _apply_voice(self, voice: SeatVoice) -> None:
