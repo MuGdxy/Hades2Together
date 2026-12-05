@@ -4159,6 +4159,293 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
         Gate.uninstall(gateR162, gR162)
       end
     end
+
+    -- (ab) Round 18 R17-1: CutscenePlay.cancel(st, g, "done") when authority confirms "done"
+    -- while local Hub presentation is still waiting MUST record handled[55]="done" and
+    -- hubPlayedLoads[42].status="done" so re-feeding cached cut 55 ("done") on load 43 never
+    -- cancels load 43's unbound retail_hub task or pollutes hubPlayedLoads[43]!
+    for _, spec in ipairs({
+      { op = "hub_respawn", fn = "StartDeathLoopPresentation", kind = "HubRespawn" },
+      { op = "hub_post_credits", fn = "HubPostCreditsStartPresentation", kind = "HubPostCredits" },
+    }) do
+      local timed = {}
+      local startsOnLoad = {}
+      local doneReportsFor = {}
+      local auth = Cutscene.new()
+      auth.serial = 54 -- yields 55, then 56
+      local now = 30.0
+      local gR171 = {
+        _eventListeners = {},
+        CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+        CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+        HubRoomData = {
+          Hub_Main = {
+            OnLoadEvents = {
+              { FunctionName = "StartDeathLoop", Args = { PresentationFunctionName = "HubPostCreditsStartPresentation", PresentationFunctionArgs = {} } },
+            },
+          },
+        },
+        SessionState = { MapLoads = 42 },
+        AudioState = {},
+        ScreenAnchors = {},
+      }
+      gR171.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+      gR171.wait = function(dur, tag)
+        timed[#timed + 1] = { co = assert(coroutine.running()), tag = tag or "Untagged" }
+        coroutine.yield()
+      end
+      gR171.waitUnmodified = gR171.wait
+      gR171.waitUntil = function(ev, tag)
+        local list = gR171._eventListeners[ev]
+        if not list then list = {}; gR171._eventListeners[ev] = list end
+        list[#list + 1] = { Event = ev, Thread = assert(coroutine.running()), Tag = tag or "Untagged" }
+        coroutine.yield()
+      end
+      gR171.killTaggedThreads = function(tag)
+        for i = #timed, 1, -1 do if timed[i].tag == tag then table.remove(timed, i) end end
+      end
+      gR171.killWaitUntilThreads = function(ev) gR171._eventListeners[ev] = nil end
+      gR171.notifyExistingWaiters = function(ev)
+        local list = gR171._eventListeners[ev]
+        gR171._eventListeners[ev] = nil
+        for _, entry in ipairs(list or {}) do
+          if coroutine.status(entry.Thread) == "suspended" then assert(coroutine.resume(entry.Thread)) end
+        end
+      end
+      gR171.IdExists = function() return false end
+      for _, noopFn in ipairs({ "SetCameraClamp", "FadeIn", "AdjustColorGrading",
+        "AdjustFullscreenBloom", "SetColor", "SetAlpha", "SetAnimation", "PanCamera", "LockCamera" }) do
+        gR171[noopFn] = function() end
+      end
+      local body = function()
+        local ld = gR171.SessionState.MapLoads
+        startsOnLoad[ld] = (startsOnLoad[ld] or 0) + 1
+        gR171.wait(0.2)
+      end
+      gR171.StartDeathLoopPresentation = body
+      gR171.HubPostCreditsStartPresentation = body
+
+      local sendCut = function(id, op)
+        if op == "done" then doneReportsFor[id] = (doneReportsFor[id] or 0) + 1 end
+        if auth.active and auth.id == id then Cutscene.report(auth, 1, op, now) end
+      end
+
+      local gateR171 = Gate.new()
+      Gate.install(gateR171, gR171, "load")
+      Gate.setMode(gateR171, gR171, "local")
+      local cpR171 = CutscenePlay.new()
+      CutscenePlay.attach(gateR171, gR171, cpR171)
+
+      -- 1. Load 42 / inst 101 / cut 55 starts and suspends in wait(0.2).
+      local id55 = Cutscene.start(auth, spec.kind, { 1, 2 }, now, 60, 101, { op = spec.op, load = 42, allowSkip = true })
+      eq(id55, 55)
+      CutscenePlay.update(cpR171, gR171, Cutscene.wire(auth, now), 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+      eq(startsOnLoad[42], 1)
+      ok(cpR171.active ~= nil and cpR171.active.id == 55)
+
+      -- 2. Authority confirms "done" for seat 1 BEFORE local wait finishes (e.g. CutsceneView.reportDone).
+      Cutscene.report(auth, 1, "done", now)
+      local cachedDone55 = Cutscene.wire(auth, now)
+      eq(cachedDone55.states[1], "done")
+      CutscenePlay.update(cpR171, gR171, cachedDone55, 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+      eq(cpR171.handled[55], "done", "R17-1 (" .. spec.op .. "): cancel('done') recorded handled[55]='done'")
+      ok(type(cpR171.hubPlayedLoads[42]) == "table" and cpR171.hubPlayedLoads[42].status == "done",
+        "R17-1 (" .. spec.op .. "): hubPlayedLoads[42].status == 'done' (not 'cancelled')")
+
+      -- 3. MapLoads advances to 43 -> retail StartDeathLoop starts unbound task (id==nil, localLoad==43)!
+      gR171.SessionState.MapLoads = 43
+      gR171.thread(function() gR171[spec.fn](gR171.CurrentRun, {}) end)
+      eq(startsOnLoad[43], 1)
+      local active43 = cpR171.active
+      ok(active43 ~= nil and active43.id == nil and active43.localLoad == 43)
+
+      -- 4. Cached stale cut 55 ("done") is re-fed -> MUST NOT cancel active43 or pollute hubPlayedLoads[43]!
+      CutscenePlay.update(cpR171, gR171, cachedDone55, 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+      eq(cpR171.active, active43, "R17-1 (" .. spec.op .. "): stale cut 55 ('done') did NOT cancel load 43 unbound retail_hub")
+      eq(active43.cancelled, false)
+      eq(cpR171.hubPlayedLoads[43], nil, "R17-1 (" .. spec.op .. "): hubPlayedLoads[43] remains nil")
+
+      -- 5. Release cut 55, open load 43 / inst 102 / cut 56 -> binds cleanly to active43!
+      now = 31.0
+      Cutscene.report(auth, 2, "done", now)
+      CutscenePlay.update(cpR171, gR171, nil, 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+      local id56 = Cutscene.start(auth, spec.kind, { 1, 2 }, now, 60, 102, { op = spec.op, load = 43, allowSkip = true })
+      eq(id56, 56)
+      CutscenePlay.update(cpR171, gR171, Cutscene.wire(auth, now), 1, sendCut, 102, { localMode = true, hubMode = "local", loading = false })
+      eq(cpR171.active, active43)
+      eq(active43.id, 56)
+      eq(startsOnLoad[43], 1, "R17-1 (" .. spec.op .. "): load 43 started strictly once")
+      eq(doneReportsFor[56] or 0, 0, "R17-1 (" .. spec.op .. "): 0 done reports for 56 before finish")
+
+      local item43 = table.remove(timed, 1)
+      assert(item43 and coroutine.resume(item43.co))
+      eq(doneReportsFor[56], 1, "R17-1 (" .. spec.op .. "): 1 done report for 56 after finish")
+      eq(cpR171.handled[55], "done", "R17-1 (" .. spec.op .. "): handled[55] preserved as 'done'")
+      eq(cpR171.handled[56], "done")
+      Cutscene.report(auth, 2, "done", now + 1)
+      eq(auth.active, false)
+      eq(auth.reason, "all_done", "R17-1 (" .. spec.op .. "): authority barrier reached all_done")
+      Gate.uninstall(gateR171, gR171)
+    end
+
+    -- (ac) Round 18 R17-2: Advancing MapLoads 42 -> 43 WITHOUT KillNonPersistentThreads MUST NOT
+    -- wake load 42's stale outer StartDeathLoop (which would register ReattachCameraOnInput and
+    -- prematurely unlock load 43's Rush.DeathLoopStart while cut 56 is still active!).
+    for _, spec in ipairs({
+      { op = "hub_respawn", fn = "StartDeathLoopPresentation", kind = "HubRespawn" },
+      { op = "hub_post_credits", fn = "HubPostCreditsStartPresentation", kind = "HubPostCredits" },
+    }) do
+      for _, order in ipairs({ "retail_first", "cue_first" }) do
+        local timed = {}
+        local doneReportsFor = {}
+        local combatLocks = {
+          Rush = {},
+          Attack2 = { OtherLock = true },
+        }
+        local oldOuterReturned, oldOuterUnlocked = false, false
+        local newOuterWaitingInput, newOuterReturned = false, false
+        local auth = Cutscene.new()
+        auth.serial = 54 -- yields 55 (load 42) then 56 (load 43)
+        local now = 40.0
+
+        local gR172 = {
+          _eventListeners = {},
+          CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+          CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+          HubRoomData = {
+            Hub_Main = {
+              OnLoadEvents = {
+                { FunctionName = "StartDeathLoop", Args = { PresentationFunctionName = "HubPostCreditsStartPresentation", PresentationFunctionArgs = {} } },
+              },
+            },
+          },
+          SessionState = { MapLoads = 42 },
+          AudioState = {},
+          ScreenAnchors = {},
+        }
+        gR172.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+        gR172.wait = function(dur, tag)
+          timed[#timed + 1] = { co = assert(coroutine.running()), tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR172.waitUnmodified = gR172.wait
+        gR172.waitUntil = function(ev, tag)
+          local list = gR172._eventListeners[ev]
+          if not list then list = {}; gR172._eventListeners[ev] = list end
+          list[#list + 1] = { Event = ev, Thread = assert(coroutine.running()), Tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR172.killTaggedThreads = function(tag)
+          for i = #timed, 1, -1 do if timed[i].tag == tag then table.remove(timed, i) end end
+        end
+        gR172.killWaitUntilThreads = function(ev) gR172._eventListeners[ev] = nil end
+        gR172.notifyExistingWaiters = function(ev)
+          local list = gR172._eventListeners[ev]
+          gR172._eventListeners[ev] = nil
+          for _, entry in ipairs(list or {}) do
+            if coroutine.status(entry.Thread) == "suspended" then assert(coroutine.resume(entry.Thread)) end
+          end
+        end
+        gR172.ToggleCombatControl = function(controls, on, name)
+          for _, c in ipairs(controls or {}) do
+            combatLocks[c] = combatLocks[c] or {}
+            if on then combatLocks[c][name] = nil else combatLocks[c][name] = true end
+          end
+        end
+        gR172.IdExists = function() return false end
+        for _, noopFn in ipairs({ "SetCameraClamp", "FadeIn", "AdjustColorGrading",
+          "AdjustFullscreenBloom", "SetColor", "SetAlpha", "SetAnimation", "PanCamera", "LockCamera" }) do
+          gR172[noopFn] = function() end
+        end
+        local body = function() gR172.wait(0.2) end
+        gR172.StartDeathLoopPresentation = body
+        gR172.HubPostCreditsStartPresentation = body
+
+        local sendCut = function(id, op)
+          if op == "done" then doneReportsFor[id] = (doneReportsFor[id] or 0) + 1 end
+          if auth.active and auth.id == id then Cutscene.report(auth, 1, op, now) end
+        end
+
+        local gateR172 = Gate.new()
+        Gate.install(gateR172, gR172, "load")
+        Gate.setMode(gateR172, gR172, "local")
+        local cpR172 = CutscenePlay.new()
+        CutscenePlay.attach(gateR172, gR172, cpR172)
+
+        -- 1. Load 42 starts (retail_first OR cue_first) with outer StartDeathLoop suspended on doneEv!
+        local id55 = Cutscene.start(auth, spec.kind, { 1, 2 }, now, 60, 101, { op = spec.op, load = 42, allowSkip = true })
+        eq(id55, 55)
+        local function launchOldOuter42()
+          gR172.thread(function()
+            gR172.ToggleCombatControl({ "Rush" }, false, "DeathLoopStart")
+            gR172[spec.fn](gR172.CurrentRun, {})
+            -- Retail DeathLoopLogic.lua:280-285:
+            gR172.waitUntil("ReattachCameraOnInput")
+            gR172.ToggleCombatControl({ "Rush" }, true, "DeathLoopStart")
+            oldOuterUnlocked = true
+            oldOuterReturned = true
+          end)
+        end
+        if order == "retail_first" then
+          launchOldOuter42()
+          CutscenePlay.update(cpR172, gR172, Cutscene.wire(auth, now), 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+        else
+          CutscenePlay.update(cpR172, gR172, Cutscene.wire(auth, now), 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+          launchOldOuter42()
+        end
+        eq(combatLocks.Rush.DeathLoopStart, true)
+
+        -- 2. Advance MapLoads -> 43 WITHOUT calling KillNonPersistentThreads (old outer still in _eventListeners)!
+        gR172.SessionState.MapLoads = 43
+        now = 41.0
+        local id56 = Cutscene.start(auth, spec.kind, { 1, 2 }, now, 60, 102, { op = spec.op, load = 43, allowSkip = true })
+        eq(id56, 56)
+
+        local function launchNewOuter43()
+          gR172.thread(function()
+            gR172.ToggleCombatControl({ "Rush" }, false, "DeathLoopStart")
+            gR172[spec.fn](gR172.CurrentRun, {})
+            newOuterWaitingInput = true
+            gR172.waitUntil("ReattachCameraOnInput")
+            gR172.ToggleCombatControl({ "Rush" }, true, "DeathLoopStart")
+            newOuterReturned = true
+          end)
+        end
+        if order == "retail_first" then
+          launchNewOuter43()
+          CutscenePlay.update(cpR172, gR172, Cutscene.wire(auth, now), 1, sendCut, 102, { localMode = true, hubMode = "local", loading = false })
+        else
+          CutscenePlay.update(cpR172, gR172, Cutscene.wire(auth, now), 1, sendCut, 102, { localMode = true, hubMode = "local", loading = false })
+          launchNewOuter43()
+        end
+
+        -- 3. While load 43's cut 56 is STILL actively waiting:
+        --    Old load 42 outer MUST NOT have woken or registered ReattachCameraOnInput!
+        eq(gR172._eventListeners["ReattachCameraOnInput"], nil,
+          "R17-2 (" .. spec.op .. "/" .. order .. "): NO stale ReattachCameraOnInput listener while cut 56 active")
+        gR172.notifyExistingWaiters("ReattachCameraOnInput")
+        eq(oldOuterReturned, false, "R17-2 (" .. spec.op .. "/" .. order .. "): stale load 42 outer never returned")
+        eq(oldOuterUnlocked, false, "R17-2 (" .. spec.op .. "/" .. order .. "): stale load 42 outer never unlocked DeathLoopStart")
+        eq(combatLocks.Rush.DeathLoopStart, true, "R17-2 (" .. spec.op .. "/" .. order .. "): load 43 Rush.DeathLoopStart still locked during cut 56")
+        eq(combatLocks.Attack2.OtherLock, true, "R17-2 (" .. spec.op .. "/" .. order .. "): Attack2.OtherLock untouched")
+
+        -- 4. Finish load 43's cut 56 -> new outer wakes -> real input unlocks Rush.DeathLoopStart!
+        local item43 = table.remove(timed, 1)
+        assert(item43 and coroutine.resume(item43.co))
+        eq(doneReportsFor[56], 1)
+        eq(newOuterWaitingInput, true, "R17-2 (" .. spec.op .. "/" .. order .. "): load 43 new outer waiting for real input")
+        eq(combatLocks.Rush.DeathLoopStart, true, "R17-2: Rush.DeathLoopStart locked until real input")
+        gR172.notifyExistingWaiters("ReattachCameraOnInput")
+        eq(newOuterReturned, true, "R17-2 (" .. spec.op .. "/" .. order .. "): load 43 new outer returned after real input")
+        eq(combatLocks.Rush.DeathLoopStart, nil, "R17-2 (" .. spec.op .. "/" .. order .. "): Rush.DeathLoopStart unlocked cleanly")
+        eq(combatLocks.Attack2.OtherLock, true)
+        eq(oldOuterReturned, false, "R17-2: stale load 42 outer still never ran")
+        Cutscene.report(auth, 2, "done", now + 1)
+        eq(auth.active, false)
+        eq(auth.reason, "all_done", "R17-2 (" .. spec.op .. "/" .. order .. "): authority reached all_done")
+        Gate.uninstall(gateR172, gR172)
+      end
+    end
   end
 
   -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.

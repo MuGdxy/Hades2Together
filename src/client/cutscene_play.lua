@@ -1217,9 +1217,28 @@ local function unregisterTask(st, task)
   if st.active == task then st.active = nil end
 end
 
+local function isStaleTaskLoad(g, task)
+  if type(task) ~= "table" or task.localLoad == nil then return false end
+  local curLoad = currentMapLoad(g)
+  return curLoad ~= nil and curLoad ~= task.localLoad
+end
+
+local function retireStaleDoneWaiters(g, ev)
+  if type(ev) == "string" and ev ~= "" and type(g) == "table" and type(g.killWaitUntilThreads) == "function" then
+    pcall(g.killWaitUntilThreads, ev)
+  end
+end
+
 local function notifyTaskDone(g, task)
   if type(task) ~= "table" or task._doneNotified then return end
   task._doneNotified = true
+  if isStaleTaskLoad(g, task) then
+    -- D136 S1 / R17-2: NEVER wake a stale outer StartDeathLoop from an earlier
+    -- MapLoads (it would register ReattachCameraOnInput and prematurely unlock
+    -- the new load's shared Rush.DeathLoopStart lock!). Retire its wait cleanly.
+    retireStaleDoneWaiters(g, task.retailDoneEv)
+    return
+  end
   if task.retailDoneEv and type(g) == "table" and type(g.notifyExistingWaiters) == "function" then
     pcall(g.notifyExistingWaiters, task.retailDoneEv)
   end
@@ -1283,34 +1302,51 @@ function CutscenePlay.cancel(st, g, reason)
     unregisterTask(st, task)
     runCleanupOnce(g, task)
     st.cancelled = (st.cancelled or 0) + 1
+    local termStatus = (reason == "skipped" or reason == "done") and reason or nil
     if isHubOp(task.op) and task.localLoad ~= nil then
-      -- D136 S1 / R15-2 + R16-1: record Hub terminal/cancel status on task.localLoad
-      -- (never on a newer MapLoads) along with task.id and task.inst.
+      -- D136 S1 / R15-2 + R16-1 + R17-1: record Hub terminal/cancel status on
+      -- task.localLoad (never on a newer MapLoads) along with task.id and task.inst.
+      -- Both "skipped" and "done" are terminal; never downgrade "skipped" -> "done"
+      -- and never overwrite a terminal record on "map_load".
       st.hubPlayedLoads = st.hubPlayedLoads or {}
       local existing = st.hubPlayedLoads[task.localLoad]
-      if not (reason == "map_load" and type(existing) == "table" and (existing.status == "done" or existing.status == "skipped")) then
+      local existingStatus = type(existing) == "table" and existing.status or (type(existing) == "string" and "done" or nil)
+      if not (reason == "map_load" and (existingStatus == "done" or existingStatus == "skipped"))
+        and not (termStatus == "done" and existingStatus == "skipped") then
         st.hubPlayedLoads[task.localLoad] = {
           op = task.op,
-          status = (reason == "skipped") and "skipped" or "cancelled",
+          status = termStatus or "cancelled",
           cutId = task.id,
           inst = task.inst,
         }
       end
     end
-    if reason == "skipped" then
-      st.state = "skipped"
-      if task.id ~= nil then recordHandled(st, task.id, "skipped") end
+    if termStatus ~= nil then
+      st.state = termStatus
+      if task.id ~= nil and not (termStatus == "done" and st.handled and st.handled[task.id] == "skipped") then
+        recordHandled(st, task.id, termStatus)
+      end
     else
       st.state = "idle"
       st.cutId = nil
       st.op = nil
     end
-    if type(task.onCancel) == "function" then
-      local cb = task.onCancel
+    -- D136 S1 / R17-2: when cancelling due to MapLoads change (or stale load),
+    -- retire the old load's private doneEv waiter cleanly without waking the
+    -- stale outer StartDeathLoop from the earlier load!
+    local staleLoadCancel = (reason == "map_load") or isStaleTaskLoad(g, task)
+    if staleLoadCancel then
       task.onCancel = nil
-      pcall(cb)
+      task._doneNotified = true
+      retireStaleDoneWaiters(g, task.retailDoneEv)
+    else
+      if type(task.onCancel) == "function" then
+        local cb = task.onCancel
+        task.onCancel = nil
+        pcall(cb)
+      end
+      notifyTaskDone(g, task)
     end
-    notifyTaskDone(g, task)
   elseif reason == "reset" or reason == "released" or reason == "room_change" or reason == "map_load" then
     st.state = "idle"
     st.cutId = nil
@@ -1322,9 +1358,10 @@ function CutscenePlay.cancel(st, g, reason)
   return did
 end
 
--- D136 S1 / R16-2: evicts any stale st.active task whose localLoad no longer
--- matches currentMapLoad(g) (or whose inner coroutine died, e.g. after retail
--- LoadMap -> KillNonPersistentThreads) and clears stale pendingHubCut.
+-- D136 S1 / R16-2 + R17-2: evicts any stale st.active task whose localLoad no
+-- longer matches currentMapLoad(g) ("map_load", suppressing stale outer wake)
+-- or whose same-load inner coroutine died ("dead_coro", waking same-load outer),
+-- and clears stale pendingHubCut.
 local function reconcileActiveLoad(st, g, curLoad)
   if type(st) ~= "table" then return end
   if curLoad == nil and type(g) == "table" then curLoad = currentMapLoad(g) end
@@ -1332,8 +1369,10 @@ local function reconcileActiveLoad(st, g, curLoad)
   if active then
     local staleLoad = (active.localLoad ~= nil and curLoad ~= nil and active.localLoad ~= curLoad)
     local deadCo = (type(active.innerCo) == "thread" and coroutine.status(active.innerCo) == "dead")
-    if staleLoad or deadCo then
+    if staleLoad then
       CutscenePlay.cancel(st, g, "map_load")
+    elseif deadCo then
+      CutscenePlay.cancel(st, g, "dead_coro")
     end
   end
   if type(st.pendingHubCut) == "table" and st.pendingHubCut.localLoad ~= nil and curLoad ~= nil
@@ -1512,6 +1551,10 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
   local function wakeCaller()
     if done then return end
     done = true
+    if localLoad ~= nil and currentMapLoad(g) ~= nil and currentMapLoad(g) ~= localLoad then
+      retireStaleDoneWaiters(g, doneEv)
+      return
+    end
     if type(g.notifyExistingWaiters) == "function" then
       pcall(g.notifyExistingWaiters, doneEv)
     end
