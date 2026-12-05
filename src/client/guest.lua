@@ -16,6 +16,7 @@ local CutsceneView = import("client/cutscene_view.lua")
 local RoomIntro = import("client/room_intro.lua")
 local PresMirror = import("client/pres_mirror.lua")
 local BossBar = import("client/boss_bar.lua")
+local VoiceSubtitles = import("client/voice_subtitles.lua")
 
 local Guest = {}
 Guest.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest pipeline state (Guest.migrate)
@@ -166,6 +167,11 @@ function Guest.frame(state, ctx)
         names, play.view.cutscene, newest.room.inst, function() CutscenePlay.cancel(play.view.cutscenePlay, g, "skipped") end)
       warn(ctx, state, "cutsceneViewError", "hub cutscene view", okCv, errCv)
     end
+    if not loading and play.view then
+      play.view.voiceSubtitles = play.view.voiceSubtitles or VoiceSubtitles.new()
+      local okSub, subErr = pcall(VoiceSubtitles.update, play.view.voiceSubtitles, g, play.view.partyVoice, now, "hub_local")
+      warn(ctx, state, "voiceSubtitlesError", "voice subtitles", okSub, subErr)
+    end
     -- D101: keep the local native gamepad channel alive in Crossroads local
     -- mode (drives local own-input joystick/Use and unlocks native H2TGuest
     -- peer units without running dungeon View.update or Own.reconcile).
@@ -228,8 +234,12 @@ function Guest.frame(state, ctx)
     local aligned = newest and not loading and room and newest.room.name == room.Name
       and view.alignedInst == newest.room.inst and newest or nil
     local padDriver = makePadDriver(game)
+    -- Re-evaluate modalOpen after m.View.update so BoonMenu/RunClearView opening on
+    -- this frame immediately switches Own.frame to combat-only block (never AddInputBlock).
+    local ownModalOpen = m.GuestUi and m.GuestUi.modalOpen(play.view) or false
+    local ownMenuOpen = (not aiLocked) and ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or ownModalOpen) or false
     local ownOk, ownErr = pcall(m.Own.frame, own, g, now, aligned, play.seat, game:HeroId(),
-      menuOpen, view,
+      ownMenuOpen, view,
       function(values) return game:ApplyOwnHud(values) end, padDriver)
     warn(ctx, state, "ownError", "own seat", ownOk, ownErr)
   end

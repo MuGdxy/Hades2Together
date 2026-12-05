@@ -735,7 +735,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
     own.lastAction = action.kind
     if action.kind == "pause" then
       local cutsceneCombat = (action.reason == "blocked" or action.reason == "down") and isCutsceneCombatOnly(hud, view)
-      local restMode = cutsceneCombat and "combat" or "input"
+      local restMode = (menuOpen == true or cutsceneCombat) and "combat" or "input"
       Own.clear(own)
       own.lastTp = action.tp or 0
       local prevAuthX, prevAuthY = own.pauseAuthX, own.pauseAuthY
@@ -753,7 +753,7 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
         own.pauseLeadX, own.pauseLeadY = 0, 0
       end
       local localPres = localPresentationActive(view)
-      local usePad = (action.reason == "blocked") and not localPres and not cutsceneCombat and padDriverReady(padDriver)
+      local usePad = (action.reason == "blocked") and not menuOpen and not localPres and not cutsceneCombat and padDriverReady(padDriver)
       own.pauseAllowPad = usePad or nil
       local drive = Own.pauseDrive(own, x, y, action, localPres)
       if drive.dist and drive.kind ~= "snap" and drive.kind ~= "local_pres" then

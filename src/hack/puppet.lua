@@ -525,6 +525,7 @@ local function create(state, g, ent, anchor, time)
     try(state, "Activate", g.Activate, { Id = ent.id })
     p.isolation = Puppet.disarm(state, g, ent.id)
     Puppet.nativeBody(state, g, p, ent.st)
+    Puppet.interactPrompt(state, g, p, ent.st)
     return p
   end
   if ent.c == "obj" and not (ent.n and ent.x and ent.y) then
@@ -597,6 +598,7 @@ local function create(state, g, ent, anchor, time)
   state.byId[id] = p
   state.spawned = state.spawned + 1
   p.isolation = Puppet.isolate(state, g, id, ent.c == "unit")
+  if ent.c == "obj" then Puppet.interactPrompt(state, g, p, ent.st) end
   if state.report then state.report(("spawned k=%s id=%d"):format(ent.k, id)) end
   if ent.c == "hero" then Puppet.anim(state, g, p, "MelinoeIdle") end
   return p
@@ -1108,6 +1110,40 @@ end
 -- function, counted by the gate). No stock AttemptUseDoor/LeaveRoom runs.
 -- Locked again, or the room changed: UseableOff and an inert table.
 Puppet.DOOR_HANDLER = "H2TGuestExitDoor"
+-- Pure visual-only prompt handler (D040): lets the engine render UseText
+-- prompts on rewards/pickups/fountains/wells/shops while running zero local logic.
+Puppet.INERT_USE_HANDLER = "H2TGuestPromptOnly"
+
+local function lookupData(tableData, name, field, depth)
+  if type(tableData) ~= "table" or type(name) ~= "string" then return nil end
+  depth = depth or 0
+  if depth > 6 then return nil end
+  local entry = tableData[name]
+  if type(entry) ~= "table" then return nil end
+  if entry[field] ~= nil then return entry[field] end
+  local parent = entry.InheritFrom
+  if type(parent) == "string" then
+    return lookupData(tableData, parent, field, depth + 1)
+  elseif type(parent) == "table" then
+    for _, pname in ipairs(parent) do
+      local v = lookupData(tableData, pname, field, depth + 1)
+      if v ~= nil then return v end
+    end
+  end
+  return nil
+end
+
+local function firstDataField(g, tables, name, fields)
+  if type(g) ~= "table" or type(name) ~= "string" then return nil end
+  for _, tname in ipairs(tables) do
+    local tbl = g[tname]
+    for _, field in ipairs(fields) do
+      local v = lookupData(tbl, name, field)
+      if v ~= nil then return v end
+    end
+  end
+  return nil
+end
 
 local function doorHandler(g)
   if g[Puppet.DOOR_HANDLER] then return end
@@ -1116,9 +1152,85 @@ local function doorHandler(g)
   end
 end
 
+local function inertUseHandler(g)
+  if type(g) == "table" and not g[Puppet.INERT_USE_HANDLER] then
+    g[Puppet.INERT_USE_HANDLER] = function() end
+  end
+end
+
+local function applyInteractMeta(state, g, id, tbl, tables, name)
+  local dist = firstDataField(g, tables, name, { "InteractDistance" })
+  local ox = firstDataField(g, tables, name, { "UsePromptOffsetX" })
+  local oy = firstDataField(g, tables, name, { "UsePromptOffsetY" })
+  if type(dist) == "number" then
+    tbl.InteractDistance = dist
+    if type(g.SetInteractProperty) == "function" then
+      try(state, "SetInteractProperty", g.SetInteractProperty,
+        { DestinationId = id, Property = "Distance", Value = dist })
+    end
+  end
+  if type(ox) == "number" then tbl.UsePromptOffsetX = ox end
+  if type(oy) == "number" then tbl.UsePromptOffsetY = oy end
+end
+
+local function resolveInteractPrompt(g, p, st)
+  if type(p) ~= "table" or p.c ~= "obj" then return nil, nil end
+  if p.sub == "door" or p.sub == "breakable" then return nil, nil end
+  if st == "used" or st == "locked" or st == "broken" or st == "taken" then return nil, nil end
+  if p.sub == "loot" then
+    local useText = firstDataField(g, { "LootData", "ConsumableData", "ObstacleData" }, p.n, { "UseText" }) or "UseLoot"
+    return useText, { "LootData", "ConsumableData", "ObstacleData" }
+  elseif p.sub == "pickup" then
+    local useText = firstDataField(g, { "ConsumableData", "LootData", "ObstacleData" }, p.n, { "UseText" }) or "UseResourcePickup"
+    return useText, { "ConsumableData", "LootData", "ObstacleData" }
+  elseif (p.sub == "shop" or p.sub == "well" or p.sub == "fountain") and st == "available" then
+    local fallback = p.sub == "shop" and "UseStoreItem" or (p.sub == "well" and "UseWellShop" or "UseFountain")
+    local useText = firstDataField(g, { "ObstacleData", "ConsumableData", "LootData" }, p.n, { "AvailableUseText", "UseText" }) or fallback
+    return useText, { "ObstacleData", "ConsumableData", "LootData" }
+  elseif st == "available" then
+    local useText = firstDataField(g, { "ObstacleData", "ConsumableData", "LootData" }, p.n, { "AvailableUseText", "UseText" })
+    if type(useText) == "string" and useText ~= "" then
+      return useText, { "ObstacleData", "ConsumableData", "LootData" }
+    end
+  end
+  return nil, nil
+end
+
+function Puppet.interactPrompt(state, g, p, st)
+  if type(p) ~= "table" or p.c ~= "obj" or p.sub == "door" then return end
+  local useText, tables = resolveInteractPrompt(g, p, st)
+  local id = p.id
+  if not id then return end
+  if type(useText) == "string" and useText ~= "" then
+    if p.promptActive and p.promptUseText == useText then return end
+    inertUseHandler(g)
+    local tbl = {
+      ObjectId = id,
+      Name = p.n,
+      ManualRecordUse = true,
+      UseText = useText,
+      OnUsedFunctionName = Puppet.INERT_USE_HANDLER,
+    }
+    applyInteractMeta(state, g, id, tbl, tables, p.n)
+    if try(state, "AttachLua", g.AttachLua, { Id = id, Table = tbl }) then
+      p.promptTable = tbl
+      p.promptUseText = useText
+      p.promptActive = try(state, "UseableOn", g.UseableOn, { Id = id })
+      state.promptsBound = (state.promptsBound or 0) + 1
+    end
+  elseif p.promptActive then
+    if p.promptTable then p.promptTable.UseText = nil end
+    try(state, "UseableOff", g.UseableOff, { Id = id })
+    try(state, "AttachLua", g.AttachLua, { Id = id, Table = { ObjectId = id, ManualRecordUse = true } })
+    p.promptTable, p.promptUseText, p.promptActive = nil, nil, false
+    state.promptsUnbound = (state.promptsUnbound or 0) + 1
+  end
+end
+
 function Puppet.unbindDoor(state, g, p)
   if not p.doorTable then return end
   p.doorTable.H2TExitDoor = nil
+  p.doorTable.UseText = nil
   try(state, "UseableOff", g.UseableOff, { Id = p.id })
   try(state, "AttachLua", g.AttachLua, { Id = p.id, Table = { ObjectId = p.id, ManualRecordUse = true } })
   p.doorTable, p.doorUseable = nil, false
@@ -1131,7 +1243,15 @@ function Puppet.exitDoor(state, g, p, st)
   if p.doorTable or type(state.doorUse) ~= "function" then return end
   doorHandler(g)
   local id = p.id
-  local tbl = { ObjectId = id, Name = p.n, ManualRecordUse = true, OnUsedFunctionName = Puppet.DOOR_HANDLER }
+  local useText = firstDataField(g, { "ObstacleData" }, p.n, { "UnlockedUseText", "UseText" }) or "UseLeaveRoom"
+  local tbl = {
+    ObjectId = id,
+    Name = p.n,
+    ManualRecordUse = true,
+    UseText = useText,
+    OnUsedFunctionName = Puppet.DOOR_HANDLER,
+  }
+  applyInteractMeta(state, g, id, tbl, { "ObstacleData" }, p.n)
   tbl.H2TExitDoor = function()
     state.doorUses = (state.doorUses or 0) + 1
     if type(state.doorUse) == "function" then return state.doorUse(id) end
@@ -1155,6 +1275,7 @@ end
 
 function Puppet.objectState(state, g, p, st)
   if st ~= nil then Puppet.exitDoor(state, g, p, st) end
+  Puppet.interactPrompt(state, g, p, st)
   if st == nil or st == p.st then return end
   local previous = p.st
   p.st = st
