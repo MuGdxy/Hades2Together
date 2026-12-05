@@ -1778,7 +1778,7 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
         fs::read_to_string(prepared[0].ship_dir.join("steam_appid.txt")).unwrap().trim(),
         "1145350"
     );
-    assert!(assembled.processes[0].args.iter().any(|a| a == "/DirectLoad=Hub_PreRun"));
+    assert!(assembled.processes[0].args.iter().any(|a| a == "/DirectLoad=Hub_Main"));
     assert!(assembled.processes[0].args.iter().any(|a| a == "/DirectLoadShell=false"));
     assert!(assembled.processes[0].args.iter().any(|a| a == "/AutoAdvanceNarration=true"));
     assert!(prepared[0].plugin_dir.join("authority").join("server.lua").is_file());
@@ -3426,7 +3426,7 @@ fn d134_ai_client_directload_local_tcp_and_companion_config() {
 
     // 1. AI client CLI switches MUST skip the main title/login screen automatically
     let ai_args = build_ai_client_args(false, false, &["+h2t_connect=127.0.0.1:27780".into()]);
-    assert!(ai_args.iter().any(|a| a == "/DirectLoad=Hub_PreRun"));
+    assert!(ai_args.iter().any(|a| a == "/DirectLoad=Hub_Main"));
     assert!(ai_args.iter().any(|a| a == "/DirectLoadShell=false"));
     assert!(ai_args.iter().any(|a| a == "/AutoAdvanceNarration=true"));
     assert!(ai_args.iter().any(|a| a == "/RequireFocusToUpdate=false"));
@@ -3566,11 +3566,11 @@ fn d135_boot_args_sdl_isolation_saved_games_root_and_room_save_dir() {
     use h2t_core::save::create_room_save;
     use std::collections::BTreeMap;
 
-    assert_eq!(DEFAULT_BOOT_MAP, "Hub_PreRun");
+    assert_eq!(DEFAULT_BOOT_MAP, "Hub_Main");
 
     // 1. authority & ai_client MUST include /AllowControlHotSwap=false, while human client MUST NOT
     //    (so players can freely hot-swap / plug controllers mid-session; puppet.lua handles seat 2).
-    //    All three process roles MUST include /AllowSaveLoad=false + /DirectLoad=Hub_PreRun +
+    //    All three process roles MUST include /AllowSaveLoad=false + /DirectLoad=Hub_Main +
     //    /DirectLoadShell=false + /EnableCloudSaves=false.
     let auth_args = build_headless_authority_args(60, 2);
     let human_args = build_human_client_args(&["+h2t_connect=127.0.0.1:27780".into()]);
@@ -3590,7 +3590,7 @@ fn d135_boot_args_sdl_isolation_saved_games_root_and_room_save_dir() {
     ] {
         for required in [
             "/AllowSaveLoad=false",
-            "/DirectLoad=Hub_PreRun",
+            "/DirectLoad=Hub_Main",
             "/DirectLoadShell=false",
             "/EnableCloudSaves=false",
         ] {

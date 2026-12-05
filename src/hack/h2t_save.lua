@@ -316,7 +316,25 @@ function Game:H2TSaveRestoreOnce()
   if type(g.GameState) ~= "table" then return end
   self.h2tRestoreChecked = true
   local doc, from = self:H2TSaveRead()
-  if not doc then self.h2tRestore = { result = "none", reason = from }; return end
+  if not doc then
+    local initMap = cfg("h2tInitialHubMap", "Hub_PreRun")
+    local canJumpPreRun = type(initMap) == "string" and initMap ~= "" and initMap ~= "Hub_Main"
+      and type(cfg("h2tSaveDir", nil)) == "string" and cfg("h2tSaveDir", "") ~= ""
+      and type(g.HubRoomData) == "table" and g.HubRoomData[initMap] ~= nil
+      and type(g.CurrentHubRoom) == "table" and g.CurrentHubRoom.Name == "Hub_Main"
+      and type(g.LoadMap) == "function" and type(g.thread) == "function"
+    self.h2tRestore = {
+      result = "none",
+      reason = from,
+      targetMap = canJumpPreRun and initMap or nil,
+      mapLoadTriggered = canJumpPreRun or nil,
+    }
+    if canJumpPreRun then
+      local loadFn = (type(self.Hooks) == "function" and Hooks.original(self:Hooks(), g, "LoadMap")) or g.LoadMap
+      g.thread(loadFn, { Name = initMap })
+    end
+    return
+  end
   local mapLoadTriggered = canTriggerMapRestore(self, g, doc)
   if mapLoadTriggered then
     self.h2tPendingRestore = {

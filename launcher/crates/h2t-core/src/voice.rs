@@ -703,7 +703,7 @@ pub fn builtin_voice_packs() -> Vec<VoicePack> {
             "官方默认声线：沉稳低缓的男性战术指挥，适合Boss战报点与撤退提醒。",
             "沉稳低缓、吐字清晰的成年男性中文声线，音色温厚略带磁性，语速平稳偏慢，语气冷静克制、条理分明，像经验丰富的战术指挥在耳机里报点。",
             Some("sid:58"),
-            Some("zh-CN-YunyangNeural"),
+            Some("zh-CN-YunxiNeural"),
             vec!["official", "calm", "tactical", "male"],
         ),
         (

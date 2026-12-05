@@ -14,9 +14,12 @@ use crate::runtime::{check_agent_runtime, RuntimeCheckReport};
 use crate::update::SemVer;
 use crate::HADES2_STEAM_APP_ID;
 
-/// Default initial boot map for new co-op rooms (`Hub_PreRun` weapons preparation courtyard).
-/// Existing room saves with `h2tsave.cur` restore their saved map on top of this initial boot.
-pub const DEFAULT_BOOT_MAP: &str = "Hub_PreRun";
+/// Default initial boot map passed to Hades II's `/DirectLoad=` switch (`Hub_Main`).
+/// Hades II's `/DirectLoad=` only accepts `Hub_Main` or a `RoomData` map (direct-loading
+/// `Hub_PreRun` crashes `RunLogic.lua:562` because `RoomData["Hub_PreRun"]` is nil).
+/// For brand-new room saves, authority `h2t_save.lua` immediately transitions `Hub_Main -> Hub_PreRun`
+/// once `StartDeathLoop` finishes; existing saves with `h2tsave.cur` restore their saved map.
+pub const DEFAULT_BOOT_MAP: &str = "Hub_Main";
 pub const DEFAULT_AUTHORITY_STAGGER_MS: u64 = 500;
 pub const DEFAULT_CLIENT_BEFORE_AI_STAGGER_MS: u64 = 400;
 pub const DEFAULT_LOBBY_POLL_TIMEOUT_MS: u64 = 1500;
@@ -1307,6 +1310,8 @@ fn build_agent_runner_spec(
 
     let mut runner_env = BTreeMap::new();
     runner_env.insert("PYTHONUNBUFFERED".into(), "1".into());
+    runner_env.insert("PYTHONIOENCODING".into(), "utf-8".into());
+    runner_env.insert("PYTHONUTF8".into(), "1".into());
     runner_env.insert("H2T_AGENT_PRESET".into(), preset.id.clone());
     runner_env.insert("H2T_VOICE_PACK".into(), voice_pack_id.to_string());
     runner_env.insert(

@@ -2374,7 +2374,12 @@ class DualBrainRunner:
         ts = time.strftime("%H:%M:%S")
         prefix = f"[S{self.client.seat}:{self.persona_tag}]" if self.persona_tag else f"[S{self.client.seat}]"
         line = f"[{ts}] {prefix} {msg}"
-        print(line, flush=True)
+        try:
+            print(line, flush=True)
+        except UnicodeEncodeError:
+            enc = getattr(sys.stdout, "encoding", None) or "ascii"
+            safe = line.encode(enc, errors="replace").decode(enc, errors="replace")
+            print(safe, flush=True)
         self.stats["timeline"].append({"ts": round(time.time(), 2), "msg": msg})
 
     def _show_thought(self, text: str, stance: str, trigger: str, ttl: float = 20.0,
@@ -4351,7 +4356,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             reconf = getattr(stream, "reconfigure", None)
             if callable(reconf):
-                reconf(line_buffering=True)
+                reconf(encoding="utf-8", errors="replace", line_buffering=True)
         except Exception:
             pass
     parser = build_arg_parser()
