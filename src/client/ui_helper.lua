@@ -38,6 +38,7 @@ local function envOf(g)
       installed = {}, -- fnName -> true (Hooks registry mode)
       liveScopes = {}, -- scope -> true (for lazy dead-coroutine reaping & killTaggedThreads cleanup)
       coTags = setmetatable({}, { __mode = "k" }), -- coroutine -> { [tag] = true }
+      retiredCos = setmetatable({}, { __mode = "k" }), -- coroutine -> true (killed via killTaggedThreads)
       execStack = {}, -- LIFO active execution frames for scoped global views
       savedGlobals = {}, -- key -> savedVal (populated ONLY while #execStack > 0; cleared at 0)
     }
@@ -128,6 +129,14 @@ local function currentCoKey()
   return coroutine.running() or MAIN_CO_KEY
 end
 
+local function restoreSavedKey(g, k, origVal)
+  if origVal == NIL_SAVED then
+    rawset(g, k, nil)
+  else
+    rawset(g, k, origVal)
+  end
+end
+
 local function applyExecStack(st, g)
   local stack = st.execStack
   local saved = st.savedGlobals
@@ -136,7 +145,7 @@ local function applyExecStack(st, g)
     -- so external replacements during wait() are never overwritten and killed
     -- threads leave zero pinned references.
     for k, origVal in pairs(saved) do
-      rawset(g, k, origVal == NIL_SAVED and nil or origVal)
+      restoreSavedKey(g, k, origVal)
       saved[k] = nil
     end
     return
@@ -150,7 +159,7 @@ local function applyExecStack(st, g)
   -- Restore any key no longer overlaid by any frame in execStack.
   for k, origVal in pairs(saved) do
     if not activeKeys[k] then
-      rawset(g, k, origVal == NIL_SAVED and nil or origVal)
+      restoreSavedKey(g, k, origVal)
       saved[k] = nil
     end
   end
@@ -159,7 +168,11 @@ local function applyExecStack(st, g)
   for k in pairs(activeKeys) do
     if saved[k] == nil then
       local cur = rawget(g, k)
-      saved[k] = (cur == nil) and NIL_SAVED or cur
+      if cur == nil then
+        saved[k] = NIL_SAVED
+      else
+        saved[k] = cur
+      end
     end
     for i = #stack, 1, -1 do
       local v = stack[i].views[k]
@@ -262,24 +275,39 @@ local function cancelScopesByTag(st, g, tag)
       tags[tag] = nil
     end
   end
+  for co in pairs(killedCos) do
+    st.retiredCos[co] = true
+    popAllExecFramesForCo(st, g, co)
+  end
   local toCancel = {}
+  local toRelease = {}
   for scope in pairs(st.liveScopes) do
     if scope.tags and scope.tags[tag] then
       toCancel[scope] = true
     else
+      local retiredFromScope = 0
       for co in pairs(killedCos) do
         if scope.coroutines[co] then
-          toCancel[scope] = true
-          break
+          scope.coroutines[co] = nil
+          if st.scopes[co] == scope then st.scopes[co] = nil end
+          retiredFromScope = retiredFromScope + 1
+        end
+      end
+      if retiredFromScope > 0 then
+        scope.liveCount = math.max(0, (scope.liveCount or retiredFromScope) - retiredFromScope)
+        if scope.liveCount <= 0 then
+          toRelease[scope] = true
         end
       end
     end
   end
-  for co in pairs(killedCos) do
-    popAllExecFramesForCo(st, g, co)
-  end
   for scope in pairs(toCancel) do
     UiHelper.cancelScope(g, scope)
+  end
+  for scope in pairs(toRelease) do
+    if not toCancel[scope] then
+      UiHelper.releaseScope(g, scope)
+    end
   end
 end
 
@@ -577,8 +605,9 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
       merged[waitName] = function(nextFn, a1, a2, ...)
         local co = currentCoKey()
         local rawCo = coroutine.running()
-        local tag = type(a2) == "string" and a2 ~= "" and a2 or nil
-        if rawCo and tag then
+        -- Match retail Main.lua:46-57 default "Untagged" thread tag when omitted.
+        local tag = (type(a2) == "string" and a2 ~= "") and a2 or "Untagged"
+        if rawCo then
           st.coTags[rawCo] = st.coTags[rawCo] or {}
           st.coTags[rawCo][tag] = true
         end
@@ -589,17 +618,19 @@ function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
         else
           res = table.pack(pcall(nextFn, a1, a2, ...))
         end
-        if rawCo and tag and st.coTags[rawCo] then
+        if rawCo and st.coTags[rawCo] then
           st.coTags[rawCo][tag] = nil
         end
-        for i = 1, #suspended do
-          local f = suspended[i]
-          if not f.scope.released then
-            st.execStack[#st.execStack + 1] = f
+        if not (rawCo and st.retiredCos[rawCo]) then
+          for i = 1, #suspended do
+            local f = suspended[i]
+            if not f.scope.released then
+              st.execStack[#st.execStack + 1] = f
+            end
           end
-        end
-        if #suspended > 0 then
-          applyExecStack(st, g)
+          if #suspended > 0 then
+            applyExecStack(st, g)
+          end
         end
         if not res[1] then error(res[2], 0) end
         return table.unpack(res, 2, res.n)

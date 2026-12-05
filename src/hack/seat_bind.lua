@@ -129,6 +129,18 @@ function Game:GuestSpawnPoint(hero, joining)
   end
   local spawnMargin = MpApi.resolveConfig(self, "seatNavSpawnDomainMarginPx") or 0
   local domain = MpApi.authorityCall(self, "scatter", "domain", hero, { maxRadius = Part.MAX_SPAWN_POINT_DIST + spawnMargin })
+  -- D136 B2 (Round 6): when an active AutoActivate DeathAreaSwitchRoom door has
+  -- unreadable coordinates, refuse to submit any unverified spawn marker (release
+  -- any stale marker too) so the binding caller passes 0 until door coords appear.
+  if domain and domain.autoDoorUnverified == true then
+    if joining and joining.spawnMarker then
+      self:ReleaseGuestSpawnPoint(joining)
+    end
+    self.fallbacks = self.fallbacks or MpApi.Fallback.newBucket()
+    MpApi.Fallback.record(self.fallbacks, "guest_spawn_point_unverified_auto_door",
+      "unverified=" .. tostring(domain.unverifiedAutoDoors or 1))
+    return nil
+  end
   local function inAutoDoor(x, y)
     local zones = domain and domain.autoDoorZones
     if type(zones) ~= "table" or #zones == 0 then return false end

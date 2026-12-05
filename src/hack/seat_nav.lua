@@ -397,8 +397,9 @@ end
 
 local function collectAutoSwitchDoorZones(self, g, clearance, defaultRadius)
   local zones = {}
+  local unverifiedCount = 0
   local obstacles = type(g) == "table" and type(g.MapState) == "table" and g.MapState.ActiveObstacles or nil
-  if type(obstacles) ~= "table" then return zones end
+  if type(obstacles) ~= "table" then return zones, 0 end
   local margin = finite(clearance) and math.max(0, clearance) or Part.DEFAULT_AUTO_DOOR_CLEARANCE
   local fallbackRadius = finite(defaultRadius) and defaultRadius > 0 and defaultRadius or Part.DEFAULT_AUTO_DOOR_RADIUS
   for oid, obj in pairs(obstacles) do
@@ -444,12 +445,18 @@ local function collectAutoSwitchDoorZones(self, g, clearance, defaultRadius)
               radiusSq = radius * radius,
             }
           end
+        else
+          -- D136 B2 (Round 6): active AutoActivate DeathAreaSwitchRoom door has no
+          -- readable coordinates yet — never silently assume the room is door-free.
+          unverifiedCount = unverifiedCount + 1
+          recordNavFallback(self, "auto_door_location_missing",
+            "door=" .. tostring(id or oid))
         end
       end
     end
   end
   table.sort(zones, function(a, b) return tostring(a.id) < tostring(b.id) end)
-  return zones
+  return zones, unverifiedCount
 end
 
 local function inAutoDoorZones(zones, x, y)
@@ -559,13 +566,13 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
     finite(opts.autoDoorDefaultRadius) and opts.autoDoorDefaultRadius > 0 and opts.autoDoorDefaultRadius or nil,
     Part.DEFAULT_AUTO_DOOR_RADIUS
   )
-  local autoDoorZones = {}
+  local autoDoorZones, unverifiedAutoDoors = {}, 0
   if opts.ignoreAutoDoors ~= true then
     if relative then
       -- D136 B2 (R3 fix): never silently skip AutoActivate door exclusion on relative anchors.
       recordNavFallback(self, "auto_door_relative_anchor", "anchor=" .. tostring(anchorId))
     else
-      autoDoorZones = collectAutoSwitchDoorZones(self, g, autoDoorClearance, autoDoorDefaultRadius)
+      autoDoorZones, unverifiedAutoDoors = collectAutoSwitchDoorZones(self, g, autoDoorClearance, autoDoorDefaultRadius)
     end
   end
   local hasAutoDoors = #autoDoorZones > 0
@@ -577,9 +584,9 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
   elseif relative or type(g) ~= "table" or type(g.IsLocationBlocked) ~= "function" then
     local noWall = function() return false end
     if hasAutoDoors then
-      return function(x, y) return inAutoDoorZones(autoDoorZones, x, y) end, true, autoDoorZones, noWall
+      return function(x, y) return inAutoDoorZones(autoDoorZones, x, y) end, true, autoDoorZones, noWall, unverifiedAutoDoors
     end
-    return noWall, false, autoDoorZones, noWall
+    return noWall, false, autoDoorZones, noWall, unverifiedAutoDoors
   else
     local refId, refX, refY
     if stockId(anchorId) and finite(anchorX) and finite(anchorY) then
@@ -596,10 +603,11 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
       end
     end
     if not refId then
+      local noWall = function() return false end
       if hasAutoDoors then
-        return function(x, y) return inAutoDoorZones(autoDoorZones, x, y) end, true, autoDoorZones
+        return function(x, y) return inAutoDoorZones(autoDoorZones, x, y) end, true, autoDoorZones, noWall, unverifiedAutoDoors
       end
-      return function() return false end, false, autoDoorZones
+      return noWall, false, autoDoorZones, noWall, unverifiedAutoDoors
     end
 
     local checkUnits = opts.checkUnits == true
@@ -621,9 +629,9 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
       return function(x, y)
         if inAutoDoorZones(autoDoorZones, x, y) then return true end
         return rawFn(x, y) == true
-      end, true, autoDoorZones, rawFn
+      end, true, autoDoorZones, rawFn, unverifiedAutoDoors
     end
-    return rawFn, hasProbe, autoDoorZones, rawFn
+    return rawFn, hasProbe, autoDoorZones, rawFn, unverifiedAutoDoors
   end
 
   local csBucket = math.floor(cellSize + 0.5)
@@ -662,7 +670,7 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
       return res
     end
     return rawFn(x, y) == true
-  end, hasProbe or hasAutoDoors, autoDoorZones, rawFn
+  end, hasProbe or hasAutoDoors, autoDoorZones, rawFn, unverifiedAutoDoors
 end
 
 function Game:SeatNavResetCache()
@@ -687,7 +695,9 @@ function Game:SeatNavDomain(anchorIdOrXY, opts)
   local l2Limit = resolveParam(self, opts, "seatNavL2Limit", opts.l2Limit, Part.L2_LIMIT)
 
   local canCache = opts.noCache ~= true and opts.isBlocked == nil and opts.checkUnits ~= true and not relative
-  local probeFn, hasProbe, autoDoorZones, rawWallFn = makeBlockedProbe(self, g, st, cs, anchorId, ax, ay, relative, opts)
+  local probeFn, hasProbe, autoDoorZones, rawWallFn, unverifiedAutoDoors = makeBlockedProbe(self, g, st, cs, anchorId, ax, ay, relative, opts)
+  local hasUnverifiedAutoDoors = (unverifiedAutoDoors or 0) > 0
+  if hasUnverifiedAutoDoors then canCache = false end
   local seedX, seedY, seedProjected, projectionBlocked, rawWallBlocked = ax, ay, false, false, false
   if #autoDoorZones > 0 and not relative then
     seedX, seedY, seedProjected, projectionBlocked, rawWallBlocked = projectOutOfAutoDoorZones(
@@ -745,6 +755,8 @@ function Game:SeatNavDomain(anchorIdOrXY, opts)
   domain.projectionBlocked = projectionBlocked == true
   domain.rawWallBlocked = rawWallBlocked == true
   domain.autoDoorZones = autoDoorZones
+  domain.autoDoorUnverified = hasUnverifiedAutoDoors
+  domain.unverifiedAutoDoors = unverifiedAutoDoors or 0
 
   if canCache and l2Key then
     lruPut(st.l2Map, st.l2Order, l2Limit, l2Key, domain)
@@ -864,6 +876,7 @@ function Game:SeatNavScatter(anchorIdOrXY, seats, opts)
   local wallClearance = resolveParam(self, opts, "scatterWallClearance", finite(opts.wallClearance) and opts.wallClearance >= 0 and opts.wallClearance or nil, NavScatter.DEFAULT_WALL_CLEARANCE)
   local l3Limit = resolveParam(self, opts, "seatNavL3Limit", opts.l3Limit, Part.L3_LIMIT)
   local canL3 = opts.noCache ~= true and domain and domain.id ~= nil and not domain.relative
+    and domain.autoDoorUnverified ~= true
     and opts.anchorWeight == nil and opts.moveWeight == nil and opts.sepWeight == nil and opts.wallWeight == nil
     and opts.coneWeight == nil
 
@@ -911,20 +924,23 @@ function Game:SeatNavScatter(anchorIdOrXY, seats, opts)
   local results = {}
   local projBlocked = domain and domain.projectionBlocked == true
   local rawWallBlocked = domain and domain.rawWallBlocked == true
+  local autoDoorUnverified = domain and domain.autoDoorUnverified == true
   local doorZones = domain and domain.autoDoorZones or nil
   if projBlocked then
     diag.projectionBlocked = true
+  end
+  if autoDoorUnverified then
+    diag.autoDoorUnverified = true
   end
   for idx = 1, #seats do
     local res = solved[fixedCount + idx]
     local m = meta[idx]
     local insideDoor = (type(doorZones) == "table" and #doorZones > 0)
       and inAutoDoorZones(doorZones, res.x, res.y) or false
-    -- D136 B2 (R2d / F-R3-4): when projection out of an AutoActivate door disk
-    -- was blocked by surrounding walls, mark both wall-blocked AND inside-door
-    -- fallback points `blocked = true` (with `insideAutoDoor`) so callers skip
-    -- teleporting seats into walls or into AutoActivate return-door disks.
-    local ptBlocked = (projBlocked and (rawWallBlocked or insideDoor)) or nil
+    -- D136 B2 (R2d / F-R3-4 / Round 6): mark wall-blocked, inside-door, or
+    -- unverified-auto-door points `blocked = true` so callers skip teleporting
+    -- or spawning seats until active AutoActivate doors are verified safe.
+    local ptBlocked = (autoDoorUnverified or (projBlocked and (rawWallBlocked or insideDoor))) or nil
     results[idx] = {
       id = m.id,
       seat = m.seat,
@@ -938,6 +954,7 @@ function Game:SeatNavScatter(anchorIdOrXY, seats, opts)
       distToAnchor = res.distToAnchor,
       blocked = ptBlocked,
       insideAutoDoor = (projBlocked and insideDoor) or nil,
+      autoDoorUnverified = autoDoorUnverified or nil,
     }
   end
 

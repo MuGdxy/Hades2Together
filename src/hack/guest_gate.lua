@@ -548,23 +548,22 @@ function Gate.startRoom(state, g, run, room, hub)
   local retailFn = (not hub) and retailStartRoomFn(state, g) or nil
   if retailFn then
     state.lastStartPath = "retail_start_room"
-    -- D136 A1 (F-2): Structurally isolate ALL direct writes retail StartRoom makes
-    -- to CurrentRun / GameState (EnteredBiomes, BiomeVisitOrder, RunOverrides,
-    -- RoomsEntered, BiomesReached, BiomeVisits, etc.) via copy-on-write shadow
-    -- tables that share only live Hero & CurrentRoom, discarding all other writes
-    -- on sandbox exit with zero leak.
+    -- D136 A1 (F-2 / F-R3-2): Structurally isolate ALL direct writes retail
+    -- StartRoom makes to CurrentRun, CurrentRoom (including Encounters[*]), and
+    -- GameState via concrete cycle-safe deep copies; share ONLY live Hero.
+    local roomShadow = cloneIsolated(room, nil, { Encounter = {} })
     local runShadow = type(run) == "table" and cloneIsolated(run, { Hero = true, CurrentRoom = true }, {
       RoomsEntered = {},
       BiomesReached = {},
       BiomeVisitOrder = {},
     }) or run
+    if type(runShadow) == "table" then
+      runShadow.CurrentRoom = roomShadow
+    end
     local gsShadow = type(g.GameState) == "table" and cloneIsolated(g.GameState, nil, {
       RoomsEntered = {},
       BiomeVisits = {},
     }) or nil
-    local prevEncounter = room.Encounter
-    if room.Encounter == nil then room.Encounter = {} end
-    local prevAllEncountersCompleted = room.AllEncountersCompleted
     local prevForceNextRoom = rawget(g, "ForceNextRoom")
     local prevForceNextEncounter = rawget(g, "ForceNextEncounter")
     local prevEncounterData = g.EncounterData
@@ -685,7 +684,7 @@ function Gate.startRoom(state, g, run, room, hub)
     local prevBlockSpawns = type(g.SessionState) == "table" and g.SessionState.BlockSpawns or nil
     if type(g.SessionState) == "table" then g.SessionState.BlockSpawns = true end
     local okRun, runErr = withSandbox(g, overrides, function()
-      retailFn(runShadow, room)
+      retailFn(runShadow, roomShadow)
     end)
     if type(run) == "table" and type(runShadow) == "table" and runShadow.Hero ~= nil then
       run.Hero = runShadow.Hero
@@ -693,8 +692,6 @@ function Gate.startRoom(state, g, run, room, hub)
     if type(g.SessionState) == "table" and prevBlockSpawns == nil then
       g.SessionState.BlockSpawns = nil
     end
-    room.Encounter = prevEncounter
-    room.AllEncountersCompleted = prevAllEncountersCompleted
     rawset(g, "ForceNextRoom", prevForceNextRoom)
     rawset(g, "ForceNextEncounter", prevForceNextEncounter)
     g.EncounterData = prevEncounterData

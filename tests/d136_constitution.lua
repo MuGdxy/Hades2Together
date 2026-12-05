@@ -402,6 +402,7 @@ test("3. A1, S2 & F3: Gate.startRoom invokes retail StartRoom in sandbox, perfor
         HeroStartPoint = 9001,
         AllEncountersCompleted = false,
         RunOverrides = { LeakedFlag = true },
+        Encounters = { { StartTime = 77 }, { StartTime = 0, UsePreviousStartTime = true } },
       },
       EnteredBiomes = 1,
       BiomeVisitOrder = { "F" },
@@ -454,6 +455,10 @@ test("3. A1, S2 & F3: Gate.startRoom invokes retail StartRoom in sandbox, perfor
       gPA1.ForceNextRoom = nil
       gPA1.ForceNextEncounter = nil
       currentRoom.AllEncountersCompleted = true
+      -- Exact RoomLogic.lua:1320-1329 multi-encounter mutation on room.Encounters[2].StartTime:
+      if type(currentRoom.Encounters) == "table" and currentRoom.Encounters[1] and currentRoom.Encounters[2] then
+        currentRoom.Encounters[2].StartTime = currentRoom.Encounters[1].StartTime
+      end
       currentRun.Nested.Inner.x = 99
       -- Round 5 A1 Lua 5.2 checks: next(RoomHistory), false fields, ipairs, #, table.insert
       sawFirstRoom = (next(currentRun.RoomHistory) == nil)
@@ -497,12 +502,27 @@ test("3. A1, S2 & F3: Gate.startRoom invokes retail StartRoom in sandbox, perfor
   ok(pairsSeenKeys >= 7, "F-R3-2: pairs iterates real keys on concrete cloned CurrentRun: " .. tostring(pairsSeenKeys))
   eq(reduceUsesCalls, 0, "F-R3-2: ReduceTraitUses blocked")
   eq(gPA1.CurrentRun.CurrentRoom.AllEncountersCompleted, false, "F-R3-2: room.AllEncountersCompleted restored")
+  eq(gPA1.CurrentRun.CurrentRoom.Encounters[2].StartTime, 0, "Round 6 A1: room.Encounters[2].StartTime zero leak on normal exit")
   eq(gPA1.ForceNextRoom, "F_KeepMe", "F-R3-2: g.ForceNextRoom restored")
   eq(gPA1.ForceNextEncounter, "Enc_KeepMe", "F-R3-2: g.ForceNextEncounter restored")
   eq(autoObjCalls, 0, "F-2: CheckAutoObjectiveSets blocked")
   eq(inspectCalls, 0, "F-2: CheckInspectPoints blocked")
   eq(inspectActivates, 0, "F-2: SetupInspectPoint / Activate blocked")
   eq(next(gPA1.MapState.InspectPoints), nil, "F-2: MapState.InspectPoints untouched")
+
+  -- Round 6 A1: room.Encounters[2].StartTime ALSO zero leak when StartRoom errors mid-way!
+  local origStartRoomPA1 = gPA1.StartRoom
+  Gate.uninstall(stPA1, gPA1)
+  local prevBody = gPA1.StartRoom
+  gPA1.StartRoom = function(currentRun, currentRoom)
+    currentRoom.Encounters[2].StartTime = 999
+    error("simulated_start_room_crash")
+  end
+  Gate.install(stPA1, gPA1, "RoomLogic.lua")
+  gPA1.StartRoom(gPA1.CurrentRun, gPA1.CurrentRun.CurrentRoom)
+  eq(gPA1.CurrentRun.CurrentRoom.Encounters[2].StartTime, 0, "Round 6 A1: room.Encounters[2].StartTime zero leak on error exit")
+  Gate.uninstall(stPA1, gPA1)
+  gPA1.StartRoom = prevBody
 
   -- Hub subset path explicitly records guest_start_room_hub_subset fallback.
   local gHubSub = buildGame(false)
@@ -819,6 +839,37 @@ test("5. A3, B2, M9 & R1/R2/R3: verbatim DeathAreaSwitchRoom + SeatNav projects 
   ok(type(m4) == "number" and markers[m4] ~= nil, "Round 5 B2: walkable outside-disk spawns marker")
   local d4 = math.sqrt((markers[m4].X - centerX) ^ 2 + (markers[m4].Y - centerY) ^ 2)
   ok(d4 >= exclR - 1e-6, ("Round 5 B2: marker outside door 421119 disk (d=%.1f >= %.1f)"):format(d4, exclR))
+
+  -- Round 6 B2: Active AutoActivate door 421119 exists, but GetLocation(421119) returns nil!
+  -- Must refuse unverified spawn marker (binding caller receives 0), release any stale marker,
+  -- record auto_door_location_missing + guest_spawn_point_unverified_auto_door, and recover on
+  -- the very next call once GetLocation(421119) returns valid coordinates!
+  local doorLocVisible = false
+  rom.game.GetLocation = function(args)
+    if args.Id == 421119 then
+      return doorLocVisible and { X = doorX, Y = doorY } or nil
+    end
+    if args.Id == 777001 then return { X = centerX + 700, Y = centerY + 100 } end
+    if args.Id == 1001 then return heroLoc end
+    return markers[args.Id]
+  end
+  rom.game.SessionState.MapLoads = 13
+  markers[6999] = { X = centerX + 50, Y = centerY + 20 }
+  local jUnv = { seatId = 2, spawnMarker = 6999, room = rom.game.CurrentHubRoom, load = 13 }
+  local unvMarker = bindGame:GuestSpawnPoint(1001, jUnv)
+  eq(unvMarker, nil, "Round 6 B2: missing AutoActivate door location refuses unverified spawn marker")
+  eq(unvMarker or 0, 0, "Round 6 B2: binding caller passes 0 to h2t_guest_owner while door unverified")
+  eq(jUnv.spawnMarker, nil, "Round 6 B2: stale marker cleared while door unverified")
+  eq(markers[6999], nil, "Round 6 B2: stale marker destroyed while door unverified")
+  ok(Fallback.count(bindGame.fallbacks, "auto_door_location_missing") >= 1, "Round 6 B2: auto_door_location_missing recorded")
+  eq(Fallback.count(bindGame.fallbacks, "guest_spawn_point_unverified_auto_door"), 1, "Round 6 B2: guest_spawn_point_unverified_auto_door recorded")
+
+  -- Restore GetLocation(421119) on the next frame (same MapLoads!) -> immediately recovers with valid outside-disk marker!
+  doorLocVisible = true
+  local recoveredMarker = bindGame:GuestSpawnPoint(1001, jUnv)
+  ok(type(recoveredMarker) == "number" and markers[recoveredMarker] ~= nil, "Round 6 B2: recovers valid marker once door coords appear")
+  local dRec = math.sqrt((markers[recoveredMarker].X - centerX) ^ 2 + (markers[recoveredMarker].Y - centerY) ^ 2)
+  ok(dRec >= exclR - 1e-6, ("Round 6 B2: recovered marker strictly outside door 421119 disk (d=%.1f >= %.1f)"):format(dRec, exclR))
 
   ok(navGame:SeatNavFallbackLine():find("seatNavFallbacks total=", 1, true) ~= nil, "SeatNavFallbackLine exposes fallback summary")
   rom = prevRom
@@ -1156,10 +1207,12 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
     eq(#base.arr, 2, "Round 5 S1: table.insert never leaks into base.arr")
   end
 
-  -- Round 5 S1 Counterexample 5: DeathPresentation never writes AllowAnyFire (neither during play nor cleanup)
+  -- Round 5/6 S1 Counterexample 5: DeathPresentation never writes AllowAnyFire or calls RunWeaponMethod!
   do
-    local allowAnyFireWrites = 0
-    local gFire = {
+    local allowAnyFireWrites, weaponMethodCalls, fadeInCleanupCalls = 0, 0, 0
+    local retailBodyRan = false
+    local gFire
+    gFire = {
       CurrentRun = { Hero = { ObjectId = 40000 }, Cleared = false, CurrentRoom = { RoomSetName = "F" } },
       GameState = { ReachedTrueEnding = false },
       SetThingProperty = function(args)
@@ -1167,17 +1220,131 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
           allowAnyFireWrites = allowAnyFireWrites + 1
         end
       end,
+      RunWeaponMethod = function()
+        weaponMethodCalls = weaponMethodCalls + 1
+      end,
       DeathPresentation = function()
+        retailBodyRan = true
+        gFire.RunWeaponMethod({ Id = 40000, Weapon = "All", Method = "cancelCharge" })
+        gFire.RunWeaponMethod({ Id = 40000, Weapon = "All", Method = "ForceControlRelease" })
         gFire.SetThingProperty({ Property = "AllowAnyFire", Value = false, DestinationId = 40000 })
       end,
-      FadeIn = function() end,
+      FadeIn = function() fadeInCleanupCalls = fadeInCleanupCalls + 1 end,
       ShowCombatUI = function() end,
       thread = function(fn) fn() end,
     }
     local cpFire = CutscenePlay.new()
     CutscenePlay.update(cpFire, gFire, { id = 99, cue = { op = "death", cleared = false } }, 1, function() end, 1)
     CutscenePlay.cancel(cpFire, gFire, "done")
-    eq(allowAnyFireWrites, 0, "Round 5 S1: zero AllowAnyFire writes during DeathPresentation playback and cleanup")
+    eq(retailBodyRan, true, "Round 6 S1: DeathPresentation retail body actually executed (no false positive!)")
+    eq(cpFire.errors, 0, "Round 6 S1: zero errors during DeathPresentation")
+    eq(cpFire.completed, 1, "Round 6 S1: DeathPresentation completed cleanly")
+    eq(allowAnyFireWrites, 0, "Round 6 S1: zero AllowAnyFire writes during playback and cleanup")
+    eq(weaponMethodCalls, 0, "Round 6 S1: zero RunWeaponMethod control writes during playback")
+    ok(fadeInCleanupCalls >= 1, "Round 6 S1: cleanup ran cleanly")
+  end
+
+  -- Round 6 S1 #1: NIL_SAVED / false / real-table restoration across normal, error, nested, and killed exits
+  do
+    local origTbl = { ok = true }
+    local origWait = function() coroutine.yield() end
+    local origKill = function() end
+    local gVal = { FalseBefore = false, TableBefore = origTbl, wait = origWait, killTaggedThreads = origKill }
+    local function assertExactGlobals(label)
+      eq(rawget(gVal, "MissingBefore"), nil, label .. ": nil global restored to real nil (NOT NIL_SAVED table!)")
+      eq(rawget(gVal, "FalseBefore"), false, label .. ": false global restored to exact false")
+      eq(rawget(gVal, "TableBefore"), origTbl, label .. ": table global restored to exact identity")
+    end
+    local vSet = { MissingBefore = { temp = 1 }, FalseBefore = { temp = 2 }, TableBefore = { temp = 3 } }
+    -- (a) Normal exit
+    assert(UiHelper.runWithScopedGlobals(gVal, vSet, {}, function()
+      eq(gVal.MissingBefore.temp, 1); eq(gVal.FalseBefore.temp, 2); eq(gVal.TableBefore.temp, 3)
+    end))
+    assertExactGlobals("normal")
+    -- (b) Error exit
+    local okErr = UiHelper.runWithScopedGlobals(gVal, vSet, {}, function() error("boom") end)
+    eq(okErr, false)
+    assertExactGlobals("error")
+    -- (c) Nested exit
+    assert(UiHelper.runWithScopedGlobals(gVal, { MissingBefore = { a = 1 } }, {}, function()
+      assert(UiHelper.runWithScopedGlobals(gVal, { FalseBefore = { b = 2 }, TableBefore = { c = 3 } }, {}, function()
+        eq(gVal.MissingBefore.a, 1); eq(gVal.FalseBefore.b, 2); eq(gVal.TableBefore.c, 3)
+      end))
+      eq(rawget(gVal, "FalseBefore"), false, "inner pop restores FalseBefore")
+      eq(rawget(gVal, "TableBefore"), origTbl, "inner pop restores TableBefore")
+    end))
+    assertExactGlobals("nested")
+    -- (d) Killed while yielded
+    local coK = coroutine.create(function()
+      UiHelper.runWithScopedGlobals(gVal, vSet, {}, function() gVal.wait(0.2, "KillVal") end)
+    end)
+    assert(coroutine.resume(coK))
+    assertExactGlobals("yielded")
+    gVal.killTaggedThreads("KillVal")
+    assertExactGlobals("killed")
+    eq(gVal.wait, origWait, "wait unhooked after kill")
+  end
+
+  -- Round 6 S1 #2a: killTaggedThreads("childOnly") retires ONLY child coroutine;
+  -- surviving parent ("parentSurvives") retains its isolated view & zero external bleed!
+  do
+    local realRun = { Cleared = false, ext = 0 }
+    local origWait = function() coroutine.yield() end
+    local origKill = function() end
+    local parentCo, childCo = nil, nil
+    local gPar
+    gPar = {
+      CurrentRun = realRun,
+      wait = origWait,
+      killTaggedThreads = origKill,
+      thread = function(fn, ...)
+        local c = coroutine.create(fn)
+        childCo = c
+        assert(coroutine.resume(c, ...))
+        return c
+      end,
+    }
+    local parentSeenAfterChildKill = nil
+    parentCo = coroutine.create(function()
+      UiHelper.runWithScopedGlobals(gPar, { CurrentRun = UiHelper.readOnlyProxy(realRun, { Cleared = true }) }, {}, function()
+        gPar.thread(function()
+          gPar.wait(0.02, "childOnly")
+        end)
+        gPar.wait(0.2, "parentSurvives")
+        parentSeenAfterChildKill = gPar.CurrentRun.Cleared
+      end)
+    end)
+    assert(coroutine.resume(parentCo))
+    eq(gPar.CurrentRun, realRun, "both suspended -> realRun exposed")
+    gPar.killTaggedThreads("childOnly")
+    eq(gPar.CurrentRun, realRun, "after killing childOnly -> still realRun while parent suspended")
+    gPar.CurrentRun.ext = 42
+    eq(realRun.ext, 42, "external write lands on realRun")
+    -- Now resume surviving parent: it MUST still see its isolated Cleared=true view!
+    assert(coroutine.resume(parentCo))
+    eq(parentSeenAfterChildKill, true, "Round 6 S1: killing childOnly does NOT revoke surviving parent's isolated view!")
+    eq(gPar.CurrentRun, realRun)
+    eq(gPar.wait, origWait, "all hooks released once surviving parent exits")
+  end
+
+  -- Round 6 S1 #2b: Untagged wait(0.2) defaults to "Untagged" tag (Main.lua:46-57),
+  -- so killTaggedThreads("Untagged") immediately releases hooks (activeCount.wait == 0)!
+  do
+    local realRun = { Cleared = false }
+    local origWait = function() coroutine.yield() end
+    local origKill = function() end
+    local gUnt = { CurrentRun = realRun, wait = origWait, killTaggedThreads = origKill }
+    local coUnt = coroutine.create(function()
+      UiHelper.runWithScopedGlobals(gUnt, { CurrentRun = UiHelper.readOnlyProxy(realRun, { Cleared = true }) }, {}, function()
+        gUnt.wait(0.2) -- no tag -> "Untagged"
+      end)
+    end)
+    assert(coroutine.resume(coUnt))
+    gUnt.killTaggedThreads("Untagged")
+    collectgarbage(); collectgarbage()
+    eq(gUnt.wait, origWait, "Round 6 S1: killTaggedThreads('Untagged') restores g.wait (activeCount.wait == 0)")
+    eq(gUnt.killTaggedThreads, origKill, "Round 6 S1: killTaggedThreads restored cleanly")
+    eq(gUnt.CurrentRun, realRun)
   end
 
   -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.
