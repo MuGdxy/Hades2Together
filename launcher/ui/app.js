@@ -2020,7 +2020,9 @@
     const lobbyToggle = document.getElementById("lobby-obs-auto-record-toggle");
     const lobbyMissingText = document.getElementById("lobby-obs-missing-text");
     const lobbyInstallBtn = document.getElementById("btn-lobby-obs-install");
+    const lobbyOpenDirBtn = document.getElementById("btn-lobby-obs-open-dir");
     const lobbyStopBtn = document.getElementById("btn-lobby-obs-stop");
+    const openDirBtn = document.getElementById("btn-obs-open-dir");
 
     applyObsBadgeStyle(badgeEl, st);
     applyObsBadgeStyle(lobbyBadge, st);
@@ -2042,6 +2044,9 @@
     }
     if (stopBtn) {
       stopBtn.hidden = !recording;
+    }
+    if (openDirBtn) {
+      openDirBtn.title = (st && st.outputDir) || "";
     }
 
     if (progressWrap && progressFill) {
@@ -2088,6 +2093,10 @@
       lobbyInstallBtn.hidden = installed;
       lobbyInstallBtn.disabled = installing;
       lobbyInstallBtn.textContent = installing ? t("obs.installingBtn") : t("obs.lobbyInstallLink");
+    }
+    if (lobbyOpenDirBtn) {
+      lobbyOpenDirBtn.hidden = !installed;
+      lobbyOpenDirBtn.title = (st && st.outputDir) || "";
     }
     if (lobbyStopBtn) {
       lobbyStopBtn.hidden = !recording;
@@ -2158,6 +2167,15 @@
     }
     try {
       await invoke("open_obs_download_page");
+    } catch (err) {
+      showSimpleError(formatFriendlyError(err));
+    }
+  }
+
+  async function triggerOpenObsOutputDir() {
+    if (!hasTauri) return;
+    try {
+      await invoke("open_obs_output_dir");
     } catch (err) {
       showSimpleError(formatFriendlyError(err));
     }
@@ -2372,6 +2390,14 @@
       obsOfficialBtn.addEventListener("click", () => {
         triggerOpenObsDownloadPage();
       });
+    }
+    for (const id of ["btn-obs-open-dir", "btn-lobby-obs-open-dir"]) {
+      const btn = document.getElementById(id);
+      if (btn) {
+        btn.addEventListener("click", () => {
+          triggerOpenObsOutputDir();
+        });
+      }
     }
 
     const obsRedetectMissingBtn = document.getElementById("btn-obs-redetect-missing");

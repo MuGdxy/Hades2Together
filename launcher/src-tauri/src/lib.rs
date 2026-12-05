@@ -692,6 +692,7 @@ fn build_obs_status_report(inner: &mut SessionInner, cfg: &LauncherConfig) -> Ob
         installed: det.installed,
         obs_exe: det.obs_exe,
         install_dir: det.install_dir,
+        output_dir: h2t_core::obs::detect_obs_output_dir(),
         download_url: OBS_DOWNLOAD_PAGE_URL.to_string(),
         winget_available: det.winget_available,
         auto_record: cfg.recording.auto_record,
@@ -3909,6 +3910,16 @@ async fn open_obs_download_page() -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn open_obs_output_dir() -> Result<String, String> {
+    run_blocking(move || {
+        h2t_core::obs::open_obs_output_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn obs_stop_recording(
     state: tauri::State<'_, SessionState>,
 ) -> Result<ObsStatusReport, String> {
@@ -3979,6 +3990,7 @@ pub fn run() {
             set_auto_record,
             install_obs,
             open_obs_download_page,
+            open_obs_output_dir,
             obs_stop_recording,
         ])
         .build(tauri::generate_context!())

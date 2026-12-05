@@ -374,6 +374,7 @@
   "obs.officialDownloadBtn": "Official Site",
   "obs.redetectBtn": "Re-detect",
   "obs.autoRecordToggle": "Auto-record after game starts",
+  "obs.openDirBtn": "Open Recordings Folder",
   "obs.stopRecordingBtn": "Stop Recording",
   "obs.headphoneHint": "Headphones recommended: OBS desktop audio captures both game audio and AI voice while your mic records yours.",
   "obs.installingProgress": "{msg} ({pct}%)",

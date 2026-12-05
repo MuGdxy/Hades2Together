@@ -374,6 +374,7 @@
   "obs.officialDownloadBtn": "官网下载",
   "obs.redetectBtn": "重新检测",
   "obs.autoRecordToggle": "游戏启动后自动录制",
+  "obs.openDirBtn": "打开录像目录",
   "obs.stopRecordingBtn": "停止录制",
   "obs.headphoneHint": "建议戴耳机，OBS 桌面音频将同时录下游戏音效与 AI 语音，麦克风录下你的语音。",
   "obs.installingProgress": "{msg}（{pct}%）",

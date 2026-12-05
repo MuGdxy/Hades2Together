@@ -46,6 +46,8 @@ pub struct ObsStatusReport {
     pub obs_exe: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_dir: Option<PathBuf>,
     pub download_url: String,
     pub winget_available: bool,
     pub auto_record: bool,
@@ -807,5 +809,206 @@ pub fn open_obs_download_page() -> H2tResult<()> {
             .arg(OBS_DOWNLOAD_PAGE_URL)
             .spawn()?;
         Ok(())
+    }
+}
+
+fn parse_ini_key(text: &str, section_filter: Option<&str>, key: &str) -> Option<String> {
+    let mut current_section: Option<String> = None;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') && line.len() >= 2 {
+            current_section = Some(line[1..line.len() - 1].trim().to_string());
+            continue;
+        }
+        if let Some(want_sec) = section_filter {
+            if current_section.as_deref() != Some(want_sec) {
+                continue;
+            }
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim().eq_ignore_ascii_case(key) {
+                let val = v.trim();
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn normalize_ini_path(raw: &str) -> PathBuf {
+    let unescaped = raw.replace("\\\\", "\\");
+    PathBuf::from(unescaped.trim())
+}
+
+/// Parses an OBS `basic.ini` file to extract the active recording output directory.
+pub fn parse_obs_basic_ini_output_dir(basic_ini_text: &str) -> Option<PathBuf> {
+    let mode = parse_ini_key(basic_ini_text, Some("Output"), "Mode")
+        .unwrap_or_else(|| "Simple".to_string());
+    let simple_path = parse_ini_key(basic_ini_text, Some("SimpleOutput"), "FilePath")
+        .map(|s| normalize_ini_path(&s));
+    let adv_rec_type = parse_ini_key(basic_ini_text, Some("AdvOut"), "RecType");
+    let adv_path = if adv_rec_type
+        .as_deref()
+        .is_some_and(|t| t.eq_ignore_ascii_case("FFmpeg"))
+    {
+        parse_ini_key(basic_ini_text, Some("AdvOut"), "FFFilePath")
+            .or_else(|| parse_ini_key(basic_ini_text, Some("AdvOut"), "RecFilePath"))
+            .map(|s| normalize_ini_path(&s))
+    } else {
+        parse_ini_key(basic_ini_text, Some("AdvOut"), "RecFilePath")
+            .or_else(|| parse_ini_key(basic_ini_text, Some("AdvOut"), "FFFilePath"))
+            .map(|s| normalize_ini_path(&s))
+    };
+    if mode.eq_ignore_ascii_case("Advanced") {
+        adv_path.or(simple_path)
+    } else {
+        simple_path.or(adv_path)
+    }
+}
+
+/// Detects the active OBS recording output directory from an OBS config root (e.g. `%APPDATA%\obs-studio`).
+pub fn detect_obs_output_dir_from_root(obs_config_root: &Path, fallback_videos: Option<&Path>) -> Option<PathBuf> {
+    let profiles_dir = obs_config_root.join("basic").join("profiles");
+    let mut active_profile: Option<String> = None;
+    for ini_name in ["user.ini", "global.ini"] {
+        let p = obs_config_root.join(ini_name);
+        if let Ok(text) = fs::read_to_string(&p) {
+            if let Some(dir) = parse_ini_key(&text, Some("Basic"), "ProfileDir")
+                .or_else(|| parse_ini_key(&text, Some("Basic"), "Profile"))
+            {
+                active_profile = Some(dir);
+                break;
+            }
+        }
+    }
+
+    if let Some(prof) = active_profile {
+        let basic_ini = profiles_dir.join(&prof).join("basic.ini");
+        if let Ok(text) = fs::read_to_string(&basic_ini) {
+            if let Some(dir) = parse_obs_basic_ini_output_dir(&text) {
+                return Some(dir);
+            }
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(&profiles_dir) {
+        let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let basic_ini = entry.path().join("basic.ini");
+            if basic_ini.is_file() {
+                let mtime = fs::metadata(&basic_ini)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                candidates.push((mtime, basic_ini));
+            }
+        }
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, ini_path) in candidates {
+            if let Ok(text) = fs::read_to_string(&ini_path) {
+                if let Some(dir) = parse_obs_basic_ini_output_dir(&text) {
+                    return Some(dir);
+                }
+            }
+        }
+    }
+
+    fallback_videos.map(Path::to_path_buf)
+}
+
+/// Resolves the current machine's OBS recording output directory (falling back to the user's Videos directory).
+pub fn detect_obs_output_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    let fallback_videos = home.as_ref().map(|h| h.join("Videos"));
+    #[cfg(target_os = "windows")]
+    let obs_root = std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("obs-studio"));
+    #[cfg(target_os = "macos")]
+    let obs_root = home.as_ref().map(|h| h.join("Library/Application Support/obs-studio"));
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let obs_root = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".config")))
+        .map(|c| c.join("obs-studio"));
+
+    if let Some(root) = obs_root {
+        return detect_obs_output_dir_from_root(&root, fallback_videos.as_deref());
+    }
+    fallback_videos
+}
+
+/// Opens the resolved OBS recording output directory in the OS file explorer.
+pub fn open_obs_output_dir() -> H2tResult<PathBuf> {
+    let dir = detect_obs_output_dir().ok_or_else(|| {
+        H2tError::not_found(
+            "obs_output_dir_not_found",
+            "Could not resolve OBS recording output directory",
+        )
+    })?;
+    if !dir.exists() {
+        fs::create_dir_all(&dir)?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer")
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(dir)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(&dir).spawn()?;
+        Ok(dir)
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        Command::new("xdg-open").arg(&dir).spawn()?;
+        Ok(dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn obs_output_dir_reads_active_profile_and_normalizes_path() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        let prof_dir = root.join("basic").join("profiles").join("H2T");
+        fs::create_dir_all(&prof_dir).expect("mkdir");
+        fs::write(
+            root.join("user.ini"),
+            "[Basic]\nProfile=H2T\nProfileDir=H2T\n",
+        )
+        .expect("write user.ini");
+        fs::write(
+            prof_dir.join("basic.ini"),
+            "[Output]\nMode=Simple\n[SimpleOutput]\nFilePath=C:\\\\Users\\\\alice\\\\Hades2Together\\\\media\\\\recordings\n[AdvOut]\nRecFilePath=D:\\\\AdvVideos\n",
+        )
+        .expect("write basic.ini");
+
+        let fallback = tmp.path().join("Videos");
+        let resolved = detect_obs_output_dir_from_root(root, Some(&fallback));
+        assert_eq!(
+            resolved,
+            Some(PathBuf::from(
+                r"C:\Users\alice\Hades2Together\media\recordings"
+            ))
+        );
+
+        // Advanced mode picks AdvOut.RecFilePath.
+        let adv = parse_obs_basic_ini_output_dir(
+            "[Output]\nMode=Advanced\n[SimpleOutput]\nFilePath=C:\\\\Simple\n[AdvOut]\nRecFilePath=D:\\\\AdvOut\n",
+        );
+        assert_eq!(adv, Some(PathBuf::from(r"D:\AdvOut")));
     }
 }
