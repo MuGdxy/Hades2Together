@@ -1196,7 +1196,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                             let (runner_opt, status) = maybe_build_room_agent_runner_spec(
                                 true,
                                 &preset,
-                                &preset.name_zh,
+                                preset.default_character_name(Some(&resolved_lang)),
                                 &cfg.voice.equipped_pack_id,
                                 &bridge_dir,
                                 Some(&repo_root),

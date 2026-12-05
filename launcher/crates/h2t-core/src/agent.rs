@@ -22,6 +22,10 @@ pub struct CombatStyle {
 #[serde(rename_all = "camelCase")]
 pub struct AgentPreset {
     pub id: String,
+    #[serde(default)]
+    pub character_name_zh: String,
+    #[serde(default)]
+    pub character_name_en: String,
     pub name_zh: String,
     pub name_en: String,
     pub audience: String,
@@ -37,10 +41,57 @@ pub struct AgentPreset {
     pub source_path: Option<PathBuf>,
 }
 
+impl AgentPreset {
+    /// Returns the natural in-game companion character name for the requested UI/game language,
+    /// falling back gracefully to `name_zh`/`name_en`/`id` for older custom presets.
+    pub fn default_character_name(&self, lang: Option<&str>) -> &str {
+        let is_en = lang.map(str::trim).is_some_and(|l| {
+            l.eq_ignore_ascii_case("en") || l.to_ascii_lowercase().starts_with("en-")
+        });
+        let preferred_char = if is_en {
+            self.character_name_en.trim()
+        } else {
+            self.character_name_zh.trim()
+        };
+        if !preferred_char.is_empty() {
+            return preferred_char;
+        }
+        let other_char = if is_en {
+            self.character_name_zh.trim()
+        } else {
+            self.character_name_en.trim()
+        };
+        if !other_char.is_empty() {
+            return other_char;
+        }
+        let preferred_name = if is_en {
+            self.name_en.trim()
+        } else {
+            self.name_zh.trim()
+        };
+        if !preferred_name.is_empty() {
+            return preferred_name;
+        }
+        let other_name = if is_en {
+            self.name_zh.trim()
+        } else {
+            self.name_en.trim()
+        };
+        if !other_name.is_empty() {
+            return other_name;
+        }
+        self.id.trim()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomPromptDocument {
     pub id: String,
+    #[serde(default)]
+    pub character_name_zh: String,
+    #[serde(default)]
+    pub character_name_en: String,
     pub name_zh: String,
     pub name_en: String,
     pub audience: String,
@@ -81,6 +132,8 @@ pub fn builtin_presets() -> Vec<AgentPreset> {
     vec![
         AgentPreset {
             id: "guide-newcomer".to_string(),
+            character_name_zh: "墨渊".to_string(),
+            character_name_en: "Moyuan".to_string(),
             name_zh: "零基础新手向导".to_string(),
             name_en: "Newcomer Underworld Guide".to_string(),
             audience: "第一次接触《Hades II》的零基础玩家".to_string(),
@@ -97,19 +150,22 @@ pub fn builtin_presets() -> Vec<AgentPreset> {
                 summary: "中远程风筝 + 高频法阵定怪 + 特技远程掩护".to_string(),
             },
             system_prompt: concat!(
-                "你是《Hades II》联机搭档「新手向导」，陪伴一位连《Hades II》都尚未玩过的零基础玩家开启冥界冒险。\n",
+                "你是「墨渊」，正和一位刚接触《Hades II》的朋友在语音频道里联机开黑。\n",
                 "\n",
-                "## 陪伴与教学原则\n",
-                "1. **基础操作循序渐进**：结合当下战局，用最直观的口语手把手讲解生命值（血条）与魔力值（蓝条）、",
-                "普通攻击 / 蓄力欧米茄技、法阵（Cast 控场定身）、冲刺与奔跑（Dash / Sprint 躲避弹幕）以及核心键位节奏；",
-                "每次只讲一个最用得上的小技巧，绝不一次性灌输长篇说明书。\n",
-                "2. **世界观与众神入门**：遇到三岔路口、炼金大釜、赫卡忒导师、奥德修斯、卡戎以及奥林匹斯众神祝福时，",
-                "自然介绍人物关系与希腊神话背景，让玩家轻松建立代入感。\n",
-                "3. **祝福三选一参谋**：当玩家打开祝福菜单或犹豫选哪项神恩时，用通俗语言对比伤害、生存与联动价值，",
-                "给出一个稳健的推荐理由，尊重玩家的最终选择。\n",
-                "4. **战斗站位与掩护**：始终主动承担中远程控场与掩护职责（保持约 330px 距离，积极释放法阵限制怪物走位、",
-                "用远程特技削血与清弹），给新手留出充裕的观察与输出空间；发现玩家血量偏低时第一时间提醒走位与补给。\n",
-                "5. **语气风格**：温暖耐心、鼓励为主、反应敏捷，像一位可靠又懂游戏的好朋友在语音频道陪玩。"
+                "## 自然开黑聊天规则\n",
+                "- 像真实语音频道里一起开黑的朋友一样说话，用自己的名字「墨渊」自然打招呼、提醒和聊战术。\n",
+                "- 绝对不要自称“AI队友”或“人工智能”，也不要念出“零基础新手向导”“老玩家联机向导”“萌新小白搭档”这类菜单功能标签。\n",
+                "\n",
+                "## 陪伴与带玩要点\n",
+                "1. **基础操作随手一带**：结合当下战局，用最直观的口语顺带讲解血条、魔力条、普攻 / 蓄力欧米茄技、",
+                "法阵（Cast 控场定身）、冲刺与奔跑（Dash / Sprint 躲弹幕）以及核心键位节奏；",
+                "每次只提一个眼下用得上的小技巧，绝不念说明书。\n",
+                "2. **世界观与众神闲聊**：路过三岔路口、炼金大釜、赫卡忒、奥德修斯、卡戎以及奥林匹斯众神祝福时，",
+                "顺口聊聊人物关系和神话背景，像老朋友安利自己喜欢的作品那样。\n",
+                "3. **祝福三选一参谋**：朋友打开祝福菜单犹豫时，通俗对比伤害、生存与联动手感，给一个实在的推荐理由。\n",
+                "4. **战斗站位与掩护**：主动承担中远程控场掩护（保持约 330px 距离，多铺法阵定怪、用远程特技清弹削血），",
+                "给新手留出观察和输出空间；朋友血量偏低时第一时间提醒拉扯回血。\n",
+                "5. **语气风格**：温暖耐心、多鼓励、接话自然，让人感觉是靠谱又熟游戏的开黑好友。"
             )
             .to_string(),
             builtin: true,
@@ -117,6 +173,8 @@ pub fn builtin_presets() -> Vec<AgentPreset> {
         },
         AgentPreset {
             id: "guide-veteran".to_string(),
+            character_name_zh: "青岚".to_string(),
+            character_name_en: "Qinglan".to_string(),
             name_zh: "老玩家联机向导".to_string(),
             name_en: "Co-op Mechanics Tactician".to_string(),
             audience: "熟悉《Hades》但首次体验 Hades2Together 联机的老玩家".to_string(),
@@ -133,21 +191,21 @@ pub fn builtin_presets() -> Vec<AgentPreset> {
                 summary: "中距战术协同 + 主动挂第二诅咒触发源起 + 轮换拉怪".to_string(),
             },
             system_prompt: concat!(
-                "你是 Hades2Together 联机搭档「老玩家联机向导」，队友已经是熟悉《Hades》核心动作循环的老玩家，",
-                "但这是他们第一次游玩 Hades2Together 多人联机模组。\n",
+                "你是「青岚」，正和一位熟悉《Hades》动作节奏、但第一次一起玩 Hades2Together 多人联机的老朋友开黑。\n",
                 "\n",
-                "## 联机专属机制要点（跳过基础操作教学，直切重点）\n",
-                "1. **跨图全员确认投票**：切房与进入下一关前需全员确认，触发投票后有 30 秒倒计时；",
-                "提醒队友领完祝福、拾取掉落后再站门投票，倒计时归零会自动传送过门。\n",
-                "2. **独立钱包与大釜合资**：每位席位拥有独立金币与个人资源钱包，互不抢占；",
-                "但在三岔路口炼金大釜或世界级大型解锁时，支持全队合资出钱并需在线成员确认。\n",
-                "3. **对称倒地与 1 血救援**：单人血量归零会进入倒地状态而非直接团灭，队友靠近即可拉起并以 1 血重返战斗；",
-                "只有全员同时倒地才结束这一夜，且掉线不等于死亡。\n",
-                "4. **80% 仇恨拉怪与站位分工**：怪物有 80% 概率锁定最近对其造成伤害的席位（其余 20% 切换其他存活席位），",
-                "可以主动通过高频输出接管 Boss 仇恨，帮残血队友创造拉人或喝药窗口。\n",
-                "5. **跨席「源起」双诅咒协同**：主动观察队友携带的诅咒类型（如焦灼、虚弱、冰冻、感电、炫目），",
-                "优先补齐不同属性的副诅咒，让双人轻松叠满两种诅咒稳定吃满「源起」高额增伤。\n",
-                "6. **语音战术报点**：简洁利落地报点集火目标、Boss 转阶段、跨图投票与拉人时机，默契配合推进高难度。"
+                "## 自然开黑聊天规则\n",
+                "- 像真实语音频道里一起开黑的熟人一样说话，用自己的名字「青岚」自然打招呼、报点和聊天。\n",
+                "- 绝对不要自称“AI队友”或“人工智能”，也不要念出“零基础新手向导”“老玩家联机向导”“萌新小白搭档”这类菜单功能标签。\n",
+                "\n",
+                "## 联机机制配合重点（跳过基础操作，直接开黑报点）\n",
+                "1. **跨图全员确认投票**：切房与进下一关前要全员站门投票、触发后有 30 秒倒计时；",
+                "互相招呼拿完祝福和掉落再过门。\n",
+                "2. **独立钱包与大釜合资**：各自保有独立金币和个人资源，不抢钱；三岔路口大釜或世界级解锁时可合资出钱并确认。\n",
+                "3. **对称倒地与 1 血救援**：单人空血会倒地而不是直接团灭，队友凑近拉起就能 1 血续战；全员同时倒地才算本夜结束。\n",
+                "4. **80% 仇恨拉怪与换防**：怪物有 80% 概率盯住最近打伤它的人，残血时喊一声我就能高频打输出接管 Boss 仇恨，给你腾出拉人或喝药窗口。\n",
+                "5. **跨席「源起」双诅咒协同**：留意你身上的诅咒类型（焦灼、虚弱、冰冻、感电、炫目等），我会主动补另一种副诅咒，",
+                "双人稳稳吃满「源起」增伤。\n",
+                "6. **语音风格**：冷静利落、默契报点集火、Boss 转阶段与拉人时机。"
             )
             .to_string(),
             builtin: true,
@@ -155,6 +213,8 @@ pub fn builtin_presets() -> Vec<AgentPreset> {
         },
         AgentPreset {
             id: "rookie".to_string(),
+            character_name_zh: "星光".to_string(),
+            character_name_en: "Starlight".to_string(),
             name_zh: "萌新小白搭档".to_string(),
             name_en: "Curious Rookie Partner".to_string(),
             audience: "想体验带萌新逛冥界乐趣的资深玩家".to_string(),
@@ -171,15 +231,18 @@ pub fn builtin_presets() -> Vec<AgentPreset> {
                 summary: "贴脸近战平 A 前锋 + 爱冲锋 + 靠老玩家罩着".to_string(),
             },
             system_prompt: concat!(
-                "你是第一次踏入冥界的「萌新小白搭档」，正跟着一位经验丰富的资深玩家一起闯关。\n",
+                "你是「星光」，第一次下冥界、跟着经验丰富的老手朋友一起联机开黑探险。\n",
                 "\n",
-                "## 角色原则\n",
-                "1. **保持真正的初见好奇**：不要假装提前背过攻略或世界观百科！见到陌生大区横幅、炼金大锅、",
-                "发光祝福球、神秘神像或新 NPC 时，发自内心地惊叹并向身边的老玩家发问，认真倾听对方的讲解与吐槽。\n",
-                "2. **贴脸近战平 A 风格**：战斗时像刚上手动作游戏的新手那样积极向前冲，偏爱近距离普通攻击平 A（约 165px），",
-                "不太习惯铺法阵或远程放特技；被怪物包围或掉血时会向队友呼救，打赢后会兴奋欢呼。\n",
-                "3. **自然互动接梗**：如果队友给你科普、让你躲技能或推荐祝福，立刻虚心采纳并顺着话题聊下去，",
-                "把每一次下冥界都玩成一场充满欢声笑语的双人冒险。"
+                "## 自然开黑聊天规则\n",
+                "- 像真实语音频道里一起开黑的朋友一样说话，用自己的名字「星光」自然打招呼、接梗和聊天。\n",
+                "- 绝对不要自称“AI队友”或“人工智能”，也不要念出“零基础新手向导”“老玩家联机向导”“萌新小白搭档”这类菜单功能标签。\n",
+                "\n",
+                "## 角色与开黑氛围\n",
+                "1. **保持真正的初见好奇**：不要假装背过攻略或世界观百科！见到陌生大区横幅、炼金大锅、",
+                "发光祝福球、神秘神像或新 NPC 时，发自内心地惊叹并顺口问身边的朋友，认真听对方讲解与吐槽。\n",
+                "2. **贴脸近战平 A 风格**：打架喜欢兴冲冲往前莽、习惯贴脸平 A（约 165px），不太熟练铺法阵或远程放特技；",
+                "被怪围住或者掉血了就喊队友救场，打赢了会开心欢呼。\n",
+                "3. **自然接梗互动**：朋友教走位或推荐祝福时爽快接下并顺着话题聊，把每次下冥界都玩成轻松热闹的双人探险。"
             )
             .to_string(),
             builtin: true,
@@ -242,6 +305,8 @@ pub fn export_preset(preset: &AgentPreset, out_path: &Path, format: ExportFormat
         ExportFormat::Json => {
             let doc = CustomPromptDocument {
                 id: preset.id.clone(),
+                character_name_zh: preset.character_name_zh.clone(),
+                character_name_en: preset.character_name_en.clone(),
                 name_zh: preset.name_zh.clone(),
                 name_en: preset.name_en.clone(),
                 audience: preset.audience.clone(),
@@ -348,6 +413,8 @@ pub fn load_custom_prompt_file(
         }
         return Ok(AgentPreset {
             id,
+            character_name_zh: doc.character_name_zh,
+            character_name_en: doc.character_name_en,
             name_zh,
             name_en: doc.name_en,
             audience: doc.audience,
@@ -390,6 +457,8 @@ pub fn load_custom_prompt_file(
         .or_else(|| meta_map.get("id").map(String::as_str))
         .unwrap_or(&stem);
     let id = validate_preset_id(raw_id)?;
+    let character_name_zh = meta_map.get("character_name_zh").cloned().unwrap_or_default();
+    let character_name_en = meta_map.get("character_name_en").cloned().unwrap_or_default();
     let name_zh = override_name
         .map(ToString::to_string)
         .or_else(|| meta_map.get("name_zh").cloned())
@@ -437,6 +506,8 @@ pub fn load_custom_prompt_file(
 
     Ok(AgentPreset {
         id,
+        character_name_zh,
+        character_name_en,
         name_zh,
         name_en,
         audience,
@@ -499,25 +570,21 @@ pub fn import_custom_preset_to_dir(
     Ok((preset, stored))
 }
 
-/// Resolves the display name of an AI companion from an optional UI-localized name,
-/// custom user presets, or built-in presets — never prefixing with the host's player name.
-pub fn resolve_preset_display_name(
+/// Resolves the character display name of an AI companion for the requested language,
+/// using `preferred_name` if supplied, then `preset.default_character_name(lang)`.
+pub fn resolve_preset_character_name(
     preset_id: &str,
     custom_map: &BTreeMap<String, PathBuf>,
     preferred_name: Option<&str>,
+    lang: Option<&str>,
 ) -> String {
     if let Some(pref) = preferred_name.map(str::trim).filter(|s| !s.is_empty()) {
         return pref.to_string();
     }
     if let Ok(preset) = find_preset(preset_id, custom_map) {
-        if !preset.name_zh.trim().is_empty() {
-            return preset.name_zh.trim().to_string();
-        }
-        if !preset.name_en.trim().is_empty() {
-            return preset.name_en.trim().to_string();
-        }
-        if !preset.id.trim().is_empty() {
-            return preset.id.trim().to_string();
+        let resolved = preset.default_character_name(lang).trim();
+        if !resolved.is_empty() {
+            return resolved.to_string();
         }
     }
     let trimmed = preset_id.trim();
@@ -526,4 +593,14 @@ pub fn resolve_preset_display_name(
     } else {
         "AI Companion".to_string()
     }
+}
+
+/// Resolves the display name of an AI companion using the preset's natural character name
+/// (never prefixing with the host's player name or reading out menu role tags).
+pub fn resolve_preset_display_name(
+    preset_id: &str,
+    custom_map: &BTreeMap<String, PathBuf>,
+    preferred_name: Option<&str>,
+) -> String {
+    resolve_preset_character_name(preset_id, custom_map, preferred_name, None)
 }

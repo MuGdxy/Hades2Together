@@ -67,6 +67,19 @@ class TestLauncherUiLocalization(unittest.TestCase):
         cjk_js = re.findall(r"[\u4e00-\u9fff]+", app_js)
         self.assertEqual(cjk_js, [], f"Hardcoded CJK text found in launcher/ui/app.js: {cjk_js}")
 
+    def test_builtin_preset_character_names_present_and_natural(self) -> None:
+        zh = json.loads((LOCALES_DIR / "zh-CN.json").read_text(encoding="utf-8"))
+        en = json.loads((LOCALES_DIR / "en.json").read_text(encoding="utf-8"))
+        expected = {
+            "guide-newcomer": ("墨渊", "Moyuan"),
+            "guide-veteran": ("青岚", "Qinglan"),
+            "rookie": ("星光", "Starlight"),
+        }
+        for preset_id, (zh_char, en_char) in expected.items():
+            key = f"preset.{preset_id}.charName"
+            self.assertEqual(zh.get(key), zh_char)
+            self.assertEqual(en.get(key), en_char)
+
 
 if __name__ == "__main__":
     unittest.main()

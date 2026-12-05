@@ -661,7 +661,7 @@ fn maybe_append_room_agent_runner(
     let ai_display = ai_name
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(&preset.name_zh);
+        .unwrap_or_else(|| preset.default_character_name(cfg.language.as_deref()));
     match maybe_build_room_agent_runner_spec(
         true,
         &preset,
@@ -949,10 +949,11 @@ async fn cmd_launch_host(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| cfg.agent.default_preset.clone());
         let ai_display_name = if req.with_ai {
-            Some(agent::resolve_preset_display_name(
+            Some(agent::resolve_preset_character_name(
                 &ai_preset,
                 &cfg.custom_presets,
                 req.ai_name.as_deref(),
+                Some(&launch_language),
             ))
         } else {
             None
@@ -1150,10 +1151,11 @@ async fn cmd_create_lobby(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| cfg.agent.default_preset.clone());
         let ai_member_name = if req.with_ai {
-            Some(agent::resolve_preset_display_name(
+            Some(agent::resolve_preset_character_name(
                 &ai_preset,
                 &cfg.custom_presets,
                 req.ai_name.as_deref(),
+                Some(&launch_language),
             ))
         } else {
             None
@@ -2482,12 +2484,13 @@ async fn cmd_start_lobby_game(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| meta.ai_preset.clone());
         let effective_ai_name = if effective_with_ai {
-            Some(agent::resolve_preset_display_name(
+            Some(agent::resolve_preset_character_name(
                 &effective_ai_preset,
                 &cfg.custom_presets,
                 ai_name
                     .as_deref()
                     .or(meta.ai_name.as_deref()),
+                Some(&launch_language),
             ))
         } else {
             None

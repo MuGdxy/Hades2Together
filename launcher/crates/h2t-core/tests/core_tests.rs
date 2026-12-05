@@ -275,17 +275,29 @@ fn three_builtin_agent_presets_have_no_glyph_restrictions_and_round_trip() {
     }
 
     let newcomer = find_preset("guide-newcomer", &BTreeMap::new()).unwrap();
+    assert_eq!(newcomer.character_name_zh, "墨渊");
+    assert_eq!(newcomer.character_name_en, "Moyuan");
+    assert_eq!(newcomer.default_character_name(Some("zh-CN")), "墨渊");
+    assert_eq!(newcomer.default_character_name(Some("en")), "Moyuan");
+    assert!(newcomer.system_prompt.contains("你是「墨渊」"));
+    assert!(newcomer.system_prompt.contains("语音频道"));
     assert!(newcomer.inject_world_lore);
     assert!(newcomer.combat_style.use_cast);
     assert!(newcomer.combat_style.use_special);
 
     let veteran = find_preset("guide-veteran", &BTreeMap::new()).unwrap();
+    assert_eq!(veteran.character_name_zh, "青岚");
+    assert_eq!(veteran.character_name_en, "Qinglan");
+    assert!(veteran.system_prompt.contains("你是「青岚」"));
     assert!(veteran.system_prompt.contains("跨图"));
     assert!(veteran.system_prompt.contains("80%"));
     assert!(veteran.system_prompt.contains("源起"));
     assert!(veteran.system_prompt.contains("1 血"));
 
     let rookie = find_preset("rookie", &BTreeMap::new()).unwrap();
+    assert_eq!(rookie.character_name_zh, "星光");
+    assert_eq!(rookie.character_name_en, "Starlight");
+    assert!(rookie.system_prompt.contains("你是「星光」"));
     assert!(!rookie.inject_world_lore);
     assert_eq!(rookie.combat_style.primary_skill, "attack");
     assert!(!rookie.combat_style.use_cast);
@@ -3330,24 +3342,41 @@ fn d133_steam_guest_join_lobby_ready_broadcast_and_invite_callback() {
 
 #[test]
 fn d133_steam_name_and_ai_own_display_name_resolution() {
-    use h2t_core::agent::{builtin_presets, export_preset, resolve_preset_display_name, ExportFormat};
+    use h2t_core::agent::{
+        builtin_presets, export_preset, resolve_preset_character_name, resolve_preset_display_name,
+        ExportFormat,
+    };
     use h2t_core::lobby::{LobbyRoomServer, RoomCreateOptions};
     use h2t_core::room::ConnectionMode;
     use std::collections::BTreeMap;
 
     let empty = BTreeMap::new();
-    // 1. Built-in AI uses its own preset name (never "<host>-AI")
+    // 1. Built-in AI uses its natural character name (never menu label or "<host>-AI")
     let builtin_name = resolve_preset_display_name("guide-newcomer", &empty, None);
-    assert_eq!(builtin_name, "零基础新手向导");
+    assert_eq!(builtin_name, "墨渊");
+    assert_eq!(
+        resolve_preset_character_name("guide-newcomer", &empty, None, Some("en")),
+        "Moyuan"
+    );
+    assert_eq!(
+        resolve_preset_character_name("guide-veteran", &empty, None, Some("zh-CN")),
+        "青岚"
+    );
+    assert_eq!(
+        resolve_preset_character_name("rookie", &empty, None, Some("zh-CN")),
+        "星光"
+    );
 
-    // 2. UI-localized preferred name takes priority when provided
-    let ui_name = resolve_preset_display_name("guide-newcomer", &empty, Some("Newcomer Guide"));
-    assert_eq!(ui_name, "Newcomer Guide");
+    // 2. UI-localized / explicit preferred name takes priority when provided
+    let ui_name = resolve_preset_display_name("guide-newcomer", &empty, Some("墨渊"));
+    assert_eq!(ui_name, "墨渊");
 
-    // 3. User-configured custom AI preset uses its own configured name
+    // 3. User-configured custom AI preset without explicit characterName falls back to configured name
     let tmp = tempdir().unwrap();
     let mut custom = builtin_presets().remove(0);
     custom.id = "my-custom-mage".to_string();
+    custom.character_name_zh.clear();
+    custom.character_name_en.clear();
     custom.name_zh = "星月法师搭档".to_string();
     custom.name_en = "Lunar Mage Partner".to_string();
     custom.builtin = false;
@@ -4063,7 +4092,7 @@ fn d135_agent_bridge_dir_and_room_agent_runner_agy_wiring() {
         ["--max-seconds", "0"],
         ["--wait-observe-sec", "90"],
         ["--preset", "guide-newcomer"],
-        ["--ai-name", &preset.name_zh],
+        ["--ai-name", "墨渊"],
         ["--preferred-range", &preset.combat_style.preferred_range_px.to_string()],
         ["--primary-skill", &preset.combat_style.primary_skill],
         ["--voice-pack", "moyuan_guide"],
