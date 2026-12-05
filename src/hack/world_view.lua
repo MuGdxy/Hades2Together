@@ -13,9 +13,12 @@
 -- a newer copy of this module restores every original before it wraps again.
 
 local Codec = import("protocol/codec.lua")
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
 local Hooks = import("hack/hooks.lua")
 local Messages = import("protocol/messages.lua")
 local RoomSync = import("authority/room_sync.lua")
+local SeatConfig = import("gameplay/seat_config.lua")
 
 local WorldView = {}
 
@@ -1076,14 +1079,68 @@ local function readObjects(s, g, add)
   scan(g.ActiveEnemies)
 end
 
-local function hudFor(unit, actor)
-  if not actor then return false end
-  local mana, maxMana = 0, 0
-  if type(unit) == "table" then
-    mana = finite(unit.Mana) and unit.Mana or 0
-    maxMana = finite(unit.MaxMana) and unit.MaxMana or 0
+local function resolveMaxAllyTraits()
+  local cfgTable = type(config) == "table" and config or Config
+  local val = Config and type(Config.resolve) == "function" and Config.resolve(cfgTable, "agentMaxAllyTraits")
+  if not finite(val) then val = 12 end
+  return math.max(1, math.min(16, math.floor(val + 0.5)))
+end
+
+local function primaryWeaponOf(g, unit)
+  if type(unit) ~= "table" then return nil end
+  local primary = type(g) == "table" and type(g.WeaponSets) == "table" and g.WeaponSets.HeroPrimaryWeapons
+  local wpn = primary and SeatConfig.primaryWeapon(unit, primary) or nil
+  if not wpn and type(unit.Weapons) == "table" then
+    local candidates = {}
+    for name, equipped in pairs(unit.Weapons) do
+      if equipped and Messages.validResourceName(name) and name:match("^Weapon") and name ~= "WeaponBlink" and name ~= "WeaponCast" then
+        candidates[#candidates + 1] = name
+      end
+    end
+    table.sort(candidates)
+    wpn = candidates[1]
   end
-  return { hp = actor.hp, mhp = actor.maxHp, mp = mana, mmp = maxMana }
+  if not wpn and Messages.validResourceName(unit.WeaponName) then
+    wpn = unit.WeaponName
+  end
+  return resourceName(wpn)
+end
+
+local function hudTraits(unit, maxTraits)
+  if type(unit) ~= "table" or type(unit.Traits) ~= "table" then return nil end
+  local seen, out = {}, {}
+  for _, trait in ipairs(unit.Traits) do
+    if type(trait) == "table" and trait.Hidden ~= true then
+      local name = resourceName(trait.Name)
+      if name and not name:match("^DummyWeapon") and not seen[name] then
+        seen[name] = true
+        out[#out + 1] = name
+      end
+    end
+  end
+  if #out == 0 then return nil end
+  table.sort(out)
+  while #out > maxTraits do out[#out] = nil end
+  return out
+end
+
+local function hudFor(unit, actor, g, maxTraits)
+  if not actor then return false end
+  local out = { hp = actor.hp, mhp = actor.maxHp, mp = 0, mmp = 0 }
+  if type(unit) == "table" then
+    out.mp = finite(unit.Mana) and unit.Mana or 0
+    out.mmp = finite(unit.MaxMana) and unit.MaxMana or 0
+    local wpn = primaryWeaponOf(g, unit)
+    if wpn then out.wpn = wpn end
+    if type(unit.LastStands) == "table" then
+      out.ls = math.min(20, math.max(0, #unit.LastStands))
+    elseif finite(unit.LastStands) then
+      out.ls = math.min(20, math.max(0, math.floor(unit.LastStands)))
+    end
+    local tr = hudTraits(unit, maxTraits)
+    if tr then out.tr = tr end
+  end
+  return out
 end
 
 -- Active guardian/boss health bars in the current room (D041, guestui).
@@ -1279,8 +1336,9 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
   -- its hero: it stays while the hero cannot be read (a door transition) or the
   -- seat is offline. Without a session (tests), the hero's display name.
   local slots = type(game.session) == "table" and game.session.slots or {}
+  local maxAllyTraits = resolveMaxAllyTraits()
   for seat = 1, maxPlayers do
-    hud[seat] = heroes[seat] and hudFor(seatUnit(game, g, seat), heroes[seat]) or false
+    hud[seat] = heroes[seat] and hudFor(seatUnit(game, g, seat), heroes[seat], g, maxAllyTraits) or false
     -- Audit B #5: the authority blocks this seat's input (Game:SeatInputBlock): state, so
     -- the guest's local hero stands still instead of being pulled back. blk: every
     -- reason (sorted); bmv: the seat may still move (only its attack controls are blocked).

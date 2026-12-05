@@ -43,6 +43,7 @@ local CutscenePlay = import("client/cutscene_play.lua")
 -- in memory without a map load.
 
 local SeatUplink = import("client/seat_uplink.lua")
+local SeatConfig = import("gameplay/seat_config.lua")
 local WorldMerge = import("gameplay/world_merge.lua")
 
 local HubLocal = {}
@@ -808,6 +809,24 @@ local function resolveOwnName(st, ownNameOverride)
   return nil
 end
 
+local function localHeroWeapon(g, hero)
+  if type(hero) ~= "table" then return nil end
+  local primary = type(g) == "table" and type(g.WeaponSets) == "table" and g.WeaponSets.HeroPrimaryWeapons
+  local wpn = primary and SeatConfig.primaryWeapon(hero, primary) or nil
+  if not wpn and type(hero.Weapons) == "table" then
+    local candidates = {}
+    for name, equipped in pairs(hero.Weapons) do
+      if equipped and Messages.validResourceName(name) and name:match("^Weapon") and name ~= "WeaponBlink" and name ~= "WeaponCast" then
+        candidates[#candidates + 1] = name
+      end
+    end
+    table.sort(candidates)
+    wpn = candidates[1]
+  end
+  if wpn and Messages.validResourceName(wpn) then return wpn end
+  return nil
+end
+
 function HubLocal.presence(st, g, nowOverride, ownNameOverride)
   local now = type(nowOverride) == "number" and nowOverride or clock()
   local hub, hero = g.CurrentHubRoom, g.CurrentRun and g.CurrentRun.Hero
@@ -829,11 +848,12 @@ function HubLocal.presence(st, g, nowOverride, ownNameOverride)
         st.lastLocalMap, st.lastLocalX, st.lastLocalY = map, x, y
         local busy = g.PlayingTextLines == true and "talk" or nil
         local tp = st.localTp
-        local key = ("%s:%.1f:%.1f:%.1f:%s:%s"):format(map, x, y, a, tostring(busy), tostring(tp))
+        local wpn = localHeroWeapon(g, hero)
+        local key = ("%s:%.1f:%.1f:%.1f:%s:%s:%s"):format(map, x, y, a, tostring(busy), tostring(tp), tostring(wpn))
         if key ~= st.posKey then
           st.posKey, st.nextPos = key, now + HubLocal.PRESENCE_SECONDS
           st.posSent = (st.posSent or 0) + 1
-          send(st, Messages.hubPos(map, x, y, a, busy, tp))
+          send(st, Messages.hubPos(map, x, y, a, busy, tp, wpn))
         end
       end
     end

@@ -594,5 +594,50 @@ test("ev2 is split once and broadcast identically to all view peers without per-
   eq(#w[2].list, 1, "watcher gets the same shared ev2")
 end)
 
+test("D135 hudFor exposes ally wpn, ls, and filtered/sorted tr within protocol limits", function()
+  local g, game = stockGame(), authorityGame()
+  g.WeaponSets = { HeroPrimaryWeapons = { "WeaponStaffSwing", "WeaponDagger" } }
+  local units = {
+    [1] = {
+      Mana = 35, MaxMana = 50,
+      Weapons = { WeaponBlink = true, WeaponStaffSwing = true },
+      LastStands = { {}, {} },
+      Traits = {
+        { Name = "DummyWeaponTrait" },
+        { Name = "HiddenInternalBuff", Hidden = true },
+        { Name = "ZeusWeaponBoon" },
+        { Name = "ApolloSpecialBoon" },
+        { Name = "ApolloSpecialBoon" }, -- duplicate name deduplicated
+        { Name = "PoseidonDashBoon" },
+      },
+    },
+  }
+  game.SeatHero = function(_, seat) return units[seat] end
+  local snap = WorldView.snapshot(game, g, actorsIn(7, { hero(40, 1), hero(41, 2) }, {}), 1, 4, {})
+  eq(Messages.validSnap2(snap), true, "snap2 with hud.wpn/ls/tr valid")
+  local h1 = snap.hud[1]
+  eq(h1.wpn, "WeaponStaffSwing")
+  eq(h1.ls, 2)
+  eq(table.concat(h1.tr, ","), "ApolloSpecialBoon,PoseidonDashBoon,ZeusWeaponBoon", "DummyWeapon* and Hidden filtered, sorted")
+  eq(snap.hud[2].wpn, nil, "missing unit keeps legacy hud shape")
+  eq(snap.hud[2].ls, nil)
+  eq(snap.hud[2].tr, nil)
+  local decoded = assert(Codec.decode(Codec.encode(snap)))
+  eq(Messages.validSnap2(decoded), true, "codec roundtrip valid")
+  eq(decoded.hud[1].wpn, "WeaponStaffSwing")
+  eq(decoded.hud[1].ls, 2)
+  eq(table.concat(decoded.hud[1].tr, ","), "ApolloSpecialBoon,PoseidonDashBoon,ZeusWeaponBoon")
+
+  -- Protocol validation bounds on hud.wpn / hud.ls / hud.tr
+  local badWpn = Messages.snap2(1, 0, nil, { 0 }, {}, { { hp = 10, mhp = 10, mp = 0, mmp = 0, wpn = "bad wpn" } })
+  eq(Messages.validSnap2(badWpn), false, "bad hud.wpn rejected")
+  local badLs = Messages.snap2(1, 0, nil, { 0 }, {}, { { hp = 10, mhp = 10, mp = 0, mmp = 0, ls = 21 } })
+  eq(Messages.validSnap2(badLs), false, "hud.ls > 20 rejected")
+  local tooMany = {}
+  for i = 1, 17 do tooMany[i] = "Trait" .. i end
+  local badTr = Messages.snap2(1, 0, nil, { 0 }, {}, { { hp = 10, mhp = 10, mp = 0, mmp = 0, tr = tooMany } })
+  eq(Messages.validSnap2(badTr), false, "hud.tr > 16 rejected")
+end)
+
 print(("world_view: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end
