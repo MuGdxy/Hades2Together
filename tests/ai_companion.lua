@@ -30,6 +30,7 @@ local GuestUi = env.import("client/guest_ui.lua")
 local Messages = env.import("protocol/messages.lua")
 local Actions = env.import("protocol/actions.lua")
 local Config = env.import("config.lua")
+local MpApi = env.import("gameplay/mp_api.lua")
 
 -- 1. Config schema includes D134 AI companion keys and validates cleanly.
 local cfgReport = Config.validate()
@@ -46,11 +47,13 @@ local function makePlay(snap, ownBoon)
     talk = function(_, op, k) calls[#calls + 1] = { "talk", op, k } return true end,
     hubBuy = function(_, op, item) calls[#calls + 1] = { "hubBuy", op, item } return true end,
   }
-  return {
+  local play = {
     seat = 2,
     client = client,
     view = { snaps = snap and { snap } or {}, ownBoon = ownBoon },
-  }, calls
+  }
+  play.mpApi = MpApi.newClientGateway(function() return client, true end)
+  return play, calls
 end
 
 local function assertValidAxes(s)

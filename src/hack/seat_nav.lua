@@ -75,6 +75,8 @@ local Part = {
   DEFAULT_TIMEOUT = schemaDefault("seatNavDefaultTimeoutSec", 5.0),
   DEFAULT_AUTO_DOOR_CLEARANCE = schemaDefault("seatNavAutoDoorClearance", 48),
   DEFAULT_AUTO_DOOR_RADIUS = schemaDefault("seatNavAutoDoorDefaultRadius", 420),
+  DEFAULT_AUTO_DOOR_SEARCH_RINGS = schemaDefault("seatNavAutoDoorSearchRings", 3),
+  DEFAULT_AUTO_DOOR_ANGLE_STEPS = schemaDefault("seatNavAutoDoorAngleSteps", 12),
   PHASING_FLAG = "H2TSeatNav",
 }
 local Game = Part.methods
@@ -465,9 +467,9 @@ end
 -- Flood-Fill seed radially outside the exclusion disk (+ cellSize) and sweep
 -- outward angles if static terrain blocks the primary radial point, guaranteeing
 -- the connected domain expands strictly outside the return door.
-local function projectOutOfAutoDoorZones(self, g, ax, ay, zones, cellSize, probeFn, opts)
+local function projectOutOfAutoDoorZones(self, g, ax, ay, zones, cellSize, probeFn, rawWallFn, opts)
   local inside, zone = inAutoDoorZones(zones, ax, ay)
-  if not inside then return ax, ay, false end
+  if not inside then return ax, ay, false, false, false end
 
   local ux, uy = ax - zone.x, ay - zone.y
   local d = math.sqrt(ux * ux + uy * uy)
@@ -498,16 +500,20 @@ local function projectOutOfAutoDoorZones(self, g, ax, ay, zones, cellSize, probe
 
   local baseAngle = math.atan2 and math.atan2(uy, ux) or math.atan(uy, ux)
   local step = finite(cellSize) and cellSize > 0 and cellSize or NavScatter.DEFAULT_CELL_SIZE
+  local searchRings = resolveParam(self, opts, "seatNavAutoDoorSearchRings", nil, Part.DEFAULT_AUTO_DOOR_SEARCH_RINGS)
+  local angleSteps = resolveParam(self, opts, "seatNavAutoDoorAngleSteps", nil, Part.DEFAULT_AUTO_DOOR_ANGLE_STEPS)
+  local stepAngle = math.pi / angleSteps
+  local wallCheck = type(rawWallFn) == "function" and rawWallFn or probeFn
   local chosenX, chosenY
-  for ring = 1, 3 do
+  for ring = 1, searchRings do
     local targetR = zone.radius + ring * step
-    for stepIdx = 0, 12 do
-      local offsets = stepIdx == 0 and { 0 } or { stepIdx * (math.pi / 12), -stepIdx * (math.pi / 12) }
+    for stepIdx = 0, angleSteps do
+      local offsets = stepIdx == 0 and { 0 } or { stepIdx * stepAngle, -stepIdx * stepAngle }
       for _, off in ipairs(offsets) do
         local ang = baseAngle + off
         local cx = zone.x + math.cos(ang) * targetR
         local cy = zone.y + math.sin(ang) * targetR
-        if not inAutoDoorZones(zones, cx, cy) and (type(probeFn) ~= "function" or probeFn(cx, cy) ~= true) then
+        if not inAutoDoorZones(zones, cx, cy) and (type(wallCheck) ~= "function" or wallCheck(cx, cy) ~= true) then
           chosenX, chosenY = cx, cy
           break
         end
@@ -517,12 +523,23 @@ local function projectOutOfAutoDoorZones(self, g, ax, ay, zones, cellSize, probe
     if chosenX then break end
   end
   if not chosenX then
-    chosenX = zone.x + ux * (zone.radius + step)
-    chosenY = zone.y + uy * (zone.radius + step)
+    local fx = zone.x + ux * (zone.radius + step)
+    local fy = zone.y + uy * (zone.radius + step)
+    if not inAutoDoorZones(zones, fx, fy) and (type(wallCheck) ~= "function" or wallCheck(fx, fy) ~= true) then
+      chosenX, chosenY = fx, fy
+    else
+      -- D136 B2 (R2d): never project/teleport into a blocked wall when every
+      -- outside-disk candidate is occluded. Preserve walkable original anchor or
+      -- mark rawWallBlocked so callers refuse wall teleports.
+      local origWallBlocked = type(rawWallFn) == "function" and rawWallFn(ax, ay) == true
+      recordNavFallback(self, "auto_door_projection_blocked",
+        ("door=%s anchor=%.0f,%.0f origWallBlocked=%s"):format(tostring(zone.id), ax, ay, tostring(origWallBlocked)))
+      return ax, ay, false, true, origWallBlocked
+    end
   end
   recordNavFallback(self, "auto_door_seed_projected",
     ("door=%s from=%.0f,%.0f to=%.0f,%.0f r=%.0f"):format(tostring(zone.id), ax, ay, chosenX, chosenY, zone.radius))
-  return chosenX, chosenY, true
+  return chosenX, chosenY, true, false, false
 end
 
 -- Builds a static-obstacle probe backed by retail IsLocationBlocked({ ..., CheckUnits = false }),
@@ -557,10 +574,11 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
     rawFn, hasProbe = opts.isBlocked, true
     useL1 = opts.useL1 == true
   elseif relative or type(g) ~= "table" or type(g.IsLocationBlocked) ~= "function" then
+    local noWall = function() return false end
     if hasAutoDoors then
-      return function(x, y) return inAutoDoorZones(autoDoorZones, x, y) end, true, autoDoorZones
+      return function(x, y) return inAutoDoorZones(autoDoorZones, x, y) end, true, autoDoorZones, noWall
     end
-    return function() return false end, false, autoDoorZones
+    return noWall, false, autoDoorZones, noWall
   else
     local refId, refX, refY
     if stockId(anchorId) and finite(anchorX) and finite(anchorY) then
@@ -602,9 +620,9 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
       return function(x, y)
         if inAutoDoorZones(autoDoorZones, x, y) then return true end
         return rawFn(x, y) == true
-      end, true, autoDoorZones
+      end, true, autoDoorZones, rawFn
     end
-    return rawFn, hasProbe, autoDoorZones
+    return rawFn, hasProbe, autoDoorZones, rawFn
   end
 
   local csBucket = math.floor(cellSize + 0.5)
@@ -643,7 +661,7 @@ local function makeBlockedProbe(self, g, st, cellSize, anchorId, anchorX, anchor
       return res
     end
     return rawFn(x, y) == true
-  end, hasProbe or hasAutoDoors, autoDoorZones
+  end, hasProbe or hasAutoDoors, autoDoorZones, rawFn
 end
 
 function Game:SeatNavResetCache()
@@ -668,10 +686,11 @@ function Game:SeatNavDomain(anchorIdOrXY, opts)
   local l2Limit = resolveParam(self, opts, "seatNavL2Limit", opts.l2Limit, Part.L2_LIMIT)
 
   local canCache = opts.noCache ~= true and opts.isBlocked == nil and opts.checkUnits ~= true and not relative
-  local probeFn, hasProbe, autoDoorZones = makeBlockedProbe(self, g, st, cs, anchorId, ax, ay, relative, opts)
-  local seedX, seedY, seedProjected = ax, ay, false
+  local probeFn, hasProbe, autoDoorZones, rawWallFn = makeBlockedProbe(self, g, st, cs, anchorId, ax, ay, relative, opts)
+  local seedX, seedY, seedProjected, projectionBlocked, rawWallBlocked = ax, ay, false, false, false
   if #autoDoorZones > 0 and not relative then
-    seedX, seedY, seedProjected = projectOutOfAutoDoorZones(self, g, ax, ay, autoDoorZones, cs, probeFn, opts)
+    seedX, seedY, seedProjected, projectionBlocked, rawWallBlocked = projectOutOfAutoDoorZones(
+      self, g, ax, ay, autoDoorZones, cs, probeFn, rawWallFn, opts)
   end
   local doorSig = "0"
   if #autoDoorZones > 0 then
@@ -722,6 +741,8 @@ function Game:SeatNavDomain(anchorIdOrXY, opts)
   domain.relative = relative
   domain.load = st.load
   domain.seedProjected = seedProjected == true
+  domain.projectionBlocked = projectionBlocked == true
+  domain.rawWallBlocked = rawWallBlocked == true
   domain.autoDoorZones = autoDoorZones
 
   if canCache and l2Key then
@@ -887,6 +908,10 @@ function Game:SeatNavScatter(anchorIdOrXY, seats, opts)
   end
 
   local results = {}
+  local isBlockedDomain = domain and domain.projectionBlocked == true and domain.rawWallBlocked == true
+  if domain and domain.projectionBlocked == true then
+    diag.projectionBlocked = true
+  end
   for idx = 1, #seats do
     local res = solved[fixedCount + idx]
     local m = meta[idx]
@@ -901,6 +926,7 @@ function Game:SeatNavScatter(anchorIdOrXY, seats, opts)
       fixed = res.fixed,
       clearance = res.clearance,
       distToAnchor = res.distToAnchor,
+      blocked = isBlockedDomain or nil,
     }
   end
 

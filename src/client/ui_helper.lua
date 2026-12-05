@@ -131,10 +131,10 @@ local function makeHookFn(st, name)
       if scope.cancelled then return nil end
       local handler = scope.overrides.thread
       if handler == false then return nil end
-      if type(handler) == "function" then
-        return handler(nextFn, fn, ...)
+      if type(fn) ~= "function" then
+        if type(handler) == "function" then return handler(nextFn, fn, ...) end
+        return nextFn(fn, ...)
       end
-      if type(fn) ~= "function" then return nextFn(fn, ...) end
       local child = function(...)
         local co = coroutine.running()
         local prev
@@ -149,6 +149,9 @@ local function makeHookFn(st, name)
           scope.coroutines[co] = nil
         end
         if not ok and err ~= CANCEL_SENTINEL then error(err, 0) end
+      end
+      if type(handler) == "function" then
+        return handler(nextFn, child, ...)
       end
       return nextFn(child, ...)
     end
@@ -311,6 +314,118 @@ function UiHelper.cancelScope(g, scope)
   if not scope then return end
   scope.cancelled = true
   UiHelper.releaseScope(g, scope)
+end
+
+-- Executes fn(...) inside a coroutine-scoped hook context AND overlays
+-- read-only proxy views onto specified keys of `g` ONLY while the scoped
+-- coroutine (or its child threads) is actively executing.
+-- Across every engine yield (wait / waitUnmodified / waitScreenTime / waitUntil)
+-- and upon return, error, or cancellation, the exact original globals on `g`
+-- are restored so other coroutines and per-frame ticks never observe proxies
+-- and real globals suffer zero mutation (D136 S1 / X-2 / F-3 / F-4).
+local YIELD_WAIT_FNS = { "wait", "waitUnmodified", "waitScreenTime", "waitUntil" }
+
+function UiHelper.runWithScopedGlobals(g, globalViews, overrides, fn, ...)
+  local views = type(globalViews) == "table" and globalViews or {}
+  local saved = {}
+  local keys = {}
+  for k, v in pairs(views) do
+    keys[#keys + 1] = k
+    saved[k] = rawget(g, k)
+  end
+  local activeDepth = 0
+  local released = false
+
+  local function applyGlobals()
+    if released then return end
+    activeDepth = activeDepth + 1
+    if activeDepth == 1 then
+      for _, k in ipairs(keys) do
+        rawset(g, k, views[k])
+      end
+    end
+  end
+
+  local function restoreGlobals()
+    if activeDepth <= 0 then return end
+    activeDepth = activeDepth - 1
+    if activeDepth == 0 then
+      for _, k in ipairs(keys) do
+        rawset(g, k, saved[k])
+      end
+    end
+  end
+
+  local function forceRestoreAll()
+    released = true
+    activeDepth = 0
+    for _, k in ipairs(keys) do
+      rawset(g, k, saved[k])
+    end
+  end
+
+  local merged = {}
+  for k, v in pairs(overrides or {}) do merged[k] = v end
+
+  for _, waitName in ipairs(YIELD_WAIT_FNS) do
+    local inner = merged[waitName]
+    if inner ~= false then
+      merged[waitName] = function(nextFn, ...)
+        local suspendedDepth = activeDepth
+        if suspendedDepth > 0 then
+          activeDepth = 0
+          for _, k in ipairs(keys) do
+            rawset(g, k, saved[k])
+          end
+        end
+        local res
+        if type(inner) == "function" then
+          res = table.pack(pcall(inner, nextFn, ...))
+        else
+          res = table.pack(pcall(nextFn, ...))
+        end
+        if not released and suspendedDepth > 0 then
+          activeDepth = suspendedDepth
+          for _, k in ipairs(keys) do
+            rawset(g, k, views[k])
+          end
+        end
+        if not res[1] then error(res[2], 0) end
+        return table.unpack(res, 2, res.n)
+      end
+    end
+  end
+
+  local innerThread = merged.thread
+  if innerThread ~= false then
+    merged.thread = function(nextFn, childFn, ...)
+      if type(childFn) ~= "function" then
+        if type(innerThread) == "function" then return innerThread(nextFn, childFn, ...) end
+        return nextFn(childFn, ...)
+      end
+      local wrappedChild = function(...)
+        applyGlobals()
+        local okC, errC = pcall(childFn, ...)
+        restoreGlobals()
+        if not okC then error(errC, 0) end
+      end
+      if type(innerThread) == "function" then
+        return innerThread(nextFn, wrappedChild, ...)
+      end
+      return nextFn(wrappedChild, ...)
+    end
+  end
+
+  local runArgs = table.pack(...)
+  local ok, res = UiHelper.runScoped(g, merged, function()
+    applyGlobals()
+    local callRes = table.pack(pcall(fn, table.unpack(runArgs, 1, runArgs.n)))
+    forceRestoreAll()
+    if not callRes[1] then error(callRes[2], 0) end
+    return table.unpack(callRes, 2, callRes.n)
+  end)
+  forceRestoreAll()
+  return ok, res
 end
 
 -- Read-only proxy helper: reads from `overrides` first, falls back to `base`,

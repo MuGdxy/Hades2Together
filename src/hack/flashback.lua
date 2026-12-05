@@ -33,13 +33,24 @@
 -- form = "Chronos", ph = "on" | "back" } while it lasts; each window dresses
 -- the actor's hero (its own local hero or the puppet) with retail's own
 -- property list and hides the others (client/story_view.lua).
+local Config = import("config.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local SeatContext = import("hack/seat_context.lua")
-local SeatNav = import("hack/seat_nav.lua")
 local Session = import("protocol/session.lua")
 local TeleportAction = import("hack/teleport_action.lua")
 local Util = import("hack/game_util.lua")
 local finite = Util.finite
+
+local function resolveNavCfg(self, key)
+  local cfgTable = (type(self) == "table" and type(self.config) == "table" and self.config)
+    or (type(config) == "table" and config) or Config
+  if type(Config) == "table" and type(Config.resolve) == "function" then
+    return Config.resolve(cfgTable, key)
+  end
+  if type(cfgTable) == "table" and type(cfgTable[key]) == "number" then return cfgTable[key] end
+  local spec = type(Config) == "table" and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  return type(spec) == "table" and spec.default or nil
+end
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -166,24 +177,23 @@ function Game:FlashbackEnd(why)
           fixed = false,
         }
       end
-      if type(self.SeatNavScatter) ~= "function" then
-        for k, v in pairs(SeatNav.methods) do if self[k] == nil then self[k] = v end end
-      end
       local solved = MpApi.authorityCall(self, "scatter", "solve", actorHero.ObjectId, hiddenActors, {
         fixedPoints = { { id = actorHero.ObjectId, x = finite(ax) and ax or 0, y = finite(ay) and ay or 0 } },
-        minSep = 112,
+        minSep = resolveNavCfg(self, "seatNavFormationMinSepPx"),
       })
       for idx, item in ipairs(shownHeroes) do
         local pt = solved and solved[idx]
-        local ox = (pt and finite(pt.dx)) and math.floor(pt.dx + 0.5) or 0
-        local oy = (pt and finite(pt.dy)) and math.floor(pt.dy + 0.5) or 0
-        -- D100/D125: returning flashback watchers appear via full three-stage
-        -- TeleportAction (disappear VFX + SFX -> Teleport -> appear VFX).
-        TeleportAction.run(g, item.hero.ObjectId, {
-          DestinationId = actorHero.ObjectId,
-          OffsetX = ox,
-          OffsetY = oy,
-        })
+        if not (pt and pt.blocked) then
+          local ox = (pt and finite(pt.dx)) and math.floor(pt.dx + 0.5) or 0
+          local oy = (pt and finite(pt.dy)) and math.floor(pt.dy + 0.5) or 0
+          -- D100/D125: returning flashback watchers appear via full three-stage
+          -- TeleportAction (disappear VFX + SFX -> Teleport -> appear VFX).
+          TeleportAction.run(g, item.hero.ObjectId, {
+            DestinationId = actorHero.ObjectId,
+            OffsetX = ox,
+            OffsetY = oy,
+          })
+        end
       end
     end
   end

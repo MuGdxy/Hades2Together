@@ -31,12 +31,12 @@ local Part = { methods = {} }
 local Game = Part.methods
 
 local function cutsceneWaitPollSec()
-  if Config and type(Config.resolve) == "function" then
+  if type(Config) == "table" and type(Config.resolve) == "function" then
     local val = Config.resolve(type(config) == "table" and config or nil, "cutsceneWaitPollSec")
     if type(val) == "number" and val > 0 then return val end
   end
-  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA.cutsceneWaitPollSec
-  return type(spec) == "table" and spec.default or 0.05
+  local spec = type(Config) == "table" and type(Config.SCHEMA) == "table" and Config.SCHEMA.cutsceneWaitPollSec
+  return type(spec) == "table" and spec.default or nil
 end
 
 Part.BLOCK_NAME = "H2TCutsceneBarrier"

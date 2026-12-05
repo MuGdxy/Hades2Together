@@ -442,10 +442,50 @@ local function withSandbox(g, overrides, fn)
     rawset(g, k, v == false and NOOP or v)
   end
   local ok, res = pcall(fn)
-  for k, v in pairs(saved) do
-    rawset(g, k, v)
+  for k in pairs(overrides) do
+    rawset(g, k, saved[k])
   end
   return ok, res
+end
+
+local function makeIsolatedShadow(base, sharedKeys, defaults)
+  local overlay = {}
+  local NIL_SENTINEL = {}
+  if type(defaults) == "table" then
+    for k, v in pairs(defaults) do
+      if type(base) == "table" and base[k] ~= nil then
+        overlay[k] = type(base[k]) == "table" and copyShallow(base[k]) or base[k]
+      else
+        overlay[k] = v
+      end
+    end
+  end
+  return setmetatable({}, {
+    __index = function(_, k)
+      if sharedKeys and sharedKeys[k] then
+        return type(base) == "table" and base[k] or nil
+      end
+      local ov = overlay[k]
+      if ov ~= nil then
+        if ov == NIL_SENTINEL then return nil end
+        return ov
+      end
+      local bv = type(base) == "table" and base[k] or nil
+      if type(bv) == "table" then
+        local copy = copyShallow(bv)
+        overlay[k] = copy
+        return copy
+      end
+      return bv
+    end,
+    __newindex = function(_, k, v)
+      if sharedKeys and sharedKeys[k] then
+        if type(base) == "table" then base[k] = v end
+        return
+      end
+      overlay[k] = (v == nil) and NIL_SENTINEL or v
+    end,
+  })
 end
 
 local function retailStartRoomFn(state, g)
@@ -509,11 +549,20 @@ function Gate.startRoom(state, g, run, room, hub)
   local retailFn = (not hub) and retailStartRoomFn(state, g) or nil
   if retailFn then
     state.lastStartPath = "retail_start_room"
-    -- Snapshot D040 counters mutated by retail StartRoom so guest view never drifts persistent counts.
-    local runRoomsSnap = type(run) == "table" and copyShallow(run.RoomsEntered) or nil
-    local runBiomesSnap = type(run) == "table" and copyShallow(run.BiomesReached) or nil
-    local gsRoomsSnap = type(g.GameState) == "table" and copyShallow(g.GameState.RoomsEntered) or nil
-    local gsBiomesSnap = type(g.GameState) == "table" and copyShallow(g.GameState.BiomeVisits) or nil
+    -- D136 A1 (F-2): Structurally isolate ALL direct writes retail StartRoom makes
+    -- to CurrentRun / GameState (EnteredBiomes, BiomeVisitOrder, RunOverrides,
+    -- RoomsEntered, BiomesReached, BiomeVisits, etc.) via copy-on-write shadow
+    -- tables that share only live Hero & CurrentRoom, discarding all other writes
+    -- on sandbox exit with zero leak.
+    local runShadow = type(run) == "table" and makeIsolatedShadow(run, { Hero = true, CurrentRoom = true }, {
+      RoomsEntered = {},
+      BiomesReached = {},
+      BiomeVisitOrder = {},
+    }) or run
+    local gsShadow = type(g.GameState) == "table" and makeIsolatedShadow(g.GameState, nil, {
+      RoomsEntered = {},
+      BiomeVisits = {},
+    }) or nil
     local prevEncounter = room.Encounter
     if room.Encounter == nil then room.Encounter = {} end
     local prevEncounterData = g.EncounterData
@@ -522,22 +571,38 @@ function Gate.startRoom(state, g, run, room, hub)
     if g.RoomData == nil then g.RoomData = {} end
     local prevRoomEventData = g.RoomEventData
     if g.RoomEventData == nil then g.RoomEventData = {} end
-    if type(run) == "table" then
-      run.BiomesReached = run.BiomesReached or {}
-      run.RoomsEntered = run.RoomsEntered or {}
-    end
-    if type(g.GameState) == "table" then
-      g.GameState.BiomeVisits = g.GameState.BiomeVisits or {}
-      g.GameState.RoomsEntered = g.GameState.RoomsEntered or {}
-    end
     local origSetupHero = g.SetupHeroObject
     local origSwitchUnit = g.SwitchActiveUnit
     local origDisableTraps = g.DisableRoomTraps
-    local overrides = {
+    -- D136 A1 (F-1): Preserve true retail helpers for nested SetupHeroObject
+    -- (RoomLogic.lua:1647-1750) so HeroHasTrait("GodModeTrait"),
+    -- ApplyTraitSetupFunctions(hero), RunEventsGeneric(HeroData.SetupEvents, hero)
+    -- (still protected by Gate's D040 route.RunEventsGeneric), and thread run
+    -- intact while remaining blocked everywhere else in outer StartRoom.
+    local origHeroHasTrait = g.HeroHasTrait
+    local origApplyTraitSetup = g.ApplyTraitSetupFunctions
+    local origRunEventsGeneric = g.RunEventsGeneric
+    local origThread = g.thread
+    local overrides
+    overrides = {
+      CurrentRun = runShadow,
+      GameState = gsShadow,
       -- Capture critical steps via Gate.call semantics so Gate.CRITICAL stays authoritative.
       SetupHeroObject = function(...)
         if type(origSetupHero) ~= "function" then return nil end
+        local sandHeroHasTrait = rawget(g, "HeroHasTrait")
+        local sandApplyTrait = rawget(g, "ApplyTraitSetupFunctions")
+        local sandRunEvents = rawget(g, "RunEventsGeneric")
+        local sandThread = rawget(g, "thread")
+        rawset(g, "HeroHasTrait", origHeroHasTrait)
+        rawset(g, "ApplyTraitSetupFunctions", origApplyTraitSetup)
+        rawset(g, "RunEventsGeneric", origRunEventsGeneric)
+        rawset(g, "thread", origThread)
         local okH, resH = pcall(origSetupHero, ...)
+        rawset(g, "HeroHasTrait", sandHeroHasTrait)
+        rawset(g, "ApplyTraitSetupFunctions", sandApplyTrait)
+        rawset(g, "RunEventsGeneric", sandRunEvents)
+        rawset(g, "thread", sandThread)
         if not okH then
           local msg = tostring(resH):gsub("[%z\1-\31\127]", " "):sub(1, 160)
           state.failures.SetupHeroObject = msg
@@ -570,6 +635,10 @@ function Gate.startRoom(state, g, run, room, hub)
       AddTimerBlock = false,
       RemoveTimerBlock = false,
       UpdateWeaponHistory = false,
+      IncrementTableValue = false,
+      CheckAutoObjectiveSets = false,
+      CheckInspectPoints = false,
+      SetupInspectPoint = false,
       SetupPreActivatedEnemies = false,
       AssignObstacles = false,
       LoadBountyPackages = false,
@@ -613,7 +682,7 @@ function Gate.startRoom(state, g, run, room, hub)
     local prevBlockSpawns = type(g.SessionState) == "table" and g.SessionState.BlockSpawns or nil
     if type(g.SessionState) == "table" then g.SessionState.BlockSpawns = true end
     local okRun, runErr = withSandbox(g, overrides, function()
-      retailFn(run, room)
+      retailFn(runShadow, room)
     end)
     if type(g.SessionState) == "table" and prevBlockSpawns == nil then
       g.SessionState.BlockSpawns = nil
@@ -622,10 +691,6 @@ function Gate.startRoom(state, g, run, room, hub)
     g.EncounterData = prevEncounterData
     g.RoomData = prevRoomData
     g.RoomEventData = prevRoomEventData
-    if runRoomsSnap then restoreShallow(run.RoomsEntered, runRoomsSnap) end
-    if runBiomesSnap then restoreShallow(run.BiomesReached, runBiomesSnap) end
-    if gsRoomsSnap then restoreShallow(g.GameState.RoomsEntered, gsRoomsSnap) end
-    if gsBiomesSnap then restoreShallow(g.GameState.BiomeVisits, gsBiomesSnap) end
     if not okRun then
       local msg = tostring(runErr):gsub("[%z\1-\31\127]", " "):sub(1, 160)
       state.failures.StartRoom = msg
@@ -635,6 +700,12 @@ function Gate.startRoom(state, g, run, room, hub)
   else
     if hub then
       state.lastStartPath = "hub_transition"
+      -- D122 closed-source necessity (docs/architecture-target.md §2, PatchLogic.lua:738):
+      -- Crossroads hub loads bypass retail StartRoom (DeathAreaRoomTransition /
+      -- HubRoomData.OnLoadEvents) where retail StartDeathLoop crashes on minimal
+      -- guest hub rooms; record this bounded hub subset explicitly.
+      Fallback.record(state.fallbacks, "guest_start_room_hub_subset",
+        "hub=" .. tostring(name), state.report)
     else
       state.lastStartPath = "fallback_minimal"
       Fallback.record(state.fallbacks, "guest_start_room_retail_missing",

@@ -247,8 +247,19 @@ function Guest.frame(state, ctx)
     -- One uplink per seat (a reload keeps the live objects: link them here).
     play.view.uplink = play.view.uplink or play.view.talkLocal.uplink
     play.view.talkLocal.uplink = play.view.uplink
+    local mpApi = play.mpApi or (client and client.mpApi) or (play.view and play.view.mpApi)
     local talkOk, talkErr = pcall(TalkLocal.frame, play.view.talkLocal, g,
-      function(msg) return client:sendLocal(msg) end, m.Gate, gateState, play.view.puppets)
+      function(msg)
+        local t = type(msg) == "table" and msg.t or nil
+        if type(mpApi) == "table" then
+          if (t == "seatDelta" or t == "seatCommit") and type(mpApi.seatUplink) == "function" then
+            return mpApi.seatUplink(msg)
+          elseif type(mpApi.talkLocal) == "function" then
+            return mpApi.talkLocal(msg)
+          end
+        end
+        return nil, "mp_api_unavailable"
+      end, m.Gate, gateState, play.view.puppets)
     warn(ctx, state, "talkError", "private dialogue", talkOk, talkErr)
   end
   local own = play.own

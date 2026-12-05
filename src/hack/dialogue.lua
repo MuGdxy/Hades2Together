@@ -447,10 +447,11 @@ function Game:TalkGather(seat, source, textLines)
     Fallback.record(self.fallbacks, "talk_gather_wait_poll_fallback",
       "npc=" .. tostring(source and source.Name), rom and rom.log and rom.log.warning)
   end
-  local pollSec = (Config and type(Config.resolve) == "function"
+  local pollSec = (type(Config) == "table" and type(Config.resolve) == "function"
     and Config.resolve(type(config) == "table" and config or nil, "talkGatherWaitPollSec"))
-    or (Config and Config.SCHEMA and Config.SCHEMA.talkGatherWaitPollSec and Config.SCHEMA.talkGatherWaitPollSec.default)
-    or 0.1
+    or (type(Config) == "table" and type(Config.SCHEMA) == "table"
+      and Config.SCHEMA.talkGatherWaitPollSec and Config.SCHEMA.talkGatherWaitPollSec.default)
+    or nil
   while not gt.result do
     if useWaitUntil then g.waitUntil(GATHER_EVENT, "H2TTalkGather")
     else g.wait(pollSec) end

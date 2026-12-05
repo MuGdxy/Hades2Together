@@ -350,7 +350,7 @@ end
 local function hubReceipt(server, peer, msg, now)
   if not server.game or type(server.game.HubStreamReceipt) ~= "function" then return reject(peer, "hub stream unavailable") end
   if not Messages.validHubReceipt(msg) then return reject(peer, "invalid " .. tostring(msg.t)) end
-  server.game:HubStreamReceipt(peer.playerId, peer.conn, msg.t, msg.v, now)
+  MpApi.authorityCall(server.game, "hubMerge", "receipt", peer.playerId, peer.conn, msg.t, msg.v, now)
 end
 -- D075 guest -> authority messages of a local private dialogue, and the
 -- seat's personal state changes (the seat uplink, hack/seat_uplink.lua: a
@@ -376,7 +376,7 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
   if msg.t == "hubPos" then
     if not server.game or type(server.game.HubPosition) ~= "function" then return reject(peer, "hub presence unavailable") end
     if not Messages.validHubPos(msg) then return reject(peer, "invalid hubPos") end
-    server.game:HubPosition(peer.playerId, msg, now)
+    MpApi.authorityCall(server.game, "hubMerge", "position", peer.playerId, msg, now)
     return
   end
   if msg.t == "hubBuy" then
@@ -423,7 +423,7 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
   if msg.t == "hubCheck" then
     if not server.game or type(server.game.HubCheck) ~= "function" then return reject(peer, "hub check unavailable") end
     if not Messages.validHubCheck(msg) then return reject(peer, "invalid hubCheck") end
-    server.game:HubCheck(peer.playerId, peer.conn, msg, now)
+    MpApi.authorityCall(server.game, "hubMerge", "check", peer.playerId, peer.conn, msg, now)
     return
   end
   -- D080: the minimal stream frame only counts as arrival (heard in poll).
@@ -700,15 +700,15 @@ function Server:step(inputTick)
         local status, why = MpApi.authorityCall(self.game, "dialogueSync", request.op, peer.playerId, request.k, "guest")
         if status == nil then reject(peer, "talk " .. request.op .. ": " .. tostring(why)) end
       elseif request.t == "boon" then
-        -- D037: the same StockReward.choose path as CLI `reward choose`.
-        local instance, why = self.game:ChooseBoon(peer.playerId, request.choice, request.op)
+        -- D037/D136: unified authority MpApi entry for guest boon choice and CLI `reward choose`.
+        local instance, why = MpApi.authorityCall(self.game, "boonChoice", "choose", peer.playerId, request.choice, request.op)
         if not instance then reject(peer, "boon " .. tostring(request.choice) .. ": " .. tostring(why)) end
       elseif request.t == "runClear" then
-        -- D061-2: the same Game:RunClearClose path as CLI `runclear close`.
-        local status, why = self.game:RunClearClose(peer.playerId, "guest")
+        -- D061-2/D136: unified authority MpApi entry for guest runClear close and CLI `runclear close`.
+        local status, why = MpApi.authorityCall(self.game, "runClear", "close", peer.playerId, "guest")
         if status == nil then reject(peer, "runClear " .. tostring(request.op) .. ": " .. tostring(why)) end
       elseif LOCAL_TALK[request.t] then
-        local status, why = self.game:TalkLocalMessage(peer.playerId, request)
+        local status, why = MpApi.authorityCall(self.game, "dialogueSync", "localMessage", peer.playerId, request)
         if status == nil then reject(peer, request.t .. ": " .. tostring(why)) end
       elseif request.t == "closure" then
         -- D088: written over this identity's personal record (world entries dropped).
@@ -729,7 +729,7 @@ function Server:step(inputTick)
         break
       elseif SEAT_UPLINK[request.t] then
         -- A refused version is answered (seatAck resend) and reported.
-        local status, why = self.game:SeatUplinkMessage(peer.playerId, request)
+        local status, why = MpApi.authorityCall(self.game, "seatUplink", "message", peer.playerId, request)
         if status == nil then reject(peer, request.t .. ": " .. tostring(why)) end
       else
         Edges.push(edges, request, self:nativeButtons(peer.playerId))

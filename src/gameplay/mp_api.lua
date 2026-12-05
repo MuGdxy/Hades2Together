@@ -192,13 +192,28 @@ MpApi.OPERATIONS = {
   },
   hubMerge = {
     scope = "both",
-    description = "Crossroads local-mode merge barrier, world claims, vow leases, gifts, purchases & departure (D068)",
-    actions = { "claim", "gift", "buy", "talk", "depart", "mergeReady" },
+    description = "Crossroads local-mode merge barrier, stream receipts, presence, sync checks, world claims, gifts, purchases & departure (D068/D074)",
+    actions = { "claim", "gift", "buy", "talk", "depart", "mergeReady", "receipt", "position", "check" },
   },
   dialogueSync = {
     scope = "both",
-    description = "Shared mainline dialogue advancement, cancellation and choice voting (D056/D057)",
-    actions = { "advance", "vote", "choose", "cancel" },
+    description = "Shared mainline dialogue advancement, cancellation, choice voting & private talk uplink (D056/D057/D075)",
+    actions = { "advance", "vote", "choose", "cancel", "localMessage" },
+  },
+  boonChoice = {
+    scope = "both",
+    description = "Per-seat boon / reward choice submission (D037)",
+    actions = { "choose" },
+  },
+  runClear = {
+    scope = "both",
+    description = "Per-seat run-clear summary screen close (D061-2)",
+    actions = { "close" },
+  },
+  seatUplink = {
+    scope = "both",
+    description = "Per-seat personal state delta/commit uplink (H4/D075)",
+    actions = { "message" },
   },
   fallbacks = {
     scope = "both",
@@ -315,6 +330,32 @@ function MpApi.newClientGateway(getClient, fallbackBucket)
         if not c then return nil, err end
         return c:talk("cancel")
       end,
+      localMessage = function(msg)
+        local c, err = joinedClient()
+        if not c then return nil, err end
+        return c:sendLocal(msg)
+      end,
+    },
+    boonChoice = {
+      choose = function(choice, op)
+        local c, err = joinedClient()
+        if not c then return nil, err end
+        return c:chooseBoon(choice, op)
+      end,
+    },
+    runClear = {
+      close = function()
+        local c, err = joinedClient()
+        if not c then return nil, err end
+        return c:closeRunClear()
+      end,
+    },
+    seatUplink = {
+      message = function(msg)
+        local c, err = joinedClient()
+        if not c then return nil, err end
+        return c:sendLocal(msg)
+      end,
     },
     cutsceneBarrier = {
       report = function(idOrOp, op)
@@ -369,6 +410,21 @@ function MpApi.newClientGateway(getClient, fallbackBucket)
         if not c then return nil, err end
         return c:sendLocal(msg)
       end,
+      receipt = function(msg)
+        local c, err = joinedClient()
+        if not c then return nil, err end
+        return c:hubReceipt(msg)
+      end,
+      position = function(msg)
+        local c, err = joinedClient()
+        if not c then return nil, err end
+        return c:hubReceipt(msg)
+      end,
+      check = function(msg)
+        local c, err = joinedClient()
+        if not c then return nil, err end
+        return c:hubReceipt(msg)
+      end,
     },
     fallbacks = {
       record = function(name, detail, logFn) return Fallback.record(bucket, name, detail, logFn) end,
@@ -415,6 +471,27 @@ function MpApi.newClientGateway(getClient, fallbackBucket)
   end
   function gateway.hubMergeReady(msg)
     return MpApi.dispatchScoped("client", "hubMerge", "mergeReady", handlers, msg)
+  end
+  function gateway.hubReceipt(msg)
+    return MpApi.dispatchScoped("client", "hubMerge", "receipt", handlers, msg)
+  end
+  function gateway.hubPos(msg)
+    return MpApi.dispatchScoped("client", "hubMerge", "position", handlers, msg)
+  end
+  function gateway.hubCheck(msg)
+    return MpApi.dispatchScoped("client", "hubMerge", "check", handlers, msg)
+  end
+  function gateway.chooseBoon(choice, op)
+    return MpApi.dispatchScoped("client", "boonChoice", "choose", handlers, choice, op)
+  end
+  function gateway.closeRunClear()
+    return MpApi.dispatchScoped("client", "runClear", "close", handlers)
+  end
+  function gateway.talkLocal(msg)
+    return MpApi.dispatchScoped("client", "dialogueSync", "localMessage", handlers, msg)
+  end
+  function gateway.seatUplink(msg)
+    return MpApi.dispatchScoped("client", "seatUplink", "message", handlers, msg)
   end
   return gateway
 end
@@ -498,6 +575,18 @@ function MpApi.newAuthorityGateway(game, fallbackBucket)
         if type(game.HubMergeReady) ~= "function" then return nil, "hub merge unavailable" end
         return game:HubMergeReady(seat, msg, now)
       end,
+      receipt = function(seat, conn, kind, v, now)
+        if type(game.HubStreamReceipt) ~= "function" then return nil, "hub stream unavailable" end
+        return game:HubStreamReceipt(seat, conn, kind, v, now)
+      end,
+      position = function(seat, msg, now)
+        if type(game.HubPosition) ~= "function" then return nil, "hub presence unavailable" end
+        return game:HubPosition(seat, msg, now)
+      end,
+      check = function(seat, conn, msg, now)
+        if type(game.HubCheck) ~= "function" then return nil, "hub check unavailable" end
+        return game:HubCheck(seat, conn, msg, now)
+      end,
     },
     dialogueSync = {
       advance = function(seat, kOrSource, maybeSource)
@@ -517,6 +606,28 @@ function MpApi.newAuthorityGateway(game, fallbackBucket)
         if type(game.Talk) ~= "function" then return nil, "talk unavailable" end
         local source = maybeSource ~= nil and maybeSource or (type(kOrSource) == "string" and kOrSource or nil)
         return game:Talk(seat, "cancel", nil, source)
+      end,
+      localMessage = function(seat, req)
+        if type(game.TalkLocalMessage) ~= "function" then return nil, "talkLocal unavailable" end
+        return game:TalkLocalMessage(seat, req)
+      end,
+    },
+    boonChoice = {
+      choose = function(seat, choice, op)
+        if type(game.ChooseBoon) ~= "function" then return nil, "chooseBoon unavailable" end
+        return game:ChooseBoon(seat, choice, op)
+      end,
+    },
+    runClear = {
+      close = function(seat, source)
+        if type(game.RunClearClose) ~= "function" then return nil, "runClear unavailable" end
+        return game:RunClearClose(seat, source)
+      end,
+    },
+    seatUplink = {
+      message = function(seat, req)
+        if type(game.SeatUplinkMessage) ~= "function" then return nil, "seatUplink unavailable" end
+        return game:SeatUplinkMessage(seat, req)
       end,
     },
     fallbacks = {

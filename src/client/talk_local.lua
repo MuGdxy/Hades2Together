@@ -159,13 +159,15 @@ end
 -- send(msg) -> ok (Client:sendLocal); gate: the guest gate state.
 -- Synchronous atomic close of an interrupted private dialogue (D136 A2 & S4).
 --
--- Retail NarrativeLogic.lua:261-310 closes Dialog inline at the end of the
--- PlayTextLines coroutine using waitUnmodified(0.1)+waitUnmodified(0.2), and
--- UILogic.lua:943 CloseScreen also yields via waitUnmodified (unsafe inside
--- non-coroutine TalkLocal.frame). Therefore:
+-- D122 closed-source necessity: retail NarrativeLogic.lua:261-310 inlines
+-- dialogue teardown at the tail of the PlayTextLines coroutine with
+-- waitUnmodified(0.1)+waitUnmodified(0.2) and exposes no standalone synchronous
+-- close entry (UILogic.lua:943 CloseScreen also yields via waitUnmodified, which
+-- is unsafe inside non-coroutine TalkLocal.frame). Therefore:
 --   1) State layer resets synchronously & immediately (ActiveScreens.Dialog,
 --      PlayingTextLines, PlayTextLines input/freeze/invulnerability/untargetable
---      locks, ShowCombatUI).
+--      locks, ModifySubtitles({ SuppressLyrics = false }) per NarrativeLogic.lua:286,
+--      and ShowCombatUI).
 --   2) UI teardown synchronously destroys ONLY screen.Components (via retail
 --      GetAllIds) and the explicit NarrativeLogic.lua Dialog UI anchor whitelist
 --      (never wildcard-matching *Id so SpeakerId/SourceId are never destroyed),
@@ -190,7 +192,7 @@ function TalkLocal.closeScreen(st, g)
 
   local screen = type(g.ActiveScreens) == "table" and g.ActiveScreens.Dialog or nil
 
-  -- 1. State layer: release dialogue state and player input/combat locks immediately.
+  -- 1. State layer: release dialogue state, subtitle suppression, and player locks immediately.
   if type(g.ActiveScreens) == "table" and screen ~= nil and g.ActiveScreens.Dialog == screen then
     g.ActiveScreens.Dialog = nil
   end
@@ -201,6 +203,7 @@ function TalkLocal.closeScreen(st, g)
   if type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and type(g.CurrentRun.Hero.UntargetableFlags) == "table" then
     g.CurrentRun.Hero.UntargetableFlags.PlayTextLines = nil
   end
+  safeCall("ModifySubtitles", { SuppressLyrics = false })
   safeCall("ShowCombatUI", "PlayTextLines")
 
   -- 2. UI teardown: synchronous destruction of explicit Dialog UI anchor ids only.

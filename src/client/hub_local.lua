@@ -84,11 +84,30 @@ function HubLocal.committed(st)
 end
 
 local function send(st, msg)
-  if type(st.send) == "function" then
-    local ok, err = pcall(st.send, msg)
+  local mpApi = type(st) == "table" and st.mpApi or nil
+  local t = type(msg) == "table" and msg.t or nil
+  local fn = nil
+  if type(mpApi) == "table" then
+    if t == "hubPos" and type(mpApi.hubPos) == "function" then
+      fn = mpApi.hubPos
+    elseif t == "hubCheck" and type(mpApi.hubCheck) == "function" then
+      fn = mpApi.hubCheck
+    elseif t == "hubMergeReady" and type(mpApi.hubMergeReady) == "function" then
+      fn = mpApi.hubMergeReady
+    elseif (t == "seatDelta" or t == "seatCommit") and type(mpApi.seatUplink) == "function" then
+      fn = mpApi.seatUplink
+    elseif type(mpApi.hubReceipt) == "function" then
+      fn = mpApi.hubReceipt
+    end
+  end
+  if not fn and type(st.send) == "function" then
+    fn = st.send
+  end
+  if type(fn) == "function" then
+    local ok, err = pcall(fn, msg)
     if not ok then
       st.errors = (st.errors or 0) + 1
-      st.error = "send " .. tostring(type(msg) == "table" and msg.t or "?") .. ": " .. tostring(err)
+      st.error = "send " .. tostring(t or "?") .. ": " .. tostring(err)
     end
   end
 end

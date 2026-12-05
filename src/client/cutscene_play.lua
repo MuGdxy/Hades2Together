@@ -398,6 +398,11 @@ local function playDeath(g, cue, task, st)
     TextLinesRecord = type(baseRun.TextLinesRecord) == "table" and baseRun.TextLinesRecord or {},
   })
 
+  local baseGs = type(g.GameState) == "table" and g.GameState or {}
+  local gsProxy = UiHelper.readOnlyProxy(baseGs, {
+    ReachedTrueEnding = cue.trueEnding == true,
+  })
+
   task.keepAfterDone = true -- keep DeathBacking cleanly until room transitions or barrier clears
   task.cleanup = function(game)
     if heroId then
@@ -420,7 +425,20 @@ local function playDeath(g, cue, task, st)
   end
 
   if type(g.DeathPresentation) == "function" then
-    local ok, err = UiHelper.runScoped(g, {
+    -- D136 S1/F-3: Retail DeathPresentation (RoomPresentation.lua:1301-1477) reads
+    -- global CurrentRun.Cleared/IsDreamRun/BountyCleared/ActiveBounty/CurrentRoom
+    -- and GameState.ReachedTrueEnding rather than its parameter. Overlay read-only
+    -- proxies ONLY while this coroutine executes (restored across every wait/yield
+    -- and on exit), and sink all input/combat control locks to no-op.
+    local ok, err = UiHelper.runWithScopedGlobals(g, {
+      CurrentRun = runProxy,
+      GameState = gsProxy,
+    }, {
+      -- D136 S1: Visual layer holds zero input/combat/movement locks (owned by OwnSeat/barrier).
+      ToggleCombatControl = false,
+      TogglePlayerMove = false,
+      AddInputBlock = false,
+      RemoveInputBlock = false,
       -- Zero D040 gameplay/spawn/dialogue/persistence side effects.
       CleanupEnemies = false,
       DoomAppearancePresentation = false,
@@ -564,7 +582,11 @@ local function playBiomeMap(g, cue, task, st)
   local _, heroId = currentHero(g)
   g.ScreenAnchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors or {}
 
-  -- D136 S1 + X-2: pass read-only runProxy (never mutate g.CurrentRun.ShrineBountiesCompleted).
+  -- D136 S1 + F-4: Retail BiomeMapPresentation(source, args, contextArgs)
+  -- (BiomeMapPresentation.lua:68-90,258-262) expects `source = {}` as its 1st arg
+  -- and reads global CurrentRun.ShrineBountiesCompleted + GetPreviousRoom(CurrentRun).
+  -- Overlay read-only CurrentRun proxy with empty ShrineBountiesCompleted ONLY
+  -- while this coroutine executes (zero global mutation, zero prevRoom==nil crash).
   local runProxy = UiHelper.readOnlyProxy(g.CurrentRun, { ShrineBountiesCompleted = {} })
 
   task.cleanup = function(game)
@@ -577,7 +599,20 @@ local function playBiomeMap(g, cue, task, st)
   end
 
   if type(g.BiomeMapPresentation) == "function" then
-    g.BiomeMapPresentation(runProxy, args, {})
+    local ok, err = UiHelper.runWithScopedGlobals(g, {
+      CurrentRun = runProxy,
+    }, {
+      ToggleCombatControl = false,
+      TogglePlayerMove = false,
+      AddInputBlock = false,
+      RemoveInputBlock = false,
+    }, function()
+      g.BiomeMapPresentation({}, args, {})
+    end)
+    if not ok then
+      if err == CANCEL_SENTINEL or err == UiHelper.CANCEL_SENTINEL then error(CANCEL_SENTINEL, 0) end
+      error(err, 0)
+    end
   else
     task.missingRetailFn = true
     recordFallback(st, "cutscene_retail_fn_missing", "fn=BiomeMapPresentation")
@@ -806,7 +841,7 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
   st.gen = (st.gen or 0) + 1
   local gen = st.gen
   local _, heroId = currentHero(g)
-  local initialSpeed = readInitialSpeed(g, heroId)
+  local initialSpeed = readInitialSpeed(g, heroId, st)
   local task = {
     id = st.pendingHubCutId,
     op = op,

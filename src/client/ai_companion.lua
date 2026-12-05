@@ -10,6 +10,8 @@
 --   * Zero cheats, zero authority mutations, zero D040 platform/save touches.
 
 local Actions = import("protocol/actions.lua")
+local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
 
 local AiCompanion = {}
 AiCompanion.STATE_SCHEMA = 1
@@ -86,6 +88,11 @@ function AiCompanion:stepModals(play, snap, now)
 
   local view = play.view
   local room = snap and snap.room
+  local mpApi = play.mpApi or (client and client.mpApi) or (view and view.mpApi)
+  if type(mpApi) ~= "table" then
+    Fallback.record(view and view.fallbacks, "ai_companion_mp_api_missing", "seat=" .. tostring(seat))
+    return false
+  end
 
   -- 1. Boon selection modal (own seat)
   local boon = view and view.ownBoon
@@ -93,7 +100,7 @@ function AiCompanion:stepModals(play, snap, now)
     if self.lastBoonOp ~= boon.op and now >= self.lastModalAt + 0.8 then
       self.lastBoonOp = boon.op
       self.lastModalAt = now
-      pcall(client.chooseBoon, client, 1, boon.op)
+      pcall(mpApi.chooseBoon, 1, boon.op)
     end
     return true
   end
@@ -105,7 +112,7 @@ function AiCompanion:stepModals(play, snap, now)
     if self.lastExitKey ~= key and now >= self.lastModalAt + 0.5 then
       self.lastExitKey = key
       self.lastModalAt = now
-      pcall(client.exitVote, client, "confirm")
+      pcall(mpApi.exitVote, "confirm")
     end
   end
 
@@ -115,7 +122,7 @@ function AiCompanion:stepModals(play, snap, now)
     if self.lastCutId ~= cut.id and now >= self.lastModalAt + 0.4 then
       self.lastCutId = cut.id
       self.lastModalAt = now
-      pcall(client.cutscene, client, cut.id, "done")
+      pcall(mpApi.cutscene, cut.id, "done")
     end
     return true
   end
@@ -126,7 +133,7 @@ function AiCompanion:stepModals(play, snap, now)
     if self.lastClearId ~= clear.id and now >= self.lastModalAt + 0.8 then
       self.lastClearId = clear.id
       self.lastModalAt = now
-      pcall(client.closeRunClear, client)
+      pcall(mpApi.closeRunClear)
     end
     return true
   end
@@ -140,7 +147,7 @@ function AiCompanion:stepModals(play, snap, now)
       if self.lastDlgKey ~= dkey and now >= self.lastModalAt + 0.7 then
         self.lastDlgKey = dkey
         self.lastModalAt = now
-        pcall(client.talk, client, "vote", 1)
+        pcall(mpApi.talk, "vote", 1)
       end
       return true
     elseif type(dlg.opts) == "table" and #dlg.opts > 0 and type(dlg.votes) == "table"
@@ -148,14 +155,14 @@ function AiCompanion:stepModals(play, snap, now)
       if self.lastDlgKey ~= dkey and now >= self.lastModalAt + 0.7 then
         self.lastDlgKey = dkey
         self.lastModalAt = now
-        pcall(client.talk, client, "vote", 1)
+        pcall(mpApi.talk, "vote", 1)
       end
       return true
     elseif (dlg.by == seat and dlg.wait == "advance") or (dlg.au == true and dlg.ad == seat) then
       if self.lastDlgKey ~= dkey and now >= self.lastModalAt + 0.7 then
         self.lastDlgKey = dkey
         self.lastModalAt = now
-        pcall(client.talk, client, "advance")
+        pcall(mpApi.talk, "advance")
       end
       return true
     end
@@ -165,12 +172,12 @@ function AiCompanion:stepModals(play, snap, now)
   local buy = room and room.buy
   if type(buy) == "table" and buy.pending then
     local confirmed = type(buy.confirmed) == "table" and buy.confirmed[seat] == true
-    if not confirmed and type(client.hubBuy) == "function" then
+    if not confirmed and type(mpApi.hubBuy) == "function" then
       local bkey = tostring(buy.item or "") .. ":" .. tostring(buy.initiator or "")
       if self.lastBuyKey ~= bkey and now >= self.lastModalAt + 0.5 then
         self.lastBuyKey = bkey
         self.lastModalAt = now
-        pcall(client.hubBuy, client, "confirm")
+        pcall(mpApi.hubBuy, "confirm")
       end
     end
     return true

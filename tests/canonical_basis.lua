@@ -63,7 +63,7 @@ end
 -- 1. Config Schema Completeness, Range Clamping, Validation & Metatable Hygiene
 -- ---------------------------------------------------------------------------
 
-test("1. Config.SCHEMA covers all 6 groups (112 params) with valid metadata & bounds", function()
+test("1. Config.SCHEMA covers all 6 groups (121 params) with valid metadata & bounds", function()
   ok(type(Config.SCHEMA) == "table", "Config.SCHEMA exposed on metatable")
   ok(type(Config.validate) == "function", "Config.validate exposed on metatable")
   ok(type(Config.resolve) == "function", "Config.resolve exposed on metatable")
@@ -71,7 +71,7 @@ test("1. Config.SCHEMA covers all 6 groups (112 params) with valid metadata & bo
 
   local expectedGroups = {
     nav_scatter = 15,
-    seat_nav = 10,
+    seat_nav = 19,
     own_seat = 17,
     authority_obs = 19,
     agent_bridge = 14,
@@ -108,7 +108,7 @@ test("1. Config.SCHEMA covers all 6 groups (112 params) with valid metadata & bo
     ok(summarySet[key], key .. " registered in CONFIG_KEYS.summary")
   end
 
-  eq(total, 112, "total schema parameters")
+  eq(total, 121, "total schema parameters")
   for grp, want in pairs(expectedGroups) do
     eq(groupCounts[grp], want, "group count " .. grp)
   end
@@ -116,7 +116,7 @@ test("1. Config.SCHEMA covers all 6 groups (112 params) with valid metadata & bo
   -- Default config validates 100% clean.
   local v = Config.validate(Config)
   eq(v.ok, true, "default config validates ok")
-  eq(v.checked, 112, "validated all 112 schema keys")
+  eq(v.checked, 121, "validated all 121 schema keys")
   eq(#v.issues, 0, "zero issues on default config")
 end)
 

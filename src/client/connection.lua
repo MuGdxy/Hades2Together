@@ -133,7 +133,7 @@ local function initClient(stream, socketApi, hello, view)
   client.mpApi = mpApi
   view.mpApi = mpApi
   if view.hub then
-    view.hub.send = function(receipt) return client:hubReceipt(receipt) end
+    view.hub.send = mpApi.hubReceipt
     view.hub.mpApi = mpApi
   end
   -- Room-entry barrier (D036): view.lua reports each frame in which the local
@@ -146,10 +146,10 @@ local function initClient(stream, socketApi, hello, view)
   view.exitVote = mpApi.exitVote
   -- D056/D057/D136: dialogue buttons, AI, and CLI all route via mpApi.
   view.talk = mpApi.talk
-  -- D037/D041: the boon menu cards and the CLI call this.
-  view.chooseBoon = function(choice, op) return client:chooseBoon(choice, op) end
-  -- D061-2/D037: the run-clear screen Close button and the CLI call this.
-  view.closeRunClear = function() return client:closeRunClear() end
+  -- D037/D041/D136: boon menu cards, AI, and CLI all route via mpApi.
+  view.chooseBoon = mpApi.chooseBoon
+  -- D061-2/D037/D136: run-clear screen Close button, AI, and CLI all route via mpApi.
+  view.closeRunClear = mpApi.closeRunClear
   -- D093/D037/D136: cutscene skip button, local playback completion, AI, and CLI route via mpApi.
   view.cutscene = mpApi.cutscene
   return client
@@ -297,7 +297,8 @@ function Client:accept(msg)
     -- The Crossroads state stream (D068/D074, client/hub_local.lua).
     local hub = self.view.hub or HubLocal.new()
     self.view.hub = hub
-    hub.send = function(receipt) return self:hubReceipt(receipt) end
+    hub.mpApi = self.mpApi
+    hub.send = self.mpApi and self.mpApi.hubReceipt or nil
     return HubLocal.receive(hub, msg, self.socket.gettime())
   end
   -- D075: a private dialogue to play here, and the authority's receipt of its records.

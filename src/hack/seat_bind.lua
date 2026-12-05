@@ -3,13 +3,13 @@
 -- D122/D123: spatial placement delegates to the narrow SeatNav adapter
 -- (hack/seat_nav.lua + authority/nav_scatter.lua) rather than hardcoded rings.
 
+local Config = import("config.lua")
 local GuestInput = import("hack/guest_input.lua")
 local Hooks = import("hack/hooks.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local NavScatter = import("authority/nav_scatter.lua")
 local Personal = import("hack/seat_personal.lua")
 local SeatContext = import("hack/seat_context.lua")
-local SeatNav = import("hack/seat_nav.lua")
 local Session = import("protocol/session.lua")
 local TeleportAction = import("hack/teleport_action.lua")
 local Util = import("hack/game_util.lua")
@@ -17,6 +17,17 @@ local MAIN_HUB = Util.MAIN_HUB
 local finite = Util.finite
 local stockName = Util.stockName
 local stockId = Util.stockId
+
+local function resolveNavCfg(self, key)
+  local cfgTable = (type(self) == "table" and type(self.config) == "table" and self.config)
+    or (type(config) == "table" and config) or Config
+  if type(Config) == "table" and type(Config.resolve) == "function" then
+    return Config.resolve(cfgTable, key)
+  end
+  if type(cfgTable) == "table" and type(cfgTable[key]) == "number" then return cfgTable[key] end
+  local spec = type(Config) == "table" and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  return type(spec) == "table" and spec.default or nil
+end
 
 local Part = { methods = {}, MAX_SPAWN_POINT_DIST = 350, ENTRANCE_ALIGN_MAX_DIST = 220 }
 local Game = Part.methods
@@ -128,10 +139,8 @@ function Game:GuestSpawnPoint(hero, joining)
       if id and not occupy(id) then return end
     end
   end
-  if type(self.SeatNavDomain) ~= "function" then
-    for k, v in pairs(SeatNav.methods) do if self[k] == nil then self[k] = v end end
-  end
-  local domain = MpApi.authorityCall(self, "scatter", "domain", hero, { maxRadius = Part.MAX_SPAWN_POINT_DIST + 24 })
+  local spawnMargin = resolveNavCfg(self, "seatNavSpawnDomainMarginPx") or 0
+  local domain = MpApi.authorityCall(self, "scatter", "domain", hero, { maxRadius = Part.MAX_SPAWN_POINT_DIST + spawnMargin })
   local function connected(x, y)
     if not domain or domain.empty or domain.relative then return true end
     local gx, gy = NavScatter.worldToGrid(domain, x, y)
@@ -188,7 +197,7 @@ function Game:GuestSpawnPoint(hero, joining)
   }, {
     domain = domain,
     fixedPoints = occupied,
-    minSep = 112,
+    minSep = resolveNavCfg(self, "seatNavFormationMinSepPx"),
     maxRadius = Part.MAX_SPAWN_POINT_DIST,
   })
   local pt = solved and solved[1]
@@ -270,20 +279,18 @@ function Game:AlignSeatsToRoomEntrance(room)
     end
   end
 
+  local alignMinSep = resolveNavCfg(self, "seatNavEntranceAlignMinSepPx")
   local moved = 0
   if #far > 0 then
-    if type(self.SeatNavScatter) ~= "function" then
-      for k, v in pairs(SeatNav.methods) do if self[k] == nil then self[k] = v end end
-    end
     local solved = MpApi.authorityCall(self, "scatter", "solve", { id = anchorId, x = ax, y = ay }, farActors, {
       fixedPoints = fixedPoints,
       maxRadius = alignMaxDist,
-      minSep = 104,
+      minSep = alignMinSep,
     })
 
     for idx, unit in ipairs(far) do
       local res = solved and solved[idx]
-      if res and finite(res.x) and finite(res.y) then
+      if res and not res.blocked and finite(res.x) and finite(res.y) then
         local tx, ty = math.floor(res.x + 0.5), math.floor(res.y + 0.5)
         local ok = TeleportAction.run(g, unit.ObjectId, { OffsetX = tx, OffsetY = ty })
         if ok then moved = moved + 1 end
@@ -295,12 +302,9 @@ function Game:AlignSeatsToRoomEntrance(room)
   -- HeroStartPoint / HeroEndPoint), disperse them along locked A* paths with
   -- temporary phasing to optimal connected scatter endpoints.
   if #liveSeats >= 2 then
-    if type(self.SeatNavResolveOverlap) ~= "function" then
-      for k, v in pairs(SeatNav.methods) do if self[k] == nil then self[k] = v end end
-    end
     local dispersed = MpApi.authorityCall(self, "scatter", "resolveOverlap", { id = anchorId, x = ax, y = ay }, liveSeats, {
       async = true,
-      minSep = 104,
+      minSep = alignMinSep,
       maxRadius = alignMaxDist,
     })
     if type(dispersed) == "number" and dispersed > 0 then

@@ -13,6 +13,7 @@ local Actions = import("protocol/actions.lua")
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
 local MpApi = import("gameplay/mp_api.lua")
+local Fallback = MpApi.Fallback
 local BoonMenu = import("client/boon_menu.lua")
 local CutscenePlay = import("client/cutscene_play.lua")
 local CutsceneView = import("client/cutscene_view.lua")
@@ -779,51 +780,53 @@ function AgentBridge:pollGuestUi(play, client, now, g)
   end
 
   local view = play and play.view or {}
+  local mpApi = (play and play.mpApi) or (client and client.mpApi) or (view and view.mpApi)
+  local function missingMpApi(action)
+    Fallback.record(view and view.fallbacks, "agent_bridge_mp_api_missing",
+      ("action=%s"):format(tostring(action)))
+    return nil, "mp_api_unavailable"
+  end
   local verb = words[2]
   local ok, why
   if verb == "click" and words[3] == "boon" and tonumber(words[4]) then
     local idx = tonumber(words[4])
     if view.boonMenu and type(view.chooseBoon) == "function" and view.boonMenu.opts and view.boonMenu.opts[idx] then
       ok, why = BoonMenu.click(view.boonMenu, idx, view.chooseBoon)
-    elseif view.ownBoon and type(view.ownBoon.opts) == "table" and view.ownBoon.opts[idx] and type(client.chooseBoon) == "function" then
-      local opt = view.ownBoon.opts[idx]
-      local optName = type(opt) == "table" and (opt.n or opt.name) or opt
-      ok, why = client:chooseBoon(optName or idx, view.ownBoon.op)
+    elseif view.ownBoon and type(view.ownBoon.opts) == "table" and view.ownBoon.opts[idx] then
+      if mpApi and type(mpApi.chooseBoon) == "function" then
+        local opt = view.ownBoon.opts[idx]
+        local optName = type(opt) == "table" and (opt.n or opt.name) or opt
+        ok, why = mpApi.chooseBoon(optName or idx, view.ownBoon.op)
+      else
+        ok, why = missingMpApi("chooseBoon")
+      end
     else
       ok, why = nil, "no_boon_option"
     end
   elseif verb == "boon" and words[3] then
-    if type(client.chooseBoon) == "function" then
-      ok, why = client:chooseBoon(words[3], words[4])
+    if mpApi and type(mpApi.chooseBoon) == "function" then
+      ok, why = mpApi.chooseBoon(words[3], words[4])
     else
-      ok, why = nil, "chooseBoon_unavailable"
+      ok, why = missingMpApi("chooseBoon")
     end
   elseif verb == "cutscene" and (words[3] == "skip" or words[3] == "done") then
     if words[3] == "skip" and view.cutscenePlay then
       pcall(CutscenePlay.cancel, view.cutscenePlay, type(g) == "table" and g or self.lastGame, "skipped")
     end
-    local mpApi = (play and play.mpApi) or (client and client.mpApi) or (view and view.mpApi)
-    if not mpApi and client then
-      mpApi = MpApi.newClientGateway(function() return client, true end, view and view.fallbacks)
-    end
-    if words[3] == "skip" and type(client.cutsceneSkip) == "function" then
-      ok, why = client:cutsceneSkip()
-    elseif mpApi and type(mpApi.cutscene) == "function" then
+    if mpApi and type(mpApi.cutscene) == "function" then
       if words[4] and tonumber(words[4]) then
         ok, why = mpApi.cutscene(tonumber(words[4]), words[3])
       else
         ok, why = mpApi.cutscene(words[3])
       end
     else
-      ok, why = nil, "cutscene_unavailable"
+      ok, why = missingMpApi("cutscene")
     end
   elseif verb == "runclear" and words[3] == "close" then
-    if type(client.runClearClose) == "function" then
-      ok, why = client:runClearClose()
-    elseif type(client.closeRunClear) == "function" then
-      ok, why = client:closeRunClear()
+    if mpApi and type(mpApi.closeRunClear) == "function" then
+      ok, why = mpApi.closeRunClear()
     else
-      ok, why = nil, "runclear_unavailable"
+      ok, why = missingMpApi("closeRunClear")
     end
   elseif verb == "screen" and words[3] == "close" then
     ok, why = closeActiveScreen(type(g) == "table" and g or self.lastGame, words[4])
@@ -838,8 +841,10 @@ function AgentBridge:pollGuestUi(play, client, now, g)
     elseif kind == "runclear" then
       if view.runClear and type(view.closeRunClear) == "function" then
         ok, why = RunClearView.clickClose(view.runClear, view.closeRunClear)
-      elseif type(client.closeRunClear) == "function" then
-        ok, why = client:closeRunClear()
+      elseif mpApi and type(mpApi.closeRunClear) == "function" then
+        ok, why = mpApi.closeRunClear()
+      else
+        ok, why = missingMpApi("closeRunClear")
       end
     elseif kind == "cutscene" and view.cutsceneView then
       if words[4] == "done" then
@@ -878,16 +883,14 @@ function AgentBridge:pollExitVote(play, client, now)
   local doorStr = words[3] or ""
   local door = doorStr ~= "" and tonumber(doorStr) or nil
   local mpApi = (play and play.mpApi) or (client and client.mpApi) or (play and play.view and play.view.mpApi)
-  if not mpApi and client then
-    mpApi = MpApi.newClientGateway(function() return client, true end, play and play.view and play.view.fallbacks)
-  end
   local ok, why
   if doorStr ~= "" and not door then
     ok, why = nil, "invalid_door"
   elseif mpApi and type(mpApi.exitVote) == "function" then
     ok, why = mpApi.exitVote(op, door)
   else
-    ok, why = nil, "exitVote_unavailable"
+    Fallback.record(play and play.view and play.view.fallbacks, "agent_bridge_mp_api_missing", "action=exitVote")
+    ok, why = nil, "mp_api_unavailable"
   end
   local detail = ("seat=%s op=%s door=%s"):format(tostring(play and play.seat), op ~= "" and op or "none",
     doorStr ~= "" and doorStr or "none")
@@ -914,22 +917,14 @@ function AgentBridge:pollTalk(play, client, now)
   local kStr = words[3] or ""
   local idx = kStr ~= "" and tonumber(kStr) or nil
   local mpApi = (play and play.mpApi) or (client and client.mpApi) or (play and play.view and play.view.mpApi)
-  if not mpApi and client then
-    mpApi = MpApi.newClientGateway(function() return client, true end, play and play.view and play.view.fallbacks)
-  end
   local ok, why
   if kStr ~= "" and not idx then
     ok, why = nil, "invalid_choice"
-  elseif op == "advance" and type(client.talkAdvance) == "function" then
-    ok, why = client:talkAdvance()
-  elseif op == "vote" and type(client.talkVote) == "function" then
-    ok, why = client:talkVote(idx)
-  elseif op == "choose" and type(client.talkChoose) == "function" then
-    ok, why = client:talkChoose(idx)
   elseif mpApi and type(mpApi.talk) == "function" then
     ok, why = mpApi.talk(op, idx)
   else
-    ok, why = nil, "talk_unavailable"
+    Fallback.record(play and play.view and play.view.fallbacks, "agent_bridge_mp_api_missing", "action=talk")
+    ok, why = nil, "mp_api_unavailable"
   end
   local detail = ("seat=%s op=%s k=%s"):format(tostring(play and play.seat), op ~= "" and op or "none",
     kStr ~= "" and kStr or "none")

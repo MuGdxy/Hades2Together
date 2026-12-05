@@ -130,10 +130,11 @@ function Game:HoldRoomStart(room)
       Fallback.record(self.fallbacks, "room_sync_wait_poll_fallback",
         "room=" .. tostring(type(room) == "table" and room.Name or room), rom and rom.log and rom.log.warning)
     end
-    local pollSec = (Config and type(Config.resolve) == "function"
+    local pollSec = (type(Config) == "table" and type(Config.resolve) == "function"
       and Config.resolve(type(config) == "table" and config or nil, "roomSyncWaitPollSec"))
-      or (Config and Config.SCHEMA and Config.SCHEMA.roomSyncWaitPollSec and Config.SCHEMA.roomSyncWaitPollSec.default)
-      or 0.001
+      or (type(Config) == "table" and type(Config.SCHEMA) == "table"
+        and Config.SCHEMA.roomSyncWaitPollSec and Config.SCHEMA.roomSyncWaitPollSec.default)
+      or nil
     while RoomSync.holding(sync, clock()) do g.wait(pollSec, "H2TRoomSync") end
   end
   RoomSync.released(sync, clock(), sync.tick)
