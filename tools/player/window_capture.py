@@ -14,7 +14,7 @@ import os
 import struct
 import zlib
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 PW_CLIENTONLY = 0x00000001
 PW_RENDERFULLCONTENT = 0x00000002
@@ -105,26 +105,85 @@ def _find_window_by_title_suffix(suffix: str) -> tuple[int, str] | None:
     return match[0] if match else None
 
 
-def find_guest_window(package_root: Path | None, seat: int) -> tuple[int | None, str | None]:
-    """Locate ONLY the game window belonging to guest<seat>."""
+def _read_pid_file(path: Path) -> int | None:
+    if not path.is_file():
+        return None
+    try:
+        pid_text = path.read_text(encoding="utf-8", errors="ignore").strip()
+        if not pid_text:
+            return None
+        pid = int(pid_text.split()[0])
+        return pid if pid > 0 else None
+    except (ValueError, OSError):
+        return None
+
+
+def _find_window_for_pid(pid: int) -> tuple[int, str] | None:
+    for hwnd, title in _list_windows_for_pid(pid):
+        if "Hades II" in title and "server" not in title.lower():
+            return hwnd, title
+    return None
+
+
+def find_guest_window(
+    package_root: Path | None,
+    seat: int,
+    *,
+    own_pid: int | None = None,
+    bridge_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[int | None, str | None]:
+    """Locate ONLY the game window belonging to this AI guest seat.
+
+    Priority:
+      1. Explicit `own_pid`
+      2. `H2T_OWN_GAME_PID` environment variable
+      3. `<bridge_dir>/ai-guest.pid`
+      4. `<package_root>/guest<seat>.pid`
+      5. Fallback by unique trio window title suffix (`-guest<seat>]`)
+    """
     if os.name != "nt":
         return None, None
+    env_map = os.environ if env is None else env
+    pid_candidates: list[int] = []
+
+    if own_pid is not None:
+        try:
+            pid_val = int(own_pid)
+            if pid_val > 0:
+                pid_candidates.append(pid_val)
+        except (TypeError, ValueError):
+            pass
+
+    raw_env_pid = str(env_map.get("H2T_OWN_GAME_PID") or "").strip()
+    if raw_env_pid:
+        try:
+            pid_val = int(raw_env_pid.split()[0])
+            if pid_val > 0 and pid_val not in pid_candidates:
+                pid_candidates.append(pid_val)
+        except ValueError:
+            pass
+
+    if bridge_dir is not None:
+        bpid = _read_pid_file(Path(bridge_dir) / "ai-guest.pid")
+        if bpid is not None and bpid not in pid_candidates:
+            pid_candidates.append(bpid)
+
     guest_name = f"guest{seat}"
     if package_root is not None:
-        pid_file = package_root / f"{guest_name}.pid"
-        if pid_file.exists():
-            try:
-                pid_text = pid_file.read_text(encoding="utf-8", errors="ignore").strip()
-                pid = int(pid_text.split()[0])
-                for hwnd, title in _list_windows_for_pid(pid):
-                    if "Hades II" in title and "server" not in title.lower():
-                        return hwnd, title
-            except (ValueError, OSError):
-                pass
-    # Fallback by unique trio window title: "Hades II [<set>-guest<seat>]"
-    hit = _find_window_by_title_suffix(f"-{guest_name}]")
-    if hit:
-        return hit[0], hit[1]
+        gpid = _read_pid_file(Path(package_root) / f"{guest_name}.pid")
+        if gpid is not None and gpid not in pid_candidates:
+            pid_candidates.append(gpid)
+
+    for pid in pid_candidates:
+        hit = _find_window_for_pid(pid)
+        if hit is not None:
+            return hit[0], hit[1]
+
+    if package_root is not None or (not pid_candidates and seat > 0):
+        hit = _find_window_by_title_suffix(f"-{guest_name}]")
+        if hit:
+            return hit[0], hit[1]
     return None, None
 
 

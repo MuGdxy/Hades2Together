@@ -18,7 +18,9 @@ applies_to: [fast, slow]
   - 仅可使用：`navigate_to`、`steer_dir`（结合 `nearbyClearance` 8 方向雷达沿 `open` 方向平滑绕行，**彻底禁止朝 `blocked` 方向 Dash**）、`combat_engage` / `attack`、`dash`、`arrived`（抵达 `InReach(<=180px)` 目标旁后原地回报到达）、`inspect_self`（只读自检）。
   - **非战极简感知 / 战斗视口感知**：非战斗时仅消费自身状态 + 8 方向 `nearbyClearance` 雷达 + 近身可交互物与慢脑目标；战斗中严格遵照慢脑 `combatPlan`（`preferredRangePx` / `primarySkill` / `targetPriority`），消费视口内可见怪物信息（位置/距离/血条/护甲/`targetProjectileLos`，**绝不含怪物内部攻击手段/技能表/AI 状态/冷却**），若 `targetProjectileLos=false` 则沿 `open` 方向侧移绕开树桩/柱子恢复射界。
   - **严禁快脑按交互键（`Use`）或触发任何祝福/购买/进门/对话事务**，杜绝误进门、误买、乱交互。
-- **慢脑（动态 `gemini-4-neon-low`/`medium`/`high`）— 长线战略 + 战斗分析 + 指挥快脑 + 全部交互与事务 API（不操心避障/卡死）**：
+- **慢脑（动态 `gemini-4-neon-low`/`medium`/`high`）— 长线战略 + 战斗分析 + 营地自主决策 + 全部交互与事务 API（不操心避障/卡死）**：
+  - 营地自主行动：`hubIntent`（`stay` / `follow_ally` / `goto_target` / `interact` / `explore`，默认 `stay`），由慢脑自主决定是否跟随队友、逛营地设施、对话带 `[!]` 叹号的 NPC，或在收到 `gather_wait` 时前往冥界门集合。
+  - 自适应视觉与只读工具：`visionControl`（自主调整 `captureIntervalSec` / `pushIntervalSec` / `captureNow`）与 `toolCalls`（`inspect_ally_state` / `inspect_interactables` / `set_vision_cadence` / `capture_now` / `set_hub_intent`）。
   - 指挥快脑：`directFast`（`go_to_door` / `go_to_reward` / `go_to_npc` / `go_to_shop` / `explore` + `exploreDirection` / `combat` / `hold`）与战斗战术卡 `combatPlan`（`stance` / `preferredRangePx` / `primarySkill` / `targetPriority` / `tacticalNote`，结合手上武器+已拿祝福+视野内可见怪特点动态分析；收到 `hp_drop`/`low_hp`/`last_stand_used`/`ally_down` 等事件流推送时立即调整）。
   - 交互与事务 API：`interact`（**仅允许作用于 `InReach(<=180px)` 内对象**，亲自触发门/NPC/奖励/釜交互）、`boonDecision`、`shopDecision`、`dialogueDecision`、`doorDecision`、`inspectSelf` 与头顶中文 `thought` 气泡。
 - 队友高分贝语音片段通过 `voice_index.jsonl` 经独立游标送达双脑，优先响应队友战术呼喊。
