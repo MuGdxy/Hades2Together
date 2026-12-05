@@ -1627,6 +1627,10 @@ class TestAgentBridgeCli(unittest.TestCase):
             _last_partial_steer_at=0.0,
             voice_output=SimpleNamespace(interrupt=lambda reason="": interrupted.append(reason)),
             _trigger_slow=lambda trig: triggered.append(trig),
+            _log=lambda _msg: None,
+            _show_thought=lambda *a, **kw: None,
+            stats={"voiceSegmentsSeen": 0},
+            party_voice_bus=None,
         )
         dual.DualBrainRunner._on_voice_io_steer(
             fake_runner, {"kind": "user_voice_partial", "text": "你现在在什么"}
@@ -1634,6 +1638,14 @@ class TestAgentBridgeCli(unittest.TestCase):
         self.assertEqual(interrupted, ["user_voice_partial"])
         self.assertEqual(triggered, [], "PTT mode must not fire SlowBrain on partial transcript")
 
+        # Final transcript on PTT release MUST still trigger SlowBrain even when duplicate_of_partial=True.
+        dual.DualBrainRunner._on_voice_io_steer(
+            fake_runner,
+            {"kind": "user_voice", "text": "你现在在什么", "duplicate_of_partial": True},
+        )
+        self.assertEqual(triggered, ["urgent_voice"], "PTT final transcript must trigger SlowBrain even if duplicate_of_partial=True")
+
+        triggered.clear()
         fake_runner.voice_trigger_mode = "vad"
         fake_runner._last_partial_steer_at = 0.0
         dual.DualBrainRunner._on_voice_io_steer(

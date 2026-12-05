@@ -2737,7 +2737,7 @@ class DualBrainRunner:
                 except Exception as exc:
                     self._log(f"PartyVoiceBus human final degraded: {exc}")
 
-            if not payload.get("duplicate_of_partial"):
+            if self.voice_trigger_mode == "ptt" or not payload.get("duplicate_of_partial"):
                 self._trigger_slow("urgent_voice")
 
     def _on_ptt_change(self, active: bool) -> None:
