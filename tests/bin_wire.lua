@@ -283,7 +283,7 @@ test("NetHud renders top-right ping/buf/KBps with RTT color thresholds, 0.5s thr
   }
   local hud = NetHud.new()
   local play = {
-    connection = "connected",
+    connection = "joined",
     client = { rttMs = 8.4, transport = { readBytes = 10240 } },
     view = { rttMs = 8.4, bufDelay = 0.038 },
   }

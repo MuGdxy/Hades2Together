@@ -1088,7 +1088,7 @@ test("VoiceSubtitles renders interim/final/agent overlays on Combat_Menu_Overlay
     g = g, play = play,
     game = { ReadLocalInput = function() return { moveX = 0, moveY = 0, buttons = 0 } end, SampleLocalControls = function() end, HeroId = function() return 40000 end },
     gateState = gate, modules = { View = View, Own = env.import("client/own_seat.lua"), GuestUi = GuestUi, Gate = Gate },
-    config = { diagnostics = false }, log = { warning = function() end }, puppetReport = function() end,
+    config = { diagnostics = false, showNetHud = false }, log = { warning = function() end }, puppetReport = function() end,
     gui = { is_open = function() return false end }, generation = 1, now = now + 1.2,
   })
   assert(play.view.voiceSubtitles and #play.view.voiceSubtitles.entries == 1, "Crossroads local mode updates VoiceSubtitles")

@@ -7,7 +7,7 @@
 local Text = import("ui/text.lua")
 
 local NetHud = {
-  GROUP = "Combat_UI",
+  GROUP = "Combat_Menu_Overlay",
   REFRESH_SECONDS = 0.5,
   MARGIN_X = 24,
   Y = 24,
@@ -86,7 +86,7 @@ end
 
 function NetHud.format(play, downKBps)
   local conn = play and play.connection or "connecting"
-  if conn ~= "connected" then
+  if conn ~= "joined" and conn ~= "connected" then
     if conn == "queued" then
       return Text.get("nethud.queued"), NetHud.COLOR_WARN
     end
