@@ -3565,6 +3565,278 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
       eq(realMapState.CombatUIHide.ShowingInterstitial, true, "R14-3 (" .. mode .. "): external CombatUIHide.ShowingInterstitial preserved")
       eq(realMapState.ObjectiveUIHide.ShowingInterstitial, true, "R14-3 (" .. mode .. "): external ObjectiveUIHide.ShowingInterstitial preserved")
     end
+
+    -- (x) Round 16 R15-1: Reversed arrival order (network cue starts hub_respawn/hub_post_credits
+    -- FIRST, then late retail StartDeathLoop enters onRetailHubPresentation while active!).
+    -- Late retail entry MUST NOT invoke bare nextFn; it waits for activeTask to complete or skip,
+    -- preserves external 79002 & hero Speed=777/Collide=false, and lets StartDeathLoop unlock!
+    for _, spec in ipairs({
+      { op = "hub_respawn", fn = "StartDeathLoopPresentation" },
+      { op = "hub_post_credits", fn = "HubPostCreditsStartPresentation" },
+    }) do
+      for _, mode in ipairs({ "complete", "skipped" }) do
+        local timed = {}
+        local actualStarts = 0
+        local heroUnitPropWrites = 0
+        local heroState = { Speed = 445, CollideWithObstacles = true }
+        local playing = { [79002] = true }
+        local stopped = {}
+        local realAudio = {}
+        local combatLocks = { OtherLock = true }
+        local outerWaitingInput, outerFinished = false, false
+        local sent = {}
+        local gR151 = {
+          _eventListeners = {},
+          CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+          CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+          HubRoomData = {
+            Hub_Main = {
+              OnLoadEvents = {
+                { FunctionName = "StartDeathLoop", Args = { PresentationFunctionName = "HubPostCreditsStartPresentation", PresentationFunctionArgs = {} } },
+              },
+            },
+          },
+          SessionState = { MapLoads = 42 },
+          AudioState = realAudio,
+          ScreenAnchors = {},
+        }
+        gR151.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+        gR151.wait = function(dur, tag)
+          timed[#timed + 1] = { co = assert(coroutine.running()), tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR151.waitUnmodified = gR151.wait
+        gR151.waitUntil = function(ev, tag)
+          local list = gR151._eventListeners[ev]
+          if not list then list = {}; gR151._eventListeners[ev] = list end
+          list[#list + 1] = { Event = ev, Thread = assert(coroutine.running()), Tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR151.killTaggedThreads = function(tag)
+          for i = #timed, 1, -1 do if timed[i].tag == tag then table.remove(timed, i) end end
+        end
+        gR151.killWaitUntilThreads = function(ev) gR151._eventListeners[ev] = nil end
+        gR151.notifyExistingWaiters = function(ev)
+          local list = gR151._eventListeners[ev]
+          gR151._eventListeners[ev] = nil
+          for _, entry in ipairs(list or {}) do
+            if coroutine.status(entry.Thread) == "suspended" then assert(coroutine.resume(entry.Thread)) end
+          end
+        end
+        gR151.ToggleCombatControl = function(_, on, name)
+          if on then combatLocks[name] = nil else combatLocks[name] = true end
+        end
+        gR151.SetUnitProperty = function(args)
+          if type(args) == "table" and (args.DestinationId == 40000 or args.Id == 40000) then
+            heroUnitPropWrites = heroUnitPropWrites + 1
+            heroState[args.Property] = args.Value
+          end
+        end
+        gR151.PlaySound = function() playing[88001] = true; return 88001 end
+        gR151.StopSound = function(args)
+          if type(args) == "table" and args.Id then
+            stopped[args.Id] = (stopped[args.Id] or 0) + 1
+            playing[args.Id] = false
+          end
+        end
+        gR151.IdExists = function() return false end
+        for _, noopFn in ipairs({ "SetCameraClamp", "FadeIn", "AdjustColorGrading",
+          "AdjustFullscreenBloom", "SetColor", "SetAlpha", "SetAnimation", "PanCamera", "LockCamera" }) do
+          gR151[noopFn] = function() end
+        end
+        local body = function(run)
+          actualStarts = actualStarts + 1
+          gR151.SetUnitProperty({ Property = "Speed", Value = 0, DestinationId = run.Hero.ObjectId })
+          gR151.SetUnitProperty({ Property = "CollideWithObstacles", Value = false, DestinationId = run.Hero.ObjectId })
+          local sid = gR151.PlaySound({ Name = "/SFX/HubRespawn" })
+          gR151.AudioState.RespawnSoundId = sid
+          gR151.wait(0.2)
+          gR151.StopSound({ Id = gR151.AudioState.RespawnSoundId })
+          gR151.SetUnitProperty({ Property = "Speed", Value = 445, DestinationId = run.Hero.ObjectId })
+          gR151.SetUnitProperty({ Property = "CollideWithObstacles", Value = true, DestinationId = run.Hero.ObjectId })
+        end
+        gR151.StartDeathLoopPresentation = body
+        gR151.HubPostCreditsStartPresentation = body
+
+        local gateR151 = Gate.new()
+        Gate.install(gateR151, gR151, "load")
+        Gate.setMode(gateR151, gR151, "local")
+        local cpR151 = CutscenePlay.new()
+        CutscenePlay.attach(gateR151, gR151, cpR151)
+
+        -- 1. Network cue arrives FIRST on Hub_Main / MapLoads=42 / cut.id=55!
+        CutscenePlay.update(cpR151, gR151, {
+          id = 55, states = { [1] = "watching" },
+          cue = { op = spec.op, load = 42, allowSkip = true },
+        }, 1, function(id, op) sent[#sent + 1] = { id = id, op = op } end, 1, { localMode = true, hubMode = "local", loading = false })
+        eq(actualStarts, 1, "R15-1 (" .. spec.op .. "/" .. mode .. "): cue started once")
+        eq(cpR151.played, 1)
+
+        -- External writes during suspension:
+        realAudio.RespawnSoundId = 79002
+        heroState.Speed = 777
+        heroState.CollideWithObstacles = false
+
+        -- 2. Late retail StartDeathLoop arrives while cue presentation is active!
+        gR151.thread(function()
+          gR151.ToggleCombatControl({ "Rush", "Attack1" }, false, "DeathLoopStart")
+          gR151[spec.fn](gR151.CurrentRun, {})
+          outerWaitingInput = true
+          gR151.waitUntil("PlayerMoveInput")
+          gR151.ToggleCombatControl({ "Rush", "Attack1" }, true, "DeathLoopStart")
+          outerFinished = true
+        end)
+
+        -- MUST NOT launch a second presentation!
+        eq(actualStarts, 1, "R15-1 (" .. spec.op .. "/" .. mode .. "): late retail entry did NOT call bare nextFn")
+        eq(cpR151.played, 1)
+        eq(outerWaitingInput, false, "R15-1 (" .. spec.op .. "/" .. mode .. "): late StartDeathLoop waits until active cue finishes/skips")
+
+        if mode == "complete" then
+          local item = table.remove(timed, 1)
+          assert(item and coroutine.resume(item.co))
+          eq(cpR151.completed, 1)
+        else
+          CutscenePlay.update(cpR151, gR151, {
+            id = 55, states = { [1] = "skipped" },
+            cue = { op = spec.op, load = 42, allowSkip = true },
+          }, 1, function(id, op) sent[#sent + 1] = { id = id, op = op } end, 1, { localMode = true, hubMode = "local", loading = false })
+          eq(cpR151.cancelled, 1)
+        end
+
+        eq(cpR151.errors, 0)
+        eq(actualStarts, 1, "R15-1 (" .. spec.op .. "/" .. mode .. "): total starts strictly 1")
+        eq(cpR151.played, 1, "R15-1 (" .. spec.op .. "/" .. mode .. "): cp.played strictly 1")
+        eq(heroUnitPropWrites, 0, "R15-1 (" .. spec.op .. "/" .. mode .. "): 0 hero SetUnitProperty writes")
+        eq(heroState.Speed, 777, "R15-1 (" .. spec.op .. "/" .. mode .. "): Speed=777 preserved")
+        eq(heroState.CollideWithObstacles, false, "R15-1 (" .. spec.op .. "/" .. mode .. "): CollideWithObstacles=false preserved")
+        eq(stopped[79002] or 0, 0, "R15-1 (" .. spec.op .. "/" .. mode .. "): external 79002 stopped 0 times")
+        eq(playing[79002], true)
+        eq(realAudio.RespawnSoundId, 79002)
+        eq(outerWaitingInput, true, "R15-1 (" .. spec.op .. "/" .. mode .. "): late StartDeathLoop woke after active cue ended")
+        gR151.notifyExistingWaiters("PlayerMoveInput")
+        eq(outerFinished, true, "R15-1 (" .. spec.op .. "/" .. mode .. "): late StartDeathLoop completed and unlocked DeathLoopStart")
+        eq(combatLocks.DeathLoopStart, nil)
+        eq(combatLocks.OtherLock, true)
+        Gate.uninstall(gateR151, gR151)
+      end
+    end
+
+    -- (y) Round 16 R15-2: Skipped Hub cue records hubPlayedLoads[42] so a late retail entry
+    -- on the same MapLoads=42 NEVER replays, NEVER overwrites handled[55]="skipped", NEVER
+    -- reports "done", and lets StartDeathLoop continue immediately — while a new MapLoads=43
+    -- load still launches cleanly!
+    for _, spec in ipairs({
+      { op = "hub_respawn", fn = "StartDeathLoopPresentation" },
+      { op = "hub_post_credits", fn = "HubPostCreditsStartPresentation" },
+    }) do
+      for _, followSnap in ipairs({ "still_skipped", "released" }) do
+        local timed = {}
+        local actualStarts = 0
+        local doneReports = 0
+        local outerContinued = false
+        local gR152 = {
+          _eventListeners = {},
+          CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+          CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+          HubRoomData = {
+            Hub_Main = {
+              OnLoadEvents = {
+                { FunctionName = "StartDeathLoop", Args = { PresentationFunctionName = "HubPostCreditsStartPresentation", PresentationFunctionArgs = {} } },
+              },
+            },
+          },
+          SessionState = { MapLoads = 42 },
+          AudioState = {},
+          ScreenAnchors = {},
+        }
+        gR152.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+        gR152.wait = function(dur, tag)
+          timed[#timed + 1] = { co = assert(coroutine.running()), tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR152.waitUnmodified = gR152.wait
+        gR152.waitUntil = function(ev, tag)
+          local list = gR152._eventListeners[ev]
+          if not list then list = {}; gR152._eventListeners[ev] = list end
+          list[#list + 1] = { Event = ev, Thread = assert(coroutine.running()), Tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR152.killTaggedThreads = function(tag)
+          for i = #timed, 1, -1 do if timed[i].tag == tag then table.remove(timed, i) end end
+        end
+        gR152.killWaitUntilThreads = function(ev) gR152._eventListeners[ev] = nil end
+        gR152.notifyExistingWaiters = function(ev)
+          local list = gR152._eventListeners[ev]
+          gR152._eventListeners[ev] = nil
+          for _, entry in ipairs(list or {}) do
+            if coroutine.status(entry.Thread) == "suspended" then assert(coroutine.resume(entry.Thread)) end
+          end
+        end
+        gR152.IdExists = function() return false end
+        for _, noopFn in ipairs({ "SetCameraClamp", "FadeIn", "AdjustColorGrading",
+          "AdjustFullscreenBloom", "SetColor", "SetAlpha", "SetAnimation", "PanCamera", "LockCamera" }) do
+          gR152[noopFn] = function() end
+        end
+        local body = function()
+          actualStarts = actualStarts + 1
+          gR152.wait(0.2)
+        end
+        gR152.StartDeathLoopPresentation = body
+        gR152.HubPostCreditsStartPresentation = body
+
+        local sendFn = function(id, op)
+          if op == "done" then doneReports = doneReports + 1 end
+        end
+        local gateR152 = Gate.new()
+        Gate.install(gateR152, gR152, "load")
+        Gate.setMode(gateR152, gR152, "local")
+        local cpR152 = CutscenePlay.new()
+        CutscenePlay.attach(gateR152, gR152, cpR152)
+
+        -- 1. Network cue starts on MapLoads=42, cut.id=55, then is skipped at first wait!
+        CutscenePlay.update(cpR152, gR152, {
+          id = 55, states = { [1] = "watching" },
+          cue = { op = spec.op, load = 42, allowSkip = true },
+        }, 1, sendFn, 1, { localMode = true, hubMode = "local", loading = false })
+        eq(actualStarts, 1)
+
+        CutscenePlay.update(cpR152, gR152, {
+          id = 55, states = { [1] = "skipped" },
+          cue = { op = spec.op, load = 42, allowSkip = true },
+        }, 1, sendFn, 1, { localMode = true, hubMode = "local", loading = false })
+        eq(cpR152.handled[55], "skipped")
+        eq(cpR152.cancelled, 1)
+
+        if followSnap == "released" then
+          CutscenePlay.update(cpR152, gR152, nil, 1, sendFn, 1, { localMode = true, hubMode = "local", loading = false })
+        else
+          CutscenePlay.update(cpR152, gR152, {
+            id = 55, states = { [1] = "skipped" },
+            cue = { op = spec.op, load = 42, allowSkip = true },
+          }, 1, sendFn, 1, { localMode = true, hubMode = "local", loading = false })
+        end
+
+        -- 2. Late retail entry on the SAME MapLoads=42 MUST NOT replay or report done!
+        gR152.thread(function()
+          gR152[spec.fn](gR152.CurrentRun, {})
+          outerContinued = true
+        end)
+        eq(actualStarts, 1, "R15-2 (" .. spec.op .. "/" .. followSnap .. "): late retail entry did NOT replay on skipped MapLoads=42")
+        eq(outerContinued, true, "R15-2 (" .. spec.op .. "/" .. followSnap .. "): outer StartDeathLoop continued immediately")
+        eq(cpR152.handled[55], "skipped", "R15-2 (" .. spec.op .. "/" .. followSnap .. "): handled[55] remains 'skipped'")
+        eq(cpR152.cancelled, 1, "R15-2 (" .. spec.op .. "/" .. followSnap .. "): no duplicate cancel")
+        eq(doneReports, 0, "R15-2 (" .. spec.op .. "/" .. followSnap .. "): 0 'done' reports sent")
+
+        -- 3. New independent load (MapLoads=43) MUST still run normally!
+        gR152.SessionState.MapLoads = 43
+        gR152.thread(function()
+          gR152[spec.fn](gR152.CurrentRun, {})
+        end)
+        eq(actualStarts, 2, "R15-2 (" .. spec.op .. "/" .. followSnap .. "): fresh MapLoads=43 still starts Hub presentation")
+        Gate.uninstall(gateR152, gR152)
+      end
+    end
   end
 
   -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.

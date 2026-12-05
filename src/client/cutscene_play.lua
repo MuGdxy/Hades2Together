@@ -1217,6 +1217,25 @@ local function unregisterTask(st, task)
   if st.active == task then st.active = nil end
 end
 
+local function notifyTaskDone(g, task)
+  if type(task) ~= "table" or task._doneNotified then return end
+  task._doneNotified = true
+  if task.retailDoneEv and type(g) == "table" and type(g.notifyExistingWaiters) == "function" then
+    pcall(g.notifyExistingWaiters, task.retailDoneEv)
+  end
+end
+
+local function hubLoadMatches(st, localLoad, op)
+  if localLoad == nil or type(st.hubPlayedLoads) ~= "table" then return false, nil end
+  local rec = st.hubPlayedLoads[localLoad]
+  if rec == nil then return false, nil end
+  if rec == op then return true, "done" end
+  if type(rec) == "table" and rec.op == op then
+    return true, rec.status or "done"
+  end
+  return false, nil
+end
+
 -- Cancels any running cutscene playback and cleans up all visuals/audio/locks.
 function CutscenePlay.cancel(st, g, reason)
   if not st then return false end
@@ -1233,6 +1252,16 @@ function CutscenePlay.cancel(st, g, reason)
     unregisterTask(st, task)
     runCleanupOnce(g, task)
     st.cancelled = (st.cancelled or 0) + 1
+    if isHubOp(task.op) and task.localLoad ~= nil then
+      -- D136 S1 / R15-2: record skipped/cancelled Hub ops in hubPlayedLoads so a
+      -- late retail StartDeathLoop entry on the same MapLoads never replays or
+      -- overwrites handled[cut.id] = "skipped" with "done"!
+      st.hubPlayedLoads = st.hubPlayedLoads or {}
+      st.hubPlayedLoads[task.localLoad] = {
+        op = task.op,
+        status = (reason == "skipped") and "skipped" or "cancelled",
+      }
+    end
     if reason == "skipped" then
       st.state = "skipped"
       if task.id ~= nil then recordHandled(st, task.id, "skipped") end
@@ -1246,6 +1275,7 @@ function CutscenePlay.cancel(st, g, reason)
       task.onCancel = nil
       pcall(cb)
     end
+    notifyTaskDone(g, task)
   elseif reason == "reset" or reason == "released" or reason == "room_change" then
     st.state = "idle"
     st.cutId = nil
@@ -1260,13 +1290,24 @@ end
 local function finishTask(st, g, task, ok, err, sendCutscene)
   unregisterTask(st, task)
   if task.cancelled or err == CANCEL_SENTINEL then
+    if isHubOp(task.op) and task.localLoad ~= nil then
+      st.hubPlayedLoads = st.hubPlayedLoads or {}
+      if st.hubPlayedLoads[task.localLoad] == nil then
+        st.hubPlayedLoads[task.localLoad] = { op = task.op, status = "skipped" }
+      end
+    end
     runCleanupOnce(g, task)
+    notifyTaskDone(g, task)
     return
   end
   if isHubOp(task.op) and task.localLoad ~= nil then
     st.hubPlayedLoads = st.hubPlayedLoads or {}
-    st.hubPlayedLoads[task.localLoad] = task.op
+    local existing = st.hubPlayedLoads[task.localLoad]
+    if not (type(existing) == "table" and existing.status == "skipped") then
+      st.hubPlayedLoads[task.localLoad] = { op = task.op, status = "done" }
+    end
   end
+  local alreadySkipped = (task.id ~= nil and st.handled and st.handled[task.id] == "skipped")
   if ok then
     if task.keepAfterDone then
       -- Keep black backdrop until barrier releases or room changes; destroy transient fx.
@@ -1275,8 +1316,8 @@ local function finishTask(st, g, task, ok, err, sendCutscene)
       runCleanupOnce(g, task)
     end
     st.completed = (st.completed or 0) + 1
-    st.state = "done"
-    if task.id ~= nil then
+    st.state = alreadySkipped and "skipped" or "done"
+    if task.id ~= nil and not alreadySkipped then
       recordHandled(st, task.id, "done")
       local report = task.sendCutscene or sendCutscene
       if type(report) == "function" then pcall(report, task.id, "done") end
@@ -1289,14 +1330,15 @@ local function finishTask(st, g, task, ok, err, sendCutscene)
     end
     st.errors = (st.errors or 0) + 1
     st.lastError = tostring(err):gsub("[%z\1-\31\127]", " "):sub(1, 160)
-    st.state = "error"
-    if task.id ~= nil then
+    st.state = alreadySkipped and "skipped" or "error"
+    if task.id ~= nil and not alreadySkipped then
       recordHandled(st, task.id, "error")
       -- Never wedge the team on a guest replay error: report done after cleanup.
       local report = task.sendCutscene or sendCutscene
       if type(report) == "function" then pcall(report, task.id, "done") end
     end
   end
+  notifyTaskDone(g, task)
 end
 
 local function startCue(st, g, cut, sendCutscene)
@@ -1369,11 +1411,24 @@ end
 function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
   if not st or type(g) ~= "table" then return nextFn(...) end
   local localLoad = currentMapLoad(g)
-  if st.active and st.active.op == op then
-    -- Already running via CutscenePlay (avoid re-entrant double-play).
-    return nextFn(...)
+  local activeTask = st.active
+  if activeTask and isHubOp(activeTask.op) and activeTask.op == op
+    and not activeTask.finished and not activeTask.cancelled then
+    -- D136 S1 / R15-1: network cue already started this Hub op! NEVER call bare
+    -- nextFn(...) (which would launch a second unisolated retail presentation!).
+    -- Instead, wait on activeTask's private completion event so the late outer
+    -- StartDeathLoop resumes cleanly once activeTask completes or is skipped.
+    local outerCo = coroutine.running()
+    if outerCo ~= nil and type(g.waitUntil) == "function" and type(g.notifyExistingWaiters) == "function" then
+      activeTask.retailDoneEv = activeTask.retailDoneEv or ("H2TRetailHubDone:" .. tostring(activeTask.tag))
+      while st.active == activeTask and not activeTask.finished and not activeTask.cancelled do
+        g.waitUntil(activeTask.retailDoneEv)
+      end
+    end
+    return nil
   end
-  if localLoad ~= nil and st.hubPlayedLoads and st.hubPlayedLoads[localLoad] == op then
+  local alreadyLoad = hubLoadMatches(st, localLoad, op)
+  if alreadyLoad then
     return nil
   end
   if st.pendingCleanup then
@@ -1400,6 +1455,7 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
     source = "retail_hub",
     tag = taskTag,
     childTag = "H2TCutscenePlayChild#" .. gen,
+    retailDoneEv = doneEv,
     cancelled = false,
     finished = false,
     liveChildren = 0,
@@ -1690,6 +1746,17 @@ function CutscenePlay.update(st, g, cut, seat, sendCutscene, inst, opts)
   if mine == "skipped" or mine == "done" then
     if st.active and (st.active.id == cut.id or st.active.id == nil) then
       CutscenePlay.cancel(st, g, mine)
+    elseif cue and isHubOp(cue.op) then
+      local localLoad = currentMapLoad(g)
+      if localLoad ~= nil then
+        st.hubPlayedLoads = st.hubPlayedLoads or {}
+        if st.hubPlayedLoads[localLoad] == nil then
+          st.hubPlayedLoads[localLoad] = { op = cue.op, status = mine }
+        end
+      end
+      if cut.id ~= nil and st.handled[cut.id] == nil then
+        recordHandled(st, cut.id, mine)
+      end
     end
     if mine == "skipped" and st.pendingCleanup then
       runCleanupOnce(g, st.pendingCleanup)
@@ -1716,11 +1783,14 @@ function CutscenePlay.update(st, g, cut, seat, sendCutscene, inst, opts)
       return
     end
     local localLoad = currentMapLoad(g)
-    if localLoad ~= nil and st.hubPlayedLoads and st.hubPlayedLoads[localLoad] == cue.op then
+    local loadMatched, loadStatus = hubLoadMatches(st, localLoad, cue.op)
+    if loadMatched then
       if st.handled[cut.id] == nil then
-        recordHandled(st, cut.id, "done")
-        st.cutId, st.op, st.state = cut.id, cue.op, "done"
-        if type(sendCutscene) == "function" then pcall(sendCutscene, cut.id, "done") end
+        recordHandled(st, cut.id, loadStatus)
+        st.cutId, st.op, st.state = cut.id, cue.op, loadStatus
+        if loadStatus == "done" and type(sendCutscene) == "function" then
+          pcall(sendCutscene, cut.id, "done")
+        end
       end
       return
     end
