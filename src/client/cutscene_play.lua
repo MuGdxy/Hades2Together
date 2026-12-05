@@ -147,6 +147,16 @@ local function trackSound(task, id)
   end
 end
 
+local function trackSpeech(task, id)
+  if not task or type(id) ~= "number" or id <= 0 then return end
+  task.ownedSoundIds = task.ownedSoundIds or {}
+  task.speechIds = task.speechIds or {}
+  if not task.ownedSoundIds[id] then
+    task.ownedSoundIds[id] = true
+    task.speechIds[#task.speechIds + 1] = id
+  end
+end
+
 local function abortIfCancelled(task)
   if task and task.cancelled then error(CANCEL_SENTINEL, 0) end
 end
@@ -292,8 +302,8 @@ local function destroyTaskResources(g, task)
   task.ownedEvents = {}
   task.ownedCos = setmetatable({}, { __mode = "k" })
   UiHelper.reapDeadScopes(g)
+  local stopped = task.stoppedSoundIds or {}
   if type(g.StopSound) == "function" then
-    local stopped = task.stoppedSoundIds or {}
     for _, sid in ipairs(task.soundIds or {}) do
       if not stopped[sid] then
         pcall(g.StopSound, { Id = sid, Duration = 0 })
@@ -301,7 +311,18 @@ local function destroyTaskResources(g, task)
       end
     end
   end
+  for _, sid in ipairs(task.speechIds or {}) do
+    if not stopped[sid] then
+      if type(g.StopSpeech) == "function" then
+        pcall(g.StopSpeech, { Id = sid, Duration = 0 })
+      elseif type(g.StopSound) == "function" then
+        pcall(g.StopSound, { Id = sid, Duration = 0 })
+      end
+      stopped[sid] = true
+    end
+  end
   task.soundIds = {}
+  task.speechIds = {}
   task.ownedSoundIds = {}
   task.stoppedSoundIds = {}
   local destroyedIds = {}
@@ -330,12 +351,13 @@ local function runCleanupOnce(g, task)
   task.cleanupDestroyedIds = nil
 end
 
--- D136 S1 / R10-1: Single atomic visual-reset primitive shared across all 7 cutscene ops.
+-- D136 S1 / R10-1 + R11-2: Single atomic visual-reset primitive shared across all 7 cutscene ops.
 -- Every visual restoration executes with Duration = 0 / LerpTime = 0 (never
 -- masking state transitions with 0.25/0.3/0.35s fade-ins or color-grade lerps).
--- When `opts.ownedSet` is supplied, preserves all non-owned ScreenAnchors entries
--- (scalars, CreateScreenComponent component tables `{ Id = ... }`, mixed arrays,
--- and empty/non-array dicts) untouched while cleaning up owned entries once.
+-- Strictly fail-closed: NEVER destroys or clears any `ScreenAnchors[key]` unless
+-- an explicit `opts.ownedSet` table is provided AND the target ID hits `ownedSet`.
+-- Preserves all non-owned scalars, CreateScreenComponent tables `{ Id = ... }`,
+-- mixed arrays, and empty/non-array dicts untouched while destroying owned entries once.
 local function resetCutsceneVisuals(game, heroId, opts)
   opts = opts or {}
   local alreadyDestroyed = opts.alreadyDestroyed or {}
@@ -344,32 +366,25 @@ local function resetCutsceneVisuals(game, heroId, opts)
     destroyId(game, id)
     alreadyDestroyed[id] = true
   end
-  if type(game.ScreenAnchors) == "table" then
+  if type(game.ScreenAnchors) == "table" and type(opts.ownedSet) == "table" then
     local owned = opts.ownedSet
     for _, key in ipairs(opts.anchors or {}) do
       local anchor = game.ScreenAnchors[key]
       if anchor ~= nil then
         if type(anchor) == "number" then
-          if not owned or owned[anchor] then
+          if owned[anchor] then
             destroyOnce(anchor)
             game.ScreenAnchors[key] = nil
           end
         elseif type(anchor) == "table" and type(anchor.Id) == "number" then
           -- Retail CreateScreenComponent returns a component table `{ Id = id, ... }`.
-          if not owned or owned[anchor.Id] then
+          if owned[anchor.Id] then
             destroyOnce(anchor.Id)
             game.ScreenAnchors[key] = nil
           end
         elseif type(anchor) == "table" then
           local n = #anchor
-          if not owned then
-            for i = 1, n do
-              local el = anchor[i]
-              local eid = (type(el) == "table" and type(el.Id) == "number") and el.Id or el
-              destroyOnce(eid)
-            end
-            game.ScreenAnchors[key] = nil
-          elseif n > 0 then
+          if n > 0 then
             local removed = 0
             for i = n, 1, -1 do
               local el = anchor[i]
@@ -388,7 +403,10 @@ local function resetCutsceneVisuals(game, heroId, opts)
       end
     end
   end
-  if opts.stopSpeech and type(game.StopSpeech) == "function" then
+  -- D136 S1 / R11-1: owned speech handles are stopped explicitly by Id in
+  -- destroyTaskResources; never fire an unscoped global StopSpeech({ Duration = 0 })
+  -- when running inside an ownership-scoped cleanup (protects external speech!).
+  if opts.stopSpeech and opts.ownedSet == nil and type(game.StopSpeech) == "function" then
     pcall(game.StopSpeech, { Duration = 0 })
   end
   if opts.altHide then
@@ -431,7 +449,7 @@ local function playInterstitial(g, cue, task, st)
   g.SessionMapState = type(g.SessionMapState) == "table" and g.SessionMapState or {}
   g.ScreenAnchors = type(g.ScreenAnchors) == "table" and g.ScreenAnchors or {}
 
-  task.cleanup = function(game)
+  task.cleanup = function(game, t)
     if type(game.SessionMapState) == "table" then game.SessionMapState.PlayingInterstitial = nil end
     if type(game.killTaggedThreads) == "function" then
       pcall(game.killTaggedThreads, "RunInterstitial")
@@ -447,6 +465,8 @@ local function playInterstitial(g, cue, task, st)
     call(game, "UnblockCombatUI", "ShowingInterstitial")
     resetCutsceneVisuals(game, nil, {
       anchors = { "Interstitial" },
+      ownedSet = t and (t.cleanupOwnedSet or t.ownedSet) or {},
+      alreadyDestroyed = t and t.cleanupDestroyedIds or {},
       stopSpeech = true,
       altHide = true,
       showCombatUi = true,
@@ -679,7 +699,8 @@ local function makePresentationGuards(g, task, extraOverrides)
     Halt = ownedEntityAction,
     ApplyForce = ownedEntityAction,
     Teleport = ownedEntityAction,
-    -- D136 S1 / R10-3: Audio ownership isolation (track own handles, block All=true & external sounds).
+    -- D136 S1 / R10-3 + R11-1: Audio & speech ownership isolation (track own handles,
+    -- block All=true & external sound/speech handles).
     PlaySound = function(nextFn, args, ...)
       local id = nextFn(args, ...)
       trackSound(task, id)
@@ -690,8 +711,14 @@ local function makePresentationGuards(g, task, extraOverrides)
       trackSound(task, id)
       return id
     end,
+    PlaySpeech = function(nextFn, args, ...)
+      local id = nextFn(args, ...)
+      trackSpeech(task, id)
+      return id
+    end,
     StopSound = ownedSoundStop,
     StopAmbientSound = ownedSoundStop,
+    StopSpeech = ownedSoundStop,
     PauseSound = ownedSoundCtrl,
     ResumeSound = ownedSoundCtrl,
     SetSoundCueValue = ownedSoundCtrl,
@@ -871,7 +898,7 @@ local function playDeath(g, cue, task, st)
       GameState = gsProxy,
       SessionMapState = smsProxy,
       MapState = mapStateProxy,
-      AudioState = {},
+      AudioState = { ActiveSpeechIds = {} },
       ScreenAnchors = {},
       ActiveEnemies = {},
       RequiredKillEnemies = {},
@@ -957,6 +984,8 @@ local function makeHubCleanup(g, heroId, initialSpeed)
     call(game, "UnzeroMouseTether", "DeathPresentation")
     resetCutsceneVisuals(game, hid, {
       anchors = { "DeathBacking", "DeathBackground", "DeathFxBack", "DeathFxFront", "Transition" },
+      ownedSet = task and (task.cleanupOwnedSet or task.ownedSet) or {},
+      alreadyDestroyed = task and task.cleanupDestroyedIds or {},
       resetHeroVisual = true,
       reattachCamera = true,
       colorGradeOff = true,
@@ -987,10 +1016,43 @@ local function playHubRespawn(g, cue, task, st)
   local retail = task.retailFn or g[fnName]
   if type(retail) == "function" then
     local runProxy = UiHelper.readOnlyProxy(g.CurrentRun, {})
-    if cue.op == "hub_post_credits" then
-      retail(runProxy, resolveHubPostCreditsArgs(g))
-    else
-      retail(runProxy)
+    local ok, err = UiHelper.runScoped(g, {
+      CreateScreenObstacle = function(nextFn, args, ...)
+        local id = nextFn(args, ...)
+        trackId(task, id)
+        return id
+      end,
+      CreateScreenComponent = function(nextFn, args, ...)
+        local res = nextFn(args, ...)
+        trackId(task, res)
+        return res
+      end,
+      SpawnObstacle = function(nextFn, args, ...)
+        if type(args) == "table" and args.H2TView == nil then args.H2TView = true end
+        local id = nextFn(args, ...)
+        trackId(task, id)
+        return id
+      end,
+      PlaySound = function(nextFn, args, ...)
+        local id = nextFn(args, ...)
+        trackSound(task, id)
+        return id
+      end,
+      PlaySpeech = function(nextFn, args, ...)
+        local id = nextFn(args, ...)
+        trackSpeech(task, id)
+        return id
+      end,
+    }, function()
+      if cue.op == "hub_post_credits" then
+        retail(runProxy, resolveHubPostCreditsArgs(g))
+      else
+        retail(runProxy)
+      end
+    end)
+    if not ok then
+      if err == CANCEL_SENTINEL or err == UiHelper.CANCEL_SENTINEL then error(CANCEL_SENTINEL, 0) end
+      error(err, 0)
     end
   else
     task.missingRetailFn = true
@@ -1040,7 +1102,7 @@ local function playBiomeMap(g, cue, task, st)
       GameState = gsProxy,
       SessionMapState = smsProxy,
       MapState = mapStateProxy,
-      AudioState = {},
+      AudioState = { ActiveSpeechIds = {} },
       ScreenAnchors = {},
       ActiveEnemies = {},
       RequiredKillEnemies = {},
@@ -1440,6 +1502,12 @@ function CutscenePlay.attach(gateState, g, st)
       local t = taskOf()
       local id = nextFn(args, ...)
       if t then trackSound(t, id) end
+      return id
+    end },
+    { "PlaySpeech", function(nextFn, args, ...)
+      local t = taskOf()
+      local id = nextFn(args, ...)
+      if t then trackSpeech(t, id) end
       return id
     end },
     { "SetAlpha", function(nextFn, args, ...)

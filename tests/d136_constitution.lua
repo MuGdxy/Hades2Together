@@ -2636,6 +2636,200 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
       eq(stopped[ownSound2] or 0, 1, "R10-3: presentation-owned sound 2 stopped cleanly on release")
       eq(playing[ownSound1], false); eq(playing[ownSound2], false)
     end
+
+    -- (n) Round 12 R11-1: Isolated AudioState initializes `ActiveSpeechIds = {}` (AudioLogic.lua:6)
+    -- and tracks PlaySpeech handles (81010) while protecting external speech 789 & music 79001/79002!
+    do
+      local now = 0.0
+      local timed = {}
+      local stoppedSpeech, stoppedSound, cueValues = {}, {}, {}
+      local globalStopSpeech = 0
+      local ownSpeechRegistered = false
+      local realAudio = {
+        ActiveSpeechIds = { [789] = true },
+        SecretMusicId = 79001,
+        AmbientMusicId = 79002,
+      }
+      local gR111 = {
+        CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "F_PostBoss01" }, ShrineBountiesCompleted = {} },
+        GameState = { BiomeMapRecord = {} },
+        SessionMapState = {},
+        MapState = {},
+        AudioState = realAudio,
+        ScreenAnchors = {},
+        ActiveEnemies = {},
+        RoomData = {
+          F_PostBoss01 = {
+            LeavePostPresentationEvents = {
+              { FunctionName = "BiomeMapPresentation", Args = { BiomeStart = "BiomeF", BiomeEnd = "BiomeG" } },
+            },
+          },
+        },
+      }
+      gR111.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+      gR111.wait = function(dur, tag)
+        timed[#timed + 1] = { co = assert(coroutine.running()), resumeTime = now + (dur or 0), tag = tag or "Untagged" }
+        coroutine.yield()
+      end
+      gR111.waitUnmodified = gR111.wait
+      gR111.waitUntil = function() coroutine.yield() end
+      gR111.killTaggedThreads = function(tag)
+        for i = #timed, 1, -1 do if timed[i].tag == tag then table.remove(timed, i) end end
+      end
+      gR111.killWaitUntilThreads = function() end
+      gR111.PlaySpeech = function() return 81010 end
+      gR111.StopSpeech = function(args)
+        if type(args) ~= "table" or (args.Id == nil and args.Ids == nil) then
+          globalStopSpeech = globalStopSpeech + 1
+          return
+        end
+        if args.Id then stoppedSpeech[args.Id] = (stoppedSpeech[args.Id] or 0) + 1 end
+        for _, id in ipairs(args.Ids or {}) do stoppedSpeech[id] = (stoppedSpeech[id] or 0) + 1 end
+      end
+      gR111.StopSound = function(args)
+        if type(args) ~= "table" then return end
+        if args.Id then stoppedSound[args.Id] = (stoppedSound[args.Id] or 0) + 1 end
+        for _, id in ipairs(args.Ids or {}) do stoppedSound[id] = (stoppedSound[id] or 0) + 1 end
+      end
+      gR111.SetSoundCueValue = function(args)
+        if type(args) == "table" and args.Id then cueValues[args.Id] = (cueValues[args.Id] or 0) + 1 end
+      end
+      gR111.IdExists = function() return false end
+      for _, fnName in ipairs({ "FadeIn", "LockCamera", "AdjustZoom" }) do
+        gR111[fnName] = function() end
+      end
+
+      gR111.BiomeMapPresentation = function()
+        -- Retail BiomeMapPresentation.lua:251 -> AudioLogic.lua:1107-1120:
+        gR111.thread(function()
+          local speechId = gR111.PlaySpeech({ Name = "/VO/Melinoe_BiomeMap" })
+          gR111.AudioState.ActiveSpeechIds[speechId] = true
+          ownSpeechRegistered = (gR111.AudioState.ActiveSpeechIds[speechId] == true)
+          gR111.SetSoundCueValue({ Names = { "Pitch" }, Id = speechId, Value = 1 })
+          -- Hostile attempts to stop external speech 789 / global speech / external music 79001:
+          gR111.StopSpeech({ Id = 789, Duration = 0 })
+          gR111.StopSpeech({ Duration = 0 })
+          gR111.StopSound({ Id = 79001, Duration = 0 })
+        end)
+        gR111.wait(1.66)
+      end
+
+      local gateR111 = Gate.new()
+      local cpR111 = CutscenePlay.new()
+      CutscenePlay.attach(gateR111, gR111, cpR111)
+      CutscenePlay.update(cpR111, gR111, { id = 111, cue = { op = "biome_map", key = "F_PostBoss01", biomeStart = "BiomeF", biomeEnd = "BiomeG" } }, 1, function() end, 1)
+
+      now = 1.67
+      while #timed > 0 do
+        local item = table.remove(timed, 1)
+        if coroutine.status(item.co) == "suspended" then assert(coroutine.resume(item.co)) end
+      end
+
+      eq(cpR111.errors, 0, "R11-1: BiomeMapPresentation zero errors (ActiveSpeechIds initialized)")
+      eq(cpR111.completed, 1, "R11-1: BiomeMapPresentation completed")
+      eq(ownSpeechRegistered, true, "R11-1: own speech 81010 registered in isolated AudioState.ActiveSpeechIds")
+      eq(cueValues[81010] or 0, 1, "R11-1: SetSoundCueValue allowed on presentation-owned speech 81010")
+      eq(globalStopSpeech, 0, "R11-1: ZERO unscoped global StopSpeech calls (playback + cleanup)")
+      eq(stoppedSpeech[789] or 0, 0, "R11-1: external speech 789 received 0 StopSpeech calls")
+      eq(stoppedSound[79001] or 0, 0, "R11-1: external music 79001 received 0 StopSound calls")
+      eq(stoppedSound[79002] or 0, 0, "R11-1: external music 79002 received 0 StopSound calls")
+      eq(realAudio.ActiveSpeechIds[789], true, "R11-1: real AudioState.ActiveSpeechIds[789] intact")
+      eq(realAudio.ActiveSpeechIds[81010], nil, "R11-1: real AudioState.ActiveSpeechIds never polluted with 81010")
+      eq(realAudio.SecretMusicId, 79001)
+      eq(realAudio.AmbientMusicId, 79002)
+      eq(stoppedSpeech[81010] or 0, 1, "R11-1: presentation-owned speech 81010 cleanly stopped once on cleanup")
+    end
+
+    -- (o) Round 12 R11-2: resetCutsceneVisuals fail-closed on ownedSet + hub_respawn &
+    -- hub_post_credits (normal completion AND cancel) preserve external CreateScreenComponent
+    -- 9001 written to ScreenAnchors.DeathFxFront while presentation is suspended in wait(0.01)!
+    for _, opName in ipairs({ "hub_respawn", "hub_post_credits" }) do
+      for _, mode in ipairs({ "complete", "cancel" }) do
+        local nextId = 99000
+        local destroyed = {}
+        local pendingCo = nil
+        local ownId = nil
+        local gR112 = {
+          CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+          CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+          HubRoomData = {
+            Hub_Main = {
+              OnLoadEvents = {
+                { FunctionName = "StartDeathLoop", Args = { PresentationFunctionName = "HubPostCreditsStartPresentation", PresentationFunctionArgs = {} } },
+              },
+            },
+          },
+          SessionState = { MapLoads = 42 },
+          AudioState = {},
+          ScreenAnchors = {},
+          GetUnitDataValue = function() return 540 end,
+        }
+        gR112.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+        gR112.wait = function() pendingCo = assert(coroutine.running()); coroutine.yield() end
+        gR112.waitUnmodified = gR112.wait
+        gR112.waitUntil = function() coroutine.yield() end
+        gR112.killTaggedThreads = function() end
+        gR112.killWaitUntilThreads = function() end
+        gR112.notifyExistingWaiters = function() end
+        gR112.CreateScreenComponent = function(args)
+          if args and args._externalId then return { Id = args._externalId, Name = "ExtHubComp" } end
+          nextId = nextId + 1
+          return { Id = nextId, Name = "OwnHubComp" }
+        end
+        gR112.CreateScreenObstacle = function() nextId = nextId + 1; return nextId end
+        gR112.SpawnObstacle = gR112.CreateScreenObstacle
+        -- Stub IdExists -> true to verify own component is still destroyed strictly ONCE!
+        gR112.IdExists = function() return true end
+        gR112.Destroy = function(args)
+          if type(args) ~= "table" then return end
+          if args.Id then destroyed[args.Id] = (destroyed[args.Id] or 0) + 1 end
+          for _, id in ipairs(args.Ids or {}) do destroyed[id] = (destroyed[id] or 0) + 1 end
+        end
+        for _, fnName in ipairs({ "SetUnitProperty", "SetCameraClamp", "UnzeroMouseTether",
+          "FadeIn", "AdjustColorGrading", "AdjustFullscreenBloom", "SetColor", "SetAlpha",
+          "SetAnimation", "PanCamera", "LockCamera", "ShowCombatUI" }) do
+          gR112[fnName] = function() end
+        end
+        local body = function()
+          local comp = gR112.CreateScreenComponent({ Name = "HubOwnBacking" })
+          ownId = comp.Id
+          gR112.ScreenAnchors.DeathBacking = comp
+          gR112.wait(0.01)
+        end
+        gR112.StartDeathLoopPresentation = body
+        gR112.HubPostCreditsStartPresentation = body
+
+        local gateR112 = Gate.new()
+        Gate.install(gateR112, gR112, "load")
+        Gate.setMode(gateR112, gR112, "local")
+        local cpR112 = CutscenePlay.new()
+        CutscenePlay.attach(gateR112, gR112, cpR112)
+
+        CutscenePlay.update(cpR112, gR112, {
+          id = 112, cue = { op = opName, load = 42, allowSkip = true },
+        }, 1, function() end, 1, { localMode = true, hubMode = "local", loading = false })
+
+        -- While presentation is yielded in wait(0.01), EXTERNAL code creates component 9001
+        -- and stores it in real ScreenAnchors.DeathFxFront!
+        local extComp = gR112.CreateScreenComponent({ _externalId = 9001 })
+        gR112.ScreenAnchors.DeathFxFront = extComp
+
+        if mode == "complete" then
+          assert(pendingCo and coroutine.resume(pendingCo))
+          eq(cpR112.completed, 1, "R11-2 (" .. opName .. "/complete): completed == 1")
+        else
+          CutscenePlay.cancel(cpR112, gR112, "skipped")
+          eq(cpR112.cancelled, 1, "R11-2 (" .. opName .. "/cancel): cancelled == 1")
+        end
+
+        eq(cpR112.errors, 0, "R11-2 (" .. opName .. "/" .. mode .. "): zero errors")
+        eq(destroyed[9001] or 0, 0, "R11-2 (" .. opName .. "/" .. mode .. "): external component 9001 received 0 Destroy calls")
+        eq(gR112.ScreenAnchors.DeathFxFront, extComp, "R11-2 (" .. opName .. "/" .. mode .. "): real ScreenAnchors.DeathFxFront reference preserved")
+        eq(destroyed[ownId] or 0, 1, "R11-2 (" .. opName .. "/" .. mode .. "): own hub component destroyed strictly once")
+        eq(gR112.ScreenAnchors.DeathBacking, nil, "R11-2 (" .. opName .. "/" .. mode .. "): own ScreenAnchors.DeathBacking cleared")
+        Gate.uninstall(gateR112, gR112)
+      end
+    end
   end
 
   -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.
