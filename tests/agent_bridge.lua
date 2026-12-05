@@ -293,6 +293,36 @@ test("3. player-observe.json export completeness, D107 enemy strip, hostile proj
   eq(obsHub.hero.facing, 90)
   eq(#obsHub.allies, 1)
   eq(obsHub.allies[1].seat, 1)
+  eq(obsHub.allies[1].hubMap, "Hub_Main")
+  eq(obsHub.allies[1].sameMap, true)
+
+  -- Cross-map peer visibility: AI in Hub_Main while human moves to Hub_PreRun -> still exported with hubMap="Hub_PreRun", sameMap=false
+  play.view.hub.peers = { { s = 1, name = "Host", map = "Hub_PreRun", x = 350, y = 450, a = 180 } }
+  play.agentBridge:step(play, play.client, hubSnap, nowRef[1] + 2.0, {
+    CurrentHubRoom = { Name = "Hub_Main" },
+    GetLocation = function() return { X = 700, Y = 600 } end,
+    GetAngle = function() return 90 end,
+  })
+  local obsCross = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  eq(obsCross.room.name, "Hub_Main")
+  eq(#obsCross.allies, 1, "cross-map ally in Hub_PreRun must be exposed in allies[]")
+  eq(obsCross.allies[1].seat, 1)
+  eq(obsCross.allies[1].hubMap, "Hub_PreRun")
+  eq(obsCross.allies[1].sameMap, false)
+
+  -- Both AI and human now in Hub_PreRun -> sameMap == true
+  play.view.hub.map = "Hub_PreRun"
+  play.agentBridge:step(play, play.client, { tick = 90, room = { name = "Hub_PreRun", mode = "local", inst = 1, exits = false, combat = false }, ents = {} },
+    nowRef[1] + 3.0, {
+      CurrentHubRoom = { Name = "Hub_PreRun" },
+      GetLocation = function() return { X = 320, Y = 420 } end,
+      GetAngle = function() return 0 end,
+    })
+  local obsPreRun = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  eq(obsPreRun.room.name, "Hub_PreRun")
+  eq(#obsPreRun.allies, 1)
+  eq(obsPreRun.allies[1].hubMap, "Hub_PreRun")
+  eq(obsPreRun.allies[1].sameMap, true)
 end)
 
 test("4. own-input.txt multi-segment script, clamping, aimDeg, cid dedup, neutral release, and AI modal fallback", function()

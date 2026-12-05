@@ -831,14 +831,33 @@ function AgentBridge:buildObserve(play, snap, now, g)
       end
     end
   else
+    local myHubMap = localMap or (room and room.name) or nil
+    local alliesBySeat = {}
     for _, peer in ipairs(hub and type(hub.peers) == "table" and hub.peers or {}) do
-      if type(peer) == "table" and peer.s ~= seat and (not localMap or peer.map == localMap) then
-        allies[#allies + 1] = {
-          seat = peer.s, key = "peer:" .. tostring(peer.s), id = peer.s,
-          name = (type(peer.name) == "string" and peer.name ~= "" and peer.name) or nil,
-          x = peer.x, y = peer.y, facing = peer.a,
-          hp = nil, maxHp = nil, alive = true,
-        }
+      if type(peer) == "table" and peer.s ~= seat then
+        local peerMap = (type(peer.map) == "string" and peer.map ~= "" and peer.map) or nil
+        local sameMap = (peerMap ~= nil and myHubMap ~= nil and peerMap == myHubMap) or false
+        local entry = peer.s ~= nil and alliesBySeat[peer.s] or nil
+        if not entry then
+          entry = {
+            seat = peer.s, key = "peer:" .. tostring(peer.s), id = peer.s,
+            name = (type(peer.name) == "string" and peer.name ~= "" and peer.name) or nil,
+            x = peer.x, y = peer.y, facing = peer.a,
+            hubMap = peerMap, sameMap = sameMap,
+            hp = nil, maxHp = nil, alive = true,
+          }
+          if peer.s ~= nil then alliesBySeat[peer.s] = entry end
+          allies[#allies + 1] = entry
+        else
+          if entry.name == nil and type(peer.name) == "string" and peer.name ~= "" then entry.name = peer.name end
+          if peer.x ~= nil then entry.x = peer.x end
+          if peer.y ~= nil then entry.y = peer.y end
+          if peer.a ~= nil then entry.facing = peer.a end
+          if peerMap ~= nil then
+            entry.hubMap = peerMap
+            entry.sameMap = sameMap
+          end
+        end
       end
     end
     if type(g) == "table" and type(g.MapState) == "table" and type(g.MapState.ActiveObstacles) == "table" and type(g.GetLocation) == "function" then
