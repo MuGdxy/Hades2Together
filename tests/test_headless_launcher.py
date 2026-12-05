@@ -1,11 +1,11 @@
 import json
-import os
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-LAUNCHER = ROOT / "tools" / "headless" / "launch_authority.ps1"
+LAUNCHER = ROOT / "tools" / "headless" / "launch_authority.py"
 
 EXPECTED_HEADLESS_CLI_FLAGS = [
     "/windowed",
@@ -46,25 +46,19 @@ EXPECTED_HEADLESS_CLI_FLAGS = [
 
 
 class HeadlessLauncherTests(unittest.TestCase):
-    def test_utf8_bom_and_dry_run_authority_only(self):
-        self.assertTrue(LAUNCHER.is_file(), "launch_authority.ps1 missing")
+    def test_utf8_no_bom_and_dry_run_authority_only(self):
+        self.assertTrue(LAUNCHER.is_file(), "launch_authority.py missing")
         raw = LAUNCHER.read_bytes()
-        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"), "PowerShell .ps1 must have UTF-8 BOM")
-        if os.name != "nt":
-            self.skipTest("PowerShell tests require Windows")
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "Python launch_authority.py must not have UTF-8 BOM")
 
         done = subprocess.run(
             [
-                "powershell",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
+                sys.executable,
                 str(LAUNCHER),
-                "-DryRun",
-                "-InstanceId",
+                "--dry-run",
+                "--instance-id",
                 "dry_auth_1",
-                "-WorkDir",
+                "--work-dir",
                 r"C:\Temp\h2t-dry-test",
             ],
             capture_output=True,
@@ -96,23 +90,16 @@ class HeadlessLauncherTests(unittest.TestCase):
         self.assertEqual(auth["env"]["H2T_SAVED_GAMES_DIR"], auth["savedGamesDir"])
 
     def test_dry_run_with_client_local_host_mode(self):
-        if os.name != "nt":
-            self.skipTest("PowerShell tests require Windows")
-
         done = subprocess.run(
             [
-                "powershell",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
+                sys.executable,
                 str(LAUNCHER),
-                "-DryRun",
-                "-WithClient",
-                "-WaitForClientExit",
-                "-InstanceId",
+                "--dry-run",
+                "--with-client",
+                "--wait-for-client-exit",
+                "--instance-id",
                 "local_host_1",
-                "-WorkDir",
+                "--work-dir",
                 r"C:\Temp\h2t-dry-withclient",
             ],
             capture_output=True,
@@ -141,6 +128,11 @@ class HeadlessLauncherTests(unittest.TestCase):
         self.assertEqual(client["env"]["H2T_PLAYER_PORT"], "27780")
         self.assertEqual(client["env"]["H2T_INSTANCE_ID"], "local_host_1_client")
         self.assertNotEqual(client["savedGamesDir"].lower(), auth["savedGamesDir"].lower())
+
+    def test_authority_probe_headless_contracts(self):
+        probe = (ROOT / "tools" / "dual" / "authority-probe.lua").read_text(encoding="utf-8")
+        self.assertIn("dual-heartbeat.txt", probe)
+        self.assertIn("h2t_headless_status", probe)
 
 
 if __name__ == "__main__":

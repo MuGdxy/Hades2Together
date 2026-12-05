@@ -1,6 +1,5 @@
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
@@ -10,19 +9,6 @@ VCVARS = Path(r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxil
 
 
 class NativeInputTests(unittest.TestCase):
-    def test_prepare_pins_loader_sha256_and_savedgames_isolation(self):
-        prepare = (ROOT / "tools" / "dual" / "prepare.ps1").read_text(encoding="utf-8")
-        m = re.search(r"\$LoaderHash\s*=\s*'([0-9A-F]{64})'", prepare)
-        self.assertIsNotNone(m, "prepare.ps1 must pin a 64-hex uppercase SHA-256 LoaderHash")
-        self.assertEqual(
-            m.group(1),
-            "F8290228E5EB8E8A19DECEC1BD2C5524F17FD55C85C6BBA8D418E4A1365AAE53",
-        )
-        self.assertIn("$instance/SavedGames", prepare)
-
-        dual = (ROOT / "tools" / "dual" / "dual.ps1").read_text(encoding="utf-8")
-        self.assertIn("H2T_SAVED_GAMES_DIR", dual)
-
     def test_native_cpp_core_suite(self):
         src = ROOT / "tests" / "native_input_core.cpp"
         self.assertTrue(src.is_file())

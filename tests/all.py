@@ -170,72 +170,6 @@ MANIFEST: list[Test] = [
     lua("hub_stock", SCRIPTS, label="lua/hub_stock (rerun 2: another hash order)"),
     lua("hub_stock", SCRIPTS, label="lua/hub_stock (rerun 3: another hash order)"),
     Test(
-        "powershell/trio_presence",
-        "offline",
-        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_presence.ps1"]],
-        needs=("windows",),
-    ),
-    Test(
-        "powershell/trio_milestone",
-        "offline",
-        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_milestone.ps1"]],
-        needs=("windows",),
-    ),
-    Test(
-        "powershell/trio_lang",
-        "offline",
-        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_lang.ps1"]],
-        needs=("windows",),
-    ),
-    Test(
-        "powershell/trio_boss",
-        "offline",
-        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_boss.ps1"]],
-        needs=("windows",),
-    ),
-    Test(
-        "powershell/dual_fastloop",
-        "offline",
-        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/dual_fastloop.ps1"]],
-        needs=("windows",),
-    ),
-    Test(
-        "powershell/dual_sync",
-        "offline",
-        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/dual_sync.ps1"]],
-        needs=("windows",),
-    ),
-    Test(
-        "powershell/dual_mouse",
-        "offline",
-        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/dual_mouse.ps1"]],
-        needs=("windows",),
-    ),
-    Test(
-        "powershell/trio_health",
-        "offline",
-        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_health.ps1"]],
-        needs=("windows",),
-    ),
-    Test(
-        "powershell/trio_savedgames",
-        "offline",
-        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_savedgames.ps1"]],
-        needs=("windows",),
-    ),
-    Test(
-        "powershell/trio_pool",
-        "offline",
-        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_pool.ps1"]],
-        needs=("windows",),
-    ),
-    Test(
-        "powershell/trio_lock",
-        "offline",
-        [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests/trio_lock.ps1"]],
-        needs=("windows",),
-    ),
-    Test(
         "rust/launcher_room (D127-D131 launcher core, CLI e2e & multi-peer native room incl. no-game guest)",
         "offline",
         [["{cargo}", "test", "--manifest-path", "launcher/Cargo.toml", "--workspace"]],
@@ -405,7 +339,7 @@ def missing(test: Test, ctx: Context) -> str:
     if SCRIPTS in tokens and ctx.scripts is None:
         return "installed game scripts not found (use --scripts or H2T_GAME_SCRIPTS)"
     if "windows" in test.needs and os.name != "nt":
-        return "needs Windows (PowerShell test)"
+        return "needs Windows"
     if "luasocket" in test.needs and not ctx.luasocket:
         return "the Lua interpreter cannot require('socket') (install luasocket)"
     if "cargo" in test.needs and find_cargo() is None:

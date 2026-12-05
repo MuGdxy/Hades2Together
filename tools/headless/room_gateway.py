@@ -8,7 +8,7 @@ Features:
 - Dual mode: prepaid accountless token billing (``--require-token``) or
   self-hosted / friends free mode (``--no-billing``).
 - Pluggable ``ProcessBackend``:
-  - ``LaunchAuthorityBackend``: wraps ``tools/headless/launch_authority.ps1`` on
+  - ``LaunchAuthorityBackend``: wraps ``tools/headless/launch_authority.py`` on
     Windows (or Wine/Proton headless command on Linux) with full per-room
     ``H2T_SAVED_GAMES_DIR``, ``H2T_INSTANCE_ID``, and port isolation.
   - ``MockProcessBackend``: offline in-process authority simulator with real
@@ -434,7 +434,7 @@ class ProcessBackend(ABC):
 
 
 class LaunchAuthorityBackend(ProcessBackend):
-    """Production backend wrapping ``tools/headless/launch_authority.ps1`` (BYO mode).
+    """Production backend wrapping ``tools/headless/launch_authority.py`` (BYO mode).
 
     Never bundles or modifies game files; requires the host operator to provide
     a legally owned ``ShipDir`` containing ``Hades2.exe``.
@@ -455,7 +455,7 @@ class LaunchAuthorityBackend(ProcessBackend):
         self.launcher_script = (
             Path(launcher_script)
             if launcher_script is not None
-            else (_REPO_ROOT / "tools" / "headless" / "launch_authority.ps1")
+            else (_REPO_ROOT / "tools" / "headless" / "launch_authority.py")
         )
         self.profile_preset = profile_preset
         self.target_fps = target_fps
@@ -483,35 +483,31 @@ class LaunchAuthorityBackend(ProcessBackend):
         )
         if os.name == "nt":
             cmd = [
-                "powershell",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
+                sys.executable,
                 str(self.launcher_script),
-                "-ShipDir",
+                "--ship-dir",
                 str(self.ship_dir),
-                "-WorkDir",
+                "--work-dir",
                 str(spec.room_dir),
-                "-InstanceId",
+                "--instance-id",
                 spec.instance_id,
-                "-ProfilePreset",
+                "--profile-preset",
                 self.profile_preset,
-                "-PlayerPort",
+                "--player-port",
                 str(spec.player_port),
-                "-WebBind",
+                "--web-bind",
                 spec.web_bind,
-                "-WebPort",
+                "--web-port",
                 str(spec.web_port),
-                "-TargetFps",
+                "--target-fps",
                 str(self.target_fps),
-                "-MaxWorkerThreads",
+                "--max-worker-threads",
                 str(self.max_worker_threads),
-                "-ReadyTimeoutSeconds",
+                "--ready-timeout-seconds",
                 str(self.ready_timeout_seconds),
-                "-SampleCount",
+                "--sample-count",
                 "0",
-                "-SettleSeconds",
+                "--settle-seconds",
                 "0",
             ]
             return cmd, env

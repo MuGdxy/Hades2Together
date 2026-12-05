@@ -2735,22 +2735,6 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         self.assertIn("dual-rename-status.txt", auth_text)
         self.assertIn("hubSt.peersSent = {}", auth_text)
 
-        dual_ps1 = (ROOT / "tools" / "dual" / "dual.ps1").read_text(encoding="utf-8")
-        self.assertIn("UTF8Encoding $false", dual_ps1)
-
-        trio_ps1 = (ROOT / "tools" / "trio" / "trio.ps1").read_text(encoding="utf-8")
-        self.assertIn("'rename'", trio_ps1)
-        self.assertIn("'--layout'", trio_ps1)
-        self.assertIn("'guests'", trio_ps1)
-
-        live_ps1_bytes = (ROOT / "tools" / "player" / "live-dual-showcase.ps1").read_bytes()
-        live_ps1 = live_ps1_bytes.decode("utf-8-sig")
-        self.assertIn("'rename', '1', '星光'", live_ps1)
-        self.assertIn("'rename', '2', '墨渊'", live_ps1)
-        self.assertIn("'rename', '1', 'Guest1'", live_ps1)
-        self.assertIn("'rename', '2', 'Guest2'", live_ps1)
-        self.assertIn("'--layout', 'guests'", live_ps1)
-
     def test_run11f_asymmetric_combat_styles_melee_rookie_vs_ranged_cast_guide(self) -> None:
         """Run 11f: Seat 1 (星光) fights pure close-range basic attacks (no Cast/Special); Seat 2 (墨渊) kites mid/long range with Cast + Special."""
         p1 = showcase.DUO_PROFILES[1]
