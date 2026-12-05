@@ -587,7 +587,7 @@ test("8. SeatNavDomain caches per MapLoads & SeatNavResolveOverlap disperses ove
   eq(diag2.skipped, true)
 end)
 
-test("9. Site 1 & 2 (seat_bind): GuestSpawnPoint rejects cross-wall SpawnPoint; AlignSeatsToRoomEntrance avoids walls", function()
+test("9. Site 1 & 2 (seat_bind): GuestSpawnPoint never uses SpawnPoints; AlignSeatsToRoomEntrance avoids walls within 220px", function()
   local env = makeMockEnv({
     seats = 4,
     locations = {
@@ -596,7 +596,7 @@ test("9. Site 1 & 2 (seat_bind): GuestSpawnPoint rejects cross-wall SpawnPoint; 
       [103] = { X = 1220, Y = 800 },
       [104] = { X = 1240, Y = 800 },
       [20] = { X = 0, Y = 0 },
-      [888] = { X = CS * 2, Y = 0 }, -- cross-wall SpawnPoint (dist=128 <= 350, BUT across thin wall!)
+      [888] = { X = -CS * 2, Y = 0 }, -- connected SpawnPoint must STILL never be used
     },
     closestSpawnPoint = 888,
     spawnPoints = { 888 },
@@ -605,7 +605,7 @@ test("9. Site 1 & 2 (seat_bind): GuestSpawnPoint rejects cross-wall SpawnPoint; 
 
   local joining = { seatId = 2, room = env.g.CurrentRun.CurrentRoom, load = 1 }
   local pt = env.game:GuestSpawnPoint(101, joining)
-  ok(pt ~= nil and pt ~= 888, "cross-wall SpawnPoint 888 rejected")
+  ok(pt ~= nil and pt ~= 888 and pt == joining.spawnMarker, "SpawnPoint 888 ignored in favor of NavScatter spawnMarker")
   local mp = env.locations[pt]
   ok(cellIndex(mp.X) <= 0, ("GuestSpawnPoint placed on connected side of wall: x=%.1f"):format(mp.X))
   ok(dist(mp.X, mp.Y, 0, 0) >= 80 and dist(mp.X, mp.Y, 0, 0) <= SeatBind.MAX_SPAWN_POINT_DIST, "valid spawn distance")
@@ -616,7 +616,7 @@ test("9. Site 1 & 2 (seat_bind): GuestSpawnPoint rejects cross-wall SpawnPoint; 
     local p = env.locations[100 + s]
     ok(cellIndex(p.X) <= 0, ("aligned seat %d stayed on left side of wall: x=%.1f"):format(s, p.X))
     ok(not TERRAINS.thin_wall.isBlocked(p.X, p.Y), "aligned seat unblocked")
-    ok(dist(p.X, p.Y, 0, 0) >= 75 and dist(p.X, p.Y, 0, 0) <= SeatBind.MAX_SPAWN_POINT_DIST, "aligned seat near seat 1")
+    ok(dist(p.X, p.Y, 0, 0) >= 75 and dist(p.X, p.Y, 0, 0) <= SeatBind.ENTRANCE_ALIGN_MAX_DIST, "aligned seat tightly beside seat 1")
   end
   for i = 1, 4 do
     for j = i + 1, 4 do

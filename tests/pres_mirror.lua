@@ -629,18 +629,19 @@ end)
 
 ------------------------------------ 7. Module 6: Hub Spawn & RoomEntrance Align --
 
-test("7. Module 6 caps GuestSpawnPoint distance (<= 350px) and aligns other seats to HeroEndPoint", function()
+test("7. Module 6 ignores SpawnPoints completely via NavScatter and aligns seats within 220px (with or without HeroEndPoint)", function()
   local game, g, _, _, locations = makeAuthorityWorld()
 
-  -- Simulate Hub_Main: seat 1 at respawn pool (100,100), only map SpawnPoint far away at (900, 700)!
+  -- Simulate Hub_Main: both far (888) and nearby (889) map SpawnPoints exist; GuestSpawnPoint must NEVER query SpawnPoints!
   locations[888] = { X = 900, Y = 700 }
+  locations[889] = { X = 260, Y = 140 }
   local spawnedMarkers = {}
   g.GetClosest = function(args)
-    if args.DestinationName == "SpawnPoints" then return 888 end
-    return args.DestinationIds and args.DestinationIds[1]
+    if args and args.DestinationName == "SpawnPoints" then error("SpawnPoints must never be queried") end
+    return args and args.DestinationIds and args.DestinationIds[1]
   end
   g.GetIds = function(args)
-    if args.Name == "SpawnPoints" then return { 888 } end
+    if args and args.Name == "SpawnPoints" then error("SpawnPoints must never be queried") end
     return {}
   end
   local nextMarker = 6000
@@ -655,28 +656,30 @@ test("7. Module 6 caps GuestSpawnPoint distance (<= 350px) and aligns other seat
 
   local joining = { room = g.CurrentRun.CurrentRoom, load = 1 }
   local pt = game:GuestSpawnPoint(101, joining)
-  ok(pt ~= nil and pt ~= 888, "far Hub_Main SpawnPoint (> 350px) rejected")
+  ok(pt ~= nil and pt ~= 888 and pt ~= 889 and spawnedMarkers[pt] == "InvisibleTarget",
+    "GuestSpawnPoint ignores all SpawnPoints and spawns NavScatter marker")
   local px, py = locations[pt].X, locations[pt].Y
   local dist = math.sqrt((px - 100)^2 + (py - 100)^2)
-  ok(dist <= SeatBind.MAX_SPAWN_POINT_DIST and dist >= 80, "ring spawn placed beside pool: dist=" .. tostring(dist))
-
-  -- Nearby SpawnPoint (<= 350px) is still accepted!
-  locations[889] = { X = 260, Y = 140 }
-  g.GetClosest = function(args)
-    if args.DestinationName == "SpawnPoints" then return 889 end
-    return args.DestinationIds and args.DestinationIds[1]
-  end
-  local nearPt = game:GuestSpawnPoint(101, { room = g.CurrentRun.CurrentRoom, load = 1 })
-  eq(nearPt, 889, "nearby SpawnPoint (<= 350px) accepted")
+  ok(dist <= SeatBind.MAX_SPAWN_POINT_DIST and dist >= 80, "NavScatter spawn placed beside seat 1: dist=" .. tostring(dist))
 
   -- H_Intro RoomEntrancePortal: StartRoomPresentation teleports Seat 1 to HeroEndPoint (1200, 800),
-  -- Seat 2 stayed at HeroStartPoint (180, 100) -> AlignSeatsToRoomEntrance brings Seat 2 beside Seat 1!
+  -- Seat 2 stayed at HeroStartPoint (180, 100) -> AlignSeatsToRoomEntrance brings Seat 2 beside Seat 1 within 220px!
   locations[101] = { X = 1200, Y = 800 }
   locations[102] = { X = 180, Y = 100 }
   local moved = game:AlignSeatsToRoomEntrance(g.CurrentRun.CurrentRoom)
   eq(moved, 1, "far Seat 2 moved to HeroEndPoint")
   local dAfter = math.sqrt((locations[102].X - 1200)^2 + (locations[102].Y - 800)^2)
-  ok(dAfter <= SeatBind.MAX_SPAWN_POINT_DIST and dAfter >= 70, "Seat 2 aligned near Seat 1: dist=" .. tostring(dAfter))
+  ok(dAfter <= SeatBind.ENTRANCE_ALIGN_MAX_DIST and dAfter >= 70, "Seat 2 aligned tightly beside Seat 1: dist=" .. tostring(dAfter))
+
+  -- Without room.HeroEndPoint: still anchors on stockHero (101) and pulls Seat 2 (> 220px away at 260px) back within <= 220px!
+  local savedEndPoint = g.CurrentRun.CurrentRoom.HeroEndPoint
+  g.CurrentRun.CurrentRoom.HeroEndPoint = nil
+  locations[102] = { X = 1460, Y = 800 } -- 260px > 220px entrance align threshold
+  local movedNoEnd = game:AlignSeatsToRoomEntrance(g.CurrentRun.CurrentRoom)
+  eq(movedNoEnd, 1, "without HeroEndPoint, Seat 2 (>220px) still pulled to doorway anchor")
+  local dNoEnd = math.sqrt((locations[102].X - 1200)^2 + (locations[102].Y - 800)^2)
+  ok(dNoEnd <= SeatBind.ENTRANCE_ALIGN_MAX_DIST and dNoEnd >= 70, "Seat 2 within 220px without HeroEndPoint: dist=" .. tostring(dNoEnd))
+  g.CurrentRun.CurrentRoom.HeroEndPoint = savedEndPoint
 end)
 
 ------------------------------------------ 8. Hot-Reload & Diagnostics Contract --

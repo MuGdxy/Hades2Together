@@ -479,8 +479,9 @@ assert(observedConsumable.claims == nil)
 -- menu path) is gone (P3, D049): every seat claims its own share, rolled and
 -- granted by retail in its context: tests/reward_cli.lua and tests/seat_hero.lua.
 
--- Replay the three coincident guest positions within MAX_SPAWN_POINT_DIST (350px),
--- plus a far point (16, > 350px) that D099's distance cap must reject.
+-- GuestSpawnPoint ignores map SpawnPoints completely (even nearby ones) and always
+-- allocates a connected walkable NavScatter spawnMarker within MAX_SPAWN_POINT_DIST,
+-- falling back to hero's own position only on an extreme single-cell island.
 do
   local room = {}
   local firstGuestXY = { X = 6260.0, Y = 9560.0 }
@@ -489,15 +490,39 @@ do
     [11] = firstGuestXY, [12] = firstGuestXY, [13] = {X=6310,Y=9550},
     [14] = {X=6340,Y=9540}, [15] = {X=6380,Y=9530}, [16] = {X=6800,Y=9400},
   }
+  local names, serial, onlySelfCell = {}, 1000, false
   local original = environment.rom.game
   environment.rom.game = {
     GetLocation = function(args) return locations[args.Id] end,
     IdExists = function(args) return locations[args.Id] ~= nil end,
-    IsLocationBlocked = function(args) assert(args.CheckUnits) return args.Id == 14 end,
-    GetIds = function(args) assert(args.Name == "SpawnPoints") return {11,12,13,14,15,16} end,
+    GetName = function(args) return names[args.Id] end,
+    IsLocationBlocked = function(args)
+      assert(args.CheckUnits)
+      if onlySelfCell then
+        if args.OffsetX ~= nil then
+          return math.abs(args.OffsetX) > 1 or math.abs(args.OffsetY or 0) > 1
+        end
+        local loc = locations[args.Id]
+        return not (loc and math.abs(loc.X - locations[40000].X) <= 1 and math.abs(loc.Y - locations[40000].Y) <= 1)
+      end
+      return args.Id == 14
+    end,
+    SpawnObstacle = function(args)
+      assert(args.Name == "InvisibleTarget" and args.Group == "Scripting")
+      serial = serial + 1
+      locations[serial], names[serial] = { X = args.LocationX, Y = args.LocationY }, args.Name
+      return serial
+    end,
+    Destroy = function(args)
+      locations[args.Id], names[args.Id] = nil, nil
+    end,
+    GetIds = function(args)
+      if args and args.Name == "SpawnPoints" then error("SpawnPoints must never be queried") end
+      return {}
+    end,
     GetClosest = function(args)
-      if args.DestinationIds then return args.DestinationIds[1] end
-      return 11
+      if args and args.DestinationName == "SpawnPoints" then error("SpawnPoints must never be queried") end
+      return nil
     end,
   }
   local joining = {room=room,load=1}
@@ -506,12 +531,19 @@ do
     [2]={room=room,load=1,id=1000002,slot=(function() local Session = environment.import("protocol/session.lua"); local slot = Session.newSlot("Guest"); environment.import("protocol/presence.lua").leave(slot.presence, "closed"); return slot end)()},
     [3]={room=room,load=1,pendingSpawn=13}, [4]=joining,
   }
-  assert(controller:GuestSpawnPoint(40000, joining) == 15)
-  locations[15] = firstGuestXY
-  -- Point 16 is unblocked and unoccupied, but > 350px from 40000 (D099 cap).
-  assert(controller:GuestSpawnPoint(40000, joining) == nil)
-  locations[1000002] = {X=6290,Y=9580}
-  assert(controller:GuestSpawnPoint(40000, joining) == 11)
+  local pt1 = controller:GuestSpawnPoint(40000, joining)
+  assert(pt1 and pt1 == joining.spawnMarker and pt1 >= 1001 and pt1 ~= 11 and pt1 ~= 15)
+  local d1 = math.sqrt((locations[pt1].X - locations[40000].X)^2 + (locations[pt1].Y - locations[40000].Y)^2)
+  assert(d1 <= 350 and d1 >= 40)
+
+  -- Extreme single-cell island: all neighbor cells blocked, only hero (0,0) unblocked -> falls back to hero coords without SpawnPoints
+  controller:ReleaseGuestSpawnPoint(joining)
+  onlySelfCell = true
+  controller.guestInputs = { [4] = joining }
+  local ptIsland = assert(controller:GuestSpawnPoint(40000, joining))
+  assert(ptIsland == joining.spawnMarker and names[ptIsland] == "InvisibleTarget")
+  assert(math.abs(locations[ptIsland].X - math.floor(locations[40000].X + 0.5)) <= 1)
+  assert(math.abs(locations[ptIsland].Y - math.floor(locations[40000].Y + 0.5)) <= 1)
   environment.rom.game = original
 end
 
@@ -528,9 +560,15 @@ do
     [12] = { X=5553.8218, Y=4472.8511 },
   }
   points[1000001], points[1000002] = points[11], points[12]
-  local stockPoints, serial, names, blocked = {11, 12}, 100, {}, false
-  g.GetIds = function() return stockPoints end
-  g.GetClosest = function(args) return (args.DestinationIds or stockPoints)[1] end
+  local serial, names, blocked = 100, {}, false
+  g.GetIds = function(args)
+    if args and args.Name == "SpawnPoints" then error("SpawnPoints must never be queried") end
+    return {}
+  end
+  g.GetClosest = function(args)
+    if args and args.DestinationName == "SpawnPoints" then error("SpawnPoints must never be queried") end
+    return nil
+  end
   g.IdExists = function(args) return points[args.Id] ~= nil end
   g.GetLocation = function(args) return points[args.Id] end
   g.GetName = function(args) return names[args.Id] end
@@ -558,7 +596,7 @@ do
   assert(points[b.id] == points[11] and points[c.id] == points[12])
   controller:ReleaseGuestSpawnPoint(d)
   assert(not points[fallback] and not d.spawnMarker and d.slot.connectionGeneration == 1)
-  room.Name,stockPoints = "I_DeathAreaRestored", {}
+  room.Name = "I_DeathAreaRestored"
   b.id,c.id = nil,nil
   for _, state in ipairs({b,c,d}) do state.pendingSpawn = assert(controller:GuestSpawnPoint(40000,state)) end
   for _, pair in ipairs({{b,c},{b,d},{c,d}}) do

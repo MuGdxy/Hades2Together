@@ -18,11 +18,11 @@ local hub = { Name = "Hub_Main", BlockCombat = true }
 local combat = { Name = "F_Combat01", Encounter = { Name = "OldCombat", Completed = true }, Leaving = true }
 local primary = { ObjectId = 90, Health = 30, MaxHealth = 30, IsDead = true }
 local run = { Hero = primary, CurrentRoom = combat }
-local positions, units = {}, {}
+local positions, units, markerNames, markerSeq = {}, {}, {}, 1000
 local function place(id)
   positions[id] = { X = id + 0.25, Y = -id }
 end
-for _, id in ipairs({ 90, 91, 92, 93, 94, 101, 102, 103, 104 }) do place(id) end
+for _, id in ipairs({ 90, 91, 92, 93, 94 }) do place(id) end
 local stock = {
   GameState = {}, -- the authority has a world before it seats anyone (D087 Game:JoinFacts)
   HubRoomData = { Hub_Main = hub },
@@ -37,13 +37,24 @@ local stock = {
   IdExists = function(args) return positions[args.Id] ~= nil end,
   IsAlive = function(args) return positions[args.Id] ~= nil end,
   GetLocation = function(args) return positions[args.Id] end,
-  GetName = function(args) return args.Id == 94 and "Guard" or "_PlayerUnit" end,
+  GetName = function(args)
+    if markerNames[args.Id] then return markerNames[args.Id] end
+    return args.Id == 94 and "Guard" or "_PlayerUnit"
+  end,
+  SpawnObstacle = function(args)
+    markerSeq = markerSeq + 1
+    positions[markerSeq] = { X = args.LocationX, Y = args.LocationY }
+    markerNames[markerSeq] = args.Name
+    return markerSeq
+  end,
+  Destroy = function(args)
+    positions[args.Id], markerNames[args.Id] = nil, nil
+  end,
   GetIds = function(args)
     if args.Name == "EnemyTeam" then return { 94 } end
-    assert(args.Name == "SpawnPoints")
-    return { 101, 102, 103, 104 }
+    error("unexpected GetIds(" .. tostring(args.Name) .. ")")
   end,
-  GetClosest = function(args) return args.DestinationIds and args.DestinationIds[1] or 101 end,
+  GetClosest = function() error("SpawnPoints GetClosest must not be called") end,
   IsLocationBlocked = function() return false end,
   HeroData = { DefaultWeapon = "WeaponStaffSwing" },
   CreateNewHero = function(_, args)
