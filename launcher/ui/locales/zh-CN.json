@@ -345,5 +345,20 @@
   "update.modalLaterBtn": "稍后再说",
   "update.downloading": "正在准备版本文件（校验本地快照或从官方渠道下载）…",
   "update.restarting": "版本切换已就绪，正在自动替换并重启启动器…",
-  "update.fallbackManual": "自动下载受限，请前往官方发行页手动下载：{url}"
+  "update.fallbackManual": "自动下载受限，请前往官方发行页手动下载：{url}",
+
+  "voiceModels.title": "本地 AI 语音模型（可选）",
+  "voiceModels.subtitle": "不下载也能直接用在线语音与文本对话；下载后可体验本地音色合成与离线语音识别。",
+  "voiceModels.ttsName": "本地语音包（Qwen3-TTS）",
+  "voiceModels.asrName": "离线语音识别（SenseVoice）",
+  "voiceModels.downloadTtsBtn": "下载语音包",
+  "voiceModels.downloadAsrBtn": "下载语音识别",
+  "voiceModels.readyBtn": "已就绪",
+  "voiceModels.downloadingBtn": "下载中…",
+  "voiceModels.statusChecking": "检测中…",
+  "voiceModels.statusReadySize": "已就绪 ({size})",
+  "voiceModels.statusTtsMissing": "未下载（默认用在线语音）",
+  "voiceModels.statusAsrMissing": "未下载",
+  "voiceModels.statusDownloading": "下载中 {pct}% ({dl} / {total})",
+  "voiceModels.statusError": "下载失败：{err}"
 }

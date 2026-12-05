@@ -4396,3 +4396,144 @@ fn d135_game_language_validation_normalization_and_launch_args() {
     .unwrap();
     assert!(join_plan_zh.processes[0].args.contains(&"/lang=zh-CN".to_string()));
 }
+
+#[test]
+fn d135_voice_models_probe_saved_games_guard_hf_endpoint_and_dry_run_plan() {
+    use h2t_core::voice_models::{
+        build_hf_resolve_url, build_voice_model_download_plan_with_env,
+        download_asr_model_with_env, probe_voice_models_with_env, TTS_CACHE_DIR_NAME,
+        VoiceModelKind, VoiceModelProbeEnv,
+    };
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let hf_cache = tmp.path().join("hf_cache");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&hf_cache).unwrap();
+
+    let probe = VoiceModelProbeEnv {
+        hf_hub_cache: Some(hf_cache.clone()),
+        hf_home: None,
+        home_dir: Some(tmp.path().to_path_buf()),
+        local_app_data: None,
+        hf_endpoint: Some("https://hf-mirror.com/".to_string()),
+    };
+
+    // 1. Empty dir -> ready = false
+    let empty_report = probe_voice_models_with_env(&cfg_dir, &probe).unwrap();
+    assert!(!empty_report.tts.ready);
+    assert!(!empty_report.asr.ready);
+
+    // 2. Saved Games path is refused by security guard
+    let forbidden = tmp.path().join("Saved Games").join("Hades II").join("launcher");
+    let sg_err = probe_voice_models_with_env(&forbidden, &probe).unwrap_err();
+    assert_eq!(sg_err.exit_code(), ExitCode::SecurityRefusal);
+    let sg_plan_err =
+        build_voice_model_download_plan_with_env(VoiceModelKind::Asr, &forbidden, &probe, true)
+            .unwrap_err();
+    assert_eq!(sg_plan_err.exit_code(), ExitCode::SecurityRefusal);
+
+    // 3. Partial / .incomplete files -> ready = false
+    let sense_dir = cfg_dir.join("models").join("sensevoice");
+    fs::create_dir_all(&sense_dir).unwrap();
+    fs::write(sense_dir.join("model.int8.onnx.tmp"), vec![1u8; 4096]).unwrap();
+
+    let tts_repo_dir = hf_cache.join(TTS_CACHE_DIR_NAME);
+    let tts_snap = tts_repo_dir.join("snapshots").join("rev1");
+    let tts_blobs = tts_repo_dir.join("blobs");
+    fs::create_dir_all(&tts_snap).unwrap();
+    fs::create_dir_all(&tts_blobs).unwrap();
+    fs::write(tts_snap.join("model.safetensors.incomplete"), vec![1u8; 2048]).unwrap();
+    fs::write(tts_blobs.join("abc.incomplete"), vec![2u8; 4096]).unwrap();
+
+    let partial_report = probe_voice_models_with_env(&cfg_dir, &probe).unwrap();
+    assert!(!partial_report.asr.ready);
+    assert!(!partial_report.tts.ready);
+
+    // 4. Complete safetensors while blobs/*.incomplete still exists -> still ready = false
+    fs::write(tts_snap.join("model.safetensors"), vec![3u8; 8192]).unwrap();
+    let mid_tts = probe_voice_models_with_env(&cfg_dir, &probe).unwrap();
+    assert!(!mid_tts.tts.ready);
+
+    // 5. Removing .incomplete and adding non-empty ASR files -> ready = true
+    fs::remove_file(tts_snap.join("model.safetensors.incomplete")).unwrap();
+    fs::remove_file(tts_blobs.join("abc.incomplete")).unwrap();
+    fs::write(sense_dir.join("tokens.txt"), b"0 a\n1 b\n").unwrap();
+    fs::write(sense_dir.join("model.int8.onnx"), vec![4u8; 256 * 1024]).unwrap();
+
+    let ready_report = probe_voice_models_with_env(&cfg_dir, &probe).unwrap();
+    assert!(ready_report.tts.ready);
+    assert!(ready_report.asr.ready);
+    assert!(ready_report.asr.downloaded_mb >= 0.2);
+
+    // 6. HF_ENDPOINT URL joining & dry-run plan
+    let url = build_hf_resolve_url(
+        Some("https://hf-mirror.com/"),
+        VoiceModelKind::Asr.repo_id(),
+        "tokens.txt",
+    )
+    .unwrap();
+    assert_eq!(
+        url,
+        "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt"
+    );
+    assert!(build_hf_resolve_url(Some("https://bad host/"), "a/b", "f").is_err());
+
+    let plan = build_voice_model_download_plan_with_env(
+        VoiceModelKind::Asr,
+        &cfg_dir,
+        &probe,
+        true,
+    )
+    .unwrap();
+    assert!(plan.dry_run);
+    assert_eq!(plan.hf_endpoint, "https://hf-mirror.com");
+    assert_eq!(plan.files.len(), 2);
+    assert_eq!(plan.files[0].filename, "tokens.txt");
+    assert_eq!(plan.files[1].filename, "model.int8.onnx");
+    assert!(plan.files[0].url.starts_with("https://hf-mirror.com/"));
+
+    // 7. Streaming ASR download from mock local HTTP server + atomic rename + progress callbacks
+    let cfg_dl = tmp.path().join("cfg_dl");
+    fs::create_dir_all(&cfg_dl).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 2048];
+            let n = stream.read(&mut req_buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&req_buf[..n]);
+            let body: Vec<u8> = if req.contains("tokens.txt") {
+                b"0 <blank>\n1 hello\n".to_vec()
+            } else {
+                vec![7u8; 200 * 1024]
+            };
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(header.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        }
+    });
+
+    let dl_probe = VoiceModelProbeEnv {
+        hf_endpoint: Some(format!("http://127.0.0.1:{port}")),
+        ..Default::default()
+    };
+    let mut progress_events = Vec::new();
+    let dl_status = download_asr_model_with_env(&cfg_dl, &dl_probe, |done, total| {
+        progress_events.push((done, total));
+    })
+    .unwrap();
+    server.join().unwrap();
+
+    assert!(dl_status.ready);
+    assert!(!progress_events.is_empty());
+    assert!(dl_status.install_dir.join("tokens.txt").is_file());
+    assert!(dl_status.install_dir.join("model.int8.onnx").is_file());
+    assert!(!dl_status.install_dir.join("model.int8.onnx.tmp").exists());
+}

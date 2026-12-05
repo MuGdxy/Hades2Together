@@ -34,6 +34,10 @@ use h2t_core::update::{
 use h2t_core::voice::{
     self, fetch_voice_pack, import_voice_source, list_voice_packs, load_pack_file, PlaybackMode,
 };
+use h2t_core::voice_models::{
+    build_voice_model_download_plan_with_env, download_voice_model_sync, probe_voice_models,
+    VoiceModelKind, VoiceModelProbeEnv,
+};
 
 const ROOT_EXIT_CODES: &str = "\
 EXIT CODES:
@@ -632,6 +636,29 @@ pub enum VoiceAction {
         /// Optional playback policy: agents_only | everyone | off.
         #[arg(long, short = 'p')]
         playback_mode: Option<String>,
+    },
+
+    /// Inspect readiness or download local AI voice models (`tts` = Qwen3-TTS, `asr` = SenseVoice).
+    Models {
+        #[command(subcommand)]
+        action: VoiceModelsAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum VoiceModelsAction {
+    /// Inspect local readiness and disk size of Qwen3-TTS and SenseVoice ASR models.
+    #[command(after_long_help = "EXAMPLES:\n  h2t voice models status\n  h2t voice models status --json")]
+    Status,
+
+    /// Download a local voice model (`tts` = Qwen3-TTS, `asr` = SenseVoice) or preview `--dry-run`.
+    #[command(after_long_help = "EXAMPLES:\n  h2t voice models download asr --dry-run --json\n  h2t voice models download tts --json")]
+    Download {
+        /// Model kind: `tts` (Qwen3-TTS) or `asr` (SenseVoice).
+        kind: String,
+        /// Print target install path and download plan without network I/O.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -1852,6 +1879,98 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                     );
                 }
             }
+            VoiceAction::Models { action } => match action {
+                VoiceModelsAction::Status => {
+                    let report = probe_voice_models(&config_dir)?;
+                    if cli.json {
+                        emit_json(&report)?;
+                    } else {
+                        for m in [&report.tts, &report.asr] {
+                            println!(
+                                "[{}] ready={} downloaded_mb={:.1} repo={} dir={}",
+                                m.id,
+                                m.ready,
+                                m.downloaded_mb,
+                                m.repo_id,
+                                m.install_dir.display()
+                            );
+                        }
+                    }
+                }
+                VoiceModelsAction::Download { kind, dry_run } => {
+                    let model_kind = VoiceModelKind::parse_str(&kind)?;
+                    if dry_run {
+                        let probe = VoiceModelProbeEnv::from_system_env();
+                        let plan = build_voice_model_download_plan_with_env(
+                            model_kind,
+                            &config_dir,
+                            &probe,
+                            true,
+                        )?;
+                        if cli.json {
+                            emit_json(&plan)?;
+                        } else {
+                            println!(
+                                "Dry-run download plan for [{}] ({}) -> {}",
+                                plan.id,
+                                plan.repo_id,
+                                plan.install_dir.display()
+                            );
+                            for f in &plan.files {
+                                println!("  {} <- {}", f.filename, f.url);
+                            }
+                        }
+                    } else {
+                        let mut last_printed_pct: Option<u8> = None;
+                        let json_mode = cli.json;
+                        let status =
+                            download_voice_model_sync(model_kind, &config_dir, |done, total| {
+                                if !json_mode {
+                                    if let Some(t) = total.filter(|&v| v > 0) {
+                                        let pct = ((done as f64 / t as f64) * 100.0).clamp(0.0, 100.0) as u8;
+                                        if last_printed_pct != Some(pct) && (pct == 100 || pct % 10 == 0) {
+                                            last_printed_pct = Some(pct);
+                                            eprintln!(
+                                                "downloading [{}]: {}% ({:.1} MB)",
+                                                model_kind.as_str(),
+                                                pct,
+                                                done as f64 / (1024.0 * 1024.0)
+                                            );
+                                        }
+                                    }
+                                }
+                            })?;
+                        let _ = append_launcher_log(
+                            &config_dir,
+                            LauncherLogInput {
+                                source: "cli".to_string(),
+                                action: "download_voice_model".to_string(),
+                                cli_equiv: format!(
+                                    "h2t voice models download {}",
+                                    model_kind.as_str()
+                                ),
+                                ok: true,
+                                summary: format!(
+                                    "CLI downloaded voice model {} ({:.1} MB, ready={})",
+                                    status.id, status.downloaded_mb, status.ready
+                                ),
+                                error: None,
+                            },
+                        );
+                        if cli.json {
+                            emit_json(&status)?;
+                        } else {
+                            println!(
+                                "Voice model [{}] ready={} ({:.1} MB) in {}",
+                                status.id,
+                                status.ready,
+                                status.downloaded_mb,
+                                status.install_dir.display()
+                            );
+                        }
+                    }
+                }
+            },
         },
 
         ResourceCommand::Memory(mem_cmd) => match mem_cmd.action {

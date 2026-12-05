@@ -17,6 +17,7 @@ pub mod save;
 pub mod steam;
 pub mod update;
 pub mod voice;
+pub mod voice_models;
 
 pub use error::{ExitCode, H2tError, H2tResult};
 
