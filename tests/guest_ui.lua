@@ -1107,5 +1107,186 @@ test("VoiceSubtitles renders interim/final/agent overlays on Combat_Menu_Overlay
   Gate.uninstall(gate, g)
 end)
 
+test("LivePause: Play enables h2t_set_live_pause on join, resets on leave/disconnect, and Guest.frame suppresses local input without AddInputBlock", function()
+  local Own = env.import("client/own_seat.lua")
+  local Guest = env.import("client/guest.lua")
+  local Play = env.import("client/play.lua")
+
+  local savedData = env.rom.data
+  local okAll, errAll = xpcall(function()
+    -- 1. Safe fallback when native functions are absent.
+    env.rom.data = {}
+    local now = 20.0
+    local playFallback = Play.new({ gettime = function() return now end }, { playerName = "P2", role = "play", diagnostics = false })
+    playFallback:syncLivePause(true)
+    eq(playFallback._livePauseEnabled, nil, "no native h2t_set_live_pause degrades safely")
+
+    -- 2. Native mock: singleplayer / non-play role never enables live pause; play role enables on join & resets on disconnect/leave.
+    local pauseMenuIsOpen = false
+    local livePauseCalls = {}
+    local livePauseState = false
+    env.rom.data = {
+      h2t_set_live_pause = function(enabled)
+        livePauseState = (enabled == true)
+        livePauseCalls[#livePauseCalls + 1] = livePauseState
+      end,
+      h2t_is_pause_menu_open = function()
+        return pauseMenuIsOpen
+      end,
+    }
+
+    local playServe = Play.new({ gettime = function() return now end }, { playerName = "Auth", role = "serve" })
+    playServe:syncLivePause(true)
+    eq(livePauseState, false, "non-play role never enables h2t_set_live_pause")
+
+    local g = mockGame("en")
+    g._alive[40000] = { Name = "_PlayerUnit" }
+    g.Teleport = function() end
+    g.GetAngle = function() return 0 end
+    local ownCalls = {}
+    g.ToggleCombatControl = function(_, enabled, name) ownCalls[#ownCalls + 1] = ("combat:%s:%s"):format(tostring(enabled), tostring(name)) end
+    g.TogglePlayerMove = function(enabled, name) ownCalls[#ownCalls + 1] = ("move:%s:%s"):format(tostring(enabled), tostring(name)) end
+    g.ClearCombatControlBlock = function(name) ownCalls[#ownCalls + 1] = "clearCombat:" .. tostring(name) end
+    g.AddInputBlock = function(args) ownCalls[#ownCalls + 1] = "addInputBlock:" .. tostring(args and args.Name) end
+    g.RemoveInputBlock = function(args) ownCalls[#ownCalls + 1] = "removeInputBlock:" .. tostring(args and args.Name) end
+
+    local cfg = { playerName = "Host", role = "play", diagnostics = false, welcomeSeconds = 20 }
+    local play = Play.new({ gettime = function() return now end }, cfg)
+    eq(livePauseState, false, "live pause stays false before joining")
+
+    local sentFrames, pollErr = {}, nil
+    play.client = {
+      playerId = 2, seq = 0, maxPlayers = 4,
+      streamMark = function() return 0 end,
+      poll = function() return {}, pollErr end,
+      sendInput = function(c, st)
+        c.seq = c.seq + 1
+        sentFrames[#sentFrames + 1] = { moveX = st.moveX, moveY = st.moveY, buttons = st.buttons }
+        return true
+      end,
+      keepStream = function() return true end,
+      sendLeave = function() return true end,
+      close = function() end,
+    }
+    g.CurrentRun.CurrentRoom = {
+      Name = "F_Combat01", H2TGuestView = true, H2TGuestInst = 5,
+      H2TGuestStream = play.view.stream, H2TGuestStarted = true,
+    }
+
+    local sampleCalls, readCalls = 0, 0
+    local game = {
+      localControls = { held = 1, taps = 1 },
+      HeroId = function() return 40000 end,
+      SampleLocalControls = function() sampleCalls = sampleCalls + 1 end,
+      ReadLocalInput = function() readCalls = readCalls + 1; return { moveX = 1, moveY = 0, buttons = 1 } end,
+      UpdateOwnConfig = function() end,
+      LocalWeaponFires = function() return nil end,
+      ApplyOwnHud = function() return nil, 0 end,
+      LocalHeroLocation = function() return 100, 100 end,
+      LocalHeroFacing = function() return 0 end,
+    }
+
+    local s0 = Messages.snap2(1, now - 0.10, { name = "F_Combat01", inst = 5, exits = false, combat = true },
+      { 0, 0 }, { { k = "5:2", c = "hero", s = 2, x = 100, y = 100 } },
+      { false, { hp = 50, mhp = 50, mp = 0, mmp = 0 } }, { "P1", "P2" })
+    local s1 = Messages.snap2(2, now - 0.05, { name = "F_Combat01", inst = 5, exits = false, combat = true },
+      { 0, 0 }, { { k = "5:2", c = "hero", s = 2, x = 100, y = 100 } },
+      { false, { hp = 50, mhp = 50, mp = 0, mmp = 0 } }, { "P1", "P2" })
+    View.snapshot(play.view, s0, now - 0.10, 2)
+    View.snapshot(play.view, s1, now - 0.05, 2)
+
+    local guestState = Guest.new()
+    now = now + 0.10
+    local ctx = {
+      g = g, play = play, game = game, gateState = nil,
+      modules = { View = View, Own = Own, GuestUi = GuestUi },
+      config = cfg, log = { warning = function() end }, puppetReport = function() end,
+      gui = { is_open = function() return false end }, data = env.rom.data, generation = 1, now = now,
+    }
+
+    -- Frame A: Joined with PauseScreen closed -> livePause enabled, local input sampled & sent.
+    Guest.frame(guestState, ctx)
+    eq(livePauseState, true, "joined play client enables h2t_set_live_pause(true)")
+    eq(sampleCalls, 1, "SampleLocalControls runs when PauseScreen closed")
+    eq(readCalls, 1, "ReadLocalInput runs when PauseScreen closed")
+    eq(sentFrames[#sentFrames].moveX, 1)
+
+    -- Frame B: PauseScreen opened -> stops SampleLocalControls & ReadLocalInput, sends neutral {}, uses combat block (NO AddInputBlock).
+    pauseMenuIsOpen = true
+    game.localControls.taps = 4
+    now = now + 0.05
+    ctx.now = now
+    local s2 = Messages.snap2(3, now - 0.05, { name = "F_Combat01", inst = 5, exits = false, combat = true },
+      { 0, 1 }, { { k = "5:2", c = "hero", s = 2, x = 100, y = 100 } },
+      { false, { hp = 50, mhp = 50, mp = 0, mmp = 0 } }, { "P1", "P2" })
+    View.snapshot(play.view, s2, now - 0.05, 2)
+    Guest.frame(guestState, ctx)
+    eq(sampleCalls, 1, "SampleLocalControls skipped while PauseScreen open")
+    eq(readCalls, 1, "ReadLocalInput skipped while PauseScreen open")
+    eq(game.localControls.taps, nil, "residual localControls.taps cleared while PauseScreen open")
+    eq(sentFrames[#sentFrames].moveX, nil, "neutral empty frame sent upstream while PauseScreen open")
+    eq(sentFrames[#sentFrames].buttons, nil, "no buttons sent upstream while PauseScreen open")
+    eq(play.own.blockMode, "combat", "PauseScreen uses combat-only block")
+    for _, c in ipairs(ownCalls) do
+      assert(not c:match("^addInputBlock:"), "AddInputBlock forbidden while PauseScreen open: " .. c)
+    end
+
+    -- Frame C: Crossroads hub.mode == "local" with PauseScreen open -> skips SampleLocalControls & clears taps.
+    play.view.hub = {
+      mode = "local", map = "Hub_Main", peers = {},
+      installs = 1, leaves = 0, chunks = 0, bytes = 0, versions = 0, commits = 0, nacks = 0, errors = 0, staged = {}, stagedV = 0, checks = 0, reinstalls = 0,
+    }
+    g.CurrentHubRoom = { Name = "Hub_Main" }
+    g.HubRoomData = { Hub_Main = { Name = "Hub_Main" } }
+    game.localControls.taps = 8
+    now = now + 0.05
+    ctx.now = now
+    Guest.frame(guestState, ctx)
+    eq(sampleCalls, 1, "SampleLocalControls skipped in Hub_Main local mode while PauseScreen open")
+    eq(game.localControls.taps, nil, "localControls.taps cleared in Hub_Main local mode while PauseScreen open")
+
+    -- Frame D: PauseScreen closed -> input sampling resumes cleanly.
+    pauseMenuIsOpen = false
+    play.view.hub = nil
+    now = now + 0.05
+    ctx.now = now
+    local s3 = Messages.snap2(4, now - 0.05, { name = "F_Combat01", inst = 5, exits = false, combat = true },
+      { 0, 2 }, { { k = "5:2", c = "hero", s = 2, x = 100, y = 100 } },
+      { false, { hp = 50, mhp = 50, mp = 0, mmp = 0 } }, { "P1", "P2" })
+    View.snapshot(play.view, s3, now - 0.05, 2)
+    Guest.frame(guestState, ctx)
+    eq(sampleCalls, 2, "SampleLocalControls resumes when PauseScreen closes")
+    eq(readCalls, 2, "ReadLocalInput resumes when PauseScreen closes")
+    eq(play.own.blockMode, nil, "combat block cleared when PauseScreen closes")
+
+    -- 3. Leave & disconnect reset h2t_set_live_pause(false).
+    play:leave()
+    eq(livePauseState, false, "Play:leave resets h2t_set_live_pause(false)")
+
+    play:rejoin()
+    play.client = {
+      playerId = 2, seq = 0, maxPlayers = 4,
+      streamMark = function() return 0 end,
+      poll = function() return {}, nil end,
+      sendInput = function(c) c.seq = c.seq + 1; return true end,
+      keepStream = function() return true end,
+      close = function() end,
+    }
+    now = now + 0.06
+    ctx.now = now
+    Guest.frame(guestState, ctx)
+    eq(livePauseState, true, "rejoined play client re-enables h2t_set_live_pause(true)")
+
+    pollErr = "closed"
+    play.client.poll = function() return {}, "closed" end
+    now = now + 0.06
+    ctx.now = now
+    Guest.frame(guestState, ctx)
+    eq(livePauseState, false, "disconnect resets h2t_set_live_pause(false)")
+  end, debug.traceback)
+  env.rom.data = savedData
+  if not okAll then error(errAll, 0) end
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

@@ -12,6 +12,21 @@ local Play = {}
 Play.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live play client
 Play.__index = Play
 
+local function nativeData(ctxData)
+  if type(ctxData) == "table" then return ctxData end
+  if type(rom) == "table" and type(rom.data) == "table" then return rom.data end
+  return nil
+end
+
+local function isPauseMenuOpen(ctxData)
+  local data = nativeData(ctxData)
+  if type(data) ~= "table" or type(data.h2t_is_pause_menu_open) ~= "function" then
+    return false
+  end
+  local ok, open = pcall(data.h2t_is_pause_menu_open)
+  return ok and open == true
+end
+
 function Play.new(socket, config, report, steamOpts)
   -- The guest view: snap2/ev2 presented with puppets (client/view.lua) and
   -- the own seat's prediction (client/own_seat.lua).
@@ -33,7 +48,23 @@ function Play.new(socket, config, report, steamOpts)
     end
   end
   play:ensureAgentBridge()
+  play:syncLivePause(false)
   return play
+end
+
+function Play:syncLivePause(enabled, ctxData)
+  local isPlayRole = not (self.config and self.config.role ~= nil and self.config.role ~= "play")
+  local want = (enabled == true) and isPlayRole
+  local data = nativeData(ctxData)
+  if type(data) ~= "table" or type(data.h2t_set_live_pause) ~= "function" then
+    self._livePauseEnabled = nil
+    return false
+  end
+  if self._livePauseEnabled ~= want then
+    pcall(data.h2t_set_live_pause, want)
+    self._livePauseEnabled = want
+  end
+  return true
 end
 
 -- D108: switch this play client to connect to a Steam host over SDR (triggered
@@ -53,6 +84,7 @@ function Play:joinSteamHost(hostSteamId64, virtualPort, lobbyId)
   }
   self.connection = "connecting"
   self.retryAt = 0
+  self:syncLivePause(false)
   if self.report then
     self.report(("steam_join_host host=%s vport=%d lobby=%s"):format(
       tostring(hostSteamId64), self.steamTarget.virtualPort, tostring(lobbyId or "none")))
@@ -107,6 +139,7 @@ function Play:step(game, menuOpen)
     local wantSteam = self.steamTarget ~= nil or (self.config and self.config.transport == "steam")
     if steamJoining or (wantSteam and not self.steamTarget and not (self.config and type(self.config.steamHostId) == "string" and self.config.steamHostId ~= "")) then
       self.connection = "connecting"
+      self:syncLivePause(false)
       return
     end
     if wantSteam then
@@ -156,11 +189,12 @@ function Play:step(game, menuOpen)
         self.report(("joined name=%s seat=%d"):format(self.config.playerName, self.client.playerId))
       end
       self.connection, self.seat = "joined", self.client.playerId
+      self:syncLivePause(true)
       -- A missing local hero/control reader releases the last held sample.
       local state, unavailable
       local own = self.own
       local aiLocked = self:isAiLocked()
-      local effectiveMenuOpen = aiLocked and false or menuOpen
+      local effectiveMenuOpen = (not aiLocked) and (menuOpen == true or isPauseMenuOpen()) or false
       if aiLocked then self:ensureAgentBridge() end
       -- A test package's CLI script sample (D029, Play.scriptSample), else external
       -- agy dual-brain driver (AgentBridge, D135) with seamless fallback to built-in
@@ -240,6 +274,7 @@ function Play:step(game, menuOpen)
     elseif not failure and self.client.queued then
       -- D087: the authority holds this new identity until the team is at the
       -- crossroads; it seats it then (no welcome timeout while held).
+      self:syncLivePause(false)
       self.connection, self.reason = "queued", "queued:" .. self.client.queued
     elseif not failure and now >= self.welcomeBy then
       failure = "welcome timeout"
@@ -247,6 +282,7 @@ function Play:step(game, menuOpen)
     if inputError and not failure then error(inputError, 0) end
   end
   if failure then
+    self:syncLivePause(false)
     if self.client then self.client:close() end
     self.client, self.seat = nil, nil
     self.sentButtons = nil
@@ -302,6 +338,7 @@ end
 -- leave button call this). The authority answers with the closure and ends
 -- the connection; the window does not reconnect until Play:rejoin.
 function Play:leave()
+  self:syncLivePause(false)
   if not (self.client and self.client.playerId) then return nil, "not joined" end
   local ok, why = self.client:sendLeave()
   if not ok then return nil, why end
