@@ -80,10 +80,19 @@ local function stepAgentBridge(state, ctx, play, aiLocked, now)
   warn(ctx, state, "bridgeError", "agent bridge", ok, err)
 end
 
+local function pauseMenuOpen(ctx)
+  local data = (ctx and ctx.data) or (type(rom) == "table" and rom.data or nil)
+  if type(data) ~= "table" or type(data.h2t_is_pause_menu_open) ~= "function" then
+    return false
+  end
+  local ok, open = pcall(data.h2t_is_pause_menu_open)
+  return ok and open == true
+end
+
 -- One draw frame. ctx: g (stock game), play (client/play.lua object), game
 -- (the play side Game), gateState, modules (the active Gate, GateStatus,
 -- View, Own), config, log (rom.log: warnings only), puppetReport (the
--- coordinator's info logger for puppets), gui, generation (reload count), now.
+-- coordinator's info logger for puppets), gui, data, generation (reload count), now.
 function Guest.frame(state, ctx)
   if state.generation ~= ctx.generation then Guest.migrate(state, ctx) end
   local g, play, game, gateState, m, now = ctx.g, ctx.play, ctx.game, ctx.gateState, ctx.modules, ctx.now
@@ -92,7 +101,8 @@ function Guest.frame(state, ctx)
   local needsLocalPad = aiLocked or (play ~= nil and play.scriptSample ~= nil)
     or (ctx.config ~= nil and ctx.config.diagnostics == true)
   local modalOpen = m.GuestUi and m.GuestUi.modalOpen(play.view) or false
-  local menuOpen = (not aiLocked) and ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or modalOpen) or false
+  local pauseOpen = pauseMenuOpen(ctx)
+  local menuOpen = (not aiLocked) and ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or modalOpen or pauseOpen) or false
   if now >= state.nextNet then
     state.nextNet = now + Guest.NET_PERIOD
     local ok, err = pcall(play.step, play, game, menuOpen)
@@ -177,10 +187,10 @@ function Guest.frame(state, ctx)
     -- peer units without running dungeon View.update or Own.reconcile).
     if own and play.view.hub.mode == "local" then
       updateLocalPad(own, game, needsLocalPad)
-      if not aiLocked and type(game.SampleLocalControls) == "function" then
+      if not aiLocked and not pauseOpen and type(game.SampleLocalControls) == "function" then
         local inputOk, inputErr = pcall(game.SampleLocalControls, game)
         warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
-      elseif aiLocked and game.localControls then
+      elseif (aiLocked or pauseOpen) and game.localControls then
         game.localControls.taps = nil
       end
     end
@@ -220,10 +230,11 @@ function Guest.frame(state, ctx)
     local view = play.view
     -- Real device press edges between two input samples (audit B #2) and the
     -- local hero built by the seat's configuration (hack/own_config.lua).
-    if not aiLocked and type(game.SampleLocalControls) == "function" then
+    local ownPauseOpen = pauseMenuOpen(ctx)
+    if not aiLocked and not ownPauseOpen and type(game.SampleLocalControls) == "function" then
       local inputOk, inputErr = pcall(game.SampleLocalControls, game)
       warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
-    elseif aiLocked and game.localControls then
+    elseif (aiLocked or ownPauseOpen) and game.localControls then
       game.localControls.taps = nil
     end
     local started = not loading and room and room.H2TGuestStarted == true
@@ -237,7 +248,7 @@ function Guest.frame(state, ctx)
     -- Re-evaluate modalOpen after m.View.update so BoonMenu/RunClearView opening on
     -- this frame immediately switches Own.frame to combat-only block (never AddInputBlock).
     local ownModalOpen = m.GuestUi and m.GuestUi.modalOpen(play.view) or false
-    local ownMenuOpen = (not aiLocked) and ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or ownModalOpen) or false
+    local ownMenuOpen = (not aiLocked) and ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or ownModalOpen or ownPauseOpen) or false
     local ownOk, ownErr = pcall(m.Own.frame, own, g, now, aligned, play.seat, game:HeroId(),
       ownMenuOpen, view,
       function(values) return game:ApplyOwnHud(values) end, padDriver)

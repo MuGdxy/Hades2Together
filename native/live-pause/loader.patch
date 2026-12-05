@@ -1,0 +1,45 @@
+diff --git a/src/lua_extensions/bindings/hades/data.cpp b/src/lua_extensions/bindings/hades/data.cpp
+index 2b21acb..f113c29 100644
+--- a/src/lua_extensions/bindings/hades/data.cpp
++++ b/src/lua_extensions/bindings/hades/data.cpp
+@@ -16,6 +16,8 @@
+ #define H2T_HEADLESS_IN_HELL2MODDING 1
+ #include "headless_loader_bind.hpp"
+ #include "steam_bridge_lua.hpp"
++#define H2T_LIVE_PAUSE_IN_HELL2MODDING 1
++#include "live_pause_loader_bind.hpp"
+ 
+ static HRESULT WINAPI h2t_hook_SHGetKnownFolderPath(
+     const GUID& rfid, DWORD flags, HANDLE token, PWSTR* path) {
+@@ -42,6 +44,9 @@ extern "C" void h2t_install_headless_early_hooks() {
+ extern "C" void h2t_install_headless_symbol_hooks() {
+     h2t_headless_loader::install_symbol_hooks();
+ }
++extern "C" void h2t_install_live_pause_symbol_hooks() {
++    h2t_live_pause_loader::install_symbol_hooks();
++}
+ void h2t_prepare_player_capacity() {
+     using namespace h2t_observe_runtime;
+     static SafetyHookMid initializer;
+@@ -571,6 +576,7 @@ namespace lua::hades::data
+ 		h2t_observe_runtime::bind(ns);
+ 		h2t_headless_loader::bind_lua(ns);
+ 		h2t_steam_lua::bind(ns);
++		h2t_live_pause_loader::bind_lua(ns);
+ 		ns.set_function("on_sjson_read_as_string", sol::overload(on_sjson_read_as_string_no_path_filter, on_sjson_read_as_string_with_path_filter));
+ 		ns.set_function("reload_game_data", reload_game_data);
+ 
+diff --git a/src/main.cpp b/src/main.cpp
+index b6d5df2..5f592f5 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -2889,6 +2889,9 @@ extern "C" __declspec(dllexport) void my_main()
+ 	extern void h2t_install_headless_symbol_hooks();
+ 	h2t_install_headless_symbol_hooks();
+ 
++	extern void h2t_install_live_pause_symbol_hooks();
++	h2t_install_live_pause_symbol_hooks();
++
+ 	const auto initRenderer_ptr = big::hades2_symbol_to_address["initRenderer"];
+ 	if (initRenderer_ptr)
+ 	{

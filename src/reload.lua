@@ -283,7 +283,7 @@ local function frame()
     guestState = guestState or active.Guest.new()
     local ok, err = pcall(active.Guest.frame, guestState, { g = rom.game, play = playerClient, game = gameState,
       gateState = gateState, modules = active, config = config, log = rom.log, puppetReport = puppetReport, gui = rom.gui,
-      generation = generation, now = now })
+      data = rom.data, generation = generation, now = now })
     if not ok and err ~= guestError then rom.log.warning("[Hades2Together] guest frame: " .. tostring(err)) end
     guestError = not ok and err or nil
   end
@@ -582,6 +582,10 @@ end
 
 function Reload.load()
   armShotGuard()
+  if not guestView() and type(rom) == "table" and type(rom.data) == "table"
+    and type(rom.data.h2t_set_live_pause) == "function" then
+    pcall(rom.data.h2t_set_live_pause, false)
+  end
   local ok, candidate, newControl, newGame = pcall(prepare)
   local refused = ok and gameState and active and candidate.stateSchema ~= active.stateSchema
   if refused then
