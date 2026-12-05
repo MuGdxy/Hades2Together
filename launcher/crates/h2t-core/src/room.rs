@@ -14,12 +14,13 @@ use crate::runtime::{check_agent_runtime, RuntimeCheckReport};
 use crate::update::SemVer;
 use crate::HADES2_STEAM_APP_ID;
 
-/// Default initial boot map passed to Hades II's `/DirectLoad=` switch (`Hub_Main`).
-/// Hades II's `/DirectLoad=` only accepts `Hub_Main` or a `RoomData` map (direct-loading
-/// `Hub_PreRun` crashes `RunLogic.lua:562` because `RoomData["Hub_PreRun"]` is nil).
-/// For brand-new room saves, authority `h2t_save.lua` immediately transitions `Hub_Main -> Hub_PreRun`
-/// once `StartDeathLoop` finishes; existing saves with `h2tsave.cur` restore their saved map.
-pub const DEFAULT_BOOT_MAP: &str = "Hub_Main";
+/// Default initial boot map passed to Hades II's `/DirectLoad=` switch (`F_Opening01`).
+/// With `/AllowSaveLoad=false` on an empty isolated profile, Hades II's `/DirectLoad=` calls
+/// `CreateRoom(RoomData[map])` and crashes at `RunLogic.lua:562` for any `HubRoomData` map
+/// (`Hub_Main` / `Hub_PreRun`). Therefore all processes cold-boot on `F_Opening01`, and
+/// authority `h2t_save.lua` immediately transitions brand-new saves to `Hub_PreRun` (or restores
+/// the saved room for existing `h2tsave.cur` saves).
+pub const DEFAULT_BOOT_MAP: &str = "F_Opening01";
 pub const DEFAULT_AUTHORITY_STAGGER_MS: u64 = 500;
 pub const DEFAULT_CLIENT_BEFORE_AI_STAGGER_MS: u64 = 400;
 pub const DEFAULT_LOBBY_POLL_TIMEOUT_MS: u64 = 1500;

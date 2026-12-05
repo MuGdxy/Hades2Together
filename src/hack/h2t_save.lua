@@ -318,10 +318,10 @@ function Game:H2TSaveRestoreOnce()
   local doc, from = self:H2TSaveRead()
   if not doc then
     local initMap = cfg("h2tInitialHubMap", "Hub_PreRun")
-    local canJumpPreRun = type(initMap) == "string" and initMap ~= "" and initMap ~= "Hub_Main"
+    local curHub = type(g.CurrentHubRoom) == "table" and g.CurrentHubRoom.Name or nil
+    local canJumpPreRun = type(initMap) == "string" and initMap ~= "" and curHub ~= initMap
       and type(cfg("h2tSaveDir", nil)) == "string" and cfg("h2tSaveDir", "") ~= ""
       and type(g.HubRoomData) == "table" and g.HubRoomData[initMap] ~= nil
-      and type(g.CurrentHubRoom) == "table" and g.CurrentHubRoom.Name == "Hub_Main"
       and type(g.LoadMap) == "function" and type(g.thread) == "function"
     self.h2tRestore = {
       result = "none",
@@ -330,6 +330,8 @@ function Game:H2TSaveRestoreOnce()
       mapLoadTriggered = canJumpPreRun or nil,
     }
     if canJumpPreRun then
+      g.PreviousDeathAreaRoom = g.HubRoomData.Hub_Main
+      g.CurrentHubRoom = g.HubRoomData[initMap]
       local loadFn = (type(self.Hooks) == "function" and Hooks.original(self:Hooks(), g, "LoadMap")) or g.LoadMap
       g.thread(loadFn, { Name = initMap })
     end
