@@ -63,9 +63,9 @@
   let steamListenerTimer = null;
 
   const DEFAULT_AI_PRESETS = [
-    { id: "guide-newcomer", nameEn: "Newcomer Underworld Guide" },
-    { id: "guide-veteran", nameEn: "Co-op Mechanics Guide" },
-    { id: "rookie", nameEn: "Curious Rookie Partner" },
+    { id: "guide-newcomer", characterNameEn: "Moyuan", nameEn: "Newcomer Underworld Guide" },
+    { id: "guide-veteran", characterNameEn: "Qinglan", nameEn: "Co-op Mechanics Guide" },
+    { id: "rookie", characterNameEn: "Starlight", nameEn: "Curious Rookie Partner" },
   ];
 
   function formatFriendlyError(err) {
@@ -378,16 +378,42 @@
     });
   }
 
-  function getSelectedAiDisplayName() {
-    const list = Array.isArray(cachedPresets) && cachedPresets.length > 0 ? cachedPresets : DEFAULT_AI_PRESETS;
-    const preset = list.find((p) => p.id === selectedPresetId);
-    if (!preset) return selectedPresetId || null;
-    const isEn = getLang() === "en";
-    const fallbackName = isEn ? (preset.nameEn || preset.nameZh || preset.id) : (preset.nameZh || preset.nameEn || preset.id);
+  function getPresetCharacterName(preset, isEn) {
+    if (!preset) return "";
+    const fallbackChar = isEn
+      ? (preset.characterNameEn || preset.characterNameZh || preset.nameEn || preset.nameZh || preset.id)
+      : (preset.characterNameZh || preset.characterNameEn || preset.nameZh || preset.nameEn || preset.id);
+    if (preset.builtin === false) {
+      return fallbackChar;
+    }
+    return t(`preset.${preset.id}.charName`, null, fallbackChar);
+  }
+
+  function getPresetRoleLabel(preset, isEn) {
+    if (!preset) return "";
+    const fallbackName = isEn
+      ? (preset.nameEn || preset.nameZh || preset.id)
+      : (preset.nameZh || preset.nameEn || preset.id);
     if (preset.builtin === false) {
       return fallbackName;
     }
     return t(`preset.${preset.id}.name`, null, fallbackName);
+  }
+
+  function getPresetCardLabel(preset, isEn) {
+    const charName = getPresetCharacterName(preset, isEn);
+    const roleLabel = getPresetRoleLabel(preset, isEn);
+    if (charName && roleLabel && charName !== roleLabel) {
+      return `${charName} \u00b7 ${roleLabel}`;
+    }
+    return charName || roleLabel || preset.id;
+  }
+
+  function getSelectedAiDisplayName() {
+    const list = Array.isArray(cachedPresets) && cachedPresets.length > 0 ? cachedPresets : DEFAULT_AI_PRESETS;
+    const preset = list.find((p) => p.id === selectedPresetId);
+    if (!preset) return selectedPresetId || null;
+    return getPresetCharacterName(preset, getLang() === "en");
   }
 
   function renderSimpleAiPresetPills() {
@@ -397,8 +423,7 @@
     const isEn = getLang() === "en";
     wrap.textContent = "";
     list.forEach((p) => {
-      const fallbackName = isEn ? (p.nameEn || p.nameZh || p.id) : (p.nameZh || p.nameEn || p.id);
-      const label = t(`preset.${p.id}.name`, null, fallbackName);
+      const label = getPresetCardLabel(p, isEn);
       const pill = document.createElement("button");
       pill.type = "button";
       pill.className = "preset-pill" + (p.id === selectedPresetId ? " active" : "");
@@ -1657,8 +1682,7 @@
     const isEn = getLang() === "en";
     container.innerHTML = "";
     cachedPresets.forEach((p) => {
-      const fallbackName = isEn ? (p.nameEn || p.nameZh || p.id) : (p.nameZh || p.nameEn || p.id);
-      const name = t(`preset.${p.id}.name`, null, fallbackName);
+      const name = getPresetCardLabel(p, isEn);
       const audience = t(`preset.${p.id}.audience`, null, p.audience || "");
       const tagline = t(`preset.${p.id}.tagline`, null, p.tagline || "");
       const voiceLabel = t(`voicePack.${p.defaultVoicePack}.name`, null, p.defaultVoicePack);

@@ -1170,11 +1170,12 @@ pub fn build_agent_launch_plan(
     let py_exe = find_python_executable().unwrap_or_else(|| PathBuf::from("python"));
     let runner_script = repo_dir.join("tools").join("player").join("run_dual_brain.py");
     let party_voice_url = format!("http://127.0.0.1:{}", 27781);
+    let ai_character_name = preset.default_character_name(None);
     let agent_runner = build_agent_runner_spec(
         &py_exe,
         &runner_script,
         preset,
-        &preset.name_zh,
+        ai_character_name,
         voice_pack_id,
         &agent_bridge_dir,
         Some(&party_voice_url),
@@ -1258,7 +1259,7 @@ fn build_agent_runner_spec(
     runtime_report: &RuntimeCheckReport,
 ) -> ProcessLaunchSpec {
     let effective_ai_name = if ai_display_name.trim().is_empty() {
-        preset.name_zh.clone()
+        preset.default_character_name(None).to_string()
     } else {
         ai_display_name.trim().to_string()
     };
