@@ -17,7 +17,7 @@ local finite = Util.finite
 local stockName = Util.stockName
 local stockId = Util.stockId
 
-local Part = { methods = {}, MAX_SPAWN_POINT_DIST = 350 }
+local Part = { methods = {}, MAX_SPAWN_POINT_DIST = 350, ENTRANCE_ALIGN_MAX_DIST = 220 }
 local Game = Part.methods
 
 -- The binding layer (no host seat, D048/D049). The engine has one retail
@@ -134,9 +134,9 @@ function Game:GuestSpawnPoint(hero, joining)
     if not domain or domain.empty or domain.relative then return true end
     local gx, gy = NavScatter.worldToGrid(domain, x, y)
     if NavScatter.cellAt(domain, gx, gy) then return true end
-    -- Allow SpawnPoints on the exact boundary of the connected cell lattice
-    -- only if an adjacent lattice cell within 1 step is in the connected domain
-    -- and there is no wall at (x, y).
+    -- Allow points on the exact boundary of the connected cell lattice only if
+    -- an adjacent lattice cell within 1 step is in the connected domain and
+    -- there is no wall at (x, y).
     if domain.isBlocked and domain.isBlocked(x, y) == true then return false end
     for _, off in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
       local c = NavScatter.cellAt(domain, gx + off[1], gy + off[2])
@@ -146,31 +146,16 @@ function Game:GuestSpawnPoint(hero, joining)
     end
     return false
   end
-  local function usable(point, requireNear)
+  local function usable(point, requireNear, allowOverlap)
     if not stockId(point) or not g.IdExists({ Id = point }) then return false end
     local x, y = self:location(point)
-    return finite(x) and finite(y) and separated(x, y, 0)
+    return finite(x) and finite(y) and (allowOverlap or separated(x, y, 0))
       and (not requireNear or nearHero(x, y))
       and connected(x, y)
-      and g.IsLocationBlocked({ Id=point, CheckUnits=true }) == false
+      and g.IsLocationBlocked({ Id = point, CheckUnits = true }) == false
   end
-  -- D099/D123: only accept map SpawnPoints within MAX_SPAWN_POINT_DIST of seat 1
-  -- AND path-connected to seat 1 (prevents Crossroads Hub_Main respawn from
-  -- placing seat 2 far off-screen or across a thin wall).
-  local id = g.GetClosest({ Id = hero, DestinationName = "SpawnPoints", RequiredLocationUnblocked = true })
-  if usable(id, true) then return id end
-  local available = {}
-  for _, point in ipairs(g.GetIds({ Name = "SpawnPoints" }) or {}) do
-    if point ~= id and usable(point, true) then available[#available + 1] = point end
-  end
-  if #available > 0 then
-    local closest = g.GetClosest({ Id = hero, DestinationIds = available })
-    for _, point in ipairs(available) do
-      if point == closest then return point end
-    end
-  end
-  -- Story rooms (or Crossroads respawn pool) may provide no nearby connected
-  -- spawn markers. Solve an optimal connected scatter position via SeatNav.
+  -- D123: 100% solved via NavScatter connected walkable domain around `hero`
+  -- (never queries or falls back to map enemy/room spawn markers).
   if not joining or type(g.SpawnObstacle) ~= "function" or type(g.Destroy) ~= "function"
     or type(g.GetName) ~= "function" then return end
   if joining.spawnMarker then
@@ -178,9 +163,9 @@ function Game:GuestSpawnPoint(hero, joining)
     self:ReleaseGuestSpawnPoint(joining)
   end
 
-  local function trySpawnAt(tx, ty, minClearance)
+  local function trySpawnAt(tx, ty, minClearance, allowOverlap)
     local ix, iy = math.floor(tx + 0.5), math.floor(ty + 0.5)
-    if not separated(ix, iy, minClearance) then return nil end
+    if not allowOverlap and not separated(ix, iy, minClearance) then return nil end
     if g.IsLocationBlocked({ Id = hero, OffsetX = ix - hx, OffsetY = iy - hy, CheckUnits = true }) ~= false then
       return nil
     end
@@ -189,7 +174,7 @@ function Game:GuestSpawnPoint(hero, joining)
     if not stockId(marker) then return nil end
     joining.spawnMarker = marker
     local mx, my = self:location(marker)
-    if finite(mx) and finite(my) and separated(mx, my, minClearance) and usable(marker, true) then
+    if finite(mx) and finite(my) and (allowOverlap or separated(mx, my, minClearance)) and usable(marker, true, allowOverlap) then
       return marker
     end
     self:ReleaseGuestSpawnPoint(joining)
@@ -229,6 +214,10 @@ function Game:GuestSpawnPoint(hero, joining)
       end
     end
   end
+
+  -- Extreme single-cell island: fall back to hero's own position so
+  -- SeatNavResolveOverlap disperses overlapping seats once live.
+  return trySpawnAt(hx, hy, 0, true)
 end
 
 -- D099/D123: after stock room entrances that teleport seat 1 from HeroStartPoint
@@ -240,20 +229,20 @@ function Game:AlignSeatsToRoomEntrance(room)
   local g = rom and rom.game
   if type(g) ~= "table" then return 0 end
   room = type(room) == "table" and room or self:ActiveRoom(g)
-  if type(room) ~= "table" or not stockId(room.HeroEndPoint) then return 0 end
   local stockSeat = self:StockSeat()
   local stockHero = self:StockHero()
   if not stockSeat or type(stockHero) ~= "table" or not stockId(stockHero.ObjectId) then return 0 end
   local anchorId = stockHero.ObjectId
   local ax, ay = self:location(stockHero.ObjectId)
-  if not finite(ax) or not finite(ay) then
+  if (not finite(ax) or not finite(ay)) and type(room) == "table" and stockId(room.HeroEndPoint) then
     anchorId = room.HeroEndPoint
     ax, ay = self:location(room.HeroEndPoint)
   end
   if not finite(ax) or not finite(ay) then return 0 end
   if type(g.Teleport) ~= "function" then return 0 end
 
-  local maxDistSq = Part.MAX_SPAWN_POINT_DIST * Part.MAX_SPAWN_POINT_DIST
+  local alignMaxDist = math.min(Part.MAX_SPAWN_POINT_DIST, Part.ENTRANCE_ALIGN_MAX_DIST)
+  local maxDistSq = alignMaxDist * alignMaxDist
   local fixedPoints = { { id = stockHero.ObjectId, x = ax, y = ay } }
   local seats = self:OnlineSeats()
   local liveSeats = { stockSeat }
@@ -284,7 +273,7 @@ function Game:AlignSeatsToRoomEntrance(room)
     local scatterFn = self.SeatNavScatter or SeatNav.methods.SeatNavScatter
     local solved = scatterFn(self, { id = anchorId, x = ax, y = ay }, farActors, {
       fixedPoints = fixedPoints,
-      maxRadius = Part.MAX_SPAWN_POINT_DIST,
+      maxRadius = alignMaxDist,
       minSep = 104,
     })
 
@@ -306,7 +295,7 @@ function Game:AlignSeatsToRoomEntrance(room)
     local dispersed = resolveFn(self, { id = anchorId, x = ax, y = ay }, liveSeats, {
       async = true,
       minSep = 104,
-      maxRadius = Part.MAX_SPAWN_POINT_DIST,
+      maxRadius = alignMaxDist,
     })
     if type(dispersed) == "number" and dispersed > 0 then
       moved = moved + dispersed
