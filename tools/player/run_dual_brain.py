@@ -1809,6 +1809,8 @@ class DualBrainRunner:
         voice_output: Any = None,
         asr_backend: Any = None,
         audio_player: Any = None,
+        cue_player: Any = None,
+        ptt_monitor: Any = None,
         wait_observe_sec: float = 60.0,
         greet_delay_sec: float = 3.0,
     ):
@@ -1893,6 +1895,10 @@ class DualBrainRunner:
         self._owns_party_transport: bool = False
         self._injected_asr_backend: Any = asr_backend
         self._audio_player: Any = audio_player
+        self._cue_player: Any = cue_player
+        self._injected_ptt_monitor: Any = ptt_monitor
+        self._ptt_fallback_stop = threading.Event()
+        self._ptt_fallback_thread: threading.Thread | None = None
 
         requested_pack = (
             voice_pack
@@ -2170,9 +2176,71 @@ class DualBrainRunner:
                 self._last_partial_steer_at = now
                 self._trigger_slow("urgent_voice")
         elif kind == "user_voice":
+            self._log(f'[ASR] heard: "{text}"')
+            self._show_thought(f"收到: {text}", stance="balanced", trigger="asr_heard", ttl=8.0, speak=False)
             self.stats["voiceSegmentsSeen"] = int(self.stats.get("voiceSegmentsSeen", 0)) + 1
             if not payload.get("duplicate_of_partial"):
                 self._trigger_slow("urgent_voice")
+
+    def _on_ptt_change(self, active: bool) -> None:
+        trig_btn = ""
+        if self.voice_bridge is not None:
+            trig_btn = str(getattr(self.voice_bridge.input.ptt, "last_trigger_button", "") or "")
+        suffix = f" ({trig_btn})" if trig_btn else ""
+        if active:
+            voice_io.play_ptt_cue_async("start", player=self._cue_player)
+            self._log(f"[PTT] ON{suffix} -> listening...")
+            self._show_thought("正在听你说...", stance="balanced", trigger="ptt_on", ttl=8.0, speak=False)
+        else:
+            voice_io.play_ptt_cue_async("stop", player=self._cue_player)
+            self._log(f"[PTT] OFF{suffix}")
+
+    def _start_ptt_fallback_loop(self, reason: str, bubble_msg: str) -> None:
+        if self._ptt_fallback_thread is not None and self._ptt_fallback_thread.is_alive():
+            return
+        self._ptt_fallback_stop.clear()
+        cfg = voice_io.VoiceInputConfig()
+        mon = self._injected_ptt_monitor or voice_io.PTTKeyMonitor(
+            keys=cfg.ptt_keys,
+            gamepad_buttons=cfg.ptt_gamepad_buttons,
+        )
+
+        def _loop() -> None:
+            prev_pressed = False
+            last_err_at = -100.0
+            while not self._ptt_fallback_stop.is_set() and not self._stop.is_set():
+                try:
+                    detail = mon.poll_channel_detail() if hasattr(mon, "poll_channel_detail") else (
+                        (mon.poll_channel(), getattr(mon, "last_trigger_button", None))
+                        if mon.is_pressed()
+                        else None
+                    )
+                    pressed = detail is not None
+                    if pressed and not prev_pressed:
+                        now = time.monotonic()
+                        if (now - last_err_at) >= 2.5:
+                            last_err_at = now
+                            trig = (detail[1] or detail[0] or "PTT") if detail else "PTT"
+                            voice_io.play_ptt_cue_async("error", player=self._cue_player)
+                            self._log(f"[PTT] pressed ({trig}), but voice input unavailable ({reason})")
+                            self._show_thought(
+                                bubble_msg,
+                                stance="balanced",
+                                trigger="ptt_unavailable",
+                                ttl=6.0,
+                                speak=False,
+                            )
+                    prev_pressed = pressed
+                except Exception:
+                    pass
+                self._ptt_fallback_stop.wait(timeout=0.05)
+
+        self._ptt_fallback_thread = threading.Thread(
+            target=_loop,
+            name=f"h2t-ptt-fallback-s{self.client.seat}",
+            daemon=True,
+        )
+        self._ptt_fallback_thread.start()
 
     def _start_voice_pipeline(self) -> None:
         """Initialize VoicePack TTS output, optional PartyVoiceBus, and streaming voice input cleanly."""
@@ -2312,7 +2380,7 @@ class DualBrainRunner:
                     f"playback={self.voice_playback} tts={self.voice_tts_resolved}"
                 )
 
-        # Streaming voice input (voice_io.attach_to_blackboard) with VoiceStreamThread fallback
+        # Streaming voice input (voice_io.attach_to_blackboard) with PTT cues & fallback feedback
         if self.enable_voice:
             asr_obj = self._injected_asr_backend
             asr_resolved = "custom" if asr_obj is not None else "off"
@@ -2324,7 +2392,28 @@ class DualBrainRunner:
                     asr_obj, asr_resolved = None, "unavailable"
             self.voice_asr_resolved = asr_resolved
 
-            if asr_obj is not None:
+            try:
+                dev_info = voice_io.list_audio_devices()
+                mic_inputs = list(dev_info.get("inputs") or [])
+            except Exception:
+                mic_inputs = []
+            is_mock_test_bridge = self.voice_asr_mode == "mock" and self._injected_asr_backend is not None
+            has_mic = bool(mic_inputs) or (self.voice_wav is not None) or is_mock_test_bridge
+
+            if self.voice_asr_mode == "off" and self._injected_asr_backend is None:
+                unavail_reason = "asr_off"
+                can_listen = False
+            elif not has_mic:
+                unavail_reason = "no_microphone"
+                can_listen = False
+            elif asr_obj is None:
+                unavail_reason = f"asr_{self.voice_asr_resolved}"
+                can_listen = False
+            else:
+                unavail_reason = "ok"
+                can_listen = True
+
+            if can_listen:
                 try:
                     out_for_bridge = self.voice_output
                     if out_for_bridge is None:
@@ -2339,14 +2428,28 @@ class DualBrainRunner:
                         voice_output=out_for_bridge,
                         input_config=voice_io.VoiceInputConfig(save_wav=False),
                         asr_backend=asr_obj,
+                        ptt_monitor=self._injected_ptt_monitor,
+                        on_ptt_change=self._on_ptt_change,
                     )
                     if self.voice_wav is not None or self.voice_asr_mode != "mock":
                         self.voice_bridge.start(from_wav=self.voice_wav)
                 except Exception as exc:
                     self._log(f"StreamingVoiceInput attach degraded: {exc}")
                     self.voice_bridge = None
+                    unavail_reason = "attach_error"
+                    can_listen = False
 
-            if self.voice_bridge is None and (self.voice_wav is not None or self.voice_asr_mode != "off"):
+            voice_ready = bool(self.voice_bridge is not None and can_listen)
+            self._log(
+                f"VoiceInput status: ready={voice_ready} mics={len(mic_inputs)} "
+                f"asr={self.voice_asr_resolved} ptt=F13/V/R3/DPAD_DOWN reason={unavail_reason}"
+            )
+
+            if not voice_ready and self.voice_asr_mode != "off":
+                bubble_msg = "未检测到麦克风" if not has_mic else "语音识别模型未就绪"
+                self._start_ptt_fallback_loop(unavail_reason, bubble_msg)
+
+            if self.voice_bridge is None and self.voice_wav is not None:
                 try:
                     self.voice_thread = VoiceStreamThread(
                         self.bb,
@@ -2359,6 +2462,9 @@ class DualBrainRunner:
                     self.voice_thread = None
 
     def _stop_voice_pipeline(self) -> None:
+        self._ptt_fallback_stop.set()
+        if self._ptt_fallback_thread is not None and self._ptt_fallback_thread.is_alive():
+            self._ptt_fallback_thread.join(timeout=1.5)
         if self.voice_output is not None:
             try:
                 self.voice_output.wait_idle(timeout_sec=0.6)

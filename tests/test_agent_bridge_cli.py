@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import sys
 import tempfile
 import threading
@@ -652,6 +653,226 @@ class TestAgentBridgeCli(unittest.TestCase):
                 any("VoiceOutput end: completed=True" in str(ev.get("msg") or "") for ev in summary["timeline"]),
                 summary["timeline"],
             )
+
+    def test_synthesize_ptt_cue_and_default_voice_input_config(self) -> None:
+        cfg = voice_io.VoiceInputConfig()
+        self.assertIn("V", cfg.ptt_keys)
+        self.assertIn("F13", cfg.ptt_keys)
+        self.assertIn("R3", cfg.ptt_gamepad_buttons)
+        self.assertIn("DPAD_DOWN", cfg.ptt_gamepad_buttons)
+
+        for kind in ("start", "stop", "error"):
+            audio = voice_io.synthesize_ptt_cue(kind)  # type: ignore[arg-type]
+            self.assertEqual(audio.format, "wav")
+            self.assertEqual(audio.meta.get("cue"), kind)
+            self.assertGreater(audio.duration_sec, 0.04)
+            self.assertTrue(audio.audio_bytes.startswith(b"RIFF"))
+            self.assertEqual(audio.audio_bytes[8:12], b"WAVE")
+
+        with self.assertRaises(ValueError):
+            voice_io.synthesize_ptt_cue("unknown")  # type: ignore[arg-type]
+
+        held_vks: set[int] = set()
+        pad_buttons: dict[int, int] = {0: 0}
+        mon = voice_io.PTTKeyMonitor(
+            keys=cfg.ptt_keys,
+            gamepad_buttons=cfg.ptt_gamepad_buttons,
+            key_state_fn=lambda vk: vk in held_vks,
+            xinput_state_fn=lambda idx: pad_buttons.get(idx),
+        )
+        pad_buttons[0] = voice_io.XINPUT_BUTTONS["DPAD_DOWN"]
+        self.assertEqual(mon.poll_channel_detail(), ("xinput:pad0", "DPAD_DOWN"))
+        pad_buttons[0] = voice_io.XINPUT_BUTTONS["R3"]
+        self.assertEqual(mon.poll_channel_detail(), ("xinput:pad0", "R3"))
+        pad_buttons[0] = 0
+        held_vks.add(voice_io.VK_CODES["F13"])
+        self.assertEqual(mon.poll_channel_detail(), ("keyboard:F13", "F13"))
+
+    def test_build_asr_backend_auto_discovers_appdata_sensevoice_and_sherpa(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            appdata = root / "appdata"
+            local_app = root / "localappdata"
+            sense_dir = appdata / "Hades2Together" / "models" / "sensevoice"
+            sense_dir.mkdir(parents=True, exist_ok=True)
+            (sense_dir / "model.int8.onnx").write_bytes(b"fake_sense_onnx")
+            (sense_dir / "tokens.txt").write_text("<s>\n", encoding="utf-8")
+
+            sherpa_dir = local_app / "Hades2Together" / "models" / "sherpa-asr"
+            sherpa_dir.mkdir(parents=True, exist_ok=True)
+            (sherpa_dir / "tokens.txt").write_text("<s>\n", encoding="utf-8")
+            (sherpa_dir / "encoder.int8.onnx").write_bytes(b"enc")
+            (sherpa_dir / "decoder.int8.onnx").write_bytes(b"dec")
+            (sherpa_dir / "joiner.int8.onnx").write_bytes(b"join")
+
+            env_keys = (
+                "APPDATA",
+                "LOCALAPPDATA",
+                "H2T_SENSEVOICE_DIR",
+                "H2T_SHERPA_ASR_DIR",
+                "H2T_ASR_MODEL_DIR",
+            )
+            saved_env = {k: os.environ.get(k) for k in env_keys}
+            saved_sherpa = sys.modules.get("sherpa_onnx")
+            sys.modules["sherpa_onnx"] = types.ModuleType("sherpa_onnx")
+            os.environ["APPDATA"] = str(appdata)
+            os.environ["LOCALAPPDATA"] = str(local_app)
+            for k in ("H2T_SENSEVOICE_DIR", "H2T_SHERPA_ASR_DIR", "H2T_ASR_MODEL_DIR"):
+                os.environ.pop(k, None)
+            try:
+                asr_obj, resolved = pvb.build_asr_backend("auto")
+                self.assertEqual(resolved, "sensevoice")
+                self.assertIsInstance(asr_obj, voice_io.SenseVoiceOfflineASR)
+                assert isinstance(asr_obj, voice_io.SenseVoiceOfflineASR)
+                self.assertEqual(Path(asr_obj.model), sense_dir / "model.int8.onnx")
+                self.assertEqual(Path(asr_obj.tokens), sense_dir / "tokens.txt")
+
+                sherpa_obj, resolved_s = pvb.build_asr_backend("sherpa")
+                self.assertEqual(resolved_s, "sherpa")
+                self.assertIsInstance(sherpa_obj, voice_io.SherpaOnnxStreamingASR)
+                assert isinstance(sherpa_obj, voice_io.SherpaOnnxStreamingASR)
+                self.assertEqual(Path(sherpa_obj.encoder), sherpa_dir / "encoder.int8.onnx")
+                self.assertEqual(Path(sherpa_obj.joiner or ""), sherpa_dir / "joiner.int8.onnx")
+
+                # Saved Games path in env must be safely ignored
+                os.environ["H2T_SENSEVOICE_DIR"] = r"C:\Users\alice\Saved Games\Hades II\sensevoice"
+                cands = pvb.discover_asr_model_dirs("sensevoice")
+                self.assertFalse(any("saved games" in str(c).lower() for c in cands))
+            finally:
+                if saved_sherpa is None:
+                    sys.modules.pop("sherpa_onnx", None)
+                else:
+                    sys.modules["sherpa_onnx"] = saved_sherpa
+                for k, v in saved_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+
+    def test_dual_brain_runner_ptt_cues_ready_and_unavailable_feedback(self) -> None:
+        def _wait_cues(player: voice_io.NullAudioPlayer, count: int, timeout: float = 1.5) -> None:
+            deadline = time.monotonic() + timeout
+            while len(player.played) < count and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "AgentBridge"
+            prof.mkdir(parents=True, exist_ok=True)
+            state_dir = Path(td) / "state"
+            client = cli.PlayerSeatClient(seat=2, profile_dir=prof, state_dir=state_dir)
+
+            orig_list_devs = voice_io.list_audio_devices
+            orig_build_asr = pvb.build_asr_backend
+            try:
+                # 1. Ready mode: F13 press -> start cue + listening bubble; release -> stop cue + ASR heard bubble
+                voice_io.list_audio_devices = lambda: {"inputs": [{"id": 0, "name": "MockMic"}], "outputs": []}  # type: ignore[assignment]
+                held_vks: set[int] = set()
+                pad_buttons: dict[int, int] = {0: 0}
+                mon = voice_io.PTTKeyMonitor(
+                    keys=("V", "F13"),
+                    gamepad_buttons=("R3", "DPAD_DOWN"),
+                    key_state_fn=lambda vk: vk in held_vks,
+                    xinput_state_fn=lambda idx: pad_buttons.get(idx),
+                )
+                cue_player = voice_io.NullAudioPlayer()
+                mock_asr = voice_io.MockASRBackend(scripts=[([(0.05, "注意躲避")], "注意躲避")])
+                runner_ok = dual.DualBrainRunner(
+                    client=client,
+                    fast_brain=_MockFastBrain(),
+                    slow_brain=_MockSlowBrain(),
+                    enable_voice=True,
+                    voice_tts="off",
+                    voice_asr="mock",
+                    asr_backend=mock_asr,
+                    cue_player=cue_player,
+                    ptt_monitor=mon,
+                )
+                runner_ok._start_voice_pipeline()
+                try:
+                    self.assertIsNotNone(runner_ok.voice_bridge)
+                    assert runner_ok.voice_bridge is not None
+                    pcm = struct.pack("<800h", *([8000] * 800))
+
+                    held_vks.add(voice_io.VK_CODES["F13"])
+                    runner_ok.voice_bridge.feed_chunk(pcm, ts=1.0)
+                    _wait_cues(cue_player, 1)
+                    self.assertEqual(cue_player.played[0].meta.get("cue"), "start")
+                    self.assertTrue(any("[PTT] ON (F13) -> listening..." in e["msg"] for e in runner_ok.stats["timeline"]))
+                    self.assertIn("正在听你说", (prof / "player-thought.txt").read_text(encoding="utf-8"))
+
+                    held_vks.clear()
+                    runner_ok.voice_bridge.feed_chunk(pcm, ts=1.1)
+                    _wait_cues(cue_player, 2)
+                    self.assertEqual(cue_player.played[1].meta.get("cue"), "stop")
+                    self.assertTrue(any("[PTT] OFF (F13)" in e["msg"] for e in runner_ok.stats["timeline"]))
+                    self.assertTrue(any('[ASR] heard: "注意躲避"' in e["msg"] for e in runner_ok.stats["timeline"]))
+                    self.assertIn("收到: 注意躲避", (prof / "player-thought.txt").read_text(encoding="utf-8"))
+                    self.assertTrue(
+                        any("VoiceInput status: ready=True mics=1 asr=custom ptt=F13/V/R3/DPAD_DOWN reason=ok" in e["msg"]
+                            for e in runner_ok.stats["timeline"])
+                    )
+                finally:
+                    runner_ok._stop_voice_pipeline()
+
+                # 2. No microphone: pressing DPAD_DOWN triggers error cue + "未检测到麦克风"
+                voice_io.list_audio_devices = lambda: {"inputs": [], "outputs": []}  # type: ignore[assignment]
+                pvb.build_asr_backend = lambda mode="auto", **kw: (mock_asr, "sensevoice")  # type: ignore[assignment]
+                cue_nomic = voice_io.NullAudioPlayer()
+                pad_buttons[0] = 0
+                runner_nomic = dual.DualBrainRunner(
+                    client=client,
+                    fast_brain=_MockFastBrain(),
+                    slow_brain=_MockSlowBrain(),
+                    enable_voice=True,
+                    voice_tts="off",
+                    voice_asr="auto",
+                    cue_player=cue_nomic,
+                    ptt_monitor=mon,
+                )
+                runner_nomic._start_voice_pipeline()
+                try:
+                    self.assertIsNone(runner_nomic.voice_bridge)
+                    pad_buttons[0] = voice_io.XINPUT_BUTTONS["DPAD_DOWN"]
+                    _wait_cues(cue_nomic, 1)
+                    self.assertEqual(cue_nomic.played[0].meta.get("cue"), "error")
+                    self.assertIn("未检测到麦克风", (prof / "player-thought.txt").read_text(encoding="utf-8"))
+                    self.assertTrue(
+                        any("but voice input unavailable (no_microphone)" in e["msg"] for e in runner_nomic.stats["timeline"])
+                    )
+                finally:
+                    pad_buttons[0] = 0
+                    runner_nomic._stop_voice_pipeline()
+
+                # 3. Mic present, ASR unavailable: pressing R3 triggers error cue + "语音识别模型未就绪"
+                voice_io.list_audio_devices = lambda: {"inputs": [{"id": 0, "name": "MockMic"}], "outputs": []}  # type: ignore[assignment]
+                pvb.build_asr_backend = lambda mode="auto", **kw: (None, "unavailable")  # type: ignore[assignment]
+                cue_noasr = voice_io.NullAudioPlayer()
+                runner_noasr = dual.DualBrainRunner(
+                    client=client,
+                    fast_brain=_MockFastBrain(),
+                    slow_brain=_MockSlowBrain(),
+                    enable_voice=True,
+                    voice_tts="off",
+                    voice_asr="auto",
+                    cue_player=cue_noasr,
+                    ptt_monitor=mon,
+                )
+                runner_noasr._start_voice_pipeline()
+                try:
+                    self.assertIsNone(runner_noasr.voice_bridge)
+                    pad_buttons[0] = voice_io.XINPUT_BUTTONS["R3"]
+                    _wait_cues(cue_noasr, 1)
+                    self.assertEqual(cue_noasr.played[0].meta.get("cue"), "error")
+                    self.assertIn("语音识别模型未就绪", (prof / "player-thought.txt").read_text(encoding="utf-8"))
+                    self.assertTrue(
+                        any("but voice input unavailable (asr_unavailable)" in e["msg"] for e in runner_noasr.stats["timeline"])
+                    )
+                finally:
+                    pad_buttons[0] = 0
+                    runner_noasr._stop_voice_pipeline()
+            finally:
+                voice_io.list_audio_devices = orig_list_devs  # type: ignore[assignment]
+                pvb.build_asr_backend = orig_build_asr  # type: ignore[assignment]
 
     def test_agy_client_windows_binary_resolution_without_gemini_dir(self) -> None:
         with tempfile.TemporaryDirectory() as td:
