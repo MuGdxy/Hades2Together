@@ -860,12 +860,16 @@ function Game:TalkView(maxPlayers)
   return Dialogue.view(self:TalkState(), clock(self), maxPlayers, self:OnlineSeats())
 end
 
--- snap2 room.gat (D066/D089): in the Crossroads local mode, hub_talk's
--- gathering uses the same prompt; otherwise dialog's own gathering.
+-- snap2 room.gat (D066/D089): in the Crossroads local mode, hub_talk's or
+-- hub_depart's gathering uses the same prompt; otherwise dialog's own gathering.
 function Game:TalkGatherView(maxPlayers)
   if type(self.HubTalkGatherView) == "function" then
     local hub = self:HubTalkGatherView(maxPlayers)
     if hub then return hub end
+  end
+  if type(self.HubDepartGatherView) == "function" then
+    local dep = self:HubDepartGatherView(maxPlayers)
+    if dep then return dep end
   end
   if not self.talk then return nil end
   return Dialogue.gatherView(self:TalkState(), maxPlayers)

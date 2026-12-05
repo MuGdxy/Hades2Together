@@ -676,6 +676,27 @@ function Game:HubDepartStep(now)
   end
 end
 
+-- snap2 room.gat while a local-mode departure door is gathering online seats:
+-- reuses the DialogueView gather prompt so the initiator and teammates see why
+-- departure is waiting instead of silent stasis.
+function Game:HubDepartGatherView(maxPlayers)
+  local st = self.hubLocal
+  local d = st and st.depart
+  if not d or d.state ~= "gathering" then return nil end
+  local cap = maxPlayers or Session.capacity(self.session)
+  local on = {}
+  for _, seat in ipairs(self:OnlineSeats()) do on[seat] = true end
+  local wait = {}
+  for s = 1, cap do
+    if not on[s] then wait[s] = "offline"
+    elseif d.reasons and d.reasons[s] == "ok" then wait[s] = "ok"
+    elseif d.reasons and d.reasons[s] == "busy" then wait[s] = "talking"
+    else wait[s] = "far" end
+  end
+  local npcKey = d.kind == "dream" and "UseDreamRunDoor" or "UseEscapeDoor"
+  return { id = d.id, by = d.initiator, npc = npcKey, name = d.map, wait = wait }
+end
+
 -- The departure on the authority (D078: data and the stock functions only):
 -- the rest seat holds the live tables again (unpark: the stock departure in
 -- the same context as outside the Crossroads), the authority goes to the

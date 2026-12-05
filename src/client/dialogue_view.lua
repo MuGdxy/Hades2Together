@@ -643,7 +643,11 @@ end
 function DialogueView.gatherTexts(gat, seat, names)
   local function label(s) return seatLabel(names, s) end
   if seat ~= gat.by then
-    return { T("talk.gather.other", label(gat.by), DialogueView.stockText(gat.npc)) }
+    local target
+    if gat.npc == "UseEscapeDoor" then target = T("hub.depart.escape")
+    elseif gat.npc == "UseDreamRunDoor" then target = T("hub.depart.dream")
+    else target = DialogueView.stockText(gat.npc) end
+    return { T("talk.gather.other", label(gat.by), target) }
   end
   local out = { T("talk.gather.initiator.title") }
   for s, why in ipairs(gat.wait) do

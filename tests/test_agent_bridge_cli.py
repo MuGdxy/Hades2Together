@@ -1576,6 +1576,71 @@ class TestAgentBridgeCli(unittest.TestCase):
         self.assertEqual(s_auto["type"], "pad")
         self.assertEqual(s_auto["reason"], "hub_run_to_escape")
 
+        # 6. Human standing near UseEscapeDoor in Hub_PreRun -> AI gathers onto the door use point (<=160px)
+        # even when already within 260px of the human, so hubDepart never stalls on missing=far.
+        escape_door_live = {
+            "id": 420947,
+            "func": "UseEscapeDoor",
+            "startingBiome": "F",
+            "x": 4822.9,
+            "y": 6888.8,
+            "useX": 4722.9,
+            "useY": 7058.8,
+            "interactable": True,
+        }
+        view_gather_door = {
+            "seat": 1,
+            "room": {"name": "Hub_PreRun", "hubLocal": True},
+            "hero": {"seat": 1, "x": 4520.0, "y": 6920.0, "alive": True},
+            "allies": [{"seat": 2, "hubMap": "Hub_PreRun", "sameMap": True, "x": 4700.0, "y": 7060.0, "dx": 180.0, "dy": 140.0, "dist": 228.0}],
+            "doors": [escape_door_live],
+            "modals": {},
+        }
+        s_gather = dual.compute_motor_step(
+            view_gather_door, {}, {}, dual.MotorState(), now=6.0, navigate_hub=False, follow_human_hub=True
+        )
+        self.assertEqual(s_gather["type"], "pad")
+        self.assertEqual(s_gather["reason"], "hub_gather_escape_door")
+        self.assertGreater((s_gather["moveX"] ** 2 + s_gather["moveY"] ** 2) ** 0.5, 0.4)
+
+        view_gathered = {
+            "seat": 1,
+            "room": {"name": "Hub_PreRun", "hubLocal": True},
+            "hero": {"seat": 1, "x": 4700.0, "y": 7060.0, "alive": True},
+            "allies": [{"seat": 2, "hubMap": "Hub_PreRun", "sameMap": True, "x": 4720.0, "y": 7050.0, "dx": 20.0, "dy": -10.0, "dist": 22.0}],
+            "doors": [escape_door_live],
+            "modals": {},
+        }
+        s_gathered = dual.compute_motor_step(
+            view_gathered, {}, {}, dual.MotorState(), now=7.0, navigate_hub=False, follow_human_hub=True
+        )
+        self.assertEqual(s_gathered["type"], "stop")
+        self.assertEqual(s_gathered["reason"], "hub_companion_idle")
+
+    def test_ptt_mode_partial_voice_does_not_double_trigger_slow_brain(self) -> None:
+        from types import SimpleNamespace
+
+        triggered: list[str] = []
+        interrupted: list[str] = []
+        fake_runner = SimpleNamespace(
+            voice_trigger_mode="ptt",
+            _last_partial_steer_at=0.0,
+            voice_output=SimpleNamespace(interrupt=lambda reason="": interrupted.append(reason)),
+            _trigger_slow=lambda trig: triggered.append(trig),
+        )
+        dual.DualBrainRunner._on_voice_io_steer(
+            fake_runner, {"kind": "user_voice_partial", "text": "你现在在什么"}
+        )
+        self.assertEqual(interrupted, ["user_voice_partial"])
+        self.assertEqual(triggered, [], "PTT mode must not fire SlowBrain on partial transcript")
+
+        fake_runner.voice_trigger_mode = "vad"
+        fake_runner._last_partial_steer_at = 0.0
+        dual.DualBrainRunner._on_voice_io_steer(
+            fake_runner, {"kind": "user_voice_partial", "text": "快过来集合"}
+        )
+        self.assertEqual(triggered, ["urgent_voice"], "VAD mode keeps low-latency partial steer")
+
 
 if __name__ == "__main__":
     unittest.main()

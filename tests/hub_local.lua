@@ -701,7 +701,11 @@ test("departure: a local departure door use becomes a request; elsewhere it stay
   gg.UseEscapeDoor({ ObjectId = 391400, InteractDistance = 250 }, {})
   eq(#sent, 1, "local mode: a departure request")
   eq(table.concat({ sent[1][1], sent[1][2], sent[1][3], sent[1][4], sent[1][5], sent[1][6] }, ","), "escape,391400,Hub_PreRun,100,200,250")
-  eq(gs.depart.sent, 1)
+  -- InteractOffsetX/Y shifts the gather target to the walkable use point (e.g. Hub_PreRun door 420947).
+  gg.UseEscapeDoor({ ObjectId = 420947, InteractDistance = 350, InteractOffsetX = -100, InteractOffsetY = 170 }, {})
+  eq(#sent, 2, "local mode: departure request with InteractOffset")
+  eq(table.concat({ sent[2][1], sent[2][2], sent[2][3], sent[2][4], sent[2][5], sent[2][6] }, ","), "escape,420947,Hub_PreRun,0,370,350")
+  eq(gs.depart.sent, 2)
   assert(Messages.validHubDepart(Messages.hubDepart("escape", 391400, "Hub_PreRun", 100, 200, 250)), "valid")
 end)
 
@@ -718,15 +722,23 @@ test("departure: the authority gathers every online seat at the door (map, reach
     for _, l in ipairs(game:HubLocalLines()) do if l:match("^hubDepart ") then return l end end
   end
   assert(line():match("state=gathering ok=1 missing=2:map "), line())
+  local gat = game:HubDepartGatherView(2)
+  assert(gat and Messages.validGather(gat), "HubDepartGatherView publishes valid room.gat while gathering")
+  eq(gat.by, 1)
+  eq(gat.npc, "UseEscapeDoor")
+  eq(gat.wait[1], "ok")
+  eq(gat.wait[2], "far")
   game:HubPosition(2, Messages.hubPos("Hub_PreRun", 900, 200, 0), 2)
   game:HubStreamStep(1, 1, 2, 0.05)
   assert(line():match("missing=2:far "), line())
   game:HubPosition(2, Messages.hubPos("Hub_PreRun", 150, 250, 0, "talk"), 3)
   game:HubStreamStep(1, 1, 3, 0.05)
   assert(line():match("missing=2:busy "), line())
+  eq(game:HubDepartGatherView(2).wait[2], "talking")
   game:HubPosition(2, Messages.hubPos("Hub_PreRun", 150, 250, 0), 4)
   game:HubStreamStep(1, 1, 4, 0.05)
   assert(line():match("state=gathered ok=1,2 missing=none gatherMs=3000 "), line())
+  eq(game:HubDepartGatherView(2), nil, "gather banner clears once gathered")
   eq(game:HubDepart(2, Messages.hubDepart("escape", 391400, "Hub_PreRun", 100, 200, 250), 5), "open", "one departure at a time")
   -- A new departure with seat 2 offline: not awaited.
   game:HubLocalState().depart = nil

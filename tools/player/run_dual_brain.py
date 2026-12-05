@@ -1538,12 +1538,83 @@ def compute_motor_step(
 
         if ally_same_map and isinstance(hub_ally_entry, dict):
             hx_h, hy_h = hero.get("x"), hero.get("y")
+            ax_h = hub_ally_entry.get("x")
+            ay_h = hub_ally_entry.get("y")
+            # When the human stands near a Hub_PreRun departure door (UseEscapeDoor /
+            # UseDreamRunDoor), walk directly onto the door's use point (<= 160px)
+            # instead of idling 260px behind the human outside the gather radius.
+            gather_door: dict[str, Any] | None = None
+            if (
+                rname_pre == "Hub_PreRun"
+                and isinstance(hx_h, (int, float))
+                and isinstance(hy_h, (int, float))
+                and isinstance(ax_h, (int, float))
+                and isinstance(ay_h, (int, float))
+            ):
+                best_door_dist = 520.0
+                for d_entry in (view.get("doors") or []):
+                    if not isinstance(d_entry, dict):
+                        continue
+                    if d_entry.get("func") not in ("UseEscapeDoor", "UseDreamRunDoor"):
+                        continue
+                    dux = d_entry.get("useX") if isinstance(d_entry.get("useX"), (int, float)) else d_entry.get("x")
+                    duy = d_entry.get("useY") if isinstance(d_entry.get("useY"), (int, float)) else d_entry.get("y")
+                    if not isinstance(dux, (int, float)) or not isinstance(duy, (int, float)):
+                        continue
+                    ally_to_door = math.hypot(float(ax_h) - float(dux), float(ay_h) - float(duy))
+                    if ally_to_door <= best_door_dist:
+                        best_door_dist = ally_to_door
+                        gather_door = {"x": float(dux), "y": float(duy)}
+
+            if gather_door is not None:
+                gdx = gather_door["x"] - float(hx_h)
+                gdy = gather_door["y"] - float(hy_h)
+                gdist = math.hypot(gdx, gdy)
+                gathering = (gdist > 160.0) or (ms.arrived_hold_key == "hub_gather_escape_door" and gdist > 110.0)
+                if gathering and (abs(gdx) > 1e-4 or abs(gdy) > 1e-4):
+                    ms.arrived_hold_key = "hub_gather_escape_door"
+                    nx_g, ny_g = normalize_vec(gdx, gdy)
+                    ms.avoider.observe_pose(
+                        hx_h,
+                        hy_h,
+                        now,
+                        target_key=f"hub_gather:{rname_pre}",
+                        target_dist=gdist,
+                        actively_navigating=True,
+                    )
+                    sx_g, sy_g, escaping_g, _ = ms.avoider.steer(
+                        hx_h,
+                        hy_h,
+                        nx_g,
+                        ny_g,
+                        now,
+                        target_x=gather_door["x"],
+                        target_y=gather_door["y"],
+                        nav_override=unstuck_nav_override,
+                        allow_escape=True,
+                    )
+                    mag_g = 0.50 if gdist < 220.0 else 0.80
+                    return {
+                        "type": "pad",
+                        "moveX": sx_g * mag_g,
+                        "moveY": sy_g * mag_g,
+                        "buttons": 0,
+                        "seconds": 0.22,
+                        "aimDeg": screen_angle_deg(sx_g, sy_g),
+                        "reason": "hub_gather_escape_door_detour" if escaping_g else "hub_gather_escape_door",
+                    }
+                if ms.arrived_hold_key == "hub_gather_escape_door":
+                    ms.arrived_hold_key = None
+                ms.avoider.reset_window()
+                ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
+                return {"type": "stop", "reason": "hub_companion_idle"}
+
             adx_raw = hub_ally_entry.get("dx")
             ady_raw = hub_ally_entry.get("dy")
-            if adx_raw is None and isinstance(hx_h, (int, float)) and isinstance(hub_ally_entry.get("x"), (int, float)):
-                adx_raw = float(hub_ally_entry["x"]) - float(hx_h)
-            if ady_raw is None and isinstance(hy_h, (int, float)) and isinstance(hub_ally_entry.get("y"), (int, float)):
-                ady_raw = float(hub_ally_entry["y"]) - float(hy_h)
+            if adx_raw is None and isinstance(hx_h, (int, float)) and isinstance(ax_h, (int, float)):
+                adx_raw = float(ax_h) - float(hx_h)
+            if ady_raw is None and isinstance(hy_h, (int, float)) and isinstance(ay_h, (int, float)):
+                ady_raw = float(ay_h) - float(hy_h)
             adx = float(adx_raw or 0.0)
             ady = float(ady_raw or 0.0)
             adist = float(hub_ally_entry.get("dist")) if hub_ally_entry.get("dist") is not None else math.hypot(adx, ady)
@@ -2609,7 +2680,10 @@ class DualBrainRunner:
                         self.voice_output.interrupt(reason="user_voice_partial")
                     except Exception:
                         pass
-                self._trigger_slow("urgent_voice")
+                # In PTT mode, wait for the final transcript upon key release so
+                # mid-sentence fragments never fire a duplicate SlowBrain reply.
+                if self.voice_trigger_mode != "ptt":
+                    self._trigger_slow("urgent_voice")
         elif kind == "user_voice":
             cleaned = voice_io.clean_asr_transcript(text)
             if not cleaned:

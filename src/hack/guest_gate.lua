@@ -597,6 +597,8 @@ function Gate.departFromDoor(state, g, usee, kind)
   local map = type(g.CurrentHubRoom) == "table" and g.CurrentHubRoom.Name or nil
   local p = id and type(g.GetLocation) == "function" and g.GetLocation({ Id = id }) or nil
   local x, y = p and (p.X or p.x), p and (p.Y or p.y)
+  if type(x) == "number" and type(usee.InteractOffsetX) == "number" then x = x + usee.InteractOffsetX end
+  if type(y) == "number" and type(usee.InteractOffsetY) == "number" then y = y + usee.InteractOffsetY end
   if state.mode ~= "local" or type(send) ~= "function" or not id or not map or type(x) ~= "number" or type(y) ~= "number" then
     counts.failed, counts.last = counts.failed + 1, state.mode ~= "local" and "not local" or (type(send) ~= "function" and "no client" or "no door")
     return nil, counts.last

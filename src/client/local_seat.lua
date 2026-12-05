@@ -48,6 +48,22 @@ function Game:DriveLocalPad(moveX, moveY, seq)
   return HostInput.submit(self, frame)
 end
 
+-- D125/D135: production local virtual-pad submission for AI companion / scripted
+-- guest input (promoted from tools/testpkg/own_input.lua so packaged releases
+-- drive the local stock hero without testpkg).
+function Game:SubmitLocalPad(state, seq)
+  if not self.localPad then return false, "no local pad" end
+  local frame = {
+    seq = seq,
+    moveX = state.moveX or 0,
+    moveY = state.moveY or 0,
+    aimX = state.aimX or 0,
+    aimY = state.aimY or 0,
+    buttons = state.buttons or 0,
+  }
+  return HostInput.submit(self, frame)
+end
+
 function Game:PadRoomReady(room)
   if self.localPad then
     if type(room) ~= "table" then return false end

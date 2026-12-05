@@ -378,10 +378,12 @@ test("the release package has no test package code", function()
   pipe:close()
   local tokens = { "own-input.txt", "function Game:KillAll", "function Game:Enter", "F_Test", "inputs.txt",
     "function Game:SubmitLocalPad", "observerSnapshots", "stageName" }
-  -- D135: own-input.txt is the production pure-player AgentBridge IPC channel
-  -- (gated on config.aiCompanion == true and config.agentBridgeDir).
+  -- D125/D135: own-input.txt (AgentBridge IPC) and Game:SubmitLocalPad (local
+  -- virtual-pad submission) are production pure-player AI companion channels
+  -- promoted out of tools/testpkg/ into src/.
   local allowedFileTokens = {
     ["client/agent_bridge.lua"] = { ["own-input.txt"] = true },
+    ["client/local_seat.lua"] = { ["function Game:SubmitLocalPad"] = true },
   }
   for path in listed:gmatch("[^\r\n]+") do
     local relative = path:gsub("\\", "/"):match("src/(.+)$")

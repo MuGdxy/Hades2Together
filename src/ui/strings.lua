@@ -60,6 +60,8 @@ return {
     ["talk.gather.initiator.talking"] = "%s: still talking",
     ["talk.gather.initiator.far"] = "%s: too far away",
     ["talk.gather.other"] = "%s is waiting for everyone to gather: go to %s",
+    ["hub.depart.escape"] = "the Departure Gate",
+    ["hub.depart.dream"] = "the Dream Gate",
     -- Boss health bar subtitle (client/boss_bar.lua, D041).
     ["boss.phase"] = "Phase %d/%d",
     ["boss.stage"] = "Stage %d/%d",
@@ -176,6 +178,8 @@ return {
     ["talk.gather.initiator.talking"] = "%s：对话中",
     ["talk.gather.initiator.far"] = "%s：太远",
     ["talk.gather.other"] = "%s 在等待集合，请前往 %s",
+    ["hub.depart.escape"] = "出发大门",
+    ["hub.depart.dream"] = "梦境入口",
     ["boss.phase"] = "阶段 %d/%d",
     ["boss.stage"] = "回合 %d/%d",
     ["boss.armor"] = "护甲 %d",

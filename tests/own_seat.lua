@@ -708,5 +708,13 @@ test("BoonMenu / menuOpen forces combat-only block (never AddInputBlock or pad_d
   eq(own2.blockMode, nil)
 end)
 
+test("production src/client/local_seat.lua provides Game:SubmitLocalPad without testpkg", function()
+  local LocalSeat = environment.import("client/local_seat.lua")
+  assert(type(LocalSeat.methods.SubmitLocalPad) == "function", "Game:SubmitLocalPad must exist in production src/client/local_seat.lua")
+  local ok, why = LocalSeat.methods.SubmitLocalPad({}, { moveX = 0.5, moveY = 0, buttons = 0 }, 1)
+  eq(ok, false)
+  eq(why, "no local pad")
+end)
+
 print(("own_seat: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end
