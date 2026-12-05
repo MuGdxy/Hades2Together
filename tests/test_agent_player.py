@@ -654,6 +654,69 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
             tc2 = runner._build_time_context(view2, now=152.0)
             self.assertEqual(tc2["allyIdle"][0]["idleSec"], 2.0)
 
+    def test_speech_full_text_untruncated_and_silent_vision_push(self) -> None:
+        """TTS must receive full natural text (not 34-char truncated bubble), and vision_push supports silent thought=''."""
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "guest2"
+            prof.mkdir(parents=True, exist_ok=True)
+            bb = blackboard.Blackboard(Path(td) / "state")
+            view = {
+                "room": {"name": "Hub_PreRun", "inst": 1, "hubLocal": True},
+                "hero": {"x": 100.0, "y": 100.0, "hp": 50, "maxHp": 50},
+            }
+
+            # 1. Silent vision_push stays empty (no fabricated fallback chatter)
+            silent_plan = dual.apply_slow_decision(
+                bb,
+                {"thought": "", "hubIntent": {"mode": "stay"}},
+                view,
+                trigger="vision_push",
+                persona_tag="墨渊",
+            )
+            self.assertEqual(silent_plan.get("thought"), "")
+            self.assertEqual(silent_plan.get("rawThought"), "")
+
+            # 2. Long natural sentence with rare glyph ('瞅') is truncated for overhead bubble ONLY,
+            #    while TTS receives the full intact natural sentence without '...' or missing glyphs.
+            long_sentence = "你慢慢整备不着急，我先去右边跟斯克勒打个招呼瞅一眼，顺便看看武器架。"
+            client = cli.PlayerSeatClient(seat=1, profile_dir=prof, state_dir=Path(td) / "state")
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=None,
+                slow_brain=None,
+                persona_tag="墨渊",
+                enable_voice=False,
+            )
+            spoken: list[str] = []
+
+            def capture_speak(text: str, trigger: str = "slow") -> bool:
+                spoken.append(runner._clean_speech_text(text))
+                return True
+
+            runner._speak_agent_reply = capture_speak  # type: ignore[method-assign]
+            formatted = runner._show_thought(
+                long_sentence,
+                stance="balanced",
+                trigger="vision_push",
+                speak=True,
+            )
+            self.assertTrue(formatted.endswith("..."))
+            self.assertEqual(spoken, [long_sentence])
+            self.assertIn("瞅", spoken[0])
+            self.assertNotIn("...", spoken[0])
+
+            # 3. vision_push prompt includes sinceLastSpokenSec and silent instruction
+            prompt = dual.build_slow_prompt(
+                view,
+                blackboard.DEFAULT_PLAN,
+                trigger="vision_push",
+                events=[],
+                voice_segments=[],
+                time_context={"localTime": "05:10", "sinceLastSpokenSec": 9.0},
+            )
+            self.assertIn("距上次开口=9s", prompt)
+            self.assertIn("保持静默", prompt)
+
     def test_steering_capability_detection_and_ondemand_screenshot(self) -> None:
         self.assertEqual(agy_client.SLOW_MODEL_DEFAULT, "gemini-4-neon-high")
         self.assertTrue(

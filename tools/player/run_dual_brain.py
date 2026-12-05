@@ -372,7 +372,7 @@ class StreamingThoughtExtractor:
 
 SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用任何工具、严禁多余文字）：
 {
-  "thought": "自然口语表达，像连麦朋友一样真实回应，不用[]/【】/emoji/换行",
+  "thought": "自然口语表达，像连麦朋友一样真实回应；若本轮只是静默观察、继续走路或刚说过无新话可说则留空字符串 \"\"，不用[]/【】/emoji/换行",
   "thoughtStance": "dodge_first | high_dps | balanced | decision",
   "buildGoal": "当前构筑方向",
   "directFast": null 或 {"objective": "go_to_door | go_to_reward | go_to_npc | go_to_shop | explore | combat | hold", "exploreDirection": "se|sw|s|e|n|ne|nw|w", "targetId": null, "targetKind": "door|reward|npc|shop", "stance": "dodge_first|high_dps|balanced", "reason": "指挥快脑的目标或探索方位"},
@@ -721,6 +721,8 @@ def build_slow_prompt(
             tc_bits.append(f"本房停留={_format_duration_compact(time_context['roomDwellSec'])}")
         if time_context.get("sinceLastTurnSec") is not None:
             tc_bits.append(f"距上次思考={_format_duration_compact(time_context['sinceLastTurnSec'])}")
+        if time_context.get("sinceLastSpokenSec") is not None:
+            tc_bits.append(f"距上次开口={_format_duration_compact(time_context['sinceLastSpokenSec'])}")
         if time_context.get("sinceAllyVoiceSec") is not None:
             tc_bits.append(f"距队友上次说话={_format_duration_compact(time_context['sinceAllyVoiceSec'])}")
         ally_idle = time_context.get("allyIdle")
@@ -817,8 +819,9 @@ def build_slow_prompt(
         )
     elif trigger == "vision_push":
         parts.append(
-            "定时视觉巡检(vision_push)：请看一眼当前画面与队友/环境状态。"
-            "若一切正常可保持或微调 hubIntent / visionControl（如闲聊放慢 pushIntervalSec 或战斗前加快 captureIntervalSec），直给 JSON!"
+            "定时视觉巡检(vision_push)：看一眼当前画面与队友/环境状态。"
+            "大多数日常巡检请保持静默（thought 留空字符串 \"\"），仅在有明显新变化、队友久停或确实有话想说时再自然开口；"
+            "可静默微调 hubIntent / navIntent / visionControl，直给 JSON!"
         )
     elif trigger == "arrived_interact":
         parts.append("快脑已到位且严禁私自交互；请由慢脑极速1步输出 interact（targetId/targetKind/reason）亲自触发门或奖励交互，thoughtStance 设为 decision，不要长考直给 JSON!")
@@ -1013,8 +1016,12 @@ def apply_slow_decision(
     thought_stance = str(decision.get("thoughtStance") or "").strip().lower()
     if thought_stance not in ("dodge_first", "high_dps", "balanced", "decision"):
         thought_stance = "decision" if trigger in ("boon_modal", "shop_modal", "door_choice", "room_clear", "arrived_interact") else stance
+    explicit_thought_key = "thought" in decision
     raw_thought = str(decision.get("thought") or "").strip()
-    if not raw_thought:
+    allow_silent = (trigger == "vision_push") or (
+        explicit_thought_key and trigger not in ("boon_modal", "arrived_interact")
+    )
+    if not raw_thought and not allow_silent:
         if trigger == "boon_modal" and patch.get("boonDecision"):
             raw_thought = f"拿下第{patch['boonDecision']['index']}个祝福，火力升级啦~"
         elif trigger == "arrived_interact":
@@ -1026,7 +1033,8 @@ def apply_slow_decision(
         else:
             raw_thought = "灵巧走位法阵控场，稳稳推进~"
     patch["thoughtStance"] = thought_stance
-    patch["thought"] = format_overhead_thought(raw_thought, thought_stance, persona_tag=persona_tag)
+    patch["rawThought"] = raw_thought
+    patch["thought"] = format_overhead_thought(raw_thought, thought_stance, persona_tag=persona_tag) if raw_thought else ""
     return bb.write_plan(patch, source=source)
 
 
@@ -2900,7 +2908,7 @@ class DualBrainRunner:
 
     def _show_thought(self, text: str, stance: str, trigger: str, ttl: float = 20.0,
                       model: str | None = None, latency_ms: Any = None, combat_stance: str | None = None,
-                      speak: bool = True) -> str:
+                      speak: bool = True, speech_text: str | None = None) -> str:
         formatted = format_overhead_thought(text, stance, persona_tag=self.persona_tag)
         if not formatted:
             return ""
@@ -2925,7 +2933,10 @@ class DualBrainRunner:
             entry["latencyMs"] = latency_ms
         self.stats["thoughtsShown"].append(entry)
         if speak and trigger != "startup":
-            self._speak_agent_reply(formatted, trigger=trigger)
+            # Speak the full natural text (not the overhead bubble string, which
+            # is truncated with '...' and stripped to the in-game font atlas).
+            raw_speak = speech_text if speech_text is not None else text
+            self._speak_agent_reply(raw_speak, trigger=trigger)
         return formatted
 
     def _clean_speech_text(self, text: str) -> str:
@@ -3163,6 +3174,11 @@ class DualBrainRunner:
                 if self._last_ally_voice_mono is not None
                 else None
             )
+            since_last_spoken = (
+                max(0.0, now - self._last_spoken_at)
+                if self._last_spoken_at > 0.0
+                else None
+            )
 
         ally_idle: list[dict[str, Any]] = []
         allies = view.get("allies") if isinstance(view.get("allies"), list) else []
@@ -3198,6 +3214,7 @@ class DualBrainRunner:
             "sessionSec": round(session_sec, 1),
             "roomDwellSec": round(room_dwell_sec, 1),
             "sinceLastTurnSec": round(since_last_turn, 1) if since_last_turn is not None else None,
+            "sinceLastSpokenSec": round(since_last_spoken, 1) if since_last_spoken is not None else None,
             "sinceAllyVoiceSec": round(since_ally_voice, 1) if since_ally_voice is not None else None,
             "allyIdle": ally_idle,
         }
@@ -3915,6 +3932,8 @@ class DualBrainRunner:
                 else:
                     self.stats["combatSlowLatenciesMs"].append(res["latencyMs"])
             last_slow_at = time.monotonic()
+            if self.vision_controller is not None:
+                self.vision_controller.mark_pushed(last_slow_at)
 
             if res.get("ok") and isinstance(res.get("data"), dict):
                 self.stats["slowOk"] += 1
@@ -3940,6 +3959,7 @@ class DualBrainRunner:
                     self.stats["hubIntentChanges"] += 1
                 stance = (updated.get("combatTactic") or {}).get("stance", "balanced")
                 thought = updated.get("thought") or ""
+                raw_thought = updated.get("rawThought") or ""
                 th_stance = updated.get("thoughtStance") or stance
                 if stance not in self.stats["stancesObserved"]:
                     self.stats["stancesObserved"].append(stance)
@@ -3948,18 +3968,20 @@ class DualBrainRunner:
                         early_emitted = bool(early_thought_state["emitted"])
                         early_text = str(early_thought_state["text"] or "")
                     same_early = early_emitted and (
-                        self._clean_speech_text(early_text) == self._clean_speech_text(thought)
-                        or early_text.strip() == thought.strip()
+                        self._clean_speech_text(early_text) == self._clean_speech_text(raw_thought or thought)
+                        or early_text.strip() == (raw_thought or thought).strip()
                     )
                     if not same_early:
                         self._show_thought(
-                            thought,
+                            raw_thought or thought,
                             stance=th_stance,
                             trigger=trigger,
                             ttl=22.0,
                             model=target_model,
                             latency_ms=res.get("latencyMs"),
                             combat_stance=stance,
+                            speak=not early_emitted,
+                            speech_text=raw_thought or thought,
                         )
                 if updated.get("boonDecision") and trigger == "boon_modal":
                     self.stats["boonDecision"] = updated["boonDecision"]
@@ -4674,8 +4696,10 @@ class DualBrainRunner:
                 now_vis = time.monotonic()
                 with self._slow_lock:
                     slow_idle = (self._active_slow_trigger is None) and (self._pending_slow_trigger is None)
+                ai_speaking = bool(self.voice_output is not None and self.voice_output.is_speaking())
                 if (
                     slow_idle
+                    and not ai_speaking
                     and not modals.get("boon")
                     and not _is_control_locked(view)
                     and self.vision_controller.should_push_periodic(now_vis)
