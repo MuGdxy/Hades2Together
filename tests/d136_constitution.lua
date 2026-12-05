@@ -2402,6 +2402,240 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
       eq(ownedThingWrites, 1, "R9-2: property write on presentation-owned obstacle still permitted")
       eq(ownedDestroyed, 1, "R9-2: presentation-owned obstacle cleanly destroyed on release")
     end
+
+    -- (k) Round 11 R10-1: Cleanup MUST preserve non-owned ScreenAnchors of ALL shapes
+    -- (CreateScreenComponent dict table `{ Id = ... }`, scalar ID, non-array dict, and
+    -- mixed owned+non-owned ID arrays) while destroying each owned resource exactly ONCE!
+    do
+      local destroyedCounts = {}
+      local nextId = 97000
+      local extCompRef = { Id = 77001, Name = "ExternalHudComp", Group = "HUD" }
+      local extDictRef = { Kind = "ExternalDict", Label = "KeepMe" }
+      local mixedListRef = { 77003 }
+      local ownCompId, ownObsId = nil, nil
+      local gR101 = {
+        CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "F_Combat01" }, Cleared = false },
+        GameState = { ReachedTrueEnding = false },
+        SessionMapState = {},
+        MapState = {},
+        AudioState = {},
+        ScreenAnchors = {
+          DeathFxFront = extCompRef,
+          DeathBacking = 77002,
+          DeathBackground = extDictRef,
+          Transition = mixedListRef,
+        },
+        ActiveEnemies = {},
+      }
+      gR101.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+      gR101.wait = function() end
+      gR101.waitUnmodified = function() end
+      gR101.waitUntil = function() end
+      gR101.killTaggedThreads = function() end
+      gR101.killWaitUntilThreads = function() end
+      gR101.CreateScreenObstacle = function() nextId = nextId + 1; return nextId end
+      gR101.CreateScreenComponent = function() nextId = nextId + 1; return { Id = nextId, Name = "OwnComp" } end
+      -- Deliberately stub IdExists -> true to prove owned resources are still destroyed ONCE!
+      gR101.IdExists = function() return true end
+      gR101.Destroy = function(args)
+        if type(args) ~= "table" then return end
+        if args.Id then destroyedCounts[args.Id] = (destroyedCounts[args.Id] or 0) + 1 end
+        for _, id in ipairs(args.Ids or {}) do destroyedCounts[id] = (destroyedCounts[id] or 0) + 1 end
+      end
+      for _, fnName in ipairs({ "FadeIn", "ShowCombatUI", "UnblockCombatUI", "UnlockCameraMotion",
+        "SetConfigOption", "StopSpeech", "RemoveFromGroup", "AddToGroup", "SetThingProperty",
+        "SetColor", "SetAlpha", "SetAnimation" }) do
+        gR101[fnName] = function() end
+      end
+      gR101.DeathPresentation = function()
+        local comp = gR101.CreateScreenComponent({ Name = "DeathFxFront" })
+        ownCompId = comp.Id
+        gR101.ScreenAnchors.DeathFxFront = comp
+        ownObsId = gR101.CreateScreenObstacle({ Name = "DeathBacking" })
+        gR101.ScreenAnchors.DeathBacking = ownObsId
+      end
+
+      local gateR101 = Gate.new()
+      local cpR101 = CutscenePlay.new()
+      CutscenePlay.attach(gateR101, gR101, cpR101)
+      CutscenePlay.update(cpR101, gR101, { id = 101, cue = { op = "death", cleared = false } }, 1, function() end, 1)
+      eq(cpR101.errors, 0, "R10-1: DeathPresentation zero errors")
+      eq(cpR101.completed, 1, "R10-1: DeathPresentation completed")
+      -- Simulate a mixed array anchor holding BOTH external 77003 and owned ownObsId before release cleanup:
+      mixedListRef[#mixedListRef + 1] = ownObsId
+      CutscenePlay.cancel(cpR101, gR101, "released")
+
+      eq(gR101.ScreenAnchors.DeathFxFront, extCompRef, "R10-1: external CreateScreenComponent table reference preserved")
+      eq(gR101.ScreenAnchors.DeathBacking, 77002, "R10-1: external scalar anchor preserved")
+      eq(gR101.ScreenAnchors.DeathBackground, extDictRef, "R10-1: external non-array dict anchor preserved")
+      eq(gR101.ScreenAnchors.Transition, mixedListRef, "R10-1: mixed list table reference preserved")
+      eq(#mixedListRef, 1, "R10-1: mixed list stripped only owned id and retained external id")
+      eq(mixedListRef[1], 77003, "R10-1: external id 77003 retained in mixed list")
+      eq(destroyedCounts[77001] or 0, 0, "R10-1: external component 77001 destroyed 0 times")
+      eq(destroyedCounts[77002] or 0, 0, "R10-1: external scalar 77002 destroyed 0 times")
+      eq(destroyedCounts[77003] or 0, 0, "R10-1: external list element 77003 destroyed 0 times")
+      eq(destroyedCounts[ownCompId] or 0, 1, "R10-1: owned component destroyed exactly once")
+      eq(destroyedCounts[ownObsId] or 0, 1, "R10-1: owned obstacle destroyed exactly once")
+    end
+
+    -- (l) Round 11 R10-2: Semantic subject extraction (Id/Ids only, NEVER DestinationId)
+    -- AND retail BiomeMapPresentation H-biome flag Move({ Id = { flag1, flag2 } }) array support!
+    do
+      local nextId = 98000
+      local teleportLog, moveLog = {}, {}
+      local ownProp, flag1, flag2 = nil, nil, nil
+      local gR102 = {
+        CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "H_PostBoss01" }, ShrineBountiesCompleted = {} },
+        GameState = { BiomeMapRecord = {} },
+        SessionMapState = {},
+        MapState = {},
+        AudioState = {},
+        ScreenAnchors = {},
+        ActiveEnemies = {},
+        RoomData = {
+          H_PostBoss01 = {
+            LeavePostPresentationEvents = {
+              { FunctionName = "BiomeMapPresentation", Args = { BiomeStart = "BiomeH", BiomeEnd = "BiomeI" } },
+            },
+          },
+        },
+      }
+      gR102.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+      gR102.wait = function() end
+      gR102.waitUnmodified = function() end
+      gR102.waitUntil = function() end
+      gR102.killTaggedThreads = function() end
+      gR102.killWaitUntilThreads = function() end
+      gR102.SpawnObstacle = function() nextId = nextId + 1; return nextId end
+      gR102.CreateScreenObstacle = gR102.SpawnObstacle
+      gR102.IdExists = function() return false end
+      gR102.Destroy = function() end
+      gR102.Teleport = function(args) teleportLog[#teleportLog + 1] = args end
+      gR102.Move = function(args) moveLog[#moveLog + 1] = args end
+      for _, fnName in ipairs({ "FadeIn", "StopSpeech", "LockCamera", "AdjustZoom" }) do
+        gR102[fnName] = function() end
+      end
+
+      gR102.BiomeMapPresentation = function()
+        ownProp = gR102.SpawnObstacle({ Name = "Prop" })
+        flag1 = gR102.SpawnObstacle({ Name = "Flag1" })
+        flag2 = gR102.SpawnObstacle({ Name = "Flag2" })
+        -- 1 & 2. Hostile Teleport / Move of hero 40000 toward owned DestinationId -> MUST be blocked!
+        gR102.Teleport({ Id = 40000, DestinationId = ownProp })
+        gR102.Move({ Id = 40000, DestinationId = ownProp })
+        -- 3. Legitimate Move of owned prop toward hero 40000 -> MUST pass!
+        gR102.Move({ Id = ownProp, DestinationId = 40000 })
+        -- 4. Retail BiomeMapPresentation.lua:348-352 H-biome flags array in args.Id -> MUST pass!
+        gR102.Move({ Id = { flag1, flag2 }, DestinationId = 40000 })
+        -- 5. Mixed array { 40000, flag1 } -> MUST pass ONLY { flag1 }, never 40000!
+        gR102.Move({ Id = { 40000, flag1 }, DestinationId = 40000 })
+      end
+
+      local gateR102 = Gate.new()
+      local cpR102 = CutscenePlay.new()
+      CutscenePlay.attach(gateR102, gR102, cpR102)
+      CutscenePlay.update(cpR102, gR102, { id = 102, cue = { op = "biome_map", key = "H_PostBoss01", biomeStart = "BiomeH", biomeEnd = "BiomeI" } }, 1, function() end, 1)
+      eq(cpR102.errors, 0, "R10-2: BiomeMapPresentation zero errors")
+      eq(cpR102.completed, 1, "R10-2: BiomeMapPresentation completed")
+      eq(#teleportLog, 0, "R10-2: Teleport({ Id = 40000, DestinationId = ownProp }) blocked (0 calls)")
+      eq(#moveLog, 3, "R10-2: exactly 3 owned Move calls passed (hero Move blocked)")
+      eq(moveLog[1].Id, ownProp, "R10-2: Move({ Id = ownProp, DestinationId = 40000 }) permitted")
+      eq(type(moveLog[2].Id), "table", "R10-2: retail H-biome flag array in args.Id permitted")
+      eq(#moveLog[2].Id, 2); eq(moveLog[2].Id[1], flag1); eq(moveLog[2].Id[2], flag2)
+      eq(type(moveLog[3].Id), "table", "R10-2: mixed array filtered strictly to owned subset")
+      eq(#moveLog[3].Id, 1); eq(moveLog[3].Id[1], flag1, "R10-2: hero 40000 stripped from mixed Move Id array")
+    end
+
+    -- (m) Round 11 R10-3: Audio ownership isolation (RoomPresentation.lua:1276-1281 +
+    -- AudioLogic.lua:172-195 MusicianMusic). Presentation sees empty AudioState = {},
+    -- StopAmbientSound({ All = true }) and StopSound on external 79001/79002 are blocked,
+    -- while presentation-owned sounds 88001/88002 stop cleanly!
+    do
+      local playing = { [79001] = true, [79002] = true }
+      local stopped, paused, volChanged = {}, {}, {}
+      local stopAllAmbient = 0
+      local nextSound = 88000
+      local ownSound1, ownSound2 = nil, nil
+      local realAudio = { SecretMusicId = 79001, AmbientMusicId = 79002 }
+      local gR103 = {
+        CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "F_Combat01" }, Cleared = false },
+        GameState = { ReachedTrueEnding = false },
+        SessionMapState = {},
+        MapState = {},
+        AudioState = realAudio,
+        ScreenAnchors = {},
+        ActiveEnemies = {},
+      }
+      gR103.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+      gR103.wait = function() end
+      gR103.waitUnmodified = function() end
+      gR103.waitUntil = function() end
+      gR103.killTaggedThreads = function() end
+      gR103.killWaitUntilThreads = function() end
+      gR103.PlaySound = function() nextSound = nextSound + 1; playing[nextSound] = true; return nextSound end
+      gR103.StopSound = function(args)
+        if type(args) ~= "table" then return end
+        if args.Id then stopped[args.Id] = (stopped[args.Id] or 0) + 1; playing[args.Id] = false end
+        for _, id in ipairs(args.Ids or {}) do stopped[id] = (stopped[id] or 0) + 1; playing[id] = false end
+      end
+      gR103.StopAmbientSound = function(args)
+        if type(args) == "table" and args.All then stopAllAmbient = stopAllAmbient + 1; return end
+        gR103.StopSound(args)
+      end
+      gR103.PauseSound = function(args)
+        if type(args) == "table" and args.Id then paused[args.Id] = (paused[args.Id] or 0) + 1 end
+      end
+      gR103.SetVolume = function(args)
+        if type(args) == "table" and args.Id then volChanged[args.Id] = (volChanged[args.Id] or 0) + 1 end
+      end
+      gR103.IdExists = function() return false end
+      for _, fnName in ipairs({ "FadeIn", "ShowCombatUI", "UnblockCombatUI", "UnlockCameraMotion",
+        "SetConfigOption", "StopSpeech", "RemoveFromGroup", "AddToGroup", "SetThingProperty",
+        "SetColor", "SetAlpha", "SetAnimation" }) do
+        gR103[fnName] = function() end
+      end
+
+      local sawExternalMusic = false
+      gR103.DeathPresentation = function()
+        -- Retail RoomPresentation.lua:1276-1281:
+        sawExternalMusic = (gR103.AudioState.SecretMusicId ~= nil or gR103.AudioState.AmbientMusicId ~= nil)
+        gR103.StopAmbientSound({ All = true })
+        gR103.StopSound({ Id = gR103.AudioState.SecretMusicId, Duration = 0.25 })
+        gR103.StopSound({ Id = gR103.AudioState.AmbientMusicId, Duration = 0.25 })
+        gR103.AudioState.SecretMusicId = nil
+        gR103.AudioState.AmbientMusicId = nil
+        -- Direct hostile attempts on external handles 79001/79002:
+        ownSound1 = gR103.PlaySound({ Name = "/SFX/DeathStinger" })
+        ownSound2 = gR103.PlaySound({ Name = "/SFX/DeathLoop" })
+        gR103.StopSound({ Id = 79001 })
+        gR103.StopSound({ Id = 79002 })
+        gR103.StopSound({ Ids = { 79001, ownSound1 } })
+        gR103.PauseSound({ Id = 79001 })
+        gR103.SetVolume({ Id = 79002, Value = 0 })
+      end
+
+      local gateR103 = Gate.new()
+      local cpR103 = CutscenePlay.new()
+      CutscenePlay.attach(gateR103, gR103, cpR103)
+      CutscenePlay.update(cpR103, gR103, { id = 103, cue = { op = "death", cleared = false } }, 1, function() end, 1)
+      CutscenePlay.cancel(cpR103, gR103, "released")
+
+      eq(cpR103.errors, 0, "R10-3: DeathPresentation zero errors")
+      eq(cpR103.completed, 1, "R10-3: DeathPresentation completed")
+      eq(sawExternalMusic, false, "R10-3: external AudioState handles invisible inside presentation")
+      eq(stopAllAmbient, 0, "R10-3: StopAmbientSound({ All = true }) blocked (0 calls)")
+      eq(stopped[79001] or 0, 0, "R10-3: external SecretMusicId 79001 received 0 StopSound calls")
+      eq(stopped[79002] or 0, 0, "R10-3: external AmbientMusicId 79002 received 0 StopSound calls")
+      eq(paused[79001] or 0, 0, "R10-3: external 79001 received 0 PauseSound calls")
+      eq(volChanged[79002] or 0, 0, "R10-3: external 79002 received 0 SetVolume calls")
+      eq(playing[79001], true, "R10-3: external 79001 still playing")
+      eq(playing[79002], true, "R10-3: external 79002 still playing")
+      eq(realAudio.SecretMusicId, 79001, "R10-3: real AudioState.SecretMusicId intact & consistent")
+      eq(realAudio.AmbientMusicId, 79002, "R10-3: real AudioState.AmbientMusicId intact & consistent")
+      eq(stopped[ownSound1] or 0, 1, "R10-3: presentation-owned sound 1 stopped cleanly once")
+      eq(stopped[ownSound2] or 0, 1, "R10-3: presentation-owned sound 2 stopped cleanly on release")
+      eq(playing[ownSound1], false); eq(playing[ownSound2], false)
+    end
   end
 
   -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.

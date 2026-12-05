@@ -140,7 +140,11 @@ end
 
 local function trackSound(task, id)
   if not task or type(id) ~= "number" or id <= 0 then return end
-  task.soundIds[#task.soundIds + 1] = id
+  task.ownedSoundIds = task.ownedSoundIds or {}
+  if not task.ownedSoundIds[id] then
+    task.ownedSoundIds[id] = true
+    task.soundIds[#task.soundIds + 1] = id
+  end
 end
 
 local function abortIfCancelled(task)
@@ -289,54 +293,96 @@ local function destroyTaskResources(g, task)
   task.ownedCos = setmetatable({}, { __mode = "k" })
   UiHelper.reapDeadScopes(g)
   if type(g.StopSound) == "function" then
+    local stopped = task.stoppedSoundIds or {}
     for _, sid in ipairs(task.soundIds or {}) do
-      pcall(g.StopSound, { Id = sid, Duration = 0 })
+      if not stopped[sid] then
+        pcall(g.StopSound, { Id = sid, Duration = 0 })
+        stopped[sid] = true
+      end
     end
   end
   task.soundIds = {}
+  task.ownedSoundIds = {}
+  task.stoppedSoundIds = {}
+  local destroyedIds = {}
   for _, id in ipairs(task.ownedIds or {}) do
-    destroyId(g, id)
+    if not destroyedIds[id] then
+      destroyId(g, id)
+      destroyedIds[id] = true
+    end
   end
   task.ownedIds = {}
   task.ownedSet = {}
+  return destroyedIds
 end
 
 local function runCleanupOnce(g, task)
   if not task or task.cleaned then return end
   task.cleaned = true
   local ownedSnapshot = task.ownedSet
-  destroyTaskResources(g, task)
+  local destroyedIds = destroyTaskResources(g, task)
   task.cleanupOwnedSet = ownedSnapshot
+  task.cleanupDestroyedIds = destroyedIds
   if type(task.cleanup) == "function" then
     pcall(task.cleanup, g, task)
   end
   task.cleanupOwnedSet = nil
+  task.cleanupDestroyedIds = nil
 end
 
--- D136 S1: Single atomic visual-reset primitive shared across all 7 cutscene ops.
+-- D136 S1 / R10-1: Single atomic visual-reset primitive shared across all 7 cutscene ops.
 -- Every visual restoration executes with Duration = 0 / LerpTime = 0 (never
 -- masking state transitions with 0.25/0.3/0.35s fade-ins or color-grade lerps).
+-- When `opts.ownedSet` is supplied, preserves all non-owned ScreenAnchors entries
+-- (scalars, CreateScreenComponent component tables `{ Id = ... }`, mixed arrays,
+-- and empty/non-array dicts) untouched while cleaning up owned entries once.
 local function resetCutsceneVisuals(game, heroId, opts)
   opts = opts or {}
+  local alreadyDestroyed = opts.alreadyDestroyed or {}
+  local function destroyOnce(id)
+    if type(id) ~= "number" or id <= 0 or alreadyDestroyed[id] then return end
+    destroyId(game, id)
+    alreadyDestroyed[id] = true
+  end
   if type(game.ScreenAnchors) == "table" then
     local owned = opts.ownedSet
     for _, key in ipairs(opts.anchors or {}) do
-      if game.ScreenAnchors[key] ~= nil then
-        local anchor = game.ScreenAnchors[key]
-        if type(anchor) == "table" then
-          local allOwned = true
-          for _, id in ipairs(anchor) do
-            if not owned or owned[id] then
-              destroyId(game, id)
-            else
-              allOwned = false
-            end
-          end
-          if allOwned then game.ScreenAnchors[key] = nil end
-        else
+      local anchor = game.ScreenAnchors[key]
+      if anchor ~= nil then
+        if type(anchor) == "number" then
           if not owned or owned[anchor] then
-            destroyId(game, anchor)
+            destroyOnce(anchor)
             game.ScreenAnchors[key] = nil
+          end
+        elseif type(anchor) == "table" and type(anchor.Id) == "number" then
+          -- Retail CreateScreenComponent returns a component table `{ Id = id, ... }`.
+          if not owned or owned[anchor.Id] then
+            destroyOnce(anchor.Id)
+            game.ScreenAnchors[key] = nil
+          end
+        elseif type(anchor) == "table" then
+          local n = #anchor
+          if not owned then
+            for i = 1, n do
+              local el = anchor[i]
+              local eid = (type(el) == "table" and type(el.Id) == "number") and el.Id or el
+              destroyOnce(eid)
+            end
+            game.ScreenAnchors[key] = nil
+          elseif n > 0 then
+            local removed = 0
+            for i = n, 1, -1 do
+              local el = anchor[i]
+              local eid = (type(el) == "table" and type(el.Id) == "number") and el.Id or el
+              if type(eid) == "number" and owned[eid] then
+                destroyOnce(eid)
+                table.remove(anchor, i)
+                removed = removed + 1
+              end
+            end
+            if removed > 0 and #anchor == 0 then
+              game.ScreenAnchors[key] = nil
+            end
           end
         end
       end
@@ -435,30 +481,89 @@ local function guardNilTarget(nextFn, args, ...)
   return nextFn(args, ...)
 end
 
-local function isOwnedVisualId(task, id)
-  if type(id) ~= "number" or id <= 0 then return false end
-  return type(task) == "table" and type(task.ownedSet) == "table" and task.ownedSet[id] == true
+local function isOwnedInSet(set, id)
+  return type(set) == "table" and type(id) == "number" and id > 0 and set[id] == true
 end
 
-local function targetsOnlyOwned(task, args)
-  if type(args) ~= "table" or type(task) ~= "table" or type(task.ownedSet) ~= "table" then
-    return false
+-- D136 S1 / R10-2: filters a scalar ID, component table `{ Id = id }`, or retail
+-- ID array (e.g. BiomeMapPresentation `Move({ Id = extraObjectIds })`) against `set`.
+-- Returns status ("all" | "filtered" | "none") and filtered value.
+local function filterOwnedValue(val, set)
+  if type(val) == "number" then
+    if isOwnedInSet(set, val) then return "all", val end
+    return "none", nil
   end
-  if args.DestinationNames ~= nil then return false end
-  local single = args.DestinationId or args.Id
-  if single ~= nil then
-    return isOwnedVisualId(task, single)
-  end
-  if type(args.Ids) == "table" and #args.Ids > 0 then
-    for _, id in ipairs(args.Ids) do
-      if not isOwnedVisualId(task, id) then return false end
+  if type(val) == "table" then
+    if type(val.Id) == "number" then
+      if isOwnedInSet(set, val.Id) then return "all", val end
+      return "none", nil
     end
-    return true
+    local n = #val
+    if n == 0 then return "none", nil end
+    local kept = {}
+    local allOwned = true
+    for i = 1, n do
+      local el = val[i]
+      local eid = (type(el) == "table" and type(el.Id) == "number") and el.Id or el
+      if isOwnedInSet(set, eid) then
+        kept[#kept + 1] = el
+      else
+        allOwned = false
+      end
+    end
+    if #kept == 0 then return "none", nil end
+    if allOwned then return "all", val end
+    return "filtered", kept
   end
-  return false
+  return "none", nil
 end
 
--- D136 S1 / R9-2: strict narrow pure-visual whitelist for non-owned objects
+-- Filters `args` across the specified subject fields (`fields`), preserving only
+-- IDs present in `set`. Returns (allowedBool, effectiveArgs, allSubjectsOwned).
+local function filterArgsBySubjectFields(args, fields, set)
+  if type(args) ~= "table" or type(set) ~= "table" then return false, nil, false end
+  local anyFieldPresent = false
+  local anyOwned = false
+  local allOwned = true
+  local needsCopy = false
+  local overrides = {}
+  for _, field in ipairs(fields) do
+    local val = args[field]
+    if val ~= nil then
+      anyFieldPresent = true
+      local status, kept = filterOwnedValue(val, set)
+      if status == "all" then
+        anyOwned = true
+      elseif status == "filtered" then
+        anyOwned = true
+        allOwned = false
+        needsCopy = true
+        overrides[field] = kept
+      else
+        allOwned = false
+        needsCopy = true
+        overrides[field] = false -- sentinel: strip unowned field from copy
+      end
+    end
+  end
+  if not anyFieldPresent or not anyOwned then
+    return false, nil, false
+  end
+  if not needsCopy then
+    return true, args, allOwned
+  end
+  local copy = {}
+  for k, v in pairs(args) do copy[k] = v end
+  for field, repl in pairs(overrides) do
+    copy[field] = (repl == false) and nil or repl
+  end
+  return true, copy, false
+end
+
+local ENTITY_ACTION_SUBJECT_FIELDS = { "Id", "Ids" }
+local PROPERTY_SUBJECT_FIELDS = { "DestinationId", "DestinationIds", "Id", "Ids" }
+
+-- D136 S1 / R9-2 + R10-2: strict narrow pure-visual whitelist for non-owned objects
 -- (such as real hero 40000 or map/combat entities). Every physics, movement,
 -- orientation, timing, or firing property (Grip, Speed, AllowAnyFire,
 -- ElapsedTimeMultiplier, ...) and every DestinationNames write on non-owned
@@ -471,66 +576,68 @@ local ALLOWED_NON_OWNED_VISUAL_THING_PROPS = {
   DrawVfxOnTop = true,
 }
 
-local function guardVisualThingProperty(task)
-  return function(nextFn, args, ...)
-    if not hasTarget(args) then return nil end
-    if targetsOnlyOwned(task, args) then
-      return nextFn(args, ...)
-    end
-    if type(args) == "table"
-      and args.DestinationNames == nil
-      and ALLOWED_NON_OWNED_VISUAL_THING_PROPS[args.Property] == true then
-      return nextFn(args, ...)
-    end
-    return nil
-  end
-end
-
--- D136 S1 / R9-2: only permit movement/orientation/physics/unit-property calls
--- when targeting visual objects created & owned by this presentation task.
-local function guardOwnedOnly(task)
-  return function(nextFn, args, ...)
-    if targetsOnlyOwned(task, args) then
-      return nextFn(args, ...)
-    end
-    return nil
-  end
-end
-
--- D136 S1 / R7-3: presentation scopes may only Destroy visual objects created
--- by the presentation task itself — never pre-existing gameplay units/enemies.
-local function guardOwnedDestroy(task)
+local function guardOwnedProperty(task, allowNonOwnedWhitelist)
   return function(nextFn, args, ...)
     if type(args) ~= "table" then return nil end
-    if args.Id ~= nil then
-      if not isOwnedVisualId(task, args.Id) then return nil end
+    if args.DestinationNames ~= nil then return nil end
+    local okOwned, effArgs, allOwned = filterArgsBySubjectFields(args, PROPERTY_SUBJECT_FIELDS, task.ownedSet)
+    if okOwned and allOwned then
+      return nextFn(effArgs, ...)
+    end
+    if allowNonOwnedWhitelist and hasTarget(args) and ALLOWED_NON_OWNED_VISUAL_THING_PROPS[args.Property] == true then
       return nextFn(args, ...)
     end
-    if type(args.Ids) == "table" then
-      local kept = {}
-      for _, id in ipairs(args.Ids) do
-        if isOwnedVisualId(task, id) then
-          kept[#kept + 1] = id
-        end
-      end
-      if #kept == 0 then return nil end
-      local copy = {}
-      for k, v in pairs(args) do copy[k] = v end
-      copy.Ids = kept
-      return nextFn(copy, ...)
+    if okOwned then
+      -- Mixed owned + non-owned subject list for non-whitelisted property: apply ONLY to owned subset!
+      return nextFn(effArgs, ...)
     end
     return nil
   end
 end
 
--- D136 S1 / R7-3 + R7-4 + R8-1 + R8-2 + R9-1 + R9-2: shared coroutine-scoped
--- override table for pure visual presentations (DeathPresentation, BiomeMapPresentation).
--- Enforces strict visual whitelist on non-owned targets, blocks all movement,
--- orientation, physics, combat, weapon, freeze, timer/sim-speed, save/platform,
--- and non-owned entity/thread control; isolates timed wait tags into a private
--- per-task namespace and filters killWaitUntilThreads strictly by coroutine ownership.
+-- D136 S1 / R10-2: entity-action guard for Move, Teleport, Stop, Halt, ApplyForce,
+-- SetAngle, SetGoalAngle, AngleTowardTarget, and Destroy.
+-- Subject is STRICTLY `args.Id` (scalar OR retail ID array) / `args.Ids` — NEVER
+-- `args.DestinationId` (which is only a reference destination!).
+local function guardOwnedEntityAction(task)
+  return function(nextFn, args, ...)
+    local okOwned, effArgs = filterArgsBySubjectFields(args, ENTITY_ACTION_SUBJECT_FIELDS, task.ownedSet)
+    if not okOwned then return nil end
+    return nextFn(effArgs, ...)
+  end
+end
+
+-- D136 S1 / R10-3: audio control guard for StopSound, StopAmbientSound, PauseSound,
+-- ResumeSound, SetSoundCueValue, SetVolume. Blocks `All = true` and any external
+-- audio handle (e.g. SecretMusicId / AmbientMusicId); permits ONLY sound handles
+-- created by this presentation task (`task.ownedSoundIds`).
+local function guardOwnedSound(task, marksStopped)
+  return function(nextFn, args, ...)
+    if type(args) ~= "table" or args.All == true then return nil end
+    local okOwned, effArgs = filterArgsBySubjectFields(args, ENTITY_ACTION_SUBJECT_FIELDS, task.ownedSoundIds)
+    if not okOwned then return nil end
+    if marksStopped then
+      task.stoppedSoundIds = task.stoppedSoundIds or {}
+      local function mark(v)
+        if type(v) == "number" then task.stoppedSoundIds[v] = true
+        elseif type(v) == "table" then
+          for i = 1, #v do if type(v[i]) == "number" then task.stoppedSoundIds[v[i]] = true end end
+        end
+      end
+      mark(effArgs.Id)
+      mark(effArgs.Ids)
+    end
+    return nextFn(effArgs, ...)
+  end
+end
+
+-- D136 S1 / R7-3 + R7-4 + R8-1 + R8-2 + R9-1 + R9-2 + R10-2 + R10-3:
+-- shared coroutine-scoped override table for pure visual presentations
+-- (DeathPresentation, BiomeMapPresentation).
 local function makePresentationGuards(g, task, extraOverrides)
   task.ownedSet = task.ownedSet or {}
+  task.ownedSoundIds = task.ownedSoundIds or {}
+  task.stoppedSoundIds = task.stoppedSoundIds or {}
   task.privateTags = task.privateTags or {}
   task.ownedEvents = task.ownedEvents or {}
   task.ownedCos = task.ownedCos or setmetatable({}, { __mode = "k" })
@@ -555,21 +662,40 @@ local function makePresentationGuards(g, task, extraOverrides)
     return nextFn(ev, ptag, ...)
   end
 
-  local ownedOnly = guardOwnedOnly(task)
+  local ownedEntityAction = guardOwnedEntityAction(task)
+  local ownedSoundStop = guardOwnedSound(task, true)
+  local ownedSoundCtrl = guardOwnedSound(task, false)
 
   local ov = {
-    -- D136 S1 / R9-2: Strict visual whitelist on non-owned objects (zero Grip/Speed/
-    -- AllowAnyFire/ElapsedTimeMultiplier/orientation/physics/movement mutations).
-    SetThingProperty = guardVisualThingProperty(task),
-    SetUnitProperty = ownedOnly,
-    SetGoalAngle = ownedOnly,
-    SetAngle = ownedOnly,
-    AngleTowardTarget = ownedOnly,
-    Move = ownedOnly,
-    Stop = ownedOnly,
-    Halt = ownedOnly,
-    ApplyForce = ownedOnly,
-    Teleport = ownedOnly,
+    -- D136 S1 / R9-2 + R10-2: Strict visual whitelist on non-owned property targets;
+    -- entity actions check ONLY Id/Ids (scalar or retail array), never DestinationId.
+    SetThingProperty = guardOwnedProperty(task, true),
+    SetUnitProperty = guardOwnedProperty(task, false),
+    SetGoalAngle = ownedEntityAction,
+    SetAngle = ownedEntityAction,
+    AngleTowardTarget = ownedEntityAction,
+    Move = ownedEntityAction,
+    Stop = ownedEntityAction,
+    Halt = ownedEntityAction,
+    ApplyForce = ownedEntityAction,
+    Teleport = ownedEntityAction,
+    -- D136 S1 / R10-3: Audio ownership isolation (track own handles, block All=true & external sounds).
+    PlaySound = function(nextFn, args, ...)
+      local id = nextFn(args, ...)
+      trackSound(task, id)
+      return id
+    end,
+    PlayAmbientSound = function(nextFn, args, ...)
+      local id = nextFn(args, ...)
+      trackSound(task, id)
+      return id
+    end,
+    StopSound = ownedSoundStop,
+    StopAmbientSound = ownedSoundStop,
+    PauseSound = ownedSoundCtrl,
+    ResumeSound = ownedSoundCtrl,
+    SetSoundCueValue = ownedSoundCtrl,
+    SetVolume = ownedSoundCtrl,
     -- D136 S1 / R7-4 + R8-1 + R9-1 + R9-2: Block all input, combat, invulnerability,
     -- freeze, weapon, scheduler retiming, simulation speed, ammo, and damage primitives.
     ToggleCombatControl = false,
@@ -634,7 +760,7 @@ local function makePresentationGuards(g, task, extraOverrides)
       trackId(task, id)
       return id
     end,
-    Destroy = guardOwnedDestroy(task),
+    Destroy = ownedEntityAction,
     wait = scopedTimedWait,
     waitUnmodified = scopedTimedWait,
     waitScreenTime = scopedTimedWait,
@@ -711,7 +837,6 @@ local function playDeath(g, cue, task, st)
     ChronosTimeSlowActive = false,
   })
   local mapStateProxy = UiHelper.readOnlyProxy(type(g.MapState) == "table" and g.MapState or {}, {})
-  local audioStateProxy = UiHelper.readOnlyProxy(type(g.AudioState) == "table" and g.AudioState or {}, {})
 
   task.keepAfterDone = true -- keep DeathBacking cleanly until room transitions or barrier clears
   task.cleanup = function(game, t)
@@ -729,6 +854,7 @@ local function playDeath(g, cue, task, st)
     resetCutsceneVisuals(game, heroId, {
       anchors = { "DeathBacking", "DeathBackground", "DeathFxBack", "DeathFxFront", "Transition" },
       ownedSet = t and t.cleanupOwnedSet or {},
+      alreadyDestroyed = t and t.cleanupDestroyedIds or {},
       stopSpeech = true,
       resetHeroVisual = true,
       showCombatUi = true,
@@ -736,16 +862,16 @@ local function playDeath(g, cue, task, st)
   end
 
   if type(g.DeathPresentation) == "function" then
-    -- D136 S1 / F-3 / R9-1: Overlay isolated concrete copies of ALL mutable game
-    -- state tables (CurrentRun, GameState, SessionMapState, MapState, AudioState,
-    -- empty ScreenAnchors / ActiveEnemies / RequiredKillEnemies) ONLY while this
-    -- coroutine executes, and enforce the strict visual whitelist on non-owned targets.
+    -- D136 S1 / F-3 / R9-1 / R10-3: Overlay isolated concrete copies of mutable game
+    -- state tables (CurrentRun, GameState, SessionMapState, MapState) and empty
+    -- isolated tables (AudioState, ScreenAnchors, ActiveEnemies, RequiredKillEnemies)
+    -- ONLY while this coroutine executes, enforcing strict visual/audio ownership.
     local ok, err = UiHelper.runWithScopedGlobals(g, {
       CurrentRun = runProxy,
       GameState = gsProxy,
       SessionMapState = smsProxy,
       MapState = mapStateProxy,
-      AudioState = audioStateProxy,
+      AudioState = {},
       ScreenAnchors = {},
       ActiveEnemies = {},
       RequiredKillEnemies = {},
@@ -896,12 +1022,12 @@ local function playBiomeMap(g, cue, task, st)
   local baseSms = type(g.SessionMapState) == "table" and g.SessionMapState or {}
   local smsProxy = UiHelper.readOnlyProxy(baseSms, {})
   local mapStateProxy = UiHelper.readOnlyProxy(type(g.MapState) == "table" and g.MapState or {}, {})
-  local audioStateProxy = UiHelper.readOnlyProxy(type(g.AudioState) == "table" and g.AudioState or {}, {})
 
   task.cleanup = function(game, t)
     resetCutsceneVisuals(game, heroId, {
       anchors = { "Transition" },
       ownedSet = t and t.cleanupOwnedSet or {},
+      alreadyDestroyed = t and t.cleanupDestroyedIds or {},
       stopSpeech = true,
       lockCamera = true,
       resetZoom = true,
@@ -914,7 +1040,7 @@ local function playBiomeMap(g, cue, task, st)
       GameState = gsProxy,
       SessionMapState = smsProxy,
       MapState = mapStateProxy,
-      AudioState = audioStateProxy,
+      AudioState = {},
       ScreenAnchors = {},
       ActiveEnemies = {},
       RequiredKillEnemies = {},
@@ -941,6 +1067,7 @@ local function playRestoration(g, cue, task, st)
     resetCutsceneVisuals(game, nil, {
       anchors = { "Transition" },
       ownedSet = t and t.cleanupOwnedSet or {},
+      alreadyDestroyed = t and t.cleanupDestroyedIds or {},
       altHide = true,
       colorGradeOff = true,
       bloomOff = true,
@@ -964,6 +1091,7 @@ local function playFlashbackMemory(g, cue, task, st)
     resetCutsceneVisuals(game, nil, {
       anchors = { "Transition" },
       ownedSet = t and t.cleanupOwnedSet or {},
+      alreadyDestroyed = t and t.cleanupDestroyedIds or {},
       stopSpeech = true,
       altHide = true,
       colorGradeOff = true,
