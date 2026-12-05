@@ -78,6 +78,7 @@ function CutscenePlay.new()
     active = nil,
     pendingCleanup = nil,
     tasks = setmetatable({}, { __mode = "k" }),
+    hubOuterCos = setmetatable({}, { __mode = "k" }),
     handled = {},
     handledOrder = {},
     hubPlayedLoads = {},
@@ -1229,6 +1230,83 @@ local function retireStaleDoneWaiters(g, ev)
   end
 end
 
+local function extractEntryCo(entry)
+  if type(entry) == "thread" then return entry end
+  if type(entry) == "table" then
+    local co = entry.Thread or entry.thread or entry.co
+    if type(co) == "thread" then return co end
+  end
+  return nil
+end
+
+local function pruneThreadListForCos(list, staleCos)
+  if type(list) ~= "table" or type(staleCos) ~= "table" then return end
+  local isArray = (#list > 0)
+  if isArray then
+    for i = #list, 1, -1 do
+      local co = extractEntryCo(list[i])
+      if co and staleCos[co] then
+        table.remove(list, i)
+      end
+    end
+  end
+  for k, entry in pairs(list) do
+    if not (isArray and type(k) == "number" and k >= 1 and k <= #list and math.floor(k) == k) then
+      local co = (type(k) == "thread" and k) or extractEntryCo(entry)
+      if co and staleCos[co] then
+        list[k] = nil
+      end
+    end
+  end
+end
+
+-- D136 S1 / R18-1: surgically prune ONLY stale earlier-load StartDeathLoop outer
+-- coroutines from `_eventListeners` (covering "ReattachCameraOnInput", private
+-- "H2TRetailHubDone:*", etc.), `_threads`, `_workingThreads`, and UiHelper's wait
+-- tracking, preserving 100% of independent external listeners and current-load waiters.
+local function pruneEventListenersForCos(g, staleCos)
+  if type(g) ~= "table" or type(staleCos) ~= "table" or next(staleCos) == nil then return end
+  if type(g._eventListeners) == "table" then
+    local evs = {}
+    for ev in pairs(g._eventListeners) do evs[#evs + 1] = ev end
+    for _, ev in ipairs(evs) do
+      local bucket = g._eventListeners[ev]
+      if type(bucket) == "table" then
+        local removed = false
+        local isArray = (#bucket > 0)
+        if isArray then
+          for i = #bucket, 1, -1 do
+            local co = extractEntryCo(bucket[i])
+            if co and staleCos[co] then
+              table.remove(bucket, i)
+              removed = true
+            end
+          end
+        end
+        for k, entry in pairs(bucket) do
+          if not (isArray and type(k) == "number" and k >= 1 and k <= #bucket and math.floor(k) == k) then
+            local co = (type(k) == "thread" and k) or extractEntryCo(entry)
+            if co and staleCos[co] then
+              bucket[k] = nil
+              removed = true
+            end
+          end
+        end
+        if removed then
+          if next(bucket) == nil then
+            g._eventListeners[ev] = nil
+          end
+          if type(ev) == "string" and ev ~= "" then
+            UiHelper.retireEventWaitersForCos(g, ev, staleCos)
+          end
+        end
+      end
+    end
+  end
+  pruneThreadListForCos(g._threads, staleCos)
+  pruneThreadListForCos(g._workingThreads, staleCos)
+end
+
 local function notifyTaskDone(g, task)
   if type(task) ~= "table" or task._doneNotified then return end
   task._doneNotified = true
@@ -1354,14 +1432,17 @@ function CutscenePlay.cancel(st, g, reason)
   end
   if reason == "reset" then
     st.handled, st.handledOrder, st.hubPlayedLoads = {}, {}, {}
+    st.hubOuterCos = setmetatable({}, { __mode = "k" })
   end
   return did
 end
 
--- D136 S1 / R16-2 + R17-2: evicts any stale st.active task whose localLoad no
--- longer matches currentMapLoad(g) ("map_load", suppressing stale outer wake)
--- or whose same-load inner coroutine died ("dead_coro", waking same-load outer),
--- and clears stale pendingHubCut.
+-- D136 S1 / R16-2 + R17-2 + R18-1: evicts any stale st.active task whose localLoad
+-- no longer matches currentMapLoad(g) ("map_load", suppressing stale outer wake) or
+-- whose same-load inner coroutine died ("dead_coro", waking same-load outer), clears
+-- stale pendingHubCut, and surgically prunes any earlier-load StartDeathLoop outer
+-- coroutines left suspended in `_eventListeners` (e.g. "ReattachCameraOnInput") /
+-- `_threads` / `_workingThreads` without touching independent listeners.
 local function reconcileActiveLoad(st, g, curLoad)
   if type(st) ~= "table" then return end
   if curLoad == nil and type(g) == "table" then curLoad = currentMapLoad(g) end
@@ -1378,6 +1459,24 @@ local function reconcileActiveLoad(st, g, curLoad)
   if type(st.pendingHubCut) == "table" and st.pendingHubCut.localLoad ~= nil and curLoad ~= nil
     and st.pendingHubCut.localLoad ~= curLoad then
     clearPendingHubCut(st)
+  end
+  if type(st.hubOuterCos) == "table" then
+    local runningCo = coroutine.running()
+    local staleOuterCos = nil
+    for co, rec in pairs(st.hubOuterCos) do
+      local isDead = (type(co) ~= "thread") or (coroutine.status(co) == "dead")
+      local isStaleLoad = (curLoad ~= nil and type(rec) == "table" and rec.load ~= nil and rec.load ~= curLoad)
+      if isDead or isStaleLoad then
+        if type(co) == "thread" and co ~= runningCo then
+          staleOuterCos = staleOuterCos or {}
+          staleOuterCos[co] = true
+        end
+        st.hubOuterCos[co] = nil
+      end
+    end
+    if staleOuterCos then
+      pruneEventListenersForCos(g, staleOuterCos)
+    end
   end
 end
 
@@ -1518,6 +1617,17 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
   if not st or type(g) ~= "table" then return nextFn(...) end
   local localLoad = currentMapLoad(g)
   reconcileActiveLoad(st, g, localLoad)
+  -- D136 S1 / R18-1: double-insurance outer coroutine tracking before any early
+  -- return, in case the caller bypassed g.StartDeathLoop and called the presentation
+  -- directly. Preserves managed=true if g.StartDeathLoop already registered this load.
+  local entryOuterCo = coroutine.running()
+  if entryOuterCo ~= nil then
+    st.hubOuterCos = st.hubOuterCos or setmetatable({}, { __mode = "k" })
+    local curRec = st.hubOuterCos[entryOuterCo]
+    if not (type(curRec) == "table" and curRec.load == localLoad) then
+      st.hubOuterCos[entryOuterCo] = { load = localLoad, managed = false }
+    end
+  end
   local activeTask = st.active
   if activeTask and isTaskInnerAlive(activeTask) and isHubOp(activeTask.op) and activeTask.op == op
     and (activeTask.localLoad == nil or localLoad == nil or activeTask.localLoad == localLoad) then
@@ -1806,13 +1916,48 @@ function CutscenePlay.attach(gateState, g, st)
     { "KillNonPersistentThreads", function(nextFn, ...)
       local res = table.pack(nextFn(...))
       if not taskOf() then
-        -- D136 S1 / R16-2: retail LoadMap (Main.lua:553-569) kills all non-persistent
+        -- D136 S1 / R16-2 + R18-1: retail LoadMap (Main.lua:553-569) kills all non-persistent
         -- coroutines & event listeners; immediately evict any active cutscene task
-        -- so a zombie st.active can never block the next map load's StartDeathLoop or cut!
+        -- and clear tracked Hub outer coroutines so nothing stale survives across map loads!
         if st.active then
           CutscenePlay.cancel(st, g, "map_load")
         end
         clearPendingHubCut(st)
+        st.hubOuterCos = setmetatable({}, { __mode = "k" })
+      end
+      return table.unpack(res, 1, res.n)
+    end },
+    { "StartDeathLoop", function(nextFn, ...)
+      if taskOf() then return nextFn(...) end
+      -- D136 S1 / R18-1: transparent passthrough (no pcall boundary) to track
+      -- StartDeathLoop's outer coroutine per MapLoads and unregister immediately
+      -- on return so Main.lua:_coroutinePool reuse never triggers false pruning.
+      local outerCo = coroutine.running()
+      local loadAtStart = currentMapLoad(g)
+      reconcileActiveLoad(st, g, loadAtStart)
+      local rec = nil
+      if outerCo ~= nil then
+        st.hubOuterCos = st.hubOuterCos or setmetatable({}, { __mode = "k" })
+        rec = { load = loadAtStart, managed = true }
+        st.hubOuterCos[outerCo] = rec
+      end
+      local res = table.pack(nextFn(...))
+      if outerCo ~= nil and st.hubOuterCos and st.hubOuterCos[outerCo] == rec then
+        st.hubOuterCos[outerCo] = nil
+      end
+      return table.unpack(res, 1, res.n)
+    end },
+    { "ToggleCombatControl", function(nextFn, controls, flag, name, ...)
+      local res = table.pack(nextFn(controls, flag, name, ...))
+      if not taskOf() and flag == true and name == "DeathLoopStart" then
+        local outerCo = coroutine.running()
+        local curRec = outerCo ~= nil and st.hubOuterCos and st.hubOuterCos[outerCo] or nil
+        if type(curRec) == "table" and curRec.managed == false then
+          local curLoad = currentMapLoad(g)
+          if curRec.load == nil or curLoad == nil or curRec.load == curLoad then
+            st.hubOuterCos[outerCo] = nil
+          end
+        end
       end
       return table.unpack(res, 1, res.n)
     end },

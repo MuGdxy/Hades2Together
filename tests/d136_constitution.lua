@@ -4446,6 +4446,389 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
         Gate.uninstall(gateR172, gR172)
       end
     end
+
+    -- (ad) Round 19 R18-1: Load 42 outer StartDeathLoop ALREADY left onRetailHubPresentation
+    -- and is suspended on retail waitUntil("ReattachCameraOnInput") when MapLoads advances
+    -- 42 -> 43 WITHOUT KillNonPersistentThreads!
+    --   (1) 2 ops x 3 load-42 prior paths (local_done / auth_done / auth_skipped)
+    --       x 2 load-43 orders (retail_first / cue_first) x 2 load-43 endings (complete / skip) = 24 cases:
+    --       reconcileActiveLoad MUST surgically prune ONLY stale load-42 outer co from
+    --       _eventListeners["ReattachCameraOnInput"] (preserving independent external listener
+    --       extWoke!), so input during active cut 56 NEVER wakes oldOuter42 or unlocks
+    --       load-43 Rush.DeathLoopStart; after cut 56 ends/skips, real input unlocks cleanly.
+    --   (2) Direct-bypass fallback (managed=false) without g.StartDeathLoop also prunes stale
+    --       load-42 outer co while preserving extWoke.
+    --   (3) Main.lua _coroutinePool reuse: after load-42 StartDeathLoop returns cleanly on input,
+    --       the EXACT same coroutine object reused for an independent ReattachCameraOnInput
+    --       listener across MapLoads=43 is NEVER falsely pruned!
+    for _, spec in ipairs({
+      { op = "hub_respawn", fn = "StartDeathLoopPresentation", kind = "HubRespawn" },
+      { op = "hub_post_credits", fn = "HubPostCreditsStartPresentation", kind = "HubPostCredits" },
+    }) do
+      for _, prior42 in ipairs({ "local_done", "auth_done", "auth_skipped" }) do
+        for _, order43 in ipairs({ "retail_first", "cue_first" }) do
+          for _, end43 in ipairs({ "complete", "skip" }) do
+            local tag = ("R18-1 (%s/%s/%s/%s)"):format(spec.op, prior42, order43, end43)
+            local auth = Cutscene.new()
+            auth.serial = 54 -- next Cutscene.start yields 55, then 56
+            local now = 50.0
+            local combatLocks = { Rush = {}, Attack2 = { OtherLock = true } }
+            local rushEnables = 0
+            local doneReportsFor = {}
+            local oldWaitingInput, oldReturned = false, false
+            local newWaitingInput, newReturned = false, false
+
+            local gR181 = {
+              _threads = {},
+              _workingThreads = {},
+              _eventListeners = {},
+              CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+              CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+              HubRoomData = {
+                Hub_Main = {
+                  OnLoadEvents = {
+                    { FunctionName = "StartDeathLoop", Args = { PresentationFunctionName = "HubPostCreditsStartPresentation", PresentationFunctionArgs = {} } },
+                  },
+                },
+              },
+              SessionState = { MapLoads = 42 },
+              AudioState = {},
+              ScreenAnchors = {},
+            }
+            gR181.thread = function(fn, ...)
+              local co = coroutine.create(fn)
+              assert(coroutine.resume(co, ...))
+              return co
+            end
+            gR181.wait = function(dur, wtag)
+              gR181._threads[#gR181._threads + 1] = { thread = assert(coroutine.running()), tag = wtag or "Untagged" }
+              coroutine.yield()
+            end
+            gR181.waitUnmodified = gR181.wait
+            gR181.waitUntil = function(ev, wtag)
+              local list = gR181._eventListeners[ev]
+              if not list then list = {}; gR181._eventListeners[ev] = list end
+              list[#list + 1] = { Event = ev, Thread = assert(coroutine.running()), Tag = wtag or "Untagged" }
+              coroutine.yield()
+            end
+            gR181.killTaggedThreads = function(wtag)
+              for i = #gR181._threads, 1, -1 do
+                if gR181._threads[i].tag == wtag then table.remove(gR181._threads, i) end
+              end
+            end
+            gR181.killWaitUntilThreads = function(ev) gR181._eventListeners[ev] = nil end
+            gR181.notifyExistingWaiters = function(ev)
+              local list = gR181._eventListeners[ev]
+              gR181._eventListeners[ev] = nil
+              for _, entry in ipairs(list or {}) do
+                if coroutine.status(entry.Thread) == "suspended" then
+                  assert(coroutine.resume(entry.Thread))
+                end
+              end
+            end
+            gR181.ToggleCombatControl = function(controls, on, name)
+              for _, c in ipairs(controls or {}) do
+                combatLocks[c] = combatLocks[c] or {}
+                if on then
+                  combatLocks[c][name] = nil
+                  if c == "Rush" and name == "DeathLoopStart" then
+                    rushEnables = rushEnables + 1
+                  end
+                else
+                  combatLocks[c][name] = true
+                end
+              end
+            end
+            gR181.StartDeathLoop = function(_source, args)
+              gR181.ToggleCombatControl({ "Rush" }, false, "DeathLoopStart")
+              gR181[args.PresentationFunctionName](gR181.CurrentRun, args.PresentationFunctionArgs or {})
+              if args._onWaitInput then args._onWaitInput() end
+              gR181.waitUntil("ReattachCameraOnInput")
+              gR181.ToggleCombatControl({ "Rush" }, true, "DeathLoopStart")
+              if args._onReturn then args._onReturn() end
+            end
+            gR181.IdExists = function() return false end
+            for _, noopFn in ipairs({ "SetCameraClamp", "FadeIn", "AdjustColorGrading",
+              "AdjustFullscreenBloom", "SetColor", "SetAlpha", "SetAnimation", "PanCamera", "LockCamera" }) do
+              gR181[noopFn] = function() end
+            end
+            local body = function() gR181.wait(0.2) end
+            gR181.StartDeathLoopPresentation = body
+            gR181.HubPostCreditsStartPresentation = body
+
+            local sendCut = function(id, op)
+              if op == "done" then doneReportsFor[id] = (doneReportsFor[id] or 0) + 1 end
+              if auth.active and auth.id == id then Cutscene.report(auth, 1, op, now) end
+            end
+
+            local gateR181 = Gate.new()
+            Gate.install(gateR181, gR181, "load")
+            Gate.setMode(gateR181, gR181, "local")
+            local cpR181 = CutscenePlay.new()
+            CutscenePlay.attach(gateR181, gR181, cpR181)
+
+            -- 1. Load 42: StartDeathLoop finishes presentation via prior42 and parks on ReattachCameraOnInput.
+            local id55 = Cutscene.start(auth, spec.kind, { 1, 2 }, now, 60, 101, { op = spec.op, load = 42, allowSkip = true })
+            eq(id55, 55, tag .. ": id55")
+            gR181.thread(gR181.StartDeathLoop, nil, {
+              PresentationFunctionName = spec.fn,
+              _onWaitInput = function() oldWaitingInput = true end,
+              _onReturn = function() oldReturned = true end,
+            })
+            CutscenePlay.update(cpR181, gR181, Cutscene.wire(auth, now), 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+            if prior42 == "local_done" then
+              local item42 = table.remove(gR181._threads, 1)
+              assert(item42 and coroutine.resume(item42.thread))
+            elseif prior42 == "auth_done" then
+              Cutscene.report(auth, 1, "done", now)
+              CutscenePlay.update(cpR181, gR181, Cutscene.wire(auth, now), 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+            else
+              Cutscene.report(auth, 1, "skip", now)
+              CutscenePlay.update(cpR181, gR181, Cutscene.wire(auth, now), 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+            end
+            Cutscene.report(auth, 2, "done", now)
+            eq(oldWaitingInput, true, tag .. ": old load-42 outer parked on ReattachCameraOnInput")
+            eq(oldReturned, false, tag .. ": old load-42 outer has not returned yet")
+
+            -- 2. Register an independent external listener on ReattachCameraOnInput, reset lock table,
+            --    and advance MapLoads 42 -> 43 WITHOUT calling KillNonPersistentThreads!
+            local extWoke = false
+            gR181.thread(function()
+              gR181.waitUntil("ReattachCameraOnInput")
+              extWoke = true
+            end)
+            combatLocks = { Rush = {}, Attack2 = { OtherLock = true } }
+            rushEnables = 0
+            gR181.SessionState.MapLoads = 43
+            now = 51.0
+            local id56 = Cutscene.start(auth, spec.kind, { 1, 2 }, now, 60, 102, { op = spec.op, load = 43, allowSkip = true })
+            eq(id56, 56, tag .. ": id56")
+
+            local function launchNewOuter43()
+              gR181.thread(gR181.StartDeathLoop, nil, {
+                PresentationFunctionName = spec.fn,
+                _onWaitInput = function() newWaitingInput = true end,
+                _onReturn = function() newReturned = true end,
+              })
+            end
+            if order43 == "retail_first" then
+              launchNewOuter43()
+              CutscenePlay.update(cpR181, gR181, Cutscene.wire(auth, now), 1, sendCut, 102, { localMode = true, hubMode = "local", loading = false })
+            else
+              CutscenePlay.update(cpR181, gR181, Cutscene.wire(auth, now), 1, sendCut, 102, { localMode = true, hubMode = "local", loading = false })
+              launchNewOuter43()
+            end
+
+            -- 3. While cut 56 is STILL active on load 43, fire real ReattachCameraOnInput!
+            --    Old load-42 outer MUST be pruned; independent extWoke MUST wake; Rush.DeathLoopStart MUST stay locked!
+            gR181.notifyExistingWaiters("ReattachCameraOnInput")
+            eq(oldReturned, false, tag .. ": oldReturned stays false during active cut 56")
+            eq(newReturned, false, tag .. ": newReturned stays false during active cut 56")
+            eq(rushEnables, 0, tag .. ": rushEnables == 0 during active cut 56")
+            eq(combatLocks.Rush.DeathLoopStart, true, tag .. ": Rush.DeathLoopStart stays locked during cut 56")
+            eq(combatLocks.Attack2.OtherLock, true, tag .. ": Attack2.OtherLock preserved")
+            eq(extWoke, true, tag .. ": independent external ReattachCameraOnInput listener woke untouched")
+
+            -- 4. Finish or skip cut 56 -> new outer wakes -> real input unlocks Rush.DeathLoopStart cleanly!
+            if end43 == "complete" then
+              local item43 = table.remove(gR181._threads, 1)
+              assert(item43 and coroutine.resume(item43.thread))
+              eq(doneReportsFor[56], 1, tag .. ": cut 56 reported done once")
+            else
+              Cutscene.report(auth, 1, "skip", now + 0.5)
+              CutscenePlay.update(cpR181, gR181, Cutscene.wire(auth, now + 0.5), 1, sendCut, 102, { localMode = true, hubMode = "local", loading = false })
+            end
+            eq(newWaitingInput, true, tag .. ": load-43 outer parked on ReattachCameraOnInput after cut 56")
+            eq(rushEnables, 0, tag .. ": Rush.DeathLoopStart remains locked until real input")
+            eq(combatLocks.Rush.DeathLoopStart, true)
+            gR181.notifyExistingWaiters("ReattachCameraOnInput")
+            eq(newReturned, true, tag .. ": load-43 outer returned on real input")
+            eq(rushEnables, 1, tag .. ": rushEnables == 1 after real input")
+            eq(combatLocks.Rush.DeathLoopStart, nil, tag .. ": Rush.DeathLoopStart unlocked cleanly")
+            eq(combatLocks.Attack2.OtherLock, true, tag .. ": Attack2.OtherLock still intact")
+            eq(oldReturned, false, tag .. ": stale load-42 outer still never ran")
+            Cutscene.report(auth, 2, "done", now + 1)
+            eq(auth.active, false)
+            eq(auth.reason, "all_done", tag .. ": authority reached all_done")
+            Gate.uninstall(gateR181, gR181)
+          end
+        end
+      end
+    end
+
+    -- (ad-2) Round 19 R18-1 direct-bypass (managed=false) + Main.lua _coroutinePool reuse:
+    --   (i) Caller invokes StartDeathLoopPresentation directly (bypassing g.StartDeathLoop):
+    --       stale load-42 outer waiting on ReattachCameraOnInput is STILL pruned across MapLoads 42 -> 43
+    --       while preserving independent extWoke.
+    --   (ii) Main.lua _coroutinePool reuse (both managed via StartDeathLoop AND unmanaged via
+    --        direct presentation + ToggleCombatControl unlock): once load-42 outer receives input
+    --        and returns to _coroutinePool, the EXACT same coroutine object reused for an independent
+    --        ReattachCameraOnInput listener across MapLoads=43 is NEVER falsely pruned!
+    for _, mode in ipairs({ "managed_StartDeathLoop", "unmanaged_direct_bypass" }) do
+      local pool = {}
+      local combatLocks = { Rush = {}, Attack2 = { OtherLock = true } }
+      local rushEnables = 0
+      local gPool18 = {
+        _threads = {},
+        _workingThreads = {},
+        _eventListeners = {},
+        CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+        CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+        HubRoomData = { Hub_Main = { OnLoadEvents = {} } },
+        SessionState = { MapLoads = 42 },
+        AudioState = {},
+        ScreenAnchors = {},
+      }
+      gPool18.thread = function(fn, ...)
+        local co = table.remove(pool)
+        if not co then
+          -- Exact Main.lua:20-27 pooled coroutineRunner loop!
+          co = coroutine.create(function(f, a1, a2, a3)
+            while true do
+              f(a1, a2, a3)
+              f, a1, a2, a3 = coroutine.yield("task done")
+            end
+          end)
+        end
+        local okR, info = coroutine.resume(co, fn, ...)
+        assert(okR, info)
+        if info == "task done" then pool[#pool + 1] = co end
+        return co
+      end
+      gPool18.wait = function(dur, wtag)
+        gPool18._threads[#gPool18._threads + 1] = { thread = assert(coroutine.running()), tag = wtag or "Untagged" }
+        coroutine.yield()
+      end
+      gPool18.waitUnmodified = gPool18.wait
+      gPool18.waitUntil = function(ev, wtag)
+        local list = gPool18._eventListeners[ev]
+        if not list then list = {}; gPool18._eventListeners[ev] = list end
+        list[#list + 1] = { Event = ev, Thread = assert(coroutine.running()), Tag = wtag or "Untagged" }
+        coroutine.yield()
+      end
+      gPool18.killTaggedThreads = function(wtag)
+        for i = #gPool18._threads, 1, -1 do
+          if gPool18._threads[i].tag == wtag then table.remove(gPool18._threads, i) end
+        end
+      end
+      gPool18.killWaitUntilThreads = function(ev) gPool18._eventListeners[ev] = nil end
+      gPool18.notifyExistingWaiters = function(ev)
+        local list = gPool18._eventListeners[ev]
+        gPool18._eventListeners[ev] = nil
+        for _, entry in ipairs(list or {}) do
+          if coroutine.status(entry.Thread) == "suspended" then
+            local okR, info = coroutine.resume(entry.Thread)
+            assert(okR, info)
+            if info == "task done" then pool[#pool + 1] = entry.Thread end
+          end
+        end
+      end
+      gPool18.ToggleCombatControl = function(controls, on, name)
+        for _, c in ipairs(controls or {}) do
+          combatLocks[c] = combatLocks[c] or {}
+          if on then
+            combatLocks[c][name] = nil
+            if c == "Rush" and name == "DeathLoopStart" then rushEnables = rushEnables + 1 end
+          else
+            combatLocks[c][name] = true
+          end
+        end
+      end
+      gPool18.StartDeathLoop = function(_source, args)
+        gPool18.ToggleCombatControl({ "Rush" }, false, "DeathLoopStart")
+        gPool18.StartDeathLoopPresentation(gPool18.CurrentRun, {})
+        gPool18.waitUntil("ReattachCameraOnInput")
+        gPool18.ToggleCombatControl({ "Rush" }, true, "DeathLoopStart")
+        if args and args._onReturn then args._onReturn() end
+      end
+      gPool18.IdExists = function() return false end
+      for _, noopFn in ipairs({ "SetCameraClamp", "FadeIn", "AdjustColorGrading",
+        "AdjustFullscreenBloom", "SetColor", "SetAlpha", "SetAnimation", "PanCamera", "LockCamera" }) do
+        gPool18[noopFn] = function() end
+      end
+      gPool18.StartDeathLoopPresentation = function() end -- immediate presentation finish
+      gPool18.HubPostCreditsStartPresentation = function() end
+
+      local gateP = Gate.new()
+      Gate.install(gateP, gPool18, "load")
+      Gate.setMode(gateP, gPool18, "local")
+      local cpP = CutscenePlay.new()
+      CutscenePlay.attach(gateP, gPool18, cpP)
+
+      -- Part A: Load-42 outer completes normally on input and returns co1 to _coroutinePool!
+      local firstReturned = false
+      local co1
+      if mode == "managed_StartDeathLoop" then
+        co1 = gPool18.thread(gPool18.StartDeathLoop, nil, { _onReturn = function() firstReturned = true end })
+      else
+        co1 = gPool18.thread(function()
+          gPool18.ToggleCombatControl({ "Rush" }, false, "DeathLoopStart")
+          gPool18.StartDeathLoopPresentation(gPool18.CurrentRun, {})
+          gPool18.waitUntil("ReattachCameraOnInput")
+          gPool18.ToggleCombatControl({ "Rush" }, true, "DeathLoopStart")
+          firstReturned = true
+        end)
+      end
+      eq(firstReturned, false)
+      gPool18.notifyExistingWaiters("ReattachCameraOnInput")
+      eq(firstReturned, true, "R18-1 pool (" .. mode .. "): load-42 outer finished on input")
+      eq(rushEnables, 1)
+      eq(combatLocks.Rush.DeathLoopStart, nil)
+
+      -- Part B: Exact same pooled coroutine co1 is reused for an INDEPENDENT listener on ReattachCameraOnInput!
+      -- Pick the exact pooled co1 back from pool (drain any inner coroutine returned earlier if needed).
+      local reusedExtWoke = false
+      local reusedCo = nil
+      -- Find co1 at top of pool by putting it on top if inner presentation coroutine was also pooled:
+      for i = #pool, 1, -1 do
+        if pool[i] == co1 then
+          table.remove(pool, i)
+          pool[#pool + 1] = co1
+          break
+        end
+      end
+      reusedCo = gPool18.thread(function()
+        gPool18.waitUntil("ReattachCameraOnInput")
+        reusedExtWoke = true
+      end)
+      eq(reusedCo, co1, "R18-1 pool (" .. mode .. "): exact same coroutine object reused from _coroutinePool")
+
+      -- Advance MapLoads -> 43 and trigger reconcileActiveLoad via CutscenePlay.update!
+      gPool18.SessionState.MapLoads = 43
+      CutscenePlay.update(cpP, gPool18, nil, 1, nil, 102, { localMode = true, hubMode = "local", loading = false })
+
+      -- Fire input on load 43 -> reused independent listener MUST wake untouched!
+      gPool18.notifyExistingWaiters("ReattachCameraOnInput")
+      eq(reusedExtWoke, true, "R18-1 pool (" .. mode .. "): reused independent listener NOT falsely pruned across MapLoads=43")
+
+      -- Part C (unmanaged direct bypass stale prune check): on load 43, direct presentation parks on
+      -- ReattachCameraOnInput WITHOUT receiving input; advancing MapLoads -> 44 prunes it while keeping extWoke!
+      if mode == "unmanaged_direct_bypass" then
+        local staleBypassReturned = false
+        local ext44Woke = false
+        gPool18.thread(function()
+          gPool18.ToggleCombatControl({ "Rush" }, false, "DeathLoopStart")
+          gPool18.StartDeathLoopPresentation(gPool18.CurrentRun, {})
+          gPool18.waitUntil("ReattachCameraOnInput")
+          gPool18.ToggleCombatControl({ "Rush" }, true, "DeathLoopStart")
+          staleBypassReturned = true
+        end)
+        gPool18.thread(function()
+          gPool18.waitUntil("ReattachCameraOnInput")
+          ext44Woke = true
+        end)
+        combatLocks = { Rush = { DeathLoopStart = true }, Attack2 = { OtherLock = true } }
+        rushEnables = 0
+        gPool18.SessionState.MapLoads = 44
+        CutscenePlay.update(cpP, gPool18, nil, 1, nil, 103, { localMode = true, hubMode = "local", loading = false })
+        gPool18.notifyExistingWaiters("ReattachCameraOnInput")
+        eq(staleBypassReturned, false, "R18-1 unmanaged bypass: stale load-43 outer pruned on MapLoads=44")
+        eq(rushEnables, 0, "R18-1 unmanaged bypass: Rush.DeathLoopStart NOT prematurely unlocked")
+        eq(combatLocks.Rush.DeathLoopStart, true)
+        eq(ext44Woke, true, "R18-1 unmanaged bypass: independent listener preserved")
+      end
+      Gate.uninstall(gateP, gPool18)
+    end
   end
 
   -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.
