@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import queue
 import struct
 import sys
 import tempfile
@@ -876,7 +878,14 @@ class TestAgentBridgeCli(unittest.TestCase):
                     pad_buttons[0] = voice_io.XINPUT_BUTTONS["R3"]
                     _wait_cues(cue_noasr, 1)
                     self.assertEqual(cue_noasr.played[0].meta.get("cue"), "error")
-                    self.assertIn("语音识别模型未就绪", (prof / "player-thought.txt").read_text(encoding="utf-8"))
+                    deadline_noasr = time.monotonic() + 1.5
+                    thought_noasr = ""
+                    while time.monotonic() < deadline_noasr:
+                        thought_noasr = (prof / "player-thought.txt").read_text(encoding="utf-8")
+                        if "语音识别模型未就绪" in thought_noasr:
+                            break
+                        time.sleep(0.01)
+                    self.assertIn("语音识别模型未就绪", thought_noasr)
                     self.assertTrue(
                         any("but voice input unavailable (asr_unavailable)" in e["msg"] for e in runner_noasr.stats["timeline"])
                     )
@@ -1245,6 +1254,327 @@ class TestAgentBridgeCli(unittest.TestCase):
                 human_rx.close()
                 tx_rec.close()
                 voice_out.close()
+
+    def test_streaming_thought_extractor_and_early_tts_dispatch(self) -> None:
+        # 1. Default --voice-tts is "edge" unless overridden by env/CLI
+        saved_tts_env = os.environ.pop("H2T_VOICE_TTS", None)
+        try:
+            args_def = dual.build_arg_parser().parse_args([])
+            self.assertEqual(args_def.voice_tts, "edge")
+        finally:
+            if saved_tts_env is not None:
+                os.environ["H2T_VOICE_TTS"] = saved_tts_env
+
+        # 2. StreamingThoughtExtractor handles fences, nested decoys, split escapes, and unicode escapes
+        ext = dual.StreamingThoughtExtractor()
+        chunks = [
+            '```json\n{"meta": {"thought": "decoy"}, ',
+            '"thought": "左边\\"快',
+            '闪\\"\\n\\u4f6',
+            '0好", "combatTactic": ',
+            '{"stance": "dodge_first"}}```',
+        ]
+        results = [ext.feed(c) for c in chunks]
+        self.assertEqual(results[0], None)
+        self.assertEqual(results[1], None)
+        self.assertEqual(results[2], None)
+        self.assertEqual(results[3], '左边"快闪"\n你好')
+        self.assertEqual(results[4], None)
+
+        # 3. End-to-end SlowBrain chunk streaming triggers TTS & PartyVoiceBus BEFORE ask_json returns, without duplication
+        after_thought_gate = threading.Event()
+
+        class _StreamingSlowBrain:
+            model_id = "gemini-4-neon-low"
+            steer_mode = "session/cancel+preempt"
+
+            def steer_or_cancel(self, new_priority: int, steer_text: str | None = None) -> dict[str, Any]:
+                return {"preempted": False, "mode": self.steer_mode}
+
+            def ask_json(
+                self,
+                prompt: str,
+                image_path: Any = None,
+                priority: int = 0,
+                model_id: str | None = None,
+                on_text_chunk: Any = None,
+            ) -> dict[str, Any]:
+                if on_text_chunk is not None:
+                    on_text_chunk('{"thought": "小心左边')
+                    on_text_chunk('法阵", ')
+                after_thought_gate.wait(timeout=2.0)
+                if on_text_chunk is not None:
+                    on_text_chunk('"combatTactic": {"stance": "dodge_first"}}')
+                return {
+                    "ok": True,
+                    "data": {
+                        "thought": "小心左边法阵",
+                        "thoughtStance": "dodge_first",
+                        "combatTactic": {"stance": "dodge_first"},
+                    },
+                    "latencyMs": 120.0,
+                    "model": model_id or self.model_id,
+                }
+
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "AgentBridge"
+            prof.mkdir(parents=True, exist_ok=True)
+            obs = {
+                "schema": 1,
+                "connection": "joined",
+                "seat": 2,
+                "tick": 1,
+                "room": {"name": "F_Combat01", "inst": 1, "encounterActive": True},
+                "hero": {"seat": 2, "x": 100.0, "y": 100.0, "hp": 50, "maxHp": 50, "alive": True},
+                "enemies": [{"id": 1, "x": 300.0, "y": 100.0, "hp": 50, "alive": True}],
+                "rewards": [],
+                "doors": [],
+                "modals": {},
+            }
+            (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
+
+            client = cli.PlayerSeatClient(seat=2, profile_dir=prof, state_dir=Path(td) / "state")
+            hub = pvb.InMemoryPartyHub()
+            tx_agent = hub.connect("agent-s2")
+            rx_peer = hub.connect("peer-s1")
+            peer_bus = pvb.PartyVoiceBus(rx_peer, playback=pvb.PlaybackPolicy(mode="off"))
+
+            mock_tts = voice_io.MockTTSBackend(duration_sec=0.01)
+            null_player = voice_io.NullAudioPlayer()
+            vout = voice_io.VoiceOutput(backend=mock_tts, player=null_player, auto_start=True)
+            stop_ev = threading.Event()
+
+            runner = dual.DualBrainRunner(
+                client=client,
+                fast_brain=_MockFastBrain(),
+                slow_brain=_StreamingSlowBrain(),
+                goal="duration",
+                max_seconds=0.0,
+                wait_observe_sec=2.0,
+                greet_delay_sec=0.0,
+                enable_voice=False,
+                party_transport=tx_agent,
+                voice_output=vout,
+                voice_playback="agents_only",
+                external_stop=stop_ev,
+            )
+
+            t_run = threading.Thread(target=runner.run, daemon=True)
+            t_run.start()
+            try:
+                deadline = time.monotonic() + 3.0
+                while len(mock_tts.calls) < 1 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(len(mock_tts.calls), 1, "TTS must trigger from early stream BEFORE ask_json finishes")
+                self.assertEqual(mock_tts.calls[0][0], "小心左边法阵")
+                self.assertTrue(any(m.text == "小心左边法阵" for m in peer_bus.history))
+
+                after_thought_gate.set()
+                deadline_ok = time.monotonic() + 2.0
+                while runner.stats["slowOk"] < 1 and time.monotonic() < deadline_ok:
+                    time.sleep(0.01)
+                self.assertEqual(runner.stats["slowOk"], 1)
+                self.assertEqual(len(mock_tts.calls), 1, "completed turn with identical thought must NOT replay TTS")
+                self.assertEqual(sum(1 for m in peer_bus.history if m.text == "小心左边法阵"), 1)
+                self.assertEqual(runner.bb.read_plan().get("combatTactic", {}).get("stance"), "dodge_first")
+            finally:
+                after_thought_gate.set()
+                stop_ev.set()
+                t_run.join(timeout=3.0)
+                rx_peer.close()
+                tx_agent.close()
+                vout.close()
+
+    def test_agy_brain_session_on_text_chunk_and_exception_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sess = agy_client.AgyBrainSession(model_id="gemini-4-neon-low", cwd=Path(td), timeout_sec=5.0)
+            out_q: queue.Queue[str | None] = queue.Queue()
+
+            class _FakeStdout:
+                def __iter__(self) -> "_FakeStdout":
+                    return self
+
+                def __next__(self) -> str:
+                    item = out_q.get(timeout=5.0)
+                    if item is None:
+                        raise StopIteration
+                    return item
+
+            class _FakeStdin:
+                def write(self, data: str) -> int:
+                    req = json.loads(data)
+                    if req.get("method") == "session/prompt":
+                        rid = req["id"]
+                        out_q.put(
+                            json.dumps(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "method": "session/update",
+                                    "params": {
+                                        "update": {
+                                            "sessionUpdate": "agent_message_chunk",
+                                            "content": {"type": "text", "text": '{"thought": "'},
+                                        }
+                                    },
+                                }
+                            )
+                            + "\n"
+                        )
+                        out_q.put(
+                            json.dumps(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "method": "session/update",
+                                    "params": {
+                                        "update": {
+                                            "sessionUpdate": "agent_message_chunk",
+                                            "content": {"type": "text", "text": '测试中"}'},
+                                        }
+                                    },
+                                }
+                            )
+                            + "\n"
+                        )
+                        out_q.put(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}}) + "\n")
+                    return len(data)
+
+                def flush(self) -> None:
+                    pass
+
+                def close(self) -> None:
+                    out_q.put(None)
+
+            fake_proc = types.SimpleNamespace(
+                stdout=_FakeStdout(),
+                stdin=_FakeStdin(),
+                poll=lambda: None,
+                terminate=lambda: out_q.put(None),
+                wait=lambda timeout=None: 0,
+                kill=lambda: out_q.put(None),
+            )
+            sess._proc = fake_proc  # type: ignore[assignment]
+            sess._session_id = "sess-1"
+            sess._current_model_id = sess.model_id
+            sess._reader_thread = threading.Thread(
+                target=sess._stdout_reader_loop, args=(fake_proc,), daemon=True
+            )
+            sess._reader_thread.start()
+
+            seen_chunks: list[str] = []
+
+            def _cb(c: str) -> None:
+                # Re-entering _state_lock proves callback executes outside lock (no deadlock)
+                with sess._state_lock:
+                    seen_chunks.append(c)
+                if len(seen_chunks) == 1:
+                    raise RuntimeError("callback failure must be isolated")
+
+            try:
+                res = sess.ask_json("ping", on_text_chunk=_cb)
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(res["data"]["thought"], "测试中")
+                self.assertEqual("".join(seen_chunks), '{"thought": "测试中"}')
+            finally:
+                out_q.put(None)
+                sess._close_process()
+
+    def test_duration_goal_hub_local_follows_human_to_prerun_and_companions(self) -> None:
+        ms = dual.MotorState()
+        prerun_door = {
+            "id": 391697,
+            "type": "PreRunExit",
+            "func": "DeathAreaSwitchRoom",
+            "targetMap": "Hub_PreRun",
+            "x": 500.0,
+            "y": 0.0,
+            "dx": 500.0,
+            "dy": 0.0,
+            "dist": 500.0,
+            "useX": 500.0,
+            "useY": 0.0,
+            "useDx": 500.0,
+            "useDy": 0.0,
+            "useDist": 500.0,
+            "interactable": True,
+        }
+        # 1. Human in Hub_PreRun while AI still in Hub_Main -> follow to Hub_PreRun door
+        view_main_follow = {
+            "seat": 2,
+            "room": {"name": "Hub_Main", "hubLocal": True},
+            "hero": {"seat": 2, "x": 0.0, "y": 0.0, "alive": True},
+            "allies": [{"seat": 1, "hubMap": "Hub_PreRun", "sameMap": False}],
+            "doors": [prerun_door],
+            "modals": {},
+        }
+        s_follow = dual.compute_motor_step(
+            view_main_follow, {}, {}, ms, now=1.0, navigate_hub=False, follow_human_hub=True
+        )
+        self.assertEqual(s_follow["type"], "pad")
+        self.assertEqual(s_follow["reason"], "hub_run_to_prerun")
+
+        # 2. Same map in Hub_PreRun (>260px) -> move gently toward human, never rush UseEscapeDoor
+        escape_door = {
+            "id": 420947,
+            "func": "UseEscapeDoor",
+            "startingBiome": "F",
+            "x": 900.0,
+            "y": 0.0,
+            "dx": 900.0,
+            "dy": 0.0,
+            "dist": 900.0,
+            "interactable": True,
+        }
+        view_same_far = {
+            "seat": 2,
+            "room": {"name": "Hub_PreRun", "hubLocal": True},
+            "hero": {"seat": 2, "x": 0.0, "y": 0.0, "alive": True},
+            "allies": [{"seat": 1, "hubMap": "Hub_PreRun", "sameMap": True, "x": 0.0, "y": 400.0, "dx": 0.0, "dy": 400.0, "dist": 400.0}],
+            "doors": [escape_door],
+            "modals": {},
+        }
+        s_comp = dual.compute_motor_step(
+            view_same_far, {}, {}, ms, now=2.0, navigate_hub=False, follow_human_hub=True
+        )
+        self.assertEqual(s_comp["type"], "pad")
+        self.assertEqual(s_comp["reason"], "hub_follow_ally")
+        self.assertGreater(s_comp["moveY"], 0.3)
+
+        # 3. Same map close (<=165px) -> stop beside teammate cleanly
+        view_same_near = {
+            "seat": 2,
+            "room": {"name": "Hub_PreRun", "hubLocal": True},
+            "hero": {"seat": 2, "x": 0.0, "y": 280.0, "alive": True},
+            "allies": [{"seat": 1, "hubMap": "Hub_PreRun", "sameMap": True, "x": 0.0, "y": 400.0, "dx": 0.0, "dy": 120.0, "dist": 120.0}],
+            "doors": [escape_door],
+            "modals": {},
+        }
+        s_idle = dual.compute_motor_step(
+            view_same_near, {}, {}, ms, now=3.0, navigate_hub=False, follow_human_hub=True
+        )
+        self.assertEqual(s_idle["type"], "stop")
+        self.assertEqual(s_idle["reason"], "hub_companion_idle")
+
+        # 4. AI in Hub_PreRun while human returned to Hub_Main -> wait idle, do NOT touch escape door
+        view_wait_main = {
+            "seat": 2,
+            "room": {"name": "Hub_PreRun", "hubLocal": True},
+            "hero": {"seat": 2, "x": 0.0, "y": 0.0, "alive": True},
+            "allies": [{"seat": 1, "hubMap": "Hub_Main", "sameMap": False}],
+            "doors": [escape_door],
+            "modals": {},
+        }
+        s_wait = dual.compute_motor_step(
+            view_wait_main, {}, {}, ms, now=4.0, navigate_hub=False, follow_human_hub=True
+        )
+        self.assertEqual(s_wait["type"], "stop")
+        self.assertEqual(s_wait["reason"], "hub_wait_human_in_main")
+
+        # 5. navigate_hub=True (--goal hub_to_first_combat_and_boon) preserves original EscapeDoor run
+        s_auto = dual.compute_motor_step(
+            view_wait_main, {}, {}, dual.MotorState(), now=5.0, navigate_hub=True, follow_human_hub=False
+        )
+        self.assertEqual(s_auto["type"], "pad")
+        self.assertEqual(s_auto["reason"], "hub_run_to_escape")
 
 
 if __name__ == "__main__":

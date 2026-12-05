@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -649,6 +652,132 @@ class TestInstalledEnginesSmoke(unittest.TestCase):
         self.assertGreater(len(audio.audio_bytes), 4000)
         self.assertGreater(audio.duration_sec, 0.2)
         self.assertEqual(audio.vram_peak_mb, 0.0)
+
+
+class TestStreamingTTSAndPlayback(unittest.TestCase):
+    def test_mp3_frame_scanner_boundary_detection(self) -> None:
+        # MPEG-2 Layer III, 24kHz (sr_idx=1), 48kbps (br_idx=6), pad=0 -> 144 bytes per frame
+        hdr = bytes([0xFF, 0xF3, 0x64, 0x00])
+        frame = hdr + (b"\x00" * 140)
+        self.assertEqual(voice_io._mp3_frame_length(frame, 0), 144)
+
+        id3 = b"ID3\x04\x00\x00\x00\x00\x00\x05hello"  # 10 + 5 = 15 bytes
+        stream_with_partial = id3 + (frame * 3) + frame[:60]
+        self.assertEqual(voice_io._scan_mp3_complete_end(stream_with_partial), 15 + 144 * 3)
+
+    def test_edge_tts_synthesize_stream_incremental_and_voice_output_interrupt(self) -> None:
+        # Part A: EdgeTTSBackend true incremental streaming decode when MP3 chunks trickle in
+        ff = shutil.which("ffmpeg")
+        if ff:
+            pcm_src = _make_pcm(440.0, 1200, 9000, sample_rate=24000)
+            proc = subprocess.run(
+                [
+                    ff,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    "24000",
+                    "-ac",
+                    "1",
+                    "-i",
+                    "pipe:0",
+                    "-ar",
+                    "24000",
+                    "-ac",
+                    "1",
+                    "-b:a",
+                    "48k",
+                    "-f",
+                    "mp3",
+                    "pipe:1",
+                ],
+                input=pcm_src,
+                capture_output=True,
+                check=True,
+            )
+            mp3_full = proc.stdout
+            edge = voice_io.EdgeTTSBackend(timeout_sec=5.0, stream_chunk_bytes=1800)
+            self.assertTrue(edge.supports_streaming())
+
+            gate_rest = threading.Event()
+
+            async def _fake_stream(text: str, profile: voice_io.VoiceProfile):
+                # Emit first ~2200 bytes immediately, then pause until caller verifies first PCM yielded
+                yield mp3_full[:2200]
+                while not gate_rest.is_set():
+                    await __import__("asyncio").sleep(0.01)
+                for off in range(2200, len(mp3_full), 1100):
+                    yield mp3_full[off : off + 1100]
+
+            edge._iter_mp3_chunks_async = _fake_stream  # type: ignore[method-assign]
+            prof = voice_io.VoiceProfile(seat=2, name="墨渊")
+            gen = edge.synthesize_stream("测试流式解码", prof)
+            first_pcm, first_sr, first_ch = next(gen)
+            self.assertGreater(len(first_pcm), 2000)
+            self.assertEqual(first_sr, 24000)
+            self.assertEqual(first_ch, 1)
+
+            gate_rest.set()
+            rest_pcm = b"".join(p for p, _, _ in gen)
+            self.assertGreater(len(rest_pcm), 10000)
+            total_samples = (len(first_pcm) + len(rest_pcm)) // 2
+            expected_arr, _, _ = voice_io._decode_mp3_sf_array(mp3_full)
+            self.assertEqual(total_samples, int(expected_arr.shape[0]))
+
+        # Part B: VoiceOutput streaming playback path records ttfa_sec & honors instant interrupt()
+        class _ChunkedStreamBackend(voice_io.TTSBackend):
+            name = "chunk_stream_mock"
+
+            def supports_streaming(self) -> bool:
+                return True
+
+            def synthesize(self, text: str, profile: voice_io.VoiceProfile) -> voice_io.SynthesizedAudio:
+                return voice_io.SynthesizedAudio(
+                    audio_bytes=_make_pcm(440.0, 200, 4000, sample_rate=24000),
+                    format="pcm16",
+                    sample_rate=24000,
+                    channels=1,
+                    duration_sec=0.2,
+                    backend=self.name,
+                )
+
+            def synthesize_stream(self, text: str, profile: voice_io.VoiceProfile, cancel_event=None):
+                for idx in range(10):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
+                    yield (_make_pcm(440.0 + idx * 10, 120, 4000, sample_rate=24000), 24000, 1)
+                    time.sleep(0.03)
+
+        player = voice_io.NullAudioPlayer(simulate_realtime=False)
+        out = voice_io.VoiceOutput(backend=_ChunkedStreamBackend(), player=player, auto_start=True)
+        try:
+            out.speak("你好喵", seat=1, priority=1)
+            self.assertTrue(out.wait_idle(timeout_sec=3.0))
+            self.assertEqual(out.spoken_count, 1)
+            self.assertTrue(out.history[-1]["streaming"])
+            self.assertLess(out.history[-1]["ttfa_sec"], 0.15)
+            self.assertAlmostEqual(out.history[-1]["duration_sec"], 1.2, delta=0.05)
+
+            # Slow simulate_realtime stream gets cancelled mid-flight by interrupt()
+            slow_player = voice_io.NullAudioPlayer(simulate_realtime=True)
+            out_int = voice_io.VoiceOutput(backend=_ChunkedStreamBackend(), player=slow_player, auto_start=True)
+            try:
+                out_int.speak("一二三四五六七八九十", seat=1, priority=1)
+                deadline = time.monotonic() + 1.5
+                while not out_int.is_speaking() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                time.sleep(0.05)
+                out_int.interrupt(reason="user_barge_in")
+                self.assertTrue(out_int.wait_idle(timeout_sec=2.0))
+                self.assertTrue(out_int.history[-1]["interrupted"])
+                self.assertGreaterEqual(slow_player.interrupted_count, 1)
+            finally:
+                out_int.close()
+        finally:
+            out.close()
 
 
 if __name__ == "__main__":

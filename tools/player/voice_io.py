@@ -50,7 +50,7 @@ import wave
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Literal
+from typing import Any, Callable, Iterable, Iterator, Literal
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -1889,6 +1889,34 @@ class TTSBackend(abc.ABC):
     def synthesize(self, text: str, profile: VoiceProfile) -> SynthesizedAudio:
         """Synthesize text using the given seat VoiceProfile."""
 
+    def supports_streaming(self) -> bool:
+        """Whether this backend can yield incremental PCM16 chunks via ``synthesize_stream``."""
+        return False
+
+    def synthesize_stream(
+        self,
+        text: str,
+        profile: VoiceProfile,
+        cancel_event: threading.Event | None = None,
+    ) -> Iterator[tuple[bytes, int, int]]:
+        """Yield ``(pcm16_bytes, sample_rate, channels)`` chunks incrementally.
+
+        Default implementation wraps ``synthesize()`` + ``decode_audio_to_pcm16()``.
+        """
+        if cancel_event is not None and cancel_event.is_set():
+            return
+        audio = self.synthesize(text, profile)
+        if cancel_event is not None and cancel_event.is_set():
+            return
+        pcm, sr, ch = decode_audio_to_pcm16(
+            audio.audio_bytes,
+            audio.format,
+            target_sample_rate=audio.sample_rate or 24000,
+            target_channels=audio.channels or 1,
+        )
+        if pcm:
+            yield pcm, sr, ch
+
     def is_available(self) -> bool:
         return True
 
@@ -1896,13 +1924,100 @@ class TTSBackend(abc.ABC):
         pass
 
 
+_MPEG_BITRATES_V1_L3 = (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
+_MPEG_BITRATES_V2_L3 = (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
+_MPEG_SAMPLERATES = {
+    3: (44100, 48000, 32000),  # MPEG 1
+    2: (22050, 24000, 16000),  # MPEG 2
+    0: (11025, 12000, 8000),   # MPEG 2.5
+}
+
+
+def _mp3_frame_length(buf: bytes | bytearray, pos: int) -> int:
+    """Return byte length of the MPEG audio frame starting at ``pos``, or 0 if invalid."""
+    if pos + 4 > len(buf):
+        return 0
+    b0 = buf[pos]
+    b1 = buf[pos + 1]
+    b2 = buf[pos + 2]
+    if b0 != 0xFF or (b1 & 0xE0) != 0xE0:
+        return 0
+    ver = (b1 >> 3) & 0x03
+    layer = (b1 >> 1) & 0x03
+    br_idx = (b2 >> 4) & 0x0F
+    sr_idx = (b2 >> 2) & 0x03
+    pad = (b2 >> 1) & 0x01
+    if ver == 1 or layer == 0 or br_idx in (0, 15) or sr_idx == 3:
+        return 0
+    sr = _MPEG_SAMPLERATES[ver][sr_idx]
+    if ver == 3:
+        kbps = _MPEG_BITRATES_V1_L3[br_idx]
+        coeff = 144 if layer in (1, 2) else 12
+    else:
+        kbps = _MPEG_BITRATES_V2_L3[br_idx]
+        coeff = 72 if layer == 1 else (144 if layer == 2 else 12)
+    if kbps <= 0 or sr <= 0:
+        return 0
+    flen = (coeff * (kbps * 1000)) // sr + pad
+    return flen * 4 if layer == 3 else flen
+
+
+def _scan_mp3_complete_end(buf: bytes | bytearray) -> int:
+    """Return the byte offset right after the last complete MPEG audio frame in ``buf``."""
+    n = len(buf)
+    if n < 4:
+        return 0
+    pos = 0
+    if n >= 10 and buf[:3] == b"ID3":
+        id3_size = ((buf[6] & 0x7F) << 21) | ((buf[7] & 0x7F) << 14) | ((buf[8] & 0x7F) << 7) | (buf[9] & 0x7F)
+        pos = 10 + id3_size
+        if pos + 4 > n:
+            return 0
+    last_end = 0
+    while pos + 4 <= n:
+        flen = _mp3_frame_length(buf, pos)
+        if flen > 0:
+            if pos + flen <= n:
+                pos += flen
+                last_end = pos
+                continue
+            break
+        pos += 1
+    return last_end
+
+
+def _decode_mp3_sf_array(mp3_bytes: bytes) -> tuple[Any, int, int]:
+    """Decode cumulative MP3 bytes via soundfile into ``(int16_ndarray, sample_rate, channels)``."""
+    import soundfile as sf  # type: ignore[import-not-found]
+
+    arr, sr = sf.read(io.BytesIO(mp3_bytes), dtype="int16", always_2d=False)
+    ch = 1 if getattr(arr, "ndim", 1) == 1 else int(arr.shape[1])
+    return arr, int(sr), ch
+
+
+def _pcm_slice_to_bytes(arr_slice: Any) -> bytes:
+    n_samples = int(arr_slice.shape[0]) if hasattr(arr_slice, "shape") else len(arr_slice)
+    if n_samples <= 0:
+        return b""
+    try:
+        import numpy as np  # type: ignore[import-not-found]
+
+        return np.ascontiguousarray(arr_slice, dtype="<i2").tobytes()
+    except Exception:
+        return bytes(arr_slice.tobytes())
+
+
 class EdgeTTSBackend(TTSBackend):
-    """Zero-VRAM cloud fallback TTS using Microsoft Edge neural voices (edge-tts)."""
+    """Zero-VRAM cloud TTS using Microsoft Edge neural voices (supports true incremental streaming)."""
 
     name = "edge_tts"
 
-    def __init__(self, timeout_sec: float = 20.0):
+    def __init__(self, timeout_sec: float = 20.0, stream_chunk_bytes: int = 2400):
         self.timeout_sec = float(timeout_sec)
+        self.stream_chunk_bytes = max(1024, int(stream_chunk_bytes))
+
+    def supports_streaming(self) -> bool:
+        return True
 
     def is_available(self) -> bool:
         try:
@@ -1912,7 +2027,7 @@ class EdgeTTSBackend(TTSBackend):
         except ImportError:
             return False
 
-    async def _synth_async(self, text: str, profile: VoiceProfile) -> bytes:
+    async def _iter_mp3_chunks_async(self, text: str, profile: VoiceProfile):
         import edge_tts  # type: ignore[import-not-found]
 
         comm = edge_tts.Communicate(
@@ -1922,10 +2037,16 @@ class EdgeTTSBackend(TTSBackend):
             pitch=profile.edge_pitch,
             volume=profile.edge_volume,
         )
-        chunks: list[bytes] = []
         async for msg in comm.stream():
             if msg.get("type") == "audio":
-                chunks.append(msg["data"])
+                data = msg.get("data")
+                if data:
+                    yield bytes(data)
+
+    async def _synth_async(self, text: str, profile: VoiceProfile) -> bytes:
+        chunks: list[bytes] = []
+        async for data in self._iter_mp3_chunks_async(text, profile):
+            chunks.append(data)
         return b"".join(chunks)
 
     def _run_coro(self, coro: Any) -> bytes:
@@ -1978,6 +2099,108 @@ class EdgeTTSBackend(TTSBackend):
                 "rate": profile.edge_rate,
             },
         )
+
+    def synthesize_stream(
+        self,
+        text: str,
+        profile: VoiceProfile,
+        cancel_event: threading.Event | None = None,
+    ) -> Iterator[tuple[bytes, int, int]]:
+        """Stream MP3 audio from EdgeTTS and yield decoded PCM16 chunks on MPEG frame boundaries."""
+        if cancel_event is not None and cancel_event.is_set():
+            return
+
+        chunk_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+
+        async def _produce() -> None:
+            try:
+                async for raw in self._iter_mp3_chunks_async(text, profile):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
+                    chunk_q.put(("chunk", raw))
+            finally:
+                pass
+
+        def _thread_main() -> None:
+            try:
+                asyncio.run(asyncio.wait_for(_produce(), timeout=self.timeout_sec))
+                chunk_q.put(("eof", None))
+            except BaseException as exc:
+                chunk_q.put(("err", exc))
+
+        prod_t = threading.Thread(target=_thread_main, name="h2t-edge-stream", daemon=True)
+        prod_t.start()
+
+        buf = bytearray()
+        emitted_byte_pos = 0
+        emitted_samples = 0
+        last_sr = 24000
+        last_ch = 1
+        sf_disabled = False
+        deadline = time.monotonic() + self.timeout_sec + 2.0
+
+        try:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    return
+                if time.monotonic() > deadline:
+                    raise TimeoutError("edge-tts streaming timed out")
+                try:
+                    kind, payload = chunk_q.get(timeout=0.04)
+                except queue.Empty:
+                    continue
+                if kind == "err":
+                    raise payload
+                if kind == "eof":
+                    break
+                buf.extend(payload)
+                if sf_disabled:
+                    continue
+                frame_end = _scan_mp3_complete_end(buf)
+                if (frame_end - emitted_byte_pos) >= self.stream_chunk_bytes:
+                    try:
+                        # Cumulative decode keeps MP3 bit-reservoir & MDCT state continuous (0 sample boundary clicks).
+                        arr, sr, ch = _decode_mp3_sf_array(bytes(buf[:frame_end]))
+                        n_samples = int(arr.shape[0])
+                        last_sr, last_ch = sr, ch
+                        emitted_byte_pos = frame_end
+                        if n_samples > emitted_samples:
+                            pcm = _pcm_slice_to_bytes(arr[emitted_samples:])
+                            emitted_samples = n_samples
+                            if pcm:
+                                yield pcm, sr, ch
+                    except Exception:
+                        sf_disabled = True
+        finally:
+            if cancel_event is not None and cancel_event.is_set():
+                prod_t.join(timeout=0.2)
+
+        prod_t.join(timeout=0.5)
+        if not buf or (cancel_event is not None and cancel_event.is_set()):
+            return
+
+        if not sf_disabled:
+            try:
+                arr, sr, ch = _decode_mp3_sf_array(bytes(buf))
+                n_samples = int(arr.shape[0])
+                if n_samples > emitted_samples:
+                    pcm = _pcm_slice_to_bytes(arr[emitted_samples:])
+                    if pcm:
+                        yield pcm, sr, ch
+                return
+            except Exception:
+                pass
+
+        pcm_all, sr_all, ch_all = decode_audio_to_pcm16(
+            bytes(buf),
+            "mp3",
+            target_sample_rate=last_sr,
+            target_channels=last_ch,
+        )
+        byte_off = emitted_samples * max(1, ch_all) * 2
+        rem = pcm_all[byte_off:] if byte_off < len(pcm_all) else b""
+        if rem:
+            yield rem, sr_all, ch_all
 
 
 class SherpaKokoroTTSBackend(TTSBackend):
@@ -2399,21 +2622,9 @@ class WinMMWaveOutPlayer(AudioPlayer):
             except Exception:
                 pass
 
-    def play(self, audio: SynthesizedAudio, cancel_event: threading.Event) -> bool:
-        if cancel_event.is_set():
-            return False
+    def _open_wave_out(self, sr: int, ch: int) -> tuple[Any, ctypes.c_void_p, int]:
         if os.name != "nt":
             raise RuntimeError("WinMMWaveOutPlayer is only supported on Windows")
-
-        pcm, sr, ch = decode_audio_to_pcm16(
-            audio.audio_bytes,
-            audio.format,
-            target_sample_rate=audio.sample_rate or 24000,
-            target_channels=audio.channels or 1,
-        )
-        if not pcm or cancel_event.is_set():
-            return not cancel_event.is_set()
-
         device_id = resolve_audio_device_id(self.device, "output")
         winmm = ctypes.windll.winmm
         block_align = ch * 2
@@ -2430,58 +2641,146 @@ class WinMMWaveOutPlayer(AudioPlayer):
         rc = winmm.waveOutOpen(ctypes.byref(hwo), ctypes.c_uint32(device_id), ctypes.byref(wfx), 0, 0, 0)
         if rc != 0:
             raise RuntimeError(f"waveOutOpen(device={self.device!r}, id={device_id}) failed with MMRESULT={rc}")
-
         with self._lock:
             self._active_hwo = hwo
-
         chunk_bytes = max(block_align, int(sr * self.chunk_ms / 1000) * block_align)
+        return winmm, hwo, chunk_bytes
+
+    @staticmethod
+    def _drain_prepared(
+        winmm: Any,
+        hwo: ctypes.c_void_p,
+        prepared: list[tuple[Any, _WAVEHDR_OUT]],
+        cancel_event: threading.Event,
+        *,
+        max_queued: int,
+    ) -> bool:
+        while len(prepared) >= max_queued:
+            if cancel_event.is_set():
+                return True
+            if prepared[0][1].dwFlags & _WHDR_DONE:
+                _, done_hdr = prepared.pop(0)
+                winmm.waveOutUnprepareHeader(hwo, ctypes.byref(done_hdr), ctypes.sizeof(_WAVEHDR_OUT))
+            else:
+                time.sleep(0.004)
+        return False
+
+    def _close_wave_out(
+        self,
+        winmm: Any,
+        hwo: ctypes.c_void_p,
+        prepared: list[tuple[Any, _WAVEHDR_OUT]],
+        interrupted: bool,
+    ) -> None:
+        if interrupted:
+            try:
+                winmm.waveOutReset(hwo)
+            except Exception:
+                pass
+        with self._lock:
+            if self._active_hwo is hwo:
+                self._active_hwo = None
+        for _, rem_hdr in prepared:
+            winmm.waveOutUnprepareHeader(hwo, ctypes.byref(rem_hdr), ctypes.sizeof(_WAVEHDR_OUT))
+        winmm.waveOutClose(hwo)
+
+    def _submit_pcm_slices(
+        self,
+        winmm: Any,
+        hwo: ctypes.c_void_p,
+        pcm: bytes,
+        chunk_bytes: int,
+        prepared: list[tuple[Any, _WAVEHDR_OUT]],
+        cancel_event: threading.Event,
+        *,
+        max_queued: int = 3,
+    ) -> bool:
+        for offset in range(0, len(pcm), chunk_bytes):
+            if cancel_event.is_set():
+                return True
+            piece = pcm[offset : offset + chunk_bytes]
+            buf = ctypes.create_string_buffer(piece, len(piece))
+            hdr = _WAVEHDR_OUT(lpData=ctypes.cast(buf, ctypes.c_void_p), dwBufferLength=len(piece))
+            winmm.waveOutPrepareHeader(hwo, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR_OUT))
+            winmm.waveOutWrite(hwo, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR_OUT))
+            prepared.append((buf, hdr))
+            if self._drain_prepared(winmm, hwo, prepared, cancel_event, max_queued=max_queued):
+                return True
+        return False
+
+    def play(self, audio: SynthesizedAudio, cancel_event: threading.Event) -> bool:
+        if cancel_event.is_set():
+            return False
+        if os.name != "nt":
+            raise RuntimeError("WinMMWaveOutPlayer is only supported on Windows")
+
+        pcm, sr, ch = decode_audio_to_pcm16(
+            audio.audio_bytes,
+            audio.format,
+            target_sample_rate=audio.sample_rate or 24000,
+            target_channels=audio.channels or 1,
+        )
+        if not pcm or cancel_event.is_set():
+            return not cancel_event.is_set()
+
+        winmm, hwo, chunk_bytes = self._open_wave_out(sr, ch)
         prepared: list[tuple[Any, _WAVEHDR_OUT]] = []
         interrupted = False
         try:
-            for offset in range(0, len(pcm), chunk_bytes):
-                if cancel_event.is_set():
-                    interrupted = True
-                    break
-                piece = pcm[offset : offset + chunk_bytes]
-                buf = ctypes.create_string_buffer(piece, len(piece))
-                hdr = _WAVEHDR_OUT(lpData=ctypes.cast(buf, ctypes.c_void_p), dwBufferLength=len(piece))
-                winmm.waveOutPrepareHeader(hwo, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR_OUT))
-                winmm.waveOutWrite(hwo, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR_OUT))
-                prepared.append((buf, hdr))
-                # Keep at most 3 chunks queued so waveOutReset stays instant
-                while len(prepared) >= 3:
-                    if cancel_event.is_set():
-                        interrupted = True
-                        break
-                    if prepared[0][1].dwFlags & _WHDR_DONE:
-                        _, done_hdr = prepared.pop(0)
-                        winmm.waveOutUnprepareHeader(hwo, ctypes.byref(done_hdr), ctypes.sizeof(_WAVEHDR_OUT))
-                    else:
-                        time.sleep(0.005)
-                if interrupted:
-                    break
-
-            while prepared and not interrupted:
-                if cancel_event.is_set():
-                    interrupted = True
-                    break
-                if prepared[0][1].dwFlags & _WHDR_DONE:
-                    _, done_hdr = prepared.pop(0)
-                    winmm.waveOutUnprepareHeader(hwo, ctypes.byref(done_hdr), ctypes.sizeof(_WAVEHDR_OUT))
-                else:
-                    time.sleep(0.005)
-
-            if interrupted:
-                winmm.waveOutReset(hwo)
+            interrupted = self._submit_pcm_slices(winmm, hwo, pcm, chunk_bytes, prepared, cancel_event, max_queued=3)
+            if not interrupted:
+                interrupted = self._drain_prepared(winmm, hwo, prepared, cancel_event, max_queued=1)
         finally:
-            with self._lock:
-                if self._active_hwo is hwo:
-                    self._active_hwo = None
-            for _, rem_hdr in prepared:
-                winmm.waveOutUnprepareHeader(hwo, ctypes.byref(rem_hdr), ctypes.sizeof(_WAVEHDR_OUT))
-            winmm.waveOutClose(hwo)
+            self._close_wave_out(winmm, hwo, prepared, interrupted)
 
         return not interrupted
+
+    def play_stream(
+        self,
+        chunks: Iterator[tuple[bytes, int, int]],
+        cancel_event: threading.Event,
+    ) -> tuple[bool, float, float]:
+        """Stream PCM16 chunks into waveOut ring buffers; returns ``(completed, duration_sec, ttfa_sec)``."""
+        if cancel_event.is_set():
+            return False, 0.0, 0.0
+        if os.name != "nt":
+            raise RuntimeError("WinMMWaveOutPlayer is only supported on Windows")
+
+        stream_t0 = time.perf_counter()
+        ttfa_sec = 0.0
+        total_frames = 0
+        opened_sr = 0
+        winmm: Any = None
+        hwo: ctypes.c_void_p | None = None
+        chunk_bytes = 1920
+        prepared: list[tuple[Any, _WAVEHDR_OUT]] = []
+        interrupted = False
+
+        try:
+            for pcm, sr, ch in chunks:
+                if cancel_event.is_set():
+                    interrupted = True
+                    break
+                if not pcm:
+                    continue
+                if hwo is None:
+                    winmm, hwo, chunk_bytes = self._open_wave_out(int(sr), int(ch))
+                    opened_sr = int(sr)
+                    ttfa_sec = round(time.perf_counter() - stream_t0, 4)
+                total_frames += len(pcm) // max(1, int(ch) * 2)
+                interrupted = self._submit_pcm_slices(
+                    winmm, hwo, pcm, chunk_bytes, prepared, cancel_event, max_queued=6
+                )
+                if interrupted:
+                    break
+            if hwo is not None and not interrupted:
+                interrupted = self._drain_prepared(winmm, hwo, prepared, cancel_event, max_queued=1)
+        finally:
+            if hwo is not None and winmm is not None:
+                self._close_wave_out(winmm, hwo, prepared, interrupted)
+
+        dur_sec = round(total_frames / opened_sr, 4) if opened_sr > 0 else 0.0
+        return (not interrupted), dur_sec, ttfa_sec
 
 
 class MultiDeviceAudioPlayer(AudioPlayer):
@@ -2600,6 +2899,61 @@ class NullAudioPlayer(AudioPlayer):
                 return False
             time.sleep(0.005)
         return True
+
+    def play_stream(
+        self,
+        chunks: Iterator[tuple[bytes, int, int]],
+        cancel_event: threading.Event,
+    ) -> tuple[bool, float, float]:
+        self._stop_event.clear()
+        stream_t0 = time.perf_counter()
+        ttfa_sec = 0.0
+        total_frames = 0
+        sr_last = 24000
+        ch_last = 1
+        pcm_buf: list[bytes] = []
+        interrupted = False
+
+        for pcm, sr, ch in chunks:
+            if cancel_event.is_set() or self._stop_event.is_set():
+                interrupted = True
+                break
+            if not pcm:
+                continue
+            sr_last = max(1, int(sr))
+            ch_last = max(1, int(ch))
+            frames = len(pcm) // (ch_last * 2)
+            total_frames += frames
+            pcm_buf.append(pcm)
+            if ttfa_sec == 0.0:
+                ttfa_sec = round(time.perf_counter() - stream_t0, 4)
+            if self.simulate_realtime and frames > 0:
+                wait_s = self.fixed_play_sec if self.fixed_play_sec is not None else (frames / sr_last)
+                deadline = time.perf_counter() + wait_s
+                while time.perf_counter() < deadline:
+                    if cancel_event.is_set() or self._stop_event.is_set():
+                        interrupted = True
+                        break
+                    time.sleep(0.005)
+                if interrupted:
+                    break
+
+        dur_sec = round(total_frames / sr_last, 4) if total_frames > 0 else 0.0
+        if pcm_buf:
+            self.played.append(
+                SynthesizedAudio(
+                    audio_bytes=b"".join(pcm_buf),
+                    format="pcm16",
+                    sample_rate=sr_last,
+                    channels=ch_last,
+                    duration_sec=dur_sec,
+                    backend="stream",
+                )
+            )
+        if interrupted or cancel_event.is_set() or self._stop_event.is_set():
+            self.interrupted_count += 1
+            return False, dur_sec, ttfa_sec
+        return True, dur_sec, ttfa_sec
 
 
 # ------------------------------------------------------------ VoiceOutput ---
@@ -2805,23 +3159,54 @@ class VoiceOutput:
 
             completed = False
             try:
-                audio = self.backend.synthesize(req.text, profile)
-                with self._lock:
-                    stale = cancel_ev.is_set() or (req.generation != self._generation)
-                if not stale:
-                    completed = self.player.play(audio, cancel_ev)
+                use_stream = (
+                    hasattr(self.backend, "supports_streaming")
+                    and self.backend.supports_streaming()
+                    and hasattr(self.player, "play_stream")
+                    and not isinstance(self.player, MultiDeviceAudioPlayer)
+                )
+                if use_stream:
+                    t0 = time.perf_counter()
+                    chunks = self.backend.synthesize_stream(req.text, profile, cancel_event=cancel_ev)
+                    completed, dur_s, ttfa_s = self.player.play_stream(chunks, cancel_ev)  # type: ignore[attr-defined]
+                    with self._lock:
+                        stale = cancel_ev.is_set() or (req.generation != self._generation)
+                    if stale:
+                        completed = False
                     if completed:
                         self.spoken_count += 1
-                meta.update(
-                    {
-                        "completed": completed,
-                        "interrupted": not completed,
-                        "duration_sec": audio.duration_sec,
-                        "gen_sec": audio.gen_sec,
-                        "rtf": audio.rtf,
-                        "vram_peak_mb": audio.vram_peak_mb,
-                    }
-                )
+                    gen_s = round(time.perf_counter() - t0, 4)
+                    rtf = round(gen_s / max(0.01, dur_s), 4) if dur_s > 0 else 0.0
+                    meta.update(
+                        {
+                            "completed": completed,
+                            "interrupted": not completed,
+                            "duration_sec": dur_s,
+                            "gen_sec": gen_s,
+                            "ttfa_sec": ttfa_s,
+                            "rtf": rtf,
+                            "vram_peak_mb": 0.0,
+                            "streaming": True,
+                        }
+                    )
+                else:
+                    audio = self.backend.synthesize(req.text, profile)
+                    with self._lock:
+                        stale = cancel_ev.is_set() or (req.generation != self._generation)
+                    if not stale:
+                        completed = self.player.play(audio, cancel_ev)
+                        if completed:
+                            self.spoken_count += 1
+                    meta.update(
+                        {
+                            "completed": completed,
+                            "interrupted": not completed,
+                            "duration_sec": audio.duration_sec,
+                            "gen_sec": audio.gen_sec,
+                            "rtf": audio.rtf,
+                            "vram_peak_mb": audio.vram_peak_mb,
+                        }
+                    )
             except Exception as exc:
                 self.last_error = str(exc)
                 meta["completed"] = False

@@ -26,6 +26,7 @@ Upgraded V1.1 Architecture:
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import math
 import os
@@ -181,6 +182,143 @@ def resolve_slow_model_for_trigger(
     if trig in LOW_TIER_SLOW_TRIGGERS:
         return SLOW_MODEL_LOW
     return SLOW_MODEL_LOW
+
+def _decode_json_string_content(raw_inner: str) -> str:
+    """Decode raw JSON string body (between quotes), falling back safely on malformed escapes."""
+    try:
+        val = json.loads(f'"{raw_inner}"', strict=False)
+        return val if isinstance(val, str) else str(val)
+    except Exception:
+        return raw_inner.replace('\\"', '"').replace("\\n", "\n").replace("\\t", "\t").replace("\\\\", "\\")
+
+
+class StreamingThoughtExtractor:
+    """Incremental JSON stream scanner returning top-level ``"thought": "..."`` on closing quote."""
+
+    def __init__(self) -> None:
+        self.done: bool = False
+        self.value: str | None = None
+        self._state: str = "wait_obj"
+        self._escaped: bool = False
+        self._in_str: bool = False
+        self._nest: int = 0
+        self._key_chars: list[str] = []
+        self._thought_chars: list[str] = []
+        self._last_key: str = ""
+        self._lock = threading.Lock()
+
+    def feed(self, chunk: str) -> str | None:
+        if not chunk or self.done:
+            return None
+        with self._lock:
+            if self.done:
+                return None
+            for ch in chunk:
+                st = self._state
+                if st == "wait_obj":
+                    if ch == "{":
+                        self._state = "expect_key_or_end"
+                    continue
+                if st == "expect_key_or_end":
+                    if ch.isspace() or ch == ",":
+                        continue
+                    if ch == "}":
+                        self.done = True
+                        return None
+                    if ch == '"':
+                        self._key_chars = []
+                        self._escaped = False
+                        self._state = "read_key"
+                    continue
+                if st == "read_key":
+                    if self._escaped:
+                        self._key_chars.append(ch)
+                        self._escaped = False
+                    elif ch == "\\":
+                        self._key_chars.append(ch)
+                        self._escaped = True
+                    elif ch == '"':
+                        self._last_key = _decode_json_string_content("".join(self._key_chars))
+                        self._state = "expect_colon"
+                    else:
+                        self._key_chars.append(ch)
+                    continue
+                if st == "expect_colon":
+                    if ch.isspace():
+                        continue
+                    if ch == ":":
+                        self._state = "expect_value"
+                    continue
+                if st == "expect_value":
+                    if ch.isspace():
+                        continue
+                    if ch == '"' and self._last_key == "thought":
+                        self._thought_chars = []
+                        self._escaped = False
+                        self._state = "capture_thought"
+                    elif ch == '"':
+                        self._in_str = True
+                        self._escaped = False
+                        self._nest = 0
+                        self._state = "skip_value"
+                    elif ch in ("{", "["):
+                        self._in_str = False
+                        self._escaped = False
+                        self._nest = 1
+                        self._state = "skip_value"
+                    elif ch == "}":
+                        self.done = True
+                        return None
+                    elif ch == ",":
+                        self._state = "expect_key_or_end"
+                    else:
+                        self._in_str = False
+                        self._escaped = False
+                        self._nest = 0
+                        self._state = "skip_value"
+                    continue
+                if st == "capture_thought":
+                    if self._escaped:
+                        self._thought_chars.append(ch)
+                        self._escaped = False
+                    elif ch == "\\":
+                        self._thought_chars.append(ch)
+                        self._escaped = True
+                    elif ch == '"':
+                        self.value = _decode_json_string_content("".join(self._thought_chars))
+                        self.done = True
+                        return self.value
+                    else:
+                        self._thought_chars.append(ch)
+                    continue
+                if st == "skip_value":
+                    if self._in_str:
+                        if self._escaped:
+                            self._escaped = False
+                        elif ch == "\\":
+                            self._escaped = True
+                        elif ch == '"':
+                            self._in_str = False
+                            if self._nest == 0:
+                                self._state = "expect_key_or_end"
+                    else:
+                        if ch == '"':
+                            self._in_str = True
+                            self._escaped = False
+                        elif ch in ("{", "["):
+                            self._nest += 1
+                        elif ch in ("}", "]"):
+                            if self._nest > 0:
+                                self._nest -= 1
+                                if self._nest == 0:
+                                    self._state = "expect_key_or_end"
+                            else:
+                                self.done = True
+                                return None
+                        elif ch == "," and self._nest == 0:
+                            self._state = "expect_key_or_end"
+        return None
+
 
 SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用任何工具、严禁多余文字）：
 {
@@ -1055,6 +1193,47 @@ def _resolve_hub_explore_vec(room_name: str, plan: dict[str, Any]) -> tuple[floa
     return math.cos(rad), math.sin(rad), default_dir
 
 
+def _extract_hub_ally_state(
+    view: dict[str, Any],
+    own_room: str,
+    *,
+    preferred_seat: int | None = None,
+) -> tuple[dict[str, Any] | None, str, bool]:
+    """Inspect ``view['allies']`` (or ``view['ally']``) for human hub map & same-map state."""
+    hero = view.get("hero") if isinstance(view.get("hero"), dict) else {}
+    self_seat = hero.get("seat") if hero.get("seat") is not None else view.get("seat")
+    allies = view.get("allies") if isinstance(view.get("allies"), list) else []
+
+    chosen: dict[str, Any] | None = None
+    fallback: dict[str, Any] | None = None
+    for entry in allies:
+        if not isinstance(entry, dict):
+            continue
+        eseat = entry.get("seat")
+        if self_seat is not None and eseat is not None and str(eseat) == str(self_seat):
+            continue
+        if preferred_seat is not None and eseat is not None and str(eseat) == str(preferred_seat):
+            chosen = entry
+            break
+        if fallback is None:
+            fallback = entry
+    if chosen is None:
+        chosen = fallback
+    if chosen is None and isinstance(view.get("ally"), dict):
+        chosen = view["ally"]
+    if chosen is None:
+        return None, "", False
+
+    ally_hub_map = str(chosen.get("hubMap") or chosen.get("map") or "").strip()
+    if "sameMap" in chosen and chosen.get("sameMap") is not None:
+        same_map = bool(chosen.get("sameMap"))
+    elif ally_hub_map and own_room:
+        same_map = ally_hub_map == own_room
+    else:
+        same_map = False
+    return chosen, ally_hub_map, same_map
+
+
 def compute_motor_step(
     view: dict[str, Any],
     plan: dict[str, Any],
@@ -1064,6 +1243,8 @@ def compute_motor_step(
     boon_preview_sec: float = 0.4,
     hub_greet_sec: float = 0.0,
     navigate_hub: bool = False,
+    follow_human_hub: bool = False,
+    preferred_ally_seat: int | None = None,
     skip_rewards: bool = False,
     hub_prerun_delay_sec: float = 0.0,
     hub_lane_bias: float = 0.0,
@@ -1127,9 +1308,21 @@ def compute_motor_step(
     has_attackable_enemies = bool(view.get("enemies"))
     fast_nav_override = _fast_intent_to_nav_override(fast_intent, now) if has_attackable_enemies else None
     # D107b: Populate viewport non-target transition / AutoActivate door forbidden zones every tick
+    hub_ally_entry, ally_hub_map, ally_same_map = (
+        _extract_hub_ally_state(view, rname_pre, preferred_seat=preferred_ally_seat)
+        if (follow_human_hub and room.get("hubLocal"))
+        else (None, "", False)
+    )
+    follow_to_prerun = bool(
+        follow_human_hub
+        and room.get("hubLocal")
+        and rname_pre == "Hub_Main"
+        and ally_hub_map == "Hub_PreRun"
+    )
+    effective_navigate_hub = bool(navigate_hub or follow_to_prerun)
     target_hub_door_pre = (
         select_hub_target_door(rname_pre, view.get("doors") or [])
-        if (navigate_hub and room.get("hubLocal"))
+        if (effective_navigate_hub and room.get("hubLocal"))
         else None
     )
     ms.avoider.set_forbidden_zones(
@@ -1144,7 +1337,7 @@ def compute_motor_step(
     # Pure-player Crossroads local navigation (D105: ZERO hardcoded scene waypoints;
     # Fast Brain + general LocalNavigator handle real-time pathing & obstacle avoidance;
     # Slow Brain owns `interact` authorization when arrived at the door).
-    if navigate_hub and room.get("hubLocal"):
+    if effective_navigate_hub and room.get("hubLocal"):
         rname = str(room.get("name") or room.get("localHub") or "")
         if rname != ms.hub_last_map:
             ms.hub_last_map = rname
@@ -1335,6 +1528,69 @@ def compute_motor_step(
             "reason": "hub_run_to_prerun" if rname == "Hub_Main" else "hub_run_to_escape",
             "_navTarget": nav_meta,
         }
+
+    if follow_human_hub and room.get("hubLocal"):
+        if hero.get("blocked") or modals.get("cutscenePlayActive") or hero.get("inputAllowed") is False:
+            ms.avoider.reset_window()
+            ms.avoider.observe_pose(hero.get("x"), hero.get("y"), now, actively_navigating=False)
+            why = hero.get("blocked") or ("cutscene_play" if modals.get("cutscenePlayActive") else "input_disallowed")
+            return {"type": "wait", "reason": f"hub_blocked_{why}"}
+
+        if ally_same_map and isinstance(hub_ally_entry, dict):
+            hx_h, hy_h = hero.get("x"), hero.get("y")
+            adx_raw = hub_ally_entry.get("dx")
+            ady_raw = hub_ally_entry.get("dy")
+            if adx_raw is None and isinstance(hx_h, (int, float)) and isinstance(hub_ally_entry.get("x"), (int, float)):
+                adx_raw = float(hub_ally_entry["x"]) - float(hx_h)
+            if ady_raw is None and isinstance(hy_h, (int, float)) and isinstance(hub_ally_entry.get("y"), (int, float)):
+                ady_raw = float(hub_ally_entry["y"]) - float(hy_h)
+            adx = float(adx_raw or 0.0)
+            ady = float(ady_raw or 0.0)
+            adist = float(hub_ally_entry.get("dist")) if hub_ally_entry.get("dist") is not None else math.hypot(adx, ady)
+            following_ally = (adist > 260.0) or (ms.arrived_hold_key == "hub_follow_ally" and adist > 165.0)
+            if following_ally and (abs(adx) > 1e-4 or abs(ady) > 1e-4):
+                ms.arrived_hold_key = "hub_follow_ally"
+                nx_a, ny_a = normalize_vec(adx, ady)
+                ms.avoider.observe_pose(
+                    hx_h,
+                    hy_h,
+                    now,
+                    target_key=f"hub_follow:{rname_pre}",
+                    target_dist=adist,
+                    actively_navigating=True,
+                )
+                sx_a, sy_a, escaping_a, _ = ms.avoider.steer(
+                    hx_h,
+                    hy_h,
+                    nx_a,
+                    ny_a,
+                    now,
+                    target_x=hub_ally_entry.get("x"),
+                    target_y=hub_ally_entry.get("y"),
+                    nav_override=unstuck_nav_override,
+                    allow_escape=True,
+                )
+                mag_a = 0.52 if adist < 320.0 else 0.78
+                return {
+                    "type": "pad",
+                    "moveX": sx_a * mag_a,
+                    "moveY": sy_a * mag_a,
+                    "buttons": 0,
+                    "seconds": 0.22,
+                    "aimDeg": screen_angle_deg(sx_a, sy_a),
+                    "reason": "hub_follow_ally_detour" if escaping_a else "hub_follow_ally",
+                }
+            if ms.arrived_hold_key == "hub_follow_ally":
+                ms.arrived_hold_key = None
+            ms.avoider.reset_window()
+            ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
+            return {"type": "stop", "reason": "hub_companion_idle"}
+
+        if rname_pre == "Hub_PreRun" and ally_hub_map == "Hub_Main":
+            ms.arrived_hold_key = None
+            ms.avoider.reset_window()
+            ms.avoider.observe_pose(hero.get("x"), hero.get("y"), now, actively_navigating=False)
+            return {"type": "stop", "reason": "hub_wait_human_in_main"}
 
     boon_modal = modals.get("boon")
     if isinstance(boon_modal, dict) and boon_modal.get("options"):
@@ -2547,15 +2803,17 @@ class DualBrainRunner:
                 backend = meta.get("backend") or meta.get("tts_tier") or self.voice_tts_resolved
                 dur_s = meta.get("duration_sec")
                 gen_s = meta.get("gen_sec")
+                ttfa_s = meta.get("ttfa_sec")
                 err = meta.get("error")
                 preview = str(meta.get("text") or "")[:40]
+                ttfa_part = f" ttfa={ttfa_s}s" if ttfa_s is not None else ""
                 if err:
                     self._log(
-                        f"VoiceOutput end: completed={completed} backend={backend} error={err} text={preview!r}"
+                        f"VoiceOutput end: completed={completed} backend={backend}{ttfa_part} error={err} text={preview!r}"
                     )
                 else:
                     self._log(
-                        f"VoiceOutput end: completed={completed} backend={backend} "
+                        f"VoiceOutput end: completed={completed} backend={backend}{ttfa_part} "
                         f"duration={dur_s}s gen={gen_s}s text={preview!r}"
                     )
 
@@ -2810,6 +3068,39 @@ class DualBrainRunner:
         self._slow_wake.set()
         return preempted
 
+    def _call_slow_ask_json(
+        self,
+        prompt: str,
+        *,
+        image_path: str | Path | None,
+        priority: int,
+        model_id: str,
+        on_text_chunk: Any,
+    ) -> dict[str, Any]:
+        fn = self.slow_brain.ask_json
+        kwargs: dict[str, Any] = {"image_path": image_path, "priority": priority}
+        try:
+            sig = inspect.signature(fn)
+            params = sig.parameters
+            accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if accepts_var_kw or "model_id" in params:
+                kwargs["model_id"] = model_id
+            if (accepts_var_kw or "on_text_chunk" in params) and on_text_chunk is not None:
+                kwargs["on_text_chunk"] = on_text_chunk
+        except (TypeError, ValueError):
+            kwargs["model_id"] = model_id
+            if on_text_chunk is not None:
+                kwargs["on_text_chunk"] = on_text_chunk
+        try:
+            return fn(prompt, **kwargs)
+        except TypeError:
+            kwargs.pop("on_text_chunk", None)
+            try:
+                return fn(prompt, **kwargs)
+            except TypeError:
+                kwargs.pop("model_id", None)
+                return fn(prompt, **kwargs)
+
     def _slow_worker(self) -> None:
         last_slow_at = 0.0
         while not self._stop.is_set():
@@ -2882,19 +3173,49 @@ class DualBrainRunner:
             self._log(
                 f"SlowBrain ({target_model}) triggered: {trigger} (prio={prio}, steer={is_steer}, img={'yes' if shot_path else 'no'})"
             )
-            try:
-                res = self.slow_brain.ask_json(
-                    prompt,
-                    image_path=shot_path,
-                    priority=prio,
-                    model_id=target_model,
-                )
-            except TypeError:
-                res = self.slow_brain.ask_json(
-                    prompt,
-                    image_path=shot_path,
-                    priority=prio,
-                )
+            extractor = StreamingThoughtExtractor()
+            early_lock = threading.Lock()
+            early_thought_state: dict[str, Any] = {"emitted": False, "text": ""}
+            plan_stance = normalize_stance(
+                (plan.get("combatTactic") or {}).get("stance", "balanced")
+                if isinstance(plan.get("combatTactic"), dict)
+                else "balanced"
+            )
+
+            def _on_slow_chunk(chunk: str) -> None:
+                extracted = extractor.feed(chunk)
+                if not extracted:
+                    return
+                clean_early = extracted.strip()
+                if not clean_early:
+                    return
+                with self._slow_lock:
+                    if (self._pending_slow_priority > prio) and (trigger in COMBAT_TRIGGERS):
+                        return
+                with early_lock:
+                    if early_thought_state["emitted"]:
+                        return
+                    shown = self._show_thought(
+                        clean_early,
+                        stance=plan_stance,
+                        trigger=trigger,
+                        ttl=22.0,
+                        model=target_model,
+                        combat_stance=plan_stance,
+                        speak=True,
+                    )
+                    if shown:
+                        early_thought_state["emitted"] = True
+                        early_thought_state["text"] = clean_early
+                        self._log(f"SlowBrain early stream thought ({trigger}): {clean_early}")
+
+            res = self._call_slow_ask_json(
+                prompt,
+                image_path=shot_path,
+                priority=prio,
+                model_id=target_model,
+                on_text_chunk=_on_slow_chunk,
+            )
 
             with self._slow_lock:
                 self._active_slow_trigger = None
@@ -2943,15 +3264,23 @@ class DualBrainRunner:
                 if stance not in self.stats["stancesObserved"]:
                     self.stats["stancesObserved"].append(stance)
                 if thought:
-                    self._show_thought(
-                        thought,
-                        stance=th_stance,
-                        trigger=trigger,
-                        ttl=22.0,
-                        model=target_model,
-                        latency_ms=res.get("latencyMs"),
-                        combat_stance=stance,
+                    with early_lock:
+                        early_emitted = bool(early_thought_state["emitted"])
+                        early_text = str(early_thought_state["text"] or "")
+                    same_early = early_emitted and (
+                        self._clean_speech_text(early_text) == self._clean_speech_text(thought)
+                        or early_text.strip() == thought.strip()
                     )
+                    if not same_early:
+                        self._show_thought(
+                            thought,
+                            stance=th_stance,
+                            trigger=trigger,
+                            ttl=22.0,
+                            model=target_model,
+                            latency_ms=res.get("latencyMs"),
+                            combat_stance=stance,
+                        )
                 if updated.get("boonDecision") and trigger == "boon_modal":
                     self.stats["boonDecision"] = updated["boonDecision"]
                     if self.stats["boonDecisionReadyAt"] is None:
@@ -3627,6 +3956,8 @@ class DualBrainRunner:
                     boon_preview_sec=self.boon_preview_sec,
                     hub_greet_sec=self.hub_greet_sec,
                     navigate_hub=navigate_hub,
+                    follow_human_hub=not navigate_hub,
+                    preferred_ally_seat=self.ally_seat,
                     skip_rewards=already_claimed_here,
                     hub_prerun_delay_sec=self.hub_prerun_delay_sec,
                     hub_lane_bias=self.hub_lane_bias,
