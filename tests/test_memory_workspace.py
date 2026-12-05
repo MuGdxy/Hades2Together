@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import stat
@@ -32,6 +34,17 @@ UTF8_BOM = b"\xef\xbb\xbf"
 def _assert_no_bom(tc: unittest.TestCase, path: Path) -> None:
     raw = path.read_bytes()
     tc.assertFalse(raw.startswith(UTF8_BOM), f"UTF-8 BOM detected in {path}")
+
+
+def _run_mw_cli(argv: list[str], env_extra: dict[str, str] | None = None) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    ctx = mock.patch.dict(os.environ, env_extra) if env_extra else contextlib.nullcontext()
+    with ctx, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            rc = mw.main(argv)
+        except SystemExit as exc:
+            rc = int(exc.code) if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    return rc, out.getvalue(), err.getvalue()
 
 
 class TestMemoryWorkspaceInitAndScan(unittest.TestCase):
@@ -437,15 +450,11 @@ class TestCLIAndSkill(unittest.TestCase):
     def test_cli_add_scan_list_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             ws_dir = Path(td) / "cli_mem"
-            env = dict(os.environ)
-            env["PYTHONIOENCODING"] = "utf-8"
+            env = {"PYTHONIOENCODING": "utf-8"}
 
             # 1. CLI add
-            p_add = subprocess.run(
+            rc_add, out_add, err_add = _run_mw_cli(
                 [
-                    sys.executable,
-                    "-m",
-                    "tools.player.memory_workspace",
                     "add",
                     "--dir",
                     str(ws_dir),
@@ -458,24 +467,16 @@ class TestCLIAndSkill(unittest.TestCase):
                     "--dedupe-key",
                     "sirens_priority",
                 ],
-                cwd=str(ROOT),
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
+                env_extra=env,
             )
-            self.assertEqual(p_add.returncode, 0, f"add failed: {p_add.stderr}")
-            add_data = json.loads(p_add.stdout)
+            self.assertEqual(rc_add, 0, f"add failed: {err_add}")
+            add_data = json.loads(out_add)
             self.assertTrue(add_data["written"])
             self.assertEqual(add_data["relPath"], "boss_lessons.md")
 
             # 2. CLI scan
-            p_scan = subprocess.run(
+            rc_scan, out_scan, err_scan = _run_mw_cli(
                 [
-                    sys.executable,
-                    "-m",
-                    "tools.player.memory_workspace",
                     "scan",
                     "--dir",
                     str(ws_dir),
@@ -484,38 +485,25 @@ class TestCLIAndSkill(unittest.TestCase):
                     "--partner-name",
                     "墨渊",
                 ],
-                cwd=str(ROOT),
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
+                env_extra=env,
             )
-            self.assertEqual(p_scan.returncode, 0, f"scan failed: {p_scan.stderr}")
-            self.assertIn("<long_term_memory ", p_scan.stdout)
-            self.assertIn("塞壬优先集火", p_scan.stdout)
-            self.assertIn("--- MANIFEST ---", p_scan.stdout)
+            self.assertEqual(rc_scan, 0, f"scan failed: {err_scan}")
+            self.assertIn("<long_term_memory ", out_scan)
+            self.assertIn("塞壬优先集火", out_scan)
+            self.assertIn("--- MANIFEST ---", out_scan)
 
             # 3. CLI list
-            p_list = subprocess.run(
+            rc_list, out_list, err_list = _run_mw_cli(
                 [
-                    sys.executable,
-                    "-m",
-                    "tools.player.memory_workspace",
                     "list",
                     "--dir",
                     str(ws_dir),
                     "--json",
                 ],
-                cwd=str(ROOT),
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
+                env_extra=env,
             )
-            self.assertEqual(p_list.returncode, 0, f"list failed: {p_list.stderr}")
-            list_data = json.loads(p_list.stdout)
+            self.assertEqual(rc_list, 0, f"list failed: {err_list}")
+            list_data = json.loads(out_list)
             self.assertTrue(list_data["ok"])
             self.assertGreaterEqual(list_data["count"], 4)
             boss_items = [f for f in list_data["files"] if f["relPath"] == "boss_lessons.md"]
@@ -679,28 +667,19 @@ class TestMemoryPackZip(unittest.TestCase):
             src_dir = base / "src"
             dst_dir = base / "dst"
             pack = base / "pack.zip"
-            env = dict(os.environ)
-            env["PYTHONIOENCODING"] = "utf-8"
+            env = {"PYTHONIOENCODING": "utf-8"}
 
             mw.MemoryWorkspace(src_dir).add_memory("banter", "猫耳警报", "双猫同时触发冰爆笑翻了喵！", dedupe_key="cat_ear")
 
-            p_exp = subprocess.run(
-                [sys.executable, "-m", "tools.player.memory_workspace", "export", "--dir", str(src_dir), "--out", str(pack)],
-                cwd=str(ROOT),
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
+            rc_exp, out_exp, err_exp = _run_mw_cli(
+                ["export", "--dir", str(src_dir), "--out", str(pack)],
+                env_extra=env,
             )
-            self.assertEqual(p_exp.returncode, 0, p_exp.stderr)
-            self.assertTrue(json.loads(p_exp.stdout)["ok"])
+            self.assertEqual(rc_exp, 0, err_exp)
+            self.assertTrue(json.loads(out_exp)["ok"])
 
-            p_imp = subprocess.run(
+            rc_imp, out_imp, err_imp = _run_mw_cli(
                 [
-                    sys.executable,
-                    "-m",
-                    "tools.player.memory_workspace",
                     "import",
                     "--dir",
                     str(dst_dir),
@@ -709,15 +688,10 @@ class TestMemoryPackZip(unittest.TestCase):
                     "--mode",
                     "merge",
                 ],
-                cwd=str(ROOT),
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
+                env_extra=env,
             )
-            self.assertEqual(p_imp.returncode, 0, p_imp.stderr)
-            imp_res = json.loads(p_imp.stdout)
+            self.assertEqual(rc_imp, 0, err_imp)
+            imp_res = json.loads(out_imp)
             self.assertTrue(imp_res["ok"])
             self.assertIn("猫耳警报", (dst_dir / "banter_memories.md").read_text(encoding="utf-8"))
 
@@ -800,132 +774,144 @@ class TestGitSelfHostedSync(unittest.TestCase):
             self.assertTrue(sync_a3["ok"], sync_a3)
             self.assertIn("来自机器B的新约定：残血优先走泉水房。", (ws_a.root / "MEMORY.md").read_text(encoding="utf-8"))
 
-    def test_cli_git_init_status_sync_smoke(self) -> None:
+    def test_git_push_pr_recovers_cleanly_after_squash_merge_and_branch_delete(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
-            bare_remote = base / "cli_remote.git"
+            bare_remote = base / "squash_remote.git"
             self._init_bare_repo(bare_remote)
-            ws_dir = base / "cli_git_ws"
-            env = dict(os.environ)
-            env["PYTHONIOENCODING"] = "utf-8"
 
-            p1 = subprocess.run(
+            ws = mw.MemoryWorkspace(base / "player_ws")
+            ws.git_init(remote_url=str(bare_remote), branch="main")
+            ws.save_note("MEMORY.md", "# 置顶长期记忆 (MEMORY)\n初始主干规则。\n")
+            init_res = ws.git_sync(auto_commit=True, pull=True, push=True, commit_message="init main")
+            self.assertTrue(init_res["ok"], init_res)
+
+            # Run 1: push `memory/proposed` PR branch with 2 commits
+            ws.add_memory("boss", "赫卡忒一阶段", "开局保持中距离绕圈输出。", dedupe_key="hecate_p1")
+            r1 = ws.git_push_pr(branch="memory/proposed", base_branch="main", create_pr=False)
+            self.assertTrue(r1["ok"], r1)
+            self.assertTrue(r1["pushed"])
+
+            ws.add_memory("boss", "赫卡忒二阶段", "召唤分身时辨认真身脚下光环。", dedupe_key="hecate_p2")
+            r1b = ws.git_push_pr(branch="memory/proposed", base_branch="main", create_pr=False)
+            self.assertTrue(r1b["ok"], r1b)
+            self.assertTrue(r1b["pushed"])
+
+            # Simulate user clicking "Squash and merge" + "Delete branch" on GitHub via a separate maintainer clone
+            maintainer_dir = base / "maintainer_clone"
+            subprocess.run(["git", "clone", str(bare_remote), str(maintainer_dir)], capture_output=True, check=True)
+            subprocess.run(
+                ["git", "checkout", "main"],
+                cwd=str(maintainer_dir),
+                capture_output=True,
+                check=True,
+            )
+            subprocess.run(
+                ["git", "merge", "--squash", "origin/memory/proposed"],
+                cwd=str(maintainer_dir),
+                capture_output=True,
+                check=True,
+            )
+            mem_on_main = maintainer_dir / "MEMORY.md"
+            mem_on_main.write_text(
+                mem_on_main.read_text(encoding="utf-8").rstrip() + "\n用户在 GitHub main 上补充：优先拿冰冻法阵。\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "-A"], cwd=str(maintainer_dir), capture_output=True, check=True)
+            subprocess.run(
                 [
-                    sys.executable,
+                    "git",
+                    "-c",
+                    "user.name=Maintainer",
+                    "-c",
+                    "user.email=maintainer@local",
+                    "commit",
                     "-m",
-                    "tools.player.memory_workspace",
-                    "git-init",
-                    "--dir",
-                    str(ws_dir),
-                    "--remote",
-                    str(bare_remote),
-                    "--branch",
-                    "main",
+                    "squash: merge memory/proposed (#1)",
                 ],
-                cwd=str(ROOT),
-                env=env,
+                cwd=str(maintainer_dir),
                 capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
+                check=True,
             )
-            self.assertEqual(p1.returncode, 0, p1.stderr)
-            self.assertTrue(json.loads(p1.stdout)["initialized"])
-
-            p2 = subprocess.run(
-                [sys.executable, "-m", "tools.player.memory_workspace", "git-status", "--dir", str(ws_dir)],
-                cwd=str(ROOT),
-                env=env,
+            subprocess.run(["git", "push", "origin", "main"], cwd=str(maintainer_dir), capture_output=True, check=True)
+            subprocess.run(
+                ["git", "push", "origin", "--delete", "memory/proposed"],
+                cwd=str(maintainer_dir),
                 capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
+                check=True,
             )
-            self.assertEqual(p2.returncode, 0, p2.stderr)
-            self.assertTrue(json.loads(p2.stdout)["hasRemote"])
-
-            p3 = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "tools.player.memory_workspace",
-                    "git-sync",
-                    "--dir",
-                    str(ws_dir),
-                    "--push",
-                    "--message",
-                    "cli sync test",
-                ],
-                cwd=str(ROOT),
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
-            )
-            self.assertEqual(p3.returncode, 0, p3.stderr)
-            res3 = json.loads(p3.stdout)
-            self.assertTrue(res3["ok"])
-            self.assertTrue(res3["pushed"])
-
-            # Add new memory and run CLI git-push-pr (never touches main!)
-            ws = mw.MemoryWorkspace(ws_dir)
-            main_before = subprocess.run(
+            squash_main_sha = subprocess.run(
                 ["git", "rev-parse", "refs/heads/main"],
                 cwd=str(bare_remote),
                 capture_output=True,
                 text=True,
                 check=True,
             ).stdout.strip()
-            ws.add_memory("boss", "CLI PR 教训", "通过 git-push-pr 提案更新记忆。", dedupe_key="cli_pr_lesson")
 
-            p4 = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "tools.player.memory_workspace",
-                    "git-push-pr",
-                    "--dir",
-                    str(ws_dir),
-                    "--branch",
-                    "memory/proposed",
-                    "--base-branch",
-                    "main",
-                    "--title",
-                    "CLI PR memory proposal",
-                ],
-                cwd=str(ROOT),
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
-            )
-            self.assertEqual(p4.returncode, 0, p4.stderr)
-            res4 = json.loads(p4.stdout)
-            self.assertTrue(res4["ok"])
-            self.assertTrue(res4["pushed"])
-            self.assertEqual(res4["prBranch"], "memory/proposed")
-            main_after = subprocess.run(
+            # Run 2: player's local workspace (still sitting on old pre-squash `memory/proposed`!) adds new memory
+            ws.add_memory("boss", "塞壬二阶段", "优先集火鼓手，减少全屏弹幕。", dedupe_key="sirens_p2")
+            ws.record_run_summary({"runId": "run_after_squash", "outcome": "victory", "biome": "Oceanus"})
+
+            r2 = ws.git_push_pr(branch="memory/proposed", base_branch="main", create_pr=False)
+            self.assertTrue(r2["ok"], r2)
+            self.assertTrue(r2["pushed"])
+            self.assertTrue(r2["rebasedOnLatestBase"])
+            self.assertEqual(r2["prBranch"], "memory/proposed")
+
+            remote_main_after = subprocess.run(
                 ["git", "rev-parse", "refs/heads/main"],
                 cwd=str(bare_remote),
                 capture_output=True,
                 text=True,
                 check=True,
             ).stdout.strip()
-            self.assertEqual(main_after, main_before)
+            self.assertEqual(remote_main_after, squash_main_sha)
 
-    def test_git_push_pr_never_overwrites_main_and_mocks_gh_create_and_edit(self) -> None:
+            parent_of_pr = subprocess.run(
+                ["git", "rev-parse", "refs/heads/memory/proposed^"],
+                cwd=str(bare_remote),
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            self.assertEqual(parent_of_pr, squash_main_sha)
+
+            self.assertIn("用户在 GitHub main 上补充：优先拿冰冻法阵。", (ws.root / "MEMORY.md").read_text(encoding="utf-8"))
+            boss_text = (ws.root / "boss_lessons.md").read_text(encoding="utf-8")
+            self.assertIn("赫卡忒一阶段", boss_text)
+            self.assertIn("赫卡忒二阶段", boss_text)
+            self.assertIn("塞壬二阶段", boss_text)
+
+    def test_cli_git_and_push_pr_never_overwrites_main_and_mocks_gh_create_and_edit(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             bare_remote = base / "pr_remote.git"
             self._init_bare_repo(bare_remote)
+            ws_dir = base / "pr_ws"
+            env = {"PYTHONIOENCODING": "utf-8"}
 
-            ws = mw.MemoryWorkspace(base / "pr_ws")
-            ws.git_init(remote_url=str(bare_remote), branch="main")
+            # 1. CLI git-init -> git-status -> git-sync (in-process via mw.main)
+            rc1, out1, err1 = _run_mw_cli(
+                ["git-init", "--dir", str(ws_dir), "--remote", str(bare_remote), "--branch", "main"],
+                env_extra=env,
+            )
+            self.assertEqual(rc1, 0, err1)
+            self.assertTrue(json.loads(out1)["initialized"])
+
+            rc2, out2, err2 = _run_mw_cli(["git-status", "--dir", str(ws_dir)], env_extra=env)
+            self.assertEqual(rc2, 0, err2)
+            self.assertTrue(json.loads(out2)["hasRemote"])
+
+            ws = mw.MemoryWorkspace(ws_dir)
             ws.save_note("MEMORY.md", "# 置顶长期记忆 (MEMORY)\n初始主干记忆。\n")
-            init_sync = ws.git_sync(auto_commit=True, pull=True, push=True, commit_message="init main")
-            self.assertTrue(init_sync["ok"], init_sync)
+            rc3, out3, err3 = _run_mw_cli(
+                ["git-sync", "--dir", str(ws_dir), "--push", "--message", "init main"],
+                env_extra=env,
+            )
+            self.assertEqual(rc3, 0, err3)
+            res3 = json.loads(out3)
+            self.assertTrue(res3["ok"])
+            self.assertTrue(res3["pushed"])
 
             local_main_before = subprocess.run(
                 ["git", "rev-parse", "refs/heads/main"],
@@ -1073,16 +1059,46 @@ class TestGitSelfHostedSync(unittest.TestCase):
                 ["gh", "pr", "edit", "42", "--title", "局末记忆提案：更新双猫满血梗", "--body", "追加最新局末回忆。"],
             )
 
+            # CLI git-push-pr updates proposed branch cleanly and never touches main
+            ws.add_memory("boss", "CLI PR 教训", "通过 git-push-pr 提案更新记忆。", dedupe_key="cli_pr_lesson")
+            rc4, out4, err4 = _run_mw_cli(
+                [
+                    "git-push-pr",
+                    "--dir",
+                    str(ws_dir),
+                    "--branch",
+                    "memory/proposed",
+                    "--base-branch",
+                    "main",
+                    "--title",
+                    "CLI PR memory proposal",
+                ],
+                env_extra=env,
+            )
+            self.assertEqual(rc4, 0, err4)
+            res4 = json.loads(out4)
+            self.assertTrue(res4["ok"])
+            self.assertTrue(res4["pushed"])
+            self.assertEqual(res4["prBranch"], "memory/proposed")
+            remote_main_after_cli = subprocess.run(
+                ["git", "rev-parse", "refs/heads/main"],
+                cwd=str(bare_remote),
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            self.assertEqual(remote_main_after_cli, remote_main_before)
+
             # Non-GitHub self-hosted bare remote with auto-generated `memory/save-<ts>` branch degrades cleanly
             ws.add_memory("preference", "武器偏好", "双刀手感也很灵活。", dedupe_key="twin_blades")
-            res3 = ws.git_push_pr(branch=None, base_branch="main", create_pr=True)
-            self.assertTrue(res3["ok"], res3)
-            self.assertEqual(res3["status"], "pr_branch_pushed")
-            self.assertTrue(res3["prBranch"].startswith("memory/save-"))
-            self.assertTrue(res3["pushed"])
-            self.assertFalse(res3["prCreated"])
-            self.assertEqual(res3["prSkippedReason"], "non_github_remote")
-            self.assertIn(res3["prBranch"], res3["compareHint"])
+            res_auto = ws.git_push_pr(branch=None, base_branch="main", create_pr=True)
+            self.assertTrue(res_auto["ok"], res_auto)
+            self.assertEqual(res_auto["status"], "pr_branch_pushed")
+            self.assertTrue(res_auto["prBranch"].startswith("memory/save-"))
+            self.assertTrue(res_auto["pushed"])
+            self.assertFalse(res_auto["prCreated"])
+            self.assertEqual(res_auto["prSkippedReason"], "non_github_remote")
+            self.assertIn(res_auto["prBranch"], res_auto["compareHint"])
 
             # Verify GitHub remote URL parser helper
             self.assertEqual(mw._parse_github_repo("https://github.com/MuGdxy/h2t-mem.git"), ("MuGdxy", "h2t-mem"))
@@ -1190,120 +1206,6 @@ class TestGitSelfHostedSync(unittest.TestCase):
             )
             self.assertEqual(bb_events[0]["priority"], "high")
             self.assertEqual(bb_events[2]["data"]["prUrl"], "https://github.com/user/h2t-memory/pull/99")
-
-    def test_git_push_pr_recovers_cleanly_after_squash_merge_and_branch_delete(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            base = Path(td)
-            bare_remote = base / "squash_remote.git"
-            self._init_bare_repo(bare_remote)
-
-            ws = mw.MemoryWorkspace(base / "player_ws")
-            ws.git_init(remote_url=str(bare_remote), branch="main")
-            ws.save_note("MEMORY.md", "# 置顶长期记忆 (MEMORY)\n初始主干规则。\n")
-            init_res = ws.git_sync(auto_commit=True, pull=True, push=True, commit_message="init main")
-            self.assertTrue(init_res["ok"], init_res)
-
-            # Run 1: push `memory/proposed` PR branch with 2 commits
-            ws.add_memory("boss", "赫卡忒一阶段", "开局保持中距离绕圈输出。", dedupe_key="hecate_p1")
-            r1 = ws.git_push_pr(branch="memory/proposed", base_branch="main", create_pr=False)
-            self.assertTrue(r1["ok"], r1)
-            self.assertTrue(r1["pushed"])
-
-            ws.add_memory("boss", "赫卡忒二阶段", "召唤分身时辨认真身脚下光环。", dedupe_key="hecate_p2")
-            r1b = ws.git_push_pr(branch="memory/proposed", base_branch="main", create_pr=False)
-            self.assertTrue(r1b["ok"], r1b)
-            self.assertTrue(r1b["pushed"])
-
-            # Simulate user clicking "Squash and merge" + "Delete branch" on GitHub via a separate maintainer clone
-            maintainer_dir = base / "maintainer_clone"
-            subprocess.run(["git", "clone", str(bare_remote), str(maintainer_dir)], capture_output=True, check=True)
-            subprocess.run(
-                ["git", "checkout", "main"],
-                cwd=str(maintainer_dir),
-                capture_output=True,
-                check=True,
-            )
-            subprocess.run(
-                ["git", "merge", "--squash", "origin/memory/proposed"],
-                cwd=str(maintainer_dir),
-                capture_output=True,
-                check=True,
-            )
-            # Also simulate user editing MEMORY.md on main right inside the squash merge!
-            mem_on_main = maintainer_dir / "MEMORY.md"
-            mem_on_main.write_text(
-                mem_on_main.read_text(encoding="utf-8").rstrip() + "\n用户在 GitHub main 上补充：优先拿冰冻法阵。\n",
-                encoding="utf-8",
-            )
-            subprocess.run(["git", "add", "-A"], cwd=str(maintainer_dir), capture_output=True, check=True)
-            subprocess.run(
-                [
-                    "git",
-                    "-c",
-                    "user.name=Maintainer",
-                    "-c",
-                    "user.email=maintainer@local",
-                    "commit",
-                    "-m",
-                    "squash: merge memory/proposed (#1)",
-                ],
-                cwd=str(maintainer_dir),
-                capture_output=True,
-                check=True,
-            )
-            subprocess.run(["git", "push", "origin", "main"], cwd=str(maintainer_dir), capture_output=True, check=True)
-            # Delete remote PR branch (`memory/proposed`) to slim down the repo!
-            subprocess.run(
-                ["git", "push", "origin", "--delete", "memory/proposed"],
-                cwd=str(maintainer_dir),
-                capture_output=True,
-                check=True,
-            )
-            squash_main_sha = subprocess.run(
-                ["git", "rev-parse", "refs/heads/main"],
-                cwd=str(bare_remote),
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout.strip()
-
-            # Run 2: player's local workspace (still sitting on old pre-squash `memory/proposed`!) adds new memory
-            ws.add_memory("boss", "塞壬二阶段", "优先集火鼓手，减少全屏弹幕。", dedupe_key="sirens_p2")
-            ws.record_run_summary({"runId": "run_after_squash", "outcome": "victory", "biome": "Oceanus"})
-
-            r2 = ws.git_push_pr(branch="memory/proposed", base_branch="main", create_pr=False)
-            self.assertTrue(r2["ok"], r2)
-            self.assertTrue(r2["pushed"])
-            self.assertTrue(r2["rebasedOnLatestBase"])
-            self.assertEqual(r2["prBranch"], "memory/proposed")
-
-            # Verify:
-            # 1) Remote `main` is STILL untouched at `squash_main_sha`
-            remote_main_after = subprocess.run(
-                ["git", "rev-parse", "refs/heads/main"],
-                cwd=str(bare_remote),
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout.strip()
-            self.assertEqual(remote_main_after, squash_main_sha)
-
-            # 2) New remote `memory/proposed` is a clean 1-commit child DIRECTLY on top of `squash_main_sha`!
-            parent_of_pr = subprocess.run(
-                ["git", "rev-parse", "refs/heads/memory/proposed^"],
-                cwd=str(bare_remote),
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout.strip()
-            self.assertEqual(parent_of_pr, squash_main_sha)
-
-            # 3) User's GitHub edit in MEMORY.md was respected AND Run 1 + Run 2 boss lessons are all intact!
-            self.assertIn("用户在 GitHub main 上补充：优先拿冰冻法阵。", (ws.root / "MEMORY.md").read_text(encoding="utf-8"))
-            boss_text = (ws.root / "boss_lessons.md").read_text(encoding="utf-8")
-            self.assertIn("赫卡忒一阶段", boss_text)
-            self.assertIn("赫卡忒二阶段", boss_text)
-            self.assertIn("塞壬二阶段", boss_text)
 
 
 class TestMemoryManagerAPI(unittest.TestCase):

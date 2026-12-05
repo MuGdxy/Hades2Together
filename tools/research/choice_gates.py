@@ -125,13 +125,29 @@ def dialogue_sets(files):
     *TextLineSets table (InteractTextLineSets, GiftTextLineSets, ...)."""
     out = {}
     for path, lines in files:
+        stack = []  # [(tab_depth, name)]
+        just_named_depth = None
         for i, line in enumerate(lines):
-            m = NAMED.match(line)
-            if not m:
+            s = line.strip()
+            if not s or s.startswith("--"):
                 continue
-            outer = enclosing(lines, i)
-            if outer and SETS.match(outer[0]):
-                out.setdefault(m.group(2), f"{path.name}:{i + 1}")
+            m = NAMED.match(line)
+            if m:
+                nd = len(m.group(1))
+                while stack and stack[-1][0] >= nd:
+                    stack.pop()
+                if stack and SETS.match(stack[-1][1]):
+                    out.setdefault(m.group(2), f"{path.name}:{i + 1}")
+                stack.append((nd, m.group(2)))
+                just_named_depth = nd
+            else:
+                d = depth_of(line)
+                if s == "{" and just_named_depth is not None and d == just_named_depth:
+                    just_named_depth = None
+                else:
+                    just_named_depth = None
+                    while stack and stack[-1][0] >= d:
+                        stack.pop()
     return out
 
 

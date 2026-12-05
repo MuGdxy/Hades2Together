@@ -1,7 +1,8 @@
 """tools/research/sync_graph.py: schema, endpoints, class rule, conflict edges (D070/D071)."""
+import contextlib
 import copy
+import io
 import json
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -211,9 +212,10 @@ class SyncGraphTest(unittest.TestCase):
 
     def test_sample_cli(self):
         out = Path(self.tmp.name) / "graph.json"
-        r = subprocess.run([sys.executable, str(ROOT / "tools/research/sync_graph.py"), "--out", str(out)],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = sg.main(["--out", str(out)])
+        self.assertEqual(rc, 0, buf.getvalue())
         g = json.loads(out.read_text(encoding="utf-8"))
         self.assertTrue(g["meta"]["sample"])
         self.assertTrue(all(n["sample"] for n in g["nodes"]))
@@ -222,9 +224,10 @@ class SyncGraphTest(unittest.TestCase):
         self.assertEqual({n["class"] for n in acts}, {1, 2, 3})
         self.assertFalse(any(n["serial_pending"] for n in acts))
         self.assertTrue(any(e["kind"] == "conflict" for e in g["edges"]))
-        r = subprocess.run([sys.executable, str(ROOT / "tools/research/sync_graph.py"), "--check", str(out)],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stdout)
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            rc2 = sg.main(["--check", str(out)])
+        self.assertEqual(rc2, 0, buf2.getvalue())
 
     def test_mem_fence_and_combat_trace(self):
         tr = {

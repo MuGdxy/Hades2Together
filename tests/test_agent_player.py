@@ -507,9 +507,9 @@ class TestFastBrainStanceAndEndToEndLoop(unittest.TestCase):
                 slow_brain=MockSlowBrain(),
                 goal="clear_and_boon",
                 max_seconds=12.0,
-                slow_interval=1.0,
-                fast_interval=0.4,
-                boon_preview_sec=0.1,
+                slow_interval=0.15,
+                fast_interval=0.08,
+                boon_preview_sec=0.01,
                 enable_voice=False,
             )
             summary = runner.run()
@@ -718,7 +718,7 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
 
             def trigger_boon_midflight() -> None:
                 if started_stale.wait(timeout=3.0):
-                    time.sleep(0.05)
+                    time.sleep(0.01)
                     (prof / "player-observe.json").write_text(json.dumps(boon_obs), encoding="utf-8")
 
             inj = threading.Thread(target=trigger_boon_midflight, daemon=True)
@@ -730,9 +730,9 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
                 slow_brain=PreemptableMockSlowBrain(),
                 goal="clear_and_boon",
                 max_seconds=8.0,
-                slow_interval=0.5,
-                fast_interval=0.5,
-                boon_preview_sec=0.05,
+                slow_interval=0.15,
+                fast_interval=0.15,
+                boon_preview_sec=0.01,
                 injected_skills={"fast": ["combat-tempo", "player-cli-contract"], "slow": ["boon-economy", "combat-tempo", "gemini-persona", "player-cli-contract"]},
                 enable_voice=False,
             )
@@ -1032,12 +1032,12 @@ class TestDualShowcaseAndHubNavigation(unittest.TestCase):
             try:
                 summary = showcase.run_dual_showcase(
                     state_dir=Path(td) / "state",
-                    max_seconds=12.0,
-                    slow_interval=1.0,
-                    fast_interval=0.5,
-                    boon_preview_sec=0.05,
-                    hub_greet_sec=0.1,
-                    victory_hold_sec=0.4,
+                    max_seconds=8.0,
+                    slow_interval=0.2,
+                    fast_interval=0.08,
+                    boon_preview_sec=0.01,
+                    hub_greet_sec=0.0,
+                    victory_hold_sec=0.05,
                     seat1_profile_dir=p1,
                     seat2_profile_dir=p2,
                     brain_factory=lambda s, r, m, pre, cwd: MockDuoBrain(s, r, m),
@@ -1380,7 +1380,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 slow_brain=D105MockSlowBrain(),
                 goal="hub_to_first_combat_and_boon",
                 max_seconds=8.0,
-                fast_interval=0.45,
+                fast_interval=0.1,
                 hub_greet_sec=0.0,
                 require_slow_interact=True,
                 interact_fallback_sec=6.0,
@@ -1393,7 +1393,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 cmp_seen.wait(timeout=3.8)
                 (prof / "player-observe.json").write_text(json.dumps(near_obs), encoding="utf-8")
                 if arrived_seen.wait(timeout=2.5):
-                    time.sleep(0.35)
+                    time.sleep(0.15)
                 stop_ev.set()
 
             t_drv = threading.Thread(target=driver, daemon=True)
@@ -1504,7 +1504,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 enable_voice=False,
                 external_stop=stop_ev,
             )
-            runner._event_coalesce_sec = 0.25
+            runner._event_coalesce_sec = 0.05
 
             def driver() -> None:
                 # Wait for coalesced routine event turn to begin, then push critical dialogue_open -> must steer!
@@ -1516,7 +1516,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                     )
                     (prof / "player-observe.json").write_text(json.dumps(crit_obs), encoding="utf-8")
                     critical_done.wait(timeout=2.0)
-                    time.sleep(0.15)
+                    time.sleep(0.03)
                 stop_ev.set()
 
             t = threading.Thread(target=driver, daemon=True)
@@ -1633,7 +1633,6 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 trig = "boon_modal" if "触发: boon_modal" in prompt_text else ("arrived_interact" if "触发: arrived_interact" in prompt_text else "other")
                 seen_models.append((trig, model_id))
                 if trig == "boon_modal":
-                    boon_done.set()
                     return {
                         "ok": True, "cancelled": False, "latencyMs": 15.0, "outputTokens": 24, "model": model_id,
                         "data": {
@@ -1690,6 +1689,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             def sim_boon(idx: int) -> dict[str, Any]:
                 stage["s"] = "done"
                 write_obs()
+                boon_done.set()
                 return {"ok": True}
 
             client.send_pad = sim_pad  # type: ignore[method-assign]
@@ -1698,13 +1698,13 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             stop_ev = threading.Event()
             runner = dual.DualBrainRunner(
                 client=client, fast_brain=TierMockFastBrain(), slow_brain=TierMockSlowBrain(),
-                goal="duration", max_seconds=5.0, fast_interval=1.2, boon_preview_sec=0.05,
+                goal="duration", max_seconds=5.0, fast_interval=0.2, boon_preview_sec=0.01,
                 require_slow_interact=True, interact_fallback_sec=8.0, enable_voice=False, external_stop=stop_ev,
             )
 
             def stopper() -> None:
                 if boon_done.wait(timeout=3.5):
-                    time.sleep(0.25)
+                    time.sleep(0.05)
                 stop_ev.set()
 
             t = threading.Thread(target=stopper, daemon=True)
@@ -2110,6 +2110,8 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 pos["x"] += mx * 32.0
                 pos["y"] += my * 32.0
                 write_moving_obs()
+                if pos["x"] > 3560.0:
+                    stop_ev.set()
                 return orig_send(mx, my, buttons=buttons, seconds=seconds, aim_deg=aim_deg)
 
             client.send_pad = move_pad  # type: ignore[method-assign]
@@ -2120,7 +2122,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 slow_brain=QuietSlowBrain(),
                 goal="hub_to_first_combat_and_boon",
                 max_seconds=1.6,
-                fast_interval=0.3,
+                fast_interval=0.1,
                 hub_greet_sec=0.0,
                 enable_voice=False,
                 external_stop=stop_ev,
@@ -2249,7 +2251,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 slow_brain=DummySlowBrain(),
                 goal="hub_to_first_combat_and_boon",
                 max_seconds=4.5,
-                fast_interval=0.35,
+                fast_interval=0.1,
                 hub_greet_sec=0.0,
                 enable_voice=False,
                 external_stop=stop_ev,

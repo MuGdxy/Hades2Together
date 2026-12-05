@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import math
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_PLAYER = REPO_ROOT / "tools" / "player"
@@ -439,48 +441,46 @@ class TestComputeSquadDirectiveAndAntiCheat(unittest.TestCase):
 
 
 class TestUnixCLIAndSkillContract(unittest.TestCase):
-    def test_cli_help_and_json_subcommands(self) -> None:
-        script = str(TOOLS_PLAYER / "party_inspector.py")
-
-        help_proc = subprocess.run(
-            [sys.executable, script, "--help"],
-            capture_output=True,
-            text=True,
-            check=False,
+    @staticmethod
+    def _run_cli(argv: list[str], stdin_text: str | None = None) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        stdin_ctx = (
+            mock.patch.object(sys, "stdin", io.StringIO(stdin_text))
+            if stdin_text is not None
+            else contextlib.nullcontext()
         )
-        self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
+        with stdin_ctx, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = pi.main(argv)
+            except SystemExit as exc:
+                rc = int(exc.code) if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_cli_help_and_json_subcommands(self) -> None:
+        rc_help, help_out, help_err = self._run_cli(["--help"])
+        self.assertEqual(rc_help, 0, help_err)
         for sub in ("party", "boon", "diagnose", "directive", "camp"):
-            self.assertIn(sub, help_proc.stdout)
+            self.assertIn(sub, help_out)
 
         with tempfile.TemporaryDirectory() as td:
             snap_path = Path(td) / "snap.json"
             snap_path.write_text(json.dumps(_make_party_snapshot(), ensure_ascii=False), encoding="utf-8")
 
-            p_party = subprocess.run(
-                [sys.executable, script, "party", "--snapshot", str(snap_path), "--json"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(p_party.returncode, 0, p_party.stderr)
-            party_out = json.loads(p_party.stdout)
+            rc_party, out_party, err_party = self._run_cli(["party", "--snapshot", str(snap_path), "--json"])
+            self.assertEqual(rc_party, 0, err_party)
+            party_out = json.loads(out_party)
             self.assertEqual(party_out["seatCount"], 2)
             self.assertEqual(party_out["origination"]["curseGap"], 1)
 
-            p_boon = subprocess.run(
-                [sys.executable, script, "boon", "--snapshot", str(snap_path), "--seat", "1", "--json"],
-                capture_output=True,
-                text=True,
-                check=False,
+            rc_boon, out_boon, err_boon = self._run_cli(
+                ["boon", "--snapshot", str(snap_path), "--seat", "1", "--json"]
             )
-            self.assertEqual(p_boon.returncode, 0, p_boon.stderr)
-            boon_out = json.loads(p_boon.stdout)
+            self.assertEqual(rc_boon, 0, err_boon)
+            boon_out = json.loads(out_boon)
             self.assertEqual(boon_out["recommendedName"], "HestiaSpecialBoon")
 
-            p_dir = subprocess.run(
+            rc_dir, out_dir, err_dir = self._run_cli(
                 [
-                    sys.executable,
-                    script,
                     "directive",
                     "--intent",
                     "pull_aggro",
@@ -491,13 +491,10 @@ class TestUnixCLIAndSkillContract(unittest.TestCase):
                     "--snapshot",
                     str(snap_path),
                     "--json",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+                ]
             )
-            self.assertEqual(p_dir.returncode, 0, p_dir.stderr)
-            dir_out = json.loads(p_dir.stdout)
+            self.assertEqual(rc_dir, 0, err_dir)
+            dir_out = json.loads(out_dir)
             self.assertTrue(dir_out["valid"])
             self.assertEqual(dir_out["visibleEnemyCount"], 1)
 
@@ -508,15 +505,12 @@ class TestUnixCLIAndSkillContract(unittest.TestCase):
                 "requiredManaCost": 15,
                 "traits": [{"name": "ApolloManaBoon"}],
             })
-            p_diag = subprocess.run(
-                [sys.executable, script, "diagnose", "--state", "-", "--ability", "Attack3", "--json"],
-                input=state_json,
-                capture_output=True,
-                text=True,
-                check=False,
+            rc_diag, out_diag, err_diag = self._run_cli(
+                ["diagnose", "--state", "-", "--ability", "Attack3", "--json"],
+                stdin_text=state_json,
             )
-            self.assertEqual(p_diag.returncode, 0, p_diag.stderr)
-            diag_out = json.loads(p_diag.stdout)
+            self.assertEqual(rc_diag, 0, err_diag)
+            diag_out = json.loads(out_diag)
             self.assertEqual(diag_out["primaryCause"], "out_of_mana")
             self.assertIn("Q", diag_out["coachReply"])
 
