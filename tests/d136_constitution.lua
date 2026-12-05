@@ -5203,6 +5203,267 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
       eq(otherHits, 1, "R19-2 (" .. spec.op .. "): peer listener on same event notified == 1")
       Gate.uninstall(gateR192, gR192)
     end
+
+    -- (ag) Round 21 R20-1: Stale ReattachCameraOnInput listener cleared EXTERNALLY before
+    -- MapLoads=43 (NOT by CutscenePlay itself):
+    --   * Path A (`hub_local_leave`): real production `HubLocal.frame` -> `HubLocal.leave`
+    --   * Path B (`retail_kill_wait`): external `killWaitUntilThreads("ReattachCameraOnInput")`
+    --     (e.g. retail HubPresentation.lua:5007 BountyBoardUnlockedFirstPresentation)
+    -- Covers 2 clearPaths x 2 ops x 3 load-42 prior paths x 2 load-43 arrival orders x 2 load-43
+    -- endings (48 zero-external-listener cases) + 4 independent-listener control cases!
+    local function runR201Case(clearPath, spec, prior42, order43, end43, withExtListener)
+      local tag = ("R20-1 (%s/%s/%s/%s/%s/ext=%s)"):format(
+        clearPath, spec.op, prior42, order43, end43, tostring(withExtListener))
+      local auth = Cutscene.new()
+      auth.serial = 54 -- yields cut 55, then cut 56
+      local now = 70.0
+      local combatLocks = { Rush = {}, Attack2 = { OtherLock = true } }
+      local rushEnables = 0
+      local doneReportsFor = {}
+      local oldWaitingInput, oldReturned = false, false
+      local newWaitingInput, newReturned = false, false
+
+      local gR201 = {
+        _threads = {},
+        _workingThreads = {},
+        _eventListeners = {},
+        _events = {},
+        CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+        CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+        HubRoomData = {
+          Hub_Main = {
+            OnLoadEvents = {
+              { FunctionName = "StartDeathLoop", Args = { PresentationFunctionName = "HubPostCreditsStartPresentation", PresentationFunctionArgs = {} } },
+            },
+          },
+        },
+        SessionState = { MapLoads = 42 },
+        AudioState = {},
+        ScreenAnchors = {},
+      }
+      gR201.thread = function(fn, ...)
+        local co = coroutine.create(fn)
+        assert(coroutine.resume(co, ...))
+        return co
+      end
+      gR201.wait = function(dur, wtag)
+        gR201._threads[#gR201._threads + 1] = { thread = assert(coroutine.running()), tag = wtag or "Untagged" }
+        coroutine.yield()
+      end
+      gR201.waitUnmodified = gR201.wait
+      gR201.waitUntil = function(ev, wtag)
+        if gR201._events[ev] ~= nil then
+          gR201._events[ev] = nil
+          return
+        end
+        local list = gR201._eventListeners[ev]
+        if not list then list = {}; gR201._eventListeners[ev] = list end
+        list[#list + 1] = { Event = ev, Thread = assert(coroutine.running()), Tag = wtag or "Untagged" }
+        coroutine.yield()
+      end
+      gR201.killTaggedThreads = function(wtag)
+        for i = #gR201._threads, 1, -1 do
+          if gR201._threads[i].tag == wtag then table.remove(gR201._threads, i) end
+        end
+      end
+      gR201.killWaitUntilThreads = function(ev) gR201._eventListeners[ev] = nil end
+      gR201.notifyExistingWaiters = function(ev)
+        local list = gR201._eventListeners[ev]
+        gR201._eventListeners[ev] = nil
+        for _, entry in ipairs(list or {}) do
+          if coroutine.status(entry.Thread) == "suspended" then
+            assert(coroutine.resume(entry.Thread))
+          end
+        end
+      end
+      gR201.notify = function(ev)
+        local list = gR201._eventListeners[ev]
+        if list ~= nil then
+          gR201._eventListeners[ev] = nil
+          for _, entry in ipairs(list) do
+            if coroutine.status(entry.Thread) == "suspended" then
+              assert(coroutine.resume(entry.Thread))
+            end
+          end
+        else
+          gR201._eventListeners[ev] = nil
+          gR201._events[ev] = true
+        end
+      end
+      gR201.NotifyOnPlayerInput = function() end
+      gR201.ToggleCombatControl = function(controls, on, name)
+        for _, c in ipairs(controls or {}) do
+          combatLocks[c] = combatLocks[c] or {}
+          if on then
+            combatLocks[c][name] = nil
+            if c == "Rush" and name == "DeathLoopStart" then rushEnables = rushEnables + 1 end
+          else
+            combatLocks[c][name] = true
+          end
+        end
+      end
+      gR201.StartDeathLoop = function(_source, args)
+        gR201.ToggleCombatControl({ "Rush" }, false, "DeathLoopStart")
+        gR201[args.PresentationFunctionName](gR201.CurrentRun, args.PresentationFunctionArgs or {})
+        if args._onWaitInput then args._onWaitInput() end
+        gR201.NotifyOnPlayerInput({ Notify = "ReattachCameraOnInput" })
+        gR201.waitUntil("ReattachCameraOnInput")
+        gR201.ToggleCombatControl({ "Rush" }, true, "DeathLoopStart")
+        if args._onReturn then args._onReturn() end
+      end
+      gR201.IdExists = function() return false end
+      for _, noopFn in ipairs({ "SetCameraClamp", "FadeIn", "AdjustColorGrading",
+        "AdjustFullscreenBloom", "SetColor", "SetAlpha", "SetAnimation", "PanCamera", "LockCamera",
+        "ShowCombatUI" }) do
+        gR201[noopFn] = function() end
+      end
+      local body = function() gR201.wait(0.2) end
+      gR201.StartDeathLoopPresentation = body
+      gR201.HubPostCreditsStartPresentation = body
+
+      local sendCut = function(id, op)
+        if op == "done" then doneReportsFor[id] = (doneReportsFor[id] or 0) + 1 end
+        if auth.active and auth.id == id then Cutscene.report(auth, 1, op, now) end
+      end
+
+      local gateR201 = Gate.new()
+      Gate.install(gateR201, gR201, "load")
+      Gate.setMode(gateR201, gR201, "local")
+      local cpR201 = CutscenePlay.new()
+      CutscenePlay.attach(gateR201, gR201, cpR201)
+
+      -- 1. Load 42 finishes via prior42 and parks on ReattachCameraOnInput.
+      local id55 = Cutscene.start(auth, spec.kind, { 1, 2 }, now, 60, 101, { op = spec.op, load = 42, allowSkip = true })
+      eq(id55, 55, tag .. ": id55")
+      gR201.thread(gR201.StartDeathLoop, nil, {
+        PresentationFunctionName = spec.fn,
+        _onWaitInput = function() oldWaitingInput = true end,
+        _onReturn = function() oldReturned = true end,
+      })
+      CutscenePlay.update(cpR201, gR201, Cutscene.wire(auth, now), 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+      if prior42 == "local_done" then
+        local item42 = table.remove(gR201._threads, 1)
+        assert(item42 and coroutine.resume(item42.thread))
+      elseif prior42 == "auth_done" then
+        Cutscene.report(auth, 1, "done", now)
+        CutscenePlay.update(cpR201, gR201, Cutscene.wire(auth, now), 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+      else
+        Cutscene.report(auth, 1, "skip", now)
+        CutscenePlay.update(cpR201, gR201, Cutscene.wire(auth, now), 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+      end
+      Cutscene.report(auth, 2, "done", now)
+      eq(oldWaitingInput, true, tag .. ": load-42 outer parked on ReattachCameraOnInput")
+
+      -- 2. Clear load-42 ReattachCameraOnInput listener EXTERNALLY (NOT by CutscenePlay)!
+      if clearPath == "hub_local_leave" then
+        local hubSt = HubLocal.new()
+        hubSt.mode = "local"
+        local leaveView = {
+          snaps = { { tick = 10, room = { mode = "view", name = "F_Opening01" } } },
+          cutscenePlay = cpR201,
+        }
+        HubLocal.frame(hubSt, leaveView, gR201, Gate, gateR201)
+        eq(hubSt.mode, "view", tag .. ": production HubLocal.frame triggered HubLocal.leave")
+        eq(gR201._eventListeners["ReattachCameraOnInput"], nil, tag .. ": HubLocal.leave cleared old listener")
+        -- Re-enter Hub local mode for load 43:
+        Gate.setMode(gateR201, gR201, "local")
+        gR201.CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } }
+      else
+        gR201.killWaitUntilThreads("ReattachCameraOnInput")
+        eq(gR201._eventListeners["ReattachCameraOnInput"], nil, tag .. ": external killWaitUntilThreads cleared old listener")
+      end
+
+      -- Optional independent external listener control (must wake exactly once on first notify!):
+      local extHits = 0
+      if withExtListener then
+        gR201.thread(function()
+          gR201.waitUntil("ReattachCameraOnInput")
+          extHits = extHits + 1
+        end)
+      end
+
+      -- 3. Advance MapLoads -> 43 and start cut 56!
+      combatLocks = { Rush = {}, Attack2 = { OtherLock = true } }
+      rushEnables = 0
+      gR201.SessionState.MapLoads = 43
+      now = 71.0
+      local id56 = Cutscene.start(auth, spec.kind, { 1, 2 }, now, 60, 102, { op = spec.op, load = 43, allowSkip = true })
+      eq(id56, 56, tag .. ": id56")
+      local function launchNewOuter43()
+        gR201.thread(gR201.StartDeathLoop, nil, {
+          PresentationFunctionName = spec.fn,
+          _onWaitInput = function() newWaitingInput = true end,
+          _onReturn = function() newReturned = true end,
+        })
+      end
+      if order43 == "retail_first" then
+        launchNewOuter43()
+        CutscenePlay.update(cpR201, gR201, Cutscene.wire(auth, now), 1, sendCut, 102, { localMode = true, hubMode = "local", loading = false })
+      else
+        CutscenePlay.update(cpR201, gR201, Cutscene.wire(auth, now), 1, sendCut, 102, { localMode = true, hubMode = "local", loading = false })
+        launchNewOuter43()
+      end
+
+      -- 4. Deliver early retail Main.notify("ReattachCameraOnInput") during active cut 56!
+      gR201.notify("ReattachCameraOnInput")
+      if withExtListener then
+        eq(extHits, 1, tag .. ": independent external listener woke == 1")
+      else
+        eq(gR201._events["ReattachCameraOnInput"], true, tag .. ": early Main.notify cached _events['ReattachCameraOnInput']")
+      end
+      eq(oldReturned, false, tag .. ": oldReturned == false during active cut 56")
+      eq(newReturned, false, tag .. ": newReturned == false during active cut 56")
+      eq(rushEnables, 0, tag .. ": rushEnables == 0 during active cut 56")
+      eq(combatLocks.Rush.DeathLoopStart, true)
+      eq(combatLocks.Attack2.OtherLock, true)
+
+      -- 5. Finish or skip cut 56 -> CHECKPOINT BEFORE SECOND INPUT!
+      if end43 == "complete" then
+        local item43 = table.remove(gR201._threads, 1)
+        assert(item43 and coroutine.resume(item43.thread))
+        eq(doneReportsFor[56], 1, tag .. ": cut 56 reported done once")
+      else
+        Cutscene.report(auth, 1, "skip", now + 0.5)
+        CutscenePlay.update(cpR201, gR201, Cutscene.wire(auth, now + 0.5), 1, sendCut, 102, { localMode = true, hubMode = "local", loading = false })
+      end
+      eq(newWaitingInput, true, tag .. ": load-43 outer reached NotifyOnPlayerInput/waitUntil")
+      eq(oldReturned, false, tag .. ": BEFORE 2nd input, oldReturned == false")
+      eq(newReturned, false, tag .. ": BEFORE 2nd input, newReturned == false")
+      eq(rushEnables, 0, tag .. ": BEFORE 2nd input, rushEnables == 0")
+      eq(combatLocks.Rush.DeathLoopStart, true, tag .. ": BEFORE 2nd input, Rush.DeathLoopStart == true")
+      eq(combatLocks.Attack2.OtherLock, true, tag .. ": BEFORE 2nd input, Attack2.OtherLock == true")
+
+      -- 6. Second real Main.notify("ReattachCameraOnInput") -> unlocks cleanly!
+      gR201.notify("ReattachCameraOnInput")
+      eq(newReturned, true, tag .. ": AFTER 2nd input, newReturned == true")
+      eq(rushEnables, 1, tag .. ": AFTER 2nd input, rushEnables == 1")
+      eq(combatLocks.Rush.DeathLoopStart, nil, tag .. ": AFTER 2nd input, Rush.DeathLoopStart == nil")
+      eq(combatLocks.Attack2.OtherLock, true, tag .. ": AFTER 2nd input, Attack2.OtherLock == true")
+      if withExtListener then
+        eq(extHits, 1, tag .. ": independent external listener stayed == 1")
+      end
+      Cutscene.report(auth, 2, "done", now + 1)
+      eq(auth.active, false)
+      eq(auth.reason, "all_done", tag .. ": authority reached all_done")
+      Gate.uninstall(gateR201, gR201)
+    end
+
+    for _, clearPath in ipairs({ "hub_local_leave", "retail_kill_wait" }) do
+      for _, spec in ipairs({
+        { op = "hub_respawn", fn = "StartDeathLoopPresentation", kind = "HubRespawn" },
+        { op = "hub_post_credits", fn = "HubPostCreditsStartPresentation", kind = "HubPostCredits" },
+      }) do
+        for _, prior42 in ipairs({ "local_done", "auth_done", "auth_skipped" }) do
+          for _, order43 in ipairs({ "retail_first", "cue_first" }) do
+            for _, end43 in ipairs({ "complete", "skip" }) do
+              runR201Case(clearPath, spec, prior42, order43, end43, false)
+            end
+          end
+        end
+        -- Independent external listener control for each clearPath x op:
+        runR201Case(clearPath, spec, "local_done", "retail_first", "complete", true)
+      end
+    end
   end
 
   -- Case 4: Error / cancel mid-presentation restores globals immediately with zero leak.

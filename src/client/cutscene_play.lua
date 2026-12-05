@@ -79,7 +79,6 @@ function CutscenePlay.new()
     pendingCleanup = nil,
     tasks = setmetatable({}, { __mode = "k" }),
     hubOuterCos = setmetatable({}, { __mode = "k" }),
-    prunedReattach = false,
     handled = {},
     handledOrder = {},
     hubPlayedLoads = {},
@@ -1261,14 +1260,12 @@ local function pruneThreadListForCos(list, staleCos)
   end
 end
 
--- D136 S1 / R18-1 + R19-1: surgically prune ONLY stale earlier-load StartDeathLoop
--- outer coroutines from `_eventListeners` (covering "ReattachCameraOnInput", private
+-- D136 S1 / R18-1: surgically prune ONLY stale earlier-load StartDeathLoop outer
+-- coroutines from `_eventListeners` (covering "ReattachCameraOnInput", private
 -- "H2TRetailHubDone:*", etc.), `_threads`, `_workingThreads`, and UiHelper's wait
 -- tracking, preserving 100% of independent external listeners and current-load waiters.
--- Returns true if any listener was removed from `_eventListeners["ReattachCameraOnInput"]`.
 local function pruneEventListenersForCos(g, staleCos)
-  local prunedReattach = false
-  if type(g) ~= "table" or type(staleCos) ~= "table" or next(staleCos) == nil then return false end
+  if type(g) ~= "table" or type(staleCos) ~= "table" or next(staleCos) == nil then return end
   if type(g._eventListeners) == "table" then
     local evs = {}
     for ev in pairs(g._eventListeners) do evs[#evs + 1] = ev end
@@ -1296,9 +1293,6 @@ local function pruneEventListenersForCos(g, staleCos)
           end
         end
         if removed then
-          if ev == "ReattachCameraOnInput" then
-            prunedReattach = true
-          end
           if next(bucket) == nil then
             g._eventListeners[ev] = nil
           end
@@ -1311,23 +1305,20 @@ local function pruneEventListenersForCos(g, staleCos)
   end
   pruneThreadListForCos(g._threads, staleCos)
   pruneThreadListForCos(g._workingThreads, staleCos)
-  return prunedReattach
 end
 
--- D136 S1 / R19-1: when pruning the last stale earlier-load ReattachCameraOnInput
--- waiter emptied `_eventListeners["ReattachCameraOnInput"]`, an early retail
--- Main.notify("ReattachCameraOnInput") caches `_events["ReattachCameraOnInput"] = true`.
--- Clear that stale cache right as the new load's StartDeathLoop finishes its Hub
--- presentation / registers its own NotifyOnPlayerInput so waitUntil blocks for the
--- new load's real player input instead of consuming the stale cached flag!
-local function clearStaleReattachEventCache(st, g, outerCo, consumeFlag)
-  if type(st) ~= "table" or st.prunedReattach ~= true then return end
+-- D136 S1 / R19-1 + R20-1: any cached `_events["ReattachCameraOnInput"]` flag that
+-- already exists BEFORE a DeathLoopStart-holding StartDeathLoop outer coroutine
+-- registers its own NotifyOnPlayerInput("ReattachCameraOnInput") is unconditionally
+-- a stale pre-registration event (regardless of whether the prior listener was
+-- cleared by CutscenePlay, HubLocal.leave, KillNonPersistentThreads, or retail
+-- killWaitUntilThreads). Clear only the cached flag for tracked Hub outer coroutines;
+-- never touch independent listeners in `_eventListeners["ReattachCameraOnInput"]`.
+local function clearStaleReattachEventCache(st, g, outerCo)
+  if type(st) ~= "table" then return end
   if outerCo == nil or type(st.hubOuterCos) ~= "table" or st.hubOuterCos[outerCo] == nil then return end
   if type(g) == "table" and type(g._events) == "table" then
     g._events["ReattachCameraOnInput"] = nil
-  end
-  if consumeFlag then
-    st.prunedReattach = false
   end
 end
 
@@ -1457,7 +1448,6 @@ function CutscenePlay.cancel(st, g, reason)
   if reason == "reset" then
     st.handled, st.handledOrder, st.hubPlayedLoads = {}, {}, {}
     st.hubOuterCos = setmetatable({}, { __mode = "k" })
-    st.prunedReattach = false
   end
   return did
 end
@@ -1512,9 +1502,7 @@ local function reconcileActiveLoad(st, g, curLoad)
       end
     end
     if staleOuterCos then
-      if pruneEventListenersForCos(g, staleOuterCos) then
-        st.prunedReattach = true
-      end
+      pruneEventListenersForCos(g, staleOuterCos)
     end
   end
 end
@@ -1669,12 +1657,12 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
         g.waitUntil(activeTask.retailDoneEv)
       end
     end
-    clearStaleReattachEventCache(st, g, outerCo, false)
+    clearStaleReattachEventCache(st, g, outerCo)
     return nil
   end
   local alreadyLoad = hubLoadMatches(st, localLoad, op)
   if alreadyLoad then
-    clearStaleReattachEventCache(st, g, coroutine.running(), false)
+    clearStaleReattachEventCache(st, g, coroutine.running())
     return nil
   end
   if st.pendingCleanup then
@@ -1804,17 +1792,17 @@ function CutscenePlay.onRetailHubPresentation(st, g, op, nextFn, ...)
       innerResults[2] == CANCEL_SENTINEL
       or innerResults[2] == UiHelper.CANCEL_SENTINEL
       or (isHubOp(op) and g.CurrentHubRoom == nil))) then
-    clearStaleReattachEventCache(st, g, outerCo, false)
+    clearStaleReattachEventCache(st, g, outerCo)
     return nil
   end
   if innerResults and innerResults[1] then
-    clearStaleReattachEventCache(st, g, outerCo, false)
+    clearStaleReattachEventCache(st, g, outerCo)
     return table.unpack(innerResults, 2, innerResults.n)
   end
   if innerResults and not innerResults[1] then
     error(innerResults[2], 0)
   end
-  clearStaleReattachEventCache(st, g, outerCo, false)
+  clearStaleReattachEventCache(st, g, outerCo)
   return nil
 end
 
@@ -1957,7 +1945,6 @@ function CutscenePlay.attach(gateState, g, st)
         end
         clearPendingHubCut(st)
         st.hubOuterCos = setmetatable({}, { __mode = "k" })
-        st.prunedReattach = false
       end
       return table.unpack(res, 1, res.n)
     end },
@@ -1983,7 +1970,7 @@ function CutscenePlay.attach(gateState, g, st)
     end },
     { "NotifyOnPlayerInput", function(nextFn, args, ...)
       if not taskOf() and type(args) == "table" and args.Notify == "ReattachCameraOnInput" then
-        clearStaleReattachEventCache(st, g, coroutine.running(), true)
+        clearStaleReattachEventCache(st, g, coroutine.running())
       end
       return nextFn(args, ...)
     end },
