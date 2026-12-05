@@ -4673,8 +4673,13 @@ fn obs_build_launch_spec_sets_parent_current_dir_and_flags() {
     let spec = build_obs_launch_spec(&obs_exe, &cfg_tray).unwrap();
     assert_eq!(spec.program, obs_exe);
     assert_eq!(spec.current_dir, obs_exe.parent().unwrap());
+    assert!(spec.args.contains(&"--collection".to_string()));
+    assert!(spec.args.contains(&"--profile".to_string()));
+    assert!(spec.args.contains(&"--scene".to_string()));
+    assert!(spec.args.contains(&"H2T-Launcher".to_string()));
     assert!(spec.args.contains(&"--startrecording".to_string()));
     assert!(spec.args.contains(&"--disable-updater".to_string()));
+    assert!(spec.args.contains(&"--disable-shutdown-check".to_string()));
     assert!(spec.args.contains(&"--multi".to_string()));
     assert!(spec.args.contains(&"--minimize-to-tray".to_string()));
 

@@ -14,6 +14,9 @@ use crate::LAUNCHER_VERSION;
 pub const OBS_DOWNLOAD_PAGE_URL: &str = "https://obsproject.com/download";
 pub const OBS_RELEASES_API_URL: &str =
     "https://api.github.com/repos/obsproject/obs-studio/releases/latest";
+pub const LAUNCHER_OBS_PROFILE: &str = "H2T-Launcher";
+pub const LAUNCHER_OBS_COLLECTION: &str = "H2T-Launcher";
+pub const LAUNCHER_OBS_SCENE: &str = "H2T-Launcher";
 
 const OBS_EXE_NAME: &str = "obs64.exe";
 const MAX_OBS_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
@@ -393,8 +396,15 @@ pub fn build_obs_launch_spec(obs_exe: &Path, cfg: &RecordingConfig) -> H2tResult
         .to_path_buf();
 
     let mut args = vec![
+        "--collection".to_string(),
+        LAUNCHER_OBS_COLLECTION.to_string(),
+        "--profile".to_string(),
+        LAUNCHER_OBS_PROFILE.to_string(),
+        "--scene".to_string(),
+        LAUNCHER_OBS_SCENE.to_string(),
         "--startrecording".to_string(),
         "--disable-updater".to_string(),
+        "--disable-shutdown-check".to_string(),
         "--multi".to_string(),
     ];
     if cfg.minimize_to_tray {
@@ -406,6 +416,282 @@ pub fn build_obs_launch_spec(obs_exe: &Path, cfg: &RecordingConfig) -> H2tResult
         current_dir,
         args,
     })
+}
+
+fn launcher_obs_scene_json() -> serde_json::Value {
+    const GAME_UUID: &str = "f0a7e4a1-2b4d-4c8e-9a10-100000000001";
+    const SCENE_UUID: &str = "f0a7e4a1-2b4d-4c8e-9a10-100000000002";
+    const AUDIO_UUID: &str = "f0a7e4a1-2b4d-4c8e-9a10-100000000003";
+    serde_json::json!({
+        "name": LAUNCHER_OBS_COLLECTION,
+        "DesktopAudioDevice1": {
+            "prev_ver": 537001986,
+            "name": "Desktop Audio",
+            "uuid": AUDIO_UUID,
+            "id": "wasapi_output_capture",
+            "versioned_id": "wasapi_output_capture",
+            "settings": {
+                "device_id": "default"
+            },
+            "mixers": 255,
+            "sync": 0,
+            "flags": 0,
+            "volume": 1.0,
+            "balance": 0.5,
+            "enabled": true,
+            "muted": false,
+            "push-to-mute": false,
+            "push-to-mute-delay": 0,
+            "push-to-talk": false,
+            "push-to-talk-delay": 0,
+            "hotkeys": {
+                "libobs.mute": [],
+                "libobs.unmute": [],
+                "libobs.push-to-mute": [],
+                "libobs.push-to-talk": []
+            },
+            "deinterlace_mode": 0,
+            "deinterlace_field_order": 0,
+            "monitoring_type": 0,
+            "private_settings": {}
+        },
+        "sources": [
+            {
+                "prev_ver": 537001986,
+                "name": "Hades II Game",
+                "uuid": GAME_UUID,
+                "id": "window_capture",
+                "versioned_id": "window_capture",
+                "settings": {
+                    "window": "Hades II:TheForge:Hades2.exe",
+                    "method": 2,
+                    "priority": 2,
+                    "client_area": true,
+                    "cursor": false,
+                    "capture_audio": false
+                },
+                "mixers": 0,
+                "sync": 0,
+                "flags": 0,
+                "volume": 1.0,
+                "balance": 0.5,
+                "enabled": true,
+                "muted": false,
+                "push-to-mute": false,
+                "push-to-mute-delay": 0,
+                "push-to-talk": false,
+                "push-to-talk-delay": 0,
+                "hotkeys": {},
+                "deinterlace_mode": 0,
+                "deinterlace_field_order": 0,
+                "monitoring_type": 0,
+                "private_settings": {}
+            },
+            {
+                "prev_ver": 537001986,
+                "name": LAUNCHER_OBS_SCENE,
+                "uuid": SCENE_UUID,
+                "id": "scene",
+                "versioned_id": "scene",
+                "settings": {
+                    "id_counter": 1,
+                    "custom_size": false,
+                    "items": [
+                        {
+                            "name": "Hades II Game",
+                            "source_uuid": GAME_UUID,
+                            "visible": true,
+                            "locked": false,
+                            "rot": 0.0,
+                            "scale_ref": { "x": 1920.0, "y": 1080.0 },
+                            "align": 5,
+                            "bounds_type": 2,
+                            "bounds_align": 0,
+                            "bounds_crop": false,
+                            "crop_left": 0,
+                            "crop_top": 0,
+                            "crop_right": 0,
+                            "crop_bottom": 0,
+                            "id": 1,
+                            "group_item_backup": false,
+                            "pos": { "x": 0.0, "y": 0.0 },
+                            "scale": { "x": 1.0, "y": 1.0 },
+                            "bounds": { "x": 1920.0, "y": 1080.0 },
+                            "scale_filter": "disable",
+                            "blend_method": "default",
+                            "blend_type": "normal",
+                            "show_transition": { "duration": 0 },
+                            "hide_transition": { "duration": 0 },
+                            "private_settings": {}
+                        }
+                    ]
+                },
+                "mixers": 0,
+                "sync": 0,
+                "flags": 0,
+                "volume": 1.0,
+                "balance": 0.5,
+                "enabled": true,
+                "muted": false,
+                "push-to-mute": false,
+                "push-to-mute-delay": 0,
+                "push-to-talk": false,
+                "push-to-talk-delay": 0,
+                "hotkeys": {
+                    "OBSBasic.SelectScene": [],
+                    "libobs.show_scene_item.1": [],
+                    "libobs.hide_scene_item.1": []
+                },
+                "deinterlace_mode": 0,
+                "deinterlace_field_order": 0,
+                "monitoring_type": 0,
+                "canvas_uuid": "6c69626f-6273-4c00-9d88-c5136d61696e",
+                "private_settings": {}
+            }
+        ],
+        "groups": [],
+        "scene_order": [
+            { "name": LAUNCHER_OBS_SCENE }
+        ],
+        "current_scene": LAUNCHER_OBS_SCENE,
+        "current_program_scene": LAUNCHER_OBS_SCENE,
+        "canvases": [],
+        "current_transition": "Fade",
+        "transition_duration": 300,
+        "transitions": [],
+        "quick_transitions": [],
+        "saved_projectors": [],
+        "preview_locked": false,
+        "scaling_enabled": false,
+        "modules": {},
+        "resolution": { "x": 1920, "y": 1080 },
+        "version": 2
+    })
+}
+
+fn scene_json_has_non_empty_scene(text: &str, scene_name: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(text) else {
+        return false;
+    };
+    let Some(sources) = val.get("sources").and_then(|s| s.as_array()) else {
+        return false;
+    };
+    sources.iter().any(|src| {
+        src.get("id").and_then(|v| v.as_str()) == Some("scene")
+            && src.get("name").and_then(|v| v.as_str()) == Some(scene_name)
+            && src
+                .get("settings")
+                .and_then(|s| s.get("items"))
+                .and_then(|i| i.as_array())
+                .is_some_and(|items| !items.is_empty())
+    })
+}
+
+fn launcher_obs_profile_ini(output_dir: &Path) -> String {
+    let escaped = output_dir.to_string_lossy().replace('\\', "/");
+    format!(
+        "[General]\n\
+Name={LAUNCHER_OBS_PROFILE}\n\
+\n\
+[Output]\n\
+Mode=Simple\n\
+FilenameFormatting=Hades2Together-%CCYY-%MM-%DD_%hh-%mm-%ss\n\
+\n\
+[SimpleOutput]\n\
+FilePath={escaped}\n\
+RecFormat2=hybrid_mp4\n\
+RecQuality=Stream\n\
+StreamEncoder=x264\n\
+RecEncoder=x264\n\
+Preset=veryfast\n\
+VBitrate=10000\n\
+ABitrate=160\n\
+FileNameWithoutSpace=true\n\
+\n\
+[Video]\n\
+BaseCX=1920\n\
+BaseCY=1080\n\
+OutputCX=1920\n\
+OutputCY=1080\n\
+FPSType=0\n\
+FPSCommon=60\n\
+ScaleType=bicubic\n\
+ColorFormat=NV12\n\
+ColorSpace=709\n\
+ColorRange=Partial\n\
+\n\
+[Audio]\n\
+SampleRate=48000\n\
+ChannelSetup=Stereo\n\
+MonitoringDeviceId=default\n"
+    )
+}
+
+/// Ensures the dedicated `H2T-Launcher` OBS profile and scene collection exist under
+/// `obs_config_root` with a valid Hades II WGC window capture + Desktop Audio source.
+/// Preserves existing user customizations in `basic.ini` and any non-empty scene,
+/// while automatically repairing missing or empty scenes so auto-recording never
+/// captures a black canvas.
+pub fn ensure_launcher_obs_config(
+    obs_config_root: &Path,
+    default_output_dir: &Path,
+) -> H2tResult<PathBuf> {
+    ensure_not_saved_games(default_output_dir)?;
+    fs::create_dir_all(default_output_dir)?;
+
+    let prof_dir = obs_config_root
+        .join("basic")
+        .join("profiles")
+        .join(LAUNCHER_OBS_PROFILE);
+    fs::create_dir_all(&prof_dir)?;
+    let basic_ini = prof_dir.join("basic.ini");
+    let resolved_out = if basic_ini.is_file() {
+        fs::read_to_string(&basic_ini)
+            .ok()
+            .and_then(|txt| parse_obs_basic_ini_output_dir(&txt))
+            .unwrap_or_else(|| default_output_dir.to_path_buf())
+    } else {
+        fs::write(&basic_ini, launcher_obs_profile_ini(default_output_dir))?;
+        default_output_dir.to_path_buf()
+    };
+
+    let scenes_dir = obs_config_root.join("basic").join("scenes");
+    fs::create_dir_all(&scenes_dir)?;
+    let scene_path = scenes_dir.join(format!("{LAUNCHER_OBS_COLLECTION}.json"));
+    let has_valid_scene = fs::read_to_string(&scene_path)
+        .ok()
+        .is_some_and(|txt| scene_json_has_non_empty_scene(&txt, LAUNCHER_OBS_SCENE));
+    if !has_valid_scene {
+        let json = serde_json::to_string_pretty(&launcher_obs_scene_json())
+            .map_err(|e| H2tError::Parse(format!("failed serializing OBS scene JSON: {e}")))?;
+        fs::write(&scene_path, json)?;
+    }
+
+    Ok(resolved_out)
+}
+
+fn default_obs_config_root() -> Option<(PathBuf, PathBuf)> {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)?;
+    let default_out = home.join("Videos").join("Hades2Together");
+    #[cfg(target_os = "windows")]
+    let obs_root = std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("obs-studio"))?;
+    #[cfg(target_os = "macos")]
+    let obs_root = home.join("Library/Application Support/obs-studio");
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let obs_root = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"))
+        .join("obs-studio");
+    Some((obs_root, default_out))
+}
+
+pub fn ensure_default_launcher_obs_config() -> H2tResult<Option<PathBuf>> {
+    let Some((obs_root, default_out)) = default_obs_config_root() else {
+        return Ok(None);
+    };
+    ensure_launcher_obs_config(&obs_root, &default_out).map(Some)
 }
 
 #[derive(Debug)]
@@ -423,6 +709,7 @@ impl ObsRecorder {
                 format!("OBS executable does not exist: {}", obs_exe.display()),
             ));
         }
+        let _ = ensure_default_launcher_obs_config();
         let spec = build_obs_launch_spec(obs_exe, cfg)?;
         let child = Command::new(&spec.program)
             .args(&spec.args)
@@ -874,6 +1161,14 @@ pub fn parse_obs_basic_ini_output_dir(basic_ini_text: &str) -> Option<PathBuf> {
 /// Detects the active OBS recording output directory from an OBS config root (e.g. `%APPDATA%\obs-studio`).
 pub fn detect_obs_output_dir_from_root(obs_config_root: &Path, fallback_videos: Option<&Path>) -> Option<PathBuf> {
     let profiles_dir = obs_config_root.join("basic").join("profiles");
+    // Prefer the launcher's dedicated H2T-Launcher profile when provisioned so
+    // "Open Recordings Folder" always matches where auto-recording writes files.
+    let launcher_ini = profiles_dir.join(LAUNCHER_OBS_PROFILE).join("basic.ini");
+    if let Ok(text) = fs::read_to_string(&launcher_ini) {
+        if let Some(dir) = parse_obs_basic_ini_output_dir(&text) {
+            return Some(dir);
+        }
+    }
     let mut active_profile: Option<String> = None;
     for ini_name in ["user.ini", "global.ini"] {
         let p = obs_config_root.join(ini_name);
@@ -1010,5 +1305,42 @@ mod tests {
             "[Output]\nMode=Advanced\n[SimpleOutput]\nFilePath=C:\\\\Simple\n[AdvOut]\nRecFilePath=D:\\\\AdvOut\n",
         );
         assert_eq!(adv, Some(PathBuf::from(r"D:\AdvOut")));
+    }
+
+    #[test]
+    fn ensure_launcher_obs_config_creates_and_heals_empty_scene() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("obs-studio");
+        let out_dir = tmp.path().join("Videos").join("Hades2Together");
+
+        let resolved = ensure_launcher_obs_config(&root, &out_dir).expect("provision");
+        assert_eq!(resolved, out_dir);
+        assert!(out_dir.is_dir());
+
+        let scene_path = root
+            .join("basic")
+            .join("scenes")
+            .join(format!("{LAUNCHER_OBS_COLLECTION}.json"));
+        let scene_txt = fs::read_to_string(&scene_path).expect("scene json");
+        assert!(scene_json_has_non_empty_scene(&scene_txt, LAUNCHER_OBS_SCENE));
+        assert!(scene_txt.contains("Hades2.exe"));
+        assert!(scene_txt.contains("wasapi_output_capture"));
+
+        // Detect output dir prefers H2T-Launcher once provisioned.
+        let detected = detect_obs_output_dir_from_root(&root, None);
+        assert_eq!(
+            detected.map(|p| p.to_string_lossy().replace('\\', "/")),
+            Some(out_dir.to_string_lossy().replace('\\', "/"))
+        );
+
+        // An empty scene (like leftover `items: []`) is automatically repaired.
+        fs::write(
+            &scene_path,
+            r#"{"name":"H2T-Launcher","sources":[{"id":"scene","name":"H2T-Launcher","settings":{"items":[]}}]}"#,
+        )
+        .expect("empty scene");
+        ensure_launcher_obs_config(&root, &out_dir).expect("heal empty scene");
+        let healed = fs::read_to_string(&scene_path).expect("healed scene");
+        assert!(scene_json_has_non_empty_scene(&healed, LAUNCHER_OBS_SCENE));
     }
 }
