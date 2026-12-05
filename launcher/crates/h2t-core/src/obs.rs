@@ -1128,8 +1128,10 @@ fn parse_ini_key(text: &str, section_filter: Option<&str>, key: &str) -> Option<
 }
 
 fn normalize_ini_path(raw: &str) -> PathBuf {
-    let unescaped = raw.replace("\\\\", "\\");
-    PathBuf::from(unescaped.trim())
+    let unescaped = raw.trim().replace("\\\\", "\\");
+    #[cfg(target_os = "windows")]
+    let unescaped = unescaped.replace('/', "\\");
+    PathBuf::from(unescaped)
 }
 
 /// Parses an OBS `basic.ini` file to extract the active recording output directory.
@@ -1326,12 +1328,11 @@ mod tests {
         assert!(scene_txt.contains("Hades2.exe"));
         assert!(scene_txt.contains("wasapi_output_capture"));
 
-        // Detect output dir prefers H2T-Launcher once provisioned.
+        // Detect output dir prefers H2T-Launcher once provisioned, with native separators (so Windows explorer.exe opens the exact folder, not Documents).
         let detected = detect_obs_output_dir_from_root(&root, None);
-        assert_eq!(
-            detected.map(|p| p.to_string_lossy().replace('\\', "/")),
-            Some(out_dir.to_string_lossy().replace('\\', "/"))
-        );
+        assert_eq!(detected, Some(out_dir.clone()));
+        #[cfg(target_os = "windows")]
+        assert!(!detected.as_ref().unwrap().to_string_lossy().contains('/'));
 
         // An empty scene (like leftover `items: []`) is automatically repaired.
         fs::write(
