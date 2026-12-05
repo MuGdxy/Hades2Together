@@ -32,6 +32,14 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from agent_config import AgentRuntimeConfig, PerceptionConfig  # noqa: E402
+from agent_tools import (  # noqa: E402
+    extract_unified_interactables,
+    format_ally_state_text,
+    format_interactables_text,
+    inspect_ally_state as tool_inspect_ally_state,
+    inspect_interactables as tool_inspect_interactables,
+)
 from blackboard import (  # noqa: E402
     Blackboard,
     default_state_dir,
@@ -39,7 +47,6 @@ from blackboard import (  # noqa: E402
     write_thought_file,
 )
 from window_capture import (  # noqa: E402
-    _list_windows_for_pid,
     capture_window_png,
     capture_window_rgb,
     find_guest_window,
@@ -195,12 +202,16 @@ def effective_in_reach_dist(item: dict[str, Any] | None = None, kind: str = "") 
     return IN_REACH_DIST
 
 
-def _distance_tier(dist: float | None, reach_dist: float = IN_REACH_DIST) -> str:
+def _distance_tier(
+    dist: float | None,
+    reach_dist: float = IN_REACH_DIST,
+    near_dist: float = NEAR_DIST,
+) -> str:
     if dist is None:
         return "visible"
     if dist <= reach_dist:
         return "inReach"
-    if dist <= NEAR_DIST:
+    if dist <= near_dist:
         return "near"
     return "visible"
 
@@ -210,13 +221,37 @@ def _tier_interactables(
     rewards: list[dict[str, Any]],
     doors: list[dict[str, Any]],
     shop_items: list[dict[str, Any]],
+    extra_items: list[dict[str, Any]] | None = None,
+    *,
+    near_dist: float = NEAR_DIST,
 ) -> dict[str, list[dict[str, Any]]]:
     buckets: dict[str, list[dict[str, Any]]] = {"inReach": [], "near": [], "visible": []}
-    for kind, items in (("reward", rewards), ("door", doors), ("shop", shop_items), ("npc", npcs)):
+    seen_keys: set[tuple[str, str]] = set()
+    groups: list[tuple[str, list[dict[str, Any]]]] = [
+        ("reward", rewards),
+        ("door", doors),
+        ("shop", shop_items),
+        ("npc", npcs),
+    ]
+    if extra_items:
+        for it in extra_items:
+            k = str(it.get("kind") or "facility").strip().lower()
+            groups.append((k, [it]))
+    for kind, items in groups:
         for it in items:
+            dedup_id = str(it.get("id") if it.get("id") is not None else (it.get("key") or it.get("type") or ""))
+            dedup = (kind, dedup_id)
+            if dedup_id and dedup in seen_keys:
+                continue
+            if dedup_id:
+                seen_keys.add(dedup)
             eff_dist = it.get("useDist") if isinstance(it.get("useDist"), (int, float)) else it.get("dist")
             reach_d = effective_in_reach_dist(it, kind)
-            tier = _distance_tier(float(eff_dist) if isinstance(eff_dist, (int, float)) else None, reach_dist=reach_d)
+            tier = _distance_tier(
+                float(eff_dist) if isinstance(eff_dist, (int, float)) else None,
+                reach_dist=reach_d,
+                near_dist=near_dist,
+            )
             it["tier"] = tier
             entry: dict[str, Any] = {
                 "kind": kind,
@@ -231,6 +266,18 @@ def _tier_interactables(
                 "angleDeg": it.get("useAngleDeg", it.get("angleDeg")),
                 "tier": tier,
             }
+            for opt_key in (
+                "displayName",
+                "useText",
+                "statusIcon",
+                "hasAlert",
+                "canTalk",
+                "canGift",
+                "cost",
+                "func",
+            ):
+                if it.get(opt_key) is not None:
+                    entry[opt_key] = it.get(opt_key)
             if isinstance(it.get("interactDistance"), (int, float)):
                 entry["interactDistance"] = float(it["interactDistance"])
             if it.get("targetMap"):
@@ -372,8 +419,13 @@ def normalize_input_control(
     }
 
 
-def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | None = None) -> dict[str, Any]:
+def build_player_view(
+    raw: dict[str, Any],
+    screenshot_info: dict[str, Any] | None = None,
+    cfg: AgentRuntimeConfig | PerceptionConfig | None = None,
+) -> dict[str, Any]:
     """Transform raw guest-probe observation into D107 viewport-framed pure-player perspective."""
+    pcfg = cfg.perception if isinstance(cfg, AgentRuntimeConfig) else (cfg if isinstance(cfg, PerceptionConfig) else PerceptionConfig())
     hero = raw.get("hero") if isinstance(raw.get("hero"), dict) else None
     hx = float(hero["x"]) if hero and isinstance(hero.get("x"), (int, float)) else None
     hy = float(hero["y"]) if hero and isinstance(hero.get("y"), (int, float)) else None
@@ -381,8 +433,8 @@ def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | Non
     vp_raw = raw.get("viewport") if isinstance(raw.get("viewport"), dict) else {}
     cx = float(vp_raw["centerX"]) if isinstance(vp_raw.get("centerX"), (int, float)) else hx
     cy = float(vp_raw["centerY"]) if isinstance(vp_raw.get("centerY"), (int, float)) else hy
-    half_w = float(vp_raw["halfW"]) if isinstance(vp_raw.get("halfW"), (int, float)) else VIEWPORT_HALF_W
-    half_h = float(vp_raw["halfH"]) if isinstance(vp_raw.get("halfH"), (int, float)) else VIEWPORT_HALF_H
+    half_w = float(vp_raw["halfW"]) if isinstance(vp_raw.get("halfW"), (int, float)) else pcfg.viewport_half_w
+    half_h = float(vp_raw["halfH"]) if isinstance(vp_raw.get("halfH"), (int, float)) else pcfg.viewport_half_h
     viewport = {"centerX": cx, "centerY": cy, "halfW": half_w, "halfH": half_h}
 
     enemies_all = [_sanitize_enemy(e) for e in _annotate_relative(raw.get("enemies") or [], hx, hy)]
@@ -391,11 +443,41 @@ def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | Non
         if e.get("alive", True) and _in_viewport(e, cx, cy, half_w, half_h)
     ]
     allies = _annotate_relative(raw.get("allies") or [], hx, hy)
-    npcs = [n for n in _annotate_relative(raw.get("npcs") or [], hx, hy) if _in_viewport(n, cx, cy, half_w, half_h)]
-    rewards = [r for r in _annotate_relative(raw.get("rewards") or [], hx, hy) if _in_viewport(r, cx, cy, half_w, half_h)]
-    doors = [d for d in _annotate_relative(raw.get("doors") or [], hx, hy) if _in_viewport(d, cx, cy, half_w, half_h)]
-    shop_items = [s for s in _annotate_relative(raw.get("shopItems") or [], hx, hy) if _in_viewport(s, cx, cy, half_w, half_h)]
-    interactables = _tier_interactables(npcs, rewards, doors, shop_items)
+    npcs_all = _annotate_relative(raw.get("npcs") or [], hx, hy)
+    rewards_all = _annotate_relative(raw.get("rewards") or [], hx, hy)
+    doors_all = _annotate_relative(raw.get("doors") or [], hx, hy)
+    shop_all = _annotate_relative(raw.get("shopItems") or [], hx, hy)
+
+    npcs = [n for n in npcs_all if _in_viewport(n, cx, cy, half_w, half_h)]
+    rewards = [r for r in rewards_all if _in_viewport(r, cx, cy, half_w, half_h)]
+    doors = [d for d in doors_all if _in_viewport(d, cx, cy, half_w, half_h)]
+    shop_items = [s for s in shop_all if _in_viewport(s, cx, cy, half_w, half_h)]
+
+    raw_unified = raw.get("interactables")
+    if isinstance(raw_unified, list):
+        all_interactables = _annotate_relative(raw_unified, hx, hy)
+        extra_in_viewport = [
+            it for it in all_interactables
+            if _in_viewport(it, cx, cy, half_w, half_h)
+        ]
+    else:
+        all_interactables = []
+        for kind_lbl, arr in (("reward", rewards_all), ("door", doors_all), ("shop", shop_all), ("npc", npcs_all)):
+            for it in arr:
+                row = dict(it)
+                row.setdefault("kind", kind_lbl)
+                all_interactables.append(row)
+        all_interactables.sort(key=lambda r: (r.get("dist", 999999.0), str(r.get("key") or r.get("id") or "")))
+        extra_in_viewport = []
+
+    interactables = _tier_interactables(
+        npcs,
+        rewards,
+        doors,
+        shop_items,
+        extra_items=extra_in_viewport,
+        near_dist=pcfg.near_dist_px,
+    )
     projectiles = _annotate_relative(
         [
             p for p in (raw.get("projectiles") or [])
@@ -427,6 +509,9 @@ def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | Non
             "blocked": hero.get("blocked"),
             "inputAllowed": hero.get("inputAllowed", True),
         }
+        for opt_k in ("name", "weaponDisplayName", "moving", "speed", "moveDir", "action", "costume"):
+            if opt_k in hero and hero.get(opt_k) is not None:
+                hero_summary[opt_k] = hero.get(opt_k)
 
     nc_raw = raw.get("nearbyClearance")
     nearby_clearance = nc_raw if isinstance(nc_raw, dict) else None
@@ -452,6 +537,7 @@ def build_player_view(raw: dict[str, Any], screenshot_info: dict[str, Any] | Non
         "doors": doors,
         "shopItems": shop_items,
         "interactables": interactables,
+        "allInteractables": all_interactables,
         "allies": allies,
         "hostileProjectiles": projectiles,
         "bossBars": raw.get("bossBars") or [],
@@ -503,8 +589,9 @@ def _format_clearance_line(nc: dict[str, Any] | None) -> str | None:
     return f"NearbyClearance: open={open_d} blocked={blk_d}{los_s}"
 
 
-def format_observe_text(view: dict[str, Any]) -> str:
+def format_observe_text(view: dict[str, Any], cfg: AgentRuntimeConfig | PerceptionConfig | None = None) -> str:
     """Compact pure-player text representation for terminal & SlowBrain LLM prompts."""
+    pcfg = cfg.perception if isinstance(cfg, AgentRuntimeConfig) else (cfg if isinstance(cfg, PerceptionConfig) else PerceptionConfig())
     room = view.get("room") or {}
     hero = view.get("hero") or {}
     input_ctrl = view.get("inputControl") if isinstance(view.get("inputControl"), dict) else normalize_input_control(view)
@@ -513,26 +600,61 @@ def format_observe_text(view: dict[str, Any]) -> str:
         f"InputControl: operable={input_ctrl.get('operable')} locked={input_ctrl.get('locked')} "
         f"moveAllowed={input_ctrl.get('moveAllowed')} reasons={ic_reasons} ({input_ctrl.get('situation')})"
     )
+    weapon_disp = hero.get("weaponDisplayName") or hero.get("weapon")
     lines = [
         f"Seat {view.get('seat')} | Conn={view.get('connection')} | Room={room.get('name')} (hubLocal={room.get('hubLocal')}, inst={room.get('inst')}, combat={room.get('encounterActive')}, done={room.get('encounterDone')}, exitsUnlocked={room.get('exitsUnlocked')})",
-        f"Hero: HP={hero.get('hp')}/{hero.get('maxHp')} ({hero.get('hpPct')}) Mana={hero.get('mana')}/{hero.get('maxMana')} LastStands={hero.get('lastStands')} Weapon={hero.get('weapon')} Facing={hero.get('facing')} Alive={hero.get('alive')} Blocked={hero.get('blocked')}",
+        f"Hero: HP={hero.get('hp')}/{hero.get('maxHp')} ({hero.get('hpPct')}) Mana={hero.get('mana')}/{hero.get('maxMana')} LastStands={hero.get('lastStands')} Weapon={weapon_disp} Facing={hero.get('facing')} Alive={hero.get('alive')} Blocked={hero.get('blocked')}",
         ic_str,
     ]
     traits = hero.get("traits") or []
     if traits:
         lines.append("Traits: " + ", ".join(
-            f"{t.get('name')}({t.get('rarity') or 'Common'},Lv{t.get('level') or 1})"
+            f"{t.get('displayName') or t.get('name')}({t.get('rarity') or 'Common'},Lv{t.get('level') or 1})"
             for t in traits[:10] if isinstance(t, dict)
         ))
     nc_line = _format_clearance_line(view.get("nearbyClearance"))
     if nc_line:
         lines.append(nc_line)
-    allies = view.get("allies") or []
-    if allies:
-        lines.append("Allies: " + "; ".join(
-            f"Seat{a.get('seat')}(dist={a.get('dist')}, rel=({a.get('dx')},{a.get('dy')}), alive={a.get('alive')})"
-            for a in allies[:4]
-        ))
+    ally_report = tool_inspect_ally_state(view, cfg=pcfg)
+    allies_rich = ally_report.get("allies") or []
+    if allies_rich:
+        ally_lines: list[str] = []
+        for a in allies_rich[:4]:
+            name_part = f"({a.get('name')})" if a.get("name") else ""
+            move_part = f"moving({a.get('moveDir') or ''},spd={a.get('speed')})" if a.get("moving") else "idle"
+            weapon_part = a.get("weaponDisplayName") or a.get("weapon") or "-"
+            map_part = f"map={a.get('hubMap')}(same={a.get('sameMap')})" if a.get("hubMap") else ""
+            flags: list[str] = []
+            if a.get("busy"):
+                flags.append("busy")
+            if a.get("blocked"):
+                flags.append(f"blocked={a.get('blocked')}")
+            if a.get("moveBlocked"):
+                flags.append("moveBlocked")
+            flag_part = f", flags={','.join(flags)}" if flags else ""
+            near_it = a.get("nearInteractable")
+            near_part = ""
+            if isinstance(near_it, dict):
+                alert_tag = "[!]" if near_it.get("hasAlert") else ""
+                n_lbl = near_it.get("displayName") or near_it.get("type") or near_it.get("kind")
+                near_part = f", near={n_lbl}{alert_tag}(d={near_it.get('dist')})"
+            a_traits = [
+                str(t.get("displayName") or t.get("name"))
+                for t in (a.get("traits") or [])[: pcfg.max_prompt_ally_traits]
+                if isinstance(t, dict)
+            ]
+            tr_part = f", traits=[{','.join(a_traits)}]" if a_traits else ""
+            ally_lines.append(
+                f"Seat{a.get('seat')}{name_part}(dist={a.get('dist')}, rel=({a.get('dx')},{a.get('dy')}), "
+                f"{move_part}, HP={a.get('hp')}/{a.get('maxHp')}, MP={a.get('mana')}/{a.get('maxMana')}, "
+                f"LS={a.get('lastStands')}, alive={a.get('alive')}, w={weapon_part}"
+                + (f", {map_part}" if map_part else "")
+                + flag_part
+                + near_part
+                + tr_part
+                + ")"
+            )
+        lines.append("Allies: " + "; ".join(ally_lines))
     if view.get("wallet"):
         wallet_str = ", ".join(f"{k}={v}" for k, v in sorted(view["wallet"].items()))
         lines.append(f"Wallet: {wallet_str}")
@@ -553,11 +675,32 @@ def format_observe_text(view: dict[str, Any]) -> str:
                 extra += f",to={it.get('targetMap')}"
             if it.get("startingBiome"):
                 extra += f",biome={it.get('startingBiome')}"
-            return f"{it.get('kind')}:{it.get('type')}#{it.get('id')}(dist={it.get('dist')}{extra},rel=({it.get('dx')},{it.get('dy')}))"
+            if it.get("useText"):
+                extra += f",use={it.get('useText')}"
+            alert = "[!]" if it.get("hasAlert") else ""
+            lbl = it.get("displayName") or it.get("type")
+            type_suffix = f"/{it.get('type')}" if it.get("displayName") and it.get("type") and it.get("displayName") != it.get("type") else ""
+            return f"{it.get('kind')}:{lbl}{type_suffix}{alert}#{it.get('id')}(dist={it.get('dist')}{extra},rel=({it.get('dx')},{it.get('dy')}))"
         for label, key in (("InReach(<=180px)", "inReach"), ("Near(180-550px)", "near"), ("Visible(>550px)", "visible")):
             arr_it = inter.get(key) or []
             if arr_it:
                 lines.append(f"{label}: " + "; ".join(_fmt_it(x) for x in arr_it[:6]))
+    unified_all = extract_unified_interactables(view)
+    if unified_all:
+        def _fmt_u(it: dict[str, Any]) -> str:
+            alert = "[!]" if it.get("hasAlert") else ""
+            lbl = it.get("displayName") or it.get("type") or "-"
+            u_txt = f" '{it['useText']}'" if it.get("useText") else ""
+            extra = ""
+            if it.get("targetMap"):
+                extra += f",to={it['targetMap']}"
+            if it.get("cost") is not None:
+                extra += f",cost={it['cost']}"
+            return f"{it.get('kind')}:{lbl}{alert}#{it.get('id')}(d={it.get('useDist', it.get('dist'))},st={it.get('state')}{extra}{u_txt})"
+        lines.append(
+            f"RoomInteractables ({len(unified_all)}): "
+            + "; ".join(_fmt_u(x) for x in unified_all[: pcfg.max_prompt_interactables])
+        )
     doors = view.get("doors") or []
     if doors:
         def _door_desc(d: dict[str, Any]) -> str:
@@ -566,7 +709,8 @@ def format_observe_text(view: dict[str, Any]) -> str:
                 extra += f", to={d.get('targetMap')}"
             if d.get("startingBiome"):
                 extra += f", biome={d.get('startingBiome')}"
-            return f"{d.get('type')}#{d.get('id')}(st={d.get('state')}{extra}, tier={d.get('tier', 'visible')}, dist={d.get('useDist', d.get('dist'))}, rel=({d.get('useDx', d.get('dx'))},{d.get('useDy', d.get('dy'))}))"
+            lbl = d.get("displayName") or d.get("type")
+            return f"{lbl}#{d.get('id')}(st={d.get('state')}{extra}, tier={d.get('tier', 'visible')}, dist={d.get('useDist', d.get('dist'))}, rel=({d.get('useDx', d.get('dx'))},{d.get('useDy', d.get('dy'))}))"
         lines.append("Doors: " + "; ".join(_door_desc(d) for d in doors[:6]))
     modals = view.get("modals") or {}
     if modals.get("roomIntroActive"):
@@ -582,6 +726,9 @@ def format_observe_text(view: dict[str, Any]) -> str:
         lines.append("MODAL DIALOGUE: active")
     if modals.get("exitVote"):
         lines.append(f"MODAL EXIT_VOTE: {modals['exitVote']}")
+    if modals.get("gather"):
+        gm = modals["gather"]
+        lines.append(f"MODAL GATHER: {gm}")
     if modals.get("cutsceneLock"):
         lines.append("MODAL CUTSCENE_LOCK: active")
     game_events = view.get("events") or []
@@ -669,6 +816,7 @@ class PlayerSeatClient:
         state_dir: str | Path | None = None,
         duo_chat_path: str | Path | None = None,
         window_pid: int | None = None,
+        runtime_config: AgentRuntimeConfig | None = None,
     ):
         has_profile_dir = profile_dir is not None and str(profile_dir).strip() != ""
         raw_seat = int(seat)
@@ -678,6 +826,7 @@ class PlayerSeatClient:
             raise ValueError(f"Seat must be in 0..16, got {raw_seat}")
         self.seat = raw_seat
         self.window_pid: int | None = int(window_pid) if window_pid is not None and int(window_pid) > 0 else None
+        self.runtime_config: AgentRuntimeConfig | None = runtime_config
         self.profile_dir, self.package_root = resolve_guest_profile(self.seat, trio_root, profile_dir)
         self.blackboard = Blackboard(state_dir or default_state_dir(), duo_chat_path=duo_chat_path)
         self._cmd_id = int(time.time() * 1000)
@@ -746,17 +895,22 @@ class PlayerSeatClient:
         shot = None
         if capture:
             shot = self.capture_screenshot(out_path=screenshot_path, max_width=max_width)
-        return build_player_view(raw, screenshot_info=shot)
+        return build_player_view(raw, screenshot_info=shot, cfg=self.runtime_config)
 
     def _resolve_own_window(self) -> tuple[int | None, str | None, str | None]:
-        if self.package_root is None:
-            if self.window_pid is not None and os.name == "nt":
-                for hwnd, title in _list_windows_for_pid(self.window_pid):
-                    if "Hades II" in title and "server" not in title.lower():
-                        return hwnd, title, None
-                return None, None, f"guest{self.seat}_window_not_found"
+        has_pid_hint = bool(
+            self.window_pid is not None
+            or str(os.environ.get("H2T_OWN_GAME_PID") or "").strip()
+            or (self.profile_dir / "ai-guest.pid").is_file()
+        )
+        if self.package_root is None and not has_pid_hint:
             return None, None, "window_capture_unavailable_in_profile_dir_mode"
-        hwnd, title = find_guest_window(self.package_root, self.seat)
+        hwnd, title = find_guest_window(
+            self.package_root,
+            self.seat,
+            own_pid=self.window_pid,
+            bridge_dir=self.profile_dir,
+        )
         if hwnd is None:
             return None, None, f"guest{self.seat}_window_not_found"
         return hwnd, title, None
@@ -947,6 +1101,33 @@ class PlayerSeatClient:
         """D107 read-only self-inspection tool returning own HP/Mana/LastStands/Weapon/Traits/Wallet/Clearance."""
         return inspect_self(self.observe(capture=False))
 
+    def inspect_ally_state(
+        self,
+        seat: int | None = None,
+        name: str | None = None,
+        cfg: AgentRuntimeConfig | PerceptionConfig | None = None,
+    ) -> dict[str, Any]:
+        """Read-only inspection of teammate visible states."""
+        return tool_inspect_ally_state(self.observe(capture=False), seat=seat, name=name, cfg=cfg)
+
+    def inspect_interactables(
+        self,
+        kind: str | None = None,
+        alert_only: bool = False,
+        near_seat: int | None = None,
+        limit: int | None = None,
+        cfg: AgentRuntimeConfig | PerceptionConfig | None = None,
+    ) -> dict[str, Any]:
+        """Read-only unified query of all room interactables."""
+        return tool_inspect_interactables(
+            self.observe(capture=False),
+            kind=kind,
+            alert_only=alert_only,
+            near_seat=near_seat,
+            limit=limit,
+            cfg=cfg,
+        )
+
 
 def _reject_cheat_if_any(argv: list[str]) -> None:
     for token in argv:
@@ -976,6 +1157,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_obs.add_argument("--format", choices=("json", "text"), default="json")
 
     sub.add_parser("inspect-self", help="Read-only self-inspection (HP/Mana/LastStands/Weapon/Traits/Wallet/Clearance)")
+
+    p_ally = sub.add_parser("ally-state", help="Inspect full player-visible state of teammates")
+    p_ally.add_argument("--ally-seat", "--target-seat", dest="ally_seat", type=int, default=None, help="Filter by teammate seat")
+    p_ally.add_argument("--name", default=None, help="Filter by teammate name substring")
+    p_ally.add_argument("--format", choices=("json", "text"), default="json")
+
+    p_int = sub.add_parser("interactables", help="Query unified room interactables (doors/npcs/weapons/rewards/facilities)")
+    p_int.add_argument("--kind", default=None, help="Filter by kind (door|npc|weapon|reward|facility|shop)")
+    p_int.add_argument("--alert-only", action="store_true", help="Only return interactables with exclamation alert")
+    p_int.add_argument("--near-seat", type=int, default=None, help="Only return interactables near a specific seat")
+    p_int.add_argument("--limit", type=int, default=None, help="Max items to return")
+    p_int.add_argument("--format", choices=("json", "text"), default="json")
 
     p_shot = sub.add_parser("screenshot", help="Capture ONLY this guest seat's own game window PNG")
     p_shot.add_argument("--out", default=None)
@@ -1069,6 +1262,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "inspect-self":
         print(json.dumps(client.inspect_self(), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "ally-state":
+        res = client.inspect_ally_state(seat=args.ally_seat, name=args.name)
+        if args.format == "text":
+            print(format_ally_state_text(res))
+        else:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "interactables":
+        res = client.inspect_interactables(
+            kind=args.kind,
+            alert_only=bool(args.alert_only),
+            near_seat=args.near_seat,
+            limit=args.limit,
+        )
+        if args.format == "text":
+            print(format_interactables_text(res))
+        else:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     if args.cmd == "screenshot":
         res = client.capture_screenshot(

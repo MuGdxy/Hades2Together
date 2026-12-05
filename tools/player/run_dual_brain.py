@@ -43,6 +43,16 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from agent_config import (  # noqa: E402
+    AgentRuntimeConfig,
+    HubAutonomyConfig,
+    load_agent_runtime_config,
+)
+from agent_tools import (  # noqa: E402
+    execute_agent_tool,
+    extract_unified_interactables,
+    set_hub_intent,
+)
 from agy_client import (  # noqa: E402
     FAST_MODEL_DEFAULT,
     SLOW_MODEL_DEFAULT,
@@ -75,6 +85,7 @@ from skills import (  # noqa: E402
     render_injected_skills,
     skill_names,
 )
+from vision_controller import VisionController  # noqa: E402
 import party_voice_bus as pvb  # noqa: E402
 import voice_io  # noqa: E402
 from voice_stream import VoiceFilterConfig, VoiceStreamThread  # noqa: E402
@@ -84,12 +95,13 @@ from voice_stream import VoiceFilterConfig, VoiceStreamThread  # noqa: E402
 TRIGGER_PRIORITY: dict[str, int] = {
     "boon_modal": 100,
     "hero_down": 98,
+    "urgent_voice": 97,
     "last_stand_used": 96,
     "shop_modal": 95,
     "dialogue_open": 92,
+    "gather_wait": 91,
     "door_choice": 90,
     "arrived_interact": 88,
-    "urgent_voice": 97,
     "ally_down": 82,
     "low_hp": 78,
     "banner_hud": 74,
@@ -103,20 +115,58 @@ TRIGGER_PRIORITY: dict[str, int] = {
     "hub_prerun": 30,
     "hub_greet": 25,
     "combat_start": 20,
+    "vision_push": 15,
     "stance_review": 10,
 }
 
-DECISION_TRIGGERS: frozenset[str] = frozenset({"boon_modal", "shop_modal", "dialogue_open", "door_choice", "arrived_interact", "urgent_voice", "hero_down", "last_stand_used"})
-COMBAT_TRIGGERS: frozenset[str] = frozenset(
-    {"combat_start", "stance_review", "hp_drop", "low_hp", "ally_down", "ally_revived", "banner_hud", "voice_command", "hub_greet", "hub_prerun", "erebus_enter", "game_event", "room_clear", "reward_ready"}
-)
-CRITICAL_GAME_EVENTS: frozenset[str] = frozenset({"boon_open", "dialogue_open", "dialogue_line", "hero_down", "last_stand_used", "low_hp", "ally_down", "banner", "door_hud"})
+DECISION_TRIGGERS: frozenset[str] = frozenset({
+    "boon_modal",
+    "shop_modal",
+    "dialogue_open",
+    "gather_wait",
+    "door_choice",
+    "arrived_interact",
+    "urgent_voice",
+    "hero_down",
+    "last_stand_used",
+})
+COMBAT_TRIGGERS: frozenset[str] = frozenset({
+    "combat_start",
+    "stance_review",
+    "vision_push",
+    "hp_drop",
+    "low_hp",
+    "ally_down",
+    "ally_revived",
+    "banner_hud",
+    "voice_command",
+    "hub_greet",
+    "hub_prerun",
+    "erebus_enter",
+    "game_event",
+    "room_clear",
+    "reward_ready",
+})
+CRITICAL_GAME_EVENTS: frozenset[str] = frozenset({
+    "boon_open",
+    "dialogue_open",
+    "dialogue_line",
+    "gather_wait",
+    "hero_down",
+    "last_stand_used",
+    "low_hp",
+    "ally_down",
+    "banner",
+    "door_hud",
+})
 EVENT_COALESCE_SEC: float = 0.35
 
 LOW_TIER_SLOW_TRIGGERS: frozenset[str] = frozenset({
     "arrived_interact",
     "boon_modal",
     "banner_hud",
+    "gather_wait",
+    "vision_push",
     "reward_ready",
     "erebus_enter",
     "hub_prerun",
@@ -326,6 +376,9 @@ SLOW_JSON_SCHEMA_FOOTER = """严格输出单个合法 JSON 对象（严禁调用
   "thoughtStance": "dodge_first | high_dps | balanced | decision",
   "buildGoal": "当前构筑方向",
   "directFast": null 或 {"objective": "go_to_door | go_to_reward | go_to_npc | go_to_shop | explore | combat | hold", "exploreDirection": "se|sw|s|e|n|ne|nw|w", "targetId": null, "targetKind": "door|reward|npc|shop", "stance": "dodge_first|high_dps|balanced", "reason": "指挥快脑的目标或探索方位"},
+  "hubIntent": null 或 {"mode": "stay | follow_ally | goto_target | interact | explore", "targetId": null, "targetName": null, "direction": "se|...", "targetSeat": null, "reason": "营地自主行为意图"},
+  "visionControl": null 或 {"captureIntervalSec": 2.0, "pushIntervalSec": 8.0, "captureNow": false, "reason": "自主调节截帧/推送视觉频率"},
+  "toolCalls": null 或 [{"name": "inspect_ally_state | inspect_interactables | set_vision_cadence | capture_now | set_hub_intent", "args": {}}],
   "interact": null 或 {"targetId": null, "targetKind": "door | reward | npc | shop", "reason": "仅限 InReach(<=180px) 内对象由慢脑亲自触发交互"},
   "combatTactic": {
     "stance": "dodge_first | high_dps | balanced",
@@ -596,6 +649,20 @@ class BrainBackend(Protocol):
     def close(self) -> None: ...
 
 
+_VISUAL_VOICE_QUERY_RE = re.compile(
+    r"(?:看[看一眼着]|画面|屏幕|截图|长啥样|什么样|这是[啥什]|那是[啥什]|哪[个边里条]|方向|位置|前面|后面|左边|右边|旁边|附近|周围|上面|下面|颜色|图标|写着|显示|提示|什么武器|选哪|选什|"
+    r"\blook\b|\bsee\b|\bscreen\b|\bscreenshot\b|\bwhat\s+is\b|\bwhere\b|\bwhich\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_visual_voice_query(text: str | None) -> bool:
+    s = str(text or "").strip()
+    if not s:
+        return False
+    return bool(_VISUAL_VOICE_QUERY_RE.search(s))
+
+
 # --------------------------------------------------- Slow Brain Prompt/Apply -
 
 def build_slow_prompt(
@@ -610,10 +677,14 @@ def build_slow_prompt(
     duo_thoughts: list[dict[str, Any]] | None = None,
     arrived_context: dict[str, Any] | None = None,
     game_events: list[dict[str, Any]] | None = None,
+    vision_status: dict[str, Any] | None = None,
+    tool_results: list[dict[str, Any]] | None = None,
+    cfg: AgentRuntimeConfig | None = None,
 ) -> str:
     """Compact per-turn delta prompt (skills & schema already cached in warm ACP session)."""
-    obs_text = format_observe_text(view)
+    obs_text = format_observe_text(view, cfg=cfg)
     cur_tactic = plan.get("combatTactic") or {}
+    cur_hub_intent = plan.get("hubIntent") if isinstance(plan.get("hubIntent"), dict) else {"mode": "stay"}
     parts: list[str] = []
     if steer_interrupt:
         parts.append("[STEER INTERRUPT] 丢弃上一轮被取消的旧战局分析，立即响应以下最新高优先级事件!")
@@ -623,9 +694,24 @@ def build_slow_prompt(
         [
             f"=== 触发: {trigger} ===",
             obs_text,
-            f"当前策略卡: stance={cur_tactic.get('stance', 'balanced')}, buildGoal={plan.get('buildGoal')}",
+            f"当前策略卡: stance={cur_tactic.get('stance', 'balanced')}, buildGoal={plan.get('buildGoal')}, hubIntent={json.dumps(cur_hub_intent, ensure_ascii=False)}",
         ]
     )
+    if isinstance(vision_status, dict):
+        parts.append(
+            "当前视觉通道: "
+            f"enabled={vision_status.get('enabled')}, "
+            f"captureIntervalSec={vision_status.get('captureIntervalSec')} "
+            f"[{vision_status.get('minCaptureIntervalSec')}..{vision_status.get('maxCaptureIntervalSec')}], "
+            f"pushIntervalSec={vision_status.get('pushIntervalSec')} "
+            f"[{vision_status.get('minPushIntervalSec')}..{vision_status.get('maxPushIntervalSec')}], "
+            f"latestFrameAgeSec={vision_status.get('latestFrameAgeSec')}, "
+            f"voiceVisionMode={vision_status.get('voiceVisionMode')}"
+            + (f", lastTuneReason={vision_status.get('lastTuneReason')}" if vision_status.get("lastTuneReason") else "")
+        )
+    effective_tools = tool_results if tool_results is not None else (plan.get("lastToolResults") or [])
+    if effective_tools:
+        parts.append("最近工具回执: " + json.dumps(effective_tools[-4:], ensure_ascii=False))
     if game_events:
         ev_lines = []
         for e in game_events[-6:]:
@@ -673,7 +759,19 @@ def build_slow_prompt(
     if trigger == "boon_modal":
         parts.append("极速1步为当前 modals.boon 做出三选一决定（填 boonDecision 的 opportunity、1-based index、name、reason），thoughtStance 设为 decision，不要长考直给 JSON!")
     elif trigger == "dialogue_open":
-        parts.append("检测到剧情/NPC对话弹窗，请结合哈迪斯2世界观做出 dialogueDecision（advance/choose）并用猫娘人设吐槽一句，直给 JSON!")
+        parts.append("检测到剧情/NPC对话弹窗，请结合哈迪斯2世界观做出 dialogueDecision（advance/choose）并顺口搭话，直给 JSON!")
+    elif trigger == "gather_wait":
+        gm = (view.get("modals") or {}).get("gather")
+        parts.append(
+            f"队友正在等待集合({json.dumps(gm, ensure_ascii=False) if gm else 'gather_wait'})! "
+            "请由你自主决定是否立刻过去集合（需要的话在 hubIntent 中设 mode='goto_target' 并填 targetId/targetName），"
+            "同时输出一句自然口语回应队友，直给 JSON!"
+        )
+    elif trigger == "vision_push":
+        parts.append(
+            "定时视觉巡检(vision_push)：请看一眼当前画面与队友/环境状态。"
+            "若一切正常可保持或微调 hubIntent / visionControl（如闲聊放慢 pushIntervalSec 或战斗前加快 captureIntervalSec），直给 JSON!"
+        )
     elif trigger == "arrived_interact":
         parts.append("快脑已到位且严禁私自交互；请由慢脑极速1步输出 interact（targetId/targetKind/reason）亲自触发门或奖励交互，thoughtStance 设为 decision，不要长考直给 JSON!")
     elif trigger == "shop_modal":
@@ -706,6 +804,8 @@ def apply_slow_decision(
     trigger: str,
     source: str = "slow-brain",
     persona_tag: str | None = None,
+    vision_controller: VisionController | None = None,
+    cfg: AgentRuntimeConfig | None = None,
 ) -> dict[str, Any]:
     """Validate and merge a slow-brain JSON decision into the shared Blackboard."""
     patch: dict[str, Any] = {"persona": "gemini_community"}
@@ -814,6 +914,55 @@ def apply_slow_decision(
 
     if isinstance(decision.get("dialogueDecision"), dict):
         patch["dialogueDecision"] = dict(decision["dialogueDecision"])
+
+    if isinstance(decision.get("hubIntent"), dict):
+        hi_in = decision["hubIntent"]
+        hi_res = set_hub_intent(
+            patch,
+            mode=str(hi_in.get("mode") or "stay"),
+            target_id=hi_in.get("targetId", hi_in.get("target_id")),
+            target_name=hi_in.get("targetName", hi_in.get("target_name")),
+            direction=hi_in.get("direction"),
+            reason=hi_in.get("reason"),
+            target_seat=hi_in.get("targetSeat", hi_in.get("target_seat")),
+            room=hi_in.get("room") or (view.get("room") or {}).get("name"),
+        )
+        if not hi_res.get("ok"):
+            patch.pop("hubIntent", None)
+
+    if isinstance(decision.get("visionControl"), dict):
+        vc_in = dict(decision["visionControl"])
+        if vision_controller is not None:
+            vc_res = vision_controller.apply_vision_control(vc_in)
+            if vc_res.get("captureNow"):
+                vision_controller.get_fresh_frame(
+                    force_capture=True,
+                    reason=str(vc_in.get("reason") or "visionControl.captureNow"),
+                )
+            patch["visionStatus"] = vision_controller.status_dict()
+
+    tool_calls_in = decision.get("toolCalls")
+    if isinstance(tool_calls_in, list) and tool_calls_in:
+        tool_results: list[dict[str, Any]] = []
+        for tc in tool_calls_in[:8]:
+            if not isinstance(tc, dict):
+                continue
+            tname = str(tc.get("name") or tc.get("tool") or "").strip()
+            targs = tc.get("args") if isinstance(tc.get("args"), dict) else (
+                tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
+            )
+            tres = execute_agent_tool(
+                tname,
+                targs,
+                view=view,
+                plan=patch,
+                vision_controller=vision_controller,
+                cfg=cfg,
+            )
+            tool_results.append({"tool": tname, "result": tres})
+        if tool_results:
+            prev_results = list((bb.read_plan().get("lastToolResults") or []))
+            patch["lastToolResults"] = (prev_results + tool_results)[-6:]
 
     thought_stance = str(decision.get("thoughtStance") or "").strip().lower()
     if thought_stance not in ("dodge_first", "high_dps", "balanced", "decision"):
@@ -1130,6 +1279,48 @@ def _slow_interact_authorized(
     return False
 
 
+def _resolve_hub_intent_target(
+    view: dict[str, Any],
+    hub_intent: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Resolve `hubIntent` targetId / targetName against unified room interactables."""
+    items = extract_unified_interactables(view)
+    if not items:
+        return None
+    target_id = hub_intent.get("targetId", hub_intent.get("target_id"))
+    target_name = str(hub_intent.get("targetName", hub_intent.get("target_name")) or "").strip().lower()
+    if target_id is not None and str(target_id).strip() != "":
+        tid_s = str(target_id).strip()
+        for it in items:
+            if (it.get("id") is not None and str(it["id"]) == tid_s) or (it.get("key") is not None and str(it["key"]) == tid_s):
+                return it
+    if target_name:
+        for it in items:
+            for field_k in ("displayName", "type", "name", "targetMap", "func"):
+                val = str(it.get(field_k) or "").strip().lower()
+                if val and val == target_name:
+                    return it
+        for it in items:
+            for field_k in ("displayName", "type", "name", "useText", "targetMap", "func"):
+                val = str(it.get(field_k) or "").strip().lower()
+                if val and target_name in val:
+                    return it
+    return None
+
+
+def _find_door_to_map(view: dict[str, Any], target_map: str) -> dict[str, Any] | None:
+    tmap = str(target_map or "").strip()
+    if not tmap:
+        return None
+    for it in extract_unified_interactables(view):
+        if str(it.get("kind") or "").lower() == "door" and str(it.get("targetMap") or "") == tmap:
+            return it
+    rname = str((view.get("room") or {}).get("name") or "")
+    if rname == "Hub_Main" and tmap == "Hub_PreRun":
+        return select_hub_target_door(rname, view.get("doors") or [])
+    return None
+
+
 def _collect_forbidden_doors(
     view: dict[str, Any],
     target_door_id: Any,
@@ -1145,6 +1336,8 @@ def _collect_forbidden_doors(
     inter_id = inter.get("targetId") if inter.get("room") in (None, rname) else None
     df = plan.get("directFast") if isinstance(plan.get("directFast"), dict) else {}
     wanted_map = str(df.get("targetMap") or "") if df.get("room") in (None, rname) else ""
+    hi = plan.get("hubIntent") if isinstance(plan.get("hubIntent"), dict) else {}
+    hi_id = hi.get("targetId", hi.get("target_id"))
     zones: list[tuple[float, float, float, str]] = []
     for d in doors:
         if not isinstance(d, dict):
@@ -1153,6 +1346,8 @@ def _collect_forbidden_doors(
         if target_door_id is not None and did is not None and str(did) == str(target_door_id):
             continue
         if inter_id is not None and did is not None and str(did) == str(inter_id):
+            continue
+        if hi_id is not None and did is not None and str(did) == str(hi_id):
             continue
         tmap = str(d.get("targetMap") or "")
         if wanted_map and tmap == wanted_map:
@@ -1234,6 +1429,265 @@ def _extract_hub_ally_state(
     return chosen, ally_hub_map, same_map
 
 
+def _compute_hub_intent_step(
+    view: dict[str, Any],
+    plan: dict[str, Any],
+    ms: MotorState,
+    now: float,
+    *,
+    hub_cfg: HubAutonomyConfig,
+    preferred_ally_seat: int | None = None,
+    resolved_target: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Execute SlowBrain's autonomous `plan['hubIntent']` in Crossroads hubs (default: stay)."""
+    modals = view.get("modals") or {}
+    hero = view.get("hero") or {}
+    room = view.get("room") or {}
+    rname_pre = str(room.get("name") or room.get("localHub") or "")
+
+    if hero.get("blocked") or modals.get("cutscenePlayActive") or hero.get("inputAllowed") is False:
+        ms.avoider.reset_window()
+        ms.avoider.observe_pose(hero.get("x"), hero.get("y"), now, actively_navigating=False)
+        why = hero.get("blocked") or ("cutscene_play" if modals.get("cutscenePlayActive") else "input_disallowed")
+        return {"type": "wait", "reason": f"hub_blocked_{why}"}
+
+    hi = plan.get("hubIntent") if isinstance(plan.get("hubIntent"), dict) else {}
+    mode = str(hi.get("mode") or "stay").strip().lower()
+    hx_h, hy_h = hero.get("x"), hero.get("y")
+
+    if mode == "stay":
+        ms.arrived_hold_key = None
+        ms.avoider.reset_window()
+        ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
+        return {"type": "stop", "reason": "hub_intent_stay"}
+
+    if mode == "follow_ally":
+        pref_seat = hi.get("targetSeat", hi.get("target_seat")) or preferred_ally_seat
+        ally_entry, ally_hub_map, ally_same_map = _extract_hub_ally_state(
+            view,
+            rname_pre,
+            preferred_seat=int(pref_seat) if pref_seat is not None else None,
+        )
+        if ally_entry is None:
+            ms.avoider.reset_window()
+            ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
+            return {"type": "stop", "reason": "hub_intent_follow_ally_missing"}
+
+        if not ally_same_map and ally_hub_map:
+            door = _find_door_to_map(view, ally_hub_map)
+            if door is None:
+                ms.avoider.reset_window()
+                ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
+                return {"type": "stop", "reason": "hub_intent_follow_ally_other_map"}
+            tx = door.get("useX") if isinstance(door.get("useX"), (int, float)) else door.get("x")
+            ty = door.get("useY") if isinstance(door.get("useY"), (int, float)) else door.get("y")
+            if isinstance(hx_h, (int, float)) and isinstance(hy_h, (int, float)) and isinstance(tx, (int, float)) and isinstance(ty, (int, float)):
+                tdx = float(tx) - float(hx_h)
+                tdy = float(ty) - float(hy_h)
+                tdist = math.hypot(tdx, tdy)
+                interact_r = float(door.get("interactDistance") or 250.0)
+                reach_r = max(hub_cfg.goto_hold_dist_px, min(interact_r - hub_cfg.interact_reach_margin_px, 270.0))
+                if tdist <= reach_r:
+                    if now - ms.last_use_at >= 0.75:
+                        ms.last_use_at = now
+                        return {
+                            "type": "pad",
+                            "moveX": 0.0,
+                            "moveY": 0.0,
+                            "buttons": BUTTON_BITS["use"],
+                            "seconds": 0.25,
+                            "aimDeg": screen_angle_deg(tdx, tdy) if tdist > 1.0 else hero.get("facing"),
+                            "reason": "hub_intent_follow_door_use",
+                            "_interactBy": "slow_brain",
+                        }
+                    return {"type": "stop", "reason": "hub_intent_follow_door_wait"}
+                nx_d, ny_d = normalize_vec(tdx, tdy)
+                ms.avoider.observe_pose(hx_h, hy_h, now, target_key=f"hub_intent_follow_door:{rname_pre}", target_dist=tdist, actively_navigating=True)
+                sx_d, sy_d, escaping_d, _ = ms.avoider.steer(
+                    hx_h, hy_h, nx_d, ny_d, now, target_x=tx, target_y=ty, allow_escape=True
+                )
+                mag_d = hub_cfg.goto_slow_mag if tdist < hub_cfg.goto_slow_dist_px else hub_cfg.goto_fast_mag
+                return {
+                    "type": "pad",
+                    "moveX": sx_d * mag_d,
+                    "moveY": sy_d * mag_d,
+                    "buttons": 0,
+                    "seconds": 0.22,
+                    "aimDeg": screen_angle_deg(sx_d, sy_d),
+                    "reason": "hub_intent_follow_door_detour" if escaping_d else "hub_intent_follow_door",
+                }
+            return {"type": "stop", "reason": "hub_intent_follow_ally_other_map"}
+
+        ax_h = ally_entry.get("x")
+        ay_h = ally_entry.get("y")
+        adx_raw = ally_entry.get("dx")
+        ady_raw = ally_entry.get("dy")
+        if adx_raw is None and isinstance(hx_h, (int, float)) and isinstance(ax_h, (int, float)):
+            adx_raw = float(ax_h) - float(hx_h)
+        if ady_raw is None and isinstance(hy_h, (int, float)) and isinstance(ay_h, (int, float)):
+            ady_raw = float(ay_h) - float(hy_h)
+        adx = float(adx_raw or 0.0)
+        ady = float(ady_raw or 0.0)
+        adist = float(ally_entry.get("dist")) if ally_entry.get("dist") is not None else math.hypot(adx, ady)
+        following = (adist > hub_cfg.follow_resume_dist_px) or (
+            ms.arrived_hold_key == "hub_intent_follow_ally" and adist > hub_cfg.follow_stop_dist_px
+        )
+        if following and (abs(adx) > 1e-4 or abs(ady) > 1e-4):
+            ms.arrived_hold_key = "hub_intent_follow_ally"
+            nx_a, ny_a = normalize_vec(adx, ady)
+            ms.avoider.observe_pose(
+                hx_h,
+                hy_h,
+                now,
+                target_key=f"hub_intent_follow:{rname_pre}",
+                target_dist=adist,
+                actively_navigating=True,
+            )
+            sx_a, sy_a, escaping_a, _ = ms.avoider.steer(
+                hx_h,
+                hy_h,
+                nx_a,
+                ny_a,
+                now,
+                target_x=ax_h,
+                target_y=ay_h,
+                allow_escape=True,
+            )
+            mag_a = hub_cfg.follow_slow_mag if adist < hub_cfg.follow_slow_dist_px else hub_cfg.follow_fast_mag
+            return {
+                "type": "pad",
+                "moveX": sx_a * mag_a,
+                "moveY": sy_a * mag_a,
+                "buttons": 0,
+                "seconds": 0.22,
+                "aimDeg": screen_angle_deg(sx_a, sy_a),
+                "reason": "hub_intent_follow_ally_detour" if escaping_a else "hub_intent_follow_ally",
+            }
+        if ms.arrived_hold_key == "hub_intent_follow_ally":
+            ms.arrived_hold_key = None
+        ms.avoider.reset_window()
+        ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
+        return {"type": "stop", "reason": "hub_intent_follow_ally_idle"}
+
+    if mode in ("goto_target", "interact"):
+        target = resolved_target if resolved_target is not None else _resolve_hub_intent_target(view, hi)
+        if target is None:
+            ms.avoider.reset_window()
+            ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
+            return {"type": "stop", "reason": "hub_intent_target_not_found"}
+
+        tx = target.get("useX") if isinstance(target.get("useX"), (int, float)) else target.get("x")
+        ty = target.get("useY") if isinstance(target.get("useY"), (int, float)) else target.get("y")
+        if isinstance(hx_h, (int, float)) and isinstance(hy_h, (int, float)) and isinstance(tx, (int, float)) and isinstance(ty, (int, float)):
+            tdx = float(tx) - float(hx_h)
+            tdy = float(ty) - float(hy_h)
+            tdist = math.hypot(tdx, tdy)
+        else:
+            tdx = float(target.get("useDx") if target.get("useDx") is not None else (target.get("dx") or 0.0))
+            tdy = float(target.get("useDy") if target.get("useDy") is not None else (target.get("dy") or 0.0))
+            tdist = float(target.get("useDist") if target.get("useDist") is not None else math.hypot(tdx, tdy))
+
+        tid_lbl = target.get("id") or target.get("key") or target.get("type") or "target"
+        hold_key = f"hub_intent:{rname_pre}:{tid_lbl}"
+        nav_meta = {
+            "key": hold_key,
+            "label": str(target.get("displayName") or target.get("type") or tid_lbl),
+            "x": tx,
+            "y": ty,
+            "dist": round(tdist, 1),
+        }
+
+        if mode == "interact":
+            raw_ir = target.get("interactDistance")
+            if isinstance(raw_ir, (int, float)):
+                reach_r = max(
+                    hub_cfg.goto_hold_dist_px,
+                    min(float(raw_ir) - hub_cfg.interact_reach_margin_px, 270.0),
+                )
+            else:
+                reach_r = hub_cfg.goto_arrive_dist_px
+            if tdist <= reach_r:
+                ms.arrived_hold_key = hold_key
+                ms.avoider.reset_window()
+                ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
+                if now - ms.last_use_at >= 0.65:
+                    ms.last_use_at = now
+                    return {
+                        "type": "pad",
+                        "moveX": 0.0,
+                        "moveY": 0.0,
+                        "buttons": BUTTON_BITS["use"],
+                        "seconds": 0.25,
+                        "aimDeg": screen_angle_deg(tdx, tdy) if tdist > 1.0 else hero.get("facing"),
+                        "reason": "hub_intent_interact",
+                        "_hubIntentDone": True,
+                        "_interactBy": "slow_brain",
+                        "_navTarget": nav_meta,
+                    }
+                return {"type": "stop", "reason": "hub_intent_interact_wait", "_navTarget": nav_meta}
+        else:
+            arrived = (tdist <= hub_cfg.goto_arrive_dist_px) or (
+                ms.arrived_hold_key == hold_key
+                and tdist <= (hub_cfg.goto_arrive_dist_px + hub_cfg.interact_reach_margin_px)
+            )
+            if arrived:
+                ms.arrived_hold_key = hold_key
+                ms.avoider.reset_window()
+                ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
+                return {"type": "stop", "reason": "hub_intent_arrived", "_navTarget": nav_meta}
+
+        ms.arrived_hold_key = None
+        nx_t, ny_t = normalize_vec(tdx, tdy)
+        ms.avoider.observe_pose(hx_h, hy_h, now, target_key=hold_key, target_dist=tdist, actively_navigating=True)
+        sx_t, sy_t, escaping_t, _ = ms.avoider.steer(
+            hx_h,
+            hy_h,
+            nx_t,
+            ny_t,
+            now,
+            target_x=tx,
+            target_y=ty,
+            allow_escape=True,
+        )
+        mag_t = hub_cfg.goto_slow_mag if tdist < hub_cfg.goto_slow_dist_px else hub_cfg.goto_fast_mag
+        base_reason = "hub_intent_goto_interact" if mode == "interact" else "hub_intent_goto_target"
+        return {
+            "type": "pad",
+            "moveX": sx_t * mag_t,
+            "moveY": sy_t * mag_t,
+            "buttons": 0,
+            "seconds": 0.20,
+            "aimDeg": screen_angle_deg(sx_t, sy_t),
+            "reason": f"{base_reason}_detour" if escaping_t else base_reason,
+            "_navTarget": nav_meta,
+        }
+
+    if mode == "explore":
+        raw_dir = str(hi.get("direction") or "se").strip().lower()
+        if raw_dir not in DIRECTION_HEADING_DEG:
+            raw_dir = "se"
+        rad = math.radians(DIRECTION_HEADING_DEG[raw_dir])
+        ex, ey = math.cos(rad), math.sin(rad)
+        ms.avoider.observe_pose(
+            hx_h, hy_h, now, target_key=f"hub_intent_explore:{rname_pre}:{raw_dir}", actively_navigating=True
+        )
+        sx_e, sy_e, escaping_e, _ = ms.avoider.steer(hx_h, hy_h, ex, ey, now, allow_escape=True)
+        mag_e = hub_cfg.explore_step_mag
+        return {
+            "type": "pad",
+            "moveX": sx_e * mag_e,
+            "moveY": sy_e * mag_e,
+            "buttons": 0,
+            "seconds": 0.26,
+            "aimDeg": screen_angle_deg(sx_e, sy_e),
+            "reason": "hub_intent_explore_detour" if escaping_e else "hub_intent_explore",
+        }
+
+    ms.avoider.reset_window()
+    ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
+    return {"type": "stop", "reason": "hub_intent_stay"}
+
+
 def compute_motor_step(
     view: dict[str, Any],
     plan: dict[str, Any],
@@ -1243,7 +1697,6 @@ def compute_motor_step(
     boon_preview_sec: float = 0.4,
     hub_greet_sec: float = 0.0,
     navigate_hub: bool = False,
-    follow_human_hub: bool = False,
     preferred_ally_seat: int | None = None,
     skip_rewards: bool = False,
     hub_prerun_delay_sec: float = 0.0,
@@ -1251,8 +1704,9 @@ def compute_motor_step(
     require_slow_interact: bool = False,
     allow_interact_fallback: bool = False,
     nav_cache_dir: Path | None = None,
+    hub_config: HubAutonomyConfig | None = None,
 ) -> dict[str, Any]:
-    """Pure 10 Hz motor decision translating view + slow plan + fast intent -> pure-player action."""
+    """Pure 20 Hz motor decision translating view + slow plan + fast intent -> pure-player action."""
     modals = view.get("modals") or {}
     hero = view.get("hero") or {}
     room = view.get("room") or {}
@@ -1307,37 +1761,42 @@ def compute_motor_step(
     # cleanly via LocalNavigator continuous local A* without interference.
     has_attackable_enemies = bool(view.get("enemies"))
     fast_nav_override = _fast_intent_to_nav_override(fast_intent, now) if has_attackable_enemies else None
-    # D107b: Populate viewport non-target transition / AutoActivate door forbidden zones every tick
-    hub_ally_entry, ally_hub_map, ally_same_map = (
-        _extract_hub_ally_state(view, rname_pre, preferred_seat=preferred_ally_seat)
-        if (follow_human_hub and room.get("hubLocal"))
-        else (None, "", False)
-    )
-    follow_to_prerun = bool(
-        follow_human_hub
-        and room.get("hubLocal")
-        and rname_pre == "Hub_Main"
-        and ally_hub_map == "Hub_PreRun"
-    )
-    effective_navigate_hub = bool(navigate_hub or follow_to_prerun)
-    target_hub_door_pre = (
-        select_hub_target_door(rname_pre, view.get("doors") or [])
-        if (effective_navigate_hub and room.get("hubLocal"))
-        else None
-    )
+
+    hub_cfg = hub_config if isinstance(hub_config, HubAutonomyConfig) else HubAutonomyConfig()
+    hub_intent = plan.get("hubIntent") if isinstance(plan.get("hubIntent"), dict) else {}
+    hub_intent_mode = str(hub_intent.get("mode") or "stay").strip().lower()
+    resolved_hi_target: dict[str, Any] | None = None
+    target_door_id_pre: Any = None
+    if room.get("hubLocal"):
+        if navigate_hub:
+            target_hub_door_pre = select_hub_target_door(rname_pre, view.get("doors") or [])
+            if isinstance(target_hub_door_pre, dict):
+                target_door_id_pre = target_hub_door_pre.get("id")
+        elif hub_intent_mode in ("goto_target", "interact"):
+            resolved_hi_target = _resolve_hub_intent_target(view, hub_intent)
+            if isinstance(resolved_hi_target, dict) and str(resolved_hi_target.get("kind") or "").lower() == "door":
+                target_door_id_pre = resolved_hi_target.get("id")
+        elif hub_intent_mode == "follow_ally":
+            pref_seat = hub_intent.get("targetSeat", hub_intent.get("target_seat")) or preferred_ally_seat
+            _, ally_hub_map_pre, ally_same_map_pre = _extract_hub_ally_state(
+                view, rname_pre, preferred_seat=int(pref_seat) if pref_seat is not None else None
+            )
+            if not ally_same_map_pre and ally_hub_map_pre:
+                follow_door = _find_door_to_map(view, ally_hub_map_pre)
+                if isinstance(follow_door, dict):
+                    target_door_id_pre = follow_door.get("id")
+
     ms.avoider.set_forbidden_zones(
         _collect_forbidden_doors(
             view,
-            target_hub_door_pre.get("id") if isinstance(target_hub_door_pre, dict) else None,
+            target_door_id_pre,
             plan,
         )
     )
     unstuck_nav_override = None
 
-    # Pure-player Crossroads local navigation (D105: ZERO hardcoded scene waypoints;
-    # Fast Brain + general LocalNavigator handle real-time pathing & obstacle avoidance;
-    # Slow Brain owns `interact` authorization when arrived at the door).
-    if effective_navigate_hub and room.get("hubLocal"):
+    # Legacy automated showcase goal (--goal hub_to_first_combat_and_boon)
+    if navigate_hub and room.get("hubLocal"):
         rname = str(room.get("name") or room.get("localHub") or "")
         if rname != ms.hub_last_map:
             ms.hub_last_map = rname
@@ -1354,7 +1813,7 @@ def compute_motor_step(
                 ms.avoider.set_forbidden_zones(
                     _collect_forbidden_doors(
                         view,
-                        target_hub_door_pre.get("id") if isinstance(target_hub_door_pre, dict) else None,
+                        target_door_id_pre,
                         plan,
                     )
                 )
@@ -1529,139 +1988,16 @@ def compute_motor_step(
             "_navTarget": nav_meta,
         }
 
-    if follow_human_hub and room.get("hubLocal"):
-        if hero.get("blocked") or modals.get("cutscenePlayActive") or hero.get("inputAllowed") is False:
-            ms.avoider.reset_window()
-            ms.avoider.observe_pose(hero.get("x"), hero.get("y"), now, actively_navigating=False)
-            why = hero.get("blocked") or ("cutscene_play" if modals.get("cutscenePlayActive") else "input_disallowed")
-            return {"type": "wait", "reason": f"hub_blocked_{why}"}
-
-        if ally_same_map and isinstance(hub_ally_entry, dict):
-            hx_h, hy_h = hero.get("x"), hero.get("y")
-            ax_h = hub_ally_entry.get("x")
-            ay_h = hub_ally_entry.get("y")
-            # When the human stands near a Hub_PreRun departure door (UseEscapeDoor /
-            # UseDreamRunDoor), walk directly onto the door's use point (<= 160px)
-            # instead of idling 260px behind the human outside the gather radius.
-            gather_door: dict[str, Any] | None = None
-            if (
-                rname_pre == "Hub_PreRun"
-                and isinstance(hx_h, (int, float))
-                and isinstance(hy_h, (int, float))
-                and isinstance(ax_h, (int, float))
-                and isinstance(ay_h, (int, float))
-            ):
-                best_door_dist = 520.0
-                for d_entry in (view.get("doors") or []):
-                    if not isinstance(d_entry, dict):
-                        continue
-                    if d_entry.get("func") not in ("UseEscapeDoor", "UseDreamRunDoor"):
-                        continue
-                    dux = d_entry.get("useX") if isinstance(d_entry.get("useX"), (int, float)) else d_entry.get("x")
-                    duy = d_entry.get("useY") if isinstance(d_entry.get("useY"), (int, float)) else d_entry.get("y")
-                    if not isinstance(dux, (int, float)) or not isinstance(duy, (int, float)):
-                        continue
-                    ally_to_door = math.hypot(float(ax_h) - float(dux), float(ay_h) - float(duy))
-                    if ally_to_door <= best_door_dist:
-                        best_door_dist = ally_to_door
-                        gather_door = {"x": float(dux), "y": float(duy)}
-
-            if gather_door is not None:
-                gdx = gather_door["x"] - float(hx_h)
-                gdy = gather_door["y"] - float(hy_h)
-                gdist = math.hypot(gdx, gdy)
-                gathering = (gdist > 160.0) or (ms.arrived_hold_key == "hub_gather_escape_door" and gdist > 110.0)
-                if gathering and (abs(gdx) > 1e-4 or abs(gdy) > 1e-4):
-                    ms.arrived_hold_key = "hub_gather_escape_door"
-                    nx_g, ny_g = normalize_vec(gdx, gdy)
-                    ms.avoider.observe_pose(
-                        hx_h,
-                        hy_h,
-                        now,
-                        target_key=f"hub_gather:{rname_pre}",
-                        target_dist=gdist,
-                        actively_navigating=True,
-                    )
-                    sx_g, sy_g, escaping_g, _ = ms.avoider.steer(
-                        hx_h,
-                        hy_h,
-                        nx_g,
-                        ny_g,
-                        now,
-                        target_x=gather_door["x"],
-                        target_y=gather_door["y"],
-                        nav_override=unstuck_nav_override,
-                        allow_escape=True,
-                    )
-                    mag_g = 0.50 if gdist < 220.0 else 0.80
-                    return {
-                        "type": "pad",
-                        "moveX": sx_g * mag_g,
-                        "moveY": sy_g * mag_g,
-                        "buttons": 0,
-                        "seconds": 0.22,
-                        "aimDeg": screen_angle_deg(sx_g, sy_g),
-                        "reason": "hub_gather_escape_door_detour" if escaping_g else "hub_gather_escape_door",
-                    }
-                if ms.arrived_hold_key == "hub_gather_escape_door":
-                    ms.arrived_hold_key = None
-                ms.avoider.reset_window()
-                ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
-                return {"type": "stop", "reason": "hub_companion_idle"}
-
-            adx_raw = hub_ally_entry.get("dx")
-            ady_raw = hub_ally_entry.get("dy")
-            if adx_raw is None and isinstance(hx_h, (int, float)) and isinstance(ax_h, (int, float)):
-                adx_raw = float(ax_h) - float(hx_h)
-            if ady_raw is None and isinstance(hy_h, (int, float)) and isinstance(ay_h, (int, float)):
-                ady_raw = float(ay_h) - float(hy_h)
-            adx = float(adx_raw or 0.0)
-            ady = float(ady_raw or 0.0)
-            adist = float(hub_ally_entry.get("dist")) if hub_ally_entry.get("dist") is not None else math.hypot(adx, ady)
-            following_ally = (adist > 260.0) or (ms.arrived_hold_key == "hub_follow_ally" and adist > 165.0)
-            if following_ally and (abs(adx) > 1e-4 or abs(ady) > 1e-4):
-                ms.arrived_hold_key = "hub_follow_ally"
-                nx_a, ny_a = normalize_vec(adx, ady)
-                ms.avoider.observe_pose(
-                    hx_h,
-                    hy_h,
-                    now,
-                    target_key=f"hub_follow:{rname_pre}",
-                    target_dist=adist,
-                    actively_navigating=True,
-                )
-                sx_a, sy_a, escaping_a, _ = ms.avoider.steer(
-                    hx_h,
-                    hy_h,
-                    nx_a,
-                    ny_a,
-                    now,
-                    target_x=hub_ally_entry.get("x"),
-                    target_y=hub_ally_entry.get("y"),
-                    nav_override=unstuck_nav_override,
-                    allow_escape=True,
-                )
-                mag_a = 0.52 if adist < 320.0 else 0.78
-                return {
-                    "type": "pad",
-                    "moveX": sx_a * mag_a,
-                    "moveY": sy_a * mag_a,
-                    "buttons": 0,
-                    "seconds": 0.22,
-                    "aimDeg": screen_angle_deg(sx_a, sy_a),
-                    "reason": "hub_follow_ally_detour" if escaping_a else "hub_follow_ally",
-                }
-            if ms.arrived_hold_key == "hub_follow_ally":
-                ms.arrived_hold_key = None
-            ms.avoider.reset_window()
-            ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
-            return {"type": "stop", "reason": "hub_companion_idle"}
-
-        if rname_pre == "Hub_PreRun" and ally_hub_map == "Hub_Main":
-            ms.arrived_hold_key = None
-            ms.avoider.reset_window()
-            ms.avoider.observe_pose(hero.get("x"), hero.get("y"), now, actively_navigating=False)
-            return {"type": "stop", "reason": "hub_wait_human_in_main"}
+    if room.get("hubLocal"):
+        return _compute_hub_intent_step(
+            view,
+            plan,
+            ms,
+            now,
+            hub_cfg=hub_cfg,
+            preferred_ally_seat=preferred_ally_seat,
+            resolved_target=resolved_hi_target,
+        )
 
     boon_modal = modals.get("boon")
     if isinstance(boon_modal, dict) and boon_modal.get("options"):
@@ -2201,8 +2537,13 @@ class DualBrainRunner:
         ptt_monitor: Any = None,
         wait_observe_sec: float = 60.0,
         greet_delay_sec: float = 3.0,
+        runtime_config: AgentRuntimeConfig | None = None,
+        vision_controller: VisionController | None = None,
     ):
         self.client = client
+        self.runtime_config: AgentRuntimeConfig = (
+            runtime_config.clamp() if isinstance(runtime_config, AgentRuntimeConfig) else load_agent_runtime_config()
+        )
         self.ally_client = ally_client
         self.ally_seat: int | None = int(ally_seat) if ally_seat is not None else getattr(ally_client, "seat", None)
         self.ally_motor_state = MotorState()
@@ -2221,6 +2562,16 @@ class DualBrainRunner:
         self.voice_wav = voice_wav
         self.screenshot_dir = screenshot_dir or (self.bb.root / "screenshots")
         self.screenshot_dir.mkdir(parents=True, exist_ok=True)
+        self.vision_controller: VisionController = (
+            vision_controller
+            if vision_controller is not None
+            else VisionController(
+                client=self.client,
+                config=self.runtime_config.vision,
+                screenshot_dir=self.screenshot_dir,
+            )
+        )
+        self._last_voice_query_text: str = ""
         self.persona_name = persona_name
         self.persona_tag = persona_tag
         self.persona_role = persona_role
@@ -2382,6 +2733,11 @@ class DualBrainRunner:
             "allyPadCommandsSent": 0,
             "screenshotsCaptured": 0,
             "comparisonScreenshotsCaptured": 0,
+            "visionPushTriggers": 0,
+            "visionSelfTunes": 0,
+            "gatherWaitTriggers": 0,
+            "slowToolsExecuted": 0,
+            "hubIntentChanges": 0,
             "slowInteractsExecuted": 0,
             "fallbackInteractsExecuted": 0,
             "dashBlockedCount": 0,
@@ -2658,8 +3014,25 @@ class DualBrainRunner:
                 self.voice_output.interrupt(reason="user_voice")
             except Exception:
                 pass
+        with self._voice_lock:
+            self._last_voice_query_text = str(m.text or "")
+        shot_path = self._capture_voice_frame_if_needed(m.text, reason=trig)
         self._log(f"PartyVoice RX seat={m.seat} {m.sender_name} (addressed={notice.addressed}): {m.text}")
-        self._trigger_slow(trig)
+        self._trigger_slow(trig, screenshot_path=shot_path)
+        return None
+
+    def _capture_voice_frame_if_needed(self, text: str | None, *, reason: str = "urgent_voice") -> str | None:
+        vc = getattr(self, "vision_controller", None)
+        if vc is None or not vc.config.enabled:
+            return None
+        mode = vc.config.voice_vision_mode
+        if mode == "off":
+            return None
+        if mode == "always" or (mode == "auto" and _is_visual_voice_query(text)):
+            shot = vc.get_fresh_frame(force_capture=True, reason=reason)
+            if shot.get("ok") and shot.get("path"):
+                self.stats["screenshotsCaptured"] += 1
+                return str(shot["path"])
         return None
 
     def _on_voice_io_steer(self, payload: dict[str, Any]) -> None:
@@ -2737,8 +3110,11 @@ class DualBrainRunner:
                 except Exception as exc:
                     self._log(f"PartyVoiceBus human final degraded: {exc}")
 
+            with self._voice_lock:
+                self._last_voice_query_text = cleaned
             if self.voice_trigger_mode == "ptt" or not payload.get("duplicate_of_partial"):
-                self._trigger_slow("urgent_voice")
+                shot_path = self._capture_voice_frame_if_needed(cleaned, reason="urgent_voice")
+                self._trigger_slow("urgent_voice", screenshot_path=shot_path)
 
     def _on_ptt_change(self, active: bool) -> None:
         trig_btn = ""
@@ -3228,6 +3604,31 @@ class DualBrainRunner:
             events = self.bb.read_events(consumer="slow", advance=True, limit=8)
             plan = self.bb.read_plan()
             duo_thoughts = self.bb.read_duo_thoughts(exclude_seat=self.client.seat, limit=2)
+            vis_status = self.vision_controller.status_dict(time.monotonic()) if self.vision_controller else None
+
+            if shot_path is None:
+                if trigger == "boon_modal" and needs_boon_screenshot(view, force_image=self.attach_boon_image):
+                    shot = self.vision_controller.get_fresh_frame(force_capture=True, reason="boon_modal")
+                    if shot.get("ok") and shot.get("path"):
+                        shot_path = shot["path"]
+                        self.stats["screenshotsCaptured"] += 1
+                elif trigger in ("dialogue_open", "gather_wait") and self.vision_controller.config.enabled:
+                    shot = self.vision_controller.get_fresh_frame(force_capture=True, reason=trigger)
+                    if shot.get("ok") and shot.get("path"):
+                        shot_path = shot["path"]
+                        self.stats["screenshotsCaptured"] += 1
+                elif trigger in ("urgent_voice", "voice_command"):
+                    with self._voice_lock:
+                        qtxt = self._last_voice_query_text
+                        self._last_voice_query_text = ""
+                    if not qtxt:
+                        qtxt = " ".join(
+                            str(e.get("summary") or "")
+                            for e in events
+                            if e.get("kind") in ("party_chat", "user_voice")
+                        )
+                    shot_path = self._capture_voice_frame_if_needed(qtxt, reason=trigger)
+
             prompt = build_slow_prompt(
                 view,
                 plan,
@@ -3239,15 +3640,10 @@ class DualBrainRunner:
                 duo_thoughts=duo_thoughts,
                 arrived_context=arrived_ctx,
                 game_events=pending_game_events,
+                vision_status=vis_status,
+                tool_results=plan.get("lastToolResults"),
+                cfg=self.runtime_config,
             )
-
-            if trigger == "boon_modal" and shot_path is None and needs_boon_screenshot(view, force_image=self.attach_boon_image):
-                shot = self.client.capture_screenshot(
-                    out_path=self.screenshot_dir / f"slow_{trigger}_{int(time.time() * 1000)}.png"
-                )
-                if shot.get("ok"):
-                    shot_path = shot["path"]
-                    self.stats["screenshotsCaptured"] += 1
 
             self._log(
                 f"SlowBrain ({target_model}) triggered: {trigger} (prio={prio}, steer={is_steer}, img={'yes' if shot_path else 'no'})"
@@ -3334,9 +3730,26 @@ class DualBrainRunner:
 
             if res.get("ok") and isinstance(res.get("data"), dict):
                 self.stats["slowOk"] += 1
+                prev_hi = plan.get("hubIntent") if isinstance(plan.get("hubIntent"), dict) else None
+                prev_tune_cnt = int(self.vision_controller.status_dict().get("tuneCount", 0))
+                raw_tool_calls = res["data"].get("toolCalls")
+                if isinstance(raw_tool_calls, list) and raw_tool_calls:
+                    self.stats["slowToolsExecuted"] += len([t for t in raw_tool_calls if isinstance(t, dict)])
                 updated = apply_slow_decision(
-                    self.bb, res["data"], view, trigger=trigger, persona_tag=self.persona_tag
+                    self.bb,
+                    res["data"],
+                    view,
+                    trigger=trigger,
+                    persona_tag=self.persona_tag,
+                    vision_controller=self.vision_controller,
+                    cfg=self.runtime_config,
                 )
+                new_tune_cnt = int(self.vision_controller.status_dict().get("tuneCount", 0))
+                if new_tune_cnt > prev_tune_cnt:
+                    self.stats["visionSelfTunes"] += (new_tune_cnt - prev_tune_cnt)
+                new_hi = updated.get("hubIntent") if isinstance(updated.get("hubIntent"), dict) else None
+                if new_hi and new_hi != prev_hi:
+                    self.stats["hubIntentChanges"] += 1
                 stance = (updated.get("combatTactic") or {}).get("stance", "balanced")
                 thought = updated.get("thought") or ""
                 th_stance = updated.get("thoughtStance") or stance
@@ -3414,6 +3827,8 @@ class DualBrainRunner:
             return "boon_modal"
         if kind in ("dialogue_open", "dialogue_line"):
             return "dialogue_open"
+        if kind == "gather_wait":
+            return "gather_wait"
         if kind == "hero_down":
             return "hero_down"
         if kind == "last_stand_used":
@@ -3581,12 +3996,17 @@ class DualBrainRunner:
                 if self.stats["boonModalOpenedAt"] is None:
                     self.stats["boonModalOpenedAt"] = round(time.time(), 3)
                 if needs_boon_screenshot(view, force_image=self.attach_boon_image):
-                    shot = self.client.capture_screenshot(
-                        out_path=self.screenshot_dir / f"boon_{int(time.time() * 1000)}.png"
-                    )
-                    if shot.get("ok"):
+                    shot = self.vision_controller.get_fresh_frame(force_capture=True, reason="boon_modal")
+                    if shot.get("ok") and shot.get("path"):
                         shot_path = shot["path"]
                         self.stats["screenshotsCaptured"] += 1
+        elif best_trigger in ("gather_wait", "dialogue_open") and self.vision_controller.config.enabled:
+            shot = self.vision_controller.get_fresh_frame(force_capture=True, reason=best_trigger)
+            if shot.get("ok") and shot.get("path"):
+                shot_path = shot["path"]
+                self.stats["screenshotsCaptured"] += 1
+        if best_trigger == "gather_wait":
+            self.stats["gatherWaitTriggers"] = int(self.stats.get("gatherWaitTriggers", 0)) + 1
 
         self.stats["eventSteersTriggered"] += 1
         kinds_str = ",".join(str(e.get("kind")) for e in batch[-4:])
@@ -3631,11 +4051,12 @@ class DualBrainRunner:
                 continue
 
             now_f = time.monotonic()
-            # Sample compact raw RGB frame every ~1.5s for side-by-side [t-3s | now] comparison
-            if (now_f - last_frame_cap_at) >= 1.4:
+            # Sample compact raw RGB frame every comparison_interval_sec for side-by-side [t-3s | now] comparison
+            vis_cfg = self.runtime_config.vision
+            if (now_f - last_frame_cap_at) >= vis_cfg.comparison_interval_sec:
                 last_frame_cap_at = now_f
                 try:
-                    fr = self.client.capture_frame_rgb(max_width=400)
+                    fr = self.client.capture_frame_rgb(max_width=vis_cfg.comparison_max_width)
                     if fr.get("ok"):
                         self._frame_history.append((now_f, fr))
                         if len(self._frame_history) > 6:
@@ -3789,6 +4210,8 @@ class DualBrainRunner:
                 self._log(f"Resolved seat={self.client.seat} from player-observe.json; starting runner pipelines.")
         self._sync_seat_stats()
         self._start_voice_pipeline()
+        if self.vision_controller is not None:
+            self.vision_controller.start()
 
         if self.initial_combat_tactic or self.initial_combat_plan:
             seed_patch: dict[str, Any] = {}
@@ -3825,6 +4248,7 @@ class DualBrainRunner:
         ally_pad_active = False
         first_entered_at: float | None = None
         hub_greet_ready_at: float | None = None
+        last_gather_key: str | None = None
         nav_cache_dir = self.bb.root.parent / "nav_cache"
         navigate_hub = self.goal == "hub_to_first_combat_and_boon"
 
@@ -4017,10 +4441,8 @@ class DualBrainRunner:
                         self.stats["boonModalOpenedAt"] = round(time.time(), 3)
                         shot_path = None
                         if needs_boon_screenshot(view, force_image=self.attach_boon_image):
-                            shot = self.client.capture_screenshot(
-                                out_path=self.screenshot_dir / f"boon_{int(time.time() * 1000)}.png"
-                            )
-                            if shot.get("ok"):
+                            shot = self.vision_controller.get_fresh_frame(force_capture=True, reason="boon_modal")
+                            if shot.get("ok") and shot.get("path"):
                                 shot_path = shot["path"]
                                 self.stats["screenshotsCaptured"] += 1
                         self.bb.push_event(
@@ -4031,6 +4453,53 @@ class DualBrainRunner:
                             priority="critical",
                         )
                         self._trigger_slow("boon_modal", screenshot_path=shot_path)
+
+                gather_modal = modals.get("gather")
+                if isinstance(gather_modal, dict) and gather_modal.get("wait", True):
+                    gkey = (
+                        f"{room_name}:{gather_modal.get('id')}:{gather_modal.get('by')}:"
+                        f"{gather_modal.get('npc')}:{gather_modal.get('name')}"
+                    )
+                    if "gather_wait" in dispatched_ev_triggers:
+                        last_gather_key = gkey
+                    elif gkey != last_gather_key:
+                        last_gather_key = gkey
+                        g_shot_path = None
+                        if self.vision_controller.config.enabled:
+                            g_shot = self.vision_controller.get_fresh_frame(force_capture=True, reason="gather_wait")
+                            if g_shot.get("ok") and g_shot.get("path"):
+                                g_shot_path = g_shot["path"]
+                                self.stats["screenshotsCaptured"] += 1
+                        self.stats["gatherWaitTriggers"] = int(self.stats.get("gatherWaitTriggers", 0)) + 1
+                        self.bb.push_event(
+                            "gather_wait",
+                            f"队友在 {gather_modal.get('name') or gather_modal.get('npc') or gather_modal.get('id')} 等待集合",
+                            data=gather_modal,
+                            screenshot=g_shot_path,
+                            priority="high",
+                        )
+                        self._trigger_slow("gather_wait", screenshot_path=g_shot_path)
+                else:
+                    last_gather_key = None
+
+                # Channel 1: Periodic low-priority vision push when SlowBrain is idle
+                now_vis = time.monotonic()
+                with self._slow_lock:
+                    slow_idle = (self._active_slow_trigger is None) and (self._pending_slow_trigger is None)
+                if (
+                    slow_idle
+                    and not modals.get("boon")
+                    and not _is_control_locked(view)
+                    and self.vision_controller.should_push_periodic(now_vis)
+                ):
+                    v_frame = self.vision_controller.get_fresh_frame(force_capture=False, reason="vision_push")
+                    self.vision_controller.mark_pushed(now_vis)
+                    v_shot_path = v_frame.get("path") if v_frame.get("ok") else None
+                    if v_shot_path:
+                        if not v_frame.get("reused"):
+                            self.stats["screenshotsCaptured"] += 1
+                        self.stats["visionPushTriggers"] = int(self.stats.get("visionPushTriggers", 0)) + 1
+                        self._trigger_slow("vision_push", screenshot_path=v_shot_path)
 
                 if isinstance(last_grant, dict) and last_grant.get("seq") is not None:
                     if int(last_grant["seq"]) > (self._initial_grant_seq or 0) and self.stats["boonGranted"] is None:
@@ -4059,7 +4528,6 @@ class DualBrainRunner:
                     boon_preview_sec=self.boon_preview_sec,
                     hub_greet_sec=self.hub_greet_sec,
                     navigate_hub=navigate_hub,
-                    follow_human_hub=not navigate_hub,
                     preferred_ally_seat=self.ally_seat,
                     skip_rewards=already_claimed_here,
                     hub_prerun_delay_sec=self.hub_prerun_delay_sec,
@@ -4067,6 +4535,7 @@ class DualBrainRunner:
                     require_slow_interact=self.require_slow_interact,
                     allow_interact_fallback=fallback_ready,
                     nav_cache_dir=nav_cache_dir,
+                    hub_config=self.runtime_config.hub,
                 )
                 if isinstance(step.get("_navTarget"), dict):
                     with self._view_lock:
@@ -4128,6 +4597,11 @@ class DualBrainRunner:
                     elif reason == "hub_use_escape_door" and not self.stats["hubDepartPressed"]:
                         self.stats["hubDepartPressed"] = True
                         self._log(f"SlowBrain interact ({step.get('_interactBy', 'slow_brain')}) pressed Use on Underworld Departure Door!")
+                    if step.get("_hubIntentDone"):
+                        self.bb.write_plan(
+                            {"hubIntent": {"mode": "stay", "reason": "interact_dispatched", "updatedAt": round(time.time(), 3)}},
+                            source="motor-hub-intent-done",
+                        )
                 elif stype == "stop":
                     # Edge-triggered neutral release: emit stop() ONCE when leaving active pad motion/buttons,
                     # avoiding 10 Hz own-input.txt commandId spam while already stopped.
@@ -4241,9 +4715,10 @@ class DualBrainRunner:
                         if self.external_stop is None and goal_done_at and (time.monotonic() - goal_done_at) >= self.victory_hold_sec:
                             break
 
+                tick_sec = float(getattr(self.runtime_config, "motor_tick_sec", 0.05) or 0.05)
                 dt = time.monotonic() - loop_t0
-                if dt < 0.1:
-                    time.sleep(0.1 - dt)
+                if dt < tick_sec:
+                    time.sleep(tick_sec - dt)
             else:
                 self.stats["stopReason"] = "timeout"
         except KeyboardInterrupt:
@@ -4252,6 +4727,11 @@ class DualBrainRunner:
         finally:
             self._stop.set()
             self._slow_wake.set()
+            if self.vision_controller is not None:
+                try:
+                    self.vision_controller.stop()
+                except Exception:
+                    pass
             try:
                 self.client.stop()
             except Exception:
@@ -4445,6 +4925,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional guest client relay outbound JSONL path",
     )
     parser.add_argument("--ally-seat", type=_parse_positive_seat_arg, default=None, metavar="SEAT", help="Optional second pure-player co-op seat (1..16)")
+    parser.add_argument("--agent-config", default=None, help="Optional JSON file path for AgentRuntimeConfig overrides")
+    parser.add_argument("--vision-capture-sec", type=float, default=None, help="Override background screenshot capture interval (sec)")
+    parser.add_argument("--vision-push-sec", type=float, default=None, help="Override idle periodic SlowBrain vision push interval (sec)")
+    parser.add_argument(
+        "--vision-voice-mode",
+        choices=("auto", "always", "off"),
+        default=None,
+        help="Voice vision attachment mode (auto|always|off)",
+    )
+    parser.add_argument("--vision-disabled", action="store_true", help="Disable periodic/active vision capture")
     parser.add_argument("--summary-out", default=None)
     return parser
 
@@ -4474,6 +4964,20 @@ def main(argv: list[str] | None = None) -> int:
 
     state_dir = Path(args.state_dir) if args.state_dir else default_state_dir()
     skills_dir = Path(args.skills_dir) if args.skills_dir else DEFAULT_SKILLS_DIR
+    cli_cfg_overrides: dict[str, Any] = {}
+    if getattr(args, "vision_capture_sec", None) is not None:
+        cli_cfg_overrides["capture_interval_sec"] = args.vision_capture_sec
+    if getattr(args, "vision_push_sec", None) is not None:
+        cli_cfg_overrides["push_interval_sec"] = args.vision_push_sec
+    if getattr(args, "vision_voice_mode", None) is not None:
+        cli_cfg_overrides["voice_vision_mode"] = args.vision_voice_mode
+    if getattr(args, "vision_disabled", False):
+        cli_cfg_overrides["enabled"] = False
+    runtime_config = load_agent_runtime_config(
+        config_path=getattr(args, "agent_config", None),
+        cli_overrides=cli_cfg_overrides or None,
+    )
+
     preamble_kwargs: dict[str, Any] = {
         "preset": args.preset,
         "ai_name": args.ai_name,
@@ -4491,6 +4995,7 @@ def main(argv: list[str] | None = None) -> int:
         trio_root=args.trio_root,
         profile_dir=args.profile_dir,
         state_dir=state_dir,
+        runtime_config=runtime_config,
     )
     ally_client = None
     if args.ally_seat is not None and args.ally_seat != effective_seat:
@@ -4548,6 +5053,7 @@ def main(argv: list[str] | None = None) -> int:
         party_voice_log=args.party_voice_log,
         party_voice_rx=args.party_voice_rx,
         party_voice_tx=args.party_voice_tx,
+        runtime_config=runtime_config,
     )
     summary = runner.run()
     if args.summary_out:

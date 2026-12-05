@@ -1478,10 +1478,11 @@ class TestAgentBridgeCli(unittest.TestCase):
                 out_q.put(None)
                 sess._close_process()
 
-    def test_duration_goal_hub_local_follows_human_to_prerun_and_companions(self) -> None:
+    def test_duration_goal_hub_local_uses_autonomous_hub_intent_and_keeps_navigate_hub(self) -> None:
         ms = dual.MotorState()
         prerun_door = {
             "id": 391697,
+            "kind": "door",
             "type": "PreRunExit",
             "func": "DeathAreaSwitchRoom",
             "targetMap": "Hub_PreRun",
@@ -1497,8 +1498,8 @@ class TestAgentBridgeCli(unittest.TestCase):
             "useDist": 500.0,
             "interactable": True,
         }
-        # 1. Human in Hub_PreRun while AI still in Hub_Main -> follow to Hub_PreRun door
-        view_main_follow = {
+        # 1. Default empty plan (hubIntent defaults to stay) -> stays idle, ZERO hardcoded following!
+        view_main_default = {
             "seat": 2,
             "room": {"name": "Hub_Main", "hubLocal": True},
             "hero": {"seat": 2, "x": 0.0, "y": 0.0, "alive": True},
@@ -1506,15 +1507,24 @@ class TestAgentBridgeCli(unittest.TestCase):
             "doors": [prerun_door],
             "modals": {},
         }
-        s_follow = dual.compute_motor_step(
-            view_main_follow, {}, {}, ms, now=1.0, navigate_hub=False, follow_human_hub=True
+        s_default = dual.compute_motor_step(
+            view_main_default, {}, {}, ms, now=1.0, navigate_hub=False
         )
-        self.assertEqual(s_follow["type"], "pad")
-        self.assertEqual(s_follow["reason"], "hub_run_to_prerun")
+        self.assertEqual(s_default["type"], "stop")
+        self.assertEqual(s_default["reason"], "hub_intent_stay")
 
-        # 2. Same map in Hub_PreRun (>260px) -> move gently toward human, never rush UseEscapeDoor
+        # 2. SlowBrain sets hubIntent=follow_ally while human is in Hub_PreRun -> goes to Hub_PreRun door
+        plan_follow = {"hubIntent": {"mode": "follow_ally", "targetSeat": 1}}
+        s_follow_door = dual.compute_motor_step(
+            view_main_default, plan_follow, {}, ms, now=1.5, navigate_hub=False
+        )
+        self.assertEqual(s_follow_door["type"], "pad")
+        self.assertEqual(s_follow_door["reason"], "hub_intent_follow_door")
+
+        # 3. Same map in Hub_PreRun (>260px) with hubIntent=follow_ally -> walks gently toward ally
         escape_door = {
             "id": 420947,
+            "kind": "door",
             "func": "UseEscapeDoor",
             "startingBiome": "F",
             "x": 900.0,
@@ -1533,13 +1543,13 @@ class TestAgentBridgeCli(unittest.TestCase):
             "modals": {},
         }
         s_comp = dual.compute_motor_step(
-            view_same_far, {}, {}, ms, now=2.0, navigate_hub=False, follow_human_hub=True
+            view_same_far, plan_follow, {}, ms, now=2.0, navigate_hub=False
         )
         self.assertEqual(s_comp["type"], "pad")
-        self.assertEqual(s_comp["reason"], "hub_follow_ally")
+        self.assertEqual(s_comp["reason"], "hub_intent_follow_ally")
         self.assertGreater(s_comp["moveY"], 0.3)
 
-        # 3. Same map close (<=165px) -> stop beside teammate cleanly
+        # 4. Same map close (<=165px) with hubIntent=follow_ally -> stops beside teammate
         view_same_near = {
             "seat": 2,
             "room": {"name": "Hub_PreRun", "hubLocal": True},
@@ -1549,12 +1559,12 @@ class TestAgentBridgeCli(unittest.TestCase):
             "modals": {},
         }
         s_idle = dual.compute_motor_step(
-            view_same_near, {}, {}, ms, now=3.0, navigate_hub=False, follow_human_hub=True
+            view_same_near, plan_follow, {}, ms, now=3.0, navigate_hub=False
         )
         self.assertEqual(s_idle["type"], "stop")
-        self.assertEqual(s_idle["reason"], "hub_companion_idle")
+        self.assertEqual(s_idle["reason"], "hub_intent_follow_ally_idle")
 
-        # 4. AI in Hub_PreRun while human returned to Hub_Main -> wait idle, do NOT touch escape door
+        # 5. navigate_hub=True (--goal hub_to_first_combat_and_boon) preserves original EscapeDoor run
         view_wait_main = {
             "seat": 2,
             "room": {"name": "Hub_PreRun", "hubLocal": True},
@@ -1563,23 +1573,16 @@ class TestAgentBridgeCli(unittest.TestCase):
             "doors": [escape_door],
             "modals": {},
         }
-        s_wait = dual.compute_motor_step(
-            view_wait_main, {}, {}, ms, now=4.0, navigate_hub=False, follow_human_hub=True
-        )
-        self.assertEqual(s_wait["type"], "stop")
-        self.assertEqual(s_wait["reason"], "hub_wait_human_in_main")
-
-        # 5. navigate_hub=True (--goal hub_to_first_combat_and_boon) preserves original EscapeDoor run
         s_auto = dual.compute_motor_step(
-            view_wait_main, {}, {}, dual.MotorState(), now=5.0, navigate_hub=True, follow_human_hub=False
+            view_wait_main, {}, {}, dual.MotorState(), now=5.0, navigate_hub=True
         )
         self.assertEqual(s_auto["type"], "pad")
         self.assertEqual(s_auto["reason"], "hub_run_to_escape")
 
-        # 6. Human standing near UseEscapeDoor in Hub_PreRun -> AI gathers onto the door use point (<=160px)
-        # even when already within 260px of the human, so hubDepart never stalls on missing=far.
+        # 6. SlowBrain autonomously chooses hubIntent=goto_target (e.g. responding to gather_wait)
         escape_door_live = {
             "id": 420947,
+            "kind": "door",
             "func": "UseEscapeDoor",
             "startingBiome": "F",
             "x": 4822.9,
@@ -1596,11 +1599,12 @@ class TestAgentBridgeCli(unittest.TestCase):
             "doors": [escape_door_live],
             "modals": {},
         }
+        plan_goto = {"hubIntent": {"mode": "goto_target", "targetId": 420947}}
         s_gather = dual.compute_motor_step(
-            view_gather_door, {}, {}, dual.MotorState(), now=6.0, navigate_hub=False, follow_human_hub=True
+            view_gather_door, plan_goto, {}, dual.MotorState(), now=6.0, navigate_hub=False
         )
         self.assertEqual(s_gather["type"], "pad")
-        self.assertEqual(s_gather["reason"], "hub_gather_escape_door")
+        self.assertEqual(s_gather["reason"], "hub_intent_goto_target")
         self.assertGreater((s_gather["moveX"] ** 2 + s_gather["moveY"] ** 2) ** 0.5, 0.4)
 
         view_gathered = {
@@ -1612,10 +1616,10 @@ class TestAgentBridgeCli(unittest.TestCase):
             "modals": {},
         }
         s_gathered = dual.compute_motor_step(
-            view_gathered, {}, {}, dual.MotorState(), now=7.0, navigate_hub=False, follow_human_hub=True
+            view_gathered, plan_goto, {}, dual.MotorState(), now=7.0, navigate_hub=False
         )
         self.assertEqual(s_gathered["type"], "stop")
-        self.assertEqual(s_gathered["reason"], "hub_companion_idle")
+        self.assertEqual(s_gathered["reason"], "hub_intent_arrived")
 
     def test_ptt_mode_partial_voice_does_not_double_trigger_slow_brain(self) -> None:
         from types import SimpleNamespace
@@ -1625,12 +1629,15 @@ class TestAgentBridgeCli(unittest.TestCase):
         fake_runner = SimpleNamespace(
             voice_trigger_mode="ptt",
             _last_partial_steer_at=0.0,
-            voice_output=SimpleNamespace(interrupt=lambda reason="": interrupted.append(reason)),
-            _trigger_slow=lambda trig: triggered.append(trig),
-            _log=lambda _msg: None,
-            _show_thought=lambda *a, **kw: None,
+            _voice_lock=threading.Lock(),
+            _last_voice_query_text="",
             stats={"voiceSegmentsSeen": 0},
             party_voice_bus=None,
+            voice_output=SimpleNamespace(interrupt=lambda reason="": interrupted.append(reason)),
+            _log=lambda msg: None,
+            _show_thought=lambda *a, **kw: "",
+            _capture_voice_frame_if_needed=lambda text, reason="urgent_voice": None,
+            _trigger_slow=lambda trig, **kw: triggered.append(trig),
         )
         dual.DualBrainRunner._on_voice_io_steer(
             fake_runner, {"kind": "user_voice_partial", "text": "你现在在什么"}
@@ -1638,12 +1645,11 @@ class TestAgentBridgeCli(unittest.TestCase):
         self.assertEqual(interrupted, ["user_voice_partial"])
         self.assertEqual(triggered, [], "PTT mode must not fire SlowBrain on partial transcript")
 
-        # Final transcript on PTT release MUST still trigger SlowBrain even when duplicate_of_partial=True.
+        # PTT final transcript MUST still trigger SlowBrain even when duplicate_of_partial=True
         dual.DualBrainRunner._on_voice_io_steer(
-            fake_runner,
-            {"kind": "user_voice", "text": "你现在在什么", "duplicate_of_partial": True},
+            fake_runner, {"kind": "user_voice", "text": "你现在在什么", "duplicate_of_partial": True}
         )
-        self.assertEqual(triggered, ["urgent_voice"], "PTT final transcript must trigger SlowBrain even if duplicate_of_partial=True")
+        self.assertEqual(triggered, ["urgent_voice"], "PTT final must trigger SlowBrain even on duplicate_of_partial")
 
         triggered.clear()
         fake_runner.voice_trigger_mode = "vad"
@@ -1652,6 +1658,10 @@ class TestAgentBridgeCli(unittest.TestCase):
             fake_runner, {"kind": "user_voice_partial", "text": "快过来集合"}
         )
         self.assertEqual(triggered, ["urgent_voice"], "VAD mode keeps low-latency partial steer")
+        dual.DualBrainRunner._on_voice_io_steer(
+            fake_runner, {"kind": "user_voice", "text": "快过来集合", "duplicate_of_partial": True}
+        )
+        self.assertEqual(triggered, ["urgent_voice"], "VAD duplicate final should not double-trigger SlowBrain")
 
 
 if __name__ == "__main__":
