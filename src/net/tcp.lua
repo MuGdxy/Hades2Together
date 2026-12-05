@@ -1,3 +1,4 @@
+local BinWire = import("protocol/bin_wire.lua")
 local Codec = import("protocol/codec.lua")
 
 -- Length-prefixed Codec messages over a non-blocking TCP socket.
@@ -159,7 +160,22 @@ local function supersede(self, kind, tick)
   end
 end
 
--- Queues a pre-encoded payload (already Codec.encode'd) to avoid re-encoding
+-- Returns true if an unsent queued LATEST frame of `kind` is waiting in the
+-- send queue and would be evicted by supersede() on the next sendEncoded().
+function Stream:hasQueuedLatest(kind)
+  local queue, head = self.queue, self.head
+  local started = self.offset > 0 and queue[head]
+  local keepTick = started and started.kind == kind and started.tick or nil
+  for index = head, #queue do
+    local frame = queue[index]
+    if frame.kind == kind and frame.tick ~= keepTick and frame ~= started then
+      return true
+    end
+  end
+  return false
+end
+
+-- Queues a pre-encoded payload (Codec.encode or BinWire) to avoid re-encoding
 -- identical broadcast frames (ev2, shared snap2 parts) once per peer.
 function Stream:sendEncoded(kind, bytes, tick)
   if self.closed then
@@ -191,7 +207,12 @@ function Stream:send(kind, msg)
   if type(msg) ~= "table" or msg.t ~= kind then
     return nil, "invalid message kind"
   end
-  local bytes = Codec.encode(msg)
+  local bytes
+  if self.binMode and kind == "in" then
+    bytes = BinWire.encodeInput(msg)
+  else
+    bytes = Codec.encode(msg)
+  end
   return self:sendEncoded(kind, bytes, msg.tick)
 end
 
@@ -281,7 +302,21 @@ function Stream:drain()
       end
       self.readingBody = true
     else
-      local msg = Codec.decode(self.incoming)
+      local msg
+      if BinWire.isBinFrame(self.incoming) then
+        local btag = self.incoming:byte(1)
+        if btag == BinWire.TAG_IN then
+          msg = BinWire.decodeInput(self.incoming)
+        elseif btag == BinWire.TAG_SNAP then
+          self.binDec = self.binDec or BinWire.newDecoder()
+          msg = BinWire.decodeSnap(self.binDec, self.incoming)
+        elseif btag == BinWire.TAG_EV then
+          self.binDec = self.binDec or BinWire.newDecoder()
+          msg = BinWire.decodeEv2(self.binDec, self.incoming)
+        end
+      else
+        msg = Codec.decode(self.incoming)
+      end
       if type(msg) ~= "table" or type(msg.t) ~= "string" then
         self:close("invalid encoded message")
         break

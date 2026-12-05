@@ -3,6 +3,7 @@ local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
 local SteamTransport = import("net/steam_transport.lua")
 local Codec = import("protocol/codec.lua")
+local BinWire = import("protocol/bin_wire.lua")
 local WorldView = import("hack/world_view.lua")
 local Edges = import("authority/input_edges.lua")
 local Actions = import("protocol/actions.lua")
@@ -138,7 +139,7 @@ local function reply(peer, message, server, now)
   sendMsg(server, peer, message, now)
 end
 
-local function sendEncodedMsg(server, peer, kind, bytes, tick, now)
+local function sendEncodedMsg(server, peer, kind, bytes, tick, now, trafficKind)
   local ok, nbytesOrErr
   if type(peer.stream.sendEncoded) == "function" then
     ok, nbytesOrErr = peer.stream:sendEncoded(kind, bytes, tick)
@@ -152,7 +153,7 @@ local function sendEncodedMsg(server, peer, kind, bytes, tick, now)
   if server then
     server.traffic = server.traffic or NetTraffic.new()
     local nbytes = type(nbytesOrErr) == "number" and nbytesOrErr or (4 + #bytes)
-    NetTraffic.record(server.traffic, peer.playerId or 0, kind, nbytes, now or (server.clock and server.clock()))
+    NetTraffic.record(server.traffic, peer.playerId or 0, trafficKind or kind, nbytes, now or (server.clock and server.clock()))
   end
   return true
 end
@@ -221,7 +222,9 @@ function Server:join(peer, message, now)
     if watchers(self) >= MAX_WATCHERS then return refuse(peer, "too many watch connections", now) end
     peer.watch = true
     peer.view = Messages.VIEW
-    reply(peer, { t = "welcome", protocol = Messages.PROTOCOL, watch = true }, self, now)
+    local binVer = message.bin == BinWire.VERSION and BinWire.VERSION or nil
+    peer.bin = binVer
+    reply(peer, { t = "welcome", protocol = Messages.PROTOCOL, watch = true, bin = binVer }, self, now)
     sendPartyVoiceDescriptors(self, peer, now)
     return
   end
@@ -266,8 +269,10 @@ function Server:join(peer, message, now)
   self.ackConn = self.ackConn or {}
   self.ackConn[playerId] = nil
   peer.view = Messages.VIEW
+  local binVer = message.bin == BinWire.VERSION and BinWire.VERSION or nil
+  peer.bin = binVer
   local maxPlayers = Session.capacity(self.session)
-  reply(peer, Messages.welcome(playerId, maxPlayers ~= Session.MAX_PLAYERS and maxPlayers or nil), self, now)
+  reply(peer, Messages.welcome(playerId, maxPlayers ~= Session.MAX_PLAYERS and maxPlayers or nil, binVer), self, now)
   sendPartyVoiceDescriptors(self, peer, now)
   recordLog(self, "info", "server", ("seat=%d joined name=%s how=%s conn=%d"):format(
     playerId, tostring(message.name), tostring(how), peer.conn or 0), now)
@@ -840,22 +845,17 @@ end
 
 -- Build once per step, shared by every view = 2 connection.
 function Server:viewFrames(actors)
-  local wanted = false
+  local wantedBin, wantedLegacy = false, false
   for _, peer in ipairs(self.peers) do
-    if peer.view == Messages.VIEW then wanted = true end
+    if peer.view == Messages.VIEW then
+      if peer.bin == BinWire.VERSION then wantedBin = true else wantedLegacy = true end
+    end
   end
-  if not wanted or type(self.game.ViewSnapshot) ~= "function" then return nil end
+  if (not wantedBin and not wantedLegacy) or type(self.game.ViewSnapshot) ~= "function" then return nil end
   local snap = self.game:ViewSnapshot(actors, self.tick, self:acks())
   if not snap then return nil end
   snap.app = self:seatAppearance(Session.capacity(self.session))
-  local events, eventEncoded = {}, {}
-  for _, message in ipairs(self.game:ViewEvents()) do
-    local parts, encs = WorldView.split(message)
-    for index, part in ipairs(parts) do
-      events[#events + 1] = part
-      eventEncoded[#eventEncoded + 1] = encs and encs[index] or nil
-    end
-  end
+  local rawEvents = self.game:ViewEvents()
   -- Each seat's prediction configuration (gameplay/seat_config.lua), versioned.
   if type(self.game.SeatConfigs) == "function" then
     self.ownConfigs = self.ownConfigs or {}
@@ -873,10 +873,52 @@ function Server:viewFrames(actors)
   -- Each seat's open boon choice and latest confirmed reward grant (D041, guestui).
   self.ownBoons = type(self.game.SeatBoons) == "function" and (self.game:SeatBoons(Session.capacity(self.session)) or {}) or {}
   self.ownGrants = type(self.game.SeatGrants) == "function" and (self.game:SeatGrants(Session.capacity(self.session)) or {}) or {}
-  -- Reuse the encoded byte strings already produced by WorldView.split so
-  -- every snap2/ev2 frame is serialized at most once per tick across all peers.
-  local snapParts, snapEncoded = WorldView.split(snap, WorldView.FRAME_LIMIT - SeatConfig.BUDGET)
-  return { snap = snapParts, snapEncoded = snapEncoded, events = events, eventEncoded = eventEncoded }
+
+  -- L2 binary wire path: single canonical encoder shared O(1) across all L2 peers.
+  local binSnap, binIsKf, binBaseTick, binHasNewStr, binSnapStrCount, binEvents
+  if wantedBin then
+    self.binEnc = self.binEnc or BinWire.newEncoder()
+    local bSnap, isKf, baseTick, hasNewStr = BinWire.encodeSnap(self.binEnc, snap)
+    if #bSnap <= Codec.MAX_BYTES - SeatConfig.BUDGET then
+      binSnap, binIsKf, binBaseTick, binHasNewStr = bSnap, isKf, baseTick, hasNewStr
+      binSnapStrCount = #self.binEnc.strList
+      binEvents = {}
+      for _, message in ipairs(rawEvents) do
+        local encEv = BinWire.encodeEv2(self.binEnc, message)
+        if #encEv <= Codec.MAX_BYTES then
+          binEvents[#binEvents + 1] = { bytes = encEv, tick = message.tick }
+        else
+          for _, part in ipairs(WorldView.split(message)) do
+            binEvents[#binEvents + 1] = { bytes = BinWire.encodeEv2(self.binEnc, part), tick = part.tick }
+          end
+        end
+      end
+    else
+      -- Extremely rare >64KB binary keyframe: fall back to multi-part Codec split.
+      wantedLegacy = true
+    end
+  end
+
+  local snapParts, snapEncoded, events, eventEncoded
+  if wantedLegacy then
+    events, eventEncoded = {}, {}
+    for _, message in ipairs(rawEvents) do
+      local parts, encs = WorldView.split(message)
+      for index, part in ipairs(parts) do
+        events[#events + 1] = part
+        eventEncoded[#eventEncoded + 1] = encs and encs[index] or nil
+      end
+    end
+    snapParts, snapEncoded = WorldView.split(snap, WorldView.FRAME_LIMIT - SeatConfig.BUDGET)
+  end
+
+  return {
+    tick = snap.tick,
+    snap = snapParts, snapEncoded = snapEncoded,
+    events = events, eventEncoded = eventEncoded,
+    binSnap = binSnap, binIsKf = binIsKf, binBaseTick = binBaseTick,
+    binHasNewStr = binHasNewStr, binSnapStrCount = binSnapStrCount, binEvents = binEvents,
+  }
 end
 
 -- D120: the snap2 app field, each held seat's look (client/appearance.lua):
@@ -970,11 +1012,85 @@ local function ownPartEncoded(server, peer, part, baseEncoded)
   return out
 end
 
+-- O(1) splice of a peer's `own` table onto already-encoded L2 BIN_SNAP bytes.
+local function ownPartBin(server, peer, baseBytes)
+  local record = server.ownConfigs and server.ownConfigs[peer.playerId]
+  local walRecord = server.ownWallets and server.ownWallets[peer.playerId]
+  local boonRecord = server.ownBoons and server.ownBoons[peer.playerId]
+  local grantRecord = server.ownGrants and server.ownGrants[peer.playerId]
+  if peer.watch or not (record or walRecord or boonRecord or grantRecord) then
+    return baseBytes
+  end
+  peer.cfgSent, peer.walSent = peer.cfgSent or {}, peer.walSent or {}
+  local own = SeatConfig.ownField(record, peer.playerId, peer.cfgSent, server.clock())
+    or { s = peer.playerId, v = 1 }
+  own.wal = SeatWallet.ownField(walRecord, peer.walSent, server.clock())
+  if boonRecord then own.boon = boonRecord end
+  if grantRecord then own.gr = grantRecord end
+  local out = BinWire.appendOwn(baseBytes, own)
+  if not out then return baseBytes end
+  if own.cfg and #out > Codec.MAX_BYTES then
+    own.cfg, peer.cfgSent.v = nil, nil
+    server.cfgTooLarge = (server.cfgTooLarge or 0) + 1
+    out = BinWire.appendOwn(baseBytes, own) or baseBytes
+  end
+  if own.wal and own.wal.r and #out > Codec.MAX_BYTES then
+    own.wal.r, peer.walSent.v = nil, nil
+    server.walTooLarge = (server.walTooLarge or 0) + 1
+    out = BinWire.appendOwn(baseBytes, own) or baseBytes
+  end
+  if own.boon and #out > Codec.MAX_BYTES then
+    own.boon = nil
+    server.boonTooLarge = (server.boonTooLarge or 0) + 1
+    out = BinWire.appendOwn(baseBytes, own) or baseBytes
+  end
+  return out
+end
+
 function Server:sendView(peer, view, now)
   if not view or peer.view ~= Messages.VIEW then return end
   now = now or (self.clock and self.clock())
   local canEncoded = type(peer.stream.sendEncoded) == "function"
-  for index, part in ipairs(view.snap) do
+  if peer.bin == BinWire.VERSION and view.binSnap and canEncoded then
+    -- Check if peer is cleanly aligned with the shared canonical delta stream:
+    --   1. Last tick sent to peer matches delta's baseTick
+    --   2. No previous LATEST eviction broke continuity
+    --   3. No unsent LATEST snap2 sits in peer's queue about to be evicted now
+    local replaced = peer.stream.replaced or 0
+    local hasQueued = type(peer.stream.hasQueuedLatest) == "function" and peer.stream:hasQueuedLatest("snap2")
+    local useDelta = (not view.binIsKf)
+      and (peer.binSyncedTick == view.binBaseTick)
+      and ((peer.binLastReplaced or 0) == replaced)
+      and (not hasQueued)
+    local baseBytes
+    local isKeyframeSend = false
+    if useDelta then
+      baseBytes = view.binSnap
+    elseif view.binIsKf then
+      baseBytes = view.binSnap
+      isKeyframeSend = true
+    else
+      if not view.binKeyframe then
+        view.binKeyframe = BinWire.encodeCurrentKeyframe(self.binEnc, view.binSnapStrCount)
+      end
+      baseBytes = view.binKeyframe
+      isKeyframeSend = true
+    end
+    local wireBytes = ownPartBin(self, peer, baseBytes)
+    -- Frames carrying new StringTable entries (or initial keyframes) are sent
+    -- non-droppable ("snap2_sync") so reliable ev2 never references a dropped string;
+    -- slow peers replacing a queued snap2 send keyframe as droppable "snap2".
+    local wireKind = ((isKeyframeSend and not hasQueued) or view.binHasNewStr) and "snap2_sync" or "snap2"
+    if sendEncodedMsg(self, peer, wireKind, wireBytes, view.tick, now, "snap2") then
+      peer.binSyncedTick = view.tick
+      peer.binLastReplaced = peer.stream.replaced or 0
+    end
+    for _, item in ipairs(view.binEvents or {}) do
+      sendEncodedMsg(self, peer, "ev2", item.bytes, item.tick, now, "ev2")
+    end
+    return
+  end
+  for index, part in ipairs(view.snap or {}) do
     local baseEnc = view.snapEncoded and view.snapEncoded[index]
     local enc = canEncoded and baseEnc and (index == 1 and ownPartEncoded(self, peer, part, baseEnc) or baseEnc) or nil
     if enc then
@@ -983,7 +1099,7 @@ function Server:sendView(peer, view, now)
       sendMsg(self, peer, index == 1 and ownPart(self, peer, part) or part, now)
     end
   end
-  for index, part in ipairs(view.events) do
+  for index, part in ipairs(view.events or {}) do
     local enc = view.eventEncoded and view.eventEncoded[index]
     if canEncoded and enc then
       sendEncodedMsg(self, peer, part.t, enc, part.tick, now)

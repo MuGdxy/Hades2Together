@@ -11,6 +11,7 @@
 --   * Safe zero-Steam degradation: when native h2t_steam_* bindings are absent or
 --     Steam is not logged in, native() returns nil / available() returns false.
 
+local BinWire = import("protocol/bin_wire.lua")
 local Codec = import("protocol/codec.lua")
 
 local SteamTransport = {
@@ -240,6 +241,44 @@ local function supersede(self, kind, tick)
   end
 end
 
+function Stream:hasQueuedLatest(kind)
+  local queue = self.queue
+  for index = self.head, #queue do
+    local frame = queue[index]
+    if frame.kind == kind then
+      return true
+    end
+  end
+  return false
+end
+
+function Stream:sendEncoded(kind, bytes, tick)
+  if self.closed then
+    return nil, self.closed
+  end
+  if type(bytes) ~= "string" then
+    return nil, "invalid encoded payload"
+  end
+  if #bytes > Codec.MAX_BYTES then
+    return nil, "message byte limit"
+  end
+  local latest = SteamTransport.LATEST[kind] and type(tick) == "number"
+  if latest then supersede(self, kind, tick) end
+  local frameBytes = 4 + #bytes
+  if self:pending() + frameBytes > SteamTransport.MAX_PENDING then
+    return nil, "send backlog full"
+  end
+  local queue = self.queue
+  queue[#queue + 1] = {
+    bytes = header(#bytes) .. bytes,
+    kind = latest and kind or nil,
+    tick = latest and tick or nil,
+  }
+  self.queued = self.queued + frameBytes
+  if self:pending() > self.peak then self.peak = self:pending() end
+  return true, frameBytes
+end
+
 function Stream:send(kind, msg)
   if self.closed then
     return nil, self.closed
@@ -247,25 +286,13 @@ function Stream:send(kind, msg)
   if type(msg) ~= "table" or msg.t ~= kind then
     return nil, "invalid message kind"
   end
-  local bytes = Codec.encode(msg)
-  if #bytes > Codec.MAX_BYTES then
-    return nil, "message byte limit"
+  local bytes
+  if self.binMode and kind == "in" then
+    bytes = BinWire.encodeInput(msg)
+  else
+    bytes = Codec.encode(msg)
   end
-  local latest = SteamTransport.LATEST[kind] and type(msg.tick) == "number"
-  if latest then supersede(self, kind, msg.tick) end
-  if self:pending() + 4 + #bytes > SteamTransport.MAX_PENDING then
-    return nil, "send backlog full"
-  end
-  local queue = self.queue
-  local frameBytes = 4 + #bytes
-  queue[#queue + 1] = {
-    bytes = header(#bytes) .. bytes,
-    kind = latest and kind or nil,
-    tick = latest and msg.tick or nil,
-  }
-  self.queued = self.queued + frameBytes
-  if self:pending() > self.peak then self.peak = self:pending() end
-  return true, frameBytes
+  return self:sendEncoded(kind, bytes, msg.tick)
 end
 
 function Stream:flush()
@@ -369,7 +396,21 @@ function Stream:drain()
         end
         self.readingBody = true
       else
-        local msg = Codec.decode(chunk)
+        local msg
+        if BinWire.isBinFrame(chunk) then
+          local btag = chunk:byte(1)
+          if btag == BinWire.TAG_IN then
+            msg = BinWire.decodeInput(chunk)
+          elseif btag == BinWire.TAG_SNAP then
+            self.binDec = self.binDec or BinWire.newDecoder()
+            msg = BinWire.decodeSnap(self.binDec, chunk)
+          elseif btag == BinWire.TAG_EV then
+            self.binDec = self.binDec or BinWire.newDecoder()
+            msg = BinWire.decodeEv2(self.binDec, chunk)
+          end
+        else
+          msg = Codec.decode(chunk)
+        end
         if type(msg) ~= "table" or type(msg.t) ~= "string" then
           self:close("invalid encoded message")
           return false

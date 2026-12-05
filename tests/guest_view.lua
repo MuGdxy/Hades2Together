@@ -727,5 +727,31 @@ test("Puppet.ensure caches IdExists per snapshot tick and Puppet.place skips Get
   eq(getLocCalls, 1, "stationary unit checks drifted GetLocation")
 end)
 
+test("Adaptive jitter buffer converges near 1.15T at zero jitter and expands automatically under network jitter", function()
+  local view = View.new()
+  view.adaptiveBuffer = true
+  local T = 1 / 30
+  -- 1. Zero-jitter stream over 3 seconds: bufDelay smoothly decays from 2T toward ~1.15T
+  for i = 0, 90 do
+    local t = 10.0 + i * T
+    local now = 100.0 + i * T
+    View.snapshot(view, snap(i + 1, t, 1, { own(100 + i, 100) }), now)
+    View.renderTime(view, now)
+  end
+  eq(view.bufDelay < 1.35 * T, true, ("zero-jitter bufDelay=%.4f expected < %.4f"):format(view.bufDelay, 1.35 * T))
+  eq(view.bufDelay >= 1.14 * T, true, "never drops below 1.15T safety floor")
+
+  -- 2. Sudden 20ms arrival jitter: buffer fast-attacks upward above 1.8T
+  local lowBuf = view.bufDelay
+  for i = 91, 120 do
+    local t = 10.0 + i * T
+    local jitterOffset = (i % 2 == 0) and 0.015 or -0.015
+    local now = 100.0 + i * T + jitterOffset
+    View.snapshot(view, snap(i + 1, t, 1, { own(100 + i, 100) }), now)
+    View.renderTime(view, now)
+  end
+  eq(view.bufDelay > lowBuf + 0.5 * T, true, ("jittered bufDelay=%.4f must expand above %.4f"):format(view.bufDelay, lowBuf + 0.5 * T))
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

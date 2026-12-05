@@ -32,6 +32,9 @@ function Play.new(socket, config, report, steamOpts)
   -- the own seat's prediction (client/own_seat.lua).
   steamOpts = type(steamOpts) == "table" and steamOpts or {}
   local view = View.new()
+  -- Enable RFC-3550 adaptive jitter buffer uniformly across all connections
+  -- (TCP localhost, LAN, Steam SDR WAN — zero address/transport special cases).
+  view.adaptiveBuffer = true
   local rxCfg = config and config.partyVoiceRxPath or nil
   local txCfg = config and config.partyVoiceTxPath or nil
   local partyVoice = PartyVoiceRelay.new({ rxPath = rxCfg, txPath = txCfg })

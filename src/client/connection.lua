@@ -1,3 +1,4 @@
+local BinWire = import("protocol/bin_wire.lua")
 local Gate = import("hack/guest_gate.lua")
 local Input = import("client/input.lua")
 local Messages = import("protocol/messages.lua")
@@ -121,7 +122,7 @@ end
 -- connectSeconds: the connect guard (config.connectSeconds, net/tcp.lua).
 function Client.connect(socket, port, name, address, background, view, connectSeconds)
   assert(type(view) == "table", "Client.connect requires a view state")
-  local hello = Messages.hello(name, nil, View.VERSION)
+  local hello = Messages.hello(name, nil, View.VERSION, nil, BinWire.VERSION)
   if not Messages.validHello(hello) then
     return nil, "invalid name"
   end
@@ -136,7 +137,7 @@ end
 -- Uses the identical D040 Client.guard send whitelist and Codec protocol as TCP.
 function Client.connectSteam(steamApi, hostSteamId64, virtualPort, name, view, connectSeconds, clock)
   assert(type(view) == "table", "Client.connectSteam requires a view state")
-  local hello = Messages.hello(name, nil, View.VERSION)
+  local hello = Messages.hello(name, nil, View.VERSION, nil, BinWire.VERSION)
   if not Messages.validHello(hello) then
     return nil, "invalid name"
   end
@@ -175,6 +176,9 @@ function Client:accept(msg)
     if msg.t == "welcome" and Messages.accepts(msg.protocol)
       and Session.validSeat(maxPlayers) and Session.validSeat(id, maxPlayers) then
       self.playerId, self.maxPlayers, self.queued = id, maxPlayers, nil
+      if msg.bin == BinWire.VERSION and self.transport then
+        self.transport.binMode = true
+      end
       return true
     end
     return false

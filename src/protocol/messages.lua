@@ -31,18 +31,20 @@ end
 
 -- view = 2 (required): the connection receives snap2/ev2. watch = true asks
 -- for a seatless read-only connection; the authority accepts it only with allowWatch.
-function Messages.hello(name, protocol, view, watch)
+-- bin (optional): L2 binary wire version negotiated with welcome.bin.
+function Messages.hello(name, protocol, view, watch, bin)
   return {
     t = "hello",
     name = name,
     protocol = protocol or Messages.PROTOCOL,
     view = view,
     watch = watch,
+    bin = bin,
   }
 end
 
-function Messages.welcome(playerId, maxPlayers)
-  return { t = "welcome", protocol = Messages.PROTOCOL, playerId = playerId, maxPlayers = maxPlayers }
+function Messages.welcome(playerId, maxPlayers, bin)
+  return { t = "welcome", protocol = Messages.PROTOCOL, playerId = playerId, maxPlayers = maxPlayers, bin = bin }
 end
 
 function Messages.error(reason)
@@ -79,6 +81,7 @@ function Messages.validHello(msg)
   return Messages.accepts(msg.protocol) and Messages.validPlayerName(msg.name)
     and msg.view == Messages.VIEW
     and (msg.watch == nil or msg.watch == true)
+    and (msg.bin == nil or integer(msg.bin, 1, 16))
 end
 
 function Messages.validTick(tick)

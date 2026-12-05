@@ -48,7 +48,7 @@ local function readLocalDevice()
 end
 
 -- Every draw frame on a play client (client/guest.lua): the real device's
--- press edges between two 20 Hz input samples (audit B #2). A press shorter
+-- press edges between two input samples (audit B #2). A press shorter
 -- than a sample period is counted here and sent as `taps`.
 function Game:SampleLocalControls()
   local game = rom and rom.game

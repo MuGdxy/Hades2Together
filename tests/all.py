@@ -92,6 +92,7 @@ MANIFEST: list[Test] = [
         [["{py}", "tests/run_py_tests.py"]],
     ),
     lua("hooks"),
+    lua("bin_wire", label="lua/bin_wire (L2 binary TLV Codec, DPCM/bitmap/StringTable delta wire, negotiation & fuzz)"),
     lua("auth_sink", label="lua/auth_sink (B10/B12 authority headless visibility sink and per-seat combinators)"),
     lua("headless_authority", label="lua/headless_authority (D111/M5.2 silent PlaySpeech semantic stub & App::Update pump)"),
     lua("barrier_consensus", label="lua/barrier_consensus (B11 shared Barrier and Consensus primitives)"),

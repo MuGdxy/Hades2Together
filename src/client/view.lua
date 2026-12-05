@@ -245,6 +245,18 @@ function View.snapshot(view, msg, now)
   -- the least delayed arrival anchors it.
   local window = view.arrivals or {}
   view.arrivals = window
+  local prevArr = window[#window]
+  if prevArr and msg.time > prevArr.time and now >= prevArr.now then
+    local rate = (type(view.rate) == "number" and view.rate > 0) and view.rate or 1
+    local expectedDt = (msg.time - prevArr.time) / rate
+    local actualDt = now - prevArr.now
+    local d = math.abs(actualDt - expectedDt)
+    if d > 0.25 then d = 0.25 end
+    local j = view.jitter
+    if j == nil then j = d else j = j + (d - j) / 16 end
+    view.jitter = j
+    view.jitterSamples = (view.jitterSamples or 0) + 1
+  end
   window[#window + 1] = { now = now, time = msg.time }
   if #window > View.OFFSET_WINDOW then table.remove(window, 1) end
   local first, last = window[1], window[#window]
@@ -304,10 +316,42 @@ end
 
 function View.renderTime(view, now)
   if not view.offset or not view.arrivals then return nil end
-  local t = View.authorityNow(view, now) - View.DELAY_PERIODS * View.period(view)
+  local period = View.period(view)
+  local delay
+  if view.adaptiveBuffer then
+    -- RFC-3550 EWMA adaptive jitter buffer (zero address/transport hardcoding):
+    -- target = clamp(1.15*T + 3*J*rate, 1.15*T, 4.0*T); fast-attack on jitter
+    -- spikes, smooth 2% slew-rate decay when network stabilizes.
+    local rate = (type(view.rate) == "number" and view.rate > 0) and view.rate or 1
+    local j = view.jitter
+    if j == nil then j = 0.5 * period end
+    local minDelay = 1.15 * period
+    local maxDelay = 4.0 * period
+    local target = minDelay + 3.0 * j * rate
+    if target < minDelay then target = minDelay elseif target > maxDelay then target = maxDelay end
+    local cur = view.bufDelay
+    if cur == nil then
+      cur = View.DELAY_PERIODS * period
+    elseif target > cur then
+      cur = target
+    else
+      local dtWall = view._bufNow and math.max(0, now - view._bufNow) or 0
+      local maxDrop = 0.02 * dtWall * rate
+      if cur - target > maxDrop then cur = cur - maxDrop else cur = target end
+    end
+    view.bufDelay = cur
+    view._bufNow = now
+    delay = cur
+  else
+    delay = View.DELAY_PERIODS * period
+  end
+  local t = View.authorityNow(view, now) - delay
   local newest = view.snaps[#view.snaps]
   if newest and t > newest.time then
     view.starved = (view.starved or 0) + 1
+    if view.adaptiveBuffer then
+      view.jitter = math.min(0.25, (view.jitter or 0) + 0.25 * period)
+    end
     t = newest.time
   end
   if view.lastRender and t < view.lastRender then
