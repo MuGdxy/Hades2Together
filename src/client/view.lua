@@ -304,8 +304,7 @@ end
 
 function View.renderTime(view, now)
   if not view.offset or not view.arrivals then return nil end
-  local delayPeriods = (type(view.delayPeriods) == "number" and view.delayPeriods > 0) and view.delayPeriods or View.DELAY_PERIODS
-  local t = View.authorityNow(view, now) - delayPeriods * View.period(view)
+  local t = View.authorityNow(view, now) - View.DELAY_PERIODS * View.period(view)
   local newest = view.snaps[#view.snaps]
   if newest and t > newest.time then
     view.starved = (view.starved or 0) + 1

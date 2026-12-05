@@ -727,16 +727,5 @@ test("Puppet.ensure caches IdExists per snapshot tick and Puppet.place skips Get
   eq(getLocCalls, 1, "stationary unit checks drifted GetLocation")
 end)
 
-test("View.renderTime honors per-view delayPeriods override (loopback low-latency buffer)", function()
-  local view = View.new()
-  view.delayPeriods = 1.25
-  View.snapshot(view, snap(1, 1.000, 1, { own(100, 100) }), 10.000)
-  View.snapshot(view, snap(2, 1.033, 1, { own(110, 100) }), 10.033)
-  View.snapshot(view, snap(3, 1.066, 1, { own(120, 100) }), 10.066)
-  local rt = View.renderTime(view, 10.066)
-  local expected = 1.066 - 1.25 * 0.033
-  eq(math.abs(rt - expected) < 0.001, true, ("loopback renderTime=%.4f expected=%.4f"):format(rt, expected))
-end)
-
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

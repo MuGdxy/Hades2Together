@@ -32,12 +32,6 @@ function Play.new(socket, config, report, steamOpts)
   -- the own seat's prediction (client/own_seat.lua).
   steamOpts = type(steamOpts) == "table" and steamOpts or {}
   local view = View.new()
-  -- Loopback TCP has < 1ms RTT and near-zero jitter: 1.25 periods (~41ms @ 30Hz)
-  -- avoids starvation while cutting ~60ms of artificial localhost render lag.
-  local addr = config and config.serverAddress or "127.0.0.1"
-  if (not config or config.transport ~= "steam") and (addr == "127.0.0.1" or addr == "localhost" or addr == "::1") then
-    view.delayPeriods = 1.25
-  end
   local rxCfg = config and config.partyVoiceRxPath or nil
   local txCfg = config and config.partyVoiceTxPath or nil
   local partyVoice = PartyVoiceRelay.new({ rxPath = rxCfg, txPath = txCfg })
