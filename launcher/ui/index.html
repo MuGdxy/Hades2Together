@@ -123,6 +123,44 @@
         </div>
       </section>
 
+      <section class="card simple-voice-models-card" id="simple-voice-models-card">
+        <div class="voice-models-head">
+          <div>
+            <h3 data-i18n="voiceModels.title"></h3>
+            <p class="simple-guide" data-i18n="voiceModels.subtitle"></p>
+          </div>
+        </div>
+        <div class="voice-models-grid">
+          <div class="voice-model-item" id="voice-model-tts">
+            <div class="voice-model-main">
+              <div class="voice-model-meta">
+                <strong data-i18n="voiceModels.ttsName"></strong>
+                <span class="voice-model-status" id="voice-model-tts-status" data-i18n="voiceModels.statusChecking"></span>
+              </div>
+              <button type="button" class="btn-sm primary" id="btn-download-tts" data-i18n="voiceModels.downloadTtsBtn"></button>
+            </div>
+            <div class="voice-model-progress" id="voice-model-tts-progress" hidden>
+              <div class="voice-model-progress-fill" id="voice-model-tts-progress-fill"></div>
+            </div>
+            <div class="voice-model-error" id="voice-model-tts-error" hidden></div>
+          </div>
+
+          <div class="voice-model-item" id="voice-model-asr">
+            <div class="voice-model-main">
+              <div class="voice-model-meta">
+                <strong data-i18n="voiceModels.asrName"></strong>
+                <span class="voice-model-status" id="voice-model-asr-status" data-i18n="voiceModels.statusChecking"></span>
+              </div>
+              <button type="button" class="btn-sm primary" id="btn-download-asr" data-i18n="voiceModels.downloadAsrBtn"></button>
+            </div>
+            <div class="voice-model-progress" id="voice-model-asr-progress" hidden>
+              <div class="voice-model-progress-fill" id="voice-model-asr-progress-fill"></div>
+            </div>
+            <div class="voice-model-error" id="voice-model-asr-error" hidden></div>
+          </div>
+        </div>
+      </section>
+
       <!-- Sub-state B: Lobby Gathering (Invite + Live Members + Start Game) -->
       <section class="simple-lobby" id="simple-lobby" hidden>
         <div class="card lobby-header-card">

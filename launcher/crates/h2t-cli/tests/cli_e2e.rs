@@ -1048,3 +1048,59 @@ fn cli_d135_room_language_propagation_e2e() {
     let join_args = join_zh_json["processes"][0]["args"].as_array().unwrap();
     assert!(join_args.iter().any(|a| a.as_str() == Some("/lang=zh-CN")));
 }
+
+#[test]
+fn cli_d135_voice_models_status_and_dry_run_download_e2e() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let cfg_str = cfg_dir.to_string_lossy().to_string();
+
+    let st = run_h2t(&["--config-dir", &cfg_str, "--json", "voice", "models", "status"]);
+    assert_eq!(st.status.code(), Some(0));
+    let st_json: serde_json::Value = serde_json::from_slice(&st.stdout).unwrap();
+    assert_eq!(st_json["tts"]["id"], "tts");
+    assert_eq!(st_json["asr"]["id"], "asr");
+
+    let asr_plan = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "voice",
+        "models",
+        "download",
+        "asr",
+        "--dry-run",
+    ]);
+    assert_eq!(asr_plan.status.code(), Some(0));
+    let asr_json: serde_json::Value = serde_json::from_slice(&asr_plan.stdout).unwrap();
+    assert_eq!(asr_json["id"], "asr");
+    assert_eq!(asr_json["dryRun"], true);
+    assert_eq!(asr_json["files"].as_array().unwrap().len(), 2);
+
+    let tts_plan = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "voice",
+        "models",
+        "download",
+        "tts",
+        "--dry-run",
+    ]);
+    assert_eq!(tts_plan.status.code(), Some(0));
+    let tts_json: serde_json::Value = serde_json::from_slice(&tts_plan.stdout).unwrap();
+    assert_eq!(tts_json["id"], "tts");
+    assert_eq!(tts_json["repoId"], "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign");
+
+    let bad = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "voice",
+        "models",
+        "download",
+        "unknown-kind",
+        "--dry-run",
+    ]);
+    assert_eq!(bad.status.code(), Some(3));
+}

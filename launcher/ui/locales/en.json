@@ -345,5 +345,20 @@
   "update.modalLaterBtn": "Later",
   "update.downloading": "Preparing package (verifying snapshot or downloading from official release)…",
   "update.restarting": "Version switch staged! Restarting launcher now…",
-  "update.fallbackManual": "Automatic download could not complete. Open the official release page: {url}"
+  "update.fallbackManual": "Automatic download could not complete. Open the official release page: {url}",
+
+  "voiceModels.title": "Local AI Voice Models (Optional)",
+  "voiceModels.subtitle": "Online TTS and text chat work without downloading; download local models for custom TTS voices and offline ASR.",
+  "voiceModels.ttsName": "Local Voice Pack (Qwen3-TTS)",
+  "voiceModels.asrName": "Offline Speech ASR (SenseVoice)",
+  "voiceModels.downloadTtsBtn": "Download Voice Pack",
+  "voiceModels.downloadAsrBtn": "Download Speech ASR",
+  "voiceModels.readyBtn": "Ready",
+  "voiceModels.downloadingBtn": "Downloading…",
+  "voiceModels.statusChecking": "Checking…",
+  "voiceModels.statusReadySize": "Ready ({size})",
+  "voiceModels.statusTtsMissing": "Not downloaded (uses online TTS)",
+  "voiceModels.statusAsrMissing": "Not downloaded",
+  "voiceModels.statusDownloading": "Downloading {pct}% ({dl} / {total})",
+  "voiceModels.statusError": "Download failed: {err}"
 }

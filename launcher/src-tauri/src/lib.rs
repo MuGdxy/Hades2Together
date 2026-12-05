@@ -54,6 +54,10 @@ use h2t_core::update::{
     UpdateCheckReport, DEFAULT_VERSIONS_SUBDIR,
 };
 use h2t_core::voice::{self, PlaybackMode, VoicePack};
+use h2t_core::voice_models::{
+    download_voice_model_sync, probe_voice_models, VoiceModelKind, VoiceModelStatus,
+    VoiceModelsReport,
+};
 
 #[derive(Debug, Clone)]
 struct ActiveLobbyMeta {
@@ -116,6 +120,20 @@ fn stamp_ai_name_on_plan(
     }
 }
 
+#[derive(Debug, Default, Clone)]
+struct VoiceModelDownloadEntry {
+    downloading: bool,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct VoiceModelsProgressMap {
+    tts: VoiceModelDownloadEntry,
+    asr: VoiceModelDownloadEntry,
+}
+
 #[derive(Default)]
 struct SessionInner {
     session: Option<RunningSession>,
@@ -127,6 +145,7 @@ struct SessionInner {
     steam_init_error: Option<String>,
     last_save_sync_at: Option<Instant>,
     last_save_sync_sig: Option<(String, Option<String>, Vec<String>)>,
+    voice_models_progress: Arc<Mutex<VoiceModelsProgressMap>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3138,6 +3157,172 @@ fn cmd_equip_voice(
     Ok(cfg)
 }
 
+fn merge_voice_model_progress(disk: &mut VoiceModelStatus, mem: &VoiceModelDownloadEntry) {
+    if mem.downloading {
+        disk.downloading = true;
+        let dl_mb = ((mem.downloaded_bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
+        if dl_mb > disk.downloaded_mb {
+            disk.downloaded_mb = dl_mb;
+        }
+        if let Some(total) = mem.total_bytes.filter(|&t| t > 0) {
+            let tot_mb = ((total as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
+            disk.total_mb = Some(tot_mb);
+            let pct = ((mem.downloaded_bytes as f64 / total as f64) * 100.0).clamp(0.0, 99.0) as u8;
+            disk.progress_pct = Some(pct);
+        } else if let Some(tot_mb) = disk.total_mb.filter(|&m| m > 0.0) {
+            let pct = ((disk.downloaded_mb / tot_mb) * 100.0).clamp(0.0, 99.0) as u8;
+            disk.progress_pct = Some(pct);
+        } else {
+            disk.progress_pct = Some(0);
+        }
+        disk.error = None;
+    } else if !disk.ready && mem.error.is_some() {
+        disk.error = mem.error.clone();
+    }
+}
+
+fn build_voice_models_report(
+    config_dir: &Path,
+    progress_arc: &Arc<Mutex<VoiceModelsProgressMap>>,
+) -> Result<VoiceModelsReport, String> {
+    let mut report = probe_voice_models(config_dir).map_err(map_err)?;
+    if let Ok(guard) = progress_arc.lock() {
+        merge_voice_model_progress(&mut report.tts, &guard.tts);
+        merge_voice_model_progress(&mut report.asr, &guard.asr);
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+async fn cmd_voice_models_status(
+    state: tauri::State<'_, SessionState>,
+) -> Result<VoiceModelsReport, String> {
+    let shared = state.0.clone();
+    run_blocking(move || {
+        let (config_dir, _cfg, _repo) = load_ctx()?;
+        let progress_arc = shared
+            .lock()
+            .map_err(|_| "session lock poisoned".to_string())?
+            .voice_models_progress
+            .clone();
+        build_voice_models_report(&config_dir, &progress_arc)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cmd_download_voice_model(
+    state: tauri::State<'_, SessionState>,
+    kind: String,
+) -> Result<VoiceModelsReport, String> {
+    let model_kind = VoiceModelKind::parse_str(&kind).map_err(map_err)?;
+    let shared = state.0.clone();
+    run_blocking(move || {
+        let (config_dir, _cfg, _repo) = load_ctx()?;
+        let progress_arc = shared
+            .lock()
+            .map_err(|_| "session lock poisoned".to_string())?
+            .voice_models_progress
+            .clone();
+
+        let should_spawn = {
+            let mut pguard = progress_arc
+                .lock()
+                .map_err(|_| "voice model progress lock poisoned".to_string())?;
+            let entry = match model_kind {
+                VoiceModelKind::Tts => &mut pguard.tts,
+                VoiceModelKind::Asr => &mut pguard.asr,
+            };
+            if entry.downloading {
+                false
+            } else {
+                entry.downloading = true;
+                entry.downloaded_bytes = 0;
+                entry.total_bytes = None;
+                entry.error = None;
+                true
+            }
+        };
+
+        if should_spawn {
+            let cli_equiv = format!("h2t voice models download {}", model_kind.as_str());
+            record_gui_log(
+                Some(&config_dir),
+                "download_voice_model",
+                cli_equiv.clone(),
+                true,
+                format!("Started background download for voice model {}", model_kind.as_str()),
+                None,
+            );
+
+            let progress_bg = progress_arc.clone();
+            let cfg_bg = config_dir.clone();
+            std::thread::spawn(move || {
+                let res = download_voice_model_sync(model_kind, &cfg_bg, |done, total| {
+                    if let Ok(mut g) = progress_bg.lock() {
+                        let e = match model_kind {
+                            VoiceModelKind::Tts => &mut g.tts,
+                            VoiceModelKind::Asr => &mut g.asr,
+                        };
+                        e.downloaded_bytes = done;
+                        if total.is_some() {
+                            e.total_bytes = total;
+                        }
+                    }
+                });
+
+                match res {
+                    Ok(status) => {
+                        if let Ok(mut g) = progress_bg.lock() {
+                            let e = match model_kind {
+                                VoiceModelKind::Tts => &mut g.tts,
+                                VoiceModelKind::Asr => &mut g.asr,
+                            };
+                            e.downloading = false;
+                            e.error = None;
+                        }
+                        record_gui_log(
+                            Some(&cfg_bg),
+                            "download_voice_model",
+                            cli_equiv,
+                            true,
+                            format!(
+                                "Finished downloading voice model {} ({:.1} MB, ready={})",
+                                model_kind.as_str(),
+                                status.downloaded_mb,
+                                status.ready
+                            ),
+                            None,
+                        );
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        if let Ok(mut g) = progress_bg.lock() {
+                            let e = match model_kind {
+                                VoiceModelKind::Tts => &mut g.tts,
+                                VoiceModelKind::Asr => &mut g.asr,
+                            };
+                            e.downloading = false;
+                            e.error = Some(msg.clone());
+                        }
+                        record_gui_log(
+                            Some(&cfg_bg),
+                            "download_voice_model",
+                            cli_equiv,
+                            false,
+                            format!("Failed downloading voice model {}", model_kind.as_str()),
+                            Some(&msg),
+                        );
+                    }
+                }
+            });
+        }
+
+        build_voice_models_report(&config_dir, &progress_arc)
+    })
+    .await
+}
+
 #[tauri::command]
 fn cmd_memory_status_plan(
     workspace_dir: Option<String>,
@@ -3464,6 +3649,8 @@ pub fn run() {
             cmd_list_voices,
             cmd_validate_voice_json,
             cmd_equip_voice,
+            cmd_voice_models_status,
+            cmd_download_voice_model,
             cmd_memory_status_plan,
             cmd_memory_push_pr_plan,
             cmd_debug_report_plan,

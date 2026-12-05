@@ -61,6 +61,9 @@
   let steamListenerStatus = null;
   let steamListenerInFlight = false;
   let steamListenerTimer = null;
+  let lastVoiceModels = null;
+  let voiceModelsPollTimer = null;
+  let voiceModelsPollInFlight = false;
 
   const DEFAULT_AI_PRESETS = [
     { id: "guide-newcomer", characterNameEn: "Moyuan", nameEn: "Newcomer Underworld Guide" },
@@ -692,6 +695,7 @@
 
   function renderSimpleLobbyState() {
     const idleEl = document.getElementById("simple-idle");
+    const voiceCardEl = document.getElementById("simple-voice-models-card");
     const lobbyEl = document.getElementById("simple-lobby");
     const joinedEl = document.getElementById("simple-joined");
     if (!idleEl || !lobbyEl || !joinedEl) return;
@@ -705,6 +709,9 @@
     const joinedRunning = Boolean(!lobbyRunning && sessionActive && sessionAction === "join");
 
     idleEl.hidden = lobbyRunning || joinedRunning;
+    if (voiceCardEl) {
+      voiceCardEl.hidden = lobbyRunning || joinedRunning;
+    }
     lobbyEl.hidden = !lobbyRunning;
     joinedEl.hidden = !joinedRunning;
 
@@ -1817,6 +1824,151 @@
     }
   }
 
+  function formatModelSizeMb(mb) {
+    const val = Number(mb || 0);
+    if (val >= 1024) {
+      return `${(val / 1024).toFixed(1)} GB`;
+    }
+    return `${Math.max(1, Math.round(val))} MB`;
+  }
+
+  function renderSingleVoiceModel(kind, status, missingKey, downloadKey) {
+    const statusEl = document.getElementById(`voice-model-${kind}-status`);
+    const progressWrap = document.getElementById(`voice-model-${kind}-progress`);
+    const progressFill = document.getElementById(`voice-model-${kind}-progress-fill`);
+    const errorEl = document.getElementById(`voice-model-${kind}-error`);
+    const btnEl = document.getElementById(`btn-download-${kind}`);
+    if (!statusEl || !btnEl) return;
+
+    statusEl.classList.remove("ready", "downloading", "error");
+    if (!status) {
+      statusEl.textContent = t("voiceModels.statusChecking");
+      btnEl.disabled = false;
+      btnEl.textContent = t(downloadKey);
+      if (progressWrap) progressWrap.hidden = true;
+      if (errorEl) errorEl.hidden = true;
+      return;
+    }
+
+    if (status.downloading) {
+      const pct = Number(status.progressPct ?? 0);
+      const dl = formatModelSizeMb(status.downloadedMb);
+      const total = formatModelSizeMb(status.totalMb || (kind === "tts" ? 4310 : 228));
+      statusEl.classList.add("downloading");
+      statusEl.textContent = t("voiceModels.statusDownloading", { pct, dl, total });
+      btnEl.disabled = true;
+      btnEl.textContent = t("voiceModels.downloadingBtn");
+      if (progressWrap && progressFill) {
+        progressWrap.hidden = false;
+        progressFill.style.width = `${Math.max(2, Math.min(100, pct))}%`;
+      }
+      if (errorEl) errorEl.hidden = true;
+      return;
+    }
+
+    if (progressWrap) progressWrap.hidden = true;
+
+    if (status.ready) {
+      statusEl.classList.add("ready");
+      statusEl.textContent = t("voiceModels.statusReadySize", {
+        size: formatModelSizeMb(status.downloadedMb || status.totalMb || 0),
+      });
+      btnEl.disabled = true;
+      btnEl.textContent = t("voiceModels.readyBtn");
+      if (errorEl) errorEl.hidden = true;
+      return;
+    }
+
+    if (status.error) {
+      statusEl.classList.add("error");
+      statusEl.textContent = t(missingKey);
+      btnEl.disabled = false;
+      btnEl.textContent = t(downloadKey);
+      if (errorEl) {
+        errorEl.hidden = false;
+        errorEl.textContent = t("voiceModels.statusError", { err: status.error });
+      }
+      return;
+    }
+
+    statusEl.textContent = t(missingKey);
+    btnEl.disabled = false;
+    btnEl.textContent = t(downloadKey);
+    if (errorEl) errorEl.hidden = true;
+  }
+
+  function renderVoiceModels() {
+    renderSingleVoiceModel(
+      "tts",
+      lastVoiceModels ? lastVoiceModels.tts : null,
+      "voiceModels.statusTtsMissing",
+      "voiceModels.downloadTtsBtn"
+    );
+    renderSingleVoiceModel(
+      "asr",
+      lastVoiceModels ? lastVoiceModels.asr : null,
+      "voiceModels.statusAsrMissing",
+      "voiceModels.downloadAsrBtn"
+    );
+  }
+
+  function syncVoiceModelsPolling() {
+    const active = Boolean(
+      lastVoiceModels &&
+        ((lastVoiceModels.tts && lastVoiceModels.tts.downloading) ||
+          (lastVoiceModels.asr && lastVoiceModels.asr.downloading))
+    );
+    if (active && !voiceModelsPollTimer) {
+      voiceModelsPollTimer = setInterval(() => {
+        refreshVoiceModels();
+      }, 1500);
+    } else if (!active && voiceModelsPollTimer) {
+      clearInterval(voiceModelsPollTimer);
+      voiceModelsPollTimer = null;
+    }
+  }
+
+  async function refreshVoiceModels() {
+    if (!hasTauri || voiceModelsPollInFlight) return;
+    voiceModelsPollInFlight = true;
+    try {
+      lastVoiceModels = await invoke("cmd_voice_models_status");
+      renderVoiceModels();
+      syncVoiceModelsPolling();
+    } catch (_err) {
+      // Ignore transient probe errors so UI stays responsive.
+    } finally {
+      voiceModelsPollInFlight = false;
+    }
+  }
+
+  async function downloadVoiceModel(kind) {
+    if (!hasTauri) return;
+    const btnEl = document.getElementById(`btn-download-${kind}`);
+    const errorEl = document.getElementById(`voice-model-${kind}-error`);
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = t("voiceModels.downloadingBtn");
+    }
+    if (errorEl) errorEl.hidden = true;
+    try {
+      lastVoiceModels = await invoke("cmd_download_voice_model", { kind });
+      renderVoiceModels();
+      syncVoiceModelsPolling();
+    } catch (err) {
+      if (errorEl) {
+        errorEl.hidden = false;
+        errorEl.textContent = t("voiceModels.statusError", { err: formatFriendlyError(err) });
+      }
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = t(
+          kind === "tts" ? "voiceModels.downloadTtsBtn" : "voiceModels.downloadAsrBtn"
+        );
+      }
+    }
+  }
+
   async function triggerModDownload() {
     if (modDownloading) return;
     modDownloading = true;
@@ -1980,6 +2132,20 @@
         renderSimpleMaxPlayersButtons();
       });
     });
+
+    const ttsDownloadBtn = document.getElementById("btn-download-tts");
+    if (ttsDownloadBtn) {
+      ttsDownloadBtn.addEventListener("click", () => {
+        downloadVoiceModel("tts");
+      });
+    }
+
+    const asrDownloadBtn = document.getElementById("btn-download-asr");
+    if (asrDownloadBtn) {
+      asrDownloadBtn.addEventListener("click", () => {
+        downloadVoiceModel("asr");
+      });
+    }
 
     const simpleWithAi = document.getElementById("simple-with-ai");
     const simpleAiPresets = document.getElementById("simple-ai-presets");
@@ -2769,6 +2935,7 @@
         renderSimpleJoinPreview();
         renderSteamListenerPill();
         renderSimpleLobbyState();
+        renderVoiceModels();
         renderUpdateUi();
         renderPresets();
         renderAppearance();
@@ -2781,9 +2948,11 @@
     renderSimpleAiPresetPills();
     renderSimpleJoinPreview();
     renderSimpleLobbyState();
+    renderVoiceModels();
     refreshEnv(null);
     refreshReadiness(null);
     refreshRoomSaves();
+    refreshVoiceModels();
     pollSessionOnce();
     startSteamListenerPolling();
     refreshPresets();
