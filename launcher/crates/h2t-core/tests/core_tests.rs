@@ -19,8 +19,9 @@ use h2t_core::bridge::{
     memory_status, DebugReportOptions,
 };
 use h2t_core::config::{
-    ensure_not_saved_games, get_config_key, load_config, save_config, set_config_key,
-    LauncherConfig, DEFAULT_MAX_CACHED_VERSIONS, MAX_CACHED_VERSIONS, MIN_CACHED_VERSIONS,
+    ensure_not_saved_games, get_config_key, load_config, normalize_game_language, save_config,
+    set_config_key, validate_game_language, LauncherConfig, DEFAULT_MAX_CACHED_VERSIONS,
+    MAX_CACHED_VERSIONS, MIN_CACHED_VERSIONS,
 };
 use h2t_core::env::{detect_game_installation, parse_library_folders_vdf};
 use h2t_core::error::ExitCode;
@@ -202,6 +203,7 @@ fn host_plan_ai_low_vram_muted_default_vs_streamer_overrides() {
         save_id: None,
         save_name: None,
         h2t_save_dir: None,
+        language: None,
         dry_run: true,
     };
 
@@ -243,6 +245,7 @@ fn host_plan_ai_low_vram_muted_default_vs_streamer_overrides() {
         gateway_url: None,
         host: None,
         port: 27780,
+        language: None,
         dry_run: true,
     })
     .unwrap();
@@ -1730,6 +1733,7 @@ fn d129_readiness_check_isolated_assembly_lua_overrides_and_saved_games_guard() 
         save_id: None,
         save_name: None,
         h2t_save_dir: None,
+        language: None,
         dry_run: false,
     };
     let raw_plan = plan_host(&host_opts).unwrap();
@@ -2500,6 +2504,7 @@ fn d130_two_stage_lobby_plan_append_specs_and_stop_all() {
         save_id: None,
         save_name: None,
         h2t_save_dir: None,
+        language: None,
         dry_run: false,
     };
     let client_specs = plan_lobby_client_processes(&opts, Some("109775241000055555")).unwrap();
@@ -3435,6 +3440,7 @@ fn d134_ai_client_directload_local_tcp_and_companion_config() {
         save_id: None,
         save_name: None,
         h2t_save_dir: None,
+        language: None,
         dry_run: false,
     })
     .unwrap();
@@ -3492,6 +3498,7 @@ fn d134_ai_client_directload_local_tcp_and_companion_config() {
         gateway_url: None,
         host: None,
         port: 27780,
+        language: None,
         dry_run: false,
     })
     .unwrap();
@@ -3624,6 +3631,7 @@ fn d135_boot_args_sdl_isolation_saved_games_root_and_room_save_dir() {
         save_id: Some(room_save.id.clone()),
         save_name: Some(room_save.name.clone()),
         h2t_save_dir: Some(room_save.dir.clone()),
+        language: None,
         dry_run: false,
     };
 
@@ -3663,6 +3671,7 @@ fn d135_boot_args_sdl_isolation_saved_games_root_and_room_save_dir() {
         gateway_url: None,
         host: Some("127.0.0.1".into()),
         port: 27780,
+        language: None,
         dry_run: false,
     })
     .unwrap();
@@ -3987,6 +3996,7 @@ fn d135_agent_bridge_dir_and_room_agent_runner_agy_wiring() {
         save_id: None,
         save_name: None,
         h2t_save_dir: None,
+        language: None,
         dry_run: false,
     })
     .unwrap();
@@ -4257,4 +4267,103 @@ fn d135_ring_log_wrap_around_monotonic_seq_and_saved_games_guard() {
     assert!(!last5[4].ok);
     assert_eq!(last5[4].error.as_deref(), Some("err 300"));
     assert!(read_launcher_logs(&cfg_dir, Some(0)).unwrap().is_empty());
+}
+
+#[test]
+fn d135_game_language_validation_normalization_and_launch_args() {
+    // 1. Validation & canonicalization
+    assert_eq!(validate_game_language("zh").unwrap(), "zh-CN");
+    assert_eq!(validate_game_language("zh_cn").unwrap(), "zh-CN");
+    assert_eq!(validate_game_language("ZH-HANS").unwrap(), "zh-CN");
+    assert_eq!(validate_game_language("zh-TW").unwrap(), "zh-TW");
+    assert_eq!(validate_game_language("en-US").unwrap(), "en");
+    assert_eq!(validate_game_language("pt_br").unwrap(), "pt-BR");
+    assert_eq!(validate_game_language("ja").unwrap(), "ja");
+    assert_eq!(normalize_game_language(None), "zh-CN");
+    assert_eq!(normalize_game_language(Some("invalid lang!")), "zh-CN");
+    assert!(validate_game_language("zh-CN /Hack=1").is_err());
+    assert!(validate_game_language("a").is_err());
+    assert!(validate_game_language("").is_err());
+
+    // 2. LauncherConfig persistence via set_config_key / get_config_key + TOML roundtrip
+    let dir = tempdir().unwrap();
+    let cfg_dir = dir.path().join("cfg");
+    let mut cfg = LauncherConfig::default();
+    assert_eq!(get_config_key(&cfg, "language").unwrap(), None);
+    set_config_key(&mut cfg, "language", "en").unwrap();
+    assert_eq!(cfg.language.as_deref(), Some("en"));
+    assert_eq!(get_config_key(&cfg, "app.language").unwrap().as_deref(), Some("en"));
+    assert!(set_config_key(&mut cfg, "language", "en;rm").is_err());
+    save_config(&cfg_dir, &cfg).unwrap();
+    let loaded = load_config(&cfg_dir).unwrap();
+    assert_eq!(loaded.language.as_deref(), Some("en"));
+
+    // 3. plan_host, plan_lobby_client_processes, and plan_join propagate `/lang=<id>` to every process
+    let ship = dir.path().join("Ship");
+    let work = dir.path().join("work");
+    let host_opts_zh = HostOptions {
+        mode: ConnectionMode::Lan,
+        ship_dir: ship.clone(),
+        work_dir: work.clone(),
+        player_port: 27780,
+        web_bind: "127.0.0.1".into(),
+        web_port: 27781,
+        max_players: 4,
+        with_client: true,
+        with_ai_client: true,
+        ai_preset_id: "guide-newcomer".into(),
+        ai_high_graphics: false,
+        ai_audio: false,
+        lobby_id: None,
+        host_steam_id: None,
+        join_code: None,
+        cloud_gateway_url: "https://cloud.hades2together.dev".into(),
+        lan_host: "127.0.0.1".into(),
+        save_id: None,
+        save_name: None,
+        h2t_save_dir: None,
+        language: Some("zh_cn".into()),
+        dry_run: true,
+    };
+    let host_plan_zh = plan_host(&host_opts_zh).unwrap();
+    assert_eq!(host_plan_zh.processes.len(), 3);
+    for proc_spec in &host_plan_zh.processes {
+        assert!(
+            proc_spec.args.contains(&"/lang=zh-CN".to_string()),
+            "role {} missing /lang=zh-CN: {:?}",
+            proc_spec.role,
+            proc_spec.args
+        );
+    }
+
+    let mut host_opts_en = host_opts_zh.clone();
+    host_opts_en.language = Some("en".into());
+    let host_plan_en = plan_host(&host_opts_en).unwrap();
+    for proc_spec in &host_plan_en.processes {
+        assert!(proc_spec.args.contains(&"/lang=en".to_string()));
+        assert!(!proc_spec.args.contains(&"/lang=zh-CN".to_string()));
+    }
+
+    let stage2_en =
+        h2t_core::room::plan_lobby_client_processes(&host_opts_en, None).unwrap();
+    assert_eq!(stage2_en.len(), 2);
+    for proc_spec in &stage2_en {
+        assert!(proc_spec.args.contains(&"/lang=en".to_string()));
+    }
+
+    let join_plan_zh = plan_join(&JoinOptions {
+        mode: ConnectionMode::Lan,
+        ship_dir: ship,
+        work_dir: work,
+        lobby_id: None,
+        host_steam_id: None,
+        join_code: None,
+        gateway_url: None,
+        host: Some("127.0.0.1".into()),
+        port: 27780,
+        language: Some("zh-CN".into()),
+        dry_run: true,
+    })
+    .unwrap();
+    assert!(join_plan_zh.processes[0].args.contains(&"/lang=zh-CN".to_string()));
 }

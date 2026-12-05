@@ -13,6 +13,15 @@
     return window.__TAURI__.core.invoke(cmd, args);
   }
 
+  async function syncLanguageConfig(lang) {
+    if (!hasTauri || !lang) return;
+    try {
+      cachedConfig = await invoke("cmd_set_language", { language: lang });
+    } catch (_err) {
+      // Ignore transient errors so UI language switch stays responsive.
+    }
+  }
+
   let selectedPresetId = "guide-newcomer";
   let selectedVoiceId = "moyuan_guide";
   let runtimePromptDismissed = false;
@@ -1090,6 +1099,7 @@
       hostSteamId: null,
       joinCode: mode === "cloud" && code ? code : null,
       shipDir: null,
+      language: getLang(),
       dryRun,
     };
   }
@@ -1103,6 +1113,7 @@
       joinCode: null,
       host: null,
       port: null,
+      language: getLang(),
       dryRun,
     };
   }
@@ -2000,6 +2011,7 @@
               shipDir: null,
               saveId,
               saveName,
+              language: getLang(),
               dryRun: false,
             },
           });
@@ -2094,6 +2106,7 @@
                 joinCode: null,
                 host: null,
                 port: null,
+                language: getLang(),
                 dryRun: false,
               },
             });
@@ -2220,6 +2233,7 @@
             withAi,
             aiPreset: selectedPresetId,
             aiName: withAi ? getSelectedAiDisplayName() : null,
+            language: getLang(),
           });
           lastSession = status;
           renderSessionStatus();
@@ -2718,7 +2732,9 @@
     bindActions();
     if (window.H2T_I18N) {
       await window.H2T_I18N.init();
-      window.H2T_I18N.onChange(() => {
+      await syncLanguageConfig(getLang());
+      window.H2T_I18N.onChange((lang) => {
+        syncLanguageConfig(lang);
         setView(currentView);
         renderEnvPill();
         renderReadinessBar();

@@ -49,6 +49,14 @@ fn effective_boot_map(boot_map: &str) -> &str {
     }
 }
 
+fn resolve_optional_lang_arg(language: Option<&str>) -> H2tResult<Option<String>> {
+    let Some(raw) = language.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let normalized = crate::config::validate_game_language(raw)?;
+    Ok(Some(format!("/lang={normalized}")))
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionMode {
@@ -177,6 +185,8 @@ pub struct HostOptions {
     pub save_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h2t_save_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     pub dry_run: bool,
 }
 
@@ -192,6 +202,8 @@ pub struct JoinOptions {
     pub gateway_url: Option<String>,
     pub host: Option<String>,
     pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     pub dry_run: bool,
 }
 
@@ -744,7 +756,11 @@ pub fn plan_host(opts: &HostOptions) -> H2tResult<LaunchPlan> {
     let mut processes = Vec::new();
 
     // 1. Headless authority process
-    let auth_args = build_headless_authority_args(60, 2);
+    let lang_arg = resolve_optional_lang_arg(opts.language.as_deref())?;
+    let mut auth_args = build_headless_authority_args(60, 2);
+    if let Some(arg) = lang_arg {
+        auth_args.push(arg);
+    }
     let mut auth_env = BTreeMap::new();
     auth_env.insert("SteamAppId".into(), HADES2_STEAM_APP_ID.to_string());
     auth_env.insert("H2T_ROLE".into(), "serve".into());
@@ -881,12 +897,17 @@ pub fn plan_lobby_client_processes(
 
     let mut processes = Vec::new();
 
+    let lang_arg = resolve_optional_lang_arg(opts.language.as_deref())?;
+
     if opts.with_client {
         let connect_args = match (&opts.mode, effective_lobby_id) {
             (ConnectionMode::Steam, Some(lid)) => vec!["+connect_lobby".into(), lid.to_string()],
             _ => vec![format!("+h2t_connect=127.0.0.1:{}", opts.player_port)],
         };
-        let client_args = build_human_client_args(&connect_args);
+        let mut client_args = build_human_client_args(&connect_args);
+        if let Some(arg) = &lang_arg {
+            client_args.push(arg.clone());
+        }
         let mut client_env = BTreeMap::new();
         client_env.insert("SteamAppId".into(), HADES2_STEAM_APP_ID.to_string());
         client_env.insert("H2T_ROLE".into(), "play".into());
@@ -927,7 +948,10 @@ pub fn plan_lobby_client_processes(
 
     if opts.with_ai_client {
         let ai_connect = vec![format!("+h2t_connect=127.0.0.1:{}", opts.player_port)];
-        let ai_args = build_ai_client_args(opts.ai_high_graphics, opts.ai_audio, &ai_connect);
+        let mut ai_args = build_ai_client_args(opts.ai_high_graphics, opts.ai_audio, &ai_connect);
+        if let Some(arg) = &lang_arg {
+            ai_args.push(arg.clone());
+        }
         let mut ai_env = BTreeMap::new();
         ai_env.insert("SteamAppId".into(), HADES2_STEAM_APP_ID.to_string());
         ai_env.insert("H2T_ROLE".into(), "play".into());
@@ -1054,7 +1078,11 @@ pub fn plan_join(opts: &JoinOptions) -> H2tResult<LaunchPlan> {
         }
     };
 
-    let args = build_human_client_args(&extra_args);
+    let lang_arg = resolve_optional_lang_arg(opts.language.as_deref())?;
+    let mut args = build_human_client_args(&extra_args);
+    if let Some(arg) = lang_arg {
+        args.push(arg);
+    }
     let proc_spec = ProcessLaunchSpec {
         role: "client".into(),
         label: format!("Hades II Guest Client ({})", opts.mode.as_str()),

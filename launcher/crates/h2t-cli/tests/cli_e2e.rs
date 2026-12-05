@@ -1000,3 +1000,51 @@ fn cli_d129_room_readiness_and_launch_guards_e2e() {
     ]);
     assert_eq!(sg.status.code(), Some(4));
 }
+
+#[test]
+fn cli_d135_room_language_propagation_e2e() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let cfg_str = cfg_dir.to_string_lossy().to_string();
+
+    let set_en = run_h2t(&["--config-dir", &cfg_str, "--json", "config", "set", "language", "en"]);
+    assert_eq!(set_en.status.code(), Some(0));
+
+    let host_en = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "room",
+        "host",
+        "--mode",
+        "lan",
+        "--with-client",
+        "--with-ai",
+        "--dry-run",
+    ]);
+    assert_eq!(host_en.status.code(), Some(0));
+    let host_en_json: serde_json::Value = serde_json::from_slice(&host_en.stdout).unwrap();
+    for proc_val in host_en_json["processes"].as_array().unwrap() {
+        let args = proc_val["args"].as_array().unwrap();
+        assert!(args.iter().any(|a| a.as_str() == Some("/lang=en")));
+    }
+
+    let join_zh = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "room",
+        "join",
+        "--mode",
+        "lan",
+        "--host",
+        "127.0.0.1",
+        "--lang",
+        "zh_cn",
+        "--dry-run",
+    ]);
+    assert_eq!(join_zh.status.code(), Some(0));
+    let join_zh_json: serde_json::Value = serde_json::from_slice(&join_zh.stdout).unwrap();
+    let join_args = join_zh_json["processes"][0]["args"].as_array().unwrap();
+    assert!(join_args.iter().any(|a| a.as_str() == Some("/lang=zh-CN")));
+}
