@@ -2008,6 +2008,49 @@ class Qwen3TTSBackend(TTSBackend):
         except ImportError:
             return False
 
+    @staticmethod
+    def _has_nonempty_weight_files(root: Path) -> bool:
+        if not root.is_dir():
+            return False
+        for pattern in ("*.safetensors", "*.bin"):
+            for f in root.rglob(pattern):
+                if ".incomplete" in f.name:
+                    continue
+                try:
+                    if f.is_file() and f.stat().st_size > 0:
+                        return True
+                except OSError:
+                    continue
+        return False
+
+    def is_weights_cached(self) -> bool:
+        """Return True iff local model directory or HF cache snapshots contain non-empty weights."""
+        raw_id = str(self.model_id or "").strip()
+        if not raw_id:
+            return False
+        local_dir = Path(raw_id)
+        if local_dir.is_dir():
+            return self._has_nonempty_weight_files(local_dir)
+
+        hf_hub_cache = (os.environ.get("HF_HUB_CACHE") or os.environ.get("HUGGINGFACE_HUB_CACHE") or "").strip()
+        if hf_hub_cache:
+            hub_root = Path(hf_hub_cache)
+        else:
+            hf_home = (os.environ.get("HF_HOME") or "").strip()
+            hub_root = (Path(hf_home) / "hub") if hf_home else (Path.home() / ".cache" / "huggingface" / "hub")
+
+        repo_dir = hub_root / ("models--" + raw_id.replace("/", "--"))
+        snapshots_dir = repo_dir / "snapshots"
+        if not snapshots_dir.is_dir():
+            return False
+        try:
+            for snap in snapshots_dir.iterdir():
+                if snap.is_dir() and self._has_nonempty_weight_files(snap):
+                    return True
+        except OSError:
+            return False
+        return False
+
     def _ensure_model(self) -> Any:
         if self._model is not None:
             return self._model

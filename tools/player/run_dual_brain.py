@@ -1810,6 +1810,7 @@ class DualBrainRunner:
         asr_backend: Any = None,
         audio_player: Any = None,
         wait_observe_sec: float = 60.0,
+        greet_delay_sec: float = 3.0,
     ):
         self.client = client
         self.ally_client = ally_client
@@ -1820,6 +1821,7 @@ class DualBrainRunner:
         self.goal = goal
         self.max_seconds = float(max_seconds)
         self.wait_observe_sec = max(0.0, float(wait_observe_sec))
+        self.greet_delay_sec = float(greet_delay_sec)
         self.slow_interval = float(slow_interval)
         self.fast_interval = float(fast_interval)
         self.boon_preview_sec = max(0.0, float(boon_preview_sec))
@@ -1990,6 +1992,7 @@ class DualBrainRunner:
             "voicePlayback": self.voice_playback,
             "voiceTtsBackend": self.voice_tts_resolved,
             "voiceSpokenCount": 0,
+            "sessionGreeted": False,
             "partyVoiceSent": 0,
             "partyVoiceReceived": 0,
             "hubMainSeen": False,
@@ -2044,7 +2047,8 @@ class DualBrainRunner:
         self.stats["timeline"].append({"ts": round(time.time(), 2), "msg": msg})
 
     def _show_thought(self, text: str, stance: str, trigger: str, ttl: float = 20.0,
-                      model: str | None = None, latency_ms: Any = None, combat_stance: str | None = None) -> str:
+                      model: str | None = None, latency_ms: Any = None, combat_stance: str | None = None,
+                      speak: bool = True) -> str:
         formatted = format_overhead_thought(text, stance, persona_tag=self.persona_tag)
         if not formatted:
             return ""
@@ -2068,7 +2072,7 @@ class DualBrainRunner:
         if latency_ms is not None:
             entry["latencyMs"] = latency_ms
         self.stats["thoughtsShown"].append(entry)
-        if trigger != "startup":
+        if speak and trigger != "startup":
             self._speak_agent_reply(formatted, trigger=trigger)
         return formatted
 
@@ -2086,7 +2090,7 @@ class DualBrainRunner:
         with self._voice_lock:
             if speech == self._last_spoken_text and (now - self._last_spoken_at) < 4.0:
                 return False
-            if trigger not in ("urgent_voice", "voice_command", "boon_modal", "room_clear") and (now - self._last_spoken_at) < 0.8:
+            if trigger not in ("urgent_voice", "voice_command", "boon_modal", "room_clear", "session_greet") and (now - self._last_spoken_at) < 0.8:
                 return False
             self._last_spoken_text = speech
             self._last_spoken_at = now
@@ -2114,10 +2118,9 @@ class DualBrainRunner:
                     return True
             except Exception as exc:
                 self._log(f"PartyVoiceBus agent_say degraded: {exc}")
-            return False
 
         if self.voice_output is not None and self.voice_playback != "off":
-            prio = 2 if trigger in ("urgent_voice", "voice_command") else 1
+            prio = 2 if trigger in ("urgent_voice", "voice_command", "session_greet") else 1
             try:
                 req_id = self.voice_output.speak(speech, seat=self.client.seat, priority=prio)
                 if req_id:
@@ -2204,6 +2207,38 @@ class DualBrainRunner:
                 if prof is not None:
                     self.voice_output.set_profile(self.client.seat, prof)
         self.stats["voiceTtsBackend"] = self.voice_tts_resolved
+        if self.voice_output is not None and not getattr(self.voice_output, "_h2t_end_log_hooked", False):
+            prev_end_cb = getattr(self.voice_output, "on_utterance_end", None)
+
+            def _on_tts_end(meta: dict[str, Any]) -> None:
+                if callable(prev_end_cb):
+                    try:
+                        prev_end_cb(meta)
+                    except Exception:
+                        pass
+                completed = bool(meta.get("completed"))
+                backend = meta.get("backend") or meta.get("tts_tier") or self.voice_tts_resolved
+                dur_s = meta.get("duration_sec")
+                gen_s = meta.get("gen_sec")
+                err = meta.get("error")
+                preview = str(meta.get("text") or "")[:40]
+                if err:
+                    self._log(
+                        f"VoiceOutput end: completed={completed} backend={backend} error={err} text={preview!r}"
+                    )
+                else:
+                    self._log(
+                        f"VoiceOutput end: completed={completed} backend={backend} "
+                        f"duration={dur_s}s gen={gen_s}s text={preview!r}"
+                    )
+
+            self.voice_output.on_utterance_end = _on_tts_end
+            setattr(self.voice_output, "_h2t_end_log_hooked", True)
+        if self.voice_output is not None:
+            self._log(
+                f"VoiceOutput ready seat={self.client.seat} pack={self.voice_pack_obj.id} "
+                f"playback={self.voice_playback} tts={self.voice_tts_resolved}"
+            )
 
         # Optional cross-machine PartyVoiceBus
         transport: Any = self._injected_party_transport
@@ -3009,6 +3044,7 @@ class DualBrainRunner:
         arrived_triggered: set[str] = set()
         pad_active = False
         ally_pad_active = False
+        first_entered_at: float | None = None
         nav_cache_dir = self.bb.root.parent / "nav_cache"
         navigate_hub = self.goal == "hub_to_first_combat_and_boon"
 
@@ -3031,6 +3067,21 @@ class DualBrainRunner:
                     time.sleep(0.2)
                     continue
                 self._sync_seat_stats()
+                if first_entered_at is None:
+                    first_entered_at = loop_t0
+                if (
+                    self.greet_delay_sec > 0.0
+                    and not self.stats["sessionGreeted"]
+                    and (loop_t0 - first_entered_at) >= self.greet_delay_sec
+                ):
+                    self.stats["sessionGreeted"] = True
+                    if self._last_spoken_at <= 0.0:
+                        greet_name = self.persona_name or self.voice_pack_obj.name or f"Seat{self.client.seat}"
+                        greeting = f"嗨，我进房啦！我是你的AI队友{greet_name}，跟着我或者你带路都可以，我们出发吧！"
+                        bubble = f"我进房啦! 我是{greet_name}，一起出发吧~"
+                        self._show_thought(bubble, stance="balanced", trigger="session_greet", ttl=18.0, speak=False)
+                        spoke = self._speak_agent_reply(greeting, trigger="session_greet")
+                        self._log(f"Session greet spoken ({greet_name}, queued={spoke}): {greeting}")
 
                 with self._view_lock:
                     self._latest_view = view
@@ -3515,6 +3566,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--goal", choices=("clear_and_boon", "combat_only", "duration"), default="clear_and_boon")
     parser.add_argument("--max-seconds", type=float, default=120.0, help="Max run duration in seconds (<= 0 means unlimited until stopped)")
     parser.add_argument("--wait-observe-sec", type=float, default=60.0, help="Seconds to wait for initial player-observe.json during cold startup")
+    parser.add_argument("--greet-delay-sec", type=float, default=3.0, help="Seconds after entering room before AI speaks an opening greeting (<= 0 disables)")
     parser.add_argument("--preset", default=None, help="Launcher AI persona preset id (e.g. guide-newcomer, guide-veteran, rookie)")
     parser.add_argument("--ai-name", default=None, help="AI teammate display name")
     parser.add_argument("--preferred-range", type=float, default=None, help="Preferred combat engagement range in pixels")
@@ -3655,6 +3707,7 @@ def main(argv: list[str] | None = None) -> int:
         goal=args.goal,
         max_seconds=args.max_seconds,
         wait_observe_sec=args.wait_observe_sec,
+        greet_delay_sec=args.greet_delay_sec,
         slow_interval=args.slow_interval,
         fast_interval=args.fast_interval,
         boon_preview_sec=args.boon_preview_sec,

@@ -631,12 +631,27 @@ class TieredTTSBackend(TTSBackend):
         return any(b.is_available() for b in self.backends.values())
 
     def synthesize(self, text: str, profile: VoiceProfile) -> SynthesizedAudio:
-        tier = getattr(profile, "tts_tier", None) or self.default_tier
-        backend = self.backends.get(tier) or self.backends[self.default_tier]
-        audio = backend.synthesize(text, profile)
-        audio.meta = dict(audio.meta or {})
-        audio.meta["tts_tier"] = tier
-        return audio
+        pref = getattr(profile, "tts_tier", None) or self.default_tier
+        order: list[str] = []
+        for candidate in (pref, self.default_tier, *TTS_TIERS, *self.backends.keys()):
+            if candidate in self.backends and candidate not in order:
+                order.append(candidate)
+        last_exc: BaseException | None = None
+        for tier in order:
+            backend = self.backends[tier]
+            try:
+                audio = backend.synthesize(text, profile)
+                audio.meta = dict(audio.meta or {})
+                audio.meta["tts_tier"] = tier
+                if pref and tier != pref:
+                    audio.meta["fallback_from"] = pref
+                return audio
+            except Exception as exc:
+                last_exc = exc
+                continue
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("no TTS backends registered in TieredTTSBackend")
 
     def close(self) -> None:
         for b in self.backends.values():
@@ -644,13 +659,14 @@ class TieredTTSBackend(TTSBackend):
 
 
 def detect_available_tiers(kokoro_model_dir: str | Path | None = None) -> tuple[str, ...]:
-    """Probe this machine: qwen3 needs qwen_tts + torch CUDA, kokoro needs sherpa-onnx and a
+    """Probe this machine: qwen3 needs qwen_tts + torch CUDA + cached weights, kokoro needs sherpa-onnx and a
     model dir, edge needs the edge-tts package. Never downloads anything."""
     import voice_io
 
     tiers: list[str] = []
     try:
-        if voice_io.Qwen3TTSBackend().is_available():
+        qb = voice_io.Qwen3TTSBackend()
+        if qb.is_available() and qb.is_weights_cached():
             import torch  # type: ignore[import-not-found]
 
             if torch.cuda.is_available():
@@ -1783,7 +1799,7 @@ def build_tts_output(
                 if qb.is_available():
                     import torch  # type: ignore[import-not-found]
 
-                    if torch.cuda.is_available():
+                    if torch.cuda.is_available() and (mode != "auto" or qb.is_weights_cached()):
                         backends["qwen3"] = qb
             elif tier == "kokoro" and kdir:
                 kb = voice_io.SherpaKokoroTTSBackend(kdir)
