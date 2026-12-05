@@ -1989,7 +1989,7 @@ class DualBrainRunner:
             self.voice_tts_mode = "off"
             self.voice_tts_resolved = "off"
         else:
-            self.voice_tts_mode = str(os.environ.get("H2T_VOICE_TTS", "auto")).strip().lower() or "auto"
+            self.voice_tts_mode = str(os.environ.get("H2T_VOICE_TTS", "edge")).strip().lower() or "edge"
             self.voice_tts_resolved = self.voice_tts_mode
 
         raw_asr = voice_asr if voice_asr is not None else os.environ.get("H2T_VOICE_ASR", "auto")
@@ -3969,10 +3969,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--voice-tts",
         choices=pvb.TTS_MODES,
-        default=os.environ.get("H2T_VOICE_TTS", "auto")
+        default=os.environ.get("H2T_VOICE_TTS", "edge")
         if os.environ.get("H2T_VOICE_TTS") in pvb.TTS_MODES
-        else "auto",
-        help="Voice output TTS backend (default $H2T_VOICE_TTS or auto)",
+        else "edge",
+        help="Voice output TTS backend (default $H2T_VOICE_TTS or edge)",
     )
     parser.add_argument(
         "--voice-asr",
