@@ -371,6 +371,42 @@ local SCHEMA = {
     group = "agent_bridge",
     meaning = "Maximum number of ally traits synced in snap2 hud.tr / snap2 hud.tr 同步队友祝福/特性上限",
   },
+  agentNavGridStepPx = {
+    default = 80,
+    min = 32,
+    max = 200,
+    integer = true,
+    unit = "px",
+    group = "agent_bridge",
+    meaning = "Whole-room static terrain BFS nav-grid cell step / 全房静态地形 BFS 网格步长",
+  },
+  agentNavGridMaxCells = {
+    default = 3600,
+    min = 256,
+    max = 16384,
+    integer = true,
+    unit = "cells",
+    group = "agent_bridge",
+    meaning = "Whole-room static terrain BFS maximum visited cell budget / 全房静态地形 BFS 最大格数预算",
+  },
+  agentNavGridMaxRadiusPx = {
+    default = 7600,
+    min = 1000,
+    max = 20000,
+    integer = true,
+    unit = "px",
+    group = "agent_bridge",
+    meaning = "Whole-room static terrain BFS maximum scan radius from hero / 全房静态地形 BFS 最大扫描半径",
+  },
+  agentRadarProbeDistPx = {
+    default = 160,
+    min = 60,
+    max = 500,
+    integer = true,
+    unit = "px",
+    group = "agent_bridge",
+    meaning = "8-direction local obstacle radar base probe distance (rings 0.625x/1.375x/2.125x) / 8方向局部障碍雷达基准探测距离",
+  },
 }
 
 local function isFinite(v)
@@ -490,6 +526,8 @@ local CONFIG_KEYS = {
     "agentObservePeriodSec", "agentViewportHalfW", "agentViewportHalfH",
     "agentNearInteractableDistPx", "agentAllyMoveSpeedEpsPx",
     "agentMaxInteractables", "agentMaxAllyTraits",
+    "agentNavGridStepPx", "agentNavGridMaxCells",
+    "agentNavGridMaxRadiusPx", "agentRadarProbeDistPx",
     "steamEnabled", "steamVirtualPort", "steamLobbyType",
     -- D114/D128: local client partyVoice JSONL relay paths (never under Saved Games).
     "partyVoiceRxPath", "partyVoiceTxPath",
@@ -528,6 +566,8 @@ local CONFIG_KEYS = {
     "agentObservePeriodSec", "agentViewportHalfW", "agentViewportHalfH",
     "agentNearInteractableDistPx", "agentAllyMoveSpeedEpsPx",
     "agentMaxInteractables", "agentMaxAllyTraits",
+    "agentNavGridStepPx", "agentNavGridMaxCells",
+    "agentNavGridMaxRadiusPx", "agentRadarProbeDistPx",
   },
 }
 
@@ -690,6 +730,10 @@ local cfg = {
   agentAllyMoveSpeedEpsPx = SCHEMA.agentAllyMoveSpeedEpsPx.default,
   agentMaxInteractables = SCHEMA.agentMaxInteractables.default,
   agentMaxAllyTraits = SCHEMA.agentMaxAllyTraits.default,
+  agentNavGridStepPx = SCHEMA.agentNavGridStepPx.default,
+  agentNavGridMaxCells = SCHEMA.agentNavGridMaxCells.default,
+  agentNavGridMaxRadiusPx = SCHEMA.agentNavGridMaxRadiusPx.default,
+  agentRadarProbeDistPx = SCHEMA.agentRadarProbeDistPx.default,
 
   scale = {
     enabled = true,

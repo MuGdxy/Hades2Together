@@ -56,7 +56,7 @@ end
 -- 1. Config Schema Completeness, Range Clamping, Validation & Metatable Hygiene
 -- ---------------------------------------------------------------------------
 
-test("1. Config.SCHEMA covers all 5 groups (43 params) with valid metadata & bounds", function()
+test("1. Config.SCHEMA covers all 5 groups (47 params) with valid metadata & bounds", function()
   ok(type(Config.SCHEMA) == "table", "Config.SCHEMA exposed on metatable")
   ok(type(Config.validate) == "function", "Config.validate exposed on metatable")
   ok(type(Config.resolve) == "function", "Config.resolve exposed on metatable")
@@ -67,7 +67,7 @@ test("1. Config.SCHEMA covers all 5 groups (43 params) with valid metadata & bou
     seat_nav = 8,
     own_seat = 10,
     authority_obs = 3,
-    agent_bridge = 7,
+    agent_bridge = 11,
   }
   local groupCounts = { nav_scatter = 0, seat_nav = 0, own_seat = 0, authority_obs = 0, agent_bridge = 0 }
   local total = 0
@@ -100,7 +100,7 @@ test("1. Config.SCHEMA covers all 5 groups (43 params) with valid metadata & bou
     ok(summarySet[key], key .. " registered in CONFIG_KEYS.summary")
   end
 
-  eq(total, 43, "total schema parameters")
+  eq(total, 47, "total schema parameters")
   for grp, want in pairs(expectedGroups) do
     eq(groupCounts[grp], want, "group count " .. grp)
   end
@@ -108,7 +108,7 @@ test("1. Config.SCHEMA covers all 5 groups (43 params) with valid metadata & bou
   -- Default config validates 100% clean.
   local v = Config.validate(Config)
   eq(v.ok, true, "default config validates ok")
-  eq(v.checked, 43, "validated all 43 schema keys")
+  eq(v.checked, 47, "validated all 47 schema keys")
   eq(#v.issues, 0, "zero issues on default config")
 end)
 
@@ -238,6 +238,10 @@ test("4. Modules consume Config.SCHEMA defaults & clamped overrides cleanly", fu
   eq(AgentBridge.ALLY_MOVE_SPEED_EPS_PX, Config.SCHEMA.agentAllyMoveSpeedEpsPx.default)
   eq(AgentBridge.MAX_INTERACTABLES, Config.SCHEMA.agentMaxInteractables.default)
   eq(AgentBridge.MAX_ALLY_TRAITS, Config.SCHEMA.agentMaxAllyTraits.default)
+  eq(AgentBridge.NAV_GRID_STEP_PX, Config.SCHEMA.agentNavGridStepPx.default)
+  eq(AgentBridge.NAV_GRID_MAX_CELLS, Config.SCHEMA.agentNavGridMaxCells.default)
+  eq(AgentBridge.NAV_GRID_MAX_RADIUS_PX, Config.SCHEMA.agentNavGridMaxRadiusPx.default)
+  eq(AgentBridge.RADAR_PROBE_DIST_PX, Config.SCHEMA.agentRadarProbeDistPx.default)
   local br = assert(AgentBridge.new({
     dir = "C:\\temp\\h2t-bridge-check",
     config = {
@@ -248,6 +252,10 @@ test("4. Modules consume Config.SCHEMA defaults & clamped overrides cleanly", fu
       agentAllyMoveSpeedEpsPx = 0,
       agentMaxInteractables = 500,
       agentMaxAllyTraits = 99,
+      agentNavGridStepPx = 10,
+      agentNavGridMaxCells = 999999,
+      agentNavGridMaxRadiusPx = 100,
+      agentRadarProbeDistPx = 9999,
     },
   }))
   eq(br.observePeriod, Config.SCHEMA.agentObservePeriodSec.min)
@@ -257,6 +265,10 @@ test("4. Modules consume Config.SCHEMA defaults & clamped overrides cleanly", fu
   eq(br.allyMoveSpeedEpsPx, Config.SCHEMA.agentAllyMoveSpeedEpsPx.min)
   eq(br.maxInteractables, Config.SCHEMA.agentMaxInteractables.max)
   eq(br.maxAllyTraits, Config.SCHEMA.agentMaxAllyTraits.max)
+  eq(br.navGridStepPx, Config.SCHEMA.agentNavGridStepPx.min)
+  eq(br.navGridMaxCells, Config.SCHEMA.agentNavGridMaxCells.max)
+  eq(br.navGridMaxRadiusPx, Config.SCHEMA.agentNavGridMaxRadiusPx.min)
+  eq(br.radarProbeDistPx, Config.SCHEMA.agentRadarProbeDistPx.max)
 end)
 
 -- ---------------------------------------------------------------------------

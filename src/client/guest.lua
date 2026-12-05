@@ -74,9 +74,16 @@ local function stepAgentBridge(state, ctx, play, aiLocked, now)
   if type(play.ensureAgentBridge) == "function" then play:ensureAgentBridge() end
   local bridge = play.agentBridge
   if not bridge then return end
+  local g = ctx and ctx.g or nil
+  local loading = ctx and ctx.gateState and ctx.gateState.following
+  if play.view and type(g) == "table" then
+    local hubName = type(g.CurrentHubRoom) == "table" and g.CurrentHubRoom.Name or nil
+    local runRoom = type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom or nil
+    play.view.loadedRoomName = (not loading and type(runRoom) == "table" and runRoom.Name) or hubName or nil
+  end
   local snaps = play.view and play.view.snaps
   local newest = snaps and snaps[#snaps] or nil
-  local ok, err = pcall(bridge.step, bridge, play, play.client, newest, now, ctx and ctx.g or nil)
+  local ok, err = pcall(bridge.step, bridge, play, play.client, newest, now, g)
   warn(ctx, state, "bridgeError", "agent bridge", ok, err)
 end
 

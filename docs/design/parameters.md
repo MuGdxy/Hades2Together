@@ -11,14 +11,14 @@
 1. **解析顺序（Precedence）**：调用侧显式传入 `opts.<param>` → 运行时 `config.<key>`（支持热重载 `CONFIG_KEYS.reload`）→ `Config.SCHEMA.<key>.default`。
 2. **自动边界校验与钳位（Clamping & Validation）**：
    - `Config.resolve(cfg, key, override)` 自动过滤 `NaN`/`±Inf`/非数值（回落到 `default`），对 `integer = true` 参数取整，并严格钳位至 `[min, max]`，同时返回 `(value, clamped, reason)`；
-   - `Config.validate(cfg)` 扫描全部 43 项 Schema 参数，返回结构化 `{ ok, checked, issues, clamped }` 报告；
+   - `Config.validate(cfg)` 扫描全部 47 项 Schema 参数，返回结构化 `{ ok, checked, issues, clamped }` 报告；
    - `SCHEMA`、`validate`、`resolve`、`KEYS` 均挂载在 `config` 的 metatable `__index` 上，确保 `pairs(config)` 仅遍历真实配置字段。
-3. **分组统计（5 Groups · 43 Parameters）**：
+3. **分组统计（5 Groups · 47 Parameters）**：
    - **Group 1 — `nav_scatter`**（15 项）：局部连通域 Flood-Fill、障碍距离场 SDF、带约束二次散射优化、动态避障与末段单调切线进近；
    - **Group 2 — `seat_nav`**（8 项）：引擎窄适配、三级房间级缓存与权威闭环寻路控制；
    - **Group 3 — `own_seat`**（10 项）：客机本地预测对账与 60 Hz 暂停闭环物理跟踪；
    - **Group 4 — `authority_obs`**（3 项）：十字路状态流控速率与 O(1) 环形缓冲日志容量；
-   - **Group 5 — `agent_bridge`**（7 项）：AgentBridge 观测导出频率、视口半宽高、队友状态/交互判定阈值与快照容量上限。
+   - **Group 5 — `agent_bridge`**（11 项）：AgentBridge 观测导出频率、视口半宽高、队友状态/交互判定阈值、快照容量上限及全房 A\* 地形网格/雷达参数。
 
 ---
 
@@ -86,7 +86,7 @@
 
 ---
 
-## Group 5: `agent_bridge`（纯玩家观测桥接与队友感知参数，7 项）
+## Group 5: `agent_bridge`（纯玩家观测桥接、队友感知与 A\* 导航参数，11 项）
 
 | Key | Default | Range `[min, max]` | Unit | 模块 / Module | 物理/数学意义与调参影响 / Meaning & Tuning Impact |
 | --- | --- | --- | --- | --- | --- |
@@ -97,3 +97,7 @@
 | `agentAllyMoveSpeedEpsPx` | `15` | `[1, 200]` | `px/s` | `src/client/agent_bridge.lua` | 判定队友 `moving = true` 的瞬时移动速度死区（`px/s`），过滤静止抖动与微小对齐漂移。 |
 | `agentMaxInteractables` | `64` | `[8, 256]` (int) | `entries` | `src/client/agent_bridge.lua` | `player-observe.json` 顶层 `interactables[]` 按距离排序后的最大导出条目数，防止超大场景快照膨胀。 |
 | `agentMaxAllyTraits` | `12` | `[1, 32]` (int) | `entries` | `src/hack/world_view.lua`, `src/client/agent_bridge.lua` | 权威 `hud[seat].tr` 同步与桥接暴露的队友主要祝福/特性条数上限（过滤 `DummyWeapon*` 与隐藏项并稳定排序）。 |
+| `agentNavGridStepPx` | `80` | `[32, 200]` (int) | `px` | `src/client/agent_bridge.lua` | 全房静态地形 BFS 网格步长（像素），用于生成 `nav-grid-<room>.json` 并直接驱动 Python 端全房 A\* 寻路。 |
+| `agentNavGridMaxCells` | `3600` | `[256, 16384]` (int) | `cells` | `src/client/agent_bridge.lua` | 单房静态地形 BFS 烘焙的最大访问格数上限，控制单次切图建图耗时上界与网格文件体积。 |
+| `agentNavGridMaxRadiusPx` | `7600` | `[1000, 20000]` (int) | `px` | `src/client/agent_bridge.lua` | 全房静态地形 BFS 从英雄出生点出发的最大扫描半径（像素），覆盖大型地牢与十字路口全场域。 |
+| `agentRadarProbeDistPx` | `160` | `[60, 500]` (int) | `px` | `src/client/agent_bridge.lua` | 8 方向局部障碍雷达 `nearbyClearance` 基准探测距离（三环探测距离为 `0.625x / 1.375x / 2.125x`，默认 `100 / 220 / 340 px`）。 |

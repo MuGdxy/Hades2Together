@@ -719,5 +719,167 @@ test("7. Ally full visible state (motion/moveDir, stats, action, weapon/traits, 
   assert(obsHub.allies[1].nearInteractable ~= nil and obsHub.allies[1].nearInteractable.id == 801 and obsHub.allies[1].nearInteractable.hasAlert == true)
 end)
 
+test("8. Reconnect transient seat=nil never mixes own hero into allies[] (dungeon & hubLocal)", function()
+  local dir = tmpDir .. "/reconnect_seat"
+  mkdir(dir)
+  local nowRef = { 300.0 }
+  local cfg = { playerName = "AI", aiCompanion = true, agentBridgeDir = dir, welcomeSeconds = 20 }
+  local play = makeConnectedPlay(cfg, nowRef)
+  play.seat = 1
+  play.client.playerId = 1
+  local dungeonSnap = {
+    tick = 20,
+    names = { "AI", "Host" },
+    room = { name = "F_Opening01", inst = 3, combat = false, exits = true },
+    ents = {
+      { k = "3:1", c = "hero", s = 1, id = 40001, x = 200, y = 200, a = 0, hp = 100, mhp = 100, al = true },
+      { k = "3:2", c = "hero", s = 2, id = 40002, x = 600, y = 200, a = 180, hp = 100, mhp = 100, al = true },
+    },
+  }
+  play.agentBridge:step(play, play.client, dungeonSnap, nowRef[1])
+  local obs1 = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  eq(#obs1.allies, 1)
+  eq(obs1.allies[1].seat, 2)
+
+  -- Simulate transient reconnect state (play.seat == nil, view.seat == nil)
+  play.seat = nil
+  play.view.seat = nil
+  play.connection = "connecting"
+  nowRef[1] = nowRef[1] + 0.5
+  play.agentBridge:step(play, play.client, dungeonSnap, nowRef[1])
+  local obs2 = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  eq(#obs2.allies, 1, "own hero seat 1 must not leak into allies[] when seat=nil")
+  eq(obs2.allies[1].seat, 2)
+  eq(obs2.hero.seat, 1)
+
+  -- Also verify hubLocal peer filtering when seat=nil
+  play.view.hub = {
+    mode = "local",
+    map = "Hub_Main",
+    peers = {
+      { s = 1, name = "AI", map = "Hub_Main", x = 200, y = 200, a = 0 },
+      { s = 2, name = "Host", map = "Hub_Main", x = 500, y = 200, a = 180 },
+    },
+  }
+  local hubSnap = { tick = 21, room = { name = "Hub_Main", mode = "local", inst = 1 }, ents = {} }
+  nowRef[1] = nowRef[1] + 0.5
+  play.agentBridge:step(play, play.client, hubSnap, nowRef[1], { CurrentHubRoom = { Name = "Hub_Main" } })
+  local obs3 = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  eq(#obs3.allies, 1, "own peer seat 1 must not leak into hub allies[] when seat=nil")
+  eq(obs3.allies[1].seat, 2)
+end)
+
+test("9. nearbyClearance 8-dir radar + whole-room navGridPath BFS bake, readiness guard & cache reuse", function()
+  local dir = tmpDir .. "/navgrid"
+  mkdir(dir)
+  local nowRef = { 400.0 }
+  local cfg = {
+    playerName = "AI",
+    aiCompanion = true,
+    agentBridgeDir = dir,
+    welcomeSeconds = 20,
+    agentNavGridStepPx = 80,
+    agentNavGridMaxCells = 512,
+    agentNavGridMaxRadiusPx = 2400,
+    agentRadarProbeDistPx = 160,
+  }
+  local play = makeConnectedPlay(cfg, nowRef)
+  play.view.puppets = { ownHero = 40002 }
+
+  local probePos = { x = 0, y = 0 }
+  local nextProbeId = 9000
+  local probes = {}
+  local isBlkCalls = 0
+  local currentMap = "F_Combat01" -- intentionally mismatched on frame 1!
+
+  -- Walkable room: x in [80, 720], y in [80, 480] (8x5 = 40 walkable cells), surrounded by blocked walls
+  local function pointBlocked(x, y)
+    return x < 80 or x >= 720 or y < 80 or y >= 480
+  end
+
+  local g = {
+    SessionMapState = { MapLoads = 7 },
+    GetMapName = function() return currentMap end,
+    IsInputAllowed = function() return true end,
+    SpawnObstacle = function(args)
+      assert(args.H2TView == true, "radar probe must set H2TView=true")
+      nextProbeId = nextProbeId + 1
+      probes[nextProbeId] = { x = args.LocationX or 0, y = args.LocationY or 0 }
+      return nextProbeId
+    end,
+    IdExists = function(args) return probes[args.Id] ~= nil end,
+    Destroy = function(args) probes[args.Id] = nil end,
+    Teleport = function(args)
+      local p = probes[args.Id]
+      if p then p.x, p.y = args.OffsetX, args.OffsetY end
+      probePos.x, probePos.y = args.OffsetX, args.OffsetY
+    end,
+    IsLocationBlocked = function(args)
+      isBlkCalls = isBlkCalls + 1
+      assert(args.CheckUnits == false, "static probe must pass CheckUnits=false")
+      local p = probes[args.Id]
+      return pointBlocked(p.x, p.y)
+    end,
+    HasLineOfSight = function(args)
+      local p = probes[args.DestinationId]
+      if args.StopsProjectiles then
+        return p.x < 600 -- enemy at x=500 has clear projectile LOS
+      end
+      return not pointBlocked(p.x, p.y)
+    end,
+  }
+
+  local snap = {
+    tick = 30,
+    room = { name = "F_Opening01", inst = 4, combat = false, exits = true },
+    ents = {
+      { k = "4:1", c = "hero", s = 2, id = 40002, x = 200, y = 120, a = 0, hp = 100, mhp = 100, al = true },
+      { k = "4:2", c = "unit", id = 701, n = "Wretch", x = 500, y = 200, hp = 50, mhp = 50, al = true },
+      { k = "4:3", c = "obj", id = 560571, n = "ExitDoor", sub = "door", st = "unlocked", x = 680, y = 280 },
+    },
+  }
+
+  -- Frame 1: loadedMap ("F_Combat01") ~= curRoomName ("F_Opening01") -> readiness guard blocks navGrid bake
+  play.agentBridge:step(play, play.client, snap, nowRef[1], g)
+  local obsMismatch = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  assert(obsMismatch.nearbyClearance ~= nil, "nearbyClearance radar still populated")
+  eq(obsMismatch.nearbyClearance.navGridPath, nil, "transition mismatch must not bake navGrid")
+  eq(obsMismatch.room.navGridPath, nil)
+  eq(obsMismatch.nearbyClearance.freeDistPx.N, 0, "north wall < 100px away")
+  eq(obsMismatch.nearbyClearance.freeDistPx.E, 340, "east open >= 340px")
+  eq(obsMismatch.nearbyClearance.targetProjectileLos, true)
+
+  -- Frame 2: loadedMap matches -> full room BFS bake writes nav-grid-F_Opening01.json inside AgentBridge dir
+  currentMap = "F_Opening01"
+  nowRef[1] = nowRef[1] + 0.5
+  play.agentBridge:step(play, play.client, snap, nowRef[1], g)
+  local obsBaked = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  local expectedGridPath = play.agentBridge:filePath("nav-grid-F_Opening01.json")
+  eq(obsBaked.nearbyClearance.navGridPath, expectedGridPath)
+  eq(obsBaked.room.navGridPath, expectedGridPath)
+  local gridDoc = assert(AgentBridge.jsonDecode(readText(expectedGridPath)))
+  eq(gridDoc.room, "F_Opening01")
+  eq(gridDoc.cellSize, 80)
+  assert(gridDoc.walkable >= 16, "walkable >= 16: " .. tostring(gridDoc.walkable))
+  assert(gridDoc.blocked >= 8, "blocked >= 8: " .. tostring(gridDoc.blocked))
+
+  -- Frame 3: memory cache reuse (only 8 radar checks + 1 projectile LOS check, NO BFS!)
+  local callsBefore = isBlkCalls
+  nowRef[1] = nowRef[1] + 0.5
+  play.agentBridge:step(play, play.client, snap, nowRef[1], g)
+  local callsDelta = isBlkCalls - callsBefore
+  assert(callsDelta <= 24, "memory cache reuse must skip BFS, delta=" .. tostring(callsDelta))
+
+  -- Frame 4: new AgentBridge instance reuses disk nav-grid-F_Opening01.json without re-baking BFS
+  local play2 = makeConnectedPlay(cfg, nowRef)
+  play2.view.puppets = { ownHero = 40002 }
+  local callsBeforeDisk = isBlkCalls
+  play2.agentBridge:step(play2, play2.client, snap, nowRef[1] + 0.5, g)
+  local obsDisk = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  eq(obsDisk.room.navGridPath, expectedGridPath)
+  local diskDelta = isBlkCalls - callsBeforeDisk
+  assert(diskDelta <= 24, "disk cache reuse must skip BFS, delta=" .. tostring(diskDelta))
+end)
+
 print(("agent_bridge: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

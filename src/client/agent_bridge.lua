@@ -46,6 +46,10 @@ local AgentBridge = {
   ALLY_MOVE_SPEED_EPS_PX = schemaDefault("agentAllyMoveSpeedEpsPx", 15),
   MAX_INTERACTABLES = schemaDefault("agentMaxInteractables", 64),
   MAX_ALLY_TRAITS = schemaDefault("agentMaxAllyTraits", 12),
+  NAV_GRID_STEP_PX = schemaDefault("agentNavGridStepPx", 80),
+  NAV_GRID_MAX_CELLS = schemaDefault("agentNavGridMaxCells", 3600),
+  NAV_GRID_MAX_RADIUS_PX = schemaDefault("agentNavGridMaxRadiusPx", 7600),
+  RADAR_PROBE_DIST_PX = schemaDefault("agentRadarProbeDistPx", 160),
 }
 AgentBridge.__index = AgentBridge
 
@@ -354,6 +358,10 @@ function AgentBridge.new(opts)
     allyMoveSpeedEpsPx = resolveCfg(cfgTable, "agentAllyMoveSpeedEpsPx", tonumber(opts.allyMoveSpeedEpsPx), AgentBridge.ALLY_MOVE_SPEED_EPS_PX),
     maxInteractables = resolveCfg(cfgTable, "agentMaxInteractables", tonumber(opts.maxInteractables), AgentBridge.MAX_INTERACTABLES),
     maxAllyTraits = resolveCfg(cfgTable, "agentMaxAllyTraits", tonumber(opts.maxAllyTraits), AgentBridge.MAX_ALLY_TRAITS),
+    navGridStepPx = resolveCfg(cfgTable, "agentNavGridStepPx", tonumber(opts.navGridStepPx), AgentBridge.NAV_GRID_STEP_PX),
+    navGridMaxCells = resolveCfg(cfgTable, "agentNavGridMaxCells", tonumber(opts.navGridMaxCells), AgentBridge.NAV_GRID_MAX_CELLS),
+    navGridMaxRadiusPx = resolveCfg(cfgTable, "agentNavGridMaxRadiusPx", tonumber(opts.navGridMaxRadiusPx), AgentBridge.NAV_GRID_MAX_RADIUS_PX),
+    radarProbeDistPx = resolveCfg(cfgTable, "agentRadarProbeDistPx", tonumber(opts.radarProbeDistPx), AgentBridge.RADAR_PROBE_DIST_PX),
     nextObserveAt = 0,
     nextInputAt = 0,
     lastInputCid = 0,
@@ -362,6 +370,9 @@ function AgentBridge.new(opts)
     lastTalkCid = nil,
     lastThoughtCid = nil,
     lastExternalAt = nil,
+    lastValidSeat = nil,
+    radarProbe = nil,
+    navGridCache = {},
     segments = nil,
     segmentIndex = 1,
     segmentAt = 0,
@@ -1069,6 +1080,311 @@ local function nearestInteractableFor(ax, ay, interactables, maxDist)
   }
 end
 
+function AgentBridge:destroyRadarProbe(g)
+  local rp = self.radarProbe
+  g = type(g) == "table" and g or self.lastGame
+  if type(rp) == "table" and type(rp.id) == "number" and rp.id > 0 and type(g) == "table" then
+    if type(g.Destroy) == "function" and (type(g.IdExists) ~= "function" or g.IdExists({ Id = rp.id }) == true) then
+      pcall(g.Destroy, { Id = rp.id })
+    end
+  end
+  self.radarProbe = nil
+end
+
+function AgentBridge:sampleClearanceAndBakeNavGrid(play, g, opts)
+  local curRoomName = opts.curRoomName
+  local curInst = opts.curInst
+  local localMap = opts.localMap
+  local heroObj = opts.heroObj
+  local localHeroId = opts.localHeroId
+  local camX, camY = opts.camX, opts.camY
+  local halfW, halfH = opts.halfW, opts.halfH
+  local roomIntroActive = opts.roomIntroActive == true
+  local cutsceneLock = opts.cutsceneLock == true
+  local enemies = opts.enemies or {}
+  local doors = opts.doors or {}
+  local interactables = opts.interactables or {}
+  local step = opts.step
+  local maxVisited = opts.maxVisited
+  local maxRadPx = opts.maxRadPx
+  local radarProbeDistPx = opts.radarProbeDistPx
+
+  if not play or play.connection ~= "joined" or not heroObj or not isFinite(heroObj.x) or not isFinite(heroObj.y) then
+    self:destroyRadarProbe(g)
+    return nil
+  end
+  if type(g) ~= "table" or type(g.SpawnObstacle) ~= "function" or type(g.Teleport) ~= "function" then
+    return nil
+  end
+
+  local curMapLoad = type(g.SessionMapState) == "table" and g.SessionMapState.MapLoads or nil
+  local probeKey = tostring(curRoomName or "") .. ":" .. tostring(curInst or 0) .. ":" .. tostring(curMapLoad or 0)
+  local rp = self.radarProbe
+  if type(rp) == "table" and rp.key ~= probeKey then
+    self:destroyRadarProbe(g)
+    rp = nil
+  end
+
+  local probeId = type(rp) == "table" and rp.id or nil
+  local exists = type(probeId) == "number" and probeId > 0 and (type(g.IdExists) ~= "function" or g.IdExists({ Id = probeId }) == true)
+  if not exists then
+    local okSp, newId = pcall(g.SpawnObstacle, {
+      Name = "InvisibleTarget",
+      Group = "Scripting",
+      LocationX = heroObj.x,
+      LocationY = heroObj.y,
+      H2TView = true,
+    })
+    if okSp and type(newId) == "number" and newId > 0 then
+      probeId = newId
+      self.radarProbe = { id = probeId, key = probeKey }
+    else
+      probeId = nil
+    end
+  end
+  if type(probeId) ~= "number" or probeId <= 0 then
+    return nil
+  end
+
+  local diag = 0.70710678
+  local dirs = {
+    { "N",  0,    -1    },
+    { "NE", diag, -diag },
+    { "E",  1,     0    },
+    { "SE", diag,  diag },
+    { "S",  0,     1    },
+    { "SW", -diag, diag },
+    { "W",  -1,    0    },
+    { "NW", -diag, -diag },
+  }
+  local blockedDirs, openDirs, freeDistPx = {}, {}, {}
+  local hxR, hyR = heroObj.x, heroObj.y
+  local hasLosFn = type(g.HasLineOfSight) == "function"
+  local isBlkFn = type(g.IsLocationBlocked) == "function"
+  local function isPointBlocked(px, py)
+    local okTp = pcall(g.Teleport, { Id = probeId, OffsetX = px, OffsetY = py })
+    if not okTp then return false end
+    if isBlkFn then
+      local okB, blk = pcall(g.IsLocationBlocked, { Id = probeId, CheckUnits = false })
+      if okB and blk == true then return true end
+    end
+    if hasLosFn and localHeroId then
+      local okL, los = pcall(g.HasLineOfSight, { Id = localHeroId, DestinationId = probeId, StopsUnits = true })
+      if okL and los == false then return true end
+    end
+    return false
+  end
+
+  -- Scale the 3 clearance rings from agentRadarProbeDistPx (default 160 -> 100/220/340 px)
+  local r1 = math.floor(radarProbeDistPx * 0.625 + 0.5)
+  local r2 = math.floor(radarProbeDistPx * 1.375 + 0.5)
+  local r3 = math.floor(radarProbeDistPx * 2.125 + 0.5)
+  for _, spec in ipairs(dirs) do
+    local dname, ux, uy = spec[1], spec[2], spec[3]
+    if isPointBlocked(hxR + ux * r1, hyR + uy * r1) then
+      freeDistPx[dname] = 0
+      blockedDirs[#blockedDirs + 1] = dname
+    elseif isPointBlocked(hxR + ux * r2, hyR + uy * r2) then
+      freeDistPx[dname] = r1
+      blockedDirs[#blockedDirs + 1] = dname
+    elseif isPointBlocked(hxR + ux * r3, hyR + uy * r3) then
+      freeDistPx[dname] = r2
+      openDirs[#openDirs + 1] = dname
+    else
+      freeDistPx[dname] = r3
+      openDirs[#openDirs + 1] = dname
+    end
+  end
+
+  local targetProjLos, targetKey = nil, nil
+  if hasLosFn and localHeroId and #enemies > 0 then
+    local bestE, bestD2 = nil, 1e18
+    for _, en in ipairs(enemies) do
+      if en.alive and isFinite(en.x) and isFinite(en.y) then
+        local inVp = (not isFinite(camX)) or (math.abs(en.x - camX) <= halfW and math.abs(en.y - camY) <= halfH)
+        if inVp then
+          local d2 = (en.x - hxR) ^ 2 + (en.y - hyR) ^ 2
+          if d2 < bestD2 then bestD2, bestE = d2, en end
+        end
+      end
+    end
+    if bestE then
+      targetKey = bestE.key
+      local okTp = pcall(g.Teleport, { Id = probeId, OffsetX = bestE.x, OffsetY = bestE.y })
+      if okTp then
+        local okP, pLos = pcall(g.HasLineOfSight, { Id = localHeroId, DestinationId = probeId, StopsProjectiles = true })
+        if okP and type(pLos) == "boolean" then
+          targetProjLos = pLos
+        end
+      end
+    end
+  end
+
+  -- Whole-room static terrain 2D grid BFS bake (cached inside self.dir, never touching Saved Games).
+  local navGridPath = nil
+  local loadedMap = nil
+  if type(g.GetMapName) == "function" then
+    local okM, mn = pcall(g.GetMapName, {})
+    if okM and type(mn) == "string" and mn ~= "" then loadedMap = mn end
+  end
+  if not loadedMap then
+    loadedMap = localMap or opts.loadedRoomName or nil
+  end
+  local mapReady = (loadedMap == curRoomName) and (heroObj.inputAllowed ~= false) and (not roomIntroActive) and (not cutsceneLock)
+  if isBlkFn and mapReady and type(curRoomName) == "string" and curRoomName ~= "" then
+    self.navGridCache = self.navGridCache or {}
+    local safeRoom = curRoomName:gsub("[^%w_%-]", "_")
+    local gridFile = self:filePath("nav-grid-" .. safeRoom .. ".json")
+    local hGxNow, hGyNow = math.floor(hxR / step), math.floor(hyR / step)
+
+    local function cachedGridValid(path)
+      local text = readFile(path)
+      if not text or text == "" then return false end
+      local doc = AgentBridge.jsonDecode(text)
+      if type(doc) ~= "table" then return false end
+      if tonumber(doc.cellSize) ~= step then return false end
+      local blkN = tonumber(doc.blocked)
+      local walkN = tonumber(doc.walkable)
+      local minGxC = tonumber(doc.minGx)
+      local minGyC = tonumber(doc.minGy)
+      local colsC = tonumber(doc.cols)
+      local rowsC = tonumber(doc.rows)
+      if not blkN or blkN < 8 or not walkN or walkN < 16 then return false end
+      if minGxC and minGyC and colsC and rowsC then
+        if hGxNow < minGxC - 4 or hGxNow > minGxC + colsC + 4 or hGyNow < minGyC - 4 or hGyNow > minGyC + rowsC + 4 then
+          return false
+        end
+      end
+      return true
+    end
+
+    local memCached = self.navGridCache[safeRoom]
+    if type(memCached) == "table" and memCached.step == step and type(memCached.path) == "string" then
+      navGridPath = memCached.path
+    else
+      if cachedGridValid(gridFile) then
+        self.navGridCache[safeRoom] = { path = gridFile, step = step }
+        navGridPath = gridFile
+      end
+      if not navGridPath then
+        local gettime = (type(play.socket) == "table" and type(play.socket.gettime) == "function") and play.socket.gettime or os.clock
+        local scanT0 = gettime()
+        local maxRadSq = maxRadPx * maxRadPx
+        local cells, qx, qy = {}, {}, {}
+        local qHead, qTail = 1, 0
+        local visitedCount, walkCount, blkCount = 0, 0, 0
+        local minGx, maxGx, minGy, maxGy = 1e9, -1e9, 1e9, -1e9
+
+        local function cellKey(gx, gy)
+          return (gx + 50000) * 100000 + (gy + 50000)
+        end
+        local function enqueue(gx, gy)
+          local key = cellKey(gx, gy)
+          if cells[key] ~= nil or visitedCount >= maxVisited then return end
+          local cx, cy = (gx + 0.5) * step, (gy + 0.5) * step
+          local dx, dy = cx - hxR, cy - hyR
+          if (dx * dx + dy * dy) > maxRadSq then return end
+          cells[key] = "?"
+          visitedCount = visitedCount + 1
+          qTail = qTail + 1
+          qx[qTail], qy[qTail] = gx, gy
+        end
+        local function seedList(list)
+          if type(list) ~= "table" then return end
+          for _, item in ipairs(list) do
+            if type(item) == "table" then
+              local ix = isFinite(item.useX) and item.useX or item.x
+              local iy = isFinite(item.useY) and item.useY or item.y
+              if isFinite(ix) and isFinite(iy) then
+                enqueue(math.floor(ix / step), math.floor(iy / step))
+              end
+            end
+          end
+        end
+
+        enqueue(hGxNow, hGyNow)
+        for ox = -1, 1 do
+          for oy = -1, 1 do
+            if ox ~= 0 or oy ~= 0 then enqueue(hGxNow + ox, hGyNow + oy) end
+          end
+        end
+        seedList(doors)
+        seedList(interactables)
+
+        while qHead <= qTail do
+          local gx, gy = qx[qHead], qy[qHead]
+          qHead = qHead + 1
+          local key = cellKey(gx, gy)
+          local cx, cy = (gx + 0.5) * step, (gy + 0.5) * step
+          local okTp = pcall(g.Teleport, { Id = probeId, OffsetX = cx, OffsetY = cy })
+          local blk = true
+          if okTp then
+            local okB, resB = pcall(g.IsLocationBlocked, { Id = probeId, CheckUnits = false })
+            if okB and resB ~= true then blk = false end
+          end
+          if gx < minGx then minGx = gx end
+          if gx > maxGx then maxGx = gx end
+          if gy < minGy then minGy = gy end
+          if gy > maxGy then maxGy = gy end
+          if blk then
+            cells[key] = "#"
+            blkCount = blkCount + 1
+          else
+            cells[key] = "."
+            walkCount = walkCount + 1
+            enqueue(gx + 1, gy)
+            enqueue(gx - 1, gy)
+            enqueue(gx, gy + 1)
+            enqueue(gx, gy - 1)
+          end
+        end
+
+        local scanMs = math.floor((gettime() - scanT0) * 1000 + 0.5)
+        if walkCount >= 16 and blkCount >= 8 and maxGx >= minGx and maxGy >= minGy then
+          local cols = maxGx - minGx + 1
+          local rows = maxGy - minGy + 1
+          local rowBuf = {}
+          for ry = minGy, maxGy do
+            local line = {}
+            for rx = minGx, maxGx do
+              local v = cells[cellKey(rx, ry)]
+              line[#line + 1] = (v == "." or v == "#") and v or " "
+            end
+            rowBuf[#rowBuf + 1] = table.concat(line)
+          end
+          local payload = AgentBridge.jsonEncode({
+            schema = 1,
+            room = curRoomName,
+            cellSize = step,
+            minGx = minGx,
+            minGy = minGy,
+            cols = cols,
+            rows = rows,
+            walkable = walkCount,
+            blocked = blkCount,
+            scanMs = scanMs,
+            grid = table.concat(rowBuf, "\n"),
+          })
+          if type(payload) == "string" and atomicWrite(gridFile, payload) then
+            self.navGridCache[safeRoom] = { path = gridFile, step = step }
+            navGridPath = gridFile
+          end
+        end
+      end
+    end
+  end
+
+  pcall(g.Teleport, { Id = probeId, OffsetX = hxR, OffsetY = hyR })
+  return {
+    blocked = arr(blockedDirs),
+    open = arr(openDirs),
+    freeDistPx = freeDistPx,
+    targetProjectileLos = targetProjLos,
+    targetKey = targetKey,
+    navGridPath = navGridPath,
+  }
+end
+
 function AgentBridge:buildObserve(play, snap, now, g)
   local view = type(play) == "table" and type(play.view) == "table" and play.view or {}
   local own = type(play) == "table" and type(play.own) == "table" and play.own or {}
@@ -1077,8 +1393,12 @@ function AgentBridge:buildObserve(play, snap, now, g)
     snap = snaps[#snaps]
   end
   local seat = play and play.seat or view.seat
+  if type(seat) == "number" and seat >= 1 then
+    self.lastValidSeat = seat
+  end
+  local mySeat = (type(seat) == "number" and seat >= 1) and seat or self.lastValidSeat
   local room = type(snap) == "table" and type(snap.room) == "table" and snap.room or nil
-  local hud = type(snap) == "table" and type(snap.hud) == "table" and seat and snap.hud[seat] or nil
+  local hud = type(snap) == "table" and type(snap.hud) == "table" and mySeat and snap.hud[mySeat] or nil
   if type(hud) ~= "table" then hud = nil end
 
   local bossById, bossBars = {}, {}
@@ -1104,6 +1424,10 @@ function AgentBridge:buildObserve(play, snap, now, g)
   local speedEpsPx = resolveCfg(cfgSource, "agentAllyMoveSpeedEpsPx", nil, self.allyMoveSpeedEpsPx or AgentBridge.ALLY_MOVE_SPEED_EPS_PX)
   local maxInteractables = resolveCfg(cfgSource, "agentMaxInteractables", nil, self.maxInteractables or AgentBridge.MAX_INTERACTABLES)
   local maxAllyTraits = resolveCfg(cfgSource, "agentMaxAllyTraits", nil, self.maxAllyTraits or AgentBridge.MAX_ALLY_TRAITS)
+  local navGridStepPx = resolveCfg(cfgSource, "agentNavGridStepPx", nil, self.navGridStepPx or AgentBridge.NAV_GRID_STEP_PX)
+  local navGridMaxCells = resolveCfg(cfgSource, "agentNavGridMaxCells", nil, self.navGridMaxCells or AgentBridge.NAV_GRID_MAX_CELLS)
+  local navGridMaxRadiusPx = resolveCfg(cfgSource, "agentNavGridMaxRadiusPx", nil, self.navGridMaxRadiusPx or AgentBridge.NAV_GRID_MAX_RADIUS_PX)
+  local radarProbeDistPx = resolveCfg(cfgSource, "agentRadarProbeDistPx", nil, self.radarProbeDistPx or AgentBridge.RADAR_PROBE_DIST_PX)
 
   local hub = type(view.hub) == "table" and view.hub or nil
   g = type(g) == "table" and g or self.lastGame
@@ -1127,14 +1451,14 @@ function AgentBridge:buildObserve(play, snap, now, g)
 
   if not isLocalHub then
     for _, e in ipairs(ents) do
-      if type(e) == "table" and e.c == "hero" and e.s == seat then
+      if type(e) == "table" and e.c == "hero" and mySeat ~= nil and e.s == mySeat then
         heroEnt, heroKey = e, e.k
         break
       end
     end
     for _, e in ipairs(ents) do
       if type(e) == "table" then
-        if e.c == "hero" and e.s ~= seat then
+        if e.c == "hero" and mySeat ~= nil and e.s ~= mySeat then
           local ahud = snapHud and e.s and snapHud[e.s] or nil
           if type(ahud) ~= "table" then ahud = nil end
           local vx, vy, speed, moving, moveDir = updateAllyMotion(self, e.s, e.x, e.y, curRoomName or "__view__", now, speedEpsPx, e.vx, e.vy)
@@ -1213,7 +1537,7 @@ function AgentBridge:buildObserve(play, snap, now, g)
     local myHubMap = localMap or (room and room.name) or nil
     local alliesBySeat = {}
     for _, peer in ipairs(hub and type(hub.peers) == "table" and hub.peers or {}) do
-      if type(peer) == "table" and peer.s ~= seat then
+      if type(peer) == "table" and mySeat ~= nil and peer.s ~= mySeat then
         local peerMap = (type(peer.map) == "string" and peer.map ~= "" and peer.map) or nil
         local sameMap = (peerMap ~= nil and myHubMap ~= nil and peerMap == myHubMap) or false
         local entry = peer.s ~= nil and alliesBySeat[peer.s] or nil
@@ -1343,7 +1667,7 @@ function AgentBridge:buildObserve(play, snap, now, g)
       if okIn and allowed == false then inputAllowed = false end
     end
     heroObj = {
-      seat = seat,
+      seat = mySeat,
       x = hx, y = hy, facing = ha,
       hp = (hud and isFinite(hud.hp) and hud.hp) or 100,
       maxHp = (hud and isFinite(hud.mhp) and hud.mhp) or 100,
@@ -1361,7 +1685,7 @@ function AgentBridge:buildObserve(play, snap, now, g)
     local mhp = (hud and hud.mhp) or (heroEnt and heroEnt.mhp) or nil
     local lastStands = (hud and isFinite(hud.ls) and hud.ls) or (hud and isFinite(hud.dd) and hud.dd) or nil
     heroObj = {
-      seat = seat,
+      seat = mySeat,
       x = (heroEnt and heroEnt.x) or own.authX or own.localX,
       y = (heroEnt and heroEnt.y) or own.authY or own.localY,
       facing = (heroEnt and heroEnt.a) or own.authA or own.localA,
@@ -1449,7 +1773,7 @@ function AgentBridge:buildObserve(play, snap, now, g)
   if gatherModal and gatherModal.id ~= nil then
     if gatherModal.id ~= prev.gatherId then
       prev.gatherId = gatherModal.id
-      if seat and type(gatherModal.wait) == "table" and gatherModal.wait[seat] == "far" then
+      if mySeat and type(gatherModal.wait) == "table" and gatherModal.wait[mySeat] == "far" then
         pushEvent("gather_wait", tostring(gatherModal.npc) .. ":by=" .. tostring(gatherModal.by))
       end
     end
@@ -1472,6 +1796,33 @@ function AgentBridge:buildObserve(play, snap, now, g)
   end
   evState.init = true
 
+  local game = type(play) == "table" and play.game or nil
+  local localHeroId = (view and type(view.puppets) == "table" and view.puppets.ownHero)
+    or (type(game) == "table" and type(game.HeroId) == "function" and game:HeroId())
+    or (heroEnt and heroEnt.id)
+    or nil
+  local nearbyClearance = self:sampleClearanceAndBakeNavGrid(play, g, {
+    curRoomName = curRoomName,
+    curInst = curInst,
+    localMap = localMap,
+    loadedRoomName = view and type(view.loadedRoomName) == "string" and view.loadedRoomName or nil,
+    heroObj = heroObj,
+    localHeroId = localHeroId,
+    camX = cx,
+    camY = cy,
+    halfW = viewportHalfW,
+    halfH = viewportHalfH,
+    roomIntroActive = roomIntroActive,
+    cutsceneLock = cutsceneLock,
+    enemies = enemies,
+    doors = doors,
+    interactables = interactables,
+    step = navGridStepPx,
+    maxVisited = navGridMaxCells,
+    maxRadPx = navGridMaxRadiusPx,
+    radarProbeDistPx = radarProbeDistPx,
+  })
+
   return {
     schema = 1,
     ts = now,
@@ -1485,6 +1836,7 @@ function AgentBridge:buildObserve(play, snap, now, g)
       encounterActive = encounterActive,
       encounterDone = encounterDone,
       exitsUnlocked = exitsUnlocked,
+      navGridPath = nearbyClearance and nearbyClearance.navGridPath or nil,
     } or nil,
     viewport = {
       centerX = cx,
@@ -1494,6 +1846,7 @@ function AgentBridge:buildObserve(play, snap, now, g)
     },
     hero = heroObj,
     inputControl = inputControlObj,
+    nearbyClearance = nearbyClearance,
     enemies = arr(enemies),
     allies = arr(allies),
     interactables = arr(interactables),
