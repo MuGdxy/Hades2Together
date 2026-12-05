@@ -21,7 +21,7 @@ local VoiceSubtitles = import("client/voice_subtitles.lua")
 local Guest = {}
 Guest.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the guest pipeline state (Guest.migrate)
 
-Guest.NET_PERIOD = 0.05 -- seconds between network steps (20 Hz)
+Guest.NET_PERIOD = 1 / 30 -- seconds between network steps (30.0 Hz: exact harmonic of 60 FPS authority & 30 FPS AI guest)
 Guest.STATUS_PERIOD = 0.25 -- seconds between view-status.txt writes (config.diagnostics)
 
 function Guest.new()
@@ -117,6 +117,9 @@ function Guest.frame(state, ctx)
       state.nextNet = state.nextNet + Guest.NET_PERIOD
     end
     local ok, err = pcall(play.step, play, game, menuOpen)
+    warn(ctx, state, "netError", "player network failed", ok, err)
+  elseif type(play.pollIncoming) == "function" then
+    local ok, err = pcall(play.pollIncoming, play)
     warn(ctx, state, "netError", "player network failed", ok, err)
   end
   -- The puppet log is the coordinator's (ctx.puppetReport, src/reload.lua).

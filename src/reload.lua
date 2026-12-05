@@ -172,14 +172,19 @@ local function candidateRuntime()
   return candidate
 end
 
+local SERVER_NET_PERIOD = 1 / 30 -- exact 2 frames @ 60 FPS authority (30.00 Hz)
 local function stepServer(now)
-  if now < nextPlayerUpdate then return end
-  -- Fixed-step phase accumulator keeps 60 FPS authority locked at exact 20.0 Hz
-  -- instead of drifting to 4 frames (16.65 Hz) on sub-millisecond frame jitter.
+  if now < nextPlayerUpdate then
+    -- Drain incoming TCP/Steam frames every 60Hz frame so client inputs & roomReady
+    -- never wait up to 33ms sitting in the OS socket buffer.
+    pcall(playerServer.poll, playerServer)
+    return
+  end
+  -- Fixed-step phase accumulator locks 60 FPS authority at exact 30.0 Hz.
   if nextPlayerUpdate == 0 or now - nextPlayerUpdate > 0.25 then
-    nextPlayerUpdate = now + 0.05
+    nextPlayerUpdate = now + SERVER_NET_PERIOD
   else
-    nextPlayerUpdate = nextPlayerUpdate + 0.05
+    nextPlayerUpdate = nextPlayerUpdate + SERVER_NET_PERIOD
   end
   return assert(playerServer:step(control.inputTick)).actors
 end

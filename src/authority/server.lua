@@ -138,6 +138,25 @@ local function reply(peer, message, server, now)
   sendMsg(server, peer, message, now)
 end
 
+local function sendEncodedMsg(server, peer, kind, bytes, tick, now)
+  local ok, nbytesOrErr
+  if type(peer.stream.sendEncoded) == "function" then
+    ok, nbytesOrErr = peer.stream:sendEncoded(kind, bytes, tick)
+  else
+    return false
+  end
+  if not ok then
+    peer.stream:close(nbytesOrErr)
+    return false
+  end
+  if server then
+    server.traffic = server.traffic or NetTraffic.new()
+    local nbytes = type(nbytesOrErr) == "number" and nbytesOrErr or (4 + #bytes)
+    NetTraffic.record(server.traffic, peer.playerId or 0, kind, nbytes, now or (server.clock and server.clock()))
+  end
+  return true
+end
+
 local function reject(peer, reason, server, now)
   reply(peer, Messages.error(reason), server, now)
 end
@@ -829,9 +848,13 @@ function Server:viewFrames(actors)
   local snap = self.game:ViewSnapshot(actors, self.tick, self:acks())
   if not snap then return nil end
   snap.app = self:seatAppearance(Session.capacity(self.session))
-  local events = {}
+  local events, eventEncoded = {}, {}
   for _, message in ipairs(self.game:ViewEvents()) do
-    for _, part in ipairs(WorldView.split(message)) do events[#events + 1] = part end
+    local parts, encs = WorldView.split(message)
+    for index, part in ipairs(parts) do
+      events[#events + 1] = part
+      eventEncoded[#eventEncoded + 1] = encs and encs[index] or nil
+    end
   end
   -- Each seat's prediction configuration (gameplay/seat_config.lua), versioned.
   if type(self.game.SeatConfigs) == "function" then
@@ -850,7 +873,10 @@ function Server:viewFrames(actors)
   -- Each seat's open boon choice and latest confirmed reward grant (D041, guestui).
   self.ownBoons = type(self.game.SeatBoons) == "function" and (self.game:SeatBoons(Session.capacity(self.session)) or {}) or {}
   self.ownGrants = type(self.game.SeatGrants) == "function" and (self.game:SeatGrants(Session.capacity(self.session)) or {}) or {}
-  return { snap = WorldView.split(snap, WorldView.FRAME_LIMIT - SeatConfig.BUDGET), events = events }
+  -- Reuse the encoded byte strings already produced by WorldView.split so
+  -- every snap2/ev2 frame is serialized at most once per tick across all peers.
+  local snapParts, snapEncoded = WorldView.split(snap, WorldView.FRAME_LIMIT - SeatConfig.BUDGET)
+  return { snap = snapParts, snapEncoded = snapEncoded, events = events, eventEncoded = eventEncoded }
 end
 
 -- D120: the snap2 app field, each held seat's look (client/appearance.lua):
@@ -905,11 +931,66 @@ local function ownPart(server, peer, part)
   return out
 end
 
+-- Splice a peer's small `own` table onto the already-encoded snap2 part 1
+-- object so N seated peers do not re-serialize the entire world snapshot N times.
+local function ownPartEncoded(server, peer, part, baseEncoded)
+  if type(baseEncoded) ~= "string" or part.own ~= nil then
+    return nil
+  end
+  local record = server.ownConfigs and server.ownConfigs[peer.playerId]
+  local walRecord = server.ownWallets and server.ownWallets[peer.playerId]
+  local boonRecord = server.ownBoons and server.ownBoons[peer.playerId]
+  local grantRecord = server.ownGrants and server.ownGrants[peer.playerId]
+  if peer.watch or not (record or walRecord or boonRecord or grantRecord) then
+    return baseEncoded
+  end
+  peer.cfgSent, peer.walSent = peer.cfgSent or {}, peer.walSent or {}
+  local own = SeatConfig.ownField(record, peer.playerId, peer.cfgSent, server.clock())
+    or { s = peer.playerId, v = 1 }
+  own.wal = SeatWallet.ownField(walRecord, peer.walSent, server.clock())
+  if boonRecord then own.boon = boonRecord end
+  if grantRecord then own.gr = grantRecord end
+  local out = Codec.appendObjectField(baseEncoded, "own", own)
+  if not out then return nil end
+  if own.cfg and #out > Codec.MAX_BYTES then
+    own.cfg, peer.cfgSent.v = nil, nil
+    server.cfgTooLarge = (server.cfgTooLarge or 0) + 1
+    out = Codec.appendObjectField(baseEncoded, "own", own)
+  end
+  if own.wal and own.wal.r and #out > Codec.MAX_BYTES then
+    own.wal.r, peer.walSent.v = nil, nil
+    server.walTooLarge = (server.walTooLarge or 0) + 1
+    out = Codec.appendObjectField(baseEncoded, "own", own)
+  end
+  if own.boon and #out > Codec.MAX_BYTES then
+    own.boon = nil
+    server.boonTooLarge = (server.boonTooLarge or 0) + 1
+    out = Codec.appendObjectField(baseEncoded, "own", own)
+  end
+  return out
+end
+
 function Server:sendView(peer, view, now)
   if not view or peer.view ~= Messages.VIEW then return end
   now = now or (self.clock and self.clock())
-  for index, part in ipairs(view.snap) do sendMsg(self, peer, index == 1 and ownPart(self, peer, part) or part, now) end
-  for _, part in ipairs(view.events) do sendMsg(self, peer, part, now) end
+  local canEncoded = type(peer.stream.sendEncoded) == "function"
+  for index, part in ipairs(view.snap) do
+    local baseEnc = view.snapEncoded and view.snapEncoded[index]
+    local enc = canEncoded and baseEnc and (index == 1 and ownPartEncoded(self, peer, part, baseEnc) or baseEnc) or nil
+    if enc then
+      sendEncodedMsg(self, peer, part.t, enc, part.tick, now)
+    else
+      sendMsg(self, peer, index == 1 and ownPart(self, peer, part) or part, now)
+    end
+  end
+  for index, part in ipairs(view.events) do
+    local enc = view.eventEncoded and view.eventEncoded[index]
+    if canEncoded and enc then
+      sendEncodedMsg(self, peer, part.t, enc, part.tick, now)
+    else
+      sendMsg(self, peer, part, now)
+    end
+  end
 end
 
 -- The Crossroads state stream (D068/D074, hack/hub_mode.lua): every step a

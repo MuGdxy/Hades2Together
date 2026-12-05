@@ -32,6 +32,12 @@ function Play.new(socket, config, report, steamOpts)
   -- the own seat's prediction (client/own_seat.lua).
   steamOpts = type(steamOpts) == "table" and steamOpts or {}
   local view = View.new()
+  -- Loopback TCP has < 1ms RTT and near-zero jitter: 1.25 periods (~41ms @ 30Hz)
+  -- avoids starvation while cutting ~60ms of artificial localhost render lag.
+  local addr = config and config.serverAddress or "127.0.0.1"
+  if (not config or config.transport ~= "steam") and (addr == "127.0.0.1" or addr == "localhost" or addr == "::1") then
+    view.delayPeriods = 1.25
+  end
   local rxCfg = config and config.partyVoiceRxPath or nil
   local txCfg = config and config.partyVoiceTxPath or nil
   local partyVoice = PartyVoiceRelay.new({ rxPath = rxCfg, txPath = txCfg })
@@ -124,6 +130,27 @@ function Play:resolvedName()
     return self.steamLobby:identityName(fallback)
   end
   return fallback
+end
+
+-- Per-draw-frame low-latency socket drain (called on frames between fixed-step
+-- input sends so arriving snap2/ev2 are presented immediately without waiting
+-- up to 33ms for the next input step).
+function Play:pollIncoming()
+  if not self.client or not self.client.playerId then return end
+  local items, failure = self.client:poll()
+  for _, item in ipairs(items or {}) do
+    if item.kind == "error" then self.reason = item.msg.reason end
+  end
+  if failure then
+    local now = self.socket and self.socket.gettime and self.socket.gettime() or os.clock()
+    self:syncLivePause(false)
+    if self.client then self.client:close() end
+    self.client, self.seat = nil, nil
+    self.sentButtons = nil
+    self.connection, self.retryAt, self.sentSeq = "retrying", now + 1, 0
+    if self.left then self.connection, self.retryAt = "left", math.huge end
+    if failure ~= "closed" or not self.reason then self.reason = failure end
+  end
 end
 
 function Play:step(game, menuOpen)

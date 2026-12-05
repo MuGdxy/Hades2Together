@@ -59,6 +59,19 @@ local function finite(value)
   return type(value) == "number" and value == value and value > -math.huge and value < math.huge
 end
 
+-- Quantize world coordinates/angles to exact binary 0.5 px/deg (qHalf) and
+-- velocities / static object coordinates to exact integers (qInt) so IEEE-754
+-- encoding emits short 4-6 byte numbers instead of 18-byte repeating fractions.
+local function qHalf(v)
+  if type(v) ~= "number" or v ~= v or v == math.huge or v == -math.huge then return nil end
+  return math.floor(v * 2 + 0.5) * 0.5
+end
+
+local function qInt(v)
+  if type(v) ~= "number" or v ~= v or v == math.huge or v == -math.huge then return nil end
+  return math.floor(v + 0.5)
+end
+
 local function stockId(value)
   return finite(value) and value > 0 and value % 1 == 0 and value <= 9007199254740991
 end
@@ -884,7 +897,7 @@ local function velocity(s, e, id, time)
     e.vx, e.vy = 0, 0
   elseif last and time > last.time and e.x and e.y then
     local dt = time - last.time
-    e.vx, e.vy = (e.x - last.x) / dt, (e.y - last.y) / dt
+    e.vx, e.vy = qInt((e.x - last.x) / dt), qInt((e.y - last.y) / dt)
   end
   if e.x and e.y then s.next[id] = { x = e.x, y = e.y, time = time } end
 end
@@ -892,7 +905,7 @@ end
 local function actorEntity(s, actor, class, time)
   local name = resourceName(actor.kind)
   local e = { k = WorldView.key(s, actor.id, name), id = actor.id, c = class, n = name,
-    x = actor.x, y = actor.y, a = actor.facing, hp = actor.hp, mhp = actor.maxHp, al = actor.alive }
+    x = qHalf(actor.x), y = qHalf(actor.y), a = qHalf(actor.facing), hp = actor.hp, mhp = actor.maxHp, al = actor.alive }
   if class == "hero" and Messages.validTick(actor.playerId) and actor.playerId >= 1 then e.s = actor.playerId end
   local tp = s.teleports and s.teleports[actor.id]
   if tp and tp > 0 then e.tp = tp end
@@ -952,7 +965,7 @@ local function projectileEntities(s, g, time, add)
         local radians = math.rad(p.a)
         lx, ly = p.x0 + math.cos(radians) * distance, p.y0 - math.sin(radians) * distance
       end
-      add({ k = p.k, c = "proj", n = p.n, o = p.o, x = lx, y = ly, a = p.a,
+      add({ k = p.k, c = "proj", n = p.n, o = p.o, x = qHalf(lx), y = qHalf(ly), a = qHalf(p.a),
         spd = p.spd, rng = p.rng, sc = p.sc, br = p.br, sm = p.sm, ft = p.ft, tgt = p.tgt, t0 = p.t0 })
     end
   end
@@ -1008,8 +1021,8 @@ local function readFxAnchors(s, g, time, seen, add)
           id = id,
           c = "fx",
           n = anchor.n or "BlankObstacle",
-          x = x, y = y,
-          a = finite(a) and a or nil,
+          x = qHalf(x), y = qHalf(y),
+          a = finite(a) and qHalf(a) or nil,
           clip = anchor.clip,
           sr = anchor.sr,
           sp = anchor.sp,
@@ -1056,7 +1069,7 @@ local function readObjects(s, g, add)
     if not exists(id) then return end
     local name = resourceName(value.Name) or resourceName(call(g, "GetName", { Id = id }))
     local x, y = location(g, id)
-    add({ k = WorldView.key(s, id, name), id = id, c = "obj", n = name, sub = sub, st = st, x = x, y = y,
+    add({ k = WorldView.key(s, id, name), id = id, c = "obj", n = name, sub = sub, st = st, x = qInt(x), y = qInt(y),
       tp = s.teleports and s.teleports[id] or nil }, id)
     return true
   end
@@ -1384,25 +1397,33 @@ end
 local function fits(msg, limit)
   local items = msg.t == "snap2" and msg.ents or msg.list
   local most = msg.t == "snap2" and Messages.VIEW_LIMITS.ents or Messages.VIEW_LIMITS.events
-  return #items <= most and #Codec.encode(msg) <= limit
+  if #items > most then return false end
+  local encoded = Codec.encode(msg)
+  if #encoded <= limit then return true, encoded end
+  return false
 end
 
 -- Split a message by its array field until each part encodes within limit
 -- and holds at most Messages.VIEW_LIMITS items.
 -- A snap2 part carries part/parts; every part repeats tick, time, room, ack and hud.
+-- Returns (parts, encodedParts) so callers can send pre-encoded bytes without
+-- re-running Codec.encode on the same payload.
 function WorldView.split(msg, limit)
   limit = limit or (msg.t == "ev2" and WorldView.EVENT_LIMIT or WorldView.FRAME_LIMIT)
-  if fits(msg, limit) then return { msg } end
+  local ok, encoded = fits(msg, limit)
+  if ok then return { msg }, { encoded } end
   local field = msg.t == "snap2" and "ents" or "list"
   local items = msg[field]
-  local chunks, pending = {}, { { first = 1, last = #items } }
+  local chunks, encodedChunks, pending = {}, {}, { { first = 1, last = #items } }
   while #pending > 0 do
     local span = table.remove(pending, 1)
     local part = {}
     for key, value in pairs(msg) do part[key] = value end
     part[field] = { table.unpack(items, span.first, span.last) }
-    if fits(part, limit) then
+    local partOk, partEnc = fits(part, limit)
+    if partOk then
       chunks[#chunks + 1] = part
+      encodedChunks[#encodedChunks + 1] = partEnc
     elseif span.last > span.first then
       local middle = math.floor((span.first + span.last) / 2)
       table.insert(pending, 1, { first = middle + 1, last = span.last })
@@ -1410,9 +1431,12 @@ function WorldView.split(msg, limit)
     end -- A single item over the limit is dropped.
   end
   if msg.t == "snap2" then
-    for index, part in ipairs(chunks) do part.part, part.parts = index, #chunks end
+    for index, part in ipairs(chunks) do
+      part.part, part.parts = index, #chunks
+      encodedChunks[index] = Codec.encode(part)
+    end
   end
-  return chunks
+  return chunks, encodedChunks
 end
 
 function WorldView.speechLine(s)

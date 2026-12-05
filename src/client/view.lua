@@ -108,6 +108,7 @@ end
 local function clearBuffer(view)
   view.snaps, view.events, view.offset, view.lastTime, view.alignedInst = {}, {}, nil, nil, nil
   view.arrivals, view.rate, view.partial, view.lastRender = nil, nil, nil, nil
+  view._period, view._periodSnaps, view._ownHpTick = nil, nil, nil
 end
 
 -- Drops the buffered stream (a reconnect: a new stream, so the order marks,
@@ -237,6 +238,7 @@ function View.snapshot(view, msg, now)
   snaps[#snaps + 1] = index(msg)
   view.newestAt = now -- D039: the exit prompt counts down from this arrival.
   if #snaps > View.KEEP then table.remove(snaps, 1) end
+  view._period = nil
   view.received = view.received + 1
   -- Clock: the last OFFSET_WINDOW arrivals give the rate of authority time
   -- per local second (game time can run faster or slower than the wall) and
@@ -269,13 +271,21 @@ function View.events(view, msg)
   return true
 end
 
--- Median spacing of the buffered snapshots.
+-- Median spacing of the buffered snapshots (cached per snapshot arrival).
 function View.period(view)
-  local snaps, gaps = view.snaps, {}
+  local snaps = view.snaps
+  if view._period ~= nil and view._periodSnaps == snaps and view._periodCount == #snaps then
+    return view._period
+  end
+  local gaps = {}
   for i = 2, #snaps do gaps[#gaps + 1] = snaps[i].time - snaps[i - 1].time end
-  if #gaps == 0 then return View.DEFAULT_PERIOD end
-  table.sort(gaps)
-  return gaps[math.floor((#gaps + 1) / 2)]
+  local p = #gaps == 0 and View.DEFAULT_PERIOD or nil
+  if not p then
+    table.sort(gaps)
+    p = gaps[math.floor((#gaps + 1) / 2)]
+  end
+  view._period, view._periodSnaps, view._periodCount = p, snaps, #snaps
+  return p
 end
 
 -- Never past the newest snapshot: without data the view holds, it does not guess.
@@ -294,7 +304,8 @@ end
 
 function View.renderTime(view, now)
   if not view.offset or not view.arrivals then return nil end
-  local t = View.authorityNow(view, now) - View.DELAY_PERIODS * View.period(view)
+  local delayPeriods = (type(view.delayPeriods) == "number" and view.delayPeriods > 0) and view.delayPeriods or View.DELAY_PERIODS
+  local t = View.authorityNow(view, now) - delayPeriods * View.period(view)
   local newest = view.snaps[#view.snaps]
   if newest and t > newest.time then
     view.starved = (view.starved or 0) + 1
@@ -819,21 +830,24 @@ update = function(view, g, now, seat, heroId, localRoom)
   if Puppet.room(puppets, g, a.room.inst) then view.pendingClip, view.alignedInst, view.snapProj = nil, nil, nil end
   View.align(view, g, newest, seat, heroId)
   local ownHud = newest.hud and newest.hud[seat]
-  -- D104a: drive view.ownHits (own_seat knockback snap window) directly from
+  -- D104a: drive view.ownHits (own_seat knockback telemetry) directly from
   -- snap2 hud[seat].hp drops in the current room instance (ev2 k="dmg" retired).
-  -- Scan every unseen snapshot in tick order so intermediate drops are never missed.
-  for _, snap in ipairs(view.snaps) do
-    if snap.room and snap.room.inst == newest.room.inst then
-      local h = snap.hud and snap.hud[seat]
-      if type(h) == "table" and finite(h.hp) then
-        local prev = view.ownHp
-        if not prev or prev.inst ~= snap.room.inst then
-          view.ownHp = { inst = snap.room.inst, hp = h.hp, tick = snap.tick }
-        elseif snap.tick > prev.tick then
-          if prev.hp > 0 and h.hp < prev.hp then
-            view.ownHits = (view.ownHits or 0) + 1
+  -- Scan only when a newer snapshot arrived instead of looping all 40 snaps every draw frame.
+  if view._ownHpTick ~= newest.tick then
+    view._ownHpTick = newest.tick
+    for _, snap in ipairs(view.snaps) do
+      if snap.room and snap.room.inst == newest.room.inst then
+        local h = snap.hud and snap.hud[seat]
+        if type(h) == "table" and finite(h.hp) then
+          local prev = view.ownHp
+          if not prev or prev.inst ~= snap.room.inst then
+            view.ownHp = { inst = snap.room.inst, hp = h.hp, tick = snap.tick }
+          elseif snap.tick > prev.tick then
+            if prev.hp > 0 and h.hp < prev.hp then
+              view.ownHits = (view.ownHits or 0) + 1
+            end
+            view.ownHp = { inst = snap.room.inst, hp = h.hp, tick = snap.tick }
           end
-          view.ownHp = { inst = snap.room.inst, hp = h.hp, tick = snap.tick }
         end
       end
     end
@@ -873,7 +887,7 @@ update = function(view, g, now, seat, heroId, localRoom)
       end
     end
     if not own and Puppet.drawable(ent) then
-      local p = Puppet.ensure(puppets, g, ent, heroId, renderTime)
+      local p = Puppet.ensure(puppets, g, ent, heroId, renderTime, a.tick)
       if p then
         local entTp = type(ent.tp) == "number" and ent.tp or 0
         if p.tp == nil then
@@ -907,7 +921,7 @@ update = function(view, g, now, seat, heroId, localRoom)
   end
   Puppet.sweep(puppets, g)
   Appearance.sweep(view.appearance, g)
-  Puppet.sweepTempAnchors(puppets, g, renderTime)
+  Puppet.sweepTempAnchors(puppets, g, renderTime, a.tick)
   -- The story scenes (M0 G12/G13): this window's own hero and the credits' scroll.
   StoryView.update(view.story, g, a.room, seat, heroId)
   view.lastNow = now

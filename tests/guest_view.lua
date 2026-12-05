@@ -701,5 +701,42 @@ test("Bug 1: exitDoor and room interactables (loot/pickup/fountain) attach UseTe
   eq(g.attached[600001].UseText, nil, "used fountain clears UseText")
 end)
 
+test("Puppet.ensure caches IdExists per snapshot tick and Puppet.place skips GetLocation while moving", function()
+  local g = world()
+  local idExistsCalls, getLocCalls = 0, 0
+  local origIdExists, origGetLoc = g.IdExists, g.GetLocation
+  g.IdExists = function(a) idExistsCalls = idExistsCalls + 1; return origIdExists(a) end
+  g.GetLocation = function(a) getLocCalls = getLocCalls + 1; return origGetLoc(a) end
+
+  local state = Puppet.new()
+  local e = { k = "1:10", c = "unit", n = "Screamer", x = 100, y = 100, a = 0, al = true }
+  local p = Puppet.ensure(state, g, e, 40000, 1.0, 10)
+  Puppet.place(state, g, p, 100, 100, 0)
+  idExistsCalls, getLocCalls = 0, 0
+
+  -- Same tick (240 FPS intermediate draw frame): IdExists skipped, moving unit skips drifted GetLocation
+  Puppet.ensure(state, g, e, 40000, 1.0, 10)
+  Puppet.place(state, g, p, 105, 100, 10)
+  eq(idExistsCalls, 0, "IdExists skipped within same snapshot tick")
+  eq(getLocCalls, 0, "drifted GetLocation skipped when moving and turning")
+
+  -- New tick: IdExists re-verified once; stationary unit still checks drifted GetLocation
+  Puppet.ensure(state, g, e, 40000, 1.033, 11)
+  eq(idExistsCalls, 1, "IdExists verified once on new snapshot tick")
+  Puppet.place(state, g, p, 105, 100, 10)
+  eq(getLocCalls, 1, "stationary unit checks drifted GetLocation")
+end)
+
+test("View.renderTime honors per-view delayPeriods override (loopback low-latency buffer)", function()
+  local view = View.new()
+  view.delayPeriods = 1.25
+  View.snapshot(view, snap(1, 1.000, 1, { own(100, 100) }), 10.000)
+  View.snapshot(view, snap(2, 1.033, 1, { own(110, 100) }), 10.033)
+  View.snapshot(view, snap(3, 1.066, 1, { own(120, 100) }), 10.066)
+  local rt = View.renderTime(view, 10.066)
+  local expected = 1.066 - 1.25 * 0.033
+  eq(math.abs(rt - expected) < 0.001, true, ("loopback renderTime=%.4f expected=%.4f"):format(rt, expected))
+end)
+
 print(("%d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

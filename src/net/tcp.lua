@@ -56,6 +56,11 @@ function Tcp.attach(socket, clock)
     socket:close()
     return nil, err
   end
+  -- Disable Nagle's algorithm so multi-frame combat ticks (snap2 + ev2) never
+  -- stall behind Windows' 200ms Delayed ACK on localhost or LAN/WAN TCP.
+  if type(socket.setoption) == "function" then
+    pcall(socket.setoption, socket, "tcp-nodelay", true)
+  end
   local stream = fresh(socket)
   stream.clock = clock
   return stream
@@ -154,6 +159,31 @@ local function supersede(self, kind, tick)
   end
 end
 
+-- Queues a pre-encoded payload (already Codec.encode'd) to avoid re-encoding
+-- identical broadcast frames (ev2, shared snap2 parts) once per peer.
+function Stream:sendEncoded(kind, bytes, tick)
+  if self.closed then
+    return nil, self.closed
+  end
+  if type(bytes) ~= "string" then
+    return nil, "invalid encoded payload"
+  end
+  if #bytes > Codec.MAX_BYTES then
+    return nil, "message byte limit"
+  end
+  local latest = Tcp.LATEST[kind] and type(tick) == "number"
+  if latest then supersede(self, kind, tick) end
+  local frameBytes = 4 + #bytes
+  if self:pending() + frameBytes > Tcp.MAX_PENDING then
+    return nil, "send backlog full"
+  end
+  local queue = self.queue
+  queue[#queue + 1] = { bytes = header(#bytes) .. bytes, kind = latest and kind or nil, tick = latest and tick or nil }
+  self.queued = self.queued + frameBytes
+  if self:pending() > self.peak then self.peak = self:pending() end
+  return true, frameBytes
+end
+
 function Stream:send(kind, msg)
   if self.closed then
     return nil, self.closed
@@ -162,38 +192,57 @@ function Stream:send(kind, msg)
     return nil, "invalid message kind"
   end
   local bytes = Codec.encode(msg)
-  if #bytes > Codec.MAX_BYTES then
-    return nil, "message byte limit"
-  end
-  local latest = Tcp.LATEST[kind] and type(msg.tick) == "number"
-  if latest then supersede(self, kind, msg.tick) end
-  if self:pending() + 4 + #bytes > Tcp.MAX_PENDING then
-    return nil, "send backlog full"
-  end
-  local queue = self.queue
-  local frameBytes = 4 + #bytes
-  queue[#queue + 1] = { bytes = header(#bytes) .. bytes, kind = latest and kind or nil, tick = latest and msg.tick or nil }
-  self.queued = self.queued + frameBytes
-  if self:pending() > self.peak then self.peak = self:pending() end
-  return true, frameBytes
+  return self:sendEncoded(kind, bytes, msg.tick)
 end
 
 -- Hands queued frames to the socket in order until it would block.
+-- Coalesces consecutive queued frames into one write buffer (up to 64KB) so
+-- snap2 + ev2 flush in a single TCP write instead of multiple small syscalls.
+local FLUSH_CHUNK_LIMIT = 64 * 1024
 function Stream:flush()
   if self.closed then return end
   local queue = self.queue
   while queue[self.head] do
-    local frame = queue[self.head]
-    local data = self.offset > 0 and frame.bytes:sub(self.offset + 1) or frame.bytes
+    local head = self.head
+    local first = queue[head]
+    local data, total
+    if not queue[head + 1] then
+      data = self.offset > 0 and first.bytes:sub(self.offset + 1) or first.bytes
+      total = #data
+    else
+      local parts = {}
+      local firstSlice = self.offset > 0 and first.bytes:sub(self.offset + 1) or first.bytes
+      parts[1] = firstSlice
+      total = #firstSlice
+      local idx = head + 1
+      while queue[idx] and total + #queue[idx].bytes <= FLUSH_CHUNK_LIMIT do
+        local b = queue[idx].bytes
+        parts[#parts + 1] = b
+        total = total + #b
+        idx = idx + 1
+      end
+      data = #parts == 1 and parts[1] or table.concat(parts)
+    end
     local sent, err, partial = self.socket:send(data)
     local count = sent or partial or 0
-    self.sentBytes = self.sentBytes + count
-    if count >= #data then
-      self.queued = self.queued - #frame.bytes
-      queue[self.head] = nil
-      self.head, self.offset = self.head + 1, 0
-    else
-      self.offset = self.offset + count
+    if count > 0 then
+      self.sentBytes = self.sentBytes + count
+      local remaining = count
+      while remaining > 0 and queue[self.head] do
+        local f = queue[self.head]
+        local avail = #f.bytes - self.offset
+        if remaining >= avail then
+          remaining = remaining - avail
+          self.queued = self.queued - #f.bytes
+          queue[self.head] = nil
+          self.head, self.offset = self.head + 1, 0
+        else
+          self.offset = self.offset + remaining
+          remaining = 0
+        end
+      end
+    end
+    if count < total then
       if not sent and err ~= "timeout" then self:close(err) end
       return
     end

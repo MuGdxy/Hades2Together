@@ -207,10 +207,12 @@ local function spawnTempFxAnchor(state, g, x, y, group, time)
   return id
 end
 
-function Puppet.sweepTempAnchors(state, g, time)
+function Puppet.sweepTempAnchors(state, g, time, tick)
   if type(time) == "number" then state.lastUpdateTime = time end
   local list = state.tempFxAnchors
   if not list or #list == 0 then return end
+  if tick ~= nil and state._lastSweepTick == tick then return end
+  state._lastSweepTick = tick
   local keep = {}
   for _, rec in ipairs(list) do
     local expired = type(time) == "number" and (time - rec.born) > Puppet.TEMP_FX_TTL
@@ -744,7 +746,7 @@ function Puppet.room(state, g, inst)
 end
 
 -- Returns the puppet of an entity, creating it when missing or lost.
-function Puppet.ensure(state, g, ent, anchor, time)
+function Puppet.ensure(state, g, ent, anchor, time, tick)
   if ent.c == "proj" and state.endedProj and state.endedProj[ent.k] then return nil end
   local p = state.byKey[ent.k]
   if p and p.nativeProj then
@@ -770,13 +772,19 @@ function Puppet.ensure(state, g, ent, anchor, time)
       p = nil
     end
   end
-  if p and (p.c ~= ent.c or p.n ~= ent.n or not present(g, p.id)) then
-    destroy(state, g, p)
-    p = nil
+  if p then
+    local needCheck = (tick == nil or p.checkedTick ~= tick)
+    if p.c ~= ent.c or p.n ~= ent.n or (needCheck and not present(g, p.id)) then
+      destroy(state, g, p)
+      p = nil
+    elseif needCheck then
+      p.checkedTick = tick
+    end
   end
   if not p then
     p = create(state, g, ent, anchor, time)
     if not p then return nil end
+    p.checkedTick = tick
     state.byKey[ent.k] = p
   end
   p.seen = true
@@ -802,8 +810,11 @@ end
 -- attack, a turn in a clip). Units are therefore compared with the engine.
 local function drifted(g, p, x, y, angle)
   if p.c ~= "unit" or not p.x then return false, false end
-  local gx, gy = Puppet.location(g, p)
-  local moved = gx ~= nil and x ~= nil and (math.abs(gx - x) > 0.5 or math.abs(gy - y) > 0.5)
+  local moved = false
+  if x ~= nil and y ~= nil then
+    local gx, gy = Puppet.location(g, p)
+    moved = gx ~= nil and (math.abs(gx - x) > 0.5 or math.abs(gy - y) > 0.5)
+  end
   local turned = false
   if angle and type(g.GetAngle) == "function" then
     local ok, ga = pcall(g.GetAngle, { Id = p.id })
@@ -858,14 +869,20 @@ function Puppet.place(state, g, p, x, y, angle, stepped)
   -- D099: attached fx anchors (e.g. NPC ChatBubbleId) follow their host via
   -- native engine Attach once bound; skip overriding their position with Teleport.
   if p.c == "fx" and p.attachedTo and present(g, p.attachedTo) then return end
-  local moved, turned = drifted(g, p, x, y, angle)
-  if moved then p.x = nil; state.corrections = (state.corrections or 0) + 1 end
-  if turned then p.a = nil end
-  if x and y and (not p.x or math.abs(p.x - x) > 0.01 or math.abs(p.y - y) > 0.01) then
+  local needMove = x ~= nil and y ~= nil and (not p.x or math.abs(p.x - x) > 0.01 or math.abs(p.y - y) > 0.01)
+  local needTurn = angle ~= nil and (not p.a or angleDifference(p.a, angle) > 0.01)
+  -- Only query engine GetLocation/GetAngle for root-motion drift when the
+  -- puppet would otherwise skip Teleport or SetGoalAngle (stationary unit).
+  if p.c == "unit" and p.x and (not needMove or not needTurn) then
+    local moved, turned = drifted(g, p, not needMove and x or nil, not needMove and y or nil, not needTurn and angle or nil)
+    if moved then needMove = true; p.x = nil; state.corrections = (state.corrections or 0) + 1 end
+    if turned then needTurn = true; p.a = nil end
+  end
+  if needMove then
     g.Teleport({ Id = p.id, OffsetX = x, OffsetY = y })
     p.x, p.y = x, y
   end
-  if angle and (not p.a or angleDifference(p.a, angle) > 0.01) then
+  if needTurn then
     if p.c == "unit" then
       -- A unit turns toward its goal angle; SetAngle alone is overridden.
       g.SetGoalAngle({ Id = p.id, Angle = angle, CompleteAngle = true })
@@ -1275,9 +1292,18 @@ function Puppet.doorLines(state, lines)
 end
 
 function Puppet.objectState(state, g, p, st)
-  if st ~= nil then Puppet.exitDoor(state, g, p, st) end
+  if st == nil then
+    if not p._promptChecked then
+      p._promptChecked = true
+      Puppet.interactPrompt(state, g, p, nil)
+    end
+    return
+  end
+  if st == p.st and p._stateSynced then return end
+  p._stateSynced = true
+  Puppet.exitDoor(state, g, p, st)
   Puppet.interactPrompt(state, g, p, st)
-  if st == nil or st == p.st then return end
+  if st == p.st then return end
   local previous = p.st
   p.st = st
   p.stateChanges = (p.stateChanges or 0) + (previous ~= nil and 1 or 0)

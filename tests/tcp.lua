@@ -125,4 +125,43 @@ return function(test, eq)
       eq(type(err), "string")
     end
   end)
+
+  test("TCP enables tcp-nodelay, coalesces multi-frame flushes and supports sendEncoded", function()
+    local sender, receiver = stub(), stub()
+    sender.opts, sender.sendCalls = {}, 0
+    function sender:setoption(opt, val) self.opts[opt] = val; return true end
+    local origSend = sender.send
+    function sender:send(data)
+      self.sendCalls = self.sendCalls + 1
+      return origSend(self, data)
+    end
+    local tx, rx = assert(Tcp.attach(sender)), assert(Tcp.attach(receiver))
+    eq(sender.opts["tcp-nodelay"], true, "Tcp.attach enables tcp-nodelay")
+    assert(tx:send("hello", Messages.hello("One")))
+    assert(tx:sendEncoded("hello", Codec.encode(Messages.hello("Two"))))
+    assert(tx:send("hello", Messages.hello("Three")))
+    tx:flush()
+    eq(sender.sendCalls, 1, "3 queued frames coalesced into 1 socket:send syscall")
+    receiver.incoming = sender.sent
+    local frames = rx:drain()
+    eq(#frames, 3)
+    eq(frames[1].msg.name, "One")
+    eq(frames[2].msg.name, "Two")
+    eq(frames[3].msg.name, "Three")
+  end)
+
+  test("Codec.appendObjectField appends a field without re-encoding the base object", function()
+    local base = { t = "snap2", tick = 42, room = "F_Combat10" }
+    local encoded = Codec.encode(base)
+    local withOwn = Codec.appendObjectField(encoded, "own", { s = 2, v = 5 })
+    eq(type(withOwn), "string")
+    local decoded, err = Codec.decode(withOwn)
+    eq(err, nil)
+    eq(decoded.t, "snap2")
+    eq(decoded.tick, 42)
+    eq(decoded.room, "F_Combat10")
+    eq(decoded.own.s, 2)
+    eq(decoded.own.v, 5)
+    eq(Codec.appendObjectField(Codec.encode({ 1, 2, 3 }), "own", 1), nil, "rejects array")
+  end)
 end
