@@ -1189,19 +1189,27 @@ test("presence: the authority relays the other seats' newest positions, only whe
   local m1 = game:HubPeersFor(1)
   eq(#m1.peers, 0, "seat 1 does not get itself")
   eq(game:HubPeersFor(2), nil, "nothing new")
-  game:HubPosition(1, Messages.hubPos("Hub_PreRun", 5, 6, 0, "talk"), 2)
+  game:HubPosition(1, Messages.hubPos("Hub_PreRun", 5, 6, 0, "talk", nil, "WeaponAxe"), 2)
   m2 = assert(game:HubPeersFor(2), "a change is sent")
   eq(m2.peers[1].map, "Hub_PreRun", "the new map")
   eq(m2.peers[1].busy, "talk", "busy")
+  eq(m2.peers[1].wpn, "WeaponAxe", "weapon relayed in hubPeers")
+  assert(Messages.validHubPeers(m2), "valid hubPeers with wpn")
   Session.release(game.session, 1, "closed", 3)
   local m3 = assert(game:HubPeersFor(2), "a seat going offline is a change, nothing moved")
   eq(#m3.peers, 0, "an offline seat is not relayed")
   assert(not Messages.validHubPos(Messages.hubPos("Hub_Main", 0 / 0, 1, 0)), "NaN refused")
+  assert(not Messages.validHubPos(Messages.hubPos("Hub_Main", 1, 1, 0, nil, nil, "bad wpn")), "invalid wpn refused")
 end)
 
 test("presence: a local guest sends its position when it changes and draws only the peers on its map", function()
   local things, nextId = {}, 7000
-  local g = { CurrentHubRoom = { Name = "Hub_Main" }, CurrentRun = { Hero = { ObjectId = 40000 } }, SessionState = { MapLoads = 3 } }
+  local g = {
+    CurrentHubRoom = { Name = "Hub_Main" },
+    WeaponSets = { HeroPrimaryWeapons = { "WeaponStaffSwing", "WeaponDagger", "WeaponAxe" } },
+    CurrentRun = { Hero = { ObjectId = 40000, Weapons = { WeaponStaffSwing = true } } },
+    SessionState = { MapLoads = 3 },
+  }
   things[40000] = { x = 10, y = 20, a = 0 }
   g.GetLocation = function(args) local t = things[args.Id]; return t and { X = t.x, Y = t.y } end
   g.GetAngle = function(args) return things[args.Id] and things[args.Id].a or 0 end
@@ -1221,12 +1229,19 @@ test("presence: a local guest sends its position when it changes and draws only 
   eq(#sent, 1, "first position sent")
   assert(Messages.validHubPos(sent[1]), "valid")
   eq(sent[1].map, "Hub_Main", "map")
+  eq(sent[1].wpn, "WeaponStaffSwing", "initial weapon sent")
   st.nextPos = 0
   HubLocal.presence(st, g)
   eq(#sent, 1, "unchanged: not sent again")
   things[40000].x = 50
   HubLocal.presence(st, g)
   eq(#sent, 2, "moved: sent")
+  -- Weapon swap in Crossroads triggers hubPos update with new wpn
+  g.CurrentRun.Hero.Weapons = { WeaponAxe = true }
+  st.nextPos = 0
+  HubLocal.presence(st, g)
+  eq(#sent, 3, "weapon swap triggers hubPos")
+  eq(sent[3].wpn, "WeaponAxe", "new weapon in hubPos")
   st.peers = { { s = 1, map = "Hub_Main", x = 300, y = 400, a = 45, name = "Guest1" },
     { s = 3, map = "Hub_PreRun", x = 1, y = 1, a = 0, name = "Guest3" }, { s = 2, map = "Hub_Main", x = 0, y = 0, a = 0 } }
   HubLocal.presence(st, g)
@@ -1244,7 +1259,7 @@ test("presence: a local guest sends its position when it changes and draws only 
   eq(st.puppets.byKey["peer:1"], nil, "its puppet removed")
   local lines = {}
   HubLocal.lines(st, g, lines)
-  assert(lineOf(lines, "hubPeers"):match("^hubPeers sent=2 "), lineOf(lines, "hubPeers"))
+  assert(lineOf(lines, "hubPeers"):match("^hubPeers sent=3 "), lineOf(lines, "hubPeers"))
 end)
 
 -- ---- guest gate: local policy -------------------------------------------------------

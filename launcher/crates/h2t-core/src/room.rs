@@ -2608,9 +2608,27 @@ impl RunningSession {
         }
         fs::create_dir_all(&self.logs_dir)?;
 
+        let mut ai_client_pid: Option<u32> = None;
+        for mp in &mut self.children {
+            if mp.record.role == "ai_client" && mp.record.alive {
+                match mp.child.try_wait() {
+                    Ok(Some(status)) => {
+                        mp.record.alive = false;
+                        mp.record.exit_code = status.code();
+                    }
+                    Ok(None) => {
+                        ai_client_pid = Some(mp.record.pid);
+                    }
+                    Err(_) => {
+                        mp.record.alive = false;
+                    }
+                }
+            }
+        }
+
         let mut spawned: Vec<ManagedProcess> = Vec::with_capacity(specs.len());
         for (idx, spec) in specs.iter().enumerate() {
-            match spawn_single_process(spec, &self.logs_dir) {
+            match spawn_spec_with_ai_pid(spec, &self.logs_dir, &mut ai_client_pid) {
                 Ok(mp) => spawned.push(mp),
                 Err(err) => {
                     // Roll back only processes started in this append call; leave existing authority intact.
@@ -2635,6 +2653,55 @@ impl RunningSession {
     pub fn records(&self) -> Vec<SpawnedProcessRecord> {
         self.children.iter().map(|c| c.record.clone()).collect()
     }
+}
+
+fn write_ai_guest_pid_file(spec: &ProcessLaunchSpec, pid: u32) -> H2tResult<()> {
+    if let Some(raw_dir) = spec
+        .env
+        .get("H2T_AGENT_BRIDGE_DIR")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        let bridge_dir = PathBuf::from(raw_dir);
+        ensure_not_saved_games(&bridge_dir)?;
+        fs::create_dir_all(&bridge_dir)?;
+        fs::write(bridge_dir.join("ai-guest.pid"), pid.to_string())?;
+    }
+    Ok(())
+}
+
+fn spawn_spec_with_ai_pid(
+    spec: &ProcessLaunchSpec,
+    logs_dir: &Path,
+    ai_client_pid: &mut Option<u32>,
+) -> H2tResult<ManagedProcess> {
+    let mut effective_spec;
+    let spec_ref = if spec.role == "agent_runner" && !spec.env.contains_key("H2T_OWN_GAME_PID") {
+        if let Some(pid) = *ai_client_pid {
+            effective_spec = spec.clone();
+            effective_spec
+                .env
+                .insert("H2T_OWN_GAME_PID".to_string(), pid.to_string());
+            &effective_spec
+        } else {
+            spec
+        }
+    } else {
+        spec
+    };
+
+    let mp = spawn_single_process(spec_ref, logs_dir)?;
+    if spec_ref.role == "ai_client" {
+        let pid = mp.record.pid;
+        *ai_client_pid = Some(pid);
+        if let Err(err) = write_ai_guest_pid_file(spec_ref, pid) {
+            let mut child = mp.child;
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+    }
+    Ok(mp)
 }
 
 fn spawn_single_process(spec: &ProcessLaunchSpec, logs_dir: &Path) -> H2tResult<ManagedProcess> {
@@ -2995,9 +3062,10 @@ pub fn spawn_launch_plan_with_delay(
 
     let mut spawned: Vec<ManagedProcess> = Vec::with_capacity(plan.processes.len());
     let total = plan.processes.len();
+    let mut ai_client_pid: Option<u32> = None;
 
     for (idx, spec) in plan.processes.iter().enumerate() {
-        match spawn_single_process(spec, logs_dir) {
+        match spawn_spec_with_ai_pid(spec, logs_dir, &mut ai_client_pid) {
             Ok(mp) => spawned.push(mp),
             Err(err) => {
                 // Roll back any already-spawned processes so we never leak orphans on partial failure.

@@ -309,6 +309,68 @@ local SCHEMA = {
     group = "authority_obs",
     meaning = "Authority O(1) fixed-capacity circular log buffer size / 权威 O(1) 环形缓冲日志容量",
   },
+
+  -- -------------------------------------------------------- Group 5: agent_bridge
+  agentObservePeriodSec = {
+    default = 0.10,
+    min = 0.02,
+    max = 2.0,
+    unit = "s",
+    group = "agent_bridge",
+    meaning = "AgentBridge player-observe.json export interval / AgentBridge 观测快照导出周期",
+  },
+  agentViewportHalfW = {
+    default = 1050,
+    min = 300,
+    max = 3000,
+    integer = true,
+    unit = "px",
+    group = "agent_bridge",
+    meaning = "AgentBridge exported viewport half-width / AgentBridge 导出视口半宽",
+  },
+  agentViewportHalfH = {
+    default = 650,
+    min = 200,
+    max = 2000,
+    integer = true,
+    unit = "px",
+    group = "agent_bridge",
+    meaning = "AgentBridge exported viewport half-height / AgentBridge 导出视口半高",
+  },
+  agentNearInteractableDistPx = {
+    default = 380,
+    min = 60,
+    max = 1500,
+    unit = "px",
+    group = "agent_bridge",
+    meaning = "Radius for matching an ally's nearest interactable object / 判定队友最近可交互对象的半径阈值",
+  },
+  agentAllyMoveSpeedEpsPx = {
+    default = 15,
+    min = 1,
+    max = 200,
+    unit = "px/s",
+    group = "agent_bridge",
+    meaning = "Ally speed deadband above which moving=true is reported / 判定队友正在移动的速度死区阈值",
+  },
+  agentMaxInteractables = {
+    default = 64,
+    min = 8,
+    max = 256,
+    integer = true,
+    unit = "entries",
+    group = "agent_bridge",
+    meaning = "Maximum number of interactables exported in player-observe.json / 导出可交互对象列表上限",
+  },
+  agentMaxAllyTraits = {
+    default = 12,
+    min = 1,
+    max = 32,
+    integer = true,
+    unit = "entries",
+    group = "agent_bridge",
+    meaning = "Maximum number of ally traits synced in snap2 hud.tr / snap2 hud.tr 同步队友祝福/特性上限",
+  },
 }
 
 local function isFinite(v)
@@ -424,6 +486,10 @@ local CONFIG_KEYS = {
     "ownPauseSettleGraceSec", "ownPauseReleaseGraceSec", "ownPauseTurnDeg",
     -- Group 4: authority_obs
     "hubStreamBgBytesPerSec", "hubStreamSyncBurstBytesPerSec", "ringLogCapacity",
+    -- Group 5: agent_bridge
+    "agentObservePeriodSec", "agentViewportHalfW", "agentViewportHalfH",
+    "agentNearInteractableDistPx", "agentAllyMoveSpeedEpsPx",
+    "agentMaxInteractables", "agentMaxAllyTraits",
     "steamEnabled", "steamVirtualPort", "steamLobbyType",
     -- D114/D128: local client partyVoice JSONL relay paths (never under Saved Games).
     "partyVoiceRxPath", "partyVoiceTxPath",
@@ -458,6 +524,10 @@ local CONFIG_KEYS = {
     "ownPauseSettleGraceSec", "ownPauseReleaseGraceSec", "ownPauseTurnDeg",
     -- Group 4: authority_obs
     "hubStreamBgBytesPerSec", "hubStreamSyncBurstBytesPerSec", "ringLogCapacity",
+    -- Group 5: agent_bridge
+    "agentObservePeriodSec", "agentViewportHalfW", "agentViewportHalfH",
+    "agentNearInteractableDistPx", "agentAllyMoveSpeedEpsPx",
+    "agentMaxInteractables", "agentMaxAllyTraits",
   },
 }
 
@@ -612,6 +682,14 @@ local cfg = {
   hubStreamBgBytesPerSec = SCHEMA.hubStreamBgBytesPerSec.default,
   hubStreamSyncBurstBytesPerSec = SCHEMA.hubStreamSyncBurstBytesPerSec.default,
   ringLogCapacity = SCHEMA.ringLogCapacity.default,
+  -- Group 5: agent_bridge
+  agentObservePeriodSec = SCHEMA.agentObservePeriodSec.default,
+  agentViewportHalfW = SCHEMA.agentViewportHalfW.default,
+  agentViewportHalfH = SCHEMA.agentViewportHalfH.default,
+  agentNearInteractableDistPx = SCHEMA.agentNearInteractableDistPx.default,
+  agentAllyMoveSpeedEpsPx = SCHEMA.agentAllyMoveSpeedEpsPx.default,
+  agentMaxInteractables = SCHEMA.agentMaxInteractables.default,
+  agentMaxAllyTraits = SCHEMA.agentMaxAllyTraits.default,
 
   scale = {
     enabled = true,

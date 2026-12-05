@@ -10,6 +10,8 @@
 
 local Aim = import("hack/aim.lua")
 local Actions = import("protocol/actions.lua")
+local okCfg, Config = pcall(import, "config.lua")
+Config = (okCfg and type(Config) == "table") and Config or nil
 local BoonMenu = import("client/boon_menu.lua")
 local CutscenePlay = import("client/cutscene_play.lua")
 local CutsceneView = import("client/cutscene_view.lua")
@@ -17,13 +19,33 @@ local DialogueView = import("client/dialogue_view.lua")
 local ExitPrompt = import("client/exit_prompt.lua")
 local RunClearView = import("client/run_clear_view.lua")
 
+local function schemaDefault(key, fallback)
+  local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
+  if type(spec) == "table" and type(spec.default) == "number" then return spec.default end
+  return fallback
+end
+
+local function resolveCfg(cfgTable, key, override, fallback)
+  if Config and type(Config.resolve) == "function" then
+    local val = Config.resolve(cfgTable, key, override)
+    if type(val) == "number" then return val end
+  end
+  if type(override) == "number" then return override end
+  if type(cfgTable) == "table" and type(cfgTable[key]) == "number" then return cfgTable[key] end
+  return schemaDefault(key, fallback)
+end
+
 local AgentBridge = {
-  OBSERVE_PERIOD = 0.14,          -- ~7 Hz observation export
-  INPUT_PERIOD = 0.04,            -- ~25 Hz input & RPC polling
-  EXTERNAL_IDLE_GRACE_SEC = 8.0,  -- seconds after last external agy activity before modal fallback resumes
+  OBSERVE_PERIOD = schemaDefault("agentObservePeriodSec", 0.10),          -- ~10 Hz observation export
+  INPUT_PERIOD = 0.04,                                                    -- ~25 Hz input & RPC polling
+  EXTERNAL_IDLE_GRACE_SEC = 8.0,                                          -- seconds after last external agy activity before modal fallback resumes
   MAX_EVENTS = 32,
-  VIEWPORT_HALF_W = 1050,
-  VIEWPORT_HALF_H = 650,
+  VIEWPORT_HALF_W = schemaDefault("agentViewportHalfW", 1050),
+  VIEWPORT_HALF_H = schemaDefault("agentViewportHalfH", 650),
+  NEAR_INTERACTABLE_DIST_PX = schemaDefault("agentNearInteractableDistPx", 380),
+  ALLY_MOVE_SPEED_EPS_PX = schemaDefault("agentAllyMoveSpeedEpsPx", 15),
+  MAX_INTERACTABLES = schemaDefault("agentMaxInteractables", 64),
+  MAX_ALLY_TRAITS = schemaDefault("agentMaxAllyTraits", 12),
 }
 AgentBridge.__index = AgentBridge
 
@@ -318,12 +340,20 @@ function AgentBridge.new(opts)
   if not dir then return nil, "disabled" end
   local allowed, why = AgentBridge.pathAllowed(dir)
   if not allowed then return nil, "refused agentBridgeDir " .. tostring(dir) .. ": " .. tostring(why) end
+  local cfgTable = type(opts.config) == "table" and opts.config or Config
   local cleanDir = (dir:gsub("[/\\]+$", ""))
   return setmetatable({
     dir = cleanDir,
-    observePeriod = tonumber(opts.observePeriod) or AgentBridge.OBSERVE_PERIOD,
+    explicitObservePeriod = tonumber(opts.observePeriod),
+    observePeriod = resolveCfg(cfgTable, "agentObservePeriodSec", tonumber(opts.observePeriod), AgentBridge.OBSERVE_PERIOD),
     inputPeriod = tonumber(opts.inputPeriod) or AgentBridge.INPUT_PERIOD,
     idleGraceSec = tonumber(opts.idleGraceSec) or AgentBridge.EXTERNAL_IDLE_GRACE_SEC,
+    viewportHalfW = resolveCfg(cfgTable, "agentViewportHalfW", tonumber(opts.viewportHalfW), AgentBridge.VIEWPORT_HALF_W),
+    viewportHalfH = resolveCfg(cfgTable, "agentViewportHalfH", tonumber(opts.viewportHalfH), AgentBridge.VIEWPORT_HALF_H),
+    nearInteractableDistPx = resolveCfg(cfgTable, "agentNearInteractableDistPx", tonumber(opts.nearInteractableDistPx), AgentBridge.NEAR_INTERACTABLE_DIST_PX),
+    allyMoveSpeedEpsPx = resolveCfg(cfgTable, "agentAllyMoveSpeedEpsPx", tonumber(opts.allyMoveSpeedEpsPx), AgentBridge.ALLY_MOVE_SPEED_EPS_PX),
+    maxInteractables = resolveCfg(cfgTable, "agentMaxInteractables", tonumber(opts.maxInteractables), AgentBridge.MAX_INTERACTABLES),
+    maxAllyTraits = resolveCfg(cfgTable, "agentMaxAllyTraits", tonumber(opts.maxAllyTraits), AgentBridge.MAX_ALLY_TRAITS),
     nextObserveAt = 0,
     nextInputAt = 0,
     lastInputCid = 0,
@@ -339,6 +369,7 @@ function AgentBridge.new(opts)
     releasePending = nil,
     heldButtons = 0,
     thought = nil,
+    allyMotion = {},
     events = { seq = 0, list = {}, prev = {}, init = false },
   }, AgentBridge)
 end
@@ -729,6 +760,315 @@ local function hasReason(list, target)
   return false
 end
 
+local atan2 = math.atan2 or math.atan
+
+local function round1(v)
+  if not isFinite(v) then return nil end
+  local r = math.floor(v * 10 + 0.5) / 10
+  return r == 0 and 0 or r
+end
+
+local function compassDir(vx, vy)
+  local angle = math.deg(atan2(-vy, vx)) % 360
+  if angle < 22.5 or angle >= 337.5 then return "E"
+  elseif angle < 67.5 then return "NE"
+  elseif angle < 112.5 then return "N"
+  elseif angle < 157.5 then return "NW"
+  elseif angle < 202.5 then return "W"
+  elseif angle < 247.5 then return "SW"
+  elseif angle < 292.5 then return "S"
+  else return "SE" end
+end
+
+local function sortedTableIds(tbl)
+  local keys = {}
+  if type(tbl) ~= "table" then return keys end
+  for k, v in pairs(tbl) do
+    if type(v) == "table" and (type(k) == "number" or type(k) == "string") then
+      keys[#keys + 1] = k
+    end
+  end
+  table.sort(keys, function(a, b)
+    local ta, tb = type(a), type(b)
+    if ta ~= tb then return ta == "number" end
+    return a < b
+  end)
+  return keys
+end
+
+local function isDoorFunc(func)
+  return func == "DeathAreaSwitchRoom" or func == "UseEscapeDoor" or func == "UseDreamRunDoor"
+end
+
+local function hasAlertStatus(statusIcon, canTalk)
+  if canTalk then return true end
+  if type(statusIcon) ~= "string" then return false end
+  return statusIcon:find("WantsToTalk", 1, true) ~= nil
+    or statusIcon:find("NewItems", 1, true) ~= nil
+    or statusIcon:find("WantsAffection", 1, true) ~= nil
+end
+
+local function objLocation(g, id, obj)
+  if type(g) == "table" and type(g.GetLocation) == "function" then
+    local okLoc, pt = pcall(g.GetLocation, { Id = id })
+    if okLoc and type(pt) == "table" then
+      local x, y = pt.X or pt.x, pt.Y or pt.y
+      if isFinite(x) and isFinite(y) then return x, y end
+    end
+  end
+  if type(obj) == "table" then
+    local x, y = obj.LocationX or obj.X or obj.x, obj.LocationY or obj.Y or obj.y
+    if isFinite(x) and isFinite(y) then return x, y end
+  end
+  return nil, nil
+end
+
+local function sortAndTruncateInteractables(list, hx, hy, maxCount)
+  local refX = isFinite(hx) and hx or 0
+  local refY = isFinite(hy) and hy or 0
+  for _, item in ipairs(list) do
+    if isFinite(item.x) and isFinite(item.y) then
+      local dx, dy = item.x - refX, item.y - refY
+      item.dist = round1(math.sqrt(dx * dx + dy * dy))
+    end
+  end
+  table.sort(list, function(a, b)
+    local da = isFinite(a.dist) and a.dist or math.huge
+    local db = isFinite(b.dist) and b.dist or math.huge
+    if da ~= db then return da < db end
+    return tostring(a.id or a.key or "") < tostring(b.id or b.key or "")
+  end)
+  while #list > maxCount do list[#list] = nil end
+  return list
+end
+
+local function scanHubInteractables(g, hx, hy, maxInteractables)
+  local interactables, doors, npcs, rewards, shopItems = {}, {}, {}, {}, {}
+  if type(g) ~= "table" then
+    return interactables, doors, npcs, rewards, shopItems
+  end
+  local mapState = type(g.MapState) == "table" and g.MapState or {}
+  local hasExists = type(g.IdExists) == "function"
+  local hasUseable = type(g.IsUseable) == "function"
+  local seen = {}
+
+  local function scanTable(tbl, sourceKind)
+    for _, oid in ipairs(sortedTableIds(tbl)) do
+      local obj = tbl[oid]
+      local id = obj.ObjectId or oid
+      if not seen[id] and type(obj) == "table" then
+        local func = type(obj.OnUsedFunctionName) == "string" and obj.OnUsedFunctionName ~= "" and obj.OnUsedFunctionName or nil
+        local eligible = true
+        if sourceKind == "enemy" then
+          eligible = (obj.IsDead ~= true) and (func == "UseNPC" or type(obj.NextInteractLines) == "table" or obj.CanReceiveGift == true)
+        elseif sourceKind == "obstacle" then
+          local hasUseHook = (func ~= nil) or (type(obj.OnUseEvents) == "table") or (type(obj.UseText) == "string" and obj.UseText ~= "")
+          eligible = isDoorFunc(func) or hasUseHook
+        end
+        if eligible then
+          local existsOk = true
+          if hasExists then
+            local okEx, ex = pcall(g.IdExists, { Id = id })
+            existsOk = (okEx and ex == true)
+          end
+          if existsOk then
+            local isDoor = (sourceKind == "door") or isDoorFunc(func)
+            local usable = true
+            if hasUseable then
+              local okUs, us = pcall(g.IsUseable, { Id = id })
+              if okUs and type(us) == "boolean" then usable = us end
+            end
+            if isDoor or usable then
+              local dx, dy = objLocation(g, id, obj)
+              if isFinite(dx) and isFinite(dy) then
+                seen[id] = true
+                local kind
+                if isDoor then
+                  kind = "door"
+                elseif sourceKind == "weapon" then
+                  kind = "weapon"
+                elseif sourceKind == "enemy" then
+                  kind = "npc"
+                elseif sourceKind == "loot" or func == "UseLoot" or func == "UseConsumableItem" then
+                  kind = "reward"
+                else
+                  kind = "facility"
+                end
+                local ox = isFinite(obj.InteractOffsetX) and obj.InteractOffsetX or 0
+                local oy = isFinite(obj.InteractOffsetY) and obj.InteractOffsetY or 0
+                local interactDist = isFinite(obj.InteractDistance) and obj.InteractDistance or 200
+                local doorBlocked = (obj.BlockedByNarrative == true) or (obj.ReadyToUse == false)
+                local interactable = isDoor and ((not doorBlocked) and usable) or usable
+                local statusIcon = type(obj.StatusAnimation) == "string" and obj.StatusAnimation ~= "" and obj.StatusAnimation or nil
+                local canTalk = (type(obj.NextInteractLines) == "table")
+                local canGift = (obj.CanReceiveGift == true)
+                local hasAlert = hasAlertStatus(statusIcon, canTalk)
+                local displayName = displayNameOf(g, obj.Name)
+                local useText = displayNameOf(g, obj.UseText)
+                local typeName = (type(obj.Name) == "string" and obj.Name ~= "" and obj.Name) or func or kind
+                local args = type(obj.OnUsedFunctionArgs) == "table" and obj.OnUsedFunctionArgs or {}
+                local targetMap = type(args.Name) == "string" and args.Name or nil
+                local startingBiome = type(args.StartingBiome) == "string" and args.StartingBiome or nil
+                local keyPrefix = kind == "door" and "hubdoor:" or (kind .. ":")
+                local stateStr = kind == "door" and (interactable and "unlocked" or "locked") or "available"
+
+                local item = {
+                  key = keyPrefix .. tostring(id),
+                  id = id,
+                  kind = kind,
+                  type = typeName,
+                  displayName = displayName,
+                  useText = useText,
+                  func = func,
+                  statusIcon = statusIcon,
+                  hasAlert = hasAlert,
+                  canTalk = canTalk,
+                  canGift = canGift,
+                  targetMap = targetMap,
+                  startingBiome = startingBiome,
+                  state = stateStr,
+                  x = dx,
+                  y = dy,
+                  useX = dx + ox,
+                  useY = dy + oy,
+                  interactDistance = interactDist,
+                  interactable = interactable,
+                }
+                interactables[#interactables + 1] = item
+                if kind == "door" then
+                  doors[#doors + 1] = {
+                    key = item.key, id = id, type = typeName,
+                    sub = "hub_door", func = func,
+                    targetMap = targetMap, startingBiome = startingBiome,
+                    state = stateStr,
+                    displayName = displayName, useText = useText,
+                    statusIcon = statusIcon, hasAlert = hasAlert,
+                    x = dx, y = dy, useX = item.useX, useY = item.useY,
+                    interactDistance = isFinite(obj.InteractDistance) and obj.InteractDistance or 250,
+                    interactable = interactable,
+                  }
+                elseif kind == "npc" then
+                  npcs[#npcs + 1] = {
+                    key = item.key, id = id, type = typeName,
+                    displayName = displayName, useText = useText,
+                    statusIcon = statusIcon, hasAlert = hasAlert,
+                    canTalk = canTalk, canGift = canGift,
+                    x = dx, y = dy, interactable = interactable,
+                  }
+                elseif kind == "reward" then
+                  rewards[#rewards + 1] = {
+                    key = item.key, id = id, type = typeName, sub = kind,
+                    displayName = displayName, useText = useText,
+                    state = stateStr, x = dx, y = dy, interactable = interactable,
+                  }
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  scanTable(mapState.OfferedExitDoors, "door")
+  scanTable(mapState.WeaponKits, "weapon")
+  scanTable(g.LootObjects, "loot")
+  scanTable(g.ActiveEnemies, "enemy")
+  scanTable(mapState.ActiveObstacles, "obstacle")
+
+  sortAndTruncateInteractables(interactables, hx, hy, maxInteractables)
+  return interactables, doors, npcs, rewards, shopItems
+end
+
+local function buildViewInteractables(g, hx, hy, doors, rewards, shopItems, npcs, maxInteractables)
+  local interactables = {}
+  local function appendGroup(list, kind)
+    for _, item in ipairs(list) do
+      if not item.displayName then item.displayName = displayNameOf(g, item.type) end
+      interactables[#interactables + 1] = {
+        key = item.key,
+        id = item.id,
+        kind = kind,
+        type = item.type,
+        sub = item.sub,
+        displayName = item.displayName,
+        state = item.state,
+        x = item.x,
+        y = item.y,
+        useX = item.x,
+        useY = item.y,
+        interactable = item.interactable == true,
+      }
+    end
+  end
+  appendGroup(doors, "door")
+  appendGroup(rewards, "reward")
+  appendGroup(shopItems, "facility")
+  appendGroup(npcs, "npc")
+  return sortAndTruncateInteractables(interactables, hx, hy, maxInteractables)
+end
+
+local function updateAllyMotion(self, seatKey, x, y, mapKey, now, speedEps, fallbackVx, fallbackVy)
+  local vx, vy = 0, 0
+  if seatKey ~= nil and isFinite(x) and isFinite(y) and type(now) == "number" then
+    self.allyMotion = self.allyMotion or {}
+    local prev = self.allyMotion[seatKey]
+    if prev and prev.map == mapKey and isFinite(prev.x) and isFinite(prev.y) and type(prev.t) == "number" then
+      local dt = now - prev.t
+      if dt > 0 and dt <= 2.0 then
+        vx = (x - prev.x) / dt
+        vy = (y - prev.y) / dt
+      elseif dt == 0 and isFinite(prev.vx) and isFinite(prev.vy) then
+        vx, vy = prev.vx, prev.vy
+      end
+    elseif isFinite(fallbackVx) and isFinite(fallbackVy) then
+      vx, vy = fallbackVx, fallbackVy
+    end
+    self.allyMotion[seatKey] = { x = x, y = y, t = now, map = mapKey, vx = vx, vy = vy }
+  end
+  local speed = math.sqrt(vx * vx + vy * vy)
+  local moving = speed >= speedEps
+  local moveDir = moving and compassDir(vx, vy) or "idle"
+  return round1(vx) or 0, round1(vy) or 0, round1(speed) or 0, moving, moveDir
+end
+
+local function buildAllyTraits(g, trList, maxTraits)
+  local out = {}
+  if type(trList) ~= "table" then return out end
+  for _, name in ipairs(trList) do
+    if #out >= maxTraits then break end
+    if type(name) == "string" and name ~= "" then
+      out[#out + 1] = { name = name, displayName = displayNameOf(g, name) }
+    end
+  end
+  return out
+end
+
+local function nearestInteractableFor(ax, ay, interactables, maxDist)
+  if not (isFinite(ax) and isFinite(ay)) or type(interactables) ~= "table" then return nil end
+  local best, bestDist = nil, nil
+  for _, item in ipairs(interactables) do
+    if isFinite(item.x) and isFinite(item.y) then
+      local dx, dy = ax - item.x, ay - item.y
+      local dist = math.sqrt(dx * dx + dy * dy)
+      if dist <= maxDist and (bestDist == nil or dist < bestDist) then
+        best, bestDist = item, dist
+      end
+    end
+  end
+  if not best then return nil end
+  return {
+    id = best.id,
+    kind = best.kind,
+    type = best.type,
+    displayName = best.displayName,
+    useText = best.useText,
+    statusIcon = best.statusIcon,
+    hasAlert = best.hasAlert == true,
+    dist = round1(bestDist),
+  }
+end
+
 function AgentBridge:buildObserve(play, snap, now, g)
   local view = type(play) == "table" and type(play.view) == "table" and play.view or {}
   local own = type(play) == "table" and type(play.own) == "table" and play.own or {}
@@ -757,15 +1097,33 @@ function AgentBridge:buildObserve(play, snap, now, g)
     end
   end
 
+  local cfgSource = (type(play) == "table" and type(play.config) == "table") and play.config or Config
+  local viewportHalfW = resolveCfg(cfgSource, "agentViewportHalfW", nil, self.viewportHalfW or AgentBridge.VIEWPORT_HALF_W)
+  local viewportHalfH = resolveCfg(cfgSource, "agentViewportHalfH", nil, self.viewportHalfH or AgentBridge.VIEWPORT_HALF_H)
+  local nearDistPx = resolveCfg(cfgSource, "agentNearInteractableDistPx", nil, self.nearInteractableDistPx or AgentBridge.NEAR_INTERACTABLE_DIST_PX)
+  local speedEpsPx = resolveCfg(cfgSource, "agentAllyMoveSpeedEpsPx", nil, self.allyMoveSpeedEpsPx or AgentBridge.ALLY_MOVE_SPEED_EPS_PX)
+  local maxInteractables = resolveCfg(cfgSource, "agentMaxInteractables", nil, self.maxInteractables or AgentBridge.MAX_INTERACTABLES)
+  local maxAllyTraits = resolveCfg(cfgSource, "agentMaxAllyTraits", nil, self.maxAllyTraits or AgentBridge.MAX_ALLY_TRAITS)
+
   local hub = type(view.hub) == "table" and view.hub or nil
   g = type(g) == "table" and g or self.lastGame
   local isLocalHub = (hub and hub.mode == "local") or (room and room.mode == "local") or false
   local localMap = (type(g) == "table" and type(g.CurrentHubRoom) == "table" and type(g.CurrentHubRoom.Name) == "string" and g.CurrentHubRoom.Name)
     or (hub and type(hub.map) == "string" and hub.map) or nil
+  local curRoomName = (isLocalHub and localMap) or (room and room.name) or nil
+  local curInst = room and room.inst or nil
 
   local heroEnt, heroKey = nil, nil
   local allies, enemies, npcs, rewards, doors, shopItems, projectiles = {}, {}, {}, {}, {}, {}, {}
+  local interactables = {}
   local ents = type(snap) == "table" and type(snap.ents) == "table" and snap.ents or {}
+  local snapApp = type(snap) == "table" and type(snap.app) == "table" and snap.app or nil
+  local snapHud = type(snap) == "table" and type(snap.hud) == "table" and snap.hud or nil
+
+  local function allyCostume(s)
+    local appEntry = snapApp and s and snapApp[s]
+    return type(appEntry) == "table" and type(appEntry.costume) == "string" and appEntry.costume or nil
+  end
 
   if not isLocalHub then
     for _, e in ipairs(ents) do
@@ -777,13 +1135,30 @@ function AgentBridge:buildObserve(play, snap, now, g)
     for _, e in ipairs(ents) do
       if type(e) == "table" then
         if e.c == "hero" and e.s ~= seat then
-          local ahud = type(snap.hud) == "table" and e.s and snap.hud[e.s] or nil
+          local ahud = snapHud and e.s and snapHud[e.s] or nil
           if type(ahud) ~= "table" then ahud = nil end
+          local vx, vy, speed, moving, moveDir = updateAllyMotion(self, e.s, e.x, e.y, curRoomName or "__view__", now, speedEpsPx, e.vx, e.vy)
+          local wpn = ahud and type(ahud.wpn) == "string" and ahud.wpn ~= "" and ahud.wpn or nil
+          local blk = ahud and ahud.blk or nil
+          local allyTraits = buildAllyTraits(g, ahud and ahud.tr, maxAllyTraits)
           allies[#allies + 1] = {
             seat = e.s, key = e.k, id = e.id, x = e.x, y = e.y, facing = e.a,
+            vx = vx, vy = vy, speed = speed, moving = moving, moveDir = moveDir,
             name = (type(snap.names) == "table" and type(snap.names[e.s]) == "string" and snap.names[e.s]) or nil,
             hp = ahud and ahud.hp or e.hp, maxHp = ahud and ahud.mhp or e.mhp,
+            mana = ahud and ahud.mp or nil, maxMana = ahud and ahud.mmp or nil,
+            lastStands = ahud and isFinite(ahud.ls) and ahud.ls or nil,
             alive = (e.al ~= false) and not (ahud and type(ahud.hp) == "number" and ahud.hp <= 0),
+            busy = nil,
+            blocked = blk,
+            moveBlocked = (ahud ~= nil and blk ~= nil and ahud.bmv ~= true) and true or false,
+            action = type(e.act) == "table" and { weapon = e.act.w, phase = e.act.ph } or nil,
+            weapon = wpn,
+            weaponDisplayName = displayNameOf(g, wpn),
+            traits = arr(allyTraits),
+            costume = allyCostume(e.s),
+            hubMap = nil,
+            sameMap = true,
           }
         elseif e.c == "unit" then
           local isEnemy = (type(e.hp) == "number" or type(e.mhp) == "number")
@@ -800,6 +1175,7 @@ function AgentBridge:buildObserve(play, snap, now, g)
           else
             npcs[#npcs + 1] = {
               key = e.k, id = e.id, type = e.n or "NPC",
+              displayName = displayNameOf(g, e.n),
               x = e.x, y = e.y, facing = e.a, interactable = true,
             }
           end
@@ -807,16 +1183,19 @@ function AgentBridge:buildObserve(play, snap, now, g)
           if e.sub == "door" then
             doors[#doors + 1] = {
               key = e.k, id = e.id, type = e.n or "Door", sub = e.sub,
+              displayName = displayNameOf(g, e.n),
               state = e.st, x = e.x, y = e.y, interactable = (e.st == "unlocked"),
             }
           elseif e.sub == "loot" or e.sub == "pickup" then
             rewards[#rewards + 1] = {
               key = e.k, id = e.id, type = e.n or e.sub, sub = e.sub,
+              displayName = displayNameOf(g, e.n),
               state = e.st, x = e.x, y = e.y, interactable = (e.st == "present"),
             }
           elseif e.sub == "shop" or e.sub == "well" or e.sub == "fountain" or e.st == "available" then
             shopItems[#shopItems + 1] = {
               key = e.k, id = e.id, type = e.n or e.sub or "Interactable", sub = e.sub,
+              displayName = displayNameOf(g, e.n),
               state = e.st, x = e.x, y = e.y, interactable = (e.st == "present" or e.st == "unlocked" or e.st == "available"),
             }
           end
@@ -838,13 +1217,31 @@ function AgentBridge:buildObserve(play, snap, now, g)
         local peerMap = (type(peer.map) == "string" and peer.map ~= "" and peer.map) or nil
         local sameMap = (peerMap ~= nil and myHubMap ~= nil and peerMap == myHubMap) or false
         local entry = peer.s ~= nil and alliesBySeat[peer.s] or nil
+        local ahud = snapHud and peer.s and snapHud[peer.s] or nil
+        if type(ahud) ~= "table" then ahud = nil end
         if not entry then
+          local wpn = (type(peer.wpn) == "string" and peer.wpn ~= "" and peer.wpn)
+            or (ahud and type(ahud.wpn) == "string" and ahud.wpn ~= "" and ahud.wpn) or nil
+          local blk = ahud and ahud.blk or nil
+          local allyTraits = buildAllyTraits(g, ahud and ahud.tr, maxAllyTraits)
           entry = {
             seat = peer.s, key = "peer:" .. tostring(peer.s), id = peer.s,
             name = (type(peer.name) == "string" and peer.name ~= "" and peer.name) or nil,
             x = peer.x, y = peer.y, facing = peer.a,
+            vx = 0, vy = 0, speed = 0, moving = false, moveDir = "idle",
             hubMap = peerMap, sameMap = sameMap,
-            hp = nil, maxHp = nil, alive = true,
+            hp = ahud and ahud.hp or nil, maxHp = ahud and ahud.mhp or nil,
+            mana = ahud and ahud.mp or nil, maxMana = ahud and ahud.mmp or nil,
+            lastStands = ahud and isFinite(ahud.ls) and ahud.ls or nil,
+            alive = not (ahud and type(ahud.hp) == "number" and ahud.hp <= 0),
+            busy = type(peer.busy) == "string" and peer.busy or nil,
+            blocked = blk,
+            moveBlocked = (ahud ~= nil and blk ~= nil and ahud.bmv ~= true) and true or false,
+            action = nil,
+            weapon = wpn,
+            weaponDisplayName = displayNameOf(g, wpn),
+            traits = arr(allyTraits),
+            costume = allyCostume(peer.s),
           }
           if peer.s ~= nil then alliesBySeat[peer.s] = entry end
           allies[#allies + 1] = entry
@@ -853,6 +1250,11 @@ function AgentBridge:buildObserve(play, snap, now, g)
           if peer.x ~= nil then entry.x = peer.x end
           if peer.y ~= nil then entry.y = peer.y end
           if peer.a ~= nil then entry.facing = peer.a end
+          if type(peer.busy) == "string" then entry.busy = peer.busy end
+          if type(peer.wpn) == "string" and peer.wpn ~= "" then
+            entry.weapon = peer.wpn
+            entry.weaponDisplayName = displayNameOf(g, peer.wpn)
+          end
           if peerMap ~= nil then
             entry.hubMap = peerMap
             entry.sameMap = sameMap
@@ -860,31 +1262,9 @@ function AgentBridge:buildObserve(play, snap, now, g)
         end
       end
     end
-    if type(g) == "table" and type(g.MapState) == "table" and type(g.MapState.ActiveObstacles) == "table" and type(g.GetLocation) == "function" then
-      for oid, obj in pairs(g.MapState.ActiveObstacles) do
-        if type(obj) == "table" and (obj.OnUsedFunctionName == "DeathAreaSwitchRoom" or obj.OnUsedFunctionName == "UseEscapeDoor") then
-          local okLoc, pt = pcall(g.GetLocation, { Id = oid })
-          local dx = okLoc and type(pt) == "table" and (pt.X or pt.x) or nil
-          local dy = okLoc and type(pt) == "table" and (pt.Y or pt.y) or nil
-          if isFinite(dx) and isFinite(dy) then
-            local ox = isFinite(obj.InteractOffsetX) and obj.InteractOffsetX or 0
-            local oy = isFinite(obj.InteractOffsetY) and obj.InteractOffsetY or 0
-            local args = type(obj.OnUsedFunctionArgs) == "table" and obj.OnUsedFunctionArgs or {}
-            local blocked = obj.BlockedByNarrative == true
-            doors[#doors + 1] = {
-              key = "hubdoor:" .. tostring(oid), id = oid,
-              type = (type(obj.Name) == "string" and obj.Name ~= "" and obj.Name) or obj.OnUsedFunctionName,
-              sub = "hub_door", func = obj.OnUsedFunctionName,
-              targetMap = type(args.Name) == "string" and args.Name or nil,
-              startingBiome = type(args.StartingBiome) == "string" and args.StartingBiome or nil,
-              state = blocked and "locked" or "unlocked",
-              x = dx, y = dy, useX = dx + ox, useY = dy + oy,
-              interactDistance = isFinite(obj.InteractDistance) and obj.InteractDistance or 250,
-              interactable = not blocked,
-            }
-          end
-        end
-      end
+    for _, entry in ipairs(allies) do
+      local vx, vy, speed, moving, moveDir = updateAllyMotion(self, entry.seat, entry.x, entry.y, entry.hubMap or myHubMap or "__hub__", now, speedEpsPx)
+      entry.vx, entry.vy, entry.speed, entry.moving, entry.moveDir = vx, vy, speed, moving, moveDir
     end
   end
 
@@ -934,6 +1314,7 @@ function AgentBridge:buildObserve(play, snap, now, g)
   end
 
   local exitModal = room and type(room.exit) == "table" and room.exit or nil
+  local gatherModal = (room and type(room.gat) == "table") and room.gat or nil
   local clearModal = room and type(room.clear) == "table" and room.clear or nil
   local roomIntro = type(view.roomIntro) == "table" and view.roomIntro or nil
   local roomIntroActive = (roomIntro and type(roomIntro.active) == "table" and not roomIntro.active.cancelled) or false
@@ -1031,8 +1412,22 @@ function AgentBridge:buildObserve(play, snap, now, g)
     primaryReason = controlReasons[1] or nil,
   }
 
-  local curRoomName = (isLocalHub and localMap) or (room and room.name) or nil
-  local curInst = room and room.inst or nil
+  local cx = (heroObj and heroObj.x) or own.localX
+  local cy = (heroObj and heroObj.y) or own.localY
+
+  if isLocalHub then
+    interactables, doors, npcs, rewards, shopItems = scanHubInteractables(g, cx, cy, maxInteractables)
+  else
+    interactables = buildViewInteractables(g, cx, cy, doors, rewards, shopItems, npcs, maxInteractables)
+  end
+  for _, ally in ipairs(allies) do
+    if ally.sameMap == true then
+      ally.nearInteractable = nearestInteractableFor(ally.x, ally.y, interactables, nearDistPx)
+    else
+      ally.nearInteractable = nil
+    end
+  end
+
   local encounterActive = (not isLocalHub) and (room and room.combat == true) or false
   local encounterDone = (not isLocalHub) and (room and room.combat == false) or false
   local exitsUnlocked = room and room.exits == true or false
@@ -1051,6 +1446,16 @@ function AgentBridge:buildObserve(play, snap, now, g)
     prev.roomName, prev.roomInst = curRoomName, curInst
     prev.combatSeen, prev.clearSeen, prev.exitsSeen = false, false, false
   end
+  if gatherModal and gatherModal.id ~= nil then
+    if gatherModal.id ~= prev.gatherId then
+      prev.gatherId = gatherModal.id
+      if seat and type(gatherModal.wait) == "table" and gatherModal.wait[seat] == "far" then
+        pushEvent("gather_wait", tostring(gatherModal.npc) .. ":by=" .. tostring(gatherModal.by))
+      end
+    end
+  else
+    prev.gatherId = nil
+  end
   if evState.init then
     if encounterActive and not prev.combatSeen then
       prev.combatSeen = true
@@ -1066,9 +1471,6 @@ function AgentBridge:buildObserve(play, snap, now, g)
     end
   end
   evState.init = true
-
-  local cx = (heroObj and heroObj.x) or own.localX
-  local cy = (heroObj and heroObj.y) or own.localY
 
   return {
     schema = 1,
@@ -1087,13 +1489,14 @@ function AgentBridge:buildObserve(play, snap, now, g)
     viewport = {
       centerX = cx,
       centerY = cy,
-      halfW = AgentBridge.VIEWPORT_HALF_W,
-      halfH = AgentBridge.VIEWPORT_HALF_H,
+      halfW = viewportHalfW,
+      halfH = viewportHalfH,
     },
     hero = heroObj,
     inputControl = inputControlObj,
     enemies = arr(enemies),
     allies = arr(allies),
+    interactables = arr(interactables),
     npcs = arr(npcs),
     rewards = arr(rewards),
     doors = arr(doors),
@@ -1106,6 +1509,7 @@ function AgentBridge:buildObserve(play, snap, now, g)
       boon = boonModal,
       dialogue = dlgModal,
       exitVote = exitModal,
+      gather = gatherModal,
       cutsceneLock = cutsceneLock,
       cutscenePlayActive = cutPlayActive,
       roomIntroActive = roomIntroActive,
@@ -1124,8 +1528,11 @@ function AgentBridge:step(play, client, snap, now, g)
   self:pollGuestUi(play, client, now, g)
   self:pollExitVote(play, client, now)
   self:pollTalk(play, client, now)
+  local cfgSource = (type(play) == "table" and type(play.config) == "table") and play.config or Config
+  local period = resolveCfg(cfgSource, "agentObservePeriodSec", self.explicitObservePeriod, self.observePeriod)
+  self.observePeriod = period
   if now >= self.nextObserveAt then
-    self.nextObserveAt = now + self.observePeriod
+    self.nextObserveAt = now + period
     local obs = self:buildObserve(play, snap, now, g)
     local jsonText = AgentBridge.jsonEncode(obs)
     if type(jsonText) == "string" then

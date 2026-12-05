@@ -307,7 +307,7 @@ Messages.EXIT_OPS = set("start", "confirm", "cancel")
 -- Room-entry barrier (D036): "waiting" until every online view = 2 guest sent
 -- roomReady for this inst (or the timeout), then "running".
 local SYNC_STATES = set("waiting", "running")
-local HUD_FIELDS = set("hp", "mhp", "mp", "mmp", "blk", "bmv")
+local HUD_FIELDS = set("hp", "mhp", "mp", "mmp", "blk", "bmv", "wpn", "ls", "tr")
 -- blk: the authority blocks this seat's input (a dialogue, D056; audit B #5):
 -- the guest's local hero stands still.
 local HUD_NUMBERS = { "hp", "mhp", "mp", "mmp" }
@@ -895,6 +895,9 @@ local function validHud(value)
   for _, key in ipairs(HUD_NUMBERS) do
     if not finiteNumber(value[key]) then return false end
   end
+  if not optional(value.wpn, Messages.validResourceName) then return false end
+  if not optional(value.ls, function(v) return integer(v, 0, 20) end) then return false end
+  if not optional(value.tr, function(v) return denseArray(v, 16, Messages.validResourceName) end) then return false end
   -- blk: why the authority blocks the seat (Game:SeatInputBlock reasons:
   -- talk, cutscene, stock:<retail name or flag>); bmv: it may still move.
   if value.bmv ~= nil and (value.bmv ~= true or value.blk == nil) then return false end
@@ -1214,18 +1217,19 @@ end
 -- seat's local hero is. busy: talk | screen (the D066 gathering reads it).
 local HUB_BUSY = set("talk", "screen")
 local function finitePos(v) return type(v) == "number" and v == v and v > -1e7 and v < 1e7 end
-function Messages.hubPos(map, x, y, a, busy, tp)
-  return { t = "hubPos", map = map, x = x, y = y, a = a, busy = busy, tp = tp }
+function Messages.hubPos(map, x, y, a, busy, tp, wpn)
+  return { t = "hubPos", map = map, x = x, y = y, a = a, busy = busy, tp = tp, wpn = wpn }
 end
 function Messages.validHubPos(msg)
-  return type(msg) == "table" and msg.t == "hubPos" and onlyKeys(msg, set("t", "map", "x", "y", "a", "busy", "tp"))
+  return type(msg) == "table" and msg.t == "hubPos" and onlyKeys(msg, set("t", "map", "x", "y", "a", "busy", "tp", "wpn"))
     and Messages.validResourceName(msg.map) and finitePos(msg.x) and finitePos(msg.y) and finitePos(msg.a)
     and (msg.busy == nil or HUB_BUSY[msg.busy] == true) and optional(msg.tp, isId)
+    and optional(msg.wpn, Messages.validResourceName)
 end
 
 -- Authority -> guest: every other seat's newest position (any map; the guest
--- draws the ones on its own map). peers: dense array of { s, map, x, y, a, busy, name, tp }.
-local PEER_FIELDS = set("s", "map", "x", "y", "a", "busy", "name", "tp")
+-- draws the ones on its own map). peers: dense array of { s, map, x, y, a, busy, name, tp, wpn }.
+local PEER_FIELDS = set("s", "map", "x", "y", "a", "busy", "name", "tp", "wpn")
 function Messages.hubPeers(peers) return { t = "hubPeers", peers = peers } end
 function Messages.validHubPeers(msg)
   return type(msg) == "table" and msg.t == "hubPeers" and onlyKeys(msg, set("t", "peers"))
@@ -1233,6 +1237,7 @@ function Messages.validHubPeers(msg)
       return type(p) == "table" and onlyKeys(p, PEER_FIELDS) and isSeat(p.s) and Messages.validResourceName(p.map)
         and finitePos(p.x) and finitePos(p.y) and finitePos(p.a) and (p.busy == nil or HUB_BUSY[p.busy] == true)
         and (p.name == nil or Messages.validPlayerName(p.name)) and optional(p.tp, isId)
+        and optional(p.wpn, Messages.validResourceName)
     end)
 end
 

@@ -11,13 +11,14 @@
 1. **解析顺序（Precedence）**：调用侧显式传入 `opts.<param>` → 运行时 `config.<key>`（支持热重载 `CONFIG_KEYS.reload`）→ `Config.SCHEMA.<key>.default`。
 2. **自动边界校验与钳位（Clamping & Validation）**：
    - `Config.resolve(cfg, key, override)` 自动过滤 `NaN`/`±Inf`/非数值（回落到 `default`），对 `integer = true` 参数取整，并严格钳位至 `[min, max]`，同时返回 `(value, clamped, reason)`；
-   - `Config.validate(cfg)` 扫描全部 36 项 Schema 参数，返回结构化 `{ ok, checked, issues, clamped }` 报告；
+   - `Config.validate(cfg)` 扫描全部 43 项 Schema 参数，返回结构化 `{ ok, checked, issues, clamped }` 报告；
    - `SCHEMA`、`validate`、`resolve`、`KEYS` 均挂载在 `config` 的 metatable `__index` 上，确保 `pairs(config)` 仅遍历真实配置字段。
-3. **分组统计（4 Groups · 36 Parameters）**：
+3. **分组统计（5 Groups · 43 Parameters）**：
    - **Group 1 — `nav_scatter`**（15 项）：局部连通域 Flood-Fill、障碍距离场 SDF、带约束二次散射优化、动态避障与末段单调切线进近；
    - **Group 2 — `seat_nav`**（8 项）：引擎窄适配、三级房间级缓存与权威闭环寻路控制；
    - **Group 3 — `own_seat`**（10 项）：客机本地预测对账与 60 Hz 暂停闭环物理跟踪；
-   - **Group 4 — `authority_obs`**（3 项）：十字路状态流控速率与 O(1) 环形缓冲日志容量。
+   - **Group 4 — `authority_obs`**（3 项）：十字路状态流控速率与 O(1) 环形缓冲日志容量；
+   - **Group 5 — `agent_bridge`**（7 项）：AgentBridge 观测导出频率、视口半宽高、队友状态/交互判定阈值与快照容量上限。
 
 ---
 
@@ -82,3 +83,17 @@
 | `hubStreamBgBytesPerSec` | `65536` | `[8192, 1048576]` (int) | `B/s` | `src/authority/hub_stream.lua`, `src/hack/hub_mode.lua` | 后台预热与增量十字路状态流控速率（默认 `64 KB/s`），避免后台同步挤占战斗帧带宽；兼容旧键 `hubStreamBytesPerSecond`。 |
 | `hubStreamSyncBurstBytesPerSec` | `4194304` | `[262144, 33554432]` (int) | `B/s` | `src/authority/hub_stream.lua`, `src/hack/hub_mode.lua` | 同步点阻塞提交（进房/重装/声明/合流）的突发流控速率（默认 `4 MB/s`），确保多 MB 十字路状态在 `< 0.5–1 s` 内完成提交；兼容旧键 `hubStreamCommitBytesPerSecond`。 |
 | `ringLogCapacity` | `512` | `[16, 8192]` (int) | `entries` | `src/authority/ring_log.lua`, `src/reload.lua` | 权威 O(1) 固定容量环形缓冲日志条数上限（同时决定 `authority-ring.log` 覆盖写入最大行数与 `/api/logs` 最大保留条数），杜绝内存与磁盘无限增长。 |
+
+---
+
+## Group 5: `agent_bridge`（纯玩家观测桥接与队友感知参数，7 项）
+
+| Key | Default | Range `[min, max]` | Unit | 模块 / Module | 物理/数学意义与调参影响 / Meaning & Tuning Impact |
+| --- | --- | --- | --- | --- | --- |
+| `agentObservePeriodSec` | `0.10` | `[0.02, 2.0]` | `s` | `src/client/agent_bridge.lua` | `player-observe.json` 原子导出节流周期（默认 10 Hz）。更小则感知延迟更低，更大则降低本地序列化与磁盘写入开销。 |
+| `agentViewportHalfW` | `1050` | `[300, 3000]` (int) | `px` | `src/client/agent_bridge.lua` | 导出到 `viewport.halfW` 的玩家可见横向半视距，用于指导上层规划在可视范围内的目标选择。 |
+| `agentViewportHalfH` | `650` | `[200, 2000]` (int) | `px` | `src/client/agent_bridge.lua` | 导出到 `viewport.halfH` 的玩家可见纵向半视距，与 `agentViewportHalfW` 配合界定同屏感知窗。 |
+| `agentNearInteractableDistPx` | `380` | `[60, 1500]` | `px` | `src/client/agent_bridge.lua` | 同图队友匹配最近可交互对象 `nearInteractable` 的距离上限（像素）。超过此距离时不绑定近邻对象。 |
+| `agentAllyMoveSpeedEpsPx` | `15` | `[1, 200]` | `px/s` | `src/client/agent_bridge.lua` | 判定队友 `moving = true` 的瞬时移动速度死区（`px/s`），过滤静止抖动与微小对齐漂移。 |
+| `agentMaxInteractables` | `64` | `[8, 256]` (int) | `entries` | `src/client/agent_bridge.lua` | `player-observe.json` 顶层 `interactables[]` 按距离排序后的最大导出条目数，防止超大场景快照膨胀。 |
+| `agentMaxAllyTraits` | `12` | `[1, 32]` (int) | `entries` | `src/hack/world_view.lua`, `src/client/agent_bridge.lua` | 权威 `hud[seat].tr` 同步与桥接暴露的队友主要祝福/特性条数上限（过滤 `DummyWeapon*` 与隐藏项并稳定排序）。 |

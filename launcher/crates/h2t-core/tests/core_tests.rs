@@ -4742,3 +4742,157 @@ fn obs_pick_windows_installer_asset_matches_x64_release() {
     });
     assert!(pick_windows_installer_asset(&no_win).is_none());
 }
+
+#[test]
+fn d135_ai_client_writes_pid_file_and_injects_own_game_pid_into_agent_runner() {
+    use h2t_core::room::{
+        spawn_launch_plan_with_delay, ConnectionMode, LaunchPlan, ProcessLaunchSpec,
+    };
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    let tmp = tempdir().unwrap();
+    let logs_dir = tmp.path().join("logs");
+    let bridge_dir = tmp.path().join("instances").join("ai-guest").join("AgentBridge");
+
+    let out1 = tmp.path().join("runner1.txt");
+    let out2 = tmp.path().join("runner2.txt");
+
+    #[cfg(target_os = "windows")]
+    let (exe, sleep_args, runner_args_1, runner_args_2) = (
+        PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+        vec![
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            "Start-Sleep -Seconds 30".to_string(),
+        ],
+        vec![
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            format!(
+                "[System.IO.File]::WriteAllText('{}', $env:H2T_OWN_GAME_PID); Start-Sleep -Seconds 30",
+                out1.to_string_lossy().replace('\'', "''")
+            ),
+        ],
+        vec![
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            format!(
+                "[System.IO.File]::WriteAllText('{}', $env:H2T_OWN_GAME_PID); Start-Sleep -Seconds 30",
+                out2.to_string_lossy().replace('\'', "''")
+            ),
+        ],
+    );
+    #[cfg(not(target_os = "windows"))]
+    let (exe, sleep_args, runner_args_1, runner_args_2) = (
+        PathBuf::from("/bin/sh"),
+        vec!["-c".to_string(), "sleep 30".to_string()],
+        vec![
+            "-c".to_string(),
+            format!("printf '%s' \"$H2T_OWN_GAME_PID\" > '{}'; sleep 30", out1.display()),
+        ],
+        vec![
+            "-c".to_string(),
+            format!("printf '%s' \"$H2T_OWN_GAME_PID\" > '{}'; sleep 30", out2.display()),
+        ],
+    );
+
+    // 1. spawn_launch_plan_with_delay writes ai-guest.pid and injects H2T_OWN_GAME_PID into agent_runner
+    let mut ai_env = BTreeMap::new();
+    ai_env.insert(
+        "H2T_AGENT_BRIDGE_DIR".to_string(),
+        bridge_dir.to_string_lossy().to_string(),
+    );
+    let mut runner_env = BTreeMap::new();
+    runner_env.insert(
+        "H2T_AGENT_BRIDGE_DIR".to_string(),
+        bridge_dir.to_string_lossy().to_string(),
+    );
+
+    let plan = LaunchPlan {
+        action: "host".into(),
+        mode: ConnectionMode::Lan,
+        dry_run: false,
+        with_client: false,
+        with_ai_client: true,
+        ai_high_graphics: false,
+        ai_audio: false,
+        invite: None,
+        processes: vec![
+            ProcessLaunchSpec {
+                role: "ai_client".into(),
+                label: "Test AI Client".into(),
+                executable: exe.clone(),
+                args: sleep_args.clone(),
+                env: ai_env,
+                command_line_preview: "ai_client".into(),
+            },
+            ProcessLaunchSpec {
+                role: "agent_runner".into(),
+                label: "Test Agent Runner".into(),
+                executable: exe.clone(),
+                args: runner_args_1,
+                env: runner_env.clone(),
+                command_line_preview: "agent_runner".into(),
+            },
+        ],
+    };
+
+    let mut session = spawn_launch_plan_with_delay(&plan, &logs_dir, Duration::ZERO).unwrap();
+    let records = session.records();
+    assert_eq!(records.len(), 2);
+    let ai_pid = records[0].pid;
+    assert_eq!(records[0].role, "ai_client");
+    assert_eq!(records[1].role, "agent_runner");
+
+    let pid_file = bridge_dir.join("ai-guest.pid");
+    assert!(pid_file.is_file(), "expected ai-guest.pid at {}", pid_file.display());
+    assert_eq!(fs::read_to_string(&pid_file).unwrap().trim(), ai_pid.to_string());
+
+    let expected_pid = ai_pid.to_string();
+    let mut log_ok = false;
+    for _ in 0..80 {
+        if let Ok(txt) = fs::read_to_string(&out1) {
+            if txt.trim() == expected_pid {
+                log_ok = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        log_ok,
+        "expected H2T_OWN_GAME_PID={expected_pid} in {}",
+        out1.display()
+    );
+
+    // 2. RunningSession::append_specs reuses existing alive ai_client PID when appending another agent_runner
+    let appended = session
+        .append_specs(&[ProcessLaunchSpec {
+            role: "agent_runner".into(),
+            label: "Appended Agent Runner".into(),
+            executable: exe,
+            args: runner_args_2,
+            env: runner_env,
+            command_line_preview: "agent_runner_2".into(),
+        }])
+        .unwrap();
+    assert_eq!(appended.len(), 1);
+    let mut appended_ok = false;
+    for _ in 0..80 {
+        if let Ok(txt) = fs::read_to_string(&out2) {
+            if txt.trim() == expected_pid {
+                appended_ok = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        appended_ok,
+        "expected H2T_OWN_GAME_PID={expected_pid} in {}",
+        out2.display()
+    );
+
+    session.stop_all();
+}

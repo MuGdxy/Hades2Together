@@ -456,5 +456,268 @@ test("5. Modal file RPCs (guestui-cmd, exit-vote, talk) execute client methods a
   eq(#calls, before, "duplicate cid ignored")
 end)
 
+test("6. Unified 5-table interactables scan, StatusAnimation alerts, sorting & truncation, and dungeon interactables", function()
+  local dir = tmpDir .. "/interactables"
+  mkdir(dir)
+  local nowRef = { 10.0 }
+  local cfg = {
+    playerName = "AI",
+    aiCompanion = true,
+    agentBridgeDir = dir,
+    welcomeSeconds = 20,
+    agentViewportHalfW = 1200,
+    agentViewportHalfH = 700,
+    agentMaxInteractables = 8,
+  }
+  local play = makeConnectedPlay(cfg, nowRef)
+  play.view.hub = { mode = "local", map = "Hub_Main", peers = {} }
+  local hubSnap = { tick = 1, room = { name = "Hub_Main", mode = "local", inst = 1, exits = false, combat = false }, ents = {} }
+
+  local namesMap = {
+    WeaponAxe = "月石巨斧",
+    UseWeaponKit = "装备",
+    NPC_Hecate_01 = "赫卡忒",
+    NPCTalk = "交谈",
+    ShrineUpgrade = "誓约祭坛",
+    UseShrineView = "立誓",
+    HubPreRunDoor = "训练场之门",
+    ExitToPreRun = "前往训练场",
+    Loot_Pom = "力量石榴",
+  }
+  local locations = {
+    [101] = { X = 120, Y = 100 }, -- WeaponKit (also in ActiveObstacles -> deduped as weapon)
+    [102] = { X = 300, Y = 100 }, -- NPC in ActiveEnemies with WantsToTalk + NextInteractLines + CanReceiveGift
+    [103] = { X = 500, Y = 100 }, -- Hostile enemy (ignored!)
+    [104] = { X = 220, Y = 100 }, -- Facility obstacle (Shrine) with NewItems StatusAnimation & InteractOffset
+    [105] = { X = 400, Y = 100 }, -- Decorative obstacle (no OnUsedFunctionName/OnUseEvents/UseText -> ignored!)
+    [106] = { X = 600, Y = 100 }, -- Locked door (BlockedByNarrative = true, IsUseable = false -> kept with interactable=false)
+    [107] = { X = 160, Y = 100 }, -- LootObjects reward
+    [108] = { X = 150, Y = 100 }, -- Disabled facility (IsUseable = false -> skipped!)
+  }
+  local useableMap = {
+    [101] = true,
+    [102] = true,
+    [104] = true,
+    [106] = false,
+    [107] = true,
+    [108] = false,
+  }
+  local g = {
+    CurrentHubRoom = { Name = "Hub_Main" },
+    GetDisplayName = function(args) return namesMap[args.Text] or args.Text end,
+    GetLocation = function(args) return locations[args.Id] end,
+    IdExists = function(args) return locations[args.Id] ~= nil end,
+    IsUseable = function(args) return useableMap[args.Id] ~= false end,
+    MapState = {
+      WeaponKits = {
+        [101] = { ObjectId = 101, Name = "WeaponAxe", UseText = "UseWeaponKit", OnUsedFunctionName = "UseWeaponKit", InteractDistance = 180 },
+      },
+      OfferedExitDoors = {
+        [106] = { ObjectId = 106, Name = "HubPreRunDoor", UseText = "ExitToPreRun", OnUsedFunctionName = "DeathAreaSwitchRoom",
+          OnUsedFunctionArgs = { Name = "Hub_PreRun" }, BlockedByNarrative = true, InteractOffsetX = 10, InteractOffsetY = -20 },
+      },
+      ActiveObstacles = {
+        [101] = { ObjectId = 101, Name = "WeaponAxe", UseText = "UseWeaponKit", OnUsedFunctionName = "UseWeaponKit" }, -- duplicate of WeaponKits
+        [104] = { ObjectId = 104, Name = "ShrineUpgrade", UseText = "UseShrineView", OnUsedFunctionName = "UseShrineScreen",
+          StatusAnimation = "StatusIconNewItems", InteractOffsetX = -15, InteractOffsetY = 25, InteractDistance = 240 },
+        [105] = { ObjectId = 105, Name = "StonePillar01" }, -- non-interactive
+        [108] = { ObjectId = 108, Name = "DisabledCauldron", OnUsedFunctionName = "UseCauldron" }, -- IsUseable = false
+      },
+    },
+    LootObjects = {
+      [107] = { ObjectId = 107, Name = "Loot_Pom" },
+    },
+    ActiveEnemies = {
+      [102] = { ObjectId = 102, Name = "NPC_Hecate_01", UseText = "NPCTalk", OnUsedFunctionName = "UseNPC",
+        StatusAnimation = "StatusIconWantsToTalk", NextInteractLines = { { Text = "Hi" } }, CanReceiveGift = true },
+      [103] = { ObjectId = 103, Name = "Wretch", Health = 50, MaxHealth = 50 },
+    },
+  }
+  play.own.localX, play.own.localY = 100, 100
+  play.agentBridge:step(play, play.client, hubSnap, nowRef[1], g)
+  local obs = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+
+  eq(obs.viewport.halfW, 1200)
+  eq(obs.viewport.halfH, 700)
+  eq(#obs.interactables, 5, "exactly 5 deduplicated interactables across 5 tables")
+  -- Sorted by distance from hero (100, 100): 101 (20), 107 (60), 104 (120), 102 (200), 106 (500)
+  eq(obs.interactables[1].id, 101)
+  eq(obs.interactables[1].kind, "weapon")
+  eq(obs.interactables[1].displayName, "月石巨斧")
+  eq(obs.interactables[1].useText, "装备")
+  eq(obs.interactables[2].id, 107)
+  eq(obs.interactables[2].kind, "reward")
+  eq(obs.interactables[3].id, 104)
+  eq(obs.interactables[3].kind, "facility")
+  eq(obs.interactables[3].statusIcon, "StatusIconNewItems")
+  eq(obs.interactables[3].hasAlert, true)
+  eq(obs.interactables[3].useX, 205)
+  eq(obs.interactables[3].useY, 125)
+  eq(obs.interactables[3].interactDistance, 240)
+  eq(obs.interactables[4].id, 102)
+  eq(obs.interactables[4].kind, "npc")
+  eq(obs.interactables[4].canTalk, true)
+  eq(obs.interactables[4].canGift, true)
+  eq(obs.interactables[4].hasAlert, true)
+  eq(obs.interactables[5].id, 106)
+  eq(obs.interactables[5].kind, "door")
+  eq(obs.interactables[5].interactable, false, "blocked door kept with interactable=false")
+  eq(obs.interactables[5].targetMap, "Hub_PreRun")
+  -- Backward-compatible arrays populated too
+  eq(#obs.doors, 1)
+  eq(#obs.npcs, 1)
+  eq(#obs.rewards, 1)
+
+  -- Dungeon view mode also aggregates doors/rewards/shopItems/npcs into interactables[] with displayName
+  play.view.hub = { mode = "view" }
+  local viewSnap = {
+    tick = 2,
+    room = { name = "F_Combat01", inst = 9, combat = false, exits = true },
+    ents = {
+      { k = "9:1", c = "hero", s = 2, id = 40002, x = 100, y = 100, hp = 100, mhp = 100, al = true },
+      { k = "9:2", c = "unit", id = 501, n = "NPC_Hecate_01", x = 140, y = 100, a = 0 },
+      { k = "9:3", c = "obj", id = 502, n = "HubPreRunDoor", sub = "door", st = "unlocked", x = 250, y = 100 },
+    },
+  }
+  nowRef[1] = nowRef[1] + 1.0
+  play.agentBridge:step(play, play.client, viewSnap, nowRef[1], g)
+  local obsView = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  eq(#obsView.interactables, 2)
+  eq(obsView.interactables[1].kind, "npc")
+  eq(obsView.interactables[1].displayName, "赫卡忒")
+  eq(obsView.interactables[2].kind, "door")
+  eq(obsView.interactables[2].displayName, "训练场之门")
+end)
+
+test("7. Ally full visible state (motion/moveDir, stats, action, weapon/traits, costume, nearInteractable) and modals.gather + gather_wait", function()
+  local dir = tmpDir .. "/allies"
+  mkdir(dir)
+  local nowRef = { 200.0 }
+  local cfg = {
+    playerName = "AI",
+    aiCompanion = true,
+    agentBridgeDir = dir,
+    welcomeSeconds = 20,
+    agentNearInteractableDistPx = 300,
+    agentAllyMoveSpeedEpsPx = 20,
+    agentMaxAllyTraits = 2,
+  }
+  local play = makeConnectedPlay(cfg, nowRef)
+  local g = {
+    GetDisplayName = function(args)
+      local map = {
+        WeaponAxe = "月石巨斧",
+        ApolloWeaponBoon = "新星打击",
+        ZeusDashBoon = "雷霆冲刺",
+        ShrineUpgrade = "誓约祭坛",
+        UseShrineView = "立誓",
+      }
+      return map[args.Text] or args.Text
+    end,
+    GetLocation = function(args)
+      if args.Id == 801 then return { X = 180, Y = 100 } end
+    end,
+    IdExists = function(args) return args.Id == 801 end,
+    IsUseable = function() return true end,
+    MapState = {
+      ActiveObstacles = {
+        [801] = { ObjectId = 801, Name = "ShrineUpgrade", UseText = "UseShrineView", OnUsedFunctionName = "UseShrineScreen", StatusAnimation = "StatusIconNewItems" },
+      },
+    },
+  }
+
+  -- Frame 1: Dungeon view mode with rich ally HUD/app/act + gather modal with wait[2] == "far"
+  local snap1 = {
+    tick = 10,
+    names = { "Host", "AI" },
+    app = { { costume = "arachne_b", color = { 255, 0, 0, 255 } }, { costume = "default", color = { 0, 255, 0, 255 } } },
+    hud = {
+      { hp = 80, mhp = 120, mp = 40, mmp = 60, ls = 3, wpn = "WeaponAxe", tr = { "ApolloWeaponBoon", "ZeusDashBoon", "PoseidonSpecialBoon" }, blk = { "talk" } },
+      { hp = 100, mhp = 100, mp = 50, mmp = 50 },
+    },
+    room = {
+      name = "F_Combat02", inst = 12, combat = true, exits = false,
+      gat = { id = 55, by = 1, npc = "NPC_Hecate_01", name = "F_Combat02", wait = { "ok", "far" } },
+    },
+    ents = {
+      { k = "12:1", c = "hero", s = 1, id = 40001, x = 100, y = 100, a = 0, hp = 80, mhp = 120, al = true, act = { w = "WeaponAxe", ph = "fire", t0 = 10 } },
+      { k = "12:2", c = "hero", s = 2, id = 40002, x = 500, y = 500, a = 180, hp = 100, mhp = 100, al = true },
+      { k = "12:3", c = "obj", id = 901, n = "ShrineUpgrade", sub = "shop", st = "available", x = 220, y = 100 },
+    },
+  }
+  play.agentBridge:step(play, play.client, snap1, nowRef[1], g)
+  local obs1 = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  eq(#obs1.allies, 1)
+  local a1 = obs1.allies[1]
+  eq(a1.mana, 40)
+  eq(a1.maxMana, 60)
+  eq(a1.lastStands, 3)
+  eq(a1.moveBlocked, true, "blk={'talk'} without bmv=true sets moveBlocked=true")
+  eq(a1.action.weapon, "WeaponAxe")
+  eq(a1.action.phase, "fire")
+  eq(a1.weapon, "WeaponAxe")
+  eq(a1.weaponDisplayName, "月石巨斧")
+  eq(#a1.traits, 2, "traits truncated to agentMaxAllyTraits=2")
+  eq(a1.traits[1].name, "ApolloWeaponBoon")
+  eq(a1.traits[1].displayName, "新星打击")
+  eq(a1.costume, "arachne_b")
+  eq(a1.sameMap, true)
+  eq(a1.moving, false)
+  eq(a1.moveDir, "idle")
+  assert(a1.nearInteractable ~= nil and a1.nearInteractable.id == 901 and a1.nearInteractable.dist == 120, "nearInteractable matched in dungeon")
+  assert(obs1.modals.gather ~= nil and obs1.modals.gather.id == 55, "modals.gather exposed")
+  local gatherEvs = 0
+  for _, ev in ipairs(obs1.events) do
+    if ev.kind == "gather_wait" then
+      gatherEvs = gatherEvs + 1
+      eq(ev.summary, "NPC_Hecate_01:by=1")
+    end
+  end
+  eq(gatherEvs, 1, "gather_wait emitted once for new gat.id when wait[seat]=='far'")
+
+  -- Frame 2: Ally moves northeast (dx=+100, dy=-100 over 0.5s -> vx=200, vy=-200 -> NE), same gat.id does not duplicate event
+  nowRef[1] = nowRef[1] + 0.5
+  snap1.tick = 11
+  snap1.ents[1].x, snap1.ents[1].y = 200, 0
+  snap1.hud[1].bmv = true -- now movement allowed despite blk
+  play.agentBridge:step(play, play.client, snap1, nowRef[1], g)
+  local obs2 = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  local a2 = obs2.allies[1]
+  eq(a2.moving, true)
+  eq(a2.moveDir, "NE")
+  eq(a2.vx, 200)
+  eq(a2.vy, -200)
+  eq(a2.moveBlocked, false, "bmv=true means moveBlocked=false")
+  local gatherEvs2 = 0
+  for _, ev in ipairs(obs2.events) do
+    if ev.kind == "gather_wait" then gatherEvs2 = gatherEvs2 + 1 end
+  end
+  eq(gatherEvs2, 1, "same gat.id does not re-emit gather_wait")
+
+  -- Frame 3: Crossroads hubLocal mode with hub.peers busy + wpn + nearInteractable + speed eps
+  play.view.hub = {
+    mode = "local",
+    map = "Hub_Main",
+    peers = { { s = 1, name = "Host", map = "Hub_Main", x = 100, y = 100, a = 0, busy = "talk", wpn = "WeaponAxe" } },
+  }
+  g.CurrentHubRoom = { Name = "Hub_Main" }
+  local hubSnap = {
+    tick = 12,
+    names = { "Host", "AI" },
+    app = snap1.app,
+    hud = snap1.hud,
+    room = { name = "Hub_Main", mode = "local", inst = 1, exits = false, combat = false },
+    ents = {},
+  }
+  nowRef[1] = nowRef[1] + 0.5
+  play.agentBridge:step(play, play.client, hubSnap, nowRef[1], g)
+  local obsHub = assert(AgentBridge.jsonDecode(readText(dir .. "/player-observe.json")))
+  eq(obsHub.allies[1].busy, "talk")
+  eq(obsHub.allies[1].weapon, "WeaponAxe")
+  eq(obsHub.allies[1].weaponDisplayName, "月石巨斧")
+  eq(obsHub.allies[1].costume, "arachne_b")
+  assert(obsHub.allies[1].nearInteractable ~= nil and obsHub.allies[1].nearInteractable.id == 801 and obsHub.allies[1].nearInteractable.hasAlert == true)
+end)
+
 print(("agent_bridge: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)
