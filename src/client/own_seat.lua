@@ -175,6 +175,7 @@ end
 -- Drops records and pending correction (a new room instance or alignment).
 function Own.clear(own)
   own.history, own.order = {}, {}
+  own.pendingRecordSeq = nil
   own.rx, own.ry, own.rt = 0, 0, 0
   own.lastAck = nil
   own.lastTp = 0
@@ -201,6 +202,18 @@ function Own.record(own, seq, x, y, now, moving, angle)
   local order = own.order
   order[#order + 1] = seq
   while #order > Own.HISTORY do own.history[table.remove(order, 1)] = nil end
+end
+
+-- Seals a previously sent input seq with the local hero's post-integration
+-- position at the end of its step (the causal moment matching authority ack=seq).
+function Own.seal(own, seq, x, y, now, angle)
+  if type(seq) ~= "number" or not finite(x) or not finite(y) then return false end
+  local rec = own.history[seq]
+  if not rec then return false end
+  local px, py = Own.predicted(own, x, y)
+  rec.x, rec.y, rec.at, rec.sealed = px, py, now or rec.at, true
+  if finite(angle) then rec.a = angle end
+  return true
 end
 
 -- The record for seq or the newest one before it.
@@ -302,6 +315,13 @@ function Own.reconcile(own, snap, seat, now, menuOpen)
     if tpChanged then return teleportSnapAbsolute() end
     return { kind = "skip", reason = "no record" }
   end
+  -- If authority acked the currently integrating step before the next send
+  -- sealed it (sub-period localhost RTT), compare against the live post-step
+  -- predicted position rather than the stale start-of-step sample.
+  if at == own.pendingRecordSeq and not rec.sealed and finite(own.localX) and finite(own.localY) then
+    rec.x, rec.y = Own.predicted(own, own.localX, own.localY)
+    rec.sealed = true
+  end
   own.lastAck = ack
   own.lastTp = tp
   local dx, dy = ent.x - rec.x, ent.y - rec.y
@@ -341,16 +361,15 @@ function Own.reconcile(own, snap, seat, now, menuOpen)
     shift(own, at, dx, dy)
     return { kind = "snap", dx = dx, dy = dy, err = err, reason = "teleport", turn = turn }
   end
-  local hit = own.hitUntil and now < own.hitUntil
   if err <= own.deadband then return { kind = "none", err = err, turn = turn } end
   shift(own, at, dx, dy)
-  if err > own.threshold or hit then
-    return { kind = "snap", dx = dx, dy = dy, err = err, reason = hit and "hit" or "threshold", turn = turn }
+  if err > own.threshold then
+    return { kind = "snap", dx = dx, dy = dy, err = err, reason = "threshold", turn = turn }
   end
   return { kind = "smooth", dx = dx, dy = dy, err = err, turn = turn }
 end
 
--- Adds a correction to the pending one (smooth) or returns it whole (snap).
+-- Adds a correction to the pending exponential observer (smooth) or returns it whole (snap).
 function Own.schedule(own, action)
   if action.kind == "smooth" then
     own.rx, own.ry, own.rt = own.rx + action.dx, own.ry + action.dy, own.smooth
@@ -368,16 +387,25 @@ function Own.schedule(own, action)
   end
 end
 
--- The part of the pending correction to apply this frame (dt seconds). Pure.
+-- Continuous first-order exponential observer step (framerate-invariant):
+-- contracts pending residual r by exp(-dt / tau) with time constant tau = own.smooth.
 function Own.step(own, dt)
-  if own.rt <= 0 or (own.rx == 0 and own.ry == 0) then
-    own.rx, own.ry, own.rt = 0, 0, 0
+  local rx, ry = own.rx, own.ry
+  if rx == 0 and ry == 0 then
+    own.rt = 0
     return 0, 0
   end
-  local f = dt >= own.rt and 1 or dt / own.rt
-  local mx, my = own.rx * f, own.ry * f
-  own.rx, own.ry, own.rt = own.rx - mx, own.ry - my, own.rt - dt
-  if f >= 1 then own.rx, own.ry, own.rt = 0, 0, 0 end
+  if type(dt) ~= "number" or dt <= 0 then return 0, 0 end
+  local tau = (type(own.smooth) == "number" and own.smooth > 0) and own.smooth or Own.SMOOTH
+  local f = 1 - math.exp(-dt / tau)
+  local mx, my = rx * f, ry * f
+  local remX, remY = rx - mx, ry - my
+  if remX * remX + remY * remY < 0.0025 then
+    mx, my = rx, ry
+    own.rx, own.ry, own.rt = 0, 0, 0
+  else
+    own.rx, own.ry, own.rt = remX, remY, tau
+  end
   return mx, my
 end
 

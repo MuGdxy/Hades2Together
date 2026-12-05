@@ -1076,8 +1076,8 @@ class _SenseVoiceStream(StreamingASRStream):
         self,
         recognizer: Any,
         enable_window_partial: bool = True,
-        min_speech_rms_db: float = -42.0,
-        min_speech_peak_db: float = -30.0,
+        min_speech_rms_db: float = -55.0,
+        min_speech_peak_db: float = -42.0,
     ):
         self._rec = recognizer
         self._enable_window_partial = enable_window_partial
@@ -1138,13 +1138,13 @@ class SenseVoiceOfflineASR(StreamingASRBackend):
         num_threads: int = 2,
         provider: str = "cpu",
         enable_window_partial: bool = True,
-        min_speech_rms_db: float = -42.0,
-        min_speech_peak_db: float = -30.0,
+        min_speech_rms_db: float = -55.0,
+        min_speech_peak_db: float = -42.0,
     ):
         self.model = str(model)
         self.tokens = str(tokens)
-        raw_lang = language if language is not None else os.environ.get("H2T_ASR_LANGUAGE", "zh")
-        self.language = str(raw_lang or "zh").strip() or "zh"
+        raw_lang = language if language is not None else os.environ.get("H2T_ASR_LANGUAGE", "auto")
+        self.language = str(raw_lang or "auto").strip() or "auto"
         self.use_itn = use_itn
         self.num_threads = num_threads
         self.provider = provider
@@ -1393,6 +1393,7 @@ class LiveAudioTransport(abc.ABC):
 
 
 _NOISE_EN_WORDS: frozenset[str] = frozenset({"the", "and", "but", "for", "you", "hmm", "umm", "huh"})
+_VALID_SHORT_EN_WORDS: frozenset[str] = frozenset({"ok", "no", "go", "hi", "gg"})
 
 
 def clean_asr_transcript(text: str) -> str:
@@ -1406,9 +1407,12 @@ def clean_asr_transcript(text: str) -> str:
     has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in core)
     if has_cjk:
         return raw
+    low = core.lower()
+    if low in _VALID_SHORT_EN_WORDS:
+        return raw
     if len(core) <= 2:
         return ""
-    if core.lower() in _NOISE_EN_WORDS:
+    if low in _NOISE_EN_WORDS:
         return ""
     return raw
 

@@ -82,6 +82,16 @@ function Game:HoldRoomStart(room)
   local useWaitUntil = type(g.waitUntil) == "function" and type(g.notifyExistingWaiters) == "function"
   if not clock or not Session.isAuthority(self.session) or (not useWaitUntil and type(g.wait) ~= "function")
     or not co or main then return end
+  -- Pre-position the stock hero at room.HeroStartPoint (the entrance door)
+  -- BEFORE holding at the barrier so guest seats spawn at the entrance and the
+  -- first guest snapshots never flash the map editor's mid-room default spot.
+  if type(room) == "table" and type(room.HeroStartPoint) == "number" and type(g.Teleport) == "function" then
+    local hero = type(self.StockHero) == "function" and self:StockHero() or (type(g.CurrentRun) == "table" and g.CurrentRun.Hero)
+    local startExists = type(g.IdExists) ~= "function" or g.IdExists({ Id = room.HeroStartPoint }) == true
+    if type(hero) == "table" and type(hero.ObjectId) == "number" and startExists then
+      pcall(g.Teleport, { Id = hero.ObjectId, DestinationId = room.HeroStartPoint, OnlyIfDestinationExits = true })
+    end
+  end
   local sync = self:RoomSync()
   RoomSync.hold(sync, room, clock(), sync.tick, config and config.roomSyncTimeout, config and config.roomSyncIdleSeconds)
   sync.seen = clock() -- the server step that follows refreshes it

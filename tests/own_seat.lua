@@ -81,25 +81,25 @@ test("an error within the deadband changes nothing", function()
   eq(own.smoothed, 0)
 end)
 
-test("smoothing moves the hero by the error over the configured seconds", function()
+test("smoothing contracts error via framerate-invariant exponential decay over tau = own.smooth", function()
   local own = walked()
   local action = Own.reconcile(own, snap(40, 3, 140, 200), SEAT, 1) -- error 20
   Own.schedule(own, action)
   eq(own.smoothed, 1)
-  local x1 = Own.step(own, 0.025) -- quarter of 0.1 s
-  near(x1, 5, "first quarter")
+  local x1 = Own.step(own, 0.025)
   local x2 = Own.step(own, 0.025)
-  near(x2, 5, "second quarter")
-  local x3 = Own.step(own, 0.08) -- past the end: the rest
-  near(x3, 10, "rest")
+  -- Two 25ms steps must exactly equal one 50ms step (framerate-invariance: 1 - exp(-0.05/0.10)).
+  near(x1 + x2, 20 * (1 - math.exp(-0.05 / 0.10)), "two 25ms steps match 50ms exponential decay", 1e-6)
+  local x3 = Own.step(own, 0.8) -- long horizon absorbs sub-pixel tail completely
+  near(x1 + x2 + x3, 20, "converged completely", 1e-6)
   local x4 = Own.step(own, 0.016)
   eq(x4, 0, "done")
   -- a record during the smoothing includes the still pending part
   local own2 = walked()
   Own.schedule(own2, Own.reconcile(own2, snap(40, 3, 140, 200), SEAT, 1))
-  Own.step(own2, 0.05) -- half applied, 10 pending
+  local stepped = Own.step(own2, 0.05)
   Own.record(own2, 6, 150, 200, 0.3)
-  near(own2.history[6].x, 160, "record = local + pending")
+  near(own2.history[6].x, 150 + (20 - stepped), "record = local + pending", 1e-6)
 end)
 
 test("the smoothing seconds, threshold and deadband come from config", function()
@@ -107,7 +107,7 @@ test("the smoothing seconds, threshold and deadband come from config", function(
   eq(own.smooth, 0.2); eq(own.threshold, 50); eq(own.deadband, 1)
   for seq = 1, 3 do Own.record(own, seq, 0, 0, seq) end
   Own.schedule(own, Own.reconcile(own, snap(5, 1, 10, 0), SEAT, 1))
-  near(Own.step(own, 0.05), 2.5, "a quarter of 0.2 s")
+  near(Own.step(own, 0.05), 10 * (1 - math.exp(-0.05 / 0.2)), "exponential decay with tau=0.2s", 1e-6)
   -- record 2 carries the first correction (+10): authority 70 is an error of 60 > 50
   eq(Own.reconcile(own, snap(6, 2, 70, 0), SEAT, 1).kind, "snap", "60 > 50 snaps")
 end)
@@ -125,14 +125,42 @@ test("an error above the threshold jumps at once, pending smoothing folded in", 
   eq(own.rx, 0); eq(Own.step(own, 0.05), 0, "nothing left to smooth")
 end)
 
-test("after a hit on the seat any error above the deadband snaps", function()
+test("after a hit on the seat sub-threshold knockback converges smoothly via exponential observer (no snap thrashing)", function()
   local own = walked()
   own.hitUntil = 1.5
   local action = Own.reconcile(own, snap(40, 3, 130, 200), SEAT, 1) -- error 10
-  eq(action.kind, "snap"); eq(action.reason, "hit")
-  own.hitUntil = 0.5
-  local own2 = walked(); own2.hitUntil = 0.5
-  eq(Own.reconcile(own2, snap(40, 3, 130, 200), SEAT, 1).kind, "smooth", "hit window over")
+  eq(action.kind, "smooth")
+  near(action.dx, 10)
+end)
+
+test("causal end-of-step sealing (Play:ownSent -> Own.seal) yields zero error on start, walk, stop and direction reversal", function()
+  local Play = environment.import("client/play.lua")
+  local play = Play.new(nil, { playerName = "G1" })
+  play.client = { seq = 0 }
+  local localX, localY = 100, 200
+  local game = {
+    LocalHeroLocation = function() return localX, localY end,
+    LocalHeroFacing = function() return 0 end,
+  }
+  -- Step 1: start moving right (+25 px over step 1)
+  play.client.seq = 1
+  play:ownSent(game, 0.00, { moveX = 1, moveY = 0, buttons = 0 }, false)
+  localX = 125
+  -- Step 2: send seq=2 at t=0.05 (seals seq=1 at x=125); reverse left (-25 px over step 2)
+  play.client.seq = 2
+  play:ownSent(game, 0.05, { moveX = -1, moveY = 0, buttons = 0 }, false)
+  localX = 100
+  -- Step 3: send seq=3 at t=0.10 (seals seq=2 at x=100); stop (0 px over step 3)
+  play.client.seq = 3
+  play:ownSent(game, 0.10, { moveX = 0, moveY = 0, buttons = 0 }, false)
+  -- Authority acks seq=1 (post-step x=125), seq=2 (post-step x=100), seq=3 (live x=100): ALL 0.00 px error!
+  play.own.localX, play.own.localY = localX, localY
+  local a1 = Own.reconcile(play.own, snap(10, 1, 125, 200), SEAT, 0.06)
+  eq(a1.kind, "none"); near(a1.err, 0, "start error")
+  local a2 = Own.reconcile(play.own, snap(11, 2, 100, 200), SEAT, 0.11)
+  eq(a2.kind, "none"); near(a2.err, 0, "reversal error")
+  local a3 = Own.reconcile(play.own, snap(12, 3, 100, 200), SEAT, 0.13)
+  eq(a3.kind, "none"); near(a3.err, 0, "stop/sub-period error")
 end)
 
 test("down (hud hp 0) and an open menu pause; old acks and missing records skip", function()
@@ -200,16 +228,16 @@ local function count(calls, prefix)
   return n
 end
 
-test("a frame applies the smooth correction to the engine hero over the following frames", function()
+test("a frame applies the exponential smooth correction to the engine hero over the following frames", function()
   local own = Own.new({})
   local g = engine(120, 200)
   Own.record(own, 3, 120, 200, 0)
   local s = snap(40, 3, 140, 200)
   Own.frame(own, g, 1.000, s, SEAT, 40000, false, nil, hudWriter(g))
   eq(own.lastAction, "smooth")
-  for i = 1, 6 do Own.frame(own, g, 1.000 + i * 0.025, s, SEAT, 40000, false, nil, hudWriter(g)) end
-  near(g.pos.x, 140, "hero at local + error", 1e-6)
-  eq(count(g.calls, "Teleport"), 4, "four quarter steps")
+  for i = 1, 30 do Own.frame(own, g, 1.000 + i * 0.025, s, SEAT, 40000, false, nil, hudWriter(g)) end
+  near(g.pos.x, 140, "hero converged to local + error", 1e-6)
+  assert(count(g.calls, "Teleport") > 1 and own.rx == 0, "converged smoothly and stopped issuing Teleports")
 end)
 
 test("bossmp M4: the local hero runs at the snapshot's time scale (room.tm), back to 1 without it", function()
@@ -275,16 +303,16 @@ test("HUD: the local hero shows hud[seat], redraws the stock HUD and runs no dea
   eq(hero.Health, 9); eq(count(g.calls, "UpdateHealthUI"), 2)
 end)
 
-test("an ev2 hit on the own key (view.ownHits) opens the snap window", function()
+test("a hit on the own key (view.ownHits) records telemetry and converges smoothly without snapping", function()
   local own = Own.new({})
   local g = engine(120, 200)
   local view = { alignedInst = 3, alignments = 1, ownHits = 0 }
   Own.frame(own, g, 0.9, nil, SEAT, 40000, false, view, hudWriter(g))
   Own.record(own, 3, 120, 200, 0)
   view.ownHits = 1
-  Own.frame(own, g, 1, snap(40, 3, 130, 200), SEAT, 40000, false, view, hudWriter(g))
-  eq(own.hits, 1); eq(own.lastAction, "snap")
-  eq(g.pos.x, 130, "jumped")
+  Own.frame(own, g, 1.0, snap(40, 3, 130, 200), SEAT, 40000, false, view, hudWriter(g))
+  eq(own.hits, 1); eq(own.lastAction, "smooth")
+  assert(g.pos.x > 120 and g.pos.x < 130, "smoothed partway on first frame rather than snapping")
 end)
 
 test("a new alignment drops the records of the previous room", function()

@@ -174,7 +174,13 @@ end
 
 local function stepServer(now)
   if now < nextPlayerUpdate then return end
-  nextPlayerUpdate = now + 0.05
+  -- Fixed-step phase accumulator keeps 60 FPS authority locked at exact 20.0 Hz
+  -- instead of drifting to 4 frames (16.65 Hz) on sub-millisecond frame jitter.
+  if nextPlayerUpdate == 0 or now - nextPlayerUpdate > 0.25 then
+    nextPlayerUpdate = now + 0.05
+  else
+    nextPlayerUpdate = nextPlayerUpdate + 0.05
+  end
   return assert(playerServer:step(control.inputTick)).actors
 end
 

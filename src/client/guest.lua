@@ -111,7 +111,11 @@ function Guest.frame(state, ctx)
   local pauseOpen = pauseMenuOpen(ctx)
   local menuOpen = (not aiLocked) and ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or modalOpen or pauseOpen) or false
   if now >= state.nextNet then
-    state.nextNet = now + Guest.NET_PERIOD
+    if state.nextNet == 0 or now - state.nextNet > 0.25 then
+      state.nextNet = now + Guest.NET_PERIOD
+    else
+      state.nextNet = state.nextNet + Guest.NET_PERIOD
+    end
     local ok, err = pcall(play.step, play, game, menuOpen)
     warn(ctx, state, "netError", "player network failed", ok, err)
   end

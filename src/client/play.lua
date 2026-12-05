@@ -399,7 +399,15 @@ function Play:ownSent(game, now, state, scripted)
   end
   own.wasMoving = move
   local angle = game.LocalHeroFacing and game:LocalHeroFacing()
-  if x then Own.record(own, seq, x, y, now, moving, angle) end
+  if x then
+    -- Seal the previously sent input step with its post-integration local hero
+    -- state before opening the new step's record (matches authority ack=prevSeq).
+    if own.pendingRecordSeq and own.pendingRecordSeq < seq then
+      Own.seal(own, own.pendingRecordSeq, x, y, now, angle)
+    end
+    Own.record(own, seq, x, y, now, moving, angle)
+    own.pendingRecordSeq = seq
+  end
   -- D044 control mode readback (hack/aim.lua) for the status lines.
   if game.AimModeLine and game.aimMode then own.aimLine = game:AimModeLine() end
 end

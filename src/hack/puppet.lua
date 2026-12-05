@@ -134,14 +134,15 @@ local function present(g, id)
 end
 
 local function try(state, label, fn, args)
-  if state.report then state.report(label) end
   if type(fn) ~= "function" then
     state.failures[label] = "missing"
+    if state.report then state.report(label .. " missing") end
     return false
   end
   local ok, reason = pcall(fn, args)
   if not ok then
     state.failures[label] = tostring(reason):gsub("[%z\1-\31\127]", " "):sub(1, 160)
+    if state.report then state.report(label .. " failed: " .. state.failures[label]) end
     return false
   end
   return true

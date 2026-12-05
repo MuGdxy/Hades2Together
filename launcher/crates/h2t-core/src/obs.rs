@@ -418,137 +418,176 @@ pub fn build_obs_launch_spec(obs_exe: &Path, cfg: &RecordingConfig) -> H2tResult
     })
 }
 
+fn launcher_obs_mic_device_json() -> serde_json::Value {
+    const MIC_UUID: &str = "f0a7e4a1-2b4d-4c8e-9a10-100000000004";
+    serde_json::json!({
+        "prev_ver": 537001986,
+        "name": "Mic/Aux",
+        "uuid": MIC_UUID,
+        "id": "wasapi_input_capture",
+        "versioned_id": "wasapi_input_capture",
+        "settings": {
+            "device_id": "default"
+        },
+        "mixers": 255,
+        "sync": 0,
+        "flags": 0,
+        "volume": 1.0,
+        "balance": 0.5,
+        "enabled": true,
+        "muted": false,
+        "push-to-mute": false,
+        "push-to-mute-delay": 0,
+        "push-to-talk": false,
+        "push-to-talk-delay": 0,
+        "hotkeys": {
+            "libobs.mute": [],
+            "libobs.unmute": [],
+            "libobs.push-to-mute": [],
+            "libobs.push-to-talk": []
+        },
+        "deinterlace_mode": 0,
+        "deinterlace_field_order": 0,
+        "monitoring_type": 0,
+        "private_settings": {}
+    })
+}
+
+fn launcher_obs_desktop_audio_json() -> serde_json::Value {
+    const AUDIO_UUID: &str = "f0a7e4a1-2b4d-4c8e-9a10-100000000003";
+    serde_json::json!({
+        "prev_ver": 537001986,
+        "name": "Desktop Audio",
+        "uuid": AUDIO_UUID,
+        "id": "wasapi_output_capture",
+        "versioned_id": "wasapi_output_capture",
+        "settings": {
+            "device_id": "default"
+        },
+        "mixers": 255,
+        "sync": 0,
+        "flags": 0,
+        "volume": 1.0,
+        "balance": 0.5,
+        "enabled": true,
+        "muted": false,
+        "push-to-mute": false,
+        "push-to-mute-delay": 0,
+        "push-to-talk": false,
+        "push-to-talk-delay": 0,
+        "hotkeys": {
+            "libobs.mute": [],
+            "libobs.unmute": [],
+            "libobs.push-to-mute": [],
+            "libobs.push-to-talk": []
+        },
+        "deinterlace_mode": 0,
+        "deinterlace_field_order": 0,
+        "monitoring_type": 0,
+        "private_settings": {}
+    })
+}
+
 fn launcher_obs_scene_json() -> serde_json::Value {
     const GAME_UUID: &str = "f0a7e4a1-2b4d-4c8e-9a10-100000000001";
     const SCENE_UUID: &str = "f0a7e4a1-2b4d-4c8e-9a10-100000000002";
-    const AUDIO_UUID: &str = "f0a7e4a1-2b4d-4c8e-9a10-100000000003";
+    let game_source = serde_json::json!({
+        "prev_ver": 537001986,
+        "name": "Hades II Game",
+        "uuid": GAME_UUID,
+        "id": "window_capture",
+        "versioned_id": "window_capture",
+        "settings": {
+            "window": "Hades II:TheForge:Hades2.exe",
+            "method": 2,
+            "priority": 2,
+            "client_area": true,
+            "cursor": false,
+            "capture_audio": false
+        },
+        "mixers": 0,
+        "sync": 0,
+        "flags": 0,
+        "volume": 1.0,
+        "balance": 0.5,
+        "enabled": true,
+        "muted": false,
+        "push-to-mute": false,
+        "push-to-mute-delay": 0,
+        "push-to-talk": false,
+        "push-to-talk-delay": 0,
+        "hotkeys": {},
+        "deinterlace_mode": 0,
+        "deinterlace_field_order": 0,
+        "monitoring_type": 0,
+        "private_settings": {}
+    });
+    let scene_source = serde_json::json!({
+        "prev_ver": 537001986,
+        "name": LAUNCHER_OBS_SCENE,
+        "uuid": SCENE_UUID,
+        "id": "scene",
+        "versioned_id": "scene",
+        "settings": {
+            "id_counter": 1,
+            "custom_size": false,
+            "items": [
+                {
+                    "name": "Hades II Game",
+                    "source_uuid": GAME_UUID,
+                    "visible": true,
+                    "locked": false,
+                    "rot": 0.0,
+                    "scale_ref": { "x": 1920.0, "y": 1080.0 },
+                    "align": 5,
+                    "bounds_type": 2,
+                    "bounds_align": 0,
+                    "bounds_crop": false,
+                    "crop_left": 0,
+                    "crop_top": 0,
+                    "crop_right": 0,
+                    "crop_bottom": 0,
+                    "id": 1,
+                    "group_item_backup": false,
+                    "pos": { "x": 0.0, "y": 0.0 },
+                    "scale": { "x": 1.0, "y": 1.0 },
+                    "bounds": { "x": 1920.0, "y": 1080.0 },
+                    "scale_filter": "disable",
+                    "blend_method": "default",
+                    "blend_type": "normal",
+                    "show_transition": { "duration": 0 },
+                    "hide_transition": { "duration": 0 },
+                    "private_settings": {}
+                }
+            ]
+        },
+        "mixers": 0,
+        "sync": 0,
+        "flags": 0,
+        "volume": 1.0,
+        "balance": 0.5,
+        "enabled": true,
+        "muted": false,
+        "push-to-mute": false,
+        "push-to-mute-delay": 0,
+        "push-to-talk": false,
+        "push-to-talk-delay": 0,
+        "hotkeys": {
+            "OBSBasic.SelectScene": [],
+            "libobs.show_scene_item.1": [],
+            "libobs.hide_scene_item.1": []
+        },
+        "deinterlace_mode": 0,
+        "deinterlace_field_order": 0,
+        "monitoring_type": 0,
+        "canvas_uuid": "6c69626f-6273-4c00-9d88-c5136d61696e",
+        "private_settings": {}
+    });
     serde_json::json!({
         "name": LAUNCHER_OBS_COLLECTION,
-        "DesktopAudioDevice1": {
-            "prev_ver": 537001986,
-            "name": "Desktop Audio",
-            "uuid": AUDIO_UUID,
-            "id": "wasapi_output_capture",
-            "versioned_id": "wasapi_output_capture",
-            "settings": {
-                "device_id": "default"
-            },
-            "mixers": 255,
-            "sync": 0,
-            "flags": 0,
-            "volume": 1.0,
-            "balance": 0.5,
-            "enabled": true,
-            "muted": false,
-            "push-to-mute": false,
-            "push-to-mute-delay": 0,
-            "push-to-talk": false,
-            "push-to-talk-delay": 0,
-            "hotkeys": {
-                "libobs.mute": [],
-                "libobs.unmute": [],
-                "libobs.push-to-mute": [],
-                "libobs.push-to-talk": []
-            },
-            "deinterlace_mode": 0,
-            "deinterlace_field_order": 0,
-            "monitoring_type": 0,
-            "private_settings": {}
-        },
-        "sources": [
-            {
-                "prev_ver": 537001986,
-                "name": "Hades II Game",
-                "uuid": GAME_UUID,
-                "id": "window_capture",
-                "versioned_id": "window_capture",
-                "settings": {
-                    "window": "Hades II:TheForge:Hades2.exe",
-                    "method": 2,
-                    "priority": 2,
-                    "client_area": true,
-                    "cursor": false,
-                    "capture_audio": false
-                },
-                "mixers": 0,
-                "sync": 0,
-                "flags": 0,
-                "volume": 1.0,
-                "balance": 0.5,
-                "enabled": true,
-                "muted": false,
-                "push-to-mute": false,
-                "push-to-mute-delay": 0,
-                "push-to-talk": false,
-                "push-to-talk-delay": 0,
-                "hotkeys": {},
-                "deinterlace_mode": 0,
-                "deinterlace_field_order": 0,
-                "monitoring_type": 0,
-                "private_settings": {}
-            },
-            {
-                "prev_ver": 537001986,
-                "name": LAUNCHER_OBS_SCENE,
-                "uuid": SCENE_UUID,
-                "id": "scene",
-                "versioned_id": "scene",
-                "settings": {
-                    "id_counter": 1,
-                    "custom_size": false,
-                    "items": [
-                        {
-                            "name": "Hades II Game",
-                            "source_uuid": GAME_UUID,
-                            "visible": true,
-                            "locked": false,
-                            "rot": 0.0,
-                            "scale_ref": { "x": 1920.0, "y": 1080.0 },
-                            "align": 5,
-                            "bounds_type": 2,
-                            "bounds_align": 0,
-                            "bounds_crop": false,
-                            "crop_left": 0,
-                            "crop_top": 0,
-                            "crop_right": 0,
-                            "crop_bottom": 0,
-                            "id": 1,
-                            "group_item_backup": false,
-                            "pos": { "x": 0.0, "y": 0.0 },
-                            "scale": { "x": 1.0, "y": 1.0 },
-                            "bounds": { "x": 1920.0, "y": 1080.0 },
-                            "scale_filter": "disable",
-                            "blend_method": "default",
-                            "blend_type": "normal",
-                            "show_transition": { "duration": 0 },
-                            "hide_transition": { "duration": 0 },
-                            "private_settings": {}
-                        }
-                    ]
-                },
-                "mixers": 0,
-                "sync": 0,
-                "flags": 0,
-                "volume": 1.0,
-                "balance": 0.5,
-                "enabled": true,
-                "muted": false,
-                "push-to-mute": false,
-                "push-to-mute-delay": 0,
-                "push-to-talk": false,
-                "push-to-talk-delay": 0,
-                "hotkeys": {
-                    "OBSBasic.SelectScene": [],
-                    "libobs.show_scene_item.1": [],
-                    "libobs.hide_scene_item.1": []
-                },
-                "deinterlace_mode": 0,
-                "deinterlace_field_order": 0,
-                "monitoring_type": 0,
-                "canvas_uuid": "6c69626f-6273-4c00-9d88-c5136d61696e",
-                "private_settings": {}
-            }
-        ],
+        "DesktopAudioDevice1": launcher_obs_desktop_audio_json(),
+        "AuxAudioDevice1": launcher_obs_mic_device_json(),
+        "sources": [game_source, scene_source],
         "groups": [],
         "scene_order": [
             { "name": LAUNCHER_OBS_SCENE }
@@ -658,13 +697,28 @@ pub fn ensure_launcher_obs_config(
     let scenes_dir = obs_config_root.join("basic").join("scenes");
     fs::create_dir_all(&scenes_dir)?;
     let scene_path = scenes_dir.join(format!("{LAUNCHER_OBS_COLLECTION}.json"));
-    let has_valid_scene = fs::read_to_string(&scene_path)
-        .ok()
-        .is_some_and(|txt| scene_json_has_non_empty_scene(&txt, LAUNCHER_OBS_SCENE));
+    let existing_txt = fs::read_to_string(&scene_path).ok();
+    let has_valid_scene = existing_txt
+        .as_deref()
+        .is_some_and(|txt| scene_json_has_non_empty_scene(txt, LAUNCHER_OBS_SCENE));
     if !has_valid_scene {
         let json = serde_json::to_string_pretty(&launcher_obs_scene_json())
             .map_err(|e| H2tError::Parse(format!("failed serializing OBS scene JSON: {e}")))?;
         fs::write(&scene_path, json)?;
+    } else if let Some(txt) = existing_txt.as_deref() {
+        // Upgrade older H2T-Launcher scenes created without default Mic/Aux capture
+        // while preserving any user edits to video sources.
+        if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(txt) {
+            if let Some(obj) = val.as_object_mut() {
+                if !obj.contains_key("AuxAudioDevice1") {
+                    obj.insert("AuxAudioDevice1".to_string(), launcher_obs_mic_device_json());
+                    let upgraded = serde_json::to_string_pretty(&val).map_err(|e| {
+                        H2tError::Parse(format!("failed serializing upgraded OBS scene JSON: {e}"))
+                    })?;
+                    fs::write(&scene_path, upgraded)?;
+                }
+            }
+        }
     }
 
     Ok(resolved_out)
@@ -1327,6 +1381,18 @@ mod tests {
         assert!(scene_json_has_non_empty_scene(&scene_txt, LAUNCHER_OBS_SCENE));
         assert!(scene_txt.contains("Hades2.exe"));
         assert!(scene_txt.contains("wasapi_output_capture"));
+        assert!(scene_txt.contains("AuxAudioDevice1"));
+        assert!(scene_txt.contains("wasapi_input_capture"));
+
+        // Older valid scene without AuxAudioDevice1 is upgraded in-place without losing sources.
+        let mut legacy: serde_json::Value = serde_json::from_str(&scene_txt).expect("parse");
+        legacy.as_object_mut().unwrap().remove("AuxAudioDevice1");
+        fs::write(&scene_path, serde_json::to_string_pretty(&legacy).unwrap()).expect("legacy");
+        ensure_launcher_obs_config(&root, &out_dir).expect("upgrade mic");
+        let upgraded = fs::read_to_string(&scene_path).expect("upgraded");
+        assert!(upgraded.contains("AuxAudioDevice1"));
+        assert!(upgraded.contains("wasapi_input_capture"));
+        assert!(upgraded.contains("Hades2.exe"));
 
         // Detect output dir prefers H2T-Launcher once provisioned, with native separators (so Windows explorer.exe opens the exact folder, not Documents).
         let detected = detect_obs_output_dir_from_root(&root, None);

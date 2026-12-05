@@ -700,5 +700,30 @@ test("B15: HoldRoomStart uses waitUntil(H2TRoomSync) + notifyExistingWaiters wit
   server:close()
 end)
 
+test("HoldRoomStart pre-positions stockHero at room.HeroStartPoint before holding at barrier", function()
+  local teleports = {}
+  local server, api, game, room = authority(30, function(stock)
+    stock.CurrentRun = { Hero = { ObjectId = 40000 } }
+    stock.IdExists = function(args) return args.Id == 40000 or args.Id == 555001 end
+    stock.Teleport = function(args) teleports[#teleports + 1] = args end
+  end)
+  room.HeroStartPoint = 555001
+  local p2 = joined(server, api, "P2", 2)
+  local co = startRoom(room)
+  eq(coroutine.status(co), "suspended", "held at barrier")
+  eq(#teleports, 1, "pre-positioned hero at HeroStartPoint before barrier wait")
+  eq(teleports[1].Id, 40000)
+  eq(teleports[1].DestinationId, 555001)
+  eq(teleports[1].OnlyIfDestinationExits, true)
+  api.now = api.now + 0.05
+  assert(server:step()) -- binds sync.inst = 7
+  p2.incoming = frame(Messages.roomReady(7))
+  api.now = api.now + 0.05
+  assert(server:step())
+  assert(coroutine.resume(co))
+  eq(coroutine.status(co), "dead")
+  server:close()
+end)
+
 print(("room_sync: %d passed, %d failed"):format(passed, failures))
 if failures > 0 then os.exit(1) end

@@ -3250,15 +3250,19 @@ class TestInputControlNotifications(unittest.TestCase):
         self.assertEqual(out.adjust_volume("normal"), 1.0)
         self.assertIsNone(out.adjust_volume("invalid_spec"))
 
-    def test_sensevoice_defaults_zh_and_filters_silent_hallucination(self) -> None:
+    def test_sensevoice_defaults_auto_preserves_okay_and_filters_silent_hallucination(self) -> None:
         import struct
         import voice_io
 
         asr = voice_io.SenseVoiceOfflineASR(model="m.onnx", tokens="tokens.txt")
-        self.assertEqual(asr.language, "zh")
+        self.assertEqual(asr.language, "auto")
+        self.assertEqual(voice_io.clean_asr_transcript("okay"), "okay")
+        self.assertEqual(voice_io.clean_asr_transcript("OK."), "OK.")
+        self.assertEqual(voice_io.clean_asr_transcript("go"), "go")
+        self.assertEqual(voice_io.clean_asr_transcript("uh"), "")
 
         class _FakeResult:
-            text = "Yeah."
+            text = "okay"
 
         class _FakeStream:
             result = _FakeResult()
@@ -3278,16 +3282,16 @@ class TestInputControlNotifications(unittest.TestCase):
 
         rec = _FakeRec()
         stream = voice_io._SenseVoiceStream(rec)
-        # Silent / floor-noise PTT tap must NOT invoke SenseVoice or return "Yeah."
+        # Silent / floor-noise PTT tap must NOT invoke SenseVoice or hallucinate
         stream.accept_pcm16(b"\x00\x00" * 1600, 16000)
         self.assertEqual(stream.finalize(), "")
         self.assertEqual(rec.calls, 0)
 
-        # Loud speech signal passes energy floor and decodes normally
-        loud_pcm = struct.pack("<1600h", *([6000, -6000] * 800))
+        # Soft spoken "okay" (~ -38 dBFS) passes relaxed energy floor and decodes normally
+        soft_pcm = struct.pack("<1600h", *([400, -400] * 800))
         stream2 = voice_io._SenseVoiceStream(rec)
-        stream2.accept_pcm16(loud_pcm, 16000)
-        self.assertEqual(stream2.finalize(), "Yeah.")
+        stream2.accept_pcm16(soft_pcm, 16000)
+        self.assertEqual(stream2.finalize(), "okay")
         self.assertEqual(rec.calls, 1)
 
     def test_hub_intent_stay_executes_fresh_interact_and_clears_stale_interact(self) -> None:
