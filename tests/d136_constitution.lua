@@ -36,6 +36,7 @@ local View = import("client/view.lua")
 local UiHelper = import("client/ui_helper.lua")
 local Connection = import("client/connection.lua")
 local HubStream = import("authority/hub_stream.lua")
+local Cutscene = import("authority/cutscene.lua")
 local PresentationEffects = import("gameplay/presentation_effects.lua")
 local SeatNavPart = import("hack/seat_nav.lua")
 local SeatBindPart = import("hack/seat_bind.lua")
@@ -3835,6 +3836,327 @@ test("7. S1, X-2, X-5, X-7, F1 & F2: CutscenePlay holds zero input locks, zero g
         end)
         eq(actualStarts, 2, "R15-2 (" .. spec.op .. "/" .. followSnap .. "): fresh MapLoads=43 still starts Hub presentation")
         Gate.uninstall(gateR152, gR152)
+      end
+    end
+
+    -- (z) Round 17 R16-1: Stale cached snap2 re-read of already-handled cut 55 (load 42, inst 101)
+    -- after MapLoads advances to 43 MUST NOT pollute hubPlayedLoads[43], MUST NOT kill a newer
+    -- load 43 unbound retail_hub task, and MUST allow load 43 / inst 102 / cut 56 to start once
+    -- and reach authority all_done (2 ops x 2 prior terminal states = 4 combinations + unbound safety)!
+    for _, spec in ipairs({
+      { op = "hub_respawn", fn = "StartDeathLoopPresentation", kind = "HubRespawn" },
+      { op = "hub_post_credits", fn = "HubPostCreditsStartPresentation", kind = "HubPostCredits" },
+    }) do
+      for _, oldTerm in ipairs({ "skipped", "done" }) do
+        local timed = {}
+        local startsOnLoad = {}
+        local doneReportsFor = {}
+        local auth = Cutscene.new()
+        auth.serial = 54 -- next Cutscene.start yields id=55, then id=56
+        local now = 10.0
+
+        local gR161 = {
+          _eventListeners = {},
+          CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+          CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+          HubRoomData = {
+            Hub_Main = {
+              OnLoadEvents = {
+                { FunctionName = "StartDeathLoop", Args = { PresentationFunctionName = "HubPostCreditsStartPresentation", PresentationFunctionArgs = {} } },
+              },
+            },
+          },
+          SessionState = { MapLoads = 42 },
+          AudioState = {},
+          ScreenAnchors = {},
+        }
+        gR161.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+        gR161.wait = function(dur, tag)
+          timed[#timed + 1] = { co = assert(coroutine.running()), tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR161.waitUnmodified = gR161.wait
+        gR161.waitUntil = function(ev, tag)
+          local list = gR161._eventListeners[ev]
+          if not list then list = {}; gR161._eventListeners[ev] = list end
+          list[#list + 1] = { Event = ev, Thread = assert(coroutine.running()), Tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR161.killTaggedThreads = function(tag)
+          for i = #timed, 1, -1 do if timed[i].tag == tag then table.remove(timed, i) end end
+        end
+        gR161.killWaitUntilThreads = function(ev) gR161._eventListeners[ev] = nil end
+        gR161.notifyExistingWaiters = function(ev)
+          local list = gR161._eventListeners[ev]
+          gR161._eventListeners[ev] = nil
+          for _, entry in ipairs(list or {}) do
+            if coroutine.status(entry.Thread) == "suspended" then assert(coroutine.resume(entry.Thread)) end
+          end
+        end
+        gR161.IdExists = function() return false end
+        for _, noopFn in ipairs({ "SetCameraClamp", "FadeIn", "AdjustColorGrading",
+          "AdjustFullscreenBloom", "SetColor", "SetAlpha", "SetAnimation", "PanCamera", "LockCamera" }) do
+          gR161[noopFn] = function() end
+        end
+        local body = function()
+          local ld = gR161.SessionState.MapLoads
+          startsOnLoad[ld] = (startsOnLoad[ld] or 0) + 1
+          gR161.wait(0.2)
+        end
+        gR161.StartDeathLoopPresentation = body
+        gR161.HubPostCreditsStartPresentation = body
+
+        local sendCut = function(id, op)
+          if op == "done" then
+            doneReportsFor[id] = (doneReportsFor[id] or 0) + 1
+          end
+          if auth.active and auth.id == id then
+            Cutscene.report(auth, 1, op, now)
+          end
+        end
+
+        local gateR161 = Gate.new()
+        Gate.install(gateR161, gR161, "load")
+        Gate.setMode(gateR161, gR161, "local")
+        local cpR161 = CutscenePlay.new()
+        CutscenePlay.attach(gateR161, gR161, cpR161)
+
+        -- 1. Authority opens cut 55 on load 42 / inst 101 (seats 1 & 2).
+        local id55 = Cutscene.start(auth, spec.kind, { 1, 2 }, now, 60, 101, { op = spec.op, load = 42, allowSkip = true })
+        eq(id55, 55)
+        CutscenePlay.update(cpR161, gR161, Cutscene.wire(auth, now), 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+        eq(startsOnLoad[42], 1, "R16-1 (" .. spec.op .. "/" .. oldTerm .. "): load 42 started once")
+
+        if oldTerm == "skipped" then
+          Cutscene.report(auth, 1, "skipped", now)
+          CutscenePlay.update(cpR161, gR161, Cutscene.wire(auth, now), 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+          eq(cpR161.handled[55], "skipped")
+        else
+          local item = table.remove(timed, 1)
+          assert(item and coroutine.resume(item.co))
+          eq(cpR161.handled[55], "done")
+          eq(doneReportsFor[55], 1)
+        end
+        -- Seat 2 still watching -> cached snap2 still carries cut 55 with mine == oldTerm!
+        local cachedStaleCut55 = Cutscene.wire(auth, now)
+        eq(cachedStaleCut55.id, 55)
+        eq(cachedStaleCut55.states[1], oldTerm)
+
+        -- 2. Local MapLoads advances to 43 BEFORE new snap2 arrives -> guest.lua re-feeds cached cut 55!
+        gR161.SessionState.MapLoads = 43
+        CutscenePlay.update(cpR161, gR161, cachedStaleCut55, 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+        eq(cpR161.hubPlayedLoads[43], nil, "R16-1 (" .. spec.op .. "/" .. oldTerm .. "): stale cut 55 MUST NOT pollute hubPlayedLoads[43]")
+        eq(cpR161.handled[55], oldTerm, "R16-1 (" .. spec.op .. "/" .. oldTerm .. "): handled[55] unchanged")
+
+        -- 3. Release cut 55 and open load 43 / inst 102 / cut 56!
+        now = 11.0
+        Cutscene.report(auth, 2, "done", now)
+        eq(auth.active, false)
+        CutscenePlay.update(cpR161, gR161, nil, 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+
+        local id56 = Cutscene.start(auth, spec.kind, { 1, 2 }, now, 60, 102, { op = spec.op, load = 43, allowSkip = true })
+        eq(id56, 56)
+        CutscenePlay.update(cpR161, gR161, Cutscene.wire(auth, now), 1, sendCut, 102, { localMode = true, hubMode = "local", loading = false })
+        eq(startsOnLoad[43], 1, "R16-1 (" .. spec.op .. "/" .. oldTerm .. "): load 43 cut 56 actually started once")
+        eq(doneReportsFor[56] or 0, 0, "R16-1 (" .. spec.op .. "/" .. oldTerm .. "): cut 56 did NOT falsely report done before finishing")
+
+        -- Finish load 43 cut 56 -> sends 1 done for 56 -> host reports done -> authority reaches all_done!
+        local item56 = table.remove(timed, 1)
+        assert(item56 and coroutine.resume(item56.co))
+        eq(doneReportsFor[56], 1, "R16-1 (" .. spec.op .. "/" .. oldTerm .. "): cut 56 reported done once after playback")
+        eq(cpR161.handled[56], "done")
+        eq(cpR161.handled[55], oldTerm, "R16-1 (" .. spec.op .. "/" .. oldTerm .. "): handled[55] preserved")
+        now = 12.0
+        Cutscene.report(auth, 2, "done", now)
+        Cutscene.step(auth, { 1, 2 }, now)
+        eq(auth.active, false)
+        eq(auth.reason, "all_done", "R16-1 (" .. spec.op .. "/" .. oldTerm .. "): authority reached all_done (no timeout/false-done)")
+
+        -- 4. Bonus safety: on load 44 an unbound retail_hub (id==nil) is active when stale cut 55 is re-fed!
+        gR161.SessionState.MapLoads = 44
+        gR161.thread(function() gR161[spec.fn](gR161.CurrentRun, {}) end)
+        eq(startsOnLoad[44], 1)
+        ok(cpR161.active ~= nil and cpR161.active.id == nil and cpR161.active.localLoad == 44)
+        local activeRef44 = cpR161.active
+        CutscenePlay.update(cpR161, gR161, cachedStaleCut55, 1, sendCut, 101, { localMode = true, hubMode = "local", loading = false })
+        eq(cpR161.active, activeRef44, "R16-1 (" .. spec.op .. "/" .. oldTerm .. "): stale cut 55 MUST NOT cancel load 44 unbound retail_hub")
+        eq(activeRef44.cancelled, false)
+        local item44 = table.remove(timed, 1)
+        assert(item44 and coroutine.resume(item44.co))
+        Gate.uninstall(gateR161, gR161)
+      end
+    end
+
+    -- (aa) Round 17 R16-2: Retail LoadMap (KillNonPersistentThreads) OR MapLoads advance without
+    -- KillNonPersistentThreads hook MUST evict stranded load 42 retail_hub zombie st.active and
+    -- stale pendingHubCut so load 43 StartDeathLoop & cut 56 run once, unlock Rush.DeathLoopStart
+    -- after real input, and reach authority all_done (all orders & completion/skip paths)!
+    for _, spec in ipairs({
+      { op = "hub_respawn", fn = "StartDeathLoopPresentation", kind = "HubRespawn" },
+      { op = "hub_post_credits", fn = "HubPostCreditsStartPresentation", kind = "HubPostCredits" },
+    }) do
+      for _, case in ipairs({
+        { withKillHook = true,  order = "retail_first", mode = "complete" },
+        { withKillHook = true,  order = "cue_first",    mode = "complete" },
+        { withKillHook = true,  order = "retail_first", mode = "skipped"  },
+        { withKillHook = false, order = "retail_first", mode = "complete" },
+      }) do
+        local timed = {}
+        local startsOnLoad = {}
+        local doneReportsFor = {}
+        local combatLocks = { OtherLock = true }
+        local outerWaitingInput, outerFinished = false, false
+        local auth = Cutscene.new()
+        auth.serial = 55 -- next Cutscene.start yields id=56
+        local now = 20.0
+
+        local gR162 = {
+          _eventListeners = {},
+          CurrentRun = { Hero = { ObjectId = 40000 }, CurrentRoom = { Name = "Hub_Main" } },
+          CurrentHubRoom = { Name = "Hub_Main", CameraClamps = { 1, 2 } },
+          HubRoomData = {
+            Hub_Main = {
+              OnLoadEvents = {
+                { FunctionName = "StartDeathLoop", Args = { PresentationFunctionName = "HubPostCreditsStartPresentation", PresentationFunctionArgs = {} } },
+              },
+            },
+          },
+          SessionState = { MapLoads = 42 },
+          AudioState = {},
+          ScreenAnchors = {},
+        }
+        gR162.thread = function(fn, ...) local co = coroutine.create(fn); assert(coroutine.resume(co, ...)); return co end
+        gR162.wait = function(dur, tag)
+          timed[#timed + 1] = { co = assert(coroutine.running()), tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR162.waitUnmodified = gR162.wait
+        gR162.waitUntil = function(ev, tag)
+          local list = gR162._eventListeners[ev]
+          if not list then list = {}; gR162._eventListeners[ev] = list end
+          list[#list + 1] = { Event = ev, Thread = assert(coroutine.running()), Tag = tag or "Untagged" }
+          coroutine.yield()
+        end
+        gR162.killTaggedThreads = function(tag)
+          for i = #timed, 1, -1 do if timed[i].tag == tag then table.remove(timed, i) end end
+        end
+        gR162.killWaitUntilThreads = function(ev) gR162._eventListeners[ev] = nil end
+        gR162.notifyExistingWaiters = function(ev)
+          local list = gR162._eventListeners[ev]
+          gR162._eventListeners[ev] = nil
+          for _, entry in ipairs(list or {}) do
+            if coroutine.status(entry.Thread) == "suspended" then assert(coroutine.resume(entry.Thread)) end
+          end
+        end
+        local function wipeEngineScheduler()
+          timed = {}
+          gR162._eventListeners = {}
+        end
+        if case.withKillHook then
+          gR162.KillNonPersistentThreads = wipeEngineScheduler
+        end
+        gR162.ToggleCombatControl = function(_, on, name)
+          if on then combatLocks[name] = nil else combatLocks[name] = true end
+        end
+        gR162.IdExists = function() return false end
+        for _, noopFn in ipairs({ "SetCameraClamp", "FadeIn", "AdjustColorGrading",
+          "AdjustFullscreenBloom", "SetColor", "SetAlpha", "SetAnimation", "PanCamera", "LockCamera" }) do
+          gR162[noopFn] = function() end
+        end
+        local body = function()
+          local ld = gR162.SessionState.MapLoads
+          startsOnLoad[ld] = (startsOnLoad[ld] or 0) + 1
+          gR162.wait(0.2)
+        end
+        gR162.StartDeathLoopPresentation = body
+        gR162.HubPostCreditsStartPresentation = body
+
+        local sendCut = function(id, op)
+          if op == "done" then doneReportsFor[id] = (doneReportsFor[id] or 0) + 1 end
+          if auth.active and auth.id == id then Cutscene.report(auth, 1, op, now) end
+        end
+
+        local gateR162 = Gate.new()
+        Gate.install(gateR162, gR162, "load")
+        Gate.setMode(gateR162, gR162, "local")
+        local cpR162 = CutscenePlay.new()
+        CutscenePlay.attach(gateR162, gR162, cpR162)
+
+        -- 1. Load 42 retail_hub launches and suspends in wait(0.2); also seed stale pendingHubCut id=55!
+        CutscenePlay.update(cpR162, gR162, {
+          id = 55, states = { [1] = "watching" },
+          cue = { op = spec.op, load = 42, allowSkip = true },
+        }, 1, sendCut, 101, { localMode = true, hubMode = "view", loading = true })
+        gR162.thread(function() gR162[spec.fn](gR162.CurrentRun, {}) end)
+        eq(startsOnLoad[42], 1)
+        ok(cpR162.active ~= nil and cpR162.active.localLoad == 42)
+
+        -- 2. Retail LoadMap wipes non-persistent threads and advances MapLoads -> 43!
+        if case.withKillHook then
+          gR162.KillNonPersistentThreads()
+        else
+          wipeEngineScheduler()
+        end
+        gR162.SessionState.MapLoads = 43
+
+        -- 3. Authority opens load 43 / inst 102 / cut 56!
+        local id56 = Cutscene.start(auth, spec.kind, { 1, 2 }, now, 60, 102, { op = spec.op, load = 43, allowSkip = true })
+        eq(id56, 56)
+
+        local function launchStartDeathLoop43()
+          gR162.thread(function()
+            gR162.ToggleCombatControl({ "Rush", "Attack1" }, false, "DeathLoopStart")
+            gR162[spec.fn](gR162.CurrentRun, {})
+            outerWaitingInput = true
+            gR162.waitUntil("PlayerMoveInput")
+            gR162.ToggleCombatControl({ "Rush", "Attack1" }, true, "DeathLoopStart")
+            outerFinished = true
+          end)
+        end
+
+        if case.order == "retail_first" then
+          launchStartDeathLoop43()
+          eq(startsOnLoad[43], 1, "R16-2 (" .. spec.op .. "/" .. case.order .. "): load 43 retail_hub started once")
+          ok(cpR162.active ~= nil and cpR162.active.localLoad == 43, "R16-2: active task is on load 43 (not load 42 zombie)")
+          eq(cpR162.active.id, nil, "R16-2: stale load 42 pendingHubCut id=55 NOT adopted by load 43")
+          CutscenePlay.update(cpR162, gR162, Cutscene.wire(auth, now), 1, sendCut, 102, { localMode = true, hubMode = "local", loading = false })
+          eq(cpR162.active.id, 56, "R16-2: cut 56 bound to load 43 active task")
+        else
+          CutscenePlay.update(cpR162, gR162, Cutscene.wire(auth, now), 1, sendCut, 102, { localMode = true, hubMode = "local", loading = false })
+          eq(startsOnLoad[43], 1, "R16-2 (" .. spec.op .. "/cue_first): load 43 cut 56 started once")
+          ok(cpR162.active ~= nil and cpR162.active.localLoad == 43 and cpR162.active.id == 56)
+          launchStartDeathLoop43()
+          eq(startsOnLoad[43], 1, "R16-2 (" .. spec.op .. "/cue_first): late StartDeathLoop deduplicated onto load 43 cut 56")
+        end
+
+        if case.mode == "complete" then
+          local item = table.remove(timed, 1)
+          assert(item and coroutine.resume(item.co))
+          eq(doneReportsFor[56], 1, "R16-2: cut 56 reported done exactly once")
+          eq(doneReportsFor[55] or 0, 0, "R16-2: zero reports for stale cut 55")
+          Cutscene.report(auth, 2, "done", now + 1)
+          eq(auth.active, false)
+          eq(auth.reason, "all_done", "R16-2: authority barrier reached all_done")
+        else
+          Cutscene.report(auth, 1, "skipped", now)
+          CutscenePlay.update(cpR162, gR162, Cutscene.wire(auth, now), 1, sendCut, 102, { localMode = true, hubMode = "local", loading = false })
+          eq(cpR162.handled[56], "skipped")
+          eq(doneReportsFor[56] or 0, 0)
+        end
+
+        -- Outer StartDeathLoop on load 43 MUST wake and unlock Rush.DeathLoopStart ONLY after real input!
+        eq(outerWaitingInput, true, "R16-2: load 43 StartDeathLoop woke after presentation ended/skipped")
+        eq(combatLocks.DeathLoopStart, true, "R16-2: DeathLoopStart stays locked until real player input")
+        gR162.notifyExistingWaiters("PlayerMoveInput")
+        eq(outerFinished, true, "R16-2: load 43 StartDeathLoop completed and unlocked DeathLoopStart")
+        eq(combatLocks.DeathLoopStart, nil)
+        eq(combatLocks.OtherLock, true)
+
+        -- Same-load dedup within load 43 still holds (zero second start / zero duplicate report):
+        gR162.thread(function() gR162[spec.fn](gR162.CurrentRun, {}) end)
+        eq(startsOnLoad[43], 1, "R16-2: same-load dedup preserved within load 43")
+        if case.mode == "complete" then eq(doneReportsFor[56], 1) end
+        Gate.uninstall(gateR162, gR162)
       end
     end
   end
