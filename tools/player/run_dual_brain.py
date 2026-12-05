@@ -3464,14 +3464,16 @@ class DualBrainRunner:
             # feed events on tick 1 when goal=="duration" — only baseline-skip if room is Hub_Main
             # and events contain stale events from a different room!
             cur_room = (view.get("room") or {}).get("name")
+            is_hub_companion = bool((view.get("room") or {}).get("hubLocal")) and not navigate_hub
             stale_seqs = [
                 int(e["seq"])
                 for e in raw_events
                 if isinstance(e, dict)
                 and isinstance(e.get("seq"), (int, float))
-                and e.get("room")
-                and cur_room
-                and str(e.get("room")) != str(cur_room)
+                and (
+                    (e.get("room") and cur_room and str(e.get("room")) != str(cur_room))
+                    or (is_hub_companion and str(e.get("kind") or "") == "room_change")
+                )
             ]
             self._last_game_event_seq = max(stale_seqs) if stale_seqs else 0
         new_events: list[dict[str, Any]] = []
@@ -3822,6 +3824,7 @@ class DualBrainRunner:
         pad_active = False
         ally_pad_active = False
         first_entered_at: float | None = None
+        hub_greet_ready_at: float | None = None
         nav_cache_dir = self.bb.root.parent / "nav_cache"
         navigate_hub = self.goal == "hub_to_first_combat_and_boon"
 
@@ -3846,10 +3849,31 @@ class DualBrainRunner:
                 self._sync_seat_stats()
                 if first_entered_at is None:
                     first_entered_at = loop_t0
+                modals_pre = view.get("modals") or {}
+                room_pre = view.get("room") or {}
+                hero_pre = view.get("hero") or {}
+                if bool(room_pre.get("hubLocal")) and not navigate_hub:
+                    intro_busy = (
+                        bool(modals_pre.get("roomIntroActive"))
+                        or bool(modals_pre.get("cutscenePlayActive"))
+                        or bool(modals_pre.get("cutsceneLock"))
+                        or hero_pre.get("inputAllowed") is False
+                    )
+                    ally_present = any(
+                        isinstance(a, dict) and a.get("sameMap", True)
+                        for a in (view.get("allies") or [])
+                    )
+                    if not intro_busy and (ally_present or (loop_t0 - first_entered_at) >= 15.0):
+                        if hub_greet_ready_at is None:
+                            hub_greet_ready_at = loop_t0
+                    greet_anchor = hub_greet_ready_at
+                else:
+                    greet_anchor = first_entered_at
                 if (
                     self.greet_delay_sec > 0.0
                     and not self.stats["sessionGreeted"]
-                    and (loop_t0 - first_entered_at) >= self.greet_delay_sec
+                    and greet_anchor is not None
+                    and (loop_t0 - greet_anchor) >= self.greet_delay_sec
                 ):
                     self.stats["sessionGreeted"] = True
                     if self._last_spoken_at <= 0.0:
