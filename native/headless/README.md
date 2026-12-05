@@ -49,20 +49,20 @@ cmake --build ../h2t-input-loader/build --target Hell2Modding
 - `rom.data.h2t_headless_status()`：返回当前启用标志、实例 ID、目标 FPS 与 H1–H6 实时计数；
 - `rom.data.h2t_headless_on_update(fn)`：注册/替换/清除 H3 `App::Update` 回调（供 `src/reload.lua` 接管权威主泵）。
 
-## 本地无头启动器与一键本地开房（`-WithClient`）
+## 本地无头启动器与一键本地开房（`--with-client`）
 
-使用 [`tools/headless/launch_authority.ps1`](../../tools/headless/launch_authority.ps1) 启动隔离无头权威端（自动注入 `H2T_SAVED_GAMES_DIR`、`H2T_INSTANCE_ID`、`H2T_HEADLESS=1` 及全部引擎低开销 CLI 开关，并校验真实 `Saved Games\Hades II` 零改动）：
+使用 [`tools/headless/launch_authority.py`](../../tools/headless/launch_authority.py) 启动隔离无头权威端（自动注入 `H2T_SAVED_GAMES_DIR`、`H2T_INSTANCE_ID`、`H2T_HEADLESS=1` 及全部引擎低开销 CLI 开关，并校验真实 `Saved Games\Hades II` 零改动）：
 
 ```powershell
 # 1. 离线预览启动参数（不拉起游戏）
-.\tools\headless\launch_authority.ps1 -DryRun -InstanceId room1
+python tools/headless/launch_authority.py --dry-run --instance-id room1
 
 # 2. 玩家本机一键开房：后台拉起隐藏低显存无头权威端 -> 等待 /api/status 就绪 -> 自动拉起前台正常客机连接 127.0.0.1:27780
-.\tools\headless\launch_authority.ps1 -WithClient -WaitForClientExit -InstanceId myhost
+python tools/headless/launch_authority.py --with-client --wait-for-client-exit --instance-id myhost
 
-# 3. 离线校验 -WithClient 双进程计划
-.\tools\headless\launch_authority.ps1 -DryRun -WithClient -WaitForClientExit -InstanceId myhost
+# 3. 离线校验 --with-client 双进程计划
+python tools/headless/launch_authority.py --dry-run --with-client --wait-for-client-exit --instance-id myhost
 ```
 
-`-WithClient` 模式下，后台权威进程启用 `H2T_HEADLESS=1` 与隐藏窗口（合入 H4/H5 加载器后显存 `< 80 MB`），玩家前台客机进程强制设置 `H2T_HEADLESS=0` 保持原版完整画面与音效，且无需第二套 Steam 账号。
+`--with-client` 模式下，后台权威进程启用 `H2T_HEADLESS=1` 与隐藏窗口（合入 H4/H5 加载器后显存 `< 80 MB`），玩家前台客机进程强制设置 `H2T_HEADLESS=0` 保持原版完整画面与音效，且无需第二套 Steam 账号。
 
