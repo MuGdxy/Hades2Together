@@ -772,22 +772,25 @@ local function hookFor(s, g, name)
     end
   elseif name == "Teleport" then
     return function(nextFn, args, ...)
-      local before, ids, explicit
+      local before, ids, explicit, poseStep
       if type(args) == "table" and s.keys.inst then
         explicit = args.H2TTeleport == true
-        if explicit then
+        poseStep = args.H2TPoseStep == true
+        if explicit or poseStep then
           local copy = {}
           for k, v in pairs(args) do
-            if k ~= "H2TTeleport" then copy[k] = v end
+            if k ~= "H2TTeleport" and k ~= "H2TPoseStep" then copy[k] = v end
           end
           args = copy
         end
-        ids = teleportTargets(args)
-        if #ids > 0 then
-          before = {}
-          for _, id in ipairs(ids) do
-            local bx, by = location(g, id)
-            if bx and by then before[id] = { bx, by } end
+        if not poseStep then
+          ids = teleportTargets(args)
+          if #ids > 0 then
+            before = {}
+            for _, id in ipairs(ids) do
+              local bx, by = location(g, id)
+              if bx and by then before[id] = { bx, by } end
+            end
           end
         end
       end

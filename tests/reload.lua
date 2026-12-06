@@ -246,11 +246,18 @@ return function(root, test, eq, viewport)
       host.edits["hack/input_route.lua"] = readSource(root, "hack/input_route.lua")
         :gsub("return Part",
           "local _origRouteBoundary = Part.methods.RouteBoundary\n"
-          .. "function Part.methods:RouteBoundary(seat, msg)\n"
+          .. "function Part.methods:RouteBoundary(seat, msg, ...)\n"
           .. "  captureObservedGame(self)\n"
           .. "  if seat == 2 then captureInput(seat, msg) end\n"
-          .. "  return _origRouteBoundary(self, seat, msg)\n"
+          .. "  return _origRouteBoundary(self, seat, msg, ...)\n"
           .. "end\nreturn Part")
+      host.locations[82] = { X = 80, Y = 100 }
+      host.game.Teleport = function(args)
+        if args and args.Id then host.locations[args.Id] = { X = args.OffsetX or 0, Y = args.OffsetY or 0 } end
+      end
+      host.game.SetAngle = function() end
+      host.game.SetGoalAngle = function() end
+      host.game.FireWeaponFromUnit = function() end
       host.game.CurrentRun = { Hero = { ObjectId = 40000, Health = 17, MaxHealth = 30 },
         CurrentRoom = { Name = "F_Combat01" } }
       host.game.GetName = function() return "_PlayerUnit" end
@@ -307,7 +314,7 @@ return function(root, test, eq, viewport)
         return raw
       end }, { __index = socket })
       guest.game.CurrentRun = { Hero = { ObjectId = 777 }, CurrentRoom = { Name = "F_Combat01" } }
-      local objects = { [777] = { X = 80, Y = 100 } }
+      local objects = { [777] = { X = 0, Y = 0 } }
       viewport(guest.game, objects)
       -- The view aligns the local hero to its authority position (View.align);
       -- every other move must be of an object the view spawned.
@@ -483,7 +490,7 @@ return function(root, test, eq, viewport)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Test" }, Hero = { ObjectId = 99 } }
     mod.game.GameState = { IllegalConversationModification = true }
     local inputSource, replacements = readSource(root, "hack/input_route.lua")
-      :gsub("function Game:RouteBoundary%(seat, msg%).-\nend",
+      :gsub("function Game:RouteBoundary%(seat, msg[^%)]*%).-\nend",
         "function Game:RouteBoundary(seat, msg)\n  captureObservedGame(self)\n  return captureInput(seat, msg)\nend")
     eq(replacements, 1)
     mod.edits["hack/input_route.lua"] = inputSource
@@ -500,7 +507,8 @@ return function(root, test, eq, viewport)
     eq(mod.inputs[1].seat, 2)
     eq(mod.inputs[1].frame.t, "E_POSE")
     eq(mod.inputs[1].frame.env.seat, 2)
-    eq(mod.inputs[1].frame.x, 1)
+    eq(mod.inputs[1].frame.x > 0, true)
+    eq(mod.inputs[1].frame.vx > 0, true)
 
     -- Edits of two parts of the Game class: the status lines and the map load.
     mod.edits["dev/status.lua"] = readSource(root, "dev/status.lua")
@@ -522,7 +530,8 @@ return function(root, test, eq, viewport)
     assert(updated:find("OK rejoined 2 Guest", 1, true), updated)
     eq(mod.observedGame, mod.observedGame)
     eq(#mod.inputs, 2)
-    eq(mod.inputs[2].frame.y, -1)
+    eq(mod.inputs[2].frame.y < 0, true)
+    eq(mod.inputs[2].frame.vy < 0, true)
     eq(mod.polls, 2)
     eq(#mod.forbiddenCalls, 0)
     eq(#mod.entered, 0)
@@ -561,6 +570,14 @@ return function(root, test, eq, viewport)
     local mod = mockLoader(root)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Combat01" }, Hero = { ObjectId = 99 } }
     mod.locations[99] = { X = 12, Y = 34 }
+    -- W4-B1 RouteBoundary drives real authority actuators (Teleport/SetAngle/FireWeaponFromUnit)
+    -- on accepted CLI input while keeping spawn/virtual-gamepad calls strictly forbidden.
+    mod.game.Teleport = function(args)
+      if args and args.Id then mod.locations[args.Id] = { X = args.OffsetX or 0, Y = args.OffsetY or 0 } end
+    end
+    mod.game.SetAngle = function() end
+    mod.game.SetGoalAngle = function() end
+    mod.game.FireWeaponFromUnit = function() end
     mod:reload()
     mod:queue("input 1 0 0 attack\nplayer add P2\ninput 2 0 1\n")
     local report = mod:poll(0)

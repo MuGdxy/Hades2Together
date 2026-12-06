@@ -210,12 +210,16 @@ local Messages = env.import("protocol/messages.lua")
 pumpUntil(function()
   return seesParty()
 end)
+local targetX = {}
 for seat, client in ipairs(clients) do
   local newest = client.view.snaps[#client.view.snaps]
   assert(newest.room.name == "Hub_Main" and newest.room.inst == opening.room.id)
   assert(authority:BindHero(seat) == 89 + seat)
+  local base = positions[89 + seat] or { X = 0, Y = 0 }
+  local tx, ty = base.X + seat * 4, base.Y - seat * 4
+  targetX[seat] = tx
   local pose = Messages.ePose(Messages.env(seat, 1, opening.room.id, 0, 1, 1.0), {
-    x = seat * 4, y = -seat * 4, z = 0, vx = seat * 10, vy = -seat * 10, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0,
+    x = tx, y = ty, z = 0, vx = seat * 10, vy = -seat * 10, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0,
   })
   assert(client:sendBoundary(pose))
 end
@@ -224,7 +228,7 @@ pumpUntil(function()
   if not adj then return false end
   for seat = 1, seats do
     local s = adj:getSeat(seat)
-    if not s or not s.pose or s.pose.x ~= seat * 4 then return false end
+    if not s or not s.pose or s.pose.x ~= targetX[seat] then return false end
   end
   return true
 end)
@@ -242,13 +246,15 @@ if scenario == "reconnect" then
   join(2)
   pumpUntil(function() return seesParty() end)
   assert(session.slots[2] == slot and authority:BoundGuestUnit(2) == retained)
+  local base2 = positions[91] or { X = 0, Y = 0 }
+  local reconX, reconY = base2.X + 12, base2.Y - 12
   local reconnectPose = Messages.ePose(Messages.env(2, session.slots[2].connectionGeneration or 2, opening.room.id, 0, 3, 1.2), {
-    x = 12, y = -12, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0,
+    x = reconX, y = reconY, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0,
   })
   assert(clients[2]:sendBoundary(reconnectPose))
   pumpUntil(function()
     local s = server.adjudicate and server.adjudicate:getSeat(2)
-    return s and s.pose and s.pose.x == 12
+    return s and s.pose and s.pose.x == reconX
   end)
   print("retained Crossroads seat, actor, and boundary routing across TCP reconnect passed")
 else

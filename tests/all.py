@@ -135,6 +135,8 @@ MANIFEST: list[Test] = [
     Test("lua/d137_layer1 (D137 Layer-1 Phi & Predictor source-symmetry suite)", "offline", [[LUA, "tests/d137_layer1/run_layer1_tests.lua"]]),
     Test("lua/d137_layer2 (D137 Layer-2 Adjudicate XH-05, D137Closure, Bug 2 Flipped/Encounter & 3-Lane server)", "offline", [[LUA, "tests/d137_layer2/run_layer2_tests.lua"]]),
     Test("lua/d137_layer3 (D137 Layer-3 PresExtract, AudioDecouple, H-17/MP-05 unbind & jitter buffer)", "offline", [[LUA, "tests/d137_layer3/run_layer3_tests.lua"]]),
+    Test("lua/d137_w4_authority (D137 W4-B1 live authority actuators, shared adjudicate damage, AudioDecouple & StoredGameState)", "offline", [[LUA, "tests/d137_w4/run_w4_authority_tests.lua"]]),
+    Test("lua/d137_w4_client (D137 W4-B2 retail RoomLogic.StartRoom Bug 2, predictor room/reconnect/collision & E_HIT/E_HURT producers)", "offline", [[LUA, "tests/d137_w4/run_w4_client_tests.lua"]]),
     Test("native/steam_bridge_lanes (D137 Steam SDR 3-Lane transport & cbPendingReliable C++ test)", "offline", [["{py}", "-m", "unittest", "tests/test_native_steam.py"]]),
     lua("present", label="lua/present (repo only)"),
     lua("room_sync"),

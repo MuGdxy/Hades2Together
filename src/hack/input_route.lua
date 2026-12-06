@@ -588,7 +588,7 @@ function Game:RouteBoundary(seat, msg, adjRes)
     }
     if heroId and type(g) == "table" then
       if moved and type(g.Teleport) == "function" then
-        local okTp = pcall(g.Teleport, { Id = heroId, OffsetX = msg.x, OffsetY = msg.y })
+        local okTp = pcall(g.Teleport, { Id = heroId, OffsetX = msg.x, OffsetY = msg.y, H2TPoseStep = true })
         if okTp then self.actuatorStats.teleports = self.actuatorStats.teleports + 1 end
       end
       local angleChanged = (prev == nil and (moved or (msg.aimAngle ~= nil and msg.aimAngle ~= 0)))

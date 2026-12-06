@@ -821,7 +821,9 @@ runTest("3. Real Lane 1 TAG_LANE1 <= 1150 B (zero allowOversize), packet-drop su
   eq(s1.closed, nil, "client connection MUST survive lost Lane 1 frame (Opus F-1 / Astra #1)")
   local gotL1Tick3 = nil
   for _, item in ipairs(tick3Items) do
-    if item.kind == "lane1_snap" then gotL1Tick3 = item.msg end
+    if item.kind == "lane1_snap" or (item.kind == "snap2" and item.msg and item.msg._lane1 == true) then
+      gotL1Tick3 = item.msg
+    end
   end
   ok(gotL1Tick3 ~= nil and gotL1Tick3.tick == 3, "client decoded Lane 1 tick 3 after dropping tick 2")
 
@@ -845,9 +847,12 @@ runTest("3. Real Lane 1 TAG_LANE1 <= 1150 B (zero allowOversize), packet-drop su
   eq(s1.closed, nil, "connection survives dropped delta tick 4")
   local gotL1Tick5 = nil
   for _, item in ipairs(tick5Items) do
-    if item.kind == "lane1_snap" then gotL1Tick5 = item.msg end
+    if item.kind == "lane1_snap" or (item.kind == "snap2" and item.msg and item.msg._lane1 == true) then
+      gotL1Tick5 = item.msg
+    end
   end
-  ok(gotL1Tick5 ~= nil and gotL1Tick5.tick == 5 and gotL1Tick5.baselineTick == 3,
+  local baseTick5 = gotL1Tick5 and (gotL1Tick5.baselineTick or (gotL1Tick5._lane1Meta and gotL1Tick5._lane1Meta.baselineTick))
+  ok(gotL1Tick5 ~= nil and gotL1Tick5.tick == 5 and baseTick5 == 3,
     "tick 5 decoded cleanly against ACKed baseline tick 3")
 
   -- Client sends `snap_resync_req` -> next tick MUST deliver a Lane 0 `snap2_sync` keyframe!

@@ -749,10 +749,8 @@ function Own.frame(own, g, now, snap, seat, heroId, menuOpen, view, hudWriter, p
   if own.predictor and type(snap) == "table" and snap ~= own.snap then
     own.predictor:setAckSnapTick(snap.tick or 0)
     if type(snap.ents) == "table" then own.predictor:syncTargets(snap.ents) end
-    local ent = Own.authority(snap, seat)
-    if ent and type(ent.tp) == "number" and ent.tp > (own.predictor.tpEpoch or 0) then
-      own.predictor:reconcileTeleport({ x = ent.x, y = ent.y, angle = ent.a }, ent.tp)
-    end
+    -- Note: visual D100 `ent.tp` is distinct from Adjudicate's authority `tpEpoch`
+    -- (which is synchronized strictly via Lane 0 `E_POSE` rebounds & `setRoomContext`).
   end
   -- Input to local motion: the first frame the hero is elsewhere after a
   -- scripted move segment started from rest.

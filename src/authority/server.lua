@@ -1475,6 +1475,36 @@ function Server:acks()
   return ack
 end
 
+local function deepEqualMeta(a, b)
+  if a == b then return true end
+  if type(a) ~= "table" or type(b) ~= "table" then return false end
+  for k, v in pairs(a) do
+    if not deepEqualMeta(v, b[k]) then return false end
+  end
+  for k in pairs(b) do
+    if a[k] == nil then return false end
+  end
+  return true
+end
+
+local function extractSyncMeta(snap)
+  local roster = {}
+  local ents = type(snap.ents) == "table" and snap.ents or {}
+  for i = 1, #ents do
+    local e = ents[i]
+    if type(e) == "table" and e.k ~= nil then
+      roster[e.k] = tostring(e.c or "") .. ":" .. tostring(e.s or "") .. ":" .. tostring(e.n or "")
+    end
+  end
+  return {
+    room = snap.room,
+    hud = snap.hud,
+    names = snap.names,
+    app = snap.app,
+    roster = roster,
+  }
+end
+
 -- Build once per step, shared by every view = 2 connection.
 function Server:viewFrames(actors)
   local wantedBin, wantedLegacy = false, false
@@ -1521,6 +1551,12 @@ function Server:viewFrames(actors)
 
   -- L2 binary wire path: single canonical encoder shared O(1) across all L2 peers.
   local binSnap, binIsKf, binBaseTick, binHasNewStr, binSnapStrCount, binEvents
+  local curMeta = extractSyncMeta(snap)
+  if not self._lastSyncMeta or not deepEqualMeta(self._lastSyncMeta, curMeta) then
+    self._lastSyncMeta = curMeta
+    self.binMetaVersion = (self.binMetaVersion or 0) + 1
+  end
+  local binMetaVersion = self.binMetaVersion or 1
   if wantedBin then
     self.binEnc = self.binEnc or BinWire.newEncoder()
     local bSnap, isKf, baseTick, hasNewStr = BinWire.encodeSnap(self.binEnc, snap)
@@ -1565,6 +1601,7 @@ function Server:viewFrames(actors)
     events = events, eventEncoded = eventEncoded,
     binSnap = binSnap, binIsKf = binIsKf, binBaseTick = binBaseTick,
     binHasNewStr = binHasNewStr, binSnapStrCount = binSnapStrCount, binEvents = binEvents,
+    binMetaVersion = binMetaVersion,
   }
 end
 
@@ -1718,13 +1755,15 @@ function Server:sendView(peer, view, now)
       or nil
     local isRoomChange = curRoomInst ~= nil and peer.binSyncedRoomInst ~= curRoomInst
     -- Reliable Lane 0 `snap2_sync` keyframe for first join, reconnect, room change,
-    -- explicit `snap_resync_req`, new string dictionary entries, or per-seat `own` updates.
+    -- explicit `snap_resync_req`, new string dictionary entries, non-Lane-1 metadata
+    -- changes (room/hud/names/app/entity roster), or per-seat `own` updates.
     -- Regular steady-state ticks ALWAYS use Per-Peer ACKed-Baseline Lane 1 (`TAG_LANE1`, <= 1150 B)!
     local isSyncFrame = (peer.binSyncedTick == nil)
       or (peer.needsKeyframe == true)
       or isRoomChange
       or (view.binIsKf == true)
       or (view.binHasNewStr == true)
+      or (peer.binSyncedMetaVer ~= view.binMetaVersion)
       or hasPendingOwnUpdate(self, peer)
 
     if isSyncFrame then
@@ -1746,6 +1785,7 @@ function Server:sendView(peer, view, now)
       if sendEncodedMsg(self, peer, "snap2_sync", wireBytes, view.tick, now, "snap2", { lane = NetBudget.LANE_EVENT }) then
         peer.binSyncedTick = view.tick
         peer.binSyncedRoomInst = curRoomInst
+        peer.binSyncedMetaVer = view.binMetaVersion
         peer.needsKeyframe = false
         peer.binLastReplaced = peer.stream.replaced or 0
         local boonRecord = peer.playerId and self.ownBoons and self.ownBoons[peer.playerId]
@@ -1765,6 +1805,15 @@ function Server:sendView(peer, view, now)
   end
   -- Legacy non-binary multi-part Codec snapshots ride reliable Lane 0 with latest-wins
   -- coalescing (legacyLatest omits explicitLane -> Lane 0 + supersedePrimary, ZERO allowOversize!).
+  -- Enqueue reliable ev2 events BEFORE legacy snap2 so events strictly precede state on wire flush.
+  for index, part in ipairs(view.events or {}) do
+    local enc = view.eventEncoded and view.eventEncoded[index]
+    if canEncoded and enc then
+      sendEncodedMsg(self, peer, part.t, enc, part.tick, now, nil, { lane = NetBudget.LANE_EVENT })
+    else
+      sendMsg(self, peer, part, now, { lane = NetBudget.LANE_EVENT })
+    end
+  end
   for index, part in ipairs(view.snap or {}) do
     local baseEnc = view.snapEncoded and view.snapEncoded[index]
     local enc = canEncoded and baseEnc and (index == 1 and ownPartEncoded(self, peer, part, baseEnc) or baseEnc) or nil
@@ -1772,14 +1821,6 @@ function Server:sendView(peer, view, now)
       sendEncodedMsg(self, peer, part.t, enc, part.tick, now, nil, { legacyLatest = true })
     else
       sendMsg(self, peer, index == 1 and ownPart(self, peer, part) or part, now, { legacyLatest = true })
-    end
-  end
-  for index, part in ipairs(view.events or {}) do
-    local enc = view.eventEncoded and view.eventEncoded[index]
-    if canEncoded and enc then
-      sendEncodedMsg(self, peer, part.t, enc, part.tick, now, nil, { lane = NetBudget.LANE_EVENT })
-    else
-      sendMsg(self, peer, part, now, { lane = NetBudget.LANE_EVENT })
     end
   end
 end

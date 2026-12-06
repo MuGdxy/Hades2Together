@@ -294,12 +294,12 @@ local function join(server, api, name)
   step(server, api)
   local welcome = conn:read()[1]
   eq(welcome.t, "welcome", name .. " welcome")
-  return conn, welcome.playerId
+  return conn, welcome.playerId, welcome.generation or 1
 end
 
-local function input(conn, seat, seq)
+local function input(conn, seat, seq, seatGen)
   conn.incoming = conn.incoming .. frame(Messages.ePose(
-    Messages.env(seat, 1, 7, 1, seq, 0),
+    Messages.env(seat, seatGen or 1, 7, 0, seq, 0),
     { x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = 0 }
   ))
 end
@@ -365,10 +365,10 @@ end)
 
 test("B1: after a reconnect the seat's ack is the new connection's seq (never the old one's)", function()
   local server, api, game = authority()
-  local old, seat = join(server, api, "Guest")
+  local old, seat, oldGen = join(server, api, "Guest")
   game.guestInputs[seat] = { sequence = 0 }
   -- Old connection: client seq 49991..49995, all applied by the native sampler.
-  for seq = 49991, 49995 do input(old, seat, seq) end
+  for seq = 49991, 49995 do input(old, seat, seq, oldGen) end
   step(server, api)
   game.guestInputs[seat].sequence = game.inputSequences[seat]
   step(server, api)
@@ -381,9 +381,10 @@ test("B1: after a reconnect the seat's ack is the new connection's seq (never th
   -- Reconnect: the old socket drops, the same name joins again.
   old.closed = true
   step(server, api)
-  local new, again = join(server, api, "Guest")
+  local new, again, newGen = join(server, api, "Guest")
   eq(again, seat, "same seat by name")
-  for seq = 1, 3 do input(new, seat, seq) end
+  eq(newGen > oldGen, true, "reconnect bumps welcome.generation")
+  for seq = 1, 3 do input(new, seat, seq, newGen) end
   step(server, api)
   eq(lastAck(new), 0, "before the native sampler applies a new input: no ack (was 49995)")
   game.guestInputs[seat].sequence = game.inputSequences[seat]
