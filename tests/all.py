@@ -187,6 +187,8 @@ MANIFEST: list[Test] = [
     lua("read_actors", SCRIPTS, label="lua/read_actors (installed scripts)"),
     Test("lua/d137_w5_combat (D137 W5-A retail CombatLogic Damage hurt, single enemy damage suppression, u32 projKey, room re-seed/collision & E_SHOP_OP)", "local", [[LUA, "tests/d137_w5/run_w5_combat_tests.lua", SCRIPTS]], needs=("scripts",)),
     Test("lua/d137_w5_pres_audio_save (D137 W5-C retail Chronos/Typhon/Heracles/Athena/Credits extraction, RequirementsLogic audio & BountyLogic StoredGameState)", "local", [[LUA, "tests/d137_w5/run_w5_pres_audio_save_tests.lua", SCRIPTS, "{tmp}"]], needs=("scripts",)),
+    Test("lua/d137_w6_authority_ops (D137 W6-A room-transition ordering, cross-room tombstones, real enemy damage, scoped proc preservation, headless shop & confirm ops)", "local", [[LUA, "tests/d137_w6/run_w6_authority_ops_tests.lua", SCRIPTS]], needs=("scripts",)),
+    Test("lua/d137_w6_audio_save (D137 W6-B silenced audio ChanceToPlay gate & pre-join retail StoredGameState ownership)", "local", [[LUA, "tests/d137_w6/run_w6_audio_save_tests.lua", SCRIPTS, "{tmp}"]], needs=("scripts",)),
     lua("present", SCRIPTS, label="lua/present (installed data)"),
     lua("native_fx", SCRIPTS, label="lua/native_fx (D097 installed projectile SJSON parsing & metadata)"),
     lua("reward_cli", SCRIPTS, "ApolloUpgrade", label="lua/reward_cli ApolloUpgrade", timeout=REWARD_CLI_TIMEOUT),
