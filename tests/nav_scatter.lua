@@ -643,7 +643,7 @@ test("10. Site 3 & 4 (seat_world): SeatWorldTeleport & SeatWorldMove scatter on 
     },
     isBlocked = wall,
   })
-  local sctx = SeatContext.new("on")
+  local sctx = SeatContext.new()
   sctx.installed = true
   sctx.run = env.g.CurrentRun
   sctx.stock = env.g.CurrentRun.Hero
@@ -1108,7 +1108,7 @@ test("16. SeatNavResolveOverlap applies H2TSeatNav phasing during dispersal and 
       env.g.SetUnitProperty({ DestinationId = h.ObjectId, Property = "CollideWithUnits", Value = true })
     end
   end
-  local sctx = SeatContext.new("on")
+  local sctx = SeatContext.new()
   sctx.installed = true
   sctx.run = env.g.CurrentRun
   sctx.stock = env.seatHeroes[1]
@@ -1589,7 +1589,7 @@ test("25. SeatWorldMove fans teammates into forward 160-deg cone along entrance 
     locations = { [101] = { X = 0, Y = 0 }, [102] = { X = 0, Y = 0 }, [500] = { X = 200, Y = 0 } },
     isBlocked = TERRAINS.open.isBlocked,
   })
-  local sctx = SeatContext.new("on")
+  local sctx = SeatContext.new()
   sctx.installed = true
   sctx.run = env.g.CurrentRun
   sctx.stock = env.g.CurrentRun.Hero

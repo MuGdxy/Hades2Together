@@ -155,6 +155,13 @@ local function emitVisual(ctx, fnName, args)
   end
 end
 
+local function callEnv(env, fnName, ...)
+  if env and type(env[fnName]) == "function" then
+    return env[fnName](...)
+  end
+  return nil
+end
+
 -- Recompute effective simulation speed multiplier from M-07 simSpeedChanges map.
 local function recomputeSimSpeed(ctx)
   local s = getState(ctx)
@@ -243,10 +250,10 @@ local function clearExitingNpc(ctx, s, env, npc, npcId)
   clearRoomRequiredObject(s, npcId)
   if npcId == nil then return end
   if env then
-    env.UseableOff({ Id = npcId })
-    env.SetUnitProperty({ DestinationId = npcId, Property = "CollideWithObstacles", Value = false })
-    env.SetUnitProperty({ DestinationId = npcId, Property = "CollideWithUnits", Value = false })
-    env.SetThingProperty({ DestinationId = npcId, Property = "StopsProjectiles", Value = false })
+    callEnv(env, "UseableOff", { Id = npcId })
+    callEnv(env, "SetUnitProperty", { DestinationId = npcId, Property = "CollideWithObstacles", Value = false })
+    callEnv(env, "SetUnitProperty", { DestinationId = npcId, Property = "CollideWithUnits", Value = false })
+    callEnv(env, "SetThingProperty", { DestinationId = npcId, Property = "StopsProjectiles", Value = false })
   end
   local refreshBtn = getRealFn(ctx, "RefreshUseButton")
   if refreshBtn then refreshBtn(npcId, npc) end
@@ -429,8 +436,8 @@ PresExtract.REGISTRY = {
       hero.ActiveEffects.BabyPolymorph = nil
     end
     if env and heroId then
-      env.ClearEffect({ Id = heroId, Name = "ChronosPolymorphStun" })
-      env.ClearEffect({ Id = heroId, Name = "BabyPolymorph" })
+      callEnv(env, "ClearEffect", { Id = heroId, Name = "ChronosPolymorphStun" })
+      callEnv(env, "ClearEffect", { Id = heroId, Name = "BabyPolymorph" })
     end
 
     -- Stop Chronos AI, remove death immunity & invoke real Kill (:755-763, :828-831)
@@ -456,8 +463,8 @@ PresExtract.REGISTRY = {
         end
       end
       if env and chronosId ~= nil then
-        env.SetVulnerable({ Id = chronosId, Name = "ChronosPolymorph" })
-        env.SetVulnerable({ Id = chronosId })
+        callEnv(env, "SetVulnerable", { Id = chronosId, Name = "ChronosPolymorph" })
+        callEnv(env, "SetVulnerable", { Id = chronosId })
       end
       local killFn = getRealFn(ctx, "Kill")
       if killFn and type(targetChronos) == "table" then
@@ -499,7 +506,7 @@ PresExtract.REGISTRY = {
         typhonCurseCleared = true
         typhonAiWoken = true
       end
-      if env and typhonId ~= nil then
+      if env and typhonId ~= nil and type(env.SetVulnerable) == "function" then
         env.SetVulnerable({ Id = typhonId, Name = "TyphonHeadChronosCurse" })
         typhonCurseCleared = true
       end
@@ -661,11 +668,11 @@ PresExtract.REGISTRY = {
 
     local lockName = "DeathAreaRestoredEntrance"
     if env then
-      env.AddInputBlock({ Name = lockName })
+      callEnv(env, "AddInputBlock", { Name = lockName })
       if heroId then
-        env.SetUnitProperty({ DestinationId = heroId, Property = "CollideWithObstacles", Value = false })
-        env.SetUnitProperty({ DestinationId = heroId, Property = "CollideWithUnits", Value = false })
-        env.SetInvulnerable({ Id = heroId, Name = lockName })
+        callEnv(env, "SetUnitProperty", { DestinationId = heroId, Property = "CollideWithObstacles", Value = false })
+        callEnv(env, "SetUnitProperty", { DestinationId = heroId, Property = "CollideWithUnits", Value = false })
+        callEnv(env, "SetInvulnerable", { Id = heroId, Name = lockName })
       end
     end
     local invFlags = ensureTable(hero, "InvulnerableFlags")
@@ -689,17 +696,17 @@ PresExtract.REGISTRY = {
       finished = true
       if clock then clock:cancelTimer(finishToken) end
       if env and heroId then
-        if env.IdExists({ Id = destId }) and reason == "timeout" then
-          local loc = env.GetLocation({ Id = destId })
+        if callEnv(env, "IdExists", { Id = destId }) and reason == "timeout" then
+          local loc = callEnv(env, "GetLocation", { Id = destId })
           if type(loc) == "table" then
-            env.Teleport({ Id = heroId, OffsetX = loc.X, OffsetY = loc.Y })
+            callEnv(env, "Teleport", { Id = heroId, OffsetX = loc.X, OffsetY = loc.Y })
           end
         end
-        env.Stop({ Id = heroId })
-        env.SetUnitProperty({ DestinationId = heroId, Property = "CollideWithObstacles", Value = true })
-        env.SetUnitProperty({ DestinationId = heroId, Property = "CollideWithUnits", Value = true })
-        env.SetVulnerable({ Id = heroId, Name = lockName })
-        env.RemoveInputBlock({ Name = lockName })
+        callEnv(env, "Stop", { Id = heroId })
+        callEnv(env, "SetUnitProperty", { DestinationId = heroId, Property = "CollideWithObstacles", Value = true })
+        callEnv(env, "SetUnitProperty", { DestinationId = heroId, Property = "CollideWithUnits", Value = true })
+        callEnv(env, "SetVulnerable", { Id = heroId, Name = lockName })
+        callEnv(env, "RemoveInputBlock", { Name = lockName })
       end
       invFlags[lockName] = nil
       blk[lockName] = nil
@@ -713,8 +720,8 @@ PresExtract.REGISTRY = {
       entrance.phase = "walking"
       entrance.walkStartTick = clock and clock.tick or 0
       if env and heroId then
-        env.Move({ Id = heroId, DestinationId = destId, Speed = walkSpeed, SuccessDistance = arriveDist })
-        env.NotifyWithinDistance({
+        callEnv(env, "Move", { Id = heroId, DestinationId = destId, Speed = walkSpeed, SuccessDistance = arriveDist })
+        callEnv(env, "NotifyWithinDistance", {
           Id = heroId,
           DestinationId = destId,
           Distance = arriveDist,
@@ -780,12 +787,12 @@ PresExtract.REGISTRY = {
     emitVisual(ctx, "PlaySound", { Name = "/SFX/ContractExit" })
 
     if env then
-      env.AddInputBlock({ Name = lockName })
+      callEnv(env, "AddInputBlock", { Name = lockName })
       if heroId then
-        env.Stop({ Id = heroId })
+        callEnv(env, "Stop", { Id = heroId })
         if doorId then
-          env.AngleTowardTarget({ Id = heroId, DestinationId = doorId })
-          s.CurrentRun.CurrentRoom.ExitAngle = env.GetAngleBetween({ Id = heroId, DestinationId = doorId })
+          callEnv(env, "AngleTowardTarget", { Id = heroId, DestinationId = doorId })
+          s.CurrentRun.CurrentRoom.ExitAngle = callEnv(env, "GetAngleBetween", { Id = heroId, DestinationId = doorId })
         end
       end
     end
@@ -802,7 +809,7 @@ PresExtract.REGISTRY = {
     end
 
     local function unlock()
-      if env then env.RemoveInputBlock({ Name = lockName }) end
+      if env then callEnv(env, "RemoveInputBlock", { Name = lockName }) end
       blk[lockName] = nil
       s.SessionMapState.ContractExitCombatDisabled = false
       s.SessionMapState.ContractExitUnlockedTick = clock and clock.tick or 0
@@ -843,7 +850,7 @@ PresExtract.REGISTRY = {
 
     local invFlags = ensureTable(hero, "InvulnerableFlags")
     invFlags.LastKill = true
-    if env and heroId then env.SetInvulnerable({ Id = heroId, Name = "LastKill" }) end
+    if env and heroId then callEnv(env, "SetInvulnerable", { Id = heroId, Name = "LastKill" }) end
     s.TimeScales.simSpeedChanges.LastKill = slowFactor
     recomputeSimSpeed(ctx)
     s.SessionMapState.LastKill = {
@@ -861,7 +868,7 @@ PresExtract.REGISTRY = {
 
     local function endInvuln()
       invFlags.LastKill = nil
-      if env and heroId then env.SetVulnerable({ Id = heroId, Name = "LastKill" }) end
+      if env and heroId then callEnv(env, "SetVulnerable", { Id = heroId, Name = "LastKill" }) end
       s.SessionMapState.LastKill.invulnEndedTick = clock and clock.tick or 0
     end
 
@@ -922,9 +929,15 @@ PresExtract.REGISTRY = {
     local s = getState(ctx)
     local boss = args.boss or {}
     local bossName = args.bossName or boss.Name or "Boss"
-    local hp = tonumber(args.health ~= nil and args.health or boss.Health) or 0
-    local maxHp = tonumber(args.maxHealth ~= nil and args.maxHealth or boss.MaxHealth) or 1
-    local ratio = maxHp > 0 and clamp(hp / maxHp, 0, 1) or 0
+    local isDead = args.isDead == true or args.IsDead == true or boss.IsDead == true
+    local ratio
+    if isDead then
+      ratio = 0
+    else
+      local hp = tonumber(args.health ~= nil and args.health or boss.Health) or 0
+      local maxHp = tonumber(args.maxHealth ~= nil and args.maxHealth or boss.MaxHealth) or 1
+      ratio = maxHp > 0 and clamp(hp / maxHp, 0, 1) or 0
+    end
 
     emitVisual(ctx, "ModifyTextBox", { Id = args.barId or 1, Text = bossName })
     emitVisual(ctx, "SetScaleX", { Id = args.barId or 1, Fraction = ratio })
@@ -955,7 +968,7 @@ PresExtract.REGISTRY = {
 
     local invFlags = ensureTable(hero, "InvulnerableFlags")
     invFlags.FamiliarGuard = true
-    if env and heroId then env.SetInvulnerable({ Id = heroId, Name = "FamiliarGuard" }) end
+    if env and heroId then callEnv(env, "SetInvulnerable", { Id = heroId, Name = "FamiliarGuard" }) end
     s.TimeScales.simSpeedChanges.FamiliarGuard = slowFactor
     recomputeSimSpeed(ctx)
 
@@ -982,7 +995,7 @@ PresExtract.REGISTRY = {
       s.TimeScales.simSpeedChanges.FamiliarGuard = nil
       recomputeSimSpeed(ctx)
       invFlags.FamiliarGuard = nil
-      if env and heroId then env.SetVulnerable({ Id = heroId, Name = "FamiliarGuard" }) end
+      if env and heroId then callEnv(env, "SetVulnerable", { Id = heroId, Name = "FamiliarGuard" }) end
     end
     guard._finish = finishGuard
 
@@ -1020,7 +1033,7 @@ PresExtract.REGISTRY = {
     emitVisual(ctx, "PlaySound", { Name = "/SFX/AresBloodMoonHit" })
 
     if env and victimId then
-      env.ApplyEffect({
+      callEnv(env, "ApplyEffect", {
         DestinationId = victimId,
         Id = heroId,
         EffectName = "AresStatus",
@@ -1062,8 +1075,8 @@ PresExtract.REGISTRY = {
     local blk = ensureTable(s.SessionMapState, "InputBlocks")
     blk[lockName] = true
     if env then
-      env.AddInputBlock({ Name = lockName })
-      if heroId then env.SetInvulnerable({ Id = heroId, Name = lockName }) end
+      callEnv(env, "AddInputBlock", { Name = lockName })
+      if heroId then callEnv(env, "SetInvulnerable", { Id = heroId, Name = lockName }) end
     end
     if args.questId then
       ensureTable(s.GameState, "QuestStatus")[args.questId] = "Complete"
@@ -1074,8 +1087,8 @@ PresExtract.REGISTRY = {
       timerBlocks[lockName] = nil
       blk[lockName] = nil
       if env then
-        if heroId then env.SetVulnerable({ Id = heroId, Name = lockName }) end
-        env.RemoveInputBlock({ Name = lockName })
+        if heroId then callEnv(env, "SetVulnerable", { Id = heroId, Name = lockName }) end
+        callEnv(env, "RemoveInputBlock", { Name = lockName })
       end
     end
 
@@ -1210,11 +1223,13 @@ PresExtract.REGISTRY = {
     s.SessionMapState.HubEntryReason = "flashback_end"
     hero.TpEpoch = (hero.TpEpoch or 0) + 1
     if env and heroId then
-      if env.IdExists({ Id = destId }) then
-        local loc = env.GetLocation({ Id = destId })
-        env.Teleport({ Id = heroId, OffsetX = loc.X, OffsetY = loc.Y })
+      if callEnv(env, "IdExists", { Id = destId }) then
+        local loc = callEnv(env, "GetLocation", { Id = destId })
+        if type(loc) == "table" then
+          callEnv(env, "Teleport", { Id = heroId, OffsetX = loc.X, OffsetY = loc.Y })
+        end
       else
-        env.Teleport({ Id = heroId, OffsetX = args.x or 0, OffsetY = args.y or 0 })
+        callEnv(env, "Teleport", { Id = heroId, OffsetX = args.x or 0, OffsetY = args.y or 0 })
       end
     end
     return { ok = true, inFlashback = false, destObjId = destId, tpEpoch = hero.TpEpoch }
@@ -1236,9 +1251,9 @@ PresExtract.REGISTRY = {
     hero.TemporaryWeaponOverride = { FlashbackHadesBlink = true }
     ensureTable(s.SessionMapState, "ControlBlocks").Rush = nil
     if env and heroId then
-      env.UnequipWeapon({ DestinationId = heroId, Name = "WeaponBlink" })
-      env.EquipWeapon({ DestinationId = heroId, Name = "FlashbackHadesBlink" })
-      env.ToggleControl({ Names = { "Rush" }, Enabled = true })
+      callEnv(env, "UnequipWeapon", { DestinationId = heroId, Name = "WeaponBlink" })
+      callEnv(env, "EquipWeapon", { DestinationId = heroId, Name = "FlashbackHadesBlink" })
+      callEnv(env, "ToggleControl", { Names = { "Rush" }, Enabled = true })
     end
     return { ok = true, weapon = "FlashbackHadesBlink" }
   end,
@@ -1259,9 +1274,9 @@ PresExtract.REGISTRY = {
     hero.Tallness = tallness
     hero.TemporaryWeaponOverride = { FlashbackChronosWalk = true }
     if env and heroId then
-      env.SetScale({ Id = heroId, Fraction = scale })
-      env.SetThingProperty({ DestinationId = heroId, Property = "Tallness", Value = tallness })
-      env.SetAnimation({ DestinationId = heroId, Name = args.animName or "Enemy_Chronos_Idle" })
+      callEnv(env, "SetScale", { Id = heroId, Fraction = scale })
+      callEnv(env, "SetThingProperty", { DestinationId = heroId, Property = "Tallness", Value = tallness })
+      callEnv(env, "SetAnimation", { DestinationId = heroId, Name = args.animName or "Enemy_Chronos_Idle" })
     end
     return { ok = true, scale = scale, tallness = tallness }
   end,

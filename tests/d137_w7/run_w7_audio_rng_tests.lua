@@ -465,6 +465,114 @@ runTest("5. Offline checkRequirements ChanceToPlay order (RequirementsLogic.lua:
   eq(draws, 2, "exactly 2 RNG draws in ipairs order")
 end)
 
+-- ============================================================================
+-- Test 6: Astra R7 Major #5 — Retail Narrative Callbacks & Parent Cooldowns
+--   (GhostAdminData.lua:781-795 HecateSpokeRecently + CauldronCastingVoiceLines)
+-- ============================================================================
+runTest("6. Astra R7 #5: silent AuthSink.commitSilencedAudio executes parent TriggerCooldowns/Cooldowns, PlayedThreadedFunctionName & OnLinePlayedSomething", function()
+  local calls = {}
+  local cooldowns = {}
+  local g = {
+    _worldTime = 100.0,
+    GameState = { SpeechRecord = {}, SpeechRecordContexts = {}, GlobalCooldowns = {} },
+    SessionState = { GlobalCooldowns = {} },
+    CurrentRun = { Hero = { ObjectId = 1 }, CurrentRoom = { SpeechRecord = {} }, SpeechRecord = {}, SpeechRecordContexts = {} },
+    ActiveEnemies = {},
+  }
+  local env = makeModEnv(g, { authorityPresentation = false })
+  local AuthSink = env.import("hack/auth_sink.lua")
+
+  g.CauldronCastingVoiceLines = function(source, args)
+    calls[#calls + 1] = "followup:" .. tostring(args and args.VoiceLines and args.VoiceLines[1] and args.VoiceLines[1].Cue)
+    -- Simulate real HubPresentation.lua:4066 invoking PlayVoiceLines inside silenced authority
+    if args and args.VoiceLines then
+      AuthSink.commitSilencedAudio(g, "PlayVoiceLines", args.VoiceLines, true)
+    end
+  end
+  g.PostLineHook = function(source, args)
+    calls[#calls + 1] = "post:" .. tostring(args and args.Tag)
+  end
+  g.CallFunctionName = function(name, ...)
+    return g[name](...)
+  end
+  g.thread = function(fn, ...)
+    return fn(...)
+  end
+  g.TriggerCooldown = function(name)
+    cooldowns[#cooldowns + 1] = name
+    calls[#calls + 1] = "cd:" .. tostring(name)
+    g.SessionState.GlobalCooldowns[name] = g._worldTime
+  end
+
+  -- Exact GhostAdminData.lua:781-795 shape
+  local hecateGroup = {
+    Cooldowns = {
+      { Name = "SoMoteItBeUtteredRecently", Time = 30 },
+    },
+    TriggerCooldowns = { "HecateSpokeRecently" },
+    {
+      Cue = "/VO/Hecate_0065",
+      Text = "So mote it be...",
+      PlayedThreadedFunctionName = "CauldronCastingVoiceLines",
+      PlayedThreadedFunctionArgs = {
+        VoiceLines = {
+          { Cue = "/VO/Melinoe_3918", Text = "So mote it be..." },
+        },
+      },
+      PostLineFunctionName = "PostLineHook",
+      PostLineFunctionArgs = { Tag = "after_hecate" },
+    },
+  }
+
+  local r1 = AuthSink.commitSilencedAudio(g, "PlayVoiceLines", hecateGroup)
+  eq(r1.committed, 1, "Hecate cue committed once")
+  eq(g.GameState.SpeechRecord["/VO/Hecate_0065"], 1, "Hecate cue recorded in SpeechRecord")
+  eq(g.GameState.SpeechRecord["/VO/Melinoe_3918"], 1, "Melinoe follow-up cue committed via CauldronCastingVoiceLines")
+  eq(g.SessionState.GlobalCooldowns.HecateSpokeRecently, 100.0, "parent TriggerCooldowns triggered HecateSpokeRecently")
+  eq(g.SessionState.GlobalCooldowns.SoMoteItBeUtteredRecently, 100.0, "parent Cooldowns triggered SoMoteItBeUtteredRecently")
+  eq(g.GameState.GlobalCooldowns.SoMoteItBeUtteredRecently, 100.0, "monotonic clock recorded local cooldown timestamp")
+  eq(#cooldowns, 2, "both parent cooldowns triggered via TriggerCooldown")
+
+  local sawFollowup, sawPost = false, false
+  for _, entry in ipairs(calls) do
+    if entry == "followup:/VO/Melinoe_3918" then sawFollowup = true end
+    if entry == "post:after_hecate" then sawPost = true end
+  end
+  ok(sawFollowup, "PlayedThreadedFunctionName CauldronCastingVoiceLines dispatched")
+  ok(sawPost, "PostLineFunctionName dispatched")
+
+  -- Monotonic clock cooldown gate: 10s later (< 30s) must be blocked by SoMoteItBeUtteredRecently!
+  g._worldTime = 110.0
+  local rBlocked = AuthSink.commitSilencedAudio(g, "PlayVoiceLines", hecateGroup)
+  eq(rBlocked.committed, 0, "replaying within 30s cooldown window is blocked")
+  eq(g.GameState.SpeechRecord["/VO/Hecate_0065"], 1, "SpeechRecord unchanged while on cooldown")
+
+  -- 35s after initial trigger (>= 30s): eligible again!
+  g._worldTime = 135.0
+  local rAfterCd = AuthSink.commitSilencedAudio(g, "PlayVoiceLines", hecateGroup)
+  eq(rAfterCd.committed, 1, "replaying after 30s cooldown window succeeds")
+  eq(g.GameState.SpeechRecord["/VO/Hecate_0065"], 2, "Hecate cue recorded a second time after cooldown expiry")
+
+  -- Verify global g.OnLinePlayedSomething is invoked with retail (line, source, args, originalArgs) signature
+  local onPlayedSaw = {}
+  g.OnLinePlayedSomething = function(line, source, args, origArgs)
+    onPlayedSaw[#onPlayedSaw + 1] = {
+      cue = line and line.Cue,
+      hasParent = type(args) == "table" and type(args.ParentLines) == "table" and #args.ParentLines >= 1,
+      origArgsOk = type(origArgs) == "table",
+    }
+  end
+  local rHook = AuthSink.commitSilencedAudio(g, "PlayVoiceLines", {
+    TriggerCooldowns = { "TestParentCD" },
+    { Cue = "/VO/OnPlayedCheck_01" },
+  })
+  eq(rHook.committed, 1, "OnLinePlayedSomething test committed")
+  eq(#onPlayedSaw, 1, "global g.OnLinePlayedSomething invoked once")
+  eq(onPlayedSaw[1].cue, "/VO/OnPlayedCheck_01", "OnLinePlayedSomething received line")
+  eq(onPlayedSaw[1].hasParent, true, "OnLinePlayedSomething received args.ParentLines")
+  eq(onPlayedSaw[1].origArgsOk, true, "OnLinePlayedSomething received originalArgs")
+end)
+
 io.write(("\n=== W7-C Audio RNG Parity: %d passed, %d failed (%.3fs) ===\n"):format(
   passed, failed, os.clock() - t0))
 if failed > 0 then os.exit(1) end

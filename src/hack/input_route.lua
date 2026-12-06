@@ -191,7 +191,16 @@ function Game:GetEffectiveBaseDamage(seat, weaponName, projName, sjson, staticBa
     local tr = traits[i]
     local tName = tr.Name or tr.name
     local rule = tName and Adjudicate.TRAIT_RULES[tName] or nil
-    if rule and (rule.projectile == nil or rule.projectile == resolvedProj) then
+    local weaponOk = rule ~= nil and (
+      rule.weapon == nil
+      or rule.weapon == weaponName
+      or (rule.projectiles ~= nil and rule.projectiles[resolvedProj] == true)
+    )
+    local ruleMatches = rule ~= nil
+      and weaponOk
+      and (rule.projectile == nil or rule.projectile == resolvedProj)
+      and (rule.projectiles == nil or rule.projectiles[resolvedProj] == true)
+    if ruleMatches then
       if type(rule.damageSet) == "number" then dmg = rule.damageSet end
       if type(rule.damageAdd) == "number" then dmg = dmg + rule.damageAdd end
       if type(rule.damageMul) == "number" then dmg = dmg * rule.damageMul end

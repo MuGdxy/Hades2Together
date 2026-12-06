@@ -1144,49 +1144,52 @@ end
 
 -- Evaluates effective base damage at E_ATK_FIRE time from SJSON static base damage +
 -- active C-11 ProjectileProperty overrides / H-10 hammer traits (Astra R5-01 / R6-01 / R7-01).
--- Optional `traitOverride` and `projPropsOverride` allow lazy sub-projectile billing in handleHit
--- (Opus R6 R-1) to evaluate strictly against fire-time snapshots rather than post-fire mutations.
-function Adjudicate:computeEffectiveBaseDamage(seat, weaponName, projName, traitOverride, projPropsOverride)
+-- Optional `traitOverride` and `projPropsOverride` allow fire-time snapshot evaluation;
+-- `opts.snapshotOnly = true` forbids hit-time live engine GetProjectileProperty queries (Astra R7 #2).
+function Adjudicate:computeEffectiveBaseDamage(seat, weaponName, projName, traitOverride, projPropsOverride, opts)
   local st = self.seats[seat]
   local resolvedProj = resolveProjectileName(self.sjson, weaponName, projName)
   local projDef = self.sjson and self.sjson:getProjectile(resolvedProj) or nil
   local staticBase = (type(projDef) == "table" and tonumber(projDef.Damage)) or 0
+  local snapshotOnly = type(opts) == "table" and opts.snapshotOnly == true
 
-  local prevTraits, prevProps
-  local swapped = false
-  if st and (traitOverride ~= nil or projPropsOverride ~= nil) then
-    prevTraits = st.traits
-    prevProps = st.projectileProps
-    if traitOverride ~= nil then st.traits = traitOverride end
-    if projPropsOverride ~= nil then st.projectileProps = projPropsOverride end
-    swapped = true
-  end
-
-  local function restoreSeatOverrides()
-    if swapped then
-      st.traits = prevTraits
-      st.projectileProps = prevProps
-      swapped = false
+  if not snapshotOnly then
+    local prevTraits, prevProps
+    local swapped = false
+    if st and (traitOverride ~= nil or projPropsOverride ~= nil) then
+      prevTraits = st.traits
+      prevProps = st.projectileProps
+      if traitOverride ~= nil then st.traits = traitOverride end
+      if projPropsOverride ~= nil then st.projectileProps = projPropsOverride end
+      swapped = true
     end
-  end
 
-  if type(self.getEffectiveBaseDamage) == "function" then
-    local okCall, resolved = pcall(self.getEffectiveBaseDamage, seat, weaponName, resolvedProj, staticBase)
-    restoreSeatOverrides()
-    if not okCall then error(resolved, 0) end
-    if type(resolved) == "number" and resolved >= 0 then
+    local function restoreSeatOverrides()
+      if swapped then
+        st.traits = prevTraits
+        st.projectileProps = prevProps
+        swapped = false
+      end
+    end
+
+    if type(self.getEffectiveBaseDamage) == "function" then
+      local okCall, resolved = pcall(self.getEffectiveBaseDamage, seat, weaponName, resolvedProj, staticBase)
+      restoreSeatOverrides()
+      if not okCall then error(resolved, 0) end
+      if type(resolved) == "number" and resolved >= 0 then
+        return resolved, resolvedProj
+      end
+    end
+
+    if type(self.effectiveDamageResolver) == "function" then
+      local okCall, resolved = pcall(self.effectiveDamageResolver, st, weaponName, resolvedProj, staticBase)
+      restoreSeatOverrides()
+      if not okCall then error(resolved, 0) end
       return resolved, resolvedProj
     end
-  end
 
-  if type(self.effectiveDamageResolver) == "function" then
-    local okCall, resolved = pcall(self.effectiveDamageResolver, st, weaponName, resolvedProj, staticBase)
     restoreSeatOverrides()
-    if not okCall then error(resolved, 0) end
-    return resolved, resolvedProj
   end
-
-  restoreSeatOverrides()
 
   -- Direct C-11 ProjectileProperty override takes precedence if explicitly written
   local propsSource = projPropsOverride ~= nil and projPropsOverride or (st and st.projectileProps)
@@ -1445,6 +1448,43 @@ function Adjudicate:handleAimTarget(msg)
   return { accepted = true, seat = st.seat }
 end
 
+-- Resolve the owning sub-weapon for a projectile belonging to a fire instance
+-- (e.g. ProjectileStaffSwing3 -> WeaponStaffSwing3 under a WeaponStaffSwing fire).
+function Adjudicate:resolveSubProjectileWeapon(baseWeaponName, projName, hintWeaponName)
+  if type(hintWeaponName) == "string" and hintWeaponName ~= "" and hintWeaponName ~= baseWeaponName and self.sjson then
+    local wdef = type(self.sjson.getWeapon) == "function" and self.sjson:getWeapon(hintWeaponName) or nil
+    if type(wdef) == "table" and wdef.Projectile == projName then
+      return hintWeaponName
+    end
+    if type(self.sjson.getProjectileOwners) == "function" then
+      local owners = self.sjson:getProjectileOwners(projName)
+      if type(owners) == "table" and owners[hintWeaponName] == true then
+        return hintWeaponName
+      end
+    end
+  end
+  if self.sjson and type(self.sjson.getProjectileOwners) == "function" and type(self.sjson.getWeapon) == "function" then
+    local owners = self.sjson:getProjectileOwners(projName)
+    if type(owners) == "table" then
+      local exact = nil
+      for wName in pairs(owners) do
+        if wName ~= baseWeaponName then
+          local wdef = self.sjson:getWeapon(wName)
+          if type(wdef) == "table" and wdef.Projectile == projName then
+            if exact == nil or wName < exact then
+              exact = wName
+            end
+          end
+        end
+      end
+      if exact ~= nil then
+        return exact
+      end
+    end
+  end
+  return baseWeaponName
+end
+
 -- E_ATK_FIRE: registers 4-tuple (roomInst, seat, seatGen, actionId) in XH-05.activeFireInstances,
 -- evaluates fire-time effectiveBaseDamage & two-stage lifecycle (Astra R5-01 / R6-01 / R7-01).
 function Adjudicate:handleAtkFire(msg, nowTick, opts)
@@ -1526,9 +1566,39 @@ function Adjudicate:handleAtkFire(msg, nowTick, opts)
     or (self.sustainedProjectiles[resolvedProj] == true)
     or (opts and opts.isAuthoritySustained == true)
 
+  -- Pre-compute fire-time effectiveBaseDamage for EVERY projectile in this weapon's
+  -- projectile family at E_ATK_FIRE time so handleHit NEVER queries live hit-time
+  -- engine GetProjectileProperty (Astra R7 Major #2).
   local projEffectiveBaseDamage = {}
   if type(resolvedProj) == "string" and resolvedProj ~= "" then
     projEffectiveBaseDamage[resolvedProj] = effDmg
+  end
+  local sortedProjs = {}
+  for pName in pairs(projSet) do
+    sortedProjs[#sortedProjs + 1] = pName
+  end
+  table.sort(sortedProjs)
+  for i = 1, #sortedProjs do
+    local pName = sortedProjs[i]
+    if projEffectiveBaseDamage[pName] == nil then
+      local subWeapon = self:resolveSubProjectileWeapon(msg.weaponName, pName)
+      local subDmg = self:computeEffectiveBaseDamage(
+        st.seat,
+        subWeapon,
+        pName,
+        traitSnapshot,
+        projPropsSnapshot
+      )
+      local hasExplicitProjDef = (self.sjson and type(self.sjson.getProjectile) == "function"
+          and self.sjson:getProjectile(pName) ~= nil)
+        or (type(projPropsSnapshot) == "table"
+          and type(projPropsSnapshot[pName]) == "table"
+          and type(projPropsSnapshot[pName].Damage) == "number")
+      if subDmg <= 0 and not hasExplicitProjDef and (effDmg or 0) > 0 then
+        subDmg = effDmg
+      end
+      projEffectiveBaseDamage[pName] = subDmg
+    end
   end
 
   local inst = {
@@ -1690,53 +1760,17 @@ function Adjudicate:handleHit(msg, nowTick, opts)
     and (type(lifeMaxMult) == "number" and lifeMaxMult ~= 1.0)
     and (not fireInst.isEx)
 
-  -- 6b. Per-sub-projectile fire-time effective base damage billing (Opus R6 R-1):
-  -- Combo 2nd/3rd hits, dash-strikes, backstabs, and charged/omega projectiles accepted
-  -- under a base weapon fire instance (e.g. ProjectileStaffSwing2=25, ProjectileStaffSwing3=60,
-  -- ProjectileStaffDash=30, ProjectileDaggerBackstab=100, ProjectileAxe2=90,
-  -- ProjectileLobCharged=150) are billed at their own projectile's fire-time effective base
-  -- damage (cached per projectile on fireInst) rather than the base swing's effectiveBaseDamage.
+  -- 6b. Per-sub-projectile fire-time effective base damage billing (Opus R6 R-1 / Astra R7 #2):
+  -- Always read from the fire-time pre-computed `fireInst.projEffectiveBaseDamage[hitProj]`.
+  -- For any unforeseen dynamic projectile absent from `fireInst.projectiles` at fire time,
+  -- compute strictly from `fireInst.projPropsSnapshot` / SJSON static base + `fireInst.traitSnapshot`
+  -- (`snapshotOnly = true`) — NEVER invoke hit-time live `getEffectiveBaseDamage` / `GetProjectileProperty`!
   local hitProj = hasMsgProj and msg.sourceProjectile or fireInst.sourceProjectile
   local hitWeapon = fireInst.weaponName
   local hitBase = fireInst.effectiveBaseDamage
 
-  local function resolveSubProjectileWeapon(pName)
-    if hasMsgWeapon and msg.weaponName ~= fireInst.weaponName and self.sjson then
-      local wdef = type(self.sjson.getWeapon) == "function" and self.sjson:getWeapon(msg.weaponName) or nil
-      if type(wdef) == "table" and wdef.Projectile == pName then
-        return msg.weaponName
-      end
-      if type(self.sjson.getProjectileOwners) == "function" then
-        local owners = self.sjson:getProjectileOwners(pName)
-        if type(owners) == "table" and owners[msg.weaponName] == true then
-          return msg.weaponName
-        end
-      end
-    end
-    if self.sjson and type(self.sjson.getProjectileOwners) == "function" and type(self.sjson.getWeapon) == "function" then
-      local owners = self.sjson:getProjectileOwners(pName)
-      if type(owners) == "table" then
-        local exact = nil
-        for wName in pairs(owners) do
-          if wName ~= fireInst.weaponName then
-            local wdef = self.sjson:getWeapon(wName)
-            if type(wdef) == "table" and wdef.Projectile == pName then
-              if exact == nil or wName < exact then
-                exact = wName
-              end
-            end
-          end
-        end
-        if exact ~= nil then
-          return exact
-        end
-      end
-    end
-    return fireInst.weaponName
-  end
-
   if type(hitProj) == "string" and hitProj ~= "" and hitProj ~= fireInst.sourceProjectile then
-    hitWeapon = resolveSubProjectileWeapon(hitProj)
+    hitWeapon = self:resolveSubProjectileWeapon(fireInst.weaponName, hitProj, hasMsgWeapon and msg.weaponName or nil)
     fireInst.projEffectiveBaseDamage = fireInst.projEffectiveBaseDamage or {}
     local cached = fireInst.projEffectiveBaseDamage[hitProj]
     if type(cached) == "number" then
@@ -1747,7 +1781,8 @@ function Adjudicate:handleHit(msg, nowTick, opts)
         hitWeapon,
         hitProj,
         fireInst.traitSnapshot,
-        fireInst.projPropsSnapshot
+        fireInst.projPropsSnapshot,
+        { snapshotOnly = true }
       )
       local hasExplicitProjDef = (self.sjson and type(self.sjson.getProjectile) == "function"
           and self.sjson:getProjectile(hitProj) ~= nil)

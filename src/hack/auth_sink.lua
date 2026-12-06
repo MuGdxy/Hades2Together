@@ -107,6 +107,36 @@ local function sinkReturn(scope, name)
   return nil
 end
 
+local function makeMonotonicAudioClock(g)
+  local lastNow = nil
+  local function readNow()
+    local wt = tonumber(rawget(g, "_worldTime"))
+    local st = type(g.SessionState) == "table" and tonumber(g.SessionState.Time) or nil
+    local t = wt or st or os.clock()
+    if lastNow ~= nil and t < lastNow then
+      t = lastNow
+    else
+      lastNow = t
+    end
+    return t
+  end
+  return {
+    now = readNow,
+    triggerCooldown = function(_, cooldowns, name)
+      if type(cooldowns) == "table" and name ~= nil then
+        cooldowns[name] = readNow()
+      end
+    end,
+    checkCooldownNoTrigger = function(_, cooldowns, name, duration)
+      if type(cooldowns) ~= "table" or name == nil then return true end
+      local last = cooldowns[name]
+      if last == nil then return true end
+      local dur = tonumber(duration) or 0
+      return (readNow() - last) >= dur
+    end,
+  }
+end
+
 local function makeAudioCtx(g)
   if type(g) ~= "table" then return nil end
   if type(g.GameState) ~= "table" and type(g.CurrentRun) ~= "table" then return nil end
@@ -116,6 +146,7 @@ local function makeAudioCtx(g)
   g.CurrentRun.CurrentRoom = type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom or {}
   return {
     game = g,
+    clock = makeMonotonicAudioClock(g),
     state = {
       GameState = g.GameState,
       CurrentRun = g.CurrentRun,
@@ -139,11 +170,23 @@ local function resolveGlobalVoiceLines(ctx, lines)
   return lines
 end
 
-local function commitVoiceTable(ctx, lines, parentCtx, parentGroup, source, args, cuesOut)
+local function appendParentLine(parentLines, parent)
+  local out = {}
+  if type(parentLines) == "table" then
+    for i = 1, #parentLines do out[i] = parentLines[i] end
+  end
+  if type(parent) == "table" then
+    out[#out + 1] = parent
+  end
+  return out
+end
+
+local function commitVoiceTable(ctx, lines, parentCtx, parentGroup, source, args, cuesOut, parentLines, originalArgs)
   lines = resolveGlobalVoiceLines(ctx, lines)
   if type(lines) ~= "table" then return 0 end
   cuesOut = cuesOut or {}
   local playOnceCtx = lines.PlayOnceContext or parentCtx
+  local effectiveParents = parentLines or (type(parentGroup) == "table" and { parentGroup } or {})
 
   -- Single cue line: validate parent group + line GameStateRequirements & PlayOnce
   if type(lines.Cue) == "string" and lines.Cue ~= "" then
@@ -153,7 +196,14 @@ local function commitVoiceTable(ctx, lines, parentCtx, parentGroup, source, args
       source = source,
       args = args,
     }) then
-      local res = AudioDecouple.commitSpeechRecord(ctx, lines, { context = playOnceCtx })
+      local res = AudioDecouple.commitSpeechRecord(ctx, lines, {
+        context = playOnceCtx,
+        parentLine = parentGroup,
+        parentLines = effectiveParents,
+        source = source,
+        args = args,
+        originalArgs = originalArgs,
+      })
       if res and res.committed then
         cuesOut[#cuesOut + 1] = res.cue
         return 1
@@ -184,14 +234,17 @@ local function commitVoiceTable(ctx, lines, parentCtx, parentGroup, source, args
     end
   end
 
+  local childParents = appendParentLine(effectiveParents, lines)
   local committed = 0
   if hasDirectCue and (not hasNestedGroup or lines.RandomRemaining == true) then
     local res = AudioDecouple.playVoiceLines(ctx, lines, {
       context = playOnceCtx,
       playOnceContext = playOnceCtx,
       parentLine = parentGroup,
+      parentLines = effectiveParents,
       source = source,
       args = args,
+      originalArgs = originalArgs,
       skipGroupCheck = true, -- group already validated above (avoid double-sampling ChanceToPlay)
     })
     if type(res) == "table" and type(res.cues) == "table" then
@@ -207,7 +260,7 @@ local function commitVoiceTable(ctx, lines, parentCtx, parentGroup, source, args
       for i = 1, #lines do
         local entry = resolveGlobalVoiceLines(ctx, lines[i])
         if type(entry) == "table" and (type(entry.Cue) ~= "string" or entry.Cue == "") and #entry > 0 then
-          local n = commitVoiceTable(ctx, entry, playOnceCtx, lines, source, args, cuesOut)
+          local n = commitVoiceTable(ctx, entry, playOnceCtx, lines, source, args, cuesOut, childParents, originalArgs)
           committed = committed + n
           if n > 0 and (lines.BreakIfPlayed or entry.BreakIfPlayed or (type(args) == "table" and args.BreakIfPlayed)) then
             break
@@ -216,15 +269,39 @@ local function commitVoiceTable(ctx, lines, parentCtx, parentGroup, source, args
       end
     end
   elseif hasNestedGroup then
+    local groupSource = source or lines.Source or (ctx.state and ctx.state.CurrentRun and ctx.state.CurrentRun.Hero) or {}
+    if lines.PreLineThreadedFunctionName ~= nil then
+      AudioDecouple.invokeCallback(ctx, lines.PreLineThreadedFunctionName, true, groupSource, lines.PreLineThreadedFunctionArgs, args)
+    end
+    if lines.PreLineFunctionName ~= nil then
+      AudioDecouple.invokeCallback(ctx, lines.PreLineFunctionName, false, groupSource, lines.PreLineFunctionArgs)
+    end
     -- Preserve exact retail AudioLogic.lua:970-1000 ipairs evaluation & RNG order across mixed/nested entries
     for i = 1, #lines do
       local entry = resolveGlobalVoiceLines(ctx, lines[i])
       if type(entry) == "table" and ((type(entry.Cue) == "string" and entry.Cue ~= "") or #entry > 0) then
-        local n = commitVoiceTable(ctx, entry, playOnceCtx, lines, source, args, cuesOut)
+        local n = commitVoiceTable(ctx, entry, playOnceCtx, lines, source, args, cuesOut, childParents, originalArgs)
         committed = committed + n
         if n > 0 and (lines.BreakIfPlayed or lines.PlayFirstEligible or entry.BreakIfPlayed or (type(args) == "table" and args.BreakIfPlayed)) then
           break
         end
+      end
+    end
+    if committed > 0 then
+      if lines.PlayedFunctionName ~= nil then
+        AudioDecouple.invokeCallback(ctx, lines.PlayedFunctionName, false, groupSource, lines.PlayedFunctionArgs, args)
+      end
+      if lines.PlayedThreadedFunctionName ~= nil then
+        AudioDecouple.invokeCallback(ctx, lines.PlayedThreadedFunctionName, true, groupSource, lines.PlayedThreadedFunctionArgs)
+      end
+      if lines.PostLineEvents ~= nil and type(ctx.game) == "table" and type(rawget(ctx.game, "RunEventsGeneric")) == "function" then
+        rawget(ctx.game, "RunEventsGeneric")(lines.PostLineEvents, groupSource)
+      end
+      if lines.PostLineFunctionName ~= nil then
+        AudioDecouple.invokeCallback(ctx, lines.PostLineFunctionName, false, groupSource, lines.PostLineFunctionArgs, args)
+      end
+      if lines.PostLineThreadedFunctionName ~= nil then
+        AudioDecouple.invokeCallback(ctx, lines.PostLineThreadedFunctionName, true, groupSource, lines.PostLineThreadedFunctionArgs, args)
       end
     end
   end
@@ -232,20 +309,42 @@ local function commitVoiceTable(ctx, lines, parentCtx, parentGroup, source, args
   return committed
 end
 
--- D137 W4-B1 / W5-C (Astra #10 / Opus F-5): Silent authority audio interception NEVER
--- drops eligible SpeechRecord state writes and NEVER commits ineligible lines/groups;
--- delegates deterministically to AudioDecouple with retail group/parent/line eligibility.
+-- D137 W4-B1 / W5-C / W11-A (Astra #10 / Opus F-5 / Astra R7 #5): Silent authority audio
+-- interception NEVER drops eligible SpeechRecord state writes, NEVER commits ineligible
+-- lines/groups, and executes retail narrative callbacks (OnLinePlayedSomething,
+-- PlayedThreadedFunctionName, Pre/PostLine callbacks) and parent/line cooldowns.
 function AuthSink.commitSilencedAudio(g, name, a1, a2, a3, a4, a5)
   local ctx = makeAudioCtx(g)
   if not ctx then return nil end
   if name == "PlayVoiceLines" then
     local cues = {}
-    local committed = commitVoiceTable(ctx, a1, nil, nil, a3, a4, cues)
+    local origArgs = type(a4) == "table" and a4 or {}
+    local source = a3 or (type(a1) == "table" and a1.Source) or (ctx.state and ctx.state.CurrentRun and ctx.state.CurrentRun.Hero) or {}
+    if type(source) == "table" and source.StartedVoiceLinesFunctionName ~= nil then
+      AudioDecouple.invokeCallback(ctx, source.StartedVoiceLinesFunctionName, false, source, source.StartedVoiceLinesFunctionArgs)
+    end
+    local committed = commitVoiceTable(ctx, a1, nil, nil, a3, a4, cues, {}, origArgs)
+    if type(a1) == "table" then
+      if committed == 0 and a1.PlayedNothingFunctionName ~= nil then
+        AudioDecouple.invokeCallback(ctx, a1.PlayedNothingFunctionName, false, source, a1.PlayedNothingFunctionArgs)
+      end
+      if type(source) == "table" and source.FinishedVoiceLinesFunctionName ~= nil then
+        AudioDecouple.invokeCallback(ctx, source.FinishedVoiceLinesFunctionName, false, source, source.FinishedVoiceLinesFunctionArgs)
+      end
+      if a1.FinishedFunctionName ~= nil then
+        AudioDecouple.invokeCallback(ctx, a1.FinishedFunctionName, false, source, a1.FinishedFunctionArgs)
+      end
+      if type(a4) == "table" and a4.FinishedFunctionName ~= nil then
+        AudioDecouple.invokeCallback(ctx, a4.FinishedFunctionName, false, source, a4.FinishedFunctionArgs, a4)
+      end
+    end
     return { committed = committed, cues = cues }
   elseif name == "PlayVoiceLine" then
     if type(a1) == "table" then
       local cues = {}
-      local committed = commitVoiceTable(ctx, a1, nil, a3, a4, a5, cues)
+      local origArgs = type(a5) == "table" and a5 or {}
+      local parentLines = type(a3) == "table" and { a3 } or {}
+      local committed = commitVoiceTable(ctx, a1, nil, a3, a4, a5, cues, parentLines, origArgs)
       return { committed = committed, cues = cues }
     end
     return { committed = 0, cues = {} }

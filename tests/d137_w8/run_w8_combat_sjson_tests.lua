@@ -872,6 +872,18 @@ runTest("6. Opus R6 R-1: combo/dash/backstab/charged sub-projectiles bill own re
     }), 101)
     eq(fr.accepted, true, tc.fire .. " fire accepted")
 
+    -- Astra R7 Major #2: Mutating live engine GetProjectileProperty AFTER firing MUST NOT
+    -- affect sub-projectile billing on its first hit (fire-time 60, NEVER hit-time 75!).
+    local prevGetProjProp = fx.g.GetProjectileProperty
+    if tc.hitP == "ProjectileStaffSwing3" then
+      fx.g.GetProjectileProperty = function(args)
+        if args and (args.WeaponName == "WeaponStaffSwing3" or args.WeaponName == "ProjectileStaffSwing3") then
+          return 75
+        end
+        return nil
+      end
+    end
+
     local enemy = { ObjectId = 500, Health = 1000 }
     Down.damage(game, { SessionMapState = {} }, function(v, a) v.Health = v.Health - a.DamageAmount end, enemy,
       { AttackerTable = guestHero, SourceWeapon = tc.hitW, SourceProjectile = tc.hitP, DamageAmount = tc.dmg })
@@ -879,6 +891,7 @@ runTest("6. Opus R6 R-1: combo/dash/backstab/charged sub-projectiles bill own re
       attackId = 1, hitSeq = 1, targetKey = 500, targetPos = { x = 60, y = 0 },
       weaponName = tc.hitW, sourceProjectile = tc.hitP, projectileVolley = 0, distanceSquared = 3600, chargeMul = 1,
     }), 102)
+    fx.g.GetProjectileProperty = prevGetProjProp
     eq(hr.accepted, tc.expectEHit, tc.fire .. "/" .. tc.hitP .. " E_HIT accepted == " .. tostring(tc.expectEHit))
     local total = (1000 - enemy.Health) + billed
     eq(total, tc.dmg, tc.fire .. "/" .. tc.hitP .. " exact 1x retail billing == " .. tostring(tc.dmg))
@@ -889,6 +902,55 @@ runTest("6. Opus R6 R-1: combo/dash/backstab/charged sub-projectiles bill own re
       local inst = adj.activeFireInstances[Adjudicate.fireKey(3, 2, 1, 1)]
       eq(inst.projEffectiveBaseDamage[tc.hitP], tc.dmg, tc.fire .. "/" .. tc.hitP .. " cached on fireInst")
     end
+  end
+
+  -- Astra R7 Major #2 extra guards:
+  --   (a) Fire-time buffed GetProjectileProperty (75) preserved even after post-fire reset to nil (60)
+  --   (b) Unforeseen dynamic sub-projectile NEVER calls hit-time live getEffectiveBaseDamage in handleHit
+  do
+    local adjLive = Adjudicate.new({ roomInst = 4, simTick = 150, contentRoot = retailRoot })
+    local gameLive = setmetatable({ session = session, adjudicate = adjLive, SeatHero = function(_, s) return s == 2 and guestHero or nil end },
+      { __index = Route.methods })
+    local hitPhase = false
+    local hitTimeLiveQueries = 0
+    fx.g.GetProjectileProperty = function(args)
+      if hitPhase then
+        hitTimeLiveQueries = hitTimeLiveQueries + 1
+        return 999
+      end
+      if args and args.WeaponName == "WeaponStaffSwing3" then return 75 end
+      return nil
+    end
+    adjLive.getEffectiveBaseDamage = function(seat, w, projName, staticBase)
+      if hitPhase then hitTimeLiveQueries = hitTimeLiveQueries + 1 end
+      return gameLive:GetEffectiveBaseDamage(seat, w, projName, adjLive.sjson, staticBase)
+    end
+    adjLive:registerSeat(2, { seatGen = 1, isRemote = true, pose = { x = 0, y = 0 } })
+    adjLive:recordEnemySnapshot(150, { { id = 550, x = 60, y = 0, alive = true } })
+
+    local fLive = adjLive:dispatch(2, Messages.eAtkFire(Messages.env(2, 1, 4, 0, 150, 5.0), {
+      actionId = 7, weaponName = "WeaponStaffSwing", origin = { x = 0, y = 0, z = 0 }, aimAngle = 0,
+    }), 151)
+    eq(fLive.accepted, true, "live fire accepted")
+
+    hitPhase = true
+    -- (a) Pre-computed sub-projectile bills fire-time 75 (NOT hit-time 999!) with 0 hit-time queries
+    local hSwing3 = adjLive:dispatch(2, Messages.eHit(Messages.env(2, 1, 4, 0, 150, 5.1), {
+      attackId = 7, hitSeq = 1, targetKey = 550, targetPos = { x = 60, y = 0 },
+      weaponName = "WeaponStaffSwing3", sourceProjectile = "ProjectileStaffSwing3",
+    }), 152)
+    eq(hSwing3.accepted, true, "ProjectileStaffSwing3 accepted")
+    eq(hSwing3.damage, 75, "ProjectileStaffSwing3 billed fire-time 75 (not hit-time 999)")
+    eq(hitTimeLiveQueries, 0, "handleHit made 0 hit-time live GetProjectileProperty queries for known sub-projectile")
+
+    -- (b) Dynamic unforeseen prefix-matched sub-projectile NEVER calls live getEffectiveBaseDamage in handleHit
+    local hDyn = adjLive:dispatch(2, Messages.eHit(Messages.env(2, 1, 4, 0, 150, 5.2), {
+      attackId = 7, hitSeq = 2, targetKey = 550, targetPos = { x = 60, y = 0 },
+      weaponName = "WeaponStaffSwing", sourceProjectile = "ProjectileStaffSwingDynamicBonus",
+    }), 153)
+    eq(hDyn.accepted, true, "dynamic sub-projectile accepted")
+    eq(hitTimeLiveQueries, 0, "handleHit made 0 hit-time live queries even for dynamic unforeseen sub-projectile")
+    fx.g.GetProjectileProperty = function() return nil end
   end
 
   -- Fire-time trait & projectileProps snapshot invariance: mutating traits/props AFTER E_ATK_FIRE
