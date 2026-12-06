@@ -1,21 +1,23 @@
--- Length-prefixed Codec messages over Valve ISteamNetworkingSockets (SDR relay).
+-- Length-prefixed Codec / BinWire messages over Valve ISteamNetworkingSockets (SDR relay).
 --
--- Transport-isomorphic to src/net/tcp.lua:
---   * Same 4-byte big-endian length prefix + Codec frame encoding/decoding.
---   * Same send backpressure queue: LATEST messages (snap2) coalesce to the newest
---     unsent tick while all other frames (welcome, ev2, inputs, choices) stay in order.
---   * Same per-call receive byte/time budget (READ_BYTES / READ_SECONDS).
---   * Same Stream API (send, flush, drain, pending, finish, close, adopt) so
---     authority/server.lua and client/connection.lua can run TCP and Steam SDR
---     simultaneously without duplicating protocol logic.
---   * Safe zero-Steam degradation: when native h2t_steam_* bindings are absent or
---     Steam is not logged in, native() returns nil / available() returns false.
+-- D137 v0.2.0 fixes & 3-Lane Steam SDR binding (§3.4, §9.3 Bug 1A, §9.4 V-09):
+--   * Explicit integer head/tail pointers on every send and accept queue (ZERO
+--     length operator on sparse queues).
+--   * Configures SteamNetworkingSockets 3-Lane schedule prio={0,1,1}, weight={1,4,1}
+--     via native `h2t_steam_configure_lanes` on connect/accept.
+--   * Routes sends by lane:
+--       lane = 0 (LANE_EVENT)    : ReliableNoNagle, highest priority, never dropped.
+--       lane = 1 (LANE_SNAPSHOT) : UnreliableNoDelay, coalesced latest, <= 1150 B MTU.
+--       lane = 2 (LANE_BULK)     : ReliableNoNagle, gated by cbPendingReliable <= 16384 B.
+--   * Supports both `stream:send(msg, opts)` (D137) and `stream:send(kind, msg, opts)` (legacy).
+--   * Safe zero-Steam degradation when native bindings are absent.
 
 local BinWire = import("protocol/bin_wire.lua")
 local Codec = import("protocol/codec.lua")
+local NetBudget = import("protocol/net_budget.lua")
 
 local SteamTransport = {
-  STATE_SCHEMA = 1,
+  STATE_SCHEMA = 2,
   READ_BYTES = 1024 * 1024,
   READ_SECONDS = 0.004,
   MAX_PENDING = 8 * 1024 * 1024,
@@ -31,6 +33,11 @@ local SteamTransport = {
   STATE_CONNECTED = 3,
   STATE_CLOSED_BY_PEER = 4,
   STATE_PROBLEM_LOCAL = 5,
+  LANE_EVENT = NetBudget.LANE_EVENT,
+  LANE_SNAPSHOT = NetBudget.LANE_SNAPSHOT,
+  LANE_BULK = NetBudget.LANE_BULK,
+  LANE1_MAX_PACKET_BYTES = NetBudget.LANE1_MAX_PACKET_BYTES,
+  STEAM_BULK_PENDING_LIMIT = NetBudget.STEAM_BULK_PENDING_LIMIT,
 }
 
 local Stream = {}
@@ -60,6 +67,65 @@ local function header(length)
     math.floor(length / 256) % 256,
     length % 256
   )
+end
+
+local function newLaneQueue()
+  return { items = {}, head = 1, tail = 0, queued = 0 }
+end
+
+local function resetLaneQueue(q)
+  q.items = {}
+  q.head = 1
+  q.tail = 0
+  q.queued = 0
+end
+
+local function laneEmpty(q)
+  return q.head > q.tail
+end
+
+local function lanePush(q, item)
+  local t = q.tail + 1
+  q.tail = t
+  q.items[t] = item
+  q.queued = q.queued + #item.bytes
+end
+
+local function lanePop(q)
+  local h = q.head
+  local item = q.items[h]
+  q.items[h] = nil
+  q.queued = q.queued - #item.bytes
+  h = h + 1
+  if h > q.tail then
+    q.items = {}
+    q.head = 1
+    q.tail = 0
+    q.queued = 0
+  else
+    q.head = h
+  end
+  return item
+end
+
+local function ensureLanes(stream)
+  if stream.tail == nil then
+    local maxIdx = 0
+    if type(stream.queue) == "table" then
+      for k in pairs(stream.queue) do
+        if type(k) == "number" and k > maxIdx then maxIdx = k end
+      end
+    else
+      stream.queue = {}
+    end
+    stream.head = stream.head or 1
+    stream.tail = maxIdx
+    if stream.head > stream.tail then
+      stream.queue, stream.head, stream.tail = {}, 1, 0
+    end
+  end
+  if not stream.lane1 then stream.lane1 = newLaneQueue() end
+  if not stream.lane2 then stream.lane2 = newLaneQueue() end
 end
 
 -- Normalizes either Hell2Modding `rom.data` (`h2t_steam_*`) or a direct Lua mock
@@ -96,7 +162,10 @@ function SteamTransport.native(explicit)
     connect_p2p = src.h2t_steam_connect_p2p,
     accept_connection = src.h2t_steam_accept_connection,
     poll_connections = src.h2t_steam_poll_connections,
+    configure_lanes = src.h2t_steam_configure_lanes,
+    send_lane = src.h2t_steam_send_lane,
     send_reliable = src.h2t_steam_send_reliable,
+    pending_reliable = src.h2t_steam_pending_reliable,
     recv_messages = src.h2t_steam_recv_messages,
     close_connection = src.h2t_steam_close_connection,
     connection_info = src.h2t_steam_connection_info,
@@ -122,11 +191,12 @@ function SteamTransport.adopt(stream)
   stream.sentBytes = stream.sentBytes or 0
   stream.replaced = stream.replaced or 0
   stream.peak = stream.peak or 0
+  ensureLanes(stream)
   return stream
 end
 
 local function freshStream(api, conn, clock, remoteSteamId64)
-  return setmetatable({
+  local st = setmetatable({
     transport = "steam",
     api = api,
     conn = conn,
@@ -137,13 +207,24 @@ local function freshStream(api, conn, clock, remoteSteamId64)
     readingBody = false,
     queue = {},
     head = 1,
+    tail = 0,
     offset = 0,
     queued = 0,
+    lane1 = newLaneQueue(),
+    lane2 = newLaneQueue(),
+    lanesConfigured = false,
     readBytes = 0,
     sentBytes = 0,
     replaced = 0,
     peak = 0,
   }, Stream)
+  if api and type(api.configure_lanes) == "function" and conn and conn ~= 0 then
+    local ok, res = pcall(api.configure_lanes, conn)
+    if ok and (res == SteamTransport.EResultOK or res == true) then
+      st.lanesConfigured = true
+    end
+  end
+  return st
 end
 
 function SteamTransport.attach(api, conn, clock, remoteSteamId64)
@@ -202,6 +283,8 @@ function SteamTransport.listen(explicitApi, virtualPort, clock)
     virtualPort = vport,
     clock = clock or os.clock,
     acceptedQueue = {},
+    acceptedHead = 1,
+    acceptedTail = 0,
     streamsByConn = {},
     closed = false,
   }, Listener)
@@ -209,50 +292,137 @@ end
 
 -- ---- Stream methods (isomorphic to net/tcp.lua) ----------------------------
 
+function Stream:configureLanes()
+  if self.closed or not self.api or type(self.api.configure_lanes) ~= "function" or not self.conn then
+    return false
+  end
+  local res = self.api.configure_lanes(self.conn)
+  local ok = (res == SteamTransport.EResultOK or res == true)
+  if ok then self.lanesConfigured = true end
+  return ok
+end
+
+function Stream:pendingReliable()
+  if self.closed or not self.conn then return -1 end
+  if self.api and type(self.api.pending_reliable) == "function" then
+    local v = self.api.pending_reliable(self.conn)
+    if type(v) == "number" and v >= 0 then return v end
+  end
+  if self.api and type(self.api.connection_info) == "function" then
+    local info = self.api.connection_info(self.conn)
+    if type(info) == "table" and info.ok then
+      local v = info.cbPendingReliable
+      if v == nil then v = info.pendingReliable end
+      if type(v) == "number" and v >= 0 then return v end
+    end
+  end
+  return self.queued + (self.lane2 and self.lane2.queued or 0)
+end
+
 function Stream:close(reason)
   if not self.closed then
     self.closed = reason or "closed"
     if self.api and type(self.api.close_connection) == "function" and self.conn and self.conn ~= 0 then
       pcall(self.api.close_connection, self.conn, 0, self.closed, false)
     end
-    self.incoming, self.queue, self.head, self.offset, self.queued = "", {}, 1, 0, 0
+    self.incoming = ""
+    self.queue, self.head, self.tail, self.offset, self.queued = {}, 1, 0, 0, 0
+    if self.lane1 then resetLaneQueue(self.lane1) end
+    if self.lane2 then resetLaneQueue(self.lane2) end
   end
 end
 
 function Stream:pending()
-  return self.queued - self.offset
+  local l1 = self.lane1 and self.lane1.queued or 0
+  local l2 = self.lane2 and self.lane2.queued or 0
+  return (self.queued + l1 + l2) - self.offset
 end
 
-local function supersede(self, kind, tick)
-  local queue, head = self.queue, self.head
-  local kept, removed = {}, 0
-  for index = head, #queue do
-    local frame = queue[index]
+function Stream:lanePending(lane)
+  if lane == NetBudget.LANE_SNAPSHOT then
+    return self.lane1 and self.lane1.queued or 0
+  elseif lane == NetBudget.LANE_BULK then
+    return self.lane2 and self.lane2.queued or 0
+  end
+  return self.queued
+end
+
+local function supersedePrimary(self, kind, tick)
+  local q, head, tail = self.queue, self.head, self.tail
+  if head > tail then return end
+  local kept, keptCount, removed = {}, 0, 0
+  for index = head, tail do
+    local frame = q[index]
     if frame.kind == kind and frame.tick < tick then
       self.queued = self.queued - #frame.bytes
       removed = removed + 1
     else
-      kept[#kept + 1] = frame
+      keptCount = keptCount + 1
+      kept[keptCount] = frame
     end
   end
   if removed > 0 then
-    self.queue, self.head = kept, 1
+    self.queue = kept
+    self.head = 1
+    self.tail = keptCount
+    self.replaced = self.replaced + removed
+  end
+end
+
+local function supersedeLane1(self, kind, tick)
+  local l1 = self.lane1
+  if not l1 or l1.head > l1.tail then return end
+  local kept, keptCount, removed = {}, 0, 0
+  for index = l1.head, l1.tail do
+    local frame = l1.items[index]
+    local drop = frame.kind == kind and (tick == nil or frame.tick == nil or frame.tick < tick)
+    if drop then
+      l1.queued = l1.queued - #frame.bytes
+      removed = removed + 1
+    else
+      keptCount = keptCount + 1
+      kept[keptCount] = frame
+    end
+  end
+  if removed > 0 then
+    l1.items = kept
+    l1.head = 1
+    l1.tail = keptCount
     self.replaced = self.replaced + removed
   end
 end
 
 function Stream:hasQueuedLatest(kind)
-  local queue = self.queue
-  for index = self.head, #queue do
-    local frame = queue[index]
+  local q, head, tail = self.queue, self.head, self.tail
+  for index = head, tail do
+    local frame = q[index]
     if frame.kind == kind then
       return true
+    end
+  end
+  local l1 = self.lane1
+  if l1 and l1.head <= l1.tail then
+    for index = l1.head, l1.tail do
+      if l1.items[index].kind == kind then
+        return true
+      end
     end
   end
   return false
 end
 
-function Stream:sendEncoded(kind, bytes, tick)
+local function normalizeLane(opts)
+  if type(opts) ~= "table" or opts.lane == nil then
+    return nil
+  end
+  local lane = opts.lane
+  if lane ~= NetBudget.LANE_EVENT and lane ~= NetBudget.LANE_SNAPSHOT and lane ~= NetBudget.LANE_BULK then
+    return false
+  end
+  return lane
+end
+
+function Stream:sendEncoded(kind, bytes, tick, opts)
   if self.closed then
     return nil, self.closed
   end
@@ -262,28 +432,83 @@ function Stream:sendEncoded(kind, bytes, tick)
   if #bytes > Codec.MAX_BYTES then
     return nil, "message byte limit"
   end
-  local latest = SteamTransport.LATEST[kind] and type(tick) == "number"
-  if latest then supersede(self, kind, tick) end
+  ensureLanes(self)
+
+  local explicitLane = normalizeLane(opts)
+  if explicitLane == false then
+    return nil, "invalid lane"
+  end
+  local lane = explicitLane or NetBudget.LANE_EVENT
+
+  if lane == NetBudget.LANE_SNAPSHOT then
+    if not (opts and opts.allowOversize) and #bytes > NetBudget.LANE1_MAX_PACKET_BYTES then
+      return nil, "lane1 packet exceeds mtu"
+    end
+    supersedeLane1(self, kind, type(tick) == "number" and tick or nil)
+    local frameBytes = 4 + #bytes
+    if self:pending() + frameBytes > SteamTransport.MAX_PENDING then
+      return nil, "send backlog full"
+    end
+    lanePush(self.lane1, {
+      bytes = header(#bytes) .. bytes,
+      kind = kind,
+      tick = type(tick) == "number" and tick or nil,
+      lane = NetBudget.LANE_SNAPSHOT,
+      unreliable = true,
+    })
+    if self:pending() > self.peak then self.peak = self:pending() end
+    return true, frameBytes
+  elseif lane == NetBudget.LANE_BULK then
+    local frameBytes = 4 + #bytes
+    if self:pending() + frameBytes > SteamTransport.MAX_PENDING then
+      return nil, "send backlog full"
+    end
+    lanePush(self.lane2, {
+      bytes = header(#bytes) .. bytes,
+      kind = nil,
+      tick = nil,
+      lane = NetBudget.LANE_BULK,
+      unreliable = false,
+    })
+    if self:pending() > self.peak then self.peak = self:pending() end
+    return true, frameBytes
+  end
+
+  local latest = explicitLane == nil and SteamTransport.LATEST[kind] and type(tick) == "number"
+  if latest then supersedePrimary(self, kind, tick) end
   local frameBytes = 4 + #bytes
   if self:pending() + frameBytes > SteamTransport.MAX_PENDING then
     return nil, "send backlog full"
   end
-  local queue = self.queue
-  queue[#queue + 1] = {
+  local t = self.tail + 1
+  self.tail = t
+  self.queue[t] = {
     bytes = header(#bytes) .. bytes,
     kind = latest and kind or nil,
     tick = latest and tick or nil,
+    lane = NetBudget.LANE_EVENT,
+    unreliable = false,
   }
   self.queued = self.queued + frameBytes
   if self:pending() > self.peak then self.peak = self:pending() end
   return true, frameBytes
 end
 
-function Stream:send(kind, msg)
+-- Supports both:
+--   stream:send(msg, opts)       -- D137 unified API (kind = msg.t)
+--   stream:send(kind, msg, opts) -- legacy API
+function Stream:send(a, b, c)
   if self.closed then
     return nil, self.closed
   end
-  if type(msg) ~= "table" or msg.t ~= kind then
+  local kind, msg, opts
+  if type(a) == "table" then
+    msg, opts = a, b
+    kind = msg.t
+  else
+    kind, msg, opts = a, b, c
+  end
+  if type(kind) ~= "string" or type(msg) ~= "table" or msg.t ~= kind then
     return nil, "invalid message kind"
   end
   local bytes
@@ -292,34 +517,90 @@ function Stream:send(kind, msg)
   else
     bytes = Codec.encode(msg)
   end
-  return self:sendEncoded(kind, bytes, msg.tick)
+  local tick = msg.tick
+  if tick == nil and type(msg.env) == "table" then
+    tick = msg.env.viewTick
+  end
+  return self:sendEncoded(kind, bytes, tick, opts)
+end
+
+local function transmitFrame(self, frame, lane, unreliable)
+  local api = self.api
+  if api and type(api.send_lane) == "function" then
+    return api.send_lane(self.conn, frame.bytes, lane, unreliable == true)
+  end
+  if api and type(api.send_reliable) == "function" then
+    return api.send_reliable(self.conn, frame.bytes)
+  end
+  return nil
 end
 
 function Stream:flush()
   if self.closed or self.connectBy then return end
-  local sendFn = self.api and self.api.send_reliable
-  if type(sendFn) ~= "function" then
+  ensureLanes(self)
+  local api = self.api
+  if not api or (type(api.send_lane) ~= "function" and type(api.send_reliable) ~= "function") then
     self:close("steam send_reliable unavailable")
     return
   end
-  local queue = self.queue
-  while queue[self.head] do
-    local frame = queue[self.head]
-    local res = sendFn(self.conn, frame.bytes)
+
+  -- Lane 0: Reliable-Ordered (highest priority)
+  local q = self.queue
+  while self.head <= self.tail do
+    local frame = q[self.head]
+    local res = transmitFrame(self, frame, NetBudget.LANE_EVENT, false)
     if res == SteamTransport.EResultOK or res == true then
       self.sentBytes = self.sentBytes + #frame.bytes
       self.queued = self.queued - #frame.bytes
-      queue[self.head] = nil
-      self.head, self.offset = self.head + 1, 0
+      q[self.head] = nil
+      self.head = self.head + 1
+      self.offset = 0
     elseif res == SteamTransport.EResultLimitExceeded or res == "limit" then
-      -- SDR reliable send buffer temporarily full: keep frame queued for next step.
       return
     else
       self:close("steam send failed:" .. tostring(res))
       return
     end
   end
-  self.queue, self.head, self.offset, self.queued = {}, 1, 0, 0
+  if self.head > self.tail then
+    self.queue, self.head, self.tail, self.offset, self.queued = {}, 1, 0, 0, 0
+  end
+
+  -- Lane 1: Unreliable-NoDelay-Latest
+  local l1 = self.lane1
+  while not laneEmpty(l1) do
+    local frame = l1.items[l1.head]
+    local res = transmitFrame(self, frame, NetBudget.LANE_SNAPSHOT, true)
+    if res == SteamTransport.EResultOK or res == true then
+      self.sentBytes = self.sentBytes + #frame.bytes
+      lanePop(l1)
+    elseif res == SteamTransport.EResultLimitExceeded or res == "limit" then
+      break
+    else
+      self:close("steam send failed:" .. tostring(res))
+      return
+    end
+  end
+
+  -- Lane 2: Reliable Bulk Paced (gated by cbPendingReliable <= 16 KiB)
+  local l2 = self.lane2
+  while not laneEmpty(l2) do
+    local pendingRel = self:pendingReliable()
+    if type(pendingRel) == "number" and pendingRel > NetBudget.STEAM_BULK_PENDING_LIMIT then
+      return
+    end
+    local frame = l2.items[l2.head]
+    local res = transmitFrame(self, frame, NetBudget.LANE_BULK, false)
+    if res == SteamTransport.EResultOK or res == true then
+      self.sentBytes = self.sentBytes + #frame.bytes
+      lanePop(l2)
+    elseif res == SteamTransport.EResultLimitExceeded or res == "limit" then
+      return
+    else
+      self:close("steam send failed:" .. tostring(res))
+      return
+    end
+  end
 end
 
 function Stream:finish(reason, deadline)
@@ -327,7 +608,6 @@ function Stream:finish(reason, deadline)
   self.deadline = deadline
 end
 
--- Client-side non-blocking P2P connect progression (called by Client:poll).
 function Stream:pollConnect(now)
   if self.closed or not self.connectBy then return true end
   now = now or (self.clock and self.clock() or os.clock())
@@ -374,6 +654,7 @@ end
 
 function Stream:drain()
   local items = {}
+  local itemCount = 0
   if self.closed or self.closing or self.connectBy then return items end
   local recvFn = self.api and self.api.recv_messages
   if type(recvFn) ~= "function" then return items end
@@ -381,6 +662,28 @@ function Stream:drain()
   local budget = SteamTransport.READ_BYTES
   local clock = self.clock
   local stopAt = clock and clock() + SteamTransport.READ_SECONDS
+
+  local function decodePayload(chunk)
+    if BinWire.isBinFrame(chunk) then
+      local btag = chunk:byte(1)
+      if btag == BinWire.TAG_IN then
+        return BinWire.decodeInput(chunk)
+      elseif btag == BinWire.TAG_SNAP then
+        self.binDec = self.binDec or BinWire.newDecoder()
+        return BinWire.decodeSnap(self.binDec, chunk)
+      elseif btag == BinWire.TAG_EV then
+        self.binDec = self.binDec or BinWire.newDecoder()
+        return BinWire.decodeEv2(self.binDec, chunk)
+      elseif BinWire.TAG_LANE0 and btag == BinWire.TAG_LANE0 then
+        return BinWire.decodeLane0Event(chunk)
+      elseif BinWire.TAG_LANE1 and btag == BinWire.TAG_LANE1 then
+        self.peerSnapDec = self.peerSnapDec or BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K)
+        return BinWire.decodeDelta(self.peerSnapDec, chunk)
+      end
+      return nil
+    end
+    return Codec.decode(chunk)
+  end
 
   local function consumeIncoming()
     while not self.closed and not self.closing do
@@ -396,28 +699,15 @@ function Stream:drain()
         end
         self.readingBody = true
       else
-        local msg
-        if BinWire.isBinFrame(chunk) then
-          local btag = chunk:byte(1)
-          if btag == BinWire.TAG_IN then
-            msg = BinWire.decodeInput(chunk)
-          elseif btag == BinWire.TAG_SNAP then
-            self.binDec = self.binDec or BinWire.newDecoder()
-            msg = BinWire.decodeSnap(self.binDec, chunk)
-          elseif btag == BinWire.TAG_EV then
-            self.binDec = self.binDec or BinWire.newDecoder()
-            msg = BinWire.decodeEv2(self.binDec, chunk)
-          end
-        else
-          msg = Codec.decode(chunk)
-        end
+        local msg = decodePayload(chunk)
         if type(msg) ~= "table" or type(msg.t) ~= "string" then
           self:close("invalid encoded message")
           return false
         end
-        items[#items + 1] = { kind = msg.t, msg = msg }
+        itemCount = itemCount + 1
+        items[itemCount] = { kind = msg.t, msg = msg }
         self.readingBody, self.needed = false, 4
-        if stopAt and #items % 16 == 0 and clock() >= stopAt then
+        if stopAt and itemCount % 16 == 0 and clock() >= stopAt then
           return false
         end
       end
@@ -425,15 +715,17 @@ function Stream:drain()
     return false
   end
 
-  -- First consume any buffered bytes left over from a previous budget stop.
   if #self.incoming >= self.needed then
     if not consumeIncoming() then return items end
   end
 
   while not self.closed and not self.closing and budget > 0 do
     local msgs = recvFn(self.conn, SteamTransport.MAX_RECV_BATCH)
-    if type(msgs) ~= "table" or #msgs == 0 then break end
-    for _, payload in ipairs(msgs) do
+    if type(msgs) ~= "table" or msgs[1] == nil then break end
+    for i = 1, SteamTransport.MAX_RECV_BATCH do
+      local entry = msgs[i]
+      if entry == nil then break end
+      local payload = type(entry) == "table" and entry.payload or entry
       if type(payload) == "string" and #payload > 0 then
         self.incoming = self.incoming .. payload
         self.readBytes = self.readBytes + #payload
@@ -470,7 +762,9 @@ function Listener:pump()
         stream.virtualPort = self.virtualPort
         stream.relayPop = ev.relayPop
         self.streamsByConn[conn] = stream
-        self.acceptedQueue[#self.acceptedQueue + 1] = stream
+        local t = self.acceptedTail + 1
+        self.acceptedTail = t
+        self.acceptedQueue[t] = stream
       else
         if type(self.api.close_connection) == "function" then
           pcall(self.api.close_connection, conn, 0, "accept failed", false)
@@ -500,10 +794,17 @@ end
 function Listener:accept()
   if self.closed then return nil, "closed" end
   self:pump()
-  if #self.acceptedQueue == 0 then
+  if self.acceptedHead > self.acceptedTail then
     return nil, "timeout"
   end
-  local stream = table.remove(self.acceptedQueue, 1)
+  local stream = self.acceptedQueue[self.acceptedHead]
+  self.acceptedQueue[self.acceptedHead] = nil
+  self.acceptedHead = self.acceptedHead + 1
+  if self.acceptedHead > self.acceptedTail then
+    self.acceptedQueue = {}
+    self.acceptedHead = 1
+    self.acceptedTail = 0
+  end
   return stream, stream.remoteSteamId64
 end
 
@@ -529,6 +830,8 @@ function Listener:close()
     self.streamsByConn[conn] = nil
   end
   self.acceptedQueue = {}
+  self.acceptedHead = 1
+  self.acceptedTail = 0
   self.handle = 0
 end
 

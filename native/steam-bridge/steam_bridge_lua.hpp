@@ -151,6 +151,25 @@ inline void bind(sol::table& ns) {
             conn, bytes.data(), static_cast<std::uint32_t>(bytes.size()));
     });
 
+    ns.set_function("h2t_steam_configure_lanes", [](std::uint32_t conn) {
+        return h2t_steam::Bridge::global().configure_default_lanes(conn);
+    });
+
+    ns.set_function("h2t_steam_send_lane", [](std::uint32_t conn, const std::string& bytes,
+                                              sol::optional<int> lane_idx, sol::optional<bool> unreliable) {
+        const int raw_lane = lane_idx.value_or(0);
+        if (raw_lane < 0 || raw_lane >= h2t_steam::abi::kD137LaneCount) {
+            return h2t_steam::abi::k_EResultInvalidParam;
+        }
+        return h2t_steam::Bridge::global().send_lane(
+            conn, bytes.data(), static_cast<std::uint32_t>(bytes.size()),
+            static_cast<std::uint16_t>(raw_lane), unreliable.value_or(false));
+    });
+
+    ns.set_function("h2t_steam_pending_reliable", [](std::uint32_t conn) {
+        return h2t_steam::Bridge::global().pending_reliable(conn);
+    });
+
     ns.set_function("h2t_steam_recv_messages", [](sol::this_state script, std::uint32_t conn, sol::optional<int> max_count) {
         sol::state_view lua(script);
         auto out = lua.create_table();
@@ -179,7 +198,9 @@ inline void bind(sol::table& ns) {
         out["relayPop"] = info.relay_pop;
         out["remotePop"] = info.remote_pop;
         out["usingRelay"] = info.using_relay;
+        out["pendingUnreliable"] = info.pending_unreliable;
         out["pendingReliable"] = info.pending_reliable;
+        out["cbPendingReliable"] = info.pending_reliable;
         out["sentUnackedReliable"] = info.sent_unacked_reliable;
         out["endReason"] = info.end_reason;
         out["endDebug"] = info.end_debug;

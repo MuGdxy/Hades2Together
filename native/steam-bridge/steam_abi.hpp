@@ -65,13 +65,27 @@ enum ELobbyType : std::int32_t {
 // EChatRoomEnterResponse (LobbyEnter_t::m_EChatRoomEnterResponse).
 inline constexpr std::uint32_t k_EChatRoomEnterResponseSuccess = 1;
 
-// Send flags (ISteamNetworkingSockets::SendMessageToConnection).
+// Send flags (ISteamNetworkingSockets::SendMessageToConnection / SendMessages).
 inline constexpr std::int32_t k_nSteamNetworkingSend_Unreliable = 0;
 inline constexpr std::int32_t k_nSteamNetworkingSend_NoNagle = 1;
 inline constexpr std::int32_t k_nSteamNetworkingSend_NoDelay = 4;
+inline constexpr std::int32_t k_nSteamNetworkingSend_UnreliableNoDelay =
+    k_nSteamNetworkingSend_Unreliable | k_nSteamNetworkingSend_NoDelay | k_nSteamNetworkingSend_NoNagle;
 inline constexpr std::int32_t k_nSteamNetworkingSend_Reliable = 8;
 inline constexpr std::int32_t k_nSteamNetworkingSend_ReliableNoNagle =
     k_nSteamNetworkingSend_Reliable | k_nSteamNetworkingSend_NoNagle;
+
+// D137 §3.4 canonical 3-Lane schedule:
+//   Lane 0: Reliable-Ordered control/combat events (prio = 0, weight = 1)
+//   Lane 1: Unreliable-NoDelay-Latest snapshots    (prio = 1, weight = 4)
+//   Lane 2: Reliable Bulk Paced hubStream/chunks   (prio = 1, weight = 1)
+inline constexpr int kD137LaneCount = 3;
+inline constexpr std::uint16_t kD137LaneEvent = 0;
+inline constexpr std::uint16_t kD137LaneSnapshot = 1;
+inline constexpr std::uint16_t kD137LaneBulk = 2;
+inline constexpr int kD137LanePriorities[kD137LaneCount] = { 0, 1, 1 };
+inline constexpr std::uint16_t kD137LaneWeights[kD137LaneCount] = { 1, 4, 1 };
+inline constexpr std::int32_t kD137SteamBulkPendingLimit = 16384;
 
 // ESteamNetworkingConnectionState.
 enum ESteamNetworkingConnectionState : std::int32_t {
@@ -269,6 +283,9 @@ static_assert(offsetof(SteamNetworkingMessage_t, m_conn) == 0x0C);
 static_assert(offsetof(SteamNetworkingMessage_t, m_identityPeer) == 0x10);
 static_assert(offsetof(SteamNetworkingMessage_t, m_pfnRelease) == 0xB8,
               "SteamAPI_SteamNetworkingMessage_t_Release jumps to [rcx+0xB8]");
+static_assert(offsetof(SteamNetworkingMessage_t, m_nFlags) == 0xC4);
+static_assert(offsetof(SteamNetworkingMessage_t, m_idxLane) == 0xD0);
+static_assert(sizeof(SteamNetworkingMessage_t) == 216);
 static_assert(sizeof(SteamNetConnectionInfo_t) == 696);
 static_assert(offsetof(SteamNetConnectionInfo_t, m_hListenSocket) == 0x90);
 static_assert(offsetof(SteamNetConnectionInfo_t, m_idPOPRelay) == 0xAC);
@@ -340,6 +357,10 @@ struct ApiTable {
     bool (*net_close_connection)(void* self, HSteamNetConnection hPeer, int nReason, const char* pszDebug, bool bEnableLinger) = nullptr;
     std::int32_t (*net_send_message)(void* self, HSteamNetConnection hConn, const void* pData, std::uint32_t cbData,
                                      int nSendFlags, std::int64_t* pOutMessageNumber) = nullptr;
+    void (*net_send_messages)(void* self, int nMessages, SteamNetworkingMessage_t* const* pMessages,
+                              std::int64_t* pOutMessageNumberOrResult) = nullptr;
+    std::int32_t (*net_configure_connection_lanes)(void* self, HSteamNetConnection hConn, int nNumLanes,
+                                                   const int* pLanePriorities, const std::uint16_t* pLaneWeights) = nullptr;
     std::int32_t (*net_flush_messages)(void* self, HSteamNetConnection hConn) = nullptr;
     int (*net_receive_messages)(void* self, HSteamNetConnection hConn, SteamNetworkingMessage_t** ppOutMessages, int nMaxMessages) = nullptr;
     bool (*net_get_connection_info)(void* self, HSteamNetConnection hConn, SteamNetConnectionInfo_t* pInfo) = nullptr;
@@ -347,9 +368,10 @@ struct ApiTable {
                                                  int nLanes, void* pLanes) = nullptr;
     void (*net_run_callbacks)(void* self) = nullptr;
 
-    // ISteamNetworkingUtils (SDR relay & callbacks)
+    // ISteamNetworkingUtils (SDR relay, message allocation & callbacks)
     void (*net_utils_init_relay)(void* self) = nullptr;
     ESteamNetworkingAvailability (*net_utils_get_relay_status)(void* self, SteamRelayNetworkStatus_t* pDetails) = nullptr;
+    SteamNetworkingMessage_t* (*net_utils_allocate_message)(void* self, int cbAllocateBuffer) = nullptr;
     bool (*net_utils_set_cb_conn_status)(void* self, FnSteamNetConnectionStatusChanged fn) = nullptr;
     bool (*net_utils_set_cb_relay_status)(void* self, FnSteamRelayNetworkStatusChanged fn) = nullptr;
 
@@ -474,6 +496,8 @@ inline bool resolve_loaded_steam_api(ApiTable& out) {
     load_proc(mod, "SteamAPI_ISteamNetworkingSockets_AcceptConnection", out.net_accept_connection);
     load_proc(mod, "SteamAPI_ISteamNetworkingSockets_CloseConnection", out.net_close_connection);
     load_proc(mod, "SteamAPI_ISteamNetworkingSockets_SendMessageToConnection", out.net_send_message);
+    load_proc(mod, "SteamAPI_ISteamNetworkingSockets_SendMessages", out.net_send_messages);
+    load_proc(mod, "SteamAPI_ISteamNetworkingSockets_ConfigureConnectionLanes", out.net_configure_connection_lanes);
     load_proc(mod, "SteamAPI_ISteamNetworkingSockets_FlushMessagesOnConnection", out.net_flush_messages);
     load_proc(mod, "SteamAPI_ISteamNetworkingSockets_ReceiveMessagesOnConnection", out.net_receive_messages);
     load_proc(mod, "SteamAPI_ISteamNetworkingSockets_GetConnectionInfo", out.net_get_connection_info);
@@ -482,6 +506,7 @@ inline bool resolve_loaded_steam_api(ApiTable& out) {
 
     load_proc(mod, "SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess", out.net_utils_init_relay);
     load_proc(mod, "SteamAPI_ISteamNetworkingUtils_GetRelayNetworkStatus", out.net_utils_get_relay_status);
+    load_proc(mod, "SteamAPI_ISteamNetworkingUtils_AllocateMessage", out.net_utils_allocate_message);
     load_proc(mod, "SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_SteamNetConnectionStatusChanged",
               out.net_utils_set_cb_conn_status);
     load_proc(mod, "SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_SteamRelayNetworkStatusChanged",

@@ -29,3 +29,15 @@ if(H2T_STEAM_BRIDGE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../te
         target_compile_options(native_steam_bridge_test PRIVATE /W4 /WX /utf-8 /EHsc)
     endif()
 endif()
+
+if(H2T_STEAM_BRIDGE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/steam_bridge_lanes_test.cpp")
+    add_executable(steam_bridge_lanes_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/steam_bridge_lanes_test.cpp"
+    )
+    target_include_directories(steam_bridge_lanes_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    if(MSVC)
+        target_compile_options(steam_bridge_lanes_test PRIVATE /W4 /WX /utf-8 /EHsc)
+    endif()
+endif()
