@@ -20,20 +20,30 @@ local Game = Part.methods
 local DEFAULT_WEAPON_DAMAGE = {
   WeaponDagger = 15,
   ProjectileDagger = 15,
+  ProjectileDaggerSliceLeft = 15,
+  ProjectileDaggerSliceRight = 15,
   WeaponDaggerThrow = 25,
   ProjectileDaggerThrow = 25,
   WeaponStaffSwing = 20,
   ProjectileStaffSwing = 20,
-  WeaponStaffBall = 10,
-  ProjectileStaffBall = 10,
+  ProjectileStaffSwing1 = 20,
+  WeaponStaffBall = 40,
+  ProjectileStaffBall = 40,
   WeaponAxe = 40,
   ProjectileAxe = 40,
+  ProjectileAxe3 = 40,
   WeaponAxeSpin = 25,
+  ProjectileAxeSpin = 25,
   WeaponTorch = 20,
   ProjectileTorchBall = 20,
+  WeaponTorchSpecial = 25,
+  ProjectileTorchOrbit = 25,
   WeaponLob = 40,
   ProjectileLob = 40,
-  WeaponSuit = 20,
+  WeaponSuit = 40,
+  ProjectileSuit = 40,
+  WeaponSuitRanged = 20,
+  ProjectileSuitRangedUnguided = 20,
   WeaponCast = 10,
 }
 
@@ -204,124 +214,285 @@ function Game:GetEffectiveBaseDamage(seat, weaponName, projName, sjson, staticBa
   return math.max(0, dmg)
 end
 
--- D137 W6-A (Opus Blocker M-1): Authoritative enemy attack / projectile base damage
--- lookup across live engine properties, retail Lua data tables, and SJSON definitions.
--- Returns a positive number when found, or nil so callers fall back to 10 only when
--- every authoritative source is genuinely absent.
-function Game:GetEnemyAttackBaseDamage(sourceKey, weaponName, projKey, sjson)
+-- D137 W7-A (Opus Blocker P-1 / Major P-2 / Astra Blocker #3): Resolve all direct
+-- projectiles belonging to `weaponName` across retail `rom.game.WeaponData` (including
+-- Projectile, Projectiles, SecondaryProjectile, and chained ComboWeapon) and SJSON.
+function Game:ResolveWeaponProjectiles(weaponName, sjson)
+  local list, seen = {}, {}
+  local visited = {}
+  local g = type(rom) == "table" and rom.game or nil
+
+  local function addProj(p)
+    if type(p) == "string" and p ~= "" and p ~= "null" and not seen[p] then
+      seen[p] = true
+      list[#list + 1] = p
+    end
+  end
+
+  local function visit(wName)
+    if type(wName) ~= "string" or wName == "" or visited[wName] then return end
+    visited[wName] = true
+    if type(g) == "table" and type(g.WeaponData) == "table" then
+      local wd = g.WeaponData[wName]
+      if type(wd) == "table" then
+        addProj(wd.Projectile)
+        addProj(wd.SecondaryProjectile)
+        if type(wd.Projectiles) == "table" then
+          for i = 1, #wd.Projectiles do addProj(wd.Projectiles[i]) end
+          for k, v in pairs(wd.Projectiles) do
+            if type(k) == "string" and v then addProj(k) end
+          end
+        end
+        if type(wd.AIData) == "table" then
+          addProj(wd.AIData.ProjectileName)
+        end
+        if type(wd.ComboWeapon) == "string" then
+          visit(wd.ComboWeapon)
+        end
+      end
+    end
+    if sjson then
+      if type(sjson.getWeaponProjectiles) == "function" then
+        local projs = sjson:getWeaponProjectiles(wName)
+        if type(projs) == "table" then
+          for i = 1, #projs do addProj(projs[i]) end
+        end
+      elseif type(sjson.getWeapon) == "function" then
+        local sw = sjson:getWeapon(wName)
+        if type(sw) == "table" then
+          addProj(sw.Projectile)
+          addProj(sw.SecondaryProjectile)
+          if type(sw.Projectiles) == "table" then
+            for i = 1, #sw.Projectiles do addProj(sw.Projectiles[i]) end
+          end
+          if type(sw.ComboWeapon) == "string" then
+            visit(sw.ComboWeapon)
+          end
+        end
+      end
+    end
+  end
+
+  visit(weaponName)
+  return list
+end
+
+-- D137 W6-A / W7-A (Opus Blocker M-1, Minor P-3, Astra Blocker #2):
+-- Authoritative enemy attack / projectile base damage lookup across live engine
+-- properties, retail Lua data tables, and SJSON definitions.
+--   * Distinguishes explicit numeric `0` (e.g. CorruptedShadeLVacuum Damage=0) from `nil`.
+--   * For melee/AOE (`projKey == nil`), prioritizes the authoritative enemy's own live
+--     weapon / EnemyData definition over the client-supplied `E_HURT.weaponName`, falling
+--     back to `weaponName` only when the enemy carries no authoritative weapon/damage data.
+--   * For authority-observed projectiles (`projKey ~= nil`), resolves the projectile first.
+-- Returns a non-negative number (`>= 0`) when found, or `nil` when genuinely undefined.
+local function validNonNegNumber(v)
+  local n = tonumber(v)
+  if n ~= nil and n == n and n >= 0 then
+    return n
+  end
+  return nil
+end
+
+local function listContainsString(tbl, needle)
+  if type(tbl) ~= "table" or type(needle) ~= "string" or needle == "" then return false end
+  for i = 1, #tbl do
+    if tbl[i] == needle then return true end
+  end
+  return tbl[needle] == true
+end
+
+local function addWeaponAndProjCandidates(list, seen, g, sjson, name)
+  if type(name) ~= "string" or name == "" then return end
+  local function push(s)
+    if type(s) == "string" and s ~= "" and s ~= "null" and not seen[s] then
+      seen[s] = true
+      list[#list + 1] = s
+    end
+  end
+  if type(g) == "table" and type(g.WeaponData) == "table" and type(g.WeaponData[name]) == "table" then
+    local wd = g.WeaponData[name]
+    push(wd.Projectile)
+    if type(wd.AIData) == "table" then
+      push(wd.AIData.ProjectileName)
+    end
+  end
+  if sjson and type(sjson.getWeapon) == "function" then
+    local sw = sjson:getWeapon(name)
+    if type(sw) == "table" then
+      push(sw.Projectile)
+    end
+  end
+  push(name)
+end
+
+local function lookupCandidateDamage(g, enemyId, candidates, sjson)
+  if #candidates == 0 then return nil end
+
+  -- Resolve candidate-by-candidate in strict priority order so a higher-priority
+  -- live CurrentWeapon in WeaponData beats a lower-priority EnemyData default in ProjectileData.
+  for i = 1, #candidates do
+    local name = candidates[i]
+    if type(g) == "table" then
+      if type(g.GetProjectileProperty) == "function" and type(enemyId) == "number" then
+        local okP, val = pcall(g.GetProjectileProperty, { Id = enemyId, WeaponName = name, Property = "Damage" })
+        if okP then
+          local d = validNonNegNumber(val)
+          if d ~= nil then return d end
+        end
+      end
+      if type(g.GetProjectileDataValue) == "function" then
+        local okD, val = pcall(g.GetProjectileDataValue, { Name = name, Property = "Damage" })
+        if okD then
+          local d = validNonNegNumber(val)
+          if d ~= nil then return d end
+        end
+      end
+      if type(g.ProjectileData) == "table" then
+        local pd = g.ProjectileData[name]
+        if type(pd) == "table" then
+          local d = validNonNegNumber(pd.Damage)
+          if d == nil then d = validNonNegNumber(pd.DamageAmount) end
+          if d ~= nil then return d end
+        end
+      end
+      if type(g.WeaponData) == "table" then
+        local wd = g.WeaponData[name]
+        if type(wd) == "table" then
+          local d = validNonNegNumber(wd.Damage)
+          if d == nil then d = validNonNegNumber(wd.DamageAmount) end
+          if d ~= nil then return d end
+          local linked = wd.Projectile or (type(wd.AIData) == "table" and wd.AIData.ProjectileName) or nil
+          if type(linked) == "string" and type(g.ProjectileData) == "table" and type(g.ProjectileData[linked]) == "table" then
+            local ld = validNonNegNumber(g.ProjectileData[linked].Damage)
+            if ld == nil then ld = validNonNegNumber(g.ProjectileData[linked].DamageAmount) end
+            if ld ~= nil then return ld end
+          end
+        end
+      end
+    end
+    if sjson then
+      if type(sjson.getProjectile) == "function" then
+        local pdef = sjson:getProjectile(name)
+        if type(pdef) == "table" then
+          local d = validNonNegNumber(pdef.Damage)
+          if d ~= nil then return d end
+        end
+      end
+      if type(sjson.getWeapon) == "function" then
+        local wdef = sjson:getWeapon(name)
+        if type(wdef) == "table" then
+          local d = validNonNegNumber(wdef.Damage)
+          if d ~= nil then return d end
+        end
+      end
+    end
+  end
+
+  return nil
+end
+
+function Game:GetEnemyAttackBaseDamage(sourceKey, weaponName, projKey, sjson, authWeaponHint)
   local g = type(rom) == "table" and rom.game or nil
   local enemy = findEnemyByKey(g, sourceKey)
   local enemyId = (type(enemy) == "table" and enemy.ObjectId) or resolveNumericId(sourceKey)
+  local ed = (type(g) == "table" and type(g.EnemyData) == "table"
+    and type(enemy) == "table" and type(enemy.Name) == "string")
+    and g.EnemyData[enemy.Name] or nil
 
-  local candidates, seen = {}, {}
-  local function addCandidate(name)
-    if type(name) == "string" and name ~= "" and not seen[name] then
-      seen[name] = true
-      candidates[#candidates + 1] = name
+  -- Group P: authoritative spawned projectile name (only when projKey ~= nil).
+  if projKey ~= nil then
+    local projCands, projSeen = {}, {}
+    addWeaponAndProjCandidates(projCands, projSeen, g, sjson, weaponName)
+    if type(projKey) == "string" and projKey ~= ""
+      and not projKey:match("^%d+:p%d+$") and not projKey:match("^%d+$") then
+      addWeaponAndProjCandidates(projCands, projSeen, g, sjson, projKey)
     end
+    local pDmg = lookupCandidateDamage(g, enemyId, projCands, sjson)
+    if pDmg ~= nil then return pDmg end
   end
 
-  if type(weaponName) == "string" and weaponName ~= "" then
-    if type(g) == "table" and type(g.WeaponData) == "table" and type(g.WeaponData[weaponName]) == "table" then
-      local wd = g.WeaponData[weaponName]
-      addCandidate(wd.Projectile)
-      if type(wd.AIData) == "table" then
-        addCandidate(wd.AIData.ProjectileName)
-      end
-    end
-    if sjson and type(sjson.getWeapon) == "function" then
-      local sw = sjson:getWeapon(weaponName)
-      if type(sw) == "table" then
-        addCandidate(sw.Projectile)
-      end
-    end
-    addCandidate(weaponName)
-  end
-  if type(projKey) == "string" and projKey ~= ""
-    and not projKey:match("^%d+:p%d+$") and not projKey:match("^%d+$") then
-    addCandidate(projKey)
+  -- Group A: authoritative enemy's own live weapon / DefaultAIData / WeaponOptions / EnemyData.
+  local authCands, authSeen = {}, {}
+  local hasLiveWeapon = false
+  if type(authWeaponHint) == "string" and authWeaponHint ~= "" then
+    hasLiveWeapon = true
+    addWeaponAndProjCandidates(authCands, authSeen, g, sjson, authWeaponHint)
   end
   if type(enemy) == "table" then
-    addCandidate(enemy.WeaponName)
-    addCandidate(enemy.DefaultWeapon)
-    if type(g) == "table" and type(g.EnemyData) == "table" and type(enemy.Name) == "string" then
-      local ed = g.EnemyData[enemy.Name]
-      if type(ed) == "table" and type(ed.DefaultAIData) == "table" then
-        addCandidate(ed.DefaultAIData.ProjectileName)
+    if type(enemy.CurrentWeapon) == "string" and enemy.CurrentWeapon ~= "" then
+      hasLiveWeapon = true
+      addWeaponAndProjCandidates(authCands, authSeen, g, sjson, enemy.CurrentWeapon)
+    end
+    if type(enemy.ActiveWeapon) == "string" and enemy.ActiveWeapon ~= "" then
+      hasLiveWeapon = true
+      addWeaponAndProjCandidates(authCands, authSeen, g, sjson, enemy.ActiveWeapon)
+    end
+    addWeaponAndProjCandidates(authCands, authSeen, g, sjson, enemy.WeaponName)
+    addWeaponAndProjCandidates(authCands, authSeen, g, sjson, enemy.DefaultWeapon)
+    if type(enemy.DefaultAIData) == "table" then
+      addWeaponAndProjCandidates(authCands, authSeen, g, sjson, enemy.DefaultAIData.WeaponName)
+      addWeaponAndProjCandidates(authCands, authSeen, g, sjson, enemy.DefaultAIData.ProjectileName)
+    end
+    if type(enemy.WeaponOptions) == "table" then
+      if not hasLiveWeapon and listContainsString(enemy.WeaponOptions, weaponName) then
+        addWeaponAndProjCandidates(authCands, authSeen, g, sjson, weaponName)
+      end
+      if type(enemy.WeaponOptions[1]) == "string" then
+        addWeaponAndProjCandidates(authCands, authSeen, g, sjson, enemy.WeaponOptions[1])
+      end
+    end
+  end
+  if type(ed) == "table" then
+    addWeaponAndProjCandidates(authCands, authSeen, g, sjson, ed.WeaponName)
+    addWeaponAndProjCandidates(authCands, authSeen, g, sjson, ed.DefaultWeapon)
+    if type(ed.DefaultAIData) == "table" then
+      addWeaponAndProjCandidates(authCands, authSeen, g, sjson, ed.DefaultAIData.WeaponName)
+      addWeaponAndProjCandidates(authCands, authSeen, g, sjson, ed.DefaultAIData.ProjectileName)
+    end
+    if type(ed.WeaponOptions) == "table" then
+      if not hasLiveWeapon and listContainsString(ed.WeaponOptions, weaponName) then
+        addWeaponAndProjCandidates(authCands, authSeen, g, sjson, weaponName)
+      end
+      if type(ed.WeaponOptions[1]) == "string" then
+        addWeaponAndProjCandidates(authCands, authSeen, g, sjson, ed.WeaponOptions[1])
       end
     end
   end
 
-  -- 1. Live active enemy unit + engine GetProjectileProperty / GetProjectileDataValue.
-  if type(g) == "table" then
-    if type(g.GetProjectileProperty) == "function" and type(enemyId) == "number" then
-      for i = 1, #candidates do
-        local okP, val = pcall(g.GetProjectileProperty, { Id = enemyId, WeaponName = candidates[i], Property = "Damage" })
-        if okP and type(val) == "number" and val > 0 then
-          return val
-        end
-      end
-    end
-    if type(g.GetProjectileDataValue) == "function" then
-      for i = 1, #candidates do
-        local okD, val = pcall(g.GetProjectileDataValue, { Name = candidates[i], Property = "Damage" })
-        if okD and type(val) == "number" and val > 0 then
-          return val
-        end
-      end
-    end
+  local authDmg = lookupCandidateDamage(g, enemyId, authCands, sjson)
+  if authDmg ~= nil then return authDmg end
 
-    -- 2. Retail global ProjectileData / WeaponData / EnemyData tables.
-    if type(g.ProjectileData) == "table" then
-      for i = 1, #candidates do
-        local pd = g.ProjectileData[candidates[i]]
-        if type(pd) == "table" then
-          local d = tonumber(pd.Damage) or tonumber(pd.DamageAmount)
-          if d and d > 0 then return d end
+  if type(ed) == "table" then
+    if type(ed.WeaponData) == "table" then
+      for i = 1, #authCands do
+        local ewd = ed.WeaponData[authCands[i]]
+        if type(ewd) == "table" then
+          local d = validNonNegNumber(ewd.Damage)
+          if d == nil then d = validNonNegNumber(ewd.DamageAmount) end
+          if d ~= nil then return d end
         end
       end
-    end
-    if type(g.WeaponData) == "table" and type(weaponName) == "string" then
-      local wd = g.WeaponData[weaponName]
-      if type(wd) == "table" then
-        local d = tonumber(wd.Damage) or tonumber(wd.DamageAmount)
-        if d and d > 0 then return d end
-        local linked = wd.Projectile or (type(wd.AIData) == "table" and wd.AIData.ProjectileName) or nil
-        if type(linked) == "string" and type(g.ProjectileData) == "table" and type(g.ProjectileData[linked]) == "table" then
-          local ld = tonumber(g.ProjectileData[linked].Damage) or tonumber(g.ProjectileData[linked].DamageAmount)
-          if ld and ld > 0 then return ld end
-        end
+      if not hasLiveWeapon and type(weaponName) == "string" and type(ed.WeaponData[weaponName]) == "table" then
+        local ewd = ed.WeaponData[weaponName]
+        local d = validNonNegNumber(ewd.Damage)
+        if d == nil then d = validNonNegNumber(ewd.DamageAmount) end
+        if d ~= nil then return d end
       end
     end
-    if type(g.EnemyData) == "table" and type(enemy) == "table" and type(enemy.Name) == "string" then
-      local ed = g.EnemyData[enemy.Name]
-      if type(ed) == "table" then
-        if type(ed.WeaponData) == "table" and type(weaponName) == "string" and type(ed.WeaponData[weaponName]) == "table" then
-          local wd = tonumber(ed.WeaponData[weaponName].Damage) or tonumber(ed.WeaponData[weaponName].DamageAmount)
-          if wd and wd > 0 then return wd end
-        end
-        local d = tonumber(ed.Damage) or (type(ed.DefaultAIData) == "table" and tonumber(ed.DefaultAIData.Damage))
-        if d and d > 0 then return d end
-      end
+    local d = validNonNegNumber(ed.Damage)
+    if d == nil and type(ed.DefaultAIData) == "table" then
+      d = validNonNegNumber(ed.DefaultAIData.Damage)
     end
+    if d ~= nil then return d end
   end
 
-  -- 3. Static SJSON projectile / weapon definitions.
-  if sjson then
-    if type(sjson.getProjectile) == "function" then
-      for i = 1, #candidates do
-        local pdef = sjson:getProjectile(candidates[i])
-        if type(pdef) == "table" and type(pdef.Damage) == "number" and pdef.Damage > 0 then
-          return pdef.Damage
-        end
-      end
-    end
-    if type(sjson.getWeapon) == "function" and type(weaponName) == "string" then
-      local wdef = sjson:getWeapon(weaponName)
-      if type(wdef) == "table" and type(wdef.Damage) == "number" and wdef.Damage > 0 then
-        return wdef.Damage
-      end
-    end
+  -- Group C: fallback to `weaponName` only when authoritative enemy has no specific weapon/damage data.
+  if projKey == nil and type(weaponName) == "string" and weaponName ~= "" then
+    local clientCands, clientSeen = {}, {}
+    addWeaponAndProjCandidates(clientCands, clientSeen, g, sjson, weaponName)
+    local cDmg = lookupCandidateDamage(g, enemyId, clientCands, sjson)
+    if cDmg ~= nil then return cDmg end
   end
 
   return nil
@@ -861,18 +1032,38 @@ function Game:RouteBoundary(seat, msg, adjRes)
           fireKey = type(adjRes) == "table" and adjRes.fireKey or nil,
           spawned = spawned,
         }
+        -- D137 W7-A: Record the actual spawned projectile name onto the active fire instance
+        -- so belongsToFireInstance stays 100% aligned with retail engine spawns.
+        local fireKey = type(adjRes) == "table" and adjRes.fireKey or nil
+        local spawnedProjName = nil
+        if type(spawned) == "table" then
+          spawnedProjName = spawned.ProjectileName or spawned.sourceProjectile or spawned.Name or spawned.name
+        elseif type(spawned) == "string" and spawned ~= "" then
+          spawnedProjName = spawned
+        elseif type(spawned) == "number" and type(g.GetName) == "function" then
+          local okN, nm = pcall(g.GetName, { Id = spawned })
+          if okN and type(nm) == "string" and nm ~= "" and nm ~= "Unit"
+            and (type(g.ProjectileData) == "table" and g.ProjectileData[nm] ~= nil) then
+            spawnedProjName = nm
+          end
+        end
+        if fireKey and spawnedProjName and self.adjudicate and type(self.adjudicate.recordFireProjectile) == "function" then
+          self.adjudicate:recordFireProjectile(fireKey, spawnedProjName)
+        end
         -- Register authority-spawned projectile/trap back into Adjudicate when returned.
         if self.adjudicate and type(self.adjudicate.registerProjectileOrTrap) == "function" then
           local projKey = type(spawned) == "number" and spawned
             or (type(spawned) == "table" and (spawned.projKey or spawned.ObjectId or spawned.id))
             or nil
           if projKey ~= nil then
+            local effDmg = (type(adjRes) == "table" and type(adjRes.effectiveBaseDamage) == "number")
+              and adjRes.effectiveBaseDamage or 10
             self.adjudicate:registerProjectileOrTrap({
               projKey = projKey,
               sourceKey = heroId,
               kind = (type(spawned) == "table" and spawned.kind == "trap") and "trap" or "proj",
-              weaponName = (type(adjRes) == "table" and adjRes.sourceProjectile) or msg.weaponName,
-              damage = (type(adjRes) == "table" and adjRes.effectiveBaseDamage) or 10,
+              weaponName = spawnedProjName or (type(adjRes) == "table" and adjRes.sourceProjectile) or msg.weaponName,
+              damage = effDmg,
               spawnTick = (type(adjRes) == "table" and adjRes.fireTick) or self.adjudicate.simTick,
               nonPiercing = type(spawned) == "table" and spawned.nonPiercing ~= false or true,
             })

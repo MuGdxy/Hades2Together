@@ -235,8 +235,13 @@ function Server:bindAdjudicateCallbacks(adj, force)
     end
   end
   if type(game.GetEnemyAttackBaseDamage) == "function" then
-    adj.getEnemyAttackDamage = function(sourceKey, weaponName, projKey, sjson)
-      return game:GetEnemyAttackBaseDamage(sourceKey, weaponName, projKey, sjson or adj.sjson)
+    adj.getEnemyAttackDamage = function(sourceKey, weaponName, projKey, sjson, authWeaponHint)
+      return game:GetEnemyAttackBaseDamage(sourceKey, weaponName, projKey, sjson or adj.sjson, authWeaponHint)
+    end
+  end
+  if type(game.ResolveWeaponProjectiles) == "function" then
+    adj.resolveWeaponProjectiles = function(weaponName, sjson)
+      return game:ResolveWeaponProjectiles(weaponName, sjson or adj.sjson)
     end
   end
   if type(game.ApplyAdjudicatedEnemyDamage) == "function" then
@@ -423,14 +428,30 @@ local function syncSeatToAdjudicate(server, adj, seat)
   return st, anchorRebound
 end
 
-local function detectCurrentRoomInst(server)
-  if server and server.game and type(server.game.RoomMeta) == "function" then
-    local okM, meta = pcall(server.game.RoomMeta, server.game)
-    if okM and type(meta) == "table" and type(meta.inst) == "number" and meta.inst >= 1 then
-      return meta.inst
+-- D137 W7-A (Astra Blocker #1): Resolve both the authoritative room instance ID AND
+-- whether a room transition is currently in flight (e.g. OnMap ran while
+-- DeferredObstacleInitializationFinished == false so load.id is still nil).
+local function detectCurrentRoomState(server)
+  if server and server.game then
+    if type(server.game.RoomMeta) == "function" then
+      local okM, meta = pcall(server.game.RoomMeta, server.game)
+      if okM and type(meta) == "table" then
+        if type(meta.inst) == "number" and meta.inst >= 1 then
+          return meta.inst, false
+        end
+        if meta.pendingTransition == true then
+          return nil, true
+        end
+      end
+    end
+    if type(server.game.IsRoomTransitionPending) == "function" then
+      local okP, pending = pcall(server.game.IsRoomTransitionPending, server.game)
+      if okP and pending == true then
+        return nil, true
+      end
     end
   end
-  return nil
+  return nil, false
 end
 
 -- D137 W6-A (Astra Blocker #1 & #2): Atomically transition the authority adjudicator
@@ -883,14 +904,22 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
       return reject(peer, "wrong seat", server, now)
     end
     if msg.t == "E_ROOM_READY" then
-      -- D137 W5-A/W6-A (Astra Major #8 & Blocker #1): Synchronize any pending room
+      -- D137 W5-A/W6-A/W7-A (Astra Major #8 & Blocker #1): Synchronize any pending room
       -- transition BEFORE validating seatGen & roomInst via Adjudicate so valid
       -- new-room E_ROOM_READY succeeds and stale-gen / stale-room packets never leak!
+      -- While a room load is still initializing (pendingTransition == true), hold E_ROOM_READY
+      -- in peer.pending so it is adjudicated once the new room resolves.
       local adj = server:ensureAdjudicate()
-      local curRoomId = detectCurrentRoomInst(server)
+      local curRoomId, roomTransitionPending = detectCurrentRoomState(server)
       if curRoomId ~= nil and curRoomId ~= adj.roomInst then
         server._pendingRoomRebounds = server._pendingRoomRebounds or {}
         server:applyRoomTransition(adj, curRoomId, server._pendingRoomRebounds)
+      elseif roomTransitionPending then
+        local maxRequests = resolveParam(activeCfg(server), "serverMaxRequestsPerPoll", Server.MAX_REQUESTS)
+        if #peer.pending < maxRequests then
+          peer.pending[#peer.pending + 1] = msg
+        end
+        return
       end
       syncSeatToAdjudicate(server, adj, peer.playerId)
       local okEnv, envErr = adj:validateEnvelope(msg.env)
@@ -1146,7 +1175,7 @@ function Server:step(inputTick)
   local adj = self:ensureAdjudicate()
   local pendingAnchorRebounds = self._pendingRoomRebounds or {}
   self._pendingRoomRebounds = nil
-  local preRoomId = detectCurrentRoomInst(self)
+  local preRoomId, roomTransitionPending = detectCurrentRoomState(self)
   if preRoomId ~= nil and preRoomId ~= adj.roomInst then
     self:applyRoomTransition(adj, preRoomId, pendingAnchorRebounds)
   end
@@ -1171,12 +1200,51 @@ function Server:step(inputTick)
   self.stepSeconds = self.lastStepAt and math.max(dtMin, math.min(dtMax, now - self.lastStepAt)) or dtDefault
   self.lastStepAt = now
   adj = self:ensureAdjudicate()
+  local postRoomId, postTransitionPending = detectCurrentRoomState(self)
+  if postRoomId ~= nil and postRoomId ~= adj.roomInst then
+    self:applyRoomTransition(adj, postRoomId, pendingAnchorRebounds)
+    roomTransitionPending = false
+  elseif postRoomId ~= nil then
+    roomTransitionPending = false
+  elseif postTransitionPending then
+    roomTransitionPending = true
+  end
   local sentReboundThisStep = {}
   for _, peer in ipairs(self.peers) do
     local pending = peer.pending
-    peer.pending = {}
+    if roomTransitionPending then
+      -- D137 W7-A (Astra Blocker #1): While a map transition is initializing
+      -- (pendingTransition == true, room inst unresolved), pause side-effectful
+      -- peer.pending inputs so old-room moves/attacks/interacts can NEVER execute
+      -- against the transitioning room.
+      local kept = {}
+      for _, request in ipairs(pending) do
+        if not ownsSeat(self, peer) then break end
+        if request.t == "snap_resync_req" then
+          peer.needsKeyframe = true
+          peer.binSyncedTick = nil
+          peer.ackedSnapTick = 0
+        else
+          kept[#kept + 1] = request
+        end
+      end
+      peer.pending = kept
+      pending = {}
+    else
+      peer.pending = {}
+    end
     for _, request in ipairs(pending) do
       if not ownsSeat(self, peer) then break end
+      if request.t == "E_ROOM_READY" then
+        syncSeatToAdjudicate(self, adj, peer.playerId)
+        local okEnv, envErr = adj:validateEnvelope(request.env)
+        if not okEnv then
+          handleStaleEnvelope(self, peer, adj, envErr, nil, self.tick + 1, now)
+          reject(peer, "E_ROOM_READY: " .. tostring(envErr), self, now)
+        elseif self.game and type(self.game.RoomSyncReady) == "function" then
+          MpApi.authorityCall(self.game, "roomBarrier", "ready", peer.playerId, request.env.roomInst, now)
+        end
+      else
       -- D137 W5-A/W6-A (Astra Major #8): EVERY D137 boundary carrying `env` (including E_LEAVE,
       -- E_EXIT_VOTE, E_TALK, E_BOON_CHOOSE, E_CUTSCENE, E_RUN_CLEAR_CLOSE, E_HUB_*,
       -- E_SEAT_UPLINK, E_SHOP_OP, E_SPELL_CHOOSE, E_TALENT_INVEST) MUST pass envelope validation
@@ -1243,8 +1311,13 @@ function Server:step(inputTick)
             end
           end
           local instance, why
-          if request.t == "E_BOON_CHOOSE" and request.reroll == true and self.game and type(self.game.RerollBoon) == "function" then
-            instance, why = self.game:RerollBoon(peer.playerId, offerOp)
+          if request.t == "E_BOON_CHOOSE" and request.reroll == true then
+            -- D137 W7-A (Astra Major #4): NEVER fall through into boonChoice/choose when reroll==true!
+            if self.game and type(self.game.RerollBoon) == "function" then
+              instance, why = self.game:RerollBoon(peer.playerId, offerOp)
+            else
+              instance, why = nil, "reroll_unavailable"
+            end
           else
             instance, why = MpApi.authorityCall(self.game, "boonChoice", "choose", peer.playerId, choice, offerOp)
           end
@@ -1252,7 +1325,8 @@ function Server:step(inputTick)
             if request.t == "E_BOON_CHOOSE" and type(adj.rollbackBoonChoose) == "function" then
               adj:rollbackBoonChoose(peer.playerId, request.env.seatGen, request.env.roomInst, request.opToken)
             end
-            reject(peer, "boon " .. tostring(choice) .. ": " .. tostring(why), self, now)
+            local label = (request.t == "E_BOON_CHOOSE" and request.reroll == true) and "reroll" or tostring(choice)
+            reject(peer, "boon " .. label .. ": " .. tostring(why), self, now)
           end
         end
       elseif request.t == "runClear" or request.t == "E_RUN_CLEAR_CLOSE" then
@@ -1337,6 +1411,7 @@ function Server:step(inputTick)
             end
           end
         end
+      end
       end
     end
   end
@@ -1449,8 +1524,11 @@ function Server:stepAdjudicateThreats(adj, actors, view)
     if not tomb then
       local weaponName = spec.weaponName or spec.name or spec.n or (isTrap and "RoomTrap" or "EnemyProjectile")
       local dmg = tonumber(spec.damage)
-      if (not dmg or dmg <= 0) and type(adj.resolveEnemyAttackDamage) == "function" then
+      if (dmg == nil or dmg ~= dmg or dmg < 0) and type(adj.resolveEnemyAttackDamage) == "function" then
         dmg = adj:resolveEnemyAttackDamage(numericOwner, weaponName, wireKey or projKey)
+      end
+      if type(dmg) ~= "number" or dmg ~= dmg or dmg < 0 then
+        dmg = 10
       end
       tomb = adj:registerProjectileOrTrap({
         projKey = projKey,
@@ -1461,7 +1539,7 @@ function Server:stepAdjudicateThreats(adj, actors, view)
         sourceActionSeq = spec.sourceActionSeq,
         kind = isTrap and "trap" or (spec.kind == "trap" and "trap" or "proj"),
         weaponName = weaponName,
-        damage = dmg or 10,
+        damage = dmg,
         spawnTick = spec.spawnTick or spec.t0 or self.tick,
         expireTick = spec.expireTick,
         nonPiercing = spec.nonPiercing ~= false,

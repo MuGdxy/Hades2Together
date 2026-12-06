@@ -7,6 +7,7 @@ local Util = import("hack/game_util.lua")
 local gameCall = Util.gameCall
 local stockName = Util.stockName
 local stockId = Util.stockId
+local roomInstance = Util.roomInstance
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -35,6 +36,42 @@ function Game:LoadedRoom(room)
     return nil
   end
   return load
+end
+
+-- D137 W7-A (Astra Blocker #1): Resolve the authoritative room instance ID using the
+-- exact same allocator (`Util.roomInstance`) as `hack/actors.lua` as soon as the tracked
+-- `roomLoad` becomes ready (e.g. after DeferredObstacleInitializationFinished flips true).
+function Game:ResolveRoomInstance(room)
+  local load = self:LoadedRoom(room)
+  if not load then return nil end
+  return roomInstance(self, load)
+end
+
+-- D137 W7-A (Astra Blocker #1): True when a map load / room transition is in flight
+-- and room identity has not yet resolved (e.g. DeferredObstacleInitializationFinished == false
+-- or hub hero setup still pending), so the authority pauses side-effectful inputs.
+function Game:IsRoomTransitionPending(room)
+  local game = type(rom) == "table" and rom.game or nil
+  if type(game) ~= "table" then return false end
+  if room == nil then
+    local run = type(game.CurrentRun) == "table" and game.CurrentRun or nil
+    room = (HubRoom.isMap(game, self.map) and game.CurrentHubRoom)
+      or (run and run.CurrentRoom)
+      or nil
+  end
+  if type(room) == "table" and self:LoadedRoom(room) ~= nil then
+    return false
+  end
+  if type(self.roomLoad) == "table" then
+    return true
+  end
+  if self.map ~= nil then
+    return true
+  end
+  if type(game.SessionMapState) == "table" and game.SessionMapState.DeferredObstacleInitializationFinished == false then
+    return true
+  end
+  return false
 end
 
 function Game:ActiveRoom(game)

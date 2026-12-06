@@ -101,8 +101,10 @@ function Game:OnlineSeats()
   return self.session and Session.onlineSeats(self.session) or {}
 end
 
--- D137 M-02/M-03: expose live room geometry & encounter metadata to authority/server.lua
--- without leaking game globals into pure authority modules.
+-- D137 M-02/M-03 / W7-A (Astra Blocker #1): expose live room geometry & encounter metadata
+-- to authority/server.lua without leaking game globals into pure authority modules.
+-- Allocates load.id via the shared `Util.roomInstance` allocator as soon as LoadedRoom(room)
+-- is ready, and flags `pendingTransition = true` while a map load is still initializing.
 function Game:RoomMeta(room)
   local g = type(rom) == "table" and rom.game or nil
   local run = g and type(g.CurrentRun) == "table" and g.CurrentRun or nil
@@ -110,9 +112,22 @@ function Game:RoomMeta(room)
     or (g and type(self.ActiveRoom) == "function" and self:ActiveRoom(g))
     or (run and type(run.CurrentRoom) == "table" and run.CurrentRoom)
     or nil
-  if type(room) ~= "table" then return nil end
+  if type(room) ~= "table" then
+    if type(self.IsRoomTransitionPending) == "function" and self:IsRoomTransitionPending(nil) then
+      return { name = self.map, inst = nil, pendingTransition = true }
+    end
+    return nil
+  end
   local load = type(self.LoadedRoom) == "function" and self:LoadedRoom(room) or nil
-  local inst = (type(load) == "table" and load.id) or room.H2TRoomInst or nil
+  local inst = nil
+  if type(load) == "table" then
+    inst = Util.roomInstance(self, load)
+  elseif type(room.H2TRoomInst) == "number" then
+    inst = room.H2TRoomInst
+  end
+  local pendingTransition = (inst == nil)
+    and type(self.IsRoomTransitionPending) == "function"
+    and self:IsRoomTransitionPending(room) == true
   local enc = type(room.Encounter) == "table" and room.Encounter or nil
   local challengeEnc = type(room.ChallengeEncounter) == "table" and room.ChallengeEncounter or nil
   local challengeEncName = (challengeEnc and type(challengeEnc.Name) == "string" and challengeEnc.Name)
@@ -132,6 +147,7 @@ function Game:RoomMeta(room)
   return {
     name = room.Name,
     inst = inst,
+    pendingTransition = pendingTransition or nil,
     flipped = room.Flipped == true,
     encounterName = (enc and type(enc.Name) == "string" and enc.Name) or room.Name,
     encounterSpawns = spawns,
