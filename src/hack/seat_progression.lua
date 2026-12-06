@@ -83,6 +83,57 @@ local function detachSpellScreen(g, screen)
   end
 end
 
+local function detachTalentScreen(g, screen)
+  if type(g.ActiveScreens) == "table" and g.ActiveScreens.TalentScreen == screen then
+    g.ActiveScreens.TalentScreen = nil
+  end
+  if type(g.ScreenAnchors) == "table" and g.ScreenAnchors.TalentScreen == screen then
+    g.ScreenAnchors.TalentScreen = nil
+  end
+end
+
+-- Non-yielding equivalent of retail UILogic.lua:943-955 CloseScreen (which calls
+-- waitUnmodified twice and crashes with "attempt to yield from outside a coroutine"
+-- if called synchronously from the non-yielding authority frame).
+local function destroyScreenComponentsSync(g, ids)
+  if type(g) ~= "table" then return end
+  if type(g.HideTopMenuScreenTooltips) == "function" then
+    g.HideTopMenuScreenTooltips({})
+  end
+  if type(ids) == "table" and #ids > 0 then
+    if type(g.ModifyTextBox) == "function" then
+      g.ModifyTextBox({ Ids = ids, BlockTooltip = true })
+    end
+    if type(g.Destroy) == "function" then
+      g.Destroy({ Ids = ids })
+    end
+  end
+  if type(g.ClearUseTarget) == "function" then
+    g.ClearUseTarget({})
+  end
+end
+
+-- Retail SpellScreenLogic.lua:400-402 & TalentScreenLogic.lua:589-591 exit unlock check.
+-- Retail UnlockRoomExits (RoomLogic.lua:3778-3845) calls wait(), so dispatch via g.thread
+-- when available to keep the authority frame strictly non-yielding.
+local function unlockRoomExitsIfReady(g, run, room)
+  if type(g) ~= "table" or type(room) ~= "table" or room.ExitsUnlocked == true then
+    return false
+  end
+  if type(g.CheckRoomExitsReady) ~= "function" or type(g.UnlockRoomExits) ~= "function" then
+    return false
+  end
+  if g.CheckRoomExitsReady(room) ~= true then
+    return false
+  end
+  if type(g.thread) == "function" then
+    g.thread(g.UnlockRoomExits, run, room)
+  else
+    g.UnlockRoomExits(run, room)
+  end
+  return true
+end
+
 -- Release retail SpellScreen hero/UI/input state (SpellScreenLogic.lua:35-49, 337-358).
 -- Idempotent via `screen._h2tSpellScreenReleased` so repeated close/guard paths run once.
 local function releaseSpellScreenState(g, screen)
@@ -168,11 +219,9 @@ local function closeConsumedSpellScreen(g, screen, forceDetach)
         if comps.LinkObjects ~= nil then g.Destroy({ Ids = comps.LinkObjects }) end
       end
     end
-    if type(g.CloseScreen) == "function" and type(g.GetAllIds) == "function" and type(screen.Components) == "table" then
+    if type(g.GetAllIds) == "function" and type(screen.Components) == "table" then
       local ids = g.GetAllIds(screen.Components)
-      if ids ~= nil then
-        g.CloseScreen(ids, 0.25)
-      end
+      destroyScreenComponentsSync(g, ids)
     end
     if forceDetach == true or hasCloseApi then
       detachSpellScreen(g, screen)
@@ -185,6 +234,173 @@ local function closeConsumedSpellScreen(g, screen, forceDetach)
     releaseSpellScreenState(g, screen)
     if forceDetach == true then
       detachSpellScreen(g, screen)
+    end
+  end
+end
+
+-- Release retail TalentScreen hero/UI/input state (TalentScreenLogic.lua:9-15, 535-588).
+-- Strictly non-yielding and idempotent via `screen._h2tTalentScreenReleased`.
+local function releaseTalentScreenState(g, screen)
+  if type(screen) ~= "table" then return end
+  screen._h2tTalentSessionConsumed = true
+  screen._h2tBaseConsumed = true
+  screen.AllInvested = true
+  screen.Closing = true
+  screen.KeepOpen = false
+  if screen._h2tTalentScreenReleased == true then return end
+  screen._h2tTalentScreenReleased = true
+  if type(g) ~= "table" then return end
+
+  local screenName = (type(screen.Name) == "string" and screen.Name ~= "" and screen.Name) or "TalentScreen"
+  if type(g.SetConfigOption) == "function" then
+    g.SetConfigOption({ Name = "FreeFormSelectWrapY", Value = false })
+    g.SetConfigOption({ Name = "ExclusiveInteractGroup", Value = nil })
+  end
+  if type(g.AltAspectRatioFramesHide) == "function" then
+    g.AltAspectRatioFramesHide()
+  end
+
+  local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+  if type(screen.Source) == "table" and run and run.AllSpellInvestedCache then
+    screen.Source.CanDuplicate = false
+  end
+
+  local hero = run and type(run.Hero) == "table" and run.Hero or nil
+  if hero then
+    if type(hero.UntargetableFlags) == "table" then
+      hero.UntargetableFlags[screenName] = nil
+    end
+    if type(g.SetPlayerVulnerable) == "function" then
+      g.SetPlayerVulnerable(screenName)
+    end
+    if type(hero.InvulnerableFlags) == "table" then
+      hero.InvulnerableFlags[screenName] = nil
+    end
+    if type(g.RemovePlayerImmuneToForce) == "function" then
+      g.RemovePlayerImmuneToForce(screenName)
+    end
+    if type(hero.ImmuneToForceFlags) == "table" then
+      hero.ImmuneToForceFlags[screenName] = nil
+    end
+  end
+
+  if type(g.UnfreezePlayerUnit) == "function" then
+    g.UnfreezePlayerUnit(screenName)
+  end
+  if type(g.ShowCombatUI) == "function" then
+    g.ShowCombatUI(screenName)
+  end
+  if type(g.notifyExistingWaiters) == "function" then
+    if type(g.UIData) == "table" and g.UIData.TalentMenuId ~= nil then
+      g.notifyExistingWaiters(g.UIData.TalentMenuId)
+    end
+    g.notifyExistingWaiters("ScreenInput" .. screenName)
+  end
+end
+
+local function appendIdList(dst, src)
+  if type(src) ~= "table" then return end
+  for _, id in pairs(src) do
+    if type(id) == "number" then
+      dst[#dst + 1] = id
+    end
+  end
+end
+
+local function flushQueuedTalents(g, screen)
+  if type(g) ~= "table" or type(screen) ~= "table" or type(screen.QueuedTalents) ~= "table" then
+    return
+  end
+  local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+  local hero = run and type(run.Hero) == "table" and run.Hero or nil
+  local flushedAny = false
+  for _, talentInfo in pairs(screen.QueuedTalents) do
+    if type(talentInfo) == "table" and talentInfo.Invested ~= true then
+      talentInfo.Invested = true
+      flushedAny = true
+      if type(talentInfo.Name) == "string" and talentInfo.Name ~= "" then
+        local baseTraitData = type(g.TraitData) == "table" and g.TraitData[talentInfo.Name] or nil
+        if type(baseTraitData) == "table" and baseTraitData.IsDuoBoon
+          and hero and type(hero.SlottedSpell) == "table" then
+          hero.SlottedSpell.ObtainedDuoTalent = true
+        end
+        if type(g.HeroHasTrait) == "function" and g.HeroHasTrait(talentInfo.Name)
+          and type(g.GetHeroTrait) == "function" and type(g.IncreaseTraitLevel) == "function" then
+          g.IncreaseTraitLevel(g.GetHeroTrait(talentInfo.Name))
+        elseif type(g.AddTraitToHero) == "function" then
+          g.AddTraitToHero({ TraitName = talentInfo.Name, Rarity = talentInfo.Rarity, FromLoot = true })
+        end
+      end
+    end
+  end
+  screen.QueuedTalents = {}
+  if flushedAny and type(g.UpdateTalentPointInvestedCache) == "function" then
+    g.UpdateTalentPointInvestedCache()
+  end
+end
+
+local function closeConsumedTalentScreen(g, screen, forceDetach)
+  if type(screen) ~= "table" then return end
+  screen._h2tTalentSessionConsumed = true
+  screen._h2tBaseConsumed = true
+  screen.AllInvested = true
+  screen.Closing = true
+  screen.KeepOpen = false
+  if type(g) ~= "table" then return end
+  flushQueuedTalents(g, screen)
+  local hasCloseApi = type(g.OnScreenCloseStarted) == "function"
+    or type(g.CloseScreen) == "function"
+    or type(g.OnScreenCloseFinished) == "function"
+  if screen._h2tTalentScreenClosed ~= true then
+    screen._h2tTalentScreenClosed = true
+    if type(g.SetConfigOption) == "function" then
+      g.SetConfigOption({ Name = "FreeFormSelectWrapY", Value = false })
+      g.SetConfigOption({ Name = "ExclusiveInteractGroup", Value = nil })
+    end
+    if type(g.OnScreenCloseStarted) == "function" then
+      g.OnScreenCloseStarted(screen)
+    end
+    if type(g.Destroy) == "function" and type(screen.Source) == "table"
+      and screen.Source.DestroySourceOnClose and screen.Source.ObjectId ~= nil then
+      g.Destroy({ Id = screen.Source.ObjectId })
+    end
+    local comps = type(screen.Components) == "table" and screen.Components or nil
+    if comps then
+      local ids = {}
+      if type(g.GetAllIds) == "function" then
+        appendIdList(ids, g.GetAllIds(comps))
+      end
+      appendIdList(ids, comps.TalentIds)
+      appendIdList(ids, comps.TalentFrameIds)
+      appendIdList(ids, comps.LinkObjects)
+      local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+      local talents = run and type(run.Hero) == "table" and type(run.Hero.SlottedSpell) == "table"
+        and type(run.Hero.SlottedSpell.Talents) == "table" and run.Hero.SlottedSpell.Talents or nil
+      if talents then
+        for i, column in ipairs(talents) do
+          if type(column) == "table" then
+            for s in pairs(column) do
+              local talentObj = comps["TalentObject" .. i .. "_" .. s]
+              if type(talentObj) == "table" and type(talentObj.BadgeId) == "number" then
+                ids[#ids + 1] = talentObj.BadgeId
+              end
+            end
+          end
+        end
+      end
+      destroyScreenComponentsSync(g, ids)
+    end
+    if forceDetach == true or hasCloseApi then
+      detachTalentScreen(g, screen)
+    end
+    if type(g.OnScreenCloseFinished) == "function" then
+      g.OnScreenCloseFinished(screen)
+    end
+    releaseTalentScreenState(g, screen)
+  else
+    releaseTalentScreenState(g, screen)
+    if forceDetach == true then
+      detachTalentScreen(g, screen)
     end
   end
 end
@@ -273,6 +489,12 @@ function Game:SeatUseHandleScreenInput(nextFn, screen, ...)
       detachSpellScreen(g, screen)
       return
     elseif screen.Name == "TalentScreen" then
+      if screen._h2tTalentSessionConsumed == true or screen.Closing == true then
+        screen.KeepOpen = false
+        releaseTalentScreenState(g, screen)
+        detachTalentScreen(g, screen)
+        return
+      end
       bindInFlightTalentScreen(self, g, screen)
     end
   end
@@ -350,17 +572,33 @@ function Game:SeatUseOpenTalentScreen(nextFn, args, spellItem, ...)
     openedSession.openedInCall = false
   end
   if not okCall then
+    local liveScreen = (type(openedSession) == "table" and openedSession.sourceIsScreen == true and openedSession.source)
+      or (type(g) == "table" and type(g.ActiveScreens) == "table" and g.ActiveScreens.TalentScreen)
+      or nil
+    if type(liveScreen) == "table" and liveScreen._h2tTalentSessionConsumed == true then
+      liveScreen.KeepOpen = false
+      releaseTalentScreenState(g, liveScreen)
+      detachTalentScreen(g, liveScreen)
+    end
     if seat and type(openedSession) == "table" then
       self:CloseTalentOffer(seat)
     end
     error(r1, 0)
   end
   if seat and not isReadOnly and type(openedSession) == "table" then
+    local trackedScreen = (openedSession.sourceIsScreen == true and type(openedSession.source) == "table")
+      and openedSession.source or nil
+    if trackedScreen and trackedScreen._h2tTalentSessionConsumed == true then
+      trackedScreen.KeepOpen = false
+      releaseTalentScreenState(g, trackedScreen)
+      detachTalentScreen(g, trackedScreen)
+    end
     local liveScreen = (type(g) == "table" and type(g.ActiveScreens) == "table"
       and type(g.ActiveScreens.TalentScreen) == "table") and g.ActiveScreens.TalentScreen or nil
     local stillCurrent = self.seatTalentSessions and self.seatTalentSessions[seat] == openedSession
     if stillCurrent and not openedSession.closed and liveScreen
-      and liveScreen.ReadOnly ~= true and liveScreen.Closing ~= true then
+      and liveScreen.ReadOnly ~= true and liveScreen.Closing ~= true
+      and liveScreen._h2tTalentSessionConsumed ~= true then
       openedSession.source = liveScreen
       openedSession.sourceIsScreen = true
       if liveScreen.perSeat ~= true then
@@ -372,6 +610,76 @@ function Game:SeatUseOpenTalentScreen(nextFn, args, spellItem, ...)
       openedSession.baseAvailable = false
       openedSession.consumed = true
       openedSession.closed = true
+    end
+  end
+  return r1, r2, r3
+end
+
+local function markLocalTalentBaseSpent(self, g, screen)
+  if type(screen) ~= "table" or screen.ReadOnly == true or screen.AllInvested == true then return end
+  local run = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or nil
+  local pts = run and tonumber(run.NumTalentPoints) or 0
+  if pts > 0 then return end
+  local seat = screen._h2tTalentSessionSeat or screen.seat or screen.Seat or currentSeatForScreenHook(self, g)
+  if screen.perSeat == true then
+    if type(seat) == "number" then
+      screen._h2tBaseConsumedBy = screen._h2tBaseConsumedBy or {}
+      screen._h2tBaseConsumedBy[seat] = true
+    end
+  else
+    screen._h2tBaseConsumed = true
+  end
+  if type(seat) == "number" and type(self.seatTalentSessions) == "table" then
+    local sess = self.seatTalentSessions[seat]
+    if type(sess) == "table" and (sess.source == nil or sess.source == screen or sess.openedInCall == true) then
+      sess.baseAvailable = false
+      sess.consumed = true
+    end
+  end
+end
+
+function Game:SeatUseOnTalentPressed(nextFn, screen, button, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  if type(screen) == "table" and (screen._h2tTalentSessionConsumed == true or screen.Closing == true) then
+    closeConsumedTalentScreen(g, screen, true)
+    self:CloseTalentOffer(nil, screen)
+    return
+  end
+  if type(screen) == "table" and screen.ReadOnly ~= true and screen.AllInvested ~= true
+    and type(button) == "table" and button.Valid == true then
+    local run = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or nil
+    local talents = run and type(run.Hero) == "table" and type(run.Hero.SlottedSpell) == "table"
+      and type(run.Hero.SlottedSpell.Talents) == "table" and run.Hero.SlottedSpell.Talents or nil
+    local col = type(talents) == "table" and talents[button.TalentColumn] or nil
+    local selected = type(col) == "table" and col[button.TalentRow] or nil
+    if type(selected) == "table" and not selected.Invested and not selected.QueuedInvested then
+      markLocalTalentBaseSpent(self, g, screen)
+    end
+  end
+  return nextFn(screen, button, ...)
+end
+
+function Game:SeatUseTryCloseTalentTree(nextFn, screen, button, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  if type(screen) == "table" and (screen._h2tTalentSessionConsumed == true or screen.Closing == true) then
+    closeConsumedTalentScreen(g, screen, true)
+    self:CloseTalentOffer(nil, screen)
+    return
+  end
+  if type(screen) == "table" and screen.ReadOnly ~= true and screen.AllInvested ~= true
+    and screen.SelectedTalent ~= nil then
+    markLocalTalentBaseSpent(self, g, screen)
+  end
+  local r1, r2, r3 = nextFn(screen, button, ...)
+  if type(screen) == "table" then
+    local stillActive = type(g) == "table" and type(g.ActiveScreens) == "table"
+      and g.ActiveScreens.TalentScreen == screen
+    if screen.Closing == true or screen.KeepOpen == false or not stillActive then
+      screen._h2tTalentSessionConsumed = true
+      screen._h2tTalentScreenReleased = true
+      screen.Closing = true
+      screen.KeepOpen = false
+      self:CloseTalentOffer(nil, screen)
     end
   end
   return r1, r2, r3
@@ -397,6 +705,8 @@ function Game:SeatProgressionHooks()
     { "CreateSpellButtons", function(nextFn, ...) return self:SeatUseCreateSpellButtons(nextFn, ...) end },
     { "AcceptAndCloseSpellScreen", function(nextFn, ...) return self:SeatUseAcceptAndCloseSpellScreen(nextFn, ...) end },
     { "OpenTalentScreen", function(nextFn, ...) return self:SeatUseOpenTalentScreen(nextFn, ...) end },
+    { "OnTalentPressed", function(nextFn, ...) return self:SeatUseOnTalentPressed(nextFn, ...) end },
+    { "TryCloseTalentTree", function(nextFn, ...) return self:SeatUseTryCloseTalentTree(nextFn, ...) end },
     { "OnScreenCloseStarted", function(nextFn, ...) return self:SeatUseOnScreenClose(nextFn, ...) end },
     { "OnScreenCloseFinished", function(nextFn, ...) return self:SeatUseOnScreenClose(nextFn, ...) end },
   }
@@ -608,6 +918,7 @@ function Game:HandleSpellChoose(seat, msg)
     if self.seatSpellOffers then
       self.seatSpellOffers[seat] = nil
     end
+    unlockRoomExitsIfReady(g, run, room)
     return "spell:" .. tostring(spellName)
   end
 
@@ -829,7 +1140,7 @@ function Game:HandleTalentInvest(seat, msg)
     if type(node) ~= "table" then
       return nil, "invalid_talent_node"
     end
-    if node.Invested == true then
+    if node.Invested == true or node.QueuedInvested == true then
       return nil, "talent_already_invested"
     end
 
@@ -839,7 +1150,7 @@ function Game:HandleTalentInvest(seat, msg)
       hasPrereqs = false
       for _, preIdx in pairs(node.LinkFrom) do
         local preNode = type(talents[col - 1]) == "table" and talents[col - 1][preIdx] or nil
-        if type(preNode) == "table" and preNode.Invested == true then
+        if type(preNode) == "table" and (preNode.Invested == true or preNode.QueuedInvested == true) then
           hasPrereqs = true
           break
         end
@@ -848,7 +1159,7 @@ function Game:HandleTalentInvest(seat, msg)
     if not hasPrereqs and type(node.LinkTo) == "table" and node.Bidirectional then
       for _, nextIdx in pairs(node.LinkTo) do
         local nextNode = type(talents[col + 1]) == "table" and talents[col + 1][nextIdx] or nil
-        if type(nextNode) == "table" and nextNode.Invested == true then
+        if type(nextNode) == "table" and (nextNode.Invested == true or nextNode.QueuedInvested == true) then
           hasPrereqs = true
           break
         end
@@ -929,6 +1240,25 @@ function Game:HandleTalentInvest(seat, msg)
     end
     if type(g.UpdateTalentPointInvestedCache) == "function" then
       g.UpdateTalentPointInvestedCache()
+    end
+    if not payGold and useBaseChoice and type(session) == "table" then
+      local remainingPts = (run and tonumber(run.NumTalentPoints)) or tonumber(hero.NumTalentPoints) or 0
+      if remainingPts <= 0 then
+        local targetScreen = (session.sourceIsScreen == true and type(session.source) == "table" and session.source)
+          or (activeScreen ~= nil and activeScreen == session.source and activeScreen)
+          or nil
+        if type(targetScreen) == "table" and targetScreen.perSeat ~= true then
+          session.closed = true
+          session.openedInCall = false
+          if self.seatTalentSessions and self.seatTalentSessions[seat] == session then
+            self.seatTalentSessions[seat] = nil
+          end
+          closeConsumedTalentScreen(g, targetScreen, true)
+          if targetScreen.ReadOnly ~= true then
+            unlockRoomExitsIfReady(g, run, room)
+          end
+        end
+      end
     end
     return ("talent:%s@%d_%d"):format(tostring(node.Name or "node"), col, row)
   end
