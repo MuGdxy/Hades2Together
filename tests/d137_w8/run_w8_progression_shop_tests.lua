@@ -2296,5 +2296,381 @@ runTest("8. Astra R9 #1/#2/#3: final-node extra-point closes TalentScreen & unlo
   fx.g.GetHeroTrait = savedGetHero
 end)
 
+-- ============================================================================
+-- Test 9: Astra R10 Closure — Path of Stars payGold Guards & Final-Node Close,
+--         Overlapping Seat Pickup Coroutine Ownership, & Live Button Refresh
+-- ============================================================================
+runTest("9. Astra R10 #1/#2/#3: payGold respects pickup-wait/ReadOnly/seat guards & closes final-node TalentScreen; overlapping pickups bind exact coroutine seat; incomplete-tree pick refreshes live UpdateTalentButtons", function()
+  local fx = makeEnv()
+  local Session = fx.env.import("protocol/session.lua")
+  local Game = fx.env.import("hack/game.lua")
+  local Server = fx.env.import("authority/server.lua")
+  local SeatContext = fx.env.import("hack/seat_context.lua")
+  local Messages = fx.env.import("protocol/messages.lua")
+  local NetBudget = fx.env.import("protocol/net_budget.lua")
+  local SteamTransport = fx.env.import("net/steam_transport.lua")
+  local BinWire = fx.env.import("protocol/bin_wire.lua")
+
+  fx.g.TraitData = {
+    SpellTimeSlowTrait = { Name = "SpellTimeSlowTrait", Icon = "IconTimeSlow" },
+    TalentNode1 = { Name = "TalentNode1" },
+    TalentNode2 = { Name = "TalentNode2" },
+    TalentNode3 = { Name = "TalentNode3" },
+  }
+  fx.g.UIData = { SpellMenuId = "SpellMenu", TalentMenuId = "TalentMenu" }
+  fx.g.ScreenData = {
+    TalentScreen = {
+      Name = "TalentScreen",
+      BlockExitsReady = true,
+      DefaultTalentScale = 1,
+      Components = {},
+      ComponentData = {},
+    },
+  }
+  for _, name in ipairs({
+    "TitleText", "SpellIcon", "SpellFrame", "SpellText", "SpellDescription",
+    "CloseButton", "TalentPointText", "TalentPin", "TalentHover", "BackgroundImage",
+  }) do
+    fx.g.ScreenData.TalentScreen.Components[name] = { Id = (name == "TalentPointText") and 107 or 1 }
+  end
+  fx.g.CurrentRun.Hero.ImmuneToForceFlags = {}
+  fx.g.CurrentRun.Hero.HeroTraitValuesCache = {}
+  fx.g.CurrentRun.CurrentRoom.ActiveEncounters = {}
+  fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+  fx.g.GlobalVoiceLines = {}
+  fx.g.ScreenAnchors = {}
+
+  local empty = function() end
+  local lastPointText = nil
+  for _, fnName in ipairs({
+    "SetInvulnerable", "SetVulnerable", "SetThingProperty", "InvalidateCheckpoint",
+    "HideCombatUI", "RecordConsumableItem", "SetAlpha", "AltAspectRatioFramesShow",
+    "AltAspectRatioFramesHide", "SetConfigOption", "HideTopMenuScreenTooltips",
+    "ClearUseTarget", "SetAnimation", "UnfreezePlayerUnit", "ShowCombatUI",
+    "UpdateTalentContextualAction", "TalentScreenCloseFinishedPresentation",
+    "DebugPrint", "Shake", "StopSound", "SetThreadWait", "AdjustFullscreenBloom",
+    "AdjustColorGrading", "DrawScreenRelative", "ShakeScreen", "AddTimerBlock",
+    "RemoveTimerBlock", "RemoveScreenEdgeIndicator", "LoadVoiceBanks",
+    "GetNarrativeDataValue", "GetRandomEligibleTextLines", "UseableOn", "UseableOff",
+    "CreateAnimation", "AddInputBlock", "RemoveInputBlock", "CreateTextBox",
+    "CreateTextBoxWithFormat", "SetInteractProperty", "AttachLua", "TeleportCursor",
+    "HighlightTalentButton", "SetColor", "InvalidTalentActionPresentation", "Damage",
+  }) do
+    fx.g[fnName] = empty
+  end
+  fx.g.ModifyTextBox = function(args)
+    if type(args) == "table" and args.Id == 107 then
+      lastPointText = args.Text
+    end
+  end
+  fx.g.CreateScreenFromData = function(sc)
+    sc.Components = sc.Components or {}
+    local idx = 100
+    for k, v in pairs(fx.g.ScreenData.TalentScreen.Components) do
+      idx = idx + 1
+      local id = (k == "TalentPointText") and 107 or v.Id
+      sc.Components[k] = sc.Components[k] or { Id = id }
+    end
+  end
+  fx.g.CreateTalentTreeIcons = function(s)
+    local talents = fx.g.CurrentRun.Hero.SlottedSpell.Talents
+    for col, column in ipairs(talents) do
+      for row, node in pairs(column) do
+        s.Components["TalentObject" .. col .. "_" .. row] = {
+          Id = 10 * col + row,
+          Data = node,
+          TalentRow = row,
+          TalentColumn = col,
+          LinkObjects = {},
+        }
+      end
+    end
+  end
+  fx.g.CreateScreenComponent = function() return { Id = 88 } end
+  fx.g.GetAllIds = function() return { 901, 902 } end
+  fx.g.GetTraitFrame = function() return "Frame" end
+  fx.g.SpawnObstacle = function() return 55 end
+  fx.g.CreateScreenObstacle = function() return 44 end
+  fx.g.HasRoomRequiredObject = function() return false end
+  fx.g.ConcatTableValues = function(dst, src)
+    if type(src) == "table" then
+      for _, v in ipairs(src) do dst[#dst + 1] = v end
+    end
+  end
+  fx.g.UnlockRoomExits = function(_, room) room.ExitsUnlocked = true end
+  fx.g.OnScreenOpened = function(sc) fx.g.ActiveScreens[sc.Name] = sc end
+  fx.g.OnScreenCloseStarted = function(sc)
+    if type(sc) == "table" then sc.Closing = true; sc.KeepOpen = false end
+  end
+  fx.g.OnScreenCloseFinished = function(sc)
+    if type(sc) == "table" and sc.Name then fx.g.ActiveScreens[sc.Name] = nil end
+  end
+  fx.g.HandleScreenInput = function() coroutine.yield("input_loop") end
+  fx.g.wait = function() coroutine.yield("wait") end
+  fx.g.HeroHasTrait = function() return false end
+  fx.g.GetHeroTrait = function(name) return { Name = name, Icon = "Icon" } end
+  fx.g.CreateTalentTree = function()
+    return {
+      [1] = {
+        [1] = { Name = "TalentNode1", Rarity = "Common" },
+        [2] = { Name = "TalentNode2", Rarity = "Common" },
+      },
+      [2] = {
+        [1] = { Name = "TalentNode3", Rarity = "Rare", LinkFrom = { 1 } },
+      },
+    }
+  end
+  fx.g.CurrentRun.Hero.SlottedSpell = {
+    Name = "SpellTimeSlow",
+    TraitName = "SpellTimeSlowTrait",
+    Talents = fx.g.CreateTalentTree(),
+  }
+
+  local retailEnv = setmetatable(fx.g, { __index = _G })
+  loadRetailFunction("Main.lua", "waitUnmodified", retailEnv)
+  loadRetailFunction("Main.lua", "resume", retailEnv)
+  loadRetailFunction("UILogic.lua", "CloseScreen", retailEnv)
+  loadRetailFunction("RoomLogic.lua", "CheckRoomExitsReady", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "SetPlayerInvulnerable", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "SetPlayerVulnerable", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "AddPlayerImmuneToForce", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "RemovePlayerImmuneToForce", retailEnv)
+  loadRetailFunction("SpellLogic.lua", "UpdateTalentPointInvestedCache", retailEnv)
+  loadRetailFunction("EventPresentation.lua", "LootPickupPresentation", retailEnv)
+  loadRetailFunction("RoomPresentation.lua", "BoonInteractPresentation", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "OpenTalentScreen", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "UpdateTalentButtons", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "UpdateAdditionalTalentPointButton", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "RecreateTalentTree", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "LeaveTalentTree", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "TryCloseTalentTree", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "OnTalentPressed", retailEnv)
+
+  local session = Session.new("serve", 4)
+  local game = Game.new(session)
+  game.map = "F_Combat01"
+  game.roomLoad = {
+    room = fx.g.CurrentRun.CurrentRoom, name = "F_Combat01", generation = 1,
+    mapState = fx.g.SessionMapState, run = fx.g.CurrentRun, encounters = {}, encounterSerial = 0, id = 1,
+  }
+  game:InstallHooks()
+  assert(SeatContext.install(game:SeatContext(), fx.g))
+
+  local now = 10.0
+  local clock = function() return now end
+  local pipe = makeSteamPipe()
+  local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
+  local _, c1 = pipe.connectClient("76561198000990001", SteamTransport, clock)
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  local _, c2 = pipe.connectClient("76561198000990002", SteamTransport, clock)
+  c2:send(Messages.hello("Bob", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  server:step(); c1:drain(); c2:drain()
+
+  local hero2 = deepCopy(fx.g.CurrentRun.Hero)
+  hero2.ObjectId = 1000002
+  hero2.Name = "_GuestHero2"
+  hero2.HeroTraitValuesCache = {}
+  fx.registerGuestHero(game, 2, hero2, 110, 200)
+  game:RefreshSeatContext()
+
+  local env1 = Messages.env(1, 1, 1, 0, server.tick, now)
+  local env2 = Messages.env(2, 1, 1, 0, server.tick, now)
+
+  local function stepCo(co)
+    return SeatContext.onResume(game:SeatContext(), fx.g, function(th) return coroutine.resume(th) end, false, co, {}, nil)
+  end
+  local function advanceCoToInputLoop(co)
+    for _ = 1, 20 do
+      local okStep, tag = stepCo(co)
+      assert(okStep, tostring(tag))
+      if tag == "input_loop" then return true end
+      if coroutine.status(co) == "dead" then return false end
+    end
+    error("OpenTalentScreen did not reach HandleScreenInput")
+  end
+
+  -- 9a. Astra R10 Blocker #1: payGold MUST respect pre-screen pickup wait AND cross-seat ownership,
+  --     AND close TalentScreen + unlock room exits when buying the final remaining node!
+  fx.g.CurrentRun.Hero.SlottedSpell.Talents = fx.g.CreateTalentTree()
+  fx.g.CurrentRun.NumTalentPoints = 0
+  fx.g.CurrentRun.InvestedTalentPoints = 0
+  fx.g.GameState.Resources.Money = 100
+  local waitCo = coroutine.create(function()
+    fx.g.OpenTalentScreen({}, { Name = "MinorTalentDrop", ObjectId = 55, AddTalentPoints = 1 })
+  end)
+  assert(stepCo(waitCo))
+  eq(fx.g.ActiveScreens.TalentScreen, nil, "ActiveScreens.TalentScreen nil during pickup wait")
+  c1:drain()
+  c1:send(Messages.eTalentInvest(env1, { opToken = 1101, col = 1, row = 1, payGold = true }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  ok(hasErrorReason(c1:drain(), "talent_screen_not_ready"), "payGold during pickup wait rejected with talent_screen_not_ready")
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[1][1].Invested, nil, "payGold during pickup wait did NOT invest node")
+  eq(fx.g.GameState.Resources.Money, 100, "payGold during pickup wait spent 0 Money")
+
+  -- Finish pickup wait so Seat 1's TalentScreen opens; Seat 2 MUST NOT payGold against Seat 1's screen!
+  assert(advanceCoToInputLoop(waitCo), "waitCo reached HandleScreenInput")
+  local seat1OpenScreen = assert(fx.g.ActiveScreens.TalentScreen)
+  eq(seat1OpenScreen._h2tTalentSessionSeat, 1, "seat1OpenScreen owned by Seat 1")
+  c2:drain()
+  c2:send(Messages.eTalentInvest(env2, { opToken = 1102, col = 1, row = 1, payGold = true }), { lane = NetBudget.LANE_EVENT }); c2:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  ok(hasErrorReason(c2:drain(), "no_talent_points"), "Seat 2 payGold rejected against Seat 1 TalentScreen")
+  eq(hero2.SlottedSpell.Talents[1][1].Invested, nil, "Seat 2 did NOT invest via payGold on Seat 1 screen")
+  eq(fx.g.GameState.Resources.Money, 100, "Seat 2 rejected payGold spent 0 Money")
+  eq(fx.g.ActiveScreens.TalentScreen, seat1OpenScreen, "Seat 1 TalentScreen remained open")
+  -- Close Seat 1's open screen before final-node loop
+  fx.g.OnScreenCloseStarted(seat1OpenScreen)
+  fx.g.OnScreenCloseFinished(seat1OpenScreen)
+  assert(stepCo(waitCo))
+  eq(coroutine.status(waitCo), "dead", "waitCo exited cleanly")
+
+  -- Final-node payGold for startPts in { 0, 1, 3 } MUST close TalentScreen, set AllInvested=true & unlock exits!
+  for idx, startPts in ipairs({ 0, 1, 3 }) do
+    fx.g.CurrentRun.Hero.SlottedSpell.Talents = fx.g.CreateTalentTree()
+    local tree = fx.g.CurrentRun.Hero.SlottedSpell.Talents
+    tree[1][2].Invested = true
+    tree[2][1].Invested = true
+    fx.g.CurrentRun.NumTalentPoints = startPts
+    fx.g.CurrentRun.InvestedTalentPoints = 0
+    fx.g.CurrentRun.AllSpellInvestedCache = false
+    fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+    fx.g.GameState.Resources.Money = 100
+
+    local goldCo = coroutine.create(function()
+      fx.g.OpenTalentScreen({ ReadOnly = false }, { Name = "MinorTalentDrop", ObjectId = 55, AddTalentPoints = 1 })
+    end)
+    assert(advanceCoToInputLoop(goldCo), "goldCo reached HandleScreenInput")
+    local liveT = assert(fx.g.ActiveScreens.TalentScreen)
+    eq(liveT.AllInvested, false, "liveT.AllInvested starts false with 1 remaining node")
+    eq(fx.g.CheckRoomExitsReady(fx.g.CurrentRun.CurrentRoom), false, "exits blocked while TalentScreen open")
+
+    c1:send(Messages.eTalentInvest(env1, { opToken = 1110 + idx, col = 1, row = 1, payGold = true }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+
+    fx.g.LeaveTalentTree(liveT, {})
+    eq(tree[1][1].Invested, true, "payGold invested final node (startPts=" .. startPts .. ")")
+    eq(fx.g.GameState.Resources.Money, 50, "payGold deducted 50 Money")
+    eq(fx.g.CurrentRun.NumTalentPoints, startPts, "payGold preserved NumTalentPoints")
+    eq(fx.g.CurrentRun.AllSpellInvestedCache, true, "retail UpdateTalentPointInvestedCache reports tree complete")
+    eq(liveT.AllInvested, true, "payGold final node set liveT.AllInvested == true")
+    eq(liveT.KeepOpen, false, "payGold final node cleared liveT.KeepOpen")
+    eq(fx.g.ActiveScreens.TalentScreen, nil, "payGold final node detached TalentScreen")
+    eq(game.seatTalentSessions[1], nil, "payGold final node cleared seatTalentSessions[1]")
+    eq(fx.g.CheckRoomExitsReady(fx.g.CurrentRun.CurrentRoom), true, "retail CheckRoomExitsReady now true")
+    eq(fx.g.CurrentRun.CurrentRoom.ExitsUnlocked, true, "room exits unlocked after payGold final node")
+    assert(stepCo(goldCo))
+    eq(coroutine.status(goldCo), "dead", "goldCo exited cleanly")
+  end
+
+  -- 9b. Astra R10 Major #2: Overlapping retail pickups on Seat 1 and Seat 2 MUST bind the visible
+  --     TalentScreen to the exact coroutine/seat that opened it, without cross-claiming or cross-closing!
+  fx.g.CurrentRun.Hero.SlottedSpell.Talents = fx.g.CreateTalentTree()
+  hero2.SlottedSpell.Talents = fx.g.CreateTalentTree()
+  fx.g.CurrentRun.NumTalentPoints = 0
+  fx.g.GameState.Resources.Money = 100
+  local function openFor(seat, id)
+    return coroutine.create(function()
+      game:InSeatContext(seat, function()
+        eq(game:SeatOfHero(fx.g.CurrentRun.Hero), seat, "InSeatContext active hero matches seat " .. seat)
+        fx.g.OpenTalentScreen({}, { Name = "MinorTalentDrop", ObjectId = id, AddTalentPoints = 1 })
+      end)
+    end)
+  end
+  local co1, co2 = openFor(1, 55), openFor(2, 56)
+  assert(stepCo(co1))
+  assert(stepCo(co2))
+  ok(game.seatTalentSessions[1] ~= nil and game.seatTalentSessions[2] ~= nil, "both seats have active in-flight sessions")
+
+  -- Seat 2 finishes pickup presentation first while Seat 1 is still waiting!
+  assert(advanceCoToInputLoop(co2), "Seat 2 reached HandleScreenInput first")
+  local scr2 = assert(fx.g.ActiveScreens.TalentScreen)
+  eq(scr2.Source.ObjectId, 56, "visible screen is Seat 2's pickup (ObjectId 56)")
+  eq(scr2._h2tTalentSessionSeat, 2, "visible screen stamped to Seat 2 (exact opening coroutine)")
+
+  -- Seat 1 (still in pickup wait) MUST NOT claim or close Seat 2's screen via points OR payGold!
+  c1:drain()
+  c1:send(Messages.eTalentInvest(env1, { opToken = 1120, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT })
+  c1:send(Messages.eTalentInvest(env1, { opToken = 1121, col = 1, row = 1, payGold = true }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  ok(hasErrorReason(c1:drain(), "talent_screen_not_ready"), "Seat 1 rejected with talent_screen_not_ready while waiting for own screen")
+  eq(scr2._h2tTalentSessionConsumed, nil, "Seat 2 screen NOT consumed by Seat 1")
+  eq(fx.g.ActiveScreens.TalentScreen, scr2, "Seat 2 screen still active")
+  eq(game:SeatHero(1).SlottedSpell.Talents[1][1].Invested, nil, "Seat 1 did NOT get node during pickup wait")
+  eq(game:SeatHero(2).SlottedSpell.Talents[1][1].Invested, nil, "Seat 2 untouched by Seat 1")
+  eq(fx.g.GameState.Resources.Money, 100, "Seat 1 rejected payGold spent 0 Money")
+
+  -- Seat 2 invests its own node -> closes Seat 2's screen WITHOUT killing Seat 1's still-in-flight session!
+  c2:send(Messages.eTalentInvest(env2, { opToken = 1122, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c2:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  eq(game:SeatHero(2).SlottedSpell.Talents[1][1].Invested, true, "Seat 2 invested its own node")
+  eq(fx.g.ActiveScreens.TalentScreen, nil, "Seat 2 screen closed and detached")
+  eq(game.seatTalentSessions[2], nil, "Seat 2 session cleared")
+  ok(game.seatTalentSessions[1] ~= nil and game.seatTalentSessions[1].openedInCall == true,
+    "closing Seat 2 screen preserved Seat 1's still-in-flight session")
+  assert(stepCo(co2))
+  eq(coroutine.status(co2), "dead", "Seat 2 coroutine exited cleanly")
+
+  -- Now Seat 1 finishes pickup presentation -> opens Seat 1's screen and invests cleanly!
+  assert(advanceCoToInputLoop(co1), "Seat 1 reached HandleScreenInput")
+  local scr1 = assert(fx.g.ActiveScreens.TalentScreen)
+  eq(scr1.Source.ObjectId, 55, "visible screen is Seat 1's pickup (ObjectId 55)")
+  eq(scr1._h2tTalentSessionSeat, 1, "visible screen stamped to Seat 1")
+  c1:send(Messages.eTalentInvest(env1, { opToken = 1123, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  eq(game:SeatHero(1).SlottedSpell.Talents[1][1].Invested, true, "Seat 1 invested its own node after own screen opened")
+  eq(fx.g.ActiveScreens.TalentScreen, nil, "Seat 1 screen closed cleanly")
+  assert(stepCo(co1))
+  eq(coroutine.status(co1), "dead", "Seat 1 coroutine exited cleanly")
+
+  -- 9c. Astra R10 Major #3: Incomplete-tree network investment (both point-funded AND payGold) MUST
+  --     refresh live TalentScreen buttons via retail UpdateTalentButtons so dependent retail OnTalentPressed succeeds!
+  for _, useGold in ipairs({ false, true }) do
+    local tree = fx.g.CreateTalentTree()
+    tree[1][2].Invested = true
+    fx.g.CurrentRun.Hero.SlottedSpell.Talents = tree
+    fx.g.CurrentRun.NumTalentPoints = useGold and 0 or 1
+    fx.g.CurrentRun.InvestedTalentPoints = 0
+    fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+    fx.g.GameState.Resources.Money = 100
+    lastPointText = nil
+
+    local btnCo = coroutine.create(function()
+      fx.g.OpenTalentScreen({}, { Name = "MinorTalentDrop", ObjectId = 55, AddTalentPoints = 1 })
+    end)
+    assert(advanceCoToInputLoop(btnCo), "btnCo reached HandleScreenInput")
+    local screen = assert(fx.g.ActiveScreens.TalentScreen)
+    local child = screen.Components.TalentObject2_1
+    eq(child.Valid, nil, "child button starts invalid before prerequisite (useGold=" .. tostring(useGold) .. ")")
+    eq(screen.Components.TalentObject1_1.Valid, true, "root button starts valid")
+
+    -- Network buys prerequisite [1][1], leaving [2][1] remaining -> screen stays open AND refreshes buttons!
+    c1:send(Messages.eTalentInvest(env1, {
+      opToken = useGold and 1131 or 1130,
+      col = 1,
+      row = 1,
+      payGold = useGold,
+    }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+
+    eq(tree[1][1].Invested, true, "network prerequisite [1][1] invested")
+    eq(fx.g.ActiveScreens.TalentScreen, screen, "incomplete-tree pick kept TalentScreen open")
+    eq(child.Valid, true, "incomplete-tree pick immediately unlocked dependent child button.Valid == true")
+    if not useGold then
+      eq(lastPointText, 1, "UpdateAdditionalTalentPointButton refreshed TalentPointText to remaining 1")
+    end
+
+    -- Local retail OnTalentPressed on newly unlocked child + LeaveTalentTree finishes and closes screen!
+    local pressed = coroutine.create(fx.g.OnTalentPressed)
+    local okPress, pressTag = coroutine.resume(pressed, screen, child)
+    eq(okPress, true, "local OnTalentPressed on unlocked child succeeded: " .. tostring(pressTag))
+    fx.g.LeaveTalentTree(screen, {})
+    eq(tree[2][1].Invested, true, "local retail click invested unlocked child [2][1]")
+    eq(fx.g.ActiveScreens.TalentScreen, nil, "TalentScreen closed after local retail click finished tree")
+    eq(fx.g.CurrentRun.CurrentRoom.ExitsUnlocked, true, "room exits unlocked after finishing tree")
+    assert(stepCo(btnCo))
+    eq(coroutine.status(btnCo), "dead", "btnCo exited cleanly")
+  end
+end)
+
 io.write(("\nW8-B Progression & Shop Suite Summary: %d passed, %d failed\n"):format(passed, failed))
 if failed > 0 then os.exit(1) end
