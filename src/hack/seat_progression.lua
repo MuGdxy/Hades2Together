@@ -25,14 +25,6 @@ local deepCopyTable = SeatUse.deepCopyTable
 local resourceAmountOf = SeatUse.resourceAmountOf
 local spendResources = SeatUse.spendResources
 
-local function appendFallbackTrait(hero, entry)
-  hero.Traits = hero.Traits or {}
-  hero.Traits[#hero.Traits + 1] = entry
-  hero.TraitDictionary = hero.TraitDictionary or {}
-  hero.TraitDictionary[entry.Name] = hero.TraitDictionary[entry.Name] or {}
-  hero.TraitDictionary[entry.Name][#hero.TraitDictionary[entry.Name] + 1] = entry
-end
-
 -- Extract ordered spell options from a live retail SpellScreen (PurchaseButton1..N).
 local function extractSpellOptionsFromScreen(screen)
   if type(screen) ~= "table" or screen.Closing == true or screen._h2tSpellOfferConsumed == true then
@@ -91,18 +83,90 @@ local function detachSpellScreen(g, screen)
   end
 end
 
+-- Release retail SpellScreen hero/UI/input state (SpellScreenLogic.lua:35-49, 337-358).
+-- Idempotent via `screen._h2tSpellScreenReleased` so repeated close/guard paths run once.
+local function releaseSpellScreenState(g, screen)
+  if type(screen) ~= "table" then return end
+  screen._h2tSpellOfferConsumed = true
+  screen.Closing = true
+  screen.KeepOpen = false
+  if screen._h2tSpellScreenReleased == true then return end
+  screen._h2tSpellScreenReleased = true
+  if type(g) ~= "table" then return end
+
+  local screenName = (type(screen.Name) == "string" and screen.Name ~= "" and screen.Name) or "SpellScreen"
+  if type(g.SetConfigOption) == "function" then
+    g.SetConfigOption({ Name = "FreeFormSelectWrapY", Value = false })
+    g.SetConfigOption({ Name = "ExclusiveInteractGroup", Value = nil })
+  end
+  if type(g.AltAspectRatioFramesHide) == "function" then
+    g.AltAspectRatioFramesHide()
+  end
+
+  local hero = type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero or nil
+  if hero then
+    if type(hero.UntargetableFlags) == "table" then
+      hero.UntargetableFlags[screenName] = nil
+    end
+    if type(g.SetPlayerVulnerable) == "function" then
+      g.SetPlayerVulnerable(screenName)
+    end
+    if type(hero.InvulnerableFlags) == "table" then
+      hero.InvulnerableFlags[screenName] = nil
+    end
+    if type(g.RemovePlayerImmuneToForce) == "function" then
+      g.RemovePlayerImmuneToForce(screenName)
+    end
+    if type(hero.ImmuneToForceFlags) == "table" then
+      hero.ImmuneToForceFlags[screenName] = nil
+    end
+  end
+
+  if type(g.UnfreezePlayerUnit) == "function" then
+    g.UnfreezePlayerUnit(screenName)
+  end
+  if type(g.RemoveInputBlock) == "function" then
+    g.RemoveInputBlock({ Name = "AcceptAndCloseSpellScreen" })
+  end
+  if type(g.ShowCombatUI) == "function" then
+    g.ShowCombatUI(screenName)
+  end
+  if type(g.notifyExistingWaiters) == "function" then
+    if type(g.UIData) == "table" and g.UIData.SpellMenuId ~= nil then
+      g.notifyExistingWaiters(g.UIData.SpellMenuId)
+    end
+    g.notifyExistingWaiters("ScreenInput" .. screenName)
+  end
+end
+
 local function closeConsumedSpellScreen(g, screen, forceDetach)
   if type(screen) ~= "table" then return end
   screen._h2tSpellOfferConsumed = true
   screen.Closing = true
+  screen.KeepOpen = false
   if type(g) ~= "table" then return end
   local hasCloseApi = type(g.OnScreenCloseStarted) == "function"
     or type(g.CloseScreen) == "function"
     or type(g.OnScreenCloseFinished) == "function"
   if screen._h2tSpellScreenClosed ~= true then
     screen._h2tSpellScreenClosed = true
+    if type(g.SetConfigOption) == "function" then
+      g.SetConfigOption({ Name = "FreeFormSelectWrapY", Value = false })
+      g.SetConfigOption({ Name = "ExclusiveInteractGroup", Value = nil })
+    end
     if type(g.OnScreenCloseStarted) == "function" then
       g.OnScreenCloseStarted(screen)
+    end
+    if type(g.Destroy) == "function" then
+      if type(screen.Source) == "table" and screen.Source.ObjectId ~= nil then
+        g.Destroy({ Id = screen.Source.ObjectId })
+      end
+      local comps = type(screen.Components) == "table" and screen.Components or nil
+      if comps then
+        if comps.TalentIds ~= nil then g.Destroy({ Ids = comps.TalentIds }) end
+        if comps.TalentFrameIds ~= nil then g.Destroy({ Ids = comps.TalentFrameIds }) end
+        if comps.LinkObjects ~= nil then g.Destroy({ Ids = comps.LinkObjects }) end
+      end
     end
     if type(g.CloseScreen) == "function" and type(g.GetAllIds) == "function" and type(screen.Components) == "table" then
       local ids = g.GetAllIds(screen.Components)
@@ -116,20 +180,112 @@ local function closeConsumedSpellScreen(g, screen, forceDetach)
     if type(g.OnScreenCloseFinished) == "function" then
       g.OnScreenCloseFinished(screen)
     end
-    if type(g.notifyExistingWaiters) == "function" and type(g.UIData) == "table" and g.UIData.SpellMenuId ~= nil then
-      g.notifyExistingWaiters(g.UIData.SpellMenuId)
+    releaseSpellScreenState(g, screen)
+  else
+    releaseSpellScreenState(g, screen)
+    if forceDetach == true then
+      detachSpellScreen(g, screen)
     end
-  elseif forceDetach == true then
-    detachSpellScreen(g, screen)
   end
 end
 
+local function bindInFlightTalentScreen(self, g, screen)
+  if type(screen) ~= "table" or screen.Name ~= "TalentScreen" then return nil end
+  if screen.ReadOnly == true or screen.Closing == true then return nil end
+  if type(self.seatTalentSessions) == "table" then
+    for ownerSeat, sess in pairs(self.seatTalentSessions) do
+      if type(sess) == "table" and sess.openedInCall == true and sess.closed ~= true then
+        sess.source = screen
+        sess.sourceIsScreen = true
+        if screen.perSeat ~= true then
+          screen._h2tTalentSessionSeat = ownerSeat
+        end
+        return ownerSeat
+      end
+    end
+  end
+  if screen.perSeat ~= true and screen._h2tTalentSessionSeat == nil then
+    local seat = currentSeatForScreenHook(self, g)
+    if type(seat) == "number" then
+      screen._h2tTalentSessionSeat = seat
+      return seat
+    end
+  end
+  return nil
+end
+
 -- ---- Retail Screen Hooks ---------------------------------------------------
+
+function Game:SeatUseOpenSpellScreen(nextFn, spellItem, args, user, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  local seat = currentSeatForScreenHook(self, g)
+  local prevTracker = self._inFlightSpellScreen
+  local tracker = { seat = seat, screen = nil }
+  self._inFlightSpellScreen = tracker
+  -- Cleanup + rethrow: ensure consumed SpellScreen never leaves KeepOpen/untargetable behind.
+  local okCall, r1, r2, r3 = pcall(nextFn, spellItem, args, user, ...)
+  self._inFlightSpellScreen = prevTracker
+  local openedScreen = tracker.screen
+    or (type(g) == "table" and type(g.ActiveScreens) == "table" and g.ActiveScreens.SpellScreen)
+    or nil
+  if type(openedScreen) == "table" and openedScreen._h2tSpellOfferConsumed == true then
+    openedScreen.KeepOpen = false
+    releaseSpellScreenState(g, openedScreen)
+    detachSpellScreen(g, openedScreen)
+  end
+  if not okCall then
+    if type(openedScreen) == "table" then
+      self:CloseSpellOffer(nil, openedScreen)
+    end
+    error(r1, 0)
+  end
+  return r1, r2, r3
+end
+
+function Game:SeatUseOnScreenOpened(nextFn, screen, ...)
+  local r1, r2, r3 = nextFn(screen, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  if type(screen) == "table" then
+    if screen.Name == "SpellScreen" then
+      if type(self._inFlightSpellScreen) == "table" then
+        self._inFlightSpellScreen.screen = screen
+      end
+      if screen.perSeat ~= true and screen._h2tSpellOfferSeat == nil then
+        local seat = (type(self._inFlightSpellScreen) == "table" and self._inFlightSpellScreen.seat)
+          or currentSeatForScreenHook(self, g)
+        if type(seat) == "number" then
+          screen._h2tSpellOfferSeat = seat
+        end
+      end
+    elseif screen.Name == "TalentScreen" then
+      bindInFlightTalentScreen(self, g, screen)
+    end
+  end
+  return r1, r2, r3
+end
+
+function Game:SeatUseHandleScreenInput(nextFn, screen, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  if type(screen) == "table" then
+    if screen.Name == "SpellScreen" and (screen._h2tSpellOfferConsumed == true or screen.Closing == true) then
+      screen.KeepOpen = false
+      releaseSpellScreenState(g, screen)
+      detachSpellScreen(g, screen)
+      return
+    elseif screen.Name == "TalentScreen" then
+      bindInFlightTalentScreen(self, g, screen)
+    end
+  end
+  return nextFn(screen, ...)
+end
 
 function Game:SeatUseCreateSpellButtons(nextFn, screen, ...)
   local r1, r2, r3 = nextFn(screen, ...)
   local g = type(rom) == "table" and rom.game or nil
   if type(screen) == "table" then
+    if type(self._inFlightSpellScreen) == "table" and screen.Name == "SpellScreen" then
+      self._inFlightSpellScreen.screen = screen
+    end
     local opts = extractSpellOptionsFromScreen(screen)
     if opts and #opts > 0 then
       local seat = currentSeatForScreenHook(self, g)
@@ -164,7 +320,9 @@ function Game:SeatUseAcceptAndCloseSpellScreen(nextFn, screen, button, ...)
   local r1, r2, r3 = nextFn(screen, button, ...)
   if type(screen) == "table" then
     screen._h2tSpellOfferConsumed = true
+    screen._h2tSpellScreenReleased = true
     screen.Closing = true
+    screen.KeepOpen = false
     self:CloseSpellOffer(nil, screen)
   end
   return r1, r2, r3
@@ -233,6 +391,9 @@ end
 
 function Game:SeatProgressionHooks()
   return {
+    { "OpenSpellScreen", function(nextFn, ...) return self:SeatUseOpenSpellScreen(nextFn, ...) end },
+    { "OnScreenOpened", function(nextFn, ...) return self:SeatUseOnScreenOpened(nextFn, ...) end },
+    { "HandleScreenInput", function(nextFn, ...) return self:SeatUseHandleScreenInput(nextFn, ...) end },
     { "CreateSpellButtons", function(nextFn, ...) return self:SeatUseCreateSpellButtons(nextFn, ...) end },
     { "AcceptAndCloseSpellScreen", function(nextFn, ...) return self:SeatUseAcceptAndCloseSpellScreen(nextFn, ...) end },
     { "OpenTalentScreen", function(nextFn, ...) return self:SeatUseOpenTalentScreen(nextFn, ...) end },
@@ -389,15 +550,32 @@ function Game:HandleSpellChoose(seat, msg)
       or { Name = spellName }
     local traitName = (type(entry) == "table" and entry.TraitName) or baseSpellData.TraitName or spellName
 
-    if type(g.AddTraitToHero) == "function" then
-      g.AddTraitToHero({ TraitName = traitName, SkipNewTraitHighlight = true })
-    else
-      appendFallbackTrait(hero, { Name = traitName, IsSpell = true })
+    if type(g.AddTraitToHero) ~= "function" then
+      return nil, "missing_add_trait_to_hero"
     end
+    g.AddTraitToHero({ TraitName = traitName, SkipNewTraitHighlight = true })
 
     local slotted = deepCopyTable(baseSpellData)
     slotted.Name = slotted.Name or spellName
     slotted.TraitName = slotted.TraitName or traitName
+    -- Match retail SpellScreenLogic.lua:362 HasDuoTalent initialization.
+    local duoMap = type(g.SessionMapState) == "table"
+      and type(g.SessionMapState.DuoTalentEligibleSpell) == "table"
+      and g.SessionMapState.DuoTalentEligibleSpell or nil
+    local duoCandidate = (duoMap and duoMap[spellName])
+      or (type(entry) == "table" and entry.HasDuoTalent)
+      or nil
+    if duoCandidate then
+      local serveReqs = type(g.SpellTalentData) == "table" and g.SpellTalentData.ServeDuoGameRequirements or nil
+      local spellSource = type(offer.source) == "table" and (offer.source.Source or offer.source) or nil
+      if type(g.IsGameStateEligible) == "function" then
+        slotted.HasDuoTalent = g.IsGameStateEligible(spellSource, serveReqs) == true
+      elseif serveReqs == nil then
+        slotted.HasDuoTalent = true
+      else
+        slotted.HasDuoTalent = false
+      end
+    end
     if type(g.CreateTalentTree) == "function" then
       local tree = g.CreateTalentTree(baseSpellData)
       if type(tree) == "table" then
@@ -511,7 +689,23 @@ function Game:CloseTalentOffer(seat, sourceScreen)
   end
 end
 
-local function resolveTalentSession(self, g, room, seat, talents)
+local function resolveTalentScreenOwner(self, activeScreen, seat, localScreenOwnerSeat)
+  local screenSeat = activeScreen._h2tTalentSessionSeat or activeScreen.seat or activeScreen.Seat
+  if screenSeat ~= nil or activeScreen.perSeat == true then
+    return screenSeat
+  end
+  if type(self.seatTalentSessions) == "table" then
+    for otherSeat, otherSess in pairs(self.seatTalentSessions) do
+      if type(otherSess) == "table" and otherSess.closed ~= true
+        and (otherSess.openedInCall == true or otherSess.source == activeScreen) then
+        return otherSeat
+      end
+    end
+  end
+  return type(localScreenOwnerSeat) == "number" and localScreenOwnerSeat or nil
+end
+
+local function resolveTalentSession(self, g, room, seat, talents, localScreenOwnerSeat)
   local activeScreen = type(g.ActiveScreens) == "table" and type(g.ActiveScreens.TalentScreen) == "table"
     and g.ActiveScreens.TalentScreen or nil
   if activeScreen and activeScreen.ReadOnly == true then
@@ -538,11 +732,41 @@ local function resolveTalentSession(self, g, room, seat, talents)
   end
 
   if activeScreen and activeScreen.ReadOnly ~= true and activeScreen.Closing ~= true then
-    local screenSeat = activeScreen._h2tTalentSessionSeat or activeScreen.seat or activeScreen.Seat
-    if screenSeat == nil or screenSeat == seat then
-      local screenConsumed = (activeScreen._h2tBaseConsumed == true)
-        or (type(activeScreen._h2tBaseConsumedBy) == "table" and activeScreen._h2tBaseConsumedBy[seat] == true)
-      if not session or session.source ~= activeScreen then
+    local screenSeat = resolveTalentScreenOwner(self, activeScreen, seat, localScreenOwnerSeat)
+    if screenSeat ~= nil and screenSeat ~= seat then
+      if type(session) == "table" and session.explicit == true and session.closed ~= true
+        and session.source ~= activeScreen
+        and (session.talents == nil or session.talents == talents) then
+        session.talents = talents
+        return session
+      end
+      return nil, "no_talent_points"
+    end
+    if activeScreen.perSeat ~= true then
+      activeScreen._h2tTalentSessionSeat = seat
+    end
+    local screenConsumed = (activeScreen._h2tBaseConsumed == true)
+      or (type(activeScreen._h2tBaseConsumedBy) == "table" and activeScreen._h2tBaseConsumedBy[seat] == true)
+    if not session then
+      session = {
+        seat = seat,
+        talents = talents,
+        baseAvailable = not screenConsumed,
+        consumed = screenConsumed,
+        closed = false,
+        explicit = true,
+        roomInst = curRoomInst,
+        room = room,
+        source = activeScreen,
+        sourceIsScreen = true,
+      }
+      self.seatTalentSessions[seat] = session
+    elseif session.source ~= activeScreen then
+      if session.openedInCall == true then
+        session.source = activeScreen
+        session.sourceIsScreen = true
+        session.talents = talents
+      else
         session = {
           seat = seat,
           talents = talents,
@@ -556,11 +780,11 @@ local function resolveTalentSession(self, g, room, seat, talents)
           sourceIsScreen = true,
         }
         self.seatTalentSessions[seat] = session
-      else
-        session.talents = talents
       end
-      return session
+    else
+      session.talents = talents
     end
+    return session
   end
 
   if type(session) == "table" and session.explicit == true and session.closed ~= true
@@ -581,6 +805,8 @@ function Game:HandleTalentInvest(seat, msg)
     return recordInteractDispatch(self, seat, msg.col, "talent_invest", nil, "no_game")
   end
   local col, row, payGold = msg.col, msg.row, msg.payGold == true
+  -- Capture local screen owner BEFORE runInSeat swaps CurrentRun.Hero to `seat`.
+  local localScreenOwnerSeat = currentSeatForScreenHook(self, g)
 
   local function execute()
     local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
@@ -632,39 +858,57 @@ function Game:HandleTalentInvest(seat, msg)
       return nil, "talent_prereq_unmet"
     end
 
+    local hasNodeTrait = type(node.Name) == "string" and node.Name ~= ""
+    local canLevelExisting = hasNodeTrait
+      and type(g.HeroHasTrait) == "function" and g.HeroHasTrait(node.Name)
+      and type(g.GetHeroTrait) == "function" and type(g.IncreaseTraitLevel) == "function"
+
+    local goldCost, session, pts, useBaseChoice = nil, nil, 0, false
     if payGold then
-      local goldCost = tonumber(node.GoldCost) or tonumber(node.Cost)
+      goldCost = tonumber(node.GoldCost) or tonumber(node.Cost)
         or (type(g.TalentScreenData) == "table" and tonumber(g.TalentScreenData.ExtraTalentPointCost))
         or 50
       if resourceAmountOf(g, "Money") < goldCost then
         return nil, "insufficient_Money"
       end
-      spendResources(g, { Money = goldCost }, node.Name or "TalentInvest")
     else
-      local session, sessionErr = resolveTalentSession(self, g, room, seat, talents)
+      local sessionErr
+      session, sessionErr = resolveTalentSession(self, g, room, seat, talents, localScreenOwnerSeat)
       if sessionErr then
         return nil, sessionErr
       end
-      local pts = (run and tonumber(run.NumTalentPoints)) or tonumber(hero.NumTalentPoints) or 0
-      if pts > 0 then
-        if run and type(run.NumTalentPoints) == "number" then
-          run.NumTalentPoints = run.NumTalentPoints - 1
+      pts = (run and tonumber(run.NumTalentPoints)) or tonumber(hero.NumTalentPoints) or 0
+      if pts <= 0 then
+        if session and session.baseAvailable == true then
+          useBaseChoice = true
         else
-          hero.NumTalentPoints = pts - 1
+          return nil, "no_talent_points"
         end
-      elseif session and session.baseAvailable == true then
-        session.baseAvailable = false
-        session.consumed = true
-        if type(session.source) == "table" and session.sourceIsScreen == true then
-          if session.source.perSeat == true then
-            session.source._h2tBaseConsumedBy = session.source._h2tBaseConsumedBy or {}
-            session.source._h2tBaseConsumedBy[seat] = true
-          else
-            session.source._h2tBaseConsumed = true
-          end
-        end
+      end
+    end
+
+    if hasNodeTrait and not canLevelExisting and type(g.AddTraitToHero) ~= "function" then
+      return nil, "missing_add_trait_to_hero"
+    end
+
+    if payGold then
+      spendResources(g, { Money = goldCost }, node.Name or "TalentInvest")
+    elseif not useBaseChoice then
+      if run and type(run.NumTalentPoints) == "number" then
+        run.NumTalentPoints = run.NumTalentPoints - 1
       else
-        return nil, "no_talent_points"
+        hero.NumTalentPoints = pts - 1
+      end
+    else
+      session.baseAvailable = false
+      session.consumed = true
+      if type(session.source) == "table" and session.sourceIsScreen == true then
+        if session.source.perSeat == true then
+          session.source._h2tBaseConsumedBy = session.source._h2tBaseConsumedBy or {}
+          session.source._h2tBaseConsumedBy[seat] = true
+        else
+          session.source._h2tBaseConsumed = true
+        end
       end
     end
 
@@ -672,18 +916,15 @@ function Game:HandleTalentInvest(seat, msg)
     if run then
       run.InvestedTalentPoints = (tonumber(run.InvestedTalentPoints) or 0) + 1
     end
-    if type(node.Name) == "string" and node.Name ~= "" then
+    if hasNodeTrait then
       local baseTrait = type(g.TraitData) == "table" and g.TraitData[node.Name] or nil
       if type(baseTrait) == "table" and baseTrait.IsDuoBoon and type(hero.SlottedSpell) == "table" then
         hero.SlottedSpell.ObtainedDuoTalent = true
       end
-      if type(g.HeroHasTrait) == "function" and g.HeroHasTrait(node.Name)
-        and type(g.GetHeroTrait) == "function" and type(g.IncreaseTraitLevel) == "function" then
+      if canLevelExisting then
         g.IncreaseTraitLevel(g.GetHeroTrait(node.Name))
-      elseif type(g.AddTraitToHero) == "function" then
-        g.AddTraitToHero({ TraitName = node.Name, Rarity = node.Rarity, FromLoot = true })
       else
-        appendFallbackTrait(hero, { Name = node.Name, Rarity = node.Rarity, IsTalent = true })
+        g.AddTraitToHero({ TraitName = node.Name, Rarity = node.Rarity, FromLoot = true })
       end
     end
     if type(g.UpdateTalentPointInvestedCache) == "function" then
