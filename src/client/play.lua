@@ -116,6 +116,32 @@ local function extractHeroLoadout(view, seat, extraLoadout)
   return cfg
 end
 
+local function validU32(v)
+  return type(v) == "number" and v == v and v >= 0 and v <= 4294967295 and v % 1 == 0
+end
+
+local function parseProjWireKeyU32(wireKey)
+  if type(wireKey) ~= "string" then return nil end
+  local n = tonumber(wireKey:match(":p(%d+)$"))
+  if validU32(n) then return math.floor(n) end
+  return nil
+end
+
+local function extractCanonicalProjKey(ent, puppet)
+  if type(ent) == "table" then
+    if validU32(ent.pid) then return math.floor(ent.pid) end
+    if validU32(ent.id) then return math.floor(ent.id) end
+    local fromEntK = parseProjWireKeyU32(ent.k)
+    if fromEntK ~= nil then return fromEntK end
+  end
+  if type(puppet) == "table" then
+    if validU32(puppet.pid) then return math.floor(puppet.pid) end
+    local fromPuppetK = parseProjWireKeyU32(puppet.k)
+    if fromPuppetK ~= nil then return fromPuppetK end
+  end
+  return nil
+end
+
 local function parseWireKeyNumericId(wireKey)
   if type(wireKey) == "number" and wireKey >= 0 then return math.floor(wireKey) end
   if type(wireKey) == "string" then
@@ -384,6 +410,7 @@ end
 function Play:resetConnectionPredictorState()
   self._syncedClient = nil
   self._syncedSeatGen = nil
+  self._syncedRoomInst = nil
   self._anchoredRoomInst = nil
   self._lastAppliedRebound = nil
   self._enemyActionSeqs = {}
@@ -445,6 +472,7 @@ function Play:syncPredictorContext(game, polledItems, explicitG)
     self._syncedClient = self.client
     self._syncedSeatGen = desiredGen
     pred:setRoomContext(desiredInst or pred.roomInst, desiredGen, 0)
+    self._syncedRoomInst = pred.roomInst
     pred:clearPendingEvents()
     self._anchoredRoomInst = nil
     self._lastAppliedRebound = nil
@@ -455,14 +483,17 @@ function Play:syncPredictorContext(game, polledItems, explicitG)
         self.view.lastRebound = nil
       end
     end
-  elseif desiredInst and desiredInst ~= pred.roomInst then
+  elseif desiredInst and desiredInst >= pred.roomInst and (desiredInst ~= pred.roomInst or desiredInst ~= self._syncedRoomInst) then
     -- 4. Room switch: advance roomInst, purge old-room pending events, require fresh hero pose anchor.
     pred:setRoomContext(desiredInst, desiredGen, nil)
+    self._syncedRoomInst = pred.roomInst
     self._anchoredRoomInst = nil
     self._enemyActionSeqs = {}
   end
 
   -- 5. Sync tick watermark, authority viewTick, enemy targets, and anchor own-hero pose for the current roomInst.
+  -- D137 W5-B (Astra Major #5): NEVER anchor a new room's predictor from an older room's newestSnap!
+  -- Only snapshots whose room.inst strictly matches pred.roomInst may anchor pose or sync room targets.
   if newestSnap then
     if type(newestSnap.tick) == "number" then
       pred:setAckSnapTick(newestSnap.tick)
@@ -472,9 +503,10 @@ function Play:syncPredictorContext(game, polledItems, explicitG)
         pred.viewTick = authViewTick
       end
     end
-    if type(newestSnap.ents) == "table" then
+    local snapMatchesRoom = (snapInst ~= nil and snapInst == pred.roomInst)
+    if snapMatchesRoom and type(newestSnap.ents) == "table" then
       pred:syncTargets(newestSnap.ents)
-      if self._anchoredRoomInst ~= pred.roomInst and self.seat then
+      if self._anchoredRoomInst ~= pred.roomInst and pred._reboundedRoomInst ~= pred.roomInst and self.seat then
         for i = 1, #newestSnap.ents do
           local ent = newestSnap.ents[i]
           if ent.c == "hero" and ent.s == self.seat and finite(ent.x) and finite(ent.y) then
@@ -494,18 +526,15 @@ function Play:syncPredictorContext(game, polledItems, explicitG)
   end
   if type(reboundMsg) == "table" and reboundMsg ~= self._lastAppliedRebound then
     local env = type(reboundMsg.env) == "table" and reboundMsg.env or nil
-    if not (env and type(env.seatGen) == "number" and env.seatGen < pred.seatGen) then
-      self._lastAppliedRebound = reboundMsg
-      local applied = pred:reconcileTeleport(reboundMsg, env and env.tpEpoch)
+    self._lastAppliedRebound = reboundMsg
+    local applied = pred:reconcileTeleport(reboundMsg, env and env.tpEpoch)
+    if applied then
       if env and type(env.seatGen) == "number" and env.seatGen >= pred.seatGen then
         self.seatGeneration = math.floor(env.seatGen)
         self._syncedSeatGen = self.seatGeneration
       end
-      if applied then
-        self._anchoredRoomInst = pred.roomInst
-      end
-    else
-      self._lastAppliedRebound = reboundMsg
+      self._syncedRoomInst = pred.roomInst
+      self._anchoredRoomInst = pred.roomInst
     end
   end
 
@@ -601,32 +630,57 @@ function Play:onLocalHurt(spec, triggerArgs)
   local projEnt, projPuppet = nil, nil
   if type(localProjId) == "number" then
     projEnt, projPuppet = lookupEntityByLocalId(self.view, localProjId)
+  elseif type(spec.projWireKey) == "string" and newest and type(newest.byKey) == "table" then
+    projEnt = newest.byKey[spec.projWireKey]
   end
 
-  -- If attacker resolved to a projectile puppet, trace its owner for sourceKey and keep projKey.
-  local projKey = spec.projKey
-  if (type(projKey) ~= "number" or projKey < 0) and projEnt and type(projEnt.id) == "number" then
-    projKey = math.floor(projEnt.id)
-  elseif (type(projKey) ~= "number" or projKey < 0) and srcEnt and srcEnt.c == "proj" and type(srcEnt.id) == "number" then
-    projKey = math.floor(srcEnt.id)
-    if srcEnt.o and newest and type(newest.byKey) == "table" and newest.byKey[srcEnt.o] then
+  -- D137 W5-B (Astra Blocker #2): unify canonical u32 projectile network ID:
+  --   spec.projKey -> ent.pid -> ent.id -> tonumber(k:match(":p(%d+)$")).
+  -- NEVER forge an authoritative projKey from a local client puppet ObjectId!
+  local isProjHurt = (spec.projKey ~= nil)
+    or (type(localProjId) == "number")
+    or (type(spec.projWireKey) == "string")
+    or (projEnt ~= nil)
+    or (projPuppet ~= nil and projPuppet.c == "proj")
+    or (srcEnt ~= nil and srcEnt.c == "proj")
+    or (srcPuppet ~= nil and srcPuppet.c == "proj")
+
+  local projKey = nil
+  if validU32(spec.projKey) then
+    projKey = math.floor(spec.projKey)
+  elseif projEnt ~= nil or projPuppet ~= nil then
+    projKey = extractCanonicalProjKey(projEnt, projPuppet)
+    if not srcEnt and projEnt and projEnt.o and newest and type(newest.byKey) == "table" and newest.byKey[projEnt.o] then
+      srcEnt = newest.byKey[projEnt.o]
+    end
+  elseif (srcEnt ~= nil and srcEnt.c == "proj") or (srcPuppet ~= nil and srcPuppet.c == "proj") then
+    projKey = extractCanonicalProjKey(srcEnt, srcPuppet)
+    if srcEnt and srcEnt.o and newest and type(newest.byKey) == "table" and newest.byKey[srcEnt.o] then
       srcEnt = newest.byKey[srcEnt.o]
     end
-  elseif (type(projKey) ~= "number" or projKey < 0) and type(localProjId) == "number" and localProjId >= 0 then
-    projKey = math.floor(localProjId)
+  elseif type(spec.projWireKey) == "string" then
+    projKey = parseProjWireKeyU32(spec.projWireKey)
   end
 
-  local sourceKey = spec.sourceKey
-  if type(sourceKey) ~= "number" or sourceKey < 0 then
-    if srcEnt and type(srcEnt.id) == "number" and srcEnt.id >= 0 then
-      sourceKey = math.floor(srcEnt.id)
-    elseif srcPuppet and srcPuppet.k ~= nil then
-      sourceKey = parseWireKeyNumericId(srcPuppet.k)
-    elseif type(localSourceId) == "number" and localSourceId >= 0 then
-      sourceKey = math.floor(localSourceId)
-    elseif type(projKey) == "number" and projKey >= 0 then
-      sourceKey = math.floor(projKey)
-    end
+  if isProjHurt and projKey == nil then
+    return nil, "unresolved_proj_key"
+  end
+
+  local sourceKey = nil
+  if validU32(spec.sourceKey) then
+    sourceKey = math.floor(spec.sourceKey)
+  elseif srcEnt and validU32(srcEnt.id) then
+    sourceKey = math.floor(srcEnt.id)
+  elseif srcEnt and type(srcEnt.k) == "string" then
+    sourceKey = parseWireKeyNumericId(srcEnt.k)
+  elseif srcPuppet and srcPuppet.k ~= nil then
+    sourceKey = parseWireKeyNumericId(srcPuppet.k)
+  elseif projEnt and type(projEnt.o) == "string" then
+    sourceKey = parseWireKeyNumericId(projEnt.o)
+  elseif validU32(localSourceId) and not isProjHurt then
+    sourceKey = math.floor(localSourceId)
+  elseif validU32(projKey) then
+    sourceKey = math.floor(projKey)
   end
 
   local weaponName = spec.weaponName or spec.SourceWeapon or spec.SourceProjectile

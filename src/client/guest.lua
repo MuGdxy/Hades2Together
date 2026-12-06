@@ -202,7 +202,52 @@ local function bindCombatCallbacks(gateState, play, localMode)
   end
   gateState.onLocalHurt = function(victim, triggerArgs)
     if type(play.onLocalHurt) == "function" then
-      return play:onLocalHurt(triggerArgs or victim)
+      local args = type(triggerArgs) == "table" and triggerArgs or (type(victim) == "table" and victim or nil)
+      if type(args) ~= "table" then return nil end
+      -- D137 W5-B (Astra Blocker #2): resolve projectile puppet -> authoritative snapshot
+      -- canonical u32 ID (ent.pid -> ent.id -> tonumber(k:match(":p(%d+)$"))); never forge
+      -- a projKey from a local client puppet ObjectId.
+      local localProjId = args.projectileId or args.ProjectileId
+      if type(localProjId) == "number" and args.projKey == nil then
+        local puppets = play.view and play.view.puppets
+        local p = type(puppets) == "table" and type(puppets.byId) == "table" and puppets.byId[localProjId] or nil
+        if type(p) == "table" and p.k ~= nil then
+          local newest = play.view and play.view.snaps and play.view.snaps[#play.view.snaps] or nil
+          local ent = newest and type(newest.byKey) == "table" and newest.byKey[p.k] or nil
+          local pid = nil
+          if type(ent) == "table" then
+            if type(ent.pid) == "number" and ent.pid >= 0 and ent.pid <= 4294967295 and ent.pid % 1 == 0 then
+              pid = math.floor(ent.pid)
+            elseif type(ent.id) == "number" and ent.id >= 0 and ent.id <= 4294967295 and ent.id % 1 == 0 then
+              pid = math.floor(ent.id)
+            elseif type(ent.k) == "string" then
+              local kNum = tonumber(ent.k:match(":p(%d+)$"))
+              if kNum and kNum >= 0 and kNum <= 4294967295 and kNum % 1 == 0 then
+                pid = math.floor(kNum)
+              end
+            end
+          end
+          if pid == nil then
+            if type(p.pid) == "number" and p.pid >= 0 and p.pid <= 4294967295 and p.pid % 1 == 0 then
+              pid = math.floor(p.pid)
+            elseif type(p.k) == "string" then
+              local kNum = tonumber(p.k:match(":p(%d+)$"))
+              if kNum and kNum >= 0 and kNum <= 4294967295 and kNum % 1 == 0 then
+                pid = math.floor(kNum)
+              end
+            end
+          end
+          if pid == nil then
+            return nil, "unresolved_proj_key"
+          end
+          local enriched = {}
+          for k, v in pairs(args) do enriched[k] = v end
+          enriched.projKey = pid
+          enriched.projWireKey = p.k
+          return play:onLocalHurt(enriched)
+        end
+      end
+      return play:onLocalHurt(args)
     end
   end
 end
