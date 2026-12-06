@@ -377,7 +377,7 @@ local ROWS = {
   { "EncountersOccurredCache", D, W, "由 RunHistory 算出" },
   { "EncountersCompletedCache", D, W, "由 RunHistory 算出" },
   { "RoomCountCache", D, W, "由 RunHistory 算出" },
-  { "RoomsEntered", D, W, "由 RunHistory 算出" },
+  { "RoomsEntered", W, "sum", "到过房间累计计数（D137 W-11：RunHistory 裁剪与 StoryResetLogic.lua:140 致不可派生）" },
   { "CodexEntriesUnlockedCache", D, W, "由世界记录算出的图鉴解锁数" },
   { "MaxMetaUpgradeCostCache", D, P, "由本席塔罗算出（随席）" },
   { "MetaUpgradeCostCache", D, P, "由本席塔罗算出（随席）" },
@@ -956,5 +956,28 @@ function SeatState.rows(sites)
   return out
 end
 
+-- D137 §5.1c: StoryResetCount epoch-based merge for W-01 / W-05 / W-08 world tables.
+-- Higher StoryResetCount epoch replaces lower epoch (handling non-monotonic resets).
+function SeatState.mergeEpoch(localTbl, incomingTbl)
+  local le = type(localTbl) == "table" and tonumber(localTbl.epoch) or 0
+  local re = type(incomingTbl) == "table" and tonumber(incomingTbl.epoch) or 0
+  if re > le then return deepcopy(incomingTbl), "replaced_higher_epoch" end
+  if re < le then return deepcopy(localTbl), "kept_higher_epoch" end
+  local out = deepcopy(localTbl or {})
+  for k, v in pairs(incomingTbl or {}) do
+    if k ~= "epoch" then
+      if type(v) == "table" then
+        out[k] = type(out[k]) == "table" and out[k] or {}
+        for sk, sv in pairs(v) do
+          if out[k][sk] == nil or sv == true then out[k][sk] = deepcopy(sv) end
+        end
+      elseif out[k] == nil then
+        out[k] = v
+      end
+    end
+  end
+  out.epoch = le
+  return out, "merged_same_epoch"
+end
 
 return SeatState

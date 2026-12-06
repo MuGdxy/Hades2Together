@@ -53,7 +53,6 @@
 -- A seat's own copy (the fan-out of a primitive, a per-seat mover) never
 -- fans out or widens again.
 
-local Aim = import("hack/aim.lua")
 local Hooks = import("hack/hooks.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local NavScatter = import("authority/nav_scatter.lua")
@@ -61,6 +60,18 @@ local SeatContext = import("hack/seat_context.lua")
 local Session = import("protocol/session.lua")
 local Util = import("hack/game_util.lua")
 local finite = Util.finite
+local atan2 = math.atan2 or math.atan
+
+local function vectorAngleDeg(dx, dy)
+  if not finite(dx) or not finite(dy) or (dx == 0 and dy == 0) then return nil end
+  return math.deg(atan2(-dy, dx)) % 360
+end
+
+local function unitFacingDeg(g, id)
+  if type(g) ~= "table" or type(g.GetAngle) ~= "function" or type(id) ~= "number" then return nil end
+  local ok, deg = pcall(g.GetAngle, { Id = id })
+  return (ok and finite(deg)) and (deg % 360) or nil
+end
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -343,11 +354,11 @@ function Game:SeatWorldMove(nextFn, args, ...)
   if entranceAngle == nil and hasDestLoc and finite(heroX) and finite(heroY) then
     local edx, edy = ax - heroX, ay - heroY
     if edx * edx + edy * edy > 4 then
-      entranceAngle = Aim.angle(edx, edy)
+      entranceAngle = vectorAngleDeg(edx, edy)
     end
   end
   if entranceAngle == nil then
-    entranceAngle = Aim.facing(g, hero.ObjectId)
+    entranceAngle = unitFacingDeg(g, hero.ObjectId)
   end
 
   local solved, diag, domain = MpApi.authorityCall(self, "scatter", "solve", anchorSpec, otherActors, {

@@ -627,4 +627,8 @@ function Fields.line(F, g, original, ownerSeat)
 end
 
 Fields.CONTAINERS = CONTAINERS
+-- D137 §5.1a / §5.6B: H-18 damageWindow metadata (recentHeroDamage upvalue upgrades
+-- to D137Closure.DamageWindow {currentAccum, pendingDeducts, frameInvulnTimerId},
+-- with 1.3s invuln duration uniquely owned by XH-03.frame_invuln_end).
+Fields.H18_UPVALUE = "recentHeroDamage"
 return Fields

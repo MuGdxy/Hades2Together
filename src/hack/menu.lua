@@ -60,8 +60,6 @@ function Menu.publish(control, game, state, force)
   end
   -- Player connections (authority/server.lua Server:netLines).
   for _, line in ipairs(type(game.netLines) == "table" and game.netLines or {}) do emit(line .. "\n") end
-  -- D044 control mode and aim facings (hack/aim.lua).
-  if game.aimMode then emit(game:AimModeLine() .. "\n") end
   -- Seat context (D047): authority only.
   if Session.isAuthority(game.session) and game.SeatContextLines then
     for _, line in ipairs(game:SeatContextLines()) do emit(line .. "\n") end
@@ -112,16 +110,10 @@ function Menu.publish(control, game, state, force)
     if game.ringLog then
       RingLog.flush(game.ringLog, nil, force)
     end
-    -- Authority presentation slimming (D078/D079, hack/authlean.lua).
-    if game.AuthleanLine then emit(game:AuthleanLine() .. "\n") end
     -- Speech/subtitle ev2 sync counters (D041/D065/D078, hack/world_view.lua).
     emit(WorldView.speechLine(game.worldView) .. "\n")
     -- Teleport direct-jump counters (D100, hack/world_view.lua).
     emit(WorldView.teleportLine(game.worldView) .. "\n")
-    -- Room entrance & banner capture counters (D098, hack/room_intro.lua).
-    if game.RoomIntroLine then emit(game:RoomIntroLine() .. "\n") end
-    -- Unified presentation primitive mirror counters (D099, hack/pres_mirror.lua).
-    if game.PresMirrorLine then emit(game:PresMirrorLine() .. "\n") end
     -- Authority bbox + margin frame-all camera (D101, hack/camera.lua).
     emit(CameraHack.line(game.authorityCamera or Camera.new(), "camera") .. "\n")
     -- D123: Flood-Fill / QP scatter / A* profile & L1/L2/L3 cache telemetry (hack/seat_nav.lua).
@@ -180,7 +172,6 @@ function Menu.handlers(game, tick, cfg)
       if words[1] == "clone" then return game:CloneCommand(words) end
       if words[1] == "questlog" then return game:QuestLogCommand(words) end
       if words[1] == "story" then return game:StoryCommand(words) end
-      if words[1] == "authlean" then return game:AuthleanCommand(words) end
       return game:RewardCommand(words)
     end,
   }
@@ -191,7 +182,7 @@ function Menu.execute(control, game, line, cfg)
 end
 
 function Menu.pump(control, game)
-  game:UpdateInputOwner()
+  if type(game.UpdateInputOwner) == "function" then game:UpdateInputOwner() end
   local console = control.console
   local tick = (control.inputTick or 0) + 1
   control.inputTick = tick

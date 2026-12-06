@@ -95,7 +95,7 @@ local function candidateRuntime()
     ["gameplay/mp_api.lua"] = { "isAllowedOperation", "listOperations", "dispatch", "newClientGateway", "newAuthorityGateway" },
     ["hack/menu.lua"] = { "new", "pump", "publish" },
     ["hack/nameplates.lua"] = { "update", "write" },
-    ["hack/game.lua"] = { "new", "Install", "OnMap", "PushInput", "SubmitInput", "UpdateInputOwner", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
+    ["hack/game.lua"] = { "new", "Install", "OnMap", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
       "NightStatus",
       "SelectBoon", "ClaimBoon", "SeatHero", "StockSeat", "Representative",
       "RewardCommand", "ObserveHeroSetup", "InstallHubObserver", "GuestCombatRun",
@@ -115,7 +115,6 @@ local function candidateRuntime()
     assert(type(candidate.Game.ReadActors) == "function", "hack/game.lua is missing ReadActors")
   end
   if config.role == "play" then
-    assert(type(candidate.Game.ReadLocalInput) == "function", "hack/game.lua is missing ReadLocalInput")
     candidate.ExitPrompt = env.import("client/exit_prompt.lua")
     candidate.DialogueView = env.import("client/dialogue_view.lua")
     candidate.GuestUi = env.import("client/guest_ui.lua")

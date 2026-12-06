@@ -291,11 +291,20 @@ end
 
 -- A down or offline seat's hero takes no damage (its unit is inert); forced
 -- damage (IgnoreLastStand, CauseOfDeathOverride) is retail's.
+-- D137 §3.3: suppress authority-native DamageHero on remote seats when the
+-- bilateral PvE adjudication engine (authority/adjudicate.lua) owns victim E_HURT.
 function Down.damage(game, stock, original, victim, args, ...)
   if args and (args.IgnoreLastStand or (stock.SessionMapState and stock.SessionMapState.CauseOfDeathOverride)) then
     return original(victim, args, ...)
   end
   if victim and game.session and Session.isAuthority(game.session) then
+    if game.adjudicate and type(game.adjudicate.shouldSuppressNativeDamageHero) == "function"
+      and type(game.SeatOfHero) == "function" then
+      local seat = game:SeatOfHero(victim)
+      if seat and game.adjudicate:shouldSuppressNativeDamageHero(seat) then
+        return
+      end
+    end
     local d = game.downs
     for seat, rec in pairs(d and d.inert or {}) do
       if rec.hero == victim and rec.id == victim.ObjectId and inertWhy(game, stock, seat, victim) then return end
@@ -383,6 +392,31 @@ function Down.line(game, stock)
     #parts > 0 and table.concat(parts, ",") or "none", #inert > 0 and table.concat(inert, ",") or "none",
     d.downs or 0, d.revived or 0, tostring(d.lastRevived or "none"), ended, d.ends or 0,
     tostring(d.ended and d.ended.hero or "none"))
+end
+
+-- D137 §5.1a (H-08) & §10 Q1: Closed 3-state lifeState projection stripping live
+-- mapState references: { status = "alive"|"downed"|"hub_dead", downMeta? }.
+function Down.lifeState(game, stock, seat)
+  local hero = game and type(game.SeatHero) == "function" and game:SeatHero(seat) or nil
+  if (stock and stock.CurrentHubRoom ~= nil) or (type(hero) == "table" and hero.IsDead == true) then
+    return { status = "hub_dead" }
+  end
+  local rec = game and game.downs and game.downs.seats and game.downs.seats[seat]
+  if rec and valid(game, stock, rec) then
+    local lethal = type(rec.lethal) == "table" and rec.lethal or nil
+    return {
+      status = "downed",
+      downMeta = {
+        runId = (type(rec.run) == "table" and rec.run.H2TRunId) or 0,
+        roomName = (type(rec.room) == "table" and rec.room.Name) or "",
+        generation = rec.generation or 0,
+        lethalSourceName = lethal and (lethal.AttackerName or lethal.SourceWeapon) or nil,
+        lethalEffectName = lethal and lethal.EffectName or nil,
+        order = rec.order or 0,
+      },
+    }
+  end
+  return { status = "alive" }
 end
 
 return Down

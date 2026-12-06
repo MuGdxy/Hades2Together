@@ -2,7 +2,6 @@
 -- checks, carrying out a decision with the stock door use and the authority
 -- window's prompt. Part of the Game class (hack/game.lua).
 
-local Aim = import("hack/aim.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local ExitVote = import("authority/exit_vote.lua")
@@ -15,6 +14,15 @@ local Util = import("hack/game_util.lua")
 local finite = Util.finite
 local stockId = Util.stockId
 local roomInstance = Util.roomInstance
+local atan2 = math.atan2 or math.atan
+
+local function faceUnitDeg(g, id, deg)
+  if type(g) ~= "table" or type(id) ~= "number" or not finite(deg) then return end
+  pcall(function()
+    if type(g.SetAngle) == "function" then g.SetAngle({ Id = id, Angle = deg }) end
+    if type(g.SetGoalAngle) == "function" then g.SetGoalAngle({ Id = id, Angle = deg, CompleteAngle = true }) end
+  end)
+end
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -243,8 +251,10 @@ function Game:GatherAtDoor(door, opts)
         TeleportAction.run(g, id, tpArgs)
         local fx, fy = self:location(id)
         if finite(fx) and finite(fy) and finite(dx) and finite(dy) then
-          local doorAng = Aim.angle(dx - fx, dy - fy)
-          if finite(doorAng) then Aim.face(g, id, doorAng) end
+          local ddx, ddy = dx - fx, dy - fy
+          if ddx ~= 0 or ddy ~= 0 then
+            faceUnitDeg(g, id, math.deg(atan2(-ddy, ddx)) % 360)
+          end
         end
       end
 
