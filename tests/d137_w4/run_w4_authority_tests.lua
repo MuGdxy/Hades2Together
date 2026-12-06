@@ -530,7 +530,7 @@ runTest("1. Opus route_noop closed: Server E_POSE/E_ATK_FIRE + CLI menu.lua inpu
   near(fx.positions[1000002].X, 129, 1e-4, "guest hero real X moved to 129")
   near(fx.positions[1000002].Y, 200, 1e-4, "guest hero real Y at 200")
   near(fx.angles[1000002], 15, 1e-4, "guest hero real angle synced to 15")
-  eq(enemy.Health, 165, "enemy real HP dropped 200 - 35 = 165 via Damage()")
+  eq(enemy.Health, 160, "enemy real HP dropped 200 - 40 = 160 via Damage()")
 
   -- CLI `menu.lua input <seat> <moveX> <moveY>` starts from real hero pose (129, 200)
   -- and moves by speed * dt = 540 * (1/60) = 9 units (NOT setting x = 1!).
@@ -549,7 +549,7 @@ end)
 -- ============================================================================
 -- Test 2: Dual Non-Default Weapon Seats Real HP Deduction + Remote Native DamageHero Shielding + Handover
 -- ============================================================================
-runTest("2. Dual-seat weapon damage (15 vs 35) + remote DamageHero suppression + non-piercing E_HURT + >250ms silence handover", function()
+runTest("2. Dual-seat weapon damage (20 vs 40) + remote DamageHero suppression + non-piercing E_HURT + >250ms silence handover", function()
   local fx = makeEnv()
   local Session = fx.env.import("protocol/session.lua")
   local Game = fx.env.import("hack/game.lua")
@@ -649,15 +649,15 @@ runTest("2. Dual-seat weapon damage (15 vs 35) + remote DamageHero suppression +
   now = now + NetBudget.SIM_DT
   server:step()
 
-  -- Enemy started at 200; Seat 1 dealt 15 and Seat 2 dealt 35 -> 150!
-  eq(enemy.Health, 150, "enemy HP strictly reduced by 15 (seat 1) + 35 (seat 2) = 50")
+  -- Enemy started at 200; Seat 1 dealt 20 and Seat 2 dealt 40 -> 140!
+  eq(enemy.Health, 140, "enemy HP strictly reduced by 20 (seat 1) + 40 (seat 2) = 60")
   eq(#damageLogs, 2, "Damage invoked twice (once per seat)")
-  eq(damageLogs[1].args.DamageAmount, 15, "seat 1 effective damage = 15")
+  eq(damageLogs[1].args.DamageAmount, 20, "seat 1 effective damage = 20")
   eq(damageLogs[1].args.SourceProjectile, "ProjectileDagger", "seat 1 SourceProjectile forwarded")
   eq(damageLogs[1].args.ProjectileVolley, 1, "seat 1 ProjectileVolley forwarded")
   eq(damageLogs[1].args.DistanceSquared, 2500, "seat 1 DistanceSquared forwarded")
   ok(type(damageLogs[1].args.LifetimeFraction) == "number", "seat 1 LifetimeFraction forwarded")
-  eq(damageLogs[2].args.DamageAmount, 35, "seat 2 hammer effective damage = 35")
+  eq(damageLogs[2].args.DamageAmount, 40, "seat 2 hammer effective damage = 40")
 
   -- Native DamageHero on remote Seat 2 MUST be suppressed via shared game.adjudicate!
   local nativeHitCount = 0

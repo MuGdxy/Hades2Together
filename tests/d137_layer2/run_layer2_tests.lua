@@ -121,12 +121,12 @@ end
 -- ============================================================================
 -- 1. Dual-Seat 4-Tuple Collision & Dagger Hammer Base Damage (Astra R5-01/R6-01/R7-01)
 -- ============================================================================
-runTest("1. Dual-seat (roomInst, seat, seatGen=1, actionId=1) 20-step trajectory -> strictly 35, 15, 0, 0", function()
+runTest("1. Dual-seat (roomInst, seat, seatGen=1, actionId=1) 20-step trajectory -> strictly 40, 20, 0, 0", function()
   local sjson = SjsonLoader.new({ includeDefaults = true })
   local adj = Adjudicate.new({ roomInst = 7, simTick = 100, sjson = sjson })
   -- Both seats share roomInst=7 AND initial seatGen=1 (session.lua:77)!
-  adj:registerSeat(1, { seatGen = 1, traits = {} }) -- no hammer -> ProjectileDagger base 15
-  adj:registerSeat(2, { seatGen = 1, traits = { "DaggerFinalHitTrait" } }) -- hammer -> 15 + 20 = 35
+  adj:registerSeat(1, { seatGen = 1, traits = {} }) -- no hammer -> WeaponDagger (ProjectileDaggerSliceLeft) base 20
+  adj:registerSeat(2, { seatGen = 1, traits = { "DaggerFinalHitTrait" } }) -- hammer -> 20 + 20 = 40
 
   -- Record enemy #501 in XH-05 ring[31] across ticks 100..119
   for tick = 100, 119 do
@@ -142,7 +142,7 @@ runTest("1. Dual-seat (roomInst, seat, seatGen=1, actionId=1) 20-step trajectory
     actionId = 1, weaponName = "WeaponDagger", origin = { x = 350, y = 300, z = 0 }, aimAngle = 0,
   }), 100)
   assertTrue(f1.accepted, "seat 1 fire accepted")
-  assertEq(f1.effectiveBaseDamage, 15, "seat 1 fire-time effectiveBaseDamage=15")
+  assertEq(f1.effectiveBaseDamage, 20, "seat 1 fire-time effectiveBaseDamage=20")
 
   -- Step 2: Seat 2 ALSO fires WeaponDagger actionId=1 with SAME roomInst=7 & seatGen=1 at tick 101!
   local env2 = Messages.env(2, 1, 7, 0, 101, 101 * NetBudget.SIM_DT)
@@ -150,7 +150,7 @@ runTest("1. Dual-seat (roomInst, seat, seatGen=1, actionId=1) 20-step trajectory
     actionId = 1, weaponName = "WeaponDagger", origin = { x = 360, y = 300, z = 0 }, aimAngle = 0,
   }), 101)
   assertTrue(f2.accepted, "seat 2 fire accepted without colliding with seat 1")
-  assertEq(f2.effectiveBaseDamage, 35, "seat 2 fire-time effectiveBaseDamage=35")
+  assertEq(f2.effectiveBaseDamage, 40, "seat 2 fire-time effectiveBaseDamage=40")
   assertTrue(f1.fireKey ~= f2.fireKey, "4-tuple fireKeys must be strictly distinct")
 
   -- Step 3-6: Duplicate E_ATK_FIRE retransmissions must be rejected without overwriting cached damage
@@ -201,12 +201,12 @@ runTest("1. Dual-seat (roomInst, seat, seatGen=1, actionId=1) 20-step trajectory
   outputs[4] = hit1Dup.damage
 
   -- Steps 13-20: Additional Lua multiplier check (NEVER re-adds hammer +20!) & hot rollback replay parity
-  assertEq(outputs[1], 35, "output[1] == 35")
-  assertEq(outputs[2], 15, "output[2] == 15")
+  assertEq(outputs[1], 40, "output[1] == 40")
+  assertEq(outputs[2], 20, "output[2] == 20")
   assertEq(outputs[3], 0, "output[3] == 0")
   assertEq(outputs[4], 0, "output[4] == 0")
 
-  -- Replay same trajectory from hotSnap with 2.0x Lua multiplier -> must yield 70 (35*2, NOT (35+20)*2=110!) and 30 (15*2)
+  -- Replay same trajectory from hotSnap with 2.0x Lua multiplier -> must yield 80 (40*2, NOT (40+20)*2=120!) and 40 (20*2)
   adj:restoreHot(hotSnap)
   local hit2Mul = adj:handleHit(Messages.eHit(Messages.env(2, 1, 7, 0, 102, 102 * NetBudget.SIM_DT), {
     attackId = 1, hitSeq = 1, targetKey = 501, targetPos = { x = 404, y = 300 },
@@ -216,8 +216,8 @@ runTest("1. Dual-seat (roomInst, seat, seatGen=1, actionId=1) 20-step trajectory
     attackId = 1, hitSeq = 1, targetKey = 501, targetPos = { x = 404, y = 300 },
     weaponName = "WeaponDagger", sourceProjectile = "ProjectileDagger",
   }), 108, { luaOutgoingMultiplier = 2.0 })
-  assertEq(hit2Mul.damage, 70, "no double hammer add on 2x Lua mult (35*2=70)")
-  assertEq(hit1Mul.damage, 30, "no double hammer add on seat 1 (15*2=30)")
+  assertEq(hit2Mul.damage, 80, "no double hammer add on 2x Lua mult (40*2=80)")
+  assertEq(hit1Mul.damage, 40, "no double hammer add on seat 1 (20*2=40)")
 end)
 
 -- ============================================================================

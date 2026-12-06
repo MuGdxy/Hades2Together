@@ -74,8 +74,13 @@ Adjudicate.SUSTAINED_AUTHORITY_PROJECTILES = {
 --  Content/Scripts/TraitData_Lob.lua:532-540).
 Adjudicate.TRAIT_RULES = {
   DaggerFinalHitTrait = {
-    projectile = "ProjectileDagger",
-    damageAdd = 20, -- 15 -> 35 at fire time; NEVER re-added in CalculateBaseDamage
+    weapon = "WeaponDagger",
+    projectiles = {
+      ProjectileDagger = true,
+      ProjectileDaggerSliceLeft = true,
+      ProjectileDaggerSliceRight = true,
+    },
+    damageAdd = 20, -- retail TraitData_Dagger.lua:616-620 (WeaponDagger 20 -> 40 at fire time; NEVER re-added in CalculateBaseDamage)
   },
   DaggerThrowRangeTrait = {
     projectile = "ProjectileDaggerThrow",
@@ -220,7 +225,10 @@ end
 -- Constructor
 function Adjudicate.new(opts)
   opts = opts or {}
-  local sjson = opts.sjson or SjsonLoader.new({ includeDefaults = true })
+  local sjson = opts.sjson or SjsonLoader.new({
+    includeDefaults = true,
+    contentRoot = opts.contentRoot,
+  })
   local self = setmetatable({
     roomInst = floor(tonumber(opts.roomInst) or 1),
     simTick = floor(tonumber(opts.simTick) or 0),
@@ -426,31 +434,75 @@ local function isEffectOrDotDamage(triggerArgs)
   return false
 end
 
--- D137 W7-A (Opus Blocker P-1, Major P-2, Astra Blocker #3):
+-- D137 W7-A / W8-A (Opus Blocker P-1, Major P-2, Astra Blocker #3 & Major #2):
 -- Single shared direct-weapon vs boon-proc partition predicate invoked symmetrically by
 -- `shouldSuppressNativeEnemyDamage` (native Down.damage gate) and `handleHit` (client E_HIT gate)
--- so `Suppress_Native == Accept_E_HIT` holds identically across all weapon families.
+-- so `Suppress_Native == Accept_E_HIT` holds identically across all weapon families while
+-- eliminating cross-weapon prefix bleed (e.g. WeaponDagger NEVER matches ProjectileDaggerThrow!).
 function Adjudicate:belongsToFireInstance(inst, weaponName, projName)
   if type(inst) ~= "table" then return false end
+  local hasWeapon = type(weaponName) == "string" and weaponName ~= ""
   local hasProj = type(projName) == "string" and projName ~= ""
+
+  -- Helper: check if a distinct `weaponName` is merely a combo sub-weapon of `inst.weaponName`
+  -- (e.g. WeaponStaffSwing2 whose primary ProjectileStaffSwing2 belongs to WeaponStaffSwing).
+  local function isComboSubWeaponOfInst(wName)
+    if not (hasProj and type(inst.projectiles) == "table" and inst.projectiles[projName] == true) then
+      return false
+    end
+    if self.sjson and type(self.sjson.getWeapon) == "function" then
+      local wdef = self.sjson:getWeapon(wName)
+      if type(wdef) == "table" and type(wdef.Projectile) == "string"
+        and wdef.Projectile == projName and inst.projectiles[wdef.Projectile] == true then
+        return true
+      end
+    end
+    return false
+  end
+
+  -- 1. Cross-weapon rejection: if `weaponName` explicitly names a different weapon
+  -- (not inst.weaponName, not inst.sourceProjectile, and not a combo sub-weapon of inst),
+  -- NEVER attribute this hit to `inst`!
+  if hasWeapon and weaponName ~= inst.weaponName and weaponName ~= inst.sourceProjectile then
+    if not isComboSubWeaponOfInst(weaponName) then
+      return false
+    end
+  end
+
   if hasProj then
+    -- 2. Exact membership in this fire instance's authoritative projectile set.
     if type(inst.projectiles) == "table" and inst.projectiles[projName] == true then
       return true
     end
     if projName == inst.sourceProjectile or projName == inst.weaponName then
       return true
     end
-    if type(inst.sourceProjectile) == "string" and inst.sourceProjectile ~= ""
-      and inst.sourceProjectile ~= inst.weaponName
-      and projName:sub(1, #inst.sourceProjectile) == inst.sourceProjectile then
-      return true
+
+    -- 3. Reverse SJSON ownership guard: if `projName` is explicitly owned by another weapon
+    -- in `self.sjson` (e.g. ProjectileDaggerThrow -> WeaponDaggerThrow) and NOT by
+    -- `inst.weaponName`, NEVER allow generic prefix fallback to cross-attribute it!
+    if self.sjson and type(self.sjson.getProjectileOwners) == "function" then
+      local owners = self.sjson:getProjectileOwners(projName)
+      if type(owners) == "table" and next(owners) ~= nil then
+        return owners[inst.weaponName] == true
+      end
     end
-    if type(inst.weaponName) == "string" and inst.weaponName:sub(1, 6) == "Weapon" then
-      local stem = inst.weaponName:sub(7)
-      if #stem >= 3 then
-        local derivedPrefix = "Projectile" .. stem
-        if projName:sub(1, #derivedPrefix) == derivedPrefix then
-          return true
+
+    -- 4. Strictly scoped prefix fallback for custom/unknown projectiles NOT owned by any
+    -- other known weapon in SJSON, and only when weaponName is absent or matches inst.weaponName.
+    if not hasWeapon or weaponName == inst.weaponName then
+      if type(inst.sourceProjectile) == "string" and inst.sourceProjectile ~= ""
+        and inst.sourceProjectile ~= inst.weaponName
+        and projName:sub(1, #inst.sourceProjectile) == inst.sourceProjectile then
+        return true
+      end
+      if type(inst.weaponName) == "string" and inst.weaponName:sub(1, 6) == "Weapon" then
+        local stem = inst.weaponName:sub(7)
+        if #stem >= 3 then
+          local derivedPrefix = "Projectile" .. stem
+          if projName:sub(1, #derivedPrefix) == derivedPrefix then
+            return true
+          end
         end
       end
     end
@@ -458,7 +510,7 @@ function Adjudicate:belongsToFireInstance(inst, weaponName, projName)
     -- always classified as an independent proc (native 1x, rejected from E_HIT).
     return false
   end
-  if type(weaponName) == "string" and weaponName ~= "" then
+  if hasWeapon then
     return weaponName == inst.weaponName or weaponName == inst.sourceProjectile
   end
   return false
@@ -1135,9 +1187,13 @@ function Adjudicate:computeEffectiveBaseDamage(seat, weaponName, projName)
     for i = 1, #traits do
       local t = traits[i]
       local tName = t.name or t.Name
-      -- 1. Built-in retail hammer/trait rules (e.g. DaggerFinalHitTrait: ProjectileDagger 15 + 20 = 35)
+      -- 1. Built-in retail hammer/trait rules (e.g. DaggerFinalHitTrait: WeaponDagger 20 + 20 = 40)
       local rule = tName and Adjudicate.TRAIT_RULES[tName] or nil
-      if rule and (rule.projectile == nil or rule.projectile == resolvedProj) then
+      local ruleMatches = rule ~= nil
+        and (rule.weapon == nil or rule.weapon == weaponName)
+        and (rule.projectile == nil or rule.projectile == resolvedProj)
+        and (rule.projectiles == nil or rule.projectiles[resolvedProj] == true)
+      if ruleMatches then
         if type(rule.damageSet) == "number" then
           dmg = rule.damageSet
         end
@@ -1513,18 +1569,30 @@ function Adjudicate:handleHit(msg, nowTick, opts)
     return { accepted = false, damage = 0, reason = "authority_owned_projectile", fireKey = fkey }
   end
 
-  -- 3b. D137 W7-A (Opus P-1/P-2, Astra #3): Symmetric partition check with `shouldSuppressNativeEnemyDamage`.
-  -- Reject any E_HIT whose projectile/weapon does not belong to this direct-fire instance
-  -- (e.g. ZeusOnHitStrike, ArtemisCastVolley), since authority already settled that proc 1x natively!
-  if type(msg.sourceProjectile) == "string" and msg.sourceProjectile ~= "" then
-    if not self:belongsToFireInstance(fireInst, msg.weaponName or fireInst.weaponName, msg.sourceProjectile) then
+  -- 3b. D137 W7-A / W8-A (Opus P-1/P-2, Astra #3 & Major #2): Symmetric partition check with
+  -- `shouldSuppressNativeEnemyDamage` using BOTH `msg.weaponName` and `msg.sourceProjectile`.
+  -- Rejects independent procs (`proc_native`) AND forged/stale cross-weapon `attackId` mismatches
+  -- (`weapon_mismatch`, e.g. claiming melee attackId for ProjectileDaggerThrow).
+  local hasMsgProj = type(msg.sourceProjectile) == "string" and msg.sourceProjectile ~= ""
+  local hasMsgWeapon = type(msg.weaponName) == "string" and msg.weaponName ~= ""
+  if hasMsgProj or hasMsgWeapon then
+    if not self:belongsToFireInstance(fireInst, hasMsgWeapon and msg.weaponName or nil, hasMsgProj and msg.sourceProjectile or nil) then
+      local isWeaponMismatch = false
+      if hasMsgWeapon and msg.weaponName ~= fireInst.weaponName and msg.weaponName ~= fireInst.sourceProjectile then
+        isWeaponMismatch = true
+      elseif hasMsgProj and self.sjson and type(self.sjson.getProjectileOwners) == "function" then
+        local owners = self.sjson:getProjectileOwners(msg.sourceProjectile)
+        if type(owners) == "table" and next(owners) ~= nil and not owners[fireInst.weaponName] then
+          isWeaponMismatch = true
+        end
+      end
       self.stats.hitsRejected = self.stats.hitsRejected + 1
-      return { accepted = false, damage = 0, reason = "proc_native", fireKey = fkey }
-    end
-  elseif type(msg.weaponName) == "string" and msg.weaponName ~= "" then
-    if not self:belongsToFireInstance(fireInst, msg.weaponName, nil) then
-      self.stats.hitsRejected = self.stats.hitsRejected + 1
-      return { accepted = false, damage = 0, reason = "proc_native", fireKey = fkey }
+      return {
+        accepted = false,
+        damage = 0,
+        reason = isWeaponMismatch and "weapon_mismatch" or "proc_native",
+        fireKey = fkey,
+      }
     end
   end
 

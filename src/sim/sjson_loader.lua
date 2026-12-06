@@ -144,11 +144,11 @@ SjsonLoader.BUILTIN_FIXTURES = {
     -- Dagger family (retail PlayerWeapons.sjson:1866-2353)
     ["WeaponDagger"] = {
       Name = "WeaponDagger",
-      Projectile = "ProjectileDagger",
+      Projectile = "ProjectileDaggerSliceLeft",
       Projectiles = {
-        "ProjectileDagger", "ProjectileDaggerSliceLeft", "ProjectileDaggerSliceRight",
+        "ProjectileDaggerSliceLeft", "ProjectileDaggerSliceRight",
         "ProjectileDaggerSliceDouble", "ProjectileDaggerDash", "ProjectileDaggerBackstab",
-        "ProjectileDaggerBlink",
+        "ProjectileDaggerBlink", "ProjectileDagger",
       },
       Cooldown = 0.14,
     },
@@ -368,228 +368,76 @@ SjsonLoader.BUILTIN_FIXTURES = {
       Projectiles = { "ZeusCastAnywhereBlast" },
     },
   },
+  -- Mechanically synchronized against retail Content/Game/Projectiles/PlayerProjectiles.sjson
+  -- (resolving InheritFrom chains) for 100% Damage/Speed/Range/Fuse/StartDelay parity (D137 W8-A).
   projectiles = {
-    ["ProjectileBlink"] = {
-      Name = "ProjectileBlink",
-      Type = "STRAIGHT",
-      Range = 250,
-      Damage = 0,
-      Speed = 0,
-    },
-    ["ProjectileCastBlink"] = {
-      Name = "ProjectileCastBlink",
-      Type = "STRAIGHT",
-      Range = 250,
-      Damage = 0,
-      Speed = 0,
-    },
-    ["ProjectileCast"] = {
-      Name = "ProjectileCast",
-      Damage = 0,
-      Speed = 0,
-      Range = 0,
-    },
-    ["ProjectileStaffSwing1"] = {
-      Name = "ProjectileStaffSwing1",
-      Damage = 20,
-      Speed = 4000,
-      Range = 430,
-    },
-    ["ProjectileStaffSwing2"] = {
-      Name = "ProjectileStaffSwing2",
-      Damage = 25,
-      Speed = 4000,
-      Range = 430,
-      StartDelay = 0.04,
-    },
-    ["ProjectileStaffSwing3"] = {
-      Name = "ProjectileStaffSwing3",
-      Damage = 60,
-      Speed = 0,
-      Range = 100,
-      StartDelay = 0.04,
-    },
-    ["ProjectileStaffSwing5"] = {
-      Name = "ProjectileStaffSwing5",
-      Damage = 100,
-      Speed = 4000,
-      Range = 330,
-      StartDelay = 0.11,
-    },
-    ["ProjectileSwing5"] = {
-      Name = "ProjectileSwing5",
-      Damage = 160,
-      Speed = 4000,
-      Range = 1080,
-    },
-    ["ProjectileStaffDash"] = {
-      Name = "ProjectileStaffDash",
-      Damage = 30,
-      Speed = 4800,
-      Range = 640,
-    },
-    ["ProjectileStaffBolt"] = {
-      Name = "ProjectileStaffBolt",
-      Damage = 20,
-      Speed = 0,
-      Range = 880,
-    },
-    ["ProjectileStaffBall"] = {
-      Name = "ProjectileStaffBall",
-      Damage = 40,
-      Speed = 5000,
-      Range = 880,
-      StartDelay = 0.08,
-    },
-    ["ProjectileStaffBallCharged"] = {
-      Name = "ProjectileStaffBallCharged",
-      Damage = 80,
-      Speed = 780,
-      Range = 880,
-      StartDelay = 0.05,
-    },
-    ["ProjectileDagger"] = {
-      Name = "ProjectileDagger",
-      Damage = 15,
-      Speed = 0,
-      Range = 220,
-    },
-    ["ProjectileDaggerSliceLeft"] = {
-      Name = "ProjectileDaggerSliceLeft",
-      Damage = 15,
-      Speed = 0,
-      Range = 220,
-    },
-    ["ProjectileDaggerSliceRight"] = {
-      Name = "ProjectileDaggerSliceRight",
-      Damage = 15,
-      Speed = 0,
-      Range = 220,
-    },
-    ["ProjectileDaggerSliceDouble"] = {
-      Name = "ProjectileDaggerSliceDouble",
-      Damage = 25,
-      Speed = 0,
-      Range = 220,
-    },
-    ["ProjectileDaggerDash"] = {
-      Name = "ProjectileDaggerDash",
-      Damage = 20,
-      Speed = 0,
-      Range = 240,
-    },
-    ["ProjectileDaggerBackstab"] = {
-      Name = "ProjectileDaggerBackstab",
-      Damage = 50,
-      Speed = 0,
-      Range = 260,
-    },
-    ["ProjectileDaggerThrow"] = {
-      Name = "ProjectileDaggerThrow",
-      Damage = 25,
-      Speed = 3000,
-      Range = 830,
-      StartDelay = 0.04,
-    },
-    ["ProjectileAxe3"] = {
-      Name = "ProjectileAxe3",
-      Damage = 40,
-      Speed = 0,
-      Range = 360,
-    },
-    ["ProjectileAxe2"] = {
-      Name = "ProjectileAxe2",
-      Damage = 70,
-      Speed = 0,
-      Range = 360,
-    },
-    ["ProjectileAxeOverhead"] = {
-      Name = "ProjectileAxeOverhead",
-      Damage = 150,
-      Speed = 0,
-      Range = 400,
-    },
-    ["ProjectileAxeDash"] = {
-      Name = "ProjectileAxeDash",
-      Damage = 35,
-      Speed = 0,
-      Range = 340,
-    },
-    ["ProjectileAxeSpin"] = {
-      Name = "ProjectileAxeSpin",
-      Damage = 25,
-      Speed = 0,
-      Range = 340,
-    },
-    ["ProjectileAxeSpecial"] = {
-      Name = "ProjectileAxeSpecial",
-      Damage = 30,
-      Speed = 0,
-      Range = 320,
-    },
-    ["ProjectileAxeBlock2"] = {
-      Name = "ProjectileAxeBlock2",
-      Damage = 45,
-      Speed = 1600,
-      Range = 800,
-    },
-    ["ProjectileTorchBall"] = {
-      Name = "ProjectileTorchBall",
-      Damage = 20,
-      Speed = 1000,
-      Range = 950,
-    },
-    ["ProjectileTorchOrbit"] = {
-      Name = "ProjectileTorchOrbit",
-      Damage = 25,
-      Speed = 1200,
-      Range = 600,
-    },
-    ["ProjectileLob"] = {
-      Name = "ProjectileLob",
-      Damage = 50,
-      Speed = 1400,
-      Range = 750,
-    },
-    ["ProjectileThrowBlink"] = {
-      Name = "ProjectileThrowBlink",
-      Damage = 30,
-      Speed = 1800,
-      Range = 500,
-    },
-    ["ProjectileSuit"] = {
-      Name = "ProjectileSuit",
-      Damage = 40,
-      Speed = 0,
-      Range = 280,
-      StartDelay = 0.03,
-    },
-    ["ProjectileSuit2"] = {
-      Name = "ProjectileSuit2",
-      Damage = 40,
-      Speed = 0,
-      Range = 280,
-      StartDelay = 0.05,
-    },
-    ["ProjectileSuit3"] = {
-      Name = "ProjectileSuit3",
-      Damage = 80,
-      Speed = 0,
-      Range = 320,
-      StartDelay = 0.04,
-    },
-    ["ProjectileSuitDash"] = {
-      Name = "ProjectileSuitDash",
-      Damage = 15,
-      Speed = 0,
-      Range = 260,
-    },
-    ["ProjectileSuitRangedUnguided"] = {
-      Name = "ProjectileSuitRangedUnguided",
-      Damage = 20,
-      Speed = 800,
-      Range = 900,
-    },
+    ["ProjectileAxe"] = { Name = "ProjectileAxe", Damage = 50, Speed = 0, Range = 0, Fuse = 0.26, StartDelay = 0.02 },
+    ["ProjectileAxe2"] = { Name = "ProjectileAxe2", Type = "ARC", Damage = 90, Speed = 2000, Range = 0, StartDelay = 0.03 },
+    ["ProjectileAxe3"] = { Name = "ProjectileAxe3", Type = "ARC", Damage = 70, Speed = 2400, Range = 0, StartDelay = 0.02 },
+    ["ProjectileAxeBlock2"] = { Name = "ProjectileAxeBlock2", Type = "INSTANT", Damage = 140, Range = 1.0, Fuse = 0.01, StartDelay = 0.06 },
+    ["ProjectileAxeDash"] = { Name = "ProjectileAxeDash", Damage = 40, Speed = 0, Range = 0, Fuse = 0.26, StartDelay = 0.02 },
+    ["ProjectileAxeNergalFast"] = { Name = "ProjectileAxeNergalFast", Type = "STRAIGHT", Damage = 90, Range = 1.0, Fuse = 0.11 },
+    ["ProjectileAxeOverhead"] = { Name = "ProjectileAxeOverhead", Type = "STRAIGHT", Damage = 180, Range = 1.0, Fuse = 0.16 },
+    ["ProjectileAxeSpecial"] = { Name = "ProjectileAxeSpecial", Damage = 20, Speed = 0, Range = 0, Fuse = 0.15, StartDelay = 0.12 },
+    ["ProjectileAxeSpin"] = { Name = "ProjectileAxeSpin", Type = "STRAIGHT", Damage = 50, Range = 1.0, Fuse = 0 },
+    ["ProjectileBlink"] = { Name = "ProjectileBlink", Type = "STRAIGHT", Damage = 0, Range = 250, Fuse = 0.0 },
+    ["ProjectileCast"] = { Name = "ProjectileCast", Type = "INSTANT", Damage = 0, Range = 0.0, Fuse = 3 },
+    ["ProjectileCastBlink"] = { Name = "ProjectileCastBlink", Type = "STRAIGHT", Damage = 0, Range = 250, Fuse = 0.0 },
+    ["ProjectileCastFireball"] = { Name = "ProjectileCastFireball", Type = "STRAIGHT", Damage = 50, Speed = 1200, Range = 1100, Fuse = -1 },
+    ["ProjectileCastHades"] = { Name = "ProjectileCastHades", Type = "HOMING", Damage = 50, Speed = 1250.0, Range = 2000.0, StartDelay = 0.1 },
+    ["ProjectileCastLob"] = { Name = "ProjectileCastLob", Type = "LOB", Damage = 50, Speed = 1200, Range = 600 },
+    ["ProjectileDagger"] = { Name = "ProjectileDagger", Type = "STRAIGHT", Damage = 15, Speed = 0, Range = 0, Fuse = 0.1, StartDelay = 0.02 },
+    ["ProjectileDaggerBackstab"] = { Name = "ProjectileDaggerBackstab", Type = "STRAIGHT", Damage = 100, Speed = 0, Range = 0, Fuse = 0.1, StartDelay = 0.21 },
+    ["ProjectileDaggerBlink"] = { Name = "ProjectileDaggerBlink", Damage = 0, Range = 1000, Fuse = 0.01 },
+    ["ProjectileDaggerDash"] = { Name = "ProjectileDaggerDash", Type = "ARC", Damage = 45, Speed = 1800, Range = 0 },
+    ["ProjectileDaggerSliceDouble"] = { Name = "ProjectileDaggerSliceDouble", Type = "STRAIGHT", Damage = 90, Range = 1.0, Fuse = 0.05, StartDelay = 0.06 },
+    ["ProjectileDaggerSliceLeft"] = { Name = "ProjectileDaggerSliceLeft", Type = "ARC", Damage = 20, Speed = 1600, Range = 0 },
+    ["ProjectileDaggerSliceRight"] = { Name = "ProjectileDaggerSliceRight", Type = "ARC", Damage = 20, Speed = 1600, Range = 0 },
+    ["ProjectileDaggerThrow"] = { Name = "ProjectileDaggerThrow", Type = "HOMING", Damage = 25, Speed = 3000, Range = 830, Fuse = 1, StartDelay = 0.04 },
+    ["ProjectileLob"] = { Name = "ProjectileLob", Type = "HOMING", Damage = 40, Speed = 400, Range = 790 },
+    ["ProjectileLobCharged"] = { Name = "ProjectileLobCharged", Type = "LOB", Damage = 150, Speed = 1000, Range = 630 },
+    ["ProjectileLobChargedPulse"] = { Name = "ProjectileLobChargedPulse", Type = "INSTANT", Damage = 150, Speed = 1000, Range = 630 },
+    ["ProjectileLobOverheat"] = { Name = "ProjectileLobOverheat", Type = "STRAIGHT", Damage = 200, Speed = 2500, Fuse = 0.25 },
+    ["ProjectileLobPulse"] = { Name = "ProjectileLobPulse", Type = "STRAIGHT", Damage = 20, Range = 50, Fuse = 0.01 },
+    ["ProjectileStaffBall"] = { Name = "ProjectileStaffBall", Type = "HOMING", Damage = 40, Speed = 5000.0, Range = 880.0, StartDelay = 0.08 },
+    ["ProjectileStaffBallCharged"] = { Name = "ProjectileStaffBallCharged", Type = "HOMING", Damage = 80, Speed = 780.0, Range = 880.0, StartDelay = 0.05 },
+    ["ProjectileStaffBolt"] = { Name = "ProjectileStaffBolt", Type = "HOMING", Damage = 20, Speed = 0, Range = 880.0 },
+    ["ProjectileStaffBoltCharged"] = { Name = "ProjectileStaffBoltCharged", Type = "HOMING", Damage = 30, Speed = 6080.0, Range = 880.0, StartDelay = 0.05 },
+    ["ProjectileStaffDash"] = { Name = "ProjectileStaffDash", Type = "STRAIGHT", Damage = 30, Speed = 4800, Range = 640 },
+    ["ProjectileStaffDashHuge"] = { Name = "ProjectileStaffDashHuge", Type = "STRAIGHT", Damage = 30, Speed = 4800, Range = 640 },
+    ["ProjectileStaffSingle"] = { Name = "ProjectileStaffSingle", Type = "STRAIGHT", Damage = 20, Range = 1.0, Fuse = 0.0 },
+    ["ProjectileStaffSwing1"] = { Name = "ProjectileStaffSwing1", Type = "STRAIGHT", Damage = 20, Speed = 4000, Range = 430 },
+    ["ProjectileStaffSwing2"] = { Name = "ProjectileStaffSwing2", Type = "STRAIGHT", Damage = 25, Speed = 4000, Range = 430, StartDelay = 0.04 },
+    ["ProjectileStaffSwing3"] = { Name = "ProjectileStaffSwing3", Type = "STRAIGHT", Damage = 60, Speed = 4000, Range = 430, StartDelay = 0.03 },
+    ["ProjectileStaffSwing5"] = { Name = "ProjectileStaffSwing5", Type = "STRAIGHT", Damage = 100, Speed = 4000, Range = 330, StartDelay = 0.11 },
+    ["ProjectileStaffWall"] = { Name = "ProjectileStaffWall", Damage = 25, Range = 1500.0, Fuse = 5 },
+    ["ProjectileSuit"] = { Name = "ProjectileSuit", Type = "STRAIGHT", Damage = 40, Fuse = 0.1, StartDelay = 0.03 },
+    ["ProjectileSuit2"] = { Name = "ProjectileSuit2", Type = "STRAIGHT", Damage = 40, Fuse = 0.1, StartDelay = 0.05 },
+    ["ProjectileSuit3"] = { Name = "ProjectileSuit3", Type = "STRAIGHT", Damage = 80, Fuse = 0.1, StartDelay = 0.04 },
+    ["ProjectileSuitCharged"] = { Name = "ProjectileSuitCharged", Type = "STRAIGHT", Damage = 30, Speed = 1500, Fuse = 0.15, StartDelay = 0.3 },
+    ["ProjectileSuitChargedSplit"] = { Name = "ProjectileSuitChargedSplit", Type = "STRAIGHT", Damage = 30, Speed = 1500, Fuse = 0.15, StartDelay = 0.3 },
+    ["ProjectileSuitCharged_Stage2"] = { Name = "ProjectileSuitCharged_Stage2", Type = "STRAIGHT", Damage = 30, Speed = 1000, Fuse = 0.15, StartDelay = 0.3 },
+    ["ProjectileSuitDash"] = { Name = "ProjectileSuitDash", Type = "STRAIGHT", Damage = 15, Fuse = 0.07 },
+    ["ProjectileSuitDouble"] = { Name = "ProjectileSuitDouble", Type = "STRAIGHT", Damage = 70, Fuse = 0.1, StartDelay = 0.03 },
+    ["ProjectileSuitRangedCharged"] = { Name = "ProjectileSuitRangedCharged", Type = "HOMING", Damage = 40, Speed = 1000, Range = 2600, Fuse = 5 },
+    ["ProjectileSuitRangedChargedUnguided"] = { Name = "ProjectileSuitRangedChargedUnguided", Type = "STRAIGHT", Damage = 40, Speed = 600, Range = 200, Fuse = 0.3 },
+    ["ProjectileSuitRangedGuided"] = { Name = "ProjectileSuitRangedGuided", Type = "HOMING", Damage = 30, Speed = 800, Range = 635, Fuse = 2.0 },
+    ["ProjectileSuitRangedUnguided"] = { Name = "ProjectileSuitRangedUnguided", Type = "Lob", Damage = 30, Speed = 800, Range = 130, Fuse = 0.4 },
+    ["ProjectileSuitSplit"] = { Name = "ProjectileSuitSplit", Type = "STRAIGHT", Damage = 40, Fuse = 0.1, StartDelay = 0.03 },
+    ["ProjectileSuitSplit2"] = { Name = "ProjectileSuitSplit2", Type = "STRAIGHT", Damage = 40, Fuse = 0.1, StartDelay = 0.05 },
+    ["ProjectileSuitSplit3"] = { Name = "ProjectileSuitSplit3", Type = "STRAIGHT", Damage = 80, Fuse = 0.1, StartDelay = 0.04 },
+    ["ProjectileSwing5"] = { Name = "ProjectileSwing5", Type = "STRAIGHT", Damage = 160, Speed = 4000, Range = 1080.0 },
+    ["ProjectileThrowBlink"] = { Name = "ProjectileThrowBlink", Type = "STRAIGHT", Damage = 45, Range = 250, Fuse = 0.01 },
+    ["ProjectileThrowCharged"] = { Name = "ProjectileThrowCharged", Type = "STRAIGHT", Damage = 130, Speed = 1000, Fuse = 0.4 },
+    ["ProjectileThrowChargedSmall"] = { Name = "ProjectileThrowChargedSmall", Type = "STRAIGHT", Damage = 20, Speed = 1000, Fuse = 0.4 },
+    ["ProjectileTorchBall"] = { Name = "ProjectileTorchBall", Type = "HOMING", Damage = 30, Speed = 1250, Range = 2000 },
+    ["ProjectileTorchGhost"] = { Name = "ProjectileTorchGhost", Type = "HOMING", Damage = 30, Speed = 800, Range = 2000 },
+    ["ProjectileTorchGhostLarge"] = { Name = "ProjectileTorchGhostLarge", Type = "HOMING", Damage = 75, Speed = 800, Range = 2000 },
+    ["ProjectileTorchOrbit"] = { Name = "ProjectileTorchOrbit", Type = "ARC", Damage = 20, Speed = 1200, Range = 260, Fuse = 0.5, StartDelay = 0 },
+    ["ProjectileTorchOrbitEx"] = { Name = "ProjectileTorchOrbitEx", Type = "ARC", Damage = 40, Speed = 260, Range = 540, Fuse = 5, StartDelay = 0 },
+    ["ProjectileTorchRepeatStrike"] = { Name = "ProjectileTorchRepeatStrike", Type = "INSTANT", Damage = 75, Range = 0.0, Fuse = 0.35 },
+    ["ProjectileTorchWave"] = { Name = "ProjectileTorchWave", Type = "STRAIGHT", Damage = 75, Speed = 2000, Fuse = 0.25 },
+    ["ZeusCastAnywhereBlast"] = { Name = "ZeusCastAnywhereBlast", Type = "INSTANT", Damage = 60, Range = 0, Fuse = 0.0 },
   },
   animations = {
     ["PillarRegen"] = {
@@ -1020,7 +868,9 @@ local function resolveInheritance(map, name, stack)
   return mergeInherited(parentResolved, raw)
 end
 
-local function indexList(targetMap, list)
+local RETAIL_PARSED_CACHE = {}
+
+local function indexList(targetMap, list, preserveWeaponProjectiles)
   if type(list) ~= "table" then
     return 0
   end
@@ -1028,7 +878,26 @@ local function indexList(targetMap, list)
   for i = 1, #list do
     local entry = list[i]
     if type(entry) == "table" and type(entry.Name) == "string" then
-      targetMap[entry.Name] = deepCopy(entry)
+      local copy = deepCopy(entry)
+      if preserveWeaponProjectiles then
+        local existing = targetMap[entry.Name]
+        if type(existing) == "table" and type(existing.Projectiles) == "table" and copy.Projectiles == nil then
+          copy.Projectiles = deepCopy(existing.Projectiles)
+          if type(copy.Projectile) == "string" and copy.Projectile ~= "" and copy.Projectile ~= "null" then
+            local found = false
+            for j = 1, #copy.Projectiles do
+              if copy.Projectiles[j] == copy.Projectile then
+                found = true
+                break
+              end
+            end
+            if not found then
+              table.insert(copy.Projectiles, 1, copy.Projectile)
+            end
+          end
+        end
+      end
+      targetMap[entry.Name] = copy
       count = count + 1
     end
   end
@@ -1045,6 +914,7 @@ function SjsonLoader.new(opts)
     units = {},
     animations = {},
     fileCache = {},
+    _projOwnersCache = nil,
   }, SjsonLoader)
 
   if opts.includeDefaults ~= false then
@@ -1053,6 +923,10 @@ function SjsonLoader.new(opts)
         self[cat][name] = deepCopy(data)
       end
     end
+  end
+
+  if type(opts.contentRoot) == "string" and opts.contentRoot ~= "" and opts.autoLoad ~= false then
+    self:loadFromContentRoot(opts.contentRoot)
   end
 
   if type(opts.fixtures) == "table" then
@@ -1080,6 +954,7 @@ function SjsonLoader:injectFixtures(fixtures)
       end
     end
   end
+  self._projOwnersCache = nil
   return self
 end
 
@@ -1100,24 +975,63 @@ function SjsonLoader:loadFile(relPath)
   if not fullPath then
     return nil, pathErr
   end
-  local parsed, parseErr = SjsonLoader.parseFile(fullPath)
+  local parsed = RETAIL_PARSED_CACHE[fullPath]
   if not parsed then
-    return nil, parseErr
+    local parseErr
+    parsed, parseErr = SjsonLoader.parseFile(fullPath)
+    if not parsed then
+      return nil, parseErr
+    end
+    RETAIL_PARSED_CACHE[fullPath] = parsed
   end
   if type(parsed.Weapons) == "table" then
-    indexList(self.weapons, parsed.Weapons)
+    indexList(self.weapons, parsed.Weapons, true)
   end
   if type(parsed.Projectiles) == "table" then
-    indexList(self.projectiles, parsed.Projectiles)
+    indexList(self.projectiles, parsed.Projectiles, false)
   end
   if type(parsed.Units) == "table" then
-    indexList(self.units, parsed.Units)
+    indexList(self.units, parsed.Units, false)
   end
   if type(parsed.Animations) == "table" then
-    indexList(self.animations, parsed.Animations)
+    indexList(self.animations, parsed.Animations, false)
   end
   self.fileCache[relPath] = parsed
+  self._projOwnersCache = nil
   return parsed
+end
+
+-- D137 W8-A (Opus Q-1/Q-2): Load retail PlayerWeapons.sjson and PlayerProjectiles.sjson
+-- from a Content/ (or Content/Game/) directory, safely overlaying onto defaults if present.
+-- Callable both as `SjsonLoader.loadFromContentRoot(root, opts)` and `loader:loadFromContentRoot(root)`.
+function SjsonLoader:loadFromContentRoot(contentRoot, opts)
+  if self == SjsonLoader or type(self) == "string" then
+    local root = (type(self) == "string") and self or contentRoot
+    local cfg = (type(self) == "string") and contentRoot or opts
+    local o = type(cfg) == "table" and deepCopy(cfg) or {}
+    o.contentRoot = root
+    o.autoLoad = false
+    local loader = SjsonLoader.new(o)
+    loader:loadFromContentRoot(root)
+    return loader
+  end
+  local root = (type(contentRoot) == "string" and contentRoot ~= "") and contentRoot or self.contentRoot
+  if type(root) ~= "string" or root == "" then
+    return false, "no contentRoot configured"
+  end
+  self.contentRoot = root
+  local loadedWeapons, wErr = self:loadFile("Game/Weapons/PlayerWeapons.sjson")
+  if not loadedWeapons then
+    loadedWeapons, wErr = self:loadFile("Weapons/PlayerWeapons.sjson")
+  end
+  local loadedProjectiles, pErr = self:loadFile("Game/Projectiles/PlayerProjectiles.sjson")
+  if not loadedProjectiles then
+    loadedProjectiles, pErr = self:loadFile("Projectiles/PlayerProjectiles.sjson")
+  end
+  if loadedWeapons or loadedProjectiles then
+    return true, { weapons = loadedWeapons ~= nil, projectiles = loadedProjectiles ~= nil }
+  end
+  return false, wErr or pErr
 end
 
 function SjsonLoader:loadText(sjsonText)
@@ -1126,17 +1040,18 @@ function SjsonLoader:loadText(sjsonText)
     return nil, err
   end
   if type(parsed.Weapons) == "table" then
-    indexList(self.weapons, parsed.Weapons)
+    indexList(self.weapons, parsed.Weapons, true)
   end
   if type(parsed.Projectiles) == "table" then
-    indexList(self.projectiles, parsed.Projectiles)
+    indexList(self.projectiles, parsed.Projectiles, false)
   end
   if type(parsed.Units) == "table" then
-    indexList(self.units, parsed.Units)
+    indexList(self.units, parsed.Units, false)
   end
   if type(parsed.Animations) == "table" then
-    indexList(self.animations, parsed.Animations)
+    indexList(self.animations, parsed.Animations, false)
   end
+  self._projOwnersCache = nil
   return parsed
 end
 
@@ -1157,6 +1072,7 @@ function SjsonLoader:loadNamedFromFile(relPath, category, name)
   end
   if self[category] then
     self[category][name] = entry
+    self._projOwnersCache = nil
   end
   return deepCopy(entry)
 end
@@ -1195,6 +1111,32 @@ function SjsonLoader:getWeaponProjectiles(weaponName)
   end
   visit(weaponName)
   return list
+end
+
+-- D137 W8-A (Astra Major #2): Reverse ownership map projName -> { [weaponName] = true }
+-- so direct-hit attribution & belongsToFireInstance NEVER bleed a projectile registered to
+-- one weapon (e.g. ProjectileDaggerThrow -> WeaponDaggerThrow) onto another (WeaponDagger).
+function SjsonLoader:getProjectileOwners(projName)
+  if type(projName) ~= "string" or projName == "" then
+    return nil
+  end
+  if not self._projOwnersCache then
+    local cache = {}
+    for wName in pairs(self.weapons) do
+      local projs = self:getWeaponProjectiles(wName)
+      for i = 1, #projs do
+        local p = projs[i]
+        local owners = cache[p]
+        if not owners then
+          owners = {}
+          cache[p] = owners
+        end
+        owners[wName] = true
+      end
+    end
+    self._projOwnersCache = cache
+  end
+  return self._projOwnersCache[projName]
 end
 
 function SjsonLoader:getProjectile(name)

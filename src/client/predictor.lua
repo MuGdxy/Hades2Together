@@ -29,6 +29,18 @@ end
 local NetBudget = loadMod("protocol/net_budget.lua", "src.protocol.net_budget")
 local Messages = loadMod("protocol/messages.lua", "src.protocol.messages")
 local Phi = loadMod("input/phi.lua", "src.input.phi")
+local SjsonLoader = loadMod("sim/sjson_loader.lua", "src.sim.sjson_loader")
+
+local DEFAULT_SJSON = nil
+local function getDefaultSjson()
+  if not DEFAULT_SJSON then
+    DEFAULT_SJSON = SjsonLoader.new({ includeDefaults = true })
+  end
+  return DEFAULT_SJSON
+end
+
+local MAX_RECENT_FIRES = 32
+local MAX_PROJ_ACTION_MAP = 128
 
 local Predictor = {}
 Predictor.__index = Predictor
@@ -240,8 +252,13 @@ function Predictor.new(opts)
     nextVoteId = 0,
     nextUplinkVersion = 0,
 
+    sjson = opts.sjson or getDefaultSjson(),
     lastFireActionId = nil,
     activeFires = {},
+    recentFires = {},
+    fireSeq = 0,
+    projectileActionMap = {},
+    projectileActionOrder = {},
     pendingEvents = {},
   }, Predictor)
 end
@@ -395,6 +412,9 @@ function Predictor:setRoomContext(roomInst, seatGen, tpEpoch)
     self:clearPendingEvents()
     self._reboundedRoomInst = nil
     self.activeFires = {}
+    self.recentFires = {}
+    self.projectileActionMap = {}
+    self.projectileActionOrder = {}
     self.lastFireActionId = nil
     if type(self.charge) == "table" then
       self.charge.active = false
@@ -835,15 +855,13 @@ function Predictor:step(intent, dt, opts)
         blinkBlockedThisStep = blocked
       end
 
-      self.lastFireActionId = actId
-      self.activeFires[actId] = {
-        actionId = actId,
-        weaponName = wpn,
+      self:recordFireEntry(actId, wpn, {
         origin = origin,
         aimAngle = aimAng,
         fireTime = self.clientTime,
+        tick = self.viewTick,
         authorityPersistent = Predictor.AUTHORITY_PERSISTENT_WEAPONS[wpn] == true,
-      }
+      })
 
       pushValidated(outEvents, outRouted, Messages.eAtkFire(self:makeEnv(), {
         actionId = actId,
@@ -1183,17 +1201,256 @@ end
 
 -- ---- Bilateral Combat Reporting (§3.3) ------------------------------------
 
+local function buildFireProjectileSet(sjson, weaponName, fire)
+  local set = {}
+  local primary = type(fire) == "table" and fire.sourceProjectile or nil
+  local function add(p)
+    if type(p) == "string" and p ~= "" and p ~= "null" then
+      set[p] = true
+      if primary == nil then primary = p end
+    end
+  end
+  if type(fire) == "table" and type(fire.projectiles) == "table" then
+    for i = 1, #fire.projectiles do add(fire.projectiles[i]) end
+    for k, v in pairs(fire.projectiles) do
+      if type(k) == "string" and v then add(k) end
+    end
+  end
+  if sjson and type(weaponName) == "string" and weaponName ~= "" then
+    if type(sjson.getWeapon) == "function" then
+      local wdef = sjson:getWeapon(weaponName)
+      if type(wdef) == "table" and type(wdef.Projectile) == "string" then
+        add(wdef.Projectile)
+      end
+    end
+    if type(sjson.getWeaponProjectiles) == "function" then
+      local projs = sjson:getWeaponProjectiles(weaponName)
+      if type(projs) == "table" then
+        for i = 1, #projs do add(projs[i]) end
+      end
+    end
+  end
+  add(primary)
+  return set, primary
+end
+
+-- D137 W8-A (Astra Major #2): Record a predicted fire entry with resolved projectile set
+-- in both `activeFires[actionId]` and the bounded `recentFires` ring.
+function Predictor:recordFireEntry(actionId, weaponName, meta)
+  if type(actionId) ~= "number" or actionId < 1 then return nil end
+  actionId = floor(actionId)
+  meta = type(meta) == "table" and meta or {}
+  local sjson = self.sjson or getDefaultSjson()
+  self.sjson = sjson
+  local projSet, primaryProj = buildFireProjectileSet(sjson, weaponName, meta)
+  self.fireSeq = (self.fireSeq or 0) + 1
+  local entry = {
+    actionId = actionId,
+    weaponName = weaponName,
+    sourceProjectile = meta.sourceProjectile or primaryProj,
+    projectiles = projSet,
+    origin = meta.origin,
+    aimAngle = meta.aimAngle,
+    fireTime = meta.fireTime or self.clientTime,
+    tick = meta.tick or self.viewTick,
+    fireSeq = self.fireSeq,
+    authorityPersistent = meta.authorityPersistent ~= nil and (meta.authorityPersistent == true)
+      or (Predictor.AUTHORITY_PERSISTENT_WEAPONS[weaponName] == true),
+  }
+  self.lastFireActionId = actionId
+  self.activeFires = self.activeFires or {}
+  self.activeFires[actionId] = entry
+  self.recentFires = self.recentFires or {}
+  for i = #self.recentFires, 1, -1 do
+    if self.recentFires[i] and self.recentFires[i].actionId == actionId then
+      table.remove(self.recentFires, i)
+      break
+    end
+  end
+  self.recentFires[#self.recentFires + 1] = entry
+  while #self.recentFires > MAX_RECENT_FIRES do
+    table.remove(self.recentFires, 1)
+  end
+  return entry
+end
+
+-- Collect active/recent predicted fires newest-first, seamlessly including entries added
+-- directly to `self.activeFires[id]` as well as those recorded through `recordFireEntry`.
+function Predictor:_collectCandidateFires()
+  local out = {}
+  local seen = {}
+  if type(self.recentFires) == "table" then
+    for i = #self.recentFires, 1, -1 do
+      local f = self.recentFires[i]
+      if type(f) == "table" and type(f.actionId) == "number" and not seen[f.actionId] then
+        seen[f.actionId] = true
+        out[#out + 1] = f
+      end
+    end
+  end
+  if type(self.activeFires) == "table" then
+    local extras = {}
+    for id, f in pairs(self.activeFires) do
+      if type(id) == "number" and type(f) == "table" and not seen[id] then
+        extras[#extras + 1] = { id = id, fire = f }
+      end
+    end
+    table.sort(extras, function(a, b)
+      local sa = type(a.fire.fireSeq) == "number" and a.fire.fireSeq or a.id
+      local sb = type(b.fire.fireSeq) == "number" and b.fire.fireSeq or b.id
+      if sa ~= sb then return sa > sb end
+      return a.id > b.id
+    end)
+    for i = 1, #extras do
+      local item = extras[i]
+      local f = item.fire
+      if f.actionId == nil then f.actionId = item.id end
+      seen[item.id] = true
+      out[#out + 1] = f
+    end
+  end
+  return out
+end
+
+-- D137 W8-A (Astra Major #2): Resolve the firing actionId for a local hit or spawned
+-- projectile in strict priority order:
+--   1. Explicit `spec.attackId` / `spec.actionId`;
+--   2. `projectileId -> actionId` map binding;
+--   3. Most recent predicted fire matching `SourceWeapon` AND/OR owning `SourceProjectile`
+--      via SjsonLoader (NEVER matching WeaponDagger for ProjectileDaggerThrow!);
+--   4. Fallback to `self.lastFireActionId` ONLY when no weapon/projectile metadata is given.
+function Predictor:resolveFireActionId(spec)
+  spec = type(spec) == "table" and spec or {}
+  local explicitId = spec.attackId or spec.actionId
+  if type(explicitId) == "number" and explicitId >= 1 then
+    return floor(explicitId)
+  end
+
+  local pid = spec.projectileId or spec.ProjectileId
+  if pid ~= nil and type(self.projectileActionMap) == "table" then
+    local bound = self.projectileActionMap[pid]
+    if type(bound) == "number" and bound >= 1 then
+      return bound
+    end
+  end
+
+  local wName = spec.weaponName or spec.SourceWeapon or spec.WeaponName
+  local pName = spec.sourceProjectile or spec.SourceProjectile
+  local hasWeapon = type(wName) == "string" and wName ~= ""
+  local hasProj = type(pName) == "string" and pName ~= ""
+
+  if not hasWeapon and not hasProj then
+    if pid ~= nil then
+      -- ProjectileId was supplied without weapon/projectile names and wasn't bound;
+      -- fall back to lastFireActionId only if no weapon/projectile metadata contradicted it.
+      return self.lastFireActionId
+    end
+    return self.lastFireActionId
+  end
+
+  local sjson = self.sjson or getDefaultSjson()
+  self.sjson = sjson
+  local projOwners = (hasProj and type(sjson.getProjectileOwners) == "function")
+    and sjson:getProjectileOwners(pName) or nil
+  local hasKnownProjOwners = type(projOwners) == "table" and next(projOwners) ~= nil
+  local candidates = self:_collectCandidateFires()
+
+  local function fireWeaponCompat(fire, projSet)
+    if not hasWeapon then return true end
+    if wName == fire.weaponName or wName == fire.sourceProjectile then
+      return true
+    end
+    -- Combo sub-weapon compatibility (e.g. WeaponStaffSwing2 -> ProjectileStaffSwing2 under WeaponStaffSwing)
+    if hasProj and projSet[pName] == true and type(sjson.getWeapon) == "function" then
+      local wdef = sjson:getWeapon(wName)
+      if type(wdef) == "table" and wdef.Projectile == pName and projSet[wdef.Projectile] == true then
+        return true
+      end
+    end
+    return false
+  end
+
+  -- Pass 1: Strict match on weaponName (if given) AND exact projectile ownership (if given).
+  for i = 1, #candidates do
+    local fire = candidates[i]
+    local projSet, primaryProj = buildFireProjectileSet(sjson, fire.weaponName, fire)
+    if fireWeaponCompat(fire, projSet) then
+      if not hasProj then
+        return fire.actionId
+      end
+      if projSet[pName] == true or pName == primaryProj or pName == fire.weaponName
+        or (hasKnownProjOwners and projOwners[fire.weaponName] == true) then
+        return fire.actionId
+      end
+    end
+  end
+
+  -- Pass 2: Weapon match for independent procs / unregistered projectiles (NOT owned by any
+  -- other weapon in SJSON, e.g. ZeusOnHitStrike with SourceWeapon="WeaponStaffSwing") so
+  -- authority handleHit receives the hit and cleanly rejects it with `proc_native`.
+  if hasWeapon and not hasKnownProjOwners then
+    for i = 1, #candidates do
+      local fire = candidates[i]
+      if fire.weaponName == wName or fire.sourceProjectile == wName then
+        return fire.actionId
+      end
+    end
+  end
+
+  return nil, "no_matching_fire_action"
+end
+
+-- D137 W8-A (Astra Major #2): Bind a locally spawned ProjectileId (from OnProjectileCreation)
+-- to its originating predicted fire actionId (critical when two shots of the same weapon overlap).
+function Predictor:bindProjectileAction(projectileId, spec)
+  if projectileId == nil then return nil end
+  spec = type(spec) == "table" and spec or {}
+  local actionId = self:resolveFireActionId({
+    attackId = spec.attackId or spec.actionId,
+    weaponName = spec.weaponName or spec.SourceWeapon or spec.WeaponName,
+    sourceProjectile = spec.sourceProjectile or spec.SourceProjectile or spec.Name,
+  })
+  if type(actionId) ~= "number" or actionId < 1 then
+    return nil
+  end
+  self.projectileActionMap = self.projectileActionMap or {}
+  self.projectileActionOrder = self.projectileActionOrder or {}
+  if self.projectileActionMap[projectileId] == nil then
+    self.projectileActionOrder[#self.projectileActionOrder + 1] = projectileId
+    while #self.projectileActionOrder > MAX_PROJ_ACTION_MAP do
+      local oldest = table.remove(self.projectileActionOrder, 1)
+      if oldest ~= nil then
+        self.projectileActionMap[oldest] = nil
+      end
+    end
+  end
+  self.projectileActionMap[projectileId] = actionId
+  local pName = spec.sourceProjectile or spec.SourceProjectile or spec.Name
+  local fire = self.activeFires and self.activeFires[actionId]
+  if type(fire) == "table" and type(pName) == "string" and pName ~= "" and pName ~= "null" then
+    fire.projectiles = fire.projectiles or {}
+    fire.projectiles[pName] = true
+  end
+  return actionId
+end
+
 -- Shooter-side E_HIT: bound 1:1 to E_ATK_FIRE.actionId, carrying full triggerArgs
 -- (sourceProjectile, projectileVolley, distanceSquared, chargeMul, effectArgs).
 -- Never transmits client final damage/HP; rejects authority-owned persistent fields.
 function Predictor:reportHit(spec)
   spec = type(spec) == "table" and spec or {}
-  local attackId = spec.attackId or self.lastFireActionId
+  local reqWeapon = spec.weaponName or spec.SourceWeapon or spec.WeaponName
+  local reqProj = spec.sourceProjectile or spec.SourceProjectile
+  if reqWeapon and Predictor.AUTHORITY_PERSISTENT_WEAPONS[reqWeapon] then
+    return nil, "authority_owned_persistent_field"
+  end
+
+  local attackId, resolveErr = self:resolveFireActionId(spec)
   if type(attackId) ~= "number" or attackId < 1 then
-    return nil, "missing_attack_id"
+    return nil, resolveErr or "missing_attack_id"
   end
   local fire = self.activeFires[attackId]
-  local weaponName = spec.weaponName or (fire and fire.weaponName) or self.weaponName
+  local weaponName = reqWeapon or (fire and fire.weaponName) or self.weaponName
   if Predictor.AUTHORITY_PERSISTENT_WEAPONS[weaponName] or (fire and fire.authorityPersistent) then
     return nil, "authority_owned_persistent_field"
   end
@@ -1224,7 +1481,7 @@ function Predictor:reportHit(spec)
     targetKey = floor(spec.targetKey),
     targetPos = { x = round4(targetPos.x), y = round4(targetPos.y) },
     weaponName = weaponName,
-    sourceProjectile = spec.sourceProjectile,
+    sourceProjectile = reqProj,
     projectileVolley = spec.projectileVolley or 0,
     distanceSquared = distSq,
     chargeMul = spec.chargeMul or 1.0,

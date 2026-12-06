@@ -101,6 +101,19 @@ function Game:OnlineSeats()
   return self.session and Session.onlineSeats(self.session) or {}
 end
 
+-- D137 W8-A (Opus Q-1/Q-2): expose live retail Content/ root to authority/server.lua
+-- without leaking `rom.paths` into pure authority modules.
+function Game:ContentRoot()
+  local paths = type(rom) == "table" and type(rom.paths) == "table" and rom.paths or nil
+  if paths and type(paths.Content) == "function" then
+    local ok, root = pcall(paths.Content)
+    if ok and type(root) == "string" and root ~= "" then
+      return root
+    end
+  end
+  return nil
+end
+
 -- D137 M-02/M-03 / W7-A (Astra Blocker #1): expose live room geometry & encounter metadata
 -- to authority/server.lua without leaking game globals into pure authority modules.
 -- Allocates load.id via the shared `Util.roomInstance` allocator as soon as LoadedRoom(room)
