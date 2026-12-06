@@ -211,13 +211,17 @@ function Game:PresExtractContext()
   local envAdapter = setmetatable({}, {
     __index = function(_, key)
       if stripVisuals and LAYER3_VISUAL_FNS[key] then
-        return function() end
+        return nil
       end
-      local fn = g[key]
+      local fn = rawget(g, key)
       if type(fn) == "function" then
         return fn
       end
-      return function() end
+      local inherited = g[key]
+      if type(inherited) == "function" then
+        return inherited
+      end
+      return nil
     end,
   })
   return {
@@ -295,16 +299,34 @@ local HEADLESS_PRES_CORES = {
 }
 
 -- Install headless authority presentation-core wrappers on rom.game when
--- authorityPresentation == false so retail calls deterministically execute
--- PresExtract.execute instead of running skipped/broken visual scripts.
+-- authorityPresentation == false, and restore saved original globals when
+-- authorityPresentation is re-enabled (Astra R7 Major #6).
 function Game:InstallPresentationHooks()
   if not self.session or not Session.isAuthority(self.session) then return end
-  if type(config) ~= "table" or config.authorityPresentation ~= false then return end
   local g = type(rom) == "table" and rom.game or nil
   if type(g) ~= "table" then return end
+  local headless = type(config) == "table" and config.authorityPresentation == false
+  if not headless then
+    if type(self._presWrapped) == "table" and type(self._origPresGlobals) == "table" then
+      for name, wrapper in pairs(self._presWrapped) do
+        local orig = self._origPresGlobals[name]
+        if rawget(g, name) == wrapper and orig ~= nil then
+          rawset(g, name, orig)
+        end
+        self._presWrapped[name] = nil
+        self._origPresGlobals[name] = nil
+      end
+    end
+    return
+  end
   self._presWrapped = self._presWrapped or {}
+  self._origPresGlobals = self._origPresGlobals or {}
   for name, argAdapter in pairs(HEADLESS_PRES_CORES) do
-    if type(rawget(g, name)) == "function" and rawget(g, name) ~= self._presWrapped[name] then
+    local current = rawget(g, name)
+    if type(current) == "function" and current ~= self._presWrapped[name] then
+      if self._origPresGlobals[name] == nil then
+        self._origPresGlobals[name] = current
+      end
       local wrapper = function(...)
         return self:ExecutePresentationCore(name, argAdapter(...))
       end
@@ -323,7 +345,7 @@ function Game:StepPresentationCores()
       if type(unit) == "table" and unit.UseBossHealthBar == true
         and type(unit.Name) == "string" and type(unit.Health) == "number"
         and type(unit.MaxHealth) == "number" and unit.MaxHealth > 0 then
-        local ratio = unit.Health / unit.MaxHealth
+        local ratio = unit.IsDead and 0 or (unit.Health / unit.MaxHealth)
         if self._bossHealthRatios[unit.Name] ~= ratio then
           self._bossHealthRatios[unit.Name] = ratio
           self:ExecutePresentationCore("UpdatedBossHealthBarRecord", { boss = unit })

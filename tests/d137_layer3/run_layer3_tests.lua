@@ -499,18 +499,68 @@ runTest("2e. LastKillPresentation: invuln + 0.35 slow window tick parity", funct
   end)
 end)
 
-runTest("2f. UpdatedBossHealthBarRecord: 0.25 threshold both sides cross-night eligibility parity", function()
+runTest("2f. UpdatedBossHealthBarRecord: 0.25 threshold, dead boss writes 0 (CombatPresentation.lua:466), & InstallPresentationHooks restore + nil env adapter", function()
   assertHeadedHeadlessParity("BossHealthBar", function(fx, PE)
     local ctx = { env = fx.env, clock = fx.clock, state = {} }
     PE.execute("UpdatedBossHealthBarRecord", ctx, { bossName = "Chronos", health = 200, maxHealth = 1000 })
     PE.execute("UpdatedBossHealthBarRecord", ctx, { bossName = "Hecate", health = 300, maxHealth = 1000 })
+    -- Dead boss with residual 1/10 HP MUST write 0 (retail CombatPresentation.lua:466)
+    PE.execute("UpdatedBossHealthBarRecord", ctx, { boss = { Name = "Polyphemus", IsDead = true, Health = 1, MaxHealth = 10 } })
     PE.commitBossHealthBarRecord(ctx.state)
     assertNear(ctx.state.GameState.LastBossHealthBarRecord.Chronos, 0.20, 1e-6, "Chronos ratio")
     assertNear(ctx.state.GameState.LastBossHealthBarRecord.Hecate, 0.30, 1e-6, "Hecate ratio")
+    assertEq(ctx.state.CurrentRun.BossHealthBarRecord.Polyphemus, 0, "dead boss writes 0, not 0.1")
+    assertEq(ctx.state.GameState.LastBossHealthBarRecord.Polyphemus, 0, "dead boss committed as 0")
     assertTrue(PE.isBossLowHealthEligible(ctx.state.GameState, "Chronos", 0.25), "0.20 <= 0.25 eligible")
     assertTrue(not PE.isBossLowHealthEligible(ctx.state.GameState, "Hecate", 0.25), "0.30 > 0.25 ineligible")
     return ctx.state
   end)
+
+  -- Astra R7 Major #6 + game.lua:211-220: InstallPresentationHooks restores saved originals on re-enable,
+  -- and PresExtractContext().env returns nil for absent runtime symbols (never dummy function() end).
+  local Game = modEnv.import("hack/game.lua")
+  local origUpdated = function() return "retail_updated" end
+  local origHeracles = function() return "retail_heracles" end
+  local g = {
+    CurrentRun = { Hero = {}, CurrentRoom = {}, BossHealthBarRecord = {} },
+    GameState = {},
+    ActiveEnemies = {},
+    UpdatedBossHealthBarRecord = origUpdated,
+    HeraclesExit = origHeracles,
+    RealGameplayFn = function() return 42 end,
+  }
+  local prevGame, prevCfg = modEnv.rom.game, modEnv.config
+  modEnv.rom.game = g
+  modEnv.config = { authorityPresentation = false }
+  local game = Game.new(Session.new("serve", 4))
+
+  game:InstallPresentationHooks()
+  assertTrue(g.UpdatedBossHealthBarRecord ~= origUpdated, "headless wrapped UpdatedBossHealthBarRecord")
+  assertTrue(g.HeraclesExit ~= origHeracles, "headless wrapped HeraclesExit")
+  g.UpdatedBossHealthBarRecord({ Name = "Chronos", IsDead = true, Health = 1, MaxHealth = 10 })
+  assertEq(g.CurrentRun.BossHealthBarRecord.Chronos, 0, "wrapped UpdatedBossHealthBarRecord writes 0 for dead boss")
+
+  -- PresExtractContext().env returns nil for absent symbols (no dummy closure spoofing!)
+  local presCtx = game:PresExtractContext()
+  assertEq(presCtx.env.NonExistentGameplayFn, nil, "missing runtime symbol returns nil, not dummy function")
+  assertEq(presCtx.env.FocusCamera, nil, "stripped visual symbol returns nil in headless mode")
+  assertEq(presCtx.env.RealGameplayFn, g.RealGameplayFn, "real gameplay function returned verbatim")
+
+  -- Re-enabling presentation restores original globals idempotently
+  modEnv.config.authorityPresentation = true
+  game:InstallPresentationHooks()
+  assertEq(g.UpdatedBossHealthBarRecord, origUpdated, "UpdatedBossHealthBarRecord restored to original")
+  assertEq(g.HeraclesExit, origHeracles, "HeraclesExit restored to original")
+
+  -- Re-toggling back to headless and then back to presented works cleanly again
+  modEnv.config.authorityPresentation = false
+  game:InstallPresentationHooks()
+  assertTrue(g.UpdatedBossHealthBarRecord ~= origUpdated, "re-wrapped on second headless toggle")
+  modEnv.config.authorityPresentation = true
+  game:InstallPresentationHooks()
+  assertEq(g.UpdatedBossHealthBarRecord, origUpdated, "restored cleanly on second re-enable")
+
+  modEnv.rom.game, modEnv.config = prevGame, prevCfg
 end)
 
 runTest("2g. FamiliarPresentation 0.01 slow: normal completion AND <=0.06s cancel branches", function()
