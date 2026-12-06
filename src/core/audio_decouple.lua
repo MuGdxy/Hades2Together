@@ -32,6 +32,31 @@ local function getClock(ctx)
   return type(ctx) == "table" and type(ctx.clock) == "table" and ctx.clock or nil
 end
 
+local function getClockNow(ctx, clock)
+  if type(ctx) == "table" and type(ctx.clock) == "function" then
+    local t = tonumber(ctx.clock())
+    if t ~= nil then return t end
+  end
+  if clock then
+    if type(clock.now) == "function" then
+      local t = tonumber(clock:now())
+      if t ~= nil then return t end
+    end
+    if type(clock.worldTime) == "number" then
+      return clock.worldTime
+    end
+  end
+  if type(ctx) == "table" and type(ctx.game) == "table" then
+    local wt = tonumber(rawget(ctx.game, "_worldTime"))
+    if wt ~= nil then return wt end
+    local ss = rawget(ctx.game, "SessionState")
+    if type(ss) == "table" and tonumber(ss.Time) ~= nil then
+      return tonumber(ss.Time)
+    end
+  end
+  return nil
+end
+
 local function getRng(ctx)
   return type(ctx) == "table" and ctx.rng or nil
 end
@@ -340,11 +365,77 @@ local function checkVoiceCooldown(ctx, s, clock, cooldownName, cooldownTime, unm
   if retailCd then
     return retailCd(cooldownName, cooldownTime) == true
   end
-  if clock and tonumber(cooldownTime) then
+  local dur = tonumber(cooldownTime)
+  if dur then
     local cooldowns = ensureTable(s.GameState, "GlobalCooldowns")
-    return clock:checkCooldownNoTrigger(cooldowns, cooldownName, cooldownTime, unmodified) == true
+    if clock and type(clock.checkCooldownNoTrigger) == "function" then
+      return clock:checkCooldownNoTrigger(cooldowns, cooldownName, dur, unmodified) == true
+    end
+    local nowTime = getClockNow(ctx, clock)
+    if nowTime ~= nil then
+      local last = cooldowns[cooldownName]
+      if last == nil then return true end
+      return (nowTime - last) >= dur
+    end
   end
   return true
+end
+
+-- Dispatch a retail named callback (string resolved via CallFunctionName / g[name]) or Lua function.
+local function invokeRetailCallback(ctx, fnOrName, threaded, ...)
+  if fnOrName == nil then return false end
+  if type(fnOrName) == "function" then
+    fnOrName(...)
+    return true
+  end
+  if type(fnOrName) ~= "string" or fnOrName == "" then return false end
+  local targetFn = getRealRetailFn(ctx, fnOrName)
+  if targetFn == nil then return false end
+  local callFn = getRealRetailFn(ctx, "CallFunctionName")
+  local threadFn = threaded and getRealRetailFn(ctx, "thread") or nil
+  if callFn then
+    if threadFn then
+      threadFn(callFn, fnOrName, ...)
+    else
+      callFn(fnOrName, ...)
+    end
+    return true
+  end
+  if threadFn then
+    threadFn(targetFn, ...)
+  else
+    targetFn(...)
+  end
+  return true
+end
+AudioDecouple.invokeCallback = invokeRetailCallback
+
+local function invokeEventsGeneric(ctx, events, source)
+  if type(events) ~= "table" then return end
+  local runEv = getRealRetailFn(ctx, "RunEventsGeneric")
+  if runEv then
+    runEv(events, source)
+  end
+end
+
+local function collectParentLines(opts)
+  local list, seen = {}, {}
+  if type(opts) == "table" then
+    if type(opts.parentLines) == "table" then
+      for i = 1, #opts.parentLines do
+        local p = opts.parentLines[i]
+        if type(p) == "table" and not seen[p] then
+          seen[p] = true
+          list[#list + 1] = p
+        end
+      end
+    end
+    if type(opts.parentLine) == "table" and not seen[opts.parentLine] then
+      seen[opts.parentLine] = true
+      list[#list + 1] = opts.parentLine
+    end
+  end
+  return list
 end
 
 -- Exact retail Content/Scripts/AudioLogic.lua:1177-1345 IsVoiceLineEligible guard order.
@@ -577,6 +668,45 @@ function AudioDecouple.commitSpeechRecord(ctx, line, opts)
   local clock = getClock(ctx)
   local cue = line.Cue
 
+  local source = opts.source or line.Source or (s.CurrentRun and s.CurrentRun.Hero) or {}
+  local allParents = collectParentLines(opts)
+  local callArgs = {}
+  if type(opts.args) == "table" then
+    for k, v in pairs(opts.args) do callArgs[k] = v end
+  end
+  if #allParents > 0 and callArgs.ParentLines == nil then
+    callArgs.ParentLines = allParents
+  end
+  if callArgs.TriggerCooldowns == nil then callArgs.TriggerCooldowns = line.TriggerCooldowns end
+  if callArgs.Cooldowns == nil then callArgs.Cooldowns = line.Cooldowns end
+  if callArgs.CooldownTime == nil then callArgs.CooldownTime = line.CooldownTime end
+  if callArgs.OnPlayedSomethingFunctionName == nil then
+    callArgs.OnPlayedSomethingFunctionName = line.OnPlayedSomethingFunctionName
+    callArgs.OnPlayedSomethingFunctionArgs = line.OnPlayedSomethingFunctionArgs
+  end
+  for i = #allParents, 1, -1 do
+    local p = allParents[i]
+    if callArgs.TriggerCooldowns == nil and p.TriggerCooldowns ~= nil then callArgs.TriggerCooldowns = p.TriggerCooldowns end
+    if callArgs.Cooldowns == nil and p.Cooldowns ~= nil then callArgs.Cooldowns = p.Cooldowns end
+    if callArgs.CooldownTime == nil and p.CooldownTime ~= nil then callArgs.CooldownTime = p.CooldownTime end
+    if callArgs.OnPlayedSomethingFunctionName == nil and p.OnPlayedSomethingFunctionName ~= nil then
+      callArgs.OnPlayedSomethingFunctionName = p.OnPlayedSomethingFunctionName
+      callArgs.OnPlayedSomethingFunctionArgs = p.OnPlayedSomethingFunctionArgs
+    end
+  end
+  local originalArgs = type(opts.originalArgs) == "table" and opts.originalArgs or callArgs
+
+  -- 0. Retail AudioLogic.lua:777-785 PreLine callbacks
+  if line.PreLineThreadedFunctionName ~= nil then
+    invokeRetailCallback(ctx, line.PreLineThreadedFunctionName, true, source, line.PreLineThreadedFunctionArgs, callArgs)
+  end
+  if line.PreLineFunctionName ~= nil then
+    invokeRetailCallback(ctx, line.PreLineFunctionName, false, source, line.PreLineFunctionArgs)
+  end
+  if callArgs.PreLineFunctionName ~= nil and callArgs.PreLineFunctionName ~= line.PreLineFunctionName then
+    invokeRetailCallback(ctx, callArgs.PreLineFunctionName, false, source, callArgs.PreLineFunctionArgs, callArgs)
+  end
+
   -- 1. Layer-2 deterministic narrative writes (unconditional on playedSpeechId!)
   local gsSpeech = ensureTable(s.GameState, "SpeechRecord")
   local runSpeech = ensureTable(s.CurrentRun, "SpeechRecord")
@@ -612,19 +742,129 @@ function AudioDecouple.commitSpeechRecord(ctx, line, opts)
     runBucket[cue] = true
   end
 
-  if line.CooldownName and clock then
-    local cooldowns = ensureTable(s.GameState, "GlobalCooldowns")
-    clock:triggerCooldown(cooldowns, line.CooldownName, line.CooldownUnmodified)
+  -- 1b. Retail AudioLogic.lua:875 & :1015-1055 OnLinePlayedSomething + line & parent cooldowns
+  local retailTriggerCd = getRealRetailFn(ctx, "TriggerCooldown")
+  local nowTime = getClockNow(ctx, clock)
+  local function recordLocalCooldown(cdName, unmodified)
+    if clock and type(clock.triggerCooldown) == "function" then
+      local cooldowns = ensureTable(s.GameState, "GlobalCooldowns")
+      clock:triggerCooldown(cooldowns, cdName, unmodified)
+    elseif nowTime ~= nil then
+      local cooldowns = ensureTable(s.GameState, "GlobalCooldowns")
+      cooldowns[cdName] = nowTime
+    end
+    if type(s.SessionState) == "table" and not retailTriggerCd then
+      local sessCds = ensureTable(s.SessionState, "GlobalCooldowns")
+      sessCds[cdName] = nowTime or (clock and clock.worldTime) or 0
+    end
   end
 
-  -- 2. Deterministic OnLinePlayedSomething / PlayedThreadedFunctionName dispatch
-  --    (driven by static duration in XH-03 audio_cue_done, never by audio hardware callbacks).
+  local function triggerAllCooldowns(callRetail)
+    local seen = {}
+    local function fireCd(cdName, unmodified)
+      if type(cdName) ~= "string" or cdName == "" or seen[cdName] then return end
+      seen[cdName] = true
+      if callRetail and retailTriggerCd then
+        retailTriggerCd(cdName)
+      end
+      recordLocalCooldown(cdName, unmodified)
+    end
+    if type(callArgs.TriggerCooldowns) == "table" then
+      for _, cdName in pairs(callArgs.TriggerCooldowns) do
+        fireCd(cdName, line.CooldownUnmodified)
+      end
+    end
+    if type(line.TriggerCooldowns) == "table" then
+      for _, cdName in pairs(line.TriggerCooldowns) do
+        fireCd(cdName, line.CooldownUnmodified)
+      end
+    end
+    if line.CooldownTime ~= nil or callArgs.CooldownTime ~= nil or line.CooldownName ~= nil then
+      fireCd(line.CooldownName or line.Cue, line.CooldownUnmodified)
+    end
+    if type(callArgs.Cooldowns) == "table" then
+      for _, cd in pairs(callArgs.Cooldowns) do
+        if type(cd) == "table" and cd.Name ~= nil then
+          fireCd(cd.Name, line.CooldownUnmodified)
+        end
+      end
+    end
+    if type(line.Cooldowns) == "table" then
+      for _, cd in pairs(line.Cooldowns) do
+        if type(cd) == "table" and cd.Name ~= nil then
+          fireCd(cd.Name, line.CooldownUnmodified)
+        end
+      end
+    end
+    for i = 1, #allParents do
+      local p = allParents[i]
+      if type(p.TriggerCooldowns) == "table" then
+        for _, cdName in pairs(p.TriggerCooldowns) do
+          fireCd(cdName, p.CooldownUnmodified)
+        end
+      end
+      if type(p.Cooldowns) == "table" then
+        for _, cd in pairs(p.Cooldowns) do
+          if type(cd) == "table" and cd.Name ~= nil then
+            fireCd(cd.Name, p.CooldownUnmodified)
+          end
+        end
+      end
+      if p.CooldownTime ~= nil or p.CooldownName ~= nil then
+        local pCdName = p.CooldownName
+          or (type(p[1]) == "table" and (p[1].CooldownName or p[1].Cue))
+          or line.CooldownName
+          or line.Cue
+        fireCd(pCdName, p.CooldownUnmodified)
+      end
+    end
+  end
+
+  local retailOnPlayed = getRealRetailFn(ctx, "OnLinePlayedSomething")
+  if retailOnPlayed then
+    retailOnPlayed(line, source, callArgs, originalArgs)
+    triggerAllCooldowns(false)
+  else
+    if callArgs.OnPlayedSomethingFunctionName ~= nil then
+      originalArgs.PlayedSomethingFunctionNames = originalArgs.PlayedSomethingFunctionNames or {}
+      if not originalArgs.PlayedSomethingFunctionNames[callArgs.OnPlayedSomethingFunctionName] then
+        originalArgs.PlayedSomethingFunctionNames[callArgs.OnPlayedSomethingFunctionName] = true
+        invokeRetailCallback(ctx, callArgs.OnPlayedSomethingFunctionName, true, source, line, callArgs.OnPlayedSomethingFunctionArgs)
+      end
+    end
+    triggerAllCooldowns(true)
+  end
+
+  -- 2. Deterministic OnLinePlayedSomething / PlayedThreadedFunctionName / PostLine dispatch
+  --    (retail AudioLogic.lua:876-897; never gated on playedSpeechId or audio hardware callbacks).
   if type(opts.onLinePlayed) == "function" then opts.onLinePlayed(cue, line, ctx) end
   if type(line.OnLinePlayedSomething) == "function" then line.OnLinePlayedSomething(ctx, line) end
+  if line.PlayedFunctionName ~= nil then
+    invokeRetailCallback(ctx, line.PlayedFunctionName, false, source, line.PlayedFunctionArgs, callArgs)
+  end
+  if line.PlayedThreadedFunctionName ~= nil then
+    invokeRetailCallback(ctx, line.PlayedThreadedFunctionName, true, source, line.PlayedThreadedFunctionArgs)
+  end
+  if type(source) == "table" and source.VoiceLinePlayedEvents ~= nil then
+    invokeEventsGeneric(ctx, source.VoiceLinePlayedEvents, source)
+  end
+  if type(source) == "table" and source.VoiceLinePostPlayedEvents ~= nil then
+    invokeEventsGeneric(ctx, source.VoiceLinePostPlayedEvents, source)
+  end
+  if line.PostLineEvents ~= nil then
+    invokeEventsGeneric(ctx, line.PostLineEvents, source)
+  end
+  if line.PostLineFunctionName ~= nil then
+    invokeRetailCallback(ctx, line.PostLineFunctionName, false, source, line.PostLineFunctionArgs, callArgs)
+  end
+  if line.PostLineThreadedFunctionName ~= nil then
+    invokeRetailCallback(ctx, line.PostLineThreadedFunctionName, true, source, line.PostLineThreadedFunctionArgs, callArgs)
+  end
 
   local audioDoneTimerId
   local staticDur = tonumber(line.DurationSec or opts.durationSec) or 0
-  if clock and staticDur > 0 and (type(line.PlayedThreadedFunction) == "function" or type(opts.onAudioCueDone) == "function") then
+  if clock and type(clock.scheduleTimer) == "function" and staticDur > 0
+    and (type(line.PlayedThreadedFunction) == "function" or type(opts.onAudioCueDone) == "function") then
     audioDoneTimerId = clock:scheduleTimer({
       kind = "audio_cue_done",
       delaySec = staticDur,
@@ -728,7 +968,7 @@ function AudioDecouple.playVoiceLines(ctx, lines, opts)
       selected[1] = playFirstLine
     else
       local pool = #unplayed > 0 and unplayed or eligible
-      local pickIdx = clock and clock:randomint(1, #pool) or 1
+      local pickIdx = (clock and type(clock.randomint) == "function") and clock:randomint(1, #pool) or 1
       selected[1] = pool[pickIdx]
     end
   elseif lines.PlayFirstEligible == true or opts.playFirstEligible == true then
@@ -740,6 +980,23 @@ function AudioDecouple.playVoiceLines(ctx, lines, opts)
         break
       end
     end
+  end
+
+  local commitParents = collectParentLines(opts)
+  local alreadyHasLines = false
+  for i = 1, #commitParents do
+    if commitParents[i] == lines then alreadyHasLines = true; break end
+  end
+  if not alreadyHasLines then
+    commitParents[#commitParents + 1] = lines
+  end
+
+  local groupSource = opts.source or lines.Source or (getState(ctx).CurrentRun and getState(ctx).CurrentRun.Hero) or {}
+  if lines.PreLineThreadedFunctionName ~= nil then
+    invokeRetailCallback(ctx, lines.PreLineThreadedFunctionName, true, groupSource, lines.PreLineThreadedFunctionArgs, opts.args)
+  end
+  if lines.PreLineFunctionName ~= nil then
+    invokeRetailCallback(ctx, lines.PreLineFunctionName, false, groupSource, lines.PreLineFunctionArgs)
   end
 
   local cues, handles, timerIds = {}, {}, {}
@@ -754,10 +1011,33 @@ function AudioDecouple.playVoiceLines(ctx, lines, opts)
       durationSec = opts.durationSec,
       onLinePlayed = opts.onLinePlayed,
       onAudioCueDone = opts.onAudioCueDone,
+      parentLine = lines,
+      parentLines = commitParents,
+      source = opts.source,
+      args = opts.args,
+      originalArgs = opts.originalArgs,
     })
     cues[#cues + 1] = res.cue
     handles[#handles + 1] = res.audioHandle
     if res.audioDoneTimerId then timerIds[#timerIds + 1] = res.audioDoneTimerId end
+  end
+
+  if #cues > 0 then
+    if lines.PlayedFunctionName ~= nil then
+      invokeRetailCallback(ctx, lines.PlayedFunctionName, false, groupSource, lines.PlayedFunctionArgs, opts.args)
+    end
+    if lines.PlayedThreadedFunctionName ~= nil then
+      invokeRetailCallback(ctx, lines.PlayedThreadedFunctionName, true, groupSource, lines.PlayedThreadedFunctionArgs)
+    end
+    if lines.PostLineEvents ~= nil then
+      invokeEventsGeneric(ctx, lines.PostLineEvents, groupSource)
+    end
+    if lines.PostLineFunctionName ~= nil then
+      invokeRetailCallback(ctx, lines.PostLineFunctionName, false, groupSource, lines.PostLineFunctionArgs, opts.args)
+    end
+    if lines.PostLineThreadedFunctionName ~= nil then
+      invokeRetailCallback(ctx, lines.PostLineThreadedFunctionName, true, groupSource, lines.PostLineThreadedFunctionArgs, opts.args)
+    end
   end
 
   return {
