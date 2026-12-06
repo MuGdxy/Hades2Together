@@ -122,10 +122,13 @@ end
 function WorldView.state(game)
   local s = game.worldView
   if not s then
+    local projs = { serial = 0, ids = {}, live = {}, seqToNative = {}, nativeToSeq = {} }
     s = { events = {}, dropped = 0, rejected = 0, tick = 0,
-      keys = { serial = 0, ids = {} }, projectiles = { serial = 0, ids = {}, live = {} },
+      keys = { serial = 0, ids = {} }, projectiles = projs,
+      projIdToNative = projs.seqToNative, projNativeToId = projs.nativeToSeq,
       present = {}, intact = {}, broken = {}, looks = {}, last = {}, counts = {}, acts = {}, hits = {}, custom = {},
-      tempAnchors = {}, fxAnchors = {}, teleports = {}, teleported = {}, teleportCount = 0 }
+      tempAnchors = {}, fxAnchors = {}, teleports = {}, teleported = {}, teleportCount = 0,
+      externalTeleports = {}, externalTeleportSeq = 0 }
     game.worldView = s
   end
   return s
@@ -133,11 +136,55 @@ end
 
 local function resetRoom(s, inst)
   s.keys = { inst = inst, serial = 0, ids = {} }
-  s.projectiles = { serial = 0, ids = {}, live = {} }
+  local projs = { serial = 0, ids = {}, live = {}, seqToNative = {}, nativeToSeq = {} }
+  s.projectiles = projs
+  s.projIdToNative = projs.seqToNative
+  s.projNativeToId = projs.nativeToSeq
   s.present, s.intact, s.broken, s.looks, s.last = {}, {}, {}, {}, {}
   s.acts, s.hits, s.dead, s.dying, s.lastUnits = {}, {}, {}, {}, {}
   s.tempAnchors, s.fxAnchors = {}, {}
   s.teleports, s.teleported = {}, {}
+  s.externalTeleports = {}
+end
+
+-- Normalize a room projectile key ("<inst>:p<seq>" or u32) to its positive integer seq.
+function WorldView.normalizeProjectileKey(projKey)
+  if type(projKey) == "number" then
+    if finite(projKey) and projKey >= 0 and projKey % 1 == 0 then return projKey end
+    return nil
+  end
+  if type(projKey) == "string" then
+    local seq = tonumber(projKey:match(":p(%d+)$")) or tonumber(projKey)
+    if seq and finite(seq) and seq >= 0 and seq % 1 == 0 then return seq end
+  end
+  return nil
+end
+
+-- Resolve a room-unique projectile key (u32 seq or "<inst>:p<seq>") to its native engine ObjectId.
+function WorldView.resolveNativeProjectileId(game, projKey)
+  local s = type(game) == "table" and game.worldView or nil
+  if type(s) ~= "table" then return nil end
+  local seq = WorldView.normalizeProjectileKey(projKey)
+  if seq ~= nil then
+    local map = s.projIdToNative or (type(s.projectiles) == "table" and s.projectiles.seqToNative)
+    if type(map) == "table" and map[seq] ~= nil then
+      return map[seq]
+    end
+  end
+  if type(projKey) == "number" then
+    local rev = s.projNativeToId or (type(s.projectiles) == "table" and s.projectiles.nativeToSeq)
+    if type(rev) == "table" and rev[projKey] ~= nil then
+      return projKey
+    end
+  end
+  return nil
+end
+
+-- Latest non-H2TPoseStep authority Teleport recorded for `id` (used by Server to re-seed Adjudicate).
+function WorldView.externalTeleportOf(game, id)
+  local s = type(game) == "table" and game.worldView or nil
+  if type(s) ~= "table" or type(s.externalTeleports) ~= "table" or id == nil then return nil end
+  return s.externalTeleports[id]
 end
 
 -- k = "<inst>:<first-seen serial>". A reused native id with a different stock
@@ -249,6 +296,25 @@ local function teleportTargets(args)
     end
   end
   return ids
+end
+
+local function recordExternalTeleport(s, g, ids, args)
+  s.externalTeleports = s.externalTeleports or {}
+  s.externalTeleportSeq = (s.externalTeleportSeq or 0) + 1
+  local seq = s.externalTeleportSeq
+  for _, id in ipairs(ids) do
+    local ax, ay = location(g, id)
+    if (not ax or not ay) and type(args) == "table" then
+      if args.DestinationId == nil and finite(args.OffsetX) and finite(args.OffsetY) then
+        ax, ay = args.OffsetX, args.OffsetY
+      elseif stockId(args.DestinationId) then
+        ax, ay = location(g, args.DestinationId)
+      end
+    end
+    if finite(ax) and finite(ay) then
+      s.externalTeleports[id] = { seq = seq, x = ax, y = ay }
+    end
+  end
 end
 
 local function recordTeleport(s, g, ids, before, explicit)
@@ -657,8 +723,15 @@ local function projectile(s, g, pid, name, ownerId, angle, createArgs)
   local list = s.projectiles
   if not s.keys.inst or not stockId(pid) or list.ids[pid] then return end
   list.serial = list.serial + 1
-  local key = s.keys.inst .. ":p" .. list.serial
+  local seq = list.serial
+  local key = s.keys.inst .. ":p" .. seq
   list.ids[pid] = key
+  list.seqToNative = list.seqToNative or {}
+  list.nativeToSeq = list.nativeToSeq or {}
+  s.projIdToNative = list.seqToNative
+  s.projNativeToId = list.nativeToSeq
+  list.seqToNative[seq] = pid
+  list.nativeToSeq[pid] = seq
   local ft = type(createArgs) == "table" and createArgs.FireFromTarget == true or nil
   -- True launch angle (D101): explicit args.Angle -> angle to destination
   -- (when not FireFromTarget) -> owner facing fallback. Never query
@@ -717,7 +790,7 @@ local function projectile(s, g, pid, name, ownerId, angle, createArgs)
   -- D041: the projectile is also an entity of the following snapshots until
   -- its death (OnProjectileDeath), its range or PROJ_MAX_AGE.
   if Messages.validResourceName(name) and finite(x) and finite(y) then
-    list.live[pid] = { k = key, n = name, o = ev.o, x0 = x, y0 = y, a = ev.a or 0, spd = ev.spd, rng = ev.rng,
+    list.live[pid] = { k = key, seq = seq, nativeId = pid, n = name, o = ev.o, x0 = x, y0 = y, a = ev.a or 0, spd = ev.spd, rng = ev.rng,
       sc = sc, br = br, sm = sm, ft = ft, tgt = tgt, t0 = s.tick + 1, time = gameTime(s, g) }
   end
 end
@@ -773,7 +846,7 @@ local function hookFor(s, g, name)
   elseif name == "Teleport" then
     return function(nextFn, args, ...)
       local before, ids, explicit, poseStep
-      if type(args) == "table" and s.keys.inst then
+      if type(args) == "table" then
         explicit = args.H2TTeleport == true
         poseStep = args.H2TPoseStep == true
         if explicit or poseStep then
@@ -785,7 +858,7 @@ local function hookFor(s, g, name)
         end
         if not poseStep then
           ids = teleportTargets(args)
-          if #ids > 0 then
+          if s.keys.inst and #ids > 0 then
             before = {}
             for _, id in ipairs(ids) do
               local bx, by = location(g, id)
@@ -796,7 +869,10 @@ local function hookFor(s, g, name)
       end
       local results = table.pack(nextFn(args, ...))
       if ids and #ids > 0 then
-        pcall(recordTeleport, s, g, ids, before, explicit)
+        if s.keys.inst then
+          pcall(recordTeleport, s, g, ids, before, explicit)
+        end
+        pcall(recordExternalTeleport, s, g, ids, args)
       end
       return table.unpack(results, 1, results.n)
     end
@@ -968,7 +1044,8 @@ local function projectileEntities(s, g, time, add)
         local radians = math.rad(p.a)
         lx, ly = p.x0 + math.cos(radians) * distance, p.y0 - math.sin(radians) * distance
       end
-      add({ k = p.k, c = "proj", n = p.n, o = p.o, x = qHalf(lx), y = qHalf(ly), a = qHalf(p.a),
+      local seq = p.seq or WorldView.normalizeProjectileKey(p.k)
+      add({ k = p.k, id = seq, c = "proj", n = p.n, o = p.o, x = qHalf(lx), y = qHalf(ly), a = qHalf(p.a),
         spd = p.spd, rng = p.rng, sc = p.sc, br = p.br, sm = p.sm, ft = p.ft, tgt = p.tgt, t0 = p.t0 })
     end
   end

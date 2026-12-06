@@ -691,6 +691,223 @@ function Game:HandleInteract(seat, msg)
   return self:SeatUse(seat, target)
 end
 
+local function resolveShopItem(g, room, shopKind, slotIdx)
+  if type(room) == "table" and type(room.Store) == "table" then
+    if type(room.Store.StoreOptions) == "table" and room.Store.StoreOptions[slotIdx] ~= nil then
+      return room.Store.StoreOptions[slotIdx], room.Store.StoreOptions, slotIdx
+    end
+    if type(room.Store.SpawnedStoreItems) == "table" and room.Store.SpawnedStoreItems[slotIdx] ~= nil then
+      return room.Store.SpawnedStoreItems[slotIdx], room.Store.SpawnedStoreItems, slotIdx
+    end
+  end
+  if shopKind == "world" and type(g) == "table" and type(g.MapState) == "table" and type(g.MapState.ActiveObstacles) == "table" then
+    local items = {}
+    for id, obj in pairs(g.MapState.ActiveObstacles) do
+      if type(obj) == "table" and (obj.OnUsedFunctionName == "UseStoreItem" or obj.OnUsedFunctionName == "PurchaseConsumableItem" or (obj.ResourceCosts ~= nil and obj.Purchased ~= true)) then
+        items[#items + 1] = { id = id, obj = obj }
+      end
+    end
+    table.sort(items, function(a, b) return a.id < b.id end)
+    if items[slotIdx] then
+      return items[slotIdx].obj, nil, nil
+    end
+  end
+  return nil, nil, nil
+end
+
+local function shopCostsOf(item)
+  if type(item) ~= "table" then return nil end
+  if type(item.ResourceCosts) == "table" then return item.ResourceCosts end
+  if type(item.Cost) == "number" and item.Cost > 0 then
+    return { Money = item.Cost }
+  end
+  return nil
+end
+
+local function resourceAmountOf(g, resName)
+  if type(g) ~= "table" then return 0 end
+  if type(g.GetResourceAmount) == "function" then
+    local ok, val = pcall(g.GetResourceAmount, resName)
+    if ok and type(val) == "number" then return val end
+  end
+  if type(g.GameState) == "table" and type(g.GameState.Resources) == "table" then
+    return tonumber(g.GameState.Resources[resName]) or 0
+  end
+  return 0
+end
+
+local function spendShopCosts(g, costs, sourceName)
+  if type(costs) ~= "table" then return true end
+  if type(g.SpendResources) == "function" then
+    g.SpendResources(costs, sourceName or "ShopOp", { SkipQuestStatusCheck = true })
+    return true
+  end
+  if type(g.SpendResource) == "function" then
+    for resName, amount in pairs(costs) do
+      if type(amount) == "number" and amount > 0 then
+        g.SpendResource(resName, amount, sourceName or "ShopOp", { SkipQuestStatusCheck = true })
+      end
+    end
+    return true
+  end
+  if type(g.GameState) == "table" then
+    g.GameState.Resources = g.GameState.Resources or {}
+    for resName, amount in pairs(costs) do
+      if type(amount) == "number" and amount > 0 then
+        g.GameState.Resources[resName] = math.max(0, (tonumber(g.GameState.Resources[resName]) or 0) - amount)
+      end
+    end
+    return true
+  end
+  return false
+end
+
+-- D137 W5-A (Astra Major #8): Execute validated & deduplicated E_SHOP_OP (`buy` | `speedup` | `sell` | `reroll`)
+-- in the seat's context with real resource deduction/credit, item delivery, and reroll dispatch.
+function Game:HandleShopOp(seat, msg, adjRes)
+  if type(msg) ~= "table" or msg.t ~= "E_SHOP_OP" then
+    return nil, "invalid E_SHOP_OP"
+  end
+  local g = type(rom) == "table" and rom.game or nil
+  if type(g) ~= "table" then
+    return recordInteractDispatch(self, seat, msg.slotIdx, "shop:" .. tostring(msg.op), nil, "no_game")
+  end
+  local op = msg.op
+  local shopKind = msg.shopKind
+  local slotIdx = msg.slotIdx
+
+  local function execute()
+    local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+    local room = run and type(run.CurrentRoom) == "table" and run.CurrentRoom or nil
+
+    if op == "buy" or op == "speedup" then
+      local item, container, containerKey = resolveShopItem(g, room, shopKind, slotIdx)
+      if type(item) ~= "table" or item.Purchased == true then
+        return nil, "shop_slot_empty"
+      end
+      local costs = shopCostsOf(item)
+      if type(costs) == "table" then
+        for resName, amount in pairs(costs) do
+          if type(amount) == "number" and amount > 0 and resourceAmountOf(g, resName) < amount then
+            return nil, "insufficient_" .. tostring(resName)
+          end
+        end
+      end
+      spendShopCosts(g, costs, item.Name or "ShopOp")
+      if type(g.PurchaseConsumableItem) == "function" and item.ObjectId ~= nil then
+        g.PurchaseConsumableItem(run, item)
+      elseif type(g.UseStoreItem) == "function" and item.ObjectId ~= nil then
+        g.UseStoreItem(item)
+      elseif item.Type == "Trait" and type(g.AddTraitToHero) == "function" then
+        g.AddTraitToHero({ TraitName = item.Name })
+      elseif type(g.AddConsumableItem) == "function" then
+        g.AddConsumableItem(run, item)
+      elseif type(item.AddResources) == "table" and type(g.AddResources) == "function" then
+        g.AddResources(item.AddResources, item.Name or "ShopOp")
+      else
+        local hero = (type(self.SeatHero) == "function" and self:SeatHero(seat)) or (run and run.Hero) or nil
+        if type(hero) == "table" then
+          if item.Type == "Trait" and type(item.Name) == "string" then
+            hero.Traits = hero.Traits or {}
+            hero.Traits[#hero.Traits + 1] = { Name = item.Name }
+          end
+          if type(item.HealAmount) == "number" and item.HealAmount > 0 and type(hero.Health) == "number" then
+            local maxHp = type(hero.MaxHealth) == "number" and hero.MaxHealth or (hero.Health + item.HealAmount)
+            hero.Health = math.min(maxHp, hero.Health + item.HealAmount)
+          end
+        end
+        if type(item.AddResources) == "table" and type(g.GameState) == "table" then
+          g.GameState.Resources = g.GameState.Resources or {}
+          for rName, rAmt in pairs(item.AddResources) do
+            g.GameState.Resources[rName] = (tonumber(g.GameState.Resources[rName]) or 0) + (tonumber(rAmt) or 0)
+          end
+        end
+      end
+      item.Purchased = true
+      if container ~= nil and containerKey ~= nil then
+        container[containerKey] = nil
+      end
+      if run then
+        run.WellPurchases = (run.WellPurchases or 0) + 1
+      end
+      return "shop:" .. op .. ":" .. tostring(item.Name or slotIdx)
+    end
+
+    if op == "sell" then
+      local sellOpts = room and type(room.SellOptions) == "table" and room.SellOptions or nil
+      local sellData = sellOpts and sellOpts[slotIdx] or nil
+      if type(sellData) ~= "table" then
+        return nil, "sell_slot_empty"
+      end
+      local traitName = sellData.Name or sellData.UpgradeName
+      local sellValue = tonumber(sellData.Value) or 0
+      if type(g.RemoveWeaponTrait) == "function" and traitName then
+        g.RemoveWeaponTrait(traitName, { Silent = true })
+      elseif type(g.RemoveTrait) == "function" and run and run.Hero and traitName then
+        g.RemoveTrait(run.Hero, traitName)
+      elseif type(g.SellTrait) == "function" and traitName then
+        g.SellTrait(run, traitName)
+      else
+        local hero = (type(self.SeatHero) == "function" and self:SeatHero(seat)) or (run and run.Hero) or nil
+        if type(hero) == "table" and type(hero.Traits) == "table" and traitName then
+          for i = #hero.Traits, 1, -1 do
+            local tr = hero.Traits[i]
+            if (type(tr) == "table" and tr.Name == traitName) or tr == traitName then
+              table.remove(hero.Traits, i)
+              break
+            end
+          end
+        end
+      end
+      if sellValue > 0 then
+        if type(g.AddResource) == "function" then
+          g.AddResource("Money", sellValue, "TraitSell")
+        elseif type(g.GameState) == "table" then
+          g.GameState.Resources = g.GameState.Resources or {}
+          g.GameState.Resources.Money = (tonumber(g.GameState.Resources.Money) or 0) + sellValue
+        end
+      end
+      sellOpts[slotIdx] = nil
+      room.TraitsSold = (room.TraitsSold or 0) + 1
+      return "shop:sell:" .. tostring(traitName or slotIdx)
+    end
+
+    if op == "reroll" then
+      if run and type(run.NumRerolls) == "number" and run.NumRerolls <= 0 then
+        return nil, "no_rerolls"
+      end
+      if shopKind == "sell" and type(g.GenerateSellTraitShop) == "function" and room then
+        if run and type(run.NumRerolls) == "number" then run.NumRerolls = run.NumRerolls - 1 end
+        room.SellOptions = nil
+        g.GenerateSellTraitShop(room, {})
+        return "shop:reroll:sell"
+      elseif type(g.RerollStore) == "function" then
+        if run and type(run.NumRerolls) == "number" then run.NumRerolls = run.NumRerolls - 1 end
+        g.RerollStore(nil, { Data = room and room.Store or nil })
+        return "shop:reroll:store"
+      elseif type(g.AttemptReroll) == "function" then
+        g.AttemptReroll(run, room and room.Store or room)
+        return "shop:reroll:attempt"
+      elseif type(g.FillInShopOptions) == "function" and room then
+        if run and type(run.NumRerolls) == "number" then run.NumRerolls = run.NumRerolls - 1 end
+        g.FillInShopOptions({ RoomName = room.Name, StoreData = room.Store })
+        return "shop:reroll:fill"
+      end
+      return nil, "shop_reroll_unavailable"
+    end
+
+    return nil, "unsupported_shop_op:" .. tostring(op)
+  end
+
+  local res, why
+  if AuthSink.canAct(self, seat) then
+    res, why = AuthSink.withSeat(self, seat, execute)
+  else
+    res, why = execute()
+  end
+  return recordInteractDispatch(self, seat, slotIdx, "shop:" .. tostring(op), res, why)
+end
+
 -- A seat's use (D037: the CLI `use`, E_INTERACT and the reward CLI all end here).
 -- Returns what it did, or nil and why.
 function Game:SeatUse(seat, target)

@@ -289,29 +289,79 @@ function Down.health(game, stock, original, victim, ...)
   return original(victim, ...)
 end
 
+local function resolveHeroSeat(game, unit, hintSeat)
+  if type(unit) ~= "table" then return nil end
+  if type(hintSeat) == "number" then
+    if type(game.SeatHero) == "function" and game:SeatHero(hintSeat) == unit then
+      return hintSeat
+    end
+    local gi = type(game.guestInputs) == "table" and game.guestInputs[hintSeat]
+    if type(gi) == "table" and gi.actor == unit then
+      return hintSeat
+    end
+  end
+  if type(game.guestInputs) == "table" then
+    for s, gi in pairs(game.guestInputs) do
+      if type(gi) == "table" and gi.actor == unit then return s end
+    end
+  end
+  local seat = type(game.SeatOfHero) == "function" and game:SeatOfHero(unit) or nil
+  if not seat and type(game.SeatHero) == "function" then
+    for s in pairs(game.session and game.session.slots or {}) do
+      if game:SeatHero(s) == unit then seat = s; break end
+    end
+  end
+  return seat
+end
+
 -- A down or offline seat's hero takes no damage (its unit is inert); forced
 -- damage (IgnoreLastStand, CauseOfDeathOverride) is retail's.
--- D137 §3.3: suppress authority-native DamageHero on remote seats when the
--- bilateral PvE adjudication engine (authority/adjudicate.lua) owns victim E_HURT.
+-- D137 §3.3 (Astra Blocker #1 / Opus Blocker N-2):
+--   1. Hero victims: suppress authority-native Damage / DamageHero on remote seats
+--      unless the call is an authority-adjudicated hurt inside withAuthorityDamage
+--      with H2TAdjudicated == true.
+--   2. Non-hero (enemy) victims: suppress authority-native Damage inflicted by a
+--      remote seat hero unless H2TAdjudicated == true (from E_HIT) OR the weapon /
+--      projectile is an authority-owned sustained field / parabolic projectile.
 function Down.damage(game, stock, original, victim, args, ...)
   if args and (args.IgnoreLastStand or (stock.SessionMapState and stock.SessionMapState.CauseOfDeathOverride)) then
     return original(victim, args, ...)
   end
   if victim and game.session and Session.isAuthority(game.session) then
-    if game.adjudicate and type(game.adjudicate.shouldSuppressNativeDamageHero) == "function" then
-      local seat = type(game.SeatOfHero) == "function" and game:SeatOfHero(victim) or nil
-      if not seat and type(game.SeatHero) == "function" then
-        for s in pairs(game.session.slots or {}) do
-          if game:SeatHero(s) == victim then seat = s; break end
+    local isAdjudicated = type(args) == "table" and args.H2TAdjudicated == true
+    local hintSeat = isAdjudicated and args.H2TAdjudicatedSeat or nil
+    local seat = resolveHeroSeat(game, victim, hintSeat)
+    if seat then
+      if game.adjudicate and type(game.adjudicate.shouldSuppressNativeDamageHero) == "function" then
+        local inAuthHurt = type(game.adjudicate.isApplyingAuthorityHurt) == "function"
+          and game.adjudicate:isApplyingAuthorityHurt(seat)
+        if (not isAdjudicated or not inAuthHurt) and game.adjudicate:shouldSuppressNativeDamageHero(seat) then
+          return
         end
       end
-      if seat and game.adjudicate:shouldSuppressNativeDamageHero(seat) then
-        return
+    elseif not isAdjudicated
+      and game.adjudicate
+      and type(game.adjudicate.shouldSuppressNativeEnemyDamage) == "function"
+      and type(args) == "table" then
+      local attackerSeat = resolveHeroSeat(game, args.AttackerTable)
+      local attackerId = args.AttackerId
+      if not attackerSeat and type(attackerId) == "number" and type(game.SeatHero) == "function" then
+        for s in pairs(game.session.slots or {}) do
+          local h = game:SeatHero(s)
+          if type(h) == "table" and h.ObjectId == attackerId then attackerSeat = s; break end
+        end
+      end
+      if attackerSeat then
+        local weaponName = args.SourceWeapon or args.WeaponName
+        local projName = args.SourceProjectile
+        if game.adjudicate:shouldSuppressNativeEnemyDamage(attackerSeat, weaponName, projName) then
+          return
+        end
       end
     end
     local d = game.downs
-    for seat, rec in pairs(d and d.inert or {}) do
-      if rec.hero == victim and rec.id == victim.ObjectId and inertWhy(game, stock, seat, victim) then return end
+    for s, rec in pairs(d and d.inert or {}) do
+      if rec.hero == victim and rec.id == victim.ObjectId and inertWhy(game, stock, s, victim) then return end
     end
   end
   return Down.health(game, stock, original, victim, args, ...)

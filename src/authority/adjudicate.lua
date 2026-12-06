@@ -134,14 +134,33 @@ function Adjudicate.hitDedupKey(hitSeq, targetKey)
   return ("%d:%s"):format(floor(tonumber(hitSeq) or 0), tostring(targetKey))
 end
 
+-- Canonical projectile key normalizer (Astra Blocker #2):
+-- converts "<inst>:p<seq>" wire keys or numeric strings into canonical u32 seq keys.
+function Adjudicate.normalizeProjKey(projKey)
+  if type(projKey) == "number" then
+    if projKey == projKey and projKey >= 0 then
+      return floor(projKey)
+    end
+    return projKey
+  end
+  if type(projKey) == "string" then
+    local seq = tonumber(projKey:match(":p(%d+)$"))
+    if seq then return floor(seq) end
+    local num = tonumber(projKey)
+    if num and num >= 0 then return floor(num) end
+  end
+  return projKey
+end
+
 -- Canonical shared physical collision dedup tuple across P_p and P_p^auth (§3.3, Astra R4-03):
 --   (seat, sourceKey, sourceActionSeq, projKey?, subHitIdx)
 function Adjudicate.hurtDedupKey(seat, sourceKey, sourceActionSeq, projKey, subHitIdx)
+  local normProj = projKey ~= nil and Adjudicate.normalizeProjKey(projKey) or nil
   return ("%d:%s:%d:%s:%d"):format(
     floor(tonumber(seat) or 0),
     tostring(sourceKey or 0),
     floor(tonumber(sourceActionSeq) or 0),
-    projKey ~= nil and tostring(projKey) or "melee",
+    normProj ~= nil and tostring(normProj) or "melee",
     floor(tonumber(subHitIdx) or 0)
   )
 end
@@ -242,8 +261,9 @@ function Adjudicate.new(opts)
     applyingAuthorityHurt = {},    -- seat -> depth counter for native DamageHero guard
     nextForceId = 0,
     nextAuthHurtId = 0,
-    interactDedup = {},            -- "seat:roomInst:opId" -> true
-    hubClaimDedup = {},            -- "seat:roomInst:opToken" -> true
+    interactDedup = {},            -- "seat:seatGen:roomInst:opId" -> true
+    hubClaimDedup = {},            -- "seat:seatGen:roomInst:opToken" -> true
+    shopOpDedup = {},              -- "seat:seatGen:roomInst:opToken" -> true
 
     -- Telemetry counters
     stats = {
@@ -386,6 +406,25 @@ function Adjudicate:shouldSuppressNativeDamageHero(seat)
   if not st then return false end
   if not st.isRemote then return false end
   return (self.applyingAuthorityHurt[seat] or 0) == 0
+end
+
+-- §3.3 symmetric iron rule (Opus Blocker N-2): suppress authority-native Damage on
+-- non-hero enemy victims when the attacker is a remote PlayerUnit whose direct
+-- weapons/projectiles are adjudicated via client E_HIT -> ApplyAdjudicatedEnemyDamage
+-- (which sets H2TAdjudicated = true). Authority-owned sustained fields / parabolic
+-- projectiles (SUSTAINED_AUTHORITY_WEAPONS / SUSTAINED_AUTHORITY_PROJECTILES) are
+-- NEVER adjudicated via E_HIT and remain natively damaged on the authority.
+function Adjudicate:shouldSuppressNativeEnemyDamage(attackerSeat, weaponName, projName)
+  local st = self.seats[attackerSeat]
+  if not st then return false end
+  if not st.isRemote then return false end
+  if weaponName ~= nil and self.sustainedWeapons and self.sustainedWeapons[weaponName] == true then
+    return false
+  end
+  if projName ~= nil and self.sustainedProjectiles and self.sustainedProjectiles[projName] == true then
+    return false
+  end
+  return true
 end
 
 function Adjudicate:isApplyingAuthorityHurt(seat)
@@ -618,14 +657,18 @@ end
 
 function Adjudicate:registerProjectileOrTrap(spec)
   assert(type(spec) == "table" and spec.projKey ~= nil, "registerProjectileOrTrap requires spec.projKey")
+  local normKey = Adjudicate.normalizeProjKey(spec.projKey)
   local spawnTick = floor(tonumber(spec.spawnTick) or self.simTick)
   local sourceKey = spec.sourceKey or 0
   local sourceActionSeq = spec.sourceActionSeq
   if sourceActionSeq == nil then
     sourceActionSeq = self:allocateEnemyActionSeq(sourceKey)
   end
+  local wireKey = spec.wireKey or (type(spec.projKey) == "string" and spec.projKey or nil)
   local tomb = {
-    projKey = spec.projKey,
+    projKey = normKey,
+    wireKey = wireKey,
+    nativeObjectId = spec.nativeObjectId,
     sourceKey = sourceKey,
     sourceActionSeq = floor(tonumber(sourceActionSeq) or 0),
     kind = spec.kind == "trap" and "trap" or "proj",
@@ -639,12 +682,13 @@ function Adjudicate:registerProjectileOrTrap(spec)
     destroyedBySeat = nil,
     destroyedAtTick = nil,
   }
-  self.projTrapTombstones[spec.projKey] = tomb
+  self.projTrapTombstones[normKey] = tomb
   return tomb
 end
 
 function Adjudicate:expireProjectileOrTrap(projKey, expireTick)
-  local tomb = self.projTrapTombstones[projKey]
+  local normKey = Adjudicate.normalizeProjKey(projKey)
+  local tomb = self.projTrapTombstones[normKey]
   if not tomb then return nil end
   tomb.expireTick = floor(tonumber(expireTick) or self.simTick)
   return tomb
@@ -1442,9 +1486,11 @@ function Adjudicate:handleHurt(msg, nowTick, opts)
     end
   end
 
+  local normProjKey = msg.projKey ~= nil and Adjudicate.normalizeProjKey(msg.projKey) or nil
+
   -- 2. Shared physical collision dedup tuple across P_p and P_p^auth:
   --    (seat, sourceKey, sourceActionSeq, projKey?, subHitIdx)
-  local dedupKey = Adjudicate.hurtDedupKey(st.seat, msg.sourceKey, msg.sourceActionSeq, msg.projKey, msg.subHitIdx or 0)
+  local dedupKey = Adjudicate.hurtDedupKey(st.seat, msg.sourceKey, msg.sourceActionSeq, normProjKey, msg.subHitIdx or 0)
   local existingExp = st.consumedHurtKeys[dedupKey]
   local copiedExp = st.authPredictor and st.authPredictor.consumedHurtKeys and st.authPredictor.consumedHurtKeys[dedupKey]
   if (existingExp and existingExp >= now) or (copiedExp and copiedExp >= now) then
@@ -1462,8 +1508,8 @@ function Adjudicate:handleHurt(msg, nowTick, opts)
 
   local baseDmg = tonumber(opts.baseDamage) or 10
   local tomb = nil
-  if msg.projKey ~= nil then
-    tomb = self.projTrapTombstones[msg.projKey]
+  if normProjKey ~= nil then
+    tomb = self.projTrapTombstones[normProjKey]
     if not tomb then
       self.stats.hurtsRejected = self.stats.hurtsRejected + 1
       return { accepted = false, damage = 0, reason = "unknown_proj" }
@@ -1510,7 +1556,7 @@ function Adjudicate:handleHurt(msg, nowTick, opts)
   if st.authPredictor and st.authPredictor.consumedHurtKeys then
     st.authPredictor.consumedHurtKeys[dedupKey] = expTick
   end
-  local frontierKey = ("%s:%d:%s"):format(tostring(msg.sourceKey), floor(msg.sourceActionSeq or 0), tostring(msg.projKey or "melee"))
+  local frontierKey = ("%s:%d:%s"):format(tostring(msg.sourceKey), floor(msg.sourceActionSeq or 0), tostring(normProjKey or "melee"))
   local prevSub = st.subHitFrontiers[frontierKey] or -1
   if (msg.subHitIdx or 0) >= prevSub then
     st.subHitFrontiers[frontierKey] = (msg.subHitIdx or 0) + 1
@@ -1525,7 +1571,7 @@ function Adjudicate:handleHurt(msg, nowTick, opts)
       tomb.destroyedAtTick = now
       projDestroyed = true
       if type(self.onDestroyProjectile) == "function" then
-        self.onDestroyProjectile(tomb.projKey, st.seat, now)
+        self.onDestroyProjectile(tomb.nativeObjectId or tomb.projKey, st.seat, now)
       end
     end
   end
@@ -1621,12 +1667,12 @@ function Adjudicate:stepAuthPredictor(nowTick, threats)
   return results
 end
 
--- ==================== Interact & Hub Claim Handlers ====================
+-- ==================== Interact, Shop & Hub Claim Handlers ====================
 
 function Adjudicate:handleInteract(msg)
   local okEnv, stOrErr = self:validateEnvelope(msg.env, { rejectOlderTpEpoch = true })
   if not okEnv then return { accepted = false, reason = stOrErr } end
-  local dkey = ("%d:%d:%d"):format(msg.env.seat, msg.env.roomInst, msg.opId or 0)
+  local dkey = ("%d:%d:%d:%d"):format(msg.env.seat, stOrErr.seatGen, self.roomInst, msg.opId or 0)
   if self.interactDedup[dkey] then
     return { accepted = false, reason = "duplicate_interact" }
   end
@@ -1661,12 +1707,31 @@ end
 function Adjudicate:handleHubClaim(msg)
   local okEnv, stOrErr = self:validateEnvelope(msg.env, { rejectOlderTpEpoch = false })
   if not okEnv then return { accepted = false, reason = stOrErr } end
-  local dkey = ("%d:%d:%d"):format(msg.env.seat, msg.env.roomInst, msg.opToken or 0)
+  local dkey = ("%d:%d:%d:%d"):format(msg.env.seat, stOrErr.seatGen, self.roomInst, msg.opToken or 0)
   if self.hubClaimDedup[dkey] then
     return { accepted = false, reason = "duplicate_hub_claim" }
   end
   self.hubClaimDedup[dkey] = true
   return { accepted = true, seat = stOrErr.seat, opToken = msg.opToken, payload = deepCopy(msg.payload) }
+end
+
+function Adjudicate:handleShopOp(msg)
+  local okEnv, stOrErr = self:validateEnvelope(msg.env, { rejectOlderTpEpoch = false })
+  if not okEnv then return { accepted = false, reason = stOrErr } end
+  local token = msg.opToken or msg.opId or 0
+  local dkey = ("%d:%d:%d:%d"):format(msg.env.seat, stOrErr.seatGen, self.roomInst, token)
+  if self.shopOpDedup[dkey] then
+    return { accepted = false, reason = "duplicate_shop_op" }
+  end
+  self.shopOpDedup[dkey] = true
+  return {
+    accepted = true,
+    seat = stOrErr.seat,
+    opToken = token,
+    shopKind = msg.shopKind,
+    slotIdx = msg.slotIdx,
+    op = msg.op,
+  }
 end
 
 -- ==================== Unified D137 Boundary Dispatch ====================
@@ -1687,6 +1752,7 @@ local HANDLERS = {
   E_INTERACT = Adjudicate.handleInteract,
   E_INTERACT_RESULT = Adjudicate.handleInteractResult,
   E_HUB_CLAIM = Adjudicate.handleHubClaim,
+  E_SHOP_OP = Adjudicate.handleShopOp,
 }
 
 function Adjudicate:dispatch(msgOrSeat, nowTickOrMsg, optsOrNowTick, maybeOpts)
@@ -1728,6 +1794,7 @@ function Adjudicate:snapshotHot()
     nextAuthHurtId = self.nextAuthHurtId,
     interactDedup = self.interactDedup,
     hubClaimDedup = self.hubClaimDedup,
+    shopOpDedup = self.shopOpDedup,
   })
 end
 
@@ -1747,6 +1814,7 @@ function Adjudicate:restoreHot(snap)
   self.nextAuthHurtId = s.nextAuthHurtId or 0
   self.interactDedup = s.interactDedup or {}
   self.hubClaimDedup = s.hubClaimDedup or {}
+  self.shopOpDedup = s.shopOpDedup or {}
   return true
 end
 
@@ -1764,6 +1832,7 @@ function Adjudicate:restoreCold(newRoomInst)
   self.activeFireInstances = {}
   self.interactDedup = {}
   self.hubClaimDedup = {}
+  self.shopOpDedup = {}
   for _, st in pairs(self.seats) do
     st.seatGen = (st.seatGen or 1) + 1
     st.tpEpoch = (st.tpEpoch or 0) + 1
