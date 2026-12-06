@@ -1,6 +1,6 @@
 # D137：《黑帝斯 2》联机完整状态闭包、三层四单元架构与实网边界形式化规格（Round-2 四模型对抗闭环版）
 
-> **文档状态**：只读规格定义（零业务代码改动）；已逐条闭环 Round-1 四模型对抗审计全部 **90 项 Findings**（Astra `F-01..F-27`、Opus `F-01..F-20`、Carbon `F-01..F-20`、Fable `F-01..F-23`）。
+> **文档状态**：只读规格定义（零业务代码改动）；已逐条闭环 Round-1 四模型对抗审计全部 **93 项 Findings**（Astra `F-01..F-27`、Opus `F-01..F-20`、Carbon v2 `F-01..F-23`、Fable `F-01..F-23`）。
 > **基线仓库**：`Hades2Together` @ `h2t-development` (`076c5aa`)；原版真值源：`Content/Scripts/`（479 个零售 Lua 脚本，Steam `v1.143476`）与 `Content/Game/**/*.sjson`（单位/武器/弹体物理与无敌帧参数）。
 > **工程红线**：可控、可分析、可评估、可优化；**零历史包袱、零向后兼容**；每条数学断言显式声明适用域与前提，绝不写自相矛盾的伪定理。
 > **文档双视图结构**：**第一部分（第 1–4 节）**聚焦核心数学理论、架构收束、实网工程上下界与 5 大端到端案例；**第二部分（第 5–10 节）**提供完整三态 DOF 总表、机械扫描全量索引（`seat_state` 253 键 / `seat_fields` 180 键 / 控制钩子 65 处 / 写状态演出 82 函数 / C++ Leaf 340 原语）、双向 Lens 契约、差距与 Bug 实证及 `Q1–Q15` 诚实自证。
@@ -136,9 +136,9 @@ Round-1 四模型审计揭示的根本纠偏是：**绝不能将“决定权威�
 | 边界类别 | 原语名称与强类型载荷（**零 `any`、零 `...`**） | 传输通道 | 权威核 $T$ 校验与执行语义 |
 |---|---|---|---|
 | **时间边界** | $\Delta t \in \mathbb{R}_{>0}$（权威单调逻辑步长，固定仿真步 $T_s = 33.33\text{ms}$ @ 30Hz） | 权威内部 | 驱动物理积分、AI 协程、弹体、DOT 跳伤相位、无敌/冷却/玩法等待计时器 |
-| **位姿动量** | `E_POSE{seat, roomInst, tpEpoch, x, y, z, angle, vx, vy, vz, locomotionState, clientTime}` | Lane 1 (R1) | 校验 `roomInst`、`tpEpoch`、`v <= v_max*(1+η)`、`not IsLocationBlocked` 及 `H-17`；**若因 `H-17`/倒地/越界拒绝且偏差超阈值，权威必须递增 `H-02 tpEpoch` 经 Lane 0 下发强传纠偏**（彻底根治 RTT 窗口永久隔墙分叉！） |
-| **出招蓄力** | `E_ATK_CHARGE_START{actionId, seat, seatGen, roomInst, tpEpoch, viewTick, weaponName, chargeStage, origin(x,y,z), aimAngle, targetPoint(x,y)?, targetStack?}`<br>`E_ATK_CHARGE_STAGE{actionId, seat, roomInst, tpEpoch, weaponName, chargeStage, chargeValue, targetPoint(x,y)?, targetStack?}` | Lane 0 (R0) | 同步 `H-16` 蓄力阶段、连续 `chargeValue`（`Content/Scripts/WeaponLogic.lua:1643, 1697-1705`）与 **LIFO 有序锁敌栈 `targetStack`**（`Content/Scripts/WeaponLogic.lua:2633, 2379-2380`）；黑衣 Ω 盾挂 `ExAttackSuitShield/Defense`；支持远程投掷类武器蓄力期 2D 落点 `targetPoint` |
-| **出招释放** | `E_ATK_FIRE{actionId, seat, seatGen, roomInst, tpEpoch, viewTick, weaponName, chargeStage, chargeValue, isPerfectCharge, origin(x,y,z), aimAngle, targetPoint(x,y)?, targetStack?}`<br>`E_ATK_CHARGE_CANCEL{actionId, seat, roomInst, weaponName}`<br>`E_ATK_RELEASE{actionId, seat, roomInst, weaponName, t_local}` | Lane 0 (R0) | 校验 `H-09/H-17`/蓝量 `H-05`/弹药 `H-13`/咒术充能 `H-14` 及基于 `Content/Game/Weapons/*.sjson` 的最小出招间隔上限；`E_ATK_RELEASE` 覆盖 `Content/Scripts/CombatLogic.lua:83` `OnWeaponTriggerRelease`（战斧 `CheckSpinControl` `Content/Scripts/WeaponLogic.lua:1456-1476`、火炬 `ResetFireSequence` `:2044-2058` 及火炬早射清冷却重设窗口 `:2031-2039`）；**BLINK 类位移武器不由权威覆写坐标（避免与 `E_POSE` 双写冲突），权威仅挂 `RushWeaponInvulnerable` 等判定状态** |
+| **位姿动量** | `E_POSE{seat, roomInst, tpEpoch, x, y, z, angle, vx, vy, vz, locomotionState, clientTime, ackSnapTick}` | Lane 1 (R1) | 校验 `roomInst`、`tpEpoch`、`v <= v_max*(1+η)`、`not IsLocationBlocked` 及 `H-17`；内嵌 `2 B ackSnapTick` 驱动每连接已确认基线差分；**若因 `H-17`/倒地/越界拒绝且偏差超阈值，权威必须递增 `H-02 tpEpoch` 经 Lane 0 下发强传纠偏**（彻底根治 RTT 窗口永久隔墙分叉！） |
+| **出招蓄力** | `E_ATK_CHARGE_START{actionId, seat, seatGen, roomInst, tpEpoch, clientTime, viewTick, weaponName, chargeStage, origin(x,y,z), aimAngle, targetPoint(x,y)?, targetStack?}`<br>`E_ATK_CHARGE_STAGE{actionId, seat, roomInst, tpEpoch, clientTime, weaponName, chargeStage, chargeValue, targetPoint(x,y)?, targetStack?}` | Lane 0 (R0) | 同步 `H-16` 蓄力阶段、连续 `chargeValue`（`Content/Scripts/WeaponLogic.lua:1643, 1697-1705`）与 **LIFO 有序锁敌栈 `targetStack`**（`Content/Scripts/WeaponLogic.lua:2633, 2379-2380`）；黑衣 Ω 盾挂 `ExAttackSuitShield/Defense`；支持远程投掷类武器蓄力期 2D 落点 `targetPoint` |
+| **出招释放** | `E_ATK_FIRE{actionId, seat, seatGen, roomInst, tpEpoch, clientTime, viewTick, weaponName, chargeStage, chargeValue, isPerfectCharge, origin(x,y,z), aimAngle, targetPoint(x,y)?, targetStack?}`<br>`E_ATK_CHARGE_CANCEL{actionId, seat, roomInst, weaponName}`<br>`E_ATK_RELEASE{actionId, seat, roomInst, weaponName, t_local}` | Lane 0 (R0) | 校验 `H-09/H-17`/蓝量 `H-05`/弹药 `H-13`/咒术充能 `H-14` 及基于 `Content/Game/Weapons/*.sjson` 的最小出招间隔上限；`E_ATK_RELEASE` 覆盖 `Content/Scripts/CombatLogic.lua:83` `OnWeaponTriggerRelease`（战斧 `CheckSpinControl` `Content/Scripts/WeaponLogic.lua:1456-1476`、火炬 `ResetFireSequence` `:2044-2058` 及火炬早射清冷却重设窗口 `:2031-2039`）；**BLINK 类位移武器不由权威覆写坐标（避免与 `E_POSE` 双写冲突），权威仅挂 `RushWeaponInvulnerable` 等判定状态** |
 | **持续保持与指向** | `E_HOLD{seat, roomInst, channel, pressed: bool, t_local}`（`channel` $\in \{\text{cast}, \text{use}, \text{sprint}, \text{hex}, \text{block}, \text{exorcismL}, \text{exorcismR}\}$）<br>`E_AIM_TARGET{seat, roomInst, actionId, targetPoint(x,y), aimAngle, t_local}` | Lane 0 (`E_HOLD`) / Lane 1 (`E_AIM_TARGET`) | `E_HOLD` 彻底替代零售内核对 `IsControlDown` / `NotifyOnControlReleased` 的全部直接查询（`SelfCastBoon` `Content/Scripts/PowersLogic.lua:1537-1545, 1677, 2973`、`WeaponAxeBlock2`、`WeaponSpellLaser` `LaserFireCancelable` `Content/Scripts/SpellLogic.lua:1864-1866`、挖矿/驱魔 `Content/Scripts/HarvestLogic.lua:638, 905-906`）；`E_AIM_TARGET` 彻底替代 `ForceLaserFacing`（`Content/Scripts/SpellLogic.lua:1952-1967`）对 `UseMouse`/`GetCursorWorldLocation` 的硬编码耦合 |
 | **位移招式结束** | `E_ATK_LOCOMOTION_END{actionId, seat, roomInst, tpEpoch, weaponName, blocked: bool, endPose(x,y,z,angle)}` | Lane 0 (R0) | 统一覆盖 `OnRamWeaponComplete{"WeaponSprint"}`（`Content/Scripts/WeaponLogic.lua:308`）、`OnBlinkFinished{"WeaponBlink"}`（`:1670`）、`OnBlinkFinished{"WeaponLobSpecial"}`（`:1694-1759`，清除 3600s `LobWeaponInvulnerable` 并传递美狄亚撞障引爆 `blocked` 标志）及 `OnRamWeaponComplete{"WeaponSkullImpulse"}`（`Content/Scripts/PowersLogic.lua:5327-5332`） |
 | **PvE 延迟命中/受击** | `E_HIT{attackId, seat, seatGen, roomInst, viewTick, targetKey, targetPos(x,y), weaponName, hitIndex}`<br>`E_HURT{seat, seatGen, roomInst, viewTick, sourceKey, projKey?, weaponName, dodgedByIFrame: bool, heroPos(x,y)}` | Lane 0 (R0) | **玩家→怪（`E_HIT`）**：权威在 0.5s 敌人历史环缓冲（$W_{\max}=250\text{ms}$）校核目标存活、位置误差 $\le q + A h^2/8 + v_{\max}\delta_{\text{clock}}$、武器射程与每 `attackId` 命中上限后，由权威 RNG 统一结算 `E-03/E-05/E-06`；<br>**怪→玩家（`E_HURT`）**：受击方本地按含 16 帧 `RushWeaponInvulnerable` 画面裁定是否闪避，权威校验弹体/攻击存在性与防重放后结算 `H-04/H-06/H-07/H-08` |
@@ -161,8 +161,8 @@ Round-1 四模型审计揭示的根本纠偏是：**绝不能将“决定权威�
 - **英雄基础移速**：$v_p = 540\text{ u/s}$（`Content/Game/Units/PlayerUnits.sjson:26`）；
 - **敌方单位移速**（`Content/Game/Units/Enem*.sjson`，163 个非零速度条目，连同 191 单位全集）：中位数 **$390\text{–}400\text{ u/s}$**、P90 **$650\text{ u/s}$**、最大值 **$1275\text{ u/s}$**；
 - **敌方弹体移速**（`Content/Game/Projectiles/*.sjson`，266 个非零速度条目 / 548 弹体定义）：中位数 **$900\text{–}1200\text{ u/s}$**、P90 **$2400\text{–}3000\text{ u/s}$**；
-- **零售冲刺无敌窗口**：$W = 16\text{ frames} = 266.7\text{ ms}$（`Content/Game/Weapons/PlayerWeapons.sjson:60-66` `RushWeaponInvulnerable`）；
-- **权威默认仿真与快照拍率**：$f_s = 30\text{ Hz}$，$T_s = 33.33\text{ ms}$（`src/authority/server.lua:434-435`）。
+- **零售冲刺无敌窗口与参数**：$W = 16\text{ frames} = 266.7\text{ ms}$（`Content/Game/Weapons/PlayerWeapons.sjson:6-68`，`WeaponRange = 320 px`、`BlinkDuration = 0.20 s`、`RushWeaponInvulnerable`）；现行客户端默认插值缓冲 `viewDelayPeriods = 2`（`src/client/view.lua:72, 387-420`，20Hz 下 `100 ms`，30Hz 下 `66.7 ms`）；
+- **权威仿真与快照解耦拍率**：权威模拟可匹配原版 60fps 帧表（`60 Hz / 16.67 ms`）或 30Hz（`33.33 ms`，`src/authority/server.lua:434-435`），下行快照默认 $f_s = 30\text{ Hz}$（$T_s = 33.33\text{ ms}$）。
 
 | 工况档位 | 往返延迟 RTT ($R$) | 单程抖动 $\sigma_j$ | 丢包率 $p$ | 建议最小抖动缓冲 $T_{\text{buf}}$（@30Hz） |
 |---|---:|---:|---:|---:|
@@ -194,30 +194,32 @@ $$\Delta_{\text{worst}} = u + d + T_{\text{buf}} + T_s = \text{RTT} + T_{\text{b
 
 结合业界成熟实践（Valve Source 延迟补偿 Yahn Bernier、*Overwatch* GDC 2017 Tim Ford 有界回溯与防御优先、*Halo: Reach* GDC 2011 David Aldridge 优先级封包、Glenn Fiedler *Gaffer on Games* 基线增量快照、Warframe “NPCs don't complain” / Bungie 2017 玩家自有权威 / *Risk of Rain* PvE 协作实践、Valve Steam Datagram Relay Multi-Lane），受限于闭源 C++ 引擎无法把全场物理体整体回溯多帧，本规格采用**PvE 合作最优双边判定 + 权威有界校核**：
 
-1. **玩家 $\to$ 怪物命中（Shooter-side `E_HIT` + 权威 0.5s 历史环缓冲宽容校核）**：
+1. **玩家 $\to$ 怪物命中（Shooter-side `E_HIT` + 权威历史环缓冲宽容校核）**：
    - 本席 $P_p$ 对本地敌人木偶执行原版武器命中检测，通过 Lane 0 上报 `E_HIT{attackId, targetKey, viewTick, targetPos, weaponName, hitIndex}`；
-   - 权威端维护近 $\Delta_{\text{hist}} = 0.5\text{ s}$（15 拍 × $\le 30$ 怪，内存 $< 15\text{ KB}$）的敌人位姿与存活历史环缓冲，校核窗口上限 $W_{\max} = 250\text{ ms}$：
-     $$\|x^{\text{hist}}_{\text{auth}}(\text{viewTick}) - x_{\text{claim}}\| \le q + V\big[\varepsilon_{\text{clk}} + \max(0, \Delta - W_{\max})\big] + \frac{A h^2}{8}$$
+   - 权威端维护近 $\Delta_{\text{hist}} = 0.5\text{–}1.07\text{ s}$（`30` 怪 × `15–64` 拍，内存仅 `15–46 KB`、查询 `< 0.03 ms/拍`）的敌人位姿与存活历史环缓冲，校核窗口上限取 **`W_max = 180–200 ms`**（推荐目标硬截断防滥用，极端宽容上限 `250 ms`；慢速实体弹不套瞬发回溯而采用发射点扫掠追赶积分 $W_{\text{catch}} = 100\text{ ms}$）：
+     $$\|x^{\text{hist}}_{\text{auth}}(\text{viewTick}) - x_{\text{claim}}\| \le q + \frac{A h^2}{8} + 2L_{\text{atk}}\sin\frac{\delta\theta}{2} + V\big[\varepsilon_{\text{clk}} + \max(0, \Delta - W_{\max})\big]$$
      同时校核目标在 `viewTick` 存活或死于容差窗内、攻击距离 $\le \text{Range}(1+\eta)$、同一 `attackId` 命中次数不超上限，**禁止跨 `tpEpoch`/转阶段插值，禁止回溯重触发已结算掉落**。校核通过后由权威 RNG 统一结算伤害与 Debuff。
-   - **超窗降级**：当 $\Delta > W_{\max} = 250\text{ ms}$ 时，宽容校核自动退化为权威当前位姿判定，并在第 3 层 HUD 显示高延迟提示（诚实声明：无网络延迟上界时不存在无条件零误判保证）。
+   - **超窗降级**：当 $\Delta > W_{\max}$ 时，超出部分按上式优雅有界退化为权威当前位姿判定，并在第 3 层 HUD 显示高延迟提示（诚实声明：无网络延迟上界时不存在无条件零误判保证）。
 2. **怪物 $\to$ 玩家受击与闪避（Defender-side `E_HURT` + 权威存在性与防重放校核）**：
    - 受击方客户端在自己无损位姿与本地 16 帧 `RushWeaponInvulnerable` 窗口下判定敌弹/敌招命中与闪避，命中时上报 `E_HURT`；
-   - 权威校验该弹体/敌招在对应历史窗存在、未重复结算后扣减 `H-06`/`H-04` 并触发 `CheckLastStand`/`Down.kill`。**受击方闪避公平率恢复至 100%**；旁观者视觉偏差 $\le v_p\Delta$，属无害视觉延迟。
-   - 为避免致死一击与迟到闪避冲突，定义有界确认窗 $D \le 150\text{ ms}$ 内暂缓不可逆全灭/掉落提交，超时按明文规则定案并记入遥测。
+   - 权威在有界闪避核验窗 **`W_dodge = 120–150 ms`** 内校验该弹体/敌招存在性、冲刺冷却与最大位移包络（`<= 450 px`）及防重放后扣减 `H-06`/`H-04` 并触发 `CheckLastStand`/`Down.kill`。**受击方闪避公平率恢复至 100%**；旁观者视觉偏差 $\le v_p\Delta$，属无害视觉延迟。
+   - 为避免致死一击与迟到闪避冲突，在窗口 $D = W_{\text{dodge}} \le 150\text{ ms}$ 内暂缓不可逆全灭/掉落广播，超时按明文确定性规则定案并记入遥测。
 3. **其余空间阈值谓词（分布式函数压缩）**：施法半径 950（`Content/Scripts/SpellLogic.lua:278`）、交互距离、骷髅弹拾取、岩浆/安全区判定均在持有无损位姿的一端触发离散边界，权威做容差几何校核。
 
 ### 3.4 3-Lane 传输通道架构（根治单流 HoL 阻塞）
 
-**实证现状缺陷**：`src/net/tcp.lua:24` 虽在应用层对 `snap2` 做队列置换，但底层仍是单一 TCP 字节流；`native/steam-bridge/steam_bridge.hpp:507` 与 `src/net/steam_transport.lua:99, 300` 对全部消息硬编码 `k_nSteamNetworkingSend_ReliableNoNagle`——尽管 `native/steam-bridge/steam_abi.hpp:69-74, 161, 347` 已预留 `k_nSteamNetworkingSend_Unreliable`、`m_idxLane` 与多 Lane 状态接口却未启用！
-- **HoL 阻塞实算**：单一可靠流下，216 KB `hubStream` 在 1 Mbit/s 3 席分摊上行时阻塞后续全部战斗帧达 **5.1 s**（10 Mbit/s 下 **0.52 s**）；30 pps 下单次丢包至少冻结全流 $\text{RTT} + 3T_s \approx \text{RTT} + 100\text{ ms}$（低包率退化至 200–300 ms RTO），5% 丢包、80 ms RTT 下**约 27% 的会话时间处于全流冻结**！
+**实证现状缺陷（闭环 Carbon F-22 & Opus F-17 & Fable F-17）**：
+1. **双后端全为单一可靠流**：`src/net/tcp.lua:24` 虽在应用层对 `snap2` 做队列置换，但底层仍是单一 TCP 字节流；`native/steam-bridge/steam_bridge.hpp:507` 与 `src/net/steam_transport.lua:99, 300` 对全部消息硬编码 `k_nSteamNetworkingSend_ReliableNoNagle`——尽管 `native/steam-bridge/steam_abi.hpp:69-74, 161, 347` 已预留 `k_nSteamNetworkingSend_Unreliable`、`m_idxLane` 与多 Lane 接口却未绑定 `ConfigureConnectionLanes`！
+2. **216 KB `hubStream` 队头阻塞实算**：`src/authority/hub_stream.lua:45-53` 虽按 `8 KiB` 分块，但同步点突发预算高达 `COMMIT_BURST_RATE = 4 MiB/s` / `COMMIT_STEP_CAP = 512 KiB`（`src/config.lua:450-458, 552-559`），单步即将整包 216 KiB 一次性灌入唯一可靠队列，在 1–10 Mbps 瓶颈下串行阻塞战斗帧 `0.5–5.1 s`；30 pps 下单次丢包冻结全流 $\text{RTT} + 100\text{ ms}$，5% 丢包、80 ms RTT 下**约 27% 的会话时间处于全流冻结**；
+3. **现行 `BinWire` 无法跑在真不可靠通道上（Carbon F-22 致命点）**：`src/protocol/bin_wire.lua:11-16, 679-800` 维护全局唯一顺序步进的 `enc.slots`（`predX = slot.qx + slot.dx`）与 `enc.strList`，隐含**零丢包有序送达假设**。一旦切到真不可靠 UDP/SDR 通道，**任意丢失 1 帧 `snap2`**，客户端槽位预测基准、位图下标与字符串字典即刻永久失步崩溃！
 
-**D137 强制 3-Lane 分离契约（三通道拥有完全正交、互不共享的编码上下文与字符串字典）**：
+**D137 强制 3-Lane 分离与 Per-Peer ACKed-Baseline 契约（三通道拥有完全正交、互不共享的编码上下文）**：
 
-| 通道 | 传输语义与优先级 | 承载内容 | 编码基线与防饥饿机制 |
+| 通道 | 传输语义与优先级 | 承载内容 | 编码基线、LOD 与防饥饿机制 |
 |---|---|---|---|
-| **Lane 0** | **Reliable-Ordered（最高优先级）**；UDP/SDR 下对小载荷附带未确认事件捎带重传（piggyback） | Class R0 离散真值跃迁、伤害/Debuff/阶段事实、`H-02 tpEpoch` 强传、`E_HERO_FORCE`、`E_HIT`/`E_HURT`、`E_ATK_*`、`E_HOLD`、全部 $\mathcal{B}_{\text{mp}}$ 共识 | 独立自描述事件编解码器，**绝不与 Lane 1 共享可变字符串字典**；$p=5\%$ 时捎带重传 p99.9 尾延迟 $\le d + 3T_s$（远优于 TCP RTO） |
-| **Lane 1** | **Unreliable-Latest（中优先级，可丢弃）** | Class R1 连续高频位姿/动量快照（`H-01`, `E-02`, `O-02`）与客户端上行 `E_POSE`、`E_AIM_TARGET` | **Per-Peer ACKed Baseline 差分压缩**（仅对客户端已显式确认收到的基线做增量；丢包只损 1 帧、永不引发字典错位；未知基线直接丢弃并请求独立 keyframe） |
-| **Lane 2** | **Reliable Bulk Paced（最低优先级，保障最低份额 $w_{\min} > 0$ 防饥饿）** | `hubStream`、跨夜持久化全量快照、断线重连初始化分块 | Steam 路径启用 `ConfigureConnectionLanes` 独立低优 Lane；TCP 兜底路径采用独立 bulk 连接或按 $L \le C_{\text{up}}\cdot\tau$ 限块（$\le 2\text{ KB}$ 切片令牌桶插帧，替代现有 8 KB 突发） |
+| **Lane 0** | **Reliable-Ordered（最高优先级，权重 4）**；UDP/SDR 下对小载荷附带未确认事件捎带重传（piggyback） | Class R0 离散真值跃迁、伤害/Debuff/阶段事实、字符串字典与实体生成定义、`H-02 tpEpoch` 强传、`E_HERO_FORCE`、`E_HIT`/`E_HURT`、`E_ATK_*`、`E_HOLD`、全部 $\mathcal{B}_{\text{mp}}$ 共识 | 独立自描述事件编解码器，**绝不与 Lane 1 共享可变字符串字典**；$p=5\%$ 时捎带重传 p99.9 尾延迟 $\le d + 3T_s$（远优于 TCP RTO） |
+| **Lane 1** | **Unreliable-NoDelay-Latest（中优先级，权重 4，可丢弃）** | Class R1 连续高频位姿/动量快照（`H-01`, `E-02`, `O-02`）与客户端上行 `E_POSE`、`E_AIM_TARGET` | **彻底取代旧 `bin_wire.lua` 顺序差分，改用 Glenn Fiedler Per-Peer ACKed-Baseline Ring Buffer（$K=32$ 拍 $\approx 1.07\text{ s}$ @30Hz）**：客户端经 `E_POSE.ackSnapTick` 确认基线，服务端仅相对已确认基线做二阶差分；**单包严格 $\le 1150\text{ B}$ 防 UDP 分片**；配合 *Halo: Reach* `Priority × Relevance` 网络 LOD（近战威胁区 `30 Hz`、远景非威胁体降频至 `15 Hz`）；单包/连丢包 `<=32` 拍内下一包零重传直恢（`33.3 ms`），连续断流 `>32` 拍发单次 `~1.1 KB` 独立 keyframe |
+| **Lane 2** | **Reliable Bulk Paced（最低优先级，权重 1，保障最低份额 $w_{\min} > 0$ 防饥饿）** | `hubStream`、跨夜持久化全量快照、断线重连初始化分块 | Steam 路径启用 `ConfigureConnectionLanes(hConn, 3, prio={0,1,2}, weight={4,4,1})`，Lane 2 限片 `1.2–4 KiB` 且未确认在途上限 `cbPendingReliable <= 16 KiB`，将战斗帧线端串行抖动封顶在 **1 个 MTU（$\Delta t_{\text{HoL,max}} \le \text{MTU}/B_{\text{link}} \approx 1.92\text{ ms}$ @ 5 Mbps）**；TCP 兜底采用独立 bulk 连接或 $\le 2\text{ KB}$ 切片令牌桶插帧 |
 
 ### 3.5 严谨理论上下界与工程验收预算总表
 
@@ -229,8 +231,8 @@ $$\Delta_{\text{worst}} = u + d + T_{\text{buf}} + T_s = \text{RTT} + T_{\text{b
 | **主机总上行带宽（3 远程席）** | $\approx$ **11 KB/s**（~90 kbit/s） | 稳态 **$\le 24\text{–}30\text{ KB/s}$** | $\approx$ **180 KB/s**（1.44 Mbit/s，逼近家宽瓶颈） |
 | **客户端上行带宽（`E_POSE` + 意图）** | 载荷 ~0.3 KB/s + 30pps 头 ~1.4 KB/s $\approx$ **1.7 KB/s** | **$\le 3\text{ KB/s}$**（30 pps 与权威拍率对齐） | 60 Hz 时包头翻倍 |
 | **采样率下界与插值误差** | 线性插值残差 $\le a_{\max}T_s^2/8$；要求 $D \le 8\text{ u}$ 需 $\ge 9.7\text{ Hz}$，$D \le 2\text{ u}$ 需 $\ge 19.4\text{ Hz}$ | **30 Hz**（残差 $0.83\text{ u}$；配合 `E_HIT`/`E_HURT` 无需 60Hz） | 60 Hz 边际收益 $<15\%$ 而 pps 翻倍 |
-| **不可靠通道抖动缓冲下界** | $T_{\text{buf}} \ge (1 + m)T_s + k\sigma_j$（容忍连续 $m$ 丢包，Cantelli 尾界 $Q_{1-\alpha}\le \mu + \sigma\sqrt{(1-\alpha)/\alpha}$） | 最小值 **$\ge 2T_s \approx 67\text{ ms}$**（修补现行 `src/config.lua:768` 1.15 拍抗不住单包丢），EWMA 自适应上限 $4\text{–}6 T_s$ | $p=5\%$、$n=2$ 拍缓冲下溢率 $0.25\%$（约 13s 一次）；木偶外推上限 **250 ms** 后冻结 |
-| **权威帧 CPU 预算（30Hz）** | 硬实时周期 $T_s = 33.33\text{ ms}$ | 整步（仿真+碰撞+编码+排队+GC）**$p99.9 \le 0.75 T_s = 25\text{ ms}$**（实机 NetHud 校准） | 超载降级顺序：远景位姿降频 → bulk 限流 → **严禁静默丢 Lane 0 伤害/共识事件** |
+| **不可靠通道抖动缓冲下界（Carbon F-23）** | $T_{\text{buf}} \ge (1 + m)T_s + Q_{1-\alpha}(J)$（容忍连续 $m$ 丢包，Cantelli 尾界 $Q_{1-\alpha}\le \mu + \sigma\sqrt{(1-\alpha)/\alpha}$） | 默认开启自适应缓冲（修补 `src/client/view.lua:120-135, 390-420` 未计 $m$ 且默认关闭 `adaptiveBuffer` 缺陷）：最小值 **$\ge 2T_s \approx 67\text{ ms}$**，上限 **`110 ms`**（超限改用 `<= 35 ms` 静态障碍钳位外推防永久粘滞） | $p=5\%$、$m=1$ + 1 拍有界外推下饥饿断帧率压至 $p^3 = \mathbf{0.0125\%}$；极端断流木偶外推硬上限 **250 ms** 后冻结 |
+| **权威帧 CPU 与网络 LOD 预算** | 硬实时周期 $16.67\text{ ms}$ (`@60Hz`) / $33.33\text{ ms}$ (`@30Hz`) | 模拟 `60 Hz` + 快照 `30 Hz` 解耦：单步整耗时 **$p_{99.9} \le 12.0\text{ ms}$ (`@60Hz`) / $24\text{–}25\text{ ms}$ (`@30Hz`)**；单包严格 `<= 1150 B` 防分片 | 超载降级顺序：Halo `Priority × Relevance` 远景非威胁体降频至 `15 Hz` → Lane 2 Bulk 限流 → **严禁跳过碰撞或静默丢 Lane 0 伤害/共识事件** |
 | **RTT 突变与掉线保护** | 单向时钟同步误差 $\delta_{\text{clk}} \le \lvert\text{RTT}_{\text{asym}}\rvert/2$ | 某席 `E_POSE` 超 **250 ms** 未更新：木偶冻结、标 `MP-01 suspect` 暂停怪物仇恨防站桩暴毙；超 `presenceOfflineSeconds` 正常离线 | 10% 连续突发丢包或服务率低于不可丢到达率时触发显式降级/重连 |
 
 ---
@@ -635,7 +637,7 @@ $$\Delta_{\text{worst}} = u + d + T_{\text{buf}} + T_s = \text{RTT} + T_{\text{b
 
 | 优先级 | 闭包 / 系统项 | 现状缺陷描述 | 精确仓库代码位置 (`File:Line`) | 实机故障表现 |
 |---|---|---|---|---|
-| **P0** | **3-Lane 传输缺失（单 Reliable 流 HoL）** | TCP 与 Steam SDR 均将全部消息塞入单一可靠有序流；Steam ABI 已预留 `Unreliable` 与 `m_idxLane` 但未启用 | `src/net/tcp.lua:24, 180-272`、`src/net/steam_transport.lua:99, 300`、`native/steam-bridge/steam_bridge.hpp:507`、`native/steam-bridge/steam_abi.hpp:69-74, 161, 347` | 216KB `hubStream` 阻塞战斗 0.5–5.1s；5% 丢包下 ~27% 时间全流冻结 |
+| **P0** | **3-Lane 传输与 ACKed-Baseline 缺失（HoL + 不可靠丢包崩坏）** | TCP 与 Steam SDR 全塞入单可靠流；`src/protocol/bin_wire.lua:11-16, 679-800` 单状态顺序差分丢 1 包即全流失步；`src/client/view.lua:120-135, 390-420` 缺不可靠丢包分位数缓冲与网络 LOD | `src/net/tcp.lua:24, 180-272`、`src/net/steam_transport.lua:99, 300`、`native/steam-bridge/steam_bridge.hpp:507`、`native/steam-bridge/steam_abi.hpp:69-74, 161, 347`、`src/protocol/bin_wire.lua:11-16, 679-800`、`src/client/view.lua:120-135, 390-420` | 216KB `hubStream` 阻塞战斗 0.5–5.1s；5% 丢包下 ~27% 时间冻结；切真不可靠通道丢 1 包即永久失步 |
 | **P0** | **队列空洞丢可靠帧（Bug 1A 主因）** | 部分写提前 `return` 留下前导 `nil` 空洞，后续 `#queue` 追加/遍历错位静默覆盖/丢弃可靠帧 | `src/net/tcp.lua:148, 169, 197, 258, 266-268`、`src/net/steam_transport.lua:272, 312` | 背压下必现 `bin bad string id` / `bin delta base mismatch` 断连（Fable 复现 124/150） |
 | **P0** | **`M-02` `Flipped` & `M-03` `Encounter`** | 协议无 `flipped` 字段；客端 `Gate.minimalRoom` 硬编码 `Flipped=false` 与假遭遇名 | `src/protocol/messages.lua:289`、`src/hack/guest_gate.lua:1510-1512, 1557` | 镜像房碰撞反转撞空气墙、漏预载敌怪 `.pkg` |
 | **P0** | **`H-01`/`E-02` 动量与延迟命中模型缺失** | 采用权威虚拟手柄算位移+客端拉扯；无 `E_HIT`/`E_HURT` 与 `E-02` 动量 | `src/client/own_seat.lua:288-401`、`src/client/play.lua:275-289`、`src/hack/input_route.lua:73-175` | 80ms 公网闪避重叠率暴跌至 43%、200ms 归 0%、击退重连停滞 |
