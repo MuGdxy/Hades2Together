@@ -2672,5 +2672,441 @@ runTest("9. Astra R10 #1/#2/#3: payGold respects pickup-wait/ReadOnly/seat guard
   end
 end)
 
+-- ============================================================================
+-- Test 10: Astra R11 Closure — Per-Seat TalentScreen Registry & Foreground
+--          Restore, Strictly Once-Only Close Lifecycle & ReadOnly Isolation
+-- ============================================================================
+runTest("10. Astra R11 #1/#2/#3: per-seat TalentScreen registry & foreground restore, strictly once-only close preserving newer screen, and ReadOnly inspection isolation", function()
+  local fx = makeEnv()
+  local Session = fx.env.import("protocol/session.lua")
+  local Game = fx.env.import("hack/game.lua")
+  local Server = fx.env.import("authority/server.lua")
+  local SeatContext = fx.env.import("hack/seat_context.lua")
+  local Messages = fx.env.import("protocol/messages.lua")
+  local NetBudget = fx.env.import("protocol/net_budget.lua")
+  local SteamTransport = fx.env.import("net/steam_transport.lua")
+  local BinWire = fx.env.import("protocol/bin_wire.lua")
+
+  fx.g.TraitData = {
+    SpellTimeSlowTrait = { Name = "SpellTimeSlowTrait", Icon = "IconTimeSlow" },
+    TalentNode1 = { Name = "TalentNode1" },
+    TalentNode2 = { Name = "TalentNode2" },
+    TalentNode3 = { Name = "TalentNode3" },
+  }
+  fx.g.UIData = { SpellMenuId = "SpellMenu", TalentMenuId = "TalentMenu" }
+  fx.g.ScreenData = {
+    TalentScreen = {
+      Name = "TalentScreen",
+      BlockExitsReady = true,
+      DefaultTalentScale = 1,
+      Components = {},
+      ComponentData = {},
+    },
+  }
+  for _, name in ipairs({
+    "TitleText", "SpellIcon", "SpellFrame", "SpellText", "SpellDescription",
+    "CloseButton", "TalentPointText", "TalentPin", "TalentHover", "BackgroundImage",
+  }) do
+    fx.g.ScreenData.TalentScreen.Components[name] = { Id = (name == "TalentPointText") and 107 or 1 }
+  end
+  fx.g.CurrentRun.Hero.ImmuneToForceFlags = {}
+  fx.g.CurrentRun.Hero.HeroTraitValuesCache = {}
+  fx.g.CurrentRun.CurrentRoom.ActiveEncounters = {}
+  fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+  fx.g.GlobalVoiceLines = {}
+  fx.g.ScreenAnchors = {}
+  fx.g.GameState.ScreensViewed = {}
+  fx.g.CurrentRun.ScreenViewRecord = {}
+  fx.g.ActiveScreenOrder = {}
+  fx.g.GamepadNavigationDefaults = {}
+  fx.g.CombatUI = {}
+  fx.g.NotifyResultsTable = {}
+  fx.g._events = {}
+  fx.g.IsInputAllowed = function() return true end
+  fx.g.GetComponentById = function() return nil end
+  fx.g.GetComponentByHotkey = function() return nil end
+
+  local empty = function() end
+  for _, fnName in ipairs({
+    "SetInvulnerable", "SetVulnerable", "SetThingProperty", "InvalidateCheckpoint",
+    "HideCombatUI", "RecordConsumableItem", "SetAlpha", "AltAspectRatioFramesShow",
+    "AltAspectRatioFramesHide", "SetConfigOption", "ModifyTextBox", "HideTopMenuScreenTooltips",
+    "ClearUseTarget", "SetAnimation", "UnfreezePlayerUnit", "ShowCombatUI",
+    "UpdateTalentContextualAction", "TalentScreenCloseFinishedPresentation",
+    "DebugPrint", "Shake", "StopSound", "SetThreadWait", "AdjustFullscreenBloom",
+    "AdjustColorGrading", "DrawScreenRelative", "ShakeScreen", "AddTimerBlock",
+    "RemoveTimerBlock", "RemoveScreenEdgeIndicator", "LoadVoiceBanks",
+    "GetNarrativeDataValue", "GetRandomEligibleTextLines", "UseableOn", "UseableOff",
+    "CreateAnimation", "AddInputBlock", "RemoveInputBlock", "CreateTextBox",
+    "CreateTextBoxWithFormat", "SetInteractProperty", "AttachLua", "TeleportCursor",
+    "HighlightTalentButton", "SetColor", "InvalidTalentActionPresentation", "Damage",
+    "GenericScreenOpenStartPresentation", "CheckQuestStatus", "FreezePlayerUnit",
+    "EnableGamepadCursor", "ZeroMouseTether", "UnzeroMouseTether", "HideAllUseButtons",
+    "ShowAllUseButtons", "DisableGamepadCursor", "GenericScreenClosePresentation",
+    "StartHideAfterDelayThread", "GenericScreenCloseFinishedPresentation",
+    "SetGamepadNavigation", "NotifyOnInteractOrControlPressed", "ShowTraitTrayScreen",
+  }) do
+    fx.g[fnName] = empty
+  end
+  fx.g.CreateScreenFromData = function(sc)
+    sc.Components = sc.Components or {}
+    for k, v in pairs(fx.g.ScreenData.TalentScreen.Components) do
+      sc.Components[k] = sc.Components[k] or { Id = v.Id }
+    end
+  end
+  fx.g.CreateTalentTreeIcons = function(s)
+    local talents = fx.g.CurrentRun.Hero.SlottedSpell.Talents
+    for col, column in ipairs(talents) do
+      for row, node in pairs(column) do
+        s.Components["TalentObject" .. col .. "_" .. row] = {
+          Id = 10 * col + row,
+          Data = node,
+          TalentRow = row,
+          TalentColumn = col,
+          LinkObjects = {},
+        }
+      end
+    end
+  end
+  fx.g.CreateScreenComponent = function() return { Id = 88 } end
+  fx.g.GetAllIds = function() return { 901, 902 } end
+  fx.g.GetTraitFrame = function() return "Frame" end
+  fx.g.SpawnObstacle = function() return 55 end
+  fx.g.CreateScreenObstacle = function() return 44 end
+  fx.g.HasRoomRequiredObject = function() return false end
+  fx.g.ConcatTableValues = function(dst, src)
+    if type(src) == "table" then
+      for _, v in ipairs(src) do dst[#dst + 1] = v end
+    end
+  end
+  fx.g.UnlockRoomExits = function(_, room) room.ExitsUnlocked = true end
+  fx.g.wait = function() coroutine.yield("wait") end
+  fx.g.HeroHasTrait = function() return false end
+  fx.g.GetHeroTrait = function(name) return { Name = name, Icon = "Icon" } end
+  fx.g.CreateTalentTree = function()
+    return {
+      [1] = {
+        [1] = { Name = "TalentNode1", Rarity = "Common" },
+        [2] = { Name = "TalentNode2", Rarity = "Common" },
+      },
+      [2] = {
+        [1] = { Name = "TalentNode3", Rarity = "Rare", LinkFrom = { 1 } },
+      },
+    }
+  end
+  fx.g.CurrentRun.Hero.SlottedSpell = {
+    Name = "SpellTimeSlow",
+    TraitName = "SpellTimeSlowTrait",
+    Talents = fx.g.CreateTalentTree(),
+  }
+
+  local retailEnv = setmetatable(fx.g, { __index = _G })
+  loadRetailFunction("Main.lua", "waitUnmodified", retailEnv)
+  loadRetailFunction("Main.lua", "waitUntil", retailEnv)
+  loadRetailFunction("Main.lua", "resume", retailEnv)
+  loadRetailFunction("UtilityLogic.lua", "RemoveValueAndCollapse", retailEnv)
+  loadRetailFunction("UILogic.lua", "OnScreenOpened", retailEnv)
+  loadRetailFunction("UILogic.lua", "GetTopScreen", retailEnv)
+  loadRetailFunction("UILogic.lua", "OnScreenCloseStarted", retailEnv)
+  loadRetailFunction("UILogic.lua", "OnScreenCloseFinished", retailEnv)
+  loadRetailFunction("UILogic.lua", "HandleScreenInput", retailEnv)
+  loadRetailFunction("UILogic.lua", "CloseScreen", retailEnv)
+  loadRetailFunction("RoomLogic.lua", "CheckRoomExitsReady", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "SetPlayerInvulnerable", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "SetPlayerVulnerable", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "AddPlayerImmuneToForce", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "RemovePlayerImmuneToForce", retailEnv)
+  loadRetailFunction("SpellLogic.lua", "UpdateTalentPointInvestedCache", retailEnv)
+  loadRetailFunction("EventPresentation.lua", "LootPickupPresentation", retailEnv)
+  loadRetailFunction("RoomPresentation.lua", "BoonInteractPresentation", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "OpenTalentScreen", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "UpdateTalentButtons", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "UpdateAdditionalTalentPointButton", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "RecreateTalentTree", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "LeaveTalentTree", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "TryCloseTalentTree", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "OnTalentPressed", retailEnv)
+
+  local startCount, finishCount = {}, {}
+  local origStart = fx.g.OnScreenCloseStarted
+  fx.g.OnScreenCloseStarted = function(s, ...)
+    startCount[s] = (startCount[s] or 0) + 1
+    return origStart(s, ...)
+  end
+  local origFinish = fx.g.OnScreenCloseFinished
+  fx.g.OnScreenCloseFinished = function(s, ...)
+    finishCount[s] = (finishCount[s] or 0) + 1
+    return origFinish(s, ...)
+  end
+
+  local session = Session.new("serve", 4)
+  local game = Game.new(session)
+  game.map = "F_Combat01"
+  game.roomLoad = {
+    room = fx.g.CurrentRun.CurrentRoom, name = "F_Combat01", generation = 1,
+    mapState = fx.g.SessionMapState, run = fx.g.CurrentRun, encounters = {}, encounterSerial = 0, id = 1,
+  }
+  game:InstallHooks()
+  assert(SeatContext.install(game:SeatContext(), fx.g))
+
+  local now = 10.0
+  local clock = function() return now end
+  local pipe = makeSteamPipe()
+  local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
+  local _, c1 = pipe.connectClient("76561198000991001", SteamTransport, clock)
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  local _, c2 = pipe.connectClient("76561198000991002", SteamTransport, clock)
+  c2:send(Messages.hello("Bob", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  server:step(); c1:drain(); c2:drain()
+
+  local hero2 = deepCopy(fx.g.CurrentRun.Hero)
+  hero2.ObjectId = 1000002
+  hero2.Name = "_GuestHero2"
+  hero2.HeroTraitValuesCache = {}
+  fx.registerGuestHero(game, 2, hero2, 110, 200)
+  game:RefreshSeatContext()
+
+  local env1 = Messages.env(1, 1, 1, 0, server.tick, now)
+  local env2 = Messages.env(2, 1, 1, 0, server.tick, now)
+
+  local function stepCo(co)
+    return SeatContext.onResume(game:SeatContext(), fx.g, function(th) return coroutine.resume(th) end, false, co, {}, nil)
+  end
+  local function advanceToInputLoop(co)
+    for _ = 1, 20 do
+      local okStep, tag = stepCo(co)
+      assert(okStep, tostring(tag))
+      if type(tag) == "table" and tag.event == "ScreenInputTalentScreen" then return true end
+      if coroutine.status(co) == "dead" then return false end
+    end
+    error("OpenTalentScreen did not reach HandleScreenInput")
+  end
+  local function drainCo(co)
+    for _ = 1, 20 do
+      if coroutine.status(co) == "dead" then return end
+      local okStep, err = stepCo(co)
+      assert(okStep, tostring(err))
+    end
+    error("coroutine did not exit cleanly")
+  end
+  local function openFor(seat, id, args)
+    return coroutine.create(function()
+      game:InSeatContext(seat, function()
+        local item = id and { Name = "MinorTalentDrop", ObjectId = id, AddTalentPoints = 1 } or nil
+        fx.g.OpenTalentScreen(args or {}, item)
+      end)
+    end)
+  end
+
+  -- 10a. Astra R11 Blocker #1: Both seats reach HandleScreenInput; closing foreground OR background first
+  --      preserves the other seat's open TalentScreen, restores foreground, keeps exits locked until both close!
+  for _, order in ipairs({ "foreground_first", "background_first" }) do
+    game:SeatHero(1).SlottedSpell.Talents = fx.g.CreateTalentTree()
+    game:SeatHero(2).SlottedSpell.Talents = fx.g.CreateTalentTree()
+    fx.g.CurrentRun.NumTalentPoints = 0
+    fx.g.CurrentRun.InvestedTalentPoints = 0
+    fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+
+    local co1, co2 = openFor(1, 55), openFor(2, 56)
+    assert(advanceToInputLoop(co2), "Seat 2 reached HandleScreenInput (" .. order .. ")")
+    local scr2 = assert(fx.g.ActiveScreens.TalentScreen)
+    assert(advanceToInputLoop(co1), "Seat 1 reached HandleScreenInput (" .. order .. ")")
+    local scr1 = assert(fx.g.ActiveScreens.TalentScreen)
+    ok(scr1 ~= scr2 and scr1.Source.ObjectId == 55 and scr2.Source.ObjectId == 56, "two distinct screens open")
+    eq(game.openTalentScreens[1], scr1, "openTalentScreens[1] == scr1")
+    eq(game.openTalentScreens[2], scr2, "openTalentScreens[2] == scr2")
+    eq(#fx.g.ActiveScreenOrder, 2, "ActiveScreenOrder has 2 TalentScreen entries")
+
+    if order == "foreground_first" then
+      c1:drain(); c2:drain()
+      c1:send(Messages.eTalentInvest(env1, { opToken = 1201, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+      now = now + NetBudget.SIM_DT; server:step()
+      eq(game:SeatHero(1).SlottedSpell.Talents[1][1].Invested, true, "fg-first: Seat 1 invested")
+      eq(fx.g.ActiveScreens.TalentScreen, scr2, "fg-first: closing Seat 1 restored Seat 2 scr2 to ActiveScreens.TalentScreen")
+      eq(#fx.g.ActiveScreenOrder, 1, "fg-first: ActiveScreenOrder still has 1 entry for scr2")
+      eq(fx.g.CheckRoomExitsReady(fx.g.CurrentRun.CurrentRoom), false, "fg-first: CheckRoomExitsReady false while scr2 open")
+      eq(fx.g.CurrentRun.CurrentRoom.ExitsUnlocked, false, "fg-first: exits stay locked while scr2 open")
+      ok(game.seatTalentSessions[2] ~= nil, "fg-first: Seat 2 session preserved")
+
+      c2:send(Messages.eTalentInvest(env2, { opToken = 1202, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c2:flush()
+      now = now + NetBudget.SIM_DT; server:step()
+      eq(game:SeatHero(2).SlottedSpell.Talents[1][1].Invested, true, "fg-first: Seat 2 invested")
+      eq(hasErrorReason(c2:drain(), "no_talent_points"), false, "fg-first: Seat 2 received NO no_talent_points")
+      eq(scr2.KeepOpen, false, "fg-first: scr2 KeepOpen cleared")
+      eq(game.seatTalentSessions[2], nil, "fg-first: Seat 2 session cleared")
+      eq(fx.g.ActiveScreens.TalentScreen, nil, "fg-first: ActiveScreens.TalentScreen nil after both close")
+      eq(#fx.g.ActiveScreenOrder, 0, "fg-first: ActiveScreenOrder empty after both close")
+      eq(game:SeatHero(2).InvulnerableFlags.TalentScreen, nil, "fg-first: Seat 2 invulnerability cleared")
+      eq(fx.g.CurrentRun.CurrentRoom.ExitsUnlocked, true, "fg-first: exits unlocked only after both close")
+    else
+      c1:drain(); c2:drain()
+      c2:send(Messages.eTalentInvest(env2, { opToken = 1203, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c2:flush()
+      now = now + NetBudget.SIM_DT; server:step()
+      eq(game:SeatHero(2).SlottedSpell.Talents[1][1].Invested, true, "bg-first: Seat 2 invested while scr1 foreground")
+      eq(fx.g.ActiveScreens.TalentScreen, scr1, "bg-first: closing Seat 2 preserved Seat 1 scr1 in ActiveScreens.TalentScreen")
+      eq(#fx.g.ActiveScreenOrder, 1, "bg-first: ActiveScreenOrder still has 1 entry for scr1")
+      eq(fx.g.CurrentRun.CurrentRoom.ExitsUnlocked, false, "bg-first: exits stay locked while scr1 open")
+
+      c1:send(Messages.eTalentInvest(env1, { opToken = 1204, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+      now = now + NetBudget.SIM_DT; server:step()
+      eq(game:SeatHero(1).SlottedSpell.Talents[1][1].Invested, true, "bg-first: Seat 1 invested")
+      eq(fx.g.ActiveScreens.TalentScreen, nil, "bg-first: ActiveScreens.TalentScreen nil after both close")
+      eq(#fx.g.ActiveScreenOrder, 0, "bg-first: ActiveScreenOrder empty after both close")
+      eq(fx.g.CurrentRun.CurrentRoom.ExitsUnlocked, true, "bg-first: exits unlocked after both close")
+    end
+    drainCo(co1)
+    drainCo(co2)
+  end
+
+  -- 10b. Astra R11 Major #2: Suspended TryCloseTalentTree resuming after sync close (both UI re-entry AND
+  --      network payGold final-node close) MUST run OnScreenCloseStarted/Finished strictly ONCE and preserve Seat 2's newer screen!
+  -- Subcase 1: UI re-entry during wait(0.3)
+  do
+    local tree = fx.g.CreateTalentTree()
+    tree[1][2].Invested = true
+    game:SeatHero(1).SlottedSpell.Talents = tree
+    game:SeatHero(2).SlottedSpell.Talents = fx.g.CreateTalentTree()
+    fx.g.CurrentRun.NumTalentPoints = 1
+    fx.g.CurrentRun.InvestedTalentPoints = 0
+    fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+    fx.g.GameState.Resources.Money = 100
+
+    local btnCo = openFor(1, 71)
+    assert(advanceToInputLoop(btnCo), "reentry: Seat 1 reached input loop")
+    local screen = assert(fx.g.ActiveScreens.TalentScreen)
+    c1:send(Messages.eTalentInvest(env1, { opToken = 1210, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    local child = screen.Components.TalentObject2_1
+    eq(child.Valid, true, "reentry: child unlocked")
+
+    local pressed = coroutine.create(function() game:InSeatContext(1, fx.g.OnTalentPressed, screen, child) end)
+    local okPress, pressTag = stepCo(pressed)
+    eq(okPress, true, "reentry: OnTalentPressed yielded at wait(0.3): " .. tostring(pressTag))
+    eq(pressTag, "wait", "reentry: suspended inside TryCloseTalentTree wait")
+
+    fx.g.LeaveTalentTree(screen, {})
+    eq(startCount[screen], 1, "reentry: OnScreenCloseStarted ran once")
+    eq(finishCount[screen], 1, "reentry: OnScreenCloseFinished ran once")
+    eq(fx.g.ActiveScreens.TalentScreen, nil, "reentry: old screen detached")
+
+    -- Seat 2 opens a newer screen before suspended `pressed` resumes!
+    fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+    local otherCo = openFor(2, 81)
+    assert(advanceToInputLoop(otherCo), "reentry: Seat 2 opened newer screen")
+    local nextScreen = assert(fx.g.ActiveScreens.TalentScreen)
+    eq(nextScreen.Source.ObjectId, 81, "reentry: newer screen is Seat 2 (81)")
+
+    drainCo(pressed)
+    eq(startCount[screen], 1, "reentry: resuming suspended TryCloseTalentTree kept OnScreenCloseStarted count == 1")
+    eq(finishCount[screen], 1, "reentry: resuming suspended TryCloseTalentTree kept OnScreenCloseFinished count == 1")
+    eq(fx.g.ActiveScreens.TalentScreen, nextScreen, "reentry: Seat 2 newer screen preserved in ActiveScreens.TalentScreen")
+    eq(#fx.g.ActiveScreenOrder, 1, "reentry: ActiveScreenOrder preserved Seat 2 entry")
+    eq(fx.g.CurrentRun.CurrentRoom.ExitsUnlocked, false, "reentry: resumed old close did NOT unlock exits while Seat 2 open")
+
+    drainCo(btnCo)
+    c2:send(Messages.eTalentInvest(env2, { opToken = 1211, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c2:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    eq(fx.g.ActiveScreens.TalentScreen, nil, "reentry: Seat 2 screen closed cleanly")
+    eq(fx.g.CurrentRun.CurrentRoom.ExitsUnlocked, true, "reentry: exits unlocked after Seat 2 closed")
+    drainCo(otherCo)
+  end
+
+  -- Subcase 2: Network payGold final-node close during wait(0.3)
+  do
+    local h1 = game:SeatHero(1)
+    h1.SlottedSpell.Talents = fx.g.CreateTalentTree()
+    h1.SlottedSpell.Talents[1][2].Invested = true
+    game:SeatHero(2).SlottedSpell.Talents = fx.g.CreateTalentTree()
+    fx.g.CurrentRun.NumTalentPoints = 0
+    fx.g.CurrentRun.InvestedTalentPoints = 0
+    fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+    fx.g.GameState.Resources.Money = 100
+
+    local firstCo = openFor(1, 63)
+    assert(advanceToInputLoop(firstCo), "netclose: Seat 1 reached input loop")
+    local scr = assert(fx.g.ActiveScreens.TalentScreen)
+    local p = coroutine.create(function() game:InSeatContext(1, fx.g.OnTalentPressed, scr, scr.Components.TalentObject1_1) end)
+    local okP, tagP = stepCo(p)
+    eq(okP, true, "netclose: OnTalentPressed yielded")
+    eq(tagP, "wait", "netclose: suspended inside TryCloseTalentTree wait(0.3)")
+    eq(scr._h2tTryCloseActive, true, "netclose: TryCloseActive flag set")
+
+    c1:send(Messages.eTalentInvest(env1, { opToken = 1212, col = 2, row = 1, payGold = true }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    eq(h1.SlottedSpell.Talents[2][1].Invested, true, "netclose: payGold invested final node")
+    eq(fx.g.GameState.Resources.Money, 50, "netclose: payGold spent 50 Money")
+    eq(finishCount[scr], 1, "netclose: first close finished once")
+
+    local nextCo = openFor(2, 64)
+    assert(advanceToInputLoop(nextCo), "netclose: Seat 2 opened newer screen")
+    local second = assert(fx.g.ActiveScreens.TalentScreen)
+    eq(second._h2tTalentSessionSeat, 2, "netclose: newer screen owned by Seat 2")
+
+    drainCo(p)
+    eq(finishCount[scr], 1, "netclose: resuming suspended TryCloseTalentTree kept finish count == 1")
+    eq(fx.g.ActiveScreens.TalentScreen, second, "netclose: Seat 2 newer screen preserved")
+    drainCo(firstCo)
+
+    c2:send(Messages.eTalentInvest(env2, { opToken = 1213, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c2:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    eq(fx.g.ActiveScreens.TalentScreen, nil, "netclose: Seat 2 screen closed cleanly")
+    drainCo(nextCo)
+  end
+
+  -- 10c. Astra R11 Major #3: Closing a ReadOnly TalentScreen MUST NEVER cancel another seat's pending pickup
+  --      AND restores another seat's already-open investable TalentScreen into ActiveScreens.TalentScreen!
+  do
+    game:SeatHero(1).SlottedSpell.Talents = fx.g.CreateTalentTree()
+    game:SeatHero(2).SlottedSpell.Talents = fx.g.CreateTalentTree()
+    fx.g.CurrentRun.NumTalentPoints = 0
+    fx.g.GameState.Resources.Money = 100
+
+    local inspectCo = openFor(1, nil, { ReadOnly = true })
+    assert(advanceToInputLoop(inspectCo), "inspect: ReadOnly screen reached input loop")
+    local ro = assert(fx.g.ActiveScreens.TalentScreen)
+    eq(ro.ReadOnly, true, "inspect: ReadOnly == true")
+
+    local pendingCo = openFor(2, 89)
+    assert(stepCo(pendingCo))
+    local saved = assert(game.seatTalentSessions[2])
+    eq(saved.awaitingScreen, true, "inspect: Seat 2 session awaitingScreen == true")
+    eq(saved.openedInCall, true, "inspect: Seat 2 session openedInCall == true")
+
+    local leaveCo = coroutine.create(function() game:InSeatContext(1, fx.g.LeaveTalentTree, ro, {}) end)
+    drainCo(leaveCo)
+    drainCo(inspectCo)
+    eq(game.seatTalentSessions[2], saved, "inspect: closing ReadOnly screen preserved Seat 2 pending session")
+    eq(saved.closed, false, "inspect: Seat 2 pending session NOT closed")
+    eq(coroutine.status(pendingCo), "suspended", "inspect: Seat 2 pickup still suspended")
+
+    c2:drain()
+    c2:send(Messages.eTalentInvest(env2, { opToken = 1220, col = 1, row = 1, payGold = true }), { lane = NetBudget.LANE_EVENT }); c2:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    ok(hasErrorReason(c2:drain(), "talent_screen_not_ready"), "inspect: Seat 2 premature payGold rejected with talent_screen_not_ready")
+    eq(game:SeatHero(2).SlottedSpell.Talents[1][1].Invested, nil, "inspect: Seat 2 did NOT invest before own screen")
+    eq(fx.g.GameState.Resources.Money, 100, "inspect: Seat 2 spent 0 Money")
+
+    -- Seat 2 finishes pickup -> opens own screen -> Seat 1 opens & closes ReadOnly on top -> Seat 2 screen restored!
+    assert(advanceToInputLoop(pendingCo), "inspect: Seat 2 reached input loop")
+    local scr2 = assert(fx.g.ActiveScreens.TalentScreen)
+    eq(scr2.Source.ObjectId, 89, "inspect: Seat 2 own screen opened")
+    local inspectTop = openFor(1, nil, { ReadOnly = true })
+    assert(advanceToInputLoop(inspectTop), "inspect-top: Seat 1 ReadOnly opened over Seat 2")
+    local ro2 = assert(fx.g.ActiveScreens.TalentScreen)
+    eq(ro2.ReadOnly, true, "inspect-top: foreground is ReadOnly")
+    local leaveTop = coroutine.create(function() game:InSeatContext(1, fx.g.LeaveTalentTree, ro2, {}) end)
+    drainCo(leaveTop)
+    drainCo(inspectTop)
+    eq(fx.g.ActiveScreens.TalentScreen, scr2, "inspect-top: closing ReadOnly restored Seat 2 investable screen")
+    eq(game.seatTalentSessions[2], saved, "inspect-top: Seat 2 session intact")
+
+    c2:send(Messages.eTalentInvest(env2, { opToken = 1221, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c2:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    eq(game:SeatHero(2).SlottedSpell.Talents[1][1].Invested, true, "inspect-top: Seat 2 invested cleanly")
+    eq(fx.g.ActiveScreens.TalentScreen, nil, "inspect-top: Seat 2 screen closed cleanly")
+    drainCo(pendingCo)
+  end
+end)
+
 io.write(("\nW8-B Progression & Shop Suite Summary: %d passed, %d failed\n"):format(passed, failed))
 if failed > 0 then os.exit(1) end
