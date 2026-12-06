@@ -729,7 +729,7 @@ function AudioDecouple.commitSpeechRecord(ctx, line, opts)
     local playedRand = ensureTable(s.GameState, "PlayedRandomLines")
     playedRand[cue] = true
     local lastRand = ensureTable(s.GameState, "LastPlayedRandomLines")
-    lastRand[opts.tableKey or "default"] = cue
+    lastRand[cue] = true
   end
 
   local contextKey = line.PlayOnceContext or opts.context
@@ -904,6 +904,45 @@ function AudioDecouple.commitSpeechRecord(ctx, line, opts)
   }
 end
 
+local function resolveSubLineEntry(ctx, entry)
+  if type(entry) == "table" and type(entry.GlobalVoiceLines) == "string" then
+    local gvl = type(ctx) == "table" and type(ctx.game) == "table" and rawget(ctx.game, "GlobalVoiceLines") or nil
+    if type(gvl) == "table" and type(gvl[entry.GlobalVoiceLines]) == "table" then
+      return gvl[entry.GlobalVoiceLines]
+    end
+  end
+  return entry
+end
+
+local function pickRandomIndex(ctx, clock, n)
+  if type(n) ~= "number" or n < 1 then return 1 end
+  local idx
+  if clock and type(clock.randomint) == "function" then
+    idx = clock:randomint(1, n)
+  else
+    local g = type(ctx) == "table" and type(ctx.game) == "table" and ctx.game or nil
+    local gRandInt = g and rawget(g, "RandomInt") or nil
+    if type(gRandInt) == "function" then
+      idx = gRandInt(1, n)
+    else
+      local gGetRng = g and rawget(g, "GetGlobalRng") or nil
+      if type(gGetRng) == "function" then
+        local rng = gGetRng()
+        if type(rng) == "table" and type(rng.Random) == "function" then
+          idx = rng:Random(1, n)
+        end
+      end
+    end
+    if type(idx) ~= "number" then
+      idx = math.random(1, n)
+    end
+  end
+  idx = math.floor(tonumber(idx) or 1)
+  if idx < 1 then return 1 end
+  if idx > n then return n end
+  return idx
+end
+
 -- Deterministic voice-line selector & committer (replaces retail PlayVoiceLines / PlaySpeechNow).
 function AudioDecouple.playVoiceLines(ctx, lines, opts)
   opts = opts or {}
@@ -929,55 +968,74 @@ function AudioDecouple.playVoiceLines(ctx, lines, opts)
   }
   local isRandom = (lines.RandomRemaining == true or opts.randomRemaining == true)
   local playFirst = (lines.PlayFirstEligible == true or opts.playFirstEligible == true)
-  local gsSpeech = isRandom and (getState(ctx).GameState.SpeechRecord or {}) or nil
-  local eligible = {}
-  for i = 1, #lines do
-    local line = lines[i]
-    if type(line) == "table" and AudioDecouple.isLineEligible(ctx, line, lineOpts) then
-      eligible[#eligible + 1] = line
-      if isRandom then
-        if line.PlayFirst and not isRecorded(gsSpeech, line.Cue) then
-          break
-        end
-      elseif playFirst or lines.BreakIfPlayed or line.BreakIfPlayed or (type(opts.args) == "table" and opts.args.BreakIfPlayed) then
-        break
-      end
-    end
-  end
-  if #eligible == 0 then
-    return { played = false, committed = 0, cues = {}, audioHandles = {} }
-  end
 
   local selected = {}
-  if lines.RandomRemaining == true or opts.randomRemaining == true then
+  if isRandom then
+    -- Retail AudioLogic.lua:909-950 exact RandomRemaining rotation:
+    -- skip LastPlayedRandomLines[cue] once (clearing it), track allEligibleLines vs
+    -- eligibleUnplayedLines, reset PlayedRandomLines for all group entries when exhausted.
     local s = getState(ctx)
-    local playedRand = s.GameState.PlayedRandomLines or {}
+    local lastRand = ensureTable(s.GameState, "LastPlayedRandomLines")
+    local playedRand = ensureTable(s.GameState, "PlayedRandomLines")
     local gsSpeech = s.GameState.SpeechRecord or {}
-    local playFirstLine
-    local unplayed = {}
-    for i = 1, #eligible do
-      if eligible[i].PlayFirst and not isRecorded(gsSpeech, eligible[i].Cue) then
-        playFirstLine = eligible[i]
-        break
-      end
-      if not playedRand[eligible[i].Cue] then
-        unplayed[#unplayed + 1] = eligible[i]
+    local allEligibleLines = {}
+    local eligibleUnplayedLines = {}
+    local playFirstLine = nil
+    for i = 1, #lines do
+      local subLine = resolveSubLineEntry(ctx, lines[i])
+      if type(subLine) == "table" then
+        if subLine.Cue ~= nil and lastRand[subLine.Cue] then
+          lastRand[subLine.Cue] = nil
+        elseif AudioDecouple.isLineEligible(ctx, subLine, lineOpts) then
+          allEligibleLines[#allEligibleLines + 1] = subLine
+          if subLine.PlayFirst and not isRecorded(gsSpeech, subLine.Cue) then
+            playFirstLine = subLine
+            break
+          end
+          if not playedRand[subLine.Cue] then
+            eligibleUnplayedLines[#eligibleUnplayedLines + 1] = subLine
+          end
+        end
       end
     end
-    if playFirstLine then
+    if #allEligibleLines == 0 then
+      return { played = false, committed = 0, cues = {}, audioHandles = {} }
+    end
+    if playFirstLine ~= nil then
       selected[1] = playFirstLine
+    elseif #eligibleUnplayedLines == 0 then
+      for i = 1, #lines do
+        local subLine = resolveSubLineEntry(ctx, lines[i])
+        if type(subLine) == "table" and subLine.Cue ~= nil then
+          playedRand[subLine.Cue] = nil
+        end
+      end
+      selected[1] = allEligibleLines[pickRandomIndex(ctx, clock, #allEligibleLines)]
     else
-      local pool = #unplayed > 0 and unplayed or eligible
-      local pickIdx = (clock and type(clock.randomint) == "function") and clock:randomint(1, #pool) or 1
-      selected[1] = pool[pickIdx]
+      selected[1] = eligibleUnplayedLines[pickRandomIndex(ctx, clock, #eligibleUnplayedLines)]
     end
-  elseif lines.PlayFirstEligible == true or opts.playFirstEligible == true then
-    selected[1] = eligible[1]
   else
-    for i = 1, #eligible do
-      selected[i] = eligible[i]
-      if lines.BreakIfPlayed or eligible[i].BreakIfPlayed then
-        break
+    local eligible = {}
+    for i = 1, #lines do
+      local line = resolveSubLineEntry(ctx, lines[i])
+      if type(line) == "table" and AudioDecouple.isLineEligible(ctx, line, lineOpts) then
+        eligible[#eligible + 1] = line
+        if playFirst or lines.BreakIfPlayed or line.BreakIfPlayed or (type(opts.args) == "table" and opts.args.BreakIfPlayed) then
+          break
+        end
+      end
+    end
+    if #eligible == 0 then
+      return { played = false, committed = 0, cues = {}, audioHandles = {} }
+    end
+    if playFirst then
+      selected[1] = eligible[1]
+    else
+      for i = 1, #eligible do
+        selected[i] = eligible[i]
+        if lines.BreakIfPlayed or eligible[i].BreakIfPlayed then
+          break
+        end
       end
     end
   end
