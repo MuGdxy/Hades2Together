@@ -9,7 +9,7 @@
 --       lane = 0 (LANE_EVENT)    : ReliableNoNagle, highest priority, never dropped.
 --       lane = 1 (LANE_SNAPSHOT) : UnreliableNoDelay, coalesced latest, <= 1150 B MTU.
 --       lane = 2 (LANE_BULK)     : ReliableNoNagle, gated by cbPendingReliable <= 16384 B.
---   * Supports both `stream:send(msg, opts)` (D137) and `stream:send(kind, msg, opts)` (legacy).
+--   * Single canonical send signature: `stream:send(msg, opts)` where `msg.t` is the message kind.
 --   * Safe zero-Steam degradation when native bindings are absent.
 
 local BinWire = import("protocol/bin_wire.lua")
@@ -22,7 +22,6 @@ local SteamTransport = {
   READ_BYTES = 1024 * 1024,
   READ_SECONDS = 0.004,
   MAX_PENDING = 8 * 1024 * 1024,
-  LATEST = { snap2 = true },
   CONNECT_SECONDS = 15,
   DEFAULT_VPORT = 0,
   MAX_RECV_BATCH = 32,
@@ -370,28 +369,6 @@ function Stream:lanePending(lane)
   return self.queued
 end
 
-local function supersedePrimary(self, kind, tick)
-  local q, head, tail = self.queue, self.head, self.tail
-  if head > tail then return end
-  local kept, keptCount, removed = {}, 0, 0
-  for index = head, tail do
-    local frame = q[index]
-    if frame.kind == kind and frame.tick < tick then
-      self.queued = self.queued - #frame.bytes
-      removed = removed + 1
-    else
-      keptCount = keptCount + 1
-      kept[keptCount] = frame
-    end
-  end
-  if removed > 0 then
-    self.queue = kept
-    self.head = 1
-    self.tail = keptCount
-    self.replaced = self.replaced + removed
-  end
-end
-
 local function supersedeLane1(self, kind, tick)
   local l1 = self.lane1
   if not l1 or l1.head > l1.tail then return end
@@ -413,25 +390,6 @@ local function supersedeLane1(self, kind, tick)
     l1.tail = keptCount
     self.replaced = self.replaced + removed
   end
-end
-
-function Stream:hasQueuedLatest(kind)
-  local q, head, tail = self.queue, self.head, self.tail
-  for index = head, tail do
-    local frame = q[index]
-    if frame.kind == kind then
-      return true
-    end
-  end
-  local l1 = self.lane1
-  if l1 and l1.head <= l1.tail then
-    for index = l1.head, l1.tail do
-      if l1.items[index].kind == kind then
-        return true
-      end
-    end
-  end
-  return false
 end
 
 function Stream:dropQueuedLatest(kind, maxTick)
@@ -523,8 +481,6 @@ function Stream:sendEncoded(kind, bytes, tick, opts)
     return true, frameBytes
   end
 
-  local latest = explicitLane == nil and SteamTransport.LATEST[kind] and type(tick) == "number"
-  if latest then supersedePrimary(self, kind, tick) end
   local frameBytes = 4 + #bytes
   if self:pending() + frameBytes > SteamTransport.MAX_PENDING then
     return nil, "send backlog full"
@@ -533,8 +489,6 @@ function Stream:sendEncoded(kind, bytes, tick, opts)
   self.tail = t
   self.queue[t] = {
     bytes = header(#bytes) .. bytes,
-    kind = latest and kind or nil,
-    tick = latest and tick or nil,
     lane = NetBudget.LANE_EVENT,
     unreliable = false,
   }
@@ -543,29 +497,16 @@ function Stream:sendEncoded(kind, bytes, tick, opts)
   return true, frameBytes
 end
 
--- Supports both:
---   stream:send(msg, opts)       -- D137 unified API (kind = msg.t)
---   stream:send(kind, msg, opts) -- legacy API
-function Stream:send(a, b, c)
+-- Single canonical send API: stream:send(msg, opts) where msg.t is the message kind.
+function Stream:send(msg, opts)
   if self.closed then
     return nil, self.closed
   end
-  local kind, msg, opts
-  if type(a) == "table" then
-    msg, opts = a, b
-    kind = msg.t
-  else
-    kind, msg, opts = a, b, c
+  if type(msg) ~= "table" or type(msg.t) ~= "string" then
+    return nil, "invalid message"
   end
-  if type(kind) ~= "string" or type(msg) ~= "table" or msg.t ~= kind then
-    return nil, "invalid message kind"
-  end
-  local bytes
-  if self.binMode and kind == "in" then
-    bytes = BinWire.encodeInput(msg)
-  else
-    bytes = Codec.encode(msg)
-  end
+  local kind = msg.t
+  local bytes = Codec.encode(msg)
   local tick = msg.tick
   if tick == nil and type(msg.env) == "table" then
     tick = msg.env.viewTick
@@ -843,13 +784,17 @@ local function lane1ToSnap2(stream, raw)
   if room and raw.roomInst ~= nil and room.inst ~= raw.roomInst then
     room = nil
   end
+  local ack = (type(raw.ack) == "table" and #raw.ack > 0) and raw.ack or (meta and meta.ack) or {}
+  if meta and type(raw.ack) == "table" and #raw.ack > 0 then
+    meta.ack = raw.ack
+  end
   return {
     t = "snap2",
     v = Messages.VIEW,
     tick = raw.tick,
     time = raw.time,
     room = room,
-    ack = (meta and meta.ack) or {},
+    ack = ack,
     ents = ents,
     hud = (meta and meta.hud) or {},
     names = meta and meta.names or nil,
@@ -883,7 +828,7 @@ local function recordStaleSnapResync(stream, reason)
   if type(stream.onSnapResyncReq) == "function" then
     pcall(stream.onSnapResyncReq, req, stream)
   elseif not stream.guardedBy and stream.autoResync ~= false and not stream.closed then
-    stream:send("snap_resync_req", req, { lane = NetBudget.LANE_EVENT })
+    stream:send(req, { lane = NetBudget.LANE_EVENT })
   end
 end
 
@@ -901,10 +846,7 @@ function Stream:drain()
   local function decodePayload(chunk, msgLane)
     if BinWire.isBinFrame(chunk) then
       local btag = chunk:byte(1)
-      if BinWire.TAG_IN and btag == BinWire.TAG_IN then
-        local msg, err = BinWire.decodeInput(chunk)
-        return msg, err, false
-      elseif btag == BinWire.TAG_SNAP then
+      if btag == BinWire.TAG_SNAP then
         self.binDec = self.binDec or BinWire.newDecoder()
         local isDeltaSnap = (#chunk >= 2) and (chunk:byte(2) % 2 == 1)
         local msg, err = BinWire.decodeSnap(self.binDec, chunk)

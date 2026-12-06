@@ -611,9 +611,9 @@ runTest("2. Opus Blocker N-2: remote seat enemy damage suppressed natively so E_
   local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
 
   local _, c1 = pipe.connectClient("76561198000010001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); c1:flush()
   local _, c2 = pipe.connectClient("76561198000010002", SteamTransport, clock)
-  c2:send("hello", Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  c2:send(Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); c2:flush()
   server:poll()
   fx.registerGuestHero(game, 2, guestHero, 220, 200)
 
@@ -623,10 +623,10 @@ runTest("2. Opus Blocker N-2: remote seat enemy damage suppressed natively so E_
 
   -- Seat 2 fires WeaponDagger (triggers native Damage inside FireWeaponFromUnit) AND sends E_HIT!
   local env2 = Messages.env(2, 1, 1, 0, server.tick, now)
-  c2:send("E_ATK_FIRE", Messages.eAtkFire(env2, {
+  c2:send(Messages.eAtkFire(env2, {
     actionId = 1, weaponName = "WeaponDagger", origin = { x = 220, y = 200, z = 0 }, aimAngle = 0,
   }), { lane = NetBudget.LANE_EVENT })
-  c2:send("E_HIT", Messages.eHit(env2, {
+  c2:send(Messages.eHit(env2, {
     attackId = 1, hitSeq = 1, targetKey = 601, targetPos = { x = 250, y = 200 },
     weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
   }), { lane = NetBudget.LANE_EVENT })
@@ -651,10 +651,10 @@ runTest("2. Opus Blocker N-2: remote seat enemy damage suppressed natively so E_
   -- Authority-owned sustained weapon (`WeaponCastArm` / `ProjectileCast`):
   -- client E_HIT is rejected (`authority_owned_projectile`), native authority Damage MUST pass through 1x!
   local env2b = Messages.env(2, 1, 1, 0, server.tick, now)
-  c2:send("E_ATK_FIRE", Messages.eAtkFire(env2b, {
+  c2:send(Messages.eAtkFire(env2b, {
     actionId = 2, weaponName = "WeaponCastArm", origin = { x = 220, y = 200, z = 0 }, aimAngle = 0,
   }), { lane = NetBudget.LANE_EVENT })
-  c2:send("E_HIT", Messages.eHit(env2b, {
+  c2:send(Messages.eHit(env2b, {
     attackId = 2, hitSeq = 1, targetKey = 601, targetPos = { x = 250, y = 200 },
     weaponName = "WeaponCastArm", sourceProjectile = "ProjectileCast",
   }), { lane = NetBudget.LANE_EVENT })
@@ -704,9 +704,9 @@ runTest("3. Astra Blocker #2: ViewSnapshot '3:p7' projectile maps cleanly to u32
   local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
 
   local _, c1 = pipe.connectClient("76561198000020001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); c1:flush()
   local _, c2 = pipe.connectClient("76561198000020002", SteamTransport, clock)
-  c2:send("hello", Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  c2:send(Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); c2:flush()
   server:poll()
   fx.registerGuestHero(game, 2, guestHero, 220, 200)
 
@@ -751,7 +751,7 @@ runTest("3. Astra Blocker #2: ViewSnapshot '3:p7' projectile maps cleanly to u32
     projKey = 7, subHitIdx = 0, weaponName = "BrawlerShot", heroPos = { x = 220, y = 200 },
   })
   eq(Messages.validEHurt(hurtMsg2), true, "legal E_HURT with u32 projKey=7 validates")
-  c2:send("E_HURT", hurtMsg2, { lane = NetBudget.LANE_EVENT }); c2:flush()
+  c2:send(hurtMsg2, { lane = NetBudget.LANE_EVENT }); c2:flush()
 
   now = now + NetBudget.SIM_DT
   server:step()
@@ -816,9 +816,9 @@ runTest("4. Opus N-1 & Astra #11: room transition re-seeds pose (no old-room yan
   local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
 
   local _, c1 = pipe.connectClient("76561198000030001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); c1:flush()
   local _, c2 = pipe.connectClient("76561198000030002", SteamTransport, clock)
-  c2:send("hello", Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  c2:send(Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); c2:flush()
   server:poll()
   -- Room 10: guest hero stands at exit (1500, 300)
   fx.registerGuestHero(game, 2, guestHero, 1500, 300)
@@ -867,7 +867,7 @@ runTest("4. Opus N-1 & Astra #11: room transition re-seeds pose (no old-room yan
   local intent = Phi.empty(); intent.move = { x = 0.2, y = 0 }
   local firstPose = pred:step(intent, 1 / 30).pose
   firstPose.env.viewTick = server.tick
-  c2:send("E_POSE", firstPose, { lane = NetBudget.LANE_SNAPSHOT }); c2:flush()
+  c2:send(firstPose, { lane = NetBudget.LANE_SNAPSHOT }); c2:flush()
 
   now = now + NetBudget.SIM_DT
   server:step()
@@ -882,7 +882,7 @@ runTest("4. Opus N-1 & Astra #11: room transition re-seeds pose (no old-room yan
   local blockedPose = Messages.ePose(Messages.env(2, 1, 11, server.adjudicate:getSeat(2).tpEpoch, server.tick, now), {
     x = 210, y = 900, z = 0, vx = 300, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = server.tick,
   })
-  c2:send("E_POSE", blockedPose, { lane = NetBudget.LANE_SNAPSHOT }); c2:flush()
+  c2:send(blockedPose, { lane = NetBudget.LANE_SNAPSHOT }); c2:flush()
   now = now + NetBudget.SIM_DT
   server:step()
   eq(fx.callCounts.Teleport or 0, tpBeforeWall, "blocked wall E_POSE NEVER calls native Teleport")
@@ -897,7 +897,7 @@ runTest("4. Opus N-1 & Astra #11: room transition re-seeds pose (no old-room yan
   local phasingPose = Messages.ePose(Messages.env(2, 1, 11, server.adjudicate:getSeat(2).tpEpoch, server.tick, now), {
     x = 210, y = 900, z = 0, vx = 300, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = server.tick,
   })
-  c2:send("E_POSE", phasingPose, { lane = NetBudget.LANE_SNAPSHOT }); c2:flush()
+  c2:send(phasingPose, { lane = NetBudget.LANE_SNAPSHOT }); c2:flush()
   now = now + NetBudget.SIM_DT
   server:step()
   eq(server.adjudicate.stats.poseAccepted, 2, "phasing hero exempted from isLocationBlocked")
@@ -1029,28 +1029,28 @@ runTest("6. Astra Major #8: stale E_LEAVE/E_ROOM_READY/consensus rejected by val
 
   -- Connect Alice (gen=1), disconnect, reconnect (gen=2)
   local _, c1 = pipe.connectClient("76561198000040001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
   server:step(); c1:drain()
   c1:close("drop"); server:poll()
 
   local _, c2 = pipe.connectClient("76561198000040002", SteamTransport, clock)
-  c2:send("hello", Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  c2:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c2:flush()
   server:step()
   local welcome2 = c2:drain()[1].msg
   eq(welcome2.generation, 2, "reconnected Alice has generation == 2")
 
   -- Send STALE generation (seatGen=1) E_ROOM_READY, E_LEAVE, and all consensus boundaries!
   local staleEnv = Messages.env(1, 1, 1, 0, server.tick, now)
-  c2:send("E_ROOM_READY", Messages.eRoomReady(staleEnv), { lane = NetBudget.LANE_EVENT })
-  c2:send("E_EXIT_VOTE", Messages.eExitVote(staleEnv, { voteId = 1, op = "propose", doorId = 703 }), { lane = NetBudget.LANE_EVENT })
-  c2:send("E_TALK", Messages.eTalk(staleEnv, { dlgId = 1, op = "advance" }), { lane = NetBudget.LANE_EVENT })
-  c2:send("E_BOON_CHOOSE", Messages.eBoonChoose(staleEnv, { opToken = 1, choiceIdx = 1 }), { lane = NetBudget.LANE_EVENT })
-  c2:send("E_CUTSCENE", Messages.eCutscene(staleEnv, { cutId = 1, op = "skip" }), { lane = NetBudget.LANE_EVENT })
-  c2:send("E_RUN_CLEAR_CLOSE", Messages.eRunClearClose(staleEnv, { clearId = 1 }), { lane = NetBudget.LANE_EVENT })
-  c2:send("E_HUB_BUY", Messages.eHubBuy(staleEnv, { buyId = 1, op = "propose", itemName = "CauldronItem" }), { lane = NetBudget.LANE_EVENT })
-  c2:send("E_HUB_GIFT", Messages.eHubGift(staleEnv, { opToken = 1, npcId = "NPC_Hecate", resourceName = "GiftPoints", amount = 1 }), { lane = NetBudget.LANE_EVENT })
-  c2:send("E_HUB_DEPART", Messages.eHubDepart(staleEnv, { kind = "run", doorId = 703 }), { lane = NetBudget.LANE_EVENT })
-  c2:send("E_LEAVE", Messages.eLeave(staleEnv, { reason = "stale_old_conn" }), { lane = NetBudget.LANE_EVENT })
+  c2:send(Messages.eRoomReady(staleEnv), { lane = NetBudget.LANE_EVENT })
+  c2:send(Messages.eExitVote(staleEnv, { voteId = 1, op = "propose", doorId = 703 }), { lane = NetBudget.LANE_EVENT })
+  c2:send(Messages.eTalk(staleEnv, { dlgId = 1, op = "advance" }), { lane = NetBudget.LANE_EVENT })
+  c2:send(Messages.eBoonChoose(staleEnv, { opToken = 1, choiceIdx = 1 }), { lane = NetBudget.LANE_EVENT })
+  c2:send(Messages.eCutscene(staleEnv, { cutId = 1, op = "skip" }), { lane = NetBudget.LANE_EVENT })
+  c2:send(Messages.eRunClearClose(staleEnv, { clearId = 1 }), { lane = NetBudget.LANE_EVENT })
+  c2:send(Messages.eHubBuy(staleEnv, { buyId = 1, op = "propose", itemName = "CauldronItem" }), { lane = NetBudget.LANE_EVENT })
+  c2:send(Messages.eHubGift(staleEnv, { opToken = 1, npcId = "NPC_Hecate", resourceName = "GiftPoints", amount = 1 }), { lane = NetBudget.LANE_EVENT })
+  c2:send(Messages.eHubDepart(staleEnv, { kind = "run", doorId = 703 }), { lane = NetBudget.LANE_EVENT })
+  c2:send(Messages.eLeave(staleEnv, { reason = "stale_old_conn" }), { lane = NetBudget.LANE_EVENT })
   c2:flush()
 
   now = now + NetBudget.SIM_DT
@@ -1066,7 +1066,7 @@ runTest("6. Astra Major #8: stale E_LEAVE/E_ROOM_READY/consensus rejected by val
 
   -- Valid generation (seatGen=2) E_ROOM_READY executes!
   local goodEnv = Messages.env(1, 2, 1, 0, server.tick, now)
-  c2:send("E_ROOM_READY", Messages.eRoomReady(goodEnv), { lane = NetBudget.LANE_EVENT }); c2:flush()
+  c2:send(Messages.eRoomReady(goodEnv), { lane = NetBudget.LANE_EVENT }); c2:flush()
   now = now + NetBudget.SIM_DT
   server:step()
   eq(counts.roomReady, 1, "valid seatGen=2 E_ROOM_READY passed envelope check and ran")
@@ -1075,8 +1075,8 @@ runTest("6. Astra Major #8: stale E_LEAVE/E_ROOM_READY/consensus rejected by val
   -- Duplicate E_SHOP_OP (opToken=1) -> REJECTED by Adjudicate dedup!
   local buyMsg = Messages.eShopOp(goodEnv, { opToken = 1, shopKind = "well", slotIdx = 1, op = "buy" })
   eq(Messages.validEShopOp(buyMsg), true, "E_SHOP_OP buy validates")
-  c2:send("E_SHOP_OP", buyMsg, { lane = NetBudget.LANE_EVENT })
-  c2:send("E_SHOP_OP", buyMsg, { lane = NetBudget.LANE_EVENT })
+  c2:send(buyMsg, { lane = NetBudget.LANE_EVENT })
+  c2:send(buyMsg, { lane = NetBudget.LANE_EVENT })
   c2:flush()
   now = now + NetBudget.SIM_DT
   server:step()
@@ -1089,7 +1089,7 @@ runTest("6. Astra Major #8: stale E_LEAVE/E_ROOM_READY/consensus rejected by val
   -- Valid E_SHOP_OP sell (opToken=2) -> removes ZeusWeaponBoon, credits +75 Money (50->125)!
   local sellMsg = Messages.eShopOp(goodEnv, { opToken = 2, shopKind = "sell", slotIdx = 1, op = "sell" })
   eq(Messages.validEShopOp(sellMsg), true, "E_SHOP_OP sell validates")
-  c2:send("E_SHOP_OP", sellMsg, { lane = NetBudget.LANE_EVENT }); c2:flush()
+  c2:send(sellMsg, { lane = NetBudget.LANE_EVENT }); c2:flush()
   now = now + NetBudget.SIM_DT
   server:step()
 
@@ -1100,7 +1100,7 @@ runTest("6. Astra Major #8: stale E_LEAVE/E_ROOM_READY/consensus rejected by val
   -- Valid E_SHOP_OP reroll (opToken=3) -> consumes 1 reroll (2->1) and calls RerollStore!
   local rerollMsg = Messages.eShopOp(goodEnv, { opToken = 3, shopKind = "well", slotIdx = 1, op = "reroll" })
   eq(Messages.validEShopOp(rerollMsg), true, "E_SHOP_OP reroll validates")
-  c2:send("E_SHOP_OP", rerollMsg, { lane = NetBudget.LANE_EVENT }); c2:flush()
+  c2:send(rerollMsg, { lane = NetBudget.LANE_EVENT }); c2:flush()
   now = now + NetBudget.SIM_DT
   server:step()
 
@@ -1108,7 +1108,7 @@ runTest("6. Astra Major #8: stale E_LEAVE/E_ROOM_READY/consensus rejected by val
   eq(counts.rerollStore, 1, "E_SHOP_OP reroll called RerollStore once")
 
   -- Valid seatGen=2 E_LEAVE gracefully closes the connection!
-  c2:send("E_LEAVE", Messages.eLeave(goodEnv, { reason = "user_quit" }), { lane = NetBudget.LANE_EVENT }); c2:flush()
+  c2:send(Messages.eLeave(goodEnv, { reason = "user_quit" }), { lane = NetBudget.LANE_EVENT }); c2:flush()
   now = now + NetBudget.SIM_DT
   server:step()
   ok(server.peers[1] == nil or server.peers[1].stream.closing or server.peers[1].stream.closed,
@@ -1161,7 +1161,7 @@ runTest("7. Opus N-4 & Astra #6: Server:sendView calls BinWire.seedBaseline on L
   server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
 
   local _, c1 = pipe.connectClient("76561198000050001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
 
   -- Step 1: initial join -> Lane 0 snap2_sync -> BinWire.seedBaseline called!
   server:step()

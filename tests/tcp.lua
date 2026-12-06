@@ -64,8 +64,11 @@ return function(test, eq)
     local tx, rx = assert(Tcp.attach(sender)), assert(Tcp.attach(receiver))
     eq(#Transport.check(tx), 0)
     sender.sendLimit = 2
-    assert(tx:send("hello", Messages.hello("First")))
-    assert(tx:send("hello", Messages.hello("Second")))
+    assert(tx:send(Messages.hello("First")))
+    assert(tx:send(Messages.hello("Second")))
+    local badOk, badErr = tx:send("hello", Messages.hello("Legacy3Arg"))
+    eq(badOk, nil, "legacy 3-arg send rejected")
+    eq(type(badErr), "string")
 
     local function transfer(maxBytes)
       sender.sendLimit = maxBytes
@@ -89,7 +92,7 @@ return function(test, eq)
     local socket = stub()
     local stream = assert(Tcp.attach(socket))
     for _ = 1, 17 do
-      assert(stream:send("hello", Messages.hello("A")))
+      assert(stream:send(Messages.hello("A")))
     end
     stream:flush()
     socket.incoming = socket.sent
@@ -137,9 +140,9 @@ return function(test, eq)
     end
     local tx, rx = assert(Tcp.attach(sender)), assert(Tcp.attach(receiver))
     eq(sender.opts["tcp-nodelay"], true, "Tcp.attach enables tcp-nodelay")
-    assert(tx:send("hello", Messages.hello("One")))
+    assert(tx:send(Messages.hello("One")))
     assert(tx:sendEncoded("hello", Codec.encode(Messages.hello("Two"))))
-    assert(tx:send("hello", Messages.hello("Three")))
+    assert(tx:send(Messages.hello("Three")))
     tx:flush()
     eq(sender.sendCalls, 1, "3 queued frames coalesced into 1 socket:send syscall")
     receiver.incoming = sender.sent

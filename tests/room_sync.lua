@@ -20,9 +20,11 @@ function env.import(path)
   return modules[path]
 end
 
+local BinWire = env.import("protocol/bin_wire.lua")
 local Codec = env.import("protocol/codec.lua")
 local Messages = env.import("protocol/messages.lua")
 local Session = env.import("protocol/session.lua")
+local Tcp = env.import("net/tcp.lua")
 local RoomSync = env.import("authority/room_sync.lua")
 local WorldView = env.import("hack/world_view.lua")
 local Server = env.import("authority/server.lua")
@@ -196,6 +198,18 @@ local function socketApi()
   end
   function api.connect(msg)
     local conn = { incoming = msg and frame(msg) or "", sent = "" }
+    local rSock = { incoming = "" }
+    function rSock:settimeout() return true end
+    function rSock:receive(n)
+      local b = self.incoming:sub(1, n)
+      self.incoming = self.incoming:sub(#b + 1)
+      if #b == n then return b end
+      return nil, "timeout", b
+    end
+    function rSock:send(d) return #d end
+    function rSock:close() end
+    local reader = assert(Tcp.attach(rSock))
+    reader.autoResync = false
     function conn:settimeout() return true end
     function conn:receive(n)
       if self.closed then return nil, "closed" end
@@ -207,8 +221,14 @@ local function socketApi()
     function conn:send(data) self.sent = self.sent .. data; return #data end
     function conn:close() self.closed = true end
     function conn:read()
-      local out = frames(self.sent)
+      rSock.incoming = rSock.incoming .. self.sent
       self.sent = ""
+      local out = {}
+      while true do
+        local batch = reader:drain()
+        if #batch == 0 then break end
+        for _, it in ipairs(batch) do out[#out + 1] = it.msg end
+      end
       return out
     end
     api.queue[#api.queue + 1] = conn
@@ -306,7 +326,7 @@ local function errors(conn)
 end
 
 local function joined(server, api, name, view, watch)
-  local conn = api.connect(Messages.hello(name, nil, view, watch))
+  local conn = api.connect(Messages.hello(name, nil, view, watch, BinWire.VERSION))
   assert(server:step())
   conn:read()
   return conn
@@ -508,7 +528,7 @@ test("guest sends roomReady once the local load for that instance finished, befo
   local view = View.new()
   local client = assert(Connection.connect(api, 27780, "Guest", "127.0.0.1", false, view))
   local function push(msg) local bytes = Codec.encode(msg); inbox = inbox .. header(#bytes) .. bytes end
-  push({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 2 })
+  push({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 2, bin = BinWire.VERSION })
   local tick = 0
   -- withSeat = false: the authority holds StartRoom and has not spawned seat 2 yet.
   local function snap(name, inst, withSeat)

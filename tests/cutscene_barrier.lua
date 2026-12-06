@@ -29,9 +29,11 @@ function env.import(path)
   return modules[path]
 end
 
+local BinWire = env.import("protocol/bin_wire.lua")
 local Codec = env.import("protocol/codec.lua")
 local Messages = env.import("protocol/messages.lua")
 local Session = env.import("protocol/session.lua")
+local Tcp = env.import("net/tcp.lua")
 local Cutscene = env.import("authority/cutscene.lua")
 local Server = env.import("authority/server.lua")
 local Game = env.import("hack/game.lua")
@@ -240,6 +242,18 @@ local function socketApi()
   end
   function api.connect(msg)
     local conn = { incoming = msg and frame(msg) or "", sent = "" }
+    local rSock = { incoming = "" }
+    function rSock:settimeout() return true end
+    function rSock:receive(n)
+      local b = self.incoming:sub(1, n)
+      self.incoming = self.incoming:sub(#b + 1)
+      if #b == n then return b end
+      return nil, "timeout", b
+    end
+    function rSock:send(d) return #d end
+    function rSock:close() end
+    local reader = assert(Tcp.attach(rSock))
+    reader.autoResync = false
     function conn:settimeout() return true end
     function conn:receive(n)
       if self.closed then return nil, "closed" end
@@ -251,8 +265,14 @@ local function socketApi()
     function conn:send(data) self.sent = self.sent .. data; return #data end
     function conn:close() self.closed = true end
     function conn:read()
-      local out = frames(self.sent)
+      rSock.incoming = rSock.incoming .. self.sent
       self.sent = ""
+      local out = {}
+      while true do
+        local batch = reader:drain()
+        if #batch == 0 then break end
+        for _, it in ipairs(batch) do out[#out + 1] = it.msg end
+      end
       return out
     end
     api.queue[#api.queue + 1] = conn
@@ -382,8 +402,8 @@ end
 
 test("D137 MP-05 authority integration: explicit subscribedSeats consensus never freezes enemies/AI and releases on skip+done", function()
   local server, api, game, stock, hero1, hero2, boss = buildAuthorityWorld(60)
-  local p1 = api.connect(Messages.hello("Alice", nil, 2))
-  local p2 = api.connect(Messages.hello("Bob", nil, 2))
+  local p1 = api.connect(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION))
+  local p2 = api.connect(Messages.hello("Bob", nil, 2, nil, BinWire.VERSION))
   assert(server:step())
   p1:read(); p2:read()
 
@@ -445,8 +465,8 @@ end)
 
 test("D137 MP-05 authority integration: D080 disconnect releases live consensus & console command shares same path (D037)", function()
   local server, api, game, stock = buildAuthorityWorld(60)
-  local p1 = api.connect(Messages.hello("Alice", nil, 2))
-  local p2 = api.connect(Messages.hello("Bob", nil, 2))
+  local p1 = api.connect(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION))
+  local p2 = api.connect(Messages.hello("Bob", nil, 2, nil, BinWire.VERSION))
   assert(server:step())
   p1:read(); p2:read()
   assert(game:CutsceneSubscribe(1, true))
@@ -676,8 +696,8 @@ test("D137 MP-05: zero visual auto-cutscene hooks and unsubscribed seats are nev
   eq(CutsceneHack.MAJOR_CUTSCENES, nil, "D137 MP-05 purged MAJOR_CUTSCENES")
 
   local server, api, game, stock, hero1, hero2 = buildAuthorityWorld(60)
-  local p1 = api.connect(Messages.hello("Alice", nil, 2))
-  local p2 = api.connect(Messages.hello("Bob", nil, 2))
+  local p1 = api.connect(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION))
+  local p2 = api.connect(Messages.hello("Bob", nil, 2, nil, BinWire.VERSION))
   assert(server:step())
   p1:read(); p2:read()
   game.seatContext = { seats = { [1] = hero1, [2] = hero2 }, seatOf = { [hero1] = 1, [hero2] = 2 }, run = stock.CurrentRun }

@@ -24,8 +24,10 @@ function env.import(path)
   return modules[path]
 end
 
+local BinWire = env.import("protocol/bin_wire.lua")
 local Codec = env.import("protocol/codec.lua")
 local Messages = env.import("protocol/messages.lua")
+local NetBudget = env.import("protocol/net_budget.lua")
 local Session = env.import("protocol/session.lua")
 local Tcp = env.import("net/tcp.lua")
 local WorldView = env.import("hack/world_view.lua")
@@ -81,6 +83,18 @@ end
 -- 0: not reading). receive serves `incoming`.
 local function socket()
   local s = { incoming = "", sent = "", limit = math.huge, sends = 0 }
+  local rSock = { incoming = "" }
+  function rSock:settimeout() return true end
+  function rSock:receive(n)
+    local b = self.incoming:sub(1, n)
+    self.incoming = self.incoming:sub(#b + 1)
+    if #b == n then return b end
+    return nil, "timeout", b
+  end
+  function rSock:send(d) return #d end
+  function rSock:close() end
+  local reader = assert(Tcp.attach(rSock))
+  reader.autoResync = false
   function s:settimeout() return true end
   function s:receive(n)
     if self.closed then return nil, "closed" end
@@ -98,8 +112,14 @@ local function socket()
   end
   function s:close() self.closed = true end
   function s:read()
-    local out = frames(self.sent)
+    rSock.incoming = rSock.incoming .. self.sent
     self.sent = ""
+    local out = {}
+    while true do
+      local batch = reader:drain()
+      if #batch == 0 then break end
+      for _, it in ipairs(batch) do out[#out + 1] = it.msg end
+    end
     return out
   end
   return s
@@ -107,33 +127,33 @@ end
 
 -- --------------------------------------------------------------- net/tcp ----
 
-test("tcp: a newer state message replaces the unsent older one; events stay in order", function()
+test("tcp: a newer Lane 1 state message replaces the unsent older one; Lane 0 events stay in order", function()
   local s = socket()
   s.limit = 0
   local stream = assert(Tcp.attach(s))
   for tick = 1, 5 do
-    assert(stream:send("snap2", { t = "snap2", tick = tick, pad = string.rep("x", 1000) }))
-    assert(stream:send("ev2", { t = "ev2", tick = tick, list = {} }))
+    assert(stream:send({ t = "snap2", tick = tick, pad = string.rep("x", 400) }, { lane = NetBudget.LANE_SNAPSHOT }))
+    assert(stream:send({ t = "ev2", tick = tick, list = {} }, { lane = NetBudget.LANE_EVENT }))
     stream:flush()
   end
-  eq(stream.replaced, 4, "four older snap2 replaced")
+  eq(stream.replaced, 4, "four older snap2 replaced on Lane 1")
   s.limit = math.huge
   stream:flush()
   local out, kinds = s:read(), {}
   for _, msg in ipairs(out) do kinds[#kinds + 1] = msg.t .. msg.tick end
-  eq(table.concat(kinds, ","), "ev21,ev22,ev23,ev24,snap25,ev25", "events kept in order, newest state only")
+  eq(table.concat(kinds, ","), "ev21,ev22,ev23,ev24,ev25,snap25", "Lane 0 events kept in order ahead of newest Lane 1 state")
   eq(stream:pending(), 0)
 end)
 
-test("tcp: a state message with a lower tick never replaces a newer queued one", function()
+test("tcp: a Lane 1 state message with a lower tick never replaces a newer queued one", function()
   local s = socket()
   s.limit = 0
   local stream = assert(Tcp.attach(s))
-  assert(stream:send("snap2", { t = "snap2", tick = 6 }))
-  assert(stream:send("snap2", { t = "snap2", tick = 5 }))
-  assert(stream:send("ev2", { t = "ev2", tick = 5 })) -- not a state message: always kept
+  assert(stream:send({ t = "snap2", tick = 6 }, { lane = NetBudget.LANE_SNAPSHOT }))
+  assert(stream:send({ t = "snap2", tick = 5 }, { lane = NetBudget.LANE_SNAPSHOT }))
+  assert(stream:send({ t = "ev2", tick = 5 }, { lane = NetBudget.LANE_EVENT })) -- Lane 0: always kept
   eq(stream.replaced, 0)
-  assert(stream:send("snap2", { t = "snap2", tick = 7 }))
+  assert(stream:send({ t = "snap2", tick = 7 }, { lane = NetBudget.LANE_SNAPSHOT }))
   eq(stream.replaced, 2, "both lower snap2 ticks replaced by 7")
   s.limit = math.huge
   stream:flush()
@@ -142,17 +162,17 @@ test("tcp: a state message with a lower tick never replaces a newer queued one",
   eq(table.concat(out, ","), "ev25,snap27")
 end)
 
-test("tcp: a partly sent state frame keeps every part of its tick", function()
+test("tcp: a partly sent Lane 1 state frame keeps every part of its tick", function()
   local s = socket()
   local stream = assert(Tcp.attach(s))
   s.limit = 10
-  assert(stream:send("snap2", { t = "snap2", tick = 1, part = 1, parts = 2, pad = string.rep("a", 200) }))
-  assert(stream:send("snap2", { t = "snap2", tick = 1, part = 2, parts = 2, pad = string.rep("b", 200) }))
+  assert(stream:send({ t = "snap2", tick = 1, part = 1, parts = 2, pad = string.rep("a", 200) }, { lane = NetBudget.LANE_SNAPSHOT }))
+  assert(stream:send({ t = "snap2", tick = 1, part = 2, parts = 2, pad = string.rep("b", 200) }, { lane = NetBudget.LANE_SNAPSHOT }))
   stream:flush() -- 10 bytes of part 1 on the wire
   s.limit = 0
-  assert(stream:send("snap2", { t = "snap2", tick = 2, pad = "c" }))
+  assert(stream:send({ t = "snap2", tick = 2, pad = "c" }, { lane = NetBudget.LANE_SNAPSHOT }))
   eq(stream.replaced, 0, "tick 1 started: both of its parts stay")
-  assert(stream:send("snap2", { t = "snap2", tick = 3, pad = "d" }))
+  assert(stream:send({ t = "snap2", tick = 3, pad = "d" }, { lane = NetBudget.LANE_SNAPSHOT }))
   eq(stream.replaced, 1, "tick 2 never started: replaced")
   s.limit = math.huge
   stream:flush()
@@ -164,7 +184,7 @@ end)
 test("tcp: drain reads by a byte budget, not a message count", function()
   local tx = socket()
   local stream = assert(Tcp.attach(tx))
-  for _ = 1, 100 do assert(stream:send("hello", Messages.hello("A"))) end
+  for _ = 1, 100 do assert(stream:send(Messages.hello("A"))) end
   stream:flush()
   local rx = socket()
   rx.incoming = tx.sent
@@ -186,7 +206,7 @@ test("tcp: only a backlog of MAX_PENDING bytes is refused", function()
   local saved = Tcp.MAX_PENDING
   Tcp.MAX_PENDING = 10000
   local ok, err
-  for tick = 1, 20 do ok, err = stream:send("ev2", { t = "ev2", tick = tick, list = {}, pad = string.rep("e", 1000) }) end
+  for tick = 1, 20 do ok, err = stream:send({ t = "ev2", tick = tick, list = {}, pad = string.rep("e", 1000) }) end
   Tcp.MAX_PENDING = saved
   eq(ok, nil); eq(err, "send backlog full")
   eq(stream.closed, nil, "the stream itself does not close")
@@ -194,7 +214,8 @@ end)
 
 test("tcp: a stream of the previous module copy is adopted with its unsent bytes", function()
   local s = socket()
-  local old = { socket = s, incoming = "", needed = 4, outgoing = frame({ t = "hello", name = "X" }) }
+  local pending = frame({ t = "hello", name = "X" })
+  local old = { socket = s, incoming = "", needed = 4, queue = { { bytes = pending, lane = 0 } }, head = 1, tail = 1, offset = 0, queued = #pending }
   setmetatable(old, { __index = {} })
   Tcp.adopt(old)
   eq(getmetatable(old), Tcp.Stream)
@@ -290,7 +311,7 @@ local function step(server, api, n)
 end
 
 local function join(server, api, name)
-  local conn = api.connect(Messages.hello(name, nil, 2))
+  local conn = api.connect(Messages.hello(name, nil, 2, nil, BinWire.VERSION))
   step(server, api)
   local welcome = conn:read()[1]
   eq(welcome.t, "welcome", name .. " welcome")

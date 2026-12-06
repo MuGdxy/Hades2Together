@@ -13,15 +13,12 @@ local NetBudget = import("protocol/net_budget.lua")
 --       lane = 0 (LANE_EVENT)    : Reliable-Ordered, highest priority, never dropped.
 --       lane = 1 (LANE_SNAPSHOT) : Unreliable-Latest, coalesced per kind, <= 1150 B MTU.
 --       lane = 2 (LANE_BULK)     : Reliable Bulk Paced, lowest priority, <= 2048 B TCP slice pacing.
---   * Backward-compatible send signature: supports both
---       stream:send(msg, opts)       -- D137 unified API
---       stream:send(kind, msg, opts) -- legacy API
+--   * Single canonical send signature: `stream:send(msg, opts)` where `msg.t` is the message kind.
 local Tcp = {
   HOST = "127.0.0.1",
   READ_BYTES = 1024 * 1024,
   READ_SECONDS = 0.004,
   MAX_PENDING = 8 * 1024 * 1024,
-  LATEST = { snap2 = true },
   CONNECT_SECONDS = 10,
   LANE_EVENT = NetBudget.LANE_EVENT,
   LANE_SNAPSHOT = NetBudget.LANE_SNAPSHOT,
@@ -152,16 +149,14 @@ end
 
 function Tcp.adopt(stream)
   if type(stream) ~= "table" then return stream end
-  if stream.queue == nil then
-    local pending = type(stream.outgoing) == "string" and stream.outgoing or ""
-    stream.queue, stream.head, stream.tail, stream.offset, stream.queued = {}, 1, 0, 0, #pending
-    if #pending > 0 then
-      stream.tail = 1
-      stream.queue[1] = { bytes = pending, lane = 0 }
-    end
-    stream.outgoing = nil
-    stream.readBytes, stream.sentBytes, stream.replaced, stream.peak = 0, 0, 0, #pending
-  end
+  stream.queue = stream.queue or {}
+  stream.head = stream.head or 1
+  stream.offset = stream.offset or 0
+  stream.queued = stream.queued or 0
+  stream.readBytes = stream.readBytes or 0
+  stream.sentBytes = stream.sentBytes or 0
+  stream.replaced = stream.replaced or 0
+  stream.peak = stream.peak or 0
   stream.droppedStaleSnaps = stream.droppedStaleSnaps or 0
   stream.pendingResyncReqs = stream.pendingResyncReqs or {}
   ensureLanes(stream)
@@ -251,33 +246,6 @@ function Stream:lanePending(lane)
   return self.queued - (self.activeLane == NetBudget.LANE_EVENT and self.offset or 0)
 end
 
--- Supersedes unsent frames of `kind` with tick < `tick` (or any unsent frame if
--- `anyTick` is true) on the primary Lane 0 queue without ever using length on
--- sparse tables. Preserves all frames belonging to an in-progress partial write.
-local function supersedePrimary(self, kind, tick)
-  local q, head, tail = self.queue, self.head, self.tail
-  if head > tail then return end
-  local started = (self.activeLane == 0 and self.offset > 0) and q[head] or nil
-  local keepTick = started and started.kind == kind and started.tick or nil
-  local kept, keptCount, removed = {}, 0, 0
-  for index = head, tail do
-    local frame = q[index]
-    if frame.kind == kind and frame.tick < tick and frame.tick ~= keepTick and frame ~= started then
-      self.queued = self.queued - #frame.bytes
-      removed = removed + 1
-    else
-      keptCount = keptCount + 1
-      kept[keptCount] = frame
-    end
-  end
-  if removed > 0 then
-    self.queue = kept
-    self.head = 1
-    self.tail = keptCount
-    self.replaced = self.replaced + removed
-  end
-end
-
 -- Supersedes unsent frames of `kind` on Lane 1 (Unreliable-Latest).
 local function supersedeLane1(self, kind, tick)
   local l1 = self.lane1
@@ -304,31 +272,6 @@ local function supersedeLane1(self, kind, tick)
     l1.tail = keptCount
     self.replaced = self.replaced + removed
   end
-end
-
-function Stream:hasQueuedLatest(kind)
-  local q, head, tail = self.queue, self.head, self.tail
-  if head <= tail then
-    local started = (self.activeLane == 0 and self.offset > 0) and q[head] or nil
-    local keepTick = started and started.kind == kind and started.tick or nil
-    for index = head, tail do
-      local frame = q[index]
-      if frame.kind == kind and frame.tick ~= keepTick and frame ~= started then
-        return true
-      end
-    end
-  end
-  local l1 = self.lane1
-  if l1 and l1.head <= l1.tail then
-    local started = (self.activeLane == NetBudget.LANE_SNAPSHOT and self.offset > 0) and l1.items[l1.head] or nil
-    for index = l1.head, l1.tail do
-      local frame = l1.items[index]
-      if frame.kind == kind and frame ~= started then
-        return true
-      end
-    end
-  end
-  return false
 end
 
 -- Drops unsent Lane 1 frames of `kind` with tick <= maxTick (e.g., when a newer
@@ -422,9 +365,7 @@ function Stream:sendEncoded(kind, bytes, tick, opts)
     return true, frameBytes
   end
 
-  -- Lane 0 (Reliable-Ordered). Only legacy untagged snap2 calls coalesce.
-  local latest = explicitLane == nil and Tcp.LATEST[kind] and type(tick) == "number"
-  if latest then supersedePrimary(self, kind, tick) end
+  -- Lane 0 (Reliable-Ordered): strictly ordered, never coalesced or dropped.
   local frameBytes = 4 + #bytes
   if self:pending() + frameBytes > Tcp.MAX_PENDING then
     return nil, "send backlog full"
@@ -433,8 +374,6 @@ function Stream:sendEncoded(kind, bytes, tick, opts)
   self.tail = t
   self.queue[t] = {
     bytes = header(#bytes) .. bytes,
-    kind = latest and kind or nil,
-    tick = latest and tick or nil,
     lane = NetBudget.LANE_EVENT,
   }
   self.queued = self.queued + frameBytes
@@ -442,29 +381,16 @@ function Stream:sendEncoded(kind, bytes, tick, opts)
   return true, frameBytes
 end
 
--- Supports both:
---   stream:send(msg, opts)       -- D137 unified API (kind = msg.t)
---   stream:send(kind, msg, opts) -- legacy API
-function Stream:send(a, b, c)
+-- Single canonical send API: stream:send(msg, opts) where msg.t is the message kind.
+function Stream:send(msg, opts)
   if self.closed then
     return nil, self.closed
   end
-  local kind, msg, opts
-  if type(a) == "table" then
-    msg, opts = a, b
-    kind = msg.t
-  else
-    kind, msg, opts = a, b, c
+  if type(msg) ~= "table" or type(msg.t) ~= "string" then
+    return nil, "invalid message"
   end
-  if type(kind) ~= "string" or type(msg) ~= "table" or msg.t ~= kind then
-    return nil, "invalid message kind"
-  end
-  local bytes
-  if self.binMode and kind == "in" then
-    bytes = BinWire.encodeInput(msg)
-  else
-    bytes = Codec.encode(msg)
-  end
+  local kind = msg.t
+  local bytes = Codec.encode(msg)
   local tick = msg.tick
   if tick == nil and type(msg.env) == "table" then
     tick = msg.env.viewTick
@@ -733,13 +659,17 @@ local function lane1ToSnap2(stream, raw)
   if room and raw.roomInst ~= nil and room.inst ~= raw.roomInst then
     room = nil
   end
+  local ack = (type(raw.ack) == "table" and #raw.ack > 0) and raw.ack or (meta and meta.ack) or {}
+  if meta and type(raw.ack) == "table" and #raw.ack > 0 then
+    meta.ack = raw.ack
+  end
   return {
     t = "snap2",
     v = Messages.VIEW,
     tick = raw.tick,
     time = raw.time,
     room = room,
-    ack = (meta and meta.ack) or {},
+    ack = ack,
     ents = ents,
     hud = (meta and meta.hud) or {},
     names = meta and meta.names or nil,
@@ -773,7 +703,7 @@ local function recordStaleSnapResync(stream, reason)
   if type(stream.onSnapResyncReq) == "function" then
     pcall(stream.onSnapResyncReq, req, stream)
   elseif not stream.guardedBy and stream.autoResync ~= false and not stream.closed then
-    stream:send("snap_resync_req", req, { lane = NetBudget.LANE_EVENT })
+    stream:send(req, { lane = NetBudget.LANE_EVENT })
   end
 end
 
@@ -806,9 +736,7 @@ function Stream:drain()
       local msg, decErr, recoverableSnap = nil, nil, false
       if BinWire.isBinFrame(self.incoming) then
         local btag = self.incoming:byte(1)
-        if BinWire.TAG_IN and btag == BinWire.TAG_IN then
-          msg, decErr = BinWire.decodeInput(self.incoming)
-        elseif btag == BinWire.TAG_SNAP then
+        if btag == BinWire.TAG_SNAP then
           self.binDec = self.binDec or BinWire.newDecoder()
           local isDeltaSnap = (#self.incoming >= 2) and (self.incoming:byte(2) % 2 == 1)
           msg, decErr = BinWire.decodeSnap(self.binDec, self.incoming)

@@ -15,9 +15,11 @@ local function loader()
 end
 
 local env = loader()
+local BinWire = env.import("protocol/bin_wire.lua")
 local Codec = env.import("protocol/codec.lua")
 local Messages = env.import("protocol/messages.lua")
 local Session = env.import("protocol/session.lua")
+local Tcp = env.import("net/tcp.lua")
 local WorldView = env.import("hack/world_view.lua")
 local Server = env.import("authority/server.lua")
 
@@ -445,6 +447,18 @@ local function socketApi()
   end
   function api.connect(msg)
     local conn = { incoming = msg and frame(msg) or "", sent = "" }
+    local rSock = { incoming = "" }
+    function rSock:settimeout() return true end
+    function rSock:receive(n)
+      local b = self.incoming:sub(1, n)
+      self.incoming = self.incoming:sub(#b + 1)
+      if #b == n then return b end
+      return nil, "timeout", b
+    end
+    function rSock:send(d) return #d end
+    function rSock:close() end
+    local reader = assert(Tcp.attach(rSock))
+    reader.autoResync = false
     function conn:settimeout() return true end
     function conn:receive(n)
       local bytes = self.incoming:sub(1, n)
@@ -455,8 +469,14 @@ local function socketApi()
     function conn:send(data) self.sent = self.sent .. data; return #data end
     function conn:close() self.closed = true end
     function conn:read()
-      local out = frames(self.sent)
+      rSock.incoming = rSock.incoming .. self.sent
       self.sent = ""
+      local out = {}
+      while true do
+        local batch = reader:drain()
+        if #batch == 0 then break end
+        for _, it in ipairs(batch) do out[#out + 1] = it.msg end
+      end
       return out
     end
     api.queue[#api.queue + 1] = conn
@@ -498,7 +518,7 @@ end
 
 test("watch connections are refused unless allowWatch is set", function()
   local server, api = liveServer(false)
-  local conn = api.connect(Messages.hello("Recorder", nil, 2, true))
+  local conn = api.connect(Messages.hello("Recorder", nil, 2, true, BinWire.VERSION))
   server:step()
   local replies = conn:read()
   eq(replies[1].t, "error")
@@ -511,12 +531,12 @@ end)
 
 test("a watch connection takes no seat and four players keep seats 1-4", function()
   local server, api = liveServer(true)
-  local watch = api.connect(Messages.hello("Recorder", nil, 2, true))
+  local watch = api.connect(Messages.hello("Recorder", nil, 2, true, BinWire.VERSION))
   server:step()
   eq(watch:read()[1].watch, true, "watch welcome")
   local players = {}
   for index = 1, 4 do
-    players[index] = api.connect(Messages.hello("P" .. index, nil, 2))
+    players[index] = api.connect(Messages.hello("P" .. index, nil, 2, nil, BinWire.VERSION))
     server:step()
   end
   for index = 1, 4 do
@@ -530,25 +550,31 @@ test("a watch connection takes no seat and four players keep seats 1-4", functio
   local v2 = players[2]:read()
   eq(kinds(players[1]:read()), "snap2")
   eq(kinds(v2), "snap2")
-  eq(Messages.validSnap2(v2[1]), true, "player snap2 valid")
+  local cleanV2 = {}
+  for k, v in pairs(v2[1]) do if k ~= "_lane1" and k ~= "_lane1Meta" then cleanV2[k] = v end end
+  eq(Messages.validSnap2(cleanV2), true, "player snap2 valid")
   eq(table.concat(v2[1].names, ","), "P1,P2,P3,P4", "seat names")
   local watched = watch:read()
   eq(#watched >= 4, true, "watcher received the earlier steps too")
   eq(watched[#watched].t, "snap2")
   eq(#watched[#watched].ents, 5, "four heroes and one enemy")
   -- A fifth player is still refused: the watcher does not free or take capacity.
-  local fifth = api.connect(Messages.hello("P5", nil, 2))
+  local fifth = api.connect(Messages.hello("P5", nil, 2, nil, BinWire.VERSION))
   server:step()
   eq(fifth:read()[1].reason, "full")
   -- A connection that does not declare view 2 is refused.
   local legacy = api.connect(Messages.hello("Old"))
   server:step()
   eq(legacy:read()[1].reason, "invalid hello, protocol or view (view 2 required)")
+  -- A non-binary hello without bin = BinWire.VERSION is refused cleanly.
+  local noBin = api.connect(Messages.hello("NoBin", nil, 2))
+  server:step()
+  eq(noBin:read()[1].reason, "unsupported_bin_version")
 end)
 
 test("a watch connection that sends input is refused and closed", function()
   local server, api = liveServer(true)
-  local watch = api.connect(Messages.hello("Recorder", nil, 2, true))
+  local watch = api.connect(Messages.hello("Recorder", nil, 2, true, BinWire.VERSION))
   server:step()
   watch:read()
   local env = Messages.env(1, 1, 1, 0, 1, 1.0)
@@ -565,10 +591,10 @@ end)
 
 test("ev2 is split once and broadcast identically to all view peers without per-peer copy", function()
   local server, api, game, g = liveServer(true)
-  local watch = api.connect(Messages.hello("Recorder", nil, 2, true))
-  local p1 = api.connect(Messages.hello("P1", nil, 2))
+  local watch = api.connect(Messages.hello("Recorder", nil, 2, true, BinWire.VERSION))
+  local p1 = api.connect(Messages.hello("P1", nil, 2, nil, BinWire.VERSION))
   server:step()
-  local p2 = api.connect(Messages.hello("P2", nil, 2))
+  local p2 = api.connect(Messages.hello("P2", nil, 2, nil, BinWire.VERSION))
   server:step()
   watch:read(); p1:read(); p2:read()
   -- D137 boundary E_POSE accepted by Adjudicate and shared ev2 broadcast identically to all peers/watchers.

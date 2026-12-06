@@ -34,8 +34,8 @@ local function eq(a, b, label)
   if a ~= b then error((label or "eq") .. ": expected " .. tostring(b) .. ", got " .. tostring(a), 2) end
 end
 
--- 1. Binary TLV Codec exact IEEE-754 + canonical keys + legacy ASCII fallback
-test("Codec binary TLV round-trips ints, half-ints, arbitrary doubles, subnormals, maps and legacy ASCII", function()
+-- 1. Binary TLV Codec exact IEEE-754 + canonical keys + reject legacy ASCII
+test("Codec binary TLV round-trips ints, half-ints, arbitrary doubles, subnormals, maps and rejects legacy ASCII", function()
   local sample = {
     z = nil, t = true, f = false,
     i0 = 0, i63 = 63, i64 = 64, iBig = 9007199254740991, iNeg = -1234567,
@@ -56,9 +56,15 @@ test("Codec binary TLV round-trips ints, half-ints, arbitrary doubles, subnormal
   eq(dec.sEmpty, ""); eq(dec.sShort, "Screamer"); eq(dec.sLong, string.rep("A", 100))
   eq(#dec.arr, 6); eq(dec.map[1], "a"); eq(dec.map[42], 3.25); eq(dec.map.extra, "ok")
 
-  -- Legacy ASCII still decoded
-  local leg = assert(Codec.decode("o2;s1:an42;s1:bs3:xyz"))
-  eq(leg.a, 42); eq(leg.b, "xyz")
+  -- Legacy ASCII tags are strictly rejected (zero backward compatibility)
+  local leg, legErr = Codec.decode("o2;s1:an42;s1:bs3:xyz")
+  eq(leg, nil, "legacy ASCII object rejected")
+  eq(type(legErr), "string", "legacy ASCII returns error")
+  eq(Codec.decode("z"), nil, "legacy ASCII nil rejected")
+  eq(Codec.decode("t"), nil, "legacy ASCII true rejected")
+  eq(Codec.decode("n42;"), nil, "legacy ASCII number rejected")
+  eq(Codec.decode("s3:abc"), nil, "legacy ASCII string rejected")
+  eq(Codec.appendObjectField("o1;s1:an1;", "own", { s = 1, v = 1 }), nil, "legacy ASCII appendObjectField rejected")
 
   -- appendObjectField works on both fixobj (<=15 keys) and large obj (>15 keys)
   local small = Codec.encode({ a = 1, b = 2 })

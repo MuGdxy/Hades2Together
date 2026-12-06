@@ -193,7 +193,7 @@ test("3. Bug 1A fuzz: 1,000 random partial writes + interleaved enqueue/dequeue 
   local received = {}
 
   for round = 1, 1000 do
-    -- Interleave 1..4 enqueues per round (both D137 send(msg, opts) and legacy send(kind, msg))
+    -- Interleave 1..4 enqueues per round using canonical send(msg, opts)
     local burst = rng.int(1, 4)
     for _ = 1, burst do
       nextSeq = nextSeq + 1
@@ -201,7 +201,7 @@ test("3. Bug 1A fuzz: 1,000 random partial writes + interleaved enqueue/dequeue 
       if nextSeq % 2 == 0 then
         assert(tx:send(msg, { lane = NetBudget.LANE_EVENT }))
       else
-        assert(tx:send("ping", msg))
+        assert(tx:send(msg))
       end
     end
 

@@ -91,20 +91,22 @@ Client.SEND = { hello = "join", roomReady = "ready", exitVote = "choice", talk =
   partyVoice = "voice" }
 
 
--- Wraps stream:send with the whitelist and the per-type counts. The wrapper
--- calls the send of the stream's current class (net/tcp.lua after a reload).
+-- Wraps stream:send(msg, opts) with the whitelist and the per-type counts. The
+-- wrapper calls the send of the stream's current class (net/tcp.lua after a reload).
 function Client.guard(stream, sent)
   local own = rawget(stream, "send") -- a stream table with its own send (tests)
-  stream.send = function(self, t, msg, ...)
-    if not Client.SEND[t] then
-      sent.refused[tostring(t)] = (sent.refused[tostring(t)] or 0) + 1
-      return nil, "message type not allowed: " .. tostring(t)
+  stream.send = function(self, msg, opts)
+    local t = type(msg) == "table" and msg.t or nil
+    if type(t) ~= "string" or not Client.SEND[t] then
+      local key = tostring(t ~= nil and t or msg)
+      sent.refused[key] = (sent.refused[key] or 0) + 1
+      return nil, "message type not allowed: " .. key
     end
     sent.allowed[t] = (sent.allowed[t] or 0) + 1
     -- Every allowed frame is upstream stream data (D080, Client:keepStream).
     sent.frames = (sent.frames or 0) + 1
     local class = getmetatable(self)
-    return (class and class.send or own)(self, t, msg, ...)
+    return (class and class.send or own)(self, msg, opts)
   end
   stream.guardedBy = Client.guard
   return stream
@@ -127,7 +129,7 @@ end
 local function initClient(stream, socketApi, hello, view)
   local sent = { allowed = {}, refused = {} }
   Client.guard(stream, sent)
-  stream:send("hello", hello)
+  stream:send(hello)
   if not stream.connectBy then stream:flush() end
   if stream.closed then
     return nil, stream.closed
@@ -205,7 +207,7 @@ end
 
 -- A Crossroads stream receipt (hubAck/hubNack, D074).
 function Client:hubReceipt(msg)
-  local ok, reason = self.transport:send(msg.t, msg)
+  local ok, reason = self.transport:send(msg)
   if ok then self.transport:flush() end
   return ok, reason
 end
@@ -227,6 +229,7 @@ function Client:accept(msg)
       maxPlayers = Session.MAX_PLAYERS
     end
     if msg.t == "welcome" and Messages.validWelcome(msg) and Messages.accepts(msg.protocol)
+      and msg.bin == BinWire.VERSION
       and Session.validSeat(maxPlayers) and Session.validSeat(id, maxPlayers) then
       local seatGen = (type(msg.generation) == "number" and msg.generation >= 1) and math.floor(msg.generation) or 1
       self.playerId, self.maxPlayers, self.queued = id, maxPlayers, nil
@@ -237,7 +240,7 @@ function Client:accept(msg)
       if self.predictor and type(self.predictor.setRoomContext) == "function" then
         self.predictor:setRoomContext(nil, seatGen, nil)
       end
-      if msg.bin == BinWire.VERSION and self.transport then
+      if self.transport then
         self.transport.binMode = true
       end
       return true
@@ -446,7 +449,7 @@ function Client:accept(msg)
   return false
 end
 local function sendRequest(client, request)
-  local ok, reason = client.transport:send(request.t, request)
+  local ok, reason = client.transport:send(request)
   if not ok then return nil, reason end
   client.transport:flush()
   if client.transport.closed then return nil, client.transport.closed end
@@ -515,7 +518,7 @@ function Client:sendSnapResyncReq(reason)
   if not Messages.validSnapResyncReq(msg) then
     msg = Messages.snapResyncReq("unknown_baseline")
   end
-  local ok, err = self.transport:send("snap_resync_req", msg, { lane = NetBudget.LANE_EVENT })
+  local ok, err = self.transport:send(msg, { lane = NetBudget.LANE_EVENT })
   if not ok then return nil, err end
   self.snapResyncSent = (self.snapResyncSent or 0) + 1
   self.transport:flush()
@@ -718,7 +721,7 @@ function Client:sendBoundary(msg)
   end
   local lane = Messages.D137_LANE[msg.t]
   if lane == nil then lane = NetBudget.LANE_EVENT end
-  local ok, err = self.transport:send(msg.t, msg, { lane = lane })
+  local ok, err = self.transport:send(msg, { lane = lane })
   if not ok then
     return nil, err
   end

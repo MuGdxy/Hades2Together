@@ -19,8 +19,6 @@
 --   0xE0..0xEF : small array (len = tag - 0xE0, 0..15)
 --   0xF0..0xFF : small string-keyed object (count = tag - 0xF0, 0..15)
 --
--- Legacy ASCII tags ('a','f','m','n','o','s','t','z' in 0x61..0x7A) are also
--- accepted on decode for backward compatibility with existing wire fixtures.
 -- Bytes 0x01..0x0F are reserved for L2 schema-binary frames (protocol/bin_wire.lua).
 
 local Codec = {}
@@ -31,12 +29,10 @@ local MAX_SAFE_INT = 9007199254740991 -- 2^53 - 1
 
 local floor = math.floor
 local huge = math.huge
-local abs = math.abs
 local frexp = math.frexp
 local ldexp = math.ldexp
 local schar = string.char
 local sbyte = string.byte
-local sfind = string.find
 local ssub = string.sub
 local tsort = table.sort
 local tconcat = table.concat
@@ -275,27 +271,7 @@ local function encodeInto(value, out, n)
   return n
 end
 
--- --------------------------------------------------------- legacy & bin dec --
-
-local function asciiCountAt(data, index, delimStr)
-  local stop = sfind(data, delimStr, index, true)
-  if not stop or stop == index then
-    error("codec invalid length or count")
-  end
-  local count = 0
-  for i = index, stop - 1 do
-    local b = sbyte(data, i)
-    if b < 48 or b > 57 then
-      error("codec invalid length or count")
-    end
-    count = count * 10 + (b - 48)
-  end
-  local cursor = stop + 1
-  if count > #data - cursor + 1 then
-    error("codec invalid length or count")
-  end
-  return count, cursor
-end
+-- --------------------------------------------------------- binary decoder ----
 
 local function decodeAt(data, index, depth)
   if depth > MAX_DEPTH then
@@ -406,62 +382,6 @@ local function decodeAt(data, index, depth)
     return object, cursor
   end
 
-  -- Legacy ASCII tags (kept for backward compatibility with existing fixtures)
-  if tag == 122 then return nil, index end -- 'z'
-  if tag == 116 then return true, index end -- 't'
-  if tag == 102 then return false, index end -- 'f'
-  if tag == 110 then -- 'n'
-    local stop = sfind(data, ";", index, true)
-    if not stop then error("codec missing ;") end
-    local number = tonumber(ssub(data, index, stop - 1))
-    if not number or number ~= number or abs(number) == huge then
-      error("codec bad number")
-    end
-    return number, stop + 1
-  end
-  if tag == 115 then -- 's'
-    local length, startAt = asciiCountAt(data, index, ":")
-    local finish = startAt + length - 1
-    return ssub(data, startAt, finish), finish + 1
-  end
-  if tag == 97 then -- 'a'
-    local count, cursor = asciiCountAt(data, index, ";")
-    local array = {}
-    for item = 1, count do
-      array[item], cursor = decodeAt(data, cursor, depth + 1)
-    end
-    return array, cursor
-  end
-  if tag == 111 then -- 'o'
-    local count, cursor = asciiCountAt(data, index, ";")
-    local object, seen = {}, {}
-    for _ = 1, count do
-      local key
-      key, cursor = decodeAt(data, cursor, depth + 1)
-      if type(key) ~= "string" or seen[key] then
-        error("codec invalid or repeated object key")
-      end
-      seen[key] = true
-      object[key], cursor = decodeAt(data, cursor, depth + 1)
-    end
-    return object, cursor
-  end
-  if tag == 109 then -- 'm'
-    local count, cursor = asciiCountAt(data, index, ";")
-    local object, seen = {}, {}
-    for _ = 1, count do
-      local key
-      key, cursor = decodeAt(data, cursor, depth + 1)
-      local kt = type(key)
-      if (kt ~= "string" and kt ~= "number") or seen[key] then
-        error("codec invalid or repeated map key")
-      end
-      seen[key] = true
-      object[key], cursor = decodeAt(data, cursor, depth + 1)
-    end
-    return object, cursor
-  end
-
   error("codec bad tag")
 end
 
@@ -474,9 +394,9 @@ function Codec.encode(value)
   return tconcat(out)
 end
 
--- Append a string-keyed field to an already-encoded string-keyed object
--- (binary fixobj 0xF0..0xFF, binary 0x18, or legacy ASCII 'o') without
--- re-serializing the existing fields. Caller guarantees `key` is absent.
+-- Append a string-keyed field to an already-encoded binary string-keyed object
+-- (fixobj 0xF0..0xFF or 0x18) without re-serializing existing fields.
+-- Caller guarantees `key` is absent.
 function Codec.appendObjectField(encoded, key, value)
   if type(encoded) ~= "string" or type(key) ~= "string" or #encoded == 0 then
     return nil
@@ -493,15 +413,6 @@ function Codec.appendObjectField(encoded, key, value)
     local ok, count, bodyPos = pcall(readVarU, encoded, 2)
     if not ok then return nil end
     local out = { "\x18" .. encodeVarU(count + 1), ssub(encoded, bodyPos), encodeVarU(#key) .. key }
-    encodeInto(value, out, 3)
-    return tconcat(out)
-  end
-  if tag == 111 then -- legacy ASCII 'o'
-    local stop = sfind(encoded, ";", 2, true)
-    if not stop or stop == 2 then return nil end
-    local count = tonumber(ssub(encoded, 2, stop - 1))
-    if not count or count ~= floor(count) or count < 0 then return nil end
-    local out = { "o" .. tostring(count + 1) .. ";", ssub(encoded, stop + 1), "s" .. tostring(#key) .. ":" .. key }
     encodeInto(value, out, 3)
     return tconcat(out)
   end

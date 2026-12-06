@@ -130,22 +130,10 @@ function Messages.validCue(cue)
     and cue:match("^/[%w_/%- ]+$") ~= nil and not cue:find("[%z\1-\31\127]")
 end
 
--- Stock animation identifier (D099: allows hyphenated SJSON names like "FireFootstepL-Spawner").
-function Messages.validAnimName(name)
-  return type(name) == "string" and #name >= 1 and #name <= 96
-    and name:match("^[%w_%-%.:]+$") ~= nil and not name:find("[%z\1-\31\127]")
-end
-
 -- Stock asset/icon path (D099: e.g. "GUI\\Icons\\Currency" or "GUI/Icons/Currency").
 function Messages.validAssetPath(path)
   return type(path) == "string" and #path >= 1 and #path <= 128
     and path:match("^[%w_%-%./\\]+$") ~= nil and not path:find("..", 1, true) and not path:find("[%z\1-\31\127]")
-end
-
--- Stock text/localization key (D099: overhead / in-combat text keys, never free prose).
-function Messages.validTextKey(text)
-  return type(text) == "string" and #text >= 1 and #text <= 128
-    and text:match("^[%w_%-%.:/@\\!{}+%% ]+$") ~= nil and not text:find("[%z\1-\31\127]")
 end
 
 -- A seat block reason (Game:SeatInputBlock): talk, cutscene, or stock:<retail
@@ -332,13 +320,6 @@ function Messages.validWelcome(msg)
 end
 local function validColor(color)
   return denseArray(color, 4, finiteNumber) and #color == 4
-end
-local function numberRange(min, max, openMin)
-  return function(v)
-    if not finiteNumber(v) then return false end
-    if openMin then return v > min and v <= max end
-    return v >= min and v <= max
-  end
 end
 
 function Messages.validAct(act)
