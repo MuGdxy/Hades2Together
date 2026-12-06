@@ -192,6 +192,7 @@ local function commitVoiceTable(ctx, lines, parentCtx, parentGroup, source, args
       parentLine = parentGroup,
       source = source,
       args = args,
+      skipGroupCheck = true, -- group already validated above (avoid double-sampling ChanceToPlay)
     })
     if type(res) == "table" and type(res.cues) == "table" then
       for i = 1, #res.cues do
@@ -223,7 +224,7 @@ end
 -- D137 W4-B1 / W5-C (Astra #10 / Opus F-5): Silent authority audio interception NEVER
 -- drops eligible SpeechRecord state writes and NEVER commits ineligible lines/groups;
 -- delegates deterministically to AudioDecouple with retail group/parent/line eligibility.
-function AuthSink.commitSilencedAudio(g, name, a1, a2, a3, a4)
+function AuthSink.commitSilencedAudio(g, name, a1, a2, a3, a4, a5)
   local ctx = makeAudioCtx(g)
   if not ctx then return nil end
   if name == "PlayVoiceLines" then
@@ -233,7 +234,7 @@ function AuthSink.commitSilencedAudio(g, name, a1, a2, a3, a4)
   elseif name == "PlayVoiceLine" then
     if type(a1) == "table" then
       local cues = {}
-      local committed = commitVoiceTable(ctx, a1, nil, a3, a4, nil, cues)
+      local committed = commitVoiceTable(ctx, a1, nil, a3, a4, a5, cues)
       return { committed = committed, cues = cues }
     end
     return { committed = 0, cues = {} }
