@@ -209,7 +209,8 @@ runTest("1b. Astra #5: ChanceToPlay boundaries (<=0 / >=1), rng:nextFloat / Cloc
   eq(rOver.committed, 1, "ChanceToPlay=1.5 always accepted")
   eq(calls, 0, "ChanceToPlay>=1 short-circuits without calling RandomChance")
 
-  -- 2. Deterministic checks (PlayOnce & GameStateRequirements) run BEFORE ChanceToPlay
+  -- 2. Retail AudioLogic.lua:1214-1271 guard order: ChanceToPlay runs BEFORE
+  -- GameStateRequirements (:1220) and PlayOnce (:1271) to keep RNG cursors 1:1 with retail.
   calls = 0
   g.RandomChance = function() calls = calls + 1; return true end
   local gatedLine = {
@@ -220,21 +221,21 @@ runTest("1b. Astra #5: ChanceToPlay boundaries (<=0 / >=1), rng:nextFloat / Cloc
       { PathTrue = { "GameState", "TextLinesRecord", "RequiredFlag" } },
     },
   }
-  -- Requirement unmet -> MUST NOT sample RandomChance!
+  -- Requirement unmet -> retail samples ChanceToPlay first, then rejects on GameStateRequirements
   local rReqFail = AuthSink.commitSilencedAudio(g, "PlayVoiceLines", { gatedLine })
   eq(rReqFail.committed, 0, "unmet requirement skips line")
-  eq(calls, 0, "ChanceToPlay NOT sampled when GameStateRequirements fails")
+  eq(calls, 1, "ChanceToPlay sampled before GameStateRequirements (retail AudioLogic.lua:1214->1220)")
 
   -- Requirement met -> samples RandomChance once and commits
   g.GameState.TextLinesRecord.RequiredFlag = true
   local rReqPass = AuthSink.commitSilencedAudio(g, "PlayVoiceLines", { gatedLine })
   eq(rReqPass.committed, 1, "met requirement + passing chance commits")
-  eq(calls, 1, "ChanceToPlay sampled once when deterministic checks pass")
+  eq(calls, 2, "ChanceToPlay sampled once on passing evaluation")
 
-  -- Replay PlayOnce -> MUST NOT sample RandomChance!
+  -- Replay PlayOnce -> retail samples ChanceToPlay (:1214) before rejecting on PlayOnce (:1271)
   local rPlayOnce = AuthSink.commitSilencedAudio(g, "PlayVoiceLines", { gatedLine })
   eq(rPlayOnce.committed, 0, "PlayOnce blocks second commit")
-  eq(calls, 1, "ChanceToPlay NOT sampled when PlayOnce already consumed")
+  eq(calls, 3, "ChanceToPlay sampled before PlayOnce (retail AudioLogic.lua:1214->1271)")
 
   -- 3. Fallback to rng:nextFloat() when RandomChance is absent
   local nextVal = 0.7
