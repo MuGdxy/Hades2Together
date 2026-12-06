@@ -242,8 +242,11 @@ function Game:ApplyAdjudicatedEnemyDamage(ev)
   return true, target.Health
 end
 
--- D137 W4-B1 (Astra #2 / Opus F-3): Apply adjudicated E_HURT damage ONCE to a seat's
--- real hero (invoked inside `adjudicate:withAuthorityDamage`, bypassing native shielding).
+-- D137 W5-A (Astra Blocker #1): Apply adjudicated E_HURT damage ONCE to a seat's
+-- real hero through retail `Damage(hero, fullArgs)` inside `adjudicate:withAuthorityDamage`
+-- so HealthBuffer (shield), Health deduction, DamageHero, CheckLastStand & Kill all
+-- execute with full retail fidelity. Falls back to manual shield/HP/LastStand/Kill
+-- ONLY when `g.Damage` does not exist (NEVER skips `Damage` to call `DamageHero` directly!).
 function Game:ApplyAdjudicatedHeroDamage(ev)
   if type(ev) ~= "table" then return false, "invalid_ev" end
   local g = type(rom) == "table" and rom.game or nil
@@ -261,41 +264,67 @@ function Game:ApplyAdjudicatedHeroDamage(ev)
   end
 
   local msg = type(ev.msg) == "table" and ev.msg or {}
+  local attacker = findEnemyByKey(g, msg.sourceKey)
   local fullArgs = {
     DamageAmount = dmg,
     SourceWeapon = msg.weaponName or "EnemyAttack",
+    DamageSourceName = msg.weaponName or "EnemyAttack",
     SourceProjectile = msg.projKey ~= nil and tostring(msg.projKey) or nil,
-    AttackerId = resolveNumericId(msg.sourceKey),
+    AttackerTable = attacker,
+    AttackerId = (attacker and attacker.ObjectId) or resolveNumericId(msg.sourceKey),
+    AttackerName = (attacker and attacker.Name) or msg.weaponName or "EnemyAttack",
     H2TAdjudicated = true,
+    H2TAdjudicatedSeat = seat,
   }
 
-  self.adjudicatedHeroDamages = (self.adjudicatedHeroDamages or 0) + 1
-  if type(g) == "table" and type(g.DamageHero) == "function" then
-    runInSeatContext(self, seat, g.DamageHero, hero, fullArgs)
-  elseif type(g) == "table" and type(g.Damage) == "function" then
-    runInSeatContext(self, seat, g.Damage, hero, fullArgs)
-  else
-    local rem = dmg
-    if type(hero.HealthBuffer) == "number" and hero.HealthBuffer > 0 then
-      local absorbed = math.min(hero.HealthBuffer, rem)
-      hero.HealthBuffer = hero.HealthBuffer - absorbed
-      rem = rem - absorbed
-    end
-    hero.Health = math.max(0, (tonumber(hero.Health) or 0) - rem)
-    if hero.Health <= 0 then
-      local saved = false
-      if type(g) == "table" and type(g.CheckLastStand) == "function" then
-        local okLs, resLs = pcall(runInSeatContext, self, seat, g.CheckLastStand, hero, fullArgs)
-        if okLs and resLs then saved = true end
-      end
-      if not saved then
-        if type(g) == "table" and type(g.Kill) == "function" then
-          pcall(runInSeatContext, self, seat, g.Kill, hero, { Killed = true, AttackerName = fullArgs.SourceWeapon })
+  local function applyOnce()
+    if type(g) == "table" and type(g.Damage) == "function" then
+      local function invokeHeroDamage()
+        if type(g.CurrentRun) == "table" and g.CurrentRun.Hero ~= hero then
+          local prevHero = g.CurrentRun.Hero
+          g.CurrentRun.Hero = hero
+          local okCall, errCall = pcall(g.Damage, hero, fullArgs)
+          g.CurrentRun.Hero = prevHero
+          if not okCall then error(errCall, 0) end
         else
-          hero.IsDead = true
+          g.Damage(hero, fullArgs)
+        end
+      end
+      if seat ~= nil and AuthSink.canAct(self, seat) then
+        AuthSink.withSeat(self, seat, invokeHeroDamage)
+      else
+        invokeHeroDamage()
+      end
+    else
+      local rem = dmg
+      if type(hero.HealthBuffer) == "number" and hero.HealthBuffer > 0 then
+        local absorbed = math.min(hero.HealthBuffer, rem)
+        hero.HealthBuffer = hero.HealthBuffer - absorbed
+        rem = rem - absorbed
+      end
+      hero.Health = math.max(0, (tonumber(hero.Health) or 0) - rem)
+      if hero.Health <= 0 then
+        local saved = false
+        if type(g) == "table" and type(g.CheckLastStand) == "function" then
+          local okLs, resLs = pcall(runInSeatContext, self, seat, g.CheckLastStand, hero, fullArgs)
+          if okLs and resLs then saved = true end
+        end
+        if not saved then
+          if type(g) == "table" and type(g.Kill) == "function" then
+            pcall(runInSeatContext, self, seat, g.Kill, hero, { Killed = true, AttackerName = fullArgs.SourceWeapon })
+          else
+            hero.IsDead = true
+          end
         end
       end
     end
+  end
+
+  self.adjudicatedHeroDamages = (self.adjudicatedHeroDamages or 0) + 1
+  if self.adjudicate and type(self.adjudicate.withAuthorityDamage) == "function" and seat ~= nil then
+    self.adjudicate:withAuthorityDamage(seat, applyOnce)
+  else
+    applyOnce()
   end
 
   if type(st) == "table" then
@@ -308,15 +337,24 @@ function Game:ApplyAdjudicatedHeroDamage(ev)
   return true, hero.Health
 end
 
--- D137 W4-B1 (Astra #2 / Opus F-3): Destroy a non-piercing enemy projectile upon
--- first legal E_HURT via engine `ExpireProjectiles`.
+-- D137 W4-B1/W5-A (Astra #2 / Opus F-3): Destroy a non-piercing enemy projectile upon
+-- first legal E_HURT via engine `ExpireProjectiles`, resolving room wire keys to native IDs.
 function Game:DestroyAdjudicatedProjectile(projKey, seat, nowTick)
   local g = type(rom) == "table" and rom.game or nil
   self.expiredAdjudicatedProjectiles = (self.expiredAdjudicatedProjectiles or 0) + 1
   if type(g) ~= "table" or type(g.ExpireProjectiles) ~= "function" then
     return false
   end
-  local id = resolveNumericId(projKey)
+  local id = nil
+  if type(projKey) == "string" then
+    local okWv, WorldView = pcall(import, "hack/world_view.lua")
+    if okWv and type(WorldView) == "table" and type(WorldView.resolveNativeProjectileId) == "function" then
+      id = WorldView.resolveNativeProjectileId(self, projKey)
+    end
+  end
+  if id == nil then
+    id = resolveNumericId(projKey)
+  end
   local args = id ~= nil and { ProjectileId = id, Id = id } or { Name = tostring(projKey), ProjectileKey = tostring(projKey) }
   local ok = pcall(g.ExpireProjectiles, args)
   return ok
@@ -556,12 +594,15 @@ function Game:RouteBoundary(seat, msg, adjRes)
     return false, "invalid D137 boundary"
   end
   local block = self:SeatInputBlock(seat)
-  if block and block.stop and (msg.t == "E_POSE" or msg.t == "E_ATK_FIRE" or msg.t == "E_ATK_CHARGE_START" or msg.t == "E_INTERACT") then
+  if block and block.stop and (msg.t == "E_POSE" or msg.t == "E_ATK_FIRE" or msg.t == "E_ATK_CHARGE_START" or msg.t == "E_INTERACT" or msg.t == "E_SHOP_OP") then
     self.seatBlockedInputs = (self.seatBlockedInputs or 0) + 1
     return false, "seat_blocked:" .. tostring(block.first)
   end
   if msg.t == "E_INTERACT" and type(self.HandleInteract) == "function" then
     return self:HandleInteract(seat, msg)
+  end
+  if msg.t == "E_SHOP_OP" and type(self.HandleShopOp) == "function" then
+    return self:HandleShopOp(seat, msg, adjRes)
   end
 
   local g = type(rom) == "table" and rom.game or nil
