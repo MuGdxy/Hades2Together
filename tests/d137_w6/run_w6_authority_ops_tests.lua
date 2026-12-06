@@ -1123,6 +1123,7 @@ runTest("8. Astra Major #7: E_SPELL_CHOOSE, E_TALENT_INVEST, E_HUB_CLAIM execute
   fx.g.GameState.Resources = { Money = 100, MetaCurrency = 10, PlantFMoly = 2, GiftPoints = 0 }
   fx.g.CurrentRun.MarketItems = {
     [1] = {
+      FlipSides = true,
       [1] = { Cost = { MetaCurrency = 2 }, BuyName = "Money", BuyAmount = 15, Priority = true },
     },
   }

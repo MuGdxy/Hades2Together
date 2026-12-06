@@ -430,13 +430,23 @@ runTest("1. Astra Major #4: E_BOON_CHOOSE(reroll=true) rerolls options, decremen
   eq(fx.g.CurrentRun.NumRerolls, 1, "stale offerOp left NumRerolls untouched at 1")
   eq(StockReward.openBoon(game, 1).op, "1/1/2", "stale offerOp preserved active '1/1/2'")
 
-  -- 1c. Failure during SetTraitsOnLoot preserves active offer & NumRerolls!
+  -- 1c. Second reroll requires escalating retail cost (base 1 + SpentRerolls[7001]=1 == 2),
+  -- and failure during SetTraitsOnLoot preserves active offer, NumRerolls & SpentRerolls!
+  eq(fx.g.CurrentRun.CurrentRoom.SpentRerolls[7001], 1, "1st reroll recorded SpentRerolls[7001] == 1")
+  local lowRes, lowWhy = game:RerollBoon(1, "1/1/2")
+  eq(lowRes, nil, "2nd reroll with NumRerolls==1 (< cost 2) returns nil")
+  eq(lowWhy, "no_rerolls", "2nd reroll with NumRerolls==1 returns 'no_rerolls'")
+  eq(fx.g.CurrentRun.NumRerolls, 1, "rejected 2nd reroll preserved NumRerolls == 1")
+  eq(fx.g.CurrentRun.CurrentRoom.SpentRerolls[7001], 1, "rejected 2nd reroll preserved SpentRerolls[7001] == 1")
+
+  fx.g.CurrentRun.NumRerolls = 2
   failSetTraits = true
   local failRes, failWhy = game:RerollBoon(1, "1/1/2")
   failSetTraits = false
   eq(failRes, nil, "failed SetTraitsOnLoot reroll returns nil")
   ok(tostring(failWhy):find("simulated SetTraitsOnLoot failure", 1, true) ~= nil, "failure reason propagated")
-  eq(fx.g.CurrentRun.NumRerolls, 1, "failed reroll preserved NumRerolls == 1")
+  eq(fx.g.CurrentRun.NumRerolls, 2, "failed reroll preserved NumRerolls == 2")
+  eq(fx.g.CurrentRun.CurrentRoom.SpentRerolls[7001], 1, "failed reroll preserved SpentRerolls[7001] == 1")
   eq(StockReward.openBoon(game, 1).op, "1/1/2", "failed reroll preserved active offer '1/1/2'")
 
   -- 1d. NumRerolls == 0 refuses cleanly and rolls back opToken=11!
@@ -557,15 +567,28 @@ runTest("2. Astra Major #5: HandleSpellChoose strictly requires an unconsumed au
   end
   ok(sawSecondNoOffer, "post-consumption E_SPELL_CHOOSE explicitly rejected with no_spell_offer")
 
-  -- 2e. SessionMapState.SelectedSpells is also strictly single-use!
+  -- 2e. Pre-pickup SessionMapState.SelectedSpells MUST be rejected; live SpellScreen buttons are strictly single-use!
   fx.g.SessionMapState.SelectedSpells = { "SpellLaser" }
   c1:send("E_SPELL_CHOOSE", Messages.eSpellChoose(env1, { opToken = 25, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
-  eq(fx.g.CurrentRun.Hero.SlottedSpell.Name, "SpellLaser", "SelectedSpells offer granted once")
-  eq(fx.g.SessionMapState.SelectedSpells, nil, "SelectedSpells cleared after consumption")
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Name, "SpellTimeSlow", "pre-pickup SelectedSpells alone MUST NOT grant SpellLaser")
+  eq(#fx.g.CurrentRun.Hero.Traits, 1, "pre-pickup SelectedSpells granted 0 traits")
+
+  fx.g.ActiveScreens = {
+    SpellScreen = {
+      Name = "SpellScreen",
+      Components = {
+        PurchaseButton1 = { SpellName = "SpellLaser", TraitName = "SpellLaserTrait" },
+      },
+    },
+  }
+  c1:send("E_SPELL_CHOOSE", Messages.eSpellChoose(env1, { opToken = 25, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Name, "SpellLaser", "live SpellScreen PurchaseButton1 offer granted once")
+  eq(fx.g.ActiveScreens.SpellScreen._h2tSpellOfferConsumed, true, "SpellScreen marked consumed immediately")
   c1:send("E_SPELL_CHOOSE", Messages.eSpellChoose(env1, { opToken = 26, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
-  eq(#fx.g.CurrentRun.Hero.Traits, 2, "cleared SelectedSpells cannot be claimed a second time")
+  eq(#fx.g.CurrentRun.Hero.Traits, 2, "consumed SpellScreen cannot be claimed a second time")
 end)
 
 -- ============================================================================
@@ -612,6 +635,14 @@ runTest("3. Astra Major #6: normal 1-point talent reward (NumTalentPoints == 0) 
   server:step(); c1:drain()
 
   local env1 = Messages.env(1, 1, 1, 0, server.tick, now)
+
+  -- Without an open investable Path of Stars reward session, NumTalentPoints==0 MUST reject!
+  c1:send("E_TALENT_INVEST", Messages.eTalentInvest(env1, { opToken = 29, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[1][1].Invested, nil, "no-session invest at NumTalentPoints==0 rejected")
+
+  -- Open an explicit 1-point Path of Stars reward session (AddTalentPoints=1 -> NumTalentPoints stays 0, base=1)
+  assert(game:OpenTalentOffer(1, 1))
 
   -- 3a. Locked node (prereq unmet) rejected WITHOUT consuming the 1 base point!
   c1:send("E_TALENT_INVEST", Messages.eTalentInvest(env1, { opToken = 30, col = 2, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()

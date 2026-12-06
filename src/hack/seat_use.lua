@@ -342,10 +342,135 @@ function Game:SeatUseUseableOff(nextFn, args, ...)
   return filterProtected(self, nextFn, args, false, ...)
 end
 
+local function extractSpellOptionsFromScreen(screen)
+  if type(screen) ~= "table" or screen.Closing == true or screen._h2tSpellOfferConsumed == true then
+    return nil
+  end
+  local comps = type(screen.Components) == "table" and screen.Components or nil
+  if not comps then return nil end
+  local function scanPrefix(prefix)
+    local out = {}
+    for i = 1, 8 do
+      local btn = comps[prefix .. i]
+      if type(btn) == "table" then
+        local spellData = type(btn.SpellData) == "table" and btn.SpellData or nil
+        local sName = (type(btn.SpellName) == "string" and btn.SpellName ~= "" and btn.SpellName)
+          or (spellData and (spellData.SpellName or spellData.Name))
+          or nil
+        if type(sName) == "string" and sName ~= "" then
+          out[#out + 1] = {
+            SpellName = sName,
+            TraitName = (type(btn.TraitName) == "string" and btn.TraitName ~= "" and btn.TraitName)
+              or (spellData and spellData.TraitName)
+              or nil,
+            BonusTalentPoints = tonumber(btn.BonusTalentPoints) or tonumber(btn.TalentPoints) or 0,
+          }
+        end
+      end
+    end
+    return #out > 0 and out or nil
+  end
+  return scanPrefix("PurchaseButton") or scanPrefix("SpellButton")
+end
+
+local function currentSeatForScreenHook(self, g)
+  local run = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or nil
+  if run and type(run.Hero) == "table" and type(self.SeatOfHero) == "function" then
+    local seat = self:SeatOfHero(run.Hero)
+    if type(seat) == "number" then return seat end
+  end
+  if type(self.RepresentativeSeat) == "function" then
+    local seat = self:RepresentativeSeat()
+    if type(seat) == "number" then return seat end
+  end
+  if type(self.StockSeat) == "function" then
+    local seat = self:StockSeat()
+    if type(seat) == "number" then return seat end
+  end
+  if type(self.session) == "table" and type(self.session.slots) == "table" and self.session.slots[1] ~= nil then
+    return 1
+  end
+  return nil
+end
+
+function Game:SeatUseCreateSpellButtons(nextFn, screen, ...)
+  local r1, r2, r3 = nextFn(screen, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  if type(screen) == "table" then
+    local opts = extractSpellOptionsFromScreen(screen)
+    if opts and #opts > 0 then
+      local seat = currentSeatForScreenHook(self, g)
+      if seat then
+        local load = g and currentLoad(self, g) or nil
+        self:OpenSpellOffer(seat, opts, {
+          roomInst = load and load.id or nil,
+          room = (load and load.room) or (g and type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom) or nil,
+          source = screen,
+          sourceIsScreen = (type(g) == "table" and type(g.ActiveScreens) == "table" and g.ActiveScreens.SpellScreen == screen) or false,
+        })
+      end
+    end
+  end
+  return r1, r2, r3
+end
+
+function Game:SeatUseAcceptAndCloseSpellScreen(nextFn, screen, button, ...)
+  local r1, r2, r3 = nextFn(screen, button, ...)
+  if type(screen) == "table" then
+    screen._h2tSpellOfferConsumed = true
+    self:CloseSpellOffer(nil, screen)
+  end
+  return r1, r2, r3
+end
+
+function Game:SeatUseOpenTalentScreen(nextFn, args, spellItem, ...)
+  local g = type(rom) == "table" and rom.game or nil
+  local seat = currentSeatForScreenHook(self, g)
+  local isReadOnly = type(args) == "table" and args.ReadOnly == true
+  if seat and not isReadOnly then
+    local addPts = (type(spellItem) == "table" and tonumber(spellItem.AddTalentPoints)) or 1
+    local load = g and currentLoad(self, g) or nil
+    self:OpenTalentOffer(seat, addPts, {
+      alreadyAddedExtra = true,
+      roomInst = load and load.id or nil,
+      room = (load and load.room) or (g and type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom) or nil,
+      source = spellItem,
+    })
+  end
+  local r1, r2, r3 = nextFn(args, spellItem, ...)
+  if seat and not isReadOnly and type(g) == "table" and type(g.ActiveScreens) == "table"
+    and type(g.ActiveScreens.TalentScreen) == "table"
+    and g.ActiveScreens.TalentScreen.ReadOnly ~= true then
+    local sess = self.seatTalentSessions and self.seatTalentSessions[seat]
+    if sess then
+      sess.source = g.ActiveScreens.TalentScreen
+      sess.sourceIsScreen = true
+    end
+  end
+  return r1, r2, r3
+end
+
+function Game:SeatUseOnScreenClose(nextFn, screen, ...)
+  local r1, r2, r3 = nextFn(screen, ...)
+  if type(screen) == "table" then
+    if screen.Name == "SpellScreen" then
+      self:CloseSpellOffer(nil, screen)
+    elseif screen.Name == "TalentScreen" then
+      self:CloseTalentOffer(nil, screen)
+    end
+  end
+  return r1, r2, r3
+end
+
 function Game:SeatUseHooks()
   return {
     { "Destroy", function(nextFn, ...) return self:SeatUseDestroy(nextFn, ...) end },
     { "UseableOff", function(nextFn, ...) return self:SeatUseUseableOff(nextFn, ...) end },
+    { "CreateSpellButtons", function(nextFn, ...) return self:SeatUseCreateSpellButtons(nextFn, ...) end },
+    { "AcceptAndCloseSpellScreen", function(nextFn, ...) return self:SeatUseAcceptAndCloseSpellScreen(nextFn, ...) end },
+    { "OpenTalentScreen", function(nextFn, ...) return self:SeatUseOpenTalentScreen(nextFn, ...) end },
+    { "OnScreenCloseStarted", function(nextFn, ...) return self:SeatUseOnScreenClose(nextFn, ...) end },
+    { "OnScreenCloseFinished", function(nextFn, ...) return self:SeatUseOnScreenClose(nextFn, ...) end },
   }
 end
 
@@ -1225,8 +1350,9 @@ function Game:HandleShopOp(seat, msg, adjRes)
   return recordInteractDispatch(self, seat, slotIdx, "shop:" .. tostring(op), res, why)
 end
 
--- D137 W7-B (Astra Major #5): Register an authoritative, ordered, single-use spell offer
--- for `seat` (up to 3 options per retail SpellScreenLogic.lua:166-169).
+-- D137 W7-B / W8-B (Astra Major #5 / R5 Blocker #1): Register an authoritative,
+-- ordered, single-use spell offer for `seat` (up to 3 options per retail
+-- SpellScreenLogic.lua:166-169) bound to the active room and screen/source.
 function Game:OpenSpellOffer(seat, options, meta)
   if type(seat) ~= "number" or type(options) ~= "table" or #options == 0 then
     return nil, "invalid_spell_offer"
@@ -1243,22 +1369,51 @@ function Game:OpenSpellOffer(seat, options, meta)
   end
   local g = type(rom) == "table" and rom.game or nil
   local load = g and currentLoad(self, g) or nil
+  local run = g and type(g.CurrentRun) == "table" and g.CurrentRun or nil
   self.seatSpellOffers = self.seatSpellOffers or {}
   local offer = {
     seat = seat,
     options = ordered,
     consumed = false,
-    roomInst = (load and load.id) or (type(meta) == "table" and meta.roomInst) or nil,
+    roomInst = (type(meta) == "table" and meta.roomInst) or (load and load.id) or nil,
+    room = (type(meta) == "table" and meta.room) or (load and load.room) or (run and run.CurrentRoom) or nil,
+    source = type(meta) == "table" and meta.source or nil,
+    sourceIsScreen = type(meta) == "table" and meta.sourceIsScreen == true or false,
   }
   self.seatSpellOffers[seat] = offer
   return offer
 end
 
-local function extractSpellOfferOptions(raw, seat)
+-- D137 W8-B (Astra R5 Blocker #1): Close/invalidate stale seat spell offers when
+-- SpellScreen closes or room changes.
+function Game:CloseSpellOffer(seat, sourceScreen)
+  if type(self.seatSpellOffers) ~= "table" then return end
+  if seat ~= nil then
+    local offer = self.seatSpellOffers[seat]
+    if type(offer) == "table" and (sourceScreen == nil or offer.source == sourceScreen) then
+      offer.consumed = true
+      self.seatSpellOffers[seat] = nil
+    end
+    return
+  end
+  for s, offer in pairs(self.seatSpellOffers) do
+    if type(offer) == "table" and (sourceScreen == nil or offer.source == sourceScreen) then
+      offer.consumed = true
+      self.seatSpellOffers[s] = nil
+    end
+  end
+end
+
+local function extractSpellOfferOptions(raw, seat, curRoomInst, curRoom)
   if type(raw) ~= "table" then return nil, nil end
   if raw.consumed == true then return nil, nil end
   if type(raw.consumedBy) == "table" and raw.consumedBy[seat] == true then return nil, nil end
   if raw.seat ~= nil and raw.seat ~= seat then return nil, nil end
+  if raw.roomInst ~= nil and curRoomInst ~= nil and raw.roomInst ~= curRoomInst then return nil, nil end
+  if raw.room ~= nil and curRoom ~= nil and raw.room ~= curRoom then return nil, nil end
+  if type(raw.source) == "table" and (raw.source.Closing == true or raw.source._h2tSpellOfferConsumed == true) then
+    return nil, nil
+  end
   if type(raw.options) == "table" then
     return (#raw.options > 0) and raw.options or nil, raw
   end
@@ -1271,9 +1426,12 @@ local function extractSpellOfferOptions(raw, seat)
   return nil, nil
 end
 
--- D137 W6-A / W7-B (Astra Major #7 & #5): Execute validated & deduplicated E_SPELL_CHOOSE
--- (Selene Hex selection, aligned with retail SpellScreenLogic.lua:155-185, 360-384).
--- NEVER falls back to global SpellData when no active authoritative spell offer exists.
+-- D137 W6-A / W7-B / W8-B (Astra R5 Blocker #1): Execute validated & deduplicated
+-- E_SPELL_CHOOSE (Selene Hex selection, aligned with retail LootData_Selene.lua:26,44,
+-- SpellLogic.lua:2816, SpellScreenLogic.lua:140-311, 360-384).
+-- NEVER treats pre-pickup `SessionMapState.SelectedSpells` or global `SpellData` as a
+-- claimable offer; requires an active unconsumed per-seat offer or live `SpellScreen`
+-- button list populated by `CreateSpellButtons`.
 function Game:HandleSpellChoose(seat, msg, adjRes)
   if type(msg) ~= "table" or msg.t ~= "E_SPELL_CHOOSE" then
     return nil, "invalid E_SPELL_CHOOSE"
@@ -1287,30 +1445,68 @@ function Game:HandleSpellChoose(seat, msg, adjRes)
   local function execute()
     local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
     local room = run and type(run.CurrentRoom) == "table" and run.CurrentRoom or nil
+    local load = currentLoad(self, g)
+    local curRoomInst = load and load.id or nil
     local hero = (type(self.SeatHero) == "function" and self:SeatHero(seat)) or (run and run.Hero) or nil
     if type(hero) ~= "table" then
       return nil, "no_seat_hero"
     end
 
+    local activeSpellScreen = (type(g.ActiveScreens) == "table" and type(g.ActiveScreens.SpellScreen) == "table" and g.ActiveScreens.SpellScreen)
+      or (type(g.ScreenAnchors) == "table" and type(g.ScreenAnchors.SpellScreen) == "table" and g.ScreenAnchors.SpellScreen)
+      or nil
+
     local candidates, offerMeta, sourceKind = nil, nil, nil
     if type(self.seatSpellOffers) == "table" and self.seatSpellOffers[seat] ~= nil then
-      candidates, offerMeta = extractSpellOfferOptions(self.seatSpellOffers[seat], seat)
-      if candidates then sourceKind = "seat" end
+      local existing = self.seatSpellOffers[seat]
+      local screenClosed = type(existing) == "table" and existing.sourceIsScreen == true and activeSpellScreen ~= existing.source
+      if screenClosed then
+        existing.consumed = true
+        self.seatSpellOffers[seat] = nil
+      else
+        candidates, offerMeta = extractSpellOfferOptions(existing, seat, curRoomInst, room)
+        if candidates then
+          sourceKind = "seat"
+        else
+          -- Purge stale / wrong-room / closed seat offer immediately.
+          if type(existing) == "table" and (existing.consumed == true
+            or (existing.roomInst ~= nil and curRoomInst ~= nil and existing.roomInst ~= curRoomInst)
+            or (existing.room ~= nil and room ~= nil and existing.room ~= room)
+            or (type(existing.source) == "table" and (existing.source.Closing == true or existing.source._h2tSpellOfferConsumed == true))) then
+            self.seatSpellOffers[seat] = nil
+          end
+        end
+      end
+    end
+    if not candidates and activeSpellScreen then
+      local screenSeat = activeSpellScreen.seat or activeSpellScreen.Seat
+      local screenConsumed = (activeSpellScreen._h2tSpellOfferConsumed == true)
+        or (type(activeSpellScreen._h2tSpellOfferConsumedBy) == "table" and activeSpellScreen._h2tSpellOfferConsumedBy[seat] == true)
+      if not screenConsumed and (screenSeat == nil or screenSeat == seat) then
+        local screenOpts = extractSpellOptionsFromScreen(activeSpellScreen)
+        if screenOpts and #screenOpts > 0 then
+          local registered = self:OpenSpellOffer(seat, screenOpts, {
+            roomInst = curRoomInst,
+            room = room,
+            source = activeSpellScreen,
+            sourceIsScreen = true,
+          })
+          if registered then
+            candidates, offerMeta, sourceKind = registered.options, registered, "seat"
+          end
+        end
+      end
     end
     if not candidates and room and room.SpellOffer ~= nil then
-      candidates, offerMeta = extractSpellOfferOptions(room.SpellOffer, seat)
+      candidates, offerMeta = extractSpellOfferOptions(room.SpellOffer, seat, curRoomInst, room)
       if candidates then sourceKind = "roomOffer" end
     end
     if not candidates and room and room.SpellOptions ~= nil then
-      candidates, offerMeta = extractSpellOfferOptions(room.SpellOptions, seat)
+      candidates, offerMeta = extractSpellOfferOptions(room.SpellOptions, seat, curRoomInst, room)
       if candidates then sourceKind = "room" end
     end
-    if not candidates and type(g.SessionMapState) == "table" and g.SessionMapState.SelectedSpells ~= nil then
-      candidates, offerMeta = extractSpellOfferOptions(g.SessionMapState.SelectedSpells, seat)
-      if candidates then sourceKind = "session" end
-    end
     if not candidates and type(g.CurrentLootData) == "table" and g.CurrentLootData.SpellOptions ~= nil then
-      candidates, offerMeta = extractSpellOfferOptions(g.CurrentLootData.SpellOptions, seat)
+      candidates, offerMeta = extractSpellOfferOptions(g.CurrentLootData.SpellOptions, seat, curRoomInst, room)
       if candidates then sourceKind = "loot" end
     end
 
@@ -1358,13 +1554,21 @@ function Game:HandleSpellChoose(seat, msg, adjRes)
       pcall(g.UpdateTalentPointInvestedCache)
     end
 
-    -- Immediately consume/clear the authoritative offer to prevent second claims.
+    -- Immediately consume/clear the authoritative offer & underlying screen to prevent second claims.
     if type(offerMeta) == "table" then
       if offerMeta.perSeat == true then
         offerMeta.consumedBy = offerMeta.consumedBy or {}
         offerMeta.consumedBy[seat] = true
       else
         offerMeta.consumed = true
+      end
+      if type(offerMeta.source) == "table" then
+        if offerMeta.source.perSeat == true then
+          offerMeta.source._h2tSpellOfferConsumedBy = offerMeta.source._h2tSpellOfferConsumedBy or {}
+          offerMeta.source._h2tSpellOfferConsumedBy[seat] = true
+        else
+          offerMeta.source._h2tSpellOfferConsumed = true
+        end
       end
     end
     if sourceKind == "seat" and self.seatSpellOffers then
@@ -1377,8 +1581,6 @@ function Game:HandleSpellChoose(seat, msg, adjRes)
       if not (type(offerMeta) == "table" and offerMeta.perSeat == true) then
         room.SpellOffer = nil
       end
-    elseif sourceKind == "session" and type(g.SessionMapState) == "table" then
-      g.SessionMapState.SelectedSpells = nil
     elseif sourceKind == "loot" and type(g.CurrentLootData) == "table" then
       g.CurrentLootData.SpellOptions = nil
     end
@@ -1394,8 +1596,8 @@ function Game:HandleSpellChoose(seat, msg, adjRes)
   return recordInteractDispatch(self, seat, spellIdx, "spell_choose", res, why)
 end
 
--- D137 W7-B (Astra Major #6): Open an authoritative Path of Stars talent reward session
--- per retail TalentScreenLogic.lua:5-7, 275, 496-508:
+-- D137 W7-B / W8-B (Astra R5 Major #4): Open an authoritative Path of Stars talent
+-- reward session per retail TalentScreenLogic.lua:5-7, 275, 496-508:
 -- `AddTalentPoints - 1` adds to `CurrentRun.NumTalentPoints` (extra points), while the
 -- reward session itself grants 1 base selection even when `NumTalentPoints == 0`.
 function Game:OpenTalentOffer(seat, addTalentPoints, opts)
@@ -1404,6 +1606,7 @@ function Game:OpenTalentOffer(seat, addTalentPoints, opts)
   local function openInSeat()
     local run = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or nil
     local room = run and type(run.CurrentRoom) == "table" and run.CurrentRoom or nil
+    local load = g and currentLoad(self, g) or nil
     local hero = (type(self.SeatHero) == "function" and self:SeatHero(seat)) or (run and run.Hero) or nil
     local talents = (type(hero) == "table" and type(hero.SlottedSpell) == "table" and hero.SlottedSpell.Talents)
       or (room and room.TalentTree)
@@ -1421,8 +1624,12 @@ function Game:OpenTalentOffer(seat, addTalentPoints, opts)
       talents = talents,
       baseAvailable = true,
       consumed = false,
+      closed = false,
       explicit = true,
+      roomInst = (type(opts) == "table" and opts.roomInst) or (load and load.id) or nil,
+      room = (type(opts) == "table" and opts.room) or (load and load.room) or room,
       source = type(opts) == "table" and opts.source or nil,
+      sourceIsScreen = type(opts) == "table" and opts.sourceIsScreen == true or false,
     }
     self.seatTalentSessions[seat] = session
     return session
@@ -1433,14 +1640,60 @@ function Game:OpenTalentOffer(seat, addTalentPoints, opts)
   return openInSeat()
 end
 
+-- D137 W8-B (Astra R5 Major #4): Close/invalidate an investable Path of Stars session
+-- when TalentScreen closes or room changes.
+function Game:CloseTalentOffer(seat, sourceScreen)
+  if type(self.seatTalentSessions) ~= "table" then return end
+  local function closeEntry(s, sess)
+    if type(sess) == "table" and (sourceScreen == nil or sess.source == sourceScreen) then
+      sess.baseAvailable = false
+      sess.consumed = true
+      sess.closed = true
+      self.seatTalentSessions[s] = nil
+    end
+  end
+  if seat ~= nil then
+    closeEntry(seat, self.seatTalentSessions[seat])
+    return
+  end
+  for s, sess in pairs(self.seatTalentSessions) do
+    closeEntry(s, sess)
+  end
+end
+
 local function resolveTalentSession(self, g, run, room, seat, talents)
+  local activeScreen = type(g.ActiveScreens) == "table" and type(g.ActiveScreens.TalentScreen) == "table"
+    and g.ActiveScreens.TalentScreen or nil
+  if activeScreen and activeScreen.ReadOnly == true then
+    return nil, "talent_screen_readonly"
+  end
+
+  local load = currentLoad(self, g)
+  local curRoomInst = load and load.id or nil
+
   self.seatTalentSessions = self.seatTalentSessions or {}
   local session = self.seatTalentSessions[seat]
+  if type(session) == "table" then
+    local stale = session.closed == true
+      or (session.roomInst ~= nil and curRoomInst ~= nil and session.roomInst ~= curRoomInst)
+      or (session.room ~= nil and room ~= nil and session.room ~= room)
+      or (type(session.source) == "table" and session.source.Closing == true)
+      or (session.sourceIsScreen == true and activeScreen ~= session.source)
+    if stale then
+      session.baseAvailable = false
+      session.closed = true
+      self.seatTalentSessions[seat] = nil
+      session = nil
+    end
+  end
 
-  -- Check for a newly opened room-level TalentOffer / TalentSession or retail TalentScreen.
+  -- Check for an explicit non-ReadOnly room-level TalentOffer / TalentSession.
   local roomOffer = room and (type(room.TalentOffer) == "table" and room.TalentOffer
     or (type(room.TalentSession) == "table" and room.TalentSession)) or nil
   if type(roomOffer) == "table" then
+    if roomOffer.ReadOnly == true then
+      return nil, "talent_screen_readonly"
+    end
     local seatConsumed = (roomOffer.consumed == true)
       or (type(roomOffer.consumedBy) == "table" and roomOffer.consumedBy[seat] == true)
     local seatOwned = (roomOffer.seat == nil or roomOffer.seat == seat)
@@ -1458,8 +1711,12 @@ local function resolveTalentSession(self, g, run, room, seat, talents)
           talents = talents,
           baseAvailable = (not seatConsumed) and (roomOffer.baseAvailable ~= false),
           consumed = seatConsumed,
+          closed = false,
           explicit = true,
+          roomInst = curRoomInst,
+          room = room,
           source = roomOffer,
+          sourceIsScreen = false,
         }
         self.seatTalentSessions[seat] = session
       else
@@ -1469,51 +1726,46 @@ local function resolveTalentSession(self, g, run, room, seat, talents)
     end
   end
 
-  local activeScreen = type(g.ActiveScreens) == "table" and type(g.ActiveScreens.TalentScreen) == "table"
-    and g.ActiveScreens.TalentScreen or nil
-  if activeScreen and activeScreen.ReadOnly ~= true then
-    if not session or session.source ~= activeScreen then
-      session = {
-        seat = seat,
-        talents = talents,
-        baseAvailable = true,
-        consumed = false,
-        explicit = true,
-        source = activeScreen,
-      }
-      self.seatTalentSessions[seat] = session
-    else
-      session.talents = talents
+  -- Check for a live, non-ReadOnly, non-Closing retail TalentScreen.
+  if activeScreen and activeScreen.ReadOnly ~= true and activeScreen.Closing ~= true then
+    local screenSeat = activeScreen.seat or activeScreen.Seat
+    if screenSeat == nil or screenSeat == seat then
+      local screenConsumed = (activeScreen._h2tBaseConsumed == true)
+        or (type(activeScreen._h2tBaseConsumedBy) == "table" and activeScreen._h2tBaseConsumedBy[seat] == true)
+      if not session or session.source ~= activeScreen then
+        session = {
+          seat = seat,
+          talents = talents,
+          baseAvailable = not screenConsumed,
+          consumed = screenConsumed,
+          closed = false,
+          explicit = true,
+          roomInst = curRoomInst,
+          room = room,
+          source = activeScreen,
+          sourceIsScreen = true,
+        }
+        self.seatTalentSessions[seat] = session
+      else
+        session.talents = talents
+      end
+      return session
     end
-    return session
   end
 
-  if session then
-    if session.talents == nil then
+  if type(session) == "table" and session.explicit == true and session.closed ~= true then
+    if session.talents == nil or session.talents == talents then
       session.talents = talents
       return session
     end
-    if session.talents == talents then
-      return session
-    end
   end
 
-  -- First talent investment against a newly equipped/active talent tree with no prior
-  -- session recorded represents the 1-point base choice of a retail Path of Stars reward
-  -- (TalentScreenLogic.lua:5-7, 275, 496-508: NumTalentPoints == 0 still grants 1 choice).
-  session = {
-    seat = seat,
-    talents = talents,
-    baseAvailable = true,
-    consumed = false,
-    explicit = false,
-  }
-  self.seatTalentSessions[seat] = session
-  return session
+  -- NEVER fabricate a free base point when no investable talent session is active!
+  return nil
 end
 
--- D137 W6-A / W7-B (Astra Major #7 & #6): Execute validated & deduplicated E_TALENT_INVEST
--- (Path of Stars node investment, aligned with retail TalentScreenLogic.lua:5-7, 275, 301-325, 492-538).
+-- D137 W6-A / W7-B / W8-B (Astra R5 Major #4): Execute validated & deduplicated E_TALENT_INVEST
+-- (Path of Stars node investment, aligned with retail TalentScreenLogic.lua:5-7, 275, 301-325, 408, 492-538).
 function Game:HandleTalentInvest(seat, msg, adjRes)
   if type(msg) ~= "table" or msg.t ~= "E_TALENT_INVEST" then
     return nil, "invalid E_TALENT_INVEST"
@@ -1530,6 +1782,12 @@ function Game:HandleTalentInvest(seat, msg, adjRes)
     local hero = (type(self.SeatHero) == "function" and self:SeatHero(seat)) or (run and run.Hero) or nil
     if type(hero) ~= "table" then
       return nil, "no_seat_hero"
+    end
+    -- Retail TalentScreenLogic.lua:212, 408, 495: ReadOnly inspection screen NEVER permits investing!
+    local activeScreen = type(g.ActiveScreens) == "table" and type(g.ActiveScreens.TalentScreen) == "table"
+      and g.ActiveScreens.TalentScreen or nil
+    if activeScreen and activeScreen.ReadOnly == true then
+      return nil, "talent_screen_readonly"
     end
     local talents = (type(hero.SlottedSpell) == "table" and type(hero.SlottedSpell.Talents) == "table" and hero.SlottedSpell.Talents)
       or (room and type(room.TalentTree) == "table" and room.TalentTree)
@@ -1579,7 +1837,10 @@ function Game:HandleTalentInvest(seat, msg, adjRes)
       end
       spendShopCosts(g, { Money = goldCost }, node.Name or "TalentInvest")
     else
-      local session = resolveTalentSession(self, g, run, room, seat, talents)
+      local session, sessionErr = resolveTalentSession(self, g, run, room, seat, talents)
+      if sessionErr then
+        return nil, sessionErr
+      end
       local pts = (run and tonumber(run.NumTalentPoints)) or tonumber(hero.NumTalentPoints) or 0
       if pts > 0 then
         -- Retail TryCloseTalentTree (TalentScreenLogic.lua:506-508): consume extra NumTalentPoints
@@ -1593,13 +1854,22 @@ function Game:HandleTalentInvest(seat, msg, adjRes)
         -- Base 1-point selection of the active Path of Stars reward (NumTalentPoints == 0).
         session.baseAvailable = false
         session.consumed = true
-        if type(session.source) == "table" and (room and (session.source == room.TalentOffer or session.source == room.TalentSession)) then
-          if session.source.perSeat == true then
-            session.source.consumedBy = session.source.consumedBy or {}
-            session.source.consumedBy[seat] = true
-          else
-            session.source.consumed = true
-            session.source.baseAvailable = false
+        if type(session.source) == "table" then
+          if session.sourceIsScreen == true then
+            if session.source.perSeat == true then
+              session.source._h2tBaseConsumedBy = session.source._h2tBaseConsumedBy or {}
+              session.source._h2tBaseConsumedBy[seat] = true
+            else
+              session.source._h2tBaseConsumed = true
+            end
+          elseif room and (session.source == room.TalentOffer or session.source == room.TalentSession) then
+            if session.source.perSeat == true then
+              session.source.consumedBy = session.source.consumedBy or {}
+              session.source.consumedBy[seat] = true
+            else
+              session.source.consumed = true
+              session.source.baseAvailable = false
+            end
           end
         end
       else
@@ -1644,17 +1914,27 @@ function Game:HandleTalentInvest(seat, msg, adjRes)
   return recordInteractDispatch(self, seat, col, "talent_invest", res, why)
 end
 
--- D137 W7-B (Astra Major #7): Strictly resolve market items ONLY from live generated
--- run/state stock (`CurrentRun.MarketItems` / `GameState.MarketItems`, per retail
--- MarketLogic.lua:10-42). NEVER falls back to or mutates static `ScreenData`.
+-- D137 W7-B / W8-B (Astra R5 Major #5): Strictly resolve market items ONLY from live
+-- generated run/state stock (`CurrentRun.MarketItems` / `GameState.MarketItems`, per
+-- retail MarketLogic.lua:10-42, 554-557). Enforces symmetric `FlipSides` buy vs sell
+-- direction on EVERY category and EVERY lookup path (including `slotIdx`) and NEVER
+-- falls back to or mutates static `ScreenData`.
 local function findMarketItem(g, run, mode, itemKey, slotIdx)
+  if mode ~= "buy" and mode ~= "sell_one" and mode ~= "sell_all" then
+    return nil
+  end
   local isSell = (mode == "sell_one" or mode == "sell_all")
   local staticCategories = type(g.ScreenData) == "table"
     and type(g.ScreenData.MarketScreen) == "table"
     and type(g.ScreenData.MarketScreen.ItemCategories) == "table"
     and g.ScreenData.MarketScreen.ItemCategories or nil
 
-  local function categoryMatchesMode(catIdx)
+  local function isItemEntry(tbl)
+    if type(tbl) ~= "table" then return false end
+    return tbl.BuyName ~= nil or tbl.SellName ~= nil or type(tbl.Cost) == "table" or tbl.BuyAmount ~= nil
+  end
+
+  local function categoryEligible(catIdx)
     if not staticCategories or type(catIdx) ~= "number" then return true end
     local cat = staticCategories[catIdx]
     if type(cat) ~= "table" then return true end
@@ -1662,10 +1942,28 @@ local function findMarketItem(g, run, mode, itemKey, slotIdx)
       and not g.IsGameStateEligible(cat, cat.GameStateRequirements) then
       return false
     end
-    if not isSell and cat.FlipSides == true then
-      return false
-    end
     return true
+  end
+
+  local function resolveFlipSides(catIdx, containerEntry, item)
+    if type(item) == "table" and type(item.FlipSides) == "boolean" then
+      return item.FlipSides
+    end
+    if type(containerEntry) == "table" and type(containerEntry.FlipSides) == "boolean" then
+      return containerEntry.FlipSides
+    end
+    if staticCategories and type(catIdx) == "number" and type(staticCategories[catIdx]) == "table" then
+      return staticCategories[catIdx].FlipSides == true
+    end
+    return false
+  end
+
+  local function directionMatches(catIdx, containerEntry, item)
+    local flipSides = resolveFlipSides(catIdx, containerEntry, item)
+    if isSell then
+      return flipSides == true
+    end
+    return flipSides ~= true
   end
 
   local function itemEligible(item)
@@ -1678,10 +1976,7 @@ local function findMarketItem(g, run, mode, itemKey, slotIdx)
   end
 
   local function matchesEntry(item)
-    if type(item) ~= "table" then return false end
-    if item.BuyName == nil and item.Name == nil and item.SellName == nil and type(item.Cost) ~= "table" then
-      return false
-    end
+    if not isItemEntry(item) then return false end
     if isSell then
       if type(item.Cost) == "table" and item.Cost[itemKey] ~= nil then return true end
       if item.SellName == itemKey or item.Name == itemKey then return true end
@@ -1699,7 +1994,9 @@ local function findMarketItem(g, run, mode, itemKey, slotIdx)
   end
 
   local soldOutMatch = nil
-  local function consider(candidate)
+  local function consider(candidate, catIdx, containerEntry)
+    if type(candidate) ~= "table" then return nil end
+    if not directionMatches(catIdx, containerEntry, candidate) then return nil end
     if not matchesEntry(candidate) then return nil end
     if not itemEligible(candidate) then return nil end
     if candidate.SoldOut == true then
@@ -1709,22 +2006,42 @@ local function findMarketItem(g, run, mode, itemKey, slotIdx)
     return candidate
   end
 
-  for _, root in ipairs(containers) do
-    if type(slotIdx) == "number" and type(root[slotIdx]) == "table" then
-      local hit = consider(root[slotIdx])
-      if hit then return hit end
+  local function sortedKeys(tbl)
+    local numKeys, otherKeys = {}, {}
+    for k in pairs(tbl) do
+      if type(k) == "number" then
+        numKeys[#numKeys + 1] = k
+      else
+        otherKeys[#otherKeys + 1] = k
+      end
     end
-    for catKey, entry in pairs(root) do
-      if type(entry) == "table" and categoryMatchesMode(catKey) then
-        local direct = consider(entry)
-        if direct then return direct end
-        if type(slotIdx) == "number" and type(entry[slotIdx]) == "table" then
-          local slotHit = consider(entry[slotIdx])
-          if slotHit then return slotHit end
-        end
-        for _, sub in pairs(entry) do
-          local subHit = consider(sub)
-          if subHit then return subHit end
+    table.sort(numKeys)
+    table.sort(otherKeys, function(a, b) return tostring(a) < tostring(b) end)
+    for i = 1, #otherKeys do numKeys[#numKeys + 1] = otherKeys[i] end
+    return numKeys
+  end
+
+  for _, root in ipairs(containers) do
+    for _, catKey in ipairs(sortedKeys(root)) do
+      local entry = root[catKey]
+      if type(entry) == "table" and categoryEligible(catKey) then
+        if isItemEntry(entry) then
+          if slotIdx == nil or catKey == slotIdx then
+            local direct = consider(entry, catKey, nil)
+            if direct then return direct end
+          end
+        else
+          -- Category list: enforce direction & slotIdx inside this category; never bypass via root[slotIdx]!
+          if type(slotIdx) == "number" then
+            local sub = entry[slotIdx]
+            local slotHit = consider(sub, catKey, entry)
+            if slotHit then return slotHit end
+          else
+            for _, subKey in ipairs(sortedKeys(entry)) do
+              local subHit = consider(entry[subKey], catKey, entry)
+              if subHit then return subHit end
+            end
+          end
         end
       end
     end
