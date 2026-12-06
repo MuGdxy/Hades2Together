@@ -420,6 +420,58 @@ local function getActualTopScreen(self, g)
   return nil
 end
 
+local function isScreenEntryLive(sc, excludeScreen)
+  if type(sc) ~= "table" or sc == excludeScreen then
+    return false
+  end
+  if sc.Closing == true
+    or sc._h2tScreenClosedOnce == true
+    or sc._h2tTalentScreenClosed == true
+    or sc._h2tSpellScreenClosed == true then
+    return false
+  end
+  return true
+end
+
+local function findSurvivingScreenByName(self, g, screenName, excludeScreen)
+  if type(screenName) ~= "string" or screenName == "" then return nil end
+  local list = self._screenOrderList
+  if type(list) == "table" then
+    for i = #list, 1, -1 do
+      local entry = list[i]
+      if type(entry) == "table" and entry.name == screenName then
+        if isScreenEntryLive(entry.screen, excludeScreen) then
+          return entry.screen
+        end
+      end
+    end
+  end
+  if type(g) == "table" and type(g.ActiveScreens) == "table" then
+    local active = g.ActiveScreens[screenName]
+    if isScreenEntryLive(active, excludeScreen) then
+      return active
+    end
+  end
+  return nil
+end
+
+local function findSurvivingScreenByNameForSeat(self, screenName, seat, excludeScreen)
+  if type(screenName) ~= "string" or screenName == "" or type(seat) ~= "number" then return nil end
+  local list = self._screenOrderList
+  if type(list) ~= "table" then return nil end
+  for i = #list, 1, -1 do
+    local entry = list[i]
+    if type(entry) == "table" and entry.name == screenName and isScreenEntryLive(entry.screen, excludeScreen) then
+      local scSeat = entry.screen._h2tScreenOwnerSeat or entry.screen._h2tSpellOfferSeat
+        or entry.screen.seat or entry.screen.Seat
+      if scSeat == seat then
+        return entry.screen
+      end
+    end
+  end
+  return nil
+end
+
 -- Check whether the currently executing seat still holds a move/control lock for `flag`
 -- in SeatBlock. Returns false when the current seat has already released it while another
 -- seat still holds it (so a redundant UnfreezePlayerUnit must NOT trigger removeOther).
@@ -455,11 +507,12 @@ local function currentSeatHoldsBlock(self, flag)
   return nil
 end
 
--- Re-establish "TalentScreen"-keyed cursor and timer locks without touching global
+-- Re-establish screen-name-keyed cursor and timer locks without touching global
 -- foreground gamepad navigation or per-seat FreezePlayerUnit locks.
-local function restoreTalentScreenKeyedState(g, candidate)
+local function restoreScreenKeyedState(g, candidate, fallbackName)
   if type(g) ~= "table" or type(candidate) ~= "table" then return end
-  local scName = (type(candidate.Name) == "string" and candidate.Name ~= "" and candidate.Name) or "TalentScreen"
+  local scName = (type(candidate.Name) == "string" and candidate.Name ~= "" and candidate.Name) or fallbackName
+  if type(scName) ~= "string" or scName == "" then return end
   if type(g.EnableGamepadCursor) == "function" then
     g.EnableGamepadCursor(scName)
   end
@@ -467,6 +520,31 @@ local function restoreTalentScreenKeyedState(g, candidate)
     and type(g.AddTimerBlock) == "function"
     and type(g.CurrentRun) == "table" then
     g.AddTimerBlock(g.CurrentRun, scName, { MapState = true })
+  end
+end
+
+local function restoreTalentScreenKeyedState(g, candidate)
+  restoreScreenKeyedState(g, candidate, "TalentScreen")
+end
+
+-- Re-establish generic retail OnScreenOpened foreground UI/navigation state
+-- ONLY when `candidate` is the actual topmost active screen.
+local function restoreSurvivingTopScreenUiState(g, candidate, fallbackName)
+  if type(g) ~= "table" or type(candidate) ~= "table" then return end
+  local scName = (type(candidate.Name) == "string" and candidate.Name ~= "" and candidate.Name) or fallbackName
+  if type(scName) == "string" and scName ~= "" and type(g.ZeroMouseTether) == "function" then
+    g.ZeroMouseTether(scName)
+  end
+  if type(g.HideAllUseButtons) == "function" then
+    g.HideAllUseButtons()
+  end
+  if type(g.SetConfigOption) == "function" then
+    g.SetConfigOption({ Name = "ScreenEdgeIndicatorOpacity", Value = 0.0 })
+    g.SetConfigOption({ Name = "UseOcclusion", Value = false })
+    g.SetConfigOption({ Name = "LuaGCStepSize", Value = 50.0 })
+  end
+  if type(g.SetGamepadNavigation) == "function" then
+    g.SetGamepadNavigation(candidate)
   end
 end
 
@@ -589,15 +667,71 @@ local function applyTalentHeroProtections(g, hero, screenName)
   end
 end
 
+local function resolveTalentScreenOwnerSeatAndHero(self, g, screen)
+  if type(screen) ~= "table" then return nil, nil end
+  local run = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or nil
+  local seat = screen._h2tTalentStackSeat or screen._h2tTalentSessionSeat
+    or screen.seat or screen.Seat
+  local hero = screen._h2tTalentHero
+  if type(seat) ~= "number" and type(hero) == "table" and type(self.SeatOfHero) == "function" then
+    seat = self:SeatOfHero(hero)
+  end
+  if type(seat) ~= "number" then
+    seat = currentSeatForScreenHook(self, g)
+  end
+  if type(hero) ~= "table" then
+    if type(seat) == "number" and type(self.SeatHero) == "function" then
+      hero = self:SeatHero(seat)
+    end
+    if type(hero) ~= "table" and run and type(run.Hero) == "table" then
+      local runSeat = type(self.SeatOfHero) == "function" and self:SeatOfHero(run.Hero) or nil
+      if seat == nil or runSeat == nil or runSeat == seat then
+        hero = run.Hero
+      end
+    end
+  end
+  return seat, hero
+end
+
+local function hasOtherLiveTalentScreenForSeat(self, g, screen, seat, hero)
+  if seat == nil and hero == nil then
+    seat, hero = resolveTalentScreenOwnerSeatAndHero(self, g, screen)
+  end
+  local liveScreen, targetHero, targetSeat = findLiveTalentScreenForHero(self, g, hero, seat, screen)
+  if liveScreen ~= nil then
+    return true, liveScreen, targetSeat or seat, targetHero or hero
+  end
+  return false, nil, nil, nil
+end
+
+-- Re-apply FreezePlayerUnit ONLY inside the surviving screen's OWN seat context when
+-- the SAME seat still owns another live TalentScreen (e.g. ReadOnly inspection + paid drop).
+-- Never freezes a different seat.
+local function restoreSameSeatTalentFreezeIfLive(self, g, closingScreen)
+  if type(g) ~= "table" or type(g.FreezePlayerUnit) ~= "function" or type(closingScreen) ~= "table" then
+    return false
+  end
+  local ownerSeat, ownerHero = resolveTalentScreenOwnerSeatAndHero(self, g, closingScreen)
+  local hasOther, liveScreen, targetSeat = hasOtherLiveTalentScreenForSeat(self, g, closingScreen, ownerSeat, ownerHero)
+  if not hasOther or type(liveScreen) ~= "table" then
+    return false
+  end
+  local scName = (type(liveScreen.Name) == "string" and liveScreen.Name ~= "" and liveScreen.Name) or "TalentScreen"
+  local freezeSeat = type(targetSeat) == "number" and targetSeat or ownerSeat
+  if type(freezeSeat) == "number" then
+    runInSeat(self, freezeSeat, function()
+      g.FreezePlayerUnit(scName, liveScreen.FreezePlayerArgs)
+    end)
+  else
+    g.FreezePlayerUnit(scName, liveScreen.FreezePlayerArgs)
+  end
+  return true
+end
+
 local function restoreHeroTalentProtectionsIfLive(self, g, closingScreen)
   if type(g) ~= "table" or type(closingScreen) ~= "table" then return false end
   local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
-  local hero = closingScreen._h2tTalentHero or (run and type(run.Hero) == "table" and run.Hero) or nil
-  local seat = closingScreen._h2tTalentStackSeat or closingScreen._h2tTalentSessionSeat
-    or closingScreen.seat or closingScreen.Seat
-  if type(seat) ~= "number" and hero ~= nil and type(self.SeatOfHero) == "function" then
-    seat = self:SeatOfHero(hero)
-  end
+  local seat, hero = resolveTalentScreenOwnerSeatAndHero(self, g, closingScreen)
   local liveScreen, targetHero, targetSeat = findLiveTalentScreenForHero(self, g, hero, seat, closingScreen)
   local flagName = nil
   if liveScreen ~= nil then
@@ -771,8 +905,12 @@ local function releaseSpellScreenState(self, g, screen)
   if type(g.RemoveInputBlock) == "function" then
     g.RemoveInputBlock({ Name = "AcceptAndCloseSpellScreen" })
   end
-  if type(g.ShowCombatUI) == "function" and not hasOtherScreen then
-    g.ShowCombatUI(screenName)
+  if findSurvivingScreenByName(self, g, screenName, screen) == nil then
+    if type(g.ShowCombatUI) == "function" then
+      g.ShowCombatUI(screenName)
+    elseif type(g.UnblockCombatUI) == "function" then
+      g.UnblockCombatUI(screenName)
+    end
   end
   if type(g.notifyExistingWaiters) == "function" then
     if type(g.UIData) == "table" and g.UIData.SpellMenuId ~= nil then
@@ -885,11 +1023,19 @@ local function releaseTalentScreenState(self, g, screen)
     end
   end
 
-  if type(g.UnfreezePlayerUnit) == "function" and currentSeatHoldsBlock(self, screenName) ~= false then
+  local ownerSeat, ownerHero = resolveTalentScreenOwnerSeatAndHero(self, g, screen)
+  if type(g.UnfreezePlayerUnit) == "function"
+    and currentSeatHoldsBlock(self, screenName) ~= false
+    and not hasOtherLiveTalentScreenForSeat(self, g, screen, ownerSeat, ownerHero) then
     g.UnfreezePlayerUnit(screenName)
   end
-  if type(g.ShowCombatUI) == "function" and pickRemainingOpenTalentScreen(self, g, screen) == nil then
-    g.ShowCombatUI(screenName)
+  if pickRemainingOpenTalentScreen(self, g, screen) == nil
+    and findSurvivingScreenByName(self, g, screenName, screen) == nil then
+    if type(g.ShowCombatUI) == "function" then
+      g.ShowCombatUI(screenName)
+    elseif type(g.UnblockCombatUI) == "function" then
+      g.UnblockCombatUI(screenName)
+    end
   end
   if type(g.notifyExistingWaiters) == "function" then
     if type(g.UIData) == "table" and g.UIData.TalentMenuId ~= nil then
@@ -1096,6 +1242,7 @@ local function closeConsumedTalentScreen(self, g, screen, forceDetach)
     releaseTalentScreenState(self, g, screen)
     restoreForegroundTalentScreen(self, g, screen, prevActive, not ranCloseFinished and wasTopScreen)
     restoreHeroTalentProtectionsIfLive(self, g, screen)
+    restoreSameSeatTalentFreezeIfLive(self, g, screen)
   else
     recordScreenClosed(self, g, screen)
     releaseTalentScreenState(self, g, screen)
@@ -1104,6 +1251,7 @@ local function closeConsumedTalentScreen(self, g, screen, forceDetach)
     end
     restoreForegroundTalentScreen(self, g, screen, prevActive, false)
     restoreHeroTalentProtectionsIfLive(self, g, screen)
+    restoreSameSeatTalentFreezeIfLive(self, g, screen)
   end
 end
 
@@ -1244,6 +1392,11 @@ function Game:SeatUseOnScreenOpened(nextFn, screen, args, ...)
   syncScreenOrderFromGame(self, g)
   local r1, r2, r3 = nextFn(screen, args, ...)
   if type(screen) == "table" then
+    screen._h2tSkipBlockTimer = type(args) == "table" and args.SkipBlockTimer == true or false
+    local openSeat = currentSeatForScreenHook(self, g)
+    if type(openSeat) == "number" and screen._h2tScreenOwnerSeat == nil then
+      screen._h2tScreenOwnerSeat = openSeat
+    end
     recordScreenOpened(self, g, screen)
     if screen.Name == "SpellScreen" then
       if type(self._inFlightSpellScreen) == "table" then
@@ -1257,7 +1410,6 @@ function Game:SeatUseOnScreenOpened(nextFn, screen, args, ...)
         end
       end
     elseif screen.Name == "TalentScreen" then
-      screen._h2tSkipBlockTimer = type(args) == "table" and args.SkipBlockTimer == true or false
       if screen.ReadOnly == true then
         pushTalentScreen(self, g, screen, currentSeatForScreenHook(self, g), true)
       else
@@ -1588,10 +1740,16 @@ function Game:SeatUseOnScreenCloseStarted(nextFn, screen, ...)
     if screen.ReadOnly ~= true then
       self:CloseTalentOffer(nil, screen)
     end
-    local remaining = pickRemainingOpenTalentScreen(self, g, screen)
-    if remaining ~= nil and type(g) == "table" and type(g.EnableGamepadCursor) == "function" then
-      local scName = (type(remaining.Name) == "string" and remaining.Name ~= "" and remaining.Name) or "TalentScreen"
-      g.EnableGamepadCursor(scName)
+  end
+  if type(screen) == "table" and type(g) == "table" and type(g.EnableGamepadCursor) == "function" then
+    local scName = type(screen.Name) == "string" and screen.Name ~= "" and screen.Name or nil
+    if scName ~= nil then
+      local surviving = isTalent and pickRemainingOpenTalentScreen(self, g, screen)
+        or findSurvivingScreenByName(self, g, scName, screen)
+      if surviving ~= nil then
+        local keepName = (type(surviving.Name) == "string" and surviving.Name ~= "" and surviving.Name) or scName
+        g.EnableGamepadCursor(keepName)
+      end
     end
   end
   return r1, r2, r3
@@ -1616,19 +1774,47 @@ function Game:SeatUseOnScreenCloseFinished(nextFn, screen, ...)
     and g.ActiveScreens.TalentScreen or nil
   local r1, r2, r3 = nextFn(screen, ...)
   if type(screen) == "table" then
+    screen._h2tScreenClosedOnce = true
     recordScreenClosed(self, g, screen)
   end
   if isSpell then
     self:CloseSpellOffer(nil, screen)
-  elseif isTalent then
+  end
+  if isTalent then
     unregisterOpenTalentScreen(self, screen)
     if screen.ReadOnly ~= true then
       self:CloseTalentOffer(nil, screen)
     end
     restoreForegroundTalentScreen(self, g, screen, prevActive, wasTopScreen)
     restoreHeroTalentProtectionsIfLive(self, g, screen)
+    restoreSameSeatTalentFreezeIfLive(self, g, screen)
   elseif type(g) == "table" then
+    local scName = type(screen) == "table" and type(screen.Name) == "string" and screen.Name ~= "" and screen.Name or nil
+    local survivingSameName = scName ~= nil and findSurvivingScreenByName(self, g, scName, screen) or nil
     local actualTop = getActualTopScreen(self, g)
+    if survivingSameName ~= nil and type(g.ActiveScreens) == "table" then
+      g.ActiveScreens[scName] = survivingSameName
+      if not isScreenInOrderList(self, survivingSameName) then
+        ensureScreenOrderContains(g.ActiveScreenOrder, scName)
+        ensureScreenOrderContains(g.ScreenOrder, scName)
+      end
+      restoreScreenKeyedState(g, survivingSameName, scName)
+      local retailTop = type(g.GetTopScreen) == "function" and g.GetTopScreen() or nil
+      local isSurvivingTop = (actualTop == nil or actualTop == survivingSameName)
+        and (retailTop == nil or retailTop == survivingSameName)
+      if isSurvivingTop then
+        restoreSurvivingTopScreenUiState(g, survivingSameName, scName)
+      end
+      if type(g.FreezePlayerUnit) == "function" and type(screen) == "table" then
+        local closingSeat = screen._h2tScreenOwnerSeat or screen._h2tSpellOfferSeat or screen.seat or screen.Seat
+        local sameSeatSurviving = findSurvivingScreenByNameForSeat(self, scName, closingSeat, screen)
+        if sameSeatSurviving ~= nil then
+          runInSeat(self, closingSeat, function()
+            g.FreezePlayerUnit(scName, sameSeatSurviving.FreezePlayerArgs)
+          end)
+        end
+      end
+    end
     local load = currentLoad(self, g)
     local curRoomInst = load and load.id or nil
     local curRoom = (load and load.room)
@@ -1638,6 +1824,9 @@ function Game:SeatUseOnScreenCloseFinished(nextFn, screen, ...)
       and isAnyTalentScreenLive(actualTop, curRoomInst, curRoom) then
       restoreTalentScreenKeyedState(g, actualTop)
       restoreForegroundTalentScreenUiState(g, actualTop)
+    elseif wasTopScreen and type(actualTop) == "table" and actualTop ~= survivingSameName
+      and type(g.SetGamepadNavigation) == "function" then
+      g.SetGamepadNavigation(actualTop)
     end
   end
   retryPendingExitUnlock(self, g)
