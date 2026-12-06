@@ -141,6 +141,22 @@ local function isTalentScreenLive(screen, curRoomInst, curRoom)
   return isAnyTalentScreenLive(screen, curRoomInst, curRoom) and screen.ReadOnly ~= true
 end
 
+local function getScreenOrderRank(self, screen)
+  local list = self._screenOrderList
+  if type(list) ~= "table" or type(screen) ~= "table" then return 0 end
+  for i = #list, 1, -1 do
+    if list[i].screen == screen then
+      return i
+    end
+  end
+  return 0
+end
+
+local function isScreenRankedHigher(self, a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return false end
+  return getScreenOrderRank(self, a) > getScreenOrderRank(self, b)
+end
+
 local function isTalentScreenInStack(self, screen)
   if type(self.talentScreenStack) ~= "table" or type(screen) ~= "table" then return false end
   for i = #self.talentScreenStack, 1, -1 do
@@ -187,7 +203,18 @@ local function pushTalentScreen(self, g, screen, hintSeat, moveToTop)
     end
   end
   if foundIdx == nil then
-    self.talentScreenStack[#self.talentScreenStack + 1] = screen
+    if moveToTop ~= false then
+      self.talentScreenStack[#self.talentScreenStack + 1] = screen
+    else
+      local rank = getScreenOrderRank(self, screen)
+      local insertIdx = #self.talentScreenStack + 1
+      if rank > 0 then
+        while insertIdx > 1 and getScreenOrderRank(self, self.talentScreenStack[insertIdx - 1]) > rank do
+          insertIdx = insertIdx - 1
+        end
+      end
+      table.insert(self.talentScreenStack, insertIdx, screen)
+    end
   end
 end
 
@@ -200,12 +227,41 @@ local function removeTalentScreenFromStack(self, screen)
   end
 end
 
+local function pickHighestTalentScreenForSeat(self, seat, excludeScreen)
+  if type(seat) ~= "number" or type(self.talentScreenStack) ~= "table" then return nil end
+  local bestScreen, bestRank = nil, -1
+  for i = 1, #self.talentScreenStack do
+    local sc = self.talentScreenStack[i]
+    if sc ~= excludeScreen and isTalentScreenLive(sc) then
+      local scSeat = sc._h2tTalentSessionSeat or sc._h2tTalentStackSeat or sc.seat or sc.Seat
+      if scSeat == seat then
+        local rank = getScreenOrderRank(self, sc)
+        if bestScreen == nil or rank >= bestRank then
+          bestScreen = sc
+          bestRank = rank
+        end
+      end
+    end
+  end
+  return bestScreen
+end
+
 local function registerOpenTalentScreen(self, g, seat, screen)
   if type(seat) ~= "number" or type(screen) ~= "table" or screen.perSeat == true then return end
   if not isTalentScreenLive(screen) then return end
   screen._h2tTalentSessionSeat = seat
   pushTalentScreen(self, g, screen, seat, false)
   self.openTalentScreens = self.openTalentScreens or {}
+  local cur = self.openTalentScreens[seat]
+  local load = type(g) == "table" and currentLoad(self, g) or nil
+  local curRoomInst = load and load.id or nil
+  local curRoom = (load and load.room)
+    or (type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom)
+    or nil
+  if cur ~= nil and cur ~= screen and isTalentScreenLive(cur, curRoomInst, curRoom)
+    and isScreenRankedHigher(self, cur, screen) then
+    return
+  end
   self.openTalentScreens[seat] = screen
 end
 
@@ -213,16 +269,26 @@ local function unregisterOpenTalentScreen(self, screen, hintSeat)
   if type(screen) ~= "table" then return end
   removeTalentScreenFromStack(self, screen)
   if type(self.openTalentScreens) ~= "table" then return end
+  local clearedSeats = {}
   if type(hintSeat) == "number" and self.openTalentScreens[hintSeat] == screen then
     self.openTalentScreens[hintSeat] = nil
+    clearedSeats[hintSeat] = true
   end
   local stampedSeat = screen._h2tTalentSessionSeat or screen.seat or screen.Seat
   if type(stampedSeat) == "number" and self.openTalentScreens[stampedSeat] == screen then
     self.openTalentScreens[stampedSeat] = nil
+    clearedSeats[stampedSeat] = true
   end
   for s, sc in pairs(self.openTalentScreens) do
     if sc == screen then
       self.openTalentScreens[s] = nil
+      clearedSeats[s] = true
+    end
+  end
+  for s in pairs(clearedSeats) do
+    local surviving = pickHighestTalentScreenForSeat(self, s, screen)
+    if surviving ~= nil then
+      self.openTalentScreens[s] = surviving
     end
   end
 end
@@ -236,30 +302,43 @@ local function pickRemainingOpenTalentScreen(self, g, excludeScreen)
   if type(self.talentScreenStack) == "table" then
     for i = #self.talentScreenStack, 1, -1 do
       local sc = self.talentScreenStack[i]
-      if sc == excludeScreen then
-        -- Skip the screen currently closing.
-      elseif not isAnyTalentScreenLive(sc, curRoomInst, curRoom) then
+      if sc ~= excludeScreen and not isAnyTalentScreenLive(sc, curRoomInst, curRoom) then
         table.remove(self.talentScreenStack, i)
         if type(self.openTalentScreens) == "table" then
           for s, osc in pairs(self.openTalentScreens) do
             if osc == sc then self.openTalentScreens[s] = nil end
           end
         end
-      else
-        return sc, (sc._h2tTalentStackSeat or sc._h2tTalentSessionSeat or sc.seat or sc.Seat)
       end
+    end
+    local bestStackScreen, bestStackSeat, bestStackRank = nil, nil, -1
+    for i = 1, #self.talentScreenStack do
+      local sc = self.talentScreenStack[i]
+      if sc ~= excludeScreen then
+        local rank = getScreenOrderRank(self, sc)
+        if bestStackScreen == nil or rank >= bestStackRank then
+          bestStackScreen = sc
+          bestStackSeat = sc._h2tTalentStackSeat or sc._h2tTalentSessionSeat or sc.seat or sc.Seat
+          bestStackRank = rank
+        end
+      end
+    end
+    if bestStackScreen ~= nil then
+      return bestStackScreen, bestStackSeat
     end
   end
   if type(self.openTalentScreens) ~= "table" then return nil, nil end
-  local bestSeat, bestScreen = nil, nil
+  local bestSeat, bestScreen, bestRank = nil, nil, -1
   for s, sc in pairs(self.openTalentScreens) do
     if sc == excludeScreen then
       -- Skip the screen currently closing.
     elseif not isTalentScreenLive(sc, curRoomInst, curRoom) then
       self.openTalentScreens[s] = nil
     else
-      if bestSeat == nil or (type(s) == "number" and type(bestSeat) == "number" and s < bestSeat) then
-        bestSeat, bestScreen = s, sc
+      local rank = getScreenOrderRank(self, sc)
+      if bestScreen == nil or rank > bestRank
+        or (rank == bestRank and type(s) == "number" and type(bestSeat) == "number" and s < bestSeat) then
+        bestSeat, bestScreen, bestRank = s, sc, rank
       end
     end
   end
@@ -429,7 +508,7 @@ local function isScreenEntryLive(sc, excludeScreen)
     or sc._h2tTalentScreenClosed == true
     or sc._h2tTalentSessionConsumed == true
     or sc._h2tSpellScreenClosed == true
-    or sc._h2tSpellOfferConsumed == true then
+    or (sc._h2tSpellOfferConsumed == true and sc._h2tSpellLocalAcceptInFlight ~= true) then
     return false
   end
   return true
@@ -444,9 +523,13 @@ end
 local function isSpellScreenClosed(screen)
   return type(screen) ~= "table"
     or screen.Closing == true
-    or screen._h2tSpellOfferConsumed == true
+    or (screen._h2tSpellOfferConsumed == true and screen._h2tSpellLocalAcceptInFlight ~= true)
     or screen._h2tScreenClosedOnce == true
     or screen._h2tSpellScreenClosed == true
+end
+
+local function isSpellOfferSourceUnavailable(screen)
+  return isSpellScreenClosed(screen) or screen._h2tSpellOfferConsumed == true
 end
 
 local function findSurvivingScreenByName(self, g, screenName, excludeScreen)
@@ -938,7 +1021,33 @@ local function restoreHeroTalentProtectionsIfLive(self, g, closingScreen)
   return true
 end
 
+local function hasInFlightLocalSpellAccept(self, excludeScreen)
+  if type(self._inFlightLocalSpellAccepts) ~= "table" then return false end
+  for sc, active in pairs(self._inFlightLocalSpellAccepts) do
+    if active == true and sc ~= excludeScreen and sc._h2tSpellScreenClosed ~= true then
+      return true
+    end
+  end
+  return false
+end
+
+local function hasInFlightLocalTalentClose(self, excludeScreen)
+  if type(self._inFlightLocalTalentCloses) ~= "table" then return false end
+  for sc, active in pairs(self._inFlightLocalTalentCloses) do
+    if active == true and sc ~= excludeScreen and sc._h2tTalentScreenClosed ~= true then
+      return true
+    end
+  end
+  return false
+end
+
 local function hasAnyOpenTalentOrSpellScreen(self, g, excludeScreen)
+  if hasInFlightLocalSpellAccept(self, excludeScreen) then
+    return true
+  end
+  if hasInFlightLocalTalentClose(self, excludeScreen) then
+    return true
+  end
   if pickRemainingOpenTalentScreen(self, g, excludeScreen) ~= nil then
     return true
   end
@@ -1096,7 +1205,7 @@ local function releaseSpellScreenState(self, g, screen)
       g.UnfreezePlayerUnit(screenName)
     end
   end
-  if type(g.RemoveInputBlock) == "function" then
+  if type(g.RemoveInputBlock) == "function" and not hasInFlightLocalSpellAccept(self, screen) then
     g.RemoveInputBlock({ Name = "AcceptAndCloseSpellScreen" })
   end
   if findSurvivingScreenByName(self, g, screenName, screen) == nil then
@@ -1545,6 +1654,17 @@ local function bindInFlightTalentScreen(self, g, screen)
     inFlightSess.sourceIsScreen = true
     inFlightSess.awaitingScreen = false
     registerOpenTalentScreen(self, g, ownerSeat, screen)
+    if type(ownerSeat) == "number" and type(self.seatTalentSessions) == "table" then
+      local curSess = self.seatTalentSessions[ownerSeat]
+      if curSess == nil or curSess.closed == true then
+        self.seatTalentSessions[ownerSeat] = inFlightSess
+      elseif curSess ~= inFlightSess then
+        local curSrc = curSess.sourceIsScreen == true and type(curSess.source) == "table" and curSess.source or nil
+        if curSrc == nil or not isTalentScreenLive(curSrc) or isScreenRankedHigher(self, screen, curSrc) then
+          self.seatTalentSessions[ownerSeat] = inFlightSess
+        end
+      end
+    end
     return ownerSeat
   end
   if screen.perSeat ~= true then
@@ -1586,7 +1706,8 @@ function Game:SeatUseOpenSpellScreen(nextFn, spellItem, args, user, ...)
       end
     end
   end
-  if type(openedScreen) == "table" and openedScreen._h2tSpellOfferConsumed == true then
+  if type(openedScreen) == "table" and openedScreen._h2tSpellOfferConsumed == true
+    and openedScreen._h2tSpellLocalAcceptInFlight ~= true then
     openedScreen.KeepOpen = false
     recordScreenClosed(self, g, openedScreen)
     releaseSpellScreenState(self, g, openedScreen)
@@ -1654,7 +1775,9 @@ end
 function Game:SeatUseHandleScreenInput(nextFn, screen, ...)
   local g = type(rom) == "table" and rom.game or nil
   if type(screen) == "table" then
-    if screen.Name == "SpellScreen" and (screen._h2tSpellOfferConsumed == true or screen.Closing == true) then
+    if screen.Name == "SpellScreen"
+      and ((screen._h2tSpellOfferConsumed == true and screen._h2tSpellLocalAcceptInFlight ~= true)
+        or screen.Closing == true) then
       screen.KeepOpen = false
       recordScreenClosed(self, g, screen)
       releaseSpellScreenState(self, g, screen)
@@ -1739,17 +1862,27 @@ end
 
 function Game:SeatUseAcceptAndCloseSpellScreen(nextFn, screen, button, ...)
   local g = type(rom) == "table" and rom.game or nil
-  if type(screen) == "table" and screen._h2tSpellOfferConsumed == true then
-    closeConsumedSpellScreen(self, g, screen, true)
-    self:CloseSpellOffer(nil, screen)
-    return
-  end
   if type(screen) == "table" then
+    if screen._h2tSpellLocalAcceptInFlight == true then
+      return
+    end
+    if screen._h2tSpellOfferConsumed == true then
+      closeConsumedSpellScreen(self, g, screen, true)
+      self:CloseSpellOffer(nil, screen)
+      return
+    end
+    screen._h2tSpellLocalAcceptInFlight = true
     screen._h2tSpellOfferConsumed = true
+    self._inFlightLocalSpellAccepts = self._inFlightLocalSpellAccepts or {}
+    self._inFlightLocalSpellAccepts[screen] = true
     self:CloseSpellOffer(nil, screen)
   end
-  local r1, r2, r3 = nextFn(screen, button, ...)
+  local okCall, r1, r2, r3 = pcall(nextFn, screen, button, ...)
   if type(screen) == "table" then
+    screen._h2tSpellLocalAcceptInFlight = nil
+    if type(self._inFlightLocalSpellAccepts) == "table" then
+      self._inFlightLocalSpellAccepts[screen] = nil
+    end
     screen._h2tSpellOfferConsumed = true
     screen._h2tSpellScreenReleased = true
     screen.Closing = true
@@ -1757,6 +1890,10 @@ function Game:SeatUseAcceptAndCloseSpellScreen(nextFn, screen, button, ...)
     self:CloseSpellOffer(nil, screen)
     restoreSameSeatSpellProtectionsIfLive(self, g, screen)
     restoreSameSeatSpellFreezeIfLive(self, g, screen)
+  end
+  retryPendingExitUnlock(self, g)
+  if not okCall then
+    error(r1, 0)
   end
   return r1, r2, r3
 end
@@ -1983,13 +2120,19 @@ function Game:SeatUseTryCloseTalentTree(nextFn, screen, button, ...)
   end
   if type(screen) == "table" then
     screen._h2tTryCloseActive = true
+    self._inFlightLocalTalentCloses = self._inFlightLocalTalentCloses or {}
+    self._inFlightLocalTalentCloses[screen] = true
   end
   local okCall, r1, r2, r3 = pcall(nextFn, screen, button, ...)
   if type(screen) == "table" then
     screen._h2tTryCloseActive = nil
+    if type(self._inFlightLocalTalentCloses) == "table" then
+      self._inFlightLocalTalentCloses[screen] = nil
+    end
   end
   if not okCall then
     restoreHeroTalentProtectionsIfLive(self, g, screen)
+    retryPendingExitUnlock(self, g)
     error(r1, 0)
   end
   if type(screen) == "table" then
@@ -2014,6 +2157,7 @@ function Game:SeatUseTryCloseTalentTree(nextFn, screen, button, ...)
       restoreHeroTalentProtectionsIfLive(self, g, screen)
     end
   end
+  retryPendingExitUnlock(self, g)
   return r1, r2, r3
 end
 
@@ -2170,21 +2314,48 @@ end
 
 -- ---- Selene Spell Offers ---------------------------------------------------
 
-local function promoteRemainingSeatSpellOffer(self, seat, excludeOfferOrScreen)
+local function isOfferValidForSeat(self, offer, seat, curRoomInst, curRoom, activeSpellScreen)
+  if type(offer) ~= "table" or offer.consumed == true then return false end
+  if offer.seat ~= nil and offer.seat ~= seat then return false end
+  if offer.roomInst ~= nil and curRoomInst ~= nil and offer.roomInst ~= curRoomInst then return false end
+  if offer.room ~= nil and curRoom ~= nil and offer.room ~= curRoom then return false end
+  if offer.sourceIsScreen == true then
+    local screenLive = (activeSpellScreen == offer.source) or isScreenInOrderList(self, offer.source)
+    if not screenLive then return false end
+  end
+  if type(offer.source) == "table" and isSpellOfferSourceUnavailable(offer.source) then
+    return false
+  end
+  return type(offer.options) == "table" and #offer.options > 0
+end
+
+local function pickHighestRankedSeatSpellOffer(self, g, seat, excludeOfferOrScreen, curRoomInst, curRoom, activeSpellScreen)
   if type(seat) ~= "number" or type(self.seatSpellOfferStack) ~= "table" then
     return nil
   end
   local stack = self.seatSpellOfferStack[seat]
   if type(stack) ~= "table" then return nil end
+  local validateRoom = (curRoomInst ~= nil or curRoom ~= nil)
+  if activeSpellScreen == nil and type(g) == "table" then
+    activeSpellScreen = (type(g.ActiveScreens) == "table" and type(g.ActiveScreens.SpellScreen) == "table" and g.ActiveScreens.SpellScreen)
+      or (type(g.ScreenAnchors) == "table" and type(g.ScreenAnchors.SpellScreen) == "table" and g.ScreenAnchors.SpellScreen)
+      or nil
+  end
   for i = #stack, 1, -1 do
     local entry = stack[i]
+    local isExcluded = (entry == excludeOfferOrScreen)
+      or (excludeOfferOrScreen ~= nil and type(entry) == "table" and entry.source == excludeOfferOrScreen)
     local dead = type(entry) ~= "table"
-      or entry == excludeOfferOrScreen
-      or (excludeOfferOrScreen ~= nil and entry.source == excludeOfferOrScreen)
+      or isExcluded
       or entry.consumed == true
-      or (type(entry.source) == "table" and isSpellScreenClosed(entry.source))
+      or (type(entry.source) == "table" and isSpellOfferSourceUnavailable(entry.source))
+    if not dead and validateRoom then
+      if not isOfferValidForSeat(self, entry, seat, curRoomInst, curRoom, activeSpellScreen) then
+        dead = true
+      end
+    end
     if dead then
-      if type(entry) == "table" and (entry == excludeOfferOrScreen or (excludeOfferOrScreen ~= nil and entry.source == excludeOfferOrScreen)) then
+      if type(entry) == "table" and (isExcluded or validateRoom) then
         entry.consumed = true
       end
       table.remove(stack, i)
@@ -2194,14 +2365,53 @@ local function promoteRemainingSeatSpellOffer(self, seat, excludeOfferOrScreen)
     self.seatSpellOfferStack[seat] = nil
     return nil
   end
-  local top = stack[#stack]
-  self.seatSpellOffers = self.seatSpellOffers or {}
-  if self.seatSpellOffers[seat] == nil or self.seatSpellOffers[seat] == excludeOfferOrScreen
-    or (excludeOfferOrScreen ~= nil and type(self.seatSpellOffers[seat]) == "table" and self.seatSpellOffers[seat].source == excludeOfferOrScreen)
-    or (type(self.seatSpellOffers[seat]) == "table" and self.seatSpellOffers[seat].consumed == true) then
-    self.seatSpellOffers[seat] = top
+  local bestOffer, bestOrderRank, bestActiveRank = nil, -1, -1
+  for i = 1, #stack do
+    local entry = stack[i]
+    local orderRank = (type(entry.source) == "table") and getScreenOrderRank(self, entry.source) or 0
+    local activeRank = (activeSpellScreen ~= nil and entry.source == activeSpellScreen) and 1 or 0
+    if bestOffer == nil
+      or orderRank > bestOrderRank
+      or (orderRank == bestOrderRank and activeRank >= bestActiveRank) then
+      bestOffer = entry
+      bestOrderRank = orderRank
+      bestActiveRank = activeRank
+    end
   end
-  return self.seatSpellOffers[seat]
+  return bestOffer
+end
+
+local function promoteRemainingSeatSpellOffer(self, seat, excludeOfferOrScreen, g)
+  if type(seat) ~= "number" then
+    return nil
+  end
+  if g == nil and type(rom) == "table" then
+    g = rom.game
+  end
+  if type(g) == "table" then
+    syncScreenOrderFromGame(self, g)
+  end
+  local bestScreenOffer = pickHighestRankedSeatSpellOffer(self, g, seat, excludeOfferOrScreen)
+  self.seatSpellOffers = self.seatSpellOffers or {}
+  if bestScreenOffer ~= nil then
+    self.seatSpellOffers[seat] = bestScreenOffer
+    return bestScreenOffer
+  end
+  local cur = self.seatSpellOffers[seat]
+  if cur == nil then
+    return nil
+  end
+  local curDead = type(cur) ~= "table"
+    or cur == excludeOfferOrScreen
+    or (excludeOfferOrScreen ~= nil and cur.source == excludeOfferOrScreen)
+    or cur.consumed == true
+    or (type(cur.source) == "table" and isSpellOfferSourceUnavailable(cur.source))
+  if curDead then
+    if type(cur) == "table" then cur.consumed = true end
+    self.seatSpellOffers[seat] = nil
+    return nil
+  end
+  return cur
 end
 
 -- Register an authoritative, ordered, single-use spell offer for `seat`
@@ -2236,8 +2446,10 @@ function Game:OpenSpellOffer(seat, options, meta)
   if type(offer.source) == "table" and offer.source.perSeat ~= true then
     offer.source._h2tSpellOfferSeat = seat
   end
-  self.seatSpellOffers[seat] = offer
   if offer.sourceIsScreen == true and type(offer.source) == "table" then
+    if type(g) == "table" then
+      syncScreenOrderFromGame(self, g)
+    end
     self.seatSpellOfferStack = self.seatSpellOfferStack or {}
     local stack = self.seatSpellOfferStack[seat]
     if type(stack) ~= "table" then
@@ -2247,11 +2459,17 @@ function Game:OpenSpellOffer(seat, options, meta)
     for i = #stack, 1, -1 do
       local entry = stack[i]
       if type(entry) ~= "table" or entry.consumed == true or entry.source == offer.source
-        or (type(entry.source) == "table" and isSpellScreenClosed(entry.source)) then
+        or (type(entry.source) == "table" and isSpellOfferSourceUnavailable(entry.source)) then
         table.remove(stack, i)
       end
     end
     stack[#stack + 1] = offer
+    promoteRemainingSeatSpellOffer(self, seat, nil, g)
+  else
+    local bestScreenOffer = promoteRemainingSeatSpellOffer(self, seat, nil, g)
+    if bestScreenOffer == nil or bestScreenOffer.sourceIsScreen ~= true then
+      self.seatSpellOffers[seat] = offer
+    end
   end
   return offer
 end
@@ -2289,21 +2507,6 @@ function Game:CloseSpellOffer(seat, sourceScreen)
   for s in pairs(seen) do
     closeSeatEntry(s)
   end
-end
-
-local function isOfferValidForSeat(self, offer, seat, curRoomInst, curRoom, activeSpellScreen)
-  if type(offer) ~= "table" or offer.consumed == true then return false end
-  if offer.seat ~= nil and offer.seat ~= seat then return false end
-  if offer.roomInst ~= nil and curRoomInst ~= nil and offer.roomInst ~= curRoomInst then return false end
-  if offer.room ~= nil and curRoom ~= nil and offer.room ~= curRoom then return false end
-  if offer.sourceIsScreen == true then
-    local screenLive = (activeSpellScreen == offer.source) or isScreenInOrderList(self, offer.source)
-    if not screenLive then return false end
-  end
-  if type(offer.source) == "table" and isSpellScreenClosed(offer.source) then
-    return false
-  end
-  return type(offer.options) == "table" and #offer.options > 0
 end
 
 local function resolveSpellScreenOwner(self, activeSpellScreen, seat, localScreenOwnerSeat)
@@ -2344,32 +2547,47 @@ function Game:HandleSpellChoose(seat, msg)
       return nil, "no_seat_hero"
     end
 
+    syncScreenOrderFromGame(self, g)
     local activeSpellScreen = (type(g.ActiveScreens) == "table" and type(g.ActiveScreens.SpellScreen) == "table" and g.ActiveScreens.SpellScreen)
       or (type(g.ScreenAnchors) == "table" and type(g.ScreenAnchors.SpellScreen) == "table" and g.ScreenAnchors.SpellScreen)
       or nil
 
-    local offer = type(self.seatSpellOffers) == "table" and self.seatSpellOffers[seat] or nil
-    while offer ~= nil and not isOfferValidForSeat(self, offer, seat, curRoomInst, room, activeSpellScreen) do
-      if type(offer) == "table" then offer.consumed = true end
-      if self.seatSpellOffers[seat] == offer then
-        self.seatSpellOffers[seat] = nil
+    local offer = pickHighestRankedSeatSpellOffer(self, g, seat, nil, curRoomInst, room, activeSpellScreen)
+    if offer ~= nil then
+      self.seatSpellOffers = self.seatSpellOffers or {}
+      self.seatSpellOffers[seat] = offer
+    else
+      local fallbackOffer = type(self.seatSpellOffers) == "table" and self.seatSpellOffers[seat] or nil
+      if fallbackOffer ~= nil then
+        if isOfferValidForSeat(self, fallbackOffer, seat, curRoomInst, room, activeSpellScreen) then
+          offer = fallbackOffer
+        else
+          if type(fallbackOffer) == "table" then fallbackOffer.consumed = true end
+          self.seatSpellOffers[seat] = nil
+        end
       end
-      offer = promoteRemainingSeatSpellOffer(self, seat, offer)
     end
 
-    if not offer and activeSpellScreen then
-      local screenSeat = resolveSpellScreenOwner(self, activeSpellScreen, seat, localScreenOwnerSeat)
-      local screenConsumed = (activeSpellScreen._h2tSpellOfferConsumed == true)
-        or (type(activeSpellScreen._h2tSpellOfferConsumedBy) == "table" and activeSpellScreen._h2tSpellOfferConsumedBy[seat] == true)
-      if not screenConsumed and (screenSeat == nil or screenSeat == seat) then
-        local screenOpts = extractSpellOptionsFromScreen(activeSpellScreen)
-        if screenOpts and #screenOpts > 0 then
-          offer = self:OpenSpellOffer(seat, screenOpts, {
-            roomInst = curRoomInst,
-            room = room,
-            source = activeSpellScreen,
-            sourceIsScreen = true,
-          })
+    if activeSpellScreen then
+      local shouldExtractActive = (offer == nil)
+        or (offer.sourceIsScreen ~= true)
+        or (offer.source ~= activeSpellScreen and isScreenRankedHigher(self, activeSpellScreen, offer.source))
+      if shouldExtractActive then
+        local screenSeat = resolveSpellScreenOwner(self, activeSpellScreen, seat, localScreenOwnerSeat)
+        local screenConsumed = (activeSpellScreen._h2tSpellOfferConsumed == true)
+          or (type(activeSpellScreen._h2tSpellOfferConsumedBy) == "table" and activeSpellScreen._h2tSpellOfferConsumedBy[seat] == true)
+        if not screenConsumed and (screenSeat == nil or screenSeat == seat) then
+          local screenOpts = extractSpellOptionsFromScreen(activeSpellScreen)
+          if screenOpts and #screenOpts > 0 then
+            self:OpenSpellOffer(seat, screenOpts, {
+              roomInst = curRoomInst,
+              room = room,
+              source = activeSpellScreen,
+              sourceIsScreen = true,
+            })
+            offer = pickHighestRankedSeatSpellOffer(self, g, seat, nil, curRoomInst, room, activeSpellScreen)
+              or (type(self.seatSpellOffers) == "table" and self.seatSpellOffers[seat] or nil)
+          end
         end
       end
     end
