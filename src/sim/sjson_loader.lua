@@ -55,6 +55,8 @@ SjsonLoader.BUILTIN_FIXTURES = {
       Name = "WeaponBlink",
       Type = "BLINK",
       Control = "Rush",
+      Projectile = "ProjectileBlink",
+      Projectiles = { "ProjectileBlink" },
       BlinkDuration = 0.20,
       WeaponRange = 320,
       BlinkMaxRange = 450,
@@ -83,20 +85,287 @@ SjsonLoader.BUILTIN_FIXTURES = {
         },
       },
     },
+    ["WeaponCastBlink"] = {
+      Name = "WeaponCastBlink",
+      Projectile = "ProjectileCastBlink",
+      Projectiles = { "ProjectileCastBlink" },
+    },
+    -- Staff family (retail PlayerWeapons.sjson:742-1375)
+    ["WeaponStaffSwing"] = {
+      Name = "WeaponStaffSwing",
+      Projectile = "ProjectileStaffSwing1",
+      Projectiles = {
+        "ProjectileStaffSwing1", "ProjectileStaffSwing2", "ProjectileStaffSwing3",
+        "ProjectileStaffSwing5", "ProjectileSwing5", "ProjectileStaffDash",
+        "ProjectileStaffDashHuge", "ProjectileStaffSingle", "ProjectileStaffWall",
+        "ProjectileStaffSwing",
+      },
+      Cooldown = 0.18,
+    },
+    ["WeaponStaffSwing2"] = {
+      Name = "WeaponStaffSwing2",
+      Projectile = "ProjectileStaffSwing2",
+      Projectiles = { "ProjectileStaffSwing2" },
+    },
+    ["WeaponStaffSwing3"] = {
+      Name = "WeaponStaffSwing3",
+      Projectile = "ProjectileStaffSwing3",
+      Projectiles = { "ProjectileStaffSwing3" },
+    },
+    ["WeaponStaffSwing5"] = {
+      Name = "WeaponStaffSwing5",
+      Projectile = "ProjectileSwing5",
+      Projectiles = { "ProjectileSwing5", "ProjectileStaffSwing5" },
+    },
+    ["WeaponStaffDash"] = {
+      Name = "WeaponStaffDash",
+      Projectile = "ProjectileStaffDash",
+      Projectiles = { "ProjectileStaffDash", "ProjectileStaffDashHuge" },
+    },
+    ["WeaponStaffBolt"] = {
+      Name = "WeaponStaffBolt",
+      Projectile = "ProjectileStaffBolt",
+      Projectiles = { "ProjectileStaffBolt", "ProjectileStaffBoltCharged" },
+    },
+    ["WeaponStaffBoltCharged"] = {
+      Name = "WeaponStaffBoltCharged",
+      Projectile = "ProjectileStaffBoltCharged",
+      Projectiles = { "ProjectileStaffBoltCharged" },
+    },
+    ["WeaponStaffBall"] = {
+      Name = "WeaponStaffBall",
+      Projectile = "ProjectileStaffBall",
+      Projectiles = {
+        "ProjectileStaffBall", "ProjectileStaffBallCharged",
+        "ProjectileStaffBolt", "ProjectileStaffBoltCharged",
+      },
+      Cooldown = 0.25,
+    },
+    -- Dagger family (retail PlayerWeapons.sjson:1866-2353)
     ["WeaponDagger"] = {
       Name = "WeaponDagger",
       Projectile = "ProjectileDagger",
+      Projectiles = {
+        "ProjectileDagger", "ProjectileDaggerSliceLeft", "ProjectileDaggerSliceRight",
+        "ProjectileDaggerSliceDouble", "ProjectileDaggerDash", "ProjectileDaggerBackstab",
+        "ProjectileDaggerBlink",
+      },
       Cooldown = 0.14,
+    },
+    ["WeaponDagger2"] = {
+      Name = "WeaponDagger2",
+      Projectile = "ProjectileDaggerSliceRight",
+      Projectiles = { "ProjectileDaggerSliceRight", "ProjectileDagger" },
+    },
+    ["WeaponDaggerMultiStab"] = {
+      Name = "WeaponDaggerMultiStab",
+      Projectile = "ProjectileDagger",
+      Projectiles = { "ProjectileDagger" },
+    },
+    ["WeaponDaggerDouble"] = {
+      Name = "WeaponDaggerDouble",
+      Projectile = "ProjectileDaggerSliceDouble",
+      Projectiles = { "ProjectileDaggerSliceDouble" },
+    },
+    ["WeaponDaggerDash"] = {
+      Name = "WeaponDaggerDash",
+      Projectile = "ProjectileDaggerDash",
+      Projectiles = { "ProjectileDaggerDash" },
+    },
+    ["WeaponDagger5"] = {
+      Name = "WeaponDagger5",
+      Projectile = "ProjectileDaggerBackstab",
+      Projectiles = { "ProjectileDaggerBackstab" },
+    },
+    ["WeaponDaggerBlink"] = {
+      Name = "WeaponDaggerBlink",
+      Projectile = "ProjectileDaggerBlink",
+      Projectiles = { "ProjectileDaggerBlink" },
     },
     ["WeaponDaggerThrow"] = {
       Name = "WeaponDaggerThrow",
       Projectile = "ProjectileDaggerThrow",
+      Projectiles = { "ProjectileDaggerThrow" },
       Cooldown = 0.25,
     },
+    -- Axe family (retail PlayerWeapons.sjson:2404-3355)
+    ["WeaponAxe"] = {
+      Name = "WeaponAxe",
+      Projectile = "ProjectileAxe3",
+      Projectiles = {
+        "ProjectileAxe3", "ProjectileAxe", "ProjectileAxe2", "ProjectileAxeOverhead",
+        "ProjectileAxeDash", "ProjectileAxeNergalFast",
+      },
+      Cooldown = 0.30,
+    },
+    ["WeaponAxe2"] = {
+      Name = "WeaponAxe2",
+      Projectile = "ProjectileAxe2",
+      Projectiles = { "ProjectileAxe2" },
+    },
+    ["WeaponAxe3"] = {
+      Name = "WeaponAxe3",
+      Projectile = "ProjectileAxeOverhead",
+      Projectiles = { "ProjectileAxeOverhead", "ProjectileAxe3" },
+    },
+    ["WeaponAxe4"] = {
+      Name = "WeaponAxe4",
+      Projectile = "ProjectileAxeNergalFast",
+      Projectiles = { "ProjectileAxeNergalFast" },
+    },
+    ["WeaponAxe5"] = {
+      Name = "WeaponAxe5",
+      Projectile = "ProjectileAxeNergalFast",
+      Projectiles = { "ProjectileAxeNergalFast" },
+    },
+    ["WeaponAxeDash"] = {
+      Name = "WeaponAxeDash",
+      Projectile = "ProjectileAxeDash",
+      Projectiles = { "ProjectileAxeDash" },
+    },
+    ["WeaponAxeSpin"] = {
+      Name = "WeaponAxeSpin",
+      Projectile = "ProjectileAxeSpin",
+      Projectiles = { "ProjectileAxeSpin" },
+    },
+    ["WeaponAxeBlock2"] = {
+      Name = "WeaponAxeBlock2",
+      Projectile = "ProjectileAxeSpecial",
+      Projectiles = { "ProjectileAxeSpecial", "ProjectileAxeBlock2" },
+    },
+    ["WeaponAxeSpecial"] = {
+      Name = "WeaponAxeSpecial",
+      Projectile = "ProjectileAxeSpecial",
+      Projectiles = { "ProjectileAxeSpecial", "ProjectileAxeBlock2" },
+    },
+    ["WeaponAxeSpecialSwing"] = {
+      Name = "WeaponAxeSpecialSwing",
+      Projectile = "ProjectileAxeBlock2",
+      Projectiles = { "ProjectileAxeBlock2", "ProjectileAxeSpecial" },
+    },
+    -- Torch family (retail PlayerWeapons.sjson:3365-3495)
+    ["WeaponTorch"] = {
+      Name = "WeaponTorch",
+      Projectile = "ProjectileTorchBall",
+      Projectiles = {
+        "ProjectileTorchBall", "ProjectileTorchGhost", "ProjectileTorchGhostLarge",
+        "ProjectileTorchWave", "ProjectileTorchRepeatStrike", "ProjectileTorchSpiral",
+      },
+      Cooldown = 0.20,
+    },
+    ["WeaponTorchSpecial"] = {
+      Name = "WeaponTorchSpecial",
+      Projectile = "ProjectileTorchOrbit",
+      Projectiles = {
+        "ProjectileTorchOrbit", "ProjectileTorchOrbitEx", "ProjectileTorchSpiral",
+      },
+      Cooldown = 0.25,
+    },
+    -- Lob / Skull family (retail PlayerWeapons.sjson:3501-3738)
     ["WeaponLob"] = {
       Name = "WeaponLob",
       Projectile = "ProjectileLob",
+      Projectiles = {
+        "ProjectileLob", "ProjectileLobCharged", "ProjectileLobOverheat",
+        "ProjectileLobPulse", "ProjectileLobChargedPulse",
+      },
       ClipSize = 4,
+    },
+    ["WeaponLobSpecial"] = {
+      Name = "WeaponLobSpecial",
+      Projectile = "ProjectileThrowBlink",
+      Projectiles = {
+        "ProjectileThrowBlink", "ProjectileThrowCharged", "ProjectileThrowChargedSmall",
+        "ProjectileLobSpecial",
+      },
+    },
+    ["WeaponLobGun"] = {
+      Name = "WeaponLobGun",
+      Projectile = "ProjectileThrowChargedSmall",
+      Projectiles = { "ProjectileThrowChargedSmall" },
+    },
+    ["WeaponLobPulse"] = {
+      Name = "WeaponLobPulse",
+      Projectile = "ProjectileLobPulse",
+      Projectiles = { "ProjectileLobPulse" },
+    },
+    ["WeaponLobChargedPulse"] = {
+      Name = "WeaponLobChargedPulse",
+      Projectile = "ProjectileLobChargedPulse",
+      Projectiles = { "ProjectileLobChargedPulse" },
+    },
+    -- Suit / Black Coat family (retail PlayerWeapons.sjson:1384-1855)
+    ["WeaponSuit"] = {
+      Name = "WeaponSuit",
+      Projectile = "ProjectileSuit",
+      Projectiles = {
+        "ProjectileSuit", "ProjectileSuit2", "ProjectileSuit3", "ProjectileSuitDouble",
+        "ProjectileSuitDash", "ProjectileSuitCharged", "ProjectileSuitCharged_Stage2",
+        "ProjectileSuitSplit", "ProjectileSuitSplit2", "ProjectileSuitSplit3",
+        "ProjectileSuitChargedSplit",
+      },
+      Cooldown = 0.18,
+    },
+    ["WeaponSuit2"] = {
+      Name = "WeaponSuit2",
+      Projectile = "ProjectileSuit2",
+      Projectiles = { "ProjectileSuit2", "ProjectileSuitSplit2" },
+    },
+    ["WeaponSuit3"] = {
+      Name = "WeaponSuit3",
+      Projectile = "ProjectileSuit3",
+      Projectiles = { "ProjectileSuit3", "ProjectileSuitSplit3" },
+    },
+    ["WeaponSuitDouble"] = {
+      Name = "WeaponSuitDouble",
+      Projectile = "ProjectileSuitDouble",
+      Projectiles = { "ProjectileSuitDouble" },
+    },
+    ["WeaponSuitDash"] = {
+      Name = "WeaponSuitDash",
+      Projectile = "ProjectileSuitDash",
+      Projectiles = { "ProjectileSuitDash" },
+    },
+    ["WeaponSuitCharged"] = {
+      Name = "WeaponSuitCharged",
+      Projectile = "ProjectileSuitCharged",
+      Projectiles = { "ProjectileSuitCharged", "ProjectileSuitCharged_Stage2", "ProjectileSuitChargedSplit" },
+    },
+    ["WeaponSuitRanged"] = {
+      Name = "WeaponSuitRanged",
+      Projectile = "ProjectileSuitRangedUnguided",
+      Projectiles = {
+        "ProjectileSuitRangedUnguided", "ProjectileSuitRangedGuided",
+        "ProjectileSuitRangedCharged", "ProjectileSuitRangedChargedUnguided",
+        "ProjectileSuitRanged",
+      },
+      Cooldown = 0.25,
+    },
+    -- Cast family (retail PlayerWeapons.sjson:347-587)
+    ["WeaponCast"] = {
+      Name = "WeaponCast",
+      Projectile = "ProjectileCast",
+      Projectiles = { "ProjectileCast" },
+    },
+    ["WeaponCastLob"] = {
+      Name = "WeaponCastLob",
+      Projectile = "ProjectileCastLob",
+      Projectiles = { "ProjectileCastLob" },
+    },
+    ["WeaponCastProjectile"] = {
+      Name = "WeaponCastProjectile",
+      Projectile = "ProjectileCastFireball",
+      Projectiles = { "ProjectileCastFireball" },
+    },
+    ["WeaponCastProjectileHades"] = {
+      Name = "WeaponCastProjectileHades",
+      Projectile = "ProjectileCastHades",
+      Projectiles = { "ProjectileCastHades" },
+    },
+    ["WeaponAnywhereCast"] = {
+      Name = "WeaponAnywhereCast",
+      Projectile = "ZeusCastAnywhereBlast",
+      Projectiles = { "ZeusCastAnywhereBlast" },
     },
   },
   projectiles = {
@@ -107,11 +376,113 @@ SjsonLoader.BUILTIN_FIXTURES = {
       Damage = 0,
       Speed = 0,
     },
+    ["ProjectileCastBlink"] = {
+      Name = "ProjectileCastBlink",
+      Type = "STRAIGHT",
+      Range = 250,
+      Damage = 0,
+      Speed = 0,
+    },
+    ["ProjectileCast"] = {
+      Name = "ProjectileCast",
+      Damage = 0,
+      Speed = 0,
+      Range = 0,
+    },
+    ["ProjectileStaffSwing1"] = {
+      Name = "ProjectileStaffSwing1",
+      Damage = 20,
+      Speed = 4000,
+      Range = 430,
+    },
+    ["ProjectileStaffSwing2"] = {
+      Name = "ProjectileStaffSwing2",
+      Damage = 25,
+      Speed = 4000,
+      Range = 430,
+      StartDelay = 0.04,
+    },
+    ["ProjectileStaffSwing3"] = {
+      Name = "ProjectileStaffSwing3",
+      Damage = 60,
+      Speed = 0,
+      Range = 100,
+      StartDelay = 0.04,
+    },
+    ["ProjectileStaffSwing5"] = {
+      Name = "ProjectileStaffSwing5",
+      Damage = 100,
+      Speed = 4000,
+      Range = 330,
+      StartDelay = 0.11,
+    },
+    ["ProjectileSwing5"] = {
+      Name = "ProjectileSwing5",
+      Damage = 160,
+      Speed = 4000,
+      Range = 1080,
+    },
+    ["ProjectileStaffDash"] = {
+      Name = "ProjectileStaffDash",
+      Damage = 30,
+      Speed = 4800,
+      Range = 640,
+    },
+    ["ProjectileStaffBolt"] = {
+      Name = "ProjectileStaffBolt",
+      Damage = 20,
+      Speed = 0,
+      Range = 880,
+    },
+    ["ProjectileStaffBall"] = {
+      Name = "ProjectileStaffBall",
+      Damage = 40,
+      Speed = 5000,
+      Range = 880,
+      StartDelay = 0.08,
+    },
+    ["ProjectileStaffBallCharged"] = {
+      Name = "ProjectileStaffBallCharged",
+      Damage = 80,
+      Speed = 780,
+      Range = 880,
+      StartDelay = 0.05,
+    },
     ["ProjectileDagger"] = {
       Name = "ProjectileDagger",
       Damage = 15,
       Speed = 0,
       Range = 220,
+    },
+    ["ProjectileDaggerSliceLeft"] = {
+      Name = "ProjectileDaggerSliceLeft",
+      Damage = 15,
+      Speed = 0,
+      Range = 220,
+    },
+    ["ProjectileDaggerSliceRight"] = {
+      Name = "ProjectileDaggerSliceRight",
+      Damage = 15,
+      Speed = 0,
+      Range = 220,
+    },
+    ["ProjectileDaggerSliceDouble"] = {
+      Name = "ProjectileDaggerSliceDouble",
+      Damage = 25,
+      Speed = 0,
+      Range = 220,
+    },
+    ["ProjectileDaggerDash"] = {
+      Name = "ProjectileDaggerDash",
+      Damage = 20,
+      Speed = 0,
+      Range = 240,
+    },
+    ["ProjectileDaggerBackstab"] = {
+      Name = "ProjectileDaggerBackstab",
+      Damage = 50,
+      Speed = 0,
+      Range = 260,
     },
     ["ProjectileDaggerThrow"] = {
       Name = "ProjectileDaggerThrow",
@@ -120,11 +491,104 @@ SjsonLoader.BUILTIN_FIXTURES = {
       Range = 830,
       StartDelay = 0.04,
     },
+    ["ProjectileAxe3"] = {
+      Name = "ProjectileAxe3",
+      Damage = 40,
+      Speed = 0,
+      Range = 360,
+    },
+    ["ProjectileAxe2"] = {
+      Name = "ProjectileAxe2",
+      Damage = 70,
+      Speed = 0,
+      Range = 360,
+    },
+    ["ProjectileAxeOverhead"] = {
+      Name = "ProjectileAxeOverhead",
+      Damage = 150,
+      Speed = 0,
+      Range = 400,
+    },
+    ["ProjectileAxeDash"] = {
+      Name = "ProjectileAxeDash",
+      Damage = 35,
+      Speed = 0,
+      Range = 340,
+    },
+    ["ProjectileAxeSpin"] = {
+      Name = "ProjectileAxeSpin",
+      Damage = 25,
+      Speed = 0,
+      Range = 340,
+    },
+    ["ProjectileAxeSpecial"] = {
+      Name = "ProjectileAxeSpecial",
+      Damage = 30,
+      Speed = 0,
+      Range = 320,
+    },
+    ["ProjectileAxeBlock2"] = {
+      Name = "ProjectileAxeBlock2",
+      Damage = 45,
+      Speed = 1600,
+      Range = 800,
+    },
+    ["ProjectileTorchBall"] = {
+      Name = "ProjectileTorchBall",
+      Damage = 20,
+      Speed = 1000,
+      Range = 950,
+    },
+    ["ProjectileTorchOrbit"] = {
+      Name = "ProjectileTorchOrbit",
+      Damage = 25,
+      Speed = 1200,
+      Range = 600,
+    },
     ["ProjectileLob"] = {
       Name = "ProjectileLob",
       Damage = 50,
       Speed = 1400,
       Range = 750,
+    },
+    ["ProjectileThrowBlink"] = {
+      Name = "ProjectileThrowBlink",
+      Damage = 30,
+      Speed = 1800,
+      Range = 500,
+    },
+    ["ProjectileSuit"] = {
+      Name = "ProjectileSuit",
+      Damage = 40,
+      Speed = 0,
+      Range = 280,
+      StartDelay = 0.03,
+    },
+    ["ProjectileSuit2"] = {
+      Name = "ProjectileSuit2",
+      Damage = 40,
+      Speed = 0,
+      Range = 280,
+      StartDelay = 0.05,
+    },
+    ["ProjectileSuit3"] = {
+      Name = "ProjectileSuit3",
+      Damage = 80,
+      Speed = 0,
+      Range = 320,
+      StartDelay = 0.04,
+    },
+    ["ProjectileSuitDash"] = {
+      Name = "ProjectileSuitDash",
+      Damage = 15,
+      Speed = 0,
+      Range = 260,
+    },
+    ["ProjectileSuitRangedUnguided"] = {
+      Name = "ProjectileSuitRangedUnguided",
+      Damage = 20,
+      Speed = 800,
+      Range = 900,
     },
   },
   animations = {
@@ -699,6 +1163,38 @@ end
 
 function SjsonLoader:getWeapon(name)
   return resolveInheritance(self.weapons, name)
+end
+
+-- Returns an ordered list of all direct projectile names belonging to `weaponName`
+-- (primary Projectile, SecondaryProjectile, Projectiles list/set, and chained ComboWeapon).
+function SjsonLoader:getWeaponProjectiles(weaponName)
+  local list, seen = {}, {}
+  local visitedWeapons = {}
+  local function addProj(p)
+    if type(p) == "string" and p ~= "" and p ~= "null" and not seen[p] then
+      seen[p] = true
+      list[#list + 1] = p
+    end
+  end
+  local function visit(wName)
+    if type(wName) ~= "string" or wName == "" or visitedWeapons[wName] then return end
+    visitedWeapons[wName] = true
+    local w = self:getWeapon(wName)
+    if type(w) ~= "table" then return end
+    addProj(w.Projectile)
+    addProj(w.SecondaryProjectile)
+    if type(w.Projectiles) == "table" then
+      for i = 1, #w.Projectiles do addProj(w.Projectiles[i]) end
+      for k, v in pairs(w.Projectiles) do
+        if type(k) == "string" and v then addProj(k) end
+      end
+    end
+    if type(w.ComboWeapon) == "string" then
+      visit(w.ComboWeapon)
+    end
+  end
+  visit(weaponName)
+  return list
 end
 
 function SjsonLoader:getProjectile(name)

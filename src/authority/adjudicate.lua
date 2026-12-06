@@ -245,6 +245,7 @@ function Adjudicate.new(opts)
     calculateBaseDamage = opts.calculateBaseDamage or Adjudicate.calculateBaseDamage,
     getEffectiveBaseDamage = opts.getEffectiveBaseDamage,
     getEnemyAttackDamage = opts.getEnemyAttackDamage,
+    resolveWeaponProjectiles = opts.resolveWeaponProjectiles,
     effectiveDamageResolver = opts.effectiveDamageResolver,
     sustainedWeapons = deepCopy(opts.sustainedWeapons or Adjudicate.SUSTAINED_AUTHORITY_WEAPONS),
     sustainedProjectiles = deepCopy(opts.sustainedProjectiles or Adjudicate.SUSTAINED_AUTHORITY_PROJECTILES),
@@ -425,34 +426,67 @@ local function isEffectOrDotDamage(triggerArgs)
   return false
 end
 
-local function matchesActiveFireInstance(inst, weaponName, projName)
-  local projMatch = projName ~= nil and (
-    projName == inst.sourceProjectile
-    or projName == inst.weaponName
-    or (type(inst.sourceProjectile) == "string" and inst.sourceProjectile ~= ""
-      and projName:sub(1, #inst.sourceProjectile) == inst.sourceProjectile)
-  )
-  if projMatch then return true end
-  if weaponName ~= nil and (weaponName == inst.weaponName or weaponName == inst.sourceProjectile) then
-    -- If triggerArgs names a distinct projectile (e.g. a boon proc projectile),
-    -- preserve native 1x proc damage even if SourceWeapon was carried over.
-    if projName ~= nil and type(inst.sourceProjectile) == "string" and inst.sourceProjectile ~= "" then
-      return false
+-- D137 W7-A (Opus Blocker P-1, Major P-2, Astra Blocker #3):
+-- Single shared direct-weapon vs boon-proc partition predicate invoked symmetrically by
+-- `shouldSuppressNativeEnemyDamage` (native Down.damage gate) and `handleHit` (client E_HIT gate)
+-- so `Suppress_Native == Accept_E_HIT` holds identically across all weapon families.
+function Adjudicate:belongsToFireInstance(inst, weaponName, projName)
+  if type(inst) ~= "table" then return false end
+  local hasProj = type(projName) == "string" and projName ~= ""
+  if hasProj then
+    if type(inst.projectiles) == "table" and inst.projectiles[projName] == true then
+      return true
     end
-    return true
+    if projName == inst.sourceProjectile or projName == inst.weaponName then
+      return true
+    end
+    if type(inst.sourceProjectile) == "string" and inst.sourceProjectile ~= ""
+      and inst.sourceProjectile ~= inst.weaponName
+      and projName:sub(1, #inst.sourceProjectile) == inst.sourceProjectile then
+      return true
+    end
+    if type(inst.weaponName) == "string" and inst.weaponName:sub(1, 6) == "Weapon" then
+      local stem = inst.weaponName:sub(7)
+      if #stem >= 3 then
+        local derivedPrefix = "Projectile" .. stem
+        if projName:sub(1, #derivedPrefix) == derivedPrefix then
+          return true
+        end
+      end
+    end
+    -- Distinct non-matching projectile (e.g. ZeusOnHitStrike, ArtemisCastVolley):
+    -- always classified as an independent proc (native 1x, rejected from E_HIT).
+    return false
+  end
+  if type(weaponName) == "string" and weaponName ~= "" then
+    return weaponName == inst.weaponName or weaponName == inst.sourceProjectile
   end
   return false
 end
 
--- §3.3 symmetric iron rule (Opus Blocker N-2 / W6-A Opus Major M-2):
+function Adjudicate:recordFireProjectile(fireKey, projName)
+  if type(fireKey) ~= "string" or type(projName) ~= "string" or projName == "" or projName == "null" then
+    return false
+  end
+  local inst = self.activeFireInstances and self.activeFireInstances[fireKey]
+  if type(inst) ~= "table" then return false end
+  inst.projectiles = inst.projectiles or {}
+  inst.projectiles[projName] = true
+  if inst.sourceProjectile == nil or inst.sourceProjectile == "" or inst.sourceProjectile == inst.weaponName then
+    inst.sourceProjectile = projName
+  end
+  return true
+end
+
+-- §3.3 symmetric iron rule (Opus Blocker N-2 / W6-A M-2 / W7-A P-1 & P-2):
 -- Suppress authority-native Damage on non-hero enemy victims ONLY when:
 --   1. The attacker is a remote PlayerUnit;
 --   2. The hit is NOT a status / DoT / Effect tick;
 --   3. The weapon / projectile is NOT an authority-owned sustained field / parabolic projectile;
---   4. The weapon / projectile matches an active adjudicated direct-fire instance
---      in `self.activeFireInstances` for that remote seat (which client E_HIT re-applies 1x).
+--   4. `belongsToFireInstance(inst, weaponName, projName) == true` for an active non-sustained
+--      direct-fire instance in `self.activeFireInstances` for that remote seat.
 -- All boon procs (Zeus bolt, Artemis volley, revenge), DoT ticks, and sustained fields
--- remain natively applied 1x on the authority!
+-- remain natively applied 1x on the authority (and are rejected by handleHit with proc_native)!
 function Adjudicate:shouldSuppressNativeEnemyDamage(attackerSeat, weaponName, projName, triggerArgs)
   local st = self.seats[attackerSeat]
   if not st then return false end
@@ -472,7 +506,7 @@ function Adjudicate:shouldSuppressNativeEnemyDamage(attackerSeat, weaponName, pr
       and inst.roomInst == self.roomInst
       and not inst.isAuthoritySustained
       and (inst.expireTick == nil or now <= inst.expireTick)
-      and matchesActiveFireInstance(inst, weaponName, projName) then
+      and self:belongsToFireInstance(inst, weaponName, projName) then
       return true
     end
   end
@@ -573,6 +607,7 @@ function Adjudicate:recordEnemySnapshot(simTick, enemies)
           tpEpoch = floor(tonumber(e.tpEpoch or e.tp) or 0),
           phase = floor(tonumber(e.phase or e.currentPhase) or 1),
           radius = tonumber(e.radius) or 55.0,
+          currentWeapon = e.currentWeapon or e.CurrentWeapon or e.activeWeapon or e.ActiveWeapon or e.weaponName or e.WeaponName,
         }
       end
     end
@@ -737,42 +772,45 @@ function Adjudicate:getEnemyActionSeq(sourceKey)
   return self.enemyActionSeqs[sourceKey] or 0
 end
 
--- D137 W6-A (Opus Blocker M-1): Resolve authoritative enemy attack base damage
--- from live adapter (`getEnemyAttackDamage`) or SJSON static projectile/weapon data.
--- Returns nil if no authoritative source defines a positive damage value (caller falls back to 10).
-function Adjudicate:resolveEnemyAttackDamage(sourceKey, weaponName, projKey)
+-- D137 W6-A / W7-A (Opus Blocker M-1, Minor P-3, Astra Blocker #2):
+-- Resolve authoritative enemy attack base damage from live adapter (`getEnemyAttackDamage`)
+-- or SJSON static projectile/weapon data. Explicitly preserves numeric `0` (e.g. zero-damage
+-- vacuum/knockback projectiles); returns `nil` only when no authoritative source defines damage.
+function Adjudicate:resolveEnemyAttackDamage(sourceKey, weaponName, projKey, authWeaponHint)
   if type(self.getEnemyAttackDamage) == "function" then
-    local dmg = self.getEnemyAttackDamage(sourceKey, weaponName, projKey, self.sjson)
-    if type(dmg) == "number" and dmg > 0 then
+    local dmg = self.getEnemyAttackDamage(sourceKey, weaponName, projKey, self.sjson, authWeaponHint)
+    if type(dmg) == "number" and dmg == dmg and dmg >= 0 then
       return dmg
     end
   end
   if self.sjson then
-    if type(weaponName) == "string" and weaponName ~= "" then
+    local primaryName = (projKey == nil and type(authWeaponHint) == "string" and authWeaponHint ~= "")
+      and authWeaponHint or weaponName
+    if type(primaryName) == "string" and primaryName ~= "" then
       if type(self.sjson.getWeapon) == "function" then
-        local wdef = self.sjson:getWeapon(weaponName)
+        local wdef = self.sjson:getWeapon(primaryName)
         if type(wdef) == "table" then
           if type(wdef.Projectile) == "string" and type(self.sjson.getProjectile) == "function" then
             local pdef = self.sjson:getProjectile(wdef.Projectile)
-            if type(pdef) == "table" and type(pdef.Damage) == "number" and pdef.Damage > 0 then
+            if type(pdef) == "table" and type(pdef.Damage) == "number" and pdef.Damage >= 0 then
               return pdef.Damage
             end
           end
-          if type(wdef.Damage) == "number" and wdef.Damage > 0 then
+          if type(wdef.Damage) == "number" and wdef.Damage >= 0 then
             return wdef.Damage
           end
         end
       end
       if type(self.sjson.getProjectile) == "function" then
-        local pdef = self.sjson:getProjectile(weaponName)
-        if type(pdef) == "table" and type(pdef.Damage) == "number" and pdef.Damage > 0 then
+        local pdef = self.sjson:getProjectile(primaryName)
+        if type(pdef) == "table" and type(pdef.Damage) == "number" and pdef.Damage >= 0 then
           return pdef.Damage
         end
       end
     end
     if type(projKey) == "string" and projKey ~= "" and type(self.sjson.getProjectile) == "function" then
       local pdef = self.sjson:getProjectile(projKey)
-      if type(pdef) == "table" and type(pdef.Damage) == "number" and pdef.Damage > 0 then
+      if type(pdef) == "table" and type(pdef.Damage) == "number" and pdef.Damage >= 0 then
         return pdef.Damage
       end
     end
@@ -792,8 +830,13 @@ function Adjudicate:registerProjectileOrTrap(spec)
   local wireKey = spec.wireKey or (type(spec.projKey) == "string" and spec.projKey or nil)
   local weaponName = spec.weaponName or "EnemyProjectile"
   local dmg = tonumber(spec.damage)
-  if not dmg or dmg <= 0 then
-    dmg = self:resolveEnemyAttackDamage(sourceKey, weaponName, wireKey or normKey) or 10
+  if dmg == nil or dmg ~= dmg or dmg < 0 then
+    local resolved = self:resolveEnemyAttackDamage(sourceKey, weaponName, wireKey or normKey)
+    if type(resolved) == "number" and resolved == resolved and resolved >= 0 then
+      dmg = resolved
+    else
+      dmg = 10
+    end
   end
   local tomb = {
     projKey = normKey,
@@ -1355,6 +1398,40 @@ function Adjudicate:handleAtkFire(msg, nowTick, opts)
   end
 
   local effDmg, resolvedProj = self:computeEffectiveBaseDamage(st.seat, msg.weaponName, opts and opts.sourceProjectile)
+  local projSet = {}
+  local function addKnownProj(p)
+    if type(p) == "string" and p ~= "" and p ~= "null" then
+      projSet[p] = true
+    end
+  end
+  if type(self.resolveWeaponProjectiles) == "function" then
+    local resolvedList = self.resolveWeaponProjectiles(msg.weaponName, self.sjson)
+    if type(resolvedList) == "table" then
+      for i = 1, #resolvedList do addKnownProj(resolvedList[i]) end
+      for k, v in pairs(resolvedList) do
+        if type(k) == "string" and v then addKnownProj(k) end
+      end
+      if (resolvedProj == nil or resolvedProj == msg.weaponName) and type(resolvedList[1]) == "string" and resolvedList[1] ~= "" then
+        resolvedProj = resolvedList[1]
+      end
+    end
+  end
+  if self.sjson and type(self.sjson.getWeaponProjectiles) == "function" then
+    local sjsonList = self.sjson:getWeaponProjectiles(msg.weaponName)
+    if type(sjsonList) == "table" then
+      for i = 1, #sjsonList do addKnownProj(sjsonList[i]) end
+    end
+  end
+  if type(opts) == "table" then
+    addKnownProj(opts.sourceProjectile)
+    if type(opts.projectiles) == "table" then
+      for i = 1, #opts.projectiles do addKnownProj(opts.projectiles[i]) end
+      for k, v in pairs(opts.projectiles) do
+        if type(k) == "string" and v then addKnownProj(k) end
+      end
+    end
+  end
+  addKnownProj(resolvedProj)
   local life = self:computeFireLifecycle(st.seat, msg.weaponName, resolvedProj, now, opts)
   local isAuthSustained = (self.sustainedWeapons[msg.weaponName] == true)
     or (self.sustainedProjectiles[resolvedProj] == true)
@@ -1369,6 +1446,7 @@ function Adjudicate:handleAtkFire(msg, nowTick, opts)
     fireTick = now,
     weaponName = msg.weaponName,
     sourceProjectile = resolvedProj,
+    projectiles = projSet,
     effectiveBaseDamage = effDmg,
     chargeStage = msg.chargeStage or 0,
     chargeValue = tonumber(msg.chargeValue) or 0,
@@ -1429,9 +1507,25 @@ function Adjudicate:handleHit(msg, nowTick, opts)
   end
 
   -- 3. Forbid client E_HIT for authority-owned sustained fields / parabolic projectiles (§3.3 row 2)
-  if fireInst.isAuthoritySustained then
+  if fireInst.isAuthoritySustained
+    or (msg.sourceProjectile ~= nil and self.sustainedProjectiles and self.sustainedProjectiles[msg.sourceProjectile] == true) then
     self.stats.hitsRejected = self.stats.hitsRejected + 1
     return { accepted = false, damage = 0, reason = "authority_owned_projectile", fireKey = fkey }
+  end
+
+  -- 3b. D137 W7-A (Opus P-1/P-2, Astra #3): Symmetric partition check with `shouldSuppressNativeEnemyDamage`.
+  -- Reject any E_HIT whose projectile/weapon does not belong to this direct-fire instance
+  -- (e.g. ZeusOnHitStrike, ArtemisCastVolley), since authority already settled that proc 1x natively!
+  if type(msg.sourceProjectile) == "string" and msg.sourceProjectile ~= "" then
+    if not self:belongsToFireInstance(fireInst, msg.weaponName or fireInst.weaponName, msg.sourceProjectile) then
+      self.stats.hitsRejected = self.stats.hitsRejected + 1
+      return { accepted = false, damage = 0, reason = "proc_native", fireKey = fkey }
+    end
+  elseif type(msg.weaponName) == "string" and msg.weaponName ~= "" then
+    if not self:belongsToFireInstance(fireInst, msg.weaponName, nil) then
+      self.stats.hitsRejected = self.stats.hitsRejected + 1
+      return { accepted = false, damage = 0, reason = "proc_native", fireKey = fkey }
+    end
   end
 
   -- 4. Dedup (hitSeq, targetKey) within this fire instance
@@ -1673,10 +1767,14 @@ function Adjudicate:handleHurt(msg, nowTick, opts)
       self.stats.projConsumedRejects = self.stats.projConsumedRejects + 1
       return { accepted = false, damage = 0, reason = "proj_consumed", consumedBy = tomb.destroyedBySeat }
     end
-    baseDmg = explicitBaseDmg
-      or (type(tomb.damage) == "number" and tomb.damage > 0 and tomb.damage)
-      or self:resolveEnemyAttackDamage(msg.sourceKey, msg.weaponName or tomb.weaponName, tomb.wireKey or normProjKey)
-      or 10
+    if explicitBaseDmg ~= nil and explicitBaseDmg == explicitBaseDmg and explicitBaseDmg >= 0 then
+      baseDmg = explicitBaseDmg
+    elseif type(tomb.damage) == "number" and tomb.damage == tomb.damage and tomb.damage >= 0 then
+      baseDmg = tomb.damage
+    else
+      local resolved = self:resolveEnemyAttackDamage(msg.sourceKey, tomb.weaponName or msg.weaponName, tomb.wireKey or normProjKey)
+      baseDmg = (type(resolved) == "number" and resolved == resolved and resolved >= 0) and resolved or 10
+    end
   else
     -- Non-projectile enemy melee / AOE: verify source existed within W_exist (500 ms)
     local hist = self:queryEnemyHistory(msg.sourceKey, vTick, now, Adjudicate.W_EXIST_TICKS)
@@ -1689,9 +1787,12 @@ function Adjudicate:handleHurt(msg, nowTick, opts)
       self.stats.hurtsRejected = self.stats.hurtsRejected + 1
       return { accepted = false, damage = 0, reason = "unknown_source_action_seq" }
     end
-    baseDmg = explicitBaseDmg
-      or self:resolveEnemyAttackDamage(msg.sourceKey, msg.weaponName, nil)
-      or 10
+    if explicitBaseDmg ~= nil and explicitBaseDmg == explicitBaseDmg and explicitBaseDmg >= 0 then
+      baseDmg = explicitBaseDmg
+    else
+      local resolved = self:resolveEnemyAttackDamage(msg.sourceKey, msg.weaponName, nil, hist.entry.currentWeapon)
+      baseDmg = (type(resolved) == "number" and resolved == resolved and resolved >= 0) and resolved or 10
+    end
   end
 
   -- 4. Invulnerability / downed check
