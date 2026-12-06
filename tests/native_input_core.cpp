@@ -1,10 +1,14 @@
-#include "../native/host-input/active-sample-core.hpp"
+#define H2T_PLAYERS_OFFLINE_TEST 1
+#include "../native/host-input/secondary-owner.hpp"
 #include "../native/host-input/known-folder-redirect.hpp"
 
+#include <array>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <string>
 
@@ -16,103 +20,274 @@ void check(bool ok, const char* msg) {
     }
 }
 
-void test_encode_buttons_and_axes() {
-    using namespace h2t_active;
+using h2t_players::Addr;
 
-    // Individual combat button mappings (Xbox model-2 ordinals).
-    const auto a1 = encode({0.0, 0.0, 0.0, 0.0, 1u});
-    check(a1.has_value() && a1->buttons[1] == 1 && a1->buttons[0] == 0 && a1->axes[5] == 0, "Attack1 -> buttons[1]");
+// Minimal memory layouts matching pinned Steam v1.143476 offsets read by player-slots.hpp.
+struct alignas(8) MockPlayer {
+    std::uint8_t bytes[0xb8]{};
 
-    const auto a2 = encode({0.0, 0.0, 0.0, 0.0, 2u});
-    check(a2.has_value() && a2->buttons[2] == 1 && a2->buttons[1] == 0, "Attack2 -> buttons[2]");
+    void set_controller(std::uint8_t idx) noexcept { bytes[3] = idx; }
+    void set_unit(Addr unit) noexcept { std::memcpy(bytes + 0x18, &unit, sizeof(unit)); }
+    Addr unit() const noexcept {
+        Addr out{};
+        std::memcpy(&out, bytes + 0x18, sizeof(out));
+        return out;
+    }
+};
 
-    const auto a3 = encode({0.0, 0.0, 0.0, 0.0, 4u});
-    check(a3.has_value() && a3->buttons[3] == 1 && a3->buttons[2] == 0, "Attack3 -> buttons[3]");
+struct alignas(8) MockPlayerUnit {
+    std::uint8_t bytes[0x680]{};
 
-    const auto rush = encode({0.0, 0.0, 0.0, 0.0, 8u});
-    check(rush.has_value() && rush->buttons[0] == 1 && rush->buttons[3] == 0, "Rush -> buttons[0]");
+    void init(Addr vtable, int id, Addr owner_player) noexcept {
+        std::memcpy(bytes + 0x00, &vtable, sizeof(vtable));
+        std::memcpy(bytes + 0x48, &id, sizeof(id));
+        std::memcpy(bytes + 0x658, &owner_player, sizeof(owner_player));
+    }
+};
 
-    const auto use = encode({0.0, 0.0, 0.0, 0.0, 16u});
-    check(use.has_value() && use->buttons[5] == 1, "Use -> buttons[5]");
+struct alignas(8) MockPlayerManager {
+    // +0x00: handlers begin (NULL in pad-less / headless environment!)
+    Addr handlers_begin{0};
+    // +0x08: handlers end (NULL)
+    Addr handlers_end{0};
+    // +0x10: handlers capacity (NULL)
+    Addr handlers_cap{0};
+    // +0x18: players begin
+    Addr players_begin{0};
+    // +0x20: players end
+    Addr players_end{0};
+    // +0x28: players capacity
+    Addr players_cap{0};
+};
 
-    const auto shout = encode({0.0, 0.0, 0.0, 0.0, 32u});
-    check(shout.has_value() && shout->axes[5] == 32767 && shout->buttons[5] == 0, "Shout -> axes[5]=32767");
+struct PadlessWorldFixture {
+    std::uint8_t world_storage[64]{};
+    MockPlayerManager manager{};
+    std::array<Addr, h2t_players::playable_lanes> player_vec{};
+    Addr world_ptr{};
+    Addr manager_ptr{};
+    Addr vtable_token{0x1404ef178ull};
 
-    // Combined 6-button mask + analog movement.
-    const auto all = encode({-0.5, 0.25, 0.0, 0.0, 63u});
-    check(all.has_value(), "combined mask 63 accepted");
-    check(all->axes[0] == static_cast<std::int16_t>(std::lround(-0.5 * 32767.0)), "axes[0] scaled");
-    check(all->axes[1] == static_cast<std::int16_t>(std::lround(0.25 * 32767.0)), "axes[1] scaled");
-    check(all->buttons[0] == 1 && all->buttons[1] == 1 && all->buttons[2] == 1 &&
-          all->buttons[3] == 1 && all->buttons[5] == 1 && all->axes[5] == 32767,
-          "all 6 buttons encoded simultaneously");
+    MockPlayer host_player{};
+    MockPlayerUnit host_unit{};
 
-    // Menu bits (Select=64, Cancel=128) and nonzero aim_x/aim_y must be rejected.
-    check(!encode({0.0, 0.0, 0.0, 0.0, 64u}).has_value(), "Select bit 64 rejected");
-    check(!encode({0.0, 0.0, 0.0, 0.0, 128u}).has_value(), "Cancel bit 128 rejected");
-    check(!encode({0.0, 0.0, 0.5, 0.0, 0u}).has_value(), "nonzero aim_x rejected");
-    check(!encode({1.1, 0.0, 0.0, 0.0, 0u}).has_value(), "out-of-range x rejected");
+    static void mock_resize(Addr vec_addr, size_t new_size) noexcept {
+        auto* vec = reinterpret_cast<Addr*>(vec_addr);
+        const Addr begin = vec[0];
+        const Addr cap = vec[2];
+        const Addr next_end = begin + new_size * sizeof(Addr);
+        if (begin && next_end <= cap) {
+            const Addr old_end = vec[1];
+            if (next_end > old_end) {
+                std::memset(reinterpret_cast<void*>(old_end), 0, next_end - old_end);
+            }
+            vec[1] = next_end;
+        }
+    }
+
+    PadlessWorldFixture(unsigned initial_size = 2, bool reserve_four = true) {
+        world_ptr = reinterpret_cast<Addr>(world_storage);
+        manager_ptr = reinterpret_cast<Addr>(&manager);
+
+        const Addr vec_begin = reinterpret_cast<Addr>(player_vec.data());
+        manager.handlers_begin = 0; // Zero physical/virtual gamepads!
+        manager.handlers_end = 0;
+        manager.handlers_cap = 0;
+        manager.players_begin = vec_begin;
+        manager.players_end = vec_begin + initial_size * sizeof(Addr);
+        manager.players_cap = vec_begin + (reserve_four ? h2t_players::playable_lanes : initial_size) * sizeof(Addr);
+
+        host_player.set_controller(0);
+        host_unit.init(vtable_token, 100, reinterpret_cast<Addr>(&host_player));
+        host_player.set_unit(reinterpret_cast<Addr>(&host_unit));
+        player_vec[0] = reinterpret_cast<Addr>(&host_player);
+
+        h2t_players::reserved_players = reserve_four ? vec_begin : Addr{0};
+        auto& ov = h2t_players::runtime_overrides();
+        ov.world_ptr_addr = reinterpret_cast<Addr>(&world_ptr);
+        ov.manager_ptr_addr = reinterpret_cast<Addr>(&manager_ptr);
+        ov.player_unit_vtable = vtable_token;
+        ov.resize_fn = &mock_resize;
+    }
+
+    ~PadlessWorldFixture() {
+        h2t_players::runtime_overrides() = {};
+        h2t_players::reserved_players = 0;
+    }
+};
+
+void test_padless_slots_2_to_4_and_dynamic_ensure() {
+    using namespace h2t_players;
+    PadlessWorldFixture fx(/*initial_size=*/2, /*reserve_four=*/true);
+
+    const auto slots = Slots::current();
+    check(slots.has_value(), "Slots::current succeeds with 0 handlers (pad-less)");
+    check(slots->handlers == Addr{0}, "handlers vector is null in pad-less mode");
+    check(slots->size() == 2u, "initial stock logical size is 2");
+    check(slots->capacity() == 4u, "reserved capacity is 4 seats");
+
+    const auto host = slots->primary(100);
+    check(host.has_value(), "primary(100) succeeds without InputHandler");
+    check(host->world == fx.world_ptr && host->player == reinterpret_cast<Addr>(&fx.host_player) &&
+          host->unit == reinterpret_cast<Addr>(&fx.host_unit) && host->handler == Addr{0},
+          "primary Owner matches pad-less host");
+    check(!slots->primary(999).has_value(), "primary rejects mismatched hero ID");
+    check(!slots->primary(0).has_value(), "primary rejects non-positive hero ID");
+
+    // Grow dynamically from 2 -> 3 -> 4 seats, refuse lane 4 (5th seat).
+    check(slots->ensure(1), "ensure(1) already within size 2");
+    check(slots->ensure(2) && slots->size() == 3u, "ensure(2) expands mPlayers to 3 seats");
+    check(slots->ensure(3) && slots->size() == 4u, "ensure(3) expands mPlayers to 4 seats");
+    check(!slots->ensure(4) && slots->size() == 4u, "ensure(4) refused beyond 4 playable lanes");
 }
 
-void test_adapter_primary_and_guest_lanes() {
-    using namespace h2t_active;
-    const unsigned tid = 42u;
+void test_padless_secondary_slots_publish_isolation_and_reconnect() {
+    using namespace h2t_players;
+    PadlessWorldFixture fx(/*initial_size=*/2, /*reserve_four=*/true);
 
-    // Guest lane 1: Rush + Attack3 + Shout allowed, Use rejected.
-    Owner guest_owner{0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0x6000, 0x7000, 101, 1, 1, 1, 1, 2, 7};
-    Proof guest_proof{guest_owner, 2, true, true, true, false};
-    check(guest_proof.valid(), "guest proof valid");
+    const auto slots = Slots::current();
+    check(slots.has_value() && slots->ensure(3), "expand slots to 4 playable seats");
+    const auto host = slots->primary(100);
+    check(host.has_value(), "host primary valid");
 
-    Adapter guest;
-    check(guest.bind(tid, guest_proof), "guest bind");
-    check(guest.connect(tid, 1), "guest connect");
-    check(guest.app_begin(tid, app_return), "guest neutral begin");
-    check(guest.post_drain(tid, app_return, 100, guest_proof), "guest neutral post_drain");
-    check(guest.pad_begin(tid, sampler_return, guest_owner), "guest neutral pad_begin");
-    for (unsigned ord = 0; ord < 20; ++ord) {
-        const Addr ret = ord < 6 ? sampler_return : buttons_return;
-        check(guest.after_read(tid, ret, ord, 0) == 0, "guest neutral read");
+    // Prepare 3 independent pad-less secondary seats (lanes 1, 2, 3 -> total 4 PlayerUnits).
+    std::array<MockPlayer, 3> guest_players{};
+    std::array<MockPlayerUnit, 3> guest_units{};
+    std::array<Owner, 3> guest_owners{};
+    const std::array<int, 3> guest_ids{201, 202, 203};
+
+    for (unsigned i = 0; i < 3; ++i) {
+        guest_players[i].set_controller(parked_controller); // parked on retail sentinel lane 4
+        guest_units[i].init(fx.vtable_token, guest_ids[i], reinterpret_cast<Addr>(&guest_players[i]));
+        guest_owners[i] = Owner{
+            fx.world_ptr,
+            reinterpret_cast<Addr>(&guest_players[i]),
+            reinterpret_cast<Addr>(&guest_units[i]),
+            Addr{0}, // pad-less: zero InputHandler
+        };
     }
-    guest.app_end(tid);
-    check(guest.observe_neutral(tid, 1, guest_proof, 1, true), "guest observe_neutral");
-    check(guest.active_session(tid), "guest active_session");
 
-    // Use (16) must be refused on guest lane 1; Attack1|Attack2|Attack3|Rush|Shout (47) must succeed.
-    check(!guest.submit(tid, 1, 1, 110, {0.0, 0.0, 0.0, 0.0, 16u}, guest_proof), "guest refuses Use");
-    check(guest.submit(tid, 1, 1, 110, {0.5, -0.5, 0.0, 0.0, 47u}, guest_proof), "guest accepts 47u");
+    SecondarySlot slot1(1), slot2(2), slot3(3);
+    check(slot1.accepts(*slots, *host) && slot2.accepts(*slots, *host) && slot3.accepts(*slots, *host),
+          "vacant lanes 1..3 accept before publish");
 
-    check(guest.app_begin(tid, app_return), "guest active begin");
-    check(guest.post_drain(tid, app_return, 120, guest_proof), "guest active post_drain");
-    check(guest.pad_begin(tid, sampler_return, guest_owner), "guest active pad_begin");
-    std::uint64_t a5 = 0, b0 = 0, b3 = 0;
-    for (unsigned ord = 0; ord < 20; ++ord) {
-        const Addr ret = ord < 6 ? sampler_return : buttons_return;
-        const auto val = guest.after_read(tid, ret, ord, 0);
-        if (ord == 5) a5 = val;
-        if (ord == 6) b0 = val;
-        if (ord == 9) b3 = val;
+    // Negative guards: reject non-zero handler, wrong controller index, host lane, duplicate ID.
+    {
+        Owner bad_handler = guest_owners[0];
+        bad_handler.handler = 0xdeadbeefull;
+        check(slot1.publish(1, 100, *host, guest_ids[0], bad_handler) == SecondarySlot::Publication::refused,
+              "refuse secondary seat with non-zero gamepad InputHandler");
+
+        guest_players[0].set_controller(1); // attempting to bind physical lane 1 instead of parked 4
+        check(slot1.publish(1, 100, *host, guest_ids[0], guest_owners[0]) == SecondarySlot::Publication::refused,
+              "refuse secondary seat not parked on controller sentinel 4");
+        guest_players[0].set_controller(parked_controller);
+
+        SecondarySlot host_lane(0);
+        check(host_lane.publish(1, 100, *host, guest_ids[0], guest_owners[0]) == SecondarySlot::Publication::refused,
+              "refuse overwriting host lane 0");
+
+        SecondarySlot oob_lane(4);
+        check(oob_lane.publish(1, 100, *host, guest_ids[0], guest_owners[0]) == SecondarySlot::Publication::refused,
+              "refuse out-of-bounds lane 4");
+
+        check(slot1.publish(1, 100, *host, 100, guest_owners[0]) == SecondarySlot::Publication::refused,
+              "refuse guest unit ID colliding with host");
     }
-    guest.app_end(tid);
-    check(a5 == 32767 && b0 == 1 && b3 == 1, "guest injected RT=32767, Rush=b0, Attack3=b3");
-    check(guest.audit(tid).applied_sequence == 1, "guest applied_sequence == 1");
+
+    // Publish all 3 secondary seats simultaneously (total 4 active seats, 0 gamepads).
+    check(slot1.publish(10, 100, *host, guest_ids[0], guest_owners[0]) == SecondarySlot::Publication::published,
+          "publish seat 2 (lane 1) pad-less");
+    check(slot2.publish(20, 100, *host, guest_ids[1], guest_owners[1]) == SecondarySlot::Publication::published,
+          "publish seat 3 (lane 2) pad-less");
+    check(slot3.publish(30, 100, *host, guest_ids[2], guest_owners[2]) == SecondarySlot::Publication::published,
+          "publish seat 4 (lane 3) pad-less");
+
+    check(fx.player_vec[1] == reinterpret_cast<Addr>(&guest_players[0]) &&
+          fx.player_vec[2] == reinterpret_cast<Addr>(&guest_players[1]) &&
+          fx.player_vec[3] == reinterpret_cast<Addr>(&guest_players[2]),
+          "mPlayers[1..3] populated atomically");
+    check(guest_players[0].unit() == reinterpret_cast<Addr>(&guest_units[0]) &&
+          guest_players[1].unit() == reinterpret_cast<Addr>(&guest_units[1]) &&
+          guest_players[2].unit() == reinterpret_cast<Addr>(&guest_units[2]),
+          "Player->Unit links established for all 3 secondary seats");
+    check(slot1.accepts(*slots, *host) && slot2.accepts(*slots, *host) && slot3.accepts(*slots, *host),
+          "all 3 published pad-less slots pass invariant audit");
+
+    // Reconnect / recycle lane 2 while lanes 1 and 3 stay online.
+    check(!slot2.unpublish(19), "unpublish rejects stale generation");
+    check(slot2.unpublish(20), "unpublish lane 2 with matching generation");
+    check(fx.player_vec[2] == Addr{0} && guest_players[1].unit() == Addr{0},
+          "lane 2 cleared cleanly on unpublish");
+    check(!slot2.is_published() && slot1.is_published() && slot3.is_published(),
+          "lanes 1 and 3 unaffected by lane 2 disconnect");
+
+    MockPlayer reconnected_player{};
+    MockPlayerUnit reconnected_unit{};
+    reconnected_player.set_controller(parked_controller);
+    reconnected_unit.init(fx.vtable_token, 204, reinterpret_cast<Addr>(&reconnected_player));
+    const Owner reconnected_owner{
+        fx.world_ptr,
+        reinterpret_cast<Addr>(&reconnected_player),
+        reinterpret_cast<Addr>(&reconnected_unit),
+        Addr{0},
+    };
+    check(slot2.publish(20, 100, *host, 204, reconnected_owner) == SecondarySlot::Publication::refused,
+          "reconnect rejects non-increasing generation");
+    check(slot2.publish(21, 100, *host, 204, reconnected_owner) == SecondarySlot::Publication::published,
+          "reconnect publishes cleanly with incremented generation");
+    check(slot2.unit_id() == 204 && fx.player_vec[2] == reinterpret_cast<Addr>(&reconnected_player),
+          "reconnected seat bound to lane 2");
+
+    // Teardown all secondary lanes cleanly; host on lane 0 remains intact.
+    check(slot1.unpublish(10) && slot2.unpublish(21) && slot3.unpublish(30),
+          "all secondary lanes unpublish cleanly");
+    check(fx.player_vec[0] == reinterpret_cast<Addr>(&fx.host_player) &&
+          fx.player_vec[1] == Addr{0} && fx.player_vec[2] == Addr{0} && fx.player_vec[3] == Addr{0},
+          "host untouched, all secondary lanes vacated");
 }
 
-void test_filter_stick() {
-    using namespace h2t_active;
-    const auto dead = filter_stick(0.10, -0.10, 0.20, false);
-    check(!dead.active && dead.x == 0.0 && dead.y == 0.0, "inside deadzone zeroed");
+void test_room_guest_lane_claim_and_recycle_for_4_seats() {
+    using namespace h2t_players;
+    for (auto& slot : RoomGuest::rooms()) slot.reset();
 
-    const auto analog = filter_stick(0.35, -0.25, 0.20, false);
-    check(analog.active && std::abs(analog.x - 0.35) < 1e-9 && std::abs(analog.y + 0.25) < 1e-9,
-          "analog magnitude preserved outside deadzone");
+    // Host seat 1 and invalid seat 0 cannot claim secondary lanes.
+    check(claim_guest(0, 4) == nullptr, "seat 0 rejected");
+    check(claim_guest(1, 4) == nullptr, "host seat 1 rejected");
 
-    const auto clamped = filter_stick(1.0, 1.0, 0.20, false);
-    check(clamped.active && std::abs(std::hypot(clamped.x, clamped.y) - 1.0) < 1e-9,
-          "diagonal stick clamped to unit circle");
+    // Claim 3 secondary seats for 4-player session (lanes 1, 2, 3).
+    auto* g2 = claim_guest(2, 4);
+    auto* g3 = claim_guest(3, 4);
+    auto* g4 = claim_guest(4, 4);
+    check(g2 && g2->lane() == 1u && g2->seat() == 2u && g2->reusable(), "seat 2 claims lane 1");
+    check(g3 && g3->lane() == 2u && g3->seat() == 3u && g3->reusable(), "seat 3 claims lane 2");
+    check(g4 && g4->lane() == 3u && g4->seat() == 4u && g4->reusable(), "seat 4 claims lane 3");
+    check(claim_guest(2, 4) == g2, "idempotent claim returns existing seat");
+    check(claim_guest(5, 4) == nullptr, "5th player refused when all 3 secondary lanes occupied");
 
-    const auto aim = filter_stick(0.30, 0.40, 0.20, true);
-    check(aim.active && std::abs(aim.x - 0.6) < 1e-9 && std::abs(aim.y - 0.8) < 1e-9,
-          "aim stick normalized to unit vector");
+    // Disconnect seat 3 and recycle its lane for a new/reconnecting seat 5.
+    check(release_guest_lane(3), "release reusable seat 3 frees lane 2");
+    check(guest_for(3) == nullptr, "seat 3 removed from registry");
+    auto* g5 = claim_guest(5, 4);
+    check(g5 && g5->lane() == 2u && g5->seat() == 5u, "seat 5 reuses vacated lane 2");
+
+    // Cleanup and verify reduced capacity (stock 2-seat table without reserve).
+    check(release_guest_lane(2) && release_guest_lane(5) && release_guest_lane(4), "cleanup all lanes");
+    auto* cap2_a = claim_guest(2, 2);
+    check(cap2_a && cap2_a->lane() == 1u, "capacity=2 allows lane 1");
+    check(claim_guest(3, 2) == nullptr, "capacity=2 blocks lane 2");
+    check(release_guest_lane(2), "cleanup cap2 lane");
+}
+
+void test_private_player_rumble_validation() {
+    using namespace h2t_players;
+    check(valid_rumble({0, 0, 0}), "empty rumble vector valid");
+    check(valid_rumble({0x1000, 0x1000, 0x1020}), "aligned reserved rumble vector valid");
+    check(valid_rumble({0x1000, 0x1010, 0x1020}), "16-byte entry stride valid");
+    check(!valid_rumble({0, 0, 0x10}), "null begin with non-zero capacity rejected");
+    check(!valid_rumble({0x1004, 0x1004, 0x1014}), "misaligned begin rejected");
+    check(!valid_rumble({0x1000, 0x1008, 0x1020}), "non-2*Addr entry stride rejected");
+    check(!valid_rumble({0x1020, 0x1010, 0x1030}), "begin > end rejected");
 }
 
 HRESULT WINAPI dummy_fallback(const GUID&, DWORD, HANDLE, PWSTR* out) {
@@ -162,10 +337,11 @@ void test_known_folder_redirect() {
 } // namespace
 
 int main() {
-    test_encode_buttons_and_axes();
-    test_adapter_primary_and_guest_lanes();
-    test_filter_stick();
+    test_padless_slots_2_to_4_and_dynamic_ensure();
+    test_padless_secondary_slots_publish_isolation_and_reconnect();
+    test_room_guest_lane_claim_and_recycle_for_4_seats();
+    test_private_player_rumble_validation();
     test_known_folder_redirect();
-    std::printf("OK native_input_core (4 suites)\n");
+    std::printf("OK native_input_core (5 suites: pad-less 2-4 slots, publish/reconnect, lane recycle, rumble, known-folder)\n");
     return 0;
 }

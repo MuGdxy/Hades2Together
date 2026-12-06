@@ -3568,20 +3568,25 @@ fn d135_boot_args_sdl_isolation_saved_games_root_and_room_save_dir() {
 
     assert_eq!(DEFAULT_BOOT_MAP, "F_Opening01");
 
-    // 1. authority & ai_client MUST include /AllowControlHotSwap=false, while human client MUST NOT
-    //    (so players can freely hot-swap / plug controllers mid-session; puppet.lua handles seat 2).
+    // 1. D137: NONE of authority, human client, or ai_client may inject /AllowControlHotSwap=false
+    //    (virtual gamepads are purged; players freely hot-swap KB+M / controller and native
+    //    multi-seat creation runs pad-less).
     //    All three process roles MUST include /AllowSaveLoad=false + /DirectLoad=F_Opening01 +
     //    /DirectLoadShell=false + /EnableCloudSaves=false.
     let auth_args = build_headless_authority_args(60, 2);
     let human_args = build_human_client_args(&["+h2t_connect=127.0.0.1:27780".into()]);
     let ai_args = build_ai_client_args(false, false, &["+h2t_connect=127.0.0.1:27780".into()]);
 
-    assert!(auth_args.iter().any(|a| a == "/AllowControlHotSwap=false"));
-    assert!(ai_args.iter().any(|a| a == "/AllowControlHotSwap=false"));
-    assert!(
-        !human_args.iter().any(|a| a == "/AllowControlHotSwap=false"),
-        "human client must preserve stock AllowControlHotSwap for controller hot-swap: {human_args:?}"
-    );
+    for (role, args) in [
+        ("authority", &auth_args),
+        ("client", &human_args),
+        ("ai_client", &ai_args),
+    ] {
+        assert!(
+            !args.iter().any(|a| a == "/AllowControlHotSwap=false"),
+            "{role} must not force /AllowControlHotSwap=false (D137 pad-less architecture): {args:?}"
+        );
+    }
 
     for (role, args) in [
         ("authority", &auth_args),

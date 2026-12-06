@@ -34,7 +34,8 @@ struct MetricsSnapshot {
     std::uint64_t hook2_passthrough{0};
     std::uint64_t hook2_scripts_masked{0};
 
-    // Hook 3: sgg::World::Update re-entrancy guard (UseMouse == false)
+    // Hook 3: sgg::World::Update local PauseScreen UI re-entrancy guard (UseMouse == false;
+    // strictly local Layer-3 UI scope while PauseScreen is open, RAII-restored, zero Layer-2 impact)
     std::uint64_t hook3_calls{0};
     std::uint64_t hook3_passthrough{0};
     std::uint64_t hook3_reentrant_guarded{0};
@@ -139,7 +140,7 @@ inline State& global_state() noexcept {
 // When g_live_pause_enabled is true and world[0] != 0 before construction,
 // calls the original constructor (which triggers World::Stop() and sets
 // world[0] = 0 alongside pause audio cues) and restores world[0] = 1 so
-// World::Update, animations, puppets, and active-sample-runtime stay live.
+// World::Update, animations, puppets, and pad-less multi-seat actors stay live.
 // If world[0] was already 0 (e.g. an error/save dialog), leaves it untouched.
 // ============================================================================
 template <typename OrigFn>
@@ -195,13 +196,15 @@ inline void intercept_player_manager_handle_input(
 }
 
 // ============================================================================
-// Hook 3: sgg::World::Update re-entrancy guard (RVA 0x2CA4D0, check 0x2CA50B)
-// When UseMouse == false and a controller disconnects (player[1] == 0),
+// Hook 3: sgg::World::Update local PauseScreen UI re-entrancy guard (RVA 0x2CA4D0, check 0x2CA50B)
+// Strictly local Layer-3 UI scope (never touches Layer-2 simulation or Lua state):
+// When UseMouse == false and a local controller disconnects (player[1] == 0),
 // World::Update constructs a PauseScreen and calls AddScreen without checking
 // GetScreen(0x100003). Vanilla relies on world[0] == 0 to avoid re-entering.
-// Under live pause, temporarily masking UseMouse = 1 across World::Update while
-// PauseScreen is already open skips 0x2CA50B..0x2CA663 cleanly without mutating
-// Player state or leaking/stacking duplicate PauseScreen instances.
+// Under live pause, temporarily masking UseMouse = 1 via RAII ByteMaskGuard
+// strictly across World::Update while PauseScreen is already open skips
+// 0x2CA50B..0x2CA663 cleanly and immediately restores UseMouse on scope exit,
+// without mutating Player state or leaking/stacking duplicate PauseScreen instances.
 // ============================================================================
 template <typename OrigFn>
 inline void intercept_world_update(
