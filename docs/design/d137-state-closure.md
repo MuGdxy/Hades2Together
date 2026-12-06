@@ -1,0 +1,436 @@
+# D137：《黑帝斯 2》联机完整状态闭包（最小独立自由度 DOF）第一性原理统计与形式化规格
+
+> **文档状态**：只读规格定义（零业务代码改动）
+> **基线仓库**：`Hades2Together` @ `h2t-development` (`076c5aa`)；原版脚本真值源：`C:\Program Files (x86)\Steam\steamapps\common\Hades II\Content\Scripts\`（479 个零售 Lua 脚本，Steam `v1.143476`）。
+> **工程红线**：禁止历史包袱，禁止回退兼容；凡不满足五条公理的量一律逐出状态空间 $\mathcal{S}$。
+
+---
+
+## 第 1 节：形式化定义与公理体系
+
+### 1.1 动力学系统模型
+
+将 $N$ 人联机《黑帝斯 2》建模为受静态只读规则集 $\mathcal{K}$ 约束的离散-连续混合确定性状态机：
+
+$$\mathcal{S}(t) \in \Omega, \qquad \mathcal{S}(t^+) = T\big(\mathcal{S}(t), \mathcal{E}(t); \mathcal{K}\big)$$
+$$\mathcal{D}(t) = g\big(\mathcal{S}(t); \mathcal{K}\big), \qquad \mathcal{V}(t) = f\big(\mathcal{S}(t), \mathcal{E}(t); \mathcal{K}\big)$$
+
+其中：
+- **静态只读知识库 $\mathcal{K}$**（不随局内运行变化，绝不纳入动态状态 $\mathcal{S}$）：全部 `*Data.lua`（`HeroData`、`EnemyData*`、`RoomData*`、`HubRoomData`、`EncounterData*`、`WeaponData*`、`WeaponSets`、`ProjectileData*`、`EffectData`、`TraitData*`、`LootData*`、`ObstacleData*`、`ResourceData`、`BountyData`、`ShrineData`、`QuestData`、`GhostAdminData*`、`NPCData*`、`GamePhaseData`、`GameData`）、地图静态碰撞几何/导航网格/默认镜头边界、引擎常数与配置规则（`Config.SCHEMA`）。
+- **完整独立状态闭包 $\mathcal{S}(t)$**（正交直积分解为 6 个互不重叠的子空间）：
+
+$$\mathcal{S}(t) = \underbrace{\mathcal{S}_{\text{world}}}_{\text{W-*}} \times \underbrace{\prod_{p=1}^{N} \mathcal{S}_{\text{seat}}(p)}_{\text{P-*}} \times \underbrace{\mathcal{S}_{\text{run}}}_{\text{R-*}} \times \underbrace{\mathcal{S}_{\text{room}}}_{\text{M-*}} \times \underbrace{\mathcal{S}_{\text{entities}}}_{\text{H-*, E-*, O-*, PR-*}} \times \underbrace{\mathcal{S}_{\text{mp}}}_{\text{MP-*}}$$
+
+  其中实体子空间按物理与写权正交拆分为：
+  $$\mathcal{S}_{\text{entities}} = \prod_{p=1}^{N}\mathcal{S}_{\text{hero}}(p) \times \prod_{k \in I_{\text{enemy}}}\mathcal{S}_{\text{enemy}}(k) \times \prod_{k \in I_{\text{obj}}}\mathcal{S}_{\text{obj}}(k) \times \prod_{k \in I_{\text{proj}}}\mathcal{S}_{\text{proj}}(k)$$
+
+- **语义转移事件集 $\mathcal{E}(t)$**：驱动状态从 $\mathcal{S}(t)$ 跃迁到 $\mathcal{S}(t^+)$ 的**输入方式无关**因果事件，严格分为两类：
+  1. **连续位姿状态流 $\mathcal{E}_{\text{pose}}(p, t)$**：客户端主位运动学（本席英雄 $(x, y, z, \theta)$ 及瞬态运动约束），用于 PvE 零拉扯同步；
+  2. **离散语义动作事件 $\mathcal{E}_{\text{act}}(t)$**：出招事件（武器/阶段/瞄准角/原点）、交互事件（目标实体 ID）、联机接口二操作（投票/选祝福/对话推进/过场报告/Hub 宣称与购买）、权威离散跃迁（强传 `tpEpoch`、强位移冲量、状态效果施加/清除、伤害/击杀）。
+- **派生量集合 $\mathcal{D}(t) = g(\mathcal{S}(t); \mathcal{K})$**：任何可由 $\mathcal{S}(t)$ 与 $\mathcal{K}$ 唯一确定的冗余量（例如 `RunHistory` 派生的通关计数缓存、`ActiveEffects` 派生的 `VulnerabilityEffects`、连续坐标差商派生的速度 `(vx, vy)`、`Δhp` 派生的受击飘字与受击时刻 `hitT`）。$\mathcal{D} \cap \mathcal{S} = \varnothing$。
+- **视觉/音频/UI 投影 $\mathcal{V}(t) = f(\mathcal{S}(t), \mathcal{E}(t); \mathcal{K})$**：动画剪辑、粒子/闪光/屏幕震动、镜头平移缩放、淡入淡出、BGM/SFX、文字框与 `ScreenAnchors` 控件句柄。严格满足**单向因果律**（D136）：
+  $$\frac{\partial T}{\partial \mathcal{V}} \equiv 0 \quad (\text{渲染/音频/UI 不得反写 } \mathcal{S})$$
+
+### 1.2 五条准入公理（Five Iron Laws of State Closure）
+
+任一候选变量 $s_i$ 当且仅当同时满足全部 5 条公理，方得进入 $\mathcal{S}$：
+
+| 公理 | 形式化条件 | 判否示例（严禁混入 $\mathcal{S}$） |
+|---|---|---|
+| **A1 输入方式无关性** | $\mathcal{S}$ 的类型与取值不依赖外设编码（键鼠/手柄/改键/AI/CLI） | `Attack1/2/3`、`Rush`、`Use`、`moveX/moveY`、`aimX/aimY`、`taps`、`UseMouse`、鼠标屏幕坐标、虚拟手柄句柄 |
+| **A2 输出/呈现无关性** | 无头权威（0 Hz 渲染）与 144 Hz 客户端上的 $\mathcal{S}(t)$ 同构一致 | `ScreenAnchors`、`CreateTextBox` ID、动画名 `clip`、`FadeIn/FadeOut`、镜头平滑位置、`room.intro`/`room.bnr`/`room.bgm`、`ev2 pres` |
+| **A3 完备性 / 马尔可夫充分性** | $\forall t$，给定 $(\mathcal{S}(t), \mathcal{K})$ 及未来语义事件流 $\mathcal{E}(\ge t)$，后续语义轨迹唯一确定，零隐自由度 | 漏掉 `CurrentRoom.Flipped` 导致 50% 房间碰撞镜像撕裂；漏掉 `ActiveEffects` 导致冰冻/虚弱/焦灼不同步 |
+| **A4 最小性 / 独立性（零冗余）** | $\nexists$ 确定函数 $h$ 使 $s_i = h(\mathcal{S}\setminus\{s_i\}; \mathcal{K})$ 对所有可达态恒成立 | `vx/vy`（坐标微分）、`VulnerabilityEffects`（由 `ActiveEffects`+`EffectData` 唯一推出）、`ClearedRunsCache`（由 `RunHistory` 推出）、`hud.hp` 与 `ents[hero].hp` 双份重复 |
+| **A5 零歧义与唯一写权** | 每项具备精确符号、数学域/单位、原版 `File:Line`、生命周期、唯一写权 Owner | 模糊项如“房间杂项”“战斗状态”；或同一变量同时被客端与权威端无序改写（如常规位置拉扯） |
+
+### 1.3 唯一决定性检验判据（Arbitrary-Time Reconstruction Equivalence Theorem）
+
+> **定理（任意时刻销毁重建等价性判据）**：
+> 状态闭包 $\mathcal{S}$ 完备且最小，当且仅当对任意游戏时刻 $t$（Hub、准备区、战斗房、Boss 转阶段、祝福选择、主线对话、过场、死亡血池、断线重连），执行以下实验：
+> 1. **完备性（Sufficiency）**：销毁客户端 $p$ 的全部内存与本地游戏进程，启动一个空客户端，**仅注入** $\mathcal{S}(t)$ 与静态 $\mathcal{K}$。重建后的客户端在碰撞几何、实体存在性/位置/血盾/异常状态、可交互物状态、技能与祝福规则、当前锁定/投票/屏障界面上与原客户端 **100% 语义同构**，且对后续任意事件 $\mathcal{E}(t^+)$ 演化结果完全一致；
+> 2. **最小性（Minimality）**：从 $\mathcal{S}(t)$ 中删去任一分量 $s_i$，必然存在至少一个可达场景，使得仅凭 $\mathcal{S}(t)\setminus\{s_i\}$ 无法唯一确定当前语义局面或后续状态转移 $T$。
+
+---
+
+## 第 2 节：全游戏独立自由度总表（The Complete DOF Table）
+
+> **全量扫描基线**：自动化扫描原版 479 个脚本共检出 `GameState.*` 写键 **250** 项、`CurrentRun.*` 写键 **210** 项、`CurrentRoom.*` 写键 **126** 项、`MapState.*` 写键 **130** 项、`SessionMapState.*` 写键 **298** 项、`SessionState.*` 写键 **32** 项、`CurrentRun.Hero.*` 写键 **87** 项、`EffectData` 条目 **200** 项、`WeaponData_*` 玩家武器 **42** 个与形态 **24** 个。另核对 `SaveLogic.lua:1-15` 全部 12 个顶层存档全局。
+> **写权缩写**：`AW` = Authority World、`AE` = Authority Enemy/Combat、`SL(p)` = Seat-Local Client $p$（权威接收验证后归约）、`CB` = Consensus Barrier（权威按接口二协议仲裁）。
+
+### 2.1 $\mathcal{S}_{\text{world}}$：跨夜持久世界状态（`W-*`）
+
+> 核对结论：`src/gameplay/seat_state.lua` 已覆盖原版全部 **250 / 250** 个 `GameState.*` 写键（另有 3 个历史只读路径 `IsDreamRun`/`MetaUpgradeLimitLevel`/`PackgedBountyAttempts`）；但**遗漏了 `SaveLogic.lua:1-15` 中 `GameState` 之外的顶层持久状态**（`StoredGameState` 世界键、`CodexStatus.Enabled`、`NextSeeds`），且 `seat_state.lua` 中有若干纯 UI/输入键在严格闭包下应剔除（见第 4 节与第 8 节）。
+
+| ID | 状态变量 | 数学域/类型/单位 | 原版源码出处 (`File:Line`) | 生命周期 | 唯一写权 | 因果依赖与同步语义 | 当前 H2T 状态 |
+|---|---|---|---|---|---|---|---|
+| `W-01` | `GameState.WorldUpgrades`, `WorldUpgradesAdded`, `WorldUpgradesRevealed` | `map<UpgradeId, true>` | `RunLogic.lua:276-279` | 世界持久 | `AW`（经 `CB` 购买） | 单调 `once` 合并；决定全队三岔路口建筑/配方/系统解锁与主线门槛 | **已覆盖**（`seat_state.lua:199-201`、`world_purchase.lua`） |
+| `W-02` | `GameState.CookStatus`, `LastGhostAdminPurchase`, `CauldronWitchcraftCount` | `map<ObjId, {ItemName, TimeRemaining}>`, `UpgradeId?`, `ℕ` | `RunLogic.lua:201`, `GhostAdminLogic.lua:677` | 世界持久 | `AW`（`exclusive`/`sum`） | 坩埚炼制剩余格数随 `W-13` 世界时钟递减，完成后单次领取 | **已覆盖**（`seat_state.lua:204-206`、`hub_claim.lua`） |
+| `W-03` | `GameState.Resources[k]`（$k \in \text{WORLD\_RESOURCES}$：`HadesSpearPoints`, `MixerMythic`, `MixerShadow`）及对应 `LifetimeResourcesGained/Spent`, `ResourcesInEscrow[k]` | `map<WorldResId, ℕ>` | `RunLogic.lua:228-231`, `PresentationBiomeI.lua:1156`, `PresentationBiomeQ.lua:2400-2422` | 世界持久 | `AW`（`sum`） | 剧情唯一钥匙/世界材料全队共享库存；从个人钱包表分片转发 | **已覆盖**（`seat_state.lua:42, 99`） |
+| `W-04` | `GameState.WeaponsUnlocked[t]`（$t \in \text{TOOLS}$：镐/铲/钓竿/驱魔书 1-2 阶）与 `FamiliarsUnlocked` | `map<ToolId\|FamiliarId, true>` | `RunLogic.lua:145, 147`, `WeaponShopLogic.lua:515` | 世界持久 | `AW`（`once`） | 工具与魔宠解锁为世界共有，装备与升级归 `P-02`/`P-05` | **已覆盖**（`seat_state.lua:47-48, 101, 207`） |
+| `W-05` | `GameState.TextLinesRecord[l]`, `TextLinesChoiceRecord[l]`（$l \in \text{MAINLINE}$） | `map<LineId, true>`, `map<LineId, ChoiceId>` | `RunLogic.lua:184, 187`, `NarrativeLogic.lua:356` | 世界持久 | `AW`（经 `CB` 投票） | 仅主线剧情句与主线选项为世界态（`once`）；私聊句归 `P-09` | **已覆盖**（`seat_state.lua:103, 174-175`、`mainline_choices.lua`） |
+| `W-06` | `GameState.GamePhase`, `GamePhaseRunsRemaining`, `FatedStatus`, `StoryResetCount`, `ReachedTrueEnding`, `TyphonDefeatedWithStormStop`, `TyphonFakeDeathCount`, `Flags`（单调 `true` 集） | `ℕ`, `ℕ`, `enum`, `ℕ`, `bool`, `bool`, `ℕ`, `map<Flag, true>` | `RunLogic.lua:211, 306-309, 479`, `DeathLoopLogic.lua:141-148` | 世界持久 | `AW` | 决定全游戏月相/剧情推进/真结局/提丰止风/重置次数；全表扫描确认 `GameState.Flags.*` 原版零置 `false/nil` 写点 | **已覆盖**（`seat_state.lua:230-241`） |
+| `W-07` | `GameState.ShrineUpgrades`, `ActiveShrineBounty`, `StoredActiveShrineBounty`, `BountiesCompleted`, `ShrineBountiesCompleted`, `PackagedBountyClears/Attempts/ClearRecordTime/ClearStreak/HighestClearStreak`, `RandomBountyClearStreak/HighestClearStreak`, `LastRandomBountyWeaponName/KeepsakeName` | `map<ShrineId, ℕ>`, `BountyId?`, 计数与记录表 | `RunLogic.lua:150, 265-272`, `ShrineLogic.lua`, `BountyLogic.lua:507-565` | 世界持久 | `AW`（祭坛租约 `MP-09`） | 誓约恐惧热力与混沌试炼规则全队统一；`SpentShrinePointsCache` 为派生量剔除 | **已覆盖**（`seat_state.lua:208-223`、`hub_claim.lua`） |
+| `W-08` | `GameState.QuestStatus`, `QuestsCompleted`, `QuestsViewed`, `QuestsUpdated` | `map<QuestId, "Unlocked"\|"CashedOut">`, `map<QuestId, true>` | `RunLogic.lua:261-264`, `QuestLogLogic.lua:222, 616` | 世界持久 | `AW`（`exclusive` 领奖） | 命运之书状态机；`CashedOut` 触发每席发奖一次，严禁重入 | **已覆盖**（`seat_state.lua:224-227`、`quest_log.lua`） |
+| `W-09` | `GameState.GardenPlots`, `ActiveLitter` | `map<PlotId, {SeedName, TicksRemaining, ReadyForHarvest}>`, `map<Id, true>` | `RunLogic.lua:200, 203`, `GardenLogic.lua:15-124`, `DeathLoopLogic.lua:635` | 世界持久 | `AW`（地块互斥） | 花园地块与营地杂物状态世界一份；`GardenLastSeedPlanted` 属个人 UI 偏好（见第 4 节） | **已覆盖**（`seat_state.lua:228, 245`） |
+| `W-10` | `GameState.RunHistory`（含精简后历史夜记录）, `WeaponHistory`, `LastUnderworldRunRecord`, `LastSurfaceRunRecord`, `LastDreamStartingBiome`, `LastDreamRunCleared`, `LastKilledByName`, `CauseOfDeath`, `CauseOfDeathDisplay`, `ConsecutiveClears`, `ConsecutiveClearsRecord`, `TimesCleared`, `TimesClearedWeapon`, `WeaponRecordsClearTime`, `WeaponRecordsShrinePoints`, `RecordClearedShrineThreshold`, `RecordLastClearedShrineReward`, `ClearedWith*`（6 张并集表） | 历史数组与统计映射 | `RunLogic.lua:143, 149, 256-260, 290-291`, `SaveLogic.lua:17-67, 142-205` | 世界持久 | `AW`（`EndRun` 追加） | 全部 16 个 `GameState.*Cache`（`ClearedRunsCache`、`RoomsEntered`、`RoomCountCache` 等）均由 `RunHistory` 确定性重算，归入 $\mathcal{D}$ | **已覆盖**（`seat_state.lua:285-317, 365-380`） |
+| `W-11` | `GameState` 世界累计统计集：`EnemyKills`, `EnemyEliteAttributeKills`, `TotalRequiredEnemyKills`, `WeaponKills`, `SpawnRecord`, `WeaponsFiredRecord`, `ProjectileRecord`, `Damage*Record`（5 表）, `HealthRecord`, `ActualHealthRecord`, `LastBossHealthBarRecord`, `LastBossDifficultyRecord`, `UseRecord`, `LootPickups`, `TraitsTaken/Seen/Sold/Uses`, `LifetimeTraitStats`, `LifetimeWeaponStats`, `FishCaught`, `ExorcisedNames`, 采集/钓鱼/驱魔成功失败计数（17 键）, `BiomeVisits`, `BiomeMapRecord`, `BiomeStateRecord`, `NextBiomeStateName`, `NemesisTake*Record`, `NemesisBetWinnings`, `NPCShopItemStolenRecord`, `ErisCurseRewardTaken`, `NightmaresOccurred`, `SurfaceShopPurchases`, `PolymorphRecord`, `TriggerRecord`, `SpellSummons`, `FieldsRewardFindersActivated`, `OlympianFinalBattleAssists`, `LastRemembranceCompletedRunCount`, `FrogPetRunCount`, `UnlockedMusicPlayerSongs`, `MusicPlayerSongName/Playlist` | 计数/集合/状态表 | `RunLogic.lua:152-299` | 世界持久 | `AW`（按 `sum`/`union`/`exclusive` 归约） | 被大量 `GameStateRequirements`（任务/剧情/解锁条件）读取，缺一不可 | **已覆盖**（`seat_state.lua:242-362`） |
+| `W-12` | `GameState.EasyModeLevel`, `NextRunSeed`, `LocationName`, `TotalTime`, `GameplayTime`, `IllegalConversationModification`, `Patched*`（10 个版本迁移标记） | `ℕ`, `int32?`, `string`, `ℝ≥0` (s), `bool` | `RunLogic.lua:141-142, 301`, `DeathLoopLogic.lua:59-64`, `PatchLogic.lua` | 世界持久 | `AW` | 神明模式抗性公式依赖 `EasyModeLevel`；`NextRunSeed` 决定下一夜 RNG | **已覆盖**（`seat_state.lua:271-289`） |
+| `W-13` | `NextSeeds`（全量表 `NextSeeds[rngId]`）与世界逻辑单调时钟 `(_worldTime, _worldTimeUnmodified)` | `map<ℕ, int32>`, `ℝ≥0 × ℝ≥0` (s) | `SaveLogic.lua:10-11, 14`, `RandomLogic.lua:48-97` | 世界/会话持久 | `AW` | `NextSeeds[1]` 决定下一次 `LoadMap` 的 `RandomInit()`；`h2t_save.lua:195` 仅存 `NextSeeds[1]`，未存其他 `rngId` 与 `_worldTime` | **部分缺失**（`h2t_save.lua:103-106` 仅存 `NextSeeds[1]`） |
+| `W-14` | `StoredGameState`（世界分区：`ShrineUpgrades`, `ActiveShrineBounty`） | `{ShrineUpgrades, ActiveShrineBounty}?` | `SaveLogic.lua:4`, `BountyLogic.lua:513-522` | 跨夜持久（试炼期） | `AW` | 混沌试炼（Packaged Bounty）开始时备份试炼前誓约，结束后由 `RestorePackagedBountyGameState` 还原 | **缺失**（`seat_state.lua` 与 `h2t_save.lua` 均未纳入！） |
+| `W-15` | `CodexStatus.Enabled`（及历史已解锁图鉴持久化位 `CodexStatus[ch][entry][idx].Unlocked`） | `bool`, `map<...>` | `SaveLogic.lua:9`, `CodexLogic.lua:9-40` | 世界持久 | `AW` | 图鉴系统是否启用（`CodexStatus.SelectedChapterName`/`SelectedEntryNames` 属纯本地 UI 光标，剔除出 $\mathcal{S}$） | **缺失**（`h2t_save.lua` 未存 `CodexStatus`） |
+| `W-16` | 世界叙事轮换队列：`PlayedRandomRunIntroData`, `PlayedRunOutros`, `RemainingRunOutros`, `PlayedGhostEavesdroppers`, `RemainingGhostEavesdroppers`, `PlayedRunClearMessages`, `RemainingRunClearMessages`, `PlayedQuestInterstitials`, `ReturnedRandomEligibleSourceNames` | 集合与有序队列 | `RunLogic.lua:212-221` | 世界持久 | `AW` | 控制去重与顺序抽取（非纯视觉，改变可选内容集合） | **已覆盖**（`seat_state.lua:354-362`） |
+
+### 2.2 $\mathcal{S}_{\text{seat}}(p)$：跨夜持久个人状态（每席独立，`P-*`）
+
+| ID | 状态变量 | 数学域/类型/单位 | 原版源码出处 (`File:Line`) | 生命周期 | 唯一写权 | 因果依赖与同步语义 | 当前 H2T 状态 |
+|---|---|---|---|---|---|---|---|
+| `P-01` | `Personal.Resources[r]`（$r \notin \text{WORLD\_RESOURCES}$），含 `LifetimeResourcesGained/Spent[r]`, `ResourcesInEscrow[r]`, `MoneySpentTowardCharonPoints`, `NextCharonPointCache`, `MailboxStatus`, `MailboxSales`, `MarketSales` | `map<ResId, ℕ>`, `ℕ`, 订单/兑换表 | `RunLogic.lua:202, 228-235`, `ResourceLogic.lua` | 席位持久 | `AW`（Hub 本地经 `seatUplink` 合并） | 每席独立钱包与卡戎邮箱/经纪人交易；`Money` 在 `KillHero` (`DeathLoopLogic.lua:136`) 与 `RunResource` (`:168-172`) 归零 | **已覆盖**（`seat_state.lua:126-137`、`seat_wallet.lua`） |
+| `P-02` | `Personal.PrimaryWeaponName`, `LastWeaponUpgradeName`, `WeaponsUnlocked[w]`（非工具）, `WeaponsTouched`, `WeaponUnlocks` | `WeaponId`, `map<WeaponId, AspectId>`, `map<Id, true>` | `RunLogic.lua:144-145, 250, 483`, `WeaponUpgradeLogic.lua` | 席位持久 | `SL(p)`（Hub）→ `AW` 归约 | 决定出征时装备的 6 把主武器与 24 个形态之一（`RunLogic.lua:483`） | **已覆盖**（`seat_state.lua:142-146`） |
+| `P-03` | `Personal.LastAwardTrait`, `KeepsakeChambers`, `SaveFirstKeepsakeName` | `TraitId?`, `map<TraitId, ℕ>`, `TraitId?` | `RunLogic.lua:226, 481`, `KeepsakeLogic.lua` | 席位持久 | `SL(p)`（Hub）→ `AW` 归约 | 本席装备信物及其满级房数进度 | **已覆盖**（`seat_state.lua:148-150`） |
+| `P-04` | `Personal.MetaUpgradeState`, `MetaUpgradeCardLayout`, `CurrentMetaUpgradeLayout`, `PrevMetaUpgradeLayout`, `SavedMetaUpgradeLayouts`, `MetaUpgradeLimitLevel` | 塔罗牌激活/等级/领悟槽位容量表 | `RunLogic.lua:225, 319, 484`, `MetaUpgradeLogic.lua` | 席位持久 | `SL(p)`（Hub）→ `AW` 归约 | 决定出征时的阿卡纳卡组与容量；4 个 `MetaUpgrade*Cache` 属派生量 $\mathcal{D}$ | **已覆盖**（`seat_state.lua:158-164, 382-385`） |
+| `P-05` | `Personal.EquippedFamiliar`, `FamiliarUpgrades`, `FamiliarCostumes`, `FamiliarStatus`, `FamiliarUses`, `FamiliarResourceSpawnChance` | `FamiliarId?`, 升级/状态/概率表 | `RunLogic.lua:146, 148, 482`, `FamiliarLogic.lua` | 席位持久 | `SL(p)`（Hub）→ `AW` 归约 | 本席携带的魔宠及升级与资源加成 | **已覆盖**（`seat_state.lua:152-157`） |
+| `P-06` | `Personal.BadgeRank`, `Appearance(costume, color, model)` | `ℕ`, `{costume, rgba, model?}` | `BadgeLogic.lua`, `src/client/appearance.lua` | 席位持久 | `SL(p)` → `AW` 广播 | 本席徽章等级与联机席位外观（被 `Trait` 如蜘蛛甲覆写时为派生优先） | **已覆盖**（`seat_state.lua:165`、`server.lua:974`） |
+| `P-07` | `Personal.GiftRecord`, `GiftTextLinesOrderRecord`, `GiftResourceRecord`, `SpecialInteractRecord`, `NPCInteractions` | 好感度/送礼计数与顺序记录 | `RunLogic.lua:155, 159, 195-197`, `GiftLogic.lua` | 席位持久 | `SL(p)`（私礼）/ `AW`（主线礼全席同写） | 每席独立 NPC 好感与送礼进程；主线送礼层由 `team_gift.lua` 同步写全席 | **已覆盖**（`seat_state.lua:169-172, 181-182`） |
+| `P-08` | `Personal.TextLinesRecord[l]`, `TextLinesChoiceRecord[l]`（$l \notin \text{MAINLINE}$）, `SpeechRecord`, `SpeechRecordContexts`, `PlayedRandomLines`, `LastPlayedRandomLines`, `PlayedRandomTextLines` | 私聊与语音去重记录 | `RunLogic.lua:180-187, 193, 274`, `NarrativeLogic.lua` | 席位持久 | `SL(p)` → `AW` `seatUplink` | 私聊各自独立进行，防止重复触发同一段对白/语音 | **已覆盖**（`seat_state.lua:174-180`、`talk_local.lua`） |
+| `P-09` | `Personal.StoredGameState`（个人分区：`PrimaryWeaponName`, `LastWeaponUpgradeName`, `LastAwardTrait`, `EquippedFamiliar`, `MetaUpgradeState`） | 试炼前个人配装备份对象或 `nil` | `SaveLogic.lua:4`, `BountyLogic.lua:513-522` | 席位持久（试炼期） | `AW` | 混沌试炼临时覆写每席配装，结束时按席恢复原配装 | **缺失**（`seat_state.lua` / `h2t_save.lua` 均未分片保存） |
+| `P-10` | `Personal.LastPickedTraitName` | `TraitId?` | `UpgradeChoiceLogic.lua` | 席位持久 | `AW` | 记录本席最近拾取的祝福（影响特定对白/条件检查） | **已覆盖**（`seat_state.lua:167`） |
+
+> **注**：原版 `GameState` 中诸如 `ResourcesViewed`、`UnviewedLastResourceGained`、`ItemsViewed`、`ScreensViewed`、`CodexEntriesViewed`、`LayoutSetArtViewed`、`StoreItemPins*`、`InventoryCategoryIndex`、`RunHistoryGameStatsSortMode`、`TextLinePanelCount/SkipCount`、`SprintAutoHoldDetected`、`GardenLastSeedPlanted` 均为纯 UI 提示/输入习惯状态（见第 4 节排除清单），不得污染联机同步核心，仅作为本地客户端存档偏好（若需保留，归本地持久化层而非权威同步闭包）。
+
+### 2.3 $\mathcal{S}_{\text{run}}$：单夜流程状态（`R-*`）
+
+| ID | 状态变量 | 数学域/类型/单位 | 原版源码出处 (`File:Line`) | 生命周期 | 唯一写权 | 因果依赖与同步语义 | 当前 H2T 状态 |
+|---|---|---|---|---|---|---|---|
+| `R-01` | `CurrentRun.RunId`（H2T 单夜代数）, `Revision`, `ActiveBounty`, `IsDreamRun`, `DreamCleared`, `Cleared`, `BountyCleared`, `PlayedTrueEnding`, `UsedStoryReset`, `VictoryMessage`, `EndingRoomName`, `KilledByName`, `EasyModeLevel` | `ℕ`, `ℕ`, `BountyId?`, `bool`, `string?`, `ℕ` | `RunLogic.lua:447, 457, 496`, `SaveLogic.lua:22-47`, `DeathLoopLogic.lua:38, 108` | 单夜 Run | `AW` | 决定本夜规则模式（冥界/地表/混沌试炼/梦境/神明抗性）及结算分支 | **已覆盖**（权威 `CurrentRun` + `h2t_save.lua`） |
+| `R-02` | `CurrentRun.RoomHistory`, `RoomsEntered`, `RoomCreations`, `BiomesReached`, `BiomeVisitOrder`, `EnteredBiomes`, `ClosedDoors`, `BlockedEncounters`, `Blacklist`, `DreamBiomePool`, `NumSubRoomsSpawned` | 房间历史序列与禁止/计数集合 | `RunLogic.lua:393-425`, `RoomLogic.lua:4373-4374` | 单夜 Run | `AW` | 驱动下一房间与遭遇的合法性筛选（`IsRoomEligible`/`IsEncounterEligible`）；`RunDepthCache`/`BiomeDepthCache` 可由 `RoomHistory` 推导归入 $\mathcal{D}$ | **已覆盖**（权威持有；`h2t_save.lua` 整表保存） |
+| `R-03` | `CurrentRun.RewardStores`, `RewardPriorities`, `LootTypeHistory`, `LootBiomeRecord`, `BonusUnusedWeaponName`, `BannedEliteAttributes`, `ForceNextEncounterData` | 奖励池队列、稀有/权重状态、武器加成标记 | `RunLogic.lua:377, 398-399, 421, 458, 487, 502` | 单夜 Run | `AW` | 决定全夜房间奖励与精英词缀抽取序列（受 `W-13` RNG 驱动） | **已覆盖**（权威持有） |
+| `R-04` | `CurrentRun.ShrineUpgrades`, `ShrineUpgradesDisabled`, `TemporaryMetaUpgrades`, `ActiveBiomeTimer`, `BiomeTime`, `BiomeTotalTimes`, `BiomeGameplayTimes`, `TotalTime`, `GameplayTime`, `BiomeTimeKeepsake`, `BlockTimerFlags` | 誓约生效表、计时器 `ℝ≥0` (s)、暂停原因集 | `RunLogic.lua:354-361, 371-373, 391, 488` | 单夜 Run | `AW` | 本夜誓约与限时计时器；`RunClear` 结算直接读取 `GameplayTime` | **已覆盖**（权威持有，`room.clear.time` 下发） |
+| `R-05` | `CurrentRun` 本夜世界统计与共享事件记录：`EncounterDepth`, `EnemyKills`, `EncounterClearStats`, `SpawnRecord`, `UseRecord`, `BiomeUseRecord`, `ActivationRecord`, `ConsumableRecord`, `TriggerRecord`, `WellShopPurchases`, `SurfaceShopPurchases`, `ShadeMercsCollected`, `BiomeStateChangeCount`, `PoseidonDoubleRewardCount`, `RemainingClockworkGoals`, `BiomeHarvestPointsSeen`, `ToolElementsSpawned`, `BiomeBoonSkipCount`, `WorldUpgradesAdded` | 计数/集合表 | `RunLogic.lua:332-427`, `seat_state.lua:428-489` | 单夜 Run | `AW` | 影响本夜房间刷点上限、NPC 事件资格、任务与结算统计 | **已覆盖**（`seat_state.lua:428-489`） |
+| `R-06` | 每席单夜状态 `RunSeat(p)`：`NumRerolls`, `NumTalentPoints`, `SpellCharge`, `PickedTraits`, `BannedTraits`, `ExpiredKeepsakes`, `BlockedKeepsakes`, `SurfacePenaltyCumulativeDamage`, `TotalDamageTaken`, `LifestealUses`, `HasMoneyShield`, `DeathDefianceDamageBoonEligible`, `BadgePurchased`, `RelationshipsAdvanced`, 本夜个人版 `TextLinesRecord/HubTextLinesRecord/TextLinesChoiceRecord/SpeechRecord/GiftRecord/ResourcesGained/ResourcesSpent` | 每席独立数值与记录表 | `RunLogic.lua:344-431, 489-493`, `src/hack/seat_fields.lua:47-56`, `seat_state.lua:391-420` | 单夜×席位 | `AW`（Hub 私聊经 `seatUplink`） | `seat_fields.lua` 已按席交换，但 **`NumRerolls` / `NumTalentPoints` / `SpellCharge` 尚未下发到客端 HUD 状态**！ | **部分缺失**（权威已隔离，协议未下发 `NumRerolls`/`SpellCharge`/`NumTalentPoints`） |
+| `R-07` | 每席 Hub 内换图/状态记忆：`CurrentRun.MapStates`（仅 Hub 同夜重返重放）、`NextHeroStartPoint`, `NextHeroEndPoint`, `StoredHeroLocation`, `StoredHeroAngle` | `map<MapName, ObjStateMap>`, `ObjId?`, `(x,y)?`, `deg?` | `RunLogic.lua:333`, `DeathLoopLogic.lua:293-294`, `seat_state.lua:411-420` | 单夜×席位（Hub） | `SL(p)`（Hub 本地） | 仅三岔路口内 `Hub_Main ↔ Hub_PreRun` 重返时恢复已破坏/已送礼/已对话本地地图状态与进出点位 | **已覆盖**（`seat_state.lua:411-420`、`hub_local.lua`） |
+
+### 2.4 $\mathcal{S}_{\text{room}}$：单房间几何、遭遇与环境状态（`M-*`）
+
+| ID | 状态变量 | 数学域/类型/单位 | 原版源码出处 (`File:Line`) | 生命周期 | 唯一写权 | 因果依赖与同步语义 | 当前 H2T 状态 |
+|---|---|---|---|---|---|---|---|
+| `M-01` | `room.Name`, `room.Inst`（单调房间实例号） | `RoomId`, `ℕ+` | `RunLogic.lua:596`, `SaveLogic.lua:89`, `actors.lua:170` | 单房 Room | `AW` | 唯一标识当前加载地图资产与房间实例代数（防跨房串包） | **已覆盖**（`snap2.room.name`, `inst`） |
+| `M-02` | **`room.Flipped`**（水平镜像布尔位） | `bool` | `RoomLogic.lua:166-175, 4362-4370`, `DeathLoopLogic.lua:245` | 单房 Room | `AW` | **决定整张地图静态碰撞几何、障碍、出生点与门的水平镜像**（50% 概率 `FlipHorizontalChance or 0.5`）。客端必须在 `LoadMap` 前写入 `CurrentRoom.Flipped` 让 `OnPreThingCreation` 调用 `SetConfigOption("FlipMapThings", Flipped)`；回 Hub 强制置 `false` | **严重缺失 / 错误！**（`messages.lua:289` 缺字段，`guest_gate.lua:1510` 硬编码 `Flipped = false`，直接导致 50% 房间空气墙！） |
+| `M-03` | **`room.Encounter.Name`** 与 **`room.Encounter.Spawns`（所需敌人原型名集）** 及 `room.Encounters` 列表 | `EncounterId`, `set<EnemyTemplateId>` | `RunLogic.lua:609-616`, `RoomLogic.lua:1070-1073, 1134-1144, 1593-1616` | 单房 Room | `AW` | 客端 `StartRoom` 需据此运行 `EncounterSpecificDataOverwrites` 与 `LoadSpawnPackages` 预加载全部敌人/Boss `.pkg` 与语音包 | **缺失 / 错误！**（`guest_gate.lua:554, 1512` 用空表 `{}`/`H2TGuestView`，导致 `.pkg` 零预加载！） |
+| `M-04` | `room.Encounter` 运行态：`InProgress`, `Completed`, `CurrentWaveNum`, `WaveCount`, `ActiveEnemyCap`, `TimeLimit/ElapsedTime`, `GroupHealth`, `GroupMaxHealth`, `UseGroupHealthBar`, `HealthBarUnitIds`, `ChronosTransition`, `PlayerTookDamage(p)` | `bool`, `bool`, `ℕ`, `ℕ`, `ℕ`, `ℝ≥0` (s), `ℝ≥0`, `bool`, `map<Seat, bool>` | `EncounterLogic.lua:67-73, 387-413, 546-570`, `CombatLogic.lua:1583-1595, 1777-1790`, `PresentationBiomeI.lua:705` | 单房 Room | `AW` | 决定战斗进行状态、波次进度、群体 Boss 血条（如斯库拉）、无伤判定（`PlayerTookDamage` 按席独立） | **部分覆盖**（仅下发 `combat` 布尔与 `boss` 组血条，缺波次/计时/完美清房标记） |
+| `M-05` | `room.ScaleLock`（联机难度锁：`onlineCount`, `hpFactor`, `damageFactor`） | `{n: ℕ+, hp: ℝ+, dmg: ℝ+}` | `src/gameplay/enemy_scale.lua:7-15`, `src/hack/enemy_scale.lua:5-15` | 单房遭遇锁 | `AW` | 开战瞬间按在线席数锁定，全程不随掉线/重连浮动（D086） | **已覆盖**（权威持有；无需同步至客端因数值已体现在实体 `maxHp` 与伤害结果） |
+| `M-06` | `room.ExitsUnlocked`, `room.Leaving`, `room.HeroStartPoint`, `room.ExitDoorRooms`, `room.UnavailableDoors`, `room.ForceSecretDoor`, `room.LockExtraExits` | `bool`, `bool`, `ObjId?`, `map<DoorId, RoomPreview>`, `set<DoorId>` | `RunLogic.lua:569, 575, 648-650`, `RoomLogic.lua:3778-3871`, `SaveLogic.lua:106-110` | 单房 Room | `AW` | 控制出口总锁、房间离开中标志、进房出生锚点与各门预览目标/奖励 | **部分覆盖**（有 `exits` 与门状态 `locked/unlocked`，缺门目标房/奖励预览写入 `O-04`） |
+| `M-07` | 全局/玩家时间倍率：`SessionState.GameplaySlows`, `SessionState.PlayerGameplaySlows`, `MapState.SimSpeedChanges`, `SessionMapState.ElapsedTimeMultiplierIgnores` | `map<Name, {Amount: ℝ+, IgnoreId?}>`, `map<Name, ℝ+>`, `set<UnitId>` | `CombatLogic.lua:4562-4626`, `EnemyAILogic.lua:10-12, 6403-6415`, `RoomLogic.lua:307, 418` | 单房/瞬态 | `AW` | 克洛诺斯时停（`0.3`）、月神时缓、命中顿帧；须拆分为**世界时间倍率**与**玩家时间倍率**（Chronos 自身在 `Ignores` 中不受时停） | **部分覆盖**（`snap2.room.tm` 仅传单个标量给客端英雄，缺“忽略列表/世界与玩家分离”） |
+| `M-08` | 房间机关/陷阱与环境状态：`trapsEnabled`（`DisableRoomTraps`/`ActivateRoomTraps`）, `MapState.Flags`, `MapState.OilPuddleIds`（油洼燃烧/熄灭状态）, `MapState.UsedSafeZones`, `room.ArenaZone`（多阶段 Boss 切换物理竞技场与 `CameraClamps`，如 Chronos Phase 1/2/3） | `bool`, `map<Flag, any>`, `map<ObjId, enum>`, `set<ObjId>`, `ℕ+` | `RoomLogic.lua:327, 340, 353, 1130`, `PresentationBiomeI.lua:821-871`, `EffectLogic.lua:1141` | 单房 Room | `AW` | 决定陷阱是否伤害、油洼是否引燃、安全区是否失效、Boss 转阶段后合法竞技场与镜头钳制区 | **缺失**（`ArenaZone`、油洼/陷阱启用态均未显式建模，旧代码靠 `ev2 pres cam_clamp` 弱同步，重连即丢！） |
+| `M-09` | Hub 上下文标识（仅当处于三岔路口时有效）：`CurrentHubRoom.Name`（`nil \| "Hub_Main" \| "Hub_PreRun"`）, `PreviousDeathAreaRoom.Name`, `SessionState.InFlashback`, `SessionState.InDreamSequence` | `HubMapId?`, `HubMapId?`, `bool`, `bool` | `SaveLogic.lua:8`, `DeathLoopLogic.lua:268-397`, `hub_local.lua:697-701` | 跨 Hub 房间 | `AW`（Hub 模式同步） | **唯一区分“死亡血池复活 `StartDeathLoop` (`CurrentHubRoom == nil`)”与“断线重连/门切换 `resume` (`CurrentHubRoom ~= nil`)”的独立自由度**！ | **已覆盖**（`hub_mode.lua` + `hub_local.lua:700`；`h2t_save.lua:94-101`） |
+| `M-10` | 房间内每席瞬态战斗计数（权威 `seat_fields.lua` 隔离）：`room.BloodDropCount(p)/Bonus(p)`, `room.TimedBuffStartTimes(p)`, `MapState.UsedBlockDeath(p)`, `MapState.ExCastCount(p)`, `MapState.SprintShields(p)`, `MapState.BossShieldTriggers(p)`, `MapState.TorchFireIndex(p)`, `SessionMapState.InfiniteDeathDefiance` | 每席标量/集合 | `RunLogic.lua:585-586`, `RoomLogic.lua:333-344`, `PresentationBiomeI.lua:876`, `seat_fields.lua:62-130` | 单房×席位 | `AW` | 影响阿瑞斯血滴叠层、跨房限时增益、火炬序列、莫罗斯护符触发一次、Chronos P3 无限死里逃生 | **已覆盖（权威内部）**（`seat_fields.lua` 完整换席；`InfiniteDeathDefiance` 未同步至客端 HUD） |
+
+### 2.5 $\mathcal{S}_{\text{entities}}$：实体动态状态（按 4 类严格拆分）
+
+#### 2.5a 玩家英雄 $\mathcal{S}_{\text{hero}}(p)$（`H-*`）
+
+> **核心设计切分（客户端主位运动 + 权威战斗真值）**：
+> 为彻底消灭 PvE 位置拉扯（rubberbanding）并满足 A1 输入无关性，玩家英雄状态严格划分为 **客户端写权运动学块（`H-01..H-03`）** 与 **权威写权战斗/成长块（`H-04..H-19`）**。权威端**严禁**对本席位做常规位移拉回，仅能通过递增 `tpEpoch`（`H-02`）、施加语义锁 `inputBlockReasons`（`H-17`）或显式强位移事件（如被抓取/击退）覆盖客户端运动学。
+
+| ID | 状态变量 | 数学域/类型/单位 | 原版源码出处 (`File:Line`) | 生命周期 | 唯一写权 | 因果依赖与同步语义 | 当前 H2T 状态 |
+|---|---|---|---|---|---|---|---|
+| `H-01` | `hero(p).pose = (x, y, z, angle)` | `ℝ³ × [0, 360)` (px, px, px, deg) | `GetLocation`, `GetZLocation`, `GetAngle` (`RoomLogic.lua`, `CombatLogic.lua:3283`) | 房间内实时 | **`SL(p)`**（权威在合法可行域边界内采信；`tpEpoch` 变更时重置） | 本席实时运动学真值；权威端用于碰撞/受击/怪物仇恨与转发给其他席位；**无 `vx/vy`**（属派生量 $\mathcal{D}$） | **错误！**（当前为权威虚拟手柄计算+客端 `own_seat.lua` 拉扯对账，且缺 `z` 轴！） |
+| `H-02` | `hero(p).tpEpoch`（与权威强传目标坐标 `(tpX, tpY, tpAngle)`） | `ℕ` + `(ℝ, ℝ, deg)` | `Teleport` (`RoomLogic.lua`, `PresentationBiomeI.lua:826, 862`), `world_view.lua:212-292` | 单房内单调 | **`AW`** | 仅在进房出生、剧情/Boss 转阶段强传、复活回位时递增；客端见到新 `tpEpoch` 才原子瞬移并丢弃旧运动帧 | **已覆盖（雏形）**（`e.tp` 存在，但仍混在常规 `reconcile` 拉扯逻辑内） |
+| `H-03` | `hero(p).locomotionState`（瞬态运动模式：`idle \| move \| dash \| sprint \| air \| channel` + `dashInvulnUntil` / `sprintStartTime`） | 枚举 + `ℝ≥0` (s) | `WeaponLogic.lua:88-350` (`WeaponBlink`, `WeaponSprint`, `SessionMapState.SprintActive/StartTime`) | 帧级瞬态 | `SL(p)` 声明 + `AW` 校验冷却/消耗 | 决定冲刺穿怪/无敌帧窗口、奔跑祝福持续触发（`CheckSprintBoons`）、引导减速；**非动画名，乃物理/判定模式** | **缺失**（旧模型依赖权威虚拟手柄重跑冲刺/奔跑，延迟与失步严重） |
+| `H-04` | `hero(p).health`, `maxHealth`, `reserveHealthSources`, `reserveHealthExtra` | `ℝ≥0`, `ℝ+`, `map<Src, ℝ≥0>`, `ℝ≥0` | `HeroData.lua:6-7`, `RunLogic.lua:4`, `DeathLoopLogic.lua:151-156` | 单夜 Run | `AW` | 当前血量、上限及保留血量（如部分祝福/魔宠封血）；仅存一份，**禁止在 `ents` 与 `hud` 双份冗余** | **部分覆盖且冗余**（`hp/mhp` 在 `ents` 和 `hud` 重复发送，缺 `reserveHealth`） |
+| `H-05` | `hero(p).mana`, `maxMana`, `reserveManaSources`, `manaDrain`, `manaRegenSources` | `ℝ≥0`, `ℝ+`, `map<Src, ℝ≥0>`, `map<Src, bool>`, `map<Src, ℝ>` | `HeroData.lua:8-9`, `RunLogic.lua:5-7`, `CombatLogic.lua:2136`, `WeaponLogic.lua:312` | 单夜 Run | `AW` | 当前蓝量、上限、保留蓝量（如 `ReserveManaHitShieldBoon`）、持续耗蓝与回蓝源 | **部分覆盖**（有 `mp/mmp`，缺 `reserveManaSources`） |
+| `H-06` | `hero(p).healthBuffer`（护甲值，含 `MapState.HealthBufferSources` / `TemporaryHealthBufferSources`）与 `hero(p).hitShields` | `ℝ≥0`, `ℕ` | `CombatLogic.lua:1860`, `RoomLogic.lua:326, 344`, `DeathLoopLogic.lua:152` | 单夜/单房 | `AW` | 护甲优先吸收血量伤害（蜘蛛甲/赫菲斯托斯等）；`HitShields`（如阿卡纳/神佑受击次数盾）按次抵挡而非按值，两者独立 | **缺失**（`HUD_FIELDS` 与 `ENTITY_FIELDS` 均无英雄 `healthBuffer`/`hitShields`！） |
+| `H-07` | `hero(p).lastStands`（死里逃生栈：`[{Name, Icon, HealFraction, HealAmount, ManaFraction, WeaponName, ExpiresKeepsake}, ...]`）与 `maxLastStands`, `lastStandsUsed` | 结构化栈 + `ℕ` + `ℕ` | `HeroData.lua:10, 18-23`, `RunLogic.lua:45-56`, `CombatLogic.lua:2274-2370` | 单夜 Run | `AW` | 必须保留栈序与条目属性（如莫罗斯/图勒/猫宠各条目回血与过期信物不同），**不能简并为一个整数 `ls`** | **错误降维**（`world_view.lua:1149` 仅发长度整数 `ls`，丢失栈内容与图标类型） |
+| `H-08` | `hero(p).lifeState` $\in \{\text{alive}, \text{downed}, \text{dead\_run}, \text{dead\_hub}\}$ | 4 值枚举 | `DeathLoopLogic.lua:52, 151-156`, `HeroData.lua:116, 130`, `src/hack/down.lua:5-25` | 单夜/Hub | `AW` | **独立性证明**：① Hub 中 `IsDead == true` 且 `Health == MaxHealth`；② `CheckLastStand` 期间 `Health <= 0` 但未死；③ 多人中倒地 `downed`（`Health=0` 但不触发 `KillHero`，下房 1 HP 复活）与全灭 `dead_run` 语义完全不同！ | **错误降维**（仅用 `al: bool` + `hp <= 0` 推断，混淆 `downed` 与 `dead_hub`） |
+| `H-09` | `hero(p).weapons`（当前装备武器集合：`Primary`, `Secondary`, `Dash`, `Blink`, `Sprint`, `Cast`, `Spell`）与当前形态 `aspect` | `set<WeaponId>`, `AspectId?` | `HeroData.lua:4, 161-166`, `RunLogic.lua:14-24`, `WeaponSets.lua:40-197` | 单夜 Run | `AW`（Hub 由 `P-02` 写入） | 决定全部合法出招集合；客端需同步以运行本地原版武器规则 | **部分覆盖**（`seat_config.lua` 仅同步 `PrimaryWeapon` 单名，未显式含 `SlottedSpell`/变身武器替换） |
+| `H-10` | `hero(p).traits`（有序实例表：`[{Name, Rarity, StackNum, RemainingUses, Uses, CurrentRoom, CurrentTime, RoomCooldown, TimeCooldown, ActivatedThisBiome, CustomTrayText, Hidden}, ...]`） | 结构化数组 | `HeroData.lua:11`, `TraitLogic.lua`, `RunLogic.lua:2602-2690` | 单夜 Run | `AW` | **核心成长自由度**：包含祝福、锤子、信物、阿卡纳、混沌诅咒、蜘蛛甲、月神咒术；`TraitDictionary`/`HeroTraitValuesCache`/`Elements`/`OlympianBoonCount` 均为派生量 $\mathcal{D}$ | **部分缺失**（`seat_config.lua:64-75` 仅发 `{n, r, l}`，丢失 `RemainingUses`/`CurrentTime`/冷却/激活态） |
+| `H-11` | `hero(p).activeEffects`（`map<EffectName, {Stacks, RemainingSec, Modifier}>`） | 映射表 | `CombatLogic.lua:4327-4330, 4446-4447`, `EffectData.lua`（200 项） | 单房/瞬态 | `AW`（受 `SL(p)` 武器触发同步） | 涵盖全部英雄自身 Buff/Debuff：`ExAttackSuitShield`、`ExAttackSuitDefense`、`CastInvulnerable`、`BuffInvulnerable`、`ReserveManaInvulnerability`、`SafeZone`、`HecateDarkSide`、`PlayerSprintPhasing`、`OmegaBuff`、`StaffSelfBuff`、`ShivaAttackBoost`、`HelOverheat`、`Frenzy`、`Inked`、中毒 `CurrentlyPoisoned`、冰冻/变形等 | **完全缺失！**（`messages.lua` / `world_view.lua` 零字段覆盖） |
+| `H-12` | `hero(p).invulnerableFlags`, `phasingFlags`, `immuneToForceFlags`, `uninterruptibleFlags`, `untargetableFlags`, `notStopsProjectilesFlags` | 6 个 `set<FlagName>` | `CombatLogic.lua:1962-2075`, `src/hack/down.lua:154-170` | 单房/瞬态 | `AW`（冲刺无敌/穿怪窗口与 `H-03` 协同） | 原版以引用计数集合管理无敌、穿单位碰撞（`CollideWithUnits`）、免击退、霸体、不可选中与不挡弹体；`InvulnerableFlags` 非空时一切非穿透伤害归零 | **完全缺失！**（仅客端 `guest_gate.lua:298` 硬设本地 `H2TGuest` 无敌，从未同步权威真值标志集） |
+| `H-13` | `hero(p).ammo`（`map<WeaponName, ℕ>`，如 `WeaponLob` 剩余骷髅弹 0..MaxAmmo）与 `lobAmmoInFlight` | `map<WeaponId, ℕ>`, `ℕ` | `RunLogic.lua:12`, `AmmoLogic.lua:1-66`, `WeaponLogic.lua:2060-2096` | 单房/瞬态 | `AW` | 银白之颅（`WeaponLob`）核心独立资源，发射扣减、捡地面 `LobAmmoPack` 或阶段切换回收 | **缺失**（未同步至客端 HUD 与预测状态） |
+| `H-14` | `hero(p).slottedSpell`（月神咒术）与 `spellCharge`（已消耗蓝量充能进度，范围 `0..Need`）及 `spellInProgress` / `spellMultiuseCount` | `TraitId?`, `ℝ≥0`, `bool`, `ℕ` | `RunLogic.lua:431, 493`, `SpellLogic.lua:389, 770, 1786` | 单夜/单房 | `AW` | 决定月神六芒星咒术是否就绪及多段使用剩余次数 | **缺失**（`guest_gate.lua:755` 仅禁用本地充能，从未下发权威 `SpellCharge`） |
+| `H-15` | `hero(p).polymorphType`（及 `MapState.HostilePolymorph` / `MapState.BabyPolymorph`）与 `SessionMapState.DarkSide` | `PolymorphId?`, `bool`, `set<Flag>` | `EffectLogic.lua:279, 435-506`, `CombatLogic.lua:1974-1997` | 单房/瞬态 | `AW` | 赫卡忒变羊、克洛诺斯变幼年梅利诺厄、暗面形态会替换整套可用武器与碰撞/移速规则 | **缺失**（`messages.lua` 未显式同步变形态） |
+| `H-16` | `hero(p).weaponChargeState`（当前各武器 Ω 蓄力阶段 `MapState.WeaponCharge[w]`、火炬完美时机窗、黑衣导弹锁敌集合 `TargetedEnemies`） | `map<WeaponId, ℕ>`, `set<UnitId>` | `RoomLogic.lua:343`, `WeaponLogic.lua:2013, 2028-2039, 2563` | 帧级瞬态 | `SL(p)` 驱动蓄力起止 → `AW` 判定阶段与耗蓝 | 决定松手时触发普通招式还是 Ω 强化招式及对应耗蓝（详见第 5 节） | **部分覆盖**（仅 `act.ph = "charge"`，无阶段数与锁敌目标集） |
+| `H-17` | `hero(p).inputBlockReasons`（语义锁原因集与能力掩码：`{moveBlocked, attackBlocked, interactBlocked, reasons: set<ReasonId>}`） | `{bool×3, set<ReasonId>}` | `InteractLogic.lua:1553`, `UILogic.lua:848`, `src/hack/input_route.lua:260-344` | 瞬态 | `AW` | **语义能力锁而非硬件按键**：对话/过场/进房屏障/冰冻/抓取/死亡动画期间禁止移动或出招 | **已覆盖**（`hud[s].blk` / `bmv`，但 `own_seat.lua` 将其与虚拟手柄拉回耦合） |
+| `H-18` | `hero(p).recentHeroDamage`（无敌帧累计伤害滑窗，文件级 upvalue） | `ℝ≥0` | `CombatLogic.lua:1904-1935`, `seat_fields.lua:45` | 滑窗 0.6 s | `AW` | 决定短时间累计受伤超过阈值是否触发 1.3 s 受击无敌帧 `InvulnerableFlags.Frame` | **已覆盖（权威内部）**（`seat_fields.lua:45`；客端无需知晓，只需收 `H-12` 结果） |
+| `H-19` | `hero(p).familiarUnit`（本席在场魔宠实体引用及冷却/激活态） | `EntityKey?`, 冷却状态 | `FamiliarLogic.lua`, `PresentationBiomeI.lua:831-834` | 单房 | `AW` | 魔宠挡弹/采集/攻击（青蛙/猫/乌鸦/猎犬/雪貂）归属对应席位并在 Boss 转阶段随席传送 | **部分覆盖**（仅作为普通 `unit` 投影，缺席位归属标记） |
+
+#### 2.5b 怪物 / Boss / NPC $\mathcal{S}_{\text{enemy}}(k)$（`E-*`，全部由权威 `AE` 唯一写入）
+
+| ID | 状态变量 | 数学域/类型/单位 | 原版源码出处 (`File:Line`) | 生命周期 | 唯一写权 | 因果依赖与同步语义 | 当前 H2T 状态 |
+|---|---|---|---|---|---|---|---|
+| `E-01` | `enemy(k).key`, `objectId`, `templateName`, `isNpc`, `isBoss`, `eliteAttributes` | `EntityKey`, `ℕ+`, `EnemyId\|NpcId`, `bool×2`, `set<AttrId>` | `RoomLogic.lua:3214`, `EnemyData*.lua`, `actors.lua:251-270` | 单实体 | `AE` | 实体身份、原版模板、NPC/Boss 类别与精英词缀（护甲/克隆/速度/护盾等） | **部分覆盖**（缺 `eliteAttributes` 与 `isNpc`/`isBoss` 显式标志） |
+| `E-02` | `enemy(k).pose = (x, y, z, angle)` 与 `tpEpoch` | `ℝ³ × [0, 360) × ℕ` | `GetLocation`, `GetZLocation`, `GetAngle`, `EnemyAILogic.lua:1203, 2962, 5231` | 单实体实时 | `AE` | 权威物理引擎积分结果（**已自然包含所有击退/拉扯/击飞 `ApplyForce`/`ApplyUpwardForce`**，见下证明）；`tpEpoch` 消除瞬移插值拖影 | **部分覆盖**（缺 `z` 轴高度，击飞/跳跃如赫卡忒/海神击飞无垂直坐标） |
+| `E-03` | `enemy(k).health`, `maxHealth`, `healthBuffer`, `maxHealthBuffer`, `hitShields`, `alive` (`not IsDead`) | `ℝ≥0`, `ℝ+`, `ℝ≥0`, `ℝ≥0`, `ℕ`, `bool` | `CombatLogic.lua:1503-1524, 1637-1682, 4989-4998`, `world_view.lua:1214-1218` | 单实体 | `AE` | **护甲 `HealthBuffer`（黄条，免疫常规硬直）与受击盾 `HitShields`（蓝心按次抵挡）在所有精英/小怪上都存在**，绝不只属于 Boss！ | **严重缺失！**（`world_view.lua:1214-1218` 仅给 `boss` 血条传 `arm`/`marm`/`sh`，普通精英怪的护甲与受击盾完全未下发！） |
+| `E-04` | `enemy(k).invulnerableFlags`, `untargetable`, `charmed` | `set<FlagName>`, `bool`, `bool` | `CombatLogic.lua:2095-2116`, `EffectLogic.lua:132-140` | 单实体瞬态 | `AE` | 无敌态（转阶段/护盾）、不可选中（潜地/升空）、被魅惑阵营翻转（阿佛洛狄忒魅惑打友军） | **严重缺失！**（仅 `boss.inv` 有布尔，普通单位无敌/魅惑/不可选中全缺） |
+| `E-05` | **`enemy(k).activeEffects`**（全量 Debuff/异常状态：`map<EffectName, {Stacks, RemainingSec, Modifier}>`） | 映射表 | `CombatLogic.lua:4309-4547`, `EffectData.lua`（200 项） | 单实体瞬态 | `AE` | 含**焦灼 `BurnEffect`(1..999层)、冰冻/霜冻 `ChillEffect`、束缚 `Rooted`、虚弱 `WeakEffect`、连携 `DamageShareEffect`(Hitch)、雷击 `DamageEchoEffect`(Blitz)、致盲 `BlindEffect`(Daze)、创伤 `AresStatus`(Wounds)、湿滑/击退增伤 `AmplifyKnockbackEffect`、蒸汽 `SteamEffect`、眩晕 `StunEffect`、变形 `Polymorph`、延迟爆发 `DelayedDamageEffect`、过热 `HelOverheat`、狂乱 `Frenzy`、墨盲 `Inked` 等**。`VulnerabilityEffects` 为其确定性派生量（见第 4 节） | **完全缺失！**（`messages.lua` / `world_view.lua` 零字段覆盖，客端完全看不到 Debuff 层数、状态图标与冻结减速！） |
+| `E-06` | `enemy(k).activeEchoes`（宙斯雷击 Blitz 累计伤害进度：`map<EffectName, {Amount, Threshold, Payoff}>`） | 映射表 | `EffectLogic.lua:81-130` | 单实体瞬态 | `AE` | **独立性证明**：雷击 `DamageEchoEffect` 在达到 `Threshold` 伤害前不断累加 `echoData.Amount`，无法由当前 `hp` 或 `ActiveEffects` 推出 | **缺失**（权威本地存在，未纳入显式状态模型与重连重建） |
+| `E-07` | `enemy(k).speedMultiplier`（单位个体时间/移速倍率，含冰冻/狂乱叠加） | `ℝ+` | `RoomLogic.lua:3348-3354`, `EnemyAILogic.lua:6523`, `EffectLogic.lua:1360` | 单实体瞬态 | `AE` | 驱动单位自身物理、动画速率与 AI 线程时钟倍率 | **缺失**（未同步至客端木偶动画速率） |
+| `E-08` | `enemy(k).aiStageActive`, `aiStagesTotal`, `currentPhase`, `phasesTotal`, `inTransition`, `earlyExit` | `ℕ`, `ℕ`, `ℕ`, `ℕ`, `bool`, `bool` | `EnemyAILogic.lua:5601-5660`, `EnemyData_Chronos.lua:18, 220, 344-540`, `PresentationBiomeI.lua:715` | 单实体（Boss） | `AE` | Boss 多阶段状态机（如赫卡忒/斯库拉/克洛诺斯/提丰）；`currentPhase` 同时决定 `I_Boss01` 竞技场分区 | **仅在 `boss` 血条部分覆盖**（实体本身缺 `inTransition` 与阶段归属） |
+| `E-09` | `enemy(k).activeAttackState = {weaponName, phase, startedTick}`（`phase` $\in \{\text{spawn}, \text{charge}, \text{fire}, \text{recover}\}$） | `{WeaponId, enum, ℕ}?` | `EnemyAILogic.lua:3648-3855`, `world_view.lua:323-350, 927-940` | 瞬态 | `AE` | 语义招式与前摇/出招/后摇阶段（用于客户端派生前摇动画与提示，**非具体动画文件名**） | **已覆盖（但实现为反推 `SetAnimation` 剪辑）**（应改为直接由 AI 招式状态驱动而非钩 `SetAnimation` 反推） |
+| `E-10` | `enemy(k).forcedDisplacement` — **归属证明（非独立 DOF）** | — | `CombatLogic.lua:2622-2623, 4549-4559, 4964` | — | `AE` 物理封闭 | **证明**：海神击退（`ApplyForce`）、击飞（`ApplyUpwardForce`）、聚怪牵引均作用在权威 C++ 物理速度积分器上，其对外全部可观测状态等价于 `E-02` 的实时 `(x, y, z)` 轨迹与 `E-05` 的 `DelayedKnockback` / `ImmuneToForce` 效果状态。无需为怪物额外定义冗余的“击退向量”状态；而**对玩家英雄施加的外力击退/拉扯**属于跨权威边界事件 $\mathcal{E}_{\text{impulse}}$（见第 3 节与第 5 节）。 | 归入 `E-02` + `E-05` + $\mathcal{E}_{\text{impulse}}$ |
+
+#### 2.5c 场景交互物 / 障碍物 / 奖励 / 门 $\mathcal{S}_{\text{obj}}(k)$（`O-*`，全部由权威 `AW` 唯一写入）
+
+| ID | 状态变量 | 数学域/类型/单位 | 原版源码出处 (`File:Line`) | 生命周期 | 唯一写权 | 因果依赖与同步语义 | 当前 H2T 状态 |
+|---|---|---|---|---|---|---|---|
+| `O-01` | `obj(k).key`, `objectId`（原生地图 ID 或动态生成 ID）, `templateName`, `kind` $\in \{\text{door}, \text{loot}, \text{pickup}, \text{breakable}, \text{shopItem}, \text{fountain}, \text{harvest}, \text{challengeSwitch}, \text{ammoPack}, \text{shrine/hubObj}\}$ | 标识与枚举 | `RunLogic.lua:2289`, `RoomLogic.lua:316-325`, `WeaponLogic.lua:2085`, `world_view.lua:1065-1093` | 单房 Room | `AW` | 地图固有物体按 `objectId` 原位绑定；动态物体（奖励/掉落/骷髅弹/商店）按模板生成 | **部分覆盖**（`OBJECT_KINDS` 仅 4 类：`door`/`loot`/`pickup`/`breakable`，缺 `shopItem`/`fountain`/`harvest`/`challengeSwitch`/`ammoPack`！） |
+| `O-02` | `obj(k).pose = (x, y, z)` 与 `tpEpoch` | `ℝ³ × ℕ` | `GetLocation`, `SpawnObstacle`, `world_view.lua:1071-1073` | 单房 Room | `AW` | 动态掉落物位置（含弹跳落点）；原生静态物体以地图 ID 为准 | **已覆盖（缺 `z`）** |
+| `O-03` | `obj(k).state` $\in \{\text{intact}, \text{broken}, \text{locked}, \text{unlocked}, \text{present}, \text{available}, \text{used}, \text{taken}\}$ | 8 值枚举 | `RoomLogic.lua:757, 3778`, `InteractLogic.lua:979`, `world_view.lua:1076-1093, 1313-1325` | 单房 Room | `AW` | 决定可否交互与碰撞开关（如可破坏罐子破坏后消除碰撞） | **部分覆盖**（`messages.lua:269` 仅允许 5 值，与 `bin_wire.lua:51-54` 的 8 值甚至不一致！） |
+| `O-04` | `obj(k).metadata`：门目标与奖励预览 `{nextRoomName, rewardType, lootName, isSecret, cost}`；奖励/商品元数据 `{godName, lootType, costResource, costAmount, shareBySeat: map<Seat, "available"\|"claimed"\|"consumed">}`；`ammoPack` 归属席位 `{ownerSeat}` | 判别联合结构 | `RoomLogic.lua:749-812`, `RewardLogic.lua`, `StoreLogic.lua`, `src/gameplay/shares.lua`, `WeaponLogic.lua:2080-2100` | 单房 Room | `AW` | 客户端呈现门牌图标、商品价格、个人份额是否可领及骷髅弹归属的唯一真值源 | **严重缺失！**（`snap2` 的 `obj` 仅传 `n/sub/st`，门目标房/奖励图标/价格/份额状态均未随 `obj` 同步！） |
+
+#### 2.5d 弹体与持续场 $\mathcal{S}_{\text{proj}}(k)$（`PR-*`）
+
+> **精确数学边界：同步实体弹体 vs 本地视觉预测弹体**
+> - **纳入 $\mathcal{S}_{\text{proj}}$（权威模拟并同步）**：一切**影响非本席玩家决策/伤害/区域占领**或**具有持续场/状态交互语义**的弹体：
+>   1. 全部敌方/Boss 弹体与区域预警弹体（含激光/回旋/追踪/落雷/陨石）；
+>   2. 全部环境陷阱弹体（`WeaponSets.TrapWeapons` / `LavaWeaponNames`）；
+>   3. 玩家持续场与可再交互弹体：`ProjectileCast`（可被 `WeaponCastArm` 触发 Ω 法阵引爆，且带法阵内增益/减速）、`DemeterCastStorm` / `DemeterSprintStorm`、`HestiaSprintPuddle`、`ProjectileTorchOrbit` / `OrbitEx`、`ProjectileLob` / `LobCharged`（落地生成 `LobAmmoPack`）、`SafeZoneDefense`、召唤型弹体。
+> - **排除出 $\mathcal{S}_{\text{proj}}$（纯本地即时视觉预测，归 $\mathcal{V}$）**：本席玩家瞬时弹道/近战挥砍视觉弹体（如本席 `WeaponStaffSwing`、`WeaponDagger`、`WeaponAxe`、`WeaponStaffBall` 发射瞬间由客户端本地武器执行产生，无需等权威回传即可见；其他席位则由权威端 `PR-*` 或队友 $\mathcal{E}_{\text{attack}}$ 驱动呈现）。
+
+| ID | 状态变量 | 数学域/类型/单位 | 原版源码出处 (`File:Line`) | 生命周期 | 唯一写权 | 因果依赖与同步语义 | 当前 H2T 状态 |
+|---|---|---|---|---|---|---|---|
+| `PR-01` | `proj(k).key`, `projectileName`, `ownerKey`, `team` (`hero(p)` / `enemy` / `trap`) | `ProjKey`, `ProjId`, `EntityKey?`, `enum` | `CombatLogic.lua:3692-3716`, `WeaponSets.lua:229-475`, `world_view.lua:656-755` | 弹体存活期 | `AW` | 唯一标识弹体类型、施法者与敌我阵营 | **已覆盖**（缺显式 `team`，靠 `ownerKey` 间接推） |
+| `PR-02` | `proj(k).kinematics = (x, y, z, angle, speed, range, scaleMul, blastRadiusMul, speedMul)` + `targetKey?` + `fireFromTarget` | 数值组 + `EntityKey?` + `bool` | `world_view.lua:662-722`（`GetLocation(IsProjectile=true)`, `GetProjectileDataValue`） | 弹体存活期 | `AW` | 支持直线、追踪（`tgt`）、弧线、定点落雷（`ft`）、缩放/范围祝福修正的完整弹体几何 | **已覆盖（缺 `z` 轴）** |
+| `PR-03` | `proj(k).semanticState`（`armed`：法阵是否已被 `WeaponCastArm` 蓄力引爆；`attachedToKey`：是否附着于某单位如风暴/轨道；`spawnTick`） | `bool`, `EntityKey?`, `ℕ` | `CombatLogic.lua:3287-3307`, `WeaponLogic.lua:316-322` | 弹体存活期 | `AW` | 区分普通法阵与已武装 Ω 法阵，以及附着随动弹体（如火炬环绕/德墨忒尔奔跑风暴） | **缺失**（`snap2` 弹体缺 `armed` 与 `attachedToKey`） |
+
+### 2.6 $\mathcal{S}_{\text{mp}}$：多人联机专属协调状态（宪章接口二，`MP-*`）
+
+> 所有条目均严格收敛于 `src/gameplay/mp_api.lua`（接口二，D136），与原版单人玩法完全正交。
+
+| ID | 状态变量 | 数学域/类型/单位 | 原版/H2T 出处 (`File:Line`) | 生命周期 | 唯一写权 | 因果依赖与同步语义 | 当前 H2T 状态 |
+|---|---|---|---|---|---|---|---|
+| `MP-01` | `mp.roster`（席位表 `1..maxPlayers`：`{seat, playerName, online, presenceState("ok"\|"suspect"\|"offline"), connectionGeneration, joinedAt}`）与 `mp.queued`（夜间排队未入席身份） | 数组 + 队列 | `src/protocol/session.lua`, `presence.lua`, `server.lua:260-308` | 会话 Session | `AW` | 席位绑定与断线重连代数；决定在线席集合、难度缩放人数与全灭判定（D084：掉线未倒地席不触发团灭） | **已覆盖**（但 `snap2` 仅下发 `names`，未下发每席 `online`/`presence` 显式状态） |
+| `MP-02` | `mp.roomBarrier`（进房加载屏障：`{inst, phase("waiting"\|"running"), readySeats, deadline}`） | 状态机 | `src/authority/room_sync.lua`, `src/hack/room_sync_hook.lua` | 单房进场 | `CB` | 阻塞 `SetupPreActivatedEnemies` 直至全部在线席完成 `LoadMap`（含正确 `Flipped` 与 `.pkg` 预加载）并上报 `roomReady` | **已覆盖**（`snap2.room.sync`, `wait`） |
+| `MP-03` | `mp.exitVote`（过门共识投票：`{id, doorId, toRoom, rewardPreview, initiator, deadline, votes[p], result}`） | 共识状态机 | `src/authority/exit_vote.lua`, `messages.lua:326-329` | 单次投票 | `CB` | 统一全队过门时机，共识通过后触发 `LeaveRoom` | **已覆盖**（`snap2.room.exit`） |
+| `MP-04` | `mp.sharedDialogue`（主线共享对话与选项投票：`{id, name, initiator, lineIndex, speaker, textKey, choices, waitKind, vote{votes[p], deadline, res}, autoAdvance}`）与 `mp.gatherBarrier`（主线集合状态 `wait[p]`） | 状态机 | `src/authority/dialogue.lua`, `messages.lua:495-533` | 单次共享对话 | `CB` | 仅主线对话走权威共享推进与选项投票；非主线私聊完全在本地运行并经 `seatUplink` 回写 `P-08` | **已覆盖**（`snap2.room.dlg`, `gat`） |
+| `MP-05` | `mp.cutsceneBarrier`（全局锁定过场屏障：`{id, kind, states[p]("watching"\|"done"\|"skipped"), leftSec, cue{op, tbl, key, idx, flags...}}`） | 屏障状态机 | `src/authority/cutscene.lua`, `src/client/cutscene_play.lua`, `messages.lua:298-317` | 单次过场 | `CB` | 权威不跑视觉演出，发布最小不可约 `cue` 描述符，客端各自按原版演出并回报 `done`/`skip` | **已覆盖**（`snap2.room.cut`） |
+| `MP-06` | `mp.runClearBarrier`（通关/结算屏幕屏障：`{id, kind, clearTime, shrinePoints, msgKey, closed[p], leftSec}`）与 `mp.storyScene`（闪回 `fb{by, form, ph}` / 制作人员表 `cr{ph, el, dur}`） | 屏障 + 场景态 | `src/authority/run_clear.lua`, `hack/flashback.lua`, `hack/credits.lua`, `messages.lua:292-295, 321-324` | 单次结算/过场 | `CB` / `AW` | 同步多人结算关闭倒计时与主线闪回/片尾阶段 | **已覆盖**（`snap2.room.clear`, `fb`, `cr`） |
+| `MP-07` | `mp.boonOffers(p)`（每席独立祝福/升级待选池：`{opportunity("room/reward/round"), lootName, stackUpgrade, options[{name, rarity, level, replaces}]}`）与 `mp.lastGrant(p)`（最近确认序号） | 每席对象 | `src/gameplay/boon.lua`, `src/gameplay/shares.lua`, `messages.lua:347-350` | 单次选祝福 | `AW`（仅向席位 $p$ 下发） | 每席独立份额与幂等机会令牌 `opportunity`，彻底避免重复领奖或抢占他人祝福 | **已覆盖**（`snap2.own.boon`, `gr`） |
+| `MP-08` | `mp.hubMode`（`"local" \| "sync"`）、`mp.hubStateVersion`（跨席 Hub 流版本号与内容摘要 `digest`）、`mp.hubMapLoad`（权威加载代数）、`mp.hubPresence(p)`（各席在 Hub 内的地图名与 `(x, y, angle)`） | 枚举 + `ℕ` + `hash` + 映射 | `src/authority/hub_stream.lua`, `src/hack/hub_mode.lua`, `src/client/hub_local.lua` | Hub 期 | `AW`（位置由 `SL(p)` 上报） | D068 三岔路口本地自由模式的状态版本号与同伴可见位置同步 | **已覆盖**（`room.mode`, `ld`, `hubCommit`, `hubPeers`） |
+| `MP-09` | `mp.hubLeasesAndBuys`：① 誓约祭坛独占写租约 `shrineLease = {holderSeat?, expiresAt}`；② 世界坩埚共同购买确认态 `worldBuy = {id, item, initiator, confirms[p], status}`；③ 出发合流请求 `hubDepart = {kind("escape"\|"dream"), doorId, map, initiator, ready[p]}` | 租约 + 共识态 | `src/hack/hub_claim.lua`, `src/hack/world_purchase.lua`, `src/hack/hub_mode.lua` | Hub 单次互斥/购买 | `CB` | 防止多人并发写不可交换世界键（`ShrineUpgrades`、坩埚世界购买、出发开夜）；注意 `room.buy` 尚未进入 `messages.lua` 白名单（D135 已记录） | **部分缺失**（`world_purchase.lua` 存在，但 `snap2.room` 缺 `buy` 显式状态字段） |
+| `MP-10` | `mp.stateEpoch` / `mp.tick`（权威全局单调状态序号） | `ℕ+` | `src/authority/server.lua:756` | 会话单调 | `AW` | 全局因果偏序与增量/快照基线对齐（**注意**：不含任何输入序列号 `ack`） | **已覆盖**（但当前与输入 `ack[seat]` 耦合，须剥离 `ack`） |
+
+---
+
+## 第 3 节：闭源 C++ 引擎隐态（Hidden Engine DOFs）穷举与边界证明
+
+原版《黑帝斯 2》为闭源 C++ 引擎，Lua 层无法直接读写引擎内部对象内存。若假装这些隐态不存在，两端必然产生不可解释的撕裂。下表对全部 **9 类 C++ 隐态**逐一给出独立性判定、单端封闭边界与必须显式投影的跨端耦合点：
+
+| 编号 | 闭源 C++ 引擎隐态 | 是否为独立自由度？ | 在“客户端主位运动 + 语义事件 + 权威战斗”下的封闭归属 | 必须显式投影到 $\mathcal{S}$ 或 $\mathcal{E}$ 的跨端耦合点（否则必撕裂） |
+|---|---|---|---|---|
+| **C-01** | **2D/2.5D 物理积分器与碰撞多边形**（单位当前速度向量、摩擦力 `Grip`、`ApplyForce` 冲量衰减、重力与 Z 轴弹道、`StopsUnits`/`CollideWithUnits`、`FlipMapThings` 水平镜像变换、`CameraWalls`） | **是**（动力学动量与几何变换是独立物理自由度） | • **怪物/NPC/陷阱/掉落物物理**：100% 封闭在**权威端 C++ 引擎**；<br>• **席位 $p$ 英雄常规移动物理**：100% 封闭在**客户端 $p$ 本地 C++ 引擎**。 | 1. **`M-02` `CurrentRoom.Flipped`**：必须在 `LoadMap` 前同步到所有客户端，否则两端碰撞多边形左右镜像，产生 50% 空气墙；<br>2. **`H-01` `(x,y,z,angle)`**：客户端向权威上报位姿供权威体同步（权威用 `Teleport`/位置写入跟随，不再跑一套独立输入物理积分）；<br>3. **`H-12` `PhasingFlags`/`ImmuneToForceFlags`** 与 **`M-08` `ArenaZone`**：影响穿怪碰撞与合法墙体边界；<br>4. **外力击退玩家 $\mathcal{E}_{\text{impulse}}$**（如敌方强击退/海神波/抓取）与 **`H-02` `tpEpoch`**（强传）：权威显式通知客户端施加同参数 `ApplyForce` 或瞬移。 |
+| **C-02** | **引擎 PRNG 内部状态**（`Randoms[rngId]` 梅森旋转/内部状态寄存器，由 `RandomLogic.lua:17, 60` `randomseed(NextSeeds[rngId], rngId)` 驱动） | **是**（随机序列状态是独立自由度） | **100% 封闭在权威端**（房内所有刷怪、暴击、闪避、祝福选项、下房选择、概率掉落均只在权威端抽取；客户端 `guest_gate.lua` 禁止一切本地玩法随机）。 | 仅持久化跨重启边界需保存 **`W-13` `NextSeeds`**（与 `W-12` `NextRunSeed`）；局内客户端**不需要**同步 C++ PRNG 内部寄存器，因为随机结果已完全物化为权威发布的 $\mathcal{S}$。 |
+| **C-03** | **C++ 武器状态机与对象池**（`GunWeapon::POOL` `0x550A80`、`BlinkWeapon::POOL` `0x5509C0`、`RamWeapon::POOL` `0x550B40` 内的当前连段步、冷却剩余计时、蓄力阶段计时器、完美蓄力窗、弹夹计数、控制交换栈 `SwapWeapon`） | **是**（连段相位、冷却计时、蓄力计时均为历史依赖自由度） | • **本席英雄武器执行与手感反馈**：封闭在**客户端 $p$ 本地原版引擎**（彻底释放键鼠/手柄原生手感，零网络 RTT 输入延迟）；<br>• **伤害/弹体/法力/弹药合法性与命中仲裁**：由权威端收到语义出招事件 $\mathcal{E}_{\text{attack}}$ 后执行（见第 5 节）。 | 1. **`H-09` `Weapons`/`Aspect`** 与 **`H-10` `Traits`**（含修改攻速/蓄力时间/连段/法阵形态的祝福）：权威同步至客户端以重建一致的本地武器属性；<br>2. **语义出招事件 $\mathcal{E}_{\text{attack}}$**（`weaponName`, `stage`, `isPerfectCharge`, `origin`, `aimAngle`, `targetIds`）：客户端在原版 `OnWeaponCharging`/`OnWeaponFired`/`OnWeaponChargeCanceled`/`OnRamWeaponComplete` 触发时上报权威；<br>3. **`H-05` `Mana`**、**`H-13` `Ammo`**、**`H-14` `SpellCharge`**：权威裁定真实消耗与回复并下发，客户端同步对齐。 |
+| **C-04** | **C++ 弹体运动积分器**（直线、抛物线、追踪转向角速度 `AutoLock`/`Homing`、环绕轨道半径角速度、回旋折返、激光射线碰撞） | **是**（瞬时位置、速度、生命周期计时器） | • **全部敌方/Boss/陷阱弹体与持续场（`PR-*`）**：封闭在**权威端**积分碰撞；<br>• **本席纯视觉瞬时出招弹体**：客户端本地即时预测，命中伤害一律以权威为准。 | 1. 对 `PR-*` 实体弹体，权威在快照中持续同步 **`PR-02` 实时位置/角度/参数** 与 **`PR-03` `armed`/`attachedToKey`**，客户端木偶弹体只做无伤可视化投影（`guest_gate.lua:1271` 屏蔽本地回调）；<br>2. 必须使用 `GetLocation({ Id = pid, IsProjectile = true })` 与 `ProjectileExists`（`world_view.lua:98-119`，原版 `GetLocation` 不带 `IsProjectile` 对弹体返回空表）。 |
+| **C-05** | **Root Motion / 动画驱动位移与冲刺曲线**（某些攻击自带前冲位移、冲刺 `WeaponBlink` 瞬移/位移曲线、冲锋怪 `RamWeapon`） | **是**（动画帧推进耦合到空间位移） | • **怪物 Root Motion**：封闭在权威端，结果通过 `E-02` `(x,y,z)` 输出；<br>• **玩家 Root Motion / 冲刺位移**：封闭在客户端 $p$ 本地引擎，结果通过 `H-01` `(x,y,z)` 输出。 | 冲刺的**物理穿怪与无敌帧窗口**（`WeaponBlink`）通过 **`H-03` `locomotionState`** 与 **`H-12` `InvulnerableFlags`/`PhasingFlags`** 同步至权威，避免客户端“已闪过弹幕”而权威端因未获知冲刺无敌窗口误判掉血。 |
+| **C-06** | **引擎 Effect 状态机内部计时器**（`ApplyEffect` 创建的 C++ Effect 节点：剩余时长 `Duration`、DOT 下次跳伤时刻、当前堆叠数 `Stacks`、效果免疫列表 `AddEffectBlock`） | **是**（剩余时间、跳伤相位、层数均为独立自由度） | **100% 封闭在权威端**（一切 DOT 跳伤、减速倍率、易伤、眩晕打断、免疫冷却均由权威端计算）。 | 权威通过挂接原版 `OnEffectApply`（`CombatLogic.lua:4309`）、`OnEffectCleared`（`:4409`）、`OnEffectStackDecrease`（`:4540`）将效果投影为 **`H-11` / `E-05` `activeEffects`（含名称、层数、剩余时长）** 以及 **`E-07` `speedMultiplier`** 与 **`H-12` 标志集**。 |
+| **C-07** | **Lua/C++ 协程调度器状态**（`Main.lua` 中的 `_threads`、`_eventListeners`、`_events`、`wait` 剩余时间、受 `ElapsedTimeMultiplier` 缩放的线程时间流） | **是**（活跃协程的续延点与等待计时是完整系统态的一部分） | • **玩法协程**（AI 线程 `StagedAI`/`SetAI`、Encounter 刷怪波次、DOT/延迟伤害、房间逻辑）：100% 封闭在**权威端**；<br>• **纯演出协程**（客户端本地播放 `CutscenePlay` / `RoomIntro` / 私聊 `TalkLocal`）：100% 封闭在**各客户端本地**（D136 已用隔离沙箱与 `hubOuterCos` 严防污染玩法态）。 | 1. 跨房/切图时客户端必须清理陈旧演出协程与 `_events` 缓存（D136 R17-R21 已证明）；<br>2. **绝不同步协程对象本身**——在任意时刻重连时，权威端协程继续推进并持续产出最新 $\mathcal{S}(t)$，新客户端只需投影 $\mathcal{S}(t)$ 即可无缝加入。 |
+| **C-08** | **引擎 NavMesh / 寻路网格与动态障碍掩码**（`IsLocationBlocked`、障碍物 `StopsUnits` 标记、`MapState.SpawnPoints`） | 静态部分属 $\mathcal{K}$，动态开关属 $\mathcal{S}$ | 由地图静态资产 $\mathcal{K}$ + `M-02` `Flipped` + `O-03` 障碍物破坏状态 + `M-08` 竞技场分区在两端各自确定性还原。 | 凡动态改变可行域的要素——`M-02` `Flipped`、`O-03`（可破坏物 `intact→broken` / 门锁 / 临时路障）、`M-08` `ArenaZone`——全部显式纳入 $\mathcal{S}$，确保两端碰撞网格零分歧。 |
+| **C-09** | **引擎输入/外设子系统**（`InputHandler`、`MouseHandler`、`Cursor::HandleInput`、`SDL_GameController` 虚拟/实体手柄通道、`UseMouse` 配置、`AllowControlHotSwap`） | **否（非游戏状态！）** | **完全位于状态空间 $\mathcal{S}$ 之外（A1 输入方式无关性）**。每个客户端直接使用原版引擎原生键鼠/手柄/AI 驱动本地英雄；权威端无头运行，**不需要任何虚拟手柄或外设输入通道**！ | **零跨端耦合！** 仅当本地输入被本地原版引擎解析为位姿变化（$\mathcal{E}_{\text{pose}}$）或语义出招/交互事件（$\mathcal{E}_{\text{act}}$）后才跨越网络边界。现有 `native/host-input` 中全部虚拟手柄采样与鼠标内存读取均属历史包袱（见第 6.2 节）。 |
+
+---
+
+## 第 4 节：严格排除清单（非状态污染物与派生量）
+
+### 4.1 输入方式层（Non-State Inputs — 违反公理 A1，严禁混入 $\mathcal{S}$）
+
+| 现存污染物 | 所在 H2T 位置 | 违反公理 | 语义事件 $\mathcal{E}$ 替代方案 |
+|---|---|---|---|
+| 原始按键位掩码 `buttons` (`Attack1/2/3/Rush/Use/Shout/Select/Cancel`) | `protocol/actions.lua:4`, `messages.lua:17-30`, `bin_wire.lua:173-266` | A1（绑定手柄/键盘键位编码） | 替换为语义出招事件 `E_ATK`（`weaponName`, `phase`, `chargeStage`, `aimAngle`, `origin`）与语义交互事件 `E_USE`（`targetId`, `interactKind`） |
+| 摇杆轴 `moveX/moveY`、`aimX/aimY`、鼠标世界坐标 `cursorWorldX/Y` | `hack/input_route.lua:73-121`, `native/host-input/local-device.hpp:80-182` | A1（外设采样，导致强耦合死区与鼠标内存偏移） | 移动替换为本席连续位姿 `E_POSE(x, y, z, angle, locomotionState)`；瞄准方向直接由本地引擎解析后的出招 `aimAngle` / 锁敌 `targetId` 上报 |
+| 短按边沿计数 `taps` 与 `input_edges.lua` 展开队列 | `messages.lua:125-137`, `authority/input_edges.lua:1-185` | A1（只因 30 Hz 按键采样丢失短按而生的补丁） | 语义事件 `OnWeaponFired` / `OnUsed` 天然为可靠离散事件，零短按丢失，整模块删除 |
+| `UseMouse = false` 强制内存覆写与 `Aim.STICK` 假推杆 | `hack/aim.lua:25-140`, `guest_gate.lua:1170-1172` | A1（破坏键鼠原生鼠标瞄准体验） | 彻底删除；客户端键鼠玩家恢复 100% 原版鼠标指哪打哪，出招后上报最终 `aimAngle` |
+| 虚拟手柄通道（`h2t_active_*`, `h2t_guest_*`, `h2t_sampler_*`, `h2t_local_device`） | `hack/host_input.lua`, `hack/guest_input.lua`, `native/host-input/*sampler*` | A1（用伪造外设反向注入权威端） | 权威端直接按 $\mathcal{E}_{\text{pose}}$ 与 $\mathcal{E}_{\text{act}}$ 驱动各席位逻辑，不再向 C++ 注入任何虚拟手柄 |
+| 输入对账序号 `ack[seat]` 与本地预测回滚历史 `own.history[seq]` | `messages.lua:337`, `client/own_seat.lua:208-401`, `server.lua:860-890` | A1 + A5（双端输入重放与位置拉扯根源） | 客户端主位运动（`H-01` 客户端写权）+ 权威 `H-02` `tpEpoch` 强传，彻底消除 `ack` 与 `reconcile` 拉回 |
+| `GameState.SprintAutoHoldDetected` | `WeaponLogic.lua:118`, `seat_state.lua:166` | A1（仅检测玩家是否习惯长按冲刺键） | 移出联机状态闭包，仅作本地配置项 |
+
+### 4.2 派生量 $\mathcal{D} = g(\mathcal{S}; \mathcal{K})$ 与纯视觉/音频/UI 投影 $\mathcal{V} = f(\mathcal{S}, \mathcal{E}; \mathcal{K})$（违反公理 A2 / A4）
+
+| 排除项 | 类别 | 精确映射公式（从 $\mathcal{S}$ 与 $\mathcal{K}$ 推导） | 当前 H2T 污染现状 |
+|---|---|---|---|
+| 实体速度 `(vx, vy)` | $\mathcal{D}$ | $\mathbf{v}(t) = \frac{\mathbf{x}(t) - \mathbf{x}(t-\Delta t)}{\Delta t}$（当 `tpEpoch` 不变）；`tpEpoch` 变化时 $\mathbf{v}=\mathbf{0}$ | **严重污染**：`world_view.lua:893-903` 写入 `snap2.ents[].vx/vy`，`bin_wire.lua:701-714` 又花逻辑做“0字节推导+偏差回传” |
+| 受击时刻 `hitT` 与伤害飘字 `DamageText` | $\mathcal{D}$ / $\mathcal{V}$ | `hitT` 由 $\Delta \text{hp} < 0$ 或 $\Delta \text{healthBuffer} < 0$ 或 $\Delta \text{hitShields} < 0$ 瞬时触发；飘字 $= f(\Delta\text{hp}, \Delta\text{arm}, \text{isCrit})$ | **污染**：`world_view.lua:919-921` 在 `snap2.ents[]` 持久化 `hitT`；`pres_mirror.lua` 通过 `ev2 pres combat_text` 转发飘字 |
+| `ents[hero].hp/mhp` 与 `hud[seat].hp/mhp` 双份副本 | $\mathcal{D}$（重复） | 同一英雄的 `H-04` 在同一 `snap2` 帧中发送两次 | **污染**：`world_view.lua:908` 与 `1142` 双重发送 |
+| `victim.VulnerabilityEffects`（源起增伤计数表） | $\mathcal{D}$ | $\{ \text{cat}(e) \mid e \in \text{ActiveEffects}, \text{EffectData}[e].\text{IsVulnerabilityEffect} = \text{true} \}$（`CombatLogic.lua:4389-4406`，全脚本扫描证实 `IsVulnerabilityEffect` 仅存在于静态 `*Data.lua` 中 18 处） | 权威本地缓存，绝不纳入同步 $\mathcal{S}$ |
+| `Hero.TraitDictionary`, `HeroTraitValuesCache`, `FirstTraitWithPropertyCache`, `AllLinkedWeaponsCache`, `Elements`, `OlympianBoonCount`, `UniqueGodCount`, `HammerCount`, `WeaponDataOverride` | $\mathcal{D}$ | 全部由 `(H-09 Weapons, H-10 Traits)` 经原版 `UpdateHeroTraitDictionary` / `ProcessHeroTraitChanges` 确定性重建（`SaveLogic.lua:76-85` 原版存档黑名单亦佐证其为派生缓存） | 无需同步，由客端/权威按 `H-09`/`H-10` 各自重建 |
+| 16 个 `GameState.*Cache` 与 `CurrentRun.RunDepthCache`/`BiomeDepthCache`/`ErisCurseDamageMultiplierDisplay`/`CurrentRoom.AcquiredSlot` | $\mathcal{D}$ | `ClearedRunsCache`、`RoomsEntered`、`RoomCountCache`、`Encounters*Cache`、`Highest*Cache`、`Fastest*Cache` 等由 `W-10 RunHistory` 算出；`SpentShrinePointsCache` 由 `W-07 ShrineUpgrades` 算出；`CosmeticsPurchasedCountCache` 由 `W-01` 算出；4 个 `MetaUpgrade*Cache` 由 `P-04` 算出 | `seat_state.lua:365-386, 493-504` 已正确标注为 `derived`，但在 `h2tsave` 中仍随原版表整份落盘 |
+| 动画剪辑 `clip`、透明度 `vis`、缩放 `sc`、实体特效锚点 `c="fx"`（`sr/g/sp/att/oz/mkr`） | $\mathcal{V}$ | $\text{clip} = f(\text{pose}, \text{locomotionState}, \text{activeAttackState}, \text{activeEffects}, \text{lifeState}; \mathcal{K})$；预警圈由 `E-09` 招式阶段与 `PR-*` 弹体投影 | **重度污染**：`messages.lua:268-277` 与 `world_view.lua:381-475, 976-1048` 把大量纯视觉 `c="fx"` 塞进实体快照，并把 `ev2 anim/fx/between` 与状态字典绑定！ |
+| 进房镜头元数据 `room.intro`、区域横幅 `room.bnr`、动态 BGM `room.bgm`、`ev2 k="pres"`（11 类视觉/音效原语）与 `ev2 k="speech"` | $\mathcal{V}$ | 进房镜头与横幅 $= f(M\text{-}01, M\text{-}03, M\text{-}06, R\text{-}02; \mathcal{K})$；BGM $= f(M\text{-}01, M\text{-}04, E\text{-}08; \mathcal{K})$；受击闪白/震屏/飘字/音效 $= f(\Delta \mathcal{S}, \mathcal{E})$ | **重度污染**：`messages.lua:289, 362-432` 把纯渲染指令（`fontScale`, `offsetY`, `color`, `Flash`, `ShakeScreen`, `FadeIn/FadeOut`, `PanCamera`, `PlaySound`）塞进 `snap2.room` 与 `ev2`！ |
+| 交互提示文字 `Prompt`、Boss 血条 UI 句柄、纯本地界面状态（`ScreenAnchors`、`ActiveScreens`、`ResourcesViewed`、`ItemsViewed`、`ScreensViewed`、`CodexEntriesViewed`、`CodexStatus.Selected*`、`StoreItemPins*`、`InventoryCategoryIndex`、`RunHistoryGameStatsSortMode`、`GardenLastSeedPlanted`、`TextLinePanel*Count`、`ActiveObjectiveSet`） | $\mathcal{V}$ | 提示 $= f(\mathcal{S}_{\text{obj}}, \text{hero.pose})$；已看红点/排序/光标纯属本机 UI 呈现，不影响任何语义规则 | `seat_state.lua:129-130, 138-140, 183-197, 229` 将其归入个人状态同步，应降级为纯本地客户端偏好 |
+
+---
+
+## 第 5 节：语义转移事件集合 $\mathcal{E}$（零按键上报模型）
+
+彻底废除 `t="in"` 原始按键上报后，驱动 $\mathcal{S}(t^+) = T(\mathcal{S}(t), \mathcal{E}(t); \mathcal{K})$ 的最小完备、输入方式无关事件集如下。
+
+### 5.1 客户端 → 权威端事件集 $\mathcal{E}_{\text{C}\to\text{A}}$
+
+#### A. 连续本席位姿状态流（30–60 Hz，可丢弃覆写 `LATEST`，仅作用于客户端写权的 `H-01`/`H-03`）
+- **`E_POSE(seat, roomInst, tpEpoch, x, y, z, angle, locomotionState, clientTime)`**
+  - **代数防重放**：权威端仅接受 `roomInst == currentInst` 且 `tpEpoch == hero(seat).tpEpoch` 的位姿更新；若权威刚刚递增了 `tpEpoch`（强传），在收到客户端确认新 `tpEpoch` 前忽略旧代位姿；
+  - **合理性护栏（非拉扯）**：当 `hero(seat).inputBlockReasons.moveBlocked == true` 或 `lifeState ~= "alive"` 时，权威直接拒绝位移；其余时刻权威按客户端位姿更新权威侧席位实体坐标（用于怪物寻路/仇恨、敌方弹体命中检测与广播给其他席位），**绝不向本席发常规位置拉回**。
+
+#### B. 离散语义出招事件（可靠有序，零按键编码，全量覆盖原版 6 把武器 + 24 形态 + 法阵 + 冲刺/奔跑 + 7 咒术 + 4 魔宠）
+
+原版引擎在客户端本地执行武器输入解析后，于 `CombatLogic.lua:83, 3032, 3083, 3142, 3287` 与 `WeaponLogic.lua:88, 295, 308, 436, 2018, 2060` 触发原生语义钩子，映射为以下 **5 个统一出招事件原语**：
+
+| 事件原语 | 载荷字段 | 原版客户端挂钩点 | 权威端执行语义 |
+|---|---|---|---|
+| **`E_ATK_CHARGE_START`** | `{seat, roomInst, weaponName, chargeStage, origin(x,y,z), aimAngle, targetIds?}` | `OnWeaponCharging` (`CombatLogic.lua:3032`)、黑衣锁敌 `WeaponLogic.lua:2563` | 更新 `H-16` 蓄力态；若为黑衣 Ω 蓄力盾 (`WeaponSuitCharged`) 则挂 `ExAttackSuitShield`/`ExAttackSuitDefense`；若带 `RushOverride` 则同步约束 |
+| **`E_ATK_CHARGE_STAGE`** | `{seat, roomInst, weaponName, chargeStage, targetIds?}` | `DoWeaponCharge` 阶段跃迁 (`WeaponLogic.lua:1015, 1151`)、黑衣导弹锁敌追加 | 同步 `MapState.WeaponCharge[w]` 阶段（供 `IsExWeapon` 与法力校验）；记录黑衣锁敌列表 |
+| **`E_ATK_FIRE`** | `{seat, roomInst, weaponName, chargeStage, isPerfectCharge, origin(x,y,z), aimAngle, targetPoint(x,y)?, targetIds?}` | `OnWeaponFired` (`CombatLogic.lua:3142, 3287`, `WeaponLogic.lua:88, 295, 436, 2060`, `SpellLogic.lua:1031`) | 在本席 `SeatContext` 下校验 `H-09/H-17`、蓝量 `H-05`、弹药 `H-13`、咒术充能 `H-14`；执行扣蓝/扣弹与原版 `FireWeaponFromUnit` / `CreateProjectileFromUnit` / 命中与祝福 `OnWeaponFiredFunctions` 回调；若为 `WeaponCastArm` 则武装本席现有 `ProjectileCast` |
+| **`E_ATK_CHARGE_CANCEL`** | `{seat, roomInst, weaponName}` | `OnWeaponChargeCanceled` (`CombatLogic.lua:3083`, `WeaponLogic.lua:397, 406, 1761`) | 清理 `H-16` 蓄力态及护盾（如取消黑衣格挡、取消匕首瞬移/骷髅蓄力） |
+| **`E_ATK_SPRINT_END`** | `{seat, roomInst}` | `OnRamWeaponComplete{"WeaponSprint"}` (`WeaponLogic.lua:308`) | 结束 `WeaponSprint` 持续奔跑、清除 `ManaDrain` 与附着风暴弹体 `DetachProjectiles` |
+
+**全 6 把主武器 + 衍生系统完备覆盖核验（依据 `WeaponSets.lua` & `WeaponData_*.lua` & `TraitData_Aspect.lua`）**：
+
+| 武器类别 | 原版全量武器与衍生名（核对源码） | 特殊机制与对应语义事件 |
+|---|---|---|
+| **1. 女巫法杖 (`WeaponStaffSwing`)** | `WeaponStaffSwing/2/3/5`, `WeaponStaffDash`, `WeaponStaffBolt/Charged`, `WeaponStaffBall/2` (`WeaponData_Staff.lua:4-556`)；4 形态 (`TraitData_Aspect.lua:4-269`) | 3 段连斩、冲刺斩、Ω 挥斩 (`Swing5`)、特攻法球与 Ω 法球 (`Ball` 含 `ChargeWeaponStages`)、阿努比斯区域法场——全部落入 `E_ATK_CHARGE_*` + `E_ATK_FIRE` |
+| **2. 姊妹双刃 (`WeaponDagger`)** | `WeaponDagger/2/5`, `WeaponDaggerDash`, `WeaponDaggerMultiStab`, `WeaponDaggerDouble`, `WeaponDaggerThrow` (`WeaponData_Dagger.lua:4-366`)；4 形态 (`:874-1156`) | 连段、Ω 背刺瞬移 (`WeaponDagger5` 携带 `MarkDaggerTarget` 的 `targetIds` + `WeaponDaggerBlink` 落点)、扇形投掷与 Ω 蓄力投掷、潘/阿耳忒弥斯格挡反击 (`DaggerBlockAspect`)——全部由 `targetIds` + `E_ATK_*` 覆盖 |
+| **3. 月石之斧 (`WeaponAxe`)** | `WeaponAxe/2/3/4/5`, `WeaponAxeDash`, `WeaponAxeSpin`, `WeaponAxeBlock2`, `WeaponAxeSpecial/Swing` (`WeaponData_Axe.lua:4-500`)；4 形态 (`:3406-3752`) | 慢速重连段、Ω 旋风斩 (`WeaponAxeSpin` 引导持续旋转)、特攻横扫与 Ω 冲击波 (`WeaponAxeSpecialSwing`)、卡戎引爆法阵 (`AxeArmCastAspect`)——`WeaponAxeSpin` 的持续旋风由 `E_ATK_FIRE` 启动、位移由 `E_POSE` 跟随 |
+| **4. 幽冥火炬 (`WeaponTorch`)** | `WeaponTorch`, `WeaponTorchSpecial` (`WeaponData_Torch.lua:4-173`)；4 形态 (`:2396-2907`) | **最苛刻武器**：① 连续引导发射（`TorchRepeatedFire` 维护 `MapState.TorchFireIndex`）且松手早射完美蓄力（原版 `WeaponLogic.lua:2018` `OnControlReleased{"Attack2"}`）：客户端本地检测到完美窗口后直接产出带 `isPerfectCharge = true` 的 `E_ATK_FIRE`，**零按键上报**；② 环绕火球 `ProjectileTorchOrbit`/`OrbitEx` 由权威归入 `PR-*` 附着弹体；③ 厄俄斯晨星 (`TorchSprintRecallAspect`) 与苏帕伊自动火 (`TorchAutofireAspect`) 均通过 `E_ATK_FIRE` + 权威弹体模拟闭环 |
+| **5. 银白之颅 (`WeaponLob`)** | `WeaponLob`, `WeaponLobSpecial`, `WeaponLobGun`, `WeaponSkullImpulse`, `WeaponLobPulse/ChargedPulse` (`WeaponData_Lob.lua:4-477`)；4 形态 (`:1646-2097`) | 4 发实体弹药 (`H-13` `ammo`)：发射 `E_ATK_FIRE("WeaponLob")` 扣弹并生成 `ProjectileLob` (`PR-*`)，落地生成可拾取 `LobAmmoPack` (`O-01/O-04`)，客户端走近由权威自动吸取回弹（或美狄亚近身引爆 / 赫尔无弹枪 `WeaponLobGun`）；Ω 特攻冲撞含无敌窗口 `LobShortInvulnerable` (`H-11`) |
+| **6. 漆黑战衣 (`WeaponSuit`)** | `WeaponSuit/2/3`, `WeaponSuitDash`, `WeaponSuitDouble`, `WeaponSuitCharged`, `WeaponSuitRanged` (`WeaponData_Suit.lua:4-439`)；4 形态 (`:4607-4989`) | ① Ω 攻击前蓄力举盾格挡（`E_ATK_CHARGE_START("WeaponSuitCharged")` → 权威挂 `ExAttackSuitShield` + `ExAttackSuitDefense`，松手 `E_ATK_FIRE` 爆发轰拳）；② Ω 特攻多目标导弹锁敌（`E_ATK_CHARGE_STAGE("WeaponSuitRanged", targetIds=[...])` → 松手 `E_ATK_FIRE` 向已锁 `targetIds` 齐射 `ProjectileSuitRangedGuided`） |
+| **7. 法阵 / 冲刺 / 奔跑 / 咒术 / 魔宠** | `WeaponCast`, `WeaponCastArm`, `WeaponCastProjectile*`, `WeaponAnywhereCast`, `WeaponCastLob`, `WeaponBlink`, `WeaponSprint`, `WeaponSpell*` (7个), `WeaponTransform*` (2个) (`WeaponSets.lua:9-187`) | • `WeaponBlink`：`E_ATK_FIRE("WeaponBlink")` 启动冲刺无敌/穿怪窗口与冲刺祝福；<br>• `WeaponSprint`：`E_ATK_FIRE("WeaponSprint")` 启动 + `E_ATK_SPRINT_END` 结束；<br>• `WeaponCast` / `WeaponCastArm`：放置/武装持续法阵（`PR-03`）；<br>• `WeaponSpell*`：校验 `H-14` `SpellCharge` 后触发（含变身 `WeaponTransform*` 替换 `H-09` 与时缓 `M-07`）；<br>• 魔宠主动效果由权威 AI/交互闭环驱动。 |
+
+#### C. 离散语义交互与联机接口二事件（可靠有序）
+- **`E_INTERACT(seat, roomInst, targetObjectId, interactKind)`**（`interactKind` $\in \{\text{use}, \text{gift}, \text{special}, \text{reroll}\}$）：替代旧的 `Use` 按键位与 `OnControlPressed{"Gift"/"Reroll"/"SpecialInteract"}`；权威校验距离与所有权后执行对应 `UseLoot`/`UseConsumableItem`/`UseHealthFountain`/`UseNPC`/`AttemptUseDoor`（转为过门投票）等。
+- **接口二 MP 操作事件**（严格对应 `src/gameplay/mp_api.lua`）：`E_ROOM_READY(inst)`、`E_EXIT_VOTE(op, doorId)`、`E_TALK(op, choiceIdx)`、`E_BOON_CHOOSE(opportunity, choice)`、`E_CUTSCENE(id, op)`、`E_RUN_CLEAR_CLOSE`、`E_HUB_CLAIM(op, target, args)`、`E_HUB_BUY(op, item)`、`E_HUB_GIFT(...)`、`E_HUB_TALK(...)`、`E_HUB_DEPART(kind, doorId)`、`E_SEAT_UPLINK(delta/commit)`、`E_CLOSURE_SYNC`、`E_LEAVE`。
+
+### 5.2 权威端 → 客户端事件集 $\mathcal{E}_{\text{A}\to\text{C}}$
+
+| 事件 / 信道 | 传输特性 | 载荷语义 |
+|---|---|---|
+| **世界状态快照 / 增量 (`S_STATE`)** | `LATEST` 可覆写，**严禁与可靠事件共享可变字典** | 完整或基于独立状态字典的 `M-*`, `H-02..H-19`, `E-*`, `O-*`, `PR-*`, `MP-*` 状态（**绝不对本席 `H-01` 做常规位移覆写**） |
+| **强传与外力冲量事件 (`E_HERO_FORCE`)** | 可靠有序 | ① 显式强传 `{seat, tpEpoch, x, y, z, angle, reason}`（仅房切/转阶段/复活）；② 外部击退/拉扯冲量 `{seat, speed, angle, upwardSpeed, loseFootingSec}`（让客户端本机物理自然执行受击击退而不硬拉坐标） |
+| **离散语义状态跃迁 (`E_STATE_EVENT`)** | 可靠有序，**仅含玩法事实，不含视觉参数** | 实体受击事实（`victimKey, dmgHp, dmgArm, shBroken, isCrit, sourceWeapon, effectName`）、效果施加/清除事实、弹体生成/消亡事实、奖励确认回执；客户端据此本地派生飘字/闪白/音效/粒子 $\mathcal{V} = f(\mathcal{S}, \mathcal{E})$ |
+| **持久/Hub 状态流 (`S_PERSIST_STREAM`)** | 可靠分块 + `commit` 原子切换 | $\mathcal{S}_{\text{world}}$ 与 $\mathcal{S}_{\text{seat}}(p)$ 完整快照与增量提交（进出 Hub、离开保存闭包） |
+
+---
+
+## 第 6 节：当前 H2T 代码库的完备性差距与历史包袱清单（Audit Gap Matrix）
+
+### 6.1 缺失或错误的自由度清单（Missing / Broken DOFs）
+
+| 优先级 | 闭包 ID | 现状缺陷描述 | 当前 H2T 精确代码位置 | 实机故障表现 |
+|---|---|---|---|---|
+| **P0** | `M-02` | **`CurrentRoom.Flipped` 彻底缺失**，客端硬编码 `Flipped = false` | `src/protocol/messages.lua:289`（`ROOM_FIELDS` 无 `flipped`）；`src/hack/guest_gate.lua:1510`（`Flipped = false`） | **50% 战斗房碰撞几何左右镜像反转，玩家直接撞空气墙、穿实墙、门位错乱** |
+| **P0** | `M-03` | **客端 `StartRoom` 使用空/假 `Encounter`**，完全跳过 `.pkg` 预加载与遭遇覆写 | `src/hack/guest_gate.lua:554`（`{ Encounter = {} }`）与 `:1512`（`Encounter = { Name = "H2TGuestView" }`） | 客端从未执行 `LoadSpawnPackages` 预载敌怪与 Boss 包，导致首帧掉帧、贴图缺失或音频缺包 |
+| **P0** | `H-01` | **英雄位姿归属错误**：采用“客端报按键 → 权威虚拟手柄算位移 → 客端预测对账拉回” | `src/client/own_seat.lua:288-401`, `src/client/play.lua:275-289`, `src/hack/input_route.lua:73-175` | PvE 手感拉扯、键鼠鼠标瞄准被强关（`UseMouse=false`）、高延迟下频繁 `snap`/`smooth` 瞬移 |
+| **P0** | `E-05`, `H-11` | **怪物与英雄全量状态效果 `ActiveEffects` 彻底缺失**（含 `E-06` 雷击 `ActiveEchoes`、`E-07` `speedMultiplier`） | `src/protocol/messages.lua:276-277`, `src/hack/world_view.lua:905-924` | 客端完全看不到敌我冰冻、焦灼层数、虚弱、连携、雷击、眩晕、致盲、变形与单位减速 |
+| **P0** | `H-12`, `E-04` | **无敌/穿怪/免击退/不可选中/魅惑标志集缺失** | `src/protocol/messages.lua:276, 333`, `src/hack/world_view.lua:1140-1157, 1223` | 冲刺穿怪/无敌窗口不同步；普通单位无敌/魅惑/潜地态在客端无任何表现 |
+| **P1** | `E-03`, `H-06` | **普通精英怪与玩家英雄的护甲 `HealthBuffer` 与受击盾 `HitShields` 缺失** | `src/hack/world_view.lua:1142`（无 `arm/sh`）、`:1214-1218`（仅 `boss` 血条读取） | 精英怪黄条护甲与蓝心盾、玩家蜘蛛甲/护甲在客端完全不可见 |
+| **P1** | `H-07`, `H-08` | `LastStands` 降维为单个整数 `ls`；`lifeState` 降维为 `al: bool` | `src/hack/world_view.lua:1148-1152`, `src/hack/actors.lua:253, 311` | 客端无法区分不同图标/规则的死里逃生条目，且混淆倒地 `downed`、全灭与 Hub `IsDead` |
+| **P1** | `H-10`, `H-13`, `H-14`, `R-06` | `Traits` 缺剩余次数/冷却/限时；缺 `WeaponLob` 弹药 `Ammo`、`SpellCharge`、`NumRerolls`/`NumTalentPoints`、`ReserveMana`/`ReserveHealth` | `src/gameplay/seat_config.lua:64-75`, `src/hack/world_view.lua:1140-1156` | 客端原生 HUD 无法准确显示骷髅弹数、月神咒术充能、骰子次数、祝福剩余次数与保留蓝量 |
+| **P1** | `O-01`, `O-03`, `O-04` | 场景物件类型不全、状态枚举在 `messages.lua`（5 值）与 `bin_wire.lua`（8 值）间不一致、缺门目标/奖励预览/商店价格/份额/骷髅弹归属元数据 | `src/protocol/messages.lua:269-270`, `src/protocol/bin_wire.lua:48-55`, `src/hack/world_view.lua:1065-1093` | 客端无法按纯状态渲染门牌预览、商品价格、个人是否已领份额 |
+| **P1** | `M-08`, `PR-03`, `H-01/E-02/PR-02` | 缺 `z` 轴坐标、缺 Boss `ArenaZone`、缺环境油洼/陷阱启用态、缺弹体 `armed`/`attachedToKey` | `src/protocol/messages.lua:276-289`, `src/hack/world_view.lua:905-972` | 击飞/跳跃无 Z 高度；重连 Chronos P2/P3 时 `CameraClamps` 错停在 P1 竞技场；法阵武装态不可见 |
+| **P1** | `W-14`, `P-09`, `W-15`, `W-13` | `StoredGameState`（混沌试炼配装与誓约备份）、`CodexStatus`、完整 `NextSeeds` 未纳入 `seat_state.lua` / `h2t_save.lua` | `src/hack/h2t_save.lua:103-106, 194-196`, `src/gameplay/seat_state.lua` | 混沌试炼中途存读档丢失试炼前配装与誓约备份；重启丢失图鉴启用态 |
+| **P2** | `MP-09` | `room.buy` 未列入 `messages.lua:289` `ROOM_FIELDS` 白名单 | `src/protocol/messages.lua:289`（D135 汇报已记录） | 坩埚世界购买确认提示无法通过 `snap2.room` 驱动客端与 AI 响应 |
+
+### 6.2 必须彻底删除的历史包袱清单（Zero-Compat Purge List）
+
+> 严格执行用户指令：**「禁止历史包袱，代码不做回退兼容。」** 以下文件/模块/字段全部源于“原始按键上报 + 权威虚拟手柄 + 位置拉扯 + 视觉指令塞进状态流”的旧范式，在 D137 新状态闭包落地时**直接整块删除，不保留任何兼容分支或旧字段**：
+
+| 分类 | 待彻底删除的文件 / 代码段 | 删除理由（状态闭包归因） |
+|---|---|---|
+| **C++ 原生外设与虚拟手柄层** | • `native/host-input/local-device.hpp`（183 行，含硬编码鼠标内存偏移与 `game_base` Bug）<br>• `native/host-input/active-sample-core.hpp`（232 行）<br>• `native/host-input/active-sample-runtime.hpp`（193 行）<br>• `native/host-input/observe-sampler-candidate.hpp`（196 行）<br>• `native/host-input/observe-sampler-core.hpp`（150 行）<br>• `native/host-input/observe-sampler-lua.hpp`（266 行）<br>• `native/host-input/observe-sampler-runtime.hpp`（258 行） | 全部用于“客户端抓实体手柄/鼠标 → 权威端虚拟 SDL 手柄回放”；废除原始按键上报后 100% 冗余。<br>*（注：保留 `known-folder-redirect.hpp`、`native/headless/*`、`native/live-pause/*`、`native/steam-bridge/*`；仅评估是否保留极薄的多实体 `PlayerUnit` 创建/武器装备原语 `player-slots/private-player/secondary-owner/guest-staff` 供权威端执行 `FireWeaponFromUnit`）* |
+| **Lua 按键采样、边沿队列与假瞄准层** | • `src/protocol/actions.lua`（92 行，8 键位掩码与 `NATIVE_FIRST/SECONDARY`）<br>• `src/client/input.lua`（60 行）<br>• `src/authority/input_edges.lua`（185 行，短按边沿展开状态机）<br>• `src/hack/host_input.lua`（172 行，首席虚拟手柄采样器）<br>• `src/hack/guest_input.lua`（229 行，访客虚拟手柄采样器）<br>• `src/hack/input_route.lua`（432 行中 `SampleLocalControls`/`ReadLocalInput`/`PushInput`/`PadOwner` 等全部按键路由，仅保留语义锁注册表 `SeatInputBlock` 迁移至独立模块）<br>• `src/hack/aim.lua`（151 行，强制 `UseMouse=false` 与 `Aim.STICK`） | 全部属于公理 A1 严禁的“输入方式编码与虚拟手柄桥”；删除后键鼠与手柄恢复 100% 原版引擎原生体验 |
+| **客端预测拉扯与双路径输入控制** | • `src/client/own_seat.lua`（1011 行中全部 `history`/`ack`/`reconcile`/`DEADBAND`/`THRESHOLD`/`SMOOTH`/`pausePadDriving`/`DriveLocalPad` 逻辑，重写为极简 `<150` 行纯 `tpEpoch` 接收 + 语义锁 + 外力冲量执行器）<br>• `src/client/play.lua` 中 `ownSent`、`SubmitLocalPad`、`padEdges`、`sentButtons` | 彻底消灭位置拉扯、预测回滚与 `localPad` 回声循环 |
+| **协议层旧字段与纯视觉污染** | • `src/protocol/messages.lua`：`t="in"` 输入帧、`snap2.ack`、实体 `vx/vy/vis/sc/hitT/clip/sr/g/sp/att/oz/mkr`、实体类 `c="fx"`、`room.intro`/`room.bnr`/`room.bgm`、`ev2 k="pres"`/`anim`/`fx`/`between`/`speech`（纯视觉投影应由客端从 $\mathcal{S}$ 与语义事件 `E_STATE_EVENT` 本地派生，不再由权威打包屏幕像素/字体/颜色/淡入淡出指令）<br>• `src/hack/pres_mirror.lua` 与 `src/client/pres_mirror.lua`（用纯视觉钩子镜像权威渲染调用的历史补丁）<br>• `src/protocol/bin_wire.lua`：`TAG_IN`、派生速度重建、与 `ev2` 耦合的共享 `strList` 状态字典（见 6.3 节） | 违反公理 A1/A2/A4，并直接诱发 6.3 节 `BinWire` 乱序断连与高带宽开销 |
+
+### 6.3 现存三大隐藏 Bug 的状态闭包本质归因补证
+
+#### Bug 1：`BinWire` 关键帧 / `ev2` 乱序导致字符串表错位与立即断连
+- **精确代码链**：
+  1. `src/authority/server.lua:927-941`：每帧 `BinWire.encodeSnap` 与 `BinWire.encodeEv2` 共享同一个可变字符串字典 `self.binEnc.strList`（`bin_wire.lua:121-130, 1202-1257`）；
+  2. `src/authority/server.lua:1106-1136`：当某 peer 发生轻微拥塞、发送队列里留有前帧未发的 `snap2(T1)` 和其后的 `ev2(T1)` 时，下一帧 `hasQueued == true`，`server.lua:1120` 生成包含 `T2` 全量字典的 `binKeyframe(T2)`，但 `server.lua:1129` 因 `not hasQueued` 为假而将其标记为**可覆写** `wireKind = "snap2"`；
+  3. `src/net/tcp.lua:143-201`：`supersede(self, "snap2", T2)` 将队首附近的 `snap2(T1)` **就地摘除**，再把 `binKeyframe(T2)` **追加到队列末尾（排在 `ev2(T1)` 之后！）**；
+  4. 客户端收到帧顺序变为 **`ev2(T1)` → `binKeyframe(T2)`**！`tcp.lua:311-323` 先解码 `ev2(T1)` 时，它引用的字符串 ID 原先定义在刚被删掉的 `snap2(T1)` 中（或与旧 `dec.inst` 错位），`bin_wire.lua:165` 直接抛出 `error("bin bad string id")` → `tcp.lua:321` **`self:close("invalid encoded message")` 立即断连**！
+- **状态闭包本质归因**：把**可丢弃最新覆盖的状态快照流（`S_STATE`）**与**不可丢弃的纯视觉事件垃圾流（`ev2`）**耦合在同一个有状态压缩字典上。按本规格分离后：① 剔除全部纯视觉 `ev2` 噪音；② `S_STATE`（`LATEST`）与 `E_STATE_EVENT`（可靠 FIFO）使用**完全正交、互不共享的编码上下文**，永不可能因队列置换触发字典错位。
+
+#### Bug 2：`StartRoom` 空 `Encounter` 漏预加载 `.pkg` 与 `Flipped = false` 硬编码
+- **精确代码链**：
+  1. `src/hack/guest_gate.lua:1510-1512`：`Gate.minimalRoom` 硬编码 `Flipped = false` 与 `Encounter = { Name = "H2TGuestView" }`；
+  2. `src/hack/guest_gate.lua:554`：`cloneIsolated(room, nil, { Encounter = {} })` 将空表交给沙箱版原版 `StartRoom`；
+  3. 原版 `RoomLogic.lua:173-175`（`OnPreThingCreation`）读取 `CurrentRoom.Flipped` 设置 `SetConfigOption("FlipMapThings", Flipped)`；随后 `RoomLogic.lua:1070-1073` 读取 `EncounterSpecificDataOverwrites[Encounter.Name]`，`RoomLogic.lua:1134-1144` 调用 `LoadSpawnPackages`（`RoomLogic.lua:1593-1616`）预加载 `EncounterData[Name].LoadPackages`、`SpeakerNames` 与全部 `encounter.Spawns` 的 `.pkg` 资源包；
+  4. 因为 `snap2.room` 遗漏了 `M-02`（`Flipped`）与 `M-03`（`Encounter.Name` + `Spawns` 模板集），客户端既画反了 50% 的地图碰撞，又 0 预加载整房敌怪资产包！
+- **状态闭包本质归因**：违反公理 A3（完备性）。`Flipped` 与 `Encounter` 元数据是房间加载前就决定物理几何与资源完备性的独立房间自由度，必须在触发 `LoadMap` 之前作为 `M-02`/`M-03` 抵达客户端。
+
+#### Bug 3：`native/host-input/local-device.hpp` `game_base` 未初始化导致鼠标瞄准静默失效
+- **精确代码链**：
+  - `native/host-input/local-device.hpp:135-137`（`read_local`）对 `h2t_observe::game_base` 做了空值回退：`h2t_observe::game_base ? h2t_observe::game_base : reinterpret_cast<Addr>(GetModuleHandleW(nullptr))`；
+  - 但在同一文件 40 行以上的 `native/host-input/local-device.hpp:94-95`（`read_foreground_mouse_world`）却直接写 `const Addr base = h2t_observe::game_base; if (!base) return false;`——未回退到 `GetModuleHandleW(nullptr)`！只要 `observe-sampler` 尚未初始化 `game_base`（例如人类客户端不跑虚拟手柄探针），`mouseActive` 永远静默返回 `false`，鼠标瞄准彻底失灵！
+- **状态闭包本质归因**：违反公理 A1（输入方式无关性）。整个 `local-device.hpp` 通过脆弱的 EXE 硬编码偏移（`base+0x65cc160`、`0x837558`、`0x2b86c0`）窃取鼠标/手柄裸信号，本身就是“跨网传输原始外设输入”错误范式的产物。废除按键上报、改用语义事件 $\mathcal{E}$ 后，整份 `local-device.hpp` 直接删除，根本不存在此类脆弱内存偏移 Bug。
+
+---
+
+## 第 7 节：闭包完备性自检证明（5 大极端场景任意时刻重建推演）
+
+以下对 5 个最严苛场景执行第 1.3 节**“销毁客户端 → 仅给定 $\mathcal{S}(t)$ 与静态 $\mathcal{K}$ 重建”**闭环检验：
+
+### 场景 1：镜像战斗房（`Flipped = true`）+ 双人打怪 + 海神击退 + 冰冻/虚弱 Debuff + 玩家冲刺穿怪
+1. **初始房间建立**：权威生成战斗房 `F_Combat05`，摇得 `M-02 Flipped = true`、`M-03 Encounter = { Name = "GeneratedF", Spawns = {"Guard", "Wisp", "Mage"} }`。两客户端收到 `(M-01, M-02, M-03)` 后，在 `LoadMap` 前置 `CurrentRoom.Flipped = true`，原版 `RoomLogic.lua:174` 自动水平镜像全部碰撞多边形与障碍物，`LoadSpawnPackages` 预载全部 3 类怪 `.pkg`，完成后上报 `E_ROOM_READY` 解锁 `MP-02`。**零空气墙、零缺包**。
+2. **双人移动与冲刺穿怪**：席位 1 用键鼠向右上冲刺，本地原版 `WeaponBlink` 立即响应（0 RTT 延迟），上报 `E_POSE`（`locomotionState = "dash"`）+ `E_ATK_FIRE("WeaponBlink")`。权威同步挂上 `H-12` `InvulnerableFlags.Blink` 与 `PhasingFlags.Blink`，因此穿过敌方弹体与怪物碰撞盒时权威零误判掉血。
+3. **海神击退 + 冰冻/虚弱**：席位 2 用手柄释放带海神/德墨忒尔祝福的特攻，客户端本地解析出招并上报 `E_ATK_FIRE`。权威执行原版伤害与 `ApplyForce` / `ApplyEffect("ChillEffect")` / `ApplyEffect("WeakEffect")`：
+   - 怪物 $k$ 物理被海神波击退：权威物理引擎积分结果体现在 `E-02 (x, y, z)` 连续变化；
+   - 怪物 $k$ 挂上冰冻与虚弱：权威更新 `E-05 activeEffects = { ChillEffect={stacks=1, rem=10}, WeakEffect={stacks=1, rem=3} }` 与 `E-07 speedMultiplier = 0.6`；
+   - 客户端 1/2 收到后：① 按 `E-02` 渲染击退轨迹；② 按 `E-05` + 静态 `EffectData` 派生冰霜/虚弱 VFX 与 `VulnerabilityEffects`（源起增伤激活图标）；③ 按 `E-07` 放慢木偶动画速率。
+4. **任意时刻 $t$ 重建校验**：若席位 1 在击退中途销毁重启，仅凭 $\mathcal{S}(t)$ 即可重建镜像地图（`M-02`）、怪物当前被击退后坐标（`E-02`）、血盾（`E-03`）、冰冻/虚弱剩余时长与减速（`E-05/E-07`）、队友位置与冲刺态（`H-01/H-03/H-12`），**零漏项**。
+
+### 场景 2：玩家刚死亡切回 `Hub_Main`（血池复活 `StartDeathLoop` vs 断线重连 `resume` 的状态区分）
+1. **全灭触发**：两席均倒地后，权威在最后倒地席上下文执行原版 `KillHero`（`DeathLoopLogic.lua:2-248`）：
+   - `H-08 lifeState` 变为 `dead_hub`（`Hero.IsDead = true`），但 `H-04/H-05` 恢复满血满蓝（`DeathLoopLogic.lua:151-156`）；
+   - `W-06 GamePhaseRunsRemaining` 递减、`W-10 RunHistory` 追加本夜记录、`P-01 Money` 与 `RunResource` 清零、`M-02 Flipped` 复位 `false`（`DeathLoopLogic.lua:245`）；
+   - **`M-09` 置为 `CurrentHubRoom = nil, PreviousDeathAreaRoom = nil`**，`MP-08 hubMode = "local"`，并发出带 `op = "hub_respawn"` 的 `MP-05` 过场屏障。
+2. **分支 A — 刚死亡首次入营**：客户端收到 `M-09 (CurrentHubRoom = nil)` + `MP-08` 新版本，本地注入 $\mathcal{S}_{\text{world}} \times \mathcal{S}_{\text{seat}}(p)$ 后加载 `Hub_Main`。原版检测到 `CurrentHubRoom == nil` 且 `Hero.IsDead == true`，准确进入 `StartDeathLoop`（血池爬出，受 `MP-05` 屏障同步）。
+3. **分支 B — 玩家已在 Hub 逛街时断线重连**：此时权威与 `Hub` 版本中的 **`M-09` 为 `CurrentHubRoom = "Hub_Main"`**（非 `nil`！），且 `MP-05` 无活跃过场。重连客户端仅凭 `M-09` 即可唯一判定执行 `DeathAreaRoomTransition`（`resume`）直接站立恢复，**绝不重播血池复活演出**。两场景虽然 `Hero.IsDead == true` 且 `Health == MaxHealth` 完全相同，但因 `M-09` 在闭包中独立存在，状态 100% 唯一可分！
+
+### 场景 3：战斗中途断线重连 / 新客户端空状态重建整个战斗房
+假设战斗房进行到第 2 波，场上存在 1 只带黄甲的精英怪（身上 12 层焦灼 + 雷击累计 80/120）、2 个已打碎与 1 个完好的罐子、1 个地上的 `ProjectileCast` 已武装 Ω 法阵、1 颗落地的骷髅弹 `LobAmmoPack`、队友已倒地 `downed`、本席尚余 1 个死里逃生与 35/50 蓝量：
+1. 空客户端连入握手拿到 `MP-01` 席位与当前全量快照 $\mathcal{S}(t)$；
+2. 根据 `M-01`（房名）+ `M-02`（`Flipped`）+ `M-03`（`Encounter.Name` + `Spawns`）加载正确镜像的地图并预载全部 `.pkg`；
+3. 按 `H-09/H-10` 重建本席武器与祝福（含 `RemainingUses`/冷却），按 `H-02` `tpEpoch` 瞬移到权威记录的最后离线位置，恢复 `H-04..H-08` 血/蓝/护甲/完整死里逃生栈/`lifeState`、`H-11/H-12` 效果与标志、`H-13/H-14` 弹药与咒术充能；
+4. 按 `E-01..E-09` 生成精英怪木偶（含实时 `(x,y,z,angle)`、血+黄甲+12层焦灼+雷击指示+当前招式阶段）与倒地队友木偶（`H-08 = downed`）；
+5. 按 `O-01..O-04` 隐藏/破坏 2 个已碎罐子碰撞、保留 1 个完好罐子、生成归属正确的 `LobAmmoPack` 与锁定的出口门；
+6. 按 `PR-01..PR-03` 生成已武装（`armed = true`）的 `ProjectileCast` 持续法阵；
+7. 全部就绪后，本地渲染器 $\mathcal{V} = f(\mathcal{S})$ 自动投影血条、Debuff 图标、法阵光效与倒地提示，与未断线客户端**逐项语义等价**。
+
+### 场景 4：Boss 转阶段（克洛诺斯 `ChronosTimeSlow` + 强传 `tpEpoch` + 阶段与竞技场切换）
+依据 `EnemyAILogic.lua:6403-6415`、`CombatLogic.lua:4586-4626`、`PresentationBiomeI.lua:704-890`：
+1. **时停窗口**：克洛诺斯释放 `ChronosTimeSlow` → 权威更新 `M-07`（`GameplaySlows.ChronosTimeSlow = {0.3}`、`PlayerGameplaySlows.ChronosTimeSlow = {0.3}`、`ElapsedTimeMultiplierIgnores[Chronos] = true`）。客户端据此将本席英雄与非免疫单位时间倍率设为 `0.3`、克洛诺斯保持 `1.0`；时停结束清除条目即恢复 `1.0`。
+2. **P1 → P2（及 P2 → P3）转阶段**：
+   - 权威递增 `E-08 boss.CurrentPhase`（`1→2` 或 `2→3`），置 `E-04 boss.InvulnerableFlags`、`H-12 hero.InvulnerableFlags.ChronosPhaseTransition`、`H-17 inputBlockReasons = {"ChronosPhaseTransition"}`；
+   - 清理全部召唤怪与弹体（从 `E-*`/`PR-*` 移除）、清空 `E-05` Boss Debuff 与 `H-11` 英雄 `Inked`、回收所有 `LobAmmoPack` 并回满 `H-13 WeaponLob` 弹药；
+   - 若为 P3 且满足条件，置 `M-10 InfiniteDeathDefiance = true`；
+   - **跨竞技场强传**：权威将 Boss 传送至 `625757`/`772105`（递增 `E-02 tpEpoch`），将全部存活席位英雄按 `SeatNav` 散射传送至 `645921`/`772106` 附近并**递增每席 `H-02 tpEpoch`**，同时更新 **`M-08 room.ArenaZone = 2`（或 `3`）**；
+   - 客户端收到后：① 因 `H-02 tpEpoch` 递增立即原子瞬移至 P2/P3 竞技场并丢弃旧 `E_POSE`；② 根据 `M-08 ArenaZone` 派生设置 `CameraClamps2`/`CameraClamps3`（重连亦准确！）；③ 阶段对话按 `MP-04` 同步，转阶段结束解除 `H-17` 锁恢复自由战斗。
+
+### 场景 5：全 6 把武器 + Ω 蓄力 + 法阵 + 奔跑 + 咒术完备覆盖检验
+对每把武器验证“本地操作 → $\mathcal{E}$ 上报 → 权威更新 $\mathcal{S}$ → 全端一致”闭环，零按键上报：
+1. **法杖**：普攻 1-2-3 连段与 Ω 挥斩 `WeaponStaffSwing5` → `E_ATK_CHARGE_START/STAGE` + `E_ATK_FIRE` → 扣蓝 `H-05`、权威出招判伤；
+2. **双刃**：Ω 背刺 `WeaponDagger5` 蓄力锁定目标 `targetIds` → `E_ATK_FIRE` 后瞬移落点由 `E_POSE`（或权威瞬移 `H-02`）闭环同步；
+3. **战斧**：Ω 旋风斩 `WeaponAxeSpin` 引导期间由 `E_ATK_FIRE` 触发持续判定、`E_POSE` 实时更新旋风中心坐标；
+4. **火炬**：连续引导与松手早射完美蓄力 → 客户端本地引擎捕获完美窗口产出 `E_ATK_FIRE(isPerfectCharge=true)`，轨道火球 `ProjectileTorchOrbit` 由 `PR-01..PR-03` 附着同步；
+5. **骷髅头**：4 发弹药扣减（`H-13`）→ 落地 `LobAmmoPack`（`O-01/O-04` 标明 `ownerSeat`）→ 走近拾取回复 `H-13`，零本地伪造掉落（彻底替代 `guest_gate.lua:128` 拦截补丁）；
+6. **黑衣**：Ω 攻击举盾（`E_ATK_CHARGE_START` → 权威挂 `H-11 ExAttackSuitShield/Defense` 抵挡敌弹）+ Ω 特攻多目标导弹锁敌（`E_ATK_CHARGE_STAGE` 携带 `targetIds` → `E_ATK_FIRE` 齐射追踪弹 `PR-02 tgt`）；
+7. **法阵 & 奔跑 & 咒术**：`WeaponCast` 放阵（`PR-01..03`）→ `WeaponCastArm` 武装（`PR-03 armed=true`）；`WeaponSprint` 启停（`E_ATK_FIRE` / `E_ATK_SPRINT_END` + `H-03`）；7 种 `WeaponSpell*` 消耗 `H-14` 并触发各自效果（含变身 `H-09` 武器集切换与时缓 `M-07`）。
+
+---
+
+## 第 8 节：面向 Astra 严苛审查的自证检查表（Adversarial Self-Audit）
+
+主动暴露全部 10 个边界争议点并给出原版行号级证据，供 Codex GPT 6.2 Astra 做最高标准对抗性审查：
+
+| # | 潜在争议 / 薄弱点 | 原版代码证据与形式化自证 |
+|---|---|---|
+| **Q1** | **`IsDead` 与 `Health <= 0` 是否冗余？** | **不冗余（严格独立）**。证据：① `DeathLoopLogic.lua:52, 151-156` 在 `KillHero` 末尾先置 `Hero.IsDead = true`，再立即恢复 `Hero.Health = Hero.MaxHealth` 并切入 `Hub_Main`，整个 Hub 期间 `IsDead == true && Health > 0`；② `CombatLogic.lua:2274-2337` 触发 `CheckLastStand` 时 `Health` 瞬时 $\le 0$ 但 `IsDead` 保持假；③ 多人中倒地 `downed`（`src/hack/down.lua:217` `Health=0` 但不结束本夜）与全灭 `dead_run` 语义不同。故 `H-08 lifeState` 必须为独立 4 值自由度。 |
+| **Q2** | **`VulnerabilityEffects` 为何剔除，而 `ActiveEchoes` 为何保留？** | 扫描全原版 479 个脚本，`IsVulnerabilityEffect` 仅在静态 `*Data.lua` 中出现 18 次（`EffectData.lua` 17 处 + `WeaponData_Automaton.lua:129`），`CombatLogic.lua:4389-4406, 4448-4469` 对 `VulnerabilityEffects` 的增删完全是 `ActiveEffects` 经静态表 `EffectData` 映射的纯函数，故属 $\mathcal{D}$；而 `ActiveEchoes`（`EffectLogic.lua:86-128`）在雷击 `DamageEchoEffect` 存活期间持续累加历史伤害 `echoData.Amount`，无法从当前 `hp` 或 `ActiveEffects` 推导，故 `E-06` 必须为独立 DOF。 |
+| **Q3** | **为何客户端主位运动（`H-01` 客端写权）不违反权威一致性？** | PvE 合作模式中，位置冲突不是对抗性作弊问题而是手感优先问题。客户端主位运动满足**唯一写权（A5）**：常规移动仅由 `SL(p)` 写，权威在 `H-17` 语义锁检查与 `H-02 tpEpoch` 代数检查下采信；强传/过场/进房/Boss 转阶段仅由 `AW` 递增 `tpEpoch` 写，客户端切换代数后交回控制权。两者写权按 `(tpEpoch, blocked)` 严格互斥，永不竞态拉扯。 |
+| **Q4** | **`WeaponTorch` 的 `OnControlReleased{"Attack2"}` 是否破坏公理 A1？** | **不破坏**。`WeaponLogic.lua:2018-2041` 监听释放 `Attack2` 仅是在本地判断当前时刻是否落入 `[NextPerfectChargeTimeStart, NextPerfectChargeTimeEnd]` 完美时机窗并设置 `setPerfectChargeWindow(0.01)`；网络层完全不传输 `Attack2` 按键，而是本地引擎照常完成时机判定后，在 `OnWeaponFired` 中上报 `E_ATK_FIRE(..., isPerfectCharge = true)`，权威端完全不感知玩家用的是鼠标右键、手柄 X 还是 AI 指令。 |
+| **Q5** | **本席本地武器触发与权威端执行的法力/冷却瞬态差异如何收敛？** | 客户端本地执行武器仅作为零延迟手感表现与语义事件生成器；权威端对 `E_ATK_FIRE` 做最终蓝量（`H-05`）、弹药（`H-13`）、咒术（`H-14`）与冷却裁定。若因网络延迟客端在蓝量恰好不足时触发了局部前摇，权威拒绝出招并下发最新 `H-05/H-13/H-14`，客户端 HUD 与本地英雄立即对齐权威数值，**不回滚玩家坐标**。 |
+| **Q6** | **`StoredGameState` 为什么必须同时出现在 `W-14` 和 `P-09`？** | 见 `BountyLogic.lua:513-522`：`StoredGameStateInit` 同时备份了 5 个**个人配装键**（`PrimaryWeaponName`, `LastWeaponUpgradeName`, `LastAwardTrait`, `EquippedFamiliar`, `MetaUpgradeState`）和 2 个**世界誓约键**（`ShrineUpgrades`, `ActiveShrineBounty`）。多人进入混沌试炼时，每位玩家都有自己试炼前的独立配装，若不拆成 `W-14` + `P-09` 并落盘 `h2tsave`，试炼结束或中途重启将导致队友配装被首席覆盖或永久丢失！ |
+| **Q7** | **`GameState` 中的 UI 偏好键（`ItemsViewed` 等 14 键）到底在不在 $\mathcal{S}$？** | 严格按公理 A1/A2，这 14 键（`ResourcesViewed`, `UnviewedLastResourceGained`, `ItemsViewed`, `ScreensViewed`, `CodexEntriesViewed`, `LayoutSetArtViewed`, `InspectData`, `InventoryCategoryIndex`, `RunHistoryGameStatsSortMode`, `StoreItemPins`, `StoreItemPinsPurchased`, `GardenLastSeedPlanted`, `TextLinePanelCount/SkipCount`, `SprintAutoHoldDetected`）以及 `CodexStatus.SelectedChapterName/SelectedEntryNames` **不在**核心玩法状态闭包 $\mathcal{S}$ 内——删去它们不影响任何战斗、剧情、任务、解锁或经济规则。它们可作为各客户端纯本地 UI 偏好存储，绝不进入权威同步与冲突合并。*(注：`QuestsViewed` 例外！主线门槛确有读取 `GameState.QuestsViewed`，故保留在 `W-08`)*。 |
+| **Q8** | **为什么 `SaveLogic.lua:125-130` 的 `MapStateWhitelist` 只有 3 个键，而我们的 `M-*` 远不止 3 个？** | 原版 `Save()` 只在**房间入口（进房前 / 选门前）**触发（`RoomLogic.lua:4403`, `DeathLoopLogic.lua:243`），从不支持战斗中途存档重启！因此原版存档白名单不需要保存战斗中实体的 `ActiveEffects`、`HealthBuffer`、`HitShields`、`ProjectileCast`、`CurrentWaveNum`、`GameplaySlows` 与 `ArenaZone`。而联机必须支持**战斗中途任意帧的跨端同步与断线重连重建（第 1.3 节定理）**，因此所有房内运行时自由度（`M-04..M-10`, `H-*`, `E-*`, `O-*`, `PR-*`）都是联机闭包的刚性必需项。 |
+| **Q9** | **原版 `MapState` / `SessionMapState` 共有 400+ 个键，如何证明没有漏掉关键自由度？** | 400+ 键可穷尽划分为 4 类：① **纯视觉/音频/缓存句柄**（`PresentationQueue`, `DistanceCache`, `ProjectileSounds`, `SprintSoundId`, `Reticles`, `MarkImages`, `DestroyRequests`, `CombatUIHide` 等）→ 归 $\mathcal{V}$/$\mathcal{D}$；② **权威单端协程/帧统计内部表**（`OnHitsThisFrame`, `RequirementChecksThisFrame`, `EnemySpawnDelays`, `WaveHitRecord`, `FirstHitRecord` 等）→ 被权威引擎封闭吸收（第 3 节 C-07）；③ **房间共享玩法态**（`OfferedExitDoors`, `ActiveObstacles`, `Flags`, `OilPuddleIds`, `UsedSafeZones`, `SimSpeedChanges`, `GroupHealthWaiters`）→ 已全部收入 `M-04..M-09` 与 `O-*`；④ **单席英雄外置状态**（`seat_fields.lua` 已自动化校验覆盖的全部 120+ 键与 28 个线程标签）→ 在权威端按席隔离，其中对客端可见/可重建的子集已显式收入 `R-06`, `M-10`, `H-06`, `H-11..H-16`。 |
+| **Q10** | **C++ 权威端若彻底删除虚拟手柄，多席位英雄实体在权威端如何运行？** | 权威端仅需要每个席位有一个真实的 `PlayerUnit` 实体挂载 `CurrentRun.Hero` 数据表（用于原版 `FireWeaponFromUnit` 发射弹体、`GetClosestIds` 怪物索敌与仇恨、敌方弹体与 `HeroTeam` 碰撞检测），这只需保留极薄的实体创建/武器池检查接口，并由权威根据客户端上报的 `E_POSE` 直接同步其坐标朝向、根据 `E_ATK_*` 直接调用原版武器/弹体发射接口，**彻底剥离全部虚拟 SDL 手柄设备、`active-sample-*`、`observe-sampler-*` 与 `local-device.hpp`**。 |
