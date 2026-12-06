@@ -244,6 +244,7 @@ function Adjudicate.new(opts)
     onApplyHeroDamage = opts.onApplyHeroDamage,
     calculateBaseDamage = opts.calculateBaseDamage or Adjudicate.calculateBaseDamage,
     getEffectiveBaseDamage = opts.getEffectiveBaseDamage,
+    getEnemyAttackDamage = opts.getEnemyAttackDamage,
     effectiveDamageResolver = opts.effectiveDamageResolver,
     sustainedWeapons = deepCopy(opts.sustainedWeapons or Adjudicate.SUSTAINED_AUTHORITY_WEAPONS),
     sustainedProjectiles = deepCopy(opts.sustainedProjectiles or Adjudicate.SUSTAINED_AUTHORITY_PROJECTILES),
@@ -264,6 +265,9 @@ function Adjudicate.new(opts)
     interactDedup = {},            -- "seat:seatGen:roomInst:opId" -> true
     hubClaimDedup = {},            -- "seat:seatGen:roomInst:opToken" -> true
     shopOpDedup = {},              -- "seat:seatGen:roomInst:opToken" -> true
+    boonChooseDedup = {},          -- "seat:seatGen:roomInst:opToken" -> true
+    spellChooseDedup = {},         -- "seat:seatGen:roomInst:opToken" -> true
+    talentInvestDedup = {},        -- "seat:seatGen:roomInst:opToken" -> true
 
     -- Telemetry counters
     stats = {
@@ -408,21 +412,99 @@ function Adjudicate:shouldSuppressNativeDamageHero(seat)
   return (self.applyingAuthorityHurt[seat] or 0) == 0
 end
 
--- §3.3 symmetric iron rule (Opus Blocker N-2): suppress authority-native Damage on
--- non-hero enemy victims when the attacker is a remote PlayerUnit whose direct
--- weapons/projectiles are adjudicated via client E_HIT -> ApplyAdjudicatedEnemyDamage
--- (which sets H2TAdjudicated = true). Authority-owned sustained fields / parabolic
--- projectiles (SUSTAINED_AUTHORITY_WEAPONS / SUSTAINED_AUTHORITY_PROJECTILES) are
--- NEVER adjudicated via E_HIT and remain natively damaged on the authority.
-function Adjudicate:shouldSuppressNativeEnemyDamage(attackerSeat, weaponName, projName)
+local function isEffectOrDotDamage(triggerArgs)
+  if type(triggerArgs) ~= "table" then return false end
+  if triggerArgs.EffectName ~= nil or triggerArgs.IsEffectDamage == true then
+    return true
+  end
+  local src = triggerArgs.DamageSourceName
+  if type(src) == "string" and (src:find("Effect", 1, true) or src:find("Burn", 1, true)
+    or src:find("DoT", 1, true) or src:find("Poison", 1, true) or src:find("Chill", 1, true)) then
+    return true
+  end
+  return false
+end
+
+local function matchesActiveFireInstance(inst, weaponName, projName)
+  local projMatch = projName ~= nil and (
+    projName == inst.sourceProjectile
+    or projName == inst.weaponName
+    or (type(inst.sourceProjectile) == "string" and inst.sourceProjectile ~= ""
+      and projName:sub(1, #inst.sourceProjectile) == inst.sourceProjectile)
+  )
+  if projMatch then return true end
+  if weaponName ~= nil and (weaponName == inst.weaponName or weaponName == inst.sourceProjectile) then
+    -- If triggerArgs names a distinct projectile (e.g. a boon proc projectile),
+    -- preserve native 1x proc damage even if SourceWeapon was carried over.
+    if projName ~= nil and type(inst.sourceProjectile) == "string" and inst.sourceProjectile ~= "" then
+      return false
+    end
+    return true
+  end
+  return false
+end
+
+-- §3.3 symmetric iron rule (Opus Blocker N-2 / W6-A Opus Major M-2):
+-- Suppress authority-native Damage on non-hero enemy victims ONLY when:
+--   1. The attacker is a remote PlayerUnit;
+--   2. The hit is NOT a status / DoT / Effect tick;
+--   3. The weapon / projectile is NOT an authority-owned sustained field / parabolic projectile;
+--   4. The weapon / projectile matches an active adjudicated direct-fire instance
+--      in `self.activeFireInstances` for that remote seat (which client E_HIT re-applies 1x).
+-- All boon procs (Zeus bolt, Artemis volley, revenge), DoT ticks, and sustained fields
+-- remain natively applied 1x on the authority!
+function Adjudicate:shouldSuppressNativeEnemyDamage(attackerSeat, weaponName, projName, triggerArgs)
   local st = self.seats[attackerSeat]
   if not st then return false end
   if not st.isRemote then return false end
+  if isEffectOrDotDamage(triggerArgs) then
+    return false
+  end
   if weaponName ~= nil and self.sustainedWeapons and self.sustainedWeapons[weaponName] == true then
     return false
   end
   if projName ~= nil and self.sustainedProjectiles and self.sustainedProjectiles[projName] == true then
     return false
+  end
+  local now = self.simTick or 0
+  for _, inst in pairs(self.activeFireInstances or {}) do
+    if inst.seat == attackerSeat
+      and inst.roomInst == self.roomInst
+      and not inst.isAuthoritySustained
+      and (inst.expireTick == nil or now <= inst.expireTick)
+      and matchesActiveFireInstance(inst, weaponName, projName) then
+      return true
+    end
+  end
+  return false
+end
+
+-- D137 W6-A (Astra Blocker #1 & #2): Atomically transition the adjudicator to a new
+-- authoritative room instance, discarding prior-room tombstones, history ring, active
+-- fire instances, and per-seat hurt dedup caches so room-local projectile keys (e.g. 4:p7)
+-- never collide with expired tombstones from an earlier room (e.g. 3:p7).
+function Adjudicate:onRoomChange(newRoomInst)
+  local nextInst = floor(tonumber(newRoomInst) or self.roomInst)
+  if nextInst == self.roomInst then
+    return false
+  end
+  self.roomInst = nextInst
+  self.enemyHistoryRing = {}
+  self.enemyHistoryByTick = {}
+  self.enemyHistoryWriteIdx = 0
+  self.enemyActionSeqs = {}
+  self.projTrapTombstones = {}
+  self.activeFireInstances = {}
+  for _, st in pairs(self.seats or {}) do
+    st.consumedHurtKeys = {}
+    st.subHitFrontiers = {}
+    st.activeForces = {}
+    st.weaponCharge = {}
+    st.earlyWindows = {}
+    if st.authPredictor then
+      st.authPredictor.consumedHurtKeys = {}
+      st.authPredictor.subHitFrontiers = {}
+    end
   end
   return true
 end
@@ -655,6 +737,49 @@ function Adjudicate:getEnemyActionSeq(sourceKey)
   return self.enemyActionSeqs[sourceKey] or 0
 end
 
+-- D137 W6-A (Opus Blocker M-1): Resolve authoritative enemy attack base damage
+-- from live adapter (`getEnemyAttackDamage`) or SJSON static projectile/weapon data.
+-- Returns nil if no authoritative source defines a positive damage value (caller falls back to 10).
+function Adjudicate:resolveEnemyAttackDamage(sourceKey, weaponName, projKey)
+  if type(self.getEnemyAttackDamage) == "function" then
+    local dmg = self.getEnemyAttackDamage(sourceKey, weaponName, projKey, self.sjson)
+    if type(dmg) == "number" and dmg > 0 then
+      return dmg
+    end
+  end
+  if self.sjson then
+    if type(weaponName) == "string" and weaponName ~= "" then
+      if type(self.sjson.getWeapon) == "function" then
+        local wdef = self.sjson:getWeapon(weaponName)
+        if type(wdef) == "table" then
+          if type(wdef.Projectile) == "string" and type(self.sjson.getProjectile) == "function" then
+            local pdef = self.sjson:getProjectile(wdef.Projectile)
+            if type(pdef) == "table" and type(pdef.Damage) == "number" and pdef.Damage > 0 then
+              return pdef.Damage
+            end
+          end
+          if type(wdef.Damage) == "number" and wdef.Damage > 0 then
+            return wdef.Damage
+          end
+        end
+      end
+      if type(self.sjson.getProjectile) == "function" then
+        local pdef = self.sjson:getProjectile(weaponName)
+        if type(pdef) == "table" and type(pdef.Damage) == "number" and pdef.Damage > 0 then
+          return pdef.Damage
+        end
+      end
+    end
+    if type(projKey) == "string" and projKey ~= "" and type(self.sjson.getProjectile) == "function" then
+      local pdef = self.sjson:getProjectile(projKey)
+      if type(pdef) == "table" and type(pdef.Damage) == "number" and pdef.Damage > 0 then
+        return pdef.Damage
+      end
+    end
+  end
+  return nil
+end
+
 function Adjudicate:registerProjectileOrTrap(spec)
   assert(type(spec) == "table" and spec.projKey ~= nil, "registerProjectileOrTrap requires spec.projKey")
   local normKey = Adjudicate.normalizeProjKey(spec.projKey)
@@ -665,15 +790,21 @@ function Adjudicate:registerProjectileOrTrap(spec)
     sourceActionSeq = self:allocateEnemyActionSeq(sourceKey)
   end
   local wireKey = spec.wireKey or (type(spec.projKey) == "string" and spec.projKey or nil)
+  local weaponName = spec.weaponName or "EnemyProjectile"
+  local dmg = tonumber(spec.damage)
+  if not dmg or dmg <= 0 then
+    dmg = self:resolveEnemyAttackDamage(sourceKey, weaponName, wireKey or normKey) or 10
+  end
   local tomb = {
     projKey = normKey,
+    roomInst = floor(tonumber(spec.roomInst) or self.roomInst),
     wireKey = wireKey,
     nativeObjectId = spec.nativeObjectId,
     sourceKey = sourceKey,
     sourceActionSeq = floor(tonumber(sourceActionSeq) or 0),
     kind = spec.kind == "trap" and "trap" or "proj",
-    weaponName = spec.weaponName or "EnemyProjectile",
-    damage = tonumber(spec.damage) or 10,
+    weaponName = weaponName,
+    damage = dmg,
     spawnTick = spawnTick,
     expireTick = spec.expireTick and floor(tonumber(spec.expireTick)) or nil,
     nonPiercing = spec.nonPiercing ~= false,
@@ -1351,6 +1482,11 @@ function Adjudicate:handleHit(msg, nowTick, opts)
     lifeFrac = clamp(lifeFrac, 0, 1)
   end
 
+  local lifeMaxMult = opts.lifetimeNonExMaxMultiplier or fireInst.lifetimeNonExMaxMultiplier
+  local lifetimeMultiplierApplied = (lifeFrac ~= nil and lifeFrac > 0)
+    and (type(lifeMaxMult) == "number" and lifeMaxMult ~= 1.0)
+    and (not fireInst.isEx)
+
   local triggerArgs = {
     DamageAmount = fireInst.effectiveBaseDamage, -- Fire-time cached effective base damage!
     WeaponName = fireInst.weaponName,
@@ -1360,7 +1496,8 @@ function Adjudicate:handleHit(msg, nowTick, opts)
     ChargeMul = msg.chargeMul or 1.0,
     EffectArgs = msg.effectArgs,
     LifetimeFraction = lifeFrac,
-    LifetimeNonExMaxMultiplier = opts.lifetimeNonExMaxMultiplier or fireInst.lifetimeNonExMaxMultiplier,
+    LifetimeNonExMaxMultiplier = lifeMaxMult,
+    LifetimeMultiplierApplied = lifetimeMultiplierApplied,
     IsEx = fireInst.isEx,
   }
 
@@ -1382,6 +1519,7 @@ function Adjudicate:handleHit(msg, nowTick, opts)
     damage = finalDamage,
     effectiveBaseDamage = fireInst.effectiveBaseDamage,
     lifetimeFraction = lifeFrac,
+    lifetimeMultiplierApplied = lifetimeMultiplierApplied,
     queryTick = hist.queryTick,
     clamped = hist.clamped,
     deltaMs = hist.deltaMs,
@@ -1506,10 +1644,16 @@ function Adjudicate:handleHurt(msg, nowTick, opts)
     return { accepted = false, damage = 0, reason = "stale_hurt", ageMs = ageTicks * Adjudicate.SIM_DT * 1000 }
   end
 
-  local baseDmg = tonumber(opts.baseDamage) or 10
+  local explicitBaseDmg = tonumber(opts.baseDamage)
+  local baseDmg = explicitBaseDmg
   local tomb = nil
   if normProjKey ~= nil then
     tomb = self.projTrapTombstones[normProjKey]
+    if tomb and tomb.roomInst ~= nil and tomb.roomInst ~= self.roomInst then
+      -- Stale tombstone from a prior room instance: treat as absent.
+      self.projTrapTombstones[normProjKey] = nil
+      tomb = nil
+    end
     if not tomb then
       self.stats.hurtsRejected = self.stats.hurtsRejected + 1
       return { accepted = false, damage = 0, reason = "unknown_proj" }
@@ -1529,7 +1673,10 @@ function Adjudicate:handleHurt(msg, nowTick, opts)
       self.stats.projConsumedRejects = self.stats.projConsumedRejects + 1
       return { accepted = false, damage = 0, reason = "proj_consumed", consumedBy = tomb.destroyedBySeat }
     end
-    baseDmg = tonumber(opts.baseDamage) or tomb.damage or baseDmg
+    baseDmg = explicitBaseDmg
+      or (type(tomb.damage) == "number" and tomb.damage > 0 and tomb.damage)
+      or self:resolveEnemyAttackDamage(msg.sourceKey, msg.weaponName or tomb.weaponName, tomb.wireKey or normProjKey)
+      or 10
   else
     -- Non-projectile enemy melee / AOE: verify source existed within W_exist (500 ms)
     local hist = self:queryEnemyHistory(msg.sourceKey, vTick, now, Adjudicate.W_EXIST_TICKS)
@@ -1542,6 +1689,9 @@ function Adjudicate:handleHurt(msg, nowTick, opts)
       self.stats.hurtsRejected = self.stats.hurtsRejected + 1
       return { accepted = false, damage = 0, reason = "unknown_source_action_seq" }
     end
+    baseDmg = explicitBaseDmg
+      or self:resolveEnemyAttackDamage(msg.sourceKey, msg.weaponName, nil)
+      or 10
   end
 
   -- 4. Invulnerability / downed check
@@ -1704,10 +1854,19 @@ function Adjudicate:handleInteractResult(msg)
   }
 end
 
+local function opDedupKey(seat, seatGen, roomInst, token)
+  return ("%d:%d:%d:%d"):format(
+    floor(tonumber(seat) or 0),
+    floor(tonumber(seatGen) or 0),
+    floor(tonumber(roomInst) or 0),
+    floor(tonumber(token) or 0)
+  )
+end
+
 function Adjudicate:handleHubClaim(msg)
   local okEnv, stOrErr = self:validateEnvelope(msg.env, { rejectOlderTpEpoch = false })
   if not okEnv then return { accepted = false, reason = stOrErr } end
-  local dkey = ("%d:%d:%d:%d"):format(msg.env.seat, stOrErr.seatGen, self.roomInst, msg.opToken or 0)
+  local dkey = opDedupKey(msg.env.seat, stOrErr.seatGen, self.roomInst, msg.opToken or 0)
   if self.hubClaimDedup[dkey] then
     return { accepted = false, reason = "duplicate_hub_claim" }
   end
@@ -1715,11 +1874,16 @@ function Adjudicate:handleHubClaim(msg)
   return { accepted = true, seat = stOrErr.seat, opToken = msg.opToken, payload = deepCopy(msg.payload) }
 end
 
+function Adjudicate:rollbackHubClaim(seat, seatGen, roomInst, opToken)
+  self.hubClaimDedup[opDedupKey(seat, seatGen, roomInst or self.roomInst, opToken or 0)] = nil
+  return true
+end
+
 function Adjudicate:handleShopOp(msg)
   local okEnv, stOrErr = self:validateEnvelope(msg.env, { rejectOlderTpEpoch = false })
   if not okEnv then return { accepted = false, reason = stOrErr } end
   local token = msg.opToken or msg.opId or 0
-  local dkey = ("%d:%d:%d:%d"):format(msg.env.seat, stOrErr.seatGen, self.roomInst, token)
+  local dkey = opDedupKey(msg.env.seat, stOrErr.seatGen, self.roomInst, token)
   if self.shopOpDedup[dkey] then
     return { accepted = false, reason = "duplicate_shop_op" }
   end
@@ -1732,6 +1896,80 @@ function Adjudicate:handleShopOp(msg)
     slotIdx = msg.slotIdx,
     op = msg.op,
   }
+end
+
+function Adjudicate:rollbackShopOp(seat, seatGen, roomInst, opToken)
+  self.shopOpDedup[opDedupKey(seat, seatGen, roomInst or self.roomInst, opToken or 0)] = nil
+  return true
+end
+
+function Adjudicate:handleBoonChoose(msg)
+  local okEnv, stOrErr = self:validateEnvelope(msg.env, { rejectOlderTpEpoch = false })
+  if not okEnv then return { accepted = false, reason = stOrErr } end
+  local token = msg.opToken or 0
+  local dkey = opDedupKey(msg.env.seat, stOrErr.seatGen, self.roomInst, token)
+  if self.boonChooseDedup[dkey] then
+    return { accepted = false, reason = "duplicate_boon_choose" }
+  end
+  self.boonChooseDedup[dkey] = true
+  return {
+    accepted = true,
+    seat = stOrErr.seat,
+    opToken = token,
+    choiceIdx = msg.choiceIdx,
+    reroll = msg.reroll == true,
+  }
+end
+
+function Adjudicate:rollbackBoonChoose(seat, seatGen, roomInst, opToken)
+  self.boonChooseDedup[opDedupKey(seat, seatGen, roomInst or self.roomInst, opToken or 0)] = nil
+  return true
+end
+
+function Adjudicate:handleSpellChoose(msg)
+  local okEnv, stOrErr = self:validateEnvelope(msg.env, { rejectOlderTpEpoch = false })
+  if not okEnv then return { accepted = false, reason = stOrErr } end
+  local token = msg.opToken or 0
+  local dkey = opDedupKey(msg.env.seat, stOrErr.seatGen, self.roomInst, token)
+  if self.spellChooseDedup[dkey] then
+    return { accepted = false, reason = "duplicate_spell_choose" }
+  end
+  self.spellChooseDedup[dkey] = true
+  return {
+    accepted = true,
+    seat = stOrErr.seat,
+    opToken = token,
+    spellIdx = msg.spellIdx,
+  }
+end
+
+function Adjudicate:rollbackSpellChoose(seat, seatGen, roomInst, opToken)
+  self.spellChooseDedup[opDedupKey(seat, seatGen, roomInst or self.roomInst, opToken or 0)] = nil
+  return true
+end
+
+function Adjudicate:handleTalentInvest(msg)
+  local okEnv, stOrErr = self:validateEnvelope(msg.env, { rejectOlderTpEpoch = false })
+  if not okEnv then return { accepted = false, reason = stOrErr } end
+  local token = msg.opToken or 0
+  local dkey = opDedupKey(msg.env.seat, stOrErr.seatGen, self.roomInst, token)
+  if self.talentInvestDedup[dkey] then
+    return { accepted = false, reason = "duplicate_talent_invest" }
+  end
+  self.talentInvestDedup[dkey] = true
+  return {
+    accepted = true,
+    seat = stOrErr.seat,
+    opToken = token,
+    col = msg.col,
+    row = msg.row,
+    payGold = msg.payGold == true,
+  }
+end
+
+function Adjudicate:rollbackTalentInvest(seat, seatGen, roomInst, opToken)
+  self.talentInvestDedup[opDedupKey(seat, seatGen, roomInst or self.roomInst, opToken or 0)] = nil
+  return true
 end
 
 -- ==================== Unified D137 Boundary Dispatch ====================
@@ -1753,6 +1991,9 @@ local HANDLERS = {
   E_INTERACT_RESULT = Adjudicate.handleInteractResult,
   E_HUB_CLAIM = Adjudicate.handleHubClaim,
   E_SHOP_OP = Adjudicate.handleShopOp,
+  E_BOON_CHOOSE = Adjudicate.handleBoonChoose,
+  E_SPELL_CHOOSE = Adjudicate.handleSpellChoose,
+  E_TALENT_INVEST = Adjudicate.handleTalentInvest,
 }
 
 function Adjudicate:dispatch(msgOrSeat, nowTickOrMsg, optsOrNowTick, maybeOpts)
@@ -1795,6 +2036,9 @@ function Adjudicate:snapshotHot()
     interactDedup = self.interactDedup,
     hubClaimDedup = self.hubClaimDedup,
     shopOpDedup = self.shopOpDedup,
+    boonChooseDedup = self.boonChooseDedup,
+    spellChooseDedup = self.spellChooseDedup,
+    talentInvestDedup = self.talentInvestDedup,
   })
 end
 
@@ -1815,6 +2059,9 @@ function Adjudicate:restoreHot(snap)
   self.interactDedup = s.interactDedup or {}
   self.hubClaimDedup = s.hubClaimDedup or {}
   self.shopOpDedup = s.shopOpDedup or {}
+  self.boonChooseDedup = s.boonChooseDedup or {}
+  self.spellChooseDedup = s.spellChooseDedup or {}
+  self.talentInvestDedup = s.talentInvestDedup or {}
   return true
 end
 
@@ -1833,6 +2080,9 @@ function Adjudicate:restoreCold(newRoomInst)
   self.interactDedup = {}
   self.hubClaimDedup = {}
   self.shopOpDedup = {}
+  self.boonChooseDedup = {}
+  self.spellChooseDedup = {}
+  self.talentInvestDedup = {}
   for _, st in pairs(self.seats) do
     st.seatGen = (st.seatGen or 1) + 1
     st.tpEpoch = (st.tpEpoch or 0) + 1

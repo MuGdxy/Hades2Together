@@ -390,13 +390,21 @@ function Reward.choose(game, seat, option, op)
   for _, share in ipairs(shares) do
     local entry = share.entry
     local scope = ("%d/%d/%d"):format(load.id, share.reward.id, share.member.round)
+    local resolvedOption = option
+    if type(option) == "number" and share.member.rolls then
+      local roll = share.member.rolls[share.member.round]
+      local opts = roll and rollText(roll)
+      if type(opts) == "table" and type(opts[option]) == "string" then
+        resolvedOption = opts[option]
+      end
+    end
     if entry and entry.consumed then
-      if entry.consumed == option and (op == nil or op == scope) then
+      if entry.consumed == resolvedOption and (op == nil or op == scope) then
         return nil, "already-taken choice=" .. entry.consumed
       end
     elseif share.member.taken and (op == nil or op == scope) then
-      local round = StockBoon.seatGrantRound(share.reward, seat, option)
-      if round then return game:ClaimBoon(seat, load.id, share.reward.id, round, option) end
+      local round = StockBoon.seatGrantRound(share.reward, seat, resolvedOption)
+      if round then return game:ClaimBoon(seat, load.id, share.reward.id, round, resolvedOption) end
     end
   end
   if op ~= nil then return nil, "stale or unavailable boon opportunity " .. tostring(op) end
@@ -404,7 +412,7 @@ function Reward.choose(game, seat, option, op)
     if share.entry and share.entry.consumed then return nil, "already-taken choice=" .. share.entry.consumed end
     if not share.member.taken then return nil, "take the reward first" end
   end
-  return nil, "option " .. option .. " is not offered to seat " .. seat
+  return nil, "option " .. tostring(option) .. " is not offered to seat " .. seat
 end
 
 -- Console form: reward list|take|choose <seat> [id|option] [req=<token>].
