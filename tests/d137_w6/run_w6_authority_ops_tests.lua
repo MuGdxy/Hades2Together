@@ -1113,10 +1113,10 @@ runTest("8. Astra Major #7: E_SPELL_CHOOSE, E_TALENT_INVEST, E_HUB_CLAIM execute
       },
     }
   end
-  fx.g.CurrentRun.CurrentRoom.SpellOptions = {
+  assert(game:OpenSpellOffer(1, {
     [1] = { SpellName = "SpellTimeSlow", TraitName = "SpellTimeSlowTrait", BonusTalentPoints = 1 },
     [2] = { SpellName = "SpellLaser", TraitName = "SpellLaserTrait" },
-  }
+  }))
   fx.g.CurrentRun.NumTalentPoints = 0
 
   -- Setup MarketItems, GardenPlots, CookStatus, FamiliarData
