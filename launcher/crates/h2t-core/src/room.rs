@@ -8,9 +8,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentPreset;
-use crate::config::ensure_not_saved_games;
+use crate::config::{ensure_not_saved_games, load_config, DEFAULT_MAX_SESSION_LOGS};
 use crate::error::{H2tError, H2tResult};
 use crate::runtime::{check_agent_runtime, RuntimeCheckReport};
+use crate::session_log::{
+    create_session_dir, create_session_dir_in_logs_root, finalize_session_metadata,
+    freeze_session_artifacts, record_session_process_exit, record_session_process_spawn,
+    SessionConfigSnapshot, SessionCreateOptions, SessionOutcome, SessionProcessEntry,
+};
 use crate::update::SemVer;
 use crate::HADES2_STEAM_APP_ID;
 
@@ -1550,6 +1555,12 @@ pub struct SessionStatusReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logs_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_log_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 
@@ -1563,6 +1574,9 @@ impl SessionStatusReport {
             processes: Vec::new(),
             invite: None,
             logs_dir: None,
+            session_id: None,
+            session_log_dir: None,
+            git_commit: None,
             message: None,
         }
     }
@@ -2469,6 +2483,121 @@ pub fn assemble_launch_plan(
 struct ManagedProcess {
     record: SpawnedProcessRecord,
     child: Child,
+    started_at_ms: u64,
+    recorded_exit: bool,
+}
+
+fn push_artifact_dir_unique(
+    list: &mut Vec<(String, PathBuf)>,
+    tag: impl Into<String>,
+    dir: PathBuf,
+) {
+    if ensure_not_saved_games(&dir).is_err() {
+        return;
+    }
+    let tag_str = tag.into();
+    if !list.iter().any(|(_, existing)| existing == &dir) {
+        list.push((tag_str, dir));
+    }
+}
+
+fn collect_artifact_dirs_from_specs(
+    list: &mut Vec<(String, PathBuf)>,
+    specs: &[ProcessLaunchSpec],
+) {
+    for spec in specs {
+        if let Some(inst_dir) = spec
+            .env
+            .get("H2T_INSTANCE_DIR")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            push_artifact_dir_unique(list, spec.role.clone(), PathBuf::from(inst_dir));
+        }
+        if let Some(bridge_dir) = spec
+            .env
+            .get("H2T_AGENT_BRIDGE_DIR")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            push_artifact_dir_unique(list, "agent_bridge", PathBuf::from(bridge_dir));
+        }
+        if let Some(ship_dir) = spec
+            .env
+            .get("H2T_SAMPLER_SCRATCH_SHIP")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            push_artifact_dir_unique(
+                list,
+                format!("{}_rom", spec.role),
+                PathBuf::from(ship_dir).join("ReturnOfModding"),
+            );
+        }
+    }
+}
+
+fn extract_sanitized_config_snapshot(plan: &LaunchPlan) -> SessionConfigSnapshot {
+    let transport = match plan.mode {
+        ConnectionMode::Steam => "steam",
+        ConnectionMode::Cloud | ConnectionMode::Lan => "tcp",
+    };
+    let auth_env = plan
+        .processes
+        .iter()
+        .find(|p| p.role == "authority")
+        .or_else(|| plan.processes.first())
+        .map(|p| &p.env);
+    let ai_env = plan
+        .processes
+        .iter()
+        .find(|p| p.role == "ai_client")
+        .map(|p| &p.env);
+    let language = plan.processes.iter().find_map(|p| {
+        p.args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("/lang=").map(ToString::to_string))
+    });
+    SessionConfigSnapshot {
+        action: Some(plan.action.clone()),
+        mode: Some(plan.mode.as_str().to_string()),
+        transport: Some(transport.to_string()),
+        with_client: Some(plan.with_client),
+        with_ai_client: Some(plan.with_ai_client),
+        ai_high_graphics: Some(plan.ai_high_graphics),
+        ai_audio: Some(plan.ai_audio),
+        player_port: auth_env
+            .and_then(|e| e.get("H2T_PLAYER_PORT"))
+            .and_then(|v| v.parse::<u16>().ok()),
+        web_bind: auth_env.and_then(|e| e.get("H2T_WEB_BIND")).cloned(),
+        web_port: auth_env
+            .and_then(|e| e.get("H2T_WEB_PORT"))
+            .and_then(|v| v.parse::<u16>().ok()),
+        max_players: auth_env
+            .and_then(|e| e.get("H2T_MAX_PLAYERS"))
+            .and_then(|v| v.parse::<u8>().ok()),
+        save_id: auth_env.and_then(|e| e.get("H2T_SAVE_ID")).cloned(),
+        ai_preset: ai_env.and_then(|e| e.get("H2T_AI_PRESET")).cloned(),
+        language,
+    }
+}
+
+fn make_session_process_entry(mp: &ManagedProcess) -> SessionProcessEntry {
+    let log_file = mp
+        .record
+        .log_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| format!("{}.log", mp.record.role));
+    SessionProcessEntry {
+        role: mp.record.role.clone(),
+        label: Some(mp.record.label.clone()),
+        pid: mp.record.pid,
+        log_file,
+        started_at_ms: Some(mp.started_at_ms),
+        exited_at_ms: None,
+        exit_code: mp.record.exit_code,
+    }
 }
 
 /// Manages the lifecycle of real game processes spawned by a launch plan.
@@ -2477,11 +2606,62 @@ pub struct RunningSession {
     action: String,
     mode: ConnectionMode,
     invite: Option<InviteBundle>,
+    session_id: String,
+    git_commit: String,
     logs_dir: PathBuf,
     children: Vec<ManagedProcess>,
+    artifact_search_dirs: Vec<(String, PathBuf)>,
+    any_unexpected_crash: bool,
+    finalized: bool,
 }
 
 impl RunningSession {
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn git_commit(&self) -> &str {
+        &self.git_commit
+    }
+
+    pub fn session_log_dir(&self) -> &Path {
+        &self.logs_dir
+    }
+
+    /// Registers an additional runtime/control directory whose read-only status snapshots
+    /// (`status.txt`, `player-observe.json`, etc.) will be frozen into `artifacts/` on crash or stop.
+    pub fn add_artifact_search_dir(&mut self, tag: impl Into<String>, dir: PathBuf) {
+        push_artifact_dir_unique(&mut self.artifact_search_dirs, tag, dir);
+    }
+
+    fn handle_observed_exit(
+        logs_dir: &Path,
+        artifact_search_dirs: &[(String, PathBuf)],
+        any_unexpected_crash: &mut bool,
+        mp: &mut ManagedProcess,
+        exit_code: Option<i32>,
+    ) {
+        mp.record.alive = false;
+        mp.record.exit_code = exit_code;
+        if !mp.recorded_exit {
+            mp.recorded_exit = true;
+            let is_crash = exit_code != Some(0);
+            if is_crash {
+                *any_unexpected_crash = true;
+            }
+            let _ = record_session_process_exit(
+                logs_dir,
+                &mp.record.role,
+                mp.record.pid,
+                exit_code,
+                is_crash,
+            );
+            if is_crash {
+                let _ = freeze_session_artifacts(logs_dir, artifact_search_dirs);
+            }
+        }
+    }
+
     /// Polls every spawned child process (`try_wait`) and returns an up-to-date status report.
     pub fn poll_status(&mut self) -> SessionStatusReport {
         let mut running_count = 0usize;
@@ -2490,8 +2670,13 @@ impl RunningSession {
             if mp.record.alive {
                 match mp.child.try_wait() {
                     Ok(Some(status)) => {
-                        mp.record.alive = false;
-                        mp.record.exit_code = status.code();
+                        Self::handle_observed_exit(
+                            &self.logs_dir,
+                            &self.artifact_search_dirs,
+                            &mut self.any_unexpected_crash,
+                            mp,
+                            status.code(),
+                        );
                     }
                     Ok(None) => {
                         running_count += 1;
@@ -2512,19 +2697,29 @@ impl RunningSession {
             processes: records,
             invite: self.invite.clone(),
             logs_dir: Some(self.logs_dir.clone()),
+            session_id: Some(self.session_id.clone()),
+            session_log_dir: Some(self.logs_dir.clone()),
+            git_commit: Some(self.git_commit.clone()),
             message: None,
         }
     }
 
-    /// Gracefully terminates every still-running process spawned by this session.
+    /// Gracefully terminates every still-running process spawned by this session, freezes
+    /// runtime status snapshots into `artifacts/`, and finalizes `session.json` / `events.jsonl`.
     pub fn stop_all(&mut self) -> SessionStatusReport {
         for mp in &mut self.children {
             if !mp.record.alive {
                 continue;
             }
+            // If a process already exited before stop_all(), record its real outcome (including crash).
             if let Ok(Some(status)) = mp.child.try_wait() {
-                mp.record.alive = false;
-                mp.record.exit_code = status.code();
+                Self::handle_observed_exit(
+                    &self.logs_dir,
+                    &self.artifact_search_dirs,
+                    &mut self.any_unexpected_crash,
+                    mp,
+                    status.code(),
+                );
                 continue;
             }
 
@@ -2546,6 +2741,28 @@ impl RunningSession {
                 mp.record.exit_code = status.code();
             }
             mp.record.alive = false;
+            if !mp.recorded_exit {
+                mp.recorded_exit = true;
+                let _ = record_session_process_exit(
+                    &self.logs_dir,
+                    &mp.record.role,
+                    mp.record.pid,
+                    mp.record.exit_code,
+                    false,
+                );
+            }
+        }
+
+        let frozen = freeze_session_artifacts(&self.logs_dir, &self.artifact_search_dirs)
+            .unwrap_or_default();
+        if !self.finalized {
+            let outcome = if self.any_unexpected_crash {
+                SessionOutcome::ProcessCrashed
+            } else {
+                SessionOutcome::CleanStop
+            };
+            let _ = finalize_session_metadata(&self.logs_dir, outcome, &frozen, None);
+            self.finalized = true;
         }
 
         let mut report = self.poll_status();
@@ -2563,8 +2780,13 @@ impl RunningSession {
             if mp.record.alive {
                 match mp.child.try_wait() {
                     Ok(Some(status)) => {
-                        mp.record.alive = false;
-                        mp.record.exit_code = status.code();
+                        Self::handle_observed_exit(
+                            &self.logs_dir,
+                            &self.artifact_search_dirs,
+                            &mut self.any_unexpected_crash,
+                            mp,
+                            status.code(),
+                        );
                     }
                     Ok(None) => {
                         found_alive = true;
@@ -2642,6 +2864,10 @@ impl RunningSession {
             }
         }
 
+        collect_artifact_dirs_from_specs(&mut self.artifact_search_dirs, specs);
+        for mp in &spawned {
+            let _ = record_session_process_spawn(&self.logs_dir, make_session_process_entry(mp));
+        }
         let new_records: Vec<SpawnedProcessRecord> =
             spawned.iter().map(|mp| mp.record.clone()).collect();
         self.children.extend(spawned);
@@ -2775,6 +3001,8 @@ fn spawn_single_process(spec: &ProcessLaunchSpec, logs_dir: &Path) -> H2tResult<
                     exit_code: None,
                 },
                 child,
+                started_at_ms: crate::session_log::now_ms(),
+                recorded_exit: false,
             })
         }
         Err(err) => Err(H2tError::Bridge(format!(
@@ -3013,7 +3241,30 @@ fn schedule_lock_ai_client_window(pid: u32) {
 #[cfg(not(windows))]
 fn schedule_lock_ai_client_window(_pid: u32) {}
 
-/// Spawns all processes in a non-dry-run `LaunchPlan` with a 500ms stagger after the authority.
+/// Options controlling per-session commit-tagged log directory creation and process stagger.
+#[derive(Debug, Clone, Default)]
+pub struct SpawnSessionOptions<'a> {
+    pub authority_stagger: Duration,
+    pub max_session_logs: Option<usize>,
+    pub repo_dir: Option<&'a Path>,
+    pub git_commit_override: Option<&'a str>,
+}
+
+fn infer_config_dir_from_logs_root(logs_root: &Path) -> Option<PathBuf> {
+    let logs_name = logs_root.file_name()?.to_str()?;
+    if !logs_name.eq_ignore_ascii_case("logs") {
+        return None;
+    }
+    let runtime_dir = logs_root.parent()?;
+    let runtime_name = runtime_dir.file_name()?.to_str()?;
+    if !runtime_name.eq_ignore_ascii_case("runtime") {
+        return None;
+    }
+    runtime_dir.parent().map(Path::to_path_buf)
+}
+
+/// Spawns all processes in a non-dry-run `LaunchPlan` with a 500ms stagger after the authority,
+/// writing all child logs into a dedicated commit-tagged per-session directory under `logs_dir`.
 pub fn spawn_launch_plan(plan: &LaunchPlan, logs_dir: &Path) -> H2tResult<RunningSession> {
     spawn_launch_plan_with_delay(
         plan,
@@ -3022,11 +3273,32 @@ pub fn spawn_launch_plan(plan: &LaunchPlan, logs_dir: &Path) -> H2tResult<Runnin
     )
 }
 
-/// Spawns all processes in a non-dry-run `LaunchPlan` with a configurable post-authority delay.
+/// Spawns all processes in a non-dry-run `LaunchPlan` with a configurable post-authority delay,
+/// writing all child logs into a dedicated commit-tagged per-session directory under `logs_dir`.
 pub fn spawn_launch_plan_with_delay(
     plan: &LaunchPlan,
     logs_dir: &Path,
     authority_stagger: Duration,
+) -> H2tResult<RunningSession> {
+    spawn_launch_plan_with_options(
+        plan,
+        logs_dir,
+        &SpawnSessionOptions {
+            authority_stagger,
+            max_session_logs: None,
+            repo_dir: None,
+            git_commit_override: None,
+        },
+    )
+}
+
+/// Spawns all processes in a non-dry-run `LaunchPlan` into a freshly created commit-tagged
+/// per-session directory (`<logs_root>/sessions/<YYYYMMDD-HHMMSS>_<shortCommit>[_<seq>]/`),
+/// pruning older sessions beyond `max_session_logs`.
+pub fn spawn_launch_plan_with_options(
+    plan: &LaunchPlan,
+    logs_root: &Path,
+    opts: &SpawnSessionOptions<'_>,
 ) -> H2tResult<RunningSession> {
     if plan.dry_run {
         return Err(H2tError::validation(
@@ -3034,7 +3306,7 @@ pub fn spawn_launch_plan_with_delay(
             "cannot spawn a LaunchPlan with dry_run=true",
         ));
     }
-    ensure_not_saved_games(logs_dir)?;
+    ensure_not_saved_games(logs_root)?;
     if plan.processes.is_empty() {
         return Err(H2tError::validation(
             "empty_launch_plan",
@@ -3042,7 +3314,7 @@ pub fn spawn_launch_plan_with_delay(
         ));
     }
 
-    // Validate every executable exists BEFORE spawning any child process.
+    // Validate every executable exists BEFORE creating a session dir or spawning any child process.
     for spec in &plan.processes {
         if !spec.executable.is_file() {
             return Err(H2tError::not_found(
@@ -3056,29 +3328,77 @@ pub fn spawn_launch_plan_with_delay(
         }
     }
 
-    fs::create_dir_all(logs_dir)?;
+    let roles: Vec<String> = plan.processes.iter().map(|p| p.role.clone()).collect();
+    let transport = match plan.mode {
+        ConnectionMode::Steam => "steam",
+        ConnectionMode::Cloud | ConnectionMode::Lan => "tcp",
+    };
+    let config_snapshot = extract_sanitized_config_snapshot(plan);
+    let create_opts = SessionCreateOptions {
+        mode: plan.mode.as_str(),
+        transport: Some(transport),
+        roles: &roles,
+        config_snapshot: Some(config_snapshot),
+        repo_dir: opts.repo_dir,
+        git_commit_override: opts.git_commit_override,
+        git_branch_override: None,
+        git_dirty_override: None,
+        started_at_ms_override: None,
+    };
+    let session_meta = if let Some(cfg_dir) = infer_config_dir_from_logs_root(logs_root) {
+        let max_logs = opts.max_session_logs.unwrap_or_else(|| {
+            load_config(&cfg_dir)
+                .map(|c| c.max_session_logs)
+                .unwrap_or(DEFAULT_MAX_SESSION_LOGS)
+        });
+        create_session_dir(&cfg_dir, max_logs, &create_opts)?
+    } else {
+        let max_logs = opts.max_session_logs.unwrap_or(DEFAULT_MAX_SESSION_LOGS);
+        create_session_dir_in_logs_root(logs_root, max_logs, &create_opts)?
+    };
+    let session_logs_dir = session_meta.log_dir.clone();
+
+    let mut artifact_search_dirs: Vec<(String, PathBuf)> = Vec::new();
+    if let Some(work_dir) = logs_root.parent() {
+        push_artifact_dir_unique(&mut artifact_search_dirs, "runtime", work_dir.to_path_buf());
+    }
+    collect_artifact_dirs_from_specs(&mut artifact_search_dirs, &plan.processes);
 
     let mut spawned: Vec<ManagedProcess> = Vec::with_capacity(plan.processes.len());
     let total = plan.processes.len();
     let mut ai_client_pid: Option<u32> = None;
 
     for (idx, spec) in plan.processes.iter().enumerate() {
-        match spawn_spec_with_ai_pid(spec, logs_dir, &mut ai_client_pid) {
-            Ok(mp) => spawned.push(mp),
+        match spawn_spec_with_ai_pid(spec, &session_logs_dir, &mut ai_client_pid) {
+            Ok(mp) => {
+                let _ = record_session_process_spawn(
+                    &session_logs_dir,
+                    make_session_process_entry(&mp),
+                );
+                spawned.push(mp);
+            }
             Err(err) => {
                 // Roll back any already-spawned processes so we never leak orphans on partial failure.
                 for mut prev in spawned {
                     let _ = prev.child.kill();
                     let _ = prev.child.wait();
                 }
+                let frozen = freeze_session_artifacts(&session_logs_dir, &artifact_search_dirs)
+                    .unwrap_or_default();
+                let _ = finalize_session_metadata(
+                    &session_logs_dir,
+                    SessionOutcome::StartupFailed,
+                    &frozen,
+                    Some(&err.to_string()),
+                );
                 return Err(err);
             }
         }
 
-        if spec.role == "authority" && idx + 1 < total && !authority_stagger.is_zero() {
-            std::thread::sleep(authority_stagger);
+        if spec.role == "authority" && idx + 1 < total && !opts.authority_stagger.is_zero() {
+            std::thread::sleep(opts.authority_stagger);
         } else if spec.role == "client"
-            && !authority_stagger.is_zero()
+            && !opts.authority_stagger.is_zero()
             && plan.processes[idx + 1..].iter().any(|s| s.role == "ai_client")
         {
             std::thread::sleep(Duration::from_millis(DEFAULT_CLIENT_BEFORE_AI_STAGGER_MS));
@@ -3089,8 +3409,13 @@ pub fn spawn_launch_plan_with_delay(
         action: plan.action.clone(),
         mode: plan.mode,
         invite: plan.invite.clone(),
-        logs_dir: logs_dir.to_path_buf(),
+        session_id: session_meta.session_id,
+        git_commit: session_meta.git_commit,
+        logs_dir: session_logs_dir,
         children: spawned,
+        artifact_search_dirs,
+        any_unexpected_crash: false,
+        finalized: false,
     })
 }
 
