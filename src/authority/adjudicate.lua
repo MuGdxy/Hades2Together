@@ -224,6 +224,7 @@ function Adjudicate.new(opts)
     onApplyEnemyDamage = opts.onApplyEnemyDamage,
     onApplyHeroDamage = opts.onApplyHeroDamage,
     calculateBaseDamage = opts.calculateBaseDamage or Adjudicate.calculateBaseDamage,
+    getEffectiveBaseDamage = opts.getEffectiveBaseDamage,
     effectiveDamageResolver = opts.effectiveDamageResolver,
     sustainedWeapons = deepCopy(opts.sustainedWeapons or Adjudicate.SUSTAINED_AUTHORITY_WEAPONS),
     sustainedProjectiles = deepCopy(opts.sustainedProjectiles or Adjudicate.SUSTAINED_AUTHORITY_PROJECTILES),
@@ -748,6 +749,20 @@ function Adjudicate:handlePose(msg, nowTick)
   local okEnv, stOrErr = self:validateEnvelope(msg.env, { requireExactTpEpoch = true })
   if not okEnv then
     self.stats.poseRejected = self.stats.poseRejected + 1
+    local st = type(msg.env) == "table" and self.seats[msg.env.seat] or nil
+    if st and (stOrErr == "stale_room_inst" or stOrErr == "stale_seat_gen" or stOrErr == "stale_tp_epoch") then
+      return {
+        accepted = false,
+        reason = stOrErr,
+        rebound = {
+          roomInst = self.roomInst,
+          seatGen = st.seatGen,
+          tpEpoch = st.tpEpoch,
+          targetPose = deepCopy(st.pose),
+          reason = stOrErr,
+        },
+      }
+    end
     return { accepted = false, reason = stOrErr }
   end
   local st = stOrErr
@@ -878,6 +893,13 @@ function Adjudicate:computeEffectiveBaseDamage(seat, weaponName, projName)
   local resolvedProj = resolveProjectileName(self.sjson, weaponName, projName)
   local projDef = self.sjson and self.sjson:getProjectile(resolvedProj) or nil
   local staticBase = (type(projDef) == "table" and tonumber(projDef.Damage)) or 0
+
+  if type(self.getEffectiveBaseDamage) == "function" then
+    local resolved = self.getEffectiveBaseDamage(seat, weaponName, resolvedProj, staticBase)
+    if type(resolved) == "number" and resolved >= 0 then
+      return resolved, resolvedProj
+    end
+  end
 
   if type(self.effectiveDamageResolver) == "function" then
     return self.effectiveDamageResolver(st, weaponName, resolvedProj, staticBase), resolvedProj
@@ -1667,9 +1689,18 @@ local HANDLERS = {
   E_HUB_CLAIM = Adjudicate.handleHubClaim,
 }
 
-function Adjudicate:dispatch(msg, nowTick, opts)
+function Adjudicate:dispatch(msgOrSeat, nowTickOrMsg, optsOrNowTick, maybeOpts)
+  local seatFilter, msg, nowTick, opts
+  if type(msgOrSeat) == "number" and type(nowTickOrMsg) == "table" then
+    seatFilter, msg, nowTick, opts = msgOrSeat, nowTickOrMsg, optsOrNowTick, maybeOpts
+  else
+    msg, nowTick, opts = msgOrSeat, nowTickOrMsg, optsOrNowTick
+  end
   if type(msg) ~= "table" or type(msg.t) ~= "string" then
     return { accepted = false, reason = "invalid_message" }
+  end
+  if seatFilter ~= nil and (type(msg.env) ~= "table" or msg.env.seat ~= seatFilter) then
+    return { accepted = false, reason = "wrong_seat" }
   end
   local fn = HANDLERS[msg.t]
   if not fn then

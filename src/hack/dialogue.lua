@@ -714,6 +714,15 @@ function Game:TalkLine(original, screen, source, line, parentLine, nextLine, arg
   if self:TalkPresent() then
     results = table.pack(pcall(original, screen, source, line, parentLine, nextLine, args, ...))
   else
+    local AudioDecouple = import("core/audio_decouple.lua")
+    local function audioCtx()
+      if type(g) ~= "table" then return nil end
+      g.GameState = type(g.GameState) == "table" and g.GameState or {}
+      g.CurrentRun = type(g.CurrentRun) == "table" and g.CurrentRun or {}
+      g.CurrentRun.Hero = type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero or {}
+      g.CurrentRun.CurrentRoom = type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom or {}
+      return { state = { GameState = g.GameState, CurrentRun = g.CurrentRun }, env = nil }
+    end
     results = table.pack(pcall(AuthSink.runHeadless, g, {
       hooks = type(self.Hooks) == "function" and self:Hooks() or nil,
       skipWaits = true,
@@ -723,6 +732,28 @@ function Game:TalkLine(original, screen, source, line, parentLine, nextLine, arg
         PlayTextLine = function(nextFn, ...)
           if shown and t.shared.line == shown then Dialogue.lineDone(t, clock(self), tick(self)) end
           return AuthSink.pause(nextFn, ...)
+        end,
+        PlayVoiceLines = function(_, voiceLines)
+          local ctx = audioCtx()
+          if ctx and type(voiceLines) == "table" then
+            if type(voiceLines.Cue) == "string" and voiceLines.Cue ~= "" then
+              if AudioDecouple.isLineEligible(ctx, voiceLines) then
+                AudioDecouple.commitSpeechRecord(ctx, voiceLines)
+              end
+            else
+              AudioDecouple.playVoiceLines(ctx, voiceLines, { context = voiceLines.PlayOnceContext })
+            end
+          end
+          return nil
+        end,
+        PlayVoiceLine = function(_, voiceLine)
+          local ctx = audioCtx()
+          if ctx and type(voiceLine) == "table" and type(voiceLine.Cue) == "string" and voiceLine.Cue ~= "" then
+            if AudioDecouple.isLineEligible(ctx, voiceLine) then
+              AudioDecouple.commitSpeechRecord(ctx, voiceLine)
+            end
+          end
+          return nil
         end,
       },
     }, original, screen, source, line, parentLine, nextLine, args, ...))

@@ -12,6 +12,7 @@ local Down = import("hack/down.lua")
 local Session = import("protocol/session.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local WorldView = import("hack/world_view.lua")
+local PresExtract = import("core/pres_extract.lua")
 local Util = import("hack/game_util.lua")
 local trackRoom = import("hack/room_track.lua").trackRoom
 local gameCall = Util.gameCall
@@ -102,12 +103,21 @@ end
 
 -- D137 M-02/M-03: expose live room geometry & encounter metadata to authority/server.lua
 -- without leaking game globals into pure authority modules.
-function Game:RoomMeta()
+function Game:RoomMeta(room)
   local g = type(rom) == "table" and rom.game or nil
   local run = g and type(g.CurrentRun) == "table" and g.CurrentRun or nil
-  local room = run and type(run.CurrentRoom) == "table" and run.CurrentRoom or nil
-  if not room then return nil end
+  room = room
+    or (g and type(self.ActiveRoom) == "function" and self:ActiveRoom(g))
+    or (run and type(run.CurrentRoom) == "table" and run.CurrentRoom)
+    or nil
+  if type(room) ~= "table" then return nil end
+  local load = type(self.LoadedRoom) == "function" and self:LoadedRoom(room) or nil
+  local inst = (type(load) == "table" and load.id) or room.H2TRoomInst or nil
   local enc = type(room.Encounter) == "table" and room.Encounter or nil
+  local challengeEnc = type(room.ChallengeEncounter) == "table" and room.ChallengeEncounter or nil
+  local challengeEncName = (challengeEnc and type(challengeEnc.Name) == "string" and challengeEnc.Name)
+    or (enc and type(enc.ChallengeEncounterName) == "string" and enc.ChallengeEncounterName)
+    or nil
   local spawns = {}
   if enc and type(enc.Spawns) == "table" then
     local seen = {}
@@ -121,10 +131,155 @@ function Game:RoomMeta()
   end
   return {
     name = room.Name,
+    inst = inst,
     flipped = room.Flipped == true,
     encounterName = (enc and type(enc.Name) == "string" and enc.Name) or room.Name,
     encounterSpawns = spawns,
+    challengeEncounterName = challengeEncName,
   }
+end
+
+local LAYER3_VISUAL_FNS = {
+  FocusCamera = true,
+  PanCamera = true,
+  CreateAnimation = true,
+  PlaySound = true,
+  FadeOut = true,
+  FadeIn = true,
+  ShakeScreen = true,
+  AdjustRadialBlurStrength = true,
+  Flash = true,
+  ModifyTextBox = true,
+  SetScaleX = true,
+  LoadVoiceBank = true,
+}
+
+-- D137 W4-B1 (Astra #10 / Opus F-5): Build a live Layer-2 execution context for
+-- PresExtract.execute bound directly to rom.game's authoritative state tables.
+function Game:PresExtractContext()
+  local g = type(rom) == "table" and rom.game or {}
+  g.CurrentRun = type(g.CurrentRun) == "table" and g.CurrentRun or {}
+  g.CurrentRun.Hero = type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero or {}
+  g.CurrentRun.CurrentRoom = type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom or {}
+  g.GameState = type(g.GameState) == "table" and g.GameState or {}
+  g.MapState = type(g.MapState) == "table" and g.MapState or {}
+  g.SessionMapState = type(g.SessionMapState) == "table" and g.SessionMapState or {}
+  g.ActiveEnemies = type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}
+
+  local stripVisuals = type(config) == "table" and config.authorityPresentation == false
+  local envAdapter = setmetatable({}, {
+    __index = function(_, key)
+      if stripVisuals and LAYER3_VISUAL_FNS[key] then
+        return function() end
+      end
+      local fn = g[key]
+      if type(fn) == "function" then
+        return fn
+      end
+      return function() end
+    end,
+  })
+  return {
+    state = {
+      CurrentRun = g.CurrentRun,
+      GameState = g.GameState,
+      MapState = g.MapState,
+      SessionMapState = g.SessionMapState,
+      ActiveEnemies = g.ActiveEnemies,
+    },
+    env = envAdapter,
+  }
+end
+
+-- D137 W4-B1 (Astra #10 / Opus F-5): Production entry point invoking extracted
+-- Layer-2 presentation state cores (ChronosPolymorphChallengeEndPresentation,
+-- HeraclesExit, UpdatedBossHealthBarRecord, EndCreditsExitTimer, etc.).
+function Game:ExecutePresentationCore(name, args)
+  local ctx = self:PresExtractContext()
+  local res, err = PresExtract.execute(name, ctx, args)
+  self.presExtractCount = (self.presExtractCount or 0) + 1
+  self.presExtractLast = { name = name, ok = type(res) == "table" and res.ok == true, err = err }
+  return res, err
+end
+
+local HEADLESS_PRES_CORES = {
+  ChronosPolymorphChallengeEndPresentation = function(a1, a2)
+    if type(a1) == "table" and (a1.chronos or a1.typhon or a1.chronosId or a1.typhonId) then
+      return a1
+    end
+    return type(a2) == "table" and a2 or {}
+  end,
+  HeraclesExit = function(a1, a2)
+    if type(a1) == "table" and (a1.heracles or a1.heraclesId) then return a1 end
+    return {
+      heracles = type(a1) == "table" and a1 or nil,
+      heraclesId = type(a1) == "table" and a1.ObjectId or nil,
+      objectiveSet = type(a2) == "table" and a2.ObjectiveSet or nil,
+    }
+  end,
+  AthenaExitPresentation = function(a1, a2)
+    if type(a1) == "table" and (a1.athena or a1.athenaId) then return a1 end
+    return {
+      athena = type(a1) == "table" and a1 or nil,
+      athenaId = type(a1) == "table" and a1.ObjectId or nil,
+    }
+  end,
+  UpdatedBossHealthBarRecord = function(a1)
+    if type(a1) == "table" and (a1.boss or a1.bossName) then return a1 end
+    return { boss = type(a1) == "table" and a1 or nil }
+  end,
+  EndCreditsExitTimer = function(a1)
+    return type(a1) == "table" and a1 or {}
+  end,
+}
+
+-- Install headless authority presentation-core wrappers on rom.game when
+-- authorityPresentation == false so retail calls deterministically execute
+-- PresExtract.execute instead of running skipped/broken visual scripts.
+function Game:InstallPresentationHooks()
+  if not self.session or not Session.isAuthority(self.session) then return end
+  if type(config) ~= "table" or config.authorityPresentation ~= false then return end
+  local g = type(rom) == "table" and rom.game or nil
+  if type(g) ~= "table" then return end
+  self._presWrapped = self._presWrapped or {}
+  for name, argAdapter in pairs(HEADLESS_PRES_CORES) do
+    if type(rawget(g, name)) == "function" and rawget(g, name) ~= self._presWrapped[name] then
+      local wrapper = function(...)
+        return self:ExecutePresentationCore(name, argAdapter(...))
+      end
+      self._presWrapped[name] = wrapper
+      rawset(g, name, wrapper)
+    end
+  end
+end
+
+function Game:StepPresentationCores()
+  if not self.session or not Session.isAuthority(self.session) then return end
+  local g = type(rom) == "table" and rom.game or nil
+  if type(g) == "table" and type(g.ActiveEnemies) == "table" then
+    self._bossHealthRatios = self._bossHealthRatios or {}
+    for _, unit in pairs(g.ActiveEnemies) do
+      if type(unit) == "table" and unit.UseBossHealthBar == true
+        and type(unit.Name) == "string" and type(unit.Health) == "number"
+        and type(unit.MaxHealth) == "number" and unit.MaxHealth > 0 then
+        local ratio = unit.Health / unit.MaxHealth
+        if self._bossHealthRatios[unit.Name] ~= ratio then
+          self._bossHealthRatios[unit.Name] = ratio
+          self:ExecutePresentationCore("UpdatedBossHealthBarRecord", { boss = unit })
+        end
+      end
+    end
+  end
+  if type(self.pendingPresentationCores) == "table" and #self.pendingPresentationCores > 0 then
+    local queue = self.pendingPresentationCores
+    self.pendingPresentationCores = {}
+    for i = 1, #queue do
+      local item = queue[i]
+      if type(item) == "table" and type(item.name) == "string" then
+        self:ExecutePresentationCore(item.name, item.args)
+      end
+    end
+  end
 end
 
 function Game:location(id)
@@ -149,6 +304,8 @@ function Game:Step(dt, tick)
     if ok then ok, err = pcall(self.UpdateRunClear, self) end
     if ok then ok, err = pcall(self.UpdateCutsceneBarrier, self) end
     if ok and type(self.FlushHeadlessAudio) == "function" then ok, err = pcall(self.FlushHeadlessAudio, self) end
+    if ok then ok, err = pcall(self.InstallPresentationHooks, self) end
+    if ok then ok, err = pcall(self.StepPresentationCores, self) end
     if not ok and err ~= self.exitVoteError then rom.log.warning("[H2T-exit] " .. tostring(err)) end
     self.exitVoteError = not ok and err or nil
   end
@@ -193,6 +350,7 @@ function Game:Install()
     -- Start mode "on" (config): install once the retail scheduler exists.
     if s.mode == "on" and not s.installed then SeatContext.install(s, rom.game, self:Hooks()) end
     self:RefreshHooks()
+    self:InstallPresentationHooks()
   end
   if self.installed then
     return

@@ -538,16 +538,156 @@ function Game:UsePickup(seat, row, load)
     #waiting > 0 and table.concat(waiting, ",") or "none")
 end
 
--- D137 v0.2.0: handle a validated E_INTERACT boundary message without button bitmasks.
+-- Lookup a world object by id across obstacles, doors, loot, and enemies.
+local function findWorldObject(g, id)
+  if type(g) ~= "table" or id == nil then return nil end
+  local map = type(g.MapState) == "table" and g.MapState or nil
+  if map then
+    if type(map.ActiveObstacles) == "table" and map.ActiveObstacles[id] then return map.ActiveObstacles[id] end
+    if type(map.OfferedExitDoors) == "table" and map.OfferedExitDoors[id] then return map.OfferedExitDoors[id] end
+  end
+  if type(g.LootObjects) == "table" and g.LootObjects[id] then return g.LootObjects[id] end
+  if type(g.ActiveEnemies) == "table" and g.ActiveEnemies[id] then return g.ActiveEnemies[id] end
+  return nil
+end
+
+local function recordInteractDispatch(self, seat, target, kind, result, why)
+  local st = self:UseState()
+  st.requests[seat] = {
+    target = tostring(target or "press"),
+    id = type(target) == "number" and target or nil,
+    kind = kind,
+    result = result,
+    why = not result and why or nil,
+    at = self:UseClock(),
+    n = ((st.requests[seat] and st.requests[seat].n) or 0) + 1,
+  }
+  return result, why
+end
+
+-- D137 v0.2.0 (Astra #5): Dispatch validated E_INTERACT semantically by kind
+-- (`use`/`gift`/`reroll`/`sell`/`buy`/`garden_plant`/`harvest_start`/`special`)
+-- to its real retail entry point without folding gift/reroll/sell/buy into SeatUse!
 function Game:HandleInteract(seat, msg)
   if type(msg) ~= "table" or msg.t ~= "E_INTERACT" then
     return nil, "invalid E_INTERACT"
   end
+  local g = type(rom) == "table" and rom.game or nil
   local target = msg.targetObjectId
-  if msg.interactKind == "use" or msg.interactKind == "special" or msg.interactKind == "harvest_start" then
+  local kind = msg.interactKind or msg.kind or "use"
+
+  if kind == "gift" then
+    local resource = msg.itemName or "GiftPoints"
+    local amount = msg.amount or 1
+    if type(self.TeamGift) == "function" then
+      local s = type(self.SeatContext) == "function" and self:SeatContext() or nil
+      if s and SeatContext.active(s) and s.personal and s.personal.attached then
+        local res, why = self:TeamGift(seat, target, resource, amount)
+        return recordInteractDispatch(self, seat, target, "gift", res and ("gift:" .. tostring(res.result or "given")) or nil, why)
+      end
+    end
+    local targetObj = findWorldObject(g, target)
+    if type(g) == "table" and type(g.GiveGift) == "function" and targetObj then
+      if AuthSink.canAct(self, seat) then
+        AuthSink.withSeat(self, seat, g.GiveGift, targetObj, resource, amount)
+      else
+        g.GiveGift(targetObj, resource, amount)
+      end
+      return recordInteractDispatch(self, seat, target, "gift", "gift:" .. tostring(resource))
+    end
+    return recordInteractDispatch(self, seat, target, "gift", nil, "gift unavailable")
+  end
+
+  if kind == "reroll" then
+    local targetObj = findWorldObject(g, target)
+    if type(self.RerollBoon) == "function" then
+      local res, why = self:RerollBoon(seat, target)
+      if res then return recordInteractDispatch(self, seat, target, "reroll", "reroll:boon") end
+    end
+    if type(g) == "table" then
+      local hero = type(self.SeatHero) == "function" and self:SeatHero(seat) or nil
+      local runFn = function()
+        if type(g.AttemptReroll) == "function" then
+          g.AttemptReroll(g.CurrentRun, targetObj)
+          return "reroll:attempt"
+        end
+        if type(targetObj) == "table" and type(targetObj.RerollFunctionName) == "string"
+          and type(g.CallFunctionName) == "function" then
+          g.CallFunctionName(targetObj.RerollFunctionName, targetObj, targetObj.RerollFunctionArgs, hero)
+          return "reroll:" .. targetObj.RerollFunctionName
+        end
+        if type(g.RerollBoonLoot) == "function" and targetObj then
+          g.RerollBoonLoot(targetObj)
+          return "reroll:loot"
+        end
+        return nil
+      end
+      local res = AuthSink.canAct(self, seat) and AuthSink.withSeat(self, seat, runFn) or runFn()
+      if res then
+        return recordInteractDispatch(self, seat, target, "reroll", res)
+      end
+    end
+    return recordInteractDispatch(self, seat, target, "reroll", nil, "reroll unavailable")
+  end
+
+  if kind == "buy" then
+    local itemName = msg.itemName
+    if type(self.WorldBuy) == "function" and type(itemName) == "string" and itemName ~= "" then
+      local res, why = self:WorldBuy("start", seat, itemName)
+      return recordInteractDispatch(self, seat, target, "buy", res and ("buy:" .. itemName) or nil, why)
+    end
+    local targetObj = findWorldObject(g, target)
+    if type(g) == "table" then
+      local runFn = function()
+        if type(g.PurchaseConsumableItem) == "function" and targetObj then
+          g.PurchaseConsumableItem(g.CurrentRun, targetObj)
+          return "buy:consumable"
+        elseif type(g.UseStoreItem) == "function" and targetObj then
+          g.UseStoreItem(targetObj)
+          return "buy:store"
+        end
+        return nil
+      end
+      local res = AuthSink.canAct(self, seat) and AuthSink.withSeat(self, seat, runFn) or runFn()
+      if res then return recordInteractDispatch(self, seat, target, "buy", res) end
+    end
+    return recordInteractDispatch(self, seat, target, "buy", nil, "buy unavailable")
+  end
+
+  if kind == "sell" then
+    local targetObj = findWorldObject(g, target)
+    if type(g) == "table" then
+      local runFn = function()
+        if type(g.SellTrait) == "function" and msg.itemName then
+          g.SellTrait(g.CurrentRun, msg.itemName)
+          return "sell:" .. tostring(msg.itemName)
+        elseif type(g.HandleSellChoice) == "function" then
+          g.HandleSellChoice(g.CurrentRun, targetObj, msg.itemName)
+          return "sell:choice"
+        end
+        return nil
+      end
+      local res = AuthSink.canAct(self, seat) and AuthSink.withSeat(self, seat, runFn) or runFn()
+      if res then return recordInteractDispatch(self, seat, target, "sell", res) end
+    end
+    return recordInteractDispatch(self, seat, target, "sell", nil, "sell unavailable")
+  end
+
+  if kind == "garden_plant" then
+    if type(self.HubClaim) == "function" and target and msg.itemName then
+      local res, why = self:HubClaim(seat, { kind = "plant", target = target, arg = msg.itemName, multi = msg.multiMode }, self:UseClock())
+      return recordInteractDispatch(self, seat, target, "garden_plant", res and "garden_plant:claim" or nil, why)
+    end
+    if type(g) == "table" and type(g.GardenPlantSeed) == "function" then
+      local targetObj = findWorldObject(g, target)
+      local runFn = function() g.GardenPlantSeed(targetObj, msg.itemName) end
+      if AuthSink.canAct(self, seat) then AuthSink.withSeat(self, seat, runFn) else runFn() end
+      return recordInteractDispatch(self, seat, target, "garden_plant", "garden_plant:retail")
+    end
     return self:SeatUse(seat, target)
   end
-  -- Gift / reroll / garden_plant route through target lookup when present
+
+  -- "use" / "special" / "harvest_start"
   return self:SeatUse(seat, target)
 end
 
