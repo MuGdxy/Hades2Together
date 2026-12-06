@@ -3,7 +3,7 @@
 -- Strictly aligned with docs/design/d137-state-closure.md §1.1, §2.1-§2.2, §3.1-§3.3, §5.2 (XH-05), §5.3 (MP-01/02/10).
 --
 -- Core invariants:
---   * Zero Leaf-1 peripheral calls (strictly safe inside LeafEnv allowLayer1=false core T mode).
+--   * Zero Leaf-1 peripheral calls (pure Layer-2 authority adjudication).
 --   * XH-05 enemyHistoryRing[31] @ 60 Hz covers closed interval [now - 500.0 ms, now].
 --   * XH-05 activeFireInstances keyed by 4-tuple (roomInst, seat, seatGen, actionId) — eliminates
 --     seatGen=1 dual-seat collision (Astra R7-01), with two-stage lifecycle
@@ -27,7 +27,7 @@ local function loadMod(relPath, reqPath)
 end
 
 local NetBudget = loadMod("protocol/net_budget.lua", "src.protocol.net_budget")
-local SjsonLoader = loadMod("sim/sjson_loader.lua", "src.sim.sjson_loader")
+local SjsonLoader = loadMod("core/sjson_loader.lua", "src.core.sjson_loader")
 
 local floor = math.floor
 local ceil = math.ceil
@@ -1115,20 +1115,6 @@ local function resolveProjectileName(sjson, weaponName, explicitProj)
     end
   end
   return weaponName
-end
-
-local function hasTraitNamed(traits, name)
-  if type(traits) ~= "table" then return false end
-  if traits[name] then return true end
-  for i = 1, #traits do
-    local t = traits[i]
-    if type(t) == "string" and t == name then
-      return true
-    elseif type(t) == "table" and (t.name == name or t.Name == name) then
-      return true
-    end
-  end
-  return false
 end
 
 local function iterTraits(traits)

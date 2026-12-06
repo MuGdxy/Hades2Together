@@ -27,7 +27,7 @@
 --   6. Slice 8 Zero-Visual + Zero-Input 6-case liveness & safety matrix (Astra R3-12 / Opus R2-03).
 --   7. Bug 2 regression: guest_gate.lua real M-02 Flipped=true, M-03 Encounter.Name & Encounter.Spawns
 --      injection & FlipMapThings before LoadMap + Server 3-Lane / encodeEv2Safe / room broadcast.
---   8. LeafEnv allowLayer1=false core T probe: strictly 0 Leaf-1 calls across entire Layer-2 suite.
+--   8. Leaf-1 isolation probe: strictly 0 Leaf-1 calls across entire Layer-2 suite.
 
 local t0 = os.clock()
 
@@ -35,26 +35,97 @@ local arg0 = (arg and arg[0]) or "tests/d137_layer2/run_layer2_tests.lua"
 local root = arg0:match("^(.*)[/\\]tests[/\\]d137_layer2[/\\]run_layer2_tests%.lua$") or "."
 package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
-local LeafEnv = require("src.sim.leaf_env")
-local ClockRng = require("src.sim.clock_rng")
-local SjsonLoader = require("src.sim.sjson_loader")
+local SjsonLoader = require("src.core.sjson_loader")
 
--- Build an H2T `import(...)` environment backed by LeafEnv (allowLayer1 = false!)
--- so any accidental Leaf-1 peripheral call inside Layer-2 immediately throws D137_LEAF1_FORBIDDEN.
-local coreSim = LeafEnv.create({
-  allowLayer1 = false,
-  stripLayer3 = true,
-  seed = 20261206,
-})
+-- Minimal test-local deterministic timer/PRNG helper
+local function makeTestClock(opts)
+  opts = opts or {}
+  local dt = 1 / (opts.hz or 60)
+  local rngState = opts.seed or 1
+  local nextId = 0
+  local timers = {}
+  local clk = {
+    tick = 0,
+    worldTime = opts.worldTime or 0,
+    worldTimeUnmodified = 0,
+    timeScale = opts.timeScale or 1.0,
+  }
+  function clk:scheduleTimer(spec)
+    nextId = nextId + 1
+    local expireTick = self.tick + math.floor((spec.delaySec or 0) / dt + 0.5)
+    timers[#timers + 1] = {
+      timerId = nextId,
+      expireTick = expireTick,
+      cancelToken = spec.cancelToken,
+      callback = spec.callback,
+      canceled = false,
+      fired = false,
+    }
+    return nextId
+  end
+  function clk:cancelTimer(idOrTok)
+    for i = 1, #timers do
+      if timers[i].timerId == idOrTok or timers[i].cancelToken == idOrTok then
+        timers[i].canceled = true
+      end
+    end
+  end
+  function clk:getPendingTimers()
+    local out = {}
+    for i = 1, #timers do
+      if not timers[i].canceled and not timers[i].fired then
+        out[#out + 1] = timers[i]
+      end
+    end
+    return out
+  end
+  function clk:stepTicks(n)
+    for _ = 1, n do
+      self.tick = self.tick + 1
+      self.worldTimeUnmodified = self.worldTimeUnmodified + dt
+      self.worldTime = self.worldTime + dt * self.timeScale
+      for i = 1, #timers do
+        local tm = timers[i]
+        if not tm.canceled and not tm.fired and self.tick >= tm.expireTick then
+          tm.fired = true
+          if type(tm.callback) == "function" then tm.callback() end
+        end
+      end
+    end
+  end
+  function clk:nextRand()
+    rngState = (rngState * 1664525 + 1013904223) % 4294967296
+    return rngState
+  end
+  function clk:getRngState()
+    return rngState
+  end
+  return clk
+end
 
-local function makeImportEnv(sim)
+-- Build an H2T `import(...)` environment with a strict Leaf-1 trap on rom.game
+-- so any accidental Leaf-1 hardware call inside Layer-2 immediately throws.
+local leaf1Calls = 0
+local leaf1Trap = {}
+for _, name in ipairs({
+  "GetAutoLockId", "GetConfigOptionValue", "GetCursorScreenLocation", "GetCursorWorldLocation",
+  "IsControlDown", "NotifyOnControlPressed", "NotifyOnControlReleased", "NotifyOnInteract",
+  "NotifyOnInteractOrControlPressed", "NotifyOnPlayerInput", "Rumble",
+}) do
+  leaf1Trap[name] = function()
+    leaf1Calls = leaf1Calls + 1
+    error("D137_LEAF1_FORBIDDEN:" .. name, 2)
+  end
+end
+
+local function makeImportEnv(gameEnv)
   local env = setmetatable({
     _PLUGIN = { plugins_mod_folder_path = root .. "/src" },
     config = {},
     rom = {
       log = { info = function() end, warning = function() end },
       data = {},
-      game = sim and sim.env or {},
+      game = gameEnv or {},
     },
   }, { __index = _G })
   env._G = env
@@ -68,7 +139,7 @@ local function makeImportEnv(sim)
   return env
 end
 
-local env = makeImportEnv(coreSim)
+local env = makeImportEnv(leaf1Trap)
 local NetBudget = env.import("protocol/net_budget.lua")
 local Messages = env.import("protocol/messages.lua")
 local BinWire = env.import("protocol/bin_wire.lua")
@@ -494,7 +565,7 @@ end)
 -- 5. Core DOF Closure Counterexamples (Astra F-01..05, R2-01..03, R3-04..07/13, R4-04, R5-04, Carbon R2-02)
 -- ============================================================================
 runTest("5a. H-18 threshold-reset accumulator + clamp-to-0 old pendingDeducts + unique XH-03 frame_invuln_end", function()
-  local clk = ClockRng.new({ seed = 1, worldTime = 0, timeScale = 1.0, hz = 60 })
+  local clk = makeTestClock({ seed = 1, worldTime = 0, timeScale = 1.0, hz = 60 })
   local dw = D137Closure.DamageWindow.new({ threshold = 15, windowSec = 0.6, invulnDurationSec = 1.3 })
 
   -- Hit 1 at t=0.0s: 10 dmg -> currentAccum=10, pendingDeducts=[{10 @ 0.6s}]
@@ -623,17 +694,17 @@ runTest("5c. H-06 sourcesByKey, M-12 dual-clock, W-09 SeedMystery, W-11 MusicPla
   assertTrue(D137Closure.GlobalCooldowns.checkNoTrigger(m12, "cd_unscaled", 1.0, 10.35, 11.0, true), "unscaled cooldown ready after 1.0s unmodified")
 
   -- W-09 SeedMystery pre-rolled OutcomeKey zero re-roll
-  local rng = ClockRng.new({ seed = 42 })
+  local rng = makeTestClock({ seed = 42 })
   local g1 = D137Closure.Garden.new()
   D137Closure.Garden.plantSeed(g1, 101, "SeedMystery", { explicitOutcomeKey = "PlantNightshade", growTicks = 2 })
   D137Closure.Garden.plantSeed(g1, 102, "SeedMystery", { explicitOutcomeKey = "PlantCattail", growTicks = 2 })
   local gSnap = D137Closure.Garden.snapshot(g1)
   local gRestored = D137Closure.Garden.restore(gSnap)
-  local rngSnapBefore = rng:snapshotRng()
+  local rngStateBefore = rng:getRngState()
   D137Closure.Garden.tick(gRestored, 2)
   assertEq(D137Closure.Garden.harvest(gRestored, 101), "PlantNightshade", "SeedMystery #101 preserves pre-rolled PlantNightshade")
   assertEq(D137Closure.Garden.harvest(gRestored, 102), "PlantCattail", "SeedMystery #102 preserves pre-rolled PlantCattail")
-  assertEq(rng:snapshotRng().streams[1].s10, rngSnapBefore.streams[1].s10, "zero PRNG draw on restore/harvest")
+  assertEq(rng:getRngState(), rngStateBefore, "zero PRNG draw on restore/harvest")
 
   -- W-11 MusicPlayerPlaylist transitive closure + W-18 guard (Carbon R2-02)
   local w11A = { musicPlayerSongName = "Song0", musicPlayerPlaylist = { "SongA", "SongX" } }
@@ -967,14 +1038,14 @@ runTest("7. Bug 2 regression: guest_gate.lua propagates Flipped=true, Encounter.
 end)
 
 -- ============================================================================
--- 8. Zero Leaf-1 Trigger Verification in Core T Mode (LeafEnv allowLayer1=false)
+-- 8. Zero Leaf-1 Trigger Verification in Core T Mode
 -- ============================================================================
-runTest("8. LeafEnv allowLayer1=false core T probe: strictly 0 Leaf-1 calls across entire Layer-2 suite", function()
-  assertEq(coreSim.stats.leaf1Calls, 0, "core T Leaf-1 call count must be strictly 0")
-  -- Sanity check that calling a Leaf-1 primitive inside coreSim WOULD throw D137_LEAF1_FORBIDDEN
-  local okL1, errL1 = pcall(coreSim.env.IsControlDown, { Name = "Attack1" })
+runTest("8. Leaf-1 isolation probe: strictly 0 Leaf-1 calls across entire Layer-2 suite", function()
+  assertEq(leaf1Calls, 0, "core T Leaf-1 call count must be strictly 0")
+  -- Sanity check that calling a Leaf-1 primitive on leaf1Trap WOULD throw D137_LEAF1_FORBIDDEN
+  local okL1, errL1 = pcall(leaf1Trap.IsControlDown, { Name = "Attack1" })
   assertTrue(not okL1 and tostring(errL1):find("D137_LEAF1_FORBIDDEN", 1, true) ~= nil,
-    "LeafEnv probe arms D137_LEAF1_FORBIDDEN on Leaf-1 call")
+    "Leaf-1 trap arms D137_LEAF1_FORBIDDEN on Leaf-1 call")
 end)
 
 local elapsed = os.clock() - t0

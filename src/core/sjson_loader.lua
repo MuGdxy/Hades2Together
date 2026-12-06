@@ -1,12 +1,11 @@
--- src/sim/sjson_loader.lua
--- D137 Layer-2 Offline Validation Harness: Lightweight pure-Lua SJSON parser
--- and static data loader for retail Content/Game/**/*.sjson with fixture injection.
--- Zero external dependencies; compatible with Lua 5.2 / 5.3 / 5.4 / LuaJIT / texlua.
+-- src/core/sjson_loader.lua
+-- Lightweight pure-Lua SJSON parser and static weapon/projectile loader for retail
+-- Content/Game/{Weapons/PlayerWeapons,Projectiles/PlayerProjectiles}.sjson with
+-- built-in offline defaults synchronized 1:1 with retail SJSON.
+-- Zero external dependencies; compatible with Lua 5.1 / 5.2 / 5.3 / 5.4 / LuaJIT / texlua.
 
 local SjsonLoader = {}
 SjsonLoader.__index = SjsonLoader
-
-local DEFAULT_FPS = 60
 
 local function deepCopy(val, seen)
   if type(val) ~= "table" then
@@ -24,32 +23,10 @@ local function deepCopy(val, seen)
   return out
 end
 
--- Canonical minimal D137 static constants used when retail Content/Game is absent
--- or when callers rely on deterministic offline defaults without Steam assets.
+-- Canonical D137 static weapon & projectile tables used when retail Content/Game is
+-- absent; mechanically synchronized against retail PlayerWeapons.sjson (47 weapons)
+-- and PlayerProjectiles.sjson (67 projectiles, InheritFrom resolved).
 SjsonLoader.BUILTIN_FIXTURES = {
-  units = {
-    ["1_BasePlayerUnit"] = {
-      Name = "1_BasePlayerUnit",
-      PlayerControlled = true,
-      Thing = {
-        StopsProjectiles = true,
-        StopsUnits = true,
-      },
-    },
-    ["_PlayerUnit"] = {
-      Name = "_PlayerUnit",
-      InheritFrom = "1_BasePlayerUnit",
-      Speed = 540.0,
-      RotationSpeed = 216000.0,
-      Thing = {
-        Grip = 1000.0,
-        StopsProjectiles = true,
-        StopsUnits = true,
-        Tallness = 200.0,
-        Scale = 0.7,
-      },
-    },
-  },
   weapons = {
     ["WeaponBlink"] = {
       Name = "WeaponBlink",
@@ -64,33 +41,13 @@ SjsonLoader.BUILTIN_FIXTURES = {
       ClipRegenInterval = 0.74,
       Cooldown = 0.05,
       ChargeTimeFrames = 3,
-      Effects = {
-        {
-          Name = "RushWeaponInvulnerable",
-          Type = "INVULNERABLE",
-          DurationFrames = 16,
-          Modifier = 1.0,
-          NoUnitCollision = true,
-          Active = true,
-          CanAffectInvulnerable = true,
-          Cancelable = true,
-        },
-        {
-          Name = "RushWeaponImmuneToForce",
-          ImmuneToForce = true,
-          DurationFrames = 16,
-          Active = true,
-          CanAffectInvulnerable = true,
-          Cancelable = true,
-        },
-      },
     },
     ["WeaponCastBlink"] = {
       Name = "WeaponCastBlink",
       Projectile = "ProjectileCastBlink",
       Projectiles = { "ProjectileCastBlink" },
     },
-    -- Staff family (retail PlayerWeapons.sjson:742-1375)
+    -- Staff family (retail PlayerWeapons.sjson)
     ["WeaponStaffSwing"] = {
       Name = "WeaponStaffSwing",
       Projectile = "ProjectileStaffSwing1",
@@ -141,7 +98,7 @@ SjsonLoader.BUILTIN_FIXTURES = {
       },
       Cooldown = 0.25,
     },
-    -- Dagger family (retail PlayerWeapons.sjson:1866-2353)
+    -- Dagger family (retail PlayerWeapons.sjson)
     ["WeaponDagger"] = {
       Name = "WeaponDagger",
       Projectile = "ProjectileDaggerSliceLeft",
@@ -188,7 +145,7 @@ SjsonLoader.BUILTIN_FIXTURES = {
       Projectiles = { "ProjectileDaggerThrow" },
       Cooldown = 0.25,
     },
-    -- Axe family (retail PlayerWeapons.sjson:2404-3355)
+    -- Axe family (retail PlayerWeapons.sjson)
     ["WeaponAxe"] = {
       Name = "WeaponAxe",
       Projectile = "ProjectileAxe3",
@@ -243,7 +200,7 @@ SjsonLoader.BUILTIN_FIXTURES = {
       Projectile = "ProjectileAxeBlock2",
       Projectiles = { "ProjectileAxeBlock2", "ProjectileAxeSpecial" },
     },
-    -- Torch family (retail PlayerWeapons.sjson:3365-3495)
+    -- Torch family (retail PlayerWeapons.sjson)
     ["WeaponTorch"] = {
       Name = "WeaponTorch",
       Projectile = "ProjectileTorchBall",
@@ -261,7 +218,7 @@ SjsonLoader.BUILTIN_FIXTURES = {
       },
       Cooldown = 0.25,
     },
-    -- Lob / Skull family (retail PlayerWeapons.sjson:3501-3738)
+    -- Lob / Skull family (retail PlayerWeapons.sjson)
     ["WeaponLob"] = {
       Name = "WeaponLob",
       Projectile = "ProjectileLob",
@@ -294,7 +251,7 @@ SjsonLoader.BUILTIN_FIXTURES = {
       Projectile = "ProjectileLobChargedPulse",
       Projectiles = { "ProjectileLobChargedPulse" },
     },
-    -- Suit / Black Coat family (retail PlayerWeapons.sjson:1384-1855)
+    -- Suit / Black Coat family (retail PlayerWeapons.sjson)
     ["WeaponSuit"] = {
       Name = "WeaponSuit",
       Projectile = "ProjectileSuit",
@@ -341,7 +298,7 @@ SjsonLoader.BUILTIN_FIXTURES = {
       },
       Cooldown = 0.25,
     },
-    -- Cast family (retail PlayerWeapons.sjson:347-587)
+    -- Cast family (retail PlayerWeapons.sjson)
     ["WeaponCast"] = {
       Name = "WeaponCast",
       Projectile = "ProjectileCast",
@@ -368,8 +325,6 @@ SjsonLoader.BUILTIN_FIXTURES = {
       Projectiles = { "ZeusCastAnywhereBlast" },
     },
   },
-  -- Mechanically synchronized against retail Content/Game/Projectiles/PlayerProjectiles.sjson
-  -- (resolving InheritFrom chains) for 100% Damage/Speed/Range/Fuse/StartDelay parity (D137 W8-A).
   projectiles = {
     ["ProjectileAxe"] = { Name = "ProjectileAxe", Damage = 50, Speed = 0, Range = 0, Fuse = 0.26, StartDelay = 0.02 },
     ["ProjectileAxe2"] = { Name = "ProjectileAxe2", Type = "ARC", Damage = 90, Speed = 2000, Range = 0, StartDelay = 0.03 },
@@ -439,57 +394,33 @@ SjsonLoader.BUILTIN_FIXTURES = {
     ["ProjectileTorchWave"] = { Name = "ProjectileTorchWave", Type = "STRAIGHT", Damage = 75, Speed = 2000, Fuse = 0.25 },
     ["ZeusCastAnywhereBlast"] = { Name = "ZeusCastAnywhereBlast", Type = "INSTANT", Damage = 60, Range = 0, Fuse = 0.0 },
   },
-  animations = {
-    ["PillarRegen"] = {
-      Name = "PillarRegen",
-      NumFrames = 60,
-      PlaySpeed = 60,
-      Duration = 1.0,
-    },
-    ["EnemyAttackWindup"] = {
-      Name = "EnemyAttackWindup",
-      NumFrames = 30,
-      PlaySpeed = 60,
-      Duration = 0.5,
-    },
-    ["MelinoeDash"] = {
-      Name = "MelinoeDash",
-      DurationFrames = 16,
-    },
-  },
 }
 
--- Pure-Lua SJSON recursive-descent parser.
--- Supports: UTF-8 BOM, // and /* */ comments, quoted and bare keys,
--- '=' and ':' key-value separators, optional commas, nested objects/arrays,
--- numbers, booleans, and null (mapped to nil).
+local ESCAPES = {
+  ["\""] = "\"", ["\\"] = "\\", ["/"] = "/",
+  n = "\n", r = "\r", t = "\t", b = "\b", f = "\f",
+}
+
+-- Pure-Lua SJSON recursive-descent parser (UTF-8 BOM, // and /* */ comments,
+-- quoted/bare keys, '=' and ':' separators, optional commas, objects/arrays/literals).
 local function parseSjson(text)
   if type(text) ~= "string" then
     return nil, "sjson input must be string"
   end
 
-  -- Strip UTF-8 BOM if present
-  local pos = 1
-  if text:sub(1, 3) == "\239\187\191" then
-    pos = 4
-  end
+  local pos = (text:sub(1, 3) == "\239\187\191") and 4 or 1
   local len = #text
 
   local function skipWsAndComments()
     while pos <= len do
       local b = text:byte(pos)
       if b == 32 or b == 9 or b == 10 or b == 13 or b == 44 then
-        -- whitespace or comma (optional separator in SJSON)
         pos = pos + 1
       elseif b == 47 then -- '/'
         local nxt = text:byte(pos + 1)
         if nxt == 47 then -- '//'
           local nl = text:find("\n", pos + 2, true)
-          if nl then
-            pos = nl + 1
-          else
-            pos = len + 1
-          end
+          pos = nl and (nl + 1) or (len + 1)
         elseif nxt == 42 then -- '/*'
           local closePos = text:find("*/", pos + 2, true)
           if not closePos then
@@ -507,7 +438,6 @@ local function parseSjson(text)
   end
 
   local function parseString()
-    -- Assumes text:byte(pos) == 34 ('"')
     pos = pos + 1
     local chunks = {}
     local chunkStart = pos
@@ -528,26 +458,8 @@ local function parseSjson(text)
           return nil, "unterminated escape sequence"
         end
         local esc = text:sub(pos, pos)
-        if esc == "\"" then
-          chunks[#chunks + 1] = "\""
-        elseif esc == "\\" then
-          chunks[#chunks + 1] = "\\"
-        elseif esc == "/" then
-          chunks[#chunks + 1] = "/"
-        elseif esc == "n" then
-          chunks[#chunks + 1] = "\n"
-        elseif esc == "r" then
-          chunks[#chunks + 1] = "\r"
-        elseif esc == "t" then
-          chunks[#chunks + 1] = "\t"
-        elseif esc == "b" then
-          chunks[#chunks + 1] = "\b"
-        elseif esc == "f" then
-          chunks[#chunks + 1] = "\f"
-        else
-          -- Retail Hades II SJSON contains Windows-style relative paths like "Particles\particle_quickflash"
-          chunks[#chunks + 1] = "\\" .. esc
-        end
+        -- Retail Hades II SJSON contains Windows-style relative paths like "Particles\particle_quickflash"
+        chunks[#chunks + 1] = ESCAPES[esc] or ("\\" .. esc)
         pos = pos + 1
         chunkStart = pos
       else
@@ -574,19 +486,16 @@ local function parseSjson(text)
     return text:sub(start, pos - 1)
   end
 
-  local function parseObject()
-    -- Assumes text:byte(pos) == 123 ('{')
-    pos = pos + 1
+  local function parseObjectBody(expectCloseBrace)
     local obj = {}
     while true do
       local ok, err = skipWsAndComments()
-      if not ok then
-        return nil, err
-      end
+      if not ok then return nil, err end
       if pos > len then
-        return nil, "unterminated object"
+        if expectCloseBrace then return nil, "unterminated object" end
+        return obj
       end
-      if text:byte(pos) == 125 then -- '}'
+      if expectCloseBrace and text:byte(pos) == 125 then -- '}'
         pos = pos + 1
         return obj
       end
@@ -594,9 +503,7 @@ local function parseSjson(text)
       local key
       if text:byte(pos) == 34 then
         key, err = parseString()
-        if not key then
-          return nil, err
-        end
+        if not key then return nil, err end
       else
         key = parseBareToken()
         if key == "" then
@@ -605,9 +512,7 @@ local function parseSjson(text)
       end
 
       ok, err = skipWsAndComments()
-      if not ok then
-        return nil, err
-      end
+      if not ok then return nil, err end
       local sep = text:byte(pos)
       if sep ~= 61 and sep ~= 58 then -- '=' or ':'
         return nil, "expected '=' or ':' after key '" .. key .. "' at byte " .. tostring(pos)
@@ -616,9 +521,7 @@ local function parseSjson(text)
 
       local val, isNull
       val, err, isNull = parseValue()
-      if err then
-        return nil, err
-      end
+      if err then return nil, err end
       if not isNull then
         obj[key] = val
       end
@@ -626,27 +529,20 @@ local function parseSjson(text)
   end
 
   local function parseArray()
-    -- Assumes text:byte(pos) == 91 ('[')
     pos = pos + 1
     local arr = {}
     local idx = 0
     while true do
       local ok, err = skipWsAndComments()
-      if not ok then
-        return nil, err
-      end
-      if pos > len then
-        return nil, "unterminated array"
-      end
+      if not ok then return nil, err end
+      if pos > len then return nil, "unterminated array" end
       if text:byte(pos) == 93 then -- ']'
         pos = pos + 1
         return arr
       end
       local val, isNull
       val, err, isNull = parseValue()
-      if err then
-        return nil, err
-      end
+      if err then return nil, err end
       idx = idx + 1
       if not isNull then
         arr[idx] = val
@@ -656,92 +552,36 @@ local function parseSjson(text)
 
   parseValue = function()
     local ok, err = skipWsAndComments()
-    if not ok then
-      return nil, err
-    end
-    if pos > len then
-      return nil, "unexpected EOF while parsing value"
-    end
+    if not ok then return nil, err end
+    if pos > len then return nil, "unexpected EOF while parsing value" end
     local b = text:byte(pos)
     if b == 123 then -- '{'
-      return parseObject()
+      pos = pos + 1
+      return parseObjectBody(true)
     elseif b == 91 then -- '['
       return parseArray()
     elseif b == 34 then -- '"'
       return parseString()
-    else
-      local tok = parseBareToken()
-      if tok == "" then
-        return nil, "unexpected character '" .. text:sub(pos, pos) .. "' at byte " .. tostring(pos)
-      end
-      if tok == "true" then
-        return true
-      elseif tok == "false" then
-        return false
-      elseif tok == "null" then
-        return nil, nil, true
-      end
-      local num = tonumber(tok)
-      if num ~= nil then
-        return num
-      end
-      -- SJSON allows bare unquoted string tokens in rare cases
-      return tok
     end
+    local tok = parseBareToken()
+    if tok == "" then
+      return nil, "unexpected character '" .. text:sub(pos, pos) .. "' at byte " .. tostring(pos)
+    end
+    if tok == "true" then return true end
+    if tok == "false" then return false end
+    if tok == "null" then return nil, nil, true end
+    local num = tonumber(tok)
+    if num ~= nil then return num end
+    return tok
   end
 
   local ok, err = skipWsAndComments()
-  if not ok then
-    return nil, err
-  end
-  if pos > len then
-    return {}
-  end
-
+  if not ok then return nil, err end
+  if pos > len then return {} end
   if text:byte(pos) == 123 or text:byte(pos) == 91 then
     return parseValue()
   end
-
-  -- Root-less SJSON object (key = value pairs at top level)
-  local root = {}
-  while true do
-    ok, err = skipWsAndComments()
-    if not ok then
-      return nil, err
-    end
-    if pos > len then
-      return root
-    end
-    local key
-    if text:byte(pos) == 34 then
-      key, err = parseString()
-      if not key then
-        return nil, err
-      end
-    else
-      key = parseBareToken()
-      if key == "" then
-        return nil, "expected top-level key at byte " .. tostring(pos)
-      end
-    end
-    ok, err = skipWsAndComments()
-    if not ok then
-      return nil, err
-    end
-    local sep = text:byte(pos)
-    if sep ~= 61 and sep ~= 58 then
-      return nil, "expected '=' or ':' at byte " .. tostring(pos)
-    end
-    pos = pos + 1
-    local val, isNull
-    val, err, isNull = parseValue()
-    if err then
-      return nil, err
-    end
-    if not isNull then
-      root[key] = val
-    end
-  end
+  return parseObjectBody(false)
 end
 
 SjsonLoader.parse = parseSjson
@@ -754,84 +594,6 @@ function SjsonLoader.parseFile(path)
   local text = fh:read("*a")
   fh:close()
   return parseSjson(text)
-end
-
--- Fast targeted block extraction for a named entry `Name = "<targetName>"`
--- inside large SJSON arrays (e.g., 8000-line PlayerProjectiles.sjson),
--- avoiding parsing unrelated entries when only one symbol is queried.
-function SjsonLoader.extractNamedEntry(text, targetName)
-  if type(text) ~= "string" or type(targetName) ~= "string" then
-    return nil, "invalid arguments"
-  end
-  local needle = 'Name%s*=%s*"' .. targetName:gsub("([%%%^%$%(%)%.%[%]%*%+%-%?])", "%%%1") .. '"'
-  local matchStart = text:find(needle)
-  if not matchStart then
-    return nil, "entry not found: " .. targetName
-  end
-
-  -- Walk backwards to the enclosing '{' of this entry
-  local openPos
-  local depth = 0
-  for i = matchStart, 1, -1 do
-    local b = text:byte(i)
-    if b == 125 then -- '}'
-      depth = depth + 1
-    elseif b == 123 then -- '{'
-      if depth == 0 then
-        openPos = i
-        break
-      end
-      depth = depth - 1
-    end
-  end
-  if not openPos then
-    return nil, "enclosing '{' not found for: " .. targetName
-  end
-
-  -- Walk forwards to matching '}', skipping strings and comments
-  local len = #text
-  local i = openPos
-  depth = 0
-  local inString = false
-  while i <= len do
-    local b = text:byte(i)
-    if inString then
-      if b == 92 then -- '\'
-        i = i + 2
-      elseif b == 34 then -- '"'
-        inString = false
-        i = i + 1
-      else
-        i = i + 1
-      end
-    else
-      if b == 34 then
-        inString = true
-        i = i + 1
-      elseif b == 47 and text:byte(i + 1) == 47 then
-        local nl = text:find("\n", i + 2, true)
-        i = nl and (nl + 1) or (len + 1)
-      elseif b == 47 and text:byte(i + 1) == 42 then
-        local closePos = text:find("*/", i + 2, true)
-        if not closePos then
-          return nil, "unterminated comment"
-        end
-        i = closePos + 2
-      elseif b == 123 then
-        depth = depth + 1
-        i = i + 1
-      elseif b == 125 then
-        depth = depth - 1
-        if depth == 0 then
-          return parseSjson(text:sub(openPos, i))
-        end
-        i = i + 1
-      else
-        i = i + 1
-      end
-    end
-  end
-  return nil, "unterminated entry block for: " .. targetName
 end
 
 local function mergeInherited(base, child)
@@ -848,9 +610,7 @@ end
 
 local function resolveInheritance(map, name, stack)
   local raw = map[name]
-  if not raw then
-    return nil
-  end
+  if not raw then return nil end
   local parentName = raw.InheritFrom
   if not parentName or not map[parentName] then
     return deepCopy(raw)
@@ -871,9 +631,7 @@ end
 local RETAIL_PARSED_CACHE = {}
 
 local function indexList(targetMap, list, preserveWeaponProjectiles)
-  if type(list) ~= "table" then
-    return 0
-  end
+  if type(list) ~= "table" then return 0 end
   local count = 0
   for i = 1, #list do
     local entry = list[i]
@@ -908,11 +666,8 @@ function SjsonLoader.new(opts)
   opts = opts or {}
   local self = setmetatable({
     contentRoot = opts.contentRoot,
-    fps = opts.fps or DEFAULT_FPS,
     weapons = {},
     projectiles = {},
-    units = {},
-    animations = {},
     fileCache = {},
     _projOwnersCache = nil,
   }, SjsonLoader)
@@ -929,32 +684,6 @@ function SjsonLoader.new(opts)
     self:loadFromContentRoot(opts.contentRoot)
   end
 
-  if type(opts.fixtures) == "table" then
-    self:injectFixtures(opts.fixtures)
-  end
-
-  return self
-end
-
-function SjsonLoader:injectFixtures(fixtures)
-  if type(fixtures) ~= "table" then
-    return self
-  end
-  for _, cat in ipairs({ "weapons", "projectiles", "units", "animations" }) do
-    local src = fixtures[cat]
-    if type(src) == "table" then
-      for name, data in pairs(src) do
-        if type(name) == "string" and type(data) == "table" then
-          local copy = deepCopy(data)
-          copy.Name = copy.Name or name
-          self[cat][name] = copy
-        elseif type(data) == "table" and type(data.Name) == "string" then
-          self[cat][data.Name] = deepCopy(data)
-        end
-      end
-    end
-  end
-  self._projOwnersCache = nil
   return self
 end
 
@@ -962,9 +691,7 @@ function SjsonLoader:_resolvePath(relPath)
   if not self.contentRoot or self.contentRoot == "" then
     return nil, "no contentRoot configured"
   end
-  local root = self.contentRoot:gsub("[/\\]+$", "")
-  local rel = relPath:gsub("^[/\\]+", "")
-  return root .. "/" .. rel
+  return self.contentRoot:gsub("[/\\]+$", "") .. "/" .. relPath:gsub("^[/\\]+", "")
 end
 
 function SjsonLoader:loadFile(relPath)
@@ -990,19 +717,13 @@ function SjsonLoader:loadFile(relPath)
   if type(parsed.Projectiles) == "table" then
     indexList(self.projectiles, parsed.Projectiles, false)
   end
-  if type(parsed.Units) == "table" then
-    indexList(self.units, parsed.Units, false)
-  end
-  if type(parsed.Animations) == "table" then
-    indexList(self.animations, parsed.Animations, false)
-  end
   self.fileCache[relPath] = parsed
   self._projOwnersCache = nil
   return parsed
 end
 
--- D137 W8-A (Opus Q-1/Q-2): Load retail PlayerWeapons.sjson and PlayerProjectiles.sjson
--- from a Content/ (or Content/Game/) directory, safely overlaying onto defaults if present.
+-- Load retail PlayerWeapons.sjson and PlayerProjectiles.sjson from a Content/ (or Content/Game/)
+-- directory, overlaying onto defaults if present.
 -- Callable both as `SjsonLoader.loadFromContentRoot(root, opts)` and `loader:loadFromContentRoot(root)`.
 function SjsonLoader:loadFromContentRoot(contentRoot, opts)
   if self == SjsonLoader or type(self) == "string" then
@@ -1034,58 +755,14 @@ function SjsonLoader:loadFromContentRoot(contentRoot, opts)
   return false, wErr or pErr
 end
 
-function SjsonLoader:loadText(sjsonText)
-  local parsed, err = parseSjson(sjsonText)
-  if not parsed then
-    return nil, err
-  end
-  if type(parsed.Weapons) == "table" then
-    indexList(self.weapons, parsed.Weapons, true)
-  end
-  if type(parsed.Projectiles) == "table" then
-    indexList(self.projectiles, parsed.Projectiles, false)
-  end
-  if type(parsed.Units) == "table" then
-    indexList(self.units, parsed.Units, false)
-  end
-  if type(parsed.Animations) == "table" then
-    indexList(self.animations, parsed.Animations, false)
-  end
-  self._projOwnersCache = nil
-  return parsed
-end
-
-function SjsonLoader:loadNamedFromFile(relPath, category, name)
-  local fullPath, pathErr = self:_resolvePath(relPath)
-  if not fullPath then
-    return nil, pathErr
-  end
-  local fh, openErr = io.open(fullPath, "rb")
-  if not fh then
-    return nil, openErr
-  end
-  local text = fh:read("*a")
-  fh:close()
-  local entry, err = SjsonLoader.extractNamedEntry(text, name)
-  if not entry then
-    return nil, err
-  end
-  if self[category] then
-    self[category][name] = entry
-    self._projOwnersCache = nil
-  end
-  return deepCopy(entry)
-end
-
 function SjsonLoader:getWeapon(name)
   return resolveInheritance(self.weapons, name)
 end
 
--- Returns an ordered list of all direct projectile names belonging to `weaponName`
+-- Ordered list of all direct projectile names belonging to `weaponName`
 -- (primary Projectile, SecondaryProjectile, Projectiles list/set, and chained ComboWeapon).
 function SjsonLoader:getWeaponProjectiles(weaponName)
-  local list, seen = {}, {}
-  local visitedWeapons = {}
+  local list, seen, visitedWeapons = {}, {}, {}
   local function addProj(p)
     if type(p) == "string" and p ~= "" and p ~= "null" and not seen[p] then
       seen[p] = true
@@ -1113,9 +790,8 @@ function SjsonLoader:getWeaponProjectiles(weaponName)
   return list
 end
 
--- D137 W8-A (Astra Major #2): Reverse ownership map projName -> { [weaponName] = true }
--- so direct-hit attribution & belongsToFireInstance NEVER bleed a projectile registered to
--- one weapon (e.g. ProjectileDaggerThrow -> WeaponDaggerThrow) onto another (WeaponDagger).
+-- Reverse ownership map projName -> { [weaponName] = true } so direct-hit attribution
+-- never bleeds a projectile registered to one weapon onto another.
 function SjsonLoader:getProjectileOwners(projName)
   if type(projName) ~= "string" or projName == "" then
     return nil
@@ -1141,53 +817,6 @@ end
 
 function SjsonLoader:getProjectile(name)
   return resolveInheritance(self.projectiles, name)
-end
-
-function SjsonLoader:getUnit(name)
-  return resolveInheritance(self.units, name)
-end
-
-function SjsonLoader:getAnimation(name)
-  return resolveInheritance(self.animations, name)
-end
-
--- Computes deterministic animation duration in seconds from SJSON animation definition:
--- Priority: explicit Duration -> Slides sum of DurationFrames -> DurationFrames -> NumFrames / PlaySpeed.
-function SjsonLoader:getAnimationDurationSec(name, fpsOverride)
-  local fps = fpsOverride or self.fps or DEFAULT_FPS
-  local anim = self:getAnimation(name)
-  if not anim then
-    return nil
-  end
-  if type(anim.Duration) == "number" and anim.Duration > 0 then
-    return anim.Duration
-  end
-  if type(anim.Slides) == "table" and #anim.Slides > 0 then
-    local totalFrames = 0
-    for i = 1, #anim.Slides do
-      local slide = anim.Slides[i]
-      if type(slide) == "table" then
-        totalFrames = totalFrames + (tonumber(slide.DurationFrames) or 1)
-      end
-    end
-    local playSpeed = tonumber(anim.PlaySpeed) or fps
-    if playSpeed <= 0 then
-      playSpeed = fps
-    end
-    return totalFrames / playSpeed
-  end
-  if type(anim.DurationFrames) == "number" and anim.DurationFrames > 0 then
-    return anim.DurationFrames / fps
-  end
-  local numFrames = tonumber(anim.NumFrames)
-  if numFrames and numFrames > 0 then
-    local playSpeed = tonumber(anim.PlaySpeed) or fps
-    if playSpeed <= 0 then
-      playSpeed = fps
-    end
-    return numFrames / playSpeed
-  end
-  return nil
 end
 
 return SjsonLoader

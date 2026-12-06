@@ -311,8 +311,6 @@ test("rules modules do not touch the game", function()
     ["client/cutscene_play.lua"] = true,
     -- D098/D137: guest local room entrance read-only visual projection.
     ["client/room_intro.lua"] = true,
-    -- D137 Layer-2 offline validation harness (sim/leaf_env.lua models game globals in sandbox).
-    ["sim/leaf_env.lua"] = true, ["sim/lens.lua"] = true,
     -- D137 Layer-3 extracted presentation state cores (pure table-injected ctx, references CurrentRun key names).
     ["core/pres_extract.lua"] = true, ["core/audio_decouple.lua"] = true,
     -- D137 Layer-2 missing DOF closures (names CurrentRun/GameState schema fields).
