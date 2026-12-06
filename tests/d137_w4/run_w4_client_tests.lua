@@ -760,7 +760,7 @@ runTest("T4_Play_And_GuestGate_Live_EHit_And_EHurt_Producers_Lane0", function()
     triggeredById = 9101,
     AttackerId = 40000,
     SourceWeapon = "WeaponStaffSwing",
-    SourceProjectile = "StaffSwingProj",
+    SourceProjectile = "ProjectileStaffSwing1",
     ProjectileVolley = 1,
     DistanceSquared = 6400,
   })
@@ -792,7 +792,7 @@ runTest("T4_Play_And_GuestGate_Live_EHit_And_EHurt_Producers_Lane0", function()
   assertTrue(Messages.validEHit(hitRec.msg), "E_HIT passes strict Messages.validEHit")
   assertEq(hitRec.msg.attackId, fireMsg.actionId, "E_HIT.attackId bound 1:1 to E_ATK_FIRE.actionId")
   assertEq(hitRec.msg.targetKey, 50001, "E_HIT.targetKey resolved puppet 9101 -> authority entity 50001")
-  assertEq(hitRec.msg.sourceProjectile, "StaffSwingProj", "E_HIT.sourceProjectile preserved")
+  assertEq(hitRec.msg.sourceProjectile, "ProjectileStaffSwing1", "E_HIT.sourceProjectile preserved")
   assertEq(hitRec.msg.projectileVolley, 1, "E_HIT.projectileVolley preserved")
   assertEq(hitRec.msg.distanceSquared, 6400, "E_HIT.distanceSquared preserved")
 
@@ -811,7 +811,7 @@ runTest("T4_Play_And_GuestGate_Live_EHit_And_EHurt_Producers_Lane0", function()
     seatGen = 1,
     isRemote = true,
     pose = { x = 300, y = 300 },
-    projectileProps = { StaffSwingProj = { Damage = 25 }, WeaponStaffSwing = { Damage = 25 } },
+    projectileProps = { ProjectileStaffSwing1 = { Damage = 25 }, WeaponStaffSwing = { Damage = 25 } },
   })
   adj:recordEnemySnapshot(10, { { entityKey = 50001, x = 380, y = 300, hp = 200, maxHp = 200, alive = true } })
   adj:registerProjectileOrTrap({ projKey = 60001, sourceKey = 50001, sourceActionSeq = 7, weaponName = "BrawlerMelee", damage = 12, spawnTick = 9, expireTick = 30 })
