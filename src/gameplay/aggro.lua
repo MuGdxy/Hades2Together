@@ -64,4 +64,17 @@ function Aggro.pick(rng, seats, last, p, closest)
   return seats[1], "closest"
 end
 
+-- D137 §5.2 (XH-01): deterministic snapshot & restore of private Park-Miller aggro PRNG stream.
+function Aggro.snapshot(rng)
+  if type(rng) ~= "table" then return nil end
+  return { x = rng.x, draws = rng.draws or 0 }
+end
+
+function Aggro.restore(snap)
+  if type(snap) ~= "table" or type(snap.x) ~= "number" then return Aggro.rng(1) end
+  local x = math.floor(snap.x) % M
+  if x <= 0 then x = x + M - 1 end
+  return { x = x, draws = math.floor(tonumber(snap.draws) or 0) }
+end
+
 return Aggro

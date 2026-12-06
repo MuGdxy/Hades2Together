@@ -62,10 +62,14 @@ function Status.lines(state, g, lines)
   local ck = state.clock or {}
   lines[#lines + 1] = ("gateClock asked=%d refused=%d last=%s"):format(ck.asked or 0, ck.refused or 0, tostring(ck.last or "none"):gsub("%s", "_"))
   local last = state.lastTimeout
-  lines[#lines + 1] = ("gateFollow follows=%d following=%s already=%d error=%s timeouts=%d lastTimeout=%s lateLoads=%d hubRefused=%d"):format(
+  local rm = state.lastRoomMeta
+  lines[#lines + 1] = ("gateFollow follows=%d following=%s already=%d error=%s timeouts=%d lastTimeout=%s lateLoads=%d hubRefused=%d flipped=%s encounter=%s spawns=%d"):format(
     state.follows, tostring(state.following), state.alreadyThere or 0, tostring(state.followError):gsub("%s", "_"),
     state.followTimeouts or 0, last and ("%s@%.3f/%.1fs"):format(tostring(last.name), last.at, last.seconds) or "none",
-    state.lateLoads or 0, state.hubRefused or 0)
+    state.lateLoads or 0, state.hubRefused or 0,
+    tostring(rm and rm.flipped or false),
+    tostring(rm and rm.encounterName or "none"):gsub("%s", "_"),
+    (rm and rm.spawnCount) or 0)
   lines[#lines + 1] = "gateRejected " .. counts(state, rejected, "rejected")
   local loadPath = { "HubOnLoadEvents", "DeathAreaRoomTransition", "RunEventsGeneric", "SetupObstacle", "LoadMap" }
   for _, name in ipairs(Gate.LOAD_REJECT) do loadPath[#loadPath + 1] = name end

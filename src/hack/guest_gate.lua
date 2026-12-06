@@ -679,7 +679,17 @@ function Gate.startRoom(state, g, run, room, hub)
       SetCameraClamp = false,
       LockCamera = false,
       AdjustZoom = false,
-      SetConfigOption = false,
+      -- D136 S2 / D137 M-02: sink visual SetConfigOption calls inside StartRoom,
+      -- while ALWAYS permitting FlipMapThings so mirrored rooms flip collision geometry (Bug 2 fix).
+      SetConfigOption = function(args, ...)
+        if type(args) == "table" and args.Name == "FlipMapThings" then
+          local origSetCfg = original(state, g, "SetConfigOption")
+          if type(origSetCfg) == "function" then
+            return origSetCfg(args, ...)
+          end
+        end
+        return nil
+      end,
     }
     local prevBlockSpawns = type(g.SessionState) == "table" and g.SessionState.BlockSpawns or nil
     if type(g.SessionState) == "table" then g.SessionState.BlockSpawns = true end
@@ -1162,13 +1172,10 @@ function Gate.runtimeOption(name, g)
   return false
 end
 
--- D044 (hack/aim.lua): an H2T session holds stock UseMouse false in memory so
--- stock never aims at the system cursor. Only that value passes (counted in
--- gateConfig as UseMouse); UseMouse true stays a refused player setting.
--- No stock script saves the config; live, GlobalSettingsWin.sjson kept its
--- hash across runs and a normal close (docs/bots.md "实机记录：D044").
+-- D137 §6.2/§9.4 V-07: peripheral preference keys (UseMouse / SprintAutoHold)
+-- belong exclusively to Layer-1 Φ and are never forced via SetConfigOption.
 function Gate.runtimeValue(name, value)
-  return name == "UseMouse" and value == false
+  return false
 end
 
 function route.SetConfigOption(state, g, args, ...)
@@ -1500,16 +1507,91 @@ function Gate.uninstall(state, g)
   event(state, "uninstalled")
 end
 
--- The minimal room record of a followed map: what LoadMap, the stock load
--- path (LoadCurrentRoomResources, SetupHeroObject) and Gate.startRoom read.
--- No run counter, no RNG, no encounter or reward choice.
-function Gate.minimalRoom(g, name)
+local function normalizeEncounterSpawns(rawSpawns)
+  local spawns = {}
+  if type(rawSpawns) ~= "table" then return spawns end
+  for i = 1, #rawSpawns do
+    local entry = rawSpawns[i]
+    if type(entry) == "string" and entry ~= "" then
+      spawns[#spawns + 1] = { Name = entry }
+    elseif type(entry) == "table" and type(entry.Name) == "string" and entry.Name ~= "" then
+      spawns[#spawns + 1] = deepCopyIsolated(entry, {})
+    end
+  end
+  return spawns
+end
+
+-- D137 M-02 / M-03: store authoritative room-entry metadata received on Lane 0
+-- prior to LoadMap so Gate.follow injects real Flipped / Encounter.Name / Encounter.Spawns.
+function Gate.setRoomMeta(state, meta)
+  if type(state) ~= "table" or type(meta) ~= "table" or type(meta.name) ~= "string" then
+    return nil
+  end
+  state.pendingRoomMeta = state.pendingRoomMeta or {}
+  local rec = {
+    name = meta.name,
+    inst = meta.inst,
+    flipped = meta.flipped == true,
+    encounterName = meta.encounterName,
+    encounterSpawns = normalizeEncounterSpawns(meta.encounterSpawns),
+    challengeEncounterName = meta.challengeEncounterName,
+  }
+  state.pendingRoomMeta[meta.name] = rec
+  state.lastRoomMeta = rec
+  return rec
+end
+
+-- The minimal room record of a followed map (D137 Bug 2 root-cause fix):
+-- Carries real authoritative M-02 `Flipped` and M-03 `Encounter.Name` + `Encounter.Spawns`
+-- (never hardcodes Flipped=false or a fake encounter name!) so retail LoadMap / StartRoom
+-- runs FlipMapThings, EncounterSpecificDataOverwrites (RoomLogic.lua:1070-1073), and
+-- LoadSpawnPackages (RoomLogic.lua:1595-1616) for all enemy/boss .pkg assets.
+function Gate.minimalRoom(g, name, meta)
   local data = type(g.RoomData) == "table" and g.RoomData[name]
   local hub = type(g.HubRoomData) == "table" and g.HubRoomData[name]
   if type(data) ~= "table" and type(hub) ~= "table" then return nil end
-  local room = { Name = name, Flipped = false, H2TGuestView = true,
-    -- Stock load helpers read room.Encounter.Name; no EncounterData has this name.
-    Encounter = { Name = "H2TGuestView" } }
+  meta = type(meta) == "table" and meta or {}
+
+  local flipped = meta.flipped == true
+  local encounterName = (type(meta.encounterName) == "string" and meta.encounterName ~= "") and meta.encounterName or nil
+  if not encounterName and type(data) == "table" and type(data.LegalEncounters) == "table" and type(data.LegalEncounters[1]) == "string" then
+    encounterName = data.LegalEncounters[1]
+  end
+  encounterName = encounterName or name
+
+  local spawns = normalizeEncounterSpawns(meta.encounterSpawns)
+  local encounter = {
+    Name = encounterName,
+    Spawns = spawns,
+  }
+  -- Merge static EncounterData LoadPackages / metadata if available in retail globals
+  local encTemplate = type(g.EncounterData) == "table" and g.EncounterData[encounterName] or nil
+  if type(encTemplate) == "table" then
+    if encTemplate.LoadPackages ~= nil then
+      encounter.LoadPackages = deepCopyIsolated(encTemplate.LoadPackages, {})
+    end
+    if encTemplate.EncounterType ~= nil then
+      encounter.EncounterType = encTemplate.EncounterType
+    end
+  end
+
+  local room = {
+    Name = name,
+    Flipped = flipped,
+    H2TGuestView = true,
+    Encounter = encounter,
+    Encounters = { encounter },
+    H2TRoomMeta = {
+      flipped = flipped,
+      encounterName = encounterName,
+      spawnCount = #spawns,
+    },
+  }
+  if type(meta.challengeEncounterName) == "string" and meta.challengeEncounterName ~= "" then
+    local chEnc = { Name = meta.challengeEncounterName, Spawns = {} }
+    room.ChallengeEncounter = chEnc
+    room.Encounters[#room.Encounters + 1] = chEnc
+  end
   if type(data) == "table" then
     room.CameraWalls, room.HeroUnitName, room.HeroStartPoint = data.CameraWalls, data.HeroUnitName, data.HeroStartPoint
   end
@@ -1526,11 +1608,11 @@ function Gate.followTimeout(value)
   return Gate.FOLLOW_TIMEOUT
 end
 
--- Follows the authority to another map: a minimal room record becomes
--- CurrentRoom, then the stock LoadMap runs; OnAnyLoad leads to Gate.startRoom
--- as usual. Returns the follow state ("loading" while the load runs).
+-- Follows the authority to another map: injects authoritative M-02 Flipped (via
+-- FlipMapThings before LoadMap) and M-03 Encounter.Name / Encounter.Spawns,
+-- then runs stock LoadMap; OnAnyLoad leads to Gate.startRoom as usual.
 -- now: the caller's clock (seconds), for the follow timeout (Gate.watchFollow).
-function Gate.follow(state, g, name, now, spawnPos)
+function Gate.follow(state, g, name, now, spawnPos, roomMeta)
   if state.following then return "loading" end
   if not state.installed then return "gate off" end
   -- A hub map is never followed as a puppet room (D068: the Crossroads runs in
@@ -1554,7 +1636,23 @@ function Gate.follow(state, g, name, now, spawnPos)
     state.alreadyThere = (state.alreadyThere or 0) + 1
     return "already"
   end
-  local room = Gate.minimalRoom(g, name)
+  local meta = roomMeta
+  if type(meta) ~= "table" and type(spawnPos) == "table" then
+    if type(spawnPos.roomMeta) == "table" then
+      meta = spawnPos.roomMeta
+    elseif spawnPos.flipped ~= nil or spawnPos.encounterName ~= nil or spawnPos.encounterSpawns ~= nil then
+      meta = {
+        flipped = spawnPos.flipped,
+        encounterName = spawnPos.encounterName,
+        encounterSpawns = spawnPos.encounterSpawns,
+        challengeEncounterName = spawnPos.challengeEncounterName,
+      }
+    end
+  end
+  if type(meta) ~= "table" and type(state.pendingRoomMeta) == "table" then
+    meta = state.pendingRoomMeta[name]
+  end
+  local room = Gate.minimalRoom(g, name, meta)
   local load = original(state, g, "LoadMap")
   if not room or type(run) ~= "table" or type(load) ~= "function" or type(g.thread) ~= "function" then
     state.followError = "cannot follow to " .. tostring(name)
@@ -1568,13 +1666,21 @@ function Gate.follow(state, g, name, now, spawnPos)
   -- follow may be running) changes nothing.
   local token = state.follows
   state.followToken, state.followRoom, state.followTraits = token, room, keptTraits
+  state.lastRoomMeta = room.H2TRoomMeta
   state.followSpawn = (type(spawnPos) == "table" and type(spawnPos.x) == "number" and type(spawnPos.y) == "number")
     and { x = spawnPos.x, y = spawnPos.y, source = type(spawnPos.source) == "string" and spawnPos.source or "own_hero" } or nil
   state.followStartedAt = type(now) == "number" and now or nil
-  event(state, "follow LoadMap " .. name)
+  event(state, ("follow LoadMap %s flipped=%s enc=%s spawns=%d"):format(
+    name, tostring(room.Flipped), tostring(room.Encounter and room.Encounter.Name),
+    type(room.Encounter and room.Encounter.Spawns) == "table" and #room.Encounter.Spawns or 0))
   run.CurrentRoom = room
   -- D096: clear leftover hub globals before loading a non-hub dungeon map.
   g.CurrentHubRoom, g.PreviousDeathAreaRoom = nil, nil
+  -- D137 Bug 2 fix: inject FlipMapThings BEFORE LoadMap so collision geometry mirrors identically!
+  local setCfg = original(state, g, "SetConfigOption") or g.SetConfigOption
+  if type(setCfg) == "function" then
+    pcall(setCfg, { Name = "FlipMapThings", Value = room.Flipped == true })
+  end
   local started, err = pcall(g.thread, function()
     local ok, err = pcall(load, { Name = name })
     if state.followToken ~= token then

@@ -5,9 +5,7 @@
 -- again) keeps it. This file keeps construction, Install, the per-update Step
 -- and the map load notification (OnMap).
 
-local GuestInput = import("hack/guest_input.lua")
 local SeatContext = import("hack/seat_context.lua")
-local HostInput = import("hack/host_input.lua")
 local HubRoom = import("hack/hub_room.lua")
 local WorldNight = import("hack/world_night.lua")
 local Down = import("hack/down.lua")
@@ -58,15 +56,11 @@ Game.PARTS = {
   "hack/credits.lua", -- the end credits as state, every seat hidden, the scroll against its schedule (M0 G13, D078)
   "hack/run_clear.lua", -- per-seat run-clear screen (D061-2, D039 timer) and authority guestUi status
   "hack/cutscene.lua", -- locking cutscene / presentation global barrier (D093)
-  "hack/room_intro.lua", -- room entrance presentation and biome/info banner capture (D098)
-  "hack/pres_mirror.lua", -- unified declarative presentation primitive mirror (D099)
-  "hack/authlean.lua", -- authority presentation slimming (D078/D079, config.authorityPresentation)
   "hack/headless_audio.lua", -- D111/M5.2: /DisableAudio=true PlaySpeech semantic stub (config.headlessAudioStub)
   "hack/h2t_save.lua", -- the authority's own save at retail's autosave moments, restore on start (perseat, D083)
   "hack/seat_down.lua", -- down seats and the end of a night (D026, D061-3, D080)
   "hack/closure_link.lua", -- players carry their own closure in and out, clone choice (D088)
   "hack/enemy_scale.lua", -- enemy health/damage by the online count, locked per battle (D058-7, D086)
-  "client/local_seat.lua", -- a play client's local hero
   "hack/own_config.lua", -- the seat's prediction configuration (export, local rebuild)
   "dev/status.lua", -- status lines
 }
@@ -106,6 +100,33 @@ function Game:OnlineSeats()
   return self.session and Session.onlineSeats(self.session) or {}
 end
 
+-- D137 M-02/M-03: expose live room geometry & encounter metadata to authority/server.lua
+-- without leaking game globals into pure authority modules.
+function Game:RoomMeta()
+  local g = type(rom) == "table" and rom.game or nil
+  local run = g and type(g.CurrentRun) == "table" and g.CurrentRun or nil
+  local room = run and type(run.CurrentRoom) == "table" and run.CurrentRoom or nil
+  if not room then return nil end
+  local enc = type(room.Encounter) == "table" and room.Encounter or nil
+  local spawns = {}
+  if enc and type(enc.Spawns) == "table" then
+    local seen = {}
+    for _, entry in ipairs(enc.Spawns) do
+      local ename = type(entry) == "string" and entry or (type(entry) == "table" and entry.Name or nil)
+      if type(ename) == "string" and ename ~= "" and not seen[ename] then
+        seen[ename] = true
+        spawns[#spawns + 1] = ename
+      end
+    end
+  end
+  return {
+    name = room.Name,
+    flipped = room.Flipped == true,
+    encounterName = (enc and type(enc.Name) == "string" and enc.Name) or room.Name,
+    encounterSpawns = spawns,
+  }
+end
+
 function Game:location(id)
   local ok, point = gameCall("GetLocation", { Id = id })
   if ok and type(point) == "table" then
@@ -131,9 +152,6 @@ function Game:Step(dt, tick)
     if not ok and err ~= self.exitVoteError then rom.log.warning("[H2T-exit] " .. tostring(err)) end
     self.exitVoteError = not ok and err or nil
   end
-  -- Console commands can drop and replace the slot within a single pump.
-  HostInput.checkOwner(self)
-  GuestInput.check(self)
   Down.update(self, rom.game)
   if self.session and Session.isAuthority(self.session) then
     self:RefreshSeatContext()
@@ -164,10 +182,6 @@ function Game:OnMap(name)
   end
   Down.confirm(self, game)
   self:NightStatus()
-  local owner = self.hostInput
-  if owner and (self:ActiveRoom(game) ~= owner.room or generation ~= owner.load or self:StockHero() ~= owner.hero) then
-    HostInput.revoke(self, "map loaded")
-  end
 end
 
 -- Hooks every retail global through the registry (hack/hooks.lua,

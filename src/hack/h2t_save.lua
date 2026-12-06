@@ -30,6 +30,8 @@ local Hooks = import("hack/hooks.lua")
 local Session = import("protocol/session.lua")
 local SeatState = import("gameplay/seat_state.lua")
 local Graph = import("gameplay/value_graph.lua")
+local ExitVote = import("authority/exit_vote.lua")
+local D137Closure = import("gameplay/d137_closure.lua")
 
 local Part = { methods = {} }
 local Game = Part.methods
@@ -92,17 +94,73 @@ local function activeMap(g)
 end
 
 local function hubSession(g)
-  local current, previous = g.CurrentHubRoom, g.PreviousDeathAreaRoom
-  if type(current) ~= "table" and type(previous) ~= "table" then return nil end
+  local current = rawget(g, "CurrentHubRoom")
+  local previous = rawget(g, "PreviousDeathAreaRoom")
+  local curName = type(current) == "table" and type(current.Name) == "string" and current.Name ~= "" and current.Name or nil
+  local prevName = type(previous) == "table" and type(previous.Name) == "string" and previous.Name ~= "" and previous.Name or nil
+  if not curName then return nil end
   return {
-    current = type(current) == "table" and current.Name or nil,
-    previous = type(previous) == "table" and previous.Name or nil,
+    current = curName,
+    previous = prevName,
   }
 end
 
+local function isDataTable(v)
+  if type(v) ~= "table" then return false end
+  local mt = getmetatable(v)
+  return not (mt and type(mt.__call) == "function")
+end
+
 local function nextSeed(g)
-  local seeds = rawget(g, "NextSeeds") or g.NextSeeds
-  return type(seeds) == "table" and seeds[1] or nil
+  local seeds = rawget(g, "NextSeeds")
+  return isDataTable(seeds) and seeds[1] or nil
+end
+
+local function allNextSeeds(g)
+  local seeds = rawget(g, "NextSeeds")
+  if not isDataTable(seeds) then return nil end
+  local out = {}
+  for k, v in pairs(seeds) do
+    if type(k) == "number" and type(v) == "number" then out[k] = v end
+  end
+  return next(out) ~= nil and out or nil
+end
+
+local function captureCodexStatus(g)
+  local cs = rawget(g, "CodexStatus")
+  if not isDataTable(cs) then return nil end
+  return {
+    Enabled = cs.Enabled == true,
+    UnlockedEntries = deepCopy(cs.UnlockedEntries or {}),
+  }
+end
+
+local function captureStoredGameState(g, personal)
+  local raw = rawget(g, "StoredGameState")
+  if not isDataTable(raw) then return nil end
+  local worldShard = {
+    ShrineUpgrades = deepCopy(raw.ShrineUpgrades or {}),
+    ActiveShrineBounty = raw.ActiveShrineBounty,
+  }
+  local personalShards = {}
+  local function extractPersonal(src)
+    return {
+      PrimaryWeaponName = src.PrimaryWeaponName,
+      LastWeaponUpgradeName = deepCopy(src.LastWeaponUpgradeName or {}),
+      LastAwardTrait = src.LastAwardTrait,
+      EquippedFamiliar = src.EquippedFamiliar,
+      MetaUpgradeState = deepCopy(src.MetaUpgradeState or {}),
+    }
+  end
+  if type(personal) == "table" and type(personal.players) == "table" then
+    for id, pl in pairs(personal.players) do
+      if type(pl) == "table" and type(pl.StoredGameState) == "table" then
+        personalShards[id] = extractPersonal(pl.StoredGameState)
+      end
+    end
+  end
+  personalShards._default = extractPersonal(raw)
+  return { world = worldShard, personal = personalShards }
 end
 
 local function hasRunProgress(doc)
@@ -191,8 +249,15 @@ function Game:H2TSave(map)
   SeatContext.scoped(s, g.CurrentRun, s.stock, Personal.saveWith, s.personal, g, function()
     local gs = g.GameState
     digests = { world = worldDigest(gs), players = playerDigests(gs[Personal.SAVE_KEY]) }
+    local revFirst = rawget(g, "RevisionFirstSave")
+    local revSave = rawget(g, "SaveRevision")
     local doc = { version = Part.VERSION, kind = Part.KIND, seq = seq, savedAt = os.time(), map = map,
-      hub = hubSession(g), seed = nextSeed(g),
+      hub = hubSession(g), seed = nextSeed(g), nextSeeds = allNextSeeds(g),
+      codexStatus = captureCodexStatus(g),
+      storedGameState = captureStoredGameState(g, s.personal),
+      revisionFirstSave = type(revFirst) == "number" and revFirst or nil,
+      saveRevision = type(revSave) == "number" and revSave or nil,
+      exitVote = self.exitVote and ExitVote.serialize(self.exitVote) or nil,
       gameState = gs, run = g.CurrentRun, digests = digests }
     text = Graph.encode(doc)
   end)
@@ -269,9 +334,33 @@ function Game:H2TSaveApplyPending()
   end
   g.GameState = pending.gameState
   g.CurrentRun = pending.run
-  local seeds = rawget(g, "NextSeeds") or g.NextSeeds
-  if type(seeds) == "table" and pending.seed ~= nil then
-    seeds[1] = pending.seed
+  local seeds = rawget(g, "NextSeeds")
+  if isDataTable(seeds) then
+    if type(pending.nextSeeds) == "table" then
+      for k, v in pairs(pending.nextSeeds) do seeds[k] = v end
+    elseif pending.seed ~= nil then
+      seeds[1] = pending.seed
+    end
+  end
+  if type(pending.codexStatus) == "table" then
+    g.CodexStatus = deepCopy(pending.codexStatus)
+  end
+  if type(pending.revisionFirstSave) == "number" then g.RevisionFirstSave = pending.revisionFirstSave end
+  if type(pending.saveRevision) == "number" then g.SaveRevision = pending.saveRevision end
+  if type(pending.storedGameState) == "table" then
+    local sg = pending.storedGameState
+    local restored = {}
+    if type(sg.world) == "table" then
+      restored.ShrineUpgrades = deepCopy(sg.world.ShrineUpgrades or {})
+      restored.ActiveShrineBounty = sg.world.ActiveShrineBounty
+    end
+    if type(sg.personal) == "table" and type(sg.personal._default) == "table" then
+      for k, v in pairs(sg.personal._default) do restored[k] = deepCopy(v) end
+    end
+    g.StoredGameState = restored
+  end
+  if type(pending.exitVote) == "table" then
+    self.exitVote = ExitVote.restore(pending.exitVote)
   end
   local hubs = type(g.HubRoomData) == "table" and g.HubRoomData or {}
   if type(pending.hub) == "table" then
@@ -345,8 +434,18 @@ function Game:H2TSaveRestoreOnce()
       run = deepCopy(doc.run),
       hub = doc.hub and deepCopy(doc.hub) or nil,
       seed = doc.seed,
+      nextSeeds = doc.nextSeeds and deepCopy(doc.nextSeeds) or nil,
+      codexStatus = doc.codexStatus and deepCopy(doc.codexStatus) or nil,
+      storedGameState = doc.storedGameState and deepCopy(doc.storedGameState) or nil,
+      revisionFirstSave = doc.revisionFirstSave,
+      saveRevision = doc.saveRevision,
+      exitVote = doc.exitVote and deepCopy(doc.exitVote) or nil,
     }
   end
+  if type(doc.codexStatus) == "table" then g.CodexStatus = deepCopy(doc.codexStatus) end
+  if type(doc.revisionFirstSave) == "number" then g.RevisionFirstSave = doc.revisionFirstSave end
+  if type(doc.saveRevision) == "number" then g.SaveRevision = doc.saveRevision end
+  if type(doc.exitVote) == "table" then self.exitVote = ExitVote.restore(doc.exitVote) end
   g.GameState = doc.gameState
   -- the restored world's digest at once (retail and the session write the
   -- world again right after: room records, joins)

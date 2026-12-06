@@ -306,4 +306,59 @@ function Config.diff(want, traits)
   return { remove = remove, add = add }
 end
 
+-- D137 §5.1b (H-10): Full semantic trait capture preserving Chaos rolled multipliers,
+-- Hermes OnExpire, Arachne CurrentArmor, Persephone Charge, ShrineManaReserve, etc.
+-- Pure visual fields (CustomTrayText, Icon) are excluded.
+local function deepCopyPlain(v, seen)
+  if type(v) ~= "table" then return v end
+  seen = seen or {}
+  if seen[v] then return seen[v] end
+  local out = {}
+  seen[v] = out
+  for k, val in pairs(v) do
+    if type(val) ~= "function" and type(val) ~= "userdata" and type(val) ~= "thread" then
+      out[deepCopyPlain(k, seen)] = deepCopyPlain(val, seen)
+    end
+  end
+  return out
+end
+
+function Config.traitsExtended(list)
+  local out = {}
+  for _, trait in ipairs(type(list) == "table" and list or {}) do
+    if type(trait) == "table" and name(trait.Name) then
+      local entry = {
+        name = trait.Name,
+        rarity = name(trait.Rarity) and trait.Rarity or nil,
+        stackNum = level(trait.StackNum) and trait.StackNum or 1,
+        remainingUses = tonumber(trait.RemainingUses),
+        uses = tonumber(trait.Uses),
+        currentRoom = tonumber(trait.CurrentRoom) or 0,
+        currentTime = tonumber(trait.CurrentTime) or 0,
+        roomCooldown = tonumber(trait.RoomCooldown),
+        timeCooldown = tonumber(trait.TimeCooldown),
+        activatedThisBiome = trait.ActivatedThisBiome == true,
+        hidden = trait.Hidden == true,
+        rolledRarityMultiplier = tonumber(trait.RarityMultiplier),
+        rolledPropertyValues = type(trait.RolledPropertyValues) == "table" and deepCopyPlain(trait.RolledPropertyValues) or nil,
+        onExpire = type(trait.OnExpire) == "table" and deepCopyPlain(trait.OnExpire) or nil,
+        currentArmor = tonumber(trait.CurrentArmor),
+        charge = tonumber(trait.Charge),
+        shrineManaReserve = tonumber(trait.ShrineManaReserve),
+        chamberThresholds = type(trait.ChamberThresholds) == "table" and deepCopyPlain(trait.ChamberThresholds) or nil,
+      }
+      out[#out + 1] = entry
+    end
+  end
+  return out
+end
+
+function Config.readExtended(hero, primaryWeapons)
+  if type(hero) ~= "table" then return nil end
+  return {
+    basePrimary = Config.primaryWeapon(hero, primaryWeapons),
+    traits = Config.traitsExtended(hero.Traits),
+  }
+end
+
 return Config
