@@ -46,6 +46,8 @@ Game.PARTS = {
   "hack/world_clock.lua", -- retail's time passage on the authority only, the mailbox per seat
   "hack/aggro.lua", -- enemy target choice among seats (D047 P5)
   "hack/seat_use.lua", -- a seat's use of anything in the room (D047 P5, D062, D061-1)
+  "hack/seat_progression.lua", -- Selene spell offers & Path of Stars talent sessions (D137)
+  "hack/seat_shops.lua", -- Well/Surface/Store ops & Crossroads hub claims (D137)
   "hack/reward_kinds.lua", -- room reward kinds decided per seat (lead 1B: PerfectClear, challenge switch)
   "hack/dialogue.lua", -- dialogue as state, initiator advance, choice vote, NPC use (D056/D057)
   "hack/room_sync_hook.lua", -- room-entry barrier (D036)
