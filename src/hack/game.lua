@@ -154,8 +154,9 @@ local LAYER3_VISUAL_FNS = {
   LoadVoiceBank = true,
 }
 
--- D137 W4-B1 (Astra #10 / Opus F-5): Build a live Layer-2 execution context for
--- PresExtract.execute bound directly to rom.game's authoritative state tables.
+-- D137 W4-B1 / W5-C (Astra #3/#4, Opus N-5): Build a live Layer-2 execution context for
+-- PresExtract.execute bound directly to rom.game's authoritative state tables with
+-- persistent self.presState (preserving settlement tokens across repeated calls).
 function Game:PresExtractContext()
   local g = type(rom) == "table" and rom.game or {}
   g.CurrentRun = type(g.CurrentRun) == "table" and g.CurrentRun or {}
@@ -165,6 +166,15 @@ function Game:PresExtractContext()
   g.MapState = type(g.MapState) == "table" and g.MapState or {}
   g.SessionMapState = type(g.SessionMapState) == "table" and g.SessionMapState or {}
   g.ActiveEnemies = type(g.ActiveEnemies) == "table" and g.ActiveEnemies or {}
+
+  self.presState = type(self.presState) == "table" and self.presState or {}
+  local st = self.presState
+  st.CurrentRun = g.CurrentRun
+  st.GameState = g.GameState
+  st.MapState = g.MapState
+  st.SessionMapState = g.SessionMapState
+  st.ActiveEnemies = g.ActiveEnemies
+  st.ActiveScreens = type(g.ActiveScreens) == "table" and g.ActiveScreens or nil
 
   local stripVisuals = type(config) == "table" and config.authorityPresentation == false
   local envAdapter = setmetatable({}, {
@@ -180,14 +190,9 @@ function Game:PresExtractContext()
     end,
   })
   return {
-    state = {
-      CurrentRun = g.CurrentRun,
-      GameState = g.GameState,
-      MapState = g.MapState,
-      SessionMapState = g.SessionMapState,
-      ActiveEnemies = g.ActiveEnemies,
-    },
+    state = st,
     env = envAdapter,
+    game = g,
   }
 end
 
@@ -207,22 +212,47 @@ local HEADLESS_PRES_CORES = {
     if type(a1) == "table" and (a1.chronos or a1.typhon or a1.chronosId or a1.typhonId) then
       return a1
     end
-    return type(a2) == "table" and a2 or {}
+    local out = {}
+    if type(a2) == "table" then
+      for k, v in pairs(a2) do out[k] = v end
+    end
+    if type(a1) == "table" then
+      out.encounter = a1
+    end
+    return out
   end,
   HeraclesExit = function(a1, a2)
-    if type(a1) == "table" and (a1.heracles or a1.heraclesId) then return a1 end
-    return {
-      heracles = type(a1) == "table" and a1 or nil,
-      heraclesId = type(a1) == "table" and a1.ObjectId or nil,
-      objectiveSet = type(a2) == "table" and a2.ObjectiveSet or nil,
-    }
+    if type(a1) == "table" and (a1.heracles or a1.heraclesId) and a2 == nil then
+      return a1
+    end
+    local out = {}
+    if type(a2) == "table" then
+      for k, v in pairs(a2) do out[k] = v end
+    end
+    if type(a1) == "table" then
+      out.source = a1
+      if out.heracles == nil then out.heracles = a1 end
+      if out.heraclesId == nil then out.heraclesId = a1.ObjectId end
+    end
+    if out.objectiveSet == nil and out.ObjectiveSet ~= nil then
+      out.objectiveSet = out.ObjectiveSet
+    end
+    return out
   end,
   AthenaExitPresentation = function(a1, a2)
-    if type(a1) == "table" and (a1.athena or a1.athenaId) then return a1 end
-    return {
-      athena = type(a1) == "table" and a1 or nil,
-      athenaId = type(a1) == "table" and a1.ObjectId or nil,
-    }
+    if type(a1) == "table" and (a1.athena or a1.athenaId) and a2 == nil then
+      return a1
+    end
+    local out = {}
+    if type(a2) == "table" then
+      for k, v in pairs(a2) do out[k] = v end
+    end
+    if type(a1) == "table" then
+      out.source = a1
+      if out.athena == nil then out.athena = a1 end
+      if out.athenaId == nil then out.athenaId = a1.ObjectId end
+    end
+    return out
   end,
   UpdatedBossHealthBarRecord = function(a1)
     if type(a1) == "table" and (a1.boss or a1.bossName) then return a1 end
