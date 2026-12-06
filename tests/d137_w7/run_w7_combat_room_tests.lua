@@ -361,9 +361,9 @@ runTest("1. Astra Blocker #1: delayed OnMap allocates shared room ID immediately
   local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
 
   local _, c1 = pipe.connectClient("76561198000060001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); c1:flush()
   local _, c2 = pipe.connectClient("76561198000060002", SteamTransport, clock)
-  c2:send("hello", Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  c2:send(Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); c2:flush()
   server:poll()
   fx.registerGuestHero(game, 2, guestHero, 1500, 300)
 
@@ -390,9 +390,9 @@ runTest("1. Astra Blocker #1: delayed OnMap allocates shared room ID immediately
   local latePose = Messages.ePose(Messages.env(2, 1, 10, 0, server.tick, now), {
     x = 1501, y = 300, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = server.tick,
   })
-  c2:send("E_POSE", latePose, { lane = NetBudget.LANE_SNAPSHOT })
-  c2:send("E_ROOM_READY", Messages.eRoomReady(Messages.env(2, 1, 10, 0, server.tick, now)), { lane = NetBudget.LANE_EVENT })
-  c2:send("E_ROOM_READY", Messages.eRoomReady(Messages.env(2, 1, 11, 1, server.tick, now)), { lane = NetBudget.LANE_EVENT })
+  c2:send(latePose, { lane = NetBudget.LANE_SNAPSHOT })
+  c2:send(Messages.eRoomReady(Messages.env(2, 1, 10, 0, server.tick, now)), { lane = NetBudget.LANE_EVENT })
+  c2:send(Messages.eRoomReady(Messages.env(2, 1, 11, 1, server.tick, now)), { lane = NetBudget.LANE_EVENT })
   c2:flush()
 
   -- Step while STILL loading: side-effectful pending inputs MUST stay paused (zero Teleport, zero poseAccepted!)
@@ -438,7 +438,7 @@ runTest("1. Astra Blocker #1: delayed OnMap allocates shared room ID immediately
   local intent = Phi.empty(); intent.move = { x = 0.25, y = 0 }
   local firstPose = pred:step(intent, 1 / 30).pose
   firstPose.env.viewTick = server.tick
-  c2:send("E_POSE", firstPose, { lane = NetBudget.LANE_SNAPSHOT }); c2:flush()
+  c2:send(firstPose, { lane = NetBudget.LANE_SNAPSHOT }); c2:flush()
 
   now = now + NetBudget.SIM_DT
   server:step()
@@ -487,9 +487,9 @@ runTest("2. Astra Blocker #2: explicit Damage=0 projectiles (CorruptedShadeLVacu
   local pipe = makeSteamPipe()
   local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
   local _, c1 = pipe.connectClient("76561198000080001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); c1:flush()
   local _, c2 = pipe.connectClient("76561198000080002", SteamTransport, clock)
-  c2:send("hello", Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  c2:send(Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); c2:flush()
   server:poll()
   fx.registerGuestHero(game, 2, guestHero, 220, 200)
   server:step(); c1:drain(); c2:drain()
@@ -505,7 +505,7 @@ runTest("2. Astra Blocker #2: explicit Damage=0 projectiles (CorruptedShadeLVacu
     hurtId = 1, producer = "client", sourceKey = 601, sourceActionSeq = tomb.sourceActionSeq,
     projKey = 1, subHitIdx = 0, weaponName = "CorruptedShadeLVacuum", heroPos = { x = 220, y = 200 },
   })
-  c2:send("E_HURT", hurt0, { lane = NetBudget.LANE_EVENT }); c2:flush()
+  c2:send(hurt0, { lane = NetBudget.LANE_EVENT }); c2:flush()
   now = now + NetBudget.SIM_DT; server:step()
   eq(guestHero.Health, 118, "CorruptedShadeLVacuum hit dealt 0 HP damage (118 -> 118)")
   eq(tomb.destroyed, true, "non-piercing zero-damage projectile still consumed on first hit")
@@ -826,13 +826,13 @@ runTest("5. Astra Major #4: E_BOON_CHOOSE(reroll=true) never falls into ChooseBo
   local pipe = makeSteamPipe()
   local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
   local _, c1 = pipe.connectClient("76561198000110001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
   server:step(); c1:drain()
 
   local env1 = Messages.env(1, 1, 1, 0, server.tick, now)
 
   -- 5a. Send E_BOON_CHOOSE(opToken=77, choiceIdx=2, reroll=true) while RerollBoon is absent
-  c1:send("E_BOON_CHOOSE", Messages.eBoonChoose(env1, { opToken = 77, choiceIdx = 2, reroll = true }), { lane = NetBudget.LANE_EVENT })
+  c1:send(Messages.eBoonChoose(env1, { opToken = 77, choiceIdx = 2, reroll = true }), { lane = NetBudget.LANE_EVENT })
   c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
 
@@ -854,8 +854,8 @@ runTest("5. Astra Major #4: E_BOON_CHOOSE(reroll=true) never falls into ChooseBo
     return { op = "1/1/2" }
   end
   local rerollMsg = Messages.eBoonChoose(env1, { opToken = 77, choiceIdx = 2, reroll = true })
-  c1:send("E_BOON_CHOOSE", rerollMsg, { lane = NetBudget.LANE_EVENT })
-  c1:send("E_BOON_CHOOSE", rerollMsg, { lane = NetBudget.LANE_EVENT }) -- duplicate resend
+  c1:send(rerollMsg, { lane = NetBudget.LANE_EVENT })
+  c1:send(rerollMsg, { lane = NetBudget.LANE_EVENT }) -- duplicate resend
   c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   eq(#rerollCalls, 1, "RerollBoon invoked strictly once (rolled-back opToken=77 reused, duplicate deduped)")
@@ -863,7 +863,7 @@ runTest("5. Astra Major #4: E_BOON_CHOOSE(reroll=true) never falls into ChooseBo
   eq(#boonCalls, 0, "ChooseBoon still never called during reroll")
 
   -- 5c. Normal E_BOON_CHOOSE(reroll=false) selects boon cleanly
-  c1:send("E_BOON_CHOOSE", Messages.eBoonChoose(env1, { opToken = 78, choiceIdx = 2, reroll = false }), { lane = NetBudget.LANE_EVENT })
+  c1:send(Messages.eBoonChoose(env1, { opToken = 78, choiceIdx = 2, reroll = false }), { lane = NetBudget.LANE_EVENT })
   c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   eq(#boonCalls, 1, "normal E_BOON_CHOOSE invoked ChooseBoon once")

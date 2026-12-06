@@ -51,7 +51,7 @@ repeat
   if not ok then conn:close(); socket.sleep(0.5) end
 until ok or socket.gettime() > connectBy
 assert(ok, "authority port unavailable")
-local hello = Codec.encode(Messages.hello("TraceFight", nil, Messages.VIEW, true))
+local hello = Codec.encode(Messages.hello("TraceFight", nil, Messages.VIEW, true, 2))
 assert(conn:send(u32(#hello) .. hello))
 conn:settimeout(0)
 

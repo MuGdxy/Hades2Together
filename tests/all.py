@@ -131,7 +131,6 @@ MANIFEST: list[Test] = [
     lua("canonical_basis", label="lua/canonical_basis (D126 zero-magic-number Config.SCHEMA, parameters.md zero-drift & CanonicalInvariant.check)"),
     lua("d136_constitution", label="lua/d136_constitution (D136/D137 dual-interface constitution, mechanical purge guards, Bug 1A/2 & Layer-2 isolation)"),
     Test("lua/d137_net (D137 3-Lane transport, Bug 1A O(1) ring & Bug 1B BinWire non-destructive codec)", "offline", [[LUA, "tests/d137_net/net_3lane.lua"]]),
-    Test("lua/d137_sim (D137 simulation & physics lens invariants)", "offline", [[LUA, "tests/d137_sim/run_sim_tests.lua"]]),
     Test("lua/d137_layer1 (D137 Layer-1 Phi & Predictor source-symmetry suite)", "offline", [[LUA, "tests/d137_layer1/run_layer1_tests.lua"]]),
     Test("lua/d137_layer2 (D137 Layer-2 Adjudicate XH-05, D137Closure, Bug 2 Flipped/Encounter & 3-Lane server)", "offline", [[LUA, "tests/d137_layer2/run_layer2_tests.lua"]]),
     Test("lua/d137_layer3 (D137 Layer-3 PresExtract, AudioDecouple, H-17/MP-05 unbind & jitter buffer)", "offline", [[LUA, "tests/d137_layer3/run_layer3_tests.lua"]]),

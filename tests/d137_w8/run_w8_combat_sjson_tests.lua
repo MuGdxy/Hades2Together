@@ -744,9 +744,9 @@ runTest("5. Astra Note #6: pre-OnMap CurrentRoom switch freezes stale movement u
   local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
 
   local _, c1 = pipe.connectClient("76561198000090001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); c1:flush()
   local _, c2 = pipe.connectClient("76561198000090002", SteamTransport, clock)
-  c2:send("hello", Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  c2:send(Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); c2:flush()
   server:poll()
   fx.registerGuestHero(game, 2, guestHero, 1500, 300)
 
@@ -768,7 +768,7 @@ runTest("5. Astra Note #6: pre-OnMap CurrentRoom switch freezes stale movement u
     "RoomMeta reports inst=nil and pendingTransition=true during pre-OnMap window")
 
   local tpBefore = fx.callCounts.Teleport or 0
-  c2:send("E_POSE", Messages.ePose(Messages.env(2, 1, 10, 0, server.tick, now), {
+  c2:send(Messages.ePose(Messages.env(2, 1, 10, 0, server.tick, now), {
     x = 1501, y = 300, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = server.tick,
   }), { lane = NetBudget.LANE_SNAPSHOT })
   c2:flush()
@@ -815,7 +815,7 @@ runTest("5. Astra Note #6: pre-OnMap CurrentRoom switch freezes stale movement u
   local intent = Phi.empty(); intent.move = { x = 0.25, y = 0 }
   local nextPose = pred:step(intent, 1 / 30).pose
   nextPose.env.viewTick = server.tick
-  c2:send("E_POSE", nextPose, { lane = NetBudget.LANE_SNAPSHOT }); c2:flush()
+  c2:send(nextPose, { lane = NetBudget.LANE_SNAPSHOT }); c2:flush()
 
   now = now + NetBudget.SIM_DT
   server:step()

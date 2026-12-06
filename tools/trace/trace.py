@@ -38,31 +38,71 @@ PROTOCOL = 1
 # ---------------------------------------------------------------- codec ----
 
 
+def _encode_varu(v: int) -> bytes:
+    out = bytearray()
+    while v >= 128:
+        out.append((v & 0x7F) | 0x80)
+        v >>= 7
+    out.append(v)
+    return bytes(out)
+
+
+def _read_varu(data: bytes, pos: int) -> tuple[int, int]:
+    val = 0
+    shift = 0
+    for _ in range(8):
+        if pos >= len(data):
+            raise ValueError("codec truncated")
+        b = data[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if b < 128:
+            return val, pos
+        shift += 7
+    raise ValueError("codec varint overflow")
+
+
 def encode(value) -> bytes:
     if value is None:
-        return b"z"
-    if value is True:
-        return b"t"
+        return b"\x10"
     if value is False:
-        return b"f"
+        return b"\x11"
+    if value is True:
+        return b"\x12"
     if isinstance(value, (int, float)):
         if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
             raise ValueError("non-finite number")
-        return b"n" + (b"%.17g" % value) + b";"
+        if isinstance(value, int) or (isinstance(value, float) and value.is_integer()):
+            iv = int(value)
+            if 0 <= iv <= 63:
+                return bytes((0xA0 + iv,))
+            if 0 <= iv <= 9007199254740991:
+                return b"\x13" + _encode_varu(iv)
+            if -9007199254740991 <= iv < 0:
+                return b"\x14" + _encode_varu(-iv)
+        return b"\x15" + struct.pack(">d", float(value))
     if isinstance(value, str):
         data = value.encode("utf-8")
-        return b"s%d:" % len(data) + data
+        n = len(data)
+        if n <= 31:
+            return bytes((0x80 + n,)) + data
+        return b"\x16" + _encode_varu(n) + data
     if isinstance(value, (list, tuple)):
-        return b"a%d;" % len(value) + b"".join(encode(v) for v in value)
+        n = len(value)
+        hdr = bytes((0xE0 + n,)) if n <= 15 else (b"\x17" + _encode_varu(n))
+        return hdr + b"".join(encode(v) for v in value)
     if isinstance(value, dict):
         if not value:
-            return b"a0;"
+            return b"\xE0"
         keys = sorted(value)
-        out = [b"o%d;" % len(keys)]
+        n = len(keys)
+        out = [bytes((0xF0 + n,)) if n <= 15 else (b"\x18" + _encode_varu(n))]
         for key in keys:
             if not isinstance(key, str):
                 raise ValueError("object keys must be strings")
-            out.append(encode(key))
+            kb = key.encode("utf-8")
+            out.append(_encode_varu(len(kb)))
+            out.append(kb)
             out.append(encode(value[key]))
         return b"".join(out)
     raise ValueError(f"cannot encode {type(value)}")
@@ -70,42 +110,78 @@ def encode(value) -> bytes:
 
 def decode(data: bytes):
     def at(i: int):
-        tag = data[i : i + 1]
+        if i >= len(data):
+            raise ValueError("codec truncated")
+        tag = data[i]
         i += 1
-        if tag == b"z":
+        if tag == 0x10:
             return None, i
-        if tag == b"t":
-            return True, i
-        if tag == b"f":
+        if tag == 0x11:
             return False, i
-        if tag == b"n":
-            end = data.index(b";", i)
-            text = data[i:end].decode()
-            number = float(text)
-            if number.is_integer() and "e" not in text and "." not in text:
-                number = int(text)
-            return number, end + 1
-        if tag == b"s":
-            end = data.index(b":", i)
-            length = int(data[i:end])
-            start = end + 1
-            return data[start : start + length].decode("utf-8"), start + length
-        if tag in (b"a", b"o"):
-            end = data.index(b";", i)
-            count = int(data[i:end])
-            i = end + 1
-            if tag == b"a":
-                items = []
-                for _ in range(count):
-                    item, i = at(i)
-                    items.append(item)
-                return items, i
+        if tag == 0x12:
+            return True, i
+        if tag == 0x13:
+            return _read_varu(data, i)
+        if tag == 0x14:
+            v, i = _read_varu(data, i)
+            return -v, i
+        if tag == 0x15:
+            if i + 8 > len(data):
+                raise ValueError("codec truncated")
+            return struct.unpack(">d", data[i : i + 8])[0], i + 8
+        if tag == 0x16:
+            n, i = _read_varu(data, i)
+            return data[i : i + n].decode("utf-8"), i + n
+        if tag == 0x17:
+            n, i = _read_varu(data, i)
+            items = []
+            for _ in range(n):
+                item, i = at(i)
+                items.append(item)
+            return items, i
+        if tag == 0x18:
+            n, i = _read_varu(data, i)
             obj = {}
-            for _ in range(count):
-                key, i = at(i)
+            for _ in range(n):
+                klen, i = _read_varu(data, i)
+                key = data[i : i + klen].decode("utf-8")
+                i += klen
                 obj[key], i = at(i)
             return obj, i
-        raise ValueError(f"bad tag {tag!r}")
+        if tag == 0x19:
+            n, i = _read_varu(data, i)
+            obj = {}
+            for _ in range(n):
+                k, i = at(i)
+                v, i = at(i)
+                obj[k] = v
+            return obj, i
+        if tag == 0x1A:
+            u, i = _read_varu(data, i)
+            z = (u // 2) if (u % 2 == 0) else -((u + 1) // 2)
+            return z / 2.0, i
+        if 0x80 <= tag <= 0x9F:
+            n = tag - 0x80
+            return data[i : i + n].decode("utf-8"), i + n
+        if 0xA0 <= tag <= 0xDF:
+            return tag - 0xA0, i
+        if 0xE0 <= tag <= 0xEF:
+            n = tag - 0xE0
+            items = []
+            for _ in range(n):
+                item, i = at(i)
+                items.append(item)
+            return items, i
+        if 0xF0 <= tag <= 0xFF:
+            n = tag - 0xF0
+            obj = {}
+            for _ in range(n):
+                klen, i = _read_varu(data, i)
+                key = data[i : i + klen].decode("utf-8")
+                i += klen
+                obj[key], i = at(i)
+            return obj, i
+        raise ValueError(f"bad tag 0x{tag:02x}")
 
     value, end = at(0)
     if end != len(data):

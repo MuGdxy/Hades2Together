@@ -995,8 +995,8 @@ runTest("7. Bug 2 regression: guest_gate.lua propagates Flipped=true, Encounter.
   -- 7c. Verify Server:extractRoomMeta + Bug 1B encodeEv2Safe + Per-Peer ACKed-Baseline Lane 1
   local sentFrames = {}
   local mockStream = {
-    send = function(_, kind, msg, opts)
-      sentFrames[#sentFrames + 1] = { mode = "msg", kind = kind, msg = msg, lane = opts and opts.lane }
+    send = function(_, msg, opts)
+      sentFrames[#sentFrames + 1] = { mode = "msg", kind = msg and msg.t, msg = msg, lane = opts and opts.lane }
       return true, 64
     end,
     sendEncoded = function(_, kind, bytes, tick, opts)
@@ -1029,9 +1029,13 @@ runTest("7. Bug 2 regression: guest_gate.lua propagates Flipped=true, Encounter.
   assertTrue(decodedRoom ~= nil and decodedRoom.flipped == true and decodedRoom.encounterName == "GeneratedF",
     "Lane 0 room metadata round-trips cleanly")
 
-  local okL1, metaL1 = srv:sendLane1Snapshot(peer, 10, {
-    time = 0.33, roomInst = 9,
-    entities = { { key = 1, c = "hero", x = 100, y = 200, hp = 100, mhp = 100, al = true } },
+  local okL1, metaL1 = srv:sendLane1Snapshot(peer, {
+    tick = 10,
+    rawSnap = {
+      time = 0.33,
+      room = { inst = 9 },
+      ents = { { id = 1, c = "hero", x = 100, y = 200, hp = 100, mhp = 100, al = true } },
+    },
   }, 1.0)
   assertTrue(okL1 and metaL1.byteSize <= NetBudget.LANE1_MAX_PACKET_BYTES, "Lane 1 snapshot <= 1150 B MTU")
   assertEq(sentFrames[#sentFrames].lane, NetBudget.LANE_SNAPSHOT, "Lane 1 snapshot routed to Lane 1")

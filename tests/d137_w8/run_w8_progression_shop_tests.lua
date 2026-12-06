@@ -464,7 +464,7 @@ runTest("1. Astra Blocker #1: Selene rejects pre-pickup PregenerateSpells, accep
   local pipe = makeSteamPipe()
   local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
   local _, c1 = pipe.connectClient("76561198000800001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
   server:step(); c1:drain()
 
   local env1 = Messages.env(1, 1, 1, 0, server.tick, now)
@@ -473,7 +473,7 @@ runTest("1. Astra Blocker #1: Selene rejects pre-pickup PregenerateSpells, accep
   retailSpellEnv.PregenerateSpells({ StripRequirements = true })
   eq(#fx.g.SessionMapState.SelectedSpells, 3, "retail PregenerateSpells populated 3 pre-gen spells")
 
-  c1:send("E_SPELL_CHOOSE", Messages.eSpellChoose(env1, { opToken = 101, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eSpellChoose(env1, { opToken = 101, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   local errPre = c1:drain()
   ok(hasErrorReason(errPre, "no_spell_offer"), "pre-pickup E_SPELL_CHOOSE rejected with no_spell_offer")
@@ -492,7 +492,7 @@ runTest("1. Astra Blocker #1: Selene rejects pre-pickup PregenerateSpells, accep
   eq(screen.Components.PurchaseButton1.BonusTalentPoints, 2, "PurchaseButton1 carries BonusTalentPoints == 2")
 
   -- Reusing rolled-back opToken=101 MUST now SUCCEED and grant SpellTimeSlow + 2 bonus talent points!
-  c1:send("E_SPELL_CHOOSE", Messages.eSpellChoose(env1, { opToken = 101, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eSpellChoose(env1, { opToken = 101, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   ok(fx.g.CurrentRun.Hero.SlottedSpell ~= nil and fx.g.CurrentRun.Hero.SlottedSpell.Name == "SpellTimeSlow",
     "post-CreateSpellButtons E_SPELL_CHOOSE granted SpellTimeSlow")
@@ -502,7 +502,7 @@ runTest("1. Astra Blocker #1: Selene rejects pre-pickup PregenerateSpells, accep
 
   -- PHASE 3: Second E_SPELL_CHOOSE on same screen MUST be rejected with no_spell_offer!
   c1:drain()
-  c1:send("E_SPELL_CHOOSE", Messages.eSpellChoose(env1, { opToken = 102, spellIdx = 2 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eSpellChoose(env1, { opToken = 102, spellIdx = 2 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   local errPost = c1:drain()
   ok(hasErrorReason(errPost, "no_spell_offer"), "post-consumption E_SPELL_CHOOSE rejected with no_spell_offer")
@@ -527,7 +527,7 @@ runTest("1. Astra Blocker #1: Selene rejects pre-pickup PregenerateSpells, accep
   fx.g.OnScreenCloseFinished(screen2)
   eq(game.seatSpellOffers[1], nil, "OnScreenCloseFinished cleared seat 1 spell offer")
   c1:drain()
-  c1:send("E_SPELL_CHOOSE", Messages.eSpellChoose(env1, { opToken = 103, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eSpellChoose(env1, { opToken = 103, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   ok(hasErrorReason(c1:drain(), "no_spell_offer"), "E_SPELL_CHOOSE after SpellScreen close rejected")
 
@@ -619,9 +619,9 @@ runTest("2. Astra Major #3: 2nd boon reroll charges escalating retail cost (Spen
   local pipe = makeSteamPipe()
   local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
   local _, c1 = pipe.connectClient("76561198000810001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
   local _, c2 = pipe.connectClient("76561198000810002", SteamTransport, clock)
-  c2:send("hello", Messages.hello("Bob", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  c2:send(Messages.hello("Bob", nil, 2, nil, BinWire.VERSION)); c2:flush()
   server:step(); c1:drain(); c2:drain()
 
   local hero2 = { ObjectId = 1000002, Name = "_GuestHero2", Health = 100, MaxHealth = 100, Traits = {}, TraitDictionary = {} }
@@ -639,7 +639,7 @@ runTest("2. Astra Major #3: 2nd boon reroll charges escalating retail cost (Spen
 
   -- 2a. First reroll (cost 1): NumRerolls 2 -> 1, SpentRerolls[7001] = 1, op 1/1/1 -> 1/1/2.
   fx.g.CurrentRun.NumRerolls = 2
-  c1:send("E_BOON_CHOOSE", Messages.eBoonChoose(env1, { opToken = 1, choiceIdx = 1, reroll = true }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eBoonChoose(env1, { opToken = 1, choiceIdx = 1, reroll = true }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   eq(fx.g.CurrentRun.NumRerolls, 1, "1st reroll deducted 1 (2 -> 1)")
   eq(fx.g.CurrentRun.CurrentRoom.SpentRerolls[7001], 1, "1st reroll recorded SpentRerolls[7001] == 1")
@@ -647,7 +647,7 @@ runTest("2. Astra Major #3: 2nd boon reroll charges escalating retail cost (Spen
 
   -- 2b. EXACT Astra Major #3 repro: SpentRerolls[7001]=1, NumRerolls=1, actual cost=2 -> MUST REJECT!
   c1:drain()
-  c1:send("E_BOON_CHOOSE", Messages.eBoonChoose(env1, { opToken = 2, choiceIdx = 1, reroll = true }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eBoonChoose(env1, { opToken = 2, choiceIdx = 1, reroll = true }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   ok(hasErrorReason(c1:drain(), "no_rerolls"), "2nd reroll with NumRerolls==1 (< cost 2) rejected with no_rerolls")
   eq(fx.g.CurrentRun.NumRerolls, 1, "rejected 2nd reroll kept NumRerolls == 1")
@@ -675,7 +675,7 @@ runTest("2. Astra Major #3: 2nd boon reroll charges escalating retail cost (Spen
   eq(fx.g.CurrentRun.CurrentRoom.SpentRerolls[7001], 1, "reroll_blocked preserved SpentRerolls[7001] == 1")
 
   -- 2e. 2nd reroll with NumRerolls=2 (cost=2) SUCCEEDS -> NumRerolls=0, SpentRerolls[7001]=2, op='1/1/3'!
-  c1:send("E_BOON_CHOOSE", Messages.eBoonChoose(env1, { opToken = 2, choiceIdx = 1, reroll = true }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eBoonChoose(env1, { opToken = 2, choiceIdx = 1, reroll = true }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   eq(fx.g.CurrentRun.NumRerolls, 0, "2nd reroll deducted 2 (2 -> 0)")
   eq(fx.g.CurrentRun.CurrentRoom.SpentRerolls[7001], 2, "2nd reroll bumped SpentRerolls[7001] to 2")
@@ -775,14 +775,14 @@ runTest("3. Astra Major #4: ReadOnly TalentScreen, no-session, closed session & 
   local pipe = makeSteamPipe()
   local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
   local _, c1 = pipe.connectClient("76561198000820001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
   server:step(); c1:drain()
 
   local env1 = Messages.env(1, 1, 1, 0, server.tick, now)
 
   -- 3a. EXACT Astra Major #4 repro: ReadOnly TalentScreen, NumTalentPoints=0, no reward -> REJECTED!
   fx.g.ActiveScreens.TalentScreen = { Name = "TalentScreen", ReadOnly = true }
-  c1:send("E_TALENT_INVEST", Messages.eTalentInvest(env1, { opToken = 1, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eTalentInvest(env1, { opToken = 1, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   ok(hasErrorReason(c1:drain(), "talent_screen_readonly"), "ReadOnly TalentScreen rejected with talent_screen_readonly")
   eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[1][1].Invested, nil, "ReadOnly screen did NOT set Invested=true")
@@ -790,11 +790,11 @@ runTest("3. Astra Major #4: ReadOnly TalentScreen, no-session, closed session & 
 
   -- ReadOnly screen ALSO blocks payGold and extra NumTalentPoints!
   fx.g.CurrentRun.NumTalentPoints = 1
-  c1:send("E_TALENT_INVEST", Messages.eTalentInvest(env1, { opToken = 2, col = 1, row = 1, payGold = true }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eTalentInvest(env1, { opToken = 2, col = 1, row = 1, payGold = true }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   ok(hasErrorReason(c1:drain(), "talent_screen_readonly"), "ReadOnly screen rejected payGold")
   eq(fx.g.GameState.Resources.Money, 100, "ReadOnly screen spent 0 Money")
-  c1:send("E_TALENT_INVEST", Messages.eTalentInvest(env1, { opToken = 3, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eTalentInvest(env1, { opToken = 3, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   ok(hasErrorReason(c1:drain(), "talent_screen_readonly"), "ReadOnly screen rejected even with NumTalentPoints==1")
   eq(fx.g.CurrentRun.NumTalentPoints, 1, "ReadOnly screen preserved NumTalentPoints == 1")
@@ -802,7 +802,7 @@ runTest("3. Astra Major #4: ReadOnly TalentScreen, no-session, closed session & 
 
   -- 3b. No screen / no session, NumTalentPoints=0, hero has talent tree -> REJECTED!
   fx.g.ActiveScreens.TalentScreen = nil
-  c1:send("E_TALENT_INVEST", Messages.eTalentInvest(env1, { opToken = 4, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eTalentInvest(env1, { opToken = 4, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   ok(hasErrorReason(c1:drain(), "no_talent_points"), "no-session at NumTalentPoints==0 rejected with no_talent_points")
   eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[1][1].Invested, nil, "no-session did NOT invest")
@@ -810,7 +810,7 @@ runTest("3. Astra Major #4: ReadOnly TalentScreen, no-session, closed session & 
   -- 3c. Closed session (OpenTalentOffer -> CloseTalentOffer) at NumTalentPoints=0 -> REJECTED!
   assert(game:OpenTalentOffer(1, 1))
   game:CloseTalentOffer(1)
-  c1:send("E_TALENT_INVEST", Messages.eTalentInvest(env1, { opToken = 5, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eTalentInvest(env1, { opToken = 5, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   ok(hasErrorReason(c1:drain(), "no_talent_points"), "closed talent session rejected with no_talent_points")
   eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[1][1].Invested, nil, "closed session did NOT invest")
@@ -837,13 +837,13 @@ runTest("3. Astra Major #4: ReadOnly TalentScreen, no-session, closed session & 
 
   -- 3e. Live non-ReadOnly ActiveScreens.TalentScreen with NumTalentPoints==0: 1st pick ACCEPTED, 2nd pick REJECTED!
   fx.g.ActiveScreens.TalentScreen = { Name = "TalentScreen", ReadOnly = false }
-  c1:send("E_TALENT_INVEST", Messages.eTalentInvest(env1, { opToken = 6, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eTalentInvest(env1, { opToken = 6, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[1][1].Invested, true, "non-ReadOnly TalentScreen 1st pick succeeded")
   eq(fx.g.CurrentRun.NumTalentPoints, 0, "NumTalentPoints stays 0")
 
   c1:drain()
-  c1:send("E_TALENT_INVEST", Messages.eTalentInvest(env1, { opToken = 7, col = 2, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eTalentInvest(env1, { opToken = 7, col = 2, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   ok(hasErrorReason(c1:drain(), "no_talent_points"), "2nd pick on consumed TalentScreen rejected")
   eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[2][1].Invested, nil, "2nd node NOT invested")
@@ -928,13 +928,13 @@ runTest("4. Astra Major #5: Market buy/sell direction strictly enforces FlipSide
   local pipe = makeSteamPipe()
   local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
   local _, c1 = pipe.connectClient("76561198000830001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
   server:step(); c1:drain()
 
   local env1 = Messages.env(1, 1, 1, 0, server.tick, now)
 
   -- 4a. EXACT Astra Major #5 repro: sell_all(Money) on buy tab (with and without slotIdx=1) MUST BE REJECTED!
-  c1:send("E_HUB_CLAIM", Messages.eHubClaim(env1, {
+  c1:send(Messages.eHubClaim(env1, {
     opToken = 1,
     payload = { kind = "market_trade", mode = "sell_all", itemKey = "Money" },
   }), { lane = NetBudget.LANE_EVENT }); c1:flush()
@@ -946,11 +946,11 @@ runTest("4. Astra Major #5: Market buy/sell direction strictly enforces FlipSide
   eq(fx.g.GameState.MarketSales, 0, "MarketSales untouched (0)")
 
   -- Also reject sell_all(Money, slotIdx=1) AND sell_one(Money, slotIdx=1)!
-  c1:send("E_HUB_CLAIM", Messages.eHubClaim(env1, {
+  c1:send(Messages.eHubClaim(env1, {
     opToken = 2,
     payload = { kind = "market_trade", mode = "sell_all", itemKey = "Money", slotIdx = 1 },
   }), { lane = NetBudget.LANE_EVENT })
-  c1:send("E_HUB_CLAIM", Messages.eHubClaim(env1, {
+  c1:send(Messages.eHubClaim(env1, {
     opToken = 3,
     payload = { kind = "market_trade", mode = "sell_one", itemKey = "Money", slotIdx = 1 },
   }), { lane = NetBudget.LANE_EVENT }); c1:flush()
@@ -961,11 +961,11 @@ runTest("4. Astra Major #5: Market buy/sell direction strictly enforces FlipSide
   eq(fx.g.CurrentRun.MarketItems[1][1].SoldOut, nil, "buy-tab item SoldOut still nil")
 
   -- 4b. Buying from FlipSides=true sell tab (by name or slotIdx=1) MUST BE REJECTED!
-  c1:send("E_HUB_CLAIM", Messages.eHubClaim(env1, {
+  c1:send(Messages.eHubClaim(env1, {
     opToken = 4,
     payload = { kind = "market_trade", mode = "buy", itemKey = "Bones" },
   }), { lane = NetBudget.LANE_EVENT })
-  c1:send("E_HUB_CLAIM", Messages.eHubClaim(env1, {
+  c1:send(Messages.eHubClaim(env1, {
     opToken = 5,
     payload = { kind = "market_trade", mode = "buy", itemKey = "Bones", slotIdx = 1 },
   }), { lane = NetBudget.LANE_EVENT }); c1:flush()
@@ -977,7 +977,7 @@ runTest("4. Astra Major #5: Market buy/sell direction strictly enforces FlipSide
 
   -- 4c. Shared resource name across tabs (PlantFMoly buyable on Buy tab slot 2, sellable on Sell tab slot 1):
   --     buy(PlantFMoly) hits Buy tab only; sell_all(PlantFMoly) hits Sell tab only!
-  c1:send("E_HUB_CLAIM", Messages.eHubClaim(env1, {
+  c1:send(Messages.eHubClaim(env1, {
     opToken = 6,
     payload = { kind = "market_trade", mode = "buy", itemKey = "PlantFMoly" },
   }), { lane = NetBudget.LANE_EVENT }); c1:flush()
@@ -987,7 +987,7 @@ runTest("4. Astra Major #5: Market buy/sell direction strictly enforces FlipSide
   eq(fx.g.GameState.Resources.Bones, 0, "buy(PlantFMoly) did NOT touch Sell tab Bones")
 
   -- Valid buy(GiftPoints, slotIdx=1) on Buy tab succeeds!
-  c1:send("E_HUB_CLAIM", Messages.eHubClaim(env1, {
+  c1:send(Messages.eHubClaim(env1, {
     opToken = 7,
     payload = { kind = "market_trade", mode = "buy", itemKey = "GiftPoints", slotIdx = 1 },
   }), { lane = NetBudget.LANE_EVENT }); c1:flush()
@@ -996,7 +996,7 @@ runTest("4. Astra Major #5: Market buy/sell direction strictly enforces FlipSide
   eq(fx.g.GameState.Resources.GiftPoints, 2, "buy(GiftPoints) granted +2 GiftPoints")
 
   -- Valid sell_all(PlantFMoly, slotIdx=1) on Sell tab succeeds and sells all 4 PlantFMoly -> 20 Bones!
-  c1:send("E_HUB_CLAIM", Messages.eHubClaim(env1, {
+  c1:send(Messages.eHubClaim(env1, {
     opToken = 8,
     payload = { kind = "market_trade", mode = "sell_all", itemKey = "PlantFMoly", slotIdx = 1 },
   }), { lane = NetBudget.LANE_EVENT }); c1:flush()
@@ -1162,9 +1162,9 @@ runTest("5. Astra R6 #1/#2/#3: Selene mixed network+retail accept pays once, Sea
   local pipe = makeSteamPipe()
   local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
   local _, c1 = pipe.connectClient("76561198000900001", SteamTransport, clock)
-  c1:send("hello", Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
   local _, c2 = pipe.connectClient("76561198000900002", SteamTransport, clock)
-  c2:send("hello", Messages.hello("Bob", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  c2:send(Messages.hello("Bob", nil, 2, nil, BinWire.VERSION)); c2:flush()
   server:step(); c1:drain(); c2:drain()
 
   local hero2 = { ObjectId = 1000002, Name = "_GuestHero2", Health = 100, MaxHealth = 100, Traits = {}, TraitDictionary = {} }
@@ -1183,7 +1183,7 @@ runTest("5. Astra R6 #1/#2/#3: Selene mixed network+retail accept pays once, Sea
   eq(screen1._h2tSpellOfferSeat, 1, "CreateSpellButtons stamped _h2tSpellOfferSeat == 1")
   ok(game.seatSpellOffers and game.seatSpellOffers[1] ~= nil, "seat 1 offer registered")
 
-  c2:send("E_SPELL_CHOOSE", Messages.eSpellChoose(env2, { opToken = 500, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c2:flush()
+  c2:send(Messages.eSpellChoose(env2, { opToken = 500, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c2:flush()
   now = now + NetBudget.SIM_DT; server:step()
   ok(hasErrorReason(c2:drain(), "no_spell_offer"), "seat 2 E_SPELL_CHOOSE against seat 1 screen rejected with no_spell_offer")
   eq(hero2.SlottedSpell, nil, "seat 2 SlottedSpell remains nil")
@@ -1193,7 +1193,7 @@ runTest("5. Astra R6 #1/#2/#3: Selene mixed network+retail accept pays once, Sea
   -- Also verify unhooked ActiveScreens.SpellScreen (without CreateSpellButtons hook) still belongs to seat 1!
   game.seatSpellOffers = {}
   screen1._h2tSpellOfferSeat = nil
-  c2:send("E_SPELL_CHOOSE", Messages.eSpellChoose(env2, { opToken = 501, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c2:flush()
+  c2:send(Messages.eSpellChoose(env2, { opToken = 501, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c2:flush()
   now = now + NetBudget.SIM_DT; server:step()
   ok(hasErrorReason(c2:drain(), "no_spell_offer"), "seat 2 rejected against unhooked host SpellScreen")
   eq(hero2.SlottedSpell, nil, "seat 2 SlottedSpell still nil")
@@ -1201,7 +1201,7 @@ runTest("5. Astra R6 #1/#2/#3: Selene mixed network+retail accept pays once, Sea
 
   -- 5b. Astra R6 #1: Seat 1 claims via network E_SPELL_CHOOSE -> screen closes cleanly,
   --     AND subsequent retail AcceptAndCloseSpellScreen does NOT double-grant!
-  c1:send("E_SPELL_CHOOSE", Messages.eSpellChoose(env1, { opToken = 600, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eSpellChoose(env1, { opToken = 600, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   eq(fx.g.CurrentRun.Hero.SlottedSpell.Name, "SpellTimeSlow", "seat 1 granted SpellTimeSlow")
   eq(#fx.g.CurrentRun.Hero.Traits, 1, "seat 1 granted 1 trait")
@@ -1228,7 +1228,7 @@ runTest("5. Astra R6 #1/#2/#3: Selene mixed network+retail accept pays once, Sea
   eq(#fx.g.CurrentRun.Hero.Traits, 2, "local AcceptAndCloseSpellScreen granted 1 trait (1 -> 2)")
   eq(fx.g.CurrentRun.NumTalentPoints, 4, "local AcceptAndCloseSpellScreen granted +2 bonus (2 -> 4)")
   c1:drain()
-  c1:send("E_SPELL_CHOOSE", Messages.eSpellChoose(env1, { opToken = 601, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  c1:send(Messages.eSpellChoose(env1, { opToken = 601, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
   now = now + NetBudget.SIM_DT; server:step()
   ok(hasErrorReason(c1:drain(), "no_spell_offer"), "network E_SPELL_CHOOSE after local AcceptAndCloseSpellScreen rejected")
   eq(#fx.g.CurrentRun.Hero.Traits, 2, "no duplicate trait after local accept")

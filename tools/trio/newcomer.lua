@@ -47,7 +47,7 @@ local conn = socket.tcp()
 conn:settimeout(5)
 local ok, err = conn:connect(address, port)
 if not ok then st.state, st.reason = "error", "connect " .. tostring(err); write(); os.exit(2) end
-local hello = Codec.encode(Messages.hello(name, nil, Messages.VIEW))
+local hello = Codec.encode(Messages.hello(name, nil, Messages.VIEW, nil, 2))
 assert(conn:send(u32(#hello) .. hello))
 conn:settimeout(0)
 

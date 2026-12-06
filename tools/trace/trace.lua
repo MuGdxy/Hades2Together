@@ -51,7 +51,7 @@ local function record(seconds, out, seat, port, address)
     end
   until ok or socket.gettime() > connectBy
   if not ok then fail("connect " .. address .. ":" .. port .. " failed: " .. tostring(err)) end
-  local hello = Codec.encode(Messages.hello("TraceRecorder", nil, Messages.VIEW, true))
+  local hello = Codec.encode(Messages.hello("TraceRecorder", nil, Messages.VIEW, true, 2))
   assert(conn:send(u32(#hello) .. hello))
   conn:settimeout(0.5)
   local file = assert(io.open(out, "wb"))

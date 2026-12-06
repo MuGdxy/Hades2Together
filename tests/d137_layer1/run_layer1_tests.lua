@@ -663,8 +663,8 @@ runTest("T8_BilateralHitHurt_Uplink_And_ModuleIntegrations", function()
     playerId = 2,
     seq = 0,
     transport = {
-      send = function(_, kind, msg)
-        sentFrames[#sentFrames + 1] = { kind = kind, msg = msg }
+      send = function(_, msg, opts)
+        sentFrames[#sentFrames + 1] = { kind = msg and msg.t, msg = msg, opts = opts }
         return true
       end,
       flush = function() return true end,

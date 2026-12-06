@@ -112,7 +112,7 @@ test("loopback delivers a D137 boundary frame to the authority side", function()
   local env = Messages.env(2, 1, 1, 0, 4, 1.0)
   local frame = Messages.ePose(env, { x = -1, y = 1, z = 0, vx = -540, vy = 540, vz = 0, aimAngle = 135, mode = "walk", ackSnapTick = 0 })
   eq(Messages.validateD137(frame), true)
-  client:send("E_POSE", frame)
+  client:send(frame)
   local inbox = server:drain()
   eq(#inbox, 1)
   eq(inbox[1].kind, "E_POSE")
@@ -296,7 +296,7 @@ test("rules modules do not touch the game", function()
     ["hack/run_clear.lua"] = true, ["hack/cutscene.lua"] = true,
     ["hack/seat_down.lua"] = true, ["dev/status.lua"] = true,
     ["hack/own_config.lua"] = true, ["hack/dialogue.lua"] = true, ["hack/seat_block.lua"] = true,
-    ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/camera.lua"] = true, -- D047 P5
+    ["hack/aggro.lua"] = true, ["hack/seat_use.lua"] = true, ["hack/seat_progression.lua"] = true, ["hack/seat_shops.lua"] = true, ["hack/camera.lua"] = true, -- D047 P5
     ["hack/seat_world.lua"] = true, -- world events on every seat (D081, bossmp)
     ["hack/reward_kinds.lua"] = true, -- lead 1B: reward kinds decided per seat
     ["hack/enemy_scale.lua"] = true, -- D058-7: enemy health/damage by the online count

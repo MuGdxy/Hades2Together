@@ -454,8 +454,9 @@ end
 -- has a bound hero in the loaded room, or the Crossroads personal tables are
 -- parked and the seat has an identity in the partition).
 function AuthSink.canAct(game, seat)
-  if type(game.SeatHero) == "function" and type(game:SeatHero(seat)) == "table" then
-    return true
+  if type(game.SeatHero) == "function" then
+    local hero = game:SeatHero(seat)
+    if type(hero) == "table" then return true end
   end
   local s = seatContextOf(game)
   local P = s and s.personal

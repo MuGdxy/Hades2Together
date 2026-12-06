@@ -205,7 +205,6 @@ function Play.new(socket, config, report, steamOpts)
     partyVoice = partyVoice, _voiceRxCfg = rxCfg, _voiceTxCfg = txCfg,
     aiCompanion = (config and config.aiCompanion == true) and AiCompanion.new(config) or nil,
     isBlocked = type(steamOpts.isBlocked) == "function" and steamOpts.isBlocked or nil,
-    leafEnv = type(steamOpts.leafEnv) == "table" and steamOpts.leafEnv or nil,
     readGamepad = type(steamOpts.readGamepad) == "function" and steamOpts.readGamepad or nil,
     _enemyActionSeqs = {},
     steamApi = steamOpts.api, steamLobby = steamOpts.lobby, steamTarget = nil }, Play)
@@ -324,17 +323,13 @@ function Play:setHeroLoadout(loadout)
   return false
 end
 
-function Play:setCollisionProbe(isBlockedFn, leafEnv)
+function Play:setCollisionProbe(isBlockedFn)
   if type(isBlockedFn) == "function" then
     self.isBlocked = isBlockedFn
     self._probeSource = nil
   end
-  if type(leafEnv) == "table" then
-    self.leafEnv = leafEnv
-    self._probeSource = nil
-  end
   if self.predictor and type(self.predictor.setCollisionProbe) == "function" then
-    self.predictor:setCollisionProbe(self.isBlocked, self.leafEnv)
+    self.predictor:setCollisionProbe(self.isBlocked)
   end
   return true
 end
@@ -345,9 +340,6 @@ function Play:ensurePredictor(game, explicitG)
   local probeFn, probeSource = nil, nil
   if type(self.isBlocked) == "function" then
     probeFn, probeSource = self.isBlocked, self.isBlocked
-  elseif type(self.leafEnv) == "table" and type(self.leafEnv.env) == "table"
-    and type(self.leafEnv.env.IsLocationBlocked) == "function" then
-    probeFn, probeSource = makeStockCollisionProbe(self.leafEnv.env.IsLocationBlocked), self.leafEnv.env.IsLocationBlocked
   elseif type(game) == "table" and type(game.isBlocked) == "function" then
     probeFn, probeSource = game.isBlocked, game.isBlocked
   elseif type(g) == "table" and type(g.IsLocationBlocked) == "function" then
@@ -379,7 +371,6 @@ function Play:ensurePredictor(game, explicitG)
       y = hy,
       angle = hAngle,
       isBlocked = probeFn,
-      leafEnv = probeFn == nil and self.leafEnv or nil,
     })
     self._probeSource = probeSource
   else
