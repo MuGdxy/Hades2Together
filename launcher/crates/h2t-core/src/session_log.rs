@@ -22,6 +22,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -44,6 +45,7 @@ const MAX_ANALYSIS_FINDINGS: usize = 500;
 const MAX_EXCERPT_CHARS: usize = 420;
 
 static SESSION_LOG_LOCK: Mutex<()> = Mutex::new(());
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -580,20 +582,112 @@ pub fn latest_session_file_path(config_dir: &Path) -> H2tResult<PathBuf> {
     Ok(path)
 }
 
+fn atomic_temp_path(path: &Path) -> PathBuf {
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let base = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("session.json");
+    let tmp_name = format!(".{base}.{pid}.{seq}.tmp");
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    }
+}
+
+#[cfg(windows)]
+fn replace_file_atomic(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const MAX_ATTEMPTS: u32 = 8;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+    }
+
+    let src_wide: Vec<u16> = src
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let dst_wide: Vec<u16> = dst
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    for attempt in 0..MAX_ATTEMPTS {
+        // SAFETY: `src_wide` and `dst_wide` are valid null-terminated UTF-16 buffers
+        // alive for the full duration of the FFI call.
+        let ok = unsafe {
+            MoveFileExW(
+                src_wide.as_ptr(),
+                dst_wide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        let is_transient = matches!(
+            err.raw_os_error(),
+            Some(ERROR_SHARING_VIOLATION) | Some(ERROR_ACCESS_DENIED)
+        );
+        if is_transient && attempt + 1 < MAX_ATTEMPTS {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            continue;
+        }
+        return Err(err);
+    }
+    unreachable!("MoveFileExW retry loop always returns on final attempt")
+}
+
+#[cfg(not(windows))]
+fn replace_file_atomic(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::rename(src, dst)
+}
+
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> H2tResult<()> {
     ensure_not_saved_games(path)?;
     if let Some(parent) = path.parent() {
         ensure_not_saved_games(parent)?;
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_string_pretty(value)
+    let tmp = atomic_temp_path(path);
+    ensure_not_saved_games(&tmp)?;
+    let mut body = serde_json::to_string_pretty(value)
         .map_err(|e| H2tError::Config(format!("failed serializing {}: {e}", path.display())))?;
-    fs::write(&tmp, format!("{body}\n"))?;
-    if path.exists() {
-        let _ = fs::remove_file(path);
+    body.push('\n');
+
+    let write_res: std::io::Result<()> = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(body.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
     }
-    fs::rename(&tmp, path)?;
+
+    if let Err(err) = replace_file_atomic(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -1994,4 +2088,196 @@ pub fn analyze_session_dir(session_dir: &Path) -> H2tResult<SessionAnalysisRepor
         findings,
         summary,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use tempfile::TempDir;
+
+    #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+    struct SampleMeta {
+        version: u32,
+        label: String,
+    }
+
+    fn list_tmp_files(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".tmp") {
+                    Some(name)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn write_json_atomic_repeated_overwrite_leaves_no_tmp_and_keeps_valid_json() {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join(SESSION_META_FILE_NAME);
+
+        for step in 1..=25u32 {
+            let payload = SampleMeta {
+                version: step,
+                label: format!("revision-{step:03}"),
+            };
+            write_json_atomic(&target, &payload).unwrap();
+
+            assert!(target.is_file(), "target must exist after step {step}");
+            assert!(
+                list_tmp_files(tmp.path()).is_empty(),
+                "no leftover .tmp files after step {step}"
+            );
+            let raw = fs::read_to_string(&target).unwrap();
+            assert!(raw.ends_with('\n'), "formatted json ends with newline");
+            let parsed: SampleMeta = serde_json::from_str(&raw).unwrap();
+            assert_eq!(parsed, payload);
+        }
+    }
+
+    #[test]
+    fn write_json_atomic_failed_replace_preserves_original_and_cleans_tmp() {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join(SESSION_META_FILE_NAME);
+
+        let initial = SampleMeta {
+            version: 1,
+            label: "original-intact".to_string(),
+        };
+        write_json_atomic(&target, &initial).unwrap();
+
+        // Point destination at an existing directory so atomic replace fails cleanly on all OSes,
+        // AND verify an existing read-only file on Windows also stays intact on failure.
+        let dir_target = tmp.path().join("blocked_target.json");
+        fs::create_dir(&dir_target).unwrap();
+        let err = write_json_atomic(
+            &dir_target,
+            &SampleMeta {
+                version: 2,
+                label: "must-fail".to_string(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, H2tError::Io(_)),
+            "expected IO error when target is a directory, got {err:?}"
+        );
+        assert!(dir_target.is_dir(), "directory target must not be deleted");
+        assert!(
+            list_tmp_files(tmp.path()).is_empty(),
+            "failed replace must remove leftover .tmp file"
+        );
+
+        #[cfg(windows)]
+        {
+            let mut perms = fs::metadata(&target).unwrap().permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&target, perms).unwrap();
+
+            let err = write_json_atomic(
+                &target,
+                &SampleMeta {
+                    version: 99,
+                    label: "blocked-by-readonly".to_string(),
+                },
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, H2tError::Io(_)),
+                "MoveFileExW on read-only target should return IO error, got {err:?}"
+            );
+
+            // Restore write permission for cleanup, then confirm original contents stayed untouched.
+            let mut perms = fs::metadata(&target).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            fs::set_permissions(&target, perms).unwrap();
+
+            let parsed: SampleMeta =
+                serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+            assert_eq!(parsed, initial, "original session.json must stay intact");
+            assert!(
+                list_tmp_files(tmp.path()).is_empty(),
+                "no leftover .tmp file after failed MoveFileExW"
+            );
+        }
+    }
+
+    #[test]
+    fn write_json_atomic_concurrent_reader_never_observes_missing_or_corrupt_file() {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join(SESSION_META_FILE_NAME);
+        write_json_atomic(
+            &target,
+            &SampleMeta {
+                version: 0,
+                label: "init".to_string(),
+            },
+        )
+        .unwrap();
+
+        let done = Arc::new(AtomicBool::new(false));
+        let done_reader = Arc::clone(&done);
+        let reader_path = target.clone();
+        let reader = std::thread::spawn(move || {
+            let mut reads = 0usize;
+            while !done_reader.load(Ordering::Acquire) {
+                match fs::read_to_string(&reader_path) {
+                    Ok(raw) => {
+                        let parsed: SampleMeta = serde_json::from_str(&raw)
+                            .expect("concurrent reader must never observe partial/corrupt JSON");
+                        assert!(parsed.version <= 40);
+                        reads += 1;
+                    }
+                    Err(e) => {
+                        assert_ne!(
+                            e.kind(),
+                            std::io::ErrorKind::NotFound,
+                            "concurrent reader must NEVER observe NotFound deletion window"
+                        );
+                    }
+                }
+            }
+            reads
+        });
+
+        for step in 1..=40u32 {
+            write_json_atomic(
+                &target,
+                &SampleMeta {
+                    version: step,
+                    label: format!("step-{step}"),
+                },
+            )
+            .unwrap();
+        }
+        done.store(true, Ordering::Release);
+        let reads = reader.join().unwrap();
+        assert!(reads > 0, "reader completed at least one read");
+        assert!(list_tmp_files(tmp.path()).is_empty());
+        let final_meta: SampleMeta =
+            serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        assert_eq!(final_meta.version, 40);
+    }
+
+    #[test]
+    fn write_json_atomic_rejects_saved_games_paths() {
+        let forbidden = PathBuf::from(r"C:\Users\TestUser\Saved Games\Hades II\session.json");
+        let err = write_json_atomic(
+            &forbidden,
+            &SampleMeta {
+                version: 1,
+                label: "forbidden".to_string(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.exit_code(), crate::error::ExitCode::SecurityRefusal);
+    }
 }
