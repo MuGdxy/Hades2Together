@@ -325,6 +325,44 @@ local function isTalentTreeComplete(talents)
   return hasNode
 end
 
+local function hasTalentButtonComponents(screen, talents)
+  local comps = type(screen) == "table" and type(screen.Components) == "table" and screen.Components or nil
+  if not comps or type(talents) ~= "table" then return false end
+  local count = 0
+  for i, column in ipairs(talents) do
+    if type(column) == "table" then
+      for s, node in pairs(column) do
+        if type(node) == "table" then
+          local obj = comps["TalentObject" .. i .. "_" .. s]
+          if type(obj) ~= "table" or type(obj.Data) ~= "table" then
+            return false
+          end
+          count = count + 1
+        end
+      end
+    end
+  end
+  return count > 0
+end
+
+-- Non-yielding refresh of a still-open TalentScreen after an incomplete-tree pick
+-- (TalentScreenLogic.lua:269-278, 287-394): updates dependent button.Valid flags
+-- and remaining TalentPointText without teleporting the host cursor.
+local function refreshOpenTalentScreen(g, screen, talents, payGold)
+  if type(g) ~= "table" or type(screen) ~= "table" then return end
+  if screen.ReadOnly == true or screen.Closing == true or screen._h2tTalentSessionConsumed == true then
+    return
+  end
+  if type(g.UpdateTalentButtons) == "function" and hasTalentButtonComponents(screen, talents) then
+    g.UpdateTalentButtons(screen, true)
+  end
+  if not payGold and type(g.UpdateAdditionalTalentPointButton) == "function"
+    and type(screen.Components) == "table"
+    and type(screen.Components.TalentPointText) == "table" then
+    g.UpdateAdditionalTalentPointButton(screen)
+  end
+end
+
 local function dispatchTalentAcquireFunction(g, baseTraitData, traitData)
   local acquireFnName = (type(baseTraitData) == "table" and baseTraitData.AcquireFunctionName)
     or (type(traitData) == "table" and traitData.AcquireFunctionName)
@@ -466,26 +504,64 @@ local function isTalentSessionExhausted(g, sess)
   return false
 end
 
+local function findInFlightTalentSession(self, g, screen)
+  -- Priority 1: Exact coroutine currently executing retail OpenTalentScreen.
+  local co = coroutine.running()
+  local byCo = type(self._inFlightTalentByCo) == "table" and co ~= nil and self._inFlightTalentByCo[co] or nil
+  if type(byCo) == "table" and type(byCo.session) == "table" and byCo.session.openedInCall == true then
+    return byCo.seat, byCo.session, byCo
+  end
+
+  if type(self.seatTalentSessions) == "table" then
+    -- Priority 2: Exact object-identity match on screen or screen.Source / screen.SpellItem.
+    local srcObj = type(screen) == "table" and (screen.Source or screen.SpellItem) or nil
+    if srcObj ~= nil or type(screen) == "table" then
+      for s, sess in pairs(self.seatTalentSessions) do
+        if type(sess) == "table" and sess.openedInCall == true then
+          if sess.source == screen
+            or (srcObj ~= nil and (sess.source == srcObj or sess.spellItem == srcObj)) then
+            return s, sess, nil
+          end
+        end
+      end
+    end
+
+    -- Priority 3: Active seat from currentSeatForScreenHook if it has an in-flight call.
+    local hookSeat = currentSeatForScreenHook(self, g)
+    if type(hookSeat) == "number" then
+      local hookSess = self.seatTalentSessions[hookSeat]
+      if type(hookSess) == "table" and hookSess.openedInCall == true then
+        return hookSeat, hookSess, nil
+      end
+    end
+
+    -- Priority 4: Unambiguous single in-flight call across all seats.
+    local onlySeat, onlySess, count = nil, nil, 0
+    for s, sess in pairs(self.seatTalentSessions) do
+      if type(sess) == "table" and sess.openedInCall == true then
+        count = count + 1
+        if count > 1 then
+          onlySeat, onlySess = nil, nil
+          break
+        end
+        onlySeat, onlySess = s, sess
+      end
+    end
+    if count == 1 and onlySess ~= nil then
+      return onlySeat, onlySess, nil
+    end
+  end
+
+  return nil, nil, nil
+end
+
 local function bindInFlightTalentScreen(self, g, screen)
   if type(screen) ~= "table" or screen.Name ~= "TalentScreen" then return nil end
   if screen.ReadOnly == true or screen.Closing == true then return nil end
-  local ownerSeat, inFlightSess = nil, nil
-  if type(self.seatTalentSessions) == "table" then
-    for s, sess in pairs(self.seatTalentSessions) do
-      if type(sess) == "table" and sess.openedInCall == true then
-        ownerSeat, inFlightSess = s, sess
-        break
-      end
-    end
-  end
-  if not inFlightSess and type(self._inFlightTalentScreen) == "table"
-    and type(self._inFlightTalentScreen.session) == "table" then
-    ownerSeat = self._inFlightTalentScreen.seat
-    inFlightSess = self._inFlightTalentScreen.session
-  end
+  local ownerSeat, inFlightSess, byCo = findInFlightTalentSession(self, g, screen)
   if type(inFlightSess) == "table" then
-    if type(self._inFlightTalentScreen) == "table" and self._inFlightTalentScreen.session == inFlightSess then
-      self._inFlightTalentScreen.screen = screen
+    if type(byCo) == "table" then
+      byCo.screen = screen
     end
     if screen.perSeat ~= true and type(ownerSeat) == "number" then
       screen._h2tTalentSessionSeat = ownerSeat
@@ -648,6 +724,7 @@ function Game:SeatUseOpenTalentScreen(nextFn, args, spellItem, ...)
   local g = type(rom) == "table" and rom.game or nil
   local seat = currentSeatForScreenHook(self, g)
   local isReadOnly = type(args) == "table" and args.ReadOnly == true
+  local co = coroutine.running()
   local openedSession = nil
   if seat and not isReadOnly then
     local addPts = (type(spellItem) == "table" and tonumber(spellItem.AddTalentPoints)) or 1
@@ -657,27 +734,36 @@ function Game:SeatUseOpenTalentScreen(nextFn, args, spellItem, ...)
       roomInst = load and load.id or nil,
       room = (load and load.room) or (g and type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom) or nil,
       source = spellItem,
+      spellItem = spellItem,
+      coroutine = co,
       openedInCall = true,
       awaitingScreen = true,
     })
   end
-  local prevTracker = self._inFlightTalentScreen
   local tracker = (seat and not isReadOnly and type(openedSession) == "table")
-    and { seat = seat, session = openedSession, screen = nil } or nil
-  if tracker then
-    self._inFlightTalentScreen = tracker
+    and { seat = seat, session = openedSession, spellItem = spellItem, screen = nil } or nil
+  local prevCoTracker = nil
+  if tracker and co ~= nil then
+    self._inFlightTalentByCo = self._inFlightTalentByCo or setmetatable({}, { __mode = "k" })
+    prevCoTracker = self._inFlightTalentByCo[co]
+    self._inFlightTalentByCo[co] = tracker
   end
-  -- Cleanup + rethrow: clear openedInCall/awaitingScreen and close the session if retail throws.
+  -- Cleanup + rethrow: clear per-coroutine tracker, openedInCall/awaitingScreen and close session on error.
   local okCall, r1, r2, r3 = pcall(nextFn, args, spellItem, ...)
-  self._inFlightTalentScreen = prevTracker
+  if tracker and co ~= nil and type(self._inFlightTalentByCo) == "table" then
+    self._inFlightTalentByCo[co] = prevCoTracker
+  end
   if type(openedSession) == "table" then
     openedSession.openedInCall = false
     openedSession.awaitingScreen = false
   end
   if not okCall then
+    local activeLive = type(g) == "table" and type(g.ActiveScreens) == "table"
+      and type(g.ActiveScreens.TalentScreen) == "table" and g.ActiveScreens.TalentScreen or nil
+    local activeOwner = activeLive and (activeLive._h2tTalentSessionSeat or activeLive.seat or activeLive.Seat) or nil
     local liveScreen = (tracker and type(tracker.screen) == "table" and tracker.screen)
       or (type(openedSession) == "table" and openedSession.sourceIsScreen == true and openedSession.source)
-      or (type(g) == "table" and type(g.ActiveScreens) == "table" and g.ActiveScreens.TalentScreen)
+      or (activeLive and (activeOwner == nil or activeOwner == seat) and activeLive)
       or nil
     if type(liveScreen) == "table" and liveScreen._h2tTalentSessionConsumed == true then
       liveScreen.KeepOpen = false
@@ -700,8 +786,10 @@ function Game:SeatUseOpenTalentScreen(nextFn, args, spellItem, ...)
     end
     local liveScreen = (type(g) == "table" and type(g.ActiveScreens) == "table"
       and type(g.ActiveScreens.TalentScreen) == "table") and g.ActiveScreens.TalentScreen or nil
+    local liveOwner = liveScreen and (liveScreen._h2tTalentSessionSeat or liveScreen.seat or liveScreen.Seat) or nil
+    local liveMatchesSeat = liveScreen ~= nil and (liveOwner == nil or liveOwner == seat)
     local stillCurrent = self.seatTalentSessions and self.seatTalentSessions[seat] == openedSession
-    if stillCurrent and not openedSession.closed and liveScreen
+    if stillCurrent and not openedSession.closed and liveMatchesSeat
       and liveScreen.ReadOnly ~= true and liveScreen.Closing ~= true
       and liveScreen._h2tTalentSessionConsumed ~= true then
       openedSession.source = liveScreen
@@ -767,16 +855,30 @@ end
 
 function Game:SeatUseTryCloseTalentTree(nextFn, screen, button, ...)
   local g = type(rom) == "table" and rom.game or nil
-  if type(screen) == "table" and (screen._h2tTalentSessionConsumed == true or screen.Closing == true) then
+  local _, isMain = coroutine.running()
+  if type(screen) == "table" and (screen._h2tTalentSessionConsumed == true or screen.Closing == true
+    or (screen._h2tTryCloseActive == true and (isMain == true or screen.AllInvested == true))) then
     closeConsumedTalentScreen(g, screen, true)
     self:CloseTalentOffer(nil, screen)
+    if screen.ReadOnly ~= true and type(g) == "table" and type(g.CurrentRun) == "table" then
+      unlockRoomExitsIfReady(g, g.CurrentRun, g.CurrentRun.CurrentRoom)
+    end
     return
   end
   if type(screen) == "table" and screen.ReadOnly ~= true and screen.AllInvested ~= true
     and screen.SelectedTalent ~= nil then
     markLocalTalentBaseSpent(self, g, screen)
   end
-  local r1, r2, r3 = nextFn(screen, button, ...)
+  if type(screen) == "table" then
+    screen._h2tTryCloseActive = true
+  end
+  local okCall, r1, r2, r3 = pcall(nextFn, screen, button, ...)
+  if type(screen) == "table" then
+    screen._h2tTryCloseActive = nil
+  end
+  if not okCall then
+    error(r1, 0)
+  end
   if type(screen) == "table" then
     local stillActive = type(g) == "table" and type(g.ActiveScreens) == "table"
       and g.ActiveScreens.TalentScreen == screen
@@ -1066,6 +1168,8 @@ function Game:OpenTalentOffer(seat, addTalentPoints, opts)
       roomInst = (type(opts) == "table" and opts.roomInst) or (load and load.id) or nil,
       room = (type(opts) == "table" and opts.room) or (load and load.room) or room,
       source = type(opts) == "table" and opts.source or nil,
+      spellItem = type(opts) == "table" and opts.spellItem or nil,
+      coroutine = type(opts) == "table" and opts.coroutine or nil,
       sourceIsScreen = type(opts) == "table" and opts.sourceIsScreen == true or false,
     }
     self.seatTalentSessions[seat] = session
@@ -1077,13 +1181,29 @@ end
 
 function Game:CloseTalentOffer(seat, sourceScreen)
   if type(self.seatTalentSessions) ~= "table" then return end
+  local curCo = coroutine.running()
+  local inFlightCount = 0
+  if sourceScreen ~= nil then
+    for _, sess in pairs(self.seatTalentSessions) do
+      if type(sess) == "table" and sess.openedInCall == true then
+        inFlightCount = inFlightCount + 1
+      end
+    end
+  end
   local function matchesSource(s, sess)
-    if sourceScreen == nil or sess.source == sourceScreen or sess.openedInCall == true then
+    if sourceScreen == nil or sess.source == sourceScreen then
       return true
     end
     if type(sourceScreen) == "table" then
-      if sourceScreen._h2tTalentSessionSeat == s then return true end
-      if sess.source ~= nil and (sourceScreen.Source == sess.source or sourceScreen.SpellItem == sess.source) then
+      local scrSeat = sourceScreen._h2tTalentSessionSeat or sourceScreen.seat or sourceScreen.Seat
+      if scrSeat ~= nil then
+        return scrSeat == s
+      end
+      local srcObj = sourceScreen.Source or sourceScreen.SpellItem
+      if srcObj ~= nil and (sess.source == srcObj or sess.spellItem == srcObj) then
+        return true
+      end
+      if sess.openedInCall == true and ((curCo ~= nil and sess.coroutine == curCo) or inFlightCount == 1) then
         return true
       end
     end
@@ -1113,11 +1233,23 @@ local function resolveTalentScreenOwner(self, activeScreen, seat, localScreenOwn
     return screenSeat
   end
   if type(self.seatTalentSessions) == "table" then
+    local srcObj = activeScreen.Source or activeScreen.SpellItem
     for otherSeat, otherSess in pairs(self.seatTalentSessions) do
       if type(otherSess) == "table" and otherSess.closed ~= true
-        and (otherSess.openedInCall == true or otherSess.source == activeScreen) then
+        and (otherSess.source == activeScreen
+          or (srcObj ~= nil and (otherSess.source == srcObj or otherSess.spellItem == srcObj))) then
         return otherSeat
       end
+    end
+    local onlySeat, count = nil, 0
+    for otherSeat, otherSess in pairs(self.seatTalentSessions) do
+      if type(otherSess) == "table" and otherSess.closed ~= true and otherSess.openedInCall == true then
+        count = count + 1
+        onlySeat = otherSeat
+      end
+    end
+    if count == 1 and onlySeat ~= nil then
+      return onlySeat
     end
   end
   return type(localScreenOwnerSeat) == "number" and localScreenOwnerSeat or nil
@@ -1153,10 +1285,14 @@ local function resolveTalentSession(self, g, room, seat, talents, localScreenOwn
     local screenSeat = resolveTalentScreenOwner(self, activeScreen, seat, localScreenOwnerSeat)
     if screenSeat ~= nil and screenSeat ~= seat then
       if type(session) == "table" and session.explicit == true and session.closed ~= true
-        and session.source ~= activeScreen
-        and (session.talents == nil or session.talents == talents) then
-        session.talents = talents
-        return session
+        and session.source ~= activeScreen then
+        if session.openedInCall == true and session.awaitingScreen == true then
+          return nil, "talent_screen_not_ready"
+        end
+        if session.talents == nil or session.talents == talents then
+          session.talents = talents
+          return session
+        end
       end
       return nil, "no_talent_points"
     end
@@ -1286,7 +1422,12 @@ function Game:HandleTalentInvest(seat, msg)
       and type(g.HeroHasTrait) == "function" and g.HeroHasTrait(node.Name)
       and type(g.GetHeroTrait) == "function" and type(g.IncreaseTraitLevel) == "function"
 
-    local goldCost, session, pts, useBaseChoice = nil, nil, 0, false
+    local session, sessionErr = resolveTalentSession(self, g, room, seat, talents, localScreenOwnerSeat)
+    if sessionErr then
+      return nil, sessionErr
+    end
+
+    local goldCost, pts, useBaseChoice = nil, 0, false
     if payGold then
       goldCost = tonumber(node.GoldCost) or tonumber(node.Cost)
         or (type(g.TalentScreenData) == "table" and tonumber(g.TalentScreenData.ExtraTalentPointCost))
@@ -1295,11 +1436,6 @@ function Game:HandleTalentInvest(seat, msg)
         return nil, "insufficient_Money"
       end
     else
-      local sessionErr
-      session, sessionErr = resolveTalentSession(self, g, room, seat, talents, localScreenOwnerSeat)
-      if sessionErr then
-        return nil, sessionErr
-      end
       pts = (run and tonumber(run.NumTalentPoints)) or tonumber(hero.NumTalentPoints) or 0
       if pts <= 0 then
         if session and session.baseAvailable == true then
@@ -1345,34 +1481,43 @@ function Game:HandleTalentInvest(seat, msg)
     if type(g.UpdateTalentPointInvestedCache) == "function" then
       g.UpdateTalentPointInvestedCache()
     end
-    if not payGold and type(session) == "table" then
-      local remainingPts = (run and tonumber(run.NumTalentPoints)) or tonumber(hero.NumTalentPoints) or 0
-      local treeComplete = isTalentTreeComplete(talents)
-      if treeComplete or (useBaseChoice and remainingPts <= 0) then
+
+    local targetScreen = nil
+    if type(session) == "table" then
+      targetScreen = (session.sourceIsScreen == true and type(session.source) == "table" and session.source)
+        or (activeScreen ~= nil and activeScreen == session.source and activeScreen)
+        or nil
+    end
+    local remainingPts = (run and tonumber(run.NumTalentPoints)) or tonumber(hero.NumTalentPoints) or 0
+    local treeComplete = isTalentTreeComplete(talents)
+    local shouldClose = treeComplete or (not payGold and type(session) == "table" and useBaseChoice and remainingPts <= 0)
+    if shouldClose then
+      if type(session) == "table" then
         session.baseAvailable = false
         session.consumed = true
-        local targetScreen = (session.sourceIsScreen == true and type(session.source) == "table" and session.source)
-          or (activeScreen ~= nil and activeScreen == session.source and activeScreen)
-          or nil
-        if type(targetScreen) == "table" and targetScreen.perSeat ~= true then
-          targetScreen.AllInvested = true
-          session.closed = true
-          session.openedInCall = false
-          if self.seatTalentSessions and self.seatTalentSessions[seat] == session then
-            self.seatTalentSessions[seat] = nil
-          end
-          closeConsumedTalentScreen(g, targetScreen, true)
-          if targetScreen.ReadOnly ~= true then
-            unlockRoomExitsIfReady(g, run, room)
-          end
-        elseif treeComplete then
+      end
+      if type(targetScreen) == "table" and targetScreen.perSeat ~= true then
+        targetScreen.AllInvested = true
+        if type(session) == "table" then
           session.closed = true
           session.openedInCall = false
           if self.seatTalentSessions and self.seatTalentSessions[seat] == session then
             self.seatTalentSessions[seat] = nil
           end
         end
+        closeConsumedTalentScreen(g, targetScreen, true)
+        if targetScreen.ReadOnly ~= true then
+          unlockRoomExitsIfReady(g, run, room)
+        end
+      elseif treeComplete and type(session) == "table" then
+        session.closed = true
+        session.openedInCall = false
+        if self.seatTalentSessions and self.seatTalentSessions[seat] == session then
+          self.seatTalentSessions[seat] = nil
+        end
       end
+    elseif type(targetScreen) == "table" and targetScreen.ReadOnly ~= true and targetScreen.Closing ~= true then
+      refreshOpenTalentScreen(g, targetScreen, talents, payGold)
     end
     return ("talent:%s@%d_%d"):format(tostring(node.Name or "node"), col, row)
   end
