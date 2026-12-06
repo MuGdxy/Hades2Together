@@ -47,9 +47,10 @@ function Game:ResolveRoomInstance(room)
   return roomInstance(self, load)
 end
 
--- D137 W7-A (Astra Blocker #1): True when a map load / room transition is in flight
--- and room identity has not yet resolved (e.g. DeferredObstacleInitializationFinished == false
--- or hub hero setup still pending), so the authority pauses side-effectful inputs.
+-- D137 W7-A / W8-A (Astra Blocker #1 & Note #6): True when a map load / room transition is in
+-- flight and room identity has not yet resolved (including the pre-OnMap window after retail
+-- RoomLogic.lua replaces CurrentRun.CurrentRoom before calling LoadMap, or while
+-- DeferredObstacleInitializationFinished == false), so the authority pauses side-effectful inputs.
 function Game:IsRoomTransitionPending(room)
   local game = type(rom) == "table" and rom.game or nil
   if type(game) ~= "table" then return false end
@@ -66,7 +67,26 @@ function Game:IsRoomTransitionPending(room)
     return true
   end
   if type(self.roomLoad) == "table" then
-    return self.roomLoad.id == nil
+    if self.roomLoad.id == nil then
+      return true
+    end
+    if type(room) == "table" then
+      if self.roomLoad.room ~= nil then
+        if self.roomLoad.room ~= room then
+          return true
+        end
+      elseif self.roomLoad.name ~= nil and self.roomLoad.name ~= room.Name then
+        return true
+      end
+    end
+    if type(game.CurrentRun) == "table" and self.roomLoad.run ~= nil and self.roomLoad.run ~= game.CurrentRun then
+      return true
+    end
+    if type(game.SessionState) == "table" and self.roomLoad.generation ~= nil
+      and game.SessionState.MapLoads ~= nil and self.roomLoad.generation ~= game.SessionState.MapLoads then
+      return true
+    end
+    return false
   end
   if self.map ~= nil then
     return true

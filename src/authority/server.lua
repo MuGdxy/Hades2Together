@@ -288,15 +288,19 @@ function Server:bindAdjudicateCallbacks(adj, force)
   return adj
 end
 
--- D137 §3.4: Lazily create/adopt the authority bilateral PvE adjudication engine (XH-05).
+-- D137 §3.4 / W8-A (Opus Q-1/Q-2): Lazily create/adopt the authority bilateral PvE
+-- adjudication engine (XH-05), passing live retail ContentRoot (via Game:ContentRoot())
+-- so SjsonLoader resolves authoritative PlayerWeapons.sjson / PlayerProjectiles.sjson.
 function Server:ensureAdjudicate()
   if not self.adjudicate then
     if self.game and self.game.adjudicate then
       self.adjudicate = self.game.adjudicate
     else
+      local contentRoot = (self.game and type(self.game.ContentRoot) == "function" and self.game:ContentRoot()) or nil
       self.adjudicate = Adjudicate.new({
         roomInst = self.lastRoomInst or 1,
         simTick = self.tick or 0,
+        contentRoot = contentRoot,
       })
     end
   end

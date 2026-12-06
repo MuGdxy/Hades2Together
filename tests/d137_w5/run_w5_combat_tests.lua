@@ -635,18 +635,18 @@ runTest("2. Opus Blocker N-2: remote seat enemy damage suppressed natively so E_
   now = now + NetBudget.SIM_DT
   server:step()
 
-  -- Native damage was suppressed; ONLY adjudicated E_HIT (15) applied -> 200 - 15 = 185 (NEVER 170!)
-  eq(enemy.Health, 185, "remote WeaponDagger deals strictly 1x damage (200 - 15 = 185, zero native double-count)")
+  -- Native damage was suppressed; ONLY adjudicated E_HIT (20) applied -> 200 - 20 = 180 (NEVER double-counted!)
+  eq(enemy.Health, 180, "remote WeaponDagger deals strictly 1x damage (200 - 20 = 180, zero native double-count)")
   eq(fx.callCounts.Damage or 0, 1, "underlying Damage executed strictly once")
 
   -- Also verify suppression works when only AttackerId is provided (AttackerTable == nil)
   fx.g.Damage(enemy, {
-    DamageAmount = 15,
+    DamageAmount = 20,
     AttackerId = guestHero.ObjectId,
     SourceWeapon = "WeaponDagger",
     SourceProjectile = "ProjectileDagger",
   })
-  eq(enemy.Health, 185, "native enemy damage with only AttackerId also suppressed")
+  eq(enemy.Health, 180, "native enemy damage with only AttackerId also suppressed")
 
   -- Authority-owned sustained weapon (`WeaponCastArm` / `ProjectileCast`):
   -- client E_HIT is rejected (`authority_owned_projectile`), native authority Damage MUST pass through 1x!
@@ -663,7 +663,7 @@ runTest("2. Opus Blocker N-2: remote seat enemy damage suppressed natively so E_
   now = now + NetBudget.SIM_DT
   server:step()
 
-  eq(enemy.Health, 170, "sustained authority WeaponCastArm applies strictly 1x native damage (185 - 15 = 170)")
+  eq(enemy.Health, 165, "sustained authority WeaponCastArm applies strictly 1x native damage (180 - 15 = 165)")
   eq(fx.callCounts.Damage or 0, 2, "underlying Damage executed once for sustained authority weapon")
 end)
 

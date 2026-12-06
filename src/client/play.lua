@@ -592,8 +592,9 @@ function Play:onLocalHit(spec, triggerArgs)
     hitSeq = spec.hitSeq,
     targetKey = targetKey,
     targetPos = targetPos,
-    weaponName = spec.weaponName or spec.SourceWeapon,
+    weaponName = spec.weaponName or spec.SourceWeapon or spec.WeaponName,
     sourceProjectile = spec.sourceProjectile or spec.SourceProjectile,
+    projectileId = spec.projectileId or spec.ProjectileId,
     projectileVolley = spec.projectileVolley or spec.ProjectileVolley or 0,
     distanceSquared = spec.distanceSquared or spec.DistanceSquared,
     chargeMul = spec.chargeMul,
@@ -605,6 +606,31 @@ function Play:onLocalHit(spec, triggerArgs)
 end
 
 Play.reportLocalHit = Play.onLocalHit
+
+-- D137 W8-A (Astra Major #2): Bind a locally spawned hero projectile ID (from
+-- OnProjectileCreation / fire callback) to its originating predicted fire actionId.
+function Play:onLocalProjectileCreate(spec, triggerArgs)
+  if type(spec) ~= "table" and type(triggerArgs) == "table" then
+    spec = triggerArgs
+  elseif type(spec) == "table" and type(triggerArgs) == "table" then
+    local merged = {}
+    for k, v in pairs(triggerArgs) do merged[k] = v end
+    for k, v in pairs(spec) do merged[k] = v end
+    spec = merged
+  end
+  if type(spec) ~= "table" then return nil end
+  local pid = spec.projectileId or spec.ProjectileId
+  if pid == nil then return nil end
+  local pred = self:ensurePredictor()
+  if not pred or type(pred.bindProjectileAction) ~= "function" then return nil end
+  return pred:bindProjectileAction(pid, {
+    attackId = spec.attackId or spec.actionId,
+    weaponName = spec.weaponName or spec.SourceWeapon or spec.WeaponName,
+    sourceProjectile = spec.sourceProjectile or spec.SourceProjectile or spec.Name,
+  })
+end
+
+Play.bindLocalProjectile = Play.onLocalProjectileCreate
 
 -- Client-side bilateral combat producer: enemy attack / projectile hit on local hero -> Lane 0 E_HURT.
 function Play:onLocalHurt(spec, triggerArgs)

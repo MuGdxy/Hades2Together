@@ -1337,6 +1337,16 @@ local function guardProjectileTrigger(state, kind, fn)
         if kind == "death" then vp[pid] = nil end
         return
       end
+      -- D137 W8-A (Astra Major #2): Bind local hero ProjectileId -> predicted fire actionId
+      -- when a non-view projectile is created so overlapping/delayed shots stay attributed 1:1.
+      if kind == "create" and type(pid) == "number" and pid > 0 then
+        if type(state.onLocalProjectileCreate) == "function" then
+          pcall(state.onLocalProjectileCreate, triggerArgs)
+        elseif type(state._combatBoundPlay) == "table"
+          and type(state._combatBoundPlay.onLocalProjectileCreate) == "function" then
+          pcall(state._combatBoundPlay.onLocalProjectileCreate, state._combatBoundPlay, triggerArgs)
+        end
+      end
     end
     return fn(triggerArgs, ...)
   end
@@ -1393,7 +1403,8 @@ function route.resume(state, g, co, threads, func, triggerArgs, ...)
       if vo[triggerArgs.triggeredById] or vo[triggerArgs.TriggeredById] or vo[triggerArgs.CollideeId] then
         if type(state.onLocalHit) == "function"
           and (triggerArgs.SourceProjectile ~= nil or triggerArgs.SourceWeapon ~= nil
-            or triggerArgs.AttackerId ~= nil or triggerArgs.ProjectileId ~= nil) then
+            or triggerArgs.WeaponName ~= nil or triggerArgs.AttackerId ~= nil
+            or triggerArgs.ProjectileId ~= nil) then
           pcall(state.onLocalHit, triggerArgs)
         end
         state.viewTriggersSkipped = (state.viewTriggersSkipped or 0) + 1
