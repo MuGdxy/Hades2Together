@@ -193,6 +193,19 @@ H2T_STEAM_API std::int32_t h2t_steam_send_reliable(std::uint32_t conn, const voi
     return h2t_steam::Bridge::global().send_reliable(conn, bytes, len);
 }
 
+H2T_STEAM_API std::int32_t h2t_steam_configure_lanes(std::uint32_t conn) {
+    return h2t_steam::Bridge::global().configure_default_lanes(conn);
+}
+
+H2T_STEAM_API std::int32_t h2t_steam_send_lane(std::uint32_t conn, const void* bytes, std::uint32_t len,
+                                               std::uint16_t lane_idx, int unreliable) {
+    return h2t_steam::Bridge::global().send_lane(conn, bytes, len, lane_idx, unreliable != 0);
+}
+
+H2T_STEAM_API std::int32_t h2t_steam_pending_reliable(std::uint32_t conn) {
+    return h2t_steam::Bridge::global().pending_reliable(conn);
+}
+
 H2T_STEAM_API int h2t_steam_recv_message(std::uint32_t conn, void* out_buf, std::uint32_t buf_cap, std::uint32_t* out_len) {
     if (out_len) *out_len = 0;
     const auto msgs = h2t_steam::Bridge::global().recv_messages(conn, 1);
