@@ -976,7 +976,18 @@ update = function(view, g, now, seat, heroId, localRoom)
       end
     end
     view.roomMismatch = newest.room.name .. "~=" .. tostring(localRoom) .. (stale and "(stale)" or "")
-    view.follow = { name = newest.room.name, inst = newest.room.inst, x = spawnX, y = spawnY, source = spawnSource }
+    local meta = (type(view.roomMeta) == "table" and view.roomMeta.inst == newest.room.inst and view.roomMeta.name == newest.room.name)
+      and view.roomMeta or newest.room
+    view.follow = {
+      name = newest.room.name,
+      inst = newest.room.inst,
+      x = spawnX,
+      y = spawnY,
+      source = spawnSource,
+      flipped = meta.flipped,
+      encounterName = meta.encounterName,
+      encounterSpawns = meta.encounterSpawns,
+    }
     if stale then view.staleFollows = (view.staleFollows or 0) + 1 end
     return newest.room.name
   end

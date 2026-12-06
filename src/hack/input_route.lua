@@ -239,6 +239,9 @@ function Game:RouteBoundary(seat, msg)
   if not slot or not Session.slotOnline(slot) then
     return false, "seat " .. tostring(seat) .. " is disconnected"
   end
+  if type(self.SeatIsDown) == "function" and self:SeatIsDown(seat) then
+    return false, "seat " .. tostring(seat) .. " is down"
+  end
   if not Messages.validateD137(msg) or msg.env.seat ~= seat then
     return false, "invalid D137 boundary"
   end

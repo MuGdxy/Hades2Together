@@ -102,12 +102,13 @@ local function killTarget(self, world, id, unit, stockBoss)
     local hero = self:SeatHero(seat)
     if hero and (hero == unit or hero.ObjectId == id) then return false end
   end
-  local states = self:GuestStates()
-  for _, seat in ipairs(self:GuestSeatIds()) do
+  local states = type(self.GuestStates) == "function" and self:GuestStates() or self.guestInputs or {}
+  local seatIds = type(self.GuestSeatIds) == "function" and self:GuestSeatIds() or {}
+  for _, seat in ipairs(seatIds) do
     local state = states[seat]
     if state and state.room == world.load.room and state.load == world.load.generation
       and (state.id == id or state.actor == unit) then return false end
-    local guest = self:GuestActor(seat)
+    local guest = type(self.GuestActor) == "function" and self:GuestActor(seat) or nil
     if guest and guest.load == world.load.generation and (guest.id == id or guest.actor == unit) then return false end
   end
   local args = { Id = id }

@@ -959,7 +959,7 @@ function Phi.fromCli(adapter, cmd, ctx)
         actions[#actions + 1] = { kind = "attack_fire", slot = "special", weaponName = ctx.specialWeapon }
       elseif tok == "dash" then
         dashHeld = true
-        actions[#actions + 1] = { kind = "dash" }
+        actions[#actions + 1] = { kind = "dash", aimAngle = aimAngle }
       elseif tok == "sprint" then
         holds.sprint = true
       elseif tok == "hex" then

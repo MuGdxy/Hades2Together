@@ -16,7 +16,6 @@ local TalkLocal = import("client/talk_local.lua")
 local CutscenePlay = import("client/cutscene_play.lua")
 local CutsceneView = import("client/cutscene_view.lua")
 local RoomIntro = import("client/room_intro.lua")
-local PresMirror = import("client/pres_mirror.lua")
 local BossBar = import("client/boss_bar.lua")
 local VoiceSubtitles = import("client/voice_subtitles.lua")
 local NetHud = import("client/net_hud.lua")
@@ -72,6 +71,9 @@ local function ensurePredictor(play, game)
       x = hx,
       y = hy,
     })
+  end
+  if play.seat and play.predictor.seat ~= play.seat then
+    play.predictor.seat = play.seat
   end
   if play.own then
     play.own.predictor = play.predictor
@@ -181,7 +183,6 @@ function Guest.frame(state, ctx)
     -- The authority room's events are not played while local.
     play.view.events = {}
     if play.view.roomIntro then RoomIntro.cancel(play.view.roomIntro, g, "hub_local") end
-    if play.view.presMirror then PresMirror.cleanup(play.view.presMirror, g, "hub_local") end
     if play.view.bossBar and (play.view.bossBar.shown or next(play.view.bossBar.bars or {}) ~= nil) then
       BossBar.clear(play.view.bossBar, g)
     end
@@ -232,6 +233,9 @@ function Guest.frame(state, ctx)
   local updated, reason = pcall(m.View.update, play.view, g, now, play.seat, game:HeroId(),
     not loading and room and room.Name or nil)
   if updated and reason and gateState and not loading then
+    if play.view.roomMeta and type(m.Gate.setRoomMeta) == "function" then
+      pcall(m.Gate.setRoomMeta, gateState, play.view.roomMeta)
+    end
     local followed, failure = pcall(m.Gate.follow, gateState, g, reason, now, play.view.follow)
     if not followed then ctx.log.warning("[Hades2Together] guest view follow: " .. tostring(failure)) end
   end
@@ -274,7 +278,8 @@ function Guest.frame(state, ctx)
     local aligned = newest and not loading and room and newest.room.name == room.Name
       and view.alignedInst == newest.room.inst and newest or nil
     local ownModalOpen = m.GuestUi and m.GuestUi.modalOpen(play.view) or false
-    local ownMenuOpen = ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or ownModalOpen or ownPauseOpen) == true
+    local aiLocked = type(play.isAiLocked) == "function" and play:isAiLocked() == true
+    local ownMenuOpen = (not aiLocked) and (((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or ownModalOpen or ownPauseOpen) == true) or false
     local ownOk, ownErr = pcall(m.Own.frame, own, g, now, aligned, play.seat, game:HeroId(),
       ownMenuOpen, view,
       function(values) return type(game.ApplyOwnHud) == "function" and game:ApplyOwnHud(values) or nil, 0 end, nil)
@@ -316,6 +321,9 @@ function Guest.publish(state, ctx)
   if state.viewError then
     extra[#extra + 1] = "viewError=" .. tostring(state.viewError):gsub("[%z\1-\31\127]", " "):sub(1, 200)
     if play.view.errorTrace then extra[#extra + 1] = "viewErrorTrace=" .. tostring(play.view.errorTrace):gsub("[%z\1-\31\127]+", " | "):sub(1, 600) end
+  end
+  if play.seat and play.predictor.seat ~= play.seat then
+    play.predictor.seat = play.seat
   end
   if play.own then
     pcall(m.Own.lines, play.own, ctx.now, extra)

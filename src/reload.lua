@@ -89,10 +89,19 @@ local function candidateRuntime()
 
   -- The runtime module graph, built without registering callbacks or polling.
   local candidate = { Session = env.import("protocol/session.lua"), Menu = env.import("hack/menu.lua"),
-    Game = env.import("hack/game.lua"), MpApi = env.import("gameplay/mp_api.lua") }
+    Game = env.import("hack/game.lua"), MpApi = env.import("gameplay/mp_api.lua"),
+    Phi = env.import("input/phi.lua"), Predictor = env.import("client/predictor.lua"),
+    Adjudicate = env.import("authority/adjudicate.lua"), D137Closure = env.import("gameplay/d137_closure.lua"),
+    PresExtract = env.import("core/pres_extract.lua"), AudioDecouple = env.import("core/audio_decouple.lua") }
   candidate.Nameplates = env.import("hack/nameplates.lua")
   local required = {
     ["gameplay/mp_api.lua"] = { "isAllowedOperation", "listOperations", "dispatch", "newClientGateway", "newAuthorityGateway" },
+    ["input/phi.lua"] = { "newAdapter", "empty", "validateIntent", "fromKeyboardMouse", "fromGamepad", "fromAi", "fromCli" },
+    ["client/predictor.lua"] = { "new" },
+    ["authority/adjudicate.lua"] = { "new" },
+    ["gameplay/d137_closure.lua"] = { "deepCopy" },
+    ["core/pres_extract.lua"] = { "execute", "isPureVisual" },
+    ["core/audio_decouple.lua"] = { "isLineEligible", "commitSpeechRecord", "playVoiceLines" },
     ["hack/menu.lua"] = { "new", "pump", "publish" },
     ["hack/nameplates.lua"] = { "update", "write" },
     ["hack/game.lua"] = { "new", "Install", "OnMap", "Step", "BodyReport", "RoomRewards", "ReadHeroes",
@@ -421,7 +430,12 @@ local function rebind(previous, candidate)
       rebound[#rebound + 1] = name
     end
   end
-  if playerServer then swap(playerServer, previous and previous.Server, candidate.Server, "server") end
+  if playerServer then
+    swap(playerServer, previous and previous.Server, candidate.Server, "server")
+    if playerServer.adjudicate and candidate.Adjudicate then
+      swap(playerServer.adjudicate, previous and previous.Adjudicate, candidate.Adjudicate, "adjudicate")
+    end
+  end
   if webServer and candidate.AuthWeb then
     swap(webServer, previous and previous.AuthWeb, candidate.AuthWeb, "authWeb")
     candidate.AuthWeb.adopt(webServer, {
@@ -443,6 +457,9 @@ local function rebind(previous, candidate)
   if playerClient then
     swap(playerClient, previous and previous.Play, candidate.Play, "play")
     swap(playerClient.client, previous and previous.Client, candidate.Client, "client")
+    if playerClient.predictor and candidate.Predictor then
+      swap(playerClient.predictor, previous and previous.Predictor, candidate.Predictor, "predictor")
+    end
   end
   return rebound
 end

@@ -49,7 +49,8 @@ function Game:BodyReport()
     if hero and hero.ObjectId then field = field .. " id=" .. hero.ObjectId .. positionText(self, hero.ObjectId) end
     local applied = type(self.InputApplied) == "function" and self:InputApplied(seat) or nil
     if hero and applied then field = field .. " appliedSeq=" .. applied end
-    local seatMeta = type(self.seatDiag) == "table" and self.seatDiag[seat] or nil
+    local seatMeta = (type(self.guestInputs) == "table" and self.guestInputs[seat])
+      or (type(self.seatDiag) == "table" and self.seatDiag[seat]) or nil
     if seatMeta and hero and seatMeta.load and seatMeta.publication then
       field = field .. " load=" .. seatMeta.load .. " publication=" .. seatMeta.publication
     end

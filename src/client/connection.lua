@@ -259,6 +259,14 @@ function Client:accept(msg)
     if not View.validEv2(msg, self.maxPlayers) then return false end
     return View.events(self.view, msg)
   end
+  if msg.t == "E_POSE" then
+    if not Messages.validEPose(msg) then return false end
+    if self.view then self.view.lastRebound = msg end
+    if self.predictor and type(self.predictor.reconcileTeleport) == "function" then
+      self.predictor:reconcileTeleport(msg, msg.env and msg.env.tpEpoch)
+    end
+    return true
+  end
   if msg.t == "E_HERO_FORCE" then
     if not Messages.validEHeroForce(msg) then return false end
     self.view.pendingForces = self.view.pendingForces or {}

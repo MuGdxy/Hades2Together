@@ -411,6 +411,32 @@ function Stream:hasQueuedLatest(kind)
   return false
 end
 
+function Stream:dropQueuedLatest(kind, maxTick)
+  local l1 = self.lane1
+  if not l1 or l1.head > l1.tail then return 0 end
+  local kept, keptCount, removed = {}, 0, 0
+  for index = l1.head, l1.tail do
+    local frame = l1.items[index]
+    local drop = frame.kind == kind and (
+      maxTick == nil or frame.tick == nil or frame.tick <= maxTick
+    )
+    if drop then
+      l1.queued = l1.queued - #frame.bytes
+      removed = removed + 1
+    else
+      keptCount = keptCount + 1
+      kept[keptCount] = frame
+    end
+  end
+  if removed > 0 then
+    l1.items = kept
+    l1.head = 1
+    l1.tail = keptCount
+    self.replaced = self.replaced + removed
+  end
+  return removed
+end
+
 local function normalizeLane(opts)
   if type(opts) ~= "table" or opts.lane == nil then
     return nil

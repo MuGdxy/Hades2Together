@@ -34,7 +34,7 @@ local function guestSupports(native)
 end
 
 local function guestActor(native, seat)
-  if type(native) == "table" and type(native.h2t_guest_actor) == "function" and type(native.h2t_guest_capacity) == "function" then
+  if type(native) == "table" and type(native.h2t_guest_actor) == "function" then
     return native.h2t_guest_actor(seat)
   end
 end

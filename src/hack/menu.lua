@@ -8,6 +8,8 @@ local Bridge = import("dev/bridge.lua")
 local Console = import("dev/console.lua")
 
 local Session = import("protocol/session.lua")
+local Messages = import("protocol/messages.lua")
+local Phi = import("input/phi.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local Fallback = MpApi.Fallback
 local Camera = import("gameplay/camera.lua")
@@ -149,7 +151,31 @@ end
 function Menu.handlers(game, tick, cfg)
   local mpApi = type(game.MpApi) == "function" and game:MpApi() or nil
   return {
-    input = function(playerId, state) return game:SubmitInput(tick or 0, playerId, state) end,
+    input = function(playerId, state)
+      if type(game.RouteBoundary) == "function" then
+        local adapter = game._consolePhiAdapter or Phi.newAdapter()
+        game._consolePhiAdapter = adapter
+        local intent = Phi.fromCli(adapter, {
+          moveX = type(state) == "table" and state.moveX or 0,
+          moveY = type(state) == "table" and state.moveY or 0,
+          tokens = type(state) == "table" and state.channels or {},
+        })
+        local env = Messages.env(playerId, 1, 1, 0, tick or 0, os.clock())
+        local pose = Messages.ePose(env, {
+          x = intent.move.x,
+          y = intent.move.y,
+          z = 0,
+          vx = intent.move.x,
+          vy = intent.move.y,
+          vz = 0,
+          aimAngle = intent.aimAngle or 0,
+          mode = (intent.move.x ~= 0 or intent.move.y ~= 0) and "walk" or "idle",
+          ackSnapTick = 0,
+        })
+        return game:RouteBoundary(playerId, pose)
+      end
+      return nil, "input routing unavailable"
+    end,
     boon = function(seat, room, reward, round, choice)
       return MpApi.authorityCall(game, "boonChoice", "claim", seat, room, reward, round, choice)
     end,

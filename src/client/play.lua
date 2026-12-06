@@ -1,6 +1,8 @@
 local Connection = import("client/connection.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local NetBudget = import("protocol/net_budget.lua")
+local Phi = import("input/phi.lua")
+local Predictor = import("client/predictor.lua")
 local View = import("client/view.lua")
 local Own = import("client/own_seat.lua")
 local ClosureFile = import("client/closure_file.lua")
@@ -243,15 +245,45 @@ function Play:step(game, menuOpen)
       end
       self.connection, self.seat = "joined", self.client.playerId
       self:syncLivePause(true)
-      -- A missing local hero/control reader releases the last held sample.
-      local state, unavailable
+      -- D137 v0.2.0: Unified source-symmetric Layer-1 Phi -> Layer-2a Predictor pipeline.
+      self.phiAdapter = self.phiAdapter or Phi.newAdapter()
+      if not self.predictor then
+        self.predictor = Predictor.new({ seat = self.seat })
+      else
+        self.predictor.seat = self.seat
+      end
+      self.client.predictor = self.predictor
+      if self.own then self.own.predictor = self.predictor end
+      local newestSnap = self.view and self.view.snaps and self.view.snaps[#self.view.snaps] or nil
+      if newestSnap then
+        if newestSnap.room and type(newestSnap.room.inst) == "number" then
+          self.predictor:setRoomContext(newestSnap.room.inst)
+        end
+        if type(newestSnap.tick) == "number" then
+          self.predictor:setAckSnapTick(newestSnap.tick)
+        end
+      end
+      if self.view and type(self.view.pendingForces) == "table" and #self.view.pendingForces > 0 then
+        local forces = self.view.pendingForces
+        self.view.pendingForces = {}
+        for _, forceMsg in ipairs(forces) do
+          self.predictor:applyHeroForce(forceMsg)
+        end
+      end
+      local dt = NetBudget.SIM_DT
+      if type(self._lastStepAt) == "number" and now > self._lastStepAt then
+        dt = math.min(0.1, math.max(1 / 120, now - self._lastStepAt))
+      end
+      self._lastStepAt = now
+      local intent, unavailable
       local own = self.own
       local aiLocked = self:isAiLocked()
       local effectiveMenuOpen = (not aiLocked) and (menuOpen == true or isPauseMenuOpen()) or false
       if aiLocked then self:ensureAgentBridge() end
-      -- A test package's CLI script sample (D029, Play.scriptSample), else external
-      -- agy dual-brain driver (AgentBridge, D135) with seamless fallback to built-in
-      -- pure-player AI companion (D134) when config.aiCompanion == true, else local controls.
+      -- Priority 1: test package CLI script sample (D029, Play.scriptSample), else
+      -- external agy dual-brain driver (AgentBridge, D135) with seamless fallback to
+      -- built-in pure-player AI companion (D134) when config.aiCompanion == true,
+      -- else local controls strictly via Layer-1 Phi (Game:SampleIntent).
       local scripted = own and self.scriptSample and self:scriptSample(now, effectiveMenuOpen)
       if aiLocked and not scripted then
         local bridge = self.agentBridge
@@ -268,13 +300,12 @@ function Play:step(game, menuOpen)
           if aiOk and type(aiSample) == "table" then
             scripted = aiSample
           else
-            scripted = { moveX = 0, moveY = 0, buttons = 0 }
+            scripted = Phi.empty()
             if not aiOk and self.report then
               self.report("ai_step_error=" .. tostring(aiSample))
             end
           end
         end
-        if game and game.localControls then game.localControls.taps = nil end
       elseif not scripted and self.aiCompanion then
         local aiOk, aiSample = pcall(self.aiCompanion.step, self.aiCompanion, self, now)
         if aiOk and type(aiSample) == "table" then
@@ -283,38 +314,39 @@ function Play:step(game, menuOpen)
       end
       local pausePadSilenced = own and (own.pausePadDriving == true or (own.pauseNeutralUntil ~= nil and now < own.pauseNeutralUntil))
       if scripted then
-        state = scripted
-      elseif pausePadSilenced then
-        -- D125: never read back our own localPad pause-tracking stick from
-        -- IsControlDown and echo it upstream to the authority!
-        state = { moveX = 0, moveY = 0, buttons = 0 }
-        if game.localControls then game.localControls.taps = nil end
-      elseif aiLocked then
-        state = { moveX = 0, moveY = 0, buttons = 0 }
-        if game and game.localControls then game.localControls.taps = nil end
-      elseif not effectiveMenuOpen then
-        -- A failing control read sends the released sample and is raised
-        -- after the step's frame went out (the stream never stops on it).
-        local readOk, read, why = pcall(game.ReadLocalInput, game)
-        if readOk then state, unavailable = read, why else inputError = read end
-      elseif game.localControls then
-        -- Presses made in the local overlay menu are not gameplay input.
-        game.localControls.taps = nil
+        intent = Phi.validateIntent(scripted) and scripted or Phi.empty()
+      elseif pausePadSilenced or aiLocked or effectiveMenuOpen then
+        intent = Phi.empty()
+      elseif type(game) == "table" and type(game.SampleIntent) == "function" then
+        local readOk, read, why = pcall(game.SampleIntent, game, self.phiAdapter)
+        if readOk then
+          intent = (type(read) == "table" and Phi.validateIntent(read)) and read or Phi.empty()
+          unavailable = why
+        else
+          inputError = read
+          intent = Phi.empty()
+        end
+      else
+        intent = Phi.empty()
       end
       if unavailable then self.reason = unavailable end
+      local stepRes = self.predictor:step(intent, dt)
+      local boundaryEvents = stepRes and stepRes.events or {}
       -- The Crossroads local mode (D068): the local stock game takes this
       -- seat's input; nothing is sent (the authority simulates no seat there).
       local hub = self.view and self.view.hub
       local ok, err = true, nil
-      if not (hub and hub.mode == "local") then ok, err = self.client:sendInput(state or {}) end
+      if not (hub and hub.mode == "local") then
+        ok, err = self.client:sendBoundaries(boundaryEvents)
+      end
       if not ok then failure = err end
       self.sentSeq = self.client.seq
-      if ok and own then self:ownSent(game, now, state, scripted) end
-      local buttons = state and state.buttons or 0
-      if ok and self.report and buttons ~= (self.sentButtons or 0) then
-        self.report(("sent_input seat=%d seq=%d buttons=%d"):format(self.seat, self.sentSeq, buttons))
+      if ok and own then self:ownSent(game, now, intent, scripted) end
+      local actionCount = type(intent.actions) == "table" and #intent.actions or 0
+      if ok and self.report and actionCount ~= (self.sentActionCount or 0) then
+        self.report(("sent_boundary seat=%d seq=%d events=%d actions=%d"):format(self.seat, self.sentSeq, #boundaryEvents, actionCount))
       end
-      if ok then self.sentButtons = buttons end
+      if ok then self.sentActionCount = actionCount end
       if not failure and self.partyVoice then
         self.partyVoice:pollTx(now, function(frame)
           return self.client:sendPartyVoice(frame)
@@ -414,35 +446,23 @@ function Play:rejoin()
   return true
 end
 
-function Play:ownSent(game, now, state, scripted)
+function Play:ownSent(game, now, intent, scripted)
   local own, seq = self.own, self.client.seq
   own.sentSeq = seq
-  local moving = state and ((state.moveX or 0) ~= 0 or (state.moveY or 0) ~= 0 or (state.buttons or 0) ~= 0)
+  local mx = (type(intent) == "table" and type(intent.move) == "table" and intent.move.x) or 0
+  local my = (type(intent) == "table" and type(intent.move) == "table" and intent.move.y) or 0
+  local hasAction = type(intent) == "table" and type(intent.actions) == "table" and #intent.actions > 0
+  local move = mx ~= 0 or my ~= 0
+  local moving = move or hasAction
   local x, y
-  if game.LocalHeroLocation then x, y = game:LocalHeroLocation() end
-  if own.blocked then
-    if own.padActive and not own.pausePadDriving and game.SubmitLocalPad then
-      own.padSeq = (own.padSeq or 0) + 1
-      local accepted = game:SubmitLocalPad({ moveX = 0, moveY = 0, aimX = 0, aimY = 0, buttons = 0 }, own.padSeq)
-      if accepted then own.padActive = nil end
-    end
-  elseif scripted and game.SubmitLocalPad then
-    own.padSeq = (own.padSeq or 0) + 1
-    local accepted, reason = game:SubmitLocalPad(scripted, own.padSeq)
-    own.padRefused = not accepted and reason or nil
-    if accepted then
-      local active = (scripted.moveX or 0) ~= 0 or (scripted.moveY or 0) ~= 0 or (scripted.buttons or 0) ~= 0
-      own.padActive = active or nil
-    end
-  end
+  if game and game.LocalHeroLocation then x, y = game:LocalHeroLocation() end
   if moving then own.lastInputAt = now end
-  local move = state and ((state.moveX or 0) ~= 0 or (state.moveY or 0) ~= 0)
   if move and not own.wasMoving and x then
     own.segmentStarted = { at = now, seq = seq, x = x, y = y }
     own.starts[#own.starts + 1] = own.segmentStarted
   end
   own.wasMoving = move
-  local angle = game.LocalHeroFacing and game:LocalHeroFacing()
+  local angle = game and game.LocalHeroFacing and game:LocalHeroFacing()
   if x then
     if own.pendingRecordSeq and own.pendingRecordSeq < seq then
       Own.seal(own, own.pendingRecordSeq, x, y, now, angle)

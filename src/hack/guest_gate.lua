@@ -541,6 +541,9 @@ function Gate.startRoom(state, g, run, room, hub)
         clearTraitUiAnchors(state.followTraits)
         preHero.Traits = state.followTraits
         state.followTraits = nil
+        if type(g.UpdateHeroTraitDictionary) == "function" then
+          pcall(g.UpdateHeroTraitDictionary)
+        end
       end
     end
   end

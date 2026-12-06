@@ -189,6 +189,9 @@ local function sendEncodedMsg(server, peer, kind, bytes, tick, now, trafficKind,
   local ok, nbytesOrErr
   local lane = (type(opts) == "table" and opts.lane ~= nil) and opts.lane or defaultLaneFor(kind)
   local sendOpts = { lane = lane }
+  if type(opts) == "table" and opts.allowOversize ~= nil then
+    sendOpts.allowOversize = opts.allowOversize
+  end
   if type(peer.stream.sendEncoded) == "function" then
     ok, nbytesOrErr = peer.stream:sendEncoded(kind, bytes, tick, sendOpts)
   else
@@ -526,6 +529,11 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
       if type(msg.ackSnapTick) == "number" and msg.ackSnapTick > (peer.ackedSnapTick or 0) then
         peer.ackedSnapTick = msg.ackSnapTick
       end
+      local seq = msg.env and msg.env.viewTick
+      if type(seq) == "number" and seq > 0 then
+        peer.firstSeq = peer.firstSeq or seq
+        if seq > (peer.seq or 0) then peer.seq = seq end
+      end
       local maxRequests = resolveParam(activeCfg(server), "serverMaxRequestsPerPoll", Server.MAX_REQUESTS)
       if #peer.pending >= maxRequests then
         for idx, req in ipairs(peer.pending) do
@@ -548,12 +556,12 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
   end
   local maxRequests = resolveParam(activeCfg(server), "serverMaxRequestsPerPoll", Server.MAX_REQUESTS)
   if #peer.pending >= maxRequests then
-    -- After a stall the newest samples replace the oldest unapplied one.
+    -- After a stall the newest pose replaces the oldest unapplied one.
     local oldest
     for index, request in ipairs(peer.pending) do
-      if request.t == "in" or request.t == "E_POSE" then oldest = index; break end
+      if request.t == "E_POSE" then oldest = index; break end
     end
-    if msg.t ~= "in" or not oldest then return reject(peer, "input queue full") end
+    if msg.t ~= "E_POSE" or not oldest then return reject(peer, "input queue full") end
     table.remove(peer.pending, oldest)
     peer.inputsDropped = (peer.inputsDropped or 0) + 1
   end
@@ -607,21 +615,7 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
     peer.pending[#peer.pending + 1] = msg
     return
   end
-  if msg.t ~= "in" or not Messages.validInput(msg, maxPlayers) then
-    return reject(peer, "invalid input")
-  end
-  if msg.playerId ~= peer.playerId then
-    return reject(peer, "wrong seat")
-  end
-  if msg.seq <= peer.seq then
-    return reject(peer, "stale sequence")
-  end
-  peer.seq = msg.seq
-  peer.firstSeq = peer.firstSeq or msg.seq
-  -- Copy only the input fields. The authority assigns the tick in step().
-  peer.pending[#peer.pending + 1] = Messages.input(
-    nil, peer.playerId, msg.moveX, msg.moveY, msg.buttons, msg.aimX, msg.aimY, msg.seq, msg.taps
-  )
+  return reject(peer, "invalid input", server, now)
 end
 
 -- The last closed connections, for the net status lines.
@@ -830,7 +824,10 @@ function Server:step(inputTick)
         sendMsg(self, peer, Messages.closureAck(request.id, result and "adopted" or "refused",
           result and result.applied or 0, result and result.refused or 0, result and result.dropped or 0), now)
       elseif request.t == "leave" or request.t == "E_LEAVE" then
-        local id, parts = self.game and type(self.game.ClosureParts) == "function" and self.game:ClosureParts(peer.playerId)
+        local id, parts
+        if self.game and type(self.game.ClosureParts) == "function" then
+          id, parts = self.game:ClosureParts(peer.playerId)
+        end
         if id then
           for i, s in ipairs(parts) do sendMsg(self, peer, Messages.closurePart(id, i, #parts, s), now) end
         elseif request.t == "leave" then
@@ -844,29 +841,33 @@ function Server:step(inputTick)
         if status == nil then reject(peer, request.t .. ": " .. tostring(why), self, now) end
       elseif Messages.D137 and Messages.D137[request.t] ~= nil then
         -- D137 Layer-2 Authority Adjudication (E_POSE, E_ATK_*, E_HOLD, E_AIM_TARGET, E_HIT, E_HURT, E_INTERACT*, E_HUB_CLAIM)
-        local adjRes = adj:dispatch(request, self.tick + 1)
-        if adjRes and adjRes.rebound then
-          self:sendLane0Event(peer, Messages.ePose(
-            Messages.env(peer.playerId, peer.generation or 1, adj.roomInst, adjRes.rebound.tpEpoch, self.tick + 1, now),
-            {
-              x = adjRes.rebound.targetPose.x,
-              y = adjRes.rebound.targetPose.y,
-              z = adjRes.rebound.targetPose.z,
-              vx = adjRes.rebound.targetPose.vx,
-              vy = adjRes.rebound.targetPose.vy,
-              vz = adjRes.rebound.targetPose.vz,
-              aimAngle = adjRes.rebound.targetPose.angle,
-              mode = adjRes.rebound.targetPose.mode or "idle",
-              ackSnapTick = peer.ackedSnapTick or 0,
-            }
-          ), now)
+        local routed = true
+        if self.game and type(self.game.RouteBoundary) == "function" then
+          routed = self.game:RouteBoundary(peer.playerId, request) ~= false
         end
-      elseif request.t == "in" and self.game and type(self.game.SubmitInput) == "function" then
-        local accepted, reason = self.game:SubmitInput(inputTick or self.tick + 1, peer.playerId, request)
-        if accepted then
-          self:mapInput(peer.playerId, request.seq, peer.conn)
-        else
-          reject(peer, reason, self, now)
+        if routed then
+          local adjRes = adj:dispatch(request, self.tick + 1)
+          if request.t == "E_POSE" and self.game and request.env and type(request.env.viewTick) == "number" and request.env.viewTick > 0 then
+            self.game.inputSequences = self.game.inputSequences or {}
+            self.game.inputSequences[peer.playerId] = (self.game.inputSequences[peer.playerId] or 0) + 1
+            self:mapInput(peer.playerId, request.env.viewTick, peer.conn)
+          end
+          if adjRes and adjRes.rebound then
+            self:sendLane0Event(peer, Messages.ePose(
+              Messages.env(peer.playerId, peer.generation or 1, adj.roomInst, adjRes.rebound.tpEpoch, self.tick + 1, now),
+              {
+                x = adjRes.rebound.targetPose.x,
+                y = adjRes.rebound.targetPose.y,
+                z = adjRes.rebound.targetPose.z,
+                vx = adjRes.rebound.targetPose.vx,
+                vy = adjRes.rebound.targetPose.vy,
+                vz = adjRes.rebound.targetPose.vz,
+                aimAngle = adjRes.rebound.targetPose.angle,
+                mode = adjRes.rebound.targetPose.mode or "idle",
+                ackSnapTick = peer.ackedSnapTick or 0,
+              }
+            ), now)
+          end
         end
       end
     end
@@ -889,9 +890,10 @@ function Server:step(inputTick)
   local roomMeta = self:extractRoomMeta(actors, result.view and result.view.roomMeta)
   for _, peer in ipairs(self.peers) do
     -- D075: the messages the game has for this seat's guest (talkLocal, seatAck).
-    local out = ownsSeat(self, peer) and type(self.game.TakeSeatMessages) == "function" and self.game:TakeSeatMessages(peer.playerId)
+    local out = ownsSeat(self, peer) and not peer.stream.closing
+      and type(self.game.TakeSeatMessages) == "function" and self.game:TakeSeatMessages(peer.playerId)
     for _, msg in ipairs(out or {}) do sendMsg(self, peer, msg, now) end
-    if (peer.watch and not peer.stream.closing) or ownsSeat(self, peer) then
+    if not peer.stream.closing and (peer.watch or ownsSeat(self, peer)) then
       -- D137 Bug 2 root-cause fix: snap2.room always carries M-02/M-03 metadata, and
       -- D137 peers/servers opting into standalone Lane 0 `room` frames receive it before LoadMap.
       if (self.emitStandaloneRoom or peer.d137Room) and roomMeta and peer.lastSentRoomInst ~= roomMeta.inst then
@@ -899,6 +901,8 @@ function Server:step(inputTick)
       end
       self:sendHubStream(peer, now)
       self:sendView(peer, result.view, now)
+      peer.stream:flush()
+    elseif peer.stream.closing and not peer.stream.closed then
       peer.stream:flush()
     end
   end
@@ -1333,9 +1337,13 @@ function Server:sendView(peer, view, now)
     -- D137 Bug 1B fix: never downgrade a keyframe or frame introducing new strings
     -- to a droppable snap2; reliable sync/ev2 ride Lane 0, regular deltas ride Lane 1.
     local isSyncFrame = isKeyframeSend or view.binHasNewStr
+    if isSyncFrame and type(peer.stream.dropQueuedLatest) == "function" then
+      -- Evict stale Lane 1 deltas so they can never flush after this newer Lane 0 keyframe.
+      peer.stream:dropQueuedLatest("snap2", view.tick)
+    end
     local wireKind = isSyncFrame and "snap2_sync" or "snap2"
     local snapLane = isSyncFrame and NetBudget.LANE_EVENT or NetBudget.LANE_SNAPSHOT
-    if sendEncodedMsg(self, peer, wireKind, wireBytes, view.tick, now, "snap2", { lane = snapLane }) then
+    if sendEncodedMsg(self, peer, wireKind, wireBytes, view.tick, now, "snap2", { lane = snapLane, allowOversize = true }) then
       peer.binSyncedTick = view.tick
       peer.binLastReplaced = peer.stream.replaced or 0
     end
@@ -1348,9 +1356,9 @@ function Server:sendView(peer, view, now)
     local baseEnc = view.snapEncoded and view.snapEncoded[index]
     local enc = canEncoded and baseEnc and (index == 1 and ownPartEncoded(self, peer, part, baseEnc) or baseEnc) or nil
     if enc then
-      sendEncodedMsg(self, peer, part.t, enc, part.tick, now, nil, { lane = NetBudget.LANE_SNAPSHOT })
+      sendEncodedMsg(self, peer, part.t, enc, part.tick, now, nil, { lane = NetBudget.LANE_SNAPSHOT, allowOversize = true })
     else
-      sendMsg(self, peer, index == 1 and ownPart(self, peer, part) or part, now, { lane = NetBudget.LANE_SNAPSHOT })
+      sendMsg(self, peer, index == 1 and ownPart(self, peer, part) or part, now, { lane = NetBudget.LANE_SNAPSHOT, allowOversize = true })
     end
   end
   for index, part in ipairs(view.events or {}) do
