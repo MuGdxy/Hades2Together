@@ -49,6 +49,13 @@ local Server = {
   STEP_DT_MAX = schemaDefault("serverStepDtMaxSec", 0.25),
   STEP_DT_DEFAULT = schemaDefault("serverStepDtDefaultSec", 0.05),
 }
+-- Strict Lane 1 payload ceiling: 1146 B payload + 4 B wire length header = 1150 B MTU red line.
+local LANE1_PAYLOAD_MAX_BYTES = NetBudget.LANE1_MAX_PACKET_BYTES - 4
+local SUPPORTS_CHALLENGE_ENC = (type(Messages.room) == "function")
+  and (Messages.room({
+    name = "A", inst = 1, flipped = false, encounterName = "A",
+    encounterSpawns = {}, challengeEncounterName = "B",
+  }).challengeEncounterName == "B")
 Server.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live server: peers, seats, edge queues
 Server.__index = Server
 
@@ -87,6 +94,7 @@ function Server.live(socket, port, game, address, steamOpts)
     game.roomSyncClock = server.clock
     server.readActors = function() return game:ReadActors() end
     server.tick = 0
+    server:ensureAdjudicate()
     if type(steamOpts) == "table" and steamOpts.enabled ~= false then
       server:attachSteam(steamOpts.api, steamOpts.virtualPort)
     end
@@ -131,6 +139,7 @@ function Server.liveSteam(steamApi, virtualPort, game, clock)
     tick = 0,
   }, Server)
   game.roomSyncClock = server.clock
+  server:ensureAdjudicate()
   return server
 end
 
@@ -159,10 +168,10 @@ local function defaultLaneFor(kind)
 end
 
 local function sendMsg(server, peer, message, now, opts)
-  local lane = (type(opts) == "table" and opts.lane ~= nil) and opts.lane or defaultLaneFor(message.t)
-  local sendOpts = { lane = lane }
-  if type(opts) == "table" and opts.allowOversize ~= nil then
-    sendOpts.allowOversize = opts.allowOversize
+  local sendOpts
+  if not (type(opts) == "table" and opts.legacyLatest == true) then
+    local lane = (type(opts) == "table" and opts.lane ~= nil) and opts.lane or defaultLaneFor(message.t)
+    sendOpts = { lane = lane }
   end
   local ok, nbytesOrErr = peer.stream:send(message.t, message, sendOpts)
   if not ok then
@@ -187,10 +196,10 @@ end
 
 local function sendEncodedMsg(server, peer, kind, bytes, tick, now, trafficKind, opts)
   local ok, nbytesOrErr
-  local lane = (type(opts) == "table" and opts.lane ~= nil) and opts.lane or defaultLaneFor(kind)
-  local sendOpts = { lane = lane }
-  if type(opts) == "table" and opts.allowOversize ~= nil then
-    sendOpts.allowOversize = opts.allowOversize
+  local sendOpts
+  if not (type(opts) == "table" and opts.legacyLatest == true) then
+    local lane = (type(opts) == "table" and opts.lane ~= nil) and opts.lane or defaultLaneFor(kind)
+    sendOpts = { lane = lane }
   end
   if type(peer.stream.sendEncoded) == "function" then
     ok, nbytesOrErr = peer.stream:sendEncoded(kind, bytes, tick, sendOpts)
@@ -209,15 +218,160 @@ local function sendEncodedMsg(server, peer, kind, bytes, tick, now, trafficKind,
   return true
 end
 
+-- D137 §3.4: Bind production authority callbacks on Adjudicate and share the
+-- single adjudicate instance with `game.adjudicate` (so hack/down.lua remote
+-- DamageHero suppression and bilateral E_HIT/E_HURT share one source of truth).
+function Server:bindAdjudicateCallbacks(adj, force)
+  if not adj or not self.game then return adj end
+  local game = self.game
+  game.adjudicate = adj
+  if not force and adj._callbacksBoundGame == game then
+    return adj
+  end
+  adj._callbacksBoundGame = game
+  if type(game.GetEffectiveBaseDamage) == "function" then
+    adj.getEffectiveBaseDamage = function(seat, weaponName, projName, staticBase)
+      return game:GetEffectiveBaseDamage(seat, weaponName, projName, adj.sjson, staticBase)
+    end
+  end
+  if type(game.ApplyAdjudicatedEnemyDamage) == "function" then
+    adj.onApplyEnemyDamage = function(targetKey, finalDamage, triggerArgs, st, nowTick)
+      return game:ApplyAdjudicatedEnemyDamage({
+        seat = st and st.seat or nil,
+        targetKey = targetKey,
+        damage = finalDamage,
+        triggerArgs = triggerArgs,
+        tick = nowTick,
+      })
+    end
+  end
+  if type(game.ApplyAdjudicatedHeroDamage) == "function" then
+    adj.onApplyHeroDamage = function(seat, finalDmg, msg, st, nowTick)
+      return game:ApplyAdjudicatedHeroDamage({
+        seat = seat,
+        damage = finalDmg,
+        msg = msg,
+        seatState = st,
+        tick = nowTick,
+      })
+    end
+  end
+  if type(game.DestroyAdjudicatedProjectile) == "function" then
+    adj.onDestroyProjectile = function(projKey, seat, nowTick)
+      return game:DestroyAdjudicatedProjectile(projKey, seat, nowTick)
+    end
+  end
+  return adj
+end
+
 -- D137 §3.4: Lazily create/adopt the authority bilateral PvE adjudication engine (XH-05).
 function Server:ensureAdjudicate()
   if not self.adjudicate then
-    self.adjudicate = Adjudicate.new({
-      roomInst = self.lastRoomInst or 1,
-      simTick = self.tick or 0,
-    })
+    if self.game and self.game.adjudicate then
+      self.adjudicate = self.game.adjudicate
+    else
+      self.adjudicate = Adjudicate.new({
+        roomInst = self.lastRoomInst or 1,
+        simTick = self.tick or 0,
+      })
+    end
+  end
+  if self.game then
+    self:bindAdjudicateCallbacks(self.adjudicate)
   end
   return self.adjudicate
+end
+
+local function extractHeroTraits(hero)
+  if type(hero) ~= "table" then return nil end
+  local out = {}
+  local seen = {}
+  local hasAny = false
+  if type(hero.Traits) == "table" then
+    for i = 1, #hero.Traits do
+      local tr = hero.Traits[i]
+      if type(tr) == "string" and not seen[tr] then
+        seen[tr] = true
+        out[#out + 1] = tr
+        hasAny = true
+      elseif type(tr) == "table" then
+        local name = tr.Name or tr.name
+        if not name or not seen[name] then
+          if name then seen[name] = true end
+          out[#out + 1] = tr
+          hasAny = true
+        end
+      end
+    end
+  end
+  if type(hero.TraitDictionary) == "table" then
+    for k, v in pairs(hero.TraitDictionary) do
+      if type(k) == "string" and v and not seen[k] then
+        seen[k] = true
+        out[#out + 1] = k
+        hasAny = true
+      end
+    end
+  end
+  if hasAny then return out end
+  return nil
+end
+
+local function syncSeatToAdjudicate(server, adj, seat)
+  if not adj or type(seat) ~= "number" then return nil end
+  local slot = server.session and server.session.slots and server.session.slots[seat] or nil
+  local game = server.game
+  local hero = game and type(game.SeatHero) == "function" and game:SeatHero(seat) or nil
+  local st = adj:getSeat(seat)
+  if not st then
+    local pose = nil
+    if hero and hero.ObjectId and type(game.location) == "function" then
+      local hx, hy = game:location(hero.ObjectId)
+      if type(hx) == "number" and type(hy) == "number" then
+        pose = { x = hx, y = hy, z = 0, angle = 0 }
+      end
+    end
+    st = adj:registerSeat(seat, {
+      seatGen = (slot and slot.connectionGeneration) or 1,
+      isRemote = true,
+      online = slot == nil or Session.slotOnline(slot),
+      pose = pose,
+      health = (hero and type(hero.Health) == "number") and hero.Health or 100,
+      maxHealth = (hero and type(hero.MaxHealth) == "number") and hero.MaxHealth or 100,
+      traits = extractHeroTraits(hero) or {},
+    })
+    if pose then st._poseSeeded = true end
+  end
+  if slot then
+    st.online = Session.slotOnline(slot)
+    if type(slot.connectionGeneration) == "number" and slot.connectionGeneration > (st.seatGen or 1) then
+      st.seatGen = slot.connectionGeneration
+    end
+  end
+  if hero then
+    if type(hero.Health) == "number" then st.health = hero.Health end
+    if type(hero.MaxHealth) == "number" then st.maxHealth = hero.MaxHealth end
+    if type(game.SeatIsDown) == "function" then
+      st.downed = game:SeatIsDown(seat) == true
+    end
+    st.alive = (hero.IsDead ~= true) and (not st.downed)
+    if type(game.SeatInputBlock) == "function" then
+      local blk = game:SeatInputBlock(seat)
+      st.moveBlocked = blk ~= nil and (blk.stop == true or blk.move == true)
+    end
+    local liveTraits = extractHeroTraits(hero)
+    if liveTraits then
+      st.traits = liveTraits
+    end
+    if not st._poseSeeded and hero.ObjectId and type(game.location) == "function" then
+      local hx, hy = game:location(hero.ObjectId)
+      if type(hx) == "number" and type(hy) == "number" then
+        st.pose.x, st.pose.y = hx, hy
+        st._poseSeeded = true
+      end
+    end
+  end
+  return st
 end
 
 -- D137 §3.4: Send a self-describing Lane 0 boundary event (TAG_LANE0 = 0x04 when binary).
@@ -233,10 +387,40 @@ function Server:sendLane0Event(peer, message, now)
   return sendMsg(self, peer, message, now, { lane = NetBudget.LANE_EVENT })
 end
 
--- D137 §3.4: Send Per-Peer ACKed-Baseline (K=32) Lane 1 delta snapshot (<= 1150 B MTU).
-function Server:sendLane1Snapshot(peer, tick, state, now)
+-- D137 §3.4: Send Per-Peer ACKed-Baseline (K=32) Lane 1 delta snapshot (<= 1146 B payload / <= 1150 B wire MTU).
+-- Supports both production `sendLane1Snapshot(peer, view, now)` and legacy `sendLane1Snapshot(peer, tick, state, now)`.
+function Server:sendLane1Snapshot(peer, viewOrTick, stateOrNow, maybeNow)
   if type(peer.stream.sendEncoded) ~= "function" then return false end
-  peer.lane1Codec = peer.lane1Codec or BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K)
+  local tick, state, now
+  if type(viewOrTick) == "table" then
+    local view = viewOrTick
+    now = stateOrNow or (self.clock and self.clock())
+    tick = view.tick or self.tick or 0
+    local snap = view.rawSnap or view
+    local ents = snap.ents or snap.entities or {}
+    local focusX, focusY
+    if peer.playerId then
+      for i = 1, #ents do
+        local e = ents[i]
+        if e and e.c == "hero" and e.s == peer.playerId and type(e.x) == "number" and type(e.y) == "number" then
+          focusX, focusY = e.x, e.y
+          break
+        end
+      end
+    end
+    state = {
+      entities = ents,
+      time = snap.time or (tick * NetBudget.SNAP_DT),
+      roomInst = (snap.room and snap.room.inst) or (view.roomMeta and view.roomMeta.inst) or self.lastRoomInst,
+      focusX = focusX,
+      focusY = focusY,
+    }
+  else
+    tick, state, now = viewOrTick, stateOrNow, maybeNow
+  end
+  peer.lane1Codec = peer.lane1Codec or BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K, {
+    maxPacketBytes = LANE1_PAYLOAD_MAX_BYTES,
+  })
   local packet, meta = BinWire.encodeDelta(peer.lane1Codec, tick, state, peer.ackedSnapTick or 0)
   if not packet then return false end
   local ok = sendEncodedMsg(self, peer, "lane1_snap", packet, tick, now, "lane1_snap", {
@@ -360,13 +544,46 @@ function Server:join(peer, message, now)
   peer.view = Messages.VIEW
   local binVer = message.bin == BinWire.VERSION and BinWire.VERSION or nil
   peer.bin = binVer
-  peer.lane1Codec = BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K)
+  peer.lane1Codec = BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K, {
+    maxPacketBytes = LANE1_PAYLOAD_MAX_BYTES,
+  })
   peer.ackedSnapTick = 0
+  peer.needsKeyframe = true
+  peer.binSyncedTick = nil
+  peer.binSyncedRoomInst = nil
   peer.lastSentRoomInst = nil
   local adj = self:ensureAdjudicate()
-  adj:registerSeat(playerId, { seatGen = peer.generation, isRemote = true })
+  local joinPose, joinHealth, joinMaxHealth, joinTraits = nil, 100, 100, {}
+  if self.game and type(self.game.SeatHero) == "function" then
+    local hero = self.game:SeatHero(playerId)
+    if type(hero) == "table" then
+      if hero.ObjectId and type(self.game.location) == "function" then
+        local hx, hy = self.game:location(hero.ObjectId)
+        if type(hx) == "number" and type(hy) == "number" then
+          joinPose = { x = hx, y = hy, z = 0, angle = 0 }
+        end
+      end
+      if type(hero.Health) == "number" then joinHealth = hero.Health end
+      if type(hero.MaxHealth) == "number" then joinMaxHealth = hero.MaxHealth end
+      joinTraits = extractHeroTraits(hero) or {}
+    end
+  end
+  local seatRec = adj:registerSeat(playerId, {
+    seatGen = peer.generation,
+    isRemote = true,
+    pose = joinPose,
+    health = joinHealth,
+    maxHealth = joinMaxHealth,
+    traits = joinTraits,
+  })
+  if joinPose and seatRec then seatRec._poseSeeded = true end
+  if self.game and type(self.game.RestoreSeatStoredGameState) == "function" then
+    pcall(self.game.RestoreSeatStoredGameState, self.game, message.name, { applyGlobal = (playerId == 1) })
+  end
   local maxPlayers = Session.capacity(self.session)
-  reply(peer, Messages.welcome(playerId, maxPlayers ~= Session.MAX_PLAYERS and maxPlayers or nil, binVer), self, now)
+  local welcomeMsg = Messages.welcome(playerId, maxPlayers ~= Session.MAX_PLAYERS and maxPlayers or nil, binVer)
+  welcomeMsg.generation = peer.generation
+  reply(peer, welcomeMsg, self, now)
   sendPartyVoiceDescriptors(self, peer, now)
   recordLog(self, "info", "server", ("seat=%d joined name=%s how=%s conn=%d"):format(
     playerId, tostring(message.name), tostring(how), peer.conn or 0), now)
@@ -494,6 +711,13 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
   -- D080: the minimal stream frame only counts as arrival (heard in poll).
   if msg.t == "up" then
     if not Messages.validUp(msg) then return reject(peer, "invalid up") end
+    return
+  end
+  -- D137 W4-A/B1: client requests full Lane 0 snap2_sync keyframe on missing Lane 1 baseline.
+  if msg.t == "snap_resync_req" then
+    peer.needsKeyframe = true
+    peer.binSyncedTick = nil
+    peer.ackedSnapTick = 0
     return
   end
   -- Lightweight RTT probe echoed immediately during Server:poll (60 Hz) so
@@ -836,37 +1060,61 @@ function Server:step(inputTick)
         local handshakeSec = resolveParam(cfg, "serverHandshakeTimeoutSec", Server.HANDSHAKE_SECONDS)
         peer.stream:finish("left", now + handshakeSec)
         break
+      elseif request.t == "snap_resync_req" then
+        peer.needsKeyframe = true
+        peer.binSyncedTick = nil
+        peer.ackedSnapTick = 0
       elseif SEAT_UPLINK[request.t] or request.t == "E_SEAT_UPLINK" then
         local status, why = MpApi.authorityCall(self.game, "seatUplink", "message", peer.playerId, request)
         if status == nil then reject(peer, request.t .. ": " .. tostring(why), self, now) end
       elseif Messages.D137 and Messages.D137[request.t] ~= nil then
-        -- D137 Layer-2 Authority Adjudication (E_POSE, E_ATK_*, E_HOLD, E_AIM_TARGET, E_HIT, E_HURT, E_INTERACT*, E_HUB_CLAIM)
-        local routed = true
-        if self.game and type(self.game.RouteBoundary) == "function" then
-          routed = self.game:RouteBoundary(peer.playerId, request) ~= false
-        end
-        if routed then
-          local adjRes = adj:dispatch(request, self.tick + 1)
+        -- D137 W4-B1 (Astra #5): ALWAYS validate seatGen, roomInst, tpEpoch & opId dedup
+        -- in Adjudicate FIRST; invoke Game:RouteBoundary side-effects ONLY IF accepted!
+        syncSeatToAdjudicate(self, adj, peer.playerId)
+        local adjRes = adj:dispatch(peer.playerId, request, self.tick + 1)
+        if adjRes and adjRes.accepted then
+          if self.game and type(self.game.RouteBoundary) == "function" then
+            self.game:RouteBoundary(peer.playerId, request, adjRes)
+          end
           if request.t == "E_POSE" and self.game and request.env and type(request.env.viewTick) == "number" and request.env.viewTick > 0 then
             self.game.inputSequences = self.game.inputSequences or {}
             self.game.inputSequences[peer.playerId] = (self.game.inputSequences[peer.playerId] or 0) + 1
             self:mapInput(peer.playerId, request.env.viewTick, peer.conn)
           end
-          if adjRes and adjRes.rebound then
+        else
+          local reason = adjRes and adjRes.reason or nil
+          local isStale = (reason == "stale_room_inst" or reason == "stale_seat_gen" or reason == "stale_tp_epoch")
+          local st = adj:getSeat(peer.playerId)
+          local rebound = (adjRes and adjRes.rebound) or (isStale and st and {
+            roomInst = adj.roomInst,
+            seatGen = st.seatGen,
+            tpEpoch = st.tpEpoch,
+            targetPose = st.pose,
+            reason = reason,
+          }) or nil
+          if rebound and rebound.targetPose then
             self:sendLane0Event(peer, Messages.ePose(
-              Messages.env(peer.playerId, peer.generation or 1, adj.roomInst, adjRes.rebound.tpEpoch, self.tick + 1, now),
+              Messages.env(peer.playerId, (st and st.seatGen) or peer.generation or 1, adj.roomInst, rebound.tpEpoch or 0, self.tick + 1, now),
               {
-                x = adjRes.rebound.targetPose.x,
-                y = adjRes.rebound.targetPose.y,
-                z = adjRes.rebound.targetPose.z,
-                vx = adjRes.rebound.targetPose.vx,
-                vy = adjRes.rebound.targetPose.vy,
-                vz = adjRes.rebound.targetPose.vz,
-                aimAngle = adjRes.rebound.targetPose.angle,
-                mode = adjRes.rebound.targetPose.mode or "idle",
+                x = rebound.targetPose.x or 0,
+                y = rebound.targetPose.y or 0,
+                z = rebound.targetPose.z or 0,
+                vx = rebound.targetPose.vx or 0,
+                vy = rebound.targetPose.vy or 0,
+                vz = rebound.targetPose.vz or 0,
+                aimAngle = rebound.targetPose.angle or 0,
+                mode = rebound.targetPose.mode or "idle",
                 ackSnapTick = peer.ackedSnapTick or 0,
               }
             ), now)
+          end
+          if reason == "stale_room_inst" or reason == "stale_seat_gen" then
+            peer.lastSentRoomInst = nil
+            peer.needsKeyframe = true
+            local staleMeta = self.lastRoomMeta or self:extractRoomMeta()
+            if staleMeta then
+              self:sendRoomMeta(peer, staleMeta, now)
+            end
           end
         end
       end
@@ -880,25 +1128,39 @@ function Server:step(inputTick)
   actors.tick = self.tick
   if actors.room and actors.room.id and actors.room.id ~= adj.roomInst then
     adj.roomInst = actors.room.id
+    self._activeProjKeys = {}
+  end
+  for seat in pairs(self.session.slots or {}) do
+    syncSeatToAdjudicate(self, adj, seat)
+  end
+  for _, peer in ipairs(self.peers) do
+    if peer.playerId and type(peer.rttP99Ms) == "number" then
+      adj:setSeatLatency(peer.playerId, peer.rttP99Ms, peer.jitterSigmaMs or 0)
+    end
   end
   adj:recordEnemySnapshot(self.tick, actors.enemies)
-  adj:gcExpired(self.tick)
   updateRoomSync(self, actors.room and actors.room.id, actors.heroes)
   -- actors: this step's authority projection (heroes, enemies, room) for the
   -- authority window and test probes; only snap2/ev2/room/lane1 go on the wire.
   local result = { actors = actors, commands = {}, view = self:viewFrames(actors) }
+  -- D137 W4-B1 (Astra #2 / Opus F-3): register live hostile projectiles/traps from
+  -- the world snapshot, evaluate silence/latency handovers, and step P_p^auth.
+  self:stepAdjudicateThreats(adj, actors, result.view)
+  adj:gcExpired(self.tick)
   local roomMeta = self:extractRoomMeta(actors, result.view and result.view.roomMeta)
+  if roomMeta then
+    self.lastRoomMeta = roomMeta
+    -- D137 Bug 2 root-cause fix: unconditionally broadcast standalone Lane 0 `room`
+    -- metadata (with flipped, encounterName, encounterSpawns, challengeEncounterName)
+    -- whenever a peer has not yet received this room instance (no dead opt-in gate!).
+    self:broadcastRoomMeta(roomMeta, now)
+  end
   for _, peer in ipairs(self.peers) do
     -- D075: the messages the game has for this seat's guest (talkLocal, seatAck).
     local out = ownsSeat(self, peer) and not peer.stream.closing
       and type(self.game.TakeSeatMessages) == "function" and self.game:TakeSeatMessages(peer.playerId)
     for _, msg in ipairs(out or {}) do sendMsg(self, peer, msg, now) end
     if not peer.stream.closing and (peer.watch or ownsSeat(self, peer)) then
-      -- D137 Bug 2 root-cause fix: snap2.room always carries M-02/M-03 metadata, and
-      -- D137 peers/servers opting into standalone Lane 0 `room` frames receive it before LoadMap.
-      if (self.emitStandaloneRoom or peer.d137Room) and roomMeta and peer.lastSentRoomInst ~= roomMeta.inst then
-        self:sendRoomMeta(peer, roomMeta, now)
-      end
       self:sendHubStream(peer, now)
       self:sendView(peer, result.view, now)
       peer.stream:flush()
@@ -908,6 +1170,109 @@ function Server:step(inputTick)
   end
   if self.game then self.game.netLines = self:netLines(self.clock()) end
   return result
+end
+
+function Server:stepAdjudicateThreats(adj, actors, view)
+  if not adj then return {} end
+  local heroKeys = {}
+  local rawSnap = type(view) == "table" and view.rawSnap or nil
+  for _, e in ipairs(rawSnap and rawSnap.ents or {}) do
+    if e and e.c == "hero" and e.k ~= nil then
+      heroKeys[e.k] = true
+    end
+  end
+  for _, h in ipairs(type(actors) == "table" and actors.heroes or {}) do
+    if h and h.id ~= nil then heroKeys[h.id] = true end
+  end
+
+  local activeProjs = {}
+  local threats = {}
+  local function registerHostile(spec, isTrap)
+    if type(spec) ~= "table" then return end
+    local projKey = spec.projKey or spec.key or spec.k or spec.id
+    if projKey == nil then return end
+    local owner = spec.sourceKey or spec.ownerKey or spec.o or 0
+    if heroKeys[owner] then return end
+    local numericOwner = owner
+    if type(owner) == "string" then
+      numericOwner = tonumber(owner:match(":(%d+)$")) or owner
+    end
+    activeProjs[projKey] = true
+    local tomb = adj.projTrapTombstones[projKey]
+    if not tomb then
+      local weaponName = spec.weaponName or spec.name or spec.n or (isTrap and "RoomTrap" or "EnemyProjectile")
+      local dmg = tonumber(spec.damage)
+      if not dmg and adj.sjson and type(adj.sjson.getProjectile) == "function" then
+        local pdef = adj.sjson:getProjectile(weaponName)
+        if type(pdef) == "table" and type(pdef.Damage) == "number" and pdef.Damage > 0 then
+          dmg = pdef.Damage
+        end
+      end
+      tomb = adj:registerProjectileOrTrap({
+        projKey = projKey,
+        sourceKey = numericOwner,
+        sourceActionSeq = spec.sourceActionSeq,
+        kind = isTrap and "trap" or (spec.kind == "trap" and "trap" or "proj"),
+        weaponName = weaponName,
+        damage = dmg or 10,
+        spawnTick = spec.spawnTick or spec.t0 or self.tick,
+        expireTick = spec.expireTick,
+        nonPiercing = spec.nonPiercing ~= false,
+      })
+    end
+    if not tomb.destroyed then
+      threats[#threats + 1] = {
+        sourceKey = tomb.sourceKey,
+        sourceActionSeq = tomb.sourceActionSeq,
+        projKey = projKey,
+        weaponName = tomb.weaponName,
+        damage = tomb.damage,
+        x = spec.x,
+        y = spec.y,
+        radius = spec.radius or 48.0,
+        reachable = spec.reachable ~= false,
+      }
+    end
+  end
+
+  if type(actors) == "table" then
+    for _, proj in ipairs(actors.projectiles or {}) do
+      registerHostile(proj, false)
+    end
+    for _, trap in ipairs(actors.traps or {}) do
+      registerHostile(trap, true)
+    end
+    for _, th in ipairs(actors.threats or {}) do
+      if type(th) == "table" then
+        if th.projKey ~= nil then
+          registerHostile(th, th.kind == "trap")
+        else
+          threats[#threats + 1] = th
+        end
+      end
+    end
+  end
+  for _, e in ipairs(rawSnap and rawSnap.ents or {}) do
+    if e and e.c == "proj" and not activeProjs[e.k] then
+      registerHostile(e, false)
+    end
+  end
+
+  -- Expire projectiles/traps that disappeared this tick (starts W_exist = 500ms tombstone grace).
+  for prevKey in pairs(self._activeProjKeys or {}) do
+    if not activeProjs[prevKey] then
+      adj:expireProjectileOrTrap(prevKey, self.tick)
+    end
+  end
+  self._activeProjKeys = activeProjs
+
+  local seatIds = {}
+  for seat in pairs(adj.seats or {}) do seatIds[#seatIds + 1] = seat end
+  table.sort(seatIds)
+  for i = 1, #seatIds do
+    adj:evaluateHandover(seatIds[i], self.tick)
+  end
+  return adj:stepAuthPredictor(self.tick, threats)
 end
 
 function Server:sendRoomMeta(peer, roomMeta, now)
@@ -938,8 +1303,9 @@ function Server:broadcastRoomMeta(roomMeta, now)
   return sent
 end
 
--- D137 M-02/M-03: Extract real room Flipped, Encounter.Name, and Encounter.Spawns list
--- from authority room state (pure rules module: never accesses game globals directly).
+-- D137 M-02/M-03: Extract real room Flipped, Encounter.Name, Encounter.Spawns, and
+-- ChallengeEncounter.Name from a single consistent room snapshot (never mixing
+-- name/inst from room A with flipped/encounter* from room B during transitions!).
 function Server:extractRoomMeta(actors, fallbackMeta)
   if type(fallbackMeta) == "table" and fallbackMeta.name and fallbackMeta.inst then
     return fallbackMeta
@@ -950,23 +1316,42 @@ function Server:extractRoomMeta(actors, fallbackMeta)
     local ok, meta = pcall(self.game.RoomMeta, self.game)
     if ok and type(meta) == "table" then gameMeta = meta end
   end
-  local name = (aRoom and aRoom.name) or (gameMeta and gameMeta.name)
-  local inst = (aRoom and aRoom.id) or self.lastRoomInst
+  local name, inst
+  local matchedGameMeta = nil
+  if type(aRoom) == "table" and type(aRoom.name) == "string" and aRoom.name ~= "" then
+    name = aRoom.name
+    inst = aRoom.id or self.lastRoomInst
+    -- Only supplement from gameMeta when it describes the exact same room snapshot.
+    if gameMeta and gameMeta.name == name and (gameMeta.inst == nil or inst == nil or gameMeta.inst == inst) then
+      matchedGameMeta = gameMeta
+      if inst == nil and type(gameMeta.inst) == "number" then inst = gameMeta.inst end
+    end
+  elseif gameMeta and type(gameMeta.name) == "string" and gameMeta.name ~= "" then
+    name = gameMeta.name
+    inst = gameMeta.inst or self.lastRoomInst
+    matchedGameMeta = gameMeta
+  end
   if type(name) ~= "string" or name == "" or type(inst) ~= "number" or inst < 1 then
     return nil
   end
   local flipped = false
   if aRoom and type(aRoom.flipped) == "boolean" then
     flipped = aRoom.flipped
-  elseif gameMeta and type(gameMeta.flipped) == "boolean" then
-    flipped = gameMeta.flipped
+  elseif matchedGameMeta and type(matchedGameMeta.flipped) == "boolean" then
+    flipped = matchedGameMeta.flipped
   end
   local encName = (aRoom and aRoom.encounterName)
     or (aRoom and type(aRoom.encounter) == "table" and aRoom.encounter.name)
-    or (gameMeta and gameMeta.encounterName)
+    or (matchedGameMeta and matchedGameMeta.encounterName)
     or name
+  local challengeEncName = (aRoom and aRoom.challengeEncounterName)
+    or (matchedGameMeta and matchedGameMeta.challengeEncounterName)
+    or nil
+  if not Messages.validResourceName(challengeEncName) then
+    challengeEncName = nil
+  end
   local spawns = {}
-  local rawSpawns = (aRoom and aRoom.encounterSpawns) or (gameMeta and gameMeta.encounterSpawns)
+  local rawSpawns = (aRoom and aRoom.encounterSpawns) or (matchedGameMeta and matchedGameMeta.encounterSpawns)
   if type(rawSpawns) == "table" then
     local seen = {}
     for _, entry in ipairs(rawSpawns) do
@@ -984,6 +1369,7 @@ function Server:extractRoomMeta(actors, fallbackMeta)
     flipped = flipped,
     encounterName = encName,
     encounterSpawns = spawns,
+    challengeEncounterName = challengeEncName,
     exits = aRoom and aRoom.exitsUnlocked == true or nil,
     combat = aRoom and aRoom.combat == true or nil,
   }
@@ -1110,6 +1496,9 @@ function Server:viewFrames(actors)
     if snap.room.encounterSpawns == nil and type(roomMeta.encounterSpawns) == "table" then
       snap.room.encounterSpawns = roomMeta.encounterSpawns
     end
+    if SUPPORTS_CHALLENGE_ENC and snap.room.challengeEncounterName == nil and Messages.validResourceName(roomMeta.challengeEncounterName) then
+      snap.room.challengeEncounterName = roomMeta.challengeEncounterName
+    end
   end
   local rawEvents = self.game:ViewEvents()
   -- Each seat's prediction configuration (gameplay/seat_config.lua), versioned.
@@ -1171,6 +1560,7 @@ function Server:viewFrames(actors)
   return {
     tick = snap.tick,
     roomMeta = roomMeta,
+    rawSnap = snap,
     snap = snapParts, snapEncoded = snapEncoded,
     events = events, eventEncoded = eventEncoded,
     binSnap = binSnap, binIsKf = binIsKf, binBaseTick = binBaseTick,
@@ -1304,61 +1694,84 @@ local function ownPartBin(server, peer, baseBytes)
   return out
 end
 
+local function hasPendingOwnUpdate(server, peer)
+  if peer.watch or not peer.playerId then return false end
+  local seat = peer.playerId
+  local record = server.ownConfigs and server.ownConfigs[seat]
+  if record and (not peer.cfgSent or peer.cfgSent.v ~= record.v) then return true end
+  local walRecord = server.ownWallets and server.ownWallets[seat]
+  if walRecord and (not peer.walSent or peer.walSent.v ~= walRecord.v) then return true end
+  local boonRecord = server.ownBoons and server.ownBoons[seat]
+  if boonRecord and peer._lastOwnBoonOp ~= boonRecord.op then return true end
+  local grantRecord = server.ownGrants and server.ownGrants[seat]
+  if grantRecord and peer._lastOwnGrantSeq ~= grantRecord.seq then return true end
+  return false
+end
+
 function Server:sendView(peer, view, now)
   if not view or peer.view ~= Messages.VIEW then return end
   now = now or (self.clock and self.clock())
   local canEncoded = type(peer.stream.sendEncoded) == "function"
   if peer.bin == BinWire.VERSION and view.binSnap and canEncoded then
-    -- Check if peer is cleanly aligned with the shared canonical delta stream:
-    --   1. Last tick sent to peer matches delta's baseTick
-    --   2. No previous LATEST eviction broke continuity
-    --   3. No unsent LATEST snap2 sits in peer's queue about to be evicted now
-    local replaced = peer.stream.replaced or 0
-    local hasQueued = type(peer.stream.hasQueuedLatest) == "function" and peer.stream:hasQueuedLatest("snap2")
-    local useDelta = (not view.binIsKf)
-      and (peer.binSyncedTick == view.binBaseTick)
-      and ((peer.binLastReplaced or 0) == replaced)
-      and (not hasQueued)
-    local baseBytes
-    local isKeyframeSend = false
-    if useDelta then
-      baseBytes = view.binSnap
-    elseif view.binIsKf then
-      baseBytes = view.binSnap
-      isKeyframeSend = true
-    else
-      if not view.binKeyframe then
-        view.binKeyframe = BinWire.encodeCurrentKeyframe(self.binEnc, view.binSnapStrCount)
+    local curRoomInst = (view.roomMeta and view.roomMeta.inst)
+      or (view.rawSnap and view.rawSnap.room and view.rawSnap.room.inst)
+      or nil
+    local isRoomChange = curRoomInst ~= nil and peer.binSyncedRoomInst ~= curRoomInst
+    -- Reliable Lane 0 `snap2_sync` keyframe for first join, reconnect, room change,
+    -- explicit `snap_resync_req`, new string dictionary entries, or per-seat `own` updates.
+    -- Regular steady-state ticks ALWAYS use Per-Peer ACKed-Baseline Lane 1 (`TAG_LANE1`, <= 1150 B)!
+    local isSyncFrame = (peer.binSyncedTick == nil)
+      or (peer.needsKeyframe == true)
+      or isRoomChange
+      or (view.binIsKf == true)
+      or (view.binHasNewStr == true)
+      or hasPendingOwnUpdate(self, peer)
+
+    if isSyncFrame then
+      local baseBytes
+      if view.binIsKf then
+        baseBytes = view.binSnap
+      else
+        if not view.binKeyframe then
+          view.binKeyframe = BinWire.encodeCurrentKeyframe(self.binEnc, view.binSnapStrCount)
+        end
+        baseBytes = view.binKeyframe
       end
-      baseBytes = view.binKeyframe
-      isKeyframeSend = true
-    end
-    local wireBytes = ownPartBin(self, peer, baseBytes)
-    -- D137 Bug 1B fix: never downgrade a keyframe or frame introducing new strings
-    -- to a droppable snap2; reliable sync/ev2 ride Lane 0, regular deltas ride Lane 1.
-    local isSyncFrame = isKeyframeSend or view.binHasNewStr
-    if isSyncFrame and type(peer.stream.dropQueuedLatest) == "function" then
-      -- Evict stale Lane 1 deltas so they can never flush after this newer Lane 0 keyframe.
-      peer.stream:dropQueuedLatest("snap2", view.tick)
-    end
-    local wireKind = isSyncFrame and "snap2_sync" or "snap2"
-    local snapLane = isSyncFrame and NetBudget.LANE_EVENT or NetBudget.LANE_SNAPSHOT
-    if sendEncodedMsg(self, peer, wireKind, wireBytes, view.tick, now, "snap2", { lane = snapLane, allowOversize = true }) then
-      peer.binSyncedTick = view.tick
-      peer.binLastReplaced = peer.stream.replaced or 0
+      local wireBytes = ownPartBin(self, peer, baseBytes)
+      if type(peer.stream.dropQueuedLatest) == "function" then
+        -- Evict stale Lane 1 deltas so they can never flush after this newer Lane 0 keyframe.
+        peer.stream:dropQueuedLatest("lane1_snap", view.tick)
+        peer.stream:dropQueuedLatest("snap2", view.tick)
+      end
+      if sendEncodedMsg(self, peer, "snap2_sync", wireBytes, view.tick, now, "snap2", { lane = NetBudget.LANE_EVENT }) then
+        peer.binSyncedTick = view.tick
+        peer.binSyncedRoomInst = curRoomInst
+        peer.needsKeyframe = false
+        peer.binLastReplaced = peer.stream.replaced or 0
+        local boonRecord = peer.playerId and self.ownBoons and self.ownBoons[peer.playerId]
+        peer._lastOwnBoonOp = boonRecord and boonRecord.op or nil
+        local grantRecord = peer.playerId and self.ownGrants and self.ownGrants[peer.playerId]
+        peer._lastOwnGrantSeq = grantRecord and grantRecord.seq or nil
+      end
+    else
+      -- D137 W4-B1 (Astra #1/#6 & Opus F-1): real Per-Peer ACKed-Baseline Lane 1
+      -- delta snapshot (<= 1146 B payload / <= 1150 B wire MTU, ZERO allowOversize!).
+      self:sendLane1Snapshot(peer, view, now)
     end
     for _, item in ipairs(view.binEvents or {}) do
       sendEncodedMsg(self, peer, "ev2", item.bytes, item.tick, now, "ev2", { lane = NetBudget.LANE_EVENT })
     end
     return
   end
+  -- Legacy non-binary multi-part Codec snapshots ride reliable Lane 0 with latest-wins
+  -- coalescing (legacyLatest omits explicitLane -> Lane 0 + supersedePrimary, ZERO allowOversize!).
   for index, part in ipairs(view.snap or {}) do
     local baseEnc = view.snapEncoded and view.snapEncoded[index]
     local enc = canEncoded and baseEnc and (index == 1 and ownPartEncoded(self, peer, part, baseEnc) or baseEnc) or nil
     if enc then
-      sendEncodedMsg(self, peer, part.t, enc, part.tick, now, nil, { lane = NetBudget.LANE_SNAPSHOT, allowOversize = true })
+      sendEncodedMsg(self, peer, part.t, enc, part.tick, now, nil, { legacyLatest = true })
     else
-      sendMsg(self, peer, index == 1 and ownPart(self, peer, part) or part, now, { lane = NetBudget.LANE_SNAPSHOT, allowOversize = true })
+      sendMsg(self, peer, index == 1 and ownPart(self, peer, part) or part, now, { legacyLatest = true })
     end
   end
   for index, part in ipairs(view.events or {}) do
@@ -1395,7 +1808,12 @@ function Server:sendHubStream(peer, now)
   -- The presence relay (H3): the other seats' positions, when changed.
   if type(game.HubPeersFor) == "function" then
     local okPeers, peers = pcall(game.HubPeersFor, game, peer.playerId)
-    if okPeers and peers then sendMsg(self, peer, peers, now, { lane = NetBudget.LANE_SNAPSHOT }) end
+    if okPeers and peers then
+      local okEnc, enc = pcall(Codec.encode, peers)
+      local peerLane = (okEnc and type(enc) == "string" and #enc <= LANE1_PAYLOAD_MAX_BYTES)
+        and NetBudget.LANE_SNAPSHOT or NetBudget.LANE_EVENT
+      sendMsg(self, peer, peers, now, { lane = peerLane })
+    end
   end
 end
 

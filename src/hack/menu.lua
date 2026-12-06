@@ -9,6 +9,7 @@ local Console = import("dev/console.lua")
 
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
+local NetBudget = import("protocol/net_budget.lua")
 local Phi = import("input/phi.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local Fallback = MpApi.Fallback
@@ -160,19 +161,163 @@ function Menu.handlers(game, tick, cfg)
           moveY = type(state) == "table" and state.moveY or 0,
           tokens = type(state) == "table" and state.channels or {},
         })
-        local env = Messages.env(playerId, 1, 1, 0, tick or 0, os.clock())
+        local now = os.clock()
+        local hero = type(game.SeatHero) == "function" and game:SeatHero(playerId) or nil
+        local curX, curY = 0, 0
+        local adj = game.adjudicate
+        local adjSeat = adj and type(adj.getSeat) == "function" and adj:getSeat(playerId) or nil
+        if hero and hero.ObjectId and type(game.location) == "function" then
+          local lx, ly = game:location(hero.ObjectId)
+          if type(lx) == "number" and type(ly) == "number" then
+            curX, curY = lx, ly
+          end
+        elseif adjSeat and type(adjSeat.pose) == "table" then
+          curX, curY = adjSeat.pose.x or 0, adjSeat.pose.y or 0
+        elseif game.seatPoses and game.seatPoses[playerId] then
+          curX, curY = game.seatPoses[playerId].x or 0, game.seatPoses[playerId].y or 0
+        end
+
+        local speed = NetBudget.HERO_BASE_SPEED
+        local dt = (type(state) == "table" and type(state.dt) == "number" and state.dt > 0) and state.dt or NetBudget.SIM_DT
+        local vx = intent.move.x * speed
+        local vy = intent.move.y * speed
+        local nx = curX + vx * dt
+        local ny = curY + vy * dt
+        local aimAngle = intent.aimAngle
+        if aimAngle == nil and (intent.move.x ~= 0 or intent.move.y ~= 0) then
+          local atan2 = math.atan2 or math.atan
+          aimAngle = math.deg(atan2(intent.move.y, intent.move.x))
+        end
+        if aimAngle == nil then
+          aimAngle = (adjSeat and adjSeat.pose and adjSeat.pose.angle)
+            or (game.seatPoses and game.seatPoses[playerId] and game.seatPoses[playerId].angle)
+            or 0
+        end
+
+        local slot = game.session and game.session.slots and game.session.slots[playerId] or nil
+        local seatGen = (adjSeat and adjSeat.seatGen) or (slot and slot.connectionGeneration) or 1
+        local roomInst = (adj and adj.roomInst) or (game.roomLoad and game.roomLoad.id) or 1
+        local tpEpoch = (adjSeat and adjSeat.tpEpoch) or 0
+        local simTick = (adj and (adj.simTick + 1)) or tick or 0
+        if adj and slot and Session.slotOnline(slot) then
+          if not adjSeat then
+            adjSeat = adj:registerSeat(playerId, {
+              seatGen = seatGen,
+              isRemote = true,
+              pose = { x = curX, y = curY, z = 0, angle = aimAngle },
+              health = (hero and type(hero.Health) == "number") and hero.Health or 100,
+              maxHealth = (hero and type(hero.MaxHealth) == "number") and hero.MaxHealth or 100,
+            })
+            adjSeat._poseSeeded = true
+          elseif not adjSeat._poseSeeded then
+            adjSeat.pose.x, adjSeat.pose.y = curX, curY
+            adjSeat._poseSeeded = true
+          end
+        end
+
+        local env = Messages.env(playerId, seatGen, roomInst, tpEpoch, simTick, now)
         local pose = Messages.ePose(env, {
-          x = intent.move.x,
-          y = intent.move.y,
+          x = nx,
+          y = ny,
           z = 0,
-          vx = intent.move.x,
-          vy = intent.move.y,
+          vx = vx,
+          vy = vy,
           vz = 0,
-          aimAngle = intent.aimAngle or 0,
+          aimAngle = aimAngle,
           mode = (intent.move.x ~= 0 or intent.move.y ~= 0) and "walk" or "idle",
           ackSnapTick = 0,
         })
-        return game:RouteBoundary(playerId, pose)
+        local adjRes
+        if adj and slot and Session.slotOnline(slot) then
+          adjRes = adj:dispatch(playerId, pose, simTick)
+          if not (adjRes and adjRes.accepted) then
+            return false, adjRes and adjRes.reason or "pose_rejected"
+          end
+        end
+        local okPose, whyPose = game:RouteBoundary(playerId, pose, adjRes)
+        if not okPose then
+          return okPose, whyPose
+        end
+
+        -- Dispatch CLI action tokens (attack/special/cast/dash/interact) through the
+        -- exact same Adjudicate + RouteBoundary pipeline as network boundaries.
+        for _, act in ipairs(intent.actions or {}) do
+          if act.kind == "attack_fire" or act.kind == "attack" or act.kind == "dash" then
+            game._cliActionId = (game._cliActionId or 1000000) + 1
+            local weaponName = act.weaponName
+            if type(weaponName) ~= "string" or weaponName == "" then
+              if act.kind == "dash" then
+                weaponName = "WeaponBlink"
+              elseif act.slot == "cast" then
+                weaponName = "WeaponCast"
+              elseif act.slot == "special" then
+                weaponName = (hero and hero.SpecialWeaponName) or "WeaponStaffBall"
+              elseif hero and type(hero.PrimaryWeaponName) == "string" and hero.PrimaryWeaponName ~= "" then
+                weaponName = hero.PrimaryWeaponName
+              else
+                weaponName = "WeaponStaffSwing"
+              end
+            end
+            local atkMsg = Messages.eAtkFire(env, {
+              actionId = game._cliActionId,
+              weaponName = weaponName,
+              origin = { x = nx, y = ny, z = 0 },
+              aimAngle = act.aimAngle or aimAngle,
+            })
+            local atkAdjRes
+            if adj then
+              atkAdjRes = adj:dispatch(playerId, atkMsg, simTick)
+            end
+            if not adj or (atkAdjRes and atkAdjRes.accepted) then
+              game:RouteBoundary(playerId, atkMsg, atkAdjRes)
+            end
+          elseif act.kind == "attack_release" then
+            local weaponName = (type(act.weaponName) == "string" and act.weaponName ~= "") and act.weaponName
+              or (hero and hero.PrimaryWeaponName) or "WeaponStaffSwing"
+            local relMsg = Messages.eAtkRelease(env, {
+              actionId = game._cliActionId or 1000001,
+              weaponName = weaponName,
+            })
+            local relAdjRes
+            if adj then
+              relAdjRes = adj:dispatch(playerId, relMsg, simTick)
+            end
+            if not adj or (relAdjRes and relAdjRes.accepted) then
+              game:RouteBoundary(playerId, relMsg, relAdjRes)
+            end
+          elseif act.kind == "attack_cancel" then
+            local weaponName = (type(act.weaponName) == "string" and act.weaponName ~= "") and act.weaponName
+              or (hero and hero.PrimaryWeaponName) or "WeaponStaffSwing"
+            local canMsg = Messages.eAtkChargeCancel(env, {
+              actionId = game._cliActionId or 1000001,
+              weaponName = weaponName,
+              reason = "input",
+            })
+            local canAdjRes
+            if adj then
+              canAdjRes = adj:dispatch(playerId, canMsg, simTick)
+            end
+            if not adj or (canAdjRes and canAdjRes.accepted) then
+              game:RouteBoundary(playerId, canMsg, canAdjRes)
+            end
+          elseif act.kind == "interact" then
+            game._cliOpId = (game._cliOpId or 1000000) + 1
+            local useMsg = Messages.eInteract(env, {
+              opId = game._cliOpId,
+              targetObjectId = act.targetObjectId or 1,
+              interactKind = act.interactKind or "use",
+              heroPos = { x = nx, y = ny },
+            })
+            local useAdjRes
+            if adj then
+              useAdjRes = adj:dispatch(playerId, useMsg, simTick)
+            end
+            if not adj or (useAdjRes and useAdjRes.accepted) then
+              game:RouteBoundary(playerId, useMsg, useAdjRes)
+            end
+          end
+        end
+        return okPose, whyPose
       end
       return nil, "input routing unavailable"
     end,

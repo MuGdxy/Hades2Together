@@ -135,32 +135,148 @@ local function captureCodexStatus(g)
   }
 end
 
+local function toCanonicalWorldShard(src)
+  if type(src) ~= "table" then return { shrineUpgrades = {}, activeShrineBounty = nil } end
+  return {
+    shrineUpgrades = deepCopy(src.ShrineUpgrades or src.shrineUpgrades or {}),
+    activeShrineBounty = src.ActiveShrineBounty ~= nil and src.ActiveShrineBounty or src.activeShrineBounty,
+  }
+end
+
+local function toCanonicalPersonalShard(src)
+  if type(src) ~= "table" then return nil end
+  return {
+    primaryWeapon = src.PrimaryWeaponName ~= nil and src.PrimaryWeaponName or src.primaryWeapon,
+    aspectByWeapon = deepCopy(src.LastWeaponUpgradeName or src.aspectByWeapon or {}),
+    equippedKeepsake = src.LastAwardTrait ~= nil and src.LastAwardTrait or src.equippedKeepsake,
+    equippedFamiliar = src.EquippedFamiliar ~= nil and src.EquippedFamiliar or src.equippedFamiliar,
+    metaUpgradeState = deepCopy(src.MetaUpgradeState or src.metaUpgradeState or {}),
+  }
+end
+
+local function toRetailStoredGameState(w14, p09)
+  local out = {}
+  if type(w14) == "table" then
+    out.ShrineUpgrades = deepCopy(w14.shrineUpgrades or {})
+    out.ActiveShrineBounty = w14.activeShrineBounty
+  end
+  if type(p09) == "table" then
+    out.PrimaryWeaponName = p09.primaryWeapon
+    out.LastWeaponUpgradeName = deepCopy(p09.aspectByWeapon or {})
+    out.LastAwardTrait = p09.equippedKeepsake
+    out.EquippedFamiliar = p09.equippedFamiliar
+    out.MetaUpgradeState = deepCopy(p09.metaUpgradeState or {})
+  end
+  return out
+end
+
 local function captureStoredGameState(g, personal)
   local raw = rawget(g, "StoredGameState")
-  if not isDataTable(raw) then return nil end
-  local worldShard = {
-    ShrineUpgrades = deepCopy(raw.ShrineUpgrades or {}),
-    ActiveShrineBounty = raw.ActiveShrineBounty,
-  }
-  local personalShards = {}
-  local function extractPersonal(src)
-    return {
-      PrimaryWeaponName = src.PrimaryWeaponName,
-      LastWeaponUpgradeName = deepCopy(src.LastWeaponUpgradeName or {}),
-      LastAwardTrait = src.LastAwardTrait,
-      EquippedFamiliar = src.EquippedFamiliar,
-      MetaUpgradeState = deepCopy(src.MetaUpgradeState or {}),
-    }
-  end
+  local hasRaw = isDataTable(raw)
+  local personalIn = {}
+  local hasAnyPersonal = false
   if type(personal) == "table" and type(personal.players) == "table" then
     for id, pl in pairs(personal.players) do
-      if type(pl) == "table" and type(pl.StoredGameState) == "table" then
-        personalShards[id] = extractPersonal(pl.StoredGameState)
+      if type(pl) == "table" and type(pl.StoredGameState) == "table" and not Personal.isPlaceholder(personal, id) then
+        personalIn[id] = toCanonicalPersonalShard(pl.StoredGameState)
+        hasAnyPersonal = true
       end
     end
   end
-  personalShards._default = extractPersonal(raw)
-  return { world = worldShard, personal = personalShards }
+  if not hasRaw and not hasAnyPersonal then return nil end
+  if hasRaw then
+    personalIn._default = toCanonicalPersonalShard(raw)
+  end
+  local w14, p09ById = D137Closure.StoredGameState.backup(hasRaw and toCanonicalWorldShard(raw) or {}, personalIn)
+  return { world = w14, personal = p09ById, format = "d137_w14_p09" }
+end
+
+local function normalizeStoredGameStateDoc(sg)
+  if type(sg) ~= "table" then return nil, nil end
+  local w14 = toCanonicalWorldShard(sg.world)
+  local p09ById = {}
+  if type(sg.personal) == "table" then
+    for id, shard in pairs(sg.personal) do
+      if type(shard) == "table" then
+        p09ById[id] = toCanonicalPersonalShard(shard)
+      end
+    end
+  end
+  return w14, p09ById
+end
+
+local function applyStoredGameState(self, g, sg)
+  if type(sg) ~= "table" then return nil end
+  local w14, p09ById = normalizeStoredGameStateDoc(sg)
+  if not w14 then return nil end
+  local restoredWorld, restoredPersonal = {}, {}
+  D137Closure.StoredGameState.restore(restoredWorld, restoredPersonal, w14, p09ById)
+  self.h2tRestoredStoredGameState = {
+    w14 = restoredWorld,
+    p09ById = restoredPersonal,
+  }
+  local s = self:SeatContext()
+  local P = s and s.personal or nil
+  if P and type(P.players) == "table" then
+    for id, shard in pairs(restoredPersonal) do
+      if id ~= "_default" then
+        local pl = P.players[id]
+        if type(pl) ~= "table" then
+          pl = { GameState = {}, CurrentRun = {}, run = nil, from = "save" }
+          P.players[id] = pl
+        end
+        pl.StoredGameState = toRetailStoredGameState(restoredWorld, shard)
+      end
+    end
+  end
+  local activeShard = restoredPersonal._default
+  if P and P.owner ~= nil then
+    local ownerId = Personal.identity(P, P.owner)
+    if ownerId and restoredPersonal[ownerId] then
+      activeShard = restoredPersonal[ownerId]
+    end
+  end
+  g.StoredGameState = toRetailStoredGameState(restoredWorld, activeShard)
+  return self.h2tRestoredStoredGameState
+end
+
+-- D137 W4-B1 (Astra #9): Restore W-14 + per-seat P-09 StoredGameState by seat or identity
+-- via D137Closure.StoredGameState.restore during seat binding / restore.
+function Game:RestoreSeatStoredGameState(seatOrIdentity, opts)
+  local g = type(rom) == "table" and rom.game or nil
+  local s = self:SeatContext()
+  local P = s and s.personal or nil
+  local id = seatOrIdentity
+  if type(seatOrIdentity) == "number" then
+    if P then
+      id = Personal.identity(P, seatOrIdentity)
+    else
+      local slot = self.session and self.session.slots and self.session.slots[seatOrIdentity]
+      id = (slot and slot.name) or ("seat" .. tostring(seatOrIdentity))
+    end
+  end
+  if type(id) ~= "string" or id == "" then return nil end
+  local saved = self.h2tRestoredStoredGameState
+  local w14 = saved and saved.w14 or (g and isDataTable(rawget(g, "StoredGameState")) and toCanonicalWorldShard(rawget(g, "StoredGameState"))) or {}
+  local shard = saved and saved.p09ById and saved.p09ById[id] or nil
+  if not shard and P and type(P.players) == "table" and type(P.players[id]) == "table" and type(P.players[id].StoredGameState) == "table" then
+    shard = toCanonicalPersonalShard(P.players[id].StoredGameState)
+  end
+  if not shard and saved and saved.p09ById then
+    shard = saved.p09ById._default
+  end
+  if not shard then return nil end
+  local worldOut, personalOut = {}, {}
+  D137Closure.StoredGameState.restore(worldOut, personalOut, w14, { [id] = shard })
+  local retail = toRetailStoredGameState(worldOut, personalOut[id])
+  if P and type(P.players) == "table" then
+    P.players[id] = P.players[id] or { GameState = {}, CurrentRun = {}, run = nil, from = "save" }
+    P.players[id].StoredGameState = deepCopy(retail)
+  end
+  if type(g) == "table" and not (type(opts) == "table" and opts.applyGlobal == false) then
+    g.StoredGameState = deepCopy(retail)
+  end
+  return retail
 end
 
 local function hasRunProgress(doc)
@@ -347,18 +463,6 @@ function Game:H2TSaveApplyPending()
   end
   if type(pending.revisionFirstSave) == "number" then g.RevisionFirstSave = pending.revisionFirstSave end
   if type(pending.saveRevision) == "number" then g.SaveRevision = pending.saveRevision end
-  if type(pending.storedGameState) == "table" then
-    local sg = pending.storedGameState
-    local restored = {}
-    if type(sg.world) == "table" then
-      restored.ShrineUpgrades = deepCopy(sg.world.ShrineUpgrades or {})
-      restored.ActiveShrineBounty = sg.world.ActiveShrineBounty
-    end
-    if type(sg.personal) == "table" and type(sg.personal._default) == "table" then
-      for k, v in pairs(sg.personal._default) do restored[k] = deepCopy(v) end
-    end
-    g.StoredGameState = restored
-  end
   if type(pending.exitVote) == "table" then
     self.exitVote = ExitVote.restore(pending.exitVote)
   end
@@ -373,6 +477,9 @@ function Game:H2TSaveApplyPending()
   end
   local s = self:SeatContext()
   if s and s.personal then Personal.attach(s.personal, g) end
+  if type(pending.storedGameState) == "table" then
+    applyStoredGameState(self, g, pending.storedGameState)
+  end
   if self.h2tRestore then
     self.h2tRestore.mapApplied = true
   end
@@ -452,6 +559,9 @@ function Game:H2TSaveRestoreOnce()
   local restoredWorld = worldDigest(g.GameState)
   local s = self:SeatContext()
   if s and s.personal then Personal.attach(s.personal, g) end -- imports the players (Personal.importSave)
+  if type(doc.storedGameState) == "table" then
+    applyStoredGameState(self, g, doc.storedGameState)
+  end
   self.h2tRestore = {
     result = "restored",
     from = from,

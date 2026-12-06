@@ -379,6 +379,12 @@ local function startPlayers()
       virtualPort = config.steamVirtualPort or 0,
     } or nil
     playerServer = assert(active.Server.live(socket, config.playerPort, gameState, config.bindAddress, steamOpts))
+    if playerServer and gameState then
+      if type(playerServer.ensureAdjudicate) == "function" then
+        playerServer:ensureAdjudicate()
+      end
+      gameState.adjudicate = playerServer.adjudicate
+    end
     rom.log.info("[Hades2Together] player listener " .. (config.bindAddress or "127.0.0.1") .. ":" .. playerServer:port())
     if playerServer.steamListener then
       rom.log.info("[Hades2Together] steam SDR P2P listener ready vport=" .. tostring(playerServer.steamListener:port()))
@@ -434,6 +440,12 @@ local function rebind(previous, candidate)
     swap(playerServer, previous and previous.Server, candidate.Server, "server")
     if playerServer.adjudicate and candidate.Adjudicate then
       swap(playerServer.adjudicate, previous and previous.Adjudicate, candidate.Adjudicate, "adjudicate")
+    end
+    if gameState and playerServer.adjudicate then
+      gameState.adjudicate = playerServer.adjudicate
+      if type(playerServer.bindAdjudicateCallbacks) == "function" then
+        playerServer:bindAdjudicateCallbacks(playerServer.adjudicate)
+      end
     end
   end
   if webServer and candidate.AuthWeb then

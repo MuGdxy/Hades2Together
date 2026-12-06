@@ -298,9 +298,13 @@ function Down.damage(game, stock, original, victim, args, ...)
     return original(victim, args, ...)
   end
   if victim and game.session and Session.isAuthority(game.session) then
-    if game.adjudicate and type(game.adjudicate.shouldSuppressNativeDamageHero) == "function"
-      and type(game.SeatOfHero) == "function" then
-      local seat = game:SeatOfHero(victim)
+    if game.adjudicate and type(game.adjudicate.shouldSuppressNativeDamageHero) == "function" then
+      local seat = type(game.SeatOfHero) == "function" and game:SeatOfHero(victim) or nil
+      if not seat and type(game.SeatHero) == "function" then
+        for s in pairs(game.session.slots or {}) do
+          if game:SeatHero(s) == victim then seat = s; break end
+        end
+      end
       if seat and game.adjudicate:shouldSuppressNativeDamageHero(seat) then
         return
       end
@@ -312,6 +316,7 @@ function Down.damage(game, stock, original, victim, args, ...)
   end
   return Down.health(game, stock, original, victim, args, ...)
 end
+Down.damageHero = Down.damage
 
 -- Retail SetupHeroObject of the retail player unit in a new room: remember the
 -- load; Down.confirm (also on the map load callback) revives once both agree.

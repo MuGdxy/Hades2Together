@@ -17,6 +17,7 @@ local SeatContext = import("hack/seat_context.lua")
 local Personal = import("hack/seat_personal.lua")
 local TaskAlias = import("hack/task_alias.lua")
 local PresentationEffects = import("gameplay/presentation_effects.lua")
+local AudioDecouple = import("core/audio_decouple.lua")
 
 local AuthSink = {}
 
@@ -106,12 +107,92 @@ local function sinkReturn(scope, name)
   return nil
 end
 
+local function makeAudioCtx(g)
+  if type(g) ~= "table" then return nil end
+  if type(g.GameState) ~= "table" and type(g.CurrentRun) ~= "table" then return nil end
+  g.GameState = type(g.GameState) == "table" and g.GameState or {}
+  g.CurrentRun = type(g.CurrentRun) == "table" and g.CurrentRun or {}
+  g.CurrentRun.Hero = type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero or {}
+  g.CurrentRun.CurrentRoom = type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom or {}
+  return {
+    state = {
+      GameState = g.GameState,
+      CurrentRun = g.CurrentRun,
+    },
+    env = nil, -- silent authority: zero Layer-3 audio playback, 100% deterministic SpeechRecord writes
+  }
+end
+
+local function commitVoiceTable(ctx, lines, parentCtx)
+  if type(lines) ~= "table" then return end
+  if type(lines.Cue) == "string" and lines.Cue ~= "" then
+    if AudioDecouple.isLineEligible(ctx, lines, { playOnceContext = parentCtx }) then
+      AudioDecouple.commitSpeechRecord(ctx, lines, { context = lines.PlayOnceContext or parentCtx })
+    end
+    return
+  end
+  -- Check whether this is a direct list of cue lines or nested voice-line groups.
+  local hasDirectCue, hasNestedGroup = false, false
+  for i = 1, #lines do
+    local entry = lines[i]
+    if type(entry) == "table" then
+      if type(entry.Cue) == "string" and entry.Cue ~= "" then
+        hasDirectCue = true
+      elseif #entry > 0 then
+        hasNestedGroup = true
+      end
+    end
+  end
+  local playOnceCtx = lines.PlayOnceContext or parentCtx
+  if hasDirectCue then
+    AudioDecouple.playVoiceLines(ctx, lines, { context = playOnceCtx })
+  end
+  if hasNestedGroup then
+    for i = 1, #lines do
+      local entry = lines[i]
+      if type(entry) == "table" and (type(entry.Cue) ~= "string" or entry.Cue == "") and #entry > 0 then
+        commitVoiceTable(ctx, entry, playOnceCtx)
+      end
+    end
+  end
+end
+
+-- D137 W4-B1 (Astra #10 / Opus F-5): Silent authority audio interception NEVER
+-- drops SpeechRecord state writes; delegates deterministically to AudioDecouple.
+function AuthSink.commitSilencedAudio(g, name, a1)
+  local ctx = makeAudioCtx(g)
+  if not ctx then return nil end
+  if name == "PlayVoiceLines" then
+    commitVoiceTable(ctx, a1, nil)
+    return true
+  elseif name == "PlayVoiceLine" then
+    if type(a1) == "table" and type(a1.Cue) == "string" and a1.Cue ~= "" then
+      if AudioDecouple.isLineEligible(ctx, a1) then
+        return AudioDecouple.commitSpeechRecord(ctx, a1)
+      end
+    end
+    return nil
+  elseif name == "PlaySpeech" or name == "PlaySpeechCue" then
+    local cue = type(a1) == "table" and a1.Name or (type(a1) == "string" and a1 or nil)
+    if type(cue) == "string" and cue ~= "" and cue ~= "/EmptyCue" then
+      return AudioDecouple.commitSpeechRecord(ctx, { Cue = cue })
+    end
+    return nil
+  end
+  return nil
+end
+
 local function dispatchFor(name, nextFn, ...)
   local scope = AuthSink.activeScope()
   if scope then
     local override = scope.overrides and scope.overrides[name]
     if override then return override(nextFn, ...) end
-    if scope.sinks and scope.sinks[name] then return sinkReturn(scope, name) end
+    if scope.sinks and scope.sinks[name] then
+      if name == "PlayVoiceLines" or name == "PlayVoiceLine" or name == "PlaySpeech" or name == "PlaySpeechCue" then
+        AuthSink.commitSilencedAudio(scope.gameTable, name, ...)
+      end
+      return sinkReturn(scope, name)
+    end
   end
   if type(nextFn) == "function" then return nextFn(...) end
   return nil
@@ -255,6 +336,7 @@ function AuthSink.runHeadless(g, opts, fn, ...)
   table.sort(names)
 
   local scope = {
+    gameTable = g,
     sinks = sinkSet,
     overrides = overrides,
     syntheticScreenIds = opts.syntheticScreenIds == true,
