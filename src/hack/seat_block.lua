@@ -1,38 +1,22 @@
--- Per-seat retail input blocks (combat-risk M1/R2, P7). Part of the Game
--- class (hack/game.lua); authority only.
+-- Per-seat retail input blocks (H-17, D137 V-05). Part of the Game class
+-- (hack/game.lua); authority only.
 --
--- Retail blocks "the player" through engine-wide state: AddInputBlock /
--- RemoveInputBlock (named blocks the engine's IsInputAllowed reads), and the
--- Lua bookkeeping over the engine's ToggleMove / ToggleControl:
--- TogglePlayerMove (SessionMapState.PlayerMoveBlocks), ToggleCombatControl,
--- ClearCombatControlBlock, AddControlBlock, RemoveControlBlock
--- (SessionMapState.PlayerControlBlocks); FreezePlayerUnit / UnfreezePlayerUnit
--- are made of these (UILogic.lua:848-881). With one engine player these stop
--- every seat whoever retail meant (a grab of seat 2 froze seat 1).
---
--- Here every such call is recorded for a seat instead:
---   in a task with a seat subject (CurrentRun.Hero is a seat's hero: the seat
---   context, D047)        -> that seat only (reason stock:<name or flag>);
---   inside a class C "all seats" entry (Part.ALL_ENTRIES, and every thread
---   started inside one) -> every seat.
--- The engine (and retail's SessionMapState bookkeeping) holds only what the
--- retail unit's seat (Game:StockSeat) holds: the original runs when that
--- seat's holding of a key starts or ends. Nobody holding a removed key
--- (blocks made before the hooks, or with no seat) passes straight through.
---
--- Removal by name (retail removes "the" block of a name, often from another
--- task: Polyphemus' death clears its grab blocks in the killer's context,
--- CombatLogic.lua:3389): inside an all entry from every seat; else from the
--- running seat when it holds the key itself; else the all-seats holding;
--- else from every seat holding it (counted removeOther).
---
--- The input channels read only Game:SeatInputBlock(seat) (hack/input_route.lua),
--- never the engine's IsInputAllowed. Retail's own IsInputAllowed readers in a
--- seat's task get that seat's answer (Game:SeatInputAllowed).
---
--- Move and control blocks are retail per-map state (SessionMapState is new
--- after every load): they are dropped with it. Named input blocks are engine
--- state and live across loads (MapLoad is added before a load, removed after).
+-- D137 §5.1a H-17 & §9.4 V-05 constitutional remediation:
+--   * Strictly unbinds visual presentation name lists from H-17!
+--     Pure visual presentation names (BossIntro, *KillPresentation,
+--     DisplayInfoBanner, ScyllaFinalStandPresentation, SpellChargePresentation,
+--     etc.) NEVER block hero movement, attacks, or interaction and are NEVER
+--     hooked as all-seats entries.
+--   * ONLY genuine gameplay constraints write H-17:
+--       1. grab         (e.g. PolyphemusGrab, enemy grapple/polymorph stun)
+--       2. downed       (hero lifeState == "downed")
+--       3. room_barrier (LeaveRoom, LoadMap, MapLoad, room-entry barrier)
+--       4. xh03_protect (registered XH-03 gameplay lock timers such as
+--                        DeathAreaRestoredEntrance, ContractExitPresentation,
+--                        MajorQuestCompleted, FamiliarGuard, StartOver)
+--       5. dialogue     (active shared/seat dialogue lock)
+--   * Capability masks (moveBlocked, attackBlocked, interactBlocked) are
+--     deterministically derived from the active H-17 reasons set.
 
 local Hooks = import("hack/hooks.lua")
 local SeatContext = import("hack/seat_context.lua")
@@ -42,88 +26,147 @@ local TaskAlias = import("hack/task_alias.lua")
 local Part = { methods = {} }
 local Game = Part.methods
 
--- Class C "all seats" entries (D081-3: a world presentation freezes every
--- seat). Generated from the retail scripts by tools/research/input_block_entries.py
--- (combat-risk R7/M5 rule: kill presentations named by EnemyData
--- OnDeathFunctionName, the stage/phase transitions named by EnemyData, that
--- call an input block primitive, directly or through another listed entry)
--- plus the world flow (FLOW); `--check` fails when the scripts drift from it.
-Part.ALL_ENTRIES = {
-  -- generated: kill presentations (EnemyData OnDeathFunctionName)
-  "ChronosKillPresentation", "CrawlerMiniBossKillPresentation", "ErisKillPresentation", "GenericBossKillPresentation",
-  "HecateKillPresentation", "InfestedCerberusKillPresentation", "PrometheusKillPresentation", "ScyllaKillPresentation",
-  "TyphonHeadKillPresentation", "ZagreusKillPresentation",
-  -- generated: stage and phase transitions (EnemyData TransitionFunction / FunctionName)
-  "ChronosPhaseTransition", "TyphonFakeDeathTransition", "TyphonHeadStageTransition", "TyphonHeadStageTransitionEM",
-  "ZagreusDeathDefiancePresentation",
-  -- flow: a guardian's intro, the last kill of an encounter, the room change and the map load
-  "BossIntro", "LastKillPresentation", "LeaveRoom", "LoadMap",
+-- D137 V-05: ONLY real room-transition barriers remain as all-seats flow hooks.
+-- Zero presentation names (*KillPresentation, *StageTransition, BossIntro,
+-- LastKillPresentation) may ever appear here!
+Part.GAMEPLAY_FLOW_ENTRIES = { "LeaveRoom", "LoadMap" }
+Part.FLOW_ENTRIES = Part.GAMEPLAY_FLOW_ENTRIES
+Part.ALL_ENTRIES = Part.GAMEPLAY_FLOW_ENTRIES
+
+-- Canonical H-17 gameplay constraint categories.
+Part.GAMEPLAY_LOCK_KINDS = {
+  grab = true,
+  downed = true,
+  room_barrier = true,
+  xh03_protect = true,
+  dialogue = true,
 }
 
-Part.FLOW_ENTRIES = { "BossIntro", "LastKillPresentation", "LeaveRoom", "LoadMap" }
+-- Explicitly recognized gameplay lock reasons (exact names) permitted to write H-17.
+Part.GAMEPLAY_LOCK_REASONS = {
+  -- room transition & loading barriers
+  LeaveRoom = "room_barrier",
+  LoadMap = "room_barrier",
+  MapLoad = "room_barrier",
+  StartOver = "room_barrier",
+  RoomTransition = "room_barrier",
+  room_barrier = "room_barrier",
+  -- downed / defeat state
+  downed = "downed",
+  Downed = "downed",
+  HeroDowned = "downed",
+  -- enemy grabs / hard CC
+  grab = "grab",
+  PolyphemusGrab = "grab",
+  PolyphemusChew = "grab",
+  EnemyGrab = "grab",
+  ChronosPolymorphStun = "grab",
+  PolymorphGrab = "grab",
+  -- XH-03 gameplay protection timers (§5.2 / §7.1)
+  xh03_protect = "xh03_protect",
+  DeathAreaRestoredEntrance = "xh03_protect",
+  ContractExitPresentation = "xh03_protect",
+  MajorQuestCompleted = "xh03_protect",
+  MajorQuestCompletedPresentation = "xh03_protect",
+  FamiliarGuard = "xh03_protect",
+  -- active dialogue interaction lock
+  dialogue = "dialogue",
+  Narrative = "dialogue",
+  PlayTextLines = "dialogue",
+}
 
--- Dynamically derives all-seats boss kill/transition presentations from retail
--- EnemyData when available (same selection rule as input_block_entries.py:
--- OnDeathFunctionName ending in KillPresentation, AIStages TransitionFunction,
--- and FunctionName ending in StageTransition/StageTransitionEM), merged with
--- FLOW_ENTRIES. Falls back to Part.ALL_ENTRIES when EnemyData is absent.
-function Part.resolveAllEntries(g)
-  local enemyData = type(g) == "table" and rawget(g, "EnemyData")
-  if type(enemyData) ~= "table" or next(enemyData) == nil then
-    return Part.ALL_ENTRIES
+-- Pure visual presentation names explicitly forbidden from blocking H-17.
+Part.FORBIDDEN_VISUAL_NAMES = {
+  BossIntro = true,
+  LastKillPresentation = true,
+  ChronosKillPresentation = true,
+  CrawlerMiniBossKillPresentation = true,
+  ErisKillPresentation = true,
+  GenericBossKillPresentation = true,
+  HecateKillPresentation = true,
+  InfestedCerberusKillPresentation = true,
+  PrometheusKillPresentation = true,
+  ScyllaKillPresentation = true,
+  TyphonHeadKillPresentation = true,
+  ZagreusKillPresentation = true,
+  ChronosPhaseTransition = true,
+  TyphonFakeDeathTransition = true,
+  TyphonHeadStageTransition = true,
+  TyphonHeadStageTransitionEM = true,
+  ZagreusDeathDefiancePresentation = true,
+  ScyllaFinalStandPresentation = true,
+  SpellChargePresentation = true,
+  DisplayInfoBanner = true,
+  DisplayBiomeLocationBanner = true,
+  DisplayInfoToast = true,
+  RunInterstitialPresentation = true,
+  BiomeMapPresentation = true,
+  DeathPresentation = true,
+  StartDeathLoopPresentation = true,
+  HubPostCreditsStartPresentation = true,
+  DeathAreaRestorationIllustrationPresentation = true,
+  Flashback03MemoryPresentation = true,
+  ShowMemorySequence = true,
+}
+
+-- Returns true if `name` is a pure visual presentation name that MUST NOT write H-17.
+function Part.isVisualPresentationName(name)
+  if type(name) ~= "string" or name == "" then return false end
+  if Part.GAMEPLAY_LOCK_REASONS[name] ~= nil then return false end
+  if Part.FORBIDDEN_VISUAL_NAMES[name] == true then return true end
+  if name:match("Presentation$") or name:match("StageTransition$")
+    or name:match("StageTransitionEM$") or name:match("PhaseTransition$")
+    or name:match("Banner$") or name:match("Toast$") then
+    return true
   end
-  local seen, names = {}, {}
-  local function add(name)
-    if type(name) == "string" and name ~= "" and not seen[name] then
-      seen[name] = true
-      names[#names + 1] = name
-    end
-  end
-  local function scanEvents(events)
-    if type(events) ~= "table" then return end
-    for i = 1, #events do
-      local ev = rawget(events, i)
-      local fn = type(ev) == "table" and rawget(ev, "FunctionName")
-      if type(fn) == "string"
-        and (fn:match("StageTransition$") or fn:match("StageTransitionEM$")) then
-        add(fn)
-      end
-    end
-  end
-  for _, data in pairs(enemyData) do
-    if type(data) == "table" then
-      local onDeath = rawget(data, "OnDeathFunctionName")
-      if type(onDeath) == "string" and onDeath:match("KillPresentation$") then
-        add(onDeath)
-      end
-      local stages = rawget(data, "AIStages")
-      if type(stages) == "table" then
-        for i = 1, #stages do
-          local stage = rawget(stages, i)
-          if type(stage) == "table" then
-            local trans = rawget(stage, "TransitionFunction")
-            if type(trans) == "string" then add(trans) end
-            scanEvents(rawget(stage, "ThreadedEvents"))
-            scanEvents(rawget(stage, "UnthreadedEvents"))
-          end
-        end
-      end
-    end
-  end
-  -- Ensure every fallback entry that blocks input in retail scripts is included
-  -- (e.g. GenericBossKillPresentation called indirectly, or stubbed tests).
-  for _, name in ipairs(Part.ALL_ENTRIES) do add(name) end
-  for _, name in ipairs(Part.FLOW_ENTRIES) do add(name) end
-  table.sort(names)
-  return names
+  return false
 end
--- The retail controls an input frame carries (protocol/actions.lua order)
--- and Move: a block of any other control (AdvancedTooltip, Codex, ...) is
--- recorded but does not stop a seat.
-Part.SEAT_CONTROLS = { Move = true, Attack1 = true, Attack2 = true, Attack3 = true, Rush = true, Use = true, Shout = true }
+
+-- Returns true iff `(reason, kind)` is a genuine gameplay constraint allowed to write H-17.
+function Part.isGameplayConstraint(reason, kind)
+  if kind ~= nil and Part.GAMEPLAY_LOCK_KINDS[kind] == true then
+    if type(reason) == "string" and Part.isVisualPresentationName(reason) then
+      return false
+    end
+    return true
+  end
+  if type(reason) ~= "string" or reason == "" then return false end
+  if Part.GAMEPLAY_LOCK_REASONS[reason] ~= nil then return true end
+  if Part.isVisualPresentationName(reason) then return false end
+  -- Allow prefixed gameplay reasons (e.g. "grab:...", "xh03:...", "barrier:...", "downed:...")
+  local prefix = reason:match("^([%a%d_]+):")
+  if prefix and (prefix == "grab" or prefix == "downed" or prefix == "room_barrier"
+    or prefix == "barrier" or prefix == "xh03" or prefix == "xh03_protect" or prefix == "dialogue") then
+    return true
+  end
+  return false
+end
+
+-- D137 V-05: Never scans EnemyData for *KillPresentation / *StageTransition!
+-- Returns only genuine gameplay flow barriers (`LeaveRoom`, `LoadMap`).
+function Part.resolveAllEntries()
+  local out = {}
+  for i = 1, #Part.GAMEPLAY_FLOW_ENTRIES do
+    out[i] = Part.GAMEPLAY_FLOW_ENTRIES[i]
+  end
+  return out
+end
+
+-- Semantic gameplay controls affected by per-seat locks (move / combat / interact).
+Part.SEAT_CONTROLS = {
+  Move = true, Attack1 = true, Attack2 = true, Attack3 = true,
+  Rush = true, Use = true, Shout = true,
+}
 
 local function new()
-  return { seats = {}, all = {}, n = {}, allCo = setmetatable({}, { __mode = "k" }), allMain = 0, last = nil }
+  return {
+    seats = {},
+    all = {},
+    n = {},
+    allCo = setmetatable({}, { __mode = "k" }),
+    allMain = 0,
+    last = nil,
+  }
 end
 
 local function bump(st, key) st.n[key] = (st.n[key] or 0) + 1 end
@@ -133,7 +176,6 @@ local function inputKey(name) return "input:" .. tostring(name) end
 local function moveKey(flag) return "move:" .. tostring(flag) end
 local function controlKey(control, flag) return "control:" .. tostring(control) .. ":" .. tostring(flag) end
 
--- Does `seat` hold `key` (its own, or the all-seats holding)?
 local function holds(st, seat, key)
   local own = seat ~= nil and st.seats[seat]
   return (own and own[key]) == true or st.all[key] == true
@@ -145,8 +187,6 @@ local function heldAnywhere(st, key)
   return false
 end
 
--- Records `key` for `seat`, or for every seat (seat == "all"). Returns
--- whether the stock seat's holding started.
 local function add(st, key, seat, stockSeat)
   local before = holds(st, stockSeat, key)
   if seat == "all" then
@@ -158,8 +198,6 @@ local function add(st, key, seat, stockSeat)
   return not before and holds(st, stockSeat, key)
 end
 
--- Removes `key` by the rule in the header. Returns whether the stock seat's
--- holding ended, and whether nobody held it (pass straight through).
 local function remove(st, key, seat, inAll, stockSeat)
   if not heldAnywhere(st, key) then return false, true end
   local before = holds(st, stockSeat, key)
@@ -180,8 +218,6 @@ end
 
 Part.add, Part.remove, Part.holds, Part.new = add, remove, holds, new
 
--- The per-seat block state on the Game (kept across hot reloads). Move and
--- control holdings are dropped with the retail map state they mirror.
 function Game:SeatBlockState()
   local st = self.seatBlock or new()
   self.seatBlock = st
@@ -203,14 +239,11 @@ function Game:SeatBlockState()
   return st
 end
 
--- The all-seats entry the running code is inside (nil outside every one).
 function Game:SeatBlockEntryName()
   if not self:SeatBlockInAll() then return nil end
   return Part.entryName(self:SeatBlockState())
 end
 
--- True while the running code is inside a class C all-seats entry (or a
--- thread started inside one).
 function Game:SeatBlockInAll()
   local st = self:SeatBlockState()
   local co, main = coroutine.running()
@@ -218,7 +251,6 @@ function Game:SeatBlockInAll()
   return (st.allCo[co] or 0) > 0
 end
 
--- name: the entry entered (readback of where an all-seats holding came from).
 local function enterAll(st, by, name)
   local co, main = coroutine.running()
   st.allName = st.allName or setmetatable({}, { __mode = "k" })
@@ -232,24 +264,22 @@ local function enterAll(st, by, name)
   end
 end
 
--- The all-seats entry the running code is inside (for the readback).
 local function entryName(st)
   local co, main = coroutine.running()
   if co == nil or main then return st.allMainName end
   return st.allName and st.allName[co]
 end
+Part.entryName = entryName
 
--- The seat of the running task's hero (the seat context's subject), or nil
--- (no run, or a hero that is no seat's: retail as is).
 function Game:SeatBlockSubject()
   local s = self.seatContext
-  local g = rom.game
+  local g = rom and rom.game
+  if type(g) ~= "table" then return nil end
   local hero = SeatContext.taskHero(g)
   if type(s) ~= "table" or hero == nil or g.CurrentRun ~= s.run then return nil end
   return s.seatOf[hero]
 end
 
--- Who a block call goes to: "all", a seat, or nil (pass through).
 function Game:SeatBlockTarget()
   if not self.session or not Session.isAuthority(self.session) then return nil end
   local s = self.seatContext
@@ -258,9 +288,6 @@ function Game:SeatBlockTarget()
   return self:SeatBlockSubject(), false
 end
 
--- Runs the retail original with the hooks of this owner passed straight
--- through (ClearCombatControlBlock calls ToggleCombatControl, FreezePlayerUnit
--- both TogglePlayerMove and ToggleCombatControl). None of them waits.
 local function passing(st, fn, ...)
   st.passing = (st.passing or 0) + 1
   local results = table.pack(pcall(fn, ...))
@@ -271,24 +298,40 @@ end
 
 local function note(st, verb, key, target)
   st.last = verb .. ":" .. key .. "@" .. tostring(target) .. (target == "all" and ("(" .. tostring(entryName(st)) .. ")") or "")
-  -- Where an all-seats holding came from (readback seatBlockLastAll): the
-  -- entry and the retail call stack, to tell a world presentation from a
-  -- task that only inherited the entry.
-  if target == "all" and verb == "add" then
-    local trace = debug and debug.traceback and debug.traceback("", 3) or ""
-    local co = coroutine.running()
-    local wrapped = co and st.insideFunc and st.insideFunc[co] or "-"
-    st.lastAll = st.last .. " wrapped=" .. wrapped .. " " .. trace:gsub("%s+", " "):gsub("stack traceback:", ""):sub(1, 1500)
-  end
 end
-Part.entryName = entryName
+
+-- D137 H-17 explicit gameplay-lock API: rejects visual presentation names,
+-- sets H-17 ONLY for genuine gameplay constraints (grab / downed / room_barrier / xh03_protect / dialogue).
+function Game:SeatBlockGameplay(seat, reason, kind)
+  local st = self:SeatBlockState()
+  if not Part.isGameplayConstraint(reason, kind) then
+    bump(st, "visualRejected")
+    note(st, "reject_visual", tostring(reason), seat)
+    return false, "visual_presentation_rejected"
+  end
+  local target = seat == "all" and "all" or seat
+  if target == nil then return false, "invalid_seat" end
+  local key = inputKey(reason)
+  bump(st, target == "all" and "addAll" or "addSeat")
+  note(st, "add", key, target)
+  add(st, key, target, type(self.StockSeat) == "function" and self:StockSeat() or nil)
+  return true
+end
+
+function Game:SeatUnblockGameplay(seat, reason)
+  local st = self:SeatBlockState()
+  local key = inputKey(reason)
+  local inAll = seat == "all"
+  bump(st, "remove")
+  note(st, "remove", key, seat)
+  remove(st, key, not inAll and seat or nil, inAll, type(self.StockSeat) == "function" and self:StockSeat() or nil)
+  return true
+end
 
 -- AddInputBlock / RemoveInputBlock ({ Name = ... }).
 function Game:SeatInputBlockCall(nextFn, adding, args, ...)
   local st = self:SeatBlockState()
   if (st.passing or 0) > 0 then return nextFn(args, ...) end
-  -- RemoveInputBlock({ All = true }) (Debug.lua, the test reset): every named
-  -- block of every seat ends, the engine's too.
   if not adding and type(args) == "table" and args.All then
     local function drop(keys) for key in pairs(keys) do if key:match("^input:") then keys[key] = nil end end end
     drop(st.all)
@@ -296,16 +339,16 @@ function Game:SeatInputBlockCall(nextFn, adding, args, ...)
     bump(st, "removeAll")
     return nextFn(args, ...)
   end
-  local target, inAll = self:SeatBlockTarget()
   local name = type(args) == "table" and args.Name or nil
   if name == nil then return nextFn(args, ...) end
+  -- D137 V-05: pure visual presentation names NEVER write H-17!
+  if adding and Part.isVisualPresentationName(name) then
+    bump(st, "visualRejected")
+    note(st, "reject_visual", inputKey(name), "ignored")
+    return nil
+  end
+  local target, inAll = self:SeatBlockTarget()
   if target == nil then
-    -- A removal outside any seat's task still ends a seat's holding of that
-    -- name (the header's rule). Retail StartOver adds its block in the
-    -- departing seat's task, then StartNewRun makes a new CurrentRun and the
-    -- removal runs with no seat subject (DeathLoopLogic.lua:550-602; hub live
-    -- runs 18-19: seatInputBlock 1:stock:StartOver stayed and seat 2's unit
-    -- never appeared in the new night's first room).
     local key = inputKey(name)
     if not adding and heldAnywhere(st, key) then
       bump(st, "removeNoSeat")
@@ -332,6 +375,11 @@ end
 function Game:SeatMoveBlockCall(nextFn, enabled, flag, ...)
   local st = self:SeatBlockState()
   if (st.passing or 0) > 0 or flag == nil then return nextFn(enabled, flag, ...) end
+  if not enabled and Part.isVisualPresentationName(flag) then
+    bump(st, "visualRejected")
+    note(st, "reject_visual", moveKey(flag), "ignored")
+    return nil
+  end
   local target, inAll = self:SeatBlockTarget()
   if target == nil then return nextFn(enabled, flag, ...) end
   local key, stockSeat = moveKey(flag), self:StockSeat()
@@ -349,7 +397,6 @@ function Game:SeatMoveBlockCall(nextFn, enabled, flag, ...)
   if run then bump(st, "engine"); return passing(st, nextFn, enabled, flag, ...) end
 end
 
--- The controls of `names` whose stock holding changes: the original runs with those.
 local function controlCall(self, st, names, enabled, flag, target, inAll)
   local stockSeat, forStock = self:StockSeat(), {}
   for _, control in pairs(type(names) == "table" and names or { names }) do
@@ -368,9 +415,14 @@ end
 function Game:SeatControlBlockCall(nextFn, names, enabled, flag, ...)
   local st = self:SeatBlockState()
   if (st.passing or 0) > 0 then return nextFn(names, enabled, flag, ...) end
+  flag = flag or "Generic"
+  if not enabled and Part.isVisualPresentationName(flag) then
+    bump(st, "visualRejected")
+    note(st, "reject_visual", controlKey("*", flag), "ignored")
+    return nil
+  end
   local target, inAll = self:SeatBlockTarget()
   if target == nil or type(names) ~= "table" then return nextFn(names, enabled, flag, ...) end
-  flag = flag or "Generic"
   bump(st, enabled and "remove" or (inAll and "addAll" or "addSeat"))
   note(st, enabled and "remove" or "add", controlKey("*", flag), target)
   local forStock = controlCall(self, st, names, enabled, flag, target, inAll)
@@ -381,6 +433,11 @@ end
 function Game:SeatOneControlCall(nextFn, adding, control, flag, ...)
   local st = self:SeatBlockState()
   if (st.passing or 0) > 0 or control == nil or flag == nil then return nextFn(control, flag, ...) end
+  if adding and Part.isVisualPresentationName(flag) then
+    bump(st, "visualRejected")
+    note(st, "reject_visual", controlKey(control, flag), "ignored")
+    return nil
+  end
   local target, inAll = self:SeatBlockTarget()
   if target == nil then return nextFn(control, flag, ...) end
   bump(st, adding and (inAll and "addAll" or "addSeat") or "remove")
@@ -389,7 +446,7 @@ function Game:SeatOneControlCall(nextFn, adding, control, flag, ...)
   if #forStock > 0 then bump(st, "engine"); return passing(st, nextFn, control, flag, ...) end
 end
 
--- ClearCombatControlBlock(flag): every control the flag blocks, by the removal rule.
+-- ClearCombatControlBlock(flag).
 function Game:SeatClearControlCall(nextFn, flag, ...)
   local st = self:SeatBlockState()
   if (st.passing or 0) > 0 then return nextFn(flag, ...) end
@@ -408,23 +465,25 @@ function Game:SeatClearControlCall(nextFn, flag, ...)
   bump(st, "remove")
   note(st, "remove", controlKey("*", flag), target)
   local forStock = controlCall(self, st, controls, true, flag, target, inAll)
-  -- The retail bookkeeping may hold flags H2T never recorded (made before the hooks).
-  local map = rom.game.SessionMapState
+  local map = rom and rom.game and rom.game.SessionMapState
   local unrecorded = false
   for control, data in pairs(type(map) == "table" and type(map.PlayerControlBlocks) == "table" and map.PlayerControlBlocks or {}) do
     if type(data) == "table" and data[flag] and not seen[control] then unrecorded = true end
   end
   if #forStock > 0 then
-    -- only the controls whose stock holding ended (the stock seat may keep others of the flag)
     bump(st, "engine")
     passing(st, rom.game.ToggleCombatControl, forStock, true, flag)
   end
   if unrecorded then return passing(st, nextFn, flag, ...) end
 end
 
--- A class C all-seats entry: every block call inside it (and in the threads
--- it starts) goes to every seat.
+-- Only genuine gameplay flow barriers (LeaveRoom / LoadMap) enter all-seats scope.
 function Game:SeatBlockNamedEntry(name, nextFn, ...)
+  if Part.isVisualPresentationName(name) then
+    local st = self:SeatBlockState()
+    bump(st, "visualRejected")
+    return nextFn(...)
+  end
   local st = self:SeatBlockState()
   bump(st, "allEntry")
   enterAll(st, 1, name)
@@ -434,19 +493,8 @@ function Game:SeatBlockNamedEntry(name, nextFn, ...)
   return table.unpack(results, 2, results.n)
 end
 
--- The functions an enemy's AI task starts with: retail SetupAI
--- (RoomLogic.lua:3557) starts it as thread(StagedAI, enemy) for a staged
--- guardian (3572) or thread(SetAI, name, enemy) otherwise (3581, 3586). Its
--- source digest is in Fields.RETAIL_BASIS (drift check).
 Part.AI_TASKS = { "SetAI", "StagedAI" }
 
--- thread(func, ...) inside an all-seats entry: the new task is inside it too,
--- except an enemy's AI task (Part.AI_TASKS): the enemy is its own actor with
--- its own subject (P5), not part of the presentation that woke it. Retail
--- BossIntro (an all-seats entry) starts the guardian's AI
--- (EncounterLogic.lua:1932 thread(SetupAI)); before this the whole fight ran
--- "inside the entry" and a grab of seat 2 blocked every seat (bossmp live
--- runs 1-5, L2; run 5's readback: wrapped=EnemyAILogic:5601, StagedAI).
 function Game:SeatBlockThread(nextFn, func, ...)
   local st = self.seatBlock
   if st == nil or type(func) ~= "function" or not self:SeatBlockInAll() then return nextFn(func, ...) end
@@ -456,14 +504,7 @@ function Game:SeatBlockThread(nextFn, func, ...)
   end
   bump(st, "allThread")
   local name = entryName(st)
-  local where = "?"
-  if debug and debug.getinfo then
-    local info = debug.getinfo(func, "S")
-    where = ((info.short_src or "?"):match("([^/\\]+)$") or "?") .. ":" .. tostring(info.linedefined)
-  end
   local function inside(...)
-    st.insideFunc = st.insideFunc or setmetatable({}, { __mode = "k" })
-    st.insideFunc[coroutine.running()] = where
     enterAll(st, 1, name)
     local results = table.pack(pcall(func, ...))
     enterAll(st, -1)
@@ -473,7 +514,6 @@ function Game:SeatBlockThread(nextFn, func, ...)
   return nextFn(TaskAlias.wrap(inside, func), ...)
 end
 
--- The engine's own answer (the retail unit's seat and blocks H2T never recorded).
 function Game:EngineInputAllowed()
   local g = rom.game
   local original = Hooks.original(self:Hooks(), g, "IsInputAllowed") or g.IsInputAllowed
@@ -482,16 +522,10 @@ function Game:EngineInputAllowed()
   return ok and allowed == true
 end
 
--- Retail IsInputAllowed in a seat's task: that seat's answer (no full block:
--- input block, dialogue, cutscene); the retail unit's seat also needs the
--- engine's. Outside a seat's task: the engine's.
 function Game:SeatInputAllowed(nextFn, ...)
-  if type(self.CutsceneBarrierActive) == "function" and self:CutsceneBarrierActive() then
-    return false
-  end
   local target = self:SeatBlockTarget()
   if target == nil or target == "all" then return nextFn(...) end
-  local block = self:SeatInputBlock(target)
+  local block = type(self.SeatInputBlock) == "function" and self:SeatInputBlock(target) or self:SeatStockBlocks(target)
   if block and block.stop then return false end
   if target == self:StockSeat() then return nextFn(...) end
   return true
@@ -509,34 +543,59 @@ function Game:SeatBlockHooks()
     { "IsInputAllowed", function(nextFn, ...) return self:SeatInputAllowed(nextFn, ...) end },
     { "thread", function(nextFn, ...) return self:SeatBlockThread(nextFn, ...) end },
   }
-  for _, name in ipairs(Part.resolveAllEntries(rom and rom.game)) do
+  for _, name in ipairs(Part.resolveAllEntries()) do
     specs[#specs + 1] = { name, function(nextFn, ...) return self:SeatBlockNamedEntry(name, nextFn, ...) end }
   end
   return specs
 end
 
--- The retail blocks a seat holds now: reasons (stock:<name or flag>), and
--- what they stop: stop (every input), move, buttons (control names).
+-- D137 H-17 projection: active gameplay lock reasons + deterministically derived
+-- capability masks (moveBlocked, attackBlocked, interactBlocked).
 function Game:SeatStockBlocks(seat)
   local st = self:SeatBlockState()
-  local reasons, stop, move, buttons
+  local reasons, stop, move, attack, interact, buttons
   local function take(keys)
     for key in pairs(keys) do
       local kind, a, b = key:match("^(%a+):([^:]+):?(.*)$")
       local reason
-      if kind == "input" then stop = true; reason = a
-      elseif kind == "move" then move = true; reason = a
+      if kind == "input" then
+        stop, move, attack, interact = true, true, true, true
+        reason = a
+      elseif kind == "move" then
+        move = true
+        reason = a
       elseif kind == "control" and Part.SEAT_CONTROLS[a] then
-        if a == "Move" then move = true else buttons = buttons or {}; buttons[a] = true end
+        if a == "Move" then
+          move = true
+        elseif a == "Use" then
+          interact = true
+          buttons = buttons or {}
+          buttons[a] = true
+        else
+          attack = true
+          buttons = buttons or {}
+          buttons[a] = true
+        end
         reason = b
       end
-      if reason then reasons = reasons or {}; reasons["stock:" .. reason] = true end
+      if reason then
+        reasons = reasons or {}
+        reasons["stock:" .. reason] = true
+      end
     end
   end
   take(st.all)
   if st.seats[seat] then take(st.seats[seat]) end
   if not reasons then return nil end
-  return { reasons = reasons, stop = stop or nil, move = (stop or move) or nil, buttons = buttons }
+  return {
+    reasons = reasons,
+    stop = stop or nil,
+    move = (stop or move) or nil,
+    moveBlocked = (stop or move) == true,
+    attackBlocked = (stop or attack) == true,
+    interactBlocked = (stop or interact) == true,
+    buttons = buttons,
+  }
 end
 
 function Game:SeatBlockLines()
@@ -548,7 +607,6 @@ function Game:SeatBlockLines()
   for _, key in ipairs(keys) do counts[#counts + 1] = key .. "=" .. st.n[key] end
   local lines = { ("seatBlock inAll=%s last=%s %s"):format(tostring(self:SeatBlockInAll()),
     st.last and st.last:gsub("%s", "_") or "none", table.concat(counts, " ")) }
-  if st.lastAll then lines[#lines + 1] = "seatBlockLastAll " .. st.lastAll end
   local function row(label, holding)
     local list = {}
     for key in pairs(holding) do list[#list + 1] = key end

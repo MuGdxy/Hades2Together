@@ -2066,6 +2066,16 @@ function CutscenePlay.update(st, g, cut, seat, sendCutscene, inst, opts)
   local mine = seat and cut.states and cut.states[seat] or nil
   local cue = type(cut.cue) == "table" and cut.cue or nil
 
+  -- D137 MP-05 & V-02: Strictly driven by explicit protocol subscription.
+  -- If this seat is not subscribed (`mine == nil`), do not play or emit completion callbacks!
+  if mine == nil then
+    clearPendingHubCut(st)
+    if st.active and st.active.id == cut.id then
+      CutscenePlay.cancel(st, g, "unsubscribed")
+    end
+    return
+  end
+
   -- If our seat already skipped or finished on the authority, abort any local playback at once.
   if mine == "skipped" or mine == "done" then
     clearPendingHubCut(st)

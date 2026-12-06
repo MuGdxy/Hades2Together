@@ -1,12 +1,12 @@
--- Guest local native replay for room entrance presentations
--- (StartRoomPresentation / RoomEntrance*) and biome/info banners
--- (DisplayBiomeLocationBanner / DisplayInfoBanner) (D098 + D040 + D102).
+-- D137 Layer-3 pure read-only local room entrance visual projection (f(S_obs; K)).
 --
--- Invokes retail g[intro.fn](runProxy, roomProxy, argsProxy) directly inside
--- coroutine-scoped hooks (client/ui_helper.lua, same paradigm as
--- CutscenePlay.attach) that block gameplay/persistence/VO side effects, tag
--- visual spawns with H2TView = true, and restore hero alpha/Z/camera/post-FX
--- cleanly on completion, cancellation, room change, or free hero movement.
+-- Strictly unidirectional (partial T / partial V == 0):
+--   * Zero wire visual fields (room.intro / room.bnr purged by D137 V-06).
+--   * Derives optional local visual entrance presentation strictly from read-only
+--     room identity (room.name, room.inst) and static g.RoomData[room.name] (K).
+--   * Never mutates g.CurrentRun, g.GameState, g.SessionMapState, or blocks authority.
+--   * Immediately cancels and restores pure visual state (Duration = 0) on room
+--     change, cutscene activation, reset, or free local hero movement.
 
 local UiHelper = import("client/ui_helper.lua")
 local Fallback = import("gameplay/mp_api.lua").Fallback
@@ -34,10 +34,6 @@ local function exists(g, id)
   return ok and res == true
 end
 
-local function validTarget(g, id)
-  return exists(g, id) and id or nil
-end
-
 local function currentHero(g, heroId)
   local run = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or nil
   local hero = run and type(run.Hero) == "table" and run.Hero or nil
@@ -48,9 +44,7 @@ end
 
 local function roomZoom(g, roomName)
   local data = type(g) == "table" and type(g.RoomData) == "table" and roomName and g.RoomData[roomName] or nil
-  local run = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or nil
-  local cur = run and type(run.CurrentRoom) == "table" and run.CurrentRoom or nil
-  local z = (cur and cur.Name == roomName and cur.ZoomFraction) or (type(data) == "table" and data.ZoomFraction) or 1.0
+  local z = (type(data) == "table" and data.ZoomFraction) or 1.0
   return finite(z) and z > 0 and z or 1.0
 end
 
@@ -74,12 +68,8 @@ end
 local function ensureState(st)
   st.playedInsts = st.playedInsts or {}
   st.playedOrder = st.playedOrder or {}
-  st.seenBanners = st.seenBanners or {}
-  st.seenBannerOrder = st.seenBannerOrder or {}
-  st.bannerTags = st.bannerTags or {}
   st.gen = st.gen or 0
   st.played = st.played or 0
-  st.banners = st.banners or 0
   st.errors = st.errors or 0
   st.fallbacks = st.fallbacks or Fallback.newBucket()
   return st
@@ -92,14 +82,8 @@ function RoomIntro.new()
     active = nil,
     playedInsts = {},
     playedOrder = {},
-    seenBanners = {},
-    seenBannerOrder = {},
-    bannerTags = {},
-    pendingBanner = nil,
     played = 0,
-    banners = 0,
     lastFn = nil,
-    lastBanner = nil,
     errors = 0,
     lastError = nil,
     fallbacks = Fallback.newBucket(),
@@ -110,7 +94,7 @@ function RoomIntro.isActive(st)
   return st ~= nil and st.active ~= nil and not st.active.cancelled
 end
 
--- Camera hold for CameraWindow.guest while a room entrance pan/zoom runs.
+-- Camera hold for CameraWindow.guest while a local room entrance pan/zoom runs.
 function RoomIntro.camera(st)
   if RoomIntro.isActive(st) then
     return { hold = "roomIntro:" .. tostring(st.active.fn or "intro") }
@@ -166,11 +150,6 @@ local function cleanupTask(g, task, cancelled)
   end
   task.ownedIds = {}
 
-  if type(task.restoreFn) == "function" then
-    pcall(task.restoreFn)
-    task.restoreFn = nil
-  end
-
   if type(g) ~= "table" then return end
   local hero, heroId = currentHero(g, task.heroId)
   if heroId and exists(g, heroId) then
@@ -207,11 +186,6 @@ local function cleanupTask(g, task, cancelled)
   if cancelled and task.zoomEnd then
     call(g, "AdjustZoom", { Fraction = task.zoomEnd, LerpTime = 0 })
   end
-  if task.hidCombatUi then
-    task.hidCombatUi = false
-    call(g, "ShowCombatUI", task.hideUiFlag or RoomIntro.UI_BLOCK)
-    call(g, "UnblockCombatUI", task.hideUiFlag or RoomIntro.UI_BLOCK)
-  end
 end
 
 local function finishTask(st, g, task, ok, err)
@@ -223,27 +197,9 @@ local function finishTask(st, g, task, ok, err)
   end
 end
 
-local function clearBanners(st, g)
-  st.pendingBanner = nil
-  if type(g) == "table" then
-    if type(g.killTaggedThreads) == "function" then
-      for _, tag in ipairs(st.bannerTags or {}) do
-        pcall(g.killTaggedThreads, tag)
-      end
-    end
-    if type(g.SessionMapState) == "table" and g.SessionMapState.ShowingInfoBanner then
-      g.SessionMapState.ShowingInfoBanner = false
-    end
-  end
-  st.bannerTags = {}
-end
-
 function RoomIntro.cancel(st, g, reason)
   if not st then return false end
   local task = st.active
-  if reason == "room_change" or reason == "reset" or reason == "hub_local" then
-    clearBanners(st, g)
-  end
   if not task then return false end
   task.cancelled = true
   task.cancelReason = reason
@@ -252,76 +208,58 @@ function RoomIntro.cancel(st, g, reason)
   return true
 end
 
+-- Pure Layer-3 read-only derivation of entrance presentation from static K (g.RoomData).
+function RoomIntro.resolveLocalEntrance(g, roomName)
+  if type(g) ~= "table" or type(roomName) ~= "string" or roomName == "" then return nil end
+  local roomData = type(g.RoomData) == "table" and g.RoomData[roomName] or nil
+  if type(roomData) ~= "table" then return nil end
+  local fn = type(roomData.EntranceFunctionName) == "string" and roomData.EntranceFunctionName or "RoomEntranceStandard"
+  return {
+    fn = fn,
+    roomData = roomData,
+    args = type(roomData.EntranceFunctionArgs) == "table" and roomData.EntranceFunctionArgs or {},
+  }
+end
+
 -- Constructs read-only proxy arguments (runProxy, roomProxy, argsProxy) for
--- retail g[intro.fn](currentRun, currentRoom, args) without mutating g.RoomData.
-function RoomIntro.buildEntranceProxies(g, roomName, intro, heroId)
+-- local visual entrance replay without mutating g.RoomData or g.CurrentRun.
+function RoomIntro.buildEntranceProxies(g, roomName, localSpec, heroId)
   local heroBase, resolvedHeroId = currentHero(g, heroId)
   local heroProxy = UiHelper.readOnlyProxy(heroBase, { ObjectId = resolvedHeroId })
-  local roomData = type(g.RoomData) == "table" and roomName and g.RoomData[roomName] or nil
-  local curRoom = type(g.CurrentRun) == "table" and type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom or nil
+  local roomData = localSpec and localSpec.roomData or (type(g.RoomData) == "table" and roomName and g.RoomData[roomName] or nil)
   local zoom = roomZoom(g, roomName)
-  local roomProxy = UiHelper.readOnlyProxy(roomData or curRoom, {
-    Name = roomName or (curRoom and curRoom.Name) or "",
-    CameraStartPoint = validTarget(g, intro.camStart),
-    CameraEndPoint = validTarget(g, intro.camEnd),
-    HeroStartPoint = validTarget(g, intro.heroStart),
-    HeroEndPoint = validTarget(g, intro.heroEnd),
+  local roomProxy = UiHelper.readOnlyProxy(roomData, {
+    Name = roomName or "",
     ZoomFraction = zoom,
-    ZoomStartFraction = intro.zoomStart,
-    IntroSequenceDuration = intro.dur,
-    IntroPanDuration = intro.panDur,
-    EnterWipeAnimationOverride = intro.wipe,
-    EnterSound = intro.sfx,
-    Encounter = (curRoom and type(curRoom.Encounter) == "table" and curRoom.Encounter) or {},
+    Encounter = {},
   })
   local runProxy = UiHelper.readOnlyProxy(g.CurrentRun, {
     Hero = heroProxy,
     CurrentRoom = roomProxy,
-    IsDreamRun = intro.dream == true,
   })
-  local baseArgs = type(roomData) == "table" and type(roomData.EntranceFunctionArgs) == "table" and roomData.EntranceFunctionArgs or nil
-  local argsProxy = UiHelper.readOnlyProxy(baseArgs, {
-    HeroGoalAngle = intro.heroAngle,
-    ZoomStartFraction = intro.zoomStart,
-    ZoomDuration = intro.zoomDur,
-    Sound = intro.sfx,
-    BossIntroSound = intro.bossSfx,
-    BossIntroShake = intro.bossShake,
-    BossIntroShakeDuration = intro.bossShakeDur,
-    BossIntroDelay = intro.bossDelay,
-    LandingAnimation = intro.landAnim,
-    SkipLocationBanner = intro.skipBanner,
-    AngleTowardsIdOnEnd = intro.angleTo,
-  })
+  local argsProxy = UiHelper.readOnlyProxy(localSpec and localSpec.args or nil, {})
   return runProxy, roomProxy, argsProxy, resolvedHeroId
 end
 
-local function startIntro(st, g, inst, intro, roomName, heroId)
+local function startLocalIntro(st, g, inst, localSpec, roomName, heroId)
   ensureState(st)
-  recordHistory(st.playedInsts, st.playedOrder, inst, intro.fn)
-  st.lastFn = intro.fn
+  recordHistory(st.playedInsts, st.playedOrder, inst, localSpec.fn)
+  st.lastFn = localSpec.fn
 
-  local retailFn = type(g) == "table" and type(intro.fn) == "string" and g[intro.fn] or nil
+  local retailFn = type(g) == "table" and type(localSpec.fn) == "string" and g[localSpec.fn] or nil
   if type(retailFn) ~= "function" then
-    -- D136 S5 + X-7: record explicit fallback + error (never count missing fn as played)
-    -- and perform atomic Duration = 0 visibility reset.
-    Fallback.record(st.fallbacks, "room_intro_retail_fn_missing", "fn=" .. tostring(intro.fn))
-    st.errors = (st.errors or 0) + 1
-    st.lastError = "missing retail intro: " .. tostring(intro.fn)
+    Fallback.record(st.fallbacks, "room_intro_local_fn_missing", "fn=" .. tostring(localSpec.fn))
     call(g, "FadeIn", { Duration = 0 })
     return false
   end
 
-  local runProxy, roomProxy, argsProxy, resolvedHeroId = RoomIntro.buildEntranceProxies(g, roomName, intro, heroId)
+  local runProxy, roomProxy, argsProxy, resolvedHeroId = RoomIntro.buildEntranceProxies(g, roomName, localSpec, heroId)
   if not resolvedHeroId then return false end
 
-  -- D136 S5: strict State -> Visual separation. Never mutate g.CurrentRun.IsDreamRun
-  -- or g.CurrentRun.CurrentRoom from the visual layer; retailFn receives read-only
-  -- runProxy / roomProxy / argsProxy exclusively.
   st.gen = st.gen + 1
   local task = {
     inst = inst,
-    fn = intro.fn,
+    fn = localSpec.fn,
     gen = st.gen,
     tag = "H2TRoomIntro#" .. st.gen,
     heroId = resolvedHeroId,
@@ -342,22 +280,7 @@ local function startIntro(st, g, inst, intro, roomName, heroId)
   end
 
   local scope = UiHelper.newScope({
-    -- Zero D040 gameplay/persistence/VO side effects.
-    -- Stock RoomEntranceMaterialize sets MelinoeDeathReEnter and relies on
-    -- FireWeaponFromUnit(WeaponBlink) to stand Melinoe back up; keep weapon
-    -- firing strictly blocked while restoring MelinoeIdle in the same frame.
-    FireWeaponFromUnit = function(_, args)
-      if type(args) == "table" and resolvedHeroId and args.Id == resolvedHeroId then
-        call(g, "SetAnimation", { DestinationId = resolvedHeroId, Name = "MelinoeIdle" })
-      end
-      return nil
-    end,
-    SetAnimation = function(nextFn, args, ...)
-      if type(args) == "table" and resolvedHeroId and args.DestinationId == resolvedHeroId then
-        task.touchedHeroAnim = true
-      end
-      return nextFn(args, ...)
-    end,
+    FireWeaponFromUnit = false,
     PlayVoiceLines = false,
     PlayFirstEligibleVoiceLines = false,
     AddInputBlock = false,
@@ -378,6 +301,12 @@ local function startIntro(st, g, inst, intro, roomName, heroId)
     wait = waitGuard,
     waitUnmodified = waitGuard,
     waitUntil = waitGuard,
+    SetAnimation = function(nextFn, args, ...)
+      if type(args) == "table" and resolvedHeroId and args.DestinationId == resolvedHeroId then
+        task.touchedHeroAnim = true
+      end
+      return nextFn(args, ...)
+    end,
     SpawnObstacle = function(nextFn, args, ...)
       if type(args) == "table" and args.H2TView == nil then args.H2TView = true end
       local id = nextFn(args, ...)
@@ -407,19 +336,6 @@ local function startIntro(st, g, inst, intro, roomName, heroId)
       task.fadedOut = false
       return nextFn(args, ...)
     end,
-    HideCombatUI = function(nextFn, flag, ...)
-      task.hidCombatUi = true
-      task.hideUiFlag = flag or RoomIntro.UI_BLOCK
-      return nextFn(flag, ...)
-    end,
-    ShowCombatUI = function(nextFn, flag, ...)
-      task.hidCombatUi = false
-      return nextFn(flag, ...)
-    end,
-    UnblockCombatUI = function(nextFn, flag, ...)
-      task.hidCombatUi = false
-      return nextFn(flag, ...)
-    end,
     AdjustColorGrading = function(nextFn, args, ...)
       task.touchedColorGrade = type(args) == "table" and args.Name ~= "Off"
       return nextFn(args, ...)
@@ -440,13 +356,7 @@ local function startIntro(st, g, inst, intro, roomName, heroId)
       if type(args) == "table" and finite(args.Distance) and args.Distance > 0 then task.raisedZ = true end
       return nextFn(args, ...)
     end,
-    SetUnitProperty = function(nextFn, args, ...)
-      if type(args) == "table" and (args.Property == "CollideWithObstacles" or args.Property == "CollideWithUnits")
-        and args.Value == false then
-        return nil
-      end
-      return nextFn(args, ...)
-    end,
+    SetUnitProperty = false,
   })
   task.scope = scope
 
@@ -458,109 +368,6 @@ local function startIntro(st, g, inst, intro, roomName, heroId)
   return true
 end
 
--- Builds vanilla DisplayBiomeLocationBanner / DisplayInfoBanner args from a
--- validated banner payload (never mutates bnr).
-function RoomIntro.buildBannerArgs(bnr, threadTag)
-  local args = {
-    Text = bnr.text,
-    TitleText = bnr.kind == "info" and bnr.text or nil,
-    SubtitleText = bnr.subtitle,
-    DreamText = bnr.dreamText,
-    SkipDreamSubtitle = bnr.skipDreamSubtitle,
-    Delay = bnr.delay,
-    Duration = bnr.duration,
-    SubtitleDelay = bnr.subDelay,
-    Color = bnr.color,
-    FadeColor = bnr.fadeColor,
-    TextFadeColor = bnr.kind == "info" and bnr.fadeColor or nil,
-    TextColor = bnr.textColor,
-    SubTextColor = bnr.subColor,
-    FontScale = bnr.fontScale,
-    AnimationName = bnr.anim,
-    AnimationOutName = bnr.animOut,
-    IconBackingAnimationName = bnr.iconAnim,
-    IconBackingAnimationOutName = bnr.iconAnimOut,
-    Icon = bnr.icon,
-    IconScale = bnr.iconScale,
-    AdditionalAnimation = bnr.addAnim,
-    BackingGradientAnimationName = bnr.gradAnim,
-    Layer = bnr.layer,
-    TextOffsetY = bnr.offsetY,
-    SubtitleOffsetY = bnr.subOffsetY,
-    BackgroundY = bnr.bgY,
-    TextRevealSound = bnr.revealSfx,
-    SubtitleTextRevealSound = bnr.subRevealSfx,
-    AppearSound = bnr.appearSfx,
-    SkipTextScaling = bnr.skipScale,
-    TitleFont = bnr.titleFont,
-    SubtitleFont = bnr.subFont,
-    ThreadName = threadTag,
-  }
-  if bnr.subKey ~= nil or bnr.subVal ~= nil then
-    args.SubtitleData = { LuaKey = bnr.subKey, LuaValue = bnr.subVal }
-  end
-  return args
-end
-
--- Triggers a stock DisplayBiomeLocationBanner / DisplayInfoBanner locally on
--- the guest, deduplicated by bnr.id and deferred while a full-screen cutscene
--- is active.
-function RoomIntro.onBanner(st, g, bnr, inst, opts)
-  if not st or type(g) ~= "table" or type(bnr) ~= "table" or type(bnr.id) ~= "number" then
-    return false
-  end
-  ensureState(st)
-  if st.seenBanners[bnr.id] then return false end
-  opts = opts or {}
-  if opts.cutsceneActive then
-    st.pendingBanner = { bnr = bnr, inst = inst }
-    return false
-  end
-
-  local fn
-  if bnr.kind == "biome" and type(g.DisplayBiomeLocationBanner) == "function" then
-    fn = g.DisplayBiomeLocationBanner
-  elseif type(g.DisplayInfoBanner) == "function" then
-    fn = g.DisplayInfoBanner
-  end
-  if type(fn) ~= "function" then return false end
-
-  recordHistory(st.seenBanners, st.seenBannerOrder, bnr.id, true)
-  local tag = "H2TRoomBanner#" .. tostring(bnr.id)
-  st.bannerTags[#st.bannerTags + 1] = tag
-  while #st.bannerTags > 16 do table.remove(st.bannerTags, 1) end
-
-  local stockArgs = RoomIntro.buildBannerArgs(bnr, tag)
-  local label = bnr.text or bnr.dreamText or bnr.subtitle or "banner"
-  st.banners = st.banners + 1
-  st.lastBanner = label
-
-  local runner = function()
-    local ok, err = pcall(fn, nil, stockArgs)
-    if not ok then
-      st.errors = (st.errors or 0) + 1
-      st.lastError = "banner:" .. tostring(err):gsub("[%z\1-\31\127]", " "):sub(1, 100)
-      if type(g.SessionMapState) == "table" and g.SessionMapState.ShowingInfoBanner then
-        g.SessionMapState.ShowingInfoBanner = false
-      end
-    end
-  end
-
-  if type(g.thread) == "function" then
-    local ok, err = pcall(g.thread, runner)
-    if not ok then
-      st.errors = (st.errors or 0) + 1
-      st.lastError = "banner_thread:" .. tostring(err):gsub("[%z\1-\31\127]", " "):sub(1, 100)
-      return false
-    end
-  else
-    runner()
-  end
-  return true
-end
-
--- Cancels any active intro/banner cleanly as soon as the authority room
--- instance changes (called before the render-bracket wait in View.update).
 function RoomIntro.onRoomChange(st, g, inst)
   if not st then return end
   ensureState(st)
@@ -570,8 +377,8 @@ function RoomIntro.onRoomChange(st, g, inst)
   if inst ~= nil then st.inst = inst end
 end
 
--- Per-frame guest update after View.align.
--- opts: { cutsceneActive = bool, blocked = bool }.
+-- Per-frame Layer-3 read-only projection update after View.align.
+-- Driven solely by observable room state (room.name, room.inst) and static RoomData.
 function RoomIntro.update(st, g, room, seat, heroId, opts)
   if not st or type(g) ~= "table" or type(room) ~= "table" then return end
   ensureState(st)
@@ -585,21 +392,6 @@ function RoomIntro.update(st, g, room, seat, heroId, opts)
     return
   end
 
-  -- Flush any banner deferred while a full-screen cutscene was playing.
-  if st.pendingBanner then
-    local pending = st.pendingBanner
-    st.pendingBanner = nil
-    if pending.inst == nil or pending.inst == inst then
-      RoomIntro.onBanner(st, g, pending.bnr, inst, { cutsceneActive = false })
-    end
-  end
-
-  -- State-backed banner fallback (deduplicated by bnr.id with ev2).
-  if type(room.bnr) == "table" then
-    RoomIntro.onBanner(st, g, room.bnr, inst, { cutsceneActive = false })
-  end
-
-  -- Release camera/intro immediately if input is unblocked and local hero moves freely.
   if st.active and not st.active.cancelled and opts.blocked == false and type(heroId) == "number" then
     local hx, hy = heroLocation(g, heroId)
     if hx and hy then
@@ -614,20 +406,20 @@ function RoomIntro.update(st, g, room, seat, heroId, opts)
     end
   end
 
-  -- Start room entrance presentation once per room.inst (story scenes handle their own rooms).
-  if type(room.intro) == "table" and inst ~= nil and not st.playedInsts[inst] and not st.active
+  -- Opt-in pure local visual entrance replay from static RoomData (never wire-pushed).
+  if opts.enableLocalIntro == true and inst ~= nil and not st.playedInsts[inst] and not st.active
     and room.cr == nil and room.fb == nil then
-    startIntro(st, g, inst, room.intro, room.name, heroId)
+    local localSpec = RoomIntro.resolveLocalEntrance(g, room.name)
+    if localSpec then
+      startLocalIntro(st, g, inst, localSpec, room.name, heroId)
+    end
   end
 end
 
--- Structured readback line for view-status.txt.
 function RoomIntro.lines(st, lines)
-  lines[#lines + 1] = ("roomIntro played=%d banners=%d lastFn=%s lastBanner=%s active=%s errors=%d lastError=%s"):format(
+  lines[#lines + 1] = ("roomIntro played=%d lastFn=%s active=%s errors=%d lastError=%s"):format(
     st and st.played or 0,
-    st and st.banners or 0,
     tostring(st and st.lastFn or "none"):gsub("%s", "_"),
-    tostring(st and st.lastBanner or "none"):gsub("%s", "_"),
     tostring(RoomIntro.isActive(st)),
     st and st.errors or 0,
     st and st.lastError and tostring(st.lastError):gsub("%s", "_"):sub(1, 120) or "none")

@@ -1,9 +1,8 @@
 local Connection = import("client/connection.lua")
 local MpApi = import("gameplay/mp_api.lua")
+local NetBudget = import("protocol/net_budget.lua")
 local View = import("client/view.lua")
 local Own = import("client/own_seat.lua")
-local Edges = import("authority/input_edges.lua")
-local Actions = import("protocol/actions.lua")
 local ClosureFile = import("client/closure_file.lua")
 local PartyVoiceRelay = import("client/party_voice_relay.lua")
 local AiCompanion = import("client/ai_companion.lua")
@@ -33,9 +32,17 @@ function Play.new(socket, config, report, steamOpts)
   -- the own seat's prediction (client/own_seat.lua).
   steamOpts = type(steamOpts) == "table" and steamOpts or {}
   local view = View.new()
-  -- Enable RFC-3550 adaptive jitter buffer uniformly across all connections
-  -- (TCP localhost, LAN, Steam SDR WAN — zero address/transport special cases).
+  -- D137 §3.1/§3.5 adaptive jitter buffer driven by NetBudget.computeTargetBufferMs:
+  --   Localhost: 33.3 ms
+  --   WAN / Inter-region: clamp(2*Ts + 3*sigma_j, 66.7, 200.0) ms
   view.adaptiveBuffer = true
+  view.netBudget = NetBudget
+  local addr = config and config.serverAddress or nil
+  local isLocalAddr = addr == "127.0.0.1" or addr == "localhost" or addr == "::1"
+  if isLocalAddr and not (config and config.transport == "steam") then
+    view.rttMs = 0.5
+    view.jitter = 0.0003
+  end
   local rxCfg = config and config.partyVoiceRxPath or nil
   local txCfg = config and config.partyVoiceTxPath or nil
   local partyVoice = PartyVoiceRelay.new({ rxPath = rxCfg, txPath = txCfg })
@@ -125,6 +132,22 @@ function Play:ensureAgentBridge()
     end
   end
   return self.agentBridge
+end
+
+function Play:updateNetworkMetrics(rttMs, jitterSigmaMs)
+  if not self.view then return NetBudget.computeTargetBufferMs(rttMs, jitterSigmaMs) end
+  if type(rttMs) == "number" and rttMs == rttMs and rttMs >= 0 then
+    self.view.rttMs = rttMs
+  end
+  if type(jitterSigmaMs) == "number" and jitterSigmaMs == jitterSigmaMs and jitterSigmaMs >= 0 then
+    self.view.jitter = jitterSigmaMs / 1000
+  end
+  return View.targetBufferMs(self.view, rttMs, jitterSigmaMs)
+end
+
+function Play:targetBufferMs()
+  if not self.view then return NetBudget.T_BUF_MIN_MS end
+  return View.targetBufferMs(self.view)
 end
 
 function Play:resolvedName()
@@ -304,6 +327,12 @@ function Play:step(game, menuOpen)
       if not failure and not inputError and type(self.client.ping) == "function" then
         self.client:ping(now)
       end
+      if self.view and self.client then
+        local rtt = self.client.rttMs or self.client.pingMs
+        if type(rtt) == "number" and rtt == rtt and rtt >= 0 then
+          self.view.rttMs = rtt
+        end
+      end
     elseif not failure and self.client.queued then
       -- D087: the authority holds this new identity until the team is at the
       -- crossroads; it seats it then (no welcome timeout while held).
@@ -391,40 +420,22 @@ function Play:ownSent(game, now, state, scripted)
   local moving = state and ((state.moveX or 0) ~= 0 or (state.moveY or 0) ~= 0 or (state.buttons or 0) ~= 0)
   local x, y
   if game.LocalHeroLocation then x, y = game:LocalHeroLocation() end
-  local queued = own.padEdges and #own.padEdges.queue > 0
   if own.blocked then
-    -- D125: while the authority pauses/locks this seat, never feed local human
-    -- or scripted samples into the local pad; release once if non-neutral was
-    -- previously latched and drop queued edges so stale presses cannot leak.
-    if own.padEdges and #own.padEdges.queue > 0 then
-      own.padEdges.queue = {}
-    end
     if own.padActive and not own.pausePadDriving and game.SubmitLocalPad then
       own.padSeq = (own.padSeq or 0) + 1
       local accepted = game:SubmitLocalPad({ moveX = 0, moveY = 0, aimX = 0, aimY = 0, buttons = 0 }, own.padSeq)
       if accepted then own.padActive = nil end
     end
-  elseif (scripted or queued) and game.SubmitLocalPad then
-    -- The local stock pad takes the same edges as the authority's sampler
-    -- (authority/input_edges.lua): a press between two samples is held for
-    -- one stock batch, and buttons without a native sampler are not executed.
-    -- What is still queued when the script ends keeps draining.
-    own.padEdges = own.padEdges or Edges.new()
-    if scripted then Edges.push(own.padEdges, state, Actions.NATIVE_FIRST) end
-    local sample = Edges.take(own.padEdges, own.padApplied, now)
-    if sample then
-      own.padSeq = (own.padSeq or 0) + 1
-      local accepted, reason = game:SubmitLocalPad(sample, own.padSeq)
-      own.padRefused = not accepted and reason or nil
-      if accepted then
-        Edges.submitted(own.padEdges, sample, own.padSeq, now)
-        local active = (sample.moveX or 0) ~= 0 or (sample.moveY or 0) ~= 0 or (sample.buttons or 0) ~= 0
-        own.padActive = active or nil
-      end
+  elseif scripted and game.SubmitLocalPad then
+    own.padSeq = (own.padSeq or 0) + 1
+    local accepted, reason = game:SubmitLocalPad(scripted, own.padSeq)
+    own.padRefused = not accepted and reason or nil
+    if accepted then
+      local active = (scripted.moveX or 0) ~= 0 or (scripted.moveY or 0) ~= 0 or (scripted.buttons or 0) ~= 0
+      own.padActive = active or nil
     end
   end
   if moving then own.lastInputAt = now end
-  -- A move from rest: the latency marks (Own.frame) start here.
   local move = state and ((state.moveX or 0) ~= 0 or (state.moveY or 0) ~= 0)
   if move and not own.wasMoving and x then
     own.segmentStarted = { at = now, seq = seq, x = x, y = y }
@@ -433,16 +444,12 @@ function Play:ownSent(game, now, state, scripted)
   own.wasMoving = move
   local angle = game.LocalHeroFacing and game:LocalHeroFacing()
   if x then
-    -- Seal the previously sent input step with its post-integration local hero
-    -- state before opening the new step's record (matches authority ack=prevSeq).
     if own.pendingRecordSeq and own.pendingRecordSeq < seq then
       Own.seal(own, own.pendingRecordSeq, x, y, now, angle)
     end
     Own.record(own, seq, x, y, now, moving, angle)
     own.pendingRecordSeq = seq
   end
-  -- D044 control mode readback (hack/aim.lua) for the status lines.
-  if game.AimModeLine and game.aimMode then own.aimLine = game:AimModeLine() end
 end
 
 return Play
