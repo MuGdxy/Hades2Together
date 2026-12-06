@@ -1,4 +1,3 @@
-local Actions = import("protocol/actions.lua")
 local Codec = import("protocol/codec.lua")
 local NetBudget = import("protocol/net_budget.lua")
 
@@ -9,25 +8,6 @@ Messages.VIEW = 2
 
 function Messages.accepts(protocol)
   return protocol == Messages.PROTOCOL
-end
-
--- taps (optional): press edges since the previous frame of the connection,
--- one count per action bit (Actions order, index 1 = Attack1); a press and
--- release between two 20 Hz samples is not lost (audit B #2,
--- docs/input.md "短按").
-function Messages.input(tick, playerId, moveX, moveY, buttons, aimX, aimY, seq, taps)
-  return {
-    t = "in",
-    tick = tick,
-    playerId = playerId,
-    moveX = moveX,
-    moveY = moveY,
-    buttons = buttons == nil and 0 or buttons,
-    aimX = aimX == nil and 0 or aimX,
-    aimY = aimY == nil and 0 or aimY,
-    seq = seq,
-    taps = taps,
-  }
 end
 
 -- view = 2 (required): the connection receives snap2/ev2. watch = true asks
@@ -118,51 +98,8 @@ function Messages.boonScope(opportunity)
   end
 end
 
-local inputFields = {
-  t = true, tick = true, playerId = true, seq = true,
-  moveX = true, moveY = true, aimX = true, aimY = true, buttons = true, taps = true,
-}
-
-Messages.MAX_TAPS = 15 -- press edges of one button within one frame
-
--- taps: nil, or one count 0..MAX_TAPS per action bit (Actions.COUNT entries).
-function Messages.validTaps(taps)
-  if taps == nil then return true end
-  if type(taps) ~= "table" or #taps ~= Actions.COUNT then return false end
-  local count = 0
-  for k, v in pairs(taps) do
-    count = count + 1
-    if not integer(k, 1, Actions.COUNT) or not integer(v, 0, Messages.MAX_TAPS) then return false end
-  end
-  return count == Actions.COUNT
-end
-
-function Messages.validInput(msg, maxPlayers)
-  if type(msg) ~= "table" or msg.t ~= "in" then
-    return false
-  end
-  for key in pairs(msg) do
-    if not inputFields[key] then
-      return false
-    end
-  end
-  return integer(msg.playerId, 1, maxPlayers)
-    and integer(msg.seq, 1, 9007199254740991)
-    and Messages.validTick(msg.tick)
-    and Messages.validAxis(msg.moveX) and Messages.validAxis(msg.moveY)
-    and Messages.validAxis(msg.aimX) and Messages.validAxis(msg.aimY)
-    and Messages.validAim(msg.aimX, msg.aimY)
-    and Actions.validMask(msg.buttons)
-    and Messages.validTaps(msg.taps)
-end
-
--- aimX/aimY: a world direction in the moveX/moveY frame (hack/aim.lua);
--- both zero means no aim, otherwise the vector is at least AIM_MIN long.
-Messages.AIM_MIN = 0.05
-
-function Messages.validAim(aimX, aimY)
-  return (aimX == 0 and aimY == 0) or aimX * aimX + aimY * aimY >= Messages.AIM_MIN * Messages.AIM_MIN
-end
+-- D137 §9.2: Legacy buttons/taps bitmask input (`t = "in"`) purged;
+-- all client uplinks use source-agnostic D137 boundary primitives (§2.2).
 
 -- Snapshot v2 and event stream (docs/research/guest-render.md section 9;
 -- implementation notes in docs/view-protocol.md).

@@ -109,7 +109,6 @@ class LocalNavigator:
     PROGRESS_IMPROVE_PX: float = 55.0
     EXPECTED_RUN_SPEED_PX_S: float = 280.0
     ETA_MOVE_WINDOW_SEC: float = 3.0
-    DASH_BIT: int = 8
     RADAR_TTL: float = 1.5
     RADAR_BLOCKED_CELL_TTL: float = 6.0
     RADAR_SECTOR_HALF_RAD: float = math.radians(34.0)
@@ -840,16 +839,22 @@ class LocalNavigator:
         hy: float | None,
         dx: float,
         dy: float,
-        buttons: int,
+        tokens: tuple[str, ...] | list[str] | str | None,
         now: float,
-    ) -> int:
-        """Strip Dash (Rush) bit if the commanded heading points into a blocked wall/stump sector."""
-        if not (int(buttons) & self.DASH_BIT):
-            return int(buttons)
+    ) -> tuple[str, ...]:
+        """Strip semantic 'dash' token if the commanded heading points into a blocked wall/stump sector."""
+        if tokens is None:
+            norm: tuple[str, ...] = ()
+        elif isinstance(tokens, str):
+            norm = tuple(t.strip() for t in tokens.split(",") if t.strip() and t.strip() != "none")
+        else:
+            norm = tuple(str(t).strip() for t in tokens if str(t).strip() and str(t).strip() != "none")
+        if "dash" not in norm:
+            return norm
         if self.is_heading_blocked(dx, dy, hx, hy, now):
             self.dash_blocked_count += 1
-            return int(buttons) & ~self.DASH_BIT
-        return int(buttons)
+            return tuple(t for t in norm if t != "dash")
+        return norm
 
     def stuck_seconds(self, now: float) -> float:
         if self.stuck_progress_at is None:

@@ -3,7 +3,6 @@
 -- D122/D123: spatial placement delegates to the narrow SeatNav adapter
 -- (hack/seat_nav.lua + authority/nav_scatter.lua) rather than hardcoded rings.
 
-local GuestInput = import("hack/guest_input.lua")
 local Hooks = import("hack/hooks.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local NavScatter = import("authority/nav_scatter.lua")
@@ -19,6 +18,147 @@ local stockId = Util.stockId
 
 local Part = { methods = {}, MAX_SPAWN_POINT_DIST = 350, ENTRANCE_ALIGN_MAX_DIST = 220 }
 local Game = Part.methods
+
+-- Pad-less native secondary-seat helpers (Wave-1C frozen rom.data.* API).
+-- Signature: rom.data.h2t_guest_owner(hostId, epoch, pointId, retain, seat, reserve)
+-- (no `connection` param, no `h2t_guest_connection`/`h2t_guest_clear`/`h2t_guest_submit`).
+local function guestStates(game)
+  game.guestInputs = game.guestInputs or {}
+  return game.guestInputs
+end
+
+local function guestSupports(native)
+  return type(native) == "table"
+    and type(native.h2t_guest_owner) == "function"
+    and type(native.h2t_guest_capacity) == "function"
+end
+
+local function guestActor(native, seat)
+  if type(native) == "table" and type(native.h2t_guest_actor) == "function" and type(native.h2t_guest_capacity) == "function" then
+    return native.h2t_guest_actor(seat)
+  end
+end
+
+local function guestSeats(stockSeat, slots, retained)
+  local ids = {}
+  for id in pairs(slots or {}) do
+    if id ~= stockSeat then ids[#ids + 1] = id end
+  end
+  for id in pairs(retained or {}) do
+    if not slots or not slots[id] then ids[#ids + 1] = id end
+  end
+  table.sort(ids)
+  return ids
+end
+
+local function isActorDown(actor)
+  return type(actor) == "table" and (actor.IsDead == true or actor.Health == 0)
+end
+
+function Game:GuestStates()
+  return guestStates(self)
+end
+
+function Game:GuestActor(seat)
+  return guestActor(rom and rom.data or nil, seat)
+end
+
+function Game:GuestSeatIds()
+  local slots = self.session and self.session.slots
+  return guestSeats(self:StockSeat(), slots, guestStates(self))
+end
+
+local function updatePadLessGuestSeat(game, native, seat)
+  if not guestSupports(native) then return end
+  local states = guestStates(game)
+  local state = states[seat]
+  local slot = game.session and game.session.slots[seat]
+  local room, hero, load = game:SeatWorld()
+  local run = game:GuestCombatRun(room)
+  if state and state.betweenRooms and state.session == game.session and state.slot == slot then
+    if not load or not game:LoadedRoom(room) then return end
+    state = nil
+  end
+  if state and not state.betweenRooms and not state.run
+    and load == state.load and room == state.room and hero == state.hero then
+    state.run = run
+  end
+  if state and (state.retiring or state.session ~= game.session or not slot or slot ~= state.slot or load ~= state.load
+    or room ~= state.room or hero ~= state.hero or (run and state.run ~= run)) then
+    local keep = state.session == game.session and slot ~= nil and state.slot == slot
+    state.retiring = true
+    -- Wave-1C frozen 6-argument pad-less signature (no connection arg)
+    local result = native.h2t_guest_owner(0, state.load, 0, false, seat, keep)
+    state.ready, state.id = false, nil
+    state.reason = (type(result) == "table" and result.status) or "retirement pending"
+    if type(result) == "table" and result.epoch == 0 then
+      if state.spawnMarker then game:ReleaseGuestSpawnPoint(state) end
+      if keep then
+        states[seat] = { betweenRooms = true, seatId = seat, session = game.session,
+          slot = slot, load = state.load, room = state.room, run = state.run, reason = "waiting for room" }
+      else
+        states[seat] = nil
+      end
+    end
+    return
+  end
+  if not slot or not load then return end
+  if not state then
+    state = { seatId = seat, session = game.session, slot = slot, load = load, room = room,
+      hero = hero, native = native, run = run }
+    states[seat] = state
+  end
+  local down = isActorDown(state.actor)
+  local point = 0
+  if not down and not state.sawOwner and game:LoadedRoom(room) then
+    if not game.guestResource and type(native.register_file_redirect) == "function" and _PLUGIN then
+      native.register_file_redirect("Maps/bin/H2TGuest.thing_bin", _PLUGIN.plugins_mod_folder_path .. "/hack/H2TGuest.bin")
+      game.guestResource = true
+    end
+    point = game:GuestSpawnPoint(hero.ObjectId, state) or 0
+  end
+  -- Wave-1C frozen 6-argument pad-less signature: h2t_guest_owner(hostId, epoch, pointId, retain, seat, reserve)
+  local result = native.h2t_guest_owner(hero.ObjectId, load, point, true, seat, false)
+  if down then
+    if type(result) ~= "table" or result.id ~= state.id or result.publication ~= state.publication then
+      state.id = nil
+    end
+    state.ready, state.reason = false, "seat down"
+    return
+  end
+  if type(result) ~= "table" or not result.id then
+    state.id, state.ready = nil, false
+    local status = type(result) == "table" and result.status or "unavailable"
+    state.reason = (status == "empty") and (state.sawOwner and "original guest retired" or "waiting for a clear room spawn point") or status
+    return
+  end
+  if state.spawnMarker then game:ReleaseGuestSpawnPoint(state) end
+  state.id, state.sawOwner, state.publication = result.id, true, result.publication
+  local attached, reason = game:EnsureGuestActor(state)
+  if not attached then
+    state.ready, state.reason = false, reason or "waiting for original attached hero table"
+    return
+  end
+  if state.staffPublication ~= state.publication or not state.staffStatus then
+    local ok, eqRes = pcall(game.EquipGuestWeapon, game, state)
+    state.staffStatus = ok and eqRes or ("guest weapon setup failed: " .. tostring(eqRes))
+    state.staffPublication = state.publication
+  end
+  if not Session.slotOnline(slot) then
+    state.ready, state.reason = false, "offline"
+    return
+  end
+  state.ready, state.reason = true, "ready"
+end
+
+function Game:UpdateGuestSeats(native)
+  native = native or (rom and rom.data)
+  if not guestSupports(native) then return end
+  local slots = self.session and self.session.slots
+  for _, seat in ipairs(guestSeats(self:StockSeat(), slots, guestStates(self))) do
+    updatePadLessGuestSeat(self, native, seat)
+  end
+end
 
 -- The binding layer (no host seat, D048/D049). The engine has one retail
 -- player unit; stockSeat is the seat it belongs to: the first seat that
@@ -70,7 +210,7 @@ end
 -- The native guest unit of a seat that is not the stock seat, if bound here.
 function Game:BoundGuestUnit(playerId)
   if playerId == self:StockSeat() then return end
-  local state = GuestInput.states(self)[playerId]
+  local state = guestStates(self)[playerId]
   if not state or not state.actor then return end
   local game = rom.game
   local room = self:ActiveRoom(game)
@@ -78,7 +218,7 @@ function Game:BoundGuestUnit(playerId)
   local stock = self:StockHero()
   if not room or room ~= state.room or stock ~= state.hero
       or not game.SessionState or game.SessionState.MapLoads ~= state.load then return end
-  local bound = GuestInput.actor(rom.data, playerId)
+  local bound = guestActor(rom.data, playerId)
   if bound and bound.id == state.id and bound.actor == state.actor and bound.load == state.load
     and state.actor.ObjectId == state.id and state.actor ~= stock then
     return state.actor
@@ -120,7 +260,7 @@ function Game:GuestSpawnPoint(hero, joining)
     local dx, dy = x - hx, y - hy
     return dx * dx + dy * dy <= maxDistSq
   end
-  for _, guest in pairs(GuestInput.states(self)) do
+  for _, guest in pairs(guestStates(self)) do
     if guest ~= joining and guest.room == room and guest.load == load then
       -- Include offline actors and joins queued for the same native input return.
       local id = guest.id or guest.pendingSpawn or guest.spawnMarker
@@ -499,7 +639,7 @@ function Game:EquipSeatPrimaryWeapon(seat, name)
   local hero = self:SeatHero(seat)
   if type(hero) ~= "table" or type(g.CurrentRun) ~= "table" then return nil, "the seat has no hero" end
   if channel == "guest" then
-    local guestState = GuestInput.states(self)[seat]
+    local guestState = guestStates(self)[seat]
     if not guestState then return nil, "guest state unavailable" end
     local status = self:EquipGuestWeapon(guestState, name)
     guestState.staffStatus = status
@@ -534,7 +674,7 @@ end
 -- hack/down.lua). Outside a combat run (hub) the table is a fresh
 -- CreateNewHero result, as before.
 function Game:EnsureGuestActor(state)
-  local binding = GuestInput.actor(state.native, state.seatId)
+  local binding = guestActor(state.native, state.seatId)
   if not binding or binding.id ~= state.id or binding.load ~= state.load then return false end
   if binding.empty and not state.attachAttempted then
     local g = rom.game
@@ -560,7 +700,7 @@ function Game:EnsureGuestActor(state)
     if type(actor) ~= "table" or actor == state.hero then return false end
     actor.ObjectId = state.id
     g.AttachLua({ Id = state.id, Table = actor })
-    binding = GuestInput.actor(state.native, state.seatId)
+    binding = guestActor(state.native, state.seatId)
     if not binding or binding.actor ~= actor or binding.id ~= state.id or binding.load ~= state.load then return false end
     state.actor = actor
   end

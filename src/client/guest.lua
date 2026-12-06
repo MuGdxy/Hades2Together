@@ -9,6 +9,8 @@
 -- the new modules' fields (src/migrate.lua) before anything reads it.
 
 local Migrate = import("migrate.lua")
+local Phi = import("input/phi.lua")
+local Predictor = import("client/predictor.lua")
 local HubLocal = import("client/hub_local.lua")
 local TalkLocal = import("client/talk_local.lua")
 local CutscenePlay = import("client/cutscene_play.lua")
@@ -49,29 +51,40 @@ local function warn(ctx, state, key, label, ok, err)
   state[key] = not ok and err or nil
 end
 
-local function makePadDriver(game)
-  if type(game) ~= "table" or type(game.LocalPadReady) ~= "function" or type(game.DriveLocalPad) ~= "function" then
-    return nil
+-- D137 v0.2.0: Unified source-symmetric Phi -> Predictor pipeline (zero source branching,
+-- zero virtual gamepad / localPad / human-native / aiLocked branches).
+local function ensurePredictor(play, game)
+  if type(play) ~= "table" then return nil end
+  if not play.phiAdapter then
+    play.phiAdapter = Phi.newAdapter()
   end
-  return {
-    ready = function() return game:LocalPadReady() end,
-    drive = function(mx, my, seq) return game:DriveLocalPad(mx, my, seq) end,
-  }
+  if not play.predictor then
+    local hx, hy = 0, 0
+    if type(game) == "table" and type(game.HeroId) == "function" and type(game.location) == "function" then
+      local id = game:HeroId()
+      if id then
+        local lx, ly = game:location(id)
+        if type(lx) == "number" and type(ly) == "number" then hx, hy = lx, ly end
+      end
+    end
+    play.predictor = Predictor.new({
+      seat = play.seat or 1,
+      x = hx,
+      y = hy,
+    })
+  end
+  if play.own then
+    play.own.predictor = play.predictor
+    play.own.padPhase = "d137-predictor"
+  end
+  if play.client then
+    play.client.predictor = play.predictor
+  end
+  return play.predictor
 end
 
-local function updateLocalPad(own, game, needsLocalPad)
-  if needsLocalPad then
-    local padOk, phase, applied = pcall(game.UpdateLocalPad, game)
-    own.padPhase = padOk and phase or ("error: " .. tostring(phase))
-    own.padApplied = padOk and applied or nil
-  else
-    own.padPhase = "human-native"
-    own.padApplied = nil
-  end
-end
-
-local function stepAgentBridge(state, ctx, play, aiLocked, now)
-  if not aiLocked or not play then return end
+local function stepAgentBridge(state, ctx, play, now)
+  if not play then return end
   if type(play.ensureAgentBridge) == "function" then play:ensureAgentBridge() end
   local bridge = play.agentBridge
   if not bridge then return end
@@ -104,13 +117,10 @@ end
 function Guest.frame(state, ctx)
   if state.generation ~= ctx.generation then Guest.migrate(state, ctx) end
   local g, play, game, gateState, m, now = ctx.g, ctx.play, ctx.game, ctx.gateState, ctx.modules, ctx.now
-  local aiLocked = (ctx.config and ctx.config.aiCompanion == true)
-    or (play ~= nil and type(play.isAiLocked) == "function" and play:isAiLocked())
-  local needsLocalPad = aiLocked or (play ~= nil and play.scriptSample ~= nil)
-    or (ctx.config ~= nil and ctx.config.diagnostics == true)
+  ensurePredictor(play, game)
   local modalOpen = m.GuestUi and m.GuestUi.modalOpen(play.view) or false
   local pauseOpen = pauseMenuOpen(ctx)
-  local menuOpen = (not aiLocked) and ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or modalOpen or pauseOpen) or false
+  local menuOpen = ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or modalOpen or pauseOpen) == true
   if now >= state.nextNet then
     if state.nextNet == 0 or now - state.nextNet > 0.25 then
       state.nextNet = now + Guest.NET_PERIOD
@@ -166,7 +176,7 @@ function Guest.frame(state, ctx)
     local own = play.own
     if own and (own.blocked or own.blockMode) and m.Own and type(m.Own.release) == "function" then
       local heroId = game and type(game.HeroId) == "function" and game:HeroId() or nil
-      pcall(m.Own.release, own, g, makePadDriver(game), heroId, now)
+      pcall(m.Own.release, own, g, nil, heroId, now)
     end
     -- The authority room's events are not played while local.
     play.view.events = {}
@@ -205,25 +215,13 @@ function Guest.frame(state, ctx)
       local okHud, hudErr = pcall(NetHud.update, play.view.netHud, g, play, now, "hub_local", ctx.config.showNetHud ~= false)
       warn(ctx, state, "netHudError", "net hud", okHud, hudErr)
     end
-    -- D101: keep the local native gamepad channel alive in Crossroads local
-    -- mode (drives local own-input joystick/Use and unlocks native H2TGuest
-    -- peer units without running dungeon View.update or Own.reconcile).
-    if own and play.view.hub.mode == "local" then
-      updateLocalPad(own, game, needsLocalPad)
-      if not aiLocked and not pauseOpen and type(game.SampleLocalControls) == "function" then
-        local inputOk, inputErr = pcall(game.SampleLocalControls, game)
-        warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
-      elseif (aiLocked or pauseOpen) and game.localControls then
-        game.localControls.taps = nil
-      end
-    end
     if not loading and play.view then
-    play.view.netHud = play.view.netHud or NetHud.new()
-    local hudInst = play.view.snaps[#play.view.snaps] and play.view.snaps[#play.view.snaps].room and play.view.snaps[#play.view.snaps].room.inst or "dungeon"
-    local okHud, hudErr = pcall(NetHud.update, play.view.netHud, g, play, now, hudInst, ctx.config.showNetHud ~= false)
-    warn(ctx, state, "netHudError", "net hud", okHud, hudErr)
-  end
-  stepAgentBridge(state, ctx, play, aiLocked, now)
+      play.view.netHud = play.view.netHud or NetHud.new()
+      local hudInst = play.view.snaps[#play.view.snaps] and play.view.snaps[#play.view.snaps].room and play.view.snaps[#play.view.snaps].room.inst or "dungeon"
+      local okHud, hudErr = pcall(NetHud.update, play.view.netHud, g, play, now, hudInst, ctx.config.showNetHud ~= false)
+      warn(ctx, state, "netHudError", "net hud", okHud, hudErr)
+    end
+    stepAgentBridge(state, ctx, play, now)
     if ctx.config.diagnostics == true and now >= state.nextStatus then
       state.nextStatus = now + Guest.STATUS_PERIOD
       Guest.publish(state, ctx)
@@ -264,34 +262,22 @@ function Guest.frame(state, ctx)
   end
   local own = play.own
   if own then
-    -- The own seat (client/own_seat.lua): the local stock pad sampler, then
-    -- reconciliation and HUD against the newest aligned snapshot.
-    updateLocalPad(own, game, needsLocalPad)
     local view = play.view
-    -- Real device press edges between two input samples (audit B #2) and the
-    -- local hero built by the seat's configuration (hack/own_config.lua).
     local ownPauseOpen = pauseMenuOpen(ctx)
-    if not aiLocked and not ownPauseOpen and type(game.SampleLocalControls) == "function" then
-      local inputOk, inputErr = pcall(game.SampleLocalControls, game)
-      warn(ctx, state, "inputError", "own seat input", inputOk, inputErr)
-    elseif (aiLocked or ownPauseOpen) and game.localControls then
-      game.localControls.taps = nil
-    end
     local started = not loading and room and room.H2TGuestStarted == true
     local cfgOk, cfgErr = pcall(game.UpdateOwnConfig, game, view.ownConfig, now, started)
     warn(ctx, state, "configError", "own seat configuration", cfgOk, cfgErr)
-    pcall(m.Own.localActions, own, game:LocalWeaponFires())
+    if type(game.LocalWeaponFires) == "function" then
+      pcall(m.Own.localActions, own, game:LocalWeaponFires())
+    end
     local newest = view.snaps[#view.snaps]
     local aligned = newest and not loading and room and newest.room.name == room.Name
       and view.alignedInst == newest.room.inst and newest or nil
-    local padDriver = makePadDriver(game)
-    -- Re-evaluate modalOpen after m.View.update so BoonMenu/RunClearView opening on
-    -- this frame immediately switches Own.frame to combat-only block (never AddInputBlock).
     local ownModalOpen = m.GuestUi and m.GuestUi.modalOpen(play.view) or false
-    local ownMenuOpen = (not aiLocked) and ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or ownModalOpen or ownPauseOpen) or false
+    local ownMenuOpen = ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or ownModalOpen or ownPauseOpen) == true
     local ownOk, ownErr = pcall(m.Own.frame, own, g, now, aligned, play.seat, game:HeroId(),
       ownMenuOpen, view,
-      function(values) return game:ApplyOwnHud(values) end, padDriver)
+      function(values) return type(game.ApplyOwnHud) == "function" and game:ApplyOwnHud(values) or nil, 0 end, nil)
     warn(ctx, state, "ownError", "own seat", ownOk, ownErr)
   end
   if not loading and play.view then
@@ -300,7 +286,7 @@ function Guest.frame(state, ctx)
     local okHud, hudErr = pcall(NetHud.update, play.view.netHud, g, play, now, hudInst, ctx.config.showNetHud ~= false)
     warn(ctx, state, "netHudError", "net hud", okHud, hudErr)
   end
-  stepAgentBridge(state, ctx, play, aiLocked, now)
+  stepAgentBridge(state, ctx, play, now)
   if ctx.config.diagnostics == true and now >= state.nextStatus then
     state.nextStatus = now + Guest.STATUS_PERIOD
     Guest.publish(state, ctx)

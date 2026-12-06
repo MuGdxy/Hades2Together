@@ -348,7 +348,7 @@ GOD_PREFIX_TO_NAME: dict[str, tuple[str, str]] = {
     "Selene": ("Selene", "塞勒涅"),
 }
 
-# Canonical control action names (ShellText.zh-CN.sjson:294-372 & src/protocol/actions.lua:4)
+# Retail HUD display labels for localized player hints (ShellText.zh-CN.sjson:294-372)
 ACTION_LABELS_ZH: dict[str, str] = {
     "Attack2": "攻击",
     "Attack1": "法阵",

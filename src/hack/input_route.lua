@@ -1,262 +1,88 @@
--- Input routing: local device samples, seat input to the seat's channel
--- (hack/host_input.lua, hack/guest_input.lua) and the D044 control mode. Part of the Game class (hack/game.lua).
+-- D137 v0.2.0 Source-Agnostic Input Routing & Per-Seat Lock Registry.
+-- Part of the Game class (hack/game.lua).
+--
+-- Purges legacy virtual-gamepad samplers (host_input.lua, guest_input.lua,
+-- aim.lua, protocol/actions.lua, client/input.lua, h2t_active_*, h2t_local_device).
+-- All peripheral reads stay strictly inside Layer-1 `src/input/phi.lua`;
+-- all authority/client boundaries route as validated D137 messages (§2.2).
 
-local GuestInput = import("hack/guest_input.lua")
-local HostInput = import("hack/host_input.lua")
-local Aim = import("hack/aim.lua")
-local Actions = import("protocol/actions.lua")
-local Input = import("client/input.lua")
+local Phi = import("input/phi.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
-local SeatContext = import("hack/seat_context.lua")
-local HubRoom = import("hack/hub_room.lua")
-local Util = import("hack/game_util.lua")
-local gameCall = Util.gameCall
 
 local Part = { methods = {} }
 local Game = Part.methods
 
--- The stock controls a play client reads from the real device, in action
--- bit order (protocol/actions.lua). Select and Cancel are menu controls.
-local LOCAL_CONTROLS = { "Attack1", "Attack2", "Attack3", "Rush", "Use", "Shout" }
-
--- The controls held now: a button mask and the digital movement.
-local function readControls(readControl)
-  local buttons = 0
-  for _, name in ipairs(LOCAL_CONTROLS) do
-    if readControl({ Name = name }) then buttons = buttons + Actions.bit(name) end
-  end
-  local function held(name) return readControl({ Name = name }) and 1 or 0 end
-  return buttons, held("Right") - held("Left"), held("Down") - held("Up")
-end
-
-local function unionButtons(a, b)
-  if not b or b == 0 then return a end
-  local out = a
-  for index = 1, #LOCAL_CONTROLS do
-    local bit = 2 ^ (index - 1)
-    if Actions.has(b, bit) and not Actions.has(out, bit) then out = out + bit end
-  end
-  return out
-end
-
-local function readLocalDevice()
-  local data = rom and rom.data
-  if type(data) ~= "table" or type(data.h2t_local_device) ~= "function" then return nil end
-  local ok, dev = pcall(data.h2t_local_device)
-  return ok and type(dev) == "table" and dev or nil
-end
-
--- Every draw frame on a play client (client/guest.lua): the real device's
--- press edges between two input samples (audit B #2). A press shorter
--- than a sample period is counted here and sent as `taps`.
-function Game:SampleLocalControls()
-  local game = rom and rom.game
-  local readControl = game and game.IsControlDown
-  if type(readControl) ~= "function" then return end
-  local buttons = readControls(readControl)
-  local dev = readLocalDevice()
-  if dev and dev.padConnected and type(dev.padButtons) == "number" then
-    buttons = unionButtons(buttons, dev.padButtons)
-  end
-  local s = self.localControls or { held = 0 }
-  self.localControls = s
-  s.taps = Actions.edges(s.held, buttons, s.taps)
-  s.held = buttons
-  s.frames = (s.frames or 0) + 1
-end
-
--- The real device sample for one input frame: held buttons, movement (analog
--- left stick when a physical controller is tilted, else digital eight-way),
--- aim (right stick or foreground mouse cursor world direction when available),
--- and the press edges since the previous frame (taps).
-function Game:ReadLocalInput()
-  local game = rom and rom.game
-  local readControl = game and game.IsControlDown
-  if type(readControl) ~= "function" then
-    return nil, "native control readback is unavailable"
-  end
+-- Samples live Leaf-1 peripherals strictly through Layer-1 Phi (client only).
+function Game:SampleIntent(adapter, opts)
+  local g = rom and rom.game
+  if type(g) ~= "table" then return Phi.empty() end
   local heroId = self:HeroId()
-  if not heroId then
-    return nil, "local hero is unavailable"
-  end
-  local buttons, moveX, moveY = readControls(readControl)
-  local dev = readLocalDevice()
-  if dev and dev.padConnected then
-    if type(dev.padButtons) == "number" then
-      buttons = unionButtons(buttons, dev.padButtons)
-    end
-    if (dev.moveX or 0) ~= 0 or (dev.moveY or 0) ~= 0 then
-      moveX, moveY = dev.moveX, dev.moveY
+  local heroPose = nil
+  if heroId and type(self.location) == "function" then
+    local hx, hy = self:location(heroId)
+    if Phi.finite(hx) and Phi.finite(hy) then
+      heroPose = { x = hx, y = hy }
     end
   end
-  local s = self.localControls or { held = 0 }
-  self.localControls = s
-  local taps = Actions.edges(s.held, buttons, s.taps)
-  s.held, s.taps = buttons, nil
-
-  local aimX, aimY, aimAngle
-  if dev then
-    if dev.padConnected and ((dev.aimX or 0) ~= 0 or (dev.aimY or 0) ~= 0) then
-      aimAngle = Aim.angle(dev.aimX, dev.aimY)
-      if aimAngle then aimX, aimY = Aim.axes(aimAngle) end
-    elseif dev.mouseActive and type(dev.cursorWorldX) == "number" and type(dev.cursorWorldY) == "number" then
-      local hx, hy = self:location(heroId)
-      if hx and hy then
-        local dx, dy = dev.cursorWorldX - hx, dev.cursorWorldY - hy
-        local d2 = dx * dx + dy * dy
-        if d2 >= 1 then
-          local len = math.sqrt(d2)
-          aimAngle = Aim.angle(dx / len, dy / len)
-          if aimAngle then aimX, aimY = Aim.axes(aimAngle) end
-        end
-      end
-    end
+  local callOpts = {}
+  if type(opts) == "table" then
+    for k, v in pairs(opts) do callOpts[k] = v end
   end
-  if aimAngle then
-    local attackTap = taps and ((taps[1] or 0) + (taps[2] or 0) + (taps[3] or 0) > 0) or false
-    if Aim.attacking(buttons) or attackTap then self:FaceUnit(heroId, aimAngle) end
-  end
-  return { moveX = moveX, moveY = moveY, buttons = buttons, taps = taps, aimX = aimX, aimY = aimY }
+  callOpts.heroId = heroId
+  return Phi.sampleHardware(adapter, g, heroPose, callOpts)
 end
 
--- The buttons the seat's input route takes (Actions.NATIVE_*), the same for
--- every seat (D049): Attack1, Attack2, Attack3, Rush and Shout go to the
--- seat's sampler (stock or guest), Use is the seat's interaction (Game:SeatUse)
--- on every channel.
-function Game:NativeButtons(seat)
-  if not self:InputChannel(seat) then return Actions.NATIVE_SECONDARY end
-  return Actions.NATIVE_FIRST
+-- Pure unit facing setter (replaces legacy hack/aim.lua Aim.face without touching UseMouse).
+function Game:FaceUnit(id, angle)
+  local g = rom and rom.game
+  if type(g) ~= "table" or type(id) ~= "number" or not Phi.finite(angle) then return false end
+  self.facingState = self.facingState or { faced = 0, faceFailed = 0 }
+  local ok = pcall(function()
+    if type(g.SetAngle) == "function" then g.SetAngle({ Id = id, Angle = angle }) end
+    if type(g.SetGoalAngle) == "function" then g.SetGoalAngle({ Id = id, Angle = angle, CompleteAngle = true }) end
+  end)
+  if ok then
+    self.facingState.faced = self.facingState.faced + 1
+    self.facingState.lastAngle, self.facingState.lastId = angle, id
+  else
+    self.facingState.faceFailed = self.facingState.faceFailed + 1
+  end
+  return ok
 end
 
--- One input route for every seat (no host seat, D048/D049): the seat's
--- channel is the retail player unit's sampler (hack/host_input.lua) for the
--- stock seat and the seat's native guest sampler (hack/guest_input.lua) for
--- every other seat; which one is a binding fact (Game:StockSeat), not a rule.
--- Both channels take the same frame and give the same receipt
--- (Game:InputApplied). A Use press is the seat's interaction (Game:SeatUse)
--- on every channel.
-local CHANNELS = { HostInput, GuestInput }
-
+-- Pad-less seat channel classification (binding fact only; no virtual gamepad sampler).
 function Game:InputChannel(seat)
-  if seat ~= nil and seat == self:StockSeat() then return "stock", HostInput end
-  if rom and GuestInput.supports(rom.data, seat) then return "guest", GuestInput end
+  if seat ~= nil and seat == self:StockSeat() then return "stock" end
+  local native = rom and rom.data
+  if type(native) == "table" and type(native.h2t_guest_owner) == "function" and type(native.h2t_guest_capacity) == "function" then
+    return "guest"
+  end
+  return nil
 end
 
-function Game:PushInput(playerId, frame)
-  local _, channel = self:InputChannel(playerId)
-  if not channel then
-    return false, "seat " .. tostring(playerId) .. " has no native player input slot"
-  end
-  if not rom or not rom.data or not rom.data.h2t_active_submit then
-    return false, "the retail Lua API cannot submit native player movement"
-  end
-  if not self.session or not Messages.validInput(frame, Session.capacity(self.session)) or frame.playerId ~= playerId then
-    return false, "invalid input frame for seat"
-  end
-  local useBit = Actions.bit("Use")
-  local use = math.floor(frame.buttons / useBit) % 2 == 1
-  self.seatUseHeld = self.seatUseHeld or {}
-  local pressed = use and not self.seatUseHeld[playerId]
-  self.seatUseHeld[playerId] = use
-  -- Use is not a sampler button: the seat's interaction runs in Lua for every seat.
-  local sample = frame
-  if use then
-    sample = {}
-    for key, value in pairs(frame) do sample[key] = value end
-    sample.buttons = frame.buttons - useBit
-  end
-  local accepted, reason = channel.submit(self, sample)
-  if pressed then
-    local ok, used = pcall(self.SeatUse, self, playerId)
-    self.seatUseLast = { seat = playerId, result = ok and used or ("error " .. tostring(used)) }
-  end
-  return accepted, reason
-end
-
--- The last input sequence a seat's channel reported as consumed.
-function Game:InputApplied(seat)
-  local kind = self:InputChannel(seat)
-  if kind == "stock" then
-    local state = self.hostInput
-    return state and Messages.validTick(state.applied) and state.applied or nil
-  end
-  local state = self.guestInputs and self.guestInputs[seat]
-  return state and Messages.validTick(state.sequence) and state.sequence or nil
-end
-
--- The channel status of a seat (status lines): ready, or why not.
 function Game:InputStatus(seat)
   local kind = self:InputChannel(seat)
   if kind == "stock" then
-    local state = self.hostInput
-    return state and (state.failure or state.phase) or "waiting for room"
+    return self:SeatHero(seat) and "ready" or "waiting for room"
   end
   local state = self.guestInputs and self.guestInputs[seat]
   return state and (state.reason or "pending") or (kind and "awaiting room owner" or "unsupported")
 end
 
--- What the retail pad sampler (hack/host_input.lua) binds to: on the
--- authority the stock seat's slot and the retail player unit; on a guest
--- client its local pad and its local hero. No save setting is involved
--- (audit A X3: input works with saves on; the save guard is separate).
-function Game:PadOwner()
-  local g = rom.game
-  if self.localPad then
-    local hero, room = SeatContext.taskHero(g), self:ActiveRoom(g)
-    -- D101: Crossroads local mode runs retail CurrentHubRoom without Gate.follow
-    -- or Game:OnMap; accept CurrentHubRoom once deferred obstacle init finished.
-    if not room and type(g.CurrentHubRoom) == "table" and HubRoom.isMap(g, g.CurrentHubRoom.Name) then
-      local mapState = g.SessionMapState
-      if type(mapState) == "table" and mapState.DeferredObstacleInitializationFinished == true then
-        room = g.CurrentHubRoom
-      end
-    end
-    local load = g.SessionState and g.SessionState.MapLoads
-    if room and not room.Leaving and hero and type(hero.ObjectId) == "number" and hero.ObjectId > 0
-      and Messages.validTick(load) and load > 0 then
-      return self.localPad.slot, room, hero, load
-    end
-    return
-  end
-  local room, hero, load = self:SeatWorld()
-  local slot = room and self.session.slots[self:StockSeat()]
-  if slot then return slot, room, hero, load end
-end
-
--- D044 (hack/aim.lua): an H2T session runs with stock UseMouse false in
--- memory, so stock never aims at the system cursor. Authority: every
--- UpdateInputOwner of a session; guest view: every UpdateLocalPad.
-function Game:EnforceAimMode()
-  self.aimMode = self.aimMode or Aim.newMode()
-  return Aim.enforce(rom.game, self.aimMode)
-end
-
--- Turn a seat's unit to an input frame's aim before its press is sampled
--- (hack/host_input.lua, hack/guest_input.lua). Counts in self.aimState.
-function Game:FaceUnit(id, angle)
-  self.aimState = self.aimState or {}
-  return Aim.face(rom.game, id, angle, self.aimState)
-end
-
-function Game:AimModeLine()
-  return Aim.modeLine(self.aimMode, self.aimState)
-end
-
 function Game:UpdateInputOwner()
   if self.session and Session.isAuthority(self.session) then
-    -- The seat heroes as retail left them (a new run or room since the last
-    -- step) before the channels check what they are bound to.
     self:RefreshSeatContext()
-    self:EnforceAimMode()
+    if type(self.UpdateGuestSeats) == "function" then
+      self:UpdateGuestSeats(rom and rom.data or nil)
+    end
   end
-  for _, channel in ipairs(CHANNELS) do channel.update(self, rom.data) end
 end
 
 -- Unified seat input lock registry (B13): every authority lock source in
 -- priority order (`first` selects the highest-priority active source, else the
 -- alphabetically first stock reason). Each entry returns nil when inactive, or
--- { reasons = { [name] = true|tag }, stop = bool?, move = bool?, buttons = table? }.
+-- { reasons = { [name] = true|tag }, stop = bool?, move = bool?, channels = table? }.
 Part.LOCK_SOURCES = {
   {
     name = "talk",
@@ -311,9 +137,7 @@ Part.LOCK_SOURCES = {
   },
 }
 
--- The one per-seat input block state (audit B #5, B13): nil, or
--- { reasons = { talk = true, ["stock:<name>"] = true, ... }, stop, move,
--- buttons, first } merged across Part.LOCK_SOURCES.
+-- Per-seat input block state (audit B #5, B13).
 function Game:SeatInputBlock(seat)
   local reasons, stop, move, buttons, first
   for _, src in ipairs(Part.LOCK_SOURCES) do
@@ -343,38 +167,93 @@ function Game:SeatInputBlock(seat)
   }
 end
 
--- A seat's input under its block: neutral when stopped; else movement zero
--- when move is blocked and the blocked buttons cleared. Aim is kept.
-function Part.blockedState(block, state)
-  state = state or {}
+-- Maps stock retail control lock names to semantic D137 hold channels & action kinds.
+local BLOCK_TO_CHANNEL = {
+  Attack1 = "cast",
+  Use = "use",
+  Rush = "sprint",
+  Shout = "hex",
+}
+
+local BLOCK_TO_ACTION_SLOT = {
+  Attack1 = "cast",
+  Attack2 = "primary",
+  Attack3 = "special",
+  Shout = "hex",
+}
+
+-- Applies a seat block to a canonical Layer-1 Intent without hardware bitmasks.
+function Part.blockIntent(block, intent)
+  intent = intent or Phi.empty()
+  if type(block) ~= "table" then return intent end
   if block.stop then
-    return { moveX = 0, moveY = 0, buttons = 0, aimX = state.aimX, aimY = state.aimY }
+    local neutral = Phi.empty()
+    neutral.aimAngle = intent.aimAngle
+    neutral.aimPoint = intent.aimPoint
+    return neutral
   end
-  local out = {}
-  for key, value in pairs(state) do out[key] = value end
-  if block.move then out.moveX, out.moveY = 0, 0 end
-  local buttons = out.buttons or 0
-  for name in pairs(block.buttons or {}) do
-    local bit = Actions.bit(name)
-    if bit and math.floor(buttons / bit) % 2 == 1 then buttons = buttons - bit end
-  end
-  out.buttons = buttons
-  -- taps: press counts in action order (bit 2^(i-1) is index i)
-  if type(out.taps) == "table" and block.buttons then
-    local taps = {}
-    for index, n in pairs(out.taps) do taps[index] = n end
-    for name in pairs(block.buttons) do
-      local bit = Actions.bit(name)
-      for index = 1, Actions.COUNT do
-        if bit == 2 ^ (index - 1) then taps[index] = 0 end
-      end
+  local out = {
+    move = block.move and { x = 0, y = 0 } or { x = intent.move.x, y = intent.move.y },
+    aimAngle = intent.aimAngle,
+    aimPoint = intent.aimPoint,
+    markedTargetKeys = intent.markedTargetKeys,
+    targetStack = intent.targetStack,
+    holds = {},
+    actions = {},
+    sprintTransition = block.move and nil or intent.sprintTransition,
+  }
+  local blockedChannels = {}
+  local blockedSlots = {}
+  local dashBlocked = false
+  local useBlocked = false
+  for ctrl, flag in pairs(block.buttons or {}) do
+    if flag then
+      if BLOCK_TO_CHANNEL[ctrl] then blockedChannels[BLOCK_TO_CHANNEL[ctrl]] = true end
+      if BLOCK_TO_ACTION_SLOT[ctrl] then blockedSlots[BLOCK_TO_ACTION_SLOT[ctrl]] = true end
+      if ctrl == "Rush" then dashBlocked = true end
+      if ctrl == "Use" then useBlocked = true end
     end
-    out.taps = taps
+  end
+  for _, ch in ipairs(Phi.HOLD_CHANNELS) do
+    out.holds[ch] = (not blockedChannels[ch]) and (intent.holds and intent.holds[ch] == true) or false
+  end
+  for i = 1, #(intent.actions or {}) do
+    local act = intent.actions[i]
+    local blocked = false
+    if act.kind == "dash" and dashBlocked then blocked = true
+    elseif act.kind == "interact" and useBlocked then blocked = true
+    elseif act.slot and blockedSlots[act.slot] then blocked = true end
+    if not blocked then
+      out.actions[#out.actions + 1] = act
+    end
   end
   return out
 end
 
--- Status row: the blocked seats with their reasons and the neutral inputs counted.
+-- Routes a validated D137 boundary message on the authority side.
+function Game:RouteBoundary(seat, msg)
+  if not self.session or not Session.isAuthority(self.session) then
+    return false, "requires authority"
+  end
+  local slot = self.session.slots[seat]
+  if not slot or not Session.slotOnline(slot) then
+    return false, "seat " .. tostring(seat) .. " is disconnected"
+  end
+  if not Messages.validateD137(msg) or msg.env.seat ~= seat then
+    return false, "invalid D137 boundary"
+  end
+  local block = self:SeatInputBlock(seat)
+  if block and block.stop and (msg.t == "E_POSE" or msg.t == "E_ATK_FIRE" or msg.t == "E_ATK_CHARGE_START" or msg.t == "E_INTERACT") then
+    self.seatBlockedInputs = (self.seatBlockedInputs or 0) + 1
+    return false, "seat_blocked:" .. tostring(block.first)
+  end
+  if msg.t == "E_INTERACT" and type(self.HandleInteract) == "function" then
+    return self:HandleInteract(seat, msg)
+  end
+  return true
+end
+
+-- Status row: blocked seats and neutral boundary count.
 function Game:SeatInputBlockLine()
   local parts = {}
   local seats = {}
@@ -392,41 +271,5 @@ function Game:SeatInputBlockLine()
   return ("seatInputBlock %s neutralInputs=%d"):format(#parts > 0 and table.concat(parts, ",") or "none",
     self.seatBlockedInputs or 0)
 end
-
-function Game:SubmitInput(tick, playerId, state)
-  local slot = self.session.slots[playerId]
-  if not slot or not Session.slotOnline(slot) then
-    return false, "seat " .. playerId .. " is disconnected"
-  end
-  -- Audit B #5: while the authority blocks the seat (Game:SeatInputBlock), its
-  -- input is neutral (the stock blocks its one player the same way).
-  local block = self:SeatInputBlock(playerId)
-  if block then
-    state = Part.blockedState(block, state)
-    self.seatBlockedInputs = (self.seatBlockedInputs or 0) + 1
-    -- When seatNav is the sole/highest active lock, preserve its closed-loop
-    -- autopilot waypoint vector so blocked player packets never send (0,0) and
-    -- cancel active authority-driven walking.
-    if block.first == "seatNav" and type(self.SeatNavSteer) == "function" then
-      local sx, sy = self:SeatNavSteer(playerId)
-      if sx and sy then
-        state.moveX, state.moveY, state.buttons, state.aimX, state.aimY = sx, sy, 0, 0, 0
-      end
-    end
-  end
-  self.inputSequences = self.inputSequences or {}
-  local seq = (self.inputSequences[playerId] or 0) + 1
-  local frame = Input.frame(tick, playerId, state, seq)
-  if not Messages.validInput(frame, Session.capacity(self.session)) then
-    return false, "invalid sample"
-  end
-  self.inputSequences[playerId] = seq
-  local accepted, reason = self:PushInput(playerId, frame)
-  if accepted == false then
-    return false, "unsupported " .. reason
-  end
-  return true
-end
-
 
 return Part
