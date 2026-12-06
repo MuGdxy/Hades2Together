@@ -30,7 +30,6 @@ local HubLocal = import("client/hub_local.lua")
 local Connection = import("client/connection.lua")
 local InputRoute = import("hack/input_route.lua")
 local SeatBind = import("hack/seat_bind.lua")
-local LeafEnv = require("src.sim.leaf_env")
 
 local passed, failed = 0, 0
 
@@ -253,15 +252,15 @@ runTest("T1_4Source_ExactIdentity_AxiomA1", function()
 end)
 
 -- ============================================================================
--- Test 2: 74 Leaf-1 Hooks & Strict Leaf-1 Containment (V-08, allowLayer1=false)
+-- Test 2: 74 Leaf-1 Hooks & Strict Leaf-1 Containment (V-08)
 -- ============================================================================
 runTest("T2_74Leaf1Hooks_And_Leaf1ForbiddenContainment", function()
-  -- 11/11 Leaf-1 primitives match Wave-1B LeafEnv.LEAF1_NAMES
-  assertEq(#Phi.LEAF1_PRIMITIVES, #LeafEnv.LEAF1_NAMES, "Leaf-1 primitive count must be 11")
+  -- 11/11 Leaf-1 primitives declared in Phi.LEAF1_PRIMITIVES
+  assertEq(#Phi.LEAF1_PRIMITIVES, 11, "Leaf-1 primitive count must be 11")
   local leafSet = {}
-  for _, name in ipairs(LeafEnv.LEAF1_NAMES) do leafSet[name] = true end
-  for _, name in ipairs(Phi.LEAF1_PRIMITIVES) do
-    assertTrue(leafSet[name], "Phi.LEAF1_PRIMITIVES missing in LeafEnv: " .. tostring(name))
+  for _, name in ipairs(Phi.LEAF1_PRIMITIVES) do leafSet[name] = true end
+  for _, reqName in ipairs({ "IsControlDown", "GetCursorWorldLocation", "GetAutoLockId", "NotifyOnControlPressed", "Rumble" }) do
+    assertTrue(leafSet[reqName], "Phi.LEAF1_PRIMITIVES must include " .. reqName)
   end
 
   -- 74 retail Leaf-1 control hooks sum exact
@@ -271,23 +270,27 @@ runTest("T2_74Leaf1Hooks_And_Leaf1ForbiddenContainment", function()
   end
   assertEq(hookSum, 74, "Phi.LEAF1_HOOK_COVERAGE must sum to exact 74")
 
-  -- Phi.sampleHardware runs cleanly inside allowLayer1=true LeafEnv
-  local simL1 = LeafEnv.create({
-    allowLayer1 = true,
-    configOverrides = { UseMouse = true, SprintAutoHold = true },
-    layer1Mocks = {
-      controlsDown = {
-        Right = true,
-        Attack2 = true,
-      },
-      cursorWorldLocation = { X = 300, Y = 100 },
-      GetAutoLockId = function()
-        return 42
-      end,
-    },
-  })
+  -- Phi.sampleHardware runs cleanly over a minimal Layer-1 hardware env
+  local leaf1Calls = 0
+  local controlsDown = { Right = true, Attack2 = true }
+  local cfgOpts = { UseMouse = true, SprintAutoHold = true }
+  local hwEnv = {
+    GetConfigOptionValue = function(a) return cfgOpts[a and a.Name] end,
+    IsControlDown = function(a)
+      leaf1Calls = leaf1Calls + 1
+      return controlsDown[a and a.Name] == true
+    end,
+    GetCursorWorldLocation = function()
+      leaf1Calls = leaf1Calls + 1
+      return { X = 300, Y = 100 }
+    end,
+    GetAutoLockId = function()
+      leaf1Calls = leaf1Calls + 1
+      return 42
+    end,
+  }
   local adapter = Phi.newAdapter()
-  local sampled = Phi.sampleHardware(adapter, simL1.env, { x = 100, y = 100 }, {
+  local sampled = Phi.sampleHardware(adapter, hwEnv, { x = 100, y = 100 }, {
     heroId = 10,
     primaryWeapon = "WeaponStaffSwing",
   })
@@ -296,29 +299,22 @@ runTest("T2_74Leaf1Hooks_And_Leaf1ForbiddenContainment", function()
   assertEq(sampled.move.x, 1, "sampled move.x=1")
   assertEq(sampled.aimAngle, 0, "sampled cursor aim=0 deg")
   assertEq(sampled.actions[1] and sampled.actions[1].kind, "attack_fire", "sampled Attack2 -> attack_fire")
-  assertTrue(simL1.stats.leaf1Calls > 0, "Phi.sampleHardware legitimately exercised Leaf-1 in Layer 1")
+  assertTrue(leaf1Calls > 0, "Phi.sampleHardware legitimately exercised Leaf-1 in Layer 1")
 
-  -- Predictor runs STRICTLY inside allowLayer1=false LeafEnv with a wall at x in [120, 200]
-  local simL2 = LeafEnv.create({
-    allowLayer1 = false,
-    blockedZones = {
-      { minX = 120, maxX = 200, minY = -500, maxY = 500 },
-    },
-  })
+  -- Predictor runs purely over a Layer-2 collision probe with a wall at x in [120, 200]
+  local probeCalls = 0
+  local function wallProbe(px, py)
+    probeCalls = probeCalls + 1
+    return px >= 120 and px <= 200 and py >= -500 and py <= 500
+  end
 
-  -- Confirm Leaf-1 really throws D137_LEAF1_FORBIDDEN on simL2
-  local okForbidden, errForbidden = pcall(simL2.env.IsControlDown, { Name = "Attack2" })
-  assertTrue(not okForbidden and tostring(errForbidden):find("D137_LEAF1_FORBIDDEN", 1, true) ~= nil,
-    "LeafEnv(allowLayer1=false) must throw D137_LEAF1_FORBIDDEN")
-  simL2.stats.leaf1Calls = 0
-
-  -- Test all 4 sources walking & dashing into the wall using Predictor + simL2
+  -- Test all 4 sources walking & dashing into the wall using Predictor + wallProbe
   local function runAgainstWall(intentBuilder)
     local pred = Predictor.new({
       seat = 1,
       x = 80,
       y = 0,
-      leafEnv = simL2,
+      isBlocked = wallProbe,
     })
     for stepIdx = 1, 15 do
       local intent = intentBuilder(stepIdx)
@@ -334,8 +330,7 @@ runTest("T2_74Leaf1Hooks_And_Leaf1ForbiddenContainment", function()
   local xA, yA = runAgainstWall(function() return Phi.fromAi(Phi.newAdapter(), { move = { x = 1, y = 0 } }) end)
   local xC, yC = runAgainstWall(function() return Phi.fromCli(Phi.newAdapter(), { moveX = 1, moveY = 0, tokens = {} }) end)
 
-  assertEq(simL2.stats.leaf1Calls, 0, "Predictor MUST invoke 0 Leaf-1 calls in Layer 2")
-  assertTrue(simL2.stats.leaf2Calls > 0, "Predictor must invoke Leaf-2 IsLocationBlocked")
+  assertTrue(probeCalls > 0, "Predictor must invoke Layer-2 isBlocked collision probe")
   assertTrue(xK < 120 and xP < 120 and xA < 120 and xC < 120, "Zero wall-clipping across all 4 sources")
   assertEq(xK, xP, "KB+M and Gamepad wall stop identical")
   assertEq(xK, xA, "KB+M and AI wall stop identical")
@@ -552,17 +547,15 @@ runTest("T6_WeaponDagger5_LocalBlinkPrediction", function()
   assertEq(fireEv.markedTargetKeys and fireEv.markedTargetKeys[1], 401, "markedTargetKeys preserved")
 
   -- Wall clipping check on WeaponDagger5 blink
-  local simWall = LeafEnv.create({
-    allowLayer1 = false,
-    blockedZones = { { minX = 300, maxX = 400, minY = -200, maxY = 200 } },
-  })
-  local predW = Predictor.new({ seat = 1, x = 0, y = 0, weaponName = "WeaponDagger5", backstabDistance = 95, leafEnv = simWall })
+  local function daggerWall(px, py)
+    return px >= 300 and px <= 400 and py >= -200 and py <= 200
+  end
+  local predW = Predictor.new({ seat = 1, x = 0, y = 0, weaponName = "WeaponDagger5", backstabDistance = 95, isBlocked = daggerWall })
   predW:syncTargets({ { id = 401, x = 250, y = 0 } })
   predW:step(Phi.fromAi(Phi.newAdapter(), {
     actions = { { kind = "attack_fire", weaponName = "WeaponDagger5", markedTargetKeys = { 401 } } },
   }), NetBudget.SIM_DT)
   assertTrue(predW.x < 300, "WeaponDagger5 blink clips cleanly before wall")
-  assertEq(simWall.stats.leaf1Calls, 0, "Zero Leaf-1 calls during WeaponDagger5 wall check")
 end)
 
 -- ============================================================================

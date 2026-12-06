@@ -183,7 +183,7 @@ end)
 -- Test 1b: Astra Major #5 — Boundaries (<=0 / >=1), Deterministic RNG Fallbacks,
 --          Deterministic-First Sampling Order, & PlayVoiceLine / PlayTextLines
 -- ============================================================================
-runTest("1b. Astra #5: ChanceToPlay boundaries (<=0 / >=1), rng:nextFloat / ClockRng fallback, deterministic-first sampling order & SuccessiveChanceToPlay", function()
+runTest("1b. Astra #5: ChanceToPlay boundaries (<=0 / >=1), rng:nextFloat / clock RNG fallback, deterministic-first sampling order & SuccessiveChanceToPlay", function()
   local g = {
     GameState = { SpeechRecord = {}, TextLinesRecord = {} },
     CurrentRun = { Hero = { ObjectId = 1 }, CurrentRoom = { Name = "F_Combat01", SpeechRecord = {} }, SpeechRecord = {} },
@@ -191,7 +191,6 @@ runTest("1b. Astra #5: ChanceToPlay boundaries (<=0 / >=1), rng:nextFloat / Cloc
   local env = makeModEnv(g, { authorityPresentation = false })
   local AudioDecouple = env.import("core/audio_decouple.lua")
   local AuthSink = env.import("hack/auth_sink.lua")
-  local ClockRng = env.import("sim/clock_rng.lua")
 
   -- 1. Boundary guarantees: <= 0.0 ALWAYS rejected, >= 1.0 ALWAYS accepted regardless of RandomChance
   local calls = 0
@@ -249,9 +248,18 @@ runTest("1b. Astra #5: ChanceToPlay boundaries (<=0 / >=1), rng:nextFloat / Cloc
   local rRngPass = AudioDecouple.playVoiceLines(ctxRng, { { Cue = "/VO/RngLine", ChanceToPlay = 0.5 } })
   eq(rRngPass.committed, 1, "rng:nextFloat()=0.2 < 0.5 accepts")
 
-  -- 4. ClockRng deterministic stream gives 100% identical results across headless & headed
+  -- 4. Deterministic clock PRNG stream gives 100% identical results across headless & headed
+  local function makeDetClock(seed)
+    local s = seed
+    return {
+      random = function()
+        s = (s * 1664525 + 1013904223) % 4294967296
+        return s / 4294967296
+      end,
+    }
+  end
   local function runWithSeed(handleVal)
-    local clk = ClockRng.new({ seed = 424242 })
+    local clk = makeDetClock(424242)
     local c = {
       clock = clk,
       env = { PlaySpeech = function() return handleVal end },
@@ -268,7 +276,7 @@ runTest("1b. Astra #5: ChanceToPlay boundaries (<=0 / >=1), rng:nextFloat / Cloc
   local h1, sr1 = runWithSeed(99)
   local totalHits = 0
   for i = 1, 20 do
-    eq(h0[i], h1[i], "headless vs headed deterministic ClockRng parity at i=" .. i)
+    eq(h0[i], h1[i], "headless vs headed deterministic clock RNG parity at i=" .. i)
     eq(sr0["/VO/Stream_" .. i], sr1["/VO/Stream_" .. i], "SpeechRecord parity at i=" .. i)
     totalHits = totalHits + h0[i]
   end

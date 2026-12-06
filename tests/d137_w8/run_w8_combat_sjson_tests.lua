@@ -337,7 +337,7 @@ end
 runTest("1. Opus Q-1/Q-2: BUILTIN_FIXTURES 100% retail SJSON parity, Game:ContentRoot() & Server:ensureAdjudicate live loading", function()
   local retailRoot = detectRetailContentRoot()
   local fxOffline = makeEnv({})
-  local SjsonLoader = fxOffline.env.import("sim/sjson_loader.lua")
+  local SjsonLoader = fxOffline.env.import("core/sjson_loader.lua")
   local Session = fxOffline.env.import("protocol/session.lua")
   local Game = fxOffline.env.import("hack/game.lua")
   local Server = fxOffline.env.import("authority/server.lua")

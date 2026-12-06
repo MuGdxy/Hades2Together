@@ -2,8 +2,7 @@
 -- D137 v0.2.0 Layer-2a Source-Symmetric Local Seat Predictor (P_p).
 --
 -- Hard architectural gates (§1.2, §2.1–2.3, §3.3):
---   1. ZERO Leaf-1 peripheral calls: runs cleanly inside `src/sim/leaf_env.lua` with
---      `allowLayer1 = false`. All hardware queries are strictly enclosed in `src/input/phi.lua`.
+--   1. ZERO Leaf-1 peripheral calls: all hardware queries are strictly enclosed in `src/input/phi.lua`.
 --   2. True source symmetry (Axiom A1): KB+M, Gamepad, AI, CLI, and ∅ all feed canonical
 --      zero-source-tag `Intent` into `Predictor:step(intent, dt)` and share the EXACT same
 --      movement, 16-frame cancelable dash, collision feasibility, charge/early-window,
@@ -29,7 +28,7 @@ end
 local NetBudget = loadMod("protocol/net_budget.lua", "src.protocol.net_budget")
 local Messages = loadMod("protocol/messages.lua", "src.protocol.messages")
 local Phi = loadMod("input/phi.lua", "src.input.phi")
-local SjsonLoader = loadMod("sim/sjson_loader.lua", "src.sim.sjson_loader")
+local SjsonLoader = loadMod("core/sjson_loader.lua", "src.core.sjson_loader")
 
 local DEFAULT_SJSON = nil
 local function getDefaultSjson()
@@ -165,18 +164,7 @@ end
 function Predictor.new(opts)
   opts = type(opts) == "table" and opts or {}
 
-  -- Collision probe: either explicit pure callback or Leaf-2 IsLocationBlocked
-  -- from an injected LeafEnv (strictly zero Leaf-1 calls!).
-  local isBlockedFn = nil
-  if type(opts.isBlocked) == "function" then
-    isBlockedFn = opts.isBlocked
-  elseif type(opts.leafEnv) == "table" and type(opts.leafEnv.env) == "table"
-    and type(opts.leafEnv.env.IsLocationBlocked) == "function" then
-    local leafIsBlocked = opts.leafEnv.env.IsLocationBlocked
-    isBlockedFn = function(px, py)
-      return leafIsBlocked({ Location = { X = px, Y = py }, CheckUnits = false }) == true
-    end
-  end
+  local isBlockedFn = type(opts.isBlocked) == "function" and opts.isBlocked or nil
 
   return setmetatable({
     seat = opts.seat or 1,
@@ -329,16 +317,9 @@ function Predictor:drainPendingEvents()
   return out
 end
 
-function Predictor:setCollisionProbe(isBlockedFn, leafEnv)
+function Predictor:setCollisionProbe(isBlockedFn)
   if type(isBlockedFn) == "function" then
     self.isBlocked = isBlockedFn
-    return true
-  elseif type(leafEnv) == "table" and type(leafEnv.env) == "table"
-    and type(leafEnv.env.IsLocationBlocked) == "function" then
-    local leafIsBlocked = leafEnv.env.IsLocationBlocked
-    self.isBlocked = function(px, py)
-      return leafIsBlocked({ Location = { X = px, Y = py }, CheckUnits = false }) == true
-    end
     return true
   end
   return false
@@ -1340,11 +1321,6 @@ function Predictor:resolveFireActionId(spec)
   local hasProj = type(pName) == "string" and pName ~= ""
 
   if not hasWeapon and not hasProj then
-    if pid ~= nil then
-      -- ProjectileId was supplied without weapon/projectile names and wasn't bound;
-      -- fall back to lastFireActionId only if no weapon/projectile metadata contradicted it.
-      return self.lastFireActionId
-    end
     return self.lastFireActionId
   end
 

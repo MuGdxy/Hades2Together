@@ -25,24 +25,15 @@ local function ensureTable(parent, key)
 end
 
 local function getEnv(ctx)
-  if type(ctx) ~= "table" then return nil end
-  if type(ctx.env) == "table" then return ctx.env end
-  if type(ctx.sim) == "table" and type(ctx.sim.env) == "table" then return ctx.sim.env end
-  return nil
+  return type(ctx) == "table" and type(ctx.env) == "table" and ctx.env or nil
 end
 
 local function getClock(ctx)
-  if type(ctx) ~= "table" then return nil end
-  if type(ctx.clock) == "table" then return ctx.clock end
-  if type(ctx.sim) == "table" and type(ctx.sim.clock) == "table" then return ctx.sim.clock end
-  return nil
+  return type(ctx) == "table" and type(ctx.clock) == "table" and ctx.clock or nil
 end
 
 local function getRng(ctx)
-  if type(ctx) ~= "table" then return nil end
-  if ctx.rng ~= nil then return ctx.rng end
-  if type(ctx.sim) == "table" and ctx.sim.rng ~= nil then return ctx.sim.rng end
-  return nil
+  return type(ctx) == "table" and ctx.rng or nil
 end
 
 local function getState(ctx)
@@ -135,16 +126,6 @@ local function rollChance(ctx, chance)
 end
 AudioDecouple.rollChance = rollChance
 
-local function hasRetailRequirementKeys(reqs)
-  if #reqs > 0 then return true end
-  return reqs.Skip ~= nil
-    or reqs.Force ~= nil
-    or reqs.NamedRequirements ~= nil
-    or reqs.NamedRequirementsFalse ~= nil
-    or reqs.OrRequirements ~= nil
-    or reqs.ChanceToPlay ~= nil
-end
-
 local function lookupRoot(ctx, state, key)
   if type(state) == "table" and state[key] ~= nil then
     return state[key]
@@ -175,56 +156,13 @@ local function walkPath(ctx, state, path, req, source, args)
   return val
 end
 
-local function checkLegacyRequirements(state, reqs)
-  local gs = state.GameState or {}
-  local flags = gs.Flags or {}
-  local speechRec = gs.SpeechRecord or {}
-  local textRec = gs.TextLinesRecord or {}
-
-  if type(reqs.RequiredTrueFlags) == "table" then
-    for i = 1, #reqs.RequiredTrueFlags do
-      if not flags[reqs.RequiredTrueFlags[i]] then return false end
-    end
-  end
-  if type(reqs.RequiredFalseFlags) == "table" then
-    for i = 1, #reqs.RequiredFalseFlags do
-      if flags[reqs.RequiredFalseFlags[i]] then return false end
-    end
-  end
-  if type(reqs.RequiredPlayed) == "table" then
-    for i = 1, #reqs.RequiredPlayed do
-      if not isRecorded(speechRec, reqs.RequiredPlayed[i]) then return false end
-    end
-  end
-  if type(reqs.RequiredFalsePlayed) == "table" then
-    for i = 1, #reqs.RequiredFalsePlayed do
-      if isRecorded(speechRec, reqs.RequiredFalsePlayed[i]) then return false end
-    end
-  end
-  if type(reqs.RequiredTextLines) == "table" then
-    for i = 1, #reqs.RequiredTextLines do
-      if not textRec[reqs.RequiredTextLines[i]] then return false end
-    end
-  end
-  if type(reqs.RequiredFalseTextLines) == "table" then
-    for i = 1, #reqs.RequiredFalseTextLines do
-      if textRec[reqs.RequiredFalseTextLines[i]] then return false end
-    end
-  end
-  if type(reqs.predicate) == "function" then
-    if reqs.predicate(state) ~= true then return false end
-  end
-  return true
-end
-
 local function checkRequirements(ctx, state, reqs, source, args)
   if type(reqs) ~= "table" or next(reqs) == nil then return true end
-  if not checkLegacyRequirements(state, reqs) then return false end
 
-  -- When retail rom.game.IsGameStateEligible is available and reqs carries retail keys,
-  -- delegate directly to retail RequirementsLogic.lua:IsGameStateEligible (AudioLogic.lua:1209,1220).
+  -- When retail rom.game.IsGameStateEligible is available, delegate directly to
+  -- retail RequirementsLogic.lua:IsGameStateEligible (AudioLogic.lua:1209,1220).
   local retailEligible = getRealRetailFn(ctx, "IsGameStateEligible")
-  if retailEligible and hasRetailRequirementKeys(reqs) then
+  if retailEligible then
     return retailEligible(source or {}, reqs, args or {}) == true
   end
 
@@ -276,22 +214,8 @@ local function checkRequirements(ctx, state, reqs, source, args)
         local v = walkPath(ctx, state, r.PathFalse, r, source, args)
         if v then return false end
       elseif type(r.PathTrue) == "table" then
-        local val
-        local startIdx = 1
-        if r.PathFromSource then
-          val = source
-        elseif r.PathFromArgs then
-          val = args
-        else
-          val = lookupRoot(ctx, state, r.PathTrue[1])
-          startIdx = 2
-        end
-        if (not val) or val == 0 then return false end
-        for j = startIdx, #r.PathTrue do
-          if type(val) ~= "table" then return false end
-          val = val[r.PathTrue[j]]
-          if (not val) or val == 0 then return false end
-        end
+        local v = walkPath(ctx, state, r.PathTrue, r, source, args)
+        if (not v) or v == 0 then return false end
       elseif type(r.PathEmpty) == "table" then
         local v = walkPath(ctx, state, r.PathEmpty, r, source, args)
         if not isEmptyTable(v) then return false end
@@ -695,24 +619,12 @@ function AudioDecouple.commitSpeechRecord(ctx, line, opts)
 
   -- 2. Deterministic OnLinePlayedSomething / PlayedThreadedFunctionName dispatch
   --    (driven by static duration in XH-03 audio_cue_done, never by audio hardware callbacks).
-  local audioDoneTimerId
-  local function runCallbacks()
-    if type(opts.onLinePlayed) == "function" then
-      opts.onLinePlayed(cue, line, ctx)
-    end
-    if type(line.OnLinePlayedSomething) == "function" then
-      line.OnLinePlayedSomething(ctx, line)
-    end
-    if type(line.PlayedThreadedFunction) == "function" then
-      line.PlayedThreadedFunction(ctx, line)
-    end
-  end
+  if type(opts.onLinePlayed) == "function" then opts.onLinePlayed(cue, line, ctx) end
+  if type(line.OnLinePlayedSomething) == "function" then line.OnLinePlayedSomething(ctx, line) end
 
+  local audioDoneTimerId
   local staticDur = tonumber(line.DurationSec or opts.durationSec) or 0
   if clock and staticDur > 0 and (type(line.PlayedThreadedFunction) == "function" or type(opts.onAudioCueDone) == "function") then
-    -- Immediate OnLinePlayedSomething; deferred callback on static XH-03 timer
-    if type(opts.onLinePlayed) == "function" then opts.onLinePlayed(cue, line, ctx) end
-    if type(line.OnLinePlayedSomething) == "function" then line.OnLinePlayedSomething(ctx, line) end
     audioDoneTimerId = clock:scheduleTimer({
       kind = "audio_cue_done",
       delaySec = staticDur,
@@ -728,8 +640,8 @@ function AudioDecouple.commitSpeechRecord(ctx, line, opts)
         end
       end,
     })
-  else
-    runCallbacks()
+  elseif type(line.PlayedThreadedFunction) == "function" then
+    line.PlayedThreadedFunction(ctx, line)
   end
 
   -- 3. Layer-3 read-only audio projection (return handle is strictly ignored by Layer 2!)
