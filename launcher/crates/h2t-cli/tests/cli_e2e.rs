@@ -1104,3 +1104,294 @@ fn cli_d135_voice_models_status_and_dry_run_download_e2e() {
     ]);
     assert_eq!(bad.status.code(), Some(3));
 }
+
+#[test]
+fn cli_d137_per_session_logs_list_tail_and_config_e2e() {
+    use h2t_core::session_log::{create_session_dir, SessionCreateOptions};
+
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let cfg_str = cfg_dir.to_string_lossy().to_string();
+
+    // 1. Default maxSessionLogs is 20; config set supports updating & clamping 0 -> 1
+    let show_def = run_h2t(&["--config-dir", &cfg_str, "--json", "config", "show"]);
+    assert_eq!(show_def.status.code(), Some(0));
+    let show_def_json: serde_json::Value = serde_json::from_slice(&show_def.stdout).unwrap();
+    assert_eq!(show_def_json["maxSessionLogs"], 20);
+
+    let set_zero = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "config",
+        "set",
+        "max_session_logs",
+        "0",
+    ]);
+    assert_eq!(set_zero.status.code(), Some(0));
+    let set_zero_json: serde_json::Value = serde_json::from_slice(&set_zero.stdout).unwrap();
+    assert_eq!(set_zero_json["config"]["maxSessionLogs"], 1);
+
+    let set_20 = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "config",
+        "set",
+        "max_session_logs",
+        "20",
+    ]);
+    assert_eq!(set_20.status.code(), Some(0));
+
+    // 2. Empty `h2t logs --sessions --json` returns []
+    let empty_sessions = run_h2t(&["--config-dir", &cfg_str, "--json", "logs", "--sessions"]);
+    assert_eq!(empty_sessions.status.code(), Some(0));
+    let empty_json: serde_json::Value = serde_json::from_slice(&empty_sessions.stdout).unwrap();
+    assert_eq!(empty_json.as_array().unwrap().len(), 0);
+
+    // 3. Seed two per-session log directories with distinct role logs
+    let s1 = create_session_dir(
+        &cfg_dir,
+        20,
+        &SessionCreateOptions {
+            mode: "steam",
+            roles: &["authority".into(), "client".into()],
+            git_commit_override: Some("931d8fe"),
+            started_at_ms_override: Some(1_796_565_900_000),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    fs::write(s1.log_dir.join("authority.log"), "s1-line-1\ns1-line-2\ns1-line-3\n").unwrap();
+    fs::write(s1.log_dir.join("client.log"), "s1-client-ok\n").unwrap();
+
+    let s2 = create_session_dir(
+        &cfg_dir,
+        20,
+        &SessionCreateOptions {
+            mode: "lan",
+            roles: &["authority".into(), "ai_client".into()],
+            git_commit_override: Some("931d8fe"),
+            started_at_ms_override: Some(1_796_565_905_000),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    fs::write(
+        s2.log_dir.join("authority.log"),
+        "s2-auth-1\ns2-auth-2\ns2-auth-3\ns2-auth-4\n",
+    )
+    .unwrap();
+    fs::write(s2.log_dir.join("ai_client.log"), "s2-ai-ready\n").unwrap();
+
+    // 4. `h2t logs --sessions --json` lists newest first with commit, timestamp & logFiles
+    let list_out = run_h2t(&["--config-dir", &cfg_str, "--json", "logs", "--sessions"]);
+    assert_eq!(
+        list_out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let list_json: serde_json::Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    let arr = list_json.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["sessionId"], s2.session_id);
+    assert_eq!(arr[0]["gitCommit"], "931d8fe");
+    assert_eq!(arr[0]["mode"], "lan");
+    assert_eq!(
+        arr[0]["logFiles"],
+        serde_json::json!(["ai_client.log", "authority.log"])
+    );
+    assert_eq!(arr[1]["sessionId"], s1.session_id);
+    assert_eq!(
+        arr[1]["logFiles"],
+        serde_json::json!(["authority.log", "client.log"])
+    );
+
+    // 5. `h2t logs --session latest --role authority --tail 2 --json`
+    let latest_tail = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "logs",
+        "--session",
+        "latest",
+        "--role",
+        "authority",
+        "--tail",
+        "2",
+    ]);
+    assert_eq!(latest_tail.status.code(), Some(0));
+    let tail_json: serde_json::Value = serde_json::from_slice(&latest_tail.stdout).unwrap();
+    assert_eq!(tail_json["sessionId"], s2.session_id);
+    assert_eq!(tail_json["gitCommit"], "931d8fe");
+    assert_eq!(tail_json["role"], "authority");
+    assert_eq!(tail_json["totalLines"], 4);
+    assert_eq!(
+        tail_json["lines"],
+        serde_json::json!(["s2-auth-3", "s2-auth-4"])
+    );
+
+    // 6. Specific older session id remains intact and readable
+    let old_tail = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "logs",
+        "--session",
+        &s1.session_id,
+        "--role",
+        "client",
+    ]);
+    assert_eq!(old_tail.status.code(), Some(0));
+    let old_json: serde_json::Value = serde_json::from_slice(&old_tail.stdout).unwrap();
+    assert_eq!(old_json["sessionId"], s1.session_id);
+    assert_eq!(old_json["lines"], serde_json::json!(["s1-client-ok"]));
+
+    // 7. Validation, NotFound, and SecurityRefusal exit codes
+    let missing_role = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "logs",
+        "--session",
+        "latest",
+    ]);
+    assert_eq!(missing_role.status.code(), Some(3));
+
+    let missing_log = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "logs",
+        "--session",
+        "latest",
+        "--role",
+        "nonexistent_role",
+    ]);
+    assert_eq!(missing_log.status.code(), Some(6));
+
+    let traversal = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "logs",
+        "--session",
+        "../outside",
+        "--role",
+        "authority",
+    ]);
+    assert_eq!(traversal.status.code(), Some(4));
+
+    // 8. Legacy `h2t logs --tail 5 --json` still reads launcher-ring.jsonl cleanly
+    let ring_out = run_h2t(&["--config-dir", &cfg_str, "--json", "logs", "--tail", "5"]);
+    assert_eq!(ring_out.status.code(), Some(0));
+    let ring_json: serde_json::Value = serde_json::from_slice(&ring_out.stdout).unwrap();
+    assert!(ring_json.is_array());
+
+    // 9. Pure-offline diagnostic analyzer: `h2t logs --analyze latest --json` and `--path <dir>`
+    use h2t_core::session_log::{
+        finalize_session_metadata, record_session_process_exit, record_session_process_spawn,
+        SessionOutcome, SessionProcessEntry, SESSION_ARTIFACTS_SUBDIR,
+    };
+    record_session_process_spawn(
+        &s2.log_dir,
+        SessionProcessEntry {
+            role: "authority".into(),
+            label: Some("Authority".into()),
+            pid: 4242,
+            log_file: "authority.log".into(),
+            started_at_ms: Some(1_796_565_905_050),
+            exited_at_ms: None,
+            exit_code: None,
+        },
+    )
+    .unwrap();
+    record_session_process_exit(&s2.log_dir, "authority", 4242, Some(1), true).unwrap();
+    finalize_session_metadata(
+        &s2.log_dir,
+        SessionOutcome::ProcessCrashed,
+        &["status.txt".into()],
+        None,
+    )
+    .unwrap();
+    fs::write(
+        s2.log_dir.join("authority.log"),
+        "boot ok\nattempt to call a nil value\nstack traceback:\n\tsrc/authority/server.lua:42: in main\nWARN stale_tp_epoch seat=2\nERROR heartbeat-timeout peer=2\n",
+    )
+    .unwrap();
+    let art_dir = s2.log_dir.join(SESSION_ARTIFACTS_SUBDIR);
+    fs::create_dir_all(&art_dir).unwrap();
+    fs::write(
+        art_dir.join("status.txt"),
+        "adjudicate accept=50 reject=4 netClosed=1\n",
+    )
+    .unwrap();
+
+    let analyze_latest = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "logs",
+        "--analyze",
+        "latest",
+    ]);
+    assert_eq!(
+        analyze_latest.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&analyze_latest.stderr)
+    );
+    let az: serde_json::Value = serde_json::from_slice(&analyze_latest.stdout).unwrap();
+    assert_eq!(az["sessionId"], s2.session_id);
+    assert_eq!(az["gitCommit"], "931d8fe");
+    assert_eq!(az["outcome"], "process_crashed");
+    let findings = az["findings"].as_array().unwrap();
+    let fps: Vec<&str> = findings
+        .iter()
+        .filter_map(|f| f["fingerprint"].as_str())
+        .collect();
+    for expected in [
+        "nonzero_exit",
+        "process_crash",
+        "lua_attempt_error",
+        "lua_stack_traceback",
+        "stale_tp_epoch",
+        "heartbeat_timeout",
+        "adjudicate_stat",
+        "net_closed",
+    ] {
+        assert!(
+            fps.contains(&expected),
+            "CLI --analyze latest missing {expected:?} in {fps:?}"
+        );
+    }
+
+    // 10. Exported standalone folder analyzed via `--analyze --path <dir> --json` (no config_dir lookup)
+    let analyze_path = run_h2t(&[
+        "--config-dir",
+        &tmp.path().join("unrelated_empty_cfg").to_string_lossy(),
+        "--json",
+        "logs",
+        "--analyze",
+        "--path",
+        &s2.log_dir.to_string_lossy(),
+    ]);
+    assert_eq!(analyze_path.status.code(), Some(0));
+    let az_path: serde_json::Value = serde_json::from_slice(&analyze_path.stdout).unwrap();
+    assert_eq!(az_path["sessionId"], s2.session_id);
+    assert_eq!(az_path["findings"].as_array().unwrap().len(), findings.len());
+
+    // 11. Saved Games refusal on --path returns exit code 4
+    let sg_path = tmp.path().join("Saved Games").join("Hades II").join("bad");
+    let az_sg = run_h2t(&[
+        "--config-dir",
+        &cfg_str,
+        "--json",
+        "logs",
+        "--analyze",
+        "--path",
+        &sg_path.to_string_lossy(),
+    ]);
+    assert_eq!(az_sg.status.code(), Some(4));
+}

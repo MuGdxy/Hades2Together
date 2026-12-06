@@ -33,6 +33,10 @@ pub struct LauncherLogEntry {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_commit: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +94,30 @@ pub fn append_launcher_log(
     config_dir: &Path,
     input: LauncherLogInput,
 ) -> H2tResult<LauncherLogEntry> {
-    append_launcher_log_with_capacity(config_dir, input, DEFAULT_RING_CAPACITY)
+    append_launcher_log_with_capacity_and_session(
+        config_dir,
+        input,
+        DEFAULT_RING_CAPACITY,
+        None,
+        None,
+    )
+}
+
+/// Appends one entry to `<config_dir>/runtime/logs/launcher-ring.jsonl` tagged with optional
+/// per-session `session_id` and `git_commit` metadata.
+pub fn append_launcher_log_with_session(
+    config_dir: &Path,
+    input: LauncherLogInput,
+    session_id: Option<String>,
+    git_commit: Option<String>,
+) -> H2tResult<LauncherLogEntry> {
+    append_launcher_log_with_capacity_and_session(
+        config_dir,
+        input,
+        DEFAULT_RING_CAPACITY,
+        session_id,
+        git_commit,
+    )
 }
 
 /// Appends one entry to the launcher ring log, retaining at most `capacity.max(1)` newest entries
@@ -99,6 +126,18 @@ pub fn append_launcher_log_with_capacity(
     config_dir: &Path,
     input: LauncherLogInput,
     capacity: usize,
+) -> H2tResult<LauncherLogEntry> {
+    append_launcher_log_with_capacity_and_session(config_dir, input, capacity, None, None)
+}
+
+/// Appends one entry to the launcher ring log with explicit ring `capacity` and optional
+/// `session_id` / `git_commit` tags, atomically replacing the JSONL file.
+pub fn append_launcher_log_with_capacity_and_session(
+    config_dir: &Path,
+    input: LauncherLogInput,
+    capacity: usize,
+    session_id: Option<String>,
+    git_commit: Option<String>,
 ) -> H2tResult<LauncherLogEntry> {
     let path = ring_log_path(config_dir)?;
     let cap = capacity.max(1);
@@ -120,6 +159,12 @@ pub fn append_launcher_log_with_capacity(
         ok: input.ok,
         summary: input.summary,
         error: input.error.filter(|s| !s.trim().is_empty()),
+        session_id: session_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        git_commit: git_commit
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
     };
     entries.push(entry.clone());
 

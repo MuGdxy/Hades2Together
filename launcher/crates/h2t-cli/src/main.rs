@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
@@ -15,16 +16,23 @@ use h2t_core::config::{
 };
 use h2t_core::env::detect_game_installation;
 use h2t_core::error::{ExitCode, H2tError, H2tResult};
-use h2t_core::ring_log::{append_launcher_log, read_launcher_logs, LauncherLogInput};
+use h2t_core::ring_log::{
+    append_launcher_log, append_launcher_log_with_session, read_launcher_logs, LauncherLogInput,
+};
 use h2t_core::room::{
     assemble_launch_plan, build_agent_launch_plan, build_invite_bundle, check_launch_readiness,
     default_mod_search_dirs, maybe_build_room_agent_runner_spec, parse_join_uri, plan_host,
-    plan_join, spawn_launch_plan, ConnectionMode, HostOptions, JoinOptions,
+    plan_join, spawn_launch_plan_with_options, ConnectionMode, HostOptions, JoinOptions,
+    SpawnSessionOptions, DEFAULT_AUTHORITY_STAGGER_MS,
 };
 use h2t_core::runtime::{
     check_runtimes, install_runtime_live, RuntimeInstallOptions,
 };
 use h2t_core::save::{create_room_save, delete_room_save, list_room_saves, resolve_room_save};
+use h2t_core::session_log::{
+    analyze_session, analyze_session_dir, append_session_event, list_session_logs,
+    read_session_log_tail,
+};
 use h2t_core::update::{
     apply_update, apply_update_live, check_for_update, check_for_update_live, list_releases,
     list_releases_live, resolve_rollback_target, resolve_rollback_target_live, ReleaseFeedEntry,
@@ -116,8 +124,8 @@ pub enum ResourceCommand {
     #[command(after_long_help = "EXAMPLES:\n  h2t save list --json\n  h2t save create \"Underworld Run 1\" --json\n  h2t save delete save-1234-1 --json")]
     Save(SaveCmd),
 
-    /// Inspect the launcher GUI/CLI ring buffer log (`<config_dir>/runtime/logs/launcher-ring.jsonl`).
-    #[command(after_long_help = "EXAMPLES:\n  h2t logs\n  h2t logs --tail 25 --json")]
+    /// Inspect launcher ring buffer logs, per-session logs, or run pure-offline diagnostic analysis.
+    #[command(after_long_help = "EXAMPLES:\n  h2t logs\n  h2t logs --tail 25 --json\n  h2t logs --sessions --json\n  h2t logs --session latest --role authority --tail 50 --json\n  h2t logs --analyze latest --json\n  h2t logs --analyze --path ./exported-session --json")]
     Logs(LogsCmd),
 
     /// Manage built-in / custom AI teammate personas, runtime checks, and launch plans.
@@ -179,7 +187,7 @@ pub enum ConfigAction {
     Show,
 
     /// Update a dotted config key and persist atomically to launcher-config.json.
-    #[command(after_long_help = "SUPPORTED KEYS:\n  game.dir, repo.dir, player.name, room.mode, room.port, room.web_bind, room.web_port,\n  room.max_players, room.cloud_gateway_url, room.lan_host, appearance.costume,\n  appearance.tint, appearance.seat_ring, voice.pack, voice.playback_mode,\n  voice.community_index_url, agent.preset, agent.custom_prompt_path,\n  agent.ai_high_graphics, agent.ai_audio, memory.dir, memory.git_remote,\n  memory.base_branch, debug.profile, debug.upstream_repo, debug.fork_owner,\n  update.auto_check, update.include_prerelease, update.pinned_version,\n  update.max_cached_versions\n\nEXAMPLES:\n  h2t config set room.mode steam\n  h2t config set update.pinned_version 0.1.1\n  h2t config set update.max_cached_versions 8")]
+    #[command(after_long_help = "SUPPORTED KEYS:\n  game.dir, repo.dir, player.name, room.mode, room.port, room.web_bind, room.web_port,\n  room.max_players, room.cloud_gateway_url, room.lan_host, appearance.costume,\n  appearance.tint, appearance.seat_ring, voice.pack, voice.playback_mode,\n  voice.community_index_url, agent.preset, agent.custom_prompt_path,\n  agent.ai_high_graphics, agent.ai_audio, memory.dir, memory.git_remote,\n  memory.base_branch, debug.profile, debug.upstream_repo, debug.fork_owner,\n  update.auto_check, update.include_prerelease, update.pinned_version,\n  update.max_cached_versions, max_session_logs\n\nEXAMPLES:\n  h2t config set room.mode steam\n  h2t config set update.pinned_version 0.1.1\n  h2t config set update.max_cached_versions 8\n  h2t config set max_session_logs 20")]
     Set {
         /// Dotted configuration key (e.g. `player.name`, `room.port`, `agent.ai_audio`).
         key: String,
@@ -392,9 +400,39 @@ pub enum SaveAction {
 
 #[derive(Debug, Args)]
 pub struct LogsCmd {
-    /// Return only the newest N entries (omit for all buffered entries, up to 256).
+    /// Return only the newest N ring-log entries or session log lines.
     #[arg(long, short = 'n', value_name = "N")]
     pub tail: Option<usize>,
+
+    /// List retained per-session commit-tagged log directories (newest first).
+    #[arg(long, conflicts_with_all = ["session", "role", "analyze", "path"])]
+    pub sessions: bool,
+
+    /// Read a per-session process log by session id (e.g. `20261206-140509_931d8fe`) or `latest`.
+    #[arg(long, value_name = "ID|latest", conflicts_with_all = ["analyze", "path"])]
+    pub session: Option<String>,
+
+    /// Process role log name to read when `--session` is set (e.g. `authority`, `client`, `ai_client`, `agent_runner`).
+    #[arg(long, value_name = "ROLE", conflicts_with_all = ["analyze", "path"])]
+    pub role: Option<String>,
+
+    /// Run pure-offline diagnostic analysis on a session bundle (`<id>` or `latest`).
+    #[arg(
+        long,
+        value_name = "ID|latest",
+        num_args = 0..=1,
+        default_missing_value = "latest",
+        conflicts_with_all = ["sessions", "session", "role"]
+    )]
+    pub analyze: Option<String>,
+
+    /// Run pure-offline diagnostic analysis directly on an exported standalone session directory.
+    #[arg(
+        long,
+        value_name = "DIR",
+        conflicts_with_all = ["sessions", "session", "role"]
+    )]
+    pub path: Option<PathBuf>,
 }
 
 // ------------------------------------------------------------------ agent ---
@@ -1048,6 +1086,7 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                         "  update.max_cached_versions: {}",
                         cfg.update.max_cached_versions
                     );
+                    println!("  max_session_logs:       {}", cfg.max_session_logs);
                 }
             }
             ConfigAction::Set { key, value } => {
@@ -1247,10 +1286,37 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                                 format!("fallback_builtin_lua: preset {preset_id:?} not found");
                         }
                     }
-                    let mut session =
-                        spawn_launch_plan(&assembled, &resolved_work.join("logs"))?;
+                    let mut session = spawn_launch_plan_with_options(
+                        &assembled,
+                        &resolved_work.join("logs"),
+                        &SpawnSessionOptions {
+                            authority_stagger: Duration::from_millis(DEFAULT_AUTHORITY_STAGGER_MS),
+                            max_session_logs: Some(cfg.max_session_logs),
+                            repo_dir: Some(&repo_root),
+                            git_commit_override: None,
+                        },
+                    )?;
                     let status = session.poll_status();
-                    let _ = append_launcher_log(
+                    if let Some(sdir) = status.session_log_dir.as_deref() {
+                        let _ = append_session_event(
+                            sdir,
+                            "launcher",
+                            "launcher_action",
+                            "info",
+                            &format!(
+                                "CLI room host launched (mode={}, running={}, agent_runner={agent_runner_status})",
+                                resolved_mode.as_str(),
+                                status.running_count
+                            ),
+                            Some(serde_json::json!({
+                                "action": "room_host",
+                                "mode": resolved_mode.as_str(),
+                                "runningCount": status.running_count,
+                                "agentRunnerStatus": agent_runner_status,
+                            })),
+                        );
+                    }
+                    let _ = append_launcher_log_with_session(
                         &config_dir,
                         LauncherLogInput {
                             source: "cli".to_string(),
@@ -1267,6 +1333,8 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                             ),
                             error: None,
                         },
+                        status.session_id.clone(),
+                        status.git_commit.clone(),
                     );
                     if cli.json {
                         emit_json(&status)?;
@@ -1276,6 +1344,11 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                             resolved_mode.as_str(),
                             status.running_count
                         );
+                        if let (Some(sid), Some(sdir)) =
+                            (&status.session_id, &status.session_log_dir)
+                        {
+                            println!("  session: {sid} ({})", sdir.display());
+                        }
                         for p in &status.processes {
                             println!(
                                 "  [{}] pid={} alive={} log={}",
@@ -1382,9 +1455,55 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                         cfg.room.max_players,
                         resolved_host_steam_id.as_deref(),
                     )?;
-                    let mut session =
-                        spawn_launch_plan(&assembled, &resolved_work.join("logs"))?;
+                    let mut session = spawn_launch_plan_with_options(
+                        &assembled,
+                        &resolved_work.join("logs"),
+                        &SpawnSessionOptions {
+                            authority_stagger: Duration::from_millis(DEFAULT_AUTHORITY_STAGGER_MS),
+                            max_session_logs: Some(cfg.max_session_logs),
+                            repo_dir: Some(&repo_root),
+                            git_commit_override: None,
+                        },
+                    )?;
                     let status = session.poll_status();
+                    if let Some(sdir) = status.session_log_dir.as_deref() {
+                        let _ = append_session_event(
+                            sdir,
+                            "launcher",
+                            "launcher_action",
+                            "info",
+                            &format!(
+                                "CLI room join launched (mode={}, running={})",
+                                resolved_mode.as_str(),
+                                status.running_count
+                            ),
+                            Some(serde_json::json!({
+                                "action": "room_join",
+                                "mode": resolved_mode.as_str(),
+                                "runningCount": status.running_count,
+                            })),
+                        );
+                    }
+                    let _ = append_launcher_log_with_session(
+                        &config_dir,
+                        LauncherLogInput {
+                            source: "cli".to_string(),
+                            action: "room_join".to_string(),
+                            cli_equiv: format!(
+                                "h2t room join --mode {} --launch",
+                                resolved_mode.as_str()
+                            ),
+                            ok: true,
+                            summary: format!(
+                                "CLI launched join client (mode={}, running={})",
+                                resolved_mode.as_str(),
+                                status.running_count
+                            ),
+                            error: None,
+                        },
+                        status.session_id.clone(),
+                        status.git_commit.clone(),
+                    );
                     if cli.json {
                         emit_json(&status)?;
                     } else {
@@ -1393,6 +1512,11 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
                             resolved_mode.as_str(),
                             status.running_count
                         );
+                        if let (Some(sid), Some(sdir)) =
+                            (&status.session_id, &status.session_log_dir)
+                        {
+                            println!("  session: {sid} ({})", sdir.display());
+                        }
                         for p in &status.processes {
                             println!(
                                 "  [{}] pid={} alive={} log={}",
@@ -2495,23 +2619,152 @@ pub fn run(cli: Cli) -> H2tResult<ExitCode> {
         },
 
         ResourceCommand::Logs(logs_cmd) => {
-            let entries = read_launcher_logs(&config_dir, logs_cmd.tail)?;
-            if cli.json {
-                emit_json(&entries)?;
-            } else if entries.is_empty() {
-                println!(
-                    "No launcher ring log entries yet ({})",
-                    h2t_core::ring_log::ring_log_path(&config_dir)?.display()
-                );
-            } else {
-                for e in &entries {
-                    let status = if e.ok { "OK" } else { "ERR" };
+            if logs_cmd.path.is_some() || logs_cmd.analyze.is_some() {
+                let report = if let Some(dir) = logs_cmd.path.as_deref() {
+                    analyze_session_dir(dir)?
+                } else {
+                    let target = logs_cmd.analyze.as_deref().unwrap_or("latest");
+                    analyze_session(&config_dir, target)?
+                };
+                if cli.json {
+                    emit_json(&report)?;
+                } else {
+                    println!("{}", report.summary);
                     println!(
-                        "#{} [{} {} {}] {} | cli: {} | {}",
-                        e.seq, e.ts_ms, e.source, status, e.action, e.cli_equiv, e.summary
+                        "  dir:      {}",
+                        report.session_dir.display()
                     );
-                    if let Some(err) = &e.error {
-                        println!("    error: {err}");
+                    println!(
+                        "  git:      commit={} branch={} dirty={}",
+                        report.git_commit,
+                        report.git_branch.as_deref().unwrap_or("-"),
+                        report
+                            .git_dirty
+                            .map(|d| d.to_string())
+                            .unwrap_or_else(|| "-".to_string())
+                    );
+                    println!(
+                        "  runtime:  mode={} transport={} outcome={} durationMs={}",
+                        report.mode,
+                        report.transport,
+                        report.outcome,
+                        report
+                            .duration_ms
+                            .map(|d| d.to_string())
+                            .unwrap_or_else(|| "-".to_string())
+                    );
+                    if !report.processes.is_empty() {
+                        println!("  processes:");
+                        for p in &report.processes {
+                            println!(
+                                "    - {} pid={} exit={:?} log={}",
+                                p.role,
+                                p.pid
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "-".to_string()),
+                                p.exit_code,
+                                p.log_file.as_deref().unwrap_or("-")
+                            );
+                        }
+                    }
+                    if !report.findings.is_empty() {
+                        println!("  findings ({}):", report.findings.len());
+                        for f in &report.findings {
+                            println!(
+                                "    [{}] ({}/{}) role={} {}:{} | {}",
+                                f.severity.to_uppercase(),
+                                f.category,
+                                f.fingerprint,
+                                f.role,
+                                f.file,
+                                f.line,
+                                f.excerpt.replace('\n', " \\n ")
+                            );
+                        }
+                    }
+                }
+            } else if logs_cmd.sessions {
+                let sessions = list_session_logs(&config_dir)?;
+                if cli.json {
+                    emit_json(&sessions)?;
+                } else if sessions.is_empty() {
+                    println!(
+                        "No per-session log directories yet ({})",
+                        h2t_core::session_log::sessions_root_dir(&config_dir)?.display()
+                    );
+                } else {
+                    println!("Session Logs ({}, newest first):", sessions.len());
+                    for s in &sessions {
+                        let files = if s.log_files.is_empty() {
+                            "(no .log files)".to_string()
+                        } else {
+                            s.log_files.join(", ")
+                        };
+                        println!(
+                            "  {}  commit={}  time={}  mode={}  files=[{}]",
+                            s.session_id, s.git_commit, s.started_at_iso, s.mode, files
+                        );
+                    }
+                }
+            } else if logs_cmd.session.is_some() || logs_cmd.role.is_some() {
+                let session_sel = logs_cmd.session.as_deref().ok_or_else(|| {
+                    H2tError::validation_field(
+                        "missing_session",
+                        "session",
+                        "--role requires --session <id|latest>",
+                    )
+                })?;
+                let role_name = logs_cmd.role.as_deref().ok_or_else(|| {
+                    H2tError::validation_field(
+                        "missing_role",
+                        "role",
+                        "--session requires --role <role>",
+                    )
+                })?;
+                let report =
+                    read_session_log_tail(&config_dir, session_sel, role_name, logs_cmd.tail)?;
+                if cli.json {
+                    emit_json(&report)?;
+                } else {
+                    println!(
+                        "Session {} [commit={}] role={} ({}/{} lines, {}):",
+                        report.session_id,
+                        report.git_commit,
+                        report.role,
+                        report.lines.len(),
+                        report.total_lines,
+                        report.log_path.display()
+                    );
+                    for line in &report.lines {
+                        println!("{line}");
+                    }
+                }
+            } else {
+                let entries = read_launcher_logs(&config_dir, logs_cmd.tail)?;
+                if cli.json {
+                    emit_json(&entries)?;
+                } else if entries.is_empty() {
+                    println!(
+                        "No launcher ring log entries yet ({})",
+                        h2t_core::ring_log::ring_log_path(&config_dir)?.display()
+                    );
+                } else {
+                    for e in &entries {
+                        let status = if e.ok { "OK" } else { "ERR" };
+                        let mut tag = String::new();
+                        if let Some(sid) = &e.session_id {
+                            tag.push_str(&format!(" session={sid}"));
+                        }
+                        if let Some(commit) = &e.git_commit {
+                            tag.push_str(&format!(" commit={commit}"));
+                        }
+                        println!(
+                            "#{} [{} {} {}{}] {} | cli: {} | {}",
+                            e.seq, e.ts_ms, e.source, status, tag, e.action, e.cli_equiv, e.summary
+                        );
+                        if let Some(err) = &e.error {
+                            println!("    error: {err}");
+                        }
                     }
                 }
             }

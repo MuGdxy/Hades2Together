@@ -14,6 +14,8 @@ pub const CONFIG_FILE_NAME: &str = "launcher-config.json";
 pub const DEFAULT_MAX_CACHED_VERSIONS: usize = 5;
 pub const MIN_CACHED_VERSIONS: usize = 1;
 pub const MAX_CACHED_VERSIONS: usize = 20;
+pub const DEFAULT_MAX_SESSION_LOGS: usize = 20;
+pub const MIN_SESSION_LOGS: usize = 1;
 
 fn default_auto_check() -> bool {
     true
@@ -21,6 +23,15 @@ fn default_auto_check() -> bool {
 
 fn default_max_cached_versions() -> usize {
     DEFAULT_MAX_CACHED_VERSIONS
+}
+
+fn default_max_session_logs() -> usize {
+    DEFAULT_MAX_SESSION_LOGS
+}
+
+/// Clamps `max_session_logs` to at least `MIN_SESSION_LOGS` (1).
+pub fn clamp_max_session_logs(value: usize) -> usize {
+    value.max(MIN_SESSION_LOGS)
 }
 
 fn default_true() -> bool {
@@ -206,6 +217,9 @@ pub struct LauncherConfig {
     pub update: UpdateConfig,
     #[serde(default)]
     pub recording: RecordingConfig,
+    /// Maximum number of per-session commit-tagged log directories retained (default 20, min 1).
+    #[serde(default = "default_max_session_logs")]
+    pub max_session_logs: usize,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_presets: BTreeMap<String, PathBuf>,
 }
@@ -226,6 +240,7 @@ impl Default for LauncherConfig {
             debug: DebugConfig::default(),
             update: UpdateConfig::default(),
             recording: RecordingConfig::default(),
+            max_session_logs: DEFAULT_MAX_SESSION_LOGS,
             custom_presets: BTreeMap::new(),
         }
     }
@@ -362,8 +377,9 @@ pub fn load_config(config_dir: &Path) -> H2tResult<LauncherConfig> {
     }
     let raw = fs::read_to_string(&path)?;
     let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-    let cfg: LauncherConfig = serde_json::from_str(trimmed)
+    let mut cfg: LauncherConfig = serde_json::from_str(trimmed)
         .map_err(|e| H2tError::Config(format!("failed to parse {}: {e}", path.display())))?;
+    cfg.max_session_logs = clamp_max_session_logs(cfg.max_session_logs);
     Ok(cfg)
 }
 
@@ -671,6 +687,18 @@ pub fn set_config_key(cfg: &mut LauncherConfig, key: &str, value: &str) -> H2tRe
                 cfg.recording.obs_path = Some(p);
             }
         }
+        "max_session_logs" | "maxSessionLogs" | "logs.max_session_logs" | "logs.maxSessionLogs" => {
+            let n: usize = val.parse().map_err(|_| {
+                H2tError::validation_field(
+                    "invalid_max_session_logs",
+                    clean_key,
+                    format!(
+                        "max_session_logs must be a non-negative integer (clamped to >= {MIN_SESSION_LOGS}), got {val:?}"
+                    ),
+                )
+            })?;
+            cfg.max_session_logs = clamp_max_session_logs(n);
+        }
         _ => {
             return Err(H2tError::validation_field(
                 "unknown_config_key",
@@ -682,7 +710,8 @@ pub fn set_config_key(cfg: &mut LauncherConfig, key: &str, value: &str) -> H2tRe
                      agent.ai_high_graphics, agent.ai_audio, memory.dir, debug.profile, \
                      update.auto_check, update.include_prerelease, update.pinned_version, \
                      update.max_cached_versions, recording.auto_record, \
-                     recording.minimize_to_tray, recording.auto_stop_on_exit, recording.obs_path"
+                     recording.minimize_to_tray, recording.auto_stop_on_exit, recording.obs_path, \
+                     max_session_logs"
                 ),
             ));
         }
@@ -759,6 +788,9 @@ pub fn get_config_key(cfg: &LauncherConfig, key: &str) -> H2tResult<Option<Strin
             .obs_path
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned()),
+        "max_session_logs" | "maxSessionLogs" | "logs.max_session_logs" | "logs.maxSessionLogs" => {
+            Some(cfg.max_session_logs.to_string())
+        }
         _ => {
             return Err(H2tError::validation_field(
                 "unknown_config_key",
