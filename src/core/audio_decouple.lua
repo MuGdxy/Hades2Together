@@ -230,6 +230,10 @@ local function checkRequirements(ctx, state, reqs, source, args)
 
   if reqs.Skip then return false end
   if reqs.Force then return true end
+  -- Retail RequirementsLogic.lua:35-40 evaluates requirements.ChanceToPlay right after Skip/Force.
+  if reqs.ChanceToPlay ~= nil and not rollChance(ctx, reqs.ChanceToPlay) then
+    return false
+  end
 
   local namedData = lookupRoot(ctx, state, "NamedRequirementsData")
   if type(reqs.NamedRequirements) == "table" then
@@ -398,10 +402,6 @@ local function checkRequirements(ctx, state, reqs, source, args)
     end
   end
 
-  if reqs.ChanceToPlay ~= nil and not rollChance(ctx, reqs.ChanceToPlay) then
-    return false
-  end
-
   return true
 end
 
@@ -410,44 +410,87 @@ function AudioDecouple.checkRequirements(ctx, reqs, source, args)
   return checkRequirements(ctx, s, reqs, source, args)
 end
 
--- Retail AudioLogic.lua:618 / :1177 whole-group eligibility check (before iterating child lines/sub-groups).
-function AudioDecouple.isGroupEligible(ctx, group, opts)
-  if type(group) ~= "table" then return false, "invalid_group" end
+local function checkVoiceCooldown(ctx, s, clock, cooldownName, cooldownTime, unmodified)
+  if cooldownName == nil then return true end
+  local retailCd = getRealRetailFn(ctx, "CheckCooldownNoTrigger")
+  if retailCd then
+    return retailCd(cooldownName, cooldownTime) == true
+  end
+  if clock and tonumber(cooldownTime) then
+    local cooldowns = ensureTable(s.GameState, "GlobalCooldowns")
+    return clock:checkCooldownNoTrigger(cooldowns, cooldownName, cooldownTime, unmodified) == true
+  end
+  return true
+end
+
+-- Exact retail Content/Scripts/AudioLogic.lua:1177-1345 IsVoiceLineEligible guard order.
+-- Shared by both whole-group checks (AudioLogic.lua:618) and leaf/subline checks
+-- (AudioLogic.lua:926, :981) so silent authority consumes the exact same RNG cursor
+-- as retail across arbitrary multi-line and PlayOnce sequences.
+local function evaluateRetailVoiceEligibility(ctx, line, opts, isGroup)
+  if type(line) ~= "table" then
+    return false, isGroup and "invalid_group" or "invalid_cue"
+  end
+  if not isGroup and (type(line.Cue) ~= "string" or line.Cue == "") then
+    return false, "invalid_cue"
+  end
   opts = opts or {}
   local s = getState(ctx)
   local clock = getClock(ctx)
+  local parent = type(opts.parentLine) == "table" and opts.parentLine or nil
   local source = opts.source
-  local args = opts.args or {}
+  local args = type(opts.args) == "table" and opts.args or {}
 
+  -- 1. RequiredSourceValue / RequiredSourceValueFalse (AudioLogic.lua:1190-1197)
   if type(source) == "table" then
-    if group.RequiredSourceValue ~= nil and not source[group.RequiredSourceValue] then
+    if line.RequiredSourceValue ~= nil and not source[line.RequiredSourceValue] then
       return false, "source_value"
     end
-    if group.RequiredSourceValueFalse ~= nil and source[group.RequiredSourceValueFalse] then
+    if line.RequiredSourceValueFalse ~= nil and source[line.RequiredSourceValueFalse] then
       return false, "source_value_false"
     end
   end
-  if args.RequiresSourceAlive and (type(source) ~= "table" or source.IsDead) then
-    return false, "source_dead"
+
+  -- 2. RequiredMinElapsedTime / RequiredMaxElapsedTime (AudioLogic.lua:1199-1206)
+  if args.ElapsedTime ~= nil then
+    if line.RequiredMinElapsedTime ~= nil and args.ElapsedTime < line.RequiredMinElapsedTime then
+      return false, "min_elapsed_time"
+    end
+    if line.RequiredMaxElapsedTime ~= nil and args.ElapsedTime > line.RequiredMaxElapsedTime then
+      return false, "max_elapsed_time"
+    end
   end
 
-  if type(opts.parentLine) == "table" and opts.parentLine.GameStateRequirements ~= nil then
-    if not checkRequirements(ctx, s, opts.parentLine.GameStateRequirements, source or group, args) then
+  -- 3. Parent RecheckRequirementsForSubLines (AudioLogic.lua:1208-1212)
+  if parent ~= nil and parent.RecheckRequirementsForSubLines then
+    if parent.GameStateRequirements ~= nil and not checkRequirements(ctx, s, parent.GameStateRequirements, source or line, args) then
       return false, "parent_requirements"
     end
   end
-  if group.GameStateRequirements ~= nil then
-    if not checkRequirements(ctx, s, group.GameStateRequirements, source or group, args) then
-      return false, "group_requirements"
+
+  -- 4. ChanceToPlay (AudioLogic.lua:1214-1218) — MUST precede GameStateRequirements, PlayOnce, Cooldown!
+  if line.ChanceToPlay ~= nil and not rollChance(ctx, line.ChanceToPlay) then
+    return false, "chance_to_play"
+  end
+
+  -- 5. GameStateRequirements (AudioLogic.lua:1220-1222)
+  if line.GameStateRequirements ~= nil then
+    if not checkRequirements(ctx, s, line.GameStateRequirements, source or line, args) then
+      return false, isGroup and "group_requirements" or "requirements"
     end
   end
 
-  local playOnceCtx = group.PlayOnceContext or opts.playOnceContext or opts.context
-  if group.PlayOnceFromTableThisRun or args.PlayOnceFromTableThisRun then
+  -- 6. PlayOnceFromTableThisRun (AudioLogic.lua:1224-1241)
+  local playOnceCtx = line.PlayOnceContext
+    or args.PlayOnceContext
+    or opts.playOnceContext
+    or opts.context
+    or (parent and parent.PlayOnceContext)
+  if line.PlayOnceFromTableThisRun or args.PlayOnceFromTableThisRun then
     local runSpeech = s.CurrentRun.SpeechRecord or {}
     local runCtxMap = s.CurrentRun.SpeechRecordContexts or {}
-    for i = 1, #group do
-      local sub = group[i]
+    for i = 1, #line do
+      local sub = line[i]
       if type(sub) == "table" and type(sub.Cue) == "string" and sub.Cue ~= "" then
         if playOnceCtx ~= nil then
           if type(runCtxMap[playOnceCtx]) == "table" and runCtxMap[playOnceCtx][sub.Cue] then
@@ -458,139 +501,146 @@ function AudioDecouple.isGroupEligible(ctx, group, opts)
         end
       end
     end
-  end
-
-  if group.CooldownName and tonumber(group.CooldownTime) and clock then
-    local cooldowns = ensureTable(s.GameState, "GlobalCooldowns")
-    if not clock:checkCooldownNoTrigger(cooldowns, group.CooldownName, group.CooldownTime, group.CooldownUnmodified) then
-      return false, "cooldown"
+    if not isGroup and #line == 0 and line.PlayOnceFromTableThisRun and type(line.Cue) == "string" and line.Cue ~= "" then
+      if playOnceCtx ~= nil then
+        if type(runCtxMap[playOnceCtx]) == "table" and runCtxMap[playOnceCtx][line.Cue] then
+          return false, "play_once_table_context"
+        end
+      elseif isRecorded(runSpeech, line.Cue) then
+        return false, "play_once_table_this_run"
+      end
     end
   end
 
-  -- Retail AudioLogic.lua:1214-1218, 1243-1267 probability gates (evaluated after deterministic checks)
-  if group.ChanceToPlay ~= nil and not rollChance(ctx, group.ChanceToPlay) then
-    return false, "chance_to_play"
-  end
-
-  if group.SuccessiveChanceToPlay ~= nil then
+  -- 7. SuccessiveChanceToPlay (AudioLogic.lua:1243-1254)
+  if line.SuccessiveChanceToPlay ~= nil then
     local gsSpeech = s.GameState.SpeechRecord or {}
     local anyPlayed = false
-    for i = 1, #group do
-      local sub = group[i]
+    for i = 1, #line do
+      local sub = line[i]
       if type(sub) == "table" and type(sub.Cue) == "string" and isRecorded(gsSpeech, sub.Cue) then
         anyPlayed = true
         break
       end
     end
-    if anyPlayed and not rollChance(ctx, group.SuccessiveChanceToPlay) then
+    if anyPlayed and not rollChance(ctx, line.SuccessiveChanceToPlay) then
       return false, "successive_chance_to_play"
     end
   end
 
-  if group.SuccessiveChanceToPlayAll ~= nil then
+  -- 8. SuccessiveChanceToPlayAll (AudioLogic.lua:1256-1267)
+  if line.SuccessiveChanceToPlayAll ~= nil then
     local gsSpeech = s.GameState.SpeechRecord or {}
-    local hasCue = false
     local allPlayed = true
-    for i = 1, #group do
-      local sub = group[i]
-      if type(sub) == "table" and type(sub.Cue) == "string" and sub.Cue ~= "" then
-        hasCue = true
-        if not isRecorded(gsSpeech, sub.Cue) then
-          allPlayed = false
+    for i = 1, #line do
+      local sub = line[i]
+      if type(sub) == "table" and type(sub.Cue) == "string" and sub.Cue ~= "" and not isRecorded(gsSpeech, sub.Cue) then
+        allPlayed = false
+        break
+      end
+    end
+    if allPlayed and not rollChance(ctx, line.SuccessiveChanceToPlayAll) then
+      return false, "successive_chance_to_play_all"
+    end
+  end
+
+  -- 9. Single-cue PlayOnce / PlayOnceThisRun / ChanceToPlayAgain (AudioLogic.lua:1269-1294)
+  if type(line.Cue) == "string" and line.Cue ~= "" then
+    local cue = line.Cue
+    local gsSpeech = s.GameState.SpeechRecord or {}
+    local runSpeech = s.CurrentRun.SpeechRecord or {}
+    local ctxMap = s.GameState.SpeechRecordContexts or {}
+
+    if line.PlayOnce or (parent and parent.PlayOnce) then
+      if playOnceCtx ~= nil then
+        if type(ctxMap[playOnceCtx]) == "table" and ctxMap[playOnceCtx][cue] then
+          return false, "play_once_context"
+        end
+      elseif isRecorded(gsSpeech, cue) then
+        return false, "play_once"
+      end
+    end
+
+    if line.PlayOnceThisRun or (parent and parent.PlayOnceThisRun) then
+      if isRecorded(runSpeech, cue) then
+        return false, "play_once_this_run"
+      end
+    end
+
+    local chanceAgain = line.ChanceToPlayAgain or (parent and parent.ChanceToPlayAgain)
+    if chanceAgain ~= nil and isRecorded(gsSpeech, cue) and not rollChance(ctx, chanceAgain) then
+      return false, "chance_to_play_again"
+    end
+  end
+
+  -- 10. CooldownTime / Cooldowns (AudioLogic.lua:1296-1335)
+  if line.CooldownTime ~= nil then
+    local cooldownName = line.CooldownName
+    if cooldownName == nil and type(line[1]) == "table" then
+      cooldownName = line[1].CooldownName or line[1].Cue
+    end
+    if cooldownName ~= nil and not checkVoiceCooldown(ctx, s, clock, cooldownName, line.CooldownTime, line.CooldownUnmodified) then
+      return false, "cooldown"
+    end
+  end
+  if type(line.Cooldowns) == "table" then
+    local checkCd = true
+    if line.SkipCooldownCheckIfNonePlayed then
+      local gsSpeech = s.GameState.SpeechRecord or {}
+      local anyPlayed = false
+      for i = 1, #line do
+        local sub = line[i]
+        if type(sub) == "table" and type(sub.Cue) == "string" and isRecorded(gsSpeech, sub.Cue) then
+          anyPlayed = true
           break
         end
       end
+      if not anyPlayed then
+        checkCd = false
+      end
     end
-    if hasCue and allPlayed and not rollChance(ctx, group.SuccessiveChanceToPlayAll) then
-      return false, "successive_chance_to_play_all"
+    if checkCd then
+      for _, cd in pairs(line.Cooldowns) do
+        if type(cd) == "table" and cd.Name ~= nil then
+          local cdTime = cd.Time or line.CooldownTime
+          if cdTime == nil and type(source) == "table" then
+            cdTime = source.SpeechCooldownTime or (s.CurrentRun.Hero and s.CurrentRun.Hero.SpeechCooldownTime)
+          end
+          if not checkVoiceCooldown(ctx, s, clock, cd.Name, cdTime, line.CooldownUnmodified) then
+            return false, "cooldown"
+          end
+        end
+      end
+    end
+  end
+
+  -- 11. RequiresSourceAlive (AudioLogic.lua:1337-1341)
+  if args.RequiresSourceAlive then
+    if type(source) ~= "table" or source.IsDead then
+      return false, "source_dead"
+    end
+  end
+
+  -- 12. Hero mute gate (AudioLogic.lua:820 — evaluated only after IsVoiceLineEligible passes)
+  if not isGroup then
+    local hero = s.CurrentRun and s.CurrentRun.Hero
+    if type(hero) == "table" and hero.Mute == true and not opts.ignoreMute and not line.IgnoreMute then
+      return false, "hero_muted"
     end
   end
 
   return true, nil
 end
 
+-- Retail AudioLogic.lua:618 / :1177 whole-group eligibility check (before iterating child lines/sub-groups).
+function AudioDecouple.isGroupEligible(ctx, group, opts)
+  return evaluateRetailVoiceEligibility(ctx, group, opts, true)
+end
+
 -- Pure deterministic eligibility predicate over (S_auth, K) ONLY.
 -- Never reads engine audio state or playedSpeechId.
 function AudioDecouple.isLineEligible(ctx, line, opts)
-  if type(line) ~= "table" or type(line.Cue) ~= "string" or line.Cue == "" then
-    return false, "invalid_cue"
-  end
-  opts = opts or {}
-  local s = getState(ctx)
-  local clock = getClock(ctx)
-  local cue = line.Cue
-  local parent = type(opts.parentLine) == "table" and opts.parentLine or nil
-  local source = opts.source
-  local args = opts.args or {}
-
-  local hero = s.CurrentRun and s.CurrentRun.Hero
-  if type(hero) == "table" and hero.Mute == true and not opts.ignoreMute and not line.IgnoreMute then
-    return false, "hero_muted"
-  end
-
-  if type(source) == "table" then
-    if line.RequiredSourceValue ~= nil and not source[line.RequiredSourceValue] then
-      return false, "source_value"
-    end
-    if line.RequiredSourceValueFalse ~= nil and source[line.RequiredSourceValueFalse] then
-      return false, "source_value_false"
-    end
-  end
-  if args.RequiresSourceAlive and (type(source) ~= "table" or source.IsDead) then
-    return false, "source_dead"
-  end
-
-  local gsSpeech = s.GameState.SpeechRecord or {}
-  local runSpeech = s.CurrentRun.SpeechRecord or {}
-  local ctxMap = s.GameState.SpeechRecordContexts or {}
-  local playOnceCtx = line.PlayOnceContext or opts.playOnceContext or opts.context or (parent and parent.PlayOnceContext)
-
-  if line.PlayOnce or (parent and parent.PlayOnce) then
-    if playOnceCtx ~= nil then
-      if type(ctxMap[playOnceCtx]) == "table" and ctxMap[playOnceCtx][cue] then
-        return false, "play_once_context"
-      end
-    elseif isRecorded(gsSpeech, cue) then
-      return false, "play_once"
-    end
-  elseif playOnceCtx ~= nil and type(ctxMap[playOnceCtx]) == "table" and ctxMap[playOnceCtx][cue] then
-    return false, "play_once_context"
-  end
-
-  if line.PlayOnceThisRun or line.PlayOnceFromTableThisRun or (parent and parent.PlayOnceThisRun) then
-    if isRecorded(runSpeech, cue) then
-      return false, "play_once_this_run"
-    end
-  end
-
-  if line.CooldownName and tonumber(line.CooldownTime) and clock then
-    local cooldowns = ensureTable(s.GameState, "GlobalCooldowns")
-    if not clock:checkCooldownNoTrigger(cooldowns, line.CooldownName, line.CooldownTime, line.CooldownUnmodified) then
-      return false, "cooldown"
-    end
-  end
-
-  if parent and parent.GameStateRequirements ~= nil then
-    if not checkRequirements(ctx, s, parent.GameStateRequirements, source or line, args) then
-      return false, "parent_requirements"
-    end
-  end
-
-  if line.GameStateRequirements ~= nil and not checkRequirements(ctx, s, line.GameStateRequirements, source or line, args) then
-    return false, "requirements"
-  end
-
-  -- Retail AudioLogic.lua:1214-1218, 1289-1292 probability gates (evaluated after deterministic checks)
-  if line.ChanceToPlay ~= nil and not rollChance(ctx, line.ChanceToPlay) then
-    return false, "chance_to_play"
-  end
-
-  local chanceAgain = line.ChanceToPlayAgain or (parent and parent.ChanceToPlayAgain)
-  if chanceAgain ~= nil and isRecorded(gsSpeech, cue) and not rollChance(ctx, chanceAgain) then
-    return false, "chance_to_play_again"
-  end
-
-  return true, nil
+  return evaluateRetailVoiceEligibility(ctx, line, opts, false)
 end
 
 -- Unconditionally commits narrative state for an eligible line (completely independent of
@@ -633,6 +683,9 @@ function AudioDecouple.commitSpeechRecord(ctx, line, opts)
     local ctxMap = ensureTable(s.GameState, "SpeechRecordContexts")
     local bucket = ensureTable(ctxMap, contextKey)
     bucket[cue] = true
+    local runCtxMap = ensureTable(s.CurrentRun, "SpeechRecordContexts")
+    local runBucket = ensureTable(runCtxMap, contextKey)
+    runBucket[cue] = true
   end
 
   if line.CooldownName and clock then
@@ -724,12 +777,17 @@ function AudioDecouple.playVoiceLines(ctx, lines, opts)
   }
   local isRandom = (lines.RandomRemaining == true or opts.randomRemaining == true)
   local playFirst = (lines.PlayFirstEligible == true or opts.playFirstEligible == true)
+  local gsSpeech = isRandom and (getState(ctx).GameState.SpeechRecord or {}) or nil
   local eligible = {}
   for i = 1, #lines do
     local line = lines[i]
     if type(line) == "table" and AudioDecouple.isLineEligible(ctx, line, lineOpts) then
       eligible[#eligible + 1] = line
-      if not isRandom and (playFirst or lines.BreakIfPlayed or line.BreakIfPlayed) then
+      if isRandom then
+        if line.PlayFirst and not isRecorded(gsSpeech, line.Cue) then
+          break
+        end
+      elseif playFirst or lines.BreakIfPlayed or line.BreakIfPlayed or (type(opts.args) == "table" and opts.args.BreakIfPlayed) then
         break
       end
     end
@@ -811,11 +869,11 @@ function AudioDecouple.playTextLines(ctx, lineId, spec, opts)
   if spec.PlayOnce == true and type(s.GameState.TextLinesRecord) == "table" and s.GameState.TextLinesRecord[lineId] then
     return { played = false, reason = "play_once" }
   end
-  if spec.GameStateRequirements and not checkRequirements(ctx, s, spec.GameStateRequirements, opts.source or spec, opts.args) then
-    return { played = false, reason = "requirements" }
-  end
   if spec.ChanceToPlay ~= nil and not rollChance(ctx, spec.ChanceToPlay) then
     return { played = false, reason = "chance_to_play" }
+  end
+  if spec.GameStateRequirements and not checkRequirements(ctx, s, spec.GameStateRequirements, opts.source or spec, opts.args) then
+    return { played = false, reason = "requirements" }
   end
 
   local gsText = ensureTable(s.GameState, "TextLinesRecord")

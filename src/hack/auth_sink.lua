@@ -185,7 +185,7 @@ local function commitVoiceTable(ctx, lines, parentCtx, parentGroup, source, args
   end
 
   local committed = 0
-  if hasDirectCue then
+  if hasDirectCue and (not hasNestedGroup or lines.RandomRemaining == true) then
     local res = AudioDecouple.playVoiceLines(ctx, lines, {
       context = playOnceCtx,
       playOnceContext = playOnceCtx,
@@ -200,18 +200,29 @@ local function commitVoiceTable(ctx, lines, parentCtx, parentGroup, source, args
       end
       committed = committed + #res.cues
     end
-    if committed > 0 and (lines.BreakIfPlayed or (type(args) == "table" and args.BreakIfPlayed)) then
+    if committed > 0 and (lines.BreakIfPlayed or lines.PlayFirstEligible or (type(args) == "table" and args.BreakIfPlayed)) then
       return committed
     end
-  end
-
-  if hasNestedGroup then
+    if hasNestedGroup then
+      for i = 1, #lines do
+        local entry = resolveGlobalVoiceLines(ctx, lines[i])
+        if type(entry) == "table" and (type(entry.Cue) ~= "string" or entry.Cue == "") and #entry > 0 then
+          local n = commitVoiceTable(ctx, entry, playOnceCtx, lines, source, args, cuesOut)
+          committed = committed + n
+          if n > 0 and (lines.BreakIfPlayed or entry.BreakIfPlayed or (type(args) == "table" and args.BreakIfPlayed)) then
+            break
+          end
+        end
+      end
+    end
+  elseif hasNestedGroup then
+    -- Preserve exact retail AudioLogic.lua:970-1000 ipairs evaluation & RNG order across mixed/nested entries
     for i = 1, #lines do
       local entry = resolveGlobalVoiceLines(ctx, lines[i])
-      if type(entry) == "table" and (type(entry.Cue) ~= "string" or entry.Cue == "") and #entry > 0 then
+      if type(entry) == "table" and ((type(entry.Cue) == "string" and entry.Cue ~= "") or #entry > 0) then
         local n = commitVoiceTable(ctx, entry, playOnceCtx, lines, source, args, cuesOut)
         committed = committed + n
-        if n > 0 and (lines.BreakIfPlayed or entry.BreakIfPlayed or (type(args) == "table" and args.BreakIfPlayed)) then
+        if n > 0 and (lines.BreakIfPlayed or lines.PlayFirstEligible or entry.BreakIfPlayed or (type(args) == "table" and args.BreakIfPlayed)) then
           break
         end
       end
