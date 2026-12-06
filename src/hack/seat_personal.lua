@@ -42,8 +42,10 @@ function Personal.new()
     attached = false, gs = nil, owner = nil,
     template = {},            -- key -> the save's own value (GameState)
     templateRun = nil,        -- { run = <CurrentRun>, key = value }: the template's night records
+    templateStoredGameState = nil, -- the save's own top-level StoredGameState (BountyLogic.lua)
+    storedLiveRef = nil,      -- exact reference placed into g.StoredGameState for current P.owner
     worldRun = nil,           -- the CurrentRun the live run tables belong to
-    players = {},             -- identity -> { GameState = {}, CurrentRun = {}, run = <CurrentRun>, from = ... }
+    players = {},             -- identity -> { GameState = {}, CurrentRun = {}, StoredGameState = ..., run = <CurrentRun>, from = ... }
     seatId = {},              -- seat -> identity
     online = {},              -- seat -> true (the last refresh)
     n = { swaps = 0, created = 0, copied = 0, attach = 0, moved = 0, runReset = 0 },
@@ -173,6 +175,15 @@ local function stash(P, g)
     out.run = run
     for _, key in ipairs(RUN_KEYS) do out.CurrentRun[key] = run[key] end
   end
+  -- D137 W5-C (Astra #9): capture per-seat top-level StoredGameState (BountyLogic.lua:513,753).
+  -- If external code updated out.StoredGameState directly behind g.StoredGameState, preserve it.
+  local liveStored = rawget(g, "StoredGameState")
+  if out.StoredGameState == P.storedLiveRef then
+    out.StoredGameState = liveStored
+    P.storedLiveRef = liveStored
+  elseif liveStored ~= nil and P.templateStoredGameState == nil then
+    P.templateStoredGameState = liveStored
+  end
 end
 
 -- seat -> player identity (the roster's name) and the online seats; called
@@ -187,6 +198,7 @@ function Personal.bind(P, g, ids, online)
       if P.attached and P.owner == seat and g and g.GameState == P.gs then
         stash(P, g)
         P.owner = nil
+        P.storedLiveRef = nil
       end
       P.seatId[seat] = id
     end
@@ -208,6 +220,8 @@ function Personal.attach(P, g)
   P.gs, P.attached, P.owner = gs, true, nil
   P.template = {}
   for _, key in ipairs(GAME_KEYS) do P.template[key] = gs[key] end
+  P.templateStoredGameState = rawget(g, "StoredGameState")
+  P.storedLiveRef = nil
   P.n.attach = P.n.attach + 1
   if Personal.importSave then Personal.importSave(P, g) end
   return true
@@ -249,7 +263,14 @@ function Personal.switch(P, g, seat)
   runCheck(P, g)
   if P.owner == seat then return end
   local gs, run = g.GameState, g.CurrentRun
-  if P.owner ~= nil then stash(P, g) end
+  if P.owner ~= nil then
+    stash(P, g)
+  else
+    local liveStored = rawget(g, "StoredGameState")
+    if liveStored ~= nil and P.templateStoredGameState == nil then
+      P.templateStoredGameState = liveStored
+    end
+  end
   local into = playerOf(P, identity(P, seat), g)
   for _, key in ipairs(GAME_KEYS) do
     move(P, "GameState", key, gs[key], into.GameState[key])
@@ -262,6 +283,8 @@ function Personal.switch(P, g, seat)
       run[key] = tables[key]
     end
   end
+  rawset(g, "StoredGameState", into.StoredGameState)
+  P.storedLiveRef = into.StoredGameState
   P.owner = seat
   P.n.swaps = P.n.swaps + 1
 end
@@ -287,6 +310,8 @@ function Personal.detach(P, g)
       end
     end
   end
+  rawset(g, "StoredGameState", P.templateStoredGameState)
+  P.storedLiveRef = nil
   P.attached, P.owner = false, nil
 end
 
@@ -317,6 +342,8 @@ function Personal.park(P, g)
       run[key] = scratch
     end
   end
+  rawset(g, "StoredGameState", nil)
+  P.storedLiveRef = nil
   P.owner, P.parked = nil, true
   P.n.parks = (P.n.parks or 0) + 1
   return true
@@ -350,6 +377,12 @@ function Personal.hold(P, g, seat)
       Personal.switch(P, g, seat)
       P.pin = seat
     end
+  else
+    P.holdOwners = P.holdOwners or {}
+    P.holdOwners[#P.holdOwners + 1] = P.owner or false
+    if seat ~= nil then
+      Personal.switch(P, g, seat)
+    end
   end
 end
 
@@ -363,7 +396,53 @@ function Personal.release(P, g)
     P.pin = nil
     if outer then Personal.switch(P, g, outer) end
     P.pin = outer or nil
+  elseif P.holdOwners and #P.holdOwners > 0 then
+    local outer = table.remove(P.holdOwners)
+    if P.owner ~= nil and g and g.GameState == P.gs then
+      stash(P, g)
+    end
+    if outer and outer ~= P.owner then
+      Personal.switch(P, g, outer)
+    end
+    if #P.holdOwners == 0 then P.holdOwners = nil end
   end
+end
+
+-- D137 W5-C (Astra #9): Read or write a seat/identity's top-level StoredGameState,
+-- keeping g.StoredGameState and P.storedLiveRef synchronized when that seat is active.
+function Personal.storedGameState(P, g, seatOrId)
+  if type(P) ~= "table" then return nil end
+  local id = type(seatOrId) == "number" and identity(P, seatOrId) or seatOrId
+  if type(id) ~= "string" then return nil end
+  if P.attached and P.owner ~= nil and identity(P, P.owner) == id and type(g) == "table" then
+    local pl = P.players and P.players[id]
+    if type(pl) == "table" and pl.StoredGameState ~= P.storedLiveRef then
+      return pl.StoredGameState
+    end
+    return rawget(g, "StoredGameState")
+  end
+  local pl = P.players and P.players[id]
+  return type(pl) == "table" and pl.StoredGameState or nil
+end
+
+function Personal.setStoredGameState(P, g, seatOrId, value, syncGlobal)
+  if type(P) ~= "table" then return nil end
+  local id = type(seatOrId) == "number" and identity(P, seatOrId) or seatOrId
+  if type(id) ~= "string" then return nil end
+  local pl = P.players and P.players[id]
+  if type(pl) ~= "table" then
+    pl = { GameState = {}, CurrentRun = {}, run = nil, from = "save" }
+    P.players = P.players or {}
+    P.players[id] = pl
+  end
+  pl.StoredGameState = value
+  if type(g) == "table" and P.attached and P.owner ~= nil and identity(P, P.owner) == id then
+    if syncGlobal ~= false then
+      rawset(g, "StoredGameState", value)
+      P.storedLiveRef = value
+    end
+  end
+  return value
 end
 
 -- Ends park: `seat` (the rest seat) holds the live tables again.

@@ -115,26 +115,66 @@ local function makeAudioCtx(g)
   g.CurrentRun.Hero = type(g.CurrentRun.Hero) == "table" and g.CurrentRun.Hero or {}
   g.CurrentRun.CurrentRoom = type(g.CurrentRun.CurrentRoom) == "table" and g.CurrentRun.CurrentRoom or {}
   return {
+    game = g,
     state = {
       GameState = g.GameState,
       CurrentRun = g.CurrentRun,
+      MapState = type(g.MapState) == "table" and g.MapState or nil,
+      SessionMapState = type(g.SessionMapState) == "table" and g.SessionMapState or nil,
+      SessionState = type(g.SessionState) == "table" and g.SessionState or nil,
+      ActiveEnemies = type(g.ActiveEnemies) == "table" and g.ActiveEnemies or nil,
+      NamedRequirementsData = type(rawget(g, "NamedRequirementsData")) == "table" and rawget(g, "NamedRequirementsData") or nil,
     },
     env = nil, -- silent authority: zero Layer-3 audio playback, 100% deterministic SpeechRecord writes
   }
 end
 
-local function commitVoiceTable(ctx, lines, parentCtx)
-  if type(lines) ~= "table" then return end
-  if type(lines.Cue) == "string" and lines.Cue ~= "" then
-    if AudioDecouple.isLineEligible(ctx, lines, { playOnceContext = parentCtx }) then
-      AudioDecouple.commitSpeechRecord(ctx, lines, { context = lines.PlayOnceContext or parentCtx })
+local function resolveGlobalVoiceLines(ctx, lines)
+  if type(lines) == "table" and type(lines.GlobalVoiceLines) == "string" then
+    local gvl = type(ctx.game) == "table" and rawget(ctx.game, "GlobalVoiceLines") or nil
+    if type(gvl) == "table" and type(gvl[lines.GlobalVoiceLines]) == "table" then
+      return gvl[lines.GlobalVoiceLines]
     end
-    return
   end
-  -- Check whether this is a direct list of cue lines or nested voice-line groups.
+  return lines
+end
+
+local function commitVoiceTable(ctx, lines, parentCtx, parentGroup, source, args, cuesOut)
+  lines = resolveGlobalVoiceLines(ctx, lines)
+  if type(lines) ~= "table" then return 0 end
+  cuesOut = cuesOut or {}
+  local playOnceCtx = lines.PlayOnceContext or parentCtx
+
+  -- Single cue line: validate parent group + line GameStateRequirements & PlayOnce
+  if type(lines.Cue) == "string" and lines.Cue ~= "" then
+    if AudioDecouple.isLineEligible(ctx, lines, {
+      playOnceContext = playOnceCtx,
+      parentLine = parentGroup,
+      source = source,
+      args = args,
+    }) then
+      local res = AudioDecouple.commitSpeechRecord(ctx, lines, { context = playOnceCtx })
+      if res and res.committed then
+        cuesOut[#cuesOut + 1] = res.cue
+        return 1
+      end
+    end
+    return 0
+  end
+
+  -- Group table: validate whole group eligibility FIRST (AudioLogic.lua:618, :1209, :1220)
+  if not AudioDecouple.isGroupEligible(ctx, lines, {
+    playOnceContext = playOnceCtx,
+    parentLine = parentGroup,
+    source = source,
+    args = args,
+  }) then
+    return 0
+  end
+
   local hasDirectCue, hasNestedGroup = false, false
   for i = 1, #lines do
-    local entry = lines[i]
+    local entry = resolveGlobalVoiceLines(ctx, lines[i])
     if type(entry) == "table" then
       if type(entry.Cue) == "string" and entry.Cue ~= "" then
         hasDirectCue = true
@@ -143,41 +183,67 @@ local function commitVoiceTable(ctx, lines, parentCtx)
       end
     end
   end
-  local playOnceCtx = lines.PlayOnceContext or parentCtx
+
+  local committed = 0
   if hasDirectCue then
-    AudioDecouple.playVoiceLines(ctx, lines, { context = playOnceCtx })
+    local res = AudioDecouple.playVoiceLines(ctx, lines, {
+      context = playOnceCtx,
+      playOnceContext = playOnceCtx,
+      parentLine = parentGroup,
+      source = source,
+      args = args,
+    })
+    if type(res) == "table" and type(res.cues) == "table" then
+      for i = 1, #res.cues do
+        cuesOut[#cuesOut + 1] = res.cues[i]
+      end
+      committed = committed + #res.cues
+    end
+    if committed > 0 and (lines.BreakIfPlayed or (type(args) == "table" and args.BreakIfPlayed)) then
+      return committed
+    end
   end
+
   if hasNestedGroup then
     for i = 1, #lines do
-      local entry = lines[i]
+      local entry = resolveGlobalVoiceLines(ctx, lines[i])
       if type(entry) == "table" and (type(entry.Cue) ~= "string" or entry.Cue == "") and #entry > 0 then
-        commitVoiceTable(ctx, entry, playOnceCtx)
+        local n = commitVoiceTable(ctx, entry, playOnceCtx, lines, source, args, cuesOut)
+        committed = committed + n
+        if n > 0 and (lines.BreakIfPlayed or entry.BreakIfPlayed or (type(args) == "table" and args.BreakIfPlayed)) then
+          break
+        end
       end
     end
   end
+
+  return committed
 end
 
--- D137 W4-B1 (Astra #10 / Opus F-5): Silent authority audio interception NEVER
--- drops SpeechRecord state writes; delegates deterministically to AudioDecouple.
-function AuthSink.commitSilencedAudio(g, name, a1)
+-- D137 W4-B1 / W5-C (Astra #10 / Opus F-5): Silent authority audio interception NEVER
+-- drops eligible SpeechRecord state writes and NEVER commits ineligible lines/groups;
+-- delegates deterministically to AudioDecouple with retail group/parent/line eligibility.
+function AuthSink.commitSilencedAudio(g, name, a1, a2, a3, a4)
   local ctx = makeAudioCtx(g)
   if not ctx then return nil end
   if name == "PlayVoiceLines" then
-    commitVoiceTable(ctx, a1, nil)
-    return true
+    local cues = {}
+    local committed = commitVoiceTable(ctx, a1, nil, nil, a3, a4, cues)
+    return { committed = committed, cues = cues }
   elseif name == "PlayVoiceLine" then
-    if type(a1) == "table" and type(a1.Cue) == "string" and a1.Cue ~= "" then
-      if AudioDecouple.isLineEligible(ctx, a1) then
-        return AudioDecouple.commitSpeechRecord(ctx, a1)
-      end
+    if type(a1) == "table" then
+      local cues = {}
+      local committed = commitVoiceTable(ctx, a1, nil, a3, a4, nil, cues)
+      return { committed = committed, cues = cues }
     end
-    return nil
+    return { committed = 0, cues = {} }
   elseif name == "PlaySpeech" or name == "PlaySpeechCue" then
     local cue = type(a1) == "table" and a1.Name or (type(a1) == "string" and a1 or nil)
     if type(cue) == "string" and cue ~= "" and cue ~= "/EmptyCue" then
-      return AudioDecouple.commitSpeechRecord(ctx, { Cue = cue })
+      local res = AudioDecouple.commitSpeechRecord(ctx, { Cue = cue })
+      return { committed = (res and res.committed) and 1 or 0, cues = (res and res.committed) and { cue } or {} }
     end
-    return nil
+    return { committed = 0, cues = {} }
   end
   return nil
 end

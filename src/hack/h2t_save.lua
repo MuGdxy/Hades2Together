@@ -175,19 +175,38 @@ local function captureStoredGameState(g, personal)
   local hasRaw = isDataTable(raw)
   local personalIn = {}
   local hasAnyPersonal = false
+  local worldSource = hasRaw and raw or nil
+
   if type(personal) == "table" and type(personal.players) == "table" then
-    for id, pl in pairs(personal.players) do
-      if type(pl) == "table" and type(pl.StoredGameState) == "table" and not Personal.isPlaceholder(personal, id) then
-        personalIn[id] = toCanonicalPersonalShard(pl.StoredGameState)
-        hasAnyPersonal = true
+    local ids = {}
+    for id in pairs(personal.players) do ids[#ids + 1] = id end
+    table.sort(ids, function(a, b) return tostring(a) < tostring(b) end)
+    for _, id in ipairs(ids) do
+      if not Personal.isPlaceholder(personal, id) then
+        local sg = Personal.storedGameState(personal, g, id)
+        if isDataTable(sg) then
+          personalIn[id] = toCanonicalPersonalShard(sg)
+          hasAnyPersonal = true
+          if worldSource == nil and (sg.ShrineUpgrades ~= nil or sg.ActiveShrineBounty ~= nil) then
+            worldSource = sg
+          end
+        end
       end
     end
   end
   if not hasRaw and not hasAnyPersonal then return nil end
   if hasRaw then
-    personalIn._default = toCanonicalPersonalShard(raw)
+    -- Only record _default when raw is template/global (not already captured for an active owner)
+    local activeOwnerId = (type(personal) == "table" and personal.attached and personal.owner ~= nil)
+      and Personal.identity(personal, personal.owner) or nil
+    if activeOwnerId == nil or personalIn[activeOwnerId] == nil or personal.players[activeOwnerId].StoredGameState ~= raw then
+      personalIn._default = toCanonicalPersonalShard(raw)
+    end
   end
-  local w14, p09ById = D137Closure.StoredGameState.backup(hasRaw and toCanonicalWorldShard(raw) or {}, personalIn)
+  local w14, p09ById = D137Closure.StoredGameState.backup(
+    worldSource and toCanonicalWorldShard(worldSource) or {},
+    personalIn
+  )
   return { world = w14, personal = p09ById, format = "d137_w14_p09" }
 end
 
@@ -217,30 +236,41 @@ local function applyStoredGameState(self, g, sg)
   }
   local s = self:SeatContext()
   local P = s and s.personal or nil
+  local defaultRetail = restoredPersonal._default and toRetailStoredGameState(restoredWorld, restoredPersonal._default) or nil
+  if P then
+    P.templateStoredGameState = defaultRetail and deepCopy(defaultRetail) or nil
+  end
   if P and type(P.players) == "table" then
     for id, shard in pairs(restoredPersonal) do
       if id ~= "_default" then
-        local pl = P.players[id]
-        if type(pl) ~= "table" then
-          pl = { GameState = {}, CurrentRun = {}, run = nil, from = "save" }
-          P.players[id] = pl
-        end
-        pl.StoredGameState = toRetailStoredGameState(restoredWorld, shard)
+        Personal.setStoredGameState(P, g, id, toRetailStoredGameState(restoredWorld, shard), true)
       end
     end
   end
-  local activeShard = restoredPersonal._default
-  if P and P.owner ~= nil then
+  if P and P.attached and P.owner ~= nil then
     local ownerId = Personal.identity(P, P.owner)
-    if ownerId and restoredPersonal[ownerId] then
-      activeShard = restoredPersonal[ownerId]
+    local ownerStored = ownerId and P.players[ownerId] and P.players[ownerId].StoredGameState or nil
+    if ownerStored ~= nil then
+      rawset(g, "StoredGameState", ownerStored)
+      P.storedLiveRef = ownerStored
+    elseif defaultRetail ~= nil then
+      rawset(g, "StoredGameState", deepCopy(defaultRetail))
+      P.storedLiveRef = rawget(g, "StoredGameState")
+    else
+      rawset(g, "StoredGameState", nil)
+      P.storedLiveRef = nil
     end
+  elseif defaultRetail ~= nil then
+    rawset(g, "StoredGameState", deepCopy(defaultRetail))
+    if P then P.storedLiveRef = nil end
+  else
+    rawset(g, "StoredGameState", nil)
+    if P then P.storedLiveRef = nil end
   end
-  g.StoredGameState = toRetailStoredGameState(restoredWorld, activeShard)
   return self.h2tRestoredStoredGameState
 end
 
--- D137 W4-B1 (Astra #9): Restore W-14 + per-seat P-09 StoredGameState by seat or identity
+-- D137 W4-B1 / W5-C (Astra #9): Restore W-14 + per-seat P-09 StoredGameState by seat or identity
 -- via D137Closure.StoredGameState.restore during seat binding / restore.
 function Game:RestoreSeatStoredGameState(seatOrIdentity, opts)
   local g = type(rom) == "table" and rom.game or nil
@@ -269,12 +299,17 @@ function Game:RestoreSeatStoredGameState(seatOrIdentity, opts)
   local worldOut, personalOut = {}, {}
   D137Closure.StoredGameState.restore(worldOut, personalOut, w14, { [id] = shard })
   local retail = toRetailStoredGameState(worldOut, personalOut[id])
-  if P and type(P.players) == "table" then
-    P.players[id] = P.players[id] or { GameState = {}, CurrentRun = {}, run = nil, from = "save" }
-    P.players[id].StoredGameState = deepCopy(retail)
+  local isActiveOwner = P ~= nil and P.attached and P.owner ~= nil and Personal.identity(P, P.owner) == id
+  local applyGlobal = not (type(opts) == "table" and opts.applyGlobal == false)
+  if P then
+    Personal.setStoredGameState(P, g, id, deepCopy(retail), applyGlobal or isActiveOwner)
   end
-  if type(g) == "table" and not (type(opts) == "table" and opts.applyGlobal == false) then
-    g.StoredGameState = deepCopy(retail)
+  if type(g) == "table" and (applyGlobal or isActiveOwner) then
+    local val = (P and P.players[id] and P.players[id].StoredGameState) or deepCopy(retail)
+    rawset(g, "StoredGameState", val)
+    if P and isActiveOwner then
+      P.storedLiveRef = val
+    end
   end
   return retail
 end

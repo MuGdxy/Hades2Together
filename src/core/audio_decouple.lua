@@ -49,8 +49,78 @@ local function getState(ctx)
   return s
 end
 
-local function checkRequirements(state, reqs)
-  if type(reqs) ~= "table" then return true end
+local function isRecorded(rec, cue)
+  if type(rec) ~= "table" or cue == nil then return false end
+  local v = rec[cue]
+  return v == true or (type(v) == "number" and v > 0)
+end
+
+local function isEmptyTable(v)
+  if v == nil then return true end
+  if type(v) ~= "table" then return false end
+  return next(v) == nil
+end
+
+local function tableLength(v)
+  if type(v) ~= "table" then return 0 end
+  local n = 0
+  for _ in pairs(v) do n = n + 1 end
+  return n
+end
+
+local function getRealRetailFn(ctx, name)
+  if type(ctx) ~= "table" then return nil end
+  if name == "IsGameStateEligible" and type(ctx.isGameStateEligible) == "function" then
+    return ctx.isGameStateEligible
+  end
+  if type(ctx.game) == "table" then
+    local raw = rawget(ctx.game, name)
+    if type(raw) == "function" then return raw end
+  end
+  return nil
+end
+
+local function hasRetailRequirementKeys(reqs)
+  if #reqs > 0 then return true end
+  return reqs.Skip ~= nil
+    or reqs.Force ~= nil
+    or reqs.NamedRequirements ~= nil
+    or reqs.NamedRequirementsFalse ~= nil
+    or reqs.OrRequirements ~= nil
+    or reqs.ChanceToPlay ~= nil
+end
+
+local function lookupRoot(ctx, state, key)
+  if type(state) == "table" and state[key] ~= nil then
+    return state[key]
+  end
+  if type(ctx) == "table" and type(ctx.game) == "table" then
+    local v = rawget(ctx.game, key)
+    if v ~= nil then return v end
+  end
+  return nil
+end
+
+local function walkPath(ctx, state, path, req, source, args)
+  local val
+  local startIdx = 1
+  if req.PathFromSource then
+    val = source
+  elseif req.PathFromArgs then
+    val = args
+  else
+    val = lookupRoot(ctx, state, path[1])
+    startIdx = 2
+  end
+  for j = startIdx, #path do
+    if type(val) ~= "table" then return nil end
+    val = val[path[j]]
+    if val == nil then return nil end
+  end
+  return val
+end
+
+local function checkLegacyRequirements(state, reqs)
   local gs = state.GameState or {}
   local flags = gs.Flags or {}
   local speechRec = gs.SpeechRecord or {}
@@ -68,14 +138,12 @@ local function checkRequirements(state, reqs)
   end
   if type(reqs.RequiredPlayed) == "table" then
     for i = 1, #reqs.RequiredPlayed do
-      local c = reqs.RequiredPlayed[i]
-      if not (speechRec[c] and speechRec[c] > 0) then return false end
+      if not isRecorded(speechRec, reqs.RequiredPlayed[i]) then return false end
     end
   end
   if type(reqs.RequiredFalsePlayed) == "table" then
     for i = 1, #reqs.RequiredFalsePlayed do
-      local c = reqs.RequiredFalsePlayed[i]
-      if speechRec[c] and speechRec[c] > 0 then return false end
+      if isRecorded(speechRec, reqs.RequiredFalsePlayed[i]) then return false end
     end
   end
   if type(reqs.RequiredTextLines) == "table" then
@@ -94,6 +162,255 @@ local function checkRequirements(state, reqs)
   return true
 end
 
+local function checkRequirements(ctx, state, reqs, source, args)
+  if type(reqs) ~= "table" or next(reqs) == nil then return true end
+  if not checkLegacyRequirements(state, reqs) then return false end
+
+  -- When retail rom.game.IsGameStateEligible is available and reqs carries retail keys,
+  -- delegate directly to retail RequirementsLogic.lua:IsGameStateEligible (AudioLogic.lua:1209,1220).
+  local retailEligible = getRealRetailFn(ctx, "IsGameStateEligible")
+  if retailEligible and hasRetailRequirementKeys(reqs) then
+    return retailEligible(source or {}, reqs, args or {}) == true
+  end
+
+  if reqs.Skip then return false end
+  if reqs.Force then return true end
+
+  local namedData = lookupRoot(ctx, state, "NamedRequirementsData")
+  if type(reqs.NamedRequirements) == "table" then
+    for i = 1, #reqs.NamedRequirements do
+      local subReq = type(namedData) == "table" and namedData[reqs.NamedRequirements[i]] or nil
+      if subReq ~= nil and not checkRequirements(ctx, state, subReq, source, args) then
+        return false
+      end
+    end
+  end
+  if type(reqs.NamedRequirementsFalse) == "table" then
+    for i = 1, #reqs.NamedRequirementsFalse do
+      local subReq = type(namedData) == "table" and namedData[reqs.NamedRequirementsFalse[i]] or nil
+      if subReq ~= nil and checkRequirements(ctx, state, subReq, source, args) then
+        return false
+      end
+    end
+  end
+  if type(reqs.OrRequirements) == "table" then
+    local anyTrue = false
+    for i = 1, #reqs.OrRequirements do
+      if checkRequirements(ctx, state, reqs.OrRequirements[i], source, args) then
+        anyTrue = true
+        break
+      end
+    end
+    if not anyTrue then return false end
+  end
+
+  -- Retail RequirementsLogic.lua generic requirement list evaluator (PathTrue/PathFalse/PathEmpty/PathNotEmpty/Path)
+  for i = 1, #reqs do
+    local r = reqs[i]
+    if type(r) == "table" then
+      if r.FunctionName ~= nil then
+        local fn = getRealRetailFn(ctx, r.FunctionName)
+        if fn and not fn(source or {}, r.FunctionArgs, args or {}) then
+          return false
+        end
+      elseif type(r.PathFalse) == "table" then
+        local v = walkPath(ctx, state, r.PathFalse, r, source, args)
+        if v then return false end
+      elseif type(r.PathTrue) == "table" then
+        local val
+        local startIdx = 1
+        if r.PathFromSource then
+          val = source
+        elseif r.PathFromArgs then
+          val = args
+        else
+          val = lookupRoot(ctx, state, r.PathTrue[1])
+          startIdx = 2
+        end
+        if (not val) or val == 0 then return false end
+        for j = startIdx, #r.PathTrue do
+          if type(val) ~= "table" then return false end
+          val = val[r.PathTrue[j]]
+          if (not val) or val == 0 then return false end
+        end
+      elseif type(r.PathEmpty) == "table" then
+        local v = walkPath(ctx, state, r.PathEmpty, r, source, args)
+        if not isEmptyTable(v) then return false end
+      elseif type(r.PathNotEmpty) == "table" then
+        local v = walkPath(ctx, state, r.PathNotEmpty, r, source, args)
+        if isEmptyTable(v) then return false end
+      elseif type(r.Path) == "table" then
+        local v = walkPath(ctx, state, r.Path, r, source, args)
+        if r.UseLength then
+          v = tableLength(v)
+        elseif r.Modulo ~= nil and type(v) == "number" then
+          v = v % r.Modulo
+        elseif type(r.CountOf) == "table" then
+          local c = 0
+          if type(v) == "table" then
+            for j = 1, #r.CountOf do
+              if v[r.CountOf[j]] then c = c + 1 end
+            end
+          end
+          v = c
+        elseif type(r.SumOf) == "table" then
+          local sum = 0
+          if type(v) == "table" then
+            for j = 1, #r.SumOf do
+              sum = sum + (tonumber(v[r.SumOf[j]]) or 0)
+            end
+          end
+          v = sum
+        elseif r.MaxOf ~= nil then
+          local m = 0
+          if type(v) == "table" then
+            if r.MaxOf == "All" then
+              for _, tv in pairs(v) do
+                if type(tv) == "number" and tv > m then m = tv end
+              end
+            elseif type(r.MaxOf) == "table" then
+              for j = 1, #r.MaxOf do
+                m = m + (tonumber(v[r.MaxOf[j]]) or 0)
+              end
+            end
+          end
+          v = m
+        end
+
+        if type(r.HasNone) == "table" then
+          if type(v) == "table" then
+            for j = 1, #r.HasNone do
+              if v[r.HasNone[j]] then return false end
+            end
+          end
+        elseif type(r.HasAny) == "table" then
+          if type(v) ~= "table" then return false end
+          local any = false
+          for j = 1, #r.HasAny do
+            if v[r.HasAny[j]] then any = true; break end
+          end
+          if not any then return false end
+        elseif type(r.HasAll) == "table" then
+          if type(v) ~= "table" then return false end
+          for j = 1, #r.HasAll do
+            if not v[r.HasAll[j]] then return false end
+          end
+        elseif type(r.NotHasAll) == "table" then
+          if type(v) == "table" then
+            local all = true
+            for j = 1, #r.NotHasAll do
+              if not v[r.NotHasAll[j]] then all = false; break end
+            end
+            if all then return false end
+          end
+        elseif type(r.IsNone) == "table" then
+          for j = 1, #r.IsNone do
+            if v == r.IsNone[j] then return false end
+          end
+        elseif type(r.IsAny) == "table" then
+          local any = false
+          for j = 1, #r.IsAny do
+            if v == r.IsAny[j] then any = true; break end
+          end
+          if not any then return false end
+        elseif r.Comparison ~= nil then
+          local target = r.Value
+          if type(r.ValuePath) == "table" then
+            target = walkPath(ctx, state, r.ValuePath, {}, source, args)
+            if target == nil then target = 0 end
+            if r.ValuePathAddition ~= nil then
+              target = target + r.ValuePathAddition
+            end
+          end
+          if v == nil and type(target) == "number" then v = 0 end
+          local cmp = r.Comparison
+          local lhs = v ~= nil and v or 0
+          if cmp == "==" or cmp == "=" then
+            if lhs ~= target then return false end
+          elseif cmp == "~=" or cmp == "!=" then
+            if lhs == target then return false end
+          elseif cmp == ">=" then
+            if lhs < target then return false end
+          elseif cmp == ">" then
+            if lhs <= target then return false end
+          elseif cmp == "<=" then
+            if lhs > target then return false end
+          elseif cmp == "<" then
+            if lhs >= target then return false end
+          end
+        end
+      end
+    end
+  end
+
+  return true
+end
+
+function AudioDecouple.checkRequirements(ctx, reqs, source, args)
+  local s = getState(ctx)
+  return checkRequirements(ctx, s, reqs, source, args)
+end
+
+-- Retail AudioLogic.lua:618 / :1177 whole-group eligibility check (before iterating child lines/sub-groups).
+function AudioDecouple.isGroupEligible(ctx, group, opts)
+  if type(group) ~= "table" then return false, "invalid_group" end
+  opts = opts or {}
+  local s = getState(ctx)
+  local clock = getClock(ctx)
+  local source = opts.source
+  local args = opts.args or {}
+
+  if type(source) == "table" then
+    if group.RequiredSourceValue ~= nil and not source[group.RequiredSourceValue] then
+      return false, "source_value"
+    end
+    if group.RequiredSourceValueFalse ~= nil and source[group.RequiredSourceValueFalse] then
+      return false, "source_value_false"
+    end
+  end
+  if args.RequiresSourceAlive and (type(source) ~= "table" or source.IsDead) then
+    return false, "source_dead"
+  end
+
+  if type(opts.parentLine) == "table" and opts.parentLine.GameStateRequirements ~= nil then
+    if not checkRequirements(ctx, s, opts.parentLine.GameStateRequirements, source or group, args) then
+      return false, "parent_requirements"
+    end
+  end
+  if group.GameStateRequirements ~= nil then
+    if not checkRequirements(ctx, s, group.GameStateRequirements, source or group, args) then
+      return false, "group_requirements"
+    end
+  end
+
+  local playOnceCtx = group.PlayOnceContext or opts.playOnceContext or opts.context
+  if group.PlayOnceFromTableThisRun or args.PlayOnceFromTableThisRun then
+    local runSpeech = s.CurrentRun.SpeechRecord or {}
+    local runCtxMap = s.CurrentRun.SpeechRecordContexts or {}
+    for i = 1, #group do
+      local sub = group[i]
+      if type(sub) == "table" and type(sub.Cue) == "string" and sub.Cue ~= "" then
+        if playOnceCtx ~= nil then
+          if type(runCtxMap[playOnceCtx]) == "table" and runCtxMap[playOnceCtx][sub.Cue] then
+            return false, "play_once_table_context"
+          end
+        elseif isRecorded(runSpeech, sub.Cue) then
+          return false, "play_once_table_this_run"
+        end
+      end
+    end
+  end
+
+  if group.CooldownName and tonumber(group.CooldownTime) and clock then
+    local cooldowns = ensureTable(s.GameState, "GlobalCooldowns")
+    if not clock:checkCooldownNoTrigger(cooldowns, group.CooldownName, group.CooldownTime, group.CooldownUnmodified) then
+      return false, "cooldown"
+    end
+  end
+
+  return true, nil
+end
+
 -- Pure deterministic eligibility predicate over (S_auth, K) ONLY.
 -- Never reads engine audio state or playedSpeechId.
 function AudioDecouple.isLineEligible(ctx, line, opts)
@@ -104,25 +421,48 @@ function AudioDecouple.isLineEligible(ctx, line, opts)
   local s = getState(ctx)
   local clock = getClock(ctx)
   local cue = line.Cue
+  local parent = type(opts.parentLine) == "table" and opts.parentLine or nil
+  local source = opts.source
+  local args = opts.args or {}
 
   local hero = s.CurrentRun and s.CurrentRun.Hero
   if type(hero) == "table" and hero.Mute == true and not opts.ignoreMute and not line.IgnoreMute then
     return false, "hero_muted"
   end
 
+  if type(source) == "table" then
+    if line.RequiredSourceValue ~= nil and not source[line.RequiredSourceValue] then
+      return false, "source_value"
+    end
+    if line.RequiredSourceValueFalse ~= nil and source[line.RequiredSourceValueFalse] then
+      return false, "source_value_false"
+    end
+  end
+  if args.RequiresSourceAlive and (type(source) ~= "table" or source.IsDead) then
+    return false, "source_dead"
+  end
+
   local gsSpeech = s.GameState.SpeechRecord or {}
   local runSpeech = s.CurrentRun.SpeechRecord or {}
   local ctxMap = s.GameState.SpeechRecordContexts or {}
+  local playOnceCtx = line.PlayOnceContext or opts.playOnceContext or opts.context or (parent and parent.PlayOnceContext)
 
-  if line.PlayOnce and (gsSpeech[cue] or 0) > 0 then
-    return false, "play_once"
-  end
-  if (line.PlayOnceThisRun or line.PlayOnceFromTableThisRun) and (runSpeech[cue] or 0) > 0 then
-    return false, "play_once_this_run"
-  end
-  local playOnceCtx = line.PlayOnceContext or opts.playOnceContext
-  if playOnceCtx ~= nil and type(ctxMap[playOnceCtx]) == "table" and ctxMap[playOnceCtx][cue] then
+  if line.PlayOnce or (parent and parent.PlayOnce) then
+    if playOnceCtx ~= nil then
+      if type(ctxMap[playOnceCtx]) == "table" and ctxMap[playOnceCtx][cue] then
+        return false, "play_once_context"
+      end
+    elseif isRecorded(gsSpeech, cue) then
+      return false, "play_once"
+    end
+  elseif playOnceCtx ~= nil and type(ctxMap[playOnceCtx]) == "table" and ctxMap[playOnceCtx][cue] then
     return false, "play_once_context"
+  end
+
+  if line.PlayOnceThisRun or line.PlayOnceFromTableThisRun or (parent and parent.PlayOnceThisRun) then
+    if isRecorded(runSpeech, cue) then
+      return false, "play_once_this_run"
+    end
   end
 
   if line.CooldownName and tonumber(line.CooldownTime) and clock then
@@ -132,7 +472,13 @@ function AudioDecouple.isLineEligible(ctx, line, opts)
     end
   end
 
-  if line.GameStateRequirements and not checkRequirements(s, line.GameStateRequirements) then
+  if parent and parent.GameStateRequirements ~= nil then
+    if not checkRequirements(ctx, s, parent.GameStateRequirements, source or line, args) then
+      return false, "parent_requirements"
+    end
+  end
+
+  if line.GameStateRequirements ~= nil and not checkRequirements(ctx, s, line.GameStateRequirements, source or line, args) then
     return false, "requirements"
   end
 
@@ -153,6 +499,10 @@ function AudioDecouple.commitSpeechRecord(ctx, line, opts)
   local gsSpeech = ensureTable(s.GameState, "SpeechRecord")
   local runSpeech = ensureTable(s.CurrentRun, "SpeechRecord")
   local roomSpeech = ensureTable(s.CurrentRun.CurrentRoom, "SpeechRecord")
+
+  if type(gsSpeech[cue]) == "boolean" then gsSpeech[cue] = gsSpeech[cue] and 1 or 0 end
+  if type(runSpeech[cue]) == "boolean" then runSpeech[cue] = runSpeech[cue] and 1 or 0 end
+  if type(roomSpeech[cue]) == "boolean" then roomSpeech[cue] = roomSpeech[cue] and 1 or 0 end
 
   gsSpeech[cue] = (gsSpeech[cue] or 0) + 1
   runSpeech[cue] = (runSpeech[cue] or 0) + 1
@@ -245,38 +595,64 @@ end
 function AudioDecouple.playVoiceLines(ctx, lines, opts)
   opts = opts or {}
   if type(lines) ~= "table" then
-    return { played = false, cues = {}, audioHandles = {} }
+    return { played = false, committed = 0, cues = {}, audioHandles = {} }
+  end
+  -- Retail AudioLogic.lua:618 whole-group eligibility check BEFORE checking children
+  local groupOk, groupReason = AudioDecouple.isGroupEligible(ctx, lines, opts)
+  if not groupOk then
+    return { played = false, committed = 0, reason = groupReason, cues = {}, audioHandles = {} }
   end
   local clock = getClock(ctx)
+  local lineOpts = {
+    playOnceContext = opts.playOnceContext or opts.context or lines.PlayOnceContext,
+    context = opts.context or lines.PlayOnceContext,
+    parentLine = lines,
+    source = opts.source,
+    args = opts.args,
+    ignoreMute = opts.ignoreMute,
+  }
   local eligible = {}
   for i = 1, #lines do
     local line = lines[i]
-    if type(line) == "table" and AudioDecouple.isLineEligible(ctx, line, opts) then
+    if type(line) == "table" and AudioDecouple.isLineEligible(ctx, line, lineOpts) then
       eligible[#eligible + 1] = line
     end
   end
   if #eligible == 0 then
-    return { played = false, cues = {}, audioHandles = {} }
+    return { played = false, committed = 0, cues = {}, audioHandles = {} }
   end
 
   local selected = {}
   if lines.RandomRemaining == true or opts.randomRemaining == true then
     local s = getState(ctx)
     local playedRand = s.GameState.PlayedRandomLines or {}
+    local gsSpeech = s.GameState.SpeechRecord or {}
+    local playFirstLine
     local unplayed = {}
     for i = 1, #eligible do
+      if eligible[i].PlayFirst and not isRecorded(gsSpeech, eligible[i].Cue) then
+        playFirstLine = eligible[i]
+        break
+      end
       if not playedRand[eligible[i].Cue] then
         unplayed[#unplayed + 1] = eligible[i]
       end
     end
-    local pool = #unplayed > 0 and unplayed or eligible
-    local pickIdx = clock and clock:randomint(1, #pool) or 1
-    selected[1] = pool[pickIdx]
+    if playFirstLine then
+      selected[1] = playFirstLine
+    else
+      local pool = #unplayed > 0 and unplayed or eligible
+      local pickIdx = clock and clock:randomint(1, #pool) or 1
+      selected[1] = pool[pickIdx]
+    end
   elseif lines.PlayFirstEligible == true or opts.playFirstEligible == true then
     selected[1] = eligible[1]
   else
     for i = 1, #eligible do
       selected[i] = eligible[i]
+      if lines.BreakIfPlayed or eligible[i].BreakIfPlayed then
+        break
+      end
     end
   end
 
@@ -300,6 +676,7 @@ function AudioDecouple.playVoiceLines(ctx, lines, opts)
 
   return {
     played = #cues > 0,
+    committed = #cues,
     cues = cues,
     audioHandles = handles,
     timerIds = timerIds,
@@ -318,7 +695,7 @@ function AudioDecouple.playTextLines(ctx, lineId, spec, opts)
   if spec.PlayOnce == true and type(s.GameState.TextLinesRecord) == "table" and s.GameState.TextLinesRecord[lineId] then
     return { played = false, reason = "play_once" }
   end
-  if spec.GameStateRequirements and not checkRequirements(s, spec.GameStateRequirements) then
+  if spec.GameStateRequirements and not checkRequirements(ctx, s, spec.GameStateRequirements, opts.source or spec, opts.args) then
     return { played = false, reason = "requirements" }
   end
 

@@ -124,6 +124,96 @@ local function getClock(ctx)
   return nil
 end
 
+-- Resolve a real retail/runtime function on ctx.game (using rawget to avoid catch-all __index noops)
+-- or directly on a plain ctx.env table.
+local function getRealFn(ctx, name)
+  if type(ctx) ~= "table" then return nil end
+  if type(ctx.game) == "table" then
+    local raw = rawget(ctx.game, name)
+    if type(raw) == "function" then return raw end
+    return nil
+  end
+  local env = getEnv(ctx)
+  if type(env) == "table" then
+    local raw = rawget(env, name)
+    if type(raw) == "function" then return raw end
+    if getmetatable(env) == nil and type(env[name]) == "function" then
+      return env[name]
+    end
+  end
+  return nil
+end
+
+local function findUnitByTypes(ctx, s, typeNames)
+  local getIds = getRealFn(ctx, "GetIdsByType")
+  if getIds then
+    for i = 1, #typeNames do
+      local ids = getIds({ Name = typeNames[i] })
+      if type(ids) == "table" and ids[1] ~= nil then
+        local id = ids[1]
+        local unit = s.ActiveEnemies[id]
+        if type(unit) == "table" then
+          return unit, id
+        end
+        return nil, id
+      end
+    end
+  end
+  local wanted = {}
+  for i = 1, #typeNames do wanted[typeNames[i]] = true end
+  local keys = {}
+  for id in pairs(s.ActiveEnemies) do keys[#keys + 1] = id end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  for i = 1, #keys do
+    local id = keys[i]
+    local unit = s.ActiveEnemies[id]
+    if type(unit) == "table" and type(unit.Name) == "string" and wanted[unit.Name] then
+      return unit, unit.ObjectId or id
+    end
+  end
+  return nil, nil
+end
+
+local function checkRoomExitsReady(ctx, s)
+  local room = s.CurrentRun and s.CurrentRun.CurrentRoom or nil
+  local retailCheck = getRealFn(ctx, "CheckRoomExitsReady")
+  if retailCheck then
+    return retailCheck(room) == true
+  end
+  if type(s.CurrentRun.Hero) == "table" and s.CurrentRun.Hero.IsDead then
+    return false
+  end
+  local req = s.MapState and s.MapState.RoomRequiredObjects
+  if type(req) == "table" and next(req) ~= nil then
+    return false
+  end
+  local screens = s.ActiveScreens
+  if type(screens) == "table" then
+    for _, screen in pairs(screens) do
+      if type(screen) == "table" and screen.BlockExitsReady then
+        return false
+      end
+    end
+  end
+  if type(room) == "table" and type(room.ActiveEncounters) == "table" then
+    for _, enc in ipairs(room.ActiveEncounters) do
+      if type(enc) == "table" and not enc.ExitsDontRequireCompleted and not enc.Completed then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+local function canUnitReceiveGift(ctx, unit)
+  if type(unit) ~= "table" or unit.IsDead then return false end
+  local retailGift = getRealFn(ctx, "CanReceiveGift")
+  if retailGift then
+    return retailGift(unit) == true
+  end
+  return unit.CanReceiveGift == true
+end
+
 local function getState(ctx)
   if type(ctx) ~= "table" then return {} end
   ctx.state = type(ctx.state) == "table" and ctx.state or {}
@@ -366,17 +456,52 @@ PresExtract.REGISTRY = {
       local sim = getSim(ctx)
       local hero = s.CurrentRun.Hero
       local heroId = args.heroId or hero.ObjectId
-      local chronos = args.chronos or s.ActiveEnemies[args.chronosId]
-      local chronosId = args.chronosId or (chronos and chronos.ObjectId)
-      local typhon = args.typhon or s.ActiveEnemies[args.typhonId]
-      local typhonId = args.typhonId or (typhon and typhon.ObjectId)
+      local encounter = type(args.encounter) == "table" and args.encounter
+        or (args.CapturePointId ~= nil and args or nil)
+
+      -- Retail guard (EncounterPresentation.lua:741-743)
+      if hero.IsDead == true then
+        return {
+          ok = false,
+          reason = "hero_dead",
+          chronosDead = false,
+          typhonCurseCleared = false,
+          typhonAiWoken = false,
+        }
+      end
+
+      -- Lookup Chronos & Typhon: explicit args first, then retail GetIdsByType / ActiveEnemies scan
+      local chronos = args.chronos or (args.chronosId ~= nil and s.ActiveEnemies[args.chronosId] or nil)
+      local chronosId = args.chronosId or (type(chronos) == "table" and chronos.ObjectId or nil)
+      if chronos == nil and chronosId == nil then
+        chronos, chronosId = findUnitByTypes(ctx, s, { "Chronos_TyphonFight", "Chronos" })
+      end
+
+      local typhon = args.typhon or (args.typhonId ~= nil and s.ActiveEnemies[args.typhonId] or nil)
+      local typhonId = args.typhonId or (type(typhon) == "table" and typhon.ObjectId or nil)
+      if typhon == nil and typhonId == nil then
+        typhon, typhonId = findUnitByTypes(ctx, s, { "TyphonHead" })
+      end
 
       -- Pure visual effects (stripped when stripLayer3=true)
       emitVisual(ctx, "FocusCamera", { Fraction = 0.85, Duration = 0.4 })
       emitVisual(ctx, "CreateAnimation", { Name = "ChronosPolymorphEndFx", DestinationId = heroId })
       emitVisual(ctx, "PlaySound", { Name = "/SFX/ChronosPolymorphEnd" })
 
-      -- (a) Clear baby polymorph & stun on hero (EncounterPresentation.lua:791)
+      -- (a) Clear baby polymorph & stun on hero + capture point objective (:752, :791, :797-798)
+      local markObj = getRealFn(ctx, "MarkObjectiveComplete")
+      if markObj then
+        markObj("CapturePointProgress")
+      end
+      if type(encounter) == "table" and encounter.CapturePointId ~= nil then
+        local destroyFn = getRealFn(ctx, "Destroy")
+          or (env and type(env.Destroy) == "function" and env.Destroy)
+        if destroyFn then
+          destroyFn({ Id = encounter.CapturePointId })
+        end
+        encounter.CapturePointId = nil
+      end
+
       hero.BabyPolymorph = false
       s.MapState.HostilePolymorph = nil
       if type(hero.ActiveEffects) == "table" then
@@ -388,53 +513,125 @@ PresExtract.REGISTRY = {
         env.ClearEffect({ Id = heroId, Name = "BabyPolymorph" })
       end
 
-      -- (b) Remove Chronos death-immunity & kill Chronos (:829-830)
-      if type(chronos) == "table" then
-        chronos.CannotDieFromDamage = false
-        if type(chronos.InvulnerableFlags) == "table" then
-          chronos.InvulnerableFlags.ChronosPolymorph = nil
+      -- (b) Stop Chronos AI, remove death immunity & invoke real Kill (:755-763, :828-831)
+      local chronosDead = false
+      local killCalled = false
+      local targetChronos = type(chronos) == "table" and chronos
+        or (chronosId ~= nil and s.ActiveEnemies[chronosId] or nil)
+      if type(targetChronos) == "table" or chronosId ~= nil then
+        if type(targetChronos) == "table" then
+          if targetChronos.AIThreadName ~= nil then
+            local killTagged = getRealFn(ctx, "killTaggedThreads")
+            local killWait = getRealFn(ctx, "killWaitUntilThreads")
+            if killTagged then killTagged(targetChronos.AIThreadName) end
+            if killWait then killWait(targetChronos.AIThreadName) end
+          end
+          targetChronos.AIBehavior = nil
+          targetChronos.ActiveWeaponCombo = nil
+          targetChronos.ChainedWeapon = nil
+          targetChronos.ChainedWeaponOptions = nil
+          targetChronos.ForcedWeaponInterrupt = nil
+          targetChronos.CannotDieFromDamage = false
+          if type(targetChronos.InvulnerableFlags) == "table" then
+            targetChronos.InvulnerableFlags.ChronosPolymorph = nil
+          end
         end
-        chronos.Health = 0
-        chronos.IsDead = true
-      end
-      if env and chronosId then
-        env.SetVulnerable({ Id = chronosId, Name = "ChronosPolymorph" })
-        env.SetVulnerable({ Id = chronosId })
-        if sim and sim:getEntity(chronosId) then
+        if env and chronosId ~= nil then
+          env.SetVulnerable({ Id = chronosId, Name = "ChronosPolymorph" })
+          env.SetVulnerable({ Id = chronosId })
+        end
+        local killFn = getRealFn(ctx, "Kill")
+        if killFn and type(targetChronos) == "table" then
+          killFn(targetChronos)
+          killCalled = true
+        end
+        if type(targetChronos) == "table" then
+          if targetChronos.IsDead ~= true then
+            targetChronos.Health = 0
+            targetChronos.IsDead = true
+          end
+          chronosDead = targetChronos.IsDead == true
+        end
+        if chronosId ~= nil and sim and sim:getEntity(chronosId) then
           sim:getEntity(chronosId).alive = false
+          chronosDead = true
         end
-      end
-      if chronosId and s.ActiveEnemies[chronosId] then
-        s.ActiveEnemies[chronosId].IsDead = true
-        s.ActiveEnemies[chronosId].Health = 0
       end
 
-      -- (c) Clear Typhon TyphonHeadChronosCurse invulnerability (:845) & wake Typhon AI (:857-859)
-      if type(typhon) == "table" then
-        if type(typhon.InvulnerableFlags) == "table" then
-          typhon.InvulnerableFlags.TyphonHeadChronosCurse = nil
+      -- (c) Clear Typhon curse invulnerability (:845), unchain weapons & wake AI (:766-768, :857-859)
+      local typhonCurseCleared = false
+      local typhonAiWoken = false
+      local targetTyphon = type(typhon) == "table" and typhon
+        or (typhonId ~= nil and s.ActiveEnemies[typhonId] or nil)
+      if type(targetTyphon) == "table" or typhonId ~= nil then
+        if type(targetTyphon) == "table" then
+          local setUnitVuln = getRealFn(ctx, "SetUnitVulnerable")
+          if setUnitVuln then
+            setUnitVuln(targetTyphon, "TyphonHeadChronosCurse")
+          end
+          if type(targetTyphon.InvulnerableFlags) == "table" then
+            targetTyphon.InvulnerableFlags.TyphonHeadChronosCurse = nil
+          end
+          targetTyphon.ChainedWeapon = nil
+          targetTyphon.ChainedWeaponOptions = nil
+          targetTyphon.ForcedWeaponInterrupt = nil
+          targetTyphon.Hiding = false
+          targetTyphon.AIWakePending = true
+          targetTyphon.AIActive = true
+          if targetTyphon.AIThreadName ~= nil then
+            local notifyFn = getRealFn(ctx, "notifyExistingWaiters")
+            local setWaitFn = getRealFn(ctx, "SetThreadWait")
+            if notifyFn then notifyFn(targetTyphon.AIThreadName) end
+            if setWaitFn then setWaitFn(targetTyphon.AIThreadName, 0.01) end
+          end
+          typhonCurseCleared = true
+          typhonAiWoken = true
         end
-        typhon.Hiding = false
-        typhon.AIWakePending = true
-        typhon.AIActive = true
+        if env and typhonId ~= nil then
+          env.SetVulnerable({ Id = typhonId, Name = "TyphonHeadChronosCurse" })
+          typhonCurseCleared = true
+        end
+        if sim then
+          sim:emitTrigger("TyphonAIWake", { typhonId = typhonId, chronosId = chronosId })
+          typhonAiWoken = true
+        end
       end
-      if env and typhonId then
-        env.SetVulnerable({ Id = typhonId, Name = "TyphonHeadChronosCurse" })
+
+      s.SessionMapState.ChronosPolymorphChallengeEndPresentation = nil
+      local removeInputBlock = getRealFn(ctx, "RemoveInputBlock")
+      if removeInputBlock then
+        removeInputBlock({ Name = "ChronosPolymorphChallengeEndPresentation" })
       end
-      if sim then
-        sim:emitTrigger("TyphonAIWake", { typhonId = typhonId, chronosId = chronosId })
+      local setPlayerVuln = getRealFn(ctx, "SetPlayerVulnerable")
+      if setPlayerVuln then
+        setPlayerVuln("ChronosPolymorphChallengeEndPresentation")
       end
+
       traceEvent(s, clock, "chronos_polymorph_challenge_end", {
-        heroId = heroId, chronosId = chronosId, typhonId = typhonId,
+        heroId = heroId,
+        chronosId = chronosId,
+        typhonId = typhonId,
+        chronosDead = chronosDead,
+        typhonCurseCleared = typhonCurseCleared,
+        typhonAiWoken = typhonAiWoken,
       })
-      return { ok = true, chronosDead = true, typhonCurseCleared = true, typhonAiWoken = true }
+      local ok = chronosDead or typhonCurseCleared or typhonAiWoken
+      return {
+        ok = ok,
+        chronosId = chronosId,
+        typhonId = typhonId,
+        chronosDead = chronosDead,
+        killCalled = killCalled,
+        typhonCurseCleared = typhonCurseCleared,
+        typhonAiWoken = typhonAiWoken,
+      }
     end,
   },
 
-  -- 2. HeraclesExit (EncounterPresentation.lua:1319-1323, 1366-1384, Row B2)
+  -- 2. HeraclesExit (EncounterPresentation.lua:1293-1386, Row B2)
   HeraclesExit = {
     category = "B2",
-    source = "Content/Scripts/EncounterPresentation.lua:1319-1384",
+    source = "Content/Scripts/EncounterPresentation.lua:1293-1386",
     dofs = { "M-06", "O-03", "E-01", "P-11" },
     timerKind = nil,
     execute = function(ctx, args)
@@ -442,36 +639,140 @@ PresExtract.REGISTRY = {
       local s = getState(ctx)
       local env = getEnv(ctx)
       local clock = getClock(ctx)
-      local heracles = args.heracles or s.ActiveEnemies[args.heraclesId]
-      local heraclesId = args.heraclesId or (heracles and heracles.ObjectId)
+      local hero = s.CurrentRun.Hero
+
+      local heracles = args.heracles or (args.heraclesId ~= nil and s.ActiveEnemies[args.heraclesId] or nil)
+      local heraclesId = args.heraclesId or (type(heracles) == "table" and heracles.ObjectId or nil)
+      if heracles == nil and heraclesId == nil then
+        local getClosest = getRealFn(ctx, "GetClosestUnitOfType")
+        if getClosest and hero and hero.ObjectId ~= nil then
+          heraclesId = getClosest({ Id = hero.ObjectId, DestinationName = "NPC_Heracles_01" })
+          if heraclesId ~= nil then
+            heracles = s.ActiveEnemies[heraclesId]
+          end
+        end
+        if heracles == nil and heraclesId == nil then
+          heracles, heraclesId = findUnitByTypes(ctx, s, { "NPC_Heracles_01", "NPC_Heracles" })
+        end
+      end
+
+      -- Retail guards (EncounterPresentation.lua:1297-1311)
+      if type(heracles) ~= "table" and heraclesId == nil then
+        return { ok = true, skipped = true, reason = "not_found", exitsUnlocked = false }
+      end
+      if type(heracles) == "table" and heracles.Exiting then
+        return { ok = true, skipped = true, reason = "already_exiting", heraclesId = heraclesId, exitsUnlocked = false }
+      end
+
+      -- Retail SkipIfStillInteractable guard (EncounterPresentation.lua:1313-1326)
+      if args.SkipIfStillInteractable and type(heracles) == "table" then
+        local textRec = type(s.GameState.TextLinesRecord) == "table" and s.GameState.TextLinesRecord or {}
+        if type(heracles.NextInteractLines) == "table"
+          and heracles.NextInteractLines.Name ~= nil
+          and not textRec[heracles.NextInteractLines.Name] then
+          return {
+            ok = true,
+            skipped = true,
+            reason = "still_interactable",
+            heraclesId = heraclesId,
+            exitsUnlocked = false,
+          }
+        end
+        if canUnitReceiveGift(ctx, heracles) then
+          local req = ensureTable(s.MapState, "RoomRequiredObjects")
+          if heraclesId ~= nil then
+            req[heraclesId] = nil
+            if type(s.CurrentRun.CurrentRoom.RoomRequiredObjects) == "table" then
+              s.CurrentRun.CurrentRoom.RoomRequiredObjects[heraclesId] = nil
+            end
+          end
+          local unlocked = false
+          if checkRoomExitsReady(ctx, s) then
+            local retailUnlock = getRealFn(ctx, "UnlockRoomExits")
+            if retailUnlock then
+              retailUnlock(s.CurrentRun, s.CurrentRun.CurrentRoom)
+            end
+            if s.CurrentRun.CurrentRoom.ExitsUnlocked ~= true then
+              applyUnlockRoomExits(ctx, args)
+            end
+            unlocked = s.CurrentRun.CurrentRoom.ExitsUnlocked == true
+          end
+          return {
+            ok = true,
+            skipped = true,
+            reason = "can_receive_gift",
+            heraclesId = heraclesId,
+            exitsUnlocked = unlocked,
+          }
+        end
+      end
 
       emitVisual(ctx, "CreateAnimation", { Name = "HeraclesLeapOutVfx", DestinationId = heraclesId })
       emitVisual(ctx, "PlaySound", { Name = "/SFX/HeraclesJump" })
 
+      if type(heracles) == "table" then
+        if args.MuteSpeaker then
+          heracles.Mute = true
+        end
+        heracles.SpecialInteractFunctionName = nil
+        heracles.CanReceiveGift = false
+        heracles.Exiting = true
+        heracles.Exited = true
+        heracles.NextInteractLines = nil
+        heracles.Mute = true
+      end
+
       local req = ensureTable(s.MapState, "RoomRequiredObjects")
-      if heraclesId then
+      if heraclesId ~= nil then
         req[heraclesId] = nil
         if type(s.CurrentRun.CurrentRoom.RoomRequiredObjects) == "table" then
           s.CurrentRun.CurrentRoom.RoomRequiredObjects[heraclesId] = nil
         end
         if env then
           env.UseableOff({ Id = heraclesId })
-          env.SetUnitProperty({ DestinationId = heraclesId, Property = "CollideWithUnits", Value = false })
           env.SetUnitProperty({ DestinationId = heraclesId, Property = "CollideWithObstacles", Value = false })
+          env.SetUnitProperty({ DestinationId = heraclesId, Property = "CollideWithUnits", Value = false })
+          env.SetThingProperty({ DestinationId = heraclesId, Property = "StopsProjectiles", Value = false })
         end
-        if type(heracles) == "table" then
-          heracles.Exited = true
-          heracles.CanReceiveGift = false
-        end
-        s.ActiveEnemies[heraclesId] = nil
+        local refreshBtn = getRealFn(ctx, "RefreshUseButton")
+        if refreshBtn then refreshBtn(heraclesId, heracles) end
+        local stopStatus = getRealFn(ctx, "StopStatusAnimation")
+        if stopStatus and type(heracles) == "table" then stopStatus(heracles) end
       end
-      if args.objectiveSet then
+
+      if args.AnimationState ~= nil and heraclesId ~= nil then
+        local animState = ensureTable(s.CurrentRun, "AnimationState")
+        animState[heraclesId] = args.AnimationState
+      end
+
+      if not args.SkipObjective then
+        local handlePylon = getRealFn(ctx, "HandlePylonObjective")
+        if handlePylon then
+          handlePylon(s.CurrentRun.CurrentRoom, args)
+        end
+      end
+
+      local objSet = args.objectiveSet or args.ObjectiveSet
+      if objSet then
         local sets = ensureTable(s.GameState, "CompletedObjectiveSets")
-        sets[args.objectiveSet] = true
+        sets[objSet] = true
       end
-      local unlocked = applyUnlockRoomExits(ctx, args)
-      traceEvent(s, clock, "heracles_exit", { heraclesId = heraclesId })
-      return { ok = true, heraclesId = heraclesId, exitsUnlocked = unlocked.exitsUnlocked }
+
+      -- Retail CheckRoomExitsReady guard (EncounterPresentation.lua:1382-1384)
+      local exitsUnlocked = false
+      if checkRoomExitsReady(ctx, s) then
+        local retailUnlock = getRealFn(ctx, "UnlockRoomExits")
+        if retailUnlock then
+          retailUnlock(s.CurrentRun, s.CurrentRun.CurrentRoom)
+        end
+        if s.CurrentRun.CurrentRoom.ExitsUnlocked ~= true then
+          applyUnlockRoomExits(ctx, args)
+        end
+        exitsUnlocked = s.CurrentRun.CurrentRoom.ExitsUnlocked == true
+      end
+
+      traceEvent(s, clock, "heracles_exit", { heraclesId = heraclesId, exitsUnlocked = exitsUnlocked })
+      return { ok = true, heraclesId = heraclesId, exitsUnlocked = exitsUnlocked }
     end,
   },
 
@@ -486,27 +787,56 @@ PresExtract.REGISTRY = {
       local s = getState(ctx)
       local env = getEnv(ctx)
       local clock = getClock(ctx)
-      local athena = args.athena or s.ActiveEnemies[args.athenaId]
-      local athenaId = args.athenaId or (athena and athena.ObjectId)
+      local athena = args.athena or (args.athenaId ~= nil and s.ActiveEnemies[args.athenaId] or nil)
+      local athenaId = args.athenaId or (type(athena) == "table" and athena.ObjectId or nil)
+      if athena == nil and athenaId == nil then
+        athena, athenaId = findUnitByTypes(ctx, s, { "NPC_Athena_01", "NPC_Athena" })
+      end
+
+      if type(athena) ~= "table" and athenaId == nil then
+        return { ok = true, skipped = true, reason = "not_found", exitsUnlocked = false }
+      end
 
       emitVisual(ctx, "CreateAnimation", { Name = "AthenaExitFlash", DestinationId = athenaId })
       emitVisual(ctx, "PlaySound", { Name = "/SFX/AthenaExit" })
 
+      if type(athena) == "table" then
+        athena.SpecialInteractFunctionName = nil
+        athena.CanReceiveGift = false
+        athena.NextInteractLines = nil
+        athena.Mute = true
+        athena.Exited = true
+      end
+
       local req = ensureTable(s.MapState, "RoomRequiredObjects")
-      if athenaId then
+      if athenaId ~= nil then
         req[athenaId] = nil
+        if type(s.CurrentRun.CurrentRoom.RoomRequiredObjects) == "table" then
+          s.CurrentRun.CurrentRoom.RoomRequiredObjects[athenaId] = nil
+        end
         if env then
           env.UseableOff({ Id = athenaId })
-          env.SetUnitProperty({ DestinationId = athenaId, Property = "CollideWithUnits", Value = false })
           env.SetUnitProperty({ DestinationId = athenaId, Property = "CollideWithObstacles", Value = false })
+          env.SetUnitProperty({ DestinationId = athenaId, Property = "CollideWithUnits", Value = false })
+          env.SetThingProperty({ DestinationId = athenaId, Property = "StopsProjectiles", Value = false })
         end
-        s.ActiveEnemies[athenaId] = nil
+        local refreshBtn = getRealFn(ctx, "RefreshUseButton")
+        if refreshBtn then refreshBtn(athenaId, athena) end
+        local stopStatus = getRealFn(ctx, "StopStatusAnimation")
+        if stopStatus and type(athena) == "table" then stopStatus(athena) end
+        local removeIndicator = getRealFn(ctx, "RemoveScreenEdgeIndicator")
+        if removeIndicator and type(athena) == "table" then removeIndicator(athena) end
+      end
+
+      local removeTimerBlock = getRealFn(ctx, "RemoveTimerBlock")
+      if removeTimerBlock then
+        removeTimerBlock(s.CurrentRun, "AthenaPresence")
       end
       local timerBlocks = ensureTable(s.CurrentRun, "BlockTimerFlags")
       timerBlocks.AthenaPresence = nil
-      local unlocked = applyUnlockRoomExits(ctx, args)
+
       traceEvent(s, clock, "athena_exit", { athenaId = athenaId })
-      return { ok = true, athenaId = athenaId, exitsUnlocked = unlocked.exitsUnlocked }
+      return { ok = true, athenaId = athenaId, exitsUnlocked = false }
     end,
   },
 
@@ -1214,48 +1544,80 @@ PresExtract.REGISTRY = {
     end,
   },
 
-  -- 15. EndCreditsExitTimer (PresentationBiomeI.lua:2465-2472, Row J)
+  -- 15. EndCreditsExitTimer (PresentationBiomeI.lua:2462-2473, Row J)
   EndCreditsExitTimer = {
     category = "J",
-    source = "Content/Scripts/PresentationBiomeI.lua:2465-2472",
+    source = "Content/Scripts/PresentationBiomeI.lua:2462-2473",
     dofs = { "R-01", "W-01", "W-06", "H-08", "MP-06" },
     timerKind = nil,
     execute = function(ctx, args)
       args = args or {}
       local s = getState(ctx)
+      local env = getEnv(ctx)
       local clock = getClock(ctx)
       local sim = getSim(ctx)
-      local token = args.creditsSettlementToken or "true_ending_credits_v1"
+      local explicitToken = args.creditsSettlementToken
+      local token = explicitToken or "true_ending_credits_v1"
       local mp = ensureTable(s, "MP06")
-      if mp.creditsSettlementToken == token then
-        return { ok = true, deduplicated = true, token = token }
+      if explicitToken ~= nil then
+        if mp.creditsSettlementToken == token then
+          return { ok = true, deduplicated = true, token = token, killedHero = false }
+        end
+      else
+        if mp.creditsSettlementToken == token and (mp.settledRun == nil or mp.settledRun == s.CurrentRun) then
+          return { ok = true, deduplicated = true, token = token, killedHero = false }
+        end
       end
       mp.creditsSettlementToken = token
+      mp.settledRun = s.CurrentRun
 
       -- Zero wait(CreditsData.SongDuration), zero SpawnCredit scrolling!
       emitVisual(ctx, "FadeOut", { Duration = 0.0 })
 
+      -- Remove ending credits input block (PresentationBiomeI.lua:2462)
+      local removeInputBlock = getRealFn(ctx, "RemoveInputBlock")
+        or (env and type(env.RemoveInputBlock) == "function" and env.RemoveInputBlock)
+      if removeInputBlock then
+        removeInputBlock({ Name = "EndingCredits" })
+      end
+      if type(s.SessionMapState.InputBlocks) == "table" then
+        s.SessionMapState.InputBlocks.EndingCredits = nil
+      end
+
+      -- The End (PresentationBiomeI.lua:2465-2470)
       s.CurrentRun.PlayedTrueEnding = true
       s.GameState.ReachedTrueEnding = true
       local up = ensureTable(s.GameState, "WorldUpgrades")
       local added = ensureTable(s.GameState, "WorldUpgradesAdded")
       local statues = type(args.statueUpgrades) == "table" and args.statueUpgrades
-        or { "WorldUpgradeSunMoonStatues" }
+        or { "Cosmetic_SunMoonTimeSculpture01" }
+      local unlockFn = getRealFn(ctx, "UnlockWorldUpgrade") or getRealFn(ctx, "AddWorldUpgrade")
       for i = 1, #statues do
-        up[statues[i]] = true
-        added[statues[i]] = true
+        local upgradeName = statues[i]
+        if unlockFn then
+          unlockFn(upgradeName)
+        end
+        up[upgradeName] = true
+        added[upgradeName] = true
       end
-      -- Trigger Kill(hero) death-return chain
+
+      -- Trigger retail Kill(CurrentRun.Hero) death-return chain (PresentationBiomeI.lua:2472)
       local hero = s.CurrentRun.Hero
-      hero.IsDead = true
-      hero.LifeState = "hub_dead"
       s.CurrentRun.CurrentHubRoom = nil
       s.SessionMapState.HubEntryReason = "credits_end"
+      local killCalled = false
+      local killFn = getRealFn(ctx, "Kill")
+      if killFn and type(hero) == "table" then
+        killFn(hero)
+        killCalled = true
+      end
+      hero.IsDead = true
+      hero.LifeState = "hub_dead"
       if sim then
         sim:emitTrigger("KillHero", { heroId = hero.ObjectId, reason = "EndCreditsExitTimer" })
       end
-      traceEvent(s, clock, "end_credits_exit", { token = token, statues = #statues })
-      return { ok = true, deduplicated = false, token = token, killedHero = true }
+      traceEvent(s, clock, "end_credits_exit", { token = token, statues = #statues, killCalled = killCalled })
+      return { ok = true, deduplicated = false, token = token, killedHero = true, killCalled = killCalled }
     end,
   },
 
