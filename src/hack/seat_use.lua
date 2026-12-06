@@ -551,6 +551,11 @@ local function findWorldObject(g, id)
   return nil
 end
 
+local function canActInSeat(self, seat)
+  local okAct, can = pcall(AuthSink.canAct, self, seat)
+  return okAct and can == true
+end
+
 local function recordInteractDispatch(self, seat, target, kind, result, why)
   local st = self:UseState()
   st.requests[seat] = {
@@ -563,6 +568,13 @@ local function recordInteractDispatch(self, seat, target, kind, result, why)
     n = ((st.requests[seat] and st.requests[seat].n) or 0) + 1,
   }
   return result, why
+end
+
+-- D137 W7-B (Astra Major #4): Expose authoritative boon reroll on Game mixin
+-- (invoked by Server:step for E_BOON_CHOOSE(reroll=true) and HandleInteract).
+function Game:RerollBoon(seat, offerOp)
+  local StockReward = import("hack/stock_reward.lua")
+  return StockReward.reroll(self, type(rom) == "table" and rom.game or nil, seat, offerOp)
 end
 
 -- D137 v0.2.0 (Astra #5): Dispatch validated E_INTERACT semantically by kind
@@ -588,7 +600,7 @@ function Game:HandleInteract(seat, msg)
     end
     local targetObj = findWorldObject(g, target)
     if type(g) == "table" and type(g.GiveGift) == "function" and targetObj then
-      if AuthSink.canAct(self, seat) then
+      if canActInSeat(self, seat) then
         AuthSink.withSeat(self, seat, g.GiveGift, targetObj, resource, amount)
       else
         g.GiveGift(targetObj, resource, amount)
@@ -603,6 +615,9 @@ function Game:HandleInteract(seat, msg)
     if type(self.RerollBoon) == "function" then
       local res, why = self:RerollBoon(seat, target)
       if res then return recordInteractDispatch(self, seat, target, "reroll", "reroll:boon") end
+      if why == "no_rerolls" or why == "reroll_blocked" then
+        return recordInteractDispatch(self, seat, target, "reroll", nil, why)
+      end
     end
     if type(g) == "table" then
       local hero = type(self.SeatHero) == "function" and self:SeatHero(seat) or nil
@@ -622,7 +637,7 @@ function Game:HandleInteract(seat, msg)
         end
         return nil
       end
-      local res = AuthSink.canAct(self, seat) and AuthSink.withSeat(self, seat, runFn) or runFn()
+      local res = canActInSeat(self, seat) and AuthSink.withSeat(self, seat, runFn) or runFn()
       if res then
         return recordInteractDispatch(self, seat, target, "reroll", res)
       end
@@ -648,7 +663,7 @@ function Game:HandleInteract(seat, msg)
         end
         return nil
       end
-      local res = AuthSink.canAct(self, seat) and AuthSink.withSeat(self, seat, runFn) or runFn()
+      local res = canActInSeat(self, seat) and AuthSink.withSeat(self, seat, runFn) or runFn()
       if res then return recordInteractDispatch(self, seat, target, "buy", res) end
     end
     return recordInteractDispatch(self, seat, target, "buy", nil, "buy unavailable")
@@ -667,7 +682,7 @@ function Game:HandleInteract(seat, msg)
         end
         return nil
       end
-      local res = AuthSink.canAct(self, seat) and AuthSink.withSeat(self, seat, runFn) or runFn()
+      local res = canActInSeat(self, seat) and AuthSink.withSeat(self, seat, runFn) or runFn()
       if res then return recordInteractDispatch(self, seat, target, "sell", res) end
     end
     return recordInteractDispatch(self, seat, target, "sell", nil, "sell unavailable")
@@ -681,7 +696,7 @@ function Game:HandleInteract(seat, msg)
     if type(g) == "table" and type(g.GardenPlantSeed) == "function" then
       local targetObj = findWorldObject(g, target)
       local runFn = function() g.GardenPlantSeed(targetObj, msg.itemName) end
-      if AuthSink.canAct(self, seat) then AuthSink.withSeat(self, seat, runFn) else runFn() end
+      if canActInSeat(self, seat) then AuthSink.withSeat(self, seat, runFn) else runFn() end
       return recordInteractDispatch(self, seat, target, "garden_plant", "garden_plant:retail")
     end
     return self:SeatUse(seat, target)
@@ -819,11 +834,77 @@ local function deliverShopItem(self, g, run, seat, item)
   end
 end
 
-local function shallowCopyTable(t)
-  if type(t) ~= "table" then return t end
+local function deepCopyTable(value, seen)
+  if type(value) ~= "table" then return value end
+  seen = seen or {}
+  if seen[value] then return seen[value] end
   local out = {}
-  for k, v in pairs(t) do out[k] = v end
+  seen[value] = out
+  for k, v in pairs(value) do
+    out[deepCopyTable(k, seen)] = deepCopyTable(v, seen)
+  end
   return out
+end
+
+-- D137 W7-B (Astra Major #8): Deep-copy and normalize a Hermes surface-shop delivery item
+-- per retail SurfaceShopLogic.lua:478-490 & StoreLogic.lua:624-674 so delivered items spawn
+-- with 0 cost and PendingShopItem=true (never re-listed as full-price SpawnedStoreItems).
+local function normalizeSurfaceDeliveryItem(item)
+  local copy = deepCopyTable(item)
+  if type(copy) ~= "table" then return copy end
+  copy.Cost = 0
+  copy.ResourceCosts = { Money = 0 }
+  copy.CostOverride = 0
+  copy.PendingShopItem = true
+  copy.Purchased = nil
+  copy.PendingDelivery = nil
+  copy.BoughtFromShop = nil
+  if type(copy.Args) == "table" then
+    copy.Args.Cost = 0
+    copy.Args.ResourceCosts = { Money = 0 }
+    copy.Args.CostOverride = 0
+    copy.Args.PendingShopItem = true
+    copy.Args.BoughtFromShop = nil
+  end
+  return copy
+end
+
+local function isWorldSpawnableSurfaceItem(item)
+  if type(item) ~= "table" then return false end
+  return item.Name == "WeaponUpgradeDrop"
+    or item.Name == "ShopHermesUpgrade"
+    or item.Type == "Consumable"
+    or item.Type == "Boon"
+end
+
+local function removePendingDeliveryTrait(g, hero, trait)
+  if not trait then return end
+  if type(g.RemoveTraitData) == "function" then
+    pcall(g.RemoveTraitData, hero, trait, { SkipExpire = true })
+    return
+  end
+  if type(hero) == "table" and type(hero.TraitDictionary) == "table"
+    and type(hero.TraitDictionary.StorePendingDeliveryItem) == "table" then
+    local list = hero.TraitDictionary.StorePendingDeliveryItem
+    for k, v in pairs(list) do
+      if v == trait then
+        if type(k) == "number" then
+          table.remove(list, k)
+        else
+          list[k] = nil
+        end
+        break
+      end
+    end
+  end
+  if type(hero) == "table" and type(hero.Traits) == "table" then
+    for i = #hero.Traits, 1, -1 do
+      if hero.Traits[i] == trait then
+        table.remove(hero.Traits, i)
+        break
+      end
+    end
+  end
 end
 
 local function collapseArray(g, tbl)
@@ -888,11 +969,14 @@ function Game:HandleShopOp(seat, msg, adjRes)
         end
         if type(g.TraitData) == "table" and type(g.TraitData.StorePendingDeliveryItem) == "table"
           and type(g.AddTraitToHero) == "function" then
-          local shopTrait = shallowCopyTable(g.TraitData.StorePendingDeliveryItem)
+          local shopTrait = deepCopyTable(g.TraitData.StorePendingDeliveryItem)
           shopTrait.RemainingUses = item.RoomDelay
           shopTrait.ShopItemName = item.Name
           shopTrait.AcquiredDepth = run and run.RunDepthCache or nil
-          shopTrait.OnExpire = { SpawnShopItem = shallowCopyTable(item) }
+          shopTrait.OnExpire = { SpawnShopItem = normalizeSurfaceDeliveryItem(item) }
+          if item.Name == "SpellDrop" and run then
+            run.PendingSpellDrop = true
+          end
           pcall(g.AddTraitToHero, { TraitData = shopTrait, SkipUIUpdate = true })
         end
         return "shop:buy:" .. tostring(item.Name or slotIdx)
@@ -935,29 +1019,47 @@ function Game:HandleShopOp(seat, msg, adjRes)
       if not canAfford then
         return nil, affordErr
       end
-      spendShopCosts(g, costs, item.Name or "SurfaceShopSpeedUp")
 
       local hero = (type(self.SeatHero) == "function" and self:SeatHero(seat)) or (run and run.Hero) or nil
-      local deliveredViaPending = false
+      local matchedTrait = nil
       if type(hero) == "table" and type(hero.TraitDictionary) == "table"
         and type(hero.TraitDictionary.StorePendingDeliveryItem) == "table" then
         for _, trait in pairs(hero.TraitDictionary.StorePendingDeliveryItem) do
           if type(trait) == "table" and trait.ShopItemName == item.Name then
-            if type(g.SpawnStoreItemInWorld) == "function" and type(trait.OnExpire) == "table" and trait.OnExpire.SpawnShopItem then
-              local spawnPointId = type(g.SelectSurfaceItemSpawnPoint) == "function" and g.SelectSurfaceItemSpawnPoint() or nil
-              pcall(g.SpawnStoreItemInWorld, trait.OnExpire.SpawnShopItem, spawnPointId)
-              deliveredViaPending = true
-            end
-            if type(g.RemoveTraitData) == "function" then
-              pcall(g.RemoveTraitData, hero, trait, { SkipExpire = true })
-            end
+            matchedTrait = trait
             break
           end
         end
       end
-      if not deliveredViaPending then
+
+      local rawSpawnItem = (matchedTrait and type(matchedTrait.OnExpire) == "table" and type(matchedTrait.OnExpire.SpawnShopItem) == "table")
+        and matchedTrait.OnExpire.SpawnShopItem
+        or item
+      local spawnPayload = normalizeSurfaceDeliveryItem(rawSpawnItem)
+      local useWorldSpawn = (type(g.SpawnStoreItemInWorld) == "function")
+        and (isWorldSpawnableSurfaceItem(spawnPayload) or type(spawnPayload.AddResources) ~= "table")
+
+      if useWorldSpawn then
+        local spawnPointId = type(g.SelectSurfaceItemSpawnPoint) == "function" and g.SelectSurfaceItemSpawnPoint() or nil
+        local okSpawn, spawnedItem = pcall(g.SpawnStoreItemInWorld, spawnPayload, spawnPointId)
+        if not okSpawn or spawnedItem == nil then
+          return nil, "surface_delivery_spawn_failed"
+        end
+        if type(spawnedItem) == "table" then
+          spawnedItem.BlockBoughtTextLines = true
+        end
+        spendShopCosts(g, costs, item.Name or "SurfaceShopSpeedUp")
+        if matchedTrait then
+          removePendingDeliveryTrait(g, hero, matchedTrait)
+        end
+      else
+        spendShopCosts(g, costs, item.Name or "SurfaceShopSpeedUp")
         deliverShopItem(self, g, run, seat, item)
+        if matchedTrait then
+          removePendingDeliveryTrait(g, hero, matchedTrait)
+        end
       end
+
       item.Delivered = true
       item.SpeedUpCompleted = true
       item.PendingDelivery = false
@@ -1115,7 +1217,7 @@ function Game:HandleShopOp(seat, msg, adjRes)
   end
 
   local res, why
-  if AuthSink.canAct(self, seat) then
+  if canActInSeat(self, seat) then
     res, why = AuthSink.withSeat(self, seat, execute)
   else
     res, why = execute()
@@ -1123,8 +1225,55 @@ function Game:HandleShopOp(seat, msg, adjRes)
   return recordInteractDispatch(self, seat, slotIdx, "shop:" .. tostring(op), res, why)
 end
 
--- D137 W6-A (Astra Major #7): Execute validated & deduplicated E_SPELL_CHOOSE
--- (Selene Hex selection, aligned with retail SpellScreenLogic.lua:140-150, 360-384).
+-- D137 W7-B (Astra Major #5): Register an authoritative, ordered, single-use spell offer
+-- for `seat` (up to 3 options per retail SpellScreenLogic.lua:166-169).
+function Game:OpenSpellOffer(seat, options, meta)
+  if type(seat) ~= "number" or type(options) ~= "table" or #options == 0 then
+    return nil, "invalid_spell_offer"
+  end
+  local ordered = {}
+  local maxChoices = (type(meta) == "table" and tonumber(meta.maxChoices)) or 3
+  for i = 1, math.min(#options, maxChoices) do
+    if options[i] ~= nil then
+      ordered[#ordered + 1] = deepCopyTable(options[i])
+    end
+  end
+  if #ordered == 0 then
+    return nil, "invalid_spell_offer"
+  end
+  local g = type(rom) == "table" and rom.game or nil
+  local load = g and currentLoad(self, g) or nil
+  self.seatSpellOffers = self.seatSpellOffers or {}
+  local offer = {
+    seat = seat,
+    options = ordered,
+    consumed = false,
+    roomInst = (load and load.id) or (type(meta) == "table" and meta.roomInst) or nil,
+  }
+  self.seatSpellOffers[seat] = offer
+  return offer
+end
+
+local function extractSpellOfferOptions(raw, seat)
+  if type(raw) ~= "table" then return nil, nil end
+  if raw.consumed == true then return nil, nil end
+  if type(raw.consumedBy) == "table" and raw.consumedBy[seat] == true then return nil, nil end
+  if raw.seat ~= nil and raw.seat ~= seat then return nil, nil end
+  if type(raw.options) == "table" then
+    return (#raw.options > 0) and raw.options or nil, raw
+  end
+  if type(raw.Options) == "table" then
+    return (#raw.Options > 0) and raw.Options or nil, raw
+  end
+  if #raw > 0 then
+    return raw, nil
+  end
+  return nil, nil
+end
+
+-- D137 W6-A / W7-B (Astra Major #7 & #5): Execute validated & deduplicated E_SPELL_CHOOSE
+-- (Selene Hex selection, aligned with retail SpellScreenLogic.lua:155-185, 360-384).
+-- NEVER falls back to global SpellData when no active authoritative spell offer exists.
 function Game:HandleSpellChoose(seat, msg, adjRes)
   if type(msg) ~= "table" or msg.t ~= "E_SPELL_CHOOSE" then
     return nil, "invalid E_SPELL_CHOOSE"
@@ -1143,44 +1292,33 @@ function Game:HandleSpellChoose(seat, msg, adjRes)
       return nil, "no_seat_hero"
     end
 
-    local candidates = nil
-    local sourceKind = nil
-    if type(self.seatSpellOffers) == "table" and type(self.seatSpellOffers[seat]) == "table" then
-      candidates = self.seatSpellOffers[seat]
-      sourceKind = "seat"
-    elseif type(g.SessionMapState) == "table" and type(g.SessionMapState.SelectedSpells) == "table"
-      and #g.SessionMapState.SelectedSpells > 0 then
-      candidates = g.SessionMapState.SelectedSpells
-      sourceKind = "session"
-    elseif room and type(room.SpellOptions) == "table" and #room.SpellOptions > 0 then
-      candidates = room.SpellOptions
-      sourceKind = "room"
-    elseif room and type(room.SpellOffer) == "table" and type(room.SpellOffer.Options) == "table"
-      and #room.SpellOffer.Options > 0 then
-      candidates = room.SpellOffer.Options
-      sourceKind = "roomOffer"
-    elseif type(g.CurrentLootData) == "table" and type(g.CurrentLootData.SpellOptions) == "table"
-      and #g.CurrentLootData.SpellOptions > 0 then
-      candidates = g.CurrentLootData.SpellOptions
-      sourceKind = "loot"
-    elseif type(g.SpellData) == "table" and next(g.SpellData) ~= nil then
-      local sorted = {}
-      for name, data in pairs(g.SpellData) do
-        if type(data) == "table" then
-          local eligible = (data.GameStateRequirements == nil)
-            or (type(g.IsGameStateEligible) ~= "function")
-            or g.IsGameStateEligible(data, data.GameStateRequirements)
-          if eligible then
-            sorted[#sorted + 1] = data.Name or name
-          end
-        end
-      end
-      table.sort(sorted)
-      candidates = sorted
-      sourceKind = "spellData"
+    local candidates, offerMeta, sourceKind = nil, nil, nil
+    if type(self.seatSpellOffers) == "table" and self.seatSpellOffers[seat] ~= nil then
+      candidates, offerMeta = extractSpellOfferOptions(self.seatSpellOffers[seat], seat)
+      if candidates then sourceKind = "seat" end
+    end
+    if not candidates and room and room.SpellOffer ~= nil then
+      candidates, offerMeta = extractSpellOfferOptions(room.SpellOffer, seat)
+      if candidates then sourceKind = "roomOffer" end
+    end
+    if not candidates and room and room.SpellOptions ~= nil then
+      candidates, offerMeta = extractSpellOfferOptions(room.SpellOptions, seat)
+      if candidates then sourceKind = "room" end
+    end
+    if not candidates and type(g.SessionMapState) == "table" and g.SessionMapState.SelectedSpells ~= nil then
+      candidates, offerMeta = extractSpellOfferOptions(g.SessionMapState.SelectedSpells, seat)
+      if candidates then sourceKind = "session" end
+    end
+    if not candidates and type(g.CurrentLootData) == "table" and g.CurrentLootData.SpellOptions ~= nil then
+      candidates, offerMeta = extractSpellOfferOptions(g.CurrentLootData.SpellOptions, seat)
+      if candidates then sourceKind = "loot" end
     end
 
-    local entry = type(candidates) == "table" and candidates[spellIdx] or nil
+    if type(candidates) ~= "table" or #candidates == 0 then
+      return nil, "no_spell_offer"
+    end
+
+    local entry = candidates[spellIdx]
     if entry == nil then
       return nil, "invalid_spell_idx"
     end
@@ -1201,13 +1339,13 @@ function Game:HandleSpellChoose(seat, msg, adjRes)
       hero.TraitDictionary[traitName][#hero.TraitDictionary[traitName] + 1] = hero.Traits[#hero.Traits]
     end
 
-    local slotted = shallowCopyTable(baseSpellData)
+    local slotted = deepCopyTable(baseSpellData)
     slotted.Name = slotted.Name or spellName
     slotted.TraitName = slotted.TraitName or traitName
     if type(g.CreateTalentTree) == "function" then
       local okTree, tree = pcall(g.CreateTalentTree, baseSpellData)
       if okTree and type(tree) == "table" then
-        slotted.Talents = tree
+        slotted.Talents = deepCopyTable(tree)
       end
     end
     hero.SlottedSpell = slotted
@@ -1219,18 +1357,36 @@ function Game:HandleSpellChoose(seat, msg, adjRes)
     if type(g.UpdateTalentPointInvestedCache) == "function" then
       pcall(g.UpdateTalentPointInvestedCache)
     end
+
+    -- Immediately consume/clear the authoritative offer to prevent second claims.
+    if type(offerMeta) == "table" then
+      if offerMeta.perSeat == true then
+        offerMeta.consumedBy = offerMeta.consumedBy or {}
+        offerMeta.consumedBy[seat] = true
+      else
+        offerMeta.consumed = true
+      end
+    end
     if sourceKind == "seat" and self.seatSpellOffers then
       self.seatSpellOffers[seat] = nil
     elseif sourceKind == "room" and room then
-      room.SpellOptions = nil
+      if not (type(offerMeta) == "table" and offerMeta.perSeat == true) then
+        room.SpellOptions = nil
+      end
     elseif sourceKind == "roomOffer" and room then
-      room.SpellOffer = nil
+      if not (type(offerMeta) == "table" and offerMeta.perSeat == true) then
+        room.SpellOffer = nil
+      end
+    elseif sourceKind == "session" and type(g.SessionMapState) == "table" then
+      g.SessionMapState.SelectedSpells = nil
+    elseif sourceKind == "loot" and type(g.CurrentLootData) == "table" then
+      g.CurrentLootData.SpellOptions = nil
     end
     return "spell:" .. tostring(spellName)
   end
 
   local res, why
-  if AuthSink.canAct(self, seat) then
+  if canActInSeat(self, seat) then
     res, why = AuthSink.withSeat(self, seat, execute)
   else
     res, why = execute()
@@ -1238,8 +1394,126 @@ function Game:HandleSpellChoose(seat, msg, adjRes)
   return recordInteractDispatch(self, seat, spellIdx, "spell_choose", res, why)
 end
 
--- D137 W6-A (Astra Major #7): Execute validated & deduplicated E_TALENT_INVEST
--- (Path of Stars node investment, aligned with retail TalentScreenLogic.lua:301-325, 492-538).
+-- D137 W7-B (Astra Major #6): Open an authoritative Path of Stars talent reward session
+-- per retail TalentScreenLogic.lua:5-7, 275, 496-508:
+-- `AddTalentPoints - 1` adds to `CurrentRun.NumTalentPoints` (extra points), while the
+-- reward session itself grants 1 base selection even when `NumTalentPoints == 0`.
+function Game:OpenTalentOffer(seat, addTalentPoints, opts)
+  if type(seat) ~= "number" then return nil, "invalid_seat" end
+  local g = type(rom) == "table" and rom.game or nil
+  local function openInSeat()
+    local run = type(g) == "table" and type(g.CurrentRun) == "table" and g.CurrentRun or nil
+    local room = run and type(run.CurrentRoom) == "table" and run.CurrentRoom or nil
+    local hero = (type(self.SeatHero) == "function" and self:SeatHero(seat)) or (run and run.Hero) or nil
+    local talents = (type(hero) == "table" and type(hero.SlottedSpell) == "table" and hero.SlottedSpell.Talents)
+      or (room and room.TalentTree)
+      or nil
+    local addPts = math.max(1, math.floor(tonumber(addTalentPoints) or 1))
+    if run and not (type(opts) == "table" and opts.alreadyAddedExtra == true) then
+      local extra = addPts - 1
+      if extra > 0 then
+        run.NumTalentPoints = (tonumber(run.NumTalentPoints) or 0) + extra
+      end
+    end
+    self.seatTalentSessions = self.seatTalentSessions or {}
+    local session = {
+      seat = seat,
+      talents = talents,
+      baseAvailable = true,
+      consumed = false,
+      explicit = true,
+      source = type(opts) == "table" and opts.source or nil,
+    }
+    self.seatTalentSessions[seat] = session
+    return session
+  end
+  if g and canActInSeat(self, seat) then
+    return AuthSink.withSeat(self, seat, openInSeat)
+  end
+  return openInSeat()
+end
+
+local function resolveTalentSession(self, g, run, room, seat, talents)
+  self.seatTalentSessions = self.seatTalentSessions or {}
+  local session = self.seatTalentSessions[seat]
+
+  -- Check for a newly opened room-level TalentOffer / TalentSession or retail TalentScreen.
+  local roomOffer = room and (type(room.TalentOffer) == "table" and room.TalentOffer
+    or (type(room.TalentSession) == "table" and room.TalentSession)) or nil
+  if type(roomOffer) == "table" then
+    local seatConsumed = (roomOffer.consumed == true)
+      or (type(roomOffer.consumedBy) == "table" and roomOffer.consumedBy[seat] == true)
+    local seatOwned = (roomOffer.seat == nil or roomOffer.seat == seat)
+    if seatOwned then
+      if not session or session.source ~= roomOffer then
+        if not seatConsumed then
+          local addPts = tonumber(roomOffer.AddTalentPoints) or 1
+          if addPts > 1 and not roomOffer._extraApplied and run then
+            run.NumTalentPoints = (tonumber(run.NumTalentPoints) or 0) + (addPts - 1)
+            roomOffer._extraApplied = true
+          end
+        end
+        session = {
+          seat = seat,
+          talents = talents,
+          baseAvailable = (not seatConsumed) and (roomOffer.baseAvailable ~= false),
+          consumed = seatConsumed,
+          explicit = true,
+          source = roomOffer,
+        }
+        self.seatTalentSessions[seat] = session
+      else
+        session.talents = talents
+      end
+      return session
+    end
+  end
+
+  local activeScreen = type(g.ActiveScreens) == "table" and type(g.ActiveScreens.TalentScreen) == "table"
+    and g.ActiveScreens.TalentScreen or nil
+  if activeScreen and activeScreen.ReadOnly ~= true then
+    if not session or session.source ~= activeScreen then
+      session = {
+        seat = seat,
+        talents = talents,
+        baseAvailable = true,
+        consumed = false,
+        explicit = true,
+        source = activeScreen,
+      }
+      self.seatTalentSessions[seat] = session
+    else
+      session.talents = talents
+    end
+    return session
+  end
+
+  if session then
+    if session.talents == nil then
+      session.talents = talents
+      return session
+    end
+    if session.talents == talents then
+      return session
+    end
+  end
+
+  -- First talent investment against a newly equipped/active talent tree with no prior
+  -- session recorded represents the 1-point base choice of a retail Path of Stars reward
+  -- (TalentScreenLogic.lua:5-7, 275, 496-508: NumTalentPoints == 0 still grants 1 choice).
+  session = {
+    seat = seat,
+    talents = talents,
+    baseAvailable = true,
+    consumed = false,
+    explicit = false,
+  }
+  self.seatTalentSessions[seat] = session
+  return session
+end
+
+-- D137 W6-A / W7-B (Astra Major #7 & #6): Execute validated & deduplicated E_TALENT_INVEST
+-- (Path of Stars node investment, aligned with retail TalentScreenLogic.lua:5-7, 275, 301-325, 492-538).
 function Game:HandleTalentInvest(seat, msg, adjRes)
   if type(msg) ~= "table" or msg.t ~= "E_TALENT_INVEST" then
     return nil, "invalid E_TALENT_INVEST"
@@ -1305,14 +1579,31 @@ function Game:HandleTalentInvest(seat, msg, adjRes)
       end
       spendShopCosts(g, { Money = goldCost }, node.Name or "TalentInvest")
     else
+      local session = resolveTalentSession(self, g, run, room, seat, talents)
       local pts = (run and tonumber(run.NumTalentPoints)) or tonumber(hero.NumTalentPoints) or 0
-      if pts <= 0 then
-        return nil, "no_talent_points"
-      end
-      if run and type(run.NumTalentPoints) == "number" then
-        run.NumTalentPoints = run.NumTalentPoints - 1
+      if pts > 0 then
+        -- Retail TryCloseTalentTree (TalentScreenLogic.lua:506-508): consume extra NumTalentPoints
+        -- first while keeping the reward session's 1 base choice open.
+        if run and type(run.NumTalentPoints) == "number" then
+          run.NumTalentPoints = run.NumTalentPoints - 1
+        else
+          hero.NumTalentPoints = pts - 1
+        end
+      elseif session and session.baseAvailable == true then
+        -- Base 1-point selection of the active Path of Stars reward (NumTalentPoints == 0).
+        session.baseAvailable = false
+        session.consumed = true
+        if type(session.source) == "table" and (room and (session.source == room.TalentOffer or session.source == room.TalentSession)) then
+          if session.source.perSeat == true then
+            session.source.consumedBy = session.source.consumedBy or {}
+            session.source.consumedBy[seat] = true
+          else
+            session.source.consumed = true
+            session.source.baseAvailable = false
+          end
+        end
       else
-        hero.NumTalentPoints = pts - 1
+        return nil, "no_talent_points"
       end
     end
 
@@ -1345,7 +1636,7 @@ function Game:HandleTalentInvest(seat, msg, adjRes)
   end
 
   local res, why
-  if AuthSink.canAct(self, seat) then
+  if canActInSeat(self, seat) then
     res, why = AuthSink.withSeat(self, seat, execute)
   else
     res, why = execute()
@@ -1353,52 +1644,92 @@ function Game:HandleTalentInvest(seat, msg, adjRes)
   return recordInteractDispatch(self, seat, col, "talent_invest", res, why)
 end
 
+-- D137 W7-B (Astra Major #7): Strictly resolve market items ONLY from live generated
+-- run/state stock (`CurrentRun.MarketItems` / `GameState.MarketItems`, per retail
+-- MarketLogic.lua:10-42). NEVER falls back to or mutates static `ScreenData`.
 local function findMarketItem(g, run, mode, itemKey, slotIdx)
   local isSell = (mode == "sell_one" or mode == "sell_all")
+  local staticCategories = type(g.ScreenData) == "table"
+    and type(g.ScreenData.MarketScreen) == "table"
+    and type(g.ScreenData.MarketScreen.ItemCategories) == "table"
+    and g.ScreenData.MarketScreen.ItemCategories or nil
+
+  local function categoryMatchesMode(catIdx)
+    if not staticCategories or type(catIdx) ~= "number" then return true end
+    local cat = staticCategories[catIdx]
+    if type(cat) ~= "table" then return true end
+    if type(cat.GameStateRequirements) == "table" and type(g.IsGameStateEligible) == "function"
+      and not g.IsGameStateEligible(cat, cat.GameStateRequirements) then
+      return false
+    end
+    if not isSell and cat.FlipSides == true then
+      return false
+    end
+    return true
+  end
+
+  local function itemEligible(item)
+    if item.HasUnmetRequirements == true then return false end
+    if type(item.GameStateRequirements) == "table" and type(g.IsGameStateEligible) == "function"
+      and not g.IsGameStateEligible(item, item.GameStateRequirements) then
+      return false
+    end
+    return true
+  end
+
   local function matchesEntry(item)
     if type(item) ~= "table" then return false end
+    if item.BuyName == nil and item.Name == nil and item.SellName == nil and type(item.Cost) ~= "table" then
+      return false
+    end
     if isSell then
       if type(item.Cost) == "table" and item.Cost[itemKey] ~= nil then return true end
       if item.SellName == itemKey or item.Name == itemKey then return true end
+      return false
     end
-    if item.BuyName == itemKey or item.Name == itemKey then return true end
-    if type(item.Cost) == "table" and item.Cost[itemKey] ~= nil then return true end
-    return false
+    return item.BuyName == itemKey or item.Name == itemKey
   end
 
   local containers = {}
   if type(run) == "table" and type(run.MarketItems) == "table" then
     containers[#containers + 1] = run.MarketItems
   end
-  if type(g.MarketData) == "table" then
-    containers[#containers + 1] = g.MarketData
+  if type(g.GameState) == "table" and type(g.GameState.MarketItems) == "table" then
+    containers[#containers + 1] = g.GameState.MarketItems
   end
-  if type(g.ScreenData) == "table" and type(g.ScreenData.MarketScreen) == "table"
-    and type(g.ScreenData.MarketScreen.ItemCategories) == "table" then
-    containers[#containers + 1] = g.ScreenData.MarketScreen.ItemCategories
+
+  local soldOutMatch = nil
+  local function consider(candidate)
+    if not matchesEntry(candidate) then return nil end
+    if not itemEligible(candidate) then return nil end
+    if candidate.SoldOut == true then
+      soldOutMatch = soldOutMatch or candidate
+      return nil
+    end
+    return candidate
   end
 
   for _, root in ipairs(containers) do
-    if type(slotIdx) == "number" and type(root[slotIdx]) == "table" and matchesEntry(root[slotIdx]) then
-      return root[slotIdx]
+    if type(slotIdx) == "number" and type(root[slotIdx]) == "table" then
+      local hit = consider(root[slotIdx])
+      if hit then return hit end
     end
-    for _, entry in pairs(root) do
-      if type(entry) == "table" then
-        if matchesEntry(entry) then
-          return entry
-        end
-        if type(slotIdx) == "number" and type(entry[slotIdx]) == "table" and matchesEntry(entry[slotIdx]) then
-          return entry[slotIdx]
+    for catKey, entry in pairs(root) do
+      if type(entry) == "table" and categoryMatchesMode(catKey) then
+        local direct = consider(entry)
+        if direct then return direct end
+        if type(slotIdx) == "number" and type(entry[slotIdx]) == "table" then
+          local slotHit = consider(entry[slotIdx])
+          if slotHit then return slotHit end
         end
         for _, sub in pairs(entry) do
-          if matchesEntry(sub) then
-            return sub
-          end
+          local subHit = consider(sub)
+          if subHit then return subHit end
         end
       end
     end
   end
-  return nil
+  return soldOutMatch
 end
 
 -- D137 W6-A (Astra Major #7): Execute validated & deduplicated E_HUB_CLAIM
@@ -1633,7 +1964,7 @@ function Game:HandleHubClaim(seat, msg, adjRes)
   end
 
   local res, why
-  if AuthSink.canAct(self, seat) then
+  if canActInSeat(self, seat) then
     res, why = AuthSink.withSeat(self, seat, execute)
   else
     res, why = execute()
