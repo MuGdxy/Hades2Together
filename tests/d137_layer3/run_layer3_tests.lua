@@ -546,11 +546,19 @@ runTest("2f. UpdatedBossHealthBarRecord: 0.25 threshold, dead boss writes 0 (Com
   assertEq(presCtx.env.FocusCamera, nil, "stripped visual symbol returns nil in headless mode")
   assertEq(presCtx.env.RealGameplayFn, g.RealGameplayFn, "real gameplay function returned verbatim")
 
-  -- Re-enabling presentation restores original globals idempotently
+  -- Astra R8 Major #5: External replacement of a global while headless MUST update saved original
+  -- so re-enabling presentation restores the latest replacement, NOT the stale first original!
+  local reloadedHeracles = function() return "reloaded_heracles" end
+  g.HeraclesExit = reloadedHeracles
+  game:InstallPresentationHooks()
+  assertTrue(g.HeraclesExit ~= reloadedHeracles, "re-wrapped externally replaced HeraclesExit while headless")
+
+  -- Re-enabling presentation restores latest originals idempotently
   modEnv.config.authorityPresentation = true
   game:InstallPresentationHooks()
   assertEq(g.UpdatedBossHealthBarRecord, origUpdated, "UpdatedBossHealthBarRecord restored to original")
-  assertEq(g.HeraclesExit, origHeracles, "HeraclesExit restored to original")
+  assertEq(g.HeraclesExit, reloadedHeracles, "HeraclesExit restored to latest external replacement, not stale first original")
+  assertTrue(g.HeraclesExit ~= origHeracles, "stale first HeraclesExit NOT resurrected")
 
   -- Re-toggling back to headless and then back to presented works cleanly again
   modEnv.config.authorityPresentation = false
