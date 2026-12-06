@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -191,6 +192,8 @@ struct ConnectionInfo {
     std::int32_t end_reason = 0;
     std::string end_debug;
     std::string description;
+    bool lanes_configured = false;
+    std::int32_t lanes_error = 0;
 };
 
 struct ReceivedMessage {
@@ -252,6 +255,7 @@ public:
             events_.clear();
             conn_events_.clear();
             pending_calls_.clear();
+            lane_states_.clear();
         }
         current_lobby_id_ = 0;
         live_bound_ = false;
@@ -476,8 +480,11 @@ public:
             id.m_steamID64 = host_steam_id64;
         }
         const auto conn = api_.net_connect_p2p(sockets, &id, virtual_port, 0, nullptr);
-        if (conn != abi::k_HSteamNetConnection_Invalid && api_.net_configure_connection_lanes) {
-            (void)configure_default_lanes(conn);
+        if (conn != abi::k_HSteamNetConnection_Invalid) {
+            const std::int32_t lane_res = configure_default_lanes(conn);
+            if (lane_res != abi::k_EResultOK) {
+                record_lane_state(conn, false, lane_res, 0);
+            }
         }
         return conn;
     }
@@ -487,26 +494,46 @@ public:
         void* sockets = api_.sockets_iface();
         if (!sockets || !api_.net_accept_connection) return abi::k_EResultFail;
         const auto res = api_.net_accept_connection(sockets, conn);
-        if (res == abi::k_EResultOK && api_.net_configure_connection_lanes) {
-            (void)configure_default_lanes(conn);
+        if (res == abi::k_EResultOK) {
+            const std::int32_t lane_res = configure_default_lanes(conn);
+            if (lane_res != abi::k_EResultOK) {
+                record_lane_state(conn, false, lane_res, 0);
+            }
         }
         return res;
     }
 
-    // Configures explicit SteamNetworkingSockets lanes on `conn`.
+    // Configures explicit SteamNetworkingSockets lanes on `conn` and records
+    // the exact outcome in per-connection lane state (lanes_configured + lanes_error).
     std::int32_t configure_connection_lanes(abi::HSteamNetConnection conn, int num_lanes,
                                             const int* priorities, const std::uint16_t* weights) {
         if (conn == abi::k_HSteamNetConnection_Invalid || num_lanes <= 0 || !priorities || !weights || !available()) {
+            if (conn != abi::k_HSteamNetConnection_Invalid) {
+                record_lane_state(conn, false, abi::k_EResultInvalidParam, 0);
+            }
             return abi::k_EResultInvalidParam;
         }
         void* sockets = api_.sockets_iface();
-        if (!sockets || !api_.net_configure_connection_lanes) return abi::k_EResultFail;
-        return api_.net_configure_connection_lanes(sockets, conn, num_lanes, priorities, weights);
+        if (!sockets || !api_.net_configure_connection_lanes) {
+            record_lane_state(conn, false, abi::k_EResultFail, 0);
+            return abi::k_EResultFail;
+        }
+        const std::int32_t res = api_.net_configure_connection_lanes(sockets, conn, num_lanes, priorities, weights);
+        record_lane_state(conn, res == abi::k_EResultOK, res, res == abi::k_EResultOK ? num_lanes : 0);
+        return res;
     }
 
     // D137 §3.4 canonical 3-Lane schedule: prio = {0, 1, 1}, weight = {1, 4, 1}.
     std::int32_t configure_default_lanes(abi::HSteamNetConnection conn) {
         return configure_connection_lanes(conn, abi::kD137LaneCount, abi::kD137LanePriorities, abi::kD137LaneWeights);
+    }
+
+    bool lanes_configured(abi::HSteamNetConnection conn) {
+        return get_lane_state(conn).lanes_configured;
+    }
+
+    std::int32_t lanes_error(abi::HSteamNetConnection conn) {
+        return get_lane_state(conn).lanes_error;
     }
 
     std::vector<ConnectionEvent> poll_connections() {
@@ -538,10 +565,23 @@ public:
     //   - lane_idx in {0, 1, 2}
     //   - unreliable == true  -> k_nSteamNetworkingSend_UnreliableNoDelay (Lane 1)
     //   - unreliable == false -> k_nSteamNetworkingSend_ReliableNoNagle   (Lane 0 / Lane 2)
+    // Never silently degrades to single-lane `net_send_message`: if 3-Lane
+    // configuration failed (or multi-lane SendMessages API is unavailable),
+    // explicitly returns `k_EResultInvalidState` while preserving `lanes_error`.
     std::int32_t send_lane(abi::HSteamNetConnection conn, const void* data, std::uint32_t size,
                            std::uint16_t lane_idx, bool unreliable) {
         if (conn == abi::k_HSteamNetConnection_Invalid || (!data && size > 0) ||
             lane_idx >= static_cast<std::uint16_t>(abi::kD137LaneCount) || !available()) {
+            return abi::k_EResultInvalidParam;
+        }
+        const LaneState ls = get_lane_state(conn);
+        if (!ls.lanes_configured) {
+            if (!ls.attempted) {
+                record_lane_state(conn, false, abi::k_EResultInvalidState, 0);
+            }
+            return abi::k_EResultInvalidState;
+        }
+        if (ls.num_lanes > 0 && static_cast<int>(lane_idx) >= ls.num_lanes) {
             return abi::k_EResultInvalidParam;
         }
         void* sockets = api_.sockets_iface();
@@ -551,29 +591,30 @@ public:
             ? abi::k_nSteamNetworkingSend_UnreliableNoDelay
             : abi::k_nSteamNetworkingSend_ReliableNoNagle;
 
-        if (api_.net_send_messages && api_.net_utils_allocate_message) {
-            void* nu = api_.net_utils_iface();
-            if (nu) {
-                abi::SteamNetworkingMessage_t* msg = api_.net_utils_allocate_message(nu, static_cast<int>(size));
-                if (!msg) return abi::k_EResultFail;
-                if (size > 0 && msg->m_pData) {
-                    std::memcpy(msg->m_pData, data, size);
-                }
-                msg->m_conn = conn;
-                msg->m_cbSize = static_cast<std::int32_t>(size);
-                msg->m_nFlags = send_flags;
-                msg->m_idxLane = lane_idx;
-                std::int64_t out_res = 0;
-                api_.net_send_messages(sockets, 1, &msg, &out_res);
-                if (out_res < 0) {
-                    return static_cast<std::int32_t>(-out_res);
-                }
-                return abi::k_EResultOK;
-            }
+        if (!api_.net_send_messages || !api_.net_utils_allocate_message) {
+            record_lane_state(conn, false, abi::k_EResultInvalidState, 0);
+            return abi::k_EResultInvalidState;
         }
-
-        if (!api_.net_send_message) return abi::k_EResultFail;
-        return api_.net_send_message(sockets, conn, data, size, send_flags, nullptr);
+        void* nu = api_.net_utils_iface();
+        if (!nu) {
+            record_lane_state(conn, false, abi::k_EResultInvalidState, 0);
+            return abi::k_EResultInvalidState;
+        }
+        abi::SteamNetworkingMessage_t* msg = api_.net_utils_allocate_message(nu, static_cast<int>(size));
+        if (!msg) return abi::k_EResultFail;
+        if (size > 0 && msg->m_pData) {
+            std::memcpy(msg->m_pData, data, size);
+        }
+        msg->m_conn = conn;
+        msg->m_cbSize = static_cast<std::int32_t>(size);
+        msg->m_nFlags = send_flags;
+        msg->m_idxLane = lane_idx;
+        std::int64_t out_res = 0;
+        api_.net_send_messages(sockets, 1, &msg, &out_res);
+        if (out_res < 0) {
+            return static_cast<std::int32_t>(-out_res);
+        }
+        return abi::k_EResultOK;
     }
 
     // Fast O(1) query of ISteamNetworkingSockets cbPendingReliable for Lane 2 bulk backpressure.
@@ -636,6 +677,10 @@ public:
 
     bool close_connection(abi::HSteamNetConnection conn, int reason = 0, const char* debug = nullptr, bool linger = false) {
         if (conn == abi::k_HSteamNetConnection_Invalid || !available()) return false;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            lane_states_.erase(conn);
+        }
         void* sockets = api_.sockets_iface();
         if (!sockets || !api_.net_close_connection) return false;
         return api_.net_close_connection(sockets, conn, reason, debug, linger);
@@ -644,6 +689,9 @@ public:
     ConnectionInfo connection_info(abi::HSteamNetConnection conn) {
         ConnectionInfo out{};
         out.conn = conn;
+        const LaneState ls = get_lane_state(conn);
+        out.lanes_configured = ls.lanes_configured;
+        out.lanes_error = ls.lanes_error;
         if (conn == abi::k_HSteamNetConnection_Invalid || !available()) return out;
         void* sockets = api_.sockets_iface();
         if (!sockets || !api_.net_get_connection_info) return out;
@@ -675,6 +723,30 @@ public:
     }
 
 private:
+    struct LaneState {
+        bool attempted = false;
+        bool lanes_configured = false;
+        std::int32_t lanes_error = 0;
+        int num_lanes = 0;
+    };
+
+    void record_lane_state(abi::HSteamNetConnection conn, bool configured, std::int32_t err, int num_lanes) {
+        std::lock_guard<std::mutex> lock(mu_);
+        LaneState st{};
+        st.attempted = true;
+        st.lanes_configured = configured;
+        st.lanes_error = configured ? abi::k_EResultOK : err;
+        st.num_lanes = configured ? num_lanes : 0;
+        lane_states_[conn] = st;
+    }
+
+    LaneState get_lane_state(abi::HSteamNetConnection conn) {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto it = lane_states_.find(conn);
+        if (it == lane_states_.end()) return {};
+        return it->second;
+    }
+
     enum class PendingKind { CreateLobby, JoinLobby };
     struct PendingCall {
         abi::SteamAPICall_t handle;
@@ -890,6 +962,7 @@ private:
     std::deque<SteamEvent> events_;
     std::deque<ConnectionEvent> conn_events_;
     std::vector<PendingCall> pending_calls_;
+    std::unordered_map<abi::HSteamNetConnection, LaneState> lane_states_;
 
     MemberCallback<abi::GameLobbyJoinRequested_t, abi::k_iCallback_GameLobbyJoinRequested, &Bridge::on_join_requested>
         cb_join_requested_{this};

@@ -37,6 +37,9 @@ local BinWire = env.import("protocol/bin_wire.lua")
 local Tcp = env.import("net/tcp.lua")
 local SteamTransport = env.import("net/steam_transport.lua")
 local HubStream = env.import("authority/hub_stream.lua")
+local Client = env.import("client/connection.lua")
+local View = env.import("client/view.lua")
+local Predictor = env.import("client/predictor.lua")
 
 local passed, failed = 0, 0
 local function test(name, fn)
@@ -319,10 +322,13 @@ test("5. 3-Lane priority scheduling on Tcp & SteamTransport + HubStream <= 2KiB 
   assert(tx:send(Messages.ePose(env2, { x = 30, y = 40, ackSnapTick = 6 }), { lane = NetBudget.LANE_SNAPSHOT }))
   assert(tx:send(Messages.eHold(env2, { holdSeq = 1, channel = "sprint", pressed = true }), { lane = NetBudget.LANE_EVENT }))
 
-  -- Oversized Lane 1 packet rejected (> 1150 B)
-  local okBig, errBig = tx:sendEncoded("E_POSE", string.rep("Z", NetBudget.LANE1_MAX_PACKET_BYTES + 1), 12, { lane = NetBudget.LANE_SNAPSHOT })
-  eq(okBig, nil, "oversized lane 1 packet rejected")
+  -- Oversized Lane 1 packet rejected (> 1150 B framed, i.e. payload > 1146 B, even with allowOversize = true)
+  local okBig, errBig = tx:sendEncoded("E_POSE", string.rep("Z", NetBudget.LANE1_MAX_PACKET_BYTES - 3), 12, { lane = NetBudget.LANE_SNAPSHOT })
+  eq(okBig, nil, "1147 B payload (1151 B framed) on Lane 1 rejected")
   assertTrue(type(errBig) == "string", "oversized error returned")
+  local okBypass, errBypass = tx:sendEncoded("E_POSE", string.rep("Z", NetBudget.LANE1_MAX_PACKET_BYTES - 3), 13, { lane = NetBudget.LANE_SNAPSHOT, allowOversize = true })
+  eq(okBypass, nil, "allowOversize escape hatch removed on Lane 1")
+  assertTrue(type(errBypass) == "string", "allowOversize error returned")
 
   tx:flush()
   rxSock.incoming = txSock.sent
@@ -708,6 +714,422 @@ test("9. D137 unified boundary schema (Env + all 16+ primitives + M-02/M-03 + ma
   eq(Messages.validateD137(Messages.eHubClaim(envA, { opToken = 1, payload = { kind = "market_trade", mode = "sell_half", itemKey = "Fish" } })), false, "invalid market_trade mode rejected")
   eq(Messages.validateD137(Messages.eHurt(envA, { hurtId = 1, sourceKey = 1, sourceActionSeq = -1, subHitIdx = 0, weaponName = "W", heroPos = { x = 0, y = 0 } })), false, "negative sourceActionSeq rejected")
   eq(Messages.validateD137(Messages.eHit(envA, { attackId = 1, hitSeq = 1, targetKey = 1, targetPos = { x = 0, y = 0 }, weaponName = "W", chargeMul = 0 })), false, "zero chargeMul rejected")
+end)
+
+-- ============================================================================
+-- 7. W4-A Production Hardening Regressions (Astra #1/#3/#4/#6/#7/#11, Opus F-1/F-7)
+-- ============================================================================
+test("10. W4-A Opus lane1_loss repro: drop tick 101 & late Lane 0 kf reorder keep SteamTransport alive, emit snap_resync_req & recover", function()
+  local dt = NetBudget.SNAP_DT
+  local function snapStateAt(tick)
+    return {
+      time = tick * dt,
+      roomInst = 5,
+      focusX = 100 + (tick - 100) * 10,
+      focusY = 200,
+      entities = {
+        { k = "5:1", c = "hero", x = 100 + (tick - 100) * 10, y = 200, vx = 300, vy = 0, a = 0, hp = 90, mhp = 100, al = true },
+      },
+    }
+  end
+
+  local wire = {}
+  local srvApi = {
+    available = function() return true end,
+    configure_lanes = function() return SteamTransport.EResultOK end,
+    send_lane = function(_, bytes, lane, unreliable)
+      wire[#wire + 1] = { bytes = bytes, lane = lane, unreliable = unreliable }
+      return SteamTransport.EResultOK
+    end,
+    recv_messages = function() return {} end,
+    close_connection = function() return true end,
+  }
+
+  local srv = assert(SteamTransport.attach(srvApi, 7, os.clock))
+  local enc = BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K)
+
+  -- Frame 1: Lane 0 keyframe @100 (TAG_LANE1 independent keyframe)
+  local kf100, m100 = BinWire.encodeDelta(enc, 100, snapStateAt(100), 0)
+  eq(m100.isKeyframe, true, "tick 100 is keyframe")
+  assert(srv:sendEncoded("lane1_kf", kf100, 100, { lane = NetBudget.LANE_EVENT }))
+  srv:flush()
+
+  -- Frame 2: Lane 1 delta @101 (baseline=100)
+  local d101, m101 = BinWire.encodeDelta(enc, 101, snapStateAt(101), 100)
+  eq(m101.isKeyframe, false)
+  assert(srv:sendEncoded("lane1_snap", d101, 101, { lane = NetBudget.LANE_SNAPSHOT }))
+  srv:flush()
+
+  -- Frame 3: Lane 1 delta @102 (baseline=101, will miss baseline if 101 dropped!)
+  local d102_from101 = BinWire.encodeDelta(enc, 102, snapStateAt(102), 101)
+  assert(srv:sendEncoded("lane1_snap", d102_from101, 102, { lane = NetBudget.LANE_SNAPSHOT }))
+  srv:flush()
+
+  -- Frame 4: Recovery keyframe @103 on Lane 0 + subsequent delta @104 (baseline=103) on Lane 1
+  local kf103 = BinWire.encodeDelta(enc, 103, snapStateAt(103), 0)
+  assert(srv:sendEncoded("lane1_kf", kf103, 103, { lane = NetBudget.LANE_EVENT }))
+  srv:flush()
+  local d104 = BinWire.encodeDelta(enc, 104, snapStateAt(104), 103)
+  assert(srv:sendEncoded("lane1_snap", d104, 104, { lane = NetBudget.LANE_SNAPSHOT }))
+  srv:flush()
+
+  eq(#wire, 5, "5 wire frames generated")
+  eq(wire[1].lane, NetBudget.LANE_EVENT)
+  eq(wire[2].lane, NetBudget.LANE_SNAPSHOT)
+  eq(wire[2].unreliable, true)
+  assertTrue(#wire[2].bytes <= NetBudget.LANE1_MAX_PACKET_BYTES, "wire[2] <= 1150 B")
+  assertTrue(#wire[3].bytes <= NetBudget.LANE1_MAX_PACKET_BYTES, "wire[3] <= 1150 B")
+
+  local function runDelivery(order, label)
+    local inbox = {}
+    for _, idx in ipairs(order) do
+      inbox[#inbox + 1] = { payload = wire[idx].bytes, lane = wire[idx].lane }
+    end
+    local uplink = {}
+    local cliApi = {
+      available = function() return true end,
+      configure_lanes = function() return SteamTransport.EResultOK end,
+      recv_messages = function()
+        local out = inbox
+        inbox = {}
+        return out
+      end,
+      send_lane = function(_, bytes, lane, unreliable)
+        uplink[#uplink + 1] = { bytes = bytes, lane = lane, unreliable = unreliable }
+        return SteamTransport.EResultOK
+      end,
+      close_connection = function() return true end,
+    }
+    local cli = assert(SteamTransport.attach(cliApi, 9, os.clock))
+    local items = cli:drain()
+    cli:flush()
+    eq(cli.closed, nil, label .. ": connection MUST stay alive (closed == nil)")
+    return cli, items, uplink
+  end
+
+  -- Case A: Drop tick 101 ({1, 3}), then recover with {4, 5}
+  local cliA, itemsA, upA = runDelivery({ 1, 3, 4, 5 }, "drop_tick_101")
+  eq(cliA.droppedStaleSnaps, 1, "drop_tick_101: 1 stale delta dropped")
+  eq(#itemsA, 3, "drop_tick_101: kf@100 + recovery kf@103 + delta@104 decoded")
+  eq(itemsA[1].kind, "snap2")
+  eq(itemsA[1].msg._lane1, true, "TAG_LANE1 decoded as snap2 with _lane1=true")
+  eq(itemsA[1].msg.tick, 100)
+  eq(itemsA[2].msg.tick, 103)
+  eq(itemsA[3].msg.tick, 104)
+  eq(itemsA[3].msg.ents[1].x, 140, "drop_tick_101: recovered entity pose exact")
+  assertTrue(#upA >= 1, "drop_tick_101: auto-sent snap_resync_req")
+  eq(upA[1].lane, NetBudget.LANE_EVENT, "snap_resync_req sent on Lane 0")
+  eq(upA[1].unreliable, false, "snap_resync_req sent reliably")
+  local reqA = assert(Codec.decode(upA[1].bytes:sub(5)))
+  eq(reqA.t, "snap_resync_req")
+  eq(reqA.reason, "unknown_baseline")
+
+  -- Case B: Lane 0 keyframe @100 arrives LATE after Lane 1 delta @101 ({2, 1, 4, 5})
+  local cliB, itemsB, upB = runDelivery({ 2, 1, 4, 5 }, "lane0_kf_late")
+  eq(cliB.droppedStaleSnaps, 1, "lane0_kf_late: early delta@101 dropped safely")
+  eq(#itemsB, 3, "lane0_kf_late: kf@100 + kf@103 + delta@104 decoded cleanly")
+  eq(itemsB[1].msg.tick, 100)
+  eq(itemsB[2].msg.tick, 103)
+  eq(itemsB[3].msg.tick, 104)
+  assertTrue(#upB >= 1, "lane0_kf_late: auto-sent snap_resync_req")
+  local reqB = assert(Codec.decode(upB[1].bytes:sub(5)))
+  eq(reqB.t, "snap_resync_req")
+  eq(reqB.reason, "unknown_baseline")
+
+  -- Case C: Legacy TAG_SNAP delta mismatch (exact Opus reproducer sequence) also never closes!
+  local legacyEnc = BinWire.newEncoder()
+  local function snapMsgAt(step)
+    return Messages.snap2(100 + step, 10 + step * dt,
+      { name = "F_Combat10", inst = 5, exits = false, combat = true },
+      { 10 + step, 0 },
+      { { k = "5:1", id = 40001, c = "hero", n = "HeroUnit", s = 1, x = 100 + step * 10, y = 200, a = 0, hp = 90, mhp = 100, al = true } },
+      { { hp = 90, mhp = 100, mp = 50, mmp = 100 }, false },
+      { "P1", false })
+  end
+  local s0 = BinWire.encodeSnap(legacyEnc, snapMsgAt(0))
+  local s1 = BinWire.encodeSnap(legacyEnc, snapMsgAt(1))
+  local s2 = BinWire.encodeSnap(legacyEnc, snapMsgAt(2))
+  local s3kf = BinWire.encodeSnap(legacyEnc, snapMsgAt(3), true)
+  local function frame4(b)
+    local n = #b
+    return string.char(math.floor(n / 16777216), math.floor(n / 65536) % 256, math.floor(n / 256) % 256, n % 256) .. b
+  end
+  local legInbox = {
+    { payload = frame4(s1), lane = NetBudget.LANE_SNAPSHOT }, -- delta arrives before kf
+    { payload = frame4(s0), lane = NetBudget.LANE_EVENT },    -- kf arrives late
+    { payload = frame4(s2), lane = NetBudget.LANE_SNAPSHOT }, -- delta 102 expects 101
+    { payload = frame4(s3kf), lane = NetBudget.LANE_EVENT },  -- resync kf 103
+  }
+  local legUp = {}
+  local legCli = assert(SteamTransport.attach({
+    available = function() return true end,
+    configure_lanes = function() return SteamTransport.EResultOK end,
+    recv_messages = function() local o = legInbox; legInbox = {}; return o end,
+    send_lane = function(_, bytes, lane, unrl) legUp[#legUp + 1] = { bytes = bytes, lane = lane, unrl = unrl }; return 1 end,
+    close_connection = function() return true end,
+  }, 11, os.clock))
+  local legItems = legCli:drain()
+  legCli:flush()
+  eq(legCli.closed, nil, "TAG_SNAP delta loss/reorder MUST NOT close connection")
+  eq(legCli.droppedStaleSnaps, 2, "both stale TAG_SNAP deltas dropped cleanly")
+  eq(#legItems, 2, "kf@100 and resync kf@103 decoded cleanly")
+  eq(legItems[1].msg.tick, 100)
+  eq(legItems[2].msg.tick, 103)
+  assertTrue(#legUp >= 1, "TAG_SNAP mismatch emitted snap_resync_req")
+end)
+
+test("11. W4-A Lane 1 1150 B framed MTU hard check (1147 B payload rejected, Halo-truncated send_lane <= 1150 B)", function()
+  local sentSizes = {}
+  local api = {
+    available = function() return true end,
+    configure_lanes = function() return SteamTransport.EResultOK end,
+    send_lane = function(_, bytes, lane, unreliable)
+      sentSizes[#sentSizes + 1] = { len = #bytes, lane = lane, unreliable = unreliable }
+      return SteamTransport.EResultOK
+    end,
+    close_connection = function() return true end,
+  }
+  local st = assert(SteamTransport.attach(api, 21, os.clock))
+
+  -- 1147 B payload + 4 B header = 1151 B -> MUST be hard-rejected (even with allowOversize = true)
+  local ok1147, err1147 = st:sendEncoded("lane1_snap", string.rep("A", 1147), 1, { lane = NetBudget.LANE_SNAPSHOT })
+  eq(ok1147, nil, "SteamTransport Lane 1 rejects 1147 B payload (1151 B framed)")
+  eq(err1147, "lane1 packet exceeds mtu")
+  local okBypass, errBypass = st:sendEncoded("lane1_snap", string.rep("A", 1147), 2, { lane = NetBudget.LANE_SNAPSHOT, allowOversize = true })
+  eq(okBypass, nil, "SteamTransport Lane 1 rejects allowOversize bypass")
+  eq(errBypass, "lane1 packet exceeds mtu")
+
+  -- 1146 B payload + 4 B header = 1150 B -> exact ceiling accepted
+  local ok1146, framed1146 = st:sendEncoded("lane1_snap", string.rep("B", 1146), 3, { lane = NetBudget.LANE_SNAPSHOT })
+  eq(ok1146, true, "1146 B payload (1150 B framed) accepted")
+  eq(framed1146, 1150)
+  st:flush()
+  eq(sentSizes[#sentSizes].len, 1150, "exact 1150 B wire frame sent")
+
+  -- Halo-truncated BinWire.encodeDelta with 150 entities -> framed wire size strictly <= 1150 B
+  local enc = BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K)
+  local ents = {
+    { k = "9:1", c = "hero", x = 0, y = 0, vx = 200, vy = 0, a = 0, hp = 100, mhp = 100, al = true },
+  }
+  for i = 2, 150 do
+    ents[i] = { k = "9:" .. i, c = "unit", x = 100 + i * 20, y = 50 + i * 10, hp = 50, mhp = 50, al = true }
+  end
+  local pkt, meta = BinWire.encodeDelta(enc, 10, { time = 1.0, roomInst = 9, focusX = 0, focusY = 0, entities = ents }, 0)
+  assertTrue(#pkt <= NetBudget.LANE1_MAX_PACKET_BYTES - 4, "encodeDelta payload <= 1146 B, got " .. #pkt)
+  eq(meta.truncated, true, "Halo truncation engaged")
+  local okHalo, framedHalo = st:sendEncoded("lane1_snap", pkt, 10, { lane = NetBudget.LANE_SNAPSHOT })
+  eq(okHalo, true, "Halo-truncated packet accepted on Lane 1")
+  assertTrue(framedHalo <= NetBudget.LANE1_MAX_PACKET_BYTES, "framed size <= 1150 B")
+  st:flush()
+  assertTrue(sentSizes[#sentSizes].len <= NetBudget.LANE1_MAX_PACKET_BYTES, "actual send_lane bytes <= 1150 B: " .. sentSizes[#sentSizes].len)
+end)
+
+test("12. W4-A Steam UnreliableNoDelay k_EResultIgnored consumes stale Lane 1 frame and keeps connection alive", function()
+  local returnVal = SteamTransport.EResultIgnored
+  local calls = 0
+  local api = {
+    available = function() return true end,
+    configure_lanes = function() return SteamTransport.EResultOK end,
+    send_lane = function(_, _, lane, unreliable)
+      calls = calls + 1
+      if lane == NetBudget.LANE_SNAPSHOT and unreliable then
+        return returnVal
+      end
+      return SteamTransport.EResultOK
+    end,
+    close_connection = function() return true end,
+  }
+  local st = assert(SteamTransport.attach(api, 31, os.clock))
+  eq(SteamTransport.EResultIgnored, 29, "EResultIgnored matches Steamworks k_EResultIgnored = 29")
+
+  -- Positive 29, negative -29, and string "ignored" all consume stale frame without closing
+  for idx, rv in ipairs({ SteamTransport.EResultIgnored, -SteamTransport.EResultIgnored, "ignored" }) do
+    returnVal = rv
+    assert(st:sendEncoded("lane1_snap", string.rep("S", 32), idx, { lane = NetBudget.LANE_SNAPSHOT }))
+    st:flush()
+    eq(st.closed, nil, "k_EResultIgnored variant " .. tostring(rv) .. " MUST NOT close stream")
+    eq(st:lanePending(NetBudget.LANE_SNAPSHOT), 0, "stale Lane 1 frame consumed")
+    eq(st.lane1IgnoredCount, idx, "lane1IgnoredCount telemetry incremented")
+  end
+
+  -- Subsequent OK send still works normally on the same alive connection
+  returnVal = SteamTransport.EResultOK
+  assert(st:sendEncoded("lane1_snap", string.rep("K", 32), 4, { lane = NetBudget.LANE_SNAPSHOT }))
+  st:flush()
+  eq(st.closed, nil)
+  eq(calls, 4)
+end)
+
+test("13. W4-A BinWire.encodeEv2Safe is 100% atomic across multi-chunk batches on failure (0 strList pollution)", function()
+  local enc = BinWire.newEncoder()
+  local dec = BinWire.newDecoder()
+  local snap0 = Messages.snap2(1, 0.033, { name = "F_Combat01", inst = 3, exits = false, combat = true },
+    { 0 }, {}, { false })
+  assert(BinWire.decodeSnap(dec, BinWire.encodeSnap(enc, snap0)))
+  local strCountBefore = #enc.strList
+
+  -- Astra #11 / Opus F-7 exact repro: 32 B limit, short clip (fits in chunk 1) followed by
+  -- oversized clip (exceeds 32 B in chunk 2) -> MUST fail with ZERO strings committed!
+  local badChunks, badErr = BinWire.encodeEv2Safe(enc, Messages.ev2(2, {
+    { k = "anim", e = "3:1", clip = "ShortClipA" },
+    { k = "anim", e = "3:1", clip = "TooLongSingleEventClip_" .. string.rep("Q", 40) },
+  }), 32)
+  eq(badChunks, nil, "oversized second event fails batch")
+  eq(badErr, "single event exceeds maxBytes")
+  eq(#enc.strList, strCountBefore, "ZERO strList pollution after multi-chunk failure")
+  eq(enc.strToId["ShortClipA"], nil, "ShortClipA NOT committed to enc.strToId")
+
+  -- Follow-up valid multi-chunk batch reusing a string across chunks decodes bit-exact!
+  local goodChunks, goodErr = BinWire.encodeEv2Safe(enc, Messages.ev2(3, {
+    { k = "anim", e = "3:1", clip = "ShortClipA" },
+    { k = "anim", e = "3:1", clip = "ShortClipA" },
+    { k = "anim", e = "3:1", clip = "ShortClipB" },
+  }), 28)
+  eq(goodErr, nil, "valid multi-chunk batch succeeded: " .. tostring(goodErr))
+  assertTrue(#goodChunks >= 2, "split into >= 2 chunks")
+  local got = {}
+  for _, c in ipairs(goodChunks) do
+    local d, derr = BinWire.decodeEv2(dec, c)
+    eq(derr, nil, "chunk decoded cleanly: " .. tostring(derr))
+    for _, ev in ipairs(d.list) do got[#got + 1] = ev.clip end
+  end
+  eq(#got, 3)
+  eq(got[1], "ShortClipA")
+  eq(got[2], "ShortClipA")
+  eq(got[3], "ShortClipB")
+  eq(#enc.strList, #dec.strList, "encoder & decoder strList match bit-for-bit")
+end)
+
+test("14. W4-A welcome.generation, room.challengeEncounterName, Client Lane 1 ackSnapTick & resync integration", function()
+  -- 14a. Messages.welcome(generation) & Messages.validWelcome round-trip
+  local wDefault = Messages.welcome(1, 4, BinWire.VERSION)
+  eq(wDefault.generation, 1, "welcome defaults generation to 1")
+  eq(Messages.validWelcome(wDefault), true)
+  local wGen3 = Messages.welcome(2, 4, BinWire.VERSION, 3)
+  eq(wGen3.generation, 3)
+  eq(Messages.validWelcome(wGen3), true)
+  local wDec = assert(Codec.decode(Codec.encode(wGen3)))
+  eq(wDec.generation, 3, "welcome.generation Codec round-trip exact")
+  eq(Messages.validWelcome(wDec), true)
+  eq(Messages.validWelcome(Messages.welcome(2, 4, BinWire.VERSION, 0)), false, "generation=0 rejected")
+
+  -- 14b. Messages.room & snap2.room challengeEncounterName round-trip
+  local roomMsg = Messages.room("F_Combat12", 8, true, "GeneratedF", { "Screamer" }, {
+    exits = false, combat = true, challengeEncounterName = "TimeChallengeF",
+  })
+  eq(roomMsg.challengeEncounterName, "TimeChallengeF")
+  eq(Messages.validRoom(roomMsg), true, "Messages.validRoom accepts challengeEncounterName")
+  local rCodec = assert(Codec.decode(Codec.encode(roomMsg)))
+  eq(rCodec.challengeEncounterName, "TimeChallengeF")
+  local rBin = assert(BinWire.decodeLane0Event(assert(BinWire.encodeLane0Event(roomMsg))))
+  eq(rBin.challengeEncounterName, "TimeChallengeF")
+  local snapWithChal = Messages.snap2(10, 0.33, {
+    name = "F_Combat12", inst = 8, exits = false, combat = true,
+    flipped = true, encounterName = "GeneratedF", challengeEncounterName = "TimeChallengeF",
+    encounterSpawns = { "Screamer" },
+  }, { 0, 0 }, {}, { false, false })
+  eq(Messages.validSnap2(snapWithChal), true, "snap2.room accepts challengeEncounterName")
+
+  -- 14c. Messages.snapResyncReq round-trip & Lane 0 routing
+  local rreq = Messages.snapResyncReq("unknown_baseline")
+  eq(rreq.t, "snap_resync_req")
+  eq(rreq.reason, "unknown_baseline")
+  eq(Messages.D137_LANE["snap_resync_req"], NetBudget.LANE_EVENT, "snap_resync_req routes to Lane 0")
+  eq(Messages.validateD137(rreq), true)
+  local rreqBin = assert(BinWire.decodeLane0Event(assert(BinWire.encodeLane0Event(rreq))))
+  eq(rreqBin.t, "snap_resync_req")
+  eq(rreqBin.reason, "unknown_baseline")
+
+  -- 14d. Client end-to-end: welcome.generation -> Predictor, room.challengeEncounterName -> view.roomMeta,
+  --      TAG_LANE1 -> View.snapshot + ackSnapTick stamped on E_POSE, unknown_baseline -> Lane 0 snap_resync_req
+  local inbox = {}
+  local sentLog = {}
+  local now = 10.0
+  local steamApi = {
+    available = function() return true end,
+    connect_p2p = function() return 555 end,
+    configure_lanes = function() return SteamTransport.EResultOK end,
+    poll_connections = function()
+      return { { conn = 555, state = SteamTransport.STATE_CONNECTED } }
+    end,
+    recv_messages = function()
+      local out = inbox
+      inbox = {}
+      return out
+    end,
+    send_lane = function(_, bytes, lane, unreliable)
+      sentLog[#sentLog + 1] = { bytes = bytes, lane = lane, unreliable = unreliable }
+      return SteamTransport.EResultOK
+    end,
+    close_connection = function() return true end,
+  }
+  local view = View.new()
+  local cli = assert(Client.connectSteam(steamApi, "76561198012345678", 0, "Guest2", view, 5, function() return now end))
+  local pred = Predictor.new({ seat = 2, seatGen = 1, roomInst = 1 })
+  cli.predictor = pred
+
+  local function frameBytes(raw)
+    local n = #raw
+    return string.char(math.floor(n / 16777216), math.floor(n / 65536) % 256, math.floor(n / 256) % 256, n % 256) .. raw
+  end
+
+  -- Connect & receive welcome(seat=2, maxPlayers=2, bin=1, generation=3) + room(challengeEncounterName)
+  inbox[#inbox + 1] = { payload = frameBytes(Codec.encode(Messages.welcome(2, 2, BinWire.VERSION, 3))), lane = 0 }
+  inbox[#inbox + 1] = { payload = frameBytes(Codec.encode(roomMsg)), lane = 0 }
+  local accepted, err = cli:poll()
+  eq(err, nil)
+  assertTrue(#accepted == 2)
+  eq(cli.seatGeneration, 3, "Client saved welcome.generation=3")
+  eq(view.seatGeneration, 3, "view received seatGeneration=3")
+  eq(pred.seatGen, 3, "predictor synced seatGen=3 on welcome")
+  eq(pred.roomInst, 8, "predictor synced roomInst=8 on room")
+  eq(view.roomMeta.challengeEncounterName, "TimeChallengeF", "view.roomMeta carries challengeEncounterName")
+
+  -- Deliver TAG_LANE1 keyframe @200 + delta with unknown_baseline @202 -> Client stays alive,
+  -- updates ackedSnapTick=200, emits snap_resync_req on Lane 0, and stamps ackSnapTick=200 on E_POSE!
+  local enc = BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K)
+  local st200 = {
+    time = 20.0, roomInst = 8, focusX = 120, focusY = 240,
+    entities = { { k = "8:1", c = "hero", x = 120, y = 240, vx = 0, vy = 0, a = 0, hp = 100, mhp = 100, al = true } },
+  }
+  local st201 = {
+    time = 20.033, roomInst = 8, focusX = 130, focusY = 240,
+    entities = { { k = "8:1", c = "hero", x = 130, y = 240, vx = 300, vy = 0, a = 0, hp = 100, mhp = 100, al = true } },
+  }
+  local st202 = {
+    time = 20.066, roomInst = 8, focusX = 140, focusY = 240,
+    entities = { { k = "8:1", c = "hero", x = 140, y = 240, vx = 300, vy = 0, a = 0, hp = 100, mhp = 100, al = true } },
+  }
+  local p200 = BinWire.encodeDelta(enc, 200, st200, 0)
+  local _ = BinWire.encodeDelta(enc, 201, st201, 200)
+  local p202 = BinWire.encodeDelta(enc, 202, st202, 201) -- references dropped 201!
+
+  inbox[#inbox + 1] = { payload = frameBytes(p200), lane = 0 }
+  inbox[#inbox + 1] = { payload = frameBytes(p202), lane = 1 }
+  local acc2, err2 = cli:poll()
+  eq(err2, nil, "Client stayed alive after unknown_baseline")
+  eq(cli.transport.closed, nil)
+  eq(#acc2, 1, "kf@200 applied into View")
+  eq(cli.ackedSnapTick, 200, "ackedSnapTick updated to 200")
+  eq(pred.ackSnapTick, 200, "predictor ackSnapTick synced to 200")
+  eq(cli.snapResyncSent, 1, "Client emitted 1 snap_resync_req on Lane 0")
+
+  -- Verify snap_resync_req went over Lane 0 reliably
+  local lastSent = sentLog[#sentLog]
+  eq(lastSent.lane, NetBudget.LANE_EVENT, "Client snap_resync_req on Lane 0")
+  eq(lastSent.unreliable, false)
+  local decodedResync = assert(Codec.decode(lastSent.bytes:sub(5)))
+  eq(decodedResync.t, "snap_resync_req")
+  eq(decodedResync.reason, "unknown_baseline")
+
+  -- Send E_POSE via sendBoundaries with ackSnapTick=0 -> Client stamps latest ackSnapTick=200!
+  local pose = Messages.ePose(Messages.env(2, 3, 8, 0, 200, now), { x = 120, y = 240, ackSnapTick = 0 })
+  assert(cli:sendBoundaries({ pose }))
+  local poseWire = sentLog[#sentLog]
+  eq(poseWire.lane, NetBudget.LANE_SNAPSHOT)
+  local decodedPose = assert(Codec.decode(poseWire.bytes:sub(5)))
+  eq(decodedPose.t, "E_POSE")
+  eq(decodedPose.ackSnapTick, 200, "Client:sendBoundaries stamped latest ackSnapTick=200")
 end)
 
 print(("d137_net_3lane: %d passed, %d failed"):format(passed, failed))

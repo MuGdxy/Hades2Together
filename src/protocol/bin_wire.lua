@@ -1106,17 +1106,51 @@ end
 
 -- Transactional helper for Bug 1B fix: interns strings into a staging overlay
 -- without mutating `enc.strList` / `enc.strToId` until `commitStagedStrings` runs.
+-- Supports both a real encoder and a Phase-1 trial overlay (`enc.baseStrToId ~= nil`)
+-- so multi-chunk `encodeEv2Safe` planning is 100% atomic across the entire batch.
 local function internStringStaged(enc, staged, str)
   if str == nil then return 0 end
-  local id = enc.strToId[str]
+  local id
+  if enc.baseStrToId then
+    id = enc.baseStrToId[str] or enc.overlayToId[str]
+  else
+    id = enc.strToId[str]
+  end
   if id then return id end
   id = staged.toId[str]
   if id then return id end
   local nextIdx = #staged.list + 1
-  id = #enc.strList + nextIdx
+  if enc.baseStrToId then
+    id = enc.baseCount + #enc.overlayList + nextIdx
+  else
+    id = #enc.strList + nextIdx
+  end
   staged.list[nextIdx] = str
   staged.toId[str] = id
   return id
+end
+
+local function makeTrialEncOverlay(enc)
+  return {
+    inst = enc.inst,
+    baseCount = #enc.strList,
+    baseStrToId = enc.strToId,
+    overlayList = {},
+    overlayToId = {},
+  }
+end
+
+local function stageOverlayStrings(trialEnc, staged)
+  local list = staged.list
+  local overlayList = trialEnc.overlayList
+  local overlayToId = trialEnc.overlayToId
+  local baseCount = trialEnc.baseCount
+  for i = 1, #list do
+    local s = list[i]
+    local idx = #overlayList + 1
+    overlayList[idx] = s
+    overlayToId[s] = baseCount + idx
+  end
 end
 
 local function commitStagedStrings(enc, staged)
@@ -1219,13 +1253,16 @@ function BinWire.encodeEv2Safe(enc, msg, maxBytes)
     return { fullBytes }
   end
 
-  -- Oversized batch: enc.strList is untouched; greedily find maximal valid chunks
-  -- via binary search and commit each chunk's string delta strictly in wire order.
+  -- Oversized batch: two-phase atomic trial encoding.
+  -- Phase 1 plans all chunks against a non-mutating trial overlay (`trialEnc`).
+  -- If ANY single event exceeds `limit`, returns `(nil, err)` with ZERO mutation
+  -- to `enc.strList` / `enc.strToId`.
+  -- Phase 2 atomically commits all staged strings only after every chunk succeeds.
+  local trialEnc = makeTrialEncOverlay(enc)
   local chunks = {}
   local startIdx = 1
   while startIdx <= total do
-    -- Verify single event fits before mutating anything.
-    local oneBytes, oneStaged = encodeEv2SliceTrial(enc, tick, list, startIdx, startIdx)
+    local oneBytes, oneStaged = encodeEv2SliceTrial(trialEnc, tick, list, startIdx, startIdx)
     if #oneBytes > limit then
       return nil, "single event exceeds maxBytes"
     end
@@ -1233,7 +1270,7 @@ function BinWire.encodeEv2Safe(enc, msg, maxBytes)
     local lo, hi = startIdx + 1, total
     while lo <= hi do
       local mid = floor((lo + hi) / 2)
-      local candBytes, candStaged = encodeEv2SliceTrial(enc, tick, list, startIdx, mid)
+      local candBytes, candStaged = encodeEv2SliceTrial(trialEnc, tick, list, startIdx, mid)
       if #candBytes <= limit then
         bestEnd, bestBytes, bestStaged = mid, candBytes, candStaged
         lo = mid + 1
@@ -1241,10 +1278,11 @@ function BinWire.encodeEv2Safe(enc, msg, maxBytes)
         hi = mid - 1
       end
     end
-    commitStagedStrings(enc, bestStaged)
+    stageOverlayStrings(trialEnc, bestStaged)
     chunks[#chunks + 1] = bestBytes
     startIdx = bestEnd + 1
   end
+  commitStagedStrings(enc, { list = trialEnc.overlayList })
   return chunks
 end
 
@@ -1363,6 +1401,7 @@ local LANE0_TYPE_LIST = {
   "room",
   "E_POSE",
   "E_AIM_TARGET",
+  "snap_resync_req",
 }
 local LANE0_TYPE_TO_ID, LANE0_ID_TO_TYPE = buildEnumBijection(LANE0_TYPE_LIST)
 
@@ -1802,10 +1841,18 @@ local function ringGet(codec, tick)
   return nil
 end
 
+local LANE1_FRAME_HEADER_BYTES = 4
+local LANE1_PAYLOAD_MTU = NetBudget.LANE1_MAX_PACKET_BYTES - LANE1_FRAME_HEADER_BYTES -- 1146 B payload (+ 4 B header == 1150 B)
+BinWire.LANE1_PAYLOAD_MTU = LANE1_PAYLOAD_MTU
+
 function BinWire.newPeerSnapCodec(K, opts)
   local ringK = (type(K) == "number" and K >= 1) and floor(K) or NetBudget.ACK_BASELINE_RING_K
-  local maxBytes = (type(opts) == "table" and type(opts.maxPacketBytes) == "number" and opts.maxPacketBytes > 32)
-    and floor(opts.maxPacketBytes) or NetBudget.LANE1_MAX_PACKET_BYTES
+  local optMax = type(opts) == "table" and (opts.maxBytes or opts.maxPacketBytes) or nil
+  local maxBytes = (type(optMax) == "number" and optMax > 32)
+    and floor(optMax) or LANE1_PAYLOAD_MTU
+  if maxBytes > LANE1_PAYLOAD_MTU then
+    maxBytes = LANE1_PAYLOAD_MTU
+  end
   return {
     K = ringK,
     maxPacketBytes = maxBytes,
@@ -1832,14 +1879,22 @@ end
 
 -- Encodes a Lane 1 snapshot relative ONLY to the peer's confirmed `ackedTick`
 -- in the K=32 history ring. If `ackedTick` is absent/evicted (or roomInst changed),
--- automatically emits an independent keyframe. Strictly caps packet size to
--- `codec.maxPacketBytes` (1150 B) using Halo Priority x Relevance truncation.
-function BinWire.encodeDelta(codec, tick, state, ackedTick)
+-- automatically emits an independent keyframe. Strictly caps payload size to
+-- `maxBytes = opts.maxBytes or (NetBudget.LANE1_MAX_PACKET_BYTES - 4)` (1146 B)
+-- so framed wire size (4 B length header + payload) is strictly <= 1150 B.
+function BinWire.encodeDelta(codec, tick, state, ackedTick, opts)
   local st = type(state) == "table" and state or {}
   local rawEnts = st.entities or st.ents or {}
   local time = type(st.time) == "number" and st.time or (tick * NetBudget.SNAP_DT)
   local roomInst = st.roomInst
-  local maxBytes = codec.maxPacketBytes or NetBudget.LANE1_MAX_PACKET_BYTES
+  local defaultMax = (type(codec) == "table" and type(codec.maxPacketBytes) == "number" and codec.maxPacketBytes > 32)
+    and floor(codec.maxPacketBytes) or LANE1_PAYLOAD_MTU
+  if defaultMax > LANE1_PAYLOAD_MTU then
+    defaultMax = LANE1_PAYLOAD_MTU
+  end
+  local reqMax = (type(opts) == "table" and type(opts.maxBytes) == "number" and opts.maxBytes > 32)
+    and floor(opts.maxBytes) or defaultMax
+  local maxBytes = reqMax <= LANE1_PAYLOAD_MTU and reqMax or LANE1_PAYLOAD_MTU
 
   local baseEntry = ringGet(codec, ackedTick)
   if baseEntry and roomInst ~= nil and baseEntry.roomInst ~= nil and baseEntry.roomInst ~= roomInst then
