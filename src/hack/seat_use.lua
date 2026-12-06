@@ -538,8 +538,20 @@ function Game:UsePickup(seat, row, load)
     #waiting > 0 and table.concat(waiting, ",") or "none")
 end
 
--- A seat's use (D037: the CLI `use`, the seat window's Use press and the
--- reward CLI all end here). target: nil (Use press), an object id or name.
+-- D137 v0.2.0: handle a validated E_INTERACT boundary message without button bitmasks.
+function Game:HandleInteract(seat, msg)
+  if type(msg) ~= "table" or msg.t ~= "E_INTERACT" then
+    return nil, "invalid E_INTERACT"
+  end
+  local target = msg.targetObjectId
+  if msg.interactKind == "use" or msg.interactKind == "special" or msg.interactKind == "harvest_start" then
+    return self:SeatUse(seat, target)
+  end
+  -- Gift / reroll / garden_plant route through target lookup when present
+  return self:SeatUse(seat, target)
+end
+
+-- A seat's use (D037: the CLI `use`, E_INTERACT and the reward CLI all end here).
 -- Returns what it did, or nil and why.
 function Game:SeatUse(seat, target)
   local g = rom.game

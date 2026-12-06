@@ -3,8 +3,8 @@ local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
 local MpApi = import("gameplay/mp_api.lua")
 local Gate = import("hack/guest_gate.lua")
-local Input = import("client/input.lua")
 local Messages = import("protocol/messages.lua")
+local NetBudget = import("protocol/net_budget.lua")
 local Session = import("protocol/session.lua")
 local Tcp = import("net/tcp.lua")
 local SteamTransport = import("net/steam_transport.lua")
@@ -47,8 +47,18 @@ Client.__index = Client
 -- D040: the only message types a play client sends to the authority, by
 -- purpose. Any other type is refused before it reaches the socket and
 -- counted (view status line viewSend).
-Client.SEND = { hello = "join", ["in"] = "input", roomReady = "ready", exitVote = "choice", talk = "choice",
+Client.SEND = { hello = "join", roomReady = "ready", exitVote = "choice", talk = "choice",
   boon = "choice", runClear = "choice", cutscene = "ready",
+  -- D137 v0.2.0 unified source-agnostic boundary primitives (§2.2)
+  E_POSE = "boundary_pose", E_AIM_TARGET = "boundary_pose",
+  E_ATK_CHARGE_START = "boundary", E_ATK_CHARGE_STAGE = "boundary", E_ATK_FIRE = "boundary",
+  E_ATK_CHARGE_CANCEL = "boundary", E_ATK_RELEASE = "boundary", E_ATK_EARLY_WINDOW = "boundary",
+  E_ATK_LOCOMOTION_END = "boundary", E_HOLD = "boundary", E_HIT = "boundary", E_HURT = "boundary",
+  E_INTERACT = "boundary", E_INTERACT_RESULT = "boundary", E_HUB_CLAIM = "boundary",
+  E_SEAT_UPLINK = "boundary", E_ROOM_READY = "ready", E_EXIT_VOTE = "choice", E_TALK = "choice",
+  E_BOON_CHOOSE = "choice", E_SPELL_CHOOSE = "choice", E_TALENT_INVEST = "choice",
+  E_SHOP_OP = "choice", E_CUTSCENE = "ready", E_RUN_CLEAR_CLOSE = "choice",
+  E_HUB_BUY = "choice", E_HUB_GIFT = "choice", E_HUB_DEPART = "choice", E_LEAVE = "closure",
   -- The Crossroads state stream receipts (D074, client/hub_local.lua).
   hubAck = "ready", hubNack = "ready",
   -- The fixed-frame sync check (D069-3, client/hub_local.lua).
@@ -248,6 +258,20 @@ function Client:accept(msg)
   if msg.t == "ev2" then
     if not View.validEv2(msg, self.maxPlayers) then return false end
     return View.events(self.view, msg)
+  end
+  if msg.t == "E_HERO_FORCE" then
+    if not Messages.validEHeroForce(msg) then return false end
+    self.view.pendingForces = self.view.pendingForces or {}
+    self.view.pendingForces[#self.view.pendingForces + 1] = msg
+    if self.predictor and type(self.predictor.applyHeroForce) == "function" then
+      self.predictor:applyHeroForce(msg)
+    end
+    return true
+  end
+  if msg.t == "room" then
+    if not Messages.validRoom(msg) then return false end
+    self.view.roomMeta = msg
+    return true
   end
   -- D114/D128: text-bandwidth party voice broadcast from authority.
   if msg.t == "partyVoice" then
@@ -550,22 +574,33 @@ function Client:sendPartyVoice(payload)
   return sendRequest(self, msg)
 end
 
-function Client:sendInput(state)
+-- D137 v0.2.0: send a validated source-agnostic boundary message on its canonical 3-Lane route.
+function Client:sendBoundary(msg)
   if not self.playerId then
     return nil, "seat not assigned"
   end
-  local frame = Input.frame(self.tick, self.playerId, state, self.seq + 1)
-  if not Messages.validInput(frame, Session.capacity(self)) then
-    return nil, "invalid input"
+  if not Messages.validateD137(msg) then
+    return nil, "invalid D137 boundary message"
   end
-  local ok, err = self.transport:send("in", frame)
+  local lane = Messages.D137_LANE[msg.t]
+  if lane == nil then lane = NetBudget.LANE_EVENT end
+  local ok, err = self.transport:send(msg.t, msg, { lane = lane })
   if not ok then
     return nil, err
   end
-  self.seq = frame.seq
+  self.seq = self.seq + 1
   self.transport:flush()
   if self.transport.closed then
     return nil, self.transport.closed
+  end
+  return true
+end
+
+function Client:sendBoundaries(list)
+  if type(list) ~= "table" then return true end
+  for i = 1, #list do
+    local ok, err = self:sendBoundary(list[i])
+    if not ok then return nil, err end
   end
   return true
 end

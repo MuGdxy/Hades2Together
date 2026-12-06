@@ -22,13 +22,15 @@ do
     if ok and self.game then
       for _, peer in ipairs(self.peers) do
         for _, msg in ipairs(peer.pending) do
-          if msg.t == "in" and peer.playerId then
-            local seat = peer.playerId
-            local moving = msg.moveX ~= 0 or msg.moveY ~= 0
+          if msg.t == "E_POSE" and (peer.playerId or (msg.env and msg.env.seat)) then
+            local seat = peer.playerId or msg.env.seat
+            local vx, vy = msg.vx or 0, msg.vy or 0
+            local moving = vx ~= 0 or vy ~= 0
             if moving and not lastMove[seat] then
               local now = self.clock()
-              waiting[seat] = { seq = msg.seq, at = now, position = lastPosition[seat] }
-              append(("recv\t%d\t%d\t%s\t%s\t%.6f\t%d"):format(seat, msg.seq, msg.moveX, msg.moveY, now, self.tick))
+              local seq = (msg.env and msg.env.viewTick) or msg.ackSnapTick or 0
+              waiting[seat] = { seq = seq, at = now, position = lastPosition[seat] }
+              append(("recv\t%d\t%d\t%.3f\t%.3f\t%.6f\t%d"):format(seat, seq, vx, vy, now, self.tick))
             end
             lastMove[seat] = moving
           end
@@ -877,7 +879,7 @@ do
     local result, err = aimStep(self, inputTick)
     local game = self.game
     pcall(Aim.step, aim, rom.game, root, os.clock(),
-      { modeLine = game and game.AimModeLine and game.aimMode and game:AimModeLine() or nil })
+      { modeLine = "aimMode=d137_phi" })
     return result, err
   end
 end

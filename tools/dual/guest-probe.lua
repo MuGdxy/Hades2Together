@@ -8,17 +8,18 @@
 --   <id> stop                              release now
 --   <id> reset                             dual reset: release, then zero the
 --                                          view and own seat counters
--- While a command is active, Game:ReadLocalInput on this instance returns the
--- commanded sample instead of the local controls; the stock Play:step sends it.
+-- While a command is active, Game:SampleIntent on this instance returns the
+-- commanded canonical Layer-1 Intent instead of the local controls.
 -- Timing (socket.gettime, the same wall clock as the authority probe):
---   t0 = the step whose ReadLocalInput first returns the new nonzero sample
+--   t0 = the step whose SampleIntent first returns the new nonzero Intent
 --   t1 = start of the first later step whose polled snapshot shows this seat's
 --        x/y different from the position before t0.
 do
   local DualProbe = {}
+  local Phi = import("input/phi.lua")
   local root = (os.getenv("USERPROFILE") or ".") .. "\\Hades2Together\\"
   local stockStep = Play.step
-  local zero = { moveX = 0, moveY = 0, buttons = 0 }
+  local probeAdapter = Phi.newAdapter()
   local okBuild, build = pcall(import, "dual_build.lua")
   if not okBuild or type(build) ~= "table" then build = {} end
   -- Bumped when the probe's status format changes (dual reload readback).
@@ -67,10 +68,13 @@ do
     local verb = words[2]
     if verb == "input" then
       local x, y, seconds = tonumber(words[3]), tonumber(words[4]), tonumber(words[5]) or 0.5
-      -- Optional Attack2 (staff swing, the only guest button besides Attack1).
-      local buttons = words[6] == "Attack2" and 2 or words[6] == "Attack1" and 1 or 0
+      local tok = words[6]
+      local tokens = {}
+      if tok and Phi.SEMANTIC_TOKENS[tok] then
+        tokens[1] = Phi.SEMANTIC_TOKENS[tok]
+      end
       if x and y and math.abs(x) <= 1 and math.abs(y) <= 1 then
-        probe.mode = { kind = "input", sample = { moveX = x, moveY = y, buttons = buttons }, untilAt = now + seconds }
+        probe.mode = { kind = "input", spec = { moveX = x, moveY = y, tokens = tokens }, untilAt = now + seconds }
         append("dual-probe.tsv", ("command\t%.0f\tinput\t%s\t%s\t%.3f\t%.6f"):format(id, x, y, seconds, now))
       end
     elseif verb == "rtt" then
@@ -87,13 +91,13 @@ do
     end
   end
 
-  -- The sample this step should report, or nil for the local controls.
+  -- The canonical Intent this step should report, or nil for the local controls.
   local function desired(probe, play, now)
     local mode = probe.mode
     if not mode then return nil end
     if mode.kind == "input" then
-      if now >= mode.untilAt then probe.mode = nil; probe.release = true; return zero end
-      return mode.sample
+      if now >= mode.untilAt then probe.mode = nil; probe.release = true; return Phi.empty() end
+      return Phi.fromCli(probeAdapter, mode.spec)
     end
     local hero = seatHero(play)
     if mode.phase == "rest" then
@@ -104,9 +108,9 @@ do
       if hero and now - mode.restSince >= 0.4 then
         mode.phase, mode.direction = "arm", (mode.done + mode.failed) % 2 == 0 and 1 or -1
         mode.baseX, mode.baseY = hero.x, hero.y
-        return { moveX = mode.direction, moveY = 0, buttons = 0 }
+        return Phi.fromCli(probeAdapter, { moveX = mode.direction, moveY = 0 })
       end
-      return zero
+      return Phi.empty()
     end
     if mode.phase == "hold" then
       if now >= mode.releaseAt then
@@ -115,10 +119,10 @@ do
           probe.mode = nil
           append("dual-probe.tsv", ("rttdone\t%.0f\t%d\t%d\t%.6f"):format(probe.commandId, mode.done, mode.failed, now))
         end
-        return zero
+        return Phi.empty()
       end
     end
-    return { moveX = mode.direction, moveY = 0, buttons = 0 }
+    return Phi.fromCli(probeAdapter, { moveX = mode.direction, moveY = 0 })
   end
 
   function Play:step(game, menuOpen)
@@ -127,13 +131,14 @@ do
     if not probe then probe = {}; self.dualProbe = probe end
     readCommand(probe, now)
     local sample = self.connection == "joined" and desired(probe, self, now) or nil
-    if probe.release then probe.release = nil; sample = sample or zero end
-    local readAt
+    if probe.release then probe.release = nil; sample = sample or Phi.empty() end
+    local readAt, prevSampleIntent
     if sample and game then
-      game.ReadLocalInput = function() readAt = self.socket.gettime(); return sample end
+      prevSampleIntent = game.SampleIntent
+      game.SampleIntent = function() readAt = self.socket.gettime(); return sample end
     end
     local ok, err = pcall(stockStep, self, game, menuOpen)
-    if game then game.ReadLocalInput = nil end
+    if sample and game then game.SampleIntent = prevSampleIntent end
     if not ok then error(err, 0) end
     if probe.resetPending then
       clearCounters(self)
@@ -680,7 +685,7 @@ do
   function Play:step(game, menuOpen)
     aimStep(self, game, menuOpen)
     pcall(Aim.step, aim, rom.game, root, os.clock(), {
-      modeLine = game and game.AimModeLine and game.aimMode and game:AimModeLine() or nil,
+      modeLine = "aimMode=d137_phi",
       own = self.own, clock = self.socket and self.socket.gettime() or nil })
   end
 end

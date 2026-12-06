@@ -24,11 +24,10 @@
 --   L3  Scatter solution LRU cache (cap 32), keyed by
 --       (domainId, N, actorSignature, minSep, wallClearance, qAnchorX, qAnchorY).
 
-local Aim = import("hack/aim.lua")
+local Phi = import("input/phi.lua")
 local okCfg, Config = pcall(import, "config.lua")
 Config = (okCfg and type(Config) == "table") and Config or nil
 local Hooks = import("hack/hooks.lua")
-local Input = import("client/input.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local Fallback = MpApi.Fallback
 local NavScatter = import("authority/nav_scatter.lua")
@@ -37,6 +36,13 @@ local TeleportAction = import("hack/teleport_action.lua")
 local Util = import("hack/game_util.lua")
 local finite = Util.finite
 local stockId = Util.stockId
+
+local function unitFacing(g, id)
+  if type(g) ~= "table" or type(id) ~= "number" or type(g.GetAngle) ~= "function" then return nil end
+  local ok, a = pcall(g.GetAngle, { Id = id })
+  if ok and finite(a) then return a % 360 end
+  return nil
+end
 
 local function schemaDefault(key, fallback)
   local spec = Config and type(Config.SCHEMA) == "table" and Config.SCHEMA[key]
@@ -995,7 +1001,7 @@ local function resolveFinalAngle(self, g, unitId, origAngle, opts)
     local ux, uy = self:location(unitId)
     local tx, ty = self:location(opts.faceTargetId)
     if finite(ux) and finite(uy) and finite(tx) and finite(ty) then
-      local ang = Aim.angle(tx - ux, ty - uy)
+      local ang = Phi.angleFromVector(tx - ux, ty - uy)
       if finite(ang) then return ang end
     end
   end
@@ -1048,7 +1054,7 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
   if not stockId(unitId) then return false, "invalid unit id" end
 
   local hero = resolveSeatHero(self, g, seat, seatNum, unitId)
-  local origAngle = Aim.facing(g, unitId)
+  local origAngle = unitFacing(g, unitId)
   local hooks = type(self.Hooks) == "function" and self:Hooks() or nil
   local moveFn = opts.moveFn or (hooks and Hooks.original(hooks, g, "MoveHeroToRoomPosition")) or g.MoveHeroToRoomPosition
   local fallbackTeleport = opts.fallbackTeleport ~= false
@@ -1074,23 +1080,6 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
 
   local lockToken = acquireNavLock(self, st, seatNum)
   local phasingToken = nil
-  local usedNativeSteer = false
-
-  local function pushNativeSteer(mx, my)
-    if type(seatNum) ~= "number" or type(self.PushInput) ~= "function" then return false end
-    if mx == 0 and my == 0 then
-      if st and type(st.activeSteer) == "table" then st.activeSteer[seatNum] = nil end
-    else
-      if st and type(st.activeSteer) == "table" then st.activeSteer[seatNum] = { x = mx, y = my } end
-    end
-    self.inputSequences = self.inputSequences or {}
-    local seq = (self.inputSequences[seatNum] or 0) + 1
-    self.inputSequences[seatNum] = seq
-    local frame = Input.frame(0, seatNum, { moveX = mx, moveY = my, buttons = 0 }, seq)
-    if not frame then return false end
-    local okPush, accepted = pcall(self.PushInput, self, seatNum, frame)
-    return okPush and accepted ~= false
-  end
 
   local okRun, resOk, resReason = pcall(function()
     local startX, startY = self:location(unitId)
@@ -1118,15 +1107,7 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
       return true, "already_there"
     end
 
-    local canNativeSteer = opts.moveFn == nil
-      and opts.useNativeSteer ~= false
-      and type(seatNum) == "number"
-      and type(self.InputStatus) == "function"
-      and self:InputStatus(seatNum) == "ready"
-      and type(self.PushInput) == "function"
-      and type(g.wait) == "function"
-
-    if not canNativeSteer and (type(moveFn) ~= "function" or type(g.SpawnObstacle) ~= "function") then
+    if type(moveFn) ~= "function" or type(g.SpawnObstacle) ~= "function" then
       return doTeleportFallback("move_unavailable")
     end
 
@@ -1166,95 +1147,6 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
       or 32
 
     local waypoints = path.waypoints
-
-    -- Closed-loop native virtual-pad waypoint tracking: drives both stock and
-    -- guest PlayerUnits identically with real retail locomotion (MelinoeRun),
-    -- avoiding retail Move() vs zero-stick virtual-pad cancellation.
-    if canNativeSteer then
-      usedNativeSteer = true
-      local stepWait = resolveParam(self, opts, "seatNavSteerStepSec", finite(opts.steerStep) and opts.steerStep > 0 and opts.steerStep or nil, Part.DEFAULT_STEER_STEP)
-      local stallLimit = resolveParam(self, opts, "seatNavStallTimeoutSec", finite(opts.stallTimeout) and opts.stallTimeout > 0 and opts.stallTimeout or nil, Part.DEFAULT_STALL_TIMEOUT)
-      local approachDist = resolveParam(self, opts, "scatterApproachDist", finite(opts.approachDist) and opts.approachDist >= 0 and opts.approachDist or nil, NavScatter.DEFAULT_APPROACH_DIST)
-      local minContract = resolveParam(self, opts, "scatterMinContract", finite(opts.minContract) and opts.minContract > 0 and opts.minContract or nil, NavScatter.DEFAULT_MIN_CONTRACT)
-      for i = 2, #waypoints do
-        local wp = waypoints[i]
-        local isFinal = (i == #waypoints)
-        local legSuccess = isFinal and math.max(12, math.min(baseSuccess, 18)) or math.max(baseSuccess, 36)
-        local bestDist = math.huge
-        local lastProgressAt = clockFn()
-        while true do
-          local nowT = clockFn()
-          if (nowT - startedAt) >= totalTimeout then
-            return doTeleportFallback("timeout")
-          end
-          local curX, curY = self:location(unitId)
-          if not finite(curX) or not finite(curY) then
-            return doTeleportFallback("lost_location")
-          end
-          local dx, dy = wp.x - curX, wp.y - curY
-          local dist = math.sqrt(dx * dx + dy * dy)
-          if dist <= legSuccess then
-            break
-          end
-          if dist < bestDist - 3 then
-            bestDist = dist
-            lastProgressAt = nowT
-          elseif (nowT - lastProgressAt) >= stallLimit then
-            return doTeleportFallback("stalled")
-          end
-          local ux, uy = dx / dist, dy / dist
-          -- D125: turn-while-walking curved terminal approach on the final leg
-          -- (last ~110px) so the hero enters the goal tangent to targetAngle
-          -- without a stiff post-stop in-place pivot.
-          local curvedApproach = false
-          if isFinal and opts.turnWhileWalking ~= false then
-            local targetAngle = resolveFinalAngle(self, g, unitId, origAngle, opts)
-            if targetAngle ~= nil then
-              local app = NavScatter.computeApproachVelocity(curX, curY, wp.x, wp.y, targetAngle, {
-                domain = domain,
-                approachDist = approachDist,
-                minContract = minContract,
-                tangentGain = opts.tangentGain,
-                config = activeConfig(self, opts),
-              })
-              if app.curved then
-                ux, uy = app.dirX, app.dirY
-                curvedApproach = true
-              end
-            end
-          end
-          if not phasingToken and not curvedApproach then
-            local freshOthers = collectOtherSeatActors(self, unitId, seatNum)
-            if #freshOthers > 0 and dist > 48 then
-              local avoid = NavScatter.stepAvoidance(
-                { id = seatNum or unitId, priority = seatNum or 0, x = curX, y = curY, radius = 44 },
-                wp,
-                freshOthers,
-                { domain = domain, stepDist = math.min(dist * 0.6, 120), config = activeConfig(self, opts) }
-              )
-              if avoid.adjusted and avoid.speedScale > 0 and (avoid.dirX ~= 0 or avoid.dirY ~= 0) then
-                ux, uy = avoid.dirX, avoid.dirY
-              end
-            end
-          end
-          local mag = isFinal and math.min(1.0, math.max(0.35, dist / 52)) or 1.0
-          if not pushNativeSteer(ux * mag, uy * mag) then
-            return doTeleportFallback("steer_refused")
-          end
-          g.wait(stepWait)
-        end
-      end
-      pushNativeSteer(0, 0)
-      local endX, endY = self:location(unitId)
-      if finite(endX) and finite(endY) then
-        local remDx, remDy = goalX - endX, goalY - endY
-        local remDist = math.sqrt(remDx * remDx + remDy * remDy)
-        if remDist > arrivalTol then
-          return doTeleportFallback("stalled")
-        end
-      end
-      return true, "arrived"
-    end
 
     local function moveLegTo(wx, wy, isFinal, remainingTime)
       local markerOk, marker = pcall(g.SpawnObstacle, {
@@ -1334,28 +1226,22 @@ function Game:SeatNavMove(seat, goalX, goalY, opts)
     return true, "arrived"
   end)
 
-  -- Guaranteed finally cleanup: halt steer, restore/align target facing while
+  -- Guaranteed finally cleanup: restore/align target facing while
   -- seatNav lock is still held so authority snapshots sync final authA to guests,
   -- then release temporary phasing and release seatNav lock.
-  if usedNativeSteer then
-    pushNativeSteer(0, 0)
-    if type(g.Stop) == "function" then pcall(g.Stop, { Id = unitId }) end
-  elseif st and type(st.activeSteer) == "table" and type(seatNum) == "number" then
+  if st and type(st.activeSteer) == "table" and type(seatNum) == "number" then
     st.activeSteer[seatNum] = nil
   end
   if okRun and resOk then
     local targetAngle = resolveFinalAngle(self, g, unitId, origAngle, opts)
     if targetAngle ~= nil then
-      -- D125: turn-while-walking already aligns facing during the final run arc;
-      -- only apply a brief residual SetAngle polish when extreme narrow terrain
-      -- prevented curved entry and left > residualTurnTol (default 25 deg) error.
-      local curAngle = Aim.facing(g, unitId)
+      local curAngle = unitFacing(g, unitId)
       local residualTol = resolveParam(
         self, opts, "seatNavResidualTurnTolDeg",
         (finite(opts.residualTurnTol) and opts.residualTurnTol >= 0) and opts.residualTurnTol or nil,
         Part.DEFAULT_RESIDUAL_TURN_TOL
       )
-      if curAngle == nil or Aim.diff(curAngle, targetAngle) > residualTol then
+      if curAngle == nil or Phi.angleDiff(curAngle, targetAngle) > residualTol then
         applyFinalFacing(g, unitId, targetAngle, opts)
       end
     end
@@ -1391,7 +1277,7 @@ function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
           unitId = unitId,
           x = ux,
           y = uy,
-          origAngle = Aim.facing(g, unitId),
+          origAngle = unitFacing(g, unitId),
           fixed = type(entry) == "table" and entry.fixed == true or false,
         }
       end
@@ -1404,7 +1290,7 @@ function Game:SeatNavResolveOverlap(anchorIdOrXY, seats, opts)
   -- before unlocking input.
   local anchorX, anchorY, anchorId = resolveAnchor(self, anchorIdOrXY)
   local sharedOrigAngle = (finite(opts.finalAngle) and (opts.finalAngle % 360))
-    or (stockId(anchorId) and Aim.facing(g, anchorId))
+    or (stockId(anchorId) and unitFacing(g, anchorId))
     or (actors[1] and actors[1].origAngle)
     or nil
 

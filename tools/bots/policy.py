@@ -182,13 +182,13 @@ def _set_target(state: Seat, key, now: float):
         state.target, state.since = key, now
 
 
-def decide(hero, target, state: Seat, now: float, p: Params) -> tuple[float, float, int]:
-    """The stick and buttons for one seat this step: (moveX, moveY, buttons).
+def decide(hero, target, state: Seat, now: float, p: Params) -> tuple[float, float, tuple[str, ...]]:
+    """The movement vector and semantic intent tokens for one seat this step: (moveX, moveY, tokens).
 
-    Walk at full stick toward the target until within attack_enter; then face
-    it (face_scale) and press Attack2 (mask 2) for `press` seconds every
+    Walk at full speed toward the target until within attack_enter; then face
+    it (face_scale) and emit semantic token ("attack",) for `press` seconds every
     `press + release` seconds; walk again once beyond attack_leave. With
-    aim_gate, a due press waits (stick still turning the hero) until the
+    aim_gate, a due press waits (movement still turning the hero) until the
     hero's facing (hero[4]) is within aim_tolerance of the target direction,
     at most aim_wait_max seconds. With retreat_hp > 0 and the hero below it,
     walk straight away instead.
@@ -196,7 +196,7 @@ def decide(hero, target, state: Seat, now: float, p: Params) -> tuple[float, flo
     if hero is None or target is None:
         state.mode = "idle"
         state.press_until = -1.0
-        return 0.0, 0.0, 0
+        return 0.0, 0.0, ()
     d = distance(hero, target)
     if d > 1e-6:
         dx, dy = (target[0] - hero[0]) / d, (target[1] - hero[1]) / d
@@ -207,7 +207,7 @@ def decide(hero, target, state: Seat, now: float, p: Params) -> tuple[float, flo
             and hp / mhp < p.retreat_hp:
         state.mode = "retreat"
         state.press_until = -1.0
-        return -dx, -dy, 0
+        return -dx, -dy, ()
     if state.mode == "attack":
         if d > p.attack_leave:
             state.mode = "approach"
@@ -219,7 +219,7 @@ def decide(hero, target, state: Seat, now: float, p: Params) -> tuple[float, flo
     if state.mode == "approach":
         state.press_until = -1.0
         state.wait_since = None
-        return dx, dy, 0
+        return dx, dy, ()
     if now >= state.next_press and now >= state.press_until:
         facing = hero[4] if len(hero) >= 5 else None
         aligned = facing is None or angle_diff(facing, screen_angle(hero, target)) <= p.aim_tolerance
@@ -229,17 +229,17 @@ def decide(hero, target, state: Seat, now: float, p: Params) -> tuple[float, flo
             if now - state.wait_since < p.aim_wait_max:
                 state.aim_waits += 1
                 scale = p.turn_scale if now - state.wait_since >= p.turn_after else p.face_scale
-                return dx * scale, dy * scale, 0
+                return dx * scale, dy * scale, ()
             state.unaligned += 1
         state.wait_since = None
         state.press_until = now + p.press
         state.next_press = state.press_until + p.release
         state.presses += 1
         state.last_press = now
-    buttons = 2 if now < state.press_until else 0
+    tokens: tuple[str, ...] = ("attack",) if now < state.press_until else ()
     fx, fy = dx, dy
     if p.skew:
         # y grows downward: counter-clockwise on screen is -skew in (x, y).
         r = math.radians(-p.skew)
         fx, fy = dx * math.cos(r) - dy * math.sin(r), dx * math.sin(r) + dy * math.cos(r)
-    return fx * p.face_scale, fy * p.face_scale, buttons
+    return fx * p.face_scale, fy * p.face_scale, tokens

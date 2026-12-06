@@ -10,20 +10,18 @@ watch = true; the trio server has allowWatch). Each step assigns every
 present seat an enemy (policy.assign) and turns it into a stock input
 (policy.decide), written to that seat's guest's own seat CLI file
 own-input.txt (src/client/own_seat.lua; seat 1 = guest1, seat 2 = guest2),
-replaced every 0.1 s with a new id and one 0.35 s segment, so the same sample
-drives the guest's local hero (stock pad sampler) and goes with its seq to
-the authority.
+replaced every 0.1 s with a new id and one 0.35 s semantic intent segment
+(parsed by Layer-1 Phi in src/input/phi.lua and routed to the seat's Predictor).
 Hits per seat come from the authority probe's dual-hits.tsv (stock
 DamageEnemy, triggerArgs.AttackerId -> seat; tools/dual/hits.lua); ev2 `dmg`
 totals are kept as a cross-check. Local fires of each seat come from its guest
-probe's dual-probe-state.txt (CurrentRun.WeaponsFiredRecord, padSeq/padApplied).
+probe's dual-probe-state.txt (CurrentRun.WeaponsFiredRecord).
 Aim: every ev2 `proj` owned by a seat hero is compared with the direction
 to that seat's target and with the aim the seat sent (AimTally,
-aim-<run>.jsonl). D044: both instances hold stock UseMouse false in memory
-(src/hack/aim.lua); `--aim off` (default) sends pad samples without aim (the
-hero faces its stick), `--aim target` sends `aim <degrees>` toward the target
-with every sample, and `--skew D` turns the attack-mode stick D degrees away
-from the target so the move direction differs from the aim. Each guest
+aim-<run>.jsonl). `--aim off` (default) sends intent samples without explicit aim
+(the hero faces its movement vector), `--aim target` sends `aim <degrees>` toward
+the target with every sample, and `--skew D` turns the attack-mode movement D
+degrees away from the target so the move direction differs from the aim. Each guest
 probe's dual-ownfire.tsv (local fires with the local facing) is paired with
 the authority's projectiles of that seat (`aim.seats.<n>.local`).
 `--mouse` is accepted and ignored (the old test-only UseMouse switch).
@@ -97,11 +95,11 @@ class GuestOutput:
         self.id = int(time.time() * 1000)
         self.written_at, self.writes, self.failures = -1.0, 0, 0
 
-    def send(self, mx: float, my: float, buttons: int, now: float, force: bool = False, aim=None):
+    def send(self, mx: float, my: float, tokens, now: float, force: bool = False, aim=None):
         if not force and now - self.written_at < GUEST_PERIOD - 1e-3:
             return
         self.id = max(self.id + 1, int(time.time() * 1000))
-        self._replace(guest_command(self.id, mx, my, buttons, aim))
+        self._replace(guest_command(self.id, mx, my, tokens, aim))
         self.written_at = now
 
     def stop(self):
@@ -126,9 +124,16 @@ class GuestOutput:
             pass
 
 
-def guest_command(command_id: int, mx: float, my: float, buttons: int, aim=None) -> str:
+def guest_command(command_id: int, mx: float, my: float, tokens, aim=None) -> str:
+    if not tokens:
+        tok_field = "none"
+    elif isinstance(tokens, str):
+        tok_field = tokens.strip() or "none"
+    else:
+        parts = [str(t).strip() for t in tokens if str(t).strip() and str(t).strip() != "none"]
+        tok_field = ",".join(parts) if parts else "none"
     tail = "" if aim is None else f" {aim:.1f}"
-    return f"{command_id}\n{mx:.3f} {my:.3f} {int(buttons)} {GUEST_SEGMENT}{tail}\n"
+    return f"{command_id}\n{mx:.3f} {my:.3f} {tok_field} {GUEST_SEGMENT}{tail}\n"
 
 
 # ------------------------------------------------------------- perception ----
@@ -469,8 +474,7 @@ def run(args) -> int:
     stop_path = out_dir / "stop.txt"
     if stop_path.exists():
         stop_path.unlink()
-    # With an aim the seat's unit is turned to it before the press
-    # (src/hack/aim.lua): the facing gate has nothing to wait for.
+    # With an explicit aimDeg, Layer-1 Phi sets aim directly: the facing gate has nothing to wait for.
     p = policy.Params(aim_gate=not args.no_aim_gate and args.aim == "off", skew=args.skew)
     seats = {s: policy.Seat() for s in seats_wanted}
     outputs = {}
@@ -613,10 +617,10 @@ def run(args) -> int:
                 target = enemies.get(key) if key else None
                 state.extra["name"] = target[4] if target else None
                 distances[s] = policy.distance(hero, target) if hero and target else None
-                mx, my, buttons = policy.decide(hero, target, state, now - t0, p)
+                mx, my, tokens = policy.decide(hero, target, state, now - t0, p)
                 want = policy.screen_angle(hero, target) if args.aim == "target" and hero and target else None
                 aim.aims[s] = want
-                outputs[s].send(mx, my, buttons, now, aim=want)
+                outputs[s].send(mx, my, tokens, now, aim=want)
             tally.clock(now - last_step, seats, targets, alive=len(enemies))
             last_step = now
             if now >= next_state:
@@ -760,7 +764,7 @@ def main(argv=None) -> int:
         sp.add_argument("--seats", default="1,2")
         sp.add_argument("--seconds", type=float, default=120.0)
         sp.add_argument("--mouse", choices=("off", "keep"), default="off",
-                        help="ignored (D044: src/hack/aim.lua holds UseMouse false in both instances)")
+                        help="ignored (D137: Layer-1 Phi normalizes KB+M and Gamepad without mutating UseMouse)")
         sp.add_argument("--aim", choices=("off", "target"), default="off",
                         help="off: pad samples without aim (default); target: aim <degrees> toward the target")
         sp.add_argument("--skew", type=float, default=0.0,

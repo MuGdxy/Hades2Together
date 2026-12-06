@@ -69,12 +69,13 @@ from blackboard import (  # noqa: E402
     resolve_place_name,
 )
 from cli import (  # noqa: E402
-    BUTTON_BITS,
     IN_REACH_DIST,
+    INTENT_TOKENS,
     PlayerSeatClient,
     format_fast_observe_text,
     format_observe_text,
     normalize_input_control,
+    normalize_intent_tokens,
     normalize_vec,
     screen_angle_deg,
 )
@@ -1131,7 +1132,7 @@ class MotorState:
     last_door_vote_at: float = -10.0
     press_until: float = -1.0
     next_press: float = -1.0
-    active_button: int = 0
+    active_tokens: tuple[str, ...] = ()
     swing_count: int = 0
     strafe_sign: int = 1
     last_strafe_flip: float = 0.0
@@ -1613,7 +1614,7 @@ def _compute_hub_intent_step(
                             "type": "pad",
                             "moveX": 0.0,
                             "moveY": 0.0,
-                            "buttons": BUTTON_BITS["use"],
+                            "tokens": ("interact",),
                             "seconds": 0.25,
                             "aimDeg": screen_angle_deg(tdx, tdy) if tdist > 1.0 else hero.get("facing"),
                             "reason": "hub_intent_follow_door_use",
@@ -1630,7 +1631,7 @@ def _compute_hub_intent_step(
                     "type": "pad",
                     "moveX": sx_d * mag_d,
                     "moveY": sy_d * mag_d,
-                    "buttons": 0,
+                    "tokens": (),
                     "seconds": 0.22,
                     "aimDeg": screen_angle_deg(sx_d, sy_d),
                     "reason": "hub_intent_follow_door_detour" if escaping_d else "hub_intent_follow_door",
@@ -1677,7 +1678,7 @@ def _compute_hub_intent_step(
                 "type": "pad",
                 "moveX": sx_a * mag_a,
                 "moveY": sy_a * mag_a,
-                "buttons": 0,
+                "tokens": (),
                 "seconds": 0.50,
                 "aimDeg": screen_angle_deg(sx_a, sy_a),
                 "reason": "hub_intent_follow_ally_detour" if escaping_a else "hub_intent_follow_ally",
@@ -1731,35 +1732,35 @@ def _compute_hub_intent_step(
                 ms.avoider.reset_window()
                 ms.avoider.observe_pose(hx_h, hy_h, now, actively_navigating=False)
                 aim_deg = screen_angle_deg(tdx, tdy) if tdist > 1.0 else hero.get("facing")
-                btn = 0
+                toks: tuple[str, ...] = ()
                 if now >= ms.next_press:
                     ms.swing_count += 1
                     if ak == "special":
-                        btn = BUTTON_BITS["special"]
+                        toks = ("special",)
                         ms.last_special_at = now
                     elif ak == "cast":
-                        btn = BUTTON_BITS["cast"]
+                        toks = ("cast",)
                         ms.last_cast_at = now
                     elif ak in ("attack", "primary"):
-                        btn = BUTTON_BITS["primary"]
+                        toks = ("attack",)
                     else:
                         if ms.swing_count % 4 == 0:
-                            btn = BUTTON_BITS["special"]
+                            toks = ("special",)
                             ms.last_special_at = now
                         elif ms.swing_count % 3 == 0 and now - ms.last_cast_at >= 2.0:
-                            btn = BUTTON_BITS["cast"]
+                            toks = ("cast",)
                             ms.last_cast_at = now
                         else:
-                            btn = BUTTON_BITS["primary"]
-                    ms.active_button = btn
+                            toks = ("attack",)
+                    ms.active_tokens = toks
                     ms.press_until = now + 0.14
                     ms.next_press = ms.press_until + 0.18
-                buttons_now = ms.active_button if now < ms.press_until else 0
+                tokens_now = ms.active_tokens if now < ms.press_until else ()
                 return {
                     "type": "pad",
                     "moveX": 0.0,
                     "moveY": 0.0,
-                    "buttons": buttons_now,
+                    "tokens": tokens_now,
                     "seconds": 0.20,
                     "aimDeg": aim_deg,
                     "reason": "hub_intent_attack_target",
@@ -1784,7 +1785,7 @@ def _compute_hub_intent_step(
                         "type": "pad",
                         "moveX": 0.0,
                         "moveY": 0.0,
-                        "buttons": BUTTON_BITS["use"],
+                        "tokens": ("interact",),
                         "seconds": 0.25,
                         "aimDeg": screen_angle_deg(tdx, tdy) if tdist > 1.0 else hero.get("facing"),
                         "reason": "hub_intent_interact",
@@ -1828,7 +1829,7 @@ def _compute_hub_intent_step(
             "type": "pad",
             "moveX": sx_t * mag_t,
             "moveY": sy_t * mag_t,
-            "buttons": 0,
+            "tokens": (),
             "seconds": 0.50,
             "aimDeg": screen_angle_deg(sx_t, sy_t),
             "reason": f"{base_reason}_detour" if escaping_t else base_reason,
@@ -1850,7 +1851,7 @@ def _compute_hub_intent_step(
             "type": "pad",
             "moveX": sx_e * mag_e,
             "moveY": sy_e * mag_e,
-            "buttons": 0,
+            "tokens": (),
             "seconds": 0.50,
             "aimDeg": screen_angle_deg(sx_e, sy_e),
             "reason": "hub_intent_explore_detour" if escaping_e else "hub_intent_explore",
@@ -1895,25 +1896,25 @@ def compute_motor_step(
     control_locked = _is_control_locked(view)
     if control_locked:
         ms.was_control_locked = True
-        ms.active_button = 0
+        ms.active_tokens = ()
         ms.press_until = -1.0
         ms.arrived_hold_key = None
         ms.avoider.reset_window()
         ms.avoider.reset_progress_timer(now)
         if modals.get("roomIntroActive"):
-            return {"type": "wait", "moveX": 0.0, "moveY": 0.0, "buttons": 0, "reason": "room_intro_materialize"}
+            return {"type": "wait", "moveX": 0.0, "moveY": 0.0, "tokens": (), "reason": "room_intro_materialize"}
         if modals.get("cutsceneLock"):
             if now - ms.last_cutscene_at >= 1.2:
                 ms.last_cutscene_at = now
                 return {"type": "cutscene_skip"}
-            return {"type": "wait", "moveX": 0.0, "moveY": 0.0, "buttons": 0, "reason": "cutscene_wait"}
+            return {"type": "wait", "moveX": 0.0, "moveY": 0.0, "tokens": (), "reason": "cutscene_wait"}
         if modals.get("dialogue"):
             if now - ms.last_talk_at >= 0.7:
                 ms.last_talk_at = now
                 dlg_dec = plan.get("dialogueDecision") if isinstance(plan.get("dialogueDecision"), dict) else {}
                 return {"type": "talk", "op": str(dlg_dec.get("op") or "advance")}
-            return {"type": "wait", "moveX": 0.0, "moveY": 0.0, "buttons": 0, "reason": "dialogue_wait"}
-        return {"type": "stop", "moveX": 0.0, "moveY": 0.0, "buttons": 0, "reason": "control_locked"}
+            return {"type": "wait", "moveX": 0.0, "moveY": 0.0, "tokens": (), "reason": "dialogue_wait"}
+        return {"type": "stop", "moveX": 0.0, "moveY": 0.0, "tokens": (), "reason": "control_locked"}
 
     unlock_seq = _latest_unlock_event_seq(view)
     if ms.was_control_locked or unlock_seq > ms.last_unlock_event_seq:
@@ -2033,12 +2034,12 @@ def compute_motor_step(
                 allow_escape=True,
             )
             # D108: Strictly forbid blind Dash in non-combat hub pathfinding/detour
-            btn = 0
+            toks: tuple[str, ...] = ()
             return {
                 "type": "pad",
                 "moveX": sx,
                 "moveY": sy,
-                "buttons": btn,
+                "tokens": toks,
                 "seconds": 0.28,
                 "aimDeg": screen_angle_deg(sx, sy),
                 "reason": "hub_unstuck_detour" if escaping else ("hub_run_to_prerun" if rname == "Hub_Main" else "hub_run_to_escape"),
@@ -2091,7 +2092,7 @@ def compute_motor_step(
                     "type": "pad",
                     "moveX": 0.0,
                     "moveY": 0.0,
-                    "buttons": BUTTON_BITS["use"],
+                    "tokens": ("interact",),
                     "seconds": 0.28,
                     "aimDeg": screen_angle_deg(udx, udy) if udist > 1.0 else hero.get("facing"),
                     "reason": "hub_use_prerun_door" if rname == "Hub_Main" else "hub_use_escape_door",
@@ -2103,7 +2104,7 @@ def compute_motor_step(
                     "type": "pad",
                     "moveX": nx_d * 0.55,
                     "moveY": ny_d * 0.55,
-                    "buttons": 0,
+                    "tokens": (),
                     "seconds": 0.16,
                     "aimDeg": screen_angle_deg(udx, udy),
                     "reason": "hub_step_into_door",
@@ -2140,12 +2141,12 @@ def compute_motor_step(
             ms.hub_unstuck_until = ms.avoider.escape_until
             ms.hub_unstuck_count = ms.avoider.escape_count
             # D108: Strictly forbid blind Dash in non-combat hub pathfinding/detour
-            btn = 0
+            toks = ()
             return {
                 "type": "pad",
                 "moveX": sx,
                 "moveY": sy,
-                "buttons": btn,
+                "tokens": toks,
                 "seconds": 0.30,
                 "aimDeg": screen_angle_deg(sx, sy),
                 "reason": "hub_unstuck_detour",
@@ -2157,7 +2158,7 @@ def compute_motor_step(
             "type": "pad",
             "moveX": sx * mag_d,
             "moveY": sy * mag_d,
-            "buttons": 0,
+            "tokens": (),
             "seconds": 0.14 if braking_door else 0.30,
             "aimDeg": screen_angle_deg(sx, sy),
             "reason": "hub_run_to_prerun" if rname == "Hub_Main" else "hub_run_to_escape",
@@ -2286,7 +2287,7 @@ def compute_motor_step(
                 "type": "pad",
                 "moveX": ex_x * 0.5,
                 "moveY": ex_y * 0.5,
-                "buttons": BUTTON_BITS["cast"],
+                "tokens": ("cast",),
                 "seconds": 0.16,
                 "aimDeg": aim_deg,
                 "reason": f"cast_snare_{stance}",
@@ -2315,17 +2316,17 @@ def compute_motor_step(
                 nav_override=fast_nav_override,
                 allow_escape=True,
             )
-            btn_dash = ms.avoider.filter_dash(hx, hy, dash_x, dash_y, BUTTON_BITS["dash"], now)
-            if btn_dash & BUTTON_BITS["dash"]:
+            dash_toks = ms.avoider.filter_dash(hx, hy, dash_x, dash_y, ("dash",), now)
+            if "dash" in dash_toks:
                 ms.last_dash_at = now
             return {
                 "type": "pad",
                 "moveX": dash_x,
                 "moveY": dash_y,
-                "buttons": btn_dash,
+                "tokens": dash_toks,
                 "seconds": 0.20,
                 "aimDeg": aim_deg,
-                "reason": f"dash_{stance}" if btn_dash else f"reposition_no_wall_dash_{stance}",
+                "reason": f"dash_{stance}" if dash_toks else f"reposition_no_wall_dash_{stance}",
             }
 
         if low_hp or nearest_dist < sp["keep_dist"] - 45.0:
@@ -2338,20 +2339,20 @@ def compute_motor_step(
                 nav_override=fast_nav_override,
                 allow_escape=True,
             )
-            btn = 0
+            toks_kite: tuple[str, ...] = ()
             if esc_started and use_dash and now - ms.last_dash_at >= sp["dash_cooldown"]:
-                cand_btn = ms.avoider.filter_dash(hx, hy, kx, ky, BUTTON_BITS["dash"], now)
-                if cand_btn & BUTTON_BITS["dash"]:
+                cand_toks = ms.avoider.filter_dash(hx, hy, kx, ky, ("dash",), now)
+                if "dash" in cand_toks:
                     ms.last_dash_at = now
-                    btn = cand_btn
+                    toks_kite = cand_toks
             elif use_special and now - ms.last_special_at >= sp["special_cooldown"] and dist <= 520.0:
                 ms.last_special_at = now
-                btn = BUTTON_BITS["special"]
+                toks_kite = ("special",)
             return {
                 "type": "pad",
                 "moveX": kx,
                 "moveY": ky,
-                "buttons": btn,
+                "tokens": toks_kite,
                 "seconds": 0.22,
                 "aimDeg": aim_deg,
                 "reason": f"kite_escape_{stance}" if escaping else f"kite_{stance}",
@@ -2367,7 +2368,7 @@ def compute_motor_step(
                 "type": "pad",
                 "moveX": lx,
                 "moveY": ly,
-                "buttons": 0,
+                "tokens": (),
                 "seconds": 0.22,
                 "aimDeg": aim_deg,
                 "reason": f"clear_los_{stance}",
@@ -2388,17 +2389,17 @@ def compute_motor_step(
                 nav_override=fast_nav_override,
                 allow_escape=True,
             )
-            btn = 0
+            toks_app: tuple[str, ...] = ()
             if esc_started and use_dash and now - ms.last_dash_at >= sp["dash_cooldown"]:
-                cand_btn = ms.avoider.filter_dash(hx, hy, ax, ay, BUTTON_BITS["dash"], now)
-                if cand_btn & BUTTON_BITS["dash"]:
+                cand_toks = ms.avoider.filter_dash(hx, hy, ax, ay, ("dash",), now)
+                if "dash" in cand_toks:
                     ms.last_dash_at = now
-                    btn = cand_btn
+                    toks_app = cand_toks
             return {
                 "type": "pad",
                 "moveX": ax,
                 "moveY": ay,
-                "buttons": btn,
+                "tokens": toks_app,
                 "seconds": 0.24,
                 "aimDeg": aim_deg,
                 "reason": f"approach_escape_{stance}" if escaping else f"approach_{stance}",
@@ -2408,7 +2409,7 @@ def compute_motor_step(
             fast_atk = str(fast_intent.get("attackKind") or "").lower()
             plan_skill = str(sp.get("primary_skill") or "").lower()
             if plan_skill == "cast" and use_cast and (now - ms.last_cast_at >= sp["cast_cooldown"]) and dist <= 280.0:
-                chosen_btn = BUTTON_BITS["cast"]
+                chosen_toks: tuple[str, ...] = ("cast",)
                 ms.last_cast_at = now
                 ms.swing_count += 1
             elif use_special and (
@@ -2418,17 +2419,17 @@ def compute_motor_step(
                 or (fast_atk == "special" and now - ms.last_special_at >= sp["special_cooldown"])
                 or (plan_skill not in ("attack", "primary") and now - ms.last_special_at >= sp["special_cooldown"] and ms.swing_count % 2 == 1)
             ):
-                chosen_btn = BUTTON_BITS["special"]
+                chosen_toks = ("special",)
                 ms.last_special_at = now
                 ms.swing_count += 1
             else:
-                chosen_btn = BUTTON_BITS["primary"]
+                chosen_toks = ("attack",)
                 ms.swing_count += 1
-            ms.active_button = chosen_btn
+            ms.active_tokens = chosen_toks
             ms.press_until = now + sp["press_sec"]
             ms.next_press = ms.press_until + sp["release_sec"]
 
-        buttons = ms.active_button if now < ms.press_until else 0
+        tokens_atk = ms.active_tokens if now < ms.press_until else ()
         if stance == "dodge_first":
             mx, my = normalize_vec(px * 0.9 + rep_x * 0.8 + pull_x, py * 0.9 + rep_y * 0.8 + pull_y)
             mx, my = mx * 0.75, my * 0.75
@@ -2442,7 +2443,7 @@ def compute_motor_step(
             "type": "pad",
             "moveX": mx,
             "moveY": my,
-            "buttons": buttons,
+            "tokens": tokens_atk,
             "seconds": 0.20,
             "aimDeg": aim_deg,
             "reason": f"attack_{stance}",
@@ -2505,7 +2506,7 @@ def compute_motor_step(
                     "type": "pad",
                     "moveX": 0.0,
                     "moveY": 0.0,
-                    "buttons": BUTTON_BITS["use"],
+                    "tokens": ("interact",),
                     "seconds": 0.25,
                     "reason": "use_reward",
                     "_interactBy": "slow_brain" if slow_ok else "fallback",
@@ -2539,12 +2540,12 @@ def compute_motor_step(
             ms.rew_unstuck_until = ms.avoider.escape_until
             ms.rew_unstuck_count = ms.avoider.escape_count
             # D108: Strictly forbid blind Dash in non-combat reward pathfinding/detour
-            btn = 0
+            toks_rew: tuple[str, ...] = ()
             return {
                 "type": "pad",
                 "moveX": sx,
                 "moveY": sy,
-                "buttons": btn,
+                "tokens": toks_rew,
                 "seconds": 0.28,
                 "aimDeg": screen_angle_deg(sx, sy),
                 "reason": "approach_reward_detour",
@@ -2556,7 +2557,7 @@ def compute_motor_step(
             "type": "pad",
             "moveX": sx * mag_r,
             "moveY": sy * mag_r,
-            "buttons": 0,
+            "tokens": (),
             "seconds": 0.14 if braking_rew else 0.28,
             "aimDeg": screen_angle_deg(sx, sy),
             "reason": "approach_reward",
@@ -2582,7 +2583,7 @@ def compute_motor_step(
             ms.avoider.reset_window()
             if now - ms.last_use_at >= 0.55:
                 ms.last_use_at = now
-                return {"type": "pad", "moveX": 0.0, "moveY": 0.0, "buttons": BUTTON_BITS["use"], "seconds": 0.25, "reason": "buy_shop_item"}
+                return {"type": "pad", "moveX": 0.0, "moveY": 0.0, "tokens": ("interact",), "seconds": 0.25, "reason": "buy_shop_item"}
             return {"type": "stop", "reason": "wait_shop_buy"}
         if ms.arrived_hold_key == shop_hold_key and sdist > IN_REACH_DIST:
             ms.arrived_hold_key = None
@@ -2595,18 +2596,18 @@ def compute_motor_step(
             nav_override=None if braking_shop else unstuck_nav_override,
             allow_escape=True,
         )
-        btn = 0
+        toks_shop: tuple[str, ...] = ()
         if escaping and esc_started and now - ms.last_dash_at >= 0.65:
-            cand_btn = ms.avoider.filter_dash(hero.get("x"), hero.get("y"), sx, sy, BUTTON_BITS["dash"], now)
-            if cand_btn & BUTTON_BITS["dash"]:
+            cand_toks = ms.avoider.filter_dash(hero.get("x"), hero.get("y"), sx, sy, ("dash",), now)
+            if "dash" in cand_toks:
                 ms.last_dash_at = now
-                btn = cand_btn
+                toks_shop = cand_toks
         mag_s = max(0.35, min(0.65, (sdist - 90.0) / 220.0)) if (braking_shop and not escaping) else 1.0
         return {
             "type": "pad",
             "moveX": sx * mag_s,
             "moveY": sy * mag_s,
-            "buttons": btn,
+            "tokens": toks_shop,
             "seconds": 0.14 if (braking_shop and not escaping) else 0.28,
             "aimDeg": screen_angle_deg(sx, sy),
             "reason": "approach_shop_detour" if escaping else "approach_shop",
@@ -2646,7 +2647,7 @@ def compute_motor_step(
                 "type": "pad",
                 "moveX": sx,
                 "moveY": sy,
-                "buttons": 0,
+                "tokens": (),
                 "seconds": 0.26,
                 "aimDeg": screen_angle_deg(sx, sy),
                 "reason": "explore_room_detour" if escaping else "explore_room",
@@ -2667,7 +2668,7 @@ def compute_motor_step(
                     "type": "pad",
                     "moveX": sx,
                     "moveY": sy,
-                    "buttons": 0,
+                    "tokens": (),
                     "seconds": 0.26,
                     "aimDeg": screen_angle_deg(sx, sy),
                     "reason": "combat_regroup_ally_detour" if escaping else "combat_regroup_ally",
@@ -4917,19 +4918,19 @@ class DualBrainRunner:
                     last_motor_reason = m_reason
                     self._log(f"Motor -> {m_reason} (room={room_name}, blocked={hero.get('blocked')}, doors={len(view.get('doors') or [])})")
                 if stype == "pad":
-                    btns = int(step.get("buttons", 0))
-                    self.client.send_pad(
+                    toks = normalize_intent_tokens(step.get("tokens"))
+                    self.client.send_intent(
                         step["moveX"], step["moveY"],
-                        buttons=btns,
+                        tokens=toks,
                         seconds=step.get("seconds", 0.25),
                         aim_deg=step.get("aimDeg"),
                     )
                     pad_active = True
                     self.stats["padCommandsSent"] += 1
-                    if btns & (BUTTON_BITS["primary"] | BUTTON_BITS["special"] | BUTTON_BITS["cast"]):
+                    if any(t in ("attack", "special", "cast") for t in toks):
                         self._attack_cmds_sent += 1
                     reason = step.get("reason")
-                    if btns & BUTTON_BITS["use"]:
+                    if "interact" in toks:
                         if step.get("_interactBy") == "slow_brain":
                             self.stats["slowInteractsExecuted"] += 1
                         else:
@@ -5030,9 +5031,9 @@ class DualBrainRunner:
                                 nav_cache_dir=nav_cache_dir,
                             )
                             if ally_step.get("type") == "pad":
-                                self.ally_client.send_pad(
+                                self.ally_client.send_intent(
                                     ally_step["moveX"], ally_step["moveY"],
-                                    buttons=ally_step.get("buttons", 0),
+                                    tokens=ally_step.get("tokens"),
                                     seconds=ally_step.get("seconds", 0.22),
                                     aim_deg=ally_step.get("aimDeg"),
                                 )

@@ -16,7 +16,6 @@
 
 local Session = import("protocol/session.lua")
 local Messages = import("protocol/messages.lua")
-local GuestInput = import("hack/guest_input.lua")
 local Personal = import("hack/seat_personal.lua")
 local SeatContext = import("hack/seat_context.lua")
 local SeatConfig = import("gameplay/seat_config.lua")
@@ -103,12 +102,12 @@ local function killTarget(self, world, id, unit, stockBoss)
     local hero = self:SeatHero(seat)
     if hero and (hero == unit or hero.ObjectId == id) then return false end
   end
-  local states = GuestInput.states(self)
-  for _, seat in ipairs(GuestInput.seats(self:StockSeat(), self.session.slots, states)) do
+  local states = self:GuestStates()
+  for _, seat in ipairs(self:GuestSeatIds()) do
     local state = states[seat]
     if state and state.room == world.load.room and state.load == world.load.generation
       and (state.id == id or state.actor == unit) then return false end
-    local guest = GuestInput.actor(rom.data, seat)
+    local guest = self:GuestActor(seat)
     if guest and guest.load == world.load.generation and (guest.id == id or guest.actor == unit) then return false end
   end
   local args = { Id = id }

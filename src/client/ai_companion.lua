@@ -1,27 +1,20 @@
--- Built-in pure-player AI companion controller (D134).
+-- Built-in pure-player AI companion controller (D134 / D137 v0.2.0).
 --
--- Strictly pure-player:
+-- Strictly pure-player & source-symmetric (Axiom A1):
 --   * Observes ONLY this guest seat's own synced view snapshot (`play.view.snaps[#snaps]`)
 --     and own modal state (`play.view.ownBoon`).
---   * Drives ONLY standard player inputs (`{ moveX, moveY, buttons, aimX, aimY }`) and
---     standard client cooperative choices (`exitVote`, `chooseBoon`, `cutscene`,
---     `closeRunClear`, `talk`).
---   * Yields automatically whenever an external controller (`play.scriptSample`) is active.
+--   * Translates decisions through Layer-1 `src/input/phi.lua` (`Phi.fromAi`) into
+--     canonical zero-source-tag `Intent` for `src/client/predictor.lua` (zero hardware
+--     button bitmasks, zero source branches).
 --   * Zero cheats, zero authority mutations, zero D040 platform/save touches.
 
-local Actions = import("protocol/actions.lua")
+local Phi = import("input/phi.lua")
 local MpApi = import("gameplay/mp_api.lua")
 local Fallback = MpApi.Fallback
 
 local AiCompanion = {}
-AiCompanion.STATE_SCHEMA = 1
+AiCompanion.STATE_SCHEMA = 2
 AiCompanion.__index = AiCompanion
-
-local BIT_CAST = Actions.bit("Attack1")     -- 1
-local BIT_PRIMARY = Actions.bit("Attack2")  -- 2
-local BIT_SPECIAL = Actions.bit("Attack3")  -- 4
-local BIT_DASH = Actions.bit("Rush")        -- 8
-local BIT_USE = Actions.bit("Use")          -- 16
 
 local PRESET_DEFAULTS = {
   ["guide-newcomer"] = { range = 330, primary = "special", useCast = true, followDist = 175 },
@@ -41,11 +34,11 @@ local function normalize(dx, dy)
   return clamp(dx / d, -1, 1), clamp(dy / d, -1, 1), d
 end
 
-local function primaryBitFor(skill)
+local function primarySlotFor(skill)
   local s = type(skill) == "string" and skill:lower() or ""
-  if s == "special" or s == "attack3" then return BIT_SPECIAL end
-  if s == "cast" or s == "attack1" then return BIT_CAST end
-  return BIT_PRIMARY
+  if s == "special" then return "special" end
+  if s == "cast" then return "cast" end
+  return "primary"
 end
 
 function AiCompanion.new(config)
@@ -59,7 +52,8 @@ function AiCompanion.new(config)
   return setmetatable({
     preset = presetId,
     preferredRange = range,
-    primaryBit = primaryBitFor(skill),
+    primarySlot = primarySlotFor(skill),
+    phiAdapter = Phi.newAdapter(),
     useCast = def.useCast ~= false,
     followDist = def.followDist or 170,
     lastDashAt = -10,
@@ -187,17 +181,18 @@ function AiCompanion:stepModals(play, snap, now)
 end
 
 function AiCompanion:step(play, now, opts)
+  self.phiAdapter = self.phiAdapter or Phi.newAdapter()
   local view = play and play.view
   local snaps = view and view.snaps
   local snap = snaps and snaps[#snaps]
   local seat = play and play.seat
   if not snap or not seat then
-    return { moveX = 0, moveY = 0, buttons = 0, aimX = 0, aimY = 0 }
+    return Phi.empty()
   end
 
   local skipModals = type(opts) == "table" and opts.skipModals == true
   if not skipModals and self:stepModals(play, snap, now) then
-    return { moveX = 0, moveY = 0, buttons = 0, aimX = 0, aimY = 0 }
+    return Phi.empty()
   end
 
   -- Scan only this seat's own synced snapshot entities.
@@ -213,7 +208,7 @@ function AiCompanion:step(play, now, opts)
   end
 
   if not me then
-    return { moveX = 0, moveY = 0, buttons = 0, aimX = 0, aimY = 0 }
+    return Phi.empty()
   end
 
   for _, ent in ipairs(ents) do
@@ -249,92 +244,114 @@ function AiCompanion:step(play, now, opts)
     self.nextStrafeFlip = now + 2.4
   end
 
-  local moveX, moveY, aimX, aimY, buttons = 0, 0, 0, 0, 0
+  local moveX, moveY, aimPoint, markedTargetKeys = 0, 0, nil, nil
+  local actions = {}
   local lowHp = type(me.hp) == "number" and type(me.mhp) == "number" and me.mhp > 0 and (me.hp / me.mhp) < 0.35
 
   -- Priority 1: Evade close hostile projectile with perpendicular dash.
   if dangerProj then
     local px, py = normalize(me.x - dangerProj.x, me.y - dangerProj.y)
-    -- Strafe perpendicular + slightly away from incoming projectile
     local sx, sy = normalize(px - py * self.strafeSign * 0.7, py + px * self.strafeSign * 0.7)
     moveX, moveY = sx, sy
-    aimX, aimY = -px, -py
+    aimPoint = { x = dangerProj.x, y = dangerProj.y }
     if now >= self.lastDashAt + 0.95 then
-      buttons = buttons + BIT_DASH
+      actions[#actions + 1] = { kind = "dash" }
       self.lastDashAt = now
     end
-    return { moveX = moveX, moveY = moveY, buttons = buttons, aimX = aimX, aimY = aimY }
+    return Phi.fromAi(self.phiAdapter, {
+      moveX = moveX,
+      moveY = moveY,
+      aimPoint = aimPoint,
+      actions = actions,
+      heroPos = { x = me.x, y = me.y },
+    })
   end
 
   -- Priority 2: Engage active enemies using preset combat range & primary skill.
   if nearestEnemy then
     local ex, ey, edist = normalize(nearestEnemy.x - me.x, nearestEnemy.y - me.y)
-    aimX, aimY = ex, ey
+    aimPoint = { x = nearestEnemy.x, y = nearestEnemy.y }
+    if type(nearestEnemy.id) == "number" and nearestEnemy.id > 0 then
+      markedTargetKeys = { math.floor(nearestEnemy.id) }
+    end
     local pref = self.preferredRange
     local tooClose = (lowHp and edist < pref + 40) or (pref >= 240 and edist < pref - 95)
 
     if tooClose then
-      -- Kite away & dash if cornered
       moveX, moveY = normalize(-ex - ey * self.strafeSign * 0.45, -ey + ex * self.strafeSign * 0.45)
       if edist < 125 and now >= self.lastDashAt + 1.1 then
-        buttons = buttons + BIT_DASH
+        actions[#actions + 1] = { kind = "dash" }
         self.lastDashAt = now
       end
     elseif edist > pref + 70 then
-      -- Approach enemy (gap-close dash if far)
       moveX, moveY = ex, ey
       if edist > pref + 260 and now >= self.lastDashAt + 1.3 then
-        buttons = buttons + BIT_DASH
+        actions[#actions + 1] = { kind = "dash" }
         self.lastDashAt = now
       end
     else
-      -- Maintain comfortable combat distance with gentle orbit strafe
       moveX, moveY = normalize(-ey * self.strafeSign, ex * self.strafeSign)
     end
 
-    -- Crisp pulsed attacks so press edges fire reliably without holding buttons permanently.
     if self.useCast and edist <= pref + 130 and now >= self.lastCastAt + 3.2 then
-      buttons = buttons + BIT_CAST
+      actions[#actions + 1] = { kind = "attack_fire", slot = "cast" }
       self.lastCastAt = now
     elseif edist <= pref + 100 then
       if now >= self.nextAttackAt then
         self.attackPulseUntil = now + 0.14
         self.nextAttackAt = now + 0.38
-      end
-      if now <= self.attackPulseUntil then
-        local attackBit = edist <= 135 and BIT_PRIMARY or self.primaryBit
-        buttons = buttons + attackBit
+        local slot = edist <= 135 and "primary" or (self.primarySlot or "primary")
+        actions[#actions + 1] = { kind = "attack_fire", slot = slot }
       end
     end
 
-    return { moveX = moveX, moveY = moveY, buttons = buttons, aimX = aimX, aimY = aimY }
+    return Phi.fromAi(self.phiAdapter, {
+      moveX = moveX,
+      moveY = moveY,
+      aimPoint = aimPoint,
+      markedTargetKeys = markedTargetKeys,
+      actions = actions,
+      heroPos = { x = me.x, y = me.y },
+    })
   end
 
   -- Priority 3: Room clear — pick up nearby unclaimed reward/loot.
   if nearestLoot then
     local lx, ly, ldist = normalize(nearestLoot.x - me.x, nearestLoot.y - me.y)
-    aimX, aimY = lx, ly
+    aimPoint = { x = nearestLoot.x, y = nearestLoot.y }
     if ldist > 85 then
       moveX, moveY = lx, ly
     elseif now >= self.lastUseAt + 0.9 then
-      buttons = buttons + BIT_USE
+      actions[#actions + 1] = { kind = "interact", interactKind = "use", targetObjectId = nearestLoot.id or 1 }
       self.lastUseAt = now
     end
-    return { moveX = moveX, moveY = moveY, buttons = buttons, aimX = aimX, aimY = aimY }
+    return Phi.fromAi(self.phiAdapter, {
+      moveX = moveX,
+      moveY = moveY,
+      aimPoint = aimPoint,
+      actions = actions,
+      heroPos = { x = me.x, y = me.y },
+    })
   end
 
   -- Priority 4: Follow human ally smoothly so AI stays by their side across rooms.
   if ally and bestAllyDist > self.followDist then
     local ax, ay = normalize(ally.x - me.x, ally.y - me.y)
     moveX, moveY = ax, ay
-    aimX, aimY = ax, ay
+    aimPoint = { x = ally.x, y = ally.y }
     if bestAllyDist > 480 and now >= self.lastDashAt + 1.4 then
-      buttons = buttons + BIT_DASH
+      actions[#actions + 1] = { kind = "dash" }
       self.lastDashAt = now
     end
   end
 
-  return { moveX = moveX, moveY = moveY, buttons = buttons, aimX = aimX, aimY = aimY }
+  return Phi.fromAi(self.phiAdapter, {
+    moveX = moveX,
+    moveY = moveY,
+    aimPoint = aimPoint,
+    actions = actions,
+    heroPos = { x = me.x, y = me.y },
+  })
 end
 
 return AiCompanion
