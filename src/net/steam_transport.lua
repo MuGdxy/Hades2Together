@@ -14,6 +14,7 @@
 
 local BinWire = import("protocol/bin_wire.lua")
 local Codec = import("protocol/codec.lua")
+local Messages = import("protocol/messages.lua")
 local NetBudget = import("protocol/net_budget.lua")
 
 local SteamTransport = {
@@ -27,6 +28,7 @@ local SteamTransport = {
   MAX_RECV_BATCH = 32,
   EResultOK = 1,
   EResultLimitExceeded = 25,
+  EResultIgnored = 29,
   STATE_NONE = 0,
   STATE_CONNECTING = 1,
   STATE_FINDING_ROUTE = 2,
@@ -191,6 +193,9 @@ function SteamTransport.adopt(stream)
   stream.sentBytes = stream.sentBytes or 0
   stream.replaced = stream.replaced or 0
   stream.peak = stream.peak or 0
+  stream.lane1IgnoredCount = stream.lane1IgnoredCount or 0
+  stream.droppedStaleSnaps = stream.droppedStaleSnaps or 0
+  stream.pendingResyncReqs = stream.pendingResyncReqs or {}
   ensureLanes(stream)
   return stream
 end
@@ -213,6 +218,10 @@ local function freshStream(api, conn, clock, remoteSteamId64)
     lane1 = newLaneQueue(),
     lane2 = newLaneQueue(),
     lanesConfigured = false,
+    lanesError = nil,
+    lane1IgnoredCount = 0,
+    droppedStaleSnaps = 0,
+    pendingResyncReqs = {},
     readBytes = 0,
     sentBytes = 0,
     replaced = 0,
@@ -222,6 +231,10 @@ local function freshStream(api, conn, clock, remoteSteamId64)
     local ok, res = pcall(api.configure_lanes, conn)
     if ok and (res == SteamTransport.EResultOK or res == true) then
       st.lanesConfigured = true
+      st.lanesError = nil
+    else
+      st.lanesConfigured = false
+      st.lanesError = ok and res or tostring(res)
     end
   end
   return st
@@ -294,12 +307,22 @@ end
 
 function Stream:configureLanes()
   if self.closed or not self.api or type(self.api.configure_lanes) ~= "function" or not self.conn then
-    return false
+    self.lanesConfigured = false
+    self.lanesError = "configure_lanes unavailable"
+    return false, self.lanesError
   end
   local res = self.api.configure_lanes(self.conn)
   local ok = (res == SteamTransport.EResultOK or res == true)
-  if ok then self.lanesConfigured = true end
-  return ok
+  self.lanesConfigured = ok
+  self.lanesError = ok and nil or res
+  return ok, self.lanesError
+end
+
+function Stream:takeResyncReqs()
+  local list = self.pendingResyncReqs
+  if type(list) ~= "table" or #list == 0 then return nil end
+  self.pendingResyncReqs = {}
+  return list
 end
 
 function Stream:pendingReliable()
@@ -467,11 +490,11 @@ function Stream:sendEncoded(kind, bytes, tick, opts)
   local lane = explicitLane or NetBudget.LANE_EVENT
 
   if lane == NetBudget.LANE_SNAPSHOT then
-    if not (opts and opts.allowOversize) and #bytes > NetBudget.LANE1_MAX_PACKET_BYTES then
+    local frameBytes = 4 + #bytes
+    if frameBytes > NetBudget.LANE1_MAX_PACKET_BYTES then
       return nil, "lane1 packet exceeds mtu"
     end
     supersedeLane1(self, kind, type(tick) == "number" and tick or nil)
-    local frameBytes = 4 + #bytes
     if self:pending() + frameBytes > SteamTransport.MAX_PENDING then
       return nil, "send backlog full"
     end
@@ -600,7 +623,17 @@ function Stream:flush()
     if res == SteamTransport.EResultOK or res == true then
       self.sentBytes = self.sentBytes + #frame.bytes
       lanePop(l1)
-    elseif res == SteamTransport.EResultLimitExceeded or res == "limit" then
+    elseif res == SteamTransport.EResultIgnored
+      or res == -SteamTransport.EResultIgnored
+      or res == "ignored" then
+      -- Valve ISteamNetworkingSockets UnreliableNoDelay returns k_EResultIgnored (29)
+      -- when the frame cannot be sent immediately without delaying; consume the
+      -- stale snapshot and keep the connection alive.
+      self.lane1IgnoredCount = (self.lane1IgnoredCount or 0) + 1
+      lanePop(l1)
+    elseif res == SteamTransport.EResultLimitExceeded
+      or res == -SteamTransport.EResultLimitExceeded
+      or res == "limit" then
       break
     else
       self:close("steam send failed:" .. tostring(res))
@@ -678,6 +711,109 @@ function Stream:pollConnect(now)
   return false
 end
 
+local function cacheSnap2Meta(stream, msg)
+  if type(msg) ~= "table" or msg.t ~= "snap2" or msg._lane1 then return end
+  local entsByKey = {}
+  local ents = type(msg.ents) == "table" and msg.ents or {}
+  for i = 1, #ents do
+    local e = ents[i]
+    if type(e) == "table" and e.k ~= nil then
+      local copy = {}
+      for k, v in pairs(e) do copy[k] = v end
+      entsByKey[e.k] = copy
+    end
+  end
+  stream.lastSnap2Meta = {
+    room = msg.room,
+    ack = msg.ack,
+    hud = msg.hud,
+    names = msg.names,
+    app = msg.app,
+    entsByKey = entsByKey,
+  }
+end
+
+local function lane1ToSnap2(stream, raw)
+  local meta = stream.lastSnap2Meta
+  local inst = raw.roomInst or (meta and meta.room and meta.room.inst) or 1
+  local ents = {}
+  local entsByKey = meta and meta.entsByKey
+  local rawEnts = raw.entities or {}
+  for i = 1, #rawEnts do
+    local src = rawEnts[i]
+    local cls = src.c or "unit"
+    local k = src.key
+    if type(k) == "number" then
+      k = tostring(inst) .. (cls == "proj" and ":p" or ":") .. tostring(math.floor(k))
+    elseif type(k) ~= "string" or not Messages.validEntityKey(k) then
+      k = tostring(inst) .. (cls == "proj" and ":p" or ":") .. tostring(i)
+    end
+    local base = entsByKey and (entsByKey[k] or entsByKey[src.key]) or nil
+    local e = {}
+    if base then
+      for bk, bv in pairs(base) do e[bk] = bv end
+    end
+    e.k = k
+    e.c = cls
+    if src.x ~= nil then e.x = src.x end
+    if src.y ~= nil then e.y = src.y end
+    if src.vx ~= nil then e.vx = src.vx end
+    if src.vy ~= nil then e.vy = src.vy end
+    if src.a ~= nil then e.a = src.a end
+    if src.hp ~= nil then e.hp = src.hp end
+    if src.mhp ~= nil then e.mhp = src.mhp end
+    if src.al ~= nil then e.al = src.al end
+    if type(src.tpEpoch) == "number" and src.tpEpoch >= 1 and src.tpEpoch % 1 == 0 then
+      e.tp = src.tpEpoch
+    end
+    ents[i] = e
+  end
+  local room = meta and meta.room or nil
+  if room and raw.roomInst ~= nil and room.inst ~= raw.roomInst then
+    room = nil
+  end
+  return {
+    t = "snap2",
+    v = Messages.VIEW,
+    tick = raw.tick,
+    time = raw.time,
+    room = room,
+    ack = (meta and meta.ack) or {},
+    ents = ents,
+    hud = (meta and meta.hud) or {},
+    names = meta and meta.names or nil,
+    app = meta and meta.app or nil,
+    _lane1 = true,
+    _lane1Meta = {
+      roomInst = raw.roomInst,
+      isKeyframe = raw.isKeyframe,
+      baselineTick = raw.baselineTick,
+      truncated = raw.truncated,
+      byKey = raw.byKey,
+    },
+  }
+end
+
+local function recordStaleSnapResync(stream, reason)
+  local reqReason = (type(reason) == "string" and #reason > 0) and reason or "unknown_baseline"
+  reqReason = reqReason:gsub("[%z\1-\31\127]", " ")
+  if #reqReason > 256 then reqReason = reqReason:sub(1, 256) end
+  if reqReason:find("unknown_baseline", 1, true) then
+    reqReason = "unknown_baseline"
+  elseif reqReason:find("bin delta base mismatch", 1, true) then
+    reqReason = "bin_delta_base_mismatch"
+  end
+  stream.droppedStaleSnaps = (stream.droppedStaleSnaps or 0) + 1
+  local req = Messages.snapResyncReq(reqReason)
+  stream.pendingResyncReqs = stream.pendingResyncReqs or {}
+  stream.pendingResyncReqs[#stream.pendingResyncReqs + 1] = req
+  if type(stream.onSnapResyncReq) == "function" then
+    pcall(stream.onSnapResyncReq, req, stream)
+  elseif not stream.guardedBy and stream.autoResync ~= false and not stream.closed then
+    stream:send("snap_resync_req", req, { lane = NetBudget.LANE_EVENT })
+  end
+end
+
 function Stream:drain()
   local items = {}
   local itemCount = 0
@@ -689,29 +825,50 @@ function Stream:drain()
   local clock = self.clock
   local stopAt = clock and clock() + SteamTransport.READ_SECONDS
 
-  local function decodePayload(chunk)
+  local function decodePayload(chunk, msgLane)
     if BinWire.isBinFrame(chunk) then
       local btag = chunk:byte(1)
-      if btag == BinWire.TAG_IN then
-        return BinWire.decodeInput(chunk)
+      if BinWire.TAG_IN and btag == BinWire.TAG_IN then
+        local msg, err = BinWire.decodeInput(chunk)
+        return msg, err, false
       elseif btag == BinWire.TAG_SNAP then
         self.binDec = self.binDec or BinWire.newDecoder()
-        return BinWire.decodeSnap(self.binDec, chunk)
+        local isDeltaSnap = (#chunk >= 2) and (chunk:byte(2) % 2 == 1)
+        local msg, err = BinWire.decodeSnap(self.binDec, chunk)
+        if msg then
+          cacheSnap2Meta(self, msg)
+          return msg, nil, false
+        end
+        local recoverable = isDeltaSnap or msgLane == NetBudget.LANE_SNAPSHOT
+          or (type(err) == "string" and (err:find("bin delta base mismatch", 1, true) ~= nil
+            or err:find("unknown_baseline", 1, true) ~= nil))
+        return nil, err, recoverable
       elseif btag == BinWire.TAG_EV then
         self.binDec = self.binDec or BinWire.newDecoder()
-        return BinWire.decodeEv2(self.binDec, chunk)
+        local msg, err = BinWire.decodeEv2(self.binDec, chunk)
+        return msg, err, false
       elseif BinWire.TAG_LANE0 and btag == BinWire.TAG_LANE0 then
-        return BinWire.decodeLane0Event(chunk)
+        local msg, err = BinWire.decodeLane0Event(chunk)
+        return msg, err, false
       elseif BinWire.TAG_LANE1 and btag == BinWire.TAG_LANE1 then
-        self.peerSnapDec = self.peerSnapDec or BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K)
-        return BinWire.decodeDelta(self.peerSnapDec, chunk)
+        self.peerSnapCodec = self.peerSnapCodec or self.peerSnapDec or BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K)
+        self.peerSnapDec = self.peerSnapCodec
+        local raw, err = BinWire.decodeDelta(self.peerSnapCodec, chunk)
+        if raw then
+          return lane1ToSnap2(self, raw), nil, true
+        end
+        return nil, err or "unknown_baseline", true
       end
-      return nil
+      return nil, "unknown binary tag", msgLane == NetBudget.LANE_SNAPSHOT
     end
-    return Codec.decode(chunk)
+    local msg, err = Codec.decode(chunk)
+    if msg and msg.t == "snap2" then
+      cacheSnap2Meta(self, msg)
+    end
+    return msg, err, msgLane == NetBudget.LANE_SNAPSHOT
   end
 
-  local function consumeIncoming()
+  local function consumeIncoming(msgLane)
     while not self.closed and not self.closing do
       if #self.incoming < self.needed then return true end
       local chunk = self.incoming:sub(1, self.needed)
@@ -725,16 +882,23 @@ function Stream:drain()
         end
         self.readingBody = true
       else
-        local msg = decodePayload(chunk)
+        local msg, err, recoverableSnap = decodePayload(chunk, msgLane)
         if type(msg) ~= "table" or type(msg.t) ~= "string" then
-          self:close("invalid encoded message")
-          return false
-        end
-        itemCount = itemCount + 1
-        items[itemCount] = { kind = msg.t, msg = msg }
-        self.readingBody, self.needed = false, 4
-        if stopAt and itemCount % 16 == 0 and clock() >= stopAt then
-          return false
+          if recoverableSnap then
+            -- Never disconnect on dropped/out-of-order Lane 1 snapshot delta!
+            recordStaleSnapResync(self, err or "unknown_baseline")
+            self.readingBody, self.needed = false, 4
+          else
+            self:close("invalid encoded message")
+            return false
+          end
+        else
+          itemCount = itemCount + 1
+          items[itemCount] = { kind = msg.t, msg = msg }
+          self.readingBody, self.needed = false, 4
+          if stopAt and itemCount % 16 == 0 and clock() >= stopAt then
+            return false
+          end
         end
       end
     end
@@ -742,7 +906,7 @@ function Stream:drain()
   end
 
   if #self.incoming >= self.needed then
-    if not consumeIncoming() then return items end
+    if not consumeIncoming(nil) then return items end
   end
 
   while not self.closed and not self.closing and budget > 0 do
@@ -752,12 +916,13 @@ function Stream:drain()
       local entry = msgs[i]
       if entry == nil then break end
       local payload = type(entry) == "table" and entry.payload or entry
+      local msgLane = type(entry) == "table" and entry.lane or nil
       if type(payload) == "string" and #payload > 0 then
         self.incoming = self.incoming .. payload
         self.readBytes = self.readBytes + #payload
         budget = budget - #payload
       end
-      if not consumeIncoming() then return items end
+      if not consumeIncoming(msgLane) then return items end
     end
     if stopAt and clock() >= stopAt then break end
   end

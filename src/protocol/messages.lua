@@ -24,8 +24,15 @@ function Messages.hello(name, protocol, view, watch, bin)
   }
 end
 
-function Messages.welcome(playerId, maxPlayers, bin)
-  return { t = "welcome", protocol = Messages.PROTOCOL, playerId = playerId, maxPlayers = maxPlayers, bin = bin }
+function Messages.welcome(playerId, maxPlayers, bin, generation)
+  return {
+    t = "welcome",
+    protocol = Messages.PROTOCOL,
+    playerId = playerId,
+    maxPlayers = maxPlayers,
+    bin = bin,
+    generation = generation == nil and 1 or generation,
+  }
 end
 
 function Messages.ping(id)
@@ -226,8 +233,8 @@ local ACT_PHASES = set("charge", "fire", "recover", "spawn")
 Messages.ACT_PHASES = ACT_PHASES
 local ACT_FIELDS = set("w", "ph", "t0")
 -- D137 §9.4 V-06: purged pure visual pres_mirror fields (intro, bnr, bgm) from ROOM_FIELDS.
--- D137 §9.1/§9.3 Bug 2: added M-02 flipped, M-03 encounterName & encounterSpawns, MP-09 buy.
-local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "ld", "tm", "fb", "cr", "boss", "clear", "cut", "flipped", "encounterName", "encounterSpawns", "buy")
+-- D137 §9.1/§9.3 Bug 2: added M-02 flipped, M-03 encounterName/challengeEncounterName & encounterSpawns, MP-09 buy.
+local ROOM_FIELDS = set("name", "inst", "exits", "combat", "sync", "wait", "exit", "dlg", "gat", "mode", "ld", "tm", "fb", "cr", "boss", "clear", "cut", "flipped", "encounterName", "challengeEncounterName", "encounterSpawns", "buy")
 local BOSS_BAR_FIELDS = set("id", "name", "hp", "mhp", "arm", "marm", "sh", "st", "sts", "ph", "phs", "grp", "inv")
 Messages.MAX_BOSS_BARS = 8
 local CLEAR_FIELDS = set("id", "kind", "time", "shrine", "msg", "left", "closed")
@@ -304,6 +311,25 @@ local ROOM_BUY_FIELDS = set("buyId", "item", "confirms", "deadline", "pending")
 local function isBoolean(value) return type(value) == "boolean" end
 local function isSeat(value) return integer(value, 1, VIEW_LIMITS.seats) end
 local function isId(value) return integer(value, 1, 9007199254740991) end
+
+local WELCOME_FIELDS = set("t", "protocol", "playerId", "maxPlayers", "bin", "generation", "watch")
+
+function Messages.validWelcome(msg)
+  if type(msg) ~= "table" or msg.t ~= "welcome" or not onlyKeys(msg, WELCOME_FIELDS) then
+    return false
+  end
+  if not Messages.accepts(msg.protocol) then return false end
+  if not optional(msg.bin, function(v) return integer(v, 1, 16) end) then return false end
+  if not optional(msg.generation, isId) then return false end
+  if msg.watch == true then
+    return msg.playerId == nil and msg.maxPlayers == nil
+  end
+  if msg.watch ~= nil then return false end
+  if not isSeat(msg.playerId) then return false end
+  if not optional(msg.maxPlayers, isSeat) then return false end
+  if msg.maxPlayers ~= nil and msg.playerId > msg.maxPlayers then return false end
+  return true
+end
 local function validColor(color)
   return denseArray(color, 4, finiteNumber) and #color == 4
 end
@@ -488,6 +514,7 @@ local function validRoom2(room)
     and optional(room.cut, Messages.validCutsceneState)
     and optional(room.flipped, isBoolean)
     and optional(room.encounterName, Messages.validResourceName)
+    and optional(room.challengeEncounterName, Messages.validResourceName)
     and optional(room.encounterSpawns, function(v) return denseArray(v, 256, Messages.validResourceName) end)
     and optional(room.buy, Messages.validRoomBuy)
     -- D075: the one shared dialogue (private dialogues play on their seat's guest).
@@ -504,7 +531,7 @@ local function validRoom2(room)
 end
 
 -- D137 M-02/M-03 standalone room-entry metadata message (delivered on Lane 0 before LoadMap).
-local ROOM_MSG_FIELDS = set("t", "name", "inst", "flipped", "encounterName", "encounterSpawns", "exits", "combat", "mode", "ld")
+local ROOM_MSG_FIELDS = set("t", "name", "inst", "flipped", "encounterName", "challengeEncounterName", "encounterSpawns", "exits", "combat", "mode", "ld")
 function Messages.room(name, inst, flipped, encounterName, encounterSpawns, opts)
   if type(name) == "table" then
     local spec = name
@@ -514,6 +541,7 @@ function Messages.room(name, inst, flipped, encounterName, encounterSpawns, opts
       inst = spec.inst,
       flipped = spec.flipped == true,
       encounterName = spec.encounterName,
+      challengeEncounterName = spec.challengeEncounterName,
       encounterSpawns = spec.encounterSpawns,
       exits = spec.exits,
       combat = spec.combat,
@@ -528,6 +556,7 @@ function Messages.room(name, inst, flipped, encounterName, encounterSpawns, opts
     inst = inst,
     flipped = flipped == true,
     encounterName = encounterName,
+    challengeEncounterName = o.challengeEncounterName,
     encounterSpawns = encounterSpawns,
     exits = o.exits,
     combat = o.combat,
@@ -542,6 +571,7 @@ function Messages.validRoom(msg)
     and isId(msg.inst)
     and isBoolean(msg.flipped)
     and Messages.validResourceName(msg.encounterName)
+    and optional(msg.challengeEncounterName, Messages.validResourceName)
     and denseArray(msg.encounterSpawns, 256, Messages.validResourceName)
     and optional(msg.exits, isBoolean)
     and optional(msg.combat, isBoolean)
@@ -1464,6 +1494,7 @@ Messages.D137_LANE = {
   E_HUB_DEPART = NetBudget.LANE_EVENT,
   E_LEAVE = NetBudget.LANE_EVENT,
   room = NetBudget.LANE_EVENT,
+  snap_resync_req = NetBudget.LANE_EVENT,
 }
 
 local function buildD137(tag, env, fields, allowedKeys)
@@ -1946,6 +1977,18 @@ function Messages.validELeave(msg)
     and Messages.validateEnv(msg.env) and Messages.validRawText(msg.reason)
 end
 
+-- D137 W4-A Lane 0 control message: client -> authority request for an immediate
+-- snapshot keyframe upon Lane 1 missing/evicted baseline or delta mismatch.
+local SNAP_RESYNC_REQ_FIELDS = set("t", "reason")
+function Messages.snapResyncReq(reason)
+  return { t = "snap_resync_req", reason = reason or "unknown_baseline" }
+end
+function Messages.validSnapResyncReq(msg)
+  return type(msg) == "table" and msg.t == "snap_resync_req"
+    and onlyKeys(msg, SNAP_RESYNC_REQ_FIELDS)
+    and Messages.validRawText(msg.reason)
+end
+
 -- Unified D137 constructor & validator registry
 Messages.D137 = {
   E_POSE = Messages.ePose,
@@ -1979,6 +2022,7 @@ Messages.D137 = {
   E_HUB_DEPART = Messages.eHubDepart,
   E_LEAVE = Messages.eLeave,
   room = Messages.room,
+  snap_resync_req = Messages.snapResyncReq,
 }
 
 local D137_VALIDATORS = {
@@ -2013,6 +2057,7 @@ local D137_VALIDATORS = {
   E_HUB_DEPART = Messages.validEHubDepart,
   E_LEAVE = Messages.validELeave,
   room = Messages.validRoom,
+  snap_resync_req = Messages.validSnapResyncReq,
 }
 
 function Messages.validateD137(msg)
