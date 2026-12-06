@@ -204,8 +204,135 @@ function Game:GetEffectiveBaseDamage(seat, weaponName, projName, sjson, staticBa
   return math.max(0, dmg)
 end
 
+-- D137 W6-A (Opus Blocker M-1): Authoritative enemy attack / projectile base damage
+-- lookup across live engine properties, retail Lua data tables, and SJSON definitions.
+-- Returns a positive number when found, or nil so callers fall back to 10 only when
+-- every authoritative source is genuinely absent.
+function Game:GetEnemyAttackBaseDamage(sourceKey, weaponName, projKey, sjson)
+  local g = type(rom) == "table" and rom.game or nil
+  local enemy = findEnemyByKey(g, sourceKey)
+  local enemyId = (type(enemy) == "table" and enemy.ObjectId) or resolveNumericId(sourceKey)
+
+  local candidates, seen = {}, {}
+  local function addCandidate(name)
+    if type(name) == "string" and name ~= "" and not seen[name] then
+      seen[name] = true
+      candidates[#candidates + 1] = name
+    end
+  end
+
+  if type(weaponName) == "string" and weaponName ~= "" then
+    if type(g) == "table" and type(g.WeaponData) == "table" and type(g.WeaponData[weaponName]) == "table" then
+      local wd = g.WeaponData[weaponName]
+      addCandidate(wd.Projectile)
+      if type(wd.AIData) == "table" then
+        addCandidate(wd.AIData.ProjectileName)
+      end
+    end
+    if sjson and type(sjson.getWeapon) == "function" then
+      local sw = sjson:getWeapon(weaponName)
+      if type(sw) == "table" then
+        addCandidate(sw.Projectile)
+      end
+    end
+    addCandidate(weaponName)
+  end
+  if type(projKey) == "string" and projKey ~= ""
+    and not projKey:match("^%d+:p%d+$") and not projKey:match("^%d+$") then
+    addCandidate(projKey)
+  end
+  if type(enemy) == "table" then
+    addCandidate(enemy.WeaponName)
+    addCandidate(enemy.DefaultWeapon)
+    if type(g) == "table" and type(g.EnemyData) == "table" and type(enemy.Name) == "string" then
+      local ed = g.EnemyData[enemy.Name]
+      if type(ed) == "table" and type(ed.DefaultAIData) == "table" then
+        addCandidate(ed.DefaultAIData.ProjectileName)
+      end
+    end
+  end
+
+  -- 1. Live active enemy unit + engine GetProjectileProperty / GetProjectileDataValue.
+  if type(g) == "table" then
+    if type(g.GetProjectileProperty) == "function" and type(enemyId) == "number" then
+      for i = 1, #candidates do
+        local okP, val = pcall(g.GetProjectileProperty, { Id = enemyId, WeaponName = candidates[i], Property = "Damage" })
+        if okP and type(val) == "number" and val > 0 then
+          return val
+        end
+      end
+    end
+    if type(g.GetProjectileDataValue) == "function" then
+      for i = 1, #candidates do
+        local okD, val = pcall(g.GetProjectileDataValue, { Name = candidates[i], Property = "Damage" })
+        if okD and type(val) == "number" and val > 0 then
+          return val
+        end
+      end
+    end
+
+    -- 2. Retail global ProjectileData / WeaponData / EnemyData tables.
+    if type(g.ProjectileData) == "table" then
+      for i = 1, #candidates do
+        local pd = g.ProjectileData[candidates[i]]
+        if type(pd) == "table" then
+          local d = tonumber(pd.Damage) or tonumber(pd.DamageAmount)
+          if d and d > 0 then return d end
+        end
+      end
+    end
+    if type(g.WeaponData) == "table" and type(weaponName) == "string" then
+      local wd = g.WeaponData[weaponName]
+      if type(wd) == "table" then
+        local d = tonumber(wd.Damage) or tonumber(wd.DamageAmount)
+        if d and d > 0 then return d end
+        local linked = wd.Projectile or (type(wd.AIData) == "table" and wd.AIData.ProjectileName) or nil
+        if type(linked) == "string" and type(g.ProjectileData) == "table" and type(g.ProjectileData[linked]) == "table" then
+          local ld = tonumber(g.ProjectileData[linked].Damage) or tonumber(g.ProjectileData[linked].DamageAmount)
+          if ld and ld > 0 then return ld end
+        end
+      end
+    end
+    if type(g.EnemyData) == "table" and type(enemy) == "table" and type(enemy.Name) == "string" then
+      local ed = g.EnemyData[enemy.Name]
+      if type(ed) == "table" then
+        if type(ed.WeaponData) == "table" and type(weaponName) == "string" and type(ed.WeaponData[weaponName]) == "table" then
+          local wd = tonumber(ed.WeaponData[weaponName].Damage) or tonumber(ed.WeaponData[weaponName].DamageAmount)
+          if wd and wd > 0 then return wd end
+        end
+        local d = tonumber(ed.Damage) or (type(ed.DefaultAIData) == "table" and tonumber(ed.DefaultAIData.Damage))
+        if d and d > 0 then return d end
+      end
+    end
+  end
+
+  -- 3. Static SJSON projectile / weapon definitions.
+  if sjson then
+    if type(sjson.getProjectile) == "function" then
+      for i = 1, #candidates do
+        local pdef = sjson:getProjectile(candidates[i])
+        if type(pdef) == "table" and type(pdef.Damage) == "number" and pdef.Damage > 0 then
+          return pdef.Damage
+        end
+      end
+    end
+    if type(sjson.getWeapon) == "function" and type(weaponName) == "string" then
+      local wdef = sjson:getWeapon(weaponName)
+      if type(wdef) == "table" and type(wdef.Damage) == "number" and wdef.Damage > 0 then
+        return wdef.Damage
+      end
+    end
+  end
+
+  return nil
+end
+
 -- D137 W4-B1 (Astra #2 / Opus F-3): Apply adjudicated E_HIT damage to real enemy HP
 -- through retail `Damage(target, triggerArgs)` (with full provenance fields).
+-- D137 W6-A (Opus Major M-3): When Adjudicate already applied LifetimeNonExMultiplier
+-- (e.g. LobLifetimeDamageTrait 1.5x) into `ev.damage`, zero `fullArgs.LifetimeFraction`
+-- so retail `CalculateDamageMultipliers` (CombatLogic.lua:813-815) never multiplies a
+-- second time (1.5x stays strictly 1.5x, NEVER 2.25x).
 function Game:ApplyAdjudicatedEnemyDamage(ev)
   if type(ev) ~= "table" then return false, "invalid_ev" end
   local g = type(rom) == "table" and rom.game or nil
@@ -216,11 +343,12 @@ function Game:ApplyAdjudicatedEnemyDamage(ev)
   local srcArgs = type(ev.triggerArgs) == "table" and ev.triggerArgs or {}
   local fullArgs = {}
   for k, v in pairs(srcArgs) do fullArgs[k] = v end
+  local lifeAlreadyApplied = (ev.lifetimeMultiplierApplied == true) or (srcArgs.LifetimeMultiplierApplied == true)
   fullArgs.DamageAmount = tonumber(ev.damage) or tonumber(fullArgs.DamageAmount) or 0
   fullArgs.SourceProjectile = fullArgs.SourceProjectile or fullArgs.WeaponName
   fullArgs.ProjectileVolley = fullArgs.ProjectileVolley or 0
   fullArgs.DistanceSquared = fullArgs.DistanceSquared or 0
-  fullArgs.LifetimeFraction = fullArgs.LifetimeFraction or 0
+  fullArgs.LifetimeFraction = lifeAlreadyApplied and 0 or (fullArgs.LifetimeFraction or 0)
   fullArgs.SourceWeapon = fullArgs.SourceWeapon or fullArgs.WeaponName
   fullArgs.AttackerTable = attacker
   fullArgs.AttackerId = attacker and attacker.ObjectId or nil
@@ -611,8 +739,29 @@ function Game:RouteBoundary(seat, msg, adjRes)
   if msg.t == "E_INTERACT" and type(self.HandleInteract) == "function" then
     return self:HandleInteract(seat, msg)
   end
-  if msg.t == "E_SHOP_OP" and type(self.HandleShopOp) == "function" then
-    return self:HandleShopOp(seat, msg, adjRes)
+  if msg.t == "E_SHOP_OP" then
+    if type(self.HandleShopOp) == "function" then
+      return self:HandleShopOp(seat, msg, adjRes)
+    end
+    return false, "shop_op_unavailable"
+  end
+  if msg.t == "E_SPELL_CHOOSE" then
+    if type(self.HandleSpellChoose) == "function" then
+      return self:HandleSpellChoose(seat, msg, adjRes)
+    end
+    return false, "spell_choose_unavailable"
+  end
+  if msg.t == "E_TALENT_INVEST" then
+    if type(self.HandleTalentInvest) == "function" then
+      return self:HandleTalentInvest(seat, msg, adjRes)
+    end
+    return false, "talent_invest_unavailable"
+  end
+  if msg.t == "E_HUB_CLAIM" then
+    if type(self.HandleHubClaim) == "function" then
+      return self:HandleHubClaim(seat, msg, adjRes)
+    end
+    return false, "hub_claim_unavailable"
   end
 
   local g = type(rom) == "table" and rom.game or nil

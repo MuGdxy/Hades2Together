@@ -234,6 +234,11 @@ function Server:bindAdjudicateCallbacks(adj, force)
       return game:GetEffectiveBaseDamage(seat, weaponName, projName, adj.sjson, staticBase)
     end
   end
+  if type(game.GetEnemyAttackBaseDamage) == "function" then
+    adj.getEnemyAttackDamage = function(sourceKey, weaponName, projKey, sjson)
+      return game:GetEnemyAttackBaseDamage(sourceKey, weaponName, projKey, sjson or adj.sjson)
+    end
+  end
   if type(game.ApplyAdjudicatedEnemyDamage) == "function" then
     adj.onApplyEnemyDamage = function(targetKey, finalDamage, triggerArgs, st, nowTick)
       return game:ApplyAdjudicatedEnemyDamage({
@@ -241,6 +246,7 @@ function Server:bindAdjudicateCallbacks(adj, force)
         targetKey = targetKey,
         damage = finalDamage,
         triggerArgs = triggerArgs,
+        lifetimeMultiplierApplied = type(triggerArgs) == "table" and triggerArgs.LifetimeMultiplierApplied == true,
         tick = nowTick,
       })
     end
@@ -415,6 +421,45 @@ local function syncSeatToAdjudicate(server, adj, seat)
     end
   end
   return st, anchorRebound
+end
+
+local function detectCurrentRoomInst(server)
+  if server and server.game and type(server.game.RoomMeta) == "function" then
+    local okM, meta = pcall(server.game.RoomMeta, server.game)
+    if okM and type(meta) == "table" and type(meta.inst) == "number" and meta.inst >= 1 then
+      return meta.inst
+    end
+  end
+  return nil
+end
+
+-- D137 W6-A (Astra Blocker #1 & #2): Atomically transition the authority adjudicator
+-- to `newRoomInst` BEFORE polling or executing any queued client events so late old-room
+-- E_POSE / E_HURT packets are rejected with stale_room_inst and never overwrite the new
+-- room's spawn anchor or collide with stale projectile tombstones.
+function Server:applyRoomTransition(adj, newRoomInst, pendingAnchorRebounds)
+  if not adj or type(newRoomInst) ~= "number" or newRoomInst < 1 or newRoomInst == adj.roomInst then
+    return false
+  end
+  if type(adj.onRoomChange) == "function" then
+    adj:onRoomChange(newRoomInst)
+  else
+    adj.roomInst = newRoomInst
+  end
+  self._activeProjKeys = {}
+  for _, st in pairs(adj.seats or {}) do
+    if st._poseSeeded then
+      st._poseSeeded = false
+      st._roomChangedReseed = true
+    end
+  end
+  for seat in pairs(self.session and self.session.slots or {}) do
+    local st, anchorRebound = syncSeatToAdjudicate(self, adj, seat)
+    if pendingAnchorRebounds and anchorRebound and anchorRebound.targetPose then
+      pendingAnchorRebounds[seat] = { st = st, rebound = anchorRebound }
+    end
+  end
+  return true
 end
 
 local function buildLane1State(server, peer, view)
@@ -838,9 +883,15 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
       return reject(peer, "wrong seat", server, now)
     end
     if msg.t == "E_ROOM_READY" then
-      -- D137 W5-A (Astra Major #8): MUST validate seatGen & roomInst via Adjudicate BEFORE
-      -- releasing the room barrier so stale-gen / stale-room E_ROOM_READY never leaks through!
+      -- D137 W5-A/W6-A (Astra Major #8 & Blocker #1): Synchronize any pending room
+      -- transition BEFORE validating seatGen & roomInst via Adjudicate so valid
+      -- new-room E_ROOM_READY succeeds and stale-gen / stale-room packets never leak!
       local adj = server:ensureAdjudicate()
+      local curRoomId = detectCurrentRoomInst(server)
+      if curRoomId ~= nil and curRoomId ~= adj.roomInst then
+        server._pendingRoomRebounds = server._pendingRoomRebounds or {}
+        server:applyRoomTransition(adj, curRoomId, server._pendingRoomRebounds)
+      end
       syncSeatToAdjudicate(server, adj, peer.playerId)
       local okEnv, envErr = adj:validateEnvelope(msg.env)
       if not okEnv then
@@ -1088,6 +1139,17 @@ end
 
 -- Poll alone during setup. Begin stepping when the authority starts the encounter.
 function Server:step(inputTick)
+  -- D137 W6-A (Astra Blocker #1 & #2): Detect & commit any authoritative room transition
+  -- FIRST (before poll() and before any queued peer.pending adjudication/RouteBoundary)
+  -- so late old-room E_POSE never teleports the new-room hero and cross-room projectile
+  -- tombstones are atomically reset.
+  local adj = self:ensureAdjudicate()
+  local pendingAnchorRebounds = self._pendingRoomRebounds or {}
+  self._pendingRoomRebounds = nil
+  local preRoomId = detectCurrentRoomInst(self)
+  if preRoomId ~= nil and preRoomId ~= adj.roomInst then
+    self:applyRoomTransition(adj, preRoomId, pendingAnchorRebounds)
+  end
   local ok, err = self:poll()
   if not ok then
     return nil, err
@@ -1108,18 +1170,19 @@ function Server:step(inputTick)
   -- The step's length (the Crossroads stream budget is per second).
   self.stepSeconds = self.lastStepAt and math.max(dtMin, math.min(dtMax, now - self.lastStepAt)) or dtDefault
   self.lastStepAt = now
-  local adj = self:ensureAdjudicate()
+  adj = self:ensureAdjudicate()
+  local sentReboundThisStep = {}
   for _, peer in ipairs(self.peers) do
     local pending = peer.pending
     peer.pending = {}
     for _, request in ipairs(pending) do
       if not ownsSeat(self, peer) then break end
-      -- D137 W5-A (Astra Major #8): EVERY D137 boundary carrying `env` (including E_LEAVE,
+      -- D137 W5-A/W6-A (Astra Major #8): EVERY D137 boundary carrying `env` (including E_LEAVE,
       -- E_EXIT_VOTE, E_TALK, E_BOON_CHOOSE, E_CUTSCENE, E_RUN_CLEAR_CLOSE, E_HUB_*,
-      -- E_SEAT_UPLINK, E_SHOP_OP) MUST pass adj:validateEnvelope(request.env) BEFORE any
-      -- side-effect runs! Stale-gen E_LEAVE can NEVER close a newer connection.
+      -- E_SEAT_UPLINK, E_SHOP_OP, E_SPELL_CHOOSE, E_TALENT_INVEST) MUST pass envelope validation
+      -- BEFORE any side-effect runs! Stale-gen E_LEAVE can NEVER close a newer connection.
       local isD137WithEnv = (Messages.D137 and Messages.D137[request.t] ~= nil and type(request.env) == "table")
-      local isDirectHandled = (request.t == "E_EXIT_VOTE" or request.t == "E_TALK" or request.t == "E_BOON_CHOOSE"
+      local isDirectHandled = (request.t == "E_EXIT_VOTE" or request.t == "E_TALK"
         or request.t == "E_RUN_CLEAR_CLOSE" or request.t == "E_CUTSCENE" or request.t == "E_HUB_BUY"
         or request.t == "E_HUB_GIFT" or request.t == "E_HUB_DEPART" or request.t == "E_LEAVE"
         or request.t == "E_SEAT_UPLINK")
@@ -1145,10 +1208,53 @@ function Server:step(inputTick)
         local status, why = MpApi.authorityCall(self.game, "dialogueSync", request.op, peer.playerId, k, "guest")
         if status == nil then reject(peer, "talk " .. tostring(request.op) .. ": " .. tostring(why), self, now) end
       elseif request.t == "boon" or request.t == "E_BOON_CHOOSE" then
-        local choice = request.choice ~= nil and request.choice or request.choiceIdx
-        local op = request.op ~= nil and request.op or tostring(request.opToken or "")
-        local instance, why = MpApi.authorityCall(self.game, "boonChoice", "choose", peer.playerId, choice, op)
-        if not instance then reject(peer, "boon " .. tostring(choice) .. ": " .. tostring(why), self, now) end
+        -- D137 W6-A (Astra Major #7): Decouple numeric E_BOON_CHOOSE.opToken (idempotency key)
+        -- from stock_reward opportunity identifier "<room>/<reward>/<round>"!
+        local proceed = true
+        if request.t == "E_BOON_CHOOSE" then
+          syncSeatToAdjudicate(self, adj, peer.playerId)
+          local adjRes = adj:dispatch(peer.playerId, request, self.tick + 1)
+          if not (adjRes and adjRes.accepted) then
+            local reason = adjRes and adjRes.reason or "invalid_boon_choose"
+            handleStaleEnvelope(self, peer, adj, reason, adjRes and adjRes.rebound or nil, self.tick + 1, now)
+            reject(peer, "E_BOON_CHOOSE: " .. tostring(reason), self, now)
+            proceed = false
+          end
+        end
+        if proceed then
+          local activeOffer = self.ownBoons and self.ownBoons[peer.playerId] or nil
+          if not activeOffer and self.game and type(self.game.SeatBoons) == "function" then
+            local okB, allBoons = pcall(self.game.SeatBoons, self.game, Session.capacity(self.session))
+            if okB and type(allBoons) == "table" then
+              activeOffer = allBoons[peer.playerId]
+            end
+          end
+          local offerOp = request.op
+          if offerOp == nil and type(activeOffer) == "table" then
+            offerOp = activeOffer.op
+          end
+          local choice = request.choice
+          if choice == nil then
+            if type(activeOffer) == "table" and type(activeOffer.opts) == "table"
+              and type(request.choiceIdx) == "number" and type(activeOffer.opts[request.choiceIdx]) == "table" then
+              choice = activeOffer.opts[request.choiceIdx].n or request.choiceIdx
+            else
+              choice = request.choiceIdx
+            end
+          end
+          local instance, why
+          if request.t == "E_BOON_CHOOSE" and request.reroll == true and self.game and type(self.game.RerollBoon) == "function" then
+            instance, why = self.game:RerollBoon(peer.playerId, offerOp)
+          else
+            instance, why = MpApi.authorityCall(self.game, "boonChoice", "choose", peer.playerId, choice, offerOp)
+          end
+          if not instance then
+            if request.t == "E_BOON_CHOOSE" and type(adj.rollbackBoonChoose) == "function" then
+              adj:rollbackBoonChoose(peer.playerId, request.env.seatGen, request.env.roomInst, request.opToken)
+            end
+            reject(peer, "boon " .. tostring(choice) .. ": " .. tostring(why), self, now)
+          end
+        end
       elseif request.t == "runClear" or request.t == "E_RUN_CLEAR_CLOSE" then
         local status, why = MpApi.authorityCall(self.game, "runClear", "close", peer.playerId, "guest")
         if status == nil then reject(peer, "runClear: " .. tostring(why), self, now) end
@@ -1194,15 +1300,29 @@ function Server:step(inputTick)
         local status, why = MpApi.authorityCall(self.game, "seatUplink", "message", peer.playerId, request)
         if status == nil then reject(peer, request.t .. ": " .. tostring(why), self, now) end
       elseif Messages.D137 and Messages.D137[request.t] ~= nil then
-        -- D137 W4-B1/W5-A (Astra #5/#8): ALWAYS validate seatGen, roomInst, tpEpoch & opId/opToken dedup
-        -- in Adjudicate FIRST; invoke Game:RouteBoundary side-effects ONLY IF accepted!
+        -- D137 W4-B1/W5-A/W6-A (Astra #3/#5/#7/#8): ALWAYS validate seatGen, roomInst, tpEpoch
+        -- & opId/opToken dedup in Adjudicate FIRST; invoke Game:RouteBoundary side-effects ONLY IF
+        -- accepted, and roll back confirm-op dedup tokens if execution fails so failed ops never
+        -- permanently poison their opToken!
         syncSeatToAdjudicate(self, adj, peer.playerId)
         local adjRes = adj:dispatch(peer.playerId, request, self.tick + 1)
         if adjRes and adjRes.accepted then
+          local routeOk, routeErr = true, nil
           if self.game and type(self.game.RouteBoundary) == "function" then
-            self.game:RouteBoundary(peer.playerId, request, adjRes)
+            routeOk, routeErr = self.game:RouteBoundary(peer.playerId, request, adjRes)
           end
-          if request.t == "E_POSE" and self.game and request.env and type(request.env.viewTick) == "number" and request.env.viewTick > 0 then
+          if not routeOk then
+            if request.t == "E_SHOP_OP" and type(adj.rollbackShopOp) == "function" then
+              adj:rollbackShopOp(peer.playerId, request.env.seatGen, request.env.roomInst, request.opToken)
+            elseif request.t == "E_SPELL_CHOOSE" and type(adj.rollbackSpellChoose) == "function" then
+              adj:rollbackSpellChoose(peer.playerId, request.env.seatGen, request.env.roomInst, request.opToken)
+            elseif request.t == "E_TALENT_INVEST" and type(adj.rollbackTalentInvest) == "function" then
+              adj:rollbackTalentInvest(peer.playerId, request.env.seatGen, request.env.roomInst, request.opToken)
+            elseif request.t == "E_HUB_CLAIM" and type(adj.rollbackHubClaim) == "function" then
+              adj:rollbackHubClaim(peer.playerId, request.env.seatGen, request.env.roomInst, request.opToken)
+            end
+            reject(peer, tostring(request.t) .. ": " .. tostring(routeErr), self, now)
+          elseif request.t == "E_POSE" and self.game and request.env and type(request.env.viewTick) == "number" and request.env.viewTick > 0 then
             self.game.inputSequences = self.game.inputSequences or {}
             self.game.inputSequences[peer.playerId] = (self.game.inputSequences[peer.playerId] or 0) + 1
             self:mapInput(peer.playerId, request.env.viewTick, peer.conn)
@@ -1210,6 +1330,12 @@ function Server:step(inputTick)
         else
           local reason = adjRes and adjRes.reason or nil
           handleStaleEnvelope(self, peer, adj, reason, adjRes and adjRes.rebound or nil, self.tick + 1, now)
+          if reason == "stale_room_inst" or reason == "stale_seat_gen" or reason == "stale_tp_epoch" then
+            local stNow = adj:getSeat(peer.playerId)
+            if stNow then
+              sentReboundThisStep[peer.playerId] = ("%d:%d"):format(adj.roomInst, stNow.tpEpoch or 0)
+            end
+          end
         end
       end
     end
@@ -1221,17 +1347,8 @@ function Server:step(inputTick)
   self.tick = self.tick + 1
   actors.tick = self.tick
   if actors.room and actors.room.id and actors.room.id ~= adj.roomInst then
-    adj.roomInst = actors.room.id
-    self._activeProjKeys = {}
-    -- D137 W5-A (Opus Blocker N-1): force fresh pose re-seeding on every previously seeded seat for the new room.
-    for _, st in pairs(adj.seats or {}) do
-      if st._poseSeeded then
-        st._poseSeeded = false
-        st._roomChangedReseed = true
-      end
-    end
+    self:applyRoomTransition(adj, actors.room.id, pendingAnchorRebounds)
   end
-  local pendingAnchorRebounds = {}
   for seat in pairs(self.session.slots or {}) do
     local st, anchorRebound = syncSeatToAdjudicate(self, adj, seat)
     if anchorRebound and anchorRebound.targetPose then
@@ -1261,11 +1378,15 @@ function Server:step(inputTick)
     self:broadcastRoomMeta(roomMeta, now)
   end
   for _, peer in ipairs(self.peers) do
-    -- D137 W5-A (Opus Blocker N-1): send Lane 0 E_POSE anchor rebound after room change
-    -- or authority external Teleport so the client's predictor adopts the new room pose & tpEpoch.
+    -- D137 W5-A/W6-A (Opus Blocker N-1 / Astra Blocker #1): send Lane 0 E_POSE anchor
+    -- rebound after room change or authority external Teleport so the client's predictor
+    -- adopts the new room pose & tpEpoch (avoiding duplicate send if already sent this tick).
     local anchor = peer.playerId and ownsSeat(self, peer) and pendingAnchorRebounds[peer.playerId] or nil
     if anchor and not peer.stream.closing and not peer.stream.closed then
-      sendReboundForPeer(self, peer, adj, anchor.st, anchor.rebound, self.tick, now)
+      local key = ("%d:%d"):format(adj.roomInst, anchor.rebound.tpEpoch or 0)
+      if sentReboundThisStep[peer.playerId] ~= key then
+        sendReboundForPeer(self, peer, adj, anchor.st, anchor.rebound, self.tick, now)
+      end
     end
     -- D075: the messages the game has for this seat's guest (talkLocal, seatAck).
     local out = ownsSeat(self, peer) and not peer.stream.closing
@@ -1320,17 +1441,20 @@ function Server:stepAdjudicateThreats(adj, actors, view)
     end
     activeProjs[projKey] = true
     local tomb = adj.projTrapTombstones[projKey]
+    if tomb and tomb.roomInst ~= nil and tomb.roomInst ~= adj.roomInst then
+      -- Stale tombstone from a prior room instance: discard and recreate for current room.
+      adj.projTrapTombstones[projKey] = nil
+      tomb = nil
+    end
     if not tomb then
       local weaponName = spec.weaponName or spec.name or spec.n or (isTrap and "RoomTrap" or "EnemyProjectile")
       local dmg = tonumber(spec.damage)
-      if not dmg and adj.sjson and type(adj.sjson.getProjectile) == "function" then
-        local pdef = adj.sjson:getProjectile(weaponName)
-        if type(pdef) == "table" and type(pdef.Damage) == "number" and pdef.Damage > 0 then
-          dmg = pdef.Damage
-        end
+      if (not dmg or dmg <= 0) and type(adj.resolveEnemyAttackDamage) == "function" then
+        dmg = adj:resolveEnemyAttackDamage(numericOwner, weaponName, wireKey or projKey)
       end
       tomb = adj:registerProjectileOrTrap({
         projKey = projKey,
+        roomInst = adj.roomInst,
         wireKey = wireKey,
         nativeObjectId = nativeObjectId,
         sourceKey = numericOwner,

@@ -354,7 +354,7 @@ function Down.damage(game, stock, original, victim, args, ...)
       if attackerSeat then
         local weaponName = args.SourceWeapon or args.WeaponName
         local projName = args.SourceProjectile
-        if game.adjudicate:shouldSuppressNativeEnemyDamage(attackerSeat, weaponName, projName) then
+        if game.adjudicate:shouldSuppressNativeEnemyDamage(attackerSeat, weaponName, projName, args) then
           return
         end
       end
