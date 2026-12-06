@@ -144,9 +144,14 @@ check("world object: the retail OnUsed runs once as the user's seat; others free
     local block = game:SeatInputBlock(seat)
     eq(block and block.first, "cutscene", "seat " .. seat .. " blocked while the presentation holds the player")
   end
-  -- Seat 1's input is neutral while blocked.
+  -- Seat 1's boundary is rejected while blocked.
+  local Messages = modules["protocol/messages.lua"]
   local before = game.seatBlockedInputs or 0
-  game:SubmitInput(1, 1, { moveX = 1, moveY = 0, buttons = 0 })
+  local pose1 = Messages.ePose(Messages.env(1, 1, 1, 1, 1, 0),
+    { x = 10, y = 0, z = 0, vx = 100, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0 })
+  local okRoute, whyRoute = game:RouteBoundary(1, pose1)
+  eq(okRoute, false, "seat 1 boundary rejected while blocked")
+  eq(whyRoute, "seat_blocked:cutscene")
   eq(game.seatBlockedInputs, before + 1, "seat 1 input neutralized")
   assert(game:SeatInputBlockLine():find("1:cutscene,2:cutscene", 1, true), game:SeatInputBlockLine())
   -- snap2 carries it as hud[seat].blk (hack/world_view.lua): the seat's window stops its local hero.
@@ -181,8 +186,10 @@ check("Use press: the closest useable object in reach of the seat; nothing in re
   eq(game:SeatInUseReach(2, mirror2), false, "SeatInUseReach out of reach")
   assert(cli("use 2"):match("^ERR .*nothing to use in reach"), "out of reach")
   positions[guest.ObjectId] = { 2000, 0 }
-  -- The input route's Use press reaches the same function.
-  game:SubmitInput(1, 2, { moveX = 0, moveY = 0, buttons = 0 })
+  -- A neutral E_POSE boundary leaves the recorded CLI use request intact.
+  local Messages = modules["protocol/messages.lua"]
+  game:RouteBoundary(2, Messages.ePose(Messages.env(2, 1, 1, 0, 2, 0),
+    { x = 2000, y = 0, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = 0 }))
   eq(game:UseState().requests[2].target, "press", "a CLI press recorded")
 end)
 

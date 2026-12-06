@@ -31,7 +31,7 @@ local Tcp = env.import("net/tcp.lua")
 local WorldView = env.import("hack/world_view.lua")
 local Server = env.import("authority/server.lua")
 local Game = env.import("hack/game.lua")
-local Input = env.import("client/input.lua")
+local Phi = env.import("input/phi.lua")
 local Own = env.import("client/own_seat.lua")
 local Play = env.import("client/play.lua")
 local Gate = env.import("hack/guest_gate.lua")
@@ -266,7 +266,11 @@ local function authority()
     return { heroes = heroes, enemies = {},
       room = { id = self.current.inst, name = self.current.room.Name, exitsUnlocked = false, leaving = false } }
   end
-  function game:SubmitInput(_, s) self.inputSequences[s] = (self.inputSequences[s] or 0) + 1; return true end
+  function game:RouteBoundary(s, msg)
+    if msg and msg.t == "E_POSE" then return true end
+    return true
+  end
+  function game:InputApplied(s) return self.guestInputs[s] and self.guestInputs[s].sequence end
   function game:ViewSnapshot(actors, tick, ack)
     local snap = WorldView.snapshot(self, g, actors, tick, 4, ack)
     if snap and self.pad then snap.pad = string.rep("x", self.pad) end
@@ -294,7 +298,10 @@ local function join(server, api, name)
 end
 
 local function input(conn, seat, seq)
-  conn.incoming = conn.incoming .. frame(Input.frame(0, seat, { moveX = 0, moveY = 0, buttons = 0 }, seq))
+  conn.incoming = conn.incoming .. frame(Messages.ePose(
+    Messages.env(seat, 1, 7, 1, seq, 0),
+    { x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = 0 }
+  ))
 end
 
 local function peerOf(server, seat)
@@ -394,7 +401,9 @@ end)
 local function sendOwn(play, game, seq, x, now)
   play.client.seq = seq
   game.x = x
-  play:ownSent(game, now, { moveX = 1, moveY = 0, buttons = 0 }, false)
+  local intent = Phi.empty()
+  intent.move = { x = 1, y = 0 }
+  play:ownSent(game, now, intent, false)
 end
 
 local function snap(tick, seat, ack, x)

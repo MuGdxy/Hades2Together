@@ -338,10 +338,17 @@ local function makeFakeGame(maxPlayers)
     inputs = inputs,
     inputSequences = {},
   }
-  function game:SubmitInput(tick, seat, sample)
-    inputs[#inputs + 1] = { tick = tick, seat = seat, sample = sample }
-    self.inputSequences[seat] = (self.inputSequences[seat] or 0) + 1
+  function game:RouteBoundary(seat, msg)
+    inputs[#inputs + 1] = { seat = seat, msg = msg }
+    if msg and msg.t == "E_POSE" and msg.env and type(msg.env.viewTick) == "number" then
+      self.inputSequences[seat] = msg.env.viewTick
+    else
+      self.inputSequences[seat] = (self.inputSequences[seat] or 0) + 1
+    end
     return true
+  end
+  function game:SampleIntent()
+    return { move = { x = 0, y = 0 }, aimAngle = 0, holds = {}, actions = {} }
   end
   function game:ReadActors()
     local heroes = {}

@@ -162,12 +162,11 @@ check("save guard: refused while any seat is online, read back; retail save when
   assert(w.game:SaveGuardLine():find("allowed=1 last=allowed_entry=SaveCheckpoint", 1, true), w.game:SaveGuardLine())
 end)
 
-check("input does not depend on the save setting (audit A X3)", function()
+check("seat world does not depend on the save setting (audit A X3)", function()
   local w = world()
   w.g.GetConfigOptionValue = function() return true end -- AllowSaveLoad on
-  local slot, room, hero, load = w.game:PadOwner()
-  eq(slot, w.session.slots[1], "pad owner slot with saves on")
-  eq(hero, w.host, "pad owner hero")
+  local room, hero, load = w.game:SeatWorld()
+  eq(hero, w.host, "seat world hero with saves on")
   assert(room and load == 1)
 end)
 

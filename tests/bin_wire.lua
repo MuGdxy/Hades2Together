@@ -71,16 +71,15 @@ test("Codec binary TLV round-trips ints, half-ints, arbitrary doubles, subnormal
   eq(bigPlus.k1, 1); eq(bigPlus.k20, 20); eq(bigPlus.own.s, 3); eq(bigPlus.own.v, 7)
 end)
 
--- 2. BIN_IN compact input round-trip
-test("BinWire input frame encodes moving+aiming+taps in <=24 bytes and round-trips", function()
-  local m1 = Messages.input(42, 2, 0.375, -0.625, 13, 0, -1, 777, { 1, 0, 2, 0, 0, 0, 0, 0, 0 })
-  local b1 = BinWire.encodeInput(m1)
-  eq(#b1 <= 24, true, "compact input size=" .. #b1)
-  local d1 = assert(BinWire.decodeInput(b1))
-  eq(Messages.validInput(d1, 4), true, "validInput")
-  eq(d1.tick, 42); eq(d1.playerId, 2); eq(d1.seq, 777); eq(d1.buttons, 13)
-  eq(d1.moveX, 0.375); eq(d1.moveY, -0.625); eq(d1.aimX, 0); eq(d1.aimY, -1)
-  eq(d1.taps[1], 1); eq(d1.taps[3], 2); eq(d1.taps[2], 0)
+-- 2. Lane 0 D137 boundary event binary round-trip
+test("BinWire Lane 0 boundary event encodes E_POSE cleanly and round-trips", function()
+  local env = Messages.env(2, 1, 5, 0, 42, 10.5)
+  local m1 = Messages.ePose(env, { x = 120.5, y = -88.5, z = 0, vx = 200, vy = -150, vz = 0, aimAngle = 90, mode = "walk", ackSnapTick = 40 })
+  local b1 = assert(BinWire.encodeLane0Event(m1))
+  local d1 = assert(BinWire.decodeLane0Event(b1))
+  eq(Messages.validateD137(d1), true, "validateD137")
+  eq(d1.t, "E_POSE"); eq(d1.env.seat, 2); eq(d1.env.viewTick, 42)
+  eq(d1.x, 120.5); eq(d1.y, -88.5); eq(d1.aimAngle, 90); eq(d1.mode, "walk"); eq(d1.ackSnapTick, 40)
 end)
 
 -- 3. L2 snap2: 2nd-order DPCM linear projectile (0 bytes), static breakable (0 bytes),
@@ -233,7 +232,10 @@ test("Server and Client negotiate L2 binary wire and slow-peer LATEST drops resy
   -- Tick 1 & 2: both peers receive normally
   for t = 1, 2 do
     now = now + 0.033
-    cli1:sendInput({ moveX = 1, moveY = 0, buttons = 1, aimX = 1, aimY = 0 })
+    local pose = Messages.ePose(Messages.env(cli1.playerId, 1, 1, 0, t, now), {
+      x = 100 + t * 5, y = 200, z = 0, vx = 150, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = t - 1,
+    })
+    assert(cli1:sendBoundary(pose))
     srv:step(t)
     cli1:poll(); cli2:poll()
   end
@@ -328,10 +330,12 @@ test("BinWire rejects truncated and corrupted frames without throwing uncaught e
     eq(res, nil, "truncated keyframe cut=" .. cut .. " must fail")
     eq(type(err), "string")
   end
-  local inBin = BinWire.encodeInput(Messages.input(1, 1, 0.5, -0.5, 3, 1, 0, 10))
-  for cut = 0, #inBin - 1 do
-    local res, err = BinWire.decodeInput(inBin:sub(1, cut))
-    eq(res, nil, "truncated input cut=" .. cut .. " must fail")
+  local lane0Bin = assert(BinWire.encodeLane0Event(Messages.ePose(Messages.env(1, 1, 1, 0, 1, 1.0), {
+    x = 10, y = -20, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = 0,
+  })))
+  for cut = 0, #lane0Bin - 1 do
+    local res, err = BinWire.decodeLane0Event(lane0Bin:sub(1, cut))
+    eq(res, nil, "truncated lane0 cut=" .. cut .. " must fail")
     eq(type(err), "string")
   end
 end)

@@ -145,7 +145,7 @@ local function world()
   g.SetupHeroObject = function(room) g.RunEventsGeneric(g.HeroData.SetupEvents, g.CurrentRun.Hero) end
   g.UseHealthFountain = function() g.GameState.FountainUsed = true; g.CurrentRun.Hero.Health = 30 end
   g.LoadMapInternal = function(args) engine.LoadMapInternal = (engine.LoadMapInternal or 0) + 1; engine.lastMap = args.Name end
-  g.StartRoom = function() g.GameState.StockStartRoom = true end
+  g.StartRoom = function(_, room) g.GameState.StockStartRoom = true; g.SetupHeroObject(room) end
   g.RestoreUnlockRoomExits = function() g.GameState.StockRestore = true end
   for _, spec in ipairs({
     { "RunLogic.lua", "SetupObstacle" }, { "RunLogic.lua", "RequestSave" },
@@ -237,10 +237,10 @@ do
   Gate.install(state, g, "test")
   local before = snapshot(g)
   local creations = canon(g.CurrentRun.RoomCreations)
-  -- Retail originals the gate lets run: the follow's LoadMap, the local
-  -- hero's SetupEvents, and (D040: memory only) UpdateTimers.
+  -- Retail originals the gate lets run: the follow's LoadMap, D136 S2 sandboxed
+  -- StartRoom, the local hero's SetupEvents, and (D040: memory only) UpdateTimers.
   -- Any other entry into a retail original lands in body.
-  hook(body, watched, { LoadMap = true, RunEventsGeneric = true, UpdateTimers = true })
+  hook(body, watched, { LoadMap = true, StartRoom = true, RunEventsGeneric = true, UpdateTimers = true })
   session(g, function(name)
     -- A hub map is not followed as a puppet room (D068 local mode; PatchLogic.lua:738,
     -- hub live run 3): the session still drives the hub load path below by OnAnyLoad.

@@ -32,29 +32,26 @@ def main():
     assert code == 0, "Part.ALL_ENTRIES drifted from the retail scripts"
 
     with tempfile.TemporaryDirectory() as tmp:
-        for f in os.listdir(scripts):
-            if f.endswith(".lua"):
-                shutil.copyfile(os.path.join(scripts, f), os.path.join(tmp, f))
-        with open(os.path.join(tmp, "EnemyData_H2TTest.lua"), "w", encoding="utf-8") as fh:
-            fh.write('UnitSetData.H2TTest = { H2TTestBoss = { OnDeathFunctionName = "H2TTestKillPresentation" } }\n')
-        with open(os.path.join(tmp, "PresentationBiomeZ.lua"), "w", encoding="utf-8") as fh:
-            fh.write('function H2TTestKillPresentation( unit, args )\n\tAddInputBlock({ Name = "H2TTest" })\nend\n')
-        code, out = run("--check", tmp)
-        assert code == 1 and "MISSING in Part.ALL_ENTRIES: H2TTestKillPresentation" in out, out
-        print("ok   a new blocking kill presentation fails the check")
+        # D137 V-05 negative control 1: injecting a visual kill presentation into Part.GAMEPLAY_FLOW_ENTRIES MUST fail.
+        prod_src = open(os.path.join(ROOT, "src", "hack", "seat_block.lua"), encoding="utf-8").read()
+        bad_prod = os.path.join(tmp, "seat_block_bad.lua")
+        open(bad_prod, "w", encoding="utf-8").write(
+            prod_src.replace('Part.GAMEPLAY_FLOW_ENTRIES = { "LeaveRoom", "LoadMap" }',
+                             'Part.GAMEPLAY_FLOW_ENTRIES = { "LeaveRoom", "LoadMap", "HecateKillPresentation" }')
+        )
+        code, out = run("--check", "--product", bad_prod, scripts)
+        assert code == 1 and "FORBIDDEN visual presentation in Part.ALL_ENTRIES (D137 V-05): HecateKillPresentation" in out, out
+        print("ok   D137 V-05 rejects visual presentation in Part.ALL_ENTRIES")
 
-        path = os.path.join(tmp, "PresentationBiomeF.lua")
-        text = open(path, encoding="utf-8-sig").read()
-        start = text.index("function HecateKillPresentation(")
-        end = text.index("\nend\n", start)
-        body = text[start:end]
-        for prim in ("AddInputBlock", "ToggleCombatControl", "FreezePlayerUnit", "TogglePlayerMove", "AddControlBlock"):
-            body = body.replace(prim + "(", "H2TNot" + prim + "(")
-        body = body.replace("GenericBossKillPresentation(", "H2TNotGeneric(")
-        open(path, "w", encoding="utf-8").write(text[:start] + body + text[end:])
-        code, out = run("--check", tmp)
-        assert code == 1 and "EXTRA in Part.ALL_ENTRIES (no longer generated): HecateKillPresentation" in out, out
-        print("ok   a listed entry that no longer blocks input fails the check")
+        # D137 V-05 negative control 2: dropping a required gameplay flow entry (LeaveRoom) MUST fail.
+        missing_prod = os.path.join(tmp, "seat_block_missing.lua")
+        open(missing_prod, "w", encoding="utf-8").write(
+            prod_src.replace('Part.GAMEPLAY_FLOW_ENTRIES = { "LeaveRoom", "LoadMap" }',
+                             'Part.GAMEPLAY_FLOW_ENTRIES = { "LoadMap" }')
+        )
+        code, out = run("--check", "--product", missing_prod, scripts)
+        assert code == 1 and "MISSING gameplay flow entry in Part.ALL_ENTRIES: LeaveRoom" in out, out
+        print("ok   missing gameplay flow entry fails the check")
 
 
 if __name__ == "__main__":

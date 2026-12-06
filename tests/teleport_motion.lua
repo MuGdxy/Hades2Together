@@ -630,9 +630,9 @@ test("8. View fallbackClip protects active acts and stationary clips, recovers t
   eq(p.source, "event-fallback", "still event-fallback while idle")
 end)
 
-test("9. D101 real H2TGuest peer hero unit: slot>=2, D040 isolation, proportional h2t_guest_submit, tp snap, and clean retirement", function()
+test("9. D101/D137 pad-less H2TGuest peer hero unit: slot>=2, D040 isolation, pose Teleport+SetGoalAngle, and clean retirement", function()
   local Puppet = env.import("hack/puppet.lua")
-  local things, isolated, submits, owners, redirects, retired = {}, {}, {}, {}, {}, {}
+  local things, isolated, owners, redirects, retired = {}, {}, {}, {}, {}
   local nextId, nextUnitId = 8000, 1000000
   local g = {
     SessionState = { MapLoads = 5 },
@@ -667,8 +667,8 @@ test("9. D101 real H2TGuest peer hero unit: slot>=2, D040 isolation, proportiona
   local native = {
     h2t_guest_capacity = function() return 4 end,
     register_file_redirect = function(virtual, real) redirects[virtual] = real end,
-    h2t_guest_owner = function(host, load, point, retain, conn, slot, reserve)
-      owners[#owners + 1] = { host = host, load = load, point = point, retain = retain, slot = slot }
+    h2t_guest_owner = function(host, load, point, retain, slot, reserve)
+      owners[#owners + 1] = { host = host, load = load, point = point, retain = retain, slot = slot, reserve = reserve }
       if not retain then
         local cur = nativeSlots[slot]
         if cur then things[cur.id] = nil; retired[#retired + 1] = slot; nativeSlots[slot] = nil end
@@ -676,31 +676,12 @@ test("9. D101 real H2TGuest peer hero unit: slot>=2, D040 isolation, proportiona
       end
       local cur = nativeSlots[slot]
       if not cur then
-        -- Frame 1 queues join; Frame 2 publishes the real H2TGuest unit.
-        nativeSlots[slot] = { queued = true, load = load }
-        return { epoch = 0, status = "waiting for original input return" }
-      elseif cur.queued then
         nextUnitId = nextUnitId + 1
-        cur.queued, cur.id, cur.pub = false, nextUnitId, nextUnitId - 999900
+        cur = { id = nextUnitId, pub = nextUnitId - 999900, load = load }
+        nativeSlots[slot] = cur
         things[cur.id] = { x = 200, y = 100, a = 0, isUnit = true }
       end
-      return { id = cur.id, publication = cur.pub, inputBound = true, epoch = load, status = "ready" }
-    end,
-    h2t_guest_connection = function(load, pub, token, online, slot)
-      local cur = nativeSlots[slot]
-      if cur and cur.pub == pub then cur.token = online and token or nil; return true end
-      return false
-    end,
-    h2t_guest_clear = function(pub, token, slot)
-      local cur = nativeSlots[slot]
-      return cur ~= nil and cur.pub == pub and cur.token == token
-    end,
-    h2t_guest_submit = function(load, pub, token, seq, mx, my, ax, ay, buttons, slot)
-      eq(buttons, 0, "peer H2TGuest never submits combat/use buttons")
-      eq(ax, 0, "aimX always 0")
-      eq(ay, 0, "aimY always 0")
-      submits[#submits + 1] = { slot = slot, seq = seq, mx = mx, my = my, buttons = buttons }
-      return true
+      return { id = cur.id, publication = cur.pub, padLess = true, epoch = load, status = "ready" }
     end,
   }
 
@@ -710,20 +691,16 @@ test("9. D101 real H2TGuest peer hero unit: slot>=2, D040 isolation, proportiona
   ps.ownHero = 40000
   Puppet.room(ps, g, 1)
 
-  -- Frame 1: allocates slot 2 (never slot 1!), registers H2TGuest.thing_bin, queues join.
+  -- Frame 1: allocates slot 2 (never slot 1!), registers H2TGuest.thing_bin, publishes pad-less unit synchronously!
   local ent = { k = "1:peer", c = "hero", n = "_PlayerUnit", x = 200, y = 100, a = 90 }
   local p = Puppet.ensure(ps, g, ent, 40000, 1.0)
   ok(p and p.nativeHero == true, "created as nativeHero")
   eq(p.nativeSlot, 2, "never uses slot 1 (reserved for local hero)")
-  eq(p.pending, true, "frame 1 pending input_return")
+  eq(p.pending, false, "published synchronously in D137 pad-less mode")
   eq(redirects["Maps/bin/H2TGuest.thing_bin"], "C:/mock/mod/hack/H2TGuest.bin", "H2TGuest.thing_bin redirected")
-
-  -- Frame 2: real H2TGuest unit published, D040 isolated, spawn marker destroyed, channel connected & cleared!
-  p = Puppet.ensure(ps, g, ent, 40000, 1.05)
-  eq(p.pending, false, "published on frame 2")
   ok(type(p.id) == "number" and p.id >= 1000001, "real H2TGuest unit id assigned")
   eq(p.spawnMarker, nil, "temporary spawn marker destroyed")
-  eq(p.nativeReady, true, "private virtual pad channel ready")
+  eq(p.nativeReady, true, "pad-less peer unit ready")
   eq(ps.byId[p.id], p, "registered in byId for viewLocal foreign=0")
   -- D040 full isolation verified:
   eq(isolated[p.id .. ":CollideWithObstacles"], false, "CollideWithObstacles=false")
@@ -733,27 +710,17 @@ test("9. D101 real H2TGuest peer hero unit: slot>=2, D040 isolation, proportiona
   eq(isolated[p.id .. ":useable"], false, "UseableOff")
   eq(isolated[p.id .. ":invuln"], true, "SetInvulnerable")
 
-  -- Normal walking target 60px right -> proportional full stick (1, 0) via h2t_guest_submit, NO Teleport!
-  local tpBefore = things[p.id].teleports or 0
-  Puppet.place(ps, g, p, 260, 100, 0, false)
-  eq(#submits, 1, "submitted movement stick")
-  near(submits[1].mx, 1.0, "full +X stick")
-  near(submits[1].my, 0.0, "zero Y stick")
-  eq(things[p.id].teleports or 0, tpBefore, "did not Teleport during normal running")
-
-  -- Arrived within deadzone -> submits neutral (0, 0) to trigger stock MelinoeStop -> MelinoeIdle!
-  things[p.id].x, things[p.id].y = 256, 100
+  -- Pose update drives Teleport + SetGoalAngle cleanly (zero virtual-pad submit).
   Puppet.place(ps, g, p, 260, 100, 180, false)
-  eq(#submits, 2, "submitted neutral stop")
-  near(submits[2].mx, 0.0, "neutral X")
-  near(submits[2].my, 0.0, "neutral Y")
-  eq(things[p.id].a, 180, "turned to facing 180 on idle")
+  eq(things[p.id].x, 260, "placed X")
+  eq(things[p.id].y, 100, "placed Y")
+  eq(things[p.id].a, 180, "turned to facing 180")
 
   -- Explicit teleport (stepped=true) -> direct Teleport!
   Puppet.place(ps, g, p, 600, 400, 90, true)
   eq(things[p.id].x, 600, "teleported X")
   eq(things[p.id].y, 400, "teleported Y")
-  ok((things[p.id].teleports or 0) > tpBefore, "explicit teleport called Teleport")
+  eq(things[p.id].a, 90, "teleported facing")
 
   -- Clean retirement on Puppet.clear!
   Puppet.clear(ps, g)

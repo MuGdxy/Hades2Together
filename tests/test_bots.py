@@ -122,7 +122,7 @@ class DecideTest(unittest.TestCase):
         mx, my, b = policy.decide((0.0, 0.0), (300.0, 400.0), s, 0.0, self.p)
         self.assertAlmostEqual(mx, 0.6)
         self.assertAlmostEqual(my, 0.8)
-        self.assertEqual(b, 0)
+        self.assertEqual(b, ())
         self.assertEqual(s.mode, "approach")
 
     def test_in_range_faces_and_presses_on_cadence(self):
@@ -132,14 +132,14 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(s.mode, "attack")
         self.assertAlmostEqual(mx, 0.0)
         self.assertAlmostEqual(my, 0.2)
-        self.assertEqual(b, 2)
+        self.assertEqual(b, ("attack",))
         self.assertEqual(s.presses, 1)
         self.assertEqual(s.last_press, 10.0)
         # Held for press (0.2 s), released for release (0.2 s), then again.
-        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.15, self.p)[2], 2)
-        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.25, self.p)[2], 0)
-        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.35, self.p)[2], 0)
-        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.40, self.p)[2], 2)
+        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.15, self.p)[2], ("attack",))
+        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.25, self.p)[2], ())
+        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.35, self.p)[2], ())
+        self.assertEqual(policy.decide((0, 0), (0, 200), s, 10.40, self.p)[2], ("attack",))
         self.assertEqual(s.presses, 2)
         self.assertEqual(s.last_press, 10.40)
 
@@ -155,15 +155,15 @@ class DecideTest(unittest.TestCase):
         self.assertAlmostEqual(mx, 0.2)
         mx, _, b = policy.decide((0, 0), (260, 0), s, 0.3, self.p)
         self.assertEqual(s.mode, "approach")
-        self.assertEqual((mx, b), (1.0, 0))
+        self.assertEqual((mx, b), (1.0, ()))
 
     def test_idle_without_target_and_retreat(self):
         s = policy.Seat()
-        self.assertEqual(policy.decide((0, 0), None, s, 0.0, self.p), (0.0, 0.0, 0))
+        self.assertEqual(policy.decide((0, 0), None, s, 0.0, self.p), (0.0, 0.0, ()))
         self.assertEqual(s.mode, "idle")
         p = policy.Params(retreat_hp=0.3)
         mx, my, b = policy.decide((0.0, 0.0, 5, 30), (100.0, 0.0), s, 1.0, p)
-        self.assertEqual((mx, my, b), (-1.0, -0.0, 0))
+        self.assertEqual((mx, my, b), (-1.0, -0.0, ()))
         self.assertEqual(s.mode, "retreat")
         # Retreat off by default even at low HP.
         mx, _, _ = policy.decide((0.0, 0.0, 5, 30), (100.0, 0.0), policy.Seat(), 1.0, self.p)
@@ -191,16 +191,16 @@ class AimTest(unittest.TestCase):
         # Target straight right (angle 0); hero faces 148 (the live seat 1 cursor angle).
         mx, my, b = policy.decide((0.0, 0.0, 30, 30, 148.0), (150.0, 0.0), s, 5.0, self.p)
         self.assertEqual(s.mode, "attack")
-        self.assertEqual(b, 0)
+        self.assertEqual(b, ())
         self.assertAlmostEqual(mx, self.p.face_scale)
         self.assertAlmostEqual(my, 0.0)
         self.assertEqual((s.presses, s.aim_waits), (0, 1))
         # Facing now within tolerance: the press starts this step.
         mx, my, b = policy.decide((0.0, 0.0, 30, 30, 10.0), (150.0, 0.0), s, 5.05, self.p)
-        self.assertEqual(b, 2)
+        self.assertEqual(b, ("attack",))
         self.assertEqual((s.presses, s.unaligned, s.wait_since), (1, 0, None))
         # A press already held is not cut by a later facing change.
-        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, 90.0), (150.0, 0.0), s, 5.15, self.p)[2], 2)
+        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, 90.0), (150.0, 0.0), s, 5.15, self.p)[2], ("attack",))
 
     def test_long_wait_turns_harder(self):
         s = policy.Seat()
@@ -208,27 +208,27 @@ class AimTest(unittest.TestCase):
         mx, _, b = policy.decide(hero, (150.0, 0.0), s, 1.0, self.p)
         self.assertAlmostEqual(mx, self.p.face_scale)
         mx, _, b = policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.turn_after + 1e-6, self.p)
-        self.assertEqual(b, 0)
+        self.assertEqual(b, ())
         self.assertAlmostEqual(mx, self.p.turn_scale)
         # Aligned again: the press goes out with the small facing stick.
         mx, _, b = policy.decide((0.0, 0.0, 30, 30, 5.0), (150.0, 0.0), s, 1.3, self.p)
-        self.assertEqual(b, 2)
+        self.assertEqual(b, ("attack",))
         self.assertAlmostEqual(mx, self.p.face_scale)
 
     def test_wait_is_bounded(self):
         s = policy.Seat()
         hero = (0.0, 0.0, 30, 30, 148.0)
-        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0, self.p)[2], 0)
-        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.aim_wait_max - 0.01, self.p)[2], 0)
-        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.aim_wait_max, self.p)[2], 2)
+        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0, self.p)[2], ())
+        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.aim_wait_max - 0.01, self.p)[2], ())
+        self.assertEqual(policy.decide(hero, (150.0, 0.0), s, 1.0 + self.p.aim_wait_max, self.p)[2], ("attack",))
         self.assertEqual((s.presses, s.unaligned), (1, 1))
 
     def test_gate_off_or_unknown_facing_presses_at_once(self):
         s = policy.Seat()
         off = policy.Params(aim_gate=False)
-        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, 148.0), (150.0, 0.0), s, 1.0, off)[2], 2)
+        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, 148.0), (150.0, 0.0), s, 1.0, off)[2], ("attack",))
         s = policy.Seat()
-        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, None), (150.0, 0.0), s, 1.0, self.p)[2], 2)
+        self.assertEqual(policy.decide((0.0, 0.0, 30, 30, None), (150.0, 0.0), s, 1.0, self.p)[2], ("attack",))
 
     def test_approach_clears_a_pending_wait(self):
         s = policy.Seat()
@@ -265,7 +265,7 @@ class AimTest(unittest.TestCase):
     and pairs guest local fires with the authority's shots."""
 
     def test_aim_formats(self):
-        self.assertEqual(bots.guest_command(17, 0.2, 0.0, 2, 359.94), "17\n0.200 0.000 2 0.35 359.9\n")
+        self.assertEqual(bots.guest_command(17, 0.2, 0.0, ("attack",), 359.94), "17\n0.200 0.000 attack 0.35 359.9\n")
 
     def test_parse_fire(self):
         self.assertEqual(bots.parse_fire("fire\t100.250\t45.0\tnone\t7\n"),
@@ -303,38 +303,38 @@ class AimTest(unittest.TestCase):
         seat = policy.Seat()
         hero, target = (0.0, 0.0), (100.0, 0.0)
         mx, my, b = policy.decide(hero, target, seat, 0.0, p)
-        self.assertEqual(b, 2)
+        self.assertEqual(b, ("attack",))
         # Target to the right; 90 degrees counter-clockwise on screen is up (y < 0).
         self.assertAlmostEqual(mx, 0.0, places=6)
         self.assertAlmostEqual(my, -p.face_scale, places=6)
         far = policy.decide(hero, (1000.0, 0.0), policy.Seat(), 0.0, p)
-        self.assertEqual(far, (1.0, 0.0, 0))  # approach is not skewed
+        self.assertEqual(far, (1.0, 0.0, ()))  # approach is not skewed
 
 
 class OutputTest(unittest.TestCase):
     def test_formats(self):
-        self.assertEqual(bots.guest_command(17, 0.12345, -1, 2), "17\n0.123 -1.000 2 0.35\n")
+        self.assertEqual(bots.guest_command(17, 0.12345, -1, ("attack",)), "17\n0.123 -1.000 attack 0.35\n")
 
     def test_guest_command_parses_like_own_seat(self):
-        # Own.parseCommand: id line, then `x y buttons seconds`, |x|,|y| <= 1,
-        # buttons 0-3 or 16, seconds 0-600.
-        text = bots.guest_command(1733070000123, -1.0, 0.2, 2)
+        # OwnInput.parseCommand: id line, then `x y tokens seconds`, |x|,|y| <= 1,
+        # semantic tokens, seconds 0-600.
+        text = bots.guest_command(1733070000123, -1.0, 0.2, ("attack",))
         lines = text.splitlines()
         self.assertTrue(lines[0].isdigit())
         x, y, b, s = lines[1].split()
-        self.assertTrue(abs(float(x)) <= 1 and abs(float(y)) <= 1 and b in "0123" and 0 < float(s) <= 600)
+        self.assertTrue(abs(float(x)) <= 1 and abs(float(y)) <= 1 and b == "attack" and 0 < float(s) <= 600)
 
     def test_guest_output_replaces_with_new_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = bots.GuestOutput(Path(tmp))
-            out.send(1.0, 0.0, 0, 0.0)
+            out.send(1.0, 0.0, (), 0.0)
             first = (Path(tmp) / "own-input.txt").read_text()
-            out.send(0.5, 0.0, 2, 0.05)  # within the period: skipped
+            out.send(0.5, 0.0, ("attack",), 0.05)  # within the period: skipped
             self.assertEqual((Path(tmp) / "own-input.txt").read_text(), first)
-            out.send(0.5, 0.0, 2, 0.1)
+            out.send(0.5, 0.0, ("attack",), 0.1)
             second = (Path(tmp) / "own-input.txt").read_text()
             self.assertGreater(int(second.split()[0]), int(first.split()[0]))
-            self.assertTrue(second.endswith("0.500 0.000 2 0.35\n"))
+            self.assertTrue(second.endswith("0.500 0.000 attack 0.35\n"))
             out.stop()
             self.assertEqual(len((Path(tmp) / "own-input.txt").read_text().split()), 1)
             self.assertEqual(sorted(os.listdir(tmp)), ["own-input.txt"])

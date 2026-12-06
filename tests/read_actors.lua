@@ -73,19 +73,16 @@ assert(first.npcs[1].hp == nil and first.npcs[1].x == 500.5)
 -- An unbound guest seat hero: a boon granted to seat 1 never reaches it.
 local guest = unit(1000002, 24, 30)
 
--- Drive the normal Game API over a modeled published owner; the native callback
--- replay separately exercises the original reader boundary and receipt latch.
+-- Drive the normal Game API over a modeled pad-less published owner (Wave-1C 6-arg ABI).
 do
   local Session = environment.import("protocol/session.lua")
   local session = Session.new("serve")
   Session.join(session, "host")
   Session.join(session, "guest")
   local controller = environment.import("hack/game.lua").new(session)
-  local calls, actor, clear, lastSeq = {}, nil, false, 0
+  local actor
   game.SessionState = { MapLoads = 7 }
   game.GetConfigOptionValue = function() return false end
-  local engineInput = true -- the engine's IsInputAllowed (false: a retail input block, e.g. a boss intro)
-  game.IsInputAllowed = function() return engineInput end
   game.HeroData = { DefaultWeapon = "WeaponStaffSwing" }
   game.WeaponSets = {
     HeroPrimaryWeapons = { "WeaponStaffSwing" },
@@ -93,101 +90,61 @@ do
       "WeaponStaffSwing2", "WeaponStaffSwing3", "WeaponStaffSwing5", "WeaponStaffBall", "WeaponStaffDash" } },
   }
   game.WeaponData = { WeaponStaffSwing = { SecondaryWeapon = "WeaponStaffBall" } }
-  -- Retail CreateNewHero(prevRun, args): no weapon argument = the default weapon (and its secondary).
   game.CreateNewHero = function(_, args)
     return { Weapons={ [args and args.WeaponName or game.HeroData.DefaultWeapon]=true } }
   end
   game.AttachLua = function(args) assert(args.Id == 900) actor = args.Table end
+  local equips, capacity = {}, true
   environment.rom.data = {
     h2t_guest_capacity = function() return 4 end,
-    h2t_active_submit = function() error("unexpected primary sample") end,
-    h2t_guest_owner = function(id, load, _, retain, _, seat)
+    h2t_guest_owner = function(id, load, _, retain, seat)
       assert(id == hero.ObjectId and load == 7 and retain and seat == 2)
-      return { id = 900, epoch = load, publication = 12, inputBound = true, sequence = lastSeq }
+      return { id = 900, epoch = load, publication = 12, padLess = true, status = "ready" }
     end,
     h2t_guest_actor = function(seat) assert(seat == 2) return { id = 900, load = 7, empty = actor == nil, actor = actor } end,
-    h2t_guest_connection = function(load, pub, token, online, seat)
-      assert(load == 7 and pub == 12 and seat == 2)
-      calls[#calls+1] = (online and "+" or "-") .. token
-      clear = false
-      return true
-    end,
-    h2t_guest_clear = function(_, _, seat) assert(seat == 2) return clear end,
-    h2t_guest_submit = function(load, pub, token, seq, _, _, _, _, _, seat)
-      assert(load == 7 and pub == 12 and token == session.slots[2].connectionGeneration and seat == 2)
-      lastSeq = seq
-      return true
+    h2t_guest_equip_weapon = function(seat, load, publication, id, equipList)
+      local unit = assert(controller:BoundGuestUnit(seat))
+      assert(unit.ObjectId == id and load == game.SessionState.MapLoads and publication == controller.guestInputs[seat].publication)
+      assert(type(equipList) == "table" and #equipList >= 1)
+      if not capacity then return "insufficient stock gun capacity" end
+      assert(not equips[seat .. "/" .. publication], "equipped the same publication twice")
+      equips[seat .. "/" .. publication] = unit
+      return "equipped"
     end,
   }
-  local Guest = environment.import("hack/guest_input.lua")
-  local equips, capacity = {}, false
-  environment.rom.data.h2t_guest_equip_weapon = function(seat, load, publication, id, equipList)
-    local unit = assert(controller:BoundGuestUnit(seat))
-    assert(unit.ObjectId == id and load == game.SessionState.MapLoads and publication == controller.guestInputs[seat].publication)
-    assert(type(equipList) == "table" and #equipList >= 1)
-    if not capacity then return "insufficient stock gun capacity" end
-    assert(not equips[seat .. "/" .. publication], "equipped the same publication twice")
-    equips[seat .. "/" .. publication] = unit
-    return "equipped"
+  local function update() controller:UpdateGuestSeats(environment.rom.data) end
+  local function routePose(seat)
+    return controller:RouteBoundary(seat, Messages.ePose(
+      Messages.env(seat, 1, 1, 1, 1, 0),
+      { x = 0, y = 0, z = 0, vx = 50, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0 }))
   end
-  local function update() Guest.update(controller, environment.rom.data) end
-  local function send() return controller:SubmitInput(1, 2, { moveX = 0.5 }) end
   update()
-  assert(not send())
-  clear = true
-  update()
-  assert(send())
-  local accepted, detail = controller:SubmitInput(1, 2, { buttons=2 })
-  assert(not accepted and detail:find("insufficient stock gun capacity", 1, true))
-  assert(controller:SubmitInput(1, 2, { buttons=0 }))
-  capacity = true
-  assert(controller:SubmitInput(1, 2, { buttons=2 }) and equips["2/12"] == actor)
+  assert(controller:BindHero(2) == 900 and equips["2/12"] == actor)
+  assert(routePose(2))
   Session.release(session, 2)
   controller:Step(0, 1)
   update()
-  assert(controller:BindHero(2) == 900 and controller.guestInputs[2].sequence == nil and not send())
+  assert(controller:BindHero(2) == 900 and controller.guestInputs[2].reason == "offline" and not routePose(2))
   Session.join(session, "guest")
-  assert(not send())
-  clear = true
   update()
-  assert(send())
-  Session.release(session, 2)
-  Session.join(session, "guest")
-  assert(not send())
-  clear = true
-  update()
-  hero.IsDead = true
-  local hostDisconnects = 0
-  controller.hostInput = { slot=session.slots[1], room=game.CurrentRun.CurrentRoom,
-    hero=hero, id=hero.ObjectId, load=7, bound=true, connectionGeneration=1, lastToken=1, token=1,
-    native={ h2t_active_disconnect=function() hostDisconnects=hostDisconnects+1 return true end } }
-  controller:Step(0, 2)
-  assert(hostDisconnects == 1 and controller.hostInput.phase == "stock unit unavailable"
-    and controller.hostInput.bound and not controller.hostInput.failure)
-  assert(send() and controller:BindHero(2) == 900)
-  hero.IsDead = nil
-  assert(table.concat(calls, ",") == "+1,-1,+2,-2,+3")
+  assert(controller.guestInputs[2].reason == "ready" and routePose(2))
 
-  -- A normal LeaveRoom changes CurrentRoom before OnPreThingCreation increments
-  -- MapLoads. The engine can issue the same numeric ObjectId in the next World.
+  -- Room transition: old room retires pad-less owner, next MapLoads publishes new publication on same run hero table.
   local native = environment.rom.data
   local slot = session.slots[2]
   Session.release(session, 2)
-  Guest.check(controller)
   local generation, oldRoom, oldActor = slot.connectionGeneration, game.CurrentRun.CurrentRoom, actor
-  local oldHost = controller.hostInput
-  local closed, reclaimed, published = false, false, false
-  oldHost.native.h2t_active_revoke = function(load) assert(load == 7) return closed end
-  native.h2t_guest_owner = function(id, load, point, retain)
+  local reclaimed, published = false, false
+  native.h2t_guest_owner = function(id, load, point, retain, seat)
     if not retain then
-      assert(load == 7 and not published)
+      assert(load == 7 and seat == 2 and not published)
       return { epoch = reclaimed and 0 or 7, status = reclaimed and "empty" or "retiring" }
     end
     if point ~= 0 then
-      assert(reclaimed and load == 8 and point == 77 and controller.hostInput.bound)
+      assert(reclaimed and load == 8 and point == 77 and seat == 2)
       published = true
     end
-    if published then return { epoch=8, id=900, publication=13, inputBound=true } end
+    if published then return { epoch=8, id=900, publication=13, padLess=true, status="ready" } end
     return { epoch=0, status="empty" }
   end
   native.h2t_guest_actor = function()
@@ -195,18 +152,7 @@ do
     if published then return { load=8, id=900, actor=actor, empty=actor == nil } end
     return {}
   end
-  native.h2t_sampler_install = function() assert(closed and game.SessionState.MapLoads == 8) return "ready" end
-  native.h2t_sampler_observe = function()
-    return { outcome="complete", owner_same=true, stock_same=true, direct_neutral=true, sample_neutral=true, handler_neutral=true }
-  end
-  native.h2t_sampler_arm = function() error("existing pads should be reused") end
-  native.h2t_sampler_resume = function() return true end
-  native.h2t_active_bind = function(id, load) assert(id == hero.ObjectId and load == 8) return true end
-  native.h2t_active_connect = function() return true end
-  native.h2t_active_clear = function() return true end
-  native.h2t_active_audit = function() return { valid=true, complete=true, batch=1 } end
-  native.h2t_active_revoke = oldHost.native.h2t_active_revoke
-  controller.guestResource = true -- registered when the first room owner was created
+  controller.guestResource = true
   controller.GuestSpawnPoint = function() return 77 end
   game.SessionMapState = { DeferredObstacleInitializationFinished=true }
   controller:OnMap(oldRoom.Name)
@@ -216,53 +162,29 @@ do
   game.CurrentRun.CurrentRoom = { Name=oldRoom.Name }
   assert(not controller:BindHero(2) and not controller:ReadActors().heroes[2])
   controller:UpdateInputOwner()
-  assert(oldHost.revokePending and controller.guestInputs[2].reason == "retiring")
-  closed = true
-  controller:UpdateInputOwner()
-  assert(controller.hostInput == oldHost and not oldHost.revokePending)
+  assert(controller.guestInputs[2].reason == "retiring")
   game.SessionState.MapLoads = 8
   game.SessionMapState = {}
   controller:OnMap(oldRoom.Name)
   controller:UpdateInputOwner()
-  assert(controller.hostInput == oldHost and not published)
+  assert(not published)
   reclaimed, actor = true, nil
   controller:UpdateInputOwner()
   assert(controller.guestInputs[2].betweenRooms == true)
   game.SessionMapState.DeferredObstacleInitializationFinished = true
-  -- The engine's input is blocked for the stock seat (a boss intro's
-  -- AddInputBlock): the stock pad still binds the room's input and seat 2's
-  -- unit is still created (lead, p5use: one seat's spawn never waits on
-  -- another seat's input state; its input stays neutral through SeatInputBlock).
-  engineInput = false
   controller:UpdateInputOwner()
-  controller:UpdateInputOwner()
-  engineInput = true
-  -- D047 P2: the seat keeps the run's hero table; the next room binds its new
-  -- unit (publication 13) to the same table, as retail does for CurrentRun.Hero.
   assert(published and actor == oldActor and controller:BindHero(2) == 900)
   assert(equips["2/12"] == oldActor and equips["2/13"] == actor)
   actor.Health, actor.MaxHealth = 30, 30
   assert(controller:ReadActors().heroes[2].hp == 30)
   assert(controller:BodyReport():find("load=8 publication=13", 1, true))
   assert(session.slots[2] == slot and not Session.slotOnline(slot) and slot.connectionGeneration == generation)
-  assert(controller.guestInputs[2].reason == "offline" and not send())
-  native.h2t_guest_connection = function(load, pub, token, online)
-    assert(load == 8 and pub == 13 and token == generation + 1 and online)
-    return true
-  end
-  native.h2t_guest_submit = function(load, pub, token)
-    assert(load == 8 and pub == 13 and token == slot.connectionGeneration)
-    return true
-  end
+  assert(controller.guestInputs[2].reason == "offline" and not routePose(2))
   Session.join(session, "guest")
-  clear = false
   update()
-  assert(not send())
-  clear = true
-  update()
-  assert(send())
-  -- The same guest ABI routes a sparse logical ID independently of the other
-  -- published guest. The model supplies stock observations, not a game run.
+  assert(controller.guestInputs[2].reason == "ready" and routePose(2))
+
+  -- Sparse logical seat ID (seat 5) publishes independently via Wave-1C 6-arg ABI.
   session.maxPlayers = 5
   assert(Session.join(session, "Fifth", 5) == 5)
   native.h2t_guest_capacity = function() return 4 end
@@ -278,33 +200,17 @@ do
     local body = seat == 5 and fifth or actor
     return { load=8, id=body.ObjectId, actor=body }
   end
-  native.h2t_guest_owner = function(_, load, _, retain, _, seat)
+  native.h2t_guest_owner = function(_, load, _, retain, seat)
     assert(retain and load==8)
-    return {id=seat==5 and 905 or 900, epoch=8, publication=seat==5 and 14 or 13, inputBound=true}
-  end
-  native.h2t_guest_connection = function(_, pub, token, online, seat)
-    assert(seat==5 and pub==14 and token==1 and online)
-    return true
-  end
-  native.h2t_guest_clear = function(pub, token, seat) return pub==14 and token==1 and seat==5 end
-  local samples = {}
-  local masks = {}
-  native.h2t_guest_submit = function(load, pub, token, seq, x, _, _, _, buttons, seat)
-    assert(load==8 and pub==14 and token==1 and seat==5 and seq==#samples+1)
-    samples[seq] = x
-    masks[seq] = buttons
-    return true
+    return {id=seat==5 and 905 or 900, epoch=8, publication=seat==5 and 14 or 13, padLess=true, status="ready"}
   end
   controller:Step(0.05, 1)
-  assert(#samples==0)
   update()
   controller:Step(0.05, 2)
   assert(controller:BindHero(5)==905)
-  assert(controller:SubmitInput(2, 5, { moveX=0.5 }) and samples[1]==0.5)
-  assert(controller:SubmitInput(3, 5, {}) and samples[2]==0)
+  assert(routePose(5))
   assert(controller:BindHero(2)==900 and controller:ReadActors().heroes[3].id==905)
-  assert(equips["5/14"] == fifth and controller:SubmitInput(4, 5, { buttons=2 }) and controller:SubmitInput(5, 5, { buttons=0 }))
-  assert(masks[3]==2 and masks[4]==0)
+  assert(equips["5/14"] == fifth)
   names[905], alive[905] = nil,nil
   game.CurrentRun.CurrentRoom = oldRoom
   names[900], alive[900] = nil, nil
@@ -735,24 +641,15 @@ do
   }
   g.CurrentRun = { CurrentRoom = { Name = "F_Combat01", Encounter = {} }, Hero = hostHero, WeaponsUnlocked = {} }
   environment.rom.game = g
-  local submittedButtons = {}
   environment.rom.data = {
     h2t_guest_capacity = function() return 4 end,
-    h2t_active_submit = function() return true end,
-    h2t_guest_owner = function(_, load, _, retain, _, seat)
+    h2t_guest_owner = function(_, load, _, retain, seat)
       assert(seat == 2 and load == 3 and retain)
-      return { id = 902, epoch = 3, publication = 5, inputBound = true, sequence = #submittedButtons }
+      return { id = 902, epoch = 3, publication = 5, padLess = true, status = "ready" }
     end,
     h2t_guest_actor = function(seat)
       assert(seat == 2)
       return { id = 902, load = 3, empty = guestBody == nil, actor = guestBody }
-    end,
-    h2t_guest_connection = function() return true end,
-    h2t_guest_clear = function() return true end,
-    h2t_guest_submit = function(_, _, _, _, _, _, _, _, buttons, seat)
-      assert(seat == 2)
-      submittedButtons[#submittedButtons + 1] = buttons
-      return true
     end,
     h2t_guest_equip_weapon = function(seat, load, pub, id, equipList, unequipList, pkg)
       assert(seat == 2 and load == 3 and pub == 5 and id == 902)
@@ -768,8 +665,7 @@ do
   controller:RefreshSeatContext()
   Personal.writeOne(controller:SeatContext().personal, g, 2, "GameState", "PrimaryWeaponName", nil, "WeaponDagger")
 
-  local Guest = environment.import("hack/guest_input.lua")
-  Guest.update(controller, environment.rom.data)
+  controller:UpdateGuestSeats(environment.rom.data)
   controller:RefreshSeatContext()
   assert(guestBody and guestBody.Weapons.WeaponDagger and not guestBody.Weapons.WeaponStaffSwing,
     "Bob's run hero adopted WeaponDagger from his personal PrimaryWeaponName")
@@ -787,9 +683,10 @@ do
     assert(g.GameState.PrimaryWeaponName == "WeaponAxe", "Bob's personal PrimaryWeaponName updated to WeaponAxe")
   end)
 
-  -- Rush (8), Attack3 (4) and Shout (32) submit cleanly to Bob's guest sampler.
-  assert(controller:SubmitInput(1, 2, { buttons = 4 + 8 + 32 }))
-  assert(submittedButtons[#submittedButtons] == 4 + 8 + 32)
+  -- D137 boundary routes cleanly for Bob's seat.
+  assert(controller:RouteBoundary(2, Messages.ePose(
+    Messages.env(2, 1, 1, 1, 1, 0),
+    { x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = 0 })))
   environment.rom.game, environment.rom.data = originalGame, originalData
 end
 

@@ -28,7 +28,7 @@ local View = env.import("client/view.lua")
 local Own = env.import("client/own_seat.lua")
 local GuestUi = env.import("client/guest_ui.lua")
 local Messages = env.import("protocol/messages.lua")
-local Actions = env.import("protocol/actions.lua")
+local Phi = env.import("input/phi.lua")
 local Config = env.import("config.lua")
 local MpApi = env.import("gameplay/mp_api.lua")
 
@@ -56,15 +56,19 @@ local function makePlay(snap, ownBoon)
   return play, calls
 end
 
-local function assertValidAxes(s)
-  assert(Messages.validAxis(s.moveX), "invalid moveX: " .. tostring(s.moveX))
-  assert(Messages.validAxis(s.moveY), "invalid moveY: " .. tostring(s.moveY))
-  assert(Messages.validAxis(s.aimX), "invalid aimX: " .. tostring(s.aimX))
-  assert(Messages.validAxis(s.aimY), "invalid aimY: " .. tostring(s.aimY))
-  assert(type(s.buttons) == "number" and s.buttons >= 0)
+local function hasAction(intent, kind, slot)
+  for _, a in ipairs(intent.actions or {}) do
+    if a.kind == kind and (slot == nil or a.slot == slot) then return true end
+  end
+  return false
 end
 
--- 2. Combat: guide-newcomer casts + uses Special (Attack3) at preferred mid-range (330px).
+local function assertValidIntent(s)
+  local ok, why = Phi.validateIntent(s)
+  assert(ok, "invalid Layer-1 Intent: " .. tostring(why))
+end
+
+-- 2. Combat: guide-newcomer casts + uses Special at preferred mid-range (330px).
 local ai = AiCompanion.new({ aiPreset = "guide-newcomer", aiPreferredRange = 330, aiPrimarySkill = "special" })
 local combatSnap = {
   room = { name = "F_Combat01" },
@@ -76,15 +80,15 @@ local combatSnap = {
 }
 local pCombat = makePlay(combatSnap)
 local s1 = ai:step(pCombat, 10.0)
-assertValidAxes(s1)
-assert(s1.aimX > 0.9, "must aim toward enemy on +X")
-assert(Actions.has(s1.buttons, Actions.bit("Attack1")), "first combat step casts Attack1")
+assertValidIntent(s1)
+assert(s1.aimAngle ~= nil and (s1.aimAngle < 15 or s1.aimAngle > 345), "must aim toward enemy on +X: " .. tostring(s1.aimAngle))
+assert(hasAction(s1, "attack_fire", "cast"), "first combat step casts")
 
 local s2 = ai:step(pCombat, 10.2)
-assertValidAxes(s2)
-assert(Actions.has(s2.buttons, Actions.bit("Attack3")), "primary skill Special (Attack3) fires after cast")
+assertValidIntent(s2)
+assert(hasAction(s2, "attack_fire", "special"), "primary skill Special fires after cast")
 
--- 3. Projectile evasion triggers Rush (Dash).
+-- 3. Projectile evasion triggers dash.
 local projSnap = {
   room = { name = "F_Combat01" },
   ents = {
@@ -94,8 +98,8 @@ local projSnap = {
 }
 local pProj = makePlay(projSnap)
 local sProj = ai:step(pProj, 11.5)
-assertValidAxes(sProj)
-assert(Actions.has(sProj.buttons, Actions.bit("Rush")), "must dash away from close enemy projectile")
+assertValidIntent(sProj)
+assert(hasAction(sProj, "dash"), "must dash away from close enemy projectile")
 
 -- 4. Room clear -> follows ally when far behind.
 local followSnap = {
@@ -107,9 +111,9 @@ local followSnap = {
 }
 local pFollow = makePlay(followSnap)
 local sFollow = ai:step(pFollow, 13.5)
-assertValidAxes(sFollow)
-assert(sFollow.moveX > 0.9, "must move toward distant ally")
-assert(Actions.has(sFollow.buttons, Actions.bit("Rush")), "must dash when >480px behind ally")
+assertValidIntent(sFollow)
+assert(sFollow.move.x > 0.9, "must move toward distant ally")
+assert(hasAction(sFollow, "dash"), "must dash when >480px behind ally")
 
 -- 5. Room clear -> approaches and interacts with nearby loot.
 local lootSnap = {
@@ -121,8 +125,8 @@ local lootSnap = {
 }
 local pLoot = makePlay(lootSnap)
 local sLoot = ai:step(pLoot, 15.0)
-assertValidAxes(sLoot)
-assert(Actions.has(sLoot.buttons, Actions.bit("Use")), "must tap Use on adjacent present loot")
+assertValidIntent(sLoot)
+assert(hasAction(sLoot, "interact"), "must tap interact on adjacent present loot")
 
 -- 6. Cooperative modals: exitVote, chooseBoon, cutscene, closeRunClear, dialogue vote.
 local exitSnap = {
@@ -153,11 +157,11 @@ local pClear, clearCalls = makePlay(clearSnap)
 ai:step(pClear, 25.0)
 assert(#clearCalls == 1 and clearCalls[1][1] == "closeRunClear")
 
--- 7. D135: Play:step hard-locks human ReadLocalInput when config.aiCompanion == true,
---    ignores menuOpen, keeps SubmitLocalPad active, and sends neutral on AI error/nil.
+-- 7. D135/D137: Play:step hard-locks human SampleIntent when config.aiCompanion == true,
+--    ignores menuOpen, routes AI Intent through Predictor -> sendBoundaries, and sends neutral on AI error/nil.
 do
   local now = 100.0
-  local readLocalCalls, padSubmits, sentInputs = 0, {}, {}
+  local sampleIntentCalls, sentBatches = 0, {}
   local cfg = { playerName = "AI", aiCompanion = true, welcomeSeconds = 20 }
   local play = Play.new({ gettime = function() return now end }, cfg)
   assert(play:isAiLocked() == true)
@@ -169,50 +173,56 @@ do
     maxPlayers = 4,
     streamMark = function() return 0 end,
     poll = function() return {}, nil end,
-    sendInput = function(c, st) c.seq = c.seq + 1; sentInputs[#sentInputs + 1] = st; return true end,
+    sendBoundaries = function(c, list)
+      c.seq = c.seq + #(list or {})
+      sentBatches[#sentBatches + 1] = list or {}
+      return #(list or {})
+    end,
     keepStream = function() return false end,
     sendPartyVoice = function() return true end,
     close = function() end,
   }
   local game = {
-    localControls = { taps = { 1, 0, 0, 0, 0, 0 } },
-    ReadLocalInput = function() readLocalCalls = readLocalCalls + 1; return { moveX = -1, moveY = 0, buttons = 2 } end,
-    SubmitLocalPad = function(_, sample, seq) padSubmits[#padSubmits + 1] = { sample = sample, seq = seq }; return true end,
+    SampleIntent = function() sampleIntentCalls = sampleIntentCalls + 1; return Phi.empty() end,
     LocalHeroLocation = function() return 200, 100 end,
     LocalHeroFacing = function() return 0 end,
   }
 
-  -- Even with menuOpen == true, AI drives and submits to localPad; human input is never read.
-  play:step(game, true)
-  assert(readLocalCalls == 0, "ReadLocalInput must never be called when aiCompanion=true")
-  assert(#sentInputs == 1 and sentInputs[1].aimX > 0.9, "AI combat frame must be sent despite menuOpen=true")
-  assert(#padSubmits >= 1, "AI must still drive local hero via SubmitLocalPad")
-  assert(game.localControls.taps == nil, "stray human taps must be cleared")
+  local function lastPose(batch)
+    for i = #batch, 1, -1 do if batch[i].t == "E_POSE" then return batch[i] end end
+  end
 
-  -- AI step returning nil -> neutral frame, never ReadLocalInput.
+  -- Even with menuOpen == true, AI drives Predictor -> sendBoundaries; human SampleIntent is never read.
+  play:step(game, true)
+  assert(sampleIntentCalls == 0, "SampleIntent must never be called when aiCompanion=true")
+  assert(#sentBatches == 1 and #sentBatches[1] >= 1, "AI combat boundaries must be sent despite menuOpen=true")
+  local p1 = lastPose(sentBatches[1])
+  assert(p1 and (p1.aimAngle < 15 or p1.aimAngle > 345), "AI combat pose aims toward enemy")
+
+  -- AI step returning nil -> neutral E_POSE, never SampleIntent.
   play.aiCompanion = { step = function() return nil end }
   now = now + 0.1
   play:step(game, false)
-  assert(readLocalCalls == 0)
-  assert(#sentInputs == 2)
-  assert(sentInputs[2].moveX == 0 and sentInputs[2].moveY == 0 and sentInputs[2].buttons == 0,
-    "nil AI return must send neutral frame")
+  assert(sampleIntentCalls == 0)
+  assert(#sentBatches == 2)
+  local p2 = lastPose(sentBatches[2])
+  assert(p2 and p2.vx == 0 and p2.vy == 0, "nil AI return must send neutral E_POSE")
 
-  -- AI step throwing an error -> neutral frame, never ReadLocalInput.
+  -- AI step throwing an error -> neutral E_POSE, never SampleIntent.
   play.aiCompanion = { step = function() error("boom") end }
   now = now + 0.1
   play:step(game, false)
-  assert(readLocalCalls == 0)
-  assert(#sentInputs == 3)
-  assert(sentInputs[3].moveX == 0 and sentInputs[3].moveY == 0 and sentInputs[3].buttons == 0,
-    "erroring AI step must send neutral frame")
+  assert(sampleIntentCalls == 0)
+  assert(#sentBatches == 3)
+  local p3 = lastPose(sentBatches[3])
+  assert(p3 and p3.vx == 0 and p3.vy == 0, "erroring AI step must send neutral E_POSE")
 end
 
--- 8. D135: Guest.frame skips SampleLocalControls (dungeon + Crossroads local mode)
---    and never freezes AI via menuOpen when gui.is_open() == true.
+-- 8. D135/D137: Guest.frame never freezes AI via menuOpen when gui.is_open() == true
+--    and runs modals cleanly in both dungeon and Crossroads local mode.
 do
   local now = 200.0
-  local sampleCalls, sentInputs, ownMenuOpens = 0, {}, {}
+  local sampleIntentCalls, sentBatches, ownMenuOpens = 0, {}, {}
   local cfg = { playerName = "AI", aiCompanion = true, welcomeSeconds = 20, diagnostics = false }
   local play = Play.new({ gettime = function() return now end }, cfg)
   play.seat = 2
@@ -224,7 +234,11 @@ do
     maxPlayers = 4,
     streamMark = function() return 0 end,
     poll = function() return {}, nil end,
-    sendInput = function(c, st) c.seq = c.seq + 1; sentInputs[#sentInputs + 1] = st; return true end,
+    sendBoundaries = function(c, list)
+      c.seq = c.seq + #(list or {})
+      sentBatches[#sentBatches + 1] = list or {}
+      return #(list or {})
+    end,
     keepStream = function() return false end,
     sendPartyVoice = function() return true end,
     close = function() end,
@@ -235,17 +249,13 @@ do
     GetAngle = function() return 0 end,
   }
   local game = {
-    localControls = { taps = { 0, 1 } },
-    ReadLocalInput = function() error("ReadLocalInput forbidden") end,
-    SampleLocalControls = function() sampleCalls = sampleCalls + 1 end,
-    UpdateLocalPad = function() return "ready", 1 end,
+    SampleIntent = function() sampleIntentCalls = sampleIntentCalls + 1; error("SampleIntent forbidden") end,
     UpdateOwnConfig = function() end,
     LocalWeaponFires = function() return nil end,
     HeroId = function() return 40000 end,
     LocalHeroLocation = function() return 200, 100 end,
     LocalHeroFacing = function() return 0 end,
     ApplyOwnHud = function() return nil, 0 end,
-    SubmitLocalPad = function() return true end,
   }
   local wrappedOwn = setmetatable({
     frame = function(own, gg, t, aligned, seat, heroId, menuOpen, view, hudWriter, padDriver)
@@ -270,11 +280,11 @@ do
 
   -- Dungeon mode with gui.is_open() == true
   Guest.frame(state, ctx)
-  assert(sampleCalls == 0, "SampleLocalControls must be skipped in dungeon when aiCompanion=true")
-  assert(#sentInputs == 1 and sentInputs[1].aimX > 0.9, "AI must keep acting even when gui.is_open() == true")
+  assert(sampleIntentCalls == 0, "SampleIntent must be skipped in dungeon when aiCompanion=true")
+  assert(#sentBatches == 1 and #sentBatches[1] >= 1, "AI must keep acting even when gui.is_open() == true")
   assert(#ownMenuOpens == 1 and ownMenuOpens[1] == false, "Own.frame menuOpen must be forced false for AI")
 
-  -- Crossroads local mode (hub.mode == "local"): SampleLocalControls still skipped, modals still run!
+  -- Crossroads local mode (hub.mode == "local"): modals still run!
   local hubCalls = {}
   play.client.talk = function(_, op, k) hubCalls[#hubCalls + 1] = { "talk", op, k } return true end
   play.client.cutscene = function(_, id, op) hubCalls[#hubCalls + 1] = { "cutscene", id, op } return true end
@@ -293,7 +303,7 @@ do
   now = now + 0.1
   ctx.now = now
   Guest.frame(state, ctx)
-  assert(sampleCalls == 0, "SampleLocalControls must be skipped in Crossroads local mode when aiCompanion=true")
+  assert(sampleIntentCalls == 0, "SampleIntent must be skipped in Crossroads local mode when aiCompanion=true")
   assert(#hubCalls == 1 and hubCalls[1][1] == "talk" and hubCalls[1][2] == "vote" and hubCalls[1][3] == 1,
     "AI must auto-vote shared dialogue in Crossroads local mode")
 
@@ -309,7 +319,7 @@ do
   })
   pHub.view.hub = { mode = "local" }
   local sBuy = hubAi:step(pHub, 30.0)
-  assertValidAxes(sBuy)
+  assertValidIntent(sBuy)
   assert(#pHubCalls == 1 and pHubCalls[1][1] == "hubBuy" and pHubCalls[1][2] == "confirm",
     "AI must auto-confirm pending Crossroads world purchase")
 
@@ -340,11 +350,9 @@ do
     "AI must auto-complete cutscene barrier in Crossroads local mode")
 end
 
--- 9. UpdateLocalPad must ONLY run when aiLocked, scriptSample ~= nil, or diagnostics == true
---    so human players do not grab SDL Index 0 with virtual controller H2T Scratch Neutral Observer.
+-- 9. D137 source symmetry (Axiom A1): human, AI, scripted, and diagnostics all use unified d137-predictor (zero UpdateLocalPad).
 do
-  local function runPadCheck(opts)
-    local padCalls = 0
+  local function runPredictorCheck(opts)
     local now = 300.0
     local cfg = {
       playerName = opts.ai and "AI" or "Human",
@@ -354,7 +362,7 @@ do
     }
     local play = Play.new({ gettime = function() return now end }, cfg)
     play.seat = 2
-    if opts.scripted then play.scriptSample = function() return { moveX = 0, moveY = 0, buttons = 0 } end end
+    if opts.scripted then play.scriptSample = function() return Phi.empty() end end
     play.view.hub = {
       mode = opts.hubLocal and "local" or "view",
       installs = 0, leaves = 0, chunks = 0, bytes = 0, versions = 0, commits = 0,
@@ -365,7 +373,7 @@ do
       playerId = 2, seq = 0, maxPlayers = 4,
       streamMark = function() return 0 end,
       poll = function() return {}, nil end,
-      sendInput = function(c, st) c.seq = c.seq + 1; return true end,
+      sendBoundaries = function(c, list) c.seq = c.seq + #(list or {}); return #(list or {}) end,
       keepStream = function() return false end,
       sendPartyVoice = function() return true end,
       close = function() end,
@@ -374,16 +382,13 @@ do
       and { CurrentHubRoom = { Name = "Hub_Main" }, HubRoomData = { Hub_Main = { Name = "Hub_Main" } }, GetLocation = function() return { X = 200, Y = 100 } end }
       or { CurrentRun = { CurrentRoom = { Name = "F_Combat01" } }, GetLocation = function() return { X = 200, Y = 100 } end, GetAngle = function() return 0 end }
     local game = {
-      ReadLocalInput = function() return { moveX = 0, moveY = 0, buttons = 0 } end,
-      SampleLocalControls = function() end,
-      UpdateLocalPad = function() padCalls = padCalls + 1; return "ready", 7 end,
+      SampleIntent = function() return Phi.empty() end,
       UpdateOwnConfig = function() end,
       LocalWeaponFires = function() return nil end,
       HeroId = function() return 40000 end,
       LocalHeroLocation = function() return 200, 100 end,
       LocalHeroFacing = function() return 0 end,
       ApplyOwnHud = function() return nil, 0 end,
-      SubmitLocalPad = function() return true end,
     }
     Guest.frame(Guest.new(), {
       g = g, play = play, game = game, gateState = nil,
@@ -391,20 +396,20 @@ do
       config = cfg, log = { warning = function() end }, puppetReport = function() end,
       gui = { is_open = function() return false end }, generation = 1, now = now,
     })
-    return padCalls, play.own.padPhase
+    return play.own.padPhase, play.predictor ~= nil
   end
 
   for _, hubLocal in ipairs({ false, true }) do
-    local cHuman, phaseHuman = runPadCheck({ hubLocal = hubLocal })
-    assert(cHuman == 0 and phaseHuman == "human-native",
-      ("human mode must skip UpdateLocalPad (hubLocal=%s)"):format(tostring(hubLocal)))
-    local cAi, phaseAi = runPadCheck({ ai = true, hubLocal = hubLocal })
-    assert(cAi == 1 and phaseAi == "ready",
-      ("AI mode must call UpdateLocalPad (hubLocal=%s)"):format(tostring(hubLocal)))
-    local cScript, _ = runPadCheck({ scripted = true, hubLocal = hubLocal })
-    assert(cScript == 1, ("scriptSample must call UpdateLocalPad (hubLocal=%s)"):format(tostring(hubLocal)))
-    local cDiag, _ = runPadCheck({ diag = true, hubLocal = hubLocal })
-    assert(cDiag == 1, ("diagnostics=true must call UpdateLocalPad (hubLocal=%s)"):format(tostring(hubLocal)))
+    for _, mode in ipairs({
+      { hubLocal = hubLocal },
+      { ai = true, hubLocal = hubLocal },
+      { scripted = true, hubLocal = hubLocal },
+      { diag = true, hubLocal = hubLocal },
+    }) do
+      local phase, hasPred = runPredictorCheck(mode)
+      assert(phase == "d137-predictor" and hasPred,
+        ("all sources must use unified d137-predictor (hubLocal=%s)"):format(tostring(hubLocal)))
+    end
   end
 end
 

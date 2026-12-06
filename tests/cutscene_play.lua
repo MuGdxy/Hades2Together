@@ -334,24 +334,24 @@ local function buildAuthorityWorld(timeout)
   return server, api, game, stock, room, biomeArgs, outroEntry
 end
 
-test("authority major hooks: ShowRunIntro opens barrier AT START with cue, waits after body, fast-forwards on all-skip", function()
+test("D137 MP-05 authority cue consensus: explicit subscribedSeats carries interstitial cue and releases on done/skip", function()
   local server, api, game, stock = buildAuthorityWorld(60)
   local p1 = api.connect(Messages.hello("Alice", nil, 2))
   local p2 = api.connect(Messages.hello("Bob", nil, 2))
   assert(server:step())
   p1:read(); p2:read()
+  assert(game:CutsceneSubscribe(1, true))
+  assert(game:CutsceneSubscribe(2, true))
 
-  -- Start ShowRunIntro in coroutine -> pauses inside RunInterstitialPresentation's wait(1.0).
-  local co = coroutine.create(function() stock.ShowRunIntro() end)
-  assert(coroutine.resume(co))
-  eq(coroutine.status(co), "suspended")
-  eq(stock._events[1].name, "RunInterstitialPresentation")
-  eq(stock._events[1].activeOnEntry, true, "barrier MUST be active BEFORE RunInterstitialPresentation runs")
+  local cue = { op = "interstitial", tbl = "RunIntroData", idx = 1, key = "Intro_Hades", allowSkip = true }
+  local id, active = game:StartCutsceneBarrier("RunIntro", 60, cue)
+  eq(active, true)
   eq(game:CutsceneBarrierActive(), true)
 
-  -- snap2 carries cue immediately while RunInterstitialPresentation is still running!
+  -- snap2 carries cue immediately.
   assert(server:step())
   local snap = lastSnap2(p1)
+  eq(snap.room.cut.id, id)
   eq(snap.room.cut.kind, "RunIntro")
   eq(snap.room.cut.cue.op, "interstitial")
   eq(snap.room.cut.cue.tbl, "RunIntroData")
@@ -360,37 +360,30 @@ test("authority major hooks: ShowRunIntro opens barrier AT START with cue, waits
   eq(snap.room.cut.cue.allowSkip, true)
   assert(Cutscene.line(game.cutsceneBarrier):find("cue=interstitial:RunIntroData:Intro_Hades", 1, true))
 
-  -- Authority finishes its local RunInterstitialPresentation wait -> STILL held waiting for guests!
-  assert(coroutine.resume(co))
-  eq(coroutine.status(co), "suspended", "authority holds after body until guests finish")
-  eq(game:CutsceneBarrierActive(), true)
-
-  -- Guests both report done -> barrier releases and ShowRunIntro returns.
-  p1.incoming = frame(Messages.cutscene(1, "done"))
-  p2.incoming = frame(Messages.cutscene(1, "done"))
+  -- Guests both report done -> barrier releases.
+  p1.incoming = frame(Messages.cutscene(id, "done"))
+  p2.incoming = frame(Messages.cutscene(id, "done"))
   assert(server:step())
   eq(game:CutsceneBarrierActive(), false)
-  eq(coroutine.status(co), "dead", "ShowRunIntro resumed and exited cleanly")
 
-  -- All-skip releases the barrier cleanly without poking retail internal thread names (B13).
-  local co2 = coroutine.create(function() stock.ShowRunIntro() end)
-  assert(coroutine.resume(co2))
-  eq(stock.SessionMapState.PlayingInterstitial, true)
-  p1.incoming = frame(Messages.cutscene(2, "skip"))
-  p2.incoming = frame(Messages.cutscene(2, "skip"))
+  -- All-skip releases the barrier cleanly without touching retail internal thread names (B13).
+  local id2, active2 = game:StartCutsceneBarrier("RunIntro", 60, cue)
+  eq(active2, true)
+  p1.incoming = frame(Messages.cutscene(id2, "skip"))
+  p2.incoming = frame(Messages.cutscene(id2, "skip"))
   assert(server:step())
   eq(game:CutsceneBarrierActive(), false)
   eq(stock._fastForwarded, 0, "B13: no direct RunInterstitial thread manipulation")
-  assert(coroutine.resume(co2))
-  eq(coroutine.status(co2), "dead")
 end)
 
-test("authority major hooks: DeathPresentation, StartDeathLoop, HubPostCredits, BiomeMap, Restoration, Flashback03 nested dedup, D080 & D079", function()
-  local server, api, game, stock, room, biomeArgs, outroEntry = buildAuthorityWorld(60)
+test("D137 MP-05 authority cues: death, hub_respawn, hub_post_credits, biome_map, restoration, flashback, D080 & D079", function()
+  local server, api, game = buildAuthorityWorld(60)
   local p1 = api.connect(Messages.hello("Alice", nil, 2))
   local p2 = api.connect(Messages.hello("Bob", nil, 2))
   assert(server:step())
   p1:read(); p2:read()
+  assert(game:CutsceneSubscribe(1, true))
+  assert(game:CutsceneSubscribe(2, true))
 
   local function finishBoth(id)
     p1.incoming = frame(Messages.cutscene(id, "done"))
@@ -398,101 +391,47 @@ test("authority major hooks: DeathPresentation, StartDeathLoop, HubPostCredits, 
     assert(server:step())
   end
 
-  -- 1. DeathPresentation opens BEFORE body and holds before LoadMap("Hub_Main").
-  local coDeath = coroutine.create(function() stock.DeathPresentation(stock.CurrentRun, nil, {}) end)
-  assert(coroutine.resume(coDeath))
-  eq(stock._events[#stock._events].activeOnEntry, true, "DeathPresentation barrier active on entry")
-  assert(server:step())
-  local snapD = lastSnap2(p1)
-  eq(snapD.room.cut.cue.op, "death")
-  eq(snapD.room.cut.cue.roomSet, "F")
-  eq(snapD.room.cut.cue.encounter, "OpeningGeneratedF")
-  assert(coroutine.resume(coDeath)) -- body finishes -> holds on barrier
-  eq(coroutine.status(coDeath), "suspended", "DeathPresentation holds before LoadMap")
-  finishBoth(snapD.room.cut.id)
-  eq(coroutine.status(coDeath), "dead")
+  local cues = {
+    { kind = "DeathPresentation", cue = { op = "death", roomSet = "F", encounter = "OpeningGeneratedF" }, timeout = 60 },
+    { kind = "StartDeathLoopPresentation", cue = { op = "hub_respawn", firstPlay = true, load = 3 }, timeout = 60 },
+    { kind = "HubPostCreditsStartPresentation", cue = { op = "hub_post_credits" }, timeout = 60 },
+    { kind = "BiomeMapPresentation", cue = { op = "biome_map", tbl = "RoomData", key = "F_PostBoss01", idx = 1, biomeStart = "BiomeF", biomeEnd = "BiomeG" }, timeout = 60 },
+    { kind = "DeathAreaRestorationIllustrationPresentation", cue = { op = "restoration_illustration" }, timeout = 90 },
+  }
+  for _, item in ipairs(cues) do
+    local id, active = game:StartCutsceneBarrier(item.kind, item.timeout, item.cue)
+    eq(active, true, item.kind .. " active")
+    assert(server:step())
+    local snap = lastSnap2(p1)
+    eq(snap.room.cut.cue.op, item.cue.op, item.kind .. " cue op")
+    finishBoth(id)
+    eq(game:CutsceneBarrierActive(), false, item.kind .. " released")
+  end
 
-  -- 2. StartDeathLoopPresentation emits hub_respawn cue with firstPlay and load.
-  local coHub = coroutine.create(function() stock.StartDeathLoopPresentation(stock.CurrentRun) end)
-  assert(coroutine.resume(coHub))
-  assert(server:step())
-  local snapH = lastSnap2(p1)
-  eq(snapH.room.cut.cue.op, "hub_respawn")
-  eq(snapH.room.cut.cue.firstPlay, true)
-  eq(snapH.room.cut.cue.load, 3)
-  assert(coroutine.resume(coHub))
-  finishBoth(snapH.room.cut.id)
-  eq(coroutine.status(coHub), "dead")
-
-  -- 3. HubPostCreditsStartPresentation emits hub_post_credits cue.
-  local coPost = coroutine.create(function() stock.HubPostCreditsStartPresentation(stock.CurrentRun, {}) end)
-  assert(coroutine.resume(coPost))
-  assert(server:step())
-  local snapPC = lastSnap2(p1)
-  eq(snapPC.room.cut.cue.op, "hub_post_credits")
-  finishBoth(snapPC.room.cut.id)
-  eq(coroutine.status(coPost), "dead")
-
-  -- 4. BiomeMapPresentation emits biome_map cue with RoomData key + idx + biomes.
-  local coMap = coroutine.create(function() stock.BiomeMapPresentation({ Name = "F_PostBoss01" }, biomeArgs, {}) end)
-  assert(coroutine.resume(coMap))
-  assert(server:step())
-  local snapBM = lastSnap2(p1)
-  eq(snapBM.room.cut.cue.op, "biome_map")
-  eq(snapBM.room.cut.cue.tbl, "RoomData")
-  eq(snapBM.room.cut.cue.key, "F_PostBoss01")
-  eq(snapBM.room.cut.cue.idx, 1)
-  eq(snapBM.room.cut.cue.biomeStart, "BiomeF")
-  eq(snapBM.room.cut.cue.biomeEnd, "BiomeG")
-  finishBoth(snapBM.room.cut.id)
-  eq(coroutine.status(coMap), "dead")
-
-  -- 5. DeathAreaRestorationIllustrationPresentation emits restoration_illustration with >=90s timeout.
-  local coRest = coroutine.create(function() stock.DeathAreaRestorationIllustrationPresentation() end)
-  assert(coroutine.resume(coRest))
-  eq(game.cutsceneBarrier.cue.op, "restoration_illustration")
-  eq(game.cutsceneBarrier.timeout >= 90, true, "restoration timeout >= 90s")
-  finishBoth(game.cutsceneBarrier.id)
-  eq(coroutine.status(coRest), "dead")
-
-  -- 6. Flashback03MemoryPresentation calling nested ShowMemorySequence opens ONLY ONE barrier (>=120s timeout).
-  local holdsBefore = game.cutsceneBarrier.holds
-  local coFb = coroutine.create(function() stock.Flashback03MemoryPresentation({}, {}) end)
-  assert(coroutine.resume(coFb))
-  eq(game.cutsceneBarrier.holds, holdsBefore + 1, "nested ShowMemorySequence did not open a second barrier")
-  eq(game.cutsceneBarrier.cue.op, "flashback_memory")
-  eq(game.cutsceneBarrier.timeout >= 120, true, "flashback_memory timeout >= 120s")
   -- D080 offline exemption: seat 1 skips, seat 2 disconnects -> immediate release!
-  p1.incoming = frame(Messages.cutscene(game.cutsceneBarrier.id, "skip"))
+  local idFb, activeFb = game:StartCutsceneBarrier("Flashback03MemoryPresentation", 120, { op = "flashback_memory" })
+  eq(activeFb, true)
+  p1.incoming = frame(Messages.cutscene(idFb, "skip"))
   p2:close()
   assert(server:step())
   game:UpdateCutsceneBarrier()
-  eq(game:CutsceneBarrierActive(), false, "D080 disconnect released flashback barrier")
-  eq(coroutine.status(coFb), "dead")
+  eq(game:CutsceneBarrierActive(), false, "D080 disconnect released flashback consensus")
 
-  -- 7. GameOutro interstitial & D079 timeout guard.
+  -- D079 timeout guard.
   local p3 = api.connect(Messages.hello("Carol", nil, 2))
   assert(server:step())
   p3:read()
-  env.config.cutsceneTimeout = 10 -- short explicit test timeout honored
-  local coOutro = coroutine.create(function() stock.RunInterstitialPresentation(outroEntry, { AllowSkip = true }) end)
-  assert(coroutine.resume(coOutro))
-  eq(game.cutsceneBarrier.cue.tbl, "GameOutroData")
-  eq(game.cutsceneBarrier.cue.key, "Outro_PostTrueEnding01")
+  assert(game:CutsceneSubscribe(3, true))
+  env.config.cutsceneTimeout = 10
+  local idOutro, activeOutro = game:StartCutsceneBarrier("GameOutro", nil,
+    { op = "interstitial", tbl = "GameOutroData", idx = 1, key = "Outro_PostTrueEnding01", allowSkip = true })
+  eq(activeOutro, true)
   eq(game.cutsceneBarrier.timeout, 10, "explicit short timeout respected")
-  assert(coroutine.resume(coOutro))
-  eq(coroutine.status(coOutro), "suspended")
   api.now = api.now + 11
   game:UpdateCutsceneBarrier()
   eq(game:CutsceneBarrierActive(), false, "D079 timeout released barrier")
   eq(game.cutsceneBarrier.reason, "timeout")
-  eq(coroutine.status(coOutro), "dead")
-
-  -- 8. Solo / no live server -> zero blocking on all major cutscenes.
-  game.roomSyncClock = nil
-  local coSolo = coroutine.create(function() stock.DeathAreaRestorationIllustrationPresentation() end)
-  assert(coroutine.resume(coSolo))
-  eq(coroutine.status(coSolo), "dead", "solo zero blocking")
+  assert(idOutro ~= nil)
 end)
 
 -- ----------------------------------------------------- 3. Guest CutscenePlay + CutsceneView + Gate D040
@@ -1064,13 +1003,11 @@ end)
 
 test("D122 zero-hardcoding check + Hub DeathBacking cleanup before StartDeathLoopPresentation", function()
   local CutsceneHack = env.import("hack/cutscene.lua")
-  -- 1. Verify no per-cutscene I_PostBoss01 hardcodes remain in MAJOR_CUTSCENES / CUTSCENE_CUE_OPS.
+  -- 1. Verify no per-cutscene hardcodes remain in CUTSCENE_CUE_OPS and MAJOR_CUTSCENES is purged (D137 MP-05).
   for _, op in ipairs({ "dream_bed", "time_mirror", "hades_spear" }) do
     eq(Messages.CUTSCENE_CUE_OPS[op], nil, "no hardcoded CUTSCENE_CUE_OPS " .. op)
   end
-  eq(CutsceneHack.MAJOR_CUTSCENES.DreamBedPresentation, nil)
-  eq(CutsceneHack.MAJOR_CUTSCENES.TimeMirrorPresentation, nil)
-  eq(CutsceneHack.MAJOR_CUTSCENES.UseHadesSpearPresentation, nil)
+  eq(CutsceneHack.MAJOR_CUTSCENES, nil, "D137 MP-05 purged MAJOR_CUTSCENES")
 
   -- 2. Retail StartDeathLoopPresentation clears any pending DeathBacking from previous DeathPresentation.
   local g = mockGuestGame("zh-CN")

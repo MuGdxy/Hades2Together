@@ -16,6 +16,7 @@ EXPECTED_DLL_EXPORTS = [
     "h2t_steam_available",
     "h2t_steam_close_connection",
     "h2t_steam_close_listen_socket",
+    "h2t_steam_configure_lanes",
     "h2t_steam_connect_p2p",
     "h2t_steam_connection_info",
     "h2t_steam_create_lobby",
@@ -27,10 +28,12 @@ EXPECTED_DLL_EXPORTS = [
     "h2t_steam_lobby_members",
     "h2t_steam_local_user",
     "h2t_steam_open_invite_dialog",
+    "h2t_steam_pending_reliable",
     "h2t_steam_poll_connections",
     "h2t_steam_poll_events",
     "h2t_steam_recv_message",
     "h2t_steam_relay_status",
+    "h2t_steam_send_lane",
     "h2t_steam_send_reliable",
     "h2t_steam_set_lobby_data",
     "h2t_steam_shutdown",
@@ -87,7 +90,8 @@ class NativeSteamBridgeTests(unittest.TestCase):
                 f'set "PATH={cmake_dir};{ninja_dir};%PATH%"\r\n'
                 f'cmake -S "{src_dir}" -B "{build_dir}" -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1\r\n'
                 f'cmake --build "{build_dir}" || exit /b 1\r\n'
-                f'"{build_dir}\\native_steam_bridge_test.exe" || exit /b 1\r\n',
+                f'"{build_dir}\\native_steam_bridge_test.exe" || exit /b 1\r\n'
+                f'"{build_dir}\\steam_bridge_lanes_test.exe" || exit /b 1\r\n',
                 encoding="utf-8",
             )
             done = subprocess.run(
@@ -100,6 +104,7 @@ class NativeSteamBridgeTests(unittest.TestCase):
             )
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertIn("OK native_steam_bridge", done.stdout)
+            self.assertIn("OK steam_bridge_lanes_test", done.stdout)
 
             dll_path = build_dir / "h2t_steam_bridge.dll"
             self.assertTrue(dll_path.is_file(), "h2t_steam_bridge.dll was not produced")

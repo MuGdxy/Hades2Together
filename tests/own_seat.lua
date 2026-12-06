@@ -16,6 +16,7 @@ function environment.import(path)
 end
 local Own = environment.import("client/own_seat.lua")
 local OwnInput = environment.import("test/own_input.lua")
+local Phi = environment.import("input/phi.lua")
 
 local failures, passed = 0, 0
 local function test(name, fn)
@@ -144,15 +145,15 @@ test("causal end-of-step sealing (Play:ownSent -> Own.seal) yields zero error on
   }
   -- Step 1: start moving right (+25 px over step 1)
   play.client.seq = 1
-  play:ownSent(game, 0.00, { moveX = 1, moveY = 0, buttons = 0 }, false)
+  play:ownSent(game, 0.00, { move = { x = 1, y = 0 }, holds = {}, actions = {} }, false)
   localX = 125
   -- Step 2: send seq=2 at t=0.05 (seals seq=1 at x=125); reverse left (-25 px over step 2)
   play.client.seq = 2
-  play:ownSent(game, 0.05, { moveX = -1, moveY = 0, buttons = 0 }, false)
+  play:ownSent(game, 0.05, { move = { x = -1, y = 0 }, holds = {}, actions = {} }, false)
   localX = 100
   -- Step 3: send seq=3 at t=0.10 (seals seq=2 at x=100); stop (0 px over step 3)
   play.client.seq = 3
-  play:ownSent(game, 0.10, { moveX = 0, moveY = 0, buttons = 0 }, false)
+  play:ownSent(game, 0.10, { move = { x = 0, y = 0 }, holds = {}, actions = {} }, false)
   -- Authority acks seq=1 (post-step x=125), seq=2 (post-step x=100), seq=3 (live x=100): ALL 0.00 px error!
   play.own.localX, play.own.localY = localX, localY
   local a1 = Own.reconcile(play.own, snap(10, 1, 125, 200), SEAT, 0.06)
@@ -324,34 +325,35 @@ end)
 
 -- ----------------------------------------------- CLI (test package) ----
 
-test("the command file parses into segments and plays them in order", function()
-  local cmd = OwnInput.parseCommand("17\n1 0 0 0.5\n0 0 2 0.1\n-0.5 0.5 0 1\n")
+test("the command file parses into semantic segments and plays them in order", function()
+  local cmd = OwnInput.parseCommand("17\n1 0 none 0.5\n0 0 attack 0.1\n-0.5 0.5 none 1\n")
   eq(cmd.id, 17); eq(#cmd.segments, 3); near(cmd.segments[3].moveX, -0.5)
   eq(OwnInput.parseCommand("x\n"), nil)
-  eq(select(2, OwnInput.parseCommand("1\n2 0 0 1\n")), "bad segment line 2", "axis out of range")
-  eq(select(2, OwnInput.parseCommand("1\n0 0 256 1\n")), "bad segment line 2", "not an action mask")
-  eq(OwnInput.parseCommand("1\n0 0 8 1\n").segments[1].buttons, 8, "Rush reaches the protocol (pred2)")
+  assert(select(2, OwnInput.parseCommand("1\n2 0 none 1\n")):find("bad segment line 2", 1, true), "axis out of range")
+  assert(select(2, OwnInput.parseCommand("1\n0 0 256 1\n")):find("bad segment line 2", 1, true), "numeric mask rejected")
+  eq(OwnInput.parseCommand("1\n0 0 dash 1\n").segments[1].tokens[1], "dash", "semantic dash reaches Phi")
   local own = Own.new({})
   OwnInput.start(own, cmd, 10)
   eq(own.run, 17)
-  near(OwnInput.sample(own, 10.2).moveX, 1)
-  eq(OwnInput.sample(own, 10.55).buttons, 2)
-  near(OwnInput.sample(own, 10.7).moveY, 0.5)
+  near(OwnInput.sample(own, 10.2).move.x, 1)
+  local atk = OwnInput.sample(own, 10.55)
+  eq(atk.actions[1] and atk.actions[1].kind, "attack_fire")
+  near(OwnInput.sample(own, 10.7).move.y, 0.5)
   local last, ended = OwnInput.sample(own, 11.7)
-  eq(ended, true); eq(last.moveX, 0); eq(last.buttons, 0)
+  eq(ended, true); eq(last.move.x, 0); eq(#last.actions, 0)
   eq(OwnInput.sample(own, 11.75), nil, "script over")
   local stop = OwnInput.parseCommand("18\n")
   OwnInput.start(own, stop, 12)
   eq(own.segments, nil, "id alone stops")
   local rel, relEnded = OwnInput.sample(own, 12.05)
   eq(relEnded, true, "0-segment stop emits one neutral release frame")
-  eq(rel.moveX, 0); eq(rel.moveY, 0); eq(rel.buttons, 0)
+  eq(rel.move.x, 0); eq(rel.move.y, 0); eq(#rel.actions, 0)
   eq(OwnInput.sample(own, 12.1), nil, "after release frame, sample returns nil")
 end)
 
 test("poll starts a script only for a new id", function()
   local path = os.tmpname()
-  local f = assert(io.open(path, "wb")); f:write("5\n1 0 0 1\n"); f:close()
+  local f = assert(io.open(path, "wb")); f:write("5\n1 0 none 1\n"); f:close()
   local own = Own.new({})
   eq(OwnInput.poll(own, 1, path), true)
   eq(OwnInput.poll(own, 1.05, path), nil, "rate limited")
@@ -469,43 +471,29 @@ test("D125 pause uses engine Move/Stop with reusable H2TView marker (zero Telepo
   eq(count(g.calls, "RemoveInputBlock H2TOwnSeat"), 1)
 end)
 
-test("D125 Play:ownSent suppresses local pad submits while paused and releases latched stick once", function()
+test("D137 Play:ownSent records canonical Layer-1 Intent without touching localPad", function()
   local Play = environment.import("client/play.lua")
   local play = Play.new(nil, { playerName = "G1" })
   play.client = { seq = 1 }
-  local submitted = {}
   local game = {
     LocalHeroLocation = function() return 100, 100 end,
     LocalHeroFacing = function() return 0 end,
-    SubmitLocalPad = function(_, sample, seq)
-      submitted[#submitted + 1] = { moveX = sample.moveX, moveY = sample.moveY, buttons = sample.buttons, seq = seq }
-      return true
-    end,
   }
-  -- Active scripted move before pause latches padActive.
-  play:ownSent(game, 1.0, { moveX = 1, moveY = 0, buttons = 0 }, true)
-  eq(#submitted, 1)
-  eq(submitted[1].moveX, 1)
-  eq(play.own.padActive, true)
+  play:ownSent(game, 1.0, { move = { x = 1, y = 0 }, holds = {}, actions = {} }, true)
+  eq(play.own.sentSeq, 1)
+  eq(play.own.wasMoving, true)
+  eq(#play.own.starts, 1)
 
-  -- Once paused/blocked, first step emits ONE neutral release, subsequent steps submit nothing to localPad.
-  play.own.blocked = true
   play.client.seq = 2
-  play:ownSent(game, 1.05, { moveX = 0, moveY = 1, buttons = 2 }, true)
-  eq(#submitted, 2, "neutral release emitted once on entering pause")
-  eq(submitted[2].moveX, 0); eq(submitted[2].moveY, 0); eq(submitted[2].buttons, 0)
-  eq(play.own.padActive, nil)
+  play:ownSent(game, 1.05, Phi.empty(), true)
+  eq(play.own.sentSeq, 2)
+  eq(play.own.wasMoving, false)
 
   play.client.seq = 3
-  play:ownSent(game, 1.10, { moveX = 0, moveY = 1, buttons = 2 }, true)
-  eq(#submitted, 2, "no further localPad submissions while blocked")
-
-  -- After unlock, localPad resumes normally.
-  play.own.blocked = nil
-  play.client.seq = 4
-  play:ownSent(game, 1.15, { moveX = -1, moveY = 0, buttons = 0 }, true)
-  eq(#submitted, 3, "localPad resumes cleanly on unlock")
-  eq(submitted[3].moveX, -1)
+  play:ownSent(game, 1.10, { move = { x = -1, y = 0 }, holds = {}, actions = {} }, true)
+  eq(play.own.sentSeq, 3)
+  eq(play.own.wasMoving, true)
+  eq(#play.own.starts, 2)
 end)
 
 test("D125 Own.frame 60Hz closed-loop localPad pause tracking eliminates Move/Stop divergence", function()
@@ -587,43 +575,48 @@ test("D125 Play:step silences ReadLocalInput while localPad pause tracking is ac
     seq = 0,
     streamMark = function() return 0 end,
     poll = function() return {} end,
-    sendInput = function(self, st)
+    sendBoundaries = function(self, events)
       self.seq = self.seq + 1
-      sent[#sent + 1] = { moveX = st.moveX or 0, moveY = st.moveY or 0, buttons = st.buttons or 0 }
+      local pose
+      for _, ev in ipairs(events or {}) do
+        if ev.t == "E_POSE" then pose = ev end
+      end
+      sent[#sent + 1] = { vx = pose and pose.vx or 0, vy = pose and pose.vy or 0 }
       return true
     end,
     keepStream = function() return true end,
   }
+  local Phi = environment.import("input/phi.lua")
   local readCalls = 0
   local game = {
-    ReadLocalInput = function()
+    SampleIntent = function()
       readCalls = readCalls + 1
-      return { moveX = 1, moveY = -1, buttons = 0 }
+      return Phi.fromCli(nil, { moveX = 1, moveY = -1, aimDeg = 315 })
     end,
     LocalHeroLocation = function() return 100, 100 end,
     LocalHeroFacing = function() return 315 end,
   }
 
-  -- Active pausePadDriving: must NOT read back IsControlDown or echo (1,-1) to authority.
+  -- Active pausePadDriving: must NOT read back local input or echo (1,-1) to authority.
   play.own.pausePadDriving = true
   play.own.pauseNeutralUntil = now + 0.15
   play:step(game, false)
-  eq(readCalls, 0, "ReadLocalInput bypassed while pausePadDriving")
+  eq(readCalls, 0, "SampleIntent bypassed while pausePadDriving")
   eq(#sent, 1)
-  eq(sent[1].moveX, 0); eq(sent[1].moveY, 0); eq(sent[1].buttons, 0)
+  eq(sent[1].vx, 0); eq(sent[1].vy, 0)
 
   -- Right after releasing pausePadDriving (within pauseNeutralUntil grace): still neutral!
   play.own.pausePadDriving = nil
   now = 10.05
   play:step(game, false)
-  eq(readCalls, 0, "ReadLocalInput bypassed during post-release neutral grace")
-  eq(sent[2].moveX, 0); eq(sent[2].moveY, 0)
+  eq(readCalls, 0, "SampleIntent bypassed during post-release neutral grace")
+  eq(sent[2].vx, 0); eq(sent[2].vy, 0)
 
-  -- Once grace expires, normal ReadLocalInput resumes.
+  -- Once grace expires, normal SampleIntent resumes.
   now = 10.25
   play:step(game, false)
-  eq(readCalls, 1, "ReadLocalInput resumes cleanly after grace")
-  eq(sent[3].moveX, 1); eq(sent[3].moveY, -1)
+  eq(readCalls, 1, "SampleIntent resumes cleanly after grace")
+  assert(sent[3].vx > 0 and sent[3].vy < 0, "resumed pose moves (+X,-Y)")
 end)
 
 test("Own.release clears H2TOwnSeat block upon returning from down state to Crossroads hub.mode == local", function()
@@ -637,7 +630,7 @@ test("Own.release clears H2TOwnSeat block upon returning from down state to Cros
     playerId = SEAT, seq = 0, maxPlayers = 4,
     streamMark = function() return 0 end,
     poll = function() return {}, nil end,
-    sendInput = function(c, st) c.seq = c.seq + 1; return true end,
+    sendBoundaries = function(c, events) c.seq = c.seq + 1; return true end,
     keepStream = function() return false end,
     close = function() end,
   }
@@ -676,7 +669,7 @@ test("Own.release clears H2TOwnSeat block upon returning from down state to Cros
   eq(play.own.blocked, nil, "own.blocked cleared on return to Crossroads")
   eq(play.own.blockMode, nil, "own.blockMode cleared on return to Crossroads")
   eq(play.own.pausedBy, nil, "own.pausedBy cleared on return to Crossroads")
-  eq(play.own.padPhase, "human-native", "human client leaves SDL Index 0 free")
+  eq(play.own.padPhase, "d137-predictor", "D137 pad-less client predictor phase")
 end)
 
 test("BoonMenu / menuOpen forces combat-only block (never AddInputBlock or pad_drive) even when hud.blk ~= nil", function()
@@ -736,12 +729,13 @@ test("BoonMenu / menuOpen forces combat-only block (never AddInputBlock or pad_d
   eq(own2.blockMode, nil)
 end)
 
-test("production src/client/local_seat.lua provides Game:SubmitLocalPad without testpkg", function()
-  local LocalSeat = environment.import("client/local_seat.lua")
-  assert(type(LocalSeat.methods.SubmitLocalPad) == "function", "Game:SubmitLocalPad must exist in production src/client/local_seat.lua")
-  local ok, why = LocalSeat.methods.SubmitLocalPad({}, { moveX = 0.5, moveY = 0, buttons = 0 }, 1)
-  eq(ok, false)
-  eq(why, "no local pad")
+test("D137 pad-less: src/client/local_seat.lua is retired and Predictor replaces localPad", function()
+  local f = io.open("src/client/local_seat.lua", "rb")
+  if f then f:close() end
+  eq(f, nil, "src/client/local_seat.lua must not exist in D137")
+  local Predictor = environment.import("client/predictor.lua")
+  local p = Predictor.new({ seat = 2, x = 10, y = 20 })
+  eq(p.seat, 2)
 end)
 
 print(("own_seat: %d passed, %d failed"):format(passed, failures))

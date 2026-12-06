@@ -361,8 +361,12 @@ test("interpolation trails two periods and blends position and shortest angle", 
   near(o.X, 50, "x"); near(o.Y, -20, "y"); near(o.angle, 0, "angle wraps through 0")
   View.update(view, g, 100.16, 2, 40000, "F_Combat01")
   near(o.X, 120, "x at 10.06"); near(o.Y, -48, "y at 10.06"); near(o.angle, 14, "angle at 10.06")
-  -- Past the newest snapshot the newest position holds (no extrapolation).
+  -- Past the newest snapshot (within 250ms stale timeout) the newest position holds;
+  -- past 250ms without fresh snapshots the puppet freezes (D137 §3.1).
+  View.update(view, g, 100.28, 2, 40000, "F_Combat01")
+  near(o.X, 200); near(o.Y, -80)
   View.update(view, g, 101, 2, 40000, "F_Combat01")
+  eq(view.puppetsFrozen, true)
   near(o.X, 200); near(o.Y, -80)
   -- A late (older) snapshot is ignored.
   eq(View.snapshot(view, snap(11, 10.05, 7, { brawler("7:9", 999, 999, 0) }), 101), nil)
@@ -496,7 +500,7 @@ test("the guest follows the authority map with a stock LoadMap and rebuilds afte
   eq(next(view.puppets.byKey), nil, "no puppets on the wrong map")
   eq(Gate.follow(state, g, follow), "loading")
   eq(g.CurrentRun.CurrentRoom.Name, "F_Combat01")
-  eq(g.CurrentRun.CurrentRoom.Encounter.Name, "H2TGuestView")
+  eq(g.CurrentRun.CurrentRoom.Encounter.Name, "F_Combat01")
   eq(Gate.follow(state, g, follow), "loading", "one load at a time")
   pending()
   eq(#loads, 1); eq(loads[1], "F_Combat01")
@@ -748,21 +752,25 @@ test("Puppet.ensure caches IdExists per snapshot tick and Puppet.place skips Get
   eq(getLocCalls, 1, "stationary unit checks drifted GetLocation")
 end)
 
-test("Adaptive jitter buffer converges near 1.15T at zero jitter and expands automatically under network jitter", function()
+test("Adaptive jitter buffer uses D137 NetBudget bounds (33.3ms loopback, 66.7..200ms WAN) and expands under jitter", function()
   local view = View.new()
   view.adaptiveBuffer = true
+  view.isLocalhost = true
+  view.rttMs = 0.5
   local T = 1 / 30
-  -- 1. Zero-jitter stream over 3 seconds: bufDelay smoothly decays from 2T toward ~1.15T
+  -- 1. Localhost zero-jitter stream: converges to 33.3 ms (T_BUF_LOCALHOST_MS)
   for i = 0, 90 do
     local t = 10.0 + i * T
     local now = 100.0 + i * T
     View.snapshot(view, snap(i + 1, t, 1, { own(100 + i, 100) }), now)
     View.renderTime(view, now)
   end
-  eq(view.bufDelay < 1.35 * T, true, ("zero-jitter bufDelay=%.4f expected < %.4f"):format(view.bufDelay, 1.35 * T))
-  eq(view.bufDelay >= 1.14 * T, true, "never drops below 1.15T safety floor")
+  eq(view.bufDelay < 0.045, true, ("localhost zero-jitter bufDelay=%.4f expected < 0.0450"):format(view.bufDelay))
+  eq(view.bufDelay >= 0.032, true, "localhost floor near 33.3ms")
 
-  -- 2. Sudden 20ms arrival jitter: buffer fast-attacks upward above 1.8T
+  -- 2. WAN + 20ms arrival jitter: buffer fast-attacks upward within [66.7ms, 200.0ms]
+  view.isLocalhost = false
+  view.rttMs = 50
   local lowBuf = view.bufDelay
   for i = 91, 120 do
     local t = 10.0 + i * T
@@ -772,6 +780,7 @@ test("Adaptive jitter buffer converges near 1.15T at zero jitter and expands aut
     View.renderTime(view, now)
   end
   eq(view.bufDelay > lowBuf + 0.5 * T, true, ("jittered bufDelay=%.4f must expand above %.4f"):format(view.bufDelay, lowBuf + 0.5 * T))
+  eq(view.bufDelay >= 0.0666 and view.bufDelay <= 0.2001, true, ("WAN bufDelay=%.4f within [66.7ms, 200ms]"):format(view.bufDelay))
 end)
 
 test("GuestStartRoom teleports directly to authority snap2 entrance coordinates before immediate FadeIn (zero guessing, zero black-screen delay)", function()

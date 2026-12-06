@@ -213,11 +213,11 @@ class TestAgentBridgeCli(unittest.TestCase):
             self.assertEqual(view3["seat"], 3)
             self.assertEqual(client.seat, 3)
 
-            # Action file formats: send_pad, boon_choose, door_vote, talk
-            pad_res = client.send_pad(0.5, -0.25, buttons=cli.BUTTON_BITS["special"], seconds=0.3, aim_deg=90.0)
+            # Action file formats: send_intent, boon_choose, door_vote, talk
+            pad_res = client.send_intent(0.5, -0.25, tokens=("special",), seconds=0.3, aim_deg=90.0)
             self.assertTrue(pad_res["ok"])
             own_lines = (prof / "own-input.txt").read_text(encoding="ascii").splitlines()
-            self.assertEqual(own_lines[1], "0.500 -0.250 4 0.300 90.0")
+            self.assertEqual(own_lines[1], "0.500 -0.250 special 0.300 90.0")
 
             seen_cmds: dict[str, str] = {}
             stop_responder = threading.Event()

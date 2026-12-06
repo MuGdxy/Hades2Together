@@ -228,10 +228,10 @@ test("outside an all-seats entry nothing fans out (a seat's own invulnerability 
   eq(callsMatching("inv:"), "inv:1000002", "one engine call")
 end)
 
-test("O1 retail GenericBossKillPresentation (killer seat 2): every seat invulnerable, cleared, released", function()
+test("O1 retail GenericBossKillPresentation (killer seat 2) inside all-seats scope: every seat invulnerable, cleared, released", function()
   reset()
   local boss = { ObjectId = 700, Name = "Polyphemus", AIThreadName = "AI700", DeathPanSettings = {} }
-  seatTask(2, stock.GenericBossKillPresentation, boss, {})
+  seatTask(2, game.SeatBlockNamedEntry, game, "BossKill", stock.GenericBossKillPresentation, boss, {})
   eq(guest.InvulnerableFlags.GenericBossKillPresentation, true, "killer invulnerable")
   eq(host.InvulnerableFlags.GenericBossKillPresentation, true, "other seat invulnerable (D081-3)")
   has(callsMatching("clear:"), "clear:700+1000002:All", "retail clear of victim + killer")
@@ -243,16 +243,15 @@ test("O1 retail GenericBossKillPresentation (killer seat 2): every seat invulner
   eq(counter("fan:SetPlayerInvulnerable") >= 1 and counter("fan:SetPlayerVulnerable") >= 1, true, "counted")
 end)
 
-test("L1 offline: retail ChronosPhaseTransition 1->2 (AI aiming at seat 2) moves every seat to the new arena", function()
+test("L1 offline: retail ChronosPhaseTransition 1->2 inside all-seats scope moves every seat to the new arena", function()
   reset()
   guest.Ammo.WeaponLob, host.Ammo.WeaponLob = 0, 0
   local boss = { ObjectId = 800, Name = "Chronos", AIThreadName = "AI800", CurrentPhase = 1, BossPhaseChangeTextLineSets = {},
     HitShields = 0, MaxHealth = 20000, Health = 0 }
   stock.ActiveEnemies[800] = boss
-  seatTask(2, stock.ChronosPhaseTransition, boss, run, {})
+  seatTask(2, game.SeatBlockNamedEntry, game, "RoomTransition", stock.ChronosPhaseTransition, boss, run, {})
   eq(guest.InvulnerableFlags.ChronosPhaseTransition, true, "target seat invulnerable")
   eq(host.InvulnerableFlags.ChronosPhaseTransition, true, "other seat invulnerable")
-  eq(blocks.ChronosPhaseTransition, true, "input blocked (P7 all-seats entry)")
   for _ = 1, 15 * 30 do frame(); if boss.CurrentPhase == 2 and not next(guest.InvulnerableFlags) then break end end
   local tps = callsMatching("tp:")
   has(tps, "tp:1000002>645921@0,0", "retail teleport of the target seat")

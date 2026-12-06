@@ -622,14 +622,14 @@ class TestDualBrainAutonomyAndVisionIntegration(unittest.TestCase):
             client = cli.PlayerSeatClient(seat=0, profile_dir=prof, state_dir=state_dir)
             client.blackboard.write_plan({"hubIntent": {"mode": "interact", "targetId": 501}}, source="test")
             pad_calls: list[dict[str, Any]] = []
-            orig_send_pad = client.send_pad
+            orig_send_intent = client.send_intent
 
-            def _spy_send_pad(*a: Any, **kw: Any) -> dict[str, Any]:
-                res = orig_send_pad(*a, **kw)
+            def _spy_send_intent(*a: Any, **kw: Any) -> dict[str, Any]:
+                res = orig_send_intent(*a, **kw)
                 pad_calls.append(res)
                 return res
 
-            client.send_pad = _spy_send_pad  # type: ignore[method-assign]
+            client.send_intent = _spy_send_intent  # type: ignore[method-assign]
 
             class _NoopBrain:
                 model_id = "mock"
@@ -670,7 +670,7 @@ class TestDualBrainAutonomyAndVisionIntegration(unittest.TestCase):
             wt.join(timeout=1.0)
 
             self.assertGreaterEqual(summary["slowInteractsExecuted"], 1)
-            self.assertTrue(any(c.get("buttons") == cli.BUTTON_BITS["use"] for c in pad_calls), pad_calls)
+            self.assertTrue(any("interact" in tuple(c.get("tokens") or ()) for c in pad_calls), pad_calls)
             self.assertEqual(client.blackboard.read_plan()["hubIntent"]["mode"], "stay")
 
     def test_new_vision_cli_args_parse(self) -> None:

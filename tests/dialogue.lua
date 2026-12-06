@@ -607,10 +607,15 @@ test("D075 local: seat 2's private dialogue is handed to its guest; the authorit
   eq(msg.name, "TestTalk01"); eq(msg.npc, 500); eq(msg.src, "NPC_Test_01"); eq(msg.pv, 0)
   eq(in2.snap.room.dlg, nil, "no shared dialogue: nothing drawn by the others")
   eq(list(in2.snap.hud[2].blk), "talk", "seat 2 is blocked"); eq(in2.snap.hud[1].blk, nil, "seat 1 moves freely")
-  game:SubmitInput(1, 1, { moveX = 1, moveY = 0, buttons = 1 })
-  eq(game.submitted[#game.submitted].moveX, 1)
-  game:SubmitInput(1, 2, { moveX = 1, moveY = 0, buttons = 1 })
-  eq(game.submitted[#game.submitted].moveX, 0, "seat 2's input neutral")
+  local pose1 = Messages.ePose(Messages.env(1, 1, 7, 1, 1, 0),
+    { x = 10, y = 0, z = 0, vx = 100, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0 })
+  local ok1 = game:RouteBoundary(1, pose1)
+  eq(ok1, true, "seat 1 boundary accepted")
+  local pose2 = Messages.ePose(Messages.env(2, 1, 7, 1, 1, 0),
+    { x = 10, y = 0, z = 0, vx = 100, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = 0 })
+  local ok2, why2 = game:RouteBoundary(2, pose2)
+  eq(ok2, false, "seat 2 boundary rejected while talking")
+  eq(why2, "seat_blocked:talk", "seat 2 blocked by talk")
   -- The guest played it and sends its records, then its end.
   guestEnds(p2, msg.id, 0, recordOps("TestTalk01"))
   frames60(server, api, game, 3)

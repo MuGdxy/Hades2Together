@@ -303,7 +303,7 @@ class TestSlowBrainDecisionsAndPersona(unittest.TestCase):
             ms = dual.MotorState()
             step = dual.compute_motor_step(shop_view, shop_plan, {"intent": "buy_shop"}, ms, now=10.0)
             self.assertEqual(step["type"], "pad")
-            self.assertEqual(step["buttons"], cli.BUTTON_BITS["use"])
+            self.assertEqual(step["tokens"], ("interact",))
             self.assertEqual(step["reason"], "buy_shop_item")
 
             # 3. Door decision
@@ -341,12 +341,12 @@ class TestFastBrainStanceAndEndToEndLoop(unittest.TestCase):
         plan_dps = {"combatTactic": {"stance": "high_dps", "keepDistance": 185, "useDash": True, "useCast": False, "useSpecial": False}}
 
         step_dodge = dual.compute_motor_step(base_view, plan_dodge, {"intent": "kite_dodge"}, dual.MotorState(), now=5.0)
-        self.assertEqual(step_dodge["buttons"], cli.BUTTON_BITS["dash"])
+        self.assertEqual(step_dodge["tokens"], ("dash",))
         self.assertEqual(step_dodge["reason"], "dash_dodge_first")
         self.assertLess(step_dodge["moveX"], 0.0)  # dashes AWAY from close enemy
 
         step_dps = dual.compute_motor_step(base_view, plan_dps, {"intent": "burst_combo"}, dual.MotorState(), now=5.0)
-        self.assertEqual(step_dps["buttons"], cli.BUTTON_BITS["primary"])
+        self.assertEqual(step_dps["tokens"], ("attack",))
         self.assertEqual(step_dps["reason"], "attack_high_dps")
         self.assertGreater(step_dps["moveX"], 0.0)  # leans IN toward enemy
 
@@ -476,17 +476,18 @@ class TestFastBrainStanceAndEndToEndLoop(unittest.TestCase):
                     }
                 (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
 
-            # Intercept send_pad & boon_choose to advance simulated game state
-            orig_pad = client.send_pad
+            # Intercept send_intent & boon_choose to advance simulated game state
+            orig_intent = client.send_intent
 
-            def sim_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.35, aim_deg: Any = None) -> dict[str, Any]:
-                res = orig_pad(mx, my, buttons=buttons, seconds=seconds, aim_deg=aim_deg)
+            def sim_intent(mx: float, my: float, tokens: Any = None, seconds: float = 0.35, aim_deg: Any = None) -> dict[str, Any]:
+                res = orig_intent(mx, my, tokens=tokens, seconds=seconds, aim_deg=aim_deg)
+                toks = cli.normalize_intent_tokens(tokens)
                 if phase["stage"] == "combat":
                     phase["attacks"] += 1
                     if phase["attacks"] >= 3:
                         phase["stage"] = "reward"
                         write_obs()
-                elif phase["stage"] == "reward" and (buttons & cli.BUTTON_BITS["use"]):
+                elif phase["stage"] == "reward" and ("interact" in toks):
                     phase["stage"] = "boon"
                     write_obs()
                 return res
@@ -497,7 +498,7 @@ class TestFastBrainStanceAndEndToEndLoop(unittest.TestCase):
                 write_obs()
                 return {"ok": True, "reply": "1 ok"}
 
-            client.send_pad = sim_pad  # type: ignore[method-assign]
+            client.send_intent = sim_intent  # type: ignore[method-assign]
             client.boon_choose = sim_boon  # type: ignore[method-assign]
             write_obs()
 
@@ -780,7 +781,7 @@ class TestInjectedSkillsAndSteerPreemption(unittest.TestCase):
         step_near = dual.compute_motor_step(view_near, plan, {}, ms, now=11.0)
         self.assertEqual(step_near["type"], "pad")
         self.assertEqual(step_near["reason"], "hub_intent_attack_target")
-        self.assertEqual(step_near["buttons"], dual.BUTTON_BITS["primary"])
+        self.assertEqual(step_near["tokens"], ("attack",))
 
         # Stop alias normalizes to stay and halts immediately
         r_stop = dual.set_hub_intent(plan, mode="stop")
@@ -994,10 +995,10 @@ class TestDualShowcaseAndHubNavigation(unittest.TestCase):
         self.assertEqual(s_greet["type"], "stop")
         self.assertEqual(s_greet["reason"], "hub_pool_greet")
 
-        # 2. Smooth MelinoeRun (buttons == 0) after greet window
+        # 2. Smooth MelinoeRun (tokens == ()) after greet window
         s_run = dual.compute_motor_step(view, {}, {}, ms, now=12.5, hub_greet_sec=2.0, navigate_hub=True)
         self.assertEqual(s_run["type"], "pad")
-        self.assertEqual(s_run["buttons"], 0)
+        self.assertEqual(s_run["tokens"], ())
         self.assertGreater(s_run["moveX"], 0.9)
         self.assertEqual(s_run["reason"], "hub_run_to_prerun")
 
@@ -1011,12 +1012,12 @@ class TestDualShowcaseAndHubNavigation(unittest.TestCase):
         self.assertGreater(s_l["moveX"], 0.95)
         self.assertGreater(s_r["moveX"], 0.95)
 
-        # 3. Anti-stuck detour (D108: strictly buttons == 0, zero blind Dash in non-combat hub!)
+        # 3. Anti-stuck detour (D108: strictly tokens == (), zero blind Dash in non-combat hub!)
         #    if hero doesn't make progress for >= 0.65s, and resumes normal running once the detour window ends.
         s_stuck = dual.compute_motor_step(view, {}, {}, ms, now=13.3, hub_greet_sec=2.0, navigate_hub=True)
         self.assertEqual(s_stuck["type"], "pad")
         self.assertEqual(s_stuck["reason"], "hub_unstuck_detour")
-        self.assertEqual(s_stuck["buttons"], 0)
+        self.assertEqual(s_stuck["tokens"], ())
         self.assertGreater(abs(s_stuck["moveY"]), 0.5)
         s_resume = dual.compute_motor_step(view, {}, {}, ms, now=14.1, hub_greet_sec=2.0, navigate_hub=True)
         self.assertEqual(s_resume["reason"], "hub_run_to_prerun")
@@ -1048,7 +1049,7 @@ class TestDualShowcaseAndHubNavigation(unittest.TestCase):
         self.assertEqual(chosen["id"], 420947)
         s_depart = dual.compute_motor_step(prerun_view, {}, {}, ms, now=20.0, navigate_hub=True)
         self.assertEqual(s_depart["type"], "pad")
-        self.assertEqual(s_depart["buttons"], cli.BUTTON_BITS["use"])
+        self.assertEqual(s_depart["tokens"], ("interact",))
         self.assertEqual(s_depart["reason"], "hub_use_escape_door")
 
         # 5. Respect D098 roomIntroActive (no input jitter during Erebus magic circle / banner)
@@ -1193,25 +1194,26 @@ class TestDualShowcaseAndHubNavigation(unittest.TestCase):
             write_seat_obs(2)
 
             # Hook PlayerSeatClient methods via monkeypatch during test
-            orig_send_pad = cli.PlayerSeatClient.send_pad
+            orig_send_intent = cli.PlayerSeatClient.send_intent
             orig_boon_choose = cli.PlayerSeatClient.boon_choose
 
-            def patched_pad(self_c: Any, mx: float, my: float, buttons: int = 0, seconds: float = 0.35, aim_deg: Any = None) -> dict[str, Any]:
-                res = orig_send_pad(self_c, mx, my, buttons=buttons, seconds=seconds, aim_deg=aim_deg)
+            def patched_intent(self_c: Any, mx: float, my: float, tokens: Any = None, seconds: float = 0.35, aim_deg: Any = None) -> dict[str, Any]:
+                res = orig_send_intent(self_c, mx, my, tokens=tokens, seconds=seconds, aim_deg=aim_deg)
+                toks = cli.normalize_intent_tokens(tokens)
                 s = self_c.seat
                 with sim_lock:
                     st = sim[s]["stage"]
-                    if st == "hub_main" and (buttons & cli.BUTTON_BITS["use"]):
+                    if st == "hub_main" and ("interact" in toks):
                         sim[s]["stage"] = "hub_prerun"
                         write_seat_obs(s)
-                    elif st == "hub_prerun" and (buttons & cli.BUTTON_BITS["use"]):
+                    elif st == "hub_prerun" and ("interact" in toks):
                         sim[s]["depart_ready"] = True
                         if sim[1].get("depart_ready") and sim[2].get("depart_ready"):
                             sim[1]["stage"] = "erebus_reward"
                             sim[2]["stage"] = "erebus_reward"
                             write_seat_obs(1)
                             write_seat_obs(2)
-                    elif st == "erebus_reward" and (buttons & cli.BUTTON_BITS["use"]):
+                    elif st == "erebus_reward" and ("interact" in toks):
                         sim[s]["stage"] = "erebus_boon"
                         write_seat_obs(s)
                     elif st == "erebus_combat":
@@ -1231,7 +1233,7 @@ class TestDualShowcaseAndHubNavigation(unittest.TestCase):
                     write_seat_obs(s)
                 return {"ok": True, "reply": "1 ok"}
 
-            cli.PlayerSeatClient.send_pad = patched_pad  # type: ignore[method-assign]
+            cli.PlayerSeatClient.send_intent = patched_intent  # type: ignore[method-assign]
             cli.PlayerSeatClient.boon_choose = patched_boon  # type: ignore[method-assign]
             try:
                 summary = showcase.run_dual_showcase(
@@ -1247,7 +1249,7 @@ class TestDualShowcaseAndHubNavigation(unittest.TestCase):
                     brain_factory=lambda s, r, m, pre, cwd: MockDuoBrain(s, r, m),
                 )
             finally:
-                cli.PlayerSeatClient.send_pad = orig_send_pad  # type: ignore[method-assign]
+                cli.PlayerSeatClient.send_intent = orig_send_intent  # type: ignore[method-assign]
                 cli.PlayerSeatClient.boon_choose = orig_boon_choose  # type: ignore[method-assign]
 
             self.assertTrue(summary["bothGoalsAchieved"], summary)
@@ -1336,7 +1338,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 reached_use = True
                 break
             if act["type"] == "pad":
-                spd = 420.0 if (act.get("buttons", 0) & cli.BUTTON_BITS["dash"]) else 300.0
+                spd = 420.0 if ("dash" in tuple(act.get("tokens") or ())) else 300.0
                 hx, hy = self._step_with_obstacles(hx, hy, act["moveX"], act["moveY"], spd, dt, u_pocket)
                 min_x_reached = min(min_x_reached, hx)
             now += dt
@@ -1379,7 +1381,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 used_reward = True
                 break
             if act["type"] == "pad":
-                spd = 420.0 if (act.get("buttons", 0) & cli.BUTTON_BITS["dash"]) else 300.0
+                spd = 420.0 if ("dash" in tuple(act.get("tokens") or ())) else 300.0
                 hx, hy = self._step_with_obstacles(hx, hy, act["moveX"], act["moveY"], spd, dt, barrier)
             now += dt
 
@@ -1439,14 +1441,14 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
         self.assertTrue(nav.is_heading_blocked(1.0, 0.0, 500.0, 500.0, now=0.70))
         self.assertFalse(nav.is_heading_blocked(0.0, 1.0, 500.0, 500.0, now=0.70))
 
-        # Attempting to dash east into the stump must strip BUTTON_BITS["dash"]
-        filtered = nav.filter_dash(500.0, 500.0, 1.0, 0.0, cli.BUTTON_BITS["dash"], now=0.70)
-        self.assertEqual(filtered & cli.BUTTON_BITS["dash"], 0)
+        # Attempting to dash east into the stump must strip "dash"
+        filtered = nav.filter_dash(500.0, 500.0, 1.0, 0.0, ("dash",), now=0.70)
+        self.assertNotIn("dash", filtered)
         self.assertEqual(nav.dash_blocked_count, 1)
 
         # Dashing south (clear sector) remains allowed
-        ok_dash = nav.filter_dash(500.0, 500.0, 0.0, 1.0, cli.BUTTON_BITS["dash"], now=0.70)
-        self.assertEqual(ok_dash & cli.BUTTON_BITS["dash"], cli.BUTTON_BITS["dash"])
+        ok_dash = nav.filter_dash(500.0, 500.0, 0.0, 1.0, ("dash",), now=0.70)
+        self.assertIn("dash", ok_dash)
 
     def test_side_by_side_comparison_png_stitcher_and_tps_metrics(self) -> None:
         """D105: Verify pure-Python [t-3s | now] comparison PNG stitcher and ACP usage TPS extraction."""
@@ -1569,14 +1571,15 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
 
             rgb_frame = {"ok": True, "rgb": bytes([40, 80, 120] * (16 * 10)), "width": 16, "height": 10}
             client.capture_frame_rgb = lambda max_width=400: dict(rgb_frame)  # type: ignore[method-assign]
-            orig_send = client.send_pad
+            orig_send = client.send_intent
 
-            def spy_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.35, aim_deg: Any = None) -> dict[str, Any]:
-                if not slow_authorized.is_set() and (buttons & cli.BUTTON_BITS["use"]):
-                    use_buttons_before_slow.append(buttons)
-                return orig_send(mx, my, buttons=buttons, seconds=seconds, aim_deg=aim_deg)
+            def spy_intent(mx: float, my: float, tokens: Any = None, seconds: float = 0.35, aim_deg: Any = None) -> dict[str, Any]:
+                toks = cli.normalize_intent_tokens(tokens)
+                if not slow_authorized.is_set() and ("interact" in toks):
+                    use_buttons_before_slow.append(1)
+                return orig_send(mx, my, tokens=tokens, seconds=seconds, aim_deg=aim_deg)
 
-            client.send_pad = spy_pad  # type: ignore[method-assign]
+            client.send_intent = spy_intent  # type: ignore[method-assign]
             stop_ev = threading.Event()
             runner = dual.DualBrainRunner(
                 client=client,
@@ -1884,8 +1887,9 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 }
                 (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
 
-            def sim_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
-                if buttons & cli.BUTTON_BITS["use"] and stage["s"] == "reward":
+            def sim_intent(mx: float, my: float, tokens: Any = None, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
+                toks = cli.normalize_intent_tokens(tokens)
+                if ("interact" in toks) and stage["s"] == "reward":
                     stage["s"] = "boon"
                     write_obs()
                 return {"ok": True}
@@ -1896,7 +1900,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 boon_done.set()
                 return {"ok": True}
 
-            client.send_pad = sim_pad  # type: ignore[method-assign]
+            client.send_intent = sim_intent  # type: ignore[method-assign]
             client.boon_choose = sim_boon  # type: ignore[method-assign]
             write_obs()
             stop_ev = threading.Event()
@@ -1942,13 +1946,13 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
 
         # Strictly forbid Dash into radar-blocked directions (E, NE, SE)
         for dx, dy in ((1.0, 0.0), (0.707, -0.707), (0.707, 0.707)):
-            filtered = nav.filter_dash(500.0, 500.0, dx, dy, cli.BUTTON_BITS["dash"], now=1.1)
-            self.assertEqual(filtered & cli.BUTTON_BITS["dash"], 0, f"Dash must be blocked for radar-blocked vec ({dx},{dy})")
+            filtered = nav.filter_dash(500.0, 500.0, dx, dy, ("dash",), now=1.1)
+            self.assertNotIn("dash", filtered, f"Dash must be blocked for radar-blocked vec ({dx},{dy})")
         self.assertEqual(nav.dash_blocked_count, 3)
 
         # Open direction (S) remains allowed for Dash
-        ok_dash = nav.filter_dash(500.0, 500.0, 0.0, 1.0, cli.BUTTON_BITS["dash"], now=1.1)
-        self.assertEqual(ok_dash & cli.BUTTON_BITS["dash"], cli.BUTTON_BITS["dash"])
+        ok_dash = nav.filter_dash(500.0, 500.0, 0.0, 1.0, ("dash",), now=1.1)
+        self.assertIn("dash", ok_dash)
 
         # Steering east into blocked sector immediately deflects into open S/N direction without waiting for stall
         sx, sy, escaping, _ = nav.steer(500.0, 500.0, 1.0, 0.0, now=1.1, allow_escape=True)
@@ -2104,7 +2108,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             ms = dual.MotorState()
             step_kite = dual.compute_motor_step(view, updated, {}, ms, now=2.0)
             self.assertEqual(step_kite["reason"], "kite_balanced")
-            self.assertEqual(step_kite["buttons"], cli.BUTTON_BITS["special"])
+            self.assertEqual(step_kite["tokens"], ("special",))
             # Now switch combatPlan to close-range attack (160px, primarySkill=attack) -> hero attacks with primary!
             updated_atk = dual.apply_slow_decision(
                 bb,
@@ -2121,7 +2125,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             ms2 = dual.MotorState()
             step_atk = dual.compute_motor_step(view_close, updated_atk, {}, ms2, now=2.0)
             self.assertEqual(step_atk["reason"], "attack_high_dps")
-            self.assertEqual(step_atk["buttons"], cli.BUTTON_BITS["primary"])
+            self.assertEqual(step_atk["tokens"], ("attack",))
 
             # 3. Unified events[] maps hp_drop / low_hp / last_stand_used / ally_down / ally_revived
             runner = dual.DualBrainRunner(
@@ -2208,8 +2212,8 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
         self.assertGreater(step["moveX"], 0.25, f"Expected SE departure away from 421119, got {step}")
         self.assertGreater(step["moveY"], 0.25, f"Expected SE departure away from 421119, got {step}")
         # Dash directly toward 421119 must be strictly stripped by filter_dash
-        dash_toward_421119 = ms.avoider.filter_dash(1000.0, 1000.0, -0.8, -0.6, cli.BUTTON_BITS["dash"], now=2.0)
-        self.assertEqual(dash_toward_421119 & cli.BUTTON_BITS["dash"], 0)
+        dash_toward_421119 = ms.avoider.filter_dash(1000.0, 1000.0, -0.8, -0.6, ("dash",), now=2.0)
+        self.assertNotIn("dash", dash_toward_421119)
 
         # 2. Simulate hero approaching UseEscapeDoor (420947) with 421119 sitting directly between hero and 420947:
         #    continuous local A* MUST curve around the 220px forbidden disk and never enter < 190px of 421119,
@@ -2315,17 +2319,17 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 (prof / "player-observe.json").write_text(json.dumps(obs_m), encoding="utf-8")
 
             write_moving_obs()
-            orig_send = client.send_pad
+            orig_send = client.send_intent
 
-            def move_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
+            def move_intent(mx: float, my: float, tokens: Any = None, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
                 pos["x"] += mx * 32.0
                 pos["y"] += my * 32.0
                 write_moving_obs()
                 if pos["x"] > 3560.0:
                     stop_ev.set()
-                return orig_send(mx, my, buttons=buttons, seconds=seconds, aim_deg=aim_deg)
+                return orig_send(mx, my, tokens=tokens, seconds=seconds, aim_deg=aim_deg)
 
-            client.send_pad = move_pad  # type: ignore[method-assign]
+            client.send_intent = move_intent  # type: ignore[method-assign]
             stop_ev = threading.Event()
             runner = dual.DualBrainRunner(
                 client=client,
@@ -2513,14 +2517,14 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
         step_use = dual.compute_motor_step(make_door_view(195.0), plan_auth, {}, ms, now=2.0, navigate_hub=True, require_slow_interact=True)
         self.assertEqual(step_use["type"], "pad")
         self.assertEqual(step_use["reason"], "hub_use_escape_door")
-        self.assertEqual(step_use["buttons"], cli.BUTTON_BITS["use"])
+        self.assertEqual(step_use["tokens"], ("interact",))
         # Immediately after Use cooldown in Hub_PreRun, waits cleanly without stepping into stairs
         step_wait = dual.compute_motor_step(make_door_view(195.0), plan_auth, {}, ms, now=2.2, navigate_hub=True, require_slow_interact=True)
         self.assertEqual(step_wait["type"], "stop")
         self.assertEqual(step_wait["reason"], "hub_wait_door_transition")
 
     def test_d108_stop_neutral_frame_and_single_edge_release(self) -> None:
-        """D108: cli.stop() writes explicit neutral frame 0.000 0.000 0 0.050 and DualBrainRunner emits stop ONCE on pad->stop edge."""
+        """D108/D137: cli.stop() writes explicit neutral frame 0.000 0.000 none 0.050 and DualBrainRunner emits stop ONCE on pad->stop edge."""
         with tempfile.TemporaryDirectory() as td:
             prof = Path(td) / "guest1"
             prof.mkdir(parents=True, exist_ok=True)
@@ -2530,11 +2534,11 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
             own_txt = (prof / "own-input.txt").read_text(encoding="utf-8")
             lines = [ln.strip() for ln in own_txt.splitlines() if ln.strip()]
             self.assertEqual(len(lines), 2, f"stop() must write commandId + 1 neutral release segment, got: {lines}")
-            self.assertEqual(lines[1], "0.000 0.000 0 0.050")
+            self.assertEqual(lines[1], "0.000 0.000 none 0.050")
 
             # Verify DualBrainRunner calls client.stop() ONCE on pad->stop edge (NOT 10 Hz spam while waiting at reward!)
             stop_calls: list[float] = []
-            pad_calls: list[tuple[float, float, int]] = []
+            pad_calls: list[tuple[float, float, Any]] = []
             obs_state = {"hero_x": 200.0}
 
             def write_obs() -> None:
@@ -2548,8 +2552,8 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 }
                 (prof / "player-observe.json").write_text(json.dumps(obs), encoding="utf-8")
 
-            def sim_pad(mx: float, my: float, buttons: int = 0, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
-                pad_calls.append((mx, my, buttons))
+            def sim_intent(mx: float, my: float, tokens: Any = None, seconds: float = 0.25, aim_deg: Any = None) -> dict[str, Any]:
+                pad_calls.append((mx, my, tokens))
                 # Step hero directly into reward arrival radius so next ticks stay in stop:fast_arrived_wait_slow_interact
                 obs_state["hero_x"] = 460.0
                 write_obs()
@@ -2574,7 +2578,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                 def close(self) -> None:
                     pass
 
-            client.send_pad = sim_pad  # type: ignore[method-assign]
+            client.send_intent = sim_intent  # type: ignore[method-assign]
             client.stop = sim_stop  # type: ignore[method-assign]
             write_obs()
             stop_ev = threading.Event()
@@ -2735,7 +2739,7 @@ class TestObstacleAvoidanceAndCornerEscape(unittest.TestCase):
                         hub_greet_sec=0.0, navigate_hub=True,
                         hub_lane_bias=showcase.DUO_PROFILES[seat]["hub_lane_bias"],
                     )
-                    if act.get("buttons", 0) & cli.BUTTON_BITS["dash"]:
+                    if "dash" in tuple(act.get("tokens") or ()):
                         dashes += 1
                     if act.get("reason") == "hub_unstuck_detour":
                         detours += 1
@@ -2808,13 +2812,13 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         self.assertIn("navGridPath", text)
         self.assertIn("navGridCache", text)
 
-        # D108 own_input.lua neutral release frame on 0-segment stop (fixes SubmitLocalPad spin) & no BOM
+        # D108/D137 own_input.lua neutral release frame via Phi.empty() on 0-segment stop & no BOM
         own_in_path = ROOT / "tools" / "testpkg" / "own_input.lua"
         raw_own = own_in_path.read_bytes()
         self.assertFalse(raw_own.startswith(b"\xef\xbb\xbf"), "own_input.lua must not have UTF-8 BOM")
         own_text = raw_own.decode("utf-8")
         self.assertIn("releasePending", own_text)
-        self.assertIn("moveX = 0, moveY = 0, buttons = 0", own_text)
+        self.assertIn("Phi.empty()", own_text)
 
         # Run 11e: guest-probe banner/door_hud + readable placeName + firstVisit + ally name
         self.assertIn("resolvePlaceName", text)
@@ -2977,16 +2981,18 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         }
         act1_far = dual.compute_motor_step(view_far, plan1, {}, ms1, now=10.0)
         self.assertIn("approach", act1_far["reason"], "Melee rookie must close distance instead of swinging air at 280px")
-        self.assertEqual(act1_far["buttons"] & (cli.BUTTON_BITS["cast"] | cli.BUTTON_BITS["special"]), 0)
+        self.assertNotIn("cast", tuple(act1_far.get("tokens") or ()))
+        self.assertNotIn("special", tuple(act1_far.get("tokens") or ()))
 
         view_melee = json.loads(json.dumps(view_far))
         view_melee["enemies"][0].update({"x": 680.0, "dx": 180.0, "dist": 180.0})
         for step_i in range(6):
             act1 = dual.compute_motor_step(view_melee, plan1, {}, ms1, now=11.0 + step_i * 0.4)
-            self.assertEqual(act1["buttons"] & cli.BUTTON_BITS["cast"], 0, "Melee rookie must not press Cast")
-            self.assertEqual(act1["buttons"] & cli.BUTTON_BITS["special"], 0, "Melee rookie must not press Special")
-            if act1["buttons"]:
-                self.assertEqual(act1["buttons"], cli.BUTTON_BITS["primary"])
+            toks1 = tuple(act1.get("tokens") or ())
+            self.assertNotIn("cast", toks1, "Melee rookie must not press Cast")
+            self.assertNotIn("special", toks1, "Melee rookie must not press Special")
+            if toks1:
+                self.assertEqual(toks1, ("attack",))
 
         # Motor behavior: Seat 2 drops Cast snare when enemy enters <= 285px and uses ranged Special at 340px
         plan2 = {"combatTactic": t2, "combatPlan": c2}
@@ -2994,12 +3000,12 @@ class TestGuestProbeIntegrity(unittest.TestCase):
         view_cast = json.loads(json.dumps(view_far))
         view_cast["enemies"][0].update({"x": 760.0, "dx": 260.0, "dist": 260.0})
         act2_cast = dual.compute_motor_step(view_cast, plan2, {}, ms2, now=10.0)
-        self.assertEqual(act2_cast["buttons"], cli.BUTTON_BITS["cast"], "Ranged guide should drop Cast snare on approaching enemy")
+        self.assertEqual(act2_cast["tokens"], ("cast",), "Ranged guide should drop Cast snare on approaching enemy")
 
         view_range = json.loads(json.dumps(view_far))
         view_range["enemies"][0].update({"x": 840.0, "dx": 340.0, "dist": 340.0})
         act2_spec = dual.compute_motor_step(view_range, plan2, {}, ms2, now=10.5)
-        self.assertEqual(act2_spec["buttons"], cli.BUTTON_BITS["special"], "Ranged guide should sling Special at 340px")
+        self.assertEqual(act2_spec["tokens"], ("special",), "Ranged guide should sling Special at 340px")
 
 
 class TestInputControlNotifications(unittest.TestCase):
@@ -3069,7 +3075,7 @@ class TestInputControlNotifications(unittest.TestCase):
             ["custom_unknown_lock"],
         ]
         for reasons in lock_reasons_cases:
-            ms = dual.MotorState(active_button=cli.BUTTON_BITS["dash"], press_until=99.0)
+            ms = dual.MotorState(active_tokens=("dash",), press_until=99.0)
             ms.avoider.sync_room("F_Opening01:2")
             locked_view = {
                 "room": {"name": "F_Opening01", "inst": 2, "hubLocal": False},
@@ -3091,9 +3097,9 @@ class TestInputControlNotifications(unittest.TestCase):
                 self.assertEqual(act["type"], "stop")
                 self.assertEqual(act["moveX"], 0.0)
                 self.assertEqual(act["moveY"], 0.0)
-                self.assertEqual(act["buttons"], 0)
+                self.assertEqual(act["tokens"], ())
                 self.assertEqual(act["reason"], "control_locked")
-            self.assertEqual(ms.active_button, 0)
+            self.assertEqual(ms.active_tokens, ())
             self.assertEqual(ms.avoider.stuck_seconds(13.5), 0.0)
             self.assertEqual(len(ms.avoider.blocked_cells), 0, f"locked period must not learn obstacle cells for {reasons}")
 
@@ -3322,7 +3328,7 @@ class TestInputControlNotifications(unittest.TestCase):
         }
         step = dual._compute_hub_intent_step(view, fresh_plan, ms, now=10.0, hub_cfg=dual.HubAutonomyConfig())
         self.assertEqual(step["type"], "pad")
-        self.assertEqual(step["buttons"], cli.BUTTON_BITS["use"])
+        self.assertEqual(step["tokens"], ("interact",))
         self.assertTrue(step.get("_hubIntentDone"))
 
         stale_plan = {

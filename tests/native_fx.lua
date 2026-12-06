@@ -107,7 +107,7 @@ test("protocol: c=fx, extended c=proj, extended fx/anim and between validate and
     { 1, 2 }, {
       { k = "3:1", id = 100, c = "unit", n = "Hecate", x = 500, y = 400, a = 180, hp = 3000, mhp = 3000, al = true },
       { k = "3:2", id = 200, c = "fx", n = "BlankObstacle", x = 1200, y = 700, a = 45,
-        clip = "ChronosRiftInteriorIn", sr = 430, sp = 0.8, g = "FX_Terrain_Top", sc = 1.1, vis = 0.9 },
+        sc = 1.1, vis = 0.9 },
       { k = "3:p1", c = "proj", n = "HecateMeteor", o = "3:1", x = 1200, y = 700, a = 90,
         spd = 0, rng = 1, sc = 1.2, br = 1.5, sm = 0.85, ft = true, t0 = 10 },
       { k = "3:p2", c = "proj", n = "HecatePolymorph", o = "3:1", x = 500, y = 400, a = 0,
@@ -116,8 +116,9 @@ test("protocol: c=fx, extended c=proj, extended fx/anim and between validate and
   eq(Messages.validSnap2(snap), true, "snap2 valid")
   local dec = assert(Codec.decode(Codec.encode(snap)))
   eq(Messages.validSnap2(dec), true, "decoded snap2 valid")
-  eq(dec.ents[2].clip, "ChronosRiftInteriorIn")
-  eq(dec.ents[2].sr, 430)
+  eq(dec.ents[2].c, "fx")
+  eq(dec.ents[2].sc, 1.1)
+  eq(dec.ents[2].vis, 0.9)
   eq(dec.ents[3].ft, true)
   eq(dec.ents[3].br, 1.5)
   eq(dec.ents[4].tgt, "3:1")
@@ -317,9 +318,7 @@ test("authority: MapState.Reticles, temp InvisibleTarget markers, CreateAnimatio
     if e.c == "fx" then fxById[e.id] = e end
   end
   assert(fxById[retId], "reticle emitted as c=fx")
-  eq(fxById[retId].clip, "ChronosRiftInteriorIn")
-  near(fxById[retId].sr, 320)
-  eq(fxById[retId].g, "FX_Terrain_Top")
+  eq(fxById[retId].n, "BlankObstacle")
   near(fxById[retId].x, 600)
   near(fxById[retId].y, 400)
   near(fxById[retId].a, 60)

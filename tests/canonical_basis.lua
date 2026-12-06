@@ -266,7 +266,6 @@ test("4. Modules consume Config.SCHEMA defaults & clamped overrides cleanly", fu
   eq(Server.STEP_DT_MAX, Config.SCHEMA.serverStepDtMaxSec.default)
   eq(Server.STEP_DT_DEFAULT, Config.SCHEMA.serverStepDtDefaultSec.default)
   eq(Server.MAX_REQUESTS, Config.SCHEMA.serverMaxRequestsPerPoll.default)
-  eq(CutscenePart.WAIT_POLL_SEC, Config.SCHEMA.cutsceneWaitPollSec.default)
   eq(MpApi.Fallback.MAX_RECENT, Config.SCHEMA.fallbackMaxRecent.default)
 
   -- View, Client, NetHud, HubLocal (Group 6: net_sync)
@@ -275,9 +274,6 @@ test("4. Modules consume Config.SCHEMA defaults & clamped overrides cleanly", fu
   eq(View.JITTER_EWMA_ALPHA, Config.SCHEMA.viewJitterEwmaAlpha.default)
   eq(View.RATE_MIN_WINDOW, Config.SCHEMA.viewRateMinWindowSec.default)
   eq(View.BUFFER_INIT_JITTER_FACTOR, Config.SCHEMA.viewBufferInitJitterFactor.default)
-  eq(View.BUFFER_MIN_PERIODS, Config.SCHEMA.viewBufferMinPeriods.default)
-  eq(View.BUFFER_MAX_PERIODS, Config.SCHEMA.viewBufferMaxPeriods.default)
-  eq(View.BUFFER_JITTER_GAIN, Config.SCHEMA.viewBufferJitterGain.default)
   eq(View.BUFFER_SHRINK_RATE, Config.SCHEMA.viewBufferShrinkRate.default)
   eq(View.BUFFER_STARVE_BUMP_PERIODS, Config.SCHEMA.viewBufferStarveBumpPeriods.default)
   eq(View.TELEPORT_JUMP_DIST, Config.SCHEMA.viewTeleportJumpDistPx.default)

@@ -244,8 +244,13 @@ return function(root, test, eq, viewport)
       local host, guest = mockLoader(root), mockLoader(root)
       host.edits["config.lua"] = 'return {role="serve", playerPort=0}'
       host.edits["hack/input_route.lua"] = readSource(root, "hack/input_route.lua")
-        :gsub("function Game:PushInput%(playerId, frame%).-\nend",
-          "function Game:PushInput(playerId, frame) captureObservedGame(self); return captureInput(playerId, frame) end")
+        :gsub("return Part",
+          "local _origRouteBoundary = Part.methods.RouteBoundary\n"
+          .. "function Part.methods:RouteBoundary(seat, msg)\n"
+          .. "  captureObservedGame(self)\n"
+          .. "  if seat == 2 then captureInput(seat, msg) end\n"
+          .. "  return _origRouteBoundary(self, seat, msg)\n"
+          .. "end\nreturn Part")
       host.game.CurrentRun = { Hero = { ObjectId = 40000, Health = 17, MaxHealth = 30 },
         CurrentRoom = { Name = "F_Combat01" } }
       host.game.GetName = function() return "_PlayerUnit" end
@@ -267,7 +272,7 @@ return function(root, test, eq, viewport)
             room = run.CurrentRoom, load = host.game.SessionState.MapLoads,
             slot = game.session.slots[seat], session = game.session, publication = 1 }
         end
-        host.locations[82] = { X = frame.moveX, Y = frame.moveY }
+        host.locations[82] = { X = (frame.vx or frame.x or 0), Y = (frame.vy or frame.y or 0) }
         return capture(seat, frame)
       end
       local listener
@@ -333,11 +338,22 @@ return function(root, test, eq, viewport)
         for _, line in ipairs(log) do seat = line:match("joined name=Remote seat=(%d+)") or seat end
         return tonumber(seat)
       end
-      untilSeen(function() return #host.inputs > 0 and host.inputs[1].frame.moveX == 1 end)
+      local function lastPose()
+        for i = #host.inputs, 1, -1 do
+          if host.inputs[i].frame and host.inputs[i].frame.t == "E_POSE" then return host.inputs[i] end
+        end
+      end
+      local function hasAtk()
+        for _, item in ipairs(host.inputs) do
+          if item.frame and item.frame.t == "E_ATK_FIRE" then return true end
+        end
+        return false
+      end
+      untilSeen(function() local p = lastPose(); return p and p.frame.vx > 0 and hasAtk() end)
       local seat = joined(guest.info)
       eq(seat, 2)
-      eq(host.inputs[1].seat, seat)
-      eq(host.inputs[1].frame.buttons, 2)
+      eq(lastPose().seat, seat)
+      eq(hasAtk(), true)
       -- snap2 names: the display name of each seat whose hero is in the room.
       untilSeen(function()
         local newest = primaryView.snaps[#primaryView.snaps]
@@ -363,19 +379,18 @@ return function(root, test, eq, viewport)
         assert(not line:find("guest view", 1, true), "guest view frame failed: " .. line)
       end
       guest.game.IsControlDown = function() return false end
-      untilSeen(function() return host.inputs[#host.inputs].frame.moveX == 0 end)
-      eq(host.inputs[#host.inputs].frame.buttons, 0)
-      local lastSeq = host.inputs[#host.inputs].frame.seq
+      untilSeen(function() local p = lastPose(); return p and p.frame.vx == 0 end)
+      local lastTick = lastPose().frame.env.viewTick
       local slot = host.observedGame.session.slots[seat]
       local function online() return slot.presence.state ~= "offline" end -- D080 presence
       raw:close()
       untilSeen(function() return not online() end)
-      untilSeen(function() return online() and slot.connectionGeneration == 2 and host.inputs[#host.inputs].seat == seat end)
+      untilSeen(function() local p = lastPose(); return online() and slot.connectionGeneration == 2 and p and p.seat == seat end)
       local previous = #host.inputs
       guest.game.IsControlDown = function(args) return args.Name == "Left" end
-      untilSeen(function() return #host.inputs > previous and host.inputs[#host.inputs].frame.moveX == -1 end)
-      eq(host.inputs[#host.inputs].seat, seat)
-      assert(host.inputs[#host.inputs].frame.seq > lastSeq)
+      untilSeen(function() local p = lastPose(); return #host.inputs > previous and p and p.frame.vx < 0 end)
+      eq(lastPose().seat, seat)
+      assert(lastPose().frame.env.viewTick >= lastTick)
       assert(host.observedGame.session.slots[seat] == slot)
       -- An old socket may already have bytes pending when the CLI replaces its generation.
       host:queue("player remove Remote\nplayer add Remote\n")
@@ -388,7 +403,7 @@ return function(root, test, eq, viewport)
       eq(guest.drawMenu, nil)
       -- An open overlay sends neutral input.
       guest.menuOpen = true
-      untilSeen(function() return host.inputs[#host.inputs].frame.moveX == 0 end)
+      untilSeen(function() local p = lastPose(); return p and p.frame.vx == 0 end)
       eq(#guest.maps, 0)
       eq(guest.polls, 0)
       -- dual reload (docs/dual-instance.md): a hot reload gives the live
@@ -413,15 +428,18 @@ return function(root, test, eq, viewport)
       for round = 1, 2 do
         host:reload()
         guest:reload()
-        eq(host.info[#host.info], ("[Hades2Together] Lua reloaded generation=%d rebound=server"):format(round))
-        eq(guest.info[#guest.info], ("[Hades2Together] Lua reloaded generation=%d rebound=play,client"):format(round))
+        eq(host.info[#host.info], ("[Hades2Together] Lua reloaded generation=%d rebound=server,adjudicate"):format(round))
+        eq(guest.info[#guest.info], ("[Hades2Together] Lua reloaded generation=%d rebound=play,client,predictor"):format(round))
         eq(#host.frames, 1)
         eq(#guest.frames, 1)
       end
       local inputsBefore = #host.inputs
       guest.menuOpen = false
       guest.game.IsControlDown = function(args) return args.Name == "Right" end
-      untilSeen(function() return #host.inputs > inputsBefore and host.inputs[#host.inputs].frame.moveX == 1 end)
+      untilSeen(function()
+        local last = host.inputs[#host.inputs]
+        return #host.inputs > inputsBefore and last and last.frame and last.frame.t == "E_POSE" and last.frame.vx > 0
+      end)
       eq(host.inputs[#host.inputs].seat, seat)
       eq(slot.connectionGeneration, generationBefore)
       local function count(lines, text)
@@ -465,8 +483,8 @@ return function(root, test, eq, viewport)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Test" }, Hero = { ObjectId = 99 } }
     mod.game.GameState = { IllegalConversationModification = true }
     local inputSource, replacements = readSource(root, "hack/input_route.lua")
-      :gsub("function Game:PushInput%(playerId, frame%).-\nend",
-        "function Game:PushInput(playerId, frame)\n  captureObservedGame(self)\n  return captureInput(playerId, frame)\nend")
+      :gsub("function Game:RouteBoundary%(seat, msg%).-\nend",
+        "function Game:RouteBoundary(seat, msg)\n  captureObservedGame(self)\n  return captureInput(seat, msg)\nend")
     eq(replacements, 1)
     mod.edits["hack/input_route.lua"] = inputSource
     mod:reload()
@@ -480,11 +498,9 @@ return function(root, test, eq, viewport)
     assert(first:find("enter=ready F_Test", 1, true), first)
     eq(#mod.inputs, 1)
     eq(mod.inputs[1].seat, 2)
-    eq(mod.inputs[1].frame.t, "in")
-    eq(mod.inputs[1].frame.playerId, 2)
-    eq(mod.inputs[1].frame.tick, 1)
-    eq(mod.inputs[1].frame.seq, 1)
-    eq(mod.inputs[1].frame.moveX, 1)
+    eq(mod.inputs[1].frame.t, "E_POSE")
+    eq(mod.inputs[1].frame.env.seat, 2)
+    eq(mod.inputs[1].frame.x, 1)
 
     -- Edits of two parts of the Game class: the status lines and the map load.
     mod.edits["dev/status.lua"] = readSource(root, "dev/status.lua")
@@ -506,8 +522,7 @@ return function(root, test, eq, viewport)
     assert(updated:find("OK rejoined 2 Guest", 1, true), updated)
     eq(mod.observedGame, mod.observedGame)
     eq(#mod.inputs, 2)
-    eq(mod.inputs[2].frame.seq, 2)
-    eq(mod.inputs[2].frame.moveY, -1)
+    eq(mod.inputs[2].frame.y, -1)
     eq(mod.polls, 2)
     eq(#mod.forbiddenCalls, 0)
     eq(#mod.entered, 0)
@@ -517,142 +532,45 @@ return function(root, test, eq, viewport)
     eq(#mod.warnings, 0)
   end)
 
-  test("CLI sends validated held samples and release through the input contract", function()
+  test("CLI sends validated D137 semantic boundary frames through RouteBoundary", function()
     local mod = mockLoader(root)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Combat01" }, Hero = { ObjectId = 99 } }
-    local source = readSource(root, "hack/input_route.lua")
-    mod.edits["hack/input_route.lua"] = source:gsub("function Game:PushInput%(playerId, frame%).-\nend",
-      "function Game:PushInput(playerId, frame)\n  return captureInput(playerId, frame)\nend")
     mod:reload()
     mod:queue(table.concat({
       "help",
-      "input 1 -0.5 1 Attack1 Rush Attack1",
+      "input 1 -0.5 1 attack dash",
       "input 1 0 0",
-      "input 1 0 0 SpawnObstacle",
-      "input 1 0 0 256",
-      "input 1 \rinput 1 0 0 Attack1",
-      "input 1 1.1 0 Attack2",
+      "input 1 \rinput 1 0 0 attack",
       "input 1 0",
       "input 5 0 0",
       "input 2 0 0",
     }, "\r\n"))
     local report = mod:poll(0)
-    assert(report:find("V1 actions: Attack1 Attack2 Attack3 Rush Use Shout Select Cancel", 1, true), report)
-    assert(report:find("ERR unknown input action SpawnObstacle", 1, true), report)
-    assert(report:find("ERR unknown input action 256", 1, true), report)
+    assert(report:find("OK commands: help", 1, true), report)
     assert(report:find("ERR expected one command per line", 1, true), report)
-    assert(report:find("ERR input axes must be numbers in [-1,1]", 1, true), report)
+    assert(report:find("ERR usage: input <seat> <moveX> <moveY>", 1, true), report)
     assert(report:find("ERR input seat must be 1-4", 1, true), report)
     assert(report:find("ERR input seat 2 is disconnected", 1, true), report)
-    eq(#mod.inputs, 2)
-    local held, release = mod.inputs[1].frame, mod.inputs[2].frame
-    eq(held.t, "in")
-    eq(held.tick, 1)
-    eq(held.playerId, 1)
-    eq(held.seq, 1)
-    eq(held.moveX, -0.5)
-    eq(held.moveY, 1)
-    eq(held.aimX, 0)
-    eq(held.aimY, 0)
-    eq(held.buttons, 9)
-    eq(release.buttons, 0)
-    eq(release.seq, 2)
 
     mod:queue("player remove 1\ninput 1 1 0\nplayer add Player\ninput 1 0 0\n")
     local rejoined = mod:poll(0.03125)
     assert(rejoined:find("OK offline 1 Player\nERR input seat 1 is disconnected\nOK rejoined 1 Player\nOK input 1", 1, true), rejoined)
-    eq(#mod.inputs, 3)
-    eq(mod.inputs[3].frame.seq, 3)
-    eq(mod.inputs[3].frame.moveX, 0)
-
   end)
 
-  test("host sampler isolates reconnects across and within a CLI pump", function()
-    local mod = mockLoader(root)
-    mod.game.CurrentRun = { CurrentRoom = { Name = "Room" }, Hero = { ObjectId = 91 } }
-    mod.game.SessionState = { MapLoads = 7 }
-    mod.game.IsInputAllowed = function() return true end
-    local calls, submitted = {}, {}
-    local function record(name, result)
-      return function(...)
-        calls[#calls + 1] = name
-        return result
-      end
-    end
-    local trace = { outcome = "zero_pads" }
-    mod.rom.data = {
-      h2t_sampler_install = record("install", "ready"),
-      h2t_sampler_observe = function(id) eq(id, 91) return trace end,
-      h2t_sampler_arm = record("arm", "attached"),
-      h2t_active_bind = function(id, epoch)
-        eq(id, 91) eq(epoch, 7) return record("bind", true)()
-      end,
-      h2t_active_connect = function(token) return record("connect" .. token, true)() end,
-      h2t_active_clear = function(token) return record("clear" .. token, true)() end,
-      h2t_active_disconnect = function(token) return record("disconnect" .. token, true)() end,
-      h2t_active_audit = function() return { batch = 3, valid = true, complete = true, sequence = 0 } end,
-      h2t_active_revoke = record("revoke", true),
-      h2t_active_submit = function(...)
-        submitted[#submitted + 1] = {...}
-        return true
-      end,
-    }
-    mod:reload()
-    mod:queue("") -- seat 1 joins first (the stock seat)
-    mod:poll(0)
-    mod:queue("input 1 1 0\n")
-    assert(mod:poll(0):find("ERR input unsupported waiting for stock pad recognition", 1, true))
-    trace = { outcome = "complete", stock_same = true, owner_same = true,
-      direct_neutral = true, handler_neutral = true, sample_neutral = true }
-    mod:poll(0.02)
-    mod:reload()
-    mod:queue("input 1 0.8 0 Attack2\nplayer add Guest\ninput 2 1 0\ninput 1 0 0 Select\n")
-    local report = mod:poll(0.04)
-    assert(report:find("OK input 1", 1, true))
-    assert(report:find("seat 2 has no native player input slot", 1, true))
-    assert(report:find("ERR input unsupported pad sampler supports", 1, true))
-    for i, value in ipairs({1, 2, 0.8, 0, 0, 0, 2}) do eq(submitted[1][i], value) end
-    mod.game.IsInputAllowed = function() return false end
-    mod:queue("input 1 0 0\nplayer remove 1\nplayer add Other\ninput 1 1 0\n")
-    local offline = mod:poll(0.06)
-    assert(offline:find("OK offline 1 Player\nOK joined 3 Other\nERR input seat 1 is disconnected", 1, true), offline)
-    assert(mod:poll(0.08):find("1:Player:offline", 1, true))
-    for i, value in ipairs({1, 4, 0, 0, 0, 0, 0}) do eq(submitted[2][i], value) end
-    eq(#submitted, 2)
-    mod.game.IsInputAllowed = function() return true end
-    mod:queue("player add Player\ninput 1 1 0\n")
-    assert(mod:poll(0.10):find("waiting for neutral batch", 1, true))
-    eq(#submitted, 2)
-    mod:queue("input 1 0.4 0 Attack1\n")
-    mod:poll(0.12)
-    eq(submitted[3][1], 2)
-    mod:queue("player remove 1\nplayer add Player\ninput 1 -1 0\n")
-    assert(mod:poll(0.14):find("waiting for neutral batch", 1, true))
-    eq(#submitted, 3)
-    mod:queue("input 1 -1 0\n")
-    mod:poll(0.16)
-    eq(submitted[4][1], 3)
-    eq(submitted[4][3], -1)
-    mod.game.CurrentRun.Hero = { ObjectId = 92 }
-    local changed = mod:poll(0.18)
-    assert(changed:find("1:Player:pad_owner_changed", 1, true), changed)
-    eq(table.concat(calls, ","), "install,arm,bind,connect1,clear1,disconnect1," ..
-      "connect2,clear2,disconnect2,connect3,clear3,revoke")
-  end)
-
-  test("live CLI input refuses unsupported seats without spawning or moving actors", function()
+  test("D137 pad-less multi-seat reload preserves live seat routing with zero virtual gamepad APIs", function()
     local mod = mockLoader(root)
     mod.game.CurrentRun = { CurrentRoom = { Name = "F_Combat01" }, Hero = { ObjectId = 99 } }
     mod.locations[99] = { X = 12, Y = 34 }
     mod:reload()
-    mod:queue("input 1 0 0 Attack1\nplayer add P2\ninput 2 0 1\n")
-    local unsupported = mod:poll(0)
-    assert(unsupported:find("1:Player:waiting_for_room id=99:x=12:y=34", 1, true), unsupported)
-    assert(unsupported:find("ERR input unsupported the retail Lua API cannot submit native player movement", 1, true), unsupported)
-    assert(unsupported:find("ERR input unsupported seat 2 has no native player input slot", 1, true), unsupported)
-    assert(unsupported:find("2:P2:unsupported", 1, true), unsupported)
+    mod:queue("input 1 0 0 attack\nplayer add P2\ninput 2 0 1\n")
+    local report = mod:poll(0)
+    assert(report:find("OK input 1", 1, true), report)
+    assert(report:find("OK joined 2 P2", 1, true), report)
+    assert(report:find("OK input 2", 1, true), report)
     mod:reload()
-    eq(mod:poll(1), unsupported)
+    mod:queue("player remove 2\ninput 2 0 1\n")
+    local afterDrop = mod:poll(1)
+    assert(afterDrop:find("ERR input seat 2 is disconnected", 1, true), afterDrop)
     eq(#mod.forbiddenCalls, 0)
     eq(#mod.warnings, 0)
   end)

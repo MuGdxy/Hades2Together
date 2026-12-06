@@ -30,7 +30,6 @@ local Session = env.import("protocol/session.lua")
 local WorldView = env.import("hack/world_view.lua")
 local Server = env.import("authority/server.lua")
 local Game = env.import("hack/game.lua")
-local Input = env.import("client/input.lua")
 local Connection = env.import("client/connection.lua")
 
 local failures, passed = 0, 0
@@ -149,7 +148,7 @@ local function authority(facts)
   function game:ReadActors()
     return { heroes = {}, enemies = {}, room = { id = self.current.inst, name = self.current.room.Name, exitsUnlocked = false, leaving = false } }
   end
-  function game:SubmitInput() return true end
+  function game:RouteBoundary() return true end
   function game:ViewSnapshot(actors, tick, ack) return WorldView.snapshot(self, g, actors, tick, 4, ack) end
   function game:ViewEvents() return {} end
   if facts then function game:JoinFacts() return facts end end
@@ -210,7 +209,10 @@ test("S: a roster name reconnects at any time; a held peer's frames are refused;
   local held = hello(api, "Bob")
   step(server, api)
   eq(held:read()[1].t, "queue")
-  held.incoming = held.incoming .. frame(Input.frame(0, 2, { moveX = 0, moveY = 0, buttons = 0 }, 1))
+  held.incoming = held.incoming .. frame(Messages.ePose(
+    Messages.env(2, 1, 7, 1, 1, 0),
+    { x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = 0 }
+  ))
   step(server, api)
   local reply = held:read()[1]
   eq(reply.t, "error"); eq(reply.reason, "queued: no seat yet")

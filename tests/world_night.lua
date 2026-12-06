@@ -77,7 +77,7 @@ stock.SetupHeroObject(preRun)
 local actors = authority:ReadActors()
 assert(actors.room and actors.room.name == preRun.Name,
   "Hub_PreRun stock setup completed but authority room is missing")
-assert(actors.heroes[1].alive and authority:PadOwner() == session.slots[1])
+assert(actors.heroes[1].alive and authority:StockSeat() == 1 and select(2, authority:SeatWorld()) == hero)
 local prepId = actors.room.id
 onLoad({ name = main.Name }) -- Late notification from the prior room.
 onLoad({ name = preRun.Name })
