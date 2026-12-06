@@ -601,7 +601,11 @@ local function guestClient()
   end
   local view = View.new()
   local client = assert(Connection.connect(api, 27780, "Guest", "127.0.0.1", false, view))
-  local function push(msg) local bytes = Codec.encode(msg); inbox = inbox .. header(#bytes) .. bytes end
+  local binEnc = BinWire.newEncoder()
+  local function push(msg)
+    local bytes = msg.t == "snap2" and BinWire.encodeSnap(binEnc, msg) or Codec.encode(msg)
+    inbox = inbox .. header(#bytes) .. bytes
+  end
   push({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 2, bin = BinWire.VERSION })
   assert(client:poll())
   local function outgoing(t)

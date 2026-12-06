@@ -3,6 +3,7 @@
 local scratch = assert(arg[1], "usage: texlua tests/trace_info.lua <scratch dir>")
 package.path = "src/?.lua;" .. package.path
 function import(path) return require((path:gsub("%.lua$", ""):gsub("/", "."))) end
+local BinWire = import("protocol/bin_wire.lua")
 local Codec = import("protocol/codec.lua")
 local Messages = import("protocol/messages.lua")
 
@@ -21,7 +22,7 @@ local function snap(tick, exits, extra)
   return Messages.snap2(tick, tick / 20, room(exits), { 0, 0 }, ents, hud)
 end
 local messages = {
-  { t = "welcome", protocol = 1, watch = true },
+  { t = "welcome", protocol = 1, watch = true, bin = BinWire.VERSION },
   snap(10, false, { { k = "3:2", id = 50, c = "unit", n = "Brawler", hp = 255, mhp = 255 } }),
   Messages.ev2(11, {
     { k = "anim", e = "3:2", clip = "Enemy_Brawler_MeleePreAttack" },
@@ -32,11 +33,19 @@ local messages = {
   }),
   snap(12, true, { { k = "3:4", id = 600, c = "obj", n = "ApolloUpgrade", sub = "loot", st = "present" } }),
 }
+local enc = BinWire.newEncoder()
 local path = scratch .. "/sample.h2tt"
 local file = assert(io.open(path, "wb"))
 file:write("H2T-TRACE 2 2 10 2\n")
 for index, msg in ipairs(messages) do
-  local body = Codec.encode(msg)
+  local body
+  if msg.t == "snap2" then
+    body = BinWire.encodeSnap(enc, msg)
+  elseif msg.t == "ev2" then
+    body = BinWire.encodeEv2(enc, msg)
+  else
+    body = Codec.encode(msg)
+  end
   file:write(u32(index * 50), u32(#body), body)
 end
 file:close()

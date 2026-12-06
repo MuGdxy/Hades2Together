@@ -11,10 +11,39 @@ function env.import(path)
   if not modules[path] then modules[path] = assert(loadfile(root .. "/src/" .. path, "t", env))() end
   return modules[path]
 end
+local BinWire = env.import("protocol/bin_wire.lua")
+local Codec = env.import("protocol/codec.lua")
 local Connection = env.import("client/connection.lua")
 local View = env.import("client/view.lua")
 
 local function check(ok, message) if not ok then error(message, 2) end end
+
+local function toHex(bytes)
+  return (bytes:gsub(".", function(c) return ("%02x"):format(c:byte()) end))
+end
+
+local function fromHex(hex)
+  local clean = hex:gsub("%s+", "")
+  check(#clean > 0 and #clean % 2 == 0 and clean:match("^[0-9a-fA-F]+$") ~= nil,
+    "bad hex from trace.py welcome: " .. tostring(hex))
+  return (clean:gsub("..", function(cc) return string.char(tonumber(cc, 16)) end))
+end
+
+local function replayWelcomeFromTracePy(traceFile, helloBytes)
+  local py = os.getenv("PYTHON") or "python"
+  local script = (root .. "/tools/trace/trace.py"):gsub("\\", "/")
+  local tpath = traceFile:gsub("\\", "/")
+  local cmd
+  if py:find(" ", 1, true) then
+    cmd = ('""%s" "%s" welcome "%s" --hello-hex %s"'):format(py, script, tpath, toHex(helloBytes))
+  else
+    cmd = ('%s "%s" welcome "%s" --hello-hex %s'):format(py, script, tpath, toHex(helloBytes))
+  end
+  local pipe = assert(io.popen(cmd, "r"))
+  local out = pipe:read("*a") or ""
+  pipe:close()
+  return fromHex(out)
+end
 
 local file = assert(io.open(tracePath, "rb"))
 local data = file:read("*a")
@@ -25,21 +54,31 @@ seat, maxPlayers = tonumber(seat), tonumber(maxPlayers)
 check(seat == 2 and maxPlayers == 4 and tonumber(startTick) == 1000, "header")
 local function u32(at) local a, b, c, d = data:byte(at, at + 3); return ((a * 256 + b) * 256 + c) * 256 + d end
 local records, at = {}, newline + 1
+local binSnapCount, binEvCount = 0, 0
 while at <= #data do
   local ms, length = u32(at), u32(at + 4)
-  records[#records + 1] = { ms = ms, bytes = data:sub(at + 4, at + 7 + length) }
+  local raw = data:sub(at + 4, at + 7 + length)
+  local tag = raw:byte(5)
+  check(BinWire.isBinFrame(raw:sub(5)), ("expected BinWire frame in trace, got tag 0x%02x"):format(tag or 0))
+  if tag == BinWire.TAG_SNAP or tag == BinWire.TAG_LANE1 then
+    binSnapCount = binSnapCount + 1
+  elseif tag == BinWire.TAG_EV then
+    binEvCount = binEvCount + 1
+  end
+  records[#records + 1] = { ms = ms, bytes = raw }
   at = at + 8 + length
 end
 check(#records == 201 + 9, "records " .. #records)
+check(binSnapCount == 201 and binEvCount == 9, ("expected 201 BinWire snaps + 9 BinWire ev2, got %d + %d"):format(binSnapCount, binEvCount))
 
 -- The socket the guest reads: bytes queued by the test as the replayer would send them.
-local inbox, now = "", 0
+local inbox, sentWire, now = "", "", 0
 local api = { gettime = function() return now end }
 api.tcp = function()
   return {
     settimeout = function() return 1 end,
     connect = function() return 1 end,
-    send = function(_, bytes) return #bytes end,
+    send = function(_, bytes) sentWire = sentWire .. bytes; return #bytes end,
     close = function() end,
     receive = function(_, n)
       if #inbox == 0 then return nil, "timeout", "" end
@@ -73,8 +112,13 @@ objects[557401] = { name = "ErebusExitDoor", X = 1500, Y = 300 }
 
 local view = View.new()
 local client = assert(Connection.connect(api, 27780, "Guest", "127.0.0.1", false, view))
-local welcome = env.import("protocol/codec.lua").encode({ t = "welcome", protocol = 1, playerId = seat, maxPlayers = maxPlayers, bin = 1 })
-inbox = string.char(0, 0, math.floor(#welcome / 256), #welcome % 256) .. welcome
+check(#sentWire > 4, "client sent real hello frame")
+-- Obtain the EXACT welcome frame produced by tools/trace/trace.py (zero fabricated welcome!).
+local welcomeFrame = replayWelcomeFromTracePy(tracePath, sentWire)
+local welcomeMsg = assert(Codec.decode(welcomeFrame:sub(5)), "trace.py welcome decodes")
+check(welcomeMsg.t == "welcome" and welcomeMsg.bin == BinWire.VERSION and welcomeMsg.playerId == seat,
+  "trace.py replay welcome must carry bin=" .. tostring(BinWire.VERSION))
+inbox = welcomeFrame
 local base = 50
 local next = 1
 local samples, worst = 0, 0
@@ -113,6 +157,7 @@ for frame = 0, 630 do
   end
 end
 check(client.playerId == 2, "welcome seat")
+check(client.transport.binMode == true, "client negotiated BinWire mode")
 check(view.received == 201, "snap2 received " .. view.received)
 check(view.eventCounts.anim == 8 and view.eventCounts.proj == 1 and view.eventCounts.pend == 1
   and view.eventCounts.dmg == nil, "events")
@@ -126,5 +171,16 @@ check(view.puppets.byKey["1:12"].native and view.puppets.byKey["1:12"].st == "un
 check(objects[557401].clip == "ErebusExitDoorUnlocked", "door animation")
 check(view.puppets.byKey["1:4"] == nil, "own seat not a puppet")
 check(math.abs(view.deviation.last) < 1e-9, "deviation")
+
+-- Opus S-2: verify client strictly rejects a legacy Codec text-object snap2 over TCP.
+local textSnap = Codec.encode({
+  t = "snap2", v = 2, tick = 2000, time = 700.0,
+  room = { name = "F_Combat01", inst = 1, exits = false, combat = true },
+  ack = { 0, 0, 0, 0 }, ents = {}, hud = { false, false, false, false },
+})
+inbox = string.char(0, 0, math.floor(#textSnap / 256), #textSnap % 256) .. textSnap
+local textOk, textErr = client:poll()
+check(textOk == nil and textErr == "invalid server message", "legacy Codec text snap2 must be rejected, got " .. tostring(textErr))
+
 print(("ok guest trace: %d snapshots, brawler worst error %.6f over %d frames, %d SetAnimation calls"):format(
   view.received, worst, samples, #setAnimation))

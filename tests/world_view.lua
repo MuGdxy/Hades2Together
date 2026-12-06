@@ -551,7 +551,7 @@ test("a watch connection takes no seat and four players keep seats 1-4", functio
   eq(kinds(players[1]:read()), "snap2")
   eq(kinds(v2), "snap2")
   local cleanV2 = {}
-  for k, v in pairs(v2[1]) do if k ~= "_lane1" and k ~= "_lane1Meta" then cleanV2[k] = v end end
+  for k, v in pairs(v2[1]) do if k ~= "_binWire" and k ~= "_lane1" and k ~= "_lane1Meta" then cleanV2[k] = v end end
   eq(Messages.validSnap2(cleanV2), true, "player snap2 valid")
   eq(table.concat(v2[1].names, ","), "P1,P2,P3,P4", "seat names")
   local watched = watch:read()
