@@ -1128,11 +1128,15 @@ runTest("7. Opus N-4 & Astra #6: Server:sendView calls BinWire.seedBaseline on L
   local BinWire = fx.env.import("protocol/bin_wire.lua")
   local NetBudget = fx.env.import("protocol/net_budget.lua")
 
-  -- Install a spy for BinWire.seedBaseline (simulating W5-B's BinWire.seedBaseline(codec, tick, state) contract)
+  -- Install a spy for BinWire.seedBaseline (counting server-side peer.lane1Codec calls;
+  -- W5-B client cacheSnap2Meta also seeds its own c1.peerSnapCodec symmetrically on drain!)
   local seedCalls = {}
+  local server = nil
   local prevSeed = BinWire.seedBaseline
   BinWire.seedBaseline = function(codec, tick, state)
-    seedCalls[#seedCalls + 1] = { codec = codec, tick = tick, state = state }
+    if server and server.peers and server.peers[1] and codec == server.peers[1].lane1Codec then
+      seedCalls[#seedCalls + 1] = { codec = codec, tick = tick, state = state }
+    end
     if type(prevSeed) == "function" then
       return prevSeed(codec, tick, state)
     end
@@ -1154,7 +1158,7 @@ runTest("7. Opus N-4 & Astra #6: Server:sendView calls BinWire.seedBaseline on L
   local now = 50.0
   local clock = function() return now end
   local pipe = makeSteamPipe()
-  local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
+  server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
 
   local _, c1 = pipe.connectClient("76561198000050001", SteamTransport, clock)
   c1:send("hello", Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()

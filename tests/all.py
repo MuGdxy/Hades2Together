@@ -137,6 +137,7 @@ MANIFEST: list[Test] = [
     Test("lua/d137_layer3 (D137 Layer-3 PresExtract, AudioDecouple, H-17/MP-05 unbind & jitter buffer)", "offline", [[LUA, "tests/d137_layer3/run_layer3_tests.lua"]]),
     Test("lua/d137_w4_authority (D137 W4-B1 live authority actuators, shared adjudicate damage, AudioDecouple & StoredGameState)", "offline", [[LUA, "tests/d137_w4/run_w4_authority_tests.lua"]]),
     Test("lua/d137_w4_client (D137 W4-B2 retail RoomLogic.StartRoom Bug 2, predictor room/reconnect/collision & E_HIT/E_HURT producers)", "offline", [[LUA, "tests/d137_w4/run_w4_client_tests.lua"]]),
+    Test("lua/d137_w5_lane1_client (D137 W5-B Lane 1 seedBaseline/no-truncation, ownBoon/act/st preservation, strict room anchor/rebound & u32 projKey)", "offline", [[LUA, "tests/d137_w5/run_w5_lane1_client_tests.lua"]]),
     Test("native/steam_bridge_lanes (D137 Steam SDR 3-Lane transport & cbPendingReliable C++ test)", "offline", [["{py}", "-m", "unittest", "tests/test_native_steam.py"]]),
     lua("present", label="lua/present (repo only)"),
     lua("room_sync"),
@@ -184,6 +185,8 @@ MANIFEST: list[Test] = [
     lua("read_actors", label="lua/read_actors (repo only)"),
     # ---- local: installed game Content/Scripts -----------------------------
     lua("read_actors", SCRIPTS, label="lua/read_actors (installed scripts)"),
+    Test("lua/d137_w5_combat (D137 W5-A retail CombatLogic Damage hurt, single enemy damage suppression, u32 projKey, room re-seed/collision & E_SHOP_OP)", "local", [[LUA, "tests/d137_w5/run_w5_combat_tests.lua", SCRIPTS]], needs=("scripts",)),
+    Test("lua/d137_w5_pres_audio_save (D137 W5-C retail Chronos/Typhon/Heracles/Athena/Credits extraction, RequirementsLogic audio & BountyLogic StoredGameState)", "local", [[LUA, "tests/d137_w5/run_w5_pres_audio_save_tests.lua", SCRIPTS, "{tmp}"]], needs=("scripts",)),
     lua("present", SCRIPTS, label="lua/present (installed data)"),
     lua("native_fx", SCRIPTS, label="lua/native_fx (D097 installed projectile SJSON parsing & metadata)"),
     lua("reward_cli", SCRIPTS, "ApolloUpgrade", label="lua/reward_cli ApolloUpgrade", timeout=REWARD_CLI_TIMEOUT),

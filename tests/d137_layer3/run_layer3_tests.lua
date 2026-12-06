@@ -258,15 +258,16 @@ runTest("2c. HeraclesExit & AthenaExitPresentation unlock room exits without sof
         },
       },
     }
-    PE.execute("HeraclesExit", ctx, { heraclesId = heraclesId })
-    assertEq(ctx.state.MapState.RoomRequiredObjects[heraclesId], nil, "Heracles removed from required")
-    assertEq(ctx.state.CurrentRun.CurrentRoom.ExitsUnlocked, true, "Exits unlocked")
-    assertEq(ctx.state.MapState.OfferedExitDoors[doorId].ReadyToUse, true, "Door ready")
-    assertEq(sim.env.IsUseable({ Id = doorId }), true, "Door useable in engine")
-
     PE.execute("AthenaExitPresentation", ctx, { athenaId = athenaId })
     assertEq(ctx.state.MapState.RoomRequiredObjects[athenaId], nil, "Athena removed from required")
     assertEq(ctx.state.CurrentRun.BlockTimerFlags.AthenaPresence, nil, "AthenaPresence timer block cleared")
+    assertEq(ctx.state.CurrentRun.CurrentRoom.ExitsUnlocked, false, "Exits stay locked while Heracles is still required")
+
+    PE.execute("HeraclesExit", ctx, { heraclesId = heraclesId })
+    assertEq(ctx.state.MapState.RoomRequiredObjects[heraclesId], nil, "Heracles removed from required")
+    assertEq(ctx.state.CurrentRun.CurrentRoom.ExitsUnlocked, true, "Exits unlocked once all required objects cleared (CheckRoomExitsReady)")
+    assertEq(ctx.state.MapState.OfferedExitDoors[doorId].ReadyToUse, true, "Door ready")
+    assertEq(sim.env.IsUseable({ Id = doorId }), true, "Door useable in engine")
     return ctx.state
   end)
   assertTrue(eqRes.ok, "Heracles/Athena equivalence failed: " .. tostring(eqRes.diff))
@@ -511,7 +512,7 @@ runTest("2h. Remaining high-risk presentations (ContractExit, UnlockExits, Blood
     assertTrue(c2.ok and c2.deduplicated, "EndCredits replay deduplicated")
     assertEq(ctx.state.CurrentRun.PlayedTrueEnding, true, "PlayedTrueEnding")
     assertEq(ctx.state.GameState.ReachedTrueEnding, true, "ReachedTrueEnding")
-    assertEq(ctx.state.GameState.WorldUpgrades.WorldUpgradeSunMoonStatues, true, "Sun/Moon statues unlocked")
+    assertEq(ctx.state.GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01, true, "Sun/Moon sculpture unlocked (retail PresentationBiomeI key)")
     return ctx.state
   end)
   assertTrue(eqRes.ok, "Comprehensive presentations equivalence failed: " .. tostring(eqRes.diff))

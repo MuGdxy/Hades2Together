@@ -1300,7 +1300,7 @@ runTest("6. Silent authority AudioDecouple produces 100% identical SpeechRecord 
   ok(resCredits and resCredits.ok == true and resCredits.killedHero == true, "EndCreditsExitTimer executed")
   eq(fxP.g.CurrentRun.PlayedTrueEnding, true, "PlayedTrueEnding committed")
   eq(fxP.g.GameState.ReachedTrueEnding, true, "ReachedTrueEnding committed")
-  eq(fxP.g.GameState.WorldUpgrades.WorldUpgradeSunMoonStatues, true, "true-ending statue unlocked")
+  eq(fxP.g.GameState.WorldUpgrades.Cosmetic_SunMoonTimeSculpture01, true, "true-ending sculpture unlocked (retail PresentationBiomeI key)")
 end)
 
 local elapsed = os.clock() - t0
