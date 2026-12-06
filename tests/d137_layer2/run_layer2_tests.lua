@@ -174,28 +174,28 @@ runTest("1. Dual-seat (roomInst, seat, seatGen=1, actionId=1) 20-step trajectory
   local outputs = {}
   local hit2 = adj:handleHit(Messages.eHit(Messages.env(2, 1, 7, 0, 102, 102 * NetBudget.SIM_DT), {
     attackId = 1, hitSeq = 1, targetKey = 501, targetPos = { x = 404, y = 300 },
-    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDagger",
+    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
   }), 106)
   assertTrue(hit2.accepted, "seat 2 hit accepted")
   outputs[1] = hit2.damage
 
   local hit1 = adj:handleHit(Messages.eHit(Messages.env(1, 1, 7, 0, 102, 102 * NetBudget.SIM_DT), {
     attackId = 1, hitSeq = 1, targetKey = 501, targetPos = { x = 404, y = 300 },
-    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDagger",
+    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
   }), 108)
   assertTrue(hit1.accepted, "seat 1 hit accepted")
   outputs[2] = hit1.damage
 
   local hit2Dup = adj:handleHit(Messages.eHit(Messages.env(2, 1, 7, 0, 102, 102 * NetBudget.SIM_DT), {
     attackId = 1, hitSeq = 1, targetKey = 501, targetPos = { x = 404, y = 300 },
-    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDagger",
+    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
   }), 110)
   assertTrue(not hit2Dup.accepted and hit2Dup.reason == "duplicate_hit", "seat 2 dup hit deduped")
   outputs[3] = hit2Dup.damage
 
   local hit1Dup = adj:handleHit(Messages.eHit(Messages.env(1, 1, 7, 0, 102, 102 * NetBudget.SIM_DT), {
     attackId = 1, hitSeq = 1, targetKey = 501, targetPos = { x = 404, y = 300 },
-    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDagger",
+    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
   }), 112)
   assertTrue(not hit1Dup.accepted and hit1Dup.reason == "duplicate_hit", "seat 1 dup hit deduped")
   outputs[4] = hit1Dup.damage
@@ -210,11 +210,11 @@ runTest("1. Dual-seat (roomInst, seat, seatGen=1, actionId=1) 20-step trajectory
   adj:restoreHot(hotSnap)
   local hit2Mul = adj:handleHit(Messages.eHit(Messages.env(2, 1, 7, 0, 102, 102 * NetBudget.SIM_DT), {
     attackId = 1, hitSeq = 1, targetKey = 501, targetPos = { x = 404, y = 300 },
-    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDagger",
+    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
   }), 106, { luaOutgoingMultiplier = 2.0 })
   local hit1Mul = adj:handleHit(Messages.eHit(Messages.env(1, 1, 7, 0, 102, 102 * NetBudget.SIM_DT), {
     attackId = 1, hitSeq = 1, targetKey = 501, targetPos = { x = 404, y = 300 },
-    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDagger",
+    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
   }), 108, { luaOutgoingMultiplier = 2.0 })
   assertEq(hit2Mul.damage, 80, "no double hammer add on 2x Lua mult (40*2=80)")
   assertEq(hit1Mul.damage, 40, "no double hammer add on seat 1 (20*2=40)")

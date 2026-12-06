@@ -823,5 +823,109 @@ runTest("5. Astra Note #6: pre-OnMap CurrentRoom switch freezes stale movement u
   ok(fx.positions[guestHero.ObjectId].X > 200 and fx.positions[guestHero.ObjectId].X < 215, "guest hero moved cleanly in room 11")
 end)
 
+-- ============================================================================
+-- Test 6: Opus R6 R-1 — Per-Sub-Projectile Billing & Fire-Time Snapshot Invariance
+-- ============================================================================
+runTest("6. Opus R6 R-1: combo/dash/backstab/charged sub-projectiles bill own retail damage & preserve fire-time trait snapshot", function()
+  local retailRoot = detectRetailContentRoot()
+  local fx = makeEnv({ contentRoot = retailRoot })
+  local Messages = fx.env.import("protocol/messages.lua")
+  local Session = fx.env.import("protocol/session.lua")
+  local Down = fx.env.import("hack/down.lua")
+  local Adjudicate = fx.env.import("authority/adjudicate.lua")
+  local Route = fx.env.import("hack/input_route.lua")
+
+  local session = Session.new("serve", 4)
+  assert(Session.join(session, "host", 1, 0) == 1)
+  assert(Session.join(session, "guest", 2, 0) == 2)
+  local guestHero = { ObjectId = 77, Name = "PlayerUnit", Traits = {}, TraitDictionary = {} }
+
+  local cases = {
+    { fire = "WeaponStaffSwing", hitW = "WeaponStaffSwing",   hitP = "ProjectileStaffSwing1",       dmg = 20,  expectEHit = true  },
+    { fire = "WeaponStaffSwing", hitW = "WeaponStaffSwing2",  hitP = "ProjectileStaffSwing2",       dmg = 25,  expectEHit = true  },
+    { fire = "WeaponStaffSwing", hitW = "WeaponStaffSwing3",  hitP = "ProjectileStaffSwing3",       dmg = 60,  expectEHit = true  },
+    { fire = "WeaponStaffSwing", hitW = "WeaponStaffDash",    hitP = "ProjectileStaffDash",         dmg = 30,  expectEHit = true  },
+    { fire = "WeaponDagger",     hitW = "WeaponDagger",       hitP = "ProjectileDaggerBackstab",    dmg = 100, expectEHit = true  },
+    { fire = "WeaponDagger",     hitW = "WeaponDaggerDouble", hitP = "ProjectileDaggerSliceDouble", dmg = 90,  expectEHit = true  },
+    { fire = "WeaponDagger",     hitW = "WeaponDagger2",      hitP = "ProjectileDaggerSliceDouble", dmg = 90,  expectEHit = false },
+    { fire = "WeaponAxe",        hitW = "WeaponAxe2",         hitP = "ProjectileAxe2",              dmg = 90,  expectEHit = true  },
+    { fire = "WeaponLob",        hitW = "WeaponLob",          hitP = "ProjectileLobCharged",        dmg = 150, expectEHit = true  },
+  }
+
+  for _, tc in ipairs(cases) do
+    local adj = Adjudicate.new({ roomInst = 3, simTick = 100, contentRoot = retailRoot })
+    local game = setmetatable({ session = session, adjudicate = adj, SeatHero = function(_, s) return s == 2 and guestHero or nil end },
+      { __index = Route.methods })
+    adj.getEffectiveBaseDamage = function(seat, w, projName, staticBase)
+      return game:GetEffectiveBaseDamage(seat, w, projName, adj.sjson, staticBase)
+    end
+    local billed = 0
+    local lastTriggerArgs = nil
+    adj.onApplyEnemyDamage = function(_, dmg, ta)
+      billed = billed + dmg
+      lastTriggerArgs = ta
+    end
+    adj:registerSeat(2, { seatGen = 1, isRemote = true, pose = { x = 0, y = 0 } })
+    adj:recordEnemySnapshot(100, { { id = 500, x = 60, y = 0, alive = true } })
+    local fr = adj:dispatch(2, Messages.eAtkFire(Messages.env(2, 1, 3, 0, 100, 3.3), {
+      actionId = 1, weaponName = tc.fire, origin = { x = 0, y = 0, z = 0 }, aimAngle = 0,
+    }), 101)
+    eq(fr.accepted, true, tc.fire .. " fire accepted")
+
+    local enemy = { ObjectId = 500, Health = 1000 }
+    Down.damage(game, { SessionMapState = {} }, function(v, a) v.Health = v.Health - a.DamageAmount end, enemy,
+      { AttackerTable = guestHero, SourceWeapon = tc.hitW, SourceProjectile = tc.hitP, DamageAmount = tc.dmg })
+    local hr = adj:dispatch(2, Messages.eHit(Messages.env(2, 1, 3, 0, 100, 3.4), {
+      attackId = 1, hitSeq = 1, targetKey = 500, targetPos = { x = 60, y = 0 },
+      weaponName = tc.hitW, sourceProjectile = tc.hitP, projectileVolley = 0, distanceSquared = 3600, chargeMul = 1,
+    }), 102)
+    eq(hr.accepted, tc.expectEHit, tc.fire .. "/" .. tc.hitP .. " E_HIT accepted == " .. tostring(tc.expectEHit))
+    local total = (1000 - enemy.Health) + billed
+    eq(total, tc.dmg, tc.fire .. "/" .. tc.hitP .. " exact 1x retail billing == " .. tostring(tc.dmg))
+    if tc.expectEHit then
+      eq(enemy.Health, 1000, tc.fire .. "/" .. tc.hitP .. " native hit suppressed")
+      eq(hr.effectiveBaseDamage, tc.dmg, tc.fire .. "/" .. tc.hitP .. " res.effectiveBaseDamage")
+      eq(lastTriggerArgs.DamageAmount, tc.dmg, tc.fire .. "/" .. tc.hitP .. " triggerArgs.DamageAmount")
+      local inst = adj.activeFireInstances[Adjudicate.fireKey(3, 2, 1, 1)]
+      eq(inst.projEffectiveBaseDamage[tc.hitP], tc.dmg, tc.fire .. "/" .. tc.hitP .. " cached on fireInst")
+    end
+  end
+
+  -- Fire-time trait & projectileProps snapshot invariance: mutating traits/props AFTER E_ATK_FIRE
+  -- MUST NOT alter sub-projectile billing for the already-fired instance!
+  local adjSnap = Adjudicate.new({ roomInst = 5, simTick = 200, contentRoot = retailRoot })
+  adjSnap:registerSeat(2, {
+    seatGen = 1, isRemote = true, pose = { x = 0, y = 0 },
+    traits = { "DaggerFinalHitTrait" }, -- +20 to ProjectileDaggerSliceLeft & ProjectileDaggerSliceRight (20 -> 40)
+  })
+  adjSnap:recordEnemySnapshot(200, { { id = 600, x = 50, y = 0, alive = true } })
+  local fSnap = adjSnap:dispatch(2, Messages.eAtkFire(Messages.env(2, 1, 5, 0, 200, 6.0), {
+    actionId = 10, weaponName = "WeaponDagger", origin = { x = 0, y = 0, z = 0 }, aimAngle = 0,
+  }), 201)
+  eq(fSnap.accepted, true, "Dagger fire with DaggerFinalHitTrait accepted")
+  eq(fSnap.effectiveBaseDamage, 40, "base ProjectileDaggerSliceLeft billed 20+20 == 40 at fire time")
+
+  -- Mutate seat traits & projectileProps AFTER fire time (remove trait + overwrite damage to 999)
+  adjSnap:setSeatTraits(2, {})
+  adjSnap:setSeatProjectileProp(2, "ProjectileDaggerSliceRight", "Damage", 999)
+  adjSnap:setSeatProjectileProp(2, "ProjectileDaggerBackstab", "Damage", 999)
+
+  -- Sub-projectile 1: ProjectileDaggerSliceRight under WeaponDagger2 STILL gets fire-time +20 (20+20 == 40, NOT 20 or 999)!
+  local hSliceRight = adjSnap:dispatch(2, Messages.eHit(Messages.env(2, 1, 5, 0, 200, 6.1), {
+    attackId = 10, hitSeq = 1, targetKey = 600, targetPos = { x = 50, y = 0 },
+    weaponName = "WeaponDagger2", sourceProjectile = "ProjectileDaggerSliceRight",
+  }), 202)
+  eq(hSliceRight.accepted, true, "ProjectileDaggerSliceRight accepted")
+  eq(hSliceRight.damage, 40, "ProjectileDaggerSliceRight used fire-time DaggerFinalHitTrait snapshot (40)")
+
+  -- Sub-projectile 2: ProjectileDaggerBackstab gets retail 100 (NOT post-fire 999 override)!
+  local hBackstab = adjSnap:dispatch(2, Messages.eHit(Messages.env(2, 1, 5, 0, 200, 6.2), {
+    attackId = 10, hitSeq = 2, targetKey = 600, targetPos = { x = 50, y = 0 },
+    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerBackstab",
+  }), 203)
+  eq(hBackstab.accepted, true, "ProjectileDaggerBackstab accepted")
+  eq(hBackstab.damage, 100, "ProjectileDaggerBackstab billed retail 100, ignoring post-fire 999 override")
+end)
+
 io.write(("\nW8-A Combat, SJSON Parity & Pre-OnMap Freeze Suite: %d passed, %d failed\n"):format(passed, failed))
 if failed > 0 then os.exit(1) end

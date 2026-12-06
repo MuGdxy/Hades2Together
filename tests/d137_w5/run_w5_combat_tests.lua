@@ -600,7 +600,7 @@ runTest("2. Opus Blocker N-2: remote seat enemy damage suppressed natively so E_
         AttackerTable = guestHero,
         AttackerId = guestHero.ObjectId,
         SourceWeapon = args.Weapon,
-        SourceProjectile = args.Weapon == "WeaponCastArm" and "ProjectileCast" or "ProjectileDagger",
+        SourceProjectile = args.Weapon == "WeaponCastArm" and "ProjectileCast" or "ProjectileDaggerSliceLeft",
       })
     end
   end
@@ -628,7 +628,7 @@ runTest("2. Opus Blocker N-2: remote seat enemy damage suppressed natively so E_
   }), { lane = NetBudget.LANE_EVENT })
   c2:send("E_HIT", Messages.eHit(env2, {
     attackId = 1, hitSeq = 1, targetKey = 601, targetPos = { x = 250, y = 200 },
-    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDagger",
+    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
   }), { lane = NetBudget.LANE_EVENT })
   c2:flush()
 
@@ -644,7 +644,7 @@ runTest("2. Opus Blocker N-2: remote seat enemy damage suppressed natively so E_
     DamageAmount = 20,
     AttackerId = guestHero.ObjectId,
     SourceWeapon = "WeaponDagger",
-    SourceProjectile = "ProjectileDagger",
+    SourceProjectile = "ProjectileDaggerSliceLeft",
   })
   eq(enemy.Health, 180, "native enemy damage with only AttackerId also suppressed")
 
