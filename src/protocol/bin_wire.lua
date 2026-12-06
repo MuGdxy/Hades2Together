@@ -70,7 +70,7 @@ local ID_TO_PROJ_OP = { "spawn", "death" }
 -- Rare optional projectile fields packed via binary TLV only when present
 -- (D137 V-06: purged old pres_mirror visual anchor fields clip/g/att/mkr/sr/sp/oz)
 local EXTRA_ENTITY_KEYS = {
-  "t0", "spd", "rng", "br", "sm", "ft", "tgt",
+  "t0", "spd", "rng", "br", "sm", "ft", "tgt", "pid",
 }
 
 local function qHalf(v)
@@ -1550,6 +1550,12 @@ local function decodeLane1Key(data, pos)
   error("bin bad lane1 key mode")
 end
 
+local function lane1ActEq(a, b)
+  if a == b then return true end
+  if type(a) ~= "table" or type(b) ~= "table" then return false end
+  return a.w == b.w and a.ph == b.ph and a.t0 == b.t0
+end
+
 local function canonicalizeLane1Entity(e)
   local key = e.key
   if key == nil then key = e.k end
@@ -1559,6 +1565,18 @@ local function canonicalizeLane1Entity(e)
   if ang == nil then ang = e.angle end
   local tp = e.tpEpoch
   if tp == nil then tp = e.tp end
+  local act = nil
+  if type(e.act) == "table" and type(e.act.w) == "string" and #e.act.w > 0 and ACT_PH_TO_ID[e.act.ph] ~= nil then
+    act = {
+      w = e.act.w,
+      ph = e.act.ph,
+      t0 = (type(e.act.t0) == "number" and e.act.t0 >= 0) and floor(e.act.t0) or 0,
+    }
+  end
+  local st = (type(e.st) == "string" and ST_TO_ID[e.st] ~= nil) and e.st or nil
+  local hitT = (type(e.hitT) == "number" and e.hitT >= 0) and floor(e.hitT) or nil
+  local vis = type(e.vis) == "number" and e.vis or nil
+  local sc = type(e.sc) == "number" and e.sc or nil
   return {
     key = key,
     c = cls,
@@ -1576,6 +1594,11 @@ local function canonicalizeLane1Entity(e)
     al = e.al,
     tpEpoch = tp,
     isBoss = e.isBoss == true or nil,
+    st = st,
+    hitT = hitT,
+    act = act,
+    vis = vis,
+    sc = sc,
     priority = e.priority,
   }
 end
@@ -1598,6 +1621,11 @@ local function cloneLane1Entity(e)
     al = e.al,
     tpEpoch = e.tpEpoch,
     isBoss = e.isBoss,
+    st = e.st,
+    hitT = e.hitT,
+    act = e.act and { w = e.act.w, ph = e.act.ph, t0 = e.act.t0 } or nil,
+    vis = e.vis,
+    sc = e.sc,
   }
 end
 
@@ -1619,6 +1647,11 @@ local function materializeLane1Entity(e)
     al = e.al,
     tpEpoch = e.tpEpoch,
     isBoss = e.isBoss,
+    st = e.st,
+    hitT = e.hitT,
+    act = e.act and { w = e.act.w, ph = e.act.ph, t0 = e.act.t0 } or nil,
+    vis = e.vis,
+    sc = e.sc,
   }
 end
 
@@ -1637,8 +1670,11 @@ local function encodeLane1EntityRecord(cur, base)
   local angDirty = (not isUpdate and cur.qa ~= nil) or (isUpdate and cur.qa ~= base.qa)
   local vitalsDirty = (not isUpdate and (cur.hp ~= nil or cur.mhp ~= nil or cur.arm ~= nil or cur.sh ~= nil or cur.al ~= nil))
     or (isUpdate and (cur.hp ~= base.hp or cur.mhp ~= base.mhp or cur.arm ~= base.arm or cur.sh ~= base.sh or cur.al ~= base.al))
-  local metaDirty = (not isUpdate and (cur.tpEpoch ~= nil or cur.isBoss ~= nil))
-    or (isUpdate and (cur.tpEpoch ~= base.tpEpoch or cur.isBoss ~= base.isBoss))
+  local metaDirty = (not isUpdate and (cur.tpEpoch ~= nil or cur.isBoss ~= nil
+      or cur.st ~= nil or cur.hitT ~= nil or cur.act ~= nil or cur.vis ~= nil or cur.sc ~= nil))
+    or (isUpdate and (cur.tpEpoch ~= base.tpEpoch or cur.isBoss ~= base.isBoss
+      or cur.st ~= base.st or cur.hitT ~= base.hitT or not lane1ActEq(cur.act, base.act)
+      or cur.vis ~= base.vis or cur.sc ~= base.sc))
 
   if isUpdate and not (clsDirty or posDirty or zDirty or velDirty or vzDirty or angDirty or vitalsDirty or metaDirty) then
     return nil
@@ -1707,9 +1743,24 @@ local function encodeLane1EntityRecord(cur, base)
     if cur.sh ~= nil then pn = pn + 1; parts[pn] = encodeVarU(cur.sh) end
   end
   if metaDirty then
-    local mflags = (cur.tpEpoch ~= nil and 1 or 0) + (cur.isBoss and 2 or 0)
+    local mflags = (cur.tpEpoch ~= nil and 1 or 0)
+      + (cur.isBoss and 2 or 0)
+      + (cur.st ~= nil and 4 or 0)
+      + (cur.hitT ~= nil and 8 or 0)
+      + (cur.act ~= nil and 16 or 0)
+      + (cur.vis ~= nil and 32 or 0)
+      + (cur.sc ~= nil and 64 or 0)
     pn = pn + 1; parts[pn] = schar(mflags)
     if cur.tpEpoch ~= nil then pn = pn + 1; parts[pn] = encodeVarU(cur.tpEpoch) end
+    if cur.st ~= nil then pn = pn + 1; parts[pn] = schar(ST_TO_ID[cur.st] or 0) end
+    if cur.hitT ~= nil then pn = pn + 1; parts[pn] = encodeVarU(cur.hitT) end
+    if cur.act ~= nil then
+      local phId = ACT_PH_TO_ID[cur.act.ph] or 0
+      local w = cur.act.w
+      pn = pn + 1; parts[pn] = schar(phId) .. encodeVarU(cur.act.t0 or 0) .. encodeVarU(#w) .. w
+    end
+    if cur.vis ~= nil then pn = encodeInto(cur.vis, parts, pn) end
+    if cur.sc ~= nil then pn = encodeInto(cur.sc, parts, pn) end
   end
 
   return tconcat(parts)
@@ -1816,6 +1867,43 @@ local function decodeLane1EntityRecord(data, pos, baseByKey)
     pos = pos + 1
     if mf % 2 == 1 then cur.tpEpoch, pos = readVarU(data, pos) else cur.tpEpoch = nil end
     cur.isBoss = floor(mf / 2) % 2 == 1 and true or nil
+    if floor(mf / 4) % 2 == 1 then
+      local stId = sbyte(data, pos); if not stId then error("bin truncated lane1 st") end
+      pos = pos + 1
+      cur.st = ID_TO_ST[stId]
+    else
+      cur.st = nil
+    end
+    if floor(mf / 8) % 2 == 1 then
+      cur.hitT, pos = readVarU(data, pos)
+    else
+      cur.hitT = nil
+    end
+    if floor(mf / 16) % 2 == 1 then
+      local phId = sbyte(data, pos); if not phId then error("bin truncated lane1 act ph") end
+      pos = pos + 1
+      local t0, wLen
+      t0, pos = readVarU(data, pos)
+      wLen, pos = readVarU(data, pos)
+      local finish = pos + wLen - 1
+      if finish > #data then error("bin truncated lane1 act w") end
+      local w = ssub(data, pos, finish)
+      pos = finish + 1
+      local ph = ID_TO_ACT_PH[phId]
+      cur.act = (ph ~= nil and wLen > 0) and { w = w, ph = ph, t0 = t0 } or nil
+    else
+      cur.act = nil
+    end
+    if floor(mf / 32) % 2 == 1 then
+      cur.vis, pos = decodeAt(data, pos, 1)
+    else
+      cur.vis = nil
+    end
+    if floor(mf / 64) % 2 == 1 then
+      cur.sc, pos = decodeAt(data, pos, 1)
+    else
+      cur.sc = nil
+    end
   end
   return key, cur, pos
 end
@@ -1875,6 +1963,41 @@ local function haloScore(ent, focusX, focusY, tick, lastSentTick)
   local age = tick - (lastSentTick or 0)
   if age < 1 then age = 1 elseif age > 16 then age = 16 end
   return basePrio * relevance * (1.0 + 0.5 * age)
+end
+
+-- D137 W5-B (Opus N-4): seeds a full Lane 0 `snap2_sync` tick directly into
+-- the Per-Peer ACKed-Baseline K=32 ring on both authority and client, so once
+-- the peer ACKs the Lane 0 tick the next Lane 1 frame encodes a compact delta
+-- rather than falling back to a 1146 B truncated keyframe.
+function BinWire.seedBaseline(codec, tick, state)
+  if type(codec) ~= "table" or type(tick) ~= "number" or tick <= 0 then
+    return false, 0
+  end
+  local t = floor(tick)
+  local st = type(state) == "table" and state or {}
+  local rawEnts = st.entities or st.ents or {}
+  local time = type(st.time) == "number" and st.time or (t * NetBudget.SNAP_DT)
+  local roomInst = st.roomInst
+  if roomInst == nil and type(st.room) == "table" then
+    roomInst = st.room.inst
+  end
+  local entitiesByKey = {}
+  local count = 0
+  for i = 1, #rawEnts do
+    local ce = canonicalizeLane1Entity(rawEnts[i])
+    if ce.key ~= nil then
+      entitiesByKey[ce.key] = ce
+      codec.lastSentTickByKey[ce.key] = t
+      count = count + 1
+    end
+  end
+  ringStore(codec, t, {
+    tick = t,
+    time = time,
+    roomInst = roomInst,
+    entitiesByKey = entitiesByKey,
+  })
+  return true, count
 end
 
 -- Encodes a Lane 1 snapshot relative ONLY to the peer's confirmed `ackedTick`
@@ -2076,6 +2199,7 @@ function BinWire.decodeDelta(codec, data)
       baseByKey = baseEntry.entitiesByKey
     end
 
+    local despawnedKeys = {}
     local nextByKey = {}
     if isDelta then
       for k, be in pairs(baseByKey) do
@@ -2084,10 +2208,11 @@ function BinWire.decodeDelta(codec, data)
       local despCount
       despCount, pos = readVarU(data, pos)
       if despCount > 4096 then error("bin lane1 despawn overflow") end
-      for _ = 1, despCount do
+      for i = 1, despCount do
         local dk
         dk, pos = decodeLane1Key(data, pos)
         nextByKey[dk] = nil
+        despawnedKeys[i] = dk
       end
     end
 
@@ -2128,6 +2253,7 @@ function BinWire.decodeDelta(codec, data)
       isKeyframe = not isDelta,
       baselineTick = baselineTick,
       truncated = truncated,
+      despawnedKeys = despawnedKeys,
       entities = entities,
       byKey = byKey,
     }, nil

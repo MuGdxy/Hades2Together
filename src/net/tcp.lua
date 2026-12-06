@@ -601,6 +601,18 @@ function Stream:finish(reason, deadline)
   self.deadline = deadline
 end
 
+local function cloneSnapEnt(e)
+  local copy = {}
+  for k, v in pairs(e) do
+    if k == "act" and type(v) == "table" then
+      copy[k] = { w = v.w, ph = v.ph, t0 = v.t0 }
+    else
+      copy[k] = v
+    end
+  end
+  return copy
+end
+
 local function cacheSnap2Meta(stream, msg)
   if type(msg) ~= "table" or msg.t ~= "snap2" or msg._lane1 then return end
   local entsByKey = {}
@@ -608,9 +620,7 @@ local function cacheSnap2Meta(stream, msg)
   for i = 1, #ents do
     local e = ents[i]
     if type(e) == "table" and e.k ~= nil then
-      local copy = {}
-      for k, v in pairs(e) do copy[k] = v end
-      entsByKey[e.k] = copy
+      entsByKey[e.k] = cloneSnapEnt(e)
     end
   end
   stream.lastSnap2Meta = {
@@ -619,15 +629,45 @@ local function cacheSnap2Meta(stream, msg)
     hud = msg.hud,
     names = msg.names,
     app = msg.app,
+    own = msg.own,
     entsByKey = entsByKey,
   }
+  -- D137 W5-B (Opus N-4): seed the full Lane 0 snap2_sync tick into the client's
+  -- K=32 Lane 1 ring so subsequent Lane 1 deltas anchored on this ACKed tick
+  -- decode without falling back to a truncated keyframe.
+  if msg.parts == nil and type(msg.tick) == "number" and msg.tick > 0 and type(BinWire.seedBaseline) == "function" then
+    stream.peerSnapCodec = stream.peerSnapCodec or stream.peerSnapDec or BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K)
+    stream.peerSnapDec = stream.peerSnapCodec
+    BinWire.seedBaseline(stream.peerSnapCodec, msg.tick, {
+      entities = ents,
+      time = msg.time,
+      roomInst = msg.room and msg.room.inst or nil,
+    })
+  end
 end
 
 local function lane1ToSnap2(stream, raw)
   local meta = stream.lastSnap2Meta
-  local inst = raw.roomInst or (meta and meta.room and meta.room.inst) or 1
+  local metaRoomInst = meta and meta.room and meta.room.inst or nil
+  local inst = raw.roomInst or metaRoomInst or 1
+  local entsByKey = meta and meta.entsByKey or nil
+  local sameRoomMeta = (entsByKey ~= nil)
+    and (raw.roomInst == nil or metaRoomInst == nil or metaRoomInst == raw.roomInst)
+
+  if sameRoomMeta and type(raw.despawnedKeys) == "table" then
+    for i = 1, #raw.despawnedKeys do
+      local dk = raw.despawnedKeys[i]
+      entsByKey[dk] = nil
+      if type(dk) == "number" then
+        local dkInt = tostring(math.floor(dk))
+        entsByKey[tostring(inst) .. ":" .. dkInt] = nil
+        entsByKey[tostring(inst) .. ":p" .. dkInt] = nil
+      end
+    end
+  end
+
   local ents = {}
-  local entsByKey = meta and meta.entsByKey
+  local emittedKeys = {}
   local rawEnts = raw.entities or {}
   for i = 1, #rawEnts do
     local src = rawEnts[i]
@@ -638,17 +678,14 @@ local function lane1ToSnap2(stream, raw)
     elseif type(k) ~= "string" or not Messages.validEntityKey(k) then
       k = tostring(inst) .. (cls == "proj" and ":p" or ":") .. tostring(i)
     end
-    local base = entsByKey and (entsByKey[k] or entsByKey[src.key]) or nil
-    local e = {}
-    if base then
-      for bk, bv in pairs(base) do e[bk] = bv end
-    end
+    local base = sameRoomMeta and (entsByKey[k] or entsByKey[src.key]) or nil
+    local e = base and cloneSnapEnt(base) or {}
     e.k = k
     e.c = cls
     if src.x ~= nil then e.x = src.x end
     if src.y ~= nil then e.y = src.y end
-    if src.vx ~= nil then e.vx = src.vx end
-    if src.vy ~= nil then e.vy = src.vy end
+    e.vx = src.vx
+    e.vy = src.vy
     if src.a ~= nil then e.a = src.a end
     if src.hp ~= nil then e.hp = src.hp end
     if src.mhp ~= nil then e.mhp = src.mhp end
@@ -656,8 +693,42 @@ local function lane1ToSnap2(stream, raw)
     if type(src.tpEpoch) == "number" and src.tpEpoch >= 1 and src.tpEpoch % 1 == 0 then
       e.tp = src.tpEpoch
     end
-    ents[i] = e
+    -- D137 W5-B (Opus N-3 / Astra #6B): overwrite dynamic presentation state
+    -- unconditionally from Lane 1 (including explicit clearing back to nil).
+    e.act = src.act and { w = src.act.w, ph = src.act.ph, t0 = src.act.t0 } or nil
+    e.hitT = src.hitT
+    e.st = src.st
+    e.vis = src.vis
+    e.sc = src.sc
+    ents[#ents + 1] = e
+    emittedKeys[k] = true
+    if sameRoomMeta then
+      entsByKey[k] = cloneSnapEnt(e)
+    end
   end
+
+  -- D137 W5-B (Opus N-4 double fallback): when a Lane 1 recovery packet is
+  -- MTU-truncated, preserve same-room entities still cached in meta.entsByKey
+  -- that did not fit into this packet so puppets never flicker or vanish.
+  if sameRoomMeta and raw.truncated == true then
+    local missingKeys = {}
+    for mk in pairs(entsByKey) do
+      if not emittedKeys[mk] then
+        missingKeys[#missingKeys + 1] = mk
+      end
+    end
+    table.sort(missingKeys, function(a, b) return tostring(a) < tostring(b) end)
+    for i = 1, #missingKeys do
+      ents[#ents + 1] = cloneSnapEnt(entsByKey[missingKeys[i]])
+    end
+  elseif sameRoomMeta and raw.isKeyframe and not raw.truncated then
+    for mk in pairs(entsByKey) do
+      if not emittedKeys[mk] then
+        entsByKey[mk] = nil
+      end
+    end
+  end
+
   local room = meta and meta.room or nil
   if room and raw.roomInst ~= nil and room.inst ~= raw.roomInst then
     room = nil
@@ -673,12 +744,14 @@ local function lane1ToSnap2(stream, raw)
     hud = (meta and meta.hud) or {},
     names = meta and meta.names or nil,
     app = meta and meta.app or nil,
+    own = meta and meta.own or nil,
     _lane1 = true,
     _lane1Meta = {
       roomInst = raw.roomInst,
       isKeyframe = raw.isKeyframe,
       baselineTick = raw.baselineTick,
       truncated = raw.truncated,
+      despawnedKeys = raw.despawnedKeys,
       byKey = raw.byKey,
     },
   }

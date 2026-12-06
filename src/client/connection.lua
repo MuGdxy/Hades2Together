@@ -139,6 +139,7 @@ local function initClient(stream, socketApi, hello, view)
   local client = setmetatable({
     transport = stream, socket = socketApi, seq = 0, tick = 0,
     ackedSnapTick = 0, seatGeneration = 1, snapResyncSent = 0,
+    lastSnap2Own = nil, _hasSnap2Own = false,
     view = view, sent = sent,
   }, Client)
   -- D136 B1 + X-1: GUI / AI / CLI share one centralized scoped Client MpApi gateway.
@@ -283,6 +284,14 @@ function Client:accept(msg)
           room = newest.room
         end
       end
+      local own = msg.own
+      if own == nil then
+        if self._hasSnap2Own then
+          own = self.lastSnap2Own
+        elseif type(self.transport) == "table" and type(self.transport.lastSnap2Meta) == "table" then
+          own = self.transport.lastSnap2Meta.own
+        end
+      end
       snapMsg = {
         t = "snap2",
         v = msg.v or Messages.VIEW,
@@ -294,7 +303,7 @@ function Client:accept(msg)
         hud = hud,
         names = msg.names or (newest and newest.names) or nil,
         app = msg.app or (newest and newest.app) or nil,
-        own = msg.own,
+        own = own,
       }
       if not View.validSnap2(snapMsg, self.maxPlayers) then
         self:sendSnapResyncReq("invalid_lane1_snap")
@@ -305,6 +314,10 @@ function Client:accept(msg)
     end
     local applied = View.snapshot(self.view, snapMsg, self.socket.gettime())
     if applied then
+      if not msg._lane1 and (snapMsg.part == nil or snapMsg.part == 1) then
+        self.lastSnap2Own = snapMsg.own
+        self._hasSnap2Own = true
+      end
       self.tick = math.max(self.tick, snapMsg.tick)
       self.ackedSnapTick = math.max(self.ackedSnapTick or 0, snapMsg.tick)
       if self.predictor and type(self.predictor.setAckSnapTick) == "function" then
@@ -337,9 +350,12 @@ function Client:accept(msg)
   end
   if msg.t == "E_POSE" then
     if not Messages.validEPose(msg) then return false end
-    if self.view then self.view.lastRebound = msg end
+    local applied = true
     if self.predictor and type(self.predictor.reconcileTeleport) == "function" then
-      self.predictor:reconcileTeleport(msg, msg.env and msg.env.tpEpoch)
+      applied = self.predictor:reconcileTeleport(msg, msg.env and msg.env.tpEpoch) == true
+    end
+    if applied and self.view then
+      self.view.lastRebound = msg
     end
     return true
   end
@@ -354,9 +370,13 @@ function Client:accept(msg)
   end
   if msg.t == "room" then
     if not Messages.validRoom(msg) then return false end
-    self.view.roomMeta = msg
+    if not self.view.roomMeta or msg.inst >= (self.view.roomMeta.inst or 0) then
+      self.view.roomMeta = msg
+    end
     if self.predictor and type(self.predictor.setRoomContext) == "function" then
-      self.predictor:setRoomContext(msg.inst, self.seatGeneration, nil)
+      if msg.inst >= (self.predictor.roomInst or 1) then
+        self.predictor:setRoomContext(msg.inst, self.seatGeneration, nil)
+      end
     end
     return true
   end

@@ -393,6 +393,7 @@ function Predictor:setRoomContext(roomInst, seatGen, tpEpoch)
   end
   if roomChanged or genChanged then
     self:clearPendingEvents()
+    self._reboundedRoomInst = nil
     self.activeFires = {}
     self.lastFireActionId = nil
     if type(self.charge) == "table" then
@@ -454,7 +455,7 @@ function Predictor:applyHeroForce(forceMsg)
 end
 
 -- Authority teleport / rejection snapback (H-02 tpEpoch strictly supersedes local pose;
--- also synchronizes roomInst and seatGen when carried on an authority E_POSE rebound).
+-- enforces strict lexicographical (seatGen, roomInst, tpEpoch) ordering to reject stale rebounds).
 function Predictor:reconcileTeleport(authPose, newTpEpoch)
   local env = type(authPose) == "table" and type(authPose.env) == "table" and authPose.env or nil
   local targetRoom = env and type(env.roomInst) == "number" and env.roomInst >= 1 and floor(env.roomInst) or nil
@@ -462,15 +463,23 @@ function Predictor:reconcileTeleport(authPose, newTpEpoch)
   local targetTp = type(newTpEpoch) == "number" and newTpEpoch >= 0 and floor(newTpEpoch)
     or (env and type(env.tpEpoch) == "number" and env.tpEpoch >= 0 and floor(env.tpEpoch))
     or nil
-  -- Never downgrade seatGen to an older connection generation from a stale rebound.
+  -- Lexicographical (seatGen, roomInst, tpEpoch) guard:
+  --   1. targetGen < self.seatGen -> reject stale connection generation.
+  --   2. targetGen == self.seatGen and targetRoom < self.roomInst -> reject stale old-room rebound.
+  --   3. Same seatGen and same roomInst and targetTp <= self.tpEpoch -> reject stale/duplicate epoch.
   if targetGen ~= nil and targetGen < self.seatGen then
+    return false
+  end
+  local sameGen = (targetGen == nil or targetGen == self.seatGen)
+  if sameGen and targetRoom ~= nil and targetRoom < self.roomInst then
+    return false
+  end
+  local sameRoom = sameGen and (targetRoom == nil or targetRoom == self.roomInst)
+  if sameRoom and (targetTp == nil or targetTp <= self.tpEpoch) then
     return false
   end
   local contextChanged = (targetRoom ~= nil and targetRoom ~= self.roomInst)
     or (targetGen ~= nil and targetGen ~= self.seatGen)
-  if not contextChanged and (targetTp == nil or targetTp <= self.tpEpoch) then
-    return false
-  end
   if targetRoom ~= nil then self.roomInst = targetRoom end
   if targetGen ~= nil then self.seatGen = targetGen end
   if targetTp ~= nil then self.tpEpoch = targetTp end
@@ -485,6 +494,7 @@ function Predictor:reconcileTeleport(authPose, newTpEpoch)
   self.dashRemainingSec = 0
   self.activeForces = {}
   self:clearPendingEvents()
+  self._reboundedRoomInst = self.roomInst
   if contextChanged then
     self.activeFires = {}
     self.lastFireActionId = nil
