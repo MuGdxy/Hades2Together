@@ -194,6 +194,22 @@ local function captureStoredGameState(g, personal)
       end
     end
   end
+  if type(personal) == "table" and isDataTable(personal.preJoinStoredGameState) and not personal.preJoinStoredClaimed then
+    local pre = personal.preJoinStoredGameState
+    local primaryId = personal.seatId and personal.seatId[1]
+    if type(primaryId) == "string" and not Personal.isPlaceholder(personal, primaryId) then
+      if personalIn[primaryId] == nil then
+        personalIn[primaryId] = toCanonicalPersonalShard(pre)
+        hasAnyPersonal = true
+      end
+    elseif personalIn._default == nil then
+      personalIn._default = toCanonicalPersonalShard(pre)
+      hasAnyPersonal = true
+    end
+    if worldSource == nil and (pre.ShrineUpgrades ~= nil or pre.ActiveShrineBounty ~= nil) then
+      worldSource = pre
+    end
+  end
   if not hasRaw and not hasAnyPersonal then return nil end
   if hasRaw then
     -- Only record _default when raw is template/global (not already captured for an active owner)
@@ -237,8 +253,23 @@ local function applyStoredGameState(self, g, sg)
   local s = self:SeatContext()
   local P = s and s.personal or nil
   local defaultRetail = restoredPersonal._default and toRetailStoredGameState(restoredWorld, restoredPersonal._default) or nil
+  local hasNamedShards = false
+  for id in pairs(restoredPersonal) do
+    if id ~= "_default" then hasNamedShards = true; break end
+  end
   if P then
-    P.templateStoredGameState = defaultRetail and deepCopy(defaultRetail) or nil
+    P.preJoinStoredGameState = nil
+    P.preJoinStoredPlaceholder = nil
+    P.preJoinStoredOwnerId = nil
+    if defaultRetail ~= nil and not hasNamedShards then
+      -- Unowned pre-join backup: assign strictly to primary seat on bind/switch, never to template or secondary seats.
+      P.templateStoredGameState = nil
+      P.preJoinStoredGameState = deepCopy(defaultRetail)
+      P.preJoinStoredClaimed = false
+    else
+      P.templateStoredGameState = defaultRetail and deepCopy(defaultRetail) or nil
+      P.preJoinStoredClaimed = true
+    end
   end
   if P and type(P.players) == "table" then
     for id, shard in pairs(restoredPersonal) do
@@ -250,19 +281,27 @@ local function applyStoredGameState(self, g, sg)
   if P and P.attached and P.owner ~= nil then
     local ownerId = Personal.identity(P, P.owner)
     local ownerStored = ownerId and P.players[ownerId] and P.players[ownerId].StoredGameState or nil
+    if ownerStored == nil and P.preJoinStoredGameState ~= nil and not P.preJoinStoredClaimed
+      and Personal.isPrimaryPreJoinSeat(P, P.owner) then
+      ownerStored = P.preJoinStoredGameState
+      Personal.setStoredGameState(P, g, ownerId, ownerStored, true)
+      P.preJoinStoredGameState = nil
+      P.preJoinStoredClaimed = true
+      if Personal.isPlaceholder(P, ownerId) then
+        P.preJoinStoredPlaceholder = ownerId
+      else
+        P.preJoinStoredOwnerId = ownerId
+      end
+    end
     if ownerStored ~= nil then
       rawset(g, "StoredGameState", ownerStored)
       P.storedLiveRef = ownerStored
-    elseif defaultRetail ~= nil then
-      rawset(g, "StoredGameState", deepCopy(defaultRetail))
-      P.storedLiveRef = rawget(g, "StoredGameState")
     else
       rawset(g, "StoredGameState", nil)
       P.storedLiveRef = nil
     end
-  elseif defaultRetail ~= nil then
+  elseif defaultRetail ~= nil and not P then
     rawset(g, "StoredGameState", deepCopy(defaultRetail))
-    if P then P.storedLiveRef = nil end
   else
     rawset(g, "StoredGameState", nil)
     if P then P.storedLiveRef = nil end
@@ -270,19 +309,24 @@ local function applyStoredGameState(self, g, sg)
   return self.h2tRestoredStoredGameState
 end
 
--- D137 W4-B1 / W5-C (Astra #9): Restore W-14 + per-seat P-09 StoredGameState by seat or identity
+-- D137 W4-B1 / W5-C / W6-B (Astra #9 / #6): Restore W-14 + per-seat P-09 StoredGameState by seat or identity
 -- via D137Closure.StoredGameState.restore during seat binding / restore.
 function Game:RestoreSeatStoredGameState(seatOrIdentity, opts)
   local g = type(rom) == "table" and rom.game or nil
   local s = self:SeatContext()
   local P = s and s.personal or nil
   local id = seatOrIdentity
-  if type(seatOrIdentity) == "number" then
+  local seatNum = type(seatOrIdentity) == "number" and seatOrIdentity or nil
+  if seatNum ~= nil then
     if P then
-      id = Personal.identity(P, seatOrIdentity)
+      id = Personal.identity(P, seatNum)
     else
-      local slot = self.session and self.session.slots and self.session.slots[seatOrIdentity]
-      id = (slot and slot.name) or ("seat" .. tostring(seatOrIdentity))
+      local slot = self.session and self.session.slots and self.session.slots[seatNum]
+      id = (slot and slot.name) or ("seat" .. tostring(seatNum))
+    end
+  elseif P and type(P.seatId) == "table" then
+    for st, sid in pairs(P.seatId) do
+      if sid == id then seatNum = st; break end
     end
   end
   if type(id) ~= "string" or id == "" then return nil end
@@ -292,8 +336,21 @@ function Game:RestoreSeatStoredGameState(seatOrIdentity, opts)
   if not shard and P and type(P.players) == "table" and type(P.players[id]) == "table" and type(P.players[id].StoredGameState) == "table" then
     shard = toCanonicalPersonalShard(P.players[id].StoredGameState)
   end
-  if not shard and saved and saved.p09ById then
-    shard = saved.p09ById._default
+  if not shard and saved and saved.p09ById and saved.p09ById._default ~= nil then
+    local allowDefault = (type(opts) == "table" and opts.allowDefault == true)
+    if not allowDefault then
+      local hasOtherNamed = false
+      for otherId in pairs(saved.p09ById) do
+        if otherId ~= "_default" and otherId ~= id then hasOtherNamed = true; break end
+      end
+      if not hasOtherNamed and (seatNum == nil or not P or Personal.isPrimaryPreJoinSeat(P, seatNum))
+        and not (P and P.preJoinStoredOwnerId ~= nil and P.preJoinStoredOwnerId ~= id) then
+        allowDefault = true
+      end
+    end
+    if allowDefault then
+      shard = saved.p09ById._default
+    end
   end
   if not shard then return nil end
   local worldOut, personalOut = {}, {}
@@ -303,6 +360,11 @@ function Game:RestoreSeatStoredGameState(seatOrIdentity, opts)
   local applyGlobal = not (type(opts) == "table" and opts.applyGlobal == false)
   if P then
     Personal.setStoredGameState(P, g, id, deepCopy(retail), applyGlobal or isActiveOwner)
+    if P.preJoinStoredGameState ~= nil and not P.preJoinStoredClaimed and (seatNum == nil or Personal.isPrimaryPreJoinSeat(P, seatNum)) then
+      P.preJoinStoredGameState = nil
+      P.preJoinStoredClaimed = true
+      P.preJoinStoredOwnerId = id
+    end
   end
   if type(g) == "table" and (applyGlobal or isActiveOwner) then
     local val = (P and P.players[id] and P.players[id].StoredGameState) or deepCopy(retail)

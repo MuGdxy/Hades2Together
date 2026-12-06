@@ -38,6 +38,13 @@ local function getClock(ctx)
   return nil
 end
 
+local function getRng(ctx)
+  if type(ctx) ~= "table" then return nil end
+  if ctx.rng ~= nil then return ctx.rng end
+  if type(ctx.sim) == "table" and ctx.sim.rng ~= nil then return ctx.sim.rng end
+  return nil
+end
+
 local function getState(ctx)
   if type(ctx) ~= "table" then return {} end
   ctx.state = type(ctx.state) == "table" and ctx.state or {}
@@ -73,12 +80,60 @@ local function getRealRetailFn(ctx, name)
   if name == "IsGameStateEligible" and type(ctx.isGameStateEligible) == "function" then
     return ctx.isGameStateEligible
   end
+  if name == "RandomChance" and type(ctx.randomChance) == "function" then
+    return ctx.randomChance
+  end
   if type(ctx.game) == "table" then
     local raw = rawget(ctx.game, name)
     if type(raw) == "function" then return raw end
   end
   return nil
 end
+
+-- Deterministic probability gate matching retail AudioLogic.lua:1214-1218 / RandomLogic.lua:120-126.
+-- Guarantees chance <= 0 always fails and chance >= 1 always passes; for 0 < chance < 1 prefers
+-- injected/retail RandomChance(chance), then deterministic rng/clock streams, then math.random.
+local function rollChance(ctx, chance)
+  local p = tonumber(chance)
+  if p == nil or p <= 0 then return false end
+  if p >= 1 then return true end
+  local retailChance = getRealRetailFn(ctx, "RandomChance")
+  if retailChance then
+    return retailChance(p) == true
+  end
+  local env = getEnv(ctx)
+  if env and type(env.RandomChance) == "function" then
+    return env.RandomChance(p) == true
+  end
+  local rng = getRng(ctx)
+  if type(rng) == "function" then
+    return rng() < p
+  elseif type(rng) == "table" then
+    if type(rng.randomChance) == "function" then
+      return rng:randomChance(p) == true
+    end
+    if type(rng.nextFloat) == "function" then
+      return rng:nextFloat() < p
+    end
+    if type(rng.Random) == "function" then
+      return rng:Random() <= p
+    end
+    if type(rng.random) == "function" then
+      return rng:random() < p
+    end
+  end
+  local clock = getClock(ctx)
+  if clock then
+    if type(clock.nextFloat) == "function" then
+      return clock:nextFloat() < p
+    end
+    if type(clock.random) == "function" then
+      return clock:random() < p
+    end
+  end
+  return math.random() < p
+end
+AudioDecouple.rollChance = rollChance
 
 local function hasRetailRequirementKeys(reqs)
   if #reqs > 0 then return true end
@@ -343,6 +398,10 @@ local function checkRequirements(ctx, state, reqs, source, args)
     end
   end
 
+  if reqs.ChanceToPlay ~= nil and not rollChance(ctx, reqs.ChanceToPlay) then
+    return false
+  end
+
   return true
 end
 
@@ -405,6 +464,45 @@ function AudioDecouple.isGroupEligible(ctx, group, opts)
     local cooldowns = ensureTable(s.GameState, "GlobalCooldowns")
     if not clock:checkCooldownNoTrigger(cooldowns, group.CooldownName, group.CooldownTime, group.CooldownUnmodified) then
       return false, "cooldown"
+    end
+  end
+
+  -- Retail AudioLogic.lua:1214-1218, 1243-1267 probability gates (evaluated after deterministic checks)
+  if group.ChanceToPlay ~= nil and not rollChance(ctx, group.ChanceToPlay) then
+    return false, "chance_to_play"
+  end
+
+  if group.SuccessiveChanceToPlay ~= nil then
+    local gsSpeech = s.GameState.SpeechRecord or {}
+    local anyPlayed = false
+    for i = 1, #group do
+      local sub = group[i]
+      if type(sub) == "table" and type(sub.Cue) == "string" and isRecorded(gsSpeech, sub.Cue) then
+        anyPlayed = true
+        break
+      end
+    end
+    if anyPlayed and not rollChance(ctx, group.SuccessiveChanceToPlay) then
+      return false, "successive_chance_to_play"
+    end
+  end
+
+  if group.SuccessiveChanceToPlayAll ~= nil then
+    local gsSpeech = s.GameState.SpeechRecord or {}
+    local hasCue = false
+    local allPlayed = true
+    for i = 1, #group do
+      local sub = group[i]
+      if type(sub) == "table" and type(sub.Cue) == "string" and sub.Cue ~= "" then
+        hasCue = true
+        if not isRecorded(gsSpeech, sub.Cue) then
+          allPlayed = false
+          break
+        end
+      end
+    end
+    if hasCue and allPlayed and not rollChance(ctx, group.SuccessiveChanceToPlayAll) then
+      return false, "successive_chance_to_play_all"
     end
   end
 
@@ -480,6 +578,16 @@ function AudioDecouple.isLineEligible(ctx, line, opts)
 
   if line.GameStateRequirements ~= nil and not checkRequirements(ctx, s, line.GameStateRequirements, source or line, args) then
     return false, "requirements"
+  end
+
+  -- Retail AudioLogic.lua:1214-1218, 1289-1292 probability gates (evaluated after deterministic checks)
+  if line.ChanceToPlay ~= nil and not rollChance(ctx, line.ChanceToPlay) then
+    return false, "chance_to_play"
+  end
+
+  local chanceAgain = line.ChanceToPlayAgain or (parent and parent.ChanceToPlayAgain)
+  if chanceAgain ~= nil and isRecorded(gsSpeech, cue) and not rollChance(ctx, chanceAgain) then
+    return false, "chance_to_play_again"
   end
 
   return true, nil
@@ -598,9 +706,12 @@ function AudioDecouple.playVoiceLines(ctx, lines, opts)
     return { played = false, committed = 0, cues = {}, audioHandles = {} }
   end
   -- Retail AudioLogic.lua:618 whole-group eligibility check BEFORE checking children
-  local groupOk, groupReason = AudioDecouple.isGroupEligible(ctx, lines, opts)
-  if not groupOk then
-    return { played = false, committed = 0, reason = groupReason, cues = {}, audioHandles = {} }
+  -- (skip when caller already validated the group to avoid double-sampling ChanceToPlay)
+  if opts.skipGroupCheck ~= true then
+    local groupOk, groupReason = AudioDecouple.isGroupEligible(ctx, lines, opts)
+    if not groupOk then
+      return { played = false, committed = 0, reason = groupReason, cues = {}, audioHandles = {} }
+    end
   end
   local clock = getClock(ctx)
   local lineOpts = {
@@ -611,11 +722,16 @@ function AudioDecouple.playVoiceLines(ctx, lines, opts)
     args = opts.args,
     ignoreMute = opts.ignoreMute,
   }
+  local isRandom = (lines.RandomRemaining == true or opts.randomRemaining == true)
+  local playFirst = (lines.PlayFirstEligible == true or opts.playFirstEligible == true)
   local eligible = {}
   for i = 1, #lines do
     local line = lines[i]
     if type(line) == "table" and AudioDecouple.isLineEligible(ctx, line, lineOpts) then
       eligible[#eligible + 1] = line
+      if not isRandom and (playFirst or lines.BreakIfPlayed or line.BreakIfPlayed) then
+        break
+      end
     end
   end
   if #eligible == 0 then
@@ -697,6 +813,9 @@ function AudioDecouple.playTextLines(ctx, lineId, spec, opts)
   end
   if spec.GameStateRequirements and not checkRequirements(ctx, s, spec.GameStateRequirements, opts.source or spec, opts.args) then
     return { played = false, reason = "requirements" }
+  end
+  if spec.ChanceToPlay ~= nil and not rollChance(ctx, spec.ChanceToPlay) then
+    return { played = false, reason = "chance_to_play" }
   end
 
   local gsText = ensureTable(s.GameState, "TextLinesRecord")
