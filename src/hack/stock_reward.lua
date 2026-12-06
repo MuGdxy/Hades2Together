@@ -530,14 +530,65 @@ function Reward.reroll(game, g, seat, offerOp)
   local offer = matchedShare.objectId and StockBoon.offerOf(g, load, matchedShare.objectId)
     or StockBoon.offerFor(g, load, reward)
   local source = (offer and offer.source) or reward.object
-  if type(source) == "table" and source.BlockReroll == true then
+  if type(source) == "table" and (source.BlockReroll == true or source.CanReroll == false) then
     return nil, "reroll_blocked"
   end
+  local lootName = (type(source) == "table" and source.Name) or reward.kind
+  local rerollCosts = type(g.RerollCosts) == "table" and g.RerollCosts or nil
+  local baseCost
+  if lootName == "WeaponUpgrade" then
+    baseCost = (rerollCosts and tonumber(rerollCosts.Hammer)) or -1
+  else
+    baseCost = (rerollCosts and tonumber(rerollCosts.Boon)) or 1
+  end
+  if baseCost < 0 then
+    return nil, "reroll_blocked"
+  end
+  local reuseIncrement = (rerollCosts and tonumber(rerollCosts.ReuseIncrement)) or 1
+  local targetKey = (type(source) == "table" and source.ObjectId)
+    or matchedShare.objectId
+    or (offer and offer.objectId)
+    or (offer and offer.id)
+    or reward.id
 
   local function execute()
     local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
+    local room = (run and type(run.CurrentRoom) == "table" and run.CurrentRoom)
+      or (type(load.room) == "table" and load.room)
+      or nil
+
+    -- Retail UpgradeChoiceLogic.lua:225: check PanelRerollMetaUpgrade when retail
+    -- trait data & HeroHasTrait are loaded (preserving lightweight offline mocks).
+    if type(g.HeroHasTrait) == "function"
+      and type(g.TraitData) == "table" and type(g.TraitData.PanelRerollMetaUpgrade) == "table" then
+      local okHas, hasMeta = pcall(g.HeroHasTrait, "PanelRerollMetaUpgrade")
+      if okHas and not hasMeta then
+        return nil, "reroll_blocked"
+      end
+    end
+
+    -- Retail UpgradeChoiceLogic.lua:240-244 & InteractLogic.lua:1322-1333:
+    -- cost = baseCost + priorSpent, where priorSpent respects both per-seat isolation
+    -- on shared rewards and external/retail CurrentRoom.SpentRerolls[targetKey].
+    local roomSpent = (room and type(room.SpentRerolls) == "table" and targetKey ~= nil and tonumber(room.SpentRerolls[targetKey])) or 0
+    load._h2tSpentRerollsByTarget = load._h2tSpentRerollsByTarget or {}
+    local seatMap = (targetKey ~= nil) and load._h2tSpentRerollsByTarget[targetKey] or nil
+    local memberSpent, totalRecorded = 0, 0
+    if type(seatMap) == "table" then
+      memberSpent = tonumber(seatMap[seat]) or 0
+      for _, v in pairs(seatMap) do
+        totalRecorded = totalRecorded + (tonumber(v) or 0)
+      end
+    end
+    local externalDelta = math.max(0, roomSpent - totalRecorded)
+    local priorSpent = memberSpent + externalDelta
+    local cost = baseCost + priorSpent
+    if cost < 0 then
+      return nil, "reroll_blocked"
+    end
+
     local numRerolls = run and tonumber(run.NumRerolls) or 0
-    if numRerolls < 1 then
+    if numRerolls < cost then
       return nil, "no_rerolls"
     end
 
@@ -556,7 +607,7 @@ function Reward.reroll(game, g, seat, offerOp)
         or (type(source) == "table" and source.RarityChances) or nil,
     }
 
-    local newRoll, alreadySpent, drawErr = nil, false, nil
+    local newRoll, alreadySpent, alreadyBumpedSpent, drawErr = nil, false, false, nil
 
     -- Path 1: full retail GuestBoon.roll (SetTraitsOnLoot + CalcNumLootChoices + seat RNG)
     if type(g.SetTraitsOnLoot) == "function" and type(g.DeepCopyTable) == "function"
@@ -595,7 +646,7 @@ function Reward.reroll(game, g, seat, offerOp)
       else
         drawErr = "reroll_failed:" .. tostring(errSet)
       end
-    -- Path 3: AttemptPanelReroll hook (guarded headless screen; never leaves NumRerolls spent on failure)
+    -- Path 3: AttemptPanelReroll hook (guarded headless screen; rolls back BOTH NumRerolls and SpentRerolls on failure)
     elseif type(g.AttemptPanelReroll) == "function" then
       local baseLoot = (type(g.LootData) == "table" and type(source) == "table" and g.LootData[source.Name])
         or source or (type(prevRoll) == "table" and prevRoll.loot) or { Name = reward.kind }
@@ -611,16 +662,27 @@ function Reward.reroll(game, g, seat, offerOp)
         end
       end
       local headlessScreen = { Name = "UpgradeChoice", Components = { RerollIcon = { Id = -1 } }, Source = lootCopy }
-      local button = { Cost = 1, LootData = lootCopy, RerollFunctionName = "RerollBoonLoot" }
+      local button = { Cost = cost, RerollId = targetKey, LootData = lootCopy, RerollFunctionName = "RerollBoonLoot" }
       local beforeRerolls = run and run.NumRerolls or nil
+      local hadSpentTable = (room ~= nil and type(room.SpentRerolls) == "table")
+      local beforeSpentVal = (hadSpentTable and targetKey ~= nil) and room.SpentRerolls[targetKey] or nil
       local okPanel, errPanel = pcall(g.AttemptPanelReroll, headlessScreen, button)
       if okPanel then
         newRoll = buildRollFromUpgradeOptions(lootCopy, lootCopy.UpgradeOptions, prevForDraw.chances)
       end
       if newRoll then
-        alreadySpent = (run ~= nil and beforeRerolls ~= nil and run.NumRerolls == beforeRerolls - 1)
+        alreadySpent = (run ~= nil and beforeRerolls ~= nil and run.NumRerolls == beforeRerolls - cost)
+        alreadyBumpedSpent = (room ~= nil and targetKey ~= nil and type(room.SpentRerolls) == "table"
+          and tonumber(room.SpentRerolls[targetKey]) == roomSpent + reuseIncrement)
       else
         if run ~= nil and beforeRerolls ~= nil then run.NumRerolls = beforeRerolls end
+        if room ~= nil and targetKey ~= nil then
+          if hadSpentTable then
+            room.SpentRerolls[targetKey] = beforeSpentVal
+          else
+            room.SpentRerolls = nil
+          end
+        end
         drawErr = okPanel and "reroll_failed" or ("reroll_failed:" .. tostring(errPanel))
       end
     -- Path 4: deterministic pool draw from LootData when no retail reroll fn is wired
@@ -633,9 +695,20 @@ function Reward.reroll(game, g, seat, offerOp)
       return nil, drawErr or "reroll_failed"
     end
 
-    -- Commit strictly after replacement options are ready.
+    -- Commit strictly after replacement options are ready: NumRerolls, SpentRerolls, and round/op.
     if run and not alreadySpent then
-      run.NumRerolls = numRerolls - 1
+      run.NumRerolls = numRerolls - cost
+    end
+    if room and targetKey ~= nil then
+      room.SpentRerolls = room.SpentRerolls or {}
+      if not alreadyBumpedSpent then
+        room.SpentRerolls[targetKey] = roomSpent + reuseIncrement
+      end
+    end
+    if targetKey ~= nil then
+      seatMap = seatMap or {}
+      load._h2tSpentRerollsByTarget[targetKey] = seatMap
+      seatMap[seat] = memberSpent + reuseIncrement
     end
     member.rolls[nextRound] = newRoll
     member.round = nextRound
