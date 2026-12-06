@@ -141,14 +141,8 @@ local function validRepresentative(value)
   return value == "lowest-live" or (type(value) == "number" and value >= 1 and value == math.floor(value))
 end
 
-function Ctx.new(modeOrRep, representative)
-  -- Single-track SeatContext architecture: always "on" (D103). Accepts
-  -- Ctx.new([representative]) or legacy Ctx.new("on", [representative]).
-  if modeOrRep == "off" then
-    error("seatContext \"off\" mode has been removed; SeatContext is always on")
-  elseif modeOrRep ~= "on" and modeOrRep ~= nil then
-    representative = modeOrRep
-  end
+function Ctx.new(representative)
+  -- Single-track SeatContext architecture: always "on" (D103).
   representative = representative or "lowest-live"
   assert(validRepresentative(representative), "seatContextRepresentative must be \"lowest-live\" or a seat number")
   return {
