@@ -62,13 +62,13 @@ function Game:IsRoomTransitionPending(room)
   if type(room) == "table" and self:LoadedRoom(room) ~= nil then
     return false
   end
-  if type(self.roomLoad) == "table" then
+  if type(game.SessionMapState) == "table" and game.SessionMapState.DeferredObstacleInitializationFinished == false then
     return true
+  end
+  if type(self.roomLoad) == "table" then
+    return self.roomLoad.id == nil
   end
   if self.map ~= nil then
-    return true
-  end
-  if type(game.SessionMapState) == "table" and game.SessionMapState.DeferredObstacleInitializationFinished == false then
     return true
   end
   return false

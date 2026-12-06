@@ -816,8 +816,10 @@ runTest("5. Astra Major #4: E_BOON_CHOOSE(reroll=true) never falls into ChooseBo
     activeBoonOffer = nil
     return { id = 1, trait = choice }
   end
-  -- Ensure game.RerollBoon is nil initially!
-  eq(game.RerollBoon, nil, "production Game has no RerollBoon yet")
+  -- Verify production Game now provides RerollBoon (W7-B), then locally disable it
+  -- on this instance to test server.lua's defensive reroll_unavailable guard.
+  ok(type(game.RerollBoon) == "function", "production Game provides RerollBoon (W7-B)")
+  game.RerollBoon = false
 
   local now = 10.0
   local clock = function() return now end
