@@ -360,6 +360,16 @@ function Game:DestroyAdjudicatedProjectile(projKey, seat, nowTick)
   return ok
 end
 
+-- D137 W5-A (Astra Major #11): Authority geometry collision probe wrapping retail
+-- `rom.game.IsLocationBlocked` so `authority/server.lua` stays free of direct `rom.game` access.
+function Game:IsLocationBlocked(x, y)
+  local g = type(rom) == "table" and rom.game or nil
+  if type(g) ~= "table" or type(g.IsLocationBlocked) ~= "function" then
+    return false
+  end
+  return g.IsLocationBlocked({ Location = { X = x, Y = y }, CheckUnits = false }) == true
+end
+
 -- Samples live Leaf-1 peripherals strictly through Layer-1 Phi (client only).
 function Game:SampleIntent(adapter, opts)
   local g = rom and rom.game

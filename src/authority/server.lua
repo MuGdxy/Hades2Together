@@ -262,15 +262,14 @@ function Server:bindAdjudicateCallbacks(adj, force)
     end
   end
   -- D137 W5-A (Astra Major #11): wire live retail IsLocationBlocked collision probe
-  -- into the shared authority adjudicator so wall-clipping E_POSE is rejected.
+  -- into the shared authority adjudicator via the Game adapter (preserving rules-module purity).
   if force or adj.isLocationBlocked == nil then
     adj.isLocationBlocked = function(x, y)
-      local g = type(rom) == "table" and rom.game or nil
-      if type(g) == "table" and type(g.IsLocationBlocked) == "function" then
-        return g.IsLocationBlocked({ Location = { X = x, Y = y }, CheckUnits = false }) == true
-      end
       if type(game.IsLocationBlocked) == "function" then
         return game:IsLocationBlocked(x, y) == true
+      end
+      if type(game.isBlocked) == "function" then
+        return game.isBlocked(x, y) == true
       end
       return false
     end
