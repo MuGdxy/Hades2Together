@@ -1,7 +1,7 @@
--- Status lines of the Game for status.txt (hack/menu.lua): the night and
--- the bodies line. Part of the Game class (hack/game.lua).
+-- Pure Layer-3 read-only diagnostic projection (V_diag) for status.txt
+-- (hack/menu.lua): the night and the bodies line. Part of the Game class (hack/game.lua).
+-- D137: strictly read-only Layer-3 diagnostic projection (zero deleted-module deps).
 
-local GuestInput = import("hack/guest_input.lua")
 local Session = import("protocol/session.lua")
 local WorldNight = import("hack/world_night.lua")
 local Down = import("hack/down.lua")
@@ -30,10 +30,7 @@ local function positionText(self, id)
   return string.format(":x=%d:y=%d", math.floor(x), math.floor(y))
 end
 
--- One field per roster seat, the same for every seat (D049):
--- <seat>:<name>:<input channel status> [id=<unit>:x=..:y=..] [appliedSeq=..]
--- [down] [stock] (stock: the retail player unit is this seat's), then the
--- representative and the save guard.
+-- Pure read-only diagnostic report for every roster seat (V_diag).
 function Game:BodyReport()
   local parts = { "bodies" }
   local room = self:ActiveRoom(rom.game)
@@ -43,26 +40,26 @@ function Game:BodyReport()
   local seats = {}
   for seat in pairs(slots) do seats[#seats + 1] = seat end
   table.sort(seats)
-  local stockSeat = self:StockSeat()
+  local stockSeat = type(self.StockSeat) == "function" and self:StockSeat() or nil
   for _, seat in ipairs(seats) do
     local slot = slots[seat]
-    local hero = self:SeatHero(seat)
-    local field = seat .. ":" .. slot.name .. ":" .. tostring(self:InputStatus(seat)):gsub("%s", "_")
+    local hero = type(self.SeatHero) == "function" and self:SeatHero(seat) or nil
+    local statusText = type(self.InputStatus) == "function" and tostring(self:InputStatus(seat)) or "ok"
+    local field = seat .. ":" .. slot.name .. ":" .. statusText:gsub("%s", "_")
     if hero and hero.ObjectId then field = field .. " id=" .. hero.ObjectId .. positionText(self, hero.ObjectId) end
-    local applied = self:InputApplied(seat)
+    local applied = type(self.InputApplied) == "function" and self:InputApplied(seat) or nil
     if hero and applied then field = field .. " appliedSeq=" .. applied end
-    local guest = GuestInput.states(self)[seat]
-    if guest and hero and not Session.slotOnline(slot) and guest.offlineBatch then field = field .. " offlineBatch=" .. guest.offlineBatch end
-    if guest and hero and guest.load and guest.publication then
-      field = field .. " load=" .. guest.load .. " publication=" .. guest.publication
+    local seatMeta = type(self.seatDiag) == "table" and self.seatDiag[seat] or nil
+    if seatMeta and hero and seatMeta.load and seatMeta.publication then
+      field = field .. " load=" .. seatMeta.load .. " publication=" .. seatMeta.publication
     end
-    if guest and hero and guest.staffStatus then field = field .. " staff=" .. guest.staffStatus end
     if hero and Down.active(self, rom.game, hero) then field = field .. " down" end
     if seat == stockSeat then field = field .. " stock" end
     parts[#parts + 1] = field
   end
-  parts[#parts + 1] = "representative=" .. tostring(self:RepresentativeSeat() or "none")
-  parts[#parts + 1] = self:SaveGuardLine()
+  local rep = type(self.RepresentativeSeat) == "function" and self:RepresentativeSeat() or nil
+  parts[#parts + 1] = "representative=" .. tostring(rep or "none")
+  if type(self.SaveGuardLine) == "function" then parts[#parts + 1] = self:SaveGuardLine() end
   if type(self.WorldBuyLine) == "function" then parts[#parts + 1] = self:WorldBuyLine():gsub("^worldBuy ", "worldBuy=") end
   if type(self.GiftLine) == "function" then parts[#parts + 1] = self:GiftLine():gsub("^teamGift ", "teamGift=") end
   if type(self.H2TSaveLine) == "function" then parts[#parts + 1] = self:H2TSaveLine():gsub("^h2tSave ", "h2tSave=") end
@@ -72,6 +69,5 @@ end
 function Game:SavedGamesRedirectLine()
   return ShotGuard.savedGamesLine(rom and rom.data)
 end
-
 
 return Part

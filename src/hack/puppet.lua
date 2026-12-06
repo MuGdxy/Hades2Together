@@ -22,6 +22,7 @@
 
 local SeatContext = import("hack/seat_context.lua")
 local Nameplates = import("hack/nameplates.lua")
+local NetBudget = import("protocol/net_budget.lua")
 local Present = import("client/present.lua")
 
 local Puppet = {}
@@ -31,6 +32,8 @@ Puppet.HERO_SNAP_DIST = 180 -- px: native H2TGuest teleports directly above this
 Puppet.HERO_MOVE_DEADZONE = 10 -- px: below this distance, native H2TGuest releases stick to stop/idle
 Puppet.HERO_FULL_STICK_DIST = 28 -- px: above this distance, native H2TGuest runs at full stick magnitude
 Puppet.NATIVE_HERO_FALLBACK_FRAMES = 45 -- frames (~0.75s @ 60fps) before pending nativeHero falls back to BlankObstacle
+Puppet.EXTRAPOLATE_MAX_MS = NetBudget.EXTRAPOLATE_MAX_MS -- 250 ms: freeze puppet pose past stale timeout (D137 §3.1)
+Puppet.OBSTACLE_EXTRAPOLATE_MAX_MS = NetBudget.OBSTACLE_EXTRAPOLATE_MAX_MS -- 35 ms: obstacle-clamped extrapolation cap
 Puppet.TEAMS = { "EnemyTeam", "HeroTeam" }
 Puppet.TEMP_FX_TTL = 6
 local nextNativeToken = 0
@@ -78,7 +81,7 @@ function Puppet.new()
     spawned = 0, destroyed = 0, rebuilds = 0, failures = {}, refused = {},
     endedProj = {}, tempFxAnchors = {},
     nativeSlots = {}, nativeHeroesSpawned = 0, nativeHeroesRetired = 0, nativeHeroSubmits = 0,
-    nativeHeroFallbacks = 0,
+    nativeHeroFallbacks = 0, puppetsFrozen = 0,
     nativeProjSpawned = 0, nativeProjExpired = 0, nativeProjFallback = 0,
     reticlesSpawned = 0, worldFxPlayed = 0, betweenPlayed = 0 }
 end
@@ -823,8 +826,60 @@ local function drifted(g, p, x, y, angle)
   return moved, turned
 end
 
+-- D137 §3.1/§3.5 bounded puppet extrapolation & 250 ms stale freeze.
+--   * staleMs > 250 ms (NetBudget.EXTRAPOLATE_MAX_MS): freeze puppet pose immediately,
+--     zero further displacement until a fresh snapshot arrives.
+--   * 0 < staleMs <= 250 ms: extrapolate at most 35 ms (OBSTACLE_EXTRAPOLATE_MAX_MS)
+--     with static obstacle collision clamping via g.IsLocationBlocked when available.
+function Puppet.extrapolatePose(g, p, vx, vy, extrapSec, staleMs)
+  if type(p) ~= "table" then return nil, nil, nil, false end
+  local x, y, a = p.x, p.y, p.a
+  if type(staleMs) == "number" and staleMs > Puppet.EXTRAPOLATE_MAX_MS then
+    p.frozen = true
+    return x, y, a, true
+  end
+  p.frozen = false
+  if type(x) ~= "number" or type(y) ~= "number" then
+    return x, y, a, false
+  end
+  local dt = type(extrapSec) == "number" and extrapSec or 0
+  if dt <= 0 then return x, y, a, false end
+  local maxDt = Puppet.OBSTACLE_EXTRAPOLATE_MAX_MS / 1000
+  if dt > maxDt then dt = maxDt end
+  local nx = x + (type(vx) == "number" and vx or 0) * dt
+  local ny = y + (type(vy) == "number" and vy or 0) * dt
+  if type(g) == "table" and type(g.IsLocationBlocked) == "function" then
+    local ok, blocked = pcall(g.IsLocationBlocked, { X = nx, Y = ny })
+    if ok and blocked == true then
+      return x, y, a, false
+    end
+  end
+  return nx, ny, a, false
+end
+
+function Puppet.freezeIfStale(state, g, p, nowMs, lastFreshMs)
+  if type(p) ~= "table" then return false end
+  local staleMs = (type(nowMs) == "number" and type(lastFreshMs) == "number")
+    and math.max(0, nowMs - lastFreshMs) or 0
+  if staleMs > Puppet.EXTRAPOLATE_MAX_MS then
+    if not p.frozen then
+      p.frozen = true
+      if type(state) == "table" then
+        state.puppetsFrozen = (state.puppetsFrozen or 0) + 1
+      end
+      if not p.native and not p.nativeProj and present(g, p.id) and type(g.Stop) == "function" then
+        pcall(g.Stop, { Id = p.id })
+      end
+    end
+    return true
+  end
+  p.frozen = false
+  return false
+end
+
 function Puppet.place(state, g, p, x, y, angle, stepped)
   if p.native or p.nativeProj then return end
+  if p.frozen and stepped ~= true then return end
   if p.nativeHero then
     if p.pending or not present(g, p.id) then
       p.x, p.y, p.a = x, y, angle

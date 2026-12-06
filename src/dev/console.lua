@@ -1,5 +1,3 @@
-local Actions = import("protocol/actions.lua")
-local Input = import("client/input.lua")
 local Messages = import("protocol/messages.lua")
 local Session = import("protocol/session.lua")
 local Appearance = import("client/appearance.lua")
@@ -70,13 +68,28 @@ function Console.roster(console)
   return roster(console.session)
 end
 
+local function parseIntentSample(words, startIdx)
+  local mx = tonumber(words[startIdx] or "")
+  local my = tonumber(words[startIdx + 1] or "")
+  if type(mx) ~= "number" or type(my) ~= "number" or mx ~= mx or my ~= my then
+    return nil, "usage: input <seat> <moveX> <moveY> [channel ...]"
+  end
+  if mx < -1 then mx = -1 elseif mx > 1 then mx = 1 end
+  if my < -1 then my = -1 elseif my > 1 then my = 1 end
+  local channels = {}
+  for i = startIdx + 2, #words do
+    channels[#channels + 1] = words[i]
+  end
+  return { moveX = mx, moveY = my, channels = channels }
+end
+
 local function submitSample(words, submitInput, maxPlayers)
   local seatText = words[2]
   local seat = seatText and seatText:match("^%d+$") and tonumber(seatText)
   if not Session.validSeat(seat, maxPlayers) then
     return "ERR input seat must be 1-" .. maxPlayers
   end
-  local sample, errorMessage = Input.parse(words, 3)
+  local sample, errorMessage = parseIntentSample(words, 3)
   if not sample then return "ERR " .. errorMessage end
   if not submitInput then
     return "ERR input submission unavailable"
@@ -122,7 +135,7 @@ function Console.execute(console, line, handlers)
       .. " | buy start <seat> <WorldUpgrade> | buy confirm|cancel <seat> | buy status | gift <seat> <npc> <resource> [amount] | gift status"
       .. " | h2tsave status | h2tsave digests | h2tsave now [map]"
       .. " | appearance [status] | appearance <seat> <costume> [tint] | appearance <seat> tint <tint> | appearance <seat> clear"
-      .. " | boon <seat> <room/reward/round> <option> (scoped form of reward choose) | input <seat> <moveX> <moveY> [action ...]; V" .. Actions.VERSION .. " actions: " .. Actions.names()
+      .. " | boon <seat> <room/reward/round> <option> (scoped form of reward choose) | input <seat> <moveX> <moveY> [channel ...]"
       .. "; player remove marks the seat offline; player add with the same name reconnects it"
   end
 
@@ -199,12 +212,6 @@ function Console.execute(console, line, handlers)
   -- D058-7 enemy scale readback (Game:ScaleCommand).
   if head == "scale" then
     if not Session.isAuthority(session) or not handlers.command then return "ERR scale requires local authority" end
-    return handlers.command(words)
-  end
-
-  -- D078/D079 authority presentation slimming switch and readback (Game:AuthleanCommand).
-  if head == "authlean" then
-    if not Session.isAuthority(session) or not handlers.command then return "ERR authlean requires local authority" end
     return handlers.command(words)
   end
 
