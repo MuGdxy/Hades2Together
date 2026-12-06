@@ -800,6 +800,7 @@ local function lane1ToSnap2(stream, raw)
     names = meta and meta.names or nil,
     app = meta and meta.app or nil,
     own = meta and meta.own or nil,
+    _binWire = true,
     _lane1 = true,
     _lane1Meta = {
       roomInst = raw.roomInst,
@@ -852,6 +853,7 @@ function Stream:drain()
         local msg, err = BinWire.decodeSnap(self.binDec, chunk)
         if msg then
           cacheSnap2Meta(self, msg)
+          msg._binWire = true
           return msg, nil, false
         end
         local recoverable = isDeltaSnap or msgLane == NetBudget.LANE_SNAPSHOT
@@ -877,8 +879,11 @@ function Stream:drain()
       return nil, "unknown binary tag", msgLane == NetBudget.LANE_SNAPSHOT
     end
     local msg, err = Codec.decode(chunk)
-    if msg and msg.t == "snap2" then
-      cacheSnap2Meta(self, msg)
+    if type(msg) == "table" then
+      -- Non-BinWire Codec frames can never claim BinWire/Lane1 provenance.
+      msg._binWire = nil
+      msg._lane1 = nil
+      msg._lane1Meta = nil
     end
     return msg, err, msgLane == NetBudget.LANE_SNAPSHOT
   end

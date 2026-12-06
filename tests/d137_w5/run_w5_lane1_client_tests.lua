@@ -220,9 +220,10 @@ runTest("T1_AstraMajor5_RoomMetaFirst_Anchor_And_Lexicographical_Rebound_Rejecti
   play.client = client
   play.seat = 1
 
-  -- Step A: deliver welcome(gen=1) + room 3 snap2 with hero at (10, 20)
+  -- Step A: deliver welcome(gen=1) + room 3 BinWire TAG_SNAP with hero at (10, 20)
+  local binEnc = BinWire.newEncoder()
   inbox[#inbox + 1] = { payload = frame4(Codec.encode(Messages.welcome(1, 2, BinWire.VERSION, 1))), lane = 0 }
-  inbox[#inbox + 1] = { payload = frame4(Codec.encode(makeSnap(Messages, 10, 3, "F_Combat01", 1, 10, 20))), lane = 0 }
+  inbox[#inbox + 1] = { payload = frame4(BinWire.encodeSnap(binEnc, makeSnap(Messages, 10, 3, "F_Combat01", 1, 10, 20))), lane = 0 }
   local initItems, initErr = client:poll()
   assertEq(initErr, nil, "step A: poll welcome + room 3 snap2 ok")
   play.seat = client.playerId
@@ -238,8 +239,8 @@ runTest("T1_AstraMajor5_RoomMetaFirst_Anchor_And_Lexicographical_Rebound_Rejecti
   assertEq(play.predictor.roomInst, 4, "step B: predictor advanced to roomInst=4 on room meta")
   assertTrue(play._anchoredRoomInst ~= 4, "step B: MUST NOT mark room 4 anchored using room 3 snap2!")
 
-  -- Step C: now deliver room 4 snap2 with hero at (900, 800)
-  inbox[#inbox + 1] = { payload = frame4(Codec.encode(makeSnap(Messages, 20, 4, "F_Combat02", 1, 900, 800))), lane = 0 }
+  -- Step C: now deliver room 4 BinWire TAG_SNAP with hero at (900, 800)
+  inbox[#inbox + 1] = { payload = frame4(BinWire.encodeSnap(binEnc, makeSnap(Messages, 20, 4, "F_Combat02", 1, 900, 800))), lane = 0 }
   play:pollIncoming()
   assertEq(play.predictor.roomInst, 4, "step C: predictor roomInst=4")
   assertEq(play.predictor.x, 900, "step C: predictor accurately anchored at room 4 x=900 (not stale 10!)")
@@ -346,6 +347,7 @@ runTest("T2_AstraMajor6A_OwnBoon_Preserved_Across_Lane1_And_Cleared_On_Lane0", f
 
     local kfWithBoon = makeSnap(Messages, 100, 3, "F_Combat01", 1, 100, 200)
     kfWithBoon.own = { s = 1, v = 1, boon = boonOffer }
+    kfWithBoon._binWire = true
     assertEq(cli:accept(kfWithBoon), true, "2a: keyframe with own.boon accepted")
     assertTrue(view.ownBoon ~= nil and view.ownBoon.op == "3/1/1", "2a: view.ownBoon.op == '3/1/1'")
 
@@ -366,6 +368,7 @@ runTest("T2_AstraMajor6A_OwnBoon_Preserved_Across_Lane1_And_Cleared_On_Lane0", f
     -- Explicit clear via Lane 0 sync frame with own = nil
     local kfCleared = makeSnap(Messages, 102, 3, "F_Combat01", 1, 100, 200)
     kfCleared.own = nil
+    kfCleared._binWire = true
     assertEq(cli:accept(kfCleared), true, "2a: Lane 0 sync with own=nil accepted")
     assertEq(view.ownBoon, nil, "2a: view.ownBoon cleanly cleared to nil")
 

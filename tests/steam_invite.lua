@@ -648,12 +648,18 @@ test("5. SDR bidirectional multi-frame, large payload, backpressure coalescing &
   eq(guestPlay.client.closureText, bigText, "44.8 KB fragmented SDR frame reassembled byte-for-byte")
   rawConn.chunkSplit = nil
 
-  -- Backpressure coalescing: block SDR sends (EResultLimitExceeded = 25), enqueue 4 Lane 1 snap2 ticks + Lane 0 ev2
+  -- Backpressure coalescing: block SDR sends (EResultLimitExceeded = 25), enqueue 4 Lane 1 BinWire snap ticks + Lane 0 ev2
+  local BinWire = env.import("protocol/bin_wire.lua")
+  local lane1Codec = steamPeer.lane1Codec or BinWire.newPeerSnapCodec()
   rawConn.blockSend = true
   for tick = 10, 13 do
-    assert(steamPeer.stream:send(Messages.snap2(tick, tick * 0.05,
-      { name = "Hub_Main", inst = 1, exits = false, combat = false },
-      { 0, 0, 0, 0 }, {}, { false, false, false, false }), { lane = SteamTransport.LANE_SNAPSHOT }))
+    local pkt = assert(BinWire.encodeDelta(lane1Codec, tick, {
+      entities = {},
+      time = tick * 0.05,
+      roomInst = 1,
+      ack = { 0, 0, 0, 0 },
+    }, 0))
+    assert(steamPeer.stream:sendEncoded("lane1_snap", pkt, tick, { lane = SteamTransport.LANE_SNAPSHOT }))
     assert(steamPeer.stream:send(Messages.ev2(tick, { { k = "anim", e = "1:p1", clip = "MelinoeIdle" } }), { lane = SteamTransport.LANE_EVENT }))
     steamPeer.stream:flush()
   end

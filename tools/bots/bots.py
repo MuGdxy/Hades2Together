@@ -139,6 +139,17 @@ def guest_command(command_id: int, mx: float, my: float, tokens, aim=None) -> st
 # ------------------------------------------------------------- perception ----
 
 
+def make_hello(name: str = "DuoBots") -> dict:
+    return {
+        "t": "hello",
+        "name": name,
+        "protocol": _codec.PROTOCOL,
+        "view": 2,
+        "watch": True,
+        "bin": _codec.BIN_WIRE_VERSION,
+    }
+
+
 class Watch:
     def __init__(self, host: str, port: int, deadline: float = 60.0):
         stop = time.monotonic() + deadline
@@ -150,11 +161,54 @@ class Watch:
                 if time.monotonic() > stop:
                     raise SystemExit(f"authority port {host}:{port} unavailable")
                 time.sleep(0.5)
-        self.sock.sendall(_codec.frame({"t": "hello", "name": "DuoBots", "protocol": 1, "view": 2, "watch": True}))
+        self.sock.sendall(_codec.frame(make_hello()))
         self.sock.setblocking(False)
         self.buffer = bytearray()
+        self.decoder = _codec.BinWireDecoder()
         self.parts: dict = {}
+        self.welcomed = False
+        self.error: str | None = None
         self.closed = False
+
+    def _drain_buffer(self):
+        latest, events = None, []
+        if not hasattr(self, "decoder") or self.decoder is None:
+            self.decoder = _codec.BinWireDecoder()
+        while len(self.buffer) >= 4:
+            (length,) = struct.unpack(">I", self.buffer[:4])
+            if len(self.buffer) < 4 + length:
+                break
+            body = bytes(self.buffer[4 : 4 + length])
+            del self.buffer[: 4 + length]
+            try:
+                msg = self.decoder.decode_frame(body)
+            except _codec.UnknownBaselineError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+            t = msg.get("t")
+            if t == "welcome":
+                if msg.get("watch") is True and msg.get("bin") == _codec.BIN_WIRE_VERSION:
+                    self.welcomed = True
+                else:
+                    self.error = f"unexpected welcome: bin={msg.get('bin')}"
+                    self.closed = True
+            elif t == "error":
+                self.error = str(msg.get("reason") or "error")
+                if not getattr(self, "welcomed", False):
+                    self.closed = True
+            elif t == "snap2":
+                whole = self._merge(msg)
+                if whole:
+                    latest = whole
+            elif t == "ev2":
+                events.extend(e for e in msg.get("list") or [] if isinstance(e, dict))
+        return latest, events
+
+    def feed_bytes(self, data: bytes):
+        """Feed raw length-prefixed wire bytes (used by offline unit tests)."""
+        self.buffer += data
+        return self._drain_buffer()
 
     def poll(self):
         """New messages: (latest whole snap2 or None, list of ev2 events)."""
@@ -170,22 +224,7 @@ class Watch:
                 self.closed = True
                 break
             self.buffer += data
-        latest, events = None, []
-        while len(self.buffer) >= 4:
-            (length,) = struct.unpack(">I", self.buffer[:4])
-            if len(self.buffer) < 4 + length:
-                break
-            msg = _codec.decode(bytes(self.buffer[4 : 4 + length]))
-            del self.buffer[: 4 + length]
-            if not isinstance(msg, dict):
-                continue
-            if msg.get("t") == "snap2":
-                whole = self._merge(msg)
-                if whole:
-                    latest = whole
-            elif msg.get("t") == "ev2":
-                events.extend(e for e in msg.get("list") or [] if isinstance(e, dict))
-        return latest, events
+        return self._drain_buffer()
 
     def _merge(self, msg):
         parts = msg.get("parts")

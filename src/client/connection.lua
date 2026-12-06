@@ -248,7 +248,11 @@ function Client:accept(msg)
     return false
   end
   if msg.t == "snap2" then
-    local snapMsg = msg
+    -- D137 pure BinWire receive path: reject legacy non-BinWire Codec text-object `snap2`.
+    if msg._binWire ~= true and msg._lane1 ~= true then
+      return false
+    end
+    local snapMsg
     if msg._lane1 then
       local newest = self.view and self.view.snaps and self.view.snaps[#self.view.snaps] or nil
       local cap = self.maxPlayers or Session.MAX_PLAYERS
@@ -312,8 +316,14 @@ function Client:accept(msg)
         self:sendSnapResyncReq("invalid_lane1_snap")
         return nil
       end
-    elseif not View.validSnap2(snapMsg, self.maxPlayers) then
-      return false
+    else
+      snapMsg = {}
+      for k, v in pairs(msg) do
+        if k ~= "_binWire" then snapMsg[k] = v end
+      end
+      if not View.validSnap2(snapMsg, self.maxPlayers) then
+        return false
+      end
     end
     local applied = View.snapshot(self.view, snapMsg, self.socket.gettime())
     if applied then
