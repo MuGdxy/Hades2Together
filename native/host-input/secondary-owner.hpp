@@ -3,8 +3,9 @@
 #include <climits>
 
 namespace h2t_players {
-// One allocation per reserved seat in this World. Connection changes never reach
-// the factory. Unit destruction belongs to the original World/UnitManager.
+// One pad-less allocation per reserved secondary seat (lanes 1..3 -> 2..4 total PlayerUnits)
+// in this World. Requires zero physical gamepads, zero virtual gamepads, and zero
+// AssignController bindings. Unit destruction belongs to the original World/UnitManager.
 class RoomGuest {
     unsigned lane_;
     std::uint64_t seat_{};
@@ -19,13 +20,16 @@ class RoomGuest {
     bool constructing_unit_{}, selected_{}, registered_{}, closing_{}, delete_requested_{}, removed_{};
     bool busy_{}, remove_returned_{};
     const char* reason_{"empty"};
-    inline static std::array<SafetyHookMid,7> taps_;
+    inline static std::array<SafetyHookMid, 7> taps_;
     inline static std::uint64_t next_publication_{};
-    struct Pending {
-        Slots slots; Owner host; int id, point; std::uint64_t epoch, connection;
-        bool operator==(const Pending&) const = default;
+    struct Attempt {
+        Slots slots;
+        Owner host;
+        int id, point;
+        std::uint64_t epoch;
+        bool operator==(const Attempt&) const = default;
     };
-    std::optional<Pending> pending_, refused_;
+    std::optional<Attempt> refused_;
     bool leave_requested_{};
 
     bool on_thread() const noexcept { return thread_.load(std::memory_order_acquire) == GetCurrentThreadId(); }
@@ -74,20 +78,21 @@ class RoomGuest {
     void reclaim() noexcept {
         if (busy_ || !on_thread() || !closing_ || registered_ || constructing_unit_) return;
         if (unit_ && !removed_) {
-            if (!remove_returned_ || read<Addr>(game_base+0x4dcc1b0)!=tables_.world ||
-                unit_object(id_) || world_object(tables_.world,id_) || !inactive_vacant(id_)) return;
-            removed_=true;
+            if (!remove_returned_ || read<Addr>(game_base + 0x4dcc1b0) != tables_.world ||
+                unit_object(id_) || world_object(tables_.world, id_) || !inactive_vacant(id_)) return;
+            removed_ = true;
         }
         busy_ = true;
         const bool released = descriptor_.release() && player_.release_detached();
         busy_ = false;
         if (!released) { reason_ = "private release pending"; return; }
-        leave_requested_=false;
+        leave_requested_ = false;
         unit_ = generated_ = chosen_ = remove_stack_ = remove_return_ = 0;
         thread_ = 0;
         epoch_ = 0;
         id_ = 0;
         closing_ = selected_ = delete_requested_ = removed_ = remove_returned_ = false;
+        refused_.reset();
         reason_ = "empty";
     }
     void retire(bool stock_removing) noexcept {
@@ -97,14 +102,14 @@ class RoomGuest {
         // ClearUseTarget may notify Lua. Keep the Player/Unit association alive
         // through that callback and refuse a reentrant leave/join.
         if (registered_ && player_.address() && !busy_ && !removed_ && !remove_returned_ &&
-            read<Addr>(player_.address()+0x20).value_or(0)) {
+            read<Addr>(player_.address() + 0x20).value_or(0)) {
             busy_ = true;
-            reinterpret_cast<void (*)(Addr)>(game_base+0x1cb120)(player_.address());
+            reinterpret_cast<void (*)(Addr)>(game_base + 0x1cb120)(player_.address());
             busy_ = false;
         }
         if (!detach()) return;
         if (unit_ && !removed_ && !remove_returned_ && !stock_removing && !delete_requested_ &&
-            read<Addr>(game_base+0x4dcc1b0)==tables_.world &&
+            read<Addr>(game_base + 0x4dcc1b0) == tables_.world &&
             world_object(tables_.world, id_) == unit_ && unit_object(id_) == unit_) {
             delete_requested_ = true;
             reinterpret_cast<void (*)(Addr)>(game_base + 0x7bac0)(unit_);
@@ -118,7 +123,7 @@ class RoomGuest {
         if (generated_ || read<Addr>(f.rsi) != game_base + 0x4ef178 ||
             read<Addr>(f.rsi + 0x520) != f.rdi || id <= 0 || id != int64_t{counter_} + 1 ||
             read<int>(tables_.world + 0x14) != id || read<int>(f.rdi + 0x10) != -1 ||
-            world_object(tables_.world,id) || unit_object(id) || !inactive_vacant(id)) {
+            world_object(tables_.world, id) || unit_object(id) || !inactive_vacant(id)) {
             reason_ = "stock generated identity changed"; return;
         }
         *reinterpret_cast<int*>(f.rdi + 0x10) = id;
@@ -165,33 +170,35 @@ class RoomGuest {
     }
     bool install() {
         if (taps_[0]) return true;
-        const auto matches=[](Addr rva,std::string_view bytes) {
-            std::array<char,16> current{};
+        const auto base = resolve_game_base();
+        if (!base) return false;
+        const auto matches = [base](Addr rva, std::string_view bytes) {
+            std::array<char, 16> current{};
             SIZE_T count{};
-            return bytes.size()<=current.size() &&
-                ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(game_base+rva),
-                                  current.data(),bytes.size(),&count) && count==bytes.size() &&
-                std::equal(bytes.begin(),bytes.end(),current.begin());
+            return bytes.size() <= current.size() &&
+                ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(base + rva),
+                                  current.data(), bytes.size(), &count) && count == bytes.size() &&
+                std::equal(bytes.begin(), bytes.end(), current.begin());
         };
         using namespace std::string_view_literals;
-        if (!matches(0x2a84dc,"\x48\x8b\x08\x49\x89\x8e\x58\x06\x00\x00"sv) ||
-            !matches(0x2ac75b,"\x48\x8b\x86\xb0\x00\x00\x00\x45\x33\xf6"sv) ||
-            !matches(0x2b1dc8,"\x48\x8b\x47\x08\x48\x8b\xf8"sv) ||
-            !matches(0x2b2a5d,"\x48\x8b\x47\x08\x48\x8b\xf8"sv)) return false;
+        if (!matches(0x2a84dc, "\x48\x8b\x08\x49\x89\x8e\x58\x06\x00\x00"sv) ||
+            !matches(0x2ac75b, "\x48\x8b\x86\xb0\x00\x00\x00\x45\x33\xf6"sv) ||
+            !matches(0x2b1dc8, "\x48\x8b\x47\x08\x48\x8b\xf8"sv) ||
+            !matches(0x2b2a5d, "\x48\x8b\x47\x08\x48\x8b\xf8"sv)) return false;
         using Fn = safetyhook::MidHookFn;
         struct Site { Addr rva; Fn callback; };
-        const std::array<Site,7> sites{{
+        const std::array<Site, 7> sites{{
             {0x2ac75b, dispatch<&RoomGuest::generated>},
             {0x2a84dc, dispatch<&RoomGuest::select_player>},
             {0x2b25b0, dispatch<&RoomGuest::removing>},
-            {0x2b1dc8, dispatch<&RoomGuest::returned,0x2b1dc8>},
-            {0x2b2a5d, dispatch<&RoomGuest::returned,0x2b2a5d>},
+            {0x2b1dc8, dispatch<&RoomGuest::returned, 0x2b1dc8>},
+            {0x2b2a5d, dispatch<&RoomGuest::returned, 0x2b2a5d>},
             {0x2cb420, dispatch<&RoomGuest::reset>},
             {0x1cd020, dispatch<&RoomGuest::shutdown>},
         }};
-        std::array<SafetyHookMid,7> taps;
-        for (size_t i=0; i<sites.size(); ++i) {
-            taps[i] = safetyhook::create_mid(game_base+sites[i].rva, sites[i].callback);
+        std::array<SafetyHookMid, 7> taps;
+        for (size_t i = 0; i < sites.size(); ++i) {
+            taps[i] = safetyhook::create_mid(base + sites[i].rva, sites[i].callback);
             if (!taps[i]) return false;
         }
         taps_ = std::move(taps);
@@ -200,17 +207,19 @@ class RoomGuest {
 
 public:
     static std::span<std::optional<RoomGuest>> rooms();
-    explicit RoomGuest(unsigned lane, std::uint64_t seat): lane_(lane), seat_(seat) {}
+    explicit RoomGuest(unsigned lane, std::uint64_t seat) : lane_(lane), seat_(seat) {}
     std::uint64_t seat() const noexcept { return seat_; }
     unsigned lane() const noexcept { return lane_; }
-    bool reusable() const noexcept { return !thread_ && !pending_ && !busy_; }
+    bool reusable() const noexcept { return !thread_ && !busy_; }
     bool published() const noexcept {
-        return on_thread() && !closing_ && registered_ && host_matches() && reservation(lane_).accepts(tables_,primary_) &&
-            world_object(tables_.world,id_)==unit_ && unit_object(id_)==unit_;
+        return on_thread() && !closing_ && registered_ && host_matches() &&
+            reservation(lane_).accepts(tables_, primary_) &&
+            world_object(tables_.world, id_) == unit_ && unit_object(id_) == unit_;
     }
     std::optional<Owner> owner() const noexcept {
         if (!published()) return {};
-        return Owner{tables_.world, player_.address(), unit_, read<Addr>(tables_.handlers+lane_*sizeof(Addr)).value_or(0)};
+        // Pad-less secondary seat: handler is always 0.
+        return Owner{tables_.world, player_.address(), unit_, Addr{0}};
     }
     int id() const noexcept { return published() ? id_ : 0; }
     std::uint64_t epoch() const noexcept { return epoch_; }
@@ -218,104 +227,247 @@ public:
     const char* status() const noexcept { return reason_; }
 
     void leave(std::uint64_t epoch) noexcept {
-        if (pending_ && pending_->epoch==epoch) pending_.reset();
-        if (epoch && epoch==epoch_ && on_thread()) { closing_=true; leave_requested_=true; reason_="retiring"; }
+        if (epoch && epoch == epoch_ && on_thread()) {
+            closing_ = true;
+            leave_requested_ = true;
+            reason_ = "retiring";
+        }
     }
-    void queue_join(int hero,std::uint64_t epoch,int point,std::uint64_t connection) {
-        if (thread_ || pending_ || busy_) return;
-        const auto slots=Slots::current();
-        const auto host=slots ? slots->primary(hero) : std::nullopt;
-        if (!host || !epoch || point<=0) { reason_="waiting for original room owner"; return; }
-        Pending next{*slots,*host,hero,point,epoch,connection};
-        if (refused_==next) return;
-        pending_=next;
-        reason_="waiting for original input return";
-    }
-    void input_return(std::uint64_t active_epoch) {
-        if (leave_requested_ || closing_) { leave_requested_=false; retire(false); }
-        if (!pending_) return;
-        const auto request=*pending_;
-        pending_.reset();
-        if (!active_epoch || active_epoch!=request.epoch || Slots::current()!=request.slots ||
-            request.slots.primary(request.id)!=request.host) { reason_="room changed before creation"; return; }
-        if (!request.slots.ensure(lane_)) { reason_="stock Player capacity unavailable"; return; }
-        join(request.id,request.epoch,request.point);
-        if (!registered_ && std::string_view(reason_)!="stock spawn point blocked") refused_=request;
-        else refused_.reset();
-    }
+
+    // Drives deferred leave/retire/reclaim directly on the game thread without any
+    // input-sampler callback hook.
     void maintain() noexcept {
         if (!on_thread() || busy_) return;
-        if (closing_ || (registered_ && !published())) leave(epoch_);
+        if (leave_requested_ || closing_) {
+            leave_requested_ = false;
+            retire(false);
+            return;
+        }
+        if (registered_ && !published()) {
+            leave(epoch_);
+            retire(false);
+        }
     }
+
+    // Pad-less synchronous creation on the game thread (0 physical pads, 0 virtual pads).
+    // Decoupled from AllowControlHotSwap (0x837ebb), UseMouse (0x837e3e), and AssignController (0x1cc9e0).
     void join(int hero, std::uint64_t epoch, int point_id) {
-        if (thread_ || busy_ || !epoch || hero<=0 || point_id<=0 || hero==point_id ||
-            !h2t_observe::latest_on_game_thread().serial || read<std::uint8_t>(game_base+0x837e3e)!=0 ||
-            read<std::uint8_t>(game_base+0x837ebb)!=0) { reason_="room or fixed pads unavailable"; return; }
+        if (thread_ || busy_ || !epoch || hero <= 0 || point_id <= 0 || hero == point_id ||
+            !resolve_game_base()) {
+            reason_ = "invalid room or spawn parameters";
+            return;
+        }
         const auto slots = Slots::current();
         const auto host = slots ? slots->primary(hero) : std::nullopt;
-        if (!host || lane_>=slots->size() || read<Addr>(host->unit+0x658)!=host->player ||
-            read<Addr>(slots->players+lane_*sizeof(Addr))!=Addr{0} || !install()) { reason_="stock host or vacant slot unavailable"; return; }
+        if (!host) { reason_ = "waiting for original room owner"; return; }
+        const Attempt attempt{*slots, *host, hero, point_id, epoch};
+        if (refused_ == attempt) return;
+        if (!slots->ensure(lane_)) { reason_ = "stock Player capacity unavailable"; refused_ = attempt; return; }
+        if (read<Addr>(host->unit + 0x658) != host->player ||
+            read<Addr>(slots->players + lane_ * sizeof(Addr)) != Addr{0} || !install()) {
+            reason_ = "stock host or vacant slot unavailable";
+            refused_ = attempt;
+            return;
+        }
         const Addr point = world_object(slots->world, point_id);
-        const auto loc = reinterpret_cast<Location* (*)(Addr,Location*)>(game_base+0x29ed10);
+        const auto loc = reinterpret_cast<Location* (*)(Addr, Location*)>(game_base + 0x29ed10);
         Location xy{};
-        if (!point || read<int>(point+0x48)!=point_id || loc(point,&xy)!=&xy ||
-            !std::isfinite(xy.x) || !std::isfinite(xy.y)) { reason_="stock spawn point unavailable"; return; }
+        if (!point || read<int>(point + 0x48) != point_id || loc(point, &xy) != &xy ||
+            !std::isfinite(xy.x) || !std::isfinite(xy.y)) {
+            reason_ = "stock spawn point unavailable";
+            refused_ = attempt;
+            return;
+        }
         // Same point and default obstacle/unit flags as ScriptAction::ExecuteBool
         // (IsLocationBlocked, CheckUnits=true), on the actual creation frame.
-        using Blocked = bool (*)(Location,bool,bool,bool,bool,bool,bool);
-        if (reinterpret_cast<Blocked>(game_base+0x2bc220)(xy,false,true,true,true,true,false)) {
-            reason_="stock spawn point blocked"; return;
+        using Blocked = bool (*)(Location, bool, bool, bool, bool, bool, bool);
+        if (reinterpret_cast<Blocked>(game_base + 0x2bc220)(xy, false, true, true, true, true, false)) {
+            reason_ = "stock spawn point blocked";
+            return;
         }
-        tables_ = *slots; primary_ = *host; host_id_ = hero; epoch_ = epoch;
+        tables_ = *slots;
+        primary_ = *host;
+        host_id_ = hero;
+        epoch_ = epoch;
         thread_ = GetCurrentThreadId();
         busy_ = true;
         const auto build = [&]() -> const char* {
-            if (const char* failure = descriptor_.load(read<Addr>(host->unit+0x520).value_or(0),xy)) return failure;
+            if (const char* failure = descriptor_.load(read<Addr>(host->unit + 0x520).value_or(0), xy)) return failure;
             if (!player_.create()) return "private Player constructor refused";
-            const auto counter = read<int>(tables_.world+0x14);
-            if (!counter || *counter < 0 || *counter == INT_MAX || world_object(tables_.world,*counter+1) ||
-                unit_object(*counter+1) || !inactive_vacant(*counter+1)) return "next stock ID unavailable";
+            const auto counter = read<int>(tables_.world + 0x14);
+            if (!counter || *counter < 0 || *counter == INT_MAX || world_object(tables_.world, *counter + 1) ||
+                unit_object(*counter + 1) || !inactive_vacant(*counter + 1)) return "next stock ID unavailable";
             counter_ = *counter;
             chosen_ = player_.address();
             constructing_unit_ = true;
-            using Create = Addr (*)(Addr,Addr,std::uint64_t,bool);
-            unit_ = reinterpret_cast<Create>(game_base+0x2c8de0)(tables_.world,descriptor_.address(),0,true);
+            using Create = Addr (*)(Addr, Addr, std::uint64_t, bool);
+            unit_ = reinterpret_cast<Create>(game_base + 0x2c8de0)(tables_.world, descriptor_.address(), 0, true);
             constructing_unit_ = false;
             if (!unit_ && generated_) unit_ = generated_;
-            if (!unit_ || !selected_ || generated_ != unit_ || read<Addr>(unit_+0x658)!=chosen_ ||
-                world_object(tables_.world,id_)!=unit_ || unit_object(id_)!=unit_ || !host_matches() || closing_)
+            if (!unit_ || !selected_ || generated_ != unit_ || read<Addr>(unit_ + 0x658) != chosen_ ||
+                world_object(tables_.world, id_) != unit_ || unit_object(id_) != unit_ || !host_matches() || closing_)
                 return "original Unit creation incomplete";
             if (const char* failure = join_host_team()) return failure;
-            const auto handler = read<Addr>(tables_.handlers+lane_*sizeof(Addr));
-            const auto cursor = read<Addr>(game_base+0x831910+lane_*sizeof(Addr));
-            if (!handler || !cursor || (*handler ? *cursor!=*handler+0x20 : *cursor!=0))
-                return "secondary controller slot occupied";
-            reinterpret_cast<void (*)(Addr,Addr,std::uint8_t)>(game_base+0x1cc9e0)(tables_.manager,chosen_,static_cast<std::uint8_t>(lane_));
-            Owner guest{tables_.world,chosen_,unit_,read<Addr>(tables_.handlers+lane_*sizeof(Addr)).value_or(0)};
-            const auto result=reservation(lane_).publish(publication_=++next_publication_,hero,*host,id_,guest);
-            registered_=result!=SecondarySlot::Publication::refused;
-            return result==SecondarySlot::Publication::published ? nullptr : "secondary publication refused";
+            // Pad-less publication: skip AssignController (0x1cc9e0) and InputHandler/cursor slots.
+            // PrivatePlayer stays parked on controller sentinel lane 4, with Owner.handler == 0.
+            const Owner guest{tables_.world, chosen_, unit_, Addr{0}};
+            const auto result = reservation(lane_).publish(publication_ = ++next_publication_, hero, *host, id_, guest);
+            registered_ = result != SecondarySlot::Publication::refused;
+            return result == SecondarySlot::Publication::published ? nullptr : "secondary publication refused";
         };
         const char* failure = build();
         busy_ = false;
-        if (failure) { retire(false); reason_ = failure; }
-        else reason_ = "ready";
+        if (failure) {
+            retire(false);
+            reason_ = failure;
+            refused_ = attempt;
+        } else {
+            refused_.reset();
+            reason_ = "ready";
+        }
     }
 };
+
 inline std::span<std::optional<RoomGuest>> RoomGuest::rooms() {
-    static std::array<std::optional<RoomGuest>,playable_lanes> entries;
+    static std::array<std::optional<RoomGuest>, playable_lanes> entries;
     return entries;
 }
+
 inline RoomGuest* guest_for(std::uint64_t seat) {
-    for (auto& room:RoomGuest::rooms()) if (room && room->seat()==seat) return &*room;
-    return nullptr;
-}
-inline RoomGuest* claim_guest(std::uint64_t seat, unsigned capacity) {
-    if (auto* guest=guest_for(seat)) return guest;
-    auto rooms=RoomGuest::rooms();
-    for (unsigned lane=1; lane<capacity && lane<rooms.size(); ++lane) {
-        if (!rooms[lane]) return &rooms[lane].emplace(lane,seat);
+    for (auto& room : RoomGuest::rooms()) {
+        if (room && room->seat() == seat) return &*room;
     }
     return nullptr;
 }
+
+inline RoomGuest* claim_guest(std::uint64_t seat, unsigned capacity) {
+    if (seat <= 1u) return nullptr;
+    if (auto* guest = guest_for(seat)) return guest;
+    auto rooms = RoomGuest::rooms();
+    for (unsigned lane = 1; lane < capacity && lane < rooms.size(); ++lane) {
+        if (!rooms[lane]) return &rooms[lane].emplace(lane, seat);
+    }
+    return nullptr;
 }
+
+inline bool release_guest_lane(std::uint64_t seat) noexcept {
+    auto rooms = RoomGuest::rooms();
+    for (unsigned lane = 1; lane < rooms.size(); ++lane) {
+        if (rooms[lane] && rooms[lane]->seat() == seat) {
+            if (!rooms[lane]->reusable()) return false;
+            rooms[lane].reset();
+            return true;
+        }
+    }
+    return true;
+}
+
+#ifdef H2T_HOST_INPUT_IN_HELL2MODDING
+// Frozen pad-less Lua multi-seat bindings exposed under `rom.data.*`.
+// Zero virtual gamepad, zero physical device stealing, zero AllowControlHotSwap gating.
+inline void bind_slots_lua(sol::table& ns) {
+    const auto seat_id = [](sol::optional<std::uint64_t> seat) { return seat.value_or(2u); };
+
+    ns.set_function("h2t_guest_capacity", []() -> unsigned {
+        const auto slots = Slots::current();
+        return slots ? slots->capacity() : 0u;
+    });
+
+    ns.set_function("h2t_guest_seats", [](sol::this_state lua) {
+        auto ids = sol::state_view(lua).create_table();
+        unsigned n = 0;
+        for (const auto& room : RoomGuest::rooms()) {
+            if (room && room->published()) ids[++n] = room->seat();
+        }
+        return ids;
+    });
+
+    ns.set_function("h2t_guest_owner",
+        [seat_id](sol::this_state lua, int host, std::uint64_t epoch, int point, bool retain,
+                  sol::optional<std::uint64_t> seat, sol::optional<bool> reserve) {
+            auto out = sol::state_view(lua).create_table();
+            out["padLess"] = true;
+            const auto id = seat_id(seat);
+            if (id <= 1u) {
+                out["status"] = "host seat uses original owner";
+                return out;
+            }
+            auto* owner = guest_for(id);
+            if (!owner && retain && epoch && point > 0) {
+                const auto slots = Slots::current();
+                if (!slots || !slots->primary(host)) {
+                    out["status"] = "waiting for original room owner";
+                    return out;
+                }
+                owner = claim_guest(id, slots->capacity());
+                if (!owner) {
+                    out["status"] = slots->capacity() < playable_lanes
+                        ? "stock Player table already initialized without reserve"
+                        : "all native playable seat lanes reserved";
+                    return out;
+                }
+            }
+            if (!owner) {
+                out["epoch"] = 0;
+                out["status"] = "empty";
+                return out;
+            }
+            auto& guest = *owner;
+            const unsigned lane = guest.lane();
+            out["lane"] = lane;
+            if (guest.epoch() && guest.epoch() != epoch) {
+                out["epoch"] = guest.epoch();
+                out["status"] = "different room owner";
+                return out;
+            }
+            if (!retain && (!guest.epoch() || guest.epoch() == epoch)) {
+                guest.leave(epoch);
+            }
+            guest.maintain();
+            if (retain && !guest.epoch() && epoch && point > 0) {
+                guest.join(host, epoch, point);
+            }
+            if (guest.published() && guest.epoch() == epoch) {
+                out["id"] = guest.id();
+                out["publication"] = guest.publication();
+            }
+            out["epoch"] = guest.epoch();
+            out["status"] = guest.status();
+            if (!retain && !reserve.value_or(false) && guest.reusable()) {
+                RoomGuest::rooms()[lane].reset();
+            }
+            return out;
+        });
+
+    ns.set_function("h2t_guest_actor", [seat_id](sol::this_state script, sol::optional<std::uint64_t> seat) {
+        auto out = sol::state_view(script).create_table();
+        const auto* room = guest_for(seat_id(seat));
+        if (!room) return out;
+        const auto& guest = *room;
+        const auto owner = guest.owner();
+        if (!owner) return out;
+        const auto state = read<Addr>(owner->unit + 0x128);
+        const auto ref = read<int>(owner->unit + 0x130);
+        out["id"] = guest.id();
+        out["load"] = guest.epoch();
+        if (state == Addr{0} && ref == 0) {
+            out["empty"] = true;
+            return out;
+        }
+        lua_State* lua = script;
+        const int top = lua_gettop(lua);
+        lua_rawgeti(lua, LUA_REGISTRYINDEX, LUA_RIDX_MAINTHREAD);
+        const Addr main = reinterpret_cast<Addr>(lua_tothread(lua, -1));
+        lua_settop(lua, top);
+        // Read the caller's registry only for an original binding on this state
+        // or its known main thread. Never enter an unrelated or stale Lua state.
+        if (!state || !*state || (*state != reinterpret_cast<Addr>(lua) && *state != main) || !ref || *ref <= 0)
+            return out;
+        lua_rawgeti(lua, LUA_REGISTRYINDEX, *ref);
+        if (lua_istable(lua, -1)) out["actor"] = sol::stack::get<sol::object>(lua, -1);
+        lua_settop(lua, top);
+        return out;
+    });
+}
+#endif // H2T_HOST_INPUT_IN_HELL2MODDING
+} // namespace h2t_players
