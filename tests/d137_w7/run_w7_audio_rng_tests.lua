@@ -573,6 +573,66 @@ runTest("6. Astra R7 #5: silent AuthSink.commitSilencedAudio executes parent Tri
   eq(onPlayedSaw[1].origArgsOk, true, "OnLinePlayedSomething received originalArgs")
 end)
 
+-- ============================================================================
+-- Test 7: Astra R8 Major #4 — Retail RandomRemaining Voice Group Rotation &
+--         Per-Cue LastPlayedRandomLines Parity (AudioLogic.lua:865-867, 923-950)
+-- ============================================================================
+runTest("7. Astra R8 #4: AuthSink RandomRemaining rotates without consecutive repeats, keys LastPlayedRandomLines[cue]=true, resets exhausted pool & uses retail RandomInt", function()
+  -- 7a. Two eligible lines {A, B} over 5 commits with NO RandomInt/GetGlobalRng on g (exact r8_random.lua shape):
+  --     NEVER emits consecutive repeats (impossible in retail), ALWAYS keys LastPlayedRandomLines[cue] == true!
+  local g2 = {
+    CurrentRun = { Hero = {}, CurrentRoom = {} },
+    GameState = {},
+    SessionState = {},
+  }
+  local env2 = makeModEnv(g2, { authorityPresentation = false })
+  local AuthSink2 = env2.import("hack/auth_sink.lua")
+  local group2 = { RandomRemaining = true, { Cue = "A" }, { Cue = "B" } }
+  local seq2 = {}
+  for i = 1, 5 do
+    local r = AuthSink2.commitSilencedAudio(g2, "PlayVoiceLines", group2)
+    eq(r.committed, 1, ("commit %d committed 1 cue"):format(i))
+    local cue = r.cues[1]
+    ok(cue == "A" or cue == "B", "emitted cue is A or B")
+    eq(g2.GameState.LastPlayedRandomLines[cue], true, ("commit %d set LastPlayedRandomLines[%s] == true"):format(i, cue))
+    local other = (cue == "A") and "B" or "A"
+    eq(g2.GameState.LastPlayedRandomLines[other], nil, ("commit %d cleared previous LastPlayedRandomLines[%s]"):format(i, other))
+    if i > 1 then
+      ok(cue ~= seq2[i - 1], ("commit %d must not repeat previous cue %s"):format(i, tostring(seq2[i - 1])))
+    end
+    seq2[i] = cue
+  end
+  eq(g2.GameState.SpeechRecord.A + g2.GameState.SpeechRecord.B, 5, "total SpeechRecord count == 5")
+  ok(g2.GameState.SpeechRecord.A >= 2 and g2.GameState.SpeechRecord.B >= 2, "both A and B rotated across 5 commits")
+
+  -- 7b. Three eligible lines {A, B, C} with deterministic retail g.RandomInt:
+  --     cycles all 3 before repeating, clears exhausted PlayedRandomLines, never repeats across cycle reset!
+  local picks = { 2, 2, 1, 2, 1, 1 } -- pick idx: B (of A,B,C), C (of A,C), A (of A), C (of B,C after reset!), A (of A,B), B (of B)
+  local pickCursor = 0
+  local g3 = {
+    CurrentRun = { Hero = {}, CurrentRoom = {} },
+    GameState = {},
+    SessionState = {},
+    RandomInt = function(lo, hi)
+      pickCursor = pickCursor + 1
+      local v = picks[pickCursor] or lo
+      if v < lo then v = lo end
+      if v > hi then v = hi end
+      return v
+    end,
+  }
+  local env3 = makeModEnv(g3, { authorityPresentation = false })
+  local AuthSink3 = env3.import("hack/auth_sink.lua")
+  local group3 = { RandomRemaining = true, { Cue = "A" }, { Cue = "B" }, { Cue = "C" } }
+  local expected3 = { "B", "C", "A", "C", "A", "B" }
+  for i = 1, #expected3 do
+    local r = AuthSink3.commitSilencedAudio(g3, "PlayVoiceLines", group3)
+    eq(r.cues[1], expected3[i], ("3-line rotation step %d"):format(i))
+    eq(g3.GameState.LastPlayedRandomLines[expected3[i]], true, ("3-line step %d LastPlayedRandomLines[%s] == true"):format(i, expected3[i]))
+  end
+  eq(pickCursor, 6, "g.RandomInt invoked on every RandomRemaining selection")
+end)
+
 io.write(("\n=== W7-C Audio RNG Parity: %d passed, %d failed (%.3fs) ===\n"):format(
   passed, failed, os.clock() - t0))
 if failed > 0 then os.exit(1) end

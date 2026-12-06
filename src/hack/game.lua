@@ -324,9 +324,7 @@ function Game:InstallPresentationHooks()
   for name, argAdapter in pairs(HEADLESS_PRES_CORES) do
     local current = rawget(g, name)
     if type(current) == "function" and current ~= self._presWrapped[name] then
-      if self._origPresGlobals[name] == nil then
-        self._origPresGlobals[name] = current
-      end
+      self._origPresGlobals[name] = current
       local wrapper = function(...)
         return self:ExecutePresentationCore(name, argAdapter(...))
       end

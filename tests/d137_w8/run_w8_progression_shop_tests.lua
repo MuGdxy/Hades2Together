@@ -1665,5 +1665,309 @@ runTest("6. Astra R7 #1/#3/Broader#3: network Selene close releases retail flags
   fx.g.AddTraitToHero = savedAddTrait
 end)
 
+-- ============================================================================
+-- Test 7: Astra R8 Closure — Non-Yielding Retail CloseScreen, Ready Room Exit
+--         Unlock & Path of Stars Double-Payout Prevention Across Network + UI
+-- ============================================================================
+runTest("7. Astra R8 #1/#2/#3: non-yielding Selene close with retail waitUnmodified/CloseScreen, ready room exit unlock, and Path of Stars single-payout across network + retail OnTalentPressed/TryCloseTalentTree", function()
+  local fx = makeEnv()
+  local Session = fx.env.import("protocol/session.lua")
+  local Game = fx.env.import("hack/game.lua")
+  local Server = fx.env.import("authority/server.lua")
+  local Messages = fx.env.import("protocol/messages.lua")
+  local NetBudget = fx.env.import("protocol/net_budget.lua")
+  local SteamTransport = fx.env.import("net/steam_transport.lua")
+  local BinWire = fx.env.import("protocol/bin_wire.lua")
+
+  fx.g.SpellData = {
+    SpellTimeSlow = { Name = "SpellTimeSlow", TraitName = "SpellTimeSlowTrait", Talents = { Legendary = {} } },
+    SpellLaser = { Name = "SpellLaser", TraitName = "SpellLaserTrait", Talents = { Legendary = {} } },
+  }
+  fx.g.TraitData = {
+    SpellTimeSlowTrait = { Name = "SpellTimeSlowTrait", Icon = "IconTimeSlow" },
+    SpellLaserTrait = { Name = "SpellLaserTrait", Icon = "IconLaser" },
+    TalentNode1 = { Name = "TalentNode1" },
+    TalentNode2 = { Name = "TalentNode2" },
+    TalentNode3 = { Name = "TalentNode3" },
+  }
+  fx.g.Color = { Transparent = { 0, 0, 0, 0 } }
+  fx.g.ScreenCenterNativeOffsetX = 0
+  fx.g.ScreenCenterNativeOffsetY = 0
+  fx.g.UIData = { SpellMenuId = "SpellMenu", TalentMenuId = "TalentMenu" }
+  fx.g.ScreenData = {
+    SpellScreen = { Name = "SpellScreen", BlockExitsReady = true, StartX = 0, StartY = 0, SpacerY = 100, Components = {}, ComponentData = {} },
+    UpgradeChoice = {
+      PurchaseButton = { Name = "ButtonSpell" }, Highlight = {}, Icon = {},
+      IconOffsetX = 0, IconOffsetY = 0, TitleText = {}, DescriptionText = {},
+      TooltipOffsetX = 0, LineHeight = 20, StatLineLeft = {}, StatLineRight = {},
+      QuestIconOffsetX = 0, QuestIconOffsetY = 0, ButtonOffsetX = 0, Frame = {},
+      BonusIconOffsetX = 0, BonusIconOffsetY = 0, SpellDuoIconOffsetX = 0, SpellDuoIconOffsetY = 0,
+    },
+  }
+  fx.g.SpellTalentData = {
+    InitialBonuses = {
+      [1] = { Animation = "MoonPhase1", Text = "Bonus1", BonusPoints = 0 },
+      [2] = { Animation = "MoonPhase2", Text = "Bonus2", BonusPoints = 0 },
+      [3] = { Animation = "MoonPhase3", Text = "Bonus3", BonusPoints = 0 },
+    },
+    ServeDuoGameRequirements = {},
+  }
+  fx.g.CurrentRun.Hero.ImmuneToForceFlags = {}
+
+  local nextCompId = 9000
+  local destroyedIdBatches = {}
+  local unlockDispatchedViaThread = 0
+  local unlockCalls = 0
+  local roomHasRequiredObj = false
+
+  fx.g.SetInvulnerable = function() end
+  fx.g.SetVulnerable = function() end
+  fx.g.SetThingProperty = function() end
+  fx.g.HeroHasTrait = function() return false end
+  fx.g.HasResourceCost = function() return false end
+  fx.g.InvalidateCheckpoint = function() end
+  fx.g.HideCombatUI = function() end
+  fx.g.LootPickupPresentation = function() end
+  fx.g.RecordConsumableItem = function() end
+  fx.g.SetAlpha = function() end
+  fx.g.AltAspectRatioFramesShow = function() end
+  fx.g.AltAspectRatioFramesHide = function() end
+  fx.g.SetConfigOption = function() end
+  fx.g.OpenSpellScreenPresentation = function() end
+  fx.g.CreateScreenFromData = function(sc) sc.Components.TitleText = { Id = 10 } end
+  fx.g.ModifyTextBox = function() end
+  fx.g.HideTopMenuScreenTooltips = function() end
+  fx.g.ClearUseTarget = function() end
+  fx.g.GetProcessedTraitData = function(args) return deepCopy(fx.g.TraitData[args.TraitName] or { Name = args.TraitName }) end
+  fx.g.SetTraitTextData = function() end
+  fx.g.GetTraitTooltip = function(td) return td.Name end
+  fx.g.GetTraitFrame = function() return "Frame" end
+  fx.g.HasActiveQuestForName = function() return false end
+  fx.g.CreateScreenComponent = function(tbl)
+    nextCompId = nextCompId + 1
+    local c = shallowCopy(tbl or {})
+    c.Id = nextCompId
+    return c
+  end
+  fx.g.CreateTextBox = function() end
+  fx.g.CreateTextBoxWithFormat = function() end
+  fx.g.SetInteractProperty = function() end
+  fx.g.SetAnimation = function() end
+  fx.g.AttachLua = function() end
+  fx.g.TeleportCursor = function() end
+  fx.g.CreateAnimation = function() end
+  fx.g.AddInputBlock = function() end
+  fx.g.RemoveInputBlock = function() end
+  fx.g.SelectSpellPresentation = function() end
+  fx.g.CloseSpellScreenPresentation = function() end
+  fx.g.GetAllIds = function() return { 901, 902 } end
+  fx.g.UpdateTalentPointInvestedCache = function() end
+  fx.g.UnfreezePlayerUnit = function() end
+  fx.g.ShowCombatUI = function() end
+  fx.g.UpdateTalentContextualAction = function() end
+  fx.g.RecreateTalentTree = function() end
+  fx.g.UpdateAdditionalTalentPointButton = function() end
+  fx.g.TalentScreenCloseFinishedPresentation = function() end
+  fx.g.ConcatTableValues = function(dst, src)
+    if type(src) == "table" then
+      for _, v in ipairs(src) do dst[#dst + 1] = v end
+    end
+  end
+  fx.g.Destroy = function(args)
+    if type(args) == "table" and type(args.Ids) == "table" then
+      destroyedIdBatches[#destroyedIdBatches + 1] = args.Ids
+    end
+  end
+  fx.g.HasRoomRequiredObject = function() return roomHasRequiredObj end
+  fx.g.DebugPrint = function() end
+  fx.g.CurrentRun.CurrentRoom.ActiveEncounters = {}
+  fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+  fx.g.UnlockRoomExits = function(run, room)
+    unlockCalls = unlockCalls + 1
+    room.ExitsUnlocked = true
+  end
+  fx.g.thread = function(fn, ...)
+    if fn == fx.g.UnlockRoomExits then
+      unlockDispatchedViaThread = unlockDispatchedViaThread + 1
+    end
+    if type(fn) == "function" then fn(...) end
+  end
+  fx.g.OnScreenOpened = function(sc) fx.g.ActiveScreens[sc.Name] = sc end
+  fx.g.OnScreenCloseStarted = function(sc)
+    if type(sc) == "table" then sc.Closing = true; sc.KeepOpen = false end
+  end
+  fx.g.OnScreenCloseFinished = function(sc)
+    if type(sc) == "table" and sc.Name then fx.g.ActiveScreens[sc.Name] = nil end
+  end
+  fx.g.HandleScreenInput = function() coroutine.yield("input_loop") end
+  fx.g.wait = function() coroutine.yield("wait") end
+  fx.g.CreateTalentTree = function()
+    return {
+      [1] = {
+        [1] = { Name = "TalentNode1", Rarity = "Common" },
+        [2] = { Name = "TalentNode2", Rarity = "Common" },
+      },
+      [2] = {
+        [1] = { Name = "TalentNode3", Rarity = "Rare", LinkFrom = { 1 } },
+      },
+    }
+  end
+
+  local retailEnv = setmetatable(fx.g, { __index = _G })
+  loadRetailFunction("Main.lua", "waitUnmodified", retailEnv)
+  loadRetailFunction("UILogic.lua", "CloseScreen", retailEnv)
+  loadRetailFunction("RoomLogic.lua", "CheckRoomExitsReady", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "SetPlayerInvulnerable", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "SetPlayerVulnerable", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "AddPlayerImmuneToForce", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "RemovePlayerImmuneToForce", retailEnv)
+  loadRetailFunction("SpellScreenLogic.lua", "GetEligibleSpells", retailEnv)
+  loadRetailFunction("SpellScreenLogic.lua", "CreateSpellButtons", retailEnv)
+  loadRetailFunction("SpellScreenLogic.lua", "OpenSpellScreen", retailEnv)
+  loadRetailFunction("SpellScreenLogic.lua", "AcceptAndCloseSpellScreen", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "TryCloseTalentTree", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "OnTalentPressed", retailEnv)
+
+  fx.g.OpenTalentScreen = function(args, spellItem)
+    local live = {
+      Name = "TalentScreen",
+      ReadOnly = args and args.ReadOnly == true,
+      Source = spellItem,
+      Components = { TalentPin = { Id = 1 }, TalentHover = { Id = 2 }, BackgroundImage = { Id = 4 } },
+      QueuedTalents = {},
+      DefaultTalentScale = 1,
+    }
+    fx.g.OnScreenOpened(live)
+    fx.g.HandleScreenInput(live)
+    fx.g.OnScreenCloseStarted(live)
+    fx.g.OnScreenCloseFinished(live)
+  end
+
+  local session = Session.new("serve", 4)
+  local game = Game.new(session)
+  game.map = "F_Combat01"
+  game.roomLoad = {
+    room = fx.g.CurrentRun.CurrentRoom, name = "F_Combat01", generation = 1,
+    mapState = fx.g.SessionMapState, run = fx.g.CurrentRun, encounters = {}, encounterSerial = 0, id = 1,
+  }
+  game:InstallHooks()
+
+  local now = 10.0
+  local clock = function() return now end
+  local pipe = makeSteamPipe()
+  local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
+  local _, c1 = pipe.connectClient("76561198000970001", SteamTransport, clock)
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  server:step(); c1:drain()
+  local env1 = Messages.env(1, 1, 1, 0, server.tick, now)
+
+  -- 7a. Astra R8 Blocker #1 + Major #2: Real retail waitUnmodified + CloseScreen + CheckRoomExitsReady.
+  --     Server:step() runs on the non-yielding authority frame -> MUST NOT throw yield error,
+  --     MUST release UntargetableFlags/InvulnerableFlags/ImmuneToForceFlags, destroy component IDs,
+  --     detach SpellScreen, and unlock ready room exits via thread(UnlockRoomExits)!
+  fx.g.SessionMapState.SelectedSpells = { "SpellTimeSlow", "SpellLaser" }
+  local spellCo = coroutine.create(function()
+    fx.g.OpenSpellScreen({ Name = "SpellDrop", ObjectId = 55, StripRequirements = true }, {})
+  end)
+  local okStart, tag = coroutine.resume(spellCo)
+  eq(okStart, true, "OpenSpellScreen started cleanly: " .. tostring(tag))
+  eq(tag, "wait", "OpenSpellScreen yielded at 0.5s wait")
+  eq(fx.g.CheckRoomExitsReady(fx.g.CurrentRun.CurrentRoom), false, "retail CheckRoomExitsReady blocked while SpellScreen is open")
+
+  c1:send(Messages.eSpellChoose(env1, { opToken = 900, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT
+  local okStep, errStep = pcall(function() server:step() end)
+  eq(okStep, true, "non-yielding authority server:step() succeeded with retail CloseScreen installed: " .. tostring(errStep))
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Name, "SpellTimeSlow", "SpellTimeSlow granted")
+  eq(fx.g.CurrentRun.Hero.UntargetableFlags.SpellScreen, nil, "UntargetableFlags.SpellScreen cleared")
+  eq(fx.g.CurrentRun.Hero.InvulnerableFlags.SpellScreen, nil, "InvulnerableFlags.SpellScreen cleared")
+  eq(fx.g.CurrentRun.Hero.ImmuneToForceFlags.SpellScreen, nil, "ImmuneToForceFlags.SpellScreen cleared")
+  eq(fx.g.ActiveScreens.SpellScreen, nil, "ActiveScreens.SpellScreen detached")
+  ok(#destroyedIdBatches >= 1, "component IDs destroyed synchronously without yielding CloseScreen")
+  eq(fx.g.CheckRoomExitsReady(fx.g.CurrentRun.CurrentRoom), true, "retail CheckRoomExitsReady now true")
+  eq(fx.g.CurrentRun.CurrentRoom.ExitsUnlocked, true, "ready room exits unlocked after final Selene reward")
+  eq(unlockDispatchedViaThread, 1, "UnlockRoomExits dispatched via g.thread")
+  eq(unlockCalls, 1, "UnlockRoomExits called once")
+  local okRes, errRes = coroutine.resume(spellCo)
+  eq(okRes, true, "resumed OpenSpellScreen exited cleanly: " .. tostring(errRes))
+  eq(coroutine.status(spellCo), "dead", "OpenSpellScreen coroutine terminated")
+
+  -- When another room-required object remains, exits MUST stay locked!
+  fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+  roomHasRequiredObj = true
+  assert(game:OpenSpellOffer(1, { { SpellName = "SpellLaser", TraitName = "SpellLaserTrait" } }))
+  c1:send(Messages.eSpellChoose(env1, { opToken = 901, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  eq(fx.g.CurrentRun.CurrentRoom.ExitsUnlocked, false, "exits stay locked when HasRoomRequiredObject() is true")
+  roomHasRequiredObj = false
+
+  -- 7b. Astra R8 Major #3 (Hooked AND Unhooked retail OnTalentPressed/TryCloseTalentTree):
+  --     One Path of Stars reward (2 starting nodes [1][1] and [1][2]) MUST NEVER pay twice!
+  fx.g.CurrentRun.NumTalentPoints = 0
+  fx.g.CurrentRun.InvestedTalentPoints = 0
+  fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+  local talCo = coroutine.create(function()
+    fx.g.OpenTalentScreen({ ReadOnly = false }, { AddTalentPoints = 1 })
+  end)
+  local okT, tTag = coroutine.resume(talCo)
+  eq(okT, true, "OpenTalentScreen started")
+  eq(tTag, "input_loop", "OpenTalentScreen suspended in HandleScreenInput")
+  local liveT = fx.g.ActiveScreens.TalentScreen
+  ok(liveT ~= nil, "live TalentScreen open")
+
+  -- Network spends the 1 base pick on [1][1]
+  c1:send(Messages.eTalentInvest(env1, { opToken = 910, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  local tree = fx.g.CurrentRun.Hero.SlottedSpell.Talents
+  eq(tree[1][1].Invested, true, "network base pick invested [1][1]")
+  eq(fx.g.CurrentRun.InvestedTalentPoints, 1, "InvestedTalentPoints == 1")
+  eq(fx.g.ActiveScreens.TalentScreen, nil, "consumed TalentScreen detached immediately")
+  eq(liveT.KeepOpen, false, "consumed TalentScreen KeepOpen == false")
+  eq(liveT.AllInvested, true, "consumed TalentScreen sealed AllInvested == true")
+  eq(fx.g.CurrentRun.CurrentRoom.ExitsUnlocked, true, "ready room exits unlocked after final Path of Stars pick")
+
+  -- Attempt 1: Hooked retail OnTalentPressed on second starting node [1][2] -> MUST NOT invest!
+  local hookPressCo = coroutine.create(fx.g.OnTalentPressed)
+  local okHP, errHP = coroutine.resume(hookPressCo, liveT, { Id = 3, Valid = true, TalentColumn = 1, TalentRow = 2 })
+  eq(okHP, true, "hooked OnTalentPressed ran cleanly: " .. tostring(errHP))
+  eq(tree[1][2].Invested, nil, "hooked OnTalentPressed did NOT invest second starting node")
+  eq(fx.g.CurrentRun.InvestedTalentPoints, 1, "InvestedTalentPoints stayed 1 after hooked OnTalentPressed")
+
+  -- Attempt 2: Unhooked raw retail OnTalentPressed/TryCloseTalentTree (exact r8_rewards.lua shape) -> MUST NOT invest!
+  local rawPressEnv = setmetatable({}, { __index = fx.g })
+  loadRetailFunction("TalentScreenLogic.lua", "TryCloseTalentTree", rawPressEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "OnTalentPressed", rawPressEnv)
+  local rawPressCo = coroutine.create(rawPressEnv.OnTalentPressed)
+  local okRP, errRP = coroutine.resume(rawPressCo, liveT, { Id = 3, Valid = true, TalentColumn = 1, TalentRow = 2 })
+  eq(okRP, true, "raw retail OnTalentPressed ran cleanly: " .. tostring(errRP))
+  eq(tree[1][2].Invested, nil, "raw retail OnTalentPressed did NOT invest second starting node")
+  eq(fx.g.CurrentRun.InvestedTalentPoints, 1, "InvestedTalentPoints stayed 1 after raw retail OnTalentPressed")
+  assert(coroutine.resume(talCo))
+  eq(game.seatTalentSessions[1], nil, "talent session cleared after coroutine return")
+
+  -- 7c. Reverse direction: local retail OnTalentPressed spends base pick (pausing at wait(0.3));
+  --     concurrent network E_TALENT_INVEST MUST be rejected with no_talent_points!
+  fx.g.CurrentRun.Hero.SlottedSpell.Talents = fx.g.CreateTalentTree()
+  fx.g.CurrentRun.NumTalentPoints = 0
+  fx.g.CurrentRun.InvestedTalentPoints = 0
+  local talCoRev = coroutine.create(function()
+    fx.g.OpenTalentScreen({ ReadOnly = false }, { AddTalentPoints = 1 })
+  end)
+  assert(coroutine.resume(talCoRev))
+  local liveRev = fx.g.ActiveScreens.TalentScreen
+  local localPressCo = coroutine.create(fx.g.OnTalentPressed)
+  local okLP, lpTag = coroutine.resume(localPressCo, liveRev, { Id = 3, Valid = true, TalentColumn = 1, TalentRow = 1 })
+  eq(okLP, true, "local hooked OnTalentPressed succeeded: " .. tostring(lpTag))
+  eq(lpTag, "wait", "local TryCloseTalentTree suspended at wait(0.3)")
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[1][1].Invested, true, "local UI invested [1][1]")
+
+  c1:drain()
+  c1:send(Messages.eTalentInvest(env1, { opToken = 911, col = 1, row = 2 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  ok(hasErrorReason(c1:drain(), "no_talent_points"), "network E_TALENT_INVEST rejected after local OnTalentPressed spent base pick")
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[1][2].Invested, nil, "second starting node NOT invested after reverse race")
+  assert(coroutine.resume(talCoRev))
+end)
+
 io.write(("\nW8-B Progression & Shop Suite Summary: %d passed, %d failed\n"):format(passed, failed))
 if failed > 0 then os.exit(1) end

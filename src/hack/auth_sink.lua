@@ -134,6 +134,25 @@ local function makeMonotonicAudioClock(g)
       local dur = tonumber(duration) or 0
       return (readNow() - last) >= dur
     end,
+    randomint = function(_, lo, hi)
+      lo = math.floor(tonumber(lo) or 1)
+      hi = math.floor(tonumber(hi) or lo)
+      if hi < lo then hi = lo end
+      local gRandInt = rawget(g, "RandomInt")
+      if type(gRandInt) == "function" then
+        local v = gRandInt(lo, hi)
+        if type(v) == "number" then return v end
+      end
+      local gGetRng = rawget(g, "GetGlobalRng")
+      if type(gGetRng) == "function" then
+        local rng = gGetRng()
+        if type(rng) == "table" and type(rng.Random) == "function" then
+          local v = rng:Random(lo, hi)
+          if type(v) == "number" then return v end
+        end
+      end
+      return math.random(lo, hi)
+    end,
   }
 end
 
