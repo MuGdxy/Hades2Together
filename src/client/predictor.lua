@@ -242,6 +242,7 @@ function Predictor.new(opts)
 
     lastFireActionId = nil,
     activeFires = {},
+    pendingEvents = {},
   }, Predictor)
 end
 
@@ -278,16 +279,141 @@ end
 
 -- ---- Authority Sync / Teleport / Force Inputs -----------------------------
 
+function Predictor:clearPendingEvents()
+  self.pendingEvents = {}
+end
+
+function Predictor:queueEvent(msg)
+  if type(msg) ~= "table" or not Messages.validateD137(msg) then
+    return false, "invalid_d137_event"
+  end
+  self.pendingEvents = self.pendingEvents or {}
+  self.pendingEvents[#self.pendingEvents + 1] = msg
+  return true
+end
+
+function Predictor:drainPendingEvents()
+  local queued = self.pendingEvents
+  if type(queued) ~= "table" or #queued == 0 then
+    return {}
+  end
+  self.pendingEvents = {}
+  local out = {}
+  for i = 1, #queued do
+    local msg = queued[i]
+    local env = type(msg) == "table" and msg.env or nil
+    if type(env) == "table"
+      and env.roomInst == self.roomInst
+      and env.seatGen == self.seatGen
+      and env.seat == self.seat then
+      out[#out + 1] = msg
+    end
+  end
+  return out
+end
+
+function Predictor:setCollisionProbe(isBlockedFn, leafEnv)
+  if type(isBlockedFn) == "function" then
+    self.isBlocked = isBlockedFn
+    return true
+  elseif type(leafEnv) == "table" and type(leafEnv.env) == "table"
+    and type(leafEnv.env.IsLocationBlocked) == "function" then
+    local leafIsBlocked = leafEnv.env.IsLocationBlocked
+    self.isBlocked = function(px, py)
+      return leafIsBlocked({ Location = { X = px, Y = py }, CheckUnits = false }) == true
+    end
+    return true
+  end
+  return false
+end
+
+function Predictor:anchorPose(x, y, angle, z)
+  local updated = false
+  if finite(x) then self.x = x; updated = true end
+  if finite(y) then self.y = y; updated = true end
+  if finite(z) then self.z = z; updated = true end
+  if finite(angle) then self.angle = angle % 360; updated = true end
+  if updated then
+    self.vx, self.vy, self.vz = 0, 0, 0
+  end
+  return updated
+end
+
+function Predictor:syncHeroConfig(cfg)
+  if type(cfg) ~= "table" then return false end
+  if type(cfg.weaponName) == "string" and cfg.weaponName ~= "" then
+    self.weaponName = cfg.weaponName
+  end
+  if type(cfg.specialWeapon) == "string" and cfg.specialWeapon ~= "" then
+    self.specialWeapon = cfg.specialWeapon
+  end
+  if type(cfg.castWeapon) == "string" and cfg.castWeapon ~= "" then
+    self.castWeapon = cfg.castWeapon
+  end
+  if type(cfg.hexWeapon) == "string" and cfg.hexWeapon ~= "" then
+    self.hexWeapon = cfg.hexWeapon
+  end
+  if type(cfg.aspectName) == "string" and cfg.aspectName ~= "" then
+    self.aspectName = cfg.aspectName
+  end
+  if finite(cfg.speedMultiplier) and cfg.speedMultiplier > 0 then
+    self.speedMultiplier = cfg.speedMultiplier
+  end
+  if finite(cfg.sprintMultiplier) and cfg.sprintMultiplier > 0 then
+    self.sprintMultiplier = cfg.sprintMultiplier
+  end
+  if finite(cfg.blinkRangeMultiplier) and cfg.blinkRangeMultiplier > 0 then
+    self.blinkRangeMultiplier = cfg.blinkRangeMultiplier
+  end
+  return true
+end
+
 function Predictor:setRoomContext(roomInst, seatGen, tpEpoch)
+  local roomChanged, genChanged, tpChanged = false, false, false
   if type(roomInst) == "number" and roomInst >= 1 then
-    self.roomInst = floor(roomInst)
+    local nextInst = floor(roomInst)
+    if nextInst ~= self.roomInst then
+      self.roomInst = nextInst
+      roomChanged = true
+    end
   end
   if type(seatGen) == "number" and seatGen >= 1 then
-    self.seatGen = floor(seatGen)
+    local nextGen = floor(seatGen)
+    if nextGen ~= self.seatGen then
+      self.seatGen = nextGen
+      genChanged = true
+    end
   end
   if type(tpEpoch) == "number" and tpEpoch >= 0 then
-    self.tpEpoch = floor(tpEpoch)
+    local nextTp = floor(tpEpoch)
+    if nextTp ~= self.tpEpoch then
+      self.tpEpoch = nextTp
+      tpChanged = true
+    end
   end
+  if roomChanged or genChanged then
+    self:clearPendingEvents()
+    self.activeFires = {}
+    self.lastFireActionId = nil
+    if type(self.charge) == "table" then
+      self.charge.active = false
+      self.charge.actionId = nil
+      self.charge.weaponName = nil
+      self.charge.stage = 0
+      self.charge.value = 0
+      self.charge.elapsedSec = 0
+    end
+    self.earlyWindow = nil
+    self.dashRemainingSec = 0
+    self.dashActionId = nil
+    self.iframeRemainingSec = 0
+    self.activeForces = {}
+  elseif tpChanged then
+    self:clearPendingEvents()
+    self.dashRemainingSec = 0
+    self.activeForces = {}
+  end
+  return roomChanged or genChanged or tpChanged
 end
 
 function Predictor:setAckSnapTick(tick)
@@ -327,21 +453,53 @@ function Predictor:applyHeroForce(forceMsg)
   return true
 end
 
--- Authority teleport / rejection snapback (H-02 tpEpoch strictly supersedes local pose)
+-- Authority teleport / rejection snapback (H-02 tpEpoch strictly supersedes local pose;
+-- also synchronizes roomInst and seatGen when carried on an authority E_POSE rebound).
 function Predictor:reconcileTeleport(authPose, newTpEpoch)
-  if type(newTpEpoch) ~= "number" or newTpEpoch <= self.tpEpoch then
+  local env = type(authPose) == "table" and type(authPose.env) == "table" and authPose.env or nil
+  local targetRoom = env and type(env.roomInst) == "number" and env.roomInst >= 1 and floor(env.roomInst) or nil
+  local targetGen = env and type(env.seatGen) == "number" and env.seatGen >= 1 and floor(env.seatGen) or nil
+  local targetTp = type(newTpEpoch) == "number" and newTpEpoch >= 0 and floor(newTpEpoch)
+    or (env and type(env.tpEpoch) == "number" and env.tpEpoch >= 0 and floor(env.tpEpoch))
+    or nil
+  -- Never downgrade seatGen to an older connection generation from a stale rebound.
+  if targetGen ~= nil and targetGen < self.seatGen then
     return false
   end
-  self.tpEpoch = floor(newTpEpoch)
+  local contextChanged = (targetRoom ~= nil and targetRoom ~= self.roomInst)
+    or (targetGen ~= nil and targetGen ~= self.seatGen)
+  if not contextChanged and (targetTp == nil or targetTp <= self.tpEpoch) then
+    return false
+  end
+  if targetRoom ~= nil then self.roomInst = targetRoom end
+  if targetGen ~= nil then self.seatGen = targetGen end
+  if targetTp ~= nil then self.tpEpoch = targetTp end
   if type(authPose) == "table" then
     if finite(authPose.x) then self.x = authPose.x end
     if finite(authPose.y) then self.y = authPose.y end
     if finite(authPose.z) then self.z = authPose.z end
-    if finite(authPose.angle) then self.angle = authPose.angle % 360 end
+    local ang = finite(authPose.angle) and authPose.angle or (finite(authPose.aimAngle) and authPose.aimAngle or nil)
+    if ang ~= nil then self.angle = ang % 360 end
   end
   self.vx, self.vy, self.vz = 0, 0, 0
   self.dashRemainingSec = 0
   self.activeForces = {}
+  self:clearPendingEvents()
+  if contextChanged then
+    self.activeFires = {}
+    self.lastFireActionId = nil
+    if type(self.charge) == "table" then
+      self.charge.active = false
+      self.charge.actionId = nil
+      self.charge.weaponName = nil
+      self.charge.stage = 0
+      self.charge.value = 0
+      self.charge.elapsedSec = 0
+    end
+    self.earlyWindow = nil
+    self.dashActionId = nil
+    self.iframeRemainingSec = 0
+  end
   return true
 end
 
@@ -351,24 +509,47 @@ function Predictor:resolveMovePosition(targetX, targetY)
   if not self.isBlocked then
     return round4(targetX), round4(targetY), false
   end
+  local function march(sx, sy, tx, ty)
+    local mdx = tx - sx
+    local mdy = ty - sy
+    local mdist = sqrt(mdx * mdx + mdy * mdy)
+    if mdist < 1e-6 then
+      return sx, sy, false
+    end
+    local steps = max(1, math.ceil(mdist / 24))
+    local lx, ly = sx, sy
+    for i = 1, steps do
+      local t = i / steps
+      local px = sx + mdx * t
+      local py = sy + mdy * t
+      if self.isBlocked(px, py) then
+        return lx, ly, true
+      end
+      lx, ly = px, py
+    end
+    return tx, ty, false
+  end
+
   local dx = targetX - self.x
   local dy = targetY - self.y
-  local dist = sqrt(dx * dx + dy * dy)
-  if dist < 1e-6 then
-    return round4(self.x), round4(self.y), false
+  local fx, fy, hit = march(self.x, self.y, targetX, targetY)
+  if not hit then
+    return round4(fx), round4(fy), false
   end
-  local steps = max(1, math.ceil(dist / 24))
-  local lastX, lastY = self.x, self.y
-  for i = 1, steps do
-    local t = i / steps
-    local px = self.x + dx * t
-    local py = self.y + dy * t
-    if self.isBlocked(px, py) then
-      return round4(lastX), round4(lastY), true
+  -- Axis-separated wall slide when diagonal movement hits a barrier: keep blocked axis
+  -- outside the obstacle while sliding smoothly along the unblocked axis.
+  if abs(dx) > 1e-6 and abs(dy) > 1e-6 then
+    local sxY, syY = march(fx, fy, fx, targetY)
+    local sxX, syX = march(fx, fy, targetX, fy)
+    local gainY = (sxY - fx) ^ 2 + (syY - fy) ^ 2
+    local gainX = (sxX - fx) ^ 2 + (syX - fy) ^ 2
+    if gainY >= gainX and gainY > 1e-9 then
+      fx, fy = sxY, syY
+    elseif gainX > 1e-9 then
+      fx, fy = sxX, syX
     end
-    lastX, lastY = px, py
   end
-  return round4(targetX), round4(targetY), false
+  return round4(fx), round4(fy), true
 end
 
 -- ---- Internal Dash / Weapon Transitions -----------------------------------

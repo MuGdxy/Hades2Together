@@ -50,10 +50,98 @@ local function warn(ctx, state, key, label, ok, err)
   state[key] = not ok and err or nil
 end
 
+local PRIMARY_TO_SPECIAL = {
+  WeaponStaffSwing = "WeaponStaffBall",
+  WeaponDagger = "WeaponDaggerThrow",
+  WeaponTorch = "WeaponTorchSpecial",
+  WeaponAxe = "WeaponAxeBlock2",
+  WeaponLob = "WeaponLobSpecial",
+  WeaponSuit = "WeaponSuitCharged",
+}
+
+local function finite(v)
+  return type(v) == "number" and v == v and math.abs(v) < math.huge
+end
+
+-- Reads live retail hero weapons and H-10 movement/sprint/blink modifiers from g.CurrentRun.Hero
+-- (kept in client/guest.lua so client/play.lua remains pure without touching CurrentRun/rom.game).
+local function readLiveHeroLoadout(g)
+  local hero = type(g) == "table" and type(g.CurrentRun) == "table" and type(g.CurrentRun.Hero) == "table"
+    and g.CurrentRun.Hero or nil
+  if not hero then return nil end
+  local cfg = {}
+  if type(hero.Weapons) == "table" then
+    for wname, equipped in pairs(hero.Weapons) do
+      if equipped and PRIMARY_TO_SPECIAL[wname] then
+        cfg.weaponName = wname
+        cfg.specialWeapon = PRIMARY_TO_SPECIAL[wname]
+        break
+      end
+    end
+  end
+  local speedMul, sprintMul, blinkMul = 1.0, nil, 1.0
+  local hasSpeed, hasBlink = false, false
+  if finite(hero.MoveSpeedMultiplier) and hero.MoveSpeedMultiplier > 0 then
+    speedMul = speedMul * hero.MoveSpeedMultiplier
+    hasSpeed = true
+  end
+  if finite(hero.SprintSpeedMultiplier) and hero.SprintSpeedMultiplier > 0 then
+    sprintMul = hero.SprintSpeedMultiplier
+  end
+  if finite(hero.BlinkRangeMultiplier) and hero.BlinkRangeMultiplier > 0 then
+    blinkMul = blinkMul * hero.BlinkRangeMultiplier
+    hasBlink = true
+  end
+  if type(hero.Traits) == "table" then
+    for i = 1, #hero.Traits do
+      local tr = hero.Traits[i]
+      if type(tr) == "table" then
+        if tr.IsWeaponEnchantment and type(tr.Name) == "string" then
+          cfg.aspectName = tr.Name
+        end
+        local pcs = tr.PropertyChanges
+        if type(pcs) == "table" then
+          for j = 1, #pcs do
+            local pc = pcs[j]
+            if type(pc) == "table" and finite(pc.ChangeValue) and pc.ChangeValue > 0 then
+              local ctype = pc.ChangeType or "Multiply"
+              if pc.Property == "Speed" and (pc.WeaponName == nil or pc.WeaponName == "Move") and ctype == "Multiply" then
+                speedMul = speedMul * pc.ChangeValue
+                hasSpeed = true
+              elseif pc.WeaponName == "WeaponBlink" and pc.Property == "Range" and ctype == "Multiply" then
+                blinkMul = blinkMul * pc.ChangeValue
+                hasBlink = true
+              elseif (pc.WeaponName == "WeaponSprint" or pc.Property == "SprintSpeed") and ctype == "Multiply" then
+                sprintMul = (sprintMul or 1.25) * pc.ChangeValue
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  if hasSpeed then cfg.speedMultiplier = speedMul end
+  if sprintMul then cfg.sprintMultiplier = sprintMul end
+  if hasBlink then cfg.blinkRangeMultiplier = blinkMul end
+  return cfg
+end
+
 -- D137 v0.2.0: Unified source-symmetric Phi -> Predictor pipeline (zero source branching,
 -- zero virtual gamepad / localPad / human-native / aiLocked branches).
-local function ensurePredictor(play, game)
+local function ensurePredictor(play, game, g)
   if type(play) ~= "table" then return nil end
+  local loadout = readLiveHeroLoadout(g)
+  if loadout and type(play.setHeroLoadout) == "function" then
+    play:setHeroLoadout(loadout)
+  end
+  if type(play.syncPredictorContext) == "function" then
+    local pred = play:syncPredictorContext(game, nil, g)
+    if play.own then
+      play.own.predictor = pred
+      play.own.padPhase = "d137-predictor"
+    end
+    return pred
+  end
   if not play.phiAdapter then
     play.phiAdapter = Phi.newAdapter()
   end
@@ -66,10 +154,21 @@ local function ensurePredictor(play, game)
         if type(lx) == "number" and type(ly) == "number" then hx, hy = lx, ly end
       end
     end
+    local isBlockedFn = nil
+    if type(play.isBlocked) == "function" then
+      isBlockedFn = play.isBlocked
+    elseif type(g) == "table" and type(g.IsLocationBlocked) == "function" then
+      local stockBlocked = g.IsLocationBlocked
+      isBlockedFn = function(px, py)
+        local ok, blk = pcall(stockBlocked, { Location = { X = px, Y = py }, CheckUnits = false })
+        return ok and blk == true
+      end
+    end
     play.predictor = Predictor.new({
       seat = play.seat or 1,
       x = hx,
       y = hy,
+      isBlocked = isBlockedFn,
     })
   end
   if play.seat and play.predictor.seat ~= play.seat then
@@ -83,6 +182,29 @@ local function ensurePredictor(play, game)
     play.client.predictor = play.predictor
   end
   return play.predictor
+end
+
+-- D137 §3.3: bind guest gate local hit/hurt callbacks to Play's E_HIT / E_HURT producers.
+local function bindCombatCallbacks(gateState, play, localMode)
+  if type(gateState) ~= "table" then return end
+  if localMode == true or type(play) ~= "table" then
+    gateState.onLocalHit = nil
+    gateState.onLocalHurt = nil
+    gateState._combatBoundPlay = nil
+    return
+  end
+  if gateState._combatBoundPlay == play then return end
+  gateState._combatBoundPlay = play
+  gateState.onLocalHit = function(triggerArgs)
+    if type(play.onLocalHit) == "function" then
+      return play:onLocalHit(triggerArgs)
+    end
+  end
+  gateState.onLocalHurt = function(victim, triggerArgs)
+    if type(play.onLocalHurt) == "function" then
+      return play:onLocalHurt(triggerArgs or victim)
+    end
+  end
 end
 
 local function stepAgentBridge(state, ctx, play, now)
@@ -119,7 +241,7 @@ end
 function Guest.frame(state, ctx)
   if state.generation ~= ctx.generation then Guest.migrate(state, ctx) end
   local g, play, game, gateState, m, now = ctx.g, ctx.play, ctx.game, ctx.gateState, ctx.modules, ctx.now
-  ensurePredictor(play, game)
+  ensurePredictor(play, game, g)
   local modalOpen = m.GuestUi and m.GuestUi.modalOpen(play.view) or false
   local pauseOpen = pauseMenuOpen(ctx)
   local menuOpen = ((ctx.gui and ctx.gui.is_open and ctx.gui.is_open()) or modalOpen or pauseOpen) == true
@@ -174,6 +296,7 @@ function Guest.frame(state, ctx)
   local hubOk, localMode = pcall(HubLocal.frame, play.view.hub, play.view, g, m.Gate, gateState)
   warn(ctx, state, "hubError", "crossroads local mode", hubOk, localMode)
   if hubOk and localMode then
+    bindCombatCallbacks(gateState, play, true)
     -- Release any residual H2TOwnSeat block/pause state when returning to Crossroads local mode (e.g. after death).
     local own = play.own
     if own and (own.blocked or own.blockMode) and m.Own and type(m.Own.release) == "function" then
@@ -229,14 +352,30 @@ function Guest.frame(state, ctx)
     end
     return
   end
+  bindCombatCallbacks(gateState, play, false)
   local room = g.CurrentRun and g.CurrentRun.CurrentRoom
   local updated, reason = pcall(m.View.update, play.view, g, now, play.seat, game:HeroId(),
     not loading and room and room.Name or nil)
   if updated and reason and gateState and not loading then
-    if play.view.roomMeta and type(m.Gate.setRoomMeta) == "function" then
-      pcall(m.Gate.setRoomMeta, gateState, play.view.roomMeta)
+    local followMeta = play.view.roomMeta
+    local follow = play.view.follow
+    if type(followMeta) ~= "table" and type(follow) == "table" then
+      followMeta = follow
+    elseif type(followMeta) == "table" and type(follow) == "table"
+      and followMeta.inst == follow.inst and not followMeta.challengeEncounterName and follow.challengeEncounterName then
+      followMeta = {
+        name = followMeta.name,
+        inst = followMeta.inst,
+        flipped = followMeta.flipped,
+        encounterName = followMeta.encounterName,
+        encounterSpawns = followMeta.encounterSpawns,
+        challengeEncounterName = follow.challengeEncounterName,
+      }
     end
-    local followed, failure = pcall(m.Gate.follow, gateState, g, reason, now, play.view.follow)
+    if followMeta and type(m.Gate.setRoomMeta) == "function" then
+      pcall(m.Gate.setRoomMeta, gateState, followMeta)
+    end
+    local followed, failure = pcall(m.Gate.follow, gateState, g, reason, now, follow)
     if not followed then ctx.log.warning("[Hades2Together] guest view follow: " .. tostring(failure)) end
   end
   if not updated and reason ~= state.viewError and play.view.errorTrace then

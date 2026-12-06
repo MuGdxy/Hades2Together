@@ -1018,9 +1018,96 @@ end
 
 -- ---- Live Hardware Leaf-1 Sampler (ONLY place calling Leaf-1 APIs) --------
 
+-- Helper: reads physical gamepad left/right stick axes from explicit opts.gamepad,
+-- hardware axis query hooks, or Leaf-1 IsControlDown aim controls.
+local function readAxisPair(api, xNames, yNames)
+  local queryFn = nil
+  if type(api) == "table" then
+    if type(api.GetControlAxis) == "function" then
+      queryFn = api.GetControlAxis
+    elseif type(api.GetInputAxis) == "function" then
+      queryFn = api.GetInputAxis
+    elseif type(api.GetAxisValue) == "function" then
+      queryFn = api.GetAxisValue
+    end
+  end
+  if not queryFn then return nil, nil end
+  local function readOne(names)
+    for i = 1, #names do
+      local ok, val = pcall(queryFn, { Name = names[i] })
+      if ok and Phi.finite(val) then return val end
+    end
+    return nil
+  end
+  return readOne(xNames), readOne(yNames)
+end
+
+local function sampleGamepadAxes(leaf1Api, opts, down)
+  local pad = nil
+  if type(opts.gamepad) == "table" then
+    pad = opts.gamepad
+  elseif type(opts.readGamepad) == "function" then
+    local okP, resP = pcall(opts.readGamepad)
+    if okP and type(resP) == "table" then pad = resP end
+  elseif type(leaf1Api) == "table" then
+    local reader = (type(leaf1Api.GetGamepadState) == "function" and leaf1Api.GetGamepadState)
+      or (type(leaf1Api.ReadGamepadState) == "function" and leaf1Api.ReadGamepadState)
+      or nil
+    if reader then
+      local okP, resP = pcall(reader)
+      if okP and type(resP) == "table" then pad = resP end
+    end
+  end
+
+  local lx, ly, rx, ry = nil, nil, nil, nil
+  if type(pad) == "table" then
+    if Phi.finite(pad.leftX) then lx = pad.leftX
+    elseif type(pad.leftStick) == "table" and Phi.finite(pad.leftStick.x) then lx = pad.leftStick.x end
+    if Phi.finite(pad.leftY) then ly = pad.leftY
+    elseif type(pad.leftStick) == "table" and Phi.finite(pad.leftStick.y) then ly = pad.leftStick.y end
+    if Phi.finite(pad.rightX) then rx = pad.rightX
+    elseif type(pad.rightStick) == "table" and Phi.finite(pad.rightStick.x) then rx = pad.rightStick.x end
+    if Phi.finite(pad.rightY) then ry = pad.rightY
+    elseif type(pad.rightStick) == "table" and Phi.finite(pad.rightStick.y) then ry = pad.rightStick.y end
+  end
+
+  if lx == nil and ly == nil then
+    lx, ly = readAxisPair(leaf1Api, { "MoveX", "LeftStickX" }, { "MoveY", "LeftStickY" })
+  end
+  if rx == nil and ry == nil then
+    rx, ry = readAxisPair(leaf1Api, { "AimX", "RightStickX" }, { "AimY", "RightStickY" })
+  end
+
+  local hasAnalogLeft = lx ~= nil or ly ~= nil
+  local hasAnalogRight = rx ~= nil or ry ~= nil
+  lx = Phi.finite(lx) and lx or 0
+  ly = Phi.finite(ly) and ly or 0
+  rx = Phi.finite(rx) and rx or 0
+  ry = Phi.finite(ry) and ry or 0
+
+  -- Fallback to Leaf-1 IsControlDown right-stick / aim directional controls when analog axes are silent.
+  if rx == 0 and ry == 0 then
+    local aimL = down("AimLeft") or down("RightStickLeft")
+    local aimR = down("AimRight") or down("RightStickRight")
+    local aimU = down("AimUp") or down("RightStickUp")
+    local aimD = down("AimDown") or down("RightStickDown")
+    if aimL or aimR or aimU or aimD then
+      rx = (aimR and 1 or 0) - (aimL and 1 or 0)
+      ry = (aimD and 1 or 0) - (aimU and 1 or 0)
+      hasAnalogRight = true
+    end
+  end
+
+  local dzSq = Phi.DEADZONE * Phi.DEADZONE
+  local rightActive = (rx * rx + ry * ry) >= dzSq
+  local analogLeftActive = hasAnalogLeft and ((lx * lx + ly * ly) >= dzSq)
+  return lx, ly, rx, ry, hasAnalogLeft, hasAnalogRight, analogLeftActive, rightActive
+end
+
 -- Reads real peripheral Leaf-1 primitives (`IsControlDown`, `GetCursorWorldLocation`,
--- `GetAutoLockId`, `GetConfigOptionValue("UseMouse"|"SprintAutoHold")`) strictly
--- inside Layer-1 Φ and outputs a zero-source-tag canonical `Intent`.
+-- `GetAutoLockId`, `GetConfigOptionValue("UseMouse"|"SprintAutoHold")`) plus physical
+-- gamepad left/right stick axes strictly inside Layer-1 Φ and outputs a zero-source-tag
+-- canonical `Intent`.
 function Phi.sampleHardware(adapter, leaf1Api, heroPose, opts)
   if type(leaf1Api) ~= "table" then
     return Phi.empty()
@@ -1042,8 +1129,11 @@ function Phi.sampleHardware(adapter, leaf1Api, heroPose, opts)
     if okS and type(valS) == "boolean" then sprintAutoHold = valS end
   end
 
+  local lx, ly, rx, ry, hasAnalogLeft, _, analogLeftActive, rightActive = sampleGamepadAxes(leaf1Api, opts, down)
+  local useGamepad = (not useMouse) or rightActive or analogLeftActive
+
   local cursorWorld = nil
-  if useMouse and type(leaf1Api.GetCursorWorldLocation) == "function" then
+  if (not useGamepad) and useMouse and type(leaf1Api.GetCursorWorldLocation) == "function" then
     local okC, pt = pcall(leaf1Api.GetCursorWorldLocation, {})
     if okC and type(pt) == "table" then
       cursorWorld = copyVec2(pt)
@@ -1056,7 +1146,7 @@ function Phi.sampleHardware(adapter, leaf1Api, heroPose, opts)
       Id = opts.heroId,
       Arc = opts.autoLockArc,
       Range = opts.autoLockRange,
-      UseController = not useMouse,
+      UseController = useGamepad,
     })
     if okA and type(lockId) == "number" and lockId > 0 then
       autoLockId = floor(lockId)
@@ -1082,6 +1172,35 @@ function Phi.sampleHardware(adapter, leaf1Api, heroPose, opts)
     exorcismR = down("ExorcismRight"),
   }
 
+  local ctx = {
+    heroPos = heroPose,
+    primaryWeapon = opts.primaryWeapon,
+    specialWeapon = opts.specialWeapon,
+    castWeapon = opts.castWeapon,
+    hexWeapon = opts.hexWeapon,
+  }
+
+  if useGamepad then
+    if not hasAnalogLeft then
+      lx = (keys.right and 1 or 0) - (keys.left and 1 or 0)
+      ly = (keys.down and 1 or 0) - (keys.up and 1 or 0)
+    end
+    return Phi.fromGamepad(adapter, {
+      leftX = lx,
+      leftY = ly,
+      rightX = rx,
+      rightY = ry,
+      controls = keys,
+      autoLockId = autoLockId,
+      sprintAutoHold = sprintAutoHold,
+      useEdges = opts.useEdges ~= false,
+      blinkEnded = opts.blinkEnded == true,
+      blinkBlocked = opts.blinkBlocked == true,
+      canceledByAction = opts.canceledByAction == true,
+      targetObjectId = opts.targetObjectId,
+    }, ctx)
+  end
+
   return Phi.fromKeyboardMouse(adapter, {
     keys = keys,
     cursorWorld = cursorWorld,
@@ -1092,13 +1211,7 @@ function Phi.sampleHardware(adapter, leaf1Api, heroPose, opts)
     blinkBlocked = opts.blinkBlocked == true,
     canceledByAction = opts.canceledByAction == true,
     targetObjectId = opts.targetObjectId,
-  }, {
-    heroPos = heroPose,
-    primaryWeapon = opts.primaryWeapon,
-    specialWeapon = opts.specialWeapon,
-    castWeapon = opts.castWeapon,
-    hexWeapon = opts.hexWeapon,
-  })
+  }, ctx)
 end
 
 -- ---- Semantic CLI Segment Parser (zero bitmasks) --------------------------

@@ -1107,14 +1107,19 @@ local function objectStateOf(value, kind)
   return "present"
 end
 
--- D137 M-02 (flipped) & M-03 (encounterName, encounterSpawns) reader.
+-- D137 M-02 (flipped) & M-03 (encounterName, encounterSpawns, challengeEncounterName) reader.
 function WorldView.readRoomMeta(g)
-  if type(g) ~= "table" then return { flipped = false, encounterName = nil, encounterSpawns = {} } end
+  if type(g) ~= "table" then
+    return { flipped = false, encounterName = nil, encounterSpawns = {}, challengeEncounterName = nil }
+  end
   local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
   local curRoom = run and type(run.CurrentRoom) == "table" and run.CurrentRoom or nil
   local flipped = curRoom ~= nil and curRoom.Flipped == true
   local enc = curRoom and type(curRoom.Encounter) == "table" and curRoom.Encounter or nil
   local encName = enc and resourceName(enc.Name) or nil
+  local chEnc = curRoom and type(curRoom.ChallengeEncounter) == "table" and curRoom.ChallengeEncounter or nil
+  local chEncName = (chEnc and resourceName(chEnc.Name))
+    or (curRoom and resourceName(curRoom.ChallengeEncounterName)) or nil
   local spawns, seen = {}, {}
   local function addSpawn(name)
     local valid = resourceName(name)
@@ -1151,6 +1156,7 @@ function WorldView.readRoomMeta(g)
     flipped = flipped,
     encounterName = encName,
     encounterSpawns = spawns,
+    challengeEncounterName = chEncName,
   }
 end
 
@@ -1482,6 +1488,7 @@ function WorldView.readObservableDofs(game, g, actors, tick, maxPlayers)
       flipped = meta.flipped,
       encounterName = meta.encounterName,
       encounterSpawns = meta.encounterSpawns,
+      challengeEncounterName = meta.challengeEncounterName,
       exitsUnlocked = room.exitsUnlocked == true,
     },
     heroes = heroes,
@@ -1727,6 +1734,7 @@ function WorldView.snapshot(game, g, actors, tick, maxPlayers, ack)
     view.flipped = roomMeta.flipped
     if roomMeta.encounterName then view.encounterName = roomMeta.encounterName end
     if #roomMeta.encounterSpawns > 0 then view.encounterSpawns = roomMeta.encounterSpawns end
+    if roomMeta.challengeEncounterName then view.challengeEncounterName = roomMeta.challengeEncounterName end
     if type(game.WorldBuyView) == "function" then view.buy = game:WorldBuyView(room.id) end
     local seen = {}
     local function add(e, id)
