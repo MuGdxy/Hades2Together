@@ -1969,5 +1969,332 @@ runTest("7. Astra R8 #1/#2/#3: non-yielding Selene close with retail waitUnmodif
   assert(coroutine.resume(talCoRev))
 end)
 
+-- ============================================================================
+-- Test 8: Astra R9 Closure — Path of Stars Final-Node Extra-Point Close,
+--         Pre-Screen Pickup Wait Single-Payout, & Repeatable AcquireFunctionName
+-- ============================================================================
+runTest("8. Astra R9 #1/#2/#3: final-node extra-point closes TalentScreen & unlocks exits, pre-screen OpenTalentScreen pickup wait prevents double-payout, and repeatable PotionUsesTalent dispatches AcquireFunctionName", function()
+  local fx = makeEnv()
+  local Session = fx.env.import("protocol/session.lua")
+  local Game = fx.env.import("hack/game.lua")
+  local Server = fx.env.import("authority/server.lua")
+  local Messages = fx.env.import("protocol/messages.lua")
+  local NetBudget = fx.env.import("protocol/net_budget.lua")
+  local SteamTransport = fx.env.import("net/steam_transport.lua")
+  local BinWire = fx.env.import("protocol/bin_wire.lua")
+
+  fx.g.TraitData = {
+    SpellTimeSlowTrait = { Name = "SpellTimeSlowTrait", Icon = "IconTimeSlow" },
+    TalentNode1 = { Name = "TalentNode1" },
+    TalentNode2 = { Name = "TalentNode2" },
+    TalentNode3 = { Name = "TalentNode3" },
+    PotionUsesTalent = {
+      Name = "PotionUsesTalent",
+      AcquireFunctionName = "GrantPotionBonusCharges",
+      AcquireFunctionArgs = { BonusCharges = 1 },
+    },
+  }
+  fx.g.UIData = { SpellMenuId = "SpellMenu", TalentMenuId = "TalentMenu" }
+  fx.g.ScreenData = {
+    TalentScreen = {
+      Name = "TalentScreen",
+      BlockExitsReady = true,
+      DefaultTalentScale = 1,
+      Components = {},
+      ComponentData = {},
+    },
+  }
+  for _, name in ipairs({
+    "TitleText", "SpellIcon", "SpellFrame", "SpellText", "SpellDescription",
+    "CloseButton", "TalentPointText", "TalentPin", "TalentHover", "BackgroundImage",
+  }) do
+    fx.g.ScreenData.TalentScreen.Components[name] = { Id = 1 }
+  end
+  fx.g.CurrentRun.Hero.ImmuneToForceFlags = {}
+  fx.g.CurrentRun.CurrentRoom.ActiveEncounters = {}
+  fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+  fx.g.GlobalVoiceLines = {}
+  fx.g.ScreenAnchors = {}
+
+  local empty = function() end
+  for _, fnName in ipairs({
+    "SetInvulnerable", "SetVulnerable", "SetThingProperty", "InvalidateCheckpoint",
+    "HideCombatUI", "RecordConsumableItem", "SetAlpha", "AltAspectRatioFramesShow",
+    "AltAspectRatioFramesHide", "SetConfigOption", "ModifyTextBox", "HideTopMenuScreenTooltips",
+    "ClearUseTarget", "SetAnimation", "UnfreezePlayerUnit", "ShowCombatUI",
+    "UpdateTalentContextualAction", "RecreateTalentTree", "UpdateAdditionalTalentPointButton",
+    "TalentScreenCloseFinishedPresentation", "DebugPrint", "Shake", "StopSound",
+    "SetThreadWait", "AdjustFullscreenBloom", "AdjustColorGrading", "DrawScreenRelative",
+    "ShakeScreen", "AddTimerBlock", "RemoveTimerBlock", "RemoveScreenEdgeIndicator",
+    "LoadVoiceBanks", "CreateTalentTreeIcons", "UpdateTalentButtons", "GetNarrativeDataValue",
+    "GetRandomEligibleTextLines", "UseableOn", "UseableOff", "CreateAnimation",
+    "AddInputBlock", "RemoveInputBlock", "CreateTextBox", "CreateTextBoxWithFormat",
+    "SetInteractProperty", "AttachLua", "TeleportCursor",
+  }) do
+    fx.g[fnName] = empty
+  end
+  fx.g.CreateScreenFromData = function(sc)
+    sc.Components = sc.Components or {}
+    for k, v in pairs(fx.g.ScreenData.TalentScreen.Components) do
+      sc.Components[k] = sc.Components[k] or { Id = v.Id }
+    end
+  end
+  fx.g.GetAllIds = function() return { 901, 902 } end
+  fx.g.GetTraitFrame = function() return "Frame" end
+  fx.g.SpawnObstacle = function() return 55 end
+  fx.g.CreateScreenObstacle = function() return 44 end
+  fx.g.HasRoomRequiredObject = function() return false end
+  fx.g.ConcatTableValues = function(dst, src)
+    if type(src) == "table" then
+      for _, v in ipairs(src) do dst[#dst + 1] = v end
+    end
+  end
+  fx.g.UnlockRoomExits = function(_, room) room.ExitsUnlocked = true end
+  fx.g.OnScreenOpened = function(sc) fx.g.ActiveScreens[sc.Name] = sc end
+  fx.g.OnScreenCloseStarted = function(sc)
+    if type(sc) == "table" then sc.Closing = true; sc.KeepOpen = false end
+  end
+  fx.g.OnScreenCloseFinished = function(sc)
+    if type(sc) == "table" and sc.Name then fx.g.ActiveScreens[sc.Name] = nil end
+  end
+  local inputLoopEntries = 0
+  fx.g.HandleScreenInput = function()
+    inputLoopEntries = inputLoopEntries + 1
+    coroutine.yield("input_loop")
+  end
+  fx.g.wait = function() coroutine.yield("wait") end
+  fx.g.HeroHasTrait = function() return false end
+  fx.g.GetHeroTrait = function(name) return { Name = name, Icon = "Icon" } end
+  fx.g.CreateTalentTree = function()
+    return {
+      [1] = {
+        [1] = { Name = "TalentNode1", Rarity = "Common" },
+        [2] = { Name = "TalentNode2", Rarity = "Common" },
+      },
+      [2] = {
+        [1] = { Name = "TalentNode3", Rarity = "Rare", LinkFrom = { 1 } },
+      },
+    }
+  end
+  fx.g.CurrentRun.Hero.SlottedSpell = {
+    Name = "SpellTimeSlow",
+    TraitName = "SpellTimeSlowTrait",
+    Talents = fx.g.CreateTalentTree(),
+  }
+
+  local retailEnv = setmetatable(fx.g, { __index = _G })
+  loadRetailFunction("Main.lua", "waitUnmodified", retailEnv)
+  loadRetailFunction("UILogic.lua", "CloseScreen", retailEnv)
+  loadRetailFunction("RoomLogic.lua", "CheckRoomExitsReady", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "SetPlayerInvulnerable", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "SetPlayerVulnerable", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "AddPlayerImmuneToForce", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "RemovePlayerImmuneToForce", retailEnv)
+  loadRetailFunction("SpellLogic.lua", "UpdateTalentPointInvestedCache", retailEnv)
+  loadRetailFunction("SpellLogic.lua", "GrantPotionBonusCharges", retailEnv)
+  loadRetailFunction("EventPresentation.lua", "LootPickupPresentation", retailEnv)
+  loadRetailFunction("RoomPresentation.lua", "BoonInteractPresentation", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "OpenTalentScreen", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "LeaveTalentTree", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "TryCloseTalentTree", retailEnv)
+  loadRetailFunction("TalentScreenLogic.lua", "OnTalentPressed", retailEnv)
+
+  local session = Session.new("serve", 4)
+  local game = Game.new(session)
+  game.map = "F_Combat01"
+  game.roomLoad = {
+    room = fx.g.CurrentRun.CurrentRoom, name = "F_Combat01", generation = 1,
+    mapState = fx.g.SessionMapState, run = fx.g.CurrentRun, encounters = {}, encounterSerial = 0, id = 1,
+  }
+  game:InstallHooks()
+
+  local now = 10.0
+  local clock = function() return now end
+  local pipe = makeSteamPipe()
+  local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
+  local _, c1 = pipe.connectClient("76561198000980001", SteamTransport, clock)
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  server:step(); c1:drain()
+  local env1 = Messages.env(1, 1, 1, 0, server.tick, now)
+
+  local function advanceToInputLoop(co)
+    for _ = 1, 20 do
+      local okStep, tag = coroutine.resume(co)
+      assert(okStep, tostring(tag))
+      if tag == "input_loop" then return true end
+      if coroutine.status(co) == "dead" then return false end
+    end
+    error("OpenTalentScreen did not reach HandleScreenInput")
+  end
+
+  -- 8a. Astra R9 Blocker #1: Investing the final remaining node with extra NumTalentPoints (both 1 and >1)
+  --     MUST set AllInvested=true, detach TalentScreen, satisfy CheckRoomExitsReady, and unlock exits!
+  for _, startPts in ipairs({ 1, 3 }) do
+    fx.g.CurrentRun.Hero.SlottedSpell.Talents = fx.g.CreateTalentTree()
+    local tree = fx.g.CurrentRun.Hero.SlottedSpell.Talents
+    tree[1][2].Invested = true
+    tree[2][1].Invested = true
+    fx.g.CurrentRun.NumTalentPoints = startPts
+    fx.g.CurrentRun.InvestedTalentPoints = 0
+    fx.g.CurrentRun.AllSpellInvestedCache = false
+    fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+
+    local talCo = coroutine.create(function()
+      fx.g.OpenTalentScreen({ ReadOnly = false }, { Name = "MinorTalentDrop", ObjectId = 55, AddTalentPoints = 1 })
+    end)
+    assert(advanceToInputLoop(talCo), "OpenTalentScreen reached input loop")
+    local liveT = assert(fx.g.ActiveScreens.TalentScreen)
+    liveT.AllInvested = false
+    liveT.KeepOpen = true
+    liveT.BlockExitsReady = true
+    eq(fx.g.CheckRoomExitsReady(fx.g.CurrentRun.CurrentRoom), false, "exits blocked while TalentScreen open")
+
+    c1:send(Messages.eTalentInvest(env1, { opToken = 1000 + startPts, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+
+    fx.g.LeaveTalentTree(liveT, {})
+    eq(tree[1][1].Invested, true, "final node invested (startPts=" .. startPts .. ")")
+    eq(fx.g.CurrentRun.NumTalentPoints, startPts - 1, "extra NumTalentPoints decremented once")
+    eq(fx.g.CurrentRun.AllSpellInvestedCache, true, "retail UpdateTalentPointInvestedCache reports tree complete")
+    eq(liveT.AllInvested, true, "liveT.AllInvested set true on final node")
+    eq(liveT.KeepOpen, false, "liveT.KeepOpen cleared on final node")
+    eq(fx.g.ActiveScreens.TalentScreen, nil, "TalentScreen detached immediately on final node")
+    eq(game.seatTalentSessions[1], nil, "seatTalentSessions[1] cleared on final node")
+    eq(fx.g.CheckRoomExitsReady(fx.g.CurrentRun.CurrentRoom), true, "retail CheckRoomExitsReady now true")
+    eq(fx.g.CurrentRun.CurrentRoom.ExitsUnlocked, true, "room exits unlocked after final node")
+    assert(coroutine.resume(talCo))
+    eq(coroutine.status(talCo), "dead", "OpenTalentScreen coroutine exited cleanly")
+  end
+
+  -- 8b. Astra R9 Major #2: Pre-screen OpenTalentScreen pickup presentation wait (LootPickupPresentation)
+  --     MUST reject early network E_TALENT_INVEST so 1-point MinorTalentDrop pays strictly ONCE!
+  fx.g.CurrentRun.Hero.SlottedSpell.Talents = fx.g.CreateTalentTree()
+  fx.g.CurrentRun.NumTalentPoints = 0
+  fx.g.CurrentRun.InvestedTalentPoints = 0
+  fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+  local talPickupCo = coroutine.create(function()
+    fx.g.OpenTalentScreen({}, { Name = "MinorTalentDrop", ObjectId = 55, AddTalentPoints = 1 })
+  end)
+  local okP, whyP = coroutine.resume(talPickupCo)
+  eq(okP, true, "OpenTalentScreen started pickup presentation: " .. tostring(whyP))
+  eq(fx.g.ActiveScreens.TalentScreen, nil, "ActiveScreens.TalentScreen is nil during pickup wait")
+  eq(coroutine.status(talPickupCo), "suspended", "OpenTalentScreen suspended in pickup presentation")
+
+  c1:drain()
+  c1:send(Messages.eTalentInvest(env1, { opToken = 1010, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  ok(hasErrorReason(c1:drain(), "talent_screen_not_ready"), "pre-screen E_TALENT_INVEST rejected with talent_screen_not_ready")
+  local treePickup = fx.g.CurrentRun.Hero.SlottedSpell.Talents
+  eq(treePickup[1][1].Invested, nil, "pre-screen E_TALENT_INVEST did NOT invest [1][1]")
+  eq(fx.g.CurrentRun.InvestedTalentPoints, 0, "pre-screen E_TALENT_INVEST left InvestedTalentPoints == 0")
+
+  -- Even with extra NumTalentPoints > 0, pre-screen wait still rejects!
+  fx.g.CurrentRun.NumTalentPoints = 1
+  c1:drain()
+  c1:send(Messages.eTalentInvest(env1, { opToken = 1011, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  ok(hasErrorReason(c1:drain(), "talent_screen_not_ready"), "pre-screen E_TALENT_INVEST rejected even with NumTalentPoints > 0")
+  eq(fx.g.CurrentRun.NumTalentPoints, 1, "pre-screen reject preserved NumTalentPoints")
+  fx.g.CurrentRun.NumTalentPoints = 0
+
+  -- Resume OpenTalentScreen until HandleScreenInput -> local OnTalentPressed grants strictly 1 pick!
+  assert(advanceToInputLoop(talPickupCo), "OpenTalentScreen reached HandleScreenInput after pickup wait")
+  local livePickup = assert(fx.g.ActiveScreens.TalentScreen)
+  local localPressCo = coroutine.create(fx.g.OnTalentPressed)
+  local okLP, whyLP = coroutine.resume(localPressCo, livePickup, { Id = 3, Valid = true, TalentColumn = 1, TalentRow = 2 })
+  eq(okLP, true, "local OnTalentPressed succeeded after pickup wait: " .. tostring(whyLP))
+  eq(treePickup[1][1].Invested, nil, "first node stayed nil")
+  eq(treePickup[1][2].Invested, true, "second node invested by local UI")
+  eq(fx.g.CurrentRun.InvestedTalentPoints, 1, "MinorTalentDrop granted strictly 1 selection")
+  eq(fx.g.CurrentRun.NumTalentPoints, 0, "NumTalentPoints stayed 0")
+  for _ = 1, 10 do
+    if coroutine.status(localPressCo) == "dead" then break end
+    assert(coroutine.resume(localPressCo))
+  end
+  eq(coroutine.status(localPressCo), "dead", "local OnTalentPressed coroutine finished cleanly")
+  eq(fx.g.ActiveScreens.TalentScreen, nil, "local OnTalentPressed detached TalentScreen on close")
+  assert(coroutine.resume(talPickupCo))
+
+  -- Defense-in-depth Guard #2: if an in-flight session is already exhausted before OnScreenOpened,
+  -- opening the screen immediately closes/detaches it and skips HandleScreenInput!
+  local entriesBeforeGuard2 = inputLoopEntries
+  local talGuardCo = coroutine.create(function()
+    fx.g.OpenTalentScreen({}, { Name = "MinorTalentDrop", ObjectId = 55, AddTalentPoints = 1 })
+  end)
+  assert(coroutine.resume(talGuardCo))
+  eq(fx.g.ActiveScreens.TalentScreen, nil, "Guard #2 suspended before OnScreenOpened")
+  local inFlightSess = assert(game.seatTalentSessions[1])
+  inFlightSess.baseAvailable = false
+  inFlightSess.consumed = true
+  local reachedLoop = advanceToInputLoop(talGuardCo)
+  eq(reachedLoop, false, "already-consumed in-flight session skipped HandleScreenInput")
+  eq(inputLoopEntries, entriesBeforeGuard2, "HandleScreenInput not entered on already-consumed session")
+  eq(fx.g.ActiveScreens.TalentScreen, nil, "already-consumed TalentScreen detached on open")
+
+  -- 8c. Astra R9 Major #3: Repeatable PotionUsesTalent dispatches AcquireFunctionName (GrantPotionBonusCharges)
+  --     in BOTH flushQueuedTalents (network close with locally queued node) AND HandleTalentInvest (direct network invest)!
+  fx.g.CurrentRun.Hero.SlottedSpell.Talents = fx.g.CreateTalentTree()
+  fx.g.CurrentRun.NumTalentPoints = 0
+  fx.g.CurrentRun.InvestedTalentPoints = 0
+  fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+  fx.g.CurrentRun.Hero.SlottedTraits = { Spell = "SpellPotionTrait" }
+
+  local potion = { Name = "PotionUsesTalent", Level = 1 }
+  local slotted = { RemainingUses = 2 }
+  local savedHeroHas = fx.g.HeroHasTrait
+  local savedGetHero = fx.g.GetHeroTrait
+  fx.g.HeroHasTrait = function(n) return n == potion.Name end
+  fx.g.GetHeroTrait = function(n)
+    if n == potion.Name then return potion
+    elseif n == "SpellPotionTrait" then return slotted
+    else return { Name = n, Icon = "Icon" } end
+  end
+  fx.g.IncreaseTraitLevel = function(t) t.Level = (t.Level or 1) + 1 end
+
+  -- Path 1: Queued repeatable PotionUsesTalent flushed during network close matches retail TryCloseTalentTree!
+  local talChargeCo = coroutine.create(function()
+    fx.g.OpenTalentScreen({ ReadOnly = false }, { Name = "MinorTalentDrop", ObjectId = 55, AddTalentPoints = 1 })
+  end)
+  assert(advanceToInputLoop(talChargeCo), "OpenTalentScreen reached input loop for charge test")
+  local liveCharge = assert(fx.g.ActiveScreens.TalentScreen)
+  local queueNode = fx.g.CurrentRun.Hero.SlottedSpell.Talents[1][2]
+  queueNode.Name = potion.Name
+  queueNode.QueuedInvested = true
+  liveCharge.QueuedTalents = { queueNode }
+
+  c1:send(Messages.eTalentInvest(env1, { opToken = 1020, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  eq(potion.Level, 2, "flushed queued PotionUsesTalent leveled 1 -> 2")
+  eq(slotted.RemainingUses, 3, "flushed queued PotionUsesTalent dispatched GrantPotionBonusCharges (2 -> 3)")
+  local networkUses = slotted.RemainingUses
+
+  -- Compare against raw retail TryCloseTalentTree on identical state!
+  potion.Level, slotted.RemainingUses = 1, 2
+  queueNode.Invested = nil
+  local rawRefScreen = { Name = "TalentScreen", AllInvested = true, Components = liveCharge.Components, QueuedTalents = { queueNode }, ReadOnly = false }
+  local rawRefEnv = setmetatable({}, { __index = fx.g })
+  loadRetailFunction("TalentScreenLogic.lua", "TryCloseTalentTree", rawRefEnv)
+  local rawRefCo = coroutine.create(rawRefEnv.TryCloseTalentTree)
+  local okRef, refTag = coroutine.resume(rawRefCo, rawRefScreen, {})
+  eq(okRef, true, "raw retail TryCloseTalentTree succeeded: " .. tostring(refTag))
+  eq(networkUses, slotted.RemainingUses, "network close RemainingUses matches retail TryCloseTalentTree (3 == 3)")
+  assert(coroutine.resume(talChargeCo))
+
+  -- Path 2: Direct network HandleTalentInvest on already-owned repeatable PotionUsesTalent!
+  fx.g.CurrentRun.Hero.SlottedSpell.Talents = fx.g.CreateTalentTree()
+  fx.g.CurrentRun.Hero.SlottedSpell.Talents[1][1].Name = potion.Name
+  potion.Level, slotted.RemainingUses = 1, 2
+  fx.g.CurrentRun.NumTalentPoints = 0
+  assert(game:OpenTalentOffer(1, 1))
+  c1:send(Messages.eTalentInvest(env1, { opToken = 1021, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[1][1].Invested, true, "direct network invest marked PotionUsesTalent node invested")
+  eq(potion.Level, 2, "direct network invest leveled PotionUsesTalent 1 -> 2")
+  eq(slotted.RemainingUses, 3, "direct network invest dispatched GrantPotionBonusCharges (2 -> 3)")
+
+  fx.g.HeroHasTrait = savedHeroHas
+  fx.g.GetHeroTrait = savedGetHero
+end)
+
 io.write(("\nW8-B Progression & Shop Suite Summary: %d passed, %d failed\n"):format(passed, failed))
 if failed > 0 then os.exit(1) end
