@@ -534,7 +534,7 @@ test("the client declares view=2 and validates snap2/ev2 on its real accept path
   eq(hello.t, "hello"); eq(hello.view, 2)
   -- Every client is a view client: none connects without a view state.
   eq(pcall(Connection.connect, api, 27780, "Guest", "127.0.0.1", false), false, "client without a view")
-  eq(client:accept({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 4 }), true)
+  eq(client:accept({ t = "welcome", protocol = 1, playerId = 2, maxPlayers = 4, bin = 1 }), true)
   local good = snap(1, 5, 7, { brawler("7:9", 1, 2, 3) })
   eq(client:accept(good), true)
   eq(client:accept(snap(1, 5, 7, {})), nil, "same tick ignored")

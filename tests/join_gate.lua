@@ -24,9 +24,11 @@ function env.import(path)
   return modules[path]
 end
 
+local BinWire = env.import("protocol/bin_wire.lua")
 local Codec = env.import("protocol/codec.lua")
 local Messages = env.import("protocol/messages.lua")
 local Session = env.import("protocol/session.lua")
+local Tcp = env.import("net/tcp.lua")
 local WorldView = env.import("hack/world_view.lua")
 local Server = env.import("authority/server.lua")
 local Game = env.import("hack/game.lua")
@@ -85,6 +87,18 @@ local function frames(data)
 end
 local function socket()
   local s = { incoming = "", sent = "" }
+  local rSock = { incoming = "" }
+  function rSock:settimeout() return true end
+  function rSock:receive(n)
+    local b = self.incoming:sub(1, n)
+    self.incoming = self.incoming:sub(#b + 1)
+    if #b == n then return b end
+    return nil, "timeout", b
+  end
+  function rSock:send(d) return #d end
+  function rSock:close() end
+  local reader = assert(Tcp.attach(rSock))
+  reader.autoResync = false
   function s:settimeout() return true end
   function s:receive(n)
     if self.closed then return nil, "closed" end
@@ -95,7 +109,17 @@ local function socket()
   end
   function s:send(data) self.sent = self.sent .. data; return #data end
   function s:close() self.closed = true end
-  function s:read() local out = frames(self.sent); self.sent = ""; return out end
+  function s:read()
+    rSock.incoming = rSock.incoming .. self.sent
+    self.sent = ""
+    local out = {}
+    while true do
+      local batch = reader:drain()
+      if #batch == 0 then break end
+      for _, it in ipairs(batch) do out[#out + 1] = it.msg end
+    end
+    return out
+  end
   return s
 end
 local function socketApi()
@@ -166,7 +190,7 @@ local function joinLine(server, api)
     if line:find("^join ") then return line end
   end
 end
-local function hello(api, name) return api.connect(Messages.hello(name, nil, 2)) end
+local function hello(api, name) return api.connect(Messages.hello(name, nil, 2, nil, BinWire.VERSION)) end
 
 test("S: a new identity during a night is held: queue message, no seat, no hello timeout, readback", function()
   local facts = {}
@@ -316,7 +340,7 @@ test("C: the client takes the queue message and keeps waiting; the welcome seats
   eq(client:accept(Messages.queue("night")), true, "queue accepted before a seat")
   eq(client.queued, "night")
   eq(client:accept({ t = "queue", reason = "bogus" }), false, "an invalid queue message")
-  eq(client:accept(Messages.welcome(3, 4)), true)
+  eq(client:accept(Messages.welcome(3, 4, BinWire.VERSION)), true)
   eq(client.playerId, 3); eq(client.queued, nil, "seated")
 end)
 

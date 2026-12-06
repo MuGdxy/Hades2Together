@@ -543,7 +543,7 @@ runTest("T2_RoomSwitch_ReconnectSeatGen_And_Rebound_ZeroStaleRejects", function(
   adj:registerSeat(2, { seatGen = 2, isRemote = true, pose = { x = 200, y = 900 } })
 
   local client2 = makeMockClient(env, nil, nil, play.view)
-  client2:enqueueInbound({ t = "welcome", protocol = Messages.PROTOCOL, playerId = 2, maxPlayers = 4, generation = 2 })
+  client2:enqueueInbound({ t = "welcome", protocol = Messages.PROTOCOL, playerId = 2, maxPlayers = 4, bin = 1, generation = 2 })
   play.client = client2
   play.seat = nil
 

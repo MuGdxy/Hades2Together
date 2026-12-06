@@ -73,7 +73,7 @@ objects[557401] = { name = "ErebusExitDoor", X = 1500, Y = 300 }
 
 local view = View.new()
 local client = assert(Connection.connect(api, 27780, "Guest", "127.0.0.1", false, view))
-local welcome = env.import("protocol/codec.lua").encode({ t = "welcome", protocol = 1, playerId = seat, maxPlayers = maxPlayers })
+local welcome = env.import("protocol/codec.lua").encode({ t = "welcome", protocol = 1, playerId = seat, maxPlayers = maxPlayers, bin = 1 })
 inbox = string.char(0, 0, math.floor(#welcome / 256), #welcome % 256) .. welcome
 local base = 50
 local next = 1

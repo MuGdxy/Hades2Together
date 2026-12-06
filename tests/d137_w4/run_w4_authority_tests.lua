@@ -478,11 +478,11 @@ runTest("1. Opus route_noop closed: Server E_POSE/E_ATK_FIRE + CLI menu.lua inpu
 
   -- Connect Seat 1 ("Host") and Seat 2 ("Guest")
   local _, s1 = pipe.connectClient("76561198000000101", SteamTransport, clock)
-  s1:send("hello", Messages.hello("Host", nil, 2, nil, BinWire.VERSION))
+  s1:send(Messages.hello("Host", nil, 2, nil, BinWire.VERSION))
   s1:flush()
 
   local _, s2 = pipe.connectClient("76561198000000102", SteamTransport, clock)
-  s2:send("hello", Messages.hello("Guest", nil, 2, nil, BinWire.VERSION))
+  s2:send(Messages.hello("Guest", nil, 2, nil, BinWire.VERSION))
   s2:flush()
 
   server:poll()
@@ -508,13 +508,13 @@ runTest("1. Opus route_noop closed: Server E_POSE/E_ATK_FIRE + CLI menu.lua inpu
 
   -- Seat 2 sends real E_POSE moving (120,200) -> (129,200) + E_ATK_FIRE WeaponDagger + E_HIT on enemy 501
   local env2 = Messages.env(2, 1, 1, 0, 1, now)
-  s2:send("E_POSE", Messages.ePose(env2, {
+  s2:send(Messages.ePose(env2, {
     x = 129, y = 200, z = 0, vx = 540, vy = 0, vz = 0, aimAngle = 15, mode = "walk", ackSnapTick = 1,
   }), { lane = NetBudget.LANE_SNAPSHOT })
-  s2:send("E_ATK_FIRE", Messages.eAtkFire(env2, {
+  s2:send(Messages.eAtkFire(env2, {
     actionId = 1, weaponName = "WeaponDagger", origin = { x = 129, y = 200, z = 0 }, aimAngle = 15,
   }), { lane = NetBudget.LANE_EVENT })
-  s2:send("E_HIT", Messages.eHit(env2, {
+  s2:send(Messages.eHit(env2, {
     attackId = 1, hitSeq = 1, targetKey = 501, targetPos = { x = 180, y = 200 },
     weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
   }), { lane = NetBudget.LANE_EVENT })
@@ -605,10 +605,10 @@ runTest("2. Dual-seat weapon damage (20 vs 40) + remote DamageHero suppression +
   eq(game.adjudicate, server.adjudicate, "shared game.adjudicate == server.adjudicate")
 
   local _, s1 = pipe.connectClient("76561198000000201", SteamTransport, clock)
-  s1:send("hello", Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); s1:flush()
+  s1:send(Messages.hello("P1", nil, 2, nil, BinWire.VERSION)); s1:flush()
 
   local _, s2 = pipe.connectClient("76561198000000202", SteamTransport, clock)
-  s2:send("hello", Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); s2:flush()
+  s2:send(Messages.hello("P2", nil, 2, nil, BinWire.VERSION)); s2:flush()
 
   server:poll()
   fx.registerGuestHero(game, 2, guestHero, 220, 200)
@@ -628,18 +628,18 @@ runTest("2. Dual-seat weapon damage (20 vs 40) + remote DamageHero suppression +
   -- Both seats fire WeaponDagger with identical actionId=1 & seatGen=1, then hit enemy 601
   local e1 = Messages.env(1, 1, 1, 0, 1, now)
   local e2 = Messages.env(2, 1, 1, 0, 1, now)
-  s1:send("E_ATK_FIRE", Messages.eAtkFire(e1, {
+  s1:send(Messages.eAtkFire(e1, {
     actionId = 1, weaponName = "WeaponDagger", origin = { x = 200, y = 200, z = 0 }, aimAngle = 0,
   }), { lane = NetBudget.LANE_EVENT })
-  s2:send("E_ATK_FIRE", Messages.eAtkFire(e2, {
+  s2:send(Messages.eAtkFire(e2, {
     actionId = 1, weaponName = "WeaponDagger", origin = { x = 220, y = 200, z = 0 }, aimAngle = 0,
   }), { lane = NetBudget.LANE_EVENT })
-  s1:send("E_HIT", Messages.eHit(e1, {
+  s1:send(Messages.eHit(e1, {
     attackId = 1, hitSeq = 1, targetKey = 601, targetPos = { x = 250, y = 200 },
     weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
     projectileVolley = 1, distanceSquared = 2500,
   }), { lane = NetBudget.LANE_EVENT })
-  s2:send("E_HIT", Messages.eHit(e2, {
+  s2:send(Messages.eHit(e2, {
     attackId = 1, hitSeq = 1, targetKey = 601, targetPos = { x = 250, y = 200 },
     weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
     projectileVolley = 2, distanceSquared = 900,
@@ -687,12 +687,12 @@ runTest("2. Dual-seat weapon damage (20 vs 40) + remote DamageHero suppression +
   -- Seat 2 reports legal E_HURT from projectile 9901 first -> deducts HP ONCE & calls ExpireProjectiles!
   local srcSeq = server.adjudicate.projTrapTombstones[9901].sourceActionSeq
   local hurtTick = server.tick
-  s2:send("E_HURT", Messages.eHurt(Messages.env(2, 1, 1, 0, hurtTick, now), {
+  s2:send(Messages.eHurt(Messages.env(2, 1, 1, 0, hurtTick, now), {
     hurtId = 1, producer = "client", sourceKey = 601, sourceActionSeq = srcSeq,
     projKey = 9901, subHitIdx = 0, weaponName = "EnemyBolt", heroPos = { x = 220, y = 200 },
   }), { lane = NetBudget.LANE_EVENT })
   -- Seat 1 sends a fresh E_POSE so it is healthy/online before the silence handover test below.
-  s1:send("E_POSE", Messages.ePose(Messages.env(1, 1, 1, 0, hurtTick, now), {
+  s1:send(Messages.ePose(Messages.env(1, 1, 1, 0, hurtTick, now), {
     x = 200, y = 200, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = hurtTick,
   }), { lane = NetBudget.LANE_SNAPSHOT })
   s2:flush(); s1:flush()
@@ -704,7 +704,7 @@ runTest("2. Dual-seat weapon damage (20 vs 40) + remote DamageHero suppression +
   eq(fx.callCounts.ExpireProjectiles or 0, 1, "ExpireProjectiles called once on first legal E_HURT")
 
   -- Seat 1 ALSO tries to report E_HURT on the same non-piercing projectile (within tombstone grace) -> must be rejected!
-  s1:send("E_HURT", Messages.eHurt(Messages.env(1, 1, 1, 0, hurtTick, now), {
+  s1:send(Messages.eHurt(Messages.env(1, 1, 1, 0, hurtTick, now), {
     hurtId = 1, producer = "client", sourceKey = 601, sourceActionSeq = srcSeq,
     projKey = 9901, subHitIdx = 0, weaponName = "EnemyBolt", heroPos = { x = 200, y = 200 },
   }), { lane = NetBudget.LANE_EVENT })
@@ -724,7 +724,7 @@ runTest("2. Dual-seat weapon damage (20 vs 40) + remote DamageHero suppression +
   for stepIdx = 1, 18 do
     now = now + NetBudget.SIM_DT
     -- Seat 2 stays active with heartbeats/E_POSE
-    s2:send("E_POSE", Messages.ePose(Messages.env(2, 1, 1, 0, server.tick, now), {
+    s2:send(Messages.ePose(Messages.env(2, 1, 1, 0, server.tick, now), {
       x = 220, y = 200, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = server.tick,
     }), { lane = NetBudget.LANE_SNAPSHOT })
     s2:flush()
@@ -773,7 +773,7 @@ runTest("3. Real Lane 1 TAG_LANE1 <= 1150 B (zero allowOversize), packet-drop su
   local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
 
   local conn1, s1 = pipe.connectClient("76561198000000301", SteamTransport, clock)
-  s1:send("hello", Messages.hello("Runner", nil, 2, nil, BinWire.VERSION)); s1:flush()
+  s1:send(Messages.hello("Runner", nil, 2, nil, BinWire.VERSION)); s1:flush()
 
   -- Tick 1: first frame -> welcome + standalone Lane 0 `room` + Lane 0 `snap2_sync` keyframe
   server:step()
@@ -828,7 +828,7 @@ runTest("3. Real Lane 1 TAG_LANE1 <= 1150 B (zero allowOversize), packet-drop su
   ok(gotL1Tick3 ~= nil and gotL1Tick3.tick == 3, "client decoded Lane 1 tick 3 after dropping tick 2")
 
   -- Client ACKs tick 3 via E_POSE.ackSnapTick = 3
-  s1:send("E_POSE", Messages.ePose(Messages.env(1, 1, 1, 0, 3, now), {
+  s1:send(Messages.ePose(Messages.env(1, 1, 1, 0, 3, now), {
     x = 100, y = 200, z = 0, vx = 0, vy = 0, vz = 0, aimAngle = 0, mode = "idle", ackSnapTick = 3,
   }), { lane = NetBudget.LANE_SNAPSHOT })
   s1:flush()
@@ -856,7 +856,7 @@ runTest("3. Real Lane 1 TAG_LANE1 <= 1150 B (zero allowOversize), packet-drop su
     "tick 5 decoded cleanly against ACKed baseline tick 3")
 
   -- Client sends `snap_resync_req` -> next tick MUST deliver a Lane 0 `snap2_sync` keyframe!
-  s1:send("snap_resync_req", { t = "snap_resync_req" }, { lane = NetBudget.LANE_EVENT })
+  s1:send({ t = "snap_resync_req" }, { lane = NetBudget.LANE_EVENT })
   s1:flush()
   now = now + NetBudget.SNAP_DT
   server:step()
@@ -935,7 +935,7 @@ runTest("4. Reconnect generation + stale_room_inst rebound + validate-before-act
 
   -- Connect Seat 1 ("Alice") -> generation 1
   local _, c1 = pipe.connectClient("76561198000000401", SteamTransport, clock)
-  c1:send("hello", Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
   server:step()
   local items1 = c1:drain()
   eq(items1[1].kind, "welcome")
@@ -945,7 +945,7 @@ runTest("4. Reconnect generation + stale_room_inst rebound + validate-before-act
   c1:close("drop")
   server:poll()
   local _, c1b = pipe.connectClient("76561198000000402", SteamTransport, clock)
-  c1b:send("hello", Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1b:flush()
+  c1b:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1b:flush()
   server:step()
   local items1b = c1b:drain()
   eq(items1b[1].kind, "welcome")
@@ -954,7 +954,7 @@ runTest("4. Reconnect generation + stale_room_inst rebound + validate-before-act
 
   -- Send STALE generation (seatGen=1) E_INTERACT -> SeatUse MUST NOT BE CALLED (0 times!),
   -- and authority MUST proactively send back E_POSE rebound (seatGen=2) + room metadata!
-  c1b:send("E_INTERACT", Messages.eInteract(Messages.env(1, 1, 1, 0, 2, now), {
+  c1b:send(Messages.eInteract(Messages.env(1, 1, 1, 0, 2, now), {
     opId = 10, targetObjectId = 701, interactKind = "use", heroPos = { x = 100, y = 200 },
   }), { lane = NetBudget.LANE_EVENT })
   c1b:flush()
@@ -974,10 +974,10 @@ runTest("4. Reconnect generation + stale_room_inst rebound + validate-before-act
 
   -- Valid generation (seatGen=2), opId=42 -> executes SeatUse ONCE; duplicate opId=42 -> SeatUse STILL 1!
   local goodEnv = Messages.env(1, 2, 1, 0, 3, now)
-  c1b:send("E_INTERACT", Messages.eInteract(goodEnv, {
+  c1b:send(Messages.eInteract(goodEnv, {
     opId = 42, targetObjectId = 701, interactKind = "use", heroPos = { x = 100, y = 200 },
   }), { lane = NetBudget.LANE_EVENT })
-  c1b:send("E_INTERACT", Messages.eInteract(goodEnv, {
+  c1b:send(Messages.eInteract(goodEnv, {
     opId = 42, targetObjectId = 701, interactKind = "use", heroPos = { x = 100, y = 200 },
   }), { lane = NetBudget.LANE_EVENT })
   c1b:flush()
@@ -987,10 +987,10 @@ runTest("4. Reconnect generation + stale_room_inst rebound + validate-before-act
   eq(shrineRan, 1, "repeatable shrine ran strictly once")
 
   -- Semantic dispatch: `gift` -> GiveGift (NOT SeatUse); `reroll` -> AttemptReroll (NOT SeatUse)!
-  c1b:send("E_INTERACT", Messages.eInteract(goodEnv, {
+  c1b:send(Messages.eInteract(goodEnv, {
     opId = 43, targetObjectId = 702, interactKind = "gift", itemName = "GiftPoints", amount = 1, heroPos = { x = 100, y = 200 },
   }), { lane = NetBudget.LANE_EVENT })
-  c1b:send("E_INTERACT", Messages.eInteract(goodEnv, {
+  c1b:send(Messages.eInteract(goodEnv, {
     opId = 44, targetObjectId = 703, interactKind = "reroll", heroPos = { x = 100, y = 200 },
   }), { lane = NetBudget.LANE_EVENT })
   c1b:flush()
@@ -1025,7 +1025,7 @@ runTest("4. Reconnect generation + stale_room_inst rebound + validate-before-act
   c1b:drain()
 
   -- Now send stale roomInst=1 E_POSE
-  c1b:send("E_POSE", Messages.ePose(Messages.env(1, 2, 1, 0, server.tick, now), {
+  c1b:send(Messages.ePose(Messages.env(1, 2, 1, 0, server.tick, now), {
     x = 105, y = 200, z = 0, vx = 300, vy = 0, vz = 0, aimAngle = 0, mode = "walk", ackSnapTick = server.tick,
   }), { lane = NetBudget.LANE_SNAPSHOT })
   c1b:flush()

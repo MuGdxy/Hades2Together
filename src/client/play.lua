@@ -247,7 +247,6 @@ function Play:joinSteamHost(hostSteamId64, virtualPort, lobbyId)
     self.client = nil
   end
   self.seat = nil
-  self.sentButtons = nil
   self.left = nil
   self.steamTarget = {
     hostSteamId64 = hostSteamId64,
@@ -605,8 +604,6 @@ function Play:onLocalHit(spec, triggerArgs)
   return msg, laneOrErr
 end
 
-Play.reportLocalHit = Play.onLocalHit
-
 -- D137 W8-A (Astra Major #2): Bind a locally spawned hero projectile ID (from
 -- OnProjectileCreation / fire callback) to its originating predicted fire actionId.
 function Play:onLocalProjectileCreate(spec, triggerArgs)
@@ -629,8 +626,6 @@ function Play:onLocalProjectileCreate(spec, triggerArgs)
     sourceProjectile = spec.sourceProjectile or spec.SourceProjectile or spec.Name,
   })
 end
-
-Play.bindLocalProjectile = Play.onLocalProjectileCreate
 
 -- Client-side bilateral combat producer: enemy attack / projectile hit on local hero -> Lane 0 E_HURT.
 function Play:onLocalHurt(spec, triggerArgs)
@@ -745,8 +740,6 @@ function Play:onLocalHurt(spec, triggerArgs)
   return msg, laneOrErr
 end
 
-Play.reportLocalHurt = Play.onLocalHurt
-
 -- Per-draw-frame low-latency socket drain (called on frames between fixed-step
 -- input sends so arriving snap2/ev2 are presented immediately without waiting
 -- up to 33ms for the next input step).
@@ -764,7 +757,6 @@ function Play:pollIncoming()
     self:syncLivePause(false)
     if self.client then self.client:close() end
     self.client, self.seat = nil, nil
-    self.sentButtons = nil
     self:resetConnectionPredictorState()
     self.connection, self.retryAt, self.sentSeq = "retrying", now + 1, 0
     if self.left then self.connection, self.retryAt = "left", math.huge end
@@ -974,7 +966,7 @@ function Play:step(game, menuOpen)
         self.client:ping(now)
       end
       if self.view and self.client then
-        local rtt = self.client.rttMs or self.client.pingMs
+        local rtt = self.client.rttMs
         if type(rtt) == "number" and rtt == rtt and rtt >= 0 then
           self.view.rttMs = rtt
         end
@@ -993,7 +985,6 @@ function Play:step(game, menuOpen)
     self:syncLivePause(false)
     if self.client then self.client:close() end
     self.client, self.seat = nil, nil
-    self.sentButtons = nil
     self:resetConnectionPredictorState()
     self.connection, self.retryAt, self.sentSeq = "retrying", now + 1, 0
     -- D088: after a leave the window stays away until Play:rejoin.

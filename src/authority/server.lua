@@ -51,11 +51,6 @@ local Server = {
 }
 -- Strict Lane 1 payload ceiling: 1146 B payload + 4 B wire length header = 1150 B MTU red line.
 local LANE1_PAYLOAD_MAX_BYTES = NetBudget.LANE1_MAX_PACKET_BYTES - 4
-local SUPPORTS_CHALLENGE_ENC = (type(Messages.room) == "function")
-  and (Messages.room({
-    name = "A", inst = 1, flipped = false, encounterName = "A",
-    encounterSpawns = {}, challengeEncounterName = "B",
-  }).challengeEncounterName == "B")
 Server.STATE_SCHEMA = 1 -- resident state schema (src/reload.lua): the live server: peers, seats, edge queues
 Server.__index = Server
 
@@ -168,12 +163,8 @@ local function defaultLaneFor(kind)
 end
 
 local function sendMsg(server, peer, message, now, opts)
-  local sendOpts
-  if not (type(opts) == "table" and opts.legacyLatest == true) then
-    local lane = (type(opts) == "table" and opts.lane ~= nil) and opts.lane or defaultLaneFor(message.t)
-    sendOpts = { lane = lane }
-  end
-  local ok, nbytesOrErr = peer.stream:send(message.t, message, sendOpts)
+  local lane = (type(opts) == "table" and opts.lane ~= nil) and opts.lane or defaultLaneFor(message.t)
+  local ok, nbytesOrErr = peer.stream:send(message, { lane = lane })
   if not ok then
     peer.stream:close(nbytesOrErr)
     return false
@@ -195,17 +186,11 @@ local function reply(peer, message, server, now, opts)
 end
 
 local function sendEncodedMsg(server, peer, kind, bytes, tick, now, trafficKind, opts)
-  local ok, nbytesOrErr
-  local sendOpts
-  if not (type(opts) == "table" and opts.legacyLatest == true) then
-    local lane = (type(opts) == "table" and opts.lane ~= nil) and opts.lane or defaultLaneFor(kind)
-    sendOpts = { lane = lane }
-  end
-  if type(peer.stream.sendEncoded) == "function" then
-    ok, nbytesOrErr = peer.stream:sendEncoded(kind, bytes, tick, sendOpts)
-  else
+  if type(peer.stream.sendEncoded) ~= "function" then
     return false
   end
+  local lane = (type(opts) == "table" and opts.lane ~= nil) and opts.lane or defaultLaneFor(kind)
+  local ok, nbytesOrErr = peer.stream:sendEncoded(kind, bytes, tick, { lane = lane })
   if not ok then
     peer.stream:close(nbytesOrErr)
     return false
@@ -505,14 +490,15 @@ local function buildLane1State(server, peer, view)
     entities = ents,
     time = snap.time or (tick * NetBudget.SNAP_DT),
     roomInst = (snap.room and snap.room.inst) or (view.roomMeta and view.roomMeta.inst) or server.lastRoomInst,
+    ack = snap.ack,
     focusX = focusX,
     focusY = focusY,
   }
 end
 
--- D137 §3.4: Send a self-describing Lane 0 boundary event (TAG_LANE0 = 0x04 when binary).
+-- D137 §3.4: Send a self-describing Lane 0 boundary event (TAG_LANE0 = 0x04).
 function Server:sendLane0Event(peer, message, now)
-  if peer.bin == BinWire.VERSION and type(peer.stream.sendEncoded) == "function" then
+  if type(peer.stream.sendEncoded) == "function" then
     local bytes = BinWire.encodeLane0Event(message)
     if bytes then
       return sendEncodedMsg(self, peer, message.t or "lane0", bytes, self.tick or 0, now, message.t or "lane0", {
@@ -524,18 +510,11 @@ function Server:sendLane0Event(peer, message, now)
 end
 
 -- D137 §3.4: Send Per-Peer ACKed-Baseline (K=32) Lane 1 delta snapshot (<= 1146 B payload / <= 1150 B wire MTU).
--- Supports both production `sendLane1Snapshot(peer, view, now)` and legacy `sendLane1Snapshot(peer, tick, state, now)`.
-function Server:sendLane1Snapshot(peer, viewOrTick, stateOrNow, maybeNow)
-  if type(peer.stream.sendEncoded) ~= "function" then return false end
-  local tick, state, now
-  if type(viewOrTick) == "table" then
-    local view = viewOrTick
-    now = stateOrNow or (self.clock and self.clock())
-    tick = view.tick or self.tick or 0
-    state = buildLane1State(self, peer, view)
-  else
-    tick, state, now = viewOrTick, stateOrNow, maybeNow
-  end
+function Server:sendLane1Snapshot(peer, view, now)
+  if type(peer.stream.sendEncoded) ~= "function" or type(view) ~= "table" then return false end
+  now = now or (self.clock and self.clock())
+  local tick = view.tick or self.tick or 0
+  local state = buildLane1State(self, peer, view)
   peer.lane1Codec = peer.lane1Codec or BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K, {
     maxPacketBytes = LANE1_PAYLOAD_MAX_BYTES,
   })
@@ -604,18 +583,28 @@ end
 
 function Server:join(peer, message, now)
   if message.t ~= "hello" or not Messages.validHello(message) then
-    return refuse(peer, "invalid hello, protocol or view (view 2 required)", now)
+    return refuse(peer, "invalid hello, protocol or view (view 2 required)", now, self)
+  end
+  if message.bin ~= BinWire.VERSION then
+    return refuse(peer, "unsupported_bin_version", now, self)
   end
   if message.watch then
-    if not allowsWatch(self) then return refuse(peer, "watch connections are disabled", now) end
-    if not self.game then return refuse(peer, "watch requires the live authority", now) end
+    if not allowsWatch(self) then return refuse(peer, "watch connections are disabled", now, self) end
+    if not self.game then return refuse(peer, "watch requires the live authority", now, self) end
     local maxWatchers = resolveParam(activeCfg(self), "serverMaxWatchers", Server.MAX_WATCHERS)
     if watchers(self) >= maxWatchers then return refuse(peer, "too many watch connections", now, self) end
     peer.watch = true
     peer.view = Messages.VIEW
-    local binVer = message.bin == BinWire.VERSION and BinWire.VERSION or nil
-    peer.bin = binVer
-    reply(peer, { t = "welcome", protocol = Messages.PROTOCOL, watch = true, bin = binVer }, self, now)
+    peer.bin = BinWire.VERSION
+    peer.lane1Codec = BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K, {
+      maxPacketBytes = LANE1_PAYLOAD_MAX_BYTES,
+    })
+    peer.ackedSnapTick = 0
+    peer.needsKeyframe = true
+    peer.binSyncedTick = nil
+    peer.binSyncedRoomInst = nil
+    peer.lastSentRoomInst = nil
+    reply(peer, { t = "welcome", protocol = Messages.PROTOCOL, watch = true, bin = BinWire.VERSION }, self, now)
     sendPartyVoiceDescriptors(self, peer, now)
     return
   end
@@ -660,8 +649,7 @@ function Server:join(peer, message, now)
   self.ackConn = self.ackConn or {}
   self.ackConn[playerId] = nil
   peer.view = Messages.VIEW
-  local binVer = message.bin == BinWire.VERSION and BinWire.VERSION or nil
-  peer.bin = binVer
+  peer.bin = BinWire.VERSION
   peer.lane1Codec = BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K, {
     maxPacketBytes = LANE1_PAYLOAD_MAX_BYTES,
   })
@@ -702,7 +690,7 @@ function Server:join(peer, message, now)
     pcall(self.game.RestoreSeatStoredGameState, self.game, message.name, { applyGlobal = (playerId == 1) })
   end
   local maxPlayers = Session.capacity(self.session)
-  local welcomeMsg = Messages.welcome(playerId, maxPlayers ~= Session.MAX_PLAYERS and maxPlayers or nil, binVer)
+  local welcomeMsg = Messages.welcome(playerId, maxPlayers ~= Session.MAX_PLAYERS and maxPlayers or nil, BinWire.VERSION)
   welcomeMsg.generation = peer.generation
   reply(peer, welcomeMsg, self, now)
   sendPartyVoiceDescriptors(self, peer, now)
@@ -969,14 +957,7 @@ local function acceptRequest(server, peer, msg, maxPlayers, now)
   end
   local maxRequests = resolveParam(activeCfg(server), "serverMaxRequestsPerPoll", Server.MAX_REQUESTS)
   if #peer.pending >= maxRequests then
-    -- After a stall the newest pose replaces the oldest unapplied one.
-    local oldest
-    for index, request in ipairs(peer.pending) do
-      if request.t == "E_POSE" then oldest = index; break end
-    end
-    if msg.t ~= "E_POSE" or not oldest then return reject(peer, "input queue full") end
-    table.remove(peer.pending, oldest)
-    peer.inputsDropped = (peer.inputsDropped or 0) + 1
+    return reject(peer, "input queue full", server, now)
   end
   -- D088: the closure the window brings (parts, assembled here; adopted in step) and its leave.
   if msg.t == "closure" then
@@ -1840,15 +1821,16 @@ local function extractSyncMeta(snap)
   }
 end
 
--- Build once per step, shared by every view = 2 connection.
+-- Build once per step, shared by every binary D137 v2 connection.
 function Server:viewFrames(actors)
-  local wantedBin, wantedLegacy = false, false
+  local wanted = false
   for _, peer in ipairs(self.peers) do
     if peer.view == Messages.VIEW then
-      if peer.bin == BinWire.VERSION then wantedBin = true else wantedLegacy = true end
+      wanted = true
+      break
     end
   end
-  if (not wantedBin and not wantedLegacy) or type(self.game.ViewSnapshot) ~= "function" then return nil end
+  if not wanted or type(self.game.ViewSnapshot) ~= "function" then return nil end
   local snap = self.game:ViewSnapshot(actors, self.tick, self:acks())
   if not snap then return nil end
   snap.app = self:seatAppearance(Session.capacity(self.session))
@@ -1861,7 +1843,7 @@ function Server:viewFrames(actors)
     if snap.room.encounterSpawns == nil and type(roomMeta.encounterSpawns) == "table" then
       snap.room.encounterSpawns = roomMeta.encounterSpawns
     end
-    if SUPPORTS_CHALLENGE_ENC and snap.room.challengeEncounterName == nil and Messages.validResourceName(roomMeta.challengeEncounterName) then
+    if snap.room.challengeEncounterName == nil and Messages.validResourceName(roomMeta.challengeEncounterName) then
       snap.room.challengeEncounterName = roomMeta.challengeEncounterName
     end
   end
@@ -1884,56 +1866,32 @@ function Server:viewFrames(actors)
   self.ownBoons = type(self.game.SeatBoons) == "function" and (self.game:SeatBoons(Session.capacity(self.session)) or {}) or {}
   self.ownGrants = type(self.game.SeatGrants) == "function" and (self.game:SeatGrants(Session.capacity(self.session)) or {}) or {}
 
-  -- L2 binary wire path: single canonical encoder shared O(1) across all L2 peers.
-  local binSnap, binIsKf, binBaseTick, binHasNewStr, binSnapStrCount, binEvents
+  -- Single canonical L2 binary wire path shared O(1) across all peers.
   local curMeta = extractSyncMeta(snap)
   if not self._lastSyncMeta or not deepEqualMeta(self._lastSyncMeta, curMeta) then
     self._lastSyncMeta = curMeta
     self.binMetaVersion = (self.binMetaVersion or 0) + 1
   end
   local binMetaVersion = self.binMetaVersion or 1
-  if wantedBin then
-    self.binEnc = self.binEnc or BinWire.newEncoder()
-    local bSnap, isKf, baseTick, hasNewStr = BinWire.encodeSnap(self.binEnc, snap)
-    if #bSnap <= Codec.MAX_BYTES - SeatConfig.BUDGET then
-      binSnap, binIsKf, binBaseTick, binHasNewStr = bSnap, isKf, baseTick, hasNewStr
-      binSnapStrCount = #self.binEnc.strList
-      binEvents = {}
-      for _, message in ipairs(rawEvents) do
-        -- D137 Bug 1B root-cause fix: non-destructive BinWire.encodeEv2Safe never mutates
-        -- enc.strList on oversized trial, eliminating wire `bin bad string id` desyncs.
-        local chunks = BinWire.encodeEv2Safe(self.binEnc, message, Codec.MAX_BYTES)
-        if chunks then
-          for _, encEv in ipairs(chunks) do
-            binEvents[#binEvents + 1] = { bytes = encEv, tick = message.tick }
-          end
-        end
-      end
-    else
-      -- Extremely rare >64KB binary keyframe: fall back to multi-part Codec split.
-      wantedLegacy = true
-    end
-  end
-
-  local snapParts, snapEncoded, events, eventEncoded
-  if wantedLegacy then
-    events, eventEncoded = {}, {}
-    for _, message in ipairs(rawEvents) do
-      local parts, encs = WorldView.split(message)
-      for index, part in ipairs(parts) do
-        events[#events + 1] = part
-        eventEncoded[#eventEncoded + 1] = encs and encs[index] or nil
+  self.binEnc = self.binEnc or BinWire.newEncoder()
+  local binSnap, binIsKf, binBaseTick, binHasNewStr = BinWire.encodeSnap(self.binEnc, snap)
+  local binSnapStrCount = #self.binEnc.strList
+  local binEvents = {}
+  for _, message in ipairs(rawEvents) do
+    -- D137 Bug 1B root-cause fix: non-destructive BinWire.encodeEv2Safe never mutates
+    -- enc.strList on oversized trial, eliminating wire `bin bad string id` desyncs.
+    local chunks = BinWire.encodeEv2Safe(self.binEnc, message, Codec.MAX_BYTES)
+    if chunks then
+      for _, encEv in ipairs(chunks) do
+        binEvents[#binEvents + 1] = { bytes = encEv, tick = message.tick }
       end
     end
-    snapParts, snapEncoded = WorldView.split(snap, WorldView.FRAME_LIMIT - SeatConfig.BUDGET)
   end
 
   return {
     tick = snap.tick,
     roomMeta = roomMeta,
     rawSnap = snap,
-    snap = snapParts, snapEncoded = snapEncoded,
-    events = events, eventEncoded = eventEncoded,
     binSnap = binSnap, binIsKf = binIsKf, binBaseTick = binBaseTick,
     binHasNewStr = binHasNewStr, binSnapStrCount = binSnapStrCount, binEvents = binEvents,
     binMetaVersion = binMetaVersion,
@@ -1958,77 +1916,6 @@ function Server:seatAppearance(capacity)
       local _, id = Appearance.traitCostume(hero)
       return id
     end)
-end
-
--- The first snap2 part for a seated connection carries `own`: its seat's
--- configuration version, wallet, open boon offer and last grant.
-local function ownPart(server, peer, part)
-  local record = server.ownConfigs and server.ownConfigs[peer.playerId]
-  local walRecord = server.ownWallets and server.ownWallets[peer.playerId]
-  local boonRecord = server.ownBoons and server.ownBoons[peer.playerId]
-  local grantRecord = server.ownGrants and server.ownGrants[peer.playerId]
-  if peer.watch or not (record or walRecord or boonRecord or grantRecord) then return part end
-  peer.cfgSent, peer.walSent = peer.cfgSent or {}, peer.walSent or {}
-  local own = SeatConfig.ownField(record, peer.playerId, peer.cfgSent, server.clock())
-    or { s = peer.playerId, v = 1 }
-  own.wal = SeatWallet.ownField(walRecord, peer.walSent, server.clock())
-  if boonRecord then own.boon = boonRecord end
-  if grantRecord then own.gr = grantRecord end
-  local out = {}
-  for key, value in pairs(part) do out[key] = value end
-  out.own = own
-  if own.cfg and #Codec.encode(out) > Codec.MAX_BYTES then
-    own.cfg, peer.cfgSent.v = nil, nil
-    server.cfgTooLarge = (server.cfgTooLarge or 0) + 1
-  end
-  if own.wal and own.wal.r and #Codec.encode(out) > Codec.MAX_BYTES then
-    own.wal.r, peer.walSent.v = nil, nil
-    server.walTooLarge = (server.walTooLarge or 0) + 1
-  end
-  if own.boon and #Codec.encode(out) > Codec.MAX_BYTES then
-    own.boon = nil
-    server.boonTooLarge = (server.boonTooLarge or 0) + 1
-  end
-  return out
-end
-
--- Splice a peer's small `own` table onto the already-encoded snap2 part 1
--- object so N seated peers do not re-serialize the entire world snapshot N times.
-local function ownPartEncoded(server, peer, part, baseEncoded)
-  if type(baseEncoded) ~= "string" or part.own ~= nil then
-    return nil
-  end
-  local record = server.ownConfigs and server.ownConfigs[peer.playerId]
-  local walRecord = server.ownWallets and server.ownWallets[peer.playerId]
-  local boonRecord = server.ownBoons and server.ownBoons[peer.playerId]
-  local grantRecord = server.ownGrants and server.ownGrants[peer.playerId]
-  if peer.watch or not (record or walRecord or boonRecord or grantRecord) then
-    return baseEncoded
-  end
-  peer.cfgSent, peer.walSent = peer.cfgSent or {}, peer.walSent or {}
-  local own = SeatConfig.ownField(record, peer.playerId, peer.cfgSent, server.clock())
-    or { s = peer.playerId, v = 1 }
-  own.wal = SeatWallet.ownField(walRecord, peer.walSent, server.clock())
-  if boonRecord then own.boon = boonRecord end
-  if grantRecord then own.gr = grantRecord end
-  local out = Codec.appendObjectField(baseEncoded, "own", own)
-  if not out then return nil end
-  if own.cfg and #out > Codec.MAX_BYTES then
-    own.cfg, peer.cfgSent.v = nil, nil
-    server.cfgTooLarge = (server.cfgTooLarge or 0) + 1
-    out = Codec.appendObjectField(baseEncoded, "own", own)
-  end
-  if own.wal and own.wal.r and #out > Codec.MAX_BYTES then
-    own.wal.r, peer.walSent.v = nil, nil
-    server.walTooLarge = (server.walTooLarge or 0) + 1
-    out = Codec.appendObjectField(baseEncoded, "own", own)
-  end
-  if own.boon and #out > Codec.MAX_BYTES then
-    own.boon = nil
-    server.boonTooLarge = (server.boonTooLarge or 0) + 1
-    out = Codec.appendObjectField(baseEncoded, "own", own)
-  end
-  return out
 end
 
 -- O(1) splice of a peer's `own` table onto already-encoded L2 BIN_SNAP bytes.
@@ -2084,90 +1971,66 @@ local function hasPendingOwnUpdate(server, peer)
 end
 
 function Server:sendView(peer, view, now)
-  if not view or peer.view ~= Messages.VIEW then return end
-  now = now or (self.clock and self.clock())
-  local canEncoded = type(peer.stream.sendEncoded) == "function"
-  if peer.bin == BinWire.VERSION and view.binSnap and canEncoded then
-    local curRoomInst = (view.roomMeta and view.roomMeta.inst)
-      or (view.rawSnap and view.rawSnap.room and view.rawSnap.room.inst)
-      or nil
-    local isRoomChange = curRoomInst ~= nil and peer.binSyncedRoomInst ~= curRoomInst
-    -- Reliable Lane 0 `snap2_sync` keyframe for first join, reconnect, room change,
-    -- explicit `snap_resync_req`, new string dictionary entries, non-Lane-1 metadata
-    -- changes (room/hud/names/app/entity roster), or per-seat `own` updates.
-    -- Regular steady-state ticks ALWAYS use Per-Peer ACKed-Baseline Lane 1 (`TAG_LANE1`, <= 1150 B)!
-    local isSyncFrame = (peer.binSyncedTick == nil)
-      or (peer.needsKeyframe == true)
-      or isRoomChange
-      or (view.binIsKf == true)
-      or (view.binHasNewStr == true)
-      or (peer.binSyncedMetaVer ~= view.binMetaVersion)
-      or hasPendingOwnUpdate(self, peer)
-
-    if isSyncFrame then
-      local baseBytes
-      if view.binIsKf then
-        baseBytes = view.binSnap
-      else
-        if not view.binKeyframe then
-          view.binKeyframe = BinWire.encodeCurrentKeyframe(self.binEnc, view.binSnapStrCount)
-        end
-        baseBytes = view.binKeyframe
-      end
-      local wireBytes = ownPartBin(self, peer, baseBytes)
-      if type(peer.stream.dropQueuedLatest) == "function" then
-        -- Evict stale Lane 1 deltas so they can never flush after this newer Lane 0 keyframe.
-        peer.stream:dropQueuedLatest("lane1_snap", view.tick)
-        peer.stream:dropQueuedLatest("snap2", view.tick)
-      end
-      if sendEncodedMsg(self, peer, "snap2_sync", wireBytes, view.tick, now, "snap2", { lane = NetBudget.LANE_EVENT }) then
-        peer.binSyncedTick = view.tick
-        peer.binSyncedRoomInst = curRoomInst
-        peer.binSyncedMetaVer = view.binMetaVersion
-        peer.needsKeyframe = false
-        peer.binLastReplaced = peer.stream.replaced or 0
-        local boonRecord = peer.playerId and self.ownBoons and self.ownBoons[peer.playerId]
-        peer._lastOwnBoonOp = boonRecord and boonRecord.op or nil
-        local grantRecord = peer.playerId and self.ownGrants and self.ownGrants[peer.playerId]
-        peer._lastOwnGrantSeq = grantRecord and grantRecord.seq or nil
-        -- D137 W5-A (Opus Major N-4): seed this Lane 0 sync frame into peer.lane1Codec's K=32
-        -- baseline ring so the peer's ACK resolves directly to a compact Lane 1 delta.
-        if type(BinWire.seedBaseline) == "function" then
-          peer.lane1Codec = peer.lane1Codec or BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K, {
-            maxPacketBytes = LANE1_PAYLOAD_MAX_BYTES,
-          })
-          BinWire.seedBaseline(peer.lane1Codec, view.tick, buildLane1State(self, peer, view))
-        end
-      end
-    else
-      -- D137 W4-B1 (Astra #1/#6 & Opus F-1): real Per-Peer ACKed-Baseline Lane 1
-      -- delta snapshot (<= 1146 B payload / <= 1150 B wire MTU, ZERO allowOversize!).
-      self:sendLane1Snapshot(peer, view, now)
-    end
-    for _, item in ipairs(view.binEvents or {}) do
-      sendEncodedMsg(self, peer, "ev2", item.bytes, item.tick, now, "ev2", { lane = NetBudget.LANE_EVENT })
-    end
+  if not view or peer.view ~= Messages.VIEW or not view.binSnap or type(peer.stream.sendEncoded) ~= "function" then
     return
   end
-  -- Legacy non-binary multi-part Codec snapshots ride reliable Lane 0 with latest-wins
-  -- coalescing (legacyLatest omits explicitLane -> Lane 0 + supersedePrimary, ZERO allowOversize!).
-  -- Enqueue reliable ev2 events BEFORE legacy snap2 so events strictly precede state on wire flush.
-  for index, part in ipairs(view.events or {}) do
-    local enc = view.eventEncoded and view.eventEncoded[index]
-    if canEncoded and enc then
-      sendEncodedMsg(self, peer, part.t, enc, part.tick, now, nil, { lane = NetBudget.LANE_EVENT })
+  now = now or (self.clock and self.clock())
+  local curRoomInst = (view.roomMeta and view.roomMeta.inst)
+    or (view.rawSnap and view.rawSnap.room and view.rawSnap.room.inst)
+    or nil
+  local isRoomChange = curRoomInst ~= nil and peer.binSyncedRoomInst ~= curRoomInst
+  -- Reliable Lane 0 `snap2_sync` keyframe for first join, reconnect, room change,
+  -- explicit `snap_resync_req`, new string dictionary entries, non-Lane-1 metadata
+  -- changes (room/hud/names/app/entity roster), or per-seat `own` updates.
+  -- Regular steady-state ticks ALWAYS use Per-Peer ACKed-Baseline Lane 1 (`TAG_LANE1`, <= 1150 B).
+  local isSyncFrame = (peer.binSyncedTick == nil)
+    or (peer.needsKeyframe == true)
+    or isRoomChange
+    or (view.binIsKf == true)
+    or (view.binHasNewStr == true)
+    or (peer.binSyncedMetaVer ~= view.binMetaVersion)
+    or hasPendingOwnUpdate(self, peer)
+
+  if isSyncFrame then
+    local baseBytes
+    if view.binIsKf then
+      baseBytes = view.binSnap
     else
-      sendMsg(self, peer, part, now, { lane = NetBudget.LANE_EVENT })
+      if not view.binKeyframe then
+        view.binKeyframe = BinWire.encodeCurrentKeyframe(self.binEnc, view.binSnapStrCount)
+      end
+      baseBytes = view.binKeyframe
     end
+    local wireBytes = ownPartBin(self, peer, baseBytes)
+    if type(peer.stream.dropQueuedLatest) == "function" then
+      -- Evict stale Lane 1 deltas so they can never flush after this newer Lane 0 keyframe.
+      peer.stream:dropQueuedLatest("lane1_snap", view.tick)
+      peer.stream:dropQueuedLatest("snap2", view.tick)
+    end
+    if sendEncodedMsg(self, peer, "snap2_sync", wireBytes, view.tick, now, "snap2", { lane = NetBudget.LANE_EVENT }) then
+      peer.binSyncedTick = view.tick
+      peer.binSyncedRoomInst = curRoomInst
+      peer.binSyncedMetaVer = view.binMetaVersion
+      peer.needsKeyframe = false
+      local boonRecord = peer.playerId and self.ownBoons and self.ownBoons[peer.playerId]
+      peer._lastOwnBoonOp = boonRecord and boonRecord.op or nil
+      local grantRecord = peer.playerId and self.ownGrants and self.ownGrants[peer.playerId]
+      peer._lastOwnGrantSeq = grantRecord and grantRecord.seq or nil
+      -- D137 W5-A (Opus Major N-4): seed this Lane 0 sync frame into peer.lane1Codec's K=32
+      -- baseline ring so the peer's ACK resolves directly to a compact Lane 1 delta.
+      if type(BinWire.seedBaseline) == "function" then
+        peer.lane1Codec = peer.lane1Codec or BinWire.newPeerSnapCodec(NetBudget.ACK_BASELINE_RING_K, {
+          maxPacketBytes = LANE1_PAYLOAD_MAX_BYTES,
+        })
+        BinWire.seedBaseline(peer.lane1Codec, view.tick, buildLane1State(self, peer, view))
+      end
+    end
+  else
+    -- Real Per-Peer ACKed-Baseline Lane 1 delta snapshot (<= 1146 B payload / <= 1150 B wire MTU).
+    self:sendLane1Snapshot(peer, view, now)
   end
-  for index, part in ipairs(view.snap or {}) do
-    local baseEnc = view.snapEncoded and view.snapEncoded[index]
-    local enc = canEncoded and baseEnc and (index == 1 and ownPartEncoded(self, peer, part, baseEnc) or baseEnc) or nil
-    if enc then
-      sendEncodedMsg(self, peer, part.t, enc, part.tick, now, nil, { legacyLatest = true })
-    else
-      sendMsg(self, peer, index == 1 and ownPart(self, peer, part) or part, now, { legacyLatest = true })
-    end
+  for _, item in ipairs(view.binEvents or {}) do
+    sendEncodedMsg(self, peer, "ev2", item.bytes, item.tick, now, "ev2", { lane = NetBudget.LANE_EVENT })
   end
 end
 

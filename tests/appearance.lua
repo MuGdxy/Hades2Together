@@ -472,14 +472,17 @@ test("authority snap2 carries app for every held seat; config defaults and CLI c
   end
   eq(field[5].costume, "arachne_a"); eq(key(field[5].color), "0,255,0,255")
   eq(field[7], false); eq(field[8], false)
-  -- viewFrames attaches it to the shared snapshot before the split.
-  local server = setmetatable({ session = session, peers = { { view = Messages.VIEW } }, tick = 3,
+  -- viewFrames attaches app to the canonical binary snapshot.
+  local CBinWire = cenv.import("protocol/bin_wire.lua")
+  local server = setmetatable({ session = session, peers = { { view = Messages.VIEW, bin = CBinWire.VERSION } }, tick = 3,
     game = { ViewSnapshot = function() return baseSnap(8, nil) end, ViewEvents = function() return {} end } }, CServer)
   server.acks = function() return {} end
   local frames = server:viewFrames({})
-  ok(frames and frames.snap[1].app, "snap2 part carries app")
-  eq(frames.snap[1].app[5].costume, "arachne_a")
-  ok(Messages.validSnap2(frames.snap[1]), "the built snap2 validates")
+  ok(frames and frames.binSnap, "binary snap2 produced")
+  local decoded = assert(CBinWire.decodeSnap(CBinWire.newDecoder(), frames.binSnap))
+  ok(decoded.app, "decoded binary snap2 carries app")
+  eq(decoded.app[5].costume, "arachne_a")
+  ok(Messages.validSnap2(decoded), "the built binary snap2 validates")
 end)
 
 test("CLI appearance: status, set costume and tint, tint only, clear, errors", function()

@@ -21,6 +21,7 @@ function env.import(path)
   return modules[path]
 end
 
+local BinWire = env.import("protocol/bin_wire.lua")
 local Codec = env.import("protocol/codec.lua")
 local Messages = env.import("protocol/messages.lua")
 local Presence = env.import("protocol/presence.lua")
@@ -140,6 +141,18 @@ end
 -- A socket: receive serves `incoming`; `closed` makes it report a close.
 local function socket()
   local s = { incoming = "", sent = "" }
+  local rSock = { incoming = "" }
+  function rSock:settimeout() return true end
+  function rSock:receive(n)
+    local b = self.incoming:sub(1, n)
+    self.incoming = self.incoming:sub(#b + 1)
+    if #b == n then return b end
+    return nil, "timeout", b
+  end
+  function rSock:send(d) return #d end
+  function rSock:close() end
+  local reader = assert(Tcp.attach(rSock))
+  reader.autoResync = false
   function s:settimeout() return true end
   function s:receive(n)
     if self.closed then return nil, "closed" end
@@ -154,8 +167,14 @@ local function socket()
   end
   function s:close() self.closed = true end
   function s:read()
-    local out = frames(self.sent)
+    rSock.incoming = rSock.incoming .. self.sent
     self.sent = ""
+    local out = {}
+    while true do
+      local batch = reader:drain()
+      if #batch == 0 then break end
+      for _, it in ipairs(batch) do out[#out + 1] = it.msg end
+    end
     return out
   end
   return s
@@ -236,7 +255,7 @@ local function step(server, api, n, feed, dt)
 end
 
 local function join(server, api, name)
-  local conn = api.connect(Messages.hello(name, nil, 2))
+  local conn = api.connect(Messages.hello(name, nil, 2, nil, BinWire.VERSION))
   step(server, api)
   local welcome = conn:read()[1]
   eq(welcome.t, "welcome", name .. " welcome")

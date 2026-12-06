@@ -59,15 +59,11 @@ Stream.MANIFEST_HEADROOM = schemaDefault("hubStreamManifestHeadroomBytes", 256)
 Stream.MISSING_DT_DEFAULT = schemaDefault("hubStreamMissingDtSec", 0.05)
 Stream.BURST_MIN_WINDOW = schemaDefault("hubStreamBurstMinWindowSec", 0.05)
 
--- Resolves (bgBytesPerSec, syncBurstBytesPerSec) from config via Config.SCHEMA,
--- keeping backward compatibility with legacy hubStreamBytesPerSecond /
--- hubStreamCommitBytesPerSecond overrides.
+-- Resolves (bgBytesPerSec, syncBurstBytesPerSec) from config via Config.SCHEMA.
 function Stream.resolveRates(cfg)
   cfg = type(cfg) == "table" and cfg or Config or {}
   local bgOverride = cfg.hubStreamBgBytesPerSec
-  if bgOverride == nil then bgOverride = cfg.hubStreamBytesPerSecond end
   local burstOverride = cfg.hubStreamSyncBurstBytesPerSec
-  if burstOverride == nil then burstOverride = cfg.hubStreamCommitBytesPerSecond end
   if Config and type(Config.resolve) == "function" then
     local bg = Config.resolve(cfg, "hubStreamBgBytesPerSec", tonumber(bgOverride))
     local burst = Config.resolve(cfg, "hubStreamSyncBurstBytesPerSec", tonumber(burstOverride))

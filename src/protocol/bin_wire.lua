@@ -1,12 +1,13 @@
 -- L2 schema-binary wire protocol (pure Lua 5.2, zero external deps).
 --
 -- Frame magic bytes (strictly disjoint from Codec's 0x10..0xFF):
---   0x01  BIN_IN    : compact client->authority input frame (~11-18 B)
 --   0x02  BIN_SNAP  : L2 stateful snap2 (keyframe or delta with room String Table,
 --                     dense entity slots, presence bitmap, 2nd-order linear motion
 --                     prediction DPCM, zero redundant vx/vy, ZigZag varint residuals,
 --                     change-driven frame metadata, and O(1) per-peer `own` splice)
 --   0x03  BIN_EV    : L2 binary ev2 batch sharing the room String Table
+--   0x04  TAG_LANE0 : D137 §3.4 self-describing Lane 0 boundary event (zero shared string table)
+--   0x05  TAG_LANE1 : D137 §3.4 Per-Peer ACKed-Baseline (K=32) Lane 1 snapshot (<= 1150 B)
 --
 -- Multi-peer invariant: a single authority Encoder maintains the canonical
 -- (strList, slots, prevPose, prevDisp, frameMeta) state. All caught-up peers
@@ -2073,11 +2074,21 @@ function BinWire.encodeDelta(codec, tick, state, ackedTick, opts)
 
   -- Assemble fixed header prefix to compute exact remaining MTU budget.
   local hasRoomInst = roomInst ~= nil
+  local ackList = type(st.ack) == "table" and #st.ack > 0 and #st.ack <= 16 and st.ack or nil
+  local hasAck = ackList ~= nil
   local tickVar = encodeVarU(tick)
   local baseVar = isDelta and encodeVarU(baselineTick) or ""
   local timeBytes = encodeF64(time)
   local instBytes = hasRoomInst and encodeVarU(roomInst) or ""
-  local headerFixedLen = 2 + #tickVar + #baseVar + #timeBytes + #instBytes
+  local ackBytes = ""
+  if hasAck then
+    local ap = { schar(#ackList) }
+    for i = 1, #ackList do
+      ap[i + 1] = encodeVarU(ackList[i] or 0)
+    end
+    ackBytes = tconcat(ap)
+  end
+  local headerFixedLen = 2 + #tickVar + #baseVar + #timeBytes + #instBytes + #ackBytes
 
   -- Pack despawns within MTU budget.
   local packedDespawns = {}
@@ -2139,10 +2150,10 @@ function BinWire.encodeDelta(codec, tick, state, ackedTick, opts)
     entitiesByKey = reconstructed,
   })
 
-  local flags = (isDelta and 1 or 0) + (hasRoomInst and 2 or 0) + (truncated and 4 or 0)
+  local flags = (isDelta and 1 or 0) + (hasRoomInst and 2 or 0) + (truncated and 4 or 0) + (hasAck and 8 or 0)
   local out = {}
   local n = 1
-  out[1] = schar(BinWire.TAG_LANE1, flags) .. tickVar .. baseVar .. timeBytes .. instBytes
+  out[1] = schar(BinWire.TAG_LANE1, flags) .. tickVar .. baseVar .. timeBytes .. instBytes .. ackBytes
   if isDelta then
     n = n + 1; out[n] = despawnCountVar
     for i = 1, #packedDespawns do
@@ -2176,9 +2187,10 @@ function BinWire.decodeDelta(codec, data)
     local isDelta = flags % 2 == 1
     local hasRoomInst = floor(flags / 2) % 2 == 1
     local truncated = floor(flags / 4) % 2 == 1
+    local hasAck = floor(flags / 8) % 2 == 1
     local pos = 3
 
-    local tick, baselineTick, time, roomInst
+    local tick, baselineTick, time, roomInst, ack
     tick, pos = readVarU(data, pos)
     if isDelta then
       baselineTick, pos = readVarU(data, pos)
@@ -2188,6 +2200,15 @@ function BinWire.decodeDelta(codec, data)
     time, pos = readF64(data, pos)
     if hasRoomInst then
       roomInst, pos = readVarU(data, pos)
+    end
+    if hasAck then
+      local ackLen = sbyte(data, pos)
+      if not ackLen or ackLen > 16 then error("bin bad lane1 ack") end
+      pos = pos + 1
+      ack = {}
+      for i = 1, ackLen do
+        ack[i], pos = readVarU(data, pos)
+      end
     end
 
     local baseByKey = nil
@@ -2250,6 +2271,7 @@ function BinWire.decodeDelta(codec, data)
       tick = tick,
       time = time,
       roomInst = roomInst,
+      ack = ack,
       isKeyframe = not isDelta,
       baselineTick = baselineTick,
       truncated = truncated,
