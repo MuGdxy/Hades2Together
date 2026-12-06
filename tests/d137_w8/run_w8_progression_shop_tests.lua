@@ -6194,5 +6194,811 @@ runTest("15. Astra R16 Closure: reverse-order SpellScreen/TalentScreen z-order s
   end
 end)
 
+-- ============================================================================
+-- Test 16: Astra R17 & Opus R17 Closure — Map-Load Cleanup, Foreground-Screen
+--          Gating, CheckRoomExitsReady Door Gate & Error Input-Block Release
+--   16a. Blocker #1 (r17_map_wire): LoadMap + KillNonPersistentThreads + OnMap
+--        cancelling suspended AcceptAndCloseSpellScreen (and room-change pruning
+--        without KillNonPersistentThreads for TryCloseTalentTree) cleans stale
+--        in-flight callbacks so the NEXT room unlocks exits cleanly.
+--   16b. Major #2 (r17_preready & r17_confirm): Pre-buttons foreground
+--        SpellScreen AND local-accept-in-flight foreground SpellScreen reject
+--        same-seat E_SPELL_CHOOSE without falling through to a hidden lower
+--        SpellScreen; symmetric TalentScreen ReadOnly/pre-screen/closing gate.
+--   16c. Major #3 (r17_door_ready & r17_door): CheckRoomExitsReady hook blocks
+--        ExitDoorCheck & retail AttemptUseDoor through the post-OnScreenCloseStarted
+--        (Closing=true) / pre-grant (SlottedSpell==nil) window, and admits &
+--        unlocks once AcceptAndCloseSpellScreen completes.
+--   16d. Opus R17 Minor: Error inside AcceptAndCloseSpellScreen releases
+--        AcceptAndCloseSpellScreen input block when no other accept is in flight.
+-- ============================================================================
+runTest("16. Astra R17 & Opus R17 Closure: map-load cleanup, foreground-screen gate, CheckRoomExitsReady door gate & error input-block release", function()
+  local fx = makeEnv()
+  local Session = fx.env.import("protocol/session.lua")
+  local Game = fx.env.import("hack/game.lua")
+  local Server = fx.env.import("authority/server.lua")
+  local SeatContext = fx.env.import("hack/seat_context.lua")
+  local Messages = fx.env.import("protocol/messages.lua")
+  local NetBudget = fx.env.import("protocol/net_budget.lua")
+  local SteamTransport = fx.env.import("net/steam_transport.lua")
+  local BinWire = fx.env.import("protocol/bin_wire.lua")
+
+  local function empty() end
+  fx.g.SessionMapState.PlayerMoveBlocks = {}
+  fx.g.SessionMapState.PlayerControlBlocks = {}
+  fx.g.SessionMapState.AllTalentsInvested = false
+  fx.g.SessionMapState.WeaponsDisabled = false
+  fx.g.SessionMapState.ElapsedTimeMultiplierIgnores = {}
+  fx.g.SessionMapState.PresentationQueue = {}
+  fx.g.FrameState = {}
+  fx.g.ActiveScreenOrder = {}
+  fx.g.GamepadCursorRequests = {}
+  fx.g.GamepadNavigationDefaults = {
+    "FreeFormSelectStepDistance",
+    "FreeFormSelectWrapY",
+    "ExclusiveInteractGroup",
+  }
+  fx.g.GameState.ScreensViewed = {}
+  fx.g.GameState.Resources = { Money = 500 }
+  fx.g.CurrentRun.ScreenViewRecord = {}
+  fx.g.CurrentRun.ActiveBounty = nil
+  fx.g.CurrentRun.BlockTimerFlags = {}
+  fx.g.CurrentRun.CurrentRoom.ActiveEncounters = {}
+  fx.g.CurrentRun.CurrentRoom.ExitsUnlocked = false
+  fx.g.CurrentRun.Hero.HeroTraitValuesCache = {}
+  fx.g.CurrentRun.Hero.ImmuneToForceFlags = {}
+  fx.g.CurrentRun.Hero.InvulnerableFlags = {}
+  fx.g.CurrentRun.Hero.UntargetableFlags = {}
+  fx.g.UIData = { TalentMenuId = "TalentMenu", SpellMenuId = "SpellMenu", BoonMenuId = "BoonMenu", ZeroMouseFlags = {} }
+  fx.g.ConfigOptionCache = { HUDOpacity = 1, ShowUIAnimations = true }
+  fx.g.GlobalVoiceLines = {}
+  fx.g.WeaponSets = { HeroAllWeapons = {}, HeroPrimaryWeapons = {}, HeroSecondaryWeapons = {} }
+  fx.g.WeaponSetLookups = { HeroSecondaryWeaponsLinked = {} }
+  fx.g.ScreenAnchors = {}
+  fx.g.NotifyResultsTable = {}
+  fx.g._events = {}
+  fx.g.CombatUI = { AutoHideEnabled = false, HideThreadName = "auto" }
+  fx.g.MapState.BlockTimerFlags = {}
+  fx.g.MapState.EquippedWeapons = {}
+  fx.g.MapState.CombatUIHide = {}
+  fx.g.MapState.ObjectiveUIHide = {}
+  fx.g.RoomThreadName = "RoomThread"
+  fx.g.RoomData = { BaseRoom = {} }
+  fx.g.IsInputAllowed = function() return true end
+  fx.g.GetComponentByHotkey = function() return nil end
+  fx.g.HasExchangeOnLoot = function() return false end
+  fx.g.HasHeroTraitValue = function() return false end
+  fx.g.SpellData = {
+    SpellTimeSlow = { Name = "SpellTimeSlow", TraitName = "SpellTimeSlowTrait", Talents = { Legendary = {} } },
+    SpellLaser = { Name = "SpellLaser", TraitName = "SpellLaserTrait", Talents = { Legendary = {} } },
+    SpellMeteor = { Name = "SpellMeteor", TraitName = "SpellMeteorTrait", Talents = { Legendary = {} } },
+  }
+  fx.g.TraitData = {
+    SpellTimeSlowTrait = { Name = "SpellTimeSlowTrait", Icon = "IconTimeSlow" },
+    SpellLaserTrait = { Name = "SpellLaserTrait", Icon = "IconLaser" },
+    SpellMeteorTrait = { Name = "SpellMeteorTrait", Icon = "IconMeteor" },
+    TalentNode1 = { Name = "TalentNode1", Icon = "IconNode1" },
+    TalentNode2 = { Name = "TalentNode2", Icon = "IconNode2" },
+    TalentNode3 = { Name = "TalentNode3", Icon = "IconNode3" },
+  }
+  fx.g.SpellTalentData = {
+    InitialBonuses = {
+      [1] = { Animation = "MoonPhase1", Text = "Bonus1", BonusPoints = 2 },
+      [2] = { Animation = "MoonPhase2", Text = "Bonus2", BonusPoints = 1 },
+      [3] = { Animation = "MoonPhase3", Text = "Bonus3", BonusPoints = 0 },
+    },
+    ServeDuoGameRequirements = {
+      { PathTrue = { "GameState", "TextLinesRecord", "SeleneGrantsOlympianDuos01" } },
+    },
+  }
+  fx.g.Color = { Transparent = { 0, 0, 0, 0 } }
+  fx.g.ScreenCenterNativeOffsetX = 0
+  fx.g.ScreenCenterNativeOffsetY = 0
+  fx.g.DefaultControlGroups = { "Move", "Attack1", "Attack2", "Attack3", "Rush", "Use", "Shout" }
+  fx.g.AllCombatControls = { "Attack1", "Attack2", "Attack3", "Rush", "Use", "Shout" }
+  fx.g.MoveControls = { "Move" }
+
+  local activeInputBlocks = {}
+  for _, name in ipairs({
+    "SetInvulnerable", "SetVulnerable", "Damage",
+    "UpdateTalentContextualAction", "InvalidTalentActionPresentation", "StopSound",
+    "SetThreadWait", "AdjustFullscreenBloom", "AdjustColorGrading", "DrawScreenRelative",
+    "ShakeScreen", "GetNarrativeDataValue", "GetRandomEligibleTextLines",
+    "GenericScreenCloseFinishedPresentation", "NotifyOnInteractOrControlPressed",
+    "UpdateTimerDependentTraits", "RandomSynchronize",
+    "DebugPrint", "HideAllUseButtons", "ShowAllUseButtons", "GenericScreenOpenStartPresentation",
+    "GenericScreenClosePresentation", "StartHideAfterDelayThread", "CheckQuestStatus",
+    "HideTopMenuScreenTooltips", "ModifyTextBox", "ClearUseTarget", "InvalidateCheckpoint",
+    "AltAspectRatioFramesShow", "AltAspectRatioFramesHide", "LoadVoiceBanks",
+    "SetAlpha", "RemoveScreenEdgeIndicator", "RecordConsumableItem", "SetAnimation",
+    "SetThingProperty", "UseableOn", "ToggleControl", "SetPlayerPhasing",
+    "SetPlayerUnphasing", "TalentScreenCloseFinishedPresentation",
+    "SpellDropInteractPresentationEnd", "UpdateTalentButtonsPresentation", "CreateTextBox",
+    "CreateTextBoxWithFormat", "SetInteractProperty", "AttachLua", "TeleportCursor",
+    "CreateAnimation", "OpenSpellScreenPresentation", "CloseSpellScreenPresentation",
+    "SpellReadyPresentation", "SetTraitTextData", "killTaggedThreads", "CheckObjectiveSet",
+    "UseHeroTraitsWithValue", "AngleTowardTarget", "GodLootPickupPresentation",
+    "HandleCharonPurchase", "UpdateTraitSummary", "HideTraitUI", "HideMoneyUI", "HideRerollUI",
+    "HideResourceUIs", "HideManaMeter", "HideHealthUI", "HideAmmoUI", "HideDaggerUI",
+    "HideAxeUI", "HideLobUI", "HideSuitUI", "ShowManaMeter", "ShowAmmoUI", "ShowAxeUI",
+    "ShowSuitUI", "ShowLobUI", "ShowDaggerUI", "ShowHealthUI", "ShowTraitUI",
+    "ShowResourceUIs", "ShowObjectivesUI", "HideAfterDelay", "CreateTalentLink",
+    "SetUnitProperty", "SetScale", "Flash", "StopAnimation", "HighlightTalentButton",
+    "TalentScreenSelectPresentation", "TalentScreenOpenPresentation", "OpenTalentScreenPresentation",
+    "SetWeaponProperty", "RemoveFromGroup", "AddToGroup",
+    "SetColor", "Move", "Stop", "Halt", "EndAutoLock", "ToggleMove", "UpdateRerollUI",
+    "SetPlayerVulnerablePresentation", "DestroyTextBox",
+    "draw", "DoRumble", "DestroyOnDelay", "RecordUse", "RefillMana",
+    "MarkObjectiveComplete", "SetAdvancedTooltipMixing",
+    "ShowGunUI", "HideGunUI", "HideObjectivesUI", "HideRunIntro", "HideCombatUIThread",
+    "ToggleCombatControl", "TogglePlayerMove", "SetConfigOption", "CreateScreenFromData",
+    "UpdateHeroTraitDictionary", "ShowTraitTrayScreen", "PlayTextLines",
+    "PlaySound", "PlayVoiceLines", "CannotUseDoorPresentation",
+    "DeferredCombatPresentation", "DeferredUIScripts", "DeferredAudioScripts",
+  }) do
+    if fx.g[name] == nil then fx.g[name] = empty end
+  end
+  fx.g.AddInputBlock = function(args)
+    if type(args) == "table" and args.Name then activeInputBlocks[args.Name] = true end
+  end
+  fx.g.RemoveInputBlock = function(args)
+    if type(args) == "table" and args.Name then activeInputBlocks[args.Name] = nil end
+  end
+  fx.g.GetConfigOptionValue = function() return false end
+  fx.g.HeroHasTrait = function() return false end
+  fx.g.GetHeroTrait = function() return { Name = "SpellTimeSlowTrait", Icon = "IconTimeSlow" } end
+  fx.g.GetProcessedTraitData = function(args) return deepCopy(fx.g.TraitData[args.TraitName] or { Name = args.TraitName }) end
+  fx.g.GetTraitTooltip = function(td) return td and td.Name or "Trait" end
+  fx.g.GetTraitFrame = function() return "Frame" end
+  fx.g.HasActiveQuestForName = function() return false end
+  fx.g.HasRoomRequiredObject = function() return false end
+  fx.g.HasResources = function(costs)
+    if type(costs) ~= "table" then return true end
+    for k, amt in pairs(costs) do
+      if (fx.g.GameState.Resources[k] or 0) < amt then return false end
+    end
+    return true
+  end
+  fx.g.SpendResources = function(costs)
+    if type(costs) ~= "table" then return end
+    for k, amt in pairs(costs) do
+      fx.g.GameState.Resources[k] = (fx.g.GameState.Resources[k] or 0) - amt
+    end
+  end
+  fx.g.GetResourceAmount = function(k) return fx.g.GameState.Resources[k] or 0 end
+  fx.g.UnlockRoomExits = function(_, targetRoom)
+    if type(targetRoom) == "table" then targetRoom.ExitsUnlocked = true end
+  end
+  fx.g.TableClear = function(t) if type(t) == "table" then for k in pairs(t) do t[k] = nil end end end
+  fx.g.TableLength = function(t)
+    local n = 0
+    if type(t) == "table" then for _ in pairs(t) do n = n + 1 end end
+    return n
+  end
+  fx.g.ConcatTableValues = function(dst, src)
+    if type(dst) ~= "table" or type(src) ~= "table" then return dst end
+    for _, v in ipairs(src) do dst[#dst + 1] = v end
+    return dst
+  end
+  fx.g.RemoveFirstIndexValue = function(t)
+    if type(t) == "table" and #t > 0 then return table.remove(t, 1) end
+    return nil
+  end
+  fx.g.RemoveValueAndCollapse = function(t, val)
+    if type(t) ~= "table" then return false end
+    for i = #t, 1, -1 do
+      if t[i] == val then table.remove(t, i); return true end
+    end
+    return false
+  end
+  fx.g.Contains = function(t, val)
+    if type(t) ~= "table" then return false end
+    for _, v in pairs(t) do if v == val then return true end end
+    return false
+  end
+  fx.g.GetAllIds = function(comps)
+    local ids = {}
+    if type(comps) == "table" then
+      for _, v in pairs(comps) do
+        if type(v) == "table" and type(v.Id) == "number" then ids[#ids + 1] = v.Id end
+      end
+    end
+    return ids
+  end
+  local nextCompId = 9600
+  fx.g.CreateScreenComponent = function(tbl)
+    nextCompId = nextCompId + 1
+    local c = shallowCopy(tbl or {})
+    c.Id = nextCompId
+    return c
+  end
+  fx.g.CreateTalentTree = function()
+    return {
+      [1] = {
+        [1] = { Name = "TalentNode1", Rarity = "Common" },
+        [2] = { Name = "TalentNode2", Rarity = "Common" },
+      },
+      [2] = {
+        [1] = { Name = "TalentNode3", Rarity = "Rare", LinkFrom = { 1, 2 } },
+      },
+    }
+  end
+  fx.g.CreateScreenObstacle = function() return 44 end
+  fx.g.CreateTalentTreeIcons = function(sc)
+    local tree = fx.g.CurrentRun.Hero.SlottedSpell.Talents
+    for colIdx, col in ipairs(tree) do
+      for rowIdx, node in pairs(col) do
+        local comp = fx.g.CreateScreenComponent({ Name = "ButtonTalent" })
+        comp.TalentColumn = colIdx
+        comp.TalentRow = rowIdx
+        comp.Data = node
+        comp.Valid = true
+        comp.LinkObjects = {}
+        comp.OnPressedFunctionName = "OnTalentPressed"
+        sc.Components["TalentObject" .. colIdx .. "_" .. rowIdx] = comp
+      end
+    end
+  end
+  fx.g.ScreenData = {
+    SpellScreen = {
+      Name = "SpellScreen",
+      BlockExitsReady = true,
+      StartX = 0, StartY = 0, SpacerY = 100,
+      Components = {
+        Background = { Id = 9501 },
+        TitleText = { Id = 9502 },
+        FlavorText = { Id = 9503 },
+        SelectButton = { Id = 9504 },
+      },
+      ComponentData = { Background = {} },
+    },
+    TalentScreen = {
+      Name = "TalentScreen",
+      BlockExitsReady = true,
+      DefaultTalentScale = 1,
+      Components = {
+        BackgroundImage = { Id = 9511 },
+        SpellIcon = { Id = 9512 },
+        SpellFrame = { Id = 9513 },
+        SpellText = { Id = 9514 },
+        SpellDescription = { Id = 9515 },
+        TitleText = { Id = 9516 },
+        FlavorText = { Id = 9517 },
+        CloseButton = { Id = 9518 },
+        TalentPointText = { Id = 9519 },
+        TalentPin = { Id = 9520 },
+        TalentHover = { Id = 9521 },
+      },
+      ComponentData = { BackgroundImage = {} },
+    },
+    UpgradeChoice = {
+      PurchaseButton = { Name = "ButtonSpell" },
+      Highlight = {}, Icon = {}, IconOffsetX = 0, IconOffsetY = 0,
+      TitleText = {}, DescriptionText = {}, TooltipOffsetX = 0, LineHeight = 20,
+      StatLineLeft = {}, StatLineRight = {}, QuestIconOffsetX = 0, QuestIconOffsetY = 0,
+      ButtonOffsetX = 0, Frame = {}, BonusIconOffsetX = 0, BonusIconOffsetY = 0,
+      SpellDuoIconOffsetX = 0, SpellDuoIconOffsetY = 0,
+    },
+  }
+
+  local retailEnv = setmetatable({}, {
+    __index = function(_, k)
+      local v = fx.g[k]
+      if v ~= nil then return v end
+      return _G[k]
+    end,
+    __newindex = function(_, k, v) fx.g[k] = v end,
+  })
+  for _, item in ipairs({
+    { "HUDLogic.lua", "UnblockCombatUI" },
+    { "HUDLogic.lua", "ShowCombatUI" },
+    { "HUDLogic.lua", "HideCombatUI" },
+    { "UILogic.lua", "AreScreensActive" },
+    { "UILogic.lua", "OnScreenOpened" },
+    { "UILogic.lua", "IsScreenOpen" },
+    { "UILogic.lua", "GetTopScreen" },
+    { "UILogic.lua", "GetComponentById" },
+    { "UILogic.lua", "OnScreenCloseStarted" },
+    { "UILogic.lua", "OnScreenCloseFinished" },
+    { "UILogic.lua", "HandleScreenInput" },
+    { "UILogic.lua", "CloseScreen" },
+    { "UILogic.lua", "EnableGamepadCursor" },
+    { "UILogic.lua", "DisableGamepadCursor" },
+    { "UILogic.lua", "ZeroMouseTether" },
+    { "UILogic.lua", "UnzeroMouseTether" },
+    { "UILogic.lua", "SetGamepadNavigation" },
+    { "UILogic.lua", "FreezePlayerUnit" },
+    { "UILogic.lua", "UnfreezePlayerUnit" },
+    { "InteractLogic.lua", "ClearCombatControlBlock" },
+    { "InteractLogic.lua", "ToggleCombatControl" },
+    { "InteractLogic.lua", "TogglePlayerMove" },
+    { "InteractLogic.lua", "AddControlBlock" },
+    { "InteractLogic.lua", "RemoveControlBlock" },
+    { "InteractLogic.lua", "AddInteractBlock" },
+    { "InteractLogic.lua", "RemoveInteractBlock" },
+    { "InteractLogic.lua", "UseConsumableItem" },
+    { "InteractPresentation.lua", "PlayInteractAnimation" },
+    { "InteractPresentation.lua", "RemoveInteractAnimationInputBlock" },
+    { "ResourceLogic.lua", "HasResourceCost" },
+    { "StoreLogic.lua", "RemoveStoreItem" },
+    { "RunLogic.lua", "AddTimerBlock" },
+    { "RunLogic.lua", "RemoveTimerBlock" },
+    { "RunLogic.lua", "HasTimerBlock" },
+    { "RoomLogic.lua", "CheckRoomExitsReady" },
+    { "RoomLogic.lua", "AttemptUseDoor" },
+    { "RoomLogic.lua", "CheckSpecialDoorRequirement" },
+    { "CombatLogic.lua", "SetPlayerInvulnerable" },
+    { "CombatLogic.lua", "SetPlayerVulnerable" },
+    { "CombatLogic.lua", "AddPlayerImmuneToForce" },
+    { "CombatLogic.lua", "RemovePlayerImmuneToForce" },
+    { "SpellLogic.lua", "UpdateTalentPointInvestedCache" },
+    { "EventPresentation.lua", "LootPickupPresentation" },
+    { "RoomPresentation.lua", "ConsumableUsedPresentation" },
+    { "SpellPresentation.lua", "SelectSpellPresentation" },
+    { "SpellScreenLogic.lua", "OpenSpellScreen" },
+    { "SpellScreenLogic.lua", "GetEligibleSpells" },
+    { "SpellScreenLogic.lua", "CreateSpellButtons" },
+    { "SpellScreenLogic.lua", "AcceptAndCloseSpellScreen" },
+    { "TalentScreenLogic.lua", "OpenTalentScreen" },
+    { "TalentScreenLogic.lua", "UpdateTalentButtons" },
+    { "TalentScreenLogic.lua", "UpdateAdditionalTalentPointButton" },
+    { "TalentScreenLogic.lua", "RecreateTalentTree" },
+    { "TalentScreenLogic.lua", "LeaveTalentTree" },
+    { "TalentScreenLogic.lua", "TryCloseTalentTree" },
+    { "TalentScreenLogic.lua", "OnTalentPressed" },
+  }) do
+    loadRetailFunction(item[1], item[2], retailEnv)
+  end
+
+  local mainFile = assert(io.open(SCRIPTS_DIR .. "/Main.lua", "r"))
+  local mainSrc = mainFile:read("*a")
+  mainFile:close()
+  assert(load(mainSrc:sub(1, assert(mainSrc:find("function draw(", 1, true)) - 1), "retail-main-scheduler", "t", retailEnv))()
+  loadRetailFunction("Main.lua", "LoadMap", retailEnv)
+  fx.g.thread(function() end)
+
+  local session = Session.new("serve", 4)
+  local game = Game.new(session)
+  game.map = "F_Combat01"
+  game.roomSerial = 1
+  game.roomLoad = {
+    room = fx.g.CurrentRun.CurrentRoom, name = "F_Combat01", generation = 1,
+    mapState = fx.g.SessionMapState, run = fx.g.CurrentRun, encounters = {}, encounterSerial = 0, id = 1,
+  }
+  game:InstallHooks()
+  assert(SeatContext.install(game:SeatContext(), fx.g))
+
+  local now = 10.0
+  local clock = function() return now end
+  local pipe = makeSteamPipe()
+  local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
+  local _, c1 = pipe.connectClient("76561198000997001", SteamTransport, clock)
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  local _, c2 = pipe.connectClient("76561198000997002", SteamTransport, clock)
+  c2:send(Messages.hello("Bob", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  server:step(); c1:drain(); c2:drain()
+
+  local hero2 = deepCopy(fx.g.CurrentRun.Hero)
+  hero2.ObjectId = 1000002
+  hero2.Name = "_GuestHero2"
+  hero2.HeroTraitValuesCache = {}
+  fx.registerGuestHero(game, 2, hero2, 110, 200)
+  game:RefreshSeatContext()
+
+  local room = fx.g.CurrentRun.CurrentRoom
+  local simFrame = 0
+  local function stepFrames(count)
+    for _ = 1, count do
+      simFrame = simFrame + 1
+      fx.g.update(simFrame / 60, simFrame / 60)
+    end
+  end
+  local function sendEnv(seatId)
+    local adj = server:ensureAdjudicate()
+    local st = assert(adj:getSeat(seatId))
+    return Messages.env(seatId, st.seatGen, adj.roomInst, st.tpEpoch, server.tick, now)
+  end
+
+  local disabledTargets = {}
+  fx.g.UseableOff = function(args)
+    if type(args) == "table" and args.Id ~= nil then disabledTargets[args.Id] = true end
+  end
+  local prevIsUseable = fx.g.IsUseable
+  fx.g.IsUseable = function(args)
+    if type(args) == "table" and args.Id ~= nil and disabledTargets[args.Id] then return false end
+    return prevIsUseable(args)
+  end
+
+  -- 16a. Blocker #1 (r17_map_wire): LoadMap + KillNonPersistentThreads + OnMap cancelling
+  --      suspended AcceptAndCloseSpellScreen, AND room-change pruning without
+  --      KillNonPersistentThreads for suspended TryCloseTalentTree -> next room unlocks cleanly!
+  do
+    room.ExitsUnlocked = true
+    game:SeatHero(1).SlottedSpell = nil
+    game:SeatHero(1).Traits = {}
+    game:SeatHero(1).TraitDictionary = {}
+    fx.g.SessionMapState.SelectedSpells = { "SpellTimeSlow", "SpellLaser", "SpellMeteor" }
+    fx.g.SessionMapState.DuoTalentEligibleSpell = {}
+    local item1 = { Name = "SpellDrop", ObjectId = 8601, StripRequirements = true }
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.OpenSpellScreen, item1, {}, game:SeatHero(1))
+    end)
+    local sc1 = assert(fx.g.ActiveScreens.SpellScreen)
+    stepFrames(240)
+    ok(sc1.Components.PurchaseButton1 ~= nil, "16a: room 1 SpellScreen created buttons")
+
+    fx.g.NotifyResultsTable.ScreenInputSpellScreen = sc1.Components.PurchaseButton1.Id
+    fx.g.notifyExistingWaiters("ScreenInputSpellScreen")
+    for _ = 1, 240 do
+      if game:SeatHero(1).SlottedSpell ~= nil then break end
+      stepFrames(1)
+    end
+    ok(game:SeatHero(1).SlottedSpell ~= nil, "16a: room 1 local grant completed")
+    eq(sc1._h2tSpellLocalAcceptInFlight, true, "16a: AcceptAndCloseSpellScreen suspended in post-grant wait(0.2)")
+    eq(fx.g.ActiveScreens.SpellScreen, nil, "16a: room 1 UI already closed")
+
+    -- Trigger REAL retail LoadMap (calls KillNonPersistentThreads -> LoadMapInternal -> game:OnMap)
+    -- BEFORE wait(0.2) expires!
+    fx.g.LoadMapInternal = function(args)
+      fx.g.SessionState.MapLoads = fx.g.SessionState.MapLoads + 1
+      fx.g.SessionMapState = deepCopy(fx.g.SessionMapState)
+      fx.g.CurrentRun.CurrentRoom = deepCopy(room)
+      room = fx.g.CurrentRun.CurrentRoom
+      room.Name = args.Name
+      room.ExitsUnlocked = false
+      game:OnMap(room.Name)
+    end
+    fx.g.thread(fx.g.LoadMap, { Name = "F_Combat02" })
+    stepFrames(240)
+    eq(room.Name, "F_Combat02", "16a: loaded room 2 F_Combat02")
+    eq(game._inFlightLocalSpellAccepts[sc1], nil, "16a: KillNonPersistentThreads cleared stale room-1 in-flight spell accept")
+    eq(sc1._h2tSpellLocalAcceptInFlight, nil, "16a: room-1 screen in-flight flag cleared")
+
+    -- Claim a new SpellDrop in room 2 over the wire -> exits MUST unlock!
+    fx.g.SessionMapState.SelectedSpells = { "SpellTimeSlow", "SpellLaser", "SpellMeteor" }
+    local item2 = { Name = "SpellDrop", ObjectId = 8602, StripRequirements = true }
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.OpenSpellScreen, item2, {}, game:SeatHero(1))
+    end)
+    local sc2 = assert(fx.g.ActiveScreens.SpellScreen)
+    stepFrames(240)
+    ok(sc2.Components.PurchaseButton1 ~= nil, "16a: room 2 SpellScreen created buttons")
+    now = now + NetBudget.SIM_DT; server:step()
+    c1:send(Messages.eSpellChoose(sendEnv(1), { opToken = 1801, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT })
+    c1:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    stepFrames(120)
+    eq(sc2._h2tSpellOfferConsumed, true, "16a: room 2 spell granted")
+    eq(sc2.KeepOpen, false, "16a: room 2 SpellScreen closed")
+    eq(fx.g.CheckRoomExitsReady(room), true, "16a: room 2 CheckRoomExitsReady == true")
+    eq(room.ExitsUnlocked, true, "16a: room 2 exits unlocked after cancelled room-1 local spell callback")
+
+    -- Subcheck: Pure room/load/mapState pruning WITHOUT KillNonPersistentThreads for TryCloseTalentTree!
+    game:SeatHero(1).SlottedSpell.Talents = fx.g.CreateTalentTree()
+    game:InSeatContext(1, function()
+      fx.g.CurrentRun.NumTalentPoints = 0
+      fx.g.CurrentRun.InvestedTalentPoints = 0
+    end)
+    room.ExitsUnlocked = false
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.OpenTalentScreen, {}, { Name = "MinorTalentDrop", ObjectId = 8603, AddTalentPoints = 1 })
+    end)
+    stepFrames(180)
+    local talRoom2 = assert(fx.g.ActiveScreens.TalentScreen)
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.OnTalentPressed, talRoom2, talRoom2.Components.TalentObject1_1)
+    end)
+    eq(talRoom2._h2tTryCloseActive, true, "16a-talent: TryCloseTalentTree suspended in room 2")
+    ok(game._inFlightLocalTalentCloses[talRoom2] ~= nil, "16a-talent: in-flight talent close recorded")
+
+    -- Simulate direct map transition WITHOUT calling KillNonPersistentThreads!
+    fx.g.ActiveScreens.TalentScreen = nil
+    fx.g.SessionState.MapLoads = fx.g.SessionState.MapLoads + 1
+    fx.g.SessionMapState = deepCopy(fx.g.SessionMapState)
+    fx.g.CurrentRun.CurrentRoom = deepCopy(room)
+    room = fx.g.CurrentRun.CurrentRoom
+    room.Name = "F_Combat03"
+    room.ExitsUnlocked = false
+    game:OnMap(room.Name)
+    eq(fx.g.CheckRoomExitsReady(room), true, "16a-talent: room 3 CheckRoomExitsReady prunes stale room-2 TryCloseTalentTree")
+    eq(game._inFlightLocalTalentCloses[talRoom2], nil, "16a-talent: stale room-2 in-flight talent close pruned")
+    eq(talRoom2._h2tTryCloseActive, nil, "16a-talent: stale room-2 _h2tTryCloseActive cleared")
+    -- Clean up the intentionally-orphaned room-2 coroutine before 16b resets SlottedSpell = nil.
+    fx.g.KillNonPersistentThreads()
+    stepFrames(5)
+  end
+
+  -- 16b. Major #2 (r17_preready & r17_confirm): Pre-buttons foreground SpellScreen AND
+  --      local-accept-in-flight foreground SpellScreen MUST reject same-seat E_SPELL_CHOOSE
+  --      without falling through to hidden lower SpellScreen; symmetric TalentScreen gate.
+  do
+    game:InSeatContext(1, function() fx.g.GameState.Resources.Money = 500 end)
+    room.ExitsUnlocked = false
+    game:SeatHero(1).SlottedSpell = nil
+    game:SeatHero(1).Traits = {}
+    game:SeatHero(1).TraitDictionary = {}
+    fx.g.SessionMapState.SelectedSpells = { "SpellTimeSlow", "SpellLaser", "SpellMeteor" }
+    fx.g.SessionMapState.DuoTalentEligibleSpell = {}
+    disabledTargets[8611] = nil
+    disabledTargets[8612] = nil
+    fx.g.PlayTextLines = empty
+
+    -- 16b-1: Pre-ready foreground SpellScreen (in 6s PlayTextLines dialogue, no buttons yet)
+    local lowerItem = {
+      Name = "SpellDrop", ObjectId = 8611, OnUsedFunctionName = "OpenSpellScreen",
+      ResourceCosts = { Money = 100 }, ManualRecordUse = true, StripRequirements = true,
+    }
+    fx.positions[8611] = { X = 106, Y = 200 }
+    fx.g.MapState.ActiveObstacles[8611] = lowerItem
+    room.Store = { StoreOptions = { { Name = "SpellDrop" } }, SpawnedStoreItems = { lowerItem } }
+
+    ok(tostring(game:UseCommand({ "use", "1", "8611" })):find("^OK "), "16b-1: lower use started")
+    local scLower = assert(fx.g.ActiveScreens.SpellScreen)
+    stepFrames(240)
+    ok(scLower.Components.PurchaseButton1 ~= nil, "16b-1: lower SpellScreen ready with buttons")
+    local lowerSpellName = scLower.Components.PurchaseButton1.SpellName
+
+    local upperItem = {
+      Name = "SpellDrop", ObjectId = 8612, OnUsedFunctionName = "OpenSpellScreen",
+      ResourceCosts = { Money = 100 }, ManualRecordUse = true, StripRequirements = true,
+      NextInteractLines = { Name = "SeleneR17Dialogue" },
+    }
+    fx.positions[8612] = { X = 106, Y = 200 }
+    fx.g.MapState.ActiveObstacles[8612] = upperItem
+    room.Store = { StoreOptions = { { Name = "SpellDrop" } }, SpawnedStoreItems = { upperItem } }
+    fx.g.PlayTextLines = function()
+      fx.g.wait(6)
+      fx.g.SessionMapState.SelectedSpells = { "SpellMeteor", "SpellLaser", "SpellTimeSlow" }
+    end
+
+    ok(tostring(game:UseCommand({ "use", "1", "8612" })):find("^OK "), "16b-1: upper use started")
+    local scUpper = assert(fx.g.ActiveScreens.SpellScreen)
+    ok(scUpper ~= scLower, "16b-1: distinct stacked SpellScreens")
+    eq(fx.g.GetTopScreen(), scUpper, "16b-1: pre-ready scUpper is foreground")
+    eq(scUpper.Components.PurchaseButton1, nil, "16b-1: scUpper has no buttons yet during dialogue")
+
+    c1:drain()
+    now = now + NetBudget.SIM_DT; server:step()
+    c1:send(Messages.eSpellChoose(sendEnv(1), { opToken = 1811, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT })
+    c1:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    ok(hasErrorReason(c1:drain(), "spell_screen_not_ready"), "16b-1: pre-buttons foreground rejects with spell_screen_not_ready")
+    eq(game:SeatHero(1).SlottedSpell, nil, "16b-1: pre-buttons choice did NOT grant lower spell")
+    eq(scLower.Closing, nil, "16b-1: hidden lower SpellScreen preserved (Closing == nil)")
+    eq(scLower._h2tSpellOfferConsumed, nil, "16b-1: hidden lower offer unconsumed")
+
+    -- Finish 6s dialogue -> scUpper builds buttons (SpellMeteor) -> claim scUpper then promoted scLower!
+    fx.g.PlayTextLines = empty
+    stepFrames(600)
+    ok(scUpper.Components.PurchaseButton1 ~= nil, "16b-1: scUpper created buttons after dialogue")
+    eq(scUpper.Components.PurchaseButton1.SpellName, "SpellMeteor", "16b-1: scUpper button 1 == SpellMeteor")
+    now = now + NetBudget.SIM_DT; server:step()
+    c1:send(Messages.eSpellChoose(sendEnv(1), { opToken = 1812, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT })
+    c1:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    stepFrames(120)
+    eq(game:SeatHero(1).SlottedSpell.Name, "SpellMeteor", "16b-1: foreground scUpper granted SpellMeteor")
+    eq(scUpper.KeepOpen, false, "16b-1: scUpper closed")
+    eq(fx.g.ActiveScreens.SpellScreen, scLower, "16b-1: scLower restored to foreground")
+    eq(scLower.Closing, nil, "16b-1: scLower still open")
+
+    now = now + NetBudget.SIM_DT; server:step()
+    c1:send(Messages.eSpellChoose(sendEnv(1), { opToken = 1813, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT })
+    c1:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    stepFrames(120)
+    eq(game:SeatHero(1).SlottedSpell.Name, lowerSpellName, "16b-1: promoted scLower granted cleanly")
+    eq(scLower.KeepOpen, false, "16b-1: scLower closed")
+    eq(fx.g.ActiveScreens.SpellScreen, nil, "16b-1: ActiveScreens.SpellScreen nil")
+    eq(room.ExitsUnlocked, true, "16b-1: exits unlocked after both SpellScreens closed")
+
+    -- 16b-2: Local-accept-in-flight foreground SpellScreen (r17_confirm)
+    room.ExitsUnlocked = false
+    game:SeatHero(1).SlottedSpell = nil
+    game:SeatHero(1).Traits = {}
+    game:SeatHero(1).TraitDictionary = {}
+    fx.g.SessionMapState.SelectedSpells = { "SpellTimeSlow", "SpellLaser", "SpellMeteor" }
+    local confirmItem = {
+      Name = "SpellDrop", ObjectId = 8613, OnUsedFunctionName = "OpenSpellScreen",
+      ResourceCosts = { Money = 100 }, ManualRecordUse = true, StripRequirements = true,
+    }
+    fx.positions[8613] = { X = 106, Y = 200 }
+    fx.g.MapState.ActiveObstacles[8613] = confirmItem
+    room.Store = { StoreOptions = { { Name = "SpellDrop" } }, SpawnedStoreItems = { confirmItem } }
+    fx.g.thread(function() game:InSeatContext(1, fx.g.OpenSpellScreen, confirmItem, {}, game:SeatHero(1)) end)
+    local scOne = assert(fx.g.ActiveScreens.SpellScreen)
+    fx.g.thread(function() game:InSeatContext(1, fx.g.OpenSpellScreen, confirmItem, {}, game:SeatHero(1)) end)
+    local scTwo = assert(fx.g.ActiveScreens.SpellScreen)
+    ok(scTwo ~= scOne, "16b-2: distinct overlapping same-seat SpellScreens")
+    stepFrames(240)
+    eq(#(fx.g._eventListeners.ScreenInputSpellScreen or {}), 2, "16b-2: both SpellScreen input loops waiting")
+
+    local pickTwo = assert(scTwo.Components.PurchaseButton1)
+    fx.g.NotifyResultsTable.ScreenInputSpellScreen = pickTwo.Id
+    fx.g.notifyExistingWaiters("ScreenInputSpellScreen")
+    eq(scTwo._h2tSpellLocalAcceptInFlight, true, "16b-2: scTwo local accept in flight")
+    eq(fx.g.GetTopScreen(), scTwo, "16b-2: scTwo still foreground during SelectSpellPresentation")
+
+    c1:drain()
+    now = now + NetBudget.SIM_DT; server:step()
+    c1:send(Messages.eSpellChoose(sendEnv(1), { opToken = 1816, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT })
+    c1:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    local confirmErr = c1:drain()
+    ok(hasErrorReason(confirmErr, "spell_accept_in_flight"), "16b-2: in-flight foreground rejects with spell_accept_in_flight")
+    eq(scOne.Closing, nil, "16b-2: duplicate confirmation did NOT close hidden lower SpellScreen")
+    eq(game:SeatHero(1).SlottedSpell, nil, "16b-2: no premature grant from lower screen")
+
+    -- Complete scTwo local grant -> exactly 1 trait, scOne restored & claimable!
+    stepFrames(300)
+    ok(game:SeatHero(1).SlottedSpell ~= nil, "16b-2: scTwo granted spell")
+    eq(#game:SeatHero(1).Traits, 1, "16b-2: exactly 1 spell trait granted (no double-grant)")
+    eq(fx.g.ActiveScreens.SpellScreen, scOne, "16b-2: scOne restored to foreground after scTwo finished")
+    eq(scOne.Closing, nil, "16b-2: scOne still open for claim")
+    eq(room.ExitsUnlocked, false, "16b-2: exits stay locked while scOne remains open")
+
+    -- Claim promoted scOne -> succeeds and unlocks exits!
+    now = now + NetBudget.SIM_DT; server:step()
+    c1:send(Messages.eSpellChoose(sendEnv(1), { opToken = 1817, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT })
+    c1:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    stepFrames(120)
+    eq(scOne.KeepOpen, false, "16b-2: scOne closed after claim")
+    eq(fx.g.ActiveScreens.SpellScreen, nil, "16b-2: ActiveScreens.SpellScreen nil")
+    eq(room.ExitsUnlocked, true, "16b-2: exits unlocked once both SpellScreens closed")
+
+    -- 16b-3: Symmetric TalentScreen foreground gating (same-seat ReadOnly over investable)
+    room.ExitsUnlocked = false
+    game:SeatHero(1).SlottedSpell.Talents = fx.g.CreateTalentTree()
+    game:InSeatContext(1, function()
+      fx.g.CurrentRun.NumTalentPoints = 0
+      fx.g.CurrentRun.InvestedTalentPoints = 0
+    end)
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.OpenTalentScreen, {}, { Name = "MinorTalentDrop", ObjectId = 8615, AddTalentPoints = 1 })
+    end)
+    stepFrames(180)
+    local tsLower = assert(fx.g.ActiveScreens.TalentScreen)
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.OpenTalentScreen, { ReadOnly = true }, nil)
+    end)
+    stepFrames(180)
+    local tsRoTop = assert(fx.g.ActiveScreens.TalentScreen)
+    eq(tsRoTop.ReadOnly, true, "16b-3: same-seat ReadOnly TalentScreen opened on top of investable TalentScreen")
+
+    c1:drain()
+    now = now + NetBudget.SIM_DT; server:step()
+    c1:send(Messages.eTalentInvest(sendEnv(1), { opToken = 1814, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT })
+    c1:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    ok(hasErrorReason(c1:drain(), "talent_screen_readonly"), "16b-3: same-seat ReadOnly foreground blocks fall-through to lower investable TalentScreen")
+    eq(game:SeatHero(1).SlottedSpell.Talents[1][1].Invested, nil, "16b-3: lower TalentScreen untouched while ReadOnly is on top")
+
+    -- Close ReadOnly top -> lower TalentScreen promoted and invests cleanly!
+    fx.g.thread(function()
+      game:InSeatContext(1, fx.g.LeaveTalentTree, tsRoTop, {})
+    end)
+    stepFrames(180)
+    eq(fx.g.ActiveScreens.TalentScreen, tsLower, "16b-3: lower investable TalentScreen restored after ReadOnly closes")
+    c1:send(Messages.eTalentInvest(sendEnv(1), { opToken = 1815, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT })
+    c1:flush()
+    now = now + NetBudget.SIM_DT; server:step()
+    stepFrames(120)
+    eq(game:SeatHero(1).SlottedSpell.Talents[1][1].Invested, true, "16b-3: lower investable TalentScreen invested cleanly after ReadOnly closed")
+    eq(room.ExitsUnlocked, true, "16b-3: exits unlocked after investable TalentScreen closed")
+  end
+
+  -- 16c. Major #3 (r17_door_ready & r17_door): CheckRoomExitsReady hook blocks ExitDoorCheck
+  --      and retail AttemptUseDoor during the post-OnScreenCloseStarted (Closing=true) /
+  --      pre-grant (SlottedSpell==nil) window, and admits & unlocks once grant finishes.
+  do
+    fx.registerGuestHero(game, 2, hero2, 110, 200)
+    game:RefreshSeatContext()
+    for _, initialUnlocked in ipairs({ true, false }) do
+      game:InSeatContext(1, function() fx.g.GameState.Resources.Money = 300 end)
+      game:InSeatContext(2, function() fx.g.GameState.Resources.Money = 300 end)
+      room.ExitsUnlocked = initialUnlocked
+      game:SeatHero(1).SlottedSpell = nil
+      game:SeatHero(1).Traits = {}
+      game:SeatHero(1).TraitDictionary = {}
+      game:SeatHero(2).SlottedSpell = nil
+      game:SeatHero(2).Traits = {}
+      game:SeatHero(2).TraitDictionary = {}
+      fx.g.SessionMapState.SelectedSpells = { "SpellTimeSlow", "SpellLaser", "SpellMeteor" }
+      fx.g.SessionMapState.DuoTalentEligibleSpell = {}
+      disabledTargets[8620] = nil
+
+      local readyDoor = { Name = "ExitDoor", ObjectId = 8630, ReadyToUse = true, UnlockedUseSound = "Door" }
+      fx.g.MapState.OfferedExitDoors = { [8630] = readyDoor }
+      local beganLeave = false
+      fx.g.LeaveRoom = function() beganLeave = true end
+
+      local item = {
+        Name = "SpellDrop", ObjectId = 8620, OnUsedFunctionName = "OpenSpellScreen",
+        ResourceCosts = { Money = 100 }, ManualRecordUse = true, StripRequirements = true,
+      }
+      fx.positions[8620] = { X = 106, Y = 200 }
+      fx.g.MapState.ActiveObstacles[8620] = item
+      room.Store = { StoreOptions = { { Name = "SpellDrop" } }, SpawnedStoreItems = { item } }
+
+      fx.g.thread(function() game:InSeatContext(1, fx.g.OpenSpellScreen, item, {}, game:SeatHero(1)) end)
+      local s1 = assert(fx.g.ActiveScreens.SpellScreen)
+      fx.g.thread(function() game:InSeatContext(2, fx.g.OpenSpellScreen, item, {}, game:SeatHero(2)) end)
+      local s2 = assert(fx.g.ActiveScreens.SpellScreen)
+      ok(s2 ~= s1, "16c: distinct overlapping SpellScreens")
+      stepFrames(240)
+
+      -- Seat 2 clicks locally -> advance 9 frames into post-OnScreenCloseStarted / pre-grant window!
+      fx.g.NotifyResultsTable.ScreenInputSpellScreen = s2.Components.PurchaseButton1.Id
+      fx.g.notifyExistingWaiters("ScreenInputSpellScreen")
+      stepFrames(9)
+      eq(s2.Closing, true, "16c: Seat 2 screen entered Closing=true")
+      eq(s2._h2tSpellLocalAcceptInFlight, true, "16c: Seat 2 local accept still in flight")
+      eq(game:SeatHero(2).SlottedSpell, nil, "16c: Seat 2 SlottedSpell still nil before grant")
+      eq(game:ExitDoorCheck(8630), nil, "16c: ExitDoorCheck blocked before Seat 1 remote claim")
+
+      -- Seat 1 claims over network -> ActiveScreens.SpellScreen becomes nil while Seat 2 STILL awaits grant!
+      now = now + NetBudget.SIM_DT; server:step()
+      c1:send(Messages.eSpellChoose(sendEnv(1), { opToken = initialUnlocked and 1821 or 1822, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT })
+      c1:flush()
+      now = now + NetBudget.SIM_DT; server:step()
+      eq(fx.g.ActiveScreens.SpellScreen, nil, "16c: ActiveScreens.SpellScreen nil in pre-grant window")
+      eq(game:SeatHero(2).SlottedSpell, nil, "16c: Seat 2 still awaiting local grant at line 360")
+      eq(fx.g.CheckRoomExitsReady(room), false, "16c: hooked CheckRoomExitsReady false during pre-grant window")
+      eq(game:ExitDoorCheck(8630), nil, "16c: ExitDoorCheck refuses door during pre-grant window")
+
+      local Hooks = fx.env.import("hack/hooks.lua")
+      local retailAttemptUseDoor = Hooks.original(game:Hooks(), fx.g, "AttemptUseDoor") or fx.g.AttemptUseDoor
+      game:InSeatContext(1, retailAttemptUseDoor, readyDoor, {})
+      eq(readyDoor.InUse, nil, "16c: retail AttemptUseDoor did NOT mark door.InUse")
+      eq(beganLeave, false, "16c: retail AttemptUseDoor did NOT call LeaveRoom before Seat 2 grant")
+      if not initialUnlocked then
+        eq(room.ExitsUnlocked, false, "16c: locked room stays locked before Seat 2 grant")
+      end
+
+      -- Advance frames so Seat 2 finishes grant & AcceptAndCloseSpellScreen returns!
+      stepFrames(300)
+      ok(game:SeatHero(2).SlottedSpell ~= nil, "16c: Seat 2 received local spell grant")
+      eq(s2._h2tSpellLocalAcceptInFlight, nil, "16c: Seat 2 local accept flag cleared")
+      eq(fx.g.CheckRoomExitsReady(room), true, "16c: CheckRoomExitsReady true after Seat 2 grant")
+      eq(room.ExitsUnlocked, true, "16c: room exits unlocked after Seat 2 grant")
+      eq(game:ExitDoorCheck(8630), readyDoor, "16c: ExitDoorCheck now admits ready door")
+      game:InSeatContext(1, retailAttemptUseDoor, readyDoor, {})
+      eq(beganLeave, true, "16c: retail AttemptUseDoor succeeds after Seat 2 grant completes")
+    end
+  end
+
+  -- 16d. Opus R17 Minor: error inside AcceptAndCloseSpellScreen releases
+  --      AcceptAndCloseSpellScreen input block when no other accept is in flight.
+  do
+    local fxErr = makeEnv()
+    local SessionErr = fxErr.env.import("protocol/session.lua")
+    local GameErr = fxErr.env.import("hack/game.lua")
+    local sessionErr = SessionErr.new("serve", 4)
+    local gameErr = GameErr.new(sessionErr)
+    gameErr.map = "F_Combat01"
+    gameErr.roomLoad = {
+      room = fxErr.g.CurrentRun.CurrentRoom, name = "F_Combat01", generation = 1,
+      mapState = fxErr.g.SessionMapState, run = fxErr.g.CurrentRun, encounters = {}, encounterSerial = 0, id = 1,
+    }
+    local blocks = {}
+    fxErr.g.AddInputBlock = function(a) if type(a) == "table" and a.Name then blocks[a.Name] = true end end
+    fxErr.g.RemoveInputBlock = function(a) if type(a) == "table" and a.Name then blocks[a.Name] = nil end end
+    fxErr.g.AcceptAndCloseSpellScreen = function()
+      fxErr.g.AddInputBlock({ Name = "AcceptAndCloseSpellScreen" })
+      error("simulated retail failure inside AcceptAndCloseSpellScreen")
+    end
+    gameErr:InstallHooks()
+
+    local errScreen = { Name = "SpellScreen", Components = {} }
+    local okAccept, errMsg = pcall(fxErr.g.AcceptAndCloseSpellScreen, errScreen, {})
+    eq(okAccept, false, "16d: error propagated from AcceptAndCloseSpellScreen")
+    ok(tostring(errMsg):find("simulated retail failure", 1, true) ~= nil, "16d: original error message preserved")
+    eq(blocks["AcceptAndCloseSpellScreen"], nil, "16d: AcceptAndCloseSpellScreen input block released on error")
+    eq(errScreen._h2tSpellLocalAcceptInFlight, nil, "16d: in-flight flag cleared on error")
+    eq(gameErr._inFlightLocalSpellAccepts[errScreen], nil, "16d: in-flight table entry cleared on error")
+  end
+end)
+
 io.write(("\nW8-B Progression & Shop Suite Summary: %d passed, %d failed\n"):format(passed, failed))
 if failed > 0 then os.exit(1) end
