@@ -15,7 +15,6 @@
 -- the same canonical state, aligning its decoder bit-for-bit so it rejoins the
 -- shared O(1) delta stream on the very next tick.
 
-local Actions = import("protocol/actions.lua")
 local Codec = import("protocol/codec.lua")
 local Messages = import("protocol/messages.lua")
 local NetBudget = import("protocol/net_budget.lua")
@@ -23,7 +22,6 @@ local NetBudget = import("protocol/net_budget.lua")
 local BinWire = {}
 
 BinWire.VERSION = 1
-BinWire.TAG_IN = 0x01
 BinWire.TAG_SNAP = 0x02
 BinWire.TAG_EV = 0x03
 BinWire.TAG_LANE0 = 0x04 -- D137 §3.4 self-describing Lane 0 boundary event (zero shared string table)
@@ -172,104 +170,8 @@ local function getString(state, id)
   return s
 end
 
--- --------------------------------------------------------- 0x01: BIN_IN ------
-
-local AXIS_SCALE = 16384 -- 2^14: exact for all dyadic fractions (0.5, 0.25, 0.375, -0.625, +/-1)
-
-function BinWire.encodeInput(msg)
-  local out = {}
-  local hasTick = msg.tick ~= nil and msg.tick ~= 0
-  local hasMove = (msg.moveX or 0) ~= 0 or (msg.moveY or 0) ~= 0
-  local hasAim = (msg.aimX or 0) ~= 0 or (msg.aimY or 0) ~= 0
-  local hasTaps = type(msg.taps) == "table"
-  local flags = (hasTick and 1 or 0) + (hasMove and 2 or 0) + (hasAim and 4 or 0) + (hasTaps and 8 or 0)
-  local n = 1
-  out[1] = schar(BinWire.TAG_IN, msg.playerId or 0, flags) .. encodeVarU(msg.seq or 0) .. encodeVarU(msg.buttons or 0)
-  if hasTick then
-    n = n + 1; out[n] = encodeVarU(msg.tick)
-  end
-  if hasMove then
-    n = n + 1
-    out[n] = encodeZigZag(floor(msg.moveX * AXIS_SCALE + 0.5)) .. encodeZigZag(floor(msg.moveY * AXIS_SCALE + 0.5))
-  end
-  if hasAim then
-    n = n + 1
-    out[n] = encodeZigZag(floor(msg.aimX * AXIS_SCALE + 0.5)) .. encodeZigZag(floor(msg.aimY * AXIS_SCALE + 0.5))
-  end
-  if hasTaps then
-    local pairsOut = {}
-    local cnt = 0
-    for i = 1, Actions.COUNT do
-      local v = msg.taps[i]
-      if type(v) == "number" and v > 0 then
-        cnt = cnt + 1
-        pairsOut[cnt] = schar(i, v)
-      end
-    end
-    n = n + 1; out[n] = schar(cnt) .. tconcat(pairsOut)
-  end
-  return tconcat(out)
-end
-
-function BinWire.decodeInput(data)
-  if type(data) ~= "string" or #data < 5 or sbyte(data, 1) ~= BinWire.TAG_IN then
-    return nil, "bin bad input header"
-  end
-  local ok, res = pcall(function()
-    local playerId, flags = sbyte(data, 2, 3)
-    local pos = 4
-    local seq, buttons
-    seq, pos = readVarU(data, pos)
-    buttons, pos = readVarU(data, pos)
-    local tick = 0
-    if flags % 2 >= 1 then
-      tick, pos = readVarU(data, pos)
-    end
-    local moveX, moveY = 0, 0
-    if floor(flags / 2) % 2 == 1 then
-      local mx, my
-      mx, pos = readZigZag(data, pos)
-      my, pos = readZigZag(data, pos)
-      moveX, moveY = mx / AXIS_SCALE, my / AXIS_SCALE
-    end
-    local aimX, aimY = 0, 0
-    if floor(flags / 4) % 2 == 1 then
-      local ax, ay
-      ax, pos = readZigZag(data, pos)
-      ay, pos = readZigZag(data, pos)
-      aimX, aimY = ax / AXIS_SCALE, ay / AXIS_SCALE
-    end
-    local taps = nil
-    if floor(flags / 8) % 2 == 1 then
-      local cnt = sbyte(data, pos)
-      if not cnt then error("bin truncated taps") end
-      pos = pos + 1
-      taps = {}
-      for i = 1, Actions.COUNT do taps[i] = 0 end
-      for _ = 1, cnt do
-        local idx, val = sbyte(data, pos, pos + 1)
-        if not val or idx < 1 or idx > Actions.COUNT then error("bin bad tap entry") end
-        pos = pos + 2
-        taps[idx] = val
-      end
-    end
-    if pos ~= #data + 1 then error("bin trailing input bytes") end
-    return {
-      t = "in",
-      tick = tick,
-      playerId = playerId,
-      seq = seq,
-      moveX = moveX,
-      moveY = moveY,
-      aimX = aimX,
-      aimY = aimY,
-      buttons = buttons,
-      taps = taps,
-    }
-  end)
-  if not ok then return nil, res end
-  return res
-end
+-- D137 §9.2: Legacy 0x01 BIN_IN (buttons/taps bitmask) purged;
+-- all client boundaries encode on Lane 0 (TAG_LANE0) or Lane 1 (TAG_LANE1 / Codec).
 
 -- ---------------------------------------------------- Encoder / Decoder ------
 
@@ -2183,7 +2085,7 @@ end
 function BinWire.isBinFrame(data)
   if type(data) ~= "string" or #data == 0 then return false end
   local tag = sbyte(data, 1)
-  return tag == BinWire.TAG_IN or tag == BinWire.TAG_SNAP or tag == BinWire.TAG_EV
+  return tag == BinWire.TAG_SNAP or tag == BinWire.TAG_EV
     or tag == BinWire.TAG_LANE0 or tag == BinWire.TAG_LANE1
 end
 
