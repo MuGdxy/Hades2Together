@@ -286,6 +286,18 @@ local function makeEnv()
   function rawGame.Shake() end
   function rawGame.PlayVoiceLines() end
   function rawGame.notifyExistingWaiters() end
+  function rawGame.AddTraitToHero(args)
+    local hero = rawGame.CurrentRun and rawGame.CurrentRun.Hero
+    if type(hero) ~= "table" or type(args) ~= "table" then return nil end
+    local tr = deepCopy(args.TraitData or { Name = args.TraitName, Rarity = args.Rarity })
+    tr.Name = tr.Name or args.TraitName
+    hero.Traits = hero.Traits or {}
+    hero.Traits[#hero.Traits + 1] = tr
+    hero.TraitDictionary = hero.TraitDictionary or {}
+    hero.TraitDictionary[tr.Name] = hero.TraitDictionary[tr.Name] or {}
+    hero.TraitDictionary[tr.Name][#hero.TraitDictionary[tr.Name] + 1] = tr
+    return tr
+  end
   function rawGame.thread(fn, ...) if type(fn) == "function" then fn(...) end end
   function rawGame.CallFunctionName(name, ...)
     if type(rawGame[name]) == "function" then return rawGame[name](...) end
@@ -1257,6 +1269,400 @@ runTest("5. Astra R6 #1/#2/#3: Selene mixed network+retail accept pays once, Sea
   eq(postRes2, nil, "post-return no-screen E_TALENT_INVEST rejected")
   eq(postWhy2, "no_talent_points", "post-return no-screen reject reason == no_talent_points")
   fx.g.OpenTalentScreen = savedOpen
+end)
+
+-- ============================================================================
+-- Test 6: Astra R7 #1, #3 & Broader #3 — Retail OpenSpellScreen Coroutine Close
+--         & HasDuoTalent Parity, Blocking TalentScreen Seat Isolation, and
+--         Strict missing_add_trait_to_hero Failure (No appendFallbackTrait)
+-- ============================================================================
+runTest("6. Astra R7 #1/#3/Broader#3: network Selene close releases retail flags, blocks HandleScreenInput reopen & sets HasDuoTalent; blocking TalentScreen isolates Seat 2; missing AddTraitToHero fails atomically", function()
+  local fx = makeEnv()
+  local Session = fx.env.import("protocol/session.lua")
+  local Game = fx.env.import("hack/game.lua")
+  local Server = fx.env.import("authority/server.lua")
+  local Messages = fx.env.import("protocol/messages.lua")
+  local NetBudget = fx.env.import("protocol/net_budget.lua")
+  local SteamTransport = fx.env.import("net/steam_transport.lua")
+  local BinWire = fx.env.import("protocol/bin_wire.lua")
+
+  fx.g.SpellData = {
+    SpellTimeSlow = { Name = "SpellTimeSlow", TraitName = "SpellTimeSlowTrait", Talents = { Legendary = {} } },
+    SpellLaser = { Name = "SpellLaser", TraitName = "SpellLaserTrait", Talents = { Legendary = {} } },
+    SpellMeteor = { Name = "SpellMeteor", TraitName = "SpellMeteorTrait", Talents = { Legendary = {} } },
+  }
+  fx.g.TraitData = {
+    SpellTimeSlowTrait = { Name = "SpellTimeSlowTrait", Icon = "IconTimeSlow" },
+    SpellLaserTrait = { Name = "SpellLaserTrait", Icon = "IconLaser" },
+    SpellMeteorTrait = { Name = "SpellMeteorTrait", Icon = "IconMeteor" },
+    TalentNode1 = { Name = "TalentNode1", IsDuoBoon = true },
+  }
+  fx.g.UIData = { SpellMenuId = "SpellMenu" }
+  fx.g.Color = { Transparent = { 0, 0, 0, 0 } }
+  fx.g.ScreenCenterNativeOffsetX = 0
+  fx.g.ScreenCenterNativeOffsetY = 0
+  fx.g.ScreenData = {
+    SpellScreen = { Name = "SpellScreen", Components = {}, StripRequirements = true, StartX = 0, StartY = 0, SpacerY = 100 },
+    UpgradeChoice = {
+      PurchaseButton = { Name = "ButtonSpell" },
+      Highlight = {},
+      Icon = {},
+      IconOffsetX = 0,
+      IconOffsetY = 0,
+      TitleText = {},
+      DescriptionText = {},
+      TooltipOffsetX = 0,
+      LineHeight = 20,
+      StatLineLeft = {},
+      StatLineRight = {},
+      QuestIconOffsetX = 0,
+      QuestIconOffsetY = 0,
+      ButtonOffsetX = 0,
+      Frame = {},
+      BonusIconOffsetX = 0,
+      BonusIconOffsetY = 0,
+      SpellDuoIconOffsetX = 0,
+      SpellDuoIconOffsetY = 0,
+    },
+  }
+  fx.g.SpellTalentData = {
+    InitialBonuses = {
+      [1] = { Animation = "MoonPhase1", Text = "Bonus1", BonusPoints = 2 },
+      [2] = { Animation = "MoonPhase2", Text = "Bonus2", BonusPoints = 1 },
+      [3] = { Animation = "MoonPhase3", Text = "Bonus3", BonusPoints = 0 },
+    },
+    ServeDuoGameRequirements = {
+      { PathTrue = { "GameState", "TextLinesRecord", "SeleneGrantsOlympianDuos01" } },
+    },
+  }
+  fx.g.CurrentRun.Hero.ImmuneToForceFlags = {}
+
+  local nextCompId = 7000
+  local serveDuoEligible = true
+  local retailCalls = {
+    setVulnerable = 0,
+    removeImmuneToForce = 0,
+    showCombatUI = 0,
+    unfreeze = 0,
+    altAspectHide = 0,
+    inputLoopEntered = 0,
+    closeStarted = 0,
+    closeFinished = 0,
+    notified = {},
+  }
+
+  -- Load REAL retail SpellScreenLogic.lua & CombatLogic.lua flag functions directly into fx.g!
+  fx.g.SetInvulnerable = function() end
+  fx.g.SetVulnerable = function() end
+  fx.g.SetThingProperty = function() end
+  fx.g.HeroHasTrait = function() return false end
+  fx.g.HasResourceCost = function() return false end
+  fx.g.InvalidateCheckpoint = function() end
+  fx.g.HideCombatUI = function() end
+  fx.g.LootPickupPresentation = function() end
+  fx.g.RecordConsumableItem = function() end
+  fx.g.SetAlpha = function() end
+  fx.g.AltAspectRatioFramesShow = function() end
+  fx.g.AltAspectRatioFramesHide = function() retailCalls.altAspectHide = retailCalls.altAspectHide + 1 end
+  fx.g.SetConfigOption = function() end
+  fx.g.OpenSpellScreenPresentation = function() end
+  fx.g.CreateScreenFromData = function(sc) sc.Components.TitleText = { Id = 10 } end
+  fx.g.ModifyTextBox = function() end
+  fx.g.GetProcessedTraitData = function(args) return deepCopy(fx.g.TraitData[args.TraitName] or { Name = args.TraitName }) end
+  fx.g.SetTraitTextData = function() end
+  fx.g.GetTraitTooltip = function(td) return td.Name end
+  fx.g.GetTraitFrame = function() return "Frame" end
+  fx.g.HasActiveQuestForName = function() return false end
+  fx.g.CreateScreenComponent = function(tbl)
+    nextCompId = nextCompId + 1
+    local c = shallowCopy(tbl or {})
+    c.Id = nextCompId
+    return c
+  end
+  fx.g.CreateTextBox = function() end
+  fx.g.CreateTextBoxWithFormat = function() end
+  fx.g.SetInteractProperty = function() end
+  fx.g.SetAnimation = function() end
+  fx.g.AttachLua = function() end
+  fx.g.TeleportCursor = function() end
+  fx.g.CreateAnimation = function() end
+  fx.g.AddInputBlock = function() end
+  fx.g.RemoveInputBlock = function() end
+  fx.g.SelectSpellPresentation = function() end
+  fx.g.CloseSpellScreenPresentation = function() end
+  fx.g.CloseScreen = function() end
+  fx.g.GetAllIds = function() return { 1 } end
+  fx.g.UpdateTalentPointInvestedCache = function() end
+  fx.g.UnfreezePlayerUnit = function(flag)
+    if flag == "SpellScreen" then retailCalls.unfreeze = retailCalls.unfreeze + 1 end
+  end
+  fx.g.ShowCombatUI = function(flag)
+    if flag == "SpellScreen" then retailCalls.showCombatUI = retailCalls.showCombatUI + 1 end
+  end
+  fx.g.notifyExistingWaiters = function(id)
+    retailCalls.notified[tostring(id)] = (retailCalls.notified[tostring(id)] or 0) + 1
+  end
+  fx.g.IsGameStateEligible = function(_, reqs)
+    if reqs == fx.g.SpellTalentData.ServeDuoGameRequirements then
+      return serveDuoEligible
+    end
+    return true
+  end
+  fx.g.OnScreenOpened = function(sc)
+    fx.g.ActiveScreens[sc.Name] = sc
+  end
+  fx.g.OnScreenCloseStarted = function(sc)
+    retailCalls.closeStarted = retailCalls.closeStarted + 1
+    if type(sc) == "table" then sc.Closing = true; sc.KeepOpen = false end
+  end
+  fx.g.OnScreenCloseFinished = function(sc)
+    retailCalls.closeFinished = retailCalls.closeFinished + 1
+    if type(sc) == "table" and sc.Name then fx.g.ActiveScreens[sc.Name] = nil end
+  end
+  fx.g.HandleScreenInput = function(sc)
+    if type(sc) == "table" and sc.Name == "SpellScreen" then
+      retailCalls.inputLoopEntered = retailCalls.inputLoopEntered + 1
+    end
+    coroutine.yield("input_loop")
+  end
+  fx.g.CreateTalentTree = function()
+    return {
+      [1] = { [1] = { Name = "TalentNode1", Rarity = "Common", GoldCost = 20 } },
+      [2] = { [1] = { Name = "TalentNode2", Rarity = "Rare", LinkFrom = { 1 } } },
+    }
+  end
+  fx.g.wait = function() coroutine.yield("wait") end
+
+  local retailEnv = setmetatable(fx.g, { __index = _G })
+  loadRetailFunction("CombatLogic.lua", "SetPlayerInvulnerable", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "SetPlayerVulnerable", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "AddPlayerImmuneToForce", retailEnv)
+  loadRetailFunction("CombatLogic.lua", "RemovePlayerImmuneToForce", retailEnv)
+  loadRetailFunction("SpellScreenLogic.lua", "GetEligibleSpells", retailEnv)
+  loadRetailFunction("SpellScreenLogic.lua", "CreateSpellButtons", retailEnv)
+  loadRetailFunction("SpellScreenLogic.lua", "OpenSpellScreen", retailEnv)
+  loadRetailFunction("SpellScreenLogic.lua", "AcceptAndCloseSpellScreen", retailEnv)
+
+  local origSetVuln = fx.g.SetPlayerVulnerable
+  fx.g.SetPlayerVulnerable = function(flag)
+    if flag == "SpellScreen" then retailCalls.setVulnerable = retailCalls.setVulnerable + 1 end
+    return origSetVuln(flag)
+  end
+  local origRemForce = fx.g.RemovePlayerImmuneToForce
+  fx.g.RemovePlayerImmuneToForce = function(flag)
+    if flag == "SpellScreen" then retailCalls.removeImmuneToForce = retailCalls.removeImmuneToForce + 1 end
+    return origRemForce(flag)
+  end
+
+  fx.g.OpenTalentScreen = function(args, spellItem)
+    local live = { Name = "TalentScreen", ReadOnly = args and args.ReadOnly == true, Source = spellItem }
+    if spellItem and spellItem.SkipOpenHooks then
+      -- Exact r7_talent.lua shape: ActiveScreens.TalentScreen exists WITHOUT OnScreenOpened/HandleScreenInput!
+      fx.g.ActiveScreens.TalentScreen = live
+      coroutine.yield(live)
+    else
+      fx.g.OnScreenOpened(live)
+      fx.g.HandleScreenInput(live)
+    end
+    fx.g.OnScreenCloseStarted(live)
+    fx.g.OnScreenCloseFinished(live)
+  end
+
+  local session = Session.new("serve", 4)
+  local game = Game.new(session)
+  game.map = "F_Combat01"
+  game.roomLoad = {
+    room = fx.g.CurrentRun.CurrentRoom, name = "F_Combat01", generation = 1,
+    mapState = fx.g.SessionMapState, run = fx.g.CurrentRun, encounters = {}, encounterSerial = 0, id = 1,
+  }
+  game:InstallHooks()
+
+  local now = 10.0
+  local clock = function() return now end
+  local pipe = makeSteamPipe()
+  local server = assert(Server.liveSteam(pipe.serverApi, 0, game, clock))
+  local _, c1 = pipe.connectClient("76561198000950001", SteamTransport, clock)
+  c1:send(Messages.hello("Alice", nil, 2, nil, BinWire.VERSION)); c1:flush()
+  local _, c2 = pipe.connectClient("76561198000950002", SteamTransport, clock)
+  c2:send(Messages.hello("Bob", nil, 2, nil, BinWire.VERSION)); c2:flush()
+  server:step(); c1:drain(); c2:drain()
+
+  local hero2 = { ObjectId = 1000002, Name = "_GuestHero2", Health = 100, MaxHealth = 100, Traits = {}, TraitDictionary = {} }
+  fx.registerGuestHero(game, 2, hero2, 110, 200)
+  local env1 = Messages.env(1, 1, 1, 0, server.tick, now)
+  local env2 = Messages.env(2, 1, 1, 0, server.tick, now)
+
+  -- 6a. Real retail OpenSpellScreen coroutine suspended at wait(0.5):
+  --     network E_SPELL_CHOOSE releases all retail flags, sets HasDuoTalent=true,
+  --     and prevents resumed OpenSpellScreen from re-opening KeepOpen or entering HandleScreenInput!
+  fx.g.SessionMapState.SelectedSpells = { "SpellTimeSlow", "SpellLaser", "SpellMeteor" }
+  fx.g.SessionMapState.DuoTalentEligibleSpell = { SpellTimeSlow = true, SpellLaser = true }
+  serveDuoEligible = true
+  local spellCo = coroutine.create(function()
+    fx.g.OpenSpellScreen({ Name = "SpellDrop", ObjectId = 55, StripRequirements = true }, {})
+  end)
+  local okCo1, yieldTag = coroutine.resume(spellCo)
+  eq(okCo1, true, "OpenSpellScreen coroutine started cleanly: " .. tostring(yieldTag))
+  eq(yieldTag, "wait", "OpenSpellScreen suspended at retail 0.5s wait")
+  local screen1 = fx.g.ActiveScreens.SpellScreen
+  ok(screen1 ~= nil, "live SpellScreen active during wait")
+  eq(fx.g.CurrentRun.Hero.UntargetableFlags.SpellScreen, true, "retail set UntargetableFlags.SpellScreen=true")
+  eq(fx.g.CurrentRun.Hero.InvulnerableFlags.SpellScreen, true, "retail set InvulnerableFlags.SpellScreen=true")
+  eq(fx.g.CurrentRun.Hero.ImmuneToForceFlags.SpellScreen, true, "retail set ImmuneToForceFlags.SpellScreen=true")
+
+  c1:send(Messages.eSpellChoose(env1, { opToken = 800, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Name, "SpellTimeSlow", "network E_SPELL_CHOOSE granted SpellTimeSlow")
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.HasDuoTalent, true, "network E_SPELL_CHOOSE initialized HasDuoTalent == true")
+  eq(fx.g.CurrentRun.Hero.UntargetableFlags.SpellScreen, nil, "UntargetableFlags.SpellScreen cleared")
+  eq(fx.g.CurrentRun.Hero.InvulnerableFlags.SpellScreen, nil, "InvulnerableFlags.SpellScreen cleared")
+  eq(fx.g.CurrentRun.Hero.ImmuneToForceFlags.SpellScreen, nil, "ImmuneToForceFlags.SpellScreen cleared")
+  eq(retailCalls.setVulnerable, 1, "SetPlayerVulnerable('SpellScreen') called once")
+  eq(retailCalls.removeImmuneToForce, 1, "RemovePlayerImmuneToForce('SpellScreen') called once")
+  eq(retailCalls.showCombatUI, 1, "ShowCombatUI('SpellScreen') called once")
+  eq(retailCalls.unfreeze, 1, "UnfreezePlayerUnit('SpellScreen') called once")
+  eq(fx.g.ActiveScreens.SpellScreen, nil, "ActiveScreens.SpellScreen detached")
+  eq(screen1.KeepOpen, false, "screen1.KeepOpen == false before coroutine resume")
+
+  -- Resume OpenSpellScreen past wait(0.5) -> SpellScreenLogic.lua:117-118 sets KeepOpen=true and calls HandleScreenInput!
+  local okCo2, coErr2 = coroutine.resume(spellCo)
+  eq(okCo2, true, "OpenSpellScreen resumed and exited cleanly: " .. tostring(coErr2))
+  eq(coroutine.status(spellCo), "dead", "OpenSpellScreen coroutine exited instead of blocking in HandleScreenInput")
+  eq(retailCalls.inputLoopEntered, 0, "hooked HandleScreenInput NEVER entered input loop on consumed SpellScreen")
+  eq(screen1.KeepOpen, false, "screen1.KeepOpen reset to false after resume")
+  eq(fx.g.CurrentRun.Hero.UntargetableFlags.SpellScreen, nil, "UntargetableFlags.SpellScreen stays nil after resume")
+  eq(retailCalls.setVulnerable, 1, "releaseSpellScreenState is idempotent (no duplicate SetPlayerVulnerable)")
+
+  -- Also verify HasDuoTalent == false when ServeDuoGameRequirements fails, and nil when spell is not duo-eligible!
+  serveDuoEligible = false
+  assert(game:OpenSpellOffer(1, {
+    { SpellName = "SpellLaser", TraitName = "SpellLaserTrait" },
+    { SpellName = "SpellMeteor", TraitName = "SpellMeteorTrait" },
+  }))
+  c1:send(Messages.eSpellChoose(env1, { opToken = 801, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Name, "SpellLaser", "SpellLaser granted")
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.HasDuoTalent, false, "HasDuoTalent == false when ServeDuoGameRequirements unmet")
+
+  serveDuoEligible = true
+  assert(game:OpenSpellOffer(1, { { SpellName = "SpellMeteor", TraitName = "SpellMeteorTrait" } }))
+  c1:send(Messages.eSpellChoose(env1, { opToken = 802, spellIdx = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Name, "SpellMeteor", "SpellMeteor granted")
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.HasDuoTalent, nil, "HasDuoTalent == nil when spell not in DuoTalentEligibleSpell")
+
+  -- 6b. Astra R7 #3: Seat 2 MUST NOT spend Seat 1's Path of Stars reward while Seat 1 is inside blocking OpenTalentScreen!
+  hero2.SlottedSpell = {
+    Name = "SpellLaser",
+    Talents = { [1] = { [1] = { Name = "TalentNode1", Rarity = "Common" } } },
+  }
+  fx.g.CurrentRun.NumTalentPoints = 0
+
+  -- Case 1: Real hooked OnScreenOpened + HandleScreenInput stamps ownership immediately before waiting!
+  local talCo1 = coroutine.create(function()
+    fx.g.OpenTalentScreen({ ReadOnly = false }, { AddTalentPoints = 1 })
+  end)
+  local okT1, tTag1 = coroutine.resume(talCo1)
+  eq(okT1, true, "blocking OpenTalentScreen (hooked) started cleanly")
+  eq(tTag1, "input_loop", "blocking OpenTalentScreen suspended in HandleScreenInput")
+  local liveT1 = fx.g.ActiveScreens.TalentScreen
+  ok(liveT1 ~= nil, "live TalentScreen active while blocked")
+  eq(liveT1._h2tTalentSessionSeat, 1, "OnScreenOpened/HandleScreenInput stamped _h2tTalentSessionSeat == 1 before wait")
+  eq(game.seatTalentSessions[1].source, liveT1, "in-flight talent session bound to live TalentScreen before wait")
+
+  c2:drain()
+  c2:send(Messages.eTalentInvest(env2, { opToken = 810, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c2:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  ok(hasErrorReason(c2:drain(), "no_talent_points"), "Seat 2 rejected during Seat 1 hooked blocking OpenTalentScreen")
+  eq(hero2.SlottedSpell.Talents[1][1].Invested, nil, "Seat 2 did NOT invest during Seat 1 blocking TalentScreen")
+  eq(liveT1._h2tBaseConsumed, nil, "Seat 1 TalentScreen base choice untouched by Seat 2")
+  assert(coroutine.resume(talCo1))
+  eq(coroutine.status(talCo1), "dead", "blocking OpenTalentScreen (hooked) closed cleanly")
+
+  -- Case 2: Unhooked inner open (exact r7_talent.lua shape, no OnScreenOpened/HandleScreenInput)!
+  local talCo2 = coroutine.create(function()
+    fx.g.OpenTalentScreen({ ReadOnly = false }, { AddTalentPoints = 1, SkipOpenHooks = true })
+  end)
+  local okT2, liveT2 = coroutine.resume(talCo2)
+  ok(okT2 and liveT2 ~= nil and game.seatTalentSessions[1] ~= nil, "blocking OpenTalentScreen (unhooked inner) suspended")
+  eq(liveT2._h2tTalentSessionSeat, nil, "unstamped live TalentScreen in unhooked inner mock")
+
+  c2:drain()
+  c2:send(Messages.eTalentInvest(env2, { opToken = 811, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c2:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  ok(hasErrorReason(c2:drain(), "no_talent_points"), "Seat 2 rejected against unstamped in-flight Seat 1 TalentScreen")
+  eq(hero2.SlottedSpell.Talents[1][1].Invested, nil, "Seat 2 did NOT invest against unstamped in-flight TalentScreen")
+  eq(liveT2._h2tBaseConsumed, nil, "unstamped Seat 1 TalentScreen base choice untouched by Seat 2")
+
+  -- Seat 1 itself CAN still invest its 1 base choice while inside its own blocking OpenTalentScreen!
+  c1:send(Messages.eTalentInvest(env1, { opToken = 812, col = 1, row = 1 }), { lane = NetBudget.LANE_EVENT }); c1:flush()
+  now = now + NetBudget.SIM_DT; server:step()
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[1][1].Invested, true, "Seat 1 invested its own base choice while inside blocking OpenTalentScreen")
+  eq(liveT2._h2tTalentSessionSeat, 1, "resolveTalentSession stamped _h2tTalentSessionSeat == 1 for owner")
+  eq(liveT2._h2tBaseConsumed, true, "Seat 1 consumed its own base choice")
+  assert(coroutine.resume(talCo2))
+  eq(game.seatTalentSessions[1], nil, "blocking OpenTalentScreen closed session on return")
+
+  -- 6c. Astra R7 Broader #3: Missing AddTraitToHero MUST fail explicitly with missing_add_trait_to_hero
+  --     and perform ZERO partial state mutation (no appendFallbackTrait)!
+  local savedAddTrait = fx.g.AddTraitToHero
+  fx.g.AddTraitToHero = nil
+
+  local prevSlotted = fx.g.CurrentRun.Hero.SlottedSpell
+  local prevTraitCount = #fx.g.CurrentRun.Hero.Traits
+  fx.g.CurrentRun.NumTalentPoints = 0
+  local spellOffer = assert(game:OpenSpellOffer(1, {
+    { SpellName = "SpellTimeSlow", TraitName = "SpellTimeSlowTrait", BonusTalentPoints = 2 },
+  }))
+  local spRes, spWhy = game:HandleSpellChoose(1, Messages.eSpellChoose(env1, { opToken = 820, spellIdx = 1 }))
+  eq(spRes, nil, "HandleSpellChoose without AddTraitToHero returns nil")
+  eq(spWhy, "missing_add_trait_to_hero", "HandleSpellChoose returns missing_add_trait_to_hero")
+  eq(fx.g.CurrentRun.Hero.SlottedSpell, prevSlotted, "failed HandleSpellChoose did NOT mutate SlottedSpell")
+  eq(#fx.g.CurrentRun.Hero.Traits, prevTraitCount, "failed HandleSpellChoose added 0 traits")
+  eq(fx.g.CurrentRun.NumTalentPoints, 0, "failed HandleSpellChoose did NOT grant BonusTalentPoints")
+  eq(spellOffer.consumed, false, "failed HandleSpellChoose did NOT consume spell offer")
+  eq(game.seatSpellOffers[1], spellOffer, "failed HandleSpellChoose preserved seatSpellOffers[1]")
+
+  -- Talent invest without AddTraitToHero: base pick, extra NumTalentPoints, and payGold ALL fail atomically!
+  local prevInvestedPts = fx.g.CurrentRun.InvestedTalentPoints
+  fx.g.CurrentRun.Hero.SlottedSpell.ObtainedDuoTalent = nil
+  local talSess = assert(game:OpenTalentOffer(1, 1))
+  local tBaseRes, tBaseWhy = game:HandleTalentInvest(1, Messages.eTalentInvest(env1, { opToken = 821, col = 2, row = 1 }))
+  eq(tBaseRes, nil, "HandleTalentInvest (base) without AddTraitToHero returns nil")
+  eq(tBaseWhy, "missing_add_trait_to_hero", "HandleTalentInvest (base) returns missing_add_trait_to_hero")
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[2][1].Invested, nil, "failed talent invest did NOT set Invested=true")
+  eq(talSess.baseAvailable, true, "failed talent invest preserved baseAvailable == true")
+  eq(talSess.consumed, false, "failed talent invest preserved consumed == false")
+  eq(fx.g.CurrentRun.InvestedTalentPoints, prevInvestedPts, "failed talent invest preserved InvestedTalentPoints")
+  eq(#fx.g.CurrentRun.Hero.Traits, prevTraitCount, "failed talent invest added 0 traits")
+
+  fx.g.CurrentRun.NumTalentPoints = 1
+  local tPtRes, tPtWhy = game:HandleTalentInvest(1, Messages.eTalentInvest(env1, { opToken = 822, col = 2, row = 1 }))
+  eq(tPtRes, nil, "HandleTalentInvest (NumTalentPoints) without AddTraitToHero returns nil")
+  eq(tPtWhy, "missing_add_trait_to_hero", "HandleTalentInvest (NumTalentPoints) returns missing_add_trait_to_hero")
+  eq(fx.g.CurrentRun.NumTalentPoints, 1, "failed talent invest preserved NumTalentPoints == 1")
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[2][1].Invested, nil, "node still uninvested")
+
+  fx.g.GameState.Resources.Money = 100
+  local tGoldRes, tGoldWhy = game:HandleTalentInvest(1, Messages.eTalentInvest(env1, { opToken = 823, col = 2, row = 1, payGold = true }))
+  eq(tGoldRes, nil, "HandleTalentInvest (payGold) without AddTraitToHero returns nil")
+  eq(tGoldWhy, "missing_add_trait_to_hero", "HandleTalentInvest (payGold) returns missing_add_trait_to_hero")
+  eq(fx.g.GameState.Resources.Money, 100, "failed payGold talent invest spent 0 Money")
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[2][1].Invested, nil, "node still uninvested after payGold failure")
+
+  -- Level-up of an ALREADY-owned trait via HeroHasTrait/GetHeroTrait/IncreaseTraitLevel succeeds without AddTraitToHero!
+  local leveled = 0
+  local existingTrait = { Name = "TalentNode2", StackNum = 1 }
+  fx.g.HeroHasTrait = function(n) return n == "TalentNode2" end
+  fx.g.GetHeroTrait = function(n) return n == "TalentNode2" and existingTrait or nil end
+  fx.g.IncreaseTraitLevel = function(tr) leveled = leveled + 1; tr.StackNum = (tr.StackNum or 1) + 1 end
+  local tLvlRes, tLvlWhy = game:HandleTalentInvest(1, Messages.eTalentInvest(env1, { opToken = 824, col = 2, row = 1 }))
+  ok(tLvlRes ~= nil, "level-up existing talent trait succeeded via IncreaseTraitLevel: " .. tostring(tLvlWhy))
+  eq(leveled, 1, "IncreaseTraitLevel invoked once")
+  eq(existingTrait.StackNum, 2, "existing talent trait leveled up to StackNum == 2")
+  eq(fx.g.CurrentRun.Hero.SlottedSpell.Talents[2][1].Invested, true, "leveled-up node marked Invested=true")
+
+  fx.g.AddTraitToHero = savedAddTrait
 end)
 
 io.write(("\nW8-B Progression & Shop Suite Summary: %d passed, %d failed\n"):format(passed, failed))

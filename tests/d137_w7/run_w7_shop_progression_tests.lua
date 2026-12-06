@@ -237,6 +237,18 @@ local function makeEnv()
   function rawGame.Shake() end
   function rawGame.PlayVoiceLines() end
   function rawGame.notifyExistingWaiters() end
+  function rawGame.AddTraitToHero(args)
+    local hero = rawGame.CurrentRun and rawGame.CurrentRun.Hero
+    if type(hero) ~= "table" or type(args) ~= "table" then return nil end
+    local tr = deepCopy(args.TraitData or { Name = args.TraitName, Rarity = args.Rarity })
+    tr.Name = tr.Name or args.TraitName
+    hero.Traits = hero.Traits or {}
+    hero.Traits[#hero.Traits + 1] = tr
+    hero.TraitDictionary = hero.TraitDictionary or {}
+    hero.TraitDictionary[tr.Name] = hero.TraitDictionary[tr.Name] or {}
+    hero.TraitDictionary[tr.Name][#hero.TraitDictionary[tr.Name] + 1] = tr
+    return tr
+  end
   function rawGame.thread(fn, ...) if type(fn) == "function" then fn(...) end end
   function rawGame.CallFunctionName(name, ...)
     if type(rawGame[name]) == "function" then return rawGame[name](...) end
