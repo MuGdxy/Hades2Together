@@ -516,7 +516,7 @@ runTest("1. Opus route_noop closed: Server E_POSE/E_ATK_FIRE + CLI menu.lua inpu
   }), { lane = NetBudget.LANE_EVENT })
   s2:send("E_HIT", Messages.eHit(env2, {
     attackId = 1, hitSeq = 1, targetKey = 501, targetPos = { x = 180, y = 200 },
-    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDagger",
+    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
   }), { lane = NetBudget.LANE_EVENT })
   s2:flush()
 
@@ -636,12 +636,12 @@ runTest("2. Dual-seat weapon damage (20 vs 40) + remote DamageHero suppression +
   }), { lane = NetBudget.LANE_EVENT })
   s1:send("E_HIT", Messages.eHit(e1, {
     attackId = 1, hitSeq = 1, targetKey = 601, targetPos = { x = 250, y = 200 },
-    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDagger",
+    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
     projectileVolley = 1, distanceSquared = 2500,
   }), { lane = NetBudget.LANE_EVENT })
   s2:send("E_HIT", Messages.eHit(e2, {
     attackId = 1, hitSeq = 1, targetKey = 601, targetPos = { x = 250, y = 200 },
-    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDagger",
+    weaponName = "WeaponDagger", sourceProjectile = "ProjectileDaggerSliceLeft",
     projectileVolley = 2, distanceSquared = 900,
   }), { lane = NetBudget.LANE_EVENT })
   s1:flush(); s2:flush()
@@ -653,7 +653,7 @@ runTest("2. Dual-seat weapon damage (20 vs 40) + remote DamageHero suppression +
   eq(enemy.Health, 140, "enemy HP strictly reduced by 20 (seat 1) + 40 (seat 2) = 60")
   eq(#damageLogs, 2, "Damage invoked twice (once per seat)")
   eq(damageLogs[1].args.DamageAmount, 20, "seat 1 effective damage = 20")
-  eq(damageLogs[1].args.SourceProjectile, "ProjectileDagger", "seat 1 SourceProjectile forwarded")
+  eq(damageLogs[1].args.SourceProjectile, "ProjectileDaggerSliceLeft", "seat 1 SourceProjectile forwarded")
   eq(damageLogs[1].args.ProjectileVolley, 1, "seat 1 ProjectileVolley forwarded")
   eq(damageLogs[1].args.DistanceSquared, 2500, "seat 1 DistanceSquared forwarded")
   ok(type(damageLogs[1].args.LifetimeFraction) == "number", "seat 1 LifetimeFraction forwarded")

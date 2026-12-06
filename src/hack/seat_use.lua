@@ -393,6 +393,50 @@ local function currentSeatForScreenHook(self, g)
   return nil
 end
 
+local function closeConsumedSpellScreen(self, g, screen, forceDetach)
+  if type(screen) ~= "table" then return end
+  screen._h2tSpellOfferConsumed = true
+  screen.Closing = true
+  if type(g) ~= "table" then return end
+  local hasCloseApi = type(g.OnScreenCloseStarted) == "function"
+    or type(g.CloseScreen) == "function"
+    or type(g.OnScreenCloseFinished) == "function"
+  if screen._h2tSpellScreenClosed ~= true then
+    screen._h2tSpellScreenClosed = true
+    if type(g.OnScreenCloseStarted) == "function" then
+      pcall(g.OnScreenCloseStarted, screen)
+    end
+    if type(g.CloseScreen) == "function" then
+      local ids = (type(g.GetAllIds) == "function" and type(screen.Components) == "table")
+        and g.GetAllIds(screen.Components) or nil
+      if ids ~= nil then
+        pcall(g.CloseScreen, ids, 0.25)
+      end
+    end
+    if forceDetach == true or hasCloseApi then
+      if type(g.ActiveScreens) == "table" and g.ActiveScreens.SpellScreen == screen then
+        g.ActiveScreens.SpellScreen = nil
+      end
+      if type(g.ScreenAnchors) == "table" and g.ScreenAnchors.SpellScreen == screen then
+        g.ScreenAnchors.SpellScreen = nil
+      end
+    end
+    if type(g.OnScreenCloseFinished) == "function" then
+      pcall(g.OnScreenCloseFinished, screen)
+    end
+    if type(g.notifyExistingWaiters) == "function" and type(g.UIData) == "table" and g.UIData.SpellMenuId ~= nil then
+      pcall(g.notifyExistingWaiters, g.UIData.SpellMenuId)
+    end
+  elseif forceDetach == true then
+    if type(g.ActiveScreens) == "table" and g.ActiveScreens.SpellScreen == screen then
+      g.ActiveScreens.SpellScreen = nil
+    end
+    if type(g.ScreenAnchors) == "table" and g.ScreenAnchors.SpellScreen == screen then
+      g.ScreenAnchors.SpellScreen = nil
+    end
+  end
+end
+
 function Game:SeatUseCreateSpellButtons(nextFn, screen, ...)
   local r1, r2, r3 = nextFn(screen, ...)
   local g = type(rom) == "table" and rom.game or nil
@@ -401,6 +445,9 @@ function Game:SeatUseCreateSpellButtons(nextFn, screen, ...)
     if opts and #opts > 0 then
       local seat = currentSeatForScreenHook(self, g)
       if seat then
+        if screen.perSeat ~= true then
+          screen._h2tSpellOfferSeat = seat
+        end
         local load = g and currentLoad(self, g) or nil
         self:OpenSpellOffer(seat, opts, {
           roomInst = load and load.id or nil,
@@ -415,9 +462,20 @@ function Game:SeatUseCreateSpellButtons(nextFn, screen, ...)
 end
 
 function Game:SeatUseAcceptAndCloseSpellScreen(nextFn, screen, button, ...)
+  if type(screen) == "table" and screen._h2tSpellOfferConsumed == true then
+    local g = type(rom) == "table" and rom.game or nil
+    closeConsumedSpellScreen(self, g, screen, true)
+    self:CloseSpellOffer(nil, screen)
+    return
+  end
+  if type(screen) == "table" then
+    screen._h2tSpellOfferConsumed = true
+    self:CloseSpellOffer(nil, screen)
+  end
   local r1, r2, r3 = nextFn(screen, button, ...)
   if type(screen) == "table" then
     screen._h2tSpellOfferConsumed = true
+    screen.Closing = true
     self:CloseSpellOffer(nil, screen)
   end
   return r1, r2, r3
@@ -427,24 +485,47 @@ function Game:SeatUseOpenTalentScreen(nextFn, args, spellItem, ...)
   local g = type(rom) == "table" and rom.game or nil
   local seat = currentSeatForScreenHook(self, g)
   local isReadOnly = type(args) == "table" and args.ReadOnly == true
+  local openedSession = nil
   if seat and not isReadOnly then
     local addPts = (type(spellItem) == "table" and tonumber(spellItem.AddTalentPoints)) or 1
     local load = g and currentLoad(self, g) or nil
-    self:OpenTalentOffer(seat, addPts, {
+    openedSession = self:OpenTalentOffer(seat, addPts, {
       alreadyAddedExtra = true,
       roomInst = load and load.id or nil,
       room = (load and load.room) or (g and type(g.CurrentRun) == "table" and g.CurrentRun.CurrentRoom) or nil,
       source = spellItem,
+      openedInCall = true,
     })
   end
-  local r1, r2, r3 = nextFn(args, spellItem, ...)
-  if seat and not isReadOnly and type(g) == "table" and type(g.ActiveScreens) == "table"
-    and type(g.ActiveScreens.TalentScreen) == "table"
-    and g.ActiveScreens.TalentScreen.ReadOnly ~= true then
-    local sess = self.seatTalentSessions and self.seatTalentSessions[seat]
-    if sess then
-      sess.source = g.ActiveScreens.TalentScreen
-      sess.sourceIsScreen = true
+  local okCall, r1, r2, r3 = pcall(nextFn, args, spellItem, ...)
+  if type(openedSession) == "table" then
+    openedSession.openedInCall = false
+  end
+  if not okCall then
+    if seat and type(openedSession) == "table" then
+      self:CloseTalentOffer(seat)
+    end
+    error(r1, 0)
+  end
+  if seat and not isReadOnly and type(openedSession) == "table" then
+    local liveScreen = (type(g) == "table" and type(g.ActiveScreens) == "table"
+      and type(g.ActiveScreens.TalentScreen) == "table") and g.ActiveScreens.TalentScreen or nil
+    local stillCurrent = self.seatTalentSessions and self.seatTalentSessions[seat] == openedSession
+    if stillCurrent and not openedSession.closed and liveScreen
+      and liveScreen.ReadOnly ~= true and liveScreen.Closing ~= true then
+      openedSession.source = liveScreen
+      openedSession.sourceIsScreen = true
+      if liveScreen.perSeat ~= true then
+        liveScreen._h2tTalentSessionSeat = seat
+      end
+    else
+      if stillCurrent then
+        self:CloseTalentOffer(seat)
+      else
+        openedSession.baseAvailable = false
+        openedSession.consumed = true
+        openedSession.closed = true
+      end
     end
   end
   return r1, r2, r3
@@ -1380,6 +1461,9 @@ function Game:OpenSpellOffer(seat, options, meta)
     source = type(meta) == "table" and meta.source or nil,
     sourceIsScreen = type(meta) == "table" and meta.sourceIsScreen == true or false,
   }
+  if type(offer.source) == "table" and offer.source.perSeat ~= true then
+    offer.source._h2tSpellOfferSeat = seat
+  end
   self.seatSpellOffers[seat] = offer
   return offer
 end
@@ -1441,6 +1525,8 @@ function Game:HandleSpellChoose(seat, msg, adjRes)
     return recordInteractDispatch(self, seat, msg.spellIdx, "spell_choose", nil, "no_game")
   end
   local spellIdx = msg.spellIdx
+  -- Capture local screen owner BEFORE AuthSink.withSeat swaps CurrentRun.Hero to `seat`.
+  local localScreenOwnerSeat = currentSeatForScreenHook(self, g)
 
   local function execute()
     local run = type(g.CurrentRun) == "table" and g.CurrentRun or nil
@@ -1479,7 +1565,19 @@ function Game:HandleSpellChoose(seat, msg, adjRes)
       end
     end
     if not candidates and activeSpellScreen then
-      local screenSeat = activeSpellScreen.seat or activeSpellScreen.Seat
+      local screenSeat = activeSpellScreen._h2tSpellOfferSeat or activeSpellScreen.seat or activeSpellScreen.Seat
+      if screenSeat == nil and activeSpellScreen.perSeat ~= true and type(self.seatSpellOffers) == "table" then
+        for otherSeat, otherOffer in pairs(self.seatSpellOffers) do
+          if otherSeat ~= seat and type(otherOffer) == "table" and otherOffer.source == activeSpellScreen
+            and otherOffer.consumed ~= true then
+            screenSeat = otherSeat
+            break
+          end
+        end
+      end
+      if screenSeat == nil and activeSpellScreen.perSeat ~= true and type(localScreenOwnerSeat) == "number" then
+        screenSeat = localScreenOwnerSeat
+      end
       local screenConsumed = (activeSpellScreen._h2tSpellOfferConsumed == true)
         or (type(activeSpellScreen._h2tSpellOfferConsumedBy) == "table" and activeSpellScreen._h2tSpellOfferConsumedBy[seat] == true)
       if not screenConsumed and (screenSeat == nil or screenSeat == seat) then
@@ -1568,6 +1666,9 @@ function Game:HandleSpellChoose(seat, msg, adjRes)
           offerMeta.source._h2tSpellOfferConsumedBy[seat] = true
         else
           offerMeta.source._h2tSpellOfferConsumed = true
+          if offerMeta.sourceIsScreen == true or offerMeta.source == activeSpellScreen then
+            closeConsumedSpellScreen(self, g, offerMeta.source, false)
+          end
         end
       end
     end
@@ -1626,6 +1727,7 @@ function Game:OpenTalentOffer(seat, addTalentPoints, opts)
       consumed = false,
       closed = false,
       explicit = true,
+      openedInCall = type(opts) == "table" and opts.openedInCall == true or false,
       roomInst = (type(opts) == "table" and opts.roomInst) or (load and load.id) or nil,
       room = (type(opts) == "table" and opts.room) or (load and load.room) or room,
       source = type(opts) == "table" and opts.source or nil,
@@ -1640,15 +1742,29 @@ function Game:OpenTalentOffer(seat, addTalentPoints, opts)
   return openInSeat()
 end
 
--- D137 W8-B (Astra R5 Major #4): Close/invalidate an investable Path of Stars session
--- when TalentScreen closes or room changes.
+-- D137 W8-B / W9 (Astra R5 Major #4, R6 #3): Close/invalidate an investable Path of Stars session
+-- when TalentScreen closes (including during blocking retail OpenTalentScreen -> HandleScreenInput)
+-- or room changes.
 function Game:CloseTalentOffer(seat, sourceScreen)
   if type(self.seatTalentSessions) ~= "table" then return end
+  local function matchesSource(s, sess)
+    if sourceScreen == nil then return true end
+    if sess.source == sourceScreen then return true end
+    if sess.openedInCall == true then return true end
+    if type(sourceScreen) == "table" then
+      if sourceScreen._h2tTalentSessionSeat == s then return true end
+      if sess.source ~= nil and (sourceScreen.Source == sess.source or sourceScreen.SpellItem == sess.source) then
+        return true
+      end
+    end
+    return false
+  end
   local function closeEntry(s, sess)
-    if type(sess) == "table" and (sourceScreen == nil or sess.source == sourceScreen) then
+    if type(sess) == "table" and matchesSource(s, sess) then
       sess.baseAvailable = false
       sess.consumed = true
       sess.closed = true
+      sess.openedInCall = false
       self.seatTalentSessions[s] = nil
     end
   end
@@ -1728,7 +1844,7 @@ local function resolveTalentSession(self, g, run, room, seat, talents)
 
   -- Check for a live, non-ReadOnly, non-Closing retail TalentScreen.
   if activeScreen and activeScreen.ReadOnly ~= true and activeScreen.Closing ~= true then
-    local screenSeat = activeScreen.seat or activeScreen.Seat
+    local screenSeat = activeScreen._h2tTalentSessionSeat or activeScreen.seat or activeScreen.Seat
     if screenSeat == nil or screenSeat == seat then
       local screenConsumed = (activeScreen._h2tBaseConsumed == true)
         or (type(activeScreen._h2tBaseConsumedBy) == "table" and activeScreen._h2tBaseConsumedBy[seat] == true)

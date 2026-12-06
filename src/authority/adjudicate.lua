@@ -1158,39 +1158,73 @@ end
 
 -- Evaluates effective base damage at E_ATK_FIRE time from SJSON static base damage +
 -- active C-11 ProjectileProperty overrides / H-10 hammer traits (Astra R5-01 / R6-01 / R7-01).
-function Adjudicate:computeEffectiveBaseDamage(seat, weaponName, projName)
+-- Optional `traitOverride` and `projPropsOverride` allow lazy sub-projectile billing in handleHit
+-- (Opus R6 R-1) to evaluate strictly against fire-time snapshots rather than post-fire mutations.
+function Adjudicate:computeEffectiveBaseDamage(seat, weaponName, projName, traitOverride, projPropsOverride)
   local st = self.seats[seat]
   local resolvedProj = resolveProjectileName(self.sjson, weaponName, projName)
   local projDef = self.sjson and self.sjson:getProjectile(resolvedProj) or nil
   local staticBase = (type(projDef) == "table" and tonumber(projDef.Damage)) or 0
 
+  local prevTraits, prevProps
+  local swapped = false
+  if st and (traitOverride ~= nil or projPropsOverride ~= nil) then
+    prevTraits = st.traits
+    prevProps = st.projectileProps
+    if traitOverride ~= nil then st.traits = traitOverride end
+    if projPropsOverride ~= nil then st.projectileProps = projPropsOverride end
+    swapped = true
+  end
+
+  local function restoreSeatOverrides()
+    if swapped then
+      st.traits = prevTraits
+      st.projectileProps = prevProps
+      swapped = false
+    end
+  end
+
   if type(self.getEffectiveBaseDamage) == "function" then
-    local resolved = self.getEffectiveBaseDamage(seat, weaponName, resolvedProj, staticBase)
+    local okCall, resolved = pcall(self.getEffectiveBaseDamage, seat, weaponName, resolvedProj, staticBase)
+    restoreSeatOverrides()
+    if not okCall then error(resolved, 0) end
     if type(resolved) == "number" and resolved >= 0 then
       return resolved, resolvedProj
     end
   end
 
   if type(self.effectiveDamageResolver) == "function" then
-    return self.effectiveDamageResolver(st, weaponName, resolvedProj, staticBase), resolvedProj
+    local okCall, resolved = pcall(self.effectiveDamageResolver, st, weaponName, resolvedProj, staticBase)
+    restoreSeatOverrides()
+    if not okCall then error(resolved, 0) end
+    return resolved, resolvedProj
   end
 
+  restoreSeatOverrides()
+
   -- Direct C-11 ProjectileProperty override takes precedence if explicitly written
-  if st and type(st.projectileProps[resolvedProj]) == "table"
-    and type(st.projectileProps[resolvedProj].Damage) == "number" then
-    return st.projectileProps[resolvedProj].Damage, resolvedProj
+  local propsSource = projPropsOverride ~= nil and projPropsOverride or (st and st.projectileProps)
+  if type(propsSource) == "table" and type(propsSource[resolvedProj]) == "table"
+    and type(propsSource[resolvedProj].Damage) == "number" then
+    return propsSource[resolvedProj].Damage, resolvedProj
   end
 
   local dmg = staticBase
-  if st then
-    local traits = iterTraits(st.traits)
+  local traitsSource = traitOverride ~= nil and traitOverride or (st and st.traits)
+  if type(traitsSource) == "table" then
+    local traits = iterTraits(traitsSource)
     for i = 1, #traits do
       local t = traits[i]
       local tName = t.name or t.Name
       -- 1. Built-in retail hammer/trait rules (e.g. DaggerFinalHitTrait: WeaponDagger 20 + 20 = 40)
       local rule = tName and Adjudicate.TRAIT_RULES[tName] or nil
+      local weaponOk = rule ~= nil and (
+        rule.weapon == nil
+        or rule.weapon == weaponName
+        or (rule.projectiles ~= nil and rule.projectiles[resolvedProj] == true)
+      )
       local ruleMatches = rule ~= nil
-        and (rule.weapon == nil or rule.weapon == weaponName)
+        and weaponOk
         and (rule.projectile == nil or rule.projectile == resolvedProj)
         and (rule.projectiles == nil or rule.projectiles[resolvedProj] == true)
       if ruleMatches then
@@ -1453,7 +1487,20 @@ function Adjudicate:handleAtkFire(msg, nowTick, opts)
     st.pose.mode = "blink"
   end
 
-  local effDmg, resolvedProj = self:computeEffectiveBaseDamage(st.seat, msg.weaponName, opts and opts.sourceProjectile)
+  local traitSnapshot = nil
+  if type(opts) == "table" and type(opts.traits) == "table" then
+    traitSnapshot = deepCopy(opts.traits)
+  elseif type(st.traits) == "table" then
+    traitSnapshot = deepCopy(st.traits)
+  end
+  local projPropsSnapshot = type(st.projectileProps) == "table" and deepCopy(st.projectileProps) or nil
+  local effDmg, resolvedProj = self:computeEffectiveBaseDamage(
+    st.seat,
+    msg.weaponName,
+    opts and opts.sourceProjectile,
+    traitSnapshot,
+    projPropsSnapshot
+  )
   local projSet = {}
   local function addKnownProj(p)
     if type(p) == "string" and p ~= "" and p ~= "null" then
@@ -1493,6 +1540,11 @@ function Adjudicate:handleAtkFire(msg, nowTick, opts)
     or (self.sustainedProjectiles[resolvedProj] == true)
     or (opts and opts.isAuthoritySustained == true)
 
+  local projEffectiveBaseDamage = {}
+  if type(resolvedProj) == "string" and resolvedProj ~= "" then
+    projEffectiveBaseDamage[resolvedProj] = effDmg
+  end
+
   local inst = {
     key = fkey,
     roomInst = msg.env.roomInst,
@@ -1504,6 +1556,9 @@ function Adjudicate:handleAtkFire(msg, nowTick, opts)
     sourceProjectile = resolvedProj,
     projectiles = projSet,
     effectiveBaseDamage = effDmg,
+    projEffectiveBaseDamage = projEffectiveBaseDamage,
+    traitSnapshot = traitSnapshot,
+    projPropsSnapshot = projPropsSnapshot,
     chargeStage = msg.chargeStage or 0,
     chargeValue = tonumber(msg.chargeValue) or 0,
     isPerfectCharge = msg.isPerfectCharge == true,
@@ -1649,10 +1704,82 @@ function Adjudicate:handleHit(msg, nowTick, opts)
     and (type(lifeMaxMult) == "number" and lifeMaxMult ~= 1.0)
     and (not fireInst.isEx)
 
+  -- 6b. Per-sub-projectile fire-time effective base damage billing (Opus R6 R-1):
+  -- Combo 2nd/3rd hits, dash-strikes, backstabs, and charged/omega projectiles accepted
+  -- under a base weapon fire instance (e.g. ProjectileStaffSwing2=25, ProjectileStaffSwing3=60,
+  -- ProjectileStaffDash=30, ProjectileDaggerBackstab=100, ProjectileAxe2=90,
+  -- ProjectileLobCharged=150) are billed at their own projectile's fire-time effective base
+  -- damage (cached per projectile on fireInst) rather than the base swing's effectiveBaseDamage.
+  local hitProj = hasMsgProj and msg.sourceProjectile or fireInst.sourceProjectile
+  local hitWeapon = fireInst.weaponName
+  local hitBase = fireInst.effectiveBaseDamage
+
+  local function resolveSubProjectileWeapon(pName)
+    if hasMsgWeapon and msg.weaponName ~= fireInst.weaponName and self.sjson then
+      local wdef = type(self.sjson.getWeapon) == "function" and self.sjson:getWeapon(msg.weaponName) or nil
+      if type(wdef) == "table" and wdef.Projectile == pName then
+        return msg.weaponName
+      end
+      if type(self.sjson.getProjectileOwners) == "function" then
+        local owners = self.sjson:getProjectileOwners(pName)
+        if type(owners) == "table" and owners[msg.weaponName] == true then
+          return msg.weaponName
+        end
+      end
+    end
+    if self.sjson and type(self.sjson.getProjectileOwners) == "function" and type(self.sjson.getWeapon) == "function" then
+      local owners = self.sjson:getProjectileOwners(pName)
+      if type(owners) == "table" then
+        local exact = nil
+        for wName in pairs(owners) do
+          if wName ~= fireInst.weaponName then
+            local wdef = self.sjson:getWeapon(wName)
+            if type(wdef) == "table" and wdef.Projectile == pName then
+              if exact == nil or wName < exact then
+                exact = wName
+              end
+            end
+          end
+        end
+        if exact ~= nil then
+          return exact
+        end
+      end
+    end
+    return fireInst.weaponName
+  end
+
+  if type(hitProj) == "string" and hitProj ~= "" and hitProj ~= fireInst.sourceProjectile then
+    hitWeapon = resolveSubProjectileWeapon(hitProj)
+    fireInst.projEffectiveBaseDamage = fireInst.projEffectiveBaseDamage or {}
+    local cached = fireInst.projEffectiveBaseDamage[hitProj]
+    if type(cached) == "number" then
+      hitBase = cached
+    else
+      local computed = self:computeEffectiveBaseDamage(
+        msg.env.seat,
+        hitWeapon,
+        hitProj,
+        fireInst.traitSnapshot,
+        fireInst.projPropsSnapshot
+      )
+      local hasExplicitProjDef = (self.sjson and type(self.sjson.getProjectile) == "function"
+          and self.sjson:getProjectile(hitProj) ~= nil)
+        or (type(fireInst.projPropsSnapshot) == "table"
+          and type(fireInst.projPropsSnapshot[hitProj]) == "table"
+          and type(fireInst.projPropsSnapshot[hitProj].Damage) == "number")
+      if computed <= 0 and not hasExplicitProjDef and (fireInst.effectiveBaseDamage or 0) > 0 then
+        computed = fireInst.effectiveBaseDamage
+      end
+      fireInst.projEffectiveBaseDamage[hitProj] = computed
+      hitBase = computed
+    end
+  end
+
   local triggerArgs = {
-    DamageAmount = fireInst.effectiveBaseDamage, -- Fire-time cached effective base damage!
-    WeaponName = fireInst.weaponName,
-    SourceProjectile = msg.sourceProjectile or fireInst.sourceProjectile,
+    DamageAmount = hitBase, -- Fire-time cached effective base damage for this projectile!
+    WeaponName = hitWeapon or fireInst.weaponName,
+    SourceProjectile = hitProj,
     ProjectileVolley = msg.projectileVolley or 0,
     DistanceSquared = msg.distanceSquared or 0,
     ChargeMul = msg.chargeMul or 1.0,
@@ -1679,7 +1806,7 @@ function Adjudicate:handleHit(msg, nowTick, opts)
     accepted = true,
     fireKey = fkey,
     damage = finalDamage,
-    effectiveBaseDamage = fireInst.effectiveBaseDamage,
+    effectiveBaseDamage = hitBase,
     lifetimeFraction = lifeFrac,
     lifetimeMultiplierApplied = lifetimeMultiplierApplied,
     queryTick = hist.queryTick,
