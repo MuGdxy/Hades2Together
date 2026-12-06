@@ -235,6 +235,7 @@ function View.reset(view, g)
   clearBuffer(view)
   view.highTick, view.highInst, view.instStart, view.errorTick = nil, nil, {}, nil
   view.pendingClip, view.follow, view.ownKey, view.ownHp = nil, nil, nil, nil
+  view.roomMeta, view.lastRebound, view.pendingForces = nil, nil, nil
   view.ownBoon, view.ownGrant = nil, nil
   if view.boonMenu then view.boonMenu.lastGrantSeq = nil end
   if type(g) == "table" then
@@ -987,6 +988,7 @@ update = function(view, g, now, seat, heroId, localRoom)
       flipped = meta.flipped,
       encounterName = meta.encounterName,
       encounterSpawns = meta.encounterSpawns,
+      challengeEncounterName = meta.challengeEncounterName or newest.room.challengeEncounterName,
     }
     if stale then view.staleFollows = (view.staleFollows or 0) + 1 end
     return newest.room.name
